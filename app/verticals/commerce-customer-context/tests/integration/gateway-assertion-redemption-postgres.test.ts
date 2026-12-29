@@ -94,49 +94,48 @@ interface GrantRow {
 }
 
 it.live('durably rejects replay through the exact global least-privilege table', () =>
-  Effect.scoped(
-    Effect.gen(function* gatewayAssertionPostgresProof() {
-      const { admin: adminClient, runtime: runtimeClient } = yield* redemptionClients;
-      const redemption = makeGatewayAssertionRedemption(runtimeClient);
-      const cleanup = adminClient.unsafe(
-        'delete from commerce_customer_context.gateway_assertion_redemptions where issuer = $1',
-        [issuer],
-      );
-      yield* cleanup;
-      yield* Effect.addFinalizer(() => cleanup.pipe(Effect.orDie));
+  Effect.gen(function* gatewayAssertionPostgresProof() {
+    const { admin: adminClient, runtime: runtimeClient } = yield* redemptionClients;
+    const redemption = makeGatewayAssertionRedemption(runtimeClient);
+    const cleanup = adminClient.unsafe(
+      'delete from commerce_customer_context.gateway_assertion_redemptions where issuer = $1',
+      [issuer],
+    );
+    yield* cleanup;
+    yield* Effect.addFinalizer(() => cleanup.pipe(Effect.orDie));
 
-      const [databaseEpochRow] = yield* adminClient.unsafe(
-        `select floor(extract(epoch from clock_timestamp()))::text as "nowEpochSeconds"`,
-      );
-      const { nowEpochSeconds } = yield* Schema.decodeUnknownEffect(DatabaseEpochRowSchema)(databaseEpochRow);
-      const assertion = {
-        audience,
-        expiresAtEpochSeconds: nowEpochSeconds + 300,
-        issuer,
-        jti,
-      };
-      const attempts = yield* Effect.all(
-        [redemption.consume(assertion).pipe(Effect.result), redemption.consume(assertion).pipe(Effect.result)],
-        { concurrency: 'unbounded' },
-      );
-      expect(attempts.filter(Result.isSuccess)).toHaveLength(1);
-      expect(attempts.filter(Result.isFailure)).toHaveLength(1);
-      for (const attempt of attempts) {
-        if (Result.isFailure(attempt)) {
-          expect(Schema.is(GatewayAssertionReplayError)(attempt.failure)).toBe(true);
-        }
+    const [databaseEpochRow] = yield* adminClient.unsafe(
+      `select floor(extract(epoch from clock_timestamp()))::text as "nowEpochSeconds"`,
+    );
+    const { nowEpochSeconds } = yield* Schema.decodeUnknownEffect(DatabaseEpochRowSchema)(databaseEpochRow);
+    const assertion = {
+      audience,
+      expiresAtEpochSeconds: nowEpochSeconds + 300,
+      issuer,
+      jti,
+    };
+    const attempts = yield* Effect.all(
+      [redemption.consume(assertion).pipe(Effect.result), redemption.consume(assertion).pipe(Effect.result)],
+      { concurrency: 'unbounded' },
+    );
+    expect(attempts.filter(Result.isSuccess)).toHaveLength(1);
+    expect(attempts.filter(Result.isFailure)).toHaveLength(1);
+    for (const attempt of attempts) {
+      if (Result.isFailure(attempt)) {
+        expect(Schema.is(GatewayAssertionReplayError)(attempt.failure)).toBe(true);
       }
-      // A different native pool proves cross-instance persistence; the separate-process case below proves restart.
-      const secondClients = yield* redemptionClients;
-      const replay = yield* makeGatewayAssertionRedemption(secondClients.runtime).consume(assertion).pipe(Effect.flip);
-      expect(Schema.is(GatewayAssertionReplayError)(replay)).toBe(true);
+    }
+    // A different native pool proves cross-instance persistence; the separate-process case below proves restart.
+    const secondClients = yield* redemptionClients;
+    const replay = yield* makeGatewayAssertionRedemption(secondClients.runtime).consume(assertion).pipe(Effect.flip);
+    expect(Schema.is(GatewayAssertionReplayError)(replay)).toBe(true);
 
-      // Another audience's assertion is never redeemed here: the owner redeems only its own audience.
-      const foreign = yield* redemption.consume({ ...assertion, audience: `${audience}-other` }).pipe(Effect.flip);
-      expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
+    // Another audience's assertion is never redeemed here: the owner redeems only its own audience.
+    const foreign = yield* redemption.consume({ ...assertion, audience: `${audience}-other` }).pipe(Effect.flip);
+    expect(Schema.is(GatewayAssertionReplayError)(foreign)).toBe(true);
 
-      const [grant] = yield* adminClient.unsafe<GrantRow>(
-        `select
+    const [grant] = yield* adminClient.unsafe<GrantRow>(
+      `select
            has_table_privilege('ontos_runtime', 'commerce_customer_context.gateway_assertion_redemptions', 'SELECT') as select_allowed,
            has_table_privilege('ontos_runtime', 'commerce_customer_context.gateway_assertion_redemptions', 'INSERT') as insert_allowed,
            has_table_privilege('ontos_runtime', 'commerce_customer_context.gateway_assertion_redemptions', 'UPDATE') as update_allowed,
@@ -145,16 +144,15 @@ it.live('durably rejects replay through the exact global least-privilege table',
          from pg_catalog.pg_class as relation
          join pg_catalog.pg_namespace as namespace on namespace.oid = relation.relnamespace
         where namespace.nspname = 'commerce_customer_context' and relation.relname = 'gateway_assertion_redemptions'`,
-      );
-      expect(grant).toEqual({
-        delete_allowed: true,
-        insert_allowed: true,
-        rls_enabled: false,
-        select_allowed: true,
-        update_allowed: false,
-      });
-    }),
-  ),
+    );
+    expect(grant).toEqual({
+      delete_allowed: true,
+      insert_allowed: true,
+      rls_enabled: false,
+      select_allowed: true,
+      update_allowed: false,
+    });
+  }),
 );
 
 /** The platform services the v2 access seed reads the catalog and mints its ids with. */
@@ -162,96 +160,67 @@ const tenantAccessServices = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer
 
 // Exercise the exported deployment root, with only its external configuration/source transport
 // supplied by the fixture. No receiving, redemption, Core, or owner layer is replaced.
-it.live('serves an authorized owner Read through the unchanged default API and rejects replay', () =>
-  Effect.scoped(
-    Effect.gen(function* defaultReceivingProof() {
-      const snapshot = yield* enrollmentApplicationCompositionSnapshot;
-      const fixture = yield* makeEnrollmentAcceptanceFixture({ tenantId: randomUUID() }, snapshot.composition.revision);
-      const realm = yield* makeCounterpartyInvitationRealm(fixture);
-      const gateway = yield* makeAcceptanceGatewayIssuer('https://ccc-default-redemption.ontos.test', 'ccc-redemption');
-      // The default API reads its active composition over its actual fetch transport from a loopback
-      // source owned by this case's scope.
-      const snapshotDocument = yield* Schema.encodeEffect(
-        Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema),
-      )(snapshot);
-      const sourceContext = yield* Layer.build(NodeHttpServer.layerTest);
-      const source = Context.get(sourceContext, HttpServer.HttpServer);
-      yield* source.serve(
-        Effect.succeed(HttpServerResponse.text(snapshotDocument, { contentType: 'application/json' })),
-      );
-      const sourceAddress = yield* Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Number }))(source.address);
-      // Database setup can already have captured the runner's gateway settings in Effect's default provider.
-      const deployment = ConfigProvider.layerAdd(
-        ConfigProvider.fromUnknown({
-          ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: `http://127.0.0.1:${sourceAddress.port}/active-composition`,
-          ONTOS_GATEWAY_ISSUER: gateway.issuer,
-          ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({ keys: [gateway.publicJwk] }),
-        }),
-        { asPrimary: true },
-      );
-      yield* fixture.admin.execute(
-        sql`insert into commerce_customer_context.counterparty_commerce_access_grants
+const defaultReceivingProofScenario = Effect.gen(function* defaultReceivingProof() {
+  const snapshot = yield* enrollmentApplicationCompositionSnapshot;
+  const fixture = yield* makeEnrollmentAcceptanceFixture({ tenantId: randomUUID() }, snapshot.composition.revision);
+  const realm = yield* makeCounterpartyInvitationRealm(fixture);
+  const gateway = yield* makeAcceptanceGatewayIssuer('https://ccc-default-redemption.ontos.test', 'ccc-redemption');
+  // The default API reads its active composition over its actual fetch transport from a loopback
+  // source owned by this case's scope.
+  const snapshotDocument = yield* Schema.encodeEffect(
+    Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema),
+  )(snapshot);
+  const sourceContext = yield* Layer.build(NodeHttpServer.layerTest);
+  const source = Context.get(sourceContext, HttpServer.HttpServer);
+  yield* source.serve(Effect.succeed(HttpServerResponse.text(snapshotDocument, { contentType: 'application/json' })));
+  const sourceAddress = yield* Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Number }))(source.address);
+  // Database setup can already have captured the runner's gateway settings in Effect's default provider.
+  const deployment = ConfigProvider.layerAdd(
+    ConfigProvider.fromUnknown({
+      ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: `http://127.0.0.1:${sourceAddress.port}/active-composition`,
+      ONTOS_GATEWAY_ISSUER: gateway.issuer,
+      ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({ keys: [gateway.publicJwk] }),
+    }),
+    { asPrimary: true },
+  );
+  yield* fixture.admin.execute(
+    sql`insert into commerce_customer_context.counterparty_commerce_access_grants
       (tenant_id, legal_entity_id, counterparty_purchasing_profile_id, lifecycle, permission_code, principal_id, revision, action_invocation_id, actor_principal_id)
       values (${realm.tenantId}::uuid, ${realm.legalEntityId}::uuid, ${realm.counterpartyPurchasingProfileId}::uuid, 'ACTIVE', 'counterparty.access.read', ${realm.recipientPrincipalId}::uuid, 1, ${randomUUID()}::uuid, ${realm.inviterPrincipalId}::uuid)`,
-        'objects',
-      );
-      const runtime = defineEffectBff({
-        ...defaultApi,
-        layer: defaultApi.layer.pipe(Layer.provide(deployment)),
-      }).createHandler();
-      yield* Effect.addFinalizer(() => Effect.promise(async () => await runtime.dispose()));
-      const principal = {
-        authBindingId: realm.recipientAuthBindingId,
-        authContextRef: `portal-session:${realm.recipientPrincipalId}`,
-        authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-        authMethod: 'session' as const,
-        legalEntityId: realm.legalEntityId,
+    'objects',
+  );
+  const runtime = defineEffectBff({
+    ...defaultApi,
+    layer: defaultApi.layer.pipe(Layer.provide(deployment)),
+  }).createHandler();
+  yield* Effect.addFinalizer(() => Effect.promise(async () => await runtime.dispose()));
+  const principal = {
+    authBindingId: realm.recipientAuthBindingId,
+    authContextRef: `portal-session:${realm.recipientPrincipalId}`,
+    authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+    authMethod: 'session' as const,
+    legalEntityId: realm.legalEntityId,
+    principalId: realm.recipientPrincipalId,
+    tenantId: realm.tenantId,
+  };
+  // The recipient selects the Selling Legal Entity and holds only this Read there; the claim Action
+  // below stays ungranted.
+  yield* grantTestTenantRoleAccess({
+    ...(yield* environmentTestAccessTarget),
+    holders: [
+      {
+        capabilityKeys: ['commerce.customer-context.counterparty-commerce-access.list'],
         principalId: realm.recipientPrincipalId,
-        tenantId: realm.tenantId,
-      };
-      // The recipient selects the Selling Legal Entity and holds only this Read there; the claim Action
-      // below stays ungranted.
-      yield* grantTestTenantRoleAccess({
-        ...(yield* environmentTestAccessTarget),
-        holders: [
-          {
-            capabilityKeys: ['commerce.customer-context.counterparty-commerce-access.list'],
-            principalId: realm.recipientPrincipalId,
-          },
-        ],
-        legalEntityIds: [realm.legalEntityId],
-        tenantId: realm.tenantId,
-      });
-      const fresh = (targetAudience = 'commerce-customer-context') =>
-        issueAcceptanceGatewayAssertion(fixture.admin, gateway, targetAudience, principal);
-      const request = (assertion: string) =>
-        new Request('http://localhost:3020/reads/counterparty-commerce-access-list', {
-          body: JSON.stringify({
-            counterpartyRef: {
-              moduleId: 'party.registry',
-              resourceId: realm.counterpartyResourceId,
-              resourceType: 'party.registry.counterparty',
-              tenantId: realm.tenantId,
-            },
-            scope: { kind: 'counterparty' },
-          }),
-          headers: {
-            authorization: `Bearer ${assertion}`,
-            'content-type': 'application/json',
-            'x-correlation-id': `redemption-${randomUUID()}`,
-          },
-          method: 'POST',
-        });
-      const invoke = (assertion: string) => Effect.promise(async () => await runtime.handler(request(assertion)));
-      const assertion = yield* fresh();
-      const first = yield* invoke(assertion);
-      expect({
-        body: yield* Effect.promise(async () => await first.clone().json()),
-        status: first.status,
-      }).toMatchObject({ status: 200 });
-      const body = yield* Effect.promise(async () => await first.json());
-      expect(body).toMatchObject({ grants: expect.any(Array) });
-      const publicInput = yield* Schema.decodeUnknownEffect(CounterpartyCommerceAccessListRequestSchema)({
+      },
+    ],
+    legalEntityIds: [realm.legalEntityId],
+    tenantId: realm.tenantId,
+  });
+  const fresh = (targetAudience = 'commerce-customer-context') =>
+    issueAcceptanceGatewayAssertion(fixture.admin, gateway, targetAudience, principal);
+  const request = (assertion: string) =>
+    new Request('http://localhost:3020/reads/counterparty-commerce-access-list', {
+      body: JSON.stringify({
         counterpartyRef: {
           moduleId: 'party.registry',
           resourceId: realm.counterpartyResourceId,
@@ -259,109 +228,139 @@ it.live('serves an authorized owner Read through the unchanged default API and r
           tenantId: realm.tenantId,
         },
         scope: { kind: 'counterparty' },
-      });
-      const throughPublicClient = yield* executeCounterpartyCommerceAccessListWithAuthorization(
-        publicInput,
-        `Bearer ${yield* fresh()}`,
-        `ccc-public-client-${randomUUID()}`,
-        { baseUrl: 'http://localhost:3020', compositionRevision: snapshot.composition.revision },
-      ).pipe(Effect.provideService(FetchHttpClient.Fetch, (input, init) => runtime.handler(new Request(input, init))));
-      expect(throughPublicClient).toMatchObject({ grants: expect.any(Array) });
+      }),
+      headers: {
+        authorization: `Bearer ${assertion}`,
+        'content-type': 'application/json',
+        'x-correlation-id': `redemption-${randomUUID()}`,
+      },
+      method: 'POST',
+    });
+  const invoke = (assertion: string) => Effect.promise(async () => await runtime.handler(request(assertion)));
+  const assertion = yield* fresh();
+  const first = yield* invoke(assertion);
+  expect({
+    body: yield* Effect.promise(async () => await first.clone().json()),
+    status: first.status,
+  }).toMatchObject({ status: 200 });
+  const body = yield* Effect.promise(async () => await first.json());
+  expect(body).toMatchObject({ grants: expect.any(Array) });
+  const publicInput = yield* Schema.decodeUnknownEffect(CounterpartyCommerceAccessListRequestSchema)({
+    counterpartyRef: {
+      moduleId: 'party.registry',
+      resourceId: realm.counterpartyResourceId,
+      resourceType: 'party.registry.counterparty',
+      tenantId: realm.tenantId,
+    },
+    scope: { kind: 'counterparty' },
+  });
+  const throughPublicClient = yield* executeCounterpartyCommerceAccessListWithAuthorization(
+    publicInput,
+    `Bearer ${yield* fresh()}`,
+    `ccc-public-client-${randomUUID()}`,
+    { baseUrl: 'http://localhost:3020', compositionRevision: snapshot.composition.revision },
+  ).pipe(Effect.provideService(FetchHttpClient.Fetch, (input, init) => runtime.handler(new Request(input, init))));
+  expect(throughPublicClient).toMatchObject({ grants: expect.any(Array) });
 
-      expect((yield* invoke(assertion)).status).toBe(401);
-      expect((yield* invoke(yield* fresh('another-audience'))).status).toBe(401);
-      expect((yield* invoke('malformed')).status).toBe(401);
-      const resign = (
-        credential: string,
-        changes: {
-          readonly exp?: number;
-          readonly iat?: number;
-          readonly iss?: string;
-          readonly principal?: typeof principal;
-        },
-      ) =>
-        Effect.gen(function* signInvalidFixtureClaims() {
-          const claims = yield* decodeSupportedGatewayContextClaims(decodeJwt(credential));
-          return yield* Effect.promise(
-            async () =>
-              await new SignJWT({ ...claims, ...changes, jti: randomUUID() })
-                .setProtectedHeader({ alg: 'EdDSA', kid: gateway.keyId, typ: 'JWT' })
-                .sign(gateway.privateKey),
-          );
-        });
-      expect((yield* invoke(yield* resign(yield* fresh(), { exp: 300, iat: 0 }))).status).toBe(401);
-      expect((yield* invoke(yield* resign(yield* fresh(), { iss: 'https://foreign-gateway.ontos.test' }))).status).toBe(
-        401,
+  expect((yield* invoke(assertion)).status).toBe(401);
+  expect((yield* invoke(yield* fresh('another-audience'))).status).toBe(401);
+  expect((yield* invoke('malformed')).status).toBe(401);
+  const resign = (
+    credential: string,
+    changes: {
+      readonly exp?: number;
+      readonly iat?: number;
+      readonly iss?: string;
+      readonly principal?: typeof principal;
+    },
+  ) =>
+    Effect.gen(function* signInvalidFixtureClaims() {
+      const claims = yield* decodeSupportedGatewayContextClaims(decodeJwt(credential));
+      return yield* Effect.promise(
+        async () =>
+          await new SignJWT({ ...claims, ...changes, jti: randomUUID() })
+            .setProtectedHeader({ alg: 'EdDSA', kid: gateway.keyId, typ: 'JWT' })
+            .sign(gateway.privateKey),
       );
-      const invalidTenant = yield* resign(yield* fresh(), { principal: { ...principal, tenantId: randomUUID() } });
-      expect((yield* invoke(invalidTenant)).status).toBe(403);
-      const invalidBinding = yield* resign(yield* fresh(), {
-        principal: { ...principal, authBindingId: randomUUID() },
-      });
-      expect((yield* invoke(invalidBinding)).status).toBe(401);
+    });
+  expect((yield* invoke(yield* resign(yield* fresh(), { exp: 300, iat: 0 }))).status).toBe(401);
+  expect((yield* invoke(yield* resign(yield* fresh(), { iss: 'https://foreign-gateway.ontos.test' }))).status).toBe(
+    401,
+  );
+  const invalidTenant = yield* resign(yield* fresh(), { principal: { ...principal, tenantId: randomUUID() } });
+  expect((yield* invoke(invalidTenant)).status).toBe(403);
+  const invalidBinding = yield* resign(yield* fresh(), {
+    principal: { ...principal, authBindingId: randomUUID() },
+  });
+  expect((yield* invoke(invalidBinding)).status).toBe(401);
 
-      // Real native lock contention makes only the redemption store unavailable. No service is
-      // substituted, and the unconsumed credential must work when the database lock is released.
-      const native = yield* redemptionClients;
-      const locked = yield* Deferred.make<true>();
-      const release = yield* Deferred.make<true>();
-      const lockFiber = yield* native.admin
-        .withTransaction(
-          Effect.gen(function* holdIngressStore() {
-            yield* native.admin.unsafe(
-              'lock table commerce_customer_context.gateway_assertion_redemptions in access exclusive mode',
-            );
-            yield* Deferred.succeed(locked, true);
-            yield* Deferred.await(release);
-          }),
-        )
-        .pipe(Effect.forkChild);
-      yield* Effect.addFinalizer(() => Deferred.succeed(release, true).pipe(Effect.asVoid));
-      yield* Deferred.await(locked);
-      const duringOutage = yield* fresh();
-      const unavailable = yield* invoke(duringOutage);
-      expect(unavailable.status).toBe(503);
-      expect(yield* Effect.promise(async () => await unavailable.json())).toMatchObject({ retryable: true });
-      yield* Deferred.succeed(release, true);
-      yield* Fiber.join(lockFiber);
-      expect((yield* invoke(duringOutage)).status).toBe(200);
+  // Real native lock contention makes only the redemption store unavailable. No service is
+  // substituted, and the unconsumed credential must work when the database lock is released.
+  const native = yield* redemptionClients;
+  const locked = yield* Deferred.make<true>();
+  const release = yield* Deferred.make<true>();
+  const lockFiber = yield* native.admin
+    .withTransaction(
+      Effect.gen(function* holdIngressStore() {
+        yield* native.admin.unsafe(
+          'lock table commerce_customer_context.gateway_assertion_redemptions in access exclusive mode',
+        );
+        yield* Deferred.succeed(locked, true);
+        yield* Deferred.await(release);
+      }),
+    )
+    .pipe(Effect.forkChild);
+  yield* Effect.addFinalizer(() => Deferred.succeed(release, true).pipe(Effect.asVoid));
+  yield* Deferred.await(locked);
+  const duringOutage = yield* fresh();
+  const unavailable = yield* invoke(duringOutage);
+  expect(unavailable.status).toBe(503);
+  expect(yield* Effect.promise(async () => await unavailable.json())).toMatchObject({ retryable: true });
+  yield* Deferred.succeed(release, true);
+  yield* Fiber.join(lockFiber);
+  expect((yield* invoke(duringOutage)).status).toBe(200);
 
-      // Valid durable redemption never grants the explicit Action executor relationship.
-      const delivery = makeCapturingCounterpartyInvitationProofSealer();
-      const invitation = yield* issueCounterpartyAccessInvitation(
-        realm,
-        delivery,
-        `ccc-redemption-${randomUUID()}@example.test`,
-      );
-      const payload = yield* prepareCounterpartyInvitationClaimPayload(fixture, realm, invitation);
-      const deniedCredential = yield* fresh();
-      const actionIdempotency = randomUUID();
-      const actionRequest = (credential: string) =>
-        new Request('http://localhost:3020/commerce-customer-context/actions/claim-counterparty-access-invitation', {
-          body: JSON.stringify(payload),
-          headers: {
-            authorization: `Bearer ${credential}`,
-            'content-type': 'application/json',
-            'idempotency-key': actionIdempotency,
-            'x-correlation-id': `redemption-denial-${randomUUID()}`,
-          },
-          method: 'POST',
-        });
-      const denied = yield* Effect.promise(async () => await runtime.handler(actionRequest(deniedCredential)));
-      expect(denied.status).toBe(403);
-      expect((yield* invoke(deniedCredential)).status).toBe(401);
-      expect(yield* countCounterpartyInvitationClaims(fixture, realm, invitation.invitationId)).toBe(0);
-      const freshBusinessRetry = yield* fresh();
-      const retryDenied = yield* Effect.promise(async () => await runtime.handler(actionRequest(freshBusinessRetry)));
-      expect(retryDenied.status).toBe(403);
-      expect(yield* countCounterpartyInvitationClaims(fixture, realm, invitation.invitationId)).toBe(0);
+  // Valid durable redemption never grants the explicit Action executor relationship.
+  const delivery = makeCapturingCounterpartyInvitationProofSealer();
+  const invitation = yield* issueCounterpartyAccessInvitation(
+    realm,
+    delivery,
+    `ccc-redemption-${randomUUID()}@example.test`,
+  );
+  const payload = yield* prepareCounterpartyInvitationClaimPayload(fixture, realm, invitation);
+  const deniedCredential = yield* fresh();
+  const actionIdempotency = randomUUID();
+  const actionRequest = (credential: string) =>
+    new Request('http://localhost:3020/commerce-customer-context/actions/claim-counterparty-access-invitation', {
+      body: JSON.stringify(payload),
+      headers: {
+        authorization: `Bearer ${credential}`,
+        'content-type': 'application/json',
+        'idempotency-key': actionIdempotency,
+        'x-correlation-id': `redemption-denial-${randomUUID()}`,
+      },
+      method: 'POST',
+    });
+  const denied = yield* Effect.promise(async () => await runtime.handler(actionRequest(deniedCredential)));
+  expect(denied.status).toBe(403);
+  expect((yield* invoke(deniedCredential)).status).toBe(401);
+  expect(yield* countCounterpartyInvitationClaims(fixture, realm, invitation.invitationId)).toBe(0);
+  const freshBusinessRetry = yield* fresh();
+  const retryDenied = yield* Effect.promise(async () => await runtime.handler(actionRequest(freshBusinessRetry)));
+  expect(retryDenied.status).toBe(403);
+  expect(yield* countCounterpartyInvitationClaims(fixture, realm, invitation.invitationId)).toBe(0);
 
-      // A new credential may repeat business intent; the consumed credential never can.
-      expect((yield* invoke(yield* fresh())).status).toBe(200);
-      return yield* Effect.void;
-    }),
-  ).pipe(Effect.provide(tenantAccessServices)),
-);
+  // A new credential may repeat business intent; the consumed credential never can.
+  expect((yield* invoke(yield* fresh())).status).toBe(200);
+  return yield* Effect.void;
+});
+
+it.layer(tenantAccessServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'serves an authorized owner Read through the unchanged default API and rejects replay',
+    () => defaultReceivingProofScenario,
+  );
+});
 
 const restartServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -552,8 +551,8 @@ it.effect('keeps the redemption restart protocol closed and credential fields re
   }),
 );
 
-it.live('retains signed assertion redemption after an actual process exits and a new process starts', () =>
-  Effect.scoped(
+it.layer(restartServices, { excludeTestServices: true })((suite) => {
+  suite.effect('retains signed assertion redemption after an actual process exits and a new process starts', () =>
     Effect.gen(function* actualRedemptionProcessRestart() {
       const snapshot = yield* enrollmentApplicationCompositionSnapshot;
       const isolated = yield* makeIsolatedNativeDatabaseFixture({
@@ -692,5 +691,5 @@ it.live('retains signed assertion redemption after an actual process exits and a
         issuer: gateway.issuer,
       });
     }),
-  ).pipe(Effect.provide(restartServices)),
-);
+  );
+});

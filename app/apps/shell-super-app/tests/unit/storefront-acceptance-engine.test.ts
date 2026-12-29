@@ -234,26 +234,28 @@ it.effect('an unpublished D24 operation blocks, and the evidence says the deploy
   }),
 );
 
-it.effect('published routes without a composed observation stay NOT_RUN, including Core images outside D24', () =>
-  Effect.gen(function* missingObservations() {
-    const repository = yield* checkoutRepository;
-    const capabilities = yield* detectCapabilities(repository);
-    const { findings } = yield* detectUpstream(repository, yield* repository.read(D24_OPENAPI));
-    const withheld = withheldRows(true);
-    for (const [id, reason] of [
-      ['E1-06.listing-page', '#2373'],
-      ['E1-07.media', 'Core Media'],
-      ['E1-10.media', 'og:image'],
-      ['E1-13', '403'],
-      ['E1-15.positive', 'B2B'],
-      ['E1-16.availability', 'Inventory'],
-      ['DS-1695', '#2367'],
-    ] as const) {
-      const outcome = preRunOutcome(definition(id), capabilities, findings, false, withheld.get(id));
-      expect(outcome, id).toMatchObject({ reason: expect.stringContaining(reason), status: 'NOT_RUN' });
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('published routes without a composed observation stay NOT_RUN, including Core images outside D24', () =>
+    Effect.gen(function* missingObservations() {
+      const repository = yield* checkoutRepository;
+      const capabilities = yield* detectCapabilities(repository);
+      const { findings } = yield* detectUpstream(repository, yield* repository.read(D24_OPENAPI));
+      const withheld = withheldRows(true);
+      for (const [id, reason] of [
+        ['E1-06.listing-page', '#2373'],
+        ['E1-07.media', 'Core Media'],
+        ['E1-10.media', 'og:image'],
+        ['E1-13', '403'],
+        ['E1-15.positive', 'B2B'],
+        ['E1-16.availability', 'Inventory'],
+        ['DS-1695', '#2367'],
+      ] as const) {
+        const outcome = preRunOutcome(definition(id), capabilities, findings, false, withheld.get(id));
+        expect(outcome, id).toMatchObject({ reason: expect.stringContaining(reason), status: 'NOT_RUN' });
+      }
+    }),
+  );
+});
 
 it.effect(
   'the deployed document decides, not the checkout file: an operation only the deployment publishes lifts the block',

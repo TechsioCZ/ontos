@@ -261,7 +261,7 @@ it('a claim admits only an Attempt of a company the caller may act for, and refu
 it.effect('start in the tenant context admits only a target company the caller is registered for (D6)', () =>
   Effect.gen(function* startTargetCompany() {
     expect(getActionServicePreflight(startPortalEnrollmentAction)).toBe(prepareStartPortalEnrollment);
-    const targeted = Schema.decodeSync(StartPortalEnrollmentPayloadSchema)({
+    const targeted = yield* Schema.decodeEffect(StartPortalEnrollmentPayloadSchema)({
       ...startPayload,
       retailRegistration: { displayName: 'Real Customer', email: 'customer@example.test' },
       targetLegalEntityId: legalEntityId,
@@ -328,7 +328,7 @@ it.effect('start derives Actor, Tenant and Action invocation from trusted Core c
 it.effect('start preserves the verified legal entity for real retail registration', () =>
   Effect.gen(function* startsScopedEnrollment() {
     let request: StartEnrollmentAttemptInput | undefined;
-    const payload = Schema.decodeSync(StartPortalEnrollmentPayloadSchema)({
+    const payload = yield* Schema.decodeEffect(StartPortalEnrollmentPayloadSchema)({
       ...startPayload,
       retailRegistration: { displayName: 'Real Customer', email: 'customer@example.test', phone: '+420777123456' },
       targetLegalEntityId: legalEntityId,
@@ -368,7 +368,7 @@ for (const targetLegalEntityId of [otherLegalEntityId, undefined]) {
       const payload =
         targetLegalEntityId === undefined
           ? startPayload
-          : Schema.decodeSync(StartPortalEnrollmentPayloadSchema)({ ...startPayload, targetLegalEntityId });
+          : yield* Schema.decodeEffect(StartPortalEnrollmentPayloadSchema)({ ...startPayload, targetLegalEntityId });
       const collector = collectorFor(startPortalEnrollmentAction);
       const failure = yield* Effect.flip(
         getActionHandler(startPortalEnrollmentAction)(payload, {
@@ -383,7 +383,7 @@ for (const targetLegalEntityId of [otherLegalEntityId, undefined]) {
 
 it.effect('retail registration cannot use a tenant-only invocation without a verified target', () =>
   Effect.gen(function* refusesUnscopedRegistration() {
-    const payload = Schema.decodeSync(StartPortalEnrollmentPayloadSchema)({
+    const payload = yield* Schema.decodeEffect(StartPortalEnrollmentPayloadSchema)({
       ...startPayload,
       retailRegistration: { displayName: 'Real Customer', email: 'customer@example.test' },
       targetLegalEntityId: legalEntityId,
@@ -519,7 +519,7 @@ it.effect('claim refuses a transition the Attempt journey does not declare', () 
       preparedOwner: preparedOwner(() => {}),
       reconcilePrepared: () => Effect.die('unused reconcilePrepared'),
     };
-    const undeclared = Schema.decodeSync(ClaimPortalEnrollmentTransitionPayloadSchema)({
+    const undeclared = yield* Schema.decodeEffect(ClaimPortalEnrollmentTransitionPayloadSchema)({
       ...claimPayload,
       transitionKey: 'provider.account.delete',
     });

@@ -111,7 +111,7 @@ describe('#1157 GoPay notification', () => {
     Effect.gen(function* foreignMerchant() {
       const trigger = yield* verifyAt(notification());
       expect(trigger.providerRefs).toEqual([{ _tag: 'GOPAY_PAYMENT', id: GOPAY_FIXTURE_PAYMENT_ID }]);
-      const foreignPayment = Schema.decodeUnknownSync(GopayPaymentFromJsonSchema)(
+      const foreignPayment = yield* Schema.decodeUnknownEffect(GopayPaymentFromJsonSchema)(
         gopayInquiryResponseBody({ amount: 10_000, goid: '8123456780', orderNumber: orderReference, state: 'PAID' }),
       );
       const findings = mapGopayLookup({

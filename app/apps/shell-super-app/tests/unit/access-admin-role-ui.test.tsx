@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 
 import { networkIdle } from '@app/shared-contracts/testing/http-double';
 import { RouterContextProvider } from '@modern-js/plugin-tanstack/runtime';
-import { Effect, Latch, Schema } from 'effect';
+import { Effect, Layer, Latch, Schema } from 'effect';
 import { afterEach, expect, it, rstest, test } from 'effect-rstest';
 import { createInstance } from 'i18next';
 import type { ReactNode } from 'react';
@@ -396,6 +396,7 @@ it.effect('editing after a server preview invalidates both token and confirmatio
     const fixture = featureFixture();
     const bff = rolesBff({ previewAccessRoleEdit: () => Effect.succeed(fixture.response) });
     yield* Effect.gen(function* editAfterPreview() {
+      yield* Layer.build(bff.browser);
       renderCopy(
         <RoleEditorFeature
           catalog={fixture.catalog}
@@ -415,7 +416,7 @@ it.effect('editing after a server preview invalidates both token and confirmatio
       expect(saveButton().hasAttribute('disabled')).toBe(true);
       yield* Effect.promise(() => user.click(saveButton()));
       yield* settleRoleRequests;
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
     expect(accessRequests(bff).map((received) => received.endpoint)).toEqual(['previewAccessRoleEdit']);
   }),
 );
@@ -447,6 +448,7 @@ it.effect(
           ),
       });
       yield* Effect.gen(function* retrySave() {
+        yield* Layer.build(bff.browser);
         renderCopy(
           <RoleEditorFeature
             catalog={fixture.catalog}
@@ -466,7 +468,7 @@ it.effect(
         yield* Effect.promise(() => user.click(saveButton()));
         yield* secondSave.await;
         yield* settleRoleRequests;
-      }).pipe(Effect.provide(bff.browser));
+      }).pipe(Effect.scoped);
       const saveRequests = accessRequests(bff).filter((received) => received.endpoint === 'saveAccessRoleEdit');
       expect(saveRequests).toHaveLength(2);
       expect(saveRequests[0]?.idempotencyKey).toMatch(uuid);
@@ -484,7 +486,7 @@ it.effect('creation uses only the blank template with no cells, then selects the
     const catalog = {
       ...fixture.catalog,
       templates: [
-        Schema.decodeUnknownSync(AccessRoleTemplateSchema)({
+        yield* Schema.decodeUnknownEffect(AccessRoleTemplateSchema)({
           catalogSnapshotId: fixture.catalog.catalogSnapshotId,
           cells: [],
           name: 'Blank',
@@ -497,6 +499,7 @@ it.effect('creation uses only the blank template with no cells, then selects the
     const bff = rolesBff({ createAccessRole: () => Effect.succeed(created) });
     const selected = Promise.withResolvers<typeof fixture.role>();
     const role = yield* Effect.gen(function* createBlankRole() {
+      yield* Layer.build(bff.browser);
       const handleCreated = selected.resolve;
       renderCopy(<CreateRoleFeature catalog={catalog} onCreated={handleCreated} writesAvailable />);
       const user = userEvent.setup();
@@ -505,7 +508,7 @@ it.effect('creation uses only the blank template with no cells, then selects the
       const selectedRole = yield* Effect.promise(() => selected.promise);
       yield* settleRoleRequests;
       return selectedRole;
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
     expect(role).toEqual(created);
     expect(accessRequests(bff)).toHaveLength(1);
     expect(accessRequests(bff)[0]).toMatchObject({
@@ -544,6 +547,7 @@ it.effect('a second creation with the same name is a new command with a new idem
       calls += 1;
     };
     yield* Effect.gen(function* createTwice() {
+      yield* Layer.build(bff.browser);
       renderCopy(<CreateRoleFeature catalog={blankCatalog()} onCreated={handleCreated} writesAvailable />);
       const user = userEvent.setup();
       for (const [index, signal] of created.entries()) {
@@ -553,7 +557,7 @@ it.effect('a second creation with the same name is a new command with a new idem
         yield* settleRoleRequests;
         expect(accessRequests(bff)).toHaveLength(index + 1);
       }
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
     const [first, second] = accessRequests(bff);
     expect(accessRequests(bff)).toHaveLength(2);
     expect(second?.body).toEqual(first?.body);
@@ -568,6 +572,7 @@ it.effect('an invalid company id is refused on its field and the refusal clears 
   Effect.gen(function* invalidCompany() {
     const bff = rolesBff({});
     yield* Effect.gen(function* refuseCompany() {
+      yield* Layer.build(bff.browser);
       renderCopy(<CreateRoleFeature catalog={blankCatalog()} onCreated={() => {}} writesAvailable />);
       const user = userEvent.setup();
       yield* Effect.promise(() => user.type(screen.getByLabelText(/shell.accessAdmin.role.name/u), 'New role'));
@@ -579,7 +584,7 @@ it.effect('an invalid company id is refused on its field and the refusal clears 
       yield* Effect.promise(() => user.type(companyId(), 'x'));
       expect(companyId().getAttribute('aria-invalid')).toBeNull();
       yield* settleRoleRequests;
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
     expect(accessRequests(bff)).toEqual([]);
   }),
 );
@@ -589,13 +594,14 @@ it.effect('creation cannot use a nonblank template or an unavailable writer', ()
     const fixture = featureFixture();
     const bff = rolesBff({});
     yield* Effect.gen(function* unavailableWriter() {
+      yield* Layer.build(bff.browser);
       const user = userEvent.setup();
       renderCopy(<CreateRoleFeature catalog={fixture.catalog} onCreated={() => {}} writesAvailable={false} />);
       const create = saveButton();
       expect(create.hasAttribute('disabled')).toBe(true);
       yield* Effect.promise(() => user.click(create));
       yield* settleRoleRequests;
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
     expect(accessRequests(bff)).toEqual([]);
   }),
 );
@@ -606,6 +612,7 @@ it.effect('create role: typing writes nothing, Save writes once', () =>
     const bff = rolesBff({ createAccessRole: () => Effect.succeed(created) });
     const selected = Promise.withResolvers<GetAccessRoleResponse['role']>();
     const role = yield* Effect.gen(function* typeThenSave() {
+      yield* Layer.build(bff.browser);
       const handleCreated = selected.resolve;
       renderCopy(<CreateRoleFeature catalog={blankCatalog()} onCreated={handleCreated} writesAvailable />);
       const user = userEvent.setup();
@@ -617,7 +624,7 @@ it.effect('create role: typing writes nothing, Save writes once', () =>
       const selectedRole = yield* Effect.promise(() => selected.promise);
       yield* settleRoleRequests;
       return selectedRole;
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
     expect(role).toEqual(created);
     expect(accessRequests(bff).map((received) => received.endpoint)).toEqual(['createAccessRole']);
   }),
@@ -627,6 +634,7 @@ it.effect('create role: leaving with unsaved input asks first, Discard sends not
   Effect.gen(function* createLeaveAsksTest() {
     const bff = rolesBff({ createAccessRole: () => Effect.succeed({ ...featureFixture().role, cells: [] }) });
     yield* Effect.gen(function* typeThenLeave() {
+      yield* Layer.build(bff.browser);
       const { router } = renderCopy(
         <CreateRoleFeature catalog={blankCatalog()} onCreated={() => {}} writesAvailable />,
       );
@@ -641,7 +649,7 @@ it.effect('create role: leaving with unsaved input asks first, Discard sends not
       yield* Effect.promise(() => user.click(discard));
       yield* Effect.promise(() => waitFor(() => expect(router.history.location.pathname).toBe('/en')));
       yield* settleRoleRequests;
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
     expect(accessRequests(bff)).toEqual([]);
   }),
 );
@@ -659,14 +667,17 @@ it.effect('tenant administration loads without a selected company and anonymous 
     ]) {
       yield* resetBrowserSessionCache;
       const tenantBff = rolesBff(roleReads);
-      const model = yield* Effect.promise(() =>
-        roleLoader({
-          params: { lang: language },
-          request: new Request(`https://app.example.test/${language}/access/roles`, {
-            headers: { 'accept-language': preferredLanguage },
+      const model = yield* Effect.andThen(
+        Layer.build(tenantBff.browser),
+        Effect.promise(() =>
+          roleLoader({
+            params: { lang: language },
+            request: new Request(`https://app.example.test/${language}/access/roles`, {
+              headers: { 'accept-language': preferredLanguage },
+            }),
           }),
-        }),
-      ).pipe(Effect.provide(tenantBff.browser));
+        ),
+      ).pipe(Effect.scoped);
       expect(model.state).toBe('ready');
       const sessionRequest = tenantBff.requests.find(({ endpoint }) => endpoint === 'currentSession');
       expect(sessionRequest).toBeDefined();
@@ -702,10 +713,13 @@ it.effect('tenant administration loads without a selected company and anonymous 
       currentSession: () => Effect.succeed(Schema.decodeUnknownSync(CurrentSessionSchema)({ state: 'anonymous' })),
     });
     yield* resetBrowserSessionCache;
-    const anonymous = yield* loadRolePageModel({
-      params: { lang: 'en' },
-      request: new Request('https://app.example.test/en/access/roles'),
-    }).pipe(Effect.provide(anonymousBff.browser));
+    const anonymous = yield* Effect.andThen(
+      Layer.build(anonymousBff.browser),
+      loadRolePageModel({
+        params: { lang: 'en' },
+        request: new Request('https://app.example.test/en/access/roles'),
+      }),
+    ).pipe(Effect.scoped);
     expect(anonymous.state).toBe('unauthenticated');
     expect(anonymousBff.requests.map((received) => received.endpoint)).toEqual(['currentSession']);
   }),
@@ -714,7 +728,7 @@ it.effect('tenant administration loads without a selected company and anonymous 
 it.effect('successful save remains visible and the next preview uses the returned revision', () =>
   Effect.gen(function* savedRevisionTest() {
     const fixture = featureFixture();
-    const savedRole = Schema.decodeUnknownSync(AccessRoleSchema)({
+    const savedRole = yield* Schema.decodeUnknownEffect(AccessRoleSchema)({
       ...fixture.role,
       cells: fixture.response.cells,
       revision: 2,
@@ -727,6 +741,7 @@ it.effect('successful save remains visible and the next preview uses the returne
     });
     const onSaved = rstest.fn<(role: typeof fixture.role) => void>();
     yield* Effect.gen(function* saveThenPreview() {
+      yield* Layer.build(bff.browser);
       const { rerender } = renderCopy(
         <RoleEditorFeature
           catalog={fixture.catalog}
@@ -756,7 +771,7 @@ it.effect('successful save remains visible and the next preview uses the returne
       yield* Effect.promise(() => user.click(roleAction('form button[type="submit"]')));
       yield* Effect.promise(() => waitFor(effectConfirmation));
       yield* settleRoleRequests;
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
     const previews = accessRequests(bff).filter((received) => received.endpoint === 'previewAccessRoleEdit');
     expect(previews).toHaveLength(2);
     expect(previews.at(-1)).toMatchObject({
@@ -785,6 +800,7 @@ it.effect('role edit: changed cells ask before leaving, Discard restores the sav
     const fixture = featureFixture();
     const bff = rolesBff({});
     yield* Effect.gen(function* editThenLeave() {
+      yield* Layer.build(bff.browser);
       const { router } = renderCopy(
         <RoleEditorFeature
           catalog={fixture.catalog}
@@ -817,7 +833,7 @@ it.effect('role edit: changed cells ask before leaving, Discard restores the sav
       yield* Effect.promise(() => waitFor(() => expect(router.history.location.pathname).toBe(rolesPath)));
       expect(screen.queryByRole('alertdialog')).toBeNull();
       yield* settleRoleRequests;
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
     expect(accessRequests(bff)).toEqual([]);
   }),
 );

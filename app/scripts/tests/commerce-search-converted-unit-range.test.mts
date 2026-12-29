@@ -245,7 +245,7 @@ const laneFacets = Effect.fn('laneFacets')(function* laneFacets(standardConversi
     entries: mapped.values.map(({ facet, term, value }) => ({ facet, payload: coreSearchStableJson(value), term })),
   };
   const manifest = updateFacetManifest(emptyFacetManifest(binding), [], [dictionary]);
-  const scope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+  const scope = yield* Schema.decodeUnknownEffect(ConfigurationScopeSchema)({
     languageTag: 'cs-CZ',
     storefrontAppId: 'shop',
     tenantId,

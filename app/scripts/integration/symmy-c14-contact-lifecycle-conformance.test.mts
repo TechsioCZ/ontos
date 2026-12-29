@@ -1,3 +1,4 @@
+import { nativeHttpScenario } from './support/native-http-platform.mts';
 import { bindFixtureRoutes } from './support/symmy-c14-route-identities.mts';
 import { findPostgresFailure } from '@app/core-runtime';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
@@ -17,7 +18,6 @@ import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import {
-  customerFixtureServices,
   customerIntakeCounts,
   makeSymmyC14CustomerFixture,
   observeCustomerFixtureUntil,
@@ -535,119 +535,115 @@ const assertNativeContact = Effect.fn('SymmyC14ContactLifecycle.nativeIdentity')
   return Option.getOrThrow(changed.owner_invocation_id);
 });
 
-it.live(
-  'INTERNAL_C14 SOURCE_ASSERTED contact adds, updates and ends through real owners, never a different Party',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* contactLifecycle() {
-        const fixture = yield* makeSymmyC14CustomerFixture({
-          allowedOwnerOperations: operations.slice(1, 2),
-          initializeScopes: ({ legalEntityId, principalId, runtime, tenantId }) =>
-            testCoreDatabase.pipe(
-              Effect.provideService(PgClient.PgClient, runtime),
-              Effect.flatMap((core) =>
-                writeTestTenantScopes(core, { legalEntityIds: [legalEntityId], principalId, tenantId }),
-              ),
-            ),
-        });
-        expect(yield* subjects(fixture)).toEqual([{ data_subjects: 0, source_asserted: 1 }]);
-        yield* governContacts(fixture);
-        const carrier = yield* enrollCarrier(fixture);
-        const worker = yield* startProductWorker(
-          fixture.workerArtifact,
-          {
-            ...carrier.environment,
-            ONTOS_C14_WORKER_CLAIM_OWNER: 'INTERNAL_C14_CONTACT_LIFECYCLE_WORKER',
-          },
-          fixture.moduleKey,
-        );
-        yield* Effect.gen(function* proveLifecycle() {
-          const wrongRoot = yield* proveRefusedPreparations(fixture, carrier);
-          const added = yield* addContact(fixture, false);
-          expect(added.partyRef).toEqual(fixture.partyReceipt.partyRef);
-          expect(yield* point(fixture, added.contactPointRef)).toMatchObject([
-            {
-              display_value: contact.value,
-              normalized_value: contact.value,
-              preferred: true,
-              revision: 1,
-              state: 'ACTIVE',
-            },
-          ]);
-          // The fresh ADD committed the corrected root; that same contact can no longer claim the other one.
-          const beforeRootChange = yield* customerIntakeCounts(fixture.admin, fixture.tenantId);
-          const rebind = yield* carrier.submitResponse('C14_REFUSE_COMMITTED_ROOT_CHANGE', wrongRoot);
-          expect(rebind.status).not.toBe(202);
-          expect(yield* customerIntakeCounts(fixture.admin, fixture.tenantId)).toEqual(beforeRootChange);
-          const foreign = yield* addForeignWithExtraClaim(fixture);
-          expect(foreign.partyRef.resourceId).not.toBe(added.partyRef.resourceId);
-          // Cancelling future execution of the original ADD does not revoke its historical choice of subject.
-          const cancelled =
-            yield* fixture.admin`update core.source_execution_fences f set state='cancelled' from privacy.source_processing_admissions a
+const contactLifecycleScenario = Effect.gen(function* contactLifecycle() {
+  const fixture = yield* makeSymmyC14CustomerFixture({
+    allowedOwnerOperations: operations.slice(1, 2),
+    initializeScopes: ({ legalEntityId, principalId, runtime, tenantId }) =>
+      testCoreDatabase.pipe(
+        Effect.provideService(PgClient.PgClient, runtime),
+        Effect.flatMap((core) =>
+          writeTestTenantScopes(core, { legalEntityIds: [legalEntityId], principalId, tenantId }),
+        ),
+      ),
+  });
+  expect(yield* subjects(fixture)).toEqual([{ data_subjects: 0, source_asserted: 1 }]);
+  yield* governContacts(fixture);
+  const carrier = yield* enrollCarrier(fixture);
+  const worker = yield* startProductWorker(
+    fixture.workerArtifact,
+    {
+      ...carrier.environment,
+      ONTOS_C14_WORKER_CLAIM_OWNER: 'INTERNAL_C14_CONTACT_LIFECYCLE_WORKER',
+    },
+    fixture.moduleKey,
+  );
+  yield* Effect.gen(function* proveLifecycle() {
+    const wrongRoot = yield* proveRefusedPreparations(fixture, carrier);
+    const added = yield* addContact(fixture, false);
+    expect(added.partyRef).toEqual(fixture.partyReceipt.partyRef);
+    expect(yield* point(fixture, added.contactPointRef)).toMatchObject([
+      {
+        display_value: contact.value,
+        normalized_value: contact.value,
+        preferred: true,
+        revision: 1,
+        state: 'ACTIVE',
+      },
+    ]);
+    // The fresh ADD committed the corrected root; that same contact can no longer claim the other one.
+    const beforeRootChange = yield* customerIntakeCounts(fixture.admin, fixture.tenantId);
+    const rebind = yield* carrier.submitResponse('C14_REFUSE_COMMITTED_ROOT_CHANGE', wrongRoot);
+    expect(rebind.status).not.toBe(202);
+    expect(yield* customerIntakeCounts(fixture.admin, fixture.tenantId)).toEqual(beforeRootChange);
+    const foreign = yield* addForeignWithExtraClaim(fixture);
+    expect(foreign.partyRef.resourceId).not.toBe(added.partyRef.resourceId);
+    // Cancelling future execution of the original ADD does not revoke its historical choice of subject.
+    const cancelled =
+      yield* fixture.admin`update core.source_execution_fences f set state='cancelled' from privacy.source_processing_admissions a
             join privacy.source_processing_admissions root on root.tenant_id=a.tenant_id and root.legal_entity_id=a.legal_entity_id
                 and root.privacy_subject_id=a.privacy_subject_id and root.role='SUBJECT'
             where f.tenant_id=${fixture.tenantId} and f.tenant_id=a.tenant_id and a.legal_entity_id=${fixture.legalEntityId}
               and f.admission_invocation_id=a.symmy_invocation_id and a.source_record->>'recordId'=${contactRecordId(fixture.recordId, contact)}
               and root.source_record->>'recordId'=${fixture.recordId} returning f.state`;
-          expect(cancelled).toEqual([{ state: 'cancelled' }]);
-          const foreignBefore = yield* point(fixture, foreign.contactPointRef);
-          const ownBefore = yield* point(fixture, added.contactPointRef);
-          // Exact enrolled source and native target, but the target's Party is not the Party of this CHILD source.
-          const beforeForeign = yield* customerIntakeCounts(fixture.admin, fixture.tenantId);
-          for (const kind of ['UPDATE', 'END'] as const) {
-            const denied = yield* carrier.submitResponse(
-              `INTERNAL_C14_CONTACT_FOREIGN_${kind}`,
-              yield* lifecyclePlan(fixture, foreign.contactPointRef, kind),
-            );
-            // Privacy cannot attest the required owner correlation.
-            expect(denied.status).toBe(503);
-            expect(yield* customerIntakeCounts(fixture.admin, fixture.tenantId)).toEqual(beforeForeign);
-            expect(yield* point(fixture, foreign.contactPointRef)).toEqual(foreignBefore);
-            expect(yield* point(fixture, added.contactPointRef)).toEqual(ownBefore);
-          }
-          const update = yield* carrier.submit(
-            'INTERNAL_C14_CONTACT_UPDATE',
-            yield* lifecyclePlan(fixture, added.contactPointRef, 'UPDATE'),
-          );
-          yield* assertNativeContact(fixture, update.jobId, updateContactActionKey, added.contactPointRef, 2);
-          expect(yield* point(fixture, added.contactPointRef)).toMatchObject([
-            {
-              display_value: contact.value,
-              is_current: true,
-              normalized_value: contact.value,
-              party_id: added.partyRef.resourceId,
-              preferred: false,
-              revision: 2,
-              state: 'ACTIVE',
-            },
-          ]);
-          const ended = yield* carrier.submit(
-            'INTERNAL_C14_CONTACT_END',
-            yield* lifecyclePlan(fixture, added.contactPointRef, 'END'),
-          );
-          const endInvocation = yield* assertNativeContact(
-            fixture,
-            ended.jobId,
-            endContactActionKey,
-            added.contactPointRef,
-            3,
-          );
-          expect(yield* point(fixture, added.contactPointRef)).toMatchObject([
-            {
-              display_value: contact.value,
-              end_reason: 'INTERNAL_C14 source ends its existing contact',
-              ended_by_action_invocation_id: endInvocation,
-              is_current: false,
-              normalized_value: contact.value,
-              party_id: added.partyRef.resourceId,
-              preferred: false,
-              revision: 3,
-              state: 'ENDED',
-            },
-          ]);
-          expect(yield* point(fixture, foreign.contactPointRef)).toEqual(foreignBefore);
-          expect(yield* subjects(fixture)).toEqual([{ data_subjects: 0, source_asserted: 2 }]);
-          const bindings = yield* fixture.admin`select distinct child.role,
+    expect(cancelled).toEqual([{ state: 'cancelled' }]);
+    const foreignBefore = yield* point(fixture, foreign.contactPointRef);
+    const ownBefore = yield* point(fixture, added.contactPointRef);
+    // Exact enrolled source and native target, but the target's Party is not the Party of this CHILD source.
+    const beforeForeign = yield* customerIntakeCounts(fixture.admin, fixture.tenantId);
+    for (const kind of ['UPDATE', 'END'] as const) {
+      const denied = yield* carrier.submitResponse(
+        `INTERNAL_C14_CONTACT_FOREIGN_${kind}`,
+        yield* lifecyclePlan(fixture, foreign.contactPointRef, kind),
+      );
+      // Privacy cannot attest the required owner correlation.
+      expect(denied.status).toBe(503);
+      expect(yield* customerIntakeCounts(fixture.admin, fixture.tenantId)).toEqual(beforeForeign);
+      expect(yield* point(fixture, foreign.contactPointRef)).toEqual(foreignBefore);
+      expect(yield* point(fixture, added.contactPointRef)).toEqual(ownBefore);
+    }
+    const update = yield* carrier.submit(
+      'INTERNAL_C14_CONTACT_UPDATE',
+      yield* lifecyclePlan(fixture, added.contactPointRef, 'UPDATE'),
+    );
+    yield* assertNativeContact(fixture, update.jobId, updateContactActionKey, added.contactPointRef, 2);
+    expect(yield* point(fixture, added.contactPointRef)).toMatchObject([
+      {
+        display_value: contact.value,
+        is_current: true,
+        normalized_value: contact.value,
+        party_id: added.partyRef.resourceId,
+        preferred: false,
+        revision: 2,
+        state: 'ACTIVE',
+      },
+    ]);
+    const ended = yield* carrier.submit(
+      'INTERNAL_C14_CONTACT_END',
+      yield* lifecyclePlan(fixture, added.contactPointRef, 'END'),
+    );
+    const endInvocation = yield* assertNativeContact(
+      fixture,
+      ended.jobId,
+      endContactActionKey,
+      added.contactPointRef,
+      3,
+    );
+    expect(yield* point(fixture, added.contactPointRef)).toMatchObject([
+      {
+        display_value: contact.value,
+        end_reason: 'INTERNAL_C14 source ends its existing contact',
+        ended_by_action_invocation_id: endInvocation,
+        is_current: false,
+        normalized_value: contact.value,
+        party_id: added.partyRef.resourceId,
+        preferred: false,
+        revision: 3,
+        state: 'ENDED',
+      },
+    ]);
+    expect(yield* point(fixture, foreign.contactPointRef)).toEqual(foreignBefore);
+    expect(yield* subjects(fixture)).toEqual([{ data_subjects: 0, source_asserted: 2 }]);
+    const bindings = yield* fixture.admin`select distinct child.role,
               child.source_record->>'recordId' as record_id,subject.subject_kind
             from privacy.source_processing_admissions child
             join core.action_invocations i on i.tenant_id=child.tenant_id and i.action_invocation_id=child.symmy_invocation_id
@@ -664,25 +660,30 @@ it.live(
             where child.tenant_id=${fixture.tenantId} and child.legal_entity_id=${fixture.legalEntityId}
               and child.source_record->>'recordId'=${contactRecordId(fixture.recordId, contact)}
               and parent.source_record->>'recordId'=${fixture.recordId}`;
-          expect(bindings).toEqual([
-            {
-              record_id: contactRecordId(fixture.recordId, contact),
-              role: 'CHILD',
-              subject_kind: 'SOURCE_ASSERTED',
-            },
-          ]);
-        }).pipe(
-          Effect.tapError(() =>
-            Effect.all([
-              worker.diagnostic.pipe(Effect.flatMap(Effect.logError)),
-              fixture.shell.gatewayDiagnostics().pipe(Effect.flatMap(Effect.logError)),
-              ...[...fixture.ownerDiagnostics].map(([appId, diagnostic]) =>
-                diagnostic.pipe(Effect.flatMap((message) => Effect.logError({ appId, message }))),
-              ),
-            ]),
-          ),
-        );
-      }),
-    ).pipe(Effect.provide(customerFixtureServices)),
-  { timeout: 240_000 },
-);
+    expect(bindings).toEqual([
+      {
+        record_id: contactRecordId(fixture.recordId, contact),
+        role: 'CHILD',
+        subject_kind: 'SOURCE_ASSERTED',
+      },
+    ]);
+  }).pipe(
+    Effect.tapError(() =>
+      Effect.all([
+        worker.diagnostic.pipe(Effect.flatMap(Effect.logError)),
+        fixture.shell.gatewayDiagnostics().pipe(Effect.flatMap(Effect.logError)),
+        ...[...fixture.ownerDiagnostics].map(([appId, diagnostic]) =>
+          diagnostic.pipe(Effect.flatMap((message) => Effect.logError({ appId, message }))),
+        ),
+      ]),
+    ),
+  );
+});
+
+it.layer(nativeHttpScenario, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'INTERNAL_C14 SOURCE_ASSERTED contact adds, updates and ends through real owners, never a different Party',
+    () => contactLifecycleScenario,
+    { timeout: 240_000 },
+  );
+});

@@ -8,36 +8,38 @@ import { loadReleaseAccessDatabaseConfiguration } from '../zerops/release-access
 const runtimeUrl = 'postgresql://ontos_runtime:fixture-runtime@127.0.0.1:5432/fixture';
 const adminUrl = 'postgresql://postgres:fixture-admin@127.0.0.1:5432/fixture';
 
-it.effect('loads the enrolled runtime identity even when the publication administrator is configured', () =>
-  Effect.gen(function* runtimeReaderIdentity() {
-    const configuration = yield* loadReleaseAccessDatabaseConfiguration(
-      ConfigProvider.fromUnknown({ DATABASE_ADMIN_URL: adminUrl, DATABASE_URL: runtimeUrl }),
-    );
-    expect(configuration.expectedRole).toBe(SHARED_RUNTIME_IDENTITY.role);
-    expect(configuration.connectionString).toBe(runtimeUrl);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect('does not require administrative credentials for the scoped intent reader', () =>
-  Effect.gen(function* independentRuntimeReader() {
-    const configuration = yield* loadReleaseAccessDatabaseConfiguration(
-      ConfigProvider.fromUnknown({ DATABASE_URL: runtimeUrl }),
-    );
-    expect(configuration.expectedRole).toBe(SHARED_RUNTIME_IDENTITY.role);
-    expect(configuration.connectionString).toBe(runtimeUrl);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-for (const environment of [{ DATABASE_ADMIN_URL: adminUrl }, { DATABASE_URL: adminUrl }]) {
-  it.effect(
-    `refuses ${'DATABASE_URL' in environment ? 'an administrator in the runtime slot' : 'an admin-only configuration'}`,
-    () =>
-      Effect.gen(function* refusesAdministrativeReader() {
-        const failure = yield* loadReleaseAccessDatabaseConfiguration(ConfigProvider.fromUnknown(environment)).pipe(
-          Effect.flip,
-        );
-        expect(Predicate.isTagged(failure, 'ReleaseAccessVerificationError')).toBe(true);
-        expect(failure.reason).not.toContain('fixture-admin');
-      }).pipe(Effect.provide(NodeServices.layer)),
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('loads the enrolled runtime identity even when the publication administrator is configured', () =>
+    Effect.gen(function* runtimeReaderIdentity() {
+      const configuration = yield* loadReleaseAccessDatabaseConfiguration(
+        ConfigProvider.fromUnknown({ DATABASE_ADMIN_URL: adminUrl, DATABASE_URL: runtimeUrl }),
+      );
+      expect(configuration.expectedRole).toBe(SHARED_RUNTIME_IDENTITY.role);
+      expect(configuration.connectionString).toBe(runtimeUrl);
+    }),
   );
-}
+
+  suite.effect('does not require administrative credentials for the scoped intent reader', () =>
+    Effect.gen(function* independentRuntimeReader() {
+      const configuration = yield* loadReleaseAccessDatabaseConfiguration(
+        ConfigProvider.fromUnknown({ DATABASE_URL: runtimeUrl }),
+      );
+      expect(configuration.expectedRole).toBe(SHARED_RUNTIME_IDENTITY.role);
+      expect(configuration.connectionString).toBe(runtimeUrl);
+    }),
+  );
+
+  for (const environment of [{ DATABASE_ADMIN_URL: adminUrl }, { DATABASE_URL: adminUrl }]) {
+    suite.effect(
+      `refuses ${'DATABASE_URL' in environment ? 'an administrator in the runtime slot' : 'an admin-only configuration'}`,
+      () =>
+        Effect.gen(function* refusesAdministrativeReader() {
+          const failure = yield* loadReleaseAccessDatabaseConfiguration(ConfigProvider.fromUnknown(environment)).pipe(
+            Effect.flip,
+          );
+          expect(Predicate.isTagged(failure, 'ReleaseAccessVerificationError')).toBe(true);
+          expect(failure.reason).not.toContain('fixture-admin');
+        }),
+    );
+  }
+});

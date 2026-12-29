@@ -12,7 +12,7 @@ import {
 import { OwnerExecutionOutcomeSchema, PrivacyMeasureHandoffSchema } from '@app/privacy/domain/privacy-measure-handoff';
 import type { OwnerExecutionOutcome } from '@app/privacy/domain/privacy-measure-handoff';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Fiber, Layer, Option, Schema } from 'effect';
+import { Effect, Fiber, Option, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import { SymmyJobPrivacyExecutionReceiptSchema } from '../../shared/domain/symmy-job-privacy-execution.ts';
@@ -145,15 +145,9 @@ const reportThroughDeclaredHttp = (
       Effect.flatMap(Schema.decodeUnknownEffect(Schema.toType(OwnerExecutionOutcomeSchema))),
       Effect.asVoid,
       Effect.catchIf(symmyJobPrivacyOutcomeAlreadyRecorded, () => Effect.void),
-      Effect.provide(
-        FetchHttpClient.layer.pipe(
-          Layer.provide(
-            Layer.succeed(
-              FetchHttpClient.Fetch,
-              async () => new Response(body, { headers: { 'content-type': contentType }, status }),
-            ),
-          ),
-        ),
+      Effect.provideService(
+        FetchHttpClient.Fetch,
+        async () => new Response(body, { headers: { 'content-type': contentType }, status }),
       ),
     );
   });
@@ -169,16 +163,16 @@ const harness = Effect.gen(function* fixture() {
   const reports: OwnerExecutionOutcome[] = [];
   const gateway: SymmyJobPrivacyDispatchGatewayService = {
     execute: (input, claimed) =>
-      Effect.sync(() => {
+      Effect.gen(function* execute() {
         expect(input).toBe(handoff);
         expect(claimed.originatorInvocationId).toBe(raw.originatorInvocationId);
         events.push('execute');
         receipt = Option.some(
-          Schema.decodeUnknownSync(SymmyJobPrivacyExecutionReceiptSchema)({
+          yield* Schema.decodeUnknownEffect(SymmyJobPrivacyExecutionReceiptSchema)({
             actionInvocationId: jobId,
             handoffFingerprint: fingerprint,
             outcome: next,
-          }),
+          }).pipe(Effect.orDie),
         );
         return next;
       }),
@@ -226,147 +220,159 @@ const harness = Effect.gen(function* fixture() {
   };
 });
 
-it.effect('executes a missing receipt once and reports the authoritative outcome', () =>
-  Effect.gen(function* firstDelivery() {
-    const state = yield* harness;
-    yield* state.run();
-    expect(state.events).toEqual(['load', 'execute', 'report']);
-    expect(state.reports).toEqual([outcome('SUCCEEDED')]);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('reconciles a lost report acknowledgement without another owner mutation', () =>
-  Effect.gen(function* restart() {
-    const state = yield* harness;
-    state.setFailure(true);
-    expect(yield* state.run().pipe(Effect.flip)).toMatchObject({ code: 'privacy_dispatch_gateway_unavailable' });
-    state.setFailure(false);
-    yield* state.run(attestOutboxWorkerHandlerContext({ ...raw, attemptNumber: 2 }));
-    expect(state.events).toEqual(['load', 'execute', 'report', 'load', 'report']);
-    expect(state.reports).toEqual([outcome('SUCCEEDED'), outcome('SUCCEEDED')]);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('rechecks a blocked receipt on a new redrive claim even when its attempt budget resets', () =>
-  Effect.gen(function* holdThenRetry() {
-    const state = yield* harness;
-    state.setNext(outcome('BLOCKED'));
-    expect(yield* state.run().pipe(Effect.flip)).toMatchObject({ code: 'privacy_dispatch_work_unresolved' });
-    state.setReplay(true);
-    state.setNext(outcome('SUCCEEDED', 2));
-    yield* state.run(attestOutboxWorkerHandlerContext({ ...raw, claimId: 'worker:redriven-claim' }));
-    expect(state.events).toEqual(['load', 'execute', 'report', 'load', 'report', 'execute', 'report']);
-    expect(state.reports.map(({ status }) => status)).toEqual(['BLOCKED', 'BLOCKED', 'SUCCEEDED']);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('refuses a changed immutable handoff fingerprint before reporting or execution', () =>
-  Effect.gen(function* changedReceipt() {
-    const state = yield* harness;
-    state.setReceipt({ actionInvocationId: jobId, handoffFingerprint: 'b'.repeat(64), outcome: outcome('SUCCEEDED') });
-    expect(yield* state.run().pipe(Effect.flip)).toMatchObject({ code: 'privacy_dispatch_receipt_conflict' });
-    expect(state.events).toEqual(['load']);
-    expect(state.reports).toEqual([]);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('refuses a spoofed decision or resource partition before reporting', () =>
-  Effect.gen(function* badOutcome() {
-    const state = yield* harness;
-    state.setNext({ ...outcome('SUCCEEDED'), sourceDecisionRef: 'different-decision' });
-    expect(yield* state.run().pipe(Effect.flip)).toMatchObject({ code: 'privacy_dispatch_receipt_conflict' });
-    expect(state.reports).toEqual([]);
-    const other = yield* harness;
-    other.setNext({ ...outcome('SUCCEEDED'), includedResourceRefs: [resource], remainingResourceRefs: [resource] });
-    expect(yield* other.run().pipe(Effect.flip)).toMatchObject({ code: 'privacy_dispatch_receipt_conflict' });
-    expect(other.reports).toEqual([]);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('requires an exact native claim and ignores another owner subscriber', () =>
-  Effect.gen(function* contextBoundary() {
-    const state = yield* harness;
-    expect(yield* state.run(raw).pipe(Effect.flip)).toMatchObject({ code: 'privacy_dispatch_context_invalid' });
-    expect(
-      yield* state
-        .run(attestOutboxWorkerHandlerContext({ ...raw, producerModuleKey: 'party.registry' }))
-        .pipe(Effect.flip),
-    ).toMatchObject({ code: 'privacy_dispatch_context_invalid' });
-    expect(state.events).toEqual([]);
-    const ignored: SymmyJobPrivacyDispatchGatewayService = {
-      execute: () => Effect.die('Foreign owner must not execute'),
-      load: () => Effect.die('Foreign owner must not load'),
-      report: () => Effect.die('Foreign owner must not report'),
-    };
-    yield* handleSymmyJobPrivacyDispatch({ handoff: { ...handoff, owningCapability: 'party.registry' } }, raw).pipe(
-      Effect.provideService(SymmyJobPrivacyDispatchGateway, ignored),
-    );
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('keeps one native claim key stable and gives a redrive a fresh opaque execution key', () =>
-  Effect.gen(function* claimIdentity() {
-    const first = yield* symmyJobPrivacyDispatchCommandKey(handoff, context);
-    const repeated = yield* symmyJobPrivacyDispatchCommandKey(handoff, context);
-    const redriven = yield* symmyJobPrivacyDispatchCommandKey(
-      handoff,
-      attestOutboxWorkerHandlerContext({ ...raw, claimId: 'worker:redriven-claim' }),
-    );
-    expect(first).toBe(repeated);
-    expect(redriven).not.toBe(first);
-    expect(first.length).toBeLessThan(200);
-    expect(first).not.toContain(handoff.idempotencyKey);
-    expect(first).not.toContain(raw.claimId);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect(
-  'acknowledges a saved report replay or an exact already-committed report and preserves conflict uncertainty',
-  () =>
-    Effect.gen(function* exactCommittedReport() {
-      yield* reportThroughDeclaredHttp(savedReportReply(outcome('BLOCKED')), outcome('BLOCKED'));
-      // Only a report committed before Core saved replies still answers a replay with 409 AlreadyCommitted.
-      yield* reportThroughDeclaredHttp(problemReply(replayedReport), outcome('BLOCKED'));
-      const hashConflict = RecordOwnerExecutionOutcomeActionConflictProblemSchema.make({
-        code: 'action_request_hash_conflict',
-        detail: 'The request hash differs.',
-        status: 409,
-        title: 'Action conflict',
-        type: 'https://ontos.dev/problems/action-conflict',
-      });
-      const conflict = yield* reportThroughDeclaredHttp(problemReply(hashConflict), outcome('BLOCKED')).pipe(
-        Effect.flip,
-      );
-      expect(Schema.is(RecordOwnerExecutionOutcomeActionConflictProblemSchema)(conflict)).toBe(true);
-      const indeterminate = RecordOwnerExecutionOutcomeActionCommitIndeterminateProblemSchema.make({
-        detail: 'Resolve the original commit.',
-        invocationId: replayedReport.invocationId,
-        resolution: 'RESOLVE_COMMIT',
-        retryCommand: false,
-        status: 503,
-        title: 'Commit unresolved',
-        type: 'https://ontos.dev/problems/action-commit-indeterminate',
-      });
-      const uncertain = yield* reportThroughDeclaredHttp(problemReply(indeterminate), outcome('BLOCKED')).pipe(
-        Effect.flip,
-      );
-      expect(Schema.is(RecordOwnerExecutionOutcomeActionCommitIndeterminateProblemSchema)(uncertain)).toBe(true);
-      expect(symmyJobPrivacyOutcomeAlreadyRecorded({ code: 'action_already_committed', status: 409 })).toBe(false);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('executes a missing receipt once and reports the authoritative outcome', () =>
+    Effect.gen(function* firstDelivery() {
+      const state = yield* harness;
+      yield* state.run();
+      expect(state.events).toEqual(['load', 'execute', 'report']);
+      expect(state.reports).toEqual([outcome('SUCCEEDED')]);
     }),
-);
+  );
 
-it.effect('neither executes retention nor writes a report when the host cannot fingerprint the handoff', () =>
-  Effect.gen(function* noUnverifiedDispatch() {
-    const fixture = yield* harness;
-    for (const host of [
-      webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
-      webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
-    ]) {
-      const fiber = yield* fixture.run().pipe(Effect.provide(WebCrypto.layer(host)), Effect.flip, Effect.forkChild);
-      yield* TestClock.adjust('5 seconds');
-      expect((yield* Fiber.join(fiber)).code).toBe('privacy_execution_unavailable');
-    }
-    expect(fixture.events).not.toContain('execute');
-    expect(fixture.reports).toEqual([]);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('reconciles a lost report acknowledgement without another owner mutation', () =>
+    Effect.gen(function* restart() {
+      const state = yield* harness;
+      state.setFailure(true);
+      expect(yield* state.run().pipe(Effect.flip)).toMatchObject({ code: 'privacy_dispatch_gateway_unavailable' });
+      state.setFailure(false);
+      yield* state.run(attestOutboxWorkerHandlerContext({ ...raw, attemptNumber: 2 }));
+      expect(state.events).toEqual(['load', 'execute', 'report', 'load', 'report']);
+      expect(state.reports).toEqual([outcome('SUCCEEDED'), outcome('SUCCEEDED')]);
+    }),
+  );
+
+  suite.effect('rechecks a blocked receipt on a new redrive claim even when its attempt budget resets', () =>
+    Effect.gen(function* holdThenRetry() {
+      const state = yield* harness;
+      state.setNext(outcome('BLOCKED'));
+      expect(yield* state.run().pipe(Effect.flip)).toMatchObject({ code: 'privacy_dispatch_work_unresolved' });
+      state.setReplay(true);
+      state.setNext(outcome('SUCCEEDED', 2));
+      yield* state.run(attestOutboxWorkerHandlerContext({ ...raw, claimId: 'worker:redriven-claim' }));
+      expect(state.events).toEqual(['load', 'execute', 'report', 'load', 'report', 'execute', 'report']);
+      expect(state.reports.map(({ status }) => status)).toEqual(['BLOCKED', 'BLOCKED', 'SUCCEEDED']);
+    }),
+  );
+
+  suite.effect('refuses a changed immutable handoff fingerprint before reporting or execution', () =>
+    Effect.gen(function* changedReceipt() {
+      const state = yield* harness;
+      state.setReceipt({
+        actionInvocationId: jobId,
+        handoffFingerprint: 'b'.repeat(64),
+        outcome: outcome('SUCCEEDED'),
+      });
+      expect(yield* state.run().pipe(Effect.flip)).toMatchObject({ code: 'privacy_dispatch_receipt_conflict' });
+      expect(state.events).toEqual(['load']);
+      expect(state.reports).toEqual([]);
+    }),
+  );
+
+  suite.effect('refuses a spoofed decision or resource partition before reporting', () =>
+    Effect.gen(function* badOutcome() {
+      const state = yield* harness;
+      state.setNext({ ...outcome('SUCCEEDED'), sourceDecisionRef: 'different-decision' });
+      expect(yield* state.run().pipe(Effect.flip)).toMatchObject({ code: 'privacy_dispatch_receipt_conflict' });
+      expect(state.reports).toEqual([]);
+      const other = yield* harness;
+      other.setNext({ ...outcome('SUCCEEDED'), includedResourceRefs: [resource], remainingResourceRefs: [resource] });
+      expect(yield* other.run().pipe(Effect.flip)).toMatchObject({ code: 'privacy_dispatch_receipt_conflict' });
+      expect(other.reports).toEqual([]);
+    }),
+  );
+
+  suite.effect('requires an exact native claim and ignores another owner subscriber', () =>
+    Effect.gen(function* contextBoundary() {
+      const state = yield* harness;
+      expect(yield* state.run(raw).pipe(Effect.flip)).toMatchObject({ code: 'privacy_dispatch_context_invalid' });
+      expect(
+        yield* state
+          .run(attestOutboxWorkerHandlerContext({ ...raw, producerModuleKey: 'party.registry' }))
+          .pipe(Effect.flip),
+      ).toMatchObject({ code: 'privacy_dispatch_context_invalid' });
+      expect(state.events).toEqual([]);
+      const ignored: SymmyJobPrivacyDispatchGatewayService = {
+        execute: () => Effect.die('Foreign owner must not execute'),
+        load: () => Effect.die('Foreign owner must not load'),
+        report: () => Effect.die('Foreign owner must not report'),
+      };
+      yield* handleSymmyJobPrivacyDispatch({ handoff: { ...handoff, owningCapability: 'party.registry' } }, raw).pipe(
+        Effect.provideService(SymmyJobPrivacyDispatchGateway, ignored),
+      );
+    }),
+  );
+
+  suite.effect('keeps one native claim key stable and gives a redrive a fresh opaque execution key', () =>
+    Effect.gen(function* claimIdentity() {
+      const first = yield* symmyJobPrivacyDispatchCommandKey(handoff, context);
+      const repeated = yield* symmyJobPrivacyDispatchCommandKey(handoff, context);
+      const redriven = yield* symmyJobPrivacyDispatchCommandKey(
+        handoff,
+        attestOutboxWorkerHandlerContext({ ...raw, claimId: 'worker:redriven-claim' }),
+      );
+      expect(first).toBe(repeated);
+      expect(redriven).not.toBe(first);
+      expect(first.length).toBeLessThan(200);
+      expect(first).not.toContain(handoff.idempotencyKey);
+      expect(first).not.toContain(raw.claimId);
+    }),
+  );
+});
+
+it.layer(FetchHttpClient.layer)((suite) => {
+  suite.effect(
+    'acknowledges a saved report replay or an exact already-committed report and preserves conflict uncertainty',
+    () =>
+      Effect.gen(function* exactCommittedReport() {
+        yield* reportThroughDeclaredHttp(savedReportReply(outcome('BLOCKED')), outcome('BLOCKED'));
+        // Only a report committed before Core saved replies still answers a replay with 409 AlreadyCommitted.
+        yield* reportThroughDeclaredHttp(problemReply(replayedReport), outcome('BLOCKED'));
+        const hashConflict = RecordOwnerExecutionOutcomeActionConflictProblemSchema.make({
+          code: 'action_request_hash_conflict',
+          detail: 'The request hash differs.',
+          status: 409,
+          title: 'Action conflict',
+          type: 'https://ontos.dev/problems/action-conflict',
+        });
+        const conflict = yield* reportThroughDeclaredHttp(problemReply(hashConflict), outcome('BLOCKED')).pipe(
+          Effect.flip,
+        );
+        expect(Schema.is(RecordOwnerExecutionOutcomeActionConflictProblemSchema)(conflict)).toBe(true);
+        const indeterminate = RecordOwnerExecutionOutcomeActionCommitIndeterminateProblemSchema.make({
+          detail: 'Resolve the original commit.',
+          invocationId: replayedReport.invocationId,
+          resolution: 'RESOLVE_COMMIT',
+          retryCommand: false,
+          status: 503,
+          title: 'Commit unresolved',
+          type: 'https://ontos.dev/problems/action-commit-indeterminate',
+        });
+        const uncertain = yield* reportThroughDeclaredHttp(problemReply(indeterminate), outcome('BLOCKED')).pipe(
+          Effect.flip,
+        );
+        expect(Schema.is(RecordOwnerExecutionOutcomeActionCommitIndeterminateProblemSchema)(uncertain)).toBe(true);
+        expect(symmyJobPrivacyOutcomeAlreadyRecorded({ code: 'action_already_committed', status: 409 })).toBe(false);
+      }),
+  );
+});
+
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('neither executes retention nor writes a report when the host cannot fingerprint the handoff', () =>
+    Effect.gen(function* noUnverifiedDispatch() {
+      const fixture = yield* harness;
+      for (const host of [
+        webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
+        webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
+      ]) {
+        const fiber = yield* fixture
+          .run()
+          .pipe(Effect.provideService(WebCrypto.WebCrypto, host), Effect.flip, Effect.forkChild);
+        yield* TestClock.adjust('5 seconds');
+        expect((yield* Fiber.join(fiber)).code).toBe('privacy_execution_unavailable');
+      }
+      expect(fixture.events).not.toContain('execute');
+      expect(fixture.reports).toEqual([]);
+    }),
+  );
+});

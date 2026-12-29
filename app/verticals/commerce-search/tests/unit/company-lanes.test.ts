@@ -67,7 +67,7 @@ it.effect('a lane reaches only the coverage build of its own audience, its conti
     const calls: string[] = [];
     const guest = audienceCoverage(recordingCalls(calls), guestSlice);
     const company = audienceCoverage(recordingCalls(calls), sliceA);
-    const seal = Schema.decodeUnknownSync(GuestCoverageBuildRequestSchema)({
+    const seal = yield* Schema.decodeUnknownEffect(GuestCoverageBuildRequestSchema)({
       buildId,
       catalogBasis: 'catalog-1',
       pageCount: 1,

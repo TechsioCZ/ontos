@@ -184,8 +184,10 @@ const makeScenario = Effect.fn('ProtectionIntentReplay.makeScenario')(function* 
       Layer.provideMerge(Reactivity.layer),
     ),
   );
-  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(databaseServices));
-  const admin = yield* makeWithDefaults({ relations: inventoryRelations }).pipe(Effect.provide(databaseServices));
+  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provideContext(databaseServices));
+  const admin = yield* makeWithDefaults({ relations: inventoryRelations }).pipe(
+    Effect.provideContext(databaseServices),
+  );
   const filesystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const temporary = yield* filesystem.makeTempDirectoryScoped({ prefix: 'ontos-protection-intent-empty-' });
@@ -393,7 +395,7 @@ const makeScenario = Effect.fn('ProtectionIntentReplay.makeScenario')(function* 
         }),
       'required',
     )
-    .pipe(Effect.provide(fixture.layer));
+    .pipe(Effect.provideContext(yield* Layer.build(fixture.layer)));
   const payload = {
     confirmationRef: confirmation.ref,
     effectId: ReservationAuthorityEffectIdSchema.make('protection:native-retry'),
@@ -417,7 +419,7 @@ const makeScenario = Effect.fn('ProtectionIntentReplay.makeScenario')(function* 
             )
         : Effect.succeed('unavailable' as const),
   });
-  const layer = fixture.layer.pipe(Layer.provide(ownerAuthorization));
+  const runtime = yield* Layer.build(fixture.layer.pipe(Layer.provide(ownerAuthorization)));
   const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
   yield* fixture.grantResourceAccess(protection.ref, fixture.manager.principalId, 'writer');
   const clock = yield* TestClock.make();
@@ -428,7 +430,7 @@ const makeScenario = Effect.fn('ProtectionIntentReplay.makeScenario')(function* 
       principal,
       registration: establishCommitmentProtectionAction,
       transport: { correlationId: `protection-${key}`, idempotencyKey: key },
-    }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, clock));
+    }).pipe(Effect.provideContext(runtime), Effect.provideService(Clock.Clock, clock));
   const observe = () =>
     fixture
       .prepareOwner(
@@ -442,7 +444,7 @@ const makeScenario = Effect.fn('ProtectionIntentReplay.makeScenario')(function* 
           ),
         'required',
       )
-      .pipe(Effect.provide(layer));
+      .pipe(Effect.provideContext(runtime));
   const originalRequest = () =>
     observe().pipe(
       Effect.map(({ ledger }) => {
@@ -494,7 +496,7 @@ const makeScenario = Effect.fn('ProtectionIntentReplay.makeScenario')(function* 
         });
         return executePrepared(execution, ownerIdentity, request);
       }, 'required')
-      .pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, clock));
+      .pipe(Effect.provideContext(runtime), Effect.provideService(Clock.Clock, clock));
   const tamperOriginal = (request: CommitmentProtectionEffectRequest) =>
     fixture
       .prepareOwner(
@@ -521,7 +523,7 @@ const makeScenario = Effect.fn('ProtectionIntentReplay.makeScenario')(function* 
           }),
         'required',
       )
-      .pipe(Effect.provide(layer));
+      .pipe(Effect.provideContext(runtime));
   return {
     calls,
     clock,
@@ -529,19 +531,19 @@ const makeScenario = Effect.fn('ProtectionIntentReplay.makeScenario')(function* 
     execute,
     fixture,
     invoke,
-    layer,
     observe,
     originalRequest,
     payload,
     principal,
+    runtime,
     tamperOriginal,
   };
 });
 
-it.live(
-  'real Action factory replays committed pending intent under a new key and preserves same-key, race and rollback boundaries',
-  () =>
-    Effect.scoped(
+it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'real Action factory replays committed pending intent under a new key and preserves same-key, race and rollback boundaries',
+    () =>
       Effect.gen(function* pendingReplay() {
         const scenario = yield* makeScenario();
         // v2: the one access gate decides the establish capability (O67-Q2), so a principal it does
@@ -553,14 +555,14 @@ it.live(
           principal: { ...refused.fixture.denied, legalEntityId: refused.fixture.legalEntityId },
           registration: establishCommitmentProtectionAction,
           transport: { correlationId: 'protection-denied', idempotencyKey: 'denied' },
-        }).pipe(Effect.provide(refused.layer), Effect.flip);
+        }).pipe(Effect.provideContext(refused.runtime), Effect.flip);
         expect(Predicate.isTagged(denied, 'ActionPermissionDenied')).toBe(true);
         const missingResourcePermission = yield* runAction({
           payload: refused.payload,
           principal: refused.fixture.legalEntityOnly,
           registration: establishCommitmentProtectionAction,
           transport: { correlationId: 'protection-missing-resource', idempotencyKey: 'missing-resource' },
-        }).pipe(Effect.provide(refused.layer), Effect.flip);
+        }).pipe(Effect.provideContext(refused.runtime), Effect.flip);
         expect(Predicate.isTagged(missingResourcePermission, 'ActionPermissionDenied')).toBe(true);
         expect((yield* refused.observe()).ledger).toEqual([]);
         expect((yield* refused.fixture.evidence(refused.coreEvidenceExecutor)).outbox).toEqual([]);
@@ -585,52 +587,50 @@ it.live(
         expect(evidence.outbox.filter((message) => message.topic === topic)).toHaveLength(1);
         expect(evidence.invocations.filter((invocation) => invocation.status === 'succeeded')).toHaveLength(4);
       }),
-    ).pipe(Effect.provide(nativeServices)),
-);
+  );
 
-it.live('indeterminate and successful original effects survive fresh invocation and expiry without redispatch', () =>
-  Effect.scoped(
-    Effect.gen(function* terminalReplay() {
-      const scenario = yield* makeScenario();
-      yield* scenario.invoke('original');
-      const request = yield* scenario.originalRequest();
-      yield* scenario.execute(request);
-      const indeterminate = yield* scenario.observe();
-      expect(indeterminate.ledger).toMatchObject([{ currentState: 'INDETERMINATE' }]);
-      const invalidResolution = yield* scenario.tamperOriginal(request).pipe(Effect.flip);
-      assert(Schema.is(ScopedRoutineInvocationError)(invalidResolution));
-      expect(invalidResolution.code).toBe('scoped_routine_invocation_failed');
-      expect(invalidResolution.ownerModuleKey).toBe('commerce.inventory');
-      expect(invalidResolution.routineKey).toBe('inventory.finalize-commitment-protection-for-worker');
-      expect(invalidResolution.postgresCode).toEqual(Option.some('23514'));
-      expect(invalidResolution.constraint).toEqual(
-        Option.some('inventory_commitment_protection_worker_finalization_ck'),
-      );
-      expect(yield* scenario.observe()).toEqual(indeterminate);
-      yield* scenario.clock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(laterAt)));
-      const uncertainReplay = yield* scenario.invoke('uncertain-replay');
-      expect(Predicate.isTagged(uncertainReplay, 'INDETERMINATE')).toBe(true);
-      expect(uncertainReplay.replayed).toBe(true);
-      expect(yield* scenario.observe()).toEqual(indeterminate);
-      yield* scenario.execute(request);
-      const succeeded = yield* scenario.observe();
-      expect(succeeded.ledger).toMatchObject([{ currentState: 'SUCCEEDED' }]);
-      const protectedReplay = yield* scenario.invoke('terminal-replay');
-      expect(Predicate.isTagged(protectedReplay, 'PROTECTED')).toBe(true);
-      expect(protectedReplay.replayed).toBe(true);
-      expect(yield* scenario.observe()).toEqual(succeeded);
-      expect(yield* scenario.calls.pipe(Ref.get)).toBe(1);
-      expect(
-        (yield* scenario.fixture.evidence(scenario.coreEvidenceExecutor)).outbox.filter(
-          (message) => message.topic === topic,
-        ),
-      ).toHaveLength(1);
-    }),
-  ).pipe(Effect.provide(nativeServices)),
-);
+  suite.effect(
+    'indeterminate and successful original effects survive fresh invocation and expiry without redispatch',
+    () =>
+      Effect.gen(function* terminalReplay() {
+        const scenario = yield* makeScenario();
+        yield* scenario.invoke('original');
+        const request = yield* scenario.originalRequest();
+        yield* scenario.execute(request);
+        const indeterminate = yield* scenario.observe();
+        expect(indeterminate.ledger).toMatchObject([{ currentState: 'INDETERMINATE' }]);
+        const invalidResolution = yield* scenario.tamperOriginal(request).pipe(Effect.flip);
+        assert(Schema.is(ScopedRoutineInvocationError)(invalidResolution));
+        expect(invalidResolution.code).toBe('scoped_routine_invocation_failed');
+        expect(invalidResolution.ownerModuleKey).toBe('commerce.inventory');
+        expect(invalidResolution.routineKey).toBe('inventory.finalize-commitment-protection-for-worker');
+        expect(invalidResolution.postgresCode).toEqual(Option.some('23514'));
+        expect(invalidResolution.constraint).toEqual(
+          Option.some('inventory_commitment_protection_worker_finalization_ck'),
+        );
+        expect(yield* scenario.observe()).toEqual(indeterminate);
+        yield* scenario.clock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(laterAt)));
+        const uncertainReplay = yield* scenario.invoke('uncertain-replay');
+        expect(Predicate.isTagged(uncertainReplay, 'INDETERMINATE')).toBe(true);
+        expect(uncertainReplay.replayed).toBe(true);
+        expect(yield* scenario.observe()).toEqual(indeterminate);
+        yield* scenario.execute(request);
+        const succeeded = yield* scenario.observe();
+        expect(succeeded.ledger).toMatchObject([{ currentState: 'SUCCEEDED' }]);
+        const protectedReplay = yield* scenario.invoke('terminal-replay');
+        expect(Predicate.isTagged(protectedReplay, 'PROTECTED')).toBe(true);
+        expect(protectedReplay.replayed).toBe(true);
+        expect(yield* scenario.observe()).toEqual(succeeded);
+        expect(yield* scenario.calls.pipe(Ref.get)).toBe(1);
+        expect(
+          (yield* scenario.fixture.evidence(scenario.coreEvidenceExecutor)).outbox.filter(
+            (message) => message.topic === topic,
+          ),
+        ).toHaveLength(1);
+      }),
+  );
 
-it.live('a definitely rolled back first Action does not become an original committed effect', () =>
-  Effect.scoped(
+  suite.effect('a definitely rolled back first Action does not become an original committed effect', () =>
     Effect.gen(function* rollbackFirstProtection() {
       const scenario = yield* makeScenario();
       scenario.fixture.faultNextTransaction('rollback');
@@ -647,11 +647,9 @@ it.live('a definitely rolled back first Action does not become an original commi
         ),
       ).toHaveLength(1);
     }),
-  ).pipe(Effect.provide(nativeServices)),
-);
+  );
 
-it.live('two concurrent genuine first Actions commit one original effect and dispatch', () =>
-  Effect.scoped(
+  suite.effect('two concurrent genuine first Actions commit one original effect and dispatch', () =>
     Effect.gen(function* concurrentFirstProtection() {
       const scenario = yield* makeScenario();
       const results = yield* Effect.all([scenario.invoke('first-a'), scenario.invoke('first-b')], { concurrency: 2 });
@@ -666,5 +664,5 @@ it.live('two concurrent genuine first Actions commit one original effect and dis
         ),
       ).toHaveLength(1);
     }),
-  ).pipe(Effect.provide(nativeServices)),
-);
+  );
+});

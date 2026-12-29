@@ -28,30 +28,6 @@ const crypto = Layer.mergeAll(
   Digest.layerWebCrypto,
 );
 
-/** The real relay over a scripted portal: the backend's session route, the foundation's relay and a scripted wire. */
-const worldOf = (...answers: readonly Response[]) => {
-  const next = { index: 0 };
-  const network = fakeNetwork([
-    [
-      () => true,
-      (): Response => {
-        const answer = answers[Math.min(next.index, answers.length - 1)] ?? new Response(null, { status: 599 });
-        next.index += 1;
-        return answer.clone();
-      },
-    ],
-  ]);
-  const connection = Layer.effect(StorefrontConnection, StorefrontDeployment).pipe(
-    Layer.provide(referenceDeployment()),
-  );
-  const layer = PortalSessionRelay.layer.pipe(
-    Layer.provideMerge(Layer.succeed(PortalAuthEndpoint, { baseUrl: Option.some(PORTAL) })),
-    Layer.provideMerge(CsrfTokens.connectionLayer),
-    Layer.provideMerge(Layer.mergeAll(network.layer, connection, crypto, Layer.succeed(StorefrontSecurity, {}))),
-  );
-  return { layer, network };
-};
-
 const portalAnswer = (status: number, body: Parameters<typeof json>[1]) => {
   const headers = new Headers({ 'content-type': 'application/json' });
   headers.append('set-cookie', `${PORTAL_COOKIE}; Path=/; HttpOnly`);
@@ -83,16 +59,47 @@ const send = (method: string, token: string, body: string | null, cookies = '', 
 
 const credentials = JSON.stringify({ email: 'jana@example.test', password: PASSWORD });
 const answerFor = (request: Request) => Effect.map(answerSessionBff(request), Option.getOrThrow);
+
+/** The real relay over a scripted portal: the backend's session route, the foundation's relay and a scripted wire. */
+const worldOf = (...answers: readonly Response[]) => {
+  const next = { index: 0 };
+  const network = fakeNetwork([
+    [
+      () => true,
+      (): Response => {
+        const answer = answers[Math.min(next.index, answers.length - 1)] ?? new Response(null, { status: 599 });
+        next.index += 1;
+        return answer.clone();
+      },
+    ],
+  ]);
+  const connection = Layer.effect(StorefrontConnection, StorefrontDeployment).pipe(
+    Layer.provide(referenceDeployment()),
+  );
+  const layer = PortalSessionRelay.layer.pipe(
+    Layer.provideMerge(Layer.succeed(PortalAuthEndpoint, { baseUrl: Option.some(PORTAL) })),
+    Layer.provideMerge(CsrfTokens.connectionLayer),
+    Layer.provideMerge(Layer.mergeAll(network.layer, connection, crypto, Layer.succeed(StorefrontSecurity, {}))),
+  );
+  return Layer.build(layer).pipe(
+    Effect.map((services) => ({
+      answerFor: (request: Request) => answerFor(request).pipe(Effect.provideContext(services)),
+      network,
+      tokenOf: (cookies?: string) => tokenOf(cookies).pipe(Effect.provideContext(services)),
+    })),
+  );
+};
+
 const setCookies = (response: Response) => response.headers.getSetCookie();
 
 it.effect(
   'signs the visitor in through the portal with one call and keeps the session in an HttpOnly cookie only',
-  () => {
-    const world = worldOf(portalAnswer(200, created));
-    return Effect.gen(function* signedIn() {
+  () =>
+    Effect.gen(function* signedIn() {
+      const world = yield* worldOf(portalAnswer(200, created));
       const guest = `${GUEST_COOKIE}=${encodeURIComponent(GUEST)}`;
-      const token = yield* tokenOf(guest);
-      const response = yield* answerFor(send('POST', token, credentials, guest));
+      const token = yield* world.tokenOf(guest);
+      const response = yield* world.answerFor(send('POST', token, credentials, guest));
       expect(response.status).toBe(200);
       expect(JSON.parse(yield* textOf(response))).toEqual({ outcome: 'SIGNED_IN' });
       expect(world.network.seen).toHaveLength(1);
@@ -112,42 +119,41 @@ it.effect(
       const text = yield* textOf(response);
       expect(text).not.toContain('token-value');
       expect(text).not.toContain(PASSWORD);
-    }).pipe(Effect.provide(world.layer));
-  },
+    }),
 );
 
-it.effect('a new sign-in leaves nothing to tell of the session that ended before it', () => {
-  const world = worldOf(portalAnswer(200, created));
-  return Effect.gen(function* signedInAgain() {
+it.effect('a new sign-in leaves nothing to tell of the session that ended before it', () =>
+  Effect.gen(function* signedInAgain() {
+    const world = yield* worldOf(portalAnswer(200, created));
     const ended = '__Host-ontos-session-ended=1';
-    const response = yield* answerFor(send('POST', yield* tokenOf(ended), credentials, ended));
+    const response = yield* world.answerFor(send('POST', yield* world.tokenOf(ended), credentials, ended));
     expect(response.status).toBe(200);
     expect(setCookies(response).join('\n')).toContain('__Host-ontos-session-ended=; Max-Age=0');
-  }).pipe(Effect.provide(world.layer));
-});
+  }),
+);
 
 for (const [name, answer, status, reason] of [
   ['wrong credentials', json(401, { code: 'authentication_failed', status: 401 }), 401, 'AUTHENTICATION_FAILED'],
   ['a disabled account', json(403, { code: 'account_disabled', status: 403 }), 403, 'ACCOUNT_DISABLED'],
   ['a second factor', portalAnswer(200, { methods: [], outcome: 'MFA_REQUIRED' }), 403, 'MFA_NOT_SUPPORTED'],
 ] as const) {
-  it.effect(`refuses ${name} as the customer's to act on and keeps no session`, () => {
-    const world = worldOf(answer);
-    return Effect.gen(function* refused() {
-      const token = yield* tokenOf();
-      const response = yield* answerFor(send('POST', token, credentials));
+  it.effect(`refuses ${name} as the customer's to act on and keeps no session`, () =>
+    Effect.gen(function* refused() {
+      const world = yield* worldOf(answer);
+      const token = yield* world.tokenOf();
+      const response = yield* world.answerFor(send('POST', token, credentials));
       expect(response.status).toBe(status);
       expect(JSON.parse(yield* textOf(response))).toEqual({ outcome: 'REFUSED', reason });
       expect(setCookies(response)).toEqual([]);
-    }).pipe(Effect.provide(world.layer));
-  });
+    }),
+  );
 }
 
-it.effect('tells a throttled customer how long to wait, in the answer and in Retry-After', () => {
-  const world = worldOf(json(429, { code: 'rate_limited', retryAfterSeconds: 30, status: 429 }));
-  return Effect.gen(function* throttled() {
-    const token = yield* tokenOf();
-    const response = yield* answerFor(send('POST', token, credentials));
+it.effect('tells a throttled customer how long to wait, in the answer and in Retry-After', () =>
+  Effect.gen(function* throttled() {
+    const world = yield* worldOf(json(429, { code: 'rate_limited', retryAfterSeconds: 30, status: 429 }));
+    const token = yield* world.tokenOf();
+    const response = yield* world.answerFor(send('POST', token, credentials));
     expect(response.status).toBe(429);
     expect(response.headers.get('retry-after')).toBe('30');
     expect(JSON.parse(yield* textOf(response))).toEqual({
@@ -155,24 +161,24 @@ it.effect('tells a throttled customer how long to wait, in the answer and in Ret
       reason: 'RATE_LIMITED',
       retryAfterSeconds: 30,
     });
-  }).pipe(Effect.provide(world.layer));
-});
+  }),
+);
 
-it.effect('answers 503 when the portal cannot be used and keeps no session', () => {
-  const world = worldOf(json(503, { code: 'authentication_unavailable', status: 503 }));
-  return Effect.gen(function* unavailable() {
-    const token = yield* tokenOf();
-    const response = yield* answerFor(send('POST', token, credentials));
+it.effect('answers 503 when the portal cannot be used and keeps no session', () =>
+  Effect.gen(function* unavailable() {
+    const world = yield* worldOf(json(503, { code: 'authentication_unavailable', status: 503 }));
+    const token = yield* world.tokenOf();
+    const response = yield* world.answerFor(send('POST', token, credentials));
     expect(response.status).toBe(503);
     expect(JSON.parse(yield* textOf(response))).toEqual({ outcome: 'UNAVAILABLE' });
     expect(setCookies(response)).toEqual([]);
-  }).pipe(Effect.provide(world.layer));
-});
+  }),
+);
 
-it.effect('reaches the portal for nothing that is not a sign-in the boundary admitted', () => {
-  const world = worldOf(portalAnswer(200, created));
-  return Effect.gen(function* boundary() {
-    const token = yield* tokenOf();
+it.effect('reaches the portal for nothing that is not a sign-in the boundary admitted', () =>
+  Effect.gen(function* boundary() {
+    const world = yield* worldOf(portalAnswer(200, created));
+    const token = yield* world.tokenOf();
     const strange = [
       send('POST', token, credentials, '', 'https://evil.example.test'),
       send('POST', token, credentials, '', null),
@@ -183,24 +189,24 @@ it.effect('reaches the portal for nothing that is not a sign-in the boundary adm
       send('POST', token, JSON.stringify({ email: 'jana@example.test', password: 'x'.repeat(2000) })),
     ];
     for (const request of strange) {
-      const response = yield* answerFor(request);
+      const response = yield* world.answerFor(request);
       expect(response.status).toBeGreaterThanOrEqual(400);
       expect(setCookies(response)).toEqual([]);
     }
-    const unapprovedHost = yield* answerFor(
+    const unapprovedHost = yield* world.answerFor(
       new Request(`${ORIGIN}${SESSION_PATH}`, { headers: { host: 'evil.example.test' } }),
     );
     expect(unapprovedHost.status).toBe(404);
     expect(world.network.seen).toHaveLength(0);
-  }).pipe(Effect.provide(world.layer));
-});
+  }),
+);
 
-it.effect('signs out with one call of the portal and has the browser forget the customer session only', () => {
-  const world = worldOf(json(200, { outcome: 'SESSION_REVOKED' }));
-  return Effect.gen(function* signedOut() {
+it.effect('signs out with one call of the portal and has the browser forget the customer session only', () =>
+  Effect.gen(function* signedOut() {
+    const world = yield* worldOf(json(200, { outcome: 'SESSION_REVOKED' }));
     const held = `${SESSION_COOKIE}=${encodeURIComponent(PORTAL_COOKIE)}; ${GUEST_COOKIE}=${encodeURIComponent(GUEST)}`;
-    const token = yield* tokenOf(held);
-    const response = yield* answerFor(send('DELETE', token, null, held));
+    const token = yield* world.tokenOf(held);
+    const response = yield* world.answerFor(send('DELETE', token, null, held));
     expect(response.status).toBe(200);
     expect(JSON.parse(yield* textOf(response))).toEqual({ outcome: 'SIGNED_OUT', revoked: true });
     expect(world.network.seen).toHaveLength(1);
@@ -210,49 +216,52 @@ it.effect('signs out with one call of the portal and has the browser forget the 
     expect(others).toEqual([]);
     expect(cleared).toContain(`${SESSION_COOKIE}=;`);
     expect(cleared).toContain('Max-Age=0');
-  }).pipe(Effect.provide(world.layer));
-});
+  }),
+);
 
-it.effect('forgets the session in the browser even when the portal does not confirm the sign-out', () => {
-  const world = worldOf(json(503, { code: 'authentication_unavailable', status: 503 }));
-  return Effect.gen(function* unconfirmed() {
+it.effect('forgets the session in the browser even when the portal does not confirm the sign-out', () =>
+  Effect.gen(function* unconfirmed() {
+    const world = yield* worldOf(json(503, { code: 'authentication_unavailable', status: 503 }));
     const held = `${SESSION_COOKIE}=${encodeURIComponent(PORTAL_COOKIE)}`;
-    const token = yield* tokenOf(held);
-    const response = yield* answerFor(send('DELETE', token, null, held));
+    const token = yield* world.tokenOf(held);
+    const response = yield* world.answerFor(send('DELETE', token, null, held));
     expect(response.status).toBe(200);
     expect(JSON.parse(yield* textOf(response))).toEqual({ outcome: 'SIGNED_OUT', revoked: false });
     expect(setCookies(response).join('\n')).toContain('Max-Age=0');
-  }).pipe(Effect.provide(world.layer));
-});
+  }),
+);
 
-it.effect('says only whether the browser holds a session, and asks the portal nothing', () => {
-  const world = worldOf(portalAnswer(200, created));
-  return Effect.gen(function* state() {
+it.effect('says only whether the browser holds a session, and asks the portal nothing', () =>
+  Effect.gen(function* state() {
+    const world = yield* worldOf(portalAnswer(200, created));
     const held = `${SESSION_COOKIE}=${encodeURIComponent(PORTAL_COOKIE)}`;
-    expect(JSON.parse(yield* textOf(yield* answerFor(get(held))))).toEqual({ signedIn: true });
-    expect(JSON.parse(yield* textOf(yield* answerFor(get(''))))).toEqual({ signedIn: false });
-    expect(JSON.parse(yield* textOf(yield* answerFor(get(`${SESSION_COOKIE}=bad value`))))).toEqual({
+    expect(JSON.parse(yield* textOf(yield* world.answerFor(get(held))))).toEqual({ signedIn: true });
+    expect(JSON.parse(yield* textOf(yield* world.answerFor(get(''))))).toEqual({ signedIn: false });
+    expect(JSON.parse(yield* textOf(yield* world.answerFor(get(`${SESSION_COOKIE}=bad value`))))).toEqual({
       signedIn: false,
     });
     expect(world.network.seen).toHaveLength(0);
-  }).pipe(Effect.provide(world.layer));
-});
+  }),
+);
 
 it.effect('puts neither the password nor the session into a log line', () => {
   const lines: string[] = [];
   const logger = Logger.make(({ message }) => {
     lines.push(JSON.stringify(message));
   });
-  const world = worldOf(json(503, { code: 'authentication_unavailable', status: 503 }), portalAnswer(200, created));
   return Effect.gen(function* logged() {
-    const token = yield* tokenOf();
-    yield* answerFor(send('POST', token, credentials));
-    yield* answerFor(send('POST', token, credentials));
+    const world = yield* worldOf(
+      json(503, { code: 'authentication_unavailable', status: 503 }),
+      portalAnswer(200, created),
+    );
+    const token = yield* world.tokenOf();
+    yield* world.answerFor(send('POST', token, credentials));
+    yield* world.answerFor(send('POST', token, credentials));
     const held = `${SESSION_COOKIE}=${encodeURIComponent(PORTAL_COOKIE)}`;
-    const second = yield* tokenOf(held);
-    yield* answerFor(send('DELETE', second, null, held));
+    const second = yield* world.tokenOf(held);
+    yield* world.answerFor(send('DELETE', second, null, held));
     for (const secret of [PASSWORD, 'token-value', 'jana@example.test']) {
       expect(lines.join('\n')).not.toContain(secret);
     }
-  }).pipe(Effect.provide(Layer.merge(world.layer, Logger.layer([logger]))));
+  }).pipe(Effect.provideService(Logger.CurrentLoggers, new Set([logger])));
 });

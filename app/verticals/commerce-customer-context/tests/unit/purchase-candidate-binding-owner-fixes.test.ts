@@ -1,10 +1,10 @@
+import { purchasingContextAt } from '../support/storefront-purchasing-context.fixture.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
-import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { ConfigProvider, Effect, Layer, Option, Schema } from 'effect';
-import { Base64 } from 'effect/encoding';
-import { TestClock } from 'effect/testing';
+
+import { Effect, Option, Schema } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { CommerceQuantityResolutionRequestSchema } from '../../shared/apis/commerce-quantity-resolution.ts';
@@ -24,14 +24,7 @@ const principalId = '30000000-0000-4000-8000-000000000001';
 const digest = 'e'.repeat(64);
 const counterpartyId = 'counterparty-1';
 const ownProfile = 'profile-own';
-const platform = Layer.mergeAll(
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 5)),
-    }),
-  ),
-  nodeCryptoLayer,
-);
+const setup = purchasingContextAt(NOW, 5);
 const selection = {
   productRef: {
     moduleId: 'commerce.catalog' as const,
@@ -102,46 +95,54 @@ const outcomeOf = (port: PurchaseCandidatePort, input: VerifyInput) =>
   );
 
 it.effect('carries the operation of the candidate: a READ context verifies only as READ, never as PREPARE', () =>
-  Effect.gen(function* operation() {
-    yield* TestClock.setTime(NOW);
-    const readRef = yield* issueFor('READ');
-    const port = purchaseCandidatePort(authority, principalId);
-    const binding = { candidateDigest: digest, contextRef: readRef };
-    expect(yield* outcomeOf(port, verifyInput({ ...binding, operation: 'READ' }))).toBe('VERIFIED');
-    expect(yield* outcomeOf(port, verifyInput(binding))).toBe('CONTEXT_MISMATCH');
-    expect(yield* outcomeOf(port, verifyInput({ ...binding, operation: 'PREPARE' }))).toBe('CONTEXT_MISMATCH');
-    const prepareRef = yield* issueFor('PREPARE');
-    expect(yield* outcomeOf(port, verifyInput({ candidateDigest: digest, contextRef: prepareRef }))).toBe('VERIFIED');
-    expect(
-      yield* outcomeOf(port, verifyInput({ candidateDigest: digest, contextRef: prepareRef, operation: 'READ' })),
-    ).toBe('CONTEXT_MISMATCH');
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* operation() {
+        const readRef = yield* issueFor('READ');
+        const port = purchaseCandidatePort(authority, principalId);
+        const binding = { candidateDigest: digest, contextRef: readRef };
+        expect(yield* outcomeOf(port, verifyInput({ ...binding, operation: 'READ' }))).toBe('VERIFIED');
+        expect(yield* outcomeOf(port, verifyInput(binding))).toBe('CONTEXT_MISMATCH');
+        expect(yield* outcomeOf(port, verifyInput({ ...binding, operation: 'PREPARE' }))).toBe('CONTEXT_MISMATCH');
+        const prepareRef = yield* issueFor('PREPARE');
+        expect(yield* outcomeOf(port, verifyInput({ candidateDigest: digest, contextRef: prepareRef }))).toBe(
+          'VERIFIED',
+        );
+        expect(
+          yield* outcomeOf(port, verifyInput({ candidateDigest: digest, contextRef: prepareRef, operation: 'READ' })),
+        ).toBe('CONTEXT_MISMATCH');
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('refuses a Purchasing Profile that is not the one the verified Counterparty holds', () =>
-  Effect.gen(function* profile() {
-    yield* TestClock.setTime(NOW);
-    const binding = { candidateDigest: digest, contextRef: yield* issueFor('PREPARE') };
-    const asked: Parameters<CounterpartyPurchasingProfileLookup>[0][] = [];
-    const lookup =
-      (profileId: Option.Option<string>): CounterpartyPurchasingProfileLookup =>
-      (input) => {
-        asked.push(input);
-        return Effect.succeed(profileId);
-      };
-    const own = purchaseCandidatePort(authority, principalId, lookup(Option.some(ownProfile)));
-    expect(yield* outcomeOf(own, verifyInputWithProfile(binding, ownProfile))).toBe('VERIFIED');
-    expect(asked).toStrictEqual([{ counterpartyResourceId: counterpartyId, principalId }]);
-    expect(yield* outcomeOf(own, verifyInputWithProfile(binding, 'profile-of-another-counterparty'))).toBe(
-      'CONTEXT_MISMATCH',
-    );
-    const none = purchaseCandidatePort(authority, principalId, lookup(Option.none()));
-    expect(yield* outcomeOf(none, verifyInputWithProfile(binding, ownProfile))).toBe('CONTEXT_MISMATCH');
-    // Without a lookup the profile cannot be verified: unavailable, never accepted on the caller's word.
-    expect(
-      yield* outcomeOf(purchaseCandidatePort(authority, principalId), verifyInputWithProfile(binding, ownProfile)),
-    ).toBe('UNAVAILABLE');
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* profile() {
+        const binding = { candidateDigest: digest, contextRef: yield* issueFor('PREPARE') };
+        const asked: Parameters<CounterpartyPurchasingProfileLookup>[0][] = [];
+        const lookup =
+          (profileId: Option.Option<string>): CounterpartyPurchasingProfileLookup =>
+          (input) => {
+            asked.push(input);
+            return Effect.succeed(profileId);
+          };
+        const own = purchaseCandidatePort(authority, principalId, lookup(Option.some(ownProfile)));
+        expect(yield* outcomeOf(own, verifyInputWithProfile(binding, ownProfile))).toBe('VERIFIED');
+        expect(asked).toStrictEqual([{ counterpartyResourceId: counterpartyId, principalId }]);
+        expect(yield* outcomeOf(own, verifyInputWithProfile(binding, 'profile-of-another-counterparty'))).toBe(
+          'CONTEXT_MISMATCH',
+        );
+        const none = purchaseCandidatePort(authority, principalId, lookup(Option.none()));
+        expect(yield* outcomeOf(none, verifyInputWithProfile(binding, ownProfile))).toBe('CONTEXT_MISMATCH');
+        // Without a lookup the profile cannot be verified: unavailable, never accepted on the caller's word.
+        expect(
+          yield* outcomeOf(purchaseCandidatePort(authority, principalId), verifyInputWithProfile(binding, ownProfile)),
+        ).toBe('UNAVAILABLE');
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 const trustedScope = (appId: string): OperationalScope =>

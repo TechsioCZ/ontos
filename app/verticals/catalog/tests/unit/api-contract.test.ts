@@ -303,81 +303,18 @@ it('keeps current-detail and historical reads separately permissioned and tenant
   }
 });
 
-it.effect('rejects a foreign Product before resolving tenant-local persistence', () =>
-  Effect.gen(function* rejectForeignProduct() {
-    let currentReads = 0;
-    const services: CatalogPersistence = {
-      correct: () => Effect.die('unused'),
-      create: () => Effect.die('unused'),
-      getCreatedByInvocation: () => Effect.die('unused'),
-      getCurrent: () => {
-        currentReads += 1;
-        return Effect.die('foreign Product was read');
-      },
-      getHistory: () => Effect.die('unused'),
-      reactivate: () => Effect.die('unused'),
-      recoverCreateProduct: () => Effect.die('unused'),
-      recoverUpdateProduct: () => Effect.die('unused'),
-      retire: () => Effect.die('unused'),
-      update: () => Effect.die('unused'),
-    };
-    const result = yield* readProductDetail(
-      {
-        locale: 'cs-CZ',
-        productRef: {
-          moduleId: 'commerce.catalog',
-          resourceId: '22222222-2222-4222-8222-222222222222',
-          resourceType: 'commerce.catalog.product',
-          tenantId: '99999999-9999-4999-8999-999999999999',
-        },
-      },
-      '11111111-1111-4111-8111-111111111111',
-      { ...services, currentProduct: () => Effect.die('foreign localized facts were read') },
-    ).pipe(Effect.flip);
-    expect(Schema.is(ReadHandlerNotFound)(result)).toBe(true);
-    expect(currentReads).toBe(0);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect(
-  'returns the requested Catalog translation explicitly and never exposes the legacy label as a translation',
-  () =>
-    Effect.gen(function* readLocalizedDetail() {
-      const productRef = {
-        moduleId: 'commerce.catalog',
-        resourceId: '22222222-2222-4222-8222-222222222222',
-        resourceType: 'commerce.catalog.product',
-        tenantId: '11111111-1111-4111-8111-111111111111',
-      } as const;
-      const variantId = '33333333-3333-4333-8333-333333333333';
-      const product = Schema.decodeUnknownSync(ProductDetailResponseSchema.fields.product)({
-        catalogReady: true,
-        createdAt: '2026-09-17T10:00:00.000Z',
-        description: 'Legacy description',
-        lifecycle: 'ACTIVE',
-        name: 'Legacy label',
-        productRef,
-        revision: 1,
-        updatedAt: '2026-09-17T10:00:00.000Z',
-        variants: [
-          {
-            lifecycle: 'ACTIVE',
-            productRef,
-            variantId,
-            variantRef: {
-              moduleId: 'commerce.catalog',
-              resourceId: variantId,
-              resourceType: 'commerce.catalog.variant',
-              tenantId: productRef.tenantId,
-            },
-          },
-        ],
-      });
-      const base: CatalogPersistence = {
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('rejects a foreign Product before resolving tenant-local persistence', () =>
+    Effect.gen(function* rejectForeignProduct() {
+      let currentReads = 0;
+      const services: CatalogPersistence = {
         correct: () => Effect.die('unused'),
         create: () => Effect.die('unused'),
         getCreatedByInvocation: () => Effect.die('unused'),
-        getCurrent: () => Effect.succeed(Option.some(product)),
+        getCurrent: () => {
+          currentReads += 1;
+          return Effect.die('foreign Product was read');
+        },
         getHistory: () => Effect.die('unused'),
         reactivate: () => Effect.die('unused'),
         recoverCreateProduct: () => Effect.die('unused'),
@@ -385,62 +322,129 @@ it.effect(
         retire: () => Effect.die('unused'),
         update: () => Effect.die('unused'),
       };
-      const present = yield* readProductDetail({ locale: 'cs-CZ', productRef }, productRef.tenantId, {
-        ...base,
-        currentProduct: () =>
-          Effect.succeed({
-            description: 'Věcný popis',
-            kind: 'PRESENT' as const,
-            locale: 'cs-CZ',
-            name: 'Police Alfa',
-            revision: 17,
-          }),
-      });
-      expect(present.localized).toEqual({
-        description: 'Věcný popis',
-        kind: 'PRESENT',
-        locale: 'cs-CZ',
-        name: 'Police Alfa',
-        revision: 17,
-      });
-      expect(present.product.name).toBeUndefined();
-      expect(present.product.description).toBeUndefined();
-      const missing = yield* readProductDetail({ locale: 'de-DE', productRef }, productRef.tenantId, {
-        ...base,
-        currentProduct: () => Effect.succeed({ kind: 'MISSING_TRANSLATION' as const, locale: 'de-DE', revision: 0 }),
-      });
-      expect(missing.localized).toEqual({ kind: 'MISSING_TRANSLATION', requestedLocale: 'de-DE' });
-      const descriptionOnly = yield* readProductDetail({ locale: 'de-DE', productRef }, productRef.tenantId, {
-        ...base,
-        currentProduct: () =>
-          Effect.succeed({
-            description: 'Sachliche Beschreibung',
-            kind: 'PRESENT' as const,
-            locale: 'de-DE',
-            revision: 1,
-          }),
-      });
-      expect(descriptionOnly.localized).toEqual({ kind: 'MISSING_TRANSLATION', requestedLocale: 'de-DE' });
-      expect(Schema.is(ProductDetailRequestSchema)({ locale: 'de-DE', productRef })).toBe(true);
-      expect(Schema.is(ProductDetailResponseSchema)(present)).toBe(true);
-      expect(Schema.is(ProductDetailResponseSchema)(missing)).toBe(true);
-      const legacyPresent = {
-        ...present,
-        localized: { kind: 'PRESENT' as const, locale: 'cs-cz', name: 'Původní název', revision: 17 },
-      };
-      const legacyMissing = {
-        ...missing,
-        localized: { kind: 'MISSING_TRANSLATION' as const, requestedLocale: 'cs-cz' },
-      };
-      for (const response of [legacyPresent, legacyMissing]) {
-        const encoded = Schema.encodeSync(ProductDetailResponseSchema)(response);
-        expect(Schema.decodeUnknownSync(ProductDetailResponseSchema)(encoded).localized).toEqual(response.localized);
-      }
-      expect(Schema.decodeUnknownSync(ProductDetailRequestSchema)({ locale: 'de-de', productRef }).locale).toBe(
-        'de-de',
-      );
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+      const result = yield* readProductDetail(
+        {
+          locale: 'cs-CZ',
+          productRef: {
+            moduleId: 'commerce.catalog',
+            resourceId: '22222222-2222-4222-8222-222222222222',
+            resourceType: 'commerce.catalog.product',
+            tenantId: '99999999-9999-4999-8999-999999999999',
+          },
+        },
+        '11111111-1111-4111-8111-111111111111',
+        { ...services, currentProduct: () => Effect.die('foreign localized facts were read') },
+      ).pipe(Effect.flip);
+      expect(Schema.is(ReadHandlerNotFound)(result)).toBe(true);
+      expect(currentReads).toBe(0);
+    }),
+  );
+
+  suite.effect(
+    'returns the requested Catalog translation explicitly and never exposes the legacy label as a translation',
+    () =>
+      Effect.gen(function* readLocalizedDetail() {
+        const productRef = {
+          moduleId: 'commerce.catalog',
+          resourceId: '22222222-2222-4222-8222-222222222222',
+          resourceType: 'commerce.catalog.product',
+          tenantId: '11111111-1111-4111-8111-111111111111',
+        } as const;
+        const variantId = '33333333-3333-4333-8333-333333333333';
+        const product = yield* Schema.decodeUnknownEffect(ProductDetailResponseSchema.fields.product)({
+          catalogReady: true,
+          createdAt: '2026-09-17T10:00:00.000Z',
+          description: 'Legacy description',
+          lifecycle: 'ACTIVE',
+          name: 'Legacy label',
+          productRef,
+          revision: 1,
+          updatedAt: '2026-09-17T10:00:00.000Z',
+          variants: [
+            {
+              lifecycle: 'ACTIVE',
+              productRef,
+              variantId,
+              variantRef: {
+                moduleId: 'commerce.catalog',
+                resourceId: variantId,
+                resourceType: 'commerce.catalog.variant',
+                tenantId: productRef.tenantId,
+              },
+            },
+          ],
+        });
+        const base: CatalogPersistence = {
+          correct: () => Effect.die('unused'),
+          create: () => Effect.die('unused'),
+          getCreatedByInvocation: () => Effect.die('unused'),
+          getCurrent: () => Effect.succeed(Option.some(product)),
+          getHistory: () => Effect.die('unused'),
+          reactivate: () => Effect.die('unused'),
+          recoverCreateProduct: () => Effect.die('unused'),
+          recoverUpdateProduct: () => Effect.die('unused'),
+          retire: () => Effect.die('unused'),
+          update: () => Effect.die('unused'),
+        };
+        const present = yield* readProductDetail({ locale: 'cs-CZ', productRef }, productRef.tenantId, {
+          ...base,
+          currentProduct: () =>
+            Effect.succeed({
+              description: 'Věcný popis',
+              kind: 'PRESENT' as const,
+              locale: 'cs-CZ',
+              name: 'Police Alfa',
+              revision: 17,
+            }),
+        });
+        expect(present.localized).toEqual({
+          description: 'Věcný popis',
+          kind: 'PRESENT',
+          locale: 'cs-CZ',
+          name: 'Police Alfa',
+          revision: 17,
+        });
+        expect(present.product.name).toBeUndefined();
+        expect(present.product.description).toBeUndefined();
+        const missing = yield* readProductDetail({ locale: 'de-DE', productRef }, productRef.tenantId, {
+          ...base,
+          currentProduct: () => Effect.succeed({ kind: 'MISSING_TRANSLATION' as const, locale: 'de-DE', revision: 0 }),
+        });
+        expect(missing.localized).toEqual({ kind: 'MISSING_TRANSLATION', requestedLocale: 'de-DE' });
+        const descriptionOnly = yield* readProductDetail({ locale: 'de-DE', productRef }, productRef.tenantId, {
+          ...base,
+          currentProduct: () =>
+            Effect.succeed({
+              description: 'Sachliche Beschreibung',
+              kind: 'PRESENT' as const,
+              locale: 'de-DE',
+              revision: 1,
+            }),
+        });
+        expect(descriptionOnly.localized).toEqual({ kind: 'MISSING_TRANSLATION', requestedLocale: 'de-DE' });
+        expect(Schema.is(ProductDetailRequestSchema)({ locale: 'de-DE', productRef })).toBe(true);
+        expect(Schema.is(ProductDetailResponseSchema)(present)).toBe(true);
+        expect(Schema.is(ProductDetailResponseSchema)(missing)).toBe(true);
+        const legacyPresent = {
+          ...present,
+          localized: { kind: 'PRESENT' as const, locale: 'cs-cz', name: 'Původní název', revision: 17 },
+        };
+        const legacyMissing = {
+          ...missing,
+          localized: { kind: 'MISSING_TRANSLATION' as const, requestedLocale: 'cs-cz' },
+        };
+        for (const response of [legacyPresent, legacyMissing]) {
+          const encoded = yield* Schema.encodeEffect(ProductDetailResponseSchema)(response);
+          expect((yield* Schema.decodeUnknownEffect(ProductDetailResponseSchema)(encoded)).localized).toEqual(
+            response.localized,
+          );
+        }
+        expect(
+          (yield* Schema.decodeUnknownEffect(ProductDetailRequestSchema)({ locale: 'de-de', productRef })).locale,
+        ).toBe('de-de');
+      }),
+  );
+});
 
 it('publishes only explicitly implemented atomic permissions with disjoint authority bundles', () => {
   const contracts = Object.entries(catalogPublicOperationContracts);

@@ -685,7 +685,7 @@ it.effect('passes a confirmed predecessor to the shop only, with figures keyed b
       [variantId, { priceNetMinor: 222, stockOnHand: '9' }],
     ]);
     const command = symmyUpsertSourceProductCommand(item, figures);
-    expect(Schema.decodeUnknownSync(ApplyUpsertSourceProductCommandSchema)(command)).toMatchObject({
+    expect(yield* Schema.decodeUnknownEffect(ApplyUpsertSourceProductCommandSchema)(command)).toMatchObject({
       catalogProductId: productId,
       sourceContinuation,
       variants: [{ catalogVariantId: variantId, priceNetMinor: 222, sku: 'ACTUAL-SKU', stockOnHand: 9 }],

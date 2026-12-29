@@ -71,42 +71,44 @@ const makeContext = (revise: ProductUnitPersistence['revise']) =>
   });
 
 describe('Product Unit committed revision event', () => {
-  it.effect('links the message to the exact revised Unit source and resulting revision', () =>
-    Effect.gen(function* revised() {
-      const state = yield* makeContext(() =>
-        Effect.succeed({ _tag: 'revised', ruleRevision: { ...payload.rule, revision: 3, unit }, unit }),
-      );
-      const result = yield* handleReviseProductUnit(payload, state.context);
-      expect(result.ruleRevision.revision).toBe(3);
-      expect(state.events).toHaveLength(1);
-      expect(state.events[0]).toMatchObject({
-        eventType: 'commerce.catalog.product-unit-revised.v1',
-        payloadJson: { revision: 3, tenantId, unit },
-      });
-      expect(state.outbox).toHaveLength(1);
-      expect(state.outbox[0]?.event).toBe(state.events[0]?.reference);
-      expect(state.outbox[0]?.message).toMatchObject({
-        payloadJson: { revision: 3, tenantId, unit },
-        topic: 'commerce.catalog.product-unit-revised.v1',
-      });
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+  it.layer(UnrecordedStaffWritersLive)((suite) => {
+    suite.effect('links the message to the exact revised Unit source and resulting revision', () =>
+      Effect.gen(function* revised() {
+        const state = yield* makeContext(() =>
+          Effect.succeed({ _tag: 'revised', ruleRevision: { ...payload.rule, revision: 3, unit }, unit }),
+        );
+        const result = yield* handleReviseProductUnit(payload, state.context);
+        expect(result.ruleRevision.revision).toBe(3);
+        expect(state.events).toHaveLength(1);
+        expect(state.events[0]).toMatchObject({
+          eventType: 'commerce.catalog.product-unit-revised.v1',
+          payloadJson: { revision: 3, tenantId, unit },
+        });
+        expect(state.outbox).toHaveLength(1);
+        expect(state.outbox[0]?.event).toBe(state.events[0]?.reference);
+        expect(state.outbox[0]?.message).toMatchObject({
+          payloadJson: { revision: 3, tenantId, unit },
+          topic: 'commerce.catalog.product-unit-revised.v1',
+        });
+      }),
+    );
 
-  it.effect('emits no committed fact for a rejected or inconsistent revision', () =>
-    Effect.gen(function* rejected() {
-      const stale = yield* makeContext(() => Effect.succeed({ _tag: 'stale', actualRevision: 4 }));
-      yield* handleReviseProductUnit(payload, stale.context).pipe(Effect.flip);
-      expect(stale.events).toHaveLength(0);
-      expect(stale.outbox).toHaveLength(0);
+    suite.effect('emits no committed fact for a rejected or inconsistent revision', () =>
+      Effect.gen(function* rejected() {
+        const stale = yield* makeContext(() => Effect.succeed({ _tag: 'stale', actualRevision: 4 }));
+        yield* handleReviseProductUnit(payload, stale.context).pipe(Effect.flip);
+        expect(stale.events).toHaveLength(0);
+        expect(stale.outbox).toHaveLength(0);
 
-      const inconsistent = yield* makeContext(() =>
-        Effect.succeed({ _tag: 'revised', ruleRevision: { ...payload.rule, revision: 2, unit }, unit }),
-      );
-      yield* handleReviseProductUnit(payload, inconsistent.context).pipe(Effect.flip);
-      expect(inconsistent.events).toHaveLength(0);
-      expect(inconsistent.outbox).toHaveLength(0);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+        const inconsistent = yield* makeContext(() =>
+          Effect.succeed({ _tag: 'revised', ruleRevision: { ...payload.rule, revision: 2, unit }, unit }),
+        );
+        yield* handleReviseProductUnit(payload, inconsistent.context).pipe(Effect.flip);
+        expect(inconsistent.events).toHaveLength(0);
+        expect(inconsistent.outbox).toHaveLength(0);
+      }),
+    );
+  });
 
   it('rejects a payload for the wrong Tenant or an invalid revision', () => {
     const valid = { revision: 3, tenantId, unit };

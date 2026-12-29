@@ -166,7 +166,7 @@ const seedPortalAccountTransition = Effect.fnUntraced(function* seedPortalAccoun
 ) {
   const ownerInvocationId = randomUUID();
   const claimed = yield* fixture.ownerStore.claimTransition(
-    Schema.decodeUnknownSync(ClaimEnrollmentTransitionInputSchema)({
+    yield* Schema.decodeUnknownEffect(ClaimEnrollmentTransitionInputSchema)({
       actorPrincipalId: identities.actorPrincipalId,
       expectedRevision,
       leaseDurationMs: 30_000,
@@ -184,7 +184,7 @@ const seedPortalAccountTransition = Effect.fnUntraced(function* seedPortalAccoun
     return yield* Effect.die('The fixture could not claim the portal account-creation transition');
   }
   yield* fixture.ownerStore.recordOutcome(
-    Schema.decodeUnknownSync(RecordEnrollmentOutcomeInputSchema)({
+    yield* Schema.decodeUnknownEffect(RecordEnrollmentOutcomeInputSchema)({
       accountSubject,
       actorPrincipalId: identities.actorPrincipalId,
       expectedRevision: claimed.attempt.revision,

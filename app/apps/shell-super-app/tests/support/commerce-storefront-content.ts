@@ -37,7 +37,7 @@ export const answered = Effect.fn(function* answered<Value, Encoded>(
 ) {
   const log = answer.status === 200 ? '' : yield* diagnostics(world);
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
-  return Schema.decodeUnknownSync(schema)(answer.text);
+  return yield* Schema.decodeUnknownEffect(schema)(answer.text);
 });
 
 /** A Catalog Product as Content states it: the stored reference, never verified by Content. */

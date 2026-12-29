@@ -1,9 +1,9 @@
+import { ScopedRoutineInvocationError, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core-runtime';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
-import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
 import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import { getTableConfig } from 'drizzle-orm/pg-core';
@@ -579,7 +579,7 @@ describe('Inventory Reservation create result', () => {
         _tag: 'REQUESTED',
         request: {
           ...original.request,
-          mutationId: Schema.decodeUnknownSync(InventoryReservationCreateMutationIdSchema)(
+          mutationId: yield* Schema.decodeUnknownEffect(InventoryReservationCreateMutationIdSchema)(
             'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2',
           ),
           requestedAt: '2026-09-24T10:00:01.000Z',
@@ -592,7 +592,7 @@ describe('Inventory Reservation create result', () => {
               })),
             ),
           },
-          sourceActionInvocationId: Schema.decodeUnknownSync(ActionInvocationIdSchema)(
+          sourceActionInvocationId: yield* Schema.decodeUnknownEffect(ActionInvocationIdSchema)(
             'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',
           ),
         },
@@ -767,7 +767,7 @@ describe('Inventory Reservation create result', () => {
     Effect.gen(function* rejectCrossEntityContext() {
       const harness = yield* makeHarness;
       const otherLegalEntityId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
-      const derived = Schema.decodeUnknownSync(TrustedCurrentCommercePurchasingContextSchema)({
+      const derived = yield* Schema.decodeUnknownEffect(TrustedCurrentCommercePurchasingContextSchema)({
         ...payload().commerceContext,
         sellingLegalEntityRef: { ...payload().commerceContext.sellingLegalEntityRef, resourceId: otherLegalEntityId },
       });
@@ -878,7 +878,19 @@ describe('Inventory Reservation create result', () => {
       const staffWrites: CoreSearchStaffEntryWriteInput[] = [];
       const routineInvoker: ScopedRoutineInvoker = {
         invoke: (routine) =>
-          Effect.sync(() => Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([{ record: terminal }])),
+          Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ record: terminal }]).pipe(
+            Effect.mapError(
+              () =>
+                new ScopedRoutineInvocationError({
+                  code: 'scoped_routine_invocation_failed',
+                  constraint: Option.none(),
+                  ownerModuleKey: routine.ownerModuleKey,
+                  postgresCode: Option.none(),
+                  reason: 'Invalid scripted routine data',
+                  routineKey: routine.routineKey,
+                }),
+            ),
+          ),
       };
       const workerScope: OutboxWorkerLegalEntityScope = {
         completionPublisher: {
@@ -1034,9 +1046,9 @@ describe('Inventory Reservation create result', () => {
           ),
       };
       const fanout = {
-        forEachScope: (
+        forEachScope: <E, R>(
           _context: OutboxWorkerHandlerContext,
-          observe: (scope: OutboxWorkerLegalEntityScope) => Effect.Effect<void, unknown, unknown>,
+          observe: (scope: OutboxWorkerLegalEntityScope) => Effect.Effect<void, E, R>,
         ) => observe(workerScope),
       };
 
@@ -1098,6 +1110,6 @@ describe('Inventory Reservation create result', () => {
       expect(yield* Ref.get(attempts)).toBe(3);
       expect(staged.result.effect.request.effectId).toBe(effectId);
       expect(staged.result.effect.request.mutationId).toBe(mutationId);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    }).pipe(Effect.provideContext(unrecordedStaffContext)),
   );
 });

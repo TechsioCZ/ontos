@@ -100,11 +100,11 @@ it.effect('Symmy import reports conflict until the same AKROS order is paid on a
   Effect.gen(function* paymentGate() {
     const { order, state } = yield* place({ paymentMethod: 'ONLINE_GATEWAY' });
     const orderId = order.id;
-    const request = Schema.decodeUnknownSync(SymmyDemoOrderErpImportRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(SymmyDemoOrderErpImportRequestSchema)({
       documentNumber: 'TEST-17/2026',
       outcome: 'imported',
     });
-    const { command } = Schema.decodeUnknownSync(RecordOrderErpImportPayloadSchema)(
+    const { command } = yield* Schema.decodeUnknownEffect(RecordOrderErpImportPayloadSchema)(
       symmyDemoOrderErpImportCommand(orderId, request),
     );
     const report = (from: MerchandiseState) =>

@@ -80,7 +80,7 @@ const decoded = Effect.fn(function* decoded<Value, Encoded>(
   schema: Schema.Codec<Value, Encoded>,
 ) {
   yield* expectStatus(world, answer, 200);
-  return Schema.decodeUnknownSync(schema)(answer.text);
+  return yield* Schema.decodeUnknownEffect(schema)(answer.text);
 });
 
 /** One staff command: a gateway context of the production Shell for the staff key, then Privacy's Action. */
@@ -395,84 +395,84 @@ const refusesAForeignProfile = Effect.fn(function* refusesAForeignProfile(
   expect(yield* history(world, subjectId)).toStrictEqual(before);
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'own Consent on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'lists, gives and withdraws only the signed-in customer’s own marketing Consent through the real owners',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* storefrontConsent() {
-              const shellLog: string[] = [];
-              yield* captureShellLog(shellLog);
-              const ledger = makeLedger();
-              const composed = yield* makeWorld(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
-                },
-                { privacy: true, routeDeadlineMillis: 60_000, unitEnvironment: rememberingEnvironment(ledger) },
-              );
-              const world = recordingWorld(composed, ledger);
-              const staffPrincipalId = accessCase.ids.get('member')?.principalId ?? '';
-              const { secret } = yield* world.bindKey(staffPrincipalId, world.tenantA);
-              remember(ledger, 'staff key', secret);
-              remember(ledger, 'revalidation key', world.revalidator.secret);
-              yield* accessCase.assignRole({
-                capabilityKeys: ['privacy.core.notice-version.create', 'privacy.core.processing-purpose.create'],
-                legalEntityId: world.companyA,
-                persona: 'member',
-              });
-              // What Customer Context's binding activation assigns: Privacy's own-Consent role and the binding read
-              // Privacy then makes as the customer. This world binds its customer by the owner's routine instead.
-              yield* grantPortalCapabilities(accessCase, {
-                capabilityKeys: [
-                  'commerce.customer-context.retail-consent-binding.read',
-                  'privacy.core.consent.self-service',
-                  'privacy.core.own-consent.read',
-                ],
-                companies: [world.companyA],
-                principalId: world.customer.principalId,
-                tenantId: world.tenantA,
-              });
-              const subjectId = yield* recordSubject(world, world.customer.partyId);
-              yield* offerMarketing(world, secret, staffPrincipalId);
-              const session = { bearer: yield* world.accessToken(world.storefront), cookie: yield* signIn(world) };
-              remember(ledger, 'customer e-mail', world.customer.email);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('own Consent on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'lists, gives and withdraws only the signed-in customer’s own marketing Consent through the real owners',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* storefrontConsent() {
+            const shellLog: string[] = [];
+            yield* captureShellLog(shellLog);
+            const ledger = makeLedger();
+            const composed = yield* makeWorld(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              { privacy: true, routeDeadlineMillis: 60_000, unitEnvironment: rememberingEnvironment(ledger) },
+            );
+            const world = recordingWorld(composed, ledger);
+            const staffPrincipalId = accessCase.ids.get('member')?.principalId ?? '';
+            const { secret } = yield* world.bindKey(staffPrincipalId, world.tenantA);
+            remember(ledger, 'staff key', secret);
+            remember(ledger, 'revalidation key', world.revalidator.secret);
+            yield* accessCase.assignRole({
+              capabilityKeys: ['privacy.core.notice-version.create', 'privacy.core.processing-purpose.create'],
+              legalEntityId: world.companyA,
+              persona: 'member',
+            });
+            // What Customer Context's binding activation assigns: Privacy's own-Consent role and the binding read
+            // Privacy then makes as the customer. This world binds its customer by the owner's routine instead.
+            yield* grantPortalCapabilities(accessCase, {
+              capabilityKeys: [
+                'commerce.customer-context.retail-consent-binding.read',
+                'privacy.core.consent.self-service',
+                'privacy.core.own-consent.read',
+              ],
+              companies: [world.companyA],
+              principalId: world.customer.principalId,
+              tenantId: world.tenantA,
+            });
+            const subjectId = yield* recordSubject(world, world.customer.partyId);
+            yield* offerMarketing(world, secret, staffPrincipalId);
+            const session = { bearer: yield* world.accessToken(world.storefront), cookie: yield* signIn(world) };
+            remember(ledger, 'customer e-mail', world.customer.email);
 
-              const decided = yield* givesAndWithdrawsOwnConsent(world, session, subjectId);
-              yield* racesOnOneRevision(world, session, subjectId, decided);
-              yield* refusesAForeignProfile(world, session, { consentId: decided.consentId, subjectId });
-              yield* recoversFromABindingReadOutage(world, session, { consentId: decided.consentId, subjectId });
+            const decided = yield* givesAndWithdrawsOwnConsent(world, session, subjectId);
+            yield* racesOnOneRevision(world, session, subjectId, decided);
+            yield* refusesAForeignProfile(world, session, { consentId: decided.consentId, subjectId });
+            yield* recoversFromABindingReadOutage(world, session, { consentId: decided.consentId, subjectId });
 
-              const correlationId = yield* followedCorrelationId('consent');
-              yield* expectStatus(
-                world,
-                yield* world.storefrontCall({
-                  ...session,
-                  correlationId,
-                  path: consentsPath(world.customer.profileId),
-                }),
-                200,
-              );
-              const logs = yield* logsOf(world, shellLog);
-              expectServedReads(logs, correlationId, [
-                { readKey: 'commerce.storefront-registry.api.current-storefront-application', unit: registry },
-                { readKey: 'privacy.core.api.own-consents', unit: privacy },
-                { readKey: 'commerce.customer-context.api.retail-consent-binding', unit: customerContext },
-              ]);
-              keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, privacy, 'shell']);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+            const correlationId = yield* followedCorrelationId('consent');
+            yield* expectStatus(
+              world,
+              yield* world.storefrontCall({
+                ...session,
+                correlationId,
+                path: consentsPath(world.customer.profileId),
+              }),
+              200,
+            );
+            const logs = yield* logsOf(world, shellLog);
+            expectServedReads(logs, correlationId, [
+              { readKey: 'commerce.storefront-registry.api.current-storefront-application', unit: registry },
+              { readKey: 'privacy.core.api.own-consents', unit: privacy },
+              { readKey: 'commerce.customer-context.api.retail-consent-binding', unit: customerContext },
+            ]);
+            keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, privacy, 'shell']);
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});

@@ -1,7 +1,7 @@
 import { GatewayScopeGrantRegistrar } from '@app/core-runtime';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { GatewayActorClaimSchema } from '@app/shared-contracts';
-import { Clock, Config, Effect, Layer, Redacted, Schema } from 'effect';
+import { Context, Clock, Config, Effect, Layer, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { observeOutcome, observeOutcomes } from '../../../../scripts/integration/support/core-media-observations.mts';
@@ -123,16 +123,14 @@ const issueFor = (world: MediaE2eWorld, requester: E2eActor, audience: string, r
       }),
       loadConfig: Effect.succeed(configuration),
     }).pipe(Layer.provide(noScopeGrants));
-    const issued = yield* Effect.gen(function* issueWithIssuer() {
-      const issuer = yield* GatewayIssuer;
-      return yield* issuer.issue(
-        relayed
-          ? { actor: moduleActor, audience, compositionRevision: world.compositionRevision, principal }
-          : { audience, compositionRevision: world.compositionRevision, principal },
-      );
-    }).pipe(Effect.provide(issuerLayer));
+    const issuer = Context.get(yield* Layer.build(issuerLayer), GatewayIssuer);
+    const issued = yield* issuer.issue(
+      relayed
+        ? { actor: moduleActor, audience, compositionRevision: world.compositionRevision, principal }
+        : { audience, compositionRevision: world.compositionRevision, principal },
+    );
     return issued.token;
-  }).pipe(Effect.orDie);
+  }).pipe(Effect.scoped, Effect.orDie);
 
 const postCurrent = (world: MediaE2eWorld, origin: string, token: string | undefined, ids: readonly string[]) =>
   Effect.promise(async () => {

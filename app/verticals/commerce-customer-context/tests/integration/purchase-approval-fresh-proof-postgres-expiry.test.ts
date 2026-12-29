@@ -15,12 +15,12 @@ import {
 } from './purchase-approval-fresh-proof-postgres.fixture.ts';
 
 for (const state of ['OLD_CLOCK', 'CURRENT'] as const) {
-  it.live.concurrent(
-    state === 'OLD_CLOCK'
-      ? 'OLD clock accepts an exact genuine P1 component replay after forced expiry with fresh incoming evidence'
-      : 'CURRENT clock refuses an exact genuine P1 component replay after forced expiry with fresh incoming evidence',
-    () =>
-      Effect.scoped(
+  it.layer(services, { excludeTestServices: true })((suite) => {
+    suite.effect.concurrent(
+      state === 'OLD_CLOCK'
+        ? 'OLD clock accepts an exact genuine P1 component replay after forced expiry with fresh incoming evidence'
+        : 'CURRENT clock refuses an exact genuine P1 component replay after forced expiry with fresh incoming evidence',
+      () =>
         Effect.gen(function* directOriginalFrameClockDiscriminator() {
           const test = yield* scenario(state);
           const intent = randomUUID();
@@ -67,14 +67,14 @@ for (const state of ['OLD_CLOCK', 'CURRENT'] as const) {
           }
           expect(yield* test.readProofs()).toEqual(original);
         }),
-      ).pipe(Effect.provide(services)),
-  );
+    );
+  });
 }
 
-it.live.concurrent(
-  'rejects fresh proof after actual buyer revocation and retains committed P1 history',
-  () =>
-    Effect.scoped(
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect.concurrent(
+    'rejects fresh proof after actual buyer revocation and retains committed P1 history',
+    () =>
       Effect.gen(function* revokedBuyerBetweenProofs() {
         const test = yield* scenario();
         const first = yield* test.check(randomUUID());
@@ -95,41 +95,43 @@ it.live.concurrent(
         expect(yield* test.readProofs()).toEqual(original);
         expect(yield* test.readRequest()).toEqual(request);
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
+});
 
 for (const change of ['POLICY', 'PROFILE'] as const) {
-  it.live.concurrent(`rejects fresh proof after actual ${change} change without rewriting P1 or request history`, () =>
-    Effect.scoped(
-      Effect.gen(function* changedOwnerStateBetweenProofs() {
-        const test = yield* scenario();
-        const first = yield* test.check(randomUUID());
-        const original = yield* test.readProofs();
-        const request = yield* test.readRequest();
-        yield* test.expire(first.revalidation.validUntil);
-        if (change === 'POLICY') {
-          const changed = yield* test.chain.changeLimit();
-          expect(changed.status).toBe('CHANGED');
-          expect(changed.previousPolicy?.revision).toBe(1);
-          expect(changed.currentPolicy?.revision).toBe(2);
-        } else {
-          const suspended = yield* test.chain.suspendProfile();
-          expect(suspended.outcome).toBe('PROFILE_SUSPENDED');
-          expect(suspended.state).toBe('SUSPENDED');
-          expect(suspended.revision).toBe(test.chain.profile.revision + 1);
-        }
-        const entries = test.authorityEntries();
-        const failure = yield* Schema.decodeUnknownEffect(PurchasingApprovalRejected)(
-          yield* Effect.flip(test.check(randomUUID())),
-        );
-        // Real owner revisions changed; the Current source check refuses stale proposal evidence
-        // before the TEST final authority can approve a binding. No denial flag stands in for mutation.
-        expect(failure.code).toBe('CURRENT_STATE_INDETERMINATE');
-        expect(test.authorityEntries()).toBe(entries);
-        expect(yield* test.readProofs()).toEqual(original);
-        expect(yield* test.readRequest()).toEqual(request);
-      }),
-    ).pipe(Effect.provide(services)),
-  );
+  it.layer(services, { excludeTestServices: true })((suite) => {
+    suite.effect.concurrent(
+      `rejects fresh proof after actual ${change} change without rewriting P1 or request history`,
+      () =>
+        Effect.gen(function* changedOwnerStateBetweenProofs() {
+          const test = yield* scenario();
+          const first = yield* test.check(randomUUID());
+          const original = yield* test.readProofs();
+          const request = yield* test.readRequest();
+          yield* test.expire(first.revalidation.validUntil);
+          if (change === 'POLICY') {
+            const changed = yield* test.chain.changeLimit();
+            expect(changed.status).toBe('CHANGED');
+            expect(changed.previousPolicy?.revision).toBe(1);
+            expect(changed.currentPolicy?.revision).toBe(2);
+          } else {
+            const suspended = yield* test.chain.suspendProfile();
+            expect(suspended.outcome).toBe('PROFILE_SUSPENDED');
+            expect(suspended.state).toBe('SUSPENDED');
+            expect(suspended.revision).toBe(test.chain.profile.revision + 1);
+          }
+          const entries = test.authorityEntries();
+          const failure = yield* Schema.decodeUnknownEffect(PurchasingApprovalRejected)(
+            yield* Effect.flip(test.check(randomUUID())),
+          );
+          // Real owner revisions changed; the Current source check refuses stale proposal evidence
+          // before the TEST final authority can approve a binding. No denial flag stands in for mutation.
+          expect(failure.code).toBe('CURRENT_STATE_INDETERMINATE');
+          expect(test.authorityEntries()).toBe(entries);
+          expect(yield* test.readProofs()).toEqual(original);
+          expect(yield* test.readRequest()).toEqual(request);
+        }),
+    );
+  });
 }

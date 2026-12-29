@@ -351,7 +351,7 @@ describe('#1154 Stripe Checkout Session collection', () => {
       const lookupError = yield* failureOf(
         adapter.lookup(
           SANDBOX_TARGET,
-          Schema.decodeUnknownSync(GatewayLookupRequestSchema)({
+          yield* Schema.decodeUnknownEffect(GatewayLookupRequestSchema)({
             acknowledgedRefundBaseline: Option.none(),
             dispatchedAt: Option.none(),
             expected: collectExpected,
@@ -632,16 +632,16 @@ describe('#1158 Stripe lookup', () => {
         respond(200, JSON.stringify(live)),
         respond(404, JSON.stringify(stripeResourceMissingError)),
       ]);
-      const refOf = Schema.decodeUnknownSync(ProviderObjectRefSchema);
-      const refundRef = refOf({ _tag: 'STRIPE_REFUND', id: STRIPE_FIXTURE_REFUND_ID });
-      const intentRef = refOf({ _tag: 'STRIPE_PAYMENT_INTENT', id: STRIPE_FIXTURE_PAYMENT_INTENT_ID });
+      const refOf = Schema.decodeUnknownEffect(ProviderObjectRefSchema);
+      const refundRef = yield* refOf({ _tag: 'STRIPE_REFUND', id: STRIPE_FIXTURE_REFUND_ID });
+      const intentRef = yield* refOf({ _tag: 'STRIPE_PAYMENT_INTENT', id: STRIPE_FIXTURE_PAYMENT_INTENT_ID });
       expect(yield* adapter.readOrderReference(SANDBOX_TARGET, refundRef)).toEqual(
         Option.some(REFUND_CORRELATION.orderReference),
       );
       // A LIVE object read for a SANDBOX binding and a missing object state nothing.
       expect(yield* adapter.readOrderReference(SANDBOX_TARGET, intentRef)).toEqual(Option.none());
       expect(yield* adapter.readOrderReference(SANDBOX_TARGET, intentRef)).toEqual(Option.none());
-      const gopayRef = refOf({ _tag: 'GOPAY_PAYMENT', id: '3000006529' });
+      const gopayRef = yield* refOf({ _tag: 'GOPAY_PAYMENT', id: '3000006529' });
       expect(yield* adapter.readOrderReference(SANDBOX_TARGET, gopayRef)).toEqual(Option.none());
       expect(sent.map((call) => call.request.url)).toEqual([
         `https://api.stripe.com/v1/refunds/${STRIPE_FIXTURE_REFUND_ID}`,

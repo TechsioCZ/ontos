@@ -4,7 +4,7 @@ import { eq } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { DateTime, Effect, Exit, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { promotionPersistenceFactory, PromotionStateConflict } from '../../src/services/persistence.service.ts';
 import { promotionRelations, publishedPromotions, vouchers } from '../../src/services/persistence-schema.service.ts';
 import { normalizeVoucherCode } from '../../src/services/voucher.service.ts';
@@ -17,8 +17,8 @@ import {
 
 const retained = { reason: 'Native owner storage acceptance' };
 
-describe('Promotion native PostgreSQL persistence', () => {
-  it.live('reads do not initialize generation and transaction time stays authoritative and stable', () =>
+it.layer(nativeServices, { excludeTestServices: true })('Promotion native PostgreSQL persistence', (suite) => {
+  suite.effect('reads do not initialize generation and transaction time stays authoritative and stable', () =>
     Effect.gen(function* stableOwnerTime() {
       const fixture = yield* makePersistenceFixture();
       yield* fixture.prepareOwner((transaction, scope) =>
@@ -43,10 +43,10 @@ describe('Promotion native PostgreSQL persistence', () => {
           expect(loaded.status).toBe('PUBLISHED');
         }),
       );
-    }).pipe(Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live(
+  suite.effect(
     'serializes trim/case code collisions, retains attribution after disable and permits another Tenant code',
     () =>
       Effect.gen(function* permanentVoucherAttribution() {
@@ -174,10 +174,10 @@ describe('Promotion native PostgreSQL persistence', () => {
             expect(yield* service.loadVouchers()).toHaveLength(1);
           }),
         );
-      }).pipe(Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live(
+  suite.effect(
     'enforces immutable runtime grants, forced tenant isolation and same-tenant Voucher publication references',
     () =>
       Effect.gen(function* immutableScopeGuards() {
@@ -228,18 +228,21 @@ describe('Promotion native PostgreSQL persistence', () => {
           );
         }
         const connections = yield* loadDatabaseConnectionPair();
-        const withoutScope = Effect.gen(function* unscopedRuntimeRead() {
-          const database = yield* makeWithDefaults({ relations: promotionRelations });
-          return yield* database
-            .select()
-            .from(publishedPromotions)
-            .where(eq(publishedPromotions.promotionId, published.promotionId));
-        }).pipe(
-          Effect.provide(
-            PgClient.layer({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
-              Layer.provideMerge(Reactivity.layer),
-            ),
-          ),
+        const withoutScope = Effect.scoped(
+          Effect.gen(function* unscopedRuntimeRead() {
+            const runtime = yield* Layer.build(
+              PgClient.layer({ url: Redacted.make(connections.runtime.connectionString) }).pipe(
+                Layer.provideMerge(Reactivity.layer),
+              ),
+            );
+            const database = yield* makeWithDefaults({ relations: promotionRelations }).pipe(
+              Effect.provideContext(runtime),
+            );
+            return yield* database
+              .select()
+              .from(publishedPromotions)
+              .where(eq(publishedPromotions.promotionId, published.promotionId));
+          }),
         );
         expect(yield* withoutScope).toEqual([]);
         const stillPublished = yield* first.prepareOwner((transaction, scope) =>
@@ -249,6 +252,6 @@ describe('Promotion native PostgreSQL persistence', () => {
         );
         expect(stillPublished.technicalVersion).toBe(2);
         expect(stillPublished.meaning).toEqual(published.meaning);
-      }).pipe(Effect.provide(nativeServices)),
+      }),
   );
 });

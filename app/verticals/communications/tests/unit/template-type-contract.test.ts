@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { TemplateRefused } from '../../shared/template-revision-errors.ts';
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
@@ -53,7 +53,7 @@ const productionActivation = (messageType: keyof typeof SLOT, overrides: Paramet
     };
   });
 
-describe('Activation compares a revision with its approved message type (T2-04)', () => {
+it.layer(NodeCrypto.layer)('Activation compares a revision with its approved message type (T2-04)', (suite) => {
   it('declares exactly one required owner-rendered slot per Portal Auth type', () => {
     expect(
       approvedMessageTypes
@@ -68,17 +68,17 @@ describe('Activation compares a revision with its approved message type (T2-04)'
     }
   });
 
-  it.effect.each([RESET, OTP, VERIFY] as const)(
+  suite.effect.each([RESET, OTP, VERIFY] as const)(
     'activates a revision of %s that carries its secret slot and pins it',
     (messageType) =>
       Effect.gen(function* complete() {
         const { activate, memory } = yield* productionActivation(messageType);
         yield* activate;
         expect(memory.state.activations).toHaveLength(1);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect.each([RESET, OTP] as const)(
+  suite.effect.each([RESET, OTP] as const)(
     'refuses to activate a revision of %s that declares no placeholder and leaves its slot out',
     (messageType) =>
       Effect.gen(function* lacking() {
@@ -93,10 +93,10 @@ describe('Activation compares a revision with its approved message type (T2-04)'
           placeholders: [SLOT[messageType]],
         });
         expect(memory.state.activations).toEqual([]);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('refuses a revision that declares the secret slot only as optional', () =>
+  suite.effect('refuses a revision that declares the secret slot only as optional', () =>
     Effect.gen(function* optional() {
       const { activate } = yield* productionActivation(RESET, {
         optionalPlaceholders: ['reset_link'],
@@ -106,10 +106,10 @@ describe('Activation compares a revision with its approved message type (T2-04)'
         code: 'template_required_placeholder_omitted',
         placeholders: ['reset_link'],
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('refuses a revision that uses or declares a placeholder its type does not allow', () =>
+  suite.effect('refuses a revision that uses or declares a placeholder its type does not allow', () =>
     Effect.gen(function* foreign() {
       const { activate } = yield* productionActivation(OTP, {
         body: '[FICTIONAL TEST COPY] {{otp_code}} {{invoice_number}}',
@@ -119,17 +119,17 @@ describe('Activation compares a revision with its approved message type (T2-04)'
         code: 'template_placeholder_undeclared',
         placeholders: ['invoice_number'],
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('refuses a secret-bearing slot in the subject, which no owner step ever completes', () =>
+  suite.effect('refuses a secret-bearing slot in the subject, which no owner step ever completes', () =>
     Effect.gen(function* subject() {
       const { activate } = yield* productionActivation(RESET, { subject: '[FICTIONAL TEST COPY] {{reset_link}}' });
       expect(yield* Effect.flip(activate)).toMatchObject({
         code: 'template_content_malformed',
         placeholders: ['reset_link'],
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
   it('keeps a type without a declared contract at no placeholder at all', () => {
@@ -158,10 +158,10 @@ describe('Activation compares a revision with its approved message type (T2-04)'
   });
 });
 
-describe('The Template Actions only know approved message types (T3-14)', () => {
+it.layer(NodeCrypto.layer)('The Template Actions only know approved message types (T3-14)', (suite) => {
   const UNAPPROVED = 'fixture.never-approved';
 
-  it.effect('prepare refuses a well-formed key that is not in the approved catalog and stores nothing', () =>
+  suite.effect('prepare refuses a well-formed key that is not in the approved catalog and stores nothing', () =>
     Effect.gen(function* prepare() {
       const memory = makeInMemoryTemplatePort();
       const failure = yield* Effect.flip(
@@ -170,10 +170,10 @@ describe('The Template Actions only know approved message types (T3-14)', () => 
       expect(Schema.is(TemplateRefused)(failure)).toBe(true);
       expect(failure).toMatchObject({ code: 'template_content_malformed' });
       expect([memory.state.types, memory.state.revisions]).toEqual([[], []]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('activate, deactivate and invalidate refuse a revision whose key is not in the approved catalog', () =>
+  suite.effect('activate, deactivate and invalidate refuse a revision whose key is not in the approved catalog', () =>
     Effect.gen(function* lifecycle() {
       const memory = makeInMemoryTemplatePort();
       // a revision of an unapproved type exists only if something wrote around the Action: seed it with the fixture catalog
@@ -193,7 +193,7 @@ describe('The Template Actions only know approved message types (T3-14)', () => 
       // nothing changed: still the one open activation, no invalidation
       expect(memory.state.activations).toHaveLength(1);
       expect(memory.state.invalidations).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
   it('knows exactly the approved types of the production catalog', () => {
@@ -204,7 +204,7 @@ describe('The Template Actions only know approved message types (T3-14)', () => 
   });
 });
 
-describe('The content digest covers the declared placeholders (T4-05)', () => {
+it.layer(NodeCrypto.layer)('The content digest covers the declared placeholders (T4-05)', (suite) => {
   const content = {
     body: '[FICTIONAL TEST COPY] {{purpose}}',
     optionalPlaceholders: ['reference'],
@@ -212,7 +212,7 @@ describe('The content digest covers the declared placeholders (T4-05)', () => {
     subject: '[FICTIONAL TEST COPY]',
   };
 
-  it.effect('differs when only a declaration differs and ignores the order of the declared names', () =>
+  suite.effect('differs when only a declaration differs and ignores the order of the declared names', () =>
     Effect.gen(function* digests() {
       const base = yield* templateContentDigest(content);
       expect(base).toMatch(/^[0-9a-f]{64}$/u);
@@ -231,10 +231,10 @@ describe('The content digest covers the declared placeholders (T4-05)', () => {
       expect(yield* templateContentDigest({ ...content, body: 'bc', subject: 'a' })).not.toBe(
         yield* templateContentDigest({ ...content, body: 'c', subject: 'ab' }),
       );
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('is the digest the prepare path stores', () =>
+  suite.effect('is the digest the prepare path stores', () =>
     Effect.gen(function* stored() {
       const memory = makeInMemoryTemplatePort();
       const { revision } = yield* domainFor(memory.port).prepare(fictionalDraft());
@@ -246,6 +246,6 @@ describe('The content digest covers the declared placeholders (T4-05)', () => {
           subject: revision.subject,
         }),
       );
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

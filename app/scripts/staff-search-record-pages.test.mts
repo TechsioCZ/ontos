@@ -43,12 +43,10 @@ const recordPageGaps = Effect.fn('StaffSearchRecordPages.gaps')(function* record
   );
 });
 
-it.live(
-  'every searchable staff search unit opens its record page or its record view, or says why it opens neither',
-  () =>
-    recordPageGaps().pipe(
-      Effect.map((gaps) => expect(gaps).toEqual([])),
-      Effect.provide(NodeServices.layer),
-    ),
-  600_000,
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'every searchable staff search unit opens its record page or its record view, or says why it opens neither',
+    () => recordPageGaps().pipe(Effect.map((gaps) => expect(gaps).toEqual([]))),
+    600_000,
+  );
+});

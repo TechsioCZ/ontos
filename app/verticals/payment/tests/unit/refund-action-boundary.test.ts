@@ -1,5 +1,5 @@
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import { Effect, Layer, Predicate } from 'effect';
+import { Context, Effect, Predicate } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { mapRequestPaymentCancellationActionProblem } from '../../api/request-payment-cancellation-action-problems.ts';
@@ -50,9 +50,9 @@ const cancellationPayload = {
 } as const;
 
 // The denial gates fire before any owner work; the owner ports stay fail-closed.
-const failClosedOwners = Layer.mergeAll(
-  Layer.succeed(RefundableItemsPort, unavailableRefundableItems),
-  Layer.succeed(CommitmentOutcomePort, unavailableCommitmentOutcome),
+const failClosedOwners = Context.mergeAll(
+  Context.make(RefundableItemsPort, unavailableRefundableItems),
+  Context.make(CommitmentOutcomePort, unavailableCommitmentOutcome),
 );
 
 const NON_ACTIVE_STATES = ['inactive', 'read_only', 'suspended', 'quarantined', 'deprecated', 'archived'] as const;
@@ -86,7 +86,7 @@ describe('#1150 denied writes in non-active Module States', () => {
         expect(Predicate.isTagged(cancellation, 'ModuleStateDeniedError')).toBe(true);
         expect(harness.snapshot().committed).toHaveLength(0);
         expect(harness.snapshot().stages).not.toContain('handler_executed');
-      }).pipe(Effect.provide(failClosedOwners)),
+      }).pipe(Effect.provideContext(failClosedOwners)),
     );
   }
 

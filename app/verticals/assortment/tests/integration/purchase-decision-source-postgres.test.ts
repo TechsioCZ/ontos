@@ -141,7 +141,7 @@ it.live('decides PURCHASE over the real decision sets, stores and re-verifies it
         );
 
       // A shared PURCHASE ALLOW for exactly this Variant.
-      const allowRule = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+      const allowRule = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
         effect: 'ALLOW',
         provenanceRef: 'purchase-source-postgres:allow',
         purpose: 'PURCHASE',
@@ -160,7 +160,7 @@ it.live('decides PURCHASE over the real decision sets, stores and re-verifies it
       if (!('initialRuleRevisionId' in created)) {
         throw new Error('Expected a new Rule Revision');
       }
-      const bindingInput = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+      const bindingInput = yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)({
         audience: { kind: 'SHARED' },
         commercialScope: { channelRef, sellingLegalEntityRef },
         effectiveFrom: '2030-01-01T00:00:00.000Z',
@@ -213,7 +213,7 @@ it.live('decides PURCHASE over the real decision sets, stores and re-verifies it
       expect(Result.isFailure(failClosed)).toBe(true);
 
       // A DENY of the same Variant added afterwards changes the Candidate set: the earlier evidence is STALE.
-      const denyRule = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+      const denyRule = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
         effect: 'DENY',
         provenanceRef: 'purchase-source-postgres:deny',
         purpose: 'PURCHASE',
@@ -248,7 +248,7 @@ it.live('decides PURCHASE over the real decision sets, stores and re-verifies it
       expect((yield* answerOf(evidenceId)).currentness).toBe('STALE');
 
       // Counterparty: a Closed Assortment Boundary that does not admit the Variant decides alone (BOUNDARY_EXCLUDED).
-      const boundary = Schema.decodeUnknownSync(CreateClosedAssortmentBoundaryPayloadSchema)({
+      const boundary = yield* Schema.decodeUnknownEffect(CreateClosedAssortmentBoundaryPayloadSchema)({
         admissionSet: { entries: [{ kind: 'VARIANT', variantRef: otherVariantRef }] },
         commercialScope: { channelRef, sellingLegalEntityRef },
         decisionPurpose: 'PURCHASE',

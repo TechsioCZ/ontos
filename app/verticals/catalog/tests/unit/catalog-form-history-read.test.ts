@@ -140,7 +140,7 @@ describe('exact Catalog form history reads', () => {
         tenantId,
         variantServices(Option.some({ ...variantRow, reason: null })),
       );
-      const encoded = Schema.encodeSync(VariantHistoryResponseSchema)(response.result);
+      const encoded = yield* Schema.encodeEffect(VariantHistoryResponseSchema)(response.result);
       expect(encoded).not.toHaveProperty('reason');
       expect(
         Option.isNone(
@@ -160,7 +160,7 @@ describe('exact Catalog form history reads', () => {
         lifecycle: 'WORK_IN_PROGRESS',
       });
       expect(response.result.reference).toEqual(variantRequest.reference);
-      expect(Schema.encodeSync(VariantHistoryResponseSchema)(response.result)).toMatchObject({
+      expect(yield* Schema.encodeEffect(VariantHistoryResponseSchema)(response.result)).toMatchObject({
         combinationAxisRevision: null,
         combinationKey: null,
         recordedAt: date.toISOString(),
@@ -183,7 +183,7 @@ describe('exact Catalog form history reads', () => {
         setCompositionRevision: Option.none(),
       });
       expect(response.result.reference).toEqual(contentRequest.reference);
-      expect(Schema.encodeSync(PackageDefinitionHistoryResponseSchema)(response.result)).toMatchObject({
+      expect(yield* Schema.encodeEffect(PackageDefinitionHistoryResponseSchema)(response.result)).toMatchObject({
         configurationKey: null,
         lowerCount: null,
         lowerPackageDefinitionId: null,
@@ -202,7 +202,7 @@ describe('exact Catalog form history reads', () => {
         tenantId,
         variantServices(Option.some({ ...variantRow, combinationAxisRevision: 2, combinationKey: 'size=large' })),
       );
-      expect(Schema.encodeSync(VariantHistoryResponseSchema)(variant.result)).toMatchObject({
+      expect(yield* Schema.encodeEffect(VariantHistoryResponseSchema)(variant.result)).toMatchObject({
         combinationAxisRevision: 2,
         combinationKey: 'size=large',
       });
@@ -222,7 +222,7 @@ describe('exact Catalog form history reads', () => {
           }),
         ),
       );
-      expect(Schema.encodeSync(PackageDefinitionHistoryResponseSchema)(content.result)).toMatchObject({
+      expect(yield* Schema.encodeEffect(PackageDefinitionHistoryResponseSchema)(content.result)).toMatchObject({
         configurationKey: 'color=red',
         lowerCount: '6',
         lowerPackageDefinitionId: definitionId,

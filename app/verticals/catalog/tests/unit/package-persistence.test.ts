@@ -117,310 +117,317 @@ describe('effective Package content revision', () => {
   });
 });
 
+const createDraftScenario = Effect.gen(function* createDraft() {
+  const writes: unknown[] = [];
+  const transaction = {
+    insert: (table: typeof packageDefinitions | typeof packageContentRevisions) => ({
+      values: (value: typeof packageDefinitions.$inferInsert | typeof packageContentRevisions.$inferInsert) => {
+        writes.push([table, value]);
+        return table === packageDefinitions
+          ? { returning: () => Effect.succeed([{ ...value, currentRevision: 1, lifecycleState: 'DRAFT' }]) }
+          : Effect.succeed([]);
+      },
+    }),
+    select: () => ({
+      from: (table: typeof products | typeof productVariants) => {
+        expect(table === products || table === productVariants).toBe(true);
+        return selected();
+      },
+    }),
+  };
+  const basis = { verify: () => Effect.succeed(true) };
+  // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+  const service = packagePersistenceForScope(transaction, scope, basis);
+  const outcome = yield* service.create({ ...evidence, payload });
+  expect(
+    Match.value(outcome).pipe(
+      Match.tag('created', () => true),
+      Match.orElse(() => false),
+    ),
+  ).toBe(true);
+  expect(writes).toEqual([
+    [packageDefinitions, expect.objectContaining({ lifecycleState: 'DRAFT', optionState: 'NOT_SELECTABLE' })],
+    [
+      packageContentRevisions,
+      expect.objectContaining({
+        amount: '10',
+        changeKind: 'physical_change',
+        priorErrorExplanation: null,
+        revision: 1,
+        unitResourceId: payload.content.unitRef.resourceId,
+        unitResourceType: 'commerce.catalog.product-unit',
+      }),
+    ],
+  ]);
+});
+
+const correctedScenario = Effect.gen(function* corrected() {
+  const prior = { amount: '10', effectiveAt: new Date('2026-01-01T00:00:00.000Z'), revision: 1 };
+  const writes: (typeof packageContentRevisions.$inferInsert)[] = [];
+  let contentReads = 0;
+  const readContent = () => {
+    contentReads += 1;
+    return Effect.succeed(contentReads === 1 ? [prior] : []);
+  };
+  const transaction = {
+    insert: (table: typeof packageContentRevisions) => ({
+      values: (value: typeof packageContentRevisions.$inferInsert) => {
+        expect(table).toBe(packageContentRevisions);
+        writes.push(value);
+        return Effect.succeed([]);
+      },
+    }),
+    select: () => ({
+      from: (table: typeof packageDefinitions | typeof packageContentRevisions) =>
+        table === packageDefinitions
+          ? futureDefinitionSelection()
+          : {
+              where: () => ({
+                limit: readContent,
+              }),
+            },
+    }),
+    update: () => {
+      throw new Error('A scheduled correction must not advance Current');
+    },
+  };
+  const revisionPayload = yield* Schema.decodeUnknownEffect(RevisePackageDefinitionPayloadSchema)({
+    changeKind: 'correction',
+    content: { ...payload.content, amount: '8', effectiveAt: '2099-01-01T00:00:00.000Z' },
+    evidenceRefs: payload.evidenceRefs,
+    expectedCurrent: { resourceRef: ref('package-definition', packageId), revision: 1 },
+    priorErrorExplanation: 'The source carton count was transcribed incorrectly',
+    reason: 'Correct the recorded carton count',
+  });
+  // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+  const service = packagePersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
+  const outcome = yield* service.revise({ ...evidence, payload: revisionPayload });
+  expect(
+    Match.value(outcome).pipe(
+      Match.tag('revised', () => true),
+      Match.orElse(() => false),
+    ),
+  ).toBe(true);
+  expect(prior).toEqual({ amount: '10', effectiveAt: new Date('2026-01-01T00:00:00.000Z'), revision: 1 });
+  expect(writes).toEqual([
+    expect.objectContaining({
+      amount: '8',
+      changeKind: 'correction',
+      priorErrorExplanation: 'The source carton count was transcribed incorrectly',
+      revision: 2,
+    }),
+  ]);
+});
+
 describe('Package persistence', () => {
-  it.effect('appends an immutable draft revision only after trusted basis verification', () =>
-    Effect.gen(function* createDraft() {
-      const writes: unknown[] = [];
-      const transaction = {
-        insert: (table: typeof packageDefinitions | typeof packageContentRevisions) => ({
-          values: (value: typeof packageDefinitions.$inferInsert | typeof packageContentRevisions.$inferInsert) => {
-            writes.push([table, value]);
-            return table === packageDefinitions
-              ? { returning: () => Effect.succeed([{ ...value, currentRevision: 1, lifecycleState: 'DRAFT' }]) }
-              : Effect.succeed([]);
-          },
-        }),
-        select: () => ({
-          from: (table: typeof products | typeof productVariants) => {
-            expect(table === products || table === productVariants).toBe(true);
-            return selected();
-          },
-        }),
-      };
-      const basis = { verify: () => Effect.succeed(true) };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = packagePersistenceForScope(transaction, scope, basis);
-      const outcome = yield* service.create({ ...evidence, payload });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('created', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-      expect(writes).toEqual([
-        [packageDefinitions, expect.objectContaining({ lifecycleState: 'DRAFT', optionState: 'NOT_SELECTABLE' })],
-        [
-          packageContentRevisions,
-          expect.objectContaining({
-            amount: '10',
-            changeKind: 'physical_change',
-            priorErrorExplanation: null,
-            revision: 1,
-            unitResourceId: payload.content.unitRef.resourceId,
-            unitResourceType: 'commerce.catalog.product-unit',
-          }),
-        ],
-      ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect(
+      'appends an immutable draft revision only after trusted basis verification',
+      () => createDraftScenario,
+    );
 
-  it.effect('fails closed without an authoritative Unit and Current basis before any write', () =>
-    Effect.gen(function* noBasis() {
-      const transaction = {
-        insert: () => {
-          throw new Error('No package write may occur without the basis');
-        },
-        select: () => ({ from: () => selected() }),
-        update: () => {
-          throw new Error('No package update may occur without the basis');
-        },
-      };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = packagePersistenceForScope(transaction, scope);
-      const error = yield* service.create({ ...evidence, payload }).pipe(Effect.flip);
-      expect(Schema.is(PackagePersistenceUnavailable)(error)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('fails closed without an authoritative Unit and Current basis before any write', () =>
+      Effect.gen(function* noBasis() {
+        const transaction = {
+          insert: () => {
+            throw new Error('No package write may occur without the basis');
+          },
+          select: () => ({ from: () => selected() }),
+          update: () => {
+            throw new Error('No package update may occur without the basis');
+          },
+        };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = packagePersistenceForScope(transaction, scope);
+        const error = yield* service.create({ ...evidence, payload }).pipe(Effect.flip);
+        expect(Schema.is(PackagePersistenceUnavailable)(error)).toBe(true);
+      }),
+    );
 
-  it.effect('rejects a cross-Tenant Package reference before reading or writing', () =>
-    Effect.gen(function* crossTenant() {
-      const transaction = {
-        select: () => {
-          throw new Error('Cross-Tenant input must be rejected first');
-        },
-      };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = packagePersistenceForScope(transaction, scope);
-      const outcome = yield* service.create({
-        ...evidence,
-        payload: {
+    suite.effect('rejects a cross-Tenant Package reference before reading or writing', () =>
+      Effect.gen(function* crossTenant() {
+        const transaction = {
+          select: () => {
+            throw new Error('Cross-Tenant input must be rejected first');
+          },
+        };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = packagePersistenceForScope(transaction, scope);
+        const outcome = yield* service.create({
+          ...evidence,
+          payload: {
+            ...payload,
+            definitionRef: { ...payload.definitionRef, tenantId: '88888888-8888-4888-8888-888888888888' },
+          },
+        });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('invalid', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }),
+    );
+
+    suite.effect('rejects a noncanonical Unit resource type before reading or writing', () =>
+      Effect.gen(function* wrongUnitType() {
+        const transaction = {
+          select: () => {
+            throw new Error('Noncanonical Unit must be rejected first');
+          },
+        };
+        const legacyPayload = yield* Schema.decodeUnknownEffect(CreatePackageDefinitionPayloadSchema)({
           ...payload,
-          definitionRef: { ...payload.definitionRef, tenantId: '88888888-8888-4888-8888-888888888888' },
-        },
-      });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('invalid', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+          content: { ...payload.content, unitRef: ref('unit', payload.content.unitRef.resourceId) },
+        });
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = packagePersistenceForScope(transaction, scope);
+        const outcome = yield* service.create({ ...evidence, payload: legacyPayload });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('invalid', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }),
+    );
 
-  it.effect('rejects a noncanonical Unit resource type before reading or writing', () =>
-    Effect.gen(function* wrongUnitType() {
-      const transaction = {
-        select: () => {
-          throw new Error('Noncanonical Unit must be rejected first');
-        },
-      };
-      const legacyPayload = Schema.decodeUnknownSync(CreatePackageDefinitionPayloadSchema)({
-        ...payload,
-        content: { ...payload.content, unitRef: ref('unit', payload.content.unitRef.resourceId) },
-      });
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = packagePersistenceForScope(transaction, scope);
-      const outcome = yield* service.create({ ...evidence, payload: legacyPayload });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('invalid', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('returns a stale revision without invoking Current-basis verification or writing', () =>
-    Effect.gen(function* stale() {
-      const transaction = {
-        select: () => ({ from: () => staleSelection() }),
-        update: () => {
-          throw new Error('Stale request must not write');
-        },
-      };
-      const revisionPayload = Schema.decodeUnknownSync(RevisePackageDefinitionPayloadSchema)({
-        changeKind: 'physical_change',
-        content: payload.content,
-        evidenceRefs: payload.evidenceRefs,
-        expectedCurrent: { resourceRef: ref('package-definition', packageId), revision: 1 },
-        reason: payload.reason,
-      });
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = packagePersistenceForScope(transaction, scope);
-      const outcome = yield* service.revise({ ...evidence, payload: revisionPayload });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('stale', ({ actualRevision }) => actualRevision),
-          Match.orElse(() => 0),
-        ),
-      ).toBe(2);
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('rejects an unexplained correction before reading or writing content history', () =>
-    Effect.gen(function* unexplainedCorrection() {
-      const transaction = {
-        select: () => {
-          throw new Error('Missing correction evidence must be rejected first');
-        },
-      };
-      const revisionPayload = Schema.decodeUnknownSync(RevisePackageDefinitionPayloadSchema)({
-        changeKind: 'correction',
-        content: payload.content,
-        evidenceRefs: payload.evidenceRefs,
-        expectedCurrent: { resourceRef: ref('package-definition', packageId), revision: 1 },
-        reason: 'Correct a claimed error',
-      });
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = packagePersistenceForScope(transaction, scope);
-      const outcome = yield* service.revise({ ...evidence, payload: revisionPayload });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('invalid', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('keeps effective Current unchanged when a successor is scheduled for the future', () =>
-    Effect.gen(function* futureSuccessor() {
-      const revisionPayload = Schema.decodeUnknownSync(RevisePackageDefinitionPayloadSchema)({
-        changeKind: 'physical_change',
-        content: { ...payload.content, effectiveAt: '2099-01-01T00:00:00.000Z' },
-        evidenceRefs: payload.evidenceRefs,
-        expectedCurrent: { resourceRef: ref('package-definition', packageId), revision: 1 },
-        reason: payload.reason,
-      });
-      const writes: unknown[] = [];
-      const selectContent = contentSelection(false);
-      const transaction = {
-        insert: (table: typeof packageContentRevisions) => ({
-          values: (value: typeof packageContentRevisions.$inferInsert) => {
-            writes.push([table, value]);
-            return Effect.succeed([]);
+    suite.effect('returns a stale revision without invoking Current-basis verification or writing', () =>
+      Effect.gen(function* stale() {
+        const transaction = {
+          select: () => ({ from: () => staleSelection() }),
+          update: () => {
+            throw new Error('Stale request must not write');
           },
-        }),
-        select: () => ({
-          from: (table: typeof packageDefinitions | typeof packageContentRevisions) =>
-            table === packageDefinitions ? futureDefinitionSelection() : selectContent(),
-        }),
-        update: () => {
-          throw new Error('Future content must not advance Current');
-        },
-      };
-      const basis = { verify: () => Effect.succeed(true) };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = packagePersistenceForScope(transaction, scope, basis);
-      const outcome = yield* service.revise({ ...evidence, payload: revisionPayload });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('revised', ({ contentRevision }) => contentRevision.revision),
-          Match.orElse(() => 0),
-        ),
-      ).toBe(2);
-      expect(writes).toEqual([
-        [
-          packageContentRevisions,
-          expect.objectContaining({ changeKind: 'physical_change', priorErrorExplanation: null, revision: 2 }),
-        ],
-      ]);
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
+        };
+        const revisionPayload = yield* Schema.decodeUnknownEffect(RevisePackageDefinitionPayloadSchema)({
+          changeKind: 'physical_change',
+          content: payload.content,
+          evidenceRefs: payload.evidenceRefs,
+          expectedCurrent: { resourceRef: ref('package-definition', packageId), revision: 1 },
+          reason: payload.reason,
+        });
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = packagePersistenceForScope(transaction, scope);
+        const outcome = yield* service.revise({ ...evidence, payload: revisionPayload });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('stale', ({ actualRevision }) => actualRevision),
+            Match.orElse(() => 0),
+          ),
+        ).toBe(2);
+      }).pipe(withUnrecordedStaffWrites),
+    );
 
-  it.effect('persists a correction explanation in a new row without changing the historical revision', () =>
-    Effect.gen(function* corrected() {
-      const prior = { amount: '10', effectiveAt: new Date('2026-01-01T00:00:00.000Z'), revision: 1 };
-      const writes: (typeof packageContentRevisions.$inferInsert)[] = [];
-      let contentReads = 0;
-      const readContent = () => {
-        contentReads += 1;
-        return Effect.succeed(contentReads === 1 ? [prior] : []);
-      };
-      const transaction = {
-        insert: (table: typeof packageContentRevisions) => ({
-          values: (value: typeof packageContentRevisions.$inferInsert) => {
-            expect(table).toBe(packageContentRevisions);
-            writes.push(value);
-            return Effect.succeed([]);
+    suite.effect('rejects an unexplained correction before reading or writing content history', () =>
+      Effect.gen(function* unexplainedCorrection() {
+        const transaction = {
+          select: () => {
+            throw new Error('Missing correction evidence must be rejected first');
           },
-        }),
-        select: () => ({
-          from: (table: typeof packageDefinitions | typeof packageContentRevisions) =>
-            table === packageDefinitions
-              ? futureDefinitionSelection()
-              : {
-                  where: () => ({
-                    limit: readContent,
-                  }),
-                },
-        }),
-        update: () => {
-          throw new Error('A scheduled correction must not advance Current');
-        },
-      };
-      const revisionPayload = Schema.decodeUnknownSync(RevisePackageDefinitionPayloadSchema)({
-        changeKind: 'correction',
-        content: { ...payload.content, amount: '8', effectiveAt: '2099-01-01T00:00:00.000Z' },
-        evidenceRefs: payload.evidenceRefs,
-        expectedCurrent: { resourceRef: ref('package-definition', packageId), revision: 1 },
-        priorErrorExplanation: 'The source carton count was transcribed incorrectly',
-        reason: 'Correct the recorded carton count',
-      });
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = packagePersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
-      const outcome = yield* service.revise({ ...evidence, payload: revisionPayload });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('revised', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-      expect(prior).toEqual({ amount: '10', effectiveAt: new Date('2026-01-01T00:00:00.000Z'), revision: 1 });
-      expect(writes).toEqual([
-        expect.objectContaining({
-          amount: '8',
+        };
+        const revisionPayload = yield* Schema.decodeUnknownEffect(RevisePackageDefinitionPayloadSchema)({
           changeKind: 'correction',
-          priorErrorExplanation: 'The source carton count was transcribed incorrectly',
-          revision: 2,
-        }),
-      ]);
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
+          content: payload.content,
+          evidenceRefs: payload.evidenceRefs,
+          expectedCurrent: { resourceRef: ref('package-definition', packageId), revision: 1 },
+          reason: 'Correct a claimed error',
+        });
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = packagePersistenceForScope(transaction, scope);
+        const outcome = yield* service.revise({ ...evidence, payload: revisionPayload });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('invalid', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }).pipe(withUnrecordedStaffWrites),
+    );
 
-  it.effect('rejects a conflicting pending schedule without overwriting Current or history', () =>
-    Effect.gen(function* conflictingSchedule() {
-      const selectContent = contentSelection(true);
-      const transaction = {
-        insert: () => {
-          throw new Error('Existing schedule must remain immutable');
-        },
-        select: () => ({
-          from: (table: typeof packageDefinitions | typeof packageContentRevisions) =>
-            table === packageDefinitions ? futureDefinitionSelection() : selectContent(),
-        }),
-        update: () => {
-          throw new Error('Current must remain unchanged');
-        },
-      };
-      const revisionPayload = Schema.decodeUnknownSync(RevisePackageDefinitionPayloadSchema)({
-        changeKind: 'physical_change',
-        content: { ...payload.content, effectiveAt: '2100-01-01T00:00:00.000Z' },
-        evidenceRefs: payload.evidenceRefs,
-        expectedCurrent: { resourceRef: ref('package-definition', packageId), revision: 1 },
-        reason: payload.reason,
-      });
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = packagePersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
-      const outcome = yield* service.revise({ ...evidence, payload: revisionPayload });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('invalid', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('keeps effective Current unchanged when a successor is scheduled for the future', () =>
+      Effect.gen(function* futureSuccessor() {
+        const revisionPayload = yield* Schema.decodeUnknownEffect(RevisePackageDefinitionPayloadSchema)({
+          changeKind: 'physical_change',
+          content: { ...payload.content, effectiveAt: '2099-01-01T00:00:00.000Z' },
+          evidenceRefs: payload.evidenceRefs,
+          expectedCurrent: { resourceRef: ref('package-definition', packageId), revision: 1 },
+          reason: payload.reason,
+        });
+        const writes: unknown[] = [];
+        const selectContent = contentSelection(false);
+        const transaction = {
+          insert: (table: typeof packageContentRevisions) => ({
+            values: (value: typeof packageContentRevisions.$inferInsert) => {
+              writes.push([table, value]);
+              return Effect.succeed([]);
+            },
+          }),
+          select: () => ({
+            from: (table: typeof packageDefinitions | typeof packageContentRevisions) =>
+              table === packageDefinitions ? futureDefinitionSelection() : selectContent(),
+          }),
+          update: () => {
+            throw new Error('Future content must not advance Current');
+          },
+        };
+        const basis = { verify: () => Effect.succeed(true) };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = packagePersistenceForScope(transaction, scope, basis);
+        const outcome = yield* service.revise({ ...evidence, payload: revisionPayload });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('revised', ({ contentRevision }) => contentRevision.revision),
+            Match.orElse(() => 0),
+          ),
+        ).toBe(2);
+        expect(writes).toEqual([
+          [
+            packageContentRevisions,
+            expect.objectContaining({ changeKind: 'physical_change', priorErrorExplanation: null, revision: 2 }),
+          ],
+        ]);
+      }).pipe(withUnrecordedStaffWrites),
+    );
+
+    suite.effect('persists a correction explanation in a new row without changing the historical revision', () =>
+      correctedScenario.pipe(withUnrecordedStaffWrites),
+    );
+
+    suite.effect('rejects a conflicting pending schedule without overwriting Current or history', () =>
+      Effect.gen(function* conflictingSchedule() {
+        const selectContent = contentSelection(true);
+        const transaction = {
+          insert: () => {
+            throw new Error('Existing schedule must remain immutable');
+          },
+          select: () => ({
+            from: (table: typeof packageDefinitions | typeof packageContentRevisions) =>
+              table === packageDefinitions ? futureDefinitionSelection() : selectContent(),
+          }),
+          update: () => {
+            throw new Error('Current must remain unchanged');
+          },
+        };
+        const revisionPayload = yield* Schema.decodeUnknownEffect(RevisePackageDefinitionPayloadSchema)({
+          changeKind: 'physical_change',
+          content: { ...payload.content, effectiveAt: '2100-01-01T00:00:00.000Z' },
+          evidenceRefs: payload.evidenceRefs,
+          expectedCurrent: { resourceRef: ref('package-definition', packageId), revision: 1 },
+          reason: payload.reason,
+        });
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = packagePersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
+        const outcome = yield* service.revise({ ...evidence, payload: revisionPayload });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('invalid', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }).pipe(withUnrecordedStaffWrites),
+    );
+  });
 
   it.effect(
     'does not silently retire an ACTIVE Option when Definition retirement lacks role history and selection impact',
@@ -435,7 +442,7 @@ describe('Package persistence', () => {
             throw new Error('ACTIVE Option must remain unchanged');
           },
         };
-        const retirePayload = Schema.decodeUnknownSync(RetirePackageDefinitionPayloadSchema)({
+        const retirePayload = yield* Schema.decodeUnknownEffect(RetirePackageDefinitionPayloadSchema)({
           evidenceRefs: payload.evidenceRefs,
           expectedCurrent: { resourceRef: ref('package-definition', packageId), revision: 1 },
           reason: payload.reason,

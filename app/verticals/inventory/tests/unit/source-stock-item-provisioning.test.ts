@@ -1,8 +1,8 @@
 import { computeActionRequestHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { NodeCrypto } from '@effect/platform-node';
-import { Array as EffectArray, DateTime, Duration, Effect, Option, Schema, Struct } from 'effect';
+import { Array as EffectArray, Context, DateTime, Duration, Effect, Layer, Option, Schema, Struct } from 'effect';
 import { TestClock } from 'effect/testing';
-import { assert, describe, expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import {
   SourceStockItemProvisioningReceiptRequestSchema,
@@ -283,13 +283,15 @@ const makeOwnerState = (selected: InventoryBackendConfiguration = configuration(
     current: correlationPersistence,
     lifecycle: {
       establish: ({ correlationResourceId, input }) =>
-        ExternalStockCorrelationLifecycle.pipe(
-          Effect.flatMap((lifecycle) => lifecycle.establish(input)),
-          Effect.provide(
-            ExternalStockCorrelationLifecycle.layer(correlationPersistence, {
-              makeCorrelationId: () => correlationResourceId,
-            }),
-          ),
+        Effect.scoped(
+          Effect.gen(function* establishCorrelation() {
+            const services = yield* Layer.build(
+              ExternalStockCorrelationLifecycle.layer(correlationPersistence, {
+                makeCorrelationId: () => correlationResourceId,
+              }),
+            );
+            return yield* Context.get(services, ExternalStockCorrelationLifecycle).establish(input);
+          }),
         ),
     },
   };
@@ -440,8 +442,8 @@ const existingItem = (overrides: Partial<typeof StockItemSchema.Encoded> = {}) =
 const isProvisioningRejected = Schema.is(SourceStockItemProvisioningRejected);
 const isPolicyRejected = Schema.is(SourceProvisioningPolicyRejected);
 
-describe('Inventory source stock item provisioning', () => {
-  it.live('provisions maximum-length ERP keys with distinct bounded evidence and stable replay', () =>
+it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source stock item provisioning', (suite) => {
+  suite.effect('provisions maximum-length ERP keys with distinct bounded evidence and stable replay', () =>
     Effect.gen(function* boundedItemEvidence() {
       const state = makeOwnerState();
       const originalInput = provisionInput({ itemKey: 'A'.repeat(300) });
@@ -467,7 +469,7 @@ describe('Inventory source stock item provisioning', () => {
       expect(state.correlations.filter(({ externalKey }) => externalKey.identifierKind === 'ITEM')).toEqual(
         correlations,
       );
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
   it('requires canonical policy references at provisioning and receipt recovery boundaries', () => {
@@ -638,7 +640,7 @@ describe('Inventory source stock item provisioning', () => {
     ).not.toBe(ownerHash);
   });
 
-  it.live('replays the original invocation across reordered locations but rejects a moved location', () =>
+  suite.effect('replays the original invocation across reordered locations but rejects a moved location', () =>
     Effect.gen(function* stableInvocationReplay() {
       const state = makeOwnerState();
       const original = yield* state.provision('1', reversedLocationInput());
@@ -649,7 +651,7 @@ describe('Inventory source stock item provisioning', () => {
       expect(state.receipts[0]?.input).toEqual(reversedLocationInput());
       expect(state.receipts).toHaveLength(1);
       expect(state.receipts[0]?.provisioning.stockItem.disposition).toBe('ESTABLISHED');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
   it('does not admit a bare policy reference', () => {
@@ -658,7 +660,7 @@ describe('Inventory source stock item provisioning', () => {
     );
   });
 
-  it.live('rejects any mismatched enrolled term before mutating Inventory', () =>
+  suite.effect('rejects any mismatched enrolled term before mutating Inventory', () =>
     Effect.gen(function* refusesForeignTerms() {
       const state = makeOwnerState();
       const originalCorrelations = [...state.correlations];
@@ -695,10 +697,10 @@ describe('Inventory source stock item provisioning', () => {
       const first = yield* state.provision('1', reordered);
       expect(yield* state.provision('1', reordered)).toEqual(first);
       expect(state.receipts).toHaveLength(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.live('does not recreate a revoked LOCATION correlation or provision through a different backend', () =>
+  suite.effect('does not recreate a revoked LOCATION correlation or provision through a different backend', () =>
     Effect.gen(function* revokedAuthority() {
       const state = makeOwnerState();
       state.correlations.splice(0, 1);
@@ -712,45 +714,47 @@ describe('Inventory source stock item provisioning', () => {
       assert(isProvisioningRejected(rejected));
       expect(rejected.reason).toBe('BACKEND_CONFLICT');
       expect(wrongOwner.stockItems.size).toBe(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.live('establishes the Stock Item, one Position per allowed location, the ITEM correlation and the binding', () =>
-    Effect.gen(function* establishesEverything() {
-      const state = makeOwnerState();
-      const result = yield* state.provision('1');
+  suite.effect(
+    'establishes the Stock Item, one Position per allowed location, the ITEM correlation and the binding',
+    () =>
+      Effect.gen(function* establishesEverything() {
+        const state = makeOwnerState();
+        const result = yield* state.provision('1');
 
-      expect(result.stockItem.disposition).toBe('ESTABLISHED');
-      expect(result.itemCorrelation.disposition).toBe('ESTABLISHED');
-      expect(result.binding.disposition).toBe('ESTABLISHED');
-      expect(result.positions.map(({ disposition, locationKey }) => [locationKey, disposition])).toEqual([
-        ['AKROS-PRODEJNA', 'ESTABLISHED'],
-        ['AKROS-SKLAD-1', 'ESTABLISHED'],
-      ]);
-      expect(state.stockItems.size).toBe(1);
-      expect(state.positions.size).toBe(2);
-      const correlation = state.correlations.find(({ externalKey }) => externalKey.identifierKind === 'ITEM');
-      expect(correlation?.externalKey).toMatchObject({
-        customerConfigurationId,
-        externalScope: 'akros',
-        externalValue: 'AKROS-10001-V1',
-        identifierKind: 'ITEM',
-        issuer,
-        namespace: 'akros-erp',
-      });
-      expect(correlation?.effectivePeriod.from).toBe(policy.effectiveFrom);
-      expect(correlation?.target.ref).toEqual(result.stockItem.ref);
-      expect(state.bindings[0]?.stockItemRef).toEqual(result.stockItem.ref);
-      for (const position of state.positions.values()) {
-        expect(position.onHand).toMatchObject({ meaning: 'ON_HAND', ownerConfigurationRef });
-        expect(position.scope.unitRef).toEqual(unitRef());
-      }
-      expect(state.receipts).toHaveLength(1);
-      expect(state.receipts[0]?.provisioning).toEqual(result);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+        expect(result.stockItem.disposition).toBe('ESTABLISHED');
+        expect(result.itemCorrelation.disposition).toBe('ESTABLISHED');
+        expect(result.binding.disposition).toBe('ESTABLISHED');
+        expect(result.positions.map(({ disposition, locationKey }) => [locationKey, disposition])).toEqual([
+          ['AKROS-PRODEJNA', 'ESTABLISHED'],
+          ['AKROS-SKLAD-1', 'ESTABLISHED'],
+        ]);
+        expect(state.stockItems.size).toBe(1);
+        expect(state.positions.size).toBe(2);
+        const correlation = state.correlations.find(({ externalKey }) => externalKey.identifierKind === 'ITEM');
+        expect(correlation?.externalKey).toMatchObject({
+          customerConfigurationId,
+          externalScope: 'akros',
+          externalValue: 'AKROS-10001-V1',
+          identifierKind: 'ITEM',
+          issuer,
+          namespace: 'akros-erp',
+        });
+        expect(correlation?.effectivePeriod.from).toBe(policy.effectiveFrom);
+        expect(correlation?.target.ref).toEqual(result.stockItem.ref);
+        expect(state.bindings[0]?.stockItemRef).toEqual(result.stockItem.ref);
+        for (const position of state.positions.values()) {
+          expect(position.onHand).toMatchObject({ meaning: 'ON_HAND', ownerConfigurationRef });
+          expect(position.scope.unitRef).toEqual(unitRef());
+        }
+        expect(state.receipts).toHaveLength(1);
+        expect(state.receipts[0]?.provisioning).toEqual(result);
+      }),
   );
 
-  it.live('changes nothing on a repeat and returns the same refs, every part adopted', () =>
+  suite.effect('changes nothing on a repeat and returns the same refs, every part adopted', () =>
     Effect.gen(function* replays() {
       const state = makeOwnerState();
       const first = yield* state.provision('1');
@@ -767,10 +771,10 @@ describe('Inventory source stock item provisioning', () => {
         invocation('1'),
         invocation('2'),
       ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.live('adopts a Stock Item an operator registered by hand in the policy Unit', () =>
+  suite.effect('adopts a Stock Item an operator registered by hand in the policy Unit', () =>
     Effect.gen(function* adoptsManualItem() {
       const state = makeOwnerState();
       const manual = existingItem();
@@ -779,10 +783,10 @@ describe('Inventory source stock item provisioning', () => {
 
       expect(result.stockItem).toEqual({ disposition: 'ADOPTED', ref: manual.stockItemRef });
       expect(result.positions.every(({ disposition }) => disposition === 'ESTABLISHED')).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.live('refuses a Stock Item of the meaning in another Unit', () =>
+  suite.effect('refuses a Stock Item of the meaning in another Unit', () =>
     Effect.gen(function* refusesUnit() {
       const state = makeOwnerState();
       const manual = existingItem({ unitRef: unitRef(otherUnitId) });
@@ -793,10 +797,10 @@ describe('Inventory source stock item provisioning', () => {
       expect(failure.reason).toBe('STOCK_UNIT_CONFLICT');
       expect(failure.conflictRef).toEqual(manual.stockItemRef);
       expect(state.positions.size).toBe(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.live('refuses a meaning id registered with another selection kind', () =>
+  suite.effect('refuses a meaning id registered with another selection kind', () =>
     Effect.gen(function* refusesKind() {
       const state = makeOwnerState();
       const manual = existingItem({
@@ -807,10 +811,10 @@ describe('Inventory source stock item provisioning', () => {
 
       assert(isProvisioningRejected(failure));
       expect(failure.reason).toBe('EXACT_SELECTION_MEANING_CONFLICT');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.live('refuses an ERP item key that already correlates to another Stock Item', () =>
+  suite.effect('refuses an ERP item key that already correlates to another Stock Item', () =>
     Effect.gen(function* refusesCorrelation() {
       const state = makeOwnerState();
       const first = yield* state.provision('1');
@@ -828,10 +832,10 @@ describe('Inventory source stock item provisioning', () => {
       assert(isProvisioningRejected(failure));
       expect(failure.reason).toBe('ITEM_CORRELATION_CONFLICT');
       expect(failure.conflictRef).toEqual(first.itemCorrelation.ref);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.live('refuses a meaning already bound to another Catalog selection', () =>
+  suite.effect('refuses a meaning already bound to another Catalog selection', () =>
     Effect.gen(function* refusesBinding() {
       const state = makeOwnerState();
       const first = yield* state.provision('1');
@@ -842,10 +846,10 @@ describe('Inventory source stock item provisioning', () => {
       assert(isProvisioningRejected(failure));
       expect(failure.reason).toBe('BINDING_CONFLICT');
       expect(failure.conflictRef).toEqual(first.binding.ref);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.live('refuses an unknown provisioning policy before touching any owner record', () =>
+  suite.effect('refuses an unknown provisioning policy before touching any owner record', () =>
     Effect.gen(function* refusesPolicy() {
       const state = makeOwnerState();
       state.policies.clear();
@@ -854,12 +858,12 @@ describe('Inventory source stock item provisioning', () => {
       assert(isProvisioningRejected(failure));
       expect(failure.reason).toBe('POLICY_NOT_FOUND');
       expect(state.stockItems.size).toBe(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 
-describe('Inventory source provisioning policy', () => {
-  it.live('defines a maximum-length ERP location key without truncation or oversized evidence', () =>
+it.layer(NodeCrypto.layer, { excludeTestServices: true })('Inventory source provisioning policy', (suite) => {
+  suite.effect('defines a maximum-length ERP location key without truncation or oversized evidence', () =>
     Effect.gen(function* boundedLocationEvidence() {
       const state = makeOwnerState();
       state.policies.clear();
@@ -870,10 +874,10 @@ describe('Inventory source provisioning policy', () => {
       const correlation = state.correlations.find(({ externalKey }) => externalKey.externalValue === locationKey);
       assert(correlation !== undefined);
       expect(correlation.ownerEvidenceRef.length).toBeLessThanOrEqual(300);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.live('defines the policy once, correlates each location key, and replays identical content exactly', () =>
+  suite.effect('defines the policy once, correlates each location key, and replays identical content exactly', () =>
     Effect.gen(function* definesOnce() {
       const state = makeOwnerState();
       state.policies.clear();
@@ -902,20 +906,20 @@ describe('Inventory source provisioning policy', () => {
       assert(isPolicyRejected(changed));
       expect(changed.reason).toBe('POLICY_ALREADY_DEFINED');
       expect(changed.conflictRef).toEqual(defined.policy.policyRef);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.live('refuses a backend that is not an external business system', () =>
+  suite.effect('refuses a backend that is not an external business system', () =>
     Effect.gen(function* refusesWms() {
       const state = makeOwnerState(configuration('ontos_wms'));
       state.policies.clear();
       const failure = yield* Effect.flip(state.define([warehouseLocation]));
       assert(isPolicyRejected(failure));
       expect(failure.reason).toBe('OWNER_CONFIGURATION_NOT_EXTERNAL');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.live('refuses an unknown Stock Location and a location key that names another Stock Location', () =>
+  suite.effect('refuses an unknown Stock Location and a location key that names another Stock Location', () =>
     Effect.gen(function* refusesLocations() {
       const state = makeOwnerState();
       state.policies.clear();
@@ -934,7 +938,7 @@ describe('Inventory source provisioning policy', () => {
       );
       assert(isPolicyRejected(moved));
       expect(moved.reason).toBe('LOCATION_CORRELATION_CONFLICT');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 
@@ -944,190 +948,196 @@ const isUnresolved = Schema.is(SourceStockPositionResolutionResponseSchema.membe
 const isRecorded = Schema.is(SourceStockItemProvisioningReceiptResponseSchema.members[0]);
 const isIndeterminate = Schema.is(SourceStockItemProvisioningReceiptResponseSchema.members[1]);
 
-describe('Inventory source Stock Position resolution and provisioning receipt', () => {
-  it.effect('never combines LOCATION and ITEM authority from opposite sides of an effective boundary', () =>
-    Effect.gen(function* singleResolutionInstant() {
-      const boundary = '2026-11-22T10:00:00.000Z';
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(boundary)) - 1);
-      const state = makeOwnerState();
-      yield* state.provision('1');
-      const instants: string[] = [];
-      const services: SourceStockPositionResolutionServices = {
-        ...state.resolutionServices,
-        findCorrelations: (resolved, keys, asOf) =>
-          Effect.gen(function* correlationsAtInstant() {
-            instants.push(asOf);
-            yield* TestClock.adjust(Duration.millis(2));
-            const found = yield* state.resolutionServices.findCorrelations(resolved, keys, asOf);
-            // The LOCATION authority ends, and the ITEM authority starts, exactly at the boundary.
-            return found.map((candidates, index) =>
-              (keys[index]?.identifierKind === 'LOCATION') === asOf < boundary ? candidates : [],
-            );
-          }),
-      };
-      const response = yield* sourceStockPositionResolutionHandler(
-        Schema.decodeUnknownSync(SourceStockPositionResolutionRequestSchema)({
-          customerConfigurationId,
-          externalScope: policy.externalScope,
-          issuer,
-          itemKey: 'AKROS-10001-V1',
-          locationKey: warehouseLocation.locationKey,
-          namespace: policy.namespace,
-        }),
-        { services },
-      );
-      assert(isUnresolved(response.result));
-      expect(response.result.reason).toBe('ITEM_NOT_PROVISIONED');
-      expect(instants).toEqual(['2026-11-22T09:59:59.999Z']);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+const singleResolutionInstantScenario = Effect.gen(function* singleResolutionInstant() {
+  const boundary = '2026-11-22T10:00:00.000Z';
+  yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(boundary)) - 1);
+  const state = makeOwnerState();
+  yield* state.provision('1');
+  const instants: string[] = [];
+  const services: SourceStockPositionResolutionServices = {
+    ...state.resolutionServices,
+    findCorrelations: (resolved, keys, asOf) =>
+      Effect.gen(function* correlationsAtInstant() {
+        instants.push(asOf);
+        yield* TestClock.adjust(Duration.millis(2));
+        const found = yield* state.resolutionServices.findCorrelations(resolved, keys, asOf);
+        // The LOCATION authority ends, and the ITEM authority starts, exactly at the boundary.
+        return found.map((candidates, index) =>
+          (keys[index]?.identifierKind === 'LOCATION') === asOf < boundary ? candidates : [],
+        );
+      }),
+  };
+  const response = yield* sourceStockPositionResolutionHandler(
+    yield* Schema.decodeUnknownEffect(SourceStockPositionResolutionRequestSchema)({
+      customerConfigurationId,
+      externalScope: policy.externalScope,
+      issuer,
+      itemKey: 'AKROS-10001-V1',
+      locationKey: warehouseLocation.locationKey,
+      namespace: policy.namespace,
+    }),
+    { services },
   );
-
-  it.live('resolves the exact provisioned Position and names every miss', () =>
-    Effect.gen(function* resolves() {
-      const state = makeOwnerState();
-      const provisioned = yield* state.provision('1');
-      let retired = false;
-      let changedPosition = unchanged;
-      let found: 'all' | 'none' = 'all';
-      const services: SourceStockPositionResolutionServices = {
-        ...state.resolutionServices,
-        findItems: (ids) =>
-          state.resolutionServices.findItems(ids).pipe(
-            Effect.flatMap((items) =>
-              Effect.forEach(
-                items,
-                (item) =>
-                  retired
-                    ? Schema.decodeUnknownEffect(StockItemSchema)({
-                        ...item,
-                        lifecycle: 'RETIRED',
-                        retiredAt: '2026-11-22T10:00:00.000Z',
-                        revision: 2,
-                      }).pipe(Effect.orDie)
-                    : Effect.succeed(item),
-                { concurrency: 1 },
-              ),
-            ),
-          ),
-        findPositions: (input) =>
-          state.resolutionServices
-            .findPositions(input)
-            .pipe(
-              Effect.map((positions) =>
-                found === 'none' ? [] : positions.map((position) => changedPosition(position)),
-              ),
-            ),
-      };
-      const resolve = (keys: { readonly itemKey: string; readonly locationKey: string }) =>
-        sourceStockPositionResolutionHandler(
-          Schema.decodeUnknownSync(SourceStockPositionResolutionRequestSchema)({
-            customerConfigurationId,
-            externalScope: 'akros',
-            issuer,
-            namespace: 'akros-erp',
-            ...keys,
-          }),
-          { services },
-        ).pipe(Effect.map(({ result }) => result));
-
-      const resolved = yield* resolve({ itemKey: 'AKROS-10001-V1', locationKey: 'AKROS-SKLAD-1' });
-      assert(isResolved(resolved));
-      expect(resolved.positionRef).toEqual(
-        provisioned.positions.find(({ locationKey }) => locationKey === 'AKROS-SKLAD-1')?.positionRef,
-      );
-      expect(resolved.stockItemRef).toEqual(provisioned.stockItem.ref);
-      expect(resolved.stockLocationRef).toEqual(locationRef(warehouseId));
-
-      const otherLocation = yield* resolve({ itemKey: 'AKROS-10001-V1', locationKey: 'AKROS-SKLAD-9' });
-      assert(isUnresolved(otherLocation));
-      expect(otherLocation.reason).toBe('LOCATION_NOT_ALLOWED');
-      const otherItem = yield* resolve({ itemKey: 'AKROS-99999', locationKey: 'AKROS-SKLAD-1' });
-      assert(isUnresolved(otherItem));
-      expect(otherItem.reason).toBe('ITEM_NOT_PROVISIONED');
-      const missed = Effect.fnUntraced(function* missed() {
-        const answer = yield* resolve({ itemKey: 'AKROS-10001-V1', locationKey: 'AKROS-SKLAD-1' });
-        assert(isUnresolved(answer));
-        return answer.reason;
-      });
-      found = 'none';
-      expect(yield* missed()).toBe('POSITION_NOT_FOUND');
-      found = 'all';
-      changedPosition = (position) => ({ ...position, lifecycle: 'HISTORICAL' });
-      expect(yield* missed()).toBe('POSITION_NOT_CURRENT');
-      changedPosition = (position) => ({
-        ...position,
-        scope: { ...position.scope, unitRef: { ...position.scope.unitRef, resourceId: outletId } },
-      });
-      expect(yield* missed()).toBe('POSITION_CONFIGURATION_MISMATCH');
-      changedPosition = (position) => ({
-        ...position,
-        onHand: {
-          ...position.onHand,
-          ownerConfigurationRef: {
-            ...position.onHand.ownerConfigurationRef,
-            resourceId: InventoryBackendConfigurationRefSchema.fields.resourceId.make(outletId),
-          },
-        },
-      });
-      expect(yield* missed()).toBe('POSITION_CONFIGURATION_MISMATCH');
-      changedPosition = unchanged;
-      // A retired Item is named as such, although its correlation and Position still exist.
-      retired = true;
-      const retiredItem = yield* resolve({ itemKey: 'AKROS-10001-V1', locationKey: 'AKROS-SKLAD-1' });
-      assert(isUnresolved(retiredItem));
-      expect(retiredItem.reason).toBe('STOCK_ITEM_RETIRED');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.live('answers a receipt only for the exact original input', () =>
-    Effect.gen(function* recovers() {
-      const state = makeOwnerState();
-      yield* state.provision('1', reversedLocationInput());
-      const [receipt] = state.receipts;
-      assert(receipt !== undefined);
-      const context = {
-        scope: { tenantId },
-        services: { findOriginal: () => Effect.succeed(Option.some(receipt)) },
-      };
-      const recorded = yield* sourceStockItemProvisioningReceiptHandler(
-        { actionInvocationId: invocation('1'), input: provisionInput() },
-        context,
-      );
-      assert(isRecorded(recorded.result));
-      expect(recorded.result.receipt).toEqual(receipt);
-      expect(recorded.result.receipt.input).toEqual(reversedLocationInput());
-      const moved = yield* sourceStockItemProvisioningReceiptHandler(
-        { actionInvocationId: invocation('1'), input: movedLocationInput() },
-        context,
-      );
-      assert(isIndeterminate(moved.result));
-      const other = yield* sourceStockItemProvisioningReceiptHandler(
-        { actionInvocationId: invocation('1'), input: provisionInput({ itemKey: 'AKROS-10002-V1' }) },
-        context,
-      );
-      assert(isIndeterminate(other.result));
-      expect(other.result.retryCommand).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it('admits the provisioning workload without requiring staff, and keeps Inventory tenant-scoped', () => {
-    expect(provisionSourceStockItemAction.descriptor.accessWorkload?.workloads).toEqual([
-      'commerce.inventory.source-provision',
-    ]);
-    expect(defineSourceProvisioningPolicyAction.descriptor.accessWorkload).toBeUndefined();
-    for (const descriptor of [
-      provisionSourceStockItemAction.descriptor,
-      defineSourceProvisioningPolicyAction.descriptor,
-      sourceStockItemProvisioningReceiptRead.descriptor,
-      sourceStockPositionResolutionRead.descriptor,
-    ]) {
-      expect(descriptor.legalEntityScope).toBe('forbidden');
-    }
-    for (const read of [sourceStockItemProvisioningReceiptRead, sourceStockPositionResolutionRead]) {
-      expect(read.descriptor.accessWorkload?.workloads).toEqual([
-        'commerce.inventory.source-provision',
-        'commerce.inventory.source-read',
-      ]);
-    }
-  });
+  assert(isUnresolved(response.result));
+  expect(response.result.reason).toBe('ITEM_NOT_PROVISIONED');
+  expect(instants).toEqual(['2026-11-22T09:59:59.999Z']);
 });
+
+const resolvesScenario = Effect.gen(function* resolves() {
+  const state = makeOwnerState();
+  const provisioned = yield* state.provision('1');
+  let retired = false;
+  let changedPosition = unchanged;
+  let found: 'all' | 'none' = 'all';
+  const services: SourceStockPositionResolutionServices = {
+    ...state.resolutionServices,
+    findItems: (ids) =>
+      state.resolutionServices.findItems(ids).pipe(
+        Effect.flatMap((items) =>
+          Effect.forEach(
+            items,
+            (item) =>
+              retired
+                ? Schema.decodeUnknownEffect(StockItemSchema)({
+                    ...item,
+                    lifecycle: 'RETIRED',
+                    retiredAt: '2026-11-22T10:00:00.000Z',
+                    revision: 2,
+                  }).pipe(Effect.orDie)
+                : Effect.succeed(item),
+            { concurrency: 1 },
+          ),
+        ),
+      ),
+    findPositions: (input) =>
+      state.resolutionServices
+        .findPositions(input)
+        .pipe(
+          Effect.map((positions) => (found === 'none' ? [] : positions.map((position) => changedPosition(position)))),
+        ),
+  };
+  const resolve = (keys: { readonly itemKey: string; readonly locationKey: string }) =>
+    sourceStockPositionResolutionHandler(
+      Schema.decodeUnknownSync(SourceStockPositionResolutionRequestSchema)({
+        customerConfigurationId,
+        externalScope: 'akros',
+        issuer,
+        namespace: 'akros-erp',
+        ...keys,
+      }),
+      { services },
+    ).pipe(Effect.map(({ result }) => result));
+
+  const resolved = yield* resolve({ itemKey: 'AKROS-10001-V1', locationKey: 'AKROS-SKLAD-1' });
+  assert(isResolved(resolved));
+  expect(resolved.positionRef).toEqual(
+    provisioned.positions.find(({ locationKey }) => locationKey === 'AKROS-SKLAD-1')?.positionRef,
+  );
+  expect(resolved.stockItemRef).toEqual(provisioned.stockItem.ref);
+  expect(resolved.stockLocationRef).toEqual(locationRef(warehouseId));
+
+  const otherLocation = yield* resolve({ itemKey: 'AKROS-10001-V1', locationKey: 'AKROS-SKLAD-9' });
+  assert(isUnresolved(otherLocation));
+  expect(otherLocation.reason).toBe('LOCATION_NOT_ALLOWED');
+  const otherItem = yield* resolve({ itemKey: 'AKROS-99999', locationKey: 'AKROS-SKLAD-1' });
+  assert(isUnresolved(otherItem));
+  expect(otherItem.reason).toBe('ITEM_NOT_PROVISIONED');
+  const missed = Effect.fnUntraced(function* missed() {
+    const answer = yield* resolve({ itemKey: 'AKROS-10001-V1', locationKey: 'AKROS-SKLAD-1' });
+    assert(isUnresolved(answer));
+    return answer.reason;
+  });
+  found = 'none';
+  expect(yield* missed()).toBe('POSITION_NOT_FOUND');
+  found = 'all';
+  changedPosition = (position) => ({ ...position, lifecycle: 'HISTORICAL' });
+  expect(yield* missed()).toBe('POSITION_NOT_CURRENT');
+  changedPosition = (position) => ({
+    ...position,
+    scope: { ...position.scope, unitRef: { ...position.scope.unitRef, resourceId: outletId } },
+  });
+  expect(yield* missed()).toBe('POSITION_CONFIGURATION_MISMATCH');
+  changedPosition = (position) => ({
+    ...position,
+    onHand: {
+      ...position.onHand,
+      ownerConfigurationRef: {
+        ...position.onHand.ownerConfigurationRef,
+        resourceId: InventoryBackendConfigurationRefSchema.fields.resourceId.make(outletId),
+      },
+    },
+  });
+  expect(yield* missed()).toBe('POSITION_CONFIGURATION_MISMATCH');
+  changedPosition = unchanged;
+  // A retired Item is named as such, although its correlation and Position still exist.
+  retired = true;
+  const retiredItem = yield* resolve({ itemKey: 'AKROS-10001-V1', locationKey: 'AKROS-SKLAD-1' });
+  assert(isUnresolved(retiredItem));
+  expect(retiredItem.reason).toBe('STOCK_ITEM_RETIRED');
+});
+
+it.layer(NodeCrypto.layer, { excludeTestServices: true })(
+  'Inventory source Stock Position resolution and provisioning receipt',
+  (suite) => {
+    it.layer(NodeCrypto.layer)((timed) => {
+      timed.effect(
+        'never combines LOCATION and ITEM authority from opposite sides of an effective boundary',
+        () => singleResolutionInstantScenario,
+      );
+    });
+
+    suite.effect('resolves the exact provisioned Position and names every miss', () => resolvesScenario);
+
+    suite.effect('answers a receipt only for the exact original input', () =>
+      Effect.gen(function* recovers() {
+        const state = makeOwnerState();
+        yield* state.provision('1', reversedLocationInput());
+        const [receipt] = state.receipts;
+        assert(receipt !== undefined);
+        const context = {
+          scope: { tenantId },
+          services: { findOriginal: () => Effect.succeed(Option.some(receipt)) },
+        };
+        const recorded = yield* sourceStockItemProvisioningReceiptHandler(
+          { actionInvocationId: invocation('1'), input: provisionInput() },
+          context,
+        );
+        assert(isRecorded(recorded.result));
+        expect(recorded.result.receipt).toEqual(receipt);
+        expect(recorded.result.receipt.input).toEqual(reversedLocationInput());
+        const moved = yield* sourceStockItemProvisioningReceiptHandler(
+          { actionInvocationId: invocation('1'), input: movedLocationInput() },
+          context,
+        );
+        assert(isIndeterminate(moved.result));
+        const other = yield* sourceStockItemProvisioningReceiptHandler(
+          { actionInvocationId: invocation('1'), input: provisionInput({ itemKey: 'AKROS-10002-V1' }) },
+          context,
+        );
+        assert(isIndeterminate(other.result));
+        expect(other.result.retryCommand).toBe(true);
+      }),
+    );
+
+    it('admits the provisioning workload without requiring staff, and keeps Inventory tenant-scoped', () => {
+      expect(provisionSourceStockItemAction.descriptor.accessWorkload?.workloads).toEqual([
+        'commerce.inventory.source-provision',
+      ]);
+      expect(defineSourceProvisioningPolicyAction.descriptor.accessWorkload).toBeUndefined();
+      for (const descriptor of [
+        provisionSourceStockItemAction.descriptor,
+        defineSourceProvisioningPolicyAction.descriptor,
+        sourceStockItemProvisioningReceiptRead.descriptor,
+        sourceStockPositionResolutionRead.descriptor,
+      ]) {
+        expect(descriptor.legalEntityScope).toBe('forbidden');
+      }
+      for (const read of [sourceStockItemProvisioningReceiptRead, sourceStockPositionResolutionRead]) {
+        expect(read.descriptor.accessWorkload?.workloads).toEqual([
+          'commerce.inventory.source-provision',
+          'commerce.inventory.source-read',
+        ]);
+      }
+    });
+  },
+);

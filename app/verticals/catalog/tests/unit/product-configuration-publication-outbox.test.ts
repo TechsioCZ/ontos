@@ -70,47 +70,49 @@ const makeContext = (outcome: ReturnType<ProductConfigurationPersistence['publis
   });
 
 describe('Product Configuration publication event', () => {
-  it.effect('records one typed event and linked outbox message after successful owner publication', () =>
-    Effect.gen(function* publication() {
-      const state = yield* makeContext(Effect.succeed({ _tag: 'published', revision: 2 }));
-      const result = yield* handlePublishProductConfiguration(payload, state.context);
-      expect(result).toEqual({ definitionId: payload.definitionId, revision: 2 });
-      expect(state.events).toHaveLength(1);
-      expect(state.events[0]).toMatchObject({
-        eventType: 'commerce.catalog.product-configuration-published.v1',
-        subjectResourceId: payload.definitionId,
-      });
-      expect(state.messages).toHaveLength(1);
-      expect(state.messages[0]?.event).toBe(state.events[0]?.reference);
-      expect(state.messages[0]?.message).toMatchObject({
-        payloadJson: {
-          definitionRef: {
-            moduleId: 'commerce.catalog',
-            resourceId: payload.definitionId,
-            resourceType: 'commerce.catalog.configuration-definition',
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('records one typed event and linked outbox message after successful owner publication', () =>
+      Effect.gen(function* publication() {
+        const state = yield* makeContext(Effect.succeed({ _tag: 'published', revision: 2 }));
+        const result = yield* handlePublishProductConfiguration(payload, state.context);
+        expect(result).toEqual({ definitionId: payload.definitionId, revision: 2 });
+        expect(state.events).toHaveLength(1);
+        expect(state.events[0]).toMatchObject({
+          eventType: 'commerce.catalog.product-configuration-published.v1',
+          subjectResourceId: payload.definitionId,
+        });
+        expect(state.messages).toHaveLength(1);
+        expect(state.messages[0]?.event).toBe(state.events[0]?.reference);
+        expect(state.messages[0]?.message).toMatchObject({
+          payloadJson: {
+            definitionRef: {
+              moduleId: 'commerce.catalog',
+              resourceId: payload.definitionId,
+              resourceType: 'commerce.catalog.configuration-definition',
+              tenantId,
+            },
+            productRef: { resourceId: payload.productId, tenantId },
+            revision: 2,
             tenantId,
           },
-          productRef: { resourceId: payload.productId, tenantId },
-          revision: 2,
-          tenantId,
-        },
-        producerModuleKey: 'commerce.catalog',
-        topic: 'commerce.catalog.product-configuration-published.v1',
-      });
-      expect(Schema.is(OutboxPayloadSchema)(state.messages[0]?.message.payloadJson)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+          producerModuleKey: 'commerce.catalog',
+          topic: 'commerce.catalog.product-configuration-published.v1',
+        });
+        expect(Schema.is(OutboxPayloadSchema)(state.messages[0]?.message.payloadJson)).toBe(true);
+      }),
+    );
 
-  it.effect('does not announce a rejected publication', () =>
-    Effect.gen(function* rejected() {
-      const state = yield* makeContext(
-        Effect.succeed({ _tag: 'incompatible', reason: 'Open selections cannot be preserved' }),
-      );
-      yield* handlePublishProductConfiguration(payload, state.context).pipe(Effect.flip);
-      expect(state.events).toHaveLength(0);
-      expect(state.messages).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('does not announce a rejected publication', () =>
+      Effect.gen(function* rejected() {
+        const state = yield* makeContext(
+          Effect.succeed({ _tag: 'incompatible', reason: 'Open selections cannot be preserved' }),
+        );
+        yield* handlePublishProductConfiguration(payload, state.context).pipe(Effect.flip);
+        expect(state.events).toHaveLength(0);
+        expect(state.messages).toHaveLength(0);
+      }),
+    );
+  });
 
   it('rejects cross-Tenant or invalid revision event payloads', () => {
     const eventPayload = {

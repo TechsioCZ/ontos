@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { PgClient } from '@effect/sql-pg';
-import { Effect, Redacted, Schema, Stream } from 'effect';
+import { Effect, Layer, Redacted, Schema, Stream } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Statement } from 'effect/sql';
 
@@ -106,18 +106,21 @@ export const exerciseRebuild = (
     }
     return Response.json({ requestId: fault === 'receipt' ? 'invalid' : requestId });
   };
-  const start = requestDiscoveryRebuild({
-    admin,
-    baseUrl: 'https://fixture.invalid/commerce-search-api',
-    catalog: input.catalog,
-    compositionRevision: input.composition.revision,
-    initialProjectionRevision: input.initialProjectionRevision,
-    requesterId,
-    scope: input.tenants.first,
-    signRequester: Effect.succeed(Redacted.make('Bearer requester')),
-    signStaff: Effect.succeed(Redacted.make('Bearer staff')),
-    staffPrincipalId: randomUUID(),
-  }).pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, transport));
+  const start = Effect.gen(function* rebuildRequest() {
+    const services = yield* Layer.build(discoveryOwnerActionLayer);
+    return yield* requestDiscoveryRebuild({
+      admin,
+      baseUrl: 'https://fixture.invalid/commerce-search-api',
+      catalog: input.catalog,
+      compositionRevision: input.composition.revision,
+      initialProjectionRevision: input.initialProjectionRevision,
+      requesterId,
+      scope: input.tenants.first,
+      signRequester: Effect.succeed(Redacted.make('Bearer requester')),
+      signStaff: Effect.succeed(Redacted.make('Bearer staff')),
+      staffPrincipalId: randomUUID(),
+    }).pipe(Effect.provideContext(services), Effect.provideService(FetchHttpClient.Fetch, transport));
+  });
   return { calls, events, observations, requesterId, requestId, start };
 };
 

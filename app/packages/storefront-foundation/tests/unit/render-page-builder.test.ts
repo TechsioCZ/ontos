@@ -178,6 +178,7 @@ const world = (
 const productOwner = (facts: ReturnType<typeof detail>) => ({ product: Effect.succeed(disclosed(facts)) });
 
 const build = (
+  owners: ReturnType<typeof world>,
   target: StorefrontRouteTarget,
   canonical: string,
   selection?: ExactSelection,
@@ -185,7 +186,8 @@ const build = (
   words: PagePresentation = presentation,
 ) =>
   Effect.gen(function* builder() {
-    const safe = yield* resolveRouteTarget(routeRequestOf({ context }, target));
+    const services = yield* Layer.build(owners);
+    const safe = yield* resolveRouteTarget(routeRequestOf({ context }, target)).pipe(Effect.provideContext(services));
     if (safe.outcome !== 'SAFE') {
       return yield* Effect.die(`not safe: ${safe.outcome}`);
     }
@@ -195,7 +197,7 @@ const build = (
       presentation: words,
       profile: deployment,
       safe,
-    });
+    }).pipe(Effect.provideContext(services));
   });
 
 const product = productTarget(10);
@@ -205,10 +207,10 @@ const home = [homepageTarget, 'cs', '/cs'] as const;
 // C2-F01, F03, F05: the head, the body and the structured data come from one verified value
 it.effect('builds a Product page whose head names its own canonical and states no offer', () =>
   Effect.gen(function* page() {
-    const view = yield* build(product, `https://shop.example.test${productPage}`).pipe(
-      Effect.provide(
-        world([home, [product, 'cs', productPage]], productOwner(detail(10, [20, 21], { description: 'Popis' }))),
-      ),
+    const view = yield* build(
+      world([home, [product, 'cs', productPage]], productOwner(detail(10, [20, 21], { description: 'Popis' }))),
+      product,
+      `https://shop.example.test${productPage}`,
     );
     expect(view.kind).toBe('PRODUCT');
     expect(view.heading).toBe('Aku vrtačka');
@@ -228,8 +230,10 @@ it.effect('builds a Product page whose head names its own canonical and states n
 // C2-F04: the Product's own text stays absent when the owner has none; nothing is invented
 it.effect('shows a Product with no description and no Variants as exactly that', () =>
   Effect.gen(function* bare() {
-    const view = yield* build(product, `https://shop.example.test${productPage}`).pipe(
-      Effect.provide(world([[product, 'cs', productPage]], productOwner(detail(10, [])))),
+    const view = yield* build(
+      world([[product, 'cs', productPage]], productOwner(detail(10, []))),
+      product,
+      `https://shop.example.test${productPage}`,
     );
     expect(view.product?.variants).toEqual([]);
     expect(view.product?.description).toBeUndefined();
@@ -244,30 +248,30 @@ it.effect("carries the Variant Axes and each Variant's value on them into the Pr
     const axisId = uuid(30);
     const oak = 'a'.repeat(64);
     const ash = 'b'.repeat(64);
-    const view = yield* build(product, `https://shop.example.test${productPage}`).pipe(
-      Effect.provide(
-        world(
-          [[product, 'cs', productPage]],
-          productOwner(
-            detail(10, [20, 21], {
-              variantAxes: [
-                {
-                  axisId,
-                  label: 'Dřevo',
-                  values: [
-                    { items: [{ kind: 'controlled', label: 'Dub', valueId: uuid(31) }], key: oak },
-                    { items: [{ amount: '42.5', kind: 'measurement', unitId: uuid(32), unitLabel: 'mm' }], key: ash },
-                  ],
-                },
-              ],
-              variants: [
-                { axisValues: [{ axisId, key: oak }], variantId: uuid(20) },
-                { axisValues: [{ axisId, key: ash }], variantId: uuid(21) },
-              ],
-            }),
-          ),
+    const view = yield* build(
+      world(
+        [[product, 'cs', productPage]],
+        productOwner(
+          detail(10, [20, 21], {
+            variantAxes: [
+              {
+                axisId,
+                label: 'Dřevo',
+                values: [
+                  { items: [{ kind: 'controlled', label: 'Dub', valueId: uuid(31) }], key: oak },
+                  { items: [{ amount: '42.5', kind: 'measurement', unitId: uuid(32), unitLabel: 'mm' }], key: ash },
+                ],
+              },
+            ],
+            variants: [
+              { axisValues: [{ axisId, key: oak }], variantId: uuid(20) },
+              { axisValues: [{ axisId, key: ash }], variantId: uuid(21) },
+            ],
+          }),
         ),
       ),
+      product,
+      `https://shop.example.test${productPage}`,
     );
     expect(view.product?.variantAxes).toEqual([
       {
@@ -288,8 +292,10 @@ it.effect("carries the Variant Axes and each Variant's value on them into the Pr
 
 it.effect('states no Variant Axes for a Product the API states none for', () =>
   Effect.gen(function* noAxes() {
-    const view = yield* build(product, `https://shop.example.test${productPage}`).pipe(
-      Effect.provide(world([[product, 'cs', productPage]], productOwner(detail(10, [20])))),
+    const view = yield* build(
+      world([[product, 'cs', productPage]], productOwner(detail(10, [20]))),
+      product,
+      `https://shop.example.test${productPage}`,
     );
     expect(view.product?.variantAxes).toBeUndefined();
     expect(view.product?.variants.every(({ axisValues }) => axisValues === undefined)).toBe(true);
@@ -300,17 +306,18 @@ it.effect('states no Variant Axes for a Product the API states none for', () =>
 it.effect('preselects the exact Variant of the link and reads its price as a total before tax', () =>
   Effect.gen(function* exact() {
     const selection: ExactSelection = { kind: 'EXACT_VARIANT', variantRef: variantRef(20) };
-    const view = yield* build(product, `https://shop.example.test${productPage}`, selection).pipe(
-      Effect.provide(
-        world(
-          [[product, 'cs', productPage]],
-          productOwner(
-            detail(10, [20, 21], {
-              variants: [{ unitId, unitLabel: 'ks', variantId: uuid(20) }, { variantId: uuid(21) }],
-            }),
-          ),
+    const view = yield* build(
+      world(
+        [[product, 'cs', productPage]],
+        productOwner(
+          detail(10, [20, 21], {
+            variants: [{ unitId, unitLabel: 'ks', variantId: uuid(20) }, { variantId: uuid(21) }],
+          }),
         ),
       ),
+      product,
+      `https://shop.example.test${productPage}`,
+      selection,
     );
     expect(view.product?.preselectedVariantId).toBe(uuid(20));
     expect(view.product?.purchase).toMatchObject({
@@ -327,16 +334,16 @@ it.effect('preselects the exact Variant of the link and reads its price as a tot
 // C2-F09, F10: a language is an alternate only when it was verified; x-default only when designated and verified
 it.effect('emits reciprocal hreflang only for languages that are public pages, with the designated x-default', () =>
   Effect.gen(function* alternates() {
-    const view = yield* build(product, `https://shop.example.test${productPage}`).pipe(
-      Effect.provide(
-        world(
-          [
-            [product, 'cs', productPage],
-            [product, 'en', '/en/drill'],
-          ],
-          productOwner(detail(10, [20])),
-        ),
+    const view = yield* build(
+      world(
+        [
+          [product, 'cs', productPage],
+          [product, 'en', '/en/drill'],
+        ],
+        productOwner(detail(10, [20])),
       ),
+      product,
+      `https://shop.example.test${productPage}`,
     );
     expect(view.head.alternates).toEqual([
       { href: `https://shop.example.test${productPage}`, hreflang: 'cs' },
@@ -348,8 +355,10 @@ it.effect('emits reciprocal hreflang only for languages that are public pages, w
 
 it.effect('has no alternates at all when the page has one language', () =>
   Effect.gen(function* single() {
-    const view = yield* build(product, `https://shop.example.test${productPage}`).pipe(
-      Effect.provide(world([[product, 'cs', productPage]], productOwner(detail(10, [20])))),
+    const view = yield* build(
+      world([[product, 'cs', productPage]], productOwner(detail(10, [20]))),
+      product,
+      `https://shop.example.test${productPage}`,
     );
     expect(view.head.alternates).toEqual([]);
     expect(view.head.xDefault).toBeUndefined();
@@ -359,16 +368,18 @@ it.effect('has no alternates at all when the page has one language', () =>
 // C2-F02: a page whose address moved since the resolver decided it is not rendered
 it.effect('refuses a page whose canonical address or revision is no longer the one decided', () =>
   Effect.gen(function* stale() {
-    const moved = yield* build(product, 'https://shop.example.test/cs/old').pipe(
-      Effect.provide(world([[product, 'cs', productPage]], productOwner(detail(10, [20])))),
-      Effect.flip,
-    );
+    const moved = yield* build(
+      world([[product, 'cs', productPage]], productOwner(detail(10, [20]))),
+      product,
+      'https://shop.example.test/cs/old',
+    ).pipe(Effect.flip);
     expect(moved).toBeInstanceOf(PageRevisionChangedError);
     expect(moved).toMatchObject({ reason: 'CANONICAL_CHANGED' });
-    const unknown = yield* build(product, `https://shop.example.test${productPage}`).pipe(
-      Effect.provide(world([], productOwner(detail(10, [20])))),
-      Effect.flip,
-    );
+    const unknown = yield* build(
+      world([], productOwner(detail(10, [20]))),
+      product,
+      `https://shop.example.test${productPage}`,
+    ).pipe(Effect.flip);
     expect(unknown).toMatchObject({ reason: 'NO_ADDRESS' });
   }),
 );
@@ -378,10 +389,10 @@ it.effect('describes an Article with no dates and no author nobody published', (
   Effect.gen(function* article() {
     const target = contentTarget(30);
     const page = content(30, { kind: 'ARTICLE', title: 'Jak vrtat' });
-    const view = yield* build(target, 'https://shop.example.test/cs/jak-vrtat').pipe(
-      Effect.provide(
-        world([[target, 'cs', '/cs/jak-vrtat']], { content: Effect.succeed(servedFrom(page, tenantScope)) }),
-      ),
+    const view = yield* build(
+      world([[target, 'cs', '/cs/jak-vrtat']], { content: Effect.succeed(servedFrom(page, tenantScope)) }),
+      target,
+      'https://shop.example.test/cs/jak-vrtat',
     );
     const entry = view.head.jsonLd.find((item) => item['@type'] === 'Article');
     expect(entry).toMatchObject({ '@type': 'Article', headline: 'Jak vrtat', inLanguage: 'cs' });
@@ -399,13 +410,13 @@ it.effect('shows the text of a Product only when the scope that served it is the
   Effect.gen(function* scoped() {
     const text = content(31, { subject: { productId: uuid(10) }, useKey: 'product-text' });
     const viewFrom = (servedScope: ReturnType<typeof storefrontScope>) =>
-      build(product, `https://shop.example.test${productPage}`).pipe(
-        Effect.provide(
-          world([home, [product, 'cs', productPage]], {
-            content: Effect.succeed(servedFrom(text, servedScope)),
-            ...productOwner(detail(10, [20])),
-          }),
-        ),
+      build(
+        world([home, [product, 'cs', productPage]], {
+          content: Effect.succeed(servedFrom(text, servedScope)),
+          ...productOwner(detail(10, [20])),
+        }),
+        product,
+        `https://shop.example.test${productPage}`,
       );
     expect((yield* viewFrom(tenantScope)).contents).toHaveLength(1);
     expect((yield* viewFrom(storefrontScope())).contents).toHaveLength(0);
@@ -419,10 +430,10 @@ it.effect('keeps a Product page whose optional text is unavailable or not publis
       Effect.fail(new OwnerUnavailableError({ reason: 'down' })),
       Effect.succeed({ outcome: 'SELECTED_NOT_PUBLISHED' } as const),
     ]) {
-      const built = yield* build(product, `https://shop.example.test${productPage}`).pipe(
-        Effect.provide(
-          world([home, [product, 'cs', productPage]], { content: unread, ...productOwner(detail(10, [20])) }),
-        ),
+      const built = yield* build(
+        world([home, [product, 'cs', productPage]], { content: unread, ...productOwner(detail(10, [20])) }),
+        product,
+        `https://shop.example.test${productPage}`,
       );
       expect(built.heading).toBe('Aku vrtačka');
       expect(built.contents).toEqual([]);
@@ -434,14 +445,13 @@ it.effect('keeps a Product page whose optional text is unavailable or not publis
 it.effect('fails safely for a Category page until a renderer exists', () =>
   Effect.gen(function* category() {
     const target = categoryTarget(40);
-    const error = yield* build(target, 'https://shop.example.test/cs/naradi').pipe(
-      Effect.provide(
-        world([[target, 'cs', '/cs/naradi']], {
-          category: Effect.succeed(disclosed({ categoryId: uuid(40), language: 'cs', name: 'Nářadí' })),
-        }),
-      ),
-      Effect.flip,
-    );
+    const error = yield* build(
+      world([[target, 'cs', '/cs/naradi']], {
+        category: Effect.succeed(disclosed({ categoryId: uuid(40), language: 'cs', name: 'Nářadí' })),
+      }),
+      target,
+      'https://shop.example.test/cs/naradi',
+    ).pipe(Effect.flip);
     expect(error).toBeInstanceOf(RenderCapabilityMissingError);
   }),
 );
@@ -466,10 +476,7 @@ it.effect('gives no hreflang to a language whose owner says it is no page, and k
     const view = (
       answers: Parameters<typeof byLanguage>[0],
       gate: NonNullable<NonNullable<Parameters<typeof recordedOwners>[0]>['gate']> = open,
-    ) =>
-      build(product, here, undefined, trilingual).pipe(
-        Effect.provide(world(threeLanguages, { gate, product: byLanguage(answers) })),
-      );
+    ) => build(world(threeLanguages, { gate, product: byLanguage(answers) }), product, here, undefined, trilingual);
     // Control: every language is a page, so all three are alternates (and the designated default is x-default).
     const all = yield* view({});
     expect(all.head.alternates.map(({ hreflang }) => hreflang)).toEqual(['cs', 'de', 'en']);
@@ -505,36 +512,42 @@ it.effect('stops the page when a language that has an address cannot be verified
       [new OwnerIndeterminateError({ reason: 'cannot say' }), 'UNAVAILABLE'],
     ] as const;
     for (const [failure, outcome] of failures) {
-      const stopped = yield* build(product, here, undefined, trilingual).pipe(
-        Effect.provide(world(threeLanguages, { product: byLanguage({ de: Effect.fail(failure) }) })),
-        Effect.flip,
-      );
+      const stopped = yield* build(
+        world(threeLanguages, { product: byLanguage({ de: Effect.fail(failure) }) }),
+        product,
+        here,
+        undefined,
+        trilingual,
+      ).pipe(Effect.flip);
       expect(stopped).toBeInstanceOf(AlternateUnverifiedError);
       expect(stopped).toMatchObject({ language: 'de', outcome });
     }
-    const limited = yield* build(product, here, undefined, trilingual).pipe(
-      Effect.provide(
-        world(threeLanguages, {
-          product: byLanguage({
-            en: Effect.fail(new OwnerRateLimitedError({ reason: 'busy', retryAfterSeconds: 7 })),
-          }),
+    const limited = yield* build(
+      world(threeLanguages, {
+        product: byLanguage({
+          en: Effect.fail(new OwnerRateLimitedError({ reason: 'busy', retryAfterSeconds: 7 })),
         }),
-      ),
-      Effect.flip,
-    );
+      }),
+      product,
+      here,
+      undefined,
+      trilingual,
+    ).pipe(Effect.flip);
     expect(limited).toMatchObject({ language: 'en', outcome: 'RATE_LIMITED', retryAfterSeconds: 7 });
     // The same language, answered, is a page: the control that the failure above is the owner's and nothing else's.
-    const answered = yield* build(product, here, undefined, trilingual).pipe(
-      Effect.provide(world(threeLanguages, { product: byLanguage({}) })),
+    const answered = yield* build(
+      world(threeLanguages, { product: byLanguage({}) }),
+      product,
+      here,
+      undefined,
+      trilingual,
     );
     expect(answered.head.alternates).toHaveLength(3);
   }),
 );
 
 const view = (defaultLanguage: string | null, answers: Parameters<typeof byLanguage>[0] = {}) =>
-  build(product, here, undefined, trilingual).pipe(
-    Effect.provide(world(threeLanguages, { product: byLanguage(answers) }, defaultLanguage)),
-  );
+  build(world(threeLanguages, { product: byLanguage(answers) }, defaultLanguage), product, here, undefined, trilingual);
 
 // C2-F10, B2-08: x-default exists only when the address store designates one and it is a verified alternate
 it.effect('gives no x-default unless the store designates a default language whose page is verified', () =>
@@ -585,27 +598,27 @@ const guide = (blocks: readonly WireValue[]) =>
   );
 
 const renderedGuide = (blocks: readonly WireValue[]) =>
-  build(product, `https://shop.example.test${productPage}`).pipe(
-    Effect.provide(
-      world(
-        [
-          home,
-          [product, 'cs', productPage],
-          [productTarget(11), 'cs', '/cs/tajna-p2'],
-          [productTarget(12), 'cs', '/cs/zrcadlo-p3'],
-        ],
-        {
-          content: Effect.succeed(guide(blocks)),
-          gate: ({ target }) =>
-            Effect.succeed(
-              target.kind === 'PRODUCT' && target.productRef.resourceId === uuid(11)
-                ? ({ outcome: 'NOT_DISCLOSED' } as const)
-                : ({ outcome: 'DISCLOSED' } as const),
-            ),
-          ...productOwner(detail(10, [20])),
-        },
-      ),
+  build(
+    world(
+      [
+        home,
+        [product, 'cs', productPage],
+        [productTarget(11), 'cs', '/cs/tajna-p2'],
+        [productTarget(12), 'cs', '/cs/zrcadlo-p3'],
+      ],
+      {
+        content: Effect.succeed(guide(blocks)),
+        gate: ({ target }) =>
+          Effect.succeed(
+            target.kind === 'PRODUCT' && target.productRef.resourceId === uuid(11)
+              ? ({ outcome: 'NOT_DISCLOSED' } as const)
+              : ({ outcome: 'DISCLOSED' } as const),
+          ),
+        ...productOwner(detail(10, [20])),
+      },
     ),
+    product,
+    `https://shop.example.test${productPage}`,
   );
 
 // C2-F17, F26, AC10, B2-14: nothing of a Product the visitor may not know is on the page: not as text, not as an address
@@ -654,13 +667,13 @@ const withLink = (address: string) =>
   );
 
 const renderedLink = (address: string) =>
-  build(product, `https://shop.example.test${productPage}`).pipe(
-    Effect.provide(
-      world([home, [product, 'cs', productPage]], {
-        content: Effect.sync(() => withLink(address)),
-        ...productOwner(detail(10, [20])),
-      }),
-    ),
+  build(
+    world([home, [product, 'cs', productPage]], {
+      content: Effect.sync(() => withLink(address)),
+      ...productOwner(detail(10, [20])),
+    }),
+    product,
+    `https://shop.example.test${productPage}`,
   );
 
 // C2-F18, m7: an external link of editorial content is an absolute http(s), mailto or tel address: the owner's contract
@@ -690,13 +703,13 @@ it.effect('emits no address of an external link that is no longer approved, and 
       subject: { productId: uuid(10) },
       useKey: 'product-text',
     });
-    const built = yield* build(product, `https://shop.example.test${productPage}`).pipe(
-      Effect.provide(
-        world([home, [product, 'cs', productPage]], {
-          content: Effect.succeed(servedFrom(text, tenantScope)),
-          ...productOwner(detail(10, [20])),
-        }),
-      ),
+    const built = yield* build(
+      world([home, [product, 'cs', productPage]], {
+        content: Effect.succeed(servedFrom(text, tenantScope)),
+        ...productOwner(detail(10, [20])),
+      }),
+      product,
+      `https://shop.example.test${productPage}`,
     );
     const published = JSON.stringify(built.contents);
     expect(published).toContain('odvolaný odkaz');
@@ -713,11 +726,13 @@ it.effect('shows no Content page once its selection is withdrawn or not publishe
     const owners = world([[target, 'cs', '/cs/jak-vrtat']], {
       content: Effect.suspend(() => Effect.succeed(answer === 'PUBLISHED' ? published : { outcome: answer })),
     });
-    const shown = yield* build(target, 'https://shop.example.test/cs/jak-vrtat').pipe(Effect.provide(owners));
+    const shown = yield* build(owners, target, 'https://shop.example.test/cs/jak-vrtat');
     expect(shown.heading).toBe('Jak vrtat');
     for (const outcome of ['SELECTED_WITHDRAWN', 'SELECTED_NOT_PUBLISHED'] as const) {
       answer = outcome;
-      const resolved = yield* resolveRouteTarget(routeRequestOf({ context }, target)).pipe(Effect.provide(owners));
+      const resolved = yield* resolveRouteTarget(routeRequestOf({ context }, target)).pipe(
+        Effect.provideContext(yield* Layer.build(owners)),
+      );
       expect(resolved.outcome).not.toBe('SAFE');
       expect(JSON.stringify(resolved)).not.toContain('Jak vrtat');
     }
@@ -730,11 +745,11 @@ it.effect(
   () =>
     Effect.gen(function* unworded() {
       const owners = world([home, [product, 'cs', productPage]], productOwner(detail(10, [20])));
-      const said = yield* build(product, `https://shop.example.test${productPage}`).pipe(Effect.provide(owners));
+      const said = yield* build(owners, product, `https://shop.example.test${productPage}`);
       expect(said.breadcrumb.map(({ name }) => name)).toEqual(['Domů', 'Aku vrtačka']);
-      const silent = yield* build(product, `https://shop.example.test${productPage}`, undefined, profile, {
+      const silent = yield* build(owners, product, `https://shop.example.test${productPage}`, undefined, profile, {
         homeTitle: 'Obchod',
-      }).pipe(Effect.provide(owners));
+      });
       expect(silent.breadcrumb).toEqual([]);
       expect(silent.head.jsonLd.some((entry) => entry['@type'] === 'BreadcrumbList')).toBe(false);
       expect(silent.head.jsonLd.some((entry) => entry['@type'] === 'Product')).toBe(true);
@@ -792,16 +807,14 @@ it.effect('asks for no price and no availability when the Product lists no Varia
   Effect.gen(function* silent() {
     const counted = yield* countedPurchase;
     const owners = Layer.mergeAll(world([[product, 'cs', productPage]], productOwner(detail(10, []))), counted.layer);
-    const empty = yield* build(product, `https://shop.example.test${productPage}`, exact).pipe(Effect.provide(owners));
+    const empty = yield* build(owners, product, `https://shop.example.test${productPage}`, exact);
     expect(empty.product?.variants).toEqual([]);
     expect(empty.product?.purchase).toBeUndefined();
     const unitless = Layer.mergeAll(
       world([[product, 'cs', productPage]], productOwner(detail(10, [20], { variants: [{ variantId: uuid(20) }] }))),
       counted.layer,
     );
-    const noUnit = yield* build(product, `https://shop.example.test${productPage}`, exact).pipe(
-      Effect.provide(unitless),
-    );
+    const noUnit = yield* build(unitless, product, `https://shop.example.test${productPage}`, exact);
     expect(noUnit.product?.purchase).toBeUndefined();
     expect(noUnit.product?.preselectedVariantId).toBe(uuid(20));
     expect(yield* Ref.get(counted.prices)).toBe(0);
@@ -814,10 +827,10 @@ it.effect('asks for no price and no availability when the Product lists no Varia
       ),
       counted.layer,
     );
-    const plain = yield* build(product, `https://shop.example.test${productPage}`).pipe(Effect.provide(named));
+    const plain = yield* build(named, product, `https://shop.example.test${productPage}`);
     expect(plain.product?.purchase).toBeUndefined();
     expect(plain.product?.purchaseScope).toBe(
-      yield* purchaseScopeOf({ context }).pipe(Effect.provide(Digest.layerWebCrypto)),
+      yield* purchaseScopeOf({ context }).pipe(Effect.provideContext(yield* Layer.build(Digest.layerWebCrypto))),
     );
     expect(yield* Ref.get(counted.prices)).toBe(0);
   }),
@@ -853,10 +866,10 @@ it.effect(
           retailProfileId: profileId,
           safe,
         });
-      }).pipe(Effect.provide(owners));
+      }).pipe(Effect.provideContext(yield* Layer.build(owners)));
       expect(page.product?.purchase?.price).toEqual({ amount: '19.90', currencyCode: 'CZK', kind: 'PRICED' });
       const scope = yield* purchaseScopeOf({ context, customerSession, retailProfileId: profileId }).pipe(
-        Effect.provide(Digest.layerWebCrypto),
+        Effect.provideContext(yield* Layer.build(Digest.layerWebCrypto)),
       );
       expect(page.product?.purchaseScope).toBe(scope);
       expect(page.product?.purchase?.scope).toBe(scope);
@@ -888,16 +901,16 @@ const placed = (blockId: string, asset: number, publicId?: string): WireValue =>
 const mediaTarget = contentTarget(30);
 
 const mediaPage = (blocks: readonly WireValue[], delivery: Layer.Layer<MediaDelivery>) =>
-  build(mediaTarget, 'https://shop.example.test/cs/obrazky').pipe(
-    Effect.provide(
-      // Merged after the world, so this delivery is the one the page asks.
-      Layer.merge(
-        world([[mediaTarget, 'cs', '/cs/obrazky']], {
-          content: Effect.succeed(servedFrom(contentWith(30, { blocks }), tenantScope)),
-        }),
-        delivery,
-      ),
+  build(
+    // Merged after the world, so this delivery is the one the page asks.
+    Layer.merge(
+      world([[mediaTarget, 'cs', '/cs/obrazky']], {
+        content: Effect.succeed(servedFrom(contentWith(30, { blocks }), tenantScope)),
+      }),
+      delivery,
     ),
+    mediaTarget,
+    'https://shop.example.test/cs/obrazky',
   );
 
 const mediaStates = (built: Effect.Success<ReturnType<typeof mediaPage>>) =>
@@ -909,7 +922,7 @@ const mediaStates = (built: Effect.Success<ReturnType<typeof mediaPage>>) =>
 it.effect('delivers a placed image under its public id, and blocks one that has none', () =>
   Effect.gen(function* delivered() {
     const blocks = [placed('a', 70, uuid(80)), placed('b', 71), placed('c', 70)];
-    const base = Schema.decodeSync(PublicUrlSchema)('https://api.example.test/shell-super-app-api/');
+    const base = yield* Schema.decodeEffect(PublicUrlSchema)('https://api.example.test/shell-super-app-api/');
     const shown = yield* mediaPage(blocks, coreMediaDelivery(Option.some(base)));
     const src = `https://api.example.test/shell-super-app-api/core/media/public/${uuid(80)}`;
     expect(mediaStates(shown)).toEqual([

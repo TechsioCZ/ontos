@@ -175,7 +175,7 @@ const boundaryFiles = (diagnostics: readonly string[]) =>
 const runBoundaryModel = (root: string) =>
   Effect.gen(function* checkBoundaryModel() {
     const source: unknown = yield* Effect.promise(() => import(pathToFileURL(boundaryModelEntry).href));
-    const model = Schema.decodeUnknownSync(BoundaryModelSchema)(source);
+    const model = yield* Schema.decodeUnknownEffect(BoundaryModelSchema)(source);
     return model.checkMicroVerticalApiBoundaries({ workspaceRoot: root });
   });
 

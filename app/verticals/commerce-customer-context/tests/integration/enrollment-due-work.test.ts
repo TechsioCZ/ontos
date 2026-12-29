@@ -123,7 +123,7 @@ const haltingContinuationFor = Effect.fnUntraced(function* haltingContinuationFo
     subject: {
       partyCandidateDigest: retailPartyCandidateDigest(['PERSON', 'due-work']),
       partyRef: Option.none(),
-      portalEnrollmentAttemptId: Schema.decodeSync(EnrollmentAttemptIdSchema)(randomUUID()),
+      portalEnrollmentAttemptId: yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(randomUUID()),
       principalRef: {
         moduleId: 'core.identity',
         resourceId: randomUUID(),

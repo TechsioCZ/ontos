@@ -11,7 +11,7 @@ import {
   EXTERNAL_GATEWAY_ASSERTION_VERSION,
   GATEWAY_ASSERTION_TTL_SECONDS,
 } from '@app/shared-contracts';
-import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
+import { NodeHttpServer } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import type { Scope } from 'effect';
@@ -32,6 +32,7 @@ import { loadSpiceDbConfig } from '../../../../packages/core-runtime/src/permiss
 import type { makeContentApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { STOREFRONT_EDGE, STOREFRONT_EDGE_BUILD, publishComposition } from './production-composition.fixture.ts';
+import type { nativeServices } from './persistence.fixture.ts';
 import { provisionContentStaffCorpus } from './staff-corpus.fixture.ts';
 
 const ORIGIN = 'http://content.production-http.test';
@@ -39,7 +40,7 @@ const ISSUER = 'https://shell.content-production-http.test';
 const KEY_ID = 'content-production-http';
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const base64url = (value: string) => Buffer.from(value).toString('base64url');
-export const nativeServices = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer);
+export { nativeServices } from './persistence.fixture.ts';
 
 export interface Principal {
   readonly authBindingId: string;

@@ -556,7 +556,7 @@ it.effect('keeps lexical ATTRIBUTE opt-in exact even when short roles collide', 
       ...input,
       binding: bindingFor(makeProfile([role, 'v'])),
       lexicalAttributeRefs: [
-        Schema.decodeUnknownSync(CatalogSearchAttributeDefinitionRefSchema, { onExcessProperty: 'error' })(
+        yield* Schema.decodeUnknownEffect(CatalogSearchAttributeDefinitionRefSchema, { onExcessProperty: 'error' })(
           definitionRef,
         ),
       ],

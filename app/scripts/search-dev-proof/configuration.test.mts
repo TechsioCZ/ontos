@@ -1,4 +1,4 @@
-import { Duration, Effect, Option, Redacted, Schema } from 'effect';
+import { Duration, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -17,12 +17,12 @@ import {
   BUSINESS_DEFAULTS_VERSION,
   discoveryDefaultsV1,
 } from '../../verticals/commerce-search/src/configuration/policy/defaults.ts';
-import { ownerRefused } from '../search-local/outcomes.mts';
+import { ownerRefused, payloadRefused } from '../search-local/outcomes.mts';
 import { layerFingerprint, runConfigurationLifecycle, withBuyerDraft } from './configuration.mts';
-import type { ConfigurationOwner } from './configuration.mts';
+import type { ConfigurationOwner, SaveCandidate } from './configuration.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import type { GuestRead } from './outcomes.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The configuration lifecycle against a scripted Commerce Search owner that keeps drafts, validations and activations
@@ -34,11 +34,6 @@ const tenantId = '95cd8479-ca6c-4054-8791-0b448f3c1f3a';
 const storefrontAppId = 'ontos-demo-search';
 const sellingLegalEntityId = '70000000-0000-4000-8000-000000000001';
 const layerKey = optionsLayerKey({ kind: 'STOREFRONT', storefrontAppId });
-let ids = 0;
-const nextId = () => {
-  ids += 1;
-  return `00000000-0000-4000-8000-${String(ids).padStart(12, '0')}`;
-};
 const decodeView = Schema.decodeUnknownSync(ConfigurationViewSchema);
 const decodePage = Schema.decodeUnknownSync(ConfigurationRevisionsPageSchema);
 const sameOptions = Schema.toEquivalence(SearchOptionsSchema);
@@ -76,24 +71,33 @@ const READ_STEP = 'read and reproduce the active storefront configuration';
 const LEFT_STEP = 'configuration left exactly as found';
 const SAVE_STEP = 'save a draft that turns Category results disabled';
 const VALIDATE_STEP = 'validate the draft';
+const decodeSavePatch = (options: SaveCandidate['options'][number]['options'], step: string) =>
+  Schema.decodeUnknownEffect(SearchOptionsPatchSchema)(options).pipe(
+    Effect.mapError((issue) => payloadRefused('storefront', step, 'commerce-search', issue.message)),
+  );
 const refuse = (step: string) => Effect.fail(ownerRefused('storefront', step, 'commerce-search', 'refused'));
 
 const findRevision = (revisions: ReadonlyMap<number, StoredRevision>, revisionId: string) =>
   [...revisions.values()].find((revision) => revision.revisionId === revisionId);
 
 /** One history item of a stored revision, as the revisions read answers it. */
-const revisionItem = (found: StoredRevision, revisionNumber: number) => {
+const revisionItem = (
+  found: StoredRevision,
+  revisionNumber: number,
+  actionInvocationId: string,
+  principalId: string,
+) => {
   const [item] = decodePage({
     items: [
       {
         kind: 'REVISION',
         revision: {
-          actionInvocationId: nextId(),
+          actionInvocationId,
           businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
           editedSection: 'OPTIONS',
           editedTarget: { kind: 'STOREFRONT', storefrontAppId },
           fingerprint: found.fingerprint,
-          principalId: nextId(),
+          principalId,
           recordedAt: '2026-12-17T10:00:00.000Z',
           revisionId: found.revisionId,
           revisionNumber,
@@ -107,6 +111,11 @@ const revisionItem = (found: StoredRevision, revisionNumber: number) => {
 /** A Search owner for one storefront: revisions by draft version, one active activation, generations. */
 const scriptedSearch = (scenario: ScenarioName) =>
   Effect.gen(function* search() {
+    let ids = 0;
+    const nextId = () => {
+      ids += 1;
+      return `00000000-0000-4000-8000-${String(ids).padStart(12, '0')}`;
+    };
     const original: SearchOptionsPatch = { autocompleteEnabled: true, fullSearch: { categories: true } };
     const firstRevision: StoredRevision = {
       fingerprint: yield* layerFingerprint(BUSINESS_DEFAULTS_VERSION, storefrontAppId, original),
@@ -194,7 +203,7 @@ const scriptedSearch = (scenario: ScenarioName) =>
       revision: (revisionNumber) =>
         Effect.sync(() => {
           const found = revisions.get(revisionNumber);
-          return found === undefined ? Option.none() : revisionItem(found, revisionNumber);
+          return found === undefined ? Option.none() : revisionItem(found, revisionNumber, nextId(), nextId());
         }),
       save: (candidate, step) =>
         Effect.gen(function* save() {
@@ -204,7 +213,7 @@ const scriptedSearch = (scenario: ScenarioName) =>
           if (expectedDraftVersion !== state.draftVersion || layer === undefined || options.length !== 1) {
             return yield* refuse(step);
           }
-          const patch = Schema.decodeUnknownSync(SearchOptionsPatchSchema)(layer.options);
+          const patch = yield* decodeSavePatch(layer.options, step);
           const stored = {
             fingerprint: yield* layerFingerprint(BUSINESS_DEFAULTS_VERSION, storefrontAppId, patch),
             layer: patch,
@@ -265,29 +274,35 @@ const scriptedSearch = (scenario: ScenarioName) =>
         };
       });
     const previewCalls: string[] = [];
-    const decodeAsked = Schema.decodeUnknownSync(
+    const decodeAsked = Schema.decodeUnknownEffect(
       Schema.Struct({ receipt: Schema.String, revisionId: Schema.String.pipe(Schema.brand('RevisionId')) }),
     );
     const answerPreview = (body: JsonBody) =>
-      Effect.sync((): Exchange => {
-        const asked = decodeAsked(body);
-        const live = view().options.groupOrder;
-        const drafted = findRevision(revisions, asked.revisionId)?.layer.groupOrder ?? live;
-        previewCalls.push(asked.revisionId);
-        if (scenario === Scenario.PreviewRefused || asked.receipt !== 'receipt-1') {
-          return { body: JSON.stringify({ code: 'STOREFRONT_NOT_PERMITTED', status: 403 }), elapsedMs: 1, status: 403 };
-        }
-        const proposed = scenario === Scenario.PreviewShowsLive ? live : drafted;
-        return {
-          body: JSON.stringify({
-            live: { groupOrder: live, productIds: [], total: 0 },
-            proposed: { groupOrder: proposed, productIds: [], total: 0 },
-            state: 'comparison',
-          }),
-          elapsedMs: 1,
-          status: 200,
-        };
-      });
+      decodeAsked(body).pipe(
+        Effect.orDie,
+        Effect.map((asked): Exchange => {
+          const live = view().options.groupOrder;
+          const drafted = findRevision(revisions, asked.revisionId)?.layer.groupOrder ?? live;
+          previewCalls.push(asked.revisionId);
+          if (scenario === Scenario.PreviewRefused || asked.receipt !== 'receipt-1') {
+            return {
+              body: JSON.stringify({ code: 'STOREFRONT_NOT_PERMITTED', status: 403 }),
+              elapsedMs: 1,
+              status: 403,
+            };
+          }
+          const proposed = scenario === Scenario.PreviewShowsLive ? live : drafted;
+          return {
+            body: JSON.stringify({
+              live: { groupOrder: live, productIds: [], total: 0 },
+              proposed: { groupOrder: proposed, productIds: [], total: 0 },
+              state: 'comparison',
+            }),
+            elapsedMs: 1,
+            status: 200,
+          };
+        }),
+      );
     // Without a Storefront Client token the proof never reaches the preview route.
     const preview = (body: JsonBody) =>
       scenario === Scenario.PreviewNoToken
@@ -310,10 +325,13 @@ const lifecycle = (scenario: ScenarioName, compares = true) =>
       storefrontAppId,
       tenantId,
       timeout: Duration.seconds(2),
-    }).pipe(Effect.provideService(HttpClient.HttpClient, noHttp), Effect.provide(SecureRandom.layerWebCrypto));
+    }).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
+    );
     const checks = yield* (yield* ProofRecorder).checks;
     return { ...search, before, steps: checks.map(({ step, verdict }) => [step, verdict]) };
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 /** The draft head is active again, with the original layer's fingerprint and the original effective options. */
 const leftAsFound = (result: Effect.Success<ReturnType<typeof lifecycle>>) => {
@@ -497,7 +515,7 @@ for (const broken of [false, true]) {
             expect(revisions.get(state.draftVersion)?.revisionId).toBe(candidate.revisionId);
             return false;
           }),
-      );
+      ).pipe(Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)));
       expect(Option.isNone(draft)).toBe(true);
       expect(state.generation).toBe(5);
       expect(revisions.get(state.draftVersion)?.fingerprint === firstRevision.fingerprint).toBe(!broken);
@@ -507,9 +525,8 @@ for (const broken of [false, true]) {
         verdict: broken ? 'FAIL' : 'PASS',
       });
     }).pipe(
-      Effect.provide(ProofRecorderLive),
+      Effect.provideServiceEffect(ProofRecorder, proofRecorder),
       Effect.provideService(HttpClient.HttpClient, noHttp),
-      Effect.provide(SecureRandom.layerWebCrypto),
     ),
   );
 }
@@ -545,7 +562,7 @@ for (const committed of [false, true]) {
         { owner: { ...owner, save }, sellingLegalEntityId, storefrontAppId, tenantId, timeout: Duration.seconds(2) },
         Effect.succeed(true),
         () => Effect.die('unexpected comparison'),
-      );
+      ).pipe(Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)));
       expect(Option.isNone(draft)).toBe(true);
       expect(saves).toBe(1);
       expect(state.draftVersion).toBe(committed ? 4 : 3);
@@ -553,9 +570,8 @@ for (const committed of [false, true]) {
       expect(checks.at(-2)?.verdict).toBe('FAIL');
       expect(checks.at(-1)?.verdict).toBe(committed ? 'FAIL' : 'PASS');
     }).pipe(
-      Effect.provide(ProofRecorderLive),
+      Effect.provideServiceEffect(ProofRecorder, proofRecorder),
       Effect.provideService(HttpClient.HttpClient, noHttp),
-      Effect.provide(SecureRandom.layerWebCrypto),
     ),
   );
 }

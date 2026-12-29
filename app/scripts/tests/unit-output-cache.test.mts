@@ -301,42 +301,44 @@ const linkedOutput = Effect.gen(function* linkedOutputFixture() {
   return { fs, modules, root };
 });
 
-it.effect('keeps an in-output symlink as a link, and its target change rebuilds the unit', () =>
-  Effect.gen(function* inOutputLink() {
-    const { fs, modules, root } = yield* linkedOutput;
-    const linked = yield* inventory(root);
-    const link = linked.find((file) => file.path === ALIAS_LINK);
-    expect(link?.link).toBe('../@bleedingdev/contracts');
-    // The linked package is inventoried once, at its own path, not again through the link.
-    expect(linked.filter((file) => file.path.endsWith('contracts/package.json')).map((file) => file.path)).toEqual([
-      '.output/node_modules/@bleedingdev/contracts/package.json',
-    ]);
-    const cached = { ...receipt, files: linked };
-    yield* fs.makeDirectory(path.join(modules, '@bleedingdev/other'));
-    yield* fs.remove(path.join(modules, ALIAS));
-    yield* fs.symlink('../@bleedingdev/other', path.join(modules, ALIAS));
-    const changed = yield* inventory(root);
-    expect(
-      plannedBuild(
-        firstOutputMismatch({ digest: receipt.digest, files: changed, identity, receipt: cached, unit: UNIT }),
-      ),
-    ).toEqual([UNIT]);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-for (const [name, target] of [
-  ['absolute', '/etc'],
-  ['escaping', '../../../../outside'],
-  ['dangling', '../@bleedingdev/missing'],
-] as const) {
-  it.effect(`rejects an ${name} symlink in a unit output`, () =>
-    Effect.gen(function* rejectedLink() {
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('keeps an in-output symlink as a link, and its target change rebuilds the unit', () =>
+    Effect.gen(function* inOutputLink() {
       const { fs, modules, root } = yield* linkedOutput;
-      yield* fs.symlink(target, path.join(modules, '@modern-js/rejected'));
-      expect(Exit.isFailure(yield* Effect.exit(inventory(root)))).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      const linked = yield* inventory(root);
+      const link = linked.find((file) => file.path === ALIAS_LINK);
+      expect(link?.link).toBe('../@bleedingdev/contracts');
+      // The linked package is inventoried once, at its own path, not again through the link.
+      expect(linked.filter((file) => file.path.endsWith('contracts/package.json')).map((file) => file.path)).toEqual([
+        '.output/node_modules/@bleedingdev/contracts/package.json',
+      ]);
+      const cached = { ...receipt, files: linked };
+      yield* fs.makeDirectory(path.join(modules, '@bleedingdev/other'));
+      yield* fs.remove(path.join(modules, ALIAS));
+      yield* fs.symlink('../@bleedingdev/other', path.join(modules, ALIAS));
+      const changed = yield* inventory(root);
+      expect(
+        plannedBuild(
+          firstOutputMismatch({ digest: receipt.digest, files: changed, identity, receipt: cached, unit: UNIT }),
+        ),
+      ).toEqual([UNIT]);
+    }),
   );
-}
+
+  for (const [name, target] of [
+    ['absolute', '/etc'],
+    ['escaping', '../../../../outside'],
+    ['dangling', '../@bleedingdev/missing'],
+  ] as const) {
+    suite.effect(`rejects an ${name} symlink in a unit output`, () =>
+      Effect.gen(function* rejectedLink() {
+        const { fs, modules, root } = yield* linkedOutput;
+        yield* fs.symlink(target, path.join(modules, '@modern-js/rejected'));
+        expect(Exit.isFailure(yield* Effect.exit(inventory(root)))).toBe(true);
+      }),
+    );
+  }
+});
 
 it('requires the backend federation remote of every module, and none of the Shell that hosts them', () => {
   expect(requiredOutputs(UNIT)).toContain('dist/backend-mf-manifest.json');
@@ -352,26 +354,30 @@ it("matches a module's backend federation remote to its build by marker and sour
   expect(sameBackendBuild(identity, { ...remote, sourceRevision: CURRENT_REVISION })).toBe(false);
 });
 
-it.effect('records committed inputs in receipts and keep proofs, and leaves both out of the output inventory', () =>
-  Effect.gen(function* proofAndInputs() {
-    // stamp and plan both record committedInputs: the unit's committed inputs without build variables.
-    const recorded = yield* committedInputs(inputs.graph, driver, CATALOG_PATH);
-    expect(recorded).toMatch(/^[a-f0-9]{64}$/u);
-    expect(yield* committedInputs(changeEntry(SOURCE), driver, CATALOG_PATH)).not.toBe(recorded);
-    expect(yield* committedInputs(changeEntry(`${UNRELATED}/src/service.ts`), driver, CATALOG_PATH)).toBe(recorded);
-    expect(yield* keepProof({ head: CURRENT_REVISION, inputs: recorded, unit: UNIT })).toEqual({
-      inputs: recorded,
-      revision: CURRENT_REVISION,
-      schemaVersion: 1,
-      unit: UNIT,
-    });
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* fs.makeTempDirectoryScoped();
-    for (const file of [FILE, RECEIPT, KEEP_PROOF, OUTPUT_ENTRY]) {
-      yield* fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true });
-      yield* fs.writeFileString(path.join(root, file), file);
-    }
-    expect((yield* inventory(root)).map((file) => file.path).toSorted()).toEqual([OUTPUT_ENTRY, FILE]);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'records committed inputs in receipts and keep proofs, and leaves both out of the output inventory',
+    () =>
+      Effect.gen(function* proofAndInputs() {
+        // stamp and plan both record committedInputs: the unit's committed inputs without build variables.
+        const recorded = yield* committedInputs(inputs.graph, driver, CATALOG_PATH);
+        expect(recorded).toMatch(/^[a-f0-9]{64}$/u);
+        expect(yield* committedInputs(changeEntry(SOURCE), driver, CATALOG_PATH)).not.toBe(recorded);
+        expect(yield* committedInputs(changeEntry(`${UNRELATED}/src/service.ts`), driver, CATALOG_PATH)).toBe(recorded);
+        expect(yield* keepProof({ head: CURRENT_REVISION, inputs: recorded, unit: UNIT })).toEqual({
+          inputs: recorded,
+          revision: CURRENT_REVISION,
+          schemaVersion: 1,
+          unit: UNIT,
+        });
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped();
+        for (const file of [FILE, RECEIPT, KEEP_PROOF, OUTPUT_ENTRY]) {
+          yield* fs.makeDirectory(path.dirname(path.join(root, file)), { recursive: true });
+          yield* fs.writeFileString(path.join(root, file), file);
+        }
+        expect((yield* inventory(root)).map((file) => file.path).toSorted()).toEqual([OUTPUT_ENTRY, FILE]);
+        return yield* Effect.void;
+      }),
+  );
+});

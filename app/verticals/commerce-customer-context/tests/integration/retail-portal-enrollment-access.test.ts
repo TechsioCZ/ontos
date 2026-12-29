@@ -423,14 +423,14 @@ const retailScenario = Effect.fnUntraced(function* retailScenario() {
   const ids = { partyId: `retail-party-${randomUUID()}`, profileId: randomUUID() };
   yield* seedRetailProfile(fixture, realm, ids);
   const attempt = yield* startEnrollmentAcceptanceAttempt(fixture, {
-    actionInvocationId: Schema.decodeSync(EnrollmentActionInvocationIdSchema)(randomUUID()),
-    actorPrincipalId: Schema.decodeSync(EnrollmentPrincipalIdSchema)(realm.storefrontPrincipalId),
+    actionInvocationId: yield* Schema.decodeEffect(EnrollmentActionInvocationIdSchema)(randomUUID()),
+    actorPrincipalId: yield* Schema.decodeEffect(EnrollmentPrincipalIdSchema)(realm.storefrontPrincipalId),
     compositionRevision,
-    intentDigest: Schema.decodeSync(EnrollmentDigestSchema)('b'.repeat(64)),
-    intentKey: Schema.decodeSync(EnrollmentKeySchema)(`retail-portal-access-${randomUUID()}`),
+    intentDigest: yield* Schema.decodeEffect(EnrollmentDigestSchema)('b'.repeat(64)),
+    intentKey: yield* Schema.decodeEffect(EnrollmentKeySchema)(`retail-portal-access-${randomUUID()}`),
     journey: 'RETAIL_SELF_ENROLLMENT',
-    targetLegalEntityId: Schema.decodeSync(EnrollmentLegalEntityIdSchema)(realm.legalEntityId),
-    tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)(tenantId),
+    targetLegalEntityId: yield* Schema.decodeEffect(EnrollmentLegalEntityIdSchema)(realm.legalEntityId),
+    tenantId: yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(tenantId),
   }).pipe(Effect.orDie);
   // The provider account the continuation created for the visitor, and the subject it recorded on the Attempt.
   const providerInvocationId = randomUUID();

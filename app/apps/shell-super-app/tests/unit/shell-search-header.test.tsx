@@ -2,7 +2,7 @@
 import { settle, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { networkIdle } from '@app/shared-contracts/testing/http-double';
 import { act, cleanup, fireEvent, renderHook, screen, within } from '@testing-library/react';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, expect, it as test } from 'effect-rstest';
 
 import type {
@@ -76,6 +76,7 @@ const suggestionsBff = (suggestions: NonNullable<ShellBffScript['suggestions']> 
 test.live('typing asks the typeahead read and groups the answer by module in rank order', () => {
   const bff = suggestionsBff();
   return Effect.gen(function* answeredTypeahead() {
+    yield* Layer.build(bff.browser);
     const { result } = renderHook(() => useShellSearchSuggestions('a'.repeat(64), 'tenant-a/company-a'), {
       wrapper: ShellCopy,
     });
@@ -83,12 +84,13 @@ test.live('typing asks the typeahead read and groups the answer by module in ran
     yield* waitUntil(() => result.current.state.status === 'ready');
     expect(bff.payloads).toEqual([{ compositionRevision: 'a'.repeat(64), purpose: 'suggestions', query: 'dvorak' }]);
     expect(result.current.state).toEqual(readySuggestions());
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 test.live('text shorter than two characters asks nothing', () => {
   const bff = suggestionsBff();
   return Effect.gen(function* shortText() {
+    yield* Layer.build(bff.browser);
     const { result } = renderHook(() => useShellSearchSuggestions('a'.repeat(64), 'tenant-a/company-a'), {
       wrapper: ShellCopy,
     });
@@ -97,7 +99,7 @@ test.live('text shorter than two characters asks nothing', () => {
     yield* settle;
     expect(result.current.state.status).toBe('idle');
     expect(bff.payloads).toEqual([]);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 test.live('a company/tenant scope change rejects the old header response', () =>
@@ -106,6 +108,7 @@ test.live('a company/tenant scope change rejects the old header response', () =>
     const answered = yield* Deferred.make<boolean>();
     const bff = suggestionsBff(() => Deferred.await(deferred).pipe(Effect.tap(() => Deferred.succeed(answered, true))));
     yield* Effect.gen(function* scopeChange() {
+      yield* Layer.build(bff.browser);
       const { rerender, result } = renderHook(
         ({ scopeKey }: { readonly scopeKey: string }) => useShellSearchSuggestions('b'.repeat(64), scopeKey),
         { initialProps: { scopeKey: 'tenant-a/company-a' }, wrapper: ShellCopy },
@@ -123,13 +126,14 @@ test.live('a company/tenant scope change rejects the old header response', () =>
       yield* networkIdle;
       yield* settle;
       expect(result.current.state.status).toBe('idle');
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
   }),
 );
 
 test.live('missing trusted principal refuses header search', () => {
   const bff = suggestionsBff();
   return Effect.gen(function* missingPrincipal() {
+    yield* Layer.build(bff.browser);
     const missingScope: string | undefined = ['principal'][1];
     const { result } = renderHook(() => useShellSearchSuggestions('a'.repeat(64), missingScope), {
       wrapper: ShellCopy,
@@ -142,7 +146,7 @@ test.live('missing trusted principal refuses header search', () => {
     expect(result.current.state.status).toBe('idle');
     yield* networkIdle;
     expect(bff.payloads).toEqual([]);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 test.live('a person whose Roles exclude search is told so once, and typing asks nothing more', () => {
@@ -157,6 +161,7 @@ test.live('a person whose Roles exclude search is told so once, and typing asks 
     ),
   );
   return Effect.gen(function* searchNotGranted() {
+    yield* Layer.build(bff.browser);
     const { result } = renderHook(() => useShellSearchSuggestions('a'.repeat(64), 'scope-1'), { wrapper: ShellCopy });
     act(() => result.current.handleQueryChange('dvorak'));
     yield* waitUntil(() => result.current.state.status !== 'loading');
@@ -168,7 +173,7 @@ test.live('a person whose Roles exclude search is told so once, and typing asks 
       calls: 1,
       status: 'forbidden',
     });
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 test.live('the header bar lists suggestions under their module label, each opening where its owner declared', () =>

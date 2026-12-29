@@ -1,6 +1,6 @@
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
-import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -19,9 +19,9 @@ import {
 import { openModuleEntrypointGateway } from '../../../../packages/core-runtime/tests/support/open-module-entrypoint-gateway.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
-import { Effect, Option } from 'effect';
+import { Layer, Effect, Option } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { createPaymentAction } from '../../src/actions/create-payment.action.ts';
@@ -48,10 +48,6 @@ import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
  * #1148 lifecycle regressions. Real Actions over the worktree
  * PostgreSQL.
  */
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope | CoreSearchStaffWriters>) =>
-  // A new Payment writes its staff search entry; these cases prove the Payment, not the corpus.
-  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* predecessorNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -161,12 +157,12 @@ const setup = Effect.fn('PredecessorPurchase.setup')(function* setup() {
         registration: createPaymentAction,
         transport: { correlationId: 'predecessor-purchase-create', idempotencyKey: randomUUID() },
       })
-      .pipe(Effect.provide(owners.layer));
+      .pipe(Effect.provideContext(owners.context));
   return { create, database, intent };
 });
 
-it.live('#1148 a successor cannot name a predecessor that belongs to a different purchase', () =>
-  native(
+it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+  suite.effect('#1148 a successor cannot name a predecessor that belongs to a different purchase', () =>
     Effect.gen(function* scenarioForeignPredecessor() {
       yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
       const s = yield* setup();
@@ -180,11 +176,9 @@ it.live('#1148 a successor cannot name a predecessor that belongs to a different
         .where(eq(payments.predecessorPaymentId, foreign.payment.paymentId));
       expect(successors).toHaveLength(0);
     }),
-  ),
-);
+  );
 
-it.live('#1148 a successor may name a predecessor of its own purchase', () =>
-  native(
+  suite.effect('#1148 a successor may name a predecessor of its own purchase', () =>
     Effect.gen(function* scenarioSamePurchasePredecessor() {
       yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
       const s = yield* setup();
@@ -195,5 +189,5 @@ it.live('#1148 a successor may name a predecessor of its own purchase', () =>
       );
       expect(successor.payment.predecessorPaymentId).toStrictEqual(Option.some(original.payment.paymentId));
     }),
-  ),
-);
+  );
+});

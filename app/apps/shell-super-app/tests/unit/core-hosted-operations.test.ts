@@ -16,7 +16,8 @@ import {
   TenantModuleStateService,
   assetCurrentRead,
   assetMetadataRead,
-  makeActiveApplicationCompositionLayer,
+  ActiveApplicationCompositionService,
+  makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
 import { AccessCatalogModulesSchema } from '@app/core-runtime/access/catalog';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
@@ -125,18 +126,20 @@ const world = Effect.fn('CoreHostedOperationTest.world')(function* world(
     ONTOS_GATEWAY_ISSUER: issuer,
     ONTOS_GATEWAY_PRIVATE_JWK: jsonText({ ...jwk, d: privateJwk.d }),
   });
-  const issuerLayer = makeGatewayIssuerLayer({
-    currentTimeSeconds: Effect.succeed(issuedAt),
-    generateJti: Effect.succeed('70000000-0000-4000-8000-000000000001'),
-    loadAdmission: Effect.succeed({
-      audiences: new Map([
-        ['catalog', 'catalog-build'],
-        ['shell-super-app', ultramodernDeliveryUnit.buildMarker],
-      ]),
-      revision: snapshot.composition.revision,
-    }),
-    loadConfig: Effect.succeed(configuration),
-  }).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+  const issuerServices = yield* Layer.build(
+    makeGatewayIssuerLayer({
+      currentTimeSeconds: Effect.succeed(issuedAt),
+      generateJti: Effect.succeed('70000000-0000-4000-8000-000000000001'),
+      loadAdmission: Effect.succeed({
+        audiences: new Map([
+          ['catalog', 'catalog-build'],
+          ['shell-super-app', ultramodernDeliveryUnit.buildMarker],
+        ]),
+        revision: snapshot.composition.revision,
+      }),
+      loadConfig: Effect.succeed(configuration),
+    }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+  );
   const issue = (audience: string) =>
     Effect.gen(function* issueForModule() {
       const gatewayIssuer = yield* GatewayIssuer;
@@ -146,14 +149,14 @@ const world = Effect.fn('CoreHostedOperationTest.world')(function* world(
         compositionRevision: snapshot.composition.revision,
         principal: requester,
       });
-    }).pipe(Effect.provide(issuerLayer));
+    }).pipe(Effect.provideContext(issuerServices));
   // A person's OWN assertion for the Shell audience (no calling module): what a session user may be issued directly.
   const issueDirect = () =>
     issueGatewayContextAssertion({
       audience: 'shell-super-app',
       compositionRevision: snapshot.composition.revision,
       principal: requester,
-    }).pipe(Effect.provide(issuerLayer));
+    }).pipe(Effect.provideContext(issuerServices));
   const consumed: string[] = [];
   const redemption: GatewayAssertionRedemption = {
     consume: ({ jti }) =>
@@ -164,7 +167,12 @@ const world = Effect.fn('CoreHostedOperationTest.world')(function* world(
           }),
   };
   const installed = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
+  const otherReleaseContracts = installed.contracts.map((contract) => ({
+    ...contract,
+    deployment: { ...contract.deployment, buildMarker: 'another-build' },
+  }));
   const catalogLoads: number[] = [];
+  const composition = makeActiveApplicationCompositionService(Effect.succeed(snapshot));
   const provideReceiver = <A, E, R>(
     operation: Effect.Effect<A, E, R>,
     options: {
@@ -174,30 +182,8 @@ const world = Effect.fn('CoreHostedOperationTest.world')(function* world(
       readonly wrongRelease?: boolean;
     } = {},
   ) =>
-    operation.pipe(
-      Effect.provideService(GatewayAssertionRedemptionService, redemption),
-      Effect.provideService(ShellInstalledModuleCatalog, {
-        load: Effect.suspend(() => {
-          catalogLoads.push(consumed.length);
-          return options.catalogUnavailable === true
-            ? Effect.fail(new InstalledModuleCatalogUnavailableError({ reason: 'private catalog location' }))
-            : Effect.succeed({
-                ...installed,
-                composition:
-                  options.staleCatalog === true
-                    ? { ...installed.composition, revision: 'f'.repeat(64) }
-                    : installed.composition,
-                contracts:
-                  options.wrongRelease === true
-                    ? installed.contracts.map((contract) => ({
-                        ...contract,
-                        deployment: { ...contract.deployment, buildMarker: 'another-build' },
-                      }))
-                    : installed.contracts,
-              });
-        }),
-      }),
-      Effect.provide(
+    Effect.flatMap(
+      Layer.build(
         makeGatewayPrincipalVerifierLayer(
           ConfigProvider.fromUnknown({
             ONTOS_GATEWAY_ISSUER: issuer,
@@ -207,7 +193,27 @@ const world = Effect.fn('CoreHostedOperationTest.world')(function* world(
           }),
         ),
       ),
-      Effect.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))),
+      (fixtureServices) =>
+        operation.pipe(
+          Effect.provideService(GatewayAssertionRedemptionService, redemption),
+          Effect.provideService(ShellInstalledModuleCatalog, {
+            load: Effect.suspend(() => {
+              catalogLoads.push(consumed.length);
+              return options.catalogUnavailable === true
+                ? Effect.fail(new InstalledModuleCatalogUnavailableError({ reason: 'private catalog location' }))
+                : Effect.succeed({
+                    ...installed,
+                    composition:
+                      options.staleCatalog === true
+                        ? { ...installed.composition, revision: 'f'.repeat(64) }
+                        : installed.composition,
+                    contracts: options.wrongRelease === true ? otherReleaseContracts : installed.contracts,
+                  });
+            }),
+          }),
+          Effect.provideContext(fixtureServices),
+          Effect.provideService(ActiveApplicationCompositionService, composition),
+        ),
     );
   const receive = (
     token: string,
@@ -429,73 +435,77 @@ const withBootReadRuntime = Effect.fn('CoreHostedOperationTest.bootReadRuntime')
 });
 
 it.effect('the hosted handler runs the original Current read with a fresh binding and the requester’s own right', () =>
-  Effect.gen(function* hostedCurrentRuntime() {
-    for (const allowed of [true, false]) {
-      const { catalogLoads, consumed, installed, issue, provideReceiver } = yield* world();
-      const { token } = yield* issue('shell-super-app');
-      const { boot, decisions, harness } = yield* withBootReadRuntime(allowed, installed.composition.revision);
-      const result = yield* provideReceiver(
-        currentRequest({
-          authorization: `Bearer ${token}`,
-          'x-correlation-id': 'hosted-current-test',
-        }),
-      ).pipe(Effect.provide(boot), Effect.result);
-      if (allowed) {
-        const context = jsonText({ catalogLoads, trace: harness.snapshot() });
-        expect(Result.isSuccess(result), context).toBe(true);
-        expect(Result.getOrThrow(result), context).toMatchObject({
-          entries: [{ kind: 'ABSENT', resourceRef: currentPayload.mediaAssetRefs[0] }],
-        });
-        expect(
-          harness
-            .snapshot()
-            .ownerQueries.filter(({ params }) => params.includes(currentPayload.mediaAssetRefs[0]?.resourceId)),
-        ).toHaveLength(1);
-      } else {
-        expect(Result.isFailure(result)).toBe(true);
-        const failure = Result.getOrThrow(Result.flip(result));
-        expect(Predicate.isTagged(failure, 'CoreHostedOperationForbiddenProblem')).toBe(true);
-        expect(failure).toMatchObject({ status: 403 });
-        expect(harness.snapshot().ownerQueries).toHaveLength(0);
+  Effect.flatMap(Layer.build(NodeCrypto.layer), (fixtureServices) =>
+    Effect.gen(function* hostedCurrentRuntime() {
+      for (const allowed of [true, false]) {
+        const { catalogLoads, consumed, installed, issue, provideReceiver } = yield* world();
+        const { token } = yield* issue('shell-super-app');
+        const { boot, decisions, harness } = yield* withBootReadRuntime(allowed, installed.composition.revision);
+        const result = yield* provideReceiver(
+          currentRequest({
+            authorization: `Bearer ${token}`,
+            'x-correlation-id': 'hosted-current-test',
+          }),
+        ).pipe(Effect.provideContext(yield* Layer.build(boot)), Effect.result);
+        if (allowed) {
+          const context = jsonText({ catalogLoads, trace: harness.snapshot() });
+          expect(Result.isSuccess(result), context).toBe(true);
+          expect(Result.getOrThrow(result), context).toMatchObject({
+            entries: [{ kind: 'ABSENT', resourceRef: currentPayload.mediaAssetRefs[0] }],
+          });
+          expect(
+            harness
+              .snapshot()
+              .ownerQueries.filter(({ params }) => params.includes(currentPayload.mediaAssetRefs[0]?.resourceId)),
+          ).toHaveLength(1);
+        } else {
+          expect(Result.isFailure(result)).toBe(true);
+          const failure = Result.getOrThrow(Result.flip(result));
+          expect(Predicate.isTagged(failure, 'CoreHostedOperationForbiddenProblem')).toBe(true);
+          expect(failure).toMatchObject({ status: 403 });
+          expect(harness.snapshot().ownerQueries).toHaveLength(0);
+        }
+        expect(catalogLoads).toEqual([1]);
+        expect(consumed).toHaveLength(1);
+        expect(decisions).toEqual([requester.principalId]);
       }
-      expect(catalogLoads).toEqual([1]);
-      expect(consumed).toHaveLength(1);
-      expect(decisions).toEqual([requester.principalId]);
-    }
-  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.scoped, Effect.provideContext(fixtureServices)),
+  ),
 );
 
 it.effect(
   'rejects invalid correlation and unauthenticated requests without loading the catalog, then sanitizes an outage',
   () =>
-    Effect.gen(function* refuseBeforeCatalog() {
-      const { catalogLoads, consumed, installed, issue, provideReceiver } = yield* world();
-      const { token } = yield* issue('shell-super-app');
-      const { boot } = yield* withBootReadRuntime(true, installed.composition.revision);
-      const tryRequest = (headers: HeadersInit) =>
-        provideReceiver(currentRequest(headers), { catalogUnavailable: true }).pipe(Effect.flip);
-      yield* Effect.gen(function* requestOrder() {
-        const authorization = `Bearer ${token}`;
-        for (const correlation of [
-          {},
-          { 'x-correlation-id': '   ' },
-          { 'x-correlation-id': 'invalid\tcorrelation' },
-          { 'x-correlation-id': 'x'.repeat(1024) },
-        ]) {
-          expect(yield* tryRequest({ ...correlation, authorization })).toMatchObject({ status: 400 });
-        }
-        expect(yield* tryRequest({ 'x-correlation-id': 'missing' })).toMatchObject({ status: 401 });
-        expect(yield* tryRequest({ authorization: 'Bearer malformed', 'x-correlation-id': 'malformed' })).toMatchObject(
-          { status: 401 },
-        );
-        expect(catalogLoads).toEqual([]);
-        expect(consumed).toEqual([]);
-        const failure = yield* tryRequest({ authorization, 'x-correlation-id': 'authenticated' });
-        expect(Schema.is(CoreHostedOperationUnavailableProblemSchema)(failure)).toBe(true);
-        expect(failure).toMatchObject({ retryable: true, status: 503 });
-        expect(jsonText(failure)).not.toContain('private catalog location');
-        expect(catalogLoads).toEqual([1]);
-        expect(consumed).toHaveLength(1);
-      }).pipe(Effect.provide(boot));
-    }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
+    Effect.flatMap(Layer.build(NodeCrypto.layer), (fixtureServices) =>
+      Effect.gen(function* refuseBeforeCatalog() {
+        const { catalogLoads, consumed, installed, issue, provideReceiver } = yield* world();
+        const { token } = yield* issue('shell-super-app');
+        const { boot } = yield* withBootReadRuntime(true, installed.composition.revision);
+        const tryRequest = (headers: HeadersInit) =>
+          provideReceiver(currentRequest(headers), { catalogUnavailable: true }).pipe(Effect.flip);
+        yield* Effect.gen(function* requestOrder() {
+          const authorization = `Bearer ${token}`;
+          for (const correlation of [
+            {},
+            { 'x-correlation-id': '   ' },
+            { 'x-correlation-id': 'invalid\tcorrelation' },
+            { 'x-correlation-id': 'x'.repeat(1024) },
+          ]) {
+            expect(yield* tryRequest({ ...correlation, authorization })).toMatchObject({ status: 400 });
+          }
+          expect(yield* tryRequest({ 'x-correlation-id': 'missing' })).toMatchObject({ status: 401 });
+          expect(
+            yield* tryRequest({ authorization: 'Bearer malformed', 'x-correlation-id': 'malformed' }),
+          ).toMatchObject({ status: 401 });
+          expect(catalogLoads).toEqual([]);
+          expect(consumed).toEqual([]);
+          const failure = yield* tryRequest({ authorization, 'x-correlation-id': 'authenticated' });
+          expect(Schema.is(CoreHostedOperationUnavailableProblemSchema)(failure)).toBe(true);
+          expect(failure).toMatchObject({ retryable: true, status: 503 });
+          expect(jsonText(failure)).not.toContain('private catalog location');
+          expect(catalogLoads).toEqual([1]);
+          expect(consumed).toHaveLength(1);
+        }).pipe(Effect.provideContext(yield* Layer.build(boot)));
+      }).pipe(Effect.scoped, Effect.provideContext(fixtureServices)),
+    ),
 );

@@ -188,10 +188,12 @@ const sessionReadServices = Layer.mergeAll(
 
 const run = (value: PreproposalIdentityParticipants, commands: readonly string[]) => {
   const frames: string[] = [];
-  return runPreproposalIdentityProtocol(value, {
-    commands: Stream.fromIterable(commands),
-    write: (line) => Effect.sync(() => frames.push(line)),
-  }).pipe(Effect.as(frames), Effect.provide(sessionReadServices));
+  return Effect.flatMap(Layer.build(sessionReadServices), (fixtureServices) =>
+    runPreproposalIdentityProtocol(value, {
+      commands: Stream.fromIterable(commands),
+      write: (line) => Effect.sync(() => frames.push(line)),
+    }).pipe(Effect.as(frames), Effect.provideContext(fixtureServices)),
+  );
 };
 
 it.effect('creates the buyer user, answers one key command with the buyer key and the platform module keys', () =>
@@ -326,7 +328,7 @@ it.effect('builds Core with the staff registry and runs construction and every l
         commands: Stream.fromIterable([createServiceKeys, stop]),
         write: (line) => Effect.sync(() => frames.push(line)),
       },
-    }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer));
+    }).pipe(Effect.scoped, Effect.provideContext(yield* Layer.build(NodeCrypto.layer)));
     const staffShell = {
       actions: true,
       resolver: true,

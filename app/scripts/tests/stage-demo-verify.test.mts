@@ -300,14 +300,13 @@ it.effect('reads CLI configuration and encodes the redacted credentials with the
   Effect.gen(function* readsConfiguredCommand() {
     const test = yield* fixture();
     yield* test.command.pipe(
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown({
-            STAGE_SHELL_URL: shellUrl,
-            STAGE_STOREFRONT_URL: storefrontUrl,
-            STAGE_VERIFY_PERSONA: 'configured@najempark.demo',
-          }),
-        ),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({
+          STAGE_SHELL_URL: shellUrl,
+          STAGE_STOREFRONT_URL: storefrontUrl,
+          STAGE_VERIFY_PERSONA: 'configured@najempark.demo',
+        }),
       ),
     );
     const body = test.calls.find((call) => call.path === SIGN_IN)?.body;
@@ -335,10 +334,9 @@ it.effect('passes the command with a GitHub warning when only the page budget is
     );
     const fiber = yield* Effect.forkChild(
       test.command.pipe(
-        Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown({ STAGE_SHELL_URL: shellUrl, STAGE_STOREFRONT_URL: storefrontUrl }),
-          ),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({ STAGE_SHELL_URL: shellUrl, STAGE_STOREFRONT_URL: storefrontUrl }),
         ),
       ),
     );
@@ -357,10 +355,9 @@ it.effect('reports a typed failure after native cleanup fails', () =>
       pathOf(url) === SIGN_OUT ? Effect.succeed(response(503)) : defaultTransport(url),
     );
     const failure = yield* test.command.pipe(
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown({ STAGE_SHELL_URL: shellUrl, STAGE_STOREFRONT_URL: storefrontUrl }),
-        ),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({ STAGE_SHELL_URL: shellUrl, STAGE_STOREFRONT_URL: storefrontUrl }),
       ),
       Effect.flip,
     );
@@ -380,7 +377,7 @@ it.effect('requires both stage origins instead of defaulting to any host', () =>
     for (const configured of [{ STAGE_SHELL_URL: shellUrl }, { STAGE_STOREFRONT_URL: storefrontUrl }, {}]) {
       const test = yield* fixture();
       const failure = yield* test.command.pipe(
-        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(configured))),
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(configured)),
         Effect.flip,
       );
       expect(failure).not.toBeInstanceOf(StageVerificationFailure);

@@ -72,7 +72,7 @@ const composed = {
 };
 
 const appRoot = new URL('../../../../', import.meta.url).pathname;
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
+
 /** The Cart's own candidate receipt key of the world (`commerce-storefront-world.ts`), which no log may repeat. */
 const CART_RECEIPT_KEY = 'ZTI5LWNvbXBvc2VkLWNhcnQtcmVjZWlwdC1rZXktMzI=';
 
@@ -443,7 +443,7 @@ const foreignTenantRun = withAccessAdminCase((accessCase: AccessAdminCase) =>
       expect(answer.text).not.toContain(ack.cartId);
       expect(answer.text).not.toContain(now.lineId);
       expect(yield* cartCounts(world), 'nothing of the first Tenant was written').toEqual(before);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -469,7 +469,7 @@ const retailRemovalWithoutPricingRun = withAccessAdminCase((accessCase: AccessAd
       const add = yield* addOf(context, randomUUID(), '2');
       expect(add.status, add.text).toBe(200);
       yield* removalWithOneOwnerGone(context, undefined, [pricing]);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -568,34 +568,34 @@ const run = (actor: 'guest' | 'retail') =>
           JSON.stringify({ observed: context.observed, problems }, undefined, 2),
         );
         expect(problems, 'every section of the proof held').toEqual([]);
-      }).pipe(Effect.provide(platform), Effect.orDie),
+      }).pipe(Effect.orDie),
     ),
   );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'the composed resilience proofs of the Cart',
-  (suite) => {
-    describe('owner faults', () => {
-      suite.effect(
-        'Guest: a lost reply between owners, parallel repeats, a late reply, a changed Market and Channel, a removal with each owner gone and the logs of every process',
-        () => run('guest'),
-        1_800_000,
-      );
-      suite.effect(
-        'another Tenant storefront presenting the Guest session and the key of a written change is refused and gets nothing of the first Tenant, and writes nothing',
-        () => foreignTenantRun,
-        1_800_000,
-      );
-      suite.effect(
-        'Retail Customer: the last line is removed while Pricing is gone',
-        () => retailRemovalWithoutPricingRun,
-        1_800_000,
-      );
-      suite.effect(
-        'Retail Customer: a lost reply between owners, parallel repeats, a late reply, a changed Market and Channel, a removal with each owner gone and the logs of every process',
-        () => run('retail'),
-        1_800_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('the composed resilience proofs of the Cart', (suite) => {
+  describe('owner faults', () => {
+    suite.effect(
+      'Guest: a lost reply between owners, parallel repeats, a late reply, a changed Market and Channel, a removal with each owner gone and the logs of every process',
+      () => run('guest'),
+      1_800_000,
+    );
+    suite.effect(
+      'another Tenant storefront presenting the Guest session and the key of a written change is refused and gets nothing of the first Tenant, and writes nothing',
+      () => foreignTenantRun,
+      1_800_000,
+    );
+    suite.effect(
+      'Retail Customer: the last line is removed while Pricing is gone',
+      () => retailRemovalWithoutPricingRun,
+      1_800_000,
+    );
+    suite.effect(
+      'Retail Customer: a lost reply between owners, parallel repeats, a late reply, a changed Market and Channel, a removal with each owner gone and the logs of every process',
+      () => run('retail'),
+      1_800_000,
+    );
+  });
+});

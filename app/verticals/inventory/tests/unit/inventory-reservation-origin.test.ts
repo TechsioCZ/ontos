@@ -267,7 +267,7 @@ describe('Inventory Reservation identity and origin', () => {
   it.effect('rejects allocation Item substitution even when Quantity and Unit match', () =>
     Effect.gen(function* rejectItemSubstitution() {
       const input = reservationInput();
-      const substitutedItemRef = Schema.decodeUnknownSync(StockItemRefSchema)({
+      const substitutedItemRef = yield* Schema.decodeUnknownEffect(StockItemRefSchema)({
         ...itemRef,
         resourceId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
       });
@@ -343,7 +343,7 @@ describe('Inventory Reservation identity and origin', () => {
         },
         reservation,
       });
-      const mismatchedProof = Schema.decodeUnknownSync(VerifiedRuntimeOrderCommitProofSchema)({
+      const mismatchedProof = yield* Schema.decodeUnknownEffect(VerifiedRuntimeOrderCommitProofSchema)({
         ...input.orderProofObservation,
         attemptId: 'another-attempt',
         authority: 'ORDER_COMMIT_PROOF_AUTHORITY',
@@ -406,7 +406,7 @@ describe('Inventory Reservation identity and origin', () => {
   it.effect('fails closed when trusted proof does not match the requested imported Order scope', () =>
     Effect.gen(function* rejectMismatchedProof() {
       const input = importedInput();
-      const mismatchedProof = Schema.decodeUnknownSync(VerifiedImportedOrderCommitProofSchema)({
+      const mismatchedProof = yield* Schema.decodeUnknownEffect(VerifiedImportedOrderCommitProofSchema)({
         ...input.orderProofObservation,
         authority: 'ORDER_MIGRATION_PROOF_AUTHORITY',
         commitStatus: 'COMMITTED',

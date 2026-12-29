@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { Effect, Match, Schema } from 'effect';
-import { HttpClient, HttpClientResponse } from 'effect/http';
+import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makeStorefrontProblem } from '../../packages/commerce-storefront-api-contracts/src/problems.ts';
@@ -169,7 +169,7 @@ const journey = (
         Match.tag('Uint8Array', (value) => new TextDecoder().decode(value.body)),
         Match.orElse(() => ''),
       );
-      expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(raw)).toStrictEqual(
+      expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.JsonObject))(raw)).toStrictEqual(
         expectedRequests[index],
       );
       const id = randomUUID();
@@ -192,7 +192,11 @@ const journey = (
           status: index === unavailableAt ? 503 : status,
         }),
       );
-    }),
+    }).pipe(
+      Effect.mapError(
+        (cause) => new HttpClientError.HttpClientError({ reason: new HttpClientError.EncodeError({ cause, request }) }),
+      ),
+    ),
   );
   const provide = Effect.provideService(HttpClient.HttpClient, client);
   return Effect.gen(function* run() {

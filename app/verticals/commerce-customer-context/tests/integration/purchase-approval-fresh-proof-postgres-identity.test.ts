@@ -16,10 +16,10 @@ import {
 } from './purchase-approval-fresh-proof-postgres.fixture.ts';
 
 // These native clone/migration scenarios measured 31–32s with 20–31 assertions completed under shard load.
-it.live.concurrent(
-  'commits distinct immutable same-Attempt proofs after expiry and refuses expired intent replay',
-  () =>
-    Effect.scoped(
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect.concurrent(
+    'commits distinct immutable same-Attempt proofs after expiry and refuses expired intent replay',
+    () =>
       Effect.gen(function* distinctDurableProofs() {
         const test = yield* scenario();
         const intent = randomUUID();
@@ -59,14 +59,12 @@ it.live.concurrent(
         );
         expect(DateTime.isGreaterThan(second.revalidation.checkedAt, first.revalidation.checkedAt)).toBe(true);
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live.concurrent(
-  'rejects proof-changing writer frames after actual Current resolution without new effects or history',
-  () =>
-    Effect.scoped(
+  suite.effect.concurrent(
+    'rejects proof-changing writer frames after actual Current resolution without new effects or history',
+    () =>
       Effect.gen(function* nativeWriterIntegrityControls() {
         const test = yield* scenario();
         const intent = randomUUID();
@@ -109,7 +107,11 @@ it.live.concurrent(
               label: 'decision reference',
               patch: { decisionRef: { ...frame.decisionRef, resourceId: randomUUID() } },
             },
-            { code: 'PROPOSAL_MATERIAL_CHANGE', label: 'decision hash', patch: { decisionBundleHash: 'e'.repeat(64) } },
+            {
+              code: 'PROPOSAL_MATERIAL_CHANGE',
+              label: 'decision hash',
+              patch: { decisionBundleHash: 'e'.repeat(64) },
+            },
             {
               code: 'PROPOSAL_MATERIAL_CHANGE',
               label: 'route',
@@ -124,7 +126,10 @@ it.live.concurrent(
               code: 'PROPOSAL_MATERIAL_CHANGE',
               label: 'source vector',
               patch: {
-                sourceRevisions: frame.sourceRevisions.map((source) => ({ ...source, revision: source.revision + 1 })),
+                sourceRevisions: frame.sourceRevisions.map((source) => ({
+                  ...source,
+                  revision: source.revision + 1,
+                })),
               },
             },
             {
@@ -179,14 +184,12 @@ it.live.concurrent(
           }
         }
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live.concurrent(
-  'retains native proof identity and idempotency UNIQUE guards and rolls back actual collisions',
-  () =>
-    Effect.scoped(
+  suite.effect.concurrent(
+    'retains native proof identity and idempotency UNIQUE guards and rolls back actual collisions',
+    () =>
       Effect.gen(function* nativeProofUniqueness() {
         const test = yield* scenario();
         yield* test.check(randomUUID());
@@ -246,14 +249,12 @@ it.live.concurrent(
           expect(yield* test.owner.fixture.evidence(test.owner.coreEvidenceExecutor)).toEqual(history);
         }
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live.concurrent(
-  'keeps unavailable, changed, foreign and unresolved final bindings proof-free',
-  () =>
-    Effect.scoped(
+  suite.effect.concurrent(
+    'keeps unavailable, changed, foreign and unresolved final bindings proof-free',
+    () =>
       Effect.gen(function* finalAuthorityDenials() {
         const test = yield* scenario();
         const unavailable = yield* Schema.decodeUnknownEffect(PurchasingApprovalRejected)(
@@ -282,14 +283,12 @@ it.live.concurrent(
         expect(unknown.code).toBe('CURRENT_STATE_INDETERMINATE');
         expect(yield* test.readProofs()).toEqual([]);
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live.concurrent(
-  'serializes distinct and same fresh intents without changing request revision or historical proof bytes',
-  () =>
-    Effect.scoped(
+  suite.effect.concurrent(
+    'serializes distinct and same fresh intents without changing request revision or historical proof bytes',
+    () =>
       Effect.gen(function* concurrentProofIssuance() {
         const test = yield* scenario();
         const first = yield* test.check(randomUUID());
@@ -310,6 +309,6 @@ it.live.concurrent(
           expect(record.evidence['requestRevision']).toBe(test.approved.request.requestRevision);
         }
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
+});

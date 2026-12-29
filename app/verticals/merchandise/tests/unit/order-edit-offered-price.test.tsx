@@ -130,11 +130,11 @@ const network = browserNetwork(
     OwnerRecordsApi,
     HttpApiBuilder.group(OwnerRecordsApi, 'records', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.sync(() => {
+        Effect.gen(function* readRecords() {
           if (payload.view?.summary === true) {
             searchReads += 1;
           }
-          return Schema.decodeUnknownSync(RecordsResponseSchema)({
+          return yield* Schema.decodeUnknownEffect(RecordsResponseSchema)({
             actorPrincipalRef: {
               principalId: '20000000-0000-4000-8000-000000000002',
               tenantId: '20000000-0000-4000-8000-000000000001',
@@ -149,15 +149,15 @@ const network = browserNetwork(
               stockValueMinor: 0,
             },
             movements: [],
-            orders: [Schema.encodeSync(OrderSchema)(order)],
+            orders: [yield* Schema.encodeEffect(OrderSchema)(order)],
             products:
               currentProduct === null || payload.view?.limit === 0
                 ? []
-                : [Schema.encodeSync(ProductRecordSchema)(currentProduct)],
+                : [yield* Schema.encodeEffect(ProductRecordSchema)(currentProduct)],
             revision: 8,
             symmyProductCount: 0,
           });
-        }),
+        }).pipe(Effect.orDie),
       ),
     ),
   ),
@@ -216,6 +216,7 @@ afterEach(unmountAll);
 
 it.live('a price changed before saving is refused, taken onto the line on retry, and the next save succeeds', () =>
   Effect.gen(function* offeredPriceCase() {
+    yield* Layer.build(network);
     yield* mount();
     yield* pickProduct;
     yield* click(button('Přidat'));
@@ -231,11 +232,12 @@ it.live('a price changed before saving is refused, taken onto the line on retry,
     yield* waitUntil(() => sentBeans().length === 2);
     yield* networkIdle;
     expect(sentBeans().map((line) => line.offeredUnitPriceMinor)).toEqual([1000, 1200]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('picking a product already added again takes its current price onto that line', () =>
   Effect.gen(function* offeredPriceCase() {
+    yield* Layer.build(network);
     yield* mount();
     yield* pickProduct;
     yield* click(button('Přidat'));
@@ -247,12 +249,13 @@ it.live('picking a product already added again takes its current price onto that
     yield* waitUntil(() => sentBeans().length === 1);
     yield* networkIdle;
     expect(sentBeans()).toEqual([{ offeredUnitPriceMinor: 1200, productId: 'product-2', quantity: 2 }]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a market order offers an added line in its own currency, as the server prices it', () =>
   Effect.gen(function* offeredPriceCase() {
-    const market = Schema.decodeSync(OrderMarketSchema)({
+    yield* Layer.build(network);
+    const market = yield* Schema.decodeEffect(OrderMarketSchema)({
       currency: 'EUR',
       exchangeRate: '0.04',
       marketCode: 'TEST-SK',
@@ -271,11 +274,12 @@ it.live('a market order offers an added line in its own currency, as the server 
       { offeredUnitPriceMinor: marketNetMinor(1000, market, 12), productId: 'product-2', quantity: 1 },
     ]);
     expect(marketNetMinor(1000, market, 12)).toBe(36);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a refused price the form reads back unchanged keeps its original offer across retries', () =>
   Effect.gen(function* offeredPriceCase() {
+    yield* Layer.build(network);
     yield* mount();
     yield* pickProduct;
     yield* click(button('Přidat'));
@@ -296,11 +300,12 @@ it.live('a refused price the form reads back unchanged keeps its original offer 
     yield* click(button('Uložit'));
     yield* waitUntil(() => sentBeans().length === 3);
     yield* networkIdle;
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a refused price whose product can no longer be read retains its offered amount', () =>
   Effect.gen(function* offeredPriceCase() {
+    yield* Layer.build(network);
     yield* mount();
     yield* pickProduct;
     yield* click(button('Přidat'));
@@ -315,5 +320,5 @@ it.live('a refused price whose product can no longer be read retains its offered
     yield* click(button('Uložit'));
     yield* waitUntil(() => sentBeans().length === 2);
     yield* networkIdle;
-  }).pipe(Effect.provide(network)),
+  }),
 );

@@ -6,7 +6,7 @@ import { PRICING_PURPOSE_DECISION_CONTEXT_PREFIX } from '@app/pricing-contracts/
 import { PricingPromotionSourceBasisSchema } from '@app/pricing-contracts/domain/promotion-application-set';
 import { PurchasePurposeGrossBasisVerificationResponseSchema } from '@app/tax-contracts/domain/purchase-purpose-gross-basis-contracts';
 import { DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { PromotionEvaluationRequestSchema } from '../../shared/apis/preview-promotions.ts';
 import type { PromotionEvaluationRequest } from '../../shared/apis/preview-promotions.ts';
@@ -256,7 +256,7 @@ const evaluate = (fixture: PersistenceFixture, request: PromotionEvaluationReque
           : yield* grossBasisOf(request, at, how.digest === undefined ? {} : { candidateDigest: how.digest });
       const operations = yield* services.withPricingBasis(basis, taxGross);
       return yield* operations.evaluation.evaluateMerchandise(request);
-    }).pipe(Effect.provide(externalLayer)),
+    }),
   );
 
 const LONG_OVER = DateTime.makeUnsafe('2000-01-01T00:00:00.000Z');
@@ -284,171 +284,178 @@ const failureOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Fa
     ),
   );
 
-describe('Promotion takes a B2C GROSS basis only from TAX (PO decision H4)', () => {
-  it.live('applies a valid Voucher to the GROSS lines TAX verified, and a refresh consumes nothing', () =>
-    Effect.gen(function* applied() {
-      const fixture = yield* makePersistenceFixture();
-      const company = yield* scopeOf(fixture);
-      const { promotionId, voucherId } = yield* seedPromotion(fixture, { activation: 'VOUCHER', percentage: '10' });
-      yield* rank(fixture, [promotionId]);
-      const request = yield* requestOf(company, yield* nextId, voucherId);
-      const before = yield* facts(fixture);
-      const first = yield* evaluate(fixture, request, { tax: taxSays() });
-      const again = yield* evaluate(fixture, request, { tax: taxSays() });
-      expect(first.result).toMatchObject({
-        basis: { mode: 'GROSS_TAX_INCLUSIVE', source: { kind: 'B2C_LAUNCH' } },
-        lines: [{ inputAmount: '1210' }],
-        outcome: 'APPLIED',
-      });
-      // 10% of the GROSS 1210: the benefit is computed by Promotion on TAX's amount.
-      expect(first.result.applications[0]).toMatchObject({ appliedBenefit: '121' });
-      expect(again.result.applications.map(({ appliedBenefit }) => appliedBenefit)).toStrictEqual(['121']);
-      expect(yield* facts(fixture)).toStrictEqual(before);
-    }).pipe(Effect.provide(nativeServices)),
-  );
-
-  it.live('states a Voucher the explicit priority ranks below the winner as LOST_ON_PRIORITY, never invalid', () =>
-    Effect.gen(function* lost() {
-      const fixture = yield* makePersistenceFixture();
-      const company = yield* scopeOf(fixture);
-      const automatic = yield* seedPromotion(fixture, { activation: 'AUTOMATIC', percentage: '20' });
-      const voucher = yield* seedPromotion(fixture, { activation: 'VOUCHER', percentage: '10' });
-      yield* rank(fixture, [automatic.promotionId, voucher.promotionId]);
-      const request = yield* requestOf(company, yield* nextId, voucher.voucherId);
-      const answer = yield* evaluate(fixture, request, { tax: taxSays() });
-      expect(answer.result.applications[0]).toMatchObject({ appliedBenefit: '242' });
-      expect(answer.result.notApplicable).toMatchObject([{ reason: 'LOST_ON_PRIORITY' }]);
-    }).pipe(Effect.provide(nativeServices)),
-  );
-
-  it.live(
-    'answers no applicable offer when no Promotion reaches the GROSS purchase, and invalid for an unknown Voucher',
-    () =>
-      Effect.gen(function* none() {
-        const fixture = yield* makePersistenceFixture();
-        const company = yield* scopeOf(fixture);
-        const empty = yield* evaluate(fixture, yield* requestOf(company, yield* nextId), { tax: taxSays() });
-        expect(empty.result).toMatchObject({ applications: [], outcome: 'PROVEN_NONE' });
-        const unknown = yield* failureOf(
-          evaluate(fixture, yield* requestOf(company, yield* nextId, yield* nextId), { tax: taxSays() }),
-        );
-        expect(unknown).toBeInstanceOf(VoucherResolutionFailure);
-      }).pipe(Effect.provide(nativeServices)),
-  );
-
-  it.live('refuses evidence for another candidate, another holder, another line amount or an expired window', () =>
-    Effect.gen(function* refuses() {
-      const fixture = yield* makePersistenceFixture();
-      const company = yield* scopeOf(fixture);
-      const { promotionId, voucherId } = yield* seedPromotion(fixture, { activation: 'VOUCHER', percentage: '10' });
-      yield* rank(fixture, [promotionId]);
-      const request = yield* requestOf(company, yield* nextId, voucherId);
-
-      const cases: readonly Evaluation[] = [
-        // TAX says it stated this reference for another candidate than the purchase names
-        { tax: taxSays({ candidateDigest: 'f'.repeat(64) }) },
-        // TAX says it stated it for another holder
-        {
-          tax: taxSays({
-            holder: { guestSessionRef: 'ccc:guest-session:cccccccc-cccc-4ccc-8ccc-cccccccccccc', kind: 'GUEST' },
-          }),
-        },
-        // TAX's lines differ from the ones Pricing handed over
-        { tax: taxSays({ amount: '1000' }) },
-        // TAX's statement is over by the owner's own clock
-        { tax: taxSays({ validUntil: LONG_OVER }) },
-        // the basis names another candidate than the purchase
-        { digest: 'e'.repeat(64), tax: taxSays({ candidateDigest: 'e'.repeat(64) }) },
-        // TAX answers that it does not stand behind the reference
-        { tax: () => Effect.succeed(Option.some<TaxGrossAnswer>({ kind: 'NOT_CURRENT' })) },
-      ];
-      for (const how of cases) {
-        const refused = yield* failureOf(evaluate(fixture, request, how));
-        expect(refused).toBeInstanceOf(PromotionEvaluationFailure);
-        expect(refused).toMatchObject({ code: 'UNVERIFIABLE' });
-      }
-    }).pipe(Effect.provide(nativeServices)),
-  );
-
-  it.live(
-    'is unavailable, never a zero discount, when TAX cannot answer, and missing without TAX or without a GROSS basis',
-    () =>
-      Effect.gen(function* outage() {
+it.layer(Layer.merge(nativeServices, externalLayer), { excludeTestServices: true })(
+  'Promotion takes a B2C GROSS basis only from TAX (PO decision H4)',
+  (suite) => {
+    suite.effect('applies a valid Voucher to the GROSS lines TAX verified, and a refresh consumes nothing', () =>
+      Effect.gen(function* applied() {
         const fixture = yield* makePersistenceFixture();
         const company = yield* scopeOf(fixture);
         const { promotionId, voucherId } = yield* seedPromotion(fixture, { activation: 'VOUCHER', percentage: '10' });
         yield* rank(fixture, [promotionId]);
         const request = yield* requestOf(company, yield* nextId, voucherId);
-        const unavailable = yield* failureOf(
-          evaluate(fixture, request, {
-            tax: () => Effect.succeed(Option.some<TaxGrossAnswer>({ kind: 'UNAVAILABLE' })),
-          }),
-        );
-        expect(unavailable).toBeInstanceOf(PromotionEvaluationFailure);
-        expect(unavailable).toMatchObject({ code: 'UNAVAILABLE' });
-        // TAX was never asked: the basis is missing, as it was before TAX could state one
-        expect(
-          yield* failureOf(evaluate(fixture, request, { tax: () => Effect.succeed(Option.none()) })),
-        ).toMatchObject({
-          code: 'BASIS_MISSING',
+        const before = yield* facts(fixture);
+        const first = yield* evaluate(fixture, request, { tax: taxSays() });
+        const again = yield* evaluate(fixture, request, { tax: taxSays() });
+        expect(first.result).toMatchObject({
+          basis: { mode: 'GROSS_TAX_INCLUSIVE', source: { kind: 'B2C_LAUNCH' } },
+          lines: [{ inputAmount: '1210' }],
+          outcome: 'APPLIED',
         });
-        // Pricing stated no basis at all (nor its NET): a B2C purchase has none
-        expect(yield* failureOf(evaluate(fixture, request, { basis: 'NONE', tax: taxSays() }))).toMatchObject({
-          code: 'BASIS_MISSING',
-        });
-      }).pipe(Effect.provide(nativeServices)),
-  );
+        // 10% of the GROSS 1210: the benefit is computed by Promotion on TAX's amount.
+        expect(first.result.applications[0]).toMatchObject({ appliedBenefit: '121' });
+        expect(again.result.applications.map(({ appliedBenefit }) => appliedBenefit)).toStrictEqual(['121']);
+        expect(yield* facts(fixture)).toStrictEqual(before);
+      }),
+    );
 
-  it.live(
-    'leaves a B2B purchase without a basis: no owner proves the agreements, and a GROSS basis never stands in',
-    () =>
-      Effect.gen(function* business() {
+    suite.effect(
+      'states a Voucher the explicit priority ranks below the winner as LOST_ON_PRIORITY, never invalid',
+      () =>
+        Effect.gen(function* lost() {
+          const fixture = yield* makePersistenceFixture();
+          const company = yield* scopeOf(fixture);
+          const automatic = yield* seedPromotion(fixture, { activation: 'AUTOMATIC', percentage: '20' });
+          const voucher = yield* seedPromotion(fixture, { activation: 'VOUCHER', percentage: '10' });
+          yield* rank(fixture, [automatic.promotionId, voucher.promotionId]);
+          const request = yield* requestOf(company, yield* nextId, voucher.voucherId);
+          const answer = yield* evaluate(fixture, request, { tax: taxSays() });
+          expect(answer.result.applications[0]).toMatchObject({ appliedBenefit: '242' });
+          expect(answer.result.notApplicable).toMatchObject([{ reason: 'LOST_ON_PRIORITY' }]);
+        }),
+    );
+
+    suite.effect(
+      'answers no applicable offer when no Promotion reaches the GROSS purchase, and invalid for an unknown Voucher',
+      () =>
+        Effect.gen(function* none() {
+          const fixture = yield* makePersistenceFixture();
+          const company = yield* scopeOf(fixture);
+          const empty = yield* evaluate(fixture, yield* requestOf(company, yield* nextId), { tax: taxSays() });
+          expect(empty.result).toMatchObject({ applications: [], outcome: 'PROVEN_NONE' });
+          const unknown = yield* failureOf(
+            evaluate(fixture, yield* requestOf(company, yield* nextId, yield* nextId), { tax: taxSays() }),
+          );
+          expect(unknown).toBeInstanceOf(VoucherResolutionFailure);
+        }),
+    );
+
+    suite.effect(
+      'refuses evidence for another candidate, another holder, another line amount or an expired window',
+      () =>
+        Effect.gen(function* refuses() {
+          const fixture = yield* makePersistenceFixture();
+          const company = yield* scopeOf(fixture);
+          const { promotionId, voucherId } = yield* seedPromotion(fixture, { activation: 'VOUCHER', percentage: '10' });
+          yield* rank(fixture, [promotionId]);
+          const request = yield* requestOf(company, yield* nextId, voucherId);
+
+          const cases: readonly Evaluation[] = [
+            // TAX says it stated this reference for another candidate than the purchase names
+            { tax: taxSays({ candidateDigest: 'f'.repeat(64) }) },
+            // TAX says it stated it for another holder
+            {
+              tax: taxSays({
+                holder: { guestSessionRef: 'ccc:guest-session:cccccccc-cccc-4ccc-8ccc-cccccccccccc', kind: 'GUEST' },
+              }),
+            },
+            // TAX's lines differ from the ones Pricing handed over
+            { tax: taxSays({ amount: '1000' }) },
+            // TAX's statement is over by the owner's own clock
+            { tax: taxSays({ validUntil: LONG_OVER }) },
+            // the basis names another candidate than the purchase
+            { digest: 'e'.repeat(64), tax: taxSays({ candidateDigest: 'e'.repeat(64) }) },
+            // TAX answers that it does not stand behind the reference
+            { tax: () => Effect.succeed(Option.some<TaxGrossAnswer>({ kind: 'NOT_CURRENT' })) },
+          ];
+          for (const how of cases) {
+            const refused = yield* failureOf(evaluate(fixture, request, how));
+            expect(refused).toBeInstanceOf(PromotionEvaluationFailure);
+            expect(refused).toMatchObject({ code: 'UNVERIFIABLE' });
+          }
+        }),
+    );
+
+    suite.effect(
+      'is unavailable, never a zero discount, when TAX cannot answer, and missing without TAX or without a GROSS basis',
+      () =>
+        Effect.gen(function* outage() {
+          const fixture = yield* makePersistenceFixture();
+          const company = yield* scopeOf(fixture);
+          const { promotionId, voucherId } = yield* seedPromotion(fixture, { activation: 'VOUCHER', percentage: '10' });
+          yield* rank(fixture, [promotionId]);
+          const request = yield* requestOf(company, yield* nextId, voucherId);
+          const unavailable = yield* failureOf(
+            evaluate(fixture, request, {
+              tax: () => Effect.succeed(Option.some<TaxGrossAnswer>({ kind: 'UNAVAILABLE' })),
+            }),
+          );
+          expect(unavailable).toBeInstanceOf(PromotionEvaluationFailure);
+          expect(unavailable).toMatchObject({ code: 'UNAVAILABLE' });
+          // TAX was never asked: the basis is missing, as it was before TAX could state one
+          expect(
+            yield* failureOf(evaluate(fixture, request, { tax: () => Effect.succeed(Option.none()) })),
+          ).toMatchObject({
+            code: 'BASIS_MISSING',
+          });
+          // Pricing stated no basis at all (nor its NET): a B2C purchase has none
+          expect(yield* failureOf(evaluate(fixture, request, { basis: 'NONE', tax: taxSays() }))).toMatchObject({
+            code: 'BASIS_MISSING',
+          });
+        }),
+    );
+
+    suite.effect(
+      'leaves a B2B purchase without a basis: no owner proves the agreements, and a GROSS basis never stands in',
+      () =>
+        Effect.gen(function* business() {
+          const fixture = yield* makePersistenceFixture();
+          const company = yield* scopeOf(fixture);
+          const request = yield* requestOf(company, yield* nextId, undefined, 'B2B');
+          expect(yield* failureOf(evaluate(fixture, request, { tax: taxSays() }))).toMatchObject({
+            code: 'BASIS_MISSING',
+          });
+        }),
+    );
+
+    suite.effect('asks TAX only for a GROSS basis the purchase can name, as the holder and candidate it is for', () =>
+      Effect.gen(function* asks() {
         const fixture = yield* makePersistenceFixture();
         const company = yield* scopeOf(fixture);
-        const request = yield* requestOf(company, yield* nextId, undefined, 'B2B');
-        expect(yield* failureOf(evaluate(fixture, request, { tax: taxSays() }))).toMatchObject({
-          code: 'BASIS_MISSING',
-        });
-      }).pipe(Effect.provide(nativeServices)),
-  );
-
-  it.live('asks TAX only for a GROSS basis the purchase can name, as the holder and candidate it is for', () =>
-    Effect.gen(function* asks() {
-      const fixture = yield* makePersistenceFixture();
-      const company = yield* scopeOf(fixture);
-      const request = yield* requestOf(company, yield* nextId);
-      const at = yield* fixture.prepareOwner((transaction, scope) =>
-        promotionPersistenceFactory(transaction, scope).pipe(Effect.flatMap((service) => service.operationAt)),
-      );
-      const basis = yield* grossBasisOf(request, at);
-      const asked: unknown[] = [];
-      const stated = yield* taxStated(request, at);
-      const script = (answers: boolean) =>
-        askTaxGross(request.purchase, basis, (verification) => {
-          asked.push(verification);
-          return Effect.succeed(answers && stated.kind === 'CURRENT' ? Option.some(stated.stated) : Option.none());
-        });
-      expect(yield* script(true)).toMatchObject(Option.some({ kind: 'CURRENT' }));
-      expect(asked).toMatchObject([
-        {
-          candidateDigest: DIGEST,
-          evidenceRef: EVIDENCE_REF,
-          holder: { guestSessionRef: GUEST_SESSION, kind: 'GUEST' },
-        },
-      ]);
-      // a call that did not answer is an outage
-      expect(yield* script(false)).toStrictEqual(Option.some({ kind: 'UNAVAILABLE' }));
-      // a NET basis, or none, is never put to TAX
-      asked.length = 0;
-      expect(yield* askTaxGross(request.purchase, undefined, () => Effect.die('TAX must not be asked'))).toStrictEqual(
-        Option.none(),
-      );
-      // a basis for another candidate than the purchase names is never put to TAX either
-      const foreign = yield* grossBasisOf(request, at, { candidateDigest: 'f'.repeat(64) });
-      expect(yield* askTaxGross(request.purchase, foreign, () => Effect.die('TAX must not be asked'))).toStrictEqual(
-        Option.some({ kind: 'NOT_CURRENT' }),
-      );
-      expect(asked).toStrictEqual([]);
-    }).pipe(Effect.provide(nativeServices)),
-  );
-});
+        const request = yield* requestOf(company, yield* nextId);
+        const at = yield* fixture.prepareOwner((transaction, scope) =>
+          promotionPersistenceFactory(transaction, scope).pipe(Effect.flatMap((service) => service.operationAt)),
+        );
+        const basis = yield* grossBasisOf(request, at);
+        const asked: unknown[] = [];
+        const stated = yield* taxStated(request, at);
+        const script = (answers: boolean) =>
+          askTaxGross(request.purchase, basis, (verification) => {
+            asked.push(verification);
+            return Effect.succeed(answers && stated.kind === 'CURRENT' ? Option.some(stated.stated) : Option.none());
+          });
+        expect(yield* script(true)).toMatchObject(Option.some({ kind: 'CURRENT' }));
+        expect(asked).toMatchObject([
+          {
+            candidateDigest: DIGEST,
+            evidenceRef: EVIDENCE_REF,
+            holder: { guestSessionRef: GUEST_SESSION, kind: 'GUEST' },
+          },
+        ]);
+        // a call that did not answer is an outage
+        expect(yield* script(false)).toStrictEqual(Option.some({ kind: 'UNAVAILABLE' }));
+        // a NET basis, or none, is never put to TAX
+        asked.length = 0;
+        expect(
+          yield* askTaxGross(request.purchase, undefined, () => Effect.die('TAX must not be asked')),
+        ).toStrictEqual(Option.none());
+        // a basis for another candidate than the purchase names is never put to TAX either
+        const foreign = yield* grossBasisOf(request, at, { candidateDigest: 'f'.repeat(64) });
+        expect(yield* askTaxGross(request.purchase, foreign, () => Effect.die('TAX must not be asked'))).toStrictEqual(
+          Option.some({ kind: 'NOT_CURRENT' }),
+        );
+        expect(asked).toStrictEqual([]);
+      }),
+    );
+  },
+);

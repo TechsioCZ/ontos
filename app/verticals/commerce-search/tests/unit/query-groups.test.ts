@@ -48,7 +48,8 @@ import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import type { ExecutionStandInScript } from '@app/core-runtime/testing/sdk';
-import { DateTime, Deferred, Effect, Exit, Fiber, Layer, Logger, Option, Redacted, Ref, Schema } from 'effect';
+import { Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Logger, Option, Redacted, Ref, Schema } from 'effect';
+import type { Scope } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
@@ -93,7 +94,7 @@ import { discoveryMemberKey, discoveryTextFactSource } from '../../src/projectio
 import { discoveryProjectionUnit, discoveryProjectionWorker } from '../../src/projection/run/registration.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
 import type { EffectiveSearchConfiguration, QueryConfigurationReads } from '../../src/query/configuration.ts';
-import { CursorKeyring, cursorKeyringLayer } from '../../src/query/cursor-keyring.ts';
+import { CursorKeyring, makeCursorKeyring } from '../../src/query/cursor-keyring.ts';
 import { openDiscoveryCursor, sealDiscoveryCursor } from '../../src/query/cursor.ts';
 import { StorefrontFastPathMemo, StorefrontFastPathMemoLive } from '../../src/query/fast-path.ts';
 import { runFullSearch } from '../../src/query/full-search.ts';
@@ -111,7 +112,11 @@ import {
   runCompleteListingPage,
   runProductListing,
 } from '../../src/query/listing.ts';
-import { readVerifiedDiscoveryPage, runDiscoveryQuery } from '../../src/query/discovery-pipeline.ts';
+import {
+  CompleteListingPlanner,
+  readVerifiedDiscoveryPage,
+  runDiscoveryQuery,
+} from '../../src/query/discovery-pipeline.ts';
 import { discoveryRefKey } from '../../src/query/j-consumer/evidence.ts';
 import { traverseCommerceClassification } from '../../src/query/j-consumer/relations.ts';
 import { decodeListing } from '../../src/query/request.ts';
@@ -616,7 +621,7 @@ const fixture = Effect.fnUntraced(function* fixture({
   ) {
     const title = `Table ${index}`;
     const productRef = { moduleId, resourceId: id(String(index + 4)), resourceType, tenantId };
-    const buildId = Schema.decodeUnknownSync(GuestCoverageBuildIdSchema)(laneId);
+    const buildId = yield* Schema.decodeUnknownEffect(GuestCoverageBuildIdSchema)(laneId);
     const family = { digest: 'c'.repeat(64), state: 'PRESENT' };
     const empty = { ...family, state: 'ESTABLISHED_EMPTY' };
     const uses = ['DISPLAY', 'MATCH'];
@@ -685,7 +690,7 @@ const fixture = Effect.fnUntraced(function* fixture({
       coverage: {
         buildId,
         pageOrdinal: 0,
-        receipt: Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)({
+        receipt: yield* Schema.decodeUnknownEffect(GuestCoverageBuildResponseSchema)({
           buildId,
           includedProductRefs: [productRef],
           outcome: 'STAGED',
@@ -1204,11 +1209,17 @@ const fixture = Effect.fnUntraced(function* fixture({
       } as const),
     total: true,
   };
+  const searchCapabilities = yield* Layer.build(commerceSearchCapabilitiesLayer(states));
   const provide = <A, E, R>(read: Effect.Effect<A, E, R>) =>
-    read.pipe(
-      Effect.provideService(CoreSearchProjectionStore, memory.projectionStore),
-      Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: () => Effect.succeed(store) })),
-      Effect.provide([commerceSearchCapabilitiesLayer(states), EffectiveConfigurationCacheLive]),
+    Effect.scopedWith(
+      Effect.fnUntraced(function* readWithFreshCache(cacheScope: Scope.Scope) {
+        return yield* read.pipe(
+          Effect.provideService(CoreSearchProjectionStore, memory.projectionStore),
+          Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: () => Effect.succeed(store) })),
+          Effect.provideContext(searchCapabilities),
+          Effect.provideContext(yield* Layer.buildWithScope(EffectiveConfigurationCacheLive, cacheScope)),
+        );
+      }),
     );
   return {
     catalogState,
@@ -1396,10 +1407,19 @@ const sealedContinuationsAsPresence = <Answer>(answer: Answer): Schema.Json =>
     JSON.parse(JSON.stringify(answer, (key: string, field: Schema.Json) => (key === 'next' ? 'sealed' : field))),
   );
 
-const keyring = cursorKeyringLayer({
-  activeKeyId: 'query-groups',
-  credentials: [{ credential: Redacted.make('synthetic-query-groups-test-credential-0123456789'), id: 'query-groups' }],
-});
+const withListingPlanner = Effect.provideServiceEffect(
+  CompleteListingPlanner,
+  Layer.build(commerceCompleteListingPlannerLayer).pipe(Effect.map(Context.get(CompleteListingPlanner))),
+);
+const withKeyring = Effect.provideServiceEffect(
+  CursorKeyring,
+  makeCursorKeyring({
+    activeKeyId: 'query-groups',
+    credentials: [
+      { credential: Redacted.make('synthetic-query-groups-test-credential-0123456789'), id: 'query-groups' },
+    ],
+  }),
+);
 const listing = { ...query, facets: 'include', pageSize: 1, sort: 'TITLE_ASC' } as const;
 
 describe('commerce discovery groups', () => {
@@ -1413,9 +1433,7 @@ describe('commerce discovery groups', () => {
       expect(fullRefusal.failure).toEqual(unavailableCoreQuery());
       expectUnavailable(yield* Effect.flip(provide(runSuggestions(query, options, context))));
       expect(requests).toEqual([]);
-      const response = yield* provide(runProductListing(listing, listingOptions, context)).pipe(
-        Effect.provide(keyring),
-      );
+      const response = yield* provide(runProductListing(listing, listingOptions, context)).pipe(withKeyring);
       expect(Schema.is(DiscoveryResponseSchema)(response)).toBe(true);
       expect(response).toMatchObject({
         appliedSort: 'TITLE_ASC',
@@ -1720,7 +1738,7 @@ describe('commerce discovery groups', () => {
           pages: 1,
         })),
       );
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('seals a worst-width Core row-handle continuation within the Commerce token bound', () =>
@@ -1759,7 +1777,7 @@ describe('commerce discovery groups', () => {
       const token = yield* sealDiscoveryCursor({ binding, cursor });
       expect(token.length).toBeLessThanOrEqual(1024);
       expect(yield* openDiscoveryCursor({ binding, token })).toEqual(cursor);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('answers a 129-character current SKU through the filtered storefront release with its exact target', () =>
@@ -2007,9 +2025,7 @@ describe('commerce discovery groups', () => {
   it.effect('certifies only the actual descriptive definition without exposing its identity', () =>
     Effect.gen(function* checkDefinitionProof() {
       const { context, listingOptions, provide } = yield* fixture({ attributeScenario: 'product' });
-      const page = yield* provide(runCompleteListingPage(redQuery, listingOptions, context)).pipe(
-        Effect.provide(commerceCompleteListingPlannerLayer),
-      );
+      const page = yield* provide(runCompleteListingPage(redQuery, listingOptions, context)).pipe(withListingPlanner);
       const observation = readVerifiedDiscoveryPage(page.verifiedPage);
       const complete = Option.getOrThrow(Option.fromUndefinedOr(observation.completeInput));
       const product = catalogRef('product', '4');
@@ -2061,9 +2077,7 @@ describe('commerce discovery groups', () => {
     (attributeScenario) =>
       Effect.gen(function* checkMemberProof() {
         const { context, listingOptions, provide } = yield* fixture({ attributeScenario, withVariants: true });
-        const page = yield* provide(runCompleteListingPage(redQuery, listingOptions, context)).pipe(
-          Effect.provide(commerceCompleteListingPlannerLayer),
-        );
+        const page = yield* provide(runCompleteListingPage(redQuery, listingOptions, context)).pipe(withListingPlanner);
         const observation = readVerifiedDiscoveryPage(page.verifiedPage);
         const complete = Option.getOrThrow(Option.fromUndefinedOr(observation.completeInput));
         const field = 'VARIANT_AXIS_VALUE';
@@ -2099,13 +2113,13 @@ describe('commerce discovery groups', () => {
         withVariants: true,
       });
       const completePage = yield* provide(runCompleteListingPage(redQuery, listingOptions, context)).pipe(
-        Effect.provide(commerceCompleteListingPlannerLayer),
+        withListingPlanner,
       );
       const intent = yield* decodeListing(redQuery);
       const input = productQueryInput(intent, listingOptions, 24, true);
       const capped = yield* provide(
         runDiscoveryQuery({ ...input, include: { ...input.include, matchedMembers: 1 } }, context),
-      ).pipe(Effect.provide(commerceCompleteListingPlannerLayer));
+      ).pipe(withListingPlanner);
       if (capped.kind !== 'page') {
         yield* Effect.die('Expected capped Product page');
         return;
@@ -2297,7 +2311,7 @@ describe('commerce discovery groups', () => {
       expect(requests[0]).toMatchObject({ counts: [], include: { matchedMembers: 50, total: false }, pageSize: 1 });
       expect(requests[0]).not.toHaveProperty('after');
       expect(accesses).toBe(0);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('honors distinct explicit suppressions and makes one bounded Product suggest read', () =>
@@ -2381,7 +2395,7 @@ describe('commerce discovery groups', () => {
         'catalog.category-public': installed,
         'content.publication': installed,
       };
-      const category = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
+      const category = yield* Schema.decodeUnknownEffect(CommerceSearchCategoryHitSchema)({
         identity: {
           categoryRef: {
             moduleId: 'commerce.catalog',
@@ -2411,7 +2425,7 @@ describe('commerce discovery groups', () => {
       const readFailure = yield* observeGuestRefusal(ready.provide(runFullSearch(query, ready.options, ready.context)));
       expect(readFailure.refusal).toBe('GroupReadFailed');
       expect(readFailure.failure).toEqual(unavailableCoreQuery());
-      const foreign = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
+      const foreign = yield* Schema.decodeUnknownEffect(CommerceSearchCategoryHitSchema)({
         ...category,
         identity: { ...category.identity, categoryRef: { ...category.identity.categoryRef, tenantId: id('1') } },
       });
@@ -2475,7 +2489,7 @@ describe('commerce discovery groups', () => {
         patch: { fullSearch: disabledOptions.fullSearch, groupOrder: ['CONTENT', 'PRODUCTS', 'CATEGORIES'] },
         states,
       });
-      const category = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
+      const category = yield* Schema.decodeUnknownEffect(CommerceSearchCategoryHitSchema)({
         identity: {
           categoryRef: {
             moduleId: 'commerce.catalog',
@@ -2733,7 +2747,7 @@ describe('commerce discovery groups', () => {
         ],
         state: 'suggestions',
       });
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('orders Full Search groups as configured, changing nothing else in the answer or its reads', () =>
@@ -2744,7 +2758,7 @@ describe('commerce discovery groups', () => {
         'catalog.category-public': installed,
         'content.publication': installed,
       };
-      const category = Schema.decodeUnknownSync(CommerceSearchCategoryHitSchema)({
+      const category = yield* Schema.decodeUnknownEffect(CommerceSearchCategoryHitSchema)({
         identity: {
           categoryRef: {
             moduleId: 'commerce.catalog',
@@ -2817,7 +2831,7 @@ describe('commerce discovery groups', () => {
           const listed = (pageSize: number) =>
             selected
               .provide(runProductListing({ ...listing, pageSize }, selected.listingOptions, selected.context))
-              .pipe(Effect.provide(keyring));
+              .pipe(withKeyring);
           const cold = yield* listed(1);
           const warm = yield* listed(1);
           const whole = yield* listed(2);
@@ -2919,9 +2933,7 @@ describe('commerce discovery groups', () => {
             })),
           ),
       };
-      const page = yield* provide(runCompleteListingPage(filtered, options, context)).pipe(
-        Effect.provide(commerceCompleteListingPlannerLayer),
-      );
+      const page = yield* provide(runCompleteListingPage(filtered, options, context)).pipe(withListingPlanner);
       const observation = readVerifiedDiscoveryPage(page.verifiedPage);
       const complete = Option.getOrThrow(Option.fromUndefinedOr(observation.completeInput));
       const { request } = complete;
@@ -2946,7 +2958,7 @@ describe('commerce discovery groups', () => {
         },
         budget: { depth: 2, durationMs: 100, fanout: 2, nodes: 5, reads: 2 },
         complete,
-        coreScopeId: Schema.decodeUnknownSync(CoreSearchStructuredScopeIdSchema)('1'),
+        coreScopeId: yield* Schema.decodeUnknownEffect(CoreSearchStructuredScopeIdSchema)('1'),
         members,
         roots: members.map(({ ref }) => ref),
         scope,
@@ -3015,7 +3027,7 @@ describe('commerce discovery groups', () => {
         return;
       }
       const broadPage = yield* provide(runCompleteListingPage(brandOnlyQuery, listingOptions, context)).pipe(
-        Effect.provide(commerceCompleteListingPlannerLayer),
+        withListingPlanner,
       );
       const broadComplete = Option.getOrThrow(
         Option.fromUndefinedOr(readVerifiedDiscoveryPage(broadPage.verifiedPage).completeInput),
@@ -3057,7 +3069,7 @@ describe('commerce discovery groups', () => {
       });
       const read = expanded
         .provide(runCompleteListingPage(brandOnlyQuery, expanded.listingOptions, expanded.context))
-        .pipe(Effect.provide(commerceCompleteListingPlannerLayer));
+        .pipe(withListingPlanner);
       expectUnavailable(yield* Effect.flip(read));
       expect(expanded.requests).toHaveLength(0);
     }),
@@ -3076,7 +3088,7 @@ describe('commerce discovery groups', () => {
           .provide(
             runDiscoveryQuery(productQueryInput(intent, selected.listingOptions, pageSize, true), selected.context),
           )
-          .pipe(Effect.provide(commerceCompleteListingPlannerLayer));
+          .pipe(withListingPlanner);
         if (result.kind !== 'page') {
           return yield* Effect.die('Expected verified Product page');
         }
@@ -3088,9 +3100,9 @@ describe('commerce discovery groups', () => {
       expect(observation.page.next).toBeDefined();
       expect(observation.page.total).toBe(2);
       const complete = Option.getOrThrow(Option.fromUndefinedOr(observation.completeInput));
-      const withCursor = yield* read(standard, 1).pipe(Effect.provide(keyring));
+      const withCursor = yield* read(standard, 1).pipe(withKeyring);
       const cursor = Option.getOrThrow(Option.fromUndefinedOr(withCursor.page.next));
-      const continuation = yield* read(standard, 1, cursor).pipe(Effect.provide(keyring));
+      const continuation = yield* read(standard, 1, cursor).pipe(withKeyring);
       const continued = readVerifiedDiscoveryPage(continuation.verifiedPage);
       expect(continued.continuation).toBe(true);
       expect(continued.page.next).toBeUndefined();
@@ -3206,7 +3218,7 @@ describe('storefront fast path', () => {
     const read = selected.provide(operation(selected)).pipe(Effect.provideService(CoreSearchQueryRuntime, generic));
     return Effect.exit(memo === undefined ? read : read.pipe(Effect.provideService(StorefrontFastPathMemo, memo)));
   };
-  const makeMemo = Effect.service(StorefrontFastPathMemo).pipe(Effect.provide(StorefrontFastPathMemoLive));
+  const makeMemo = Layer.build(StorefrontFastPathMemoLive).pipe(Effect.map(Context.get(StorefrontFastPathMemo)));
   const scenarios = {
     catchingUp: { catchUp: [id('5')] },
     current: {},
@@ -3230,7 +3242,7 @@ describe('storefront fast path', () => {
         }
         expect(selected.requests).toHaveLength(0);
       }
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('answers exactly what the full release check answers, on the same fixtures', () =>
@@ -3261,7 +3273,7 @@ describe('storefront fast path', () => {
           { discard: true },
         ),
       { discard: true },
-    ).pipe(Effect.provide(keyring)),
+    ).pipe(withKeyring),
   );
 
   /** The Guest's answer over a real Content unit of `pages`, its events and how many Core reads it made. */
@@ -3298,7 +3310,7 @@ describe('storefront fast path', () => {
           expect(JSON.stringify(allowed.exit)).toContain('shown-table');
         }
       }
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('a page naming a Product withdrawn live leaves no gap: the group is read again without it', () =>
@@ -3323,7 +3335,7 @@ describe('storefront fast path', () => {
           }
         }
       }
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('a third withdrawn page after two refills answers the catch-up outcome, never a complete group', () =>
@@ -3361,7 +3373,7 @@ describe('storefront fast path', () => {
         expect(shortHits).toStrictEqual(completeHits?.slice(0, 23));
         expect(JSON.stringify(answered)).not.toContain('withdrawn-');
       }
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('a query with nothing withdrawn reads Core once and asks the owners what it asked before', () =>
@@ -3379,7 +3391,7 @@ describe('storefront fast path', () => {
           expect(owners).toEqual(fast ? ['call:guest', 'page', 'fence'] : ['page', 'call:coverage']);
         }
       }
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('names an implicitly disabled Full Search group and disabled Products on the Guest timing record', () =>
@@ -3409,7 +3421,7 @@ describe('storefront fast path', () => {
         expect(observed.refusal).toBe(tag);
         expect(observed.failure).toEqual(unavailableCoreQuery());
       }
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('a revoked first Product takes no slot on any one-hit surface', () =>
@@ -3434,7 +3446,7 @@ describe('storefront fast path', () => {
         { groups: [{ group: 'PRODUCTS', hits }] },
       ]);
       expect(yield* read([0, 1])).toEqual(visible);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect('stops after two rejected refills without claiming completeness or an outage', () =>
     Effect.gen(function* boundedRefill() {
@@ -3446,7 +3458,7 @@ describe('storefront fast path', () => {
       expect(requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1]);
       expect(result).toHaveProperty('products', { hits: [] });
       expect(result).toHaveProperty('facets', { state: 'unavailable' });
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect('fences the kept hits again with their refill, so a Product withdrawn in between is not served', () =>
     Effect.gen(function* withdrawBeforeRefill() {
@@ -3458,7 +3470,7 @@ describe('storefront fast path', () => {
       const result = yield* yield* answer(selected, full, yield* makeMemo);
       expect(result).toMatchObject({ products: { hits: [{ title: 'Table 2' }] }, state: 'results' });
       expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([2, 1]);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect('restarts, never answering an invalid query, when Core moves between a first page and its refill', () =>
     Effect.gen(function* moveBeforeRefill() {
@@ -3471,7 +3483,7 @@ describe('storefront fast path', () => {
       const result = yield* yield* answer(selected, listed, yield* makeMemo);
       expect(result).toMatchObject({ products: { hits: [{ title: 'Table 2' }] }, state: 'results' });
       expect(selected.requests.map(({ after }) => after === undefined)).toEqual([true, false, true]);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('refills all three suggestion groups in released order on both serving paths', () =>
@@ -3503,7 +3515,7 @@ describe('storefront fast path', () => {
           });
         }),
       { discard: true },
-    ).pipe(Effect.provide(keyring)),
+    ).pipe(withKeyring),
   );
 
   it.effect('answers an undisclosed SKU or package GTIN exactly like an unknown code', () =>
@@ -3529,7 +3541,7 @@ describe('storefront fast path', () => {
       expect(payload).not.toContain(id('4'));
       expect(payload).not.toContain(sku);
       expect(payload).not.toContain(packageGtin);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('serves all three maximum suggestion quotas together in configured order', () =>
@@ -3552,7 +3564,7 @@ describe('storefront fast path', () => {
         state: 'suggestions',
       });
       expect(result.state === 'suggestions' && result.groups.map(({ hits }) => hits.length)).toEqual([24, 24, 24]);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('drops the Products of an unapplied Catalog change and answers the rest while catching up', () =>
@@ -3614,7 +3626,7 @@ describe('storefront fast path', () => {
           expect(selected.fenceStatements.slice(initialFences)).toEqual(path === 'fast' ? [both, both, both] : []);
         }),
       { discard: true },
-    ).pipe(Effect.provide(keyring)),
+    ).pipe(withKeyring),
   );
 
   it.effect.each([
@@ -3657,7 +3669,7 @@ describe('storefront fast path', () => {
         continuation: { state: 'restart_required' },
         hasNext: false,
       });
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('re-reads Content on a continuation and never releases Content withdrawn after the first page', () =>
@@ -3665,7 +3677,7 @@ describe('storefront fast path', () => {
       const selected = yield* fixture({ states: groupStates });
       const { catalogState, context, options } = selected;
       const contentId = id('3');
-      const content = Schema.decodeUnknownSync(CommerceSearchContentHitSchema)({
+      const content = yield* Schema.decodeUnknownEffect(CommerceSearchContentHitSchema)({
         identity: {
           contentRef: {
             moduleId: 'commerce.content',
@@ -3713,7 +3725,7 @@ describe('storefront fast path', () => {
       });
       expect(second).not.toHaveProperty('products.next');
       expect(catalogState.contentReads).toBe(2);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   /*
@@ -3784,7 +3796,7 @@ describe('storefront fast path', () => {
           });
         }),
       { discard: true },
-    ).pipe(Effect.provide(keyring)),
+    ).pipe(withKeyring),
   );
 
   it.effect('times the deferred Guest call when missing generations and stale coverage prevent reuse', () =>
@@ -3803,7 +3815,7 @@ describe('storefront fast path', () => {
       expect(entries).toMatchObject([
         { admissionCalls: 2, admissionMillis: 16, generationsMillis: 5, guestContextMillis: 11, operation: 'listing' },
       ]);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('times Guest admission and lane only on the cold request, but page and release on both', () =>
@@ -3840,7 +3852,7 @@ describe('storefront fast path', () => {
       expect(JSON.stringify([cold, warm])).not.toMatch(
         /(?:admission|page|release)Calls|(?:admission|generations|guestContext|lane|links|memoWait|page|publication|recheck|release|total)Millis/u,
       );
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect(
@@ -3852,7 +3864,7 @@ describe('storefront fast path', () => {
         expect('products' in answered ? titlesOf(answered.products.hits) : []).toEqual(['Table 0']);
         // Only a successful live owner decision needs a second fence before release, not a coverage call.
         expect(moved.events).toEqual(['generations', 'call:guest', 'lane', 'page', 'fence', 'call:decideNow', 'fence']);
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
   );
 
   it.effect('hides a Product withdrawn by Catalog while live Assortment admits the entire page', () =>
@@ -3881,7 +3893,7 @@ describe('storefront fast path', () => {
         state: 'results',
       });
       expect(result).not.toHaveProperty('products.total');
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('drops the exact Variant suggestion when Catalog withdraws its Product during live admission', () =>
@@ -3911,7 +3923,7 @@ describe('storefront fast path', () => {
       const result = yield* yield* read();
       expect(selected.events.slice(start)).toContain('call:decideNow');
       expect(result).toEqual({ groups: [{ group: 'PRODUCTS', hits: [] }], state: 'suggestions' });
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect.each(['fast', 'coverage', 'live'] as const)(
@@ -3936,7 +3948,7 @@ describe('storefront fast path', () => {
             expect(catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
           }
         }
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
   );
 
   for (const kind of ['full', 'suggestions', 'optional'] as const) {
@@ -3949,7 +3961,7 @@ describe('storefront fast path', () => {
         yield* yield* answer(selected, () => run(selected));
         expect(selected.events.filter((event) => event === 'call:coverage')).toHaveLength(2);
         expect(selected.catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
     );
     it.effect(`skips ${kind} owners when the fence withdraws a warm lane`, () =>
       Effect.gen(function* withdrawnWarmLane() {
@@ -3963,7 +3975,7 @@ describe('storefront fast path', () => {
         expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
         expect(selected.localLaneReads.length).toBeGreaterThan(1);
         expect(selected.catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
     );
     it.effect.each(['fast', 'coverage'] as const)(
       `preserves a one-shot ${kind} owner check failure across a concurrent withdrawal (%s)`,
@@ -3991,7 +4003,7 @@ describe('storefront fast path', () => {
               expect(selected.catalogState.categoryReads).toBe(1);
             }
           }
-        }).pipe(Effect.provide(keyring)),
+        }).pipe(withKeyring),
     );
     it.effect(`answers ${kind} unavailable and releases neither group when the keyed owner check fails`, () =>
       Effect.gen(function* failedCategory() {
@@ -4001,7 +4013,7 @@ describe('storefront fast path', () => {
         expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
         expect(selected.catalogState.categoryReads).toBe(1);
         expect(selected.catalogState.contentReads).toBe(1);
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
     );
     it.effect.each(['fast', 'coverage'] as const)(
       `does not dispatch ${kind} groups when Catalog coverage refuses release (%s)`,
@@ -4013,7 +4025,7 @@ describe('storefront fast path', () => {
           const result = yield* answer(selected, () => run(selected), memo);
           expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
           expect(catalogState).toMatchObject({ categoryReads: 0, contentReads: 0 });
-        }).pipe(Effect.provide(keyring)),
+        }).pipe(withKeyring),
     );
     it.effect(`does not dispatch ${kind} groups on a stale fast admission`, () =>
       Effect.gen(function* staleAdmission() {
@@ -4026,7 +4038,7 @@ describe('storefront fast path', () => {
         selected.guestAnswer.denied = true;
         expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(yield* read())))).toBe(true);
         expect(catalogState).toMatchObject({ categoryReads: 1, contentReads: 1 });
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
     );
     it.effect.each(['fast', 'coverage'] as const)(
       `propagates ${kind} owner check interruption even when a Category is withdrawn (%s)`,
@@ -4049,7 +4061,7 @@ describe('storefront fast path', () => {
               expect(catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
             }
           }
-        }).pipe(Effect.provide(keyring)),
+        }).pipe(withKeyring),
     );
   }
 
@@ -4072,7 +4084,7 @@ describe('storefront fast path', () => {
         });
         expect(catalogState.categoryReads).toBe(1);
         expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([1]);
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
   );
 
   it.effect.each(['fast', 'coverage', 'live'] as const)(
@@ -4113,7 +4125,7 @@ describe('storefront fast path', () => {
             });
           }
         }
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
   );
 
   it.effect('returns to coverage only when Catalog catch-up expires during group reads', () =>
@@ -4136,7 +4148,7 @@ describe('storefront fast path', () => {
           expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(result)));
         }
       }
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('stops a Storefront suspended while Assortment is deciding the page live', () =>
@@ -4146,7 +4158,7 @@ describe('storefront fast path', () => {
       const result = yield* answer(selected, operations.listing, yield* makeMemo);
       expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(result)))).toBe(true);
       expect(selected.events.slice(-4)).toEqual(['call:decideNow', 'fence', 'generations', 'call:guest']);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   it.effect('takes the full path when Assortment decided at another generation than the fence observed', () =>
@@ -4166,7 +4178,7 @@ describe('storefront fast path', () => {
         'call:coverage',
         'lane',
       ]);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   const renewedBasis = `v1:${'b'.repeat(64)}`;
   for (const [reason, change] of [
@@ -4214,7 +4226,7 @@ describe('storefront fast path', () => {
           'page',
           'fence',
         ]);
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
     );
   }
   it.effect('renews a warm optional-only lane when Core replaces its generation', () =>
@@ -4229,7 +4241,7 @@ describe('storefront fast path', () => {
       expect(yield* yield* read()).toMatchObject({ state: 'suggestions' });
       expect(selected.catalogState).toMatchObject({ categoryReads: 2, contentReads: 2 });
       expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1]);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect(
     "reads both group pages under the request's one configuration, and nothing Core receives reaches a later request",
@@ -4263,7 +4275,7 @@ describe('storefront fast path', () => {
             expect(categories?.binding, path).toBe(content?.binding);
             expect(categories?.order.classWeights, path).toEqual(content?.order.classWeights);
             expect(categories?.order.priorities, path).toEqual(content?.order.priorities);
-          }).pipe(Effect.provide(keyring)),
+          }).pipe(withKeyring),
         { discard: true },
       ),
   );
@@ -4320,7 +4332,7 @@ describe('storefront fast path', () => {
       expect(selected.events.slice(start)).toEqual(['page', 'fence', 'confirmed', 'fence']);
       expect(confirmations).toEqual([false, false, true]);
       expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1]);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect('withholds warm Content-only suggestions when the publication changes during link confirmation', () =>
     Effect.gen(function* republishDuringConfirmation() {
@@ -4395,7 +4407,7 @@ describe('storefront fast path', () => {
       expect(events.slice(next)).toEqual(['page', 'fence', 'confirmed', 'fence']);
       expect(catalogState.contentReads - reads).toBe(4);
       expect(selected.requests.map(({ pageSize }) => pageSize)).toEqual([1, 1, 1]);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect('keeps one warm fence only when the installed Registry consumer makes no contact', () =>
     Effect.gen(function* warmLinkedListing() {
@@ -4403,18 +4415,15 @@ describe('storefront fast path', () => {
       const memo = yield* makeMemo;
       const context = { ...selected.context, scope: admitScope(storefrontAppId, storefrontApplicationId) };
       const wire = registryNetwork([]);
+      const linkedListing = () =>
+        withRelayedStorefrontLinks(
+          context,
+          languageTag,
+          LINK_DEADLINES.listing,
+        )((linked) => runProductListing(query, selected.listingOptions, linked));
       const read = (keyTenant: string) =>
-        answer(
-          selected,
-          () =>
-            withRelayedStorefrontLinks(
-              context,
-              languageTag,
-              LINK_DEADLINES.listing,
-            )((linked) => runProductListing(query, selected.listingOptions, linked)),
-          memo,
-        ).pipe(
-          Effect.provide(
+        Effect.gen(function* readLinks() {
+          const links = yield* Layer.build(
             StorefrontAddressesLookupServiceLive.pipe(
               Layer.provide(
                 searchConsumerCredentialLayer({
@@ -4423,9 +4432,9 @@ describe('storefront fast path', () => {
                 }),
               ),
             ),
-          ),
-          Effect.provide(wire.layer),
-        );
+          );
+          return yield* answer(selected, linkedListing, memo).pipe(Effect.provideContext(links));
+        }).pipe(wire.transport);
       const foreign = id('9');
       yield* yield* read(foreign);
       const start = selected.events.length;
@@ -4438,7 +4447,7 @@ describe('storefront fast path', () => {
       expect(yield* yield* read(tenantId)).toMatchObject(expected);
       expect(wire.seen).toHaveLength(1);
       expect(selected.events.slice(attempted)).toEqual(['page', 'fence', 'fence']);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect('withholds the warm signed listing when Core moves during link confirmation before lane reseal', () =>
     Effect.gen(function* moveDuringConfirmation() {
@@ -4473,7 +4482,7 @@ describe('storefront fast path', () => {
       const pin = { basis: selected.pageBases.at(-1), unit: selected.unit };
       expect(selected.generationPins.slice(-2)).toEqual([pin, pin]);
       expect(selected.serving.sealRevision).toBe(1n);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect('withholds warm hits when Core moves after the page read but the original lane is still sealed', () =>
     Effect.gen(function* moveBeforeFence() {
@@ -4488,7 +4497,7 @@ describe('storefront fast path', () => {
       expect(selected.events.slice(start, start + 3)).toEqual(['page', 'core-moved', 'fence']);
       expect(selected.generationPins[1]).toEqual({ basis: selected.pageBases[1], unit: selected.unit });
       expect(selected.serving.sealRevision).toBe(1n);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   for (const [status, scenario] of Object.entries({ CATCHING_UP: scenarios.catchingUp, CURRENT: scenarios.current })) {
@@ -4504,7 +4513,7 @@ describe('storefront fast path', () => {
         expect(result).toMatchObject({ state: 'results' });
         expect(selected.coverageStatuses).toEqual([status]);
         expect(selected.events.filter((event) => event.startsWith('call:'))).toEqual(['call:coverage']);
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
     );
   }
 
@@ -4528,7 +4537,7 @@ describe('storefront fast path', () => {
       const other = yield* read(id('9'));
       expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(other)));
       expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
 
   for (const [moved, operation] of [
@@ -4571,7 +4580,7 @@ describe('storefront fast path', () => {
         expect(yield* yield* read()).toMatchObject(products);
         expect(guestCalls()).toBe(moved === 'Registry generation' ? 2 : 1);
         expect(selected.localLaneReads).toHaveLength(laneReads);
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
     );
   }
   for (const owners of ['unchanged owners', 'moved Registry generation'] as const) {
@@ -4610,7 +4619,7 @@ describe('storefront fast path', () => {
         expect(yield* yield* read()).toMatchObject(resealed);
         expect(guestCalls()).toBe(owners === 'moved Registry generation' ? 2 : 1);
         expect(selected.localLaneReads).toHaveLength(laneReads);
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
     );
   }
   it.effect('serves the next read when a read is interrupted right after it takes the Guest admission to make', () =>
@@ -4642,7 +4651,7 @@ describe('storefront fast path', () => {
         products: { hits: [{ title: 'Table 0' }, { title: 'Table 1' }] },
       });
       expect(selected.events).toEqual(['generations', 'call:guest', 'lane', 'page', 'fence']);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect('reuses Guest admission but reloads the resealed lane when only Core moves', () =>
     Effect.gen(function* replaceCoreOnly() {
@@ -4655,7 +4664,7 @@ describe('storefront fast path', () => {
       const start = selected.events.length;
       expect(yield* yield* read()).toMatchObject({ products: { hits: [{ title: 'Table 2' }, { title: 'Table 3' }] } });
       expect(selected.events.slice(start)).toEqual(['page', 'generations', 'lane', 'page', 'fence']);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect('stops after two restarts when Core stays ahead of the serving lane', () =>
     Effect.gen(function* repeatedCoreMismatch() {
@@ -4676,7 +4685,7 @@ describe('storefront fast path', () => {
         'page',
         'generations',
       ]);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect('does not reuse Guest authority before its local start even when the owner clock is earlier', () =>
     Effect.gen(function* clockRollback() {
@@ -4694,7 +4703,7 @@ describe('storefront fast path', () => {
       yield* TestClock.adjust(1000);
       expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(yield* read())))).toBe(true);
       expect(selected.events.slice(start)).toEqual(['generations', 'call:guest', 'generations', 'call:guest']);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   for (const reason of [
     'Registry suspension',
@@ -4733,7 +4742,7 @@ describe('storefront fast path', () => {
           );
           expect(selected.events.slice(-2)).toEqual(['generations', 'call:guest']);
         }
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
     );
   }
   // The owner writes that end a warm Guest admission: Storefront Registry's for a revoked client binding or a retired
@@ -4760,7 +4769,7 @@ describe('storefront fast path', () => {
           const refused = yield* read();
           expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(refused)))).toBe(true);
           expect(selected.events.slice(start)).toContain('call:guest');
-        }).pipe(Effect.provide(keyring)),
+        }).pipe(withKeyring),
     );
     // Answers no fence statement decides: a blank question, suggestions switched off or limited to nothing.
     const blank = { ...query, query: ' ' };
@@ -4802,7 +4811,7 @@ describe('storefront fast path', () => {
           selected.ownerGenerations[owner] = '2';
           const refused = yield* read();
           expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(refused)))).toBe(true);
-        }).pipe(Effect.provide(keyring)),
+        }).pipe(withKeyring),
       );
     }
   }
@@ -4826,7 +4835,7 @@ describe('storefront fast path', () => {
         const reloaded = selected.configuration.sectionLoads;
         expect(yield* yield* read()).toEqual(first);
         expect(selected.configuration.sectionLoads).toBe(reloaded);
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
   );
   it.effect('renews Guest admission when Core replaces the generation before the warm page reaches its fence', () =>
     Effect.gen(function* renewAfterCoreReplacement() {
@@ -4861,7 +4870,7 @@ describe('storefront fast path', () => {
       });
       expect(renewed).toEqual(fresh);
       expect(warm).toEqual(fresh);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   for (const missingAt of ['lookup', 'fence'] as const) {
     it.effect(`refuses a renewed Guest lane missing at ${missingAt}`, () =>
@@ -4882,7 +4891,7 @@ describe('storefront fast path', () => {
         } else {
           expect(selected.fencedLanes[1]).toEqual({ laneId, marketId: 'outlet' });
         }
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
     );
   }
   it.effect('never revives a refused Guest admission when its next renewal cannot be answered', () =>
@@ -4899,7 +4908,7 @@ describe('storefront fast path', () => {
       const outage = yield* answer(selected, operations.listing, memo);
       expectUnavailable(Option.getOrUndefined(Exit.findErrorOption(outage)));
       expect(selected.events.filter((event) => event === 'page')).toHaveLength(1);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect('retires only the admission a refused renewal observed, not one another read stored meanwhile', () =>
     Effect.gen(function* refuseObservedRenewal() {
@@ -4918,7 +4927,7 @@ describe('storefront fast path', () => {
       const refusal = yield* answer(selected, operations.listing, memo);
       expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(refusal)))).toBe(true);
       expect([...(yield* Ref.get(memo)).admissions]).toEqual([...fresh]);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect('keeps the standing admission when Customer Context cannot answer its renewal ahead of the end', () =>
     Effect.gen(function* checkRenewalOutage() {
@@ -4931,7 +4940,7 @@ describe('storefront fast path', () => {
       selected.guestAnswer.unavailable = true;
       expect(Exit.isSuccess(yield* answer(selected, operations.listing, memo))).toBe(true);
       expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
-    }).pipe(Effect.provide(keyring)),
+    }).pipe(withKeyring),
   );
   it.effect(
     'stops a suspended Storefront at the next request: a moved Registry generation admits the Guest again',
@@ -4948,6 +4957,6 @@ describe('storefront fast path', () => {
         const suspended = yield* answer(selected, operations.listing, memo);
         expect(Schema.is(ReadPermissionDenied)(Option.getOrUndefined(Exit.findErrorOption(suspended)))).toBe(true);
         expect(selected.events.filter((event) => event === 'call:guest')).toHaveLength(2);
-      }).pipe(Effect.provide(keyring)),
+      }).pipe(withKeyring),
   );
 });

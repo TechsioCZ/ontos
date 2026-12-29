@@ -1,6 +1,6 @@
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { expect, it } from 'effect-rstest';
-import { Effect, Match, Schema } from 'effect';
+import { Layer, Effect, Match, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import {
@@ -108,69 +108,71 @@ it('accepts preference changes only and declares the exact retail profile permis
 });
 
 it.effect('delegates entitlement validation atomically and records a changed preference', () =>
-  Effect.gen(function* changePreference() {
-    const collector = createActionCollector(
-      changeRetailPaymentTermPreferenceAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      changeRetailPaymentTermPreferenceAction.descriptor.accessEvidencePolicy,
-      changeRetailPaymentTermPreferenceAction.descriptor.auditEvidenceSchema,
-    );
-    let delegatedPayload: unknown;
-    yield* TestClock.setTime(Date.parse('2026-09-10T08:00:00.000Z'));
-    const result = yield* getActionHandler(changeRetailPaymentTermPreferenceAction)(payload, {
-      actionInvocationId: '77777777-7777-4777-8777-777777777777',
-      addDomainEvent: collector.addDomainEvent,
-      addOutboxMessage: collector.addOutboxMessage,
-      compositionRevision: 'a'.repeat(64),
-      recordAuditEvidence: collector.recordAuditEvidence,
-      recordDataAccess: collector.recordDataAccess,
-      scope,
-      services: {
-        changePreference: (received, attribution) => {
-          delegatedPayload = received;
-          expect(attribution.committedAt).toBe('2026-09-10T08:00:00.000Z');
-          return Effect.succeed({ changed: true, state });
+  Effect.flatMap(Layer.build(nodeCryptoLayer), (cryptoServices) =>
+    Effect.gen(function* changePreference() {
+      const collector = createActionCollector(
+        changeRetailPaymentTermPreferenceAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        changeRetailPaymentTermPreferenceAction.descriptor.accessEvidencePolicy,
+        changeRetailPaymentTermPreferenceAction.descriptor.auditEvidenceSchema,
+      );
+      let delegatedPayload: unknown;
+      yield* TestClock.setTime(Date.parse('2026-09-10T08:00:00.000Z'));
+      const result = yield* getActionHandler(changeRetailPaymentTermPreferenceAction)(payload, {
+        actionInvocationId: '77777777-7777-4777-8777-777777777777',
+        addDomainEvent: collector.addDomainEvent,
+        addOutboxMessage: collector.addOutboxMessage,
+        compositionRevision: 'a'.repeat(64),
+        recordAuditEvidence: collector.recordAuditEvidence,
+        recordDataAccess: collector.recordDataAccess,
+        scope,
+        services: {
+          changePreference: (received, attribution) => {
+            delegatedPayload = received;
+            expect(attribution.committedAt).toBe('2026-09-10T08:00:00.000Z');
+            return Effect.succeed({ changed: true, state });
+          },
         },
-      },
-    });
+      });
 
-    // An instant the caller stated is the change's, not the commit's.
-    expect(delegatedPayload).toEqual(payload);
-    expect(result).toEqual({ changed: true, state });
-    const evidence = collector.snapshot();
-    expect(evidence.auditEvidence).toEqual({
-      changed: true,
-      changeType: 'SET_PREFERENCE',
-      effectiveAt: payload.change.effectiveFrom,
-      expectedRevision: 4,
-      paymentTermId: paymentTermRef.resourceId,
-      profileId: profileRef.resourceId,
-      resultRevision: 5,
-    });
-    expect(evidence.dataAccessEvents).toHaveLength(2);
-    expect(evidence.dataAccessEvents[1]).toMatchObject({
-      targetModuleKey: paymentTermRef.moduleId,
-      targetResourceId: paymentTermRef.resourceId,
-      targetResourceType: paymentTermRef.resourceType,
-    });
-    expect(evidence.domainEvents).toHaveLength(1);
-    expect(evidence.outboxMessages).toHaveLength(1);
-    expect(evidence.outboxMessages[0]?.domainEventIndex).toBe(0);
-    expect(evidence.outboxMessages[0]?.message.topic).toBe(
-      'commerce.customer-context.retail-payment-term-preference-changed.v1',
-    );
-    expect(evidence.domainEvents[0]?.eventType).toBe(
-      'commerce.customer-context.retail-payment-term-preference-changed.v1',
-    );
-    expect(evidence.domainEvents[0]?.payloadJson).toEqual({
-      action: 'SET_PREFERENCE',
-      effectiveAt: payload.change.effectiveFrom,
-      paymentTermRef,
-      profileRef,
-      revision: 5,
-    });
-    // The handler shares its Requirements with the service factory, which acquires the catalog port with Crypto.
-  }).pipe(Effect.provide(nodeCryptoLayer)),
+      // An instant the caller stated is the change's, not the commit's.
+      expect(delegatedPayload).toEqual(payload);
+      expect(result).toEqual({ changed: true, state });
+      const evidence = collector.snapshot();
+      expect(evidence.auditEvidence).toEqual({
+        changed: true,
+        changeType: 'SET_PREFERENCE',
+        effectiveAt: payload.change.effectiveFrom,
+        expectedRevision: 4,
+        paymentTermId: paymentTermRef.resourceId,
+        profileId: profileRef.resourceId,
+        resultRevision: 5,
+      });
+      expect(evidence.dataAccessEvents).toHaveLength(2);
+      expect(evidence.dataAccessEvents[1]).toMatchObject({
+        targetModuleKey: paymentTermRef.moduleId,
+        targetResourceId: paymentTermRef.resourceId,
+        targetResourceType: paymentTermRef.resourceType,
+      });
+      expect(evidence.domainEvents).toHaveLength(1);
+      expect(evidence.outboxMessages).toHaveLength(1);
+      expect(evidence.outboxMessages[0]?.domainEventIndex).toBe(0);
+      expect(evidence.outboxMessages[0]?.message.topic).toBe(
+        'commerce.customer-context.retail-payment-term-preference-changed.v1',
+      );
+      expect(evidence.domainEvents[0]?.eventType).toBe(
+        'commerce.customer-context.retail-payment-term-preference-changed.v1',
+      );
+      expect(evidence.domainEvents[0]?.payloadJson).toEqual({
+        action: 'SET_PREFERENCE',
+        effectiveAt: payload.change.effectiveFrom,
+        paymentTermRef,
+        profileRef,
+        revision: 5,
+      });
+      // The handler shares its Requirements with the service factory, which acquires the catalog port with Crypto.
+    }).pipe(Effect.provideContext(cryptoServices)),
+  ),
 );
 
 const collectorOf = () =>
@@ -212,53 +214,60 @@ it('accepts a set and a clear that leave their instant to the owner', () => {
 });
 
 it.effect('states a set without an instant from the commit instant, which the result and the evidence carry', () =>
-  Effect.gen(function* setFromCommit() {
-    const committedAt = '2026-09-10T08:00:00.000Z';
-    yield* TestClock.setTime(Date.parse(committedAt));
-    const collector = collectorOf();
-    const { effectiveFrom: _stated, ...change } = payload.change;
-    let settled: ReturnType<typeof settledAt> | undefined;
-    const result = yield* getActionHandler(changeRetailPaymentTermPreferenceAction)(
-      { ...payload, change },
-      handlerContext(collector, (received, attribution) => {
-        // The owner's persistence settles the instant against the stored preferences at the same commit instant.
-        settled = settledAt(settlePreferenceChange(received.change, attribution.committedAt, []));
-        return Effect.succeed({
-          changed: true,
-          state: { ...state, preferences: [{ effectiveFrom: committedAt, paymentTermRef }] },
-        });
-      }),
-    );
-    expect(settled).toStrictEqual({ at: committedAt, term: paymentTermRef });
-    expect(result).toMatchObject({ state: { preferences: [{ effectiveFrom: committedAt, paymentTermRef }] } });
-    const evidence = collector.snapshot();
-    expect(evidence.auditEvidence).toMatchObject({ effectiveAt: committedAt });
-    expect(evidence.domainEvents[0]?.payloadJson).toMatchObject({ action: 'SET_PREFERENCE', effectiveAt: committedAt });
-  }).pipe(Effect.provide(nodeCryptoLayer)),
+  Effect.flatMap(Layer.build(nodeCryptoLayer), (cryptoServices) =>
+    Effect.gen(function* setFromCommit() {
+      const committedAt = '2026-09-10T08:00:00.000Z';
+      yield* TestClock.setTime(Date.parse(committedAt));
+      const collector = collectorOf();
+      const { effectiveFrom: _stated, ...change } = payload.change;
+      let settled: ReturnType<typeof settledAt> | undefined;
+      const result = yield* getActionHandler(changeRetailPaymentTermPreferenceAction)(
+        { ...payload, change },
+        handlerContext(collector, (received, attribution) => {
+          // The owner's persistence settles the instant against the stored preferences at the same commit instant.
+          settled = settledAt(settlePreferenceChange(received.change, attribution.committedAt, []));
+          return Effect.succeed({
+            changed: true,
+            state: { ...state, preferences: [{ effectiveFrom: committedAt, paymentTermRef }] },
+          });
+        }),
+      );
+      expect(settled).toStrictEqual({ at: committedAt, term: paymentTermRef });
+      expect(result).toMatchObject({ state: { preferences: [{ effectiveFrom: committedAt, paymentTermRef }] } });
+      const evidence = collector.snapshot();
+      expect(evidence.auditEvidence).toMatchObject({ effectiveAt: committedAt });
+      expect(evidence.domainEvents[0]?.payloadJson).toMatchObject({
+        action: 'SET_PREFERENCE',
+        effectiveAt: committedAt,
+      });
+    }).pipe(Effect.provideContext(cryptoServices)),
+  ),
 );
 
 it.effect('states a clear without an instant at the commit instant', () =>
-  Effect.gen(function* clearAtCommit() {
-    const committedAt = '2026-09-10T08:00:00.000Z';
-    yield* TestClock.setTime(Date.parse(committedAt));
-    const collector = collectorOf();
-    yield* getActionHandler(changeRetailPaymentTermPreferenceAction)(
-      { ...payload, change: { _tag: 'CLEAR_PREFERENCE' } },
-      handlerContext(collector, () =>
-        Effect.succeed({
-          changed: true,
-          state: {
-            ...state,
-            preferences: [{ effectiveFrom: '2026-09-09T12:00:00.000Z', effectiveTo: committedAt, paymentTermRef }],
-          },
-        }),
-      ),
-    );
-    expect(collector.snapshot().auditEvidence).toMatchObject({
-      changeType: 'CLEAR_PREFERENCE',
-      effectiveAt: committedAt,
-    });
-  }).pipe(Effect.provide(nodeCryptoLayer)),
+  Effect.flatMap(Layer.build(nodeCryptoLayer), (cryptoServices) =>
+    Effect.gen(function* clearAtCommit() {
+      const committedAt = '2026-09-10T08:00:00.000Z';
+      yield* TestClock.setTime(Date.parse(committedAt));
+      const collector = collectorOf();
+      yield* getActionHandler(changeRetailPaymentTermPreferenceAction)(
+        { ...payload, change: { _tag: 'CLEAR_PREFERENCE' } },
+        handlerContext(collector, () =>
+          Effect.succeed({
+            changed: true,
+            state: {
+              ...state,
+              preferences: [{ effectiveFrom: '2026-09-09T12:00:00.000Z', effectiveTo: committedAt, paymentTermRef }],
+            },
+          }),
+        ),
+      );
+      expect(collector.snapshot().auditEvidence).toMatchObject({
+        changeType: 'CLEAR_PREFERENCE',
+        effectiveAt: committedAt,
+      });
+    }).pipe(Effect.provideContext(cryptoServices)),
+  ),
 );
 
 it('settles an instant left to the owner, keeping the open preference of the same term', () => {

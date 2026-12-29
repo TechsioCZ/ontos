@@ -123,8 +123,9 @@ const authorizationFor = (principalId: string, bindings: readonly Binding[]) => 
   );
 };
 
-const authorizeRead = (principalId: string, bindings: readonly Binding[]) =>
-  ExternalIdentityWorkloadAuthorization.pipe(
+const authorizeRead = Effect.fnUntraced(function* authorizeRead(principalId: string, bindings: readonly Binding[]) {
+  const services = yield* Layer.build(authorizationFor(principalId, bindings));
+  return yield* ExternalIdentityWorkloadAuthorization.pipe(
     Effect.flatMap((authorization) =>
       authorization.authorize({
         apiKey: Redacted.make('portal-api-key'),
@@ -132,8 +133,9 @@ const authorizeRead = (principalId: string, bindings: readonly Binding[]) =>
         targetAuthenticationNamespaceId: COMMERCE_PORTAL_NAMESPACE,
       }),
     ),
-    Effect.provide(authorizationFor(principalId, bindings)),
+    Effect.provideContext(services),
   );
+});
 
 it.effect('admits the portal binding read for the portal the demo seed and the STABLE bootstrap register', () =>
   Effect.gen(function* portalReads() {

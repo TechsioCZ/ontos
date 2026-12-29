@@ -5,10 +5,10 @@ import { AccessScopeIdSchema, LegalEntityIdSchema } from '@app/core-runtime/acce
 import { inertAccessEnforcementPorts } from '@app/core-runtime/testing/access-gate';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { Effect, Layer, Option, Predicate, Schema } from 'effect';
+import { Effect, Option, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+
+import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
@@ -67,9 +67,6 @@ import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
  */
 
 const RECONCILIATION_WORKLOAD = 'payment.provider-reconciliation';
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* nativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -229,7 +226,7 @@ const recover = (
       registration: requestPaymentOperationRecoveryAction,
       transport: { correlationId: 'payment-recovery-route-scope', idempotencyKey },
     })
-    .pipe(Effect.provide(Layer.succeed(PaymentProviderReplayEvidencePort, providerReplayEvidenceForTransaction)));
+    .pipe(Effect.provideService(PaymentProviderReplayEvidencePort, providerReplayEvidenceForTransaction));
 
 const recoveryRows = (database: EvidenceNativeDatabase, scope: PaymentTestScope, operationId: string) =>
   database.coreAdmin
@@ -244,9 +241,10 @@ const routedPrincipal = (scope: PaymentTestScope, bindingId: string) =>
     operation: RECOVERY_ROUTE_OPERATION,
   });
 
-describe('#1153 recovery (A10) under a provider binding route scope', () => {
-  it.live('#1153 A10 with a route of another binding is refused; nothing is written', () =>
-    native(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })(
+  '#1153 recovery (A10) under a provider binding route scope',
+  (suite) => {
+    suite.effect('#1153 A10 with a route of another binding is refused; nothing is written', () =>
       Effect.gen(function* otherBindingRefused() {
         const { database, operation, otherMerchant, scope } = yield* scenario();
         const actions = yield* makeActions(database, workloadGate([RECONCILIATION_WORKLOAD]));
@@ -259,11 +257,9 @@ describe('#1153 recovery (A10) under a provider binding route scope', () => {
         expect(Predicate.isTagged(refused, 'PaymentRouteScopeRefused')).toBe(true);
         expect(yield* recoveryRows(database, scope, operation.operationId)).toEqual([]);
       }),
-    ),
-  );
+    );
 
-  it.live('#1153 a routed request must be admitted as the reconciliation workload', () =>
-    native(
+    suite.effect('#1153 a routed request must be admitted as the reconciliation workload', () =>
       Effect.gen(function* workloadRequired() {
         const { database, operation, routed, scope } = yield* scenario();
         // Admitted by a scripted allow, not through the reconciliation workload carrier.
@@ -277,28 +273,28 @@ describe('#1153 recovery (A10) under a provider binding route scope', () => {
         expect(Predicate.isTagged(refused, 'PaymentRouteScopeRefused')).toBe(true);
         expect(yield* recoveryRows(database, scope, operation.operationId)).toEqual([]);
       }),
-    ),
-  );
+    );
 
-  it.live('#1153 the reconciliation workload recovers an operation of its own route; a person is unchanged', () =>
-    native(
-      Effect.gen(function* routedAndHumanAdmitted() {
-        const { database, operation, routed, scope } = yield* scenario();
-        const actions = yield* makeActions(database, workloadGate([RECONCILIATION_WORKLOAD]));
-        const accepted = yield* recover(
-          actions,
-          routedPrincipal(scope, routed.bindingId),
-          operation,
-          'recovery-routed',
-        );
-        expect([accepted.operationId, accepted.paymentId]).toEqual([operation.operationId, operation.paymentId]);
+    suite.effect(
+      '#1153 the reconciliation workload recovers an operation of its own route; a person is unchanged',
+      () =>
+        Effect.gen(function* routedAndHumanAdmitted() {
+          const { database, operation, routed, scope } = yield* scenario();
+          const actions = yield* makeActions(database, workloadGate([RECONCILIATION_WORKLOAD]));
+          const accepted = yield* recover(
+            actions,
+            routedPrincipal(scope, routed.bindingId),
+            operation,
+            'recovery-routed',
+          );
+          expect([accepted.operationId, accepted.paymentId]).toEqual([operation.operationId, operation.paymentId]);
 
-        // A person's request carries no route scope: decided exactly as before.
-        const human = yield* makeActions(database, makeScriptedBoundAccessGate('allowed').bound);
-        const manual = yield* recover(human, principalOf(scope), operation, 'recovery-human');
-        expect(manual.operationId).toBe(operation.operationId);
-        expect(yield* recoveryRows(database, scope, operation.operationId)).toHaveLength(2);
-      }),
-    ),
-  );
-});
+          // A person's request carries no route scope: decided exactly as before.
+          const human = yield* makeActions(database, makeScriptedBoundAccessGate('allowed').bound);
+          const manual = yield* recover(human, principalOf(scope), operation, 'recovery-human');
+          expect(manual.operationId).toBe(operation.operationId);
+          expect(yield* recoveryRows(database, scope, operation.operationId)).toHaveLength(2);
+        }),
+    );
+  },
+);

@@ -1,6 +1,6 @@
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
-import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { readFileSync } from 'node:fs';
 
@@ -19,9 +19,9 @@ import {
 import { OutboxPayloadSchema } from '@app/payment/outbox/payment-core-operation-requested-v1';
 import { NodeCrypto } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
-import { Effect, Exit, Option, Schema } from 'effect';
+import { Layer, Effect, Exit, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { PaymentPayerContactRefused } from '../../shared/actions/start-payment-collection.ts';
@@ -34,6 +34,7 @@ import { makeLifecycleOwnerContractFixture } from '../support/lifecycle-owner-co
 import { credentialConfig, recordedGatewayAdapters, respond } from '../support/psp-conformance-provider.fixture.ts';
 import {
   deliverExecution,
+  executionStores,
   dispatchStateOf,
   nativeBindingFor,
   nativeHarnessOf,
@@ -56,10 +57,6 @@ import {
  * the real C17 bindings created here. The last test hands the committed Outbox payload to the production executor
  * with the production Comgate adapter over a recorded HttpClient.
  */
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope | CoreSearchStaffWriters>) =>
-  // A new Payment writes its staff search entry; these cases prove the Payment, not the corpus.
-  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(NodeCrypto.layer));
 
 const CUSTOMER_CONFIGURATION = 'customer-configuration-payer-contact';
 const COMGATE_SECRET_REF = 'comgate.payer-contact.conformance';
@@ -160,7 +157,7 @@ const setup = Effect.fn('PayerContact.setup')(function* setup() {
         transport: { correlationId: 'payer-contact-create', idempotencyKey: randomUUID() },
       })
       .pipe(
-        Effect.provide(owners.layer),
+        Effect.provideContext(owners.context),
         Effect.map((created) => created.payment.paymentId),
       );
   };
@@ -180,7 +177,7 @@ const setup = Effect.fn('PayerContact.setup')(function* setup() {
         registration: startPaymentCollectionAction,
         transport: { correlationId: 'payer-contact-collect', idempotencyKey: randomUUID() },
       })
-      .pipe(Effect.provide(owners.layer));
+      .pipe(Effect.provideContext(owners.context));
 
   return { admin, bindings, collect, createPayment, harness, scope };
 });
@@ -245,130 +242,128 @@ const requestedPayloadOf = (s: Setup, operationId: string) =>
       Effect.flatMap((row) => Schema.decodeUnknownEffect(OutboxPayloadSchema)(row.payload_json)),
     );
 
-it.live(
-  '#1153 H1094-01=A Stripe and GoPay collections need no contact, Comgate a full name and an email or phone',
-  () =>
-    native(
-      Effect.gen(function* contactPerFamily() {
-        yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
-        const s = yield* setup();
+it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive, executionStores), { excludeTestServices: true })(
+  (suite) => {
+    suite.effect(
+      '#1153 H1094-01=A Stripe and GoPay collections need no contact, Comgate a full name and an email or phone',
+      () =>
+        Effect.gen(function* contactPerFamily() {
+          yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
+          const s = yield* setup();
 
-        // Stripe: no contact needed; a supplied one is not applicable.
-        const stripe = yield* s.createPayment('STRIPE');
-        expect(yield* refusalCode(s.collect(stripe, 'collect-1', Option.some({ email: EMAIL })))).toBe(
-          'payment_payer_contact_not_applicable',
-        );
-        const stripeCollected = yield* s.collect(stripe, 'collect-1', Option.none());
-        expect(stripeCollected.replayed).toBe(false);
-        expect(yield* contactRows(s.admin, stripeCollected.operation.operationId)).toEqual([]);
+          // Stripe: no contact needed; a supplied one is not applicable.
+          const stripe = yield* s.createPayment('STRIPE');
+          expect(yield* refusalCode(s.collect(stripe, 'collect-1', Option.some({ email: EMAIL })))).toBe(
+            'payment_payer_contact_not_applicable',
+          );
+          const stripeCollected = yield* s.collect(stripe, 'collect-1', Option.none());
+          expect(stripeCollected.replayed).toBe(false);
+          expect(yield* contactRows(s.admin, stripeCollected.operation.operationId)).toEqual([]);
 
-        // GoPay: like Stripe, no contact needed; a supplied one is not applicable.
-        const gopay = yield* s.createPayment('GOPAY');
-        expect(yield* refusalCode(s.collect(gopay, 'collect-1', Option.some({ email: EMAIL })))).toBe(
-          'payment_payer_contact_not_applicable',
-        );
-        expect(yield* operationsOf(s, gopay)).toBe(0);
-        const gopayCollected = yield* s.collect(gopay, 'collect-1', Option.none());
-        expect(gopayCollected.replayed).toBe(false);
-        expect(yield* contactRows(s.admin, gopayCollected.operation.operationId)).toEqual([]);
+          // GoPay: like Stripe, no contact needed; a supplied one is not applicable.
+          const gopay = yield* s.createPayment('GOPAY');
+          expect(yield* refusalCode(s.collect(gopay, 'collect-1', Option.some({ email: EMAIL })))).toBe(
+            'payment_payer_contact_not_applicable',
+          );
+          expect(yield* operationsOf(s, gopay)).toBe(0);
+          const gopayCollected = yield* s.collect(gopay, 'collect-1', Option.none());
+          expect(gopayCollected.replayed).toBe(false);
+          expect(yield* contactRows(s.admin, gopayCollected.operation.operationId)).toEqual([]);
 
-        // Comgate: a full name plus an email or a phone.
-        const comgate = yield* s.createPayment('COMGATE');
-        expect(yield* refusalCode(s.collect(comgate, 'collect-1', Option.none()))).toBe(
-          'payment_payer_contact_required',
-        );
-        expect(yield* refusalCode(s.collect(comgate, 'collect-1', Option.some({ fullName: 'Test Payer' })))).toBe(
-          'payment_payer_contact_required',
-        );
-        expect(yield* refusalCode(s.collect(comgate, 'collect-1', Option.some({ email: EMAIL })))).toBe(
-          'payment_payer_contact_required',
-        );
-        expect(yield* operationsOf(s, comgate)).toBe(0);
-        const comgateCollected = yield* s.collect(
-          comgate,
-          'collect-1',
-          Option.some({ fullName: 'Test Payer', phone: '+420700000000' }),
-        );
-        expect(yield* contactRows(s.admin, comgateCollected.operation.operationId)).toEqual([
-          { email: null, full_name: 'Test Payer', phone: '+420700000000' },
-        ]);
-        expect(yield* contactRowsOfTenant(s)).toBe(1);
-      }),
-    ),
-);
+          // Comgate: a full name plus an email or a phone.
+          const comgate = yield* s.createPayment('COMGATE');
+          expect(yield* refusalCode(s.collect(comgate, 'collect-1', Option.none()))).toBe(
+            'payment_payer_contact_required',
+          );
+          expect(yield* refusalCode(s.collect(comgate, 'collect-1', Option.some({ fullName: 'Test Payer' })))).toBe(
+            'payment_payer_contact_required',
+          );
+          expect(yield* refusalCode(s.collect(comgate, 'collect-1', Option.some({ email: EMAIL })))).toBe(
+            'payment_payer_contact_required',
+          );
+          expect(yield* operationsOf(s, comgate)).toBe(0);
+          const comgateCollected = yield* s.collect(
+            comgate,
+            'collect-1',
+            Option.some({ fullName: 'Test Payer', phone: '+420700000000' }),
+          );
+          expect(yield* contactRows(s.admin, comgateCollected.operation.operationId)).toEqual([
+            { email: null, full_name: 'Test Payer', phone: '+420700000000' },
+          ]);
+          expect(yield* contactRowsOfTenant(s)).toBe(1);
+        }),
+    );
 
-it.live(
-  '#1153 The contact stays out of Core events, Outbox messages, the Action invocation and Payment views; a replay inserts nothing',
-  () =>
-    native(
-      Effect.gen(function* contactNotRetained() {
-        yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
-        const s = yield* setup();
-        const paymentId = yield* s.createPayment('COMGATE');
-        const first = yield* s.collect(paymentId, 'collect-1', Option.some({ email: EMAIL, fullName: 'Test Payer' }));
-        const { operationId } = first.operation;
+    suite.effect(
+      '#1153 The contact stays out of Core events, Outbox messages, the Action invocation and Payment views; a replay inserts nothing',
+      () =>
+        Effect.gen(function* contactNotRetained() {
+          yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
+          const s = yield* setup();
+          const paymentId = yield* s.createPayment('COMGATE');
+          const first = yield* s.collect(paymentId, 'collect-1', Option.some({ email: EMAIL, fullName: 'Test Payer' }));
+          const { operationId } = first.operation;
 
-        // A replay of the same operation with another contact recovers the operation and keeps the first contact.
-        const replay = yield* s.collect(
-          paymentId,
-          'collect-1',
-          Option.some({ email: OTHER_EMAIL, fullName: 'Other Payer' }),
-        );
-        expect([replay.replayed, replay.operation.operationId]).toEqual([true, operationId]);
-        expect(yield* contactRows(s.admin, operationId)).toEqual([
-          { email: EMAIL, full_name: 'Test Payer', phone: null },
-        ]);
+          // A replay of the same operation with another contact recovers the operation and keeps the first contact.
+          const replay = yield* s.collect(
+            paymentId,
+            'collect-1',
+            Option.some({ email: OTHER_EMAIL, fullName: 'Other Payer' }),
+          );
+          expect([replay.replayed, replay.operation.operationId]).toEqual([true, operationId]);
+          expect(yield* contactRows(s.admin, operationId)).toEqual([
+            { email: EMAIL, full_name: 'Test Payer', phone: null },
+          ]);
 
-        // Only the short-lived contact row holds it: the requested event and Outbox payload carry no contact, the
-        // invocation keeps only its request hash, and neither the operation material nor the result view has it.
-        for (const needle of [EMAIL, OTHER_EMAIL, 'Test Payer', 'Other Payer']) {
-          expect(yield* tracesOf(s, needle)).toBe(0);
-        }
-        const requested = yield* requestedPayloadOf(s, operationId);
-        expect(requested).not.toHaveProperty('payerContact');
-        for (const view of [encodeJson(first), encodeJson(replay)]) {
-          expect(view).not.toContain(EMAIL);
-          expect(view).not.toContain('Test Payer');
-        }
-      }),
-    ),
-);
+          // Only the short-lived contact row holds it: the requested event and Outbox payload carry no contact, the
+          // invocation keeps only its request hash, and neither the operation material nor the result view has it.
+          for (const needle of [EMAIL, OTHER_EMAIL, 'Test Payer', 'Other Payer']) {
+            expect(yield* tracesOf(s, needle)).toBe(0);
+          }
+          const requested = yield* requestedPayloadOf(s, operationId);
+          expect(requested).not.toHaveProperty('payerContact');
+          for (const view of [encodeJson(first), encodeJson(replay)]) {
+            expect(view).not.toContain(EMAIL);
+            expect(view).not.toContain('Test Payer');
+          }
+        }),
+    );
 
-it.live(
-  '#1154 A Comgate collect reaches the provider create with the caller contact, and PREPARED deletes the stored row',
-  () =>
-    native(
-      Effect.gen(function* comgateCreateWithContact() {
-        yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
-        const s = yield* setup();
-        const paymentId = yield* s.createPayment('COMGATE');
-        const collected = yield* s.collect(
-          paymentId,
-          'collect-1',
-          Option.some({ email: EMAIL, fullName: 'Test Payer' }),
-        );
-        const { operationId } = collected.operation;
-        const payload = yield* requestedPayloadOf(s, operationId);
+    suite.effect(
+      '#1154 A Comgate collect reaches the provider create with the caller contact, and PREPARED deletes the stored row',
+      () =>
+        Effect.gen(function* comgateCreateWithContact() {
+          yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
+          const s = yield* setup();
+          const paymentId = yield* s.createPayment('COMGATE');
+          const collected = yield* s.collect(
+            paymentId,
+            'collect-1',
+            Option.some({ email: EMAIL, fullName: 'Test Payer' }),
+          );
+          const { operationId } = collected.operation;
+          const payload = yield* requestedPayloadOf(s, operationId);
 
-        const credentials = {
-          [COMGATE_SECRET_REF]: { family: 'COMGATE', secret: 'comgate-payer-contact-not-a-secret' },
-        };
-        const step = yield* recordedGatewayAdapters({ [COMGATE_CREATE]: [respond(200, comgateCreateSuccess)] }).pipe(
-          Effect.provide(credentialConfig(credentials)),
-        );
-        const exit = yield* deliverExecution(s.harness, payload, step.adapters).pipe(
-          Effect.provide(credentialConfig(credentials)),
-        );
-        expect(Exit.isSuccess(exit)).toBe(true);
-        expect(step.sent.map(({ route }) => route)).toEqual([COMGATE_CREATE]);
-        const body = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(
-          step.callsTo(COMGATE_CREATE)[0]?.body ?? '',
-        );
-        expect([body['fullName'], body['email']]).toEqual(['Test Payer', EMAIL]);
-        expect((yield* dispatchStateOf(s.harness, operationId)).pipe(Option.map(([state]) => state))).toEqual(
-          Option.some('ACKNOWLEDGED'),
-        );
-        expect(yield* contactRows(s.admin, operationId)).toEqual([]);
-      }),
-    ),
+          const credentials = credentialConfig({
+            [COMGATE_SECRET_REF]: { family: 'COMGATE', secret: 'comgate-payer-contact-not-a-secret' },
+          });
+          const step = yield* recordedGatewayAdapters({ [COMGATE_CREATE]: [respond(200, comgateCreateSuccess)] }).pipe(
+            Effect.provideContext(credentials),
+          );
+          const exit = yield* deliverExecution(s.harness, payload, step.adapters).pipe(
+            Effect.provideContext(credentials),
+          );
+          expect(Exit.isSuccess(exit)).toBe(true);
+          expect(step.sent.map(({ route }) => route)).toEqual([COMGATE_CREATE]);
+          const body = yield* Schema.decodeUnknownEffect(
+            Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+          )(step.callsTo(COMGATE_CREATE)[0]?.body ?? '');
+          expect([body['fullName'], body['email']]).toEqual(['Test Payer', EMAIL]);
+          expect((yield* dispatchStateOf(s.harness, operationId)).pipe(Option.map(([state]) => state))).toEqual(
+            Option.some('ACKNOWLEDGED'),
+          );
+          expect(yield* contactRows(s.admin, operationId)).toEqual([]);
+        }),
+    );
+  },
 );

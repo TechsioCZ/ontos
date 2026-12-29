@@ -58,7 +58,7 @@ describe('Product attribute change classification', () => {
 
   it.effect('requires Current revalidation even for a stable Product identity', () =>
     Effect.gen(function* correction() {
-      const classification = Schema.decodeUnknownSync(ProductAttributeChangeClassificationSchema)(corrected);
+      const classification = yield* Schema.decodeUnknownEffect(ProductAttributeChangeClassificationSchema)(corrected);
       expect(yield* requireProductAttributeCorrection(classification, productRef)).toEqual({
         kind: 'REVALIDATION_REQUIRED',
         productRef,
@@ -68,7 +68,7 @@ describe('Product attribute change classification', () => {
 
   it.effect('rejects a new realization from the in-place Product write path', () =>
     Effect.gen(function* realization() {
-      const classification = Schema.decodeUnknownSync(ProductAttributeChangeClassificationSchema)({
+      const classification = yield* Schema.decodeUnknownEffect(ProductAttributeChangeClassificationSchema)({
         evidenceRefs: ['supplier-revision-2'],
         kind: 'NEW_REALIZATION',
         newVariantRef: { ...variantRef, resourceId: '55555555-5555-4555-8555-555555555555' },

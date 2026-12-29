@@ -40,26 +40,30 @@ const aliases = (exports: Readonly<Record<string, string>>, dependencies: Readon
     const exit = yield* Effect.exit(sourceOnlyExportAliases(fixture.vertical, [SPECIFIER]));
     rmSync(fixture.root, { force: true, recursive: true });
     return { exit, owner: fixture.owner };
-  }).pipe(Effect.provide(NodeServices.layer));
+  });
 
-it.effect('takes a source-only alias from the export of a package the vertical depends on, and fails without it', () =>
-  Effect.gen(function* exportAliases() {
-    // The export the owner declares, resolved to its real file.
-    const declared = yield* aliases({ './ui/widget': WIDGET }, DEPENDS_ON_OWNER);
-    expect(declared.exit).toEqual(
-      Exit.succeed([`--alias:${SPECIFIER}=${path.join(declared.owner, 'src/widget.tsx')}`]),
-    );
-    // An export that moves is followed: nothing here names the file.
-    const moved = yield* aliases({ './ui/widget': './src/moved.tsx' }, DEPENDS_ON_OWNER);
-    expect(moved.exit).toEqual(Exit.succeed([`--alias:${SPECIFIER}=${path.join(moved.owner, 'src/moved.tsx')}`]));
-    // A package the vertical depends on that no longer exports the component fails the build, never falls back.
-    const missing = yield* aliases({ './ui/other': WIDGET }, DEPENDS_ON_OWNER);
-    expect(Exit.isFailure(missing.exit)).toBe(true);
-    // A vertical without the runtime dependency gets no alias and reads nothing of the owner.
-    // A package name that only starts with the owner's is another package.
-    expect((yield* aliases({ './ui/widget': WIDGET }, {})).exit).toEqual(Exit.succeed([]));
-    expect((yield* aliases({ './ui/widget': WIDGET }, { '@app/ownership': 'workspace:*' })).exit).toEqual(
-      Exit.succeed([]),
-    );
-  }),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'takes a source-only alias from the export of a package the vertical depends on, and fails without it',
+    () =>
+      Effect.gen(function* exportAliases() {
+        // The export the owner declares, resolved to its real file.
+        const declared = yield* aliases({ './ui/widget': WIDGET }, DEPENDS_ON_OWNER);
+        expect(declared.exit).toEqual(
+          Exit.succeed([`--alias:${SPECIFIER}=${path.join(declared.owner, 'src/widget.tsx')}`]),
+        );
+        // An export that moves is followed: nothing here names the file.
+        const moved = yield* aliases({ './ui/widget': './src/moved.tsx' }, DEPENDS_ON_OWNER);
+        expect(moved.exit).toEqual(Exit.succeed([`--alias:${SPECIFIER}=${path.join(moved.owner, 'src/moved.tsx')}`]));
+        // A package the vertical depends on that no longer exports the component fails the build, never falls back.
+        const missing = yield* aliases({ './ui/other': WIDGET }, DEPENDS_ON_OWNER);
+        expect(Exit.isFailure(missing.exit)).toBe(true);
+        // A vertical without the runtime dependency gets no alias and reads nothing of the owner.
+        // A package name that only starts with the owner's is another package.
+        expect((yield* aliases({ './ui/widget': WIDGET }, {})).exit).toEqual(Exit.succeed([]));
+        expect((yield* aliases({ './ui/widget': WIDGET }, { '@app/ownership': 'workspace:*' })).exit).toEqual(
+          Exit.succeed([]),
+        );
+      }),
+  );
+});

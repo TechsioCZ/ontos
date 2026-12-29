@@ -403,18 +403,18 @@ describe('CRM order import (C03)', () => {
   it.effect('resolves late links to the current Counterparty holder and preserves a manual unpairing', () =>
     Effect.gen(function* lateLinkOwnership() {
       const holder = 'zlata-husa';
-      const linked = Schema.decodeUnknownSync(CrmStateSchema)({
-        ...Schema.encodeSync(CrmStateSchema)(base),
+      const linked = yield* Schema.decodeUnknownEffect(CrmStateSchema)({
+        ...(yield* Schema.encodeEffect(CrmStateSchema)(base)),
         clients: {
-          ...Schema.encodeSync(CrmStateSchema)(base).clients,
-          items: Schema.encodeSync(CrmStateSchema)(base).clients.items.map((entry) =>
+          ...(yield* Schema.encodeEffect(CrmStateSchema)(base)).clients,
+          items: (yield* Schema.encodeEffect(CrmStateSchema)(base)).clients.items.map((entry) =>
             entry.id === holder
               ? { ...entry, partyRef: { counterpartyId: 'current-counterparty', partyId: 'current-party' } }
               : entry,
           ),
         },
         imports: {
-          ...Schema.encodeSync(CrmStateSchema)(base).imports,
+          ...(yield* Schema.encodeEffect(CrmStateSchema)(base)).imports,
           customerLinks: [
             {
               clientId: 'pekarna-mala',
@@ -476,11 +476,11 @@ describe('CRM order import (C03)', () => {
       expect(needsReview(duplicate)).toBe(true);
       expect(order(next, 'distinct', 'Accounting').duplicateOf).toBeUndefined();
       expect(next.imports.batches[0]).toMatchObject({ review: 1, updated: 1 });
-      const paired = Schema.decodeUnknownSync(CrmStateSchema)({
-        ...Schema.encodeSync(CrmStateSchema)(next),
+      const paired = yield* Schema.decodeUnknownEffect(CrmStateSchema)({
+        ...(yield* Schema.encodeEffect(CrmStateSchema)(next)),
         imports: {
-          ...Schema.encodeSync(CrmStateSchema)(next).imports,
-          orders: Schema.encodeSync(CrmStateSchema)(next).imports.orders.map((entry) => ({
+          ...(yield* Schema.encodeEffect(CrmStateSchema)(next)).imports,
+          orders: (yield* Schema.encodeEffect(CrmStateSchema)(next)).imports.orders.map((entry) => ({
             ...entry,
             clientId: 'pekarna-mala',
             pairing: 'paired',
@@ -525,10 +525,10 @@ describe('CRM order import (C03)', () => {
   it.effect('does not attach a new currency to old order or line amounts without a currency', () =>
     Effect.gen(function* incompleteMonetarySnapshots() {
       for (const monetary of [{ amount: '50.00' }, { lines: [{ amount: '50.00', name: 'Name', quantity: '1' }] }]) {
-        const first = Schema.decodeUnknownSync(CrmStateSchema)({
-          ...Schema.encodeSync(CrmStateSchema)(base),
+        const first = yield* Schema.decodeUnknownEffect(CrmStateSchema)({
+          ...(yield* Schema.encodeEffect(CrmStateSchema)(base)),
           imports: {
-            ...Schema.encodeSync(CrmStateSchema)(base).imports,
+            ...(yield* Schema.encodeEffect(CrmStateSchema)(base)).imports,
             orders: [
               {
                 externalId: 'incomplete',

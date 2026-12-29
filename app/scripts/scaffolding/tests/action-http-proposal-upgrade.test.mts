@@ -261,25 +261,27 @@ const failureOf = (evaluate: () => string): string => {
   return '';
 };
 
-it.live(
-  'routes --proposal-only to the Action HTTP command only',
-  Effect.fn(function* proposalOnlyFlagRouting() {
-    // A missing vertical fails before any write in both modes; the flag is rejected at parse time on
-    // every other scaffold command, so it can never silently switch another generator's behaviour.
-    const accepted = yield* Effect.exit(
-      runScaffoldEffect('action-http', ['--vertical', 'missing', '--action', ACTION, '--proposal-only'], {
-        workspaceRoot: '/nonexistent-workspace',
-      }),
-    );
-    expect(String(accepted)).not.toContain('unknown flag');
-    const rejected = yield* Effect.exit(
-      runScaffoldEffect('action', ['--vertical', 'missing', '--action', ACTION, '--proposal-only'], {
-        workspaceRoot: '/nonexistent-workspace',
-      }),
-    );
-    expect(String(rejected)).toContain('unknown flag --proposal-only');
-  }, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'routes --proposal-only to the Action HTTP command only',
+    Effect.fn(function* proposalOnlyFlagRouting() {
+      // A missing vertical fails before any write in both modes; the flag is rejected at parse time on
+      // every other scaffold command, so it can never silently switch another generator's behaviour.
+      const accepted = yield* Effect.exit(
+        runScaffoldEffect('action-http', ['--vertical', 'missing', '--action', ACTION, '--proposal-only'], {
+          workspaceRoot: '/nonexistent-workspace',
+        }),
+      );
+      expect(String(accepted)).not.toContain('unknown flag');
+      const rejected = yield* Effect.exit(
+        runScaffoldEffect('action', ['--vertical', 'missing', '--action', ACTION, '--proposal-only'], {
+          workspaceRoot: '/nonexistent-workspace',
+        }),
+      );
+      expect(String(rejected)).toContain('unknown flag --proposal-only');
+    }),
+  );
+});
 
 it('adds only the 202 success entry, its import and its re-export to a custom contract', () => {
   const source = contractSource();

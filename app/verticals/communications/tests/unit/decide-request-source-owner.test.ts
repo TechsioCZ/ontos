@@ -72,11 +72,12 @@ const run = (setup: Setup = {}) =>
   Effect.gen(function* decideWith() {
     const type = setup.type ?? fixtureType();
     const recipients = setup.recipients ?? [RECIPIENT];
+    const crypto = yield* Layer.build(NodeCrypto.layer);
     const templates = makeInMemoryTemplatePort();
     yield* seedLanguages(templates.port, setup.languages ?? ['cs', 'en'], {
       ...baseIdentity,
       messageType: type.typeId,
-    });
+    }).pipe(Effect.provideContext(crypto));
     const source = sourceAuthorityDouble();
     const language = recipientLanguageDouble();
     yield* Ref.set(language.ref, setup.recipientLanguage ?? { kind: 'not-established' as const });
@@ -120,19 +121,22 @@ const run = (setup: Setup = {}) =>
           })
         : decideRequest(request, stores)
     ).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          catalogOf(type),
-          language.layer,
-          setup.sourceAuthority ?? source.layer,
-          scope.layer,
-          owner.layer,
-          privacy.layer,
+      Effect.provideContext(
+        yield* Layer.build(
+          Layer.mergeAll(
+            Layer.succeedContext(crypto),
+            catalogOf(type),
+            language.layer,
+            setup.sourceAuthority ?? source.layer,
+            scope.layer,
+            owner.layer,
+            privacy.layer,
+          ),
         ),
       ),
     );
     return { language, owner, plan: yield* decide, privacy, scope, source };
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  });
 
 const noMessageReason = (plan: DecisionPlan) =>
   CommunicationOutcome.$match(plan.decision.outcome, {
@@ -343,8 +347,8 @@ describe('An owner-required language is never silently replaced by Czech (#1399 
   );
 });
 
-describe('Every stored reason is of the closed stop vocabulary (#1401)', () => {
-  it.effect('a channel other than e-mail stops as CHANNEL_NOT_SUPPORTED', () =>
+it.layer(NodeCrypto.layer)('Every stored reason is of the closed stop vocabulary (#1401)', (suite) => {
+  suite.effect('a channel other than e-mail stops as CHANNEL_NOT_SUPPORTED', () =>
     Effect.gen(function* otherChannel() {
       const templates = makeInMemoryTemplatePort();
       const type = fixtureType();
@@ -367,23 +371,25 @@ describe('Every stored reason is of the closed stop vocabulary (#1401)', () => {
         resend: makeInMemoryResendPort().port,
         templates: templates.port,
       }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            catalogOf(type),
-            recipientLanguageDouble().layer,
-            sourceAuthorityDouble().layer,
-            scopeDeclarationDouble().layer,
-            owner.layer,
-            privacyOwnerDouble({ [RECIPIENT]: privacyAllowed }).layer,
+        Effect.provideContext(
+          yield* Layer.build(
+            Layer.mergeAll(
+              catalogOf(type),
+              recipientLanguageDouble().layer,
+              sourceAuthorityDouble().layer,
+              scopeDeclarationDouble().layer,
+              owner.layer,
+              privacyOwnerDouble({ [RECIPIENT]: privacyAllowed }).layer,
+            ),
           ),
         ),
       );
       expect(reasonOf(plan)).toBe('CHANNEL_NOT_SUPPORTED');
       expect(plan.intents[0]?.status).toBe('SUPPRESSED');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('a language stop is its own closed reason, not a case change of free text', () =>
+  suite.effect('a language stop is its own closed reason, not a case change of free text', () =>
     Effect.gen(function* noCzech() {
       const { plan } = yield* run({ languages: ['en'] });
       expect(reasonOf(plan)).toBe('CZECH_REVISION_UNAVAILABLE');
@@ -391,7 +397,7 @@ describe('Every stored reason is of the closed stop vocabulary (#1401)', () => {
     }),
   );
 
-  it.effect('a recipient whose Privacy scope no producer declared stops as an unresolved Privacy context', () =>
+  suite.effect('a recipient whose Privacy scope no producer declared stops as an unresolved Privacy context', () =>
     Effect.gen(function* undeclared() {
       const { plan } = yield* run({ scopeDeclared: false });
       expect(reasonOf(plan)).toBe('PRIVACY_CONTEXT_AMBIGUOUS');

@@ -1,5 +1,5 @@
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -53,8 +53,8 @@ const republish = Effect.fnUntraced(function* republish<Document>(
   return { ...page, revisionId };
 });
 
-describe('recovery of a consumer of published Content', () => {
-  it.live(
+it.layer(nativeServices, { excludeTestServices: true })('recovery of a consumer of published Content', (suite) => {
+  suite.effect(
     '1460-S07/R4 starts from an empty store and recovers every signal it never got',
     () =>
       Effect.gen(function* lost() {
@@ -83,11 +83,11 @@ describe('recovery of a consumer of published Content', () => {
         for (const useKey of ['about-us', 'delivery', 'contact']) {
           expect(rebuilt.served(useKey)).toEqual(consumer.served(useKey));
         }
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1460-S05/S06/S12 duplicate, late and reordered signals revive nothing and add no second copy',
     () =>
       Effect.gen(function* disorder() {
@@ -110,13 +110,15 @@ describe('recovery of a consumer of published Content', () => {
         expect(consumer.held()).toEqual(['about-us||cs']);
         // No signal states text, a title or a note: it can only ask the consumer to read again.
         for (const { payloadJson } of all) {
-          expect(Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(payloadJson)).not.toContain('Revision');
+          expect(yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(payloadJson)).not.toContain(
+            'Revision',
+          );
         }
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1460-S06/R5 reads again the product a selection signal names, and no use without that product',
     () =>
       Effect.gen(function* perProduct() {
@@ -146,11 +148,11 @@ describe('recovery of a consumer of published Content', () => {
 
         expect(consumer.served(useKey, 'cs', subject)).toBeUndefined();
         expect(consumer.held()).toEqual([`${useKey}|commerce.catalog.product|${subject.resourceId}|cs`]);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1460-R5 loses no publication made while a traversal is under way, and proves nothing complete then',
     () =>
       Effect.gen(function* moving() {
@@ -181,11 +183,11 @@ describe('recovery of a consumer of published Content', () => {
         ]);
         // Nothing moves during the next traversal, so it proves its set complete.
         expect(yield* consumer.bootstrap({ limit: 1 })).toEqual({ proved: true });
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1460-R4 an unfinished or unavailable traversal deletes nothing and serves nothing unconfirmed',
     () =>
       Effect.gen(function* partial() {
@@ -213,11 +215,11 @@ describe('recovery of a consumer of published Content', () => {
         expect(yield* consumer.bootstrap()).toEqual({ proved: false });
         expect(consumer.held()).toEqual(['alpha||cs', 'beta||cs']);
         expect(consumer.served('beta')).toBeUndefined();
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1460-R4/R5 removes a withdrawn or unchosen item, the latter from the store only on a completeness proof',
     () =>
       Effect.gen(function* removal() {
@@ -238,11 +240,11 @@ describe('recovery of a consumer of published Content', () => {
         expect(yield* consumer.bootstrap()).toEqual({ proved: true });
         // The withdrawn one is still determined; the removed determination is gone.
         expect(consumer.held()).toEqual(['alpha||cs']);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1460-R6 reads a page again when a placed block, a linked selection or a host decision changes',
     () =>
       Effect.gen(function* dependencies() {
@@ -290,11 +292,11 @@ describe('recovery of a consumer of published Content', () => {
         yield* select(other, { expectedVersion: 1, useKey: 'terms' });
         yield* consumer.sync();
         expect(parts().links).toEqual([false, true]);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1460-R5/R6 stops serving everything once the permission to read is revoked, whatever signal arrives',
     () =>
       Effect.gen(function* revocation() {
@@ -315,7 +317,7 @@ describe('recovery of a consumer of published Content', () => {
         expect(yield* consumer.bootstrap()).toEqual({ proved: false });
         expect(consumer.served('about-us')).toBeUndefined();
         expect(consumer.served('delivery')).toBeUndefined();
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 });

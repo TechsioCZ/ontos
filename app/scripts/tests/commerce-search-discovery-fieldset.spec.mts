@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Effect, Match, Redacted, Schema } from 'effect';
+import { Effect, Layer, Match, Redacted, Schema } from 'effect';
 import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 import { activateDiscoveryContentField } from '../integration/support/commerce-search-discovery-configuration.mts';
@@ -105,7 +105,7 @@ export const runFieldset = Effect.fnUntraced(function* runFieldset(
     storefrontAppId,
     tenantId,
   }).pipe(
-    Effect.provide(discoveryOwnerActionLayer),
+    Effect.provideContext(yield* Layer.build(discoveryOwnerActionLayer)),
     Effect.provideService(FetchHttpClient.Fetch, async (resource, init) => {
       const request = new Request(resource, init);
       expect(seen.size).toBe(5);

@@ -1,5 +1,5 @@
-import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer } from 'effect';
+import { Digest, SecureRandom } from 'effect/crypto';
+import { Context, Effect, Layer } from 'effect';
 
 import { fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { usable } from '../unit/support/recipient-fixtures.ts';
@@ -56,6 +56,9 @@ export const intakeWorld = Effect.fn('CommunicationIntakeTest.world')(function* 
   const documents = documentOwnerDouble();
   // the labelled double of the source owner's protected release: asked only by the pre-handoff step
   const release = releaseDouble();
+  const crypto = Context.make(Digest.Digest, yield* Digest.Digest).pipe(
+    Context.add(SecureRandom.SecureRandom, yield* SecureRandom.SecureRandom),
+  );
   const portsFor = (types: readonly ReturnType<typeof fixtureType>[]) =>
     Layer.mergeAll(
       catalogOf(...types),
@@ -64,18 +67,19 @@ export const intakeWorld = Effect.fn('CommunicationIntakeTest.world')(function* 
       scope.layer,
       recipientAuthority.layer,
       privacy.layer,
-      documents.layer,
+      Layer.succeedContext(documents.context),
       release.layer,
-      NodeCrypto.layer,
+      Layer.succeedContext(crypto),
     );
   const types = options.types ?? [fixtureType()];
   const runner = intakeRunnerOver(database, portsFor(types));
-  const read = <Row>(
+  const read = <Row, Failure, Requirements>(
     select: (
       transaction: Parameters<Parameters<typeof database.inTenant>[1]>[0],
-    ) => Effect.Effect<readonly Row[], unknown>,
+    ) => Effect.Effect<readonly Row[], Failure, Requirements>,
   ) => database.inTenant(tenantId, select);
   return {
+    crypto,
     database,
     documents,
     language,

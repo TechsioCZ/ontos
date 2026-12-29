@@ -539,7 +539,7 @@ const startReceiver = Effect.fn('TemporalNative.startReceiver')(function* startR
     stderr: 'pipe',
     stdin: 'ignore',
     stdout: 'pipe',
-  }).pipe(Effect.provide(NodeServices.layer, { local: true }));
+  });
   yield* Stream.runDrain(child.stderr).pipe(Effect.forkScoped);
   yield* diagnosticStage('P_RECEIVER_SPAWNED');
   yield* child.stdout.pipe(
@@ -894,13 +894,13 @@ const provisionPublicSubjects = Effect.fn('TemporalNative.publicSubjects')(funct
   expect(
     yield* Schema.decodeUnknownEffect(AssignCounterpartyPriceGroupActionForbiddenProblemSchema)(ownerDenied),
   ).toMatchObject({ code: 'action_permission_denied', status: 403 });
+  const ownerNamespace = yield* Layer.build(staffAuthenticationNamespaceRegistryLayer(['commerce-customer-context']));
   const grantCounterpartyOwner = Effect.fn('TemporalNative.prepareExactOwnerGrant')(function* prepareExactOwnerGrant(
     permission: 'counterparty.profile.read' | 'counterparty.settings.price_group.manage',
     counterpartyRef: typeof counterparty.counterpartyRef,
   ) {
     yield* guardPriceGroupOwnedDatabase(native.owned.certificate);
     const invocationId = yield* nextId;
-    const ownerNamespace = staffAuthenticationNamespaceRegistryLayer(['commerce-customer-context']);
     const grantArguments = [
       counterpartyRef.resourceId,
       principal.principalId,
@@ -913,7 +913,7 @@ const provisionPublicSubjects = Effect.fn('TemporalNative.publicSubjects')(funct
     ] as const;
     const [granted] = yield* native.fixture
       .prepareOwner((transaction) => transaction.invoke(grantOwnerAccess, grantArguments), 'required')
-      .pipe(Effect.provide(ownerNamespace));
+      .pipe(Effect.provideContext(ownerNamespace));
     expect(granted).toEqual({ state: 'ACTIVE' });
     return yield* Effect.void;
   });
@@ -1032,7 +1032,7 @@ const reapplyOwnerJournal = Effect.fn('TemporalNative.reapplyOwnJournal')(functi
       stdin: 'ignore',
       stdout: 'pipe',
     },
-  ).pipe(Effect.provide(NodeServices.layer, { local: true }));
+  );
   const [code] = yield* Effect.all(
     [migration.exitCode, Stream.runDrain(migration.stderr), Stream.runDrain(migration.stdout)],
     { concurrency: 3 },
@@ -1060,7 +1060,7 @@ const verifyCurrentOwner = Effect.fn('TemporalNative.verifyCurrentOwner')(functi
       stdin: 'ignore',
       stdout: 'pipe',
     },
-  ).pipe(Effect.provide(NodeServices.layer, { local: true }));
+  );
   const [code, errors, output] = yield* Effect.all(
     [
       verification.exitCode,

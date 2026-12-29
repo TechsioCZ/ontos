@@ -55,5 +55,5 @@ it.live('answers the retired runner claim with no row and claims through acquire
     // It still refuses a session of another seller before answering anything.
     const foreign = yield* retired(retiredKey, crypto.randomUUID()).pipe(Effect.flip);
     expect(Option.getOrNull(findPostgresFailure(foreign))?.code).toBe('42501');
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
 );

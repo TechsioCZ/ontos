@@ -33,35 +33,35 @@ const composed = {
   makeShellAuthenticationApiRuntime,
 };
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '900 seconds' })(
-  'the Retail enrollment of the composed Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'enrolls a Retail customer, whose account the portal realm made, signs it in and reads its own profile',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* enrollment() {
-              const mail = yield* startMailSink();
-              const world = yield* makeWorld(accessCase, composed, {
-                enrollment: { mailPort: mail.port },
-                invitations: true,
-                realPortalRoles: true,
-                routeDeadlineMillis: 60_000,
-                seedByActions: true,
-              });
-              const customer = yield* enrollRetailCustomer(world, mail);
-              const roles = yield* assignedPortalRoles(accessCase, customer.principalId);
-              expect(roles.length, JSON.stringify(roles)).toBeGreaterThan(0);
-              const cookie = yield* signIn(world, customer.email);
-              const bearer = yield* world.accessToken(world.storefront);
-              const me = yield* world.storefrontCall({ bearer, cookie, path: 'me' });
-              expect(me.status, me.text).toBe(200);
-              expect(me.text).toContain(customer.profileId);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '900 seconds',
+})('the Retail enrollment of the composed Commerce Storefront API', (suite) => {
+  suite.effect(
+    'enrolls a Retail customer, whose account the portal realm made, signs it in and reads its own profile',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* enrollment() {
+            const mail = yield* startMailSink();
+            const world = yield* makeWorld(accessCase, composed, {
+              enrollment: { mailPort: mail.port },
+              invitations: true,
+              realPortalRoles: true,
+              routeDeadlineMillis: 60_000,
+              seedByActions: true,
+            });
+            const customer = yield* enrollRetailCustomer(world, mail);
+            const roles = yield* assignedPortalRoles(accessCase, customer.principalId);
+            expect(roles.length, JSON.stringify(roles)).toBeGreaterThan(0);
+            const cookie = yield* signIn(world, customer.email);
+            const bearer = yield* world.accessToken(world.storefront);
+            const me = yield* world.storefrontCall({ bearer, cookie, path: 'me' });
+            expect(me.status, me.text).toBe(200);
+            expect(me.text).toContain(customer.profileId);
+          }).pipe(Effect.orDie),
         ),
-      900_000,
-    );
-  },
-);
+      ),
+    900_000,
+  );
+});

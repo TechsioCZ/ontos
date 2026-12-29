@@ -504,7 +504,7 @@ for (const restart of [false, true]) {
           expect(test.identityReads()).toBe(1);
           expect(test.identityLocks()).toBe(1);
         }
-      }).pipe(Effect.scoped),
+      }),
     );
   }
 }
@@ -531,51 +531,53 @@ it.effect('consumes prepared target once and refuses another actual Action or co
       .run((transaction) => prepared(transaction, test.scope, revision, payload, invocationId))
       .pipe(Effect.result);
     expect(Result.isFailure(replay)).toBe(true);
-  }).pipe(Effect.scoped),
+  }),
 );
 
 it.effect('the actual binding registration rechecks target identity before the native mutation and portal grant', () =>
-  Effect.gen(function* registeredBindingTargetRecheck() {
-    const test = yield* fixture('revoked');
-    const prepare = getActionServicePreflight(bindRetailPortalProfileAction);
-    if (prepare === undefined) {
-      return yield* Effect.die('The published binding Action lost its owner preparation');
-    }
-    const factory = yield* prepare(payload, {
-      ...test.preparation,
-      evaluatePolicy: () => Effect.die('The binding Action declares no unrelated Policy'),
-    }).pipe(Effect.provideContext(test.context));
-    test.change();
-    const result = yield* test
-      .run((transaction) =>
-        factory(transaction, test.scope, revision).pipe(
-          Effect.flatMap((services) => {
-            const collector = createActionCollector(
-              bindRetailPortalProfileAction.descriptor.domainEvents,
-              'commerce.customer-context',
-              bindRetailPortalProfileAction.descriptor.accessEvidencePolicy,
-            );
-            return getActionHandler(bindRetailPortalProfileAction)(payload, {
-              actionInvocationId: invocationId,
-              addDomainEvent: collector.addDomainEvent,
-              addOutboxMessage: collector.addOutboxMessage,
-              compositionRevision: revision,
-              recordAuditEvidence: collector.recordAuditEvidence,
-              recordDataAccess: collector.recordDataAccess,
-              scope: test.scope,
-              services,
-            });
-          }),
-        ),
-      )
-      .pipe(Effect.result);
-    expect(Result.isFailure(result)).toBe(true);
-    if (Result.isFailure(result)) {
-      expect(result.failure).toMatchObject({ code: 'ENROLLMENT_EVIDENCE_INSUFFICIENT', retryable: false });
-    }
-    expect(test.identityLocks()).toBe(1);
-    expect(test.statements.some((statement) => statement.includes('mutate_retail_portal_binding'))).toBe(false);
-    expect(test.statements.some((statement) => statement.startsWith('insert'))).toBe(false);
-    return yield* Effect.void;
-  }).pipe(Effect.provide(unusedBindingDependencies), Effect.scoped),
+  Effect.flatMap(Layer.build(unusedBindingDependencies), (testServices) =>
+    Effect.gen(function* registeredBindingTargetRecheck() {
+      const test = yield* fixture('revoked');
+      const prepare = getActionServicePreflight(bindRetailPortalProfileAction);
+      if (prepare === undefined) {
+        return yield* Effect.die('The published binding Action lost its owner preparation');
+      }
+      const factory = yield* prepare(payload, {
+        ...test.preparation,
+        evaluatePolicy: () => Effect.die('The binding Action declares no unrelated Policy'),
+      }).pipe(Effect.provideContext(test.context));
+      test.change();
+      const result = yield* test
+        .run((transaction) =>
+          factory(transaction, test.scope, revision).pipe(
+            Effect.flatMap((services) => {
+              const collector = createActionCollector(
+                bindRetailPortalProfileAction.descriptor.domainEvents,
+                'commerce.customer-context',
+                bindRetailPortalProfileAction.descriptor.accessEvidencePolicy,
+              );
+              return getActionHandler(bindRetailPortalProfileAction)(payload, {
+                actionInvocationId: invocationId,
+                addDomainEvent: collector.addDomainEvent,
+                addOutboxMessage: collector.addOutboxMessage,
+                compositionRevision: revision,
+                recordAuditEvidence: collector.recordAuditEvidence,
+                recordDataAccess: collector.recordDataAccess,
+                scope: test.scope,
+                services,
+              });
+            }),
+          ),
+        )
+        .pipe(Effect.result);
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) {
+        expect(result.failure).toMatchObject({ code: 'ENROLLMENT_EVIDENCE_INSUFFICIENT', retryable: false });
+      }
+      expect(test.identityLocks()).toBe(1);
+      expect(test.statements.some((statement) => statement.includes('mutate_retail_portal_binding'))).toBe(false);
+      expect(test.statements.some((statement) => statement.startsWith('insert'))).toBe(false);
+      return yield* Effect.void;
+    }).pipe(Effect.provideContext(testServices)),
+  ),
 );

@@ -165,7 +165,7 @@ it.effect('pins only an exact operation and target from the admitted route', () 
       resourceType: 'test.catalog.fixture-resource',
       tenantId,
     };
-    const intent = Schema.decodeUnknownSync(SymmyOwnerEffectIntentSchema)({
+    const intent = yield* Schema.decodeUnknownEffect(SymmyOwnerEffectIntentSchema)({
       effectId,
       occurrenceId: 'fixture-occurrence-v1',
       operation,
@@ -217,7 +217,7 @@ it.effect('pins only an exact operation and target from the admitted route', () 
       verifiedScope,
     });
     const newTarget = { ...originalTarget, resourceId: 'fixture-new-resource-id' };
-    const newIntent = Schema.decodeUnknownSync(SymmyOwnerEffectIntentSchema)({
+    const newIntent = yield* Schema.decodeUnknownEffect(SymmyOwnerEffectIntentSchema)({
       ...intent,
       effectId: otherEffectId,
       originalTarget: newTarget,
@@ -228,7 +228,7 @@ it.effect('pins only an exact operation and target from the admitted route', () 
       originalTarget: newTarget,
       routeRevision: 'fixture-route-v2',
     });
-    expect(decodeEffect(Schema.encodeSync(SymmyOwnerEffectRefSchema)(pinned))).toMatchObject({
+    expect(decodeEffect(yield* Schema.encodeEffect(SymmyOwnerEffectRefSchema)(pinned))).toMatchObject({
       effectId,
       mappingVersion: 'fixture-mapping-v1',
       originalTarget,
@@ -244,7 +244,7 @@ it.effect('pins only an exact operation and target from the admitted route', () 
         reason: 'operation_not_allowed',
       });
     }
-    const foreignTarget = Schema.decodeUnknownSync(SymmyOwnerEffectIntentSchema)({
+    const foreignTarget = yield* Schema.decodeUnknownEffect(SymmyOwnerEffectIntentSchema)({
       ...intent,
       originalTarget: { ...intent.originalTarget, tenantId: otherTenantId },
     });
@@ -256,7 +256,9 @@ it.effect('pins only an exact operation and target from the admitted route', () 
 
 it.effect('rejects missing, ambiguous, foreign-scope and revoked route registrations without a fallback', () =>
   Effect.gen(function* rejectUnverifiedRoute() {
-    const sellingLegalEntityId = Schema.decodeUnknownSync(LegalEntityIdSchema)('50000000-0000-4000-8000-000000000001');
+    const sellingLegalEntityId = yield* Schema.decodeUnknownEffect(LegalEntityIdSchema)(
+      '50000000-0000-4000-8000-000000000001',
+    );
     const context = decodeRoute({ ...registeredRoute, sellingLegalEntityId });
     const foreignPrincipal = decodeRoute({
       ...registeredRoute,
@@ -312,7 +314,7 @@ it.effect('rejects missing, ambiguous, foreign-scope and revoked route registrat
 it.effect('keeps pinned identity values when the caller mutates its input objects', () =>
   Effect.gen(function* isolatePinnedIdentity() {
     const route = decodeRoute(registeredRoute);
-    const input = Schema.decodeUnknownSync(SymmyOwnerEffectIntentSchema)({
+    const input = yield* Schema.decodeUnknownEffect(SymmyOwnerEffectIntentSchema)({
       effectId,
       occurrenceId: 'fixture-occurrence-v1',
       operation,
@@ -383,7 +385,7 @@ it.effect('pins the selected route snapshot even if the registration objects cha
 
     const pinned = yield* pinSymmyOwnerEffect(
       selected,
-      Schema.decodeUnknownSync(SymmyOwnerEffectIntentSchema)({
+      yield* Schema.decodeUnknownEffect(SymmyOwnerEffectIntentSchema)({
         effectId,
         occurrenceId: 'fixture-occurrence-v1',
         operation: secondOperation,

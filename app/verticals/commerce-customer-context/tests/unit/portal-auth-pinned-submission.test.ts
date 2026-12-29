@@ -3,7 +3,7 @@ import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { ReadHandlerUnavailable } from '@app/core-runtime';
 import { BindPreVerificationSubjectResultSchema } from '@app/privacy/actions/bind-pre-verification-subject';
 import { PortalAuthProtectedReleaseRequestSchema } from '@app/portal-auth-contracts/portal-auth-protected-release';
-import { DateTime, Effect, Layer, Logger, Option, Redacted, Ref, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Logger, Option, Redacted, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -177,11 +177,9 @@ const releaseOf = (handoff: ProtectedHandoffService, issuanceRef: string) =>
 /** Holds the issuance with its request and lets the production relay hand it on: the row ends RELAYED. */
 const heldAndRelayed = (store: PortalAuthCommunicationStoreService, name: string) =>
   Effect.gen(function* relayed() {
-    const handoff = yield* CommercePortalAuthProtectedHandoff.pipe(
-      Effect.provide(
-        protectedHandoffLayer(() => Effect.succeed('CURRENT')).pipe(Layer.provide(communicationStoreLayers(store))),
-      ),
-    );
+    const handoff = yield* Layer.build(
+      protectedHandoffLayer(() => Effect.succeed('CURRENT')).pipe(Layer.provide(communicationStoreLayers(store))),
+    ).pipe(Effect.map(Context.get(CommercePortalAuthProtectedHandoff)));
     const value = held(name);
     const request = yield* portalAuthCommunicationRequest(value.issuance, { tenantId: TENANT });
     yield* handoff.hold(value, { request, supersede: true, tenantId: TENANT });
@@ -193,12 +191,14 @@ const heldAndRelayed = (store: PortalAuthCommunicationStoreService, name: string
       retryMillis: 1000,
       tenantId: TENANT,
     }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          communicationStoreLayers(store),
-          Layer.succeed(CommercePortalAuthCommunicationRequestSubmitter, {
-            submit: () => Effect.succeed({ outcome: 'RELAYED' as const }),
-          }),
+      Effect.provideContext(
+        yield* Layer.build(
+          Layer.mergeAll(
+            communicationStoreLayers(store),
+            Layer.succeed(CommercePortalAuthCommunicationRequestSubmitter, {
+              submit: () => Effect.succeed({ outcome: 'RELAYED' as const }),
+            }),
+          ),
         ),
       ),
     );
@@ -215,16 +215,18 @@ describe('The Portal Auth source worker pins the first submitted body (T3-17, #1
         const { handoff, request } = yield* heldAndRelayed(double.service, 'pa-pinned-1');
         const communications = communicationsDouble();
         const privacy = privacyDouble();
-        const worker = Layer.mergeAll(
-          communications.layer,
-          privacy.layer,
-          communicationDecisionReporterLayer.pipe(
-            Layer.provide(communicationStoreLayers(flakyDecisionStore(double.service, 1))),
+        const worker = yield* Layer.build(
+          Layer.mergeAll(
+            communications.layer,
+            privacy.layer,
+            communicationDecisionReporterLayer.pipe(
+              Layer.provide(communicationStoreLayers(flakyDecisionStore(double.service, 1))),
+            ),
           ),
         );
         // first delivery: Communications decides, Auth cannot record the decision now, the delivery is retried
         const first = yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf(1)).pipe(
-          Effect.provide(worker),
+          Effect.provideContext(worker),
           Effect.flip,
         );
         expect(first).toMatchObject({ code: 'AUTH_STORE_UNAVAILABLE', retryable: true });
@@ -232,11 +234,13 @@ describe('The Portal Auth source worker pins the first submitted body (T3-17, #1
           Schema.is(Schema.instanceOf(ReadHandlerUnavailable))(yield* Effect.flip(releaseOf(handoff, 'pa-pinned-1'))),
         ).toBe(true);
         // redelivery: the same pinned body lands on the stored decision, which is reported now
-        yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf(2)).pipe(Effect.provide(worker));
+        yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf(2)).pipe(
+          Effect.provideContext(worker),
+        );
         expect(communications.bodies).toHaveLength(2);
         expect(communications.bodies[1]).toBe(communications.bodies[0]);
         expect(yield* releaseOf(handoff, 'pa-pinned-1')).toMatchObject({ binding: BINDING, kind: 'RELEASED' });
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect(
@@ -249,17 +253,19 @@ describe('The Portal Auth source worker pins the first submitted body (T3-17, #1
         const communications = communicationsDouble();
         const privacy = privacyDouble();
         const lines: unknown[] = [];
-        const worker = Layer.mergeAll(
-          communications.layer,
-          privacy.layer,
-          communicationDecisionReporterLayer.pipe(
-            Layer.provide(communicationStoreLayers(flakyDecisionStore(double.service, 3))),
+        const worker = yield* Layer.build(
+          Layer.mergeAll(
+            communications.layer,
+            privacy.layer,
+            communicationDecisionReporterLayer.pipe(
+              Layer.provide(communicationStoreLayers(flakyDecisionStore(double.service, 3))),
+            ),
+            Logger.layer([Logger.make(({ message }) => lines.push(message))]),
           ),
-          Logger.layer([Logger.make(({ message }) => lines.push(message))]),
         );
         for (const attemptNumber of [1, 2, 3, 4]) {
           yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf(attemptNumber)).pipe(
-            Effect.provide(worker),
+            Effect.provideContext(worker),
             Effect.ignore,
           );
         }
@@ -277,7 +283,7 @@ describe('The Portal Auth source worker pins the first submitted body (T3-17, #1
           expect(text).not.toContain('fictional-controller');
         }
         expect(yield* releaseOf(handoff, 'pa-pinned-2')).toMatchObject({ binding: BINDING, kind: 'RELEASED' });
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect(
@@ -291,16 +297,20 @@ describe('The Portal Auth source worker pins the first submitted body (T3-17, #1
         const unpinned = JSON.stringify({ ...request, fictionalEarlierBody: true });
         const communications = communicationsDouble([[request.idempotency.key, unpinned]]);
         const privacy = privacyDouble();
-        const worker = Layer.mergeAll(
-          communications.layer,
-          privacy.layer,
-          communicationDecisionReporterLayer.pipe(Layer.provide(communicationStoreLayers(double.service))),
+        const worker = yield* Layer.build(
+          Layer.mergeAll(
+            communications.layer,
+            privacy.layer,
+            communicationDecisionReporterLayer.pipe(Layer.provide(communicationStoreLayers(double.service))),
+          ),
         );
-        yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf(1)).pipe(Effect.provide(worker));
+        yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf(1)).pipe(
+          Effect.provideContext(worker),
+        );
         // acknowledged as already submitted (#1752): nothing is reported, the row stays RELAYED until the issuance expires
         expect(
           Schema.is(Schema.instanceOf(ReadHandlerUnavailable))(yield* Effect.flip(releaseOf(handoff, 'pa-pinned-3'))),
         ).toBe(true);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 });

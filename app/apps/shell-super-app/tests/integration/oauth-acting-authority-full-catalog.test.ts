@@ -100,7 +100,7 @@ const installedComposition = Effect.gen(function* installedComposition() {
     schemaVersion: '2',
   });
   return yield* makeCompositionSnapshot(contracts, 600_000, { document, receiverDeployment });
-}).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
+}).pipe(Effect.orDie);
 
 interface SpanRecord {
   readonly ms: number;
@@ -240,7 +240,7 @@ const publishedCatalog = Effect.gen(function* publishedCatalog() {
     Schema.fromJsonString(Schema.Struct({ modules: AccessCatalogModulesSchema, schemaVersion: Schema.Number })),
   )(yield* fileSystem.readFileString(yield* path.fromFileUrl(catalogArtifactPath)));
   return artifact.modules;
-}).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
+}).pipe(Effect.orDie);
 
 /** A signed-in staff session's trusted scope; `correlationId` tags the evidence rows its reads write. */
 const sessionScope = (input: {
@@ -430,7 +430,7 @@ const withAuthorityCase = <A, E, R>(
         runtime: databases.runtime,
         tenantId,
       });
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }),
   );
 
 const tally = (records: readonly SpanRecord[]) => {
@@ -457,17 +457,22 @@ const measured = <A, E, R>(input: {
     const records: SpanRecord[] = [];
     // Process CPU time of the read (user + system): the suite runs one read at a time, so it is the read's own.
     const cpuBefore = process.cpuUsage();
-    const value = yield* input.read.pipe(
-      Effect.withSpan('measured.read'),
-      Effect.withTracer(recordingTracer(records)),
-      Effect.provide(
-        inspectionLayer({
-          authorityCase: input.authorityCase,
-          counters,
-          plainStages: input.plainStages === true,
-          snapshot: input.snapshot,
-        }),
+    const value = yield* Layer.build(
+      inspectionLayer({
+        authorityCase: input.authorityCase,
+        counters,
+        plainStages: input.plainStages === true,
+        snapshot: input.snapshot,
+      }),
+    ).pipe(
+      Effect.flatMap((context) =>
+        input.read.pipe(
+          Effect.withSpan('measured.read'),
+          Effect.withTracer(recordingTracer(records)),
+          Effect.provideContext(context),
+        ),
       ),
+      Effect.scoped,
     );
     const cpu = process.cpuUsage(cpuBefore);
     const [rows] = yield* input.authorityCase.admin.unsafe<{ readonly count: number }>(
@@ -964,356 +969,356 @@ const reportPath = Config.option(Config.String('ACTING_AUTHORITY_REPORT'));
 const ownerReportPath = Config.option(Config.String('OWNER_AUTHORITY_REPORT'));
 const roundTripReportPath = Config.option(Config.String('ROUND_TRIP_REPORT'));
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'acting authority over the installed release',
-  (suite) => {
-    suite.effect(
-      "loads one person's authority over every installed module in a bounded number of round trips",
-      () =>
-        withAuthorityCase('work.tasks', (authorityCase) =>
-          Effect.gen(function* boundedAuthority() {
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeServices.layer, NodeCrypto.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('acting authority over the installed release', (suite) => {
+  suite.effect(
+    "loads one person's authority over every installed module in a bounded number of round trips",
+    () =>
+      withAuthorityCase('work.tasks', (authorityCase) =>
+        Effect.gen(function* boundedAuthority() {
+          const snapshot = yield* installedComposition;
+          const { companyId, person, tenantId } = authorityCase;
+          const asker = yield* sessionScope({
+            correlationId: 'acting-authority-batch',
+            legalEntityId: companyId,
+            principalId: person,
+            tenantId,
+          });
+          const trace = yield* Ref.make(emptySubjectAccessTrace);
+          const batch = yield* measured({
+            authorityCase,
+            correlationId: 'acting-authority-batch',
+            read: loadActingAuthority(
+              asker,
+              { actingKind: 'human', actingPrincipalId: person, legalEntityId: companyId, tenantId },
+              trace,
+            ),
+            snapshot,
+          });
+          const traced = yield* Ref.get(trace);
+          // The person holds one role over the tasks module: exactly that module, readable and writable.
+          expect([...batch.value.live.read]).toEqual(['work.tasks']);
+          expect([...batch.value.live.write]).toEqual(['work.tasks']);
+          expect(batch.value.offered.map(({ moduleId }) => moduleId)).toEqual(['work.tasks']);
+          expect(batch.value.policyCap).toBe('direct');
+
+          // Round trips, counted: two inspection calls, a fixed number of identity, scope, engine, composition
+          // and evidence round trips, and one intent read per distinct capability the release declares.
+          const installed = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
+          const carriers = moduleCarriers(installed);
+          const listCarriers = carriers.filter(
+            ({ declaration }) => declaration?.kind === 'read' && declaration.selectors.length > 0,
+          ).length;
+          const capabilityKeys = new Set(carriers.flatMap(({ declaration }) => declaration?.key ?? []));
+          expect(snapshot.composition.modules.length).toBeGreaterThan(20);
+          // Only the carriers of modules no Action admitted are asked, in at most two capability batches.
+          expect(traced.carriers).toBeLessThanOrEqual(carriers.length);
+          expect(traced.inspectionCalls).toBeLessThanOrEqual(3);
+          expect(batch.counters.compositionLoads).toBeLessThanOrEqual(9);
+          // One engine snapshot per capability batch and one for its LISTs together, however many LISTs it asks.
+          expect(batch.counters.checkBulk).toBeLessThanOrEqual(4);
+          expect(batch.transactions).toBeLessThanOrEqual(24);
+          // Every cell set of a capability batch is read in ONE transaction, and its LISTs' in one more.
+          expect(batch.cellBatches).toBeLessThanOrEqual(4);
+          expect(batch.cellReads).toBe(0);
+          expect(capabilityKeys.size).toBeGreaterThan(100);
+
+          // The same questions one at a time, as the Shell asked them before: identical modules, identical
+          // evidence rows, and the round trips the batch no longer makes.
+          const single = yield* measured({
+            authorityCase,
+            correlationId: 'acting-authority-single',
+            read: oneQuestionAtATime({
+              queryScope: { legalEntityId: companyId, tenantId },
+              requesterScope: yield* sessionScope({
+                correlationId: 'acting-authority-single',
+                legalEntityId: companyId,
+                principalId: person,
+                tenantId,
+              }),
+              subject: { principalId: person, tenantId },
+            }),
+            snapshot,
+          });
+          expect(single.value.access).toEqual([...batch.value.live.read]);
+          expect(batch.decisionRows).toBeGreaterThan(0);
+          expect(batch.decisionRows).toBeLessThanOrEqual(single.decisionRows);
+          yield* expectSameHints({ authorityCase, principalId: person, snapshot });
+          expect(batch.transactions * 4).toBeLessThan(single.transactions);
+
+          const path = yield* reportPath;
+          if (Option.isSome(path)) {
+            const fileSystem = yield* FileSystem.FileSystem;
+            yield* fileSystem.writeFileString(
+              path.value,
+              yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+                batch: reportOf(batch),
+                carriers: carriers.length,
+                listCarriers,
+                modules: snapshot.composition.modules.length,
+                single: reportOf(single),
+                trace: traced,
+              }),
+            );
+          }
+        }),
+      ),
+    300_000,
+  );
+
+  // Every MCP request re-describes its connection live (`loadLiveConnection` -> `loadActingAuthority`). For the
+  // tenant owner, who holds every right of the release in each of several companies, that description must cost
+  // a fixed number of round trips, never one intent read per capability the catalog declares.
+  suite.effect(
+    "describes a full-access owner's connection authority in a fixed number of round trips",
+    () =>
+      withAuthorityCase(
+        'work.tasks',
+        (authorityCase) =>
+          Effect.gen(function* ownerAuthority() {
             const snapshot = yield* installedComposition;
-            const { companyId, person, tenantId } = authorityCase;
+            const { companyId, companyIds, owner, tenantId } = authorityCase;
             const asker = yield* sessionScope({
-              correlationId: 'acting-authority-batch',
+              correlationId: 'owner-authority-batch',
               legalEntityId: companyId,
-              principalId: person,
+              principalId: owner,
               tenantId,
             });
             const trace = yield* Ref.make(emptySubjectAccessTrace);
-            const batch = yield* measured({
+            const owned = yield* measured({
               authorityCase,
-              correlationId: 'acting-authority-batch',
+              correlationId: 'owner-authority-batch',
               read: loadActingAuthority(
                 asker,
-                { actingKind: 'human', actingPrincipalId: person, legalEntityId: companyId, tenantId },
+                { actingKind: 'human', actingPrincipalId: owner, legalEntityId: companyId, tenantId },
                 trace,
               ),
               snapshot,
             });
-            const traced = yield* Ref.get(trace);
-            // The person holds one role over the tasks module: exactly that module, readable and writable.
-            expect([...batch.value.live.read]).toEqual(['work.tasks']);
-            expect([...batch.value.live.write]).toEqual(['work.tasks']);
-            expect(batch.value.offered.map(({ moduleId }) => moduleId)).toEqual(['work.tasks']);
-            expect(batch.value.policyCap).toBe('direct');
-
-            // Round trips, counted: two inspection calls, a fixed number of identity, scope, engine, composition
-            // and evidence round trips, and one intent read per distinct capability the release declares.
             const installed = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
             const carriers = moduleCarriers(installed);
             const listCarriers = carriers.filter(
               ({ declaration }) => declaration?.kind === 'read' && declaration.selectors.length > 0,
             ).length;
-            const capabilityKeys = new Set(carriers.flatMap(({ declaration }) => declaration?.key ?? []));
-            expect(snapshot.composition.modules.length).toBeGreaterThan(20);
-            // Only the carriers of modules no Action admitted are asked, in at most two capability batches.
-            expect(traced.carriers).toBeLessThanOrEqual(carriers.length);
-            expect(traced.inspectionCalls).toBeLessThanOrEqual(3);
-            expect(batch.counters.compositionLoads).toBeLessThanOrEqual(9);
-            // One engine snapshot per capability batch and one for its LISTs together, however many LISTs it asks.
-            expect(batch.counters.checkBulk).toBeLessThanOrEqual(4);
-            expect(batch.transactions).toBeLessThanOrEqual(24);
-            // Every cell set of a capability batch is read in ONE transaction, and its LISTs' in one more.
-            expect(batch.cellBatches).toBeLessThanOrEqual(4);
-            expect(batch.cellReads).toBe(0);
-            expect(capabilityKeys.size).toBeGreaterThan(100);
+            expect(companyIds).toHaveLength(3);
+            // The owner reaches every module the tenant runs.
+            expect(owned.value.live.read.size).toBeGreaterThan(20);
+            expect(owned.value.offered).toHaveLength(owned.value.live.read.size);
+            expect((yield* Ref.get(trace)).inspectionCalls).toBeLessThanOrEqual(3);
+            const { reference } = yield* expectSameHints({ authorityCase, principalId: owner, snapshot });
+            expect(owned.counters.checkBulk).toBeLessThanOrEqual(4);
+            // The work does not grow with the rights the catalog declares (hundreds): one batched cell read per
+            // capability batch and one for its LISTs, a fixed number of identity, scope and evidence transactions.
+            // Before the batch, this owner cost one transaction per capability and mode: 463 transactions, 3 252
+            // statements.
+            expect(owned.cellBatches).toBeLessThanOrEqual(4);
+            expect(owned.cellReads).toBe(0);
+            expect(owned.transactions).toBeLessThanOrEqual(24);
+            expect(owned.statements).toBeLessThanOrEqual(300);
 
-            // The same questions one at a time, as the Shell asked them before: identical modules, identical
-            // evidence rows, and the round trips the batch no longer makes.
-            const single = yield* measured({
-              authorityCase,
-              correlationId: 'acting-authority-single',
-              read: oneQuestionAtATime({
-                queryScope: { legalEntityId: companyId, tenantId },
-                requesterScope: yield* sessionScope({
-                  correlationId: 'acting-authority-single',
-                  legalEntityId: companyId,
-                  principalId: person,
-                  tenantId,
-                }),
-                subject: { principalId: person, tenantId },
-              }),
-              snapshot,
-            });
-            expect(single.value.access).toEqual([...batch.value.live.read]);
-            expect(batch.decisionRows).toBeGreaterThan(0);
-            expect(batch.decisionRows).toBeLessThanOrEqual(single.decisionRows);
-            yield* expectSameHints({ authorityCase, principalId: person, snapshot });
-            expect(batch.transactions * 4).toBeLessThan(single.transactions);
-
-            const path = yield* reportPath;
+            const path = yield* ownerReportPath;
             if (Option.isSome(path)) {
               const fileSystem = yield* FileSystem.FileSystem;
               yield* fileSystem.writeFileString(
                 path.value,
                 yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-                  batch: reportOf(batch),
                   carriers: carriers.length,
+                  companies: companyIds.length,
                   listCarriers,
                   modules: snapshot.composition.modules.length,
-                  single: reportOf(single),
-                  trace: traced,
+                  owner: reportOf(owned),
+                  read: owned.value.live.read.size,
+                  reference: reportOf(reference),
                 }),
               );
             }
-          }).pipe(Effect.provide(NodeServices.layer)),
-        ),
-      300_000,
-    );
+          }),
+        3,
+      ),
+    300_000,
+  );
 
-    // Every MCP request re-describes its connection live (`loadLiveConnection` -> `loadActingAuthority`). For the
-    // tenant owner, who holds every right of the release in each of several companies, that description must cost
-    // a fixed number of round trips, never one intent read per capability the catalog declares.
-    suite.effect(
-      "describes a full-access owner's connection authority in a fixed number of round trips",
-      () =>
-        withAuthorityCase(
-          'work.tasks',
-          (authorityCase) =>
-            Effect.gen(function* ownerAuthority() {
-              const snapshot = yield* installedComposition;
-              const { companyId, companyIds, owner, tenantId } = authorityCase;
-              const asker = yield* sessionScope({
-                correlationId: 'owner-authority-batch',
-                legalEntityId: companyId,
-                principalId: owner,
-                tenantId,
-              });
-              const trace = yield* Ref.make(emptySubjectAccessTrace);
-              const owned = yield* measured({
-                authorityCase,
-                correlationId: 'owner-authority-batch',
-                read: loadActingAuthority(
-                  asker,
-                  { actingKind: 'human', actingPrincipalId: owner, legalEntityId: companyId, tenantId },
-                  trace,
-                ),
-                snapshot,
-              });
-              const installed = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
-              const carriers = moduleCarriers(installed);
-              const listCarriers = carriers.filter(
-                ({ declaration }) => declaration?.kind === 'read' && declaration.selectors.length > 0,
-              ).length;
-              expect(companyIds).toHaveLength(3);
-              // The owner reaches every module the tenant runs.
-              expect(owned.value.live.read.size).toBeGreaterThan(20);
-              expect(owned.value.offered).toHaveLength(owned.value.live.read.size);
-              expect((yield* Ref.get(trace)).inspectionCalls).toBeLessThanOrEqual(3);
-              const { reference } = yield* expectSameHints({ authorityCase, principalId: owner, snapshot });
-              expect(owned.counters.checkBulk).toBeLessThanOrEqual(4);
-              // The work does not grow with the rights the catalog declares (hundreds): one batched cell read per
-              // capability batch and one for its LISTs, a fixed number of identity, scope and evidence transactions.
-              // Before the batch, this owner cost one transaction per capability and mode: 463 transactions, 3 252
-              // statements.
-              expect(owned.cellBatches).toBeLessThanOrEqual(4);
-              expect(owned.cellReads).toBe(0);
-              expect(owned.transactions).toBeLessThanOrEqual(24);
-              expect(owned.statements).toBeLessThanOrEqual(300);
+  // An approval-only subject: the role grants only `propose` over one module. The hints must find the module
+  // proposable but not runnable, exactly as asking everything does, so the connection's ceiling stays approval.
+  suite.effect(
+    'describes a propose-only person exactly as asking every carrier and Action at once',
+    () =>
+      withAuthorityCase(
+        'commerce.pricing',
+        (authorityCase) =>
+          Effect.gen(function* proposeOnlyHints() {
+            const snapshot = yield* installedComposition;
+            const { hints } = yield* expectSameHints({
+              authorityCase,
+              principalId: authorityCase.person,
+              snapshot,
+            });
+            expect([...hints.value.propose]).toContain('commerce.pricing');
+            expect([...hints.value.run]).not.toContain('commerce.pricing');
+          }),
+        1,
+        'propose',
+      ),
+    300_000,
+  );
 
-              const path = yield* ownerReportPath;
-              if (Option.isSome(path)) {
-                const fileSystem = yield* FileSystem.FileSystem;
-                yield* fileSystem.writeFileString(
-                  path.value,
-                  yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-                    carriers: carriers.length,
-                    companies: companyIds.length,
-                    listCarriers,
-                    modules: snapshot.composition.modules.length,
-                    owner: reportOf(owned),
-                    read: owned.value.live.read.size,
-                    reference: reportOf(reference),
-                  }),
-                );
-              }
-            }).pipe(Effect.provide(NodeServices.layer)),
-          3,
-        ),
-      300_000,
-    );
+  // Stage reaches PostgreSQL and SpiceDB over the network, so every round trip of a description costs a network
+  // delay. The description is counted by the counter the `mcp.request` and `agent-platform.request` lines carry:
+  // its statements, transactions and SpiceDB calls. They count every round trip, concurrent or not.
+  suite.effect(
+    "counts the round trips of a full-access owner's connection description",
+    () =>
+      withAuthorityCase(
+        'work.tasks',
+        (authorityCase) =>
+          Effect.gen(function* ownerRoundTrips() {
+            const snapshot = yield* installedComposition;
+            const describe = (label: string) => countedOwnerDescription({ authorityCase, label, snapshot });
+            // A warm-up, so the counted description is the steady one every MCP request repeats.
+            const warmUp = yield* describe('warm-up');
+            const described = yield* describe('counted');
+            const [authority, counted] = described.value;
+            expect(authority.live.read).toEqual(warmUp.value[0].live.read);
+            expect(authority.live.read.size).toBeGreaterThan(20);
+            // The product counter sees every round trip this suite's own tracer records.
+            expect(counted.statements).toBe(described.statements);
+            expect(counted.transactions).toBe(described.transactions);
+            expect(counted.spicedbCalls).toBe(countOf(described.spans, 'AccessDecision.spicedbCheckBulk'));
+            const path = yield* roundTripReportPath;
+            if (Option.isSome(path)) {
+              const origin = Math.min(...described.records.map(({ startMs }) => startMs));
+              const fileSystem = yield* FileSystem.FileSystem;
+              yield* fileSystem.writeFileString(
+                path.value,
+                yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+                  counted,
+                  described: reportOf(described),
+                  phases: phaseBreakdown(described.records),
+                  timeline: described.records
+                    .filter(({ name }) => !name.startsWith('Schema') && !name.startsWith('measured'))
+                    .toSorted((left, right) => left.startMs - right.startMs)
+                    .map(({ ms, name, parents, startMs }) => ({
+                      ms: Math.round(ms),
+                      name,
+                      parents,
+                      t: Math.round(startMs - origin),
+                    })),
+                  warmUp: reportOf(warmUp),
+                }),
+              );
+            }
+            // Three companies, the whole catalogue: 100 statements, 12 transactions and 4 SpiceDB check batches,
+            // the same in the warm-up. One more of any is a new stage, a per-context resolution or a per-LIST read.
+            // Statements: identity, scope, the batched cell reads and the evidence writes, never one per capability
+            // (before the batch, 3 252). Transactions: the old proxy-measured bound was 14; there are 12. SpiceDB:
+            // one check per capability batch and one for its LISTs together. With BEGIN and COMMIT per transaction
+            // (no spans of their own), the description makes at most 100 + 2 * 12 + 4 = 128 round trips in all; the
+            // proxy measured about 85 of them waiting on one another.
+            expect(counted.statements).toBeLessThanOrEqual(100);
+            expect(counted.transactions).toBeLessThanOrEqual(12);
+            expect(counted.spicedbCalls).toBeLessThanOrEqual(4);
+          }),
+        3,
+      ),
+    300_000,
+  );
 
-    // An approval-only subject: the role grants only `propose` over one module. The hints must find the module
-    // proposable but not runnable, exactly as asking everything does, so the connection's ceiling stays approval.
-    suite.effect(
-      'describes a propose-only person exactly as asking every carrier and Action at once',
-      () =>
-        withAuthorityCase(
-          'commerce.pricing',
-          (authorityCase) =>
-            Effect.gen(function* proposeOnlyHints() {
-              const snapshot = yield* installedComposition;
-              const { hints } = yield* expectSameHints({
-                authorityCase,
-                principalId: authorityCase.person,
-                snapshot,
-              });
-              expect([...hints.value.propose]).toContain('commerce.pricing');
-              expect([...hints.value.run]).not.toContain('commerce.pricing');
-            }).pipe(Effect.provide(NodeServices.layer)),
-          1,
-          'propose',
-        ),
-      300_000,
-    );
+  suite.effect(
+    "reproduces the stage owner's connection description: one company, approval policy",
+    () =>
+      withAuthorityCase(
+        'work.tasks',
+        (authorityCase) =>
+          Effect.gen(function* stageOwnerDescription() {
+            // Stage's N1 demo tenant installs these (plus one module the release does not compose); the owner holds
+            // the full-access preset over the whole catalogue, but SpiceDB carries only installed modules' rights.
+            const report = yield* describedOnStage({
+              authorityCase,
+              installed: N1_MODULES,
+              label: 'owner',
+              principalId: authorityCase.owner,
+            });
+            // Before: 23 transactions, 158 statements, 15 SpiceDB calls (12 LIST questions each with its own cell
+            // read and snapshot) and 517 evidence rows; stage measured 24 / 164 / 16 with one more LIST.
+            expect(report.transactions).toBeLessThanOrEqual(12);
+            // 81 statements plus the scoped transactions' role reads.
+            expect(report.statements).toBeLessThanOrEqual(81 + SCOPE_ROLE_READS);
+            expect(report.spicedb).toBeLessThanOrEqual(4);
+          }),
+        1,
+      ),
+    300_000,
+  );
 
-    // Stage reaches PostgreSQL and SpiceDB over the network, so every round trip of a description costs a network
-    // delay. The description is counted by the counter the `mcp.request` and `agent-platform.request` lines carry:
-    // its statements, transactions and SpiceDB calls. They count every round trip, concurrent or not.
-    suite.effect(
-      "counts the round trips of a full-access owner's connection description",
-      () =>
-        withAuthorityCase(
-          'work.tasks',
-          (authorityCase) =>
-            Effect.gen(function* ownerRoundTrips() {
-              const snapshot = yield* installedComposition;
-              const describe = (label: string) => countedOwnerDescription({ authorityCase, label, snapshot });
-              // A warm-up, so the counted description is the steady one every MCP request repeats.
-              const warmUp = yield* describe('warm-up');
-              const described = yield* describe('counted');
-              const [authority, counted] = described.value;
-              expect(authority.live.read).toEqual(warmUp.value[0].live.read);
-              expect(authority.live.read.size).toBeGreaterThan(20);
-              // The product counter sees every round trip this suite's own tracer records.
-              expect(counted.statements).toBe(described.statements);
-              expect(counted.transactions).toBe(described.transactions);
-              expect(counted.spicedbCalls).toBe(countOf(described.spans, 'AccessDecision.spicedbCheckBulk'));
-              const path = yield* roundTripReportPath;
-              if (Option.isSome(path)) {
-                const origin = Math.min(...described.records.map(({ startMs }) => startMs));
-                const fileSystem = yield* FileSystem.FileSystem;
-                yield* fileSystem.writeFileString(
-                  path.value,
-                  yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
-                    counted,
-                    described: reportOf(described),
-                    phases: phaseBreakdown(described.records),
-                    timeline: described.records
-                      .filter(({ name }) => !name.startsWith('Schema') && !name.startsWith('measured'))
-                      .toSorted((left, right) => left.startMs - right.startMs)
-                      .map(({ ms, name, parents, startMs }) => ({
-                        ms: Math.round(ms),
-                        name,
-                        parents,
-                        t: Math.round(startMs - origin),
-                      })),
-                    warmUp: reportOf(warmUp),
-                  }),
-                );
-              }
-              // Three companies, the whole catalogue: 100 statements, 12 transactions and 4 SpiceDB check batches,
-              // the same in the warm-up. One more of any is a new stage, a per-context resolution or a per-LIST read.
-              // Statements: identity, scope, the batched cell reads and the evidence writes, never one per capability
-              // (before the batch, 3 252). Transactions: the old proxy-measured bound was 14; there are 12. SpiceDB:
-              // one check per capability batch and one for its LISTs together. With BEGIN and COMMIT per transaction
-              // (no spans of their own), the description makes at most 100 + 2 * 12 + 4 = 128 round trips in all; the
-              // proxy measured about 85 of them waiting on one another.
-              expect(counted.statements).toBeLessThanOrEqual(100);
-              expect(counted.transactions).toBeLessThanOrEqual(12);
-              expect(counted.spicedbCalls).toBeLessThanOrEqual(4);
-            }).pipe(Effect.provide(NodeServices.layer)),
-          3,
-        ),
-      300_000,
-    );
+  suite.effect(
+    'never offers a module installed in the database before its rights are projected',
+    () =>
+      withAuthorityCase(
+        'work.tasks',
+        (authorityCase) =>
+          Effect.gen(function* unprojectedModule() {
+            // facility.operations is installed (active) after the last projection: the owner's full-access cells
+            // for it exist, but SpiceDB holds no relationship for them yet, so every question about it is denied.
+            const report = yield* describedOnStage({
+              authorityCase,
+              installed: N1_MODULES,
+              label: 'unprojected',
+              principalId: authorityCase.owner,
+              unprojected: ['facility.operations'],
+            });
+            expect(report.liveRead).not.toContain('facility.operations');
+            expect(report.liveRead).toContain('work.tasks');
+          }),
+        1,
+      ),
+    300_000,
+  );
 
-    suite.effect(
-      "reproduces the stage owner's connection description: one company, approval policy",
-      () =>
-        withAuthorityCase(
-          'work.tasks',
-          (authorityCase) =>
-            Effect.gen(function* stageOwnerDescription() {
-              // Stage's N1 demo tenant installs these (plus one module the release does not compose); the owner holds
-              // the full-access preset over the whole catalogue, but SpiceDB carries only installed modules' rights.
-              const report = yield* describedOnStage({
-                authorityCase,
-                installed: N1_MODULES,
-                label: 'owner',
-                principalId: authorityCase.owner,
-              });
-              // Before: 23 transactions, 158 statements, 15 SpiceDB calls (12 LIST questions each with its own cell
-              // read and snapshot) and 517 evidence rows; stage measured 24 / 164 / 16 with one more LIST.
-              expect(report.transactions).toBeLessThanOrEqual(12);
-              // 81 statements plus the scoped transactions' role reads.
-              expect(report.statements).toBeLessThanOrEqual(81 + SCOPE_ROLE_READS);
-              expect(report.spicedb).toBeLessThanOrEqual(4);
-            }).pipe(Effect.provide(NodeServices.layer)),
-          1,
-        ),
-      300_000,
-    );
-
-    suite.effect(
-      'never offers a module installed in the database before its rights are projected',
-      () =>
-        withAuthorityCase(
-          'work.tasks',
-          (authorityCase) =>
-            Effect.gen(function* unprojectedModule() {
-              // facility.operations is installed (active) after the last projection: the owner's full-access cells
-              // for it exist, but SpiceDB holds no relationship for them yet, so every question about it is denied.
-              const report = yield* describedOnStage({
-                authorityCase,
-                installed: N1_MODULES,
-                label: 'unprojected',
-                principalId: authorityCase.owner,
-                unprojected: ['facility.operations'],
-              });
-              expect(report.liveRead).not.toContain('facility.operations');
-              expect(report.liveRead).toContain('work.tasks');
-            }).pipe(Effect.provide(NodeServices.layer)),
-          1,
-        ),
-      300_000,
-    );
-
-    suite.effect(
-      "reproduces the CI proof's connection description: a company administrator of one of six companies",
-      () =>
-        withAuthorityCase(
-          'work.tasks',
-          (authorityCase) =>
-            Effect.gen(function* companyAdministratorDescription() {
-              const { admin, companyId, owner, person, tenantId } = authorityCase;
-              // The person administers one company and holds the tenant's full-access preset there only.
-              const [preset] = yield* admin.unsafe<{ readonly role_id: string; readonly role_revision_id: string }>(
-                `select role_id, role_revision_id from core.access_role_revisions
+  suite.effect(
+    "reproduces the CI proof's connection description: a company administrator of one of six companies",
+    () =>
+      withAuthorityCase(
+        'work.tasks',
+        (authorityCase) =>
+          Effect.gen(function* companyAdministratorDescription() {
+            const { admin, companyId, owner, person, tenantId } = authorityCase;
+            // The person administers one company and holds the tenant's full-access preset there only.
+            const [preset] = yield* admin.unsafe<{ readonly role_id: string; readonly role_revision_id: string }>(
+              `select role_id, role_revision_id from core.access_role_revisions
                   where tenant_id = '${tenantId}' and template_key = 'full_access' order by revision desc limit 1`,
-              );
-              const [companyScope] = yield* admin.unsafe<{ readonly scope_id: string }>(
-                `select scope_id from core.access_scopes where tenant_id = '${tenantId}' and legal_entity_id = '${companyId}'`,
-              );
-              expect(preset).toBeDefined();
-              yield* admin.unsafe(
-                `insert into core.access_memberships
+            );
+            const [companyScope] = yield* admin.unsafe<{ readonly scope_id: string }>(
+              `select scope_id from core.access_scopes where tenant_id = '${tenantId}' and legal_entity_id = '${companyId}'`,
+            );
+            expect(preset).toBeDefined();
+            yield* admin.unsafe(
+              `insert into core.access_memberships
                    (membership_id, tenant_id, scope_id, principal_id, kind, status, valid_from, recorded_by)
                  values (gen_random_uuid(), '${tenantId}', '${companyScope?.scope_id}', '${person}', 'access_admin',
                          'active', now() - interval '1 day', '${owner}')`,
-              );
-              yield* admin.unsafe(
-                `insert into core.access_assignments
+            );
+            yield* admin.unsafe(
+              `insert into core.access_assignments
                    (incarnation_id, tenant_id, scope_id, principal_id, role_id, role_revision_id, status, assigned_by,
                     valid_from)
                  values (gen_random_uuid(), '${tenantId}', '${companyScope?.scope_id}', '${person}',
                          '${preset?.role_id}', '${preset?.role_revision_id}', 'active', '${owner}',
                          now() - interval '1 day')`,
-              );
-              const report = yield* describedOnStage({
-                authorityCase,
-                installed: MAIN_DEMO_MODULES,
-                label: 'company-administrator',
-                principalId: person,
-              });
-              expect(report.transactions).toBeLessThanOrEqual(CI_BOUNDS.transactions);
-              expect(report.statements).toBeLessThanOrEqual(CI_BOUNDS.statements);
-              expect(report.spicedb).toBeLessThanOrEqual(CI_BOUNDS.spicedb);
-            }).pipe(Effect.provide(NodeServices.layer)),
-          6,
-        ),
-      300_000,
-    );
-  },
-);
+            );
+            const report = yield* describedOnStage({
+              authorityCase,
+              installed: MAIN_DEMO_MODULES,
+              label: 'company-administrator',
+              principalId: person,
+            });
+            expect(report.transactions).toBeLessThanOrEqual(CI_BOUNDS.transactions);
+            expect(report.statements).toBeLessThanOrEqual(CI_BOUNDS.statements);
+            expect(report.spicedb).toBeLessThanOrEqual(CI_BOUNDS.spicedb);
+          }),
+        6,
+      ),
+    300_000,
+  );
+});

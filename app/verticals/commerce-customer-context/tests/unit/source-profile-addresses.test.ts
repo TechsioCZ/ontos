@@ -130,12 +130,12 @@ it.effect('never reads values after revoked source authority or unavailable curr
 
 it.effect('refuses absent, foreign-address and foreign-profile current evidence before reading values', () =>
   Effect.gen(function* mismatchedSourceEvidence() {
-    const foreignProfile = Schema.decodeUnknownSync(AddressBookProfileSchema)({
+    const foreignProfile = yield* Schema.decodeUnknownEffect(AddressBookProfileSchema)({
       ...profile,
       profileRef: { ...profile.profileRef, resourceId: 'aa000000-0000-4000-8000-000000000004' },
     });
     for (const reply of [
-      Schema.decodeUnknownSync(SavedAddressSourceReceiptResponseSchema)({ _tag: 'ABSENT' }),
+      yield* Schema.decodeUnknownEffect(SavedAddressSourceReceiptResponseSchema)({ _tag: 'ABSENT' }),
       state({ savedAddressRef: { ...savedAddressRef, resourceId: 'aa000000-0000-4000-8000-000000000005' } }),
       state({ savedAddressRef: { ...savedAddressRef, tenantId: 'bb000000-0000-4000-8000-000000000001' } }),
       state({ profile: foreignProfile }),
@@ -216,96 +216,96 @@ it.effect('refuses malformed source metadata and over-budget pages without mater
 );
 
 it.effect('uses the scoped owner routine instead of selecting private metadata tables', () =>
-  Effect.scoped(
-    Effect.gen(function* scopedMetadataQuery() {
-      const legalEntityId = 'aa000000-0000-4000-8000-000000000006';
-      const scope: OperationalScope = {
-        authContextRef: 'job:source-profile-addresses:run:unit',
-        authMethod: 'system',
-        correlationId: 'source-address-query',
-        legalEntityId,
-        principalId: 'aa000000-0000-4000-8000-000000000007',
-        tenantId,
-      };
-      const partyRef = {
-        moduleId: 'party.registry',
-        resourceId: legalEntityId,
-        resourceType: 'party.registry.party',
-        tenantId,
-      };
-      const item = Schema.decodeUnknownSync(CustomerProfileSourceItemSchema)({
-        partyRef,
-        partySourceReference: { occurrenceId: 'customer-1-r1', recordId: 'customer-1', source: source.identity },
-        profile: {
-          profileRef: { ...profile.profileRef, kind: 'RETAIL' },
-          revision: 1,
-          state: 'ACTIVE',
-          subject: {
-            kind: 'RETAIL',
-            partyRef,
-            sellingLegalEntityRef: {
-              moduleId: 'core.identity',
-              resourceId: legalEntityId,
-              resourceType: 'core.identity.legal-entity',
-              tenantId,
-            },
+  Effect.gen(function* scopedMetadataQuery() {
+    const legalEntityId = 'aa000000-0000-4000-8000-000000000006';
+    const scope: OperationalScope = {
+      authContextRef: 'job:source-profile-addresses:run:unit',
+      authMethod: 'system',
+      correlationId: 'source-address-query',
+      legalEntityId,
+      principalId: 'aa000000-0000-4000-8000-000000000007',
+      tenantId,
+    };
+    const partyRef = {
+      moduleId: 'party.registry',
+      resourceId: legalEntityId,
+      resourceType: 'party.registry.party',
+      tenantId,
+    };
+    const item = yield* Schema.decodeUnknownEffect(CustomerProfileSourceItemSchema)({
+      partyRef,
+      partySourceReference: { occurrenceId: 'customer-1-r1', recordId: 'customer-1', source: source.identity },
+      profile: {
+        profileRef: { ...profile.profileRef, kind: 'RETAIL' },
+        revision: 1,
+        state: 'ACTIVE',
+        subject: {
+          kind: 'RETAIL',
+          partyRef,
+          sellingLegalEntityRef: {
+            moduleId: 'core.identity',
+            resourceId: legalEntityId,
+            resourceType: 'core.identity.legal-entity',
+            tenantId,
           },
         },
-        source: {
-          effectId: 'profile-effect-1',
-          issuer: 'source-erp',
-          mappingRevision: 'v1',
-          namespace: 'customers',
-          occurrenceId: 'customer-1-r1',
-          order: 0,
-          recordId: 'customer-1',
-          recordType: 'CUSTOMER',
-          revision: '1',
-          route: { id: 'customer-route', revision: 'v1' },
-        },
-        sourceProcessingMode: 'SOURCE_SYNC',
-      });
-      let metadataQueries = 0;
-      const connection = testSqlConnection((query, params) =>
-        Effect.sync(() => {
-          if (query.includes('current_user::text as role')) {
-            return [
-              {
-                legal_entity_id: legalEntityId,
-                operation_at: new Date('2026-11-23T12:00:00.000Z'),
-                role: 'ontos_runtime',
-                tenant_id: tenantId,
-              },
-            ];
-          }
-          if (/^(?:BEGIN|COMMIT|ROLLBACK)/u.test(query)) {
-            return [];
-          }
-          expect(query).toContain('read_source_profile_address_candidates');
-          expect(query).not.toContain('saved_address_source_bindings');
-          expect(params).toContain(tenantId);
-          expect(params).toContain(legalEntityId);
-          expect(params).toContain(scope.principalId);
-          expect(params).toContainEqual(
-            expect.objectContaining({
-              oid: 3802,
-              value: { profileId: profile.profileRef.resourceId, source: item.source },
-            }),
-          );
-          metadataQueries += 1;
-          return [{ candidates: [], outcome: 'AVAILABLE' }];
-        }),
-      );
-      const database = yield* testCoreDatabase.pipe(
-        Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
-      );
-      const result = yield* database.transaction((transaction) =>
-        installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
-          Effect.flatMap((scoped) => readSourceProfileAddresses(scoped, scope, item, 'unused-empty-source-read')),
-        ),
-      );
-      expect(result).toEqual([]);
-      expect(metadataQueries).toBe(1);
-    }),
-  ),
+      },
+      source: {
+        effectId: 'profile-effect-1',
+        issuer: 'source-erp',
+        mappingRevision: 'v1',
+        namespace: 'customers',
+        occurrenceId: 'customer-1-r1',
+        order: 0,
+        recordId: 'customer-1',
+        recordType: 'CUSTOMER',
+        revision: '1',
+        route: { id: 'customer-route', revision: 'v1' },
+      },
+      sourceProcessingMode: 'SOURCE_SYNC',
+    });
+    let metadataQueries = 0;
+    const connection = testSqlConnection((query, params) =>
+      Effect.sync(() => {
+        if (query.includes('current_user::text as role')) {
+          return [
+            {
+              legal_entity_id: legalEntityId,
+              operation_at: new Date('2026-11-23T12:00:00.000Z'),
+              role: 'ontos_runtime',
+              tenant_id: tenantId,
+            },
+          ];
+        }
+        if (/^(?:BEGIN|COMMIT|ROLLBACK)/u.test(query)) {
+          return [];
+        }
+        expect(query).toContain('read_source_profile_address_candidates');
+        expect(query).not.toContain('saved_address_source_bindings');
+        expect(params).toContain(tenantId);
+        expect(params).toContain(legalEntityId);
+        expect(params).toContain(scope.principalId);
+        expect(params).toContainEqual(
+          expect.objectContaining({
+            oid: 3802,
+            value: { profileId: profile.profileRef.resourceId, source: item.source },
+          }),
+        );
+        metadataQueries += 1;
+        return [{ candidates: [], outcome: 'AVAILABLE' }];
+      }),
+    );
+    const database = yield* testCoreDatabase.pipe(
+      Effect.provideContext(
+        yield* Layer.build(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+      ),
+    );
+    const result = yield* database.transaction((transaction) =>
+      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
+        Effect.flatMap((scoped) => readSourceProfileAddresses(scoped, scope, item, 'unused-empty-source-read')),
+      ),
+    );
+    expect(result).toEqual([]);
+    expect(metadataQueries).toBe(1);
+  }),
 );

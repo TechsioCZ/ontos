@@ -468,9 +468,9 @@ it.effect('submits only a genuine approval-required result and preserves depende
       proposalEvidence: proposalEvidence(approvalRequired),
       trustedContext: evaluationContext,
     }).pipe(Effect.provideService(PurchaseApprovalSubmission, port), Effect.flip);
-    expect(Schema.decodeUnknownSync(PurchaseApprovalDependencyUnavailableSchema)(buyerUnavailable).dependency).toBe(
-      'BUYER_AUTHORIZATION',
-    );
+    expect(
+      (yield* Schema.decodeUnknownEffect(PurchaseApprovalDependencyUnavailableSchema)(buyerUnavailable)).dependency,
+    ).toBe('BUYER_AUTHORIZATION');
 
     const profileUnavailable = yield* triggerPurchaseApproval({
       buyerPermission: 'ALLOWED',
@@ -483,9 +483,9 @@ it.effect('submits only a genuine approval-required result and preserves depende
       proposalEvidence: proposalEvidence(approvalRequired),
       trustedContext: evaluationContext,
     }).pipe(Effect.provideService(PurchaseApprovalSubmission, port), Effect.flip);
-    expect(Schema.decodeUnknownSync(PurchaseApprovalDependencyUnavailableSchema)(profileUnavailable).dependency).toBe(
-      'CUSTOMER_PROFILE',
-    );
+    expect(
+      (yield* Schema.decodeUnknownEffect(PurchaseApprovalDependencyUnavailableSchema)(profileUnavailable)).dependency,
+    ).toBe('CUSTOMER_PROFILE');
 
     const proposalIndeterminate = yield* triggerPurchaseApproval({
       buyerPermission: 'ALLOWED',
@@ -538,7 +538,7 @@ it.effect('submits only a genuine approval-required result and preserves depende
       proposalEvidence: proposalEvidence(approvalRequired),
       trustedContext: {
         ...evaluationContext,
-        storefrontId: Schema.decodeUnknownSync(PurchaseLimitEvaluationContextSchema.fields.storefrontId)(
+        storefrontId: yield* Schema.decodeUnknownEffect(PurchaseLimitEvaluationContextSchema.fields.storefrontId)(
           'storefront:other',
         ),
       },

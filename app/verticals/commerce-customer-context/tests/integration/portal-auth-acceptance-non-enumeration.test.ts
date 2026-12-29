@@ -4,7 +4,6 @@ import { ContextAccessLive, DatabaseConfigLive } from '@app/core-runtime';
 import { localEmailDeliveryLive } from '../support/local-email-delivery.ts';
 import { eq } from 'drizzle-orm';
 import { Config, Effect, Layer, Redacted } from 'effect';
-import type { Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -79,9 +78,7 @@ interface EnrolledAccount {
  * One real portal account, created through the provider's own sign-up so the stored credential is
  * a genuine Better Auth password record rather than a row this test invented.
  */
-const makeEnrolledAccount = Effect.fnUntraced(function* makeEnrolledAccount(
-  caseName: string,
-): Effect.fn.Return<EnrolledAccount, unknown, Scope.Scope> {
+const makeEnrolledAccount = Effect.fnUntraced(function* makeEnrolledAccount(caseName: string) {
   const configuration = yield* realmConfiguration;
   const database = yield* acquireOutlivingCleanup(makeCommercePortalAuthDatabase(configuration));
   const email = `non-enumeration-${caseName}-${randomUUID()}@example.test`;
@@ -94,14 +91,13 @@ const makeEnrolledAccount = Effect.fnUntraced(function* makeEnrolledAccount(
       sendVerificationEmail: () => Promise.resolve(),
     },
   });
-  yield* Effect.tryPromise({
-    catch: (cause) => cause,
-    try: async () =>
+  yield* Effect.tryPromise(
+    async () =>
       await auth.api.signUpEmail({
         body: { email, name: 'Non-enumeration acceptance account', password: PASSWORD },
         headers: { origin: ORIGIN },
       }),
-  });
+  );
   const rows = yield* database.executor.select({ id: user.id }).from(user).where(eq(user.email, email)).limit(1);
   const enrolled = rows.at(0);
   if (enrolled === undefined) {
@@ -113,7 +109,7 @@ const makeEnrolledAccount = Effect.fnUntraced(function* makeEnrolledAccount(
       yield* database.executor.delete(user).where(eq(user.id, enrolled.id));
     }).pipe(Effect.orDie),
   );
-  return { email, userId: enrolled.id };
+  return { email, userId: enrolled.id } satisfies EnrolledAccount;
 });
 
 type CommerceApiHandler = Effect.Success<typeof configuredRuntime>;

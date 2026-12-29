@@ -172,7 +172,7 @@ const authority = Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)(
 
 export const buildInventoryOwnerAcceptanceBindingCorrectionLineage = Effect.gen(function* buildReservationLineage() {
   const reservation = yield* establishInventoryReservation(
-    Schema.decodeUnknownSync(EstablishInventoryReservationInputSchema)({
+    yield* Schema.decodeUnknownEffect(EstablishInventoryReservationInputSchema)({
       authority,
       establishedAt: countObservedAt,
       origin: { attemptId, kind: 'ORDER_COMMITMENT_ATTEMPT' },
@@ -203,7 +203,7 @@ export const buildInventoryOwnerAcceptanceBindingCorrectionLineage = Effect.gen(
       ],
     }),
   );
-  const confirmationEvidence = Schema.decodeUnknownSync(AuthoritativeReservationEvidenceSchema)({
+  const confirmationEvidence = yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
     effectId: 'owner-acceptance-confirmation-effect-1',
     evidence: {
       allocations: reservation.requirements.flatMap(({ allocations }) =>
@@ -228,7 +228,7 @@ export const buildInventoryOwnerAcceptanceBindingCorrectionLineage = Effect.gen(
   });
   const confirmation = yield* establishReservationConfirmation({
     authorityEvidence: confirmationEvidence,
-    confirmationRef: Schema.decodeUnknownSync(ReservationConfirmationRefSchema)({
+    confirmationRef: yield* Schema.decodeUnknownEffect(ReservationConfirmationRefSchema)({
       moduleId: inventoryModuleId,
       resourceId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
       resourceType: 'commerce.inventory.reservation-confirmation',
@@ -237,7 +237,7 @@ export const buildInventoryOwnerAcceptanceBindingCorrectionLineage = Effect.gen(
     reservation,
   });
   const protection = yield* establishCommitmentProtection({
-    authorityEvidence: Schema.decodeUnknownSync(AuthoritativeReservationEvidenceSchema)({
+    authorityEvidence: yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
       ...confirmationEvidence,
       effectId: 'owner-acceptance-protection-effect-1',
       evidence: {
@@ -248,7 +248,7 @@ export const buildInventoryOwnerAcceptanceBindingCorrectionLineage = Effect.gen(
       operation: 'COMMITMENT_PROTECTION',
     }),
     confirmation,
-    protectionRef: Schema.decodeUnknownSync(CommitmentProtectionRefSchema)({
+    protectionRef: yield* Schema.decodeUnknownEffect(CommitmentProtectionRefSchema)({
       moduleId: inventoryModuleId,
       resourceId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
       resourceType: 'commerce.inventory.commitment-protection',

@@ -894,12 +894,16 @@ it.effect(
               : current;
           }),
         };
-        const installation = yield* SessionSubjectInstallation.pipe(
-          Effect.provide(makeExternalIdentityProviderDeployment(resolverConfiguration).externalIdentityDeploymentLayer),
+        const deployment = makeExternalIdentityProviderDeployment(resolverConfiguration);
+        const deploymentContext = yield* Layer.build(deployment.externalIdentityDeploymentLayer).pipe(
           Effect.provideService(ShellInstalledModuleCatalog, activeCatalog),
         );
-        const services = yield* Layer.build(installation.layer).pipe(
-          Effect.provide(externalIdentityWorkloadAuthorizationLive.pipe(Layer.provide(enrolledModuleCredentials([])))),
+        const installation = Context.get(deploymentContext, SessionSubjectInstallation);
+        const services = yield* Layer.build(
+          installation.layer.pipe(
+            Layer.provide(externalIdentityWorkloadAuthorizationLive.pipe(Layer.provide(enrolledModuleCredentials([])))),
+          ),
+        ).pipe(
           Effect.provideService(ShellInstalledModuleCatalog, activeCatalog),
           Effect.provideService(GatewayIssuer, {
             issue: ({ audience, compositionRevision: issued, principal }) => {

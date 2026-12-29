@@ -84,45 +84,47 @@ const identities = (variables: Readonly<Record<string, string>>) =>
     );
   });
 
-it.effect(
-  'drops undeclared build variables by name and keeps declared ones and the release-identity overrides',
-  () =>
-    Effect.gen(function* normalizedEnvironment() {
-      const overrides = { ULTRAMODERN_BUILD_MARKER: 'marker', ULTRAMODERN_SOURCE_REVISION: 'a'.repeat(40) };
-      const { stderr, stdout } = yield* shell(`${NORMALIZE}; env`, {
-        ...DECLARED,
-        ...AMBIENT,
-        ...overrides,
-        ONTOS_MAPLE_INGEST_KEY: 'synthetic-runtime-key',
-        UNRELATED_VARIABLE: 'kept',
-      });
-      const names = new Set(stdout.split('\n').map((line) => line.split('=')[0] ?? ''));
-      expect(names.has('ONTOS_MAPLE_INGEST_KEY')).toBe(false);
-      expect(stderr).not.toContain('synthetic-runtime-key');
-      for (const name of Object.keys(AMBIENT)) {
-        expect({ name, present: names.has(name) }).toEqual({ name, present: false });
-        expect(stderr).toContain(`build environment: dropped undeclared ${name}\n`);
-      }
-      for (const name of [...Object.keys(DECLARED), ...Object.keys(overrides), 'UNRELATED_VARIABLE']) {
-        expect({ name, present: names.has(name) }).toEqual({ name, present: true });
-      }
-      // Names only: no dropped value reaches the log.
-      for (const value of Object.values(AMBIENT)) {
-        expect(stderr).not.toContain(value);
-      }
-    }).pipe(Effect.provide(NodeServices.layer)),
-  30_000,
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'drops undeclared build variables by name and keeps declared ones and the release-identity overrides',
+    () =>
+      Effect.gen(function* normalizedEnvironment() {
+        const overrides = { ULTRAMODERN_BUILD_MARKER: 'marker', ULTRAMODERN_SOURCE_REVISION: 'a'.repeat(40) };
+        const { stderr, stdout } = yield* shell(`${NORMALIZE}; env`, {
+          ...DECLARED,
+          ...AMBIENT,
+          ...overrides,
+          ONTOS_MAPLE_INGEST_KEY: 'synthetic-runtime-key',
+          UNRELATED_VARIABLE: 'kept',
+        });
+        const names = new Set(stdout.split('\n').map((line) => line.split('=')[0] ?? ''));
+        expect(names.has('ONTOS_MAPLE_INGEST_KEY')).toBe(false);
+        expect(stderr).not.toContain('synthetic-runtime-key');
+        for (const name of Object.keys(AMBIENT)) {
+          expect({ name, present: names.has(name) }).toEqual({ name, present: false });
+          expect(stderr).toContain(`build environment: dropped undeclared ${name}\n`);
+        }
+        for (const name of [...Object.keys(DECLARED), ...Object.keys(overrides), 'UNRELATED_VARIABLE']) {
+          expect({ name, present: names.has(name) }).toEqual({ name, present: true });
+        }
+        // Names only: no dropped value reaches the log.
+        for (const value of Object.values(AMBIENT)) {
+          expect(stderr).not.toContain(value);
+        }
+      }),
+    30_000,
+  );
 
-it.effect(
-  'computes the same identities with the Zerops ambient variables, and new ones when a declared input changes',
-  () =>
-    Effect.gen(function* identitiesIgnoreAmbientVariables() {
-      const declared = yield* identities(DECLARED);
-      expect(declared.length).toBeGreaterThan(1);
-      expect(yield* identities({ ...DECLARED, ...AMBIENT })).toEqual(declared);
-      const changed = yield* identities({ ...DECLARED, ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production' });
-      expect(changed.filter((row) => declared.includes(row))).toEqual([]);
-    }).pipe(Effect.provide(NodeServices.layer)),
-  60_000,
-);
+  suite.effect(
+    'computes the same identities with the Zerops ambient variables, and new ones when a declared input changes',
+    () =>
+      Effect.gen(function* identitiesIgnoreAmbientVariables() {
+        const declared = yield* identities(DECLARED);
+        expect(declared.length).toBeGreaterThan(1);
+        expect(yield* identities({ ...DECLARED, ...AMBIENT })).toEqual(declared);
+        const changed = yield* identities({ ...DECLARED, ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production' });
+        expect(changed.filter((row) => declared.includes(row))).toEqual([]);
+      }),
+    60_000,
+  );
+});

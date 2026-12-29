@@ -40,8 +40,6 @@ const composed = {
   makeShellAuthenticationApiRuntime,
 };
 
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
-
 const revoke = (world: World, code: 'retail.cart.prepare' | 'retail.cart.read') =>
   revokeRetailCartPermission(world.accessCase, {
     actorPrincipalId: world.customer.principalId,
@@ -137,19 +135,19 @@ const retailRevocations = withAccessAdminCase((accessCase: AccessAdminCase) =>
         'the revoked binding holds no role',
       ).toEqual([]);
       expect((yield* read()).status).not.toBe(200);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'the composed Retail revocations on the roles Core assigned',
-  (suite) => {
-    describe('Retail', () => {
-      suite.effect(
-        'refuses add, change, removal and price confirmation without the prepare right and not the read, refuses the read without the read right, and holds no role after the binding is revoked',
-        () => retailRevocations,
-        1_800_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('the composed Retail revocations on the roles Core assigned', (suite) => {
+  describe('Retail', () => {
+    suite.effect(
+      'refuses add, change, removal and price confirmation without the prepare right and not the read, refuses the read without the read right, and holds no role after the binding is revoked',
+      () => retailRevocations,
+      1_800_000,
+    );
+  });
+});

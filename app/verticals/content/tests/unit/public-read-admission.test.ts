@@ -131,6 +131,7 @@ const admission = (
     }),
   });
   const run = Effect.gen(function* admitContext() {
+    const services = yield* Layer.build(StorefrontContextVerifierLive.pipe(Layer.provide(nodeCryptoLayer)));
     yield* TestClock.setTime(Date.parse(at));
     const asked = yield* Schema.decodeUnknownEffect(RequestContextSchema)(context).pipe(Effect.orDie);
     const stated =
@@ -150,8 +151,8 @@ const admission = (
       { scope: asking, transaction: standIn.transaction },
       (request) => standIn.call('storefrontCurrent', request),
       rules,
-    );
-  }).pipe(Effect.provide(StorefrontContextVerifierLive.pipe(Layer.provide(nodeCryptoLayer))));
+    ).pipe(Effect.provideContext(services));
+  });
   return { run, steps: () => standIn.steps.map((step) => (step.kind === 'call' ? { input: step.input } : step.kind)) };
 };
 

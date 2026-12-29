@@ -19,8 +19,8 @@ import {
 import { executeCustomerProfileSourceWithAuthorization } from '@app/commerce-customer-context/api/customer-profile-source/client';
 import { and, eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Config, DateTime, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
-import type { Context, Scope } from 'effect';
+import { Context, Config, DateTime, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
+import type { Scope } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
@@ -1200,7 +1200,7 @@ const seedNativeProcessing = Effect.fn('PrivacyNativeFixture.seedSourceProcessin
     };
   },
   Effect.scoped,
-  Effect.provide(Reactivity.layer),
+  Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
 );
 
 export const seedSourceProcessingNativeFixture = (input: SeedInput) => seedNativeProcessing(input);
@@ -1625,8 +1625,8 @@ export const seedNativeProfileExportFixture = Effect.fn('PrivacyNativeFixture.se
         reason: 'Native export requires the actual local Party owner in this fixture composition',
       });
     }
-    const partyOwner = yield* PrivacySubjectPartyOwner.pipe(
-      Effect.provide(
+    const partyOwner = Context.get(
+      yield* Layer.build(
         PrivacySubjectPartyOwnerLive.pipe(
           Layer.provide(
             Layer.succeed(PrivacySubjectPartyCredentials, {
@@ -1640,6 +1640,7 @@ export const seedNativeProfileExportFixture = Effect.fn('PrivacyNativeFixture.se
           ),
         ),
       ),
+      PrivacySubjectPartyOwner,
     );
     const crypto = yield* SecureRandom.SecureRandom;
     const nextId = () => crypto.uuidV4().pipe(Effect.mapError(unavailable));
@@ -2080,7 +2081,7 @@ export const seedNativeProfileExportFixture = Effect.fn('PrivacyNativeFixture.se
       };
     }).pipe(
       Effect.provideContext(setup.actionContext),
-      Effect.provide(TestClock.layer()),
+      Effect.provideContext(yield* Layer.build(TestClock.layer())),
       Effect.mapError((cause) => {
         if (Schema.is(NativeProfileExportFixturePrerequisiteError)(cause)) {
           return cause;
@@ -2096,6 +2097,7 @@ export const seedNativeProfileExportFixture = Effect.fn('PrivacyNativeFixture.se
       }),
     );
   },
+  Effect.scoped,
 );
 
 /** Distinct nonpersonal business fixture. The owner HTTP proof, never a caller-supplied
@@ -2470,11 +2472,11 @@ export const seedNativeOrganizationNameExportFixture = Effect.fn(
     };
   }).pipe(
     Effect.provideContext(setup.actionContext),
-    Effect.provide(TestClock.layer()),
+    Effect.provideContext(yield* Layer.build(TestClock.layer())),
     Effect.mapError((cause) =>
       Schema.is(NativeProfileExportFixturePrerequisiteError)(cause)
         ? cause
         : unavailable(cause, `The isolated native ORGANIZATION business fixture failed at ${stage}`),
     ),
   );
-});
+}, Effect.scoped);

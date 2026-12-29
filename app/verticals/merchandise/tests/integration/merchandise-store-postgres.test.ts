@@ -844,7 +844,7 @@ it.live('PlaceStorefrontOrder writes one order, its ORDER movements and stock co
 
       // Reads see the new stock without loading the ledger.
       const card = yield* storefrontProducts(fixture.db, fixture.scope, {
-        query: { fields: 'card', productIds: [Schema.decodeUnknownSync(ProductIdSchema)('p1')] },
+        query: { fields: 'card', productIds: [yield* Schema.decodeUnknownEffect(ProductIdSchema)('p1')] },
       });
       expect(card.products[0]?.stockOnHand).toBe(3);
       expect(card.products[0]?.variantSummary?.stockOnHand).toBe(3);
@@ -1098,7 +1098,7 @@ it.live('UpdateCategory rename renames every product of the category in column a
           ...decodeProductDocument(old.document),
           category: 'Metrické šrouby',
           updatedAt: nowIso,
-          vatRate: Schema.decodeUnknownSync(Schema.Struct({ vatRate: Schema.Number }))(old.document).vatRate,
+          vatRate: (yield* Schema.decodeUnknownEffect(Schema.Struct({ vatRate: Schema.Number }))(old.document)).vatRate,
         });
         expect({ ...renamed, category: old.category, document: old.document, updatedAt: old.updatedAt }).toEqual(old);
       }
@@ -1142,7 +1142,10 @@ it.live('CreateCategory grows the tree after products exist; a product moved int
       expect(moved.category).toBe('Nové šrouby');
 
       const listed = yield* storefrontProducts(fixture.db, fixture.scope, {
-        query: Schema.decodeSync(StorefrontCatalogQuerySchema)({ categorySlug: 'nove-srouby', fields: 'card' }),
+        query: yield* Schema.decodeEffect(StorefrontCatalogQuerySchema)({
+          categorySlug: 'nove-srouby',
+          fields: 'card',
+        }),
       });
       expect(listed.products.map((product) => product.id)).toEqual(['p1']);
       // The storefront navigation shows the roots and the children of the active category.
@@ -1190,7 +1193,7 @@ it.live('secondary membership persists through locked working sets and filters w
         'secondary',
       ]);
       const page = yield* storefrontProducts(fixture.db, fixture.scope, {
-        query: Schema.decodeSync(StorefrontCatalogQuerySchema)({ categorySlug: 'sport', fields: 'card' }),
+        query: yield* Schema.decodeEffect(StorefrontCatalogQuerySchema)({ categorySlug: 'sport', fields: 'card' }),
       });
       expect(page.total).toBe(1);
       expect(page.products.map((product) => product.id)).toEqual(['p1']);
@@ -1204,7 +1207,7 @@ it.live('secondary membership persists through locked working sets and filters w
       expect(moved.orders).toEqual(before.orders);
       yield* runCommand(fixture, { _tag: 'UpdateProduct', id: 'p1', patch: { additionalCategoryIds: [] } });
       const removed = yield* storefrontProducts(fixture.db, fixture.scope, {
-        query: Schema.decodeSync(StorefrontCatalogQuerySchema)({ categorySlug: 'sport', fields: 'card' }),
+        query: yield* Schema.decodeEffect(StorefrontCatalogQuerySchema)({ categorySlug: 'sport', fields: 'card' }),
       });
       expect(removed.total).toBe(0);
     }),
@@ -1269,7 +1272,7 @@ it.live('Bulk native memberships commit one scoped delta and roll back entirely 
       expect(after.movements).toEqual(before.movements);
       expect(after.orders).toEqual(before.orders);
       const page = yield* storefrontProducts(fixture.db, fixture.scope, {
-        query: Schema.decodeSync(StorefrontCatalogQuerySchema)({ categorySlug: 'sport', fields: 'card' }),
+        query: yield* Schema.decodeEffect(StorefrontCatalogQuerySchema)({ categorySlug: 'sport', fields: 'card' }),
       });
       expect(page.total).toBe(2);
       expect(new Set(page.products.map((product) => product.id))).toEqual(new Set(['p1', 'p3']));
@@ -1288,7 +1291,7 @@ it.live('Bulk native memberships commit one scoped delta and roll back entirely 
         patch: { additionalCategoryIds: [] },
       });
       const removed = yield* storefrontProducts(fixture.db, fixture.scope, {
-        query: Schema.decodeSync(StorefrontCatalogQuerySchema)({ categorySlug: 'sport', fields: 'card' }),
+        query: yield* Schema.decodeEffect(StorefrontCatalogQuerySchema)({ categorySlug: 'sport', fields: 'card' }),
       });
       expect(removed.total).toBe(0);
     }),

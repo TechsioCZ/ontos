@@ -402,10 +402,10 @@ const current = (owner: Effect.Success<ReturnType<typeof makeQuantityProfileFixt
     })
     .pipe(Effect.provideContext(owner.context));
 
-it.live(
-  'admits concrete Retail and tenant-global Counterparty profiles and rejects missing, wrong-kind and wrong-seller targets',
-  () =>
-    Effect.scoped(
+it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'admits concrete Retail and tenant-global Counterparty profiles and rejects missing, wrong-kind and wrong-seller targets',
+    () =>
       Effect.gen(function* concreteProfileTargets() {
         const owner = yield* makeQuantityProfileFixture();
         // Keep the complete migration replay, verifier, journal, and routine-body
@@ -504,13 +504,11 @@ it.live(
         const recovered = yield* current(owner, owner.effectiveAt);
         expect(recovered.assignmentSet).toEqual(projected.assignmentSet);
       }),
-    ).pipe(Effect.provide(nativeServices)),
-);
+  );
 
-it.live(
-  'preserves concrete suspended and archived profile settings, future boundaries and append-only UNASSIGN history',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'preserves concrete suspended and archived profile settings, future boundaries and append-only UNASSIGN history',
+    () =>
       Effect.gen(function* retainedLifecycleAndTime() {
         const owner = yield* makeQuantityProfileFixture();
         const ruleId = yield* createRule(owner);
@@ -556,7 +554,7 @@ it.live(
         assert.isOk(assignmentId !== undefined);
         const unassigned = yield* assign(
           owner,
-          Schema.decodeUnknownSync(CommerceQuantityAssignmentPayloadSchema)({
+          yield* Schema.decodeUnknownEffect(CommerceQuantityAssignmentPayloadSchema)({
             _tag: 'UNASSIGN',
             assignmentId,
             effectiveAt: '2036-01-01T00:00:00.000Z',
@@ -571,8 +569,8 @@ it.live(
         const archivedNew = yield* assign(owner, assignmentInput(owner, ruleId, retail, 2, '2036-01-01T00:00:00.000Z'));
         expect(archivedNew).toMatchObject({ changed: true, generation: 3 });
       }),
-    ).pipe(Effect.provide(nativeServices)),
-);
+  );
+});
 
 const openRetailReconciliation = Effect.fn('QuantityProfileAdmissionTests.openRetailReconciliation')(
   function* openReconciliation(owner: Effect.Success<ReturnType<typeof makeQuantityProfileFixture>>) {
@@ -649,10 +647,10 @@ const withProfileLock = <Value, Failure, Requirements>(
     );
   });
 
-it.live(
-  'distinguishes NOWAIT contention and owner reconciliation from absence and refuses stale Current positives',
-  () =>
-    Effect.scoped(
+it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'distinguishes NOWAIT contention and owner reconciliation from absence and refuses stale Current positives',
+    () =>
       Effect.gen(function* currentProfileTruth() {
         const owner = yield* makeQuantityProfileFixture();
         const ruleId = yield* createRule(owner);
@@ -661,7 +659,7 @@ it.live(
         const accepted = yield* assign(owner, assignmentInput(owner, ruleId, retail, 0));
         const client = yield* PgClient.make({
           url: Redacted.make(owner.isolated.connections.admin.connectionString),
-        }).pipe(Effect.provide(Reactivity.layer));
+        }).pipe(Effect.provideContext(yield* Layer.build(Reactivity.layer)));
         const admin = yield* makeWithDefaults({ relations: commerceCustomerContextRelations }).pipe(
           Effect.provideService(PgClient.PgClient, client),
         );
@@ -703,7 +701,7 @@ it.live(
         assert.isOk(assignmentId !== undefined);
         const unassigned = yield* assign(
           owner,
-          Schema.decodeUnknownSync(CommerceQuantityAssignmentPayloadSchema)({
+          yield* Schema.decodeUnknownEffect(CommerceQuantityAssignmentPayloadSchema)({
             _tag: 'UNASSIGN',
             assignmentId,
             effectiveAt: owner.effectiveAt,
@@ -717,13 +715,11 @@ it.live(
         expect(cpOnly.assignmentSet.assignments).toHaveLength(1);
         expect(cpOnly.assignmentSet.assignments[0]?.profile).toEqual(counterparty);
       }),
-    ).pipe(Effect.provide(nativeServices)),
-);
+  );
 
-it.live(
-  'enforces concrete profile identity inside the native new-insert guard and retains old relations unchanged',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'enforces concrete profile identity inside the native new-insert guard and retains old relations unchanged',
+    () =>
       Effect.gen(function* nativeAssignmentGuard() {
         const owner = yield* makeQuantityProfileFixture();
         const ruleId = yield* createRule(owner);
@@ -794,10 +790,10 @@ it.live(
         expect(after.events).toHaveLength(evidence.events.length);
         expect(after.outbox).toHaveLength(evidence.outbox.length);
       }),
-    ).pipe(Effect.provide(nativeServices)),
-  // Native owner/source setup and disposal completed 30 assertions in 30.3s; retain the existing native case budget.
-  120_000,
-);
+    // Native owner/source setup and disposal completed 30 assertions in 30.3s; retain the existing native case budget.
+    120_000,
+  );
+});
 
 const appRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const QuantityReceiverMarkerSchema = Schema.Struct({
@@ -809,7 +805,7 @@ const QuantityReceiverReadySchema = Schema.Struct({
   port: Schema.Number,
   type: Schema.Literal('ready'),
 });
-const quantityHttpServices = nativeServices;
+const quantityHttpServices = Layer.merge(nativeServices, FetchHttpClient.layer);
 const prepareQuantityReceiverArtifact = Effect.fn('QuantityProfileAdmissionTests.receiverArtifact')(
   function* prepareReceiver() {
     const artifact = fileURLToPath(
@@ -911,7 +907,7 @@ const startQuantityPublicReceiver = Effect.fn('QuantityProfileAdmissionTests.pub
   const baseUrl = `http://127.0.0.1:${ready.port}`;
   const clockClient = yield* PgClient.make({
     url: Redacted.make(owner.isolated.connections.runtime.connectionString),
-  }).pipe(Effect.provide(Reactivity.layer));
+  }).pipe(Effect.provideContext(yield* Layer.build(Reactivity.layer)));
   const clock = yield* makeWithDefaults({ relations: commerceCustomerContextRelations }).pipe(
     Effect.provideService(PgClient.PgClient, clockClient),
   );
@@ -948,19 +944,19 @@ const startQuantityPublicReceiver = Effect.fn('QuantityProfileAdmissionTests.pub
       `Bearer ${assertion}`,
       randomUUID(),
       { baseUrl, compositionRevision: owner.snapshot.composition.revision },
-    ).pipe(Effect.provide(FetchHttpClient.layer));
+    );
   const readIco = (request: CustomerProfileIcoRequest, assertion: string) =>
     executeCustomerProfileIcoWithAuthorization(request, `Bearer ${assertion}`, randomUUID(), {
       baseUrl,
       compositionRevision: owner.snapshot.composition.revision,
-    }).pipe(Effect.provide(FetchHttpClient.layer));
+    });
   return { freshAssertion, read, readIco };
 });
 
-it.live(
-  'reports IČO migration required only for the exact authorized Commerce profile over production HTTP',
-  () =>
-    Effect.scoped(
+it.layer(quantityHttpServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'reports IČO migration required only for the exact authorized Commerce profile over production HTTP',
+    () =>
       Effect.gen(function* readProfileIco() {
         const prepared = yield* prepareQuantityReceiverArtifact();
         const owner = yield* makeQuantityProfileFixture(prepared.marker.buildMarker);
@@ -999,14 +995,12 @@ it.live(
         const forbidden = yield* Effect.flip(receiver.readIco(counterparty, ungranted));
         expect(Schema.is(CustomerProfileIcoForbiddenProblemSchema)(forbidden)).toBe(true);
       }),
-    ).pipe(Effect.provide(quantityHttpServices)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live(
-  'serves concrete Quantity Current over production HTTP, redeems assertions, and recovers after owner uncertainty',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'serves concrete Quantity Current over production HTTP, redeems assertions, and recovers after owner uncertainty',
+    () =>
       Effect.gen(function* receivingQuantityCurrent() {
         // Describe the actual receiving artifact BEFORE the owned composition is published.
         const prepared = yield* prepareQuantityReceiverArtifact();
@@ -1042,7 +1036,7 @@ it.live(
         assert.isOk(assignmentId !== undefined);
         const unassigned = yield* assign(
           owner,
-          Schema.decodeUnknownSync(CommerceQuantityAssignmentPayloadSchema)({
+          yield* Schema.decodeUnknownEffect(CommerceQuantityAssignmentPayloadSchema)({
             _tag: 'UNASSIGN',
             assignmentId,
             effectiveAt: owner.effectiveAt,
@@ -1057,15 +1051,15 @@ it.live(
         expect(recovered.assignmentSet.assignments).toHaveLength(1);
         expect(recovered.assignmentSet.assignments[0]?.profile).toEqual(counterparty);
       }),
-    ).pipe(Effect.provide(quantityHttpServices)),
-  // Native clone, receiver, and owner recovery measured 30.35s with 47 assertions completed.
-  120_000,
-);
+    // Native clone, receiver, and owner recovery measured 30.35s with 47 assertions completed.
+    120_000,
+  );
+});
 
-it.live(
-  'refuses an actual owner database transport outage without stale Quantity Current and recovers unchanged state',
-  () =>
-    Effect.scoped(
+it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'refuses an actual owner database transport outage without stale Quantity Current and recovers unchanged state',
+    () =>
       Effect.gen(function* unavailableQuantityOwnerDatabase() {
         const owner = yield* makeQuantityProfileFixture(
           'quantity-profile-owner-database-outage',
@@ -1104,5 +1098,5 @@ it.live(
         yield* wire.close;
         expect(wire.observed()).toMatchObject({ activeSockets: 0, cutCount: 1, listenerOpen: false });
       }),
-    ).pipe(Effect.provide(nativeServices)),
-);
+  );
+});

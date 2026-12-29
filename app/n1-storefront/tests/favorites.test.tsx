@@ -5,7 +5,7 @@ import { HttpApiBuilder } from "@modern-js/bff-effect/effect-edge";
 import { rs } from "@rstest/core";
 import { ToastProvider } from "@techsio/ui-kit/molecules/toast";
 import { afterEach, expect, it } from "effect-rstest";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
@@ -110,37 +110,42 @@ it.live("restores a selected variant and displays its current catalogue price be
         }),
       ),
     );
-    yield* Effect.promise(async () => {
-      container = document.createElement("div");
-      document.body.append(container);
-      root = createRoot(container);
-      await act(async () =>
-        root.render(
-          <ToastProvider>
-            <FavoriteToggle dictionary={d} product={product} variantId="size-m" />
-          </ToastProvider>,
-        ),
-      );
-      expect(queries).toEqual([]);
-      await act(async () => button(d.addToFavorites).click());
-      expect(button(d.favoriteItems.remove).getAttribute("aria-pressed")).toBe("true");
-      await act(async () =>
-        root.render(
-          <ToastProvider>
-            <FavoritesView dictionary={d} locale="cs" />
-          </ToastProvider>,
-        ),
-      );
-      await rs.waitFor(async () => {
-        await act(async () => {});
-        expect(container.querySelector("a[href*='variantId=size-m']")?.textContent).toBe(card.name);
-      });
-      expect(container.textContent).toContain("250");
-      expect(queries).toEqual([
-        { details: "true", locale: "cs", productId: product.id, slug: product.slug },
-      ]);
-      await act(async () => button(d.favoriteItems.remove).click());
-      expect(container.textContent).toContain(d.favoriteItems.empty);
-    }).pipe(Effect.provide(browserNetwork(serveApi(CardVariantsApi, handlers))));
+    yield* Effect.andThen(
+      Layer.build(browserNetwork(serveApi(CardVariantsApi, handlers))),
+      Effect.promise(async () => {
+        container = document.createElement("div");
+        document.body.append(container);
+        root = createRoot(container);
+        await act(async () =>
+          root.render(
+            <ToastProvider>
+              <FavoriteToggle dictionary={d} product={product} variantId="size-m" />
+            </ToastProvider>,
+          ),
+        );
+        expect(queries).toEqual([]);
+        await act(async () => button(d.addToFavorites).click());
+        expect(button(d.favoriteItems.remove).getAttribute("aria-pressed")).toBe("true");
+        await act(async () =>
+          root.render(
+            <ToastProvider>
+              <FavoritesView dictionary={d} locale="cs" />
+            </ToastProvider>,
+          ),
+        );
+        await rs.waitFor(async () => {
+          await act(async () => {});
+          expect(container.querySelector("a[href*='variantId=size-m']")?.textContent).toBe(
+            card.name,
+          );
+        });
+        expect(container.textContent).toContain("250");
+        expect(queries).toEqual([
+          { details: "true", locale: "cs", productId: product.id, slug: product.slug },
+        ]);
+        await act(async () => button(d.favoriteItems.remove).click());
+        expect(container.textContent).toContain(d.favoriteItems.empty);
+      }),
+    ).pipe(Effect.scoped);
   }),
 );

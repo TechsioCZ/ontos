@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 
 import { PackageDefinitionContentInputSchema } from '../../shared/actions/package-definition-contract.ts';
@@ -126,20 +126,20 @@ const transaction = (overrides: Overrides = {}) => ({
   select: () => ({ from: (table: Table) => query(table, overrides) }),
 });
 
-describe('Package Content Current basis', () => {
+it.layer(NodeCrypto.layer)('Package Content Current basis', (suite) => {
   const setContent = Schema.decodeUnknownSync(PackageDefinitionContentInputSchema)({
     ...content,
     setComposition: { resourceRef: ref('set-composition', compositionId), revision: 1 },
   });
-  it.effect('accepts owned Unit and exact lower revision with matching conversion', () =>
+  suite.effect('accepts owned Unit and exact lower revision with matching conversion', () =>
     Effect.gen(function* acceptsExactLower() {
       // @ts-expect-error Mock implements only the exercised Drizzle read chain.
       const basis = packageContentBasisForTransaction(transaction(), scope);
       expect(yield* basis.verify({ content, definitionId: packageId, tenantId })).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('uses the pinned owner-effective lower revision without leaking a pending successor', () =>
+  suite.effect('uses the pinned owner-effective lower revision without leaking a pending successor', () =>
     Effect.gen(function* resolvesEffectiveLower() {
       const pending = { ...lowerRow, amount: '8', effectiveAt: new Date('2100-01-01T00:00:00.000Z'), revision: 2 };
       const basis = packageContentBasisForTransaction(
@@ -148,22 +148,22 @@ describe('Package Content Current basis', () => {
         scope,
       );
       expect(yield* basis.verify({ content, definitionId: packageId, tenantId })).toBe(true);
-      const futurePinned = Schema.decodeUnknownSync(PackageDefinitionContentInputSchema)({
+      const futurePinned = yield* Schema.decodeUnknownEffect(PackageDefinitionContentInputSchema)({
         ...content,
         lower: { count: '2', revision: { resourceRef: ref('package-definition', lowerId), revision: 2 } },
       });
       expect(yield* basis.verify({ content: futurePinned, definitionId: packageId, tenantId })).toBe(false);
-      const futureUpper = Schema.decodeUnknownSync(PackageDefinitionContentInputSchema)({
+      const futureUpper = yield* Schema.decodeUnknownEffect(PackageDefinitionContentInputSchema)({
         ...content,
         amount: '16',
         effectiveAt: '2100-01-02T00:00:00.000Z',
         lower: { count: '2', revision: { resourceRef: ref('package-definition', lowerId), revision: 2 } },
       });
       expect(yield* basis.verify({ content: futureUpper, definitionId: packageId, tenantId })).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects gaps and non-monotonic effective times in the lower owner chain', () =>
+  suite.effect('rejects gaps and non-monotonic effective times in the lower owner chain', () =>
     Effect.gen(function* rejectsInvalidLowerChain() {
       const invalidChains = [
         [lowerRow, { ...lowerRow, effectiveAt: new Date('2100-01-01T00:00:00.000Z'), revision: 3 }],
@@ -177,10 +177,10 @@ describe('Package Content Current basis', () => {
         );
         expect(yield* basis.verify({ content, definitionId: packageId, tenantId })).toBe(false);
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects absent or retired Unit, mismatched conversion, and unverified Set', () =>
+  suite.effect('rejects absent or retired Unit, mismatched conversion, and unverified Set', () =>
     Effect.gen(function* rejectsInvalidBasis() {
       const cases: readonly Overrides[] = [
         { unit: null },
@@ -195,10 +195,10 @@ describe('Package Content Current basis', () => {
       // @ts-expect-error Mock implements only the exercised Drizzle read chain.
       const basis = packageContentBasisForTransaction(transaction({ composition: null }), scope);
       expect(yield* basis.verify({ content: setContent, definitionId: packageId, tenantId })).toBe(false);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('requires an exact Set revision when the target has a Set composition', () =>
+  suite.effect('requires an exact Set revision when the target has a Set composition', () =>
     Effect.gen(function* requiresSetRevision() {
       const basis = packageContentBasisForTransaction(
         // @ts-expect-error Mock implements only the exercised Drizzle read chain.
@@ -206,10 +206,10 @@ describe('Package Content Current basis', () => {
         scope,
       );
       expect(yield* basis.verify({ content, definitionId: packageId, tenantId })).toBe(false);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects stale, inactive, future, or missing Set composition before component proof', () =>
+  suite.effect('rejects stale, inactive, future, or missing Set composition before component proof', () =>
     Effect.gen(function* rejectsUnverifiableSet() {
       const matchingLower = { ...lowerRow, setCompositionResourceId: compositionId, setCompositionRevision: 1 };
       const cases: readonly Overrides[] = [
@@ -233,6 +233,6 @@ describe('Package Content Current basis', () => {
         );
         expect(yield* basis.verify({ content: setContent, definitionId: packageId, tenantId })).toBe(false);
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

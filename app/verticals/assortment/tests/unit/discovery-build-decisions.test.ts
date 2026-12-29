@@ -180,9 +180,10 @@ const fakeTransaction = Effect.fnUntraced(function* makeTransaction(
       return stored.filter(isCurrent(!statement.includes('"effective_from" <=')));
     }),
   );
-  const database = yield* makeWithDefaults().pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+  const pg = yield* Layer.build(
+    scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
   );
+  const database = yield* Effect.provideContext(makeWithDefaults(), pg);
   const transaction: DecisionSetReadTransaction = {
     invoke: (routine, values) => {
       if (routine.name === 'lock_decision_set_fence') {
@@ -230,7 +231,7 @@ it.effect('matches per-Product ordinary decisions and proof identities with only
         }
         const { decisionPurpose, subject, target, trustedContext } = request;
         const result = resolveAssortmentOrdinary(
-          Schema.decodeUnknownSync(Schema.toType(AssortmentOrdinaryResolutionInputSchema))({
+          yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentOrdinaryResolutionInputSchema))({
             candidates: set.candidates,
             completeness: set.completeness,
             decisionPurpose,
@@ -317,7 +318,7 @@ it.effect('rejects build and validity reads without a storefront before touching
 
 const assertInvalidProduct = Effect.fnUntraced(function* checkProduct(resourceId: string, resourceType: string) {
   const { calls, transaction } = yield* fakeTransaction();
-  const productRef = Schema.decodeUnknownSync(CatalogProductRefSchema)(
+  const productRef = yield* Schema.decodeUnknownEffect(CatalogProductRefSchema)(
     ownerRef(catalogModule, resourceType, resourceId),
   );
   const failure = yield* Effect.flip(evaluateGuestBuildBatch(transaction, context(), [{ productRef }]));
@@ -502,25 +503,26 @@ it.effect('reads the storefront candidates without scheduled Bindings and withou
       }),
     );
     const { subject, trustedContext } = context();
-    const sets = yield* Effect.gen(function* transact() {
-      const database = yield* makeWithDefaults();
-      return yield* database.transaction((transaction) =>
-        installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
-          Effect.flatMap((executor) =>
-            readAssortmentGuestVisibilityCandidatesV1(executor, {
-              productRefs: [firstProduct, secondProduct],
-              subject,
-              trustedContext,
-            }),
-          ),
+    const pg = yield* Layer.build(
+      scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
+    );
+    const database = yield* Effect.provideContext(makeWithDefaults(), pg);
+    const sets = yield* database.transaction((transaction) =>
+      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
+        Effect.flatMap((executor) =>
+          readAssortmentGuestVisibilityCandidatesV1(executor, {
+            productRefs: [firstProduct, secondProduct],
+            subject,
+            trustedContext,
+          }),
         ),
-      );
-    }).pipe(Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))));
+      ),
+    );
     // One candidate read and no `lock_decision_set_fence`: browsing never takes the build lock.
     expect(owned).toHaveLength(1);
     const [invocation] = owned;
     expect(invocation?.sql).toContain('"assortment"."read_guest_visibility_candidates"(');
-    const input = Schema.decodeUnknownSync(JsonbParameterSchema)(invocation?.params[2]);
+    const input = yield* Schema.decodeUnknownEffect(JsonbParameterSchema)(invocation?.params[2]);
     expect(input.oid).toBe(jsonbOid);
     // The key is absent, not merely false: only a build asks for scheduled Bindings.
     expect(Object.keys(input.value)).toEqual(['operationTime']);

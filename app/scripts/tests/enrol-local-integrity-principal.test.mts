@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Exit, Layer, Match, Predicate, Redacted, Ref, Schema } from 'effect';
+import { Effect, Exit, Match, Predicate, Redacted, Ref, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -31,34 +31,31 @@ interface Sent {
 }
 
 const shellFor = (tenantId: string, sent: Ref.Ref<readonly Sent[]>) =>
-  Layer.succeed(
-    HttpClient.HttpClient,
-    HttpClient.make((request, url) =>
-      Effect.gen(function* answer() {
-        const body = Match.value(request.body).pipe(
-          Match.tag('Uint8Array', (encoded) => new TextDecoder().decode(encoded.body)),
-          Match.orElse(() => ''),
-        );
-        yield* Ref.update(sent, (all) => [...all, { body, headers: { ...request.headers }, url: url.toString() }]);
-        const signIn = url.pathname.endsWith('/auth/sign-in');
-        return HttpClientResponse.fromWeb(
-          request,
-          Response.json(
-            signIn
-              ? {
-                  identity: {
-                    displayName: 'Local User',
-                    email: input.email,
-                    principalId: LOCAL_DEVELOPMENT_CONTEXT.principalId,
-                    tenantId,
-                  },
-                }
-              : enrollment,
-            signIn ? { headers: { 'set-cookie': 'session=local-session; Path=/; HttpOnly' } } : {},
-          ),
-        );
-      }),
-    ),
+  HttpClient.make((request, url) =>
+    Effect.gen(function* answer() {
+      const body = Match.value(request.body).pipe(
+        Match.tag('Uint8Array', (encoded) => new TextDecoder().decode(encoded.body)),
+        Match.orElse(() => ''),
+      );
+      yield* Ref.update(sent, (all) => [...all, { body, headers: { ...request.headers }, url: url.toString() }]);
+      const signIn = url.pathname.endsWith('/auth/sign-in');
+      return HttpClientResponse.fromWeb(
+        request,
+        Response.json(
+          signIn
+            ? {
+                identity: {
+                  displayName: 'Local User',
+                  email: input.email,
+                  principalId: LOCAL_DEVELOPMENT_CONTEXT.principalId,
+                  tenantId,
+                },
+              }
+            : enrollment,
+          signIn ? { headers: { 'set-cookie': 'session=local-session; Path=/; HttpOnly' } } : {},
+        ),
+      );
+    }),
   );
 
 it.layer(NodeCrypto.layer)('local integrity principal enrollment', (suite) => {
@@ -66,7 +63,7 @@ it.layer(NodeCrypto.layer)('local integrity principal enrollment', (suite) => {
     Effect.gen(function* enrolls() {
       const sent = yield* Ref.make<readonly Sent[]>([]);
       const run = enrolLocalIntegrityPrincipal(input).pipe(
-        Effect.provide(shellFor(LOCAL_DEVELOPMENT_CONTEXT.tenantId, sent)),
+        Effect.provideService(HttpClient.HttpClient, shellFor(LOCAL_DEVELOPMENT_CONTEXT.tenantId, sent)),
       );
       expect(yield* run).toHaveProperty('principalId', enrollment.principalId);
       yield* run;
@@ -92,7 +89,7 @@ it.layer(NodeCrypto.layer)('local integrity principal enrollment', (suite) => {
       const sent = yield* Ref.make<readonly Sent[]>([]);
       const exit = yield* Effect.exit(
         enrolLocalIntegrityPrincipal(input).pipe(
-          Effect.provide(shellFor('75000000-0000-4000-8000-000000000009', sent)),
+          Effect.provideService(HttpClient.HttpClient, shellFor('75000000-0000-4000-8000-000000000009', sent)),
         ),
       );
       expect(Exit.isFailure(exit)).toBe(true);

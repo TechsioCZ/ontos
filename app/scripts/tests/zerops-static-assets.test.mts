@@ -87,29 +87,32 @@ try {
 }
 `;
 
-for (const format of ['cjs', 'esm', 'esm-node']) {
-  for (const mode of ['default', 'optimized']) {
-    it.effect(`preserves ${format} ${mode} asset negotiation, lengths and containment`, () =>
-      Effect.gen(function* verifyStaticAssets() {
-        const result = yield* collectToolingProcess(
-          ChildProcess.make(process.execPath, ['--input-type=module', '--eval', staticAssetsProbe, format, mode], {
-            env: {
-              MODERN_SERVER_IMMUTABLE_ASSETS: mode === 'optimized' ? 'true' : 'false',
-              MODERN_SERVER_PRECOMPRESSED_ASSETS: mode === 'optimized' ? 'false' : 'true',
-              NODE_ENV: 'production',
-            },
-            extendEnv: true,
-            stderr: 'pipe',
-            stdin: 'ignore',
-            stdout: 'pipe',
-          }),
-        );
-        expect(result.status, result.stderr).toBe(0);
-        expect(
-          Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ passed: Schema.Boolean })))(result.stdout)
-            .passed,
-        ).toBe(true);
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    );
+it.layer(NodeServices.layer)((suite) => {
+  for (const format of ['cjs', 'esm', 'esm-node']) {
+    for (const mode of ['default', 'optimized']) {
+      suite.effect(`preserves ${format} ${mode} asset negotiation, lengths and containment`, () =>
+        Effect.gen(function* verifyStaticAssets() {
+          const result = yield* collectToolingProcess(
+            ChildProcess.make(process.execPath, ['--input-type=module', '--eval', staticAssetsProbe, format, mode], {
+              env: {
+                MODERN_SERVER_IMMUTABLE_ASSETS: mode === 'optimized' ? 'true' : 'false',
+                MODERN_SERVER_PRECOMPRESSED_ASSETS: mode === 'optimized' ? 'false' : 'true',
+                NODE_ENV: 'production',
+              },
+              extendEnv: true,
+              stderr: 'pipe',
+              stdin: 'ignore',
+              stdout: 'pipe',
+            }),
+          );
+          expect(result.status, result.stderr).toBe(0);
+          expect(
+            (yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ passed: Schema.Boolean })))(
+              result.stdout,
+            )).passed,
+          ).toBe(true);
+        }),
+      );
+    }
   }
-}
+});

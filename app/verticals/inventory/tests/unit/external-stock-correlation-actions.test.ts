@@ -301,7 +301,7 @@ describe('External Stock Correlation lifecycle Actions', () => {
       });
       const failure = yield* Effect.flip(
         handleEndExternalStockCorrelation(
-          Schema.decodeUnknownSync(EndPayloadSchema)({
+          yield* Schema.decodeUnknownEffect(EndPayloadSchema)({
             ...endPayload,
             correlationRef: establishPayload.correlationRef,
             externalKey: { ...externalKey, namespace: 'different-owner-namespace' },

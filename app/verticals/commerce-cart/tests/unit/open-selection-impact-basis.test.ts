@@ -43,45 +43,47 @@ const refused = (scope: { readonly tenantId: string; readonly trustedStorefrontI
     expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
   });
 
-it.effect('states the token Catalog compares for no open selection, and nothing of any Cart', () =>
-  Effect.gen(function* empty() {
-    yield* admitImpactBasisCaller(request, staff);
-    const revisionToken = yield* impactBasisTokenOf(() => Effect.succeed(page('[]', '7', Option.none())), tenantId);
-    // Catalog (`cartPopulationEvidenceOfPages`) binds the generation and the digest of the joined page digests.
-    expect(revisionToken).toBe(`cart:v2:${tenantId}:7:${digestOfPages('[]')}`);
-    const basis = { revisionToken, tenantId };
-    expect(
-      Schema.decodeUnknownSync(OpenSelectionImpactBasisResponseSchema, { onExcessProperty: 'error' })(basis),
-    ).toEqual(basis);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('states the token Catalog compares for no open selection, and nothing of any Cart', () =>
+    Effect.gen(function* empty() {
+      yield* admitImpactBasisCaller(request, staff);
+      const revisionToken = yield* impactBasisTokenOf(() => Effect.succeed(page('[]', '7', Option.none())), tenantId);
+      // Catalog (`cartPopulationEvidenceOfPages`) binds the generation and the digest of the joined page digests.
+      expect(revisionToken).toBe(`cart:v2:${tenantId}:7:${digestOfPages('[]')}`);
+      const basis = { revisionToken, tenantId };
+      expect(
+        yield* Schema.decodeUnknownEffect(OpenSelectionImpactBasisResponseSchema, { onExcessProperty: 'error' })(basis),
+      ).toEqual(basis);
+    }),
+  );
 
-it.effect('binds every page of the population, at the page size Catalog reads', () =>
-  Effect.gen(function* pages() {
-    const cursor = { cartId: id(5), position: 3 };
-    const asked: unknown[] = [];
-    const revisionToken = yield* impactBasisTokenOf((input) => {
-      asked.push(input);
-      return Effect.succeed(
-        Option.isNone(input.after) ? page('first', '7', Option.some(cursor)) : page('second', '7', Option.none()),
-      );
-    }, tenantId);
-    expect(revisionToken).toBe(`cart:v2:${tenantId}:7:${digestOfPages('first', 'second')}`);
-    expect(asked).toEqual([
-      { after: Option.none(), pageSize: Option.none(), tenantId },
-      { after: Option.some(cursor), pageSize: Option.none(), tenantId },
-    ]);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('binds every page of the population, at the page size Catalog reads', () =>
+    Effect.gen(function* pages() {
+      const cursor = { cartId: id(5), position: 3 };
+      const asked: unknown[] = [];
+      const revisionToken = yield* impactBasisTokenOf((input) => {
+        asked.push(input);
+        return Effect.succeed(
+          Option.isNone(input.after) ? page('first', '7', Option.some(cursor)) : page('second', '7', Option.none()),
+        );
+      }, tenantId);
+      expect(revisionToken).toBe(`cart:v2:${tenantId}:7:${digestOfPages('first', 'second')}`);
+      expect(asked).toEqual([
+        { after: Option.none(), pageSize: Option.none(), tenantId },
+        { after: Option.some(cursor), pageSize: Option.none(), tenantId },
+      ]);
+    }),
+  );
 
-it.effect('reads again when a Cart changes between two pages, and is unavailable when Carts keep changing', () =>
-  Effect.gen(function* changing() {
-    const settled = yield* impactBasisTokenOf(changesFor(3), tenantId);
-    expect(settled).toBe(`cart:v2:${tenantId}:3:${digestOfPages('same', 'same')}`);
-    const failure = yield* Effect.flip(impactBasisTokenOf(changesFor(1000), tenantId));
-    expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('reads again when a Cart changes between two pages, and is unavailable when Carts keep changing', () =>
+    Effect.gen(function* changing() {
+      const settled = yield* impactBasisTokenOf(changesFor(3), tenantId);
+      expect(settled).toBe(`cart:v2:${tenantId}:3:${digestOfPages('same', 'same')}`);
+      const failure = yield* Effect.flip(impactBasisTokenOf(changesFor(1000), tenantId));
+      expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
+    }),
+  );
+});
 
 it.effect("refuses another Tenant's staff this Tenant's basis, and this Tenant's staff the other's", () =>
   Effect.gen(function* otherTenant() {

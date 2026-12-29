@@ -148,56 +148,60 @@ const repeatOnReceipt = (h: Harness, payload: CartRepeatPayload, invocation: str
     )
     .pipe(Effect.provideService(ConfigProvider.ConfigProvider, withKey));
 
-it.live(
-  'resolves each line through the Catalog call, seals the answers, and the Action honours them without a port',
-  () =>
-    Effect.gen(function* resolvedFromCatalog() {
-      const h = yield* harness();
-      yield* h.initialize;
-      const scope = h.principalScope(principalA);
-      const intent = intentOf(h, [lineOf(h, 'l1', 1), lineOf(h, 'l2', 2), lineOf(h, 'l3', 3), lineOf(h, 'l4', 4)]);
-      const asked: string[] = [];
-      const verified = yield* verify(h, intent, scope, asked);
-      expect(verified.status).toBe('VERIFIED');
-      if (verified.status !== 'VERIFIED') {
-        return;
-      }
-      expect(asked).toEqual(['v1', 'v2', 'v3', 'v4']);
-      const result = yield* repeatOnReceipt(
-        h,
-        { candidateReceipt: verified.candidateReceipt, contextRef, intent, scope },
-        randomUUID(),
-      );
-      expect(result.outcome).toBe('CREATED');
-      if (result.outcome !== 'CREATED') {
-        return;
-      }
-      expect(
-        result.lines.map((line) => [line.sourceLineRef, line.outcome, 'reason' in line ? line.reason : '']),
-      ).toEqual([
-        ['l1', 'ADDED', ''],
-        ['l2', 'SKIPPED', 'SELECTION_NOT_EQUIVALENT'],
-        ['l3', 'SKIPPED', 'SELECTION_NOT_EQUIVALENT'],
-        ['l4', 'SKIPPED', 'CURRENT_RULE_UNAVAILABLE'],
-      ]);
-    }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'resolves each line through the Catalog call, seals the answers, and the Action honours them without a port',
+    () =>
+      Effect.gen(function* resolvedFromCatalog() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        const intent = intentOf(h, [lineOf(h, 'l1', 1), lineOf(h, 'l2', 2), lineOf(h, 'l3', 3), lineOf(h, 'l4', 4)]);
+        const asked: string[] = [];
+        const verified = yield* verify(h, intent, scope, asked);
+        expect(verified.status).toBe('VERIFIED');
+        if (verified.status !== 'VERIFIED') {
+          return;
+        }
+        expect(asked).toEqual(['v1', 'v2', 'v3', 'v4']);
+        const result = yield* repeatOnReceipt(
+          h,
+          { candidateReceipt: verified.candidateReceipt, contextRef, intent, scope },
+          randomUUID(),
+        );
+        expect(result.outcome).toBe('CREATED');
+        if (result.outcome !== 'CREATED') {
+          return;
+        }
+        expect(
+          result.lines.map((line) => [line.sourceLineRef, line.outcome, 'reason' in line ? line.reason : '']),
+        ).toEqual([
+          ['l1', 'ADDED', ''],
+          ['l2', 'SKIPPED', 'SELECTION_NOT_EQUIVALENT'],
+          ['l3', 'SKIPPED', 'SELECTION_NOT_EQUIVALENT'],
+          ['l4', 'SKIPPED', 'CURRENT_RULE_UNAVAILABLE'],
+        ]);
+      }),
+  );
 
-it.live('fails closed when Catalog cannot answer, answers for another Tenant, or the record is not a reference', () =>
-  Effect.gen(function* failsClosed() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const malformed: RepeatableLine = { ...lineOf(h, 'l3', 1), historicalSelection: { variant: 1 } };
-    const intent = intentOf(h, [lineOf(h, 'l1', 5), lineOf(h, 'l2', 6), malformed]);
-    const asked: string[] = [];
-    // Nothing resolves, so there is no candidate and no receipt: the repeat is not claimed to be anything.
-    expect(yield* verify(h, intent, scope, asked)).toEqual({ owner: 'CATALOG', status: 'REJECTED' });
-    expect(asked).toEqual(['v5', 'v6']);
-    expect(yield* h.counts).toEqual({ carts: 0 });
-    // Without the receipt and without a port the Action resolves nothing either, and writes no Cart.
-    const refused = yield* Effect.flip(repeatOnReceipt(h, { contextRef, intent, scope }, randomUUID()));
-    expect(refused).toMatchObject({ code: 'cart_authority_unavailable' });
-    expect(yield* h.counts).toEqual({ carts: 0 });
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+  suite.effect(
+    'fails closed when Catalog cannot answer, answers for another Tenant, or the record is not a reference',
+    () =>
+      Effect.gen(function* failsClosed() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        const malformed: RepeatableLine = { ...lineOf(h, 'l3', 1), historicalSelection: { variant: 1 } };
+        const intent = intentOf(h, [lineOf(h, 'l1', 5), lineOf(h, 'l2', 6), malformed]);
+        const asked: string[] = [];
+        // Nothing resolves, so there is no candidate and no receipt: the repeat is not claimed to be anything.
+        expect(yield* verify(h, intent, scope, asked)).toEqual({ owner: 'CATALOG', status: 'REJECTED' });
+        expect(asked).toEqual(['v5', 'v6']);
+        expect(yield* h.counts).toEqual({ carts: 0 });
+        // Without the receipt and without a port the Action resolves nothing either, and writes no Cart.
+        const refused = yield* Effect.flip(repeatOnReceipt(h, { contextRef, intent, scope }, randomUUID()));
+        expect(refused).toMatchObject({ code: 'cart_authority_unavailable' });
+        expect(yield* h.counts).toEqual({ carts: 0 });
+      }),
+  );
+});

@@ -3,7 +3,7 @@ import { FIRST_CONTENT_REVISION_SEQUENCE } from '@app/content-contracts/content-
 import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
 import { eq, sql } from 'drizzle-orm';
 import { DateTime, Deferred, Effect, Fiber, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
 import { contentRevisions, contentVariants } from '../../src/database/schema.ts';
@@ -52,8 +52,44 @@ const saveWithNote = (model: PublicationModel, variant: DraftTarget, title: stri
     })
     .pipe(Effect.map(savedRevision));
 
-describe('exact revision preview on native PostgreSQL', () => {
-  it.live('shows exactly the named revision as a preview, with its note, state and the revision list', () =>
+const pagingScenario = Effect.gen(function* paging() {
+  const model = yield* newModel();
+  const variant = yield* model.variantOf();
+  const ids = yield* Effect.forEach(Array.from({ length: 102 }), () => nextId, { concurrency: 1 });
+  yield* model.database.inTenant(model.tenantId, (transaction) =>
+    Effect.gen(function* manyRevisions() {
+      yield* transaction.insert(contentRevisions).values(
+        ids.map((id, index) => ({
+          authorPrincipalId: principalId,
+          baseRevisionId: index === 0 ? null : (ids[index - 1] ?? null),
+          document: { blocks: [], title: `Revize ${index + 1}` },
+          id,
+          sequence: index + 1,
+          tenantId: model.tenantId,
+          variantId: variant.variantId,
+        })),
+      );
+      yield* transaction
+        .update(contentVariants)
+        .set({ headRevisionId: ids.at(-1) })
+        .where(eq(contentVariants.id, variant.variantId));
+    }),
+  );
+  const [oldest] = ids;
+
+  const first = yield* preview(model, variant, oldest ?? '');
+  const rest = yield* preview(model, variant, oldest ?? '', first.nextRevisionsBeforeSequence);
+
+  expect([first.revisions.length, first.revisions[0]?.sequence, first.nextRevisionsBeforeSequence]).toEqual([
+    100, 102, 3,
+  ]);
+  expect(rest.revisions.map(({ sequence }) => sequence)).toEqual([2, 1]);
+  expect(rest.nextRevisionsBeforeSequence).toBeUndefined();
+  expect(rest.revision.document.title).toBe('Revize 1');
+});
+
+it.layer(nativeServices, { excludeTestServices: true })('exact revision preview on native PostgreSQL', (suite) => {
+  suite.effect('shows exactly the named revision as a preview, with its note, state and the revision list', () =>
     Effect.gen(function* exact() {
       const model = yield* newModel();
       const variant = yield* model.variantOf();
@@ -101,10 +137,10 @@ describe('exact revision preview on native PostgreSQL', () => {
         revision: { document: { title: 'Revize 1' }, revisionId: first.revisionId },
         status: 'PREVIEW',
       });
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('answers from one moment when a save and a publication commit while it reads (review F1)', () =>
+  suite.effect('answers from one moment when a save and a publication commit while it reads (review F1)', () =>
     Effect.gen(function* oneMoment() {
       const model = yield* newModel();
       const variant = yield* model.variantOf();
@@ -143,10 +179,10 @@ describe('exact revision preview on native PostgreSQL', () => {
         revision: { revisionId: first.revisionId },
       });
       expect(shown.revisions.map(({ revisionId }) => revisionId)).toEqual([second, first.revisionId]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('never returns a revision outside the chain of the authorised variant', () =>
+  suite.effect('never returns a revision outside the chain of the authorised variant', () =>
     Effect.gen(function* chain() {
       const model = yield* newModel();
       const page = yield* model.publishedVariant();
@@ -167,48 +203,12 @@ describe('exact revision preview on native PostgreSQL', () => {
 
       expect(refused.every((failure) => Schema.is(ReadHandlerNotFound)(failure))).toBe(true);
       expect(inspect(refused, { depth: 20 })).not.toContain('Zveřejněný text');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('pages a long revision list newest first', () =>
-    Effect.gen(function* paging() {
-      const model = yield* newModel();
-      const variant = yield* model.variantOf();
-      const ids = yield* Effect.forEach(Array.from({ length: 102 }), () => nextId, { concurrency: 1 });
-      yield* model.database.inTenant(model.tenantId, (transaction) =>
-        Effect.gen(function* manyRevisions() {
-          yield* transaction.insert(contentRevisions).values(
-            ids.map((id, index) => ({
-              authorPrincipalId: principalId,
-              baseRevisionId: index === 0 ? null : (ids[index - 1] ?? null),
-              document: { blocks: [], title: `Revize ${index + 1}` },
-              id,
-              sequence: index + 1,
-              tenantId: model.tenantId,
-              variantId: variant.variantId,
-            })),
-          );
-          yield* transaction
-            .update(contentVariants)
-            .set({ headRevisionId: ids.at(-1) })
-            .where(eq(contentVariants.id, variant.variantId));
-        }),
-      );
-      const [oldest] = ids;
+  suite.effect('pages a long revision list newest first', () => pagingScenario);
 
-      const first = yield* preview(model, variant, oldest ?? '');
-      const rest = yield* preview(model, variant, oldest ?? '', first.nextRevisionsBeforeSequence);
-
-      expect([first.revisions.length, first.revisions[0]?.sequence, first.nextRevisionsBeforeSequence]).toEqual([
-        100, 102, 3,
-      ]);
-      expect(rest.revisions.map(({ sequence }) => sequence)).toEqual([2, 1]);
-      expect(rest.nextRevisionsBeforeSequence).toBeUndefined();
-      expect(rest.revision.document.title).toBe('Revize 1');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live('answers unavailable, not another text, for a stored format this release does not know', () =>
+  suite.effect('answers unavailable, not another text, for a stored format this release does not know', () =>
     Effect.gen(function* unknownFormat() {
       const model = yield* newModel();
       const variant = yield* model.variantOf();
@@ -235,12 +235,12 @@ describe('exact revision preview on native PostgreSQL', () => {
 
       expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
       expect(inspect(failure, { depth: 20 })).not.toContain('Budoucí');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });
 
-describe('Content history on native PostgreSQL', () => {
-  it.live('lists publications and selection changes with their Principal, time and position', () =>
+it.layer(nativeServices, { excludeTestServices: true })('Content history on native PostgreSQL', (suite) => {
+  suite.effect('lists publications and selection changes with their Principal, time and position', () =>
     Effect.gen(function* events() {
       const model = yield* newModel();
       const page = yield* model.publishedVariant();
@@ -304,10 +304,10 @@ describe('Content history on native PostgreSQL', () => {
         ),
       ).toEqual([6]);
       expect(Schema.is(ReadHandlerNotFound)(yield* Effect.flip(history(model, yield* nextId)))).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('answers for a Content with more variants than one statement could name one by one', () =>
+  suite.effect('answers for a Content with more variants than one statement could name one by one', () =>
     Effect.gen(function* manyVariants() {
       const model = yield* newModel();
       const variant = yield* model.publishedVariant();
@@ -326,10 +326,10 @@ describe('Content history on native PostgreSQL', () => {
           type: 'SELECTION',
         }),
       ]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('1451-S07 lets a publisher whose answer was lost verify the one effect by owner reads', () =>
+  suite.effect('1451-S07 lets a publisher whose answer was lost verify the one effect by owner reads', () =>
     Effect.gen(function* lost() {
       const model = yield* newModel();
       const variant = yield* model.variantOf();
@@ -352,6 +352,6 @@ describe('Content history on native PostgreSQL', () => {
       expect((yield* model.publish(variant, revisionId, 0, key)).publicationVersion).toBe(1);
       expect(yield* model.publicationsOf(variant.variantId)).toHaveLength(1);
       expect((yield* model.signals).map(({ changePosition }) => changePosition)).toEqual([1]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });

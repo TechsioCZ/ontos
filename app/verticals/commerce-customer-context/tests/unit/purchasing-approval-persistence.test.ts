@@ -61,7 +61,7 @@ it.effect('binds submit to the explicit immutable proposal revision', () =>
     const invocationId = '50000000-0000-4000-8000-000000000001';
     const exit = yield* Effect.exit(
       workflow.forActionInvocation(invocationId).submitRequest(
-        Schema.decodeUnknownSync(SubmitPurchaseApprovalRequestInputSchema)({
+        yield* Schema.decodeUnknownEffect(SubmitPurchaseApprovalRequestInputSchema)({
           counterpartyRef: {
             moduleId: 'party.registry',
             resourceId: 'counterparty-1',
@@ -107,7 +107,7 @@ it.effect('keeps Order reconciliation bound to the exact approval commitment', (
     };
     const workflow = yield* purchasingApprovalWorkflowForScope(invoker, scope);
     const invocationId = '50000000-0000-4000-8000-000000000002';
-    const input = Schema.decodeUnknownSync(ConsumePurchaseApprovalInputSchema)({
+    const input = yield* Schema.decodeUnknownEffect(ConsumePurchaseApprovalInputSchema)({
       commitmentCorrelationId: 'order-attempt-1',
       committedAt: '2026-09-09T13:00:00.000Z',
       counterpartyRef: {
@@ -164,7 +164,7 @@ it.effect('keeps Order reconciliation bound to the exact approval commitment', (
     const unavailable = yield* Effect.flip(workflow.forActionInvocation(invocationId).consume(input));
     expect(unavailable.code).toBe('CURRENT_STATE_INDETERMINATE');
     expect(invokedValues).toBeUndefined();
-    const legacyInput = Schema.decodeUnknownSync(ConsumePurchaseApprovalInputSchema)({
+    const legacyInput = yield* Schema.decodeUnknownEffect(ConsumePurchaseApprovalInputSchema)({
       commitmentCorrelationId: input.commitmentCorrelationId,
       committedAt: '2026-09-09T13:00:00.000Z',
       counterpartyRef: input.counterpartyRef,
@@ -182,8 +182,8 @@ it.effect('keeps Order reconciliation bound to the exact approval commitment', (
     expect(invokedValues?.[0]).toMatchObject({ commitmentCorrelationId: input.commitmentCorrelationId });
     expect(invokedValues?.[0]).not.toHaveProperty('finalCommitmentEvidence');
     expect(invokedValues?.[0]).not.toHaveProperty('finalBinding');
-    const binding = Schema.decodeUnknownSync(PurchaseApprovalFinalBindingSchema)(input.finalBinding);
-    const finalEvidence = Schema.decodeUnknownSync(PurchaseApprovalFinalBindingEvidenceSchema)({
+    const binding = yield* Schema.decodeUnknownEffect(PurchaseApprovalFinalBindingSchema)(input.finalBinding);
+    const finalEvidence = yield* Schema.decodeUnknownEffect(PurchaseApprovalFinalBindingEvidenceSchema)({
       binding,
       observedAt: '2026-09-09T12:59:59.000Z',
       provenance: 'TEST_EXACT_COMMITTED_ORDER',
@@ -228,7 +228,7 @@ it.effect('maps durable idempotency and serialization SQLSTATEs to typed retry o
       principalId: '10000000-0000-4000-8000-000000000003',
       tenantId: '10000000-0000-4000-8000-000000000001',
     };
-    const baseInput = Schema.decodeUnknownSync(SubmitPurchaseApprovalRequestInputSchema)({
+    const baseInput = yield* Schema.decodeUnknownEffect(SubmitPurchaseApprovalRequestInputSchema)({
       counterpartyRef: {
         moduleId: 'party.registry',
         resourceId: 'counterparty-1',
@@ -286,7 +286,7 @@ it.effect('maps stable owner constraints without inspecting sanitized SQL reason
       principalId: '10000000-0000-4000-8000-000000000003',
       tenantId: '10000000-0000-4000-8000-000000000001',
     };
-    const input = Schema.decodeUnknownSync(SubmitPurchaseApprovalRequestInputSchema)({
+    const input = yield* Schema.decodeUnknownEffect(SubmitPurchaseApprovalRequestInputSchema)({
       counterpartyRef: {
         moduleId: 'party.registry',
         resourceId: 'counterparty-1',

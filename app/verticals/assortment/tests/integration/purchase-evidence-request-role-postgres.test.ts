@@ -400,10 +400,12 @@ it.live('decides a signed-in customer only after that customer admitted the cand
       // (d) another digest, another context reference and another Storefront are other admissions
       const otherDigest = claimOf(fixture, claim.scope.holder, 'd'.repeat(64));
       expect(yield* issuePurchaseEligibility({ ...input, claim: otherDigest }, ports)).toEqual(refused);
-      const otherContext = Schema.decodeUnknownSync(PurchasePurposeContextRefSchema)(`ccc:purchase:${'z'.repeat(40)}`);
+      const otherContext = yield* Schema.decodeUnknownEffect(PurchasePurposeContextRefSchema)(
+        `ccc:purchase:${'z'.repeat(40)}`,
+      );
       expect(yield* issuePurchaseEligibility({ ...input, contextRef: otherContext }, ports)).toEqual(refused);
       const otherStorefront = randomUUID();
-      const otherStorefrontClaim = Schema.decodeUnknownSync(PurchasePurposeContextRequestSchema)({
+      const otherStorefrontClaim = yield* Schema.decodeUnknownEffect(PurchasePurposeContextRequestSchema)({
         ...claim,
         scope: { ...claim.scope, storefrontId: otherStorefront },
       });

@@ -136,7 +136,7 @@ describe('use and subject', () => {
 
   it.effect.each(['product', 'variant', 'product-category'])('encodes a %s subject key reversibly', (type) =>
     Effect.gen(function* reversible() {
-      const subject = Schema.decodeUnknownSync(ProductSubjectSchema)(catalogRef(type));
+      const subject = yield* Schema.decodeUnknownEffect(ProductSubjectSchema)(catalogRef(type));
       const key = subjectKeyOf(subject);
       expect(key).toBe(`commerce.catalog.${type}|${resourceId}`);
       expect(yield* subjectOfKey(tenantId, key)).toEqual(Option.some(subject));
@@ -168,7 +168,7 @@ describe('use and subject', () => {
 
   it.effect('uses the empty key for no subject and refuses a malformed one', () =>
     Effect.gen(function* emptyKey() {
-      expect(subjectKeyOf(Schema.decodeUnknownSync(ContentUseSchema)({ useKey: 'home' }).subject)).toBe('');
+      expect(subjectKeyOf((yield* Schema.decodeUnknownEffect(ContentUseSchema)({ useKey: 'home' })).subject)).toBe('');
       expect(yield* subjectOfKey(tenantId, '')).toEqual(Option.none());
       for (const key of ['commerce.catalog.brand|x', `commerce.catalog.product|${resourceId}|x`, 'x']) {
         expect(Result.isFailure(yield* Effect.result(subjectOfKey(tenantId, key))), key).toBe(true);

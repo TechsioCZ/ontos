@@ -261,7 +261,7 @@ const ownerHarness = (outcome: RegistryOutcome, market: MarketAnswer = 'CURRENT'
         return marketAnswer(market, payload, instant);
       }),
     registry: (payload) =>
-      Effect.sync(() => {
+      Effect.gen(function* registry() {
         requests.push(payload);
         if (firstRegistryInstant === '') {
           firstRegistryInstant = payload.effectiveAt;
@@ -298,7 +298,9 @@ const ownerHarness = (outcome: RegistryOutcome, market: MarketAnswer = 'CURRENT'
           },
           UNAVAILABLE: { ...payload, outcome: 'UNAVAILABLE', reason: 'Registry is down', retryable: true },
         } as const;
-        return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)(answers[outcome]);
+        return yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationResponseSchema)(answers[outcome]).pipe(
+          Effect.orDie,
+        );
       }),
   };
   return { assertions, marketRequests, ports, requests };

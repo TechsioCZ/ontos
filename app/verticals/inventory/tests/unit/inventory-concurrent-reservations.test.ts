@@ -214,7 +214,9 @@ describe('Inventory concurrent Reservation creation', () => {
           1,
         )(
           Effect.gen(function* serializedAttempt() {
-            const decodedEffectId = Schema.decodeUnknownSync(ReservationAuthorityEffectIdSchema)(attemptEffectId);
+            const decodedEffectId = yield* Schema.decodeUnknownEffect(ReservationAuthorityEffectIdSchema)(
+              attemptEffectId,
+            );
             const planner = makeReservationAllocationPlanner({
               candidates: {
                 lockCurrentForItem: () =>
@@ -231,33 +233,35 @@ describe('Inventory concurrent Reservation creation', () => {
               makeAllocationId: ({ effectId: id, positionId, purchaseDemandOccurrenceId }) =>
                 Schema.decodeUnknownSync(StockAllocationIdSchema)(`${id}:${purchaseDemandOccurrenceId}:${positionId}`),
             });
-            const requirements = yield* planner.plan(
+            const planned = planner.plan(
               decodedEffectId,
               authority,
               [
-                Schema.decodeUnknownSync(ResolvedCatalogStockDemandSchema)({
+                yield* Schema.decodeUnknownEffect(ResolvedCatalogStockDemandSchema)({
                   ...demand(`occurrence-${attemptEffectId}`, item),
                   quantity: '1',
                 }),
               ],
               context,
             );
-            yield* Ref.update(reservedByPosition, (current) => {
-              const next = new Map(current);
-              for (const allocation of requirements.flatMap(({ allocations }) => allocations)) {
-                next.set(allocation.positionRef.resourceId, allocation.quantity.amount);
-              }
-              return next;
-            });
-            return requirements;
-          }),
-        ).pipe(
-          Effect.match({
-            onFailure: (failure) => ({ failure, ok: false as const }),
-            onSuccess: (requirements) => ({ ok: true as const, requirements }),
+            return yield* planned.pipe(
+              Effect.tap((requirements) =>
+                Ref.update(reservedByPosition, (current) => {
+                  const next = new Map(current);
+                  for (const allocation of requirements.flatMap(({ allocations }) => allocations)) {
+                    next.set(allocation.positionRef.resourceId, allocation.quantity.amount);
+                  }
+                  return next;
+                }),
+              ),
+              Effect.match({
+                onFailure: (failure) => ({ failure, ok: false as const }),
+                onSuccess: (requirements) => ({ ok: true as const, requirements }),
+              }),
+            );
           }),
         );
-      const b2bContext = Schema.decodeUnknownSync(TrustedCurrentCommercePurchasingContextSchema)({
+      const b2bContext = yield* Schema.decodeUnknownEffect(TrustedCurrentCommercePurchasingContextSchema)({
         ...commerceContext,
         channel: 'B2B',
         evidenceRef: 'commerce-context:concurrency:b2b',

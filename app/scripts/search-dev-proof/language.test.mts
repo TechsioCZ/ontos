@@ -14,7 +14,7 @@ import {
 import type { LanguageSwitches } from './language.mts';
 import type { GuestRead } from './outcomes.mts';
 import { answerOf, productHit } from './product-answers.fixture.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The typo and word form checks against scripted Guest answers: the run Product must be a hit with the mechanism Search
@@ -46,7 +46,7 @@ const run = (read: GuestRead, switches: Option.Option<LanguageSwitches>) =>
     );
     const checks = yield* (yield* ProofRecorder).checks;
     return checks.map(({ step, verdict }) => [step, verdict]);
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 /** A storefront whose every answer holds no Product. */
 const noHits: GuestRead = (route) => answerOf(route, []);
@@ -123,7 +123,7 @@ const runFull = (read: GuestRead, switches: Option.Option<LanguageSwitches>) =>
     );
     const checks = yield* (yield* ProofRecorder).checks;
     return checks.map(({ step, verdict }) => [step, verdict]);
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 it.live('passes the full dictionary form when every route names the run Product by morphology', () =>
   Effect.gen(function* fullPasses() {

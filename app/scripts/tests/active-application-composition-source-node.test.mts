@@ -1,5 +1,5 @@
 import { NodeHttpServer } from '@effect/platform-node';
-import { ConfigProvider, Effect, Predicate, Fiber, Layer, Schema } from 'effect';
+import { ConfigProvider, Context, Effect, Fiber, Layer, Predicate, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient, HttpServer, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
@@ -27,15 +27,6 @@ const encodedSnapshot = (revision: string, validUntil = '2030-01-01T00:00:00.000
     revision,
     validUntil: Schema.decodeUnknownSync(Schema.DateTimeUtcFromString)(validUntil),
   });
-const encodedActiveApplicationCompositionSnapshot = (authorityFetch: typeof fetch) =>
-  Effect.suspend(() =>
-    ActiveApplicationCompositionSource.pipe(
-      Effect.flatMap(({ load }) => load),
-      Effect.provide(ActiveApplicationCompositionSourceLive.pipe(Layer.provide(httpClient))),
-      Effect.provideService(FetchHttpClient.Fetch, authorityFetch),
-    ),
-  );
-
 interface SnapshotResponse {
   readonly body: string | Uint8Array<ArrayBuffer> | ReadableStream<Uint8Array>;
   readonly headers?: Readonly<Record<string, string>>;
@@ -58,12 +49,22 @@ const authorityTransport =
   };
 
 const sourceConfiguration = (url: string, token?: string) =>
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN: token,
-      ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: url,
-    }),
+  ConfigProvider.fromUnknown({
+    ONTOS_ACTIVE_APPLICATION_COMPOSITION_READ_TOKEN: token,
+    ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: url,
+  });
+
+const sourceLayer = ActiveApplicationCompositionSourceLive.pipe(Layer.provide(httpClient));
+const openSource = (configuration: ConfigProvider.ConfigProvider, transport: typeof fetch = globalThis.fetch) =>
+  Layer.build(sourceLayer).pipe(
+    Effect.provideService(ConfigProvider.ConfigProvider, configuration),
+    Effect.provideService(FetchHttpClient.Fetch, transport),
+    Effect.map((services) => Context.get(services, ActiveApplicationCompositionSource)),
   );
+const encodedActiveApplicationCompositionSnapshot = (
+  transport: typeof fetch,
+  configuration = sourceConfiguration(authorityUrl),
+) => Effect.scoped(openSource(configuration, transport).pipe(Effect.flatMap(({ load }) => load)));
 
 it.effect('the same long-lived Node consumer reads new snapshot bytes after the bounded cache expires', () =>
   Effect.suspend(() => {
@@ -72,7 +73,7 @@ it.effect('the same long-lived Node consumer reads new snapshot bytes after the 
       Layer.provideMerge(NodeHttpServer.layerTest),
     );
     return Effect.gen(function* runtimePromotion() {
-      const server = yield* HttpServer.HttpServer;
+      const server = Context.get(yield* Layer.build(authorityServer), HttpServer.HttpServer);
       const address = yield* Effect.succeed(server.address).pipe(
         Effect.flatMap((value) =>
           NetAddress.isUnixPathAddress(value)
@@ -82,21 +83,14 @@ it.effect('the same long-lived Node consumer reads new snapshot bytes after the 
       );
       const serverUrl = yield* Effect.fromResult(NetAddress.toUrl(address));
       serverUrl.hostname = '127.0.0.1';
-      const source = yield* ActiveApplicationCompositionSource.pipe(
-        Effect.provide(
-          ActiveApplicationCompositionSourceLive.pipe(
-            Layer.provide(httpClient),
-            Layer.provide(sourceConfiguration(serverUrl.href)),
-          ),
-        ),
-      );
+      const source = yield* openSource(sourceConfiguration(serverUrl.href));
       const read = source.load;
       expect(yield* read).toBe(current);
       current = encodedSnapshot('second');
       expect(yield* read).toBe(encodedSnapshot('first'));
       yield* TestClock.adjust('30 seconds');
       expect(yield* read).toBe(current);
-    }).pipe(Effect.provide(authorityServer));
+    });
   }),
 );
 
@@ -109,33 +103,19 @@ it.live('retains its scoped configuration provider while keeping missing or malf
       expect(new Headers(request?.headers).get('authorization')).toBe(`Bearer ${token}`);
       return { body: encodedSnapshot('retained-provider') };
     });
-    const source = yield* ActiveApplicationCompositionSource.pipe(
-      Effect.provide(
-        ActiveApplicationCompositionSourceLive.pipe(
-          Layer.provide(httpClient),
-          Layer.provide(sourceConfiguration(authorityUrl, token)),
-        ),
-      ),
-      Effect.provideService(FetchHttpClient.Fetch, authorityFetch),
-    );
+    const source = yield* openSource(sourceConfiguration(authorityUrl, token), authorityFetch);
     expect(requests).toBe(0);
-    expect(yield* source.load.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))))).toBe(
-      encodedSnapshot('retained-provider'),
-    );
+    expect(
+      yield* source.load.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({}))),
+    ).toBe(encodedSnapshot('retained-provider'));
     expect(requests).toBe(1);
-    for (const configuration of [
-      ConfigProvider.layer(ConfigProvider.fromUnknown({})),
-      sourceConfiguration('not a URL'),
-    ]) {
-      const unconfigured = yield* ActiveApplicationCompositionSource.pipe(
-        Effect.provide(
-          ActiveApplicationCompositionSourceLive.pipe(Layer.provide(httpClient), Layer.provide(configuration)),
-        ),
-        Effect.provideService(FetchHttpClient.Fetch, authorityFetch),
-      );
+    for (const configuration of [ConfigProvider.fromUnknown({}), sourceConfiguration('not a URL')]) {
+      const unconfigured = yield* openSource(configuration, authorityFetch);
       expect(requests).toBe(1);
       const failure = yield* Effect.flip(
-        unconfigured.load.pipe(Effect.provide(sourceConfiguration(authorityUrl, token))),
+        unconfigured.load.pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, sourceConfiguration(authorityUrl, token)),
+        ),
       );
       expect(Predicate.isTagged(failure, 'ActiveApplicationCompositionSourceReadError')).toBe(true);
       expect(requests).toBe(1);
@@ -151,30 +131,24 @@ it.effect('coalesces concurrent reads and never caches failed or malformed obser
       requests += 1;
       return current;
     });
-    yield* Effect.gen(function* usesOneSourceInstance() {
-      const source = yield* ActiveApplicationCompositionSource;
-      const read = source.load;
-      const concurrent = yield* Effect.all(
-        Array.from({ length: 100 }, () => read),
-        { concurrency: 'unbounded' },
-      );
-      expect(concurrent).toEqual(Array.from({ length: 100 }, () => encodedSnapshot('first')));
-      expect(requests).toBe(1);
-      current = { body: 'unavailable', status: 503 };
-      yield* TestClock.adjust('30 seconds');
-      expect(Predicate.isTagged(yield* Effect.flip(read), 'ActiveApplicationCompositionSourceReadError')).toBe(true);
-      expect(requests).toBe(2);
-      current = { body: '{"not":"an authority observation"}' };
-      expect(Predicate.isTagged(yield* Effect.flip(read), 'ActiveApplicationCompositionSourceReadError')).toBe(true);
-      expect(requests).toBe(3);
-      current = { body: encodedSnapshot('recovered') };
-      expect(yield* read).toBe(current.body);
-      expect(requests).toBe(4);
-    }).pipe(
-      Effect.provide(ActiveApplicationCompositionSourceLive.pipe(Layer.provide(httpClient))),
-      Effect.provide(sourceConfiguration(authorityUrl)),
-      Effect.provideService(FetchHttpClient.Fetch, authorityFetch),
+    const source = yield* openSource(sourceConfiguration(authorityUrl), authorityFetch);
+    const read = source.load;
+    const concurrent = yield* Effect.all(
+      Array.from({ length: 100 }, () => read),
+      { concurrency: 'unbounded' },
     );
+    expect(concurrent).toEqual(Array.from({ length: 100 }, () => encodedSnapshot('first')));
+    expect(requests).toBe(1);
+    current = { body: 'unavailable', status: 503 };
+    yield* TestClock.adjust('30 seconds');
+    expect(Predicate.isTagged(yield* Effect.flip(read), 'ActiveApplicationCompositionSourceReadError')).toBe(true);
+    expect(requests).toBe(2);
+    current = { body: '{"not":"an authority observation"}' };
+    expect(Predicate.isTagged(yield* Effect.flip(read), 'ActiveApplicationCompositionSourceReadError')).toBe(true);
+    expect(requests).toBe(3);
+    current = { body: encodedSnapshot('recovered') };
+    expect(yield* read).toBe(current.body);
+    expect(requests).toBe(4);
   }).pipe(Effect.scoped),
 );
 
@@ -188,21 +162,15 @@ it.effect('caps successful raw caching at the published authority deadline', () 
       requests += 1;
       return { body: current };
     });
-    yield* Effect.gen(function* deadlineBoundSourceInstance() {
-      const source = yield* ActiveApplicationCompositionSource;
-      expect(yield* source.load).toBe(first);
-      current = encodedSnapshot('renewed');
-      yield* TestClock.adjust('999 millis');
-      expect(yield* source.load).toBe(first);
-      expect(requests).toBe(1);
-      yield* TestClock.adjust('1 millis');
-      expect(yield* source.load).toBe(current);
-      expect(requests).toBe(2);
-    }).pipe(
-      Effect.provide(ActiveApplicationCompositionSourceLive.pipe(Layer.provide(httpClient))),
-      Effect.provide(sourceConfiguration(authorityUrl)),
-      Effect.provideService(FetchHttpClient.Fetch, authorityFetch),
-    );
+    const source = yield* openSource(sourceConfiguration(authorityUrl), authorityFetch);
+    expect(yield* source.load).toBe(first);
+    current = encodedSnapshot('renewed');
+    yield* TestClock.adjust('999 millis');
+    expect(yield* source.load).toBe(first);
+    expect(requests).toBe(1);
+    yield* TestClock.adjust('1 millis');
+    expect(yield* source.load).toBe(current);
+    expect(requests).toBe(2);
   }).pipe(Effect.scoped),
 );
 
@@ -225,16 +193,10 @@ it.live('captures many one-byte HTTP fragments without carrying bytes into the n
         }),
       };
     });
-    yield* Effect.gen(function* separateReadAccumulators() {
-      const source = yield* ActiveApplicationCompositionSource;
-      expect(yield* source.load).toBe(current);
-      current = encodedSnapshot('second', ONE_SECOND_AFTER_EPOCH);
-      expect(yield* source.load).toBe(current);
-    }).pipe(
-      Effect.provide(ActiveApplicationCompositionSourceLive.pipe(Layer.provide(httpClient))),
-      Effect.provide(sourceConfiguration(authorityUrl)),
-      Effect.provideService(FetchHttpClient.Fetch, authorityFetch),
-    );
+    const source = yield* openSource(sourceConfiguration(authorityUrl), authorityFetch);
+    expect(yield* source.load).toBe(current);
+    current = encodedSnapshot('second', ONE_SECOND_AFTER_EPOCH);
+    expect(yield* source.load).toBe(current);
   }).pipe(Effect.scoped),
 );
 
@@ -246,9 +208,7 @@ it.live('uses the configured read token and omits the HTTP request from the fail
       body: encodedSnapshot('authorized'),
       status: expected && new Headers(request?.headers).get('authorization') === `Bearer ${token}` ? 200 : 401,
     }));
-    const read = encodedActiveApplicationCompositionSnapshot(authorityFetch).pipe(
-      Effect.provide(sourceConfiguration(authorityUrl, token)),
-    );
+    const read = encodedActiveApplicationCompositionSnapshot(authorityFetch, sourceConfiguration(authorityUrl, token));
     expect(yield* read).toBe(encodedSnapshot('authorized'));
     expected = false;
     const failure = yield* Effect.flip(read);
@@ -268,11 +228,9 @@ it.effect('bounds the complete HTTP body read, including a stalled stream', () =
       }),
     }));
     // The authority body never emits, so the read's own timeout is the only elapsing clock.
-    const fiber = yield* Effect.flip(
-      encodedActiveApplicationCompositionSnapshot(authorityFetch).pipe(
-        Effect.provide(sourceConfiguration(authorityUrl)),
-      ),
-    ).pipe(Effect.forkChild);
+    const fiber = yield* Effect.flip(encodedActiveApplicationCompositionSnapshot(authorityFetch)).pipe(
+      Effect.forkChild,
+    );
     yield* TestClock.adjust('5 seconds');
     const failure = yield* Fiber.join(fiber);
     expect(Predicate.isTagged(failure, 'ActiveApplicationCompositionSourceReadError')).toBe(true);
@@ -298,9 +256,7 @@ it.live('cancels an oversized streaming body and rejects invalid UTF-8', () =>
       }),
     };
     const authorityFetch = authorityTransport(() => current);
-    const read = encodedActiveApplicationCompositionSnapshot(authorityFetch).pipe(
-      Effect.provide(sourceConfiguration(authorityUrl)),
-    );
+    const read = encodedActiveApplicationCompositionSnapshot(authorityFetch);
     expect(Predicate.isTagged(yield* Effect.flip(read), 'ActiveApplicationCompositionSourceReadError')).toBe(true);
     expect(cancelled).toBe(true);
     expect(emitted).toBeLessThanOrEqual(ONTOS_APPLICATION_COMPOSITION_MAX_BYTES + 2 * chunkBytes);
@@ -313,9 +269,7 @@ it.live('rejects unavailable and oversized responses without retaining the previ
   Effect.gen(function* sourceFailures() {
     let current: SnapshotResponse = { body: encodedSnapshot('first') };
     const authorityFetch = authorityTransport(() => current);
-    const read = encodedActiveApplicationCompositionSnapshot(authorityFetch).pipe(
-      Effect.provide(sourceConfiguration(authorityUrl)),
-    );
+    const read = encodedActiveApplicationCompositionSnapshot(authorityFetch);
     expect(yield* read).toBe(current.body);
     current = { body: 'unavailable', status: 503 };
     expect(Predicate.isTagged(yield* Effect.flip(read), 'ActiveApplicationCompositionSourceReadError')).toBe(true);
@@ -333,11 +287,7 @@ it.live('never follows a source redirect', () =>
       expect(request?.cache).toBe('no-store');
       return { body: '', headers: { location: 'https://untrusted.example/active' }, status: 302 };
     });
-    const error = yield* Effect.flip(
-      encodedActiveApplicationCompositionSnapshot(authorityFetch).pipe(
-        Effect.provide(sourceConfiguration(authorityUrl)),
-      ),
-    );
+    const error = yield* Effect.flip(encodedActiveApplicationCompositionSnapshot(authorityFetch));
     expect(Predicate.isTagged(error, 'ActiveApplicationCompositionSourceReadError')).toBe(true);
   }).pipe(Effect.scoped),
 );
@@ -349,11 +299,7 @@ it.live('closes failed-status requests immediately even when their body remains 
       signal = request?.signal;
       return { body: new ReadableStream(), status: 503 };
     });
-    const error = yield* Effect.flip(
-      encodedActiveApplicationCompositionSnapshot(authorityFetch).pipe(
-        Effect.provide(sourceConfiguration(authorityUrl)),
-      ),
-    );
+    const error = yield* Effect.flip(encodedActiveApplicationCompositionSnapshot(authorityFetch));
     expect(Predicate.isTagged(error, 'ActiveApplicationCompositionSourceReadError')).toBe(true);
     expect(signal?.aborted).toBe(true);
   }).pipe(Effect.scoped),
@@ -365,7 +311,7 @@ it.live('layer acquisition is independent of absent, unavailable, and malformed 
     const authorityFetch = authorityTransport(() => current);
     for (const { configuration, response } of [
       {
-        configuration: ConfigProvider.layer(ConfigProvider.fromUnknown({})),
+        configuration: ConfigProvider.fromUnknown({}),
         response: { body: 'unavailable', status: 503 },
       },
       {
@@ -378,21 +324,12 @@ it.live('layer acquisition is independent of absent, unavailable, and malformed 
       },
     ]) {
       current = response;
-      const runtime = ActiveApplicationCompositionConfigLive.pipe(
-        Layer.provide(ActiveApplicationCompositionSourceLive.pipe(Layer.provide(httpClient))),
-        Layer.provide(configuration),
-      );
-      yield* ActiveApplicationCompositionService.pipe(
-        Effect.provide(runtime),
+      const services = yield* Layer.build(ActiveApplicationCompositionConfigLive.pipe(Layer.provide(sourceLayer))).pipe(
+        Effect.provideService(ConfigProvider.ConfigProvider, configuration),
         Effect.provideService(FetchHttpClient.Fetch, authorityFetch),
       );
-      const unavailable = yield* Effect.flip(
-        ActiveApplicationCompositionService.pipe(
-          Effect.flatMap(loadActiveApplicationComposition),
-          Effect.provide(runtime),
-          Effect.provideService(FetchHttpClient.Fetch, authorityFetch),
-        ),
-      );
+      const service = Context.get(services, ActiveApplicationCompositionService);
+      const unavailable = yield* Effect.flip(loadActiveApplicationComposition(service));
       expect(Schema.is(ActiveApplicationCompositionUnavailableError)(unavailable)).toBe(true);
     }
   }).pipe(Effect.scoped),
@@ -413,9 +350,7 @@ it.effect('only accepts a trusted HTTPS or loopback HTTP source URL', () =>
       'https://example.com/active#fragment',
     ]) {
       const error = yield* Effect.flip(
-        encodedActiveApplicationCompositionSnapshot(authorityFetch).pipe(
-          Effect.provide(sourceConfiguration(untrustedUrl)),
-        ),
+        encodedActiveApplicationCompositionSnapshot(authorityFetch, sourceConfiguration(untrustedUrl)),
       );
       expect(Predicate.isTagged(error, 'ActiveApplicationCompositionSourceReadError')).toBe(true);
     }

@@ -1,4 +1,4 @@
-import { describe, expect } from "@rstest/core";
+import { expect } from "@rstest/core";
 import { it } from "effect-rstest";
 import { Effect } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -137,14 +137,10 @@ const context = () =>
 const provided = <A, E>(
   program: Effect.Effect<A, E, HttpClient.HttpClient>,
   owner: ReturnType<typeof backend>,
-) =>
-  program.pipe(
-    Effect.provide(FetchHttpClient.layer),
-    Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-  );
+) => program.pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
 
-describe("fresh authenticated own-order read", () => {
-  it.effect(
+it.layer(FetchHttpClient.layer)("fresh authenticated own-order read", (suite) => {
+  suite.effect(
     "adds public media only for products from the owned order without changing stored lines",
     () =>
       Effect.gen(function* enrichOwnedOrder() {
@@ -176,7 +172,7 @@ describe("fresh authenticated own-order read", () => {
         expect(rejected.orders[0]?.detail?.lines).toEqual(order.lines);
       }),
   );
-  it.effect(
+  suite.effect(
     "derives the subject from native admission and returns compact list data in stored currency",
     () =>
       Effect.gen(function* ownList() {
@@ -230,7 +226,7 @@ describe("fresh authenticated own-order read", () => {
         }
       }),
   );
-  it.effect("returns stored contact and addresses only for an owned requested detail", () =>
+  suite.effect("returns stored contact and addresses only for an owned requested detail", () =>
     Effect.gen(function* ownDetail() {
       const owner = backend();
       const result = yield* provided(
@@ -245,7 +241,7 @@ describe("fresh authenticated own-order read", () => {
       expect(JSON.stringify(result)).not.toContain("partyId");
     }),
   );
-  it.effect("performs no merchandise read for anonymous or foreign-tenant admission", () =>
+  suite.effect("performs no merchandise read for anonymous or foreign-tenant admission", () =>
     Effect.gen(function* identityBeforeOrders() {
       for (const options of [{ anonymous: true }, { foreignTenant: true }]) {
         const owner = backend(options);
@@ -257,7 +253,7 @@ describe("fresh authenticated own-order read", () => {
       }
     }),
   );
-  it.effect("does not substitute staff reads after a denied owner request", () =>
+  suite.effect("does not substitute staff reads after a denied owner request", () =>
     Effect.gen(function* noStaffFallback() {
       const owner = backend({ recordsStatus: 403 });
       const failure = yield* Effect.flip(
@@ -267,7 +263,7 @@ describe("fresh authenticated own-order read", () => {
       expect(owner.reads()).toBe(1);
     }),
   );
-  it.effect("does not query merchandise after the edge refuses the admission relay", () =>
+  suite.effect("does not query merchandise after the edge refuses the admission relay", () =>
     Effect.gen(function* refusedAdmission() {
       const owner = backend({ gatewayStatus: 403 });
       const failure = yield* Effect.flip(
@@ -278,7 +274,7 @@ describe("fresh authenticated own-order read", () => {
       expect(owner.reads()).toBe(0);
     }),
   );
-  it.effect(
+  suite.effect(
     "rejects foreign customers, staff channels, wrong details and unrelated product records",
     () =>
       Effect.gen(function* rejectOwnerScopeViolation() {
@@ -303,7 +299,7 @@ describe("fresh authenticated own-order read", () => {
         }
       }),
   );
-  it.effect("does not convert guest orders by matching contact email", () =>
+  suite.effect("does not convert guest orders by matching contact email", () =>
     Effect.gen(function* noGuestConversion() {
       const { customerAccountId: _subject, ...guestOrder } = order;
       const owner = backend({ orders: [guestOrder] });
@@ -313,7 +309,7 @@ describe("fresh authenticated own-order read", () => {
       expect(failure.state).toBe("unavailable");
     }),
   );
-  it.effect("uses native legacy CZK without fabricating the stored VAT price mode", () =>
+  suite.effect("uses native legacy CZK without fabricating the stored VAT price mode", () =>
     Effect.gen(function* legacyOwnerCurrency() {
       const { market: _market, pricesIncludeVat: _mode, ...legacyOrder } = order;
       const owner = backend({ orders: [legacyOrder] });
@@ -326,7 +322,7 @@ describe("fresh authenticated own-order read", () => {
       expect(result.orders[0]?.pricesIncludeVat).toBeNull();
     }),
   );
-  it.effect("does not invent support for a currency outside the native order contract", () =>
+  suite.effect("does not invent support for a currency outside the native order contract", () =>
     Effect.gen(function* unsupportedStoredCurrency() {
       const owner = backend({ invalidCurrency: true });
       const failure = yield* Effect.flip(
@@ -335,7 +331,7 @@ describe("fresh authenticated own-order read", () => {
       expect(failure.state).toBe("unavailable");
     }),
   );
-  it.effect("keeps pagination and empty detail results honest", () =>
+  suite.effect("keeps pagination and empty detail results honest", () =>
     Effect.gen(function* emptyPages() {
       const owner = backend({ orders: [], total: 50 });
       const page = yield* provided(

@@ -16,7 +16,7 @@ import {
 } from './customers.mts';
 import type { JsonBody } from './http.mts';
 import { signInPerson, signOutPerson, verifyEmail } from './portal.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The customers file of the signed-in storefront checks: read only when private to its owner, decoded through its
@@ -51,10 +51,12 @@ const write = (name: string, content: JsonBody, mode: number) => {
 const config = write('dev.json', { origins: { shell, storefront: shop } }, 0o600);
 const load = (file: string) =>
   Effect.gen(function* loaded() {
-    const customers = yield* loadCustomers(file, shell, config);
+    const customers = yield* loadCustomers(file, shell, config).pipe(
+      Effect.provideContext(yield* Layer.build(NodeServices.layer)),
+    );
     const recorder = yield* ProofRecorder;
     return { checks: yield* recorder.checks, customers, needs: yield* recorder.needsOnDev };
-  }).pipe(Effect.provide(Layer.merge(ProofRecorderLive, NodeServices.layer)));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 it.effect('reports an absent file MISSING with both needs', () =>
   Effect.gen(function* absent() {
@@ -132,10 +134,12 @@ it.effect('only sends credentials to the configured DEV public portal and never 
       return Response.redirect('https://other.invalid/', 307);
     };
     const { authBaseUrl, trustedOrigin } = retailOnly.portal;
+    const client = yield* Layer.build(FetchHttpClient.layer);
     const attempt = (portal: typeof retailOnly.portal) =>
       Effect.gen(function* login() {
         const standalone = yield* setupPortal(shell, config, portal).pipe(
-          Effect.provide(Layer.merge(ProofRecorderLive, NodeServices.layer)),
+          Effect.provideServiceEffect(ProofRecorder, proofRecorder),
+          Effect.provideContext(yield* Layer.build(NodeServices.layer)),
         );
         const { customers } = yield* load(write('destination.json', { ...retailOnly, portal }, 0o600));
         expect(Option.isSome(standalone)).toBe(Option.isSome(customers));
@@ -147,7 +151,7 @@ it.effect('only sends credentials to the configured DEV public portal and never 
           yield* verifyEmail(endpoint, shopper.password);
         }
         return customers;
-      }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, send));
+      }).pipe(Effect.provideContext(client), Effect.provideService(FetchHttpClient.Fetch, send));
     for (const url of [
       authBaseUrl.replace(host, 'other.invalid'),
       authBaseUrl.replace(host, 'user@shell.invalid'),

@@ -118,70 +118,72 @@ const context = <DomainEvents extends DomainEventContractMap = Readonly<Record<s
 });
 
 describe('Product Unit governed Actions', () => {
-  it.effect('captures decoded success once and rolls back when capture fails', () =>
-    Effect.gen(function* captureUnitResult() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const captured: unknown[] = [];
-      const services = {
-        ...context(compositionSnapshot.composition.revision).services,
-        captureResult: (id: string, result: CreateProductUnitResult) =>
-          Effect.sync(() => {
-            captured.push({ id, result });
-          }),
-        create: () =>
-          Effect.succeed({
-            _tag: 'created' as const,
-            ruleRevision: { revision: 1, ...create.rule, unit: create.unitRef },
-            unit: create.unitRef,
-          }),
-      };
-      const harness = yield* makeActionTestHarness({
-        access: 'allowed',
-        ownerRegistration: catalogRegistration,
-        services: [bindActionTestServices(createProductUnitAction, services)],
-      });
-      const request = {
-        payload: create,
-        principal: {
-          authBindingId: '99999999-9999-4999-8999-999999999999',
-          authContextRef: 'better-auth-session:unit-capture',
-          authMethod: 'session' as const,
-          principalId: scope.principalId,
-          tenantId,
-        },
-        registration: createProductUnitAction,
-        transport: { correlationId: 'unit-capture', idempotencyKey: 'unit-capture-once' },
-      };
-      const result = yield* harness.runtime.runAction(request);
-      expect(captured).toEqual([{ id: expect.any(String), result }]);
-      expect(harness.snapshot().committed).toHaveLength(1);
-      yield* harness.runtime.runAction(request).pipe(Effect.flip);
-      expect(captured).toHaveLength(1);
+  it.layer(UnrecordedStaffWritersLive)((suite) => {
+    suite.effect('captures decoded success once and rolls back when capture fails', () =>
+      Effect.gen(function* captureUnitResult() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const captured: unknown[] = [];
+        const services = {
+          ...context(compositionSnapshot.composition.revision).services,
+          captureResult: (id: string, result: CreateProductUnitResult) =>
+            Effect.sync(() => {
+              captured.push({ id, result });
+            }),
+          create: () =>
+            Effect.succeed({
+              _tag: 'created' as const,
+              ruleRevision: { revision: 1, ...create.rule, unit: create.unitRef },
+              unit: create.unitRef,
+            }),
+        };
+        const harness = yield* makeActionTestHarness({
+          access: 'allowed',
+          ownerRegistration: catalogRegistration,
+          services: [bindActionTestServices(createProductUnitAction, services)],
+        });
+        const request = {
+          payload: create,
+          principal: {
+            authBindingId: '99999999-9999-4999-8999-999999999999',
+            authContextRef: 'better-auth-session:unit-capture',
+            authMethod: 'session' as const,
+            principalId: scope.principalId,
+            tenantId,
+          },
+          registration: createProductUnitAction,
+          transport: { correlationId: 'unit-capture', idempotencyKey: 'unit-capture-once' },
+        };
+        const result = yield* harness.runtime.runAction(request);
+        expect(captured).toEqual([{ id: expect.any(String), result }]);
+        expect(harness.snapshot().committed).toHaveLength(1);
+        yield* harness.runtime.runAction(request).pipe(Effect.flip);
+        expect(captured).toHaveLength(1);
 
-      const failed = yield* makeActionTestHarness({
-        access: 'allowed',
-        ownerRegistration: catalogRegistration,
-        services: [
-          bindActionTestServices(createProductUnitAction, {
-            ...services,
-            captureResult: () =>
-              Effect.fail(
-                new ActionTransactionError({
-                  code: 'action_transaction_failed',
-                  reason: 'Catalog result capture failed',
-                }),
-              ),
-          }),
-        ],
-      });
-      const error = yield* failed.runtime.runAction(request).pipe(Effect.flip);
-      expect(error).toMatchObject({ code: 'action_transaction_failed' });
-      expect(failed.snapshot().committed).toHaveLength(0);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+        const failed = yield* makeActionTestHarness({
+          access: 'allowed',
+          ownerRegistration: catalogRegistration,
+          services: [
+            bindActionTestServices(createProductUnitAction, {
+              ...services,
+              captureResult: () =>
+                Effect.fail(
+                  new ActionTransactionError({
+                    code: 'action_transaction_failed',
+                    reason: 'Catalog result capture failed',
+                  }),
+                ),
+            }),
+          ],
+        });
+        const error = yield* failed.runtime.runAction(request).pipe(Effect.flip);
+        expect(error).toMatchObject({ code: 'action_transaction_failed' });
+        expect(failed.snapshot().committed).toHaveLength(0);
+      }),
+    );
+  });
   it('requires tenant-scoped, idempotent, explicitly authorized writes', () => {
     for (const action of [
       createProductUnitAction,
@@ -219,56 +221,58 @@ describe('Product Unit governed Actions', () => {
     ).toThrow();
   });
 
-  it.effect('never reports mutation success without authoritative persistence', () =>
-    Effect.gen(function* unavailableWrites() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const errors = yield* Effect.all([
-        handleCreateProductUnit(create, context(compositionSnapshot.composition.revision)).pipe(Effect.flip),
-        handleReviseProductUnit(
-          revise,
-          context<ProductUnitRevisedDomainEvents>(compositionSnapshot.composition.revision),
-        ).pipe(Effect.flip),
-        handleRetireProductUnit(retire, context(compositionSnapshot.composition.revision)).pipe(Effect.flip),
-        handleSetProductUnitTargetDivisibility(divisibility, context(compositionSnapshot.composition.revision)).pipe(
-          Effect.flip,
-        ),
-      ]);
-      expect(errors.map((error) => error.code)).toEqual([
-        'product_unit_unavailable',
-        'product_unit_unavailable',
-        'product_unit_unavailable',
-        'product_unit_unavailable',
-      ]);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+  it.layer(UnrecordedStaffWritersLive)((suite) => {
+    suite.effect('never reports mutation success without authoritative persistence', () =>
+      Effect.gen(function* unavailableWrites() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const errors = yield* Effect.all([
+          handleCreateProductUnit(create, context(compositionSnapshot.composition.revision)).pipe(Effect.flip),
+          handleReviseProductUnit(
+            revise,
+            context<ProductUnitRevisedDomainEvents>(compositionSnapshot.composition.revision),
+          ).pipe(Effect.flip),
+          handleRetireProductUnit(retire, context(compositionSnapshot.composition.revision)).pipe(Effect.flip),
+          handleSetProductUnitTargetDivisibility(divisibility, context(compositionSnapshot.composition.revision)).pipe(
+            Effect.flip,
+          ),
+        ]);
+        expect(errors.map((error) => error.code)).toEqual([
+          'product_unit_unavailable',
+          'product_unit_unavailable',
+          'product_unit_unavailable',
+          'product_unit_unavailable',
+        ]);
+      }),
+    );
 
-  it.effect('rejects foreign Tenant references before persistence', () =>
-    Effect.gen(function* rejectForeignTenant() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const foreign = Schema.decodeUnknownSync(CreateProductUnitPayloadSchema)({
-        ...create,
-        unitRef: { ...unitRef, tenantId: otherTenantId },
-      });
-      const foreignTarget = Schema.decodeUnknownSync(SetProductUnitTargetDivisibilityPayloadSchema)({
-        ...divisibility,
-        target: { ...divisibility.target, tenantId: otherTenantId },
-      });
-      const error = yield* handleCreateProductUnit(
-        foreign,
-        context(compositionSnapshot.composition.revision, { create: unexpected }),
-      ).pipe(Effect.flip);
-      const targetError = yield* handleSetProductUnitTargetDivisibility(
-        foreignTarget,
-        context(compositionSnapshot.composition.revision, { setTargetDivisibility: unexpected }),
-      ).pipe(Effect.flip);
-      expect(error.code).toBe('product_unit_invalid');
-      expect(targetError.code).toBe('product_unit_invalid');
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+    suite.effect('rejects foreign Tenant references before persistence', () =>
+      Effect.gen(function* rejectForeignTenant() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const foreign = yield* Schema.decodeUnknownEffect(CreateProductUnitPayloadSchema)({
+          ...create,
+          unitRef: { ...unitRef, tenantId: otherTenantId },
+        });
+        const foreignTarget = yield* Schema.decodeUnknownEffect(SetProductUnitTargetDivisibilityPayloadSchema)({
+          ...divisibility,
+          target: { ...divisibility.target, tenantId: otherTenantId },
+        });
+        const error = yield* handleCreateProductUnit(
+          foreign,
+          context(compositionSnapshot.composition.revision, { create: unexpected }),
+        ).pipe(Effect.flip);
+        const targetError = yield* handleSetProductUnitTargetDivisibility(
+          foreignTarget,
+          context(compositionSnapshot.composition.revision, { setTargetDivisibility: unexpected }),
+        ).pipe(Effect.flip);
+        expect(error.code).toBe('product_unit_invalid');
+        expect(targetError.code).toBe('product_unit_invalid');
+      }),
+    );
+  });
 });

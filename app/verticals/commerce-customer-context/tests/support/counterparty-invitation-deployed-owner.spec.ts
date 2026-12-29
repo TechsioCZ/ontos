@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { sql } from 'drizzle-orm';
-import { Effect, Redacted, Schema } from 'effect';
+import { Context, Effect, Layer, Redacted, Schema } from 'effect';
 import { expect } from 'effect-rstest';
 
 import { InvitationClaimProofReferenceSchema } from '../../shared/domain/invitation-contract.ts';
@@ -113,8 +113,9 @@ export const tablesHolding = (scenario: DeployedCounterpartyInvitationOwner, val
 
 export const openedProof = (scenario: DeployedCounterpartyInvitationOwner, row: typeof ProofRowSchema.Type) =>
   Effect.gen(function* open() {
-    const sealer = yield* CounterpartyInvitationProofSealer.pipe(
-      Effect.provide(invitationProofSealerLayer(scenario.sealSecret)),
+    const sealer = Context.get(
+      yield* Layer.build(invitationProofSealerLayer(scenario.sealSecret)),
+      CounterpartyInvitationProofSealer,
     );
     return Redacted.value(
       yield* sealer.open(
@@ -126,14 +127,16 @@ export const openedProof = (scenario: DeployedCounterpartyInvitationOwner, row: 
           invitationId: row.invitation_id,
           issueActionInvocationId: row.issue_action_invocation_id,
           legalEntityId: scenario.realm.legalEntityId,
-          proofReference: Schema.decodeSync(InvitationClaimProofReferenceSchema)(row.proof_reference),
+          proofReference: yield* Schema.decodeEffect(InvitationClaimProofReferenceSchema)(row.proof_reference).pipe(
+            Effect.orDie,
+          ),
           storefrontResourceId: null,
           tenantId: scenario.realm.tenantId,
         },
         row.sealed_delivery_material,
       ),
     );
-  });
+  }).pipe(Effect.scoped);
 
 /**
  * Fails the transaction at the delivery message, and only once it holds the sealed proof: what rolls back is a staged one.

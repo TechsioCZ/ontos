@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { applicationCompositionContentRevision, DATABASE_POOLS } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { Clock, DateTime, Deferred, Duration, Effect, Layer, Option, Ref, Schedule, Schema } from 'effect';
+import { Context, Clock, DateTime, Deferred, Duration, Effect, Layer, Option, Ref, Schedule, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -243,7 +243,7 @@ const fixture = Effect.gen(function* carryOverFixture() {
     transactionId: yield* Schema.decodeUnknownEffect(LegacyCompletionTransactionIdSchema)('native-carry-over-owner'),
   };
   // The legacy owner gate is not under test here; one artificial owner attests absence.
-  const owners = Layer.succeed(LegacyCompletionPublication, {
+  const owners = Context.make(LegacyCompletionPublication, {
     owners: [
       {
         producerModuleKey: 'fixture.owner',
@@ -325,8 +325,8 @@ const fixture = Effect.gen(function* carryOverFixture() {
   return {
     admin,
     authority,
+    context: Context.add(owners, CoreDatabase, admin),
     delivery,
-    layer: Layer.merge(owners, Layer.succeed(CoreDatabase, admin)),
     messageId,
     retiring,
     runtime,
@@ -367,7 +367,7 @@ const expectRefusedPublication = Effect.fn('carryOverRefused')(function* expectR
   next: Release,
 ) {
   const failure = yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
-    Effect.provide(f.layer),
+    Effect.provideContext(f.context),
     Effect.flip,
   );
   expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
@@ -394,7 +394,7 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
         expect(view).toMatchObject({ blockers: 0, outcome: 'carry-over' });
 
         yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
-          Effect.provide(f.layer),
+          Effect.provideContext(f.context),
         );
         expect(yield* authorityRevision(f)).toMatchObject({
           durableWorkAdmission: 'open',
@@ -604,7 +604,7 @@ it.layer(services, { excludeTestServices: true })('a tenant-module delivery back
           yield* Effect.sleep('3 seconds').pipe(Effect.andThen(Deferred.succeed(release, true)), Effect.forkDetach);
         });
         yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, claimBeforePromote).pipe(
-          Effect.provide(f.layer),
+          Effect.provideContext(f.context),
         );
         expect(yield* Ref.get(calls)).toBeGreaterThanOrEqual(2);
         expect(yield* authorityRevision(f)).toMatchObject({

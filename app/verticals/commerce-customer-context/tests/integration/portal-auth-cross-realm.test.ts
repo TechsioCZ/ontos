@@ -17,7 +17,6 @@ import { makeScriptedBoundAccessGate } from '../../../../packages/core-runtime/s
 import { localEmailDeliveryLive } from '../support/local-email-delivery.ts';
 import { eq } from 'drizzle-orm';
 import { Config, Effect, Layer, Redacted } from 'effect';
-import type { Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -113,9 +112,7 @@ interface PortalSession {
 }
 
 /** A real customer session: the account is signed up and signed in through the portal realm. */
-const makePortalSession = Effect.fnUntraced(function* makePortalSession(
-  runtime: Effect.Success<typeof portalRuntime>,
-): Effect.fn.Return<PortalSession, unknown, Scope.Scope> {
+const makePortalSession = Effect.fnUntraced(function* makePortalSession(runtime: Effect.Success<typeof portalRuntime>) {
   const configuration = yield* portalConfiguration;
   const database = yield* acquireOutlivingCleanup(makeCommercePortalAuthDatabase(configuration));
   const email = `cross-realm-customer-${randomUUID()}@example.test`;
@@ -128,14 +125,13 @@ const makePortalSession = Effect.fnUntraced(function* makePortalSession(
       sendVerificationEmail: () => Promise.resolve(),
     },
   });
-  yield* Effect.tryPromise({
-    catch: (cause) => cause,
-    try: async () =>
+  yield* Effect.tryPromise(
+    async () =>
       await auth.api.signUpEmail({
         body: { email, name: 'Cross-realm customer', password: PASSWORD },
         headers: { origin: PORTAL_ORIGIN },
       }),
-  });
+  );
   const rows = yield* database.executor
     .select({ id: portalUser.id })
     .from(portalUser)
@@ -170,7 +166,7 @@ const makePortalSession = Effect.fnUntraced(function* makePortalSession(
       new Error(`The cross-realm customer sign-in did not issue a session (${String(signIn.status)})`),
     );
   }
-  return { cookie: cookieHeader(issued), email, userId: enrolled.id };
+  return { cookie: cookieHeader(issued), email, userId: enrolled.id } satisfies PortalSession;
 });
 
 interface StaffSession {
@@ -185,7 +181,7 @@ interface StaffSession {
 const makeStaffSession = Effect.fnUntraced(function* makeStaffSession(
   authentication: typeof AuthenticationService.Service,
   database: Effect.Success<ReturnType<typeof makeAuthDatabase>>,
-): Effect.fn.Return<StaffSession, unknown, Scope.Scope> {
+) {
   const email = `cross-realm-staff-${randomUUID()}@example.test`;
   const userId = yield* authentication.createFixtureUser(email, 'Cross-realm staff', Redacted.make(PASSWORD));
   yield* Effect.addFinalizer(() =>
@@ -198,7 +194,7 @@ const makeStaffSession = Effect.fnUntraced(function* makeStaffSession(
   if (signedIn.setCookieHeaders.length === 0) {
     return yield* Effect.fail(new Error('The Shell realm issued no staff session cookie'));
   }
-  return { cookie: cookieHeader(signedIn.setCookieHeaders), email };
+  return { cookie: cookieHeader(signedIn.setCookieHeaders), email } satisfies StaffSession;
 });
 
 const shellAuthentication = Effect.fnUntraced(function* shellAuthentication() {

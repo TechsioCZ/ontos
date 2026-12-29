@@ -22,7 +22,7 @@ const STOREFRONT = 'https://second-storefront.example.test';
 describe('a requested verification e-mail that cannot be sent', () => {
   it.effect('is logged without the address, the link or the cause, and the request still succeeds', () => {
     const lines: string[] = [];
-    const capture = Logger.layer([
+    const capture = new Set([
       Logger.make(({ cause, message }) => {
         lines.push(`${String(message)} ${Cause.pretty(cause)}`);
       }),
@@ -53,18 +53,20 @@ describe('a requested verification e-mail that cannot be sent', () => {
         sendVerificationEmail: () => Effect.fail(failure),
       }),
     );
-    return Effect.gen(function* requested() {
-      const resend = yield* makeCommercePortalAuthVerificationResend(unauditedCommercePortalAuthRecorder);
-      yield* resend.request({ email: ADDRESS }, new URL(STOREFRONT));
-      // the send is detached: wait for its line
-      yield* Effect.sync(() => lines.length).pipe(
-        Effect.repeat({ schedule: Schedule.spaced('10 millis'), until: (count) => count > 0 }),
-        Effect.timeout('5 seconds'),
-      );
-      const logged = lines.join('\n');
-      expect(logged).not.toContain(ADDRESS);
-      expect(logged).not.toContain('fictional-token');
-    }).pipe(Effect.provide(ports), Effect.provide(capture), TestClock.withLive);
+    return Effect.flatMap(Layer.build(ports), (context) =>
+      Effect.gen(function* requested() {
+        const resend = yield* makeCommercePortalAuthVerificationResend(unauditedCommercePortalAuthRecorder);
+        yield* resend.request({ email: ADDRESS }, new URL(STOREFRONT));
+        // the send is detached: wait for its line
+        yield* Effect.sync(() => lines.length).pipe(
+          Effect.repeat({ schedule: Schedule.spaced('10 millis'), until: (count) => count > 0 }),
+          Effect.timeout('5 seconds'),
+        );
+        const logged = lines.join('\n');
+        expect(logged).not.toContain(ADDRESS);
+        expect(logged).not.toContain('fictional-token');
+      }).pipe(Effect.provideContext(context)),
+    ).pipe(Effect.provideService(Logger.CurrentLoggers, capture), TestClock.withLive);
   });
 });
 
@@ -96,15 +98,17 @@ describe('a requested verification e-mail for an unverified account', () => {
           }),
       }),
     );
-    return Effect.gen(function* requested() {
-      const resend = yield* makeCommercePortalAuthVerificationResend(unauditedCommercePortalAuthRecorder);
-      yield* resend.request({ email: ADDRESS.toUpperCase() }, new URL(`${STOREFRONT}/overeni-emailu?x=1`));
-      // the send is detached: wait for it
-      yield* Effect.sync(() => sent.length).pipe(
-        Effect.repeat({ schedule: Schedule.spaced('10 millis'), until: (count) => count > 0 }),
-        Effect.timeout('5 seconds'),
-      );
-      expect(sent).toStrictEqual([{ body: { callbackURL: `${STOREFRONT}/`, email: ADDRESS } }]);
-    }).pipe(Effect.provide(ports), TestClock.withLive);
+    return Effect.flatMap(Layer.build(ports), (context) =>
+      Effect.gen(function* requested() {
+        const resend = yield* makeCommercePortalAuthVerificationResend(unauditedCommercePortalAuthRecorder);
+        yield* resend.request({ email: ADDRESS.toUpperCase() }, new URL(`${STOREFRONT}/overeni-emailu?x=1`));
+        // the send is detached: wait for it
+        yield* Effect.sync(() => sent.length).pipe(
+          Effect.repeat({ schedule: Schedule.spaced('10 millis'), until: (count) => count > 0 }),
+          Effect.timeout('5 seconds'),
+        );
+        expect(sent).toStrictEqual([{ body: { callbackURL: `${STOREFRONT}/`, email: ADDRESS } }]);
+      }).pipe(Effect.provideContext(context)),
+    ).pipe(TestClock.withLive);
   });
 });

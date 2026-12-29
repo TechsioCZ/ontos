@@ -1,6 +1,6 @@
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { Effect } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
 import { makeContentActions } from '../support/actions.fixture.ts';
@@ -30,8 +30,8 @@ const publishedAtRevisionTwo = Effect.fnUntraced(function* publishedAtRevisionTw
   return { ...variant, first: first.revisionId, second: second.revisionId };
 });
 
-describe('#1451 draft, publication and withdrawal', () => {
-  it.live('1451-S01 saving revision 3 leaves revision 2 Current and revision 3 unpublished', () =>
+it.layer(nativeServices, { excludeTestServices: true })('#1451 draft, publication and withdrawal', (suite) => {
+  suite.effect('1451-S01 saving revision 3 leaves revision 2 Current and revision 3 unpublished', () =>
     Effect.gen(function* draft() {
       const model = yield* newModel();
       const page = yield* publishedAtRevisionTwo(model);
@@ -50,10 +50,10 @@ describe('#1451 draft, publication and withdrawal', () => {
         publicationVersion: 1,
         publishedRevisionId: page.second,
       });
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('1451-S04 publishing a new Czech revision leaves the German Current revision unchanged', () =>
+  suite.effect('1451-S04 publishing a new Czech revision leaves the German Current revision unchanged', () =>
     Effect.gen(function* otherLanguage() {
       const model = yield* newModel();
       const czech = yield* publishedAtRevisionTwo(model);
@@ -75,10 +75,10 @@ describe('#1451 draft, publication and withdrawal', () => {
           concurrency: 1,
         }),
       ).toEqual(before);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('1451-S05 withdrawal ends public use without republishing revision 1 or losing a revision', () =>
+  suite.effect('1451-S05 withdrawal ends public use without republishing revision 1 or losing a revision', () =>
     Effect.gen(function* withdrawal() {
       const model = yield* newModel();
       const page = yield* publishedAtRevisionTwo(model);
@@ -104,10 +104,10 @@ describe('#1451 draft, publication and withdrawal', () => {
         ['PUBLISHED', page.second],
         ['WITHDRAWN', page.second],
       ]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('1451-S08 publishing the Tenant terms records who published which revision and claims no review', () =>
+  suite.effect('1451-S08 publishing the Tenant terms records who published which revision and claims no review', () =>
     Effect.gen(function* terms() {
       const model = yield* newModel();
       const variant = yield* model.variantOf({ kind: 'LEGAL_PAGE' });
@@ -133,10 +133,10 @@ describe('#1451 draft, publication and withdrawal', () => {
       ]);
       const { audits, events, outbox } = yield* model.actions.evidence;
       expect(inspect([audits, events, outbox], { depth: 20 })).not.toContain('Obchodní podmínky');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('1451-S09 a withdrawn chosen variant is replaced by neither another variant nor an older revision', () =>
+  suite.effect('1451-S09 a withdrawn chosen variant is replaced by neither another variant nor an older revision', () =>
     Effect.gen(function* chosenWithdrawn() {
       const model = yield* newModel();
       const chosen = yield* publishedAtRevisionTwo(model);
@@ -175,10 +175,10 @@ describe('#1451 draft, publication and withdrawal', () => {
         verifier: storefrontAnswers('ELIGIBLE'),
       });
       expect(yield* model.read(verified)).toEqual({ outcome: 'NO_SELECTION' });
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('1451-S10 publishing a revision of an unchosen variant selects nothing', () =>
+  suite.effect('1451-S10 publishing a revision of an unchosen variant selects nothing', () =>
     Effect.gen(function* unchosen() {
       const model = yield* newModel();
       const page = yield* publishedAtRevisionTwo(model);
@@ -189,10 +189,10 @@ describe('#1451 draft, publication and withdrawal', () => {
       expect((yield* model.variantRow(page.variantId))?.publishedRevisionId).toBe(third.revisionId);
       expect(yield* model.selections).toEqual([]);
       expect(yield* model.read({})).toEqual({ outcome: 'NO_SELECTION' });
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('1451-S11 withdrawal while revision 3 is drafted publishes neither revision 3 nor an older one', () =>
+  suite.effect('1451-S11 withdrawal while revision 3 is drafted publishes neither revision 3 nor an older one', () =>
     Effect.gen(function* drafting() {
       const model = yield* newModel();
       const page = yield* publishedAtRevisionTwo(model);
@@ -212,6 +212,6 @@ describe('#1451 draft, publication and withdrawal', () => {
         publicationState: 'WITHDRAWN',
         publishedRevisionId: null,
       });
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });

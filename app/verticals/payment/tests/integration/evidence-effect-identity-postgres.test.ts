@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -37,9 +37,6 @@ import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native
  * Review 3 lens e1 (collect corrections, invariants 2, 5, 6), through the registered
  * `accept-payment-observation` Action on native PostgreSQL. Only failing finding tests are kept.
  */
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* effectIdentityNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -167,10 +164,10 @@ const correct = (
     }),
   );
 
-it.live(
-  '#1151 partial correction re-issued under the same effect key at a full amount is contradicting, not a silent duplicate',
-  () =>
-    native(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1151 partial correction re-issued under the same effect key at a full amount is contradicting, not a silent duplicate',
+    () =>
       Effect.gen(function* sameKeyDifferentAmount() {
         const evidence = yield* scenario();
         const { collect, payment, receipt } = yield* provenCollection(evidence, {
@@ -194,13 +191,11 @@ it.live(
         expect(reissued).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED', interpretation: 'HOLD' });
         expect(yield* evidence.coverage(payment.paymentId)).toBe('Held UNRESOLVED_EVIDENCE');
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1151 keyless receipt then a second keyed charge on the same COLLECT is held, not folded as corroboration',
-  () =>
-    native(
+  suite.effect(
+    '#1151 keyless receipt then a second keyed charge on the same COLLECT is held, not folded as corroboration',
+    () =>
       Effect.gen(function* keylessThenDistinctCharge() {
         const evidence = yield* scenario();
         const { collect, payment } = yield* provenCollection(evidence, {});
@@ -216,36 +211,36 @@ it.live(
         expect(second).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED', interpretation: 'HOLD' });
         expect(yield* evidence.coverage(payment.paymentId)).toBe('Held UNRESOLVED_EVIDENCE');
       }),
-    ),
-);
+  );
 
-it.live('#1151 keyed receipt then a keyless confirmation of the same amount is not proven to be the same effect', () =>
-  native(
-    Effect.gen(function* distinctThenKeyless() {
-      const evidence = yield* scenario();
-      const { collect, payment } = yield* provenCollection(evidence, { economicEffectKey: 'gopay:payment:1' });
-      const keyless = yield* evidence.accept(
-        statement({
-          amount: czk(100_000),
-          factKind: 'COLLECTION_CONFIRMED',
-          operationId: collect.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      // A matching amount alone is insufficient deduplication (#1151).
-      expect(keyless).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED', interpretation: 'HOLD' });
-      expect(yield* evidence.coverage(payment.paymentId)).toBe('Held UNRESOLVED_EVIDENCE');
-      // Governed attachment cannot erase the ambiguity either: the hold stays.
-      expect(
-        yield* failureCodeOf(
-          evidence.decide({
-            caseId: keyless.reconciliationCaseId ?? '',
-            decision: { _tag: 'ATTACH_EVIDENCE', observationId: keyless.observationId },
-            reason: 'Operator attaches the keyless confirmation to the keyed collection',
+  suite.effect(
+    '#1151 keyed receipt then a keyless confirmation of the same amount is not proven to be the same effect',
+    () =>
+      Effect.gen(function* distinctThenKeyless() {
+        const evidence = yield* scenario();
+        const { collect, payment } = yield* provenCollection(evidence, { economicEffectKey: 'gopay:payment:1' });
+        const keyless = yield* evidence.accept(
+          statement({
+            amount: czk(100_000),
+            factKind: 'COLLECTION_CONFIRMED',
+            operationId: collect.operationId,
+            paymentId: payment.paymentId,
           }),
-        ),
-      ).toBe('payment_reconciliation_evidence_not_qualified');
-      expect(yield* evidence.coverage(payment.paymentId)).toBe('Held UNRESOLVED_EVIDENCE');
-    }),
-  ),
-);
+        );
+        // A matching amount alone is insufficient deduplication (#1151).
+        expect(keyless).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED', interpretation: 'HOLD' });
+        expect(yield* evidence.coverage(payment.paymentId)).toBe('Held UNRESOLVED_EVIDENCE');
+        // Governed attachment cannot erase the ambiguity either: the hold stays.
+        expect(
+          yield* failureCodeOf(
+            evidence.decide({
+              caseId: keyless.reconciliationCaseId ?? '',
+              decision: { _tag: 'ATTACH_EVIDENCE', observationId: keyless.observationId },
+              reason: 'Operator attaches the keyless confirmation to the keyed collection',
+            }),
+          ),
+        ).toBe('payment_reconciliation_evidence_not_qualified');
+        expect(yield* evidence.coverage(payment.paymentId)).toBe('Held UNRESOLVED_EVIDENCE');
+      }),
+  );
+});

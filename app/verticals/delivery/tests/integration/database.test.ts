@@ -74,5 +74,5 @@ it.live('forces both scope dimensions and grants only audit insertion', () =>
         .pipe(Effect.flip);
       expect(Option.getOrUndefined(findPostgresFailure(denied))?.code).toBe('42501');
     }
-  }).pipe(Effect.scoped, Effect.provide(Reactivity.layer)),
+  }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
 );

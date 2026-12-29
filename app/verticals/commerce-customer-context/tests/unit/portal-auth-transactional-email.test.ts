@@ -102,14 +102,13 @@ it.effect('propagates injected delivery failure through the Better Auth Promise 
 
   return Effect.gen(function* transactionalEmailFailure() {
     const callbacks = yield* makeCallbacks(delivery);
-    const result = yield* Effect.tryPromise({
-      catch: (cause) => cause,
-      try: () => callbacks.sendVerificationEmail(verificationEmailData),
-    }).pipe(Effect.result);
+    const result = yield* Effect.tryPromise(() => callbacks.sendVerificationEmail(verificationEmailData)).pipe(
+      Effect.result,
+    );
 
     expect(Result.isFailure(result)).toBe(true);
     if (Result.isFailure(result)) {
-      expect(result.failure).toBe(deliveryFailure);
+      expect(result.failure.cause).toBe(deliveryFailure);
     }
     expect(messages).toHaveLength(1);
   });
@@ -141,13 +140,11 @@ it.effect.each(unknownOutcomes)('one callback is one send and surfaces the unkno
       () => callbacks.sendResetPassword(resetPasswordData),
       () => callbacks.sendOTP(otpData),
     ];
-    const results = yield* Effect.forEach(
-      sends,
-      (send) => Effect.tryPromise({ catch: (cause) => cause, try: send }).pipe(Effect.result),
-      { concurrency: 1 },
-    );
+    const results = yield* Effect.forEach(sends, (send) => Effect.tryPromise(send).pipe(Effect.result), {
+      concurrency: 1,
+    });
 
-    expect(results.map((result) => Result.isFailure(result) && result.failure === failure)).toStrictEqual([
+    expect(results.map((result) => Result.isFailure(result) && result.failure.cause === failure)).toStrictEqual([
       true,
       true,
       true,

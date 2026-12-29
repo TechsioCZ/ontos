@@ -89,7 +89,7 @@ const approve = Effect.fn('DurableV2.approve')(function* approve(fixture: Fixtur
     approver: { _tag: 'Principal', principalId: fixture.approverId },
     approverKind: 'human',
     policy: { selfApproval: 'forbidden' },
-    proposalId: Schema.decodeSync(ActionProposalAcceptedSchema.fields.proposalId)(proposalId),
+    proposalId: yield* Schema.decodeEffect(ActionProposalAcceptedSchema.fields.proposalId)(proposalId),
     scopeId: fixture.companyScope,
     tenantId: fixture.tenantId,
   });

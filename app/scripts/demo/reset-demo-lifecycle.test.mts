@@ -112,71 +112,76 @@ const stopDummyOwner = Effect.fn('SalesDemoSignalTest.stopOwnedDummy')(function*
 });
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  it.live(`the actual reset footer ${signal} awaits its detached owner and then removes the real handoff`, () =>
-    Effect.gen(function* signalOwnedResetScope() {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'sales-demo-signal-unit-' });
-      const footer = yield* resetFooter;
-      const runner = yield* spawner.spawn(
-        ChildProcess.make(
-          process.execPath,
-          ['--input-type=module', '-e', driverSource(directory, footer), 'dummy-reset'],
-          {
-            env: { NODE_DISABLE_COMPILE_CACHE: '1', TMPDIR: directory },
-            extendEnv: false,
-            forceKillAfter: '10 seconds',
-            stderr: 'pipe',
-            stdout: 'pipe',
-          },
-        ),
-      );
-      yield* Effect.addFinalizer(() => stopDummyOwner(directory).pipe(Effect.orDie));
-      const stderr = yield* runner.stderr.pipe(Stream.decodeText, Stream.mkString, Effect.forkScoped);
-      yield* waitForFile(`${directory}/ready.json`);
-      const ready = yield* fs
-        .readFileString(`${directory}/ready.json`)
-        .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(readySchema))));
-      expect(ready.pid).not.toBe(runner.pid);
-      const handoffDirectory = path.dirname(ready.fixture);
-      expect(yield* fs.exists(ready.fixture)).toBe(true);
-      const stopping = yield* runner.kill({ forceKillAfter: '10 seconds', killSignal: signal }).pipe(Effect.forkScoped);
-      yield* waitForFile(`${directory}/signalled`);
-      // The child's finalizer is held at a real barrier. Parent exit/cleanup must await it.
-      expect(yield* runner.isRunning).toBe(true);
-      expect(yield* fs.exists(ready.fixture)).toBe(true);
-      expect(yield* fs.exists(`${directory}/later-owner`)).toBe(false);
-      yield* fs.writeFileString(`${directory}/release-owner`, 'release');
-      yield* Fiber.join(stopping).pipe(Effect.timeout('5 seconds'));
-      expect(yield* runner.exitCode).toBe(1);
-      expect(yield* runner.isRunning).toBe(false);
-      expect(yield* fs.readFileString(`${directory}/stopped`)).toBe('{"fixtureExistsAtExit":true}');
-      expect(yield* fs.exists(handoffDirectory)).toBe(false);
-      expect(yield* fs.exists(`${directory}/later-owner`)).toBe(false);
-      const gone = yield* spawner.exitCode(
-        ChildProcess.make(process.execPath, [
-          '-e',
-          `
+  it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+    suite.effect(`the actual reset footer ${signal} awaits its detached owner and then removes the real handoff`, () =>
+      Effect.gen(function* signalOwnedResetScope() {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'sales-demo-signal-unit-' });
+        const footer = yield* resetFooter;
+        const runner = yield* spawner.spawn(
+          ChildProcess.make(
+            process.execPath,
+            ['--input-type=module', '-e', driverSource(directory, footer), 'dummy-reset'],
+            {
+              env: { NODE_DISABLE_COMPILE_CACHE: '1', TMPDIR: directory },
+              extendEnv: false,
+              forceKillAfter: '10 seconds',
+              stderr: 'pipe',
+              stdout: 'pipe',
+            },
+          ),
+        );
+        yield* Effect.addFinalizer(() => stopDummyOwner(directory).pipe(Effect.orDie));
+        const stderr = yield* runner.stderr.pipe(Stream.decodeText, Stream.mkString, Effect.forkScoped);
+        yield* waitForFile(`${directory}/ready.json`);
+        const ready = yield* fs
+          .readFileString(`${directory}/ready.json`)
+          .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(readySchema))));
+        expect(ready.pid).not.toBe(runner.pid);
+        const handoffDirectory = path.dirname(ready.fixture);
+        expect(yield* fs.exists(ready.fixture)).toBe(true);
+        const stopping = yield* runner
+          .kill({ forceKillAfter: '10 seconds', killSignal: signal })
+          .pipe(Effect.forkScoped);
+        yield* waitForFile(`${directory}/signalled`);
+        // The child's finalizer is held at a real barrier. Parent exit/cleanup must await it.
+        expect(yield* runner.isRunning).toBe(true);
+        expect(yield* fs.exists(ready.fixture)).toBe(true);
+        expect(yield* fs.exists(`${directory}/later-owner`)).toBe(false);
+        yield* fs.writeFileString(`${directory}/release-owner`, 'release');
+        yield* Fiber.join(stopping).pipe(Effect.timeout('5 seconds'));
+        expect(yield* runner.exitCode).toBe(1);
+        expect(yield* runner.isRunning).toBe(false);
+        expect(yield* fs.readFileString(`${directory}/stopped`)).toBe('{"fixtureExistsAtExit":true}');
+        expect(yield* fs.exists(handoffDirectory)).toBe(false);
+        expect(yield* fs.exists(`${directory}/later-owner`)).toBe(false);
+        const gone = yield* spawner.exitCode(
+          ChildProcess.make(process.execPath, [
+            '-e',
+            `
         try { process.kill(${ready.pid}, 0); process.exitCode = 1; }
         catch (error) { if (error.code !== 'ESRCH') throw error; }
       `,
-        ]),
-      );
-      expect(gone).toBe(0);
-      expect(yield* Fiber.join(stderr)).not.toContain('Error');
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
+          ]),
+        );
+        expect(gone).toBe(0);
+        expect(yield* Fiber.join(stderr)).not.toContain('Error');
+      }),
+    );
+  });
 }
 
-it.live('the actual footer preserves zero/one exit codes and logs only the safe failure tag', () =>
-  Effect.gen(function* ordinaryFooterResults() {
-    const fs = yield* FileSystem.FileSystem;
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'sales-demo-exit-unit-' });
-    const footer = yield* resetFooter;
-    for (const fails of [false, true]) {
-      const source = `
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('the actual footer preserves zero/one exit codes and logs only the safe failure tag', () =>
+    Effect.gen(function* ordinaryFooterResults() {
+      const fs = yield* FileSystem.FileSystem;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'sales-demo-exit-unit-' });
+      const footer = yield* resetFooter;
+      for (const fails of [false, true]) {
+        const source = `
         import { NodeCrypto, NodeRuntime, NodeServices } from '@effect/platform-node';
         import { Console, Data, Effect, Exit, Layer } from 'effect';
         import { Command } from 'effect/cli';
@@ -188,25 +193,26 @@ it.live('the actual footer preserves zero/one exit codes and logs only the safe 
         );
         ${footer}
       `;
-      const runner = yield* spawner.spawn(
-        ChildProcess.make(process.execPath, ['--input-type=module', '-e', source, 'dummy-reset'], {
-          env: { NODE_DISABLE_COMPILE_CACHE: '1', TMPDIR: directory },
-          extendEnv: false,
-          forceKillAfter: '3 seconds',
-        }),
-      );
-      const [stdout, stderr, code] = yield* Effect.all(
-        [
-          runner.stdout.pipe(Stream.decodeText, Stream.mkString),
-          runner.stderr.pipe(Stream.decodeText, Stream.mkString),
-          runner.exitCode,
-        ],
-        { concurrency: 'unbounded' },
-      ).pipe(Effect.timeout('5 seconds'));
-      expect(code).toBe(fails ? 1 : 0);
-      expect(stdout).toBe('');
-      expect(stderr).toBe(fails ? 'Sales demo reset failed (DummyFailure).\n' : '');
-      expect(stderr).not.toContain('private-diagnostic-control');
-    }
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+        const runner = yield* spawner.spawn(
+          ChildProcess.make(process.execPath, ['--input-type=module', '-e', source, 'dummy-reset'], {
+            env: { NODE_DISABLE_COMPILE_CACHE: '1', TMPDIR: directory },
+            extendEnv: false,
+            forceKillAfter: '3 seconds',
+          }),
+        );
+        const [stdout, stderr, code] = yield* Effect.all(
+          [
+            runner.stdout.pipe(Stream.decodeText, Stream.mkString),
+            runner.stderr.pipe(Stream.decodeText, Stream.mkString),
+            runner.exitCode,
+          ],
+          { concurrency: 'unbounded' },
+        ).pipe(Effect.timeout('5 seconds'));
+        expect(code).toBe(fails ? 1 : 0);
+        expect(stdout).toBe('');
+        expect(stderr).toBe(fails ? 'Sales demo reset failed (DummyFailure).\n' : '');
+        expect(stderr).not.toContain('private-diagnostic-control');
+      }
+    }),
+  );
+});

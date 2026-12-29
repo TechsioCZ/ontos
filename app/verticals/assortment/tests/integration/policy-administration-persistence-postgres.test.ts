@@ -193,7 +193,7 @@ it.live(
         yield* Effect.addFinalizer(() => cleanup().pipe(Effect.orDie));
 
         const stableCode = `acceptance.${tenantId}`;
-        const createRuleInput = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+        const createRuleInput = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
           effect: 'ALLOW',
           provenanceRef: 'acceptance:create-rule',
           purpose: 'PURCHASE',
@@ -210,7 +210,7 @@ it.live(
           stableCode,
         });
         const createInvocation = randomUUID();
-        const createdRule = Schema.decodeUnknownSync(CreateRulePersistenceSuccessSchema)(
+        const createdRule = yield* Schema.decodeUnknownEffect(CreateRulePersistenceSuccessSchema)(
           yield* runRule((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
               ...createRuleInput,
@@ -231,7 +231,7 @@ it.live(
         );
         expect(storedSelectorOwner[0]?.ownerModuleId).toBe('commerce.catalog');
 
-        const replayedRule = Schema.decodeUnknownSync(CreateRulePersistenceSuccessSchema)(
+        const replayedRule = yield* Schema.decodeUnknownEffect(CreateRulePersistenceSuccessSchema)(
           yield* runRule((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, ruleScope).createRule({
               ...createRuleInput,
@@ -260,7 +260,7 @@ it.live(
           resourceType: 'commerce.assortment.stable-rule',
           tenantId,
         } as const;
-        const revisionTwoInput = Schema.decodeUnknownSync(CreateRuleRevisionPayloadSchema)({
+        const revisionTwoInput = yield* Schema.decodeUnknownEffect(CreateRuleRevisionPayloadSchema)({
           effect: 'DENY',
           expectedLatestRevision: 1,
           provenanceRef: 'acceptance:create-revision',
@@ -270,7 +270,7 @@ it.live(
           stableRuleRef,
         });
         const revisionInvocation = randomUUID();
-        const revisionTwo = Schema.decodeUnknownSync(CreateRuleRevisionPersistenceSuccessSchema)(
+        const revisionTwo = yield* Schema.decodeUnknownEffect(CreateRuleRevisionPersistenceSuccessSchema)(
           yield* runRule((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, ruleScope).createRuleRevision({
               ...revisionTwoInput,
@@ -283,7 +283,7 @@ it.live(
         expect(revisionTwo.created).toBe(true);
         expect(revisionTwo.revisionNumber).toBe(2);
 
-        const replayedRevision = Schema.decodeUnknownSync(CreateRuleRevisionPersistenceSuccessSchema)(
+        const replayedRevision = yield* Schema.decodeUnknownEffect(CreateRuleRevisionPersistenceSuccessSchema)(
           yield* runRule((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, ruleScope).createRuleRevision({
               ...revisionTwoInput,
@@ -347,7 +347,7 @@ it.live(
             tenantId,
           },
         };
-        const createBindingInput = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+        const createBindingInput = yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)({
           audience: { kind: 'SHARED' },
           commercialScope,
           effectiveFrom: DateTime.formatIso(at),
@@ -356,7 +356,7 @@ it.live(
           ruleRevisionRef,
         });
         const bindingInvocation = randomUUID();
-        const bindingResult = Schema.decodeUnknownSync(BindingPersistenceSuccessSchema)(
+        const bindingResult = yield* Schema.decodeUnknownEffect(BindingPersistenceSuccessSchema)(
           yield* runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).createBinding({
               ...createBindingInput,
@@ -369,7 +369,7 @@ it.live(
         );
         expect(bindingResult.created).toBe(true);
 
-        const replayedBinding = Schema.decodeUnknownSync(BindingPersistenceSuccessSchema)(
+        const replayedBinding = yield* Schema.decodeUnknownEffect(BindingPersistenceSuccessSchema)(
           yield* runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).createBinding({
               ...createBindingInput,
@@ -407,7 +407,7 @@ it.live(
         } as const;
 
         // What the configuration read answers for this Binding is what a write accepts and stored.
-        const { resource } = Schema.decodeUnknownSync(AssortmentConfigurationRequestSchema)({
+        const { resource } = yield* Schema.decodeUnknownEffect(AssortmentConfigurationRequestSchema)({
           resource: oldBindingRef,
         });
         const { configuration } = yield* runScoped((transaction) =>
@@ -418,14 +418,14 @@ it.live(
         }
         expect(configuration.value.commercialScope).toEqual(commercialScope);
         expect(
-          Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+          (yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)({
             audience: configuration.value.audience,
             commercialScope: configuration.value.commercialScope,
             effectiveFrom: DateTime.formatIso(configuration.value.effectiveFrom),
             provenanceRef: 'acceptance:round-trip',
             reason: 'Write what the configuration read answered',
             ruleRevisionRef: configuration.value.ruleRevision,
-          }).commercialScope,
+          })).commercialScope,
         ).toEqual(createBindingInput.commercialScope);
         const [oldBinding] = yield* admin
           .select()
@@ -441,7 +441,7 @@ it.live(
         }
         const oldBindingBasis = bindingBasisFingerprint(oldBinding);
 
-        const staleEndInput = Schema.decodeUnknownSync(EndApplicabilityBindingPayloadSchema)({
+        const staleEndInput = yield* Schema.decodeUnknownEffect(EndApplicabilityBindingPayloadSchema)({
           applicabilityBindingRef: oldBindingRef,
           effectiveAt: DateTime.formatIso(at),
           expectedBasisFingerprint: '0'.repeat(64),
@@ -459,7 +459,9 @@ it.live(
         );
         expect(staleEnd).toEqual({ kind: 'stale_basis' });
 
-        const validReplacementForAtomicity = Schema.decodeUnknownSync(ReplaceApplicabilityBindingPayloadSchema)({
+        const validReplacementForAtomicity = yield* Schema.decodeUnknownEffect(
+          ReplaceApplicabilityBindingPayloadSchema,
+        )({
           effectiveAt: DateTime.formatIso(later),
           existingBindingRef: oldBindingRef,
           expectedExistingBasisFingerprint: oldBindingBasis,
@@ -504,7 +506,7 @@ it.live(
           );
         expect(oldBindingEndAfterFailure).toBeUndefined();
 
-        const replacementInput = Schema.decodeUnknownSync(ReplaceApplicabilityBindingPayloadSchema)({
+        const replacementInput = yield* Schema.decodeUnknownEffect(ReplaceApplicabilityBindingPayloadSchema)({
           effectiveAt: DateTime.formatIso(later),
           existingBindingRef: oldBindingRef,
           expectedExistingBasisFingerprint: oldBindingBasis,
@@ -516,7 +518,7 @@ it.live(
           reason: 'Replace the acceptance binding atomically',
         });
         const replacementInvocation = randomUUID();
-        const replacement = Schema.decodeUnknownSync(ReplacementPersistenceSuccessSchema)(
+        const replacement = yield* Schema.decodeUnknownEffect(ReplacementPersistenceSuccessSchema)(
           yield* runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).replaceBinding({
               ...replacementInput,
@@ -530,7 +532,7 @@ it.live(
         expect(replacement.replaced).toBe(true);
         expect(replacement.endedBindingId).toBe(oldBindingId);
 
-        const replacementReplay = Schema.decodeUnknownSync(ReplacementPersistenceSuccessSchema)(
+        const replacementReplay = yield* Schema.decodeUnknownEffect(ReplacementPersistenceSuccessSchema)(
           yield* runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).replaceBinding({
               ...replacementInput,
@@ -561,7 +563,7 @@ it.live(
         if (replacementBinding === undefined) {
           throw new Error('Expected the replacement binding row');
         }
-        const endInput = Schema.decodeUnknownSync(EndApplicabilityBindingPayloadSchema)({
+        const endInput = yield* Schema.decodeUnknownEffect(EndApplicabilityBindingPayloadSchema)({
           applicabilityBindingRef: replacementBindingRef,
           effectiveAt: DateTime.formatIso(later),
           expectedBasisFingerprint: bindingBasisFingerprint(replacementBinding),
@@ -569,7 +571,7 @@ it.live(
           reason: 'End the replacement binding',
         });
         const endInvocation = randomUUID();
-        const ended = Schema.decodeUnknownSync(EndPersistenceSuccessSchema)(
+        const ended = yield* Schema.decodeUnknownEffect(EndPersistenceSuccessSchema)(
           yield* runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).endBinding({
               ...endInput,
@@ -581,7 +583,7 @@ it.live(
           ),
         );
         expect(ended.ended).toBe(true);
-        const endedReplay = Schema.decodeUnknownSync(EndPersistenceSuccessSchema)(
+        const endedReplay = yield* Schema.decodeUnknownEffect(EndPersistenceSuccessSchema)(
           yield* runScoped((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, scope).endBinding({
               ...endInput,
@@ -594,7 +596,7 @@ it.live(
         );
         expect(endedReplay.ended).toBe(false);
 
-        const retireInput = Schema.decodeUnknownSync(RetireRulePayloadSchema)({
+        const retireInput = yield* Schema.decodeUnknownEffect(RetireRulePayloadSchema)({
           effectiveAt: DateTime.formatIso(later),
           expectedBasisFingerprint: assortmentMeaningFingerprint({
             latestRevisionId: revisionTwo.ruleRevisionId,
@@ -607,7 +609,7 @@ it.live(
           stableRuleRef,
         });
         const retireInvocation = randomUUID();
-        const retired = Schema.decodeUnknownSync(RetirementPersistenceSuccessSchema)(
+        const retired = yield* Schema.decodeUnknownEffect(RetirementPersistenceSuccessSchema)(
           yield* runRule((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, ruleScope).retireRule({
               ...retireInput,
@@ -618,7 +620,7 @@ it.live(
           ),
         );
         expect(retired.retired).toBe(true);
-        const retiredReplay = Schema.decodeUnknownSync(RetirementPersistenceSuccessSchema)(
+        const retiredReplay = yield* Schema.decodeUnknownEffect(RetirementPersistenceSuccessSchema)(
           yield* runRule((transaction) =>
             assortmentPolicyPersistenceForScope(transaction, ruleScope).retireRule({
               ...retireInput,

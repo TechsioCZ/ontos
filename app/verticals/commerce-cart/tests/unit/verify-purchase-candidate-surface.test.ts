@@ -73,7 +73,7 @@ it('declares the one owner call of the Order commitment context, to Customer Con
 it.effect('relays the storefront workload of the request, and never calls as a registered workload', () =>
   Effect.gen(function* relayedCaller() {
     const callers = [{ kind: 'person' as const, legalEntityScope: 'subject' as const }];
-    const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
       authBindingId: '30000000-0000-4000-8000-000000000001',
       authContextRef: 'storefront-key',
       authMethod: 'api_key',
@@ -90,7 +90,7 @@ it.effect('relays the storefront workload of the request, and never calls as a r
     const workload = yield* selectCaller({ _tag: 'Request', via: 'workload' }, callers, facts);
     expect(workload).toEqual({ kind: 'person', legalEntityScope: 'subject' });
     // The Action of the customer has no call at all: it decides on the receipt.
-    const invocation = Schema.decodeUnknownSync(ExecutionIdentitySchema)({
+    const invocation = yield* Schema.decodeUnknownEffect(ExecutionIdentitySchema)({
       _tag: 'ActionInvocation',
       actionInvocationId: '00000000-0000-4000-8000-0000000000aa',
       actionKey: 'commerce.cart.add-cart-item',

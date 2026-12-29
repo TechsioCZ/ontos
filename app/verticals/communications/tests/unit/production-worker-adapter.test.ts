@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Context, Effect, Layer } from 'effect';
+import { expect, it } from 'effect-rstest';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
 
@@ -24,24 +24,20 @@ const submitThroughProduction = Effect.fn('ProductionWorkerAdapterTest.submit')(
     requests.push(request);
     return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ id: 'provider-message-1' })));
   });
-  const outcome = yield* Effect.gen(function* handoff() {
-    const bound = yield* (yield* MessageHandoff).bind(message);
-    if (bound.kind !== 'BOUND') {
-      return bound.result.outcome;
-    }
-    const { attemptId, intentId, tenantId } = message;
-    return (yield* bound.submit({ attemptId, intentId, tenantId })).outcome;
-  }).pipe(
-    Effect.provide(
+  const handoff = Context.get(
+    yield* Layer.build(
       communicationsWorkerOwnerPortsFrom(variables).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, provider))),
     ),
-    Effect.provide(NodeCrypto.layer),
+    MessageHandoff,
   );
+  const bound = yield* handoff.bind(message);
+  const { attemptId, intentId, tenantId } = message;
+  const { outcome } = bound.kind === 'BOUND' ? yield* bound.submit({ attemptId, intentId, tenantId }) : bound.result;
   return { methods: requests.map(({ method }) => method), outcome };
 });
 
-describe('the production worker is composed with the real Messaging Adapter (#1619)', () => {
-  it.effect('submits one prepared message with exactly one provider request under the deployed sender', () =>
+it.layer(NodeCrypto.layer)('the production worker is composed with the real Messaging Adapter (#1619)', (suite) => {
+  suite.effect('submits one prepared message with exactly one provider request under the deployed sender', () =>
     Effect.gen(function* configured() {
       const submitted = yield* submitThroughProduction(variablesOf(senderOf(preparedSubmissionOf().tenantId)));
 
@@ -54,7 +50,7 @@ describe('the production worker is composed with the real Messaging Adapter (#16
     }),
   );
 
-  it.effect.each([
+  suite.effect.each([
     ['no provider variable', {}, { kind: 'NOT_ATTEMPTED', reason: 'NO_ADAPTER_CONFIGURED' }],
     [
       'an empty sender variable',

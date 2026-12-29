@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Redacted, Schema } from 'effect';
+import { Effect, Layer, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import { previewFixture } from './commerce-search-discovery-preview.spec.mts';
@@ -119,6 +119,7 @@ const fixture = (
   let signatures = 0;
   const input = { ...groupFixture, projectionRevision };
   const activate = Effect.gen(function* runConfiguration() {
+    const actions = yield* Layer.build(Layer.merge(discoveryOwnerActionLayer, SecureRandom.layerWebCrypto));
     const groupsProof = yield* runDiscoveryGroups(input).pipe(
       Effect.provideService(HttpClient.HttpClient, groupClient(false)),
     );
@@ -135,19 +136,12 @@ const fixture = (
       storefrontAppId: appId,
       tenantId,
     };
-    const maximumProof = yield* activateDiscoveryMaximum(access).pipe(
-      Effect.provide(discoveryOwnerActionLayer),
-      provideFetch,
-    );
-    const restoredProof = yield* restoreDiscoveryDefaults({ ...access, maximumProof }).pipe(
-      Effect.provide(discoveryOwnerActionLayer),
-      provideFetch,
-    );
-    const configurationProof = yield* activateDiscoveryProductsOnly({ ...access, restoredProof }).pipe(
-      Effect.provide([discoveryOwnerActionLayer, SecureRandom.layerWebCrypto]),
-      provideFetch,
-    );
-    return { access, configurationProof, groupsProof, maximumProof, restoredProof };
+    return yield* Effect.gen(function* activatePolicies() {
+      const maximumProof = yield* activateDiscoveryMaximum(access);
+      const restoredProof = yield* restoreDiscoveryDefaults({ ...access, maximumProof });
+      const configurationProof = yield* activateDiscoveryProductsOnly({ ...access, restoredProof });
+      return { access, configurationProof, groupsProof, maximumProof, restoredProof };
+    }).pipe(Effect.provideContext(actions), provideFetch);
   });
   const products = ({ configurationProof, groupsProof }: Effect.Success<typeof activate>) =>
     runDiscoveryProductsOnly({ ...input, configurationProof, groupsProof }).pipe(
@@ -193,7 +187,7 @@ export const exerciseRefusal = (deployment?: string, projectionRevision?: string
       ...access,
       configurationProof,
       definitionRef,
-    }).pipe(Effect.provide(discoveryOwnerActionLayer), provideFetch);
+    }).pipe(Effect.provideContext(yield* Layer.build(discoveryOwnerActionLayer)), provideFetch);
     const policyIsolationProof = yield* verifyDiscoveryPolicyIsolation({
       ...input,
       configurationProof,

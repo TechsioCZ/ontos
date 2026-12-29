@@ -280,7 +280,7 @@ describe('Outcome matrix (#1724)', () => {
  * The matrix agrees with the feed layer: an owner answer that stops the output in the projection is one the matrix does
  * not treat as a confirmed item omission, and a confirmed absence withholds one offer in both.
  */
-describe('Outcome matrix against the offer projection of the feed layer', () => {
+it.layer(digestLayer)('Outcome matrix against the offer projection of the feed layer', (suite) => {
   const selection = selectionOf();
   const answers = [
     ['Absent', absent('CATALOG'), { _tag: 'MandatoryConfirmedMissing', omission: 'SAFE' }],
@@ -289,9 +289,9 @@ describe('Outcome matrix against the offer projection of the feed layer', () => 
   ] as const;
 
   for (const [name, answer, situation] of answers) {
-    it.effect(`treats ${name} as the feed layer does`, () =>
+    suite.effect(`treats ${name} as the feed layer does`, () =>
       Effect.gen(function* treat() {
-        const exit = yield* Effect.exit(resolveFact('PRICE', answer, selection).pipe(Effect.provide(digestLayer)));
+        const exit = yield* Effect.exit(resolveFact('PRICE', answer, selection));
         expect(Exit.isFailure(exit)).toBe(true);
         const impact = impactOf(situation);
         if (name === 'Absent') {

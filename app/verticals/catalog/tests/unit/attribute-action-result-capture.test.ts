@@ -1,8 +1,8 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
-import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Layer, Effect, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
 
 import {
   getActionDecodedSuccessHook,
@@ -113,8 +113,8 @@ const failedSnapshotTransaction = {
   }),
 };
 
-describe('Attribute Action result capture', () => {
-  it.effect('stores each decoded result with its exact Action identity in the supplied transaction', () =>
+it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))('Attribute Action result capture', (suite) => {
+  suite.effect('stores each decoded result with its exact Action identity in the supplied transaction', () =>
     Effect.gen(function* capturesResults() {
       const rows: (typeof catalogResultSnapshots.$inferInsert)[] = [];
       const transaction = snapshotTransaction(rows);
@@ -131,12 +131,10 @@ describe('Attribute Action result capture', () => {
         expect(rows.at(-1)).toMatchObject({ actionKey: `commerce.catalog.${name}`, schemaVersion: 1 });
       }
       expect(rows).toHaveLength(cases.length);
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    }),
   );
 
-  it.effect('aborts decoded success when snapshot storage fails', () =>
+  suite.effect('aborts decoded success when snapshot storage fails', () =>
     Effect.gen(function* rejectsStorageFailure() {
       const transaction = failedSnapshotTransaction;
       // @ts-expect-error Focused mock implements only the failing snapshot insert chain.
@@ -149,8 +147,6 @@ describe('Attribute Action result capture', () => {
         );
         expect(failure).toMatchObject({ code: 'action_transaction_failed' });
       }
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    }),
   );
 });

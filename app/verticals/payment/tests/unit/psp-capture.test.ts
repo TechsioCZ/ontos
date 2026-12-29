@@ -252,6 +252,7 @@ const capture = Effect.fn('PspCaptureTest.capture')(function* capture(
     ...options,
     services: [bindActionTestServices(captureProviderNotificationAction, owner)],
   });
+  const services = yield* Layer.build(Layer.merge(AdaptersRequirement, RouteScopeNamespaceRegistryLive));
   const exit = yield* harness.runtime
     .runAction({
       payload,
@@ -259,7 +260,7 @@ const capture = Effect.fn('PspCaptureTest.capture')(function* capture(
       registration: captureProviderNotificationAction,
       transport: { correlationId: 'payment-psp-capture-unit', idempotencyKey: 'capture-unit-1' },
     })
-    .pipe(Effect.provide(Layer.merge(AdaptersRequirement, RouteScopeNamespaceRegistryLive)), Effect.exit);
+    .pipe(Effect.provideContext(services), Effect.exit);
   return { exit, snapshot: harness.snapshot() };
 });
 type CaptureOutcome = Effect.Success<ReturnType<typeof capture>>;
@@ -465,7 +466,7 @@ describe('#1157 / #1153 owner recheck of the provider binding route', () => {
     Effect.gen(function* mismatchedBinding() {
       const otherRoute: BoundProviderBindingRoute = {
         ...bindingRoute,
-        bindingId: Schema.decodeUnknownSync(GatewayExecutionTargetSchema.fields.bindingId)(OTHER_BINDING_ID),
+        bindingId: yield* Schema.decodeUnknownEffect(GatewayExecutionTargetSchema.fields.bindingId)(OTHER_BINDING_ID),
         providerAccountRef: `pab_${'b'.repeat(32)}`,
       };
       const cases = [
@@ -490,8 +491,8 @@ describe('#1157 / #1153 owner recheck of the provider binding route', () => {
         // The routed binding is found, but the resolver answers a different binding.
         {
           owner: {
-            target: Schema.decodeUnknownSync(GatewayExecutionTargetSchema)({
-              ...Schema.encodeSync(GatewayExecutionTargetSchema)(target),
+            target: yield* Schema.decodeUnknownEffect(GatewayExecutionTargetSchema)({
+              ...(yield* Schema.encodeEffect(GatewayExecutionTargetSchema)(target)),
               bindingId: OTHER_BINDING_ID,
             }),
           },

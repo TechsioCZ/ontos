@@ -107,12 +107,12 @@ const fakeSteps = () => {
     seen,
     steps: {
       identify: (entry: IntakeCrmClient, taken: ReadonlySet<string>, crmClients: readonly IntakeCrmClient[]) =>
-        Effect.sync(() => {
+        Effect.gen(function* identify() {
           seen.push({ crmClients, taken: [...taken] });
           const sameIco = sameIcoClientCustomer(
             entry,
             crmClients,
-            Schema.decodeSync(Schema.Array(RegistryCustomerSchema))(
+            yield* Schema.decodeEffect(Schema.Array(RegistryCustomerSchema))(
               created.map((partyId) => ({
                 companyId: null,
                 counterpartyId: `cp-${partyId}`,
@@ -120,7 +120,7 @@ const fakeSteps = () => {
                 partyId,
                 status: 'ACTIVE',
               })),
-            ),
+            ).pipe(Effect.orDie),
           );
           if (sameIco !== undefined) {
             return Option.some(verifiedParty({ counterpartyId: sameIco.counterpartyId, partyId: sameIco.partyId }));

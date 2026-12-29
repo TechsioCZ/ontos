@@ -1,5 +1,5 @@
 // @rstest-environment happy-dom
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
 import { ProductIdSchema } from '@app/merchandise-storefront-contracts/merchandise-model';
 import { afterEach, expect, it } from 'effect-rstest';
 import { settle, unmountAll } from '@app/admin-ui/testing/module-ui';
@@ -67,6 +67,7 @@ const render = (
   overrides: Partial<ProductImageGalleryViewProps> = {},
 ) =>
   Effect.gen(function* renderGallery() {
+    yield* Layer.build(mediaNetwork);
     unmountAll();
     yield* pinTestDocument;
     yield* mountInRoute(
@@ -79,7 +80,7 @@ const render = (
         onRemove: constVoid,
         onRetry: constVoid,
         onUndo: constVoid,
-        productId: Schema.decodeSync(ProductIdSchema)('product-1'),
+        productId: yield* Schema.decodeEffect(ProductIdSchema)('product-1'),
         productName: 'Šroub M8',
         state,
         ...overrides,
@@ -91,7 +92,7 @@ const render = (
       },
     );
     return new XMLSerializer().serializeToString(document.body);
-  }).pipe(Effect.provide(mediaNetwork));
+  });
 
 const visibleText = (markup: string) => markup.replaceAll(/<[^<>]+>/gu, ' ');
 

@@ -1,6 +1,6 @@
 import { releaseGate } from '@app/storefront-foundation/bff';
 import type { StorefrontDeploymentProfile } from '@app/storefront-foundation/host';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 
 import { czechHost, profile as multilingual } from './url-world.ts';
 import type { World } from './url-world.ts';
@@ -37,7 +37,7 @@ export const receive = (
       profile: deployment,
       reads: () => Effect.succeed('VIEW'),
       request: { headers, method, rawPath, rawQuery: query },
-    }).pipe(Effect.provide(served.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(served.layer)));
     if (decision.kind !== 'ANSWER') {
       return { body: null, headers: [], kind: decision.kind, status: null } satisfies Received;
     }

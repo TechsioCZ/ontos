@@ -2,7 +2,7 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { normalizePhone, PartyContactPointsResponseSchema, PartyDetailResponseSchema } from '@app/party-registry/api';
 import { Array as EffectArray, ConfigProvider, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { TestClock } from 'effect/testing';
+
 import { expect, it } from 'effect-rstest';
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import { commercePortalAuthPlatformCryptoLive } from '../../api/portal-auth/deployment.ts';
@@ -145,13 +145,12 @@ it.effect('preserves the exact owner destination, authorization, cookie and requ
       requests.push(new Request(input, init));
       return Promise.resolve(Response.json(request));
     };
-    yield* Effect.gen(function* useNativeProfileClients() {
-      expect(yield* readCustomerOwnProfileWithAuthorization()).toEqual(request);
-      expect(yield* updateCustomerOwnProfileWithAuthorization(request)).toEqual(request);
-    }).pipe(
-      Effect.provide(makeCustomerOwnProfileClientLayer(context)),
-      Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
-    );
+    yield* Effect.flatMap(Layer.build(makeCustomerOwnProfileClientLayer(context)), (clients) =>
+      Effect.gen(function* useNativeProfileClients() {
+        expect(yield* readCustomerOwnProfileWithAuthorization()).toEqual(request);
+        expect(yield* updateCustomerOwnProfileWithAuthorization(request)).toEqual(request);
+      }).pipe(Effect.provideContext(clients)),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch));
     expect(requests.map((sent) => sent.method)).toEqual(['GET', 'POST']);
     for (const sent of requests) {
       expect(sent.url).toBe(
@@ -253,27 +252,29 @@ it('uses the public Party normalization for Czech national and international pho
   expect(normalizePhone('+49 151 23456789').lookupValue).toBe('+4915123456789');
 });
 
-it.effect('rejects a changed name plus an invalid phone before acquiring any native write credential', () =>
-  Effect.gen(function* rejectInvalidPhoneBeforeCommands() {
-    const party = yield* detail;
-    const contacts = yield* Schema.decodeUnknownEffect(PartyContactPointsResponseSchema)({ items: [] });
-    const profile = yield* Effect.fromResult(projectCustomerOwnProfile(party, contacts));
-    for (const phone of ['123456', 'not-a-phone', '---', '+000123456']) {
-      // Run the real updater without a gateway service/configuration or command doubles. A name
-      // command attempted first would fail as 503; invalid phone intent must instead fail as 400.
-      const problem = yield* Effect.flip(
-        updateCustomerPartyProfile(
-          negativeOwnerScope(party.party.partyRef.resourceId, 'invalid-profile-phone'),
-          { ...profile, displayName: 'Must not be committed', phone },
-          { profile },
-        ),
-      );
-      expect(problem.status).toBe(400);
-      expect(problem.code).toBe('invalid_request');
-      expect(Option.getOrUndefined(party.party.displayName ?? Option.none())).toBe('Customer Name');
-    }
-  }).pipe(Effect.provide(TestClock.layer()), Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+it.layer(commercePortalAuthPlatformCryptoLive)((suite) => {
+  suite.effect('rejects a changed name plus an invalid phone before acquiring any native write credential', () =>
+    Effect.gen(function* rejectInvalidPhoneBeforeCommands() {
+      const party = yield* detail;
+      const contacts = yield* Schema.decodeUnknownEffect(PartyContactPointsResponseSchema)({ items: [] });
+      const profile = yield* Effect.fromResult(projectCustomerOwnProfile(party, contacts));
+      for (const phone of ['123456', 'not-a-phone', '---', '+000123456']) {
+        // Run the real updater without a gateway service/configuration or command doubles. A name
+        // command attempted first would fail as 503; invalid phone intent must instead fail as 400.
+        const problem = yield* Effect.flip(
+          updateCustomerPartyProfile(
+            negativeOwnerScope(party.party.partyRef.resourceId, 'invalid-profile-phone'),
+            { ...profile, displayName: 'Must not be committed', phone },
+            { profile },
+          ),
+        );
+        expect(problem.status).toBe(400);
+        expect(problem.code).toBe('invalid_request');
+        expect(Option.getOrUndefined(party.party.displayName ?? Option.none())).toBe('Customer Name');
+      }
+    }),
+  );
+});
 
 it('serves the own profile as a storefront-client read and Action only, never a person, agent or Party parameter', () => {
   expect(customerOwnProfileRead.descriptor.entrypoint).toMatchObject({
@@ -338,36 +339,41 @@ it.effect('refuses redacted owner fields rather than projecting empty editable v
     expect(Result.isSuccess(emptyKnown) && emptyKnown.success.displayName === '').toBe(true);
   }),
 );
-it.effect('does not dispatch a profile change without verified source provenance', () =>
-  Effect.gen(function* missingSourceProvenance() {
-    const party = yield* detail;
-    const profile = yield* Effect.fromResult(projectCustomerOwnProfile(party, { items: [] }));
-    const requests: Request[] = [];
-    const fakeFetch: typeof fetch = (target, init) => {
-      requests.push(new Request(target, init));
-      return Promise.resolve(Response.json({}, { status: 500 }));
-    };
-    const problem = yield* updateCustomerPartyProfile(
-      negativeOwnerScope(party.party.partyRef.resourceId, 'missing-source-provenance'),
-      { ...profile, displayName: 'Changed Name' },
-      { profile },
-    ).pipe(
-      Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
-      Effect.provide(
-        Layer.merge(
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown({
-              ONTOS_SHELL_GATEWAY_BASE_URL: 'https://profile-shell.example.test/shell-super-app-api',
-            }),
-          ),
-          Layer.effectDiscard(
-            holdTestModuleCredentials({ 'commerce-customer-context': 'profile-negative-module-key' }),
+it.layer(commercePortalAuthPlatformCryptoLive)((suite) => {
+  suite.effect('does not dispatch a profile change without verified source provenance', () =>
+    Effect.gen(function* missingSourceProvenance() {
+      const party = yield* detail;
+      const profile = yield* Effect.fromResult(projectCustomerOwnProfile(party, { items: [] }));
+      const requests: Request[] = [];
+      const fakeFetch: typeof fetch = (target, init) => {
+        requests.push(new Request(target, init));
+        return Promise.resolve(Response.json({}, { status: 500 }));
+      };
+      const problem = yield* Effect.flatMap(
+        Layer.build(
+          Layer.merge(
+            ConfigProvider.layer(
+              ConfigProvider.fromUnknown({
+                ONTOS_SHELL_GATEWAY_BASE_URL: 'https://profile-shell.example.test/shell-super-app-api',
+              }),
+            ),
+            Layer.effectDiscard(
+              holdTestModuleCredentials({ 'commerce-customer-context': 'profile-negative-module-key' }),
+            ),
           ),
         ),
-      ),
-      Effect.flip,
-    );
-    expect(problem.status).toBe(503);
-    expect(requests).toEqual([]);
-  }).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+        (context) =>
+          Effect.provideContext(
+            updateCustomerPartyProfile(
+              negativeOwnerScope(party.party.partyRef.resourceId, 'missing-source-provenance'),
+              { ...profile, displayName: 'Changed Name' },
+              { profile },
+            ).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch)),
+            context,
+          ),
+      ).pipe(Effect.flip);
+      expect(problem.status).toBe(503);
+      expect(requests).toEqual([]);
+    }),
+  );
+});

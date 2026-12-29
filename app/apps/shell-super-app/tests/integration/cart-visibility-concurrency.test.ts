@@ -47,7 +47,7 @@ const composed = {
 };
 
 const appRoot = new URL('../../../../', import.meta.url).pathname;
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
+
 const ALLOWED = new Set([200, 409, 412]);
 
 interface Race {
@@ -215,19 +215,19 @@ const concurrency = withAccessAdminCase((accessCase: AccessAdminCase) =>
         JSON.stringify({ observed: context.observed, problems }, undefined, 2),
       );
       expect(problems, 'every section of the proof held').toEqual([]);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'the composed Cart concurrency proofs',
-  (suite) => {
-    describe('first add', () => {
-      suite.effect(
-        'gives one OPEN Cart and no lost or doubled add for overlapping first adds of one scope',
-        () => concurrency,
-        1_800_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('the composed Cart concurrency proofs', (suite) => {
+  describe('first add', () => {
+    suite.effect(
+      'gives one OPEN Cart and no lost or doubled add for overlapping first adds of one scope',
+      () => concurrency,
+      1_800_000,
+    );
+  });
+});

@@ -1,5 +1,5 @@
 import { expect, it } from 'effect-rstest';
-import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { ReadHandlerNotFound } from '@app/core-runtime';
 import { PaymentTermCanonicalSemanticsSchema } from '../../shared/domain/payment-term.ts';
@@ -187,7 +187,7 @@ it.effect('attaches create, correction, and reconciliation outbox messages to th
         description: active.description,
         name: active.name,
         reason: provenance.reason,
-        semantics: Schema.decodeUnknownSync(PaymentTermCanonicalSemanticsSchema)(active.semantics),
+        semantics: yield* Schema.decodeUnknownEffect(PaymentTermCanonicalSemanticsSchema)(active.semantics),
       },
       {
         actionInvocationId: provenance.actionInvocationId,
@@ -720,16 +720,14 @@ it.effect('requires a server-owned gateway credential for production affected-us
         kind: 'VERIFIED' as const,
       });
     }).pipe(
-      Effect.provide(
-        Layer.succeed(CustomerContextGatewayCredentialService, {
-          issue: () =>
-            Effect.succeed({
-              baseUrl: new URL('http://commerce-customer-context.test/commerce-customer-context-api'),
-              compositionRevision: 'a'.repeat(64),
-              credential: Redacted.make('Bearer server-issued'),
-            }),
-        }),
-      ),
+      Effect.provideService(CustomerContextGatewayCredentialService, {
+        issue: () =>
+          Effect.succeed({
+            baseUrl: new URL('http://commerce-customer-context.test/commerce-customer-context-api'),
+            compositionRevision: 'a'.repeat(64),
+            credential: Redacted.make('Bearer server-issued'),
+          }),
+      }),
     );
     yield* authority.verifyRetirementGovernance({
       claimedAssessment: retirementPayload.affectedUseAssessment,

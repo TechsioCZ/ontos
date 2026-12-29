@@ -408,7 +408,7 @@ const seedForeignCounterparty = Effect.fn(function* seedForeignCounterparty(worl
     addressId: address.addressId,
     counterpartyId: profile.counterpartyId,
     counterpartyProfileId: profile.profileId,
-    grantId: Schema.decodeUnknownSync(GrantSchema)(grant).grantId,
+    grantId: (yield* Schema.decodeUnknownEffect(GrantSchema)(grant)).grantId,
     principalId,
   };
 });
@@ -526,40 +526,40 @@ const refusesEveryPublishedRoute = Effect.fn(function* refusesEveryPublishedRout
   return followed;
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'refusals of the published Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'refuses every published route to a caller without its token, Channel, session, key or subject',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* storefrontRefusals() {
-              const shellLog: string[] = [];
-              yield* captureShellLog(shellLog);
-              const world = yield* makeWorld(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
-                },
-                // Privacy serves the customer's own Consent routes, so their refusals are its own too.
-                { paymentTerms: true, privacy: true, routeDeadlineMillis: 60_000 },
-              );
-              const followed = yield* refusesEveryPublishedRoute(world);
-              const logs = yield* logsOf(world, shellLog);
-              for (const request of followed) {
-                expectRouteRecorded(logs, request);
-              }
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('refusals of the published Commerce Storefront API', (suite) => {
+  suite.effect(
+    'refuses every published route to a caller without its token, Channel, session, key or subject',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* storefrontRefusals() {
+            const shellLog: string[] = [];
+            yield* captureShellLog(shellLog);
+            const world = yield* makeWorld(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              // Privacy serves the customer's own Consent routes, so their refusals are its own too.
+              { paymentTerms: true, privacy: true, routeDeadlineMillis: 60_000 },
+            );
+            const followed = yield* refusesEveryPublishedRoute(world);
+            const logs = yield* logsOf(world, shellLog);
+            for (const request of followed) {
+              expectRouteRecorded(logs, request);
+            }
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});

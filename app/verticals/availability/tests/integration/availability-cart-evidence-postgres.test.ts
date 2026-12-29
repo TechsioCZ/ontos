@@ -69,20 +69,6 @@ import {
 
 class AdminSql extends Context.Service<AdminSql, PgClient.PgClient>()('AvailabilityCartEvidenceTests/AdminSql') {}
 const envPath = new URL('../../../../.env', import.meta.url).pathname;
-const runtimeClientLive = Layer.unwrap(
-  loadDatabaseConnectionPair({ envPath }).pipe(
-    Effect.map((pair) => PgClient.layer({ maxConnections: 4, url: Redacted.make(pair.runtime.connectionString) })),
-  ),
-);
-const adminClientLive = Layer.effect(
-  AdminSql,
-  loadDatabaseConnectionPair({ envPath }).pipe(
-    Effect.flatMap((pair) => PgClient.makeClient({ url: Redacted.make(pair.admin.connectionString) })),
-  ),
-);
-const testLive = Layer.mergeAll(runtimeClientLive, adminClientLive, NodeCrypto.layer).pipe(
-  Layer.provide(Reactivity.layer),
-);
 const relations = defineRelations({ cartEvidenceBindings });
 
 const uuid = (n: number) => `10000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
@@ -181,17 +167,18 @@ const verifierOf =
     return Effect.succeed(Option.some(verifiedFor({ claim: request, contextRef: ref })));
   };
 
-const stockPorts = (owner: ReturnType<typeof ownerOf>) =>
-  Layer.mergeAll(
-    Layer.succeed(AvailabilityConsumerOwner, owner),
-    availabilityConsumerCurrentnessLive.pipe(Layer.provide(Layer.succeed(AvailabilityConsumerOwner, owner))),
-  );
-
 /** One decision over scripted owners: what the Read binds to the declared calls of the real owners. */
 const decideWith =
   (input: AvailabilityEvaluationInput, owner = ownerOf(input)) =>
   (request: Parameters<typeof availabilityConsumerContractService>[0]) =>
-    availabilityConsumerContractService(request, scope).pipe(Effect.provide(stockPorts(owner)));
+    Effect.scoped(
+      Effect.gen(function* decide() {
+        const ports = yield* Layer.build(
+          availabilityConsumerCurrentnessLive.pipe(Layer.provideMerge(Layer.succeed(AvailabilityConsumerOwner, owner))),
+        );
+        return yield* availabilityConsumerContractService(request, scope).pipe(Effect.provideContext(ports));
+      }),
+    );
 
 const operational = (tenantId: string = scope.tenantId): OperationalScope => ({
   ...scope,
@@ -299,8 +286,15 @@ const decidedFor =
     });
 
 const harness = Effect.gen(function* makeHarness() {
-  const database = yield* databaseOf;
-  const admin = yield* AdminSql;
+  const pair = yield* loadDatabaseConnectionPair({ envPath });
+  const clients = yield* Layer.build(
+    Layer.merge(
+      PgClient.layer({ maxConnections: 4, url: Redacted.make(pair.runtime.connectionString) }),
+      Layer.effect(AdminSql, PgClient.makeClient({ url: Redacted.make(pair.admin.connectionString) })),
+    ).pipe(Layer.provide(Reactivity.layer)),
+  );
+  const database = yield* databaseOf.pipe(Effect.provideContext(clients));
+  const admin = Context.get(clients, AdminSql);
   /** The customer's own admission of this context's candidate, through the real admission Read. */
   const admit = (context: AvailabilityPurchaseContext, as: OperationalScope) =>
     runAdmitPurchaseCandidate(
@@ -400,297 +394,6 @@ const prepareWithOutage = (
     },
   });
 
-for (const name of ['Guest', 'Retail', 'Counterparty'] as const) {
-  it.live(`binds the five acceptance rows through the issue and verify Reads for a ${name} (#1954)`, () =>
-    Effect.gen(function* acceptanceRows() {
-      const h = yield* harness;
-      const context = contextOf(holders[name], digestOf(['Guest', 'Retail', 'Counterparty'].indexOf(name) + 1));
-      const before = yield* h.rows;
-      // 5 coverable, 4 held, +1: the whole 5 fits
-      const fits = cartInput('5', '5');
-      const fitting = yield* h.prepare(fits, ['4', '1'], context);
-      expect(fitting.currentDecision.outcome).toBe('AVAILABLE');
-      expect(fitting.currentDecision.useBoundary.kind).toBe('CART_PREPARATION');
-      expect(fitting.cartEvidence).toMatchObject({ candidateDigest: context.claim.candidateDigest });
-      // the binding keeps the purchasing context Customer Context stated for the holder, never a display context
-      const [kept] = yield* h.admin<{
-        readonly request: {
-          readonly purchasingContext: {
-            readonly contextVerification: { readonly request: { readonly actor: { readonly kind: string } } };
-          };
-        };
-        readonly subject_kind: string;
-      }>`select request, subject_kind from availability.cart_evidence_bindings where cart_evidence_binding_id = ${(fitting.cartEvidence?.evidenceRef ?? '').slice('availability:cart:'.length)}::uuid`;
-      expect(kept?.request.purchasingContext.contextVerification.request.actor.kind).toBe(
-        name === 'Guest' ? 'GUEST' : 'AUTHENTICATED_CUSTOMER',
-      );
-      expect(kept?.subject_kind).toBe(subjectKindOf[name]);
-      const current = yield* h.verify(fitting.cartEvidence?.evidenceRef ?? '', context, fits);
-      expect(current).toMatchObject({ outcome: 'AVAILABLE', status: 'CURRENT' });
-      // 5 coverable, 4 held, +3: refused as 7 (the held 4 stays the Cart's), and the refusal is bound too
-      const over = cartInput('5', '7');
-      const refusing = yield* h.prepare(over, ['4', '3'], context);
-      expect(refusing.currentDecision.outcome).toBe('UNAVAILABLE');
-      expect(refusing.currentDecision.quantity.amount).toBe('7');
-      expect(yield* h.verify(refusing.cartEvidence?.evidenceRef ?? '', context, over)).toMatchObject({
-        outcome: 'UNAVAILABLE',
-        status: 'CURRENT',
-      });
-      // 5 coverable, nothing held, +6: refused, no partial quantity is offered
-      const first = cartInput('5', '6');
-      const refusedFirst = yield* h.prepare(first, ['6'], context);
-      expect(refusedFirst.currentDecision.outcome).toBe('UNAVAILABLE');
-      expect(refusedFirst.currentDecision.quantity.amount).toBe('6');
-      // stock cannot be verified, nothing held, +1: INDETERMINATE and nothing is bound, never a fabricated shortage
-      const unknown = cartInput('5', '1');
-      const unverifiable = yield* prepareWithOutage(h, unknown, context);
-      expect(unverifiable.currentDecision.outcome).toBe('INDETERMINATE');
-      expect(unverifiable.currentDecision.reasons).toEqual(['SOURCE_UNAVAILABLE']);
-      expect(unverifiable.cartEvidence).toBeUndefined();
-      // 2 coverable, 4 held, nothing added: the held 4 is kept and now known UNAVAILABLE, while the evidence that
-      // said AVAILABLE at 5 no longer verifies against 2
-      const held = cartInput('2', '4');
-      const keptHeld = yield* h.prepare(held, ['4'], context);
-      expect(keptHeld.currentDecision.outcome).toBe('UNAVAILABLE');
-      expect(keptHeld.currentDecision.quantity.amount).toBe('4');
-      expect(keptHeld.currentDecision.reservationProof).toBe('NOT_PROVIDED');
-      const earlier = cartInput('5', '4');
-      const wasFitting = yield* h.prepare(earlier, ['4'], context);
-      expect(wasFitting.currentDecision.outcome).toBe('AVAILABLE');
-      expect(yield* h.verify(wasFitting.cartEvidence?.evidenceRef ?? '', context, held)).toEqual({ status: 'STALE' });
-      // five bindings were issued (the unverifiable row issued none) and no other row of any kind was written
-      expect((yield* h.rows) - before).toBe(5);
-    }).pipe(Effect.provide(testLive)),
-  );
-}
-
-for (const name of ['Guest', 'Retail', 'Counterparty'] as const) {
-  it.live(`binds and verifies a checkout submission for exactly its own use for a ${name} (#2148)`, () =>
-    Effect.gen(function* checkoutSubmission() {
-      const h = yield* harness;
-      const context = contextOf(
-        holders[name],
-        digestOf(['Guest', 'Retail', 'Counterparty'].indexOf(name) + 41),
-        'READ',
-      );
-      // Two independent occurrences of 3 against 5 coverable: the summed 6 is refused for the submission, and bound so.
-      const over = cartInput('5', '6', 'CHECKOUT_SUBMISSION');
-      const refused = yield* h.prepare(over, ['3', '3'], context, { use: 'CHECKOUT_SUBMISSION' });
-      expect(refused.currentDecision).toMatchObject({
-        authority: 'CURRENT_EXACT_USE',
-        currentness: 'OWNER_VERIFIED_CURRENT',
-        outcome: 'UNAVAILABLE',
-        quantity: { amount: '6' },
-        reservationProof: 'NOT_PROVIDED',
-        useBoundary: { kind: 'CHECKOUT_SUBMISSION' },
-      });
-      expect(yield* h.verify(refused.cartEvidence?.evidenceRef ?? '', context, over)).toMatchObject({
-        outcome: 'UNAVAILABLE',
-        requestedUse: 'CHECKOUT_SUBMISSION',
-        status: 'CURRENT',
-      });
-      // Corrected to 3 + 2: the summed 5 is AVAILABLE for the submission and the evidence states that use.
-      const fits = cartInput('5', '5', 'CHECKOUT_SUBMISSION');
-      const fitting = yield* h.prepare(fits, ['3', '2'], context, { use: 'CHECKOUT_SUBMISSION' });
-      expect(fitting.currentDecision.outcome).toBe('AVAILABLE');
-      expect(fitting.currentDecision.useBoundary.kind).toBe('CHECKOUT_SUBMISSION');
-      const [kept] = yield* h.admin<{
-        readonly request: { readonly preparation: { readonly requestedUse?: string } };
-      }>`select request from availability.cart_evidence_bindings where cart_evidence_binding_id = ${(fitting.cartEvidence?.evidenceRef ?? '').slice('availability:cart:'.length)}::uuid`;
-      expect(kept?.request.preparation.requestedUse).toBe('CHECKOUT_SUBMISSION');
-      expect(yield* h.verify(fitting.cartEvidence?.evidenceRef ?? '', context, fits)).toMatchObject({
-        outcome: 'AVAILABLE',
-        quantity: { amount: '5' },
-        requestedUse: 'CHECKOUT_SUBMISSION',
-        status: 'CURRENT',
-      });
-      // The last unit gone before the submission: the earlier AVAILABLE no longer verifies, nothing was reserved.
-      expect(
-        yield* h.verify(fitting.cartEvidence?.evidenceRef ?? '', context, cartInput('4', '5', 'CHECKOUT_SUBMISSION')),
-      ).toEqual({ status: 'STALE' });
-      // A Cart preparation of the same candidate is evidence of the preparation only, and says so.
-      const prepared = cartInput('5', '5');
-      const preparation = yield* h.prepare(prepared, ['3', '2'], context);
-      expect(yield* h.verify(preparation.cartEvidence?.evidenceRef ?? '', context, prepared)).toMatchObject({
-        outcome: 'AVAILABLE',
-        requestedUse: 'CART_PREPARATION',
-        status: 'CURRENT',
-      });
-      // A source outage is INDETERMINATE for the submission and binds nothing: no shortage is made up.
-      const outage = yield* h.prepare(fits, ['3', '2'], context, {
-        owner: {
-          ...ownerOf(fits),
-          readCurrent: () => Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
-        },
-        use: 'CHECKOUT_SUBMISSION',
-      });
-      expect(outage.currentDecision.outcome).toBe('INDETERMINATE');
-      expect(outage.cartEvidence).toBeUndefined();
-    }).pipe(Effect.provide(testLive)),
-  );
-}
-
-it.live('refuses a reference of another candidate, operation, holder or Tenant and one that has ended (#1954)', () =>
-  Effect.gen(function* bindingChecks() {
-    const h = yield* harness;
-    const input = cartInput('5', '5');
-    const context = contextOf(holders.Retail, digestOf(1001));
-    const issued = yield* h.prepare(input, ['4', '1'], context);
-    const evidenceRef = issued.cartEvidence?.evidenceRef ?? '';
-    expect(yield* h.verify(evidenceRef, context, input)).toMatchObject({ status: 'CURRENT' });
-    // the Retail reference presented for another candidate
-    const another = contextOf(holders.Retail, digestOf(1002));
-    expect(yield* h.verify(evidenceRef, another, input)).toEqual({ reason: 'CANDIDATE', status: 'MISMATCH' });
-    // the same candidate digest asked for another operation
-    expect(yield* h.verify(evidenceRef, contextOf(holders.Retail, digestOf(1001), 'READ'), input)).toEqual({
-      reason: 'OPERATION',
-      status: 'MISMATCH',
-    });
-    // another context reference is another context digest: what was issued is not that context's
-    const otherContext = Schema.decodeUnknownSync(AvailabilityPurchaseContextSchema)({
-      claim: context.claim,
-      contextRef: `ccc:purchase:${'y'.repeat(40)}`,
-    });
-    expect(yield* h.verify(evidenceRef, otherContext, input)).toEqual({ reason: 'CONTEXT', status: 'MISMATCH' });
-    // a claim of another Storefront than the one the operation carries is refused before the binding is read
-    const otherStorefront = Schema.decodeUnknownSync(AvailabilityPurchaseContextSchema)({
-      claim: { ...context.claim, scope: { ...context.claim.scope, storefrontId: uuid(8) } },
-      contextRef,
-    });
-    expect(yield* h.verify(evidenceRef, otherStorefront, input)).toEqual({ reason: 'CONTEXT', status: 'MISMATCH' });
-    // a Counterparty Buyer, and a Guest, cannot use what was issued to the Retail Customer
-    for (const stranger of [holders.Counterparty, holders.Guest]) {
-      expect(yield* h.verify(evidenceRef, contextOf(stranger, digestOf(1001)), input)).toEqual({
-        reason: 'SUBJECT',
-        status: 'MISMATCH',
-      });
-    }
-    // another Tenant sees nothing of it: row security hides the binding
-    const otherTenant = uuid(77);
-    const foreign = contextOf(holders.Retail, digestOf(1001), 'PREPARE', otherTenant);
-    expect(
-      yield* h.verify(evidenceRef, foreign, input, { where: relayedBy('commerce-cart', otherTenant) }),
-    ).toMatchObject({
-      status: 'MISMATCH',
-    });
-    // only the Cart, acting for the storefront client, verifies: the edge, a session and another module are refused first
-    for (const refusedActor of [relayedBy('commerce-storefront-api'), operational()]) {
-      const denied = yield* Effect.flip(h.verify(evidenceRef, context, input, { where: refusedActor }));
-      expect(denied).toMatchObject({ code: 'read_permission_denied' });
-    }
-    // a reference nobody issued
-    expect(yield* h.verify(`availability:cart:${randomUUID()}`, context, input)).toEqual({
-      reason: 'CANDIDATE',
-      status: 'MISMATCH',
-    });
-    // validity ended
-    yield* h.expire(evidenceRef);
-    expect(yield* h.verify(evidenceRef, context, input)).toEqual({ status: 'STALE' });
-  }).pipe(Effect.provide(testLive)),
-);
-
-it.live(
-  'no longer verifies when an owner proof changed, and is never CURRENT when an owner cannot answer (#1954)',
-  () =>
-    Effect.gen(function* ownerChanges() {
-      const h = yield* harness;
-      const input = cartInput('5', '5');
-      const context = contextOf(holders.Guest, digestOf(2001));
-      const issued = yield* h.prepare(input, ['4', '1'], context);
-      const evidenceRef = issued.cartEvidence?.evidenceRef ?? '';
-      // stock fell short of the same use: the known outcome changed
-      expect(yield* h.verify(evidenceRef, context, cartInput('2', '5'))).toEqual({ status: 'STALE' });
-      // stock cannot be asked: an outage, not a shortage
-      expect(
-        yield* h.verify(evidenceRef, context, input, {
-          owner: {
-            ...ownerOf(input),
-            readCurrent: () => Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
-          },
-        }),
-      ).toEqual({ status: 'UNAVAILABLE' });
-      // Assortment's evidence no longer verifies: whatever it says, the reference is not CURRENT
-      const assortmentGone = yield* h.verify(evidenceRef, context, input, {
-        owner: {
-          ...ownerOf(input),
-          verify: () => Effect.fail(new AvailabilityOwnerEvidenceUnverifiable({ owner: 'ASSORTMENT' })),
-        },
-      });
-      expect(assortmentGone.status).not.toBe('CURRENT');
-    }).pipe(Effect.provide(testLive)),
-);
-
-it.live('binds nothing for an unverifiable purchase context and never answers AVAILABLE for it (#1954)', () =>
-  Effect.gen(function* unverifiedContext() {
-    const h = yield* harness;
-    const input = cartInput('5', '1');
-    const context = contextOf(holders.Counterparty, digestOf(3001));
-    const before = yield* h.rows;
-    // Customer Context cannot answer: the preparation is undecided and nothing is bound
-    const undecided = yield* h
-      .prepare(input, ['1'], context, {
-        answer: 'UNAVAILABLE',
-        owner: {
-          ...ownerOf(input),
-          // what production does: with no holder verified, no Assortment evidence can be relied on
-          verify: () => Effect.fail(new AvailabilityOwnerEvidenceUnverifiable({ owner: 'ASSORTMENT' })),
-        },
-      })
-      .pipe(Effect.result);
-    expect(Result.isSuccess(undecided) ? undecided.success.cartEvidence : 'refused').toBeUndefined();
-    // A context its owner refused is a refusal of the claim, never an undecided outage and never AVAILABLE
-    const refused = yield* h.prepare(input, ['1'], context, { answer: 'REFUSED' }).pipe(Effect.result);
-    expect(Result.isFailure(refused)).toBe(true);
-    expect(yield* h.rows).toBe(before);
-  }).pipe(Effect.provide(testLive)),
-);
-
-it.live('keeps the binding append-only and invisible to another Tenant for the runtime role (#1954)', () =>
-  Effect.gen(function* appendOnly() {
-    const h = yield* harness;
-    const input = cartInput('5', '5');
-    const issued = yield* h.prepare(input, ['5'], contextOf(holders.Retail, digestOf(4001)));
-    const bindingId = (issued.cartEvidence?.evidenceRef ?? '').slice('availability:cart:'.length);
-    const change = h.database.transaction((transaction) =>
-      installOperationalScope(transaction, operational(), defineDatabaseIdentityEnrollment([])).pipe(
-        Effect.flatMap((executor) =>
-          executor
-            .update(cartEvidenceBindings)
-            .set({ outcome: 'UNAVAILABLE' })
-            .where(eq(cartEvidenceBindings.cartEvidenceBindingId, bindingId)),
-        ),
-      ),
-    );
-    expect(yield* Effect.flip(change)).toBeDefined();
-    const [row] = yield* h.admin<{
-      readonly outcome: string;
-    }>`select outcome from availability.cart_evidence_bindings where cart_evidence_binding_id = ${bindingId}::uuid`;
-    expect(row?.outcome).toBe('AVAILABLE');
-  }).pipe(Effect.provide(testLive)),
-);
-
-it.live('binds nothing when Customer Context states another holder or cannot state the context (#1954)', () =>
-  Effect.gen(function* holderStatement() {
-    const h = yield* harness;
-    const input = cartInput('5', '5');
-    const before = yield* h.rows;
-    for (const name of ['Retail', 'Counterparty', 'Guest'] as const) {
-      const context = contextOf(holders[name], digestOf(5001));
-      const seen: PurchasePurposePurchasingContextRequest[] = [];
-      // the context is asked of Customer Context by its claim, once to decide and not through a display reference
-      const issued = yield* h.prepare(input, ['4', '1'], context, { seen });
-      expect(issued.cartEvidence).toBeDefined();
-      expect(seen).toStrictEqual([{ contextRef: context.contextRef, request: context.claim }]);
-      // another holder stated for the verified context, a refusal and an outage each leave the answer unbound
-      for (const purpose of ['OTHER_HOLDER', 'REFUSED', 'UNAVAILABLE'] as const) {
-        const unbound = yield* h.prepare(input, ['4', '1'], context, { purpose });
-        expect(unbound.cartEvidence).toBeUndefined();
-      }
-    }
-    expect((yield* h.rows) - before).toBe(3);
-  }).pipe(Effect.provide(testLive)),
-);
-
 const admissionRows = (h: Effect.Success<typeof harness>) =>
   h.admin<{
     readonly n: number;
@@ -706,116 +409,415 @@ const mustRefuse = <A, E, R>(label: string, effect: Effect.Effect<A, E, R>) =>
     }),
   );
 
-it.live('decides a signed-in customer only after that customer admitted the candidate (E29 Q2)', () =>
-  Effect.gen(function* admittedFirstHop() {
-    const h = yield* harness;
-    const input = cartInput('5', '5');
-    const context = contextOf(holders.Retail, digestOf(4001));
-    const holder = holders.Retail.principalId;
-    const denied = { code: 'read_permission_denied' };
-    // admissions outlive a run by up to their expiry, and the first claim below is that none exists
-    yield* h.admin`delete from availability.purchase_admissions where tenant_id = ${scope.tenantId}`;
-
-    // (b) no admission: refused before any decision, and no binding is written
-    const before = yield* h.rows;
-    expect(yield* mustRefuse('step1', h.prepare(input, ['4', '1'], context, { admit: false }))).toMatchObject(denied);
-    expect(yield* h.rows).toBe(before);
-
-    // (c) another customer's admission of the same candidate and context is not this holder's
-    yield* h.admit(context, customerOf(operational(), uuid(99)));
-    expect(yield* mustRefuse('step2', h.prepare(input, ['4', '1'], context, { admit: false }))).toMatchObject(denied);
-
-    // (a) the holder's own admission: the workload's first hop answers and binds
-    yield* h.admit(context, customerOf(operational(), holder));
-    const answered = yield* h.prepare(input, ['4', '1'], context, { admit: false });
-    expect(answered.currentDecision.outcome).toBe('AVAILABLE');
-    expect(answered.cartEvidence).toMatchObject({ candidateDigest: context.claim.candidateDigest });
-
-    // (d) another digest, another context reference, another Storefront and another company are other admissions
-    const otherDigest = contextOf(holders.Retail, digestOf(4002));
-    expect(yield* mustRefuse('step3', h.prepare(input, ['4', '1'], otherDigest, { admit: false }))).toMatchObject(
-      denied,
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  for (const name of ['Guest', 'Retail', 'Counterparty'] as const) {
+    suite.effect(`binds the five acceptance rows through the issue and verify Reads for a ${name} (#1954)`, () =>
+      Effect.gen(function* acceptanceRows() {
+        const h = yield* harness;
+        const context = contextOf(holders[name], digestOf(['Guest', 'Retail', 'Counterparty'].indexOf(name) + 1));
+        const before = yield* h.rows;
+        // 5 coverable, 4 held, +1: the whole 5 fits
+        const fits = cartInput('5', '5');
+        const fitting = yield* h.prepare(fits, ['4', '1'], context);
+        expect(fitting.currentDecision.outcome).toBe('AVAILABLE');
+        expect(fitting.currentDecision.useBoundary.kind).toBe('CART_PREPARATION');
+        expect(fitting.cartEvidence).toMatchObject({ candidateDigest: context.claim.candidateDigest });
+        // the binding keeps the purchasing context Customer Context stated for the holder, never a display context
+        const [kept] = yield* h.admin<{
+          readonly request: {
+            readonly purchasingContext: {
+              readonly contextVerification: { readonly request: { readonly actor: { readonly kind: string } } };
+            };
+          };
+          readonly subject_kind: string;
+        }>`select request, subject_kind from availability.cart_evidence_bindings where cart_evidence_binding_id = ${(fitting.cartEvidence?.evidenceRef ?? '').slice('availability:cart:'.length)}::uuid`;
+        expect(kept?.request.purchasingContext.contextVerification.request.actor.kind).toBe(
+          name === 'Guest' ? 'GUEST' : 'AUTHENTICATED_CUSTOMER',
+        );
+        expect(kept?.subject_kind).toBe(subjectKindOf[name]);
+        const current = yield* h.verify(fitting.cartEvidence?.evidenceRef ?? '', context, fits);
+        expect(current).toMatchObject({ outcome: 'AVAILABLE', status: 'CURRENT' });
+        // 5 coverable, 4 held, +3: refused as 7 (the held 4 stays the Cart's), and the refusal is bound too
+        const over = cartInput('5', '7');
+        const refusing = yield* h.prepare(over, ['4', '3'], context);
+        expect(refusing.currentDecision.outcome).toBe('UNAVAILABLE');
+        expect(refusing.currentDecision.quantity.amount).toBe('7');
+        expect(yield* h.verify(refusing.cartEvidence?.evidenceRef ?? '', context, over)).toMatchObject({
+          outcome: 'UNAVAILABLE',
+          status: 'CURRENT',
+        });
+        // 5 coverable, nothing held, +6: refused, no partial quantity is offered
+        const first = cartInput('5', '6');
+        const refusedFirst = yield* h.prepare(first, ['6'], context);
+        expect(refusedFirst.currentDecision.outcome).toBe('UNAVAILABLE');
+        expect(refusedFirst.currentDecision.quantity.amount).toBe('6');
+        // stock cannot be verified, nothing held, +1: INDETERMINATE and nothing is bound, never a fabricated shortage
+        const unknown = cartInput('5', '1');
+        const unverifiable = yield* prepareWithOutage(h, unknown, context);
+        expect(unverifiable.currentDecision.outcome).toBe('INDETERMINATE');
+        expect(unverifiable.currentDecision.reasons).toEqual(['SOURCE_UNAVAILABLE']);
+        expect(unverifiable.cartEvidence).toBeUndefined();
+        // 2 coverable, 4 held, nothing added: the held 4 is kept and now known UNAVAILABLE, while the evidence that
+        // said AVAILABLE at 5 no longer verifies against 2
+        const held = cartInput('2', '4');
+        const keptHeld = yield* h.prepare(held, ['4'], context);
+        expect(keptHeld.currentDecision.outcome).toBe('UNAVAILABLE');
+        expect(keptHeld.currentDecision.quantity.amount).toBe('4');
+        expect(keptHeld.currentDecision.reservationProof).toBe('NOT_PROVIDED');
+        const earlier = cartInput('5', '4');
+        const wasFitting = yield* h.prepare(earlier, ['4'], context);
+        expect(wasFitting.currentDecision.outcome).toBe('AVAILABLE');
+        expect(yield* h.verify(wasFitting.cartEvidence?.evidenceRef ?? '', context, held)).toEqual({ status: 'STALE' });
+        // five bindings were issued (the unverifiable row issued none) and no other row of any kind was written
+        expect((yield* h.rows) - before).toBe(5);
+      }),
     );
-    const otherRef = Schema.decodeUnknownSync(AvailabilityPurchaseContextSchema)({
-      claim: context.claim,
-      contextRef: `ccc:purchase:${'w'.repeat(40)}`,
-    });
-    expect(yield* mustRefuse('step4', h.prepare(input, ['4', '1'], otherRef, { admit: false }))).toMatchObject(denied);
-    const elsewhere = { ...operational(), trustedStorefrontId: uuid(8) };
-    const otherStorefront = Schema.decodeUnknownSync(AvailabilityPurchaseContextSchema)({
-      claim: { ...context.claim, scope: { ...context.claim.scope, storefrontId: uuid(8) } },
-      contextRef,
-    });
-    expect(
-      yield* mustRefuse(
-        'step5',
-        h.prepare(input, ['4', '1'], otherStorefront, {
-          admit: false,
-          where: trustVerifiedGatewayPrincipalContext(
-            { ...elsewhere, authMethod: 'api_key' },
-            'c'.repeat(64),
-            undefined,
-            {
-              appId: 'commerce-storefront-api',
-              buildMarker: 'test-build',
-              principalId: uuid(40),
+  }
+
+  for (const name of ['Guest', 'Retail', 'Counterparty'] as const) {
+    suite.effect(`binds and verifies a checkout submission for exactly its own use for a ${name} (#2148)`, () =>
+      Effect.gen(function* checkoutSubmission() {
+        const h = yield* harness;
+        const context = contextOf(
+          holders[name],
+          digestOf(['Guest', 'Retail', 'Counterparty'].indexOf(name) + 41),
+          'READ',
+        );
+        // Two independent occurrences of 3 against 5 coverable: the summed 6 is refused for the submission, and bound so.
+        const over = cartInput('5', '6', 'CHECKOUT_SUBMISSION');
+        const refused = yield* h.prepare(over, ['3', '3'], context, { use: 'CHECKOUT_SUBMISSION' });
+        expect(refused.currentDecision).toMatchObject({
+          authority: 'CURRENT_EXACT_USE',
+          currentness: 'OWNER_VERIFIED_CURRENT',
+          outcome: 'UNAVAILABLE',
+          quantity: { amount: '6' },
+          reservationProof: 'NOT_PROVIDED',
+          useBoundary: { kind: 'CHECKOUT_SUBMISSION' },
+        });
+        expect(yield* h.verify(refused.cartEvidence?.evidenceRef ?? '', context, over)).toMatchObject({
+          outcome: 'UNAVAILABLE',
+          requestedUse: 'CHECKOUT_SUBMISSION',
+          status: 'CURRENT',
+        });
+        // Corrected to 3 + 2: the summed 5 is AVAILABLE for the submission and the evidence states that use.
+        const fits = cartInput('5', '5', 'CHECKOUT_SUBMISSION');
+        const fitting = yield* h.prepare(fits, ['3', '2'], context, { use: 'CHECKOUT_SUBMISSION' });
+        expect(fitting.currentDecision.outcome).toBe('AVAILABLE');
+        expect(fitting.currentDecision.useBoundary.kind).toBe('CHECKOUT_SUBMISSION');
+        const [kept] = yield* h.admin<{
+          readonly request: { readonly preparation: { readonly requestedUse?: string } };
+        }>`select request from availability.cart_evidence_bindings where cart_evidence_binding_id = ${(fitting.cartEvidence?.evidenceRef ?? '').slice('availability:cart:'.length)}::uuid`;
+        expect(kept?.request.preparation.requestedUse).toBe('CHECKOUT_SUBMISSION');
+        expect(yield* h.verify(fitting.cartEvidence?.evidenceRef ?? '', context, fits)).toMatchObject({
+          outcome: 'AVAILABLE',
+          quantity: { amount: '5' },
+          requestedUse: 'CHECKOUT_SUBMISSION',
+          status: 'CURRENT',
+        });
+        // The last unit gone before the submission: the earlier AVAILABLE no longer verifies, nothing was reserved.
+        expect(
+          yield* h.verify(fitting.cartEvidence?.evidenceRef ?? '', context, cartInput('4', '5', 'CHECKOUT_SUBMISSION')),
+        ).toEqual({ status: 'STALE' });
+        // A Cart preparation of the same candidate is evidence of the preparation only, and says so.
+        const prepared = cartInput('5', '5');
+        const preparation = yield* h.prepare(prepared, ['3', '2'], context);
+        expect(yield* h.verify(preparation.cartEvidence?.evidenceRef ?? '', context, prepared)).toMatchObject({
+          outcome: 'AVAILABLE',
+          requestedUse: 'CART_PREPARATION',
+          status: 'CURRENT',
+        });
+        // A source outage is INDETERMINATE for the submission and binds nothing: no shortage is made up.
+        const outage = yield* h.prepare(fits, ['3', '2'], context, {
+          owner: {
+            ...ownerOf(fits),
+            readCurrent: () => Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
+          },
+          use: 'CHECKOUT_SUBMISSION',
+        });
+        expect(outage.currentDecision.outcome).toBe('INDETERMINATE');
+        expect(outage.cartEvidence).toBeUndefined();
+      }),
+    );
+  }
+
+  suite.effect(
+    'refuses a reference of another candidate, operation, holder or Tenant and one that has ended (#1954)',
+    () =>
+      Effect.gen(function* bindingChecks() {
+        const h = yield* harness;
+        const input = cartInput('5', '5');
+        const context = contextOf(holders.Retail, digestOf(1001));
+        const issued = yield* h.prepare(input, ['4', '1'], context);
+        const evidenceRef = issued.cartEvidence?.evidenceRef ?? '';
+        expect(yield* h.verify(evidenceRef, context, input)).toMatchObject({ status: 'CURRENT' });
+        // the Retail reference presented for another candidate
+        const another = contextOf(holders.Retail, digestOf(1002));
+        expect(yield* h.verify(evidenceRef, another, input)).toEqual({ reason: 'CANDIDATE', status: 'MISMATCH' });
+        // the same candidate digest asked for another operation
+        expect(yield* h.verify(evidenceRef, contextOf(holders.Retail, digestOf(1001), 'READ'), input)).toEqual({
+          reason: 'OPERATION',
+          status: 'MISMATCH',
+        });
+        // another context reference is another context digest: what was issued is not that context's
+        const otherContext = yield* Schema.decodeUnknownEffect(AvailabilityPurchaseContextSchema)({
+          claim: context.claim,
+          contextRef: `ccc:purchase:${'y'.repeat(40)}`,
+        });
+        expect(yield* h.verify(evidenceRef, otherContext, input)).toEqual({ reason: 'CONTEXT', status: 'MISMATCH' });
+        // a claim of another Storefront than the one the operation carries is refused before the binding is read
+        const otherStorefront = yield* Schema.decodeUnknownEffect(AvailabilityPurchaseContextSchema)({
+          claim: { ...context.claim, scope: { ...context.claim.scope, storefrontId: uuid(8) } },
+          contextRef,
+        });
+        expect(yield* h.verify(evidenceRef, otherStorefront, input)).toEqual({ reason: 'CONTEXT', status: 'MISMATCH' });
+        // a Counterparty Buyer, and a Guest, cannot use what was issued to the Retail Customer
+        for (const stranger of [holders.Counterparty, holders.Guest]) {
+          expect(yield* h.verify(evidenceRef, contextOf(stranger, digestOf(1001)), input)).toEqual({
+            reason: 'SUBJECT',
+            status: 'MISMATCH',
+          });
+        }
+        // another Tenant sees nothing of it: row security hides the binding
+        const otherTenant = uuid(77);
+        const foreign = contextOf(holders.Retail, digestOf(1001), 'PREPARE', otherTenant);
+        expect(
+          yield* h.verify(evidenceRef, foreign, input, { where: relayedBy('commerce-cart', otherTenant) }),
+        ).toMatchObject({
+          status: 'MISMATCH',
+        });
+        // only the Cart, acting for the storefront client, verifies: the edge, a session and another module are refused first
+        for (const refusedActor of [relayedBy('commerce-storefront-api'), operational()]) {
+          const denied = yield* Effect.flip(h.verify(evidenceRef, context, input, { where: refusedActor }));
+          expect(denied).toMatchObject({ code: 'read_permission_denied' });
+        }
+        // a reference nobody issued
+        expect(yield* h.verify(`availability:cart:${randomUUID()}`, context, input)).toEqual({
+          reason: 'CANDIDATE',
+          status: 'MISMATCH',
+        });
+        // validity ended
+        yield* h.expire(evidenceRef);
+        expect(yield* h.verify(evidenceRef, context, input)).toEqual({ status: 'STALE' });
+      }),
+  );
+
+  suite.effect(
+    'no longer verifies when an owner proof changed, and is never CURRENT when an owner cannot answer (#1954)',
+    () =>
+      Effect.gen(function* ownerChanges() {
+        const h = yield* harness;
+        const input = cartInput('5', '5');
+        const context = contextOf(holders.Guest, digestOf(2001));
+        const issued = yield* h.prepare(input, ['4', '1'], context);
+        const evidenceRef = issued.cartEvidence?.evidenceRef ?? '';
+        // stock fell short of the same use: the known outcome changed
+        expect(yield* h.verify(evidenceRef, context, cartInput('2', '5'))).toEqual({ status: 'STALE' });
+        // stock cannot be asked: an outage, not a shortage
+        expect(
+          yield* h.verify(evidenceRef, context, input, {
+            owner: {
+              ...ownerOf(input),
+              readCurrent: () => Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
             },
+          }),
+        ).toEqual({ status: 'UNAVAILABLE' });
+        // Assortment's evidence no longer verifies: whatever it says, the reference is not CURRENT
+        const assortmentGone = yield* h.verify(evidenceRef, context, input, {
+          owner: {
+            ...ownerOf(input),
+            verify: () => Effect.fail(new AvailabilityOwnerEvidenceUnverifiable({ owner: 'ASSORTMENT' })),
+          },
+        });
+        expect(assortmentGone.status).not.toBe('CURRENT');
+      }),
+  );
+
+  suite.effect('binds nothing for an unverifiable purchase context and never answers AVAILABLE for it (#1954)', () =>
+    Effect.gen(function* unverifiedContext() {
+      const h = yield* harness;
+      const input = cartInput('5', '1');
+      const context = contextOf(holders.Counterparty, digestOf(3001));
+      const before = yield* h.rows;
+      // Customer Context cannot answer: the preparation is undecided and nothing is bound
+      const undecided = yield* h
+        .prepare(input, ['1'], context, {
+          answer: 'UNAVAILABLE',
+          owner: {
+            ...ownerOf(input),
+            // what production does: with no holder verified, no Assortment evidence can be relied on
+            verify: () => Effect.fail(new AvailabilityOwnerEvidenceUnverifiable({ owner: 'ASSORTMENT' })),
+          },
+        })
+        .pipe(Effect.result);
+      expect(Result.isSuccess(undecided) ? undecided.success.cartEvidence : 'refused').toBeUndefined();
+      // A context its owner refused is a refusal of the claim, never an undecided outage and never AVAILABLE
+      const refused = yield* h.prepare(input, ['1'], context, { answer: 'REFUSED' }).pipe(Effect.result);
+      expect(Result.isFailure(refused)).toBe(true);
+      expect(yield* h.rows).toBe(before);
+    }),
+  );
+
+  suite.effect('keeps the binding append-only and invisible to another Tenant for the runtime role (#1954)', () =>
+    Effect.gen(function* appendOnly() {
+      const h = yield* harness;
+      const input = cartInput('5', '5');
+      const issued = yield* h.prepare(input, ['5'], contextOf(holders.Retail, digestOf(4001)));
+      const bindingId = (issued.cartEvidence?.evidenceRef ?? '').slice('availability:cart:'.length);
+      const change = h.database.transaction((transaction) =>
+        installOperationalScope(transaction, operational(), defineDatabaseIdentityEnrollment([])).pipe(
+          Effect.flatMap((executor) =>
+            executor
+              .update(cartEvidenceBindings)
+              .set({ outcome: 'UNAVAILABLE' })
+              .where(eq(cartEvidenceBindings.cartEvidenceBindingId, bindingId)),
           ),
-        }),
-      ),
-    ).toMatchObject(denied);
-    const otherCompany = uuid(55);
-    const otherCompanyContext = Schema.decodeUnknownSync(AvailabilityPurchaseContextSchema)({
-      claim: { ...context.claim, scope: { ...context.claim.scope, sellingLegalEntityId: otherCompany } },
-      contextRef,
-    });
-    expect(
-      yield* mustRefuse(
-        'step6',
-        h.prepare(input, ['4', '1'], otherCompanyContext, {
-          admit: false,
-          where: trustVerifiedGatewayPrincipalContext(
-            { ...operational(), authMethod: 'api_key', legalEntityId: otherCompany },
-            'c'.repeat(64),
-            undefined,
-            { appId: 'commerce-storefront-api', buildMarker: 'test-build', principalId: uuid(40) },
-          ),
-        }),
-      ),
-    ).toMatchObject(denied);
+        ),
+      );
+      expect(yield* Effect.flip(change)).toBeDefined();
+      const [row] = yield* h.admin<{
+        readonly outcome: string;
+      }>`select outcome from availability.cart_evidence_bindings where cart_evidence_binding_id = ${bindingId}::uuid`;
+      expect(row?.outcome).toBe('AVAILABLE');
+    }),
+  );
 
-    // (d) an expired admission is no admission; asking again moves the expiry of the one row
-    const rows = yield* admissionRows(h);
-    yield* h.admin`update availability.purchase_admissions set expires_at = now() - interval '1 second' where tenant_id = ${scope.tenantId}`;
-    expect(yield* mustRefuse('step7', h.prepare(input, ['4', '1'], context, { admit: false }))).toMatchObject(denied);
-    yield* h.admit(context, customerOf(operational(), holder));
-    expect((yield* h.prepare(input, ['4', '1'], context, { admit: false })).currentDecision.outcome).toBe('AVAILABLE');
-    expect(yield* admissionRows(h)).toBe(rows);
+  suite.effect('binds nothing when Customer Context states another holder or cannot state the context (#1954)', () =>
+    Effect.gen(function* holderStatement() {
+      const h = yield* harness;
+      const input = cartInput('5', '5');
+      const before = yield* h.rows;
+      for (const name of ['Retail', 'Counterparty', 'Guest'] as const) {
+        const context = contextOf(holders[name], digestOf(5001));
+        const seen: PurchasePurposePurchasingContextRequest[] = [];
+        // the context is asked of Customer Context by its claim, once to decide and not through a display reference
+        const issued = yield* h.prepare(input, ['4', '1'], context, { seen });
+        expect(issued.cartEvidence).toBeDefined();
+        expect(seen).toStrictEqual([{ contextRef: context.contextRef, request: context.claim }]);
+        // another holder stated for the verified context, a refusal and an outage each leave the answer unbound
+        for (const purpose of ['OTHER_HOLDER', 'REFUSED', 'UNAVAILABLE'] as const) {
+          const unbound = yield* h.prepare(input, ['4', '1'], context, { purpose });
+          expect(unbound.cartEvidence).toBeUndefined();
+        }
+      }
+      expect((yield* h.rows) - before).toBe(3);
+    }),
+  );
 
-    // (e) the admission Read answers only the signed-in customer's own first hop, never a module acting for it
-    for (const refusedScope of [
-      relayedBy('commerce-storefront-api'),
-      relayedBy('commerce-cart'),
-      operational(),
-      customerOf(operational(), holder, 'commerce-cart'),
-      customerOf(operational(), holder, 'commerce-storefront-api'),
-      { ...customerOf(operational(), holder), authenticationNamespaceId: 'ontos.staff.better-auth.v1' },
-    ]) {
-      expect(yield* mustRefuse('step8', h.admit(context, refusedScope))).toMatchObject(denied);
-    }
+  suite.effect('decides a signed-in customer only after that customer admitted the candidate (E29 Q2)', () =>
+    Effect.gen(function* admittedFirstHop() {
+      const h = yield* harness;
+      const input = cartInput('5', '5');
+      const context = contextOf(holders.Retail, digestOf(4001));
+      const holder = holders.Retail.principalId;
+      const denied = { code: 'read_permission_denied' };
+      // admissions outlive a run by up to their expiry, and the first claim below is that none exists
+      yield* h.admin`delete from availability.purchase_admissions where tenant_id = ${scope.tenantId}`;
 
-    // (f) the workload Read on the customer's own session is refused, admitted or not
-    expect(
-      yield* mustRefuse(
-        'step9',
-        h.prepare(input, ['4', '1'], context, { admit: false, where: customerOf(operational(), holder) }),
-      ),
-    ).toMatchObject(denied);
+      // (b) no admission: refused before any decision, and no binding is written
+      const before = yield* h.rows;
+      expect(yield* mustRefuse('step1', h.prepare(input, ['4', '1'], context, { admit: false }))).toMatchObject(denied);
+      expect(yield* h.rows).toBe(before);
 
-    // (g) a Guest needs no admission and records none
-    const guestRows = yield* admissionRows(h);
-    const guest = yield* h.prepare(input, ['4', '1'], contextOf(holders.Guest, digestOf(4003)), { admit: false });
-    expect(guest.currentDecision.outcome).toBe('AVAILABLE');
-    expect(yield* admissionRows(h)).toBe(guestRows);
-  }).pipe(Effect.provide(testLive)),
-);
+      // (c) another customer's admission of the same candidate and context is not this holder's
+      yield* h.admit(context, customerOf(operational(), uuid(99)));
+      expect(yield* mustRefuse('step2', h.prepare(input, ['4', '1'], context, { admit: false }))).toMatchObject(denied);
+
+      // (a) the holder's own admission: the workload's first hop answers and binds
+      yield* h.admit(context, customerOf(operational(), holder));
+      const answered = yield* h.prepare(input, ['4', '1'], context, { admit: false });
+      expect(answered.currentDecision.outcome).toBe('AVAILABLE');
+      expect(answered.cartEvidence).toMatchObject({ candidateDigest: context.claim.candidateDigest });
+
+      // (d) another digest, another context reference, another Storefront and another company are other admissions
+      const otherDigest = contextOf(holders.Retail, digestOf(4002));
+      expect(yield* mustRefuse('step3', h.prepare(input, ['4', '1'], otherDigest, { admit: false }))).toMatchObject(
+        denied,
+      );
+      const otherRef = yield* Schema.decodeUnknownEffect(AvailabilityPurchaseContextSchema)({
+        claim: context.claim,
+        contextRef: `ccc:purchase:${'w'.repeat(40)}`,
+      });
+      expect(yield* mustRefuse('step4', h.prepare(input, ['4', '1'], otherRef, { admit: false }))).toMatchObject(
+        denied,
+      );
+      const elsewhere = { ...operational(), trustedStorefrontId: uuid(8) };
+      const otherStorefront = yield* Schema.decodeUnknownEffect(AvailabilityPurchaseContextSchema)({
+        claim: { ...context.claim, scope: { ...context.claim.scope, storefrontId: uuid(8) } },
+        contextRef,
+      });
+      expect(
+        yield* mustRefuse(
+          'step5',
+          h.prepare(input, ['4', '1'], otherStorefront, {
+            admit: false,
+            where: trustVerifiedGatewayPrincipalContext(
+              { ...elsewhere, authMethod: 'api_key' },
+              'c'.repeat(64),
+              undefined,
+              {
+                appId: 'commerce-storefront-api',
+                buildMarker: 'test-build',
+                principalId: uuid(40),
+              },
+            ),
+          }),
+        ),
+      ).toMatchObject(denied);
+      const otherCompany = uuid(55);
+      const otherCompanyContext = yield* Schema.decodeUnknownEffect(AvailabilityPurchaseContextSchema)({
+        claim: { ...context.claim, scope: { ...context.claim.scope, sellingLegalEntityId: otherCompany } },
+        contextRef,
+      });
+      expect(
+        yield* mustRefuse(
+          'step6',
+          h.prepare(input, ['4', '1'], otherCompanyContext, {
+            admit: false,
+            where: trustVerifiedGatewayPrincipalContext(
+              { ...operational(), authMethod: 'api_key', legalEntityId: otherCompany },
+              'c'.repeat(64),
+              undefined,
+              { appId: 'commerce-storefront-api', buildMarker: 'test-build', principalId: uuid(40) },
+            ),
+          }),
+        ),
+      ).toMatchObject(denied);
+
+      // (d) an expired admission is no admission; asking again moves the expiry of the one row
+      const rows = yield* admissionRows(h);
+      yield* h.admin`update availability.purchase_admissions set expires_at = now() - interval '1 second' where tenant_id = ${scope.tenantId}`;
+      expect(yield* mustRefuse('step7', h.prepare(input, ['4', '1'], context, { admit: false }))).toMatchObject(denied);
+      yield* h.admit(context, customerOf(operational(), holder));
+      expect((yield* h.prepare(input, ['4', '1'], context, { admit: false })).currentDecision.outcome).toBe(
+        'AVAILABLE',
+      );
+      expect(yield* admissionRows(h)).toBe(rows);
+
+      // (e) the admission Read answers only the signed-in customer's own first hop, never a module acting for it
+      for (const refusedScope of [
+        relayedBy('commerce-storefront-api'),
+        relayedBy('commerce-cart'),
+        operational(),
+        customerOf(operational(), holder, 'commerce-cart'),
+        customerOf(operational(), holder, 'commerce-storefront-api'),
+        { ...customerOf(operational(), holder), authenticationNamespaceId: 'ontos.staff.better-auth.v1' },
+      ]) {
+        expect(yield* mustRefuse('step8', h.admit(context, refusedScope))).toMatchObject(denied);
+      }
+
+      // (f) the workload Read on the customer's own session is refused, admitted or not
+      expect(
+        yield* mustRefuse(
+          'step9',
+          h.prepare(input, ['4', '1'], context, { admit: false, where: customerOf(operational(), holder) }),
+        ),
+      ).toMatchObject(denied);
+
+      // (g) a Guest needs no admission and records none
+      const guestRows = yield* admissionRows(h);
+      const guest = yield* h.prepare(input, ['4', '1'], contextOf(holders.Guest, digestOf(4003)), { admit: false });
+      expect(guest.currentDecision.outcome).toBe('AVAILABLE');
+      expect(yield* admissionRows(h)).toBe(guestRows);
+    }),
+  );
+});

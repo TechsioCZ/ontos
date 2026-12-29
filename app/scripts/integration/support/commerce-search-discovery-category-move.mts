@@ -49,7 +49,7 @@ const requestActionKey = 'commerce.search.request-search-projection-work';
 interface CatalogAccess {
   readonly compositionRevision: string;
   readonly ownerBaseUrl: (appId: 'catalog') => string | URL;
-  readonly signBuyer: (audience: 'catalog', legalEntity: false) => Effect.Effect<Redacted.Redacted, unknown>;
+  readonly signBuyer: (audience: 'catalog', legalEntity: false) => Effect.Effect<Redacted.Redacted, Error>;
   readonly tenantId: string;
 }
 interface Input {
@@ -68,14 +68,14 @@ interface Reconciled {
   readonly projectionRevision: string;
   readonly requestId: string;
 }
-interface Controls<R> {
+interface Controls<CycleError, BasisError, ReconcileError, R> {
   readonly cycle: (
     requestId: string,
     expectedCatalogBasis: CatalogSearchBasis,
     acknowledged: Effect.Effect<boolean, Error>,
-  ) => Effect.Effect<{ readonly projectionRevision: string }, unknown, R>;
-  readonly observeBasis: Effect.Effect<CatalogSearchBasis, unknown, R>;
-  readonly reconcile: Effect.Effect<Reconciled, unknown, R>;
+  ) => Effect.Effect<{ readonly projectionRevision: string }, CycleError, R>;
+  readonly observeBasis: Effect.Effect<CatalogSearchBasis, BasisError, R>;
+  readonly reconcile: Effect.Effect<Reconciled, ReconcileError, R>;
 }
 type Category = (typeof CreateProductCategoryResultSchema.Type)['category'];
 type CategoryRef = Category['categoryRef'];
@@ -87,7 +87,7 @@ interface Tree {
 
 const failure = (detail: string) => new Error(`D26 Category move: ${detail}`);
 
-const catalogAction = <A, I>(
+const catalogAction = <A, I, E>(
   access: CatalogAccess,
   action: Parameters<typeof runDiscoveryOwnerAction>[0],
   schema: Schema.Codec<A, I>,
@@ -99,7 +99,7 @@ const catalogAction = <A, I>(
       readonly compositionRevision: string;
       readonly idempotencyKey: string;
     },
-  ) => Effect.Effect<unknown, unknown>,
+  ) => Effect.Effect<unknown, E>,
 ) =>
   Effect.gen(function* runCatalogAction() {
     const authorization = yield* access
@@ -383,9 +383,9 @@ const governedRequests = (input: Input) =>
  * the one delivery, still waiting for the stopped worker; then run the worker until it acknowledged that delivery
  * and serves the Catalog basis that includes the change.
  */
-const publishNotice = Effect.fnUntraced(function* publishNotice<R>(
+const publishNotice = Effect.fnUntraced(function* publishNotice<CycleError, BasisError, ReconcileError, R>(
   input: Input,
-  controls: Controls<R>,
+  controls: Controls<CycleError, BasisError, ReconcileError, R>,
   previous: { readonly basis: CatalogSearchBasis; readonly projectionRevision: string; readonly requestId: string },
   change: { readonly categoryId: string; readonly hierarchyRevision: number; readonly kind: 'MOVED' | 'RENAMED' },
 ) {
@@ -420,10 +420,12 @@ const publishNotice = Effect.fnUntraced(function* publishNotice<R>(
   return { basis, projectionRevision, requestId: previous.requestId };
 });
 
-export const runDiscoveryCategoryMove = Effect.fnUntraced(function* runDiscoveryCategoryMove<R>(
-  input: Input,
-  controls: Controls<R>,
-) {
+export const runDiscoveryCategoryMove = Effect.fnUntraced(function* runDiscoveryCategoryMove<
+  CycleError,
+  BasisError,
+  ReconcileError,
+  R,
+>(input: Input, controls: Controls<CycleError, BasisError, ReconcileError, R>) {
   const seeded = yield* seedTree(input);
   const { child, second } = seeded;
   const tree: Tree = { child, first: seeded.first, second };

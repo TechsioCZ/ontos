@@ -2,7 +2,7 @@ import { CUSTOMER_SESSION_COOKIE } from '@app/storefront-foundation/bff';
 import { PURCHASE_MEDIA_TYPE, PURCHASE_QUANTITY_HEADER } from '../../src/storefront/purchase-media-type.ts';
 import { MAXIMUM_CHECKED_LINKS } from '@app/storefront-foundation/render';
 import type { RenderProduct } from '@app/storefront-foundation/render/view';
-import { Effect, FiberSet, Option } from 'effect';
+import { Layer, Effect, FiberSet, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Hono } from 'hono';
 
@@ -42,10 +42,9 @@ const ask = (rawPath: string, rawQuery: string, cookie?: string) => ({
 /** One request of a page, the Product page unless another is named, with the world's owners and the calls it is given. */
 const request = (options: ProductWorldOptions, calls: number, rawQuery: string, path?: string, cookie?: string) => {
   const world = productWorld(options);
-  return decideWithin(calls)(ask(path ?? world.productPath, rawQuery, cookie)).pipe(
-    Effect.provide(world.layer),
-    Effect.map((decision) => ({ decision, profile: world.profile, reads: world.reads() })),
-  );
+  return Effect.flatMap(Layer.build(world.layer), (services) =>
+    Effect.provideContext(decideWithin(calls)(ask(path ?? world.productPath, rawQuery, cookie)), services),
+  ).pipe(Effect.map((decision) => ({ decision, profile: world.profile, reads: world.reads() })));
 };
 
 /** Every API read inside decideWithin. The production entrypoint supplies the composed answer directly. */
@@ -212,9 +211,10 @@ it.effect('does not spend requests for enabled languages without assigned addres
   Effect.gen(function* sparseLanguages() {
     const world = productWorld({ languages: ['cs'], unassigned: 199, uses: ['a', 'b'] });
     expect(world.profile.languages).toHaveLength(200);
-    yield* checkStorefrontStartup.pipe(Effect.provide(world.layer));
+    const services = yield* Layer.build(world.layer);
+    yield* checkStorefrontStartup.pipe(Effect.provideContext(services));
     const decision = yield* decideWithin(pageCallBudget(world.profile))(ask(world.productPath, '')).pipe(
-      Effect.provide(world.layer),
+      Effect.provideContext(services),
     );
     expect(decision.kind === 'RENDER' && decision.view.page.head.alternates).toEqual([]);
     const addresses = world
@@ -319,7 +319,9 @@ it.effect('refuses an unsupported Category address for no more calls than provin
 it.effect('serves framework assets without spending shared API calls', () => {
   const world = productWorld();
   return Effect.gen(function* assets() {
-    const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>();
+    const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>().pipe(
+      Effect.provideContext(yield* Layer.build(Layer.merge(world.layer, FrameworkScripts.layer))),
+    );
     const app = new Hono();
     app.use('*', async (context, next) => Option.getOrUndefined(await run(serveStorefrontRequest(context, next))));
     app.all('*', () => new Response('asset'));
@@ -330,14 +332,16 @@ it.effect('serves framework assets without spending shared API calls', () => {
       expect(response.status).toBe(200);
     }
     expect(world.reads()).toHaveLength(0);
-  }).pipe(Effect.provide(world.layer), Effect.provide(FrameworkScripts.layer));
+  });
 });
 
 /** One request through the server's own entry, and what the Storefront API was asked for it. */
 const serveOnce = (options: ProductWorldOptions, query: string, path?: string) => {
   const world = productWorld(options);
   return Effect.gen(function* serve() {
-    const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>();
+    const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>().pipe(
+      Effect.provideContext(yield* Layer.build(Layer.merge(world.server, FrameworkScripts.layer))),
+    );
     const app = new Hono();
     app.use('*', async (context, next) => Option.getOrUndefined(await run(serveStorefrontRequest(context, next))));
     let product: RenderProduct | undefined;
@@ -352,7 +356,7 @@ const serveOnce = (options: ProductWorldOptions, query: string, path?: string) =
         }),
     );
     return { location: response.headers.get('location'), product, reads: world.reads(), status: response.status };
-  }).pipe(Effect.provide(world.server), Effect.provide(FrameworkScripts.layer));
+  });
 };
 
 it.effect('refuses a plain product response to a localized request without retrying discovery', () =>
@@ -431,7 +435,9 @@ for (const [kind, query, visitor, quantity] of [
     () => {
       const world = productWorld({ homepageUses: ['about-us', 'news'], languages: ['cs', 'en'], uses: ['note'] });
       return Effect.gen(function* serve() {
-        const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>();
+        const run = yield* FiberSet.makeRuntimePromise<
+          Effect.Services<ReturnType<typeof serveStorefrontRequest>>
+        >().pipe(Effect.provideContext(yield* Layer.build(Layer.merge(world.server, FrameworkScripts.layer))));
         const app = new Hono();
         app.use('*', async (context, next) => Option.getOrUndefined(await run(serveStorefrontRequest(context, next))));
         app.use('*', async (context, next) => Option.getOrUndefined(await run(answerPurchase(context, next))));
@@ -470,7 +476,7 @@ for (const [kind, query, visitor, quantity] of [
         expect(world.reads()[0]?.url.searchParams.get(kind === 'homepage' ? 'uses' : 'homepageUses')).toBe(
           'TENANT:about-us,TENANT:news',
         );
-      }).pipe(Effect.provide(world.server), Effect.provide(FrameworkScripts.layer));
+      });
     },
   );
 }

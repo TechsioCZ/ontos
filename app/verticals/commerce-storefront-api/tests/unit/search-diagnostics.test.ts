@@ -251,7 +251,8 @@ describe('Storefront search diagnostics (D26 H6)', () => {
       const problem = yield* Effect.die({ digest, query }).pipe(
         sanitizeChannelDefect('search.full'),
         Effect.flip,
-        Effect.provide(Layer.merge(layer, Layer.succeed(ChannelRequestIdentity, { correlationId }))),
+        Effect.provideContext(yield* Layer.build(layer)),
+        Effect.provideService(ChannelRequestIdentity, { correlationId }),
       );
       expect(problem).toMatchObject({ code: 'INTERNAL_ERROR', correlationId, status: 500 });
       expect(logs.map(({ annotations }) => annotations)).toMatchObject([

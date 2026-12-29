@@ -316,33 +316,33 @@ it.effect('requires a stable caller key before authentication for --apply', () =
   }),
 );
 
-for (const apply of [false, true]) {
-  it.effect(
-    `the actual CLI uses native schema calls and redacted environment credential overrides, apply=${apply}`,
-    () =>
-      Effect.gen(function* nativeCli() {
-        const native = nativeShell();
-        yield* Command.runWith(rentalDemoRebrandCommand, { renderErrors: false, version: '1.0.0' })([
-          '--shell-url',
-          origin,
-          ...(apply ? ['--apply', '--idempotency-key', key] : []),
-        ]).pipe(
-          Effect.provide(NodeServices.layer),
-          Effect.provideService(HttpClient.HttpClient, native.http),
-          Effect.provide(
-            ConfigProvider.layer(
+it.layer(NodeServices.layer)((suite) => {
+  for (const apply of [false, true]) {
+    suite.effect(
+      `the actual CLI uses native schema calls and redacted environment credential overrides, apply=${apply}`,
+      () =>
+        Effect.gen(function* nativeCli() {
+          const native = nativeShell();
+          yield* Command.runWith(rentalDemoRebrandCommand, { renderErrors: false, version: '1.0.0' })([
+            '--shell-url',
+            origin,
+            ...(apply ? ['--apply', '--idempotency-key', key] : []),
+          ]).pipe(
+            Effect.provideService(HttpClient.HttpClient, native.http),
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
               ConfigProvider.fromUnknown({
                 ONTOS_DEMO_REBRAND_EMAIL: 'override@example.test',
                 ONTOS_DEMO_REBRAND_PASSWORD: sensitive,
               }),
             ),
-          ),
-        );
-        expect(native.writes()).toBe(apply ? 1 : 0);
-        expect(bodyOf(native.requests[0])).toBe(
-          JSON.stringify({ email: 'override@example.test', password: sensitive }),
-        );
-        expect(pathsOf(native.requests).at(-1)).toBe(signOutPath);
-      }),
-  );
-}
+          );
+          expect(native.writes()).toBe(apply ? 1 : 0);
+          expect(bodyOf(native.requests[0])).toBe(
+            JSON.stringify({ email: 'override@example.test', password: sensitive }),
+          );
+          expect(pathsOf(native.requests).at(-1)).toBe(signOutPath);
+        }),
+    );
+  }
+});

@@ -1,6 +1,6 @@
 import { inProcessFetch, serveApi } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder, HttpServerRequest } from '@modern-js/bff-effect/effect-edge';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { SymmyImportsApi } from '../../shared/apis/symmy-imports.ts';
@@ -29,7 +29,10 @@ it.live('reopening or refreshing an import filter always reads the worker state,
         ),
       ),
     );
-    yield* read('first').pipe(Effect.andThen(read('refresh')), Effect.provide(inProcessFetch(owner)));
+    yield* read('first').pipe(
+      Effect.andThen(read('refresh')),
+      Effect.provideContext(yield* Layer.build(inProcessFetch(owner))),
+    );
     expect(policy).toEqual(['no-store', 'no-store']);
   }),
 );

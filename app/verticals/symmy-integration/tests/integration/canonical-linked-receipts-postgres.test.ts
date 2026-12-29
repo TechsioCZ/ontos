@@ -5,7 +5,7 @@ import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Effect, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 import { SymmyFixtureExecutionPlanSchema, SymmyOwnerReceiptSchema } from '../../shared/domain/symmy-job-execution.ts';
@@ -80,424 +80,430 @@ const verifyMatchedPartyReceipt = Effect.fn('LinkedReceiptFixture.verifyMatchedP
   return yield* Effect.void;
 });
 
-it.effect(
-  'stores exact linked Party and Counterparty references while refusing foreign tenant, module, type, kind and rebinding',
-  () =>
-    Effect.gen(function* canonicalLinks() {
-      const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-      const admin = yield* openDatabase(connections.admin.connectionString);
-      const runtime = yield* openDatabase(connections.runtime.connectionString);
-      const tenantId = crypto.randomUUID();
-      const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-        authBindingId: crypto.randomUUID(),
-        authContextRef: 'better-auth-api-key:linked-receipt-storage-fixture',
-        authMethod: 'api_key',
-        principalId: crypto.randomUUID(),
-        tenantId,
-      });
-      const scope: OperationalScope = {
-        ...principal,
-        audience: 'symmy-integration',
-        correlationId: 'canonical-linked-receipt-storage',
-      };
-      const scoped = <A, E>(run: (transaction: ScopedTransactionExecutor) => Effect.Effect<A, E>) =>
-        runtime.transaction((transaction) =>
-          installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(Effect.flatMap(run)),
-        );
-      yield* Effect.addFinalizer(() =>
-        admin
-          .delete(symmyJobEffects)
-          .where(eq(symmyJobEffects.tenantId, tenantId))
-          .pipe(
-            Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
-            Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
-            Effect.orDie,
-          ),
-      );
-      const plan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
-        items: [
-          {
-            effects: [
-              {
-                effectKey: 'party-match-from-create',
-                operation: {
-                  entrypointKey: 'party.registry.create-party',
-                  moduleId: 'party.registry',
-                  schemaVersion: '1',
-                },
-              },
-              {
-                effectKey: 'party-match-from-update',
-                operation: {
-                  entrypointKey: 'party.registry.update-party',
-                  moduleId: 'party.registry',
-                  schemaVersion: '1',
-                },
-              },
-              {
-                effectKey: 'retail',
-                operation: {
-                  entrypointKey: 'commerce.customer-context.ensure-retail-customer-profile',
-                  moduleId: 'commerce.customer-context',
-                  schemaVersion: '1',
-                },
-              },
-              {
-                effectKey: 'counterparty',
-                operation: {
-                  entrypointKey: 'commerce.customer-context.create-counterparty-purchasing-profile',
-                  moduleId: 'commerce.customer-context',
-                  schemaVersion: '1',
-                },
-              },
-            ],
-            itemKey: 'profiles',
-            source: {
-              entityKind: 'Customer',
-              issuerId: 'internal-storage',
-              sourceNamespace: 'typed-links',
-              sourceRecordId: 'profiles',
-            },
-          },
-        ],
-      });
-      yield* admin.insert(symmyJobRoutes).values({
-        active: true,
-        fixtureIds: ['linked-receipts'],
-        fixturePlan: plan,
-        mappingVersion: '1',
-        principalId: scope.principalId,
-        routeId: crypto.randomUUID(),
-        routeKey: 'customersBatch',
-        routeRevision: '1',
-        tenantId,
-      });
-      const admitted = yield* scoped((transaction) =>
-        symmyJobStoreFactory(transaction, scope).pipe(
-          Effect.flatMap((store) =>
-            store.admit({
-              fixtureId: 'linked-receipts',
-              idempotencyKey: 'linked-receipts',
-              routeKey: 'customersBatch',
-            }),
-          ),
-        ),
-      );
-      const maybeJob = yield* scoped((transaction) => symmyJobExecutionStore(transaction).load(admitted.jobId));
-      if (Option.isNone(maybeJob)) {
-        return yield* Effect.die('Missing storage fixture admission');
-      }
-      const job = maybeJob.value;
-      expect(job.routeKey).toBe('customersBatch');
-      yield* Effect.forEach(
-        job.effects,
-        Effect.fn('LinkedReceiptFixture.verify')(function* verify({ effect }) {
-          const token = crypto.randomUUID();
-          const claim = yield* scoped((transaction) =>
-            symmyJobExecutionStore(transaction).claim(job.jobId, effect.ref.effectId, token),
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'stores exact linked Party and Counterparty references while refusing foreign tenant, module, type, kind and rebinding',
+    () =>
+      Effect.gen(function* canonicalLinks() {
+        const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        const admin = yield* openDatabase(connections.admin.connectionString);
+        const runtime = yield* openDatabase(connections.runtime.connectionString);
+        const tenantId = crypto.randomUUID();
+        const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+          authBindingId: crypto.randomUUID(),
+          authContextRef: 'better-auth-api-key:linked-receipt-storage-fixture',
+          authMethod: 'api_key',
+          principalId: crypto.randomUUID(),
+          tenantId,
+        });
+        const scope: OperationalScope = {
+          ...principal,
+          audience: 'symmy-integration',
+          correlationId: 'canonical-linked-receipt-storage',
+        };
+        const scoped = <A, E>(run: (transaction: ScopedTransactionExecutor) => Effect.Effect<A, E>) =>
+          runtime.transaction((transaction) =>
+            installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(Effect.flatMap(run)),
           );
-          expect(claim.mode).toBe('execute');
-          expect(
-            yield* scoped((transaction) =>
-              symmyJobExecutionStore(transaction).recordExecutor(
-                job.jobId,
-                effect.ref.effectId,
-                token,
-                claim.version,
-                crypto.randomUUID(),
-              ),
+        yield* Effect.addFinalizer(() =>
+          admin
+            .delete(symmyJobEffects)
+            .where(eq(symmyJobEffects.tenantId, tenantId))
+            .pipe(
+              Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
+              Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
+              Effect.orDie,
             ),
-          ).toBe(true);
-          if (effect.effectKey === 'party-match-from-create' || effect.effectKey === 'party-match-from-update') {
-            yield* verifyMatchedPartyReceipt(
-              receiptSubmitter(runtime, scope, {
-                effectId: effect.ref.effectId,
-                jobId: job.jobId,
-                token,
-                version: claim.version,
+        );
+        const plan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+          items: [
+            {
+              effects: [
+                {
+                  effectKey: 'party-match-from-create',
+                  operation: {
+                    entrypointKey: 'party.registry.create-party',
+                    moduleId: 'party.registry',
+                    schemaVersion: '1',
+                  },
+                },
+                {
+                  effectKey: 'party-match-from-update',
+                  operation: {
+                    entrypointKey: 'party.registry.update-party',
+                    moduleId: 'party.registry',
+                    schemaVersion: '1',
+                  },
+                },
+                {
+                  effectKey: 'retail',
+                  operation: {
+                    entrypointKey: 'commerce.customer-context.ensure-retail-customer-profile',
+                    moduleId: 'commerce.customer-context',
+                    schemaVersion: '1',
+                  },
+                },
+                {
+                  effectKey: 'counterparty',
+                  operation: {
+                    entrypointKey: 'commerce.customer-context.create-counterparty-purchasing-profile',
+                    moduleId: 'commerce.customer-context',
+                    schemaVersion: '1',
+                  },
+                },
+              ],
+              itemKey: 'profiles',
+              source: {
+                entityKind: 'Customer',
+                issuerId: 'internal-storage',
+                sourceNamespace: 'typed-links',
+                sourceRecordId: 'profiles',
+              },
+            },
+          ],
+        });
+        yield* admin.insert(symmyJobRoutes).values({
+          active: true,
+          fixtureIds: ['linked-receipts'],
+          fixturePlan: plan,
+          mappingVersion: '1',
+          principalId: scope.principalId,
+          routeId: crypto.randomUUID(),
+          routeKey: 'customersBatch',
+          routeRevision: '1',
+          tenantId,
+        });
+        const admitted = yield* scoped((transaction) =>
+          symmyJobStoreFactory(transaction, scope).pipe(
+            Effect.flatMap((store) =>
+              store.admit({
+                fixtureId: 'linked-receipts',
+                idempotencyKey: 'linked-receipts',
+                routeKey: 'customersBatch',
               }),
-              tenantId,
-              effect.effectKey === 'party-match-from-create',
-            );
-            return yield* Effect.void;
-          }
-          const retail = effect.effectKey === 'retail';
-          const linked = {
-            moduleId: 'party.registry',
-            resourceId: crypto.randomUUID(),
-            resourceType: retail ? 'party.registry.party' : 'party.registry.counterparty',
-            tenantId,
-          };
-          const profile = {
-            moduleId: 'commerce.customer-context',
-            resourceId: crypto.randomUUID(),
-            resourceType: retail
-              ? 'commerce.customer-context.retail-customer-profile'
-              : 'commerce.customer-context.counterparty-purchasing-profile',
-            tenantId,
-          };
-          const receipt = retail
-            ? { _tag: 'RetailProfileEnsured', partyRef: linked, profileRef: profile }
-            : { _tag: 'CounterpartyProfileCreated', counterpartyRef: linked, profileRef: profile };
-          const parsed = Schema.decodeUnknownSync(SymmyOwnerReceiptSchema)(receipt);
-          expect(
-            yield* scoped((transaction) =>
-              symmyJobExecutionStore(transaction).recordOwnerReceipt(
-                job.jobId,
-                effect.ref.effectId,
-                token,
-                claim.version,
-                parsed,
-              ),
             ),
-          ).toBe(true);
-          const submit = receiptSubmitter(runtime, scope, {
-            effectId: effect.ref.effectId,
-            jobId: job.jobId,
-            token,
-            version: claim.version,
-          });
-          const foreign = retail
-            ? { ...receipt, partyRef: { ...linked, tenantId: crypto.randomUUID() } }
-            : { ...receipt, counterpartyRef: { ...linked, tenantId: crypto.randomUUID() } };
-          yield* Effect.flip(submit(foreign));
-          yield* Effect.flip(submit({ ...receipt, profileRef: { ...profile, moduleId: 'party.registry' } }));
-          yield* Effect.flip(submit({ ...receipt, profileRef: { ...profile, resourceType: 'party.registry.party' } }));
-          yield* Effect.flip(submit({ ...receipt, _tag: 'PartyCreated' }));
-          yield* Effect.flip(submit({ ...receipt, unapprovedRef: linked }));
-          yield* Effect.flip(
-            submit({
-              ...receipt,
-              rolePeriodRef: { ...linked, resourceType: 'party.registry.counterparty-role-period' },
-            }),
-          );
-          const changed = Schema.decodeUnknownSync(SymmyOwnerReceiptSchema)({
-            ...receipt,
-            profileRef: { ...profile, resourceId: crypto.randomUUID() },
-          });
-          expect(
-            yield* scoped((transaction) =>
-              symmyJobExecutionStore(transaction).recordOwnerReceipt(
-                job.jobId,
-                effect.ref.effectId,
-                token,
-                claim.version,
-                changed,
-              ),
-            ),
-          ).toBe(false);
-          const current = yield* scoped((transaction) => symmyJobExecutionStore(transaction).load(job.jobId));
-          expect(
-            Option.getOrUndefined(
-              Option.getOrUndefined(current)?.effects.find((saved) => saved.effect.ref.effectId === effect.ref.effectId)
-                ?.ownerReceipt ?? Option.none(),
-            ),
-          ).toEqual(parsed);
-          return yield* Effect.void;
-        }),
-        { concurrency: 1 },
-      );
-      yield* admin
-        .update(symmyJobRoutes)
-        .set({ routeKey: 'productsBatch' })
-        .where(eq(symmyJobRoutes.tenantId, tenantId));
-      const retained = yield* scoped((transaction) => symmyJobExecutionStore(transaction).load(job.jobId));
-      expect(Option.getOrUndefined(retained)?.routeKey).toBe('customersBatch');
-      return yield* Effect.void;
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
-  30_000,
-);
-
-it.effect(
-  'pins Onboard scope and role receipts to the admitted company without rewriting legacy canonical receipts',
-  () =>
-    Effect.gen(function* onboardScopePins() {
-      const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-      const admin = yield* openDatabase(connections.admin.connectionString);
-      const runtime = yield* openDatabase(connections.runtime.connectionString);
-      const tenantId = crypto.randomUUID();
-      const legalEntityId = crypto.randomUUID();
-      const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-        authBindingId: crypto.randomUUID(),
-        authContextRef: 'better-auth-api-key:onboard-receipt-storage-fixture',
-        authMethod: 'api_key',
-        legalEntityId,
-        principalId: crypto.randomUUID(),
-        tenantId,
-      });
-      const scope: OperationalScope = {
-        ...principal,
-        audience: 'symmy-integration',
-        correlationId: 'canonical-onboard-receipt-storage',
-      };
-      const scoped = <A, E>(run: (transaction: ScopedTransactionExecutor) => Effect.Effect<A, E>) =>
-        runtime.transaction((transaction) =>
-          installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(Effect.andThen(run)),
+          ),
         );
-      yield* Effect.addFinalizer(() =>
-        admin
-          .delete(symmyJobEffects)
-          .where(eq(symmyJobEffects.tenantId, tenantId))
-          .pipe(
-            Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
-            Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
-            Effect.orDie,
-          ),
-      );
-      const plan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
-        items: [
-          {
-            effects: ['onboard-current', 'onboard-legacy'].map((effectKey) => ({
-              effectKey,
-              operation: {
-                entrypointKey: 'party.registry.counterparty-customer-onboard',
-                moduleId: 'party.registry',
-                schemaVersion: '1',
-              },
-            })),
-            itemKey: 'onboard',
-            source: {
-              entityKind: 'Customer',
-              issuerId: 'internal-storage',
-              sourceNamespace: 'onboard-links',
-              sourceRecordId: 'onboard',
-            },
-          },
-        ],
-      });
-      yield* admin.insert(symmyJobRoutes).values({
-        active: true,
-        fixtureIds: ['onboard-receipts'],
-        fixturePlan: plan,
-        legalEntityId,
-        mappingVersion: '1',
-        principalId: scope.principalId,
-        routeId: crypto.randomUUID(),
-        routeKey: 'customersBatch',
-        routeRevision: '1',
-        tenantId,
-      });
-      const admitted = yield* scoped((transaction) =>
-        symmyJobStoreFactory(transaction, scope).pipe(
-          Effect.flatMap((store) =>
-            store.admit({
-              fixtureId: 'onboard-receipts',
-              idempotencyKey: 'onboard-receipts',
-              routeKey: 'customersBatch',
-            }),
-          ),
-        ),
-      );
-      const maybeJob = yield* scoped((transaction) => symmyJobExecutionStore(transaction).load(admitted.jobId));
-      if (Option.isNone(maybeJob)) {
-        return yield* Effect.die('Missing Onboard storage fixture admission');
-      }
-      const job = maybeJob.value;
-      yield* Effect.forEach(
-        job.effects,
-        Effect.fn('OnboardReceiptFixture.verify')(function* verify({ effect }) {
-          const token = crypto.randomUUID();
-          const claim = yield* scoped((transaction) =>
-            symmyJobExecutionStore(transaction).claim(job.jobId, effect.ref.effectId, token),
-          );
-          expect(claim.mode).toBe('execute');
-          expect(
-            yield* scoped((transaction) =>
-              symmyJobExecutionStore(transaction).recordExecutor(
-                job.jobId,
-                effect.ref.effectId,
-                token,
-                claim.version,
-                crypto.randomUUID(),
+        const maybeJob = yield* scoped((transaction) => symmyJobExecutionStore(transaction).load(admitted.jobId));
+        if (Option.isNone(maybeJob)) {
+          return yield* Effect.die('Missing storage fixture admission');
+        }
+        const job = maybeJob.value;
+        expect(job.routeKey).toBe('customersBatch');
+        yield* Effect.forEach(
+          job.effects,
+          Effect.fn('LinkedReceiptFixture.verify')(function* verify({ effect }) {
+            const token = crypto.randomUUID();
+            const claim = yield* scoped((transaction) =>
+              symmyJobExecutionStore(transaction).claim(job.jobId, effect.ref.effectId, token),
+            );
+            expect(claim.mode).toBe('execute');
+            expect(
+              yield* scoped((transaction) =>
+                symmyJobExecutionStore(transaction).recordExecutor(
+                  job.jobId,
+                  effect.ref.effectId,
+                  token,
+                  claim.version,
+                  crypto.randomUUID(),
+                ),
               ),
+            ).toBe(true);
+            if (effect.effectKey === 'party-match-from-create' || effect.effectKey === 'party-match-from-update') {
+              yield* verifyMatchedPartyReceipt(
+                receiptSubmitter(runtime, scope, {
+                  effectId: effect.ref.effectId,
+                  jobId: job.jobId,
+                  token,
+                  version: claim.version,
+                }),
+                tenantId,
+                effect.effectKey === 'party-match-from-create',
+              );
+              return yield* Effect.void;
+            }
+            const retail = effect.effectKey === 'retail';
+            const linked = {
+              moduleId: 'party.registry',
+              resourceId: crypto.randomUUID(),
+              resourceType: retail ? 'party.registry.party' : 'party.registry.counterparty',
+              tenantId,
+            };
+            const profile = {
+              moduleId: 'commerce.customer-context',
+              resourceId: crypto.randomUUID(),
+              resourceType: retail
+                ? 'commerce.customer-context.retail-customer-profile'
+                : 'commerce.customer-context.counterparty-purchasing-profile',
+              tenantId,
+            };
+            const receipt = retail
+              ? { _tag: 'RetailProfileEnsured', partyRef: linked, profileRef: profile }
+              : { _tag: 'CounterpartyProfileCreated', counterpartyRef: linked, profileRef: profile };
+            const parsed = yield* Schema.decodeUnknownEffect(SymmyOwnerReceiptSchema)(receipt);
+            expect(
+              yield* scoped((transaction) =>
+                symmyJobExecutionStore(transaction).recordOwnerReceipt(
+                  job.jobId,
+                  effect.ref.effectId,
+                  token,
+                  claim.version,
+                  parsed,
+                ),
+              ),
+            ).toBe(true);
+            const submit = receiptSubmitter(runtime, scope, {
+              effectId: effect.ref.effectId,
+              jobId: job.jobId,
+              token,
+              version: claim.version,
+            });
+            const foreign = retail
+              ? { ...receipt, partyRef: { ...linked, tenantId: crypto.randomUUID() } }
+              : { ...receipt, counterpartyRef: { ...linked, tenantId: crypto.randomUUID() } };
+            yield* Effect.flip(submit(foreign));
+            yield* Effect.flip(submit({ ...receipt, profileRef: { ...profile, moduleId: 'party.registry' } }));
+            yield* Effect.flip(
+              submit({ ...receipt, profileRef: { ...profile, resourceType: 'party.registry.party' } }),
+            );
+            yield* Effect.flip(submit({ ...receipt, _tag: 'PartyCreated' }));
+            yield* Effect.flip(submit({ ...receipt, unapprovedRef: linked }));
+            yield* Effect.flip(
+              submit({
+                ...receipt,
+                rolePeriodRef: { ...linked, resourceType: 'party.registry.counterparty-role-period' },
+              }),
+            );
+            const changed = yield* Schema.decodeUnknownEffect(SymmyOwnerReceiptSchema)({
+              ...receipt,
+              profileRef: { ...profile, resourceId: crypto.randomUUID() },
+            });
+            expect(
+              yield* scoped((transaction) =>
+                symmyJobExecutionStore(transaction).recordOwnerReceipt(
+                  job.jobId,
+                  effect.ref.effectId,
+                  token,
+                  claim.version,
+                  changed,
+                ),
+              ),
+            ).toBe(false);
+            const current = yield* scoped((transaction) => symmyJobExecutionStore(transaction).load(job.jobId));
+            expect(
+              Option.getOrUndefined(
+                Option.getOrUndefined(current)?.effects.find(
+                  (saved) => saved.effect.ref.effectId === effect.ref.effectId,
+                )?.ownerReceipt ?? Option.none(),
+              ),
+            ).toEqual(parsed);
+            return yield* Effect.void;
+          }),
+          { concurrency: 1 },
+        );
+        yield* admin
+          .update(symmyJobRoutes)
+          .set({ routeKey: 'productsBatch' })
+          .where(eq(symmyJobRoutes.tenantId, tenantId));
+        const retained = yield* scoped((transaction) => symmyJobExecutionStore(transaction).load(job.jobId));
+        expect(Option.getOrUndefined(retained)?.routeKey).toBe('customersBatch');
+        return yield* Effect.void;
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    30_000,
+  );
+
+  suite.effect(
+    'pins Onboard scope and role receipts to the admitted company without rewriting legacy canonical receipts',
+    () =>
+      Effect.gen(function* onboardScopePins() {
+        const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        const admin = yield* openDatabase(connections.admin.connectionString);
+        const runtime = yield* openDatabase(connections.runtime.connectionString);
+        const tenantId = crypto.randomUUID();
+        const legalEntityId = crypto.randomUUID();
+        const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+          authBindingId: crypto.randomUUID(),
+          authContextRef: 'better-auth-api-key:onboard-receipt-storage-fixture',
+          authMethod: 'api_key',
+          legalEntityId,
+          principalId: crypto.randomUUID(),
+          tenantId,
+        });
+        const scope: OperationalScope = {
+          ...principal,
+          audience: 'symmy-integration',
+          correlationId: 'canonical-onboard-receipt-storage',
+        };
+        const scoped = <A, E>(run: (transaction: ScopedTransactionExecutor) => Effect.Effect<A, E>) =>
+          runtime.transaction((transaction) =>
+            installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(Effect.andThen(run)),
+          );
+        yield* Effect.addFinalizer(() =>
+          admin
+            .delete(symmyJobEffects)
+            .where(eq(symmyJobEffects.tenantId, tenantId))
+            .pipe(
+              Effect.andThen(admin.delete(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId))),
+              Effect.andThen(admin.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId))),
+              Effect.orDie,
             ),
-          ).toBe(true);
-          const base = {
-            _tag: 'CounterpartyCustomerOnboarded',
-            counterpartyRef: {
-              moduleId: 'party.registry',
-              resourceId: crypto.randomUUID(),
-              resourceType: 'party.registry.counterparty',
-              tenantId,
+        );
+        const plan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+          items: [
+            {
+              effects: ['onboard-current', 'onboard-legacy'].map((effectKey) => ({
+                effectKey,
+                operation: {
+                  entrypointKey: 'party.registry.counterparty-customer-onboard',
+                  moduleId: 'party.registry',
+                  schemaVersion: '1',
+                },
+              })),
+              itemKey: 'onboard',
+              source: {
+                entityKind: 'Customer',
+                issuerId: 'internal-storage',
+                sourceNamespace: 'onboard-links',
+                sourceRecordId: 'onboard',
+              },
             },
-            partyRef: {
-              moduleId: 'party.registry',
-              resourceId: crypto.randomUUID(),
-              resourceType: 'party.registry.party',
-              tenantId,
-            },
-          };
-          const scopeRefs = {
-            legalEntityRef: {
-              moduleId: 'core.identity',
-              resourceId: legalEntityId,
-              resourceType: 'core.identity.legal-entity',
-              tenantId,
-            },
-            rolePeriodRef: {
-              moduleId: 'party.registry',
-              resourceId: crypto.randomUUID(),
-              resourceType: 'party.registry.counterparty-role-period',
-              tenantId,
-            },
-          };
-          const submit = receiptSubmitter(runtime, scope, {
-            effectId: effect.ref.effectId,
-            jobId: job.jobId,
-            token,
-            version: claim.version,
-          });
-          yield* Effect.flip(
-            submit({
-              ...base,
-              ...scopeRefs,
-              legalEntityRef: { ...scopeRefs.legalEntityRef, resourceId: crypto.randomUUID() },
-            }),
-          );
-          yield* Effect.flip(
-            submit({
-              ...base,
-              ...scopeRefs,
-              rolePeriodRef: { ...scopeRefs.rolePeriodRef, tenantId: crypto.randomUUID() },
-            }),
-          );
-          yield* Effect.flip(
-            submit({
-              ...base,
-              ...scopeRefs,
-              legalEntityRef: { ...scopeRefs.legalEntityRef, moduleId: 'party.registry' },
-            }),
-          );
-          yield* Effect.flip(
-            submit({
-              ...base,
-              ...scopeRefs,
-              rolePeriodRef: { ...scopeRefs.rolePeriodRef, resourceType: 'party.registry.party' },
-            }),
-          );
-          const receipt = effect.effectKey === 'onboard-current' ? { ...base, ...scopeRefs } : base;
-          expect((yield* submit(receipt))[0]?.applied).toBe(true);
-          const replacement =
-            effect.effectKey === 'onboard-current'
-              ? {
-                  ...base,
-                  ...scopeRefs,
-                  rolePeriodRef: { ...scopeRefs.rolePeriodRef, resourceId: crypto.randomUUID() },
-                }
-              : { ...base, ...scopeRefs };
-          expect((yield* submit(replacement))[0]?.applied).toBe(false);
-          const current = yield* scoped((transaction) => symmyJobExecutionStore(transaction).load(job.jobId));
-          expect(
-            Option.getOrUndefined(
-              Option.getOrUndefined(current)?.effects.find((saved) => saved.effect.ref.effectId === effect.ref.effectId)
-                ?.ownerReceipt ?? Option.none(),
+          ],
+        });
+        yield* admin.insert(symmyJobRoutes).values({
+          active: true,
+          fixtureIds: ['onboard-receipts'],
+          fixturePlan: plan,
+          legalEntityId,
+          mappingVersion: '1',
+          principalId: scope.principalId,
+          routeId: crypto.randomUUID(),
+          routeKey: 'customersBatch',
+          routeRevision: '1',
+          tenantId,
+        });
+        const admitted = yield* scoped((transaction) =>
+          symmyJobStoreFactory(transaction, scope).pipe(
+            Effect.flatMap((store) =>
+              store.admit({
+                fixtureId: 'onboard-receipts',
+                idempotencyKey: 'onboard-receipts',
+                routeKey: 'customersBatch',
+              }),
             ),
-          ).toEqual(Schema.decodeUnknownSync(SymmyOwnerReceiptSchema)(receipt));
-          return yield* Effect.void;
-        }),
-        { concurrency: 1 },
-      );
-      return yield* Effect.void;
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
-  30_000,
-);
+          ),
+        );
+        const maybeJob = yield* scoped((transaction) => symmyJobExecutionStore(transaction).load(admitted.jobId));
+        if (Option.isNone(maybeJob)) {
+          return yield* Effect.die('Missing Onboard storage fixture admission');
+        }
+        const job = maybeJob.value;
+        yield* Effect.forEach(
+          job.effects,
+          Effect.fn('OnboardReceiptFixture.verify')(function* verify({ effect }) {
+            const token = crypto.randomUUID();
+            const claim = yield* scoped((transaction) =>
+              symmyJobExecutionStore(transaction).claim(job.jobId, effect.ref.effectId, token),
+            );
+            expect(claim.mode).toBe('execute');
+            expect(
+              yield* scoped((transaction) =>
+                symmyJobExecutionStore(transaction).recordExecutor(
+                  job.jobId,
+                  effect.ref.effectId,
+                  token,
+                  claim.version,
+                  crypto.randomUUID(),
+                ),
+              ),
+            ).toBe(true);
+            const base = {
+              _tag: 'CounterpartyCustomerOnboarded',
+              counterpartyRef: {
+                moduleId: 'party.registry',
+                resourceId: crypto.randomUUID(),
+                resourceType: 'party.registry.counterparty',
+                tenantId,
+              },
+              partyRef: {
+                moduleId: 'party.registry',
+                resourceId: crypto.randomUUID(),
+                resourceType: 'party.registry.party',
+                tenantId,
+              },
+            };
+            const scopeRefs = {
+              legalEntityRef: {
+                moduleId: 'core.identity',
+                resourceId: legalEntityId,
+                resourceType: 'core.identity.legal-entity',
+                tenantId,
+              },
+              rolePeriodRef: {
+                moduleId: 'party.registry',
+                resourceId: crypto.randomUUID(),
+                resourceType: 'party.registry.counterparty-role-period',
+                tenantId,
+              },
+            };
+            const submit = receiptSubmitter(runtime, scope, {
+              effectId: effect.ref.effectId,
+              jobId: job.jobId,
+              token,
+              version: claim.version,
+            });
+            yield* Effect.flip(
+              submit({
+                ...base,
+                ...scopeRefs,
+                legalEntityRef: { ...scopeRefs.legalEntityRef, resourceId: crypto.randomUUID() },
+              }),
+            );
+            yield* Effect.flip(
+              submit({
+                ...base,
+                ...scopeRefs,
+                rolePeriodRef: { ...scopeRefs.rolePeriodRef, tenantId: crypto.randomUUID() },
+              }),
+            );
+            yield* Effect.flip(
+              submit({
+                ...base,
+                ...scopeRefs,
+                legalEntityRef: { ...scopeRefs.legalEntityRef, moduleId: 'party.registry' },
+              }),
+            );
+            yield* Effect.flip(
+              submit({
+                ...base,
+                ...scopeRefs,
+                rolePeriodRef: { ...scopeRefs.rolePeriodRef, resourceType: 'party.registry.party' },
+              }),
+            );
+            const receipt = effect.effectKey === 'onboard-current' ? { ...base, ...scopeRefs } : base;
+            expect((yield* submit(receipt))[0]?.applied).toBe(true);
+            const replacement =
+              effect.effectKey === 'onboard-current'
+                ? {
+                    ...base,
+                    ...scopeRefs,
+                    rolePeriodRef: { ...scopeRefs.rolePeriodRef, resourceId: crypto.randomUUID() },
+                  }
+                : { ...base, ...scopeRefs };
+            expect((yield* submit(replacement))[0]?.applied).toBe(false);
+            const current = yield* scoped((transaction) => symmyJobExecutionStore(transaction).load(job.jobId));
+            expect(
+              Option.getOrUndefined(
+                Option.getOrUndefined(current)?.effects.find(
+                  (saved) => saved.effect.ref.effectId === effect.ref.effectId,
+                )?.ownerReceipt ?? Option.none(),
+              ),
+            ).toEqual(yield* Schema.decodeUnknownEffect(SymmyOwnerReceiptSchema)(receipt));
+            return yield* Effect.void;
+          }),
+          { concurrency: 1 },
+        );
+        return yield* Effect.void;
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    30_000,
+  );
+});

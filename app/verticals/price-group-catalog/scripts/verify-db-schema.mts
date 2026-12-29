@@ -1,5 +1,5 @@
 // oxlint-disable sonarjs/no-duplicate-string -- Exact PostgreSQL routine signatures deliberately repeat across independent inventories; expires: 2027-03-31.
-// @effect-diagnostics globalConsole:off strictEffectProvide:off -- Operator verifier is an executable boundary; expires: 2027-03-31.
+// @effect-diagnostics globalConsole:off -- Operator verifier is an executable boundary; expires: 2027-03-31.
 import { DATABASE_POOLS, DatabaseConfig, OwnerDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { PgClient } from '@effect/sql-pg';

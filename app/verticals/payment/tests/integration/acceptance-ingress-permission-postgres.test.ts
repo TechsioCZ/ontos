@@ -12,7 +12,7 @@ import { PgClient } from '@effect/sql-pg';
 import { and, count, eq } from 'drizzle-orm';
 import { DateTime, ConfigProvider, Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
@@ -69,9 +69,6 @@ type IngressBody =
   | typeof RequestPaymentRefundPayloadSchema.Encoded
   | typeof StartPaymentCollectionPayloadSchema.Encoded;
 const ISSUER = 'https://shell.payment-acceptance.test';
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 /** The real Core Action and Read runtimes; only the Payment permission decision varies. */
 const makeRuntimes = Effect.fn('AcceptanceIngress.makeRuntimes')(function* makeRuntimes(
@@ -274,10 +271,10 @@ const collectionOf = (paymentId: string) =>
     paymentId,
   }) satisfies typeof StartPaymentCollectionPayloadSchema.Encoded;
 
-it.live(
-  '#1153 Ingress credentials do not replace owner permission: a valid durably redeemed assertion without the Payment permission is denied before any business effect',
-  () =>
-    native(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1153 Ingress credentials do not replace owner permission: a valid durably redeemed assertion without the Payment permission is denied before any business effect',
+    () =>
       Effect.gen(function* ingressWithoutPermission() {
         const scenario = yield* ingressScenario('denied');
         const before = yield* scenario.businessFootprint;
@@ -335,13 +332,11 @@ it.live(
         // No COLLECT, REFUND, observation, Domain Event or Outbox message exists for the Tenant.
         expect(yield* scenario.businessFootprint).toEqual(before);
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1153 Ingress control: the same redeemed assertion path with the Payment permission creates the business effect',
-  () =>
-    native(
+  suite.effect(
+    '#1153 Ingress control: the same redeemed assertion path with the Payment permission creates the business effect',
+    () =>
       Effect.gen(function* ingressWithPermission() {
         const scenario = yield* ingressScenario('allowed');
         const assertion = yield* scenario.transport.signAssertion(scenario.principal);
@@ -355,5 +350,5 @@ it.live(
         const footprint = yield* scenario.businessFootprint;
         expect([footprint.operations, footprint.outbox]).toEqual([[{ rows: 1 }], [{ rows: 1 }]]);
       }),
-    ),
-);
+  );
+});

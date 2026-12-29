@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Option, Ref, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Context, Effect, Layer, Option, Ref, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
 
 import {
   CreateStockItemInputSchema,
@@ -87,14 +87,9 @@ const makeRepository = Effect.gen(function* makeRepository() {
   } satisfies StockItemRepositoryService;
 });
 
-const makeService = makeRepository.pipe(
-  Effect.flatMap((repository) =>
-    StockItemService.pipe(
-      Effect.provide(StockItemServiceLive),
-      Effect.provide(NodeCrypto.layer),
-      Effect.provideService(StockItemRepository, repository),
-    ),
-  ),
+const makeService = Layer.build(StockItemServiceLive).pipe(
+  Effect.provideServiceEffect(StockItemRepository, makeRepository),
+  Effect.map((services) => Context.get(services, StockItemService)),
 );
 
 const selection = (kind: ExactCatalogSelectionKind, meaningId: string) =>
@@ -105,15 +100,10 @@ const selection = (kind: ExactCatalogSelectionKind, meaningId: string) =>
   });
 const packageSelection = (meaningId: string) => selection('PACKAGE_OPTION', meaningId);
 
-describe('Stock Item identity and lifecycle', () => {
-  it.effect('gives one exact Package Selection its own non-decomposed Stock Item', () =>
+it.layer(NodeCrypto.layer)('Stock Item identity and lifecycle', (suite) => {
+  suite.effect('gives one exact Package Selection its own non-decomposed Stock Item', () =>
     Effect.gen(function* packageStockItem() {
-      const repository = yield* makeRepository;
-      const service = yield* StockItemService.pipe(
-        Effect.provide(StockItemServiceLive),
-        Effect.provide(NodeCrypto.layer),
-        Effect.provideService(StockItemRepository, repository),
-      );
+      const service = yield* makeService;
 
       const item = yield* service.register(packageSelection('package-option:revision-1'));
 
@@ -136,7 +126,7 @@ describe('Stock Item identity and lifecycle', () => {
     }),
   );
 
-  it.effect('requires a new Stock Item for a materially different exact Selection meaning', () =>
+  suite.effect('requires a new Stock Item for a materially different exact Selection meaning', () =>
     Effect.gen(function* materialMeaningChange() {
       const service = yield* makeService;
 
@@ -148,7 +138,7 @@ describe('Stock Item identity and lifecycle', () => {
     }),
   );
 
-  it.effect('does not redefine Stock Item meaning during a binding correction', () =>
+  suite.effect('does not redefine Stock Item meaning during a binding correction', () =>
     Effect.gen(function* preserveIntrinsicMeaning() {
       const service = yield* makeService;
       const item = yield* service.register(packageSelection('selection:Sx'));
@@ -168,7 +158,7 @@ describe('Stock Item identity and lifecycle', () => {
     }),
   );
 
-  it.effect('retirement blocks future Current use while preserving historical addressability', () =>
+  suite.effect('retirement blocks future Current use while preserving historical addressability', () =>
     Effect.gen(function* retiredHistory() {
       const service = yield* makeService;
       const item = yield* service.register(packageSelection('package-option:revision-1'));
@@ -184,7 +174,7 @@ describe('Stock Item identity and lifecycle', () => {
     }),
   );
 
-  it.effect('gives Set Variant and configured Selection meanings separate unique Stock Items', () =>
+  suite.effect('gives Set Variant and configured Selection meanings separate unique Stock Items', () =>
     Effect.gen(function* setAndConfiguredIdentities() {
       const service = yield* makeService;
       const setItem = yield* service.register(selection('SET_VARIANT', 'set-variant:revision-1'));
@@ -208,7 +198,7 @@ describe('Stock Item identity and lifecycle', () => {
     }),
   );
 
-  it.effect('preserves the explicit Unit and rejects conversion or incompatible reuse', () =>
+  suite.effect('preserves the explicit Unit and rejects conversion or incompatible reuse', () =>
     Effect.gen(function* preserveUnit() {
       const service = yield* makeService;
       const item = yield* service.register(packageSelection('package-option:revision-1'));

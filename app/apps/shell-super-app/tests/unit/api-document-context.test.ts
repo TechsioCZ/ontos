@@ -71,7 +71,7 @@ type TenantDecisions = Effect.Effect<
 const fixture = Effect.gen(function* documentFixture() {
   const snapshot = yield* makeCompositionSnapshot([]);
   const catalog = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
-  const composition = Schema.decodeUnknownSync(ShellCompositionSchema)({
+  const composition = yield* Schema.decodeUnknownEffect(ShellCompositionSchema)({
     compositionRevision: catalog.composition.revision,
     deniedAppIds: [],
     gatewayAudiences: [],
@@ -132,32 +132,34 @@ const documentTest = Effect.fn('test.documentContext')(function* documentTest(
     return Effect.succeed({ context, tenants: Result.succeed({ setCookieHeaders: [], tenants: [] }) });
   });
   const response = yield* documentContextHandler(request, page.payload ?? {}).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        Layer.succeed(
-          AuthenticationService,
-          makeAuthenticationServiceDouble({
-            resolveDocumentContext,
+    Effect.provideService(
+      AuthenticationService,
+      makeAuthenticationServiceDouble({
+        resolveDocumentContext,
+      }),
+    ),
+    Effect.provideService(AccessDecisionGate, { ...makeTestAccessDecision(), decide }),
+    Effect.provideService(
+      HttpServerRequest.HttpServerRequest,
+      HttpServerRequest.fromWeb(new Request('https://shell.test/shell/document-context')),
+    ),
+    Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
+    Effect.provideContext(
+      yield* Layer.build(
+        Layer.mergeAll(
+          FetchHttpClient.layer,
+          Layer.mock(LegalEntityContext, {}),
+          // The tenant has no theme attached: Core answers Business.
+          Layer.mock(ReadRuntime, { runRead: () => Effect.succeed(businessThemeRead) }),
+          TenantThemeKitLive,
+          Layer.mock(ShellGovernedReads, {
+            composition: readComposition,
+            moduleTarget: readModuleTarget,
+            tenantModuleTarget: readTenantTarget,
+            tenantModuleTargetCarrier: tenantModuleTargetTestCarrier,
           }),
+          Layer.mock(GatewayIssuer, { issueDocument: issue }),
         ),
-        Layer.succeed(AccessDecisionGate, { ...makeTestAccessDecision(), decide }),
-        FetchHttpClient.layer,
-        Layer.succeed(
-          HttpServerRequest.HttpServerRequest,
-          HttpServerRequest.fromWeb(new Request('https://shell.test/shell/document-context')),
-        ),
-        Layer.mock(LegalEntityContext, {}),
-        // The tenant has no theme attached: Core answers Business.
-        Layer.mock(ReadRuntime, { runRead: () => Effect.succeed(businessThemeRead) }),
-        TenantThemeKitLive,
-        Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
-        Layer.mock(ShellGovernedReads, {
-          composition: readComposition,
-          moduleTarget: readModuleTarget,
-          tenantModuleTarget: readTenantTarget,
-          tenantModuleTargetCarrier: tenantModuleTargetTestCarrier,
-        }),
-        Layer.mock(GatewayIssuer, { issueDocument: issue }),
       ),
     ),
     Effect.flatMap(Schema.decodeUnknownEffect(ShellDocumentContextSchema)),

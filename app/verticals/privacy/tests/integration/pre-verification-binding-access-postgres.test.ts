@@ -21,7 +21,7 @@ import { makeTestTenantRoleAccess } from '../../../../packages/core-runtime/src/
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { Context, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { withdrawPreVerificationBindingAction } from '../../src/actions/withdraw-pre-verification-binding.action.ts';
 
@@ -70,96 +70,99 @@ const scopeOf = (principal: FixturePrincipal, tenantId = principal.tenantId): Op
   );
 };
 
-describe('Who may withdraw a pre-verification binding (#1406 D.8, P4)', () => {
-  it.live(
-    'a Privacy operator holding the withdraw grant is admitted; a member without it, another Tenant and a revoked grant are not',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* withdrawAccess() {
-          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-          const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
-            const fixture = yield* makeLiveOperationFixture({
-              access: 'allowed',
-              authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-              compositionRevision: COMPOSITION_REVISION,
-              moduleKeys: ['privacy.core'],
-              runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+it.layer(services, { excludeTestServices: true })(
+  'Who may withdraw a pre-verification binding (#1406 D.8, P4)',
+  (suite) => {
+    suite.effect(
+      'a Privacy operator holding the withdraw grant is admitted; a member without it, another Tenant and a revoked grant are not',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* withdrawAccess() {
+            const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+            const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
+              const fixture = yield* makeLiveOperationFixture({
+                access: 'allowed',
+                authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+                compositionRevision: COMPOSITION_REVISION,
+                moduleKeys: ['privacy.core'],
+                runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+              });
+              yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+              return fixture;
             });
-            yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
-            return fixture;
-          });
-          const tenant = yield* fixtureOf();
-          const foreign = yield* fixtureOf();
-          const target = yield* environmentTestAccessTarget;
-          // the operator holds the withdraw declaration in its own Tenant; the reader holds an unrelated capability only;
-          // the foreign operator holds it in the foreign Tenant only
-          yield* grantTestTenantRoleAccess({
-            ...target,
-            holders: [
-              { capabilityKeys: [WITHDRAW], principalId: tenant.manager.principalId },
-              { capabilityKeys: ['party.registry.party.read'], principalId: tenant.reader.principalId },
-            ],
-            legalEntityIds: [tenant.legalEntityId],
-            tenantId: tenant.tenantId,
-          });
-          yield* grantTestTenantRoleAccess({
-            ...target,
-            holders: [{ capabilityKeys: [WITHDRAW], principalId: foreign.manager.principalId }],
-            legalEntityIds: [foreign.legalEntityId],
-            tenantId: foreign.tenantId,
-          });
-          const runtime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
-          const gate = Context.get(
-            yield* Layer.build(
-              AccessDecisionLive.pipe(
-                Layer.provide(AccessEnforcementPortsLive),
-                Layer.provide(TenantIntentLoaderLive),
-                Layer.provide(Layer.succeed(CoreDatabase, runtime)),
+            const tenant = yield* fixtureOf();
+            const foreign = yield* fixtureOf();
+            const target = yield* environmentTestAccessTarget;
+            // the operator holds the withdraw declaration in its own Tenant; the reader holds an unrelated capability only;
+            // the foreign operator holds it in the foreign Tenant only
+            yield* grantTestTenantRoleAccess({
+              ...target,
+              holders: [
+                { capabilityKeys: [WITHDRAW], principalId: tenant.manager.principalId },
+                { capabilityKeys: ['party.registry.party.read'], principalId: tenant.reader.principalId },
+              ],
+              legalEntityIds: [tenant.legalEntityId],
+              tenantId: tenant.tenantId,
+            });
+            yield* grantTestTenantRoleAccess({
+              ...target,
+              holders: [{ capabilityKeys: [WITHDRAW], principalId: foreign.manager.principalId }],
+              legalEntityIds: [foreign.legalEntityId],
+              tenantId: foreign.tenantId,
+            });
+            const runtime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
+            const gate = Context.get(
+              yield* Layer.build(
+                AccessDecisionLive.pipe(
+                  Layer.provide(AccessEnforcementPortsLive),
+                  Layer.provide(TenantIntentLoaderLive),
+                  Layer.provide(Layer.succeed(CoreDatabase, runtime)),
+                ),
               ),
-            ),
-            AccessDecisionGate,
-          );
-          const decide = Effect.fnUntraced(function* decide(scope: OperationalScope) {
-            return yield* gate.decide({
-              carrier: withdrawPreVerificationBindingAction.descriptor,
-              legalEntityScope: withdrawPreVerificationBindingAction.descriptor.legalEntityScope,
-              now: yield* DateTime.nowAsDate,
-              scope,
+              AccessDecisionGate,
+            );
+            const decide = Effect.fnUntraced(function* decide(scope: OperationalScope) {
+              return yield* gate.decide({
+                carrier: withdrawPreVerificationBindingAction.descriptor,
+                legalEntityScope: withdrawPreVerificationBindingAction.descriptor.legalEntityScope,
+                now: yield* DateTime.nowAsDate,
+                scope,
+              });
             });
-          });
 
-          const reasonsOf = (decision: Effect.Success<ReturnType<typeof decide>>) =>
-            decision.reasons.map(({ code }) => code);
-          // ALLOWED: the Privacy operator of this Tenant, through its grant
-          const operator = yield* decide(scopeOf(tenant.manager));
-          expect(operator.outcome).toBe('ALLOWED');
-          expect(reasonsOf(operator)).toEqual(['allow.granted']);
-          // DENIED: a member of the Tenant without the withdraw grant
-          const member = yield* decide(scopeOf(tenant.reader));
-          expect(member.outcome).toBe('DENIED');
-          expect(reasonsOf(member)).toEqual(['deny.insufficient_grant']);
-          // CROSS-TENANT: the foreign operator is no principal of this Tenant, so its own grant never reaches it
-          const crossed = yield* decide(scopeOf(foreign.manager, tenant.tenantId));
-          expect(crossed.outcome).toBe('DENIED');
-          expect(reasonsOf(crossed)).toEqual(['deny.principal_kind_forbidden']);
-          // the foreign operator is admitted in its own Tenant only
-          expect((yield* decide(scopeOf(foreign.manager))).outcome).toBe('ALLOWED');
-          // GRANTED THEN REVOKED: a role of exactly the withdraw declaration admits the member, its revocation refuses it
-          const roles = yield* makeTestTenantRoleAccess({
-            ...target,
-            legalEntityIds: [tenant.legalEntityId],
-            principalId: tenant.reader.principalId,
-            tenantId: tenant.tenantId,
-          });
-          const withdrawRole = yield* roles.capabilityRole([WITHDRAW]);
-          yield* withdrawRole.grant();
-          expect((yield* decide(scopeOf(tenant.reader))).outcome).toBe('ALLOWED');
-          yield* withdrawRole.revoke();
-          const revoked = yield* decide(scopeOf(tenant.reader));
-          expect(revoked.outcome).toBe('DENIED');
-          expect(reasonsOf(revoked)).toEqual(['deny.insufficient_grant']);
-        }),
-      ).pipe(Effect.provide(services)),
-    180_000,
-  );
-});
+            const reasonsOf = (decision: Effect.Success<ReturnType<typeof decide>>) =>
+              decision.reasons.map(({ code }) => code);
+            // ALLOWED: the Privacy operator of this Tenant, through its grant
+            const operator = yield* decide(scopeOf(tenant.manager));
+            expect(operator.outcome).toBe('ALLOWED');
+            expect(reasonsOf(operator)).toEqual(['allow.granted']);
+            // DENIED: a member of the Tenant without the withdraw grant
+            const member = yield* decide(scopeOf(tenant.reader));
+            expect(member.outcome).toBe('DENIED');
+            expect(reasonsOf(member)).toEqual(['deny.insufficient_grant']);
+            // CROSS-TENANT: the foreign operator is no principal of this Tenant, so its own grant never reaches it
+            const crossed = yield* decide(scopeOf(foreign.manager, tenant.tenantId));
+            expect(crossed.outcome).toBe('DENIED');
+            expect(reasonsOf(crossed)).toEqual(['deny.principal_kind_forbidden']);
+            // the foreign operator is admitted in its own Tenant only
+            expect((yield* decide(scopeOf(foreign.manager))).outcome).toBe('ALLOWED');
+            // GRANTED THEN REVOKED: a role of exactly the withdraw declaration admits the member, its revocation refuses it
+            const roles = yield* makeTestTenantRoleAccess({
+              ...target,
+              legalEntityIds: [tenant.legalEntityId],
+              principalId: tenant.reader.principalId,
+              tenantId: tenant.tenantId,
+            });
+            const withdrawRole = yield* roles.capabilityRole([WITHDRAW]);
+            yield* withdrawRole.grant();
+            expect((yield* decide(scopeOf(tenant.reader))).outcome).toBe('ALLOWED');
+            yield* withdrawRole.revoke();
+            const revoked = yield* decide(scopeOf(tenant.reader));
+            expect(revoked.outcome).toBe('DENIED');
+            expect(reasonsOf(revoked)).toEqual(['deny.insufficient_grant']);
+          }),
+        ),
+      180_000,
+    );
+  },
+);

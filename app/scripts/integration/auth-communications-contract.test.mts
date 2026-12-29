@@ -23,7 +23,7 @@ import {
   makeRuntimeDatabase,
   makeSourceOwnerWorld,
   messagingAdapterDouble,
-  nativeServices,
+  nativePlatform,
   portalAuthDefaultCopy,
   recoveryPolicyOf,
   resendPolicyOf,
@@ -104,128 +104,133 @@ describe('The Portal Auth vocabulary and the approved Communications catalog agr
     }
   });
 
-  it.live(
-    "[AC-03] the lifetime of an issuance is Auth's own policy and does not change with the language, the mode or the revision",
-    () =>
-      Effect.gen(function* lifetimeOfIssuance() {
-        const policySeconds = {
-          otp: COMMERCE_PORTAL_AUTH_MFA_POLICY.otpPeriodMinutes * 60,
-          'reset-password': COMMERCE_PORTAL_AUTH_POLICY.password.resetTokenExpiresInSeconds,
-          'verify-email': COMMERCE_PORTAL_AUTH_POLICY.emailVerification.expiresInSeconds,
-        } as const;
-        const measured: number[] = [];
-        for (const [mode, trusted] of [
-          ['B', 'cs'],
-          ['A', 'en'],
-          ['B', 'en'],
-        ] as const) {
-          const world = yield* authWorld({ mode, recipientLanguage: 'LABELLED_DOUBLE' });
-          yield* world.setTrustedLanguage(trusted);
-          const realm = yield* makeOtpRealm(world);
-          const challenge = yield* realm.pendingChallenge;
-          yield* Effect.promise(
-            async () =>
-              await realm.auth.api.sendTwoFactorOTP({ body: { trustDevice: false }, headers: challenge.headers }),
-          );
-          for (let attempt = 0; attempt < 200 && world.submissions.length === 0; attempt += 1) {
-            yield* world.relay;
-            yield* Effect.sleep(25);
-          }
-          const issuance = Option.getOrThrow(
-            yield* world.handoff.issuanceOf(
-              Schema.decodeSync(PortalAuthIssuanceRefSchema)(
-                world.submissions[0]?.request.occurrence.occurrenceId ?? '',
+  it.layer(worldServices, { excludeTestServices: true })((suite) => {
+    suite.effect(
+      "[AC-03] the lifetime of an issuance is Auth's own policy and does not change with the language, the mode or the revision",
+      () =>
+        Effect.gen(function* lifetimeOfIssuance() {
+          const policySeconds = {
+            otp: COMMERCE_PORTAL_AUTH_MFA_POLICY.otpPeriodMinutes * 60,
+            'reset-password': COMMERCE_PORTAL_AUTH_POLICY.password.resetTokenExpiresInSeconds,
+            'verify-email': COMMERCE_PORTAL_AUTH_POLICY.emailVerification.expiresInSeconds,
+          } as const;
+          const measured: number[] = [];
+          for (const [mode, trusted] of [
+            ['B', 'cs'],
+            ['A', 'en'],
+            ['B', 'en'],
+          ] as const) {
+            const world = yield* authWorld({ mode, recipientLanguage: 'LABELLED_DOUBLE' });
+            yield* world.setTrustedLanguage(trusted);
+            const realm = yield* makeOtpRealm(world);
+            const challenge = yield* realm.pendingChallenge;
+            yield* Effect.promise(
+              async () =>
+                await realm.auth.api.sendTwoFactorOTP({ body: { trustDevice: false }, headers: challenge.headers }),
+            );
+            for (let attempt = 0; attempt < 200 && world.submissions.length === 0; attempt += 1) {
+              yield* world.relay;
+              yield* Effect.sleep(25);
+            }
+            const issuance = Option.getOrThrow(
+              yield* world.handoff.issuanceOf(
+                yield* Schema.decodeEffect(PortalAuthIssuanceRefSchema)(
+                  world.submissions[0]?.request.occurrence.occurrenceId ?? '',
+                ),
               ),
-            ),
-          );
-          measured.push(issuance.expiresAt.epochMilliseconds - issuance.issuedAt.epochMilliseconds);
-        }
-        // the request states the expiry Auth STORED (the plugin sets it just before the callback), so it is the policy lifetime less the
-        // few milliseconds between the two instants: never a different lifetime, and independent of language, mode and revision
-        for (const lifetime of measured) {
-          expect(lifetime).toBeLessThanOrEqual(policySeconds.otp * 1000);
-          expect(lifetime).toBeGreaterThan(policySeconds.otp * 1000 - 5000);
-        }
-      }).pipe(Effect.scoped, Effect.provide(worldServices)),
-  );
+            );
+            measured.push(issuance.expiresAt.epochMilliseconds - issuance.issuedAt.epochMilliseconds);
+          }
+          // the request states the expiry Auth STORED (the plugin sets it just before the callback), so it is the policy lifetime less the
+          // few milliseconds between the two instants: never a different lifetime, and independent of language, mode and revision
+          for (const lifetime of measured) {
+            expect(lifetime).toBeLessThanOrEqual(policySeconds.otp * 1000);
+            expect(lifetime).toBeGreaterThan(policySeconds.otp * 1000 - 5000);
+          }
+        }),
+    );
+  });
 });
 
 /** Portal Auth has no part in an invitation: asking it would be a dispatch error. */
 const noPortalAuth = () => Effect.fail({ status: 503 });
 
-describe('The invitation producer and the Communications invitation adapters agree (#1405)', () => {
-  it.live(
-    'the request Customer Context builds from its committed reference is decided and handed off about exactly that proof',
-    () =>
-      Effect.gen(function* composedInvitationRequest() {
-        const database = yield* makeRuntimeDatabase();
-        // LABELLED DOUBLES: the invitation owner's two Reads, Privacy and the Messaging Adapter; every value is FICTIONAL
-        const owner = invitationOwnerDouble();
-        const world = yield* makeSourceOwnerWorld(database, {
-          languages: ['cs'],
-          privacyOwner: allowingPrivacy,
-          revisionOf: (type) =>
-            type.typeId === COUNTERPARTY_INVITATION_COMMUNICATION.messageType
-              ? Option.some({
-                  body: '[FICTIONAL TEST COPY] {{inviting_company_name}} {{invitation_link}}',
-                  requiredPlaceholders: ['invitation_link', 'inviting_company_name'],
-                  subject: '[FICTIONAL TEST COPY] invitation',
-                })
-              : Option.none(),
-          types: approvedMessageTypes,
-        });
-        const intake = world.intakeOnProduction({
-          invitation: owner.assessment,
-          invitationRelease: owner.release,
-          portalAuth: noPortalAuth,
-          portalAuthRelease: noPortalAuth,
-        });
-        // the proof delivery reference exactly as the invitation transaction publishes it
-        const reference = {
-          counterpartyRef: {
-            moduleId: 'party.registry' as const,
-            resourceId: randomUUID(),
-            resourceType: 'party.registry.counterparty' as const,
-            tenantId: world.tenantId,
-          },
-          expiresAt: '2099-01-01T00:00:00.000Z',
-          invitationRef: {
-            moduleId: 'commerce.customer-context' as const,
-            resourceId: randomUUID(),
-            resourceType: 'commerce.customer-context.counterparty-access-invitation' as const,
-            tenantId: world.tenantId,
-          },
-          issueActionInvocationId: randomUUID(),
-          issuedAt: '2026-11-19T09:00:00.000Z',
-          legalEntityId: randomUUID(),
-          proofReference: randomUUID(),
-          storefrontId: 'fictional-storefront',
-        };
-        const produced = yield* counterpartyInvitationCommunicationRequest(reference).pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(CommunicationRequestSchema)),
-        );
-        // the producer publishes no Privacy reference, so the test adds the labelled one to reach the handoff
-        const [recipient] = produced.originalRecipients;
-        const submitted = yield* intake.submit(
-          { ...produced, originalRecipients: [{ ...recipient, privacy: INVITATION_PRIVACY_REFERENCES }] },
-          COUNTERPARTY_INVITATION_COMMUNICATION.sourceModule,
-        );
-        const decision = submitted.result.outcome === 'DECIDED' ? submitted.result.decision : undefined;
-        const [intent] = decision?.kind === 'MESSAGE_INTENTS' ? decision.intents : [];
-        expect(intent?.status).toBe('PENDING_HANDOFF');
-        const subject = {
-          contactProofReference: reference.proofReference,
-          counterpartyId: reference.counterpartyRef.resourceId,
-          invitationId: reference.invitationRef.resourceId,
-          issueActionInvocationId: reference.issueActionInvocationId,
-          proofReference: reference.proofReference,
-          storefrontId: reference.storefrontId,
-        };
-        expect(owner.assessed).toEqual([subject]);
-        const adapter = messagingAdapterDouble();
-        expect(yield* intake.step(adapter, intent?.intentId ?? '')).toMatchObject({ kind: 'HANDED_OFF' });
-        expect(owner.released).toMatchObject([subject]);
-        expect(adapter.calls).toHaveLength(1);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'The invitation producer and the Communications invitation adapters agree (#1405)',
+  (suite) => {
+    suite.effect(
+      'the request Customer Context builds from its committed reference is decided and handed off about exactly that proof',
+      () =>
+        Effect.gen(function* composedInvitationRequest() {
+          const database = yield* makeRuntimeDatabase();
+          // LABELLED DOUBLES: the invitation owner's two Reads, Privacy and the Messaging Adapter; every value is FICTIONAL
+          const owner = invitationOwnerDouble();
+          const world = yield* makeSourceOwnerWorld(database, {
+            languages: ['cs'],
+            privacyOwner: allowingPrivacy,
+            revisionOf: (type) =>
+              type.typeId === COUNTERPARTY_INVITATION_COMMUNICATION.messageType
+                ? Option.some({
+                    body: '[FICTIONAL TEST COPY] {{inviting_company_name}} {{invitation_link}}',
+                    requiredPlaceholders: ['invitation_link', 'inviting_company_name'],
+                    subject: '[FICTIONAL TEST COPY] invitation',
+                  })
+                : Option.none(),
+            types: approvedMessageTypes,
+          });
+          const intake = world.intakeOnProduction({
+            invitation: owner.assessment,
+            invitationRelease: owner.release,
+            portalAuth: noPortalAuth,
+            portalAuthRelease: noPortalAuth,
+          });
+          // the proof delivery reference exactly as the invitation transaction publishes it
+          const reference = {
+            counterpartyRef: {
+              moduleId: 'party.registry' as const,
+              resourceId: randomUUID(),
+              resourceType: 'party.registry.counterparty' as const,
+              tenantId: world.tenantId,
+            },
+            expiresAt: '2099-01-01T00:00:00.000Z',
+            invitationRef: {
+              moduleId: 'commerce.customer-context' as const,
+              resourceId: randomUUID(),
+              resourceType: 'commerce.customer-context.counterparty-access-invitation' as const,
+              tenantId: world.tenantId,
+            },
+            issueActionInvocationId: randomUUID(),
+            issuedAt: '2026-11-19T09:00:00.000Z',
+            legalEntityId: randomUUID(),
+            proofReference: randomUUID(),
+            storefrontId: 'fictional-storefront',
+          };
+          const produced = yield* counterpartyInvitationCommunicationRequest(reference).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(CommunicationRequestSchema)),
+          );
+          // the producer publishes no Privacy reference, so the test adds the labelled one to reach the handoff
+          const [recipient] = produced.originalRecipients;
+          const submitted = yield* intake.submit(
+            { ...produced, originalRecipients: [{ ...recipient, privacy: INVITATION_PRIVACY_REFERENCES }] },
+            COUNTERPARTY_INVITATION_COMMUNICATION.sourceModule,
+          );
+          const decision = submitted.result.outcome === 'DECIDED' ? submitted.result.decision : undefined;
+          const [intent] = decision?.kind === 'MESSAGE_INTENTS' ? decision.intents : [];
+          expect(intent?.status).toBe('PENDING_HANDOFF');
+          const subject = {
+            contactProofReference: reference.proofReference,
+            counterpartyId: reference.counterpartyRef.resourceId,
+            invitationId: reference.invitationRef.resourceId,
+            issueActionInvocationId: reference.issueActionInvocationId,
+            proofReference: reference.proofReference,
+            storefrontId: reference.storefrontId,
+          };
+          expect(owner.assessed).toEqual([subject]);
+          const adapter = messagingAdapterDouble();
+          expect(yield* intake.step(adapter, intent?.intentId ?? '')).toMatchObject({ kind: 'HANDED_OFF' });
+          expect(owner.released).toMatchObject([subject]);
+          expect(adapter.calls).toHaveLength(1);
+        }),
+    );
+  },
+);

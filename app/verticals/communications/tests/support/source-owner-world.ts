@@ -76,7 +76,7 @@ export { SourceOccurrenceUnavailable } from '../../src/domain/intake/source-auth
 export { RecipientAuthorityUnavailable } from '../../src/domain/recipient/current-gate-errors.ts';
 export { RecipientGateVerdict } from '../../src/domain/recipient/current-gate.ts';
 export { handoffDouble as messagingAdapterDouble } from './intake-fixtures.ts';
-export { makeRuntimeDatabase, nativeServices } from './persistence.fixture.ts';
+export { makeRuntimeDatabase, nativePlatform } from './persistence.fixture.ts';
 
 /** The FICTIONAL copy of one approved Template Revision a source owner's suite seeds for one type and language. */
 export interface FictionalRevision {
@@ -277,13 +277,15 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
         runner.submit(tenantId, request, undefined, sourceModule, request.scope.legalEntityId),
       /** One delivery of the pre-handoff step of an intent, with the given Messaging Adapter (the REAL worker step). */
       step: (handoff: Pick<MessagingAdapterDouble, 'layer'>, intentId: string) =>
-        preHandoffCall.pipe(
-          Effect.flatMap((call) =>
-            processIntentHandoff({ intentId: MessageIntentIdSchema.make(intentId), tenantId }, scopedRunner).pipe(
-              underOwnerCall(call),
-            ),
-          ),
-          Effect.provide(Layer.mergeAll(portsFor(options.types), handoff.layer, NodeCrypto.layer)),
+        Effect.scoped(
+          Effect.gen(function* deliver() {
+            const ports = yield* Layer.build(Layer.merge(portsFor(options.types), handoff.layer));
+            const call = yield* preHandoffCall;
+            return yield* processIntentHandoff(
+              { intentId: MessageIntentIdSchema.make(intentId), tenantId },
+              scopedRunner,
+            ).pipe(underOwnerCall(call), Effect.provideContext(ports));
+          }),
         ),
     };
   };
@@ -312,8 +314,10 @@ export const makeSourceOwnerWorld = Effect.fn('CommunicationsSourceOwnerWorld.ma
     const visibility = visibilityDouble(() => 'VISIBLE');
     return {
       detail: (intentId: string) =>
-        handle.detail({ intentId: MessageIntentIdSchema.make(intentId) }).pipe(Effect.provide(visibility.layer)),
-      list: () => handle.list().pipe(Effect.provide(visibility.layer)),
+        handle
+          .detail({ intentId: MessageIntentIdSchema.make(intentId) })
+          .pipe(Effect.provideContext(visibility.context)),
+      list: () => handle.list().pipe(Effect.provideContext(visibility.context)),
     };
   });
 

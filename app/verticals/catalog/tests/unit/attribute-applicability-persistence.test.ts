@@ -200,27 +200,172 @@ describe('Product-local Attribute applicability', () => {
     }
   });
 
-  it.effect('rejects malformed, cross-Tenant, and empty initial declarations before any query', () =>
-    Effect.gen(function* rejectBeforeIO() {
-      // @ts-expect-error No query is legal for these rejected inputs.
-      const persistence = yield* attributeApplicabilityPersistenceForScope({}, scope);
-      for (const input of [
-        { ...base, productLevel: false },
-        { ...base, reason: ' padded ' },
-        { ...base, productRef: { ...productRef, tenantId: '66666666-6666-4666-8666-666666666666' } },
-      ]) {
-        const result = yield* Effect.flip(persistence.change(input));
-        expect(result).toMatchObject({ conflict: 'INVALID_INPUT' });
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('rejects malformed, cross-Tenant, and empty initial declarations before any query', () =>
+      Effect.gen(function* rejectBeforeIO() {
+        // @ts-expect-error No query is legal for these rejected inputs.
+        const persistence = yield* attributeApplicabilityPersistenceForScope({}, scope);
+        for (const input of [
+          { ...base, productLevel: false },
+          { ...base, reason: ' padded ' },
+          { ...base, productRef: { ...productRef, tenantId: '66666666-6666-4666-8666-666666666666' } },
+        ]) {
+          const result = yield* Effect.flip(persistence.change(input));
+          expect(result).toMatchObject({ conflict: 'INVALID_INPUT' });
+        }
+      }),
+    );
 
-  it.effect('appends revision 2 for a clean DRAFT move and retains a removal tombstone', () =>
-    Effect.gen(function* reviseCleanDraft() {
-      for (const [levels, expected] of [
-        [{ productLevel: false, variantLevel: true }, 2],
-        [{ productLevel: false, variantLevel: false }, 2],
-      ] as const) {
+    suite.effect('appends revision 2 for a clean DRAFT move and retains a removal tombstone', () =>
+      Effect.gen(function* reviseCleanDraft() {
+        for (const [levels, expected] of [
+          [{ productLevel: false, variantLevel: true }, 2],
+          [{ productLevel: false, variantLevel: false }, 2],
+        ] as const) {
+          const writes: TestWrite[] = [];
+          const transaction = transactionWith(
+            new Map([
+              [productAttributeApplicability, [{ currentRevision: 1, productLevel: true, variantLevel: false }]],
+            ]),
+            writes,
+          );
+          // @ts-expect-error Focused transaction double models the query chain.
+          const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
+          const result = yield* persistence.change({ ...base, ...levels, expectedRevision: 1 });
+          expect(result).toMatchObject({ ...levels, revision: expected });
+          expect(writes).toHaveLength(2);
+          expect(writes[0]).toMatchObject({
+            table: productAttributeApplicability,
+            value: { currentRevision: 2, ...levels },
+          });
+          expect(writes[1]).toMatchObject({
+            table: productAttributeApplicabilityRevisions,
+            value: { revision: 2, ...levels },
+          });
+        }
+      }),
+    );
+
+    suite.effect('requires affected live values and axes to be repaired before removing their level', () =>
+      Effect.gen(function* repairLocalImpact() {
+        const current = [{ currentRevision: 1, productLevel: true, variantLevel: true }];
+        for (const [table, row, input, conflictKind] of [
+          [
+            attributeValueSets,
+            { attributeDefinitionId: attributeDefinitionRef.resourceId, currentState: 'SET', variantId: null },
+            { expectedRevision: 1, productLevel: false, variantLevel: true },
+            'VALUE_IMPACT',
+          ],
+          [
+            productVariantAxes,
+            { attributeDefinitionId: attributeDefinitionRef.resourceId },
+            { expectedRevision: 1, productLevel: true, variantLevel: false },
+            'IDENTITY_IMPACT',
+          ],
+        ] as const) {
+          const writes: TestWrite[] = [];
+          const transaction = transactionWith(
+            new Map<ApplicabilityTable, readonly object[]>([
+              [productAttributeApplicability, current],
+              [table, [row]],
+            ]),
+            writes,
+          );
+          // @ts-expect-error Focused transaction double models the query chain.
+          const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
+          const error = yield* Effect.flip(persistence.change({ ...base, ...input }));
+          expect(error).toMatchObject({ conflict: conflictKind });
+          expect(writes).toHaveLength(0);
+        }
+      }),
+    );
+
+    suite.effect('ignores values for another Attribute Definition on a clean DRAFT declaration', () =>
+      Effect.gen(function* ignoreUnrelatedValues() {
+        const writes: TestWrite[] = [];
+        const transaction = transactionWith(
+          new Map([
+            [
+              attributeValueSets,
+              [{ attributeDefinitionId: 'another-definition', currentState: 'SET', variantId: null }],
+            ],
+          ]),
+          writes,
+        );
+        // @ts-expect-error Focused transaction double models the query chain.
+        const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
+        expect(yield* persistence.change(base)).toMatchObject({ revision: 1 });
+        expect(writes).toHaveLength(2);
+      }),
+    );
+
+    suite.effect('rejects a level the Attribute Definition does not permit', () =>
+      Effect.gen(function* rejectDefinitionLevel() {
+        const writes: TestWrite[] = [];
+        const transaction = transactionWith(
+          new Map([[attributeDefinitions, [{ applicableLevels: ['PRODUCT'] }]]]),
+          writes,
+        );
+        // @ts-expect-error Focused transaction double models the query chain.
+        const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
+        const error = yield* Effect.flip(persistence.change({ ...base, productLevel: false, variantLevel: true }));
+        expect(error).toMatchObject({ conflict: 'INAPPLICABLE' });
+        expect(writes).toHaveLength(0);
+      }),
+    );
+
+    suite.effect('rejects a level the Current Product Type does not allow', () =>
+      Effect.gen(function* rejectTypeLevel() {
+        const writes: TestWrite[] = [];
+        const transaction = transactionWith(
+          new Map([[productTypeRevisionAttributes, [{ level: 'VARIANT', requirement: 'OPTIONAL' }]]]),
+          writes,
+        );
+        // @ts-expect-error Focused transaction double models the query chain.
+        const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
+        const error = yield* Effect.flip(persistence.change(base));
+        expect(error).toMatchObject({ conflict: 'INAPPLICABLE' });
+        expect(writes).toHaveLength(0);
+      }),
+    );
+
+    suite.effect('requires an authoritative Current Product Type assignment', () =>
+      Effect.gen(function* requireTypeAssignment() {
+        const writes: TestWrite[] = [];
+        const transaction = transactionWith(new Map([[productTypeAssignments, []]]), writes);
+        // @ts-expect-error Focused transaction double models the query chain.
+        const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
+        const error = yield* Effect.flip(persistence.change(base));
+        expect(error).toMatchObject({ conflict: 'INAPPLICABLE' });
+        expect(writes).toHaveLength(0);
+      }),
+    );
+
+    suite.effect('cannot remove a level the Current Product Type requires', () =>
+      Effect.gen(function* preserveRequiredMinimum() {
+        const writes: TestWrite[] = [];
+        const transaction = transactionWith(
+          new Map([
+            [
+              productTypeRevisionAttributes,
+              [
+                { level: 'PRODUCT', requirement: 'REQUIRED' },
+                { level: 'VARIANT', requirement: 'OPTIONAL' },
+              ],
+            ],
+          ]),
+          writes,
+        );
+        // @ts-expect-error Focused transaction double models the query chain.
+        const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
+        const error = yield* Effect.flip(persistence.change({ ...base, productLevel: false, variantLevel: true }));
+        expect(error).toMatchObject({ conflict: 'REQUIRED' });
+        expect(writes).toHaveLength(0);
+      }),
+    );
+
+    suite.effect('moves a clean DRAFT declaration to Variant without manufacturing values or axes', () =>
+      Effect.gen(function* moveToVariant() {
         const writes: TestWrite[] = [];
         const transaction = transactionWith(
           new Map([[productAttributeApplicability, [{ currentRevision: 1, productLevel: true, variantLevel: false }]]]),
@@ -228,361 +373,223 @@ describe('Product-local Attribute applicability', () => {
         );
         // @ts-expect-error Focused transaction double models the query chain.
         const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
-        const result = yield* persistence.change({ ...base, ...levels, expectedRevision: 1 });
-        expect(result).toMatchObject({ ...levels, revision: expected });
-        expect(writes).toHaveLength(2);
-        expect(writes[0]).toMatchObject({
-          table: productAttributeApplicability,
-          value: { currentRevision: 2, ...levels },
+        const result = yield* persistence.change({
+          ...base,
+          evidenceRefs: ['type-rule-review-2'],
+          expectedRevision: 1,
+          productLevel: false,
+          variantLevel: true,
         });
+        expect(result).toMatchObject({ productLevel: false, revision: 2, variantLevel: true });
+        expect(writes.map(({ table }) => table)).toEqual([
+          productAttributeApplicability,
+          productAttributeApplicabilityRevisions,
+        ]);
         expect(writes[1]).toMatchObject({
-          table: productAttributeApplicabilityRevisions,
-          value: { revision: 2, ...levels },
+          value: { evidenceRefs: ['type-rule-review-2'], productLevel: false, revision: 2, variantLevel: true },
         });
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        expect(writes.every(({ table }) => table !== attributeValueSets && table !== productVariantAxes)).toBe(true);
+      }),
+    );
 
-  it.effect('requires affected live values and axes to be repaired before removing their level', () =>
-    Effect.gen(function* repairLocalImpact() {
-      const current = [{ currentRevision: 1, productLevel: true, variantLevel: true }];
-      for (const [table, row, input, conflictKind] of [
-        [
-          attributeValueSets,
-          { attributeDefinitionId: attributeDefinitionRef.resourceId, currentState: 'SET', variantId: null },
-          { expectedRevision: 1, productLevel: false, variantLevel: true },
-          'VALUE_IMPACT',
-        ],
-        [
-          productVariantAxes,
-          { attributeDefinitionId: attributeDefinitionRef.resourceId },
-          { expectedRevision: 1, productLevel: true, variantLevel: false },
-          'IDENTITY_IMPACT',
-        ],
-      ] as const) {
+    suite.effect('refuses to merge Variant-only values into a Product declaration', () =>
+      Effect.gen(function* refuseMerge() {
         const writes: TestWrite[] = [];
         const transaction = transactionWith(
           new Map<ApplicabilityTable, readonly object[]>([
-            [productAttributeApplicability, current],
-            [table, [row]],
+            [productAttributeApplicability, [{ currentRevision: 1, productLevel: false, variantLevel: true }]],
+            [
+              attributeValueSets,
+              [
+                {
+                  attributeDefinitionId: attributeDefinitionRef.resourceId,
+                  currentState: 'SET',
+                  variantId: variantRef.resourceId,
+                },
+              ],
+            ],
           ]),
           writes,
         );
         // @ts-expect-error Focused transaction double models the query chain.
         const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
-        const error = yield* Effect.flip(persistence.change({ ...base, ...input }));
-        expect(error).toMatchObject({ conflict: conflictKind });
+        const error = yield* Effect.flip(
+          persistence.change({ ...base, expectedRevision: 1, productLevel: true, variantLevel: false }),
+        );
+        expect(error).toMatchObject({ conflict: 'VALUE_IMPACT' });
         expect(writes).toHaveLength(0);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+      }),
+    );
 
-  it.effect('ignores values for another Attribute Definition on a clean DRAFT declaration', () =>
-    Effect.gen(function* ignoreUnrelatedValues() {
-      const writes: TestWrite[] = [];
-      const transaction = transactionWith(
-        new Map([
-          [attributeValueSets, [{ attributeDefinitionId: 'another-definition', currentState: 'SET', variantId: null }]],
-        ]),
-        writes,
-      );
-      // @ts-expect-error Focused transaction double models the query chain.
-      const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
-      expect(yield* persistence.change(base)).toMatchObject({ revision: 1 });
-      expect(writes).toHaveLength(2);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('rejects a level the Attribute Definition does not permit', () =>
-    Effect.gen(function* rejectDefinitionLevel() {
-      const writes: TestWrite[] = [];
-      const transaction = transactionWith(
-        new Map([[attributeDefinitions, [{ applicableLevels: ['PRODUCT'] }]]]),
-        writes,
-      );
-      // @ts-expect-error Focused transaction double models the query chain.
-      const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
-      const error = yield* Effect.flip(persistence.change({ ...base, productLevel: false, variantLevel: true }));
-      expect(error).toMatchObject({ conflict: 'INAPPLICABLE' });
-      expect(writes).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('rejects a level the Current Product Type does not allow', () =>
-    Effect.gen(function* rejectTypeLevel() {
-      const writes: TestWrite[] = [];
-      const transaction = transactionWith(
-        new Map([[productTypeRevisionAttributes, [{ level: 'VARIANT', requirement: 'OPTIONAL' }]]]),
-        writes,
-      );
-      // @ts-expect-error Focused transaction double models the query chain.
-      const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
-      const error = yield* Effect.flip(persistence.change(base));
-      expect(error).toMatchObject({ conflict: 'INAPPLICABLE' });
-      expect(writes).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('requires an authoritative Current Product Type assignment', () =>
-    Effect.gen(function* requireTypeAssignment() {
-      const writes: TestWrite[] = [];
-      const transaction = transactionWith(new Map([[productTypeAssignments, []]]), writes);
-      // @ts-expect-error Focused transaction double models the query chain.
-      const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
-      const error = yield* Effect.flip(persistence.change(base));
-      expect(error).toMatchObject({ conflict: 'INAPPLICABLE' });
-      expect(writes).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('cannot remove a level the Current Product Type requires', () =>
-    Effect.gen(function* preserveRequiredMinimum() {
-      const writes: TestWrite[] = [];
-      const transaction = transactionWith(
-        new Map([
-          [
-            productTypeRevisionAttributes,
-            [
-              { level: 'PRODUCT', requirement: 'REQUIRED' },
-              { level: 'VARIANT', requirement: 'OPTIONAL' },
-            ],
-          ],
-        ]),
-        writes,
-      );
-      // @ts-expect-error Focused transaction double models the query chain.
-      const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
-      const error = yield* Effect.flip(persistence.change({ ...base, productLevel: false, variantLevel: true }));
-      expect(error).toMatchObject({ conflict: 'REQUIRED' });
-      expect(writes).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('moves a clean DRAFT declaration to Variant without manufacturing values or axes', () =>
-    Effect.gen(function* moveToVariant() {
-      const writes: TestWrite[] = [];
-      const transaction = transactionWith(
-        new Map([[productAttributeApplicability, [{ currentRevision: 1, productLevel: true, variantLevel: false }]]]),
-        writes,
-      );
-      // @ts-expect-error Focused transaction double models the query chain.
-      const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
-      const result = yield* persistence.change({
-        ...base,
-        evidenceRefs: ['type-rule-review-2'],
-        expectedRevision: 1,
-        productLevel: false,
-        variantLevel: true,
-      });
-      expect(result).toMatchObject({ productLevel: false, revision: 2, variantLevel: true });
-      expect(writes.map(({ table }) => table)).toEqual([
-        productAttributeApplicability,
-        productAttributeApplicabilityRevisions,
-      ]);
-      expect(writes[1]).toMatchObject({
-        value: { evidenceRefs: ['type-rule-review-2'], productLevel: false, revision: 2, variantLevel: true },
-      });
-      expect(writes.every(({ table }) => table !== attributeValueSets && table !== productVariantAxes)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('refuses to merge Variant-only values into a Product declaration', () =>
-    Effect.gen(function* refuseMerge() {
-      const writes: TestWrite[] = [];
-      const transaction = transactionWith(
-        new Map<ApplicabilityTable, readonly object[]>([
-          [productAttributeApplicability, [{ currentRevision: 1, productLevel: false, variantLevel: true }]],
-          [
-            attributeValueSets,
-            [
-              {
-                attributeDefinitionId: attributeDefinitionRef.resourceId,
-                currentState: 'SET',
-                variantId: variantRef.resourceId,
-              },
-            ],
-          ],
-        ]),
-        writes,
-      );
-      // @ts-expect-error Focused transaction double models the query chain.
-      const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
-      const error = yield* Effect.flip(
-        persistence.change({ ...base, expectedRevision: 1, productLevel: true, variantLevel: false }),
-      );
-      expect(error).toMatchObject({ conflict: 'VALUE_IMPACT' });
-      expect(writes).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('fails closed on non-DRAFT Products until a governed selection-impact basis exists', () =>
-    Effect.gen(function* requireImpactBasis() {
-      const writes: TestWrite[] = [];
-      const transaction = transactionWith(new Map([[products, [{ lifecycleState: 'ACTIVE' }]]]), writes);
-      // @ts-expect-error Focused transaction double models the query chain.
-      const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
-      const error = yield* Effect.flip(persistence.change(base));
-      expect(error).toMatchObject({ conflict: 'SELECTION_IMPACT' });
-      expect(writes).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('accepts a used applicability change with complete owner impact and remediation evidence', () =>
-    Effect.gen(function* acceptUsedChange() {
-      const writes: TestWrite[] = [];
-      const transaction = transactionWith(
-        new Map<ApplicabilityTable, readonly object[]>([
-          [products, [{ lifecycleState: 'ACTIVE' }]],
-          [productAttributeApplicability, [{ currentRevision: 1, productLevel: true, variantLevel: false }]],
-        ]),
-        writes,
-      );
-      const persistence = yield* attributeApplicabilityPersistenceForScope(
+    suite.effect('fails closed on non-DRAFT Products until a governed selection-impact basis exists', () =>
+      Effect.gen(function* requireImpactBasis() {
+        const writes: TestWrite[] = [];
+        const transaction = transactionWith(new Map([[products, [{ lifecycleState: 'ACTIVE' }]]]), writes);
         // @ts-expect-error Focused transaction double models the query chain.
-        transaction,
-        scope,
-        {
-          assess: assessValid,
-          openSelections: ownerPopulation(),
-        },
-      );
-      expect(
-        yield* persistence.change({
-          ...base,
-          expectedRevision: 1,
-          impactConfirmation,
-          productLevel: false,
-          variantLevel: true,
-        }),
-      ).toMatchObject({ productLevel: false, revision: 2, variantLevel: true });
-      expect(writes).toHaveLength(2);
-      expect(writes[1]).toMatchObject({
-        table: productAttributeApplicabilityRevisions,
-        value: { evidenceRefs: ['applicability-remediation-1'], revision: 2 },
-      });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        const persistence = yield* attributeApplicabilityPersistenceForScope(transaction, scope);
+        const error = yield* Effect.flip(persistence.change(base));
+        expect(error).toMatchObject({ conflict: 'SELECTION_IMPACT' });
+        expect(writes).toHaveLength(0);
+      }),
+    );
 
-  it.effect('fails closed when the complete Cart owner population is unavailable or malformed', () =>
-    Effect.gen(function* unavailablePopulation() {
-      const transaction = transactionWith(
-        new Map<ApplicabilityTable, readonly object[]>([
-          [products, [{ lifecycleState: 'ACTIVE' }]],
-          [productAttributeApplicability, [{ currentRevision: 1, productLevel: true, variantLevel: false }]],
-        ]),
-      );
-      const populations: readonly (CartOpenSelectionPopulationPort | undefined)[] = [
-        undefined,
-        { read: () => Effect.succeed({ complete: false, selections: [], tenantId }) },
-      ];
-      for (const openSelections of populations) {
+    suite.effect('accepts a used applicability change with complete owner impact and remediation evidence', () =>
+      Effect.gen(function* acceptUsedChange() {
+        const writes: TestWrite[] = [];
+        const transaction = transactionWith(
+          new Map<ApplicabilityTable, readonly object[]>([
+            [products, [{ lifecycleState: 'ACTIVE' }]],
+            [productAttributeApplicability, [{ currentRevision: 1, productLevel: true, variantLevel: false }]],
+          ]),
+          writes,
+        );
         const persistence = yield* attributeApplicabilityPersistenceForScope(
-          // @ts-expect-error Focused transaction double models the query chain and malformed owner response.
+          // @ts-expect-error Focused transaction double models the query chain.
           transaction,
           scope,
-          openSelections === undefined ? {} : { assess: assessValid, openSelections },
+          {
+            assess: assessValid,
+            openSelections: ownerPopulation(),
+          },
         );
-        const failure = yield* Effect.flip(
-          persistence.change({
+        expect(
+          yield* persistence.change({
             ...base,
             expectedRevision: 1,
             impactConfirmation,
             productLevel: false,
             variantLevel: true,
           }),
+        ).toMatchObject({ productLevel: false, revision: 2, variantLevel: true });
+        expect(writes).toHaveLength(2);
+        expect(writes[1]).toMatchObject({
+          table: productAttributeApplicabilityRevisions,
+          value: { evidenceRefs: ['applicability-remediation-1'], revision: 2 },
+        });
+      }),
+    );
+
+    suite.effect('fails closed when the complete Cart owner population is unavailable or malformed', () =>
+      Effect.gen(function* unavailablePopulation() {
+        const transaction = transactionWith(
+          new Map<ApplicabilityTable, readonly object[]>([
+            [products, [{ lifecycleState: 'ACTIVE' }]],
+            [productAttributeApplicability, [{ currentRevision: 1, productLevel: true, variantLevel: false }]],
+          ]),
         );
-        expect(Schema.is(CatalogPersistenceUnavailable)(failure)).toBe(true);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        const populations: readonly (CartOpenSelectionPopulationPort | undefined)[] = [
+          undefined,
+          { read: () => Effect.succeed({ complete: false, selections: [], tenantId }) },
+        ];
+        for (const openSelections of populations) {
+          const persistence = yield* attributeApplicabilityPersistenceForScope(
+            // @ts-expect-error Focused transaction double models the query chain and malformed owner response.
+            transaction,
+            scope,
+            openSelections === undefined ? {} : { assess: assessValid, openSelections },
+          );
+          const failure = yield* Effect.flip(
+            persistence.change({
+              ...base,
+              expectedRevision: 1,
+              impactConfirmation,
+              productLevel: false,
+              variantLevel: true,
+            }),
+          );
+          expect(Schema.is(CatalogPersistenceUnavailable)(failure)).toBe(true);
+        }
+      }),
+    );
 
-  it.effect('rejects stale impact identity and a population change during the write attempt', () =>
-    Effect.gen(function* rejectStaleImpact() {
-      const transaction = transactionWith(
-        new Map<ApplicabilityTable, readonly object[]>([
-          [products, [{ lifecycleState: 'ACTIVE' }]],
-          [productAttributeApplicability, [{ currentRevision: 1, productLevel: true, variantLevel: false }]],
-        ]),
-      );
-      const stale = yield* attributeApplicabilityPersistenceForScope(
-        // @ts-expect-error Focused transaction double models the query chain.
-        transaction,
-        scope,
-        {
-          assess: assessValid,
-          openSelections: ownerPopulation('newer-population'),
-        },
-      );
-      expect(
-        yield* Effect.flip(
-          stale.change({
-            ...base,
-            expectedRevision: 1,
-            impactConfirmation,
-            productLevel: false,
-            variantLevel: true,
-          }),
-        ),
-      ).toMatchObject({ conflict: 'SELECTION_IMPACT' });
+    suite.effect('rejects stale impact identity and a population change during the write attempt', () =>
+      Effect.gen(function* rejectStaleImpact() {
+        const transaction = transactionWith(
+          new Map<ApplicabilityTable, readonly object[]>([
+            [products, [{ lifecycleState: 'ACTIVE' }]],
+            [productAttributeApplicability, [{ currentRevision: 1, productLevel: true, variantLevel: false }]],
+          ]),
+        );
+        const stale = yield* attributeApplicabilityPersistenceForScope(
+          // @ts-expect-error Focused transaction double models the query chain.
+          transaction,
+          scope,
+          {
+            assess: assessValid,
+            openSelections: ownerPopulation('newer-population'),
+          },
+        );
+        expect(
+          yield* Effect.flip(
+            stale.change({
+              ...base,
+              expectedRevision: 1,
+              impactConfirmation,
+              productLevel: false,
+              variantLevel: true,
+            }),
+          ),
+        ).toMatchObject({ conflict: 'SELECTION_IMPACT' });
 
-      let reads = 0;
-      const changesDuringWrite: CartOpenSelectionPopulationPort = {
-        read: () => {
-          reads += 1;
-          return ownerPopulation(reads === 1 ? 'cart-population-1' : 'cart-population-2').read({ tenantId });
-        },
-      };
-      const changing = yield* attributeApplicabilityPersistenceForScope(
-        // @ts-expect-error Focused transaction double models the query chain.
-        transaction,
-        scope,
-        {
-          assess: assessValid,
-          openSelections: changesDuringWrite,
-        },
-      );
-      expect(
-        yield* Effect.flip(
-          changing.change({
-            ...base,
-            expectedRevision: 1,
-            impactConfirmation,
-            productLevel: false,
-            variantLevel: true,
-          }),
-        ),
-      ).toMatchObject({ conflict: 'SELECTION_IMPACT' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        let reads = 0;
+        const changesDuringWrite: CartOpenSelectionPopulationPort = {
+          read: () => {
+            reads += 1;
+            return ownerPopulation(reads === 1 ? 'cart-population-1' : 'cart-population-2').read({ tenantId });
+          },
+        };
+        const changing = yield* attributeApplicabilityPersistenceForScope(
+          // @ts-expect-error Focused transaction double models the query chain.
+          transaction,
+          scope,
+          {
+            assess: assessValid,
+            openSelections: changesDuringWrite,
+          },
+        );
+        expect(
+          yield* Effect.flip(
+            changing.change({
+              ...base,
+              expectedRevision: 1,
+              impactConfirmation,
+              productLevel: false,
+              variantLevel: true,
+            }),
+          ),
+        ).toMatchObject({ conflict: 'SELECTION_IMPACT' });
+      }),
+    );
 
-  it.effect('rejects impact evidence when an affected selection is not Current-VALID', () =>
-    Effect.gen(function* rejectInvalidSelection() {
-      const transaction = transactionWith(
-        new Map<ApplicabilityTable, readonly object[]>([
-          [products, [{ lifecycleState: 'ACTIVE' }]],
-          [productAttributeApplicability, [{ currentRevision: 1, productLevel: true, variantLevel: false }]],
-        ]),
-      );
-      const persistence = yield* attributeApplicabilityPersistenceForScope(
-        // @ts-expect-error Focused transaction double models the query chain.
-        transaction,
-        scope,
-        {
-          assess: () => Effect.succeed({ evidence: invalidSelectionEvidence }),
-          openSelections: ownerPopulation(),
-        },
-      );
-      expect(
-        yield* Effect.flip(
-          persistence.change({
-            ...base,
-            expectedRevision: 1,
-            impactConfirmation,
-            productLevel: false,
-            variantLevel: true,
-          }),
-        ),
-      ).toMatchObject({ conflict: 'SELECTION_IMPACT' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('rejects impact evidence when an affected selection is not Current-VALID', () =>
+      Effect.gen(function* rejectInvalidSelection() {
+        const transaction = transactionWith(
+          new Map<ApplicabilityTable, readonly object[]>([
+            [products, [{ lifecycleState: 'ACTIVE' }]],
+            [productAttributeApplicability, [{ currentRevision: 1, productLevel: true, variantLevel: false }]],
+          ]),
+        );
+        const persistence = yield* attributeApplicabilityPersistenceForScope(
+          // @ts-expect-error Focused transaction double models the query chain.
+          transaction,
+          scope,
+          {
+            assess: () => Effect.succeed({ evidence: invalidSelectionEvidence }),
+            openSelections: ownerPopulation(),
+          },
+        );
+        expect(
+          yield* Effect.flip(
+            persistence.change({
+              ...base,
+              expectedRevision: 1,
+              impactConfirmation,
+              productLevel: false,
+              variantLevel: true,
+            }),
+          ),
+        ).toMatchObject({ conflict: 'SELECTION_IMPACT' });
+      }),
+    );
+  });
 });

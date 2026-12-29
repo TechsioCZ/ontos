@@ -30,14 +30,14 @@ import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts
 interface DiscoveryContentAccess {
   readonly compositionRevision: string;
   readonly ownerBaseUrl: (appId: 'content') => string | URL;
-  readonly signBuyer: (audience: 'content', legalEntity: false) => Effect.Effect<Redacted.Redacted, unknown>;
+  readonly signBuyer: (audience: 'content', legalEntity: false) => Effect.Effect<Redacted.Redacted, Error>;
   readonly tenantId: string;
 }
 const unexpected = (action: string) => Effect.fail(new Error(`Discovery fixture ${action}: unexpected owner receipt`));
 
 const contentActions =
   (access: DiscoveryContentAccess) =>
-  <A, I>(
+  <A, I, E>(
     action: Parameters<typeof runDiscoveryOwnerAction>[0],
     schema: Schema.Codec<A, I>,
     invoke: (
@@ -48,7 +48,7 @@ const contentActions =
         readonly compositionRevision: string;
         readonly idempotencyKey: string;
       },
-    ) => Effect.Effect<unknown, unknown>,
+    ) => Effect.Effect<unknown, E>,
   ) =>
     Effect.gen(function* runContentAction() {
       const authorization = yield* access
@@ -187,8 +187,8 @@ export interface DiscoveryPublication {
   readonly contentId: string;
   readonly revisionId: string;
   readonly select: Effect.Effect<
-    { readonly draftRevisionId: string; readonly withdraw: Effect.Effect<void, unknown> },
-    unknown
+    { readonly draftRevisionId: string; readonly withdraw: Effect.Effect<void, Error> },
+    Error
   >;
   readonly useKey: string;
   readonly variantId: string;

@@ -633,7 +633,7 @@ describe('#1156 GoPay refund and unsupported capabilities', () => {
       expect(yield* missing.adapter.readOrderReference(target, ref)).toEqual(Option.none());
       // Another family's object is never read through this binding.
       const other = yield* recordedGopay({});
-      const comgateRef = Schema.decodeUnknownSync(ProviderObjectRefSchema)({
+      const comgateRef = yield* Schema.decodeUnknownEffect(ProviderObjectRefSchema)({
         _tag: 'COMGATE_TRANSACTION',
         transId: 'AB12-CD34-EF56',
       });

@@ -336,7 +336,7 @@ describe('Availability owner acceptance: exact subject, authority and truthful q
   it.effect('scenario 12: a missing selected ERP assertion does not permit an alternate backend', () =>
     Effect.gen(function* refuseFallback() {
       const input = makeRichExternalCurrentnessInput();
-      const stockInput = Schema.decodeUnknownSync(AvailabilityStockInputSchema)({
+      const stockInput = yield* Schema.decodeUnknownEffect(AvailabilityStockInputSchema)({
         ...input.stockInput,
         positions: input.stockInput.positions.map((entry) => ({
           ...entry,
@@ -368,7 +368,7 @@ describe('Availability owner acceptance: exact subject, authority and truthful q
         },
       };
       const rejected = yield* validateAvailabilitySourceAuthority(
-        Schema.decodeUnknownSync(Schema.toType(AvailabilityStockInputSchema))(alternate),
+        yield* Schema.decodeUnknownEffect(Schema.toType(AvailabilityStockInputSchema))(alternate),
         {
           configuration: stockInput.selectedBackendConfiguration,
           subject: input.subject,
@@ -404,7 +404,9 @@ describe('Availability owner acceptance: exact subject, authority and truthful q
           Match.tag('UNPROVEN', () => {}),
           Match.exhaustive,
         );
-        const ownerResponse = Schema.decodeUnknownSync(Schema.toType(CurrentRelevantStockPositionSetAnswerSchema))({
+        const ownerResponse = yield* Schema.decodeUnknownEffect(
+          Schema.toType(CurrentRelevantStockPositionSetAnswerSchema),
+        )({
           completeness,
           outcome: 'COMPLETE',
           positionRefs: input.stockInput.positions.map((entry) => entry.position.ref),
@@ -412,8 +414,8 @@ describe('Availability owner acceptance: exact subject, authority and truthful q
           sharingEligibility: 'NOT_EVALUATED',
           verificationRule: 'OWNER_REVALIDATION_REQUIRED_AT_EACH_USE',
         });
-        const producer = Schema.decodeUnknownSync(CurrentRelevantStockPositionSetAnswerSchema)(
-          Schema.encodeSync(CurrentRelevantStockPositionSetAnswerSchema)(ownerResponse),
+        const producer = yield* Schema.decodeUnknownEffect(CurrentRelevantStockPositionSetAnswerSchema)(
+          yield* Schema.encodeEffect(CurrentRelevantStockPositionSetAnswerSchema)(ownerResponse),
         );
         expect(producer.outcome).toBe('COMPLETE');
         yield* Match.value(producer).pipe(

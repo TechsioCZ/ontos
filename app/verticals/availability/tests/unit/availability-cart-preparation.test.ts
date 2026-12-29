@@ -40,14 +40,14 @@ import {
 const cartInput = (available: string, requested: string) => cartInputOf(makeCurrentnessInput([available], requested));
 
 const prepare = (input: AvailabilityEvaluationInput, amounts: readonly string[], owner = ownerOf(input)) =>
-  availabilityConsumerContractService(preparationRequest(input, amounts), scope).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        Layer.succeed(AvailabilityConsumerOwner, owner),
-        availabilityConsumerCurrentnessLive.pipe(Layer.provide(Layer.succeed(AvailabilityConsumerOwner, owner))),
-      ),
-    ),
-  );
+  Effect.gen(function* resolveDecision() {
+    const ports = yield* Layer.build(
+      availabilityConsumerCurrentnessLive.pipe(Layer.provideMerge(Layer.succeed(AvailabilityConsumerOwner, owner))),
+    );
+    return yield* availabilityConsumerContractService(preparationRequest(input, amounts), scope).pipe(
+      Effect.provideContext(ports),
+    );
+  });
 
 it.effect('evaluates the whole summed quantity of independent occurrences and never each of them alone', () =>
   Effect.gen(function* summed() {

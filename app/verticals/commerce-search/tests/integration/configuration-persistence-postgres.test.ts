@@ -1,3 +1,4 @@
+import type { SqlError } from 'effect/sql/SqlError';
 import {
   defineDatabaseIdentityEnrollment,
   findPostgresFailure,
@@ -52,6 +53,8 @@ import {
 import { runRoutines } from '../../src/projection/run/routines.sql.ts';
 import { verifyCommerceSearchSchema } from '../../scripts/verify-db-schema.mts';
 import { configurationLaneSeeding, emptySliceLayout } from '../support/configuration-lanes.ts';
+
+const withReactivity = Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make);
 
 const principalId = 'b7aef147-023e-450e-889b-df0650604500';
 const firstInvocation = '5584903d-2331-4832-9070-027242943585';
@@ -122,7 +125,7 @@ const waitForBlock = (
   waiter: number,
   blocker: number,
   polls = 1000,
-): Effect.Effect<unknown, unknown> =>
+): Effect.Effect<void, SqlError | string> =>
   observer<{
     blocked: boolean;
   }>`select ${blocker}::integer = any(pg_blocking_pids(${waiter}::integer)) as blocked`.pipe(
@@ -282,7 +285,7 @@ it.live('persists draft, validation and activation with CAS and denies rewriting
         }),
       { discard: true },
     );
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withReactivity),
 );
 
 const stamp = 'lane-proof';
@@ -393,7 +396,10 @@ it.live(
           ),
         );
       const publish = Effect.fnUntraced(function* publish(version: number, wordPrefixEnabled: boolean) {
-        const layer = Schema.decodeUnknownSync(OptionsLayerSchema)({ ...target, options: { wordPrefixEnabled } });
+        const layer = yield* Schema.decodeUnknownEffect(OptionsLayerSchema)({
+          ...target,
+          options: { wordPrefixEnabled },
+        });
         const { revisionId } = yield* command((commands) =>
           commands.saveSectionDraft({
             actionInvocationId: crypto.randomUUID(),
@@ -448,7 +454,7 @@ it.live(
         'Activation requires the latest READY validation of this exact revision and generation',
       );
       yield* checkActive(second);
-    }).pipe(Effect.provide(Reactivity.layer)),
+    }).pipe(withReactivity),
 );
 
 const sealCandidate = Effect.fn('CommerceSearch.sealCandidate')(function* sealCandidate(
@@ -517,7 +523,7 @@ it.live('reads each persisted metric layout through tenant-wide lane inventory',
       ]),
     );
     expect(inventory).toHaveLength(2);
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withReactivity),
 );
 
 /*
@@ -671,7 +677,7 @@ it.live('requests, holds and points configuration group units and orders a hold 
     const fresh = crypto.randomUUID();
     expect(yield* candidate(fresh, 'retired-profile')).toEqual([{ unitId: fresh }]);
     expect(yield* unitRow(fresh)).toEqual([{ held: true, state: 'REQUESTED' }]);
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withReactivity),
 );
 
 it.live('requires current seals, rechecks a blocked promotion and lets the runner refresh each lane once', () =>
@@ -794,7 +800,7 @@ it.live('requires current seals, rechecks a blocked promotion and lets the runne
     ).toEqual([{ state: 'RETIRED' }]);
     yield* refresh(replacement.lane, otherSeller);
     expect((yield* validate()).outcome).toBe('READY');
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withReactivity),
 );
 
 it.live('activates only the targeted storefront across sellers and refuses seller configuration sessions', () =>
@@ -847,11 +853,11 @@ it.live('activates only the targeted storefront across sellers and refuses selle
       tenantWide((executor) =>
         makeConfigurationCommands(executor, scope, crypto.randomUUID()).pipe(Effect.flatMap(use)),
       );
-    const target = Schema.decodeUnknownSync(ConfigurationTargetSchema)({
+    const target = yield* Schema.decodeUnknownEffect(ConfigurationTargetSchema)({
       kind: 'STOREFRONT',
       storefrontAppId: storeOne,
     });
-    const layer = Schema.decodeUnknownSync(OptionsLayerSchema)({
+    const layer = yield* Schema.decodeUnknownEffect(OptionsLayerSchema)({
       ...target,
       options: { fields: [{ key: { kind: 'PRODUCT_DESCRIPTION' }, typo: true }] },
     });
@@ -1014,7 +1020,7 @@ it.live('activates only the targeted storefront across sellers and refuses selle
     };
     expect(yield* state).toEqual(promoted);
 
-    const sellerSession = (statement: Effect.Effect<unknown, unknown>) =>
+    const sellerSession = <A, E>(statement: Effect.Effect<A, E>) =>
       Effect.flip(
         client.withTransaction(
           client`select set_config('ontos.tenant_id', ${tenantId}, true),
@@ -1029,7 +1035,7 @@ it.live('activates only the targeted storefront across sellers and refuses selle
       client`select * from commerce_search.commerce_search_configuration_lane_inventory(${tenantId})`,
     );
     expect(yield* state).toEqual(promoted);
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withReactivity),
 );
 
 it.live('re-resolves RESET after a concurrent draft save and historical validation commit', () =>
@@ -1089,7 +1095,7 @@ it.live('re-resolves RESET after a concurrent draft save and historical validati
     const saving = yield* Effect.forkScoped(
       run(writeDb, (commands) =>
         Effect.gen(function* holdNewDraft() {
-          const next = Schema.decodeUnknownSync(OptionsLayerSchema)({
+          const next = yield* Schema.decodeUnknownEffect(OptionsLayerSchema)({
             ...target,
             options: { wordPrefixEnabled: false },
           });
@@ -1132,7 +1138,7 @@ it.live('re-resolves RESET after a concurrent draft save and historical validati
     expect(
       yield* admin`select revision_id from commerce_search.configuration_activations where tenant_id = ${tenantId}`,
     ).toEqual([]);
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withReactivity),
 );
 
 it.live('returns configuration history and activation status only for the granted Storefronts', () =>
@@ -1151,7 +1157,7 @@ it.live('returns configuration history and activation status only for the grante
           clauses: [
             {
               conditions: [
-                Schema.decodeUnknownSync(ListAccessConditionSchema)({
+                yield* Schema.decodeUnknownEffect(ListAccessConditionSchema)({
                   _tag: 'RecordKeyIn',
                   recordKeys: ['shop-a'],
                 }),
@@ -1161,12 +1167,12 @@ it.live('returns configuration history and activation status only for the grante
         },
       ],
     };
-    const tenantTarget = Schema.decodeUnknownSync(ConfigurationTargetSchema)({ kind: 'TENANT' });
-    const shopATarget = Schema.decodeUnknownSync(ConfigurationTargetSchema)({
+    const tenantTarget = yield* Schema.decodeUnknownEffect(ConfigurationTargetSchema)({ kind: 'TENANT' });
+    const shopATarget = yield* Schema.decodeUnknownEffect(ConfigurationTargetSchema)({
       kind: 'STOREFRONT',
       storefrontAppId: 'shop-a',
     });
-    const shopBTarget = Schema.decodeUnknownSync(ConfigurationTargetSchema)({
+    const shopBTarget = yield* Schema.decodeUnknownEffect(ConfigurationTargetSchema)({
       kind: 'STOREFRONT',
       storefrontAppId: 'shop-b',
     });
@@ -1230,7 +1236,7 @@ it.live('returns configuration history and activation status only for the grante
       state: 'ACCEPTED',
       target: shopATarget,
     });
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withReactivity),
 );
 
 const rejectGrant = (client: PgClient.PgClient, statements: readonly string[], reason: string) => {
@@ -1274,7 +1280,7 @@ it.live('schema verifier rejects direct and inherited column-level grant options
       ],
       'Commerce Search runtime privileges mismatch on configuration_sections',
     );
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withReactivity),
 );
 
 it.live('schema verifier rejects inherited column INSERT and unrelated routine EXECUTE independently', () =>
@@ -1299,5 +1305,5 @@ it.live('schema verifier rejects inherited column INSERT and unrelated routine E
       [`create role ${role}`, `grant execute on function ${signature} to ${role}`],
       `Commerce Search routine scope mismatch: ${signature}`,
     );
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withReactivity),
 );

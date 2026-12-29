@@ -117,7 +117,7 @@ const race = (refresh: boolean) =>
     const before = yield* detail;
     expect(before).toMatchObject([{ record: { number: result.orderNumber, orderRef: result.orderRef } }]);
     const [line] = prepare.bundle.purchase.lines;
-    const request = Schema.decodeUnknownSync(CancelUnshippedPayloadSchema)({
+    const request = yield* Schema.decodeUnknownEffect(CancelUnshippedPayloadSchema)({
       confirmed: true,
       dispatchRevision: 'dispatch-1',
       lineId: line.lineId,

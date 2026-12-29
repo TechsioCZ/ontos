@@ -128,4 +128,10 @@ const backend = Layer.unwrap(
   ),
 );
 
-NodeRuntime.runMain(probe.pipe(Effect.provide(backend), Effect.scoped, Effect.provide(NodeServices.layer)));
+NodeRuntime.runMain(
+  Effect.scoped(
+    Effect.flatMap(Layer.build(backend.pipe(Layer.provideMerge(NodeServices.layer))), (services) =>
+      Effect.provideContext(probe, services),
+    ),
+  ),
+);

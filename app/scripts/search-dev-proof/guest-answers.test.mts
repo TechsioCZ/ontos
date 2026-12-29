@@ -17,7 +17,7 @@ import { judgeAddress, judgePage, linkTargets, runGroupLinkChecks, runLinkChecks
 import type { LinkTarget } from './links.mts';
 import { Outcome, classifyAnswer, isCatchingUp, newTally, readAnswered, runOutcomeChecks } from './outcomes.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The Guest question suites judged from the answers DEV could give: a fast, empty or wrong answer never passes, a
@@ -167,7 +167,7 @@ it.effect('passes blank, invalid and no-results questions only with their own ou
       { body: { limit: 24, locale: 'cs', query: 'nulazkabcdefghij' }, route: 'listing' },
     ]);
     expect(asked[8]).toEqual({ body: { locale: 'cs', query: 'nulazkabcdefghij' }, route: 'suggestions' });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails a fast empty page for a blank or invalid question and waits out a declared 503 for no results', () =>
@@ -198,7 +198,7 @@ it.effect('fails a fast empty page for a blank or invalid question and waits out
       [null, 'FAIL'],
     ]);
     expect(checks[9]?.fields).toEqual({ catchingUp: 0, lost: 0, unavailable: 1, undeclared: 1 });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('reports a no-results question that stays unavailable to its bound as unavailable, not as no results', () =>
@@ -215,7 +215,7 @@ it.effect('reports a no-results question that stays unavailable to its bound as 
     const checks = yield* (yield* ProofRecorder).checks;
     expect(checks[2]).toMatchObject({ fields: { outcome: 'unavailable' }, httpStatus: 503, verdict: 'FAIL' });
     expect(checks[9]).toMatchObject({ fields: { unavailable: 5 }, verdict: 'PASS' });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('finds a hidden Product in hits, totals, facet and filter counts, Category, Content and suggestions', () =>
@@ -380,7 +380,7 @@ it.effect('asks every Guest surface while the Product is hidden and waits out a 
       ['hidden Product: suggestions', 'PASS'],
       ['hidden Product questions: Search unavailable answers are declared', 'PASS'],
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const productTarget = (url: string | null): LinkTarget => ({
@@ -483,7 +483,7 @@ it.effect(
         ['variant link', 'BLOCKED'],
       ]);
       expect(yield* recorder.needsOnDev).toEqual([]);
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect("follows every Category and article link of the group word's Full Search", () =>
@@ -523,7 +523,7 @@ it.effect("follows every Category and article link of the group word's Full Sear
       ['full search Category link opens that exact Category', 'PASS'],
       ['full search article link opens that exact article', 'PASS'],
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 it.effect('blocks the Category and article link when Full Search turned those groups off', () =>
   Effect.gen(function* disabledLinks() {
@@ -535,7 +535,7 @@ it.effect('blocks the Category and article link when Full Search turned those gr
       ['category link', 'BLOCKED'],
       ['content link', 'BLOCKED'],
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails an exact Variant with a different canonical despite the correct selection', () =>
@@ -563,5 +563,5 @@ it.effect('fails an exact Variant with a different canonical despite the correct
     ]).pipe(Effect.provideService(HttpClient.HttpClient, http));
     const recorder = yield* ProofRecorder;
     expect((yield* recorder.checks).map(({ verdict }) => verdict)).toEqual(['PASS', 'PASS', 'PASS', 'PASS', 'FAIL']);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );

@@ -279,6 +279,7 @@ const chooseRowAction = (user: ReturnType<typeof userEvent.setup>, name: string,
 
 it.live('invites a person by email and explicit affiliation, never by principal ID or agent kind', () =>
   Effect.gen(function* invitePerson() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const user = userEvent.setup();
     const committed: PendingPeopleChange[] = [];
@@ -319,11 +320,12 @@ it.live('invites a person by email and explicit affiliation, never by principal 
     // The sent invitation closes its dialog.
     yield* waitUntil(() => document.querySelector('input[autocomplete=name]') === null);
     expect(document.querySelector('input[autocomplete=name]')).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an invitation with typed input asks before closing; an untouched one closes at once', () =>
   Effect.gen(function* inviteLeave() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const user = userEvent.setup();
     yield* render(<InvitePersonButton onCommitted={() => {}} />);
@@ -347,11 +349,12 @@ it.live('an invitation with typed input asks before closing; an untouched one cl
     expect(document.querySelector('input[autocomplete=name]')).toBeNull();
     yield* networkIdle;
     expect(invites).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('marks the invitation name as required', () =>
   Effect.gen(function* requiredText() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const user = userEvent.setup();
     yield* render(<InvitePersonButton onCommitted={() => {}} />);
@@ -361,11 +364,12 @@ it.live('marks the invitation name as required', () =>
     const label = document.querySelector(`label[for="${name.id}"]`);
     expect(label?.querySelector('[aria-hidden=true]')?.textContent?.trim()).toBe('*');
     expect(label?.querySelector('.sr-only')?.textContent?.trim()).toMatch(/\S/u);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('opens the real person from a governed deep link in the same Shell page', () =>
   Effect.gen(function* openLinkedPerson() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* render(<PeoplePanel companyId={companyId} linkedPerson={principalRef.principalId} />);
     yield* Effect.promise(() => screen.findByRole('dialog', { name: 'Jana Nováková' }));
@@ -376,17 +380,18 @@ it.live('opens the real person from a governed deep link in the same Shell page'
       { kind: 'people', payload: { limit: 100, scope: companyScope } },
     ]);
     expect(screen.getByRole('dialog').querySelectorAll('button.w-full')).toHaveLength(2);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 const pendingNotice = () => document.querySelector('[role="status"][data-status="warning"][aria-live="polite"]');
 
 it.live('confirms a committed membership change from the organisation row it reads back', () =>
   Effect.gen(function* confirmMembership() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const user = userEvent.setup();
     const departed = { ...membership, revision: 2, status: 'departed' } as const;
-    membershipAnswer = Schema.decodeUnknownSync(SetPeopleCompanyMembershipResponseSchema)({
+    membershipAnswer = yield* Schema.decodeUnknownEffect(SetPeopleCompanyMembershipResponseSchema)({
       membership: departed,
       projection: 'pending',
     });
@@ -396,7 +401,7 @@ it.live('confirms a committed membership change from the organisation row it rea
     yield* Effect.promise(() =>
       user.type(screen.getByLabelText(/./u, { selector: '[name=reason]' }), 'Odchod z firmy'),
     );
-    listAnswer = Schema.decodeUnknownSync(PeopleListResponseSchema)({
+    listAnswer = yield* Schema.decodeUnknownEffect(PeopleListResponseSchema)({
       ...list,
       items: [{ ...person, selectedCompanyMembership: departed }],
     });
@@ -428,11 +433,12 @@ it.live('confirms a committed membership change from the organisation row it rea
     yield* Effect.promise(() => user.click(clear));
     const table = yield* Effect.promise(() => screen.findByRole('table'));
     expect(table.querySelector('[data-status="departed"]')).not.toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('assigns a named canonical role by its identity, never by a role key', () =>
   Effect.gen(function* assignNamedRole() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const user = userEvent.setup();
 
@@ -456,11 +462,12 @@ it.live('assigns a named canonical role by its identity, never by a role key', (
         scope: companyScope,
       },
     });
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('renders role chips from the canonical assignment names rather than internal keys', () =>
   Effect.gen(function* displayRoleNames() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     accessAnswer = accessView([
       {
@@ -479,20 +486,21 @@ it.live('renders role chips from the canonical assignment names rather than inte
     yield* networkIdle;
     expect(screen.queryByText(/crm-sales/u)).toBeNull();
     expect(screen.queryByText(/00000000/u)).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('tracks pending canonical role changes as they accumulate', () =>
   Effect.gen(function* pendingCounts() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const user = userEvent.setup();
     let incarnation = 0;
-    roleAnswer = Effect.sync(() => {
+    roleAnswer = Effect.suspend(() => {
       incarnation += 1;
-      return Schema.decodeUnknownSync(AccessPeopleMutationResponseSchema)({
+      return Schema.decodeUnknownEffect(AccessPeopleMutationResponseSchema)({
         assignment: assignment(`00000000-0000-4000-8000-${String(incarnation).padStart(12, '0')}`),
         revision,
-      });
+      }).pipe(Effect.orDie);
     });
 
     yield* render(<PeoplePanel companyId={companyId} />);
@@ -514,11 +522,12 @@ it.live('tracks pending canonical role changes as they accumulate', () =>
       }),
       { concurrency: 1, discard: true },
     );
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('stacks full-width person-detail actions on narrow screens without fixed-height buttons', () =>
   Effect.gen(function* renderResponsiveActions() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const user = userEvent.setup();
     yield* render(<PeoplePanel companyId={companyId} />);
@@ -533,7 +542,7 @@ it.live('stacks full-width person-detail actions on narrow screens without fixed
       expect(button.className).toContain('whitespace-normal');
       expect(button.className).not.toMatch(/(?:^|\s)h-/u);
     }
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 const detailParagraphs = () =>
@@ -546,9 +555,10 @@ const rejectedReceipt = { reason: 'recipient_unavailable', status: 'undeliverabl
 
 it.live('updates the open person and the directory together when a pending invitation fails', () =>
   Effect.gen(function* refreshInvitationReceipt() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const user = userEvent.setup();
-    listAnswer = Schema.decodeUnknownSync(PeopleListResponseSchema)({
+    listAnswer = yield* Schema.decodeUnknownEffect(PeopleListResponseSchema)({
       ...list,
       items: [{ ...person, invitationDelivery: { status: 'pending' } }],
     });
@@ -559,7 +569,7 @@ it.live('updates the open person and the directory together when a pending invit
     const dialog = yield* Effect.promise(() => screen.findByRole('dialog', { name: person.displayName }));
     yield* networkIdle;
     const pending = detailParagraphs();
-    listAnswer = Schema.decodeUnknownSync(PeopleListResponseSchema)({
+    listAnswer = yield* Schema.decodeUnknownEffect(PeopleListResponseSchema)({
       ...list,
       items: [{ ...person, invitationDelivery: rejectedReceipt }],
     });
@@ -575,13 +585,14 @@ it.live('updates the open person and the directory together when a pending invit
     expect(rowReceipt()).not.toBe('');
     expect(screen.queryByText(initialReceipt)).toBeNull();
     expect(dialog.textContent).not.toMatch(/undeliverable_recipient|recipient_unavailable/u);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live(
   'deep links distinguish pending, accepted, interrupted and reason-specific failed delivery without local invite state',
   () =>
     Effect.gen(function* receiptStates() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const receipts = new Set<string>();
       const rowNotes = new Map<string, string>();
@@ -597,7 +608,7 @@ it.live(
         rejectedReceipt,
         { reason: 'invitation_expired', status: 'undeliverable' },
       ] as const) {
-        listAnswer = Schema.decodeUnknownSync(PeopleListResponseSchema)({
+        listAnswer = yield* Schema.decodeUnknownEffect(PeopleListResponseSchema)({
           ...list,
           items: [{ ...person, invitationDelivery: delivery }],
         });
@@ -620,11 +631,12 @@ it.live(
         receipts.add(receipt);
         cleanup();
       }
-    }).pipe(Effect.provide(network)),
+    }),
 );
 
 it.live('reloads on a live change of Core-owned people data, not on other modules or a timer', () =>
   Effect.gen(function* followLiveChanges() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* render(<PeoplePanel companyId={companyId} />);
     yield* Effect.promise(() => screen.findByText(person.displayName));
@@ -636,7 +648,7 @@ it.live('reloads on a live change of Core-owned people data, not on other module
     // A reload the unrelated change started has reached the BFF by the time the network is idle.
     yield* networkIdle;
     expect(lists).toHaveLength(before);
-    listAnswer = Schema.decodeUnknownSync(PeopleListResponseSchema)({
+    listAnswer = yield* Schema.decodeUnknownEffect(PeopleListResponseSchema)({
       ...list,
       items: [{ ...person, displayName: 'Jana Svobodová' }],
     });
@@ -646,5 +658,5 @@ it.live('reloads on a live change of Core-owned people data, not on other module
     yield* Effect.promise(() => screen.findByText('Jana Svobodová'));
     yield* networkIdle;
     expect(lists).toHaveLength(before + 1);
-  }).pipe(Effect.provide(network)),
+  }),
 );

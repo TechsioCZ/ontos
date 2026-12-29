@@ -189,248 +189,59 @@ it.effect('verifies Pricing and TAX independently but never accepts Tax in place
   }),
 );
 
-it.effect('names the context owner when the verified subject is not the holder of the claimed scope', () =>
-  Effect.gen(function* foreignSubject() {
-    const input = request({ kind: 'REMOVE', occurrenceId: '99999999-9999-4999-8999-000000000001' });
-    const digest = yield* candidateDigestOf(materialOf(input));
-    const other = yield* verifyContextFor(
-      callsWith(contextCalls({ principalId: '20000000-0000-4000-8000-0000000000b2', subjectResourceId: 'profile-1' })),
-      { candidateDigest: digest, contextRef, operation: 'PREPARE', scope },
-    );
-    expect(other.answer.status).toBe('MISMATCH');
-    const profile = yield* verifyContextFor(
-      callsWith(contextCalls({ principalId, subjectResourceId: 'profile-other' })),
-      { candidateDigest: digest, contextRef, operation: 'PREPARE', scope },
-    );
-    expect(profile.answer.status).toBe('MISMATCH');
-    const rightful = yield* verifyContextFor(callsWith(contextCalls(holder)), {
-      candidateDigest: digest,
-      contextRef,
-      operation: 'PREPARE',
-      scope,
-    });
-    expect(rightful.answer).toEqual({ disclosure: 'CONTENT', status: 'VERIFIED' });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('refuses a context bound to another candidate or already past its end', () =>
-  Effect.gen(function* staleOrForeignContext() {
-    const input = request({ kind: 'REMOVE', occurrenceId: '99999999-9999-4999-8999-000000000001' });
-    const digest = yield* candidateDigestOf(materialOf(input));
-    const foreign = yield* verifyContextFor(callsWith(contextCalls(holder, { candidateDigest: 'f'.repeat(64) })), {
-      candidateDigest: digest,
-      contextRef,
-      operation: 'PREPARE',
-      scope,
-    });
-    expect(foreign.answer.status).toBe('MISMATCH');
-    const ended = yield* verifyContextFor(callsWith(contextCalls(holder, { validTo: '1960-01-01T00:00:00.000Z' })), {
-      candidateDigest: digest,
-      contextRef,
-      operation: 'PREPARE',
-      scope,
-    });
-    expect(ended.answer.status).toBe('NOT_AUTHORIZED');
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('seals a context-only receipt for a removal that opens only for exactly that candidate', () =>
-  Effect.gen(function* removalReceipt() {
-    const input = request({ kind: 'REMOVE', occurrenceId: '99999999-9999-4999-8999-000000000001' });
-    const answer = yield* verifyPurchaseCandidate({
-      calls: callsWith(contextCalls(holder)),
-      key,
-      request: input,
-      state,
-    });
-    expect(answer.status).toBe('VERIFIED');
-    if (answer.status !== 'VERIFIED') {
-      return;
-    }
-    const binding = { sellingLegalEntityId: sle, storefrontId: scope.storefrontId, tenantId };
-    const digest = yield* candidateDigestOf(materialOf(input));
-    const opened = yield* openCartCandidateReceipt(key, binding, {
-      contextRef,
-      digest,
-      operation: 'PREPARE',
-      receipt: answer.candidateReceipt,
-    });
-    expect(Option.isSome(opened) && opened.value.catalog).toEqual([]);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect(
-  'seals a context-only receipt for the replay of a recorded change, whatever Cart it is judged against (#1973)',
-  () =>
-    Effect.gen(function* replayReceipt() {
-      // The change names a line the Cart no longer holds, at a revision it has moved past: judged now it is a conflict.
-      const held = {
-        ...request({ kind: 'REMOVE', occurrenceId: '99999999-9999-4999-8999-000000000001' }),
-        base: {
-          cartRef: Schema.decodeUnknownSync(CartRefSchema)({
-            moduleId: 'commerce.cart',
-            resourceId: '88888888-8888-4888-8888-000000000001',
-            resourceType: 'commerce.cart.cart',
-            tenantId,
-          }),
-          kind: 'OPEN_CART',
-          revision: 3,
-        },
-      } as const satisfies VerifyChangeCandidateRequest;
-      const change = {
-        ...held,
-        change: {
-          kind: 'CHANGE',
-          occurrenceId: '99999999-9999-4999-8999-000000000001',
-          quantity: addition.quantity,
-        },
-      } as const satisfies VerifyChangeCandidateRequest;
-      expect(
-        yield* verifyPurchaseCandidate({ calls: callsWith(contextCalls(holder)), key, request: change, state }),
-        'judged against the Cart as it is, the change is a conflict',
-      ).toEqual({ status: 'CONFLICT' });
-      const replay = yield* verifyPurchaseCandidate({
-        calls: callsWith(contextCalls(holder)),
-        key,
-        request: { ...change, replay: true },
-        state,
-      });
-      expect(replay.status).toBe('VERIFIED');
-      if (replay.status !== 'VERIFIED') {
-        return;
-      }
-      const binding = { sellingLegalEntityId: sle, storefrontId: scope.storefrontId, tenantId };
-      const digest = yield* candidateDigestOf(materialOf(change));
-      const opened = yield* openCartCandidateReceipt(key, binding, {
-        contextRef,
-        digest,
-        operation: 'PREPARE',
-        receipt: replay.candidateReceipt,
-      });
-      // It states no owner answer: an Action that would write on it finds every owner unavailable.
-      expect(Option.isSome(opened) && opened.value.catalog).toEqual([]);
-      expect(Option.isSome(opened) && opened.value.pricing).toBeUndefined();
-      // The replay is never seen by the receipt of another candidate, and it asks the purchasing context like any other.
-      const other = yield* openCartCandidateReceipt(key, binding, {
-        contextRef,
-        digest: 'f'.repeat(64),
-        operation: 'PREPARE',
-        receipt: replay.candidateReceipt,
-      });
-      expect(Option.isNone(other)).toBe(true);
-      const refusedContext = yield* verifyPurchaseCandidate({
-        calls: callsWith(() =>
-          Effect.succeed({
-            _tag: 'Ok',
-            value: { _tag: 'PURCHASE_CONTEXT_NOT_AUTHORIZED', reason: 'PERMISSION_NOT_HELD' },
-          }),
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('names the context owner when the verified subject is not the holder of the claimed scope', () =>
+    Effect.gen(function* foreignSubject() {
+      const input = request({ kind: 'REMOVE', occurrenceId: '99999999-9999-4999-8999-000000000001' });
+      const digest = yield* candidateDigestOf(materialOf(input));
+      const other = yield* verifyContextFor(
+        callsWith(
+          contextCalls({ principalId: '20000000-0000-4000-8000-0000000000b2', subjectResourceId: 'profile-1' }),
         ),
-        key,
-        request: { ...change, replay: true },
-        state,
+        { candidateDigest: digest, contextRef, operation: 'PREPARE', scope },
+      );
+      expect(other.answer.status).toBe('MISMATCH');
+      const profile = yield* verifyContextFor(
+        callsWith(contextCalls({ principalId, subjectResourceId: 'profile-other' })),
+        { candidateDigest: digest, contextRef, operation: 'PREPARE', scope },
+      );
+      expect(profile.answer.status).toBe('MISMATCH');
+      const rightful = yield* verifyContextFor(callsWith(contextCalls(holder)), {
+        candidateDigest: digest,
+        contextRef,
+        operation: 'PREPARE',
+        scope,
       });
-      expect(refusedContext).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'REJECTED' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+      expect(rightful.answer).toEqual({ disclosure: 'CONTENT', status: 'VERIFIED' });
+    }),
+  );
 
-it.effect('asks one CART_VALIDATION question and accepts only one Catalog answer', () =>
-  Effect.gen(function* independentPreparation() {
-    const invalid = { reason: 'SELECTION_INVALID', status: 'INVALID' } as const;
-    for (const items of [[invalid], [], [invalid, invalid]]) {
-      const questions: Parameters<CandidateOwnerCalls['catalog']>[0][] = [];
-      const answer = yield* verifyPurchaseCandidate({
-        calls: {
-          ...callsWith(contextCalls(holder)),
-          catalog: (batch) => {
-            questions.push(batch);
-            return Effect.succeed({ _tag: 'Ok', value: { items } });
-          },
-        },
-        key,
-        request: request({ additions: [addition], kind: 'ADD' }),
-        state,
+  suite.effect('refuses a context bound to another candidate or already past its end', () =>
+    Effect.gen(function* staleOrForeignContext() {
+      const input = request({ kind: 'REMOVE', occurrenceId: '99999999-9999-4999-8999-000000000001' });
+      const digest = yield* candidateDigestOf(materialOf(input));
+      const foreign = yield* verifyContextFor(callsWith(contextCalls(holder, { candidateDigest: 'f'.repeat(64) })), {
+        candidateDigest: digest,
+        contextRef,
+        operation: 'PREPARE',
+        scope,
       });
-      expect(questions).toEqual([
-        { items: [{ amount: '2', purpose: 'CART_VALIDATION', selection: addition.selection }] },
-      ]);
-      expect(answer).toEqual({ owner: 'CATALOG', status: items.length === 1 ? 'REJECTED' : 'UNVERIFIABLE' });
-    }
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+      expect(foreign.answer.status).toBe('MISMATCH');
+      const ended = yield* verifyContextFor(callsWith(contextCalls(holder, { validTo: '1960-01-01T00:00:00.000Z' })), {
+        candidateDigest: digest,
+        contextRef,
+        operation: 'PREPARE',
+        scope,
+      });
+      expect(ended.answer.status).toBe('NOT_AUTHORIZED');
+    }),
+  );
 
-it.effect('seals no receipt for an addition while an owner without a verification Read gives no answer', () =>
-  Effect.gen(function* additionNeedsEveryOwner() {
-    const answer = yield* verifyPurchaseCandidate({
-      calls: callsWith(contextCalls(holder)),
-      key,
-      request: request({ additions: [addition], kind: 'ADD' }),
-      state,
-    });
-    // Catalog is called and unavailable here, so it stops the candidate before any other owner is asked.
-    expect(answer).toEqual({ owner: 'CATALOG', status: 'UNVERIFIABLE' });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('answers the context owner, with no receipt, when the context is refused or cannot be verified', () =>
-  Effect.gen(function* contextRefusal() {
-    const refused = (value: VerifyPurchasePurposeContextResponse) =>
-      callsWith(() => Effect.succeed({ _tag: 'Ok', value }));
-    const input = request({ kind: 'REMOVE', occurrenceId: '99999999-9999-4999-8999-000000000001' });
-    expect(
-      yield* verifyPurchaseCandidate({
-        calls: refused({ _tag: 'PURCHASE_CONTEXT_NOT_AUTHORIZED', reason: 'PERMISSION_NOT_HELD' }),
-        key,
-        request: input,
-        state,
-      }),
-    ).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'REJECTED' });
-    expect(
-      yield* verifyPurchaseCandidate({
-        calls: refused({ _tag: 'PURCHASE_CONTEXT_UNAVAILABLE', reason: 'OWNER_UNAVAILABLE', retryable: true }),
-        key,
-        request: input,
-        state,
-      }),
-    ).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'UNVERIFIABLE' });
-    expect(
-      yield* verifyPurchaseCandidate({
-        calls: callsWith(() => Effect.succeed({ _tag: 'Unavailable', reason: 'outage', retryable: true })),
-        key,
-        request: input,
-        state,
-      }),
-    ).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'UNVERIFIABLE' });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('reports a conflict when the Cart is no longer at the revision the candidate was based on', () =>
-  Effect.gen(function* conflict() {
-    const cartRef = Schema.decodeUnknownSync(CartRefSchema)({
-      moduleId: 'commerce.cart',
-      resourceId: '99999999-9999-4999-8999-000000000009',
-      resourceType: 'commerce.cart.cart',
-      tenantId,
-    });
-    const answer = yield* verifyPurchaseCandidate({
-      calls: callsWith(contextCalls(holder)),
-      key,
-      request: {
-        ...request({ additions: [addition], kind: 'ADD' }),
-        base: { cartRef, kind: 'OPEN_CART', revision: 4 },
-      },
-      state,
-    });
-    expect(answer).toEqual({ status: 'CONFLICT' });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('seals only the Checkout permission Customer Context verified for this read, including a downgrade', () =>
-  Effect.gen(function* checkoutPermission() {
-    const input = request({ kind: 'READ' }, 'READ');
-    const digest = yield* candidateDigestOf(materialOf(input));
-    for (const grant of [{ checkoutAuthority: 'SUBMIT' }, { checkoutAuthority: 'PREPARE' }, {}] as const) {
+  suite.effect('seals a context-only receipt for a removal that opens only for exactly that candidate', () =>
+    Effect.gen(function* removalReceipt() {
+      const input = request({ kind: 'REMOVE', occurrenceId: '99999999-9999-4999-8999-000000000001' });
       const answer = yield* verifyPurchaseCandidate({
-        calls: callsWith(contextCalls(holder, grant)),
+        calls: callsWith(contextCalls(holder)),
         key,
         request: input,
         state,
@@ -439,19 +250,214 @@ it.effect('seals only the Checkout permission Customer Context verified for this
       if (answer.status !== 'VERIFIED') {
         return;
       }
-      const proof = yield* openCartCandidateReceipt(
-        key,
-        { sellingLegalEntityId: sle, storefrontId: scope.storefrontId, tenantId },
-        {
+      const binding = { sellingLegalEntityId: sle, storefrontId: scope.storefrontId, tenantId };
+      const digest = yield* candidateDigestOf(materialOf(input));
+      const opened = yield* openCartCandidateReceipt(key, binding, {
+        contextRef,
+        digest,
+        operation: 'PREPARE',
+        receipt: answer.candidateReceipt,
+      });
+      expect(Option.isSome(opened) && opened.value.catalog).toEqual([]);
+    }),
+  );
+
+  suite.effect(
+    'seals a context-only receipt for the replay of a recorded change, whatever Cart it is judged against (#1973)',
+    () =>
+      Effect.gen(function* replayReceipt() {
+        // The change names a line the Cart no longer holds, at a revision it has moved past: judged now it is a conflict.
+        const held = {
+          ...request({ kind: 'REMOVE', occurrenceId: '99999999-9999-4999-8999-000000000001' }),
+          base: {
+            cartRef: yield* Schema.decodeUnknownEffect(CartRefSchema)({
+              moduleId: 'commerce.cart',
+              resourceId: '88888888-8888-4888-8888-000000000001',
+              resourceType: 'commerce.cart.cart',
+              tenantId,
+            }),
+            kind: 'OPEN_CART',
+            revision: 3,
+          },
+        } as const satisfies VerifyChangeCandidateRequest;
+        const change = {
+          ...held,
+          change: {
+            kind: 'CHANGE',
+            occurrenceId: '99999999-9999-4999-8999-000000000001',
+            quantity: addition.quantity,
+          },
+        } as const satisfies VerifyChangeCandidateRequest;
+        expect(
+          yield* verifyPurchaseCandidate({ calls: callsWith(contextCalls(holder)), key, request: change, state }),
+          'judged against the Cart as it is, the change is a conflict',
+        ).toEqual({ status: 'CONFLICT' });
+        const replay = yield* verifyPurchaseCandidate({
+          calls: callsWith(contextCalls(holder)),
+          key,
+          request: { ...change, replay: true },
+          state,
+        });
+        expect(replay.status).toBe('VERIFIED');
+        if (replay.status !== 'VERIFIED') {
+          return;
+        }
+        const binding = { sellingLegalEntityId: sle, storefrontId: scope.storefrontId, tenantId };
+        const digest = yield* candidateDigestOf(materialOf(change));
+        const opened = yield* openCartCandidateReceipt(key, binding, {
           contextRef,
           digest,
-          operation: 'READ',
-          receipt: answer.candidateReceipt,
+          operation: 'PREPARE',
+          receipt: replay.candidateReceipt,
+        });
+        // It states no owner answer: an Action that would write on it finds every owner unavailable.
+        expect(Option.isSome(opened) && opened.value.catalog).toEqual([]);
+        expect(Option.isSome(opened) && opened.value.pricing).toBeUndefined();
+        // The replay is never seen by the receipt of another candidate, and it asks the purchasing context like any other.
+        const other = yield* openCartCandidateReceipt(key, binding, {
+          contextRef,
+          digest: 'f'.repeat(64),
+          operation: 'PREPARE',
+          receipt: replay.candidateReceipt,
+        });
+        expect(Option.isNone(other)).toBe(true);
+        const refusedContext = yield* verifyPurchaseCandidate({
+          calls: callsWith(() =>
+            Effect.succeed({
+              _tag: 'Ok',
+              value: { _tag: 'PURCHASE_CONTEXT_NOT_AUTHORIZED', reason: 'PERMISSION_NOT_HELD' },
+            }),
+          ),
+          key,
+          request: { ...change, replay: true },
+          state,
+        });
+        expect(refusedContext).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'REJECTED' });
+      }),
+  );
+
+  suite.effect('asks one CART_VALIDATION question and accepts only one Catalog answer', () =>
+    Effect.gen(function* independentPreparation() {
+      const invalid = { reason: 'SELECTION_INVALID', status: 'INVALID' } as const;
+      for (const items of [[invalid], [], [invalid, invalid]]) {
+        const questions: Parameters<CandidateOwnerCalls['catalog']>[0][] = [];
+        const answer = yield* verifyPurchaseCandidate({
+          calls: {
+            ...callsWith(contextCalls(holder)),
+            catalog: (batch) => {
+              questions.push(batch);
+              return Effect.succeed({ _tag: 'Ok', value: { items } });
+            },
+          },
+          key,
+          request: request({ additions: [addition], kind: 'ADD' }),
+          state,
+        });
+        expect(questions).toEqual([
+          { items: [{ amount: '2', purpose: 'CART_VALIDATION', selection: addition.selection }] },
+        ]);
+        expect(answer).toEqual({ owner: 'CATALOG', status: items.length === 1 ? 'REJECTED' : 'UNVERIFIABLE' });
+      }
+    }),
+  );
+
+  suite.effect('seals no receipt for an addition while an owner without a verification Read gives no answer', () =>
+    Effect.gen(function* additionNeedsEveryOwner() {
+      const answer = yield* verifyPurchaseCandidate({
+        calls: callsWith(contextCalls(holder)),
+        key,
+        request: request({ additions: [addition], kind: 'ADD' }),
+        state,
+      });
+      // Catalog is called and unavailable here, so it stops the candidate before any other owner is asked.
+      expect(answer).toEqual({ owner: 'CATALOG', status: 'UNVERIFIABLE' });
+    }),
+  );
+
+  suite.effect('answers the context owner, with no receipt, when the context is refused or cannot be verified', () =>
+    Effect.gen(function* contextRefusal() {
+      const refused = (value: VerifyPurchasePurposeContextResponse) =>
+        callsWith(() => Effect.succeed({ _tag: 'Ok', value }));
+      const input = request({ kind: 'REMOVE', occurrenceId: '99999999-9999-4999-8999-000000000001' });
+      expect(
+        yield* verifyPurchaseCandidate({
+          calls: refused({ _tag: 'PURCHASE_CONTEXT_NOT_AUTHORIZED', reason: 'PERMISSION_NOT_HELD' }),
+          key,
+          request: input,
+          state,
+        }),
+      ).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'REJECTED' });
+      expect(
+        yield* verifyPurchaseCandidate({
+          calls: refused({ _tag: 'PURCHASE_CONTEXT_UNAVAILABLE', reason: 'OWNER_UNAVAILABLE', retryable: true }),
+          key,
+          request: input,
+          state,
+        }),
+      ).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'UNVERIFIABLE' });
+      expect(
+        yield* verifyPurchaseCandidate({
+          calls: callsWith(() => Effect.succeed({ _tag: 'Unavailable', reason: 'outage', retryable: true })),
+          key,
+          request: input,
+          state,
+        }),
+      ).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'UNVERIFIABLE' });
+    }),
+  );
+
+  suite.effect('reports a conflict when the Cart is no longer at the revision the candidate was based on', () =>
+    Effect.gen(function* conflict() {
+      const cartRef = yield* Schema.decodeUnknownEffect(CartRefSchema)({
+        moduleId: 'commerce.cart',
+        resourceId: '99999999-9999-4999-8999-000000000009',
+        resourceType: 'commerce.cart.cart',
+        tenantId,
+      });
+      const answer = yield* verifyPurchaseCandidate({
+        calls: callsWith(contextCalls(holder)),
+        key,
+        request: {
+          ...request({ additions: [addition], kind: 'ADD' }),
+          base: { cartRef, kind: 'OPEN_CART', revision: 4 },
         },
-      );
-      expect(Option.isSome(proof) && proof.value.checkoutAuthority).toBe(
-        'checkoutAuthority' in grant ? grant.checkoutAuthority : undefined,
-      );
-    }
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+        state,
+      });
+      expect(answer).toEqual({ status: 'CONFLICT' });
+    }),
+  );
+
+  suite.effect(
+    'seals only the Checkout permission Customer Context verified for this read, including a downgrade',
+    () =>
+      Effect.gen(function* checkoutPermission() {
+        const input = request({ kind: 'READ' }, 'READ');
+        const digest = yield* candidateDigestOf(materialOf(input));
+        for (const grant of [{ checkoutAuthority: 'SUBMIT' }, { checkoutAuthority: 'PREPARE' }, {}] as const) {
+          const answer = yield* verifyPurchaseCandidate({
+            calls: callsWith(contextCalls(holder, grant)),
+            key,
+            request: input,
+            state,
+          });
+          expect(answer.status).toBe('VERIFIED');
+          if (answer.status !== 'VERIFIED') {
+            return;
+          }
+          const proof = yield* openCartCandidateReceipt(
+            key,
+            { sellingLegalEntityId: sle, storefrontId: scope.storefrontId, tenantId },
+            {
+              contextRef,
+              digest,
+              operation: 'READ',
+              receipt: answer.candidateReceipt,
+            },
+          );
+          expect(Option.isSome(proof) && proof.value.checkoutAuthority).toBe(
+            'checkoutAuthority' in grant ? grant.checkoutAuthority : undefined,
+          );
+        }
+      }),
+  );
+});

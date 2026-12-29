@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+
+import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
@@ -32,9 +32,6 @@ import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
  * COD_CUSTOMER_COLLECTION authorities; only the carrier the Delivery owner confirmed for the selected
  * Delivery Offer (carried in the COD execution binding) may confirm the COLLECT.
  */
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const dpdCarrier = {
   accountRef: 'dpd-merchant-12',
@@ -150,21 +147,20 @@ const codCollectionFrom = Effect.fn('CodCarrierTest.codCollectionFrom')(function
   return { collectOutcome, result };
 });
 
-describe('#1152 COD customer collection authority is the exact selected carrier', () => {
-  it.live(
-    '#1152 a configured carrier that is not the selected Delivery Offer carrier cannot confirm COD collection',
-    () =>
-      native(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })(
+  '#1152 COD customer collection authority is the exact selected carrier',
+  (suite) => {
+    suite.effect(
+      '#1152 a configured carrier that is not the selected Delivery Offer carrier cannot confirm COD collection',
+      () =>
         Effect.gen(function* foreignCarrier() {
           const { collectOutcome, result } = yield* codCollectionFrom(pplCarrier);
           expect({ collectOutcome, result: result._tag }).toEqual({ collectOutcome: 'PENDING', result: 'Failure' });
           expect(JSON.stringify(result)).toContain('payment_source_authority_forbidden');
         }),
-      ),
-  );
+    );
 
-  it.live('#1152 the carrier the Delivery owner confirmed for the selected offer confirms COD collection', () =>
-    native(
+    suite.effect('#1152 the carrier the Delivery owner confirmed for the selected offer confirms COD collection', () =>
       Effect.gen(function* selectedCarrier() {
         const { collectOutcome, result } = yield* codCollectionFrom(dpdCarrier);
         expect({ collectOutcome, result: result._tag }).toEqual({
@@ -172,6 +168,6 @@ describe('#1152 COD customer collection authority is the exact selected carrier'
           result: 'Success',
         });
       }),
-    ),
-  );
-});
+    );
+  },
+);

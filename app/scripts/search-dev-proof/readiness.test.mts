@@ -1,7 +1,7 @@
 import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { shellPin, withPinnedRelease } from './readiness.mts';
-import { exitCodeOf, ProofRecorder, ProofRecorderLive } from './report.mts';
+import { exitCodeOf, ProofRecorder, proofRecorder } from './report.mts';
 
 const pin = { buildMarker: 'first', edgeSha: 'a'.repeat(40) };
 const revision = 'c'.repeat(64);
@@ -52,7 +52,7 @@ for (const [name, before, after, observed, status] of [
           ),
         ).toBe(status === 'stable' ? 0 : 1);
       }
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 

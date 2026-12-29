@@ -434,7 +434,7 @@ it.effect('PlaceStorefrontOrder rounds fractional draft line totals consistently
           'inv-draft',
           NON_PAYER_TAX,
         );
-        const result = Schema.decodeUnknownSync(StorefrontOrderResultSchema)(draft.storefrontOrder);
+        const result = yield* Schema.decodeUnknownEffect(StorefrontOrderResultSchema)(draft.storefrontOrder);
         expect(result.outcome).toBe(expectedShippingPriceMinor === 0 ? 'REJECTED' : 'VALID');
         expect(result.lines[0]?.lineTotalMinor).toBe(lineTotalMinor);
         expect(result.shippingPriceMinor).toBe(12_900);
@@ -444,7 +444,7 @@ it.effect('PlaceStorefrontOrder rounds fractional draft line totals consistently
       const placed = yield* apply(stocked.state, command, 'inv-placed', NON_PAYER_TAX);
       const replayed = yield* apply(placed.state, command, 'inv-replayed', NON_PAYER_TAX);
       for (const change of [placed, replayed]) {
-        const result = Schema.decodeUnknownSync(StorefrontOrderResultSchema)(change.storefrontOrder);
+        const result = yield* Schema.decodeUnknownEffect(StorefrontOrderResultSchema)(change.storefrontOrder);
         expect(result.lines[0]?.lineTotalMinor).toBe(lineTotalMinor);
         expect(result.shippingPriceMinor).toBe(12_900);
         expect(result.totalMinor).toBe(lineTotalMinor + 12_900);
@@ -905,7 +905,7 @@ it.effect('generated slugs stay URL-safe and bounded even for punctuation or lon
     expect(fallback.state.products[2]?.slug).toBe('produkt');
     const long = yield* apply(fallback.state, { ...command, name: 'Š'.repeat(200), sku: 'LONG' }, 'p4');
     expect(long.state.products[3]?.slug).toMatch(/^[a-z0-9-]{1,120}$/u);
-    Schema.encodeSync(MerchandiseCommandSchema)(
+    yield* Schema.encodeEffect(MerchandiseCommandSchema)(
       decodeCommand({
         _tag: 'UpdateProduct',
         id: 'p4',
@@ -1870,7 +1870,7 @@ it.effect('the ERP state moves an imported order forward, skipping steps, and ne
     expect(invoicedOrder.erpState?.documents?.map((entry) => entry.number)).toEqual(['FV-12/2025']);
     expect(invoicedOrder.erpState?.observedAt).toEqual(erpLaterReadAt);
     // The customer sees shipments and document numbers, never the ERP's ids or raw state.
-    const answer = Schema.encodeSync(StorefrontRecordsAnswerSchema)({
+    const answer = yield* Schema.encodeEffect(StorefrontRecordsAnswerSchema)({
       orders: [invoicedOrder],
       products: [],
       revision: 1,
@@ -2562,7 +2562,9 @@ it.effect('an order that carries an old carrier (Česká pošta) still loads and
     const stored = yield* decodeOrderDocument(row.document);
     expect(stored.shipping).toMatchObject({ method: 'CESKA_POSTA', priceMinor: 11_900 });
     // The demo order export reads the order's shipping with this schema.
-    expect(Schema.decodeUnknownSync(OrderShippingSchema)(stored.shipping)).toMatchObject({ method: 'CESKA_POSTA' });
+    expect(yield* Schema.decodeUnknownEffect(OrderShippingSchema)(stored.shipping)).toMatchObject({
+      method: 'CESKA_POSTA',
+    });
   }),
 );
 

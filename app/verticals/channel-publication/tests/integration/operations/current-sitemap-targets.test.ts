@@ -90,44 +90,46 @@ const scopeOf = Effect.fnUntraced(function* scopeOf({
   return preserveSystemPrincipalContextTrust(trusted, { ...trusted, correlationId: yield* uuid });
 });
 
-it.effect('Core admits only the storefront edge relaying its enrolled workload', () =>
-  Effect.gen(function* access() {
-    const owner = { application: yield* newApplication, tenantId: yield* uuid };
-    const { candidates, check, decisionLog, intent } = inertAccessEnforcementPorts();
-    const { descriptor } = currentSitemapTargetsRead;
-    const decide = Effect.fnUntraced(function* decide(caller: string, keys: readonly string[]) {
-      const scope = yield* scopeOf({ ...owner, caller });
-      const company = yield* Schema.decodeUnknownEffect(LegalEntityIdSchema)(scope.legalEntityId);
-      const gate = makeAccessDecisionService({
-        authorityFor: (requestScope) => ({
-          ...intent.authorityFor(requestScope),
-          readCompanyOwnership: ({ legalEntityId, tenantId }) =>
-            Effect.succeed(tenantId === owner.tenantId && legalEntityId === company),
-        }),
-        check,
-        decisionLog,
-        legalEntities: candidates,
-        principalKinds: { readKind: () => Effect.succeed(Option.some('integration')) },
-        workloadBindings: {
-          readWorkloadAuthority: () =>
-            Effect.succeed({ activeCompanyIds: new Set([company]), workloadKeys: new Set(keys) }),
-        },
-      });
-      const decision = yield* gate.decide({
-        carrier: descriptor,
-        legalEntityScope: descriptor.legalEntityScope,
-        now: DateTime.toDateUtc(operationAt),
-        scope,
-      });
-      return decision.outcome;
+const accessScenario = Effect.gen(function* access() {
+  const owner = { application: yield* newApplication, tenantId: yield* uuid };
+  const { candidates, check, decisionLog, intent } = inertAccessEnforcementPorts();
+  const { descriptor } = currentSitemapTargetsRead;
+  const decide = Effect.fnUntraced(function* decide(caller: string, keys: readonly string[]) {
+    const scope = yield* scopeOf({ ...owner, caller });
+    const company = yield* Schema.decodeUnknownEffect(LegalEntityIdSchema)(scope.legalEntityId);
+    const gate = makeAccessDecisionService({
+      authorityFor: (requestScope) => ({
+        ...intent.authorityFor(requestScope),
+        readCompanyOwnership: ({ legalEntityId, tenantId }) =>
+          Effect.succeed(tenantId === owner.tenantId && legalEntityId === company),
+      }),
+      check,
+      decisionLog,
+      legalEntities: candidates,
+      principalKinds: { readKind: () => Effect.succeed(Option.some('integration')) },
+      workloadBindings: {
+        readWorkloadAuthority: () =>
+          Effect.succeed({ activeCompanyIds: new Set([company]), workloadKeys: new Set(keys) }),
+      },
     });
-    const client = ['commerce.storefront-client'];
-    expect(yield* decide('commerce-storefront-api', client)).toBe('ALLOWED');
-    expect(yield* decide('assortment', client)).toBe('DENIED');
-    expect(yield* decide('commerce-storefront-api', [])).toBe('DENIED');
-    expect(yield* decide('commerce-storefront-api', ['commerce.storefront-registry.address-reader'])).toBe('DENIED');
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+    const decision = yield* gate.decide({
+      carrier: descriptor,
+      legalEntityScope: descriptor.legalEntityScope,
+      now: DateTime.toDateUtc(operationAt),
+      scope,
+    });
+    return decision.outcome;
+  });
+  const client = ['commerce.storefront-client'];
+  expect(yield* decide('commerce-storefront-api', client)).toBe('ALLOWED');
+  expect(yield* decide('assortment', client)).toBe('DENIED');
+  expect(yield* decide('commerce-storefront-api', [])).toBe('DENIED');
+  expect(yield* decide('commerce-storefront-api', ['commerce.storefront-registry.address-reader'])).toBe('DENIED');
+});
+
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('Core admits only the storefront edge relaying its enrolled workload', () => accessScenario);
+});
 
 // Real targets and tenant transactions. The SDK stand-in supplies Core's workload decision and Registry answers.
 const lookup = Effect.fnUntraced(function* lookup(world: LifecycleWorld, input: Lookup) {
@@ -185,116 +187,119 @@ const lookup = Effect.fnUntraced(function* lookup(world: LifecycleWorld, input: 
   return { evidence, result: yield* Schema.encodeEffect(CurrentSitemapTargetsResponseSchema)(result) };
 });
 
-it.live(
-  'rechecks host and exact prefix on every lookup, including before the first revision',
-  () =>
-    Effect.gen(function* currentSitemapTargets() {
-      const world = yield* makeLifecycleWorld;
-      const owner = { application: yield* newApplication, tenantId: yield* uuid };
-      const prepare = Effect.fnUntraced(function* prepare(siteArea: StorefrontSiteArea) {
-        const payload = yield* Schema.decodeUnknownEffect(CreateTargetPayloadSchema)({
-          context: {
-            _tag: 'SitemapContext',
-            application: owner.application,
-            audience: 'PUBLIC',
+it.layer(
+  Layer.mergeAll(
+    Digest.layerWebCrypto,
+    NodeCrypto.layer,
+    operatorOwners,
+    ConfigProvider.layer(ConfigProvider.fromUnknown({ [PUBLIC_BASE_URL_VARIABLE]: base })),
+  ),
+  { excludeTestServices: true },
+)((suite) => {
+  suite.effect(
+    'rechecks host and exact prefix on every lookup, including before the first revision',
+    () =>
+      Effect.gen(function* currentSitemapTargets() {
+        const world = yield* makeLifecycleWorld;
+        const owner = { application: yield* newApplication, tenantId: yield* uuid };
+        const prepare = Effect.fnUntraced(function* prepare(siteArea: StorefrontSiteArea) {
+          const payload = yield* Schema.decodeUnknownEffect(CreateTargetPayloadSchema)({
+            context: {
+              _tag: 'SitemapContext',
+              application: owner.application,
+              audience: 'PUBLIC',
+              channel: 'B2C',
+              siteArea,
+            },
+          });
+          const { targetId } = yield* act(world, owner.tenantId, (operations, collector) =>
+            operations.createTarget({ collector, payload, principalId: OPERATOR }),
+          );
+          return testPublicKeyOf(owner.tenantId, targetId);
+        });
+        const first = yield* prepare(old);
+        const second = yield* prepare(moved);
+        const third = yield* prepare(renamed);
+        const other = yield* prepare(neighbour);
+        const initial = { ...owner, areas: [old], host: old.host };
+        const document = (key: typeof first, scope: StorefrontSiteArea) => ({
+          documentUrl: `${base}/channel-publication/public/${key}`,
+          pathPrefix: scope.pathPrefix,
+        });
+        const read = (input: Lookup) => lookup(world, input);
+        expect(yield* read(initial)).toEqual({
+          evidence: { resultCount: 1 },
+          result: {
+            _tag: 'CURRENT',
+            application: { ...owner.application, tenantId: owner.tenantId },
             channel: 'B2C',
-            siteArea,
+            host: old.host,
+            targets: [document(first, old)],
           },
         });
-        const { targetId } = yield* act(world, owner.tenantId, (operations, collector) =>
-          operations.createTarget({ collector, payload, principalId: OPERATOR }),
-        );
-        return testPublicKeyOf(owner.tenantId, targetId);
-      });
-      const first = yield* prepare(old);
-      const second = yield* prepare(moved);
-      const third = yield* prepare(renamed);
-      const other = yield* prepare(neighbour);
-      const initial = { ...owner, areas: [old], host: old.host };
-      const document = (key: typeof first, scope: StorefrontSiteArea) => ({
-        documentUrl: `${base}/channel-publication/public/${key}`,
-        pathPrefix: scope.pathPrefix,
-      });
-      const read = (input: Lookup) => lookup(world, input);
-      expect(yield* read(initial)).toEqual({
-        evidence: { resultCount: 1 },
-        result: {
-          _tag: 'CURRENT',
-          application: { ...owner.application, tenantId: owner.tenantId },
-          channel: 'B2C',
-          host: old.host,
-          targets: [document(first, old)],
-        },
-      });
-      // The old rows remain active throughout. Only the current Registry answer changes.
-      const hostMove = { ...owner, areas: [moved, neighbour], host: moved.host };
-      expect(yield* read({ ...hostMove, host: old.host })).toEqual(withoutTarget);
-      expect(yield* read({ ...initial, registry: 'host-released' })).toEqual(withoutTarget);
-      expect((yield* read(hostMove)).result).toMatchObject({
-        targets: [document(second, moved), document(other, neighbour)],
-      });
-      const prefixMove = { ...hostMove, areas: [renamed, neighbour] };
-      expect((yield* read(prefixMove)).result).toMatchObject({
-        targets: [document(other, neighbour), document(third, renamed)],
-      });
-      expect((yield* read({ ...hostMove, areas: [neighbour] })).result).toMatchObject({
-        targets: [document(other, neighbour)],
-      });
+        // The old rows remain active throughout. Only the current Registry answer changes.
+        const hostMove = { ...owner, areas: [moved, neighbour], host: moved.host };
+        expect(yield* read({ ...hostMove, host: old.host })).toEqual(withoutTarget);
+        expect(yield* read({ ...initial, registry: 'host-released' })).toEqual(withoutTarget);
+        expect((yield* read(hostMove)).result).toMatchObject({
+          targets: [document(second, moved), document(other, neighbour)],
+        });
+        const prefixMove = { ...hostMove, areas: [renamed, neighbour] };
+        expect((yield* read(prefixMove)).result).toMatchObject({
+          targets: [document(other, neighbour), document(third, renamed)],
+        });
+        expect((yield* read({ ...hostMove, areas: [neighbour] })).result).toMatchObject({
+          targets: [document(other, neighbour)],
+        });
 
-      expect(yield* read({ ...initial, tenantId: yield* uuid })).toEqual(withoutTarget);
-      expect(yield* read({ ...initial, application: yield* newApplication })).toEqual(withoutTarget);
-      expect(yield* read({ ...initial, application: { ...owner.application, storefrontAppId: 'other-shop' } })).toEqual(
-        withoutTarget,
-      );
-      expect(yield* read({ ...initial, channel: 'B2B' })).toEqual(withoutTarget);
-      for (const registry of ['not-public', 'not-indexable'] as const) {
-        expect(yield* read({ ...initial, registry }), registry).toEqual(withoutTarget);
-      }
-      for (const outcome of ['missing', 'retired', 'outside-validity'] as const) {
-        expect(yield* read({ ...initial, outcome }), outcome).toEqual(withoutTarget);
-      }
-
-      for (const input of [
-        { ...initial, caller: 'assortment' },
-        { ...initial, admission: Option.some(false) },
-      ]) {
-        expect(yield* Effect.flip(read(input))).toMatchObject({ code: 'read_permission_denied' });
-      }
-      const unavailable = { code: 'read_handler_unavailable' };
-      for (const cause of [
-        { registry: 'down' },
-        { registry: 'foreign' },
-        { registry: 'revised' },
-        { outcome: 'outage' },
-        { outcome: 'stale' },
-      ] as const) {
-        const refused = yield* read({ ...initial, ...cause }).pipe(
-          Effect.match({ onFailure: Schema.is(ReadHandlerUnavailable), onSuccess: () => false }),
-        );
-        expect(refused, JSON.stringify(cause)).toBe(true);
-      }
-      expect(yield* Effect.flip(read({ ...initial, admission: Option.none() }))).toMatchObject(unavailable);
-      expect(
-        yield* read(initial).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))), Effect.flip),
-      ).toMatchObject(unavailable);
-      for (const key of [Option.none<typeof first>(), Option.some(first)]) {
+        expect(yield* read({ ...initial, tenantId: yield* uuid })).toEqual(withoutTarget);
+        expect(yield* read({ ...initial, application: yield* newApplication })).toEqual(withoutTarget);
         expect(
-          yield* read(hostMove).pipe(
-            Effect.provideService(PublicKeyPort, { keyFor: () => Effect.succeed(key) }),
+          yield* read({ ...initial, application: { ...owner.application, storefrontAppId: 'other-shop' } }),
+        ).toEqual(withoutTarget);
+        expect(yield* read({ ...initial, channel: 'B2B' })).toEqual(withoutTarget);
+        for (const registry of ['not-public', 'not-indexable'] as const) {
+          expect(yield* read({ ...initial, registry }), registry).toEqual(withoutTarget);
+        }
+        for (const outcome of ['missing', 'retired', 'outside-validity'] as const) {
+          expect(yield* read({ ...initial, outcome }), outcome).toEqual(withoutTarget);
+        }
+
+        for (const input of [
+          { ...initial, caller: 'assortment' },
+          { ...initial, admission: Option.some(false) },
+        ]) {
+          expect(yield* Effect.flip(read(input))).toMatchObject({ code: 'read_permission_denied' });
+        }
+        const unavailable = { code: 'read_handler_unavailable' };
+        for (const cause of [
+          { registry: 'down' },
+          { registry: 'foreign' },
+          { registry: 'revised' },
+          { outcome: 'outage' },
+          { outcome: 'stale' },
+        ] as const) {
+          const refused = yield* read({ ...initial, ...cause }).pipe(
+            Effect.match({ onFailure: Schema.is(ReadHandlerUnavailable), onSuccess: () => false }),
+          );
+          expect(refused, JSON.stringify(cause)).toBe(true);
+        }
+        expect(yield* Effect.flip(read({ ...initial, admission: Option.none() }))).toMatchObject(unavailable);
+        expect(
+          yield* read(initial).pipe(
+            Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
             Effect.flip,
           ),
         ).toMatchObject(unavailable);
-      }
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          Digest.layerWebCrypto,
-          NodeCrypto.layer,
-          operatorOwners,
-          ConfigProvider.layer(ConfigProvider.fromUnknown({ [PUBLIC_BASE_URL_VARIABLE]: base })),
-        ),
-      ),
-    ),
-  60_000,
-);
+        for (const key of [Option.none<typeof first>(), Option.some(first)]) {
+          expect(
+            yield* read(hostMove).pipe(
+              Effect.provideService(PublicKeyPort, { keyFor: () => Effect.succeed(key) }),
+              Effect.flip,
+            ),
+          ).toMatchObject(unavailable);
+        }
+      }),
+    60_000,
+  );
+});

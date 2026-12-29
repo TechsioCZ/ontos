@@ -1,7 +1,7 @@
 import { PageRefusedError, releaseGate } from '@app/storefront-foundation/bff';
 import type { MandatoryReadFailure } from '@app/storefront-foundation/bff';
 import { OwnerUnavailableError } from '@app/storefront-foundation/resolution';
-import { Duration, Effect, Fiber } from 'effect';
+import { Layer, Duration, Effect, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -15,8 +15,11 @@ const unknown = outcomeOf({ outcome: 'NOT_FOUND', reason: 'UNKNOWN' });
 
 /** The gate of one request under the floor, whose page reads end as stated. */
 const gate = (reads: Effect.Effect<string, MandatoryReadFailure>, outcome = okOutcome(application)) =>
-  releaseGate({ notFoundFloor: floor, profile, reads: () => reads, request: getRequest() }).pipe(
-    Effect.provide(recordingResolution(outcome).layer),
+  Effect.flatMap(Layer.build(recordingResolution(outcome).layer), (resolution) =>
+    Effect.provideContext(
+      releaseGate({ notFoundFloor: floor, profile, reads: () => reads, request: getRequest() }),
+      resolution,
+    ),
   );
 
 const refused = Effect.fail(new PageRefusedError({ refusal: { outcome: 'NOT_DISCLOSED' } }));

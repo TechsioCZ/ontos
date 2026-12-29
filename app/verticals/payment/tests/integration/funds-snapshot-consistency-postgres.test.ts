@@ -2,7 +2,7 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Schema } from 'effect';
+import { Layer, DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -65,9 +65,7 @@ import { paymentTestRelations, COMPOSITION_REVISION } from './database-fixture.t
  * subscriptions: a gateway REFUND or CANCEL_OR_VOID is completion-bound executor work of that revision (#1158).
  */
 const native = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.scoped(installPaymentTestCompositionAuthority(COMPOSITION_REVISION).pipe(Effect.andThen(effect))).pipe(
-    Effect.provide(NodeCrypto.layer),
-  );
+  Effect.scoped(installPaymentTestCompositionAuthority(COMPOSITION_REVISION).pipe(Effect.andThen(effect)));
 
 const nativeRuntime = Effect.gen(function* acquireFundsSnapshotRuntime() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -169,7 +167,7 @@ const issuePrepaidProof = Effect.fn('FundsSnapshotTest.issuePrepaidProof')(funct
       registration: issuePaymentAuthorizationAction,
       transport: { correlationId: 'funds-snapshot-issue', idempotencyKey: randomUUID() },
     })
-    .pipe(Effect.provide(owner.layer));
+    .pipe(Effect.provideContext(owner.context));
 });
 
 /** Validates an issued proof at actual use through the registered validation Read. */
@@ -186,92 +184,8 @@ const validateProof = Effect.fn('FundsSnapshotTest.validateProof')(function* val
       registration: paymentAuthorizationValidationRead,
       transport: { correlationId: 'funds-snapshot-validate' },
     })
-    .pipe(Effect.provide(owner.layer));
+    .pipe(Effect.provideContext(owner.context));
 });
-
-it.live(
-  '#1150 a collected Payment without return evidence reads Established, issues and validates its prepaid proof',
-  () =>
-    native(
-      Effect.gen(function* collectedWithoutReturn() {
-        const refundCase = yield* refundCaseFor(yield* nativeRuntime, { amountMinor: 100_000, collected: true });
-        const { coverage } = yield* currentPaymentOf(refundCase);
-        expect(coverage).toMatchObject({ remaining: { amountMinor: 100_000 } });
-        const binding = yield* prepaidBindingOf(refundCase, 'attempt-no-return');
-        const issued = yield* issuePrepaidProof(refundCase, binding);
-        expect(issued.issuance).toBe('ISSUED');
-        const validation = yield* validateProof(refundCase, {
-          authorizationId: issued.proof.authorizationId,
-          binding,
-        });
-        expect(validation.outcome).toBe('VALID');
-      }),
-    ),
-);
-
-it.live('#1153 a definitive return of a disproven collection remains visible as reconciliation debt', () =>
-  native(
-    Effect.gen(function* heldFundsAreVisible() {
-      const runtime = yield* nativeRuntime;
-      const refundCase = yield* refundCaseFor(runtime, { amountMinor: 100_000, collected: true });
-      const { collectOperationId, paymentId } = refundCase.payment;
-      const item = refundItem('returned-item', 40_000);
-      const { operation: refund } = yield* requestRefund(
-        refundCase,
-        itemsRefund(refundCase, 'return-standing', [item]),
-        { items: [item] },
-      );
-      const transition = (operationId: string, to: 'CONFLICT' | 'EFFECT_CONFIRMED' | 'NOT_EFFECTED_CONFIRMED') =>
-        transitionOperation(runtime.database, refundCase.scope, { operationId, paymentId, to });
-      yield* transition(refund.operationId, 'EFFECT_CONFIRMED');
-
-      expect(yield* debtOf(refundCase, {})).toMatchObject({
-        fundsHolds: [],
-        openCases: [],
-        unresolvedOperations: [],
-      });
-
-      const debt = {
-        awaitingEvidence: [],
-        fundsHolds: [{ paymentId, reason: 'INCONSISTENT_EVIDENCE' }],
-        openCases: [],
-        truncated: false,
-        unresolvedOperations: [],
-      };
-      // A partial disproof leaves the collection definitive, but the standing return exceeds what remains.
-      yield* acceptCollectionCorrection(runtime.database, refundCase.scope, {
-        amountMinor: 70_000,
-        collectOperationId,
-        paymentId,
-      });
-      expect(yield* debtOf(refundCase, {})).toMatchObject(debt);
-
-      // Persist the definitive outcomes after the collection is disproven, without a case to stand in for the debt.
-      yield* transition(collectOperationId, 'CONFLICT');
-      yield* transition(collectOperationId, 'NOT_EFFECTED_CONFIRMED');
-
-      const current = yield* currentPaymentOf(refundCase);
-      const scopedDebt = yield* debtOf(refundCase, { paymentId });
-      const scopeWideDebt = yield* debtOf(refundCase, {});
-      expect(current.operations.map((operation) => operation.outcome)).toEqual([
-        'NOT_EFFECTED_CONFIRMED',
-        'EFFECT_CONFIRMED',
-      ]);
-      expect({ current, scopedDebt, scopeWideDebt }).toMatchObject({
-        current: {
-          coverage: { reason: 'INCONSISTENT_EVIDENCE' },
-          unresolved: { hasUnresolvedEffect: true, openReconciliationCaseCount: 0, unresolvedOperationIds: [] },
-        },
-        scopedDebt: debt,
-        scopeWideDebt: debt,
-      });
-
-      const foreign = yield* refundCaseFor(runtime, { amountMinor: 100_000, collected: false });
-      expect(yield* debtOf(foreign, { paymentId })).toMatchObject({ fundsHolds: [] });
-      expect(yield* debtOf(foreign, {})).toMatchObject({ fundsHolds: [] });
-    }),
-  ),
-);
 
 /** The real refund persistence, whose funds lookup returns when the clock has reached `answeredAt`. */
 const refundsAnsweringAt = (refunds: PaymentRefundPersistence, answeredAt: DateTime.Utc): PaymentRefundPersistence => ({
@@ -280,31 +194,126 @@ const refundsAnsweringAt = (refunds: PaymentRefundPersistence, answeredAt: DateT
     refunds.selectFunds(aggregate).pipe(Effect.tap(() => TestClock.setTime(DateTime.toEpochMillis(answeredAt)))),
 });
 
-it.live('#1149 a prepaid proof that expires while the funds are read is not acknowledged as VALID', () =>
-  native(
-    Effect.gen(function* prepaidExpiresDuringFundsLookup() {
-      const refundCase = yield* refundCaseFor(yield* nativeRuntime, { amountMinor: 100_000, collected: true });
-      const binding = yield* prepaidBindingOf(refundCase, 'attempt-slow-funds');
-      const issued = yield* issuePrepaidProof(refundCase, binding);
-      const { authorizationId, expiresAt, issuedAt } = issued.proof;
-      const owner = yield* makeAuthorizationOwnerEvidenceFixture;
-      // The handler with its real owner persistence. The test clock starts inside the validity window
-      // and passes the expiry while the funds are read.
-      const validation = yield* Effect.gen(function* validateWhileFundsAreRead() {
-        yield* TestClock.setTime(DateTime.toEpochMillis(issuedAt) + 1000);
-        return yield* withScopedTransaction(refundCase.native.database, refundCase.scope, (transaction) => {
-          const refunds = paymentRefundPersistenceForTransaction(transaction);
-          return validatePaymentAuthorization({ authorizationId, binding }, refundCase.scope, {
-            aggregate: paymentAggregatePersistenceForTransaction(transaction),
-            applicability: paymentApplicabilityPersistenceForTransaction(transaction),
-            authorizations: paymentAuthorizationPersistenceForTransaction(transaction),
-            lifecycle: paymentLifecyclePersistenceForTransaction(transaction),
-            refunds: refundsAnsweringAt(refunds, expiresAt),
-          }).pipe(Effect.provide(owner.layer));
+const prepaidExpiresDuringFundsLookupScenario = Effect.gen(function* prepaidExpiresDuringFundsLookup() {
+  const refundCase = yield* refundCaseFor(yield* nativeRuntime, { amountMinor: 100_000, collected: true });
+  const binding = yield* prepaidBindingOf(refundCase, 'attempt-slow-funds');
+  const issued = yield* issuePrepaidProof(refundCase, binding);
+  const { authorizationId, expiresAt, issuedAt } = issued.proof;
+  const owner = yield* makeAuthorizationOwnerEvidenceFixture;
+  // The handler with its real owner persistence. The test clock starts inside the validity window
+  // and passes the expiry while the funds are read.
+  const validation = yield* Effect.scoped(
+    Layer.build(TestClock.layer()).pipe(
+      Effect.flatMap((clock) =>
+        Effect.provideContext(
+          Effect.gen(function* validateWhileFundsAreRead() {
+            yield* TestClock.setTime(DateTime.toEpochMillis(issuedAt) + 1000);
+            return yield* withScopedTransaction(refundCase.native.database, refundCase.scope, (transaction) => {
+              const refunds = paymentRefundPersistenceForTransaction(transaction);
+              return validatePaymentAuthorization({ authorizationId, binding }, refundCase.scope, {
+                aggregate: paymentAggregatePersistenceForTransaction(transaction),
+                applicability: paymentApplicabilityPersistenceForTransaction(transaction),
+                authorizations: paymentAuthorizationPersistenceForTransaction(transaction),
+                lifecycle: paymentLifecyclePersistenceForTransaction(transaction),
+                refunds: refundsAnsweringAt(refunds, expiresAt),
+              }).pipe(Effect.provideContext(owner.context));
+            });
+          }),
+          clock,
+        ),
+      ),
+    ),
+  );
+  expect(validation).toMatchObject({ outcome: 'NOT_VALID', reasons: ['EXPIRED'] });
+  expect(DateTime.isGreaterThanOrEqualTo(validation.validatedAt, expiresAt)).toBe(true);
+});
+
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1150 a collected Payment without return evidence reads Established, issues and validates its prepaid proof',
+    () =>
+      native(
+        Effect.gen(function* collectedWithoutReturn() {
+          const refundCase = yield* refundCaseFor(yield* nativeRuntime, { amountMinor: 100_000, collected: true });
+          const { coverage } = yield* currentPaymentOf(refundCase);
+          expect(coverage).toMatchObject({ remaining: { amountMinor: 100_000 } });
+          const binding = yield* prepaidBindingOf(refundCase, 'attempt-no-return');
+          const issued = yield* issuePrepaidProof(refundCase, binding);
+          expect(issued.issuance).toBe('ISSUED');
+          const validation = yield* validateProof(refundCase, {
+            authorizationId: issued.proof.authorizationId,
+            binding,
+          });
+          expect(validation.outcome).toBe('VALID');
+        }),
+      ),
+  );
+
+  suite.effect('#1153 a definitive return of a disproven collection remains visible as reconciliation debt', () =>
+    native(
+      Effect.gen(function* heldFundsAreVisible() {
+        const runtime = yield* nativeRuntime;
+        const refundCase = yield* refundCaseFor(runtime, { amountMinor: 100_000, collected: true });
+        const { collectOperationId, paymentId } = refundCase.payment;
+        const item = refundItem('returned-item', 40_000);
+        const { operation: refund } = yield* requestRefund(
+          refundCase,
+          itemsRefund(refundCase, 'return-standing', [item]),
+          { items: [item] },
+        );
+        const transition = (operationId: string, to: 'CONFLICT' | 'EFFECT_CONFIRMED' | 'NOT_EFFECTED_CONFIRMED') =>
+          transitionOperation(runtime.database, refundCase.scope, { operationId, paymentId, to });
+        yield* transition(refund.operationId, 'EFFECT_CONFIRMED');
+
+        expect(yield* debtOf(refundCase, {})).toMatchObject({
+          fundsHolds: [],
+          openCases: [],
+          unresolvedOperations: [],
         });
-      }).pipe(Effect.provide(TestClock.layer()));
-      expect(validation).toMatchObject({ outcome: 'NOT_VALID', reasons: ['EXPIRED'] });
-      expect(DateTime.isGreaterThanOrEqualTo(validation.validatedAt, expiresAt)).toBe(true);
-    }),
-  ),
-);
+
+        const debt = {
+          awaitingEvidence: [],
+          fundsHolds: [{ paymentId, reason: 'INCONSISTENT_EVIDENCE' }],
+          openCases: [],
+          truncated: false,
+          unresolvedOperations: [],
+        };
+        // A partial disproof leaves the collection definitive, but the standing return exceeds what remains.
+        yield* acceptCollectionCorrection(runtime.database, refundCase.scope, {
+          amountMinor: 70_000,
+          collectOperationId,
+          paymentId,
+        });
+        expect(yield* debtOf(refundCase, {})).toMatchObject(debt);
+
+        // Persist the definitive outcomes after the collection is disproven, without a case to stand in for the debt.
+        yield* transition(collectOperationId, 'CONFLICT');
+        yield* transition(collectOperationId, 'NOT_EFFECTED_CONFIRMED');
+
+        const current = yield* currentPaymentOf(refundCase);
+        const scopedDebt = yield* debtOf(refundCase, { paymentId });
+        const scopeWideDebt = yield* debtOf(refundCase, {});
+        expect(current.operations.map((operation) => operation.outcome)).toEqual([
+          'NOT_EFFECTED_CONFIRMED',
+          'EFFECT_CONFIRMED',
+        ]);
+        expect({ current, scopedDebt, scopeWideDebt }).toMatchObject({
+          current: {
+            coverage: { reason: 'INCONSISTENT_EVIDENCE' },
+            unresolved: { hasUnresolvedEffect: true, openReconciliationCaseCount: 0, unresolvedOperationIds: [] },
+          },
+          scopedDebt: debt,
+          scopeWideDebt: debt,
+        });
+
+        const foreign = yield* refundCaseFor(runtime, { amountMinor: 100_000, collected: false });
+        expect(yield* debtOf(foreign, { paymentId })).toMatchObject({ fundsHolds: [] });
+        expect(yield* debtOf(foreign, {})).toMatchObject({ fundsHolds: [] });
+      }),
+    ),
+  );
+
+  suite.effect('#1149 a prepaid proof that expires while the funds are read is not acknowledged as VALID', () =>
+    native(prepaidExpiresDuringFundsLookupScenario),
+  );
+});

@@ -181,7 +181,7 @@ it.effect('refuses before asking Customer Context without the edge relay, bindin
 
 it.effect('refuses a denial, a forbidden call, a Retail subject or another company; an outage is unavailable', () =>
   Effect.gen(function* refusedByOwner() {
-    const denial = Schema.decodeUnknownSync(signedInStorefrontDiscoveryContextOperation.response)({
+    const denial = yield* Schema.decodeUnknownEffect(signedInStorefrontDiscoveryContextOperation.response)({
       outcome: 'DENIED',
     });
     for (const answer of [

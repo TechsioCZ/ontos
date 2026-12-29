@@ -244,7 +244,7 @@ describe('Order staff entry', () => {
     Effect.gen(function* orderStaffSearch() {
       const corpus = yield* makeInMemoryCoreSearchStaffCorpus({
         binding,
-        corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusInput),
+        corpus: yield* Schema.decodeEffect(CoreSearchProjectionUnitSchema)(corpusInput),
         units: registrations,
       });
       const writer = corpus.writer(orderStaffIndexUnit.writerModuleKey);
@@ -305,7 +305,7 @@ describe('Order staff entry', () => {
     Effect.gen(function* orderByBuyerName() {
       const corpus = yield* makeInMemoryCoreSearchStaffCorpus({
         binding,
-        corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusInput),
+        corpus: yield* Schema.decodeEffect(CoreSearchProjectionUnitSchema)(corpusInput),
         units: [...registrations, partyRegistration],
       });
       const orders = corpus.writer(orderStaffIndexUnit.writerModuleKey);

@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { CatalogQuantityHandoffSchema } from '@app/catalog-selection-contracts/catalog-quantity-handoff';
 import type { CatalogQuantityHandoffBasisFacts } from '../../shared/domain/catalog-quantity-handoff.ts';
@@ -134,7 +134,7 @@ const preparedQuantity = (
   quantity: { ...quantity, ...changes },
 });
 
-describe('Catalog quantity handoff seam', () => {
+it.layer(NodeCrypto.layer)('Catalog quantity handoff seam', (suite) => {
   const pricingRequest = { ...request, purpose: 'PRICING' };
   const pricingCurrent = { ...current, purpose: 'PRICING' };
   const lease = '2026-09-17T12:04:00.000Z';
@@ -147,7 +147,7 @@ describe('Catalog quantity handoff seam', () => {
     ['expired second boundary', lease, { nextBoundary: DateTime.makeUnsafe(current.assessedAt) }],
     ['shortened second boundary', lease, { nextBoundary: DateTime.makeUnsafe('2026-09-17T12:03:00.000Z') }],
   ] as const) {
-    it.effect(`refuses package Pricing before preparation: ${scenario}`, () =>
+    suite.effect(`refuses package Pricing before preparation: ${scenario}`, () =>
       Effect.gen(function* refusesUnprovenLease() {
         const result = yield* catalogQuantityHandoffWith(
           readers({
@@ -159,11 +159,11 @@ describe('Catalog quantity handoff seam', () => {
           }),
         ).prepare(pricingRequest);
         expect(result.status).toBe('UNVERIFIABLE');
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
     );
   }
 
-  it.effect('keeps the original package Pricing lease even when the second schedule allows longer', () =>
+  suite.effect('keeps the original package Pricing lease even when the second schedule allows longer', () =>
     Effect.gen(function* preservesLease() {
       for (const pricingSchedule of [
         scheduled,
@@ -178,10 +178,10 @@ describe('Catalog quantity handoff seam', () => {
         ).prepare(pricingRequest);
         expect(result).toMatchObject({ evidence: { validUntil: lease }, status: 'READY' });
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('provides the same exact revisioned facts for any customer without a commercial verdict', () =>
+  suite.effect('provides the same exact revisioned facts for any customer without a commercial verdict', () =>
     Effect.gen(function* providesExactFacts() {
       const result = yield* catalogQuantityHandoffWith(readers()).prepare(request);
       expect(result.status).toBe('READY');
@@ -233,10 +233,10 @@ describe('Catalog quantity handoff seam', () => {
       expect(keys).toHaveLength(13);
       expect(() => Schema.encodeSync(CatalogQuantityHandoffSchema)(result)).not.toThrow();
       expect(JSON.stringify(result)).not.toMatch(/allowed|denied|minimum|multiple|customer/iu);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('never estimates missing Package Content as a default package size', () =>
+  suite.effect('never estimates missing Package Content as a default package size', () =>
     Effect.gen(function* missingContentIsNotEstimated() {
       const result = yield* catalogQuantityHandoffWith(
         readers({
@@ -248,10 +248,10 @@ describe('Catalog quantity handoff seam', () => {
       expect('packageContent' in result).toBe(false);
       expect('quantity' in result).toBe(false);
       expect(JSON.stringify(result)).not.toContain('10');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('forces new matching facts after a box changes from ten to eight', () =>
+  suite.effect('forces new matching facts after a box changes from ten to eight', () =>
     Effect.gen(function* changedBoxForcesNewFacts() {
       const result = yield* catalogQuantityHandoffWith(
         readers({
@@ -273,10 +273,10 @@ describe('Catalog quantity handoff seam', () => {
       ).prepare(request);
       expect(result.status).toBe('STALE');
       expect('packageContent' in result).toBe(false);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('keeps disclosed normalization distinct from any commercial rejection', () =>
+  suite.effect('keeps disclosed normalization distinct from any commercial rejection', () =>
     Effect.gen(function* disclosedNormalization() {
       const result = yield* catalogQuantityHandoffWith(
         readers({
@@ -290,10 +290,10 @@ describe('Catalog quantity handoff seam', () => {
       }
       expect(result.quantity).toMatchObject({ changed: true, notice: 'ROUNDED', requested: '2.5', resulting: '3' });
       expect(JSON.stringify(result)).not.toMatch(/reject|denied|forbidden/iu);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails closed on unavailable Current evidence before reading a deciding basis', () =>
+  suite.effect('fails closed on unavailable Current evidence before reading a deciding basis', () =>
     Effect.gen(function* failsClosedBeforeBasis() {
       let basisReads = 0;
       const unavailable: CatalogSelectionCurrentFacts = {
@@ -316,10 +316,10 @@ describe('Catalog quantity handoff seam', () => {
       ).prepare(request);
       expect(result.status).toBe('UNVERIFIABLE');
       expect(basisReads).toBe(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails closed when the prepared divisibility basis is no longer the evidenced one', () =>
+  suite.effect('fails closed when the prepared divisibility basis is no longer the evidenced one', () =>
     Effect.gen(function* staleDivisibilityBasis() {
       const result = yield* catalogQuantityHandoffWith(
         readers({
@@ -328,16 +328,16 @@ describe('Catalog quantity handoff seam', () => {
         }),
       ).prepare(request);
       expect(result.status).toBe('STALE');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('preserves the exact Set Composition Revision on a packaged Set', () =>
+  suite.effect('preserves the exact Set Composition Revision on a packaged Set', () =>
     Effect.gen(function* preservesSetComposition() {
       const setComposition = {
         resourceRef: ref('commerce.catalog.set-composition', '77777777-7777-4777-8777-777777777777'),
         revision: 1,
       };
-      const setSelection = Schema.decodeUnknownSync(CatalogSelectionSchema)({ ...selection, setComposition });
+      const setSelection = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({ ...selection, setComposition });
       const setCurrent: CatalogSelectionCurrentFacts = {
         ...current,
         basis: [...currentBasis, basisEntry({ role: 'SET_COMPOSITION', source: setComposition })],
@@ -357,6 +357,6 @@ describe('Catalog quantity handoff seam', () => {
       if (result.status === 'READY') {
         expect(result.packageRevision?.setComposition).toEqual(setComposition);
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

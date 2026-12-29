@@ -74,7 +74,8 @@ export type CredentialDocument = Readonly<Record<string, Schema.Json>>;
  * given to the Layer build and to the test effect.
  */
 export const credentialConfig = (document: CredentialDocument) =>
-  ConfigProvider.layer(
+  Context.make(
+    ConfigProvider.ConfigProvider,
     ConfigProvider.fromUnknown({
       ONTOS_PAYMENT_PROVIDER_CREDENTIALS: Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(document),
     }),

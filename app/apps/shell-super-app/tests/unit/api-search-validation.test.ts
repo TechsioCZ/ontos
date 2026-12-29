@@ -8,7 +8,7 @@ import type { GatewayScopeGrantInput, TrustedPrincipalContext } from '@app/core-
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { GatewayContextV2ClaimsSchema } from '@app/shared-contracts';
-import { ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
+import { Context, ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, jwtVerify } from 'jose';
 
@@ -199,7 +199,7 @@ const signedSearchFixture = Effect.fn('SearchSigningTest.fixture')(function* sig
       }),
     ),
   );
-  const realIssuer = yield* GatewayIssuer.pipe(Effect.provide(issuerLayer));
+  const realIssuer = Context.get(yield* Layer.build(issuerLayer), GatewayIssuer);
   const tracedIssuer: (typeof GatewayIssuer)['Service'] = {
     issue: (input) => {
       calls.issuer += 1;
@@ -231,6 +231,7 @@ const signedSearchFixture = Effect.fn('SearchSigningTest.fixture')(function* sig
     }),
   );
   const compositionLayer = makeActiveApplicationCompositionLayer(Effect.succeed(snapshot));
+  const verification = yield* Layer.build(Layer.merge(receiverLayer, compositionLayer));
   const verify = Effect.fn('SearchSigningTest.verify')(function* verify(authorization: string) {
     const token = authorization.slice('Bearer '.length);
     const verified = yield* Effect.promise(() =>
@@ -254,91 +255,93 @@ const signedSearchFixture = Effect.fn('SearchSigningTest.fixture')(function* sig
     expect(claims.principal).not.toHaveProperty('audience');
     const actual = yield* receiver
       .verify(Redacted.make(authorization), { currentTimeSeconds: Effect.succeed(signedNow + 1) })
-      .pipe(Effect.provide(receiverLayer), Effect.provide(compositionLayer));
+      .pipe(Effect.provideContext(verification));
     expect(actual).toEqual(expected);
     return actual;
   });
   return { calls, catalog, providerIssuer, registrations, verify };
 });
 
-for (const [label, expected] of [
-  ['OAuth read', oauthSearchPrincipal('read')],
-  ['OAuth write', oauthSearchPrincipal('write')],
-  ['delegated OAuth agent', oauthSearchPrincipal('write', true)],
-  ['session', signedSessionPrincipal],
-] as const) {
-  it.effect(`production projection signs and verifies unchanged ${label} authority`, () =>
-    Effect.gen(function* signedRoundtrip() {
-      const f = yield* signedSearchFixture(expected);
-      const authorization = yield* f.providerIssuer.issueAssertion({
-        appId: signedApp,
-        compositionRevision: f.catalog.composition.revision,
-        context: { ...expected, correlationId: signedCorrelation },
-      });
-      expect(yield* f.verify(authorization)).toEqual(expected);
-      expect(f.calls).toEqual({ issuer: 1, jtis: 1 });
-      expect(f.registrations).toHaveLength(1);
-      expect(f.registrations[0]).toMatchObject({
-        audience: signedApp,
-        expiresAtEpochSeconds: signedNow + 300,
-        legalEntityId: expected.legalEntityId,
-        principalId: expected.principalId,
-        tenantId: expected.tenantId,
-      });
-    }).pipe(Effect.scoped, Effect.provide(ShellCryptoLive)),
-  );
-}
-
-it.effect(
-  'production projection omits only operational fields and preserves canonical support and storefront fields',
-  () =>
-    Effect.gen(function* canonicalOptionals() {
-      for (const expected of [
-        Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-          ...signedSessionPrincipal,
-          authMethod: 'support_impersonation',
-          impersonatedByPrincipalId: '20000000-0000-4000-8000-000000000099',
-        }),
-        Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-          ...signedSessionPrincipal,
-          trustedStorefrontId: 'fixture-storefront',
-        }),
-      ]) {
+it.layer(ShellCryptoLive)((suite) => {
+  for (const [label, expected] of [
+    ['OAuth read', oauthSearchPrincipal('read')],
+    ['OAuth write', oauthSearchPrincipal('write')],
+    ['delegated OAuth agent', oauthSearchPrincipal('write', true)],
+    ['session', signedSessionPrincipal],
+  ] as const) {
+    suite.effect(`production projection signs and verifies unchanged ${label} authority`, () =>
+      Effect.gen(function* signedRoundtrip() {
         const f = yield* signedSearchFixture(expected);
-        const context = {
-          ...expected,
-          audience: 'operational-only',
-          correlationId: signedCorrelation,
-          traceId: 'operational-trace',
-        };
         const authorization = yield* f.providerIssuer.issueAssertion({
           appId: signedApp,
           compositionRevision: f.catalog.composition.revision,
-          context,
+          context: { ...expected, correlationId: signedCorrelation },
         });
         expect(yield* f.verify(authorization)).toEqual(expected);
-        expect(f.calls.issuer).toBe(1);
+        expect(f.calls).toEqual({ issuer: 1, jtis: 1 });
         expect(f.registrations).toHaveLength(1);
-      }
-    }).pipe(Effect.scoped, Effect.provide(ShellCryptoLive)),
-);
+        expect(f.registrations[0]).toMatchObject({
+          audience: signedApp,
+          expiresAtEpochSeconds: signedNow + 300,
+          legalEntityId: expected.legalEntityId,
+          principalId: expected.principalId,
+          tenantId: expected.tenantId,
+        });
+      }).pipe(Effect.scoped),
+    );
+  }
 
-it.effect('the production projection rejects malformed OAuth authority before the real issuer is called', () =>
-  Effect.gen(function* invalidProjectionAuthority() {
-    const expected = oauthSearchPrincipal('read');
-    const { connection: _connection, ...missing } = expected;
-    for (const malformed of [missing, { ...expected, authBindingId: 'malformed-binding' }]) {
-      const f = yield* signedSearchFixture(expected);
-      const failure = yield* f.providerIssuer
-        .issueAssertion({
-          appId: signedApp,
-          compositionRevision: f.catalog.composition.revision,
-          context: { ...malformed, correlationId: signedCorrelation },
-        })
-        .pipe(Effect.result);
-      expect(Result.isFailure(failure)).toBe(true);
-      expect(f.calls).toEqual({ issuer: 0, jtis: 0 });
-      expect(f.registrations).toEqual([]);
-    }
-  }).pipe(Effect.scoped, Effect.provide(ShellCryptoLive)),
-);
+  suite.effect(
+    'production projection omits only operational fields and preserves canonical support and storefront fields',
+    () =>
+      Effect.gen(function* canonicalOptionals() {
+        for (const expected of [
+          yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+            ...signedSessionPrincipal,
+            authMethod: 'support_impersonation',
+            impersonatedByPrincipalId: '20000000-0000-4000-8000-000000000099',
+          }),
+          yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+            ...signedSessionPrincipal,
+            trustedStorefrontId: 'fixture-storefront',
+          }),
+        ]) {
+          const f = yield* signedSearchFixture(expected);
+          const context = {
+            ...expected,
+            audience: 'operational-only',
+            correlationId: signedCorrelation,
+            traceId: 'operational-trace',
+          };
+          const authorization = yield* f.providerIssuer.issueAssertion({
+            appId: signedApp,
+            compositionRevision: f.catalog.composition.revision,
+            context,
+          });
+          expect(yield* f.verify(authorization)).toEqual(expected);
+          expect(f.calls.issuer).toBe(1);
+          expect(f.registrations).toHaveLength(1);
+        }
+      }).pipe(Effect.scoped),
+  );
+
+  suite.effect('the production projection rejects malformed OAuth authority before the real issuer is called', () =>
+    Effect.gen(function* invalidProjectionAuthority() {
+      const expected = oauthSearchPrincipal('read');
+      const { connection: _connection, ...missing } = expected;
+      for (const malformed of [missing, { ...expected, authBindingId: 'malformed-binding' }]) {
+        const f = yield* signedSearchFixture(expected);
+        const failure = yield* f.providerIssuer
+          .issueAssertion({
+            appId: signedApp,
+            compositionRevision: f.catalog.composition.revision,
+            context: { ...malformed, correlationId: signedCorrelation },
+          })
+          .pipe(Effect.result);
+        expect(Result.isFailure(failure)).toBe(true);
+        expect(f.calls).toEqual({ issuer: 0, jtis: 0 });
+        expect(f.registrations).toEqual([]);
+      }
+    }).pipe(Effect.scoped),
+  );
+});

@@ -1,5 +1,5 @@
 import { PrivacyPartyRefSchema } from '../../shared/domain/party-reference.ts';
-import { Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -56,7 +56,7 @@ it('binds prepared Subject factories and Party evidence to the exact Legal Entit
 it.effect('preserves retained identity-conflict precedence without accepting a failed prepared Party observation', () =>
   Effect.gen(function* preparedOwnerFailurePrecedence() {
     const createdAt = '2026-10-20T12:00:00.000Z';
-    const current = Schema.decodeSync(PrivacySubjectRecordSchema)({
+    const current = yield* Schema.decodeEffect(PrivacySubjectRecordSchema)({
       createdAt,
       subject: { kind: 'DATA_SUBJECT', partyRef },
       subjectRef: privacySubjectRefForParty(partyRef),
@@ -177,8 +177,9 @@ it.effect('requires coherent current PERSON owner facts rather than a structural
           };
         }),
     });
-    const owner = yield* PrivacySubjectPartyOwner.pipe(
-      Effect.provide(PrivacySubjectPartyOwnerLive.pipe(Layer.provide(credentials))),
+    const owner = Context.get(
+      yield* Layer.build(PrivacySubjectPartyOwnerLive.pipe(Layer.provide(credentials))),
+      PrivacySubjectPartyOwner,
     );
     const resolve: typeof owner.resolve = (...args) =>
       owner.resolve(...args).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch));
@@ -228,7 +229,7 @@ it.effect('requires coherent current PERSON owner facts rather than a structural
         requestedPartyRef: { ...partyRef, resourceId: 'alias' },
       },
     });
-    const aliasRef = Schema.decodeUnknownSync(PrivacyPartyRefSchema)({ ...partyRef, resourceId: 'alias' });
+    const aliasRef = yield* Schema.decodeUnknownEffect(PrivacyPartyRefSchema)({ ...partyRef, resourceId: 'alias' });
     expect((yield* Effect.flip(resolve(aliasRef, scope, true))).code).toBe('privacy_operation_persistence_unavailable');
     expect((yield* resolve(aliasRef, scope, false)).partyRef).toEqual(partyRef);
     for (const failureStatus of [403, 404, 503]) {
@@ -241,7 +242,7 @@ it.effect('requires coherent current PERSON owner facts rather than a structural
     const before = attempts;
     yield* Effect.flip(
       resolve(
-        Schema.decodeUnknownSync(PrivacyPartyRefSchema)({
+        yield* Schema.decodeUnknownEffect(PrivacyPartyRefSchema)({
           ...partyRef,
           tenantId: '90000000-0000-4000-8000-000000000001',
         }),
@@ -293,8 +294,9 @@ it.effect('uses a real source-person owner receipt without fabricating raw type 
           };
         }),
     });
-    const owner = yield* PrivacySubjectPartyOwner.pipe(
-      Effect.provide(PrivacySubjectPartyOwnerLive.pipe(Layer.provide(credentials))),
+    const owner = Context.get(
+      yield* Layer.build(PrivacySubjectPartyOwnerLive.pipe(Layer.provide(credentials))),
+      PrivacySubjectPartyOwner,
     );
     const fakeFetch: typeof globalThis.fetch = (input, init) => {
       calls += 1;
@@ -313,7 +315,7 @@ it.effect('uses a real source-person owner receipt without fabricating raw type 
     expect(proof.sourcePersonAdmission?.sourceDecisionRef).toEqual(receipt.sourceDecisionRef);
     response = {
       ...receipt,
-      partyRef: Schema.decodeUnknownSync(PrivacyPartyRefSchema)({
+      partyRef: yield* Schema.decodeUnknownEffect(PrivacyPartyRefSchema)({
         ...partyRef,
         resourceId: '20000000-0000-4000-8000-000000000002',
       }),

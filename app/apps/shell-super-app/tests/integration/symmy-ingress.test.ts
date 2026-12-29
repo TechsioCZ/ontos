@@ -1342,7 +1342,7 @@ it.effect('refuses a caller key of the shape OntOS names its units by, on every 
     expect(writes).toHaveLength(9);
     for (const definition of writes) {
       const path = definition.path.replace('{code}', groupCode);
-      const payload = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(routeBody(path).body);
+      const payload = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(routeBody(path).body);
       const refused = yield* post(path, payload, derived);
       expect(refused.status, path).toBe(400);
       expect(yield* Effect.promise(() => refused.json()), path).toEqual(symmyInvalidProblem);
@@ -1512,7 +1512,7 @@ it.effect('answers the poll of a request with the rows of a refused unit in thei
 
 it.effect('answers a synchronous request with the refused rows in their place when other units were applied', () =>
   Effect.gen(function* answersMixedStock() {
-    const notEnrolled = Schema.decodeUnknownSync(SymmyStockInputProblemSchema)({
+    const notEnrolled = yield* Schema.decodeUnknownEffect(SymmyStockInputProblemSchema)({
       _tag: 'SymmyStockInputProblem',
       detail: 'The stock location is not enrolled.',
       itemKey: stockRow('item-130').itemKey,
@@ -3172,7 +3172,7 @@ it.effect('looks up a native parent by variant SKU and requires a versioned, key
       updatedAt,
       variants: [{ attributes: '', id: 'v1', name: 'M6', sku: '10905404080030' }],
     };
-    const route = Schema.decodeUnknownSync(SymmyRouteContextResponseSchema)({
+    const route = yield* Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({
       ...internalRoute,
       allowedOwnerOperations: [
         { entrypointKey: 'demo.merchandise.import-source-catalog', moduleId: 'demo.merchandise', schemaVersion: '1' },
@@ -3297,7 +3297,7 @@ it.effect('uses the authorized source Product read through the normal owner rele
 
 it.effect('only accepts an operator fixture ID on the policy fixture routes', () =>
   Effect.gen(function* fixtureRouteContracts() {
-    const admittedJobId = Schema.decodeUnknownSync(SymmyFixtureJobIdSchema)(jobId);
+    const admittedJobId = yield* Schema.decodeUnknownEffect(SymmyFixtureJobIdSchema)(jobId);
     const server = yield* Effect.acquireRelease(
       Effect.sync(() =>
         start({
@@ -3330,7 +3330,7 @@ it.effect('only accepts an operator fixture ID on the policy fixture routes', ()
 it.effect('uses each approved route’s declared success status for internal fixtures', () =>
   Effect.gen(function* routesAllApprovedPaths() {
     const forwarded: SymmyIngressRequest[] = [];
-    const admittedJobId = Schema.decodeUnknownSync(SymmyFixtureJobIdSchema)(jobId);
+    const admittedJobId = yield* Schema.decodeUnknownEffect(SymmyFixtureJobIdSchema)(jobId);
     const accepted = {
       effectId: '20000000-0000-4000-8000-000000000001',
       owner: 'test.catalog',
@@ -3589,7 +3589,7 @@ it.effect('answers the public stock batch route with 428 without a key and 400 f
 it.effect('serves the public price lists batch route with 202 queued and no internal contract', () =>
   Effect.gen(function* servesPublicPriceListsBatch() {
     const forwarded: SymmyIngressRequest[] = [];
-    const admittedJobId = Schema.decodeUnknownSync(SymmyFixtureJobIdSchema)(jobId);
+    const admittedJobId = yield* Schema.decodeUnknownEffect(SymmyFixtureJobIdSchema)(jobId);
     const server = yield* Effect.acquireRelease(
       Effect.sync(() =>
         start({
@@ -3671,7 +3671,7 @@ it.effect('serves the public price lists batch route with 202 queued and no inte
 it.effect('serves the public price batch route at its own path with 202 queued and no internal contract', () =>
   Effect.gen(function* servesPublicPriceBatch() {
     const forwarded: SymmyIngressRequest[] = [];
-    const admittedJobId = Schema.decodeUnknownSync(SymmyFixtureJobIdSchema)(jobId);
+    const admittedJobId = yield* Schema.decodeUnknownEffect(SymmyFixtureJobIdSchema)(jobId);
     const server = yield* Effect.acquireRelease(
       Effect.sync(() =>
         start({
@@ -4941,18 +4941,15 @@ it.effect('preserves governed execution outcomes and pending recovery without ow
 it.effect('refuses unlisted owner targets before consulting release authority', () =>
   Effect.gen(function* refusesUnlistedReleaseTargets() {
     let lookups = 0;
-    const authority = Layer.succeed(
-      ActiveApplicationCompositionService,
-      makeActiveApplicationCompositionService(
-        Effect.sync(() => {
-          lookups += 1;
-        }).pipe(
-          Effect.andThen(
-            Effect.fail(
-              new ActiveApplicationCompositionUnavailableError({
-                reason: 'Fixture has no configured Symmy executable',
-              }),
-            ),
+    const authority = makeActiveApplicationCompositionService(
+      Effect.sync(() => {
+        lookups += 1;
+      }).pipe(
+        Effect.andThen(
+          Effect.fail(
+            new ActiveApplicationCompositionUnavailableError({
+              reason: 'Fixture has no configured Symmy executable',
+            }),
           ),
         ),
       ),
@@ -4967,13 +4964,17 @@ it.effect('refuses unlisted owner targets before consulting release authority', 
     ];
     for (const url of denied) {
       expect(
-        yield* Effect.flip(forwardSymmyOwnerRelease(url, { method: 'POST' }).pipe(Effect.provide(authority))),
+        yield* Effect.flip(
+          forwardSymmyOwnerRelease(url, { method: 'POST' }).pipe(
+            Effect.provideService(ActiveApplicationCompositionService, authority),
+          ),
+        ),
       ).toEqual(symmyUnavailableProblem);
     }
     expect(lookups).toBe(0);
     const configuredPath = yield* Effect.flip(
       forwardSymmyOwnerRelease(`${relayOrigin}${releasePath}/reads/symmy-job-status`, { method: 'POST' }).pipe(
-        Effect.provide(authority),
+        Effect.provideService(ActiveApplicationCompositionService, authority),
       ),
     );
     expect(configuredPath).toBeInstanceOf(ActiveApplicationCompositionUnavailableError);

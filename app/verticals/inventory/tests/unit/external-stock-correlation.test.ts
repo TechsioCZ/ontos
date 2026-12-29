@@ -215,7 +215,7 @@ describe('Inventory External Stock Correlation resolution', () => {
           ...itemKey,
           issuer: { backendId: 'erp-b', backendKind: 'external_business_system' },
         });
-        const replacementConfiguration = Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)({
+        const replacementConfiguration = yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationSchema)({
           ...selectedConfiguration,
           configurationId: '88888888-8888-4888-8888-888888888888',
           selection: {
@@ -333,11 +333,11 @@ describe('Inventory External Stock Correlation lifecycle', () => {
         );
         expect(yield* Ref.get(first.state)).toEqual([]);
         expect(yield* Ref.get(second.state)).toEqual([]);
-        const input = Schema.decodeUnknownSync(EstablishExternalStockCorrelationInputSchema)({
+        const input = yield* Schema.decodeUnknownEffect(EstablishExternalStockCorrelationInputSchema)({
           effectiveFrom: currentInstant,
           externalKey: itemKey,
           ownerEvidenceRef: 'layer-establishment',
-          target: Schema.decodeUnknownSync(ExternalStockTargetSchema)(itemTarget),
+          target: yield* Schema.decodeUnknownEffect(ExternalStockTargetSchema)(itemTarget),
         });
         const firstLifecycle = Context.get(firstContext, ExternalStockCorrelationLifecycle);
         const created = yield* firstLifecycle.establish(input);
@@ -360,7 +360,7 @@ describe('Inventory External Stock Correlation lifecycle', () => {
       const layer = ExternalStockCorrelationLifecycle.layer(persistence, {
         makeCorrelationId: () => ids.shift() ?? '77777777-7777-4777-8777-777777777777',
       });
-      const replacementTarget = Schema.decodeUnknownSync(ExternalStockTargetSchema)({
+      const replacementTarget = yield* Schema.decodeUnknownEffect(ExternalStockTargetSchema)({
         _tag: 'STOCK_ITEM',
         ref: {
           ...itemTarget.ref,
@@ -368,17 +368,13 @@ describe('Inventory External Stock Correlation lifecycle', () => {
         },
       });
 
-      const replacement = yield* ExternalStockCorrelationLifecycle.pipe(
-        Effect.flatMap((lifecycle) =>
-          lifecycle.correct({
-            correctedAt: correctionInstant,
-            externalKey: itemKey,
-            ownerEvidenceRef: 'erp-a:correlation-proof:2',
-            target: replacementTarget,
-          }),
-        ),
-        Effect.provide(layer),
-      );
+      const lifecycle = Context.get(yield* Layer.build(layer), ExternalStockCorrelationLifecycle);
+      const replacement = yield* lifecycle.correct({
+        correctedAt: correctionInstant,
+        externalKey: itemKey,
+        ownerEvidenceRef: 'erp-a:correlation-proof:2',
+        target: replacementTarget,
+      });
       const historical = yield* persistence.findEffective(itemKey, currentInstant);
       const current = yield* persistence.findEffective(itemKey, correctionInstant);
 
@@ -402,10 +398,8 @@ describe('Inventory External Stock Correlation lifecycle', () => {
         makeCorrelationId: () => '55555555-5555-4555-8555-555555555555',
       });
 
-      const ended = yield* ExternalStockCorrelationLifecycle.pipe(
-        Effect.flatMap((lifecycle) => lifecycle.end({ endedAt: endInstant, externalKey: itemKey })),
-        Effect.provide(layer),
-      );
+      const lifecycle = Context.get(yield* Layer.build(layer), ExternalStockCorrelationLifecycle);
+      const ended = yield* lifecycle.end({ endedAt: endInstant, externalKey: itemKey });
 
       expect(ended.lifecycle).toBe('ENDED');
       expect(Schema.is(ExternalStockItemTargetSchema)(ended.target)).toBe(true);

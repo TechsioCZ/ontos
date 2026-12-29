@@ -267,7 +267,7 @@ export const makeMarketRetirementNativeReceiver = Effect.fn('MarketRetirementNat
         );
         const live = assembleEffectBffRuntime({ api, handlers, transport: Layer.empty });
         const current = yield* Layer.build(composition).pipe(
-          Effect.provide(ConfigProvider.layer(provider)),
+          Effect.provideService(ConfigProvider.ConfigProvider, provider),
           Scope.provide(ownedScope),
           Effect.mapError((cause) => unavailable('activation', cause)),
         );

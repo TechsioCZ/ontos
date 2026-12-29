@@ -5,7 +5,7 @@ import { Effect, Option, Predicate, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import { isDiscoveryContentDetail, isDiscoveryContentMissing } from './commerce-search-discovery-content-detail.mts';
-import type { DiscoveryPublication } from './commerce-search-discovery-content.mts';
+import type { startDiscoveryPublication } from './commerce-search-discovery-content.mts';
 import { servingRevision } from './commerce-search-discovery-host-assertions.mts';
 import {
   discoveryDefaultGroupOrder,
@@ -24,11 +24,11 @@ interface Basis {
   readonly groupsProof: DiscoveryGroupsProof;
   readonly projectionRevision: string;
 }
-interface Input<R> extends Basis {
+interface Input<E, R> extends Basis {
   readonly bearer: Redacted.Redacted;
   readonly d24BaseUrl: string;
-  readonly publication: DiscoveryPublication;
-  readonly settle: Effect.Effect<string, unknown, R>;
+  readonly publication: Effect.Success<ReturnType<typeof startDiscoveryPublication>>;
+  readonly settle: Effect.Effect<string, E, R>;
 }
 const Proof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryPublicationProof'));
 export type DiscoveryPublicationProof = typeof Proof.Type;
@@ -83,8 +83,8 @@ const suggestionCounts = (body: typeof Schema.JsonObject.Type): string =>
       `groups=${groups.length} content=${groups.find(({ group }) => group === 'CONTENT')?.items.length ?? 'none'}`,
   });
 
-export const verifyDiscoveryPublication = Effect.fn('Discovery.verifyPublication')(function* verifyPublication<R>(
-  input: Input<R>,
+export const verifyDiscoveryPublication = Effect.fn('Discovery.verifyPublication')(function* verifyPublication<E, R>(
+  input: Input<E, R>,
 ) {
   const { catalog, englishProjectionRevision, groupsProof, projectionRevision, publication } = input;
   const { contentId, revisionId, useKey, variantId } = publication;

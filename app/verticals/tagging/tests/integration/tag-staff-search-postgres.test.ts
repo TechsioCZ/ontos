@@ -14,14 +14,14 @@ import type { CoreSearchStaffAuthorization } from '@app/core-runtime/search/foun
 import { ontosSearchCorpusDeployment } from '@app/core-runtime/search/foundation/staff-corpus';
 import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
 import { makePostgresCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/live';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { makeCoreSearchStaffWriters } from '@app/core-runtime/search/structured/persistence-write';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
 import { Effect, Layer, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it } from 'effect-rstest';
+
+import { expect, it } from 'effect-rstest';
 
 import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
 import { TaggingCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
@@ -40,11 +40,11 @@ import { taggingManifest } from '../../vertical.manifest.ts';
 
 const ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 const registrations = projectOntosStaffSearchRegistrations(taggingManifest) ?? [];
-const staffWritersLive = CoreSearchStaffWritersLive({
+const staffWriters = makeCoreSearchStaffWriters({
   registrations,
   writerModuleKey: tagStaffIndexUnit.writerModuleKey,
 });
-const services = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
+
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 class RolledBack extends Schema.TaggedError<RolledBack>()('RolledBack', {}) {}
@@ -92,15 +92,16 @@ const makeTaggingDatabase = Effect.fn('TagStaffSearchPostgres.database')(functio
     }),
   );
   const tenant: OperationalScope = {
-    ...Schema.decodeSync(TrustedPrincipalContextSchema)({
+    ...(yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
       authContextRef: 'job:tag-staff-search-postgres:run:1',
       authMethod: 'system',
       principalId,
       tenantId,
-    }),
+    })),
     correlationId: 'tag-staff-search-postgres',
   };
   const company: OperationalScope = { ...tenant, legalEntityId };
+  const writers = yield* staffWriters;
   /** One runtime-role transaction in `scope`; it commits when `work` succeeds and rolls back otherwise. */
   const inScope = <Value, Failure>(
     scope: OperationalScope,
@@ -110,7 +111,7 @@ const makeTaggingDatabase = Effect.fn('TagStaffSearchPostgres.database')(functio
       .transaction((raw: RawTransaction) =>
         installOperationalScope(raw, scope, ENROLLMENT).pipe(Effect.orDie, Effect.flatMap(work)),
       )
-      .pipe(Effect.provide(staffWritersLive));
+      .pipe(Effect.provideService(CoreSearchStaffWriters, writers));
   const deployment = yield* ontosSearchCorpusDeployment(tenantId);
   const corpus = makePostgresCoreSearchStaffCorpus(runtime, { ...deployment, enrollment: ENROLLMENT });
   const profileFingerprint = deployment.binding.fingerprint;
@@ -172,90 +173,96 @@ const makeTaggingDatabase = Effect.fn('TagStaffSearchPostgres.database')(functio
   return { authorized, company, inScope, otherLegalEntityId, principalId, search, tenant };
 });
 
-describe('Tag staff search on native PostgreSQL', () => {
-  it.live('finds a tag in the commit that creates it, only by staff its read admits, and loses it when deleted', () =>
-    Effect.gen(function* tagStaffSearch() {
-      const database = yield* makeTaggingDatabase();
-      const { company } = database;
+const tagStaffSearchScenario = Effect.gen(function* tagStaffSearch() {
+  const database = yield* makeTaggingDatabase();
+  const { company } = database;
 
-      // The unit serves before any tag: the first build of an empty Tenant.
-      yield* database.inScope(database.tenant, (transaction) =>
-        Effect.gen(function* firstBuild() {
-          const writer = yield* (yield* CoreSearchStaffWriters).forTransaction(transaction);
-          const { buildingEpoch } = yield* writer.changeEpoch(
-            { kind: 'begin-first', unit: tagStaffIndexUnit },
-            database.tenant,
-          );
-          yield* writer.changeEpoch(
-            {
-              expectedEpoch: CORE_SEARCH_STAFF_NO_EPOCH,
-              kind: 'flip',
-              nextEpoch: buildingEpoch ?? '',
-              unit: tagStaffIndexUnit,
-            },
-            database.tenant,
-          );
-        }),
+  // The unit serves before any tag: the first build of an empty Tenant.
+  yield* database.inScope(database.tenant, (transaction) =>
+    Effect.gen(function* firstBuild() {
+      const writer = yield* (yield* CoreSearchStaffWriters).forTransaction(transaction);
+      const { buildingEpoch } = yield* writer.changeEpoch(
+        { kind: 'begin-first', unit: tagStaffIndexUnit },
+        database.tenant,
       );
-      /** Applies one prepared tag command as Action `invocationId` in a company transaction; `fail` rolls it back. */
-      const apply = (payload: Effect.Success<ReturnType<typeof command>>, invocationId: string, fail = false) =>
-        database.inScope(company, (transaction) =>
-          persistenceService(transaction, {
-            prepared: { actionInvocationId: invocationId, payload },
-            scope: company,
-          }).pipe(
-            Effect.flatMap((tagging) => tagging.apply(payload.command, payload.expectedRevision, invocationId)),
-            Effect.andThen(fail ? Effect.fail(new RolledBack()) : Effect.void),
-          ),
-        );
-
-      const tagId = yield* nextId;
-      yield* apply(
-        yield* command(
-          {
-            _tag: 'CreateTag',
-            color: 'green',
-            description: 'Odběratelé s rámcovou smlouvou',
-            name: 'Klíčový partner',
-            subjectKinds: ['customer', 'order'],
-          },
-          0,
-        ),
-        tagId,
+      yield* writer.changeEpoch(
+        {
+          expectedEpoch: CORE_SEARCH_STAFF_NO_EPOCH,
+          kind: 'flip',
+          nextEpoch: buildingEpoch ?? '',
+          unit: tagStaffIndexUnit,
+        },
+        database.tenant,
       );
-      // A creation that rolls back leaves no tag and nothing to find.
-      yield* Effect.flip(
-        apply(
-          yield* command({ _tag: 'CreateTag', color: 'red', name: 'Ztracený štítek', subjectKinds: ['product'] }, 1),
-          yield* nextId,
-          true,
-        ),
-      );
-
-      const everyTag = database.authorized(allInScope);
-      const found = { ids: [tagId], total: 1 };
-      const nothing = { ids: [], total: 0 };
-      expect(yield* database.search('partner', everyTag)).toEqual(found);
-      expect(yield* database.search('Klíčo', everyTag, { kind: 'prefix' })).toEqual(found);
-      expect(yield* database.search(tagId, everyTag, { kind: 'code' })).toEqual(found);
-      expect(yield* database.search('Objednávky', everyTag)).toEqual(found);
-      expect(yield* database.search('Ztracený', everyTag)).toEqual(nothing);
-
-      // Without the tag read or in another company: nothing is found and the total stays zero.
-      for (const [text, kind] of [
-        ['partner', 'word'],
-        ['Klíčo', 'prefix'],
-        [tagId, 'code'],
-      ] as const) {
-        expect(yield* database.search(text, database.authorized(), { kind })).toEqual(nothing);
-        expect(yield* database.search(text, everyTag, { kind, legalEntityId: database.otherLegalEntityId })).toEqual(
-          nothing,
-        );
-      }
-
-      // Deleting the tag tombstones its entry in the commit that deletes it.
-      yield* apply(yield* command({ _tag: 'DeleteTag', id: tagId }, 1), yield* nextId);
-      expect(yield* database.search('partner', everyTag)).toEqual(nothing);
-    }).pipe(Effect.scoped, Effect.provide(services)),
+    }),
   );
+  /** Applies one prepared tag command as Action `invocationId` in a company transaction; `fail` rolls it back. */
+  const apply = (payload: Effect.Success<ReturnType<typeof command>>, invocationId: string, fail = false) =>
+    database.inScope(company, (transaction) =>
+      persistenceService(transaction, {
+        prepared: { actionInvocationId: invocationId, payload },
+        scope: company,
+      }).pipe(
+        Effect.flatMap((tagging) => tagging.apply(payload.command, payload.expectedRevision, invocationId)),
+        Effect.andThen(fail ? Effect.fail(new RolledBack()) : Effect.void),
+      ),
+    );
+
+  const tagId = yield* nextId;
+  yield* apply(
+    yield* command(
+      {
+        _tag: 'CreateTag',
+        color: 'green',
+        description: 'Odběratelé s rámcovou smlouvou',
+        name: 'Klíčový partner',
+        subjectKinds: ['customer', 'order'],
+      },
+      0,
+    ),
+    tagId,
+  );
+  // A creation that rolls back leaves no tag and nothing to find.
+  yield* Effect.flip(
+    apply(
+      yield* command({ _tag: 'CreateTag', color: 'red', name: 'Ztracený štítek', subjectKinds: ['product'] }, 1),
+      yield* nextId,
+      true,
+    ),
+  );
+
+  const everyTag = database.authorized(allInScope);
+  const found = { ids: [tagId], total: 1 };
+  const nothing = { ids: [], total: 0 };
+  expect(yield* database.search('partner', everyTag)).toEqual(found);
+  expect(yield* database.search('Klíčo', everyTag, { kind: 'prefix' })).toEqual(found);
+  expect(yield* database.search(tagId, everyTag, { kind: 'code' })).toEqual(found);
+  expect(yield* database.search('Objednávky', everyTag)).toEqual(found);
+  expect(yield* database.search('Ztracený', everyTag)).toEqual(nothing);
+
+  // Without the tag read or in another company: nothing is found and the total stays zero.
+  for (const [text, kind] of [
+    ['partner', 'word'],
+    ['Klíčo', 'prefix'],
+    [tagId, 'code'],
+  ] as const) {
+    expect(yield* database.search(text, database.authorized(), { kind })).toEqual(nothing);
+    expect(yield* database.search(text, everyTag, { kind, legalEntityId: database.otherLegalEntityId })).toEqual(
+      nothing,
+    );
+  }
+
+  // Deleting the tag tombstones its entry in the commit that deletes it.
+  yield* apply(yield* command({ _tag: 'DeleteTag', id: tagId }, 1), yield* nextId);
+  expect(yield* database.search('partner', everyTag)).toEqual(nothing);
 });
+
+it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })(
+  'Tag staff search on native PostgreSQL',
+  (suite) => {
+    suite.effect(
+      'finds a tag in the commit that creates it, only by staff its read admits, and loses it when deleted',
+      () => tagStaffSearchScenario,
+    );
+  },
+);

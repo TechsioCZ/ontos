@@ -9,7 +9,7 @@ import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { ConfigProvider, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { Base64 } from 'effect/encoding';
-import { TestClock } from 'effect/testing';
+
 import { describe, expect, it } from 'effect-rstest';
 import { StorefrontPurchasingContextViewRequestSchema } from '@app/commerce-customer-context-contracts/purchasing-context';
 
@@ -37,7 +37,6 @@ const platform = Layer.mergeAll(
     }),
   ),
   nodeCryptoLayer,
-  TestClock.layer(),
 );
 const binding = { sellingLegalEntityId: legalEntityId, storefrontAppId, tenantId };
 
@@ -106,18 +105,18 @@ const decide = (input: ReturnType<typeof storefrontRequest>) => {
 const decidedOutcome = <Decision>(outcome: Decision | 'PRICING_CURRENCY_SUPPORT_UNAVAILABLE') =>
   outcome === 'PRICING_CURRENCY_SUPPORT_UNAVAILABLE' ? Effect.die(outcome) : Effect.succeed(outcome);
 
-describe('storefront purchasing context without Pricing (#2002)', () => {
-  it.effect('refuses with the Pricing outage while Pricing is out when pricing is required, stated or not', () =>
+it.layer(platform)('storefront purchasing context without Pricing (#2002)', (suite) => {
+  suite.effect('refuses with the Pricing outage while Pricing is out when pricing is required, stated or not', () =>
     Effect.gen(function* required() {
       for (const extra of [{}, { pricing: 'REQUIRED' as const }]) {
         const { asked, run } = decide(storefrontRequest(extra));
         expect(yield* run).toBe('PRICING_CURRENCY_SUPPORT_UNAVAILABLE');
         expect(asked()).toBe(1);
       }
-    }).pipe(Effect.provide(platform)),
+    }),
   );
 
-  it.effect('decides the currency from the Market and the policy alone, asking Pricing nothing', () =>
+  suite.effect('decides the currency from the Market and the policy alone, asking Pricing nothing', () =>
     Effect.gen(function* notNeeded() {
       const { asked, run } = decide(storefrontRequest({ pricing: 'NOT_NEEDED' }));
       const decided = yield* run.pipe(Effect.flatMap(decidedOutcome));
@@ -125,10 +124,10 @@ describe('storefront purchasing context without Pricing (#2002)', () => {
       expect(decided.selection).toMatchObject({ currencyCode: 'CZK', source: 'POLICY_DEFAULT' });
       // Nothing is claimed about what Pricing supports.
       expect(decided.supportedCurrencies).toBeNull();
-    }).pipe(Effect.provide(platform)),
+    }),
   );
 
-  it.effect('still honours an explicit currency choice the policy allows, and refuses one it does not', () =>
+  suite.effect('still honours an explicit currency choice the policy allows, and refuses one it does not', () =>
     Effect.gen(function* explicit() {
       const allowed = yield* decide(storefrontRequest({ currencyCode: 'EUR', pricing: 'NOT_NEEDED' })).run.pipe(
         Effect.flatMap(decidedOutcome),
@@ -138,7 +137,7 @@ describe('storefront purchasing context without Pricing (#2002)', () => {
         Effect.flatMap(decidedOutcome),
       );
       expect(refused.selection).toMatchObject({ reason: 'POLICY_UNSUPPORTED' });
-    }).pipe(Effect.provide(platform)),
+    }),
   );
 });
 
@@ -155,25 +154,27 @@ const facts = (extra: Partial<PurchasingContextFacts> = {}): PurchasingContextFa
 });
 
 describe('the sealed mark that Pricing support was not validated', () => {
-  it.effect('is sealed, opens as stated and leaves a reference without it exactly as before', () =>
-    Effect.gen(function* sealed() {
-      const key = yield* purchasingContextKey;
-      const plain = yield* sealPurchasingContextReference(key, binding, facts({ supportedCurrencies: 'CZK,EUR' }));
-      const bare = yield* sealPurchasingContextReference(key, binding, facts());
-      const marked = yield* sealPurchasingContextReference(key, binding, facts({ supportUnvalidated: '1' }));
-      expect(yield* openPurchasingContextReference(key, binding, marked)).toEqual(
-        Option.some(facts({ supportUnvalidated: '1' })),
-      );
-      expect(yield* openPurchasingContextReference(key, binding, plain)).toEqual(
-        Option.some(facts({ supportedCurrencies: 'CZK,EUR' })),
-      );
-      // The body of an unmarked reference gains no field; the mark is a field of its own, authenticated.
-      expect(marked.split('.')).toHaveLength(bare.split('.').length + 1);
-      const tampered = marked.replace(/\.1\.(?<mac>[^.]+)$/u, '..$<mac>');
-      expect(tampered).not.toBe(marked);
-      expect(yield* openPurchasingContextReference(key, binding, tampered)).toEqual(Option.none());
-    }).pipe(Effect.provide(platform)),
-  );
+  it.layer(platform)((suite) => {
+    suite.effect('is sealed, opens as stated and leaves a reference without it exactly as before', () =>
+      Effect.gen(function* sealed() {
+        const key = yield* purchasingContextKey;
+        const plain = yield* sealPurchasingContextReference(key, binding, facts({ supportedCurrencies: 'CZK,EUR' }));
+        const bare = yield* sealPurchasingContextReference(key, binding, facts());
+        const marked = yield* sealPurchasingContextReference(key, binding, facts({ supportUnvalidated: '1' }));
+        expect(yield* openPurchasingContextReference(key, binding, marked)).toEqual(
+          Option.some(facts({ supportUnvalidated: '1' })),
+        );
+        expect(yield* openPurchasingContextReference(key, binding, plain)).toEqual(
+          Option.some(facts({ supportedCurrencies: 'CZK,EUR' })),
+        );
+        // The body of an unmarked reference gains no field; the mark is a field of its own, authenticated.
+        expect(marked.split('.')).toHaveLength(bare.split('.').length + 1);
+        const tampered = marked.replace(/\.1\.(?<mac>[^.]+)$/u, '..$<mac>');
+        expect(tampered).not.toBe(marked);
+        expect(yield* openPurchasingContextReference(key, binding, tampered)).toEqual(Option.none());
+      }),
+    );
+  });
 
   it('selects a customer’s display currency from the policy where Pricing support was not validated', () => {
     const source = { currencyCode: 'CZK', supportUnvalidated: '1' } as const;

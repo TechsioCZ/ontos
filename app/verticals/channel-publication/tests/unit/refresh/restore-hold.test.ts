@@ -1,4 +1,4 @@
-import { ConfigProvider, Effect } from 'effect';
+import { Context, Layer, ConfigProvider, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -17,10 +17,10 @@ const REF = 'CHG-2201';
 
 const verdict = (text: string | undefined, tenantId = ONE) => restoreHoldVerdict(parseRestoreHold(text), tenantId);
 
-const hold = (text: string) =>
-  Effect.gen(function* serviceOf() {
-    return yield* RestoreHold;
-  }).pipe(Effect.provide(restoreHoldLiveOver(ConfigProvider.fromUnknown({ [RESTORE_HOLD_VARIABLE]: text }))));
+const hold = (text?: string) =>
+  Layer.build(
+    restoreHoldLiveOver(ConfigProvider.fromUnknown(text === undefined ? {} : { [RESTORE_HOLD_VARIABLE]: text })),
+  ).pipe(Effect.map(Context.get(RestoreHold)));
 
 describe('restore hold key', () => {
   it('holds nothing when the key is unset, empty or blank', () => {
@@ -76,9 +76,7 @@ describe('restore hold key', () => {
       // A reference the deployment never replaced with its value states nothing.
       const unresolved = yield* hold(['$', '{', 'RESTORE_HOLD', '}'].join(''));
       expect(yield* unresolved.holds(ONE)).toBe(false);
-      const none = yield* Effect.gen(function* noKey() {
-        return yield* RestoreHold;
-      }).pipe(Effect.provide(restoreHoldLiveOver(ConfigProvider.fromUnknown({}))));
+      const none = yield* hold();
       expect(yield* none.holds(ONE)).toBe(false);
     }),
   );

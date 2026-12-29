@@ -51,8 +51,8 @@ const transport = () => ({
   targetModuleKey: 'commerce.customer-context',
 });
 
-it.live('commits and recovers source Group definitions through the registered owner Actions', () =>
-  Effect.scoped(
+it.layer(Layer.mergeAll(services, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+  suite.effect('commits and recovers source Group definitions through the registered owner Actions', () =>
     Effect.gen(function* nativeSourceGroupDefinitions() {
       const snapshot = yield* enrollmentApplicationCompositionSnapshot;
       const isolated = yield* makeIsolatedNativeDatabaseFixture({
@@ -127,9 +127,12 @@ it.live('commits and recovers source Group definitions through the registered ow
           })
           .pipe(Effect.provideContext(runtimeContext));
       const create = (input = payload) =>
-        runAction({ payload: input, principal, registration: createCustomerGroupAction, transport: transport() }).pipe(
-          Effect.provideContext(runtimeContext),
-        );
+        runAction({
+          payload: input,
+          principal,
+          registration: createCustomerGroupAction,
+          transport: transport(),
+        }).pipe(Effect.provideContext(runtimeContext));
       const denied = yield* Effect.flip(create());
       expect(denied).toBeInstanceOf(CustomerGroupDefinitionSourceRejected);
       expect(denied).toMatchObject({
@@ -196,9 +199,12 @@ it.live('commits and recovers source Group definitions through the registered ow
         source: { ...source, effectId: 'group-update-2', order: 2, revision: '2' },
       });
       const update = (input = updatePayload) =>
-        runAction({ payload: input, principal, registration: updateCustomerGroupAction, transport: transport() }).pipe(
-          Effect.provideContext(runtimeContext),
-        );
+        runAction({
+          payload: input,
+          principal,
+          registration: updateCustomerGroupAction,
+          transport: transport(),
+        }).pipe(Effect.provideContext(runtimeContext));
       const renamed = yield* update();
       expect(renamed.group.groupRef).toEqual(original.group.groupRef);
       expect(renamed.group.meaningKey).toBe(original.group.meaningKey);
@@ -279,7 +285,10 @@ it.live('commits and recovers source Group definitions through the registered ow
       );
       expect(stale).toMatchObject({ code: 'customer_group_source_stale' });
       const staleTarget = yield* Effect.flip(
-        update({ ...updatePayload, source: { ...source, effectId: 'stale-target-revision', order: 3, revision: '3' } }),
+        update({
+          ...updatePayload,
+          source: { ...source, effectId: 'stale-target-revision', order: 3, revision: '3' },
+        }),
       );
       expect(staleTarget).toMatchObject({ code: 'customer_group_revision_conflict' });
       yield* admin.insert(customerGroupDefinitionSourceRoutes).values({
@@ -403,9 +412,12 @@ it.live('commits and recovers source Group definitions through the registered ow
       expect(privileges).toEqual({ helper: false, raw: false });
       const other = { ...fixture.denied, legalEntityId: fixture.legalEntityId };
       const unboundPrincipal = yield* Effect.flip(
-        runAction({ payload, principal: other, registration: createCustomerGroupAction, transport: transport() }).pipe(
-          Effect.provideContext(runtimeContext),
-        ),
+        runAction({
+          payload,
+          principal: other,
+          registration: createCustomerGroupAction,
+          transport: transport(),
+        }).pipe(Effect.provideContext(runtimeContext)),
       );
       expect(unboundPrincipal).toBeInstanceOf(CustomerGroupDefinitionSourceRejected);
       expect(unboundPrincipal).toMatchObject({ code: 'customer_group_source_authority_denied' });
@@ -437,7 +449,5 @@ it.live('commits and recovers source Group definitions through the registered ow
       const active = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
       expect(isolated.connections.admin.database).not.toBe(active.admin.database);
     }),
-  )
-    .pipe(Effect.provide(services))
-    .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-);
+  );
+});

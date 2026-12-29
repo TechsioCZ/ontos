@@ -1,4 +1,4 @@
-// @effect-diagnostics globalConsole:off processEnv:off strictEffectProvide:off -- Existing compatibility boundary; expires: 2026-12-31.
+// @effect-diagnostics globalConsole:off processEnv:off -- Existing compatibility boundary; expires: 2026-12-31.
 import { DatabaseConfigLive } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { Effect, Layer, Schema } from 'effect';
@@ -114,6 +114,10 @@ const verification = Effect.gen(function* verifyAuthDatabase() {
 
 // Schema verification only needs the runtime role's connection, not the Better Auth secret or URL.
 const runtime = AuthDatabaseFromDatabaseConfigLive.pipe(Layer.provide(DatabaseConfigLive));
-const result = await Effect.runPromise(Effect.provide(verification, runtime));
+const result = await Layer.build(runtime).pipe(
+  Effect.flatMap((services) => Effect.provideContext(verification, services)),
+  Effect.scoped,
+  Effect.runPromise,
+);
 
 console.log(`Verified ${result.tableCount} typed tables in PostgreSQL schema ${AUTH_SCHEMA_NAME}`);

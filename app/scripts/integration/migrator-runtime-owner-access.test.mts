@@ -86,7 +86,7 @@ const inScope = <Value, Failure>(
     return yield* operation;
   }).pipe(runtime.withTransaction);
 
-const denied = (operation: Effect.Effect<unknown, SqlError>) =>
+const denied = <A, R>(operation: Effect.Effect<A, SqlError, R>) =>
   operation.pipe(
     Effect.flip,
     Effect.map((failure) => expect(Option.getOrUndefined(findPostgresFailure(failure))?.code).toBe('42501')),
@@ -179,105 +179,107 @@ const verifyRuntimeCalls = Effect.fn('MigratorRuntimeAccess.verifyRuntimeCalls')
 const verifyOwner = (owner: (typeof owners)[number], env: Environment) =>
   expectScriptSuccess(`verticals/${owner}/scripts/verify-db-schema.mts`, env);
 
-it.live('D1 owner migrations alone grant exact runtime access, and readiness rejects drift', () =>
-  Effect.gen(function* migratorRuntimeAccess() {
-    const connections = yield* loadDatabaseIdentityConnections({ enrollment: APP_DATABASE_IDENTITY_ENROLLMENT });
-    const admin = yield* makeTestPgClient(connections.admin.connectionString);
-    // Only this uniquely named test database is created, mutated and removed.
-    const database = `ontos_acl_${randomUUID().replaceAll('-', '')}`;
-    yield* Effect.acquireRelease(admin.unsafe(`create database "${database}"`), () =>
-      admin.unsafe(`drop database "${database}" with (force)`).pipe(Effect.orDie),
-    );
-    // The bootstrap provisions every database identity, so each login targets the throwaway database.
-    const sharedConnection = connections.runtime[SHARED_RUNTIME_IDENTITY.id];
-    assert.isOk(sharedConnection !== undefined);
-    const env: Environment = {
-      ...Object.fromEntries(
-        DATABASE_IDENTITIES.map(({ id, urlKey }) => {
-          const connection = connections.runtime[id];
-          assert.isOk(connection !== undefined, `The enrolled ${id} database connection must be present`);
-          return [urlKey, databaseUrl(connection.connectionString, database)];
-        }),
-      ),
-      DATABASE_ADMIN_URL: databaseUrl(connections.admin.connectionString, database),
-      DATABASE_LOGIN_ROLE_POLICY: 'initialize-local',
-      DATABASE_URL: databaseUrl(sharedConnection.connectionString, database),
-      ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'development',
-    };
-    // The deployment bootstraps the role before owner migrations; its fixed schema list does not
-    // cover these owners, so every grant verified below must come from the owner migrations.
-    yield* expectScriptSuccess(bootstrapScript, env);
-    for (const owner of owners) {
-      const directory = path.join(workspaceRoot, 'verticals', owner);
-      const migration = yield* runCommand(
-        path.join(directory, 'node_modules/.bin/drizzle-kit'),
-        ['migrate', '--config', 'drizzle.config.ts'],
-        env,
-        directory,
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('D1 owner migrations alone grant exact runtime access, and readiness rejects drift', () =>
+    Effect.gen(function* migratorRuntimeAccess() {
+      const connections = yield* loadDatabaseIdentityConnections({ enrollment: APP_DATABASE_IDENTITY_ENROLLMENT });
+      const admin = yield* makeTestPgClient(connections.admin.connectionString);
+      // Only this uniquely named test database is created, mutated and removed.
+      const database = `ontos_acl_${randomUUID().replaceAll('-', '')}`;
+      yield* Effect.acquireRelease(admin.unsafe(`create database "${database}"`), () =>
+        admin.unsafe(`drop database "${database}" with (force)`).pipe(Effect.orDie),
       );
-      expect(migration.status, migration.stderr).toBe(0);
-      yield* verifyOwner(owner, env);
-    }
-    const isolatedAdmin = yield* makeTestPgClient(env.DATABASE_ADMIN_URL);
-    const runtime = yield* makeTestPgClient(env.DATABASE_URL);
-    yield* verifyRuntimeCalls(runtime);
-    for (const [owner, schema] of [
-      [pricingOwner, 'pricing'],
-      [storefrontOwner, 'storefront_registry'],
-    ] as const) {
-      yield* isolatedAdmin.unsafe(`revoke usage on schema ${schema} from ontos_runtime`);
-      yield* expectVerifierFailure(owner, env);
-      yield* isolatedAdmin.unsafe(`grant usage on schema ${schema} to ontos_runtime`);
-      yield* verifyOwner(owner, env);
-    }
-    yield* isolatedAdmin.unsafe(`revoke select on ${pricingTable} from ontos_runtime`);
-    yield* expectVerifierFailure(pricingOwner, env);
-    yield* denied(inScope(runtime, tenantId, legalEntityId, readCurrencies(runtime)));
-    yield* isolatedAdmin.unsafe(`grant select on ${pricingTable} to ontos_runtime`);
-    yield* verifyOwner(pricingOwner, env);
-    yield* isolatedAdmin.unsafe(`grant delete on ${pricingTable} to ontos_runtime`);
-    yield* expectVerifierFailure(pricingOwner, env);
-    yield* isolatedAdmin.unsafe(`revoke delete on ${pricingTable} from ontos_runtime`);
-    yield* isolatedAdmin.unsafe('grant create on schema storefront_registry to ontos_runtime');
-    yield* expectVerifierFailure(storefrontOwner, env);
-    yield* isolatedAdmin.unsafe('revoke create on schema storefront_registry from ontos_runtime');
-    for (const owner of owners) {
-      yield* verifyOwner(owner, env);
-    }
-    // A bootstrap re-run discards role settings that drifted outside the manifest.
-    const partyRole = PARTY_REGISTRY_REQUEST_IDENTITY.role;
-    // ALTER ROLE is cluster-wide even on a disposable database. Register restoration before mutation.
-    yield* Effect.acquireRelease(
-      isolatedAdmin.unsafe<{ setting: string }>(
-        `select setting from pg_catalog.pg_db_role_setting as settings
+      // The bootstrap provisions every database identity, so each login targets the throwaway database.
+      const sharedConnection = connections.runtime[SHARED_RUNTIME_IDENTITY.id];
+      assert.isOk(sharedConnection !== undefined);
+      const env: Environment = {
+        ...Object.fromEntries(
+          DATABASE_IDENTITIES.map(({ id, urlKey }) => {
+            const connection = connections.runtime[id];
+            assert.isOk(connection !== undefined, `The enrolled ${id} database connection must be present`);
+            return [urlKey, databaseUrl(connection.connectionString, database)];
+          }),
+        ),
+        DATABASE_ADMIN_URL: databaseUrl(connections.admin.connectionString, database),
+        DATABASE_LOGIN_ROLE_POLICY: 'initialize-local',
+        DATABASE_URL: databaseUrl(sharedConnection.connectionString, database),
+        ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'development',
+      };
+      // The deployment bootstraps the role before owner migrations; its fixed schema list does not
+      // cover these owners, so every grant verified below must come from the owner migrations.
+      yield* expectScriptSuccess(bootstrapScript, env);
+      for (const owner of owners) {
+        const directory = path.join(workspaceRoot, 'verticals', owner);
+        const migration = yield* runCommand(
+          path.join(directory, 'node_modules/.bin/drizzle-kit'),
+          ['migrate', '--config', 'drizzle.config.ts'],
+          env,
+          directory,
+        );
+        expect(migration.status, migration.stderr).toBe(0);
+        yield* verifyOwner(owner, env);
+      }
+      const isolatedAdmin = yield* makeTestPgClient(env.DATABASE_ADMIN_URL);
+      const runtime = yield* makeTestPgClient(env.DATABASE_URL);
+      yield* verifyRuntimeCalls(runtime);
+      for (const [owner, schema] of [
+        [pricingOwner, 'pricing'],
+        [storefrontOwner, 'storefront_registry'],
+      ] as const) {
+        yield* isolatedAdmin.unsafe(`revoke usage on schema ${schema} from ontos_runtime`);
+        yield* expectVerifierFailure(owner, env);
+        yield* isolatedAdmin.unsafe(`grant usage on schema ${schema} to ontos_runtime`);
+        yield* verifyOwner(owner, env);
+      }
+      yield* isolatedAdmin.unsafe(`revoke select on ${pricingTable} from ontos_runtime`);
+      yield* expectVerifierFailure(pricingOwner, env);
+      yield* denied(inScope(runtime, tenantId, legalEntityId, readCurrencies(runtime)));
+      yield* isolatedAdmin.unsafe(`grant select on ${pricingTable} to ontos_runtime`);
+      yield* verifyOwner(pricingOwner, env);
+      yield* isolatedAdmin.unsafe(`grant delete on ${pricingTable} to ontos_runtime`);
+      yield* expectVerifierFailure(pricingOwner, env);
+      yield* isolatedAdmin.unsafe(`revoke delete on ${pricingTable} from ontos_runtime`);
+      yield* isolatedAdmin.unsafe('grant create on schema storefront_registry to ontos_runtime');
+      yield* expectVerifierFailure(storefrontOwner, env);
+      yield* isolatedAdmin.unsafe('revoke create on schema storefront_registry from ontos_runtime');
+      for (const owner of owners) {
+        yield* verifyOwner(owner, env);
+      }
+      // A bootstrap re-run discards role settings that drifted outside the manifest.
+      const partyRole = PARTY_REGISTRY_REQUEST_IDENTITY.role;
+      // ALTER ROLE is cluster-wide even on a disposable database. Register restoration before mutation.
+      yield* Effect.acquireRelease(
+        isolatedAdmin.unsafe<{ setting: string }>(
+          `select setting from pg_catalog.pg_db_role_setting as settings
           join pg_catalog.pg_roles as role on role.oid = settings.setrole
           cross join lateral unnest(settings.setconfig) as setting
          where role.rolname = $1 and settings.setdatabase = 0 and setting like 'statement_timeout=%'`,
-        [partyRole],
-      ),
-      (original) => {
-        const setting = original[0]?.setting;
-        const restore =
-          setting === undefined
-            ? `alter role ${partyRole} reset statement_timeout`
-            : `alter role ${partyRole} set statement_timeout = '${setting.slice('statement_timeout='.length).replaceAll("'", "''")}'`;
-        return isolatedAdmin.unsafe(restore).pipe(Effect.orDie);
-      },
-    );
-    yield* isolatedAdmin.unsafe(`alter role ${partyRole} set statement_timeout = '1ms'`);
-    yield* expectScriptSuccess(bootstrapScript, env);
-    const settings = yield* isolatedAdmin.unsafe<{ setting: string }>(
-      `select setting
+          [partyRole],
+        ),
+        (original) => {
+          const setting = original[0]?.setting;
+          const restore =
+            setting === undefined
+              ? `alter role ${partyRole} reset statement_timeout`
+              : `alter role ${partyRole} set statement_timeout = '${setting.slice('statement_timeout='.length).replaceAll("'", "''")}'`;
+          return isolatedAdmin.unsafe(restore).pipe(Effect.orDie);
+        },
+      );
+      yield* isolatedAdmin.unsafe(`alter role ${partyRole} set statement_timeout = '1ms'`);
+      yield* expectScriptSuccess(bootstrapScript, env);
+      const settings = yield* isolatedAdmin.unsafe<{ setting: string }>(
+        `select setting
          from pg_catalog.pg_db_role_setting as role_setting
          join pg_catalog.pg_roles as role on role.oid = role_setting.setrole
         cross join lateral unnest(role_setting.setconfig) as setting
         where role.rolname = $1
           and role_setting.setdatabase in (0, (select oid from pg_catalog.pg_database where datname = current_database()))
         order by setting`,
-      [partyRole],
-    );
-    expect(settings.map(({ setting }) => setting)).toEqual(
-      EffectArray.sort(['jit=off', ...BEARER_ASSERTION_ROLE_SETTINGS], Order.String),
-    );
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+        [partyRole],
+      );
+      expect(settings.map(({ setting }) => setting)).toEqual(
+        EffectArray.sort(['jit=off', ...BEARER_ASSERTION_ROLE_SETTINGS], Order.String),
+      );
+    }),
+  );
+});

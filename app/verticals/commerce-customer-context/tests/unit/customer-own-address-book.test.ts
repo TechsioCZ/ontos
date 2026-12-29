@@ -108,86 +108,97 @@ for (const diagnostic of [
     suffix: 'saved-address-list',
   },
 ]) {
-  it.effect(
-    `diagnoses ${diagnostic.phase} ${diagnostic.category} without changing the failure or disclosing its cause`,
-    () =>
-      Effect.gen(function* addressBookFailureDiagnostic() {
-        const logs: string[] = [];
-        const failure = Object.assign(
-          new OperationAuthenticationRequired({
-            code: 'operation_authentication_required',
-            reason: diagnostic.reason,
-          }),
-          { cause: { authorization: 'private-authorization-value', sessionRef: 'private-session-reference' } },
-        );
-        const runtime: ReadRuntimeService = {
-          runRead: (input) =>
-            input.registration.descriptor.readKey.endsWith(diagnostic.suffix)
-              ? Effect.fail(failure)
-              : Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)({ addresses: [] }).pipe(
-                  Effect.orDie,
-                ),
-        };
-        const result = yield* readCustomerOwnAddressBook(scope).pipe(
-          Effect.provideService(ReadRuntime, runtime),
-          Effect.provide(
-            Logger.layer([
-              Logger.make((options) => {
-                logs.push(JSON.stringify(Logger.formatStructured.log(options)));
-              }),
-            ]),
-          ),
-          Effect.result,
-        );
-        expect(Result.isFailure(result)).toBe(true);
-        if (Result.isFailure(result)) {
-          expect(result.failure).toBe(failure);
-        }
-        expect(logs).toHaveLength(1);
-        const logged = logs.join('\n');
-        expect(logged).toContain(`"addressBookPhase":"${diagnostic.phase}"`);
-        expect(logged).toContain(`"authenticationReason":"${diagnostic.category}"`);
-        expect(logged).toContain('OperationAuthenticationRequired');
-        for (const privateValue of [diagnostic.reason, 'private-authorization-value', 'private-session-reference']) {
-          expect(logged).not.toContain(privateValue);
-        }
-      }).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-  );
+  it.layer(commercePortalAuthPlatformCryptoLive)((suite) => {
+    suite.effect(
+      `diagnoses ${diagnostic.phase} ${diagnostic.category} without changing the failure or disclosing its cause`,
+      () =>
+        Effect.gen(function* addressBookFailureDiagnostic() {
+          const logs: string[] = [];
+          const failure = Object.assign(
+            new OperationAuthenticationRequired({
+              code: 'operation_authentication_required',
+              reason: diagnostic.reason,
+            }),
+            { cause: { authorization: 'private-authorization-value', sessionRef: 'private-session-reference' } },
+          );
+          const runtime: ReadRuntimeService = {
+            runRead: (input) =>
+              input.registration.descriptor.readKey.endsWith(diagnostic.suffix)
+                ? Effect.fail(failure)
+                : Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)({ addresses: [] }).pipe(
+                    Effect.orDie,
+                  ),
+          };
+          const result = yield* readCustomerOwnAddressBook(scope).pipe(
+            Effect.provideService(ReadRuntime, runtime),
+            Effect.provideService(
+              Logger.CurrentLoggers,
+              new Set([
+                Logger.make((options) => {
+                  logs.push(JSON.stringify(Logger.formatStructured.log(options)));
+                }),
+              ]),
+            ),
+            Effect.result,
+          );
+          expect(Result.isFailure(result)).toBe(true);
+          if (Result.isFailure(result)) {
+            expect(result.failure).toBe(failure);
+          }
+          expect(logs).toHaveLength(1);
+          const logged = logs.join('\n');
+          expect(logged).toContain(`"addressBookPhase":"${diagnostic.phase}"`);
+          expect(logged).toContain(`"authenticationReason":"${diagnostic.category}"`);
+          expect(logged).toContain('OperationAuthenticationRequired');
+          for (const privateValue of [diagnostic.reason, 'private-authorization-value', 'private-session-reference']) {
+            expect(logged).not.toContain(privateValue);
+          }
+        }),
+    );
+  });
 }
 
-it.effect('reads only the admitted customer profile under the customer principal, preserving every address field', () =>
-  Effect.gen(function* ownAddressBook() {
-    const calls: { readonly input: unknown; readonly principal: unknown; readonly readKey: string }[] = [];
-    const runtime: ReadRuntimeService = {
-      runRead: (input) => {
-        calls.push({ input: input.input, principal: input.principal, readKey: input.registration.descriptor.readKey });
-        const result = input.registration.descriptor.readKey.endsWith('saved-address-list')
-          ? { addresses: [address] }
-          : { defaults };
-        return Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)(result).pipe(Effect.orDie);
-      },
-    };
-    const result = yield* readCustomerOwnAddressBook(scope).pipe(Effect.provideService(ReadRuntime, runtime));
-    expect(result).toEqual({ addresses: [address], defaults });
-    expect(calls.map((call) => call.readKey)).toEqual([
-      'commerce.customer-context.api.saved-address-list',
-      'commerce.customer-context.api.saved-address-defaults',
-    ]);
-    for (const call of calls) {
-      expect(call.input).toEqual({ profile });
-      expect(call.principal).toMatchObject({
-        authBindingId,
-        authContextRef: scope.sessionRef,
-        authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-        authMethod: 'session',
-        legalEntityId,
-        principalId,
-        tenantId,
-      });
-      expect(call.principal).not.toEqual(scope.workloadPrincipal);
-    }
-  }).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+it.layer(commercePortalAuthPlatformCryptoLive)((suite) => {
+  suite.effect(
+    'reads only the admitted customer profile under the customer principal, preserving every address field',
+    () =>
+      Effect.gen(function* ownAddressBook() {
+        const calls: { readonly input: unknown; readonly principal: unknown; readonly readKey: string }[] = [];
+        const runtime: ReadRuntimeService = {
+          runRead: (input) => {
+            calls.push({
+              input: input.input,
+              principal: input.principal,
+              readKey: input.registration.descriptor.readKey,
+            });
+            const result = input.registration.descriptor.readKey.endsWith('saved-address-list')
+              ? { addresses: [address] }
+              : { defaults };
+            return Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)(result).pipe(Effect.orDie);
+          },
+        };
+        const result = yield* readCustomerOwnAddressBook(scope).pipe(Effect.provideService(ReadRuntime, runtime));
+        expect(result).toEqual({ addresses: [address], defaults });
+        expect(calls.map((call) => call.readKey)).toEqual([
+          'commerce.customer-context.api.saved-address-list',
+          'commerce.customer-context.api.saved-address-defaults',
+        ]);
+        for (const call of calls) {
+          expect(call.input).toEqual({ profile });
+          expect(call.principal).toMatchObject({
+            authBindingId,
+            authContextRef: scope.sessionRef,
+            authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+            authMethod: 'session',
+            legalEntityId,
+            principalId,
+            tenantId,
+          });
+          expect(call.principal).not.toEqual(scope.workloadPrincipal);
+        }
+      }),
+  );
+});
 
 const otherProfile = {
   ...profile,
@@ -238,85 +249,93 @@ for (const fixture of [
     name: 'a Party-backed address for a different Party',
   },
 ]) {
-  it.effect(`does not release ${fixture.name}`, () =>
-    Effect.gen(function* invalidAddressProjection() {
+  it.layer(commercePortalAuthPlatformCryptoLive)((suite) => {
+    suite.effect(`does not release ${fixture.name}`, () =>
+      Effect.gen(function* invalidAddressProjection() {
+        const runtime: ReadRuntimeService = {
+          runRead: (input) =>
+            Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)(
+              input.registration.descriptor.readKey.endsWith('saved-address-list')
+                ? { addresses: fixture.addresses }
+                : { defaults: fixture.defaults },
+            ).pipe(
+              Effect.mapError(
+                () =>
+                  new ReadResultValidationError({
+                    code: 'read_result_invalid',
+                    reason: 'Invalid owner fixture',
+                  }),
+              ),
+            ),
+        };
+        const result = yield* Effect.result(
+          readCustomerOwnAddressBook(scope).pipe(Effect.provideService(ReadRuntime, runtime)),
+        );
+        expect(Result.isFailure(result)).toBe(true);
+      }),
+    );
+  });
+}
+
+it.layer(commercePortalAuthPlatformCryptoLive)((suite) => {
+  suite.effect('retains Party-backed source references without inventing postal address fields', () =>
+    Effect.gen(function* partyBackedAddress() {
+      const backed = {
+        ...address,
+        origin: {
+          contactPointRef: {
+            moduleId: 'party.registry',
+            resourceId: '00000000-0000-4000-8000-000000000098',
+            resourceType: 'party.registry.party-contact-point',
+            tenantId,
+          },
+          kind: 'PARTY_BACKED',
+          partyRef: { moduleId: 'party.registry', resourceId: partyId, resourceType: 'party.registry.party', tenantId },
+          sourceRevision: 1,
+        },
+      };
       const runtime: ReadRuntimeService = {
         runRead: (input) =>
           Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)(
             input.registration.descriptor.readKey.endsWith('saved-address-list')
-              ? { addresses: fixture.addresses }
-              : { defaults: fixture.defaults },
-          ).pipe(
-            Effect.mapError(
-              () =>
-                new ReadResultValidationError({
-                  code: 'read_result_invalid',
-                  reason: 'Invalid owner fixture',
-                }),
-            ),
-          ),
+              ? { addresses: [backed] }
+              : { defaults },
+          ).pipe(Effect.orDie),
       };
+      const result = yield* readCustomerOwnAddressBook(scope).pipe(Effect.provideService(ReadRuntime, runtime));
+      expect(result.addresses).toEqual([backed]);
+    }),
+  );
+
+  suite.effect('does not convert an unavailable owner read to an empty successful address book', () =>
+    Effect.gen(function* unavailableOwner() {
+      const failure = new ReadResultValidationError({ code: 'read_result_invalid', reason: 'Unavailable projection' });
+      const runtime: ReadRuntimeService = { runRead: () => Effect.fail(failure) };
       const result = yield* Effect.result(
         readCustomerOwnAddressBook(scope).pipe(Effect.provideService(ReadRuntime, runtime)),
       );
-      expect(Result.isFailure(result)).toBe(true);
-    }).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
+      expect(Result.isFailure(result) && result.failure).toEqual(failure);
+    }),
   );
-}
 
-it.effect('retains Party-backed source references without inventing postal address fields', () =>
-  Effect.gen(function* partyBackedAddress() {
-    const backed = {
-      ...address,
-      origin: {
-        contactPointRef: {
-          moduleId: 'party.registry',
-          resourceId: '00000000-0000-4000-8000-000000000098',
-          resourceType: 'party.registry.party-contact-point',
-          tenantId,
-        },
-        kind: 'PARTY_BACKED',
-        partyRef: { moduleId: 'party.registry', resourceId: partyId, resourceType: 'party.registry.party', tenantId },
-        sourceRevision: 1,
-      },
-    };
-    const runtime: ReadRuntimeService = {
-      runRead: (input) =>
-        Schema.decodeUnknownEffect(input.registration.descriptor.resultSchema)(
-          input.registration.descriptor.readKey.endsWith('saved-address-list') ? { addresses: [backed] } : { defaults },
-        ).pipe(Effect.orDie),
-    };
-    const result = yield* readCustomerOwnAddressBook(scope).pipe(Effect.provideService(ReadRuntime, runtime));
-    expect(result.addresses).toEqual([backed]);
-  }).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
-
-it.effect('does not convert an unavailable owner read to an empty successful address book', () =>
-  Effect.gen(function* unavailableOwner() {
-    const failure = new ReadResultValidationError({ code: 'read_result_invalid', reason: 'Unavailable projection' });
-    const runtime: ReadRuntimeService = { runRead: () => Effect.fail(failure) };
-    const result = yield* Effect.result(
-      readCustomerOwnAddressBook(scope).pipe(Effect.provideService(ReadRuntime, runtime)),
-    );
-    expect(Result.isFailure(result) && result.failure).toEqual(failure);
-  }).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
-
-it.effect('fails closed before any read if the admitted workload tenant differs from the derived target tenant', () =>
-  Effect.gen(function* crossTenantScope() {
-    const calls: unknown[] = [];
-    const runtime: ReadRuntimeService = {
-      runRead: (input) => {
-        calls.push(input);
-        return Effect.die('A rejected subject must not reach the read runtime');
-      },
-    };
-    const result = yield* Effect.result(
-      readCustomerOwnAddressBook({ ...scope, tenantId: '00000000-0000-4000-8000-000000000099' }).pipe(
-        Effect.provideService(ReadRuntime, runtime),
-      ),
-    );
-    expect(Result.isFailure(result)).toBe(true);
-    expect(calls).toEqual([]);
-  }).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+  suite.effect(
+    'fails closed before any read if the admitted workload tenant differs from the derived target tenant',
+    () =>
+      Effect.gen(function* crossTenantScope() {
+        const calls: unknown[] = [];
+        const runtime: ReadRuntimeService = {
+          runRead: (input) => {
+            calls.push(input);
+            return Effect.die('A rejected subject must not reach the read runtime');
+          },
+        };
+        const result = yield* Effect.result(
+          readCustomerOwnAddressBook({ ...scope, tenantId: '00000000-0000-4000-8000-000000000099' }).pipe(
+            Effect.provideService(ReadRuntime, runtime),
+          ),
+        );
+        expect(Result.isFailure(result)).toBe(true);
+        expect(calls).toEqual([]);
+      }),
+  );
+});

@@ -3,7 +3,7 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import type { CoreSearchStaffEntryWriteInput } from '@app/core-runtime/search/foundation/contracts';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
   productLocalizedFacts,
@@ -31,9 +31,9 @@ const scope = {
   correlationId: 'product-create-test',
 };
 
-describe('Product create initial Variant history', () => {
+it.layer(NodeCrypto.layer)('Product create initial Variant history', (suite) => {
   for (const reason of [undefined, 'Initial catalog record']) {
-    it.effect(
+    suite.effect(
       `appends matching Product and WIP Variant history with ${reason === undefined ? 'absent' : 'real'} reason`,
       () =>
         Effect.gen(function* createInitialVariantRevisionCase() {
@@ -109,7 +109,7 @@ describe('Product create initial Variant history', () => {
             tenantId,
             variantId,
           });
-        }).pipe(Effect.provide(NodeCrypto.layer)),
+        }),
     );
   }
 });

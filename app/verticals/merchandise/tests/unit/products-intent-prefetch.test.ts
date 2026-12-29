@@ -14,7 +14,7 @@ import {
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { DataTable } from '@techsio/ui-kit/organisms/data-table';
 import type { ColumnDef, TanstackTable } from '@techsio/ui-kit/organisms/data-table';
-import { Deferred, Effect, Option, Schema } from 'effect';
+import { Deferred, Effect, Layer, Option, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { act, createElement, useState } from 'react';
@@ -215,6 +215,7 @@ afterEach(() => {
 
 it.live('pointing at a stale row reads its detail once, so the product opens without a loading state', () =>
   Effect.gen(function* pointThenOpen() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* staleList;
 
@@ -234,5 +235,5 @@ it.live('pointing at a stale row reads its detail once, so the product opens wit
     expect(opened).not.toContain('loading');
     expect(opened.at(-1)).toBe('ready');
     expect(detailReads()).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );

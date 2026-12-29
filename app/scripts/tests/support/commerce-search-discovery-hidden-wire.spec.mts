@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { Effect, Match, Schema } from 'effect';
-import { HttpClient, HttpClientResponse } from 'effect/http';
+import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
 
 import { makeStorefrontProblem } from '../../../packages/commerce-storefront-api-contracts/src/problems.ts';
@@ -78,7 +78,7 @@ export const hiddenPairClient = (
     ) {
       return response;
     }
-    const answer = Schema.decodeUnknownSync(
+    const answer = yield* Schema.decodeUnknownEffect(
       Schema.Struct({
         categories: Schema.JsonObject,
         content: Schema.JsonObject,
@@ -132,7 +132,7 @@ export const hiddenPairClient = (
       const headers = new Headers({ 'cache-control': 'no-store', 'x-correlation-id': id });
       calls.push(url.pathname);
       const active = changed() ? fault : '';
-      const question = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(
+      const question = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.JsonObject))(
         Match.value(request.body).pipe(
           Match.tag('Uint8Array', (encoded) => new TextDecoder().decode(encoded.body)),
           Match.orElse(() => ''),
@@ -155,6 +155,12 @@ export const hiddenPairClient = (
         );
       }
       return HttpClientResponse.fromWeb(request, Response.json(listingReply(step, active, headers), { headers }));
-    }),
+    }).pipe(
+      Effect.mapError((cause) =>
+        HttpClientError.isHttpClientError(cause)
+          ? cause
+          : new HttpClientError.HttpClientError({ reason: new HttpClientError.EncodeError({ cause, request }) }),
+      ),
+    ),
   );
 };

@@ -349,10 +349,10 @@ const expectConflict = (result: Result.Result<unknown, unknown>) => {
   }
 };
 
-it.live(
-  'rejects a new Decision after a real unchanged request-row lock waits across expiry',
-  () =>
-    Effect.scoped(
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'rejects a new Decision after a real unchanged request-row lock waits across expiry',
+    () =>
       Effect.gen(function* postLockExpiry() {
         const current = yield* scenario();
         const before = yield* current.readState();
@@ -404,14 +404,12 @@ it.live(
         ]);
         yield* current.assertSourceJournalUnchanged();
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live(
-  'commits a pre-expiry Decision and recovers its exact immutable result after expiry',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'commits a pre-expiry Decision and recovers its exact immutable result after expiry',
+    () =>
       Effect.gen(function* recoverCommittedDecision() {
         const current = yield* scenario();
         const first = yield* current.decide();
@@ -431,14 +429,12 @@ it.live(
         expect(yield* current.readState()).toEqual(committed);
         yield* current.assertSourceJournalUnchanged();
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live(
-  'retains serialized CAS, exact proposal/scope guards and atomic owner rollback',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'retains serialized CAS, exact proposal/scope guards and atomic owner rollback',
+    () =>
       Effect.gen(function* guardedDecision() {
         const current = yield* scenario({ ttlMilliseconds: 30_000 });
         const before = yield* current.readState();
@@ -471,14 +467,12 @@ it.live(
         expect(committed.requests[0]?.status).toBe('APPROVED');
         yield* current.assertSourceJournalUnchanged();
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live(
-  'preserves successive levels and derives the actor from the trusted owner scope',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'preserves successive levels and derives the actor from the trusted owner scope',
+    () =>
       Effect.gen(function* multipleLevels() {
         const current = yield* scenario({ ttlMilliseconds: 30_000, twoLevels: true });
         const first = yield* current.decide({ actor: { principalId: randomUUID(), tenantId: randomUUID() } });
@@ -495,14 +489,12 @@ it.live(
         expect((yield* current.readState()).decisions).toHaveLength(2);
         yield* current.assertSourceJournalUnchanged();
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live(
-  'keeps a wrong Current route approver denied without writing a Decision',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'keeps a wrong Current route approver denied without writing a Decision',
+    () =>
       Effect.gen(function* wrongRouteApprover() {
         const current = yield* scenario({ ttlMilliseconds: 30_000, wrongApprover: true });
         const before = yield* current.readState();
@@ -513,14 +505,12 @@ it.live(
         expect(yield* current.readState()).toEqual(before);
         yield* current.assertSourceJournalUnchanged();
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live(
-  'refuses a different authorized Decision after an unrelated Action holds the actual Core tenant lock across expiry',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'refuses a different authorized Decision after an unrelated Action holds the actual Core tenant lock across expiry',
+    () =>
       Effect.gen(function* tenantSerializationExpiry() {
         // A long initial window keeps request setup independent of the expiry race; the test then
         // moves both rows to one server-clock deadline once they exist.
@@ -587,14 +577,12 @@ it.live(
         expect(yield* current.readState()).toEqual(before);
         yield* current.assertSourceJournalUnchanged();
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live(
-  'retains pre-expiry return and reject transitions on their exact immutable proposal lineages',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'retains pre-expiry return and reject transitions on their exact immutable proposal lineages',
+    () =>
       Effect.gen(function* terminalDecisionControls() {
         const current = yield* scenario({ ttlMilliseconds: 30_000 });
         const returned = yield* current.decide({ decision: 'RETURN', reason: 'Native pre-expiry return control' });
@@ -612,6 +600,6 @@ it.live(
         );
         yield* current.assertSourceJournalUnchanged();
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
+});

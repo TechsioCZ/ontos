@@ -43,25 +43,21 @@ const sources = [
   ...PARTY_MIGRATION_MANIFESTS.map((manifest) => ({ manifest, owner: 'party' as const })),
 ] as const;
 
-for (const { manifest, owner } of sources) {
-  it.live(
-    `checks ${manifest.history} in process and through the installed Drizzle CLI without a database`,
-    Effect.fn(
-      function* nativeOwnerCheck() {
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  for (const { manifest, owner } of sources) {
+    suite.effect(
+      `checks ${manifest.history} in process and through the installed Drizzle CLI without a database`,
+      Effect.fn(function* nativeOwnerCheck() {
         yield* checkOwnerSnapshot(owner, manifest);
         const result = runSnapshotCheck(owner, manifest.folder);
         expect(result.status, result.detail).toBe(0);
-      },
-      Effect.scoped,
-      Effect.provide(NodeServices.layer),
-    ),
-  );
-}
+      }),
+    );
+  }
 
-it.live(
-  'still rejects an invalid snapshot through the native owner CLI',
-  Effect.fn(
-    function* invalidSnapshotControl() {
+  suite.effect(
+    'still rejects an invalid snapshot through the native owner CLI',
+    Effect.fn(function* invalidSnapshotControl() {
       const fs = yield* FileSystem.FileSystem;
       const folder = yield* fs.makeTempDirectoryScoped({ prefix: 'ontos-invalid-migration-snapshot-' });
       const snapshot = path.join(folder, '20261027000000_invalid');
@@ -72,16 +68,12 @@ it.live(
       expect(refused.reason).toContain('drizzle-kit check');
       const result = runSnapshotCheck('core', folder);
       expect(result.status, result.detail).not.toBe(0);
-    },
-    Effect.scoped,
-    Effect.provide(NodeServices.layer),
-  ),
-);
+    }),
+  );
 
-it.live(
-  'runs the native owner check in a reduced artifact without disabling pnpm workspace verification',
-  Effect.fn(
-    function* reducedWorkspaceControl() {
+  suite.effect(
+    'runs the native owner check in a reduced artifact without disabling pnpm workspace verification',
+    Effect.fn(function* reducedWorkspaceControl() {
       const fs = yield* FileSystem.FileSystem;
       const folder = yield* fs.makeTempDirectoryScoped({ prefix: 'ontos-migrator-workspace-' });
       const workspace = path.join(folder, 'source');
@@ -117,8 +109,6 @@ it.live(
 
       const result = runSnapshotCheck('core', CORE_MIGRATION_MANIFEST.folder, artifact);
       expect(result.status, result.detail).toBe(0);
-    },
-    Effect.scoped,
-    Effect.provide(NodeServices.layer),
-  ),
-);
+    }),
+  );
+});

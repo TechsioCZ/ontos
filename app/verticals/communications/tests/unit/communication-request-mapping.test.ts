@@ -1,7 +1,6 @@
 import { CommunicationRequestSchema } from '@app/communications-contracts/communication-request';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Schema } from 'effect';
-import type { Digest } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 
 import { SubmitCommunicationRequestPayloadSchema } from '../../shared/communication-intake.ts';
@@ -26,8 +25,6 @@ import {
 import { binding } from './support/recipient-fixtures.ts';
 
 const decodeFixture = Schema.decodeUnknownSync(CommunicationRequestSchema, { onExcessProperty: 'error' });
-const withCrypto = <Value>(effect: Effect.Effect<Value, never, Digest.Digest>) =>
-  effect.pipe(Effect.provide(NodeCrypto.layer));
 
 describe('The published Communication Request maps onto the domain decision without a second copy (#1401)', () => {
   it.effect(
@@ -65,7 +62,7 @@ describe('The published Communication Request maps onto the domain decision with
   });
 });
 
-describe('Request identity and fingerprint (I-02, I-04)', () => {
+it.layer(NodeCrypto.layer)('Request identity and fingerprint (I-02, I-04)', (suite) => {
   it('derives the identity from exactly source owner, Tenant and scope, purpose, occurrence and revision', () => {
     const base = communicationRequest({ bindings: [originalRecipient('customer-1')] });
     const identity = requestIdentityKeyOf(base);
@@ -94,40 +91,39 @@ describe('Request identity and fingerprint (I-02, I-04)', () => {
     expect(requestIdentityKeyOf(one)).toBe(requestIdentityKeyOf(other));
   });
 
-  it.effect('gives equal meaning the same fingerprint whatever the order or the trace id', () =>
-    withCrypto(
-      Effect.gen(function* equalMeaning() {
-        const first = communicationRequest({
-          bindings: [originalRecipient('customer-1'), originalRecipient('customer-2')],
-          safeReferences: [
-            { key: 'order', resourceId: 'order-1' },
-            { key: 'invoice', resourceId: 'invoice-1' },
-          ],
-        });
-        const reordered = communicationRequest({
-          bindings: [originalRecipient('customer-2'), originalRecipient('customer-1')],
-          safeReferences: [
-            { key: 'invoice', resourceId: 'invoice-1' },
-            { key: 'order', resourceId: 'order-1' },
-          ],
-        });
-        const traced = communicationRequest({
-          bindings: [originalRecipient('customer-1'), originalRecipient('customer-2')],
-          correlationId: 'another-trace',
-          safeReferences: [
-            { key: 'order', resourceId: 'order-1' },
-            { key: 'invoice', resourceId: 'invoice-1' },
-          ],
-        });
-        const fingerprint = yield* requestFingerprintOf(first);
-        expect(yield* requestFingerprintOf(reordered)).toBe(fingerprint);
-        expect(yield* requestFingerprintOf(traced)).toBe(fingerprint);
-      }),
-    ),
+  suite.effect('gives equal meaning the same fingerprint whatever the order or the trace id', () =>
+    Effect.gen(function* equalMeaning() {
+      const first = communicationRequest({
+        bindings: [originalRecipient('customer-1'), originalRecipient('customer-2')],
+        safeReferences: [
+          { key: 'order', resourceId: 'order-1' },
+          { key: 'invoice', resourceId: 'invoice-1' },
+        ],
+      });
+      const reordered = communicationRequest({
+        bindings: [originalRecipient('customer-2'), originalRecipient('customer-1')],
+        safeReferences: [
+          { key: 'invoice', resourceId: 'invoice-1' },
+          { key: 'order', resourceId: 'order-1' },
+        ],
+      });
+      const traced = communicationRequest({
+        bindings: [originalRecipient('customer-1'), originalRecipient('customer-2')],
+        correlationId: 'another-trace',
+        safeReferences: [
+          { key: 'order', resourceId: 'order-1' },
+          { key: 'invoice', resourceId: 'invoice-1' },
+        ],
+      });
+      const fingerprint = yield* requestFingerprintOf(first);
+      expect(yield* requestFingerprintOf(reordered)).toBe(fingerprint);
+      expect(yield* requestFingerprintOf(traced)).toBe(fingerprint);
+    }),
   );
 
-  it.effect('changes the fingerprint for another recipient, purpose, source value, reference or idempotency key', () =>
-    withCrypto(
+  suite.effect(
+    'changes the fingerprint for another recipient, purpose, source value, reference or idempotency key',
+    () =>
       Effect.gen(function* changedMeaning() {
         const base = communicationRequest({ bindings: [originalRecipient('customer-1')] });
         const fingerprint = yield* requestFingerprintOf(base);
@@ -144,10 +140,9 @@ describe('Request identity and fingerprint (I-02, I-04)', () => {
           expect(yield* requestFingerprintOf(changed)).not.toBe(fingerprint);
         }
       }),
-    ),
   );
 
-  it.effect('canonicalizes object keys, so equal values always have equal text', () =>
+  suite.effect('canonicalizes object keys, so equal values always have equal text', () =>
     Effect.gen(function* canonical() {
       expect(yield* canonicalJson({ a: { c: null, d: [2, 1] }, b: 1 })).toBe(
         yield* canonicalJson({ a: { c: null, d: [2, 1] }, b: 1 }),
@@ -158,16 +153,14 @@ describe('Request identity and fingerprint (I-02, I-04)', () => {
     }),
   );
 
-  it.effect('derives every durable id from its identity text: stable, well-formed and namespaced', () =>
-    withCrypto(
-      Effect.gen(function* ids() {
-        const one = yield* deterministicUuid('communications.request', 'identity-1');
-        expect(one).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
-        expect(yield* deterministicUuid('communications.request', 'identity-1')).toBe(one);
-        expect(yield* deterministicUuid('communications.decision', 'identity-1')).not.toBe(one);
-        expect(yield* deterministicUuid('communications.request', 'identity-2')).not.toBe(one);
-      }),
-    ),
+  suite.effect('derives every durable id from its identity text: stable, well-formed and namespaced', () =>
+    Effect.gen(function* ids() {
+      const one = yield* deterministicUuid('communications.request', 'identity-1');
+      expect(one).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+      expect(yield* deterministicUuid('communications.request', 'identity-1')).toBe(one);
+      expect(yield* deterministicUuid('communications.decision', 'identity-1')).not.toBe(one);
+      expect(yield* deterministicUuid('communications.request', 'identity-2')).not.toBe(one);
+    }),
   );
 
   it('names a Message Intent by its REQUEST identity (source, scope, purpose, occurrence) plus type, slot and FULL recipient', () => {

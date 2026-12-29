@@ -233,7 +233,7 @@ export const applyQuantityProfileCurrentMigrations = Effect.fn('QuantityProfileA
       new URL('../../drizzle/20261019224858_quantity_profile_admission/migration.sql', import.meta.url).pathname,
     );
     const client = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) }).pipe(
-      Effect.provide(Reactivity.layer),
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
     );
     const admin = yield* makeWithDefaults({ relations: commerceCustomerContextRelations }).pipe(
       Effect.provideService(PgClient.PgClient, client),

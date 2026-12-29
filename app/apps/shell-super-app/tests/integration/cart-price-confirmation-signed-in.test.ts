@@ -57,8 +57,6 @@ const composed = {
   makeShellAuthenticationApiRuntime,
 };
 
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
-
 const ReadSchema = Schema.Struct({
   amounts: Schema.optionalKey(Schema.Struct({ termsRef: Schema.String, total: Schema.String })),
   readiness: Schema.optionalKey(
@@ -240,7 +238,7 @@ const retail = withAccessAdminCase((accessCase: AccessAdminCase) =>
         world,
       };
       yield* reconfirmation(holder, purchase);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -273,26 +271,26 @@ const buyer = withAccessAdminCase((accessCase: AccessAdminCase) =>
         world,
       };
       yield* reconfirmation(holder, purchase);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'the composed Price Reconfirmation proofs, signed-in holders',
-  (suite) => {
-    describe('Retail Customer', () => {
-      suite.effect(
-        'holds a changed price back until the exact terms are confirmed, up and down, and refuses stale terms as the typed 412',
-        () => retail,
-        1_800_000,
-      );
-    });
-    describe('Counterparty Buyer', () => {
-      suite.effect(
-        'holds a changed price back until the exact terms are confirmed, up and down, and refuses stale terms as the typed 412',
-        () => buyer,
-        1_800_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('the composed Price Reconfirmation proofs, signed-in holders', (suite) => {
+  describe('Retail Customer', () => {
+    suite.effect(
+      'holds a changed price back until the exact terms are confirmed, up and down, and refuses stale terms as the typed 412',
+      () => retail,
+      1_800_000,
+    );
+  });
+  describe('Counterparty Buyer', () => {
+    suite.effect(
+      'holds a changed price back until the exact terms are confirmed, up and down, and refuses stale terms as the typed 412',
+      () => buyer,
+      1_800_000,
+    );
+  });
+});

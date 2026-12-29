@@ -6,7 +6,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import { ReadHandlerNotFound, ReadPermissionDenied } from '@app/core-runtime';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import { expect, it } from 'effect-rstest';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
 
 import { mapInventoryReservationDetailDomainError } from '../../api/inventory-reservation-detail-read-server.ts';
 import { mapReservationConfirmationVerificationDomainError } from '../../api/reservation-confirmation-verification-read-server.ts';
@@ -244,7 +244,7 @@ it('decides both reads through their own declarations, with no legacy permission
 it.effect('reads the exact Reservation with bounded evidence and returns typed not found', () =>
   Effect.gen(function* readReservation() {
     const reservation = yield* makeReservation();
-    const input = Schema.decodeUnknownSync(InventoryReservationDetailRequestSchema)({ reservationRef });
+    const input = yield* Schema.decodeUnknownEffect(InventoryReservationDetailRequestSchema)({ reservationRef });
     const found = yield* readInventoryReservationDetail(input, {
       readKey: inventoryReservationDetailRead.descriptor.readKey,
       scope,
@@ -261,43 +261,48 @@ it.effect('reads the exact Reservation with bounded evidence and returns typed n
   }),
 );
 
-it.effect('denies the exact Inventory Resource before owner persistence and records the denial', () =>
-  Effect.gen(function* denyBeforeOwnerPersistence() {
-    const gate = makeTestBoundAccessGate();
-    const harness = yield* makeReadTestHarness({
-      accessDecision: gate.bound,
-      executeOwnerQuery: () => Effect.die('Denied reads must not access owner persistence'),
-      operationTime: new Date(issuedAt),
-      ownerAuthorizationDecision: 'allowed',
-      ownerRegistration: inventoryRegistration,
-      scope,
-    });
-    const input = Schema.decodeUnknownSync(InventoryReservationDetailRequestSchema)({ reservationRef });
-    const failure = yield* harness.runtime
-      .runRead({
-        input,
-        principal,
-        registration: inventoryReservationDetailRead,
-        transport: { correlationId: scope.correlationId },
-      })
-      .pipe(Effect.provide(harness.layer), Effect.provideService(AccessDecisionGate, gate.accessDecision), Effect.flip);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('denies the exact Inventory Resource before owner persistence and records the denial', () =>
+    Effect.gen(function* denyBeforeOwnerPersistence() {
+      const gate = makeTestBoundAccessGate();
+      const harness = yield* makeReadTestHarness({
+        accessDecision: gate.bound,
+        executeOwnerQuery: () => Effect.die('Denied reads must not access owner persistence'),
+        operationTime: new Date(issuedAt),
+        ownerAuthorizationDecision: 'allowed',
+        ownerRegistration: inventoryRegistration,
+        scope,
+      });
+      const input = yield* Schema.decodeUnknownEffect(InventoryReservationDetailRequestSchema)({ reservationRef });
+      const services = yield* Layer.build(harness.layer).pipe(
+        Effect.provideService(AccessDecisionGate, gate.accessDecision),
+      );
+      const failure = yield* harness.runtime
+        .runRead({
+          input,
+          principal,
+          registration: inventoryReservationDetailRead,
+          transport: { correlationId: scope.correlationId },
+        })
+        .pipe(Effect.provideContext(services), Effect.flip);
 
-    expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
-    expect(gate.accessDecision.askedDecisions[0]?.carrier.accessDeclaration?.key).toBe(
-      'commerce.inventory.inventory-reservation.read',
-    );
-    const { evidenceWrites, ownerQueries, stages } = harness.snapshot();
-    expect(ownerQueries).toEqual([]);
-    expect(evidenceWrites).toBe(1);
-    expect(stages).toEqual(['input_decoded', 'scope_validated', 'module_state_checked', 'permission_checked']);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+      expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
+      expect(gate.accessDecision.askedDecisions[0]?.carrier.accessDeclaration?.key).toBe(
+        'commerce.inventory.inventory-reservation.read',
+      );
+      const { evidenceWrites, ownerQueries, stages } = harness.snapshot();
+      expect(ownerQueries).toEqual([]);
+      expect(evidenceWrites).toBe(1);
+      expect(stages).toEqual(['input_decoded', 'scope_validated', 'module_state_checked', 'permission_checked']);
+    }),
+  );
+});
 
 it.effect('verifies the exact Confirmation, Reservation, and Attempt while preserving current health and history', () =>
   Effect.gen(function* verifyConfirmation() {
     const reservation = yield* makeReservation();
     const confirmation = confirmationFor(reservation);
-    const input = Schema.decodeUnknownSync(ReservationConfirmationVerificationRequestSchema)({
+    const input = yield* Schema.decodeUnknownEffect(ReservationConfirmationVerificationRequestSchema)({
       attemptId,
       confirmationRef: confirmation.ref,
       evaluatedAt: '2026-09-24T10:05:00.000Z',
@@ -312,7 +317,7 @@ it.effect('verifies the exact Confirmation, Reservation, and Attempt while prese
       },
     });
     const mismatch = yield* verifyReservationConfirmation(
-      Schema.decodeUnknownSync(ReservationConfirmationVerificationRequestSchema)({
+      yield* Schema.decodeUnknownEffect(ReservationConfirmationVerificationRequestSchema)({
         ...input,
         attemptId: 'attempt-checkout-other',
       }),

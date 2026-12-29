@@ -10,7 +10,7 @@ const sellerId = '22222222-2222-4222-8222-222222222222';
 const shellOrigin = 'https://shell.example.test';
 const registry = 'storefront-registry';
 const readerKey = 'test-reader';
-const keyConfig = ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_OPERATOR_API_KEY: 'test-operator' }));
+const keyConfig = ConfigProvider.fromUnknown({ ONTOS_OPERATOR_API_KEY: 'test-operator' });
 it.effect('keeps Registry publication reads on the same release, with no operator retry after reader refusal', () =>
   Effect.gen(function* session() {
     const revision = 'a'.repeat(64);
@@ -55,7 +55,9 @@ it.effect('keeps Registry publication reads on the same release, with no operato
         }),
       );
     };
-    const issue = yield* operatorSession({ sellerId, shellOrigin, tenantId }).pipe(Effect.provide(keyConfig));
+    const issue = yield* operatorSession({ sellerId, shellOrigin, tenantId }).pipe(
+      Effect.provideService(ConfigProvider.ConfigProvider, keyConfig),
+    );
     const reader = issue(registry, 'tenant', Redacted.make(readerKey));
     const exchange = Effect.provideService(FetchHttpClient.Fetch, fakeFetch);
     yield* issue('inventory').pipe(exchange);

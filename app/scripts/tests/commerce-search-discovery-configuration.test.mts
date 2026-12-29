@@ -1,7 +1,7 @@
 import { SecureRandom } from 'effect/crypto';
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Redacted } from 'effect';
+import { Effect, Layer, Redacted } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -42,100 +42,99 @@ const metricOptions = {
   allowedSorts: ['RELEVANCE', 'TITLE_ASC', 'TITLE_DESC', 'PRICE_ASC', 'PRICE_DESC'],
   facetSelections: [{ enabled: true, key: { kind: 'PRICE' } }],
 } as const;
-describe('Maximum query policy and default restoration', () => {
-  it.effect('publishes two fresh query-only drafts before products-only', () =>
-    Effect.gen(function* verifyMaximum() {
-      const { calls, run } = exercise();
-      yield* run;
-      const common = {
-        autocompleteEnabled: true,
-        fullSearch: { categories: true, content: true, products: true },
-        morphologyEnabled: true,
-        semanticEnabled: false,
-        synonymsEnabled: true,
-        tierOrder: ['exact_title', 'direct', 'morphology', 'synonym', 'typo', 'historical_code', 'semantic_only'],
-        typoBudgets: { long: 2, medium: 1 },
-        typoEnabled: true,
-        wordPrefixEnabled: true,
-      };
-      for (const [generation, id, validation, options] of [
-        [
-          0,
-          maximumRevisionId,
-          maximumValidationId,
-          {
-            ...common,
-            autocompleteLimits: { categories: 24, content: 24, products: 24 },
-            classWeights: { A: 1000, B: 1000, C: 1000, D: 1000 },
-            priceAvailabilityPolicy: 'MATCHING_SELECTIONS',
-            variantPolicy: 'BROAD_PRODUCT',
+it.layer(Layer.merge(discoveryOwnerActionLayer, SecureRandom.layerWebCrypto))(
+  'Maximum query policy and default restoration',
+  (suite) => {
+    suite.effect('publishes two fresh query-only drafts before products-only', () =>
+      Effect.gen(function* verifyMaximum() {
+        const { calls, run } = exercise();
+        yield* run;
+        const common = {
+          autocompleteEnabled: true,
+          fullSearch: { categories: true, content: true, products: true },
+          morphologyEnabled: true,
+          semanticEnabled: false,
+          synonymsEnabled: true,
+          tierOrder: ['exact_title', 'direct', 'morphology', 'synonym', 'typo', 'historical_code', 'semantic_only'],
+          typoBudgets: { long: 2, medium: 1 },
+          typoEnabled: true,
+          wordPrefixEnabled: true,
+        };
+        for (const [generation, id, validation, options] of [
+          [
+            0,
+            maximumRevisionId,
+            maximumValidationId,
+            {
+              ...common,
+              autocompleteLimits: { categories: 24, content: 24, products: 24 },
+              classWeights: { A: 1000, B: 1000, C: 1000, D: 1000 },
+              priceAvailabilityPolicy: 'MATCHING_SELECTIONS',
+              variantPolicy: 'BROAD_PRODUCT',
+            },
+          ],
+          [
+            1,
+            restoredRevisionId,
+            restoredValidationId,
+            {
+              ...common,
+              ...metricOptions,
+              autocompleteLimits: { categories: 2, content: 2, products: 5 },
+              classWeights: { A: 1000, B: 400, C: 200, D: 100 },
+              priceAvailabilityPolicy: 'MATCHING_SELECTIONS',
+              variantPolicy: 'STRICT_COMPATIBILITY',
+            },
+          ],
+        ] as const) {
+          const batch = calls.slice(generation * 3, generation * 3 + 3);
+          expect(batch.map(({ url }) => new URL(url).pathname.split('/').at(-1))).toStrictEqual(draftActions);
+          expect(batch.map(({ body }) => body)).toStrictEqual([
+            { expectedDraftVersion: generation, options: [{ ...target, options }], target },
+            { expectedGeneration: generation, revisionId: id, target },
+            {
+              expectedGeneration: generation,
+              operation: { kind: 'ACTIVATE', revisionId: id, validationId: validation },
+              storefrontAppId,
+            },
+          ]);
+        }
+      }),
+    );
+    suite.effect('rejects copied, substituted and out-of-scope activations', () =>
+      Effect.gen(function* verifyBinding() {
+        const projection = `${randomUUID()}:2:4:0`;
+        const { access, groupsProof, maximumProof, restoredProof } = yield* exerciseActivation(projection);
+        const other = yield* exerciseActivation(projection);
+        expect(discoveryMaximumRevision(maximumProof, restoredProof, groupsProof, access)).toMatch(/^[a-f0-9]{64}$/u);
+        for (const [maximum, restored] of [
+          [{ ...maximumProof }, restoredProof],
+          [maximumProof, { ...restoredProof }],
+          [restoredProof, maximumProof],
+          [other.maximumProof, restoredProof],
+          [maximumProof, other.restoredProof],
+        ] as const) {
+          expect(discoveryMaximumRevision(maximum, restored, groupsProof, access)).toBeNull();
+        }
+        expect(discoveryMaximumRevision(maximumProof, restoredProof, other.groupsProof, access)).toBeNull();
+        for (const key of ['tenantId', 'storefrontAppId', 'compositionRevision'] as const) {
+          expect(
+            discoveryMaximumRevision(maximumProof, restoredProof, groupsProof, { ...access, [key]: 'other' }),
+          ).toBeNull();
+        }
+        const mismatch = {
+          ...access,
+          groupsProof: other.groupsProof,
+          ownerBaseUrl: () => {
+            throw new Error('unexpected owner call');
           },
-        ],
-        [
-          1,
-          restoredRevisionId,
-          restoredValidationId,
-          {
-            ...common,
-            ...metricOptions,
-            autocompleteLimits: { categories: 2, content: 2, products: 5 },
-            classWeights: { A: 1000, B: 400, C: 200, D: 100 },
-            priceAvailabilityPolicy: 'MATCHING_SELECTIONS',
-            variantPolicy: 'STRICT_COMPATIBILITY',
-          },
-        ],
-      ] as const) {
-        const batch = calls.slice(generation * 3, generation * 3 + 3);
-        expect(batch.map(({ url }) => new URL(url).pathname.split('/').at(-1))).toStrictEqual(draftActions);
-        expect(batch.map(({ body }) => body)).toStrictEqual([
-          { expectedDraftVersion: generation, options: [{ ...target, options }], target },
-          { expectedGeneration: generation, revisionId: id, target },
-          {
-            expectedGeneration: generation,
-            operation: { kind: 'ACTIVATE', revisionId: id, validationId: validation },
-            storefrontAppId,
-          },
-        ]);
-      }
-    }),
-  );
-  it.effect('rejects copied, substituted and out-of-scope activations', () =>
-    Effect.gen(function* verifyBinding() {
-      const projection = `${randomUUID()}:2:4:0`;
-      const { access, groupsProof, maximumProof, restoredProof } = yield* exerciseActivation(projection);
-      const other = yield* exerciseActivation(projection);
-      expect(discoveryMaximumRevision(maximumProof, restoredProof, groupsProof, access)).toMatch(/^[a-f0-9]{64}$/u);
-      for (const [maximum, restored] of [
-        [{ ...maximumProof }, restoredProof],
-        [maximumProof, { ...restoredProof }],
-        [restoredProof, maximumProof],
-        [other.maximumProof, restoredProof],
-        [maximumProof, other.restoredProof],
-      ] as const) {
-        expect(discoveryMaximumRevision(maximum, restored, groupsProof, access)).toBeNull();
-      }
-      expect(discoveryMaximumRevision(maximumProof, restoredProof, other.groupsProof, access)).toBeNull();
-      for (const key of ['tenantId', 'storefrontAppId', 'compositionRevision'] as const) {
-        expect(
-          discoveryMaximumRevision(maximumProof, restoredProof, groupsProof, { ...access, [key]: 'other' }),
-        ).toBeNull();
-      }
-      const mismatch = {
-        ...access,
-        groupsProof: other.groupsProof,
-        ownerBaseUrl: () => {
-          throw new Error('unexpected owner call');
-        },
-      };
-      yield* Effect.flip(restoreDiscoveryDefaults({ ...mismatch, maximumProof })).pipe(
-        Effect.provide(discoveryOwnerActionLayer),
-      );
-      yield* Effect.flip(activateDiscoveryProductsOnly({ ...mismatch, restoredProof })).pipe(
-        Effect.provide([discoveryOwnerActionLayer, SecureRandom.layerWebCrypto]),
-      );
-    }),
-  );
-});
+        };
+        yield* Effect.flip(restoreDiscoveryDefaults({ ...mismatch, maximumProof }));
+        yield* Effect.flip(activateDiscoveryProductsOnly({ ...mismatch, restoredProof }));
+      }),
+    );
+  },
+);
 
 describe('Products-only discovery configuration', () => {
   it.effect('activates only the fresh validated storefront draft and issues a non-copyable proof', () =>
@@ -374,7 +373,6 @@ const exerciseContent = (override?: { at: number; patch: object; status?: number
     signBuyer: (audience, legalEntity) =>
       Effect.succeed(Redacted.make(`Bearer ${audience}-${String(legalEntity)}-${calls.length}`)),
   }).pipe(
-    Effect.provide(discoveryOwnerActionLayer),
     Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
       const index = calls.length;
       calls.push(new Request(input, init));
@@ -393,8 +391,8 @@ const exerciseContent = (override?: { at: number; patch: object; status?: number
   return { calls, run };
 };
 
-describe('Content title discovery configuration', () => {
-  it.effect(
+it.layer(discoveryOwnerActionLayer)('Content title discovery configuration', (suite) => {
+  suite.effect(
     'refuses Content title off with the Content group on, then disables both and binds the activation to one deployment and storefront',
     () =>
       Effect.gen(function* verifyContent() {
@@ -445,7 +443,7 @@ describe('Content title discovery configuration', () => {
         ]);
       }),
   );
-  it.effect('stops at the first stale, blocked, accepted-unmatchable or mismatched content receipt', () =>
+  suite.effect('stops at the first stale, blocked, accepted-unmatchable or mismatched content receipt', () =>
     Effect.gen(function* rejectContent() {
       for (const [at, patch, status] of [
         [0, { draftVersion: 2 }],

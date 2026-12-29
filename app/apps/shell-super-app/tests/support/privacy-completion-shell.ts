@@ -28,7 +28,7 @@ import {
 import { NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices, NodeSocket } from '@effect/platform-node';
 import { resolveEffectBffModuleHandler } from '@modern-js/bff-effect/effect';
 import { dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
-import { Config, Console, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Config, Console, Context, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { PgClient } from '@effect/sql-pg';
@@ -48,11 +48,11 @@ import { BetterAuthRuntimeLive } from '../../api/auth/better-auth-runtime.ts';
 import { AuthDatabase, BetterAuthNativeAdapterLive, makeAuthDatabase } from '../../api/auth/db/client.ts';
 import { OAuthCredentialsLive } from '../../api/auth/db/oauth-credentials-live.ts';
 import { OAuthEndpointGuardsLive } from '../../api/auth/oauth-server/endpoint-guards.ts';
-import { makeAuthenticationService } from '../../api/auth/service.ts';
+import { AuthenticationService, AuthenticationServiceLive } from '../../api/auth/service.ts';
 import { OAuthConnectionHooksLive } from '../../api/oauth-connections/better-auth-hooks.ts';
 import { OAuthEndpointGuardDataLive } from '../../api/oauth-connections/grant-store.ts';
 import { testAgentConnectionStoreLive } from './shell-authentication.ts';
-import { ApiKeyService, makeApiKeyService } from '../../api/auth/api-key-service.ts';
+import { ApiKeyService, ApiKeyServiceLive } from '../../api/auth/api-key-service.ts';
 import { moduleCredentialReleaseOf } from '../../api/auth/module-credential-attestation.ts';
 import type { ModuleCredentialRelease } from '../../api/auth/module-credential-attestation.ts';
 import { provisionModuleCredentials } from '../../api/auth/module-credential-provisioning.service.ts';
@@ -75,8 +75,10 @@ const partyModule = 'party.registry';
 const partyAppId = 'party-registry';
 
 // Only fixed stage names cross stderr: bootstrap failures may carry private credentials in their causes.
-const startupStage = (stage: 'create-user' | 'creator-bootstrap' | 'fixture-runtime' | 'module-credential' | 'serve') =>
-  Effect.tapCause(() => Console.error(`privacy-completion-shell:${stage}`));
+const startupStage =
+  (stage: 'create-user' | 'creator-bootstrap' | 'fixture-runtime' | 'module-credential' | 'serve') =>
+  <A, E, R>(operation: Effect.Effect<A, E, R>) =>
+    Effect.tapCause(operation, () => Console.error(`privacy-completion-shell:${stage}`));
 
 /** Party Registry's module credential, provisioned through the platform's own program. */
 const partyModuleCredential = Effect.fn('PrivacyCompletionShell.partyModuleCredential')(function* partyModuleCredential(
@@ -102,9 +104,14 @@ const partyModuleCredential = Effect.fn('PrivacyCompletionShell.partyModuleCrede
 const mountShellApiHandler = Effect.fn('PrivacyCompletionShell.mountShellApiHandler')(function* mountShellApiHandler(
   accessGate: Layer.Layer<AccessDecisionGate>,
 ) {
-  const runtime = yield* ShellAuthenticationApiRuntime.pipe(
-    Effect.provide(ShellAuthenticationApiRuntimeLive),
-    Effect.provideService(ShellAuthenticationApiRuntimeConfiguration, [...shellProductionRuntimeArguments, accessGate]),
+  const runtime = Context.get(
+    yield* Layer.build(ShellAuthenticationApiRuntimeLive).pipe(
+      Effect.provideService(ShellAuthenticationApiRuntimeConfiguration, [
+        ...shellProductionRuntimeArguments,
+        accessGate,
+      ]),
+    ),
+    ShellAuthenticationApiRuntime,
   );
   return yield* Effect.acquireRelease(
     Effect.promise(resolveEffectBffModuleHandler.bind(undefined, { default: runtime }, {})).pipe(
@@ -175,7 +182,9 @@ const serve = Effect.scoped(
     const compositionUrl = yield* Config.String('ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL');
     const expectedRevision = yield* Config.String('ONTOS_1258_TEST_REVISION');
     const composition = yield* Effect.gen(function* loadFixtureComposition() {
-      const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
+      const client = HttpClient.filterStatusOk(
+        Context.get(yield* Layer.build(FetchHttpClient.layer), HttpClient.HttpClient),
+      );
       const response = yield* client.get(compositionUrl);
       const snapshot = yield* Schema.decodeUnknownEffect(
         Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema),
@@ -184,7 +193,7 @@ const serve = Effect.scoped(
         return yield* new PrivacyCompletionShellFailure({ reason: 'Fixture composition revision does not match' });
       }
       return yield* validateActiveApplicationCompositionSnapshot(snapshot);
-    }).pipe(Effect.provide(FetchHttpClient.layer));
+    });
     const configuration = yield* loadAuthConfig({ envPath: '/dev/null' });
     const expectedDatabase = yield* Config.String('ONTOS_1258_TEST_DATABASE');
     const expectedUser = yield* Config.String('ONTOS_1258_TEST_RUNTIME');
@@ -276,8 +285,9 @@ const serve = Effect.scoped(
       Layer.provideMerge(oauthAuthentication),
     );
     const authenticationContext = yield* Layer.build(
-      authenticationGuards.pipe(
-        Layer.provideMerge(
+      Layer.merge(AuthenticationServiceLive, ApiKeyServiceLive).pipe(
+        Layer.provide(authenticationGuards),
+        Layer.provide(
           Layer.mergeAll(
             Layer.succeed(AuthConfig, configuration),
             Layer.succeed(AuthDatabase, database),
@@ -286,7 +296,7 @@ const serve = Effect.scoped(
         ),
       ),
     );
-    const authentication = yield* makeAuthenticationService().pipe(Effect.provideContext(authenticationContext));
+    const authentication = Context.get(authenticationContext, AuthenticationService);
     const email = `privacy-completion-${suffix}@example.test`;
     const password = `privacy-completion-${suffix}`;
     const providerSubjectId = yield* authentication
@@ -348,10 +358,7 @@ const serve = Effect.scoped(
     if (resolved.state !== 'authenticated') {
       return yield* new PrivacyCompletionShellFailure({ reason: 'The real fixture staff session did not resolve' });
     }
-    const keys = yield* makeApiKeyService().pipe(
-      Effect.provideService(AuthConfig, configuration),
-      Effect.provideService(AuthDatabase, database),
-    );
+    const keys = Context.get(authenticationContext, ApiKeyService);
     const pending = yield* keys.issue(headers, {
       issuerPrincipalId: resolved.principal.principalId,
       lifecycleOperationId: yield* crypto.uuidV4(),

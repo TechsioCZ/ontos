@@ -90,29 +90,33 @@ const workspace = Effect.gen(function* makeWorkspace() {
   return root;
 });
 
-it.live('finds kept packages and workspace packages that need a left-out package, and nothing else', () =>
-  Effect.gen(function* linkChecks() {
-    const root = yield* workspace;
-    const excluded = yield* excludedStoreDirectories(root, LEFT_OUT);
-    expect([...excluded]).toEqual([OXLINT_STORE]);
-    expect(yield* storeLinkViolations(root, excluded)).toEqual([
-      `uses-oxlint@1.0.0 depends on oxlint (${OXLINT_STORE})`,
-    ]);
-    expect(yield* importerLinkViolations(root, excluded)).toEqual([
-      `verticals/a links oxlint (${OXLINT_STORE}) and it is not a devDependency`,
-    ]);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('finds kept packages and workspace packages that need a left-out package, and nothing else', () =>
+    Effect.gen(function* linkChecks() {
+      const root = yield* workspace;
+      const excluded = yield* excludedStoreDirectories(root, LEFT_OUT);
+      expect([...excluded]).toEqual([OXLINT_STORE]);
+      expect(yield* storeLinkViolations(root, excluded)).toEqual([
+        `uses-oxlint@1.0.0 depends on oxlint (${OXLINT_STORE})`,
+      ]);
+      expect(yield* importerLinkViolations(root, excluded)).toEqual([
+        `verticals/a links oxlint (${OXLINT_STORE}) and it is not a devDependency`,
+      ]);
+    }),
+  );
 
-it.live('follows the host into helpers, started scripts and workspace packages, and finds value imports only', () =>
-  Effect.gen(function* closureCheck() {
-    const root = yield* workspace;
-    const { reached, violations } = yield* workspaceImportViolations(root, [HOST], LEFT_OUT);
-    expect(violations).toEqual(['scripts/lib/helper.mts:1 imports oxlint']);
-    // The host, its helper, the migrator it names and @app/a's public entry; never scripts/unreached.mts.
-    expect(reached).toBe(4);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect(
+    'follows the host into helpers, started scripts and workspace packages, and finds value imports only',
+    () =>
+      Effect.gen(function* closureCheck() {
+        const root = yield* workspace;
+        const { reached, violations } = yield* workspaceImportViolations(root, [HOST], LEFT_OUT);
+        expect(violations).toEqual(['scripts/lib/helper.mts:1 imports oxlint']);
+        // The host, its helper, the migrator it names and @app/a's public entry; never scripts/unreached.mts.
+        expect(reached).toBe(4);
+      }),
+  );
+});
 
 const entryOf = (root: string, unit: string) => path.join(root, `verticals/${unit}/dist/zerops-entry.mjs`);
 const MISSING_OXLINT = "Cannot find package 'oxlint'";
@@ -120,145 +124,157 @@ const MISSING_OXLINT = "Cannot find package 'oxlint'";
 const B_COUNTED = 'verticals/b/dist/zerops-entry.mjs: ';
 const hostedUnit = (id: string, directory: string) => ({ browser: true, directory, id, port: 1 });
 
-it.live('counts an entry that needs a left-out package or is missing, reports others, and restores the store', () =>
-  Effect.gen(function* entryCheck() {
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* workspace;
-    const excluded = yield* excludedStoreDirectories(root, LEFT_OUT);
-    // Two processes, as the app host runs them: one alone, the rest together and in this order.
-    const processes = [[entryOf(root, 'a')], ['b', 'c', 'd'].map((unit) => entryOf(root, unit))];
-    const { failures, notes } = yield* withLeftOutAside(root, excluded, entryImportFindings(root, processes));
-    expect(failures).toHaveLength(2);
-    expect(failures).toContain('verticals/d/dist/zerops-entry.mjs is missing');
-    const missingPackage = failures.find((failure) => failure.startsWith(B_COUNTED));
-    expect(missingPackage).toContain(MISSING_OXLINT);
-    expect(notes).toHaveLength(1);
-    expect(notes[0]).toContain('verticals/c/dist/zerops-entry.mjs (not counted): ');
-    expect(notes[0]).toContain('needs DATABASE_URL');
-    // The full install is back as it was, and nothing is left aside.
-    expect(yield* fs.exists(path.join(root, STORE, OXLINT_STORE, 'node_modules/oxlint/index.js'))).toBe(true);
-    expect(yield* fs.exists(path.join(root, ASIDE))).toBe(false);
-    // With the store complete, the same entry imports.
-    expect((yield* entryImportFindings(root, [[entryOf(root, 'b')]])).failures).toEqual([]);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'counts an entry that needs a left-out package or is missing, reports others, and restores the store',
+    () =>
+      Effect.gen(function* entryCheck() {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* workspace;
+        const excluded = yield* excludedStoreDirectories(root, LEFT_OUT);
+        // Two processes, as the app host runs them: one alone, the rest together and in this order.
+        const processes = [[entryOf(root, 'a')], ['b', 'c', 'd'].map((unit) => entryOf(root, unit))];
+        const { failures, notes } = yield* withLeftOutAside(root, excluded, entryImportFindings(root, processes));
+        expect(failures).toHaveLength(2);
+        expect(failures).toContain('verticals/d/dist/zerops-entry.mjs is missing');
+        const missingPackage = failures.find((failure) => failure.startsWith(B_COUNTED));
+        expect(missingPackage).toContain(MISSING_OXLINT);
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toContain('verticals/c/dist/zerops-entry.mjs (not counted): ');
+        expect(notes[0]).toContain('needs DATABASE_URL');
+        // The full install is back as it was, and nothing is left aside.
+        expect(yield* fs.exists(path.join(root, STORE, OXLINT_STORE, 'node_modules/oxlint/index.js'))).toBe(true);
+        expect(yield* fs.exists(path.join(root, ASIDE))).toBe(false);
+        // With the store complete, the same entry imports.
+        expect((yield* entryImportFindings(root, [[entryOf(root, 'b')]])).failures).toEqual([]);
+      }),
+  );
 
-it.live('proves the entries after one that ends its process, and counts a left-out import that fires later', () =>
-  Effect.gen(function* sharedProcess() {
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* workspace;
-    const excluded = yield* excludedStoreDirectories(root, LEFT_OUT);
-    const write = (unit: string, text: string) =>
-      fs
-        .makeDirectory(path.dirname(entryOf(root, unit)), { recursive: true })
-        .pipe(Effect.andThen(fs.writeFileString(entryOf(root, unit), text)));
-    yield* write('exits', 'process.exit(3);\n');
-    // Its import resolves at once; the left-out package is imported afterwards, while the next entry imports.
-    yield* write('later', "void import('oxlint');\nexport const start = 1;\n");
-    yield* write('slow', 'await new Promise((resolve) => setTimeout(resolve, 300));\nexport const start = 1;\n');
-    const processes = [['exits', 'later', 'slow', 'b', 'a'].map((unit) => entryOf(root, unit))];
-    const { failures, notes } = yield* withLeftOutAside(root, excluded, entryImportFindings(root, processes));
-    // The entry that ended the process is reported; every entry after it was still imported, in a new process.
-    expect(notes).toEqual(['verticals/exits/dist/zerops-entry.mjs (not counted): ended the process (exit status 3)']);
-    expect(failures).toHaveLength(2);
-    // Recorded against the entry that was importing when it fired: `later` itself or `slow` after it.
-    expect(failures[0]).toMatch(/^verticals\/(?:later|slow)\/dist\/zerops-entry\.mjs \(while it imported\): /u);
-    expect(failures[0]).toContain(MISSING_OXLINT);
-    expect(failures[1]).toContain(B_COUNTED);
-    expect(failures[1]).toContain(MISSING_OXLINT);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect(
+    'proves the entries after one that ends its process, and counts a left-out import that fires later',
+    () =>
+      Effect.gen(function* sharedProcess() {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* workspace;
+        const excluded = yield* excludedStoreDirectories(root, LEFT_OUT);
+        const write = (unit: string, text: string) =>
+          fs
+            .makeDirectory(path.dirname(entryOf(root, unit)), { recursive: true })
+            .pipe(Effect.andThen(fs.writeFileString(entryOf(root, unit), text)));
+        yield* write('exits', 'process.exit(3);\n');
+        // Its import resolves at once; the left-out package is imported afterwards, while the next entry imports.
+        yield* write('later', "void import('oxlint');\nexport const start = 1;\n");
+        yield* write('slow', 'await new Promise((resolve) => setTimeout(resolve, 300));\nexport const start = 1;\n');
+        const processes = [['exits', 'later', 'slow', 'b', 'a'].map((unit) => entryOf(root, unit))];
+        const { failures, notes } = yield* withLeftOutAside(root, excluded, entryImportFindings(root, processes));
+        // The entry that ended the process is reported; every entry after it was still imported, in a new process.
+        expect(notes).toEqual([
+          'verticals/exits/dist/zerops-entry.mjs (not counted): ended the process (exit status 3)',
+        ]);
+        expect(failures).toHaveLength(2);
+        // Recorded against the entry that was importing when it fired: `later` itself or `slow` after it.
+        expect(failures[0]).toMatch(/^verticals\/(?:later|slow)\/dist\/zerops-entry\.mjs \(while it imported\): /u);
+        expect(failures[0]).toContain(MISSING_OXLINT);
+        expect(failures[1]).toContain(B_COUNTED);
+        expect(failures[1]).toContain(MISSING_OXLINT);
+      }),
+  );
 
-it.live('counts programming import failures but keeps configuration and TypeError failures as notes', () =>
-  Effect.gen(function* programmingImports() {
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: 'prove-app-runtime-programming-' });
-    const fixtures = [
-      ['reference', 'export const start = TrustedCompanyPrincipalContextSchema;\n'],
-      ['syntax', 'export const start = ;\n'],
-      ['named', "import { missingLayer } from './valid.mjs';\nexport const start = missingLayer;\n"],
-      ['config', "throw new Error('needs DATABASE_URL');\n"],
-      ['type', "throw new TypeError('runtime configuration unavailable');\n"],
-      ['message', "throw new Error('ReferenceError: configuration diagnostic, not an error class');\n"],
-      [
-        'valid',
-        "import { writeFileSync } from 'node:fs';\nwriteFileSync(new URL('./imported', import.meta.url), 'yes');\nexport const start = 1;\n",
-      ],
-    ] as const;
-    const entries: string[] = [];
-    for (const [name, source] of fixtures) {
-      const entry = path.join(root, `${name}.mjs`);
-      yield* fs.writeFileString(entry, source);
-      entries.push(entry);
-    }
-    const { failures, notes } = yield* entryImportFindings(root, [entries]);
-    expect(failures).toHaveLength(3);
-    expect(failures[0]).toContain('reference.mjs: ReferenceError: TrustedCompanyPrincipalContextSchema is not defined');
-    expect(failures[1]).toContain('syntax.mjs: SyntaxError:');
-    expect(failures[2]).toContain(
-      "named.mjs: SyntaxError: The requested module './valid.mjs' does not provide an export named 'missingLayer'",
-    );
-    expect(notes).toHaveLength(3);
-    expect(notes[0]).toContain('config.mjs (not counted): Error: needs DATABASE_URL');
-    expect(notes[1]).toContain('type.mjs (not counted): TypeError: runtime configuration unavailable');
-    expect(notes[2]).toContain('message.mjs (not counted): Error: ReferenceError: configuration diagnostic');
-    expect(yield* fs.readFileString(path.join(root, 'imported'))).toBe('yes');
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect('counts programming import failures but keeps configuration and TypeError failures as notes', () =>
+    Effect.gen(function* programmingImports() {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: 'prove-app-runtime-programming-' });
+      const fixtures = [
+        ['reference', 'export const start = TrustedCompanyPrincipalContextSchema;\n'],
+        ['syntax', 'export const start = ;\n'],
+        ['named', "import { missingLayer } from './valid.mjs';\nexport const start = missingLayer;\n"],
+        ['config', "throw new Error('needs DATABASE_URL');\n"],
+        ['type', "throw new TypeError('runtime configuration unavailable');\n"],
+        ['message', "throw new Error('ReferenceError: configuration diagnostic, not an error class');\n"],
+        [
+          'valid',
+          "import { writeFileSync } from 'node:fs';\nwriteFileSync(new URL('./imported', import.meta.url), 'yes');\nexport const start = 1;\n",
+        ],
+      ] as const;
+      const entries: string[] = [];
+      for (const [name, source] of fixtures) {
+        const entry = path.join(root, `${name}.mjs`);
+        yield* fs.writeFileString(entry, source);
+        entries.push(entry);
+      }
+      const { failures, notes } = yield* entryImportFindings(root, [entries]);
+      expect(failures).toHaveLength(3);
+      expect(failures[0]).toContain(
+        'reference.mjs: ReferenceError: TrustedCompanyPrincipalContextSchema is not defined',
+      );
+      expect(failures[1]).toContain('syntax.mjs: SyntaxError:');
+      expect(failures[2]).toContain(
+        "named.mjs: SyntaxError: The requested module './valid.mjs' does not provide an export named 'missingLayer'",
+      );
+      expect(notes).toHaveLength(3);
+      expect(notes[0]).toContain('config.mjs (not counted): Error: needs DATABASE_URL');
+      expect(notes[1]).toContain('type.mjs (not counted): TypeError: runtime configuration unavailable');
+      expect(notes[2]).toContain('message.mjs (not counted): Error: ReferenceError: configuration diagnostic');
+      expect(yield* fs.readFileString(path.join(root, 'imported'))).toBe('yes');
+    }),
+  );
+});
 
 const OVER_BUDGET = 'did not finish within';
 
-it.live('ends an entry that blocks its process at its own budget, and still proves the entries after it', () =>
-  Effect.gen(function* blockedEntry() {
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* workspace;
-    const excluded = yield* excludedStoreDirectories(root, LEFT_OUT);
-    // No timer inside its process can fire: only the parent can end it (the test never ends otherwise).
-    const blocks = entryOf(root, 'blocks');
-    yield* fs.makeDirectory(path.dirname(blocks), { recursive: true });
-    yield* fs.writeFileString(blocks, 'for (;;) {}\nexport const start = 1;\n');
-    const processes = [['blocks', 'b', 'a'].map((unit) => entryOf(root, unit))];
-    const { failures, notes } = yield* withLeftOutAside(
-      root,
-      excluded,
-      entryImportFindings(root, processes, Duration.millis(500)),
-    );
-    expect(notes).toHaveLength(1);
-    expect(notes[0]).toContain(`verticals/blocks/dist/zerops-entry.mjs (not counted): ${OVER_BUDGET}`);
-    expect(failures).toHaveLength(1);
-    expect(failures[0]).toContain(B_COUNTED);
-    expect(failures[0]).toContain(MISSING_OXLINT);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('ends an entry that blocks its process at its own budget, and still proves the entries after it', () =>
+    Effect.gen(function* blockedEntry() {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* workspace;
+      const excluded = yield* excludedStoreDirectories(root, LEFT_OUT);
+      // No timer inside its process can fire: only the parent can end it (the test never ends otherwise).
+      const blocks = entryOf(root, 'blocks');
+      yield* fs.makeDirectory(path.dirname(blocks), { recursive: true });
+      yield* fs.writeFileString(blocks, 'for (;;) {}\nexport const start = 1;\n');
+      const processes = [['blocks', 'b', 'a'].map((unit) => entryOf(root, unit))];
+      const { failures, notes } = yield* withLeftOutAside(
+        root,
+        excluded,
+        entryImportFindings(root, processes, Duration.millis(500)),
+      );
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toContain(`verticals/blocks/dist/zerops-entry.mjs (not counted): ${OVER_BUDGET}`);
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toContain(B_COUNTED);
+      expect(failures[0]).toContain(MISSING_OXLINT);
+    }),
+  );
 
-it.live('reports every entry that waits on a shared module that never settles, each over its own budget', () =>
-  Effect.gen(function* sharedHang() {
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* workspace;
-    const excluded = yield* excludedStoreDirectories(root, LEFT_OUT);
-    // A top-level await that keeps its process alive and never settles, shared by three owners.
-    yield* fs.writeFileString(
-      path.join(root, 'verticals/hangs.mjs'),
-      'await new Promise(() => setInterval(() => {}, 60_000));\n',
-    );
-    const waiting = ['first', 'second', 'third'];
-    for (const unit of waiting) {
-      yield* fs.makeDirectory(path.dirname(entryOf(root, unit)), { recursive: true });
-      yield* fs.writeFileString(entryOf(root, unit), "import '../../hangs.mjs';\nexport const start = 1;\n");
-    }
-    const processes = [[...waiting, 'a'].map((unit) => entryOf(root, unit))];
-    const { failures, notes } = yield* withLeftOutAside(
-      root,
-      excluded,
-      entryImportFindings(root, processes, Duration.millis(500)),
-    );
-    expect(failures).toEqual([]);
-    expect(notes).toHaveLength(waiting.length);
-    for (const [index, unit] of waiting.entries()) {
-      expect(notes[index]).toContain(`verticals/${unit}/dist/zerops-entry.mjs (not counted): ${OVER_BUDGET}`);
-    }
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect('reports every entry that waits on a shared module that never settles, each over its own budget', () =>
+    Effect.gen(function* sharedHang() {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* workspace;
+      const excluded = yield* excludedStoreDirectories(root, LEFT_OUT);
+      // A top-level await that keeps its process alive and never settles, shared by three owners.
+      yield* fs.writeFileString(
+        path.join(root, 'verticals/hangs.mjs'),
+        'await new Promise(() => setInterval(() => {}, 60_000));\n',
+      );
+      const waiting = ['first', 'second', 'third'];
+      for (const unit of waiting) {
+        yield* fs.makeDirectory(path.dirname(entryOf(root, unit)), { recursive: true });
+        yield* fs.writeFileString(entryOf(root, unit), "import '../../hangs.mjs';\nexport const start = 1;\n");
+      }
+      const processes = [[...waiting, 'a'].map((unit) => entryOf(root, unit))];
+      const { failures, notes } = yield* withLeftOutAside(
+        root,
+        excluded,
+        entryImportFindings(root, processes, Duration.millis(500)),
+      );
+      expect(failures).toEqual([]);
+      expect(notes).toHaveLength(waiting.length);
+      for (const [index, unit] of waiting.entries()) {
+        expect(notes[index]).toContain(`verticals/${unit}/dist/zerops-entry.mjs (not counted): ${OVER_BUDGET}`);
+      }
+    }),
+  );
+});
 
 it('proves both owner load orders without loading the Shell or the search pair in either owner process', () => {
   const shell = hostedUnit('shell-super-app', 'apps/shell-super-app');
@@ -270,14 +286,16 @@ it('proves both owner load orders without loading the Shell or the search pair i
   expect(unitProcesses([crm])).toEqual([[crm]]);
 });
 
-it.live('restores the left-out store directories when the proof inside fails', () =>
-  Effect.gen(function* restoreOnFailure() {
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* workspace;
-    const excluded = yield* excludedStoreDirectories(root, LEFT_OUT);
-    const failed = yield* withLeftOutAside(root, excluded, Effect.fail('inner failure')).pipe(Effect.flip);
-    expect(failed).toBe('inner failure');
-    expect(yield* fs.exists(path.join(root, STORE, OXLINT_STORE))).toBe(true);
-    expect(yield* fs.exists(path.join(root, ASIDE))).toBe(false);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('restores the left-out store directories when the proof inside fails', () =>
+    Effect.gen(function* restoreOnFailure() {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* workspace;
+      const excluded = yield* excludedStoreDirectories(root, LEFT_OUT);
+      const failed = yield* withLeftOutAside(root, excluded, Effect.fail('inner failure')).pipe(Effect.flip);
+      expect(failed).toBe('inner failure');
+      expect(yield* fs.exists(path.join(root, STORE, OXLINT_STORE))).toBe(true);
+      expect(yield* fs.exists(path.join(root, ASIDE))).toBe(false);
+    }),
+  );
+});

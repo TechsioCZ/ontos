@@ -7,7 +7,7 @@ import {
   trustVerifiedGatewayPrincipalContext,
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { readCatalogSearchPricingAnswer } from '../../src/api/catalog-search-pricing.read.ts';
 
 const uuid = (prefix: string, suffix: number) => `${prefix}-0000-4000-8000-${suffix.toString(16).padStart(12, '0')}`;
@@ -103,8 +103,8 @@ const request = (tenant: string) =>
       },
     ],
   });
-describe('Catalog search pricing', () => {
-  it.effect('refuses unverified, wrong caller, recovery, seller and tenant claims before reading', () =>
+it.layer(NodeCrypto.layer)('Catalog search pricing', (suite) => {
+  suite.effect('refuses unverified, wrong caller, recovery, seller and tenant claims before reading', () =>
     Effect.gen(function* refuse() {
       const binding = { read: () => Effect.die('unexpected owner read') };
       for (const scope of [
@@ -121,9 +121,9 @@ describe('Catalog search pricing', () => {
       expect(
         yield* Effect.flip(readCatalogSearchPricingAnswer(request(foreignTenantId), workloadScope(), binding)),
       ).toBeInstanceOf(ReadPermissionDenied);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
-  it.effect('preserves unavailability from the seller-scoped owner read', () =>
+  suite.effect('preserves unavailability from the seller-scoped owner read', () =>
     Effect.gen(function* preserve() {
       const input = request(tenantId);
       const answer = yield* readCatalogSearchPricingAnswer(input, workloadScope(), {
@@ -133,6 +133,6 @@ describe('Catalog search pricing', () => {
         },
       });
       expect(answer).toEqual({ kind: 'unavailable' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

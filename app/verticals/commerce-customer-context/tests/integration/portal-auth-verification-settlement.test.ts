@@ -58,6 +58,10 @@ import { CommercePortalAuthRecoveryApi } from '../../shared/portal-auth/recovery
 import { verificationSettlementTransport } from '../support/portal-auth-verification-settlement-transport.ts';
 import type { VerificationSettlementFault } from '../support/portal-auth-verification-settlement-transport.ts';
 
+class VerificationSetupFailed extends Schema.TaggedError<VerificationSetupFailed>()('VerificationSetupFailed', {
+  message: Schema.String,
+}) {}
+
 const origin = 'https://verification-settlement.example.test';
 const secret = 'verification-settlement-isolated-test-secret'.repeat(2);
 const databaseURL = Config.Redacted('COMMERCE_PORTAL_AUTH_DATABASE_URL').pipe(
@@ -102,7 +106,7 @@ const makeFixture = Effect.fn('VerificationSettlementIntegration.makeFixture')(f
   const auth = yield* makeCommercePortalAuth({ configuration, databaseAdapter: clean.adapter, emailDelivery });
   const email = `settlement-${randomUUID()}@example.test`;
   yield* Effect.tryPromise({
-    catch: () => new Error('Verification settlement account setup failed'),
+    catch: () => new VerificationSetupFailed({ message: 'Verification settlement account setup failed' }),
     try: () =>
       auth.api.signUpEmail({
         body: { email, name: 'Verification settlement fixture', password: randomUUID().repeat(2) },
@@ -110,18 +114,22 @@ const makeFixture = Effect.fn('VerificationSettlementIntegration.makeFixture')(f
       }),
   });
   yield* Effect.tryPromise({
-    catch: () => new Error('Verification settlement token setup failed'),
+    catch: () => new VerificationSetupFailed({ message: 'Verification settlement token setup failed' }),
     try: () => auth.api.sendVerificationEmail({ body: { email }, headers: { origin } }),
   });
   const token = tokens.at(-1);
   if (token === undefined) {
-    return yield* Effect.fail(new Error('Verification settlement fixture received no token'));
+    return yield* Effect.fail(
+      new VerificationSetupFailed({ message: 'Verification settlement fixture received no token' }),
+    );
   }
   const digest = createHash('sha256').update(token).digest('hex');
   const identifier = `commerce-email-verification:${digest}`;
   const [subject] = yield* clean.executor.select({ id: user.id }).from(user).where(eq(user.email, email));
   if (subject === undefined) {
-    return yield* Effect.fail(new Error('Verification settlement fixture received no subject'));
+    return yield* Effect.fail(
+      new VerificationSetupFailed({ message: 'Verification settlement fixture received no subject' }),
+    );
   }
   const budgetKeys = [token, 'unissued-verification-fixture'].map(
     (credential) =>
@@ -150,7 +158,7 @@ const makeFixture = Effect.fn('VerificationSettlementIntegration.makeFixture')(f
       .from(verification)
       .where(eq(verification.identifier, identifier));
     if (ledger === undefined) {
-      return yield* Effect.fail(new Error('Component fixture ledger missing'));
+      return yield* Effect.fail(new VerificationSetupFailed({ message: 'Component fixture ledger missing' }));
     }
     const rollbackError = new SqlError({
       reason: new ConnectionError({ cause: new Error('Component rollback failure'), operation: 'ROLLBACK' }),
@@ -282,7 +290,7 @@ for (const fault of [
           expect(fixture.transport.observed.rollbackCut).toBe(true);
         }
       }),
-    ).pipe(Effect.provide(Logger.layer([]))),
+    ).pipe(Effect.provideService(Logger.CurrentLoggers, new Set())),
   );
 }
 
@@ -296,196 +304,184 @@ it.live('acknowledged verification commits flag, token consumption and completio
       expect((yield* fixture.request()).status).not.toBe(200);
       expect(yield* fixture.truth()).toEqual({ completion: 1, ledger: 0, verified: true });
     }),
-  ).pipe(Effect.provide(Logger.layer([]))),
+  ).pipe(Effect.provideService(Logger.CurrentLoggers, new Set())),
 );
 
 it.live('actual five-second mounted deadline interrupts native verification body I/O', () =>
-  Effect.scoped(
-    Effect.gen(function* nativeDeadline() {
-      const fixture = yield* makeFixture();
-      fixture.transport.arm('body-timeout');
-      const [duration, response] = yield* fixture.request().pipe(Effect.timed);
-      expect(response.status).toBe(503);
-      const elapsed = Duration.toMillis(duration);
-      expect(elapsed).toBeGreaterThanOrEqual(4500);
-      expect(elapsed).toBeLessThan(9000);
-      expect(fixture.transport.observed.timeoutInjected).toBe(true);
-      expect(yield* fixture.truth()).toEqual({ completion: 0, ledger: 1, verified: false });
-    }),
-  ),
+  Effect.gen(function* nativeDeadline() {
+    const fixture = yield* makeFixture();
+    fixture.transport.arm('body-timeout');
+    const [duration, response] = yield* fixture.request().pipe(Effect.timed);
+    expect(response.status).toBe(503);
+    const elapsed = Duration.toMillis(duration);
+    expect(elapsed).toBeGreaterThanOrEqual(4500);
+    expect(elapsed).toBeLessThan(9000);
+    expect(fixture.transport.observed.timeoutInjected).toBe(true);
+    expect(yield* fixture.truth()).toEqual({ completion: 0, ledger: 1, verified: false });
+  }),
 );
 
 for (const refusal of ['unissued', 'expired', 'malformed', 'ambiguous']) {
   it.live(`mounted native verification refuses ${refusal} credentials without granting verification`, () =>
-    Effect.scoped(
-      Effect.gen(function* refusedCredential() {
-        const fixture = yield* makeFixture();
-        if (refusal === 'expired') {
-          yield* fixture.clean.executor
-            .update(verification)
-            .set({ expiresAt: DateTime.toDateUtc(DateTime.makeUnsafe('2020-01-01T00:00:00Z')) })
-            .where(eq(verification.identifier, fixture.identifier));
+    Effect.gen(function* refusedCredential() {
+      const fixture = yield* makeFixture();
+      if (refusal === 'expired') {
+        yield* fixture.clean.executor
+          .update(verification)
+          .set({ expiresAt: DateTime.toDateUtc(DateTime.makeUnsafe('2020-01-01T00:00:00Z')) })
+          .where(eq(verification.identifier, fixture.identifier));
+      }
+      if (refusal === 'malformed') {
+        yield* fixture.clean.executor
+          .update(verification)
+          .set({ value: 'invalid-native-fixture-binding' })
+          .where(eq(verification.identifier, fixture.identifier));
+      }
+      if (refusal === 'ambiguous') {
+        const [ledger] = yield* fixture.clean.executor
+          .select()
+          .from(verification)
+          .where(eq(verification.identifier, fixture.identifier));
+        if (ledger === undefined) {
+          throw new Error('Native fixture ledger absent before ambiguity control');
         }
-        if (refusal === 'malformed') {
-          yield* fixture.clean.executor
-            .update(verification)
-            .set({ value: 'invalid-native-fixture-binding' })
-            .where(eq(verification.identifier, fixture.identifier));
-        }
-        if (refusal === 'ambiguous') {
-          const [ledger] = yield* fixture.clean.executor
-            .select()
-            .from(verification)
-            .where(eq(verification.identifier, fixture.identifier));
-          if (ledger === undefined) {
-            throw new Error('Native fixture ledger absent before ambiguity control');
-          }
-          yield* fixture.clean.executor.insert(verification).values({ ...ledger, id: randomUUID() });
-        }
-        const response = yield* fixture.request(
-          refusal === 'unissued' ? 'unissued-verification-fixture' : fixture.token,
-        );
-        expect(response.status).toBe(400);
-        expect(yield* fixture.truth()).toEqual({
-          completion: 0,
-          ledger: refusal === 'unissued' ? 1 : 0,
-          verified: false,
-        });
-      }),
-    ),
+        yield* fixture.clean.executor.insert(verification).values({ ...ledger, id: randomUUID() });
+      }
+      const response = yield* fixture.request(refusal === 'unissued' ? 'unissued-verification-fixture' : fixture.token);
+      expect(response.status).toBe(400);
+      expect(yield* fixture.truth()).toEqual({
+        completion: 0,
+        ledger: refusal === 'unissued' ? 1 : 0,
+        verified: false,
+      });
+    }),
   );
 }
 
 for (const change of ['email', 'subject']) {
   it.live(`mounted native verification reconciles a changed ${change} without admitting the old binding`, () =>
-    Effect.scoped(
-      Effect.gen(function* changedIssuanceBinding() {
-        const fixture = yield* makeFixture();
-        if (change === 'email') {
-          yield* fixture.clean.executor
-            .update(user)
-            .set({ email: `changed-${fixture.email}` })
-            .where(eq(user.id, fixture.subject.id));
-          yield* Effect.addFinalizer(() =>
-            fixture.clean.executor.delete(user).where(eq(user.id, fixture.subject.id)).pipe(Effect.orDie),
-          );
-        } else {
-          yield* fixture.clean.executor.delete(user).where(eq(user.id, fixture.subject.id));
-          yield* Effect.tryPromise({
-            catch: () => new Error('Native replacement account setup failed'),
-            try: () =>
-              fixture.auth.api.signUpEmail({
-                body: { email: fixture.email, name: 'Replacement verification fixture', password: randomUUID() },
-                headers: { origin },
-              }),
-          });
-        }
-        const response = yield* fixture.request();
-        expect(response.status).toBe(200);
-        expect(yield* Effect.promise(() => response.json())).toMatchObject({
-          outcome: 'ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED',
+    Effect.gen(function* changedIssuanceBinding() {
+      const fixture = yield* makeFixture();
+      if (change === 'email') {
+        yield* fixture.clean.executor
+          .update(user)
+          .set({ email: `changed-${fixture.email}` })
+          .where(eq(user.id, fixture.subject.id));
+        yield* Effect.addFinalizer(() =>
+          fixture.clean.executor.delete(user).where(eq(user.id, fixture.subject.id)).pipe(Effect.orDie),
+        );
+      } else {
+        yield* fixture.clean.executor.delete(user).where(eq(user.id, fixture.subject.id));
+        yield* Effect.tryPromise({
+          catch: () => new VerificationSetupFailed({ message: 'Native replacement account setup failed' }),
+          try: () =>
+            fixture.auth.api.signUpEmail({
+              body: { email: fixture.email, name: 'Replacement verification fixture', password: randomUUID() },
+              headers: { origin },
+            }),
         });
-        const truth = yield* fixture.truth();
-        expect(truth.completion).toBe(0);
-        expect(truth.ledger).toBe(1);
-        const accounts = yield* fixture.clean.executor
-          .select({ verified: user.emailVerified })
-          .from(user)
-          .where(eq(user.email, change === 'email' ? `changed-${fixture.email}` : fixture.email));
-        expect(accounts).toEqual([{ verified: false }]);
-      }),
-    ),
+      }
+      const response = yield* fixture.request();
+      expect(response.status).toBe(200);
+      expect(yield* Effect.promise(() => response.json())).toMatchObject({
+        outcome: 'ACCOUNT_RECOVERY_RECONCILIATION_REQUIRED',
+      });
+      const truth = yield* fixture.truth();
+      expect(truth.completion).toBe(0);
+      expect(truth.ledger).toBe(1);
+      const accounts = yield* fixture.clean.executor
+        .select({ verified: user.emailVerified })
+        .from(user)
+        .where(eq(user.email, change === 'email' ? `changed-${fixture.email}` : fixture.email));
+      expect(accounts).toEqual([{ verified: false }]);
+    }),
   );
 }
 
 it.live('retains the real server audit error alongside failed native ROLLBACK diagnostics', () =>
-  Effect.scoped(
-    Effect.gen(function* nativeBodyAndSettlementDiagnostics() {
-      const fixture = yield* makeFixture();
-      fixture.transport.arm('audit-error-rollback-cut');
-      const exit = yield* fixture.store
-        .consumeEmailVerificationWithAudit({
-          audit: {
-            eventType: 'commerce.portal-auth.email-verification-consumed.v1',
-            occurredAt: yield* DateTime.nowAsDate,
-            operation: 'verify-email',
-            outcome: 'success',
-          },
-          now: yield* DateTime.nowAsDate,
-          token: Redacted.make(fixture.token),
-        })
-        .pipe(Effect.exit);
-      expect(Exit.isFailure(exit)).toBe(true);
-      if (Exit.isFailure(exit)) {
-        const errors = exit.cause.reasons
-          .filter(Cause.isFailReason)
-          .map((reason) => reason.error)
-          .filter(Schema.is(CommercePortalAuthRecoveryUnavailable));
-        const settlement = errors.find(
-          (error) => Object.getOwnPropertyDescriptor(error, 'cause')?.value?.settlementCause !== undefined,
-        );
-        const descriptor = Object.getOwnPropertyDescriptor(settlement, 'cause');
-        expect(descriptor?.enumerable).toBe(false);
-        expect(Option.isSome(descriptor?.value.bodyExit)).toBe(true);
-        const bodyExit = descriptor?.value.bodyExit.value;
-        expect(Exit.isFailure(bodyExit)).toBe(true);
-        expect(bodyExit.cause.reasons.some((reason: Cause.Reason<unknown>) => Cause.isFailReason(reason))).toBe(true);
-        expect(
-          descriptor?.value.settlementCause.reasons.some(
-            (reason: Cause.Reason<unknown>) => Cause.isDieReason(reason) && isSqlError(reason.defect),
-          ),
-        ).toBe(true);
-      }
-      expect(fixture.transport.observed.auditError).toBe(true);
-      expect(fixture.transport.observed.bodyErrorResponse).toBe(true);
-      expect(fixture.transport.observed.rollbackCut).toBe(true);
-      expect(yield* fixture.truth()).toEqual({ completion: 0, ledger: 1, verified: false });
-    }),
-  ),
+  Effect.gen(function* nativeBodyAndSettlementDiagnostics() {
+    const fixture = yield* makeFixture();
+    fixture.transport.arm('audit-error-rollback-cut');
+    const exit = yield* fixture.store
+      .consumeEmailVerificationWithAudit({
+        audit: {
+          eventType: 'commerce.portal-auth.email-verification-consumed.v1',
+          occurredAt: yield* DateTime.nowAsDate,
+          operation: 'verify-email',
+          outcome: 'success',
+        },
+        now: yield* DateTime.nowAsDate,
+        token: Redacted.make(fixture.token),
+      })
+      .pipe(Effect.exit);
+    expect(Exit.isFailure(exit)).toBe(true);
+    if (Exit.isFailure(exit)) {
+      const errors = exit.cause.reasons
+        .filter(Cause.isFailReason)
+        .map((reason) => reason.error)
+        .filter(Schema.is(CommercePortalAuthRecoveryUnavailable));
+      const settlement = errors.find(
+        (error) => Object.getOwnPropertyDescriptor(error, 'cause')?.value?.settlementCause !== undefined,
+      );
+      const descriptor = Object.getOwnPropertyDescriptor(settlement, 'cause');
+      expect(descriptor?.enumerable).toBe(false);
+      expect(Option.isSome(descriptor?.value.bodyExit)).toBe(true);
+      const bodyExit = descriptor?.value.bodyExit.value;
+      expect(Exit.isFailure(bodyExit)).toBe(true);
+      expect(bodyExit.cause.reasons.some((reason: Cause.Reason<unknown>) => Cause.isFailReason(reason))).toBe(true);
+      expect(
+        descriptor?.value.settlementCause.reasons.some(
+          (reason: Cause.Reason<unknown>) => Cause.isDieReason(reason) && isSqlError(reason.defect),
+        ),
+      ).toBe(true);
+    }
+    expect(fixture.transport.observed.auditError).toBe(true);
+    expect(fixture.transport.observed.bodyErrorResponse).toBe(true);
+    expect(fixture.transport.observed.rollbackCut).toBe(true);
+    expect(yield* fixture.truth()).toEqual({ completion: 0, ledger: 1, verified: false });
+  }),
 );
 
 for (const interruption of [false, true]) {
   it.live(
     `component injection keeps unexpected ${interruption ? 'interruption' : 'body defect'} and SQL rollback defect through the mounted handler`,
     () =>
-      Effect.scoped(
-        Effect.gen(function* mountedUnexpectedCause() {
-          const defect = new Error('Component verification body defect');
-          const fixture = yield* makeFixture(interruption ? Effect.interrupt : Effect.die(defect));
-          const exit = yield* fixture.store
-            .consumeEmailVerificationWithAudit({
-              audit: {
-                eventType: 'commerce.portal-auth.email-verification-consumed.v1',
-                occurredAt: yield* DateTime.nowAsDate,
-                operation: 'verify-email',
-                outcome: 'success',
-              },
-              now: yield* DateTime.nowAsDate,
-              token: Redacted.make(fixture.token),
-            })
-            .pipe(Effect.exit);
-          expect(Exit.isFailure(exit)).toBe(true);
-          if (Exit.isFailure(exit)) {
-            expect(exit.cause.reasons.some(Cause.isFailReason)).toBe(false);
-            expect(exit.cause.reasons.some((reason) => Cause.isDieReason(reason) && isSqlError(reason.defect))).toBe(
+      Effect.gen(function* mountedUnexpectedCause() {
+        const defect = new Error('Component verification body defect');
+        const fixture = yield* makeFixture(interruption ? Effect.interrupt : Effect.die(defect));
+        const exit = yield* fixture.store
+          .consumeEmailVerificationWithAudit({
+            audit: {
+              eventType: 'commerce.portal-auth.email-verification-consumed.v1',
+              occurredAt: yield* DateTime.nowAsDate,
+              operation: 'verify-email',
+              outcome: 'success',
+            },
+            now: yield* DateTime.nowAsDate,
+            token: Redacted.make(fixture.token),
+          })
+          .pipe(Effect.exit);
+        expect(Exit.isFailure(exit)).toBe(true);
+        if (Exit.isFailure(exit)) {
+          expect(exit.cause.reasons.some(Cause.isFailReason)).toBe(false);
+          expect(exit.cause.reasons.some((reason) => Cause.isDieReason(reason) && isSqlError(reason.defect))).toBe(
+            true,
+          );
+          if (interruption) {
+            expect(exit.cause.reasons.some(Cause.isInterruptReason)).toBe(true);
+          } else {
+            expect(exit.cause.reasons.some((reason) => Cause.isDieReason(reason) && reason.defect === defect)).toBe(
               true,
             );
-            if (interruption) {
-              expect(exit.cause.reasons.some(Cause.isInterruptReason)).toBe(true);
-            } else {
-              expect(exit.cause.reasons.some((reason) => Cause.isDieReason(reason) && reason.defect === defect)).toBe(
-                true,
-              );
-            }
           }
-          // Native rollback defect is unexpected too: generic server failure, never ordinary availability.
-          const response = yield* fixture.request();
-          expect(response.status).toBe(500);
-          const body = yield* Effect.promise(() => response.text());
-          expect(body.includes('authentication_unavailable')).toBe(false);
-          expect(body.includes(fixture.token)).toBe(false);
-          expect(yield* fixture.truth()).toEqual({ completion: 0, ledger: 1, verified: false });
-        }),
-      ),
+        }
+        // Native rollback defect is unexpected too: generic server failure, never ordinary availability.
+        const response = yield* fixture.request();
+        expect(response.status).toBe(500);
+        const body = yield* Effect.promise(() => response.text());
+        expect(body.includes('authentication_unavailable')).toBe(false);
+        expect(body.includes(fixture.token)).toBe(false);
+        expect(yield* fixture.truth()).toEqual({ completion: 0, ledger: 1, verified: false });
+      }),
   );
 }

@@ -1,4 +1,4 @@
-import { Duration, Effect, Option, Schema } from 'effect';
+import { Layer, Duration, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -8,7 +8,7 @@ import { openShellClient } from '../search-local/session.mts';
 import { CART_BASIS_READ_NEED, CART_SELECTIONS_NEED } from './axis-seed.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import type { GuestRead } from './outcomes.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import {
   DEFAULTS_STEP,
   DEFAULT_AUTOCOMPLETE,
@@ -402,11 +402,14 @@ const prove = (options: StorefrontOptions = {}, wide: Option.Option<string> = Op
       timeout: Duration.millis(200),
       token,
       wideQuery: wide,
-    }).pipe(Effect.provideService(HttpClient.HttpClient, storefront.http), Effect.provide(SecureRandom.layerWebCrypto));
+    }).pipe(
+      Effect.provideService(HttpClient.HttpClient, storefront.http),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
+    );
     const checks = yield* (yield* ProofRecorder).checks;
     const verdict = (step: string) => checks.find((proof) => proof.step === step)?.verdict;
     return { ...storefront, checks, verdict };
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 /** Nothing the run seeded is still public: every Category retired, every page withdrawn and its use unset. */
 const leftNothingPublic = (result: Effect.Success<ReturnType<typeof prove>>) =>
@@ -737,22 +740,21 @@ const askCartBasis = (reply: typeof BasisAnswerSchema.Type) => {
   const asked: string[] = [];
   return Effect.gen(function* basis() {
     const shellOrigin = 'https://shell.invalid';
+    const services = yield* Layer.build(Layer.merge(FetchHttpClient.layer, SecureRandom.layerWebCrypto));
     const session = {
-      client: yield* openShellClient(shellOrigin),
+      client: yield* openShellClient(shellOrigin).pipe(Effect.provideContext(services)),
       compositionRevision: 'a'.repeat(64),
       email: 'owner@example.invalid',
       principalId: 'owner',
       shellOrigin,
       tenantId: basisTenant,
     };
-    const found = yield* privateImpactBasis(session, 'run');
+    const found = yield* privateImpactBasis(session, 'run').pipe(Effect.provideContext(services));
     const checks = yield* (yield* ProofRecorder).checks;
     return { asked, checks: checks.map(({ expected, step, verdict }) => [step, verdict, expected]), found };
   }).pipe(
-    Effect.provide(FetchHttpClient.layer),
     Effect.provideService(FetchHttpClient.Fetch, scriptedCart(reply, asked)),
-    Effect.provide(ProofRecorderLive),
-    Effect.provide(SecureRandom.layerWebCrypto),
+    Effect.provideServiceEffect(ProofRecorder, proofRecorder),
   );
 };
 

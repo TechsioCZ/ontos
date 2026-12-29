@@ -153,7 +153,7 @@ const decoded = Effect.fn(function* decoded<Value, Encoded>(
   const log = answer.status === 200 ? '' : yield* diagnostics(world);
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
   expect(answer.headers.get('cache-control')).toBe('no-store');
-  return Schema.decodeUnknownSync(Schema.fromJsonString(schema))(answer.text);
+  return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(answer.text);
 });
 
 /** The B2B storefront backend's calls for one signed-in person. */
@@ -311,145 +311,145 @@ const acceptsAStorefrontInvitationOnItsStorefrontOnly = Effect.fn(function* acce
   expect(subject?.permissions).toEqual(expect.arrayContaining([...INVITED_PERMISSIONS, 'counterparty.access.read']));
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'Counterparty invitation acceptance on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'the invited, signed-in customer accepts once on a storefront of the inviting company; nobody else can',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* invitationAcceptance() {
-              const shellLog: string[] = [];
-              yield* captureShellLog(shellLog);
-              const ledger = makeLedger();
-              const composed = yield* makeWorld(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
-                },
-                {
-                  additionalStorefronts: [
-                    { sellingLegalEntityIds: accessCase.companies.slice(0, 1), storefrontAppId: B2B_APP },
-                  ],
-                  routeDeadlineMillis: 60_000,
-                  unitEnvironment: rememberingEnvironment(ledger),
-                },
-              );
-              const world = recordingWorld(composed, ledger);
-              const client = world.additionalStorefronts.at(0);
-              expect(client).toBeDefined();
-              yield* seedStorefront(accessCase, {
-                allowedChannels: '["B2B"]',
-                appId: B2B_APP,
-                client,
-                tenantId: world.tenantA,
-              });
-              const b2bBearer = yield* world.accessToken(client ?? world.storefront);
-              const scope = { legalEntityId: world.companyA, tenantId: world.tenantA };
-              const inviter = yield* seedCounterpartyRepresentative(accessCase, scope);
-              const company = yield* seedCounterpartyProfile(accessCase, scope, inviter.principalId);
-              const secondCompany = yield* seedCounterpartyProfile(accessCase, scope, inviter.principalId);
-              for (const counterpartyId of [company.counterpartyId, secondCompany.counterpartyId]) {
-                for (const permissionCode of [
-                  ...INVITED_PERMISSIONS,
-                  'counterparty.access.read',
-                  'counterparty.access.manage',
-                ]) {
-                  yield* grantCounterpartyPermission(accessCase, {
-                    actorPrincipalId: inviter.principalId,
-                    counterpartyId,
-                    permissionCode,
-                    principalId: inviter.principalId,
-                    ...scope,
-                  });
-                }
-              }
-              // another Retail customer of the company: the Shell answers a gateway context only to a portal member
-              const otherPerson = yield* seedPortalAccount(accessCase, scope);
-              // a signed-in person with no portal role in the company at all, and one whose address is not verified
-              const newcomerPerson = yield* seedPortalIdentity(accessCase, scope);
-              const unverifiedPerson = yield* seedPortalIdentity(accessCase, scope);
-              const invite = (
-                permissions: readonly string[],
-                storefrontKey?: string,
-                to: { readonly counterpartyId?: string; readonly recipient?: string } = {},
-              ) =>
-                seedInvitation(world, {
-                  counterpartyId: to.counterpartyId ?? company.counterpartyId,
-                  inviterPrincipalId: inviter.principalId,
-                  permissions,
-                  recipient: to.recipient ?? world.customer.email,
-                  storefrontKey,
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('Counterparty invitation acceptance on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'the invited, signed-in customer accepts once on a storefront of the inviting company; nobody else can',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* invitationAcceptance() {
+            const shellLog: string[] = [];
+            yield* captureShellLog(shellLog);
+            const ledger = makeLedger();
+            const composed = yield* makeWorld(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              {
+                additionalStorefronts: [
+                  { sellingLegalEntityIds: accessCase.companies.slice(0, 1), storefrontAppId: B2B_APP },
+                ],
+                routeDeadlineMillis: 60_000,
+                unitEnvironment: rememberingEnvironment(ledger),
+              },
+            );
+            const world = recordingWorld(composed, ledger);
+            const client = world.additionalStorefronts.at(0);
+            expect(client).toBeDefined();
+            yield* seedStorefront(accessCase, {
+              allowedChannels: '["B2B"]',
+              appId: B2B_APP,
+              client,
+              tenantId: world.tenantA,
+            });
+            const b2bBearer = yield* world.accessToken(client ?? world.storefront);
+            const scope = { legalEntityId: world.companyA, tenantId: world.tenantA };
+            const inviter = yield* seedCounterpartyRepresentative(accessCase, scope);
+            const company = yield* seedCounterpartyProfile(accessCase, scope, inviter.principalId);
+            const secondCompany = yield* seedCounterpartyProfile(accessCase, scope, inviter.principalId);
+            for (const counterpartyId of [company.counterpartyId, secondCompany.counterpartyId]) {
+              for (const permissionCode of [
+                ...INVITED_PERMISSIONS,
+                'counterparty.access.read',
+                'counterparty.access.manage',
+              ]) {
+                yield* grantCounterpartyPermission(accessCase, {
+                  actorPrincipalId: inviter.principalId,
+                  counterpartyId,
+                  permissionCode,
+                  principalId: inviter.principalId,
+                  ...scope,
                 });
-              const invitation = yield* invite(INVITED_PERMISSIONS);
-              const elsewhere = yield* invite(['counterparty.access.read'], 'another-storefront');
-              const here = yield* invite(['counterparty.profile.read', 'counterparty.access.read'], B2B_APP);
-              const ofSecondCompany = yield* invite(['counterparty.profile.read'], undefined, {
-                counterpartyId: secondCompany.counterpartyId,
-              });
-              const forNewcomer = yield* invite(['counterparty.profile.read'], undefined, {
-                recipient: newcomerPerson.email,
-              });
-              const forUnverified = yield* invite(['counterparty.profile.read'], undefined, {
-                recipient: unverifiedPerson.email,
-              });
-              for (const seeded of [invitation, elsewhere, here, ofSecondCompany, forNewcomer, forUnverified]) {
-                remember(ledger, 'invitation secret', seeded.secret);
               }
-              for (const person of [world.customer, otherPerson, newcomerPerson, unverifiedPerson]) {
-                remember(ledger, 'personal value', person.email);
-              }
+            }
+            // another Retail customer of the company: the Shell answers a gateway context only to a portal member
+            const otherPerson = yield* seedPortalAccount(accessCase, scope);
+            // a signed-in person with no portal role in the company at all, and one whose address is not verified
+            const newcomerPerson = yield* seedPortalIdentity(accessCase, scope);
+            const unverifiedPerson = yield* seedPortalIdentity(accessCase, scope);
+            const invite = (
+              permissions: readonly string[],
+              storefrontKey?: string,
+              to: { readonly counterpartyId?: string; readonly recipient?: string } = {},
+            ) =>
+              seedInvitation(world, {
+                counterpartyId: to.counterpartyId ?? company.counterpartyId,
+                inviterPrincipalId: inviter.principalId,
+                permissions,
+                recipient: to.recipient ?? world.customer.email,
+                storefrontKey,
+              });
+            const invitation = yield* invite(INVITED_PERMISSIONS);
+            const elsewhere = yield* invite(['counterparty.access.read'], 'another-storefront');
+            const here = yield* invite(['counterparty.profile.read', 'counterparty.access.read'], B2B_APP);
+            const ofSecondCompany = yield* invite(['counterparty.profile.read'], undefined, {
+              counterpartyId: secondCompany.counterpartyId,
+            });
+            const forNewcomer = yield* invite(['counterparty.profile.read'], undefined, {
+              recipient: newcomerPerson.email,
+            });
+            const forUnverified = yield* invite(['counterparty.profile.read'], undefined, {
+              recipient: unverifiedPerson.email,
+            });
+            for (const seeded of [invitation, elsewhere, here, ofSecondCompany, forNewcomer, forUnverified]) {
+              remember(ledger, 'invitation secret', seeded.secret);
+            }
+            for (const person of [world.customer, otherPerson, newcomerPerson, unverifiedPerson]) {
+              remember(ledger, 'personal value', person.email);
+            }
 
-              const customer = sessionOf(world, b2bBearer, yield* signIn(world));
-              const other = sessionOf(world, b2bBearer, yield* signIn(world, otherPerson.email));
-              yield* acceptsTheInvitationSentToIt(
-                world,
-                { customer, other },
-                { counterpartyId: company.counterpartyId, invitation, profileId: company.profileId },
-              );
-              yield* acceptsASecondCounterparty(world, customer, {
-                first: company.counterpartyId,
-                invitation: ofSecondCompany,
-                second: secondCompany.counterpartyId,
-              });
-              const retail = sessionOf(world, yield* world.accessToken(world.storefront), yield* signIn(world));
-              yield* keepsTheRetailProfile(world, retail);
-              yield* acceptsAStorefrontInvitationOnItsStorefrontOnly(world, customer, {
-                counterpartyId: company.counterpartyId,
-                elsewhere,
-                here,
-              });
-              const newcomer = sessionOf(world, b2bBearer, yield* signIn(world, newcomerPerson.email));
-              yield* aPersonWithNoRoleAccepts(world, newcomer, {
-                counterpartyId: company.counterpartyId,
-                invitation: forNewcomer,
-              });
-              // An account whose address the provider no longer holds as verified has no usable portal session at all:
-              // the edge refuses it before Customer Context is asked. INVITATION_EMAIL_UNVERIFIED is the owner's own
-              // refusal behind that check, proven by the owner's and the edge's unit tests.
-              const unverified = sessionOf(world, b2bBearer, yield* signIn(world, unverifiedPerson.email));
-              yield* sqlOf(accessCase)(
-                `update commerce_auth."user" set email_verified = false where email = '${unverifiedPerson.email}'`,
-              );
-              yield* expectProblem(
-                world,
-                yield* unverified.accept(forUnverified, yield* uuid),
-                401,
-                'CUSTOMER_SESSION_EXPIRED',
-              );
-              const logs = yield* logsOf(world, shellLog);
-              keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, 'shell']);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+            const customer = sessionOf(world, b2bBearer, yield* signIn(world));
+            const other = sessionOf(world, b2bBearer, yield* signIn(world, otherPerson.email));
+            yield* acceptsTheInvitationSentToIt(
+              world,
+              { customer, other },
+              { counterpartyId: company.counterpartyId, invitation, profileId: company.profileId },
+            );
+            yield* acceptsASecondCounterparty(world, customer, {
+              first: company.counterpartyId,
+              invitation: ofSecondCompany,
+              second: secondCompany.counterpartyId,
+            });
+            const retail = sessionOf(world, yield* world.accessToken(world.storefront), yield* signIn(world));
+            yield* keepsTheRetailProfile(world, retail);
+            yield* acceptsAStorefrontInvitationOnItsStorefrontOnly(world, customer, {
+              counterpartyId: company.counterpartyId,
+              elsewhere,
+              here,
+            });
+            const newcomer = sessionOf(world, b2bBearer, yield* signIn(world, newcomerPerson.email));
+            yield* aPersonWithNoRoleAccepts(world, newcomer, {
+              counterpartyId: company.counterpartyId,
+              invitation: forNewcomer,
+            });
+            // An account whose address the provider no longer holds as verified has no usable portal session at all:
+            // the edge refuses it before Customer Context is asked. INVITATION_EMAIL_UNVERIFIED is the owner's own
+            // refusal behind that check, proven by the owner's and the edge's unit tests.
+            const unverified = sessionOf(world, b2bBearer, yield* signIn(world, unverifiedPerson.email));
+            yield* sqlOf(accessCase)(
+              `update commerce_auth."user" set email_verified = false where email = '${unverifiedPerson.email}'`,
+            );
+            yield* expectProblem(
+              world,
+              yield* unverified.accept(forUnverified, yield* uuid),
+              401,
+              'CUSTOMER_SESSION_EXPIRED',
+            );
+            const logs = yield* logsOf(world, shellLog);
+            keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, 'shell']);
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});

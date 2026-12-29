@@ -1,7 +1,7 @@
 // @rstest-environment node
 import { createRequire } from 'node:module';
 
-import { ConfigProvider, Effect, Schema } from 'effect';
+import { Layer, ConfigProvider, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -81,9 +81,11 @@ const composition = availableComposition();
 type Bff = ReturnType<typeof makeShellBff>;
 const endpoints = (bff: Bff) => bff.requests.map((received) => received.endpoint);
 const serverModel = (bff: Bff, url?: string) =>
-  loadHomePageModel(request(url)).pipe(
-    Effect.provide(bff.layer),
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+  Effect.flatMap(Layer.build(bff.layer), (fixtureServices) =>
+    loadHomePageModel(request(url)).pipe(
+      Effect.provideContext(fixtureServices),
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+    ),
   );
 
 const decodeDocumentContext = Schema.decodeUnknownSync(ShellDocumentContextSchema);
@@ -225,7 +227,7 @@ it.effect('a module page document reads its target in the same document-context 
     const moduleDocumentModel = yield* loadServerModuleDocument(request('https://shell.example.test/en/contacts'), {
       canonicalPath: '/contacts',
     }).pipe(
-      Effect.provide(bff.layer),
+      Effect.provideContext(yield* Layer.build(bff.layer)),
       Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
     );
     expect(moduleDocumentModel.target).toEqual(target);

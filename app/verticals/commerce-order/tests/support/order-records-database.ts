@@ -54,7 +54,7 @@ interface Clients {
   readonly makeTestPgClient: typeof makeTestPgClient;
 }
 
-const openDatabase = (clients: Clients, beforeNumbering: (admin: PgClient.PgClient) => Effect.Effect<void, unknown>) =>
+const openDatabase = <E>(clients: Clients, beforeNumbering: (admin: PgClient.PgClient) => Effect.Effect<void, E>) =>
   Effect.gen(function* openOrderRecordsDatabase() {
     const sourceConnections = yield* loadDatabaseConnectionPair();
     const isolated = yield* makeIsolatedNativeDatabaseFixture({
@@ -83,9 +83,9 @@ const openDatabase = (clients: Clients, beforeNumbering: (admin: PgClient.PgClie
 
 export const OrderRecordsDatabase =
   Context.Service<Effect.Success<ReturnType<typeof openDatabase>>>('OrderRecords.database');
-export const orderRecordsLayer = (
+export const orderRecordsLayer = <E = never>(
   clients: Clients,
-  beforeNumbering: Parameters<typeof openDatabase>[1] = () => Effect.void,
+  beforeNumbering: Parameters<typeof openDatabase<E>>[1] = () => Effect.void,
 ) =>
   Layer.effect(OrderRecordsDatabase, openDatabase(clients, beforeNumbering)).pipe(
     Layer.provideMerge(NodeServices.layer),

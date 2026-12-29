@@ -9,10 +9,10 @@ import { DateTime, Effect, Schema } from 'effect';
 import { assert, expect, it } from 'effect-rstest';
 import { extendedObservationSeconds, scenario, services } from './purchase-approval-fresh-proof-postgres.fixture.ts';
 
-it.live.concurrent(
-  'component consumption selects exact P2 once, retains P1 and rejects competing proof and Order claims',
-  () =>
-    Effect.scoped(
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect.concurrent(
+    'component consumption selects exact P2 once, retains P1 and rejects competing proof and Order claims',
+    () =>
       Effect.gen(function* exactP2NativeConsumptionComponent() {
         const test = yield* scenario('CURRENT', 60_000, true);
         const p1 = yield* test.check(randomUUID());
@@ -70,14 +70,12 @@ it.live.concurrent(
         expect(yield* test.readRequest()).toEqual(stored);
         expect(yield* test.readProofs()).toEqual(proofs);
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live.concurrent(
-  'rejects fresh proof after the registered hierarchy scheduled end without changing retained P1 or effects',
-  () =>
-    Effect.scoped(
+  suite.effect.concurrent(
+    'rejects fresh proof after the registered hierarchy scheduled end without changing retained P1 or effects',
+    () =>
       Effect.gen(function* hierarchyScheduledEndNativeRejection() {
         const hierarchyTtlMilliseconds = 15_000;
         const test = yield* scenario('CURRENT', 60_000, false, hierarchyTtlMilliseconds);
@@ -108,14 +106,12 @@ it.live.concurrent(
         expect(after.events).toEqual(before.events);
         expect(after.outbox).toEqual(before.outbox);
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live.concurrent(
-  'component consumption rejects mismatched evidence without effects and still accepts exact P2',
-  () =>
-    Effect.scoped(
+  suite.effect.concurrent(
+    'component consumption rejects mismatched evidence without effects and still accepts exact P2',
+    () =>
       Effect.gen(function* consumptionMismatchMatrix() {
         const test = yield* scenario('CURRENT', 60_000, true);
         const p1 = yield* test.check(randomUUID());
@@ -218,14 +214,12 @@ it.live.concurrent(
           expect(after.outbox).toEqual(committed.outbox);
         }
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live.concurrent(
-  'component reconciliation uses the exclusive stored P2 commitment interval after real expiry',
-  () =>
-    Effect.scoped(
+  suite.effect.concurrent(
+    'component reconciliation uses the exclusive stored P2 commitment interval after real expiry',
+    () =>
       Effect.gen(function* exactCommitmentInterval() {
         const test = yield* scenario('CURRENT', 60_000, true);
         const p1 = yield* test.check(randomUUID());
@@ -269,6 +263,6 @@ it.live.concurrent(
         expect(after.events).toHaveLength(before.events.length + 1);
         expect(after.outbox).toHaveLength(before.outbox.length + 1);
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
+});

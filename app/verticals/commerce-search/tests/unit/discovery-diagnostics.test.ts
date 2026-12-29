@@ -134,7 +134,7 @@ describe('D26 discovery diagnostics #1709', () => {
         expect(Schema.is(QueryUnavailable)(failure)).toBe(true);
         expect(
           Object.keys(
-            Schema.encodeSync(QueryUnavailable)(Schema.decodeUnknownSync(QueryUnavailable)(failure)),
+            yield* Schema.encodeEffect(QueryUnavailable)(yield* Schema.decodeUnknownEffect(QueryUnavailable)(failure)),
           ).toSorted(),
         ).toEqual(['_tag', 'code', 'retryable']);
       }

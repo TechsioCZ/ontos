@@ -1,5 +1,5 @@
 import { releaseGate } from '@app/storefront-foundation/bff';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { receive } from './support/gate-receive.ts';
@@ -55,7 +55,7 @@ it.effect('hands the Market the resolver read to the page reads, with the visito
           return 'VIEW';
         }),
       request: { headers: new Headers({ cookie, host: czechHost }), method: 'GET', rawPath: productPath, rawQuery: '' },
-    }).pipe(Effect.provide(served.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(served.layer)));
     expect(decision.kind).toBe('RENDER');
     expect(pages).toHaveLength(1);
     expect(pages[0]?.market).toEqual(resolvedMarket.status === 'RESOLVED' ? resolvedMarket.market : undefined);
@@ -80,7 +80,7 @@ it.effect('hands the resolved Market to the homepage', () =>
           return 'VIEW';
         }),
       request: { headers: new Headers({ host: czechHost }), method: 'GET', rawPath: '/cs', rawQuery: '' },
-    }).pipe(Effect.provide(served.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(served.layer)));
     expect(pages).toEqual([resolvedMarket.status === 'RESOLVED' ? resolvedMarket.market : undefined]);
     expect(served.calls.market).toBe(1);
   }),

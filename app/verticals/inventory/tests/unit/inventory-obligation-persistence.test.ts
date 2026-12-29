@@ -473,7 +473,7 @@ describe('Inventory obligation persistence', () => {
       ];
 
       for (const { authoritySelection, rowOverrides } of authorityRoundTrips) {
-        const expected = Schema.decodeUnknownSync(ProvisionalInventoryReservationSchema)({
+        const expected = yield* Schema.decodeUnknownEffect(ProvisionalInventoryReservationSchema)({
           ...reservation,
           authority: { ...reservation.authority, selection: authoritySelection },
         });
@@ -571,7 +571,7 @@ describe('Inventory obligation persistence', () => {
 
   it.effect('conflicts when the same Attempt is retried with another Reservation identity', () =>
     Effect.gen(function* rejectAnotherIdentity() {
-      const changedRef = Schema.decodeUnknownSync(InventoryReservationRefSchema)({
+      const changedRef = yield* Schema.decodeUnknownEffect(InventoryReservationRefSchema)({
         ...reservation.ref,
         resourceId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
       });
@@ -653,7 +653,7 @@ describe('Inventory obligation persistence', () => {
       );
       // @ts-expect-error Mock deliberately exposes no transaction operations.
       const persistence = inventoryObligationPersistenceForScope(transaction, scope);
-      const foreignRef = Schema.decodeUnknownSync(InventoryReservationRefSchema)({
+      const foreignRef = yield* Schema.decodeUnknownEffect(InventoryReservationRefSchema)({
         ...reservation.ref,
         tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       });

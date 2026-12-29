@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Fiber, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -60,9 +60,6 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* evidenceNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -203,8 +200,328 @@ const correctionEffectTag = (decision: PaymentEvidenceDecisionCase) =>
     TRANSITION: () => 'TRANSITION',
   });
 
-it.live('#1151 Duplicate and corroborating observations describe one effect and count once', () =>
-  native(
+const GOPAY_SOURCE = {
+  accountRef: 'gopay-account-1',
+  environment: 'production',
+  sourceKind: 'PAYMENT_GATEWAY',
+  sourceSystem: 'GOPAY',
+} as const;
+
+/** The original gateway account as the configured GATEWAY_OUTCOME authority, configured through its Action. */
+const configureGopay = (evidence: EvidenceScenario) =>
+  evidence.configureSource({
+    factFamily: 'GATEWAY_OUTCOME',
+    reason: 'GoPay callbacks are the gateway outcome authority',
+    refundRoute: false,
+    source: GOPAY_SOURCE,
+    status: 'ACTIVE',
+    submitterPrincipalIds: [evidence.scope.principalId],
+  });
+
+/** One GoPay callback; `fields` carries exactly the statement members the scenario names. */
+const gopayStatement = <
+  Fields extends {
+    readonly amount?: { readonly amountMinor: number; readonly currency: 'CZK' };
+    readonly correctsObservationId?: string;
+    readonly economicEffectKey?: string;
+    readonly factKind: 'COLLECTION_CONFIRMED' | 'REFUND_CONFIRMED' | 'SOURCE_CORRECTION';
+    readonly operationId?: string;
+    readonly paymentId?: string;
+  },
+>(
+  fields: Fields,
+) => ({
+  factFamily: 'GATEWAY_OUTCOME' as const,
+  source: GOPAY_SOURCE,
+  sourceOccurrenceId: `gopay-callback-${randomUUID()}`,
+  sourceRevision: 0,
+  ...fields,
+});
+
+const gopayRefundStatement = (fields: Parameters<typeof gopayStatement>[0]) => ({
+  ...gopayStatement(fields),
+  factFamily: 'REFUND_EXECUTION' as const,
+});
+
+/** A GoPay 1000 CZK collection confirmation of one COLLECT under the given economic effect key. */
+const gopayChargeOf =
+  (evidence: EvidenceScenario, paymentId: string, operationId: string) => (economicEffectKey: string) =>
+    evidence.accept(
+      gopayStatement({
+        amount: czk(100_000),
+        economicEffectKey,
+        factKind: 'COLLECTION_CONFIRMED',
+        operationId,
+        paymentId,
+      }),
+    );
+
+const itemsBasis = (itemRef: string, amountMinor: number) =>
+  Schema.decodeUnknownSync(PaymentRefundBasisSchema)({
+    _tag: 'REFUNDABLE_ITEMS',
+    items: [{ amountMinor, currency: 'CZK', itemRef, sourceEvidenceRef: `aftercare-${itemRef}` }],
+  });
+
+const BANK_REFUND_SOURCE = {
+  accountRef: 'refund-account-a',
+  environment: 'production',
+  sourceKind: 'BANK_ACCOUNTING',
+  sourceSystem: 'erp-primary',
+} as const;
+
+/** A bank-transfer Payment whose 1000 CZK collection is confirmed. */
+const collectedBankPayment = Effect.fn('collectedBankPayment')(function* collectedBankPayment(
+  evidence: EvidenceScenario,
+  operationKey: string,
+) {
+  const payment = yield* evidence.createPayment(100_000, BANK_BINDING, 'BANK_TRANSFER_ADVANCE');
+  const collect = yield* evidence.startOperation({
+    amountMinor: 100_000,
+    binding: BANK_BINDING,
+    operationKey,
+    paymentId: payment.paymentId,
+  });
+  yield* evidence.settle(payment.paymentId, collect.operationId, 1, 'EFFECT_CONFIRMED');
+  return { collect, payment };
+});
+
+/** A pending REFUND of the collection through the configured bank refund route. */
+const pendingBankRefund = (
+  evidence: EvidenceScenario,
+  routeAuthorityId: string,
+  paid: { readonly collect: { readonly operationId: string }; readonly payment: { readonly paymentId: string } },
+  amountMinor = 60_000,
+) =>
+  evidence.inTransaction((aggregate) =>
+    aggregate.insertOperation({
+      amount: czk(amountMinor),
+      binding: BANK_BINDING,
+      initialOutcome: 'PENDING',
+      kind: 'REFUND',
+      materialRequest: { amountMinor, currency: 'CZK', kind: 'REFUND' },
+      operationKey: `refund-${randomUUID()}`,
+      paymentId: paid.payment.paymentId,
+      provenance: evidence.provenance(),
+      refundBasis: itemsBasis('item-1', amountMinor),
+      refundExecutionRoute: Schema.decodeUnknownSync(PaymentRefundExecutionRouteSchema)({
+        ...BANK_REFUND_SOURCE,
+        routeKind: 'BANK_ACCOUNTING',
+        sourceAuthorityId: routeAuthorityId,
+        sourceAuthorityRevision: 1,
+      }),
+      targetOperationId: paid.collect.operationId,
+    }),
+  );
+
+/** The bank's statement of one return (one source-scoped economic effect) against an operation. */
+const bankReturnOf =
+  (evidence: EvidenceScenario, economicEffectKey: string, amountMinor = 60_000) =>
+  (paymentId: string, operationId: string) =>
+    evidence.accept({
+      amount: czk(amountMinor),
+      economicEffectKey,
+      factFamily: 'REFUND_EXECUTION',
+      factKind: 'REFUND_CONFIRMED',
+      operationId,
+      paymentId,
+      source: BANK_REFUND_SOURCE,
+      sourceOccurrenceId: `bank-line-${randomUUID()}`,
+      sourceRevision: 1,
+    });
+
+const closeReturnCase = (evidence: EvidenceScenario, caseId: string | undefined) =>
+  evidence.decide({
+    caseId: caseId ?? '',
+    decision: { _tag: 'CLOSE_CASE', evidenceRef: 'erp-bank-return' },
+    reason: 'The return is counted as a prior return of the collection',
+  });
+
+/** The source takes 100 CZK back from a return statement it issued. */
+const correctReturn = (evidence: EvidenceScenario, paymentId: string, observationId: string) =>
+  evidence.accept({
+    amount: czk(10_000),
+    correctsObservationId: observationId,
+    economicEffectKey: `erp:bank-return:correction:${randomUUID()}`,
+    factFamily: 'REFUND_EXECUTION',
+    factKind: 'SOURCE_CORRECTION',
+    paymentId,
+    source: BANK_REFUND_SOURCE,
+    sourceOccurrenceId: `bank-line-${randomUUID()}`,
+    sourceRevision: 1,
+  });
+
+/** A bank return statement that names its Payment but no operation. */
+const unassignedBankReturn = (
+  evidence: EvidenceScenario,
+  paymentId: string,
+  economicEffectKey: string,
+  amountMinor: number,
+) =>
+  evidence.accept({
+    amount: czk(amountMinor),
+    economicEffectKey,
+    factFamily: 'REFUND_EXECUTION',
+    factKind: 'REFUND_CONFIRMED',
+    paymentId,
+    source: BANK_REFUND_SOURCE,
+    sourceOccurrenceId: `bank-line-${randomUUID()}`,
+    sourceRevision: 1,
+  });
+
+const attachReturn = (
+  evidence: EvidenceScenario,
+  caseId: string | undefined,
+  observationId: string,
+  operationId: string,
+) =>
+  evidence.decide({
+    caseId: caseId ?? '',
+    decision: { _tag: 'ATTACH_EVIDENCE', observationId, operationId },
+    reason: 'Operator assigns the bank line',
+  });
+
+const codCarrier = {
+  accountRef: 'dpd-merchant-12',
+  environment: 'production',
+  sourceKind: 'CARRIER',
+  sourceSystem: 'dpd',
+} as const satisfies PaymentSourceBinding;
+
+const codOfferBinding: PaymentExecutionBinding = {
+  _tag: 'COD_DELIVERY_OFFER',
+  capabilityEvidenceRef: 'dpd-cod-capability-evidence',
+  carrier: { accountRef: 'dpd-merchant-12', environment: 'production', sourceSystem: 'dpd' },
+  deliveryOfferRef: 'dpd-home-delivery-offer-1',
+};
+
+const posOperator = {
+  accountRef: 'pos-drawer-1',
+  environment: 'production',
+  sourceKind: 'LOCAL_POS_OPERATOR',
+  sourceSystem: 'store-pos',
+} as const satisfies PaymentSourceBinding;
+
+const pickupBinding: PaymentExecutionBinding = {
+  _tag: 'PICKUP_CAPABILITY',
+  capabilityEvidenceRef: 'pickup-capability-evidence-1',
+  pickupCapabilityRef: 'pickup-prague-1',
+};
+
+/** A pending 1000 CZK COLLECT of a Payment whose execution binding names a selected capability. */
+const capabilityCollect = Effect.fn('EvidenceReconciliationTest.capabilityCollect')(function* capabilityCollect(
+  evidence: EvidenceScenario,
+  binding: PaymentExecutionBinding,
+  method: 'CASH_ON_DELIVERY' | 'PAY_ON_PICKUP_OR_ON_SITE',
+) {
+  const payment = yield* evidence.createPayment(100_000, binding, method);
+  const collect = yield* evidence.startOperation({
+    amountMinor: 100_000,
+    binding,
+    operationKey: 'collect-1',
+    paymentId: payment.paymentId,
+  });
+  return { collect, payment };
+});
+
+/** Attaches a held observation to the COLLECT, then reports the refusal code and the COLLECT outcome. */
+const attachHeldToCollect = Effect.fn('EvidenceReconciliationTest.attachHeldToCollect')(function* attachHeldToCollect(
+  evidence: EvidenceScenario,
+  held: { readonly observationId: string; readonly reconciliationCaseId?: string | undefined },
+  paymentId: string,
+  operationId: string,
+) {
+  const refusal = yield* failureCodeOf(
+    evidence.decide({
+      caseId: held.reconciliationCaseId ?? '',
+      decision: { _tag: 'ATTACH_EVIDENCE', observationId: held.observationId, operationId },
+      reason: 'Operator attaches the held collection statement',
+    }),
+  );
+  const after = yield* evidence.inTransaction((aggregate) => aggregate.loadAggregate(paymentId));
+  const outcome = after.operations.find((operation) => operation.operationId === operationId)?.outcome;
+  return { outcome, refusal };
+});
+
+const correctionCountsOnceScenario = Effect.gen(function* correctionCountsOnce() {
+  const evidence = yield* scenario();
+  const payment = yield* evidence.createPayment(100_000, BANK_BINDING, 'BANK_TRANSFER_ADVANCE');
+  const source = {
+    accountRef: 'receipt-account-1',
+    environment: 'production',
+    sourceKind: 'BANK_ACCOUNTING',
+    sourceSystem: 'erp-primary',
+  } as const;
+  const authority = yield* evidence.configureSource({
+    factFamily: 'BANK_ACCOUNTING_RECEIPT',
+    method: 'BANK_TRANSFER_ADVANCE',
+    reason: 'The ERP receipt export is the bank receipt authority',
+    refundRoute: false,
+    source,
+    status: 'ACTIVE',
+    submitterPrincipalIds: [evidence.scope.principalId],
+  });
+  yield* evidence.startOperation({
+    amountMinor: 100_000,
+    binding: {
+      _tag: 'BANK_ACCOUNTING_RECEIPT',
+      receiptAuthority: {
+        accountRef: source.accountRef,
+        environment: source.environment,
+        sourceAuthorityId: authority.sourceAuthorityId,
+        sourceSystem: source.sourceSystem,
+      },
+    },
+    operationKey: 'collect-1',
+    paymentId: payment.paymentId,
+  });
+  const statement = <
+    Fields extends {
+      readonly amount: { readonly amountMinor: number; readonly currency: 'CZK' };
+      readonly correctsObservationId?: string;
+      readonly economicEffectKey: string;
+      readonly factKind: 'COLLECTION_CONFIRMED' | 'SOURCE_CORRECTION';
+    },
+  >(
+    fields: Fields,
+  ) => ({
+    factFamily: 'BANK_ACCOUNTING_RECEIPT' as const,
+    paymentId: payment.paymentId,
+    source,
+    sourceOccurrenceId: `erp-export-${randomUUID()}`,
+    sourceRevision: 1,
+    ...fields,
+  });
+  const collected = () =>
+    evidence.inTransaction((aggregate) =>
+      aggregate
+        .loadAggregate(payment.paymentId)
+        .pipe(Effect.map((loaded) => ledgerSummary(computePaymentFunds(paymentFundsSnapshotOf(loaded))))),
+    );
+  const receipt = {
+    amount: czk(100_000),
+    economicEffectKey: 'bank:line:1',
+    factKind: 'COLLECTION_CONFIRMED',
+  } as const;
+  const correctionOf = (correctsObservationId: string) => ({
+    amount: czk(30_000),
+    correctsObservationId,
+    economicEffectKey: 'bank:line:1:correction',
+    factKind: 'SOURCE_CORRECTION' as const,
+  });
+  const receiptA = yield* evidence.accept(statement(receipt));
+  const correctionA = yield* evidence.accept(statement(correctionOf(receiptA.observationId)));
+  expect(correctionA.interpretation).toBe('CORRECTION');
+  expect(yield* collected()).toBe('Established collected=70000 returned=0 remaining=70000');
+  // The ERP re-exports the receipt line and re-issues the same correction for the re-export.
+  const receiptB = yield* evidence.accept(statement(receipt));
+  expect(receiptB.interpretation).toBe('NO_CHANGE');
+  const correctionB = yield* evidence.accept(statement(correctionOf(receiptB.observationId)));
+  expect(correctionB).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION', interpretation: 'NO_CHANGE' });
+  expect(yield* collected()).toBe('Established collected=70000 returned=0 remaining=70000');
+});
+
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('#1151 Duplicate and corroborating observations describe one effect and count once', () =>
     Effect.gen(function* duplicateAndCorroborating() {
       const evidence = yield* scenario();
       const { authority, collect, payment } = yield* confirmedCollection(evidence);
@@ -244,11 +561,9 @@ it.live('#1151 Duplicate and corroborating observations describe one effect and 
         'EFFECT_CONFIRMED',
       ]);
     }),
-  ),
-);
+  );
 
-it.live('#1151 Late refund does not erase collection or preserve a stale proof', () =>
-  native(
+  suite.effect('#1151 Late refund does not erase collection or preserve a stale proof', () =>
     Effect.gen(function* lateRefund() {
       const evidence = yield* scenario();
       const { authority, collect, payment } = yield* confirmedCollection(evidence);
@@ -322,11 +637,9 @@ it.live('#1151 Late refund does not erase collection or preserve a stale proof',
         'Established collected=100000 returned=40000 remaining=60000',
       );
     }),
-  ),
-);
+  );
 
-it.live('#1151 a return that no Payment operation explains is held debt and blocks the stale proof', () =>
-  native(
+  suite.effect('#1151 a return that no Payment operation explains is held debt and blocks the stale proof', () =>
     Effect.gen(function* unmatchedReturn() {
       const evidence = yield* scenario();
       const { authority, collect, payment } = yield* confirmedCollection(evidence);
@@ -359,98 +672,98 @@ it.live('#1151 a return that no Payment operation explains is held debt and bloc
       // No refund operation was fabricated for the observed return.
       expect(yield* evidence.rows.operations(payment.paymentId)).toHaveLength(1);
     }),
-  ),
-);
+  );
 
-it.live('#1151 A source corrects a statement rather than reversing money; history keeps the original evidence', () =>
-  native(
-    Effect.gen(function* sourceCorrection() {
-      const evidence = yield* scenario();
-      const { authority, collect, payment, receipt } = yield* confirmedCollection(evidence);
-      const [receiptBefore] = yield* evidence.rows.observation(receipt);
-      const proofRevision = (yield* evidence.evidenceAggregate(payment.paymentId)).current.payment.coverageRevision;
-      yield* evidence.issuePrepaidProof(payment.paymentId, proofRevision);
-      // The candidate is interpreted against the locked aggregate before it is recorded (source lane order).
-      const decision = yield* interpret(
-        evidence,
-        payment.paymentId,
-        qualified({
+  suite.effect(
+    '#1151 A source corrects a statement rather than reversing money; history keeps the original evidence',
+    () =>
+      Effect.gen(function* sourceCorrection() {
+        const evidence = yield* scenario();
+        const { authority, collect, payment, receipt } = yield* confirmedCollection(evidence);
+        const [receiptBefore] = yield* evidence.rows.observation(receipt);
+        const proofRevision = (yield* evidence.evidenceAggregate(payment.paymentId)).current.payment.coverageRevision;
+        yield* evidence.issuePrepaidProof(payment.paymentId, proofRevision);
+        // The candidate is interpreted against the locked aggregate before it is recorded (source lane order).
+        const decision = yield* interpret(
+          evidence,
+          payment.paymentId,
+          qualified({
+            correctsObservationId: receipt,
+            factKind: 'SOURCE_CORRECTION',
+            operationId: collect.operationId,
+            sourceAuthorityId: authority,
+          }),
+        );
+        expect(correctionEffectTag(decision)).toBe('REOPEN_TO_CONFLICT');
+        // The same correction carrying a smaller amount reduces the established collection instead of
+        // reopening it. It is interpreted here, while the collection is still EFFECT_CONFIRMED: after the
+        // settle below the corrected fact no longer matches that outcome and every correction is RECORD_ONLY.
+        const partial = yield* interpret(
+          evidence,
+          payment.paymentId,
+          qualified({
+            amount: czk(30_000),
+            correctsObservationId: receipt,
+            factKind: 'SOURCE_CORRECTION',
+            operationId: collect.operationId,
+            sourceAuthorityId: authority,
+          }),
+        );
+        expect(correctionEffectTag(partial)).toBe('REDUCE_ESTABLISHED_COLLECTION');
+        const correction = yield* evidence.recordObservation({
+          correctionEffect: 'REOPEN_TO_CONFLICT',
           correctsObservationId: receipt,
           factKind: 'SOURCE_CORRECTION',
           operationId: collect.operationId,
+          paymentId: payment.paymentId,
           sourceAuthorityId: authority,
-        }),
-      );
-      expect(correctionEffectTag(decision)).toBe('REOPEN_TO_CONFLICT');
-      // The same correction carrying a smaller amount reduces the established collection instead of
-      // reopening it. It is interpreted here, while the collection is still EFFECT_CONFIRMED: after the
-      // settle below the corrected fact no longer matches that outcome and every correction is RECORD_ONLY.
-      const partial = yield* interpret(
-        evidence,
-        payment.paymentId,
-        qualified({
-          amount: czk(30_000),
-          correctsObservationId: receipt,
-          factKind: 'SOURCE_CORRECTION',
-          operationId: collect.operationId,
-          sourceAuthorityId: authority,
-        }),
-      );
-      expect(correctionEffectTag(partial)).toBe('REDUCE_ESTABLISHED_COLLECTION');
-      const correction = yield* evidence.recordObservation({
-        correctionEffect: 'REOPEN_TO_CONFLICT',
-        correctsObservationId: receipt,
-        factKind: 'SOURCE_CORRECTION',
-        operationId: collect.operationId,
-        paymentId: payment.paymentId,
-        sourceAuthorityId: authority,
-      });
-      yield* evidence.settle(payment.paymentId, collect.operationId, 2, 'CONFLICT');
-      yield* evidence.openCase('OPERATION_CONFLICT', payment.paymentId, collect.operationId);
+        });
+        yield* evidence.settle(payment.paymentId, collect.operationId, 2, 'CONFLICT');
+        yield* evidence.openCase('OPERATION_CONFLICT', payment.paymentId, collect.operationId);
 
-      // The original observation and its acceptance audit are immutable.
-      const [receiptAfter] = yield* evidence.rows.observation(receipt);
-      expect(receiptAfter).toEqual(receiptBefore);
-      // No fictitious refund or reversal effect exists; coverage is held and the proof is unusable.
-      const after = yield* evidence.evidenceAggregate(payment.paymentId);
-      expect(after.current.operations.map((operation) => operation.kind)).toEqual(['COLLECT']);
-      const snapshot = paymentFundsSnapshotOf(after.current);
-      expect(ledgerSummary(computePaymentFunds(snapshot))).toBe('Held UNRESOLVED_EVIDENCE');
-      expect(
-        isPrepaidProofCurrent({
-          currentCoverageRevision: after.current.payment.coverageRevision,
-          decision: decidePrepaidCoverage(snapshot),
-          proofCoverageRevision: proofRevision,
-        }),
-      ).toBe(false);
+        // The original observation and its acceptance audit are immutable.
+        const [receiptAfter] = yield* evidence.rows.observation(receipt);
+        expect(receiptAfter).toEqual(receiptBefore);
+        // No fictitious refund or reversal effect exists; coverage is held and the proof is unusable.
+        const after = yield* evidence.evidenceAggregate(payment.paymentId);
+        expect(after.current.operations.map((operation) => operation.kind)).toEqual(['COLLECT']);
+        const snapshot = paymentFundsSnapshotOf(after.current);
+        expect(ledgerSummary(computePaymentFunds(snapshot))).toBe('Held UNRESOLVED_EVIDENCE');
+        expect(
+          isPrepaidProofCurrent({
+            currentCoverageRevision: after.current.payment.coverageRevision,
+            decision: decidePrepaidCoverage(snapshot),
+            proofCoverageRevision: proofRevision,
+          }),
+        ).toBe(false);
 
-      // The explicit historical projection shows the statement, its correction lineage and the proof as issued.
-      const history = yield* evidence.history(payment.paymentId);
-      expect(history.projection).toBe('HISTORICAL_IMMUTABLE');
-      expect(history.currentValidityClaimed).toBe(false);
-      expect(
-        history.observations.map((observation) => [
-          observation.observationId,
-          observation.factKind,
-          Option.getOrUndefined(observation.correctsObservationId),
-        ]),
-      ).toEqual([
-        [receipt, 'COLLECTION_CONFIRMED', undefined],
-        [correction, 'SOURCE_CORRECTION', receipt],
-      ]);
-      expect(history.transitions.map((transition) => transition.toOutcome)).toEqual([
-        'PENDING',
-        'EFFECT_CONFIRMED',
-        'CONFLICT',
-      ]);
-      expect(history.authorizations).toHaveLength(1);
-      expect(history.operations.map((operation) => operation.provenance.compositionRevision)).toEqual([COMPOSITION_R1]);
-    }),
-  ),
-);
+        // The explicit historical projection shows the statement, its correction lineage and the proof as issued.
+        const history = yield* evidence.history(payment.paymentId);
+        expect(history.projection).toBe('HISTORICAL_IMMUTABLE');
+        expect(history.currentValidityClaimed).toBe(false);
+        expect(
+          history.observations.map((observation) => [
+            observation.observationId,
+            observation.factKind,
+            Option.getOrUndefined(observation.correctsObservationId),
+          ]),
+        ).toEqual([
+          [receipt, 'COLLECTION_CONFIRMED', undefined],
+          [correction, 'SOURCE_CORRECTION', receipt],
+        ]);
+        expect(history.transitions.map((transition) => transition.toOutcome)).toEqual([
+          'PENDING',
+          'EFFECT_CONFIRMED',
+          'CONFLICT',
+        ]);
+        expect(history.authorizations).toHaveLength(1);
+        expect(history.operations.map((operation) => operation.provenance.compositionRevision)).toEqual([
+          COMPOSITION_R1,
+        ]);
+      }),
+  );
 
-it.live('#1151 a partial correction reduces Current coverage without a refund operation', () =>
-  native(
+  suite.effect('#1151 a partial correction reduces Current coverage without a refund operation', () =>
     Effect.gen(function* partialCorrection() {
       const evidence = yield* scenario();
       const { authority, collect, payment, receipt } = yield* confirmedCollection(evidence);
@@ -474,128 +787,126 @@ it.live('#1151 a partial correction reduces Current coverage without a refund op
       expect(after.current.payment.coverageRevision).toBeGreaterThan(proofRevision);
       expect(after.current.operations).toHaveLength(1);
     }),
-  ),
-);
+  );
 
-it.live('#1151 a correction of a collection later reconciled not effected never reduces the retry that collected', () =>
-  native(
-    Effect.gen(function* correctionStaysWithItsCollection() {
-      const evidence = yield* scenario();
-      const { authority, collect, payment, receipt } = yield* confirmedCollection(evidence);
-      yield* evidence.recordObservation({
-        amountMinor: 1000,
-        correctionEffect: 'REDUCE_ESTABLISHED_COLLECTION',
-        correctsObservationId: receipt,
-        factKind: 'SOURCE_CORRECTION',
-        operationId: collect.operationId,
-        paymentId: payment.paymentId,
-        sourceAuthorityId: authority,
-      });
-      // Collection A is later reconciled as not effected, and retry B proves the whole collection.
-      yield* evidence.settle(payment.paymentId, collect.operationId, 2, 'CONFLICT');
-      yield* evidence.settle(payment.paymentId, collect.operationId, 3, 'NOT_EFFECTED_CONFIRMED');
-      const retry = yield* evidence.startOperation({
-        amountMinor: 100_000,
-        operationKey: 'collect-retry',
-        paymentId: payment.paymentId,
-      });
-      yield* evidence.settle(payment.paymentId, retry.operationId, 1, 'EFFECT_CONFIRMED');
-      const snapshot = paymentFundsSnapshotOf((yield* evidence.evidenceAggregate(payment.paymentId)).current);
-      expect(ledgerSummary(computePaymentFunds(snapshot))).toBe(
-        'Established collected=100000 returned=0 remaining=100000',
-      );
-    }),
-  ),
-);
-
-it.live('#1151 governed reconciliation attaches qualified evidence, closes the case and never fabricates money', () =>
-  native(
-    Effect.gen(function* governedReconciliation() {
-      const evidence = yield* scenario();
-      const payment = yield* evidence.createPayment();
-      const collect = yield* evidence.startOperation({
-        amountMinor: 100_000,
-        operationKey: 'collect-conflict',
-        paymentId: payment.paymentId,
-      });
-      yield* evidence.settle(payment.paymentId, collect.operationId, 1, 'CONFLICT');
-      const caseId = yield* evidence.openCase('OPERATION_CONFLICT', payment.paymentId, collect.operationId);
-      const active = yield* evidence.configureAuthority();
-      const revoked = yield* evidence.configureAuthority('REVOKED');
-      const statement = (sourceAuthorityId?: string) =>
-        evidence.recordObservation({
-          acceptanceOutcome: sourceAuthorityId === undefined ? 'UNAUTHORIZED_SOURCE' : 'HELD_UNRESOLVED',
-          amountMinor: 100_000,
-          factKind: 'COLLECTION_CONFIRMED',
+  suite.effect(
+    '#1151 a correction of a collection later reconciled not effected never reduces the retry that collected',
+    () =>
+      Effect.gen(function* correctionStaysWithItsCollection() {
+        const evidence = yield* scenario();
+        const { authority, collect, payment, receipt } = yield* confirmedCollection(evidence);
+        yield* evidence.recordObservation({
+          amountMinor: 1000,
+          correctionEffect: 'REDUCE_ESTABLISHED_COLLECTION',
+          correctsObservationId: receipt,
+          factKind: 'SOURCE_CORRECTION',
           operationId: collect.operationId,
           paymentId: payment.paymentId,
-          sourceAuthorityId,
+          sourceAuthorityId: authority,
         });
-      const fromRevoked = yield* statement(revoked);
-      const unauthorized = yield* statement();
-      const qualifiedStatement = yield* statement(active);
-      const attach = (observationId: string) =>
-        evidence.decide({
+        // Collection A is later reconciled as not effected, and retry B proves the whole collection.
+        yield* evidence.settle(payment.paymentId, collect.operationId, 2, 'CONFLICT');
+        yield* evidence.settle(payment.paymentId, collect.operationId, 3, 'NOT_EFFECTED_CONFIRMED');
+        const retry = yield* evidence.startOperation({
+          amountMinor: 100_000,
+          operationKey: 'collect-retry',
+          paymentId: payment.paymentId,
+        });
+        yield* evidence.settle(payment.paymentId, retry.operationId, 1, 'EFFECT_CONFIRMED');
+        const snapshot = paymentFundsSnapshotOf((yield* evidence.evidenceAggregate(payment.paymentId)).current);
+        expect(ledgerSummary(computePaymentFunds(snapshot))).toBe(
+          'Established collected=100000 returned=0 remaining=100000',
+        );
+      }),
+  );
+
+  suite.effect(
+    '#1151 governed reconciliation attaches qualified evidence, closes the case and never fabricates money',
+    () =>
+      Effect.gen(function* governedReconciliation() {
+        const evidence = yield* scenario();
+        const payment = yield* evidence.createPayment();
+        const collect = yield* evidence.startOperation({
+          amountMinor: 100_000,
+          operationKey: 'collect-conflict',
+          paymentId: payment.paymentId,
+        });
+        yield* evidence.settle(payment.paymentId, collect.operationId, 1, 'CONFLICT');
+        const caseId = yield* evidence.openCase('OPERATION_CONFLICT', payment.paymentId, collect.operationId);
+        const active = yield* evidence.configureAuthority();
+        const revoked = yield* evidence.configureAuthority('REVOKED');
+        const statement = (sourceAuthorityId?: string) =>
+          evidence.recordObservation({
+            acceptanceOutcome: sourceAuthorityId === undefined ? 'UNAUTHORIZED_SOURCE' : 'HELD_UNRESOLVED',
+            amountMinor: 100_000,
+            factKind: 'COLLECTION_CONFIRMED',
+            operationId: collect.operationId,
+            paymentId: payment.paymentId,
+            sourceAuthorityId,
+          });
+        const fromRevoked = yield* statement(revoked);
+        const unauthorized = yield* statement();
+        const qualifiedStatement = yield* statement(active);
+        const attach = (observationId: string) =>
+          evidence.decide({
+            caseId,
+            decision: { _tag: 'ATTACH_EVIDENCE', observationId },
+            reason: 'Bank statement proves the collection',
+          });
+        expect(yield* failureCodeOf(attach(fromRevoked))).toBe('payment_reconciliation_evidence_not_qualified');
+        expect(yield* failureCodeOf(attach(unauthorized))).toBe('payment_reconciliation_evidence_not_qualified');
+        expect(yield* failureCodeOf(attach(randomUUID()))).toBe('payment_reconciliation_evidence_not_found');
+
+        const attached = yield* attach(qualifiedStatement);
+        expect(attached).toMatchObject({ caseStatus: 'OPEN', decision: { decisionKind: 'ATTACH_EVIDENCE' } });
+        expect(Option.getOrUndefined(attached.outcomeChange)).toMatchObject({
+          fromOutcome: 'CONFLICT',
+          toOutcome: 'EFFECT_CONFIRMED',
+        });
+        const transitions = yield* evidence.rows.transitions(collect.operationId);
+        expect(transitions.at(-1)).toMatchObject({
+          causeId: attached.decision.decisionId,
+          causeKind: 'RECONCILIATION',
+          toOutcome: 'EFFECT_CONFIRMED',
+        });
+        const [changed] = yield* evidence
+          .outbox(OUTCOME_CHANGED)
+          .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(OutcomeChangedSchema))));
+        expect(changed).toMatchObject({
+          cause: { _tag: 'RECONCILIATION', decisionId: attached.decision.decisionId },
+          fromOutcome: 'CONFLICT',
+          toOutcome: 'EFFECT_CONFIRMED',
+        });
+
+        const coverageBefore = (yield* evidence.evidenceAggregate(payment.paymentId)).current.payment.coverageRevision;
+        const closed = yield* evidence.decide({
           caseId,
-          decision: { _tag: 'ATTACH_EVIDENCE', observationId },
-          reason: 'Bank statement proves the collection',
+          decision: { _tag: 'CLOSE_CASE', evidenceRef: 'bank-statement-2026-11-09' },
+          reason: 'The conflict is resolved by the bank statement',
         });
-      expect(yield* failureCodeOf(attach(fromRevoked))).toBe('payment_reconciliation_evidence_not_qualified');
-      expect(yield* failureCodeOf(attach(unauthorized))).toBe('payment_reconciliation_evidence_not_qualified');
-      expect(yield* failureCodeOf(attach(randomUUID()))).toBe('payment_reconciliation_evidence_not_found');
+        expect(closed).toMatchObject({ caseRevision: 2, caseStatus: 'CLOSED' });
+        const coverageAfter = (yield* evidence.evidenceAggregate(payment.paymentId)).current.payment.coverageRevision;
+        expect(coverageAfter).toBe(coverageBefore + 1);
+        expect(
+          yield* failureCodeOf(
+            evidence.decide({ caseId, decision: { _tag: 'CLASSIFY_CONFLICT' }, reason: 'Late classification' }),
+          ),
+        ).toBe('payment_reconciliation_case_already_closed');
+        expect(yield* evidence.rows.decisions(caseId)).toHaveLength(2);
+        expect(yield* evidence.rows.operations(payment.paymentId)).toHaveLength(1);
 
-      const attached = yield* attach(qualifiedStatement);
-      expect(attached).toMatchObject({ caseStatus: 'OPEN', decision: { decisionKind: 'ATTACH_EVIDENCE' } });
-      expect(Option.getOrUndefined(attached.outcomeChange)).toMatchObject({
-        fromOutcome: 'CONFLICT',
-        toOutcome: 'EFFECT_CONFIRMED',
-      });
-      const transitions = yield* evidence.rows.transitions(collect.operationId);
-      expect(transitions.at(-1)).toMatchObject({
-        causeId: attached.decision.decisionId,
-        causeKind: 'RECONCILIATION',
-        toOutcome: 'EFFECT_CONFIRMED',
-      });
-      const [changed] = yield* evidence
-        .outbox(OUTCOME_CHANGED)
-        .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(OutcomeChangedSchema))));
-      expect(changed).toMatchObject({
-        cause: { _tag: 'RECONCILIATION', decisionId: attached.decision.decisionId },
-        fromOutcome: 'CONFLICT',
-        toOutcome: 'EFFECT_CONFIRMED',
-      });
+        // A foreign scope cannot see or decide the case.
+        const foreign = yield* scenario();
+        expect(
+          yield* failureCodeOf(
+            foreign.decide({ caseId, decision: { _tag: 'CLASSIFY_CONFLICT' }, reason: 'Foreign decision' }),
+          ),
+        ).toBe('payment_reconciliation_case_not_found');
+        expect(yield* failureCodeOf(foreign.history(payment.paymentId))).toBe('read_handler_not_found');
+      }),
+  );
 
-      const coverageBefore = (yield* evidence.evidenceAggregate(payment.paymentId)).current.payment.coverageRevision;
-      const closed = yield* evidence.decide({
-        caseId,
-        decision: { _tag: 'CLOSE_CASE', evidenceRef: 'bank-statement-2026-11-09' },
-        reason: 'The conflict is resolved by the bank statement',
-      });
-      expect(closed).toMatchObject({ caseRevision: 2, caseStatus: 'CLOSED' });
-      const coverageAfter = (yield* evidence.evidenceAggregate(payment.paymentId)).current.payment.coverageRevision;
-      expect(coverageAfter).toBe(coverageBefore + 1);
-      expect(
-        yield* failureCodeOf(
-          evidence.decide({ caseId, decision: { _tag: 'CLASSIFY_CONFLICT' }, reason: 'Late classification' }),
-        ),
-      ).toBe('payment_reconciliation_case_already_closed');
-      expect(yield* evidence.rows.decisions(caseId)).toHaveLength(2);
-      expect(yield* evidence.rows.operations(payment.paymentId)).toHaveLength(1);
-
-      // A foreign scope cannot see or decide the case.
-      const foreign = yield* scenario();
-      expect(
-        yield* failureCodeOf(
-          foreign.decide({ caseId, decision: { _tag: 'CLASSIFY_CONFLICT' }, reason: 'Foreign decision' }),
-        ),
-      ).toBe('payment_reconciliation_case_not_found');
-      expect(yield* failureCodeOf(foreign.history(payment.paymentId))).toBe('read_handler_not_found');
-    }),
-  ),
-);
-
-it.live('#1151 an operation case with no authoritative observation cannot classify a conflict', () =>
-  native(
+  suite.effect('#1151 an operation case with no authoritative observation cannot classify a conflict', () =>
     Effect.gen(function* classifyConflict() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment();
@@ -620,11 +931,9 @@ it.live('#1151 an operation case with no authoritative observation cannot classi
       const scopeWide = yield* evidence.debt();
       expect(scopeWide.openCases.map((open) => open.caseId)).toContain(caseId);
     }),
-  ),
-);
+  );
 
-it.live('#1151 concurrent reconciliation decisions on one case serialize: one closes, the other conflicts', () =>
-  native(
+  suite.effect('#1151 concurrent reconciliation decisions on one case serialize: one closes, the other conflicts', () =>
     Effect.gen(function* concurrentDecisions() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment();
@@ -649,11 +958,9 @@ it.live('#1151 concurrent reconciliation decisions on one case serialize: one cl
       expect(failures.map((failure) => failure.code)).toEqual(['payment_reconciliation_case_already_closed']);
       expect(yield* evidence.rows.decisions(caseId)).toHaveLength(1);
     }),
-  ),
-);
+  );
 
-it.live('#1151 Same business identity changes meaning: the reused operation key is a CONFLICT', () =>
-  native(
+  suite.effect('#1151 Same business identity changes meaning: the reused operation key is a CONFLICT', () =>
     Effect.gen(function* changedMeaning() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment(120_000);
@@ -669,73 +976,9 @@ it.live('#1151 Same business identity changes meaning: the reused operation key 
       ).toBe('payment_operation_material_conflict');
       expect(yield* evidence.rows.operations(payment.paymentId)).toHaveLength(1);
     }),
-  ),
-);
+  );
 
-const GOPAY_SOURCE = {
-  accountRef: 'gopay-account-1',
-  environment: 'production',
-  sourceKind: 'PAYMENT_GATEWAY',
-  sourceSystem: 'GOPAY',
-} as const;
-
-/** The original gateway account as the configured GATEWAY_OUTCOME authority, configured through its Action. */
-const configureGopay = (evidence: EvidenceScenario) =>
-  evidence.configureSource({
-    factFamily: 'GATEWAY_OUTCOME',
-    reason: 'GoPay callbacks are the gateway outcome authority',
-    refundRoute: false,
-    source: GOPAY_SOURCE,
-    status: 'ACTIVE',
-    submitterPrincipalIds: [evidence.scope.principalId],
-  });
-
-/** One GoPay callback; `fields` carries exactly the statement members the scenario names. */
-const gopayStatement = <
-  Fields extends {
-    readonly amount?: { readonly amountMinor: number; readonly currency: 'CZK' };
-    readonly correctsObservationId?: string;
-    readonly economicEffectKey?: string;
-    readonly factKind: 'COLLECTION_CONFIRMED' | 'REFUND_CONFIRMED' | 'SOURCE_CORRECTION';
-    readonly operationId?: string;
-    readonly paymentId?: string;
-  },
->(
-  fields: Fields,
-) => ({
-  factFamily: 'GATEWAY_OUTCOME' as const,
-  source: GOPAY_SOURCE,
-  sourceOccurrenceId: `gopay-callback-${randomUUID()}`,
-  sourceRevision: 0,
-  ...fields,
-});
-
-const gopayRefundStatement = (fields: Parameters<typeof gopayStatement>[0]) => ({
-  ...gopayStatement(fields),
-  factFamily: 'REFUND_EXECUTION' as const,
-});
-
-/** A GoPay 1000 CZK collection confirmation of one COLLECT under the given economic effect key. */
-const gopayChargeOf =
-  (evidence: EvidenceScenario, paymentId: string, operationId: string) => (economicEffectKey: string) =>
-    evidence.accept(
-      gopayStatement({
-        amount: czk(100_000),
-        economicEffectKey,
-        factKind: 'COLLECTION_CONFIRMED',
-        operationId,
-        paymentId,
-      }),
-    );
-
-const itemsBasis = (itemRef: string, amountMinor: number) =>
-  Schema.decodeUnknownSync(PaymentRefundBasisSchema)({
-    _tag: 'REFUNDABLE_ITEMS',
-    items: [{ amountMinor, currency: 'CZK', itemRef, sourceEvidenceRef: `aftercare-${itemRef}` }],
-  });
-
-it.live('#1151 Closing a held return case never discards a qualified refund or restores full coverage', () =>
-  native(
+  suite.effect('#1151 Closing a held return case never discards a qualified refund or restores full coverage', () =>
     Effect.gen(function* closeKeepsQualifiedReturn() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment();
@@ -782,13 +1025,11 @@ it.live('#1151 Closing a held return case never discards a qualified refund or r
       const debt = yield* evidence.debt({ paymentId: payment.paymentId });
       expect(debt.openCases.map((open) => open.caseId)).not.toContain(returned.reconciliationCaseId);
     }),
-  ),
-);
+  );
 
-it.live(
-  '#1151 A source corrects governed-attached collection evidence: the collection reopens like accepted evidence',
-  () =>
-    native(
+  suite.effect(
+    '#1151 A source corrects governed-attached collection evidence: the collection reopens like accepted evidence',
+    () =>
       Effect.gen(function* correctionOfAttachedEvidence() {
         yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
         const evidence = yield* scenario();
@@ -881,11 +1122,9 @@ it.live(
         expect(yield* closeCorrection()).toBe('payment_reconciliation_obligation_unresolved');
         expect(yield* evidence.coverage(payment.paymentId)).not.toMatch(/^Established/u);
       }),
-    ),
-);
+  );
 
-it.live('#1151 Unassigned received money stays held reconciliation debt; a free-text close is refused', () =>
-  native(
+  suite.effect('#1151 Unassigned received money stays held reconciliation debt; a free-text close is refused', () =>
     Effect.gen(function* unassignedMoneyStaysDebt() {
       const evidence = yield* scenario();
       yield* configureGopay(evidence);
@@ -906,11 +1145,9 @@ it.live('#1151 Unassigned received money stays held reconciliation debt; a free-
       ).toBe('payment_reconciliation_obligation_unresolved');
       expect((yield* evidence.debt()).openCases.map((open) => open.caseId)).toContain(caseId);
     }),
-  ),
-);
+  );
 
-it.live('#1151 One refund observation confirms at most one REFUND through governed attachment', () =>
-  native(
+  suite.effect('#1151 One refund observation confirms at most one REFUND through governed attachment', () =>
     Effect.gen(function* oneObservationOneRefund() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment();
@@ -977,13 +1214,11 @@ it.live('#1151 One refund observation confirms at most one REFUND through govern
       const funds = computePaymentFunds({ ...paymentFundsSnapshotOf(loaded), unresolvedEvidence: false });
       expect(ledgerSummary(funds)).toBe('Established collected=100000 returned=50000 remaining=0');
     }),
-  ),
-);
+  );
 
-it.live(
-  '#1151 A second distinct return held against a confirmed REFUND cannot be attached or closed into it, so its money stays held',
-  () =>
-    native(
+  suite.effect(
+    '#1151 A second distinct return held against a confirmed REFUND cannot be attached or closed into it, so its money stays held',
+    () =>
       Effect.gen(function* distinctReturnStaysHeld() {
         const evidence = yield* scenario();
         const payment = yield* evidence.createPayment();
@@ -1078,11 +1313,9 @@ it.live(
         ).toBe('payment_reconciliation_obligation_unresolved');
         expect(yield* evidence.coverage(payment.paymentId)).toBe('Held UNRESOLVED_EVIDENCE');
       }),
-    ),
-);
+  );
 
-it.live('#1151 a second charge held after a partial correction cannot be attached into the same COLLECT', () =>
-  native(
+  suite.effect('#1151 a second charge held after a partial correction cannot be attached into the same COLLECT', () =>
     Effect.gen(function* partiallyCorrectedChargeStaysDistinct() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment();
@@ -1142,177 +1375,101 @@ it.live('#1151 a second charge held after a partial correction cannot be attache
       ).toBe('payment_reconciliation_obligation_unresolved');
       expect(yield* evidence.coverage(payment.paymentId)).toBe('Held UNRESOLVED_EVIDENCE');
     }),
-  ),
-);
-
-const BANK_REFUND_SOURCE = {
-  accountRef: 'refund-account-a',
-  environment: 'production',
-  sourceKind: 'BANK_ACCOUNTING',
-  sourceSystem: 'erp-primary',
-} as const;
-
-it.live('#1150/#1152 Refund evidence from another refund route never confirms the REFUND through attachment', () =>
-  native(
-    Effect.gen(function* foreignRouteAttach() {
-      const evidence = yield* scenario();
-      const payment = yield* evidence.createPayment(100_000, BANK_BINDING, 'BANK_TRANSFER_ADVANCE');
-      const collect = yield* evidence.startOperation({
-        amountMinor: 100_000,
-        binding: BANK_BINDING,
-        operationKey: 'collect-1',
-        paymentId: payment.paymentId,
-      });
-      yield* evidence.settle(payment.paymentId, collect.operationId, 1, 'EFFECT_CONFIRMED');
-      const routeConfig = {
-        factFamily: 'REFUND_EXECUTION',
-        reason: 'The original bank refund executor',
-        refundRoute: true,
-        source: BANK_REFUND_SOURCE,
-        status: 'ACTIVE',
-        submitterPrincipalIds: [evidence.scope.principalId],
-      } as const;
-      const { sourceAuthorityId: routeA } = yield* evidence.configureSource(routeConfig);
-      yield* evidence.configureRefundRoute('erp-secondary', 'refund-account-b');
-      // The REFUND was requested through route A (stored immutably on the operation).
-      const refund = yield* evidence.inTransaction((aggregate) =>
-        aggregate.insertOperation({
-          amount: czk(100_000),
-          binding: BANK_BINDING,
-          initialOutcome: 'PENDING',
-          kind: 'REFUND',
-          materialRequest: { amountMinor: 100_000, currency: 'CZK', kind: 'REFUND' },
-          operationKey: 'refund-1',
-          paymentId: payment.paymentId,
-          provenance: evidence.provenance(),
-          refundBasis: itemsBasis('item-1', 100_000),
-          refundExecutionRoute: Schema.decodeUnknownSync(PaymentRefundExecutionRouteSchema)({
-            accountRef: 'refund-account-a',
-            environment: 'production',
-            routeKind: 'BANK_ACCOUNTING',
-            sourceAuthorityId: routeA,
-            sourceAuthorityRevision: 1,
-            sourceKind: 'BANK_ACCOUNTING',
-            sourceSystem: 'erp-primary',
-          }),
-          targetOperationId: collect.operationId,
-        }),
-      );
-      const statement = (sourceSystem: string, accountRef: string) => ({
-        amount: czk(100_000),
-        factFamily: 'REFUND_EXECUTION' as const,
-        factKind: 'REFUND_CONFIRMED' as const,
-        paymentId: payment.paymentId,
-        source: { accountRef, environment: 'production', sourceKind: 'BANK_ACCOUNTING' as const, sourceSystem },
-        sourceOccurrenceId: `bank-line-${randomUUID()}`,
-        sourceRevision: 1,
-      });
-      // Route B's statement line names no operation: held, and attaching it is refused.
-      const foreign = yield* evidence.accept(statement('erp-secondary', 'refund-account-b'));
-      expect(foreign.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      const attach = (observationId: string, caseId: string) =>
-        evidence.decide({
-          caseId,
-          decision: { _tag: 'ATTACH_EVIDENCE', observationId, operationId: refund.record.operationId },
-          reason: 'Operator attaches the bank statement line',
-        });
-      expect(yield* failureCodeOf(attach(foreign.observationId, foreign.reconciliationCaseId ?? ''))).toBe(
-        'payment_reconciliation_evidence_not_qualified',
-      );
-      const replacementConfig = { ...routeConfig, method: 'BANK_TRANSFER_ADVANCE' } as const;
-      const replacement = yield* evidence.configureSource(replacementConfig);
-      const sameBinding = yield* evidence.accept(statement('erp-primary', 'refund-account-a'));
-      expect(sameBinding).toMatchObject({
-        acceptanceOutcome: 'HELD_UNRESOLVED',
-        sourceAuthorityId: replacement.sourceAuthorityId,
-      });
-      expect(yield* failureCodeOf(attach(sameBinding.observationId, sameBinding.reconciliationCaseId ?? ''))).toBe(
-        'payment_reconciliation_evidence_not_qualified',
-      );
-      yield* evidence.configureSource({ ...replacementConfig, status: 'REVOKED' });
-      const pending = yield* evidence.inTransaction((aggregate) => aggregate.loadAggregate(payment.paymentId));
-      expect(pending.operations.find((operation) => operation.operationKey === 'refund-1')?.outcome).toBe('PENDING');
-      // The same line from the original route A resolves it.
-      const original = yield* evidence.accept(statement('erp-primary', 'refund-account-a'));
-      const resolved = yield* attach(original.observationId, original.reconciliationCaseId ?? '');
-      expect(Option.getOrUndefined(resolved.outcomeChange)).toMatchObject({ toOutcome: 'EFFECT_CONFIRMED' });
-    }),
-  ),
-);
-
-/** A bank-transfer Payment whose 1000 CZK collection is confirmed. */
-const collectedBankPayment = Effect.fn('collectedBankPayment')(function* collectedBankPayment(
-  evidence: EvidenceScenario,
-  operationKey: string,
-) {
-  const payment = yield* evidence.createPayment(100_000, BANK_BINDING, 'BANK_TRANSFER_ADVANCE');
-  const collect = yield* evidence.startOperation({
-    amountMinor: 100_000,
-    binding: BANK_BINDING,
-    operationKey,
-    paymentId: payment.paymentId,
-  });
-  yield* evidence.settle(payment.paymentId, collect.operationId, 1, 'EFFECT_CONFIRMED');
-  return { collect, payment };
-});
-
-/** A pending REFUND of the collection through the configured bank refund route. */
-const pendingBankRefund = (
-  evidence: EvidenceScenario,
-  routeAuthorityId: string,
-  paid: { readonly collect: { readonly operationId: string }; readonly payment: { readonly paymentId: string } },
-  amountMinor = 60_000,
-) =>
-  evidence.inTransaction((aggregate) =>
-    aggregate.insertOperation({
-      amount: czk(amountMinor),
-      binding: BANK_BINDING,
-      initialOutcome: 'PENDING',
-      kind: 'REFUND',
-      materialRequest: { amountMinor, currency: 'CZK', kind: 'REFUND' },
-      operationKey: `refund-${randomUUID()}`,
-      paymentId: paid.payment.paymentId,
-      provenance: evidence.provenance(),
-      refundBasis: itemsBasis('item-1', amountMinor),
-      refundExecutionRoute: Schema.decodeUnknownSync(PaymentRefundExecutionRouteSchema)({
-        ...BANK_REFUND_SOURCE,
-        routeKind: 'BANK_ACCOUNTING',
-        sourceAuthorityId: routeAuthorityId,
-        sourceAuthorityRevision: 1,
-      }),
-      targetOperationId: paid.collect.operationId,
-    }),
   );
 
-/** The bank's statement of one return (one source-scoped economic effect) against an operation. */
-const bankReturnOf =
-  (evidence: EvidenceScenario, economicEffectKey: string, amountMinor = 60_000) =>
-  (paymentId: string, operationId: string) =>
-    evidence.accept({
-      amount: czk(amountMinor),
-      economicEffectKey,
-      factFamily: 'REFUND_EXECUTION',
-      factKind: 'REFUND_CONFIRMED',
-      operationId,
-      paymentId,
-      source: BANK_REFUND_SOURCE,
-      sourceOccurrenceId: `bank-line-${randomUUID()}`,
-      sourceRevision: 1,
-    });
+  suite.effect(
+    '#1150/#1152 Refund evidence from another refund route never confirms the REFUND through attachment',
+    () =>
+      Effect.gen(function* foreignRouteAttach() {
+        const evidence = yield* scenario();
+        const payment = yield* evidence.createPayment(100_000, BANK_BINDING, 'BANK_TRANSFER_ADVANCE');
+        const collect = yield* evidence.startOperation({
+          amountMinor: 100_000,
+          binding: BANK_BINDING,
+          operationKey: 'collect-1',
+          paymentId: payment.paymentId,
+        });
+        yield* evidence.settle(payment.paymentId, collect.operationId, 1, 'EFFECT_CONFIRMED');
+        const routeConfig = {
+          factFamily: 'REFUND_EXECUTION',
+          reason: 'The original bank refund executor',
+          refundRoute: true,
+          source: BANK_REFUND_SOURCE,
+          status: 'ACTIVE',
+          submitterPrincipalIds: [evidence.scope.principalId],
+        } as const;
+        const { sourceAuthorityId: routeA } = yield* evidence.configureSource(routeConfig);
+        yield* evidence.configureRefundRoute('erp-secondary', 'refund-account-b');
+        // The REFUND was requested through route A (stored immutably on the operation).
+        const refund = yield* evidence.inTransaction((aggregate) =>
+          aggregate.insertOperation({
+            amount: czk(100_000),
+            binding: BANK_BINDING,
+            initialOutcome: 'PENDING',
+            kind: 'REFUND',
+            materialRequest: { amountMinor: 100_000, currency: 'CZK', kind: 'REFUND' },
+            operationKey: 'refund-1',
+            paymentId: payment.paymentId,
+            provenance: evidence.provenance(),
+            refundBasis: itemsBasis('item-1', 100_000),
+            refundExecutionRoute: Schema.decodeUnknownSync(PaymentRefundExecutionRouteSchema)({
+              accountRef: 'refund-account-a',
+              environment: 'production',
+              routeKind: 'BANK_ACCOUNTING',
+              sourceAuthorityId: routeA,
+              sourceAuthorityRevision: 1,
+              sourceKind: 'BANK_ACCOUNTING',
+              sourceSystem: 'erp-primary',
+            }),
+            targetOperationId: collect.operationId,
+          }),
+        );
+        const statement = (sourceSystem: string, accountRef: string) => ({
+          amount: czk(100_000),
+          factFamily: 'REFUND_EXECUTION' as const,
+          factKind: 'REFUND_CONFIRMED' as const,
+          paymentId: payment.paymentId,
+          source: { accountRef, environment: 'production', sourceKind: 'BANK_ACCOUNTING' as const, sourceSystem },
+          sourceOccurrenceId: `bank-line-${randomUUID()}`,
+          sourceRevision: 1,
+        });
+        // Route B's statement line names no operation: held, and attaching it is refused.
+        const foreign = yield* evidence.accept(statement('erp-secondary', 'refund-account-b'));
+        expect(foreign.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        const attach = (observationId: string, caseId: string) =>
+          evidence.decide({
+            caseId,
+            decision: { _tag: 'ATTACH_EVIDENCE', observationId, operationId: refund.record.operationId },
+            reason: 'Operator attaches the bank statement line',
+          });
+        expect(yield* failureCodeOf(attach(foreign.observationId, foreign.reconciliationCaseId ?? ''))).toBe(
+          'payment_reconciliation_evidence_not_qualified',
+        );
+        const replacementConfig = { ...routeConfig, method: 'BANK_TRANSFER_ADVANCE' } as const;
+        const replacement = yield* evidence.configureSource(replacementConfig);
+        const sameBinding = yield* evidence.accept(statement('erp-primary', 'refund-account-a'));
+        expect(sameBinding).toMatchObject({
+          acceptanceOutcome: 'HELD_UNRESOLVED',
+          sourceAuthorityId: replacement.sourceAuthorityId,
+        });
+        expect(yield* failureCodeOf(attach(sameBinding.observationId, sameBinding.reconciliationCaseId ?? ''))).toBe(
+          'payment_reconciliation_evidence_not_qualified',
+        );
+        yield* evidence.configureSource({ ...replacementConfig, status: 'REVOKED' });
+        const pending = yield* evidence.inTransaction((aggregate) => aggregate.loadAggregate(payment.paymentId));
+        expect(pending.operations.find((operation) => operation.operationKey === 'refund-1')?.outcome).toBe('PENDING');
+        // The same line from the original route A resolves it.
+        const original = yield* evidence.accept(statement('erp-primary', 'refund-account-a'));
+        const resolved = yield* attach(original.observationId, original.reconciliationCaseId ?? '');
+        expect(Option.getOrUndefined(resolved.outcomeChange)).toMatchObject({ toOutcome: 'EFFECT_CONFIRMED' });
+      }),
+  );
 
-const closeReturnCase = (evidence: EvidenceScenario, caseId: string | undefined) =>
-  evidence.decide({
-    caseId: caseId ?? '',
-    decision: { _tag: 'CLOSE_CASE', evidenceRef: 'erp-bank-return' },
-    reason: 'The return is counted as a prior return of the collection',
-  });
-
-/**
- * #1151 one economic effect counts once in the whole scope: a return that already confirmed a REFUND of
- * one Payment is never also a prior return of another Payment's collection.
- */
-it.live('#1151 a return counted for another Payment is unresolved debt here, never a prior return', () =>
-  native(
+  /**
+   * #1151 one economic effect counts once in the whole scope: a return that already confirmed a REFUND of
+   * one Payment is never also a prior return of another Payment's collection.
+   */
+  suite.effect('#1151 a return counted for another Payment is unresolved debt here, never a prior return', () =>
     Effect.gen(function* returnAttributedToAnotherPayment() {
       const evidence = yield* scenario();
       const first = yield* collectedBankPayment(evidence, 'collect-first');
@@ -1334,11 +1491,9 @@ it.live('#1151 a return counted for another Payment is unresolved debt here, nev
       );
       expect((yield* evidence.coverage(second.payment.paymentId)).startsWith('Held ')).toBe(true);
     }),
-  ),
-);
+  );
 
-it.live('#1151 one return reported against the collections of two Payments is a prior return of one only', () =>
-  native(
+  suite.effect('#1151 one return reported against the collections of two Payments is a prior return of one only', () =>
     Effect.gen(function* returnClaimedOnce() {
       const evidence = yield* scenario();
       yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
@@ -1360,11 +1515,9 @@ it.live('#1151 one return reported against the collections of two Payments is a 
       );
       expect((yield* evidence.coverage(second.payment.paymentId)).startsWith('Held ')).toBe(true);
     }),
-  ),
-);
+  );
 
-it.live('#1151 a prior return claimed for a collection still confirms the REFUND that returned that money', () =>
-  native(
+  suite.effect('#1151 a prior return claimed for a collection still confirms the REFUND that returned that money', () =>
     Effect.gen(function* claimedReturnConfirmsItsRefund() {
       const evidence = yield* scenario();
       const routeA = yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
@@ -1384,118 +1537,102 @@ it.live('#1151 a prior return claimed for a collection still confirms the REFUND
         'Established collected=100000 returned=40000 remaining=60000',
       );
     }),
-  ),
-);
+  );
 
-it.live('#1150 a return that governance assigns to its collection counts as a prior return of that collection', () =>
-  native(
-    Effect.gen(function* governedPriorReturn() {
-      const evidence = yield* scenario();
-      yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
-      const paid = yield* collectedBankPayment(evidence, 'collect-first');
-      // The bank reports a 600 CZK return of this Payment without saying which operation it belongs to.
-      const unassigned = yield* evidence.accept({
-        amount: czk(60_000),
-        economicEffectKey: 'erp:bank-return:21',
-        factFamily: 'REFUND_EXECUTION',
-        factKind: 'REFUND_CONFIRMED',
-        paymentId: paid.payment.paymentId,
-        source: BANK_REFUND_SOURCE,
-        sourceOccurrenceId: `bank-line-${randomUUID()}`,
-        sourceRevision: 1,
-      });
-      expect(unassigned.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      const caseId = unassigned.reconciliationCaseId ?? '';
-      // Governance assigns it to the collection it returned; the collection's own outcome does not change.
-      const attached = yield* evidence.decide({
-        caseId,
-        decision: {
-          _tag: 'ATTACH_EVIDENCE',
-          observationId: unassigned.observationId,
-          operationId: paid.collect.operationId,
-        },
-        reason: 'The bank line is a return of this collection',
-      });
-      expect(Option.isNone(attached.outcomeChange)).toBe(true);
-      expect((yield* closeReturnCase(evidence, caseId)).caseStatus).toBe('CLOSED');
-      expect(yield* evidence.coverage(paid.payment.paymentId)).toBe(
-        'Established collected=100000 returned=60000 remaining=40000',
-      );
-    }),
-  ),
-);
-
-/** The source takes 100 CZK back from a return statement it issued. */
-const correctReturn = (evidence: EvidenceScenario, paymentId: string, observationId: string) =>
-  evidence.accept({
-    amount: czk(10_000),
-    correctsObservationId: observationId,
-    economicEffectKey: `erp:bank-return:correction:${randomUUID()}`,
-    factFamily: 'REFUND_EXECUTION',
-    factKind: 'SOURCE_CORRECTION',
-    paymentId,
-    source: BANK_REFUND_SOURCE,
-    sourceOccurrenceId: `bank-line-${randomUUID()}`,
-    sourceRevision: 1,
-  });
-
-it.live('#1150 a partial correction of a counted prior return reduces that return, however it was assigned', () =>
-  native(
-    Effect.gen(function* correctedPriorReturn() {
-      const evidence = yield* scenario();
-      yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
-      // One Payment whose 400 CZK return the bank named against the collection itself...
-      const named = yield* collectedBankPayment(evidence, 'collect-named');
-      const namedReturn = yield* bankReturnOf(
-        evidence,
-        'erp:bank-return:22',
-        40_000,
-      )(named.payment.paymentId, named.collect.operationId);
-      yield* closeReturnCase(evidence, namedReturn.reconciliationCaseId);
-      // ...and one whose 400 CZK return governance assigned to the collection.
-      const assigned = yield* collectedBankPayment(evidence, 'collect-assigned');
-      const assignedReturn = yield* evidence.accept({
-        amount: czk(40_000),
-        economicEffectKey: 'erp:bank-return:23',
-        factFamily: 'REFUND_EXECUTION',
-        factKind: 'REFUND_CONFIRMED',
-        paymentId: assigned.payment.paymentId,
-        source: BANK_REFUND_SOURCE,
-        sourceOccurrenceId: `bank-line-${randomUUID()}`,
-        sourceRevision: 1,
-      });
-      yield* evidence.decide({
-        caseId: assignedReturn.reconciliationCaseId ?? '',
-        decision: {
-          _tag: 'ATTACH_EVIDENCE',
-          observationId: assignedReturn.observationId,
-          operationId: assigned.collect.operationId,
-        },
-        reason: 'The bank line is a return of this collection',
-      });
-      yield* closeReturnCase(evidence, assignedReturn.reconciliationCaseId);
-      for (const [paid, statement] of [
-        [named, namedReturn],
-        [assigned, assignedReturn],
-      ] as const) {
-        expect(yield* evidence.coverage(paid.payment.paymentId)).toBe(
-          'Established collected=100000 returned=40000 remaining=60000',
-        );
-        // 100 CZK of the return did not go back: the return now proves 300 CZK.
-        expect(yield* correctReturn(evidence, paid.payment.paymentId, statement.observationId)).toMatchObject({
-          acceptanceOutcome: 'ACCEPTED_OBSERVATION',
-          interpretation: 'CORRECTION',
+  suite.effect(
+    '#1150 a return that governance assigns to its collection counts as a prior return of that collection',
+    () =>
+      Effect.gen(function* governedPriorReturn() {
+        const evidence = yield* scenario();
+        yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
+        const paid = yield* collectedBankPayment(evidence, 'collect-first');
+        // The bank reports a 600 CZK return of this Payment without saying which operation it belongs to.
+        const unassigned = yield* evidence.accept({
+          amount: czk(60_000),
+          economicEffectKey: 'erp:bank-return:21',
+          factFamily: 'REFUND_EXECUTION',
+          factKind: 'REFUND_CONFIRMED',
+          paymentId: paid.payment.paymentId,
+          source: BANK_REFUND_SOURCE,
+          sourceOccurrenceId: `bank-line-${randomUUID()}`,
+          sourceRevision: 1,
         });
+        expect(unassigned.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        const caseId = unassigned.reconciliationCaseId ?? '';
+        // Governance assigns it to the collection it returned; the collection's own outcome does not change.
+        const attached = yield* evidence.decide({
+          caseId,
+          decision: {
+            _tag: 'ATTACH_EVIDENCE',
+            observationId: unassigned.observationId,
+            operationId: paid.collect.operationId,
+          },
+          reason: 'The bank line is a return of this collection',
+        });
+        expect(Option.isNone(attached.outcomeChange)).toBe(true);
+        expect((yield* closeReturnCase(evidence, caseId)).caseStatus).toBe('CLOSED');
         expect(yield* evidence.coverage(paid.payment.paymentId)).toBe(
-          'Established collected=100000 returned=30000 remaining=70000',
+          'Established collected=100000 returned=60000 remaining=40000',
         );
-      }
-    }),
-  ),
-);
+      }),
+  );
 
-it.live('#1150 an unapplied second correction of a counted prior return keeps its hold', () =>
-  native(
+  suite.effect(
+    '#1150 a partial correction of a counted prior return reduces that return, however it was assigned',
+    () =>
+      Effect.gen(function* correctedPriorReturn() {
+        const evidence = yield* scenario();
+        yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
+        // One Payment whose 400 CZK return the bank named against the collection itself...
+        const named = yield* collectedBankPayment(evidence, 'collect-named');
+        const namedReturn = yield* bankReturnOf(
+          evidence,
+          'erp:bank-return:22',
+          40_000,
+        )(named.payment.paymentId, named.collect.operationId);
+        yield* closeReturnCase(evidence, namedReturn.reconciliationCaseId);
+        // ...and one whose 400 CZK return governance assigned to the collection.
+        const assigned = yield* collectedBankPayment(evidence, 'collect-assigned');
+        const assignedReturn = yield* evidence.accept({
+          amount: czk(40_000),
+          economicEffectKey: 'erp:bank-return:23',
+          factFamily: 'REFUND_EXECUTION',
+          factKind: 'REFUND_CONFIRMED',
+          paymentId: assigned.payment.paymentId,
+          source: BANK_REFUND_SOURCE,
+          sourceOccurrenceId: `bank-line-${randomUUID()}`,
+          sourceRevision: 1,
+        });
+        yield* evidence.decide({
+          caseId: assignedReturn.reconciliationCaseId ?? '',
+          decision: {
+            _tag: 'ATTACH_EVIDENCE',
+            observationId: assignedReturn.observationId,
+            operationId: assigned.collect.operationId,
+          },
+          reason: 'The bank line is a return of this collection',
+        });
+        yield* closeReturnCase(evidence, assignedReturn.reconciliationCaseId);
+        for (const [paid, statement] of [
+          [named, namedReturn],
+          [assigned, assignedReturn],
+        ] as const) {
+          expect(yield* evidence.coverage(paid.payment.paymentId)).toBe(
+            'Established collected=100000 returned=40000 remaining=60000',
+          );
+          // 100 CZK of the return did not go back: the return now proves 300 CZK.
+          expect(yield* correctReturn(evidence, paid.payment.paymentId, statement.observationId)).toMatchObject({
+            acceptanceOutcome: 'ACCEPTED_OBSERVATION',
+            interpretation: 'CORRECTION',
+          });
+          expect(yield* evidence.coverage(paid.payment.paymentId)).toBe(
+            'Established collected=100000 returned=30000 remaining=70000',
+          );
+        }
+      }),
+  );
+
+  suite.effect('#1150 an unapplied second correction of a counted prior return keeps its hold', () =>
     Effect.gen(function* secondCorrectionOfPriorReturn() {
       const evidence = yield* scenario();
       yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
@@ -1524,41 +1661,9 @@ it.live('#1150 an unapplied second correction of a counted prior return keeps it
       ).toBe('payment_reconciliation_obligation_unresolved');
       expect((yield* evidence.coverage(paid.payment.paymentId)).startsWith('Held ')).toBe(true);
     }),
-  ),
-);
+  );
 
-/** A bank return statement that names its Payment but no operation. */
-const unassignedBankReturn = (
-  evidence: EvidenceScenario,
-  paymentId: string,
-  economicEffectKey: string,
-  amountMinor: number,
-) =>
-  evidence.accept({
-    amount: czk(amountMinor),
-    economicEffectKey,
-    factFamily: 'REFUND_EXECUTION',
-    factKind: 'REFUND_CONFIRMED',
-    paymentId,
-    source: BANK_REFUND_SOURCE,
-    sourceOccurrenceId: `bank-line-${randomUUID()}`,
-    sourceRevision: 1,
-  });
-
-const attachReturn = (
-  evidence: EvidenceScenario,
-  caseId: string | undefined,
-  observationId: string,
-  operationId: string,
-) =>
-  evidence.decide({
-    caseId: caseId ?? '',
-    decision: { _tag: 'ATTACH_EVIDENCE', observationId, operationId },
-    reason: 'Operator assigns the bank line',
-  });
-
-it.live('#1151 one return effect stated with two amounts is held, never folded into the smaller REFUND', () =>
-  native(
+  suite.effect('#1151 one return effect stated with two amounts is held, never folded into the smaller REFUND', () =>
     Effect.gen(function* returnStatedWithTwoAmounts() {
       const evidence = yield* scenario();
       const routeA = yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
@@ -1580,11 +1685,9 @@ it.live('#1151 one return effect stated with two amounts is held, never folded i
       const debt = yield* evidence.debt({ paymentId: paid.payment.paymentId });
       expect(debt.openCases.length).toBeGreaterThan(0);
     }),
-  ),
-);
+  );
 
-it.live('#1150 a corrected prior return and the REFUND later confirmed for the same money are one return', () =>
-  native(
+  suite.effect('#1150 a corrected prior return and the REFUND later confirmed for the same money are one return', () =>
     Effect.gen(function* correctedReturnConfirmsRefund() {
       const evidence = yield* scenario();
       const routeA = yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
@@ -1605,11 +1708,9 @@ it.live('#1150 a corrected prior return and the REFUND later confirmed for the s
         'Established collected=100000 returned=30000 remaining=70000',
       );
     }),
-  ),
-);
+  );
 
-it.live('#1151 a copy of a confirmed return that states another amount is never closed as accounted for', () =>
-  native(
+  suite.effect('#1151 a copy of a confirmed return that states another amount is never closed as accounted for', () =>
     Effect.gen(function* copyWithAnotherAmount() {
       const evidence = yield* scenario();
       const routeA = yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
@@ -1627,11 +1728,9 @@ it.live('#1151 a copy of a confirmed return that states another amount is never 
       );
       expect((yield* evidence.coverage(paid.payment.paymentId)).startsWith('Held ')).toBe(true);
     }),
-  ),
-);
+  );
 
-it.live('#1150 a return that confirmed a REFUND is never assigned to the collection as a second return', () =>
-  native(
+  suite.effect('#1150 a return that confirmed a REFUND is never assigned to the collection as a second return', () =>
     Effect.gen(function* returnAssignedTwice() {
       const evidence = yield* scenario();
       const routeA = yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
@@ -1655,11 +1754,9 @@ it.live('#1150 a return that confirmed a REFUND is never assigned to the collect
         'Established collected=100000 returned=50000 remaining=50000',
       );
     }),
-  ),
-);
+  );
 
-it.live('#1151 a held correction is not closed while the held statement it corrects can still be counted', () =>
-  native(
+  suite.effect('#1151 a held correction is not closed while the held statement it corrects can still be counted', () =>
     Effect.gen(function* correctionOfUnresolvedReturn() {
       const evidence = yield* scenario();
       yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
@@ -1680,11 +1777,9 @@ it.live('#1151 a held correction is not closed while the held statement it corre
       ).toBe('payment_reconciliation_obligation_unresolved');
       expect((yield* evidence.coverage(paid.payment.paymentId)).startsWith('Held ')).toBe(true);
     }),
-  ),
-);
+  );
 
-it.live('#1150 a partially retracted refund receipt never restores the full refund through attachment', () =>
-  native(
+  suite.effect('#1150 a partially retracted refund receipt never restores the full refund through attachment', () =>
     Effect.gen(function* partiallyRetractedRefundReceipt() {
       const evidence = yield* scenario();
       const routeA = yield* evidence.configureRefundRoute('erp-primary', 'refund-account-a');
@@ -1733,13 +1828,11 @@ it.live('#1150 a partially retracted refund receipt never restores the full refu
       ).toBe('payment_reconciliation_evidence_not_qualified');
       expect((yield* evidence.coverage(paid.payment.paymentId)).startsWith('Held ')).toBe(true);
     }),
-  ),
-);
+  );
 
-it.live(
-  '#1152 reconciliation cannot attach a historical held bank receipt to a collection without an original binding',
-  () =>
-    native(
+  suite.effect(
+    '#1152 reconciliation cannot attach a historical held bank receipt to a collection without an original binding',
+    () =>
       Effect.gen(function* unboundHistoricalReceipt() {
         const evidence = yield* scenario();
         const payment = yield* evidence.createPayment(100_000, BANK_BINDING, 'BANK_TRANSFER_ADVANCE');
@@ -1789,154 +1882,16 @@ it.live(
         const [current] = yield* evidence.rows.operations(payment.paymentId);
         expect(current?.outcome).toBe('CONFLICT');
       }),
-    ),
-);
-
-it.live('#1151 A re-issued correction of a re-exported receipt reduces the established collection once', () =>
-  native(
-    Effect.gen(function* correctionCountsOnce() {
-      const evidence = yield* scenario();
-      const payment = yield* evidence.createPayment(100_000, BANK_BINDING, 'BANK_TRANSFER_ADVANCE');
-      const source = {
-        accountRef: 'receipt-account-1',
-        environment: 'production',
-        sourceKind: 'BANK_ACCOUNTING',
-        sourceSystem: 'erp-primary',
-      } as const;
-      const authority = yield* evidence.configureSource({
-        factFamily: 'BANK_ACCOUNTING_RECEIPT',
-        method: 'BANK_TRANSFER_ADVANCE',
-        reason: 'The ERP receipt export is the bank receipt authority',
-        refundRoute: false,
-        source,
-        status: 'ACTIVE',
-        submitterPrincipalIds: [evidence.scope.principalId],
-      });
-      yield* evidence.startOperation({
-        amountMinor: 100_000,
-        binding: {
-          _tag: 'BANK_ACCOUNTING_RECEIPT',
-          receiptAuthority: {
-            accountRef: source.accountRef,
-            environment: source.environment,
-            sourceAuthorityId: authority.sourceAuthorityId,
-            sourceSystem: source.sourceSystem,
-          },
-        },
-        operationKey: 'collect-1',
-        paymentId: payment.paymentId,
-      });
-      const statement = <
-        Fields extends {
-          readonly amount: { readonly amountMinor: number; readonly currency: 'CZK' };
-          readonly correctsObservationId?: string;
-          readonly economicEffectKey: string;
-          readonly factKind: 'COLLECTION_CONFIRMED' | 'SOURCE_CORRECTION';
-        },
-      >(
-        fields: Fields,
-      ) => ({
-        factFamily: 'BANK_ACCOUNTING_RECEIPT' as const,
-        paymentId: payment.paymentId,
-        source,
-        sourceOccurrenceId: `erp-export-${randomUUID()}`,
-        sourceRevision: 1,
-        ...fields,
-      });
-      const collected = () =>
-        evidence.inTransaction((aggregate) =>
-          aggregate
-            .loadAggregate(payment.paymentId)
-            .pipe(Effect.map((loaded) => ledgerSummary(computePaymentFunds(paymentFundsSnapshotOf(loaded))))),
-        );
-      const receipt = {
-        amount: czk(100_000),
-        economicEffectKey: 'bank:line:1',
-        factKind: 'COLLECTION_CONFIRMED',
-      } as const;
-      const correctionOf = (correctsObservationId: string) => ({
-        amount: czk(30_000),
-        correctsObservationId,
-        economicEffectKey: 'bank:line:1:correction',
-        factKind: 'SOURCE_CORRECTION' as const,
-      });
-      const receiptA = yield* evidence.accept(statement(receipt));
-      const correctionA = yield* evidence.accept(statement(correctionOf(receiptA.observationId)));
-      expect(correctionA.interpretation).toBe('CORRECTION');
-      expect(yield* collected()).toBe('Established collected=70000 returned=0 remaining=70000');
-      // The ERP re-exports the receipt line and re-issues the same correction for the re-export.
-      const receiptB = yield* evidence.accept(statement(receipt));
-      expect(receiptB.interpretation).toBe('NO_CHANGE');
-      const correctionB = yield* evidence.accept(statement(correctionOf(receiptB.observationId)));
-      expect(correctionB).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION', interpretation: 'NO_CHANGE' });
-      expect(yield* collected()).toBe('Established collected=70000 returned=0 remaining=70000');
-    }),
-  ),
-);
-
-const codCarrier = {
-  accountRef: 'dpd-merchant-12',
-  environment: 'production',
-  sourceKind: 'CARRIER',
-  sourceSystem: 'dpd',
-} as const satisfies PaymentSourceBinding;
-const codOfferBinding: PaymentExecutionBinding = {
-  _tag: 'COD_DELIVERY_OFFER',
-  capabilityEvidenceRef: 'dpd-cod-capability-evidence',
-  carrier: { accountRef: 'dpd-merchant-12', environment: 'production', sourceSystem: 'dpd' },
-  deliveryOfferRef: 'dpd-home-delivery-offer-1',
-};
-const posOperator = {
-  accountRef: 'pos-drawer-1',
-  environment: 'production',
-  sourceKind: 'LOCAL_POS_OPERATOR',
-  sourceSystem: 'store-pos',
-} as const satisfies PaymentSourceBinding;
-const pickupBinding: PaymentExecutionBinding = {
-  _tag: 'PICKUP_CAPABILITY',
-  capabilityEvidenceRef: 'pickup-capability-evidence-1',
-  pickupCapabilityRef: 'pickup-prague-1',
-};
-
-/** A pending 1000 CZK COLLECT of a Payment whose execution binding names a selected capability. */
-const capabilityCollect = Effect.fn('EvidenceReconciliationTest.capabilityCollect')(function* capabilityCollect(
-  evidence: EvidenceScenario,
-  binding: PaymentExecutionBinding,
-  method: 'CASH_ON_DELIVERY' | 'PAY_ON_PICKUP_OR_ON_SITE',
-) {
-  const payment = yield* evidence.createPayment(100_000, binding, method);
-  const collect = yield* evidence.startOperation({
-    amountMinor: 100_000,
-    binding,
-    operationKey: 'collect-1',
-    paymentId: payment.paymentId,
-  });
-  return { collect, payment };
-});
-
-/** Attaches a held observation to the COLLECT, then reports the refusal code and the COLLECT outcome. */
-const attachHeldToCollect = Effect.fn('EvidenceReconciliationTest.attachHeldToCollect')(function* attachHeldToCollect(
-  evidence: EvidenceScenario,
-  held: { readonly observationId: string; readonly reconciliationCaseId?: string | undefined },
-  paymentId: string,
-  operationId: string,
-) {
-  const refusal = yield* failureCodeOf(
-    evidence.decide({
-      caseId: held.reconciliationCaseId ?? '',
-      decision: { _tag: 'ATTACH_EVIDENCE', observationId: held.observationId, operationId },
-      reason: 'Operator attaches the held collection statement',
-    }),
   );
-  const after = yield* evidence.inTransaction((aggregate) => aggregate.loadAggregate(paymentId));
-  const outcome = after.operations.find((operation) => operation.operationId === operationId)?.outcome;
-  return { outcome, refusal };
-});
 
-it.live(
-  '#1152 a COD carrier statement held without the selected Delivery Offer never confirms COLLECT by attachment',
-  () =>
-    native(
+  suite.effect(
+    '#1151 A re-issued correction of a re-exported receipt reduces the established collection once',
+    () => correctionCountsOnceScenario,
+  );
+
+  suite.effect(
+    '#1152 a COD carrier statement held without the selected Delivery Offer never confirms COLLECT by attachment',
+    () =>
       Effect.gen(function* codCapabilityAttach() {
         const evidence = yield* scenario();
         yield* evidence.configureSource({
@@ -1965,54 +1920,52 @@ it.live(
           refusal: 'payment_reconciliation_evidence_not_qualified',
         });
       }),
-    ),
-);
+  );
 
-it.live('#1152 a POS statement held without the selected pickup capability never confirms COLLECT by attachment', () =>
-  native(
-    Effect.gen(function* pickupCapabilityAttach() {
-      const evidence = yield* scenario();
-      yield* evidence.configureSource({
-        factFamily: 'LOCAL_POS_COLLECTION',
-        method: 'PAY_ON_PICKUP_OR_ON_SITE',
-        pickupCapabilityRef: pickupBinding.pickupCapabilityRef,
-        reason: 'The store POS records pickup payments',
-        refundRoute: false,
-        source: posOperator,
-        status: 'ACTIVE',
-        submitterPrincipalIds: [evidence.scope.principalId],
-      });
-      const { collect, payment } = yield* capabilityCollect(evidence, pickupBinding, 'PAY_ON_PICKUP_OR_ON_SITE');
-      // The POS receipt names no pickup capability: CAPABILITY_NOT_CORRELATED held debt.
-      const held = yield* evidence.r1.actions.runAction({
-        payload: {
-          amount: czk(100_000),
-          evidenceRef: 'pos-receipt-1',
+  suite.effect(
+    '#1152 a POS statement held without the selected pickup capability never confirms COLLECT by attachment',
+    () =>
+      Effect.gen(function* pickupCapabilityAttach() {
+        const evidence = yield* scenario();
+        yield* evidence.configureSource({
           factFamily: 'LOCAL_POS_COLLECTION',
-          factKind: 'COLLECTION_CONFIRMED',
-          paymentId: payment.paymentId,
-          reason: 'Customer paid at pickup',
+          method: 'PAY_ON_PICKUP_OR_ON_SITE',
+          pickupCapabilityRef: pickupBinding.pickupCapabilityRef,
+          reason: 'The store POS records pickup payments',
+          refundRoute: false,
           source: posOperator,
-          sourceOccurrenceId: 'pos-receipt-1',
-          sourceRevision: 1,
-        },
-        principal: principalOf(evidence.scope),
-        registration: recordPaymentLocalEvidenceAction,
-        transport: { correlationId: 'payment-evidence-pos', idempotencyKey: randomUUID() },
-      });
-      expect(held.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      expect(yield* attachHeldToCollect(evidence, held, payment.paymentId, collect.operationId)).toEqual({
-        outcome: 'PENDING',
-        refusal: 'payment_reconciliation_evidence_not_qualified',
-      });
-    }),
-  ),
-);
+          status: 'ACTIVE',
+          submitterPrincipalIds: [evidence.scope.principalId],
+        });
+        const { collect, payment } = yield* capabilityCollect(evidence, pickupBinding, 'PAY_ON_PICKUP_OR_ON_SITE');
+        // The POS receipt names no pickup capability: CAPABILITY_NOT_CORRELATED held debt.
+        const held = yield* evidence.r1.actions.runAction({
+          payload: {
+            amount: czk(100_000),
+            evidenceRef: 'pos-receipt-1',
+            factFamily: 'LOCAL_POS_COLLECTION',
+            factKind: 'COLLECTION_CONFIRMED',
+            paymentId: payment.paymentId,
+            reason: 'Customer paid at pickup',
+            source: posOperator,
+            sourceOccurrenceId: 'pos-receipt-1',
+            sourceRevision: 1,
+          },
+          principal: principalOf(evidence.scope),
+          registration: recordPaymentLocalEvidenceAction,
+          transport: { correlationId: 'payment-evidence-pos', idempotencyKey: randomUUID() },
+        });
+        expect(held.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        expect(yield* attachHeldToCollect(evidence, held, payment.paymentId, collect.operationId)).toEqual({
+          outcome: 'PENDING',
+          refusal: 'payment_reconciliation_evidence_not_qualified',
+        });
+      }),
+  );
 
-it.live(
-  '#1152 a COD carrier confirmation naming the selected Delivery Offer, held only because its COLLECT is in conflict, resolves it by attachment',
-  () =>
-    native(
+  suite.effect(
+    '#1152 a COD carrier confirmation naming the selected Delivery Offer, held only because its COLLECT is in conflict, resolves it by attachment',
+    () =>
       Effect.gen(function* codConflictHeldAttach() {
         const evidence = yield* scenario();
         yield* evidence.configureSource({
@@ -2065,67 +2018,65 @@ it.live(
           'EFFECT_CONFIRMED',
         );
       }),
-    ),
-);
+  );
 
-it.live('#1152 a carrier correction without the selected Delivery Offer never clears a held second COD receipt', () =>
-  native(
-    Effect.gen(function* uncorrelatedCorrectionStaysDebt() {
-      const evidence = yield* scenario();
-      yield* evidence.configureSource({
-        factFamily: 'COD_CUSTOMER_COLLECTION',
-        method: 'CASH_ON_DELIVERY',
-        reason: 'Configured COD carrier',
-        refundRoute: false,
-        source: codCarrier,
-        status: 'ACTIVE',
-        submitterPrincipalIds: [evidence.scope.principalId],
-      });
-      const { payment } = yield* capabilityCollect(evidence, codOfferBinding, 'CASH_ON_DELIVERY');
-      const receipt = (economicEffectKey: string, sourceOccurrenceId: string) =>
-        evidence.accept({
-          amount: czk(100_000),
-          deliveryOfferRef: 'dpd-home-delivery-offer-1',
-          economicEffectKey,
+  suite.effect(
+    '#1152 a carrier correction without the selected Delivery Offer never clears a held second COD receipt',
+    () =>
+      Effect.gen(function* uncorrelatedCorrectionStaysDebt() {
+        const evidence = yield* scenario();
+        yield* evidence.configureSource({
           factFamily: 'COD_CUSTOMER_COLLECTION',
-          factKind: 'COLLECTION_CONFIRMED',
+          method: 'CASH_ON_DELIVERY',
+          reason: 'Configured COD carrier',
+          refundRoute: false,
+          source: codCarrier,
+          status: 'ACTIVE',
+          submitterPrincipalIds: [evidence.scope.principalId],
+        });
+        const { payment } = yield* capabilityCollect(evidence, codOfferBinding, 'CASH_ON_DELIVERY');
+        const receipt = (economicEffectKey: string, sourceOccurrenceId: string) =>
+          evidence.accept({
+            amount: czk(100_000),
+            deliveryOfferRef: 'dpd-home-delivery-offer-1',
+            economicEffectKey,
+            factFamily: 'COD_CUSTOMER_COLLECTION',
+            factKind: 'COLLECTION_CONFIRMED',
+            paymentId: payment.paymentId,
+            source: codCarrier,
+            sourceOccurrenceId,
+            sourceRevision: 1,
+          });
+        expect(yield* receipt('dpd:cod:1', 'dpd-shipment-1')).toMatchObject({
+          acceptanceOutcome: 'ACCEPTED_OBSERVATION',
+        });
+        // A distinct second COD collection is held as debt.
+        const second = yield* receipt('dpd:cod:2', 'dpd-shipment-2');
+        expect(second).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED' });
+        // The carrier "corrects" it without naming the selected Delivery Offer: no proven disproof.
+        const uncorrelated = yield* evidence.accept({
+          correctsObservationId: second.observationId,
+          factFamily: 'COD_CUSTOMER_COLLECTION',
+          factKind: 'SOURCE_CORRECTION',
           paymentId: payment.paymentId,
           source: codCarrier,
-          sourceOccurrenceId,
+          sourceOccurrenceId: 'dpd-shipment-2-retraction',
           sourceRevision: 1,
         });
-      expect(yield* receipt('dpd:cod:1', 'dpd-shipment-1')).toMatchObject({
-        acceptanceOutcome: 'ACCEPTED_OBSERVATION',
-      });
-      // A distinct second COD collection is held as debt.
-      const second = yield* receipt('dpd:cod:2', 'dpd-shipment-2');
-      expect(second).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED' });
-      // The carrier "corrects" it without naming the selected Delivery Offer: no proven disproof.
-      const uncorrelated = yield* evidence.accept({
-        correctsObservationId: second.observationId,
-        factFamily: 'COD_CUSTOMER_COLLECTION',
-        factKind: 'SOURCE_CORRECTION',
-        paymentId: payment.paymentId,
-        source: codCarrier,
-        sourceOccurrenceId: 'dpd-shipment-2-retraction',
-        sourceRevision: 1,
-      });
-      expect(uncorrelated.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      expect(
-        yield* failureCodeOf(
-          evidence.decide({
-            caseId: second.reconciliationCaseId ?? '',
-            decision: { _tag: 'CLOSE_CASE', evidenceRef: 'operator-note' },
-            reason: 'Close the second COD receipt as retracted',
-          }),
-        ),
-      ).toBe('payment_reconciliation_obligation_unresolved');
-    }),
-  ),
-);
+        expect(uncorrelated.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        expect(
+          yield* failureCodeOf(
+            evidence.decide({
+              caseId: second.reconciliationCaseId ?? '',
+              decision: { _tag: 'CLOSE_CASE', evidenceRef: 'operator-note' },
+              reason: 'Close the second COD receipt as retracted',
+            }),
+          ),
+        ).toBe('payment_reconciliation_obligation_unresolved');
+      }),
+  );
 
-it.live('#1151 a held second partial correction never removes the receipt from the distinct-charge check', () =>
-  native(
+  suite.effect('#1151 a held second partial correction never removes the receipt from the distinct-charge check', () =>
     Effect.gen(function* heldPartialCorrectionKeepsIdentity() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment();
@@ -2167,57 +2118,55 @@ it.live('#1151 a held second partial correction never removes the receipt from t
         ),
       ).toBe('payment_reconciliation_evidence_not_qualified');
     }),
-  ),
-);
+  );
 
-it.live('#1151 a replacement charge reconciles the collection after its attached receipt was fully retracted', () =>
-  native(
-    Effect.gen(function* replacementAfterRetractedAttachment() {
-      const evidence = yield* scenario();
-      const payment = yield* evidence.createPayment();
-      const collect = yield* evidence.startOperation({
-        amountMinor: 100_000,
-        operationKey: 'collect-1',
-        paymentId: payment.paymentId,
-      });
-      yield* configureGopay(evidence);
-      yield* evidence.settle(payment.paymentId, collect.operationId, 1, 'CONFLICT');
-      const charge = gopayChargeOf(evidence, payment.paymentId, collect.operationId);
-      const attach = (held: { readonly observationId: string; readonly reconciliationCaseId?: string | undefined }) =>
-        evidence.decide({
-          caseId: held.reconciliationCaseId ?? '',
-          decision: { _tag: 'ATTACH_EVIDENCE', observationId: held.observationId, operationId: collect.operationId },
-          reason: 'The gateway statement proves the collection',
-        });
-      // Charge 1 is held because of the conflict, then governance attaches it: collection confirmed.
-      const first = yield* charge('gopay:charge:1');
-      expect(first.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      expect(Option.getOrUndefined((yield* attach(first)).outcomeChange)).toMatchObject({
-        toOutcome: 'EFFECT_CONFIRMED',
-      });
-      // The source fully retracts charge 1 and reports the replacement charge 2.
-      const retraction = yield* evidence.accept(
-        gopayStatement({
-          correctsObservationId: first.observationId,
-          economicEffectKey: 'gopay:charge:1:retraction',
-          factKind: 'SOURCE_CORRECTION',
+  suite.effect(
+    '#1151 a replacement charge reconciles the collection after its attached receipt was fully retracted',
+    () =>
+      Effect.gen(function* replacementAfterRetractedAttachment() {
+        const evidence = yield* scenario();
+        const payment = yield* evidence.createPayment();
+        const collect = yield* evidence.startOperation({
+          amountMinor: 100_000,
+          operationKey: 'collect-1',
           paymentId: payment.paymentId,
-        }),
-      );
-      expect(retraction.outcomeChange).toMatchObject({ to: 'CONFLICT' });
-      const replacement = yield* charge('gopay:charge:2');
-      expect(replacement.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      // The retracted charge can never be attached again; the replacement resolves the collection.
-      expect(yield* failureCodeOf(attach(first))).toBe('payment_reconciliation_evidence_not_qualified');
-      expect(Option.getOrUndefined((yield* attach(replacement)).outcomeChange)).toMatchObject({
-        toOutcome: 'EFFECT_CONFIRMED',
-      });
-    }),
-  ),
-);
+        });
+        yield* configureGopay(evidence);
+        yield* evidence.settle(payment.paymentId, collect.operationId, 1, 'CONFLICT');
+        const charge = gopayChargeOf(evidence, payment.paymentId, collect.operationId);
+        const attach = (held: { readonly observationId: string; readonly reconciliationCaseId?: string | undefined }) =>
+          evidence.decide({
+            caseId: held.reconciliationCaseId ?? '',
+            decision: { _tag: 'ATTACH_EVIDENCE', observationId: held.observationId, operationId: collect.operationId },
+            reason: 'The gateway statement proves the collection',
+          });
+        // Charge 1 is held because of the conflict, then governance attaches it: collection confirmed.
+        const first = yield* charge('gopay:charge:1');
+        expect(first.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        expect(Option.getOrUndefined((yield* attach(first)).outcomeChange)).toMatchObject({
+          toOutcome: 'EFFECT_CONFIRMED',
+        });
+        // The source fully retracts charge 1 and reports the replacement charge 2.
+        const retraction = yield* evidence.accept(
+          gopayStatement({
+            correctsObservationId: first.observationId,
+            economicEffectKey: 'gopay:charge:1:retraction',
+            factKind: 'SOURCE_CORRECTION',
+            paymentId: payment.paymentId,
+          }),
+        );
+        expect(retraction.outcomeChange).toMatchObject({ to: 'CONFLICT' });
+        const replacement = yield* charge('gopay:charge:2');
+        expect(replacement.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        // The retracted charge can never be attached again; the replacement resolves the collection.
+        expect(yield* failureCodeOf(attach(first))).toBe('payment_reconciliation_evidence_not_qualified');
+        expect(Option.getOrUndefined((yield* attach(replacement)).outcomeChange)).toMatchObject({
+          toOutcome: 'EFFECT_CONFIRMED',
+        });
+      }),
+  );
 
-it.live('#1151 an attachment to an already confirmed operation keeps its target for later corrections', () =>
-  native(
+  suite.effect('#1151 an attachment to an already confirmed operation keeps its target for later corrections', () =>
     Effect.gen(function* attachmentKeepsItsOperation() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment();
@@ -2280,13 +2229,11 @@ it.live('#1151 an attachment to an already confirmed operation keeps its target 
       );
       expect(correctionCase?.operationId).toBe(refundA.operationId);
     }),
-  ),
-);
+  );
 
-it.live(
-  '#1151 a receipt fully retracted while its collection is already in conflict no longer blocks the replacement',
-  () =>
-    native(
+  suite.effect(
+    '#1151 a receipt fully retracted while its collection is already in conflict no longer blocks the replacement',
+    () =>
       Effect.gen(function* retractionDuringConflict() {
         const evidence = yield* scenario();
         const payment = yield* evidence.createPayment();
@@ -2328,11 +2275,9 @@ it.live(
         });
         expect(Option.getOrUndefined(attached.outcomeChange)).toMatchObject({ toOutcome: 'EFFECT_CONFIRMED' });
       }),
-    ),
-);
+  );
 
-it.live('#1151 a reduction of a fully retracted receipt no longer reduces the replacement collection', () =>
-  native(
+  suite.effect('#1151 a reduction of a fully retracted receipt no longer reduces the replacement collection', () =>
     Effect.gen(function* reductionRetiresWithItsReceipt() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment();
@@ -2380,5 +2325,5 @@ it.live('#1151 a reduction of a fully retracted receipt no longer reduces the re
       const funds = computePaymentFunds({ ...paymentFundsSnapshotOf(loaded), unresolvedEvidence: false });
       expect(ledgerSummary(funds)).toBe('Established collected=100000 returned=0 remaining=100000');
     }),
-  ),
-);
+  );
+});

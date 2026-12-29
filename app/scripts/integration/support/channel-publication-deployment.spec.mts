@@ -381,6 +381,7 @@ const SIGNING_KEYS = generateKeyPair('Ed25519', { extractable: true });
 const SellingChannel = Context.Reference<'B2B' | 'B2C'>('E2E/SellingChannel', { defaultValue: () => 'B2C' });
 
 export const world = Effect.gen(function* admissionWorld() {
+  const cryptoServices = yield* Layer.build(NodeCrypto.layer);
   const channel = yield* SellingChannel;
   const contracts = yield* moduleContracts;
   const markerOf = (appId: AppId) => {
@@ -566,7 +567,7 @@ export const world = Effect.gen(function* admissionWorld() {
       tenantId,
     }).pipe(
       Effect.tap(() => (command.action === 'register' ? registerIntegrationCompanies : Effect.void)),
-      Effect.provide(NodeCrypto.layer),
+      Effect.provide(cryptoServices),
       Effect.orDie,
     );
   const enrolled = yield* enrolIntegration({ action: 'register', rebindRevoked: false });
@@ -718,7 +719,7 @@ export const world = Effect.gen(function* admissionWorld() {
           });
         }),
       ),
-      Effect.provide(NodeCrypto.layer),
+      Effect.provide(cryptoServices),
     ),
   );
   yield* ownerRuntime.transaction((transaction) =>
@@ -726,7 +727,7 @@ export const world = Effect.gen(function* admissionWorld() {
       Effect.flatMap((scoped) =>
         seedStorefrontCurrency(scoped, ownerScope, { currencyCode: 'CZK', effectiveFrom: STARTS_AT }),
       ),
-      Effect.provide(NodeCrypto.layer),
+      Effect.provide(cryptoServices),
     ),
   );
 
@@ -749,7 +750,7 @@ export const world = Effect.gen(function* admissionWorld() {
           pack: { amount: '5', definedBy: 'MERCHANT', identicalItemCount: 5 },
         }),
       ),
-      Effect.provide(NodeCrypto.layer),
+      Effect.provide(cryptoServices),
       withUnrecordedStaffWrites,
     ),
   );
@@ -797,11 +798,11 @@ export const world = Effect.gen(function* admissionWorld() {
       publicRules.bind({ channel, effect: 'ALLOW', purpose: 'PURCHASE' }),
     ],
     { concurrency: 1, discard: true },
-  ).pipe(Effect.provide(NodeCrypto.layer), Effect.orDie);
+  ).pipe(Effect.provide(cryptoServices), Effect.orDie);
   /** The seller stops anyone buying; the returned effect ends that rule again. */
   const stopSellingToAnyone = publicRules.bind({ channel, effect: 'DENY', purpose: 'PURCHASE' }).pipe(
-    Effect.map((binding) => binding.end().pipe(Effect.provide(NodeCrypto.layer), Effect.orDie)),
-    Effect.provide(NodeCrypto.layer),
+    Effect.map((binding) => binding.end().pipe(Effect.provide(cryptoServices), Effect.orDie)),
+    Effect.provide(cryptoServices),
     Effect.orDie,
   );
   /** The Registry's own routine gives the application another lifecycle; it signals nothing to anyone. */
@@ -900,10 +901,11 @@ export const world = Effect.gen(function* admissionWorld() {
   );
   const moduleStateService = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const moduleState = ModuleStateGateLive.pipe(Layer.provide(moduleStateService));
-  const composition = Layer.succeed(
+  const compositionContext = Context.make(
     ActiveApplicationCompositionService,
     makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
   );
+  const composition = Layer.succeedContext(compositionContext);
   const gate = yield* Layer.build(accessDecisions);
   const installed = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
   const scopeResolver = yield* makeOperationalScopeResolver(
@@ -1039,12 +1041,11 @@ export const world = Effect.gen(function* admissionWorld() {
             ),
         },
       })
-      .pipe(Effect.provide(composition));
+      .pipe(Effect.provide(compositionContext));
 
   // what the Shell's API key endpoint asks before it names a company for the key's Principal
-  const selection = Layer.merge(
-    Layer.succeed(LegalEntityContext, makeLegalEntityContext({ executor })),
-    Layer.succeed(AccessDecisionGate, Context.get(gate, AccessDecisionGate)),
+  const selection = Context.make(LegalEntityContext, makeLegalEntityContext({ executor })).pipe(
+    Context.add(AccessDecisionGate, Context.get(gate, AccessDecisionGate)),
   );
 
   const seedSitemap = publication.seedTarget('SITEMAP', tenantId, { applicationId });
@@ -1065,6 +1066,7 @@ export const world = Effect.gen(function* admissionWorld() {
     channel,
     contentReads,
     controllerId,
+    cryptoServices,
     customerConfigurationId,
     customerReads,
     enrolIntegration,
@@ -1258,7 +1260,7 @@ const PRICE_READS = new Map<string, (call: PriceReadCall) => Effect.Effect<objec
           }),
         ),
         Effect.provide(w.privacyReads),
-        Effect.provide(NodeCrypto.layer),
+        Effect.provide(w.cryptoServices),
       );
       yield* Ref.update(asked, (all) => [...all, askedBy(PRIVACY_APP, principal, answer)]);
       return yield* Schema.encodeEffect(RetentionClassificationResponseSchema)(answer);
@@ -1484,9 +1486,9 @@ const availabilityOrNoRoute = Effect.fnUntraced(function* availabilityOrNoRoute(
 });
 
 /** Routes a test answers beside the peer's own; none leaves the request to the peer. */
-type PeerRoutes = (
+type PeerRoutes<E> = (
   request: Omit<PeerRequest, 'w'>,
-) => Effect.Effect<Option.Option<HttpServerResponse.HttpServerResponse>, unknown>;
+) => Effect.Effect<Option.Option<HttpServerResponse.HttpServerResponse>, E>;
 
 /** The Shell's answer to a gateway context request, as its contract has it. */
 const gatewayContextAnswer = (
@@ -1502,10 +1504,10 @@ const gatewayContextAnswer = (
   });
 
 /** The Shell and the owners as one loopback peer, and the source of the approved composition. */
-export const servePeers = Effect.fn('E2E.peers')(function* servePeers(
+export const servePeers = Effect.fn('E2E.peers')(function* servePeers<E = never>(
   w: World,
   asked: Ref.Ref<readonly Asked[]>,
-  routes?: PeerRoutes,
+  routes?: PeerRoutes<E>,
   onDelegationForbidden?: (payload: typeof GatewayDelegatedContextRequestSchema.Type) => Effect.Effect<void>,
 ) {
   // built at the first request, after the environment names the composition source this peer serves
@@ -1514,6 +1516,17 @@ export const servePeers = Effect.fn('E2E.peers')(function* servePeers(
   const served = yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
     w.snapshot,
   );
+  const signing = yield* Layer.build(w.signer);
+  const ownerNamespaces = yield* Layer.build(staffAuthenticationNamespaceRegistryLayer(APP_IDS));
+  // Delegation verifies with the issuer’s configuration and includes Shell staff, unlike owner reads.
+  const delegation = yield* Layer.build(
+    GatewayDelegationVerificationLive.pipe(
+      Layer.provideMerge(Layer.succeedContext(signing)),
+      Layer.provideMerge(staffAuthenticationNamespaceRegistryLayer(['shell-super-app', ...APP_IDS])),
+      Layer.provideMerge(GatewayOriginatorEvidenceLive),
+      Layer.provideMerge(w.issuance),
+    ),
+  ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, w.shellConfiguration), Effect.provide(w.cryptoServices));
   const apiKeyContext = Effect.fnUntraced(function* apiKeyContext(incoming: HttpServerRequest.HttpServerRequest) {
     // LABELLED: Better Auth's key check is not run; the key stands for the integration's recorded binding
     if (incoming.headers['x-api-key'] !== INTEGRATION_API_KEY) {
@@ -1545,7 +1558,7 @@ export const servePeers = Effect.fn('E2E.peers')(function* servePeers(
       audience: payload.audience,
       compositionRevision: payload.compositionRevision,
       principal,
-    }).pipe(Effect.provide(w.signer));
+    }).pipe(Effect.provide(signing));
     return yield* gatewayContextAnswer(w, issued, payload.audience);
   });
 
@@ -1610,14 +1623,9 @@ export const servePeers = Effect.fn('E2E.peers')(function* servePeers(
             requestCorrelation: 'e2e-owner-admission',
             verifiedProviderKeyId: providerKey,
           }).pipe(
-            // Verifies with the signer's own signing configuration, which the signer provides.
-            Effect.provide(GatewayDelegationVerificationLive),
-            Effect.provide(w.signer),
-            Effect.provide(staffAuthenticationNamespaceRegistryLayer(['shell-super-app', ...APP_IDS])),
-            Effect.provide(GatewayOriginatorEvidenceLive),
-            Effect.provide(w.issuance),
+            Effect.provide(delegation),
             Effect.provideService(ConfigProvider.ConfigProvider, w.shellConfiguration),
-            Effect.provide(NodeCrypto.layer),
+            Effect.provide(w.cryptoServices),
             Effect.tapErrorTag('GatewayDelegationError', ({ code }) =>
               code === 'forbidden' && onDelegationForbidden !== undefined
                 ? onDelegationForbidden(payload)
@@ -1644,7 +1652,7 @@ export const servePeers = Effect.fn('E2E.peers')(function* servePeers(
             ),
             Effect.provide(w.registryReads),
             // as the owner's principal verification provides it: a relayed person's scope is resolved by namespace
-            Effect.provide(staffAuthenticationNamespaceRegistryLayer(APP_IDS)),
+            Effect.provide(ownerNamespaces),
           );
           yield* Ref.update(asked, (all) => [...all, askedBy(REGISTRY_APP, principal, answer)]);
           return yield* HttpServerResponse.json(
@@ -1666,7 +1674,7 @@ export const servePeers = Effect.fn('E2E.peers')(function* servePeers(
             ),
             Effect.provide(w.marketReads),
             // as the owner's principal verification provides it: a relayed person's scope is resolved by namespace
-            Effect.provide(staffAuthenticationNamespaceRegistryLayer(APP_IDS)),
+            Effect.provide(ownerNamespaces),
           );
           yield* Ref.update(asked, (all) => [...all, askedBy(MARKET_APP, principal, answer)]);
           return yield* HttpServerResponse.json(

@@ -7,8 +7,9 @@ import {
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { NodeCrypto } from '@effect/platform-node';
 import { Cause, ConfigProvider, DateTime, Effect, Exit, Layer, Redacted, Schema } from 'effect';
-import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
+import { FetchHttpClient } from 'effect/http';
+
 import { expect, it } from 'effect-rstest';
 import { getActionServicePreflight } from '../../../../packages/core-runtime/src/actions/definition.ts';
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
@@ -87,7 +88,7 @@ const triggerPreparation = Effect.fn('PurchaseApprovalPreparationTest.trigger')(
   const compositionRevision = snapshot.composition.revision;
   const scope = trustVerifiedGatewayPrincipalContext(
     {
-      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
         authBindingId: '70000000-0000-4000-8000-000000000001',
         authContextRef: 'better-auth-session:purchase-approval-preparation',
         authMethod: 'session',
@@ -95,7 +96,7 @@ const triggerPreparation = Effect.fn('PurchaseApprovalPreparationTest.trigger')(
         principalId,
         tenantId,
         trustedStorefrontId: storefrontId,
-      }),
+      })),
       correlationId: 'purchase-approval-preparation',
     },
     compositionRevision,
@@ -105,6 +106,7 @@ const triggerPreparation = Effect.fn('PurchaseApprovalPreparationTest.trigger')(
   if (preflight === undefined) {
     return yield* Effect.die('The trigger Action must register preparation');
   }
+  yield* TestClock.setTime(Date.parse('2026-11-25T10:00:00.000Z'));
   const now = yield* DateTime.now;
   const paths: string[] = [];
   const fakeFetch: typeof fetch = (target, init) => {
@@ -123,28 +125,30 @@ const triggerPreparation = Effect.fn('PurchaseApprovalPreparationTest.trigger')(
         : Response.json({}),
     );
   };
-  const dependencies = Layer.mergeAll(
-    configuration,
-    profileCounterpartyRoleEligibilityResolverFactoryLive.pipe(Layer.provide(NodeCrypto.layer)),
-    Layer.succeed(
-      ActiveApplicationCompositionService,
-      makeActiveApplicationCompositionService(
-        refuseInsideDatabaseTransaction('module-transport', 'composition').pipe(Effect.as(snapshot)),
+  const dependencies = yield* Layer.build(
+    Layer.mergeAll(
+      configuration,
+      profileCounterpartyRoleEligibilityResolverFactoryLive.pipe(Layer.provide(NodeCrypto.layer)),
+      Layer.succeed(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(
+          refuseInsideDatabaseTransaction('module-transport', 'composition').pipe(Effect.as(snapshot)),
+        ),
       ),
+      Layer.succeed(FetchHttpClient.Fetch, fakeFetch),
+      Layer.succeed(PurchaseLimitEvaluationCurrentnessPort, {
+        prepare: () => Effect.succeed(() => Effect.die('The commit phase is not part of this preparation test')),
+        resolveCandidate: () => Effect.die('Preparation must not resolve candidate currentness in SQL'),
+        resolveCurrent: () => Effect.die('Preparation must not resolve currentness in SQL'),
+      }),
+      // Prepared commits never acquire the transaction-bound sources; preparation must not either.
+      Layer.succeed(PurchaseApprovalTriggerEvidenceSourceFactory, {
+        make: () => Effect.die('Preparation must not acquire transaction-bound approval evidence'),
+      }),
+      Layer.succeed(PurchaseLimitEvaluationSourceFactory, {
+        make: () => Effect.die('Preparation must not acquire transaction-bound purchase limits'),
+      }),
     ),
-    Layer.succeed(FetchHttpClient.Fetch, fakeFetch),
-    Layer.succeed(PurchaseLimitEvaluationCurrentnessPort, {
-      prepare: () => Effect.succeed(() => Effect.die('The commit phase is not part of this preparation test')),
-      resolveCandidate: () => Effect.die('Preparation must not resolve candidate currentness in SQL'),
-      resolveCurrent: () => Effect.die('Preparation must not resolve currentness in SQL'),
-    }),
-    // Prepared commits never acquire the transaction-bound sources; preparation must not either.
-    Layer.succeed(PurchaseApprovalTriggerEvidenceSourceFactory, {
-      make: () => Effect.die('Preparation must not acquire transaction-bound approval evidence'),
-    }),
-    Layer.succeed(PurchaseLimitEvaluationSourceFactory, {
-      make: () => Effect.die('Preparation must not acquire transaction-bound purchase limits'),
-    }),
   );
   const run = preflight(payload, {
     actionInvocationId: '80000000-0000-4000-8000-000000000001',
@@ -159,7 +163,7 @@ const triggerPreparation = Effect.fn('PurchaseApprovalPreparationTest.trigger')(
 it.effect('reads the Counterparty role from Party Registry with SQL released', () =>
   Effect.gen(function* releasedRoleRead() {
     const test = yield* triggerPreparation();
-    const exit = yield* test.run.pipe(Effect.provide(test.dependencies), Effect.exit);
+    const exit = yield* test.run.pipe(Effect.provideContext(test.dependencies), Effect.exit);
     expect(Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '').not.toContain('IoInsideDatabaseTransaction');
     // The Shell delegates the buyer's verified assertion, then the Party read is sent.
     expect(test.paths).toEqual([
@@ -168,7 +172,7 @@ it.effect('reads the Counterparty role from Party Registry with SQL released', (
     ]);
     // An unusable Party answer stays unavailable.
     expect(Exit.isFailure(exit) && Cause.hasFails(exit.cause)).toBe(true);
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect('keeps the transaction guard effective against the same Party read inside SQL', () =>
@@ -176,10 +180,10 @@ it.effect('keeps the transaction guard effective against the same Party read ins
     const test = yield* triggerPreparation();
     const exit = yield* test.run.pipe(
       insideDatabaseTransaction('commerce.customer-context.trigger-purchase-approval'),
-      Effect.provide(test.dependencies),
+      Effect.provideContext(test.dependencies),
       Effect.exit,
     );
     expect(Exit.isFailure(exit) ? Cause.pretty(exit.cause) : '').toContain('IoInsideDatabaseTransaction');
     expect(test.paths).toEqual([]);
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );

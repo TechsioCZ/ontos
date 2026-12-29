@@ -276,7 +276,7 @@ const openingHarness = (external = false, effects: (typeof effect)[] = []) =>
     const { applyCount, corrections, position } = yield* makeHarness(assertion, effects);
     yield* Ref.set(
       position,
-      Schema.decodeUnknownSync(StockPositionSchema)({
+      yield* Schema.decodeUnknownEffect(StockPositionSchema)({
         ...initialPosition,
         onHand: { _tag: 'UNKNOWN', meaning: 'ON_HAND', ownerConfigurationRef: configurationRef, unitRef },
         revision: 1,
@@ -284,7 +284,7 @@ const openingHarness = (external = false, effects: (typeof effect)[] = []) =>
     );
     const selected = external
       ? configuration
-      : Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)({
+      : yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationSchema)({
           ...configuration,
           selection: { ...configuration.selection, backend: 'ontos_wms', backendId: 'warehouse' },
         });
@@ -365,7 +365,9 @@ describe('Opening counts', () => {
         { ...count, stockItemRef: { ...count.stockItemRef, resourceId: effectId } },
       ]) {
         expect(
-          yield* record(Schema.decodeUnknownSync(RecordOpeningCountPayloadSchema)(changed), actor).pipe(Effect.flip),
+          yield* record(yield* Schema.decodeUnknownEffect(RecordOpeningCountPayloadSchema)(changed), actor).pipe(
+            Effect.flip,
+          ),
         ).toMatchObject({ reason: 'CORRECTION_ID_CONFLICT' });
       }
       expect(yield* Ref.get(applyCount)).toBe(1);
@@ -394,7 +396,9 @@ describe('Opening counts', () => {
           { ...count, customerConfigurationId: 'other' },
           { ...count, stockLocationRef: { ...count.stockLocationRef, resourceId: itemId } },
         ]) {
-          yield* record(Schema.decodeUnknownSync(RecordOpeningCountPayloadSchema)(invalid), actor).pipe(Effect.flip);
+          yield* record(yield* Schema.decodeUnknownEffect(RecordOpeningCountPayloadSchema)(invalid), actor).pipe(
+            Effect.flip,
+          );
         }
         yield* Ref.set(position, initialPosition);
         expect(yield* record(count, actor).pipe(Effect.flip)).toMatchObject({ reason: 'POSITION_REVISION_CONFLICT' });
@@ -427,11 +431,11 @@ describe('Stock Correction', () => {
 
   it.effect('does not evaluate shortage impact for an unchanged authoritative Correction', () =>
     Effect.gen(function* skipUnchangedCorrection() {
-      const unchangedAssertion = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({
+      const unchangedAssertion = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
         ...assertion,
         quantity: { amount: '10', unitRef },
       });
-      const unchangedAccepted = Schema.decodeUnknownSync(InventorySourceImportLedgerEntrySchema)({
+      const unchangedAccepted = yield* Schema.decodeUnknownEffect(InventorySourceImportLedgerEntrySchema)({
         ...acceptedAssertion,
         outcome: { assertionId, postEffectOnHand: unchangedAssertion.quantity, status: 'ACCEPTED' },
         proposal: unchangedAssertion,
@@ -490,7 +494,10 @@ describe('Stock Correction', () => {
 
   it.effect('marks Current ON_HAND indeterminate when intervening material coverage is missing', () =>
     Effect.gen(function* requireReconciliation() {
-      const withoutCoverage = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({ ...assertion, coverage: [] });
+      const withoutCoverage = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
+        ...assertion,
+        coverage: [],
+      });
       const { service } = yield* makeHarness(withoutCoverage);
       const result = yield* service.correct(payload, { actionInvocationId, principalId, tenantId });
 
@@ -507,7 +514,7 @@ describe('Stock Correction', () => {
 
   it.effect('does not establish a stale absolute value when evidence excludes an intervening Issue', () =>
     Effect.gen(function* rejectStaleAbsoluteValue() {
-      const excluded = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({
+      const excluded = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
         ...assertion,
         coverage: [{ ...assertion.coverage[0], relation: 'EXCLUDES' }],
       });
@@ -550,7 +557,7 @@ describe('Stock Correction', () => {
   it.effect('rejects an accepted external assertion after a newer owner revision is accepted', () =>
     Effect.gen(function* rejectStaleAcceptedAssertion() {
       const newerAssertionId = '21212121-2121-4121-8121-212121212121';
-      const newer = Schema.decodeUnknownSync(InventorySourceImportLedgerEntrySchema)({
+      const newer = yield* Schema.decodeUnknownEffect(InventorySourceImportLedgerEntrySchema)({
         actionInvocationId: '22222222-2222-4222-8222-222222222223',
         itemIndex: 0,
         outcome: { assertionId: newerAssertionId, postEffectOnHand: assertion.quantity, status: 'ACCEPTED' },
@@ -572,7 +579,7 @@ describe('Stock Correction', () => {
   it.effect('uses only opaque current OntOS WMS owner evidence for an absolute correction', () =>
     Effect.gen(function* correctFromWmsOwnerEvidence() {
       const evidenceId = '23232323-2323-4323-8323-232323232323';
-      const wmsConfiguration = Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)({
+      const wmsConfiguration = yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationSchema)({
         ...configuration,
         selection: {
           backend: 'ontos_wms',
@@ -581,7 +588,7 @@ describe('Stock Correction', () => {
           stockCorrectionCapability: 'SUPPORTED',
         },
       });
-      const wmsEvidence = Schema.decodeUnknownSync(OntosWmsStockCorrectionSourceEvidenceSchema)({
+      const wmsEvidence = yield* Schema.decodeUnknownEffect(OntosWmsStockCorrectionSourceEvidenceSchema)({
         authorityConfiguration: wmsConfiguration,
         businessObservedAt: observedAt,
         coverage: [],
@@ -598,7 +605,7 @@ describe('Stock Correction', () => {
         stockItemRef: itemRef,
         stockLocationRef: locationRef,
       });
-      const wmsPayload = Schema.decodeUnknownSync(StockCorrectionPayloadSchema)({
+      const wmsPayload = yield* Schema.decodeUnknownEffect(StockCorrectionPayloadSchema)({
         ...payload,
         evidence: { _tag: 'ONTOS_WMS_OWNER_EVIDENCE', evidenceId },
       });
@@ -633,7 +640,7 @@ describe('Stock Correction', () => {
         .pipe(Effect.flip);
       expect(staleRevision.reason).toBe('POSITION_REVISION_CONFLICT');
 
-      const wrongUnitAssertion = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({
+      const wrongUnitAssertion = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
         ...assertion,
         quantity: {
           amount: '7',
@@ -645,7 +652,7 @@ describe('Stock Correction', () => {
         .pipe(Effect.flip);
       expect(wrongUnit.reason).toBe('UNIT_MISMATCH');
 
-      const unselectedAuthority = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({
+      const unselectedAuthority = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
         ...assertion,
         authorityConfiguration: {
           ...configuration,
@@ -657,7 +664,7 @@ describe('Stock Correction', () => {
         .pipe(Effect.flip);
       expect(unsupported.reason).toBe('CORRECTION_NOT_PERMITTED');
 
-      const disabledConfiguration = Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)({
+      const disabledConfiguration = yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationSchema)({
         ...configuration,
         selection: { ...configuration.selection, stockCorrectionCapability: 'UNSUPPORTED' },
       });
@@ -670,7 +677,10 @@ describe('Stock Correction', () => {
 
   it.effect('requires explicit reconciliation before a fresh Correction identity', () =>
     Effect.gen(function* blockFreshMutation() {
-      const withoutCoverage = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({ ...assertion, coverage: [] });
+      const withoutCoverage = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
+        ...assertion,
+        coverage: [],
+      });
       const { service } = yield* makeHarness(withoutCoverage);
       const first = yield* service.correct(payload, { actionInvocationId, principalId, tenantId });
       expect(first.outcome).toBe('RECONCILIATION_REQUIRED');

@@ -36,10 +36,10 @@ const platform = NodeChildProcessSpawner.layer.pipe(
 );
 
 /** CI-only PostgreSQL proof: the exact native Ensure used by completed shop enrollment has no import binding. */
-it.live(
-  'native shop profile enters company export candidates without changing source-only paging, and guests/foreign scopes do not',
-  () =>
-    Effect.scoped(
+it.layer(platform, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'native shop profile enters company export candidates without changing source-only paging, and guests/foreign scopes do not',
+    () =>
       Effect.gen(function* nativeProfileCandidates() {
         const snapshot = yield* makeEnrollmentApplicationCompositionSnapshot(ultramodernApiMarker.buildMarker, [
           'party-registry',
@@ -245,6 +245,6 @@ it.live(
         expect(yield* candidates()).toHaveLength(1);
         return yield* Effect.void;
       }),
-    ).pipe(Effect.provide(platform)),
-  180_000,
-);
+    180_000,
+  );
+});

@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { Effect, Exit } from 'effect';
 
 import { readProcessingPurposes } from '../../src/api/processing-purposes.read.ts';
@@ -27,8 +27,8 @@ const materialChange = (purposeId: string) => ({
   changeRef: `change:${purposeId}`,
 });
 
-describe('Processing Purpose catalog', () => {
-  it.effect(
+it.layer(NodeCrypto.layer)('Processing Purpose catalog', (suite) => {
+  suite.effect(
     'derives exclusive predecessor ends from immutable successor facts and fails closed on incoherent chronology',
     () =>
       Effect.gen(function* immutablePurposeTimeline() {
@@ -70,7 +70,7 @@ describe('Processing Purpose catalog', () => {
       }),
   );
 
-  it.effect('creates a stable purpose identity with its first immutable version', () =>
+  suite.effect('creates a stable purpose identity with its first immutable version', () =>
     Effect.gen(function* createsPurpose() {
       const repository = yield* makeInMemoryProcessingPurposeRepository();
       const purpose = yield* repository.create(tenantId, legalEntityId, createInvocationId, {
@@ -84,10 +84,10 @@ describe('Processing Purpose catalog', () => {
       expect(purpose.purposeRef.tenantId).toBe(tenantId);
       expect(purpose.versions).toHaveLength(1);
       expect(purpose.versions[0]?.versionNumber).toBe(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('closes the former effective period when a material meaning version is added', () =>
+  suite.effect('closes the former effective period when a material meaning version is added', () =>
     Effect.gen(function* versionsPurposeMeaning() {
       const repository = yield* makeInMemoryProcessingPurposeRepository();
       const created = yield* repository.create(tenantId, legalEntityId, createInvocationId, {
@@ -120,10 +120,10 @@ describe('Processing Purpose catalog', () => {
       expect(revised.versions[1]?.materialChangeAssessment?.current.meaning).toBe(
         'Protect the account and detect account takeover attempts',
       );
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('resolves historical meaning without rewriting an earlier Purpose Version', () =>
+  suite.effect('resolves historical meaning without rewriting an earlier Purpose Version', () =>
     Effect.gen(function* readsHistoricalPurposeMeaning() {
       const repository = yield* makeInMemoryProcessingPurposeRepository();
       const created = yield* repository.create(tenantId, legalEntityId, createInvocationId, {
@@ -156,10 +156,10 @@ describe('Processing Purpose catalog', () => {
       expect(historical.items[0]?.effectiveVersion?.versionNumber).toBe(1);
       expect(current.items[0]?.effectiveVersion?.versionNumber).toBe(2);
       expect(historical.items[0]?.purpose.versions[0]?.effectiveTo).toBe('2026-06-01T00:00:00Z');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects Purpose Version writes without matching materiality evidence', () =>
+  suite.effect('rejects Purpose Version writes without matching materiality evidence', () =>
     Effect.gen(function* rejectsUnprovenVersion() {
       const repository = yield* makeInMemoryProcessingPurposeRepository();
       const created = yield* repository.create(tenantId, legalEntityId, createInvocationId, {
@@ -178,10 +178,10 @@ describe('Processing Purpose catalog', () => {
       );
 
       expect(Exit.isFailure(invalid)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects non-monotonic versions and makes exact invocation replay idempotent', () =>
+  suite.effect('rejects non-monotonic versions and makes exact invocation replay idempotent', () =>
     Effect.gen(function* validatesVersionOrderingAndReplay() {
       const repository = yield* makeInMemoryProcessingPurposeRepository();
       const created = yield* repository.create(tenantId, legalEntityId, createInvocationId, {
@@ -223,6 +223,6 @@ describe('Processing Purpose catalog', () => {
 
       expect(replay.versions).toHaveLength(first.versions.length);
       expect(Exit.isFailure(stale)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

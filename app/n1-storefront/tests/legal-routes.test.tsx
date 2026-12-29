@@ -164,38 +164,43 @@ const renderPage = (
   locale: keyof typeof localeParams = "cs",
   query: { productId?: string | string[]; variantIds?: string | string[] } = {},
 ) =>
-  Effect.tryPromise({
-    catch: (cause) => cause,
-    try: async () =>
-      renderToStaticMarkup(
-        <AppRouterContext.Provider value={router}>
-          <PathParamsContext.Provider value={localeParams[locale]}>
-            {await ContentPage({
-              params: Promise.resolve({ content, locale }),
-              searchParams: Promise.resolve(query),
-            })}
-          </PathParamsContext.Provider>
-        </AppRouterContext.Provider>,
-      ),
-  }).pipe(
-    Effect.ensuring(
-      Effect.sync(() => {
-        expect(serverErrors).toEqual([]);
-      }),
-    ),
-    Effect.provide(
-      ownerServer(
-        Layer.mergeAll(
-          owner,
-          HttpRouter.add(
-            "POST",
-            TOKEN_PATH,
-            Effect.succeed(
-              HttpServerResponse.jsonUnsafe({ access_token: TEST_ACCESS_TOKEN, expires_in: 3600 }),
+  Effect.scoped(
+    Effect.andThen(
+      Layer.build(
+        ownerServer(
+          Layer.mergeAll(
+            owner,
+            HttpRouter.add(
+              "POST",
+              TOKEN_PATH,
+              Effect.succeed(
+                HttpServerResponse.jsonUnsafe({
+                  access_token: TEST_ACCESS_TOKEN,
+                  expires_in: 3600,
+                }),
+              ),
             ),
           ),
+          environment,
         ),
-        environment,
+      ),
+      Effect.tryPromise(async () =>
+        renderToStaticMarkup(
+          <AppRouterContext.Provider value={router}>
+            <PathParamsContext.Provider value={localeParams[locale]}>
+              {await ContentPage({
+                params: Promise.resolve({ content, locale }),
+                searchParams: Promise.resolve(query),
+              })}
+            </PathParamsContext.Provider>
+          </AppRouterContext.Provider>,
+        ),
+      ).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            expect(serverErrors).toEqual([]);
+          }),
+        ),
       ),
     ),
   );
@@ -246,7 +251,7 @@ describe("contact product selectors fail closed at the route boundary", () => {
       Effect.gen(function* removedVariant() {
         const failure = yield* Effect.flip(
           renderContact({ productId: "product", variantIds: "removed" }),
-        );
+        ).pipe(Effect.map(({ cause }) => cause));
         expect(failure).toBeInstanceOf(Error);
         expect(failure).toHaveProperty("digest", "NEXT_HTTP_ERROR_FALLBACK;404");
         expect(ownerReads()).toHaveLength(1);
@@ -258,7 +263,9 @@ describe("contact product selectors fail closed at the route boundary", () => {
     { productId: "product", variantIds: "first,second" },
   ])("rejects invalid selectors before performing a catalog read", (query) =>
     Effect.gen(function* invalidSelector() {
-      const failure = yield* Effect.flip(renderContact(query));
+      const failure = yield* Effect.flip(renderContact(query)).pipe(
+        Effect.map(({ cause }) => cause),
+      );
       expect(failure).toBeInstanceOf(Error);
       expect(failure).toHaveProperty("digest", "NEXT_HTTP_ERROR_FALLBACK;404");
       expect(reads).toEqual([]);
@@ -291,7 +298,7 @@ describe("legal routes retain the existing content dispatch boundary", () => {
     "preserves unknown-slug 404 rather than inventing a CMS page: %s",
     (slug) =>
       Effect.gen(function* unknownContent() {
-        const failure = yield* Effect.flip(renderPage(slug));
+        const failure = yield* Effect.flip(renderPage(slug)).pipe(Effect.map(({ cause }) => cause));
         expect(failure).toBeInstanceOf(Error);
         expect(failure).toHaveProperty("digest", "NEXT_HTTP_ERROR_FALLBACK;404");
         expect(reads).toEqual([]);

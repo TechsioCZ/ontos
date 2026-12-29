@@ -58,7 +58,7 @@ const composed = {
 };
 
 const appRoot = new URL('../../../../', import.meta.url).pathname;
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
+
 const GUEST_REF_PREFIX = 'ccc:guest-session:';
 const DAY = 86_400;
 const SEVEN_DAYS = 7 * DAY;
@@ -241,44 +241,49 @@ const retailNinetyDays = (context: Context) =>
   });
 
 // A live registration: the boundaries are crossed by waiting on the real clock, which no TestClock can do.
-it.live(
-  'the composed Cart time boundaries cross the Guest 30 days, the Retail 90 days, the 7 day reply window and the Guest session expiry, a few seconds short and, after real waiting, past',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* boundaries() {
-        const accessCase = yield* acquireAccessAdminCase();
-        const world = yield* makeWorld(accessCase, composed, cartWorldOptions(true, true));
-        const purchase = yield* seedPurchasableVariant(accessCase, world);
-        const market = `marketId=${world.marketId}`;
-        const context: Context = {
-          bearer: yield* world.accessToken(world.storefront),
-          cookie: yield* signIn(world),
-          current: `carts/current?${market}`,
-          later: [],
-          lines: `carts/current/lines?${market}`,
-          observed: {},
-          purchase,
-          world,
-        };
-        const { problems, section } = makeSections();
-        yield* section('7 day window', sevenDayWindow(context));
-        yield* section('Guest session expiry', guestSessionExpiry(context));
-        yield* section('Guest 30 days', guestThirtyDays(context));
-        yield* section('Retail 90 days', retailNinetyDays(context));
-        // One real wait for every boundary: each stored fact stands RUN_UP seconds (the session's 15 s) before its boundary.
-        yield* Effect.sleep(Duration.seconds(RUN_UP + 1));
-        for (const [name, check] of context.later) {
-          yield* section(name, check);
-        }
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '1800 seconds',
+})((suite) => {
+  suite.effect(
+    'the composed Cart time boundaries cross the Guest 30 days, the Retail 90 days, the 7 day reply window and the Guest session expiry, a few seconds short and, after real waiting, past',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* boundaries() {
+          const accessCase = yield* acquireAccessAdminCase();
+          const world = yield* makeWorld(accessCase, composed, cartWorldOptions(true, true));
+          const purchase = yield* seedPurchasableVariant(accessCase, world);
+          const market = `marketId=${world.marketId}`;
+          const context: Context = {
+            bearer: yield* world.accessToken(world.storefront),
+            cookie: yield* signIn(world),
+            current: `carts/current?${market}`,
+            later: [],
+            lines: `carts/current/lines?${market}`,
+            observed: {},
+            purchase,
+            world,
+          };
+          const { problems, section } = makeSections();
+          yield* section('7 day window', sevenDayWindow(context));
+          yield* section('Guest session expiry', guestSessionExpiry(context));
+          yield* section('Guest 30 days', guestThirtyDays(context));
+          yield* section('Retail 90 days', retailNinetyDays(context));
+          // One real wait for every boundary: each stored fact stands RUN_UP seconds (the session's 15 s) before its boundary.
+          yield* Effect.sleep(Duration.seconds(RUN_UP + 1));
+          for (const [name, check] of context.later) {
+            yield* section(name, check);
+          }
 
-        const fileSystem = yield* FileSystem.FileSystem;
-        yield* fileSystem.makeDirectory(`${appRoot}.cache/cart-visibility`, { recursive: true });
-        yield* fileSystem.writeFileString(
-          `${appRoot}.cache/cart-visibility/time-boundaries.json`,
-          JSON.stringify({ observed: context.observed, problems }, undefined, 2),
-        );
-        expect(problems, 'every boundary held').toEqual([]);
-      }).pipe(Effect.provide(platform), Effect.orDie),
-    ).pipe(Effect.provide(accessAdminTemplateLayer)),
-  1_800_000,
-);
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* fileSystem.makeDirectory(`${appRoot}.cache/cart-visibility`, { recursive: true });
+          yield* fileSystem.writeFileString(
+            `${appRoot}.cache/cart-visibility/time-boundaries.json`,
+            JSON.stringify({ observed: context.observed, problems }, undefined, 2),
+          );
+          expect(problems, 'every boundary held').toEqual([]);
+        }).pipe(Effect.orDie),
+      ),
+    1_800_000,
+  );
+});

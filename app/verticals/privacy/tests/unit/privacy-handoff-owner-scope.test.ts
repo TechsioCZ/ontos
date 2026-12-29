@@ -82,9 +82,9 @@ it('requires the exact owner scope only for a Communications measure', () => {
 
 it.effect('treats a changed owner scope under the same idempotency identity as a payload conflict', () =>
   Effect.gen(function* conflictOnScope() {
-    const handoff = Schema.decodeUnknownSync(PrivacyMeasureHandoffSchema)({ ...base, ownerScope });
+    const handoff = yield* Schema.decodeUnknownEffect(PrivacyMeasureHandoffSchema)({ ...base, ownerScope });
     const dispatch = yield* createPrivacyMeasureDispatch(handoff, '2026-11-20T10:00:00.000Z');
-    const changed = Schema.decodeUnknownSync(PrivacyMeasureHandoffSchema)({
+    const changed = yield* Schema.decodeUnknownEffect(PrivacyMeasureHandoffSchema)({
       ...base,
       ownerScope: { ...ownerScope, controllerRef: 'another-controller' },
     });
@@ -217,7 +217,7 @@ it.effect(
         handoffWith({ ...assessment, assessedByRef: 'another-assessment' }),
         handoffWith({ ...assessment, blockers: assessment.blockers.slice(1) }),
         handoffWith({ assessedByRef: assessment.assessedByRef, blockers: [] }),
-        Schema.decodeUnknownSync(PrivacyMeasureHandoffSchema)({ ...base, ownerScope }),
+        yield* Schema.decodeUnknownEffect(PrivacyMeasureHandoffSchema)({ ...base, ownerScope }),
       ]) {
         expect(Result.isFailure(yield* matches(other))).toBe(true);
       }

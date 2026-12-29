@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { ConfigProvider, Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import {
   MeasureExecutionNativeFixtureError,
   seedMeasureExecutionNativeFixture,
@@ -34,8 +34,8 @@ const input = {
   tenantId: '10000000-0000-4000-8000-000000000001',
 };
 
-describe('native measure fixture isolation boundary', () => {
-  it.effect('refuses unqualified or foreign content before opening a database connection', () =>
+it.layer(NodeCrypto.layer)('native measure fixture isolation boundary', (suite) => {
+  suite.effect('refuses unqualified or foreign content before opening a database connection', () =>
     Effect.gen(function* rejectWrongScope() {
       for (const contentScopeRef of [
         'integration.symmy.job-intent',
@@ -46,9 +46,9 @@ describe('native measure fixture isolation boundary', () => {
       }
       const error = yield* Effect.flip(seedMeasureExecutionNativeFixture({ ...input, resourceRef: 'foreign:job' }));
       expect(Schema.is(MeasureExecutionNativeFixtureError)(error)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
-  it.effect('refuses base databases, same roles, mismatched hosts, and remote databases before I/O', () =>
+  suite.effect('refuses base databases, same roles, mismatched hosts, and remote databases before I/O', () =>
     Effect.gen(function* rejectUnsafeDatabase() {
       const { connections } = input;
       const unsafe = [
@@ -68,12 +68,9 @@ describe('native measure fixture isolation boundary', () => {
         const error = yield* Effect.flip(seedMeasureExecutionNativeFixture({ ...input, connections: pair }));
         expect(Schema.is(MeasureExecutionNativeFixtureError)(error)).toBe(true);
       }
-    }).pipe(
-      Effect.provide(NodeCrypto.layer),
-      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
-    ),
+    }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({}))),
   );
-  it.effect('refuses production and stage execution before I/O', () =>
+  suite.effect('refuses production and stage execution before I/O', () =>
     Effect.gen(function* rejectDeployedExecution() {
       for (const stage of ['stage', 'production']) {
         const error = yield* Effect.flip(
@@ -86,6 +83,6 @@ describe('native measure fixture isolation boundary', () => {
         );
         expect(Schema.is(MeasureExecutionNativeFixtureError)(error)).toBe(true);
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

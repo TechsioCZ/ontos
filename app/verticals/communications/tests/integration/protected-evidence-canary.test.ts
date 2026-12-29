@@ -1,3 +1,4 @@
+import { nativePlatform } from '../support/persistence.fixture.ts';
 import type { MessageHandoffResult } from '@app/communications-contracts/message-handoff';
 import type {
   BindResult,
@@ -5,10 +6,9 @@ import type {
   PreparedSubmission,
 } from '@app/communications-contracts/prepared-submission';
 import { OntosModuleIdSchema } from '@app/core-runtime/modules/manifest';
-import { NodeCrypto } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
 import { Cause, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { HttpClientError } from 'effect/http';
 
 import { CommunicationRequestIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
@@ -38,7 +38,7 @@ import type { PortalAuthOwnerTransport, PortalAuthReleaseTransport } from '../..
 import { activateRevision, prepareRevision } from '../../src/services/template-revision-domain.service.ts';
 import { fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { ORIGINAL_ADDRESS } from '../unit/support/recipient-fixtures.ts';
-import { coreDeliveryServices, makeCoreDeliveryWorld, MAX_DELIVERIES } from '../support/core-delivery-world.spec.ts';
+import { makeCoreDeliveryWorld, MAX_DELIVERIES } from '../support/core-delivery-world.spec.ts';
 import { diagnostics, leaksIn, rendered } from '../support/diagnostics.ts';
 import { documentPolicyOf, LINK_SLOT as DOCUMENT_SLOT } from '../support/document-world.spec.ts';
 import { assetRef, LINK_CANARY } from '../support/document-owner-double.ts';
@@ -678,7 +678,7 @@ const deliver = Effect.fn('ProtectedEvidenceCanary.deliver')(function* deliver(c
   one.arrange?.(world);
   const real = one.realAdapter === undefined ? undefined : realAdapter(tenantId, one.realAdapter);
   const transport = real ?? one.adapter ?? adapter(answering(accepted));
-  const ports = Layer.mergeAll(world.portsFor(world.types), transport.layer, NodeCrypto.layer);
+  const ports = Layer.merge(world.portsFor(world.types), transport.layer);
   const composed = one.owner === undefined ? ports : Layer.provideMerge(one.owner, ports);
   let status = 'pending';
   for (let cycle = 1; cycle <= MAX_DELIVERIES && status === 'pending'; cycle += 1) {
@@ -725,107 +725,111 @@ const everyRow = Effect.fn('ProtectedEvidenceCanary.everyRow')(function* everyRo
   return rows.flat();
 });
 
-describe('no address, token or personalized content reaches ordinary evidence (#1636 AC1 AC2 AC4)', () => {
-  it.live(
-    'success, document, owner, release, provider, defect, timeout and result-save paths keep it out of rows, logs, spans and output',
-    () =>
-      Effect.gen(function* canary() {
-        const core = yield* makeCoreDeliveryWorld(yield* DateTime.now);
-        const seen = diagnostics();
-        // Both scripted gates must really time out and run their failing cleanup on every delivery.
-        let interrupted = 0;
-        const all = cases(() =>
-          Effect.never.pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                interrupted += 1;
-              }).pipe(Effect.andThen(Effect.die(broken(ownerText)))),
-            ),
-          ),
-        );
-        yield* seen.capture(
-          Effect.gen(function* run() {
-            for (const one of all) {
-              const logsBefore = seen.logs.length;
-              const left = yield* deliver(core, one);
-              expect([one.name, left.delivery, left.sent.length]).toEqual([one.name, one.delivery, one.calls]);
-              expect([one.name, left.attempts]).toEqual([one.name, one.attempts]);
-              expect([one.name, leaksIn(PROTECTED, left.shown)]).toEqual([one.name, []]);
-              if (one.stops !== undefined) {
-                expect([one.name, left.stopCauses]).toEqual([one.name, one.stops]);
-              }
-              // the premise of the case: the protected values really were in the transport's hands
-              for (const message of left.sent) {
-                expect(contentOf(message)).toContain(`to=${ORIGINAL_ADDRESS} subject=[FICTIONAL TEST COPY] ${COMPANY}`);
-                expect(contentOf(message)).toContain(SLOT_VALUE);
-                expect(contentOf(message)).toContain(LINK_VALUE);
-                // the document link is protected content too: in the body of a message with a document, and only there
-                expect(contentOf(message).includes(LINK_CANARY)).toBe(one.document === true);
-                expect(message.documents.map(({ form }) => form)).toEqual(one.document === true ? ['LINK'] : []);
-              }
-              // the premise of a real adapter case: the message and its release really reached the provider side
-              if (left.received !== undefined) {
-                expect([one.name, left.received.length]).toEqual([one.name, one.calls]);
-                for (const held of left.received) {
-                  expect(held).toContain(ORIGINAL_ADDRESS);
-                  expect(held).toContain(SLOT_VALUE);
-                }
-              }
-              const { logged } = one;
-              if (logged !== undefined) {
-                const lines = seen.logs.slice(logsBefore).filter((line) => line.includes(logged));
-                const anonymous = lines.filter((line) => !left.identities.every((id) => line.includes(id)));
-                expect([one.name, lines.length > 0, anonymous]).toEqual([one.name, true, []]);
-              }
-            }
-            // a call that never answers: bounded by the lease of the step, which Core's runtime gives no test a say in
-            const { intentId, world } = yield* decidedTenant(core, false);
-            const silent = adapter(() => Effect.never);
-            const processing = yield* stepWith(world, silent, intentId, world.types, 2000);
-            expect(processing).toMatchObject({ evidence: { outcome: { kind: 'INDETERMINATE', reason: 'timeout' } } });
-            expect(silent.calls).toHaveLength(1);
-            expect(leaksIn(PROTECTED, [rendered(processing)])).toEqual([]);
-          }),
-        );
-
-        expect(interrupted).toBe(2 * MAX_DELIVERIES);
-        const rows = yield* everyRow(core);
-        // the premise of the scan: it reads the tables the run wrote
-        const written = new Set(rows.map(({ table }) => table));
-        for (const table of [
-          'communications.delivery_attempts',
-          'communications.intent_document_pins',
-          'communications.intent_handoff_stops',
-          'communications.message_intents',
-          'core.outbox_attempts',
-          'core.outbox_deliveries',
-          'core.outbox_messages',
-        ]) {
-          expect(written).toContain(table);
-        }
-        // and the premise of the diagnostics: the path's own spans and lines were captured
-        for (const span of [
-          'Communications.callHandoff',
-          'Communications.askProtectedRelease',
-          'CommunicationsPortalAuthOwner.ask',
-          'CommunicationsPortalAuthOwner.release',
-          'OutboxWorker.handle',
-        ]) {
-          expect(seen.spans.some((line) => line.startsWith(span))).toBe(true);
-        }
-
-        expect(
-          leaksIn(
-            PROTECTED,
-            rows.map(({ row, table }) => `${table} ${row}`),
-          ),
-        ).toEqual([]);
-        expect(leaksIn(PROTECTED, seen.logs)).toEqual([]);
-        expect(leaksIn(PROTECTED, seen.spans)).toEqual([]);
-        // the provider call is made without the client's own span, which would record its URL and idempotency key
-        expect(seen.spans.filter((line) => line.startsWith('http.client'))).toEqual([]);
-        expect(leaksIn(PROTECTED, seen.output)).toEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
-    { timeout: 300_000 },
+const canaryScenario = Effect.gen(function* canary() {
+  const core = yield* makeCoreDeliveryWorld(yield* DateTime.now);
+  const seen = diagnostics();
+  // Both scripted gates must really time out and run their failing cleanup on every delivery.
+  let interrupted = 0;
+  const all = cases(() =>
+    Effect.never.pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          interrupted += 1;
+        }).pipe(Effect.andThen(Effect.die(broken(ownerText)))),
+      ),
+    ),
   );
+  yield* seen.capture(
+    Effect.gen(function* run() {
+      for (const one of all) {
+        const logsBefore = seen.logs.length;
+        const left = yield* deliver(core, one);
+        expect([one.name, left.delivery, left.sent.length]).toEqual([one.name, one.delivery, one.calls]);
+        expect([one.name, left.attempts]).toEqual([one.name, one.attempts]);
+        expect([one.name, leaksIn(PROTECTED, left.shown)]).toEqual([one.name, []]);
+        if (one.stops !== undefined) {
+          expect([one.name, left.stopCauses]).toEqual([one.name, one.stops]);
+        }
+        // the premise of the case: the protected values really were in the transport's hands
+        for (const message of left.sent) {
+          expect(contentOf(message)).toContain(`to=${ORIGINAL_ADDRESS} subject=[FICTIONAL TEST COPY] ${COMPANY}`);
+          expect(contentOf(message)).toContain(SLOT_VALUE);
+          expect(contentOf(message)).toContain(LINK_VALUE);
+          // the document link is protected content too: in the body of a message with a document, and only there
+          expect(contentOf(message).includes(LINK_CANARY)).toBe(one.document === true);
+          expect(message.documents.map(({ form }) => form)).toEqual(one.document === true ? ['LINK'] : []);
+        }
+        // the premise of a real adapter case: the message and its release really reached the provider side
+        if (left.received !== undefined) {
+          expect([one.name, left.received.length]).toEqual([one.name, one.calls]);
+          for (const held of left.received) {
+            expect(held).toContain(ORIGINAL_ADDRESS);
+            expect(held).toContain(SLOT_VALUE);
+          }
+        }
+        const { logged } = one;
+        if (logged !== undefined) {
+          const lines = seen.logs.slice(logsBefore).filter((line) => line.includes(logged));
+          const anonymous = lines.filter((line) => !left.identities.every((id) => line.includes(id)));
+          expect([one.name, lines.length > 0, anonymous]).toEqual([one.name, true, []]);
+        }
+      }
+      // a call that never answers: bounded by the lease of the step, which Core's runtime gives no test a say in
+      const { intentId, world } = yield* decidedTenant(core, false);
+      const silent = adapter(() => Effect.never);
+      const processing = yield* stepWith(world, silent, intentId, world.types, 2000);
+      expect(processing).toMatchObject({ evidence: { outcome: { kind: 'INDETERMINATE', reason: 'timeout' } } });
+      expect(silent.calls).toHaveLength(1);
+      expect(leaksIn(PROTECTED, [rendered(processing)])).toEqual([]);
+    }),
+  );
+
+  expect(interrupted).toBe(2 * MAX_DELIVERIES);
+  const rows = yield* everyRow(core);
+  // the premise of the scan: it reads the tables the run wrote
+  const written = new Set(rows.map(({ table }) => table));
+  for (const table of [
+    'communications.delivery_attempts',
+    'communications.intent_document_pins',
+    'communications.intent_handoff_stops',
+    'communications.message_intents',
+    'core.outbox_attempts',
+    'core.outbox_deliveries',
+    'core.outbox_messages',
+  ]) {
+    expect(written).toContain(table);
+  }
+  // and the premise of the diagnostics: the path's own spans and lines were captured
+  for (const span of [
+    'Communications.callHandoff',
+    'Communications.askProtectedRelease',
+    'CommunicationsPortalAuthOwner.ask',
+    'CommunicationsPortalAuthOwner.release',
+    'OutboxWorker.handle',
+  ]) {
+    expect(seen.spans.some((line) => line.startsWith(span))).toBe(true);
+  }
+
+  expect(
+    leaksIn(
+      PROTECTED,
+      rows.map(({ row, table }) => `${table} ${row}`),
+    ),
+  ).toEqual([]);
+  expect(leaksIn(PROTECTED, seen.logs)).toEqual([]);
+  expect(leaksIn(PROTECTED, seen.spans)).toEqual([]);
+  // the provider call is made without the client's own span, which would record its URL and idempotency key
+  expect(seen.spans.filter((line) => line.startsWith('http.client'))).toEqual([]);
+  expect(leaksIn(PROTECTED, seen.output)).toEqual([]);
 });
+
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'no address, token or personalized content reaches ordinary evidence (#1636 AC1 AC2 AC4)',
+  (suite) => {
+    suite.effect(
+      'success, document, owner, release, provider, defect, timeout and result-save paths keep it out of rows, logs, spans and output',
+      () => canaryScenario,
+      { timeout: 300_000 },
+    );
+  },
+);

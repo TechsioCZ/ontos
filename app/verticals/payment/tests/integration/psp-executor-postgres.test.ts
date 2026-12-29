@@ -1,3 +1,4 @@
+import { executionStores } from '../support/psp-native-gateway.fixture.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import {
   OutboxWorkerDeferred,
@@ -7,7 +8,20 @@ import {
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
 import type { OutboxPayload } from '@app/payment/outbox/payment-core-operation-requested-v1';
 import type { PgClient } from '@effect/sql-pg';
-import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Layer, Match, Option, Predicate, Schema } from 'effect';
+import {
+  Context,
+  Cause,
+  DateTime,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Match,
+  Option,
+  Predicate,
+  Schema,
+} from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { SqlError } from 'effect/sql/SqlError';
 import { TestClock } from 'effect/testing';
@@ -32,9 +46,7 @@ import {
 import { matchGopayRefundHistory } from '../../src/integrations/gopay/gopay-evidence.ts';
 import { GopayRefundHistoryEntrySchema } from '../../src/integrations/gopay/gopay-wire.ts';
 import type { GopayRefundHistoryEntry } from '../../src/integrations/gopay/gopay-wire.ts';
-import { GatewayBindingResolverLive } from '../../src/integrations/psp/binding-resolver-live.ts';
-import { ProviderDispatchLedgerLive } from '../../src/integrations/psp/dispatch-ledger-live.ts';
-import { ProviderEvidenceStoreLive } from '../../src/integrations/psp/evidence-store-live.ts';
+
 import { ProviderEvidenceStore } from '../../src/integrations/psp/evidence-store.ts';
 import { executeGatewayOperation } from '../../src/integrations/psp/gateway-operation-executor.ts';
 import { GatewayProviderAdapters } from '../../src/integrations/psp/psp-adapter.ts';
@@ -311,7 +323,7 @@ interface WorkerOptions {
 
 const fanoutOf = (database: PaymentTestDatabase, scope: PaymentTestScope, options: WorkerOptions) => {
   let steps = 0;
-  return Layer.succeed(OutboxWorkerLegalEntityScopeFanout, {
+  return Context.make(OutboxWorkerLegalEntityScopeFanout, {
     forEachScope: (_context, observe) =>
       database
         .transaction((transaction) =>
@@ -339,7 +351,7 @@ const fanoutOf = (database: PaymentTestDatabase, scope: PaymentTestScope, option
 
 /** Distinct deterministic bytes per draw, so every return token of a scope is unique. */
 const testCryptoOf = (seed: { draws: number }) =>
-  Layer.succeed(
+  Context.make(
     SecureRandom.SecureRandom,
     SecureRandom.make((size) => {
       seed.draws += 1;
@@ -382,22 +394,24 @@ const deliver = (harness: Harness, payload: OutboxPayload, options: WorkerOption
   Effect.gen(function* delivery() {
     const context = yield* contextOf(harness.scope);
     const run = Effect.exit(executeGatewayOperation(payload, context)).pipe(
-      Effect.provide(
-        Layer.mergeAll(
+      Effect.provideContext(
+        Context.mergeAll(
           fanoutOf(harness.database, harness.scope, options),
-          GatewayBindingResolverLive,
-          Layer.succeed(GatewayProviderAdapters, {
+          Context.make(GatewayProviderAdapters, {
             forFamily: (family) => Effect.succeed(adapterOf(harness.provider, family)),
           }),
-          ProviderDispatchLedgerLive,
-          ProviderEvidenceStoreLive,
           testCryptoOf(harness.crypto),
         ),
       ),
     );
-    return yield* options.atMs === undefined
+    const { atMs } = options;
+    return yield* atMs === undefined
       ? run
-      : TestClock.setTime(options.atMs).pipe(Effect.andThen(run), Effect.provide(TestClock.layer()));
+      : Effect.scoped(
+          Layer.build(TestClock.layer()).pipe(
+            Effect.flatMap((clock) => Effect.provideContext(TestClock.setTime(atMs).pipe(Effect.andThen(run)), clock)),
+          ),
+        );
   });
 
 const deferredWake = (exit: Exit.Exit<void, unknown>) =>
@@ -764,356 +778,366 @@ const confirmRefund = (harness: Harness, refund: OutboxPayload, rowId: number) =
         ),
       ),
     );
-  }).pipe(Effect.provide(ProviderEvidenceStoreLive));
+  });
 
 // ---------------------------------------------------------------------------------------------
 // Scenarios
 // ---------------------------------------------------------------------------------------------
 
-it.live('#1158 Crash before durable handoff sends nothing', () =>
-  Effect.scoped(
-    Effect.gen(function* crashBeforeHandoff() {
-      const harness = yield* harnessOf;
-      const { payload } = yield* collectionFor(harness, 'GOPAY');
-      const crashed = yield* deliver(harness, payload, { crashBeforeCommit: true });
-      expect(Exit.isFailure(crashed)).toBe(true);
-      expect(callsOf(harness, 'SEND')).toBe(0);
-      expect(Option.isNone(yield* dispatchOf(harness, payload.operationId))).toBe(true);
+it.layer(executionStores, { excludeTestServices: true })((suite) => {
+  suite.effect('#1158 Crash before durable handoff sends nothing', () =>
+    Effect.scoped(
+      Effect.gen(function* crashBeforeHandoff() {
+        const harness = yield* harnessOf;
+        const { payload } = yield* collectionFor(harness, 'GOPAY');
+        const crashed = yield* deliver(harness, payload, { crashBeforeCommit: true });
+        expect(Exit.isFailure(crashed)).toBe(true);
+        expect(callsOf(harness, 'SEND')).toBe(0);
+        expect(Option.isNone(yield* dispatchOf(harness, payload.operationId))).toBe(true);
 
-      expect(Exit.isSuccess(yield* deliver(harness, payload))).toBe(true);
-      expect(callsOf(harness, 'SEND')).toBe(1);
-      const row = yield* dispatchOf(harness, payload.operationId);
-      expect(row.pipe(Option.map((dispatch) => [dispatch.state, dispatch.provider_payment_ref]))).toEqual(
-        Option.some(['ACKNOWLEDGED', 'GOPAY_PAYMENT:3000006529']),
-      );
-      // COLLECTION_PENDING is not kept as submission debt.
-      expect(yield* evidenceOf(harness, payload.paymentId)).toEqual([]);
-    }),
-  ),
-);
+        expect(Exit.isSuccess(yield* deliver(harness, payload))).toBe(true);
+        expect(callsOf(harness, 'SEND')).toBe(1);
+        const row = yield* dispatchOf(harness, payload.operationId);
+        expect(row.pipe(Option.map((dispatch) => [dispatch.state, dispatch.provider_payment_ref]))).toEqual(
+          Option.some(['ACKNOWLEDGED', 'GOPAY_PAYMENT:3000006529']),
+        );
+        // COLLECTION_PENDING is not kept as submission debt.
+        expect(yield* evidenceOf(harness, payload.paymentId)).toEqual([]);
+      }),
+    ),
+  );
 
-it.live('#1158 Crash after handoff never double-sends', () =>
-  Effect.scoped(
-    Effect.gen(function* crashAfterHandoff() {
-      const harness = yield* harnessOf;
-      const gopay = yield* collectionFor(harness, 'GOPAY');
-      harness.provider.failures.set('GOPAY:SEND', processCrash);
-      expect(Exit.isFailure(yield* deliver(harness, gopay.payload))).toBe(true);
-      expect(yield* stateOf(harness, gopay.payload.operationId)).toEqual(Option.some(['PREPARED', null]));
-      harness.provider.failures.clear();
-      expect(Exit.isSuccess(yield* deliver(harness, gopay.payload))).toBe(true);
-      expect(yield* stateOf(harness, gopay.payload.operationId)).toEqual(Option.some(['OUTCOME_UNKNOWN', null]));
-      expect([callsOf(harness, 'PREPARE_COLLECT'), callsOf(harness, 'SEND'), callsOf(harness, 'REPLAY')]).toEqual([
-        1, 1, 0,
-      ]);
+  suite.effect('#1158 Crash after handoff never double-sends', () =>
+    Effect.scoped(
+      Effect.gen(function* crashAfterHandoff() {
+        const harness = yield* harnessOf;
+        const gopay = yield* collectionFor(harness, 'GOPAY');
+        harness.provider.failures.set('GOPAY:SEND', processCrash);
+        expect(Exit.isFailure(yield* deliver(harness, gopay.payload))).toBe(true);
+        expect(yield* stateOf(harness, gopay.payload.operationId)).toEqual(Option.some(['PREPARED', null]));
+        harness.provider.failures.clear();
+        expect(Exit.isSuccess(yield* deliver(harness, gopay.payload))).toBe(true);
+        expect(yield* stateOf(harness, gopay.payload.operationId)).toEqual(Option.some(['OUTCOME_UNKNOWN', null]));
+        expect([callsOf(harness, 'PREPARE_COLLECT'), callsOf(harness, 'SEND'), callsOf(harness, 'REPLAY')]).toEqual([
+          1, 1, 0,
+        ]);
 
-      // Stripe continues from the persisted request: one replay with the same bytes and key, never a new send.
-      const other = yield* harnessOf;
-      const stripe = yield* collectionFor(other, 'STRIPE');
-      other.provider.failures.set('STRIPE:SEND', processCrash);
-      expect(Exit.isFailure(yield* deliver(other, stripe.payload))).toBe(true);
-      other.provider.failures.clear();
-      expect(Exit.isSuccess(yield* deliver(other, stripe.payload))).toBe(true);
-      expect([callsOf(other, 'PREPARE_COLLECT'), callsOf(other, 'SEND'), callsOf(other, 'REPLAY')]).toEqual([1, 1, 1]);
-      expect(yield* stateOf(other, stripe.payload.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
-    }),
-  ),
-);
+        // Stripe continues from the persisted request: one replay with the same bytes and key, never a new send.
+        const other = yield* harnessOf;
+        const stripe = yield* collectionFor(other, 'STRIPE');
+        other.provider.failures.set('STRIPE:SEND', processCrash);
+        expect(Exit.isFailure(yield* deliver(other, stripe.payload))).toBe(true);
+        other.provider.failures.clear();
+        expect(Exit.isSuccess(yield* deliver(other, stripe.payload))).toBe(true);
+        expect([callsOf(other, 'PREPARE_COLLECT'), callsOf(other, 'SEND'), callsOf(other, 'REPLAY')]).toEqual([
+          1, 1, 1,
+        ]);
+        expect(yield* stateOf(other, stripe.payload.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
+      }),
+    ),
+  );
 
-it.live('#1156 Cancellation races with collection (cancel first)', () =>
-  Effect.scoped(
-    Effect.gen(function* cancelFirst() {
-      const harness = yield* harnessOf;
-      const collection = yield* collectionFor(harness, 'STRIPE');
-      const cancel = yield* cancellationFor(harness, collection);
-      expect(Exit.isSuccess(yield* deliver(harness, cancel))).toBe(true);
-      expect(yield* stateOf(harness, collection.payload.operationId)).toEqual(
-        Option.some(['NOT_SENT', 'WITHHELD_FOR_CANCELLATION']),
-      );
-      expect(yield* stateOf(harness, cancel.operationId)).toEqual(Option.some(['NOT_SENT', 'TARGET_WITHHELD']));
-      expect(yield* evidenceOf(harness, cancel.paymentId)).toEqual([
-        [cancel.operationId, 'CANCEL_CONFIRMED', 'withheld_for_cancellation', 'PENDING_SUBMISSION', 'LOCAL_NOT_SENT'],
-        [
-          collection.payload.operationId,
-          'COLLECTION_NOT_EFFECTED',
-          'withheld_for_cancellation',
-          'PENDING_SUBMISSION',
-          'LOCAL_NOT_SENT',
-        ],
-      ]);
-      // The collection delivery arrives afterwards and finds nothing to send.
-      expect(Exit.isSuccess(yield* deliver(harness, collection.payload))).toBe(true);
-      expect(harness.provider.calls).toEqual([]);
-    }),
-  ),
-);
+  suite.effect('#1156 Cancellation races with collection (cancel first)', () =>
+    Effect.scoped(
+      Effect.gen(function* cancelFirst() {
+        const harness = yield* harnessOf;
+        const collection = yield* collectionFor(harness, 'STRIPE');
+        const cancel = yield* cancellationFor(harness, collection);
+        expect(Exit.isSuccess(yield* deliver(harness, cancel))).toBe(true);
+        expect(yield* stateOf(harness, collection.payload.operationId)).toEqual(
+          Option.some(['NOT_SENT', 'WITHHELD_FOR_CANCELLATION']),
+        );
+        expect(yield* stateOf(harness, cancel.operationId)).toEqual(Option.some(['NOT_SENT', 'TARGET_WITHHELD']));
+        expect(yield* evidenceOf(harness, cancel.paymentId)).toEqual([
+          [cancel.operationId, 'CANCEL_CONFIRMED', 'withheld_for_cancellation', 'PENDING_SUBMISSION', 'LOCAL_NOT_SENT'],
+          [
+            collection.payload.operationId,
+            'COLLECTION_NOT_EFFECTED',
+            'withheld_for_cancellation',
+            'PENDING_SUBMISSION',
+            'LOCAL_NOT_SENT',
+          ],
+        ]);
+        // The collection delivery arrives afterwards and finds nothing to send.
+        expect(Exit.isSuccess(yield* deliver(harness, collection.payload))).toBe(true);
+        expect(harness.provider.calls).toEqual([]);
+      }),
+    ),
+  );
 
-it.live('#1156 Cancellation races with collection (collection first)', () =>
-  Effect.scoped(
-    Effect.gen(function* collectionFirst() {
-      const harness = yield* harnessOf;
-      const collection = yield* collectionFor(harness, 'STRIPE');
-      expect(Exit.isSuccess(yield* deliver(harness, collection.payload))).toBe(true);
-      const cancel = yield* cancellationFor(harness, collection);
-      expect(Exit.isSuccess(yield* deliver(harness, cancel))).toBe(true);
-      const prepareCancel = harness.provider.calls.find((providerCall) => providerCall.kind === 'PREPARE_CANCEL');
-      expect(prepareCancel?.providerTarget).toEqual(Option.some(PAYMENT_REFS.STRIPE));
-      expect(yield* stateOf(harness, cancel.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
-      expect(callsOf(harness, 'SEND')).toBe(2);
-    }),
-  ),
-);
+  suite.effect('#1156 Cancellation races with collection (collection first)', () =>
+    Effect.scoped(
+      Effect.gen(function* collectionFirst() {
+        const harness = yield* harnessOf;
+        const collection = yield* collectionFor(harness, 'STRIPE');
+        expect(Exit.isSuccess(yield* deliver(harness, collection.payload))).toBe(true);
+        const cancel = yield* cancellationFor(harness, collection);
+        expect(Exit.isSuccess(yield* deliver(harness, cancel))).toBe(true);
+        const prepareCancel = harness.provider.calls.find((providerCall) => providerCall.kind === 'PREPARE_CANCEL');
+        expect(prepareCancel?.providerTarget).toEqual(Option.some(PAYMENT_REFS.STRIPE));
+        expect(yield* stateOf(harness, cancel.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
+        expect(callsOf(harness, 'SEND')).toBe(2);
+      }),
+    ),
+  );
 
-it.live('#1156 Concurrent collection and cancellation never send a withheld collection', () =>
-  Effect.scoped(
-    Effect.gen(function* concurrentRace() {
-      const harness = yield* harnessOf;
-      const collection = yield* collectionFor(harness, 'STRIPE');
-      const cancel = yield* cancellationFor(harness, collection);
-      yield* Effect.all([deliver(harness, collection.payload), deliver(harness, cancel)], { concurrency: 2 });
-      const collectState = yield* stateOf(harness, collection.payload.operationId);
-      const collectSent = harness.provider.calls.some(
-        (providerCall) => providerCall.kind === 'SEND' && providerCall.operationId === collection.payload.operationId,
-      );
-      // Either the collection was withheld and never sent, or it was sent and the cancel never confirmed locally.
-      const withheld = Option.exists(
-        collectState,
-        ([state, reason]) => state === 'NOT_SENT' && reason === 'WITHHELD_FOR_CANCELLATION',
-      );
-      expect(collectSent).toBe(!withheld);
-      const confirmedLocally = (yield* evidenceOf(harness, cancel.paymentId)).some(
-        (row) => row[1] === 'CANCEL_CONFIRMED' && row[4] === 'LOCAL_NOT_SENT',
-      );
-      expect(confirmedLocally && collectSent).toBe(false);
-    }),
-  ),
-);
+  suite.effect('#1156 Concurrent collection and cancellation never send a withheld collection', () =>
+    Effect.scoped(
+      Effect.gen(function* concurrentRace() {
+        const harness = yield* harnessOf;
+        const collection = yield* collectionFor(harness, 'STRIPE');
+        const cancel = yield* cancellationFor(harness, collection);
+        yield* Effect.all([deliver(harness, collection.payload), deliver(harness, cancel)], { concurrency: 2 });
+        const collectState = yield* stateOf(harness, collection.payload.operationId);
+        const collectSent = harness.provider.calls.some(
+          (providerCall) => providerCall.kind === 'SEND' && providerCall.operationId === collection.payload.operationId,
+        );
+        // Either the collection was withheld and never sent, or it was sent and the cancel never confirmed locally.
+        const withheld = Option.exists(
+          collectState,
+          ([state, reason]) => state === 'NOT_SENT' && reason === 'WITHHELD_FOR_CANCELLATION',
+        );
+        expect(collectSent).toBe(!withheld);
+        const confirmedLocally = (yield* evidenceOf(harness, cancel.paymentId)).some(
+          (row) => row[1] === 'CANCEL_CONFIRMED' && row[4] === 'LOCAL_NOT_SENT',
+        );
+        expect(confirmedLocally && collectSent).toBe(false);
+      }),
+    ),
+  );
 
-it.live('#1156 Unrelated gateway is unavailable', () =>
-  Effect.scoped(
-    Effect.gen(function* unrelatedUnavailable() {
-      const harness = yield* harnessOf;
-      const gopay = yield* collectionFor(harness, 'GOPAY');
-      const stripe = yield* collectionFor(harness, 'STRIPE');
-      harness.provider.failures.set('GOPAY:PREPARE_COLLECT', unavailable('GOPAY', 'credential_entry_malformed'));
-      expect(Option.isSome(deferredWake(yield* deliver(harness, gopay.payload)))).toBe(true);
-      expect(Exit.isSuccess(yield* deliver(harness, stripe.payload))).toBe(true);
-      expect(yield* stateOf(harness, stripe.payload.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
-      expect(Option.isNone(yield* dispatchOf(harness, gopay.payload.operationId))).toBe(true);
-      expect(
-        harness.provider.calls.filter((providerCall) => providerCall.kind === 'SEND').map((c) => c.family),
-      ).toEqual(['STRIPE']);
-    }),
-  ),
-);
+  suite.effect('#1156 Unrelated gateway is unavailable', () =>
+    Effect.scoped(
+      Effect.gen(function* unrelatedUnavailable() {
+        const harness = yield* harnessOf;
+        const gopay = yield* collectionFor(harness, 'GOPAY');
+        const stripe = yield* collectionFor(harness, 'STRIPE');
+        harness.provider.failures.set('GOPAY:PREPARE_COLLECT', unavailable('GOPAY', 'credential_entry_malformed'));
+        expect(Option.isSome(deferredWake(yield* deliver(harness, gopay.payload)))).toBe(true);
+        expect(Exit.isSuccess(yield* deliver(harness, stripe.payload))).toBe(true);
+        expect(yield* stateOf(harness, stripe.payload.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
+        expect(Option.isNone(yield* dispatchOf(harness, gopay.payload.operationId))).toBe(true);
+        expect(
+          harness.provider.calls.filter((providerCall) => providerCall.kind === 'SEND').map((c) => c.family),
+        ).toEqual(['STRIPE']);
+      }),
+    ),
+  );
 
-it.live('#1158 Same logical refund but changed basis conflicts', () =>
-  Effect.scoped(
-    Effect.gen(function* changedBasis() {
-      const harness = yield* harnessOf;
-      const collection = yield* collectionFor(harness, 'GOPAY');
-      expect(Exit.isSuccess(yield* deliver(harness, collection.payload))).toBe(true);
-      const refund = yield* refundFor(harness, collection);
-      expect(Exit.isSuccess(yield* deliver(harness, refund))).toBe(true);
-      expect(yield* stateOf(harness, refund.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
-      const callsBefore = harness.provider.calls.length;
+  suite.effect('#1158 Same logical refund but changed basis conflicts', () =>
+    Effect.scoped(
+      Effect.gen(function* changedBasis() {
+        const harness = yield* harnessOf;
+        const collection = yield* collectionFor(harness, 'GOPAY');
+        expect(Exit.isSuccess(yield* deliver(harness, collection.payload))).toBe(true);
+        const refund = yield* refundFor(harness, collection);
+        expect(Exit.isSuccess(yield* deliver(harness, refund))).toBe(true);
+        expect(yield* stateOf(harness, refund.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
+        const callsBefore = harness.provider.calls.length;
 
-      // The same refund operation with another basis hashes to other material: no provider call at all.
-      const changedHash = yield* computePaymentMaterialHash(
-        refundMaterialRequest({ amount: REFUND_AMOUNT, basis: yield* refundBasisOf('B'), reason: 'Returned goods' }),
-      );
-      expect(changedHash).not.toBe(refund.materialHash);
-      const conflicted = yield* deliver(harness, { ...refund, materialHash: changedHash });
-      expect(failureTag(conflicted)).toEqual(Option.some('GatewayDispatchConflict'));
-      expect(harness.provider.calls.length).toBe(callsBefore);
-    }),
-  ),
-);
+        // The same refund operation with another basis hashes to other material: no provider call at all.
+        const changedHash = yield* computePaymentMaterialHash(
+          refundMaterialRequest({ amount: REFUND_AMOUNT, basis: yield* refundBasisOf('B'), reason: 'Returned goods' }),
+        );
+        expect(changedHash).not.toBe(refund.materialHash);
+        const conflicted = yield* deliver(harness, { ...refund, materialHash: changedHash });
+        expect(failureTag(conflicted)).toEqual(Option.some('GatewayDispatchConflict'));
+        expect(harness.provider.calls.length).toBe(callsBefore);
+      }),
+    ),
+  );
 
-it.live('#1158 A GoPay refund baseline read before another refund of the payment moved is never prepared', () =>
-  Effect.scoped(
-    Effect.gen(function* staleRefundBaseline() {
-      const harness = yield* harnessOf;
-      const collection = yield* collectionFor(harness, 'GOPAY');
-      expect(Exit.isSuccess(yield* deliver(harness, collection.payload))).toBe(true);
-      const first = yield* refundFor(harness, collection);
-      const second = yield* anotherRefundFor(harness, collection, 'B');
-      const [rowA, rowB] = [FIRST_GOPAY_REFUND_ROW_ID, FIRST_GOPAY_REFUND_ROW_ID + 1];
+  suite.effect('#1158 A GoPay refund baseline read before another refund of the payment moved is never prepared', () =>
+    Effect.scoped(
+      Effect.gen(function* staleRefundBaseline() {
+        const harness = yield* harnessOf;
+        const collection = yield* collectionFor(harness, 'GOPAY');
+        expect(Exit.isSuccess(yield* deliver(harness, collection.payload))).toBe(true);
+        const first = yield* refundFor(harness, collection);
+        const second = yield* anotherRefundFor(harness, collection, 'B');
+        const [rowA, rowB] = [FIRST_GOPAY_REFUND_ROW_ID, FIRST_GOPAY_REFUND_ROW_ID + 1];
 
-      // The second refund passes the unresolved-refund check and reads its baseline (no rows yet), then waits.
-      const baselineRead = yield* Deferred.make<boolean>();
-      const resume = yield* Deferred.make<boolean>();
-      harness.provider.holds.set(
-        `PREPARE_REFUND:${second.operationId}`,
-        Deferred.succeed(baselineRead, true).pipe(Effect.andThen(Deferred.await(resume))),
-      );
-      const held = yield* deliver(harness, second).pipe(Effect.forkChild);
-      yield* Deferred.await(baselineRead);
+        // The second refund passes the unresolved-refund check and reads its baseline (no rows yet), then waits.
+        const baselineRead = yield* Deferred.make<boolean>();
+        const resume = yield* Deferred.make<boolean>();
+        harness.provider.holds.set(
+          `PREPARE_REFUND:${second.operationId}`,
+          Deferred.succeed(baselineRead, true).pipe(Effect.andThen(Deferred.await(resume))),
+        );
+        const held = yield* deliver(harness, second).pipe(Effect.forkChild);
+        yield* Deferred.await(baselineRead);
 
-      // Meanwhile the first refund is prepared, sent and confirmed from the one row it added.
-      expect(Exit.isSuccess(yield* deliver(harness, first))).toBe(true);
-      expect(yield* confirmedRowOf(harness, first)).toEqual(Option.some(rowA));
-      yield* confirmRefund(harness, first, rowA);
+        // Meanwhile the first refund is prepared, sent and confirmed from the one row it added.
+        expect(Exit.isSuccess(yield* deliver(harness, first))).toBe(true);
+        expect(yield* confirmedRowOf(harness, first)).toEqual(Option.some(rowA));
+        yield* confirmRefund(harness, first, rowA);
 
-      // The second prepare is refused: its baseline misses the first refund's row. Nothing persisted, nothing sent.
-      harness.provider.holds.clear();
-      yield* Deferred.succeed(resume, true);
-      const stale = yield* Fiber.join(held);
-      expect(Option.isSome(deferredWake(stale))).toBe(true);
-      expect(Option.isNone(yield* dispatchOf(harness, second.operationId))).toBe(true);
-      const sends = () =>
-        harness.provider.calls
-          .filter((providerCall) => providerCall.kind === 'SEND')
-          .map((providerCall) => providerCall.operationId);
-      expect(sends()).toEqual([collection.payload.operationId, first.operationId]);
+        // The second prepare is refused: its baseline misses the first refund's row. Nothing persisted, nothing sent.
+        harness.provider.holds.clear();
+        yield* Deferred.succeed(resume, true);
+        const stale = yield* Fiber.join(held);
+        expect(Option.isSome(deferredWake(stale))).toBe(true);
+        expect(Option.isNone(yield* dispatchOf(harness, second.operationId))).toBe(true);
+        const sends = () =>
+          harness.provider.calls
+            .filter((providerCall) => providerCall.kind === 'SEND')
+            .map((providerCall) => providerCall.operationId);
+        expect(sends()).toEqual([collection.payload.operationId, first.operationId]);
 
-      // The next delivery re-reads the baseline with the first refund's row; each refund owns its own row.
-      expect(Exit.isSuccess(yield* deliver(harness, second))).toBe(true);
-      expect(
-        (yield* dispatchOf(harness, second.operationId)).pipe(
-          Option.map((row) => [row.state, row.provider_refund_baseline]),
-        ),
-      ).toEqual(Option.some(['ACKNOWLEDGED', [`${rowA}`]]));
-      expect(sends()).toEqual([collection.payload.operationId, first.operationId, second.operationId]);
-      expect(yield* confirmedRowOf(harness, second)).toEqual(Option.some(rowB));
-    }),
-  ),
-);
+        // The next delivery re-reads the baseline with the first refund's row; each refund owns its own row.
+        expect(Exit.isSuccess(yield* deliver(harness, second))).toBe(true);
+        expect(
+          (yield* dispatchOf(harness, second.operationId)).pipe(
+            Option.map((row) => [row.state, row.provider_refund_baseline]),
+          ),
+        ).toEqual(Option.some(['ACKNOWLEDGED', [`${rowA}`]]));
+        expect(sends()).toEqual([collection.payload.operationId, first.operationId, second.operationId]);
+        expect(yield* confirmedRowOf(harness, second)).toEqual(Option.some(rowB));
+      }),
+    ),
+  );
 
-it.live('#1156 Unsupported provider operation yields typed unsupported, no fallback', () =>
-  Effect.scoped(
-    Effect.gen(function* unsupportedCancel() {
-      const harness = yield* harnessOf;
-      const collection = yield* collectionFor(harness, 'GOPAY');
-      yield* collectionFor(harness, 'STRIPE');
-      expect(Exit.isSuccess(yield* deliver(harness, collection.payload))).toBe(true);
-      const cancel = yield* cancellationFor(harness, collection);
-      harness.provider.failures.set('GOPAY:PREPARE_CANCEL', () =>
-        Effect.fail(
-          new GatewayProviderUnsupported({
-            capability: 'CANCEL_OR_VOID',
-            code: 'gateway_provider_unsupported',
-            family: 'GOPAY',
-            reason: 'provider_cancel_unsupported',
+  suite.effect('#1156 Unsupported provider operation yields typed unsupported, no fallback', () =>
+    Effect.scoped(
+      Effect.gen(function* unsupportedCancel() {
+        const harness = yield* harnessOf;
+        const collection = yield* collectionFor(harness, 'GOPAY');
+        yield* collectionFor(harness, 'STRIPE');
+        expect(Exit.isSuccess(yield* deliver(harness, collection.payload))).toBe(true);
+        const cancel = yield* cancellationFor(harness, collection);
+        harness.provider.failures.set('GOPAY:PREPARE_CANCEL', () =>
+          Effect.fail(
+            new GatewayProviderUnsupported({
+              capability: 'CANCEL_OR_VOID',
+              code: 'gateway_provider_unsupported',
+              family: 'GOPAY',
+              reason: 'provider_cancel_unsupported',
+            }),
+          ),
+        );
+        expect(Exit.isSuccess(yield* deliver(harness, cancel))).toBe(true);
+        expect(yield* stateOf(harness, cancel.operationId)).toEqual(Option.some(['UNSUPPORTED', null]));
+        expect(yield* evidenceOf(harness, cancel.paymentId)).toEqual([
+          [
+            cancel.operationId,
+            'CANCEL_NOT_EFFECTED',
+            'provider_cancel_unsupported',
+            'PENDING_SUBMISSION',
+            'LOCAL_NOT_SENT',
+          ],
+        ]);
+        expect(harness.provider.calls.every((providerCall) => providerCall.family === 'GOPAY')).toBe(true);
+        expect(callsOf(harness, 'SEND')).toBe(1);
+      }),
+    ),
+  );
+
+  suite.effect('#1158 Stripe lost response recovered within the collection window', () =>
+    Effect.scoped(
+      Effect.gen(function* stripeLostResponse() {
+        const harness = yield* harnessOf;
+        const { payload } = yield* collectionFor(harness, 'STRIPE');
+        harness.provider.failures.set('STRIPE:SEND', outcomeUnknown('STRIPE'));
+        const first = yield* deliver(harness, payload);
+        expect(Option.isSome(deferredWake(first))).toBe(true);
+        expect(yield* stateOf(harness, payload.operationId)).toEqual(Option.some(['OUTCOME_UNKNOWN', null]));
+
+        harness.provider.failures.clear();
+        expect(Exit.isSuccess(yield* deliver(harness, payload, { atMs: createdAtMs(payload) + 600_000 }))).toBe(true);
+        expect([callsOf(harness, 'SEND'), callsOf(harness, 'REPLAY')]).toEqual([1, 1]);
+        expect(yield* stateOf(harness, payload.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
+      }),
+    ),
+  );
+
+  suite.effect('#1156 A missing Comgate payer contact ends NOT_SENT and never dead-letters', () =>
+    Effect.scoped(
+      Effect.gen(function* comgatePayerContact() {
+        const harness = yield* harnessOf;
+        const { payload } = yield* collectionFor(harness, 'COMGATE');
+        harness.provider.failures.set('COMGATE:PREPARE_COLLECT', unavailable('COMGATE', 'payer_contact_unavailable'));
+        expect(Option.isSome(deferredWake(yield* deliver(harness, payload)))).toBe(true);
+        expect(Option.isNone(yield* dispatchOf(harness, payload.operationId))).toBe(true);
+
+        const exhausted = yield* deliver(harness, payload, { atMs: createdAtMs(payload) + 24 * HOUR_MS });
+        expect(Exit.isSuccess(exhausted)).toBe(true);
+        expect(yield* stateOf(harness, payload.operationId)).toEqual(Option.some(['NOT_SENT', 'PREPARE_UNAVAILABLE']));
+        expect(yield* evidenceOf(harness, payload.paymentId)).toEqual([
+          [
+            payload.operationId,
+            'COLLECTION_NOT_EFFECTED',
+            'prepare_unavailable',
+            'PENDING_SUBMISSION',
+            'LOCAL_NOT_SENT',
+          ],
+        ]);
+        expect(callsOf(harness, 'SEND')).toBe(0);
+        // The routine returned no payer contact, so no prepare received one.
+        expect(prepareContacts(harness).every(Option.isNone)).toBe(true);
+      }),
+    ),
+  );
+
+  suite.effect('#1154 A Comgate collect prepares with the stored payer contact, which PREPARED deletes', () =>
+    Effect.scoped(
+      Effect.gen(function* comgateContactPrepared() {
+        const harness = yield* harnessOf;
+        const { payload } = yield* collectionFor(harness, 'COMGATE');
+        yield* rememberContact(harness, payload.operationId, { email: 'payer@example.test', fullName: 'Test Payer' });
+        expect(yield* storedContactCount(harness, payload.operationId)).toBe(1);
+
+        expect(Exit.isSuccess(yield* deliver(harness, payload))).toBe(true);
+        expect(prepareContacts(harness)).toEqual([
+          Option.some({
+            email: Option.some('payer@example.test'),
+            fullName: Option.some('Test Payer'),
+            phone: Option.none(),
           }),
-        ),
-      );
-      expect(Exit.isSuccess(yield* deliver(harness, cancel))).toBe(true);
-      expect(yield* stateOf(harness, cancel.operationId)).toEqual(Option.some(['UNSUPPORTED', null]));
-      expect(yield* evidenceOf(harness, cancel.paymentId)).toEqual([
-        [
-          cancel.operationId,
-          'CANCEL_NOT_EFFECTED',
-          'provider_cancel_unsupported',
-          'PENDING_SUBMISSION',
-          'LOCAL_NOT_SENT',
-        ],
-      ]);
-      expect(harness.provider.calls.every((providerCall) => providerCall.family === 'GOPAY')).toBe(true);
-      expect(callsOf(harness, 'SEND')).toBe(1);
-    }),
-  ),
-);
+        ]);
+        expect(yield* stateOf(harness, payload.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
+        expect(yield* storedContactCount(harness, payload.operationId)).toBe(0);
+      }),
+    ),
+  );
 
-it.live('#1158 Stripe lost response recovered within the collection window', () =>
-  Effect.scoped(
-    Effect.gen(function* stripeLostResponse() {
-      const harness = yield* harnessOf;
-      const { payload } = yield* collectionFor(harness, 'STRIPE');
-      harness.provider.failures.set('STRIPE:SEND', outcomeUnknown('STRIPE'));
-      const first = yield* deliver(harness, payload);
-      expect(Option.isSome(deferredWake(first))).toBe(true);
-      expect(yield* stateOf(harness, payload.operationId)).toEqual(Option.some(['OUTCOME_UNKNOWN', null]));
+  suite.effect('#1153 A collect withheld for its cancellation deletes its payer contact', () =>
+    Effect.scoped(
+      Effect.gen(function* contactDeletedWhenWithheld() {
+        const harness = yield* harnessOf;
+        const collection = yield* collectionFor(harness, 'COMGATE');
+        yield* rememberContact(harness, collection.payload.operationId, {
+          email: 'payer@example.test',
+          fullName: 'Test Payer',
+        });
+        const cancel = yield* cancellationFor(harness, collection);
+        expect(Exit.isSuccess(yield* deliver(harness, cancel))).toBe(true);
+        expect(yield* stateOf(harness, collection.payload.operationId)).toEqual(
+          Option.some(['NOT_SENT', 'WITHHELD_FOR_CANCELLATION']),
+        );
+        expect(yield* storedContactCount(harness, collection.payload.operationId)).toBe(0);
+        expect(callsOf(harness, 'PREPARE_COLLECT')).toBe(0);
+      }),
+    ),
+  );
 
-      harness.provider.failures.clear();
-      expect(Exit.isSuccess(yield* deliver(harness, payload, { atMs: createdAtMs(payload) + 600_000 }))).toBe(true);
-      expect([callsOf(harness, 'SEND'), callsOf(harness, 'REPLAY')]).toEqual([1, 1]);
-      expect(yield* stateOf(harness, payload.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
-    }),
-  ),
-);
+  suite.effect('#1153 A collect that is never sent deletes its payer contact', () =>
+    Effect.scoped(
+      Effect.gen(function* contactDeletedWhenNotSent() {
+        const harness = yield* harnessOf;
+        const { payload } = yield* collectionFor(harness, 'COMGATE');
+        yield* rememberContact(harness, payload.operationId, { email: 'payer@example.test', fullName: 'Test Payer' });
+        harness.provider.failures.set('COMGATE:PREPARE_COLLECT', unavailable('COMGATE', 'credential_entry_malformed'));
+        expect(Option.isSome(deferredWake(yield* deliver(harness, payload)))).toBe(true);
+        // A deferred prepare keeps the contact for the next attempt.
+        expect(yield* storedContactCount(harness, payload.operationId)).toBe(1);
 
-it.live('#1156 A missing Comgate payer contact ends NOT_SENT and never dead-letters', () =>
-  Effect.scoped(
-    Effect.gen(function* comgatePayerContact() {
-      const harness = yield* harnessOf;
-      const { payload } = yield* collectionFor(harness, 'COMGATE');
-      harness.provider.failures.set('COMGATE:PREPARE_COLLECT', unavailable('COMGATE', 'payer_contact_unavailable'));
-      expect(Option.isSome(deferredWake(yield* deliver(harness, payload)))).toBe(true);
-      expect(Option.isNone(yield* dispatchOf(harness, payload.operationId))).toBe(true);
-
-      const exhausted = yield* deliver(harness, payload, { atMs: createdAtMs(payload) + 24 * HOUR_MS });
-      expect(Exit.isSuccess(exhausted)).toBe(true);
-      expect(yield* stateOf(harness, payload.operationId)).toEqual(Option.some(['NOT_SENT', 'PREPARE_UNAVAILABLE']));
-      expect(yield* evidenceOf(harness, payload.paymentId)).toEqual([
-        [payload.operationId, 'COLLECTION_NOT_EFFECTED', 'prepare_unavailable', 'PENDING_SUBMISSION', 'LOCAL_NOT_SENT'],
-      ]);
-      expect(callsOf(harness, 'SEND')).toBe(0);
-      // The routine returned no payer contact, so no prepare received one.
-      expect(prepareContacts(harness).every(Option.isNone)).toBe(true);
-    }),
-  ),
-);
-
-it.live('#1154 A Comgate collect prepares with the stored payer contact, which PREPARED deletes', () =>
-  Effect.scoped(
-    Effect.gen(function* comgateContactPrepared() {
-      const harness = yield* harnessOf;
-      const { payload } = yield* collectionFor(harness, 'COMGATE');
-      yield* rememberContact(harness, payload.operationId, { email: 'payer@example.test', fullName: 'Test Payer' });
-      expect(yield* storedContactCount(harness, payload.operationId)).toBe(1);
-
-      expect(Exit.isSuccess(yield* deliver(harness, payload))).toBe(true);
-      expect(prepareContacts(harness)).toEqual([
-        Option.some({
-          email: Option.some('payer@example.test'),
-          fullName: Option.some('Test Payer'),
-          phone: Option.none(),
-        }),
-      ]);
-      expect(yield* stateOf(harness, payload.operationId)).toEqual(Option.some(['ACKNOWLEDGED', null]));
-      expect(yield* storedContactCount(harness, payload.operationId)).toBe(0);
-    }),
-  ),
-);
-
-it.live('#1153 A collect withheld for its cancellation deletes its payer contact', () =>
-  Effect.scoped(
-    Effect.gen(function* contactDeletedWhenWithheld() {
-      const harness = yield* harnessOf;
-      const collection = yield* collectionFor(harness, 'COMGATE');
-      yield* rememberContact(harness, collection.payload.operationId, {
-        email: 'payer@example.test',
-        fullName: 'Test Payer',
-      });
-      const cancel = yield* cancellationFor(harness, collection);
-      expect(Exit.isSuccess(yield* deliver(harness, cancel))).toBe(true);
-      expect(yield* stateOf(harness, collection.payload.operationId)).toEqual(
-        Option.some(['NOT_SENT', 'WITHHELD_FOR_CANCELLATION']),
-      );
-      expect(yield* storedContactCount(harness, collection.payload.operationId)).toBe(0);
-      expect(callsOf(harness, 'PREPARE_COLLECT')).toBe(0);
-    }),
-  ),
-);
-
-it.live('#1153 A collect that is never sent deletes its payer contact', () =>
-  Effect.scoped(
-    Effect.gen(function* contactDeletedWhenNotSent() {
-      const harness = yield* harnessOf;
-      const { payload } = yield* collectionFor(harness, 'COMGATE');
-      yield* rememberContact(harness, payload.operationId, { email: 'payer@example.test', fullName: 'Test Payer' });
-      harness.provider.failures.set('COMGATE:PREPARE_COLLECT', unavailable('COMGATE', 'credential_entry_malformed'));
-      expect(Option.isSome(deferredWake(yield* deliver(harness, payload)))).toBe(true);
-      // A deferred prepare keeps the contact for the next attempt.
-      expect(yield* storedContactCount(harness, payload.operationId)).toBe(1);
-
-      expect(Exit.isSuccess(yield* deliver(harness, payload, { atMs: createdAtMs(payload) + 24 * HOUR_MS }))).toBe(
-        true,
-      );
-      expect(yield* stateOf(harness, payload.operationId)).toEqual(Option.some(['NOT_SENT', 'PREPARE_UNAVAILABLE']));
-      expect(yield* storedContactCount(harness, payload.operationId)).toBe(0);
-      expect(callsOf(harness, 'SEND')).toBe(0);
-    }),
-  ),
-);
+        expect(Exit.isSuccess(yield* deliver(harness, payload, { atMs: createdAtMs(payload) + 24 * HOUR_MS }))).toBe(
+          true,
+        );
+        expect(yield* stateOf(harness, payload.operationId)).toEqual(Option.some(['NOT_SENT', 'PREPARE_UNAVAILABLE']));
+        expect(yield* storedContactCount(harness, payload.operationId)).toBe(0);
+        expect(callsOf(harness, 'SEND')).toBe(0);
+      }),
+    ),
+  );
+});

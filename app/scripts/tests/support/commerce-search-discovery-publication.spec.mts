@@ -22,7 +22,7 @@ export const draftTitle = 'Malachitováglazura';
 const seed = {
   contentId: randomUUID(),
   revisionId: randomUUID(),
-  useKey: 'discovery-glaze-notes',
+  useKey: 'discovery-glaze-notes' as const,
   variantId: randomUUID(),
 };
 export const hit = { contentId: seed.contentId, language, link: offlineLink, name: title, useKey: seed.useKey };
@@ -67,11 +67,11 @@ const steps = [
   ...pair('after', title, language, []),
   'missing',
 ] as const;
-export const publicationJourney = (
+export const publicationJourney = <E = never,>(
   binding: Binding,
   change: (stage: string, reply: Reply, id: string) => Reply | 'offline' = (_, reply) => reply,
   fail?: 'select' | 'withdraw',
-  settle: Effect.Effect<string, unknown> = Effect.succeed(binding.projectionRevision),
+  settle: Effect.Effect<string, E> = Effect.succeed(binding.projectionRevision),
 ) => {
   const events: string[] = [];
   // The stage each runner settlement came before: the journey asks Search only after the units took the change.
@@ -127,7 +127,7 @@ export const publicationJourney = (
           Match.tag('Uint8Array', (encoded) => new TextDecoder().decode(encoded.body)),
           Match.orElse(() => ''),
         );
-        expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(text)).toStrictEqual({
+        expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.JsonObject))(text)).toStrictEqual({
           locale: step.locale,
           query: step.query,
         });
@@ -144,7 +144,13 @@ export const publicationJourney = (
         );
       }
       return HttpClientResponse.fromWeb(request, Response.json(result.body, result));
-    }),
+    }).pipe(
+      Effect.mapError((cause) =>
+        HttpClientError.isHttpClientError(cause)
+          ? cause
+          : new HttpClientError.HttpClientError({ reason: new HttpClientError.EncodeError({ cause, request }) }),
+      ),
+    ),
   );
   const publication = {
     ...seed,

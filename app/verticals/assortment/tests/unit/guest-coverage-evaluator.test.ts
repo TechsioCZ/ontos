@@ -431,9 +431,10 @@ const harness = Effect.fnUntraced(function* makeHarness(policyEnd?: string) {
   let policyReads = 0;
   // The build reads policy only through the owner routines, never through the generic SQL reader.
   const connection = testSqlConnection(() => Effect.die('Unexpected policy SELECT'));
-  const database = yield* makeWithDefaults().pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+  const pg = yield* Layer.build(
+    scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
   );
+  const database = yield* Effect.provideContext(makeWithDefaults(), pg);
   /**
    * The decision-set fence answers the next scripted policy epoch on every lock; the SHARED population read that follows
    * the lock answers the rows under that same generation.
@@ -543,7 +544,7 @@ it.effect('rejects a page whose classification, slice basis or policy epoch move
 it.effect('ignores a Customer Context shaped request: strict decoding refuses it before any owner call', () =>
   Effect.gen(function* callerBasis() {
     const { calls, run, script, store } = yield* harness();
-    const encoded = Schema.encodeSync(beginSchema)(begin);
+    const encoded = yield* Schema.encodeEffect(beginSchema)(begin);
     yield* Effect.forEach(
       [
         ['basis', sliceBasis(movedSliceKey)],
@@ -777,7 +778,7 @@ it.effect('checks stored seal identity, slice and Catalog stamp before reading o
       return;
     }
     const identity = { digest: row.digest, setId: row.setId };
-    const status = Schema.decodeUnknownSync(statusSchema)({ seal: identity, slice, step: 'STATUS' });
+    const status = yield* Schema.decodeUnknownEffect(statusSchema)({ seal: identity, slice, step: 'STATUS' });
     const unverifiable = { outcome: 'UNVERIFIABLE', step: 'STATUS' };
     expect(yield* run(status)).toMatchObject({ outcome: 'CURRENT' });
     forbidOwnerAndPolicyReads();
@@ -963,7 +964,7 @@ it.effect('never continues or reports coverage of one application under another 
     const row = store.seals.get(buildId);
     expect(row).toBeDefined();
     const previous = { digest: row?.digest ?? '', setId: row?.setId ?? '' };
-    const status = Schema.decodeUnknownSync(statusSchema)({ seal: previous, slice, step: 'STATUS' });
+    const status = yield* Schema.decodeUnknownEffect(statusSchema)({ seal: previous, slice, step: 'STATUS' });
     expect(yield* run(status)).toMatchObject({ outcome: 'CURRENT' });
     script.application = storeB;
     expect(yield* run(status)).toEqual({ outcome: 'STALE', step: 'STATUS' });
@@ -1298,7 +1299,9 @@ const strictOwnerTransport = Effect.fnUntraced(function* strictOwnerTransport(ow
     classifications: executeDiscoveryClassificationsWithAuthorization,
     sliceBasis: executeGuestDiscoverySliceBasisWithAuthorization,
   });
-  const basis = Schema.encodeSync(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)(sliceBasis(sliceKey));
+  const basis = yield* Schema.encodeEffect(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)(
+    sliceBasis(sliceKey),
+  );
   const basisAnswer = { basis, outcome: 'ELIGIBLE_PROJECTION_BASIS' };
   const covered = { _tag: 'COVERED' };
   const malformedCcc = {

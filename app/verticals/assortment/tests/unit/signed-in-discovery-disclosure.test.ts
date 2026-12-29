@@ -376,9 +376,10 @@ const runRead = (fixture: Fixture = {}) => {
         return ordinaryRows(fixture);
       }),
     );
-    const database = yield* makeWithDefaults().pipe(
-      Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+    const pg = yield* Layer.build(
+      scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
     );
+    const database = yield* Effect.provideContext(makeWithDefaults(), pg);
     return yield* installOperationalScopeFromTransactionService(storefront).pipe(
       Effect.provideService(OperationalScopeTransaction, {
         delete: database.delete.bind(database),
@@ -459,6 +460,7 @@ const runRead = (fixture: Fixture = {}) => {
           scope: fixture.scope ?? relay({ ...storefront }),
           transaction: (body) =>
             transaction().pipe(
+              Effect.scoped,
               Effect.orDie,
               Effect.flatMap((tx) =>
                 body({ transaction: tx }, { operationAt: fixture.operationAt ?? at, sequence: 1 }),
@@ -556,9 +558,11 @@ it.effect('rejects missing, overlapping, duplicate, foreign or over-budget signe
 it.effect('checks the exact requested partition, not just the number of decisions', () =>
   Effect.gen(function* check() {
     const { result } = yield* runRead().read;
-    const signed = Schema.decodeUnknownSync(SignedInDiscoveryDisclosureRequestSchema)(selection);
-    const response = Schema.decodeUnknownSync(Schema.toType(SignedInDiscoveryDisclosureResponseSchema))(result);
-    const other = Schema.decodeUnknownSync(SignedInDiscoveryDisclosureRequestSchema)({
+    const signed = yield* Schema.decodeUnknownEffect(SignedInDiscoveryDisclosureRequestSchema)(selection);
+    const response = yield* Schema.decodeUnknownEffect(Schema.toType(SignedInDiscoveryDisclosureResponseSchema))(
+      result,
+    );
+    const other = yield* Schema.decodeUnknownEffect(SignedInDiscoveryDisclosureRequestSchema)({
       ...selection,
       productRefs: [privateProduct],
     });

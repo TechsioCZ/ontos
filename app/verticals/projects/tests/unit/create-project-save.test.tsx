@@ -132,6 +132,7 @@ afterEach(unmountAll);
 
 it.live('typing and Enter send nothing; Uložit creates once and the page can be left', () =>
   Effect.gen(function* createOnce() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const { router } = yield* mount();
     yield* expectAllowed(router, '/cs/projects/create-project?clean=1');
@@ -154,11 +155,12 @@ it.live('typing and Enter send nothing; Uložit creates once and the page can be
       prefix: 'WEB',
     });
     yield* expectAllowed(router, '/cs/other');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('associates the name label with the required input', () =>
   Effect.gen(function* requiredName() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount();
     const label = Option.getOrThrow(
@@ -167,11 +169,12 @@ it.live('associates the name label with the required input', () =>
     const input = field('#project-name');
     expect(label?.control).toBe(input);
     expect(input.required).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an uncertain create locks the inputs, and Uložit retries the same draft with the same key', () =>
   Effect.gen(function* uncertainLock() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     answer = Effect.fail(uncertain);
     const { router } = yield* mount();
@@ -197,11 +200,12 @@ it.live('an uncertain create locks the inputs, and Uložit retries the same draf
     expect(commands[0]?.key).toEqual(expect.any(String));
     expect(commands).toEqual(Array.from({ length: 8 }, () => commands[0]));
     yield* expectAllowed(router, '/cs/other');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('leaving with typed input asks, and Zahodit změny leaves without creating', () =>
   Effect.gen(function* leaveDiscard() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const { rerender, router } = yield* mount();
     yield* typeInto('project-name', 'Rozpracovaný');
@@ -222,5 +226,5 @@ it.live('leaving with typed input asks, and Zahodit změny leaves without creati
     yield* rerender(<CreateProjectForm />);
     expect(field('#project-name').value).toBe('');
     yield* expectAllowed(router, '/cs/another');
-  }).pipe(Effect.provide(network)),
+  }),
 );

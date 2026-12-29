@@ -11,12 +11,11 @@
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
-import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
+
 import { PgClient } from '@effect/sql-pg';
 import { expect } from 'effect-rstest';
-import { Clock, Config, ConfigProvider, Duration, Effect, Layer, Redacted, Schema } from 'effect';
-import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
-import { Reactivity } from 'effect/reactivity';
+import { Clock, Config, Duration, Effect, Redacted, Schema } from 'effect';
+import { HttpBody, HttpClient } from 'effect/http';
 
 import {
   SymmyFixtureAdmissionSchema,
@@ -25,12 +24,10 @@ import {
 import { SymmyCustomersResponseSchema } from '../../../apps/shell-super-app/api/symmy/customers-public-contract.ts';
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../database/identity-enrollment.ts';
 import {
-  bootstrapSymmyDemoCustomerAuthority,
   SYMMY_DEMO_CUSTOMER_COMPANY,
   SYMMY_DEMO_CUSTOMER_TENANT,
   SYMMY_DEMO_GROUPS_ROUTE,
   SYMMY_DEMO_GROUPS_SOURCE_ROUTE,
-  SymmyDemoCustomerAuthorityLive,
 } from '../../demo/symmy-demo-customer-authority.mts';
 import {
   collectFixtureDiagnostics,
@@ -39,6 +36,7 @@ import {
   fixtureDiagnosticTail,
 } from './fixture-diagnostics.mts';
 import {
+  runCustomerBootstrap,
   bindCustomerFixtureProviderKey as bindProviderKey,
   customerFixtureUuid as uuid,
   seedCustomerFixtureProviderPrincipal as seedPrincipal,
@@ -61,12 +59,6 @@ const ownerAppIds = ['party-registry', 'commerce-customer-context', 'privacy'] a
 const workerKey = 'integration.symmy.execute-symmy-job';
 const revision = 'v1';
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
-export const symmyCustomerImportServices = NodeChildProcessSpawner.layer.pipe(
-  Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
-  Layer.provideMerge(Reactivity.layer),
-  Layer.provideMerge(FetchHttpClient.layer),
-);
 
 /** What a deployment holds before the customer authority bootstrap: nothing the bootstrap itself provisions. */
 const seedDeployment = Effect.fn('SymmyCustomerImport.seedDeployment')(function* seedDeployment(
@@ -151,20 +143,6 @@ const seedDeployment = Effect.fn('SymmyCustomerImport.seedDeployment')(function*
       ${revision},${revision},array['source-template'],${admin.json(groups)},true)`;
   return { integration, ownerId };
 });
-
-const runBootstrap = (connections: { readonly admin: string; readonly runtime: string }) =>
-  bootstrapSymmyDemoCustomerAuthority('apply').pipe(
-    Effect.provide(SymmyDemoCustomerAuthorityLive),
-    Effect.provide(
-      ConfigProvider.layer(
-        ConfigProvider.fromUnknown({
-          DATABASE_ADMIN_URL: connections.admin,
-          DATABASE_URL: connections.runtime,
-          ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
-        }),
-      ),
-    ),
-  );
 
 interface BenchCustomer {
   readonly customerId: string;
@@ -403,8 +381,8 @@ export const runSymmyCustomerImportBenchmark = Effect.fn('SymmyCustomerImport.be
     admin: isolated.connections.admin.connectionString,
     runtime: isolated.connections.runtime.connectionString,
   };
-  const first = yield* runBootstrap(connections);
-  const second = yield* runBootstrap(connections);
+  const first = yield* runCustomerBootstrap(connections);
+  const second = yield* runCustomerBootstrap(connections);
   expect(second.privacyAuthority).toEqual({
     authorizationId: first.privacyAuthority.authorizationId,
     outcome: 'verified',

@@ -5,7 +5,7 @@ import {
 } from '@app/party-registry/api';
 import type { PartyRef } from '@app/party-registry/resources/party';
 import { GatewayContextV3ClaimsSchema } from '@app/shared-contracts';
-import { ConfigProvider, DateTime, Effect, Exit, Layer, Match, Result, Schema, Struct } from 'effect';
+import { Context, ConfigProvider, DateTime, Effect, Exit, Layer, Match, Result, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 import { FetchHttpClient } from 'effect/http';
@@ -89,12 +89,15 @@ const transition = Schema.decodeSync(CommerceEnrollmentOwnerTransitionSchema)({
   tenantId,
   transitionKey: 'party.candidate.submit',
 });
-const configuration = Layer.merge(
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/shell-super-app-api' }),
-  ),
-  Layer.effectDiscard(holdTestModuleCredentials({ 'commerce-customer-context': 'reviewed-ccc-module-key' })),
-);
+const ownerConfig = ConfigProvider.fromUnknown({
+  ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/shell-super-app-api',
+});
+const ownerContext = (transport: typeof fetch) =>
+  holdTestModuleCredentials({ 'commerce-customer-context': 'reviewed-ccc-module-key' }).pipe(
+    Effect.as(
+      Context.make(ConfigProvider.ConfigProvider, ownerConfig).pipe(Context.add(FetchHttpClient.Fetch, transport)),
+    ),
+  );
 const tokenFor = (claimsTenantId = tenantId, claimsRevision = compositionRevision, tokenId = 1) => {
   const claims = {
     act: { appId: 'commerce-customer-context', buildMarker: 'ccc-release', principalId: servicePrincipalId },
@@ -137,7 +140,7 @@ it.effect('scheduled dispatch uses native issuance and selected-release Party HT
     };
     const outcome = yield* retailPartyCandidateOwnerEffect(input)
       .dispatch(transition)
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration));
+      .pipe(Effect.provideContext(yield* ownerContext(fakeFetch)));
     expect(outcome.status).toBe('SUCCEEDED');
     expect(requests.map((request) => request.url)).toEqual([
       'https://shell.example.test/shell-super-app-api/auth/delegated/gateway-context',
@@ -171,7 +174,7 @@ it.effect('an originator from another Tenant fails closed before issuance', () =
       originator,
       requestCorrelation,
       tenantId: '90000000-0000-4000-8000-000000000001',
-    }).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration), Effect.flip);
+    }).pipe(Effect.provideContext(yield* ownerContext(fakeFetch)), Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(requests).toHaveLength(0);
   }),
@@ -180,7 +183,7 @@ it.effect('an originator from another Tenant fails closed before issuance', () =
 for (const mode of ['principal-only', 'wrong-actor', 'wrong-company', 'wrong-release'] as const) {
   it.effect(`rejects ${mode} issuer authority before contacting Party`, () =>
     Effect.gen(function* refusedIssuer() {
-      const claims = Schema.decodeSync(Schema.fromJsonString(GatewayContextV3ClaimsSchema))(
+      const claims = yield* Schema.decodeEffect(Schema.fromJsonString(GatewayContextV3ClaimsSchema))(
         Result.getOrThrow(Base64Url.decodeString(tokenFor().split('.')[1] ?? '')),
       );
       const changed = Match.value(mode).pipe(
@@ -205,7 +208,7 @@ for (const mode of ['principal-only', 'wrong-actor', 'wrong-company', 'wrong-rel
       };
       const failure = yield* retailPartyCandidateOwnerEffect(input)
         .dispatch(transition)
-        .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration), Effect.flip);
+        .pipe(Effect.provideContext(yield* ownerContext(fakeFetch)), Effect.flip);
       expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
       expect(requests.map((request) => new URL(request.url).pathname)).toEqual([
         '/shell-super-app-api/auth/delegated/gateway-context',
@@ -231,9 +234,8 @@ it.effect('a refused module credential never falls back to a Tenant API key or c
         ),
       );
     };
-    const failure = yield* acquireRetailEnrollmentPartyGateway(input).pipe(
-      Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
-      Effect.provide(
+    const failure = yield* Effect.flatMap(
+      Layer.build(
         Layer.merge(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({
@@ -246,8 +248,12 @@ it.effect('a refused module credential never falls back to a Tenant API key or c
           Layer.effectDiscard(holdTestModuleCredentials({ 'commerce-customer-context': 'refused-module-key' })),
         ),
       ),
-      Effect.flip,
-    );
+      (context) =>
+        Effect.provideContext(
+          acquireRetailEnrollmentPartyGateway(input).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch)),
+          context,
+        ),
+    ).pipe(Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(requests).toHaveLength(1);
     const [issuanceRequest] = requests;
@@ -277,7 +283,7 @@ it.effect('a stale original Attempt is denied by issuance before contacting Part
     };
     const failure = yield* retailPartyCandidateOwnerEffect(input)
       .dispatch(transition)
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration), Effect.flip);
+      .pipe(Effect.provideContext(yield* ownerContext(fakeFetch)), Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(requests).toHaveLength(1);
     const [issuanceRequest] = requests;
@@ -295,7 +301,7 @@ it.effect('a mismatched issuer Tenant fails before any Party match or create', (
     };
     const failure = yield* retailPartyCandidateOwnerEffect(input)
       .dispatch(transition)
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration), Effect.flip);
+      .pipe(Effect.provideContext(yield* ownerContext(fakeFetch)), Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(requests).toHaveLength(1);
   }),
@@ -332,9 +338,7 @@ it.effect('keeps the original Attempt revision and scope when a caller later mut
         ),
       );
     };
-    const outcome = yield* owner
-      .dispatch(transition)
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration));
+    const outcome = yield* owner.dispatch(transition).pipe(Effect.provideContext(yield* ownerContext(fakeFetch)));
     expect(outcome.resultReference).toBe(partyRef.resourceId);
     const [issuanceRequest] = requests;
     assert.isDefined(issuanceRequest);
@@ -369,7 +373,7 @@ it.effect('scheduled reconciliation reads the original invocation through native
         observedRevision: 2,
         ownerOperationRevision: 1,
       })
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration), Effect.flip);
+      .pipe(Effect.provideContext(yield* ownerContext(fakeFetch)), Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(requests).toHaveLength(2);
     expect(requests[1]?.url).toBe(
@@ -450,7 +454,7 @@ it.effect('committed native recovery uses one owned-result assertion without rev
         observedRevision: 2,
         ownerOperationRevision: 1,
       })
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration));
+      .pipe(Effect.provideContext(yield* ownerContext(fakeFetch)));
     expect(resolution.status).toBe('SUCCEEDED');
     expect(resolution.resultReference).toBe(partyRef.resourceId);
     expect(issued).toBe(1);
@@ -497,7 +501,7 @@ it.effect('recovers the committed original Party using its durable subject witho
     });
     const exit = yield* owner
       .reconcile({ ...transition, observedRevision: 2, ownerOperationRevision: 1 })
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration), Effect.exit);
+      .pipe(Effect.provideContext(yield* ownerContext(fakeFetch)), Effect.exit);
     expect(Exit.isSuccess(exit)).toBe(true);
     if (Exit.isSuccess(exit)) {
       expect(exit.value).toMatchObject({ resultReference: partyRef.resourceId, status: 'SUCCEEDED' });
@@ -530,7 +534,7 @@ it.effect('still refuses a new Party dispatch when current provider verification
       ),
     })
       .dispatch(transition)
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(configuration), Effect.flip);
+      .pipe(Effect.provideContext(yield* ownerContext(fakeFetch)), Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(failure.code).toBe('verification_unavailable');
     expect(requests).toEqual([]);
@@ -678,7 +682,7 @@ it.effect('enrolls a scoped CUSTOMER with real email and phone through one indep
     const transport = customerDirectoryTransport();
     const result = yield* retailCustomerDirectoryOwnerEffect(customerDirectoryInput)
       .dispatch(transition)
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch), Effect.provide(configuration));
+      .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)));
     expect(result.status).toBe('SUCCEEDED');
     expect(result.resultReference).toBe(customerDirectoryInput.partyRef.resourceId);
     expect(transport.commands).toEqual([
@@ -749,7 +753,7 @@ it.effect('retains the original directory scope, Party, contacts and originator 
     const transport = customerDirectoryTransport();
     const result = yield* owner
       .dispatch(transition)
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch), Effect.provide(configuration));
+      .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)));
     expect(result.resultReference).toBe(customerDirectoryInput.partyRef.resourceId);
     expect(transport.commands[0]).toMatchObject({
       email: customerDirectoryInput.registration.email,
@@ -775,7 +779,7 @@ it.effect('reconciles an already committed finite customer command without repla
     const transport = customerDirectoryTransport({ state: 'COMMITTED' });
     const result = yield* retailCustomerDirectoryOwnerEffect(customerDirectoryInput)
       .reconcile({ ...transition, observedRevision: 2, ownerOperationRevision: 1 })
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch), Effect.provide(configuration));
+      .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)));
     expect(result.status).toBe('SUCCEEDED');
     expect(transport.commands).toHaveLength(0);
     expect(transport.proofs).toHaveLength(0);
@@ -791,7 +795,7 @@ it.effect('recovers a committed atomic enrollment without rereading provider ver
       verifiedEvidence: Effect.die('A committed command must not reread mutable provider or Party evidence'),
     })
       .reconcile({ ...transition, observedRevision: 2, ownerOperationRevision: 1 })
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch), Effect.provide(configuration));
+      .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)));
     expect(result.status).toBe('SUCCEEDED');
     expect(transport.proofs).toHaveLength(0);
     expect(transport.commands).toHaveLength(0);
@@ -804,11 +808,7 @@ it.effect('halts on an indeterminate customer command without dispatching a dupl
     const transport = customerDirectoryTransport({ state: 'RUNNING' });
     const failure = yield* retailCustomerDirectoryOwnerEffect(customerDirectoryInput)
       .dispatch(transition)
-      .pipe(
-        Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch),
-        Effect.provide(configuration),
-        Effect.flip,
-      );
+      .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)), Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(transport.commands).toHaveLength(0);
     expect(transport.proofs).toHaveLength(0);
@@ -821,11 +821,7 @@ it.effect('never retries the atomic customer command after its acknowledgement i
     const transport = customerDirectoryTransport({ failCommand: true });
     const failure = yield* retailCustomerDirectoryOwnerEffect(customerDirectoryInput)
       .dispatch(transition)
-      .pipe(
-        Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch),
-        Effect.provide(configuration),
-        Effect.flip,
-      );
+      .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)), Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(transport.commands).toHaveLength(1);
     expect(transport.issued()).toBe(3);
@@ -849,11 +845,7 @@ it.effect('records a definite native finite command refusal as an owner rejectio
     const transport = customerDirectoryTransport({ commandProblem: definiteRefusal });
     const failure = yield* retailCustomerDirectoryOwnerEffect(customerDirectoryInput)
       .dispatch(transition)
-      .pipe(
-        Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch),
-        Effect.provide(configuration),
-        Effect.flip,
-      );
+      .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)), Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectRejected)(failure)).toBe(true);
     expect(failure.code).toBe('action_permission_denied');
     expect(transport.commands).toHaveLength(1);
@@ -865,7 +857,7 @@ it.effect('reconciles a fenced operation refused by Party into a terminal reject
     const transport = customerDirectoryTransport({ commandProblem: definiteRefusal });
     const resolution = yield* retailCustomerDirectoryOwnerEffect(customerDirectoryInput)
       .reconcile({ ...transition, observedRevision: 2, ownerOperationRevision: 1 })
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch), Effect.provide(configuration));
+      .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)));
     expect(resolution.status).toBe('FAILED');
     expect(resolution.failureCode).toBe('owner_rejected');
     expect(resolution.outcomeCode).toBe('action_permission_denied');
@@ -878,7 +870,7 @@ it.effect('reconciles a native REJECTED command as terminal without retrying the
     const transport = customerDirectoryTransport({ state: 'REJECTED' });
     const resolution = yield* retailCustomerDirectoryOwnerEffect(customerDirectoryInput)
       .reconcile({ ...transition, observedRevision: 2, ownerOperationRevision: 1 })
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch), Effect.provide(configuration));
+      .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)));
     expect(resolution.status).toBe('FAILED');
     expect(resolution.failureCode).toBe('owner_rejected');
     expect(resolution.outcomeCode).toBe('retail_customer_command_rejected');
@@ -906,11 +898,7 @@ it.effect('keeps a finite customer command outage indeterminate', () =>
     });
     const failure = yield* retailCustomerDirectoryOwnerEffect(customerDirectoryInput)
       .dispatch(transition)
-      .pipe(
-        Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch),
-        Effect.provide(configuration),
-        Effect.flip,
-      );
+      .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)), Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(transport.commands).toHaveLength(1);
   }),
@@ -936,7 +924,7 @@ it.effect('treats the same finite command committing during dispatch as enrolled
     });
     const result = yield* retailCustomerDirectoryOwnerEffect(customerDirectoryInput)
       .dispatch(transition)
-      .pipe(Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch), Effect.provide(configuration));
+      .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)));
     expect(result.status).toBe('SUCCEEDED');
     expect(transport.commands).toHaveLength(1);
     expect(transport.issued()).toBe(3);
@@ -956,11 +944,7 @@ for (const original of invalidOriginals) {
       const transport = customerDirectoryTransport({ original });
       const failure = yield* retailCustomerDirectoryOwnerEffect(customerDirectoryInput)
         .dispatch(transition)
-        .pipe(
-          Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch),
-          Effect.provide(configuration),
-          Effect.flip,
-        );
+        .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)), Effect.flip);
       expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
       expect(transport.commands).toHaveLength(0);
       expect(transport.requests.filter((request) => request.url.endsWith('/action-commits/resolve'))).toHaveLength(1);
@@ -985,11 +969,7 @@ for (const { label, party } of mismatchedResults) {
       const transport = customerDirectoryTransport({ commandResult: { partyRef: party } });
       const result = yield* retailCustomerDirectoryOwnerEffect(customerDirectoryInput)
         .dispatch(transition)
-        .pipe(
-          Effect.provideService(FetchHttpClient.Fetch, transport.fakeFetch),
-          Effect.provide(configuration),
-          Effect.result,
-        );
+        .pipe(Effect.provideContext(yield* ownerContext(transport.fakeFetch)), Effect.result);
       expect(Result.isFailure(result)).toBe(true);
       if (Result.isFailure(result)) {
         expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(result.failure)).toBe(true);
@@ -1008,23 +988,26 @@ it.effect('never presents the module key to a plain-HTTP Shell address off the m
     };
     const offMachine = new URL('https://shell.internal.example/shell-super-app-api');
     offMachine.protocol = 'http:';
-    const failure = yield* acquireRetailEnrollmentPartyGateway({
-      compositionRevision,
-      crypto,
-      legalEntityId,
-      originator,
-      requestCorrelation,
-      tenantId,
-    }).pipe(
-      Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
-      Effect.provide(
+    const failure = yield* Effect.flatMap(
+      Layer.build(
         Layer.merge(
           ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: offMachine.toString() })),
           Layer.effectDiscard(holdTestModuleCredentials({ 'commerce-customer-context': 'reviewed-ccc-module-key' })),
         ),
       ),
-      Effect.flip,
-    );
+      (context) =>
+        Effect.provideContext(
+          acquireRetailEnrollmentPartyGateway({
+            compositionRevision,
+            crypto,
+            legalEntityId,
+            originator,
+            requestCorrelation,
+            tenantId,
+          }).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch)),
+          context,
+        ),
+    ).pipe(Effect.flip);
     expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(failure)).toBe(true);
     expect(requests).toHaveLength(0);
   }),

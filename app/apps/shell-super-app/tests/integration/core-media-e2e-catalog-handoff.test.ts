@@ -19,7 +19,7 @@ import type { NoAccessQuestions, ReadRunContext } from '@app/core-runtime/sdk/re
 import { GatewayActorClaimSchema } from '@app/shared-contracts';
 import { makeModuleCallRoute } from '@app/shared-contracts/server/sdk-module-call-route';
 import { NodeCrypto } from '@effect/platform-node';
-import { Clock, Config, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Context, Clock, Config, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -213,17 +213,15 @@ const issueAssertion = (world: MediaE2eWorld, principal: TrustedPrincipalContext
       }),
       loadConfig: Effect.succeed(configuration),
     }).pipe(Layer.provide(noScopeGrants));
-    const issued = yield* Effect.gen(function* issueWithIssuer() {
-      const issuer = yield* GatewayIssuer;
-      return yield* issuer.issue({
-        actor: moduleActor,
-        audience,
-        compositionRevision: world.compositionRevision,
-        principal,
-      });
-    }).pipe(Effect.provide(issuerLayer));
+    const issuer = Context.get(yield* Layer.build(issuerLayer), GatewayIssuer);
+    const issued = yield* issuer.issue({
+      actor: moduleActor,
+      audience,
+      compositionRevision: world.compositionRevision,
+      principal,
+    });
     return issued.token;
-  }).pipe(Effect.orDie);
+  }).pipe(Effect.scoped, Effect.orDie);
 
 /** The requester the consumer's call relays: the consumer host knows no staff namespace, so the Shell-side scope is held here. */
 interface RelayedRequester {
@@ -249,7 +247,7 @@ const moduleRouteOver = (world: MediaE2eWorld, edge: ShellEdge, relayed: Relayed
           compositionRevision: world.compositionRevision,
         };
       }),
-  }).pipe(Effect.provide(FetchHttpClient.layer));
+  });
 
 // ---------------------------------------------------------------------------------------------
 // The world's steps
@@ -376,7 +374,10 @@ const kindsAnswered = Effect.fn('CoreMediaE2e.chainKinds')(function* kindsAnswer
   return { kinds: kindsOf(answer), outcome: answer.outcome };
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, FetchHttpClient.layer, NodeCrypto.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})(
   'Core Media end to end: the Catalog Current handoff through the SDK route and the Shell receiver (acceptance statement 7)',
   (suite) => {
     suite.effect(
@@ -507,7 +508,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                 observeOutcome(ctx, 'Current for a requester without the capability', 'Forbidden', refused.outcome);
                 observeOutcome(ctx, 'refused answer carries entries', false, refused.entries !== undefined);
               }),
-            ).pipe(Effect.provide(NodeCrypto.layer)),
+            ),
           { contracts: [catalogContract()], requires: ['ONTOS_GATEWAY_ISSUER', 'D20_E2E_GATEWAY_PRIVATE_JWK'] },
         ),
     );
@@ -594,7 +595,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
                 observeOutcomes(ctx, 'injected store outage, kind', ['UNAVAILABLE'], down.kinds);
                 observeKinds(ctx, 'once the store answers again', yield* kinds([outage]), ['AVAILABLE']);
               }),
-            ).pipe(Effect.provide(NodeCrypto.layer)),
+            ),
           { contracts: [catalogContract()], requires: ['ONTOS_GATEWAY_ISSUER', 'D20_E2E_GATEWAY_PRIVATE_JWK'] },
         ),
     );

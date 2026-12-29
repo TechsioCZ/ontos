@@ -12,11 +12,11 @@ import { deleteTagAction } from '../../src/actions/delete-tag.action.ts';
 import { assignTagAction } from '../../src/actions/assign-tag.action.ts';
 import { unassignTagAction } from '../../src/actions/unassign-tag.action.ts';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 
 /** One scoped owner run; its tag saves write staff entries nowhere (this suite proves access, not search). */
 const scopedOwnerRun = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
-  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive));
+  Effect.scoped(effect).pipe(Effect.provideContext(unrecordedStaffContext));
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const principalId = '20000000-0000-4000-8000-000000000001';
@@ -46,7 +46,7 @@ const recordWriteTests = <Payload extends Schema.ConstraintDecoder<unknown>, Own
   it.effect(`${registration.descriptor.actionKey} authorizes exactly its command record in the trusted scope`, () =>
     scopedOwnerRun(
       Effect.gen(function* test() {
-        const payload = Schema.decodeSync(TaggingCommandPayloadSchema)({ command, expectedRevision: 1 });
+        const payload = yield* Schema.decodeEffect(TaggingCommandPayloadSchema)({ command, expectedRevision: 1 });
         const granted = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
         const denied = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'DENIED' } });
         const accessDecision: typeof granted.bound = {
@@ -75,7 +75,7 @@ const recordWriteTests = <Payload extends Schema.ConstraintDecoder<unknown>, Own
           ],
         });
         const request = {
-          payload: Schema.encodeSync(TaggingCommandPayloadSchema)(payload),
+          payload: yield* Schema.encodeEffect(TaggingCommandPayloadSchema)(payload),
           principal,
           registration,
           transport: { correlationId: 'record-write', idempotencyKey: registration.descriptor.actionKey },
@@ -84,7 +84,7 @@ const recordWriteTests = <Payload extends Schema.ConstraintDecoder<unknown>, Own
         expect(success.revision).toBe(2);
         expect(writes).toBe(1);
         expect(harness.snapshot().committed).toHaveLength(1);
-        const encoded = Schema.encodeSync(TaggingCommandPayloadSchema)(payload);
+        const encoded = yield* Schema.encodeEffect(TaggingCommandPayloadSchema)(payload);
         const other = {
           ...encoded,
           command:

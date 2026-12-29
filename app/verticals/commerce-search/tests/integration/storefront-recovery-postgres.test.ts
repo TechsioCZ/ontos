@@ -94,6 +94,8 @@ import { runSuggestions } from '../../src/query/suggestions.ts';
 import { discoveryQueryCalls } from '../../src/requirements/query-calls.ts';
 import { withGroupPages } from '../support/group-page-fakes.ts';
 
+const withReactivity = Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make);
+
 const encodeGroupProfile = Schema.encodeSync(Schema.fromJsonString(CoreSearchStructuredProfileSchema));
 const emptyCoreGroupPages = () => [];
 const marketId = 'online';
@@ -838,8 +840,8 @@ it.live(
       const ids = catalog.map(({ ref }) => ref.resourceId);
       const [sweatshirtId = '', pulloverId = ''] = ids;
       const found = foundProductIds({ search, suggest }, ids);
-      const lexicon = Schema.decodeUnknownSync(LexiconChangesSchema);
-      const current = lexicon([
+      const lexicon = Schema.decodeUnknownEffect(LexiconChangesSchema);
+      const current = yield* lexicon([
         {
           kind: 'ADD',
           rule: { kind: 'EQUIVALENT', languageTag, revision: '1', ruleId: 'hoodie', terms: ['hoodie', 'sweatshirt'] },
@@ -861,7 +863,7 @@ it.live(
       expect(yield* found('jumper')).toEqual([[pulloverId], [pulloverId]]);
 
       // The owner retires one synonym before the loss; Search records it in its own retirement ledger.
-      const retired = yield* activateLexicon(first, lexicon([...current, { kind: 'RETIRE', ruleId: 'jumper' }]));
+      const retired = yield* activateLexicon(first, yield* lexicon([...current, { kind: 'RETIRE', ruleId: 'jumper' }]));
       expect(
         yield* admin`select rule_id as "ruleId" from commerce_search.lexicon_rule_retirements where tenant_id = ${tenantId}`,
       ).toEqual([{ ruleId: 'jumper' }]);
@@ -923,10 +925,7 @@ it.live(
       expect(yield* found('hoodie')).toEqual([[sweatshirtId], [sweatshirtId]]);
       expect(yield* found('jumper')).toEqual([[], []]);
       expect(yield* found('pullover')).toEqual([[pulloverId], [pulloverId]]);
-    }).pipe(
-      Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
-      Effect.provide(Reactivity.layer),
-    ),
+    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment), withReactivity),
   240_000,
 );
 
@@ -960,8 +959,8 @@ it.live(
       const ids = catalog.map(({ ref }) => ref.resourceId);
       const [chairId = '', tableId = ''] = ids;
       const found = foundProductIds(read, ids);
-      const lexicon = Schema.decodeUnknownSync(LexiconChangesSchema);
-      const current = lexicon([
+      const lexicon = Schema.decodeUnknownEffect(LexiconChangesSchema);
+      const current = yield* lexicon([
         {
           kind: 'ADD',
           rule: { from: 'křeslo', kind: 'ONE_WAY', languageTag, revision: '1', ruleId: 'kreslo', to: ['židle'] },
@@ -986,7 +985,10 @@ it.live(
       expect(yield* found('křeslo')).toEqual([[chairId], [chairId]]);
       expect(yield* found('lavice')).toEqual([[tableId], [tableId]]);
       // Retire one synonym before the loss; Search records the retirement in its own ledger.
-      const retired = yield* activateLexicon(withLexicon, lexicon([...current, { kind: 'RETIRE', ruleId: 'kreslo' }]));
+      const retired = yield* activateLexicon(
+        withLexicon,
+        yield* lexicon([...current, { kind: 'RETIRE', ruleId: 'kreslo' }]),
+      );
       expect(yield* found('křeslo')).toEqual([[], []]);
       expect(yield* found('lavice')).toEqual([[tableId], [tableId]]);
 
@@ -1041,10 +1043,7 @@ it.live(
       expect(yield* found('dětského')).toEqual([[tableId], [tableId]]);
       expect(yield* found('křeslo')).toEqual([[], []]);
       expect(yield* found('lavice')).toEqual([[tableId], [tableId]]);
-    }).pipe(
-      Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
-      Effect.provide(Reactivity.layer),
-    ),
+    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment), withReactivity),
   240_000,
 );
 
@@ -1130,10 +1129,7 @@ it.live(
       expect(exposedIds(caughtUp, ids)).toEqual([lampId]);
       expect(caughtUp).not.toHaveProperty('products.total');
       expect(exposedIds(yield* suggest('alpine'), ids)).toEqual([lampId]);
-    }).pipe(
-      Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
-      Effect.provide(Reactivity.layer),
-    ),
+    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment), withReactivity),
   240_000,
 );
 
@@ -1162,9 +1158,6 @@ it.live(
       // Counts over the restored copy would still include the rejected Products, so none are released.
       expect(caughtUp).not.toHaveProperty('products.total');
       expect(caughtUp).not.toMatchObject({ facets: { state: 'ready' } });
-    }).pipe(
-      Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
-      Effect.provide(Reactivity.layer),
-    ),
+    }).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment), withReactivity),
   240_000,
 );

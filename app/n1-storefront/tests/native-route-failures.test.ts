@@ -71,69 +71,75 @@ const Read = Schema.Struct({
     ),
   }),
 });
+const failure = (malformed: boolean, head: Record<string, string> = {}) =>
+  HttpServerResponse.text(malformed ? "not JSON" : "x".repeat(ERROR_BYTES + 1), {
+    headers: head,
+    status: Object.keys(head).length === 0 ? 503 : 200,
+  });
+
 /**
  * The edge and its owners. `read` fails every owner read, `mint` is the edge refusing an Action's relay before any owner
  * is called, `action` fails the Action at its owner.
  */
-const backend = (phase: "read" | "mint" | "action", malformed = false) => {
-  let reads = 0;
-  let actions = 0;
-  let mints = 0;
-  const failure = (head: Record<string, string> = {}) =>
-    HttpServerResponse.text(malformed ? "not JSON" : "x".repeat(ERROR_BYTES + 1), {
-      headers: head,
-      status: Object.keys(head).length === 0 ? 503 : 200,
-    });
-  const ownerRead = (input: typeof Read.Type) => {
-    reads += 1;
-    if (phase === "read") {
-      return failure();
-    }
-    if (input.audience === "commerce-market-catalog") {
-      return HttpServerResponse.jsonUnsafe(market, { headers });
-    }
-    if (input.query.view?.orderClientRequestId !== undefined) {
-      return HttpServerResponse.jsonUnsafe({ orders: [] }, { headers });
-    }
-    return HttpServerResponse.jsonUnsafe(
-      {
-        checkout: {
-          carrierTrackingAvailable: false,
-          paymentAvailable: false,
-          shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+const backend = (phase: "read" | "mint" | "action", malformed = false) =>
+  Effect.gen(function* startOwner() {
+    let reads = 0;
+    let actions = 0;
+    let mints = 0;
+    const ownerRead = (input: typeof Read.Type) => {
+      reads += 1;
+      if (phase === "read") {
+        return failure(malformed);
+      }
+      if (input.audience === "commerce-market-catalog") {
+        return HttpServerResponse.jsonUnsafe(market, { headers });
+      }
+      if (input.query.view?.orderClientRequestId !== undefined) {
+        return HttpServerResponse.jsonUnsafe({ orders: [] }, { headers });
+      }
+      return HttpServerResponse.jsonUnsafe(
+        {
+          checkout: {
+            carrierTrackingAvailable: false,
+            paymentAvailable: false,
+            shippingMethods: [{ id: "PPL", priceMinor: 12_900, title: "PPL" }],
+          },
+          market: { configured: true, currency: "CZK", marketId },
+          revision: 7,
         },
-        market: { configured: true, currency: "CZK", marketId },
-        revision: 7,
-      },
-      { headers },
+        { headers },
+      );
+    };
+    const relay = HttpRouter.add(
+      "POST",
+      OWNER_DOUBLE_PATH,
+      Effect.gen(function* relayOwnerRequest() {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const relayed = yield* Schema.decodeUnknownEffect(Relayed)(yield* request.json);
+        if (relayed.path.startsWith("/reads/")) {
+          return ownerRead(
+            yield* Schema.decodeUnknownEffect(Read)({
+              audience: relayed.owner,
+              query: relayed.body,
+            }),
+          );
+        }
+        mints += 1;
+        if (phase === "mint") {
+          return failure(malformed);
+        }
+        actions += 1;
+        return failure(malformed, ownerHead(503));
+      }).pipe(Effect.orDie),
     );
-  };
-  const relay = HttpRouter.add(
-    "POST",
-    OWNER_DOUBLE_PATH,
-    Effect.gen(function* relayOwnerRequest() {
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const relayed = yield* Schema.decodeUnknownEffect(Relayed)(yield* request.json);
-      if (relayed.path.startsWith("/reads/")) {
-        return ownerRead(
-          yield* Schema.decodeUnknownEffect(Read)({ audience: relayed.owner, query: relayed.body }),
-        );
-      }
-      mints += 1;
-      if (phase === "mint") {
-        return failure();
-      }
-      actions += 1;
-      return failure(ownerHead(503));
-    }).pipe(Effect.orDie),
-  );
-  return {
-    actions: () => actions,
-    layer: ownerServer(Layer.mergeAll(tokenRoute, relay), environment),
-    mints: () => mints,
-    reads: () => reads,
-  };
-};
+    yield* Layer.build(ownerServer(Layer.mergeAll(tokenRoute, relay), environment));
+    return {
+      actions: () => actions,
+
+      mints: () => mints,
+      reads: () => reads,
+    };
+  });
 const checkoutInput = (mode: "place" | "quote") => ({
   address: { city: "Praha", country: "CZ", postalCode: "11000", street: "Testovací 1" },
   clientRequestId: "71000000-0000-4000-8000-000000000096",
@@ -161,9 +167,9 @@ describe("real native route failures retain dispatch evidence", () => {
     for (const mode of ["place", "quote"] as const) {
       it.live(
         `${mode}: oversized ${phase} is uncertain only after a placing Action may dispatch`,
-        () => {
-          const owner = backend(phase);
-          return Effect.gen(function* checkoutFailure() {
+        () =>
+          Effect.gen(function* checkoutFailure() {
+            const owner = yield* backend(phase);
             const response = yield* Effect.promise(() =>
               checkout(request("/api/checkout", checkoutInput(mode))),
             );
@@ -182,15 +188,14 @@ describe("real native route failures retain dispatch evidence", () => {
               state: uncertain ? "uncertain" : "unavailable",
             });
             expect(owner.actions()).toBe(phase === "action" ? 1 : 0);
-          }).pipe(Effect.provide(owner.layer));
-        },
+          }),
       );
     }
   }
   for (const phase of ["mint", "action"] as const) {
-    it.live(`inquiry: oversized ${phase} preserves actual dispatch uncertainty`, () => {
-      const owner = backend(phase);
-      return Effect.gen(function* inquiryFailure() {
+    it.live(`inquiry: oversized ${phase} preserves actual dispatch uncertainty`, () =>
+      Effect.gen(function* inquiryFailure() {
+        const owner = yield* backend(phase);
         const response = yield* Effect.promise(() =>
           inquiry(
             request("/api/inquiries", {
@@ -208,15 +213,15 @@ describe("real native route failures retain dispatch evidence", () => {
         expect(Predicate.isTagged(problem, "InquiryUnconfirmed")).toBe(true);
         expect(owner.mints()).toBe(1);
         expect(owner.actions()).toBe(phase === "action" ? 1 : 0);
-      }).pipe(Effect.provide(owner.layer));
-    });
+      }),
+    );
   }
   for (const mode of ["place", "quote"] as const) {
     it.live(
       `${mode}: malformed Action reply retains the same dispatch semantics without replay`,
-      () => {
-        const owner = backend("action", true);
-        return Effect.gen(function* malformedActionReply() {
+      () =>
+        Effect.gen(function* malformedActionReply() {
+          const owner = yield* backend("action", true);
           const response = yield* Effect.promise(() =>
             checkout(request("/api/checkout", checkoutInput(mode))),
           );
@@ -224,28 +229,31 @@ describe("real native route failures retain dispatch evidence", () => {
             state: mode === "place" ? "uncertain" : "unavailable",
           });
           expect(owner.actions()).toBe(1);
-        }).pipe(Effect.provide(owner.layer));
-      },
+        }),
     );
   }
 });
 
 describe("actual product image route retains the owner status the edge states", () => {
   for (const status of [403, 404, 503, 200]) {
-    it.live(`text/plain owner ${status} retains missing-image versus outage semantics`, () => {
-      let reads = 0;
-      const owner = Layer.mergeAll(
-        tokenRoute,
-        HttpRouter.add(
-          "POST",
-          OWNER_DOUBLE_PATH,
-          Effect.sync(() => {
-            reads += 1;
-            return HttpServerResponse.text("Not an image response", { headers: ownerHead(status) });
-          }),
-        ),
-      );
-      return Effect.gen(function* imageFailure() {
+    it.live(`text/plain owner ${status} retains missing-image versus outage semantics`, () =>
+      Effect.gen(function* imageFailure() {
+        let reads = 0;
+        const owner = Layer.mergeAll(
+          tokenRoute,
+          HttpRouter.add(
+            "POST",
+            OWNER_DOUBLE_PATH,
+            Effect.sync(() => {
+              reads += 1;
+              return HttpServerResponse.text("Not an image response", {
+                headers: ownerHead(status),
+              });
+            }),
+          ),
+        );
+
+        yield* Layer.build(ownerServer(owner, environment));
         const asset = "a973f79c-0f97-476f-a003-f6db822156fb";
         const product = "product-20532";
         const response = yield* Effect.promise(() =>
@@ -260,7 +268,7 @@ describe("actual product image route retains the owner status the edge states", 
         expect(response.headers.get("cache-control")).toBe("no-store");
         // An owner outage is the edge's PRODUCT_DATA_UNAVAILABLE, whose declared recovery is a fresh read.
         expect(reads).toBe(status === 503 ? 3 : 1);
-      }).pipe(Effect.provide(ownerServer(owner, environment)));
-    });
+      }),
+    );
   }
 });

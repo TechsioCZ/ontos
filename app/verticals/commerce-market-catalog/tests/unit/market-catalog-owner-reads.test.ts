@@ -202,7 +202,7 @@ describe('Commerce Market Catalog owner reads', () => {
       const currentError = yield* handleCurrentMarketCatalog(currentInput, context).pipe(Effect.flip);
       expect(Schema.is(ReadHandlerUnavailable)(currentError)).toBe(true);
 
-      const foreignHistory = Schema.decodeUnknownSync(MarketHistoryRequestSchema)({
+      const foreignHistory = yield* Schema.decodeUnknownEffect(MarketHistoryRequestSchema)({
         marketRef: { ...historyInput.marketRef, tenantId: foreignTenantId },
       });
       const historyError = yield* handleMarketHistory(foreignHistory, context).pipe(Effect.flip);

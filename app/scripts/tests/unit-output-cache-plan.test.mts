@@ -112,67 +112,76 @@ const fixture = Effect.gen(function* planFixture() {
   return { commit, fs, git, keptBuild, plan, unitRoot, write };
 });
 
-it.effect(
-  'keeps an unchanged unit with a keep proof for this HEAD, and drops the proof once its inputs change',
-  () =>
-    Effect.gen(function* planEndToEnd() {
-      const context = yield* fixture;
-      yield* context.keptBuild;
-      expect(yield* context.plan()).toEqual({ build: [], keep: [APP_ID], reasons: [] });
-      const head = (yield* context.git(['rev-parse', 'HEAD'])).stdout.trim();
-      const proof = yield* context.fs
-        .readFileString(path.join(context.unitRoot, KEEP_PROOF))
-        .pipe(Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(KeepProofSchema))));
-      const receipt = yield* context.fs
-        .readFileString(path.join(context.unitRoot, RECEIPT))
-        .pipe(Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(CacheReceiptSchema))));
-      expect(proof).toEqual({ inputs: receipt.inputs, revision: head, schemaVersion: 1, unit: APP_ID });
-      // A source change: the unit is no longer kept, and the proof it carried is gone before the outputs are.
-      yield* context.write(SOURCE, 'export const shell = 2;\n');
-      yield* context.commit('change');
-      // The plan says why, so the job log of a cold shard names the mismatch of every rebuilt unit.
-      expect(yield* context.plan()).toMatchObject({
-        build: [APP_ID],
-        keep: [],
-        reasons: [{ unit: APP_ID }],
-      });
-      expect(yield* context.fs.exists(path.join(context.unitRoot, KEEP_PROOF))).toBe(false);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  60_000,
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'keeps an unchanged unit with a keep proof for this HEAD, and drops the proof once its inputs change',
+    () =>
+      Effect.gen(function* planEndToEnd() {
+        const context = yield* fixture;
+        yield* context.keptBuild;
+        expect(yield* context.plan()).toEqual({ build: [], keep: [APP_ID], reasons: [] });
+        const head = (yield* context.git(['rev-parse', 'HEAD'])).stdout.trim();
+        const proof = yield* context.fs
+          .readFileString(path.join(context.unitRoot, KEEP_PROOF))
+          .pipe(Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(KeepProofSchema))));
+        const receipt = yield* context.fs
+          .readFileString(path.join(context.unitRoot, RECEIPT))
+          .pipe(Effect.flatMap(Schema.decodeEffect(Schema.fromJsonString(CacheReceiptSchema))));
+        expect(proof).toEqual({ inputs: receipt.inputs, revision: head, schemaVersion: 1, unit: APP_ID });
+        // A source change: the unit is no longer kept, and the proof it carried is gone before the outputs are.
+        yield* context.write(SOURCE, 'export const shell = 2;\n');
+        yield* context.commit('change');
+        // The plan says why, so the job log of a cold shard names the mismatch of every rebuilt unit.
+        expect(yield* context.plan()).toMatchObject({
+          build: [APP_ID],
+          keep: [],
+          reasons: [{ unit: APP_ID }],
+        });
+        expect(yield* context.fs.exists(path.join(context.unitRoot, KEEP_PROOF))).toBe(false);
+      }),
+    60_000,
+  );
 
-it.effect(
-  'rejects a cached Shell built without the Symmy mount when the Node build enables it',
-  () =>
-    Effect.gen(function* ingressChange() {
-      const context = yield* fixture;
-      yield* context.keptBuild.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))));
-      const plan = yield* context
-        .plan()
-        .pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_INTERNAL_SYMMY_INGRESS: '1' }))));
-      expect(plan.build).toEqual([APP_ID]);
-      expect(plan.reasons.map(({ unit }) => unit)).toEqual([APP_ID]);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  60_000,
-);
+  suite.effect(
+    'rejects a cached Shell built without the Symmy mount when the Node build enables it',
+    () =>
+      Effect.gen(function* ingressChange() {
+        const context = yield* fixture;
+        yield* context.keptBuild.pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+        );
+        const plan = yield* context
+          .plan()
+          .pipe(
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromUnknown({ ONTOS_INTERNAL_SYMMY_INGRESS: '1' }),
+            ),
+          );
+        expect(plan.build).toEqual([APP_ID]);
+        expect(plan.reasons.map(({ unit }) => unit)).toEqual([APP_ID]);
+      }),
+    60_000,
+  );
 
-it.effect(
-  'rebuilds a kept unit once the post-build script that wrote its served entry changes',
-  () =>
-    Effect.gen(function* postBuildChange() {
-      const context = yield* fixture;
-      yield* context.keptBuild;
-      expect(yield* context.plan()).toEqual({ build: [], keep: [APP_ID], reasons: [] });
-      yield* context.write(`app/${POST_BUILD}`, 'export const entry = 2;\n');
-      yield* context.commit('post-build');
-      expect(yield* context.plan()).toMatchObject({
-        build: [APP_ID],
-        keep: [],
-        reasons: [{ unit: APP_ID }],
-      });
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  60_000,
-);
+  suite.effect(
+    'rebuilds a kept unit once the post-build script that wrote its served entry changes',
+    () =>
+      Effect.gen(function* postBuildChange() {
+        const context = yield* fixture;
+        yield* context.keptBuild;
+        expect(yield* context.plan()).toEqual({ build: [], keep: [APP_ID], reasons: [] });
+        yield* context.write(`app/${POST_BUILD}`, 'export const entry = 2;\n');
+        yield* context.commit('post-build');
+        expect(yield* context.plan()).toMatchObject({
+          build: [APP_ID],
+          keep: [],
+          reasons: [{ unit: APP_ID }],
+        });
+      }),
+    60_000,
+  );
+});
 
 it('salts every gates cache digest with the receipt format, so a new format names new cache keys', () => {
   expect(CacheReceiptSchema.fields.schemaVersion.literal).toBe(RECEIPT_SCHEMA_VERSION);

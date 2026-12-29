@@ -27,17 +27,17 @@ const platform = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
 );
-const lifetime = ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_GUEST_SESSION_LIFETIME: '1 hour' }));
+const lifetime = ConfigProvider.fromUnknown({ ONTOS_GUEST_SESSION_LIFETIME: '1 hour' });
 const STOREFRONT = 'guest-shop';
 
 /**
  * #1931 through the real Action runtime: the principal is a redeemed signed Gateway assertion that carries the trusted
  * Storefront (the only way the runtime accepts one), and the Action runs in its own Core transaction on PostgreSQL.
  */
-it.live(
-  'issues, verifies, replaces and replays a Guest session through the Action runtime without inventing a Principal',
-  () =>
-    Effect.scoped(
+it.layer(platform, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'issues, verifies, replaces and replays a Guest session through the Action runtime without inventing a Principal',
+    () =>
       Effect.gen(function* guestSessionThroughActionRuntime() {
         const snapshot = yield* makeEnrollmentApplicationCompositionSnapshot(ultramodernApiMarker.buildMarker, []);
         const isolated = yield* makeIsolatedNativeDatabaseFixture({
@@ -89,7 +89,7 @@ it.live(
             registration: issueGuestSessionAction,
             savedReply,
             transport: { correlationId: randomUUID(), idempotencyKey, targetModuleKey: 'commerce.customer-context' },
-          }).pipe(Effect.provideContext(context), Effect.provide(lifetime));
+          }).pipe(Effect.provideContext(context), Effect.provideService(ConfigProvider.ConfigProvider, lifetime));
         const sessionRows = () =>
           admin<{ actor: string; id: string; revision: number; revoked_at: string | null; storefront: string }>`
             select guest_session_id::text as id, current_revision as revision, revoked_at::text as revoked_at,
@@ -126,7 +126,11 @@ it.live(
             idempotencyKey: randomUUID(),
             targetModuleKey: 'commerce.customer-context',
           },
-        }).pipe(Effect.provideContext(context), Effect.provide(lifetime), Effect.flip);
+        }).pipe(
+          Effect.provideContext(context),
+          Effect.provideService(ConfigProvider.ConfigProvider, lifetime),
+          Effect.flip,
+        );
         expect(Schema.is(ActionTrustedContextValidationError)(forged)).toBe(true);
         expect(yield* sessionRows()).toHaveLength(0);
 
@@ -241,6 +245,6 @@ it.live(
         expect(yield* principalCount()).toBe(principalsBefore);
         expect(yield* identityRows()).toEqual(identityRowsBefore);
       }),
-    ).pipe(Effect.provide(platform)),
-  { timeout: 300_000 },
-);
+    { timeout: 300_000 },
+  );
+});

@@ -302,20 +302,24 @@ it('preserves original owner technical redemption reexports without accepting al
   }
 });
 
-it.effect('rejects a physical redemption target outside the original owner even with copied native provenance', () =>
-  withCreatedFixture(Effect.promise(async () => await mkdtemp(path.join(tmpdir(), 'owner-redemption-'))))((root) =>
-    Effect.gen(function* escapedOwnerRedemptionFixture() {
-      const adapter = 'owner/api/auth/gateway-assertion-redemption.ts';
-      yield* write(root, adapter, "export { GatewayAssertionRedemptionLive } from '../../../foreign.ts';");
-      yield* write(root, 'foreign.ts', sourceOf(financeOwner, 'src/services/gateway-redemption.ts'));
-      const failure = yield* acceptOwnedRedemptionReexport(
-        { appId: financeOwner, directory: path.join(root, 'owner') },
-        path.join(root, adapter),
-      ).pipe(Effect.flip);
-      expect(failure.message).toContain('failed to inspect original redemption adapter target');
-    }).pipe(Effect.provide(NodeServices.layer)),
-  ),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'rejects a physical redemption target outside the original owner even with copied native provenance',
+    () =>
+      withCreatedFixture(Effect.promise(async () => await mkdtemp(path.join(tmpdir(), 'owner-redemption-'))))((root) =>
+        Effect.gen(function* escapedOwnerRedemptionFixture() {
+          const adapter = 'owner/api/auth/gateway-assertion-redemption.ts';
+          yield* write(root, adapter, "export { GatewayAssertionRedemptionLive } from '../../../foreign.ts';");
+          yield* write(root, 'foreign.ts', sourceOf(financeOwner, 'src/services/gateway-redemption.ts'));
+          const failure = yield* acceptOwnedRedemptionReexport(
+            { appId: financeOwner, directory: path.join(root, 'owner') },
+            path.join(root, adapter),
+          ).pipe(Effect.flip);
+          expect(failure.message).toContain('failed to inspect original redemption adapter target');
+        }),
+      ),
+  );
+});
 
 for (const owner of owners) {
   it(`proves the actual executed ${owner} approval handler and original owner provider before publication`, () => {
@@ -373,49 +377,51 @@ it('rejects foreign, shadowed, replaced and duplicate approval authority in the 
   }
 });
 
-for (const owner of owners) {
-  it.effect(`plans ${owner} native API publication without a role capability`, () =>
-    Effect.gen(function* actualOwnerApprovalPublicationPlan() {
-      const metadata = yield* discoverOntosModuleEffect(appRoot, owner);
-      const { mutations } = yield* planPublishedActionBoundaryScaffold(appRoot, { vertical: owner });
-      const after = new Map(sources);
-      for (const mutation of mutations) {
-        expect(mutation.kind).toBe('update');
-        if (mutation.kind !== 'delete') {
-          after.set(mutation.path, mutation.content);
+it.layer(NodeServices.layer)((suite) => {
+  for (const owner of owners) {
+    suite.effect(`plans ${owner} native API publication without a role capability`, () =>
+      Effect.gen(function* actualOwnerApprovalPublicationPlan() {
+        const metadata = yield* discoverOntosModuleEffect(appRoot, owner);
+        const { mutations } = yield* planPublishedActionBoundaryScaffold(appRoot, { vertical: owner });
+        const after = new Map(sources);
+        for (const mutation of mutations) {
+          expect(mutation.kind).toBe('update');
+          if (mutation.kind !== 'delete') {
+            after.set(mutation.path, mutation.content);
+          }
         }
-      }
-      const diagnostics: string[] = [];
-      expect(
-        hasOwnerActionApprovalPublication(after, ownerFile(owner, sharedFile), diagnostics),
-        diagnostics.join('\n'),
-      ).toBe(true);
-      expect(mutations.length).toBeLessThanOrEqual(4);
-      const api = after.get(ownerFile(owner, sharedFile)) ?? '';
-      expect(publishOwnerApprovalSharedApi(api)).toBe(api);
-      const declaration = metadata.runtimeDeclaration?.path ?? metadata.manifestPath;
-      const manifest = after.get(declaration) ?? '';
-      expect(publishOwnerApprovalManifest(manifest)).toBe(manifest);
-      const registration = after.get(metadata.registrationPath) ?? '';
-      expect(publishOwnerApprovalLoader(registration)).toBe(registration);
-      expect(
-        mutations.every((mutation) =>
-          [ownerFile(owner, sharedFile), ownerFile(owner, rootFile), declaration, metadata.registrationPath].includes(
-            mutation.path,
+        const diagnostics: string[] = [];
+        expect(
+          hasOwnerActionApprovalPublication(after, ownerFile(owner, sharedFile), diagnostics),
+          diagnostics.join('\n'),
+        ).toBe(true);
+        expect(mutations.length).toBeLessThanOrEqual(4);
+        const api = after.get(ownerFile(owner, sharedFile)) ?? '';
+        expect(publishOwnerApprovalSharedApi(api)).toBe(api);
+        const declaration = metadata.runtimeDeclaration?.path ?? metadata.manifestPath;
+        const manifest = after.get(declaration) ?? '';
+        expect(publishOwnerApprovalManifest(manifest)).toBe(manifest);
+        const registration = after.get(metadata.registrationPath) ?? '';
+        expect(publishOwnerApprovalLoader(registration)).toBe(registration);
+        expect(
+          mutations.every((mutation) =>
+            [ownerFile(owner, sharedFile), ownerFile(owner, rootFile), declaration, metadata.registrationPath].includes(
+              mutation.path,
+            ),
           ),
-        ),
-      ).toBe(true);
-      const substituted = new Map([
-        ...after,
-        [
-          metadata.registrationPath,
-          registration.replace(
-            '@app/core-runtime/access/approvals/owner-api',
-            '@app/core-runtime/access/approvals/foreign-api',
-          ),
-        ],
-      ]);
-      expect(hasOwnerActionApprovalPublication(substituted, ownerFile(owner, sharedFile))).toBe(false);
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
-}
+        ).toBe(true);
+        const substituted = new Map([
+          ...after,
+          [
+            metadata.registrationPath,
+            registration.replace(
+              '@app/core-runtime/access/approvals/owner-api',
+              '@app/core-runtime/access/approvals/foreign-api',
+            ),
+          ],
+        ]);
+        expect(hasOwnerActionApprovalPublication(substituted, ownerFile(owner, sharedFile))).toBe(false);
+      }),
+    );
+  }
+});

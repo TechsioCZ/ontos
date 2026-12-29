@@ -3,7 +3,7 @@ import { expect, it } from 'effect-rstest';
 import { internalLinkTarget, resolveRouteTarget } from '@app/storefront-foundation/routing';
 import type { ProductNavigation } from '@app/storefront-foundation/routing';
 import { categoryFactsDouble } from '@app/storefront-foundation/testing';
-import { Effect, Exit } from 'effect';
+import { Layer, Context, Effect, Exit } from 'effect';
 
 import {
   application,
@@ -39,7 +39,7 @@ it.effect('is no answer when D24 reads the Product for another channel than the 
       product: Effect.succeed(disclosed(detail(10, [20]))),
     });
     const resolution = yield* resolveRouteTarget({ context: { ...context, channel: 'B2B' }, target: product }).pipe(
-      Effect.provide(owners.layer),
+      Effect.provideContext(yield* Layer.build(owners.layer)),
     );
     expect(resolution).toMatchObject({ diagnostic: { reason: 'OWNER_RESPONSE_MISMATCH' }, outcome: 'UNAVAILABLE' });
   }),
@@ -50,7 +50,7 @@ it.effect('echoes an exact Variant in its one spelling', () =>
   Effect.gen(function* oneSpelling() {
     const owners = recordedOwners({ gate: open, product: Effect.succeed(disclosed(detail(10, [20]))) });
     const resolution = yield* resolveRouteTarget({ context, navigation: exactUpper(20), target: product }).pipe(
-      Effect.provide(owners.layer),
+      Effect.provideContext(yield* Layer.build(owners.layer)),
     );
     expect(resolution.outcome).toBe('SAFE');
     if (resolution.outcome === 'SAFE' && resolution.family === 'PRODUCT') {
@@ -77,9 +77,9 @@ it.effect('has a Category double with no public read until a test says it has', 
     const exit = yield* Effect.exit(
       Effect.gen(function* probe() {
         const { CategoryFacts } = yield* Effect.promise(() => import('@app/storefront-foundation/resolution'));
-        const facts = yield* CategoryFacts;
+        const facts = Context.get(yield* Layer.build(categoryFactsDouble()), CategoryFacts);
         return yield* facts.publicRead;
-      }).pipe(Effect.provide(categoryFactsDouble())),
+      }),
     );
     expect(Exit.isFailure(exit)).toBe(true);
   }),

@@ -130,9 +130,10 @@ const seller: OperationalScope = {
 /** One scoped transaction whose owner routines answer from the fixtures above. */
 const scopedTransaction = Effect.fnUntraced(function* makeTransaction(storedBuild = build) {
   const connection = testSqlConnection(() => Effect.die('The live decision issues no SQL outside its routines'));
-  const database = yield* makeWithDefaults().pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+  const pg = yield* Layer.build(
+    scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
   );
+  const database = yield* Effect.provideContext(makeWithDefaults(), pg);
   const answer = (routine: { readonly name: string }, values: readonly unknown[]) => {
     if (routine.name === 'read_guest_coverage_verification') {
       return [
@@ -193,6 +194,7 @@ const decide = (storedBuild = build) =>
     scope: relayedBySearch,
     transaction: (body) =>
       scopedTransaction(storedBuild).pipe(
+        Effect.scoped,
         Effect.orDie,
         Effect.flatMap((transaction) => body({ transaction }, { operationAt: DateTime.makeUnsafe(at), sequence: 1 })),
       ),
@@ -256,7 +258,9 @@ it.effect('decides the page exactly as the coverage evaluator would seal it unde
     const sealedNow = yield* evaluateGuestBuildBatch(
       transaction,
       buildContext,
-      Schema.decodeUnknownSync(Schema.Array(CatalogProductRefSchema))(page).map((productRef) => ({ productRef })),
+      (yield* Schema.decodeUnknownEffect(Schema.Array(CatalogProductRefSchema))(page)).map((productRef) => ({
+        productRef,
+      })),
     );
     const eligibleNow = sealedNow.decisions.flatMap(({ outcome, productRef }) =>
       outcome === 'ELIGIBLE' ? [productRef.resourceId] : [],

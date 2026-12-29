@@ -2,10 +2,9 @@ import { NodeRuntime } from '@effect/platform-node';
 import { Config, Console, Effect, Layer, Schema } from 'effect';
 
 import { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
-import { processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
-import { scopedIn } from './history-world.ts';
+import { stepOver } from './history-world.ts';
 import { intakeWorld } from './intake-world.ts';
-import { makeRuntimeDatabase, nativeServices } from './persistence.fixture.ts';
+import { makeRuntimeDatabase, nativePlatform } from './persistence.fixture.ts';
 import { recoverableType } from './recovery-world.ts';
 import { resendAdapter, senderOf, sentText, TagsSchema, variablesOf } from './resend-adapter-world.ts';
 
@@ -24,10 +23,15 @@ const worker = Effect.gen(function* run() {
       `request=${Schema.encodeSync(TagsSchema)(Schema.decodeUnknownSync(TagsSchema)(sentText(request)))}`,
     ).pipe(Effect.andThen(Effect.never)),
   );
-  const result = yield* processIntentHandoff({ intentId, tenantId }, scopedIn(world)).pipe(
-    Effect.provide(Layer.merge(world.portsFor(world.types), adapter.deployed(variablesOf(senderOf(tenantId))))),
-  );
+  const result = yield* stepOver(world, adapter.deployed(variablesOf(senderOf(tenantId))), intentId);
   yield* Console.log(`result=${result.kind}`);
 });
 
-NodeRuntime.runMain(worker.pipe(Effect.scoped, Effect.provide(nativeServices)));
+NodeRuntime.runMain(
+  Effect.scoped(
+    Effect.gen(function* runWorker() {
+      const platform = yield* Layer.build(nativePlatform);
+      return yield* worker.pipe(Effect.provideContext(platform));
+    }),
+  ),
+);

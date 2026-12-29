@@ -82,18 +82,25 @@ const ownerServices = Layer.mergeAll(
 
 /** The owner port the governed Actions call, on one owner transaction of the realm. */
 const portOn = (realm: CounterpartyInvitationRealm, transaction: CounterpartyAccessScopedRoutineInvoker) =>
-  counterpartyAccessPortForOwnerTransaction(
-    transaction,
-    { ...realmScope(realm), legalEntityId: realm.legalEntityId },
-    portalWrites,
-  ).pipe(Effect.provide(ownerServices));
+  Effect.scoped(
+    Effect.flatMap(Layer.build(ownerServices), (context) =>
+      Effect.provideContext(
+        counterpartyAccessPortForOwnerTransaction(
+          transaction,
+          { ...realmScope(realm), legalEntityId: realm.legalEntityId },
+          portalWrites,
+        ),
+        context,
+      ),
+    ),
+  );
 
 /** One run of the real bootstrap Action for `recipient`, in its own owner transaction. */
 const bootstrap = (realm: CounterpartyInvitationRealm, recipient: string) =>
   Effect.gen(function* runBootstrap() {
     const owner = yield* counterpartyAccessOwnerRun(realm);
-    const answer = yield* owner.run((transaction) =>
-      Effect.gen(function* inTransaction() {
+    const answer = yield* owner.run(
+      Effect.fnUntraced(function* inTransaction(transaction: CounterpartyAccessScopedRoutineInvoker) {
         const port = yield* portOn(realm, transaction).pipe(Effect.orDie);
         const collector = createActionCollector(
           bootstrapCounterpartyAccessAdministratorAction.descriptor.domainEvents,
@@ -102,23 +109,30 @@ const bootstrap = (realm: CounterpartyInvitationRealm, recipient: string) =>
           bootstrapCounterpartyAccessAdministratorAction.descriptor.auditEvidenceSchema,
         );
         const scope = realmScope(realm);
-        return yield* getActionHandler(bootstrapCounterpartyAccessAdministratorAction)(
-          {
-            counterpartyRef: counterpartyInvitationOwnerRequest(realm).counterpartyRef,
-            reason: 'FICTIONAL first administrator',
-            recipient: { principalId: recipient, tenantId: realm.tenantId },
-          },
-          {
-            actionInvocationId: randomUUID(),
-            addDomainEvent: collector.addDomainEvent,
-            addOutboxMessage: collector.addOutboxMessage,
-            compositionRevision,
-            recordAuditEvidence: collector.recordAuditEvidence,
-            recordDataAccess: collector.recordDataAccess,
-            scope,
-            services: { bootstrap: port.bootstrapAdministrator },
-          },
-        ).pipe(Effect.provide(ownerServices), Effect.orDie);
+        return yield* Effect.scoped(
+          Effect.flatMap(Layer.build(ownerServices), (context) =>
+            Effect.provideContext(
+              getActionHandler(bootstrapCounterpartyAccessAdministratorAction)(
+                {
+                  counterpartyRef: counterpartyInvitationOwnerRequest(realm).counterpartyRef,
+                  reason: 'FICTIONAL first administrator',
+                  recipient: { principalId: recipient, tenantId: realm.tenantId },
+                },
+                {
+                  actionInvocationId: randomUUID(),
+                  addDomainEvent: collector.addDomainEvent,
+                  addOutboxMessage: collector.addOutboxMessage,
+                  compositionRevision,
+                  recordAuditEvidence: collector.recordAuditEvidence,
+                  recordDataAccess: collector.recordDataAccess,
+                  scope,
+                  services: { bootstrap: port.bootstrapAdministrator },
+                },
+              ),
+              context,
+            ),
+          ),
+        ).pipe(Effect.orDie);
       }),
     );
     // The bootstrap answers or fails; it never commits and then rejects.
@@ -175,112 +189,106 @@ describe('the Counterparty access-administrator bootstrap in the owner database'
   it.live(
     'writes the whole group for one recipient, and nothing for another while an administrator exists',
     () =>
-      Effect.scoped(
-        Effect.gen(function* freshAndConflict() {
-          const { fixture, realm: makeRealm } = yield* world();
-          const realm = yield* makeRealm();
-          const first = randomUUID();
-          expect(answerOf(yield* bootstrap(realm, first))).toStrictEqual({
-            outcome: 'APPLIED',
-            permission: 'counterparty.access.manage',
-            principal: first,
-          });
-          const written = yield* grantRows(fixture, realm);
-          expect(holdings(written)).toStrictEqual(administratorOf(first));
+      Effect.gen(function* freshAndConflict() {
+        const { fixture, realm: makeRealm } = yield* world();
+        const realm = yield* makeRealm();
+        const first = randomUUID();
+        expect(answerOf(yield* bootstrap(realm, first))).toStrictEqual({
+          outcome: 'APPLIED',
+          permission: 'counterparty.access.manage',
+          principal: first,
+        });
+        const written = yield* grantRows(fixture, realm);
+        expect(holdings(written)).toStrictEqual(administratorOf(first));
 
-          const second = randomUUID();
-          expect(answerOf(yield* bootstrap(realm, second))).toStrictEqual({
-            outcome: 'CONFLICT',
-            permission: 'counterparty.access.manage',
-            principal: first,
-          });
-          expect(yield* grantRows(fixture, realm)).toStrictEqual(written);
-        }),
-      ),
+        const second = randomUUID();
+        expect(answerOf(yield* bootstrap(realm, second))).toStrictEqual({
+          outcome: 'CONFLICT',
+          permission: 'counterparty.access.manage',
+          principal: first,
+        });
+        expect(yield* grantRows(fixture, realm)).toStrictEqual(written);
+      }),
     120_000,
   );
 
   it.live(
     'completes a manage-only administrator with read and leaves its manage grant as it was',
     () =>
-      Effect.scoped(
-        Effect.gen(function* completeLegacy() {
-          const { fixture, realm: makeRealm } = yield* world();
-          const realm = yield* makeRealm();
-          const legacy = randomUUID();
-          // An administrator bootstrapped before the group: the same routine, manage alone.
-          const owner = yield* counterpartyAccessOwnerRun(realm);
-          const legacyAnswer = yield* owner.run((transaction) =>
-            portOn(realm, transaction).pipe(
-              Effect.flatMap((port) =>
-                port.bootstrapAdministrator({
-                  ...counterpartyInvitationOwnerRequest(realm),
-                  actionInvocationId: randomUUID(),
-                  actor: { principalId: realm.storefrontPrincipalId, tenantId: realm.tenantId },
-                  permission: 'counterparty.access.manage',
-                  reason: 'FICTIONAL administrator before the group',
-                  recipient: { principalId: legacy, tenantId: realm.tenantId },
-                }),
-              ),
-              Effect.orDie,
+      Effect.gen(function* completeLegacy() {
+        const { fixture, realm: makeRealm } = yield* world();
+        const realm = yield* makeRealm();
+        const legacy = randomUUID();
+        // An administrator bootstrapped before the group: the same routine, manage alone.
+        const owner = yield* counterpartyAccessOwnerRun(realm);
+        const legacyAnswer = yield* owner.run((transaction) =>
+          portOn(realm, transaction).pipe(
+            Effect.flatMap((port) =>
+              port.bootstrapAdministrator({
+                ...counterpartyInvitationOwnerRequest(realm),
+                actionInvocationId: randomUUID(),
+                actor: { principalId: realm.storefrontPrincipalId, tenantId: realm.tenantId },
+                permission: 'counterparty.access.manage',
+                reason: 'FICTIONAL administrator before the group',
+                recipient: { principalId: legacy, tenantId: realm.tenantId },
+              }),
             ),
-          );
-          expect(answerOf(legacyAnswer)).toStrictEqual({
-            outcome: 'APPLIED',
-            permission: 'counterparty.access.manage',
-            principal: legacy,
-          });
-          const legacyRows = yield* grantRows(fixture, realm);
-          expect(holdings(legacyRows)).toStrictEqual([
-            { lifecycle: 'ACTIVE', permission: 'counterparty.access.manage', principal: legacy },
-          ]);
-          const [manage] = legacyRows;
-          expect(manage).toMatchObject({ revision: 1 });
+            Effect.orDie,
+          ),
+        );
+        expect(answerOf(legacyAnswer)).toStrictEqual({
+          outcome: 'APPLIED',
+          permission: 'counterparty.access.manage',
+          principal: legacy,
+        });
+        const legacyRows = yield* grantRows(fixture, realm);
+        expect(holdings(legacyRows)).toStrictEqual([
+          { lifecycle: 'ACTIVE', permission: 'counterparty.access.manage', principal: legacy },
+        ]);
+        const [manage] = legacyRows;
+        expect(manage).toMatchObject({ revision: 1 });
 
-          expect(answerOf(yield* bootstrap(realm, legacy))).toStrictEqual({
-            outcome: 'APPLIED',
-            permission: 'counterparty.access.manage',
-            principal: legacy,
-          });
-          const completed = yield* grantRows(fixture, realm);
-          expect(holdings(completed)).toStrictEqual(administratorOf(legacy));
-          expect(completed.find(({ permission_code: code }) => code === 'counterparty.access.manage')).toStrictEqual(
-            manage,
-          );
+        expect(answerOf(yield* bootstrap(realm, legacy))).toStrictEqual({
+          outcome: 'APPLIED',
+          permission: 'counterparty.access.manage',
+          principal: legacy,
+        });
+        const completed = yield* grantRows(fixture, realm);
+        expect(holdings(completed)).toStrictEqual(administratorOf(legacy));
+        expect(completed.find(({ permission_code: code }) => code === 'counterparty.access.manage')).toStrictEqual(
+          manage,
+        );
 
-          expect(answerOf(yield* bootstrap(realm, randomUUID()))).toStrictEqual({
-            outcome: 'CONFLICT',
-            permission: 'counterparty.access.manage',
-            principal: legacy,
-          });
-          expect(yield* grantRows(fixture, realm)).toStrictEqual(completed);
-        }),
-      ),
+        expect(answerOf(yield* bootstrap(realm, randomUUID()))).toStrictEqual({
+          outcome: 'CONFLICT',
+          permission: 'counterparty.access.manage',
+          principal: legacy,
+        });
+        expect(yield* grantRows(fixture, realm)).toStrictEqual(completed);
+      }),
     120_000,
   );
 
   it.live(
     'makes exactly one administrator of two concurrent bootstraps for different recipients',
     () =>
-      Effect.scoped(
-        Effect.gen(function* concurrent() {
-          const { fixture, realm: makeRealm } = yield* world();
-          const realm = yield* makeRealm();
-          const [left, right] = [randomUUID(), randomUUID()];
-          const answers = (yield* Effect.all([bootstrap(realm, left), bootstrap(realm, right)], {
-            concurrency: 2,
-          })).map(answerOf);
-          const rows = holdings(yield* grantRows(fixture, realm));
-          const winner = rows[0]?.principal ?? '';
-          expect([left, right]).toContain(winner);
-          expect(rows).toStrictEqual(administratorOf(winner));
-          // The winner's own answer and the loser's both name the winner's manage grant.
-          expect(answers.toSorted((one, other) => one.outcome.localeCompare(other.outcome))).toStrictEqual([
-            { outcome: 'APPLIED', permission: 'counterparty.access.manage', principal: winner },
-            { outcome: 'CONFLICT', permission: 'counterparty.access.manage', principal: winner },
-          ]);
-        }),
-      ),
+      Effect.gen(function* concurrent() {
+        const { fixture, realm: makeRealm } = yield* world();
+        const realm = yield* makeRealm();
+        const [left, right] = [randomUUID(), randomUUID()];
+        const answers = (yield* Effect.all([bootstrap(realm, left), bootstrap(realm, right)], {
+          concurrency: 2,
+        })).map(answerOf);
+        const rows = holdings(yield* grantRows(fixture, realm));
+        const winner = rows[0]?.principal ?? '';
+        expect([left, right]).toContain(winner);
+        expect(rows).toStrictEqual(administratorOf(winner));
+        // The winner's own answer and the loser's both name the winner's manage grant.
+        expect(answers.toSorted((one, other) => one.outcome.localeCompare(other.outcome))).toStrictEqual([
+          { outcome: 'APPLIED', permission: 'counterparty.access.manage', principal: winner },
+          { outcome: 'CONFLICT', permission: 'counterparty.access.manage', principal: winner },
+        ]);
+      }),
     120_000,
   );
 });

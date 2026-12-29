@@ -64,7 +64,7 @@ const registeredCallSources = () => {
   }));
 };
 
-describe('declared delegated callers', () => {
+it.layer(NodeServices.layer, { excludeTestServices: true })('declared delegated callers', (suite) => {
   const committed = Schema.decodeUnknownSync(Schema.fromJsonString(AccessCatalogArtifactSchema))(
     readFileSync(path.join(workspace, 'topology/authorization-catalog.json'), 'utf-8'),
   );
@@ -120,11 +120,11 @@ describe('declared delegated callers', () => {
     ).toEqual(['payment']);
   });
 
-  it.live(
+  suite.effect(
     'keys every module whose module contract declares a call to another module (`declaresModuleCalls`)',
     () =>
       Effect.gen(function* everyDeclaredCallerIsKeyed() {
-        const topology = Schema.decodeUnknownSync(Schema.fromJsonString(TopologySchema))(
+        const topology = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(TopologySchema))(
           readFileSync(path.join(workspace, TOPOLOGY_FILE), 'utf-8'),
         );
         const contracts = yield* Effect.forEach(
@@ -139,7 +139,7 @@ describe('declared delegated callers', () => {
         // The SDK callers carry no gateway client import; their manifests alone show the call.
         expect(declared).toEqual(expect.arrayContaining(['commerce-customer-context', 'commerce-market-catalog']));
         expect(MODULE_CREDENTIAL_CALLERS).toEqual(expect.arrayContaining(declared));
-      }).pipe(Effect.provide(NodeServices.layer)),
+      }),
     { timeout: 300_000 },
   );
 
@@ -222,35 +222,38 @@ describe('MODULE_INTERNAL_WORKLOADS', () => {
   });
 });
 
-describe('MODULE_INTERNAL_WORKLOADS and the module manifests', () => {
-  it.live(
-    'hands each module exactly the internal workloads its module contract declares (`internalWorkloads`)',
-    () =>
-      Effect.gen(function* internalWorkloadsMatchManifests() {
-        const topology = Schema.decodeUnknownSync(Schema.fromJsonString(TopologySchema))(
-          readFileSync(path.join(workspace, TOPOLOGY_FILE), 'utf-8'),
-        );
-        const contracts = yield* Effect.forEach(
-          topology.verticals,
-          ({ path: directory }) =>
-            deriveOntosModuleDeploymentContract({ vertical: path.basename(directory), workspaceRoot: workspace }),
-          { concurrency: 2 },
-        );
-        const declared = contracts.flatMap(({ deployment, manifest }) =>
-          (manifest.internalWorkloads ?? []).map((workload: string) => [
-            deployment.appId,
-            manifest.module.id,
-            workload,
-          ]),
-        );
-        const handed = [...INTERNAL_WORKLOAD_OWNERS].flatMap(([appId, { moduleKey, workloadKeys }]) =>
-          workloadKeys.map((workload) => [appId, moduleKey, workload]),
-        );
-        expect(handed.toSorted(byWorkloadIdentity)).toEqual(declared.toSorted(byWorkloadIdentity));
-      }).pipe(Effect.provide(NodeServices.layer)),
-    { timeout: 300_000 },
-  );
-});
+it.layer(NodeServices.layer, { excludeTestServices: true })(
+  'MODULE_INTERNAL_WORKLOADS and the module manifests',
+  (suite) => {
+    suite.effect(
+      'hands each module exactly the internal workloads its module contract declares (`internalWorkloads`)',
+      () =>
+        Effect.gen(function* internalWorkloadsMatchManifests() {
+          const topology = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(TopologySchema))(
+            readFileSync(path.join(workspace, TOPOLOGY_FILE), 'utf-8'),
+          );
+          const contracts = yield* Effect.forEach(
+            topology.verticals,
+            ({ path: directory }) =>
+              deriveOntosModuleDeploymentContract({ vertical: path.basename(directory), workspaceRoot: workspace }),
+            { concurrency: 2 },
+          );
+          const declared = contracts.flatMap(({ deployment, manifest }) =>
+            (manifest.internalWorkloads ?? []).map((workload: string) => [
+              deployment.appId,
+              manifest.module.id,
+              workload,
+            ]),
+          );
+          const handed = [...INTERNAL_WORKLOAD_OWNERS].flatMap(([appId, { moduleKey, workloadKeys }]) =>
+            workloadKeys.map((workload) => [appId, moduleKey, workload]),
+          );
+          expect(handed.toSorted(byWorkloadIdentity)).toEqual(declared.toSorted(byWorkloadIdentity));
+        }),
+      { timeout: 300_000 },
+    );
+  },
+);
 
 describe('module credential handover', () => {
   const credentials = {

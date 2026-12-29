@@ -1,13 +1,13 @@
-import { NodeCrypto } from '@effect/platform-node';
-import { PgClient } from '@effect/sql-pg';
+import { openNativeClient, nativePlatform } from '../support/persistence.fixture.ts';
+
 import { eq, sql } from 'drizzle-orm';
-import { DateTime, Effect, Layer, Redacted } from 'effect';
+import { DateTime, Effect, Layer } from 'effect';
 
 import { domainEvents, outboxDeliveries, outboxMessages } from '../../../../packages/core-runtime/src/db/schema.ts';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { accessReads, visibilityDouble } from '../support/access-reads.ts';
-import { coreDeliveryServices, makeCoreDeliveryWorld, MAX_DELIVERIES } from '../support/core-delivery-world.spec.ts';
+import { makeCoreDeliveryWorld, MAX_DELIVERIES } from '../support/core-delivery-world.spec.ts';
 import { intentIdAt } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
 import { compositionSnapshot } from '../support/production-composition.fixture.ts';
@@ -42,13 +42,13 @@ const deadDelivery = Effect.fn('HistoryCoreDelivery.dead')(function* deadDeliver
   const { decision } = decided(submitted);
   const intentId = yield* intentIdAt(decision.kind === 'MESSAGE_INTENTS' ? decision.intents : []);
   const handoff = handoffDouble();
-  const ports = Layer.mergeAll(world.portsFor(world.types), handoff.layer, NodeCrypto.layer);
+  const ports = Layer.merge(world.portsFor(world.types), handoff.layer);
   for (let delivery = 1; delivery <= MAX_DELIVERIES; delivery += 1) {
     yield* core.cycle(ports, 'STORE_UNREACHABLE');
   }
   expect(yield* core.delivery(outboxMessageId)).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
   expect(handoff.calls).toEqual([]);
-  const client = yield* PgClient.makeClient({ url: Redacted.make(core.connections.runtime.connectionString) });
+  const client = yield* openNativeClient(core.connections.runtime);
   return { client, composition: yield* compositionSnapshot(), core, intentId, outboxMessageId, tenantId };
 });
 
@@ -103,150 +103,173 @@ const failureOf = <A, E extends { readonly _tag: string }, R>(effect: Effect.Eff
     Effect.map((failure) => failure._tag),
   );
 
-describe('A delivery that died in Core in the message history (#1660, #1672)', () => {
-  it.live(
-    'a history reader with no other grant sees it as the reason, owner and step, and the backlog lists it as needing reevaluation',
-    () =>
-      Effect.gen(function* shown() {
-        const { client, composition, intentId, outboxMessageId, tenantId } = yield* deadDelivery();
-        const reads = yield* accessReads(client, { access: HISTORY, composition, tenantId });
-        const visibility = visibilityDouble(() => 'VISIBLE');
-        const backlog = yield* reads.list({ attention: ['NEEDS_REEVALUATION'] }).pipe(Effect.provide(visibility.layer));
-        expect(backlog.items.map((item) => item.intentId)).toEqual([intentId]);
-        const [item] = backlog.items;
-        expect(item?.headline).toMatchObject({
-          attention: 'NEEDS_REEVALUATION',
-          permittedNextStep: 'REDRIVE_CORE_DELIVERY',
-          reasonCodes: ['CORE_DELIVERY_DEAD'],
-          responsibleCapability: 'CORE_DELIVERY',
-        });
-        expect(item?.coreDeliveries).toEqual([
-          expect.objectContaining({
-            attemptsCount: MAX_DELIVERIES,
-            outboxMessageId,
-            stage: 'HANDOFF_PREPARATION',
-            state: 'DEAD',
-            workerKey: PREPARE_WORKER,
-          }),
-        ]);
-        // it is no longer "in progress": that backlog does not list it, and every unfinished value together does
-        const inProgress = yield* reads.list({ attention: ['IN_PROGRESS'] }).pipe(Effect.provide(visibility.layer));
-        expect(inProgress.items).toEqual([]);
-        const unfinished = yield* reads.list({ attention: UNFINISHED }).pipe(Effect.provide(visibility.layer));
-        expect(unfinished.items).toEqual([item]);
-        const all = yield* reads.list().pipe(Effect.provide(visibility.layer));
-        expect(all.items).toEqual([item]);
-        const detail = yield* reads.detail({ intentId }).pipe(Effect.provide(visibility.layer));
-        expect(detail.message).toEqual(item);
-        expect(detail.timeline.at(-1)).toMatchObject({
-          coreDelivery: { attemptsCount: MAX_DELIVERIES, stage: 'HANDOFF_PREPARATION', state: 'DEAD' },
-          kind: 'CORE_DELIVERY_STATE',
-          reasonCodes: ['CORE_DELIVERY_DEAD'],
-        });
-        // facts only: no payload of the Outbox message travels with them
-        for (const text of [JSON.stringify(backlog), JSON.stringify(detail)]) {
-          expect(text).not.toMatch(/"(?:payload|payloadJson|error|errorMessage|topic)"/u);
-        }
-      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
-    { timeout: 120_000 },
-  );
-
-  it.live(
-    'a redriven delivery whose message entered the Outbox long ago is waiting again: in progress, not stuck',
-    () =>
-      Effect.gen(function* redriven() {
-        const { client, composition, core, intentId, outboxMessageId, tenantId } = yield* deadDelivery();
-        // the message entered the Outbox two hours ago; a redrive keeps that time and starts a fresh attempt budget
-        yield* core.admin.executor
-          .update(outboxMessages)
-          .set({ createdAt: sql`now() - interval '2 hours'` })
-          .where(eq(outboxMessages.outboxMessageId, outboxMessageId));
-        yield* core.redrive(tenantId, outboxMessageId);
-        const reads = yield* accessReads(client, { access: HISTORY, composition, tenantId });
-        const visibility = visibilityDouble(() => 'VISIBLE');
-        const waiting = yield* reads.list({ attention: ['IN_PROGRESS'] }).pipe(Effect.provide(visibility.layer));
-        expect(waiting.items.map((item) => item.intentId)).toEqual([intentId]);
-        expect(waiting.items[0]?.headline).toMatchObject({
-          attention: 'IN_PROGRESS',
-          permittedNextStep: 'AWAIT_CORE_DELIVERY',
-          reasonCodes: ['CORE_DELIVERY_WAITING'],
-          responsibleCapability: 'CORE_DELIVERY',
-        });
-        expect(waiting.items[0]?.coreDeliveries).toEqual([
-          expect.objectContaining({ attemptsCount: 0, outboxMessageId, state: 'WAITING' }),
-        ]);
-        const stuck = yield* reads.list({ attention: ['NEEDS_REEVALUATION'] }).pipe(Effect.provide(visibility.layer));
-        expect(stuck.items).toEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
-    { timeout: 120_000 },
-  );
-
-  it.live(
-    'a Tenant with more than 1000 dead deliveries still has a backlog: Core is asked only about the scanned messages',
-    () =>
-      Effect.gen(function* busyTenant() {
-        const { client, composition, core, intentId, tenantId } = yield* deadDelivery();
-        yield* otherDeadDeliveries(core, tenantId);
-        const reads = yield* accessReads(client, { access: HISTORY, composition, tenantId });
-        const visibility = visibilityDouble(() => 'VISIBLE');
-        for (const attention of [['NEEDS_REEVALUATION'], ['IN_PROGRESS', 'NEEDS_REEVALUATION'], UNFINISHED] as const) {
-          const backlog = yield* reads.list({ attention }).pipe(Effect.provide(visibility.layer));
-          expect(backlog.items.map((item) => [item.intentId, item.headline.attention])).toEqual([
-            [intentId, 'NEEDS_REEVALUATION'],
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'A delivery that died in Core in the message history (#1660, #1672)',
+  (suite) => {
+    suite.effect(
+      'a history reader with no other grant sees it as the reason, owner and step, and the backlog lists it as needing reevaluation',
+      () =>
+        Effect.gen(function* shown() {
+          const { client, composition, intentId, outboxMessageId, tenantId } = yield* deadDelivery();
+          const reads = yield* accessReads(client, { access: HISTORY, composition, tenantId });
+          const visibility = visibilityDouble(() => 'VISIBLE');
+          const backlog = yield* reads
+            .list({ attention: ['NEEDS_REEVALUATION'] })
+            .pipe(Effect.provideContext(visibility.context));
+          expect(backlog.items.map((item) => item.intentId)).toEqual([intentId]);
+          const [item] = backlog.items;
+          expect(item?.headline).toMatchObject({
+            attention: 'NEEDS_REEVALUATION',
+            permittedNextStep: 'REDRIVE_CORE_DELIVERY',
+            reasonCodes: ['CORE_DELIVERY_DEAD'],
+            responsibleCapability: 'CORE_DELIVERY',
+          });
+          expect(item?.coreDeliveries).toEqual([
+            expect.objectContaining({
+              attemptsCount: MAX_DELIVERIES,
+              outboxMessageId,
+              stage: 'HANDOFF_PREPARATION',
+              state: 'DEAD',
+              workerKey: PREPARE_WORKER,
+            }),
           ]);
-        }
-        expect(
-          (yield* reads.list({ attention: ['IN_PROGRESS'] }).pipe(Effect.provide(visibility.layer))).items,
-        ).toEqual([]);
-        expect((yield* reads.list({ attention: ['FAILURE'] }).pipe(Effect.provide(visibility.layer))).items).toEqual(
-          [],
-        );
-      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
-    { timeout: 180_000 },
-  );
+          // it is no longer "in progress": that backlog does not list it, and every unfinished value together does
+          const inProgress = yield* reads
+            .list({ attention: ['IN_PROGRESS'] })
+            .pipe(Effect.provideContext(visibility.context));
+          expect(inProgress.items).toEqual([]);
+          const unfinished = yield* reads
+            .list({ attention: UNFINISHED })
+            .pipe(Effect.provideContext(visibility.context));
+          expect(unfinished.items).toEqual([item]);
+          const all = yield* reads.list().pipe(Effect.provideContext(visibility.context));
+          expect(all.items).toEqual([item]);
+          const detail = yield* reads.detail({ intentId }).pipe(Effect.provideContext(visibility.context));
+          expect(detail.message).toEqual(item);
+          expect(detail.timeline.at(-1)).toMatchObject({
+            coreDelivery: { attemptsCount: MAX_DELIVERIES, stage: 'HANDOFF_PREPARATION', state: 'DEAD' },
+            kind: 'CORE_DELIVERY_STATE',
+            reasonCodes: ['CORE_DELIVERY_DEAD'],
+          });
+          // facts only: no payload of the Outbox message travels with them
+          for (const text of [JSON.stringify(backlog), JSON.stringify(detail)]) {
+            expect(text).not.toMatch(/"(?:payload|payloadJson|error|errorMessage|topic)"/u);
+          }
+        }),
+      { timeout: 120_000 },
+    );
 
-  it.live(
-    'a person without the history permission reads nothing of it, Core facts included',
-    () =>
-      Effect.gen(function* withoutHistory() {
-        const { client, composition, intentId, tenantId } = yield* deadDelivery();
-        const reads = yield* accessReads(client, { access: 'denied', composition, tenantId });
-        const visibility = visibilityDouble(() => 'VISIBLE');
-        expect(yield* failureOf(reads.list().pipe(Effect.provide(visibility.layer)))).toBe('ReadPermissionDenied');
-        expect(
-          yield* failureOf(reads.list({ attention: ['NEEDS_REEVALUATION'] }).pipe(Effect.provide(visibility.layer))),
-        ).toBe('ReadPermissionDenied');
-        expect(yield* failureOf(reads.detail({ intentId }).pipe(Effect.provide(visibility.layer)))).toBe(
-          'ReadPermissionDenied',
-        );
-      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
-    { timeout: 120_000 },
-  );
+    suite.effect(
+      'a redriven delivery whose message entered the Outbox long ago is waiting again: in progress, not stuck',
+      () =>
+        Effect.gen(function* redriven() {
+          const { client, composition, core, intentId, outboxMessageId, tenantId } = yield* deadDelivery();
+          // the message entered the Outbox two hours ago; a redrive keeps that time and starts a fresh attempt budget
+          yield* core.admin.executor
+            .update(outboxMessages)
+            .set({ createdAt: sql`now() - interval '2 hours'` })
+            .where(eq(outboxMessages.outboxMessageId, outboxMessageId));
+          yield* core.redrive(tenantId, outboxMessageId);
+          const reads = yield* accessReads(client, { access: HISTORY, composition, tenantId });
+          const visibility = visibilityDouble(() => 'VISIBLE');
+          const waiting = yield* reads
+            .list({ attention: ['IN_PROGRESS'] })
+            .pipe(Effect.provideContext(visibility.context));
+          expect(waiting.items.map((item) => item.intentId)).toEqual([intentId]);
+          expect(waiting.items[0]?.headline).toMatchObject({
+            attention: 'IN_PROGRESS',
+            permittedNextStep: 'AWAIT_CORE_DELIVERY',
+            reasonCodes: ['CORE_DELIVERY_WAITING'],
+            responsibleCapability: 'CORE_DELIVERY',
+          });
+          expect(waiting.items[0]?.coreDeliveries).toEqual([
+            expect.objectContaining({ attemptsCount: 0, outboxMessageId, state: 'WAITING' }),
+          ]);
+          const stuck = yield* reads
+            .list({ attention: ['NEEDS_REEVALUATION'] })
+            .pipe(Effect.provideContext(visibility.context));
+          expect(stuck.items).toEqual([]);
+        }),
+      { timeout: 120_000 },
+    );
 
-  it.live(
-    'when Core cannot answer, the history is the same without Core facts and the backlog is unavailable, never one that hides it',
-    () =>
-      Effect.gen(function* withoutCore() {
-        const { client, intentId, tenantId } = yield* deadDelivery();
-        // no installed composition: the kernel cannot route the call, so every call to Core is Unavailable
-        const reads = yield* accessReads(client, { access: HISTORY, tenantId });
-        const visibility = visibilityDouble(() => 'VISIBLE');
-        const page = yield* reads.list().pipe(Effect.provide(visibility.layer));
-        const [item] = page.items;
-        expect(item?.intentId).toBe(intentId);
-        expect(item).not.toHaveProperty('coreDeliveries');
-        expect(item?.headline).toMatchObject({
-          attention: 'IN_PROGRESS',
-          permittedNextStep: 'INSPECT_CORE_DELIVERY',
-          reasonCodes: ['HANDOFF_NOT_EVALUATED'],
-          responsibleCapability: 'CORE_DELIVERY',
-        });
-        expect(
-          yield* failureOf(reads.list({ attention: ['NEEDS_REEVALUATION'] }).pipe(Effect.provide(visibility.layer))),
-        ).toBe('ReadHandlerUnavailable');
-        const detail = yield* reads.detail({ intentId }).pipe(Effect.provide(visibility.layer));
-        expect(detail.timeline.map(({ kind }) => kind)).not.toContain('CORE_DELIVERY_STATE');
-      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
-    { timeout: 120_000 },
-  );
-});
+    suite.effect(
+      'a Tenant with more than 1000 dead deliveries still has a backlog: Core is asked only about the scanned messages',
+      () =>
+        Effect.gen(function* busyTenant() {
+          const { client, composition, core, intentId, tenantId } = yield* deadDelivery();
+          yield* otherDeadDeliveries(core, tenantId);
+          const reads = yield* accessReads(client, { access: HISTORY, composition, tenantId });
+          const visibility = visibilityDouble(() => 'VISIBLE');
+          for (const attention of [
+            ['NEEDS_REEVALUATION'],
+            ['IN_PROGRESS', 'NEEDS_REEVALUATION'],
+            UNFINISHED,
+          ] as const) {
+            const backlog = yield* reads.list({ attention }).pipe(Effect.provideContext(visibility.context));
+            expect(backlog.items.map((item) => [item.intentId, item.headline.attention])).toEqual([
+              [intentId, 'NEEDS_REEVALUATION'],
+            ]);
+          }
+          expect(
+            (yield* reads.list({ attention: ['IN_PROGRESS'] }).pipe(Effect.provideContext(visibility.context))).items,
+          ).toEqual([]);
+          expect(
+            (yield* reads.list({ attention: ['FAILURE'] }).pipe(Effect.provideContext(visibility.context))).items,
+          ).toEqual([]);
+        }),
+      { timeout: 180_000 },
+    );
+
+    suite.effect(
+      'a person without the history permission reads nothing of it, Core facts included',
+      () =>
+        Effect.gen(function* withoutHistory() {
+          const { client, composition, intentId, tenantId } = yield* deadDelivery();
+          const reads = yield* accessReads(client, { access: 'denied', composition, tenantId });
+          const visibility = visibilityDouble(() => 'VISIBLE');
+          expect(yield* failureOf(reads.list().pipe(Effect.provideContext(visibility.context)))).toBe(
+            'ReadPermissionDenied',
+          );
+          expect(
+            yield* failureOf(
+              reads.list({ attention: ['NEEDS_REEVALUATION'] }).pipe(Effect.provideContext(visibility.context)),
+            ),
+          ).toBe('ReadPermissionDenied');
+          expect(yield* failureOf(reads.detail({ intentId }).pipe(Effect.provideContext(visibility.context)))).toBe(
+            'ReadPermissionDenied',
+          );
+        }),
+      { timeout: 120_000 },
+    );
+
+    suite.effect(
+      'when Core cannot answer, the history is the same without Core facts and the backlog is unavailable, never one that hides it',
+      () =>
+        Effect.gen(function* withoutCore() {
+          const { client, intentId, tenantId } = yield* deadDelivery();
+          // no installed composition: the kernel cannot route the call, so every call to Core is Unavailable
+          const reads = yield* accessReads(client, { access: HISTORY, tenantId });
+          const visibility = visibilityDouble(() => 'VISIBLE');
+          const page = yield* reads.list().pipe(Effect.provideContext(visibility.context));
+          const [item] = page.items;
+          expect(item?.intentId).toBe(intentId);
+          expect(item).not.toHaveProperty('coreDeliveries');
+          expect(item?.headline).toMatchObject({
+            attention: 'IN_PROGRESS',
+            permittedNextStep: 'INSPECT_CORE_DELIVERY',
+            reasonCodes: ['HANDOFF_NOT_EVALUATED'],
+            responsibleCapability: 'CORE_DELIVERY',
+          });
+          expect(
+            yield* failureOf(
+              reads.list({ attention: ['NEEDS_REEVALUATION'] }).pipe(Effect.provideContext(visibility.context)),
+            ),
+          ).toBe('ReadHandlerUnavailable');
+          const detail = yield* reads.detail({ intentId }).pipe(Effect.provideContext(visibility.context));
+          expect(detail.timeline.map(({ kind }) => kind)).not.toContain('CORE_DELIVERY_STATE');
+        }),
+      { timeout: 120_000 },
+    );
+  },
+);

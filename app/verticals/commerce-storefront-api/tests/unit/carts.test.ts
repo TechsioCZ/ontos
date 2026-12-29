@@ -746,7 +746,7 @@ describe('POST /storefront/v1/carts/current/lines', () => {
           },
         },
       });
-      expect(JSON.stringify(Schema.decodeUnknownSync(AskedTaxFactsSchema)(tax?.body).tax)).not.toContain(
+      expect(JSON.stringify((yield* Schema.decodeUnknownEffect(AskedTaxFactsSchema)(tax?.body)).tax)).not.toContain(
         guestSessionRef,
       );
       const contexts = wire.calls.filter(({ pathname }) => pathname.endsWith(path.issueContext));
@@ -1620,10 +1620,9 @@ describe('the owner composition of a Cart change', () => {
         expect((yield* taxed.send(addBody('tax-handoff-1'))).status).toBe(200);
         const asked = taxed.calls.find(({ pathname }) => pathname.endsWith('/reads/purchase-purpose-tax'));
         // TAX decides the category, the seller's place, the eligibility and the time itself: the request states none.
-        expect(Object.keys(Schema.decodeUnknownSync(AskedTaxFactsSchema)(asked?.body).tax).toSorted()).toStrictEqual([
-          'decompositionNeed',
-          'purchase',
-        ]);
+        expect(
+          Object.keys((yield* Schema.decodeUnknownEffect(AskedTaxFactsSchema)(asked?.body)).tax).toSorted(),
+        ).toStrictEqual(['decompositionNeed', 'purchase']);
         expect(asked?.body).toMatchObject({ pricing: { termsRef: expect.stringMatching(/^pricing:terms:/u) } });
         expect(verifiedWith(taxed.calls)).toMatchObject({
           ownerEvidence: { tax: { evidenceRef: TAX_EVIDENCE_REF } },
@@ -1796,7 +1795,7 @@ describe('the owner composition of a Cart change', () => {
         ]);
         // Each admission states the candidate and the context the owner is then asked about, and nothing else.
         const asked = wire.calls.find(({ pathname }) => pathname.endsWith('/reads/issue-purchase-eligibility'));
-        const claimed = Schema.decodeUnknownSync(
+        const claimed = yield* Schema.decodeUnknownEffect(
           Schema.Struct({ claim: Schema.Struct({ candidateDigest: Schema.String }), contextRef: Schema.String }),
         )(asked?.body);
         const admissions = wire.calls.filter(({ pathname }) => pathname.endsWith('/reads/admit-purchase-candidate'));
@@ -1921,7 +1920,7 @@ describe('the owner composition of a Cart change', () => {
         expect(catalog?.body).toMatchObject({ items: [{ purpose: 'CART_VALIDATION' }, { purpose: 'PRICING' }] });
         // Pricing's Catalog equivalence accepts only the Quantity handoffs Catalog issued for the PRICING purpose.
         const priced = wire.calls.find(({ pathname }) => pathname.endsWith('/reads/purchase-purpose-pricing'));
-        const pricedPurposes = Schema.decodeUnknownSync(
+        const pricedPurposes = (yield* Schema.decodeUnknownEffect(
           Schema.Struct({
             decision: Schema.Struct({
               lines: Schema.Array(
@@ -1929,17 +1928,17 @@ describe('the owner composition of a Cart change', () => {
               ),
             }),
           }),
-        )(priced?.body).decision.lines.map(({ catalog: { evidence } }) => evidence.purpose);
+        )(priced?.body)).decision.lines.map(({ catalog: { evidence } }) => evidence.purpose);
         expect(pricedPurposes).toStrictEqual(['PRICING']);
         const quantity = wire.calls.find(({ pathname }) => pathname.endsWith('/reads/commerce-quantity-resolution'));
         const pricing = wire.calls.find(({ pathname }) => pathname.endsWith('/reads/purchase-purpose-pricing'));
         const verify = wire.calls.findLast(({ pathname }) => pathname.endsWith('/reads/verify-purchase-candidate'));
-        const lineIds = Schema.decodeUnknownSync(
+        const lineIds = (yield* Schema.decodeUnknownEffect(
           Schema.Struct({
             lines: Schema.Array(Schema.Struct({ lineId: Schema.String.pipe(Schema.brand('LineIdOfQuantity')) })),
           }),
-        )(quantity?.body).lines.map(({ lineId: id }) => id);
-        const pricedIds = Schema.decodeUnknownSync(
+        )(quantity?.body)).lines.map(({ lineId: id }) => id);
+        const pricedIds = (yield* Schema.decodeUnknownEffect(
           Schema.Struct({
             decision: Schema.Struct({
               lines: Schema.Array(
@@ -1947,7 +1946,7 @@ describe('the owner composition of a Cart change', () => {
               ),
             }),
           }),
-        )(pricing?.body).decision.lines.map(({ occurrenceId }) => occurrenceId);
+        )(pricing?.body)).decision.lines.map(({ occurrenceId }) => occurrenceId);
         // Each Quantity line is named by the occurrence identity the candidate gives it, the very one Pricing and the Cart use.
         expect(lineIds).toStrictEqual(pricedIds);
         expect(quantity?.body).toMatchObject({ candidate: { operation: 'PREPARE' }, subject: { kind: 'RETAIL' } });
@@ -2646,7 +2645,7 @@ describe('POST /storefront/v1/carts/current/choices with a typed Voucher Code (#
         expect(order(wire.calls).includes('/commerce-cart/actions/change-cart-choice')).toBe(false);
         expect(order(wire.calls).includes('/reads/purchase-purpose-pricing')).toBe(false);
         expect(refused.text).not.toContain(typedCode);
-        const { correlationId: _correlation, ...stated } = Schema.decodeUnknownSync(
+        const { correlationId: _correlation, ...stated } = yield* Schema.decodeUnknownEffect(
           Schema.Record(Schema.String, Schema.Json),
         )(JSON.parse(refused.text));
         answers.push({ stated, status: refused.status, text: refused.text });
@@ -2799,7 +2798,7 @@ describe('a signed-in customer’s Voucher choice (E29, #1957, behind the operat
         const audiences = audiencesOf(wire.delegations);
         expect(audiences.filter((entry) => entry === 'promotion:customer')).toHaveLength(1);
         expect(audiences.filter((entry) => entry === 'promotion:workload')).toHaveLength(1);
-        const entered = Schema.decodeUnknownSync(
+        const entered = yield* Schema.decodeUnknownEffect(
           Schema.Struct({ candidateDigest: Schema.String, contextRef: Schema.String }),
         )(
           wire.calls.find(({ pathname }) => pathname === `${ownerBase.promotion}/reads/admit-purchase-candidate`)?.body,
@@ -3383,8 +3382,8 @@ describe('POST /storefront/v1/carts/current/repeat-order', () => {
           profileRef: profileRef(profileId),
           sourceOrderRef: orderRef,
         });
-        const sent = Schema.decodeUnknownSync(IntentSchema)(action?.body).intent.repeatPurchaseIntentId;
-        expect(Schema.decodeUnknownSync(RecordSchema)(record?.body).repeatPurchaseIntentId).toBe(sent);
+        const sent = (yield* Schema.decodeUnknownEffect(IntentSchema)(action?.body)).intent.repeatPurchaseIntentId;
+        expect((yield* Schema.decodeUnknownEffect(RecordSchema)(record?.body)).repeatPurchaseIntentId).toBe(sent);
         // Every owner of the first hop is asked as the storefront workload; the customer's own credential goes to
         // Customer Context (the Order, the context, the recording) and to the Cart's Action alone.
         const audiences = audiencesOf(wire.delegations);
@@ -3403,7 +3402,7 @@ describe('POST /storefront/v1/carts/current/repeat-order', () => {
           const { answer, wire } = yield* send({ cart: openCart(3) }, body, { 'idempotency-key': key });
           expect(answer.status, answer.text).toBe(200);
           const action = wire.calls.find(({ pathname }) => pathname.endsWith(asked.cartAction));
-          const sent = Schema.decodeUnknownSync(IntentSchema)(action?.body).intent;
+          const sent = (yield* Schema.decodeUnknownEffect(IntentSchema)(action?.body)).intent;
           intents.push(sent.repeatPurchaseIntentId);
           expect(sent.replaceOpenCart).toMatchObject({ cartRef: { resourceId: cartId }, revision: 3 });
           expect(wire.calls.find(({ pathname }) => pathname.endsWith(asked.ccAction))?.body).toMatchObject({

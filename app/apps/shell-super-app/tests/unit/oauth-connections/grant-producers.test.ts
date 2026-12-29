@@ -69,7 +69,7 @@ it.effect(
       });
       const result = yield* Effect.gen(function* revoke() {
         yield* (yield* OAuthEndpointGuardData).revokeFamily(row);
-      }).pipe(Effect.provide(dataLayer(registry, auth)), Effect.exit);
+      }).pipe(Effect.provideContext(yield* Layer.build(dataLayer(registry, auth))), Effect.exit);
       expect(Exit.isFailure(result)).toBe(true);
       expect(events).toEqual(['core-committed-disabled', 'auth-cleanup']);
     }),
@@ -114,7 +114,7 @@ it.effect('the existing observer records denied reuse even after revoked-grant c
       return yield* (yield* OAuthEndpointGuards).refreshTokenStatus(Redacted.make('framework-refresh-token'), {
         revokeOnReuse: true,
       });
-    }).pipe(Effect.provide(layer), Effect.exit);
+    }).pipe(Effect.provideContext(yield* Layer.build(layer)), Effect.exit);
     expect(Exit.isFailure(result)).toBe(true);
     if (Exit.isFailure(result)) {
       expect(Cause.hasDies(result.cause)).toBe(true);
@@ -148,7 +148,7 @@ it.effect('Core revocation failure prevents Auth cleanup and never becomes a suc
     });
     const result = yield* Effect.gen(function* revoke() {
       yield* (yield* OAuthEndpointGuardData).revokeFamily(row);
-    }).pipe(Effect.provide(dataLayer(registry, auth)), Effect.exit);
+    }).pipe(Effect.provideContext(yield* Layer.build(dataLayer(registry, auth))), Effect.exit);
     expect(Exit.isFailure(result)).toBe(true);
     expect(events).toEqual([]);
   }),
@@ -166,7 +166,7 @@ it.effect('a disappeared retained grant cannot turn failed disablement into succ
     });
     const result = yield* Effect.gen(function* revoke() {
       yield* (yield* OAuthEndpointGuardData).revokeFamily(row);
-    }).pipe(Effect.provide(dataLayer(registry, auth)), Effect.exit);
+    }).pipe(Effect.provideContext(yield* Layer.build(dataLayer(registry, auth))), Effect.exit);
     expect(Exit.isFailure(result)).toBe(true);
     expect(cleaned).toBe(false);
   }),
@@ -187,7 +187,7 @@ it.effect('retained revoked bindings do not require admission before family clea
         ...row,
         grant: Option.some(toGrantRow({ ...retainedGrant, status: 'revoked' })),
       });
-    }).pipe(Effect.provide(dataLayer(registry)));
+    }).pipe(Effect.provideContext(yield* Layer.build(dataLayer(registry))));
     expect(revoked).toBe(true);
   }),
 );
@@ -202,7 +202,7 @@ it.effect('refresh references cannot cross client or user boundaries', () =>
       const auth = credentials({ loadRefresh: () => Effect.succeed(Option.some(foreign)) });
       const result = yield* Effect.gen(function* load() {
         return yield* (yield* OAuthEndpointGuardData).loadRefresh('storage-key');
-      }).pipe(Effect.provide(dataLayer(registry, auth)));
+      }).pipe(Effect.provideContext(yield* Layer.build(dataLayer(registry, auth))));
       expect(Option.isSome(result)).toBe(true);
       expect(Option.isSome(result) && Option.isNone(result.value.grant)).toBe(true);
     }
@@ -224,7 +224,7 @@ it.effect('consent uses the exact session lookup and requires active status', ()
         sessionId: 'actual-session',
         userId: 'actual-user',
       });
-    }).pipe(Effect.provide(dataLayer(registry)));
+    }).pipe(Effect.provideContext(yield* Layer.build(dataLayer(registry))));
     expect(allowed).toBe(false);
     expect(seen).toEqual([{ sessionId: 'actual-session', userId: 'actual-user' }]);
   }),
@@ -260,7 +260,7 @@ it.effect('retained grant-owner producer delegates only its finite owner query',
     );
     const result = yield* Effect.gen(function* owners() {
       return yield* (yield* OAuthGrantOwners).owners(query);
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(layer)));
     expect(result).toEqual([owner]);
     expect(seen).toEqual([query]);
   }),

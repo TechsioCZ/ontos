@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makeExternalIdentityProviderDeployment } from '../../api/auth/external-identity-provider-deployment.ts';
@@ -312,11 +312,11 @@ const buyerJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
         'every role of the Buyer ended',
       ).toEqual([]);
       yield* expectBuyerRoles(accessCase, world, buyers.first.principalId);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
+it.layer(Layer.merge(accessAdminTemplateLayer, platform), { excludeTestServices: true, timeout: '300 seconds' })(
   'the composed Counterparty Buyer Cart journey',
   (suite) => {
     describe('Counterparty Buyer', () => {

@@ -66,11 +66,11 @@ const read = (
       identityKey,
       output,
       configuration,
-    );
-  }).pipe(Effect.provide(Layer.mergeAll(worldCategories([offer(selection, { categories })]), digestLayer)));
+    ).pipe(Effect.provideContext(yield* Layer.build(worldCategories([offer(selection, { categories })]))));
+  });
 
-describe('Category of an offer (#1732)', () => {
-  it.effect('uses the mapping of a directly assigned Catalog category', () =>
+it.layer(digestLayer)('Category of an offer (#1732)', (suite) => {
+  suite.effect('uses the mapping of a directly assigned Catalog category', () =>
     Effect.gen(function* direct() {
       const result = yield* read('HEUREKA', [mapping(uuid(50), HEUREKA_A)], [{ categoryId: uuid(50), kind: 'DIRECT' }]);
       expect(result.categories).toEqual([HEUREKA_A]);
@@ -78,7 +78,7 @@ describe('Category of an offer (#1732)', () => {
     }),
   );
 
-  it.effect('applies a mapping to an inherited category only when the Tenant said so', () =>
+  suite.effect('applies a mapping to an inherited category only when the Tenant said so', () =>
     Effect.gen(function* inherited() {
       const assigned = [{ categoryId: uuid(50), kind: 'INHERITED' as const }];
       expect((yield* read('HEUREKA', [mapping(uuid(50), HEUREKA_A, 'DIRECT')], assigned)).categories).toEqual([]);
@@ -88,10 +88,10 @@ describe('Category of an offer (#1732)', () => {
     }),
   );
 
-  it.effect('lets the explicit exception beat any mapping and never reads the Catalog for it', () =>
+  suite.effect('lets the explicit exception beat any mapping and never reads the Catalog for it', () =>
     Effect.gen(function* exception() {
       let asked = 0;
-      const counting = Layer.succeed(CatalogCategoriesPort, {
+      const counting = CatalogCategoriesPort.of({
         categoriesOf: () => {
           asked += 1;
           return Effect.succeed({ _tag: 'Unverifiable', reason: 'OWNER_UNAVAILABLE' } as const);
@@ -106,32 +106,34 @@ describe('Category of an offer (#1732)', () => {
         identityKey,
         'HEUREKA',
         configuration,
-      ).pipe(Effect.provide(Layer.mergeAll(counting, digestLayer)));
+      ).pipe(Effect.provideService(CatalogCategoriesPort, counting));
       expect(result.categories).toEqual([HEUREKA_B]);
       expect(asked).toBe(0);
     }),
   );
 
-  it.effect('chooses no category when mappings disagree beyond what the recipient accepts, and never the first', () =>
-    Effect.gen(function* conflict() {
-      const assigned = [
-        { categoryId: uuid(50), kind: 'DIRECT' as const },
-        { categoryId: uuid(51), kind: 'DIRECT' as const },
-      ];
-      const entries = [mapping(uuid(50), HEUREKA_A), mapping(uuid(51), HEUREKA_B)];
-      const heureka = yield* read('HEUREKA', entries, assigned);
-      expect(heureka.categories).toEqual([]);
-      expect(heureka.notes[0]?.field).toBe('category');
-      // The exception resolves the same conflict explicitly.
-      const resolved = yield* read('HEUREKA', [...entries, override(identityKey, HEUREKA_A)], assigned);
-      expect(resolved.categories).toEqual([HEUREKA_A]);
-      // Zbozi accepts several categories, so the same two mappings are no conflict there.
-      const zbozi = yield* read('ZBOZI', entries, assigned);
-      expect(zbozi.categories).toHaveLength(2);
-    }),
+  suite.effect(
+    'chooses no category when mappings disagree beyond what the recipient accepts, and never the first',
+    () =>
+      Effect.gen(function* conflict() {
+        const assigned = [
+          { categoryId: uuid(50), kind: 'DIRECT' as const },
+          { categoryId: uuid(51), kind: 'DIRECT' as const },
+        ];
+        const entries = [mapping(uuid(50), HEUREKA_A), mapping(uuid(51), HEUREKA_B)];
+        const heureka = yield* read('HEUREKA', entries, assigned);
+        expect(heureka.categories).toEqual([]);
+        expect(heureka.notes[0]?.field).toBe('category');
+        // The exception resolves the same conflict explicitly.
+        const resolved = yield* read('HEUREKA', [...entries, override(identityKey, HEUREKA_A)], assigned);
+        expect(resolved.categories).toEqual([HEUREKA_A]);
+        // Zbozi accepts several categories, so the same two mappings are no conflict there.
+        const zbozi = yield* read('ZBOZI', entries, assigned);
+        expect(zbozi.categories).toHaveLength(2);
+      }),
   );
 
-  it.effect('publishes no category that there is no supplied list to check against, or that the list lacks', () =>
+  suite.effect('publishes no category that there is no supplied list to check against, or that the list lacks', () =>
     Effect.gen(function* unlisted() {
       const assigned = [{ categoryId: uuid(50), kind: 'DIRECT' as const }];
       const elsewhere = categoryListEntryOf([HEUREKA_B]);
@@ -146,7 +148,7 @@ describe('Category of an offer (#1732)', () => {
           'HEUREKA',
           unsupplied,
         ).pipe(
-          Effect.provide(Layer.mergeAll(worldCategories([offer(selection, { categories: assigned })]), digestLayer)),
+          Effect.provideContext(yield* Layer.build(worldCategories([offer(selection, { categories: assigned })]))),
         );
         expect(without.categories).toEqual([]);
         expect(without.notes.map(({ field }) => field)).toEqual(['category']);
@@ -154,7 +156,7 @@ describe('Category of an offer (#1732)', () => {
     }),
   );
 
-  it.effect('reads nothing from the Catalog when the Tenant mapped nothing', () =>
+  suite.effect('reads nothing from the Catalog when the Tenant mapped nothing', () =>
     Effect.gen(function* nothing() {
       const configuration = yield* feedConfigurationOf('HEUREKA');
       const result = yield* readOfferCategories(
@@ -162,19 +164,12 @@ describe('Category of an offer (#1732)', () => {
         identityKey,
         'HEUREKA',
         configuration,
-      ).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            Layer.succeed(CatalogCategoriesPort, { categoriesOf: () => Effect.die('must not be asked') }),
-            digestLayer,
-          ),
-        ),
-      );
+      ).pipe(Effect.provideService(CatalogCategoriesPort, { categoriesOf: () => Effect.die('must not be asked') }));
       expect(result).toEqual({ categories: [], evidence: [], notes: [] });
     }),
   );
 
-  it.effect('stops the output when the Catalog categories are unverifiable although the Tenant mapped some', () =>
+  suite.effect('stops the output when the Catalog categories are unverifiable although the Tenant mapped some', () =>
     Effect.gen(function* outage() {
       const result = yield* Effect.result(read('HEUREKA', [mapping(uuid(50), HEUREKA_A)], OUTAGE));
       expect(Result.isFailure(result)).toBe(true);

@@ -417,7 +417,7 @@ describe('Inventory external source conflicts', () => {
 
   it.effect('classifies ambiguous exact correlation scope and preserves every candidate without picking one', () =>
     Effect.gen(function* test() {
-      const candidate = Schema.decodeUnknownSync(CorrelationConflictCandidateSchema)({
+      const candidate = yield* Schema.decodeUnknownEffect(CorrelationConflictCandidateSchema)({
         _tag: 'CORRELATION',
         ambiguousExternalKey: externalKey('ITEM', 'sku-1'),
         candidateCorrelationRefs: [
@@ -453,7 +453,7 @@ describe('Inventory external source conflicts', () => {
   it.effect('rejects correlation ambiguity whose key or candidates escape the exact Tenant scope', () =>
     Effect.gen(function* test() {
       const otherTenantId = '00000000-0000-4000-8000-000000000099';
-      const candidate = Schema.decodeUnknownSync(CorrelationConflictCandidateSchema)({
+      const candidate = yield* Schema.decodeUnknownEffect(CorrelationConflictCandidateSchema)({
         _tag: 'CORRELATION',
         ambiguousExternalKey: {
           ...externalKey('ITEM', 'sku-1'),
@@ -494,7 +494,7 @@ describe('Inventory external source conflicts', () => {
         resourceType: 'commerce.inventory.external-stock-correlation' as const,
         tenantId,
       };
-      const candidate = Schema.decodeUnknownSync(CorrelationConflictCandidateSchema)({
+      const candidate = yield* Schema.decodeUnknownEffect(CorrelationConflictCandidateSchema)({
         _tag: 'CORRELATION',
         ambiguousExternalKey: externalKey('ITEM', 'sku-1'),
         candidateCorrelationRefs: [candidateRef, candidateRef],
@@ -512,7 +512,7 @@ describe('Inventory external source conflicts', () => {
 
   it.effect('classifies materially different content under one assertion identity as an integrity conflict', () =>
     Effect.gen(function* test() {
-      const candidate = Schema.decodeUnknownSync(AssertionIntegrityConflictCandidateSchema)({
+      const candidate = yield* Schema.decodeUnknownEffect(AssertionIntegrityConflictCandidateSchema)({
         _tag: 'ASSERTION_INTEGRITY',
         accepted: proposal(assertionOneId, '8', '2026-09-24T10:01:00.000Z'),
         conflictRef: factValueCandidate().conflictRef,
@@ -534,7 +534,7 @@ describe('Inventory external source conflicts', () => {
     'treats simultaneous External Business System and OntOS WMS selection as one Customer Configuration conflict',
     () =>
       Effect.gen(function* test() {
-        const candidate = Schema.decodeUnknownSync(BackendConfigurationConflictCandidateSchema)({
+        const candidate = yield* Schema.decodeUnknownEffect(BackendConfigurationConflictCandidateSchema)({
           _tag: 'BACKEND_CONFIGURATION',
           attemptedSelection: {
             backend: 'ontos_wms',
@@ -565,7 +565,7 @@ describe('Inventory external source conflicts', () => {
       const candidate = factValueCandidate();
       const exit = yield* Effect.flip(
         classifyInventorySourceConflict(
-          Schema.decodeUnknownSync(FactValueConflictCandidateSchema)({
+          yield* Schema.decodeUnknownEffect(FactValueConflictCandidateSchema)({
             ...candidate,
             selectedConfiguration: {
               ...candidate.selectedConfiguration,
@@ -630,7 +630,7 @@ describe('Inventory external source conflicts', () => {
   it.effect('resolves append-only only after owner-governed evidence has established a new exact Current result', () =>
     Effect.gen(function* test() {
       const open = openFactValueConflict();
-      const currentAssertion = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({
+      const currentAssertion = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
         ...proposal(assertionTwoId, '12', '2026-09-24T10:02:00.000Z'),
         authorityConfiguration: {
           configurationId,
@@ -662,7 +662,7 @@ describe('Inventory external source conflicts', () => {
         stockItemRef,
         stockLocationRef,
       });
-      const currentPosition = Schema.decodeUnknownSync(StockPositionSchema)({
+      const currentPosition = yield* Schema.decodeUnknownEffect(StockPositionSchema)({
         ...position(positionOneId),
         onHand: {
           _tag: 'CURRENT',
@@ -698,7 +698,7 @@ describe('Inventory external source conflicts', () => {
           save: () => Effect.die('resolution must not rewrite Current truth'),
         },
       });
-      const input = Schema.decodeUnknownSync(InventorySourceConflictResolutionInputSchema)({
+      const input = yield* Schema.decodeUnknownEffect(InventorySourceConflictResolutionInputSchema)({
         conflictRef: open.conflictRef,
         expectedRevision: 1,
         ownerEvidenceRef: 'owner-resolution-43',
@@ -724,7 +724,7 @@ describe('Inventory external source conflicts', () => {
     () =>
       Effect.gen(function* test() {
         const open = openFactValueConflict();
-        const indeterminate = Schema.decodeUnknownSync(StockPositionSchema)({
+        const indeterminate = yield* Schema.decodeUnknownEffect(StockPositionSchema)({
           ...position(positionOneId),
           onHand: {
             _tag: 'INDETERMINATE',
@@ -734,7 +734,7 @@ describe('Inventory external source conflicts', () => {
           },
           revision: 2,
         });
-        const currentAssertion = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({
+        const currentAssertion = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
           ...proposal(assertionTwoId, '12', '2026-09-24T10:02:00.000Z'),
           authorityConfiguration: factValueCandidate().selectedConfiguration,
           issuerAuthority: 'SELECTED_BACKEND',
@@ -768,7 +768,7 @@ describe('Inventory external source conflicts', () => {
         });
         const failure = yield* Effect.flip(
           service.resolve(
-            Schema.decodeUnknownSync(InventorySourceConflictResolutionInputSchema)({
+            yield* Schema.decodeUnknownEffect(InventorySourceConflictResolutionInputSchema)({
               conflictRef: open.conflictRef,
               expectedRevision: 1,
               ownerEvidenceRef: 'owner-resolution-unsafe',
@@ -786,7 +786,7 @@ describe('Inventory external source conflicts', () => {
   it.effect('does not resolve a fact conflict by switching its Inventory Backend configuration', () =>
     Effect.gen(function* test() {
       const open = openFactValueConflict();
-      const switchedAssertion = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({
+      const switchedAssertion = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
         ...proposal(assertionTwoId, '12', '2026-09-24T10:02:00.000Z'),
         authorityConfiguration: {
           ...factValueCandidate().selectedConfiguration,
@@ -823,7 +823,7 @@ describe('Inventory external source conflicts', () => {
         stockItemRef,
         stockLocationRef,
       });
-      const switchedPosition = Schema.decodeUnknownSync(StockPositionSchema)({
+      const switchedPosition = yield* Schema.decodeUnknownEffect(StockPositionSchema)({
         ...position(positionOneId),
         onHand: {
           _tag: 'CURRENT',
@@ -855,7 +855,7 @@ describe('Inventory external source conflicts', () => {
       });
       const failure = yield* Effect.flip(
         service.resolve(
-          Schema.decodeUnknownSync(InventorySourceConflictResolutionInputSchema)({
+          yield* Schema.decodeUnknownEffect(InventorySourceConflictResolutionInputSchema)({
             conflictRef: open.conflictRef,
             expectedRevision: 1,
             ownerEvidenceRef: 'owner-resolution-backend-switch',
@@ -888,7 +888,7 @@ describe('Inventory external source conflicts', () => {
       });
       const failure = yield* Effect.flip(
         service.resolve(
-          Schema.decodeUnknownSync(InventorySourceConflictResolutionInputSchema)({
+          yield* Schema.decodeUnknownEffect(InventorySourceConflictResolutionInputSchema)({
             conflictRef: open.conflictRef,
             expectedRevision: 1,
             ownerEvidenceRef: 'owner-resolution-before-detection',
@@ -905,7 +905,7 @@ describe('Inventory external source conflicts', () => {
 
   it.effect('does not resolve a backend conflict by selecting a third backend configuration', () =>
     Effect.gen(function* test() {
-      const candidate = Schema.decodeUnknownSync(BackendConfigurationConflictCandidateSchema)({
+      const candidate = yield* Schema.decodeUnknownEffect(BackendConfigurationConflictCandidateSchema)({
         _tag: 'BACKEND_CONFIGURATION',
         attemptedSelection: {
           backend: 'ontos_wms',
@@ -919,7 +919,7 @@ describe('Inventory external source conflicts', () => {
         selectedConfiguration: factValueCandidate().selectedConfiguration,
       });
       const open = yield* classifyInventorySourceConflict(candidate);
-      const thirdConfiguration = Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)({
+      const thirdConfiguration = yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationSchema)({
         ...candidate.selectedConfiguration,
         configurationId: switchedConfigurationId,
         selection: {
@@ -941,7 +941,7 @@ describe('Inventory external source conflicts', () => {
       });
       const failure = yield* Effect.flip(
         service.resolve(
-          Schema.decodeUnknownSync(InventorySourceConflictResolutionInputSchema)({
+          yield* Schema.decodeUnknownEffect(InventorySourceConflictResolutionInputSchema)({
             conflictRef: open.conflictRef,
             expectedRevision: 1,
             ownerEvidenceRef: 'owner-resolution-third-backend',
@@ -1058,12 +1058,12 @@ describe('Inventory external source conflicts', () => {
         relation: 'PREDATES' as const,
       };
       const coverage = [coverageA, coverageB];
-      const incoming = Schema.decodeUnknownSync(InventorySourceAssertionProposalSchema)({
+      const incoming = yield* Schema.decodeUnknownEffect(InventorySourceAssertionProposalSchema)({
         ...proposal(assertionOneId, '12', '2026-09-24T10:02:00.000Z'),
         businessObservedAt: '2026-09-24T09:00:00.000Z',
         coverage,
       });
-      const semanticReplay = Schema.decodeUnknownSync(InventorySourceAssertionProposalSchema)({
+      const semanticReplay = yield* Schema.decodeUnknownEffect(InventorySourceAssertionProposalSchema)({
         ...incoming,
         businessObservedAt: '2026-09-24T10:00:00+01:00',
         coverage: [coverageB, coverageA],
@@ -1132,7 +1132,7 @@ describe('Inventory external source conflicts', () => {
     Effect.gen(function* test() {
       const sourceProposal = proposal(assertionOneId, '8', '2026-09-24T10:01:00.000Z');
       const open = yield* classifyInventorySourceConflict(
-        Schema.decodeUnknownSync(CorrelationConflictCandidateSchema)({
+        yield* Schema.decodeUnknownEffect(CorrelationConflictCandidateSchema)({
           _tag: 'CORRELATION',
           ambiguousExternalKey: sourceProposal.itemExternalKey,
           candidateCorrelationRefs: [
@@ -1155,7 +1155,7 @@ describe('Inventory external source conflicts', () => {
           selectedConfiguration: factValueCandidate().selectedConfiguration,
         }),
       );
-      const assertion = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({
+      const assertion = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
         ...sourceProposal,
         authorityConfiguration: factValueCandidate().selectedConfiguration,
         issuerAuthority: 'SELECTED_BACKEND',
@@ -1174,7 +1174,7 @@ describe('Inventory external source conflicts', () => {
         stockItemRef,
         stockLocationRef,
       });
-      const currentPosition = Schema.decodeUnknownSync(StockPositionSchema)({
+      const currentPosition = yield* Schema.decodeUnknownEffect(StockPositionSchema)({
         ...position(positionOneId),
         onHand: {
           _tag: 'CURRENT',
@@ -1210,7 +1210,7 @@ describe('Inventory external source conflicts', () => {
         },
         positions: { read: () => Effect.succeedSome(currentPosition), save: () => Effect.die('must not save') },
       });
-      const resolutionInput = Schema.decodeUnknownSync(InventorySourceConflictResolutionInputSchema)({
+      const resolutionInput = yield* Schema.decodeUnknownEffect(InventorySourceConflictResolutionInputSchema)({
         conflictRef: open.conflictRef,
         expectedRevision: 1,
         ownerEvidenceRef: 'owner-correlation-repair',

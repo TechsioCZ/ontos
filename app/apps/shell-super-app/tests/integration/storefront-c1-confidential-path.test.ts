@@ -161,32 +161,32 @@ const failsClosed = Effect.fn(function* failsClosed(world: World, backend: Backe
   yield* refusedAs(world, backend, 503);
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'the confidential path of the reference storefront',
-  (suite) => {
-    suite.effect(
-      'guard -> token provider -> Shell token endpoint -> edge -> owners; other applications, a revoked client and an owner outage fail closed',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* composedConfidentialPath() {
-              const world = yield* makeWorld(accessCase, {
-                makeAuthDatabase,
-                makeAuthenticationServiceDouble,
-                makeCompositionSnapshot,
-                makeExternalIdentityProviderDeployment,
-                makeGatewayIssuerLayer,
-                makeInstalledModuleCatalogLoader,
-                makeShellAuthenticationApiRuntime,
-              });
-              const backend = yield* rendersTheFirstVisit(world);
-              yield* refusesOtherApplications(world);
-              // The last step stops an owner process for good.
-              yield* failsClosed(world, backend);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('the confidential path of the reference storefront', (suite) => {
+  suite.effect(
+    'guard -> token provider -> Shell token endpoint -> edge -> owners; other applications, a revoked client and an owner outage fail closed',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* composedConfidentialPath() {
+            const world = yield* makeWorld(accessCase, {
+              makeAuthDatabase,
+              makeAuthenticationServiceDouble,
+              makeCompositionSnapshot,
+              makeExternalIdentityProviderDeployment,
+              makeGatewayIssuerLayer,
+              makeInstalledModuleCatalogLoader,
+              makeShellAuthenticationApiRuntime,
+            });
+            const backend = yield* rendersTheFirstVisit(world);
+            yield* refusesOtherApplications(world);
+            // The last step stops an owner process for good.
+            yield* failsClosed(world, backend);
+          }).pipe(Effect.orDie),
         ),
-      600_000,
-    );
-  },
-);
+      ),
+    600_000,
+  );
+});

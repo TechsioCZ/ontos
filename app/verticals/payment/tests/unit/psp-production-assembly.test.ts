@@ -23,7 +23,7 @@ import { gatewayProviderServicesLive, providerSeamLive } from '../../src/worker-
  * Without the variable every gateway call is a typed UNAVAILABLE and the rest of Payment keeps running.
  */
 
-const withoutProviderCredentials = ConfigProvider.layer(ConfigProvider.fromUnknown({}));
+const withoutProviderCredentials = Context.make(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({}));
 
 /** The worker host's provider services together with the adapter registry over them. */
 const workerGatewayLive = GatewayProviderAdaptersLive.pipe(Layer.provideMerge(gatewayProviderServicesLive));
@@ -50,7 +50,7 @@ describe('#1146 C17 production assembly', () => {
         Context.get(worker, StripePaymentService),
       ]);
       expect(resolved.map((adapter) => adapter.family)).toEqual(['COMGATE', 'GOPAY', 'STRIPE']);
-    }).pipe(Effect.scoped, Effect.provide(withoutProviderCredentials)),
+    }).pipe(Effect.scoped, Effect.provideContext(withoutProviderCredentials)),
   );
 
   it.effect('#1146 The layers build without ONTOS_PAYMENT_PROVIDER_CREDENTIALS and gateways are unavailable', () =>
@@ -58,12 +58,12 @@ describe('#1146 C17 production assembly', () => {
       yield* Layer.build(workerGatewayLive);
       yield* Layer.build(paymentProductionOwnerPortsLive.pipe(Layer.provide(NodeCrypto.layer)));
       const seam = yield* Layer.build(providerSeamLive);
-      const secretRef = Schema.decodeUnknownSync(GatewayCredentialSecretRefSchema)('stripe.main');
+      const secretRef = yield* Schema.decodeUnknownEffect(GatewayCredentialSecretRefSchema)('stripe.main');
       const failure = yield* Context.get(seam, ProviderCredentialStore)
         .resolve({ family: 'STRIPE', secretRef })
         .pipe(Effect.flip);
       expect(Schema.is(GatewayProviderUnavailable)(failure)).toBe(true);
       expect(failure).toMatchObject({ family: 'STRIPE', reason: 'credentials_unavailable' });
-    }).pipe(Effect.scoped, Effect.provide(withoutProviderCredentials)),
+    }).pipe(Effect.scoped, Effect.provideContext(withoutProviderCredentials)),
   );
 });

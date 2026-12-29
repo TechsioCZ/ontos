@@ -155,7 +155,7 @@ const makeProtection = Effect.gen(function* makeProtectionEffect() {
       stockPositionRef: positionRef,
     })),
   );
-  const confirmationEvidence = Schema.decodeUnknownSync(AuthoritativeReservationEvidenceSchema)({
+  const confirmationEvidence = yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
     effectId: 'effect:confirmation:attempt-1',
     evidence: {
       allocations,
@@ -176,7 +176,7 @@ const makeProtection = Effect.gen(function* makeProtectionEffect() {
     confirmationRef,
     reservation,
   });
-  const protectionEvidence = Schema.decodeUnknownSync(AuthoritativeReservationEvidenceSchema)({
+  const protectionEvidence = yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
     effectId: protectionEffectId,
     evidence: {
       allocations,

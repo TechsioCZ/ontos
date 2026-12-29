@@ -43,21 +43,21 @@ const requestOf = () => ({
   tenantId: PublicationTenantIdSchema.make('99999999-9999-4999-8999-999999999999'),
 });
 
-const generate = (
+const generate = Effect.fnUntraced(function* generate(
   state: Parameters<typeof sitemapWorldPorts>[0],
   changes: Parameters<typeof sitemapChangePort>[0],
   limits: SitemapLimits,
-) =>
-  buildSitemapWith(limits)(requestOf()).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        sitemapWorldPorts(state),
-        sitemapChangePort(changes),
-        sitemapLocationPort(`${BASE}/`),
-        Digest.layerWebCrypto,
-      ),
+) {
+  const inputs = yield* Layer.build(
+    Layer.mergeAll(
+      sitemapWorldPorts(state),
+      sitemapChangePort(changes),
+      sitemapLocationPort(`${BASE}/`),
+      Digest.layerWebCrypto,
     ),
   );
+  return yield* buildSitemapWith(limits)(requestOf()).pipe(Effect.provideContext(inputs));
+});
 
 /** One homepage and `count` Content pages, some with an apostrophe or an ampersand in the address. */
 const site = (count: number) => {

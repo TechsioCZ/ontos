@@ -65,17 +65,17 @@ const journeyRun = withAccessAdminCase((accessCase) =>
       );
       expect(verdict.firstFailingStep ?? '', JSON.stringify(verdict)).toBe('');
       expect(verdict.outcome).toBe('PASSED');
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '1800 seconds' })(
-  'the composed Cart browser journeys of the owner process faults',
-  (suite) => {
-    suite.effect(
-      'a killed and restarted owner process is met by the visitor as an outage and then recovers',
-      () => journeyRun,
-      1_800_000,
-    );
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '1800 seconds',
+})('the composed Cart browser journeys of the owner process faults', (suite) => {
+  suite.effect(
+    'a killed and restarted owner process is met by the visitor as an outage and then recovers',
+    () => journeyRun,
+    1_800_000,
+  );
+});

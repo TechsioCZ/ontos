@@ -1,3 +1,4 @@
+import type { ActionPrincipalError } from '@app/gateway-principal-verifier/server';
 import { CoreDatabase } from '@app/core-runtime/db/client';
 import { PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/party-registry-identity-contracts';
 import { SHELL_DATABASE_IDENTITY_ENROLLMENT } from '../../api/database-identity-enrollment.ts';
@@ -304,8 +305,8 @@ const cookieHeader = (setCookieHeaders: readonly string[]) =>
 const headerValue = (headers: Headers, name: string): string => headers.get(name) ?? '';
 const optionalText = (value: string | undefined): string => value ?? '';
 /** A revoked or missing binding must fail closed on the next session resolution. */
-const assertSessionForbidden = Effect.fnUntraced(function* assertSessionForbidden(
-  resolution: Effect.Effect<unknown, unknown>,
+const assertSessionForbidden = Effect.fnUntraced(function* assertSessionForbidden<A, E>(
+  resolution: Effect.Effect<A, E>,
 ) {
   const failure = yield* Effect.flip(resolution);
   expect(Predicate.isTagged(failure, 'OntosIdentityForbiddenError')).toBe(true);
@@ -525,1780 +526,1775 @@ const installedPageCatalog = () =>
       },
     ]),
   );
-it.live(
-  'creates, resolves documents, persists, revokes, and signs out a Better Auth session',
-  Effect.fnUntraced(function* runIntegration1() {
-    const approvedPageCatalog = yield* installedPageCatalog();
-    const isolated = yield* makeIsolatedNativeDatabaseFixture({
-      compositionSnapshot: yield* fixtureSnapshotForRevision(approvedPageCatalog.composition.revision),
-      databaseIdentities: SHELL_DATABASE_IDENTITY_ENROLLMENT,
-      mode: 'schema-only',
-      purpose: 'stabilization-1287-shell-auth',
-    });
-    const makeOwnedShellAuthenticationApiRuntime = makeShellRuntimeForDatabase(isolated.connections);
-    const configuration = {
-      ...(yield* loadAuthConfig({ envPath: '/dev/null' })),
-      connectionString: isolated.connections.runtime.connectionString,
-    };
-    const coreClient = yield* makeTestPgClient(isolated.connections.admin.connectionString);
-    const coreDatabase = yield* makeTestDatabaseFromClient(coreClient, coreRelations);
-    const authPersistence = yield* makeAuthDatabase({ ...configuration, expectedRole: SHARED_RUNTIME_IDENTITY.role });
-    const authDatabase = authPersistence.executor;
-    const resolver = makePrincipalResolver(
-      { executor: coreDatabase },
-      { authenticationNamespaceId: staffAuthenticationNamespaceId },
+const singleTenantAuthentication = Effect.gen(function* runIntegration1() {
+  const authenticationContext = yield* Layer.build(authenticationContextLayer);
+  const approvedPageCatalog = yield* installedPageCatalog();
+  const isolated = yield* makeIsolatedNativeDatabaseFixture({
+    compositionSnapshot: yield* fixtureSnapshotForRevision(approvedPageCatalog.composition.revision),
+    databaseIdentities: SHELL_DATABASE_IDENTITY_ENROLLMENT,
+    mode: 'schema-only',
+    purpose: 'stabilization-1287-shell-auth',
+  });
+  const makeOwnedShellAuthenticationApiRuntime = makeShellRuntimeForDatabase(isolated.connections);
+  const configuration = {
+    ...(yield* loadAuthConfig({ envPath: '/dev/null' })),
+    connectionString: isolated.connections.runtime.connectionString,
+  };
+  const coreClient = yield* makeTestPgClient(isolated.connections.admin.connectionString);
+  const coreDatabase = yield* makeTestDatabaseFromClient(coreClient, coreRelations);
+  const authPersistence = yield* makeAuthDatabase({ ...configuration, expectedRole: SHARED_RUNTIME_IDENTITY.role });
+  const authDatabase = authPersistence.executor;
+  const resolver = makePrincipalResolver(
+    { executor: coreDatabase },
+    { authenticationNamespaceId: staffAuthenticationNamespaceId },
+  );
+  const authentication = yield* shellTestAuthentication({
+    allowFixtureSignUp: true,
+  }).pipe(
+    Effect.provideService(AuthConfig, configuration),
+    Effect.provideService(AuthDatabase, authPersistence),
+    Effect.provideService(CoreDatabase, { executor: coreDatabase }),
+    Effect.provideService(PrincipalResolver, resolver),
+  );
+  const authenticationLayer = Layer.succeed(AuthenticationService, authentication);
+  const moduleStateLayer = Layer.succeed(
+    TenantModuleStateService,
+    makeTenantModuleStateService({ executor: coreDatabase }),
+  );
+  const handlers: AuthenticationRuntimeHandler[] = [];
+  const generatedFixtureRoot = yield* Effect.tryPromise(() => mkdtemp(path.join(tmpdir(), 'ontos-auth-runtime-')));
+  const cleanup = Effect.fnUntraced(function* runIntegration2() {
+    yield* purgeFixtureRows([
+      coreDatabase.delete(dataAccessEvents).where(eq(dataAccessEvents.tenantId, tenantId)),
+      coreDatabase.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId)),
+      coreDatabase.delete(actionInvocations).where(eq(actionInvocations.tenantId, tenantId)),
+    ]);
+    const existingUsers = yield* authDatabase.select({ id: user.id }).from(user).where(eq(user.email, email));
+    yield* Effect.all(
+      existingUsers.map(
+        Effect.fnUntraced(function* runIntegration3(existingUser) {
+          yield* purgeFixtureRows([
+            coreDatabase
+              .delete(principalAuthBindings)
+              .where(eq(principalAuthBindings.providerSubjectId, existingUser.id)),
+            authDatabase.delete(session).where(eq(session.userId, existingUser.id)),
+            authDatabase.delete(account).where(eq(account.userId, existingUser.id)),
+            authDatabase.delete(user).where(eq(user.id, existingUser.id)),
+          ]);
+        }),
+      ),
     );
-    const authentication = yield* shellTestAuthentication({
-      allowFixtureSignUp: true,
-    }).pipe(
-      Effect.provideService(AuthConfig, configuration),
-      Effect.provideService(AuthDatabase, authPersistence),
-      Effect.provideService(CoreDatabase, { executor: coreDatabase }),
-      Effect.provideService(PrincipalResolver, resolver),
-    );
-    const authenticationLayer = Layer.succeed(AuthenticationService, authentication);
-    const moduleStateLayer = Layer.succeed(
-      TenantModuleStateService,
-      makeTenantModuleStateService({ executor: coreDatabase }),
-    );
-    const handlers: AuthenticationRuntimeHandler[] = [];
-    const generatedFixtureRoot = yield* Effect.tryPromise(() => mkdtemp(path.join(tmpdir(), 'ontos-auth-runtime-')));
-    const cleanup = Effect.fnUntraced(function* runIntegration2() {
-      yield* purgeFixtureRows([
-        coreDatabase.delete(dataAccessEvents).where(eq(dataAccessEvents.tenantId, tenantId)),
-        coreDatabase.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId)),
-        coreDatabase.delete(actionInvocations).where(eq(actionInvocations.tenantId, tenantId)),
-      ]);
-      const existingUsers = yield* authDatabase.select({ id: user.id }).from(user).where(eq(user.email, email));
+    yield* purgeFixtureRows([
+      coreDatabase.delete(principalAuthBindings).where(eq(principalAuthBindings.principalId, principalId)),
+      coreDatabase.delete(tenantModuleStates).where(eq(tenantModuleStates.tenantId, tenantId)),
+      coreDatabase.delete(tenantModuleStates).where(eq(tenantModuleStates.tenantId, foreignTenantId)),
+      coreDatabase.delete(principals).where(inArray(principals.principalId, [principalId, changedPrincipalId])),
+      // The fixture tenant and its company hold access scopes whose fences are never removed (the
+      // access record is permanent), so they stay until the isolated database is dropped.
+      coreDatabase.delete(tenants).where(eq(tenants.tenantId, foreignTenantId)),
+    ]);
+  });
+  yield* Effect.acquireRelease(
+    Effect.void,
+    Effect.fnUntraced(function* integrationEffect4() {
       yield* Effect.all(
-        existingUsers.map(
-          Effect.fnUntraced(function* runIntegration3(existingUser) {
-            yield* purgeFixtureRows([
-              coreDatabase
-                .delete(principalAuthBindings)
-                .where(eq(principalAuthBindings.providerSubjectId, existingUser.id)),
-              authDatabase.delete(session).where(eq(session.userId, existingUser.id)),
-              authDatabase.delete(account).where(eq(account.userId, existingUser.id)),
-              authDatabase.delete(user).where(eq(user.id, existingUser.id)),
-            ]);
+        handlers.map(
+          Effect.fnUntraced(function* runIntegration5({ dispose }) {
+            return yield* Effect.tryPromise(() => dispose());
           }),
         ),
       );
-      yield* purgeFixtureRows([
-        coreDatabase.delete(principalAuthBindings).where(eq(principalAuthBindings.principalId, principalId)),
-        coreDatabase.delete(tenantModuleStates).where(eq(tenantModuleStates.tenantId, tenantId)),
-        coreDatabase.delete(tenantModuleStates).where(eq(tenantModuleStates.tenantId, foreignTenantId)),
-        coreDatabase.delete(principals).where(inArray(principals.principalId, [principalId, changedPrincipalId])),
-        // The fixture tenant and its company hold access scopes whose fences are never removed (the
-        // access record is permanent), so they stay until the isolated database is dropped.
-        coreDatabase.delete(tenants).where(eq(tenants.tenantId, foreignTenantId)),
-      ]);
+      yield* Effect.tryPromise(() => rm(generatedFixtureRoot, { force: true, recursive: true }));
+      yield* cleanup();
+    }, Effect.orDie),
+  );
+  yield* cleanup();
+  const betterAuthUserId = yield* authentication.createFixtureUser(email, 'Runtime fixture', password);
+  yield* coreDatabase.insert(tenants).values({
+    defaultLocale: 'en',
+    name: 'Authentication runtime tenant',
+    slug: 'authentication-runtime-tenant',
+    status: 'active',
+    tenantId,
+  });
+  yield* coreDatabase.insert(tenants).values({
+    defaultLocale: 'en',
+    name: 'Foreign authentication runtime tenant',
+    slug: 'foreign-authentication-runtime-tenant',
+    status: 'active',
+    tenantId: foreignTenantId,
+  });
+  yield* coreDatabase.insert(principals).values({
+    displayName: 'Runtime fixture',
+    kind: 'human',
+    principalId,
+    status: 'active',
+    tenantId,
+  });
+  yield* coreDatabase.insert(principals).values({
+    displayName: 'Changed current principal without module permission',
+    kind: 'human',
+    principalId: changedPrincipalId,
+    status: 'active',
+    tenantId,
+  });
+  yield* coreDatabase.insert(legalEntities).values({
+    legalEntityId: fixtureLegalEntityId,
+    legalName: 'Fixture legal entity',
+    registrationCountry: 'CZ',
+    registrationNumber: 'AUTH-RUNTIME-1',
+    status: 'active',
+    tenantId,
+  });
+  // A provisioned tenant has its access scopes, each with a Ready fence, as bootstrap writes them: a
+  // prepared Action authority pins its decision to those revisions and is unavailable without them.
+  const fixtureAccessScopes = bootstrapScopesOf(TenantIdSchema.make(tenantId), [
+    LegalEntityIdSchema.make(fixtureLegalEntityId),
+  ]);
+  yield* coreDatabase.insert(accessScopes).values(
+    fixtureAccessScopes.map((entry) => ({
+      legalEntityId: Predicate.isTagged(entry, 'LegalEntity') ? entry.legalEntityId : null,
+      scopeId: entry.scopeId,
+      tenantContextId: Predicate.isTagged(entry, 'TenantContext') ? tenantId : null,
+      tenantId,
+    })),
+  );
+  yield* coreDatabase.insert(accessScopeFences).values(
+    fixtureAccessScopes.map(({ scopeId }) => ({
+      owningOperationId: null,
+      revision: 1,
+      scopeId,
+      state: 'Ready' as const,
+      tenantId,
+    })),
+  );
+  yield* coreDatabase.insert(principalAuthBindings).values({
+    authenticationNamespaceId: staffAuthenticationNamespaceId,
+    principalAuthBindingId: fixtureAuthBindingId,
+    principalId,
+    provider: 'better_auth',
+    providerSubjectId: betterAuthUserId,
+    status: 'active',
+    subjectType: 'user',
+    tenantId,
+  });
+  yield* coreDatabase.insert(tenantModuleStates).values([
+    { moduleKey: 'testing.one', state: 'active', tenantId },
+    { moduleKey: 'testing.pages', state: 'active', tenantId },
+    { moduleKey: 'stale-non-installed', state: 'active', tenantId },
+    { moduleKey: 'inactive-installed', state: 'suspended', tenantId },
+    { moduleKey: 'testing.one', state: 'active', tenantId: foreignTenantId },
+  ]);
+  const testRevision = (yield* installedSnapshot(['testing.one'])).composition.revision;
+  const requestHeaders = new Headers({
+    origin: configuration.baseUrl,
+  });
+  const invalid = yield* Effect.flip(authentication.signIn(email, 'wrong-password', requestHeaders));
+  expect(Predicate.isTagged(invalid, 'InvalidCredentialsError')).toBe(true);
+  const anonymousRuntime = makeOwnedShellAuthenticationApiRuntime(
+    authenticationLayer,
+    makeGatewayIssuerLayer({
+      currentTimeSeconds: Effect.succeed(1_700_000_000),
+      generateJti: Effect.succeed('60000000-0000-4000-8000-000000000001'),
+      loadAdmission: installedAdmission(['testing.one']),
+      loadConfig: parseGatewayIssuerConfig({}),
+    }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+    moduleStateLayer,
+    installedCatalog(['testing.one']),
+    false,
+    contextAccessLayer,
+    undefined,
+    undefined,
+    undefined,
+    shellAccessLayer(),
+  );
+  const unavailableHandler = anonymousRuntime.createHandler();
+  handlers.push(unavailableHandler);
+  const anonymousGatewayResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/auth/gateway-context`, {
+        body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: testRevision }),
+        headers: {
+          'content-type': 'application/json',
+          origin: configuration.baseUrl,
+        },
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(anonymousGatewayResponse.status).toBe(401);
+  expect(headerValue(anonymousGatewayResponse.headers, 'www-authenticate')).toMatch(/^Bearer/u);
+  const anonymousModulesResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/shell/composition`, {
+        headers: { origin: configuration.baseUrl },
+      }),
+    ),
+  );
+  expect(anonymousModulesResponse.status).toBe(401);
+  expect(headerValue(anonymousModulesResponse.headers, 'www-authenticate')).toMatch(/^Bearer/u);
+  // The frame (admitted to members by the baseline) reads the Shell session only: an OAuth connection's bearer
+  // token or an API key is no session (`enableSessionForAPIKeys: false`), so it gets no frame either.
+  const credentialOnlyResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/shell/composition`, {
+        headers: {
+          authorization: 'Bearer connection-access-token-is-not-a-session',
+          origin: configuration.baseUrl,
+          'x-api-key': 'an-api-key-is-not-a-session',
+        },
+      }),
+    ),
+  );
+  expect(credentialOnlyResponse.status).toBe(401);
+  const anonymousPageResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/shell/module-target`, {
+        body: JSON.stringify({
+          compositionRevision: testRevision,
+          entrypointKey: 'testing.pages.page.customers',
+          moduleId: 'testing.pages',
+        }),
+        headers: {
+          'content-type': 'application/json',
+          origin: configuration.baseUrl,
+        },
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(anonymousPageResponse.status).toBe(401);
+  expect(headerValue(anonymousPageResponse.headers, 'www-authenticate')).toMatch(/^Bearer/u);
+  const invalidSignInResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/auth/sign-in`, {
+        body: JSON.stringify({ email, password: 'wrong-password' }),
+        headers: {
+          'content-type': 'application/json',
+          origin: configuration.baseUrl,
+        },
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(invalidSignInResponse.status).toBe(401);
+  expect(headerValue(invalidSignInResponse.headers, 'content-type')).toMatch(/^application\/problem\+json/u);
+  const invalidSignInProblem = yield* Schema.decodeUnknownEffect(ProblemStatusSchema)(
+    yield* Effect.tryPromise(() => invalidSignInResponse.json()),
+  );
+  expect(invalidSignInProblem.status).toBe(401);
+  // Both the direct service and the HTTP route spent an attempt. Even the correct password
+  // cannot mint a session once this login's window is full, regardless of forwarded headers.
+  const loginBudget = eq(
+    staffSignInLimits.subjectDigest,
+    staffSignInDigest(email, Redacted.make(configuration.secret)),
+  );
+  const [budget] = yield* authDatabase.select().from(staffSignInLimits).where(loginBudget);
+  expect(budget?.attempts).toBe(2);
+  yield* authDatabase.update(staffSignInLimits).set({ attempts: 5 }).where(loginBudget);
+  const throttled = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/auth/sign-in`, {
+        body: JSON.stringify({ email: email.toUpperCase(), password }),
+        headers: {
+          'content-type': 'application/json',
+          origin: configuration.baseUrl,
+          'x-forwarded-for': '192.0.2.1',
+        },
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(throttled.status).toBe(429);
+  expect(throttled.headers.get('retry-after')).toBe('60');
+  expect(throttled.headers.get('cache-control')).toBe('no-store');
+  expect(throttled.headers.getSetCookie()).toHaveLength(0);
+  const refusal = yield* Schema.decodeUnknownEffect(ShellRateLimitedProblemSchema)(
+    yield* Effect.tryPromise(() => throttled.json()),
+  );
+  expect(refusal.retryAfterSeconds).toBe(60);
+  expect(yield* authDatabase.select().from(session).where(eq(session.userId, betterAuthUserId))).toHaveLength(0);
+  yield* authDatabase
+    .update(staffSignInLimits)
+    .set({ expiresAt: sql`now()` })
+    .where(loginBudget);
+  const signInResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/auth/sign-in`, {
+        body: JSON.stringify({ email, password }),
+        headers: {
+          'content-type': 'application/json',
+          origin: configuration.baseUrl,
+          'x-forwarded-for': '192.0.2.1',
+        },
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(signInResponse.status).toBe(200);
+  const [afterSuccess] = yield* authDatabase.select().from(staffSignInLimits).where(loginBudget);
+  expect(afterSuccess?.attempts).toBe(0);
+  const [persistedSession] = yield* authDatabase
+    .select({ ipAddress: session.ipAddress })
+    .from(session)
+    .where(eq(session.userId, betterAuthUserId));
+  expect(persistedSession?.ipAddress).toBe('');
+  const signedIn = yield* Schema.decodeUnknownEffect(IdentityResponseSchema)(
+    yield* Effect.tryPromise(() => signInResponse.json()),
+  );
+  const signedInCookies = signInResponse.headers.getSetCookie();
+  expect(signedIn.identity.email).toBe(email);
+  expect(signedIn.identity.principalId).toBe(principalId);
+  expect(signedInCookies.length).toBeGreaterThan(0);
+  const authenticatedHeaders = new Headers({
+    cookie: cookieHeader(signedInCookies),
+    origin: configuration.baseUrl,
+  });
+  const exactPageRequest = (
+    entrypointKey = 'testing.pages.page.customers',
+    compositionRevision = approvedPageCatalog.composition.revision,
+  ) =>
+    new Request(`${configuration.baseUrl}/shell/module-target`, {
+      body: JSON.stringify({
+        compositionRevision,
+        entrypointKey,
+        moduleId: 'testing.pages',
+      }),
+      headers: new Headers({
+        'content-type': 'application/json',
+        cookie: headerValue(authenticatedHeaders, 'cookie'),
+        origin: configuration.baseUrl,
+      }),
+      method: 'POST',
     });
-    yield* Effect.acquireRelease(
-      Effect.void,
-      Effect.fnUntraced(function* integrationEffect4() {
-        yield* Effect.all(
-          handlers.map(
-            Effect.fnUntraced(function* runIntegration5({ dispose }) {
-              return yield* Effect.tryPromise(() => dispose());
+  const current = yield* authentication
+    .currentSession(authenticatedHeaders)
+    .pipe(Effect.provideContext(authenticationContext));
+  assertOptionalField(current.identity, 'tenantId', tenantId);
+  expect(current.identity).toBeDefined();
+  const signedInDocument = yield* authentication
+    .resolveDocumentContext(authenticatedHeaders)
+    .pipe(Effect.provideContext(authenticationContext));
+  expect(signedInDocument.context.state).toBe('authenticated');
+  if (signedInDocument.context.state === 'authenticated') {
+    expect(signedInDocument.context.identity.principalId).toBe(principalId);
+    expect(signedInDocument.context.identity.tenantId).toBe(tenantId);
+  }
+  expect(Result.isSuccess(signedInDocument.tenants)).toBe(true);
+  let moduleResourcePermissionCalls = 0;
+  let providerCalls = 0;
+  let authenticationContextCalls = 0;
+  const observedModuleContexts: { readonly principalId: string; readonly tenantId: string }[] = [];
+  const observedAuthenticationLayer = Layer.succeed(AuthenticationService, {
+    ...authentication,
+    resolveShellContext: (headers) => {
+      authenticationContextCalls += 1;
+      return authentication.resolveShellContext(headers);
+    },
+  });
+  const observedContextAccessLayer = Layer.mergeAll(
+    Layer.succeed(AuthenticationNamespaceRegistry, authenticationNamespaceRegistry),
+    Layer.succeed(ContextAccess, {
+      ...legalEntitySelectionOptions.contextAccess,
+      resources: () => {
+        moduleResourcePermissionCalls += 1;
+        return legalEntitySelectionOptions.contextAccess.resources();
+      },
+    }),
+  );
+  // Scripted per-Principal gate only: session/binding resolution and Module State use the real
+  // owned native DB. This is not a native SpiceDB permission-revocation claim.
+  const fixturePrincipalGate = shellTestGate();
+  const otherPrincipalGate = shellTestGate({ defaultAnswer: 'denied' });
+  const gateFor = (input: GateInput) => {
+    moduleResourcePermissionCalls += 1;
+    observedModuleContexts.push({ principalId: input.scope.principalId, tenantId: input.scope.tenantId });
+    return input.scope.principalId === principalId ? fixturePrincipalGate : otherPrincipalGate;
+  };
+  const observedGate: AccessDecisionService = {
+    ...fixturePrincipalGate,
+    decide: (input) => gateFor(input).decide(input),
+    decideMany: (inputs) => Effect.forEach(inputs, (input) => gateFor(input).decide(input), { concurrency: 1 }),
+  };
+  const unavailableObservedProvider = () => {
+    providerCalls += 1;
+    return Effect.fail(new ShellProviderUnavailableError());
+  };
+  const pageRuntime = makeOwnedShellAuthenticationApiRuntime(
+    observedAuthenticationLayer,
+    makeGatewayIssuerLayer({
+      currentTimeSeconds: Effect.succeed(1_700_000_000),
+      generateJti: Effect.succeed('60000000-0000-4000-8000-000000000009'),
+      loadAdmission: installedAdmission(['testing.one']),
+      loadConfig: parseGatewayIssuerConfig({}),
+    }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+    moduleStateLayer,
+    Effect.succeed(approvedPageCatalog),
+    false,
+    observedContextAccessLayer,
+    {
+      resource: { detail: unavailableObservedProvider, timeline: unavailableObservedProvider },
+      search: { search: unavailableObservedProvider },
+    },
+    undefined,
+    undefined,
+    Layer.succeed(AccessDecisionGate, observedGate),
+  ).createHandler();
+  handlers.push(pageRuntime);
+  const exactPageResponse = yield* Effect.tryPromise(() => pageRuntime.handler(exactPageRequest()));
+  expect(exactPageResponse.status).toBe(200);
+  expect(yield* Effect.tryPromise(() => exactPageResponse.json())).toEqual({
+    appId: 'inventory-stock',
+    componentKey: 'testing.pages.page-customers',
+    compositionRevision: approvedPageCatalog.composition.revision,
+    entrypointKey: 'testing.pages.page.customers',
+    federation: {
+      expose: './PageCustomers',
+      manifest:
+        approvedPageCatalog.composition.modules[0]?.federation.execution === 'browser'
+          ? approvedPageCatalog.composition.modules[0].federation.manifest
+          : undefined,
+      remoteName: 'verticalInventoryStock',
+    },
+    moduleId: 'testing.pages',
+    routeParameters: {},
+    writable: true,
+  });
+  const resolveApprovedTarget = Effect.fn('AuthRuntimeTest.resolveApprovedTarget')(function* resolveApprovedTarget(
+    entrypointKey: string,
+  ) {
+    const response = yield* Effect.tryPromise(() => pageRuntime.handler(exactPageRequest(entrypointKey)));
+    expect(response.status).toBe(200);
+    return yield* Schema.decodeUnknownEffect(ResolvedModuleTargetSchema)(
+      yield* Effect.tryPromise(() => response.json()),
+    );
+  });
+  const approvedTargets = yield* Effect.all([
+    resolveApprovedTarget('testing.pages.page.home'),
+    resolveApprovedTarget('testing.pages.page.customers'),
+  ]);
+  // The production handler supplies the actual approved target identities; controlled import
+  // thunks exercise the real browser scheduler without pretending to execute native remote UI.
+  const scheduler = makeModuleEntrypointLoadScheduler();
+  let physicalLoads = 0;
+  const results = yield* scheduler.settle(
+    approvedTargets.map((target) => ({
+      contract: Schema.Struct({ expose: Schema.Literal(target.federation.expose) }),
+      identity: target,
+      load: () =>
+        Effect.sync(() => {
+          physicalLoads += 1;
+          return { expose: target.federation.expose };
+        }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(ExposedPageFixtureNamespaceSchema))),
+      loadIdentity: moduleEntrypointLoadIdentity(target),
+    })),
+  );
+  expect(physicalLoads).toBe(2);
+  expect(results.map((result) => (result.state === 'ready' ? result.value.expose : result.reason))).toEqual([
+    './PageHome',
+    './PageCustomers',
+  ]);
+  expect(moduleEntrypointLoadIdentity(approvedTargets[0]).result).not.toBe(
+    moduleEntrypointLoadIdentity(approvedTargets[1]).result,
+  );
+  const contextCallsAfterCodeLoad = authenticationContextCalls;
+  // Native DB activation changes must win even after this exact code target was loaded.
+  yield* coreDatabase
+    .update(tenantModuleStates)
+    .set({ state: 'suspended' })
+    .where(and(eq(tenantModuleStates.tenantId, tenantId), eq(tenantModuleStates.moduleKey, 'testing.pages')));
+  const inactiveTarget = yield* Effect.tryPromise(() => pageRuntime.handler(exactPageRequest()));
+  // A suspended page is safely undiscoverable: the target resolver deliberately maps
+  // denied Module State to not_found, distinct from an explicit permission denial below.
+  expect(inactiveTarget.status).toBe(404);
+  const inactiveBody = yield* Effect.tryPromise(() => inactiveTarget.json());
+  yield* Schema.decodeUnknownEffect(ShellTargetNotFoundProblemSchema)(inactiveBody);
+  expect(inactiveBody).not.toHaveProperty('federation');
+  expect(physicalLoads).toBe(2);
+  yield* coreDatabase
+    .update(tenantModuleStates)
+    .set({ state: 'active' })
+    .where(and(eq(tenantModuleStates.tenantId, tenantId), eq(tenantModuleStates.moduleKey, 'testing.pages')));
+  // Only a protected page is asked of the gate; an authenticated-only page stays open to any Principal.
+  const protectedPageRequest = () => exactPageRequest('testing.pages.page.protected');
+  const fixturePrincipalProtected = yield* Effect.tryPromise(() => pageRuntime.handler(protectedPageRequest()));
+  expect(fixturePrincipalProtected.status).toBe(200);
+  // Change the real binding behind the same session; its new Principal gets its own scripted
+  // page permission decision rather than inheriting the earlier Principal's successful resolution.
+  yield* coreDatabase
+    .update(principalAuthBindings)
+    .set({ principalId: changedPrincipalId })
+    .where(eq(principalAuthBindings.principalAuthBindingId, fixtureAuthBindingId));
+  const changedPrincipalTarget = yield* Effect.tryPromise(() => pageRuntime.handler(protectedPageRequest()));
+  expect(changedPrincipalTarget.status).toBe(403);
+  const changedPrincipalBody = yield* Effect.tryPromise(() => changedPrincipalTarget.json());
+  yield* Schema.decodeUnknownEffect(ShellTargetForbiddenProblemSchema)(changedPrincipalBody);
+  expect(changedPrincipalBody).not.toHaveProperty('federation');
+  expect(physicalLoads).toBe(2);
+  expect(observedModuleContexts.at(-1)).toEqual({ principalId: changedPrincipalId, tenantId });
+  yield* coreDatabase
+    .update(principalAuthBindings)
+    .set({ principalId })
+    .where(eq(principalAuthBindings.principalAuthBindingId, fixtureAuthBindingId));
+  const reopenedTarget = yield* resolveApprovedTarget('testing.pages.page.customers');
+  expect(moduleEntrypointLoadIdentity(reopenedTarget)).toEqual(moduleEntrypointLoadIdentity(approvedTargets[1]));
+  expect(authenticationContextCalls).toBeGreaterThan(contextCallsAfterCodeLoad);
+  expect(physicalLoads).toBe(2);
+  const permissionCallsBeforeStaleRequests = moduleResourcePermissionCalls;
+  const staleRevision = 'f'.repeat(64);
+  const staleRef = {
+    compositionRevision: staleRevision,
+    moduleId: 'testing.pages',
+    resourceId: fixtureLegalEntityId,
+    resourceType: 'testing.pages.customer',
+  };
+  const staleRequests = [
+    new Request(`${configuration.baseUrl}/shell/composition?compositionRevision=${staleRevision}`, {
+      headers: authenticatedHeaders,
+    }),
+    ...[
+      {
+        path: '/shell/module-target',
+        payload: { compositionRevision: staleRevision, moduleId: 'testing.pages' },
+      },
+      { path: '/shell/search', payload: { compositionRevision: staleRevision, query: 'customer' } },
+      { path: '/shell/resource', payload: staleRef },
+      { path: '/shell/resource/media-attachment', payload: staleRef },
+    ].map(
+      ({ path: requestPath, payload }) =>
+        new Request(`${configuration.baseUrl}${requestPath}`, {
+          body: JSON.stringify(payload),
+          headers: new Headers({
+            'content-type': 'application/json',
+            cookie: headerValue(authenticatedHeaders, 'cookie'),
+            origin: configuration.baseUrl,
+          }),
+          method: 'POST',
+        }),
+    ),
+  ];
+  for (const staleRequest of staleRequests) {
+    const staleResponse = yield* Effect.tryPromise(() => pageRuntime.handler(staleRequest));
+    expect(staleResponse.status).toBe(409);
+    expect(
+      (yield* Schema.decodeUnknownEffect(ProblemStatusSchema)(yield* Effect.tryPromise(() => staleResponse.json())))
+        .status,
+    ).toBe(409);
+  }
+  expect(moduleResourcePermissionCalls).toBe(permissionCallsBeforeStaleRequests);
+  expect(providerCalls).toBe(0);
+  const contextCallsBeforeStaleGatewayRequests = authenticationContextCalls;
+  for (const gatewayPath of ['/auth/gateway-context', '/auth/api-key/gateway-context']) {
+    const staleGatewayResponse = yield* Effect.tryPromise(() =>
+      pageRuntime.handler(
+        new Request(`${configuration.baseUrl}${gatewayPath}`, {
+          body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: staleRevision }),
+          headers: new Headers({
+            'content-type': 'application/json',
+            cookie: headerValue(authenticatedHeaders, 'cookie'),
+            origin: configuration.baseUrl,
+            'x-api-key': 'must-not-be-verified-for-an-obsolete-release',
+          }),
+          method: 'POST',
+        }),
+      ),
+    );
+    expect(staleGatewayResponse.status).toBe(409);
+    expect(yield* Effect.tryPromise(() => staleGatewayResponse.json())).toMatchObject({
+      reloadRequired: true,
+      status: 409,
+    });
+  }
+  expect(authenticationContextCalls).toBe(contextCallsBeforeStaleGatewayRequests);
+  expect(moduleResourcePermissionCalls).toBe(permissionCallsBeforeStaleRequests);
+  expect(providerCalls).toBe(0);
+  const missingPageResponse = yield* Effect.tryPromise(() =>
+    pageRuntime.handler(exactPageRequest('testing.pages.page.missing')),
+  );
+  expect(missingPageResponse.status).toBe(404);
+  const authenticatedContext = yield* authentication
+    .resolveShellContext(authenticatedHeaders)
+    .pipe(Effect.provideContext(authenticationContext));
+  expect(authenticatedContext.state).toBe('authenticated');
+  if (authenticatedContext.state !== 'authenticated') {
+    throw new Error('The exact-page boundary fixture must resolve an authenticated context');
+  }
+  const selectionRequiredRuntime = makeOwnedShellAuthenticationApiRuntime(
+    Layer.succeed(AuthenticationService, {
+      ...authentication,
+      resolveShellContext: () =>
+        Effect.succeed({
+          availableLegalEntities: authenticatedContext.availableLegalEntities,
+          identity: {
+            displayName: authenticatedContext.identity.displayName,
+            email: authenticatedContext.identity.email,
+            principalId: authenticatedContext.identity.principalId,
+            tenantId: authenticatedContext.identity.tenantId,
+          },
+          principal: authenticatedContext.principal,
+          setCookieHeaders: [],
+          state: 'selection_required' as const,
+        }),
+    }),
+    makeGatewayIssuerLayer({
+      currentTimeSeconds: Effect.succeed(1_700_000_000),
+      generateJti: Effect.succeed('60000000-0000-4000-8000-000000000010'),
+      loadAdmission: installedAdmission(['testing.one']),
+      loadConfig: parseGatewayIssuerConfig({}),
+    }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+    moduleStateLayer,
+    installedPageCatalog(),
+    false,
+    contextAccessLayer,
+    undefined,
+    undefined,
+    undefined,
+    shellAccessLayer(),
+  ).createHandler();
+  handlers.push(selectionRequiredRuntime);
+  const selectionRequiredPageResponse = yield* Effect.tryPromise(() =>
+    selectionRequiredRuntime.handler(exactPageRequest()),
+  );
+  expect(selectionRequiredPageResponse.status).toBe(409);
+  expect(
+    (yield* Schema.decodeUnknownEffect(ProblemStatusSchema)(
+      yield* Effect.tryPromise(() => selectionRequiredPageResponse.json()),
+    )).status,
+  ).toBe(409);
+  const deniedPageRuntime = makeOwnedShellAuthenticationApiRuntime(
+    authenticationLayer,
+    makeGatewayIssuerLayer({
+      currentTimeSeconds: Effect.succeed(1_700_000_000),
+      generateJti: Effect.succeed('60000000-0000-4000-8000-000000000011'),
+      loadAdmission: installedAdmission(['testing.one']),
+      loadConfig: parseGatewayIssuerConfig({}),
+    }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+    moduleStateLayer,
+    installedPageCatalog(),
+    false,
+    Layer.mergeAll(
+      Layer.succeed(AuthenticationNamespaceRegistry, authenticationNamespaceRegistry),
+      Layer.succeed(ContextAccess, legalEntitySelectionOptions.contextAccess),
+    ),
+    undefined,
+    undefined,
+    undefined,
+    shellAccessLayer({
+      answers: shellTestAnswers({ 'testing.pages.protected-page.open': 'denied' }),
+      defaultAnswer: 'allowed',
+    }),
+  ).createHandler();
+  handlers.push(deniedPageRuntime);
+  const deniedPageResponse = yield* Effect.tryPromise(() =>
+    deniedPageRuntime.handler(exactPageRequest('testing.pages.page.protected')),
+  );
+  expect(deniedPageResponse.status).toBe(403);
+  expect(
+    (yield* Schema.decodeUnknownEffect(ProblemStatusSchema)(yield* Effect.tryPromise(() => deniedPageResponse.json())))
+      .status,
+  ).toBe(403);
+  // A real explicit promotion changes only this case's owned database after the page stale/denial controls.
+  const replacementSnapshot = yield* installedSnapshot(['testing.one']);
+  expect(replacementSnapshot.composition.revision).toBe(testRevision);
+  yield* isolated.composition.closeAdmission();
+  yield* isolated.composition.drain();
+  yield* isolated.composition.publishReplacement(replacementSnapshot);
+  // Reuse the fixture's one real R1 -> R2 replacement. This R2 deliberately removes
+  // testing.pages, so it must deny the old code target; this is not retained-target
+  // success, a browser reload, or proof of an actual R2 browser remote execution.
+  const replacementCatalog = yield* makeInstalledModuleCatalogLoader(Effect.succeed(replacementSnapshot));
+  const replacementRuntime = makeOwnedShellAuthenticationApiRuntime(
+    observedAuthenticationLayer,
+    makeGatewayIssuerLayer({
+      currentTimeSeconds: Effect.succeed(1_700_000_000),
+      generateJti: Effect.succeed('60000000-0000-4000-8000-000000000012'),
+      loadAdmission: installedAdmission(['testing.one']),
+      loadConfig: parseGatewayIssuerConfig({}),
+    }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+    moduleStateLayer,
+    Effect.succeed(replacementCatalog),
+    false,
+    observedContextAccessLayer,
+    undefined,
+    undefined,
+    undefined,
+    shellAccessLayer(),
+  ).createHandler();
+  handlers.push(replacementRuntime);
+  const oldRevisionTarget = yield* Effect.tryPromise(() => replacementRuntime.handler(exactPageRequest()));
+  expect(oldRevisionTarget.status).toBe(409);
+  const removedTarget = yield* Effect.tryPromise(() =>
+    replacementRuntime.handler(
+      exactPageRequest('testing.pages.page.customers', replacementSnapshot.composition.revision),
+    ),
+  );
+  // The replacement removed this module from the approved catalog entirely. No real target
+  // remains to authorize; explicit selectors and missing paths both resolve as not found.
+  expect(removedTarget.status).toBe(404);
+  const removedBody = yield* Effect.tryPromise(() => removedTarget.json());
+  yield* Schema.decodeUnknownEffect(ShellTargetNotFoundProblemSchema)(removedBody);
+  expect(removedBody).not.toHaveProperty('federation');
+  expect(physicalLoads).toBe(2);
+  const supersededPageResponse = yield* Effect.tryPromise(() => pageRuntime.handler(exactPageRequest()));
+  expect(supersededPageResponse.status).toBe(503);
+  expect(providerCalls).toBe(0);
+  const currentSessionResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/auth/session`, {
+        headers: authenticatedHeaders,
+      }),
+    ),
+  );
+  expect(currentSessionResponse.status).toBe(200);
+  expect(
+    (yield* Schema.decodeUnknownEffect(SessionResponseSchema)(
+      yield* Effect.tryPromise(() => currentSessionResponse.json()),
+    )).identity?.principalId,
+  ).toBe(principalId);
+  const missingIdempotencyResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/auth/identity/api-keys/self`, {
+        body: JSON.stringify({ name: 'must-not-be-created' }),
+        headers: {
+          'content-type': 'application/json',
+          cookie: headerValue(authenticatedHeaders, 'cookie'),
+          origin: configuration.baseUrl,
+        },
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(missingIdempotencyResponse.status).toBe(428);
+  const deniedIdentityAdministrationRuntime = makeOwnedShellAuthenticationApiRuntime(
+    authenticationLayer,
+    makeGatewayIssuerLayer({
+      currentTimeSeconds: Effect.succeed(1_700_000_000),
+      generateJti: Effect.succeed('60000000-0000-4000-8000-000000000002'),
+      loadAdmission: installedAdmission(['testing.one']),
+      loadConfig: parseGatewayIssuerConfig({}),
+    }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+    moduleStateLayer,
+    installedCatalog(['testing.one']),
+    false,
+    Layer.mergeAll(
+      Layer.succeed(AuthenticationNamespaceRegistry, authenticationNamespaceRegistry),
+      Layer.succeed(ContextAccess, nonAdministratorContextAccess),
+    ),
+    undefined,
+    undefined,
+    undefined,
+    shellAccessLayer({
+      answers: shellTestAnswers({ 'core.identity.principal.create-non-human': 'denied' }),
+      defaultAnswer: 'allowed',
+    }),
+  ).createHandler();
+  handlers.push(deniedIdentityAdministrationRuntime);
+  const deniedIdentityAdministrationResponse = yield* Effect.tryPromise(() =>
+    deniedIdentityAdministrationRuntime.handler(
+      new Request(`${configuration.baseUrl}/auth/identity/principals`, {
+        body: JSON.stringify({
+          displayName: 'Denied managed identity',
+          kind: 'service',
+        }),
+        headers: {
+          'content-type': 'application/json',
+          cookie: headerValue(authenticatedHeaders, 'cookie'),
+          'idempotency-key': 'denied-managed-identity',
+          origin: configuration.baseUrl,
+        },
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(deniedIdentityAdministrationResponse.status).toBe(403);
+  const [deniedIdentityInvocation] = yield* coreDatabase
+    .select({
+      actionInvocationId: actionInvocations.actionInvocationId,
+      status: actionInvocations.status,
+    })
+    .from(actionInvocations)
+    .where(eq(actionInvocations.idempotencyKey, 'denied-managed-identity'))
+    .limit(1);
+  assertOptionalField(deniedIdentityInvocation, 'status', 'rejected');
+  if (deniedIdentityInvocation === undefined) {
+    throw new Error('The denied identity Action did not persist its invocation');
+  }
+  const [deniedIdentityAudit] = yield* coreDatabase
+    .select({
+      eventType: auditEvents.eventType,
+      outcomeCode: auditEvents.outcomeCode,
+    })
+    .from(auditEvents)
+    .where(eq(auditEvents.actionInvocationId, deniedIdentityInvocation.actionInvocationId))
+    .limit(1);
+  expect(deniedIdentityAudit).toEqual({
+    eventType: 'action.rejected',
+    outcomeCode: 'spicedb_permission_denied',
+  });
+  const activeModulesResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/shell/composition`, {
+        headers: authenticatedHeaders,
+      }),
+    ),
+  );
+  // This is the production Shell wiring and its real dynamically created Core Read, not a ReadRuntime double.
+  expect(activeModulesResponse.status).toBe(200);
+  expect(yield* Effect.tryPromise(() => activeModulesResponse.json())).toEqual({
+    compositionRevision: testRevision,
+    deniedAppIds: [],
+    gatewayAudiences: ['inventory-stock'],
+    homeComponents: [],
+    integrationComponents: [],
+    navigation: [],
+    search: true,
+    state: 'available',
+    unavailableDeployments: [],
+  });
+  const [compositionEvidence] = yield* coreDatabase
+    .select({
+      authBindingId: dataAccessEvents.authBindingId,
+      evidencePayloadJson: dataAccessEvents.evidencePayloadJson,
+      outcome: dataAccessEvents.outcome,
+      outcomeCode: dataAccessEvents.outcomeCode,
+      queryHash: dataAccessEvents.queryHash,
+      resultCount: dataAccessEvents.resultCount,
+      servingModuleKey: dataAccessEvents.servingModuleKey,
+    })
+    .from(dataAccessEvents)
+    .where(
+      and(
+        eq(dataAccessEvents.tenantId, tenantId),
+        eq(dataAccessEvents.evidencePolicyKey, 'core.shell.composition.evidence.v1'),
+      ),
+    );
+  expect(compositionEvidence).toEqual({
+    authBindingId: fixtureAuthBindingId,
+    evidencePayloadJson: null,
+    outcome: 'allowed',
+    outcomeCode: 'read_allowed',
+    queryHash: null,
+    resultCount: 0,
+    servingModuleKey: 'core.shell',
+  });
+  const refreshingRuntime = makeOwnedShellAuthenticationApiRuntime(
+    Layer.succeed(AuthenticationService, {
+      ...authentication,
+      currentSession: () =>
+        Effect.succeed({
+          identity: current.identity,
+          setCookieHeaders: ['refreshed-session=value; Path=/; HttpOnly'],
+        }),
+      resolveShellContext: () =>
+        current.identity === null
+          ? Effect.succeed({
+              setCookieHeaders: ['refreshed-session=value; Path=/; HttpOnly'],
+              state: 'anonymous' as const,
+            })
+          : Effect.succeed({
+              availableLegalEntities: [
+                {
+                  legalEntityId: fixtureLegalEntityId,
+                  legalName: 'Fixture legal entity',
+                },
+              ],
+              identity: {
+                ...current.identity,
+                legalEntityId: fixtureLegalEntityId,
+                legalName: 'Fixture legal entity',
+              },
+              principal: Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+                authBindingId: '45000000-0000-4000-8000-000000000001',
+                authContextRef: 'better-auth-session:45000000-0000-4000-8000-000000000001',
+                authenticationNamespaceId: staffAuthenticationNamespaceId,
+                authMethod: 'session',
+                legalEntityId: fixtureLegalEntityId,
+                principalId: current.identity.principalId,
+                tenantId: current.identity.tenantId,
+              }),
+              setCookieHeaders: ['refreshed-session=value; Path=/; HttpOnly'],
+              state: 'authenticated' as const,
             }),
-          ),
-        );
-        yield* Effect.tryPromise(() => rm(generatedFixtureRoot, { force: true, recursive: true }));
-        yield* cleanup();
-      }, Effect.orDie),
-    );
-    yield* cleanup();
-    const betterAuthUserId = yield* authentication.createFixtureUser(email, 'Runtime fixture', password);
-    yield* coreDatabase.insert(tenants).values({
-      defaultLocale: 'en',
-      name: 'Authentication runtime tenant',
-      slug: 'authentication-runtime-tenant',
-      status: 'active',
-      tenantId,
-    });
-    yield* coreDatabase.insert(tenants).values({
-      defaultLocale: 'en',
-      name: 'Foreign authentication runtime tenant',
-      slug: 'foreign-authentication-runtime-tenant',
-      status: 'active',
-      tenantId: foreignTenantId,
-    });
-    yield* coreDatabase.insert(principals).values({
-      displayName: 'Runtime fixture',
-      kind: 'human',
-      principalId,
-      status: 'active',
-      tenantId,
-    });
-    yield* coreDatabase.insert(principals).values({
-      displayName: 'Changed current principal without module permission',
-      kind: 'human',
-      principalId: changedPrincipalId,
-      status: 'active',
-      tenantId,
-    });
-    yield* coreDatabase.insert(legalEntities).values({
+    }),
+    makeGatewayIssuerLayer({
+      currentTimeSeconds: Effect.succeed(1_700_000_000),
+      generateJti: Effect.succeed('60000000-0000-4000-8000-000000000001'),
+      loadAdmission: installedAdmission(['testing.one']),
+      loadConfig: parseGatewayIssuerConfig({}),
+    }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+    moduleStateLayer,
+    installedCatalog(['testing.one']),
+    false,
+    contextAccessLayer,
+    undefined,
+    undefined,
+    undefined,
+    shellAccessLayer(),
+  ).createHandler();
+  handlers.push(refreshingRuntime);
+  const refreshedModulesResponse = yield* Effect.tryPromise(() =>
+    refreshingRuntime.handler(new Request(`${configuration.baseUrl}/shell/composition`)),
+  );
+  expect(refreshedModulesResponse.status).toBe(200);
+  expect(
+    refreshedModulesResponse.headers.getSetCookie().some((header) => header.startsWith('refreshed-session=value')),
+  ).toBe(true);
+  const unavailableModuleStates = {
+    getTenantModuleStates: () =>
+      Effect.fail(
+        new TenantModuleStateReadUnavailableError({
+          code: 'tenant_module_state_read_unavailable',
+          reason: `secret SQL failure for ${tenantId}`,
+        }),
+      ),
+    listActiveTenantModules: () =>
+      Effect.fail(
+        new TenantModuleStateReadUnavailableError({
+          code: 'tenant_module_state_read_unavailable',
+          reason: `secret SQL failure for ${tenantId}`,
+        }),
+      ),
+    listTenantModuleStates: () =>
+      Effect.fail(
+        new TenantModuleStateReadUnavailableError({
+          code: 'tenant_module_state_read_unavailable',
+          reason: `secret SQL failure for ${tenantId}`,
+        }),
+      ),
+  };
+  const unavailableModulesHandler = makeOwnedShellAuthenticationApiRuntime(
+    authenticationLayer,
+    makeGatewayIssuerLayer({
+      currentTimeSeconds: Effect.succeed(1_700_000_000),
+      generateJti: Effect.succeed('60000000-0000-4000-8000-000000000001'),
+      loadAdmission: installedAdmission(['testing.one']),
+      loadConfig: parseGatewayIssuerConfig({}),
+    }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+    Layer.succeed(TenantModuleStateService, unavailableModuleStates),
+    installedPageCatalog(),
+    false,
+    contextAccessLayer,
+    undefined,
+    () => unavailableModuleStates,
+    undefined,
+    shellAccessLayer(),
+  ).createHandler();
+  handlers.push(unavailableModulesHandler);
+  const unavailableModulesResponse = yield* Effect.tryPromise(() =>
+    unavailableModulesHandler.handler(
+      new Request(`${configuration.baseUrl}/shell/composition`, {
+        headers: authenticatedHeaders,
+      }),
+    ),
+  );
+  expect(unavailableModulesResponse.status).toBe(503);
+  const unavailableModulesProblem = yield* Effect.tryPromise(() => unavailableModulesResponse.text());
+  expect(unavailableModulesProblem).not.toMatch(/SQL|30000000|40000000/u);
+  const unavailablePageResponse = yield* Effect.tryPromise(() => unavailableModulesHandler.handler(exactPageRequest()));
+  expect(unavailablePageResponse.status).toBe(503);
+  expect(
+    (yield* Schema.decodeUnknownEffect(ProblemStatusSchema)(
+      yield* Effect.tryPromise(() => unavailablePageResponse.json()),
+    )).status,
+  ).toBe(503);
+  const unavailableGatewayResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/auth/gateway-context`, {
+        body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: testRevision }),
+        headers: new Headers({
+          'content-type': 'application/json',
+          cookie: cookieHeader(signedInCookies),
+          origin: configuration.baseUrl,
+        }),
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(unavailableGatewayResponse.status).toBe(503);
+  expect(headerValue(unavailableGatewayResponse.headers, 'content-type')).toMatch(/application\/problem\+json/u);
+  expect(
+    (yield* Schema.decodeUnknownEffect(RetryableProblemSchema)(
+      yield* Effect.tryPromise(() => unavailableGatewayResponse.json()),
+    )).retryable,
+  ).toBe(true);
+  const pair = yield* Effect.tryPromise(() => generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }));
+  const privateJwk = yield* Effect.tryPromise(() => exportJWK(pair.privateKey));
+  const publicJwk = yield* Effect.tryPromise(() => exportJWK(pair.publicKey));
+  const issuerDependencies: GatewayIssuerLayerOptions = {
+    currentTimeSeconds: Effect.succeed(1_700_000_000),
+    generateJti: Effect.succeed('60000000-0000-4000-8000-000000000001'),
+    loadAdmission: installedAdmission(['testing.one']),
+    loadConfig: Effect.succeed({
+      issuer: 'https://shell.example.test',
+      privateJwk: {
+        alg: 'EdDSA',
+        crv: 'Ed25519',
+        d: optionalText(privateJwk.d),
+        kid: 'integration-current',
+        kty: 'OKP',
+        use: 'sig',
+        x: optionalText(privateJwk.x),
+      },
+    }),
+  };
+  const issuingHandler = makeOwnedShellAuthenticationApiRuntime(
+    authenticationLayer,
+    makeGatewayIssuerLayer(issuerDependencies).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+    moduleStateLayer,
+    installedCatalog(['testing.one']),
+    false,
+    contextAccessLayer,
+    undefined,
+    undefined,
+    undefined,
+    shellAccessLayer(),
+  ).createHandler();
+  handlers.push(issuingHandler);
+  const assertionResponse = yield* Effect.tryPromise(() =>
+    issuingHandler.handler(
+      new Request(`${configuration.baseUrl}/auth/gateway-context`, {
+        body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: testRevision }),
+        headers: new Headers({
+          'content-type': 'application/json',
+          cookie: cookieHeader(signedInCookies),
+          origin: configuration.baseUrl,
+        }),
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(assertionResponse.status, yield* Effect.tryPromise(() => assertionResponse.clone().text())).toBe(200);
+  const { principal: verifiedPrincipal, token: assertionToken } = yield* verifiedGatewayAssertion(
+    assertionResponse,
+    pair.publicKey,
+    testRevision,
+  );
+  expect(verifiedPrincipal.authBindingId).toBe(fixtureAuthBindingId);
+  expect(optionalText(verifiedPrincipal.authContextRef)).toMatch(/^better-auth-session:/u);
+  expect(verifiedPrincipal.authMethod).toBe('session');
+  expect(verifiedPrincipal.legalEntityId).toBe(fixtureLegalEntityId);
+  expect(verifiedPrincipal.principalId).toBe(principalId);
+  expect(verifiedPrincipal.tenantId).toBe(tenantId);
+  yield* Effect.tryPromise(() =>
+    mkdir(path.join(generatedFixtureRoot, 'node_modules', '@app'), {
+      recursive: true,
+    }),
+  );
+  yield* Effect.tryPromise(() =>
+    symlink(
+      path.join(appRoot, 'packages/core-runtime'),
+      path.join(generatedFixtureRoot, 'node_modules/@app/core-runtime'),
+      'dir',
+    ),
+  );
+  yield* Effect.tryPromise(() =>
+    symlink(
+      path.join(appRoot, 'packages/shared-contracts'),
+      path.join(generatedFixtureRoot, 'node_modules/@app/shared-contracts'),
+      'dir',
+    ),
+  );
+  yield* Effect.tryPromise(() =>
+    symlink(
+      path.join(appRoot, 'packages/gateway-principal-verifier'),
+      path.join(generatedFixtureRoot, 'node_modules/@app/gateway-principal-verifier'),
+      'dir',
+    ),
+  );
+  yield* Effect.tryPromise(() =>
+    symlink(path.join(appRoot, 'node_modules/effect'), path.join(generatedFixtureRoot, 'node_modules/effect'), 'dir'),
+  );
+  yield* Effect.tryPromise(() =>
+    symlink(
+      path.join(appRoot, 'apps/shell-super-app/node_modules/jose'),
+      path.join(generatedFixtureRoot, 'node_modules/jose'),
+      'dir',
+    ),
+  );
+  yield* Effect.tryPromise(() => mkdir(path.join(generatedFixtureRoot, 'api', 'auth'), { recursive: true }));
+  yield* Effect.tryPromise(() => mkdir(path.join(generatedFixtureRoot, 'shared'), { recursive: true }));
+  yield* Effect.tryPromise(() =>
+    writeFile(
+      path.join(generatedFixtureRoot, 'shared/ultramodern-build.ts'),
+      "export const ultramodernApiMarker = { appId: 'inventory-stock', buildMarker: 'integration-build' } as const;\n",
+      'utf-8',
+    ),
+  );
+  const generatedVerifierPath = path.join(generatedFixtureRoot, 'api', 'auth', 'action-principal.ts');
+  yield* Effect.tryPromise(() =>
+    writeFile(generatedVerifierPath, renderActionPrincipalServer({ appId: 'inventory-stock' }), 'utf-8'),
+  );
+  const generatedVerifier = yield* Effect.tryPromise(() => import(pathToFileURL(generatedVerifierPath).href));
+  type GeneratedVerifier = (
+    authorization: string,
+    options: {
+      readonly currentTimeSeconds: Effect.Effect<number>;
+      readonly environment: Readonly<Record<string, string>>;
+      readonly redemption: {
+        readonly consume: () => Effect.Effect<void>;
+      };
+    },
+  ) => Effect.Effect<typeof TrustedPrincipalContextSchema.Type, ActionPrincipalError>;
+  const verifyActionPrincipal = yield* Schema.decodeUnknownEffect(
+    Schema.declare<GeneratedVerifier>((value): value is GeneratedVerifier => Predicate.isFunction(value)),
+  )(generatedVerifier.verifyActionPrincipal);
+  expect(Predicate.isFunction(verifyActionPrincipal)).toBe(true);
+  const generatedPrincipal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(
+    yield* verifyActionPrincipal(`Bearer ${assertionToken}`, {
+      currentTimeSeconds: Effect.succeed(1_700_000_001),
+      environment: {
+        ONTOS_GATEWAY_ISSUER: 'https://shell.example.test',
+        ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
+          keys: [
+            {
+              ...publicJwk,
+              alg: 'EdDSA',
+              kid: 'integration-current',
+              use: 'sig',
+            },
+          ],
+        }),
+      },
+      redemption: { consume: () => Effect.void },
+    }).pipe(
+      Effect.provideService(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(installedSnapshot(['testing.one'])),
+      ),
+    ),
+  );
+  expect(generatedPrincipal.authBindingId).toBe(fixtureAuthBindingId);
+  expect(optionalText(generatedPrincipal.authContextRef)).toMatch(/^better-auth-session:/u);
+  expect(generatedPrincipal.authMethod).toBe('session');
+  expect(generatedPrincipal.legalEntityId).toBe(fixtureLegalEntityId);
+  expect(generatedPrincipal.principalId).toBe(principalId);
+  expect(generatedPrincipal.tenantId).toBe(tenantId);
+  const databaseConnections = isolated.connections;
+  const scopeGrantAdminClient = yield* makeTestPgClient(databaseConnections.admin.connectionString);
+  const sourceIdentities = yield* loadDatabaseIdentityConnections({
+    enrollment: SHELL_DATABASE_IDENTITY_ENROLLMENT,
+    envPath: '/dev/null',
+  });
+  const sourceIssuer = sourceIdentities.runtime[SHELL_GATEWAY_ISSUER_IDENTITY.id];
+  if (sourceIssuer === undefined) {
+    return yield* Effect.die('Enrolled Shell database identity is missing');
+  }
+  const sourceShared = sourceIdentities.runtime[SHARED_RUNTIME_IDENTITY.id];
+  if (sourceShared === undefined) {
+    return yield* Effect.die('Enrolled shared runtime identity is missing');
+  }
+  const issuerAddress = new URL(sourceIssuer.connectionString);
+  expect(sourceIssuer.host).toBe(isolated.connections.runtime.host);
+  expect(sourceIssuer.port).toBe(isolated.connections.runtime.port);
+  expect(sourceIssuer.database).toBe(sourceShared.database);
+  expect(sourceIssuer.user).toBe(SHELL_GATEWAY_ISSUER_IDENTITY.role);
+  expect(issuerAddress.search).toBe('');
+  expect(issuerAddress.hash).toBe('');
+  issuerAddress.pathname = `/${isolated.connections.runtime.database}`;
+  const ownedIssuer = yield* loadDatabaseConnectionPair({
+    environment: {
+      DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
+      SHELL_GATEWAY_ISSUER_DATABASE_URL: issuerAddress.href,
+    },
+    envPath: '/dev/null',
+    identity: SHELL_GATEWAY_ISSUER_IDENTITY,
+  });
+  const scopeGrantIssuerClient = yield* makeTestPgClient(ownedIssuer.runtime.connectionString);
+  // The grant function checks expiry against the database clock, so the issuer reads the same clock.
+  const databaseNowSeconds = scopeGrantAdminClient<{
+    readonly now: number;
+  }>`select floor(extract(epoch from clock_timestamp()))::int as now`.pipe(
+    Effect.map(([row]) => row?.now ?? 0),
+    Effect.orDie,
+  );
+  const partyRegistryIssuingHandler = makeOwnedShellAuthenticationApiRuntime(
+    authenticationLayer,
+    makeGatewayIssuerLayer({
+      ...issuerDependencies,
+      currentTimeSeconds: databaseNowSeconds,
+      generateJti: Effect.sync(() => randomUUID()),
+      loadAdmission: Effect.succeed({
+        audiences: new Map([['party-registry', 'integration-build']]),
+        revision: testRevision,
+      }),
+    }).pipe(
+      Layer.provide(
+        scopeGrantRegistrarLayer(
+          makeGatewayScopeGrantRegistrar(scopeGrantIssuerClient, SHELL_DATABASE_IDENTITY_ENROLLMENT),
+        ),
+      ),
+    ),
+    moduleStateLayer,
+    installedCatalog(['testing.one']),
+    false,
+    contextAccessLayer,
+    undefined,
+    undefined,
+    undefined,
+    shellAccessLayer(),
+  ).createHandler();
+  handlers.push(partyRegistryIssuingHandler);
+  const partyRegistryAssertionResponse = yield* Effect.tryPromise(() =>
+    partyRegistryIssuingHandler.handler(
+      new Request(`${configuration.baseUrl}/auth/gateway-context`, {
+        body: JSON.stringify({ audience: 'party-registry', compositionRevision: testRevision }),
+        headers: new Headers({
+          'content-type': 'application/json',
+          cookie: cookieHeader(signedInCookies),
+          origin: configuration.baseUrl,
+        }),
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(
+    partyRegistryAssertionResponse.status,
+    yield* Effect.tryPromise(() => partyRegistryAssertionResponse.clone().text()),
+  ).toBe(200);
+  const partyRegistryAssertion = yield* Schema.decodeUnknownEffect(TokenResponseSchema)(
+    yield* Effect.tryPromise(() => partyRegistryAssertionResponse.json()),
+  );
+  const partyRegistryClaims = yield* Effect.tryPromise(() =>
+    jwtVerify(partyRegistryAssertion.token, pair.publicKey, {
+      algorithms: ['EdDSA'],
+      audience: 'party-registry',
+      issuer: 'https://shell.example.test',
+    }),
+  );
+  yield* Effect.acquireRelease(Effect.void, () =>
+    scopeGrantAdminClient`delete from trust.gateway_scope_grants where assertion_digest = sha256(convert_to(${partyRegistryAssertion.token}, 'UTF8'))`.pipe(
+      Effect.orDie,
+    ),
+  );
+  const scopeGrantRows = yield* scopeGrantAdminClient<{
+    readonly audience: string;
+    readonly expiresAt: number;
+    readonly jti: string;
+    readonly legalEntityId: string | null;
+    readonly principalId: string;
+    readonly registeredBy: string;
+    readonly tenantId: string;
+  }>`select audience, jti::text as jti, principal_id::text as "principalId", tenant_id::text as "tenantId", legal_entity_id::text as "legalEntityId", extract(epoch from expires_at)::bigint::int as "expiresAt", registered_by as "registeredBy" from trust.gateway_scope_grants where assertion_digest = sha256(convert_to(${partyRegistryAssertion.token}, 'UTF8'))`;
+  expect(scopeGrantRows).toEqual([
+    {
+      audience: 'party-registry',
+      expiresAt: partyRegistryClaims.payload.exp,
+      jti: partyRegistryClaims.payload.jti,
       legalEntityId: fixtureLegalEntityId,
-      legalName: 'Fixture legal entity',
-      registrationCountry: 'CZ',
-      registrationNumber: 'AUTH-RUNTIME-1',
-      status: 'active',
-      tenantId,
-    });
-    // A provisioned tenant has its access scopes, each with a Ready fence, as bootstrap writes them: a
-    // prepared Action authority pins its decision to those revisions and is unavailable without them.
-    const fixtureAccessScopes = bootstrapScopesOf(TenantIdSchema.make(tenantId), [
-      LegalEntityIdSchema.make(fixtureLegalEntityId),
-    ]);
-    yield* coreDatabase.insert(accessScopes).values(
-      fixtureAccessScopes.map((entry) => ({
-        legalEntityId: Predicate.isTagged(entry, 'LegalEntity') ? entry.legalEntityId : null,
-        scopeId: entry.scopeId,
-        tenantContextId: Predicate.isTagged(entry, 'TenantContext') ? tenantId : null,
-        tenantId,
-      })),
-    );
-    yield* coreDatabase.insert(accessScopeFences).values(
-      fixtureAccessScopes.map(({ scopeId }) => ({
-        owningOperationId: null,
-        revision: 1,
-        scopeId,
-        state: 'Ready' as const,
-        tenantId,
-      })),
-    );
-    yield* coreDatabase.insert(principalAuthBindings).values({
-      authenticationNamespaceId: staffAuthenticationNamespaceId,
-      principalAuthBindingId: fixtureAuthBindingId,
       principalId,
+      registeredBy: 'shell_gateway_issuer',
+      tenantId,
+    },
+  ]);
+  const invalidAudienceResponse = yield* Effect.tryPromise(() =>
+    issuingHandler.handler(
+      new Request(`${configuration.baseUrl}/auth/gateway-context`, {
+        body: JSON.stringify({ audience: 'billing', compositionRevision: testRevision }),
+        headers: new Headers({
+          'content-type': 'application/json',
+          cookie: cookieHeader(signedInCookies),
+          origin: configuration.baseUrl,
+        }),
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(invalidAudienceResponse.status).toBe(400);
+  const defectHandler = makeOwnedShellAuthenticationApiRuntime(
+    authenticationLayer,
+    makeGatewayIssuerLayer({
+      ...issuerDependencies,
+      generateJti: Effect.die(new Error('deliberate gateway test defect')),
+    }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+    moduleStateLayer,
+    installedCatalog(['testing.one']),
+    false,
+    contextAccessLayer,
+    undefined,
+    undefined,
+    undefined,
+    shellAccessLayer(),
+  ).createHandler();
+  handlers.push(defectHandler);
+  const defectResponse = yield* Effect.tryPromise(() =>
+    defectHandler.handler(
+      new Request(`${configuration.baseUrl}/auth/gateway-context`, {
+        body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: testRevision }),
+        headers: new Headers({
+          'content-type': 'application/json',
+          cookie: cookieHeader(signedInCookies),
+          origin: configuration.baseUrl,
+          'x-correlation-id': 'integration-correlation-id',
+        }),
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(defectResponse.status).toBe(500);
+  expect(headerValue(defectResponse.headers, 'content-type')).toMatch(/application\/problem\+json/u);
+  const defectProblem = yield* Schema.decodeUnknownEffect(DefectProblemSchema)(
+    yield* Effect.tryPromise(() => defectResponse.json()),
+  );
+  expect(JSON.stringify(defectProblem)).not.toMatch(/deliberate gateway test defect/u);
+  const stillAuthenticated = yield* authentication
+    .currentSession(authenticatedHeaders)
+    .pipe(Effect.provideContext(authenticationContext));
+  assertOptionalField(stillAuthenticated.identity, 'principalId', principalId);
+  yield* coreDatabase
+    .update(principalAuthBindings)
+    .set({
+      revokedAt: new Date('2026-09-01T00:00:00.000Z'),
+      status: 'revoked',
+    })
+    .where(eq(principalAuthBindings.providerSubjectId, betterAuthUserId));
+  yield* assertSessionForbidden(
+    authentication.currentSession(authenticatedHeaders).pipe(Effect.provideContext(authenticationContext)),
+  );
+  yield* assertSessionForbidden(
+    authentication.resolveDocumentContext(authenticatedHeaders).pipe(Effect.provideContext(authenticationContext)),
+  );
+  const forbiddenModulesResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/shell/composition`, {
+        headers: authenticatedHeaders,
+      }),
+    ),
+  );
+  expect(forbiddenModulesResponse.status).toBe(401);
+  expect(headerValue(forbiddenModulesResponse.headers, 'www-authenticate')).toMatch(/^Bearer/u);
+  expect(yield* Effect.tryPromise(() => forbiddenModulesResponse.text())).not.toMatch(/30000000|40000000/u);
+  yield* coreDatabase
+    .update(principalAuthBindings)
+    .set({ revokedAt: null, status: 'active' })
+    .where(eq(principalAuthBindings.providerSubjectId, betterAuthUserId));
+  const signOutResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/auth/sign-out`, {
+        headers: authenticatedHeaders,
+        method: 'POST',
+      }),
+    ),
+  );
+  expect(signOutResponse.status).toBe(200);
+  const signedOutCookies = signOutResponse.headers.getSetCookie();
+  expect(signedOutCookies.length).toBeGreaterThanOrEqual(3);
+  expect(signedOutCookies.every((header) => !header.includes(password))).toBe(true);
+  const anonymous = yield* authentication
+    .currentSession(
+      new Headers({
+        cookie: cookieHeader(signedOutCookies),
+        origin: configuration.baseUrl,
+      }),
+    )
+    .pipe(Effect.provideContext(authenticationContext));
+  expect(anonymous.identity).toBeNull();
+  const signedOutDocument = yield* authentication
+    .resolveDocumentContext(
+      new Headers({
+        cookie: cookieHeader(signedOutCookies),
+        origin: configuration.baseUrl,
+      }),
+    )
+    .pipe(Effect.provideContext(authenticationContext));
+  expect(signedOutDocument.context.state).toBe('anonymous');
+  expect(Result.isFailure(signedOutDocument.tenants)).toBe(true);
+  const expiredModulesResponse = yield* Effect.tryPromise(() =>
+    unavailableHandler.handler(
+      new Request(`${configuration.baseUrl}/shell/composition`, {
+        headers: authenticatedHeaders,
+      }),
+    ),
+  );
+  expect(expiredModulesResponse.status).toBe(401);
+  expect(yield* Effect.tryPromise(() => expiredModulesResponse.text())).not.toMatch(/30000000|40000000/u);
+  return yield* Effect.void;
+});
+
+const multiTenantAuthentication = Effect.gen(function* runIntegration6() {
+  const multiEmail = 'better-auth-multi-tenant@example.test';
+  const firstTenantId = '31000000-0000-4000-8000-000000000001';
+  const secondTenantId = '31000000-0000-4000-8000-000000000002';
+  const firstPrincipalId = '41000000-0000-4000-8000-000000000001';
+  const secondPrincipalId = '41000000-0000-4000-8000-000000000002';
+  const firstLegalEntityId = '36000000-0000-4000-8000-000000000001';
+  const secondLegalEntityId = '36000000-0000-4000-8000-000000000002';
+  const fallbackLegalEntityId = '36000000-0000-4000-8000-000000000003';
+  const firstAuthBindingId = '46000000-0000-4000-8000-000000000001';
+  const secondAuthBindingId = '46000000-0000-4000-8000-000000000002';
+  const legalEntityByTenant = new Map([
+    [firstTenantId, { legalEntityId: firstLegalEntityId, legalName: 'First legal entity' }],
+    [
+      secondTenantId,
+      {
+        legalEntityId: secondLegalEntityId,
+        legalName: 'Second legal entity',
+      },
+    ],
+  ]);
+  const multiLegalEntitySelectionOptions = {
+    contextAccess: legalEntitySelectionOptions.contextAccess,
+    legalEntityContext: {
+      listActiveForTenant: (selectedTenantId: string) =>
+        Effect.succeed(legalEntityByTenant.get(selectedTenantId)).pipe(
+          Effect.map((selected) => (selected === undefined ? [] : [selected])),
+        ),
+      validateSelection: (selectedTenantId: string, legalEntityId: string) => {
+        const selected = legalEntityByTenant.get(selectedTenantId);
+        return selected?.legalEntityId === legalEntityId
+          ? Effect.succeed(selected)
+          : Effect.die('missing multi-tenant fixture legal entity');
+      },
+    },
+  } as const;
+  const multiContextAccessLayer = Layer.mergeAll(
+    Layer.succeed(AuthenticationNamespaceRegistry, authenticationNamespaceRegistry),
+    Layer.succeed(ContextAccess, multiLegalEntitySelectionOptions.contextAccess),
+  );
+  /** The multi-tenant fixture's own gate: every company of either tenant is selectable. */
+  const multiShellAccessLayer = (options: ShellTestAccessGateOptions = {}): Layer.Layer<AccessDecisionGate> =>
+    Layer.succeed(
+      AccessDecisionGate,
+      makeShellTestAccessGate({
+        defaultAnswer: 'allowed',
+        selectableLegalEntityIds: [firstLegalEntityId, secondLegalEntityId, fallbackLegalEntityId],
+        ...options,
+      }),
+    );
+  const multiAuthenticationContext = yield* Layer.build(
+    Layer.mergeAll(
+      multiContextAccessLayer,
+      multiShellAccessLayer(),
+      Layer.succeed(LegalEntityContext, multiLegalEntitySelectionOptions.legalEntityContext),
+    ),
+  );
+  const initialSnapshot = yield* installedSnapshot(['testing.first', 'testing.second']);
+  const testRevision = initialSnapshot.composition.revision;
+  const isolated = yield* makeIsolatedNativeDatabaseFixture({
+    compositionSnapshot: initialSnapshot,
+    databaseIdentities: SHELL_DATABASE_IDENTITY_ENROLLMENT,
+    mode: 'schema-only',
+    purpose: 'stabilization-1287-shell-auth',
+  });
+  const makeOwnedShellAuthenticationApiRuntime = makeShellRuntimeForDatabase(isolated.connections);
+  const configuration = {
+    ...(yield* loadAuthConfig({ envPath: '/dev/null' })),
+    connectionString: isolated.connections.runtime.connectionString,
+  };
+  const databaseConnections = isolated.connections;
+  const adminClient = yield* makeTestPgClient(databaseConnections.admin.connectionString);
+  const coreClient = yield* makeTestPgClient(isolated.connections.admin.connectionString);
+  const coreDatabase = yield* makeTestDatabaseFromClient(coreClient, coreRelations);
+  const authPersistence = yield* makeAuthDatabase({ ...configuration, expectedRole: SHARED_RUNTIME_IDENTITY.role });
+  const authDatabase = authPersistence.executor;
+  const adminAuthDatabase = yield* makeTestDatabaseFromClient(adminClient, authRelations);
+  const resolver = makePrincipalResolver(
+    { executor: coreDatabase },
+    { authenticationNamespaceId: staffAuthenticationNamespaceId },
+  );
+  const authentication = yield* shellTestAuthentication({
+    allowFixtureSignUp: true,
+  }).pipe(
+    Effect.provideService(AuthConfig, configuration),
+    Effect.provideService(AuthDatabase, authPersistence),
+    Effect.provideService(CoreDatabase, { executor: coreDatabase }),
+    Effect.provideService(PrincipalResolver, resolver),
+  );
+  const moduleStateLayer = Layer.succeed(
+    TenantModuleStateService,
+    makeTenantModuleStateService({ executor: coreDatabase }),
+  );
+  const handlers: AuthenticationRuntimeHandler[] = [];
+  const fixtureTenants = [firstTenantId, secondTenantId];
+  // Ordered child-before-parent within the owned fixture rows.
+  const cleanup = Effect.fnUntraced(function* runIntegration7() {
+    yield* coreDatabase.delete(dataAccessEvents).where(inArray(dataAccessEvents.tenantId, fixtureTenants));
+    // Audit rows reference the bindings they were written under (restrict), so they go before the bindings.
+    yield* coreDatabase.delete(auditEvents).where(inArray(auditEvents.tenantId, fixtureTenants));
+    const existingUsers = yield* authDatabase.select({ id: user.id }).from(user).where(eq(user.email, multiEmail));
+    const existingUserIds = existingUsers.map(({ id }) => id);
+    if (existingUserIds.length > 0) {
+      yield* purgeFixtureRows([
+        coreDatabase
+          .delete(principalAuthBindings)
+          .where(inArray(principalAuthBindings.providerSubjectId, existingUserIds)),
+        authDatabase.delete(session).where(inArray(session.userId, existingUserIds)),
+        authDatabase.delete(account).where(inArray(account.userId, existingUserIds)),
+        authDatabase.delete(user).where(inArray(user.id, existingUserIds)),
+      ]);
+    }
+    yield* purgeFixtureRows([
+      coreDatabase.delete(tenantModuleStates).where(inArray(tenantModuleStates.tenantId, fixtureTenants)),
+      coreDatabase.delete(principals).where(inArray(principals.principalId, [firstPrincipalId, secondPrincipalId])),
+      coreDatabase
+        .delete(legalEntities)
+        .where(inArray(legalEntities.legalEntityId, [firstLegalEntityId, secondLegalEntityId, fallbackLegalEntityId])),
+      coreDatabase.delete(tenants).where(inArray(tenants.tenantId, fixtureTenants)),
+    ]);
+  });
+  yield* Effect.acquireRelease(
+    Effect.void,
+    Effect.fnUntraced(function* integrationEffect8() {
+      yield* Effect.all(
+        handlers.map(
+          Effect.fnUntraced(function* runIntegration9({ dispose }) {
+            return yield* Effect.tryPromise(() => dispose());
+          }),
+        ),
+      );
+      yield* cleanup();
+    }, Effect.orDie),
+  );
+  yield* cleanup();
+  const betterAuthUserId = yield* authentication.createFixtureUser(multiEmail, 'Multi tenant fixture', password);
+  yield* coreDatabase.insert(tenants).values([
+    {
+      defaultLocale: 'en',
+      name: 'Zeta tenant',
+      slug: 'multi-zeta-tenant',
+      status: 'active',
+      tenantId: firstTenantId,
+    },
+    {
+      defaultLocale: 'en',
+      name: 'Alpha tenant',
+      slug: 'multi-alpha-tenant',
+      status: 'active',
+      tenantId: secondTenantId,
+    },
+  ]);
+  yield* coreDatabase.insert(principals).values([
+    {
+      displayName: 'First tenant principal',
+      kind: 'human',
+      principalId: firstPrincipalId,
+      status: 'active',
+      tenantId: firstTenantId,
+    },
+    {
+      displayName: 'Second tenant principal',
+      kind: 'human',
+      principalId: secondPrincipalId,
+      status: 'active',
+      tenantId: secondTenantId,
+    },
+  ]);
+  yield* coreDatabase.insert(legalEntities).values([
+    {
+      legalEntityId: firstLegalEntityId,
+      legalName: 'First legal entity',
+      registrationCountry: 'CZ',
+      registrationNumber: 'AUTH-MULTI-1',
+      status: 'active',
+      tenantId: firstTenantId,
+    },
+    {
+      legalEntityId: secondLegalEntityId,
+      legalName: 'Second legal entity',
+      registrationCountry: 'CZ',
+      registrationNumber: 'AUTH-MULTI-2',
+      status: 'active',
+      tenantId: secondTenantId,
+    },
+  ]);
+  yield* coreDatabase.insert(principalAuthBindings).values([
+    {
+      authenticationNamespaceId: staffAuthenticationNamespaceId,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      principalAuthBindingId: firstAuthBindingId,
+      principalId: firstPrincipalId,
       provider: 'better_auth',
       providerSubjectId: betterAuthUserId,
       status: 'active',
       subjectType: 'user',
-      tenantId,
+      tenantId: firstTenantId,
+    },
+    {
+      authenticationNamespaceId: staffAuthenticationNamespaceId,
+      createdAt: new Date('2026-02-01T00:00:00.000Z'),
+      principalAuthBindingId: secondAuthBindingId,
+      principalId: secondPrincipalId,
+      provider: 'better_auth',
+      providerSubjectId: betterAuthUserId,
+      status: 'active',
+      subjectType: 'user',
+      tenantId: secondTenantId,
+    },
+  ]);
+  yield* coreDatabase.insert(tenantModuleStates).values([
+    { moduleKey: 'testing.first', state: 'active', tenantId: firstTenantId },
+    { moduleKey: 'testing.second', state: 'active', tenantId: secondTenantId },
+  ]);
+  // An existing short credential still signs in after the minimum for new staff passwords changes.
+  const existingPassword = 'a'.repeat(8);
+  const existingHash = yield* Effect.promise(() => hashPassword(existingPassword));
+  yield* authDatabase.update(account).set({ password: existingHash }).where(eq(account.userId, betterAuthUserId));
+  const signIn = yield* authentication.signIn(
+    multiEmail,
+    existingPassword,
+    new Headers({ origin: configuration.baseUrl }),
+  );
+  expect(signIn.identity.tenantId).toBe(firstTenantId);
+  expect(signIn.identity.principalId).toBe(firstPrincipalId);
+  const authenticatedCookie = cookieHeader(signIn.setCookieHeaders);
+  const authenticatedHeaders = new Headers({
+    cookie: authenticatedCookie,
+    origin: configuration.baseUrl,
+  });
+  // Tenant switching varies only the target and optional correlation header.
+  const tenantSwitchRequest = (target: string, extraHeaders: Record<string, string> = {}) =>
+    new Request(`${configuration.baseUrl}/auth/tenant/switch`, {
+      body: JSON.stringify({ tenantId: target }),
+      headers: new Headers({
+        'content-type': 'application/json',
+        cookie: authenticatedCookie,
+        origin: configuration.baseUrl,
+        ...extraHeaders,
+      }),
+      method: 'POST',
     });
-    yield* coreDatabase.insert(tenantModuleStates).values([
-      { moduleKey: 'testing.one', state: 'active', tenantId },
-      { moduleKey: 'testing.pages', state: 'active', tenantId },
-      { moduleKey: 'stale-non-installed', state: 'active', tenantId },
-      { moduleKey: 'inactive-installed', state: 'suspended', tenantId },
-      { moduleKey: 'testing.one', state: 'active', tenantId: foreignTenantId },
-    ]);
-    const testRevision = (yield* installedSnapshot(['testing.one'])).composition.revision;
-    const requestHeaders = new Headers({
-      origin: configuration.baseUrl,
-    });
-    const invalid = yield* Effect.flip(authentication.signIn(email, 'wrong-password', requestHeaders));
-    expect(Predicate.isTagged(invalid, 'InvalidCredentialsError')).toBe(true);
-    const anonymousRuntime = makeOwnedShellAuthenticationApiRuntime(
-      authenticationLayer,
-      makeGatewayIssuerLayer({
-        currentTimeSeconds: Effect.succeed(1_700_000_000),
-        generateJti: Effect.succeed('60000000-0000-4000-8000-000000000001'),
-        loadAdmission: installedAdmission(['testing.one']),
-        loadConfig: parseGatewayIssuerConfig({}),
-      }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      moduleStateLayer,
-      installedCatalog(['testing.one']),
-      false,
-      contextAccessLayer,
-      undefined,
-      undefined,
-      undefined,
-      shellAccessLayer(),
-    );
-    const unavailableHandler = anonymousRuntime.createHandler();
-    handlers.push(unavailableHandler);
-    const anonymousGatewayResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/auth/gateway-context`, {
-          body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: testRevision }),
-          headers: {
-            'content-type': 'application/json',
-            origin: configuration.baseUrl,
-          },
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(anonymousGatewayResponse.status).toBe(401);
-    expect(headerValue(anonymousGatewayResponse.headers, 'www-authenticate')).toMatch(/^Bearer/u);
-    const anonymousModulesResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/shell/composition`, {
-          headers: { origin: configuration.baseUrl },
-        }),
-      ),
-    );
-    expect(anonymousModulesResponse.status).toBe(401);
-    expect(headerValue(anonymousModulesResponse.headers, 'www-authenticate')).toMatch(/^Bearer/u);
-    // The frame (admitted to members by the baseline) reads the Shell session only: an OAuth connection's bearer
-    // token or an API key is no session (`enableSessionForAPIKeys: false`), so it gets no frame either.
-    const credentialOnlyResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/shell/composition`, {
-          headers: {
-            authorization: 'Bearer connection-access-token-is-not-a-session',
-            origin: configuration.baseUrl,
-            'x-api-key': 'an-api-key-is-not-a-session',
-          },
-        }),
-      ),
-    );
-    expect(credentialOnlyResponse.status).toBe(401);
-    const anonymousPageResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/shell/module-target`, {
-          body: JSON.stringify({
-            compositionRevision: testRevision,
-            entrypointKey: 'testing.pages.page.customers',
-            moduleId: 'testing.pages',
-          }),
-          headers: {
-            'content-type': 'application/json',
-            origin: configuration.baseUrl,
-          },
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(anonymousPageResponse.status).toBe(401);
-    expect(headerValue(anonymousPageResponse.headers, 'www-authenticate')).toMatch(/^Bearer/u);
-    const invalidSignInResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/auth/sign-in`, {
-          body: JSON.stringify({ email, password: 'wrong-password' }),
-          headers: {
-            'content-type': 'application/json',
-            origin: configuration.baseUrl,
-          },
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(invalidSignInResponse.status).toBe(401);
-    expect(headerValue(invalidSignInResponse.headers, 'content-type')).toMatch(/^application\/problem\+json/u);
-    const invalidSignInProblem = Schema.decodeUnknownSync(ProblemStatusSchema)(
-      yield* Effect.tryPromise(() => invalidSignInResponse.json()),
-    );
-    expect(invalidSignInProblem.status).toBe(401);
-    // Both the direct service and the HTTP route spent an attempt. Even the correct password
-    // cannot mint a session once this login's window is full, regardless of forwarded headers.
-    const loginBudget = eq(
-      staffSignInLimits.subjectDigest,
-      staffSignInDigest(email, Redacted.make(configuration.secret)),
-    );
-    const [budget] = yield* authDatabase.select().from(staffSignInLimits).where(loginBudget);
-    expect(budget?.attempts).toBe(2);
-    yield* authDatabase.update(staffSignInLimits).set({ attempts: 5 }).where(loginBudget);
-    const throttled = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/auth/sign-in`, {
-          body: JSON.stringify({ email: email.toUpperCase(), password }),
-          headers: {
-            'content-type': 'application/json',
-            origin: configuration.baseUrl,
-            'x-forwarded-for': '192.0.2.1',
-          },
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(throttled.status).toBe(429);
-    expect(throttled.headers.get('retry-after')).toBe('60');
-    expect(throttled.headers.get('cache-control')).toBe('no-store');
-    expect(throttled.headers.getSetCookie()).toHaveLength(0);
-    const refusal = yield* Schema.decodeUnknownEffect(ShellRateLimitedProblemSchema)(
-      yield* Effect.tryPromise(() => throttled.json()),
-    );
-    expect(refusal.retryAfterSeconds).toBe(60);
-    expect(yield* authDatabase.select().from(session).where(eq(session.userId, betterAuthUserId))).toHaveLength(0);
-    yield* authDatabase
-      .update(staffSignInLimits)
-      .set({ expiresAt: sql`now()` })
-      .where(loginBudget);
-    const signInResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/auth/sign-in`, {
-          body: JSON.stringify({ email, password }),
-          headers: {
-            'content-type': 'application/json',
-            origin: configuration.baseUrl,
-            'x-forwarded-for': '192.0.2.1',
-          },
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(signInResponse.status).toBe(200);
-    const [afterSuccess] = yield* authDatabase.select().from(staffSignInLimits).where(loginBudget);
-    expect(afterSuccess?.attempts).toBe(0);
-    const [persistedSession] = yield* authDatabase
-      .select({ ipAddress: session.ipAddress })
+  const readActiveTenantIds = () =>
+    authDatabase
+      .select({ activeTenantId: session.activeTenantId })
       .from(session)
       .where(eq(session.userId, betterAuthUserId));
-    expect(persistedSession?.ipAddress).toBe('');
-    const signedIn = Schema.decodeUnknownSync(IdentityResponseSchema)(
-      yield* Effect.tryPromise(() => signInResponse.json()),
-    );
-    const signedInCookies = signInResponse.headers.getSetCookie();
-    expect(signedIn.identity.email).toBe(email);
-    expect(signedIn.identity.principalId).toBe(principalId);
-    expect(signedInCookies.length).toBeGreaterThan(0);
-    const authenticatedHeaders = new Headers({
-      cookie: cookieHeader(signedInCookies),
-      origin: configuration.baseUrl,
-    });
-    const exactPageRequest = (
-      entrypointKey = 'testing.pages.page.customers',
-      compositionRevision = approvedPageCatalog.composition.revision,
-    ) =>
-      new Request(`${configuration.baseUrl}/shell/module-target`, {
-        body: JSON.stringify({
-          compositionRevision,
-          entrypointKey,
-          moduleId: 'testing.pages',
-        }),
-        headers: new Headers({
-          'content-type': 'application/json',
-          cookie: headerValue(authenticatedHeaders, 'cookie'),
-          origin: configuration.baseUrl,
-        }),
-        method: 'POST',
-      });
-    const current = yield* authentication
-      .currentSession(authenticatedHeaders)
-      .pipe(Effect.provide(authenticationContextLayer));
-    assertOptionalField(current.identity, 'tenantId', tenantId);
-    expect(current.identity).toBeDefined();
-    const signedInDocument = yield* authentication
-      .resolveDocumentContext(authenticatedHeaders)
-      .pipe(Effect.provide(authenticationContextLayer));
-    expect(signedInDocument.context.state).toBe('authenticated');
-    if (signedInDocument.context.state === 'authenticated') {
-      expect(signedInDocument.context.identity.principalId).toBe(principalId);
-      expect(signedInDocument.context.identity.tenantId).toBe(tenantId);
-    }
-    expect(Result.isSuccess(signedInDocument.tenants)).toBe(true);
-    let moduleResourcePermissionCalls = 0;
-    let providerCalls = 0;
-    let authenticationContextCalls = 0;
-    const observedModuleContexts: { readonly principalId: string; readonly tenantId: string }[] = [];
-    const observedAuthenticationLayer = Layer.succeed(AuthenticationService, {
-      ...authentication,
-      resolveShellContext: (headers) => {
-        authenticationContextCalls += 1;
-        return authentication.resolveShellContext(headers);
-      },
-    });
-    const observedContextAccessLayer = Layer.mergeAll(
-      Layer.succeed(AuthenticationNamespaceRegistry, authenticationNamespaceRegistry),
-      Layer.succeed(ContextAccess, {
-        ...legalEntitySelectionOptions.contextAccess,
-        resources: () => {
-          moduleResourcePermissionCalls += 1;
-          return legalEntitySelectionOptions.contextAccess.resources();
-        },
-      }),
-    );
-    // Scripted per-Principal gate only: session/binding resolution and Module State use the real
-    // owned native DB. This is not a native SpiceDB permission-revocation claim.
-    const fixturePrincipalGate = shellTestGate();
-    const otherPrincipalGate = shellTestGate({ defaultAnswer: 'denied' });
-    const gateFor = (input: GateInput) => {
-      moduleResourcePermissionCalls += 1;
-      observedModuleContexts.push({ principalId: input.scope.principalId, tenantId: input.scope.tenantId });
-      return input.scope.principalId === principalId ? fixturePrincipalGate : otherPrincipalGate;
-    };
-    const observedGate: AccessDecisionService = {
-      ...fixturePrincipalGate,
-      decide: (input) => gateFor(input).decide(input),
-      decideMany: (inputs) => Effect.forEach(inputs, (input) => gateFor(input).decide(input), { concurrency: 1 }),
-    };
-    const unavailableObservedProvider = () => {
-      providerCalls += 1;
-      return Effect.fail(new ShellProviderUnavailableError());
-    };
-    const pageRuntime = makeOwnedShellAuthenticationApiRuntime(
-      observedAuthenticationLayer,
-      makeGatewayIssuerLayer({
-        currentTimeSeconds: Effect.succeed(1_700_000_000),
-        generateJti: Effect.succeed('60000000-0000-4000-8000-000000000009'),
-        loadAdmission: installedAdmission(['testing.one']),
-        loadConfig: parseGatewayIssuerConfig({}),
-      }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      moduleStateLayer,
-      Effect.succeed(approvedPageCatalog),
-      false,
-      observedContextAccessLayer,
-      {
-        resource: { detail: unavailableObservedProvider, timeline: unavailableObservedProvider },
-        search: { search: unavailableObservedProvider },
-      },
-      undefined,
-      undefined,
-      Layer.succeed(AccessDecisionGate, observedGate),
-    ).createHandler();
-    handlers.push(pageRuntime);
-    const exactPageResponse = yield* Effect.tryPromise(() => pageRuntime.handler(exactPageRequest()));
-    expect(exactPageResponse.status).toBe(200);
-    expect(yield* Effect.tryPromise(() => exactPageResponse.json())).toEqual({
-      appId: 'inventory-stock',
-      componentKey: 'testing.pages.page-customers',
-      compositionRevision: approvedPageCatalog.composition.revision,
-      entrypointKey: 'testing.pages.page.customers',
-      federation: {
-        expose: './PageCustomers',
-        manifest:
-          approvedPageCatalog.composition.modules[0]?.federation.execution === 'browser'
-            ? approvedPageCatalog.composition.modules[0].federation.manifest
-            : undefined,
-        remoteName: 'verticalInventoryStock',
-      },
-      moduleId: 'testing.pages',
-      routeParameters: {},
-      writable: true,
-    });
-    const resolveApprovedTarget = Effect.fn('AuthRuntimeTest.resolveApprovedTarget')(function* resolveApprovedTarget(
-      entrypointKey: string,
-    ) {
-      const response = yield* Effect.tryPromise(() => pageRuntime.handler(exactPageRequest(entrypointKey)));
-      expect(response.status).toBe(200);
-      return yield* Schema.decodeUnknownEffect(ResolvedModuleTargetSchema)(
-        yield* Effect.tryPromise(() => response.json()),
-      );
-    });
-    const approvedTargets = yield* Effect.all([
-      resolveApprovedTarget('testing.pages.page.home'),
-      resolveApprovedTarget('testing.pages.page.customers'),
-    ]);
-    // The production handler supplies the actual approved target identities; controlled import
-    // thunks exercise the real browser scheduler without pretending to execute native remote UI.
-    const scheduler = makeModuleEntrypointLoadScheduler();
-    let physicalLoads = 0;
-    const results = yield* scheduler.settle(
-      approvedTargets.map((target) => ({
-        contract: Schema.Struct({ expose: Schema.Literal(target.federation.expose) }),
-        identity: target,
-        load: () =>
-          Effect.sync(() => {
-            physicalLoads += 1;
-            return { expose: target.federation.expose };
-          }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(ExposedPageFixtureNamespaceSchema))),
-        loadIdentity: moduleEntrypointLoadIdentity(target),
-      })),
-    );
-    expect(physicalLoads).toBe(2);
-    expect(results.map((result) => (result.state === 'ready' ? result.value.expose : result.reason))).toEqual([
-      './PageHome',
-      './PageCustomers',
-    ]);
-    expect(moduleEntrypointLoadIdentity(approvedTargets[0]).result).not.toBe(
-      moduleEntrypointLoadIdentity(approvedTargets[1]).result,
-    );
-    const contextCallsAfterCodeLoad = authenticationContextCalls;
-    // Native DB activation changes must win even after this exact code target was loaded.
-    yield* coreDatabase
-      .update(tenantModuleStates)
-      .set({ state: 'suspended' })
-      .where(and(eq(tenantModuleStates.tenantId, tenantId), eq(tenantModuleStates.moduleKey, 'testing.pages')));
-    const inactiveTarget = yield* Effect.tryPromise(() => pageRuntime.handler(exactPageRequest()));
-    // A suspended page is safely undiscoverable: the target resolver deliberately maps
-    // denied Module State to not_found, distinct from an explicit permission denial below.
-    expect(inactiveTarget.status).toBe(404);
-    const inactiveBody = yield* Effect.tryPromise(() => inactiveTarget.json());
-    yield* Schema.decodeUnknownEffect(ShellTargetNotFoundProblemSchema)(inactiveBody);
-    expect(inactiveBody).not.toHaveProperty('federation');
-    expect(physicalLoads).toBe(2);
-    yield* coreDatabase
-      .update(tenantModuleStates)
-      .set({ state: 'active' })
-      .where(and(eq(tenantModuleStates.tenantId, tenantId), eq(tenantModuleStates.moduleKey, 'testing.pages')));
-    // Only a protected page is asked of the gate; an authenticated-only page stays open to any Principal.
-    const protectedPageRequest = () => exactPageRequest('testing.pages.page.protected');
-    const fixturePrincipalProtected = yield* Effect.tryPromise(() => pageRuntime.handler(protectedPageRequest()));
-    expect(fixturePrincipalProtected.status).toBe(200);
-    // Change the real binding behind the same session; its new Principal gets its own scripted
-    // page permission decision rather than inheriting the earlier Principal's successful resolution.
-    yield* coreDatabase
-      .update(principalAuthBindings)
-      .set({ principalId: changedPrincipalId })
-      .where(eq(principalAuthBindings.principalAuthBindingId, fixtureAuthBindingId));
-    const changedPrincipalTarget = yield* Effect.tryPromise(() => pageRuntime.handler(protectedPageRequest()));
-    expect(changedPrincipalTarget.status).toBe(403);
-    const changedPrincipalBody = yield* Effect.tryPromise(() => changedPrincipalTarget.json());
-    yield* Schema.decodeUnknownEffect(ShellTargetForbiddenProblemSchema)(changedPrincipalBody);
-    expect(changedPrincipalBody).not.toHaveProperty('federation');
-    expect(physicalLoads).toBe(2);
-    expect(observedModuleContexts.at(-1)).toEqual({ principalId: changedPrincipalId, tenantId });
-    yield* coreDatabase
-      .update(principalAuthBindings)
-      .set({ principalId })
-      .where(eq(principalAuthBindings.principalAuthBindingId, fixtureAuthBindingId));
-    const reopenedTarget = yield* resolveApprovedTarget('testing.pages.page.customers');
-    expect(moduleEntrypointLoadIdentity(reopenedTarget)).toEqual(moduleEntrypointLoadIdentity(approvedTargets[1]));
-    expect(authenticationContextCalls).toBeGreaterThan(contextCallsAfterCodeLoad);
-    expect(physicalLoads).toBe(2);
-    const permissionCallsBeforeStaleRequests = moduleResourcePermissionCalls;
-    const staleRevision = 'f'.repeat(64);
-    const staleRef = {
-      compositionRevision: staleRevision,
-      moduleId: 'testing.pages',
-      resourceId: fixtureLegalEntityId,
-      resourceType: 'testing.pages.customer',
-    };
-    const staleRequests = [
-      new Request(`${configuration.baseUrl}/shell/composition?compositionRevision=${staleRevision}`, {
-        headers: authenticatedHeaders,
-      }),
-      ...[
-        {
-          path: '/shell/module-target',
-          payload: { compositionRevision: staleRevision, moduleId: 'testing.pages' },
-        },
-        { path: '/shell/search', payload: { compositionRevision: staleRevision, query: 'customer' } },
-        { path: '/shell/resource', payload: staleRef },
-        { path: '/shell/resource/media-attachment', payload: staleRef },
-      ].map(
-        ({ path: requestPath, payload }) =>
-          new Request(`${configuration.baseUrl}${requestPath}`, {
-            body: JSON.stringify(payload),
-            headers: new Headers({
-              'content-type': 'application/json',
-              cookie: headerValue(authenticatedHeaders, 'cookie'),
-              origin: configuration.baseUrl,
-            }),
-            method: 'POST',
-          }),
-      ),
-    ];
-    for (const staleRequest of staleRequests) {
-      const staleResponse = yield* Effect.tryPromise(() => pageRuntime.handler(staleRequest));
-      expect(staleResponse.status).toBe(409);
-      expect(
-        Schema.decodeUnknownSync(ProblemStatusSchema)(yield* Effect.tryPromise(() => staleResponse.json())).status,
-      ).toBe(409);
-    }
-    expect(moduleResourcePermissionCalls).toBe(permissionCallsBeforeStaleRequests);
-    expect(providerCalls).toBe(0);
-    const contextCallsBeforeStaleGatewayRequests = authenticationContextCalls;
-    for (const gatewayPath of ['/auth/gateway-context', '/auth/api-key/gateway-context']) {
-      const staleGatewayResponse = yield* Effect.tryPromise(() =>
-        pageRuntime.handler(
-          new Request(`${configuration.baseUrl}${gatewayPath}`, {
-            body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: staleRevision }),
-            headers: new Headers({
-              'content-type': 'application/json',
-              cookie: headerValue(authenticatedHeaders, 'cookie'),
-              origin: configuration.baseUrl,
-              'x-api-key': 'must-not-be-verified-for-an-obsolete-release',
-            }),
-            method: 'POST',
-          }),
-        ),
-      );
-      expect(staleGatewayResponse.status).toBe(409);
-      expect(yield* Effect.tryPromise(() => staleGatewayResponse.json())).toMatchObject({
-        reloadRequired: true,
-        status: 409,
-      });
-    }
-    expect(authenticationContextCalls).toBe(contextCallsBeforeStaleGatewayRequests);
-    expect(moduleResourcePermissionCalls).toBe(permissionCallsBeforeStaleRequests);
-    expect(providerCalls).toBe(0);
-    const missingPageResponse = yield* Effect.tryPromise(() =>
-      pageRuntime.handler(exactPageRequest('testing.pages.page.missing')),
-    );
-    expect(missingPageResponse.status).toBe(404);
-    const authenticatedContext = yield* authentication
-      .resolveShellContext(authenticatedHeaders)
-      .pipe(Effect.provide(authenticationContextLayer));
-    expect(authenticatedContext.state).toBe('authenticated');
-    if (authenticatedContext.state !== 'authenticated') {
-      throw new Error('The exact-page boundary fixture must resolve an authenticated context');
-    }
-    const selectionRequiredRuntime = makeOwnedShellAuthenticationApiRuntime(
-      Layer.succeed(AuthenticationService, {
-        ...authentication,
-        resolveShellContext: () =>
-          Effect.succeed({
-            availableLegalEntities: authenticatedContext.availableLegalEntities,
-            identity: {
-              displayName: authenticatedContext.identity.displayName,
-              email: authenticatedContext.identity.email,
-              principalId: authenticatedContext.identity.principalId,
-              tenantId: authenticatedContext.identity.tenantId,
-            },
-            principal: authenticatedContext.principal,
-            setCookieHeaders: [],
-            state: 'selection_required' as const,
-          }),
-      }),
-      makeGatewayIssuerLayer({
-        currentTimeSeconds: Effect.succeed(1_700_000_000),
-        generateJti: Effect.succeed('60000000-0000-4000-8000-000000000010'),
-        loadAdmission: installedAdmission(['testing.one']),
-        loadConfig: parseGatewayIssuerConfig({}),
-      }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      moduleStateLayer,
-      installedPageCatalog(),
-      false,
-      contextAccessLayer,
-      undefined,
-      undefined,
-      undefined,
-      shellAccessLayer(),
-    ).createHandler();
-    handlers.push(selectionRequiredRuntime);
-    const selectionRequiredPageResponse = yield* Effect.tryPromise(() =>
-      selectionRequiredRuntime.handler(exactPageRequest()),
-    );
-    expect(selectionRequiredPageResponse.status).toBe(409);
-    expect(
-      Schema.decodeUnknownSync(ProblemStatusSchema)(
-        yield* Effect.tryPromise(() => selectionRequiredPageResponse.json()),
-      ).status,
-    ).toBe(409);
-    const deniedPageRuntime = makeOwnedShellAuthenticationApiRuntime(
-      authenticationLayer,
-      makeGatewayIssuerLayer({
-        currentTimeSeconds: Effect.succeed(1_700_000_000),
-        generateJti: Effect.succeed('60000000-0000-4000-8000-000000000011'),
-        loadAdmission: installedAdmission(['testing.one']),
-        loadConfig: parseGatewayIssuerConfig({}),
-      }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      moduleStateLayer,
-      installedPageCatalog(),
-      false,
-      Layer.mergeAll(
-        Layer.succeed(AuthenticationNamespaceRegistry, authenticationNamespaceRegistry),
-        Layer.succeed(ContextAccess, legalEntitySelectionOptions.contextAccess),
-      ),
-      undefined,
-      undefined,
-      undefined,
-      shellAccessLayer({
-        answers: shellTestAnswers({ 'testing.pages.protected-page.open': 'denied' }),
-        defaultAnswer: 'allowed',
-      }),
-    ).createHandler();
-    handlers.push(deniedPageRuntime);
-    const deniedPageResponse = yield* Effect.tryPromise(() =>
-      deniedPageRuntime.handler(exactPageRequest('testing.pages.page.protected')),
-    );
-    expect(deniedPageResponse.status).toBe(403);
-    expect(
-      Schema.decodeUnknownSync(ProblemStatusSchema)(yield* Effect.tryPromise(() => deniedPageResponse.json())).status,
-    ).toBe(403);
-    // A real explicit promotion changes only this case's owned database after the page stale/denial controls.
-    const replacementSnapshot = yield* installedSnapshot(['testing.one']);
-    expect(replacementSnapshot.composition.revision).toBe(testRevision);
-    yield* isolated.composition.closeAdmission();
-    yield* isolated.composition.drain();
-    yield* isolated.composition.publishReplacement(replacementSnapshot);
-    // Reuse the fixture's one real R1 -> R2 replacement. This R2 deliberately removes
-    // testing.pages, so it must deny the old code target; this is not retained-target
-    // success, a browser reload, or proof of an actual R2 browser remote execution.
-    const replacementCatalog = yield* makeInstalledModuleCatalogLoader(Effect.succeed(replacementSnapshot));
-    const replacementRuntime = makeOwnedShellAuthenticationApiRuntime(
-      observedAuthenticationLayer,
-      makeGatewayIssuerLayer({
-        currentTimeSeconds: Effect.succeed(1_700_000_000),
-        generateJti: Effect.succeed('60000000-0000-4000-8000-000000000012'),
-        loadAdmission: installedAdmission(['testing.one']),
-        loadConfig: parseGatewayIssuerConfig({}),
-      }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      moduleStateLayer,
-      Effect.succeed(replacementCatalog),
-      false,
-      observedContextAccessLayer,
-      undefined,
-      undefined,
-      undefined,
-      shellAccessLayer(),
-    ).createHandler();
-    handlers.push(replacementRuntime);
-    const oldRevisionTarget = yield* Effect.tryPromise(() => replacementRuntime.handler(exactPageRequest()));
-    expect(oldRevisionTarget.status).toBe(409);
-    const removedTarget = yield* Effect.tryPromise(() =>
-      replacementRuntime.handler(
-        exactPageRequest('testing.pages.page.customers', replacementSnapshot.composition.revision),
-      ),
-    );
-    // The replacement removed this module from the approved catalog entirely. No real target
-    // remains to authorize; explicit selectors and missing paths both resolve as not found.
-    expect(removedTarget.status).toBe(404);
-    const removedBody = yield* Effect.tryPromise(() => removedTarget.json());
-    yield* Schema.decodeUnknownEffect(ShellTargetNotFoundProblemSchema)(removedBody);
-    expect(removedBody).not.toHaveProperty('federation');
-    expect(physicalLoads).toBe(2);
-    const supersededPageResponse = yield* Effect.tryPromise(() => pageRuntime.handler(exactPageRequest()));
-    expect(supersededPageResponse.status).toBe(503);
-    expect(providerCalls).toBe(0);
-    const currentSessionResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/auth/session`, {
-          headers: authenticatedHeaders,
-        }),
-      ),
-    );
-    expect(currentSessionResponse.status).toBe(200);
-    expect(
-      Schema.decodeUnknownSync(SessionResponseSchema)(yield* Effect.tryPromise(() => currentSessionResponse.json()))
-        .identity?.principalId,
-    ).toBe(principalId);
-    const missingIdempotencyResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/auth/identity/api-keys/self`, {
-          body: JSON.stringify({ name: 'must-not-be-created' }),
-          headers: {
-            'content-type': 'application/json',
-            cookie: headerValue(authenticatedHeaders, 'cookie'),
-            origin: configuration.baseUrl,
-          },
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(missingIdempotencyResponse.status).toBe(428);
-    const deniedIdentityAdministrationRuntime = makeOwnedShellAuthenticationApiRuntime(
-      authenticationLayer,
-      makeGatewayIssuerLayer({
-        currentTimeSeconds: Effect.succeed(1_700_000_000),
-        generateJti: Effect.succeed('60000000-0000-4000-8000-000000000002'),
-        loadAdmission: installedAdmission(['testing.one']),
-        loadConfig: parseGatewayIssuerConfig({}),
-      }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      moduleStateLayer,
-      installedCatalog(['testing.one']),
-      false,
-      Layer.mergeAll(
-        Layer.succeed(AuthenticationNamespaceRegistry, authenticationNamespaceRegistry),
-        Layer.succeed(ContextAccess, nonAdministratorContextAccess),
-      ),
-      undefined,
-      undefined,
-      undefined,
-      shellAccessLayer({
-        answers: shellTestAnswers({ 'core.identity.principal.create-non-human': 'denied' }),
-        defaultAnswer: 'allowed',
-      }),
-    ).createHandler();
-    handlers.push(deniedIdentityAdministrationRuntime);
-    const deniedIdentityAdministrationResponse = yield* Effect.tryPromise(() =>
-      deniedIdentityAdministrationRuntime.handler(
-        new Request(`${configuration.baseUrl}/auth/identity/principals`, {
-          body: JSON.stringify({
-            displayName: 'Denied managed identity',
-            kind: 'service',
-          }),
-          headers: {
-            'content-type': 'application/json',
-            cookie: headerValue(authenticatedHeaders, 'cookie'),
-            'idempotency-key': 'denied-managed-identity',
-            origin: configuration.baseUrl,
-          },
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(deniedIdentityAdministrationResponse.status).toBe(403);
-    const [deniedIdentityInvocation] = yield* coreDatabase
-      .select({
-        actionInvocationId: actionInvocations.actionInvocationId,
-        status: actionInvocations.status,
-      })
-      .from(actionInvocations)
-      .where(eq(actionInvocations.idempotencyKey, 'denied-managed-identity'))
-      .limit(1);
-    assertOptionalField(deniedIdentityInvocation, 'status', 'rejected');
-    if (deniedIdentityInvocation === undefined) {
-      throw new Error('The denied identity Action did not persist its invocation');
-    }
-    const [deniedIdentityAudit] = yield* coreDatabase
-      .select({
-        eventType: auditEvents.eventType,
-        outcomeCode: auditEvents.outcomeCode,
-      })
-      .from(auditEvents)
-      .where(eq(auditEvents.actionInvocationId, deniedIdentityInvocation.actionInvocationId))
-      .limit(1);
-    expect(deniedIdentityAudit).toEqual({
-      eventType: 'action.rejected',
-      outcomeCode: 'spicedb_permission_denied',
-    });
-    const activeModulesResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/shell/composition`, {
-          headers: authenticatedHeaders,
-        }),
-      ),
-    );
-    // This is the production Shell wiring and its real dynamically created Core Read, not a ReadRuntime double.
-    expect(activeModulesResponse.status).toBe(200);
-    expect(yield* Effect.tryPromise(() => activeModulesResponse.json())).toEqual({
-      compositionRevision: testRevision,
-      deniedAppIds: [],
-      gatewayAudiences: ['inventory-stock'],
-      homeComponents: [],
-      integrationComponents: [],
-      navigation: [],
-      search: true,
-      state: 'available',
-      unavailableDeployments: [],
-    });
-    const [compositionEvidence] = yield* coreDatabase
-      .select({
-        authBindingId: dataAccessEvents.authBindingId,
-        evidencePayloadJson: dataAccessEvents.evidencePayloadJson,
-        outcome: dataAccessEvents.outcome,
-        outcomeCode: dataAccessEvents.outcomeCode,
-        queryHash: dataAccessEvents.queryHash,
-        resultCount: dataAccessEvents.resultCount,
-        servingModuleKey: dataAccessEvents.servingModuleKey,
-      })
-      .from(dataAccessEvents)
-      .where(
-        and(
-          eq(dataAccessEvents.tenantId, tenantId),
-          eq(dataAccessEvents.evidencePolicyKey, 'core.shell.composition.evidence.v1'),
-        ),
-      );
-    expect(compositionEvidence).toEqual({
-      authBindingId: fixtureAuthBindingId,
-      evidencePayloadJson: null,
-      outcome: 'allowed',
-      outcomeCode: 'read_allowed',
-      queryHash: null,
-      resultCount: 0,
-      servingModuleKey: 'core.shell',
-    });
-    const refreshingRuntime = makeOwnedShellAuthenticationApiRuntime(
-      Layer.succeed(AuthenticationService, {
-        ...authentication,
-        currentSession: () =>
-          Effect.succeed({
-            identity: current.identity,
-            setCookieHeaders: ['refreshed-session=value; Path=/; HttpOnly'],
-          }),
-        resolveShellContext: () =>
-          current.identity === null
-            ? Effect.succeed({
-                setCookieHeaders: ['refreshed-session=value; Path=/; HttpOnly'],
-                state: 'anonymous' as const,
-              })
-            : Effect.succeed({
-                availableLegalEntities: [
-                  {
-                    legalEntityId: fixtureLegalEntityId,
-                    legalName: 'Fixture legal entity',
-                  },
-                ],
-                identity: {
-                  ...current.identity,
-                  legalEntityId: fixtureLegalEntityId,
-                  legalName: 'Fixture legal entity',
-                },
-                principal: Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-                  authBindingId: '45000000-0000-4000-8000-000000000001',
-                  authContextRef: 'better-auth-session:45000000-0000-4000-8000-000000000001',
-                  authenticationNamespaceId: staffAuthenticationNamespaceId,
-                  authMethod: 'session',
-                  legalEntityId: fixtureLegalEntityId,
-                  principalId: current.identity.principalId,
-                  tenantId: current.identity.tenantId,
-                }),
-                setCookieHeaders: ['refreshed-session=value; Path=/; HttpOnly'],
-                state: 'authenticated' as const,
-              }),
-      }),
-      makeGatewayIssuerLayer({
-        currentTimeSeconds: Effect.succeed(1_700_000_000),
-        generateJti: Effect.succeed('60000000-0000-4000-8000-000000000001'),
-        loadAdmission: installedAdmission(['testing.one']),
-        loadConfig: parseGatewayIssuerConfig({}),
-      }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      moduleStateLayer,
-      installedCatalog(['testing.one']),
-      false,
-      contextAccessLayer,
-      undefined,
-      undefined,
-      undefined,
-      shellAccessLayer(),
-    ).createHandler();
-    handlers.push(refreshingRuntime);
-    const refreshedModulesResponse = yield* Effect.tryPromise(() =>
-      refreshingRuntime.handler(new Request(`${configuration.baseUrl}/shell/composition`)),
-    );
-    expect(refreshedModulesResponse.status).toBe(200);
-    expect(
-      refreshedModulesResponse.headers.getSetCookie().some((header) => header.startsWith('refreshed-session=value')),
-    ).toBe(true);
-    const unavailableModuleStates = {
-      getTenantModuleStates: () =>
-        Effect.fail(
-          new TenantModuleStateReadUnavailableError({
-            code: 'tenant_module_state_read_unavailable',
-            reason: `secret SQL failure for ${tenantId}`,
-          }),
-        ),
-      listActiveTenantModules: () =>
-        Effect.fail(
-          new TenantModuleStateReadUnavailableError({
-            code: 'tenant_module_state_read_unavailable',
-            reason: `secret SQL failure for ${tenantId}`,
-          }),
-        ),
-      listTenantModuleStates: () =>
-        Effect.fail(
-          new TenantModuleStateReadUnavailableError({
-            code: 'tenant_module_state_read_unavailable',
-            reason: `secret SQL failure for ${tenantId}`,
-          }),
-        ),
-    };
-    const unavailableModulesHandler = makeOwnedShellAuthenticationApiRuntime(
-      authenticationLayer,
-      makeGatewayIssuerLayer({
-        currentTimeSeconds: Effect.succeed(1_700_000_000),
-        generateJti: Effect.succeed('60000000-0000-4000-8000-000000000001'),
-        loadAdmission: installedAdmission(['testing.one']),
-        loadConfig: parseGatewayIssuerConfig({}),
-      }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      Layer.succeed(TenantModuleStateService, unavailableModuleStates),
-      installedPageCatalog(),
-      false,
-      contextAccessLayer,
-      undefined,
-      () => unavailableModuleStates,
-      undefined,
-      shellAccessLayer(),
-    ).createHandler();
-    handlers.push(unavailableModulesHandler);
-    const unavailableModulesResponse = yield* Effect.tryPromise(() =>
-      unavailableModulesHandler.handler(
-        new Request(`${configuration.baseUrl}/shell/composition`, {
-          headers: authenticatedHeaders,
-        }),
-      ),
-    );
-    expect(unavailableModulesResponse.status).toBe(503);
-    const unavailableModulesProblem = yield* Effect.tryPromise(() => unavailableModulesResponse.text());
-    expect(unavailableModulesProblem).not.toMatch(/SQL|30000000|40000000/u);
-    const unavailablePageResponse = yield* Effect.tryPromise(() =>
-      unavailableModulesHandler.handler(exactPageRequest()),
-    );
-    expect(unavailablePageResponse.status).toBe(503);
-    expect(
-      Schema.decodeUnknownSync(ProblemStatusSchema)(yield* Effect.tryPromise(() => unavailablePageResponse.json()))
-        .status,
-    ).toBe(503);
-    const unavailableGatewayResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/auth/gateway-context`, {
-          body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: testRevision }),
-          headers: new Headers({
-            'content-type': 'application/json',
-            cookie: cookieHeader(signedInCookies),
-            origin: configuration.baseUrl,
-          }),
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(unavailableGatewayResponse.status).toBe(503);
-    expect(headerValue(unavailableGatewayResponse.headers, 'content-type')).toMatch(/application\/problem\+json/u);
-    expect(
-      Schema.decodeUnknownSync(RetryableProblemSchema)(
-        yield* Effect.tryPromise(() => unavailableGatewayResponse.json()),
-      ).retryable,
-    ).toBe(true);
-    const pair = yield* Effect.tryPromise(() => generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }));
-    const privateJwk = yield* Effect.tryPromise(() => exportJWK(pair.privateKey));
-    const publicJwk = yield* Effect.tryPromise(() => exportJWK(pair.publicKey));
-    const issuerDependencies: GatewayIssuerLayerOptions = {
+
+  const initialSessions = yield* readActiveTenantIds();
+  assertOptionalField(initialSessions[0], 'activeTenantId', firstTenantId);
+  const pair = yield* Effect.tryPromise(() => generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }));
+  const privateJwk = yield* Effect.tryPromise(() => exportJWK(pair.privateKey));
+  const runtime = makeOwnedShellAuthenticationApiRuntime(
+    Layer.succeed(AuthenticationService, authentication),
+    makeGatewayIssuerLayer({
       currentTimeSeconds: Effect.succeed(1_700_000_000),
-      generateJti: Effect.succeed('60000000-0000-4000-8000-000000000001'),
-      loadAdmission: installedAdmission(['testing.one']),
+      generateJti: Effect.succeed('61000000-0000-4000-8000-000000000001'),
+      loadAdmission: installedAdmission(['testing.first', 'testing.second']),
       loadConfig: Effect.succeed({
         issuer: 'https://shell.example.test',
         privateJwk: {
           alg: 'EdDSA',
           crv: 'Ed25519',
           d: optionalText(privateJwk.d),
-          kid: 'integration-current',
+          kid: 'multi-tenant-current',
           kty: 'OKP',
           use: 'sig',
           x: optionalText(privateJwk.x),
         },
       }),
-    };
-    const issuingHandler = makeOwnedShellAuthenticationApiRuntime(
-      authenticationLayer,
-      makeGatewayIssuerLayer(issuerDependencies).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      moduleStateLayer,
-      installedCatalog(['testing.one']),
-      false,
-      contextAccessLayer,
-      undefined,
-      undefined,
-      undefined,
-      shellAccessLayer(),
-    ).createHandler();
-    handlers.push(issuingHandler);
-    const assertionResponse = yield* Effect.tryPromise(() =>
-      issuingHandler.handler(
-        new Request(`${configuration.baseUrl}/auth/gateway-context`, {
-          body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: testRevision }),
-          headers: new Headers({
-            'content-type': 'application/json',
-            cookie: cookieHeader(signedInCookies),
-            origin: configuration.baseUrl,
-          }),
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(assertionResponse.status, yield* Effect.tryPromise(() => assertionResponse.clone().text())).toBe(200);
-    const { principal: verifiedPrincipal, token: assertionToken } = yield* verifiedGatewayAssertion(
-      assertionResponse,
-      pair.publicKey,
-      testRevision,
-    );
-    expect(verifiedPrincipal.authBindingId).toBe(fixtureAuthBindingId);
-    expect(optionalText(verifiedPrincipal.authContextRef)).toMatch(/^better-auth-session:/u);
-    expect(verifiedPrincipal.authMethod).toBe('session');
-    expect(verifiedPrincipal.legalEntityId).toBe(fixtureLegalEntityId);
-    expect(verifiedPrincipal.principalId).toBe(principalId);
-    expect(verifiedPrincipal.tenantId).toBe(tenantId);
-    yield* Effect.tryPromise(() =>
-      mkdir(path.join(generatedFixtureRoot, 'node_modules', '@app'), {
-        recursive: true,
+    }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+    moduleStateLayer,
+    installedCatalog(['testing.first', 'testing.second']),
+    false,
+    multiContextAccessLayer,
+    undefined,
+    undefined,
+    undefined,
+    multiShellAccessLayer(),
+  ).createHandler();
+  handlers.push(runtime);
+  const anonymousAvailableResponse = yield* Effect.tryPromise(() =>
+    runtime.handler(
+      new Request(`${configuration.baseUrl}/auth/tenants`, {
+        headers: { origin: configuration.baseUrl },
       }),
-    );
-    yield* Effect.tryPromise(() =>
-      symlink(
-        path.join(appRoot, 'packages/core-runtime'),
-        path.join(generatedFixtureRoot, 'node_modules/@app/core-runtime'),
-        'dir',
-      ),
-    );
-    yield* Effect.tryPromise(() =>
-      symlink(
-        path.join(appRoot, 'packages/shared-contracts'),
-        path.join(generatedFixtureRoot, 'node_modules/@app/shared-contracts'),
-        'dir',
-      ),
-    );
-    yield* Effect.tryPromise(() =>
-      symlink(
-        path.join(appRoot, 'packages/gateway-principal-verifier'),
-        path.join(generatedFixtureRoot, 'node_modules/@app/gateway-principal-verifier'),
-        'dir',
-      ),
-    );
-    yield* Effect.tryPromise(() =>
-      symlink(path.join(appRoot, 'node_modules/effect'), path.join(generatedFixtureRoot, 'node_modules/effect'), 'dir'),
-    );
-    yield* Effect.tryPromise(() =>
-      symlink(
-        path.join(appRoot, 'apps/shell-super-app/node_modules/jose'),
-        path.join(generatedFixtureRoot, 'node_modules/jose'),
-        'dir',
-      ),
-    );
-    yield* Effect.tryPromise(() => mkdir(path.join(generatedFixtureRoot, 'api', 'auth'), { recursive: true }));
-    yield* Effect.tryPromise(() => mkdir(path.join(generatedFixtureRoot, 'shared'), { recursive: true }));
-    yield* Effect.tryPromise(() =>
-      writeFile(
-        path.join(generatedFixtureRoot, 'shared/ultramodern-build.ts'),
-        "export const ultramodernApiMarker = { appId: 'inventory-stock', buildMarker: 'integration-build' } as const;\n",
-        'utf-8',
-      ),
-    );
-    const generatedVerifierPath = path.join(generatedFixtureRoot, 'api', 'auth', 'action-principal.ts');
-    yield* Effect.tryPromise(() =>
-      writeFile(generatedVerifierPath, renderActionPrincipalServer({ appId: 'inventory-stock' }), 'utf-8'),
-    );
-    const generatedVerifier = yield* Effect.tryPromise(() => import(pathToFileURL(generatedVerifierPath).href));
-    type GeneratedVerifier = (
-      authorization: string,
-      options: {
-        readonly currentTimeSeconds: Effect.Effect<number>;
-        readonly environment: Readonly<Record<string, string>>;
-        readonly redemption: {
-          readonly consume: () => Effect.Effect<void>;
-        };
-      },
-    ) => Effect.Effect<typeof TrustedPrincipalContextSchema.Type, unknown>;
-    const verifyActionPrincipal = Schema.decodeUnknownSync(
-      Schema.declare<GeneratedVerifier>((value): value is GeneratedVerifier => Predicate.isFunction(value)),
-    )(generatedVerifier.verifyActionPrincipal);
-    expect(Predicate.isFunction(verifyActionPrincipal)).toBe(true);
-    const generatedPrincipal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)(
-      yield* verifyActionPrincipal(`Bearer ${assertionToken}`, {
-        currentTimeSeconds: Effect.succeed(1_700_000_001),
-        environment: {
-          ONTOS_GATEWAY_ISSUER: 'https://shell.example.test',
-          ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
-            keys: [
-              {
-                ...publicJwk,
-                alg: 'EdDSA',
-                kid: 'integration-current',
-                use: 'sig',
-              },
-            ],
-          }),
-        },
-        redemption: { consume: () => Effect.void },
-      }).pipe(
-        Effect.provideService(
-          ActiveApplicationCompositionService,
-          makeActiveApplicationCompositionService(installedSnapshot(['testing.one'])),
-        ),
-      ),
-    );
-    expect(generatedPrincipal.authBindingId).toBe(fixtureAuthBindingId);
-    expect(optionalText(generatedPrincipal.authContextRef)).toMatch(/^better-auth-session:/u);
-    expect(generatedPrincipal.authMethod).toBe('session');
-    expect(generatedPrincipal.legalEntityId).toBe(fixtureLegalEntityId);
-    expect(generatedPrincipal.principalId).toBe(principalId);
-    expect(generatedPrincipal.tenantId).toBe(tenantId);
-    const databaseConnections = isolated.connections;
-    const scopeGrantAdminClient = yield* makeTestPgClient(databaseConnections.admin.connectionString);
-    const sourceIdentities = yield* loadDatabaseIdentityConnections({
-      enrollment: SHELL_DATABASE_IDENTITY_ENROLLMENT,
-      envPath: '/dev/null',
-    });
-    const sourceIssuer = sourceIdentities.runtime[SHELL_GATEWAY_ISSUER_IDENTITY.id];
-    if (sourceIssuer === undefined) {
-      yield* Effect.die('Enrolled Shell database identity is missing');
-      return;
-    }
-    const sourceShared = sourceIdentities.runtime[SHARED_RUNTIME_IDENTITY.id];
-    if (sourceShared === undefined) {
-      yield* Effect.die('Enrolled shared runtime identity is missing');
-      return;
-    }
-    const issuerAddress = new URL(sourceIssuer.connectionString);
-    expect(sourceIssuer.host).toBe(isolated.connections.runtime.host);
-    expect(sourceIssuer.port).toBe(isolated.connections.runtime.port);
-    expect(sourceIssuer.database).toBe(sourceShared.database);
-    expect(sourceIssuer.user).toBe(SHELL_GATEWAY_ISSUER_IDENTITY.role);
-    expect(issuerAddress.search).toBe('');
-    expect(issuerAddress.hash).toBe('');
-    issuerAddress.pathname = `/${isolated.connections.runtime.database}`;
-    const ownedIssuer = yield* loadDatabaseConnectionPair({
-      environment: {
-        DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
-        SHELL_GATEWAY_ISSUER_DATABASE_URL: issuerAddress.href,
-      },
-      envPath: '/dev/null',
-      identity: SHELL_GATEWAY_ISSUER_IDENTITY,
-    });
-    const scopeGrantIssuerClient = yield* makeTestPgClient(ownedIssuer.runtime.connectionString);
-    // The grant function checks expiry against the database clock, so the issuer reads the same clock.
-    const databaseNowSeconds = scopeGrantAdminClient<{
-      readonly now: number;
-    }>`select floor(extract(epoch from clock_timestamp()))::int as now`.pipe(
-      Effect.map(([row]) => row?.now ?? 0),
-      Effect.orDie,
-    );
-    const partyRegistryIssuingHandler = makeOwnedShellAuthenticationApiRuntime(
-      authenticationLayer,
-      makeGatewayIssuerLayer({
-        ...issuerDependencies,
-        currentTimeSeconds: databaseNowSeconds,
-        generateJti: Effect.sync(() => randomUUID()),
-        loadAdmission: Effect.succeed({
-          audiences: new Map([['party-registry', 'integration-build']]),
-          revision: testRevision,
-        }),
-      }).pipe(
-        Layer.provide(
-          scopeGrantRegistrarLayer(
-            makeGatewayScopeGrantRegistrar(scopeGrantIssuerClient, SHELL_DATABASE_IDENTITY_ENROLLMENT),
-          ),
-        ),
-      ),
-      moduleStateLayer,
-      installedCatalog(['testing.one']),
-      false,
-      contextAccessLayer,
-      undefined,
-      undefined,
-      undefined,
-      shellAccessLayer(),
-    ).createHandler();
-    handlers.push(partyRegistryIssuingHandler);
-    const partyRegistryAssertionResponse = yield* Effect.tryPromise(() =>
-      partyRegistryIssuingHandler.handler(
-        new Request(`${configuration.baseUrl}/auth/gateway-context`, {
-          body: JSON.stringify({ audience: 'party-registry', compositionRevision: testRevision }),
-          headers: new Headers({
-            'content-type': 'application/json',
-            cookie: cookieHeader(signedInCookies),
-            origin: configuration.baseUrl,
-          }),
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(
-      partyRegistryAssertionResponse.status,
-      yield* Effect.tryPromise(() => partyRegistryAssertionResponse.clone().text()),
-    ).toBe(200);
-    const partyRegistryAssertion = yield* Schema.decodeUnknownEffect(TokenResponseSchema)(
-      yield* Effect.tryPromise(() => partyRegistryAssertionResponse.json()),
-    );
-    const partyRegistryClaims = yield* Effect.tryPromise(() =>
-      jwtVerify(partyRegistryAssertion.token, pair.publicKey, {
-        algorithms: ['EdDSA'],
-        audience: 'party-registry',
-        issuer: 'https://shell.example.test',
+    ),
+  );
+  expect(anonymousAvailableResponse.status).toBe(401);
+  expect(headerValue(anonymousAvailableResponse.headers, 'www-authenticate')).toMatch(/^Bearer /u);
+  const availableResponse = yield* Effect.tryPromise(() =>
+    runtime.handler(
+      new Request(`${configuration.baseUrl}/auth/tenants`, {
+        headers: authenticatedHeaders,
       }),
-    );
-    yield* Effect.acquireRelease(Effect.void, () =>
-      scopeGrantAdminClient`delete from trust.gateway_scope_grants where assertion_digest = sha256(convert_to(${partyRegistryAssertion.token}, 'UTF8'))`.pipe(
-        Effect.orDie,
-      ),
-    );
-    const scopeGrantRows = yield* scopeGrantAdminClient<{
-      readonly audience: string;
-      readonly expiresAt: number;
-      readonly jti: string;
-      readonly legalEntityId: string | null;
-      readonly principalId: string;
-      readonly registeredBy: string;
-      readonly tenantId: string;
-    }>`select audience, jti::text as jti, principal_id::text as "principalId", tenant_id::text as "tenantId", legal_entity_id::text as "legalEntityId", extract(epoch from expires_at)::bigint::int as "expiresAt", registered_by as "registeredBy" from trust.gateway_scope_grants where assertion_digest = sha256(convert_to(${partyRegistryAssertion.token}, 'UTF8'))`;
-    expect(scopeGrantRows).toEqual([
-      {
-        audience: 'party-registry',
-        expiresAt: partyRegistryClaims.payload.exp,
-        jti: partyRegistryClaims.payload.jti,
-        legalEntityId: fixtureLegalEntityId,
-        principalId,
-        registeredBy: 'shell_gateway_issuer',
-        tenantId,
-      },
-    ]);
-    const invalidAudienceResponse = yield* Effect.tryPromise(() =>
-      issuingHandler.handler(
-        new Request(`${configuration.baseUrl}/auth/gateway-context`, {
-          body: JSON.stringify({ audience: 'billing', compositionRevision: testRevision }),
-          headers: new Headers({
-            'content-type': 'application/json',
-            cookie: cookieHeader(signedInCookies),
-            origin: configuration.baseUrl,
-          }),
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(invalidAudienceResponse.status).toBe(400);
-    const defectHandler = makeOwnedShellAuthenticationApiRuntime(
-      authenticationLayer,
-      makeGatewayIssuerLayer({
-        ...issuerDependencies,
-        generateJti: Effect.die(new Error('deliberate gateway test defect')),
-      }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      moduleStateLayer,
-      installedCatalog(['testing.one']),
-      false,
-      contextAccessLayer,
-      undefined,
-      undefined,
-      undefined,
-      shellAccessLayer(),
-    ).createHandler();
-    handlers.push(defectHandler);
-    const defectResponse = yield* Effect.tryPromise(() =>
-      defectHandler.handler(
-        new Request(`${configuration.baseUrl}/auth/gateway-context`, {
-          body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: testRevision }),
-          headers: new Headers({
-            'content-type': 'application/json',
-            cookie: cookieHeader(signedInCookies),
-            origin: configuration.baseUrl,
-            'x-correlation-id': 'integration-correlation-id',
-          }),
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(defectResponse.status).toBe(500);
-    expect(headerValue(defectResponse.headers, 'content-type')).toMatch(/application\/problem\+json/u);
-    const defectProblem = Schema.decodeUnknownSync(DefectProblemSchema)(
-      yield* Effect.tryPromise(() => defectResponse.json()),
-    );
-    expect(JSON.stringify(defectProblem)).not.toMatch(/deliberate gateway test defect/u);
-    const stillAuthenticated = yield* authentication
-      .currentSession(authenticatedHeaders)
-      .pipe(Effect.provide(authenticationContextLayer));
-    assertOptionalField(stillAuthenticated.identity, 'principalId', principalId);
-    yield* coreDatabase
-      .update(principalAuthBindings)
-      .set({
-        revokedAt: new Date('2026-09-01T00:00:00.000Z'),
-        status: 'revoked',
-      })
-      .where(eq(principalAuthBindings.providerSubjectId, betterAuthUserId));
-    yield* assertSessionForbidden(
-      authentication.currentSession(authenticatedHeaders).pipe(Effect.provide(authenticationContextLayer)),
-    );
-    yield* assertSessionForbidden(
-      authentication.resolveDocumentContext(authenticatedHeaders).pipe(Effect.provide(authenticationContextLayer)),
-    );
-    const forbiddenModulesResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/shell/composition`, {
-          headers: authenticatedHeaders,
-        }),
-      ),
-    );
-    expect(forbiddenModulesResponse.status).toBe(401);
-    expect(headerValue(forbiddenModulesResponse.headers, 'www-authenticate')).toMatch(/^Bearer/u);
-    expect(yield* Effect.tryPromise(() => forbiddenModulesResponse.text())).not.toMatch(/30000000|40000000/u);
-    yield* coreDatabase
-      .update(principalAuthBindings)
-      .set({ revokedAt: null, status: 'active' })
-      .where(eq(principalAuthBindings.providerSubjectId, betterAuthUserId));
-    const signOutResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/auth/sign-out`, {
-          headers: authenticatedHeaders,
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(signOutResponse.status).toBe(200);
-    const signedOutCookies = signOutResponse.headers.getSetCookie();
-    expect(signedOutCookies.length).toBeGreaterThanOrEqual(3);
-    expect(signedOutCookies.every((header) => !header.includes(password))).toBe(true);
-    const anonymous = yield* authentication
-      .currentSession(
-        new Headers({
-          cookie: cookieHeader(signedOutCookies),
-          origin: configuration.baseUrl,
-        }),
-      )
-      .pipe(Effect.provide(authenticationContextLayer));
-    expect(anonymous.identity).toBeNull();
-    const signedOutDocument = yield* authentication
-      .resolveDocumentContext(
-        new Headers({
-          cookie: cookieHeader(signedOutCookies),
-          origin: configuration.baseUrl,
-        }),
-      )
-      .pipe(Effect.provide(authenticationContextLayer));
-    expect(signedOutDocument.context.state).toBe('anonymous');
-    expect(Result.isFailure(signedOutDocument.tenants)).toBe(true);
-    const expiredModulesResponse = yield* Effect.tryPromise(() =>
-      unavailableHandler.handler(
-        new Request(`${configuration.baseUrl}/shell/composition`, {
-          headers: authenticatedHeaders,
-        }),
-      ),
-    );
-    expect(expiredModulesResponse.status).toBe(401);
-    expect(yield* Effect.tryPromise(() => expiredModulesResponse.text())).not.toMatch(/30000000|40000000/u);
-  }, Effect.provide(shellAuthFixtureServices)),
-);
-it.live(
-  'selects, lists, switches, revalidates, and upgrades a multi-tenant session',
-  Effect.fnUntraced(function* runIntegration6() {
-    const multiEmail = 'better-auth-multi-tenant@example.test';
-    const firstTenantId = '31000000-0000-4000-8000-000000000001';
-    const secondTenantId = '31000000-0000-4000-8000-000000000002';
-    const firstPrincipalId = '41000000-0000-4000-8000-000000000001';
-    const secondPrincipalId = '41000000-0000-4000-8000-000000000002';
-    const firstLegalEntityId = '36000000-0000-4000-8000-000000000001';
-    const secondLegalEntityId = '36000000-0000-4000-8000-000000000002';
-    const fallbackLegalEntityId = '36000000-0000-4000-8000-000000000003';
-    const firstAuthBindingId = '46000000-0000-4000-8000-000000000001';
-    const secondAuthBindingId = '46000000-0000-4000-8000-000000000002';
-    const legalEntityByTenant = new Map([
-      [firstTenantId, { legalEntityId: firstLegalEntityId, legalName: 'First legal entity' }],
-      [
-        secondTenantId,
-        {
-          legalEntityId: secondLegalEntityId,
-          legalName: 'Second legal entity',
-        },
-      ],
-    ]);
-    const multiLegalEntitySelectionOptions = {
-      contextAccess: legalEntitySelectionOptions.contextAccess,
-      legalEntityContext: {
-        listActiveForTenant: (selectedTenantId: string) =>
-          Effect.succeed(legalEntityByTenant.get(selectedTenantId)).pipe(
-            Effect.map((selected) => (selected === undefined ? [] : [selected])),
-          ),
-        validateSelection: (selectedTenantId: string, legalEntityId: string) => {
-          const selected = legalEntityByTenant.get(selectedTenantId);
-          return selected?.legalEntityId === legalEntityId
-            ? Effect.succeed(selected)
-            : Effect.die('missing multi-tenant fixture legal entity');
-        },
-      },
-    } as const;
-    const multiContextAccessLayer = Layer.mergeAll(
-      Layer.succeed(AuthenticationNamespaceRegistry, authenticationNamespaceRegistry),
-      Layer.succeed(ContextAccess, multiLegalEntitySelectionOptions.contextAccess),
-    );
-    /** The multi-tenant fixture's own gate: every company of either tenant is selectable. */
-    const multiShellAccessLayer = (options: ShellTestAccessGateOptions = {}): Layer.Layer<AccessDecisionGate> =>
-      Layer.succeed(
-        AccessDecisionGate,
-        makeShellTestAccessGate({
-          defaultAnswer: 'allowed',
-          selectableLegalEntityIds: [firstLegalEntityId, secondLegalEntityId, fallbackLegalEntityId],
-          ...options,
-        }),
-      );
-    const multiAuthenticationContextLayer = Layer.mergeAll(
-      multiContextAccessLayer,
-      multiShellAccessLayer(),
-      Layer.succeed(LegalEntityContext, multiLegalEntitySelectionOptions.legalEntityContext),
-    );
-    const initialSnapshot = yield* installedSnapshot(['testing.first', 'testing.second']);
-    const testRevision = initialSnapshot.composition.revision;
-    const isolated = yield* makeIsolatedNativeDatabaseFixture({
-      compositionSnapshot: initialSnapshot,
-      databaseIdentities: SHELL_DATABASE_IDENTITY_ENROLLMENT,
-      mode: 'schema-only',
-      purpose: 'stabilization-1287-shell-auth',
-    });
-    const makeOwnedShellAuthenticationApiRuntime = makeShellRuntimeForDatabase(isolated.connections);
-    const configuration = {
-      ...(yield* loadAuthConfig({ envPath: '/dev/null' })),
-      connectionString: isolated.connections.runtime.connectionString,
-    };
-    const databaseConnections = isolated.connections;
-    const adminClient = yield* makeTestPgClient(databaseConnections.admin.connectionString);
-    const coreClient = yield* makeTestPgClient(isolated.connections.admin.connectionString);
-    const coreDatabase = yield* makeTestDatabaseFromClient(coreClient, coreRelations);
-    const authPersistence = yield* makeAuthDatabase({ ...configuration, expectedRole: SHARED_RUNTIME_IDENTITY.role });
-    const authDatabase = authPersistence.executor;
-    const adminAuthDatabase = yield* makeTestDatabaseFromClient(adminClient, authRelations);
-    const resolver = makePrincipalResolver(
-      { executor: coreDatabase },
-      { authenticationNamespaceId: staffAuthenticationNamespaceId },
-    );
-    const authentication = yield* shellTestAuthentication({
-      allowFixtureSignUp: true,
-    }).pipe(
-      Effect.provideService(AuthConfig, configuration),
-      Effect.provideService(AuthDatabase, authPersistence),
-      Effect.provideService(CoreDatabase, { executor: coreDatabase }),
-      Effect.provideService(PrincipalResolver, resolver),
-    );
-    const moduleStateLayer = Layer.succeed(
-      TenantModuleStateService,
-      makeTenantModuleStateService({ executor: coreDatabase }),
-    );
-    const handlers: AuthenticationRuntimeHandler[] = [];
-    const fixtureTenants = [firstTenantId, secondTenantId];
-    // Ordered child-before-parent within the owned fixture rows.
-    const cleanup = Effect.fnUntraced(function* runIntegration7() {
-      yield* coreDatabase.delete(dataAccessEvents).where(inArray(dataAccessEvents.tenantId, fixtureTenants));
-      // Audit rows reference the bindings they were written under (restrict), so they go before the bindings.
-      yield* coreDatabase.delete(auditEvents).where(inArray(auditEvents.tenantId, fixtureTenants));
-      const existingUsers = yield* authDatabase.select({ id: user.id }).from(user).where(eq(user.email, multiEmail));
-      const existingUserIds = existingUsers.map(({ id }) => id);
-      if (existingUserIds.length > 0) {
-        yield* purgeFixtureRows([
-          coreDatabase
-            .delete(principalAuthBindings)
-            .where(inArray(principalAuthBindings.providerSubjectId, existingUserIds)),
-          authDatabase.delete(session).where(inArray(session.userId, existingUserIds)),
-          authDatabase.delete(account).where(inArray(account.userId, existingUserIds)),
-          authDatabase.delete(user).where(inArray(user.id, existingUserIds)),
-        ]);
-      }
-      yield* purgeFixtureRows([
-        coreDatabase.delete(tenantModuleStates).where(inArray(tenantModuleStates.tenantId, fixtureTenants)),
-        coreDatabase.delete(principals).where(inArray(principals.principalId, [firstPrincipalId, secondPrincipalId])),
-        coreDatabase
-          .delete(legalEntities)
-          .where(
-            inArray(legalEntities.legalEntityId, [firstLegalEntityId, secondLegalEntityId, fallbackLegalEntityId]),
-          ),
-        coreDatabase.delete(tenants).where(inArray(tenants.tenantId, fixtureTenants)),
-      ]);
-    });
-    yield* Effect.acquireRelease(
-      Effect.void,
-      Effect.fnUntraced(function* integrationEffect8() {
-        yield* Effect.all(
-          handlers.map(
-            Effect.fnUntraced(function* runIntegration9({ dispose }) {
-              return yield* Effect.tryPromise(() => dispose());
-            }),
-          ),
-        );
-        yield* cleanup();
-      }, Effect.orDie),
-    );
-    yield* cleanup();
-    const betterAuthUserId = yield* authentication.createFixtureUser(multiEmail, 'Multi tenant fixture', password);
-    yield* coreDatabase.insert(tenants).values([
-      {
-        defaultLocale: 'en',
-        name: 'Zeta tenant',
-        slug: 'multi-zeta-tenant',
-        status: 'active',
-        tenantId: firstTenantId,
-      },
-      {
-        defaultLocale: 'en',
-        name: 'Alpha tenant',
-        slug: 'multi-alpha-tenant',
-        status: 'active',
-        tenantId: secondTenantId,
-      },
-    ]);
-    yield* coreDatabase.insert(principals).values([
-      {
-        displayName: 'First tenant principal',
-        kind: 'human',
-        principalId: firstPrincipalId,
-        status: 'active',
-        tenantId: firstTenantId,
-      },
-      {
-        displayName: 'Second tenant principal',
-        kind: 'human',
-        principalId: secondPrincipalId,
-        status: 'active',
-        tenantId: secondTenantId,
-      },
-    ]);
-    yield* coreDatabase.insert(legalEntities).values([
-      {
-        legalEntityId: firstLegalEntityId,
-        legalName: 'First legal entity',
-        registrationCountry: 'CZ',
-        registrationNumber: 'AUTH-MULTI-1',
-        status: 'active',
-        tenantId: firstTenantId,
-      },
-      {
-        legalEntityId: secondLegalEntityId,
-        legalName: 'Second legal entity',
-        registrationCountry: 'CZ',
-        registrationNumber: 'AUTH-MULTI-2',
-        status: 'active',
-        tenantId: secondTenantId,
-      },
-    ]);
-    yield* coreDatabase.insert(principalAuthBindings).values([
-      {
-        authenticationNamespaceId: staffAuthenticationNamespaceId,
-        createdAt: new Date('2026-01-01T00:00:00.000Z'),
-        principalAuthBindingId: firstAuthBindingId,
-        principalId: firstPrincipalId,
-        provider: 'better_auth',
-        providerSubjectId: betterAuthUserId,
-        status: 'active',
-        subjectType: 'user',
-        tenantId: firstTenantId,
-      },
-      {
-        authenticationNamespaceId: staffAuthenticationNamespaceId,
-        createdAt: new Date('2026-02-01T00:00:00.000Z'),
-        principalAuthBindingId: secondAuthBindingId,
-        principalId: secondPrincipalId,
-        provider: 'better_auth',
-        providerSubjectId: betterAuthUserId,
-        status: 'active',
-        subjectType: 'user',
-        tenantId: secondTenantId,
-      },
-    ]);
-    yield* coreDatabase.insert(tenantModuleStates).values([
-      { moduleKey: 'testing.first', state: 'active', tenantId: firstTenantId },
-      { moduleKey: 'testing.second', state: 'active', tenantId: secondTenantId },
-    ]);
-    // An existing short credential still signs in after the minimum for new staff passwords changes.
-    const existingPassword = 'a'.repeat(8);
-    const existingHash = yield* Effect.promise(() => hashPassword(existingPassword));
-    yield* authDatabase.update(account).set({ password: existingHash }).where(eq(account.userId, betterAuthUserId));
-    const signIn = yield* authentication.signIn(
-      multiEmail,
-      existingPassword,
-      new Headers({ origin: configuration.baseUrl }),
-    );
-    expect(signIn.identity.tenantId).toBe(firstTenantId);
-    expect(signIn.identity.principalId).toBe(firstPrincipalId);
-    const authenticatedCookie = cookieHeader(signIn.setCookieHeaders);
-    const authenticatedHeaders = new Headers({
-      cookie: authenticatedCookie,
-      origin: configuration.baseUrl,
-    });
-    // Tenant switching varies only the target and optional correlation header.
-    const tenantSwitchRequest = (target: string, extraHeaders: Record<string, string> = {}) =>
-      new Request(`${configuration.baseUrl}/auth/tenant/switch`, {
-        body: JSON.stringify({ tenantId: target }),
-        headers: new Headers({
-          'content-type': 'application/json',
-          cookie: authenticatedCookie,
-          origin: configuration.baseUrl,
-          ...extraHeaders,
-        }),
-        method: 'POST',
-      });
-    const readActiveTenantIds = () =>
-      authDatabase
-        .select({ activeTenantId: session.activeTenantId })
-        .from(session)
-        .where(eq(session.userId, betterAuthUserId));
-
-    const initialSessions = yield* readActiveTenantIds();
-    assertOptionalField(initialSessions[0], 'activeTenantId', firstTenantId);
-    const pair = yield* Effect.tryPromise(() => generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }));
-    const privateJwk = yield* Effect.tryPromise(() => exportJWK(pair.privateKey));
-    const runtime = makeOwnedShellAuthenticationApiRuntime(
-      Layer.succeed(AuthenticationService, authentication),
-      makeGatewayIssuerLayer({
-        currentTimeSeconds: Effect.succeed(1_700_000_000),
-        generateJti: Effect.succeed('61000000-0000-4000-8000-000000000001'),
-        loadAdmission: installedAdmission(['testing.first', 'testing.second']),
-        loadConfig: Effect.succeed({
-          issuer: 'https://shell.example.test',
-          privateJwk: {
-            alg: 'EdDSA',
-            crv: 'Ed25519',
-            d: optionalText(privateJwk.d),
-            kid: 'multi-tenant-current',
-            kty: 'OKP',
-            use: 'sig',
-            x: optionalText(privateJwk.x),
-          },
-        }),
-      }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      moduleStateLayer,
-      installedCatalog(['testing.first', 'testing.second']),
-      false,
-      multiContextAccessLayer,
-      undefined,
-      undefined,
-      undefined,
-      multiShellAccessLayer(),
-    ).createHandler();
-    handlers.push(runtime);
-    const anonymousAvailableResponse = yield* Effect.tryPromise(() =>
-      runtime.handler(
-        new Request(`${configuration.baseUrl}/auth/tenants`, {
-          headers: { origin: configuration.baseUrl },
-        }),
-      ),
-    );
-    expect(anonymousAvailableResponse.status).toBe(401);
-    expect(headerValue(anonymousAvailableResponse.headers, 'www-authenticate')).toMatch(/^Bearer /u);
-    const availableResponse = yield* Effect.tryPromise(() =>
-      runtime.handler(
-        new Request(`${configuration.baseUrl}/auth/tenants`, {
-          headers: authenticatedHeaders,
-        }),
-      ),
-    );
-    expect(availableResponse.status).toBe(200);
-    expect(yield* Effect.tryPromise(() => availableResponse.json())).toEqual({
-      tenants: [
-        { name: 'Alpha tenant', tenantId: secondTenantId },
-        { name: 'Zeta tenant', tenantId: firstTenantId },
-      ],
-    });
-    const availableTenants = yield* authentication
-      .availableTenants(authenticatedHeaders)
-      .pipe(Effect.provide(multiAuthenticationContextLayer));
-    expect(JSON.stringify(availableTenants)).not.toMatch(/principalId|sessionId|token|bindingId|password/u);
-    const firstModules = yield* Effect.tryPromise(() =>
-      runtime.handler(
-        new Request(`${configuration.baseUrl}/shell/composition`, {
-          headers: authenticatedHeaders,
-        }),
-      ),
-    );
-    expect(yield* Effect.tryPromise(() => firstModules.json())).toEqual({
-      compositionRevision: testRevision,
-      deniedAppIds: [],
-      gatewayAudiences: ['inventory-stock', 'testing-second'],
-      homeComponents: [],
-      integrationComponents: [],
-      navigation: [],
-      search: true,
-      state: 'available',
-      unavailableDeployments: [],
-    });
-    const forbiddenResponse = yield* Effect.tryPromise(() =>
-      runtime.handler(tenantSwitchRequest('31000000-0000-4000-8000-000000000099')),
-    );
-    expect(forbiddenResponse.status).toBe(403);
-    const sessionsAfterForbiddenSwitch = yield* readActiveTenantIds();
-    assertOptionalField(sessionsAfterForbiddenSwitch[0], 'activeTenantId', firstTenantId);
-    yield* coreDatabase
-      .update(principals)
-      .set({ status: 'disabled' })
-      .where(eq(principals.principalId, secondPrincipalId));
-    const inactiveTargetResponse = yield* Effect.tryPromise(() => runtime.handler(tenantSwitchRequest(secondTenantId)));
-    expect(inactiveTargetResponse.status).toBe(403);
-    const sessionsAfterInactiveSwitch = yield* readActiveTenantIds();
-    assertOptionalField(sessionsAfterInactiveSwitch[0], 'activeTenantId', firstTenantId);
-    yield* coreDatabase
-      .update(principals)
-      .set({ status: 'active' })
-      .where(eq(principals.principalId, secondPrincipalId));
-    const resolverUnavailableAuthentication = yield* shellTestAuthentication({}).pipe(
-      Effect.provideService(AuthConfig, configuration),
-      Effect.provideService(AuthDatabase, authPersistence),
-      Effect.provideService(CoreDatabase, { executor: coreDatabase }),
-      Effect.provideService(PrincipalResolver, {
-        ...resolver,
-        resolveBetterAuthUserForTenant: (userId, selectedTenantId) =>
-          selectedTenantId === secondTenantId
-            ? Effect.fail(
-                new PrincipalResolverUnavailableError({
-                  reason: 'Injected resolver outage',
-                }),
-              )
-            : resolver.resolveBetterAuthUserForTenant(userId, selectedTenantId),
+    ),
+  );
+  expect(availableResponse.status).toBe(200);
+  expect(yield* Effect.tryPromise(() => availableResponse.json())).toEqual({
+    tenants: [
+      { name: 'Alpha tenant', tenantId: secondTenantId },
+      { name: 'Zeta tenant', tenantId: firstTenantId },
+    ],
+  });
+  const availableTenants = yield* authentication
+    .availableTenants(authenticatedHeaders)
+    .pipe(Effect.provideContext(multiAuthenticationContext));
+  expect(JSON.stringify(availableTenants)).not.toMatch(/principalId|sessionId|token|bindingId|password/u);
+  const firstModules = yield* Effect.tryPromise(() =>
+    runtime.handler(
+      new Request(`${configuration.baseUrl}/shell/composition`, {
+        headers: authenticatedHeaders,
       }),
-    );
-    const resolverUnavailableRuntime = makeOwnedShellAuthenticationApiRuntime(
-      Layer.succeed(AuthenticationService, resolverUnavailableAuthentication),
-      makeGatewayIssuerLayer({
-        currentTimeSeconds: Effect.succeed(1_700_000_000),
-        generateJti: Effect.succeed('61000000-0000-4000-8000-000000000002'),
-        loadAdmission: Effect.succeed({ audiences: new Map<string, string>(), revision: '0'.repeat(64) }),
-        loadConfig: parseGatewayIssuerConfig({}),
-      }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      moduleStateLayer,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      shellAccessLayer(),
-    ).createHandler();
-    handlers.push(resolverUnavailableRuntime);
-    const resolverUnavailableResponse = yield* Effect.tryPromise(() =>
-      resolverUnavailableRuntime.handler(tenantSwitchRequest(secondTenantId)),
-    );
-    expect(resolverUnavailableResponse.status).toBe(503);
-    const sessionsAfterResolverFailure = yield* readActiveTenantIds();
-    assertOptionalField(sessionsAfterResolverFailure[0], 'activeTenantId', firstTenantId);
-    // Drizzle has no query-builder failure injection. This temporary trigger raises PostgreSQL's
-    // connection-failure class for the fixed test tenant through the real Better Auth adapter path.
-    yield* adminAuthDatabase.execute(
-      sql.raw(`
+    ),
+  );
+  expect(yield* Effect.tryPromise(() => firstModules.json())).toEqual({
+    compositionRevision: testRevision,
+    deniedAppIds: [],
+    gatewayAudiences: ['inventory-stock', 'testing-second'],
+    homeComponents: [],
+    integrationComponents: [],
+    navigation: [],
+    search: true,
+    state: 'available',
+    unavailableDeployments: [],
+  });
+  const forbiddenResponse = yield* Effect.tryPromise(() =>
+    runtime.handler(tenantSwitchRequest('31000000-0000-4000-8000-000000000099')),
+  );
+  expect(forbiddenResponse.status).toBe(403);
+  const sessionsAfterForbiddenSwitch = yield* readActiveTenantIds();
+  assertOptionalField(sessionsAfterForbiddenSwitch[0], 'activeTenantId', firstTenantId);
+  yield* coreDatabase
+    .update(principals)
+    .set({ status: 'disabled' })
+    .where(eq(principals.principalId, secondPrincipalId));
+  const inactiveTargetResponse = yield* Effect.tryPromise(() => runtime.handler(tenantSwitchRequest(secondTenantId)));
+  expect(inactiveTargetResponse.status).toBe(403);
+  const sessionsAfterInactiveSwitch = yield* readActiveTenantIds();
+  assertOptionalField(sessionsAfterInactiveSwitch[0], 'activeTenantId', firstTenantId);
+  yield* coreDatabase.update(principals).set({ status: 'active' }).where(eq(principals.principalId, secondPrincipalId));
+  const resolverUnavailableAuthentication = yield* shellTestAuthentication({}).pipe(
+    Effect.provideService(AuthConfig, configuration),
+    Effect.provideService(AuthDatabase, authPersistence),
+    Effect.provideService(CoreDatabase, { executor: coreDatabase }),
+    Effect.provideService(PrincipalResolver, {
+      ...resolver,
+      resolveBetterAuthUserForTenant: (userId, selectedTenantId) =>
+        selectedTenantId === secondTenantId
+          ? Effect.fail(
+              new PrincipalResolverUnavailableError({
+                reason: 'Injected resolver outage',
+              }),
+            )
+          : resolver.resolveBetterAuthUserForTenant(userId, selectedTenantId),
+    }),
+  );
+  const resolverUnavailableRuntime = makeOwnedShellAuthenticationApiRuntime(
+    Layer.succeed(AuthenticationService, resolverUnavailableAuthentication),
+    makeGatewayIssuerLayer({
+      currentTimeSeconds: Effect.succeed(1_700_000_000),
+      generateJti: Effect.succeed('61000000-0000-4000-8000-000000000002'),
+      loadAdmission: Effect.succeed({ audiences: new Map<string, string>(), revision: '0'.repeat(64) }),
+      loadConfig: parseGatewayIssuerConfig({}),
+    }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+    moduleStateLayer,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    shellAccessLayer(),
+  ).createHandler();
+  handlers.push(resolverUnavailableRuntime);
+  const resolverUnavailableResponse = yield* Effect.tryPromise(() =>
+    resolverUnavailableRuntime.handler(tenantSwitchRequest(secondTenantId)),
+  );
+  expect(resolverUnavailableResponse.status).toBe(503);
+  const sessionsAfterResolverFailure = yield* readActiveTenantIds();
+  assertOptionalField(sessionsAfterResolverFailure[0], 'activeTenantId', firstTenantId);
+  // Drizzle has no query-builder failure injection. This temporary trigger raises PostgreSQL's
+  // connection-failure class for the fixed test tenant through the real Better Auth adapter path.
+  yield* adminAuthDatabase.execute(
+    sql.raw(`
         CREATE OR REPLACE FUNCTION auth.tenant_switch_test_fail_persistence()
         RETURNS trigger
         LANGUAGE plpgsql
@@ -2311,154 +2307,69 @@ it.live(
         END;
         $function$
       `),
-    );
-    yield* adminAuthDatabase.execute(
-      sql.raw(`
+  );
+  yield* adminAuthDatabase.execute(
+    sql.raw(`
         CREATE TRIGGER tenant_switch_test_persistence_failure
         BEFORE UPDATE ON auth.session
         FOR EACH ROW
         EXECUTE FUNCTION auth.tenant_switch_test_fail_persistence()
       `),
-    );
-    yield* Effect.scoped(
-      Effect.gen(function* integrationEffect10() {
-        yield* Effect.acquireRelease(
-          Effect.void,
-          Effect.fnUntraced(function* integrationEffect11() {
-            yield* adminAuthDatabase.execute(
-              sql.raw(`
+  );
+  yield* Effect.scoped(
+    Effect.gen(function* integrationEffect10() {
+      yield* Effect.acquireRelease(
+        Effect.void,
+        Effect.fnUntraced(function* integrationEffect11() {
+          yield* adminAuthDatabase.execute(
+            sql.raw(`
           DROP TRIGGER IF EXISTS tenant_switch_test_persistence_failure ON auth.session
         `),
-            );
-            yield* adminAuthDatabase.execute(
-              sql.raw(`
+          );
+          yield* adminAuthDatabase.execute(
+            sql.raw(`
           DROP FUNCTION IF EXISTS auth.tenant_switch_test_fail_persistence()
         `),
-            );
-          }, Effect.orDie),
-        );
-        const persistenceUnavailableResponse = yield* Effect.tryPromise(() =>
-          runtime.handler(tenantSwitchRequest(secondTenantId)),
-        );
-        expect(persistenceUnavailableResponse.status).toBe(503);
-        const sessionsAfterPersistenceFailure = yield* readActiveTenantIds();
-        assertOptionalField(sessionsAfterPersistenceFailure[0], 'activeTenantId', firstTenantId);
-      }),
-    );
-    const sessionsBeforeSwitch = yield* authDatabase
-      .select({ activeLegalEntityId: session.activeLegalEntityId })
-      .from(session)
-      .where(eq(session.userId, betterAuthUserId));
-    assertOptionalField(sessionsBeforeSwitch[0], 'activeLegalEntityId', firstLegalEntityId);
-    // Q01=A: retire saved A, then expose the sole active authorized B in the same Tenant.
-    // Only the candidate/permission services are fixture-controlled; AuthenticationService,
-    // Better Auth session persistence, the gateway route, signing and verification remain real.
-    yield* coreDatabase.insert(legalEntities).values({
-      legalEntityId: fallbackLegalEntityId,
-      legalName: 'Fallback legal entity',
-      registrationCountry: 'CZ',
-      registrationNumber: 'AUTH-MULTI-3',
-      status: 'active',
-      tenantId: firstTenantId,
-    });
-    yield* coreDatabase
-      .update(legalEntities)
-      .set({ status: 'suspended' })
-      .where(eq(legalEntities.legalEntityId, firstLegalEntityId));
-    legalEntityByTenant.set(firstTenantId, {
-      legalEntityId: fallbackLegalEntityId,
-      legalName: 'Fallback legal entity',
-    });
-    const issueForExpectedEntity = (legalEntityId?: string) =>
-      Effect.tryPromise(() =>
-        runtime.handler(
-          new Request(`${configuration.baseUrl}/auth/gateway-context`, {
-            body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: testRevision, legalEntityId }),
-            headers: new Headers({
-              'content-type': 'application/json',
-              cookie: authenticatedCookie,
-              origin: configuration.baseUrl,
-            }),
-            method: 'POST',
-          }),
-        ),
+          );
+        }, Effect.orDie),
       );
-    const staleExpectedResponse = yield* issueForExpectedEntity(firstLegalEntityId);
-    expect(staleExpectedResponse.status).toBe(403);
-    const staleExpectedBody = yield* Effect.tryPromise(() => staleExpectedResponse.json());
-    expect(staleExpectedBody).not.toHaveProperty('token');
-    const persistedFallback = yield* authDatabase
-      .select({
-        activeLegalEntityId: session.activeLegalEntityId,
-        activeTenantId: session.activeTenantId,
-      })
-      .from(session)
-      .where(eq(session.userId, betterAuthUserId));
-    assertOptionalField(persistedFallback[0], 'activeTenantId', firstTenantId);
-    assertOptionalField(persistedFallback[0], 'activeLegalEntityId', fallbackLegalEntityId);
-    const resolvedFallback = yield* authentication
-      .resolveShellContext(authenticatedHeaders)
-      .pipe(Effect.provide(multiAuthenticationContextLayer));
-    expect(resolvedFallback.state).toBe('authenticated');
-    if (resolvedFallback.state === 'authenticated') {
-      expect(resolvedFallback.principal.legalEntityId).toBe(fallbackLegalEntityId);
-      expect(resolvedFallback.principal.tenantId).toBe(firstTenantId);
-    }
-    for (const expectedEntity of [undefined, fallbackLegalEntityId]) {
-      const fallbackResponse = yield* issueForExpectedEntity(expectedEntity);
-      const { principal: fallbackPrincipal } = yield* verifiedGatewayAssertion(
-        fallbackResponse,
-        pair.publicKey,
-        testRevision,
+      const persistenceUnavailableResponse = yield* Effect.tryPromise(() =>
+        runtime.handler(tenantSwitchRequest(secondTenantId)),
       );
-      expect(fallbackPrincipal.legalEntityId).toBe(fallbackLegalEntityId);
-      expect(fallbackPrincipal.tenantId).toBe(firstTenantId);
-      expect(fallbackPrincipal.principalId).toBe(firstPrincipalId);
-    }
-    const switchResponse = yield* Effect.tryPromise(() => runtime.handler(tenantSwitchRequest(secondTenantId)));
-    expect(switchResponse.status).toBe(200);
-    expect(yield* Effect.tryPromise(() => switchResponse.json())).toEqual({
-      selectedTenantId: secondTenantId,
-    });
-    const sessionsAfterSwitch = yield* authDatabase
-      .select({
-        activeLegalEntityId: session.activeLegalEntityId,
-        activeTenantId: session.activeTenantId,
-      })
-      .from(session)
-      .where(eq(session.userId, betterAuthUserId));
-    assertOptionalField(sessionsAfterSwitch[0], 'activeTenantId', secondTenantId);
-    assertOptionalField(sessionsAfterSwitch[0], 'activeLegalEntityId', null);
-    const currentSessionAfterSwitch = yield* authentication
-      .currentSession(authenticatedHeaders)
-      .pipe(Effect.provide(multiAuthenticationContextLayer));
-    assertOptionalField(currentSessionAfterSwitch.identity, 'principalId', secondPrincipalId);
-    const idempotentSwitch = yield* authentication
-      .switchTenant(secondTenantId, authenticatedHeaders)
-      .pipe(Effect.provide(multiAuthenticationContextLayer));
-    expect(idempotentSwitch.selectedTenantId).toBe(secondTenantId);
-    const secondModules = yield* Effect.tryPromise(() =>
-      runtime.handler(
-        new Request(`${configuration.baseUrl}/shell/composition`, {
-          headers: authenticatedHeaders,
-        }),
-      ),
-    );
-    expect(yield* Effect.tryPromise(() => secondModules.json())).toEqual({
-      compositionRevision: testRevision,
-      deniedAppIds: [],
-      gatewayAudiences: ['inventory-stock', 'testing-second'],
-      homeComponents: [],
-      integrationComponents: [],
-      navigation: [],
-      search: true,
-      state: 'available',
-      unavailableDeployments: [],
-    });
-    const assertionResponse = yield* Effect.tryPromise(() =>
+      expect(persistenceUnavailableResponse.status).toBe(503);
+      const sessionsAfterPersistenceFailure = yield* readActiveTenantIds();
+      assertOptionalField(sessionsAfterPersistenceFailure[0], 'activeTenantId', firstTenantId);
+    }),
+  );
+  const sessionsBeforeSwitch = yield* authDatabase
+    .select({ activeLegalEntityId: session.activeLegalEntityId })
+    .from(session)
+    .where(eq(session.userId, betterAuthUserId));
+  assertOptionalField(sessionsBeforeSwitch[0], 'activeLegalEntityId', firstLegalEntityId);
+  // Q01=A: retire saved A, then expose the sole active authorized B in the same Tenant.
+  // Only the candidate/permission services are fixture-controlled; AuthenticationService,
+  // Better Auth session persistence, the gateway route, signing and verification remain real.
+  yield* coreDatabase.insert(legalEntities).values({
+    legalEntityId: fallbackLegalEntityId,
+    legalName: 'Fallback legal entity',
+    registrationCountry: 'CZ',
+    registrationNumber: 'AUTH-MULTI-3',
+    status: 'active',
+    tenantId: firstTenantId,
+  });
+  yield* coreDatabase
+    .update(legalEntities)
+    .set({ status: 'suspended' })
+    .where(eq(legalEntities.legalEntityId, firstLegalEntityId));
+  legalEntityByTenant.set(firstTenantId, {
+    legalEntityId: fallbackLegalEntityId,
+    legalName: 'Fallback legal entity',
+  });
+  const issueForExpectedEntity = (legalEntityId?: string) =>
+    Effect.tryPromise(() =>
       runtime.handler(
         new Request(`${configuration.baseUrl}/auth/gateway-context`, {
-          body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: testRevision }),
+          body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: testRevision, legalEntityId }),
           headers: new Headers({
             'content-type': 'application/json',
             cookie: authenticatedCookie,
@@ -2468,21 +2379,106 @@ it.live(
         }),
       ),
     );
-    const { principal: verifiedPrincipal } = yield* verifiedGatewayAssertion(
-      assertionResponse,
+  const staleExpectedResponse = yield* issueForExpectedEntity(firstLegalEntityId);
+  expect(staleExpectedResponse.status).toBe(403);
+  const staleExpectedBody = yield* Effect.tryPromise(() => staleExpectedResponse.json());
+  expect(staleExpectedBody).not.toHaveProperty('token');
+  const persistedFallback = yield* authDatabase
+    .select({
+      activeLegalEntityId: session.activeLegalEntityId,
+      activeTenantId: session.activeTenantId,
+    })
+    .from(session)
+    .where(eq(session.userId, betterAuthUserId));
+  assertOptionalField(persistedFallback[0], 'activeTenantId', firstTenantId);
+  assertOptionalField(persistedFallback[0], 'activeLegalEntityId', fallbackLegalEntityId);
+  const resolvedFallback = yield* authentication
+    .resolveShellContext(authenticatedHeaders)
+    .pipe(Effect.provideContext(multiAuthenticationContext));
+  expect(resolvedFallback.state).toBe('authenticated');
+  if (resolvedFallback.state === 'authenticated') {
+    expect(resolvedFallback.principal.legalEntityId).toBe(fallbackLegalEntityId);
+    expect(resolvedFallback.principal.tenantId).toBe(firstTenantId);
+  }
+  for (const expectedEntity of [undefined, fallbackLegalEntityId]) {
+    const fallbackResponse = yield* issueForExpectedEntity(expectedEntity);
+    const { principal: fallbackPrincipal } = yield* verifiedGatewayAssertion(
+      fallbackResponse,
       pair.publicKey,
       testRevision,
     );
-    expect(verifiedPrincipal.authBindingId).toBe(secondAuthBindingId);
-    expect(optionalText(verifiedPrincipal.authContextRef)).toMatch(/^better-auth-session:/u);
-    expect(verifiedPrincipal.authMethod).toBe('session');
-    expect(verifiedPrincipal.legalEntityId).toBe(secondLegalEntityId);
-    expect(verifiedPrincipal.principalId).toBe(secondPrincipalId);
-    expect(verifiedPrincipal.tenantId).toBe(secondTenantId);
-    // A non-unavailability persistence rejection is an unexpected defect. The real Better Auth
-    // adapter must roll it back, while each owning HTTP boundary logs and returns a redacted 500.
-    yield* adminAuthDatabase.execute(
-      sql.raw(`
+    expect(fallbackPrincipal.legalEntityId).toBe(fallbackLegalEntityId);
+    expect(fallbackPrincipal.tenantId).toBe(firstTenantId);
+    expect(fallbackPrincipal.principalId).toBe(firstPrincipalId);
+  }
+  const switchResponse = yield* Effect.tryPromise(() => runtime.handler(tenantSwitchRequest(secondTenantId)));
+  expect(switchResponse.status).toBe(200);
+  expect(yield* Effect.tryPromise(() => switchResponse.json())).toEqual({
+    selectedTenantId: secondTenantId,
+  });
+  const sessionsAfterSwitch = yield* authDatabase
+    .select({
+      activeLegalEntityId: session.activeLegalEntityId,
+      activeTenantId: session.activeTenantId,
+    })
+    .from(session)
+    .where(eq(session.userId, betterAuthUserId));
+  assertOptionalField(sessionsAfterSwitch[0], 'activeTenantId', secondTenantId);
+  assertOptionalField(sessionsAfterSwitch[0], 'activeLegalEntityId', null);
+  const currentSessionAfterSwitch = yield* authentication
+    .currentSession(authenticatedHeaders)
+    .pipe(Effect.provideContext(multiAuthenticationContext));
+  assertOptionalField(currentSessionAfterSwitch.identity, 'principalId', secondPrincipalId);
+  const idempotentSwitch = yield* authentication
+    .switchTenant(secondTenantId, authenticatedHeaders)
+    .pipe(Effect.provideContext(multiAuthenticationContext));
+  expect(idempotentSwitch.selectedTenantId).toBe(secondTenantId);
+  const secondModules = yield* Effect.tryPromise(() =>
+    runtime.handler(
+      new Request(`${configuration.baseUrl}/shell/composition`, {
+        headers: authenticatedHeaders,
+      }),
+    ),
+  );
+  expect(yield* Effect.tryPromise(() => secondModules.json())).toEqual({
+    compositionRevision: testRevision,
+    deniedAppIds: [],
+    gatewayAudiences: ['inventory-stock', 'testing-second'],
+    homeComponents: [],
+    integrationComponents: [],
+    navigation: [],
+    search: true,
+    state: 'available',
+    unavailableDeployments: [],
+  });
+  const assertionResponse = yield* Effect.tryPromise(() =>
+    runtime.handler(
+      new Request(`${configuration.baseUrl}/auth/gateway-context`, {
+        body: JSON.stringify({ audience: 'inventory-stock', compositionRevision: testRevision }),
+        headers: new Headers({
+          'content-type': 'application/json',
+          cookie: authenticatedCookie,
+          origin: configuration.baseUrl,
+        }),
+        method: 'POST',
+      }),
+    ),
+  );
+  const { principal: verifiedPrincipal } = yield* verifiedGatewayAssertion(
+    assertionResponse,
+    pair.publicKey,
+    testRevision,
+  );
+  expect(verifiedPrincipal.authBindingId).toBe(secondAuthBindingId);
+  expect(optionalText(verifiedPrincipal.authContextRef)).toMatch(/^better-auth-session:/u);
+  expect(verifiedPrincipal.authMethod).toBe('session');
+  expect(verifiedPrincipal.legalEntityId).toBe(secondLegalEntityId);
+  expect(verifiedPrincipal.principalId).toBe(secondPrincipalId);
+  expect(verifiedPrincipal.tenantId).toBe(secondTenantId);
+  // A non-unavailability persistence rejection is an unexpected defect. The real Better Auth
+  // adapter must roll it back, while each owning HTTP boundary logs and returns a redacted 500.
+  yield* adminAuthDatabase.execute(
+    sql.raw(`
         CREATE OR REPLACE FUNCTION auth.tenant_switch_test_fail_internal_persistence()
         RETURNS trigger
         LANGUAGE plpgsql
@@ -2495,105 +2491,115 @@ it.live(
         END;
         $function$
       `),
-    );
-    yield* adminAuthDatabase.execute(
-      sql.raw(`
+  );
+  yield* adminAuthDatabase.execute(
+    sql.raw(`
         CREATE TRIGGER tenant_switch_test_internal_persistence_failure
         BEFORE UPDATE ON auth.session
         FOR EACH ROW
         EXECUTE FUNCTION auth.tenant_switch_test_fail_internal_persistence()
       `),
-    );
-    yield* Effect.scoped(
-      Effect.gen(function* integrationEffect12() {
-        yield* Effect.acquireRelease(
-          Effect.void,
-          Effect.fnUntraced(function* integrationEffect13() {
-            yield* adminAuthDatabase.execute(
-              sql.raw(`
+  );
+  yield* Effect.scoped(
+    Effect.gen(function* integrationEffect12() {
+      yield* Effect.acquireRelease(
+        Effect.void,
+        Effect.fnUntraced(function* integrationEffect13() {
+          yield* adminAuthDatabase.execute(
+            sql.raw(`
           DROP TRIGGER IF EXISTS tenant_switch_test_internal_persistence_failure ON auth.session
         `),
-            );
-            yield* adminAuthDatabase.execute(
-              sql.raw(`
+          );
+          yield* adminAuthDatabase.execute(
+            sql.raw(`
           DROP FUNCTION IF EXISTS auth.tenant_switch_test_fail_internal_persistence()
         `),
-            );
-          }, Effect.orDie),
-        );
-        const unexpectedSwitchResponse = yield* Effect.tryPromise(() =>
-          runtime.handler(
-            tenantSwitchRequest(firstTenantId, {
-              'x-correlation-id': 'unexpected-switch-persistence-test',
+          );
+        }, Effect.orDie),
+      );
+      const unexpectedSwitchResponse = yield* Effect.tryPromise(() =>
+        runtime.handler(
+          tenantSwitchRequest(firstTenantId, {
+            'x-correlation-id': 'unexpected-switch-persistence-test',
+          }),
+        ),
+      );
+      expect(unexpectedSwitchResponse.status).toBe(500);
+      expect(yield* Effect.tryPromise(() => unexpectedSwitchResponse.text())).not.toMatch(
+        /secret auth persistence defect|P0001/u,
+      );
+      const sessionsAfterUnexpectedSwitchFailure = yield* readActiveTenantIds();
+      assertOptionalField(sessionsAfterUnexpectedSwitchFailure[0], 'activeTenantId', secondTenantId);
+      yield* authDatabase.update(session).set({ activeTenantId: null }).where(eq(session.userId, betterAuthUserId));
+      const unexpectedLegacyUpgradeResponse = yield* Effect.tryPromise(() =>
+        runtime.handler(
+          new Request(`${configuration.baseUrl}/auth/session`, {
+            headers: new Headers({
+              cookie: authenticatedCookie,
+              origin: configuration.baseUrl,
+              'x-correlation-id': 'unexpected-legacy-upgrade-test',
             }),
-          ),
-        );
-        expect(unexpectedSwitchResponse.status).toBe(500);
-        expect(yield* Effect.tryPromise(() => unexpectedSwitchResponse.text())).not.toMatch(
-          /secret auth persistence defect|P0001/u,
-        );
-        const sessionsAfterUnexpectedSwitchFailure = yield* readActiveTenantIds();
-        assertOptionalField(sessionsAfterUnexpectedSwitchFailure[0], 'activeTenantId', secondTenantId);
-        yield* authDatabase.update(session).set({ activeTenantId: null }).where(eq(session.userId, betterAuthUserId));
-        const unexpectedLegacyUpgradeResponse = yield* Effect.tryPromise(() =>
-          runtime.handler(
-            new Request(`${configuration.baseUrl}/auth/session`, {
-              headers: new Headers({
-                cookie: authenticatedCookie,
-                origin: configuration.baseUrl,
-                'x-correlation-id': 'unexpected-legacy-upgrade-test',
-              }),
-            }),
-          ),
-        );
-        expect(unexpectedLegacyUpgradeResponse.status).toBe(500);
-        expect(yield* Effect.tryPromise(() => unexpectedLegacyUpgradeResponse.text())).not.toMatch(
-          /secret auth persistence defect|P0001/u,
-        );
-        const sessionsAfterUnexpectedLegacyUpgrade = yield* readActiveTenantIds();
-        assertOptionalField(sessionsAfterUnexpectedLegacyUpgrade[0], 'activeTenantId', null);
-      }),
-    );
-    const upgradedSession = yield* authentication
-      .currentSession(authenticatedHeaders)
-      .pipe(Effect.provide(multiAuthenticationContextLayer));
-    assertOptionalField(upgradedSession.identity, 'tenantId', firstTenantId);
-    const upgradedSessionRows = yield* readActiveTenantIds();
-    assertOptionalField(upgradedSessionRows[0], 'activeTenantId', firstTenantId);
-    yield* authentication
-      .switchTenant(secondTenantId, authenticatedHeaders)
-      .pipe(Effect.provide(multiAuthenticationContextLayer));
-    yield* coreDatabase
-      .update(principalAuthBindings)
-      .set({
-        revokedAt: new Date('2026-09-01T00:00:00.000Z'),
-        status: 'revoked',
-      })
-      .where(eq(principalAuthBindings.tenantId, secondTenantId));
-    yield* assertSessionForbidden(
-      authentication.currentSession(authenticatedHeaders).pipe(Effect.provide(multiAuthenticationContextLayer)),
-    );
-    yield* coreDatabase
-      .update(principalAuthBindings)
-      .set({ revokedAt: null, status: 'active' })
-      .where(eq(principalAuthBindings.tenantId, secondTenantId));
-    const restoredSession = yield* authentication
-      .currentSession(authenticatedHeaders)
-      .pipe(Effect.provide(multiAuthenticationContextLayer));
-    assertOptionalField(restoredSession.identity, 'tenantId', secondTenantId);
-    // Production evidence retains referenced bindings. Clear only this fixture's evidence so the
-    // resolver can still prove that an existing selected session rejects a genuinely missing row.
-    yield* purgeFixtureRows([
-      coreDatabase.delete(dataAccessEvents).where(eq(dataAccessEvents.tenantId, secondTenantId)),
-      // Audit rows reference the bindings they were written under (restrict), so they go before the bindings.
-      coreDatabase.delete(auditEvents).where(eq(auditEvents.tenantId, secondTenantId)),
-      coreDatabase.delete(principalAuthBindings).where(eq(principalAuthBindings.tenantId, secondTenantId)),
-    ]);
-    yield* assertSessionForbidden(
-      authentication.currentSession(authenticatedHeaders).pipe(Effect.provide(multiAuthenticationContextLayer)),
-    );
-  }, Effect.provide(shellAuthFixtureServices)),
-);
+          }),
+        ),
+      );
+      expect(unexpectedLegacyUpgradeResponse.status).toBe(500);
+      expect(yield* Effect.tryPromise(() => unexpectedLegacyUpgradeResponse.text())).not.toMatch(
+        /secret auth persistence defect|P0001/u,
+      );
+      const sessionsAfterUnexpectedLegacyUpgrade = yield* readActiveTenantIds();
+      assertOptionalField(sessionsAfterUnexpectedLegacyUpgrade[0], 'activeTenantId', null);
+    }),
+  );
+  const upgradedSession = yield* authentication
+    .currentSession(authenticatedHeaders)
+    .pipe(Effect.provideContext(multiAuthenticationContext));
+  assertOptionalField(upgradedSession.identity, 'tenantId', firstTenantId);
+  const upgradedSessionRows = yield* readActiveTenantIds();
+  assertOptionalField(upgradedSessionRows[0], 'activeTenantId', firstTenantId);
+  yield* authentication
+    .switchTenant(secondTenantId, authenticatedHeaders)
+    .pipe(Effect.provideContext(multiAuthenticationContext));
+  yield* coreDatabase
+    .update(principalAuthBindings)
+    .set({
+      revokedAt: new Date('2026-09-01T00:00:00.000Z'),
+      status: 'revoked',
+    })
+    .where(eq(principalAuthBindings.tenantId, secondTenantId));
+  yield* assertSessionForbidden(
+    authentication.currentSession(authenticatedHeaders).pipe(Effect.provideContext(multiAuthenticationContext)),
+  );
+  yield* coreDatabase
+    .update(principalAuthBindings)
+    .set({ revokedAt: null, status: 'active' })
+    .where(eq(principalAuthBindings.tenantId, secondTenantId));
+  const restoredSession = yield* authentication
+    .currentSession(authenticatedHeaders)
+    .pipe(Effect.provideContext(multiAuthenticationContext));
+  assertOptionalField(restoredSession.identity, 'tenantId', secondTenantId);
+  // Production evidence retains referenced bindings. Clear only this fixture's evidence so the
+  // resolver can still prove that an existing selected session rejects a genuinely missing row.
+  yield* purgeFixtureRows([
+    coreDatabase.delete(dataAccessEvents).where(eq(dataAccessEvents.tenantId, secondTenantId)),
+    // Audit rows reference the bindings they were written under (restrict), so they go before the bindings.
+    coreDatabase.delete(auditEvents).where(eq(auditEvents.tenantId, secondTenantId)),
+    coreDatabase.delete(principalAuthBindings).where(eq(principalAuthBindings.tenantId, secondTenantId)),
+  ]);
+  yield* assertSessionForbidden(
+    authentication.currentSession(authenticatedHeaders).pipe(Effect.provideContext(multiAuthenticationContext)),
+  );
+});
+
+it.layer(shellAuthFixtureServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'creates, resolves documents, persists, revokes, and signs out a Better Auth session',
+    () => singleTenantAuthentication,
+  );
+  suite.effect(
+    'selects, lists, switches, revalidates, and upgrades a multi-tenant session',
+    () => multiTenantAuthentication,
+  );
+});
 
 class TenantPartyGatewayTestError extends Schema.TaggedError<TenantPartyGatewayTestError>()(
   'TenantPartyGatewayTestError',
@@ -3494,16 +3500,19 @@ it.layer(tenantPartyArtifactsLayer, {
       memoMap: caseMemoMap,
       timeout: 120_000,
     })(() => {
-      it.layer(tenantPartyReceiversLayer().pipe(Layer.provideMerge(caseLayer)), {
-        excludeTestServices: true,
-        memoMap: caseMemoMap,
-        timeout: 120_000,
-      })((caseIt) => {
-        caseIt.effect(name, () =>
-          tenantPartyPublicGateway().pipe(
-            Effect.provide(Layer.mergeAll(SecureRandom.layerWebCrypto, Digest.layerWebCrypto)),
-          ),
-        );
+      it.layer(
+        Layer.mergeAll(
+          tenantPartyReceiversLayer().pipe(Layer.provideMerge(caseLayer)),
+          SecureRandom.layerWebCrypto,
+          Digest.layerWebCrypto,
+        ),
+        {
+          excludeTestServices: true,
+          memoMap: caseMemoMap,
+          timeout: 120_000,
+        },
+      )((caseIt) => {
+        caseIt.effect(name, () => tenantPartyPublicGateway());
       });
     });
   }

@@ -9,10 +9,9 @@ import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/iso
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { and, eq, sql } from 'drizzle-orm';
-import { Clock, DateTime, Effect, Exit, Fiber, Layer, Option, Predicate, Ref, Schema } from 'effect';
+import { Context, Clock, DateTime, Effect, Exit, Fiber, Layer, Option, Predicate, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
-import type { ChildProcessSpawner } from 'effect/process';
+
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -86,9 +85,6 @@ const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
 );
-const native = <A, E>(
-  effect: Effect.Effect<A, E, ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope>,
-) => Effect.scoped(effect).pipe(Effect.provide(nativeServices));
 
 const nativeDatabase = Effect.gen(function* evidenceNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -307,15 +303,265 @@ const admitOriginalStripeCollection = Effect.fn('EvidenceRecoveryTest.admitOrigi
         registration: startPaymentCollectionAction,
         transport: { correlationId: 'payment-recovery-original', idempotencyKey: randomUUID() },
       })
-      .pipe(Effect.provide(owners.layer));
+      .pipe(Effect.provideContext(owners.context));
     return { ...result.operation, paymentId: payment.paymentId };
   },
 );
 
-it.live(
-  '#1151 Lost create response does not authorize another charge: INDETERMINATE, same binding, no competitor',
-  () =>
-    native(
+const expiredProviderWindowScenario = Effect.gen(function* expiredProviderWindow() {
+  yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
+  const evidence = yield* scenario();
+  const payment = yield* evidence.createPayment(100_000, stripeBinding);
+  const collect = yield* evidence.startOperation({
+    amountMinor: 100_000,
+    binding: stripeBinding,
+    materialExtras: historicalWindow,
+    operationKey: 'collect-window-expired',
+    paymentId: payment.paymentId,
+  });
+  // The handler reads the ACTUAL time after the Payment row lock (never a frozen business T): the
+  // test clock puts that boundary two hours after admission, beyond the one-hour provider window.
+  const admittedAt = yield* Clock.currentTimeMillis;
+  const request = {
+    operationId: collect.operationId,
+    paymentId: payment.paymentId,
+    reason: 'Retry the uncertain charge with the same local identity',
+    requestedMode: 'PROVIDER_IDEMPOTENT_REPLAY',
+    trigger: 'OPERATOR_REQUEST',
+  } as const;
+  // Lookup is concrete executor work: it is completion-bound like a replay (#1158).
+  expect(yield* evidence.recover(request)).toMatchObject({
+    executorWorkTracked: true,
+    providerReplay: 'NOT_PROVEN',
+    recoveryMode: 'AUTHORITATIVE_LOOKUP',
+  });
+  const proof = providerGuarantee(collect, evidence.scope, admittedAt);
+  const replayEvidence = () => ({ readGuarantee: () => Effect.succeedSome(proof) });
+  const recovered = yield* Effect.scoped(
+    Layer.build(TestClock.layer()).pipe(
+      Effect.flatMap((clock) =>
+        Effect.provideContext(
+          Effect.gen(function* recoverAfterWindow() {
+            yield* TestClock.setTime(admittedAt + 7_200_000);
+            return yield* evidence
+              .recover(request)
+              .pipe(Effect.provideService(PaymentProviderReplayEvidencePort, replayEvidence));
+          }),
+          clock,
+        ),
+      ),
+    ),
+  );
+  expect(recovered).toMatchObject({
+    modeDowngraded: true,
+    providerReplay: 'EXPIRED',
+    recoveryMode: 'AUTHORITATIVE_LOOKUP',
+  });
+  const messages = yield* recoveryMessages(evidence);
+  expect(messages).toHaveLength(2);
+  expect(
+    messages.every(({ mode, operationId }) => mode === 'AUTHORITATIVE_LOOKUP' && operationId === collect.operationId),
+  ).toBe(true);
+});
+
+const replayWithFreshAssertionScenario = Effect.gen(function* replayWithFreshAssertion() {
+  const delivery = yield* recoveryDelivery();
+  const { database, evidence, fixture, isolated, r1, repository, revision, template } = delivery;
+  const collect = yield* admitOriginalStripeCollection(delivery);
+  const scope = { legalEntityId: evidence.scope.legalEntityId, tenantId: evidence.scope.tenantId };
+  const proof = providerGuarantee(collect, scope, yield* Clock.currentTimeMillis);
+  const source = {
+    accountRef: stripeBinding.providerAccountRef,
+    environment: stripeBinding.environment,
+    sourceKind: 'PAYMENT_GATEWAY',
+    sourceSystem: stripeBinding.providerFamily,
+  } as const;
+  yield* evidence.configureSource({
+    factFamily: 'GATEWAY_OUTCOME',
+    method: 'ONLINE_GATEWAY',
+    reason: 'C17 Stripe contract fixture for exact original replay',
+    refundRoute: false,
+    source,
+    status: 'ACTIVE',
+    submitterPrincipalIds: [evidence.scope.principalId],
+  });
+  const redemption = yield* Layer.build(
+    GatewayAssertionRedemptionLive.pipe(
+      Layer.provide(GatewayAssertionRedemptionDatabaseLive),
+      Layer.provide(Layer.succeed(PgClient.PgClient, evidence.native.runtimeClient)),
+    ),
+  ).pipe(Effect.map(Context.get(GatewayAssertionRedemptionService)));
+  const nowSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+  const assertion = () => ({
+    audience: 'payment',
+    expiresAtEpochSeconds: nowSeconds + 300,
+    issuer: 'https://gateway.ontos.test',
+    jti: randomUUID(),
+  });
+  const replayOnce = (key: string) =>
+    evidence
+      .recover(
+        {
+          operationId: collect.operationId,
+          paymentId: collect.paymentId,
+          reason: 'Authorized retry of the same provider request',
+          trigger: 'EXECUTION_OUTCOME_UNKNOWN',
+        },
+        { idempotencyKey: key },
+      )
+      .pipe(
+        Effect.provideService(PaymentProviderReplayEvidencePort, () => ({
+          readGuarantee: (target) => {
+            expect(target).toMatchObject({
+              binding: stripeBinding,
+              materialHash: collect.materialHash,
+              operationId: collect.operationId,
+              operationKind: 'COLLECT',
+              paymentId: collect.paymentId,
+              scope,
+            });
+            return Effect.succeedSome(proof);
+          },
+        })),
+      );
+
+  const first = assertion();
+  yield* redemption.consume(first);
+  const firstReplay = yield* replayOnce(randomUUID());
+  const second = assertion();
+  yield* redemption.consume(second);
+  const secondReplay = yield* replayOnce(randomUUID());
+
+  for (const replay of [firstReplay, secondReplay]) {
+    expect(replay).toMatchObject({
+      executorWorkAdmitted: true,
+      executorWorkTracked: true,
+      operationId: collect.operationId,
+      originalCompositionRevision: revision,
+      providerReplay: 'COVERS_NOW',
+      recoveryMode: 'PROVIDER_IDEMPOTENT_REPLAY',
+    });
+  }
+  // Replaying the consumed assertion fails on its own, independent of business replay.
+  const reused = yield* Effect.flip(redemption.consume(first));
+  expect(Predicate.isTagged(reused, 'GatewayAssertionReplayError')).toBe(true);
+  // The original Payment Operation and exact provider request binding remain unchanged.
+  expect(yield* evidence.rows.operations(collect.paymentId)).toHaveLength(1);
+  const messages = yield* recoveryMessages(evidence);
+  expect(messages.map((message) => message.binding)).toEqual([stripeBinding, stripeBinding]);
+  expect(new Set(messages.map((message) => message.materialHash))).toEqual(new Set([collect.materialHash]));
+  expect(messages.map((message) => message.providerReplayGuarantee)).toEqual([proof, proof]);
+
+  const queued = yield* database.coreAdmin
+    .select({
+      completionConsumer: outboxMessages.completionConsumerModuleKey,
+      completionRevision: outboxMessages.completionOriginalRevision,
+      messageId: outboxMessages.outboxMessageId,
+    })
+    .from(outboxMessages)
+    .where(eq(outboxMessages.topic, RECOVERY_REQUESTED));
+  expect(queued).toHaveLength(2);
+  expect(
+    queued.every(
+      ({ completionConsumer, completionRevision }) =>
+        completionConsumer === 'payment.core' && completionRevision === revision,
+    ),
+  ).toBe(true);
+  expect(yield* unknownEffectWork(evidence, collect.operationId)).toEqual([revision]);
+
+  yield* isolated.composition.closeAdmission();
+  expect(Exit.isFailure(yield* Effect.exit(isolated.composition.drain()))).toBe(true);
+  // The original gateway dispatch and both replays are matched to Payment's registered workers.
+  expect((yield* repository.matchUnmatched(revision, yield* DateTime.nowAsDate)).deliveriesCreated).toBe(3);
+  const claimedAt = DateTime.add(yield* DateTime.now, { seconds: 1 });
+  const abandoned = yield* Effect.fromOption(
+    yield* fixture.bind(
+      [template],
+      repository.claimNext([template], 'original-recovery-worker', DateTime.toDateUtc(claimedAt), revision),
+    ),
+  );
+  const modes = yield* Ref.make<readonly string[]>([]);
+  const worker = recoveryWorker((message, context) =>
+    Effect.gen(function* runProviderContractFixture() {
+      expect(context.compositionRevision).toBe(revision);
+      const current = yield* r1.reads.runRead({
+        input: { paymentId: message.paymentId },
+        principal: principalOf(evidence.scope),
+        registration: currentPaymentRead,
+        transport: { correlationId: 'payment-provider-recovery-dispatch' },
+      });
+      const operation = current.operations.find(({ operationId }) => operationId === message.operationId);
+      if (operation === undefined) {
+        return yield* paymentUnavailable('Current Payment Operation is unavailable to the C17 fixture');
+      }
+      const mode = paymentRecoveryModeAtDispatch(
+        message,
+        { ...operation, paymentId: message.paymentId },
+        scope,
+        yield* DateTime.now,
+        proof,
+      );
+      yield* Ref.update(modes, (prior) => [...prior, mode]);
+      if (mode === 'PROVIDER_IDEMPOTENT_REPLAY') {
+        // The provider fixture reports the retained request's same effect through the registered Action.
+        yield* evidence.accept({
+          amount: { amountMinor: 100_000, currency: 'CZK' },
+          economicEffectKey: 'stripe-recovery-original-effect',
+          factFamily: 'GATEWAY_OUTCOME',
+          factKind: 'COLLECTION_CONFIRMED',
+          operationId: message.operationId,
+          paymentId: message.paymentId,
+          source,
+          sourceOccurrenceId: 'stripe-recovery-verified-occurrence',
+          sourceRevision: 1,
+        });
+      } else if (mode !== 'ALREADY_RESOLVED') {
+        return yield* paymentUnavailable('The fixture did not prove a safe recovery checkpoint');
+      }
+      return yield* Effect.void;
+    }),
+  );
+  const afterLease = DateTime.toDateUtc(DateTime.add(claimedAt, { seconds: 2 }));
+  const restarted = makeOutboxRuntime(makeOutboxRepository(database.database, yield* SecureRandom.SecureRandom));
+  const cycle = yield* fixture.bind(
+    [worker],
+    restarted.runCycle({
+      claimOwner: 'restarted-recovery-worker',
+      compositionRevision: revision,
+      maxDeliveries: 2,
+      now: afterLease,
+      registrations: [worker],
+      subscriptions: extractOutboxWorkerSubscriptions([worker]),
+    }),
+  );
+  expect(cycle).toMatchObject({ claimed: 2, failed: 0, succeeded: 2 });
+  expect(yield* Ref.get(modes)).toEqual(['PROVIDER_IDEMPOTENT_REPLAY', 'ALREADY_RESOLVED']);
+  expect(Exit.isFailure(yield* Effect.exit(repository.complete(abandoned, afterLease)))).toBe(true);
+  expect(yield* evidence.rows.operations(collect.paymentId)).toMatchObject([
+    { compositionRevision: revision, operationId: collect.operationId, outcome: 'EFFECT_CONFIRMED' },
+  ]);
+  expect(yield* unknownEffectWork(evidence, collect.operationId)).toEqual([]);
+  // The unfinished original dispatch still holds the release (#1153) until the executor completes it.
+  expect(Exit.isFailure(yield* Effect.exit(isolated.composition.drain()))).toBe(true);
+  const dispatched = yield* fixture.bind(
+    [executorCheckpoint],
+    restarted.runCycle({
+      claimOwner: 'original-executor',
+      compositionRevision: revision,
+      maxDeliveries: 1,
+      now: afterLease,
+      registrations: [executorCheckpoint],
+      subscriptions: extractOutboxWorkerSubscriptions([executorCheckpoint]),
+    }),
+  );
+  expect(dispatched).toMatchObject({ claimed: 1, failed: 0, succeeded: 1 });
+  yield* isolated.composition.drain();
+});
+
+it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1151 Lost create response does not authorize another charge: INDETERMINATE, same binding, no competitor',
+    () =>
       Effect.gen(function* lostCreateResponse() {
         yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
         const evidence = yield* scenario();
@@ -390,304 +636,56 @@ it.live(
         expect(replayed).toBe('action_already_committed');
         expect(yield* evidence.rows.recoveries(payment.paymentId)).toHaveLength(1);
       }),
-    ),
-);
+  );
 
-it.live('#1158 Lookup recovery delivery is tracked: Core durable work of the recovering revision until done', () =>
-  native(
-    Effect.gen(function* lookupRecoveryTracked() {
-      // The operation was admitted under R1; a later compatible runtime R2 asks for the lookup, so the
-      // delivery is Core durable work of that recovering invocation, never relabelled R1 work.
-      yield* installPaymentTestCompositionAuthority(COMPOSITION_R2);
-      const evidence = yield* scenario();
-      const payment = yield* evidence.createPayment();
-      const collect = yield* evidence.startOperation({
-        amountMinor: 100_000,
-        operationKey: 'collect-lookup-tracked',
-        paymentId: payment.paymentId,
-      });
-      const recovered = yield* evidence.recover(
-        {
-          operationId: collect.operationId,
+  suite.effect(
+    '#1158 Lookup recovery delivery is tracked: Core durable work of the recovering revision until done',
+    () =>
+      Effect.gen(function* lookupRecoveryTracked() {
+        // The operation was admitted under R1; a later compatible runtime R2 asks for the lookup, so the
+        // delivery is Core durable work of that recovering invocation, never relabelled R1 work.
+        yield* installPaymentTestCompositionAuthority(COMPOSITION_R2);
+        const evidence = yield* scenario();
+        const payment = yield* evidence.createPayment();
+        const collect = yield* evidence.startOperation({
+          amountMinor: 100_000,
+          operationKey: 'collect-lookup-tracked',
           paymentId: payment.paymentId,
-          reason: 'The provider create response was lost in transport',
-          trigger: 'EXECUTION_OUTCOME_UNKNOWN',
-        },
-        { runtimes: evidence.r2 },
-      );
-      expect(recovered).toMatchObject({
-        executorWorkAdmitted: true,
-        executorWorkTracked: true,
-        originalCompositionRevision: COMPOSITION_R1,
-        recoveryMode: 'AUTHORITATIVE_LOOKUP',
-      });
-      expect(yield* completionOf(evidence, RECOVERY_REQUESTED)).toEqual([
-        { consumer: 'payment.core', revision: COMPOSITION_R2 },
-      ]);
-      expect(yield* outboxWork(evidence, RECOVERY_REQUESTED)).toEqual([COMPOSITION_R2]);
-    }),
-  ),
-);
-
-it.live('#1151 Provider idempotency window has expired: recovery falls back to lookup, never a replay', () =>
-  native(
-    Effect.gen(function* expiredProviderWindow() {
-      yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
-      const evidence = yield* scenario();
-      const payment = yield* evidence.createPayment(100_000, stripeBinding);
-      const collect = yield* evidence.startOperation({
-        amountMinor: 100_000,
-        binding: stripeBinding,
-        materialExtras: historicalWindow,
-        operationKey: 'collect-window-expired',
-        paymentId: payment.paymentId,
-      });
-      // The handler reads the ACTUAL time after the Payment row lock (never a frozen business T): the
-      // test clock puts that boundary two hours after admission, beyond the one-hour provider window.
-      const admittedAt = yield* Clock.currentTimeMillis;
-      const request = {
-        operationId: collect.operationId,
-        paymentId: payment.paymentId,
-        reason: 'Retry the uncertain charge with the same local identity',
-        requestedMode: 'PROVIDER_IDEMPOTENT_REPLAY',
-        trigger: 'OPERATOR_REQUEST',
-      } as const;
-      // Lookup is concrete executor work: it is completion-bound like a replay (#1158).
-      expect(yield* evidence.recover(request)).toMatchObject({
-        executorWorkTracked: true,
-        providerReplay: 'NOT_PROVEN',
-        recoveryMode: 'AUTHORITATIVE_LOOKUP',
-      });
-      const proof = providerGuarantee(collect, evidence.scope, admittedAt);
-      const recovered = yield* Effect.gen(function* recoverAfterWindow() {
-        yield* TestClock.setTime(admittedAt + 7_200_000);
-        return yield* evidence.recover(request).pipe(
-          Effect.provideService(PaymentProviderReplayEvidencePort, () => ({
-            readGuarantee: () => Effect.succeedSome(proof),
-          })),
-        );
-      }).pipe(Effect.provide(TestClock.layer()));
-      expect(recovered).toMatchObject({
-        modeDowngraded: true,
-        providerReplay: 'EXPIRED',
-        recoveryMode: 'AUTHORITATIVE_LOOKUP',
-      });
-      const messages = yield* recoveryMessages(evidence);
-      expect(messages).toHaveLength(2);
-      expect(
-        messages.every(
-          ({ mode, operationId }) => mode === 'AUTHORITATIVE_LOOKUP' && operationId === collect.operationId,
-        ),
-      ).toBe(true);
-    }),
-  ),
-);
-
-it.live(
-  '#1151/#1153 Native replay keeps the original operation and drains only after matched recovery completes',
-  () =>
-    native(
-      Effect.gen(function* replayWithFreshAssertion() {
-        const delivery = yield* recoveryDelivery();
-        const { database, evidence, fixture, isolated, r1, repository, revision, template } = delivery;
-        const collect = yield* admitOriginalStripeCollection(delivery);
-        const scope = { legalEntityId: evidence.scope.legalEntityId, tenantId: evidence.scope.tenantId };
-        const proof = providerGuarantee(collect, scope, yield* Clock.currentTimeMillis);
-        const source = {
-          accountRef: stripeBinding.providerAccountRef,
-          environment: stripeBinding.environment,
-          sourceKind: 'PAYMENT_GATEWAY',
-          sourceSystem: stripeBinding.providerFamily,
-        } as const;
-        yield* evidence.configureSource({
-          factFamily: 'GATEWAY_OUTCOME',
-          method: 'ONLINE_GATEWAY',
-          reason: 'C17 Stripe contract fixture for exact original replay',
-          refundRoute: false,
-          source,
-          status: 'ACTIVE',
-          submitterPrincipalIds: [evidence.scope.principalId],
         });
-        const redemption = yield* GatewayAssertionRedemptionService.pipe(
-          Effect.provide(
-            GatewayAssertionRedemptionLive.pipe(
-              Layer.provide(GatewayAssertionRedemptionDatabaseLive),
-              Layer.provide(Layer.succeed(PgClient.PgClient, evidence.native.runtimeClient)),
-            ),
-          ),
-        );
-        const nowSeconds = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-        const assertion = () => ({
-          audience: 'payment',
-          expiresAtEpochSeconds: nowSeconds + 300,
-          issuer: 'https://gateway.ontos.test',
-          jti: randomUUID(),
-        });
-        const replayOnce = (key: string) =>
-          evidence
-            .recover(
-              {
-                operationId: collect.operationId,
-                paymentId: collect.paymentId,
-                reason: 'Authorized retry of the same provider request',
-                trigger: 'EXECUTION_OUTCOME_UNKNOWN',
-              },
-              { idempotencyKey: key },
-            )
-            .pipe(
-              Effect.provideService(PaymentProviderReplayEvidencePort, () => ({
-                readGuarantee: (target) => {
-                  expect(target).toMatchObject({
-                    binding: stripeBinding,
-                    materialHash: collect.materialHash,
-                    operationId: collect.operationId,
-                    operationKind: 'COLLECT',
-                    paymentId: collect.paymentId,
-                    scope,
-                  });
-                  return Effect.succeedSome(proof);
-                },
-              })),
-            );
-
-        const first = assertion();
-        yield* redemption.consume(first);
-        const firstReplay = yield* replayOnce(randomUUID());
-        const second = assertion();
-        yield* redemption.consume(second);
-        const secondReplay = yield* replayOnce(randomUUID());
-
-        for (const replay of [firstReplay, secondReplay]) {
-          expect(replay).toMatchObject({
-            executorWorkAdmitted: true,
-            executorWorkTracked: true,
+        const recovered = yield* evidence.recover(
+          {
             operationId: collect.operationId,
-            originalCompositionRevision: revision,
-            providerReplay: 'COVERS_NOW',
-            recoveryMode: 'PROVIDER_IDEMPOTENT_REPLAY',
-          });
-        }
-        // Replaying the consumed assertion fails on its own, independent of business replay.
-        const reused = yield* Effect.flip(redemption.consume(first));
-        expect(Predicate.isTagged(reused, 'GatewayAssertionReplayError')).toBe(true);
-        // The original Payment Operation and exact provider request binding remain unchanged.
-        expect(yield* evidence.rows.operations(collect.paymentId)).toHaveLength(1);
-        const messages = yield* recoveryMessages(evidence);
-        expect(messages.map((message) => message.binding)).toEqual([stripeBinding, stripeBinding]);
-        expect(new Set(messages.map((message) => message.materialHash))).toEqual(new Set([collect.materialHash]));
-        expect(messages.map((message) => message.providerReplayGuarantee)).toEqual([proof, proof]);
-
-        const queued = yield* database.coreAdmin
-          .select({
-            completionConsumer: outboxMessages.completionConsumerModuleKey,
-            completionRevision: outboxMessages.completionOriginalRevision,
-            messageId: outboxMessages.outboxMessageId,
-          })
-          .from(outboxMessages)
-          .where(eq(outboxMessages.topic, RECOVERY_REQUESTED));
-        expect(queued).toHaveLength(2);
-        expect(
-          queued.every(
-            ({ completionConsumer, completionRevision }) =>
-              completionConsumer === 'payment.core' && completionRevision === revision,
-          ),
-        ).toBe(true);
-        expect(yield* unknownEffectWork(evidence, collect.operationId)).toEqual([revision]);
-
-        yield* isolated.composition.closeAdmission();
-        expect(Exit.isFailure(yield* Effect.exit(isolated.composition.drain()))).toBe(true);
-        // The original gateway dispatch and both replays are matched to Payment's registered workers.
-        expect((yield* repository.matchUnmatched(revision, yield* DateTime.nowAsDate)).deliveriesCreated).toBe(3);
-        const claimedAt = DateTime.add(yield* DateTime.now, { seconds: 1 });
-        const abandoned = yield* Effect.fromOption(
-          yield* fixture.bind(
-            [template],
-            repository.claimNext([template], 'original-recovery-worker', DateTime.toDateUtc(claimedAt), revision),
-          ),
+            paymentId: payment.paymentId,
+            reason: 'The provider create response was lost in transport',
+            trigger: 'EXECUTION_OUTCOME_UNKNOWN',
+          },
+          { runtimes: evidence.r2 },
         );
-        const modes = yield* Ref.make<readonly string[]>([]);
-        const worker = recoveryWorker((message, context) =>
-          Effect.gen(function* runProviderContractFixture() {
-            expect(context.compositionRevision).toBe(revision);
-            const current = yield* r1.reads.runRead({
-              input: { paymentId: message.paymentId },
-              principal: principalOf(evidence.scope),
-              registration: currentPaymentRead,
-              transport: { correlationId: 'payment-provider-recovery-dispatch' },
-            });
-            const operation = current.operations.find(({ operationId }) => operationId === message.operationId);
-            if (operation === undefined) {
-              return yield* paymentUnavailable('Current Payment Operation is unavailable to the C17 fixture');
-            }
-            const mode = paymentRecoveryModeAtDispatch(
-              message,
-              { ...operation, paymentId: message.paymentId },
-              scope,
-              yield* DateTime.now,
-              proof,
-            );
-            yield* Ref.update(modes, (prior) => [...prior, mode]);
-            if (mode === 'PROVIDER_IDEMPOTENT_REPLAY') {
-              // The provider fixture reports the retained request's same effect through the registered Action.
-              yield* evidence.accept({
-                amount: { amountMinor: 100_000, currency: 'CZK' },
-                economicEffectKey: 'stripe-recovery-original-effect',
-                factFamily: 'GATEWAY_OUTCOME',
-                factKind: 'COLLECTION_CONFIRMED',
-                operationId: message.operationId,
-                paymentId: message.paymentId,
-                source,
-                sourceOccurrenceId: 'stripe-recovery-verified-occurrence',
-                sourceRevision: 1,
-              });
-            } else if (mode !== 'ALREADY_RESOLVED') {
-              return yield* paymentUnavailable('The fixture did not prove a safe recovery checkpoint');
-            }
-            return yield* Effect.void;
-          }),
-        );
-        const afterLease = DateTime.toDateUtc(DateTime.add(claimedAt, { seconds: 2 }));
-        const restarted = makeOutboxRuntime(makeOutboxRepository(database.database, yield* SecureRandom.SecureRandom));
-        const cycle = yield* fixture.bind(
-          [worker],
-          restarted.runCycle({
-            claimOwner: 'restarted-recovery-worker',
-            compositionRevision: revision,
-            maxDeliveries: 2,
-            now: afterLease,
-            registrations: [worker],
-            subscriptions: extractOutboxWorkerSubscriptions([worker]),
-          }),
-        );
-        expect(cycle).toMatchObject({ claimed: 2, failed: 0, succeeded: 2 });
-        expect(yield* Ref.get(modes)).toEqual(['PROVIDER_IDEMPOTENT_REPLAY', 'ALREADY_RESOLVED']);
-        expect(Exit.isFailure(yield* Effect.exit(repository.complete(abandoned, afterLease)))).toBe(true);
-        expect(yield* evidence.rows.operations(collect.paymentId)).toMatchObject([
-          { compositionRevision: revision, operationId: collect.operationId, outcome: 'EFFECT_CONFIRMED' },
+        expect(recovered).toMatchObject({
+          executorWorkAdmitted: true,
+          executorWorkTracked: true,
+          originalCompositionRevision: COMPOSITION_R1,
+          recoveryMode: 'AUTHORITATIVE_LOOKUP',
+        });
+        expect(yield* completionOf(evidence, RECOVERY_REQUESTED)).toEqual([
+          { consumer: 'payment.core', revision: COMPOSITION_R2 },
         ]);
-        expect(yield* unknownEffectWork(evidence, collect.operationId)).toEqual([]);
-        // The unfinished original dispatch still holds the release (#1153) until the executor completes it.
-        expect(Exit.isFailure(yield* Effect.exit(isolated.composition.drain()))).toBe(true);
-        const dispatched = yield* fixture.bind(
-          [executorCheckpoint],
-          restarted.runCycle({
-            claimOwner: 'original-executor',
-            compositionRevision: revision,
-            maxDeliveries: 1,
-            now: afterLease,
-            registrations: [executorCheckpoint],
-            subscriptions: extractOutboxWorkerSubscriptions([executorCheckpoint]),
-          }),
-        );
-        expect(dispatched).toMatchObject({ claimed: 1, failed: 0, succeeded: 1 });
-        yield* isolated.composition.drain();
+        expect(yield* outboxWork(evidence, RECOVERY_REQUESTED)).toEqual([COMPOSITION_R2]);
       }),
-    ),
-  { timeout: 120_000 },
-);
+  );
 
-it.live('#1151 Late callback is admitted by a compatible new runtime and preserves the original lineage', () =>
-  native(
+  suite.effect(
+    '#1151 Provider idempotency window has expired: recovery falls back to lookup, never a replay',
+    () => expiredProviderWindowScenario,
+  );
+
+  suite.effect(
+    '#1151/#1153 Native replay keeps the original operation and drains only after matched recovery completes',
+    () => replayWithFreshAssertionScenario,
+    { timeout: 120_000 },
+  );
+
+  suite.effect('#1151 Late callback is admitted by a compatible new runtime and preserves the original lineage', () =>
     Effect.gen(function* lateCallbackUnderR2() {
       // The unknown effect arises under the compatible R2, so R2 is the release that tracks it.
       yield* installPaymentTestCompositionAuthority(COMPOSITION_R2);
@@ -764,11 +762,9 @@ it.live('#1151 Late callback is admitted by a compatible new runtime and preserv
       // Neither R1 work is relabeled nor a replacement financial operation created.
       expect(yield* evidence.rows.operations(payment.paymentId)).toHaveLength(1);
     }),
-  ),
-);
+  );
 
-it.live('#1151 Business waiting does not fabricate a perpetual execution lease or a pending task', () =>
-  native(
+  suite.effect('#1151 Business waiting does not fabricate a perpetual execution lease or a pending task', () =>
     Effect.gen(function* businessWaiting() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment(100_000, BANK_BINDING, 'BANK_TRANSFER_ADVANCE');
@@ -800,63 +796,61 @@ it.live('#1151 Business waiting does not fabricate a perpetual execution lease o
       expect(debt.unresolvedOperations).toHaveLength(0);
       expect(debt.openCases).toHaveLength(0);
     }),
-  ),
-);
+  );
 
-it.live('#1151 Closing admission retains unresolved accepted work: missing authority is held, never NOT_EFFECTED', () =>
-  native(
-    Effect.gen(function* missingAuthorityHeld() {
-      yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
-      const evidence = yield* scenario();
-      const payment = yield* evidence.createPayment();
-      const collect = yield* evidence.startOperation({
-        amountMinor: 100_000,
-        operationKey: 'collect-held',
-        paymentId: payment.paymentId,
-      });
-      const request = (trigger: 'EXECUTION_OUTCOME_UNKNOWN' | 'LOOKUP_AUTHORITY_UNAVAILABLE') => ({
-        operationId: collect.operationId,
-        paymentId: payment.paymentId,
-        reason: 'The executor has no lookup credentials for the original account',
-        trigger,
-      });
-      yield* evidence.recover(request('EXECUTION_OUTCOME_UNKNOWN'));
-      const held = yield* evidence.recover(request('LOOKUP_AUTHORITY_UNAVAILABLE'));
-      expect(held).toMatchObject({
-        executorWorkAdmitted: false,
-        heldForReconciliation: true,
-        operationOutcome: 'INDETERMINATE',
-        recoveryMode: 'GOVERNED_RECONCILIATION',
-      });
-      yield* evidence.recover(request('LOOKUP_AUTHORITY_UNAVAILABLE'));
-      const cases = yield* evidence.rows.cases(payment.paymentId);
-      expect(cases.map((row) => [row.caseKind, row.status, row.operationId])).toEqual([
-        ['UNRESOLVED_OPERATION', 'OPEN', collect.operationId],
-      ]);
-      const debt = yield* evidence.debt({ paymentId: payment.paymentId });
-      expect(debt.unresolvedOperations.map((operation) => [operation.operationId, operation.outcome])).toEqual([
-        [collect.operationId, 'INDETERMINATE'],
-      ]);
-      expect(debt.openCases).toHaveLength(1);
-      // No fake DONE: the case cannot be closed while the effect is unknown.
-      const caseId = cases[0]?.caseId ?? '';
-      expect(
-        yield* failureCodeOf(
-          evidence.decide({
-            caseId,
-            decision: { _tag: 'CLOSE_CASE', evidenceRef: 'operator-note-1' },
-            reason: 'Attempt to close the unresolved recovery',
-          }),
-        ),
-      ).toBe('payment_reconciliation_obligation_unresolved');
-      const [operation] = yield* evidence.rows.operations(payment.paymentId);
-      expect(operation?.outcome).toBe('INDETERMINATE');
-    }),
-  ),
-);
+  suite.effect(
+    '#1151 Closing admission retains unresolved accepted work: missing authority is held, never NOT_EFFECTED',
+    () =>
+      Effect.gen(function* missingAuthorityHeld() {
+        yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
+        const evidence = yield* scenario();
+        const payment = yield* evidence.createPayment();
+        const collect = yield* evidence.startOperation({
+          amountMinor: 100_000,
+          operationKey: 'collect-held',
+          paymentId: payment.paymentId,
+        });
+        const request = (trigger: 'EXECUTION_OUTCOME_UNKNOWN' | 'LOOKUP_AUTHORITY_UNAVAILABLE') => ({
+          operationId: collect.operationId,
+          paymentId: payment.paymentId,
+          reason: 'The executor has no lookup credentials for the original account',
+          trigger,
+        });
+        yield* evidence.recover(request('EXECUTION_OUTCOME_UNKNOWN'));
+        const held = yield* evidence.recover(request('LOOKUP_AUTHORITY_UNAVAILABLE'));
+        expect(held).toMatchObject({
+          executorWorkAdmitted: false,
+          heldForReconciliation: true,
+          operationOutcome: 'INDETERMINATE',
+          recoveryMode: 'GOVERNED_RECONCILIATION',
+        });
+        yield* evidence.recover(request('LOOKUP_AUTHORITY_UNAVAILABLE'));
+        const cases = yield* evidence.rows.cases(payment.paymentId);
+        expect(cases.map((row) => [row.caseKind, row.status, row.operationId])).toEqual([
+          ['UNRESOLVED_OPERATION', 'OPEN', collect.operationId],
+        ]);
+        const debt = yield* evidence.debt({ paymentId: payment.paymentId });
+        expect(debt.unresolvedOperations.map((operation) => [operation.operationId, operation.outcome])).toEqual([
+          [collect.operationId, 'INDETERMINATE'],
+        ]);
+        expect(debt.openCases).toHaveLength(1);
+        // No fake DONE: the case cannot be closed while the effect is unknown.
+        const caseId = cases[0]?.caseId ?? '';
+        expect(
+          yield* failureCodeOf(
+            evidence.decide({
+              caseId,
+              decision: { _tag: 'CLOSE_CASE', evidenceRef: 'operator-note-1' },
+              reason: 'Attempt to close the unresolved recovery',
+            }),
+          ),
+        ).toBe('payment_reconciliation_obligation_unresolved');
+        const [operation] = yield* evidence.rows.operations(payment.paymentId);
+        expect(operation?.outcome).toBe('INDETERMINATE');
+      }),
+  );
 
-it.live('#1151 recovery refuses resolved operations and foreign scopes', () =>
-  native(
+  suite.effect('#1151 recovery refuses resolved operations and foreign scopes', () =>
     Effect.gen(function* refusedRecovery() {
       yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
       const evidence = yield* scenario();
@@ -878,11 +872,9 @@ it.live('#1151 recovery refuses resolved operations and foreign scopes', () =>
       expect(yield* failureCodeOf(foreign.recover(request))).toBe('payment_not_found');
       expect(yield* evidence.rows.recoveries(payment.paymentId)).toHaveLength(0);
     }),
-  ),
-);
+  );
 
-it.live('#1151 concurrent recovery requests serialize on the Payment row lock and transition once', () =>
-  native(
+  suite.effect('#1151 concurrent recovery requests serialize on the Payment row lock and transition once', () =>
     Effect.gen(function* concurrentRecovery() {
       yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
       const evidence = yield* scenario();
@@ -906,5 +898,5 @@ it.live('#1151 concurrent recovery requests serialize on the Payment row lock an
       expect(transitions.map((row) => row.toOutcome)).toEqual(['PENDING', 'INDETERMINATE']);
       expect(yield* evidence.rows.recoveries(payment.paymentId)).toHaveLength(2);
     }),
-  ),
-);
+  );
+});

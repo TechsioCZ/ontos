@@ -74,66 +74,72 @@ const runValidation = Effect.fn('NajemparkSearchFixture.runValidation')(function
   );
 });
 
-it.live('validates exactly the canonical six Party and five scoped Counterparty projections without a database', () =>
-  Effect.gen(function* canonicalSearchFixture() {
-    const parties = demoSearchDocuments.filter((row) => row.ref.resourceType === partyResourceType);
-    const counterparties = demoSearchDocuments.filter((row) => row.ref.resourceType === counterpartyResourceType);
-    expect(parties.map((row) => row.ref.resourceId)).toEqual(partyFixture.parties.map((row) => row.id));
-    expect(counterparties.map((row) => row.ref.resourceId)).toEqual(partyFixture.counterparties.map((row) => row.id));
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'validates exactly the canonical six Party and five scoped Counterparty projections without a database',
+    () =>
+      Effect.gen(function* canonicalSearchFixture() {
+        const parties = demoSearchDocuments.filter((row) => row.ref.resourceType === partyResourceType);
+        const counterparties = demoSearchDocuments.filter((row) => row.ref.resourceType === counterpartyResourceType);
+        expect(parties.map((row) => row.ref.resourceId)).toEqual(partyFixture.parties.map((row) => row.id));
+        expect(counterparties.map((row) => row.ref.resourceId)).toEqual(
+          partyFixture.counterparties.map((row) => row.id),
+        );
 
-    for (const row of partyFixture.counterparties) {
-      expect(counterparties.find(({ ref }) => ref.resourceId === row.id)).toMatchObject({
-        selectedLegalEntityId: demoLegalEntityId,
-        subjectRef: { resourceId: row.partyId },
-        temporalFacets: [{ key: 'current-role', value: row.role }],
-      });
-    }
-    const result = yield* runValidation(fixture, true);
-    expect(result.code).toBe(0);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+        for (const row of partyFixture.counterparties) {
+          expect(counterparties.find(({ ref }) => ref.resourceId === row.id)).toMatchObject({
+            selectedLegalEntityId: demoLegalEntityId,
+            subjectRef: { resourceId: row.partyId },
+            temporalFacets: [{ key: 'current-role', value: row.role }],
+          });
+        }
+        const result = yield* runValidation(fixture, true);
+        expect(result.code).toBe(0);
+      }),
+  );
 
-it.live(
-  'rejects wrong tenant, legal entity, owner, resource kind, and missing canonical subjects before database initialization',
-  () =>
-    Effect.gen(function* invalidSearchFixture() {
-      const otherId = '11111111-1111-4111-8111-111111111111';
-      const invalidDocuments = [
-        demoSearchDocuments.slice(1),
-        demoSearchDocuments.map((row) => ({ ...row, ref: { ...row.ref, tenantId: otherId } })),
-        demoSearchDocuments.map((row) => ({ ...row, ref: { ...row.ref, moduleId: 'foreign.owner' } })),
-        demoSearchDocuments.map((row) => ({ ...row, ref: { ...row.ref, resourceType: 'foreign.resource' } })),
-        demoSearchDocuments.map((row) =>
-          row.ref.resourceType === counterpartyResourceType ? { ...row, selectedLegalEntityId: otherId } : row,
-        ),
-        demoSearchDocuments.map((row) =>
-          row.ref.resourceType === counterpartyResourceType
-            ? {
-                ...row,
-                subjectRef: {
-                  moduleId: partyModuleId,
-                  resourceId: otherId,
-                  resourceType: partyResourceType,
-                  tenantId: demoTenantId,
-                },
-              }
-            : row,
-        ),
-      ];
-      for (const searchDocuments of invalidDocuments) {
-        const result = yield* runValidation({ ...fixture, searchDocuments }, true);
-        expect(result.code).toBe(1);
-      }
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect(
+    'rejects wrong tenant, legal entity, owner, resource kind, and missing canonical subjects before database initialization',
+    () =>
+      Effect.gen(function* invalidSearchFixture() {
+        const otherId = '11111111-1111-4111-8111-111111111111';
+        const invalidDocuments = [
+          demoSearchDocuments.slice(1),
+          demoSearchDocuments.map((row) => ({ ...row, ref: { ...row.ref, tenantId: otherId } })),
+          demoSearchDocuments.map((row) => ({ ...row, ref: { ...row.ref, moduleId: 'foreign.owner' } })),
+          demoSearchDocuments.map((row) => ({ ...row, ref: { ...row.ref, resourceType: 'foreign.resource' } })),
+          demoSearchDocuments.map((row) =>
+            row.ref.resourceType === counterpartyResourceType ? { ...row, selectedLegalEntityId: otherId } : row,
+          ),
+          demoSearchDocuments.map((row) =>
+            row.ref.resourceType === counterpartyResourceType
+              ? {
+                  ...row,
+                  subjectRef: {
+                    moduleId: partyModuleId,
+                    resourceId: otherId,
+                    resourceType: partyResourceType,
+                    tenantId: demoTenantId,
+                  },
+                }
+              : row,
+          ),
+        ];
+        for (const searchDocuments of invalidDocuments) {
+          const result = yield* runValidation({ ...fixture, searchDocuments }, true);
+          expect(result.code).toBe(1);
+        }
+      }),
+  );
 
-it.live('requires explicit validation-only mode to succeed without a database', () =>
-  Effect.gen(function* omittedBooleanFlag() {
-    expect((yield* runValidation(fixture, true)).code).toBe(0);
-    const result = yield* runValidation(fixture, false);
-    expect(result.code).toBe(1);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect('requires explicit validation-only mode to succeed without a database', () =>
+    Effect.gen(function* omittedBooleanFlag() {
+      expect((yield* runValidation(fixture, true)).code).toBe(0);
+      const result = yield* runValidation(fixture, false);
+      expect(result.code).toBe(1);
+    }),
+  );
+});
 
 const reviewedRole = {
   cells: [{ capabilityKey: 'party.registry.party.read', mode: 'run', selector: 'all' }],
@@ -158,66 +164,70 @@ const reviewedAccess = {
   ],
 };
 
-it.live('validates canonical role recipes, cells and the original workload namespace without opening a pool', () =>
-  Effect.gen(function* canonicalAccessFixture() {
-    const result = yield* runValidation({ ...fixture, access: reviewedAccess }, true);
-    expect(result.code).toBe(0);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-for (const { access, field } of [
-  {
-    access: {
-      ...reviewedAccess,
-      roles: [{ ...reviewedRole, cells: [{ capabilityKey: 'party', mode: 'run', selector: 'all' }] }],
-    },
-    field: 'capabilityKey',
-  },
-  {
-    access: {
-      ...reviewedAccess,
-      assignments: [
-        { legalEntityId: demoLegalEntityId, principalId: demoAccounts[0].principalId, roleKey: 'Not a Role key' },
-      ],
-    },
-    field: 'roleKey',
-  },
-  { access: { ...reviewedAccess, roles: [{ ...reviewedRole, key: 'Not a Role key' }] }, field: 'key' },
-  {
-    access: {
-      ...reviewedAccess,
-      workloads: [{ principalId: '72000000-0000-4000-8000-000000000080', workloadKey: 'intake' }],
-    },
-    field: 'workloadKey',
-  },
-  {
-    access: {
-      ...reviewedAccess,
-      workloads: [
-        {
-          legalEntityId: 'not-a-company',
-          principalId: '72000000-0000-4000-8000-000000000081',
-          workloadKey: 'demo.storefront-client',
-        },
-      ],
-    },
-    field: 'legalEntityId',
-  },
-]) {
-  it.live(`rejects a malformed canonical ${field} before database initialization`, () =>
-    Effect.gen(function* malformedAccessIdentifier() {
-      const result = yield* runValidation({ ...fixture, access }, true);
-      expect(result.code).toBe(1);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'validates canonical role recipes, cells and the original workload namespace without opening a pool',
+    () =>
+      Effect.gen(function* canonicalAccessFixture() {
+        const result = yield* runValidation({ ...fixture, access: reviewedAccess }, true);
+        expect(result.code).toBe(0);
+      }),
   );
-}
 
-it.live('refuses a non-development environment even for a validation-only CLI request', () =>
-  Effect.gen(function* refusesNonDevelopment() {
-    const result = yield* runValidation(fixture, true, 'production');
-    expect(result.code).toBe(1);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  for (const { access, field } of [
+    {
+      access: {
+        ...reviewedAccess,
+        roles: [{ ...reviewedRole, cells: [{ capabilityKey: 'party', mode: 'run', selector: 'all' }] }],
+      },
+      field: 'capabilityKey',
+    },
+    {
+      access: {
+        ...reviewedAccess,
+        assignments: [
+          { legalEntityId: demoLegalEntityId, principalId: demoAccounts[0].principalId, roleKey: 'Not a Role key' },
+        ],
+      },
+      field: 'roleKey',
+    },
+    { access: { ...reviewedAccess, roles: [{ ...reviewedRole, key: 'Not a Role key' }] }, field: 'key' },
+    {
+      access: {
+        ...reviewedAccess,
+        workloads: [{ principalId: '72000000-0000-4000-8000-000000000080', workloadKey: 'intake' }],
+      },
+      field: 'workloadKey',
+    },
+    {
+      access: {
+        ...reviewedAccess,
+        workloads: [
+          {
+            legalEntityId: 'not-a-company',
+            principalId: '72000000-0000-4000-8000-000000000081',
+            workloadKey: 'demo.storefront-client',
+          },
+        ],
+      },
+      field: 'legalEntityId',
+    },
+  ]) {
+    suite.effect(`rejects a malformed canonical ${field} before database initialization`, () =>
+      Effect.gen(function* malformedAccessIdentifier() {
+        const result = yield* runValidation({ ...fixture, access }, true);
+        expect(result.code).toBe(1);
+      }),
+    );
+  }
+
+  suite.effect('refuses a non-development environment even for a validation-only CLI request', () =>
+    Effect.gen(function* refusesNonDevelopment() {
+      const result = yield* runValidation(fixture, true, 'production');
+      expect(result.code).toBe(1);
+    }),
+  );
+});
 
 it('seeds the four rental personas with Nájempark addresses and keeps their stable identities', () => {
   expect(demoAccounts.slice(0, 4).map(({ authUserId, email }) => ({ authUserId, email }))).toEqual([

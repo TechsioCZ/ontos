@@ -5,7 +5,7 @@ import {
 import type { PublicationDisclosureRequest } from '@app/assortment-contracts/publication-disclosure';
 import type { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
-import { Effect, Option, Predicate, Schema } from 'effect';
+import { Layer, Effect, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -155,8 +155,8 @@ const honest: Disclosure = (question) => {
 const within =
   (world: ReturnType<typeof owners>, scoped: boolean) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    (scoped ? withReadScope(effect) : effect).pipe(
-      Effect.provide(disclosurePortWith(world.acquire)),
+    Layer.build(disclosurePortWith(world.acquire)).pipe(
+      Effect.flatMap((ports) => Effect.provideContext(scoped ? withReadScope(effect) : effect, ports)),
       Effect.provideService(OwnerReadAuthority, Option.some({ _tag: 'Delivery' as const, context: delivery })),
       Effect.provideService(FetchHttpClient.Fetch, world.fetch),
     );

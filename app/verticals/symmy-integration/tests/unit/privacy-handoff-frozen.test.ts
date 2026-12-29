@@ -27,9 +27,11 @@ const handoff = {
   taskId: 'task-1',
   tenantId: '30000000-0000-4000-8000-000000000001',
 } as const;
-it.effect('keeps the owner receipt fingerprint of a handoff without an owner scope exactly', () =>
-  Effect.gen(function* frozenFingerprint() {
-    const value = yield* fingerprintSymmyJobPrivacyHandoff(handoff).pipe(Effect.provide(NodeCrypto.layer));
-    expect(value).toBe('eccd4b1ac56a56c881fa745a71ad43048887dc579df1a1064396facdbf8dd79b');
-  }),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('keeps the owner receipt fingerprint of a handoff without an owner scope exactly', () =>
+    Effect.gen(function* frozenFingerprint() {
+      const value = yield* fingerprintSymmyJobPrivacyHandoff(handoff);
+      expect(value).toBe('eccd4b1ac56a56c881fa745a71ad43048887dc579df1a1064396facdbf8dd79b');
+    }),
+  );
+});

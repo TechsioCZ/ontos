@@ -44,6 +44,7 @@ const platformWith = (customerConfigurations: readonly ConfiguredCustomerConfigu
   return Layer.mergeAll(ConfigProvider.layer(ConfigProvider.fromUnknown(settings)), nodeCryptoLayer);
 };
 const platform = platformWith([{ customerConfigurationId: configurationId, tenantId }]);
+const setup = Layer.build(platform).pipe(Effect.tap(() => TestClock.setTime(NOW)));
 const InventoryAnswerSchema = Schema.Literals([
   'CURRENT',
   'DOWN',
@@ -165,92 +166,112 @@ const issuedRef = Effect.gen(function* issuedRef() {
 it.effect(
   'states the slice of a verified context from Inventory’s Current statement of the configured Customer Configuration',
   () =>
-    Effect.gen(function* verified() {
-      yield* TestClock.setTime(NOW);
-      asked.length = 0;
-      const result = yield* run(yield* issuedRef, true, true);
-      expect(labelOf(result.result)).toBe('INVENTORY_QUALIFIED_CONTEXT_CURRENT');
-      expect(result.result).toMatchObject({
-        customerConfigurationId: configurationId,
-        evidenceRef: 'inventory:backend-configuration:90000000-0000-4000-8000-000000000001:r1',
-        tenantId,
-      });
-      // Inventory is asked for the configured Customer Configuration only, never one the request names.
-      expect(asked).toEqual([configurationId]);
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* verified() {
+          asked.length = 0;
+          const result = yield* run(yield* issuedRef, true, true);
+          expect(labelOf(result.result)).toBe('INVENTORY_QUALIFIED_CONTEXT_CURRENT');
+          expect(result.result).toMatchObject({
+            customerConfigurationId: configurationId,
+            evidenceRef: 'inventory:backend-configuration:90000000-0000-4000-8000-000000000001:r1',
+            tenantId,
+          });
+          // Inventory is asked for the configured Customer Configuration only, never one the request names.
+          expect(asked).toEqual([configurationId]);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
 );
 
 it.effect('is unavailable, never positive, for unanswered, foreign, conflicting or not yet selected statements', () =>
-  Effect.gen(function* failClosed() {
-    yield* TestClock.setTime(NOW);
-    const contextRef = yield* issuedRef;
-    for (const answer of ['DOWN', 'FOREIGN_TENANT', 'OTHER_CONFIGURATION', 'NOT_YET_SELECTED'] as const) {
-      const result = yield* run(contextRef, true, true, answer);
-      expect(labelOf(result.result)).toBe(
-        'INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:CUSTOMER_CONFIGURATION_OWNER_UNAVAILABLE',
-      );
-    }
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* failClosed() {
+        const contextRef = yield* issuedRef;
+        for (const answer of ['DOWN', 'FOREIGN_TENANT', 'OTHER_CONFIGURATION', 'NOT_YET_SELECTED'] as const) {
+          const result = yield* run(contextRef, true, true, answer);
+          expect(labelOf(result.result)).toBe(
+            'INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:CUSTOMER_CONFIGURATION_OWNER_UNAVAILABLE',
+          );
+        }
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect(
   'asks Inventory nothing and states no slice for a Tenant without exactly one configured Customer Configuration',
   () =>
-    Effect.gen(function* unconfigured() {
-      yield* TestClock.setTime(NOW);
-      const contextRef = yield* issuedRef;
-      asked.length = 0;
-      for (const configured of [
-        undefined,
-        [],
-        [{ customerConfigurationId: configurationId, tenantId: '99999999-9999-4999-8999-999999999999' }],
-        [
-          { customerConfigurationId: configurationId, tenantId },
-          { customerConfigurationId: 'customer-configuration-2', tenantId },
-        ],
-      ]) {
-        const result = yield* run(contextRef, true, true).pipe(Effect.provide(platformWith(configured)));
-        expect(labelOf(result.result)).toBe(
-          'INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:CUSTOMER_CONFIGURATION_OWNER_UNAVAILABLE',
-        );
-      }
-      expect(asked).toEqual([]);
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* unconfigured() {
+          const contextRef = yield* issuedRef;
+          asked.length = 0;
+          for (const configured of [
+            undefined,
+            [],
+            [{ customerConfigurationId: configurationId, tenantId: '99999999-9999-4999-8999-999999999999' }],
+            [
+              { customerConfigurationId: configurationId, tenantId },
+              { customerConfigurationId: 'customer-configuration-2', tenantId },
+            ],
+          ]) {
+            const result = yield* run(contextRef, true, true).pipe(
+              Effect.provideContext(yield* Layer.build(platformWith(configured))),
+            );
+            expect(labelOf(result.result)).toBe(
+              'INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:CUSTOMER_CONFIGURATION_OWNER_UNAVAILABLE',
+            );
+          }
+          expect(asked).toEqual([]);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
 );
 
 it.effect('refuses a context that is not the verified one and never states a positive slice', () =>
-  Effect.gen(function* refused() {
-    yield* TestClock.setTime(NOW);
-    const contextRef = yield* issuedRef;
-    const ended = yield* run(contextRef, false, true);
-    expect(labelOf(ended.result)).toBe('INVENTORY_QUALIFIED_CONTEXT_REFUSED:CONTEXT_NOT_AUTHORIZED');
-    const foreign = yield* run('ccc:purchase:not.a.sealed.reference.at.all', true, true);
-    expect(labelOf(foreign.result)).toBe('INVENTORY_QUALIFIED_CONTEXT_REFUSED:CONTEXT_MISMATCH');
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* refused() {
+        const contextRef = yield* issuedRef;
+        const ended = yield* run(contextRef, false, true);
+        expect(labelOf(ended.result)).toBe('INVENTORY_QUALIFIED_CONTEXT_REFUSED:CONTEXT_NOT_AUTHORIZED');
+        const foreign = yield* run('ccc:purchase:not.a.sealed.reference.at.all', true, true);
+        expect(labelOf(foreign.result)).toBe('INVENTORY_QUALIFIED_CONTEXT_REFUSED:CONTEXT_MISMATCH');
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('is unavailable, never verified, while the Market owner cannot answer', () =>
-  Effect.gen(function* marketDown() {
-    yield* TestClock.setTime(NOW);
-    const result = yield* run(yield* issuedRef, true, false);
-    expect(labelOf(result.result)).toBe('INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:PURCHASE_CONTEXT_UNAVAILABLE');
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* marketDown() {
+        const result = yield* run(yield* issuedRef, true, false);
+        expect(labelOf(result.result)).toBe('INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:PURCHASE_CONTEXT_UNAVAILABLE');
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('refuses a context reference past its lifetime and never states a positive slice from it (#1935)', () =>
-  Effect.gen(function* stale() {
-    yield* TestClock.setTime(NOW);
-    const contextRef = yield* issuedRef;
-    // inside its lifetime the same reference is the verified context
-    const fresh = yield* run(contextRef, true, true);
-    expect(labelOf(fresh.result)).toBe('INVENTORY_QUALIFIED_CONTEXT_CURRENT');
-    // one millisecond before the end it still is; at the end and after it, it is not
-    yield* TestClock.setTime(NOW + 5 * 60_000 - 1);
-    expect(labelOf((yield* run(contextRef, true, true)).result)).toBe('INVENTORY_QUALIFIED_CONTEXT_CURRENT');
-    for (const at of [NOW + 5 * 60_000, NOW + 60 * 60_000]) {
-      yield* TestClock.setTime(at);
-      const result = yield* run(contextRef, true, true);
-      expect(labelOf(result.result)).toMatch(/^INVENTORY_QUALIFIED_CONTEXT_REFUSED:/u);
-    }
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* stale() {
+        const contextRef = yield* issuedRef;
+        // inside its lifetime the same reference is the verified context
+        const fresh = yield* run(contextRef, true, true);
+        expect(labelOf(fresh.result)).toBe('INVENTORY_QUALIFIED_CONTEXT_CURRENT');
+        // one millisecond before the end it still is; at the end and after it, it is not
+        yield* TestClock.setTime(NOW + 5 * 60_000 - 1);
+        expect(labelOf((yield* run(contextRef, true, true)).result)).toBe('INVENTORY_QUALIFIED_CONTEXT_CURRENT');
+        for (const at of [NOW + 5 * 60_000, NOW + 60 * 60_000]) {
+          yield* TestClock.setTime(at);
+          const result = yield* run(contextRef, true, true);
+          expect(labelOf(result.result)).toMatch(/^INVENTORY_QUALIFIED_CONTEXT_REFUSED:/u);
+        }
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );

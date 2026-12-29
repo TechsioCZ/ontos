@@ -1,6 +1,6 @@
-import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { Context, Layer, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { NodeCrypto } from '@effect/platform-node';
-import { describe, expect, it, rs } from 'effect-rstest';
+import { expect, it, rs } from 'effect-rstest';
 
 import { PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
 import {
@@ -24,8 +24,8 @@ const held: HeldIssuance = {
   secret: Redacted.make('https://fictional.example.test/reset'),
 };
 
-describe('The protected value sealer (#1406 D2)', () => {
-  it.effect(
+it.layer(NodeCrypto.layer)('The protected value sealer (#1406 D2)', (suite) => {
+  suite.effect(
     'A6: a failed key derivation is not kept: the next seal derives the key again and opens what it sealed',
     () =>
       Effect.gen(function* transientDerivationFailure() {
@@ -34,9 +34,9 @@ describe('The protected value sealer (#1406 D2)', () => {
           .spyOn(subtle, 'importKey')
           .mockImplementationOnce(() => Promise.reject(new Error('fictional transient WebCrypto failure')));
         yield* Effect.addFinalizer(() => Effect.sync(() => importKey.mockRestore()));
-        const sealer = yield* CommercePortalAuthProtectedValueSealer.pipe(
-          Effect.provide(protectedValueSealerLayer(Redacted.make('fictional-realm-secret-of-at-least-32-chars'))),
-        );
+        const sealer = yield* Layer.build(
+          protectedValueSealerLayer(Redacted.make('fictional-realm-secret-of-at-least-32-chars')),
+        ).pipe(Effect.map(Context.get(CommercePortalAuthProtectedValueSealer)));
         const first = yield* Effect.flip(sealer.seal(held));
         expect(first).toMatchObject({ operation: 'protected-value-seal' });
         const sealed = yield* sealer.seal(held);
@@ -44,6 +44,6 @@ describe('The protected value sealer (#1406 D2)', () => {
         expect(opened.pipe(Option.map(({ secret }) => Redacted.value(secret)))).toStrictEqual(
           Option.some('https://fictional.example.test/reset'),
         );
-      }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
+      }),
   );
 });

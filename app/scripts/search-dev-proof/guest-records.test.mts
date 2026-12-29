@@ -5,7 +5,7 @@ import { expect, it } from 'effect-rstest';
 import { ownerRefused } from '../search-local/outcomes.mts';
 import { failed, refuse } from './guest-proof.mts';
 import { recordProof } from './guest-records.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 const step = 'Category results';
 const expected = 'the new Category found while granted';
@@ -17,7 +17,7 @@ it.effect('records a finished proof as PASS with its result fields', () =>
   Effect.gen(function* passes() {
     yield* recordProof(step, expected, Effect.succeed({ publicationAttempts: 2 }));
     expect(yield* checks).toEqual([{ fields: { publicationAttempts: 2 }, phase: 'storefront', step, verdict: 'PASS' }]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('records a refusal, a failed step and an owner refusal as one FAIL each, never an exit', () =>
@@ -48,7 +48,7 @@ it.effect('records a refusal, a failed step and an owner refusal as one FAIL eac
         verdict: 'FAIL',
       },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails a proof that does not finish within its bound', () =>
@@ -59,5 +59,5 @@ it.effect('fails a proof that does not finish within its bound', () =>
     expect(yield* checks).toMatchObject([
       { expected: 'completion within 4m', fields: { outcome: 'Failed', step }, verdict: 'FAIL' },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );

@@ -159,7 +159,7 @@ interface MigrationFixtureOptions {
   readonly sealRevisionChanged?: boolean;
 }
 
-const migrationFixture = (options: MigrationFixtureOptions = {}) => {
+const migrationFixture = Effect.fnUntraced(function* migrationFixture(options: MigrationFixtureOptions = {}) {
   const oldRevision = options.currentSnapshot?.composition.revision ?? OLD_REVISION;
   const validUntil =
     options.currentSnapshot === undefined
@@ -353,18 +353,18 @@ const migrationFixture = (options: MigrationFixtureOptions = {}) => {
     admission: () => admission,
     authorityLockPositions,
     events,
-    layer,
     legacy,
     phase: () => phase,
     proofRequests,
+    services: yield* Layer.build(layer),
   };
-};
+});
 
 it.effect('fences concurrent public writers before acquiring owner leases for both drain and seal', () =>
   Effect.gen(function* authorityBeforeOwnerEvidence() {
-    const fixture = migrationFixture();
+    const fixture = yield* migrationFixture();
     yield* runApplicationCompositionMigration(Effect.void, Effect.void, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS).pipe(
-      Effect.provide(fixture.layer),
+      Effect.provideContext(fixture.services),
     );
     const acquisitions = fixture.events.flatMap((event, index) => (event === OWNER_ACQUIRE ? [index] : []));
     expect(acquisitions).toHaveLength(2);
@@ -396,7 +396,7 @@ const ownerObservationEvents = [OWNER_ACQUIRE, 'OWNER EMPTY TOPIC', 'OWNER VERIF
 
 it.effect('commits draining and sealing before migration, then records completion under the same session lock', () =>
   Effect.gen(function* migratesOnlyAfterCommittedSeal() {
-    const fixture = migrationFixture({ progressBlocks: [true, false] });
+    const fixture = yield* migrationFixture({ progressBlocks: [true, false] });
     const migration = Effect.sync(() => {
       expect(fixture.phase()).toBe('sealed');
       fixture.events.push(MIGRATION_EVENT);
@@ -406,7 +406,7 @@ it.effect('commits draining and sealing before migration, then records completio
       migration,
       Effect.void,
       CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-    ).pipe(Effect.provide(fixture.layer), Effect.forkChild);
+    ).pipe(Effect.provideContext(fixture.services), Effect.forkChild);
     yield* TestClock.adjust('0 seconds');
     yield* TestClock.adjust('3 seconds');
     expect(yield* Fiber.join(fiber)).toBe('native-migration-complete');
@@ -450,14 +450,14 @@ it.effect('commits draining and sealing before migration, then records completio
 it.effect('keeps the drain committed and never migrates when the final seal finds new work or a changed revision', () =>
   Effect.gen(function* retainsCommittedDrainAfterSealFailure() {
     for (const options of [{ sealOutboxPending: true }, { sealRevisionChanged: true }]) {
-      const fixture = migrationFixture(options);
+      const fixture = yield* migrationFixture(options);
       const failure = yield* runApplicationCompositionMigration(
         Effect.sync(() => {
           fixture.events.push(MIGRATION_EVENT);
         }),
         Effect.void,
         CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-      ).pipe(Effect.provide(fixture.layer), Effect.flip);
+      ).pipe(Effect.provideContext(fixture.services), Effect.flip);
 
       expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
       expect(fixture.phase()).toBe('draining');
@@ -471,12 +471,12 @@ it.effect('keeps the drain committed and never migrates when the final seal find
 
 it.effect('retries a busy durable poll in a fresh transaction without reopening admission or skipping the ledger', () =>
   Effect.gen(function* retriesBusyDurablePoll() {
-    const fixture = migrationFixture({ contendFirstDurablePoll: true });
+    const fixture = yield* migrationFixture({ contendFirstDurablePoll: true });
     const fiber = yield* runApplicationCompositionMigration(
       Effect.void,
       Effect.void,
       CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-    ).pipe(Effect.provide(fixture.layer), Effect.forkChild);
+    ).pipe(Effect.provideContext(fixture.services), Effect.forkChild);
     yield* TestClock.adjust('0 seconds');
     expect(fixture.events.at(-1)).toBe(ROLLBACK_EVENT);
     expect(fixture.admission()).toBe('closed');
@@ -491,12 +491,12 @@ it.effect('retries a busy durable poll in a fresh transaction without reopening 
 
 it.effect('keeps retrying a busy durable poll past the fixed retry cap within the drain deadline', () =>
   Effect.gen(function* retriesSustainedDurablePollContention() {
-    const fixture = migrationFixture({ durablePollRefusals: 31 });
+    const fixture = yield* migrationFixture({ durablePollRefusals: 31 });
     const fiber = yield* runApplicationCompositionMigration(
       Effect.void,
       Effect.void,
       CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-    ).pipe(Effect.provide(fixture.layer), Effect.forkChild);
+    ).pipe(Effect.provideContext(fixture.services), Effect.forkChild);
     yield* TestClock.adjust('0 seconds');
     expect(fixture.events.at(-1)).toBe(ROLLBACK_EVENT);
     expect(fixture.admission()).toBe('closed');
@@ -511,14 +511,14 @@ it.effect('keeps retrying a busy durable poll past the fixed retry cap within th
 
 it.effect('closes new durable admission and leaves existing jobs active until the durable ledger is empty', () =>
   Effect.gen(function* waitsForDurableOwnerCompletion() {
-    const fixture = migrationFixture({ durableBlocks: [true, false] });
+    const fixture = yield* migrationFixture({ durableBlocks: [true, false] });
     const fiber = yield* runApplicationCompositionMigration(
       Effect.sync(() => {
         fixture.events.push(MIGRATION_EVENT);
       }),
       Effect.void,
       CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-    ).pipe(Effect.provide(fixture.layer), Effect.forkChild);
+    ).pipe(Effect.provideContext(fixture.services), Effect.forkChild);
 
     yield* TestClock.adjust('0 seconds');
     expect(fixture.phase()).toBe('active');
@@ -538,25 +538,25 @@ it.effect('closes new durable admission and leaves existing jobs active until th
 it.effect('preserves the sealed fence after native migration failure and refuses a repeated completed migration', () =>
   Effect.gen(function* preservesMigrationFailureFence() {
     const migrationFailure = { _tag: 'NativeMigrationFailed' } as const;
-    const failed = migrationFixture();
+    const failed = yield* migrationFixture();
     const failure = yield* runApplicationCompositionMigration(
       Effect.fail(migrationFailure),
       Effect.void,
       CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-    ).pipe(Effect.provide(failed.layer), Effect.flip);
+    ).pipe(Effect.provideContext(failed.services), Effect.flip);
     expect(failure).toBe(migrationFailure);
     expect(failed.phase()).toBe('sealed');
     expect(failed.events).not.toContain('COMMITTED migrated');
     expect(failed.events.at(-1)).toBe(SESSION_UNLOCK);
 
-    const completed = migrationFixture({ initialPhase: 'migrated' });
+    const completed = yield* migrationFixture({ initialPhase: 'migrated' });
     const repeated = yield* runApplicationCompositionMigration(
       Effect.sync(() => {
         completed.events.push(MIGRATION_EVENT);
       }),
       Effect.void,
       CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-    ).pipe(Effect.provide(completed.layer), Effect.flip);
+    ).pipe(Effect.provideContext(completed.services), Effect.flip);
     expect(Schema.is(ApplicationCompositionAuthorityError)(repeated)).toBe(true);
     expect(completed.events).not.toContain(MIGRATION_EVENT);
     expect(completed.activity.authorityWrites).toBe(0);
@@ -566,14 +566,14 @@ it.effect('preserves the sealed fence after native migration failure and refuses
 it.effect('requires quiescent database transactions before the first migration', () =>
   Effect.gen(function* verifiesInitialMigrationQuiescence() {
     for (const options of [{ missingAuthority: true }, { schemaInitialized: false }]) {
-      const fixture = migrationFixture(options);
+      const fixture = yield* migrationFixture(options);
       yield* runApplicationCompositionMigration(
         Effect.sync(() => {
           fixture.events.push(MIGRATION_EVENT);
         }),
         Effect.void,
         CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-      ).pipe(Effect.provide(fixture.layer));
+      ).pipe(Effect.provideContext(fixture.services));
       expect(fixture.events.indexOf(LEGACY_TRANSACTION_CHECK)).toBeLessThan(fixture.events.indexOf(MIGRATION_EVENT));
       expect(fixture.events.at(-1)).toBe(SESSION_UNLOCK);
       expect(fixture.activity.transactions).toBe(0);
@@ -582,14 +582,14 @@ it.effect('requires quiescent database transactions before the first migration',
       }
     }
 
-    const blocked = migrationFixture({ legacyTransactionsActive: true, missingAuthority: true });
+    const blocked = yield* migrationFixture({ legacyTransactionsActive: true, missingAuthority: true });
     const blockedFiber = yield* runApplicationCompositionMigration(
       Effect.sync(() => {
         blocked.events.push(MIGRATION_EVENT);
       }),
       Effect.void,
       CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-    ).pipe(Effect.provide(blocked.layer), Effect.flip, Effect.forkChild);
+    ).pipe(Effect.provideContext(blocked.services), Effect.flip, Effect.forkChild);
     // A runtime that never goes quiet is re-observed for its bounded window, then refused.
     yield* TestClock.adjust('10 seconds');
     const failure = yield* Fiber.join(blockedFiber);
@@ -607,7 +607,7 @@ it.effect('requires quiescent database transactions before the first migration',
  * this run closed admission, then reopened it, and the authority never left `active`. Nothing was drained, so no
  * drain abandonment is recorded: the ledger only records a return from `draining`.
  */
-const expectAdmissionReopenedByThisRun = (fixture: ReturnType<typeof migrationFixture>) => {
+const expectAdmissionReopenedByThisRun = (fixture: Effect.Success<ReturnType<typeof migrationFixture>>) => {
   expect(fixture.phase()).toBe('active');
   expect(fixture.admission()).toBe('open');
   const closedAt = fixture.events.indexOf(COMMITTED_ADMISSION_CLOSED);
@@ -619,14 +619,14 @@ const expectAdmissionReopenedByThisRun = (fixture: ReturnType<typeof migrationFi
 it.effect('bounds durable draining by the lease, then reopens the admission it closed and stays active', () =>
   Effect.gen(function* preservesActiveReleaseAfterDrainTimeout() {
     // The drain ends 75 s before the lease expires (the restore's worst case plus slack), so this bounds it at 5 s.
-    const fixture = migrationFixture({ leaseRemainingMillis: 80_000, ownerWorkPending: true });
+    const fixture = yield* migrationFixture({ leaseRemainingMillis: 80_000, ownerWorkPending: true });
     const fiber = yield* runApplicationCompositionMigration(
       Effect.sync(() => {
         fixture.events.push(MIGRATION_EVENT);
       }),
       Effect.void,
       CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-    ).pipe(Effect.provide(fixture.layer), Effect.flip, Effect.forkChild);
+    ).pipe(Effect.provideContext(fixture.services), Effect.flip, Effect.forkChild);
     yield* TestClock.adjust('5 seconds');
     const failure = yield* Fiber.join(fiber);
 
@@ -636,7 +636,7 @@ it.effect('bounds durable draining by the lease, then reopens the admission it c
     expect(fixture.events.at(-1)).toBe(SESSION_UNLOCK);
 
     // The operator resumption is no longer needed, and stays harmless on the reopened authority.
-    yield* resumeApplicationCompositionDurableWork(OLD_REVISION).pipe(Effect.provide(fixture.layer));
+    yield* resumeApplicationCompositionDurableWork(OLD_REVISION).pipe(Effect.provideContext(fixture.services));
     expect(fixture.phase()).toBe('active');
     expect(fixture.admission()).toBe('open');
   }),
@@ -646,7 +646,7 @@ it.effect(
   'bounds durable draining by its phase budget, reports the drain phase, and reopens the admission it closed',
   () =>
     Effect.gen(function* reportsDrainBudgetTimeout() {
-      const fixture = migrationFixture({ ownerWorkPending: true });
+      const fixture = yield* migrationFixture({ ownerWorkPending: true });
       const fiber = yield* runApplicationCompositionMigration(
         Effect.sync(() => {
           fixture.events.push(MIGRATION_EVENT);
@@ -654,7 +654,7 @@ it.effect(
         Effect.void,
         CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
         { drainMs: 5000 },
-      ).pipe(Effect.provide(fixture.layer), Effect.flip, Effect.forkChild);
+      ).pipe(Effect.provideContext(fixture.services), Effect.flip, Effect.forkChild);
       yield* TestClock.adjust('5 seconds');
       const failure = yield* Fiber.join(fiber);
 
@@ -674,9 +674,9 @@ it.effect('refuses operator resumption for an expired, different, or already ret
       { options: { initialPhase: 'sealed' as const }, revision: OLD_REVISION },
     ];
     for (const state of states) {
-      const fixture = migrationFixture(state.options);
+      const fixture = yield* migrationFixture(state.options);
       const failure = yield* resumeApplicationCompositionDurableWork(state.revision).pipe(
-        Effect.provide(fixture.layer),
+        Effect.provideContext(fixture.services),
         Effect.flip,
       );
       expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
@@ -687,45 +687,51 @@ it.effect('refuses operator resumption for an expired, different, or already ret
   }),
 );
 
-it.effect('serves the restored /active authority to the durable job that a native drain is waiting on', () =>
-  Effect.gen(function* resumesDurableJobAfterPublisherRestart() {
-    const snapshot = yield* completeSnapshot;
-    const fs = yield* FileSystem.FileSystem;
-    const statePath = `${yield* fs.makeTempDirectoryScoped()}/pointer.json`;
-    let durablePending = true;
-    const fixture = migrationFixture({ currentSnapshot: snapshot, durableBlocked: () => durablePending });
-    const original = yield* makeDevelopmentCompositionPointer(statePath).pipe(Effect.provide(fixture.layer));
-    yield* original.publish(snapshot);
-    // A new publisher has no in-memory pointer. Its exact approved bytes survive the restart.
-    const restarted = yield* makeDevelopmentCompositionPointer(statePath).pipe(Effect.provide(fixture.layer));
-    const migration = yield* runApplicationCompositionMigration(
-      Effect.void,
-      Effect.void,
-      CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-    ).pipe(Effect.provide(fixture.layer), Effect.forkChild);
-    yield* TestClock.adjust('0 seconds');
-    expect(fixture.admission()).toBe('closed');
-    expect(fixture.phase()).toBe('active');
-    expect(fixture.events).toContain(DURABLE_BLOCKED);
-    const publishedByThisProcess = yield* Ref.make(false);
-    const handler = HttpEffect.toWebHandlerWith<never, HttpServerRequest.HttpServerRequest>(yield* Effect.context())(
-      developmentCompositionApplication(restarted.load, Ref.get(publishedByThisProcess)),
-    );
-    const response = yield* Effect.promise(() => handler(new Request('http://127.0.0.1/active')));
-    expect(response.status).toBe(200);
-    const beforePublication = yield* Effect.promise(() => handler(new Request('http://127.0.0.1/ready')));
-    expect(beforePublication.status).toBe(503);
-    const served = yield* Effect.promise(() => response.text());
-    expect(
-      yield* Schema.decodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(served),
-    ).toEqual(snapshot);
-    durablePending = false;
-    yield* TestClock.adjust('3 seconds');
-    yield* Fiber.join(migration);
-    expect(fixture.phase()).toBe('migrated');
-    expect(Option.isNone(yield* restarted.load)).toBe(true);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('serves the restored /active authority to the durable job that a native drain is waiting on', () =>
+    Effect.gen(function* resumesDurableJobAfterPublisherRestart() {
+      const snapshot = yield* completeSnapshot;
+      const fs = yield* FileSystem.FileSystem;
+      const statePath = `${yield* fs.makeTempDirectoryScoped()}/pointer.json`;
+      let durablePending = true;
+      const fixture = yield* migrationFixture({ currentSnapshot: snapshot, durableBlocked: () => durablePending });
+      const original = yield* makeDevelopmentCompositionPointer(statePath).pipe(
+        Effect.provideContext(fixture.services),
+      );
+      yield* original.publish(snapshot);
+      // A new publisher has no in-memory pointer. Its exact approved bytes survive the restart.
+      const restarted = yield* makeDevelopmentCompositionPointer(statePath).pipe(
+        Effect.provideContext(fixture.services),
+      );
+      const migration = yield* runApplicationCompositionMigration(
+        Effect.void,
+        Effect.void,
+        CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
+      ).pipe(Effect.provideContext(fixture.services), Effect.forkChild);
+      yield* TestClock.adjust('0 seconds');
+      expect(fixture.admission()).toBe('closed');
+      expect(fixture.phase()).toBe('active');
+      expect(fixture.events).toContain(DURABLE_BLOCKED);
+      const publishedByThisProcess = yield* Ref.make(false);
+      const handler = HttpEffect.toWebHandlerWith<never, HttpServerRequest.HttpServerRequest>(yield* Effect.context())(
+        developmentCompositionApplication(restarted.load, Ref.get(publishedByThisProcess)),
+      );
+      const response = yield* Effect.promise(() => handler(new Request('http://127.0.0.1/active')));
+      expect(response.status).toBe(200);
+      const beforePublication = yield* Effect.promise(() => handler(new Request('http://127.0.0.1/ready')));
+      expect(beforePublication.status).toBe(503);
+      const served = yield* Effect.promise(() => response.text());
+      expect(
+        yield* Schema.decodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(served),
+      ).toEqual(snapshot);
+      durablePending = false;
+      yield* TestClock.adjust('3 seconds');
+      yield* Fiber.join(migration);
+      expect(fixture.phase()).toBe('migrated');
+      expect(Option.isNone(yield* restarted.load)).toBe(true);
+    }),
+  );
+});
 
 it.effect('opens launcher readiness only after publication and with an approved pointer', () =>
   Effect.gen(function* launcherReadinessFollowsPublication() {
@@ -744,40 +750,46 @@ it.effect('opens launcher readiness only after publication and with an approved 
   }),
 );
 
-it.effect('keeps the committed bytes across a crash before renewal commits and rejects stale or forged authority', () =>
-  Effect.gen(function* restoresOnlyExactDatabaseApproval() {
-    const snapshot = yield* completeSnapshot;
-    const fs = yield* FileSystem.FileSystem;
-    const statePath = `${yield* fs.makeTempDirectoryScoped()}/pointer.json`;
-    const { revision: approvedRevision } = snapshot.composition;
-    let revision = approvedRevision;
-    let phase = 'active';
-    let validUntilMillis = DateTime.toEpochMillis(snapshot.validUntil);
-    const database = Layer.effect(
-      CoreDatabase,
-      makeTestDatabase(() => Effect.sync(() => [{ phase, revision, validUntilMillis }])).pipe(
-        Effect.map((executor) => ({ executor })),
-      ),
-    );
-    const pointer = yield* makeDevelopmentCompositionPointer(statePath).pipe(Effect.provide(database));
-    yield* pointer.publish(snapshot);
-    const renewed = { ...snapshot, validUntil: DateTime.add(snapshot.validUntil, { minutes: 1 }) };
-    yield* pointer.publish(renewed);
-    const restarted = yield* makeDevelopmentCompositionPointer(statePath).pipe(Effect.provide(database));
-    expect(yield* restarted.load).toEqual(Option.some(yield* encodeActiveApplicationCompositionSnapshot(snapshot)));
-    validUntilMillis = DateTime.toEpochMillis(renewed.validUntil);
-    expect(yield* restarted.load).toEqual(Option.some(yield* encodeActiveApplicationCompositionSnapshot(renewed)));
-    revision = '0'.repeat(64);
-    expect(Option.isNone(yield* restarted.load)).toBe(true);
-    revision = approvedRevision;
-    phase = 'sealed';
-    expect(Option.isNone(yield* restarted.load)).toBe(true);
-    phase = 'draining';
-    expect(Option.isSome(yield* restarted.load)).toBe(true);
-    yield* TestClock.adjust('25 hours');
-    expect(Option.isNone(yield* restarted.load)).toBe(true);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'keeps the committed bytes across a crash before renewal commits and rejects stale or forged authority',
+    () =>
+      Effect.gen(function* restoresOnlyExactDatabaseApproval() {
+        const snapshot = yield* completeSnapshot;
+        const fs = yield* FileSystem.FileSystem;
+        const statePath = `${yield* fs.makeTempDirectoryScoped()}/pointer.json`;
+        const { revision: approvedRevision } = snapshot.composition;
+        let revision = approvedRevision;
+        let phase = 'active';
+        let validUntilMillis = DateTime.toEpochMillis(snapshot.validUntil);
+        const database = yield* Layer.build(
+          Layer.effect(
+            CoreDatabase,
+            makeTestDatabase(() => Effect.sync(() => [{ phase, revision, validUntilMillis }])).pipe(
+              Effect.map((executor) => ({ executor })),
+            ),
+          ),
+        );
+        const pointer = yield* makeDevelopmentCompositionPointer(statePath).pipe(Effect.provideContext(database));
+        yield* pointer.publish(snapshot);
+        const renewed = { ...snapshot, validUntil: DateTime.add(snapshot.validUntil, { minutes: 1 }) };
+        yield* pointer.publish(renewed);
+        const restarted = yield* makeDevelopmentCompositionPointer(statePath).pipe(Effect.provideContext(database));
+        expect(yield* restarted.load).toEqual(Option.some(yield* encodeActiveApplicationCompositionSnapshot(snapshot)));
+        validUntilMillis = DateTime.toEpochMillis(renewed.validUntil);
+        expect(yield* restarted.load).toEqual(Option.some(yield* encodeActiveApplicationCompositionSnapshot(renewed)));
+        revision = '0'.repeat(64);
+        expect(Option.isNone(yield* restarted.load)).toBe(true);
+        revision = approvedRevision;
+        phase = 'sealed';
+        expect(Option.isNone(yield* restarted.load)).toBe(true);
+        phase = 'draining';
+        expect(Option.isSome(yield* restarted.load)).toBe(true);
+        yield* TestClock.adjust('25 hours');
+        expect(Option.isNone(yield* restarted.load)).toBe(true);
+      }),
+  );
+});
 
 it.effect(
   'refuses missing, empty, unresolved, replayed, mismatched, unretained, or expired legacy owner evidence, and reopens the admission it closed',
@@ -797,14 +809,14 @@ it.effect(
         'expired',
       ];
       for (const legacyControl of controls) {
-        const fixture = migrationFixture({ legacyControl });
+        const fixture = yield* migrationFixture({ legacyControl });
         const failure = yield* runApplicationCompositionMigration(
           Effect.sync(() => {
             fixture.events.push(MIGRATION_EVENT);
           }),
           Effect.void,
           CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-        ).pipe(Effect.provide(fixture.layer), Effect.flip);
+        ).pipe(Effect.provideContext(fixture.services), Effect.flip);
         expect({ control: legacyControl, refused: Schema.is(LegacyCompletionPublicationError)(failure) }).toEqual({
           control: legacyControl,
           refused: true,

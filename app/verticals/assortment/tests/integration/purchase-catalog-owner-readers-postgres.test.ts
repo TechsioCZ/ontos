@@ -21,7 +21,7 @@ import type { CallOutcome } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { NodeCrypto } from '@effect/platform-node';
 import type { SecureRandom } from 'effect/crypto';
-import { DateTime, Effect, Result, Schema } from 'effect';
+import { Layer, DateTime, Effect, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { and, eq, sql } from 'drizzle-orm';
 
@@ -506,6 +506,7 @@ it.live('decides PURCHASE for a Variant, Package Option and Set from the real Ca
       );
 
       // ---- the real Catalog Reads under the request login, as Core's route decodes them ----
+      const crypto = yield* Layer.build(NodeCrypto.layer);
       const catalogTransaction = <Value, Failure>(
         body: (transaction: CatalogTransaction) => Effect.Effect<Value, Failure, SecureRandom.SecureRandom>,
       ) =>
@@ -516,7 +517,7 @@ it.live('decides PURCHASE for a Variant, Package Option and Set from the real Ca
               return yield* body(transaction);
             }),
           )
-          .pipe(Effect.provide(NodeCrypto.layer));
+          .pipe(Effect.provideContext(crypto));
       const outage = { context: false, current: false, memberships: false };
       const owner = <A>(answer: () => Effect.Effect<CallOutcome<A>>) =>
         Effect.suspend(() => (outage.current ? down : answer()));

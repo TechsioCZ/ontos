@@ -1,5 +1,5 @@
 import { PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/party-registry-identity-contracts';
-// @effect-diagnostics globalConsole:off strictEffectProvide:off -- Existing compatibility boundary; expires: 2026-12-31.
+// @effect-diagnostics globalConsole:off -- Existing compatibility boundary; expires: 2026-12-31.
 import {
   DATABASE_POOLS,
   DatabaseConfig,
@@ -208,5 +208,9 @@ const runtime = PartyDatabaseLive.pipe(
   Layer.provide(Layer.effect(DatabaseConfig, loadDatabaseConfig({ identity: PARTY_REGISTRY_REQUEST_IDENTITY }))),
   Layer.provide(Layer.succeed(OwnerDatabasePool, DATABASE_POOLS.operator)),
 );
-const result = await verification.pipe(Effect.provide(runtime), Effect.runPromise);
+const result = await Layer.build(runtime).pipe(
+  Effect.flatMap((services) => Effect.provideContext(verification, services)),
+  Effect.scoped,
+  Effect.runPromise,
+);
 console.log(`Verified ${result.typedTableCount} typed tables in PostgreSQL schema ${CONTACTS_SCHEMA_NAME}`);

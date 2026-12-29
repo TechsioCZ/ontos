@@ -1,4 +1,4 @@
-import { Clock, Duration, Effect, Option, Schema } from 'effect';
+import { Layer, Clock, Duration, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -17,7 +17,7 @@ import { layerFingerprint } from './configuration.mts';
 import type { GuestRead } from './outcomes.mts';
 import { runHiddenPin, runRankingChecks } from './pin.mts';
 import { answerOf, currentSku, productHit } from './product-answers.fixture.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import { checkTenantTitle } from './settings.mts';
 import type { SettingsOwner, MerchandisingCandidate } from './settings.mts';
 
@@ -394,7 +394,7 @@ const exercise = (
           })
     ).pipe(
       Effect.provideService(HttpClient.HttpClient, noHttp),
-      Effect.provide(SecureRandom.layerWebCrypto),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
       Effect.provideService(Clock.Clock, fast),
     );
 
@@ -409,7 +409,7 @@ const exercise = (
       protectedHead = { activationId, draft, generation, saves };
       yield* checkTenantTitle(owner).pipe(
         Effect.provideService(HttpClient.HttpClient, noHttp),
-        Effect.provide(SecureRandom.layerWebCrypto),
+        Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
       );
     }
     const checks = yield* (yield* ProofRecorder).checks;
@@ -422,7 +422,7 @@ const exercise = (
       expect(titleDraft).toBe(false);
     }
     return { active, checks, saves };
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 const verdicts = (checks: readonly { readonly step: string; readonly verdict: string }[], verdict: string) =>
   checks.filter((check) => check.verdict === verdict).map(({ step }) => step);
 it.live(
@@ -569,10 +569,10 @@ const recover = (left: 'none' | 'own' | 'foreign') =>
     };
     yield* checkTenantTitle(inspected).pipe(
       Effect.provideService(HttpClient.HttpClient, noHttp),
-      Effect.provide(SecureRandom.layerWebCrypto),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
     );
     return { checks: yield* (yield* ProofRecorder).checks, saves, title };
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 it.live('refuses a later operator title activation even under the shared proof principal', () =>
   Effect.gen(function* own() {
     const { checks, saves, title } = yield* recover('own');

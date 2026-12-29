@@ -14,6 +14,7 @@ import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { GATEWAY_ASSERTION_TTL_SECONDS } from '@app/shared-contracts';
 import { NodeCrypto } from '@effect/platform-node';
 import { ConfigProvider, Context, DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
+import type { Unify } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { assert, describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
@@ -272,7 +273,10 @@ const makeRegisteredInventory = Effect.fn('InventoryRequestHeadersTest.make')(fu
 const clientOptions = (idempotencyKey: string) => ({ baseUrl: 'https://inventory.example', idempotencyKey });
 
 interface ActionCase {
-  readonly call: (authorization: string, idempotencyKey: string) => Effect.Effect<unknown, unknown>;
+  readonly call: (
+    authorization: string,
+    idempotencyKey: string,
+  ) => Unify.Unify<ReturnType<(typeof requests)[number]['call']>>;
   readonly forbidden: Schema.Constraint;
   readonly invalid: Schema.Constraint;
   readonly name: string;
@@ -298,7 +302,7 @@ const selectBackend = (authorization: string, idempotencyKey: string) =>
     ),
   );
 
-const actionCases: readonly ActionCase[] = [
+const requests = [
   {
     call: selectBackend,
     forbidden: SelectInventoryBackendActionForbiddenProblemSchema,
@@ -307,7 +311,7 @@ const actionCases: readonly ActionCase[] = [
     precondition: SelectInventoryBackendActionPreconditionProblemSchema,
   },
   {
-    call: (authorization, idempotencyKey) =>
+    call: (authorization: string, idempotencyKey: string) =>
       Schema.decodeUnknownEffect(EstablishExternalStockCorrelationPayloadSchema)({
         correlationRef: ref('commerce.inventory.external-stock-correlation', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
         effectiveFrom: observedAt,
@@ -333,7 +337,7 @@ const actionCases: readonly ActionCase[] = [
     precondition: EstablishExternalStockCorrelationActionPreconditionProblemSchema,
   },
   {
-    call: (authorization, idempotencyKey) =>
+    call: (authorization: string, idempotencyKey: string) =>
       Schema.decodeUnknownEffect(EndExternalStockCorrelationPayloadSchema)({
         correlationRef: ref('commerce.inventory.external-stock-correlation', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'),
         endedAt: observedAt,
@@ -354,7 +358,7 @@ const actionCases: readonly ActionCase[] = [
     precondition: EndExternalStockCorrelationActionPreconditionProblemSchema,
   },
   {
-    call: (authorization, idempotencyKey) =>
+    call: (authorization: string, idempotencyKey: string) =>
       Schema.decodeUnknownEffect(ImportSourceAssertionPayloadSchema)({
         authorizationTargetRef: positionRef,
         items: [proposal],
@@ -374,6 +378,7 @@ const actionCases: readonly ActionCase[] = [
     precondition: ImportSourceAssertionActionPreconditionProblemSchema,
   },
 ];
+const actionCases: readonly ActionCase[] = requests;
 
 const readReceipt = (authorization: string) =>
   Schema.decodeUnknownEffect(InventorySourceImportReceiptRequestSchema)({

@@ -13,8 +13,8 @@ import {
 
 const credentials = { email: 'person@example.test', password: 'correct horse battery staple' };
 
-const capturedLoggerLayer = (entries: string[]) =>
-  Logger.layer([
+const capturedLoggers = (entries: string[]) =>
+  new Set([
     Logger.make((options) => {
       entries.push(JSON.stringify(Logger.formatStructured.log(options)));
     }),
@@ -51,7 +51,7 @@ describe('Shell authentication observability', () => {
       expect(entry).not.toContain(credentials.email);
       expect(entry).not.toContain(credentials.password);
       expect(entry).not.toContain('secret');
-    }).pipe(Effect.provide(capturedLoggerLayer(entries)));
+    }).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLoggers(entries)));
   });
 
   it.effect('logs the reason of an unavailable phase that fails before the timeout', () => {
@@ -76,7 +76,7 @@ describe('Shell authentication observability', () => {
           message: 'Shell authentication unavailable',
         },
       ]);
-    }).pipe(Effect.provide(capturedLoggerLayer(entries)));
+    }).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLoggers(entries)));
   });
 
   it.effect('logs a slow phase that still succeeds and stays quiet for a fast one', () => {
@@ -93,7 +93,7 @@ describe('Shell authentication observability', () => {
           message: 'Shell authentication phase was slow',
         },
       ]);
-    }).pipe(Effect.provide(capturedLoggerLayer(entries)));
+    }).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLoggers(entries)));
   });
 
   it('keeps only short request ids so a header cannot forge log lines', () => {
@@ -114,5 +114,5 @@ it.effect('records a native sign-in phase even on failure without leaking the fa
     expect(entries[0]).toContain('durationMs');
     expect(entries[0]).not.toContain(credentials.email);
     expect(entries[0]).not.toContain(credentials.password);
-  }).pipe(Effect.provide(capturedLoggerLayer(entries)));
+  }).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLoggers(entries)));
 });

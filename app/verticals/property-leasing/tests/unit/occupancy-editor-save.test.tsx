@@ -141,6 +141,7 @@ afterEach(unmountAll);
 describe('lease draft', () => {
   it.live('saves the lease rent in minor units against its read revision', () =>
     Effect.gen(function* saveOnce() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountInRoute(<Form mode="edit" />);
 
@@ -165,13 +166,14 @@ describe('lease draft', () => {
       yield* click(button(close));
       expect(buttons(labels.stay)).toHaveLength(0);
       expect(closed).toEqual(['edit']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('someone else changed the draft: the save is refused as a conflict, never resent over it', () =>
     Effect.gen(function* refused() {
+      yield* Layer.build(network);
       answers.push(Effect.fail(conflictProblem));
-      recordsAnswer = Schema.decodeUnknownSync(RecordsResponseSchema)({
+      recordsAnswer = yield* Schema.decodeUnknownEffect(RecordsResponseSchema)({
         occupancies: [{ ...leaseDraft, startDate: '2027-01-01' }],
         revision: 7,
       });
@@ -183,13 +185,17 @@ describe('lease draft', () => {
       yield* networkIdle;
       expect(sent()).toHaveLength(1);
       expect(buttons(labels.reloadLatest)).toHaveLength(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('another lease changed: the save is resent once against the fresh revision', () =>
     Effect.gen(function* resent() {
+      yield* Layer.build(network);
       answers.push(Effect.fail(conflictProblem));
-      recordsAnswer = Schema.decodeUnknownSync(RecordsResponseSchema)({ occupancies: [leaseDraft], revision: 7 });
+      recordsAnswer = yield* Schema.decodeUnknownEffect(RecordsResponseSchema)({
+        occupancies: [leaseDraft],
+        revision: 7,
+      });
       yield* pinTestDocument;
       yield* mountInRoute(<Form mode="edit" />);
       yield* type(monthly, '19000');
@@ -197,13 +203,14 @@ describe('lease draft', () => {
       yield* waitUntil(() => text().includes(labels.saved));
       yield* networkIdle;
       expect(sent().map((payload) => payload.expectedRevision)).toEqual([4, 7]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });
 
 describe('new lease and stay', () => {
   it.live('a filled stay is created by one Save and opened', () =>
     Effect.gen(function* createStay() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountInRoute(<Form mode="stay" />);
       yield* pick(copy('property-leasing.demo.unit'), unitRef.resourceId);
@@ -225,6 +232,6 @@ describe('new lease and stay', () => {
         expectedRevision: 4,
       });
       expect(created).toEqual([occupancyRef.resourceId]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

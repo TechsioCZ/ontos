@@ -362,11 +362,15 @@ const decideWith = (
     scope: { ...scope, legalEntityId: seller },
     sideBySide: openAvailabilitySetRounds().sideBySide,
   });
-  const ports = Layer.succeed(AvailabilityConsumerOwner, owner);
-  return availabilityConsumerContractService(request, { ...scope, legalEntityId: seller }).pipe(
-    Effect.provide(Layer.mergeAll(ports, availabilityConsumerCurrentnessLive.pipe(Layer.provide(ports)))),
-    Effect.map(({ currentDecision }) => currentDecision),
-  );
+  return Effect.gen(function* decide() {
+    const ports = yield* Layer.build(
+      availabilityConsumerCurrentnessLive.pipe(Layer.provideMerge(Layer.succeed(AvailabilityConsumerOwner, owner))),
+    );
+    const result = yield* availabilityConsumerContractService(request, { ...scope, legalEntityId: seller }).pipe(
+      Effect.provideContext(ports),
+    );
+    return result.currentDecision;
+  });
 };
 
 it.effect('states AVAILABLE when the stock the decision read is the stock it verified', () =>

@@ -224,7 +224,7 @@ describe('Catalog and Assortment owners of current availability', () => {
               ...subject.purchasingContext.contextVerification.request,
               actor: {
                 kind: 'AUTHENTICATED_CUSTOMER' as const,
-                principalId: Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand('PrincipalId')))(id),
+                principalId: yield* Schema.decodeUnknownEffect(Schema.String.pipe(Schema.brand('PrincipalId')))(id),
               },
             },
           },

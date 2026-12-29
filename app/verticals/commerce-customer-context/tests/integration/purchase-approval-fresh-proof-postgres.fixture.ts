@@ -105,7 +105,7 @@ const approvalFreshJournalReceipt = Effect.fn('ApprovalFreshProofTests.journalRe
     Effect.scoped(
       Effect.gen(function* receipt() {
         const client = yield* PgClient.make({ url: Redacted.make(connection.connectionString) }).pipe(
-          Effect.provide(Reactivity.layer),
+          Effect.provideService(Reactivity.Reactivity, yield* Reactivity.make),
         );
         const admin = yield* makeWithDefaults({ relations: commerceCustomerContextRelations }).pipe(
           Effect.provideService(PgClient.PgClient, client),
@@ -316,7 +316,7 @@ const applyApprovalFreshProfileCurrentMigrations = Effect.fn('ApprovalFreshProof
     expect(yield* approvalFreshJournalReceipt(connections.admin, 'core')).toEqual(currentCore);
 
     const client = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) }).pipe(
-      Effect.provide(Reactivity.layer),
+      Effect.provideService(Reactivity.Reactivity, yield* Reactivity.make),
     );
     const admin = yield* makeWithDefaults({ relations: commerceCustomerContextRelations }).pipe(
       Effect.provideService(PgClient.PgClient, client),

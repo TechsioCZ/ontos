@@ -45,7 +45,10 @@ import { ApprovalOwnerModuleTransport } from '../../api/access-admin/approval-ow
 import { makeApprovalOwnerTransport } from '../../api/access-admin/approval-owner-transport.ts';
 import { GatewayIssuer, makeGatewayIssuerLayer } from '../../api/auth/gateway-issuer.ts';
 import { parseGatewayIssuerConfig } from '../../api/auth/gateway-issuer-config.ts';
-import { makeInstalledModuleCatalogLayer } from '../../api/modules/installed-module-catalog.ts';
+import {
+  ShellInstalledModuleCatalog,
+  makeInstalledModuleCatalogLoader,
+} from '../../api/modules/installed-module-catalog.ts';
 import { launchNativeApprovalOwner } from '../fixtures/approval-owner-native.ts';
 import { sealComposition } from '../fixtures/application-composition.ts';
 import { nativeOwnerApprovalRedemptionSetup } from '../support/approval-owner-native-redemption.ts';
@@ -289,7 +292,9 @@ it.layer(parentServices, { excludeTestServices: true, timeout: '120 seconds' })(
             [];
           const transport = yield* makeApprovalOwnerTransport.pipe(
             Effect.provideContext(issuerContext),
-            Effect.provide(makeInstalledModuleCatalogLayer(Effect.succeed(snapshot))),
+            Effect.provideService(ShellInstalledModuleCatalog, {
+              load: makeInstalledModuleCatalogLoader(Effect.succeed(snapshot)),
+            }),
             Effect.provideService(ApprovalOwnerIdentity, {
               resolve: (_headers, admitted, legalEntityId) =>
                 fixture.approverSession.authenticate().pipe(

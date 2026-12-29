@@ -398,6 +398,7 @@ describe('the guest of a new stay', () => {
     'stays chosen after a search that omits it, and Uložit sends it',
     () =>
       Effect.gen(function* survivesOmission() {
+        yield* Layer.build(network);
         yield* chooseNovakova;
 
         yield* search('Dvořák');
@@ -423,7 +424,7 @@ describe('the guest of a new stay', () => {
           },
           expectedRevision: 7,
         });
-      }).pipe(Effect.provide(network)),
+      }),
     // Mounts the real lease page, searches twice and saves.
     { timeout: 20_000 },
   );
@@ -432,6 +433,7 @@ describe('the guest of a new stay', () => {
     'stays chosen after a search that fails for now, which says so in the form and offers no earlier hit',
     () =>
       Effect.gen(function* survivesOutage() {
+        yield* Layer.build(network);
         yield* chooseNovakova;
         yield* search('Dvořák');
         expect(offered()).toEqual([novakPartyId, dvorakPartyId]);
@@ -443,7 +445,7 @@ describe('the guest of a new stay', () => {
         // Dvořák came from the earlier search: only the chosen guest is still offered.
         expect(offered()).toEqual([novakPartyId]);
         expect(commands).toEqual([]);
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
 
@@ -451,6 +453,7 @@ describe('the guest of a new stay', () => {
     'a refused search closes the form with its guest and hides the loaded records',
     () =>
       Effect.gen(function* refusalClears() {
+        yield* Layer.build(network);
         yield* chooseNovakova;
         yield* search('Dvořák');
 
@@ -460,7 +463,7 @@ describe('the guest of a new stay', () => {
         yield* waitUntil(() => panel() === undefined);
         expectRefused();
         expect(buttons(czech('property-leasing.demo.retry')).length).toBe(1);
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
 
@@ -468,6 +471,7 @@ describe('the guest of a new stay', () => {
     'an earlier search that answers after a refusal does not bring the form or its guests back',
     () =>
       Effect.gen(function* noLateAnswer() {
+        yield* Layer.build(network);
         yield* chooseNovakova;
         listAnswer = held;
         yield* ask('Dvořák');
@@ -479,7 +483,7 @@ describe('the guest of a new stay', () => {
         releaseHeld();
         yield* networkIdle;
         expectRefused();
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
 
@@ -487,6 +491,7 @@ describe('the guest of a new stay', () => {
     "keeps the chosen guest's newer name after a later search omits the guest",
     () =>
       Effect.gen(function* renameSticks() {
+        yield* Layer.build(network);
         yield* chooseNovakova;
         listAnswer = Effect.succeed(renamedDirectory);
         yield* search('Nová');
@@ -496,7 +501,7 @@ describe('the guest of a new stay', () => {
         expect(pickerSelect(guestLabel).value).toBe(novakPartyId);
         expect(guestShown()).toBe('Jana Nová');
         expect(saveButton().disabled).toBe(false);
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
 
@@ -504,6 +509,7 @@ describe('the guest of a new stay', () => {
     "the picker's clear action drops the guest, holds Uložit back and keeps the rest of the form",
     () =>
       Effect.gen(function* clearsGuest() {
+        yield* Layer.build(network);
         yield* chooseNovakova;
         yield* type('#stay-note', 'Pozdní příjezd');
         yield* acted(() => panelButton(clearGuestLabel('Jana Nováková')).click());
@@ -520,7 +526,7 @@ describe('the guest of a new stay', () => {
         expect(document.querySelector<HTMLInputElement>('#stay-note')?.value).toBe('Pozdní příjezd');
         expect(document.querySelector<HTMLInputElement>('#booking-guest-query')?.value).toBe('Nováková');
         expect(commands).toEqual([]);
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
 
@@ -528,6 +534,7 @@ describe('the guest of a new stay', () => {
     'picking another guest replaces the kept one',
     () =>
       Effect.gen(function* picksAnother() {
+        yield* Layer.build(network);
         yield* chooseNovakova;
         yield* search('Dvořák');
         yield* pick(guestLabel, dvorakPartyId, 'Petr Dvořák');
@@ -540,13 +547,14 @@ describe('the guest of a new stay', () => {
         expect(commands[0]).toMatchObject({
           command: { record: { guestPartyRef: { resourceId: dvorakPartyId } } },
         });
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
   it.live(
     "a failed search says so in the stay form, describes the guest picker and leaves the page's state alone",
     () =>
       Effect.gen(function* searchFailureStaysInForm() {
+        yield* Layer.build(network);
         yield* chooseNovakova;
         const initialDescriptions = new Set(guestDescriptions());
         const retry = czech('property-leasing.demo.retry');
@@ -563,7 +571,7 @@ describe('the guest of a new stay', () => {
         yield* closeStay;
         expect(buttons(retry)).toHaveLength(0);
         expect(commands).toEqual([]);
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
 
@@ -571,6 +579,7 @@ describe('the guest of a new stay', () => {
     'the clear action names the guest it drops for a screen reader',
     () =>
       Effect.gen(function* clearNamesGuest() {
+        yield* Layer.build(network);
         yield* chooseNovakova;
         expect(buttons(clearGuestLabel('Jana Nováková'))).toHaveLength(1);
 
@@ -578,13 +587,14 @@ describe('the guest of a new stay', () => {
         yield* pick(guestLabel, dvorakPartyId, 'Petr Dvořák');
         expect(buttons(clearGuestLabel('Petr Dvořák'))).toHaveLength(1);
         expect(buttons(clearGuestLabel('Jana Nováková'))).toHaveLength(0);
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
   it.live(
     "a refusal by the Shell's gateway closes the form with its guest before Party Registry is asked",
     () =>
       Effect.gen(function* gatewayRefusal() {
+        yield* Layer.build(network);
         yield* chooseNovakova;
         const reads = listReads;
         gatewayRefusesDirectory = true;
@@ -596,7 +606,7 @@ describe('the guest of a new stay', () => {
         // The gateway answered alone: the customer list never received this search.
         expect(listReads).toBe(reads);
         expect(buttons(czech('property-leasing.demo.retry')).length).toBe(1);
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
 
@@ -604,6 +614,7 @@ describe('the guest of a new stay', () => {
     'an expired login closes the form with its guest and says to sign in again',
     () =>
       Effect.gen(function* expiredLogin() {
+        yield* Layer.build(network);
         yield* chooseNovakova;
         listAnswer = Effect.fail(signedOut);
         yield* ask('Dvořák');
@@ -613,7 +624,7 @@ describe('the guest of a new stay', () => {
         expect(text()).not.toContain('Jana Nováková');
         expect(buttons(czech('property-leasing.demo.retry')).length).toBe(1);
         expect(commands).toEqual([]);
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
 
@@ -621,6 +632,7 @@ describe('the guest of a new stay', () => {
     'a search that answers after its stay closed does not fill the next stay',
     () =>
       Effect.gen(function* lateAnswerAfterReopen() {
+        yield* Layer.build(network);
         yield* chooseNovakova;
         listAnswer = held;
         yield* ask('Dvořák');
@@ -633,18 +645,19 @@ describe('the guest of a new stay', () => {
         expect(offered()).toEqual([]);
         expect(pickerSelect(guestLabel).value).toBe('');
         expect(document.querySelector<HTMLInputElement>('#booking-guest-query')?.value).toBe('');
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
   it.live(
     'an expired login on the lease read says to sign in again, not that the service is down',
     () =>
       Effect.gen(function* expiredLoginOnLeases() {
+        yield* Layer.build(network);
         leasesAnswer = Effect.fail(leasesSignedOut);
         yield* pinTestDocument;
         yield* mountInRoute(<RecordsPage context={context} />, { path: 'najmy', url: '/cs/najmy' });
         yield* waitUntil(() => buttons(czech('property-leasing.demo.retry')).length === 1);
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
 });

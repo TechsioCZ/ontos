@@ -44,7 +44,7 @@ import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outb
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { PgClient } from '@effect/sql-pg';
 import { sql } from 'drizzle-orm';
-import { Clock, Context, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
+import { Context, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
@@ -63,6 +63,8 @@ import {
 } from '../../src/projection/run/registration.ts';
 import { claimRunnerLease, makeRunState } from '../../src/projection/run/run-state.ts';
 import type { RunnerStore } from '../../src/projection/runner/run.ts';
+
+const withReactivity = Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make);
 
 const languageTag = 'en';
 const marketId = 'wholesale';
@@ -695,7 +697,7 @@ it.live(
       expect(yield* fixture.reclaim(otherSeller, 'none')).toEqual(Option.none());
       expect(yield* unitRows(foreign.laneId)).toEqual(reclaimedRows);
       expect(yield* unitRows(y.laneId)).toEqual(before.y);
-    }).pipe(Effect.provide(Reactivity.layer)),
+    }).pipe(withReactivity),
   240_000,
 );
 
@@ -727,7 +729,7 @@ it.live(
       expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
       expect(yield* fixture.orphanRows).toBe(0);
       expect(yield* unitRows(y.laneId)).toEqual(yBefore);
-    }).pipe(Effect.provide(Reactivity.layer)),
+    }).pipe(withReactivity),
   240_000,
 );
 
@@ -747,13 +749,20 @@ it.live(
         where tenant_id = ${tenantId} and lane_id = ${x.laneId}`;
 
       // X fails alone: Y is reclaimed in the same turn, X is recorded and the turn asks to wake when X's backoff ends.
-      const startedAt = yield* Clock.currentTimeMillis;
+      const databaseMillis = admin<{
+        millis: number;
+      }>`select (extract(epoch from clock_timestamp()) * 1000)::float8 as millis`.pipe(
+        Effect.flatMap(([row]) =>
+          row === undefined ? Effect.die('PostgreSQL returned no clock') : Effect.succeed(row.millis),
+        ),
+      );
+      const startedAt = yield* databaseMillis;
       const wake = yield* fixture.reclaim(seller, 'none');
       const wakeAtMs = wake === 'stopped' ? Option.none() : wake;
       expect(Option.isSome(wakeAtMs)).toBe(true);
       // The first backoff is 30 s, on the database clock.
       expect(Option.getOrElse(wakeAtMs, () => 0)).toBeGreaterThan(startedAt + 25_000);
-      expect(Option.getOrElse(wakeAtMs, () => 0)).toBeLessThan((yield* Clock.currentTimeMillis) + 35_000);
+      expect(Option.getOrElse(wakeAtMs, () => 0)).toBeLessThan((yield* databaseMillis) + 35_000);
       expect(yield* unitRows(y.laneId)).toEqual(reclaimedRows);
       expect(yield* unitRows(x.laneId)).toEqual(xBefore);
       expect(yield* fixture.attemptsOf(x.laneId)).toEqual({
@@ -773,7 +782,7 @@ it.live(
       expect(yield* fixture.reclaim(seller, 'none')).toEqual(Option.none());
       expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
       expect(yield* fixture.attemptsOf(x.laneId)).toEqual({ failedAttempts: 0, failure: null, retrying: false });
-    }).pipe(Effect.provide(Reactivity.layer)),
+    }).pipe(withReactivity),
   240_000,
 );
 
@@ -851,7 +860,7 @@ it.live(
       expect(yield* fixture.claimRun(x)).toEqual([]);
       expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
       expect(yield* fixture.orphanRows).toBe(0);
-    }).pipe(Effect.provide(Reactivity.layer)),
+    }).pipe(withReactivity),
   240_000,
 );
 
@@ -879,7 +888,7 @@ it.live(
       expect((yield* store.readGenerationForWorker(unit, worker)).activeGenerationKey).toBe(reclamation?.generationKey);
       expect(yield* unitRows(x.laneId)).toEqual(reclaimedRows);
       expect(yield* fixture.orphanRows).toBe(0);
-    }).pipe(Effect.provide(Reactivity.layer)),
+    }).pipe(withReactivity),
   240_000,
 );
 
@@ -923,6 +932,6 @@ it.live(
         expect(yield* unitRows(laneId)).toEqual(reclaimedRows);
       }
       expect(yield* fixture.orphanRows).toBe(0);
-    }).pipe(Effect.provide(Reactivity.layer)),
+    }).pipe(withReactivity),
   240_000,
 );

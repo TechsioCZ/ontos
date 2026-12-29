@@ -6,7 +6,7 @@ import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Effect, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
@@ -41,13 +41,13 @@ const makeFixture = Effect.fn('RequestCallbackFixture.make')(function* makeFixtu
   const principalId = crypto.randomUUID();
   const routeId = crypto.randomUUID();
   const scope: OperationalScope = {
-    ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
       authBindingId: crypto.randomUUID(),
       authContextRef: 'better-auth-api-key:internal-request-callback',
       authMethod: 'api_key',
       principalId,
       tenantId,
-    }),
+    })),
     audience: 'symmy-integration',
     correlationId: 'internal-request-callback-test',
   };
@@ -70,7 +70,7 @@ const makeFixture = Effect.fn('RequestCallbackFixture.make')(function* makeFixtu
   yield* admin.insert(symmyJobRoutes).values({
     active: true,
     fixtureIds: ['internal-callback'],
-    fixturePlan: Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+    fixturePlan: yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
       items: ['customer-0', 'customer-1'].map((itemKey) => ({
         effects: [{ effectKey: 'write', operation }],
         itemKey,
@@ -151,50 +151,52 @@ const makeFixture = Effect.fn('RequestCallbackFixture.make')(function* makeFixtu
   };
 });
 
-it.effect('gives the callback of a request to its handle, once, when every part settled or was refused', () =>
-  Effect.gen(function* verifyRequestCallback() {
-    const { admin, admit, claim, poll, requestOf, run, settle } = yield* makeFixture();
-    const [handle, second, refused] = yield* Effect.all([admit(0, 4), admit(1, 4), admit(3, 4)], { concurrency: 1 });
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('gives the callback of a request to its handle, once, when every part settled or was refused', () =>
+    Effect.gen(function* verifyRequestCallback() {
+      const { admin, admit, claim, poll, requestOf, run, settle } = yield* makeFixture();
+      const [handle, second, refused] = yield* Effect.all([admit(0, 4), admit(1, 4), admit(3, 4)], { concurrency: 1 });
 
-    // Settled in no particular order: open while a recorded part is, incomplete while one is missing.
-    yield* settle(second);
-    expect(yield* requestOf(second)).toEqual({ state: 'OPEN' });
-    yield* settle(handle);
-    yield* admin.delete(symmyJobEffects).where(eq(symmyJobEffects.jobId, refused));
-    yield* admin
-      .update(symmyImportJobs)
-      .set({ executionPlan: null, refusal: { status: 'invalid' }, refusedItems: 3 })
-      .where(eq(symmyImportJobs.jobId, refused));
-    expect(yield* requestOf(handle)).toMatchObject({ state: 'INCOMPLETE' });
-    expect(yield* poll(handle)).toEqual({ items: [], jobId: handle, phase: 'running' });
-    const last = yield* admit(2, 4);
-    expect(yield* requestOf(second)).toEqual({ state: 'OPEN' });
-    expect(yield* claim(handle)).toMatchObject({ mode: 'CONFLICT' });
+      // Settled in no particular order: open while a recorded part is, incomplete while one is missing.
+      yield* settle(second);
+      expect(yield* requestOf(second)).toEqual({ state: 'OPEN' });
+      yield* settle(handle);
+      yield* admin.delete(symmyJobEffects).where(eq(symmyJobEffects.jobId, refused));
+      yield* admin
+        .update(symmyImportJobs)
+        .set({ executionPlan: null, refusal: { status: 'invalid' }, refusedItems: 3 })
+        .where(eq(symmyImportJobs.jobId, refused));
+      expect(yield* requestOf(handle)).toMatchObject({ state: 'INCOMPLETE' });
+      expect(yield* poll(handle)).toEqual({ items: [], jobId: handle, phase: 'running' });
+      const last = yield* admit(2, 4);
+      expect(yield* requestOf(second)).toEqual({ state: 'OPEN' });
+      expect(yield* claim(handle)).toMatchObject({ mode: 'CONFLICT' });
 
-    yield* settle(last);
-    const request = yield* requestOf(last);
-    expect(request).toMatchObject({ partJobIds: [handle, second, last, refused], state: 'SETTLED' });
-    if (request.state !== 'SETTLED') {
-      return;
-    }
-    const parts = yield* run((executor) =>
-      Effect.forEach(request.partJobIds, symmyJobExecutionStore(executor).readOutcomes, { concurrency: 1 }),
-    );
-    const reported = projectSymmyRequest(request.partJobIds[0], parts);
-    expect(reported).toMatchObject({ jobId: handle, phase: 'completed_partial' });
-    expect(reported.items).toHaveLength(9);
-    expect(reported).toEqual(yield* poll(handle));
+      yield* settle(last);
+      const request = yield* requestOf(last);
+      expect(request).toMatchObject({ partJobIds: [handle, second, last, refused], state: 'SETTLED' });
+      if (request.state !== 'SETTLED') {
+        return;
+      }
+      const parts = yield* run((executor) =>
+        Effect.forEach(request.partJobIds, symmyJobExecutionStore(executor).readOutcomes, { concurrency: 1 }),
+      );
+      const reported = projectSymmyRequest(request.partJobIds[0], parts);
+      expect(reported).toMatchObject({ jobId: handle, phase: 'completed_partial' });
+      expect(reported.items).toHaveLength(9);
+      expect(reported).toEqual(yield* poll(handle));
 
-    // Only the handle has a callback, and of two claims at once one sends it.
-    expect(yield* claim(second)).toMatchObject({ mode: 'CONFLICT' });
-    const claims = yield* Effect.all([claim(handle), claim(handle)], { concurrency: 2 });
-    expect(claims.map(({ mode }) => mode).toSorted()).toEqual(['BUSY', 'CLAIMED']);
-    expect(yield* requestOf(second)).toMatchObject({ state: 'SETTLED' });
-    yield* admin
-      .update(symmyJobNotifications)
-      .set({ claimToken: null, leaseUntil: null, state: 'delivered' })
-      .where(eq(symmyJobNotifications.jobId, handle));
-    expect(yield* requestOf(last)).toEqual({ state: 'NOTIFIED' });
-    expect(yield* claim(handle)).toMatchObject({ mode: 'DELIVERED' });
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
-);
+      // Only the handle has a callback, and of two claims at once one sends it.
+      expect(yield* claim(second)).toMatchObject({ mode: 'CONFLICT' });
+      const claims = yield* Effect.all([claim(handle), claim(handle)], { concurrency: 2 });
+      expect(claims.map(({ mode }) => mode).toSorted()).toEqual(['BUSY', 'CLAIMED']);
+      expect(yield* requestOf(second)).toMatchObject({ state: 'SETTLED' });
+      yield* admin
+        .update(symmyJobNotifications)
+        .set({ claimToken: null, leaseUntil: null, state: 'delivered' })
+        .where(eq(symmyJobNotifications.jobId, handle));
+      expect(yield* requestOf(last)).toEqual({ state: 'NOTIFIED' });
+      expect(yield* claim(handle)).toMatchObject({ mode: 'DELIVERED' });
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+});

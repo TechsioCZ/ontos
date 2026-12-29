@@ -334,15 +334,17 @@ const retirementStage = Effect.fn('CustomerProductAxes.retirement')(function* re
   expect(unbound.variants.map(({ variantId }) => variantId)).toEqual(remaining);
 });
 
-it.live(
-  'discloses only the granted, effective and bound Variant Axis values of the listed Variants, in value order',
-  () =>
-    Effect.gen(function* customerProductAxesPostgres() {
-      const world = yield* axisWorld();
-      const lengthGrants = yield* grantedStage(world);
-      yield* labelStage(world);
-      yield* revocationStage(world, lengthGrants);
-      yield* retirementStage(world);
-    }).pipe(Effect.scoped, Effect.provide(retiredSiblingTestServices)),
-  120_000,
-);
+it.layer(retiredSiblingTestServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'discloses only the granted, effective and bound Variant Axis values of the listed Variants, in value order',
+    () =>
+      Effect.gen(function* customerProductAxesPostgres() {
+        const world = yield* axisWorld();
+        const lengthGrants = yield* grantedStage(world);
+        yield* labelStage(world);
+        yield* revocationStage(world, lengthGrants);
+        yield* retirementStage(world);
+      }),
+    120_000,
+  );
+});

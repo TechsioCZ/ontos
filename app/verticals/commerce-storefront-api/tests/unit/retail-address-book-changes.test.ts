@@ -6,7 +6,7 @@ import {
   StorefrontRetailAddressBookSetDefaultRequestSchema,
   StorefrontRetailAddressBookUpdateRequestSchema,
 } from '@app/commerce-storefront-api-contracts/retail-address-book';
-import { Effect, Exit, Layer, Redacted, Schema } from 'effect';
+import { Effect, Exit, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 import { HttpApiSchema } from 'effect/http-api';
@@ -158,7 +158,7 @@ const run = <Answer, Failure, Requirements>(
     const result = yield* change(channelOf(marks, expectedRevision)).pipe(
       Effect.match({ onFailure: (problem) => ({ problem }), onSuccess: (answer) => ({ answer }) }),
       Effect.provideContext(channelOutboundTransport),
-      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
     );
     return { calls, lookups, marks, result };
   });

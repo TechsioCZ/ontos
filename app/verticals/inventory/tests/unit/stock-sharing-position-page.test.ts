@@ -85,7 +85,7 @@ it.effect('uses the last returned Position as the cursor and does not assume sha
 );
 it.effect('refuses another seller before any Position lookup', () =>
   Effect.gen(function* deny() {
-    const foreign = Schema.decodeUnknownSync(StockSharingPositionPageRequestSchema)({
+    const foreign = yield* Schema.decodeUnknownEffect(StockSharingPositionPageRequestSchema)({
       ...question,
       subject: {
         ...question.subject,

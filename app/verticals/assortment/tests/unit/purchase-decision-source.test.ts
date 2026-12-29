@@ -705,7 +705,7 @@ it.effect('decides only the Selection Catalog confirms: no other Product rules, 
 
     // Variant V belongs to product-1 (denied there); it is offered as {product-2, V} whose product has no rule.
     const variant = 'variant-1';
-    const pairedElsewhere = Schema.decodeUnknownSync(AssortmentCatalogSelectionSchema)({
+    const pairedElsewhere = yield* Schema.decodeUnknownEffect(AssortmentCatalogSelectionSchema)({
       configuration: { kind: 'NONE' },
       productRef: otherProduct,
       variantKind: 'ATOMIC',
@@ -720,7 +720,7 @@ it.effect('decides only the Selection Catalog confirms: no other Product rules, 
     expect(wrongProduct.ordinaryQueries).toHaveLength(0);
 
     // A Set variant offered as ATOMIC would skip its components; Catalog states it is a Set.
-    const setAsAtomic = Schema.decodeUnknownSync(AssortmentCatalogSelectionSchema)({
+    const setAsAtomic = yield* Schema.decodeUnknownEffect(AssortmentCatalogSelectionSchema)({
       configuration: { kind: 'NONE' },
       productRef,
       variantKind: 'ATOMIC',

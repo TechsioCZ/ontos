@@ -248,6 +248,6 @@ describe('the invitation outcome observer over what Communications really publis
       yield* observeOnce;
       expect(recorded.map((values) => values[2])).toStrictEqual(['SENT', 'SENT', 'FAILED']);
       expect(recorded.at(-1)).toStrictEqual([INVITATION, PROOF, 'FAILED', 'FAILED']);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 });

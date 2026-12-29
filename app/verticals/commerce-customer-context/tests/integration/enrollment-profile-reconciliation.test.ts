@@ -255,21 +255,26 @@ const reconcileThrough = (
   context: CommerceEnrollmentOwnerEffectContext,
   reconciliation: CommerceEnrollmentOwnerReconciliationInput,
 ) =>
-  CommerceEnrollmentOwnerEffectRegistry.pipe(
-    Effect.flatMap((registry) => registry.resolve(transition, context)),
-    Effect.flatMap((resolved) =>
-      Option.isNone(resolved)
-        ? Effect.die('The registry declares no owner effect for this Commerce-owned transition')
-        : resolved.value.reconcile(reconciliation),
+  Effect.scoped(
+    Effect.flatMap(Layer.build(registryLive(native).pipe(Layer.provideMerge(native.transport))), (testServices) =>
+      Effect.provideContext(
+        CommerceEnrollmentOwnerEffectRegistry.pipe(
+          Effect.flatMap((registry) => registry.resolve(transition, context)),
+          Effect.flatMap((resolved) =>
+            Option.isNone(resolved)
+              ? Effect.die('The registry declares no owner effect for this Commerce-owned transition')
+              : resolved.value.reconcile(reconciliation),
+          ),
+          Effect.tapError(() =>
+            Effect.logWarning('ENROLLMENT_PROFILE_RECONCILIATION_HTTP', {
+              nativeStates: native.recoveries.map(({ result }) => result.state),
+              responses: native.httpRequests.map(({ kind, status }) => ({ kind, status })),
+            }),
+          ),
+        ),
+        testServices,
+      ),
     ),
-    Effect.tapError(() =>
-      Effect.logWarning('ENROLLMENT_PROFILE_RECONCILIATION_HTTP', {
-        nativeStates: native.recoveries.map(({ result }) => result.state),
-        responses: native.httpRequests.map(({ kind, status }) => ({ kind, status })),
-      }),
-    ),
-    Effect.provide(registryLive(native)),
-    Effect.provide(native.transport),
   );
 
 /** Recovery must use the original key and real caller, never merely find a matching owner row. */

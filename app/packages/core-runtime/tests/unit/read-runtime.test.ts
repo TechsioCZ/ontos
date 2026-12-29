@@ -1341,9 +1341,9 @@ it.effect('a Read refusal with unreportable owner codes still refuses and report
         transport: { correlationId: scope.correlationId },
       }),
     ).pipe(
-      // @effect-diagnostics-next-line strictEffectProvide:off -- Test-owned diagnostic logger capture.
-      Effect.provide(
-        Logger.layer([Logger.make((options) => entries.push(JSON.stringify(Logger.formatStructured.log(options))))]),
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([Logger.make((options) => entries.push(JSON.stringify(Logger.formatStructured.log(options))))]),
       ),
     );
     expect(Predicate.isTagged(failure, 'ReadPermissionDenied')).toBe(true);

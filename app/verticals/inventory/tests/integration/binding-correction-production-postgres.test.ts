@@ -333,645 +333,636 @@ const seedLineage = (
     }
   });
 
-it.live(
-  'runs binding correction through the production Action runtime and persists every owner impact atomically',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* bindingCorrectionProductionAcceptance() {
-        const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
-        const admin = yield* makeTestDatabaseFromClient(adminClient, inventoryRelations);
-        const coreAdmin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
-        const runtimeDatabase = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
-        yield* Effect.acquireRelease(
-          coreAdmin.transaction((transaction) =>
-            Effect.gen(function* admitFixtureComposition() {
-              yield* lockApplicationCompositionPublication(transaction);
-              const [previous] = yield* transaction
-                .select()
-                .from(applicationCompositionAuthority)
-                .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
-              const admitted: PgInsertValue<typeof applicationCompositionAuthority> = {
-                authorityKey: 'active',
-                durableWorkAdmission: 'open',
-                phase: 'active',
-                revision: compositionRevision,
-                subscriptionsJson: [],
-                validUntil: sql`clock_timestamp() + interval '1 hour'`,
-              };
-              yield* transaction.insert(applicationCompositionAuthority).values(admitted).onConflictDoUpdate({
-                set: admitted,
-                target: applicationCompositionAuthority.authorityKey,
-              });
-              return previous;
-            }),
-          ),
-          (previous) =>
-            coreAdmin
-              .transaction((transaction) =>
-                Effect.gen(function* restoreFixtureComposition() {
-                  yield* lockApplicationCompositionPublication(transaction);
-                  yield* transaction
-                    .delete(applicationCompositionAuthority)
-                    .where(eq(applicationCompositionAuthority.revision, compositionRevision));
-                  if (previous !== undefined) {
-                    yield* transaction.insert(applicationCompositionAuthority).values(previous);
-                  }
-                }),
-              )
-              .pipe(Effect.orDie),
-        );
-        yield* cleanupTenant(admin, tenantId);
-        yield* cleanupTenant(admin, otherTenantId);
-        yield* cleanupCoreTenant(coreAdmin);
-        yield* Effect.addFinalizer(() =>
-          Effect.all([
-            cleanupTenant(admin, tenantId),
-            cleanupTenant(admin, otherTenantId),
-            cleanupCoreTenant(coreAdmin),
-          ]).pipe(Effect.orDie),
-        );
-        yield* coreAdmin
-          .insert(tenants)
-          .values({
-            defaultLocale: 'en',
-            name: 'Inventory binding correction Action acceptance',
-            slug: `inventory-binding-correction-${tenantId}`,
-            status: 'active',
-            tenantId,
-          })
-          .onConflictDoNothing();
-        // The runner re-decides the Action under the tenant context scope's shared fence, so seed the
-        // scope with a Ready fence as Core bootstrap does.
-        yield* coreAdmin
-          .insert(accessScopes)
-          .values({ scopeId: accessScopeId, tenantContextId: tenantId, tenantId })
-          .onConflictDoNothing();
-        yield* coreAdmin
-          .insert(accessScopeFences)
-          .values({ revision: 1, scopeId: accessScopeId, state: 'Ready', tenantId })
-          .onConflictDoNothing();
-        yield* coreAdmin.insert(principals).values({
-          displayName: 'Inventory binding correction operator',
-          kind: 'human',
-          principalId,
-          status: 'active',
-          tenantId,
-        });
-        yield* coreAdmin.insert(principalAuthBindings).values({
-          authenticationNamespaceId,
-          principalAuthBindingId: authBindingId,
-          principalId,
-          provider: 'better_auth',
-          providerSubjectId: `inventory-binding-correction-${principalId}`,
-          status: 'active',
-          subjectType: 'user',
-          tenantId,
-        });
-        const actionRuntime = makeActionRuntime(
-          { executor: runtimeDatabase },
-          makeActionRepository(yield* SecureRandom.SecureRandom),
-          allowedPermission,
-          testOperationalScopeResolver,
-          {
-            ...openActionRuntimeOptions,
-            accessDecision: makeScriptedBoundAccessGate('allowed').bound,
-            contextAccess,
-            databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-
-            ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
-            ownerRegistration: inventoryRegistration,
-          },
-        );
-
-        const fixtureLineage = yield* buildInventoryOwnerAcceptanceBindingCorrectionLineage;
-        // The production Action uses the live clock, so this acceptance fixture must remain live when the test runs.
-        const liveExpiry = '9999-12-31T23:59:59.999Z';
-        const base = {
-          confirmation: replaceStrings(ReservationConfirmationSchema, fixtureLineage.confirmation, {
-            '2026-09-25T12:00:00.000Z': liveExpiry,
-          }),
-          protection: replaceStrings(CommitmentProtectionSchema, fixtureLineage.protection, {
-            '2026-09-25T12:00:00.000Z': liveExpiry,
-          }),
+const bindingCorrectionProductionAcceptanceScenario = Effect.gen(function* bindingCorrectionProductionAcceptance() {
+  const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
+  const admin = yield* makeTestDatabaseFromClient(adminClient, inventoryRelations);
+  const coreAdmin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
+  const runtimeDatabase = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
+  yield* Effect.acquireRelease(
+    coreAdmin.transaction((transaction) =>
+      Effect.gen(function* admitFixtureComposition() {
+        yield* lockApplicationCompositionPublication(transaction);
+        const [previous] = yield* transaction
+          .select()
+          .from(applicationCompositionAuthority)
+          .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+        const admitted: PgInsertValue<typeof applicationCompositionAuthority> = {
+          authorityKey: 'active',
+          durableWorkAdmission: 'open',
+          phase: 'active',
+          revision: compositionRevision,
+          subscriptionsJson: [],
+          validUntil: sql`clock_timestamp() + interval '1 hour'`,
         };
-        const secondConfirmation = replaceStrings(ReservationConfirmationSchema, base.confirmation, {
-          '99999999-9999-4999-8999-999999999999': '99999999-9999-4999-8999-999999999992',
-          'cccccccc-cccc-4ccc-8ccc-cccccccccccc': 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2',
-          'owner-acceptance-allocation-1': 'owner-acceptance-allocation-2',
-          'owner-acceptance-attempt-1': 'owner-acceptance-attempt-2',
-          'owner-acceptance-confirmation-effect-1': 'owner-acceptance-confirmation-effect-2',
-          'owner-acceptance-confirmation-proof-1': 'owner-acceptance-confirmation-proof-2',
-          'owner-acceptance-demand-1': 'owner-acceptance-demand-2',
+        yield* transaction.insert(applicationCompositionAuthority).values(admitted).onConflictDoUpdate({
+          set: admitted,
+          target: applicationCompositionAuthority.authorityKey,
         });
-        const thirdConfirmation = replaceStrings(ReservationConfirmationSchema, base.confirmation, {
-          '99999999-9999-4999-8999-999999999999': '99999999-9999-4999-8999-999999999993',
-          'cccccccc-cccc-4ccc-8ccc-cccccccccccc': 'cccccccc-cccc-4ccc-8ccc-ccccccccccc3',
-          'owner-acceptance-allocation-1': 'owner-acceptance-allocation-3',
-          'owner-acceptance-attempt-1': 'owner-acceptance-attempt-3',
-          'owner-acceptance-confirmation-effect-1': 'owner-acceptance-confirmation-effect-3',
-          'owner-acceptance-confirmation-proof-1': 'owner-acceptance-confirmation-proof-3',
-          'owner-acceptance-demand-1': 'owner-acceptance-demand-3',
-        });
-        const alreadyAtRisk = yield* advanceReservationConfirmationHealth(thirdConfirmation, {
-          _tag: 'MATERIAL_IMPAIRMENT',
-          effectiveAt: '2026-09-25T10:03:00.000Z',
-          ownerEvidenceRef: 'material-impairment:before-binding-correction',
-        });
-        const staleReplacements = {
-          '99999999-9999-4999-8999-999999999999': '99999999-9999-4999-8999-999999999994',
-          'cccccccc-cccc-4ccc-8ccc-cccccccccccc': 'cccccccc-cccc-4ccc-8ccc-ccccccccccc4',
-          'dddddddd-dddd-4ddd-8ddd-dddddddddddd': 'dddddddd-dddd-4ddd-8ddd-ddddddddddd4',
-          'owner-acceptance-allocation-1': 'owner-acceptance-allocation-4',
-          'owner-acceptance-attempt-1': 'owner-acceptance-attempt-4',
-          'owner-acceptance-confirmation-effect-1': 'owner-acceptance-confirmation-effect-4',
-          'owner-acceptance-confirmation-proof-1': 'owner-acceptance-confirmation-proof-4',
-          'owner-acceptance-demand-1': 'owner-acceptance-demand-4',
-          'owner-acceptance-protection-effect-1': 'owner-acceptance-protection-effect-4',
-          'owner-acceptance-protection-proof-1': 'owner-acceptance-protection-proof-4',
-        } as const;
-        const staleConfirmation = replaceStrings(ReservationConfirmationSchema, base.confirmation, staleReplacements);
-        const staleProtection = replaceStrings(CommitmentProtectionSchema, base.protection, staleReplacements);
-        const workerReservation = replaceStrings(ProvisionalInventoryReservationSchema, staleConfirmation.reservation, {
-          '99999999-9999-4999-8999-999999999994': '99999999-9999-4999-8999-999999999995',
-          'owner-acceptance-allocation-4': 'owner-acceptance-allocation-5',
-          'owner-acceptance-attempt-4': 'owner-acceptance-attempt-5',
-          'owner-acceptance-demand-4': 'owner-acceptance-demand-5',
-        });
-        const workerLegalEntityId = 'abababab-abab-4bab-8bab-abababababab';
-        const workerRequest = Schema.decodeUnknownSync(InventoryReservationCreateRequestSchema)({
-          authority: fixture.authority,
-          commerceContext: {
-            channel: 'B2C',
-            commerceMarketRef: {
-              moduleId: 'commerce.market-catalog',
-              resourceId: 'binding-correction-worker-market',
-              resourceType: 'commerce.market-catalog.market',
-              tenantId,
-            },
-            customerConfigurationId: fixture.authority.customerConfigurationId,
-            evidenceRef: 'binding-correction-worker-commerce-context',
-            observedAt: '2026-09-25T10:00:00.000Z',
-            sellingLegalEntityRef: {
-              moduleId: 'core.identity',
-              resourceId: workerLegalEntityId,
-              resourceType: 'core.identity.legal-entity',
-              tenantId,
-            },
-            status: 'CURRENT_OWNER_VERIFIED',
-            storefrontRef: { appId: 'binding-correction-worker-storefront', tenantId },
-            tenantId,
-          },
-          effectId: 'binding-correction-worker-finalizer-effect',
-          legalEntityId: workerLegalEntityId,
-          mutationId: 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd',
-          requestedAt: '2026-09-25T10:00:00.000Z',
-          reservation: {
-            origin: workerReservation.origin,
-            ref: workerReservation.ref,
-            requirements: workerReservation.requirements,
-          },
-          sourceActionInvocationId: 'efefefef-efef-4fef-8fef-efefefefefef',
-        });
-        const workerTerminal = Schema.decodeUnknownSync(EstablishedReservationCreateEffectSchema)({
-          _tag: 'ESTABLISHED',
-          ownerEvidenceRef: 'binding-correction-worker-owner-evidence',
-          request: workerRequest,
-          reservation: workerReservation,
-        });
-
-        yield* admin.transaction((transaction) =>
-          Effect.gen(function* seedProductionState() {
-            yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
-            yield* transaction.insert(inventoryBackendConfigurations).values({
-              backendId: fixture.authority.selection.backendId,
-              backendKind: fixture.authority.selection.backend,
-              configurationId: fixture.authority.configurationId,
-              customerConfigurationId: fixture.authority.customerConfigurationId,
-              exactReservationCapability: fixture.authority.selection.exactReservationCapability,
-              revision: fixture.authority.revision,
-              selectedAt: new Date(fixture.authority.selectedAt),
-              stockCorrectionCapability: fixture.authority.selection.stockCorrectionCapability,
-              tenantId,
-            });
-            yield* seedStockAndBinding(transaction);
-            yield* seedLineage(transaction, base.confirmation, base.protection, 'COMMITTED_OBLIGATION');
-            yield* seedLineage(transaction, secondConfirmation, undefined, 'PROVISIONAL_RESERVATION');
-            yield* seedLineage(transaction, alreadyAtRisk, undefined, 'COMMITTED_OBLIGATION');
-            yield* transaction.insert(inventoryStockItems).values([
-              {
-                createdAt: new Date('2026-09-25T09:00:00.000Z'),
-                exactSelectionKind: 'PRODUCT_VARIANT',
-                exactSelectionMeaningId: 'catalog:unrelated-same-tenant',
-                lifecycleState: 'CURRENT',
-                retiredAt: null,
-                stockItemId: unrelatedItemId,
-                stockUnitModuleId: 'commerce.catalog',
-                stockUnitResourceId: fixture.originalStockItem.unitRef.resourceId,
-                stockUnitResourceType: 'commerce.catalog.product-unit',
-                stockUnitTenantId: tenantId,
-                tenantId,
-              },
-              {
-                createdAt: new Date('2026-09-25T09:00:00.000Z'),
-                exactSelectionKind: 'PRODUCT_VARIANT',
-                exactSelectionMeaningId: fixture.originalBinding.exactSelectionMeaning.id,
-                lifecycleState: 'CURRENT',
-                retiredAt: null,
-                stockItemId: otherTenantItemId,
-                stockUnitModuleId: 'commerce.catalog',
-                stockUnitResourceId: fixture.originalStockItem.unitRef.resourceId,
-                stockUnitResourceType: 'commerce.catalog.product-unit',
-                stockUnitTenantId: otherTenantId,
-                tenantId: otherTenantId,
-              },
-            ]);
-            yield* transaction.insert(inventoryCatalogToStockBindings).values([
-              {
-                bindingId: unrelatedBindingId,
-                catalogSelection: fixture.selection,
-                currentRevision: 1,
-                effectiveFrom: new Date('2026-09-25T09:00:00.000Z'),
-                exactSelectionKind: 'PRODUCT_VARIANT',
-                exactSelectionMeaningId: 'catalog:unrelated-same-tenant',
-                stockItemId: unrelatedItemId,
-                stockUnitModuleId: 'commerce.catalog',
-                stockUnitResourceId: fixture.originalStockItem.unitRef.resourceId,
-                stockUnitResourceType: 'commerce.catalog.product-unit',
-                stockUnitTenantId: tenantId,
-                tenantId,
-              },
-              {
-                bindingId: otherTenantBindingId,
-                catalogSelection: fixture.selection,
-                currentRevision: 1,
-                effectiveFrom: new Date('2026-09-25T09:00:00.000Z'),
-                exactSelectionKind: fixture.originalBinding.exactSelectionMeaning.kind,
-                exactSelectionMeaningId: fixture.originalBinding.exactSelectionMeaning.id,
-                stockItemId: otherTenantItemId,
-                stockUnitModuleId: 'commerce.catalog',
-                stockUnitResourceId: fixture.originalStockItem.unitRef.resourceId,
-                stockUnitResourceType: 'commerce.catalog.product-unit',
-                stockUnitTenantId: otherTenantId,
-                tenantId: otherTenantId,
-              },
-            ]);
-            yield* transaction.insert(inventoryReservationConfirmationHistory).values([
-              {
-                confirmationId: base.confirmation.ref.resourceId,
-                healthState: base.confirmation.health.state,
-                revision: 1,
-                snapshot: base.confirmation,
-                tenantId,
-                transitionedAt: new Date(base.confirmation.health.observation.effectiveAt),
-              },
-              {
-                confirmationId: base.confirmation.ref.resourceId,
-                healthState: base.confirmation.health.state,
-                revision: 2,
-                snapshot: base.confirmation,
-                tenantId,
-                transitionedAt: new Date('2026-09-25T10:04:00.000Z'),
-              },
-            ]);
+        return previous;
+      }),
+    ),
+    (previous) =>
+      coreAdmin
+        .transaction((transaction) =>
+          Effect.gen(function* restoreFixtureComposition() {
+            yield* lockApplicationCompositionPublication(transaction);
+            yield* transaction
+              .delete(applicationCompositionAuthority)
+              .where(eq(applicationCompositionAuthority.revision, compositionRevision));
+            if (previous !== undefined) {
+              yield* transaction.insert(applicationCompositionAuthority).values(previous);
+            }
           }),
-        );
+        )
+        .pipe(Effect.orDie),
+  );
+  yield* cleanupTenant(admin, tenantId);
+  yield* cleanupTenant(admin, otherTenantId);
+  yield* cleanupCoreTenant(coreAdmin);
+  yield* Effect.addFinalizer(() =>
+    Effect.all([
+      cleanupTenant(admin, tenantId),
+      cleanupTenant(admin, otherTenantId),
+      cleanupCoreTenant(coreAdmin),
+    ]).pipe(Effect.orDie),
+  );
+  yield* coreAdmin
+    .insert(tenants)
+    .values({
+      defaultLocale: 'en',
+      name: 'Inventory binding correction Action acceptance',
+      slug: `inventory-binding-correction-${tenantId}`,
+      status: 'active',
+      tenantId,
+    })
+    .onConflictDoNothing();
+  // The runner re-decides the Action under the tenant context scope's shared fence, so seed the
+  // scope with a Ready fence as Core bootstrap does.
+  yield* coreAdmin
+    .insert(accessScopes)
+    .values({ scopeId: accessScopeId, tenantContextId: tenantId, tenantId })
+    .onConflictDoNothing();
+  yield* coreAdmin
+    .insert(accessScopeFences)
+    .values({ revision: 1, scopeId: accessScopeId, state: 'Ready', tenantId })
+    .onConflictDoNothing();
+  yield* coreAdmin.insert(principals).values({
+    displayName: 'Inventory binding correction operator',
+    kind: 'human',
+    principalId,
+    status: 'active',
+    tenantId,
+  });
+  yield* coreAdmin.insert(principalAuthBindings).values({
+    authenticationNamespaceId,
+    principalAuthBindingId: authBindingId,
+    principalId,
+    provider: 'better_auth',
+    providerSubjectId: `inventory-binding-correction-${principalId}`,
+    status: 'active',
+    subjectType: 'user',
+    tenantId,
+  });
+  const actionRuntime = makeActionRuntime(
+    { executor: runtimeDatabase },
+    makeActionRepository(yield* SecureRandom.SecureRandom),
+    allowedPermission,
+    testOperationalScopeResolver,
+    {
+      ...openActionRuntimeOptions,
+      accessDecision: makeScriptedBoundAccessGate('allowed').bound,
+      contextAccess,
+      databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
 
-        yield* admin.transaction((transaction) =>
-          Effect.gen(function* proveWorkerAuthorityCapabilities() {
-            yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
-            yield* transaction.insert(inventoryReservationCreateEffects).values({
-              attemptId: workerRequest.reservation.origin.attemptId,
-              backendConfigurationId: workerRequest.authority.configurationId,
-              backendId: workerRequest.authority.selection.backendId,
-              customerConfigurationId: workerRequest.authority.customerConfigurationId,
-              effectId: workerRequest.effectId,
-              legalEntityId: workerRequest.legalEntityId,
-              mutationId: workerRequest.mutationId,
-              recordJson: { _tag: 'REQUESTED', request: workerRequest },
-              requestedAt: new Date(workerRequest.requestedAt),
-              requestJson: workerRequest,
-              reservationId: workerRequest.reservation.ref.resourceId,
-              sourceActionInvocationId: workerRequest.sourceActionInvocationId,
-              state: 'REQUESTED',
-              tenantId,
-            });
-            yield* transaction.execute(sql`select pg_catalog.set_config('ontos.tenant_id', ${tenantId}, true)`);
-            yield* transaction.execute(
-              sql`select pg_catalog.set_config('ontos.legal_entity_id', ${workerLegalEntityId}, true)`,
-            );
-            yield* transaction.execute(
-              sql`select * from "inventory"."finalize_reservation_create_effect_for_worker"(
+      ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
+      ownerRegistration: inventoryRegistration,
+    },
+  );
+
+  const fixtureLineage = yield* buildInventoryOwnerAcceptanceBindingCorrectionLineage;
+  // The production Action uses the live clock, so this acceptance fixture must remain live when the test runs.
+  const liveExpiry = '9999-12-31T23:59:59.999Z';
+  const base = {
+    confirmation: replaceStrings(ReservationConfirmationSchema, fixtureLineage.confirmation, {
+      '2026-09-25T12:00:00.000Z': liveExpiry,
+    }),
+    protection: replaceStrings(CommitmentProtectionSchema, fixtureLineage.protection, {
+      '2026-09-25T12:00:00.000Z': liveExpiry,
+    }),
+  };
+  const secondConfirmation = replaceStrings(ReservationConfirmationSchema, base.confirmation, {
+    '99999999-9999-4999-8999-999999999999': '99999999-9999-4999-8999-999999999992',
+    'cccccccc-cccc-4ccc-8ccc-cccccccccccc': 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2',
+    'owner-acceptance-allocation-1': 'owner-acceptance-allocation-2',
+    'owner-acceptance-attempt-1': 'owner-acceptance-attempt-2',
+    'owner-acceptance-confirmation-effect-1': 'owner-acceptance-confirmation-effect-2',
+    'owner-acceptance-confirmation-proof-1': 'owner-acceptance-confirmation-proof-2',
+    'owner-acceptance-demand-1': 'owner-acceptance-demand-2',
+  });
+  const thirdConfirmation = replaceStrings(ReservationConfirmationSchema, base.confirmation, {
+    '99999999-9999-4999-8999-999999999999': '99999999-9999-4999-8999-999999999993',
+    'cccccccc-cccc-4ccc-8ccc-cccccccccccc': 'cccccccc-cccc-4ccc-8ccc-ccccccccccc3',
+    'owner-acceptance-allocation-1': 'owner-acceptance-allocation-3',
+    'owner-acceptance-attempt-1': 'owner-acceptance-attempt-3',
+    'owner-acceptance-confirmation-effect-1': 'owner-acceptance-confirmation-effect-3',
+    'owner-acceptance-confirmation-proof-1': 'owner-acceptance-confirmation-proof-3',
+    'owner-acceptance-demand-1': 'owner-acceptance-demand-3',
+  });
+  const alreadyAtRisk = yield* advanceReservationConfirmationHealth(thirdConfirmation, {
+    _tag: 'MATERIAL_IMPAIRMENT',
+    effectiveAt: '2026-09-25T10:03:00.000Z',
+    ownerEvidenceRef: 'material-impairment:before-binding-correction',
+  });
+  const staleReplacements = {
+    '99999999-9999-4999-8999-999999999999': '99999999-9999-4999-8999-999999999994',
+    'cccccccc-cccc-4ccc-8ccc-cccccccccccc': 'cccccccc-cccc-4ccc-8ccc-ccccccccccc4',
+    'dddddddd-dddd-4ddd-8ddd-dddddddddddd': 'dddddddd-dddd-4ddd-8ddd-ddddddddddd4',
+    'owner-acceptance-allocation-1': 'owner-acceptance-allocation-4',
+    'owner-acceptance-attempt-1': 'owner-acceptance-attempt-4',
+    'owner-acceptance-confirmation-effect-1': 'owner-acceptance-confirmation-effect-4',
+    'owner-acceptance-confirmation-proof-1': 'owner-acceptance-confirmation-proof-4',
+    'owner-acceptance-demand-1': 'owner-acceptance-demand-4',
+    'owner-acceptance-protection-effect-1': 'owner-acceptance-protection-effect-4',
+    'owner-acceptance-protection-proof-1': 'owner-acceptance-protection-proof-4',
+  } as const;
+  const staleConfirmation = replaceStrings(ReservationConfirmationSchema, base.confirmation, staleReplacements);
+  const staleProtection = replaceStrings(CommitmentProtectionSchema, base.protection, staleReplacements);
+  const workerReservation = replaceStrings(ProvisionalInventoryReservationSchema, staleConfirmation.reservation, {
+    '99999999-9999-4999-8999-999999999994': '99999999-9999-4999-8999-999999999995',
+    'owner-acceptance-allocation-4': 'owner-acceptance-allocation-5',
+    'owner-acceptance-attempt-4': 'owner-acceptance-attempt-5',
+    'owner-acceptance-demand-4': 'owner-acceptance-demand-5',
+  });
+  const workerLegalEntityId = 'abababab-abab-4bab-8bab-abababababab';
+  const workerRequest = yield* Schema.decodeUnknownEffect(InventoryReservationCreateRequestSchema)({
+    authority: fixture.authority,
+    commerceContext: {
+      channel: 'B2C',
+      commerceMarketRef: {
+        moduleId: 'commerce.market-catalog',
+        resourceId: 'binding-correction-worker-market',
+        resourceType: 'commerce.market-catalog.market',
+        tenantId,
+      },
+      customerConfigurationId: fixture.authority.customerConfigurationId,
+      evidenceRef: 'binding-correction-worker-commerce-context',
+      observedAt: '2026-09-25T10:00:00.000Z',
+      sellingLegalEntityRef: {
+        moduleId: 'core.identity',
+        resourceId: workerLegalEntityId,
+        resourceType: 'core.identity.legal-entity',
+        tenantId,
+      },
+      status: 'CURRENT_OWNER_VERIFIED',
+      storefrontRef: { appId: 'binding-correction-worker-storefront', tenantId },
+      tenantId,
+    },
+    effectId: 'binding-correction-worker-finalizer-effect',
+    legalEntityId: workerLegalEntityId,
+    mutationId: 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd',
+    requestedAt: '2026-09-25T10:00:00.000Z',
+    reservation: {
+      origin: workerReservation.origin,
+      ref: workerReservation.ref,
+      requirements: workerReservation.requirements,
+    },
+    sourceActionInvocationId: 'efefefef-efef-4fef-8fef-efefefefefef',
+  });
+  const workerTerminal = yield* Schema.decodeUnknownEffect(EstablishedReservationCreateEffectSchema)({
+    _tag: 'ESTABLISHED',
+    ownerEvidenceRef: 'binding-correction-worker-owner-evidence',
+    request: workerRequest,
+    reservation: workerReservation,
+  });
+
+  yield* admin.transaction((transaction) =>
+    Effect.gen(function* seedProductionState() {
+      yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
+      yield* transaction.insert(inventoryBackendConfigurations).values({
+        backendId: fixture.authority.selection.backendId,
+        backendKind: fixture.authority.selection.backend,
+        configurationId: fixture.authority.configurationId,
+        customerConfigurationId: fixture.authority.customerConfigurationId,
+        exactReservationCapability: fixture.authority.selection.exactReservationCapability,
+        revision: fixture.authority.revision,
+        selectedAt: new Date(fixture.authority.selectedAt),
+        stockCorrectionCapability: fixture.authority.selection.stockCorrectionCapability,
+        tenantId,
+      });
+      yield* seedStockAndBinding(transaction);
+      yield* seedLineage(transaction, base.confirmation, base.protection, 'COMMITTED_OBLIGATION');
+      yield* seedLineage(transaction, secondConfirmation, undefined, 'PROVISIONAL_RESERVATION');
+      yield* seedLineage(transaction, alreadyAtRisk, undefined, 'COMMITTED_OBLIGATION');
+      yield* transaction.insert(inventoryStockItems).values([
+        {
+          createdAt: new Date('2026-09-25T09:00:00.000Z'),
+          exactSelectionKind: 'PRODUCT_VARIANT',
+          exactSelectionMeaningId: 'catalog:unrelated-same-tenant',
+          lifecycleState: 'CURRENT',
+          retiredAt: null,
+          stockItemId: unrelatedItemId,
+          stockUnitModuleId: 'commerce.catalog',
+          stockUnitResourceId: fixture.originalStockItem.unitRef.resourceId,
+          stockUnitResourceType: 'commerce.catalog.product-unit',
+          stockUnitTenantId: tenantId,
+          tenantId,
+        },
+        {
+          createdAt: new Date('2026-09-25T09:00:00.000Z'),
+          exactSelectionKind: 'PRODUCT_VARIANT',
+          exactSelectionMeaningId: fixture.originalBinding.exactSelectionMeaning.id,
+          lifecycleState: 'CURRENT',
+          retiredAt: null,
+          stockItemId: otherTenantItemId,
+          stockUnitModuleId: 'commerce.catalog',
+          stockUnitResourceId: fixture.originalStockItem.unitRef.resourceId,
+          stockUnitResourceType: 'commerce.catalog.product-unit',
+          stockUnitTenantId: otherTenantId,
+          tenantId: otherTenantId,
+        },
+      ]);
+      yield* transaction.insert(inventoryCatalogToStockBindings).values([
+        {
+          bindingId: unrelatedBindingId,
+          catalogSelection: fixture.selection,
+          currentRevision: 1,
+          effectiveFrom: new Date('2026-09-25T09:00:00.000Z'),
+          exactSelectionKind: 'PRODUCT_VARIANT',
+          exactSelectionMeaningId: 'catalog:unrelated-same-tenant',
+          stockItemId: unrelatedItemId,
+          stockUnitModuleId: 'commerce.catalog',
+          stockUnitResourceId: fixture.originalStockItem.unitRef.resourceId,
+          stockUnitResourceType: 'commerce.catalog.product-unit',
+          stockUnitTenantId: tenantId,
+          tenantId,
+        },
+        {
+          bindingId: otherTenantBindingId,
+          catalogSelection: fixture.selection,
+          currentRevision: 1,
+          effectiveFrom: new Date('2026-09-25T09:00:00.000Z'),
+          exactSelectionKind: fixture.originalBinding.exactSelectionMeaning.kind,
+          exactSelectionMeaningId: fixture.originalBinding.exactSelectionMeaning.id,
+          stockItemId: otherTenantItemId,
+          stockUnitModuleId: 'commerce.catalog',
+          stockUnitResourceId: fixture.originalStockItem.unitRef.resourceId,
+          stockUnitResourceType: 'commerce.catalog.product-unit',
+          stockUnitTenantId: otherTenantId,
+          tenantId: otherTenantId,
+        },
+      ]);
+      yield* transaction.insert(inventoryReservationConfirmationHistory).values([
+        {
+          confirmationId: base.confirmation.ref.resourceId,
+          healthState: base.confirmation.health.state,
+          revision: 1,
+          snapshot: base.confirmation,
+          tenantId,
+          transitionedAt: new Date(base.confirmation.health.observation.effectiveAt),
+        },
+        {
+          confirmationId: base.confirmation.ref.resourceId,
+          healthState: base.confirmation.health.state,
+          revision: 2,
+          snapshot: base.confirmation,
+          tenantId,
+          transitionedAt: new Date('2026-09-25T10:04:00.000Z'),
+        },
+      ]);
+    }),
+  );
+
+  yield* admin.transaction((transaction) =>
+    Effect.gen(function* proveWorkerAuthorityCapabilities() {
+      yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
+      yield* transaction.insert(inventoryReservationCreateEffects).values({
+        attemptId: workerRequest.reservation.origin.attemptId,
+        backendConfigurationId: workerRequest.authority.configurationId,
+        backendId: workerRequest.authority.selection.backendId,
+        customerConfigurationId: workerRequest.authority.customerConfigurationId,
+        effectId: workerRequest.effectId,
+        legalEntityId: workerRequest.legalEntityId,
+        mutationId: workerRequest.mutationId,
+        recordJson: { _tag: 'REQUESTED', request: workerRequest },
+        requestedAt: new Date(workerRequest.requestedAt),
+        requestJson: workerRequest,
+        reservationId: workerRequest.reservation.ref.resourceId,
+        sourceActionInvocationId: workerRequest.sourceActionInvocationId,
+        state: 'REQUESTED',
+        tenantId,
+      });
+      yield* transaction.execute(sql`select pg_catalog.set_config('ontos.tenant_id', ${tenantId}, true)`);
+      yield* transaction.execute(
+        sql`select pg_catalog.set_config('ontos.legal_entity_id', ${workerLegalEntityId}, true)`,
+      );
+      yield* transaction.execute(
+        sql`select * from "inventory"."finalize_reservation_create_effect_for_worker"(
                 ${tenantId}::uuid,
                 ${workerLegalEntityId}::uuid,
                 ${workerRequest.effectId},
                 ${JSON.stringify(workerTerminal)}::jsonb
               )`,
-            );
-            const [workerObligation] = yield* transaction
-              .select()
-              .from(inventoryObligations)
-              .where(eq(inventoryObligations.obligationId, workerReservation.ref.resourceId));
-            expect(workerObligation).toMatchObject({
-              authorityExactReservationCapability: fixture.authority.selection.exactReservationCapability,
-              authorityStockCorrectionCapability: fixture.authority.selection.stockCorrectionCapability,
-            });
-            yield* transaction
-              .delete(inventoryObligationAllocations)
-              .where(eq(inventoryObligationAllocations.obligationId, workerReservation.ref.resourceId));
-            yield* transaction
-              .delete(inventoryObligationRequirements)
-              .where(eq(inventoryObligationRequirements.obligationId, workerReservation.ref.resourceId));
-            yield* transaction
-              .delete(inventoryObligations)
-              .where(eq(inventoryObligations.obligationId, workerReservation.ref.resourceId));
-            yield* transaction
-              .delete(inventoryReservationCreateEffects)
-              .where(eq(inventoryReservationCreateEffects.effectId, workerRequest.effectId));
-          }),
-        );
+      );
+      const [workerObligation] = yield* transaction
+        .select()
+        .from(inventoryObligations)
+        .where(eq(inventoryObligations.obligationId, workerReservation.ref.resourceId));
+      expect(workerObligation).toMatchObject({
+        authorityExactReservationCapability: fixture.authority.selection.exactReservationCapability,
+        authorityStockCorrectionCapability: fixture.authority.selection.stockCorrectionCapability,
+      });
+      yield* transaction
+        .delete(inventoryObligationAllocations)
+        .where(eq(inventoryObligationAllocations.obligationId, workerReservation.ref.resourceId));
+      yield* transaction
+        .delete(inventoryObligationRequirements)
+        .where(eq(inventoryObligationRequirements.obligationId, workerReservation.ref.resourceId));
+      yield* transaction
+        .delete(inventoryObligations)
+        .where(eq(inventoryObligations.obligationId, workerReservation.ref.resourceId));
+      yield* transaction
+        .delete(inventoryReservationCreateEffects)
+        .where(eq(inventoryReservationCreateEffects.effectId, workerRequest.effectId));
+    }),
+  );
 
-        const collector = createActionCollector(
-          correctCatalogToStockBindingAction.descriptor.domainEvents,
-          'commerce.inventory',
-          correctCatalogToStockBindingAction.descriptor.accessEvidencePolicy,
-          correctCatalogToStockBindingAction.descriptor.auditEvidenceSchema,
-        );
-        const payload = Schema.decodeUnknownSync(CorrectCatalogToStockBindingPayloadSchema)({
-          bindingRef: fixture.originalBinding.bindingRef,
-          candidate: {
-            catalogSelection: fixture.selection,
-            exactSelectionMeaning: fixture.correctedStockItem.exactSelectionMeaning,
-            stockItem: fixture.correctedStockItem,
+  const collector = createActionCollector(
+    correctCatalogToStockBindingAction.descriptor.domainEvents,
+    'commerce.inventory',
+    correctCatalogToStockBindingAction.descriptor.accessEvidencePolicy,
+    correctCatalogToStockBindingAction.descriptor.auditEvidenceSchema,
+  );
+  const payload = yield* Schema.decodeUnknownEffect(CorrectCatalogToStockBindingPayloadSchema)({
+    bindingRef: fixture.originalBinding.bindingRef,
+    candidate: {
+      catalogSelection: fixture.selection,
+      exactSelectionMeaning: fixture.correctedStockItem.exactSelectionMeaning,
+      stockItem: fixture.correctedStockItem,
+    },
+    evidence: {
+      authority: 'INVENTORY_BINDING_OWNER',
+      ownerEvidenceRef: 'binding-correction:postgres-acceptance',
+    },
+  });
+  const runInjectedFailure = runtimeDatabase.transaction((transaction) =>
+    Effect.gen(function* runProductionFactory() {
+      const scope = {
+        authMethod: 'api_key',
+        correlationId: 'binding-correction-production-postgres',
+        principalId,
+        tenantId,
+      } as const;
+      const scoped = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+      const services = yield* makeCorrectCatalogToStockBindingServices(scoped, scope);
+      return yield* handleCorrectCatalogToStockBinding(payload, {
+        actionInvocationId: randomUUID(),
+        addDomainEvent: collector.addDomainEvent,
+        addOutboxMessage: collector.addOutboxMessage,
+        compositionRevision,
+        recordAuditEvidence: collector.recordAuditEvidence,
+        recordDataAccess: collector.recordDataAccess,
+        scope: trustVerifiedGatewayPrincipalContext(
+          {
+            authBindingId: randomUUID(),
+            authContextRef: 'test:binding-correction-production-postgres',
+            authMethod: 'api_key',
+            correlationId: 'binding-correction-production-postgres',
+            principalId,
+            tenantId,
           },
-          evidence: {
-            authority: 'INVENTORY_BINDING_OWNER',
-            ownerEvidenceRef: 'binding-correction:postgres-acceptance',
-          },
-        });
-        const runInjectedFailure = runtimeDatabase.transaction((transaction) =>
-          Effect.gen(function* runProductionFactory() {
-            const scope = {
-              authMethod: 'api_key',
-              correlationId: 'binding-correction-production-postgres',
-              principalId,
-              tenantId,
-            } as const;
-            const scoped = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
-            const services = yield* makeCorrectCatalogToStockBindingServices(scoped, scope);
-            return yield* handleCorrectCatalogToStockBinding(payload, {
-              actionInvocationId: randomUUID(),
-              addDomainEvent: collector.addDomainEvent,
-              addOutboxMessage: collector.addOutboxMessage,
-              compositionRevision,
-              recordAuditEvidence: collector.recordAuditEvidence,
-              recordDataAccess: collector.recordDataAccess,
-              scope: trustVerifiedGatewayPrincipalContext(
-                {
-                  authBindingId: randomUUID(),
-                  authContextRef: 'test:binding-correction-production-postgres',
-                  authMethod: 'api_key',
-                  correlationId: 'binding-correction-production-postgres',
-                  principalId,
-                  tenantId,
-                },
-                compositionRevision,
-              ),
-              services,
-            });
-          }),
-        );
+          compositionRevision,
+        ),
+        services,
+      });
+    }),
+  );
 
-        const failed = yield* Effect.flip(runInjectedFailure);
-        expect(failed).toBeDefined();
-        const [rolledBackBinding] = yield* admin
-          .select()
-          .from(inventoryCatalogToStockBindings)
-          .where(eq(inventoryCatalogToStockBindings.bindingId, fixture.originalBinding.bindingRef.resourceId));
-        const rolledBackDebt = yield* admin
-          .select()
-          .from(inventoryBindingCorrectionReconciliations)
-          .where(eq(inventoryBindingCorrectionReconciliations.tenantId, tenantId));
-        expect(rolledBackBinding?.stockItemId).toBe(fixture.originalStockItem.stockItemRef.resourceId);
-        expect(rolledBackDebt).toEqual([]);
-        yield* admin.transaction((transaction) =>
-          Effect.gen(function* removeInjectedFailure() {
-            yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
-            yield* transaction
-              .delete(inventoryReservationConfirmationHistory)
-              .where(
-                and(
-                  eq(inventoryReservationConfirmationHistory.tenantId, tenantId),
-                  eq(inventoryReservationConfirmationHistory.confirmationId, base.confirmation.ref.resourceId),
-                  eq(inventoryReservationConfirmationHistory.revision, 2),
-                ),
-              );
-          }),
-        );
-
-        const runCorrectionThroughActionRuntime = actionRuntime.runAction({
-          payload,
-          principal,
-          registration: correctCatalogToStockBindingAction,
-          transport: {
-            correlationId: 'binding-correction-production-postgres-action',
-            idempotencyKey: 'binding-correction-production-postgres-action',
-          },
-        });
-
-        const readGates = [
-          yield* Deferred.make<null>(),
-          yield* Deferred.make<null>(),
-          yield* Deferred.make<null>(),
-        ] as const;
-        const release = yield* Deferred.make<null>();
-        const staleAttempt = (index: 0 | 1 | 2) =>
-          Effect.exit(
-            runtimeDatabase.transaction((transaction) =>
-              Effect.gen(function* staleEstablishment() {
-                const scope = {
-                  authMethod: 'api_key',
-                  correlationId: 'binding-correction-stale-establishment',
-                  principalId,
-                  tenantId,
-                } as const;
-                const scoped = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
-                yield* scoped
-                  .select()
-                  .from(inventoryCatalogToStockBindings)
-                  .where(eq(inventoryCatalogToStockBindings.bindingId, fixture.originalBinding.bindingRef.resourceId));
-                yield* Deferred.succeed(readGates[index], null);
-                yield* Deferred.await(release);
-                if (index === 0) {
-                  return yield* inventoryObligationPersistenceForScope(scoped, scope).establishReservation(
-                    staleConfirmation.reservation,
-                  );
-                }
-                if (index === 1) {
-                  return yield* reservationConfirmationPersistenceForScope(scoped, scope).createOrRead(
-                    staleConfirmation,
-                  );
-                }
-                return yield* commitmentProtectionPersistenceForScope(scoped, scope).createOrRead(staleProtection);
-              }),
-            ),
-          );
-        const fibers = [
-          yield* Effect.forkScoped(staleAttempt(0)),
-          yield* Effect.forkScoped(staleAttempt(1)),
-          yield* Effect.forkScoped(staleAttempt(2)),
-        ] as const;
-        yield* Effect.all(readGates.map(Deferred.await));
-        const corrected = yield* runCorrectionThroughActionRuntime;
-        yield* Deferred.succeed(release, null);
-        const staleResults = yield* Effect.all(fibers.map(Fiber.join));
-        const staleFailures = staleResults.map((exit) =>
-          Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined,
-        );
-        expect(Schema.is(InventoryObligationRejected)(staleFailures[0])).toBe(true);
-        expect(staleFailures[0]).toMatchObject({ reason: 'INVALID_PERSISTED_OBLIGATION' });
-        expect(Schema.is(ReservationConfirmationRejected)(staleFailures[1])).toBe(true);
-        expect(staleFailures[1]).toMatchObject({ reason: 'RESERVATION_SCOPE_MISMATCH' });
-        expect(Schema.is(CommitmentProtectionRejected)(staleFailures[2])).toBe(true);
-        expect(staleFailures[2]).toMatchObject({ reason: 'CONFIRMATION_SCOPE_MISMATCH' });
-
-        const rolledBackStaleObligations = yield* admin
-          .select()
-          .from(inventoryObligations)
-          .where(
-            and(
-              eq(inventoryObligations.tenantId, tenantId),
-              eq(inventoryObligations.obligationId, staleConfirmation.reservation.ref.resourceId),
-            ),
-          );
-        expect(rolledBackStaleObligations).toEqual([]);
-
-        const confirmations = yield* admin
-          .select()
-          .from(inventoryReservationConfirmations)
-          .where(eq(inventoryReservationConfirmations.tenantId, tenantId));
-        const protections = yield* admin
-          .select()
-          .from(inventoryCommitmentProtections)
-          .where(eq(inventoryCommitmentProtections.tenantId, tenantId));
-        const debts = yield* admin
-          .select()
-          .from(inventoryBindingCorrectionReconciliations)
-          .where(eq(inventoryBindingCorrectionReconciliations.tenantId, tenantId));
-        const requirements = yield* admin
-          .select()
-          .from(inventoryObligationRequirements)
-          .where(eq(inventoryObligationRequirements.tenantId, tenantId));
-        const allocations = yield* admin
-          .select()
-          .from(inventoryObligationAllocations)
-          .where(eq(inventoryObligationAllocations.tenantId, tenantId));
-        const releaseEffects = yield* admin
-          .select()
-          .from(inventoryReservationReleaseEffects)
-          .where(eq(inventoryReservationReleaseEffects.tenantId, tenantId));
-        const [storedBinding] = yield* admin
-          .select()
-          .from(inventoryCatalogToStockBindings)
-          .where(
-            and(
-              eq(inventoryCatalogToStockBindings.tenantId, tenantId),
-              eq(inventoryCatalogToStockBindings.bindingId, fixture.originalBinding.bindingRef.resourceId),
-            ),
-          );
-        const unrelatedBindings = yield* admin
-          .select()
-          .from(inventoryCatalogToStockBindings)
-          .where(sql`${inventoryCatalogToStockBindings.bindingId} in (${unrelatedBindingId}, ${otherTenantBindingId})`);
-        const futureBindings = yield* runtimeDatabase.transaction((transaction) =>
-          Effect.gen(function* resolveFutureCurrentBinding() {
-            const scope = {
-              authMethod: 'session',
-              correlationId: 'binding-correction-future-binding-resolution',
-              principalId,
-              tenantId,
-            } as const;
-            const scoped = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
-            return yield* makeDrizzleCatalogToStockBindingPersistence(scoped).findCurrentByExactSelectionMeaning(
-              tenantId,
-              fixture.originalBinding.exactSelectionMeaning,
-            );
-          }),
-        );
-
-        expect(corrected.stockItemRef.resourceId).toBe(fixture.correctedStockItem.stockItemRef.resourceId);
-        expect(storedBinding?.stockItemId).toBe(fixture.correctedStockItem.stockItemRef.resourceId);
-        expect(futureBindings).toHaveLength(1);
-        expect(futureBindings[0]?.stockItemRef.resourceId).toBe(fixture.correctedStockItem.stockItemRef.resourceId);
-        expect(confirmations).toHaveLength(3);
-        expect(confirmations.map(({ currentHealthState }) => currentHealthState)).toEqual([
-          'AT_RISK',
-          'AT_RISK',
-          'AT_RISK',
-        ]);
-        expect(
-          confirmations.find(({ confirmationId }) => confirmationId === alreadyAtRisk.ref.resourceId)?.currentRevision,
-        ).toBe(3);
-        expect(protections).toHaveLength(1);
-        expect(protections[0]).toMatchObject({ currentHealthState: 'AT_RISK', currentRevision: 2 });
-        expect(debts).toHaveLength(2);
-        expect(
-          debts.every(({ currentStockItemId, historicalStockItemId }) => historicalStockItemId !== currentStockItemId),
-        ).toBe(true);
-        expect(requirements).toHaveLength(3);
-        expect(
-          requirements.every(
-            ({ bindingId, stockItemId }) =>
-              bindingId === fixture.originalBinding.bindingRef.resourceId &&
-              stockItemId === fixture.originalStockItem.stockItemRef.resourceId,
+  const failed = yield* Effect.flip(runInjectedFailure);
+  expect(failed).toBeDefined();
+  const [rolledBackBinding] = yield* admin
+    .select()
+    .from(inventoryCatalogToStockBindings)
+    .where(eq(inventoryCatalogToStockBindings.bindingId, fixture.originalBinding.bindingRef.resourceId));
+  const rolledBackDebt = yield* admin
+    .select()
+    .from(inventoryBindingCorrectionReconciliations)
+    .where(eq(inventoryBindingCorrectionReconciliations.tenantId, tenantId));
+  expect(rolledBackBinding?.stockItemId).toBe(fixture.originalStockItem.stockItemRef.resourceId);
+  expect(rolledBackDebt).toEqual([]);
+  yield* admin.transaction((transaction) =>
+    Effect.gen(function* removeInjectedFailure() {
+      yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
+      yield* transaction
+        .delete(inventoryReservationConfirmationHistory)
+        .where(
+          and(
+            eq(inventoryReservationConfirmationHistory.tenantId, tenantId),
+            eq(inventoryReservationConfirmationHistory.confirmationId, base.confirmation.ref.resourceId),
+            eq(inventoryReservationConfirmationHistory.revision, 2),
           ),
-        ).toBe(true);
-        expect(
-          requirements.some(({ stockItemId }) => stockItemId === fixture.correctedStockItem.stockItemRef.resourceId),
-        ).toBe(false);
-        expect(allocations).toHaveLength(3);
-        expect(
-          allocations.every(({ stockItemId }) => stockItemId === fixture.originalStockItem.stockItemRef.resourceId),
-        ).toBe(true);
-        expect(
-          allocations.some(({ stockItemId }) => stockItemId === fixture.correctedStockItem.stockItemRef.resourceId),
-        ).toBe(false);
-        expect(releaseEffects).toEqual([]);
-        expect(unrelatedBindings.map(({ bindingId, stockItemId }) => ({ bindingId, stockItemId }))).toEqual([
-          { bindingId: unrelatedBindingId, stockItemId: unrelatedItemId },
-          { bindingId: otherTenantBindingId, stockItemId: otherTenantItemId },
-        ]);
-        const confirmationIdentityMutation = yield* Effect.flip(
-          admin
-            .update(inventoryReservationConfirmations)
-            .set({ attemptId: 'mutated-attempt' })
-            .where(eq(inventoryReservationConfirmations.confirmationId, base.confirmation.ref.resourceId)),
         );
-        const protectionIdentityMutation = yield* Effect.flip(
-          admin
-            .update(inventoryCommitmentProtections)
-            .set({ reservationId: randomUUID() })
-            .where(eq(inventoryCommitmentProtections.protectionId, base.protection.ref.resourceId)),
-        );
-        expect(confirmationIdentityMutation).toBeDefined();
-        expect(protectionIdentityMutation).toBeDefined();
-        const [storedProtection] = protections;
-        if (storedProtection === undefined) {
-          return;
-        }
-        const protectionEvidenceMutation = yield* Effect.flip(
-          admin
-            .update(inventoryCommitmentProtections)
-            .set({
-              snapshot: replaceStrings(CommitmentProtectionSchema, storedProtection.snapshot, {
-                'owner-acceptance-allocation-1': 'mutated-embedded-allocation',
-              }),
-            })
-            .where(eq(inventoryCommitmentProtections.protectionId, base.protection.ref.resourceId)),
-        );
-        expect(protectionEvidenceMutation).toBeDefined();
-      }),
-    ).pipe(Effect.provide(NodeCrypto.layer)),
-);
+    }),
+  );
+
+  const runCorrectionThroughActionRuntime = actionRuntime.runAction({
+    payload,
+    principal,
+    registration: correctCatalogToStockBindingAction,
+    transport: {
+      correlationId: 'binding-correction-production-postgres-action',
+      idempotencyKey: 'binding-correction-production-postgres-action',
+    },
+  });
+
+  const readGates = [yield* Deferred.make<null>(), yield* Deferred.make<null>(), yield* Deferred.make<null>()] as const;
+  const release = yield* Deferred.make<null>();
+  const staleAttempt = (index: 0 | 1 | 2) =>
+    Effect.exit(
+      runtimeDatabase.transaction((transaction) =>
+        Effect.gen(function* staleEstablishment() {
+          const scope = {
+            authMethod: 'api_key',
+            correlationId: 'binding-correction-stale-establishment',
+            principalId,
+            tenantId,
+          } as const;
+          const scoped = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+          yield* scoped
+            .select()
+            .from(inventoryCatalogToStockBindings)
+            .where(eq(inventoryCatalogToStockBindings.bindingId, fixture.originalBinding.bindingRef.resourceId));
+          yield* Deferred.succeed(readGates[index], null);
+          yield* Deferred.await(release);
+          if (index === 0) {
+            return yield* inventoryObligationPersistenceForScope(scoped, scope).establishReservation(
+              staleConfirmation.reservation,
+            );
+          }
+          if (index === 1) {
+            return yield* reservationConfirmationPersistenceForScope(scoped, scope).createOrRead(staleConfirmation);
+          }
+          return yield* commitmentProtectionPersistenceForScope(scoped, scope).createOrRead(staleProtection);
+        }),
+      ),
+    );
+  const fibers = [
+    yield* Effect.forkScoped(staleAttempt(0)),
+    yield* Effect.forkScoped(staleAttempt(1)),
+    yield* Effect.forkScoped(staleAttempt(2)),
+  ] as const;
+  yield* Effect.all(readGates.map(Deferred.await));
+  const corrected = yield* runCorrectionThroughActionRuntime;
+  yield* Deferred.succeed(release, null);
+  const staleResults = yield* Effect.all(fibers.map(Fiber.join));
+  const staleFailures = staleResults.map((exit) =>
+    Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined,
+  );
+  expect(Schema.is(InventoryObligationRejected)(staleFailures[0])).toBe(true);
+  expect(staleFailures[0]).toMatchObject({ reason: 'INVALID_PERSISTED_OBLIGATION' });
+  expect(Schema.is(ReservationConfirmationRejected)(staleFailures[1])).toBe(true);
+  expect(staleFailures[1]).toMatchObject({ reason: 'RESERVATION_SCOPE_MISMATCH' });
+  expect(Schema.is(CommitmentProtectionRejected)(staleFailures[2])).toBe(true);
+  expect(staleFailures[2]).toMatchObject({ reason: 'CONFIRMATION_SCOPE_MISMATCH' });
+
+  const rolledBackStaleObligations = yield* admin
+    .select()
+    .from(inventoryObligations)
+    .where(
+      and(
+        eq(inventoryObligations.tenantId, tenantId),
+        eq(inventoryObligations.obligationId, staleConfirmation.reservation.ref.resourceId),
+      ),
+    );
+  expect(rolledBackStaleObligations).toEqual([]);
+
+  const confirmations = yield* admin
+    .select()
+    .from(inventoryReservationConfirmations)
+    .where(eq(inventoryReservationConfirmations.tenantId, tenantId));
+  const protections = yield* admin
+    .select()
+    .from(inventoryCommitmentProtections)
+    .where(eq(inventoryCommitmentProtections.tenantId, tenantId));
+  const debts = yield* admin
+    .select()
+    .from(inventoryBindingCorrectionReconciliations)
+    .where(eq(inventoryBindingCorrectionReconciliations.tenantId, tenantId));
+  const requirements = yield* admin
+    .select()
+    .from(inventoryObligationRequirements)
+    .where(eq(inventoryObligationRequirements.tenantId, tenantId));
+  const allocations = yield* admin
+    .select()
+    .from(inventoryObligationAllocations)
+    .where(eq(inventoryObligationAllocations.tenantId, tenantId));
+  const releaseEffects = yield* admin
+    .select()
+    .from(inventoryReservationReleaseEffects)
+    .where(eq(inventoryReservationReleaseEffects.tenantId, tenantId));
+  const [storedBinding] = yield* admin
+    .select()
+    .from(inventoryCatalogToStockBindings)
+    .where(
+      and(
+        eq(inventoryCatalogToStockBindings.tenantId, tenantId),
+        eq(inventoryCatalogToStockBindings.bindingId, fixture.originalBinding.bindingRef.resourceId),
+      ),
+    );
+  const unrelatedBindings = yield* admin
+    .select()
+    .from(inventoryCatalogToStockBindings)
+    .where(sql`${inventoryCatalogToStockBindings.bindingId} in (${unrelatedBindingId}, ${otherTenantBindingId})`);
+  const futureBindings = yield* runtimeDatabase.transaction((transaction) =>
+    Effect.gen(function* resolveFutureCurrentBinding() {
+      const scope = {
+        authMethod: 'session',
+        correlationId: 'binding-correction-future-binding-resolution',
+        principalId,
+        tenantId,
+      } as const;
+      const scoped = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
+      return yield* makeDrizzleCatalogToStockBindingPersistence(scoped).findCurrentByExactSelectionMeaning(
+        tenantId,
+        fixture.originalBinding.exactSelectionMeaning,
+      );
+    }),
+  );
+
+  expect(corrected.stockItemRef.resourceId).toBe(fixture.correctedStockItem.stockItemRef.resourceId);
+  expect(storedBinding?.stockItemId).toBe(fixture.correctedStockItem.stockItemRef.resourceId);
+  expect(futureBindings).toHaveLength(1);
+  expect(futureBindings[0]?.stockItemRef.resourceId).toBe(fixture.correctedStockItem.stockItemRef.resourceId);
+  expect(confirmations).toHaveLength(3);
+  expect(confirmations.map(({ currentHealthState }) => currentHealthState)).toEqual(['AT_RISK', 'AT_RISK', 'AT_RISK']);
+  expect(
+    confirmations.find(({ confirmationId }) => confirmationId === alreadyAtRisk.ref.resourceId)?.currentRevision,
+  ).toBe(3);
+  expect(protections).toHaveLength(1);
+  expect(protections[0]).toMatchObject({ currentHealthState: 'AT_RISK', currentRevision: 2 });
+  expect(debts).toHaveLength(2);
+  expect(
+    debts.every(({ currentStockItemId, historicalStockItemId }) => historicalStockItemId !== currentStockItemId),
+  ).toBe(true);
+  expect(requirements).toHaveLength(3);
+  expect(
+    requirements.every(
+      ({ bindingId, stockItemId }) =>
+        bindingId === fixture.originalBinding.bindingRef.resourceId &&
+        stockItemId === fixture.originalStockItem.stockItemRef.resourceId,
+    ),
+  ).toBe(true);
+  expect(
+    requirements.some(({ stockItemId }) => stockItemId === fixture.correctedStockItem.stockItemRef.resourceId),
+  ).toBe(false);
+  expect(allocations).toHaveLength(3);
+  expect(
+    allocations.every(({ stockItemId }) => stockItemId === fixture.originalStockItem.stockItemRef.resourceId),
+  ).toBe(true);
+  expect(
+    allocations.some(({ stockItemId }) => stockItemId === fixture.correctedStockItem.stockItemRef.resourceId),
+  ).toBe(false);
+  expect(releaseEffects).toEqual([]);
+  expect(unrelatedBindings.map(({ bindingId, stockItemId }) => ({ bindingId, stockItemId }))).toEqual([
+    { bindingId: unrelatedBindingId, stockItemId: unrelatedItemId },
+    { bindingId: otherTenantBindingId, stockItemId: otherTenantItemId },
+  ]);
+  const confirmationIdentityMutation = yield* Effect.flip(
+    admin
+      .update(inventoryReservationConfirmations)
+      .set({ attemptId: 'mutated-attempt' })
+      .where(eq(inventoryReservationConfirmations.confirmationId, base.confirmation.ref.resourceId)),
+  );
+  const protectionIdentityMutation = yield* Effect.flip(
+    admin
+      .update(inventoryCommitmentProtections)
+      .set({ reservationId: randomUUID() })
+      .where(eq(inventoryCommitmentProtections.protectionId, base.protection.ref.resourceId)),
+  );
+  expect(confirmationIdentityMutation).toBeDefined();
+  expect(protectionIdentityMutation).toBeDefined();
+  const [storedProtection] = protections;
+  if (storedProtection === undefined) {
+    return;
+  }
+  const protectionEvidenceMutation = yield* Effect.flip(
+    admin
+      .update(inventoryCommitmentProtections)
+      .set({
+        snapshot: replaceStrings(CommitmentProtectionSchema, storedProtection.snapshot, {
+          'owner-acceptance-allocation-1': 'mutated-embedded-allocation',
+        }),
+      })
+      .where(eq(inventoryCommitmentProtections.protectionId, base.protection.ref.resourceId)),
+  );
+  expect(protectionEvidenceMutation).toBeDefined();
+});
+
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'runs binding correction through the production Action runtime and persists every owner impact atomically',
+    () => bindingCorrectionProductionAcceptanceScenario,
+  );
+});
 
 it.live('enforces Current-only exact-meaning uniqueness in PostgreSQL', () =>
   Effect.scoped(

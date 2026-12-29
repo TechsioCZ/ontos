@@ -11,7 +11,7 @@ import { TestClock } from 'effect/testing';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Option, Redacted, Schema } from 'effect';
+import { Layer, Effect, Option, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../../database/identity-enrollment.ts';
@@ -107,187 +107,192 @@ const services = (
   subjectExists: () => Effect.succeed(false),
 });
 
-it.effect(
-  'authorizes two previously unseen customer records and occurrences without inventing a subject or consent',
-  () =>
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect(
+    'authorizes two previously unseen customer records and occurrences without inventing a subject or consent',
+    () =>
+      Effect.gen(function* test() {
+        for (const recordId of ['unseen-person-1', 'unseen-person-2']) {
+          const exactRequest = {
+            ...request,
+            source: { ...source, occurrenceId: `new-${recordId}`, recordId },
+          };
+          const result = yield* evaluateSourceProcessingEligibility(exactRequest, scope, services(), at);
+          expect(result.outcome).toBe('ALLOWED');
+          expect(Schema.is(SourceProcessingEligibilityResponseSchema)(result)).toBe(true);
+          if (result.outcome === 'ALLOWED') {
+            expect(Schema.is(SourceSyncProcessingEvidenceSchema)(result.evidence)).toBe(true);
+            expect(result.evidence).toMatchObject({ source: { recordId } });
+            expect('subjectRef' in result.evidence).toBe(false);
+            expect('consent' in result.evidence).toBe(false);
+          }
+        }
+      }),
+  );
+
+  suite.effect('fails closed on expired, paused or protected source-wide source sync authority', () =>
     Effect.gen(function* test() {
-      for (const recordId of ['unseen-person-1', 'unseen-person-2']) {
-        const exactRequest = {
-          ...request,
-          source: { ...source, occurrenceId: `new-${recordId}`, recordId },
-        };
-        const result = yield* evaluateSourceProcessingEligibility(exactRequest, scope, services(), at);
+      expect((yield* evaluateSourceProcessingEligibility(request, scope, services(), endedAt)).outcome).toBe('DENIED');
+      expect(
+        (yield* evaluateSourceProcessingEligibility(
+          request,
+          scope,
+          {
+            ...services(),
+            sourceSync: { hasScopeProtections: () => Effect.succeed(false), policy: { ...policy, active: false } },
+          },
+          at,
+        )).outcome,
+      ).toBe('DENIED');
+      expect(yield* evaluateSourceProcessingEligibility(request, scope, services(true), at)).toEqual({
+        evaluatedAt: at,
+        outcome: 'DENIED',
+        reason: 'PROTECTED_MATERIAL',
+      });
+    }),
+  );
+
+  suite.effect(
+    'an open-ended policy (owner decision 2026-12-17) admits an intake long after the old 2026-12-23 expiry',
+    () =>
+      Effect.gen(function* test() {
+        const openEnded = { ...policy, validUntil: null };
+        const standing = { consulted: 0 };
+        const later = '2027-06-01T08:00:00.000Z';
+        const result = yield* evaluateSourceProcessingEligibility(
+          request,
+          scope,
+          services(false, openEnded, standing),
+          later,
+        );
         expect(result.outcome).toBe('ALLOWED');
-        expect(Schema.is(SourceProcessingEligibilityResponseSchema)(result)).toBe(true);
         if (result.outcome === 'ALLOWED') {
           expect(Schema.is(SourceSyncProcessingEvidenceSchema)(result.evidence)).toBe(true);
-          expect(result.evidence).toMatchObject({ source: { recordId } });
-          expect('subjectRef' in result.evidence).toBe(false);
-          expect('consent' in result.evidence).toBe(false);
+          expect(result.evidence).toMatchObject({
+            policyId: 'akros-symmy-source-sync-v3',
+            trustedDecisionTime: later,
+            validUntil: null,
+          });
+          expect(Schema.is(SourceProcessingEligibilityResponseSchema)(result)).toBe(true);
         }
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+        expect(standing.consulted).toBe(0);
+      }),
+  );
 
-it.effect('fails closed on expired, paused or protected source-wide source sync authority', () =>
-  Effect.gen(function* test() {
-    expect((yield* evaluateSourceProcessingEligibility(request, scope, services(), endedAt)).outcome).toBe('DENIED');
-    expect(
-      (yield* evaluateSourceProcessingEligibility(
-        request,
-        scope,
-        {
-          ...services(),
-          sourceSync: { hasScopeProtections: () => Effect.succeed(false), policy: { ...policy, active: false } },
-        },
-        at,
-      )).outcome,
-    ).toBe('DENIED');
-    expect(yield* evaluateSourceProcessingEligibility(request, scope, services(true), at)).toEqual({
-      evaluatedAt: at,
-      outcome: 'DENIED',
-      reason: 'PROTECTED_MATERIAL',
-    });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect(
-  'an open-ended policy (owner decision 2026-12-17) admits an intake long after the old 2026-12-23 expiry',
-  () =>
+  suite.effect('an ended, paused or not yet effective policy does not match: the standing authorization decides', () =>
     Effect.gen(function* test() {
-      const openEnded = { ...policy, validUntil: null };
-      const standing = { consulted: 0 };
-      const later = '2027-06-01T08:00:00.000Z';
-      const result = yield* evaluateSourceProcessingEligibility(
-        request,
+      for (const [candidate, evaluatedAt] of [
+        [policy, endedAt],
+        [{ ...policy, active: false }, at],
+        [{ ...policy, effectiveFrom: '2026-11-24T00:00:00.000Z' }, at],
+      ] as const) {
+        const standing = { consulted: 0 };
+        const result = yield* evaluateSourceProcessingEligibility(
+          request,
+          scope,
+          services(false, candidate, standing),
+          evaluatedAt,
+        );
+        // The route's standing authorizations were consulted and no source-sync evidence was issued.
+        expect(standing.consulted).toBe(1);
+        expect(result.outcome).toBe('DENIED');
+        expect('evidence' in result).toBe(false);
+      }
+      const current = { consulted: 0 };
+      expect(
+        (yield* evaluateSourceProcessingEligibility(request, scope, services(false, policy, current), at)).outcome,
+      ).toBe('ALLOWED');
+      expect(current.consulted).toBe(0);
+    }),
+  );
+
+  it('answers the Party writes of the customer import, the organisation name update included', () => {
+    for (const operation of ['CREATE', 'UPDATE', 'ONBOARD_COUNTERPARTY_CUSTOMER', 'ADD_CONTACT_POINT']) {
+      const partyRequest = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+        consumerModuleId: 'party.registry',
+        operation,
+        source,
+        target: null,
+      });
+      expect({ matches: sourceSyncProcessingPolicyMatches(policy, partyRequest, scope), operation }).toEqual({
+        matches: true,
+        operation,
+      });
+    }
+  });
+
+  it('cannot enroll another tenant, company, issuer or data-use declaration', () => {
+    const valid = Schema.is(SourceSyncProcessingPolicySchema);
+    expect(valid({ ...policy, tenantId: '70000000-0000-4000-8000-000000000020' })).toBe(false);
+    expect(valid({ ...policy, legalEntityId: '71000000-0000-4000-8000-000000000024' })).toBe(false);
+    expect(valid({ ...policy, issuer: 'other-source' })).toBe(false);
+    expect(valid({ ...policy, dataUse: 'REAL_CUSTOMER_RECORDS' })).toBe(false);
+  });
+
+  it('never extends source enrollment to another principal, company, namespace or unlisted operation', () => {
+    expect(sourceSyncProcessingPolicyMatches(policy, request, scope)).toBe(true);
+    expect(
+      sourceSyncProcessingPolicyMatches(policy, request, {
+        ...scope,
+        principalId: Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+          ...scope,
+          principalId: '72000000-0000-4000-8000-000000000026',
+        }).principalId,
+      }),
+    ).toBe(false);
+    const { legalEntityId: _legalEntityId, ...unscoped } = scope;
+    expect(sourceSyncProcessingPolicyMatches(policy, request, unscoped)).toBe(false);
+    expect(
+      sourceSyncProcessingPolicyMatches(
+        policy,
+        {
+          ...request,
+          source: { ...source, namespace: 'foreign-source' },
+        },
         scope,
-        services(false, openEnded, standing),
-        later,
-      );
+      ),
+    ).toBe(false);
+    expect(sourceSyncProcessingPolicyMatches(policy, { ...request, operation: 'DELETE_ALL_CUSTOMERS' }, scope)).toBe(
+      false,
+    );
+  });
+
+  suite.effect('leaves ordinary exact-context authorization closed when no sourceSync policy is installed', () => {
+    const { sourceSync: _demo, ...ordinary } = services();
+    return evaluateSourceProcessingEligibility(request, scope, ordinary, at).pipe(
+      Effect.map((result) => expect(result.outcome).toBe('DENIED')),
+    );
+  });
+
+  suite.effect('authorizes only the enrolled Party business-name export as distinct source sync processing', () =>
+    Effect.gen(function* test() {
+      const exportRequest = {
+        ...request,
+        consumerModuleId: 'party.registry' as const,
+        operation: 'ORGANIZATION_BUSINESS_NAME_EXPORT',
+      };
+      const result = yield* evaluateSourceProcessingEligibility(exportRequest, scope, services(), at);
       expect(result.outcome).toBe('ALLOWED');
       if (result.outcome === 'ALLOWED') {
         expect(Schema.is(SourceSyncProcessingEvidenceSchema)(result.evidence)).toBe(true);
-        expect(result.evidence).toMatchObject({
-          policyId: 'akros-symmy-source-sync-v3',
-          trustedDecisionTime: later,
-          validUntil: null,
-        });
-        expect(Schema.is(SourceProcessingEligibilityResponseSchema)(result)).toBe(true);
+        expect('subjectRef' in result.evidence).toBe(false);
       }
-      expect(standing.consulted).toBe(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('an ended, paused or not yet effective policy does not match: the standing authorization decides', () =>
-  Effect.gen(function* test() {
-    for (const [candidate, evaluatedAt] of [
-      [policy, endedAt],
-      [{ ...policy, active: false }, at],
-      [{ ...policy, effectiveFrom: '2026-11-24T00:00:00.000Z' }, at],
-    ] as const) {
-      const standing = { consulted: 0 };
-      const result = yield* evaluateSourceProcessingEligibility(
-        request,
-        scope,
-        services(false, candidate, standing),
-        evaluatedAt,
+      expect((yield* evaluateSourceProcessingEligibility(exportRequest, scope, services(true), at)).outcome).toBe(
+        'DENIED',
       );
-      // The route's standing authorizations were consulted and no source-sync evidence was issued.
-      expect(standing.consulted).toBe(1);
-      expect(result.outcome).toBe('DENIED');
-      expect('evidence' in result).toBe(false);
-    }
-    const current = { consulted: 0 };
-    expect(
-      (yield* evaluateSourceProcessingEligibility(request, scope, services(false, policy, current), at)).outcome,
-    ).toBe('ALLOWED');
-    expect(current.consulted).toBe(0);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it('answers the Party writes of the customer import, the organisation name update included', () => {
-  for (const operation of ['CREATE', 'UPDATE', 'ONBOARD_COUNTERPARTY_CUSTOMER', 'ADD_CONTACT_POINT']) {
-    const partyRequest = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
-      consumerModuleId: 'party.registry',
-      operation,
-      source,
-      target: null,
-    });
-    expect({ matches: sourceSyncProcessingPolicyMatches(policy, partyRequest, scope), operation }).toEqual({
-      matches: true,
-      operation,
-    });
-  }
-});
-
-it('cannot enroll another tenant, company, issuer or data-use declaration', () => {
-  const valid = Schema.is(SourceSyncProcessingPolicySchema);
-  expect(valid({ ...policy, tenantId: '70000000-0000-4000-8000-000000000020' })).toBe(false);
-  expect(valid({ ...policy, legalEntityId: '71000000-0000-4000-8000-000000000024' })).toBe(false);
-  expect(valid({ ...policy, issuer: 'other-source' })).toBe(false);
-  expect(valid({ ...policy, dataUse: 'REAL_CUSTOMER_RECORDS' })).toBe(false);
-});
-
-it('never extends source enrollment to another principal, company, namespace or unlisted operation', () => {
-  expect(sourceSyncProcessingPolicyMatches(policy, request, scope)).toBe(true);
-  expect(
-    sourceSyncProcessingPolicyMatches(policy, request, {
-      ...scope,
-      principalId: Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-        ...scope,
-        principalId: '72000000-0000-4000-8000-000000000026',
-      }).principalId,
+      expect(
+        sourceSyncProcessingPolicyMatches(policy, { ...exportRequest, consumerModuleId: 'integration.symmy' }, scope),
+      ).toBe(false);
+      expect(
+        sourceSyncProcessingPolicyMatches(
+          policy,
+          { ...exportRequest, operation: 'ORGANIZATION_BUSINESS_UPDATE' },
+          scope,
+        ),
+      ).toBe(false);
     }),
-  ).toBe(false);
-  const { legalEntityId: _legalEntityId, ...unscoped } = scope;
-  expect(sourceSyncProcessingPolicyMatches(policy, request, unscoped)).toBe(false);
-  expect(
-    sourceSyncProcessingPolicyMatches(
-      policy,
-      {
-        ...request,
-        source: { ...source, namespace: 'foreign-source' },
-      },
-      scope,
-    ),
-  ).toBe(false);
-  expect(sourceSyncProcessingPolicyMatches(policy, { ...request, operation: 'DELETE_ALL_CUSTOMERS' }, scope)).toBe(
-    false,
   );
 });
-
-it.effect('leaves ordinary exact-context authorization closed when no sourceSync policy is installed', () => {
-  const { sourceSync: _demo, ...ordinary } = services();
-  return evaluateSourceProcessingEligibility(request, scope, ordinary, at).pipe(
-    Effect.map((result) => expect(result.outcome).toBe('DENIED')),
-    Effect.provide(NodeCrypto.layer),
-  );
-});
-
-it.effect('authorizes only the enrolled Party business-name export as distinct source sync processing', () =>
-  Effect.gen(function* test() {
-    const exportRequest = {
-      ...request,
-      consumerModuleId: 'party.registry' as const,
-      operation: 'ORGANIZATION_BUSINESS_NAME_EXPORT',
-    };
-    const result = yield* evaluateSourceProcessingEligibility(exportRequest, scope, services(), at);
-    expect(result.outcome).toBe('ALLOWED');
-    if (result.outcome === 'ALLOWED') {
-      expect(Schema.is(SourceSyncProcessingEvidenceSchema)(result.evidence)).toBe(true);
-      expect('subjectRef' in result.evidence).toBe(false);
-    }
-    expect((yield* evaluateSourceProcessingEligibility(exportRequest, scope, services(true), at)).outcome).toBe(
-      'DENIED',
-    );
-    expect(
-      sourceSyncProcessingPolicyMatches(policy, { ...exportRequest, consumerModuleId: 'integration.symmy' }, scope),
-    ).toBe(false);
-    expect(
-      sourceSyncProcessingPolicyMatches(policy, { ...exportRequest, operation: 'ORGANIZATION_BUSINESS_UPDATE' }, scope),
-    ).toBe(false);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
 
 const matches = (
   consumerModuleId: 'integration.symmy' | 'commerce.customer-context',
@@ -342,26 +347,26 @@ const runSourceSyncSet = (
 ) => {
   const { layer } = makeSourceSyncProcessingFixture(authority, at, granted);
   return Effect.gen(function* sourceSyncSet() {
-    const executor = yield* testCoreDatabase;
-    return yield* executor.transaction((transaction) =>
-      Effect.gen(function* scopedSourceSyncSet() {
-        const { scoped } = yield* installOperationalScopeAt(transaction, authority, APP_DATABASE_IDENTITY_ENROLLMENT);
-        const makeServices = getReadServiceFactory(sourceProcessingEligibilitySetRead);
-        const { result } = yield* getReadHandler(sourceProcessingEligibilitySetRead)(
-          { requests },
-          {
-            readKey: sourceProcessingEligibilitySetRead.descriptor.readKey,
-            scope: authority,
-            services: yield* makeServices(scoped, authority, 'offline-composition'),
-          },
-        );
-        return result.decisions;
-      }),
-    );
-  }).pipe(
-    Effect.map((decisions) => decisions.map(({ outcome }) => outcome)),
-    Effect.provide(layer),
-  );
+    const database = yield* Layer.build(layer);
+    const executor = yield* testCoreDatabase.pipe(Effect.provideContext(database));
+    return yield* executor
+      .transaction((transaction) =>
+        Effect.gen(function* scopedSourceSyncSet() {
+          const { scoped } = yield* installOperationalScopeAt(transaction, authority, APP_DATABASE_IDENTITY_ENROLLMENT);
+          const makeServices = getReadServiceFactory(sourceProcessingEligibilitySetRead);
+          const { result } = yield* getReadHandler(sourceProcessingEligibilitySetRead)(
+            { requests },
+            {
+              readKey: sourceProcessingEligibilitySetRead.descriptor.readKey,
+              scope: authority,
+              services: yield* makeServices(scoped, authority, 'offline-composition'),
+            },
+          );
+          return result.decisions;
+        }),
+      )
+      .pipe(Effect.provideContext(database));
+  }).pipe(Effect.map((decisions) => decisions.map(({ outcome }) => outcome)));
 };
 
 const runSourceSyncRead = (
@@ -371,21 +376,24 @@ const runSourceSyncRead = (
 ) => {
   const { layer } = makeSourceSyncProcessingFixture(authority, at, granted);
   return Effect.gen(function* sourceSyncRead() {
-    const executor = yield* testCoreDatabase;
-    return yield* executor.transaction((transaction) =>
-      Effect.gen(function* scopedSourceSyncRead() {
-        const { scoped } = yield* installOperationalScopeAt(transaction, authority, APP_DATABASE_IDENTITY_ENROLLMENT);
-        const makeServices = getReadServiceFactory(sourceProcessingEligibilityRead);
-        const scopedServices = yield* makeServices(scoped, authority, 'offline-composition');
-        const decision = yield* getReadHandler(sourceProcessingEligibilityRead)(input, {
-          readKey: sourceProcessingEligibilityRead.descriptor.readKey,
-          scope: authority,
-          services: scopedServices,
-        });
-        return decision.result.outcome;
-      }),
-    );
-  }).pipe(Effect.provide(layer));
+    const database = yield* Layer.build(layer);
+    const executor = yield* testCoreDatabase.pipe(Effect.provideContext(database));
+    return yield* executor
+      .transaction((transaction) =>
+        Effect.gen(function* scopedSourceSyncRead() {
+          const { scoped } = yield* installOperationalScopeAt(transaction, authority, APP_DATABASE_IDENTITY_ENROLLMENT);
+          const makeServices = getReadServiceFactory(sourceProcessingEligibilityRead);
+          const scopedServices = yield* makeServices(scoped, authority, 'offline-composition');
+          const decision = yield* getReadHandler(sourceProcessingEligibilityRead)(input, {
+            readKey: sourceProcessingEligibilityRead.descriptor.readKey,
+            scope: authority,
+            services: scopedServices,
+          });
+          return decision.result.outcome;
+        }),
+      )
+      .pipe(Effect.provideContext(database));
+  });
 };
 
 it.effect(
@@ -393,7 +401,7 @@ it.effect(
   () =>
     Effect.gen(function* test() {
       yield* TestClock.setTime(Date.parse(at));
-      const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
         authContextRef: 'job:privacy:run:sourceSync',
         authMethod: 'system',
         principalId: scope.principalId,
@@ -404,7 +412,7 @@ it.effect(
         correlationId: scope.correlationId,
         legalEntityId: policy.legalEntityId,
       };
-      const owner = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+      const owner = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
         admissionInvocationId: scope.principalId,
         bindingIncarnation: scope.principalId,
         declarationKey: 'privacy.core.source-processing-eligibility.read',
@@ -446,7 +454,7 @@ it.effect(
         'a'.repeat(64),
         undefined,
         undefined,
-        Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({ ...owner, schemaVersion: '1' }),
+        yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({ ...owner, schemaVersion: '1' }),
       );
       expect(yield* checked(stale, 'commerce.customer-context', 'customer-profile-source.read')).toBe('DENIED');
       const set = trustVerifiedGatewayPrincipalContext(
@@ -454,7 +462,7 @@ it.effect(
         'a'.repeat(64),
         undefined,
         undefined,
-        Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+        yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
           ...owner,
           declarationKey: 'privacy.core.source-processing-eligibility-set.read',
           entrypointKey: 'privacy.core.api.source-processing-eligibility-set',
@@ -480,14 +488,14 @@ const intakePrincipalId = Schema.decodeUnknownSync(PrincipalIdSchema)('72000000-
 it.effect('requires sealed intake actor, original admission, enrolled receiver and matching logical source', () =>
   Effect.gen(function* test() {
     yield* TestClock.setTime(Date.parse(at));
-    const native = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    const native = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
       authContextRef: 'job:integration.symmy.route-read:run:sourceSync',
       authMethod: 'system',
       principalId: intakePrincipalId,
       tenantId: scope.tenantId,
     });
     const caller = { ...native, correlationId: scope.correlationId, legalEntityId: policy.legalEntityId };
-    const route = Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema)({
+    const route = yield* Schema.decodeUnknownEffect(RegisteredGatewayRouteScopeSchema)({
       legalEntityId: policy.legalEntityId,
       nativeReadReceiver: {
         bindingIncarnation: scope.principalId,
@@ -537,7 +545,7 @@ it.effect('requires sealed intake actor, original admission, enrolled receiver a
     expect(yield* outcome(redeemed, { ...both, callers: [...policy.callers] })).toBe('DENIED');
     expect(yield* outcome(seal(route))).toBe('DENIED');
     expect(yield* outcome(seal(route, { ...actor, appId: 'party-registry' }))).toBe('DENIED');
-    const proof = Schema.decodeUnknownSync(RegisteredGatewayRouteScopeSchema);
+    const proof = Schema.decodeUnknownEffect(RegisteredGatewayRouteScopeSchema);
     expect(yield* outcome(seal(route, actor, 'commerce-customer-context'))).toBe('DENIED');
     expect(yield* outcome(seal(route, actor, 'privacy', false))).toBe('DENIED');
     expect(yield* outcome(redeemed, both, { ...request, source: { ...source, recordId: 'other' } })).toBe('DENIED');
@@ -547,7 +555,8 @@ it.effect('requires sealed intake actor, original admission, enrolled receiver a
       { legalEntityId: scope.principalId },
       { principalId: scope.principalId },
     ]) {
-      expect(() => seal(proof({ ...route, ...changed }), actor)).toThrow();
+      const changedRoute = yield* proof({ ...route, ...changed });
+      expect(() => seal(changedRoute, actor)).toThrow();
     }
     for (const changed of [
       { nativeReadReceiver: unbound },
@@ -563,12 +572,12 @@ it.effect('requires sealed intake actor, original admission, enrolled receiver a
       { routeCode: 'unexpected' },
       { nativeReadReceiver: { ...route.nativeReadReceiver, enrollmentLegalEntityId: scope.principalId } },
     ]) {
-      expect(yield* outcome(seal(proof({ ...route, ...changed }), actor))).toBe('DENIED');
+      expect(yield* outcome(seal(yield* proof({ ...route, ...changed }), actor))).toBe('DENIED');
     }
     expect(
       yield* outcome(
         seal(
-          proof({
+          yield* proof({
             ...route,
             nativeReadReceiver: { ...route.nativeReadReceiver, originalWorkloadKey: 'integration.symmy-poll' },
           }),
@@ -576,11 +585,11 @@ it.effect('requires sealed intake actor, original admission, enrolled receiver a
         ),
       ),
     ).toBe('DENIED');
-    expect(yield* outcome(seal(proof({ ...route, sourceRouteId: policy.groupRouteId }), actor))).toBe('DENIED');
+    expect(yield* outcome(seal(yield* proof({ ...route, sourceRouteId: policy.groupRouteId }), actor))).toBe('DENIED');
     expect(
       yield* outcome(
         seal(
-          proof({
+          yield* proof({
             ...route,
             nativeReadReceiver: {
               ...route.nativeReadReceiver,
@@ -827,7 +836,7 @@ it.effect(
         recordType: 'CUSTOMER_GROUP_MEMBERSHIP',
         routeRef: policy.groupRouteId,
       };
-      const organization = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+      const organization = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
         consumerModuleId: 'integration.symmy',
         operation: 'CUSTOMER_SOURCE_INTAKE',
         organizationBusinessUse: 'GROUP_MEMBERSHIP',
@@ -841,7 +850,7 @@ it.effect(
       expect(yield* decide(organization, policy)).toBe('DENIED');
       // A person's membership is answered by the same policy, without a subject admission.
       const { organizationBusinessUse: _business, ...person } = organization;
-      const personMembership = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+      const personMembership = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
         ...person,
         target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'person-profile' },
       });
@@ -910,7 +919,7 @@ const allowedUses = Effect.fnUntraced(function* allowedUses(route: SymmyRoute, o
   const single: string[] = [];
   const set: string[] = [];
   for (const [name, [appId, body]] of Object.entries(uses)) {
-    const use = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)(body);
+    const use = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)(body);
     const requests = [use];
     const alone = nativeScope(route, use, appId, originalWorkloadKey);
     if ((yield* runSourceSyncRead(alone, enrolledPolicy, use)) === 'ALLOWED') {
@@ -959,17 +968,17 @@ it.effect(
 it.effect('answers each request of a set under both routes for itself and binds the whole set to its credential', () =>
   Effect.gen(function* setAnswers() {
     yield* TestClock.setTime(Date.parse(at));
-    const decode = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema);
+    const decode = Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema);
     const evidenceOf = (recordId: string, namespace: string = policy.namespace) =>
       decode({ ...partyEvidence, source: { ...source, namespace, recordId } });
-    const first = evidenceOf('first');
-    const last = evidenceOf('last');
+    const first = yield* evidenceOf('first');
+    const last = yield* evidenceOf('last');
     for (const route of [membershipRoute, customersRoute]) {
       const requests = [
         first,
-        evidenceOf('foreign', 'another-source'),
-        decode({ ...partyEvidence, operation: 'CREATE' }),
-        decode(customerProfileRead),
+        yield* evidenceOf('foreign', 'another-source'),
+        yield* decode({ ...partyEvidence, operation: 'CREATE' }),
+        yield* decode(customerProfileRead),
         last,
       ];
       const caller = nativeScope(route, { requests }, party);

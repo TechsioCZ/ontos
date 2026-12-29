@@ -134,7 +134,7 @@ describe('Product relationship Action contracts and handlers', () => {
             };
           },
         };
-        const result = Schema.decodeUnknownSync(createProductRelationshipAction.descriptor.resultSchema)({
+        const result = yield* Schema.decodeUnknownEffect(createProductRelationshipAction.descriptor.resultSchema)({
           relationship,
           relationshipId,
           revision: 1,
@@ -176,7 +176,7 @@ describe('Product relationship Action contracts and handlers', () => {
           }),
         }),
       };
-      const result = Schema.decodeUnknownSync(createProductRelationshipAction.descriptor.resultSchema)({
+      const result = yield* Schema.decodeUnknownEffect(createProductRelationshipAction.descriptor.resultSchema)({
         relationship,
         relationshipId,
         revision: 1,

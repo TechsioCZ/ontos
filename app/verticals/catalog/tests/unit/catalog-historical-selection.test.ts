@@ -71,35 +71,41 @@ const superseded: CatalogSelectionCurrentFacts = {
 };
 
 const resolveWith = (current: CatalogSelectionCurrentFacts, reference: HistoricalSelectionReference) =>
-  catalogHistoricalSelectionWith({ readCurrent: () => Effect.succeed(current) }, tenantId)
-    .resolve(reference)
-    .pipe(Effect.provide(NodeCrypto.layer));
+  catalogHistoricalSelectionWith({ readCurrent: () => Effect.succeed(current) }, tenantId).resolve(reference);
 
-it.effect('says not representable for a configured record, without asking the Current basis', () =>
-  Effect.gen(function* configured() {
-    const answer = yield* resolveWith(facts('INVALID'), { ...base, configurationKind: 'CONFIGURED' });
-    expect(answer).toEqual({ reason: 'SELECTION_NOT_REPRESENTABLE', status: 'UNVERIFIABLE' });
-  }),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('says not representable for a configured record, without asking the Current basis', () =>
+    Effect.gen(function* configured() {
+      const answer = yield* resolveWith(facts('INVALID'), { ...base, configurationKind: 'CONFIGURED' });
+      expect(answer).toEqual({ reason: 'SELECTION_NOT_REPRESENTABLE', status: 'UNVERIFIABLE' });
+    }),
+  );
 
-it.effect('tells an invalid Selection from one Catalog cannot prove', () =>
-  Effect.gen(function* classes() {
-    expect(yield* resolveWith(facts('INVALID'), base)).toEqual({ reason: 'SELECTION_INVALID', status: 'NOT_CURRENT' });
-    // a package content its owner has since replaced is a change, not a Selection that never held
-    expect(yield* resolveWith(superseded, base)).toEqual({ reason: 'PINNED_REVISION_CHANGED', status: 'NOT_CURRENT' });
-    expect(yield* resolveWith(facts('INDETERMINATE'), base)).toEqual({
-      reason: 'CURRENT_NOT_PROVEN',
-      status: 'UNVERIFIABLE',
+  suite.effect('tells an invalid Selection from one Catalog cannot prove', () =>
+    Effect.gen(function* classes() {
+      expect(yield* resolveWith(facts('INVALID'), base)).toEqual({
+        reason: 'SELECTION_INVALID',
+        status: 'NOT_CURRENT',
+      });
+      // a package content its owner has since replaced is a change, not a Selection that never held
+      expect(yield* resolveWith(superseded, base)).toEqual({
+        reason: 'PINNED_REVISION_CHANGED',
+        status: 'NOT_CURRENT',
+      });
+      expect(yield* resolveWith(facts('INDETERMINATE'), base)).toEqual({
+        reason: 'CURRENT_NOT_PROVEN',
+        status: 'UNVERIFIABLE',
+      });
+    }),
+  );
+
+  it('is admitted to the Cart alone, as the storefront workload of the request, and for no buyer in particular', () => {
+    const { descriptor } = historicalSelectionEquivalenceRead;
+    expect(descriptor.accessActor).toMatchObject({
+      callers: ['commerce-cart'],
+      subject: 'identity',
+      subjectWorkloads: ['commerce.storefront-client'],
     });
-  }),
-);
-
-it('is admitted to the Cart alone, as the storefront workload of the request, and for no buyer in particular', () => {
-  const { descriptor } = historicalSelectionEquivalenceRead;
-  expect(descriptor.accessActor).toMatchObject({
-    callers: ['commerce-cart'],
-    subject: 'identity',
-    subjectWorkloads: ['commerce.storefront-client'],
+    expect(descriptor.legalEntityScope).toBe('required');
   });
-  expect(descriptor.legalEntityScope).toBe('required');
 });

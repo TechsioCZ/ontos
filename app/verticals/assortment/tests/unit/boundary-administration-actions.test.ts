@@ -69,13 +69,13 @@ const payload = Schema.decodeUnknownSync(CreateClosedAssortmentBoundaryPayloadSc
 type QueryRows = readonly object[];
 type FakeTransactionOptions = Readonly<{
   readonly events: string[];
-  readonly insertResults?: readonly (QueryRows | Effect.Effect<QueryRows, unknown>)[];
+  readonly insertResults?: readonly (QueryRows | Effect.Effect<QueryRows, string>)[];
   readonly selectResults?: readonly QueryRows[];
 }>;
 
-const effectQuery = (rows: QueryRows | Effect.Effect<QueryRows, unknown>, events: string[], label: string) => {
+const effectQuery = (rows: QueryRows, events: string[], label: string) => {
   events.push(label);
-  const baseEffect = Effect.isEffect(rows) ? rows : Effect.succeed(rows);
+  const baseEffect = Effect.succeed(rows);
   // SAFETY: The fake query builder exposes the same fluent terminal methods used by this owner service.
   // SAFETY: The fake query builder deliberately augments an Effect with the fluent methods consumed by Drizzle.
   const effect = baseEffect as unknown as Effect.Effect<QueryRows> & {
@@ -463,7 +463,7 @@ it.effect('allows a disjoint scope while retaining owner-derived admission evide
   Effect.gen(function* allowDisjointScope() {
     const disjoint = {
       ...payload,
-      commercialScope: Schema.decodeUnknownSync(AssortmentCommercialScopeSchema)({
+      commercialScope: yield* Schema.decodeUnknownEffect(AssortmentCommercialScopeSchema)({
         ...payload.commercialScope,
         commerceMarketRef: ref('commerce.market', 'commerce.market.market', 'market-1'),
       }),
@@ -742,7 +742,7 @@ it.effect('rejects an End that exposes crossing scopes before writing a lifecycl
 
 it.effect('replaces the covering Boundary against the combined resulting state before either insert', () =>
   Effect.gen(function* replaceCover() {
-    const proposedCommercialScope = Schema.decodeUnknownSync(AssortmentCommercialScopeSchema)({
+    const proposedCommercialScope = yield* Schema.decodeUnknownEffect(AssortmentCommercialScopeSchema)({
       ...replaceInput.proposedCommercialScope,
       commerceMarketRef: ref('commerce.market', 'commerce.market.market', 'cz'),
       storefrontRef: ref('commerce.storefront', 'commerce.storefront.application', 'x'),

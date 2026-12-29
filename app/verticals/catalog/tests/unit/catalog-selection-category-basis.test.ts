@@ -1,7 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { assessCatalogSelection } from '../../shared/domain/catalog-selection-assessment.ts';
 import {
@@ -162,8 +162,8 @@ const readWith = (
   return catalogSelectionCurrentBasisForScope(transaction, scope).read({ purpose, selection });
 };
 
-describe('Catalog Selection category basis', () => {
-  it.effect('issues the exact Category and ancestor basis for Pricing', () =>
+it.layer(NodeCrypto.layer)('Catalog Selection category basis', (suite) => {
+  suite.effect('issues the exact Category and ancestor basis for Pricing', () =>
     Effect.gen(function* pricingCategoryBasis() {
       const result = yield* readWith(new Map([...baseRows(), ...categoryRows()]), 'PRICING');
       expect(result.status).toBe('OBSERVED');
@@ -187,10 +187,10 @@ describe('Catalog Selection category basis', () => {
           selection,
         }).status,
       ).toBe('VALID');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('treats an absent Category classification as incomplete for Assortment', () =>
+  suite.effect('treats an absent Category classification as incomplete for Assortment', () =>
     Effect.gen(function* assortmentWithoutCategory() {
       const result = yield* readWith(baseRows(), 'ASSORTMENT');
       expect(result.status).toBe('OBSERVED');
@@ -207,10 +207,10 @@ describe('Catalog Selection category basis', () => {
           selection,
         }).status,
       ).toBe('INDETERMINATE');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('does not read or carry Category facts for purchase acceptance', () =>
+  suite.effect('does not read or carry Category facts for purchase acceptance', () =>
     Effect.gen(function* purchaseAcceptanceWithoutCategory() {
       const result = yield* readWith(new Map([...baseRows(), ...categoryRows()]), 'PURCHASE_ACCEPTANCE', {
         throwOnCategory: true,
@@ -221,10 +221,10 @@ describe('Catalog Selection category basis', () => {
       }
       expect(result.dependentFactsComplete).toBe(true);
       expect(result.basis.some(({ role }) => role === 'CATEGORY')).toBe(false);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('does not present evidence issued at t0 as valid at t1', () =>
+  suite.effect('does not present evidence issued at t0 as valid at t1', () =>
     Effect.gen(function* pointInTime() {
       const result = yield* readWith(new Map([...baseRows(), ...categoryRows()]), 'PRICING');
       expect(result.status).toBe('OBSERVED');
@@ -248,6 +248,6 @@ describe('Catalog Selection category basis', () => {
       });
       expect(reused.status).toBe('INDETERMINATE');
       expect(reused.assessedAt).toBe(later);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

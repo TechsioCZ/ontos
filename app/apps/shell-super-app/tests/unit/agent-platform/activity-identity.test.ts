@@ -156,7 +156,9 @@ const fixture = (selected: AgentPlatformCaller, privateRecords = false) =>
     const driver = scriptedPgClientLayer(
       Effect.succeed(testSqlConnection(() => Effect.die('Unexpected OAuth owner SQL'))),
     ).pipe(Layer.provideMerge(Reactivity.layer));
-    const executor = yield* makeWithDefaults({ relations: coreRelations }).pipe(Effect.provide(driver));
+    const executor = yield* makeWithDefaults({ relations: coreRelations }).pipe(
+      Effect.provideContext(yield* Layer.build(driver)),
+    );
     const registry = OAuthGrantRegistryLive.pipe(
       Layer.provide(Layer.succeed(CoreDatabase, { executor })),
       Layer.provide(NodeCrypto.layer),
@@ -194,41 +196,38 @@ const fixture = (selected: AgentPlatformCaller, privateRecords = false) =>
           throw new Error('Unexpected authentication database IO');
         },
       }),
-      Effect.provide(
-        Layer.mergeAll(
-          registry,
-          makeInstalledModuleCatalogLayer(Effect.succeed(composition)),
-          Layer.succeed(AccessDecisionGate, gate),
-          Layer.succeed(TenantModuleStateService, {
-            getTenantModuleStates: (_tenantId, keys) => {
-              const requested = new Set(keys);
-              return Effect.succeed(activeModules.filter(({ moduleKey: key }) => requested.has(key)));
-            },
-            listActiveTenantModules: () => Effect.succeed(activeModules),
-            listTenantModuleStates: () => Effect.succeed(activeModules),
+      Effect.provideService(AccessDecisionGate, gate),
+      Effect.provideService(TenantModuleStateService, {
+        getTenantModuleStates: (_tenantId, keys) => {
+          const requested = new Set(keys);
+          return Effect.succeed(activeModules.filter(({ moduleKey: key }) => requested.has(key)));
+        },
+        listActiveTenantModules: () => Effect.succeed(activeModules),
+        listTenantModuleStates: () => Effect.succeed(activeModules),
+      }),
+      Effect.provideService(ActionAuthority, authority),
+      Effect.provideService(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(Effect.succeed(composition)),
+      ),
+      Effect.provideService(GatewayIssuer, {
+        issue: () =>
+          Effect.succeed({
+            apiBaseUrl: '/module-api/notes/notes-build/notes-api',
+            compositionRevision: composition.composition.revision,
+            expiresAt: 0,
+            token: 'activity-review-token',
           }),
-          Layer.succeed(ActionAuthority, authority),
-          Layer.succeed(
-            ActiveApplicationCompositionService,
-            makeActiveApplicationCompositionService(Effect.succeed(composition)),
-          ),
-          Layer.succeed(GatewayIssuer, {
-            issue: () =>
-              Effect.succeed({
-                apiBaseUrl: '/module-api/notes/notes-build/notes-api',
-                compositionRevision: composition.composition.revision,
-                expiresAt: 0,
-                token: 'activity-review-token',
-              }),
-            issueDocument: () => Effect.die('Activity does not issue document assertions'),
-            issueSymmy: () => Effect.die('Unexpected Symmy issuance in this fixture'),
-          }),
-          Layer.succeed(CompanyDirectory, {
-            confirmArchived: () => Effect.die('Activity does not archive agents'),
-            replaceOperators: () => Effect.die('Activity does not edit operators'),
-            snapshot: Effect.die('Activity without people administration does not load the directory'),
-          }),
-        ),
+        issueDocument: () => Effect.die('Activity does not issue document assertions'),
+        issueSymmy: () => Effect.die('Unexpected Symmy issuance in this fixture'),
+      }),
+      Effect.provideService(CompanyDirectory, {
+        confirmArchived: () => Effect.die('Activity does not archive agents'),
+        replaceOperators: () => Effect.die('Activity does not edit operators'),
+        snapshot: Effect.die('Activity without people administration does not load the directory'),
+      }),
+      Effect.provideContext(
+        yield* Layer.build(Layer.mergeAll(registry, makeInstalledModuleCatalogLayer(Effect.succeed(composition)))),
       ),
     );
     return { inputs, principals, readKeys, reads, run, transports };

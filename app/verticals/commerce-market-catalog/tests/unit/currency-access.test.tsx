@@ -13,7 +13,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Deferred, Effect, Option, Schema } from 'effect';
+import { Deferred, Effect, Layer, Option, Schema, Result } from 'effect';
 import { constVoid } from 'effect/Function';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { afterEach, beforeEach, describe, expect, it } from 'effect-rstest';
@@ -97,9 +97,13 @@ const network = browserNetwork(
       const request = yield* HttpServerRequest.HttpServerRequest;
       const query = yield* request.json.pipe(Effect.orDie);
       queries.push(query);
-      const { candidate } = Schema.decodeUnknownSync(Schema.Struct({ candidate: Schema.optionalKey(Schema.String) }))(
-        query,
-      );
+      const decoded = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ candidate: Schema.optionalKey(Schema.String) }),
+      )(query).pipe(Effect.result);
+      if (Result.isFailure(decoded)) {
+        return HttpServerResponse.empty({ status: 400 });
+      }
+      const { candidate } = decoded.success;
       const supported = candidate === 'USD';
       if (supported) {
         yield* pause;
@@ -190,6 +194,7 @@ const typeCurrency = (code: string) =>
 describe('market currency access', () => {
   it.live('a superseded candidate cannot be selected when its owner response arrives late', () =>
     Effect.gen(function* stale() {
+      yield* Layer.build(network);
       const gate = yield* Deferred.make<boolean>();
       pause = Effect.asVoid(Deferred.await(gate));
       yield* mount;
@@ -203,11 +208,12 @@ describe('market currency access', () => {
       expect(buttons('Použít USD')).toHaveLength(0);
       expect(document.querySelector('option[value="USD"]')).toBeNull();
       expect(consent()?.disabled).toBe(true);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('keeps AKROS pricing, rejects unsupported input and retries only the consented fourth currency', () =>
     Effect.gen(function* fourth() {
+      yield* Layer.build(network);
       yield* mount;
       expect(queries).toEqual([{ marketId }]);
       expect(document.querySelector('select')?.value).toBe('PLN');
@@ -239,11 +245,12 @@ describe('market currency access', () => {
           consent: 'extend-tenant-support-and-reconcile-seller',
         })),
       );
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a person the save would refuse sees the currency read-only, who may change it, and no consent', () =>
     Effect.gen(function* refused() {
+      yield* Layer.build(network);
       for (const status of [403, 503]) {
         authorityStatus = status;
         asked.authority = 0;
@@ -255,20 +262,22 @@ describe('market currency access', () => {
         expect(currency?.closest('[data-disabled]')).not.toBeNull();
         yield* Effect.sync(unmountAll);
       }
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a person the save accepts is offered the consent, after one question per page', () =>
     Effect.gen(function* allowed() {
+      yield* Layer.build(network);
       yield* mount;
       expect(asked.authority).toBe(1);
       expect(consent()).not.toBeNull();
       expect(ownerOnly()).toBeNull();
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a refused currency save names the market state to put right, not a change by someone else', () =>
     Effect.gen(function* conflict() {
+      yield* Layer.build(network);
       saveAnswer = () => HttpServerResponse.jsonUnsafe({ reason: 'market-inactive' }, { status: 409 });
       yield* mount;
       yield* acted(() => Option.getOrThrow(Option.fromNullOr(consent())).click());
@@ -283,6 +292,6 @@ describe('market currency access', () => {
       yield* settle;
       expect(asked.saves).toBe(1);
       expect(document.body.textContent).not.toContain(czech('commerce-market-catalog.failures.conflict'));
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

@@ -2,7 +2,7 @@ import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/
 import { GatewaySearchCursorKeysLive } from '@app/shared-contracts/gateway-context-server';
 import { CS_LEXICON_DATA_VERSIONS } from '@app/core-runtime/search/lexical/morphology/live';
 import { describe, expect, it } from 'effect-rstest';
-import { Context, Effect, Option, Redacted, Result, Schema } from 'effect';
+import { Layer, Context, Effect, Option, Redacted, Result, Schema } from 'effect';
 
 import {
   CommerceSearchCapabilities,
@@ -79,7 +79,7 @@ const withRerank = (adapterRevision: string): CommerceSearchCapabilityStates => 
   'semantic.rerank': { adapterRevision, kind: 'installed' },
 });
 
-describe('capability registry', () => {
+it.layer(CommerceSearchCapabilitiesLive)('capability registry', (suite) => {
   it('knows exactly the canonical keys', () => {
     const decodeKey = Schema.decodeUnknownResult(CapabilityKeySchema);
     expect(canonicalKeys).toHaveLength(14);
@@ -112,15 +112,15 @@ describe('capability registry', () => {
     ).toBe(true);
   });
 
-  it.effect('serves the static registry and its revision', () =>
+  suite.effect('serves the static registry and its revision', () =>
     Effect.gen(function* servesStaticRegistry() {
       const capabilities = yield* CommerceSearchCapabilities;
       expect(yield* capabilities.read).toEqual(commerceSearchCapabilityStates);
       expect(capabilities.revision).toBe(commerceSearchCapabilitiesRevision);
-    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+    }),
   );
 
-  it.effect('the live host attests Catalog search source evidence for every storefront scope it describes', () =>
+  suite.effect('the live host attests Catalog search source evidence for every storefront scope it describes', () =>
     Effect.gen(function* attestsCatalogScopes() {
       const capabilities = yield* CommerceSearchCapabilities;
       const states = yield* capabilities.read;
@@ -132,10 +132,10 @@ describe('capability registry', () => {
       }
       expect(catalogSearchSourceAttestation.grants).toContainEqual({ key: { kind: 'PRODUCT_TITLE' }, use: 'MATCH' });
       expect(Option.isNone(capabilities.scopeEvidence({ ...scope, languageTag: 'de' }))).toBe(true);
-    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+    }),
   );
 
-  it.effect('the live morphology.cs reports the data version and full coverage of the shipped lexicon', () =>
+  suite.effect('the live morphology.cs reports the data version and full coverage of the shipped lexicon', () =>
     Effect.gen(function* reportsMorphologyData() {
       const capabilities = yield* CommerceSearchCapabilities;
       const states = yield* capabilities.read;
@@ -148,41 +148,41 @@ describe('capability registry', () => {
       });
       expect(validateCapabilityRequirements(states, [czechMorphology])).toEqual({ outcome: 'READY' });
       expect(capabilities.revision).toContain(`:${shipped?.dataVersion}4:full`);
-    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+    }),
   );
 
-  it.effect('scope evidence names the Czech analyzer only for a shipped data version that loads', () =>
+  suite.effect('scope evidence names the Czech analyzer only for a shipped data version that loads', () =>
     Effect.gen(function* namesShippedMorphologyScopeEvidence() {
       const scope = { languageTag: 'cs', storefrontAppId: 'any-storefront', tenantId: 'any-tenant' };
-      const shippedEvidence = yield* Effect.gen(function* liveScopeEvidence() {
-        const capabilities = yield* CommerceSearchCapabilities;
-        return Option.getOrUndefined(capabilities.scopeEvidence(scope));
-      }).pipe(Effect.provide(CommerceSearchCapabilitiesLive));
+      const shippedEvidence = Option.getOrUndefined((yield* CommerceSearchCapabilities).scopeEvidence(scope));
       expect(shippedEvidence?.analyzer.id).toBe('core.cs-conservative');
       expect(shippedEvidence?.morphologyIdentity?.dictionaryVersion).toBe(CS_LEXICON_DATA_VERSIONS.at(-1)?.dataVersion);
 
-      const foldOnlyEvidence = yield* Effect.gen(function* seedScopeEvidence() {
-        const capabilities = yield* CommerceSearchCapabilities;
-        return Option.getOrUndefined(capabilities.scopeEvidence(scope));
-      }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(withAdapters)));
+      const adapted = yield* Layer.build(commerceSearchCapabilitiesLayer(withAdapters));
+      const foldOnlyEvidence = Option.getOrUndefined(
+        Context.get(adapted, CommerceSearchCapabilities).scopeEvidence(scope),
+      );
       expect(foldOnlyEvidence?.analyzer).toEqual({ id: 'core.fold-only', version: 'v1' });
       expect(foldOnlyEvidence?.profileAnalyzer).toEqual({ kind: 'none' });
       expect(foldOnlyEvidence?.morphologyIdentity).toBeUndefined();
     }),
   );
 
-  it.effect('an adapter flips its key in the same layer and the revision follows', () =>
+  suite.effect('an adapter flips its key in the same layer and the revision follows', () =>
     Effect.gen(function* servesFlippedRegistry() {
-      const capabilities = yield* CommerceSearchCapabilities;
+      const capabilities = Context.get(
+        yield* Layer.build(commerceSearchCapabilitiesLayer(withAdapters)),
+        CommerceSearchCapabilities,
+      );
       expect(yield* capabilities.read).toEqual(withAdapters);
       expect(capabilities.revision).toContain(
         'morphology.cs=9:installed24:cs-inflection-lexicon.v119:2026-11-20.0a1b2c3d4:seed;',
       );
       expect(capabilities.revision).not.toBe(commerceSearchCapabilitiesRevision);
-    }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(withAdapters))),
+    }),
   );
 
-  it.effect(
+  suite.effect(
     'the live host reports signed-in Retail and business-buyer discovery installed, named by their owner reads',
     () =>
       Effect.gen(function* reportsCustomerDiscovery() {
@@ -195,10 +195,10 @@ describe('capability registry', () => {
           adapterRevision: 'commerce.customer-context.api.b2b-discovery-slice-basis.v1',
           kind: 'installed',
         });
-      }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+      }),
   );
 
-  it.effect('reports a distinct registry revision on a keyed HTTP host without changing worker capabilities', () =>
+  suite.effect('reports a distinct registry revision on a keyed HTTP host without changing worker capabilities', () =>
     Effect.gen(function* previewIdentity() {
       const worker = yield* CommerceSearchCapabilities;
       const http = yield* withGuestPreview;
@@ -208,7 +208,7 @@ describe('capability registry', () => {
       expect(capabilitiesRevisionOf(states)).toBe(http.revision);
       expect(http.revision).not.toBe(worker.revision);
       expect(http.scopeEvidence).toBe(worker.scopeEvidence);
-    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+    }),
   );
 
   it('changes the revision when the lexicon data changes', () => {
@@ -283,30 +283,32 @@ describe('capability requirements', () => {
   });
 });
 
-it.effect('reports cursor capability only for the Search credential handed over to this process', () =>
-  Effect.gen(function* capabilityHandover() {
-    const installation = Effect.gen(function* readInstallation() {
-      const context = yield* commerceSearchRequestContext;
-      const keyring = Context.getOption(context, CursorKeyring);
-      const registry = Context.get(context, CommerceSearchCapabilities);
-      const states = yield* registry.read;
-      expect(registry.revision).toBe(capabilitiesRevisionOf(states));
-      return { keyring: Option.isSome(keyring), state: states['cursor.keyring'].kind };
-    });
-    const absent = { keyring: false, state: 'not_installed' };
-    expect(yield* installation).toEqual(absent);
-    const host = yield* claimHostedModuleCredentials(['catalog', 'commerce-search']);
-    yield* host.accept({
-      credentials: { catalog: Redacted.make('synthetic-catalog-module-credential') },
-      schemaVersion: 1,
-    });
-    expect(yield* installation).toEqual(absent);
-    yield* host.accept({ credentials: { 'commerce-search': Redacted.make('') }, schemaVersion: 1 });
-    expect(yield* installation).toEqual(absent);
-    yield* host.accept({
-      credentials: { 'commerce-search': Redacted.make('synthetic-commerce-search-module-credential') },
-      schemaVersion: 1,
-    });
-    expect(yield* installation).toEqual({ keyring: true, state: 'installed' });
-  }).pipe(Effect.provide([CommerceSearchCapabilitiesLive, GatewaySearchCursorKeysLive])),
-);
+it.layer(Layer.merge(CommerceSearchCapabilitiesLive, GatewaySearchCursorKeysLive))((suite) => {
+  suite.effect('reports cursor capability only for the Search credential handed over to this process', () =>
+    Effect.gen(function* capabilityHandover() {
+      const installation = Effect.gen(function* readInstallation() {
+        const context = yield* commerceSearchRequestContext;
+        const keyring = Context.getOption(context, CursorKeyring);
+        const registry = Context.get(context, CommerceSearchCapabilities);
+        const states = yield* registry.read;
+        expect(registry.revision).toBe(capabilitiesRevisionOf(states));
+        return { keyring: Option.isSome(keyring), state: states['cursor.keyring'].kind };
+      });
+      const absent = { keyring: false, state: 'not_installed' };
+      expect(yield* installation).toEqual(absent);
+      const host = yield* claimHostedModuleCredentials(['catalog', 'commerce-search']);
+      yield* host.accept({
+        credentials: { catalog: Redacted.make('synthetic-catalog-module-credential') },
+        schemaVersion: 1,
+      });
+      expect(yield* installation).toEqual(absent);
+      yield* host.accept({ credentials: { 'commerce-search': Redacted.make('') }, schemaVersion: 1 });
+      expect(yield* installation).toEqual(absent);
+      yield* host.accept({
+        credentials: { 'commerce-search': Redacted.make('synthetic-commerce-search-module-credential') },
+        schemaVersion: 1,
+      });
+      expect(yield* installation).toEqual({ keyring: true, state: 'installed' });
+    }),
+  );
+});

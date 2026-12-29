@@ -216,19 +216,24 @@ const coldDocument = resetBrowserSessionCache.pipe(Effect.andThen(pinDocumentCom
 // These two document states must precede the first successful composition: a real document's pin is immutable.
 it.live('rejects an invalid document revision without any target or composition read', () => {
   const bff = moduleBff();
-  return Effect.gen(function* invalidRevision() {
-    yield* resetBrowserSessionCache;
-    const meta = document.createElement('meta');
-    meta.name = 'ontos-composition-revision';
-    meta.content = 'invalid';
-    document.head.append(meta);
-    yield* Effect.gen(function* rejectInvalidRevision() {
-      expect(yield* load()).toMatchObject({ state: 'reload_required' });
-      yield* networkIdle;
-      expect(reads(bff, 'resolveModuleTarget')).toHaveLength(0);
-      expect(reads(bff, 'shellComposition')).toHaveLength(0);
-    }).pipe(Effect.ensuring(Effect.sync(() => meta.remove())));
-  }).pipe(Effect.provide(bff.layer));
+  return Effect.flatMap(Layer.build(bff.layer), (fixtureServices) =>
+    Effect.provideContext(
+      Effect.gen(function* invalidRevision() {
+        yield* resetBrowserSessionCache;
+        const meta = document.createElement('meta');
+        meta.name = 'ontos-composition-revision';
+        meta.content = 'invalid';
+        document.head.append(meta);
+        yield* Effect.gen(function* rejectInvalidRevision() {
+          expect(yield* load()).toMatchObject({ state: 'reload_required' });
+          yield* networkIdle;
+          expect(reads(bff, 'resolveModuleTarget')).toHaveLength(0);
+          expect(reads(bff, 'shellComposition')).toHaveLength(0);
+        }).pipe(Effect.ensuring(Effect.sync(() => meta.remove())));
+      }),
+      fixtureServices,
+    ),
+  );
 });
 
 it.live('waits for a valid composition revision when the document has no revision', () =>
@@ -248,7 +253,7 @@ it.live('waits for a valid composition revision when the document has no revisio
         canonicalPath: '/contacts',
         compositionRevision: revision,
       });
-    }).pipe(Effect.provide(bff.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(bff.layer)));
   }),
 );
 
@@ -295,7 +300,7 @@ it.live('starts all independent reads and target after identity, before composit
       for (const endpoint of endpoints) {
         expect(reads(bff, endpoint)).toHaveLength(1);
       }
-    }).pipe(Effect.provide(bff.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(bff.layer)));
   }),
 );
 
@@ -330,7 +335,7 @@ it.live('retains composition failure precedence during overlap and does not cach
       yield* networkIdle;
       expect(reads(bff, 'shellComposition')).toHaveLength(2);
       expect(reads(bff, 'resolveModuleTarget')).toHaveLength(2);
-    }).pipe(Effect.provide(bff.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(bff.layer)));
   }),
 );
 
@@ -395,7 +400,9 @@ it.effect(
         return yield* resolveModuleTarget({ canonicalPath: '/contacts', compositionRevision: revision }, options);
       });
       const control = yield* timedBff(latencies);
-      const controlFiber = yield* Effect.forkChild(measured(serial).pipe(Effect.provide(control.bff.layer)));
+      const controlFiber = yield* Effect.forkChild(
+        measured(serial).pipe(Effect.provideContext(yield* Layer.build(control.bff.layer))),
+      );
       for (const endpoint of ['currentSession', 'shellComposition', 'demoAccountCapability'] as const) {
         yield* control.started(endpoint);
         yield* networkQuietExcept(1);
@@ -424,7 +431,9 @@ it.effect(
       const candidateLoad = loadModulePageModel({ canonicalPath: '/contacts', request: request() }).pipe(
         Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
       );
-      const candidateFiber = yield* Effect.forkChild(measured(candidateLoad).pipe(Effect.provide(candidate.bff.layer)));
+      const candidateFiber = yield* Effect.forkChild(
+        measured(candidateLoad).pipe(Effect.provideContext(yield* Layer.build(candidate.bff.layer))),
+      );
       yield* candidate.started('currentSession');
       yield* networkQuietExcept(1);
       yield* TestClock.adjust(candidateLatencies.currentSession);
@@ -460,22 +469,32 @@ it.live.each(['target', 'composition'] as const)('requires reload on an overlapp
           shellComposition: () => Effect.succeed({ ...composition, compositionRevision: 'c'.repeat(64) }),
         },
   );
-  return Effect.gen(function* revisionMismatch() {
-    yield* coldDocument;
-    expect(yield* load()).toMatchObject({ state: 'reload_required' });
-  }).pipe(Effect.provide(bff.layer));
+  return Effect.flatMap(Layer.build(bff.layer), (fixtureServices) =>
+    Effect.provideContext(
+      Effect.gen(function* revisionMismatch() {
+        yield* coldDocument;
+        expect(yield* load()).toMatchObject({ state: 'reload_required' });
+      }),
+      fixtureServices,
+    ),
+  );
 });
 
 it.live('does not cache denied targets or infer their authority from navigation', () => {
   const bff = moduleBff({ resolveModuleTarget: () => Effect.fail(targetForbidden) });
-  return Effect.gen(function* deniedTarget() {
-    yield* coldDocument;
-    expect(yield* load()).toMatchObject({ state: 'forbidden' });
-    expect(yield* load()).toMatchObject({ state: 'forbidden' });
-    yield* networkIdle;
-    expect(reads(bff, 'resolveModuleTarget')).toHaveLength(2);
-    expect(reads(bff, 'shellComposition')).toHaveLength(1);
-  }).pipe(Effect.provide(bff.layer));
+  return Effect.flatMap(Layer.build(bff.layer), (fixtureServices) =>
+    Effect.provideContext(
+      Effect.gen(function* deniedTarget() {
+        yield* coldDocument;
+        expect(yield* load()).toMatchObject({ state: 'forbidden' });
+        expect(yield* load()).toMatchObject({ state: 'forbidden' });
+        yield* networkIdle;
+        expect(reads(bff, 'resolveModuleTarget')).toHaveLength(2);
+        expect(reads(bff, 'shellComposition')).toHaveLength(1);
+      }),
+      fixtureServices,
+    ),
+  );
 });
 
 it.live.each(['tenant', 'target', 'composition'] as const)(
@@ -501,7 +520,7 @@ it.live.each(['tenant', 'target', 'composition'] as const)(
           shell: { reason: 'session_ended', state: 'anonymous' },
           state: 'selection_required',
         });
-      }).pipe(Effect.provide(bff.layer));
+      }).pipe(Effect.provideContext(yield* Layer.build(bff.layer)));
     }),
 );
 
@@ -518,24 +537,29 @@ it.live.each(['anonymous', 'selection_required', 'tenant_authenticated'] as cons
       currentSession: () => Effect.succeed(companylessSession),
       documentContext: () => Effect.succeed({ session: companylessSession }),
     });
-    return Effect.gen(function* companySelectionGate() {
-      yield* coldDocument;
-      const model = yield* load();
-      expect(model.state).toBe('selection_required');
-      yield* networkIdle;
-      expect(reads(bff, 'resolveModuleTarget')).toHaveLength(0);
-      expect(reads(bff, 'shellComposition')).toHaveLength(0);
-      expect(reads(bff, 'demoAccountCapability')).toHaveLength(0);
-      if (state !== 'anonymous') {
-        expect(model.shell).toMatchObject({
-          contextState: state,
-          legalEntities: { items: companies.legalEntities },
-          navigation: { items: [] },
-          state: 'authenticated',
-        });
-        expect(model.shell).not.toHaveProperty('selectedLegalEntityId');
-      }
-    }).pipe(Effect.provide(bff.layer));
+    return Effect.flatMap(Layer.build(bff.layer), (fixtureServices) =>
+      Effect.provideContext(
+        Effect.gen(function* companySelectionGate() {
+          yield* coldDocument;
+          const model = yield* load();
+          expect(model.state).toBe('selection_required');
+          yield* networkIdle;
+          expect(reads(bff, 'resolveModuleTarget')).toHaveLength(0);
+          expect(reads(bff, 'shellComposition')).toHaveLength(0);
+          expect(reads(bff, 'demoAccountCapability')).toHaveLength(0);
+          if (state !== 'anonymous') {
+            expect(model.shell).toMatchObject({
+              contextState: state,
+              legalEntities: { items: companies.legalEntities },
+              navigation: { items: [] },
+              state: 'authenticated',
+            });
+            expect(model.shell).not.toHaveProperty('selectedLegalEntityId');
+          }
+        }),
+        fixtureServices,
+      ),
+    );
   },
 );
 
@@ -562,7 +586,7 @@ it.live('interrupts every pending transport when the caller fiber is interrupted
       yield* Effect.all(pending.map((read) => read.interrupted));
       const exit = yield* Fiber.await(fiber);
       expect(Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)).toBe(true);
-    }).pipe(Effect.provide(bff.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(bff.layer)));
   }),
 );
 
@@ -575,16 +599,15 @@ it.live('interrupts pending browser transports through the router Request.signal
       resolveModuleTarget: () => resolved.read,
       shellComposition: () => composed.read,
     });
-    yield* Effect.gen(function* abortRouterRequest() {
-      const controller = new AbortController();
-      const input = new Request(`${origin}/en/contacts`, { signal: controller.signal });
-      const fiber = yield* Effect.forkChild(
-        Effect.tryPromise(() => loader({ canonicalPath: '/contacts', request: input })).pipe(Effect.exit),
-      );
-      yield* Effect.all([composed.started, resolved.started]);
-      controller.abort();
-      expect(Exit.isFailure(yield* Fiber.join(fiber))).toBe(true);
-      yield* Effect.all([composed.interrupted, resolved.interrupted]);
-    }).pipe(Effect.provide(abortableBrowserNetwork(bff)));
+    yield* Layer.build(abortableBrowserNetwork(bff));
+    const controller = new AbortController();
+    const input = new Request(`${origin}/en/contacts`, { signal: controller.signal });
+    const fiber = yield* Effect.forkChild(
+      Effect.tryPromise(() => loader({ canonicalPath: '/contacts', request: input })).pipe(Effect.exit),
+    );
+    yield* Effect.all([composed.started, resolved.started]);
+    controller.abort();
+    expect(Exit.isFailure(yield* Fiber.join(fiber))).toBe(true);
+    yield* Effect.all([composed.interrupted, resolved.interrupted]);
   }),
 );

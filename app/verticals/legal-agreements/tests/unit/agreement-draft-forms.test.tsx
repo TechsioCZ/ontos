@@ -175,6 +175,7 @@ afterEach(unmountAll);
 describe('period of a draft contract', () => {
   it.live('typing sends nothing; one Save sends the contract as read once, then Close leaves without asking', () =>
     Effect.gen(function* saveOnce() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountPeriod();
       expect(buttons(labels.save)).toHaveLength(1);
@@ -207,11 +208,12 @@ describe('period of a draft contract', () => {
       yield* click(button(close));
       expect(buttons(labels.stay)).toHaveLength(0);
       expect(closed).toEqual(['period']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('someone else changed this contract: the save is refused as a conflict, never resent over it', () =>
     Effect.gen(function* refused() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       answer = Effect.fail(conflictProblem);
       recordsAnswer = recordsAt([{ ...draftContract, subject: 'Jiný předmět' }]);
@@ -222,11 +224,12 @@ describe('period of a draft contract', () => {
       yield* networkIdle;
       expect(sent()).toHaveLength(1);
       expect(buttons(labels.reloadLatest)).toHaveLength(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('another contract changed: the save is resent once against the fresh revision', () =>
     Effect.gen(function* resent() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       answer = Effect.suspend(() => (commands.length === 1 ? Effect.fail(conflictProblem) : Effect.succeed(saved)));
       yield* mountPeriod();
@@ -240,13 +243,14 @@ describe('period of a draft contract', () => {
       yield* click(button(close));
       expect(buttons(labels.stay)).toHaveLength(0);
       expect(closed).toEqual(['period']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });
 
 describe('new contract', () => {
   it.live('renewal opens an independent valid period and sends only the dates the person saves', () =>
     Effect.gen(function* renewalPeriodForm() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const previous: Contract = { ...draftContract, endDate: '2030-01-31', lifecycleState: 'ACTIVE' };
       yield* mountInRoute(
@@ -290,7 +294,7 @@ describe('new contract', () => {
           },
         },
       });
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it('initializes open-ended and leap-day renewals with valid independent dates', () => {
@@ -306,6 +310,7 @@ describe('new contract', () => {
 
   it.live('picking the customer enables the one Save; it creates the contract once and opens it', () =>
     Effect.gen(function* create() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountCreate();
       yield* pick(czech('legal-agreements.demo.customer'), 'party-1');
@@ -323,6 +328,6 @@ describe('new contract', () => {
         expectedRevision: 4,
       });
       expect(created).toEqual([contractRef.resourceId]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

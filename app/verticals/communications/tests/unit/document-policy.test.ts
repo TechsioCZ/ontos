@@ -1,4 +1,4 @@
-import { Effect, Option, Result, Schema } from 'effect';
+import { Layer, Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { MessageTypeIdSchema, RecipientRoleSchema } from '../../src/domain/catalog/vocabulary.ts';
@@ -80,7 +80,9 @@ const assessWith = (
     const owner = documentOwnerDouble();
     owner.assign('doc-1', assetRef('asset-A'));
     configure(owner);
-    const outcome = yield* assessDocumentDisclosure(query(policy, 'ATTACHMENT')).pipe(Effect.provide(owner.layer));
+    const outcome = yield* assessDocumentDisclosure(query(policy, 'ATTACHMENT')).pipe(
+      Effect.provideContext(owner.context),
+    );
     return { asked: owner.asked.length, outcome: summaryOf(outcome) };
   });
 
@@ -115,7 +117,9 @@ describe('A document link is typed, resolved by its owner to the exact Asset V1 
       Effect.gen(function* approvedLink() {
         const owner = documentOwnerDouble();
         owner.assign('doc-1', assetRef('asset-A'));
-        const outcome = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provide(owner.layer));
+        const outcome = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(
+          Effect.provideContext(owner.context),
+        );
         expect(summaryOf(outcome)).toEqual({
           form: 'LINK',
           link: { assetRef: assetRef('asset-A'), revision: 1 },
@@ -132,13 +136,15 @@ describe('A document link is typed, resolved by its owner to the exact Asset V1 
         const owner = documentOwnerDouble();
         owner.assign('doc-1', assetRef('asset-A'));
         const first = yield* linkOf(
-          yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provide(owner.layer)),
+          yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provideContext(owner.context)),
         );
         owner.assign('doc-1', assetRef('asset-B'));
         // the earlier pinned reference is a value Communications stored: nothing repoints it to the new assignment
         expect(first.assetRef).toEqual(assetRef('asset-A'));
         // a NEW message resolves the new assignment: Asset B, revision 1
-        const second = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provide(owner.layer));
+        const second = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(
+          Effect.provideContext(owner.context),
+        );
         expect(summaryOf(second)).toMatchObject({ link: { assetRef: assetRef('asset-B'), revision: 1 } });
       }),
   );
@@ -147,7 +153,9 @@ describe('A document link is typed, resolved by its owner to the exact Asset V1 
     Effect.gen(function* revision() {
       const owner = documentOwnerDouble();
       owner.assign('doc-1', assetRef('asset-A'), { claimedRevision: 2 });
-      const outcome = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provide(owner.layer));
+      const outcome = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(
+        Effect.provideContext(owner.context),
+      );
       expect(summaryOf(outcome)).toEqual({ outcome: 'STOP', proven: true, reason: 'DOCUMENT_REVISION_NOT_CURRENT' });
     }),
   );
@@ -157,15 +165,15 @@ describe('A document link is typed, resolved by its owner to the exact Asset V1 
       const owner = documentOwnerDouble();
       owner.assign('doc-1', assetRef('asset-A'));
       owner.setOutage(true);
-      const held = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provide(owner.layer));
+      const held = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provideContext(owner.context));
       expect(summaryOf(held)).toEqual({ outcome: 'STOP', proven: false, reason: 'DOCUMENT_OWNER_UNAVAILABLE' });
       owner.setOutage(false);
       owner.assign('doc-1', assetRef('asset-A'), { media: 'UNAVAILABLE' });
-      const media = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provide(owner.layer));
+      const media = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provideContext(owner.context));
       expect(summaryOf(media)).toEqual({ outcome: 'STOP', proven: false, reason: 'DOCUMENT_MEDIA_UNAVAILABLE' });
       // the production composition has no Core Media V1 yet: it is the explicit unavailable form, never a silent allow
       const production = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(
-        Effect.provide(unavailableDocumentLinkOwnerLayer),
+        Effect.provideContext(yield* Layer.build(unavailableDocumentLinkOwnerLayer)),
       );
       expect(summaryOf(production)).toMatchObject({ outcome: 'STOP', reason: 'DOCUMENT_OWNER_UNAVAILABLE' });
     }),
@@ -177,7 +185,7 @@ describe('A document link is typed, resolved by its owner to the exact Asset V1 
       owner.assign('doc-1', assetRef('asset-A'));
       const outcomes = yield* Effect.forEach(
         ['LINK', 'ATTACHMENT'] as const,
-        (form) => assessDocumentDisclosure(query(noPolicy, form)).pipe(Effect.provide(owner.layer)),
+        (form) => assessDocumentDisclosure(query(noPolicy, form)).pipe(Effect.provideContext(owner.context)),
         { concurrency: 1 },
       );
       expect(outcomes.map((outcome) => summaryOf(outcome).outcome)).toEqual(['STOP', 'STOP']);
@@ -222,7 +230,7 @@ describe('An attachment is an irreversible disclosure and needs every approval (
       owner.assign('doc-1', assetRef('asset-A'));
       const ask = () =>
         assessDocumentDisclosure(query(withAttachment, 'ATTACHMENT')).pipe(
-          Effect.provide(owner.layer),
+          Effect.provideContext(owner.context),
           Effect.map(summaryOf),
         );
       expect((yield* ask()).outcome).toBe('DISCLOSE');
@@ -239,7 +247,7 @@ describe('An attachment is an irreversible disclosure and needs every approval (
         const owner = documentOwnerDouble();
         owner.assign('doc-1', assetRef('asset-A'));
         const { linkSlot: _none, ...withoutSlot } = query(linkOnly, 'LINK');
-        const outcome = yield* assessDocumentDisclosure(withoutSlot).pipe(Effect.provide(owner.layer));
+        const outcome = yield* assessDocumentDisclosure(withoutSlot).pipe(Effect.provideContext(owner.context));
         expect(summaryOf(outcome)).toEqual({ outcome: 'STOP', proven: true, reason: 'DOCUMENT_FORM_UNSUPPORTED' });
         expect(owner.asked).toEqual([]);
       }),
@@ -262,7 +270,7 @@ describe('An attachment is an irreversible disclosure and needs every approval (
             const owner = documentOwnerDouble();
             owner.assign('doc-1', assetRef('asset-A'), { link });
             return summaryOf(
-              yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provide(owner.layer)),
+              yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provideContext(owner.context)),
             );
           }),
         { concurrency: 1 },
@@ -280,14 +288,14 @@ describe('An attachment is an irreversible disclosure and needs every approval (
         const owner = documentOwnerDouble();
         owner.assign('doc-1', assetRef('asset-A'));
         const delivered = yield* assessDocumentDisclosure(query(withAttachment, 'ATTACHMENT')).pipe(
-          Effect.provide(owner.layer),
+          Effect.provideContext(owner.context),
         );
         const record = yield* linkOf(delivered);
         const pinned = JSON.stringify(record);
         // the owner forbids the disclosure afterwards: a NEW evaluation stops, the delivered record is not touched
         owner.assign('doc-1', assetRef('asset-A'), { disclosure: 'FORBIDDEN' });
         const later = yield* assessDocumentDisclosure(query(withAttachment, 'ATTACHMENT')).pipe(
-          Effect.provide(owner.layer),
+          Effect.provideContext(owner.context),
         );
         expect(summaryOf(later)).toMatchObject({ outcome: 'STOP', reason: 'DOCUMENT_OWNER_FORBIDDEN' });
         expect(JSON.stringify(record)).toBe(pinned);
@@ -310,7 +318,7 @@ const stopOf = (
     owner.assign('doc-1', assetRef('asset-A'));
     configure(owner);
     const outcome = yield* assessDocumentDisclosure(query(withAttachment, form, overrides)).pipe(
-      Effect.provide(owner.layer),
+      Effect.provideContext(owner.context),
     );
     return { asked: owner.asked.length, outcome: summaryOf(outcome) };
   });
@@ -359,7 +367,9 @@ describe('The per-type policy is enforced end to end against what is disclosed (
           Effect.gen(function* one() {
             const owner = documentOwnerDouble();
             owner.assign('doc-1', ref);
-            const outcome = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(Effect.provide(owner.layer));
+            const outcome = yield* assessDocumentDisclosure(query(linkOnly, 'LINK')).pipe(
+              Effect.provideContext(owner.context),
+            );
             return summaryOf(outcome);
           }),
         { concurrency: 1 },

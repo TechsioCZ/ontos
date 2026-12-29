@@ -48,11 +48,11 @@ it.effect('preserves a separate recipient through native command decoding, place
   Effect.gen(function* preservesStorefrontRecipient() {
     const placed = yield* evolveMerchandiseState(
       state,
-      Schema.decodeUnknownSync(MerchandiseCommandSchema)(command),
+      yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)(command),
       input,
     );
     expect(placed.storefrontOrder?.outcome).toBe('PLACED');
-    const order = Schema.decodeUnknownSync(Schema.toType(OrderSchema))(placed.state.orders[0]);
+    const order = yield* Schema.decodeUnknownEffect(Schema.toType(OrderSchema))(placed.state.orders[0]);
     const expected = {
       billingAddress: command.billingAddress,
       contact,
@@ -67,7 +67,7 @@ it.effect('preserves a separate recipient through native command decoding, place
 
     const changed = yield* evolveMerchandiseState(
       placed.state,
-      Schema.decodeUnknownSync(MerchandiseCommandSchema)({
+      yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)({
         ...command,
         billingAddress: { ...command.billingAddress, street: 'Changed billing' },
         deliveryRecipient: { ...recipient, firstName: 'Changed' },
@@ -77,7 +77,7 @@ it.effect('preserves a separate recipient through native command decoding, place
     expect(Schema.is(MerchandiseLifecycleConflict)(changed)).toBe(true);
     const replayed = yield* evolveMerchandiseState(
       placed.state,
-      Schema.decodeUnknownSync(MerchandiseCommandSchema)(command),
+      yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)(command),
       input,
     );
     expect(replayed.storefrontOrder?.outcome).toBe('REPLAYED');
@@ -86,7 +86,7 @@ it.effect('preserves a separate recipient through native command decoding, place
 
     const edited = yield* evolveMerchandiseState(
       placed.state,
-      Schema.decodeUnknownSync(MerchandiseCommandSchema)({
+      yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)({
         _tag: 'EditOrder',
         deliveryAddress: { city: 'Praha', country: 'CZ', postalCode: '11000', street: 'Dodací 3' },
         id: order.id,

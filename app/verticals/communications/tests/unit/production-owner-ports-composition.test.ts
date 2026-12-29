@@ -2,8 +2,8 @@ import { CommunicationRecipientPrivacySchema } from '@app/communications-contrac
 import type { CommunicationRecipientPrivacy } from '@app/communications-contracts/communication-request';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Option, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Layer, Effect, Option, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
 
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
 import { CommunicationOutcome } from '../../src/domain/catalog/decision.ts';
@@ -144,20 +144,20 @@ const decide = (type: TransactionalMessageType, references?: SourceReferences) =
       resend: makeInMemoryResendPort().port,
       templates: templates.port,
     }).pipe(
-      Effect.provide(communicationsOwnerPortsOver({ portalAuth, privacy })),
+      Effect.provideContext(yield* Layer.build(communicationsOwnerPortsOver({ portalAuth, privacy }))),
       underOwnerCall(ownerCall),
       // exactly as the intake Action runs the decision: one reading about the recipient the request names
       withSoleRecipientReading(request.originalRecipients),
     );
     return { authAsked, plan, privacyAsked };
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  });
 
-describe('An ACTIVE type is decided by the real production owner ports (T1-01)', () => {
+it.layer(NodeCrypto.layer)('An ACTIVE type is decided by the real production owner ports (T1-01)', (suite) => {
   it('the production catalog registers the three Portal Auth types as ACTIVE, so this guard has types to prove', () => {
     expect(activeTypes.map(({ sourceOwner }) => sourceOwner)).toEqual([AUTH, AUTH, AUTH]);
   });
 
-  it.effect.each(activeTypes.map((type) => [type.typeId, type] as const))(
+  suite.effect.each(activeTypes.map((type) => [type.typeId, type] as const))(
     '%s is decided, never left undecided for want of an owner adapter, and stops at the unresolved Privacy context',
     ([, type]) =>
       Effect.gen(function* decidedByProduction() {
@@ -181,11 +181,11 @@ describe('An ACTIVE type is decided by the real production owner ports (T1-01)',
       }),
   );
 
-  it.effect.each(activeTypes.map((type) => [type.typeId, type] as const))(
+  suite.effect.each(activeTypes.map((type) => [type.typeId, type] as const))(
     '%s is asked of Privacy and reaches the handoff stop from the references the source published (#1752)',
     ([, type]) =>
       Effect.gen(function* decidedUpToHandoff() {
-        const published = Schema.decodeSync(CommunicationRecipientPrivacySchema)({
+        const published = yield* Schema.decodeEffect(CommunicationRecipientPrivacySchema)({
           intendedUse: { ref: 'fictional-policy:auth', version: 'fictional-r1' },
           subject: { bindingRef: BINDING, kind: 'PRIVACY_BINDING' },
         });

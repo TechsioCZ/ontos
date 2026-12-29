@@ -64,15 +64,14 @@ import {
   PRIVACY_DISPATCH_GATEWAY_ASSERTION_VERSION,
   privacyDispatchConsumers,
 } from '@app/shared-contracts';
-import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
+import { NodeHttpServer } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
 import { ConfigProvider, Context, DateTime, Deferred, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import type { Exit } from 'effect';
 import { FetchHttpClient, HttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
-import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type { CryptoKey, JWK, JWTPayload } from 'jose';
 
@@ -107,7 +106,7 @@ import { EffectiveLanguagePolicySchema, SetLanguagePolicyResultSchema } from '..
 import type { MessageHistoryListRequestFieldsSchema } from '../../shared/message-history-read.ts';
 import { MessageHistoryListResultSchema } from '../../shared/message-history-read.ts';
 import { decided, intakeWorld } from '../support/intake-world.ts';
-import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
+import { makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 import { ultramodernApiMarker, ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
 import { communicationRequests, messageIntents, providerObservations } from '../../src/database/schema.ts';
 import { executeIngestProviderObservationWithAuthorization } from '../../src/api/ingest-provider-observation-action-client.ts';
@@ -380,210 +379,214 @@ const staffSender =
       Effect.flatMap((token) => post(runtime, token, path, body, idempotent)),
     );
 
-const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer);
-
-describe('Communications production HTTP with the real authorization engine (SpiceDB) and native PostgreSQL', () => {
-  it.live(
-    'allows, denies, revokes and isolates Tenant language policy and history through real SpiceDB decisions',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* realEngine() {
-          const { core, document, snapshot } = yield* publishComposition();
-          const { revision } = snapshot.composition;
-          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-          const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
-            const fixture = yield* makeLiveOperationFixture({
-              access: 'allowed',
-              additionalLegalEntity: 'same-tenant',
-              authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-              compositionRevision: revision,
-              runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'Communications production HTTP with the real authorization engine (SpiceDB) and native PostgreSQL',
+  (suite) => {
+    suite.effect(
+      'allows, denies, revokes and isolates Tenant language policy and history through real SpiceDB decisions',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* realEngine() {
+            const { core, document, snapshot } = yield* publishComposition();
+            const { revision } = snapshot.composition;
+            const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+            const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
+              const fixture = yield* makeLiveOperationFixture({
+                access: 'allowed',
+                additionalLegalEntity: 'same-tenant',
+                authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+                compositionRevision: revision,
+                runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+              });
+              yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+              yield* activateCommunications(core, fixture.tenantId);
+              return fixture;
             });
-            yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
-            yield* activateCommunications(core, fixture.tenantId);
-            return fixture;
-          });
-          const tenant = yield* fixtureOf();
-          const foreign = yield* fixtureOf();
-          const target = yield* environmentTestAccessTarget;
-          // The manager holds read + list in every scope of its own Tenant; the foreign manager holds everything in
-          // the foreign Tenant only; the reader is a member without any Communications capability.
-          yield* grantTestTenantRoleAccess({
-            ...target,
-            holders: [
-              { capabilityKeys: [LANGUAGE_READ, HISTORY_LIST], principalId: tenant.manager.principalId },
-              { capabilityKeys: ['party.registry.party.read'], principalId: tenant.reader.principalId },
-            ],
-            legalEntityIds: [tenant.legalEntityId],
-            tenantId: tenant.tenantId,
-          });
-          yield* grantTestTenantRoleAccess({
-            ...target,
-            holders: [
-              {
-                capabilityKeys: [LANGUAGE_READ, LANGUAGE_SET, HISTORY_LIST],
-                principalId: foreign.manager.principalId,
-              },
-            ],
-            legalEntityIds: [foreign.legalEntityId],
-            tenantId: foreign.tenantId,
-          });
-          // The second company of the Tenant: the manager is a genuine member there too, and the reader holds the
-          // history list in the companies only (never in the Tenant context).
-          const secondary = yield* Effect.fromOption(Option.fromUndefinedOr(tenant.secondaryLegalEntity));
-          yield* grantTestTenantRoleAccess({
-            ...target,
-            assignmentScope: 'companies',
-            holders: [
-              { capabilityKeys: ['party.registry.party.read'], principalId: tenant.manager.principalId },
-              { capabilityKeys: [HISTORY_LIST], principalId: tenant.reader.principalId },
-            ],
-            legalEntityIds: [tenant.legalEntityId, secondary.legalEntityId],
-            tenantId: tenant.tenantId,
-          });
-          // Real history rows of this Tenant, decided through the owner's intake on native PostgreSQL: one of each
-          // company and one of the Tenant itself. Only a Tenant or Legal Entity scope, so no source visibility applies.
-          const world = yield* intakeWorld(yield* makeRuntimeDatabase(), { tenantId: tenant.tenantId });
-          const submitIn = (occurrenceId: string, legalEntityId?: string) =>
-            world.runner
-              .submit(
-                tenant.tenantId,
-                communicationRequest(
-                  legalEntityId === undefined
-                    ? { bindings: [originalRecipient('customer-1')], occurrenceId, tenantId: tenant.tenantId }
-                    : {
-                        bindings: [originalRecipient('customer-1')],
-                        legalEntityId,
-                        occurrenceId,
-                        tenantId: tenant.tenantId,
-                      },
-                ),
-                '00000000-0000-4000-8000-0000000000a9',
-                'fixture.source',
-                legalEntityId,
-              )
-              .pipe(Effect.map(decided));
-          yield* submitIn('production-http-company-one', tenant.legalEntityId);
-          yield* submitIn('production-http-company-two', secondary.legalEntityId);
-          yield* submitIn('production-http-tenant');
-          const gateway = yield* makeGateway();
-          const runtime = yield* mountRuntime(gateway, document);
-          const send = staffSender(gateway, revision, runtime);
-          // The fixture's principals carry no company selection: a request in the Tenant context.
-          const { manager, reader } = tenant;
+            const tenant = yield* fixtureOf();
+            const foreign = yield* fixtureOf();
+            const target = yield* environmentTestAccessTarget;
+            // The manager holds read + list in every scope of its own Tenant; the foreign manager holds everything in
+            // the foreign Tenant only; the reader is a member without any Communications capability.
+            yield* grantTestTenantRoleAccess({
+              ...target,
+              holders: [
+                { capabilityKeys: [LANGUAGE_READ, HISTORY_LIST], principalId: tenant.manager.principalId },
+                { capabilityKeys: ['party.registry.party.read'], principalId: tenant.reader.principalId },
+              ],
+              legalEntityIds: [tenant.legalEntityId],
+              tenantId: tenant.tenantId,
+            });
+            yield* grantTestTenantRoleAccess({
+              ...target,
+              holders: [
+                {
+                  capabilityKeys: [LANGUAGE_READ, LANGUAGE_SET, HISTORY_LIST],
+                  principalId: foreign.manager.principalId,
+                },
+              ],
+              legalEntityIds: [foreign.legalEntityId],
+              tenantId: foreign.tenantId,
+            });
+            // The second company of the Tenant: the manager is a genuine member there too, and the reader holds the
+            // history list in the companies only (never in the Tenant context).
+            const secondary = yield* Effect.fromOption(Option.fromUndefinedOr(tenant.secondaryLegalEntity));
+            yield* grantTestTenantRoleAccess({
+              ...target,
+              assignmentScope: 'companies',
+              holders: [
+                { capabilityKeys: ['party.registry.party.read'], principalId: tenant.manager.principalId },
+                { capabilityKeys: [HISTORY_LIST], principalId: tenant.reader.principalId },
+              ],
+              legalEntityIds: [tenant.legalEntityId, secondary.legalEntityId],
+              tenantId: tenant.tenantId,
+            });
+            // Real history rows of this Tenant, decided through the owner's intake on native PostgreSQL: one of each
+            // company and one of the Tenant itself. Only a Tenant or Legal Entity scope, so no source visibility applies.
+            const world = yield* intakeWorld(yield* makeRuntimeDatabase(), { tenantId: tenant.tenantId });
+            const submitIn = (occurrenceId: string, legalEntityId?: string) =>
+              world.runner
+                .submit(
+                  tenant.tenantId,
+                  communicationRequest(
+                    legalEntityId === undefined
+                      ? { bindings: [originalRecipient('customer-1')], occurrenceId, tenantId: tenant.tenantId }
+                      : {
+                          bindings: [originalRecipient('customer-1')],
+                          legalEntityId,
+                          occurrenceId,
+                          tenantId: tenant.tenantId,
+                        },
+                  ),
+                  '00000000-0000-4000-8000-0000000000a9',
+                  'fixture.source',
+                  legalEntityId,
+                )
+                .pipe(Effect.map(decided));
+            yield* submitIn('production-http-company-one', tenant.legalEntityId);
+            yield* submitIn('production-http-company-two', secondary.legalEntityId);
+            yield* submitIn('production-http-tenant');
+            const gateway = yield* makeGateway();
+            const runtime = yield* mountRuntime(gateway, document);
+            const send = staffSender(gateway, revision, runtime);
+            // The fixture's principals carry no company selection: a request in the Tenant context.
+            const { manager, reader } = tenant;
 
-          // ALLOWED: the real gate grants the Read the manager's role carries
-          const read = yield* send(manager, '/reads/language-policy', {});
-          expect(read.status, JSON.stringify(read.body)).toBe(200);
-          expect(Schema.decodeUnknownSync(EffectiveLanguagePolicySchema)(read.body).mode).toBe('B');
+            // ALLOWED: the real gate grants the Read the manager's role carries
+            const read = yield* send(manager, '/reads/language-policy', {});
+            expect(read.status, JSON.stringify(read.body)).toBe(200);
+            expect((yield* Schema.decodeUnknownEffect(EffectiveLanguagePolicySchema)(read.body)).mode).toBe('B');
 
-          // DENIED: the role does not carry `set`, so the real gate refuses the Action and nothing is written
-          const deniedSet = yield* send(manager, '/communications/actions/set-language-policy', { mode: 'A' }, true);
-          expect(deniedSet.status, JSON.stringify(deniedSet.body)).toBe(403);
-          // a member of the Tenant without any Communications capability cannot even read
-          const readerRead = yield* send(reader, '/reads/language-policy', {});
-          expect(readerRead.status, JSON.stringify(readerRead.body)).toBe(403);
+            // DENIED: the role does not carry `set`, so the real gate refuses the Action and nothing is written
+            const deniedSet = yield* send(manager, '/communications/actions/set-language-policy', { mode: 'A' }, true);
+            expect(deniedSet.status, JSON.stringify(deniedSet.body)).toBe(403);
+            // a member of the Tenant without any Communications capability cannot even read
+            const readerRead = yield* send(reader, '/reads/language-policy', {});
+            expect(readerRead.status, JSON.stringify(readerRead.body)).toBe(403);
 
-          // GRANTED THEN REVOKED: a role of exactly `set`, assigned through Core's people store and projected into
-          // SpiceDB, admits the Action; ending the assignment makes the very next request fail, with no cache.
-          const roles = yield* makeTestTenantRoleAccess({
-            ...target,
-            legalEntityIds: [tenant.legalEntityId],
-            principalId: tenant.manager.principalId,
-            tenantId: tenant.tenantId,
-          });
-          const setter = yield* roles.capabilityRole([LANGUAGE_SET]);
-          yield* setter.grant();
-          const granted = yield* send(manager, '/communications/actions/set-language-policy', { mode: 'A' }, true);
-          expect(granted.status, JSON.stringify(granted.body)).toBe(200);
-          const result = Schema.decodeUnknownSync(SetLanguagePolicyResultSchema)(granted.body);
-          expect(result.changed).toBe(true);
-          expect(result.effective.mode).toBe('A');
-          yield* setter.revoke();
-          const revoked = yield* send(manager, '/communications/actions/set-language-policy', { mode: 'B' }, true);
-          expect(revoked.status, JSON.stringify(revoked.body)).toBe(403);
-          const afterRevoke = yield* send(manager, '/reads/language-policy', {});
-          expect(Schema.decodeUnknownSync(EffectiveLanguagePolicySchema)(afterRevoke.body).mode).toBe('A');
+            // GRANTED THEN REVOKED: a role of exactly `set`, assigned through Core's people store and projected into
+            // SpiceDB, admits the Action; ending the assignment makes the very next request fail, with no cache.
+            const roles = yield* makeTestTenantRoleAccess({
+              ...target,
+              legalEntityIds: [tenant.legalEntityId],
+              principalId: tenant.manager.principalId,
+              tenantId: tenant.tenantId,
+            });
+            const setter = yield* roles.capabilityRole([LANGUAGE_SET]);
+            yield* setter.grant();
+            const granted = yield* send(manager, '/communications/actions/set-language-policy', { mode: 'A' }, true);
+            expect(granted.status, JSON.stringify(granted.body)).toBe(200);
+            const result = yield* Schema.decodeUnknownEffect(SetLanguagePolicyResultSchema)(granted.body);
+            expect(result.changed).toBe(true);
+            expect(result.effective.mode).toBe('A');
+            yield* setter.revoke();
+            const revoked = yield* send(manager, '/communications/actions/set-language-policy', { mode: 'B' }, true);
+            expect(revoked.status, JSON.stringify(revoked.body)).toBe(403);
+            const afterRevoke = yield* send(manager, '/reads/language-policy', {});
+            expect((yield* Schema.decodeUnknownEffect(EffectiveLanguagePolicySchema)(afterRevoke.body)).mode).toBe('A');
 
-          // CROSS-TENANT: the foreign Tenant's choice is its own; it neither sees nor changes this Tenant's mode
-          const { manager: foreignManager } = foreign;
-          const foreignRead = yield* send(foreignManager, '/reads/language-policy', {});
-          expect(foreignRead.status, JSON.stringify(foreignRead.body)).toBe(200);
-          expect(Schema.decodeUnknownSync(EffectiveLanguagePolicySchema)(foreignRead.body).mode).toBe('B');
-          // an assertion that claims the foreign manager in THIS Tenant names a principal Core does not know there
-          const forgedTenant = yield* send(
-            { ...foreignManager, tenantId: tenant.tenantId },
-            '/reads/language-policy',
-            {},
-          );
-          expect([401, 403]).toContain(forgedTenant.status);
-
-          // EXACT LEGAL ENTITY SCOPE: one Tenant-wide grant, three selections, three disjoint histories. The selection is
-          // Core's trusted context (never a request field) and the owner query matches it exactly, never widening.
-          const occurrencesIn = Effect.fnUntraced(function* occurrencesIn(principal: Principal) {
-            const reply = yield* send(principal, '/reads/message-history-list', {});
-            expect(reply.status, JSON.stringify(reply.body)).toBe(200);
-            return Schema.decodeUnknownSync(MessageHistoryListResultSchema)(reply.body).items.map(
-              (item) => item.source.occurrence.occurrenceId,
+            // CROSS-TENANT: the foreign Tenant's choice is its own; it neither sees nor changes this Tenant's mode
+            const { manager: foreignManager } = foreign;
+            const foreignRead = yield* send(foreignManager, '/reads/language-policy', {});
+            expect(foreignRead.status, JSON.stringify(foreignRead.body)).toBe(200);
+            expect((yield* Schema.decodeUnknownEffect(EffectiveLanguagePolicySchema)(foreignRead.body)).mode).toBe('B');
+            // an assertion that claims the foreign manager in THIS Tenant names a principal Core does not know there
+            const forgedTenant = yield* send(
+              { ...foreignManager, tenantId: tenant.tenantId },
+              '/reads/language-policy',
+              {},
             );
-          });
-          expect(yield* occurrencesIn({ ...manager, legalEntityId: tenant.legalEntityId })).toEqual([
-            'production-http-company-one',
-          ]);
-          expect(yield* occurrencesIn(secondary.manager)).toEqual(['production-http-company-two']);
-          expect(yield* occurrencesIn(manager)).toEqual(['production-http-tenant']);
-          // the foreign Tenant, holding the same capability, sees none of them
-          expect(yield* occurrencesIn(foreignManager)).toEqual([]);
-          // A role held only in the companies does not grant this Read: Core decides it in the Tenant context.
-          const companyOnly = yield* send(
-            { ...reader, legalEntityId: tenant.legalEntityId },
-            '/reads/message-history-list',
-            {},
-          );
-          expect(companyOnly.status, JSON.stringify(companyOnly.body)).toBe(403);
+            expect([401, 403]).toContain(forgedTenant.status);
 
-          // Every allow and deny above is a decision the real engine recorded, with its reason, in this Tenant only.
-          const decisions = yield* core.transaction((transaction) =>
-            transaction.execute<{
-              readonly actor: string;
-              readonly capability: string;
-              readonly outcome: string;
-              readonly scope: string;
-            }>(
-              sql`select l.actor_principal_id::text as actor, l.capability_key as capability, l.outcome,
+            // EXACT LEGAL ENTITY SCOPE: one Tenant-wide grant, three selections, three disjoint histories. The selection is
+            // Core's trusted context (never a request field) and the owner query matches it exactly, never widening.
+            const occurrencesIn = Effect.fnUntraced(function* occurrencesIn(principal: Principal) {
+              const reply = yield* send(principal, '/reads/message-history-list', {});
+              expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+              return (yield* Schema.decodeUnknownEffect(MessageHistoryListResultSchema)(reply.body)).items.map(
+                (item) => item.source.occurrence.occurrenceId,
+              );
+            });
+            expect(yield* occurrencesIn({ ...manager, legalEntityId: tenant.legalEntityId })).toEqual([
+              'production-http-company-one',
+            ]);
+            expect(yield* occurrencesIn(secondary.manager)).toEqual(['production-http-company-two']);
+            expect(yield* occurrencesIn(manager)).toEqual(['production-http-tenant']);
+            // the foreign Tenant, holding the same capability, sees none of them
+            expect(yield* occurrencesIn(foreignManager)).toEqual([]);
+            // A role held only in the companies does not grant this Read: Core decides it in the Tenant context.
+            const companyOnly = yield* send(
+              { ...reader, legalEntityId: tenant.legalEntityId },
+              '/reads/message-history-list',
+              {},
+            );
+            expect(companyOnly.status, JSON.stringify(companyOnly.body)).toBe(403);
+
+            // Every allow and deny above is a decision the real engine recorded, with its reason, in this Tenant only.
+            const decisions = yield* core.transaction((transaction) =>
+              transaction.execute<{
+                readonly actor: string;
+                readonly capability: string;
+                readonly outcome: string;
+                readonly scope: string;
+              }>(
+                sql`select l.actor_principal_id::text as actor, l.capability_key as capability, l.outcome,
                          coalesce(s.legal_entity_id::text, 'tenant') as scope
                     from core.access_decision_logs l
                     join core.access_scopes s on s.tenant_id = l.tenant_id and s.scope_id = l.scope_id
                    where l.tenant_id = ${tenant.tenantId}::uuid and l.capability_key like 'communications.core.%'
                    order by l.decided_at, l.decision_log_id`,
-              'objects',
-            ),
-          );
-          const seen = (actor: string, capability: string, outcome: string, scope = 'tenant') =>
-            decisions.some(
-              (row) =>
-                row.actor === actor && row.capability === capability && row.outcome === outcome && row.scope === scope,
+                'objects',
+              ),
             );
-          const { principalId: managerId } = manager;
-          expect(seen(managerId, LANGUAGE_READ, 'ALLOWED')).toBe(true);
-          expect(seen(tenant.reader.principalId, LANGUAGE_READ, 'DENIED')).toBe(true);
-          expect(
-            decisions
-              .filter((row) => row.capability === LANGUAGE_SET && row.actor === managerId)
-              .map(({ outcome }) => outcome)
-              .filter((outcome, index, all) => index === 0 || all[index - 1] !== outcome),
-          ).toEqual(['DENIED', 'ALLOWED', 'DENIED']);
-          expect(seen(managerId, HISTORY_LIST, 'ALLOWED')).toBe(true);
-          expect(seen(tenant.reader.principalId, HISTORY_LIST, 'DENIED')).toBe(true);
-          // the recipient mask is a separate capability the role does not carry, decided separately
-          expect(seen(managerId, 'communications.core.message-history-recipient-mask.list', 'DENIED')).toBe(true);
-          // the foreign Tenant's decisions are not this Tenant's
-          expect(decisions.some((row) => row.actor === foreign.manager.principalId)).toBe(false);
-        }),
-      ).pipe(Effect.provide(services)),
-    120_000,
-  );
-});
+            const seen = (actor: string, capability: string, outcome: string, scope = 'tenant') =>
+              decisions.some(
+                (row) =>
+                  row.actor === actor &&
+                  row.capability === capability &&
+                  row.outcome === outcome &&
+                  row.scope === scope,
+              );
+            const { principalId: managerId } = manager;
+            expect(seen(managerId, LANGUAGE_READ, 'ALLOWED')).toBe(true);
+            expect(seen(tenant.reader.principalId, LANGUAGE_READ, 'DENIED')).toBe(true);
+            expect(
+              decisions
+                .filter((row) => row.capability === LANGUAGE_SET && row.actor === managerId)
+                .map(({ outcome }) => outcome)
+                .filter((outcome, index, all) => index === 0 || all[index - 1] !== outcome),
+            ).toEqual(['DENIED', 'ALLOWED', 'DENIED']);
+            expect(seen(managerId, HISTORY_LIST, 'ALLOWED')).toBe(true);
+            expect(seen(tenant.reader.principalId, HISTORY_LIST, 'DENIED')).toBe(true);
+            // the recipient mask is a separate capability the role does not carry, decided separately
+            expect(seen(managerId, 'communications.core.message-history-recipient-mask.list', 'DENIED')).toBe(true);
+            // the foreign Tenant's decisions are not this Tenant's
+            expect(decisions.some((row) => row.actor === foreign.manager.principalId)).toBe(false);
+          }),
+        ),
+      120_000,
+    );
+  },
+);
 
 const TEMPLATE = (operation: 'activate' | 'deactivate' | 'invalidate' | 'prepare') =>
   `communications.core.template-revision.${operation}`;
@@ -851,7 +854,7 @@ const recordNativeDispatch = Effect.fnUntraced(function* recordNativeDispatch(in
   const dispatchInvocationId = randomUUID();
   const domainEventId = randomUUID();
   const messageId = randomUUID();
-  const payload = Schema.encodeSync(PrivacyMeasureDispatchedSchema)({ handoff });
+  const payload = yield* Schema.encodeEffect(PrivacyMeasureDispatchedSchema)({ handoff });
   const payloadJson = JSON.stringify(payload);
   yield* core.transaction((transaction) =>
     Effect.gen(function* insertDispatch() {
@@ -901,757 +904,762 @@ const recordNativeDispatch = Effect.fnUntraced(function* recordNativeDispatch(in
   } satisfies NativeDispatch;
 });
 
-describe('Communications templates, Privacy owner Reads and the owner evidence loop with the real authorization engine', () => {
-  it.live(
-    'allows, denies, revokes and isolates every remaining operation and pushes a later human confirmation to Privacy',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* remainingOperations() {
-          const { core, document, snapshot } = yield* publishComposition();
-          const { revision } = snapshot.composition;
-          const privacyDeployment = Option.getOrThrow(
-            Option.fromNullishOr(snapshot.composition.modules.find((module) => module.deployment.appId === 'privacy')),
-          ).deployment;
-          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-          const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
-            const fixture = yield* makeLiveOperationFixture({
-              access: 'allowed',
-              authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-              compositionRevision: revision,
-              runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
-            });
-            yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
-            yield* activateCommunications(core, fixture.tenantId);
-            return fixture;
-          });
-          const tenant = yield* fixtureOf();
-          const foreign = yield* fixtureOf();
-          const target = yield* environmentTestAccessTarget;
-          // The manager holds every remaining Communications capability Tenant-wide; the reader holds none of them;
-          // the foreign manager holds them all in the foreign Tenant only.
-          for (const scope of [tenant, foreign]) {
-            yield* grantTestTenantRoleAccess({
-              ...target,
-              holders: [
-                {
-                  capabilityKeys: [...TEMPLATE_CAPABILITIES, ...PRIVACY_CAPABILITIES],
-                  principalId: scope.manager.principalId,
-                },
-                { capabilityKeys: ['party.registry.party.read'], principalId: scope.reader.principalId },
-              ],
-              legalEntityIds: [scope.legalEntityId],
-              tenantId: scope.tenantId,
-            });
-          }
-          const gateway = yield* makeGateway();
-          const runtime = yield* mountRuntime(gateway, document);
-          const send = staffSender(gateway, revision, runtime);
-          // Privacy asks for its verified requester: the delegated form with Privacy as the calling module.
-          const privacyActor = {
-            appId: 'privacy',
-            buildMarker: privacyDeployment.buildMarker,
-            principalId: randomUUID(),
-          };
-          const askAsPrivacy = (principal: Principal, path: string, body: RequestBody) =>
-            assertionFor(gateway, revision, principal, privacyActor).pipe(
-              Effect.flatMap((token) => post(runtime, token, path, body, false)),
-            );
-          const { manager, reader } = tenant;
-          const { manager: foreignManager } = foreign;
-          const roles = yield* makeTestTenantRoleAccess({
-            ...target,
-            legalEntityIds: [tenant.legalEntityId],
-            principalId: reader.principalId,
-            tenantId: tenant.tenantId,
-          });
+const remainingOperationsScenario = Effect.scoped(
+  Effect.gen(function* remainingOperations() {
+    const { core, document, snapshot } = yield* publishComposition();
+    const { revision } = snapshot.composition;
+    const privacyDeployment = Option.getOrThrow(
+      Option.fromNullishOr(snapshot.composition.modules.find((module) => module.deployment.appId === 'privacy')),
+    ).deployment;
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
+      const fixture = yield* makeLiveOperationFixture({
+        access: 'allowed',
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        compositionRevision: revision,
+        runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+      });
+      yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+      yield* activateCommunications(core, fixture.tenantId);
+      return fixture;
+    });
+    const tenant = yield* fixtureOf();
+    const foreign = yield* fixtureOf();
+    const target = yield* environmentTestAccessTarget;
+    // The manager holds every remaining Communications capability Tenant-wide; the reader holds none of them;
+    // the foreign manager holds them all in the foreign Tenant only.
+    for (const scope of [tenant, foreign]) {
+      yield* grantTestTenantRoleAccess({
+        ...target,
+        holders: [
+          {
+            capabilityKeys: [...TEMPLATE_CAPABILITIES, ...PRIVACY_CAPABILITIES],
+            principalId: scope.manager.principalId,
+          },
+          { capabilityKeys: ['party.registry.party.read'], principalId: scope.reader.principalId },
+        ],
+        legalEntityIds: [scope.legalEntityId],
+        tenantId: scope.tenantId,
+      });
+    }
+    const gateway = yield* makeGateway();
+    const runtime = yield* mountRuntime(gateway, document);
+    const send = staffSender(gateway, revision, runtime);
+    // Privacy asks for its verified requester: the delegated form with Privacy as the calling module.
+    const privacyActor = {
+      appId: 'privacy',
+      buildMarker: privacyDeployment.buildMarker,
+      principalId: randomUUID(),
+    };
+    const askAsPrivacy = (principal: Principal, path: string, body: RequestBody) =>
+      assertionFor(gateway, revision, principal, privacyActor).pipe(
+        Effect.flatMap((token) => post(runtime, token, path, body, false)),
+      );
+    const { manager, reader } = tenant;
+    const { manager: foreignManager } = foreign;
+    const roles = yield* makeTestTenantRoleAccess({
+      ...target,
+      legalEntityIds: [tenant.legalEntityId],
+      principalId: reader.principalId,
+      tenantId: tenant.tenantId,
+    });
 
-          // ---- Template revisions: prepare, activate, deactivate, invalidate ----
-          const templateAction = (
-            principal: Principal,
-            operation: 'activate' | 'deactivate' | 'invalidate',
-            revisionId: string,
-          ) =>
-            send(
-              principal,
-              `/communications/actions/${operation}-template-revision`,
-              { reason: `Fictional ${operation} for the authorization tests`, revisionId },
-              true,
-            );
-          const prepare = (principal: Principal, messageType: string) =>
-            send(principal, '/communications/actions/prepare-template-revision', fictionalTemplate(messageType), true);
-          // ALLOWED: the whole lifecycle under the manager's grants
-          const prepared = yield* prepare(manager, APPROVED_TYPE_ID);
-          expect(prepared.status, JSON.stringify(prepared.body)).toBe(200);
-          const { revisionId } = Schema.decodeUnknownSync(PrepareTemplateRevisionResultSchema)(prepared.body);
-          for (const operation of ['activate', 'deactivate'] as const) {
-            const allowed = yield* templateAction(manager, operation, revisionId);
-            expect(allowed.status, `${operation} ${JSON.stringify(allowed.body)}`).toBe(200);
-          }
-          // DENIED: a member without any template capability changes nothing
-          expect((yield* prepare(reader, APPROVED_TYPE_ID)).status).toBe(403);
-          for (const operation of ['activate', 'deactivate', 'invalidate'] as const) {
-            expect((yield* templateAction(reader, operation, revisionId)).status).toBe(403);
-          }
-          // CROSS-TENANT: the foreign manager's grant never reaches this Tenant's revision, and a forged Tenant claim fails
-          for (const operation of ['activate', 'deactivate', 'invalidate'] as const) {
-            const crossed = yield* templateAction(foreignManager, operation, revisionId);
-            // the revision does not exist in the foreign Tenant: a not-found refusal, never a decision about it
-            expect(crossed.status, `${operation} ${JSON.stringify(crossed.body)}`).toBe(404);
-            expect(crossed.body).toMatchObject({ code: 'template_revision_not_found' });
-          }
-          expect([401, 403]).toContain(
-            (yield* prepare({ ...foreignManager, tenantId: tenant.tenantId }, APPROVED_TYPE_ID)).status,
-          );
-          const invalidated = yield* templateAction(manager, 'invalidate', revisionId);
-          expect(invalidated.status, JSON.stringify(invalidated.body)).toBe(200);
-          // GRANTED THEN REVOKED: a role of exactly the four template capabilities admits each, then none
-          const templateRole = yield* roles.capabilityRole(TEMPLATE_CAPABILITIES);
-          yield* templateRole.grant();
-          const readerPrepared = yield* prepare(reader, APPROVED_TYPE_ID);
-          expect(readerPrepared.status, JSON.stringify(readerPrepared.body)).toBe(200);
-          const readerRevision = Schema.decodeUnknownSync(PrepareTemplateRevisionResultSchema)(readerPrepared.body);
-          expect((yield* templateAction(reader, 'activate', readerRevision.revisionId)).status).toBe(200);
-          expect((yield* templateAction(reader, 'deactivate', readerRevision.revisionId)).status).toBe(200);
-          yield* templateRole.revoke();
-          expect((yield* prepare(reader, APPROVED_TYPE_ID)).status).toBe(403);
-          for (const operation of ['activate', 'deactivate', 'invalidate'] as const) {
-            expect((yield* templateAction(reader, operation, readerRevision.revisionId)).status).toBe(403);
-          }
+    // ---- Template revisions: prepare, activate, deactivate, invalidate ----
+    const templateAction = (
+      principal: Principal,
+      operation: 'activate' | 'deactivate' | 'invalidate',
+      revisionId: string,
+    ) =>
+      send(
+        principal,
+        `/communications/actions/${operation}-template-revision`,
+        { reason: `Fictional ${operation} for the authorization tests`, revisionId },
+        true,
+      );
+    const prepare = (principal: Principal, messageType: string) =>
+      send(principal, '/communications/actions/prepare-template-revision', fictionalTemplate(messageType), true);
+    // ALLOWED: the whole lifecycle under the manager's grants
+    const prepared = yield* prepare(manager, APPROVED_TYPE_ID);
+    expect(prepared.status, JSON.stringify(prepared.body)).toBe(200);
+    const { revisionId } = yield* Schema.decodeUnknownEffect(PrepareTemplateRevisionResultSchema)(prepared.body);
+    for (const operation of ['activate', 'deactivate'] as const) {
+      const allowed = yield* templateAction(manager, operation, revisionId);
+      expect(allowed.status, `${operation} ${JSON.stringify(allowed.body)}`).toBe(200);
+    }
+    // DENIED: a member without any template capability changes nothing
+    expect((yield* prepare(reader, APPROVED_TYPE_ID)).status).toBe(403);
+    for (const operation of ['activate', 'deactivate', 'invalidate'] as const) {
+      expect((yield* templateAction(reader, operation, revisionId)).status).toBe(403);
+    }
+    // CROSS-TENANT: the foreign manager's grant never reaches this Tenant's revision, and a forged Tenant claim fails
+    for (const operation of ['activate', 'deactivate', 'invalidate'] as const) {
+      const crossed = yield* templateAction(foreignManager, operation, revisionId);
+      // the revision does not exist in the foreign Tenant: a not-found refusal, never a decision about it
+      expect(crossed.status, `${operation} ${JSON.stringify(crossed.body)}`).toBe(404);
+      expect(crossed.body).toMatchObject({ code: 'template_revision_not_found' });
+    }
+    expect([401, 403]).toContain(
+      (yield* prepare({ ...foreignManager, tenantId: tenant.tenantId }, APPROVED_TYPE_ID)).status,
+    );
+    const invalidated = yield* templateAction(manager, 'invalidate', revisionId);
+    expect(invalidated.status, JSON.stringify(invalidated.body)).toBe(200);
+    // GRANTED THEN REVOKED: a role of exactly the four template capabilities admits each, then none
+    const templateRole = yield* roles.capabilityRole(TEMPLATE_CAPABILITIES);
+    yield* templateRole.grant();
+    const readerPrepared = yield* prepare(reader, APPROVED_TYPE_ID);
+    expect(readerPrepared.status, JSON.stringify(readerPrepared.body)).toBe(200);
+    const readerRevision = yield* Schema.decodeUnknownEffect(PrepareTemplateRevisionResultSchema)(readerPrepared.body);
+    expect((yield* templateAction(reader, 'activate', readerRevision.revisionId)).status).toBe(200);
+    expect((yield* templateAction(reader, 'deactivate', readerRevision.revisionId)).status).toBe(200);
+    yield* templateRole.revoke();
+    expect((yield* prepare(reader, APPROVED_TYPE_ID)).status).toBe(403);
+    for (const operation of ['activate', 'deactivate', 'invalidate'] as const) {
+      expect((yield* templateAction(reader, operation, readerRevision.revisionId)).status).toBe(403);
+    }
 
-          // ---- The owner evidence loop over this Tenant's real own records ----
-          const world = yield* intakeWorld(yield* makeRuntimeDatabase(), { tenantId: tenant.tenantId });
-          const { intentId, requestId } = yield* decideOne(world);
-          yield* step(world, handoffDouble(), intentId);
-          const targets = [`communications.core.request:${requestId}`, `communications.core.intent:${intentId}`];
-          const handoff = measureOver(tenant.tenantId, targets);
-          const fingerprint = yield* fingerprintCommunicationsHandoff(handoff);
-          const dispatchInvocationId = randomUUID();
-          const tenantScope = {
-            run: <Failure, Requirements>(
-              context: OutboxWorkerHandlerContext,
-              observe: (scope: OutboxWorkerTenantScopeView) => Effect.Effect<void, Failure, Requirements>,
-            ) =>
-              world.database
-                .inTenant(context.tenantId, (transaction) =>
-                  observe({
-                    completionPublisher: { publish: () => Effect.die('Completion belongs to Core delivery') },
-                    readOriginalActionInvocation: () => Effect.succeed(Option.none()),
-                    readWorkloadPrincipalEligibility: () => Effect.die('Not used by this worker'),
-                    routineInvoker: transaction,
-                    tenantId: context.tenantId,
-                  }),
-                )
-                .pipe(Effect.orDie),
-          };
-          // LABELLED: the take-over report of step 1 runs outside a Core delivery here, so it is recorded by a double; the
-          // later push (step 5) runs the REAL reporter inside Core's own claimed continuation delivery
-          const takeOvers: number[] = [];
-          const reporter = PrivacyMeasureReporter.of({
-            report: (_handoff, attempt) =>
-              Effect.sync(() => {
-                takeOvers.push(attempt);
-              }),
-            reportRecorded: () => Effect.die('the continuation push runs the real reporter'),
-          });
-          // 1. Communications receives the measure Privacy dispatched and reports only that it took it over
-          yield* handleReceivePrivacyMeasure(
-            { handoff },
-            deliveryContext(tenant.tenantId, {
-              originatorInvocationId: dispatchInvocationId,
-              producerModuleKey: 'privacy.core',
-              topic: 'privacy.measure.dispatched',
-              workerKey: 'communications.core.receive-privacy-measure',
+    // ---- The owner evidence loop over this Tenant's real own records ----
+    const world = yield* intakeWorld(yield* makeRuntimeDatabase(), { tenantId: tenant.tenantId });
+    const { intentId, requestId } = yield* decideOne(world);
+    yield* step(world, handoffDouble(), intentId);
+    const targets = [`communications.core.request:${requestId}`, `communications.core.intent:${intentId}`];
+    const handoff = measureOver(tenant.tenantId, targets);
+    const fingerprint = yield* fingerprintCommunicationsHandoff(handoff);
+    const dispatchInvocationId = randomUUID();
+    const tenantScope = {
+      run: <Failure, Requirements>(
+        context: OutboxWorkerHandlerContext,
+        observe: (scope: OutboxWorkerTenantScopeView) => Effect.Effect<void, Failure, Requirements>,
+      ) =>
+        world.database
+          .inTenant(context.tenantId, (transaction) =>
+            observe({
+              completionPublisher: { publish: () => Effect.die('Completion belongs to Core delivery') },
+              readOriginalActionInvocation: () => Effect.succeed(Option.none()),
+              readWorkloadPrincipalEligibility: () => Effect.die('Not used by this worker'),
+              routineInvoker: transaction,
+              tenantId: context.tenantId,
             }),
-          ).pipe(
-            Effect.provideService(OutboxWorkerTenantScope, tenantScope),
-            Effect.provideService(PrivacyMeasureReporter, reporter),
-          );
-          expect(takeOvers).toEqual([1]);
-          const receipt = Effect.fnUntraced(function* receipt(
-            principal: Principal,
-            attempt: number,
-            measure = handoff,
-          ) {
-            const reply = yield* askAsPrivacy(principal, '/reads/privacy-owner-execution-outcome', {
-              attempt,
-              handoff: Schema.encodeSync(PrivacyMeasureHandoffSchema)(measure),
-            });
-            return {
-              receipt:
-                reply.status === 200
-                  ? Schema.decodeUnknownSync(PrivacyOwnerExecutionOutcomeResponseSchema)(reply.body)
-                  : Option.none(),
-              status: reply.status,
-            };
-          });
-          // 2. Privacy reads the owner receipt: received, never a result. The production composition has NO assessment of
-          // whether a hold or obligation applies to the targets (T2-13), so even the wait for a human is not yet established
-          const received = yield* receipt(manager, 1);
-          expect(received.status).toBe(200);
-          expect(Option.getOrThrow(received.receipt).outcome).toMatchObject({
-            reason: 'HOLD_APPLICABILITY_NOT_ASSESSED',
-            status: 'RECEIVED',
-          });
-          const coverageRequest = {
-            scope: {
-              controllerRef: 'FICTIONAL-controller',
-              ownerCapability: 'communications.core',
-              requestedScopePartRefs: [...scopePartRefs],
-              requestedScopeRef: 'FICTIONAL-requested-scope',
-              subject: { _tag: 'RESOLVED_DATA_SUBJECT' as const, subjectRef: 'FICTIONAL-subject-1' },
-              tenantId: tenant.tenantId,
-              trustedLookupRefs: [lookup.lookupRef],
-            },
-            trustedLookups: [lookup],
-          };
-          const coverageFor = (principal: Principal) =>
-            askAsPrivacy(principal, '/reads/privacy-owner-coverage', coverageRequest);
-          // the manager holds both Read capabilities Tenant-wide: Privacy asks for it and is answered
-          const coverage = yield* coverageFor(manager);
-          expect(coverage.status, JSON.stringify(coverage.body)).toBe(200);
-          const found = Schema.decodeUnknownSync(PrivacyOwnerCoverageResponseSchema)(coverage.body);
-          expect(found.coverage.coverageParts.flatMap(({ foundContentRefs }) => foundContentRefs)).toEqual(
-            expect.arrayContaining(targets),
-          );
-          // 3. A human records the owner execution evidence; nobody else can
-          const evidence = (principal: Principal, evidenceRef = 'FICTIONAL-evidence-1') =>
-            send(
-              principal,
-              '/communications/actions/record-owner-execution-evidence',
-              {
-                evidenceRef,
-                handoffFingerprint: fingerprint,
-                idempotencyKey: handoff.idempotencyKey,
-                phase: 'COMPLETED',
-                results: targets.map((contentRef) => ({ contentRef, result: 'RESTRICTED' as const })),
-              },
-              true,
-            );
-          const continuationMessages = core.transaction((transaction) =>
-            transaction.execute<{ readonly payload: unknown; readonly tenant: string }>(
-              sql`select m.payload_json as payload, m.tenant_id::text as tenant from core.outbox_messages m
+          )
+          .pipe(Effect.orDie),
+    };
+    // LABELLED: the take-over report of step 1 runs outside a Core delivery here, so it is recorded by a double; the
+    // later push (step 5) runs the REAL reporter inside Core's own claimed continuation delivery
+    const takeOvers: number[] = [];
+    const reporter = PrivacyMeasureReporter.of({
+      report: (_handoff, attempt) =>
+        Effect.sync(() => {
+          takeOvers.push(attempt);
+        }),
+      reportRecorded: () => Effect.die('the continuation push runs the real reporter'),
+    });
+    // 1. Communications receives the measure Privacy dispatched and reports only that it took it over
+    yield* handleReceivePrivacyMeasure(
+      { handoff },
+      deliveryContext(tenant.tenantId, {
+        originatorInvocationId: dispatchInvocationId,
+        producerModuleKey: 'privacy.core',
+        topic: 'privacy.measure.dispatched',
+        workerKey: 'communications.core.receive-privacy-measure',
+      }),
+    ).pipe(
+      Effect.provideService(OutboxWorkerTenantScope, tenantScope),
+      Effect.provideService(PrivacyMeasureReporter, reporter),
+    );
+    expect(takeOvers).toEqual([1]);
+    const receipt = Effect.fnUntraced(function* receipt(principal: Principal, attempt: number, measure = handoff) {
+      const reply = yield* askAsPrivacy(principal, '/reads/privacy-owner-execution-outcome', {
+        attempt,
+        handoff: yield* Schema.encodeEffect(PrivacyMeasureHandoffSchema)(measure),
+      });
+      return {
+        receipt:
+          reply.status === 200
+            ? yield* Schema.decodeUnknownEffect(PrivacyOwnerExecutionOutcomeResponseSchema)(reply.body)
+            : Option.none(),
+        status: reply.status,
+      };
+    });
+    // 2. Privacy reads the owner receipt: received, never a result. The production composition has NO assessment of
+    // whether a hold or obligation applies to the targets (T2-13), so even the wait for a human is not yet established
+    const received = yield* receipt(manager, 1);
+    expect(received.status).toBe(200);
+    expect(Option.getOrThrow(received.receipt).outcome).toMatchObject({
+      reason: 'HOLD_APPLICABILITY_NOT_ASSESSED',
+      status: 'RECEIVED',
+    });
+    const coverageRequest = {
+      scope: {
+        controllerRef: 'FICTIONAL-controller',
+        ownerCapability: 'communications.core',
+        requestedScopePartRefs: [...scopePartRefs],
+        requestedScopeRef: 'FICTIONAL-requested-scope',
+        subject: { _tag: 'RESOLVED_DATA_SUBJECT' as const, subjectRef: 'FICTIONAL-subject-1' },
+        tenantId: tenant.tenantId,
+        trustedLookupRefs: [lookup.lookupRef],
+      },
+      trustedLookups: [lookup],
+    };
+    const coverageFor = (principal: Principal) =>
+      askAsPrivacy(principal, '/reads/privacy-owner-coverage', coverageRequest);
+    // the manager holds both Read capabilities Tenant-wide: Privacy asks for it and is answered
+    const coverage = yield* coverageFor(manager);
+    expect(coverage.status, JSON.stringify(coverage.body)).toBe(200);
+    const found = yield* Schema.decodeUnknownEffect(PrivacyOwnerCoverageResponseSchema)(coverage.body);
+    expect(found.coverage.coverageParts.flatMap(({ foundContentRefs }) => foundContentRefs)).toEqual(
+      expect.arrayContaining(targets),
+    );
+    // 3. A human records the owner execution evidence; nobody else can
+    const evidence = (principal: Principal, evidenceRef = 'FICTIONAL-evidence-1') =>
+      send(
+        principal,
+        '/communications/actions/record-owner-execution-evidence',
+        {
+          evidenceRef,
+          handoffFingerprint: fingerprint,
+          idempotencyKey: handoff.idempotencyKey,
+          phase: 'COMPLETED',
+          results: targets.map((contentRef) => ({ contentRef, result: 'RESTRICTED' as const })),
+        },
+        true,
+      );
+    const continuationMessages = core.transaction((transaction) =>
+      transaction.execute<{ readonly payload: unknown; readonly tenant: string }>(
+        sql`select m.payload_json as payload, m.tenant_id::text as tenant from core.outbox_messages m
                    where m.topic = 'communications.core.owner-execution-evidence-recorded.v1'
                      and m.tenant_id in (${tenant.tenantId}::uuid, ${foreign.tenantId}::uuid)`,
-              'objects',
-            ),
-          );
-          const coreRuntime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
-          const outboxServices = yield* Layer.build(
-            OutboxRuntimeLive.pipe(
-              Layer.provide(OutboxRepositoryLive),
-              Layer.provide(Layer.succeed(CoreDatabase, coreRuntime)),
-            ),
-          );
-          const outbox = Context.get(outboxServices, OutboxRuntime);
-          const peer = yield* servePushPeer((attempt) =>
-            receipt(manager, attempt).pipe(
-              Effect.flatMap(({ receipt: answered }) => Effect.fromOption(answered)),
-              Effect.map(({ outcome }) => outcome),
-              Effect.orDie,
-            ),
-          );
-          yield* holdTestModuleCredentials({ communications: 'fictional-communications-module-api-key' });
-          const pushConfiguration = ConfigProvider.fromUnknown({
-            ONTOS_SHELL_GATEWAY_BASE_URL: `${peer.origin}${SHELL_PREFIX}`,
-          });
-          const deliverContinuations = Effect.fnUntraced(function* deliverContinuations() {
-            return yield* deliverContinuationCycle({
-              configuration: pushConfiguration,
-              outbox,
-              reporter: yield* realPrivacyReporter,
-              snapshot,
-            });
-          });
-          const continuation = Option.getOrThrow(
-            Option.fromNullishOr(privacyDispatchConsumers['communications.core']?.continuation),
-          );
-          const continuationDeliveries = core.transaction((transaction) =>
-            transaction.execute<{ readonly delivery: string }>(
-              sql`select d.outbox_delivery_id::text as delivery from core.outbox_deliveries d
+        'objects',
+      ),
+    );
+    const coreRuntime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
+    const outboxServices = yield* Layer.build(
+      OutboxRuntimeLive.pipe(
+        Layer.provide(OutboxRepositoryLive),
+        Layer.provide(Layer.succeed(CoreDatabase, coreRuntime)),
+      ),
+    );
+    const outbox = Context.get(outboxServices, OutboxRuntime);
+    const peer = yield* servePushPeer((attempt) =>
+      receipt(manager, attempt).pipe(
+        Effect.flatMap(({ receipt: answered }) => Effect.fromOption(answered)),
+        Effect.map(({ outcome }) => outcome),
+        Effect.orDie,
+      ),
+    );
+    yield* holdTestModuleCredentials({ communications: 'fictional-communications-module-api-key' });
+    const pushConfiguration = ConfigProvider.fromUnknown({
+      ONTOS_SHELL_GATEWAY_BASE_URL: `${peer.origin}${SHELL_PREFIX}`,
+    });
+    const deliverContinuations = Effect.fnUntraced(function* deliverContinuations() {
+      return yield* deliverContinuationCycle({
+        configuration: pushConfiguration,
+        outbox,
+        reporter: yield* realPrivacyReporter,
+        snapshot,
+      });
+    });
+    const continuation = Option.getOrThrow(
+      Option.fromNullishOr(privacyDispatchConsumers['communications.core']?.continuation),
+    );
+    const continuationDeliveries = core.transaction((transaction) =>
+      transaction.execute<{ readonly delivery: string }>(
+        sql`select d.outbox_delivery_id::text as delivery from core.outbox_deliveries d
                    join core.outbox_messages m on m.outbox_message_id = d.outbox_message_id
                   where m.tenant_id = ${tenant.tenantId}::uuid and d.worker_key = ${continuation.workerKey}
                   order by m.created_at`,
-              'objects',
-            ),
-          );
-          /**
-           * The outcome reports the REAL reporter sent to Privacy for THIS Tenant's measure, and the delegated requests that
-           * carried them. Core's cycle claims every due continuation delivery of the database, so another suite's leftover
-           * delivery may reach the peer too; it is never this Tenant's.
-           */
-          const pushedReports = Ref.get(peer.received).pipe(
-            Effect.map((all) => ({
-              delegations: all
-                .filter(
-                  ({ body, path }) =>
-                    path === DELEGATION_PATH &&
-                    Option.exists(
-                      decodeDelegatedSourceTenant(body),
-                      ({ subject }) => subject.source.tenantId === tenant.tenantId,
-                    ),
-                )
-                .map(({ body }) => Schema.decodeUnknownSync(GatewayDelegatedContextRequestSchema)(body)),
-              reports: all.filter(
-                ({ body, path }) =>
-                  path.endsWith(OUTCOME_ACTION_PATH) &&
-                  Schema.decodeUnknownSync(OutcomeReportBodySchema)(body).request.measureId === handoff.measureId,
+        'objects',
+      ),
+    );
+    /**
+     * The outcome reports the REAL reporter sent to Privacy for THIS Tenant's measure, and the delegated requests that
+     * carried them. Core's cycle claims every due continuation delivery of the database, so another suite's leftover
+     * delivery may reach the peer too; it is never this Tenant's.
+     */
+    const pushedReports = Ref.get(peer.received).pipe(
+      Effect.map((all) => ({
+        delegations: all
+          .filter(
+            ({ body, path }) =>
+              path === DELEGATION_PATH &&
+              Option.exists(
+                decodeDelegatedSourceTenant(body),
+                ({ subject }) => subject.source.tenantId === tenant.tenantId,
               ),
-            })),
-          );
-          const pendingContinuationWork = core.transaction((transaction) =>
-            transaction.execute<{ readonly work: string }>(
-              sql`select w.work_id as work from core.application_composition_durable_work w
+          )
+          .map(({ body }) => Schema.decodeUnknownSync(GatewayDelegatedContextRequestSchema)(body)),
+        reports: all.filter(
+          ({ body, path }) =>
+            path.endsWith(OUTCOME_ACTION_PATH) &&
+            Schema.decodeUnknownSync(OutcomeReportBodySchema)(body).request.measureId === handoff.measureId,
+        ),
+      })),
+    );
+    const pendingContinuationWork = core.transaction((transaction) =>
+      transaction.execute<{ readonly work: string }>(
+        sql`select w.work_id as work from core.application_composition_durable_work w
                    join core.outbox_messages m on w.work_id = 'outbox:' || m.outbox_message_id::text || ':communications.core'
                   where m.tenant_id = ${tenant.tenantId}::uuid`,
-              'objects',
-            ),
-          );
-          expect((yield* evidence(reader)).status).toBe(403);
-          expect([401, 403]).toContain((yield* evidence({ ...foreignManager, tenantId: tenant.tenantId })).status);
-          // the foreign manager in its own Tenant has no such handoff: refused, and nothing continues anywhere
-          const foreignEvidence = yield* evidence(foreignManager);
-          expect(foreignEvidence.status).toBe(422);
-          expect(foreignEvidence.body).toMatchObject({ code: 'owner_execution_evidence_rejected' });
-          expect(yield* continuationMessages).toEqual([]);
-          const recorded = yield* evidence(manager);
-          expect(recorded.status, JSON.stringify(recorded.body)).toBe(200);
-          expect(Schema.decodeUnknownSync(RecordOwnerExecutionEvidenceResultSchema)(recorded.body)).toEqual({
-            destructiveActionPerformed: false,
-            evidenceRef: 'FICTIONAL-evidence-1',
-            outcome: 'RECORDED',
-          });
-          // 4. Exactly ONE continuation message, naming only the original dispatch and the next attempt: no outcome
-          const [message, ...extra] = yield* continuationMessages;
-          expect(extra).toEqual([]);
-          expect(message?.tenant).toBe(tenant.tenantId);
-          const pushed = Schema.decodeUnknownSync(ContinuationPayloadSchema, { onExcessProperty: 'error' })(
-            message?.payload,
-          );
-          expect(pushed).toEqual({
-            attempt: 2,
-            dispatchInvocationId,
-            measureId: handoff.measureId,
-            taskId: handoff.taskId,
-          });
-          // DUPLICATE: the same confirmation again is a replay; it stores and continues nothing more
-          const replayed = yield* evidence(manager);
-          expect(Schema.decodeUnknownSync(RecordOwnerExecutionEvidenceResultSchema)(replayed.body).outcome).toBe(
-            'EXISTS',
-          );
-          expect(yield* continuationMessages).toHaveLength(1);
-          // 5. Core's own outbox runtime matches the message, claims it for the continuation worker and settles it: the
-          // worker reports exactly that message to Privacy from its real claimed delivery, and no durable work remains
-          const delivered = yield* deliverContinuations();
-          expect(delivered.succeeded).toBeGreaterThanOrEqual(1);
-          expect(yield* pendingContinuationWork).toEqual([]);
-          // the REAL reporter asked the Shell for exactly ONE outcome report of the original dispatch, carried by this very
-          // Core continuation delivery, in the subject shape the Shell's continuation admission is proven to admit (the
-          // published consumer contract both sides read): a reporter/admission mismatch fails here
-          const [deliveryRow] = yield* continuationDeliveries;
-          const firstPush = yield* pushedReports;
-          expect(firstPush.delegations).toHaveLength(1);
-          expect(firstPush.delegations[0]).toMatchObject({
-            audience: 'privacy',
-            compositionRevision: revision,
-            legalEntityScope: 'subject',
-            subject: {
-              _tag: 'PrivacyDispatch',
-              operation: { _tag: 'PrivacyOutcome', attempt: pushed.attempt },
-              operationRequirementKey: continuation.requirementKey,
-              source: {
-                _tag: 'Continuation',
-                deliveryId: deliveryRow?.delivery,
-                tenantId: tenant.tenantId,
-                workerKey: continuation.workerKey,
-              },
-            },
-          });
-          // and Privacy was asked, under that delegated token, for the pushed attempt of the measure, and nothing else
-          expect(firstPush.reports).toHaveLength(1);
-          expect(firstPush.reports[0]?.authorization).toBe('Bearer fictional-privacy-dispatch-continuation-token');
-          expect(Schema.decodeUnknownSync(OutcomeReportBodySchema)(firstPush.reports[0]?.body)).toEqual({
-            request: { attempt: pushed.attempt, measureId: pushed.measureId, taskId: pushed.taskId },
-          });
-          // 6. Privacy reads the receipt of the pushed attempt ITSELF, and its published state machine transitions
-          const after = Option.getOrThrow((yield* receipt(manager, pushed.attempt)).receipt);
-          expect(after.handoffFingerprint).toBe(fingerprint);
-          // a human confirmed the owner Action, but nothing proves a RESTRICT took effect: the production owner never
-          // reports the targets as achieved on the attestation alone (T1-05), it says the enforcement is not verifiable
-          expect(after.outcome).toMatchObject({
-            attempt: 2,
-            includedResourceRefs: [],
-            reason: 'OWNER_RESTRICTION_ENFORCEMENT_NOT_VERIFIABLE',
-            status: 'INDETERMINATE',
-          });
-          const before = Option.getOrThrow(received.receipt);
-          const request = { attempt: 2, measureId: handoff.measureId, taskId: handoff.taskId };
-          const authorityOf = (outcome: typeof after.outcome) => ({
-            authorityRef: 'communications.core.api.privacy-owner-execution-outcome',
-            contentScopeRefs: handoff.contentScopeRefs,
-            evidenceRefs: outcome.evidenceRefs,
-            outcome,
-            receiptRef: outcome.outcomeId,
-            resourceRefs: handoff.resourceRefs,
-            subjectRef: handoff.subjectRef,
-            tenantId: handoff.tenantId,
-          });
-          expect(validateOwnerExecutionAuthorityResult(handoff, request, authorityOf(after.outcome))).toBeUndefined();
-          const dispatched = yield* createPrivacyMeasureDispatch(handoff, '2026-11-19T10:00:00.000Z');
-          const ownerRequest = prepareOwnerActionRequest(dispatched, 'communications.core.public-action');
-          const takenOver = yield* recordOwnerExecutionOutcome(
-            dispatched,
-            ownerRequest,
-            before.outcome,
-            '2026-11-19T10:00:01.000Z',
-          );
-          expect(takenOver.status).toBe('RECEIVED');
-          const settled = yield* recordOwnerExecutionOutcome(
-            takenOver,
-            ownerRequest,
-            after.outcome,
-            '2026-11-19T10:00:02.000Z',
-          );
-          // Privacy's own state machine takes the unverifiable enforcement as unknown, never as a success
-          expect(settled.status).toBe('INDETERMINATE');
-          // a receipt for another measure is a rejection, never this measure's result
-          const otherMeasure = Option.getOrThrow(
-            (yield* receipt(manager, 2, { ...handoff, measureId: 'FICTIONAL-other' })).receipt,
-          );
-          expect(otherMeasure.outcome).toMatchObject({
-            includedResourceRefs: [],
-            reason: 'HANDOFF_DOES_NOT_MATCH_THE_RECORDED_HANDOFF',
-            status: 'BUSINESS_REJECTED',
-          });
-          // CROSS-TENANT: the foreign Tenant has no such receipt; the owner says so and proves nothing
-          const foreignReceipt = yield* receipt(foreignManager, 2);
-          expect(foreignReceipt.status).toBe(200);
-          expect(Option.isNone(foreignReceipt.receipt)).toBe(true);
-          // DENIED: only Privacy, as the calling module of its requester, may ask; a direct staff call, even with the
-          // capability, and another calling module are refused.
-          const direct = yield* send(manager, '/reads/privacy-owner-execution-outcome', {
-            attempt: 2,
-            handoff: Schema.encodeSync(PrivacyMeasureHandoffSchema)(handoff),
-          });
-          expect(direct.status).toBe(403);
-          const asCommunications = yield* assertionFor(gateway, revision, manager, {
-            appId: 'communications',
-            buildMarker: ultramodernDeliveryUnit.buildMarker,
-            principalId: privacyActor.principalId,
-          }).pipe(
-            Effect.flatMap((token) =>
-              post(
-                runtime,
-                token,
-                '/reads/privacy-owner-execution-outcome',
-                { attempt: 2, handoff: Schema.encodeSync(PrivacyMeasureHandoffSchema)(handoff) },
-                false,
-              ),
-            ),
-          );
-          expect([401, 403]).toContain(asCommunications.status);
-          expect((yield* send(manager, '/reads/privacy-owner-coverage', coverageRequest)).status).toBe(403);
-          // Both Reads declare `accessActor.subject: 'rights'`: a Privacy-delegated Read is decided on the requester's OWN
-          // grant of that Read's declaration, never on identity alone. DENIED: a Tenant member without the capability.
-          expect((yield* receipt(reader, 2)).status).toBe(403);
-          expect((yield* coverageFor(reader)).status).toBe(403);
-          // GRANTED THEN REVOKED, each Read separately: the receipt capability alone admits the receipt, not the coverage
-          const receiptRole = yield* roles.capabilityRole([RECEIPT_READ]);
-          yield* receiptRole.grant();
-          const readerReceipt = yield* receipt(reader, 2);
-          expect(readerReceipt.status).toBe(200);
-          expect(Option.getOrThrow(readerReceipt.receipt).handoffFingerprint).toBe(fingerprint);
-          expect((yield* coverageFor(reader)).status).toBe(403);
-          const coverageRole = yield* roles.capabilityRole([COVERAGE_READ]);
-          yield* coverageRole.grant();
-          expect((yield* coverageFor(reader)).status).toBe(200);
-          // even with both grants, the member's direct call is still refused: only the Privacy-delegated form is answered
-          expect((yield* send(reader, '/reads/privacy-owner-coverage', coverageRequest)).status).toBe(403);
-          // REVOKED: the identity itself ends, and the very next Privacy-delegated Read for it is refused despite its grants
-          const setPrincipalStatus = (status: 'active' | 'disabled') =>
-            core.transaction((transaction) =>
-              transaction.execute(
-                sql`update core.principals set status = ${status} where principal_id = ${reader.principalId}::uuid`,
-                'objects',
-              ),
-            );
-          yield* setPrincipalStatus('disabled');
-          expect([401, 403]).toContain((yield* receipt(reader, 2)).status);
-          yield* setPrincipalStatus('active');
-          yield* receiptRole.revoke();
-          yield* coverageRole.revoke();
-          expect((yield* receipt(reader, 2)).status).toBe(403);
-          expect((yield* coverageFor(reader)).status).toBe(403);
-          // CROSS-TENANT: the foreign manager holds both capabilities in its own Tenant only; a claim naming this Tenant is
-          // refused, and in its own Tenant this Tenant's scope is not found rather than answered
-          const forged = { ...foreignManager, tenantId: tenant.tenantId };
-          expect([401, 403]).toContain((yield* receipt(forged, 2)).status);
-          expect([401, 403]).toContain((yield* coverageFor(forged)).status);
-          const foreignCoverage = yield* coverageFor(foreignManager);
-          expect(foreignCoverage.status, JSON.stringify(foreignCoverage.body)).toBe(404);
-          // The evidence Action is rights-based: a role of exactly that capability admits it, revoking it refuses it
-          const evidenceRole = yield* roles.capabilityRole([EVIDENCE_RECORD]);
-          yield* evidenceRole.grant();
-          const readerEvidence = yield* evidence(reader, 'FICTIONAL-evidence-2');
-          expect(readerEvidence.status, JSON.stringify(readerEvidence.body)).toBe(200);
-          expect(yield* continuationMessages).toHaveLength(2);
-          yield* evidenceRole.revoke();
-          expect((yield* evidence(reader, 'FICTIONAL-evidence-3')).status).toBe(403);
-          expect(yield* continuationMessages).toHaveLength(2);
-          // the second confirmation is pushed too, as the next attempt, and leaves no unfinished work behind
-          yield* deliverContinuations();
-          const secondPush = yield* pushedReports;
-          expect(
-            secondPush.reports.map(
-              ({ body }) => Schema.decodeUnknownSync(OutcomeReportBodySchema)(body).request.attempt,
-            ),
-          ).toEqual([2, 3]);
-          expect(secondPush.delegations).toHaveLength(2);
-          expect(yield* pendingContinuationWork).toEqual([]);
+        'objects',
+      ),
+    );
+    expect((yield* evidence(reader)).status).toBe(403);
+    expect([401, 403]).toContain((yield* evidence({ ...foreignManager, tenantId: tenant.tenantId })).status);
+    // the foreign manager in its own Tenant has no such handoff: refused, and nothing continues anywhere
+    const foreignEvidence = yield* evidence(foreignManager);
+    expect(foreignEvidence.status).toBe(422);
+    expect(foreignEvidence.body).toMatchObject({ code: 'owner_execution_evidence_rejected' });
+    expect(yield* continuationMessages).toEqual([]);
+    const recorded = yield* evidence(manager);
+    expect(recorded.status, JSON.stringify(recorded.body)).toBe(200);
+    expect(yield* Schema.decodeUnknownEffect(RecordOwnerExecutionEvidenceResultSchema)(recorded.body)).toEqual({
+      destructiveActionPerformed: false,
+      evidenceRef: 'FICTIONAL-evidence-1',
+      outcome: 'RECORDED',
+    });
+    // 4. Exactly ONE continuation message, naming only the original dispatch and the next attempt: no outcome
+    const [message, ...extra] = yield* continuationMessages;
+    expect(extra).toEqual([]);
+    expect(message?.tenant).toBe(tenant.tenantId);
+    const pushed = yield* Schema.decodeUnknownEffect(ContinuationPayloadSchema, { onExcessProperty: 'error' })(
+      message?.payload,
+    );
+    expect(pushed).toEqual({
+      attempt: 2,
+      dispatchInvocationId,
+      measureId: handoff.measureId,
+      taskId: handoff.taskId,
+    });
+    // DUPLICATE: the same confirmation again is a replay; it stores and continues nothing more
+    const replayed = yield* evidence(manager);
+    expect((yield* Schema.decodeUnknownEffect(RecordOwnerExecutionEvidenceResultSchema)(replayed.body)).outcome).toBe(
+      'EXISTS',
+    );
+    expect(yield* continuationMessages).toHaveLength(1);
+    // 5. Core's own outbox runtime matches the message, claims it for the continuation worker and settles it: the
+    // worker reports exactly that message to Privacy from its real claimed delivery, and no durable work remains
+    const delivered = yield* deliverContinuations();
+    expect(delivered.succeeded).toBeGreaterThanOrEqual(1);
+    expect(yield* pendingContinuationWork).toEqual([]);
+    // the REAL reporter asked the Shell for exactly ONE outcome report of the original dispatch, carried by this very
+    // Core continuation delivery, in the subject shape the Shell's continuation admission is proven to admit (the
+    // published consumer contract both sides read): a reporter/admission mismatch fails here
+    const [deliveryRow] = yield* continuationDeliveries;
+    const firstPush = yield* pushedReports;
+    expect(firstPush.delegations).toHaveLength(1);
+    expect(firstPush.delegations[0]).toMatchObject({
+      audience: 'privacy',
+      compositionRevision: revision,
+      legalEntityScope: 'subject',
+      subject: {
+        _tag: 'PrivacyDispatch',
+        operation: { _tag: 'PrivacyOutcome', attempt: pushed.attempt },
+        operationRequirementKey: continuation.requirementKey,
+        source: {
+          _tag: 'Continuation',
+          deliveryId: deliveryRow?.delivery,
+          tenantId: tenant.tenantId,
+          workerKey: continuation.workerKey,
+        },
+      },
+    });
+    // and Privacy was asked, under that delegated token, for the pushed attempt of the measure, and nothing else
+    expect(firstPush.reports).toHaveLength(1);
+    expect(firstPush.reports[0]?.authorization).toBe('Bearer fictional-privacy-dispatch-continuation-token');
+    expect(yield* Schema.decodeUnknownEffect(OutcomeReportBodySchema)(firstPush.reports[0]?.body)).toEqual({
+      request: { attempt: pushed.attempt, measureId: pushed.measureId, taskId: pushed.taskId },
+    });
+    // 6. Privacy reads the receipt of the pushed attempt ITSELF, and its published state machine transitions
+    const after = Option.getOrThrow((yield* receipt(manager, pushed.attempt)).receipt);
+    expect(after.handoffFingerprint).toBe(fingerprint);
+    // a human confirmed the owner Action, but nothing proves a RESTRICT took effect: the production owner never
+    // reports the targets as achieved on the attestation alone (T1-05), it says the enforcement is not verifiable
+    expect(after.outcome).toMatchObject({
+      attempt: 2,
+      includedResourceRefs: [],
+      reason: 'OWNER_RESTRICTION_ENFORCEMENT_NOT_VERIFIABLE',
+      status: 'INDETERMINATE',
+    });
+    const before = Option.getOrThrow(received.receipt);
+    const request = { attempt: 2, measureId: handoff.measureId, taskId: handoff.taskId };
+    const authorityOf = (outcome: typeof after.outcome) => ({
+      authorityRef: 'communications.core.api.privacy-owner-execution-outcome',
+      contentScopeRefs: handoff.contentScopeRefs,
+      evidenceRefs: outcome.evidenceRefs,
+      outcome,
+      receiptRef: outcome.outcomeId,
+      resourceRefs: handoff.resourceRefs,
+      subjectRef: handoff.subjectRef,
+      tenantId: handoff.tenantId,
+    });
+    expect(validateOwnerExecutionAuthorityResult(handoff, request, authorityOf(after.outcome))).toBeUndefined();
+    const dispatched = yield* createPrivacyMeasureDispatch(handoff, '2026-11-19T10:00:00.000Z');
+    const ownerRequest = prepareOwnerActionRequest(dispatched, 'communications.core.public-action');
+    const takenOver = yield* recordOwnerExecutionOutcome(
+      dispatched,
+      ownerRequest,
+      before.outcome,
+      '2026-11-19T10:00:01.000Z',
+    );
+    expect(takenOver.status).toBe('RECEIVED');
+    const settled = yield* recordOwnerExecutionOutcome(
+      takenOver,
+      ownerRequest,
+      after.outcome,
+      '2026-11-19T10:00:02.000Z',
+    );
+    // Privacy's own state machine takes the unverifiable enforcement as unknown, never as a success
+    expect(settled.status).toBe('INDETERMINATE');
+    // a receipt for another measure is a rejection, never this measure's result
+    const otherMeasure = Option.getOrThrow(
+      (yield* receipt(manager, 2, { ...handoff, measureId: 'FICTIONAL-other' })).receipt,
+    );
+    expect(otherMeasure.outcome).toMatchObject({
+      includedResourceRefs: [],
+      reason: 'HANDOFF_DOES_NOT_MATCH_THE_RECORDED_HANDOFF',
+      status: 'BUSINESS_REJECTED',
+    });
+    // CROSS-TENANT: the foreign Tenant has no such receipt; the owner says so and proves nothing
+    const foreignReceipt = yield* receipt(foreignManager, 2);
+    expect(foreignReceipt.status).toBe(200);
+    expect(Option.isNone(foreignReceipt.receipt)).toBe(true);
+    // DENIED: only Privacy, as the calling module of its requester, may ask; a direct staff call, even with the
+    // capability, and another calling module are refused.
+    const direct = yield* send(manager, '/reads/privacy-owner-execution-outcome', {
+      attempt: 2,
+      handoff: yield* Schema.encodeEffect(PrivacyMeasureHandoffSchema)(handoff),
+    });
+    expect(direct.status).toBe(403);
+    const asCommunications = yield* assertionFor(gateway, revision, manager, {
+      appId: 'communications',
+      buildMarker: ultramodernDeliveryUnit.buildMarker,
+      principalId: privacyActor.principalId,
+    }).pipe(
+      Effect.flatMap((token) =>
+        post(
+          runtime,
+          token,
+          '/reads/privacy-owner-execution-outcome',
+          { attempt: 2, handoff: Schema.encodeSync(PrivacyMeasureHandoffSchema)(handoff) },
+          false,
+        ),
+      ),
+    );
+    expect([401, 403]).toContain(asCommunications.status);
+    expect((yield* send(manager, '/reads/privacy-owner-coverage', coverageRequest)).status).toBe(403);
+    // Both Reads declare `accessActor.subject: 'rights'`: a Privacy-delegated Read is decided on the requester's OWN
+    // grant of that Read's declaration, never on identity alone. DENIED: a Tenant member without the capability.
+    expect((yield* receipt(reader, 2)).status).toBe(403);
+    expect((yield* coverageFor(reader)).status).toBe(403);
+    // GRANTED THEN REVOKED, each Read separately: the receipt capability alone admits the receipt, not the coverage
+    const receiptRole = yield* roles.capabilityRole([RECEIPT_READ]);
+    yield* receiptRole.grant();
+    const readerReceipt = yield* receipt(reader, 2);
+    expect(readerReceipt.status).toBe(200);
+    expect(Option.getOrThrow(readerReceipt.receipt).handoffFingerprint).toBe(fingerprint);
+    expect((yield* coverageFor(reader)).status).toBe(403);
+    const coverageRole = yield* roles.capabilityRole([COVERAGE_READ]);
+    yield* coverageRole.grant();
+    expect((yield* coverageFor(reader)).status).toBe(200);
+    // even with both grants, the member's direct call is still refused: only the Privacy-delegated form is answered
+    expect((yield* send(reader, '/reads/privacy-owner-coverage', coverageRequest)).status).toBe(403);
+    // REVOKED: the identity itself ends, and the very next Privacy-delegated Read for it is refused despite its grants
+    const setPrincipalStatus = (status: 'active' | 'disabled') =>
+      core.transaction((transaction) =>
+        transaction.execute(
+          sql`update core.principals set status = ${status} where principal_id = ${reader.principalId}::uuid`,
+          'objects',
+        ),
+      );
+    yield* setPrincipalStatus('disabled');
+    expect([401, 403]).toContain((yield* receipt(reader, 2)).status);
+    yield* setPrincipalStatus('active');
+    yield* receiptRole.revoke();
+    yield* coverageRole.revoke();
+    expect((yield* receipt(reader, 2)).status).toBe(403);
+    expect((yield* coverageFor(reader)).status).toBe(403);
+    // CROSS-TENANT: the foreign manager holds both capabilities in its own Tenant only; a claim naming this Tenant is
+    // refused, and in its own Tenant this Tenant's scope is not found rather than answered
+    const forged = { ...foreignManager, tenantId: tenant.tenantId };
+    expect([401, 403]).toContain((yield* receipt(forged, 2)).status);
+    expect([401, 403]).toContain((yield* coverageFor(forged)).status);
+    const foreignCoverage = yield* coverageFor(foreignManager);
+    expect(foreignCoverage.status, JSON.stringify(foreignCoverage.body)).toBe(404);
+    // The evidence Action is rights-based: a role of exactly that capability admits it, revoking it refuses it
+    const evidenceRole = yield* roles.capabilityRole([EVIDENCE_RECORD]);
+    yield* evidenceRole.grant();
+    const readerEvidence = yield* evidence(reader, 'FICTIONAL-evidence-2');
+    expect(readerEvidence.status, JSON.stringify(readerEvidence.body)).toBe(200);
+    expect(yield* continuationMessages).toHaveLength(2);
+    yield* evidenceRole.revoke();
+    expect((yield* evidence(reader, 'FICTIONAL-evidence-3')).status).toBe(403);
+    expect(yield* continuationMessages).toHaveLength(2);
+    // the second confirmation is pushed too, as the next attempt, and leaves no unfinished work behind
+    yield* deliverContinuations();
+    const secondPush = yield* pushedReports;
+    expect(
+      secondPush.reports.map(({ body }) => Schema.decodeUnknownSync(OutcomeReportBodySchema)(body).request.attempt),
+    ).toEqual([2, 3]);
+    expect(secondPush.delegations).toHaveLength(2);
+    expect(yield* pendingContinuationWork).toEqual([]);
 
-          // ---- The Shell-issued durable receipt carrier (#1406) ----
-          // Privacy reads the receipt of a dispatch it delivered under the Shell's version-5 carrier: the ORIGINAL
-          // dispatching human in the governance company, `sourceMode: 'dispatch'`, the exact request bound by its hash.
-          // Core's gate then decides THIS registered Read declaration on that carrier: the dispatch is live, the
-          // dispatcher still holds the dispatch grant in the governance company, and holds the receipt capability
-          // Tenant-wide. A regression of the Read's declaration that Core's gate refuses for this carrier fails here.
+    // ---- The Shell-issued durable receipt carrier (#1406) ----
+    // Privacy reads the receipt of a dispatch it delivered under the Shell's version-5 carrier: the ORIGINAL
+    // dispatching human in the governance company, `sourceMode: 'dispatch'`, the exact request bound by its hash.
+    // Core's gate then decides THIS registered Read declaration on that carrier: the dispatch is live, the
+    // dispatcher still holds the dispatch grant in the governance company, and holds the receipt capability
+    // Tenant-wide. A regression of the Read's declaration that Core's gate refuses for this carrier fails here.
 
-          // A dispatch exists only where Privacy is installed, and only then are its capabilities projected for the Tenant.
-          yield* core.transaction((transaction) =>
-            transaction.execute(
-              sql`insert into core.tenant_module_states (tenant_id, module_key, state)
+    // A dispatch exists only where Privacy is installed, and only then are its capabilities projected for the Tenant.
+    yield* core.transaction((transaction) =>
+      transaction.execute(
+        sql`insert into core.tenant_module_states (tenant_id, module_key, state)
                   values (${tenant.tenantId}::uuid, 'privacy.core', 'active')
                   on conflict (tenant_id, module_key) do update set state = excluded.state`,
-              'objects',
-            ),
-          );
-          const dispatchRole = yield* roles.capabilityRole([DISPATCH_CAPABILITY]);
-          yield* dispatchRole.grant();
-          const nativeDispatch = yield* recordNativeDispatch({
-            compositionRevision: revision,
-            core,
-            dispatcher: reader,
-            governanceLegalEntityId: tenant.legalEntityId,
-            handoff,
-            outbox,
-          });
-          const readThroughCarrier = Effect.fnUntraced(function* readThroughCarrier() {
-            const token = yield* receiptCarrierFor({
-              actor: privacyActor,
-              attempt: pushed.attempt,
-              compositionRevision: revision,
-              dispatch: nativeDispatch,
-              dispatcher: reader,
-              gateway,
-              governanceLegalEntityId: tenant.legalEntityId,
-              handoff,
-            });
-            return yield* post(
-              runtime,
-              token,
-              '/reads/privacy-owner-execution-outcome',
-              { attempt: pushed.attempt, handoff: Schema.encodeSync(PrivacyMeasureHandoffSchema)(handoff) },
-              false,
-            );
-          });
-          /** The one decision Core's gate recorded for exactly this request. */
-          const carrierDecision = (correlationId: string) =>
-            core.transaction((transaction) =>
-              transaction.execute<{
-                readonly actor: string;
-                readonly capability: string;
-                readonly delegate: string | null;
-                readonly outcome: string;
-                readonly reasons: unknown;
-              }>(
-                sql`select actor_principal_id::text as actor, capability_key as capability, delegate_app_id as delegate,
+        'objects',
+      ),
+    );
+    const dispatchRole = yield* roles.capabilityRole([DISPATCH_CAPABILITY]);
+    yield* dispatchRole.grant();
+    const nativeDispatch = yield* recordNativeDispatch({
+      compositionRevision: revision,
+      core,
+      dispatcher: reader,
+      governanceLegalEntityId: tenant.legalEntityId,
+      handoff,
+      outbox,
+    });
+    const readThroughCarrier = Effect.fnUntraced(function* readThroughCarrier() {
+      const token = yield* receiptCarrierFor({
+        actor: privacyActor,
+        attempt: pushed.attempt,
+        compositionRevision: revision,
+        dispatch: nativeDispatch,
+        dispatcher: reader,
+        gateway,
+        governanceLegalEntityId: tenant.legalEntityId,
+        handoff,
+      });
+      return yield* post(
+        runtime,
+        token,
+        '/reads/privacy-owner-execution-outcome',
+        { attempt: pushed.attempt, handoff: yield* Schema.encodeEffect(PrivacyMeasureHandoffSchema)(handoff) },
+        false,
+      );
+    });
+    /** The one decision Core's gate recorded for exactly this request. */
+    const carrierDecision = (correlationId: string) =>
+      core.transaction((transaction) =>
+        transaction.execute<{
+          readonly actor: string;
+          readonly capability: string;
+          readonly delegate: string | null;
+          readonly outcome: string;
+          readonly reasons: unknown;
+        }>(
+          sql`select actor_principal_id::text as actor, capability_key as capability, delegate_app_id as delegate,
                            outcome, reasons_json as reasons
                       from core.access_decision_logs
                      where tenant_id = ${tenant.tenantId}::uuid and correlation_id = ${correlationId}`,
-                'objects',
-              ),
-            );
-          // DENIED: the dispatch grant alone does not read the receipt; the receipt capability is rechecked Tenant-wide
-          const ungranted = yield* readThroughCarrier();
-          expect(ungranted.status, JSON.stringify(ungranted.body)).toBe(403);
-          expect(yield* carrierDecision(ungranted.correlationId)).toMatchObject([
-            { actor: reader.principalId, capability: RECEIPT_READ, delegate: 'privacy', outcome: 'DENIED' },
-          ]);
-          // ALLOWED on the grant: the very receipt the Privacy-delegated Read answers for the same attempt
-          const carrierReceiptRole = yield* roles.capabilityRole([RECEIPT_READ]);
-          yield* carrierReceiptRole.grant();
-          const carried = yield* readThroughCarrier();
-          expect(carried.status, JSON.stringify(carried.body)).toBe(200);
-          const carriedReceipt = Option.getOrThrow(
-            Schema.decodeUnknownSync(PrivacyOwnerExecutionOutcomeResponseSchema)(carried.body),
-          );
-          const delegatedReceipt = Option.getOrThrow((yield* receipt(manager, pushed.attempt)).receipt);
-          expect(carriedReceipt.handoffFingerprint).toBe(fingerprint);
-          // identical but for the moment each Read observed it
-          expect(carriedReceipt).toEqual({
-            ...delegatedReceipt,
-            outcome: { ...delegatedReceipt.outcome, recordedAt: carriedReceipt.outcome.recordedAt },
-          });
-          expect(yield* carrierDecision(carried.correlationId)).toMatchObject([
-            {
-              actor: reader.principalId,
-              capability: RECEIPT_READ,
-              delegate: 'privacy',
-              outcome: 'ALLOWED',
-              reasons: [expect.objectContaining({ code: 'allow.granted' })],
-            },
-          ]);
-          // REVOKED: the next carried Read is refused again
-          yield* carrierReceiptRole.revoke();
-          expect((yield* readThroughCarrier()).status).toBe(403);
-          yield* dispatchRole.revoke();
-        }),
-      ).pipe(Effect.provide(services)),
-    180_000,
-  );
-});
+          'objects',
+        ),
+      );
+    // DENIED: the dispatch grant alone does not read the receipt; the receipt capability is rechecked Tenant-wide
+    const ungranted = yield* readThroughCarrier();
+    expect(ungranted.status, JSON.stringify(ungranted.body)).toBe(403);
+    expect(yield* carrierDecision(ungranted.correlationId)).toMatchObject([
+      { actor: reader.principalId, capability: RECEIPT_READ, delegate: 'privacy', outcome: 'DENIED' },
+    ]);
+    // ALLOWED on the grant: the very receipt the Privacy-delegated Read answers for the same attempt
+    const carrierReceiptRole = yield* roles.capabilityRole([RECEIPT_READ]);
+    yield* carrierReceiptRole.grant();
+    const carried = yield* readThroughCarrier();
+    expect(carried.status, JSON.stringify(carried.body)).toBe(200);
+    const carriedReceipt = Option.getOrThrow(
+      yield* Schema.decodeUnknownEffect(PrivacyOwnerExecutionOutcomeResponseSchema)(carried.body),
+    );
+    const delegatedReceipt = Option.getOrThrow((yield* receipt(manager, pushed.attempt)).receipt);
+    expect(carriedReceipt.handoffFingerprint).toBe(fingerprint);
+    // identical but for the moment each Read observed it
+    expect(carriedReceipt).toEqual({
+      ...delegatedReceipt,
+      outcome: { ...delegatedReceipt.outcome, recordedAt: carriedReceipt.outcome.recordedAt },
+    });
+    expect(yield* carrierDecision(carried.correlationId)).toMatchObject([
+      {
+        actor: reader.principalId,
+        capability: RECEIPT_READ,
+        delegate: 'privacy',
+        outcome: 'ALLOWED',
+        reasons: [expect.objectContaining({ code: 'allow.granted' })],
+      },
+    ]);
+    // REVOKED: the next carried Read is refused again
+    yield* carrierReceiptRole.revoke();
+    expect((yield* readThroughCarrier()).status).toBe(403);
+    yield* dispatchRole.revoke();
+  }),
+);
+
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'Communications templates, Privacy owner Reads and the owner evidence loop with the real authorization engine',
+  (suite) => {
+    suite.effect(
+      'allows, denies, revokes and isolates every remaining operation and pushes a later human confirmation to Privacy',
+      () => remainingOperationsScenario,
+      180_000,
+    );
+  },
+);
 
 const DEFAULTS_LIST = 'communications.core.template-revision.list';
 const VERIFY_EMAIL = 'commerce.customer-context.portal-auth.verify-email-message';
 
-describe('Built-in template defaults with the real authorization engine (SpiceDB) and native PostgreSQL (#1398, #1406)', () => {
-  it.live(
-    'lets only a permitted member review the seed texts, prepare and activate one through the Actions, and refuses once revoked',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* builtInDefaults() {
-          const { core, document, snapshot } = yield* publishComposition();
-          const { revision } = snapshot.composition;
-          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-          const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
-            const fixture = yield* makeLiveOperationFixture({
-              access: 'allowed',
-              authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-              compositionRevision: revision,
-              runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'Built-in template defaults with the real authorization engine (SpiceDB) and native PostgreSQL (#1398, #1406)',
+  (suite) => {
+    suite.effect(
+      'lets only a permitted member review the seed texts, prepare and activate one through the Actions, and refuses once revoked',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* builtInDefaults() {
+            const { core, document, snapshot } = yield* publishComposition();
+            const { revision } = snapshot.composition;
+            const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+            const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
+              const fixture = yield* makeLiveOperationFixture({
+                access: 'allowed',
+                authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+                compositionRevision: revision,
+                runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+              });
+              yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+              yield* activateCommunications(core, fixture.tenantId);
+              return fixture;
             });
-            yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
-            yield* activateCommunications(core, fixture.tenantId);
-            return fixture;
-          });
-          const tenant = yield* fixtureOf();
-          const foreign = yield* fixtureOf();
-          const target = yield* environmentTestAccessTarget;
-          // the manager holds the review and the existing prepare + activate Tenant-wide, the reader is a member without
-          // any of them, and the foreign manager holds the review in the foreign Tenant only
-          yield* grantTestTenantRoleAccess({
-            ...target,
-            holders: [
-              {
-                capabilityKeys: [DEFAULTS_LIST, TEMPLATE('prepare'), TEMPLATE('activate')],
-                principalId: tenant.manager.principalId,
-              },
-              { capabilityKeys: ['party.registry.party.read'], principalId: tenant.reader.principalId },
-            ],
-            legalEntityIds: [tenant.legalEntityId],
-            tenantId: tenant.tenantId,
-          });
-          yield* grantTestTenantRoleAccess({
-            ...target,
-            holders: [{ capabilityKeys: [DEFAULTS_LIST], principalId: foreign.manager.principalId }],
-            legalEntityIds: [foreign.legalEntityId],
-            tenantId: foreign.tenantId,
-          });
-          const gateway = yield* makeGateway();
-          const runtime = yield* mountRuntime(gateway, document);
-          const send = staffSender(gateway, revision, runtime);
-          const { manager, reader } = tenant;
-          const { manager: foreignManager } = foreign;
-          const review = Effect.fnUntraced(function* review(principal: Principal) {
-            const reply = yield* send(principal, '/reads/built-in-template-defaults', {});
-            return {
-              reply,
-              result:
-                reply.status === 200
-                  ? Option.some(Schema.decodeUnknownSync(BuiltInTemplateDefaultsResponseSchema)(reply.body))
-                  : Option.none(),
-            };
-          });
-          const czechOf = Effect.fnUntraced(function* czechOf(principal: Principal) {
-            const reviewed = Option.getOrThrow((yield* review(principal)).result);
-            return Option.getOrThrow(
-              Option.fromNullishOr(
-                reviewed.entries.find(
-                  (entry) => entry.identity.messageType === VERIFY_EMAIL && entry.identity.language === 'cs',
+            const tenant = yield* fixtureOf();
+            const foreign = yield* fixtureOf();
+            const target = yield* environmentTestAccessTarget;
+            // the manager holds the review and the existing prepare + activate Tenant-wide, the reader is a member without
+            // any of them, and the foreign manager holds the review in the foreign Tenant only
+            yield* grantTestTenantRoleAccess({
+              ...target,
+              holders: [
+                {
+                  capabilityKeys: [DEFAULTS_LIST, TEMPLATE('prepare'), TEMPLATE('activate')],
+                  principalId: tenant.manager.principalId,
+                },
+                { capabilityKeys: ['party.registry.party.read'], principalId: tenant.reader.principalId },
+              ],
+              legalEntityIds: [tenant.legalEntityId],
+              tenantId: tenant.tenantId,
+            });
+            yield* grantTestTenantRoleAccess({
+              ...target,
+              holders: [{ capabilityKeys: [DEFAULTS_LIST], principalId: foreign.manager.principalId }],
+              legalEntityIds: [foreign.legalEntityId],
+              tenantId: foreign.tenantId,
+            });
+            const gateway = yield* makeGateway();
+            const runtime = yield* mountRuntime(gateway, document);
+            const send = staffSender(gateway, revision, runtime);
+            const { manager, reader } = tenant;
+            const { manager: foreignManager } = foreign;
+            const review = Effect.fnUntraced(function* review(principal: Principal) {
+              const reply = yield* send(principal, '/reads/built-in-template-defaults', {});
+              return {
+                reply,
+                result:
+                  reply.status === 200
+                    ? Option.some(yield* Schema.decodeUnknownEffect(BuiltInTemplateDefaultsResponseSchema)(reply.body))
+                    : Option.none(),
+              };
+            });
+            const czechOf = Effect.fnUntraced(function* czechOf(principal: Principal) {
+              const reviewed = Option.getOrThrow((yield* review(principal)).result);
+              return Option.getOrThrow(
+                Option.fromNullishOr(
+                  reviewed.entries.find(
+                    (entry) => entry.identity.messageType === VERIFY_EMAIL && entry.identity.language === 'cs',
+                  ),
                 ),
-              ),
+              );
+            });
+
+            // ALLOWED: day one, the manager sees every seed text with nothing in force and no own revision
+            const dayOne = Option.getOrThrow((yield* review(manager)).result);
+            // the six Portal Auth seed texts and the two of the Counterparty invitation (#1405)
+            expect(dayOne.entries).toHaveLength(8);
+            expect(dayOne.entries.every((entry) => entry.inForce.source === 'NONE')).toBe(true);
+            const invitationType = COUNTERPARTY_INVITATION_COMMUNICATION.messageType;
+            expect(dayOne.entries.filter((entry) => entry.identity.messageType === invitationType)).toHaveLength(2);
+            for (const entry of dayOne.entries) {
+              expect(entry.builtInDefault.approval).toStrictEqual(
+                entry.identity.messageType === invitationType
+                  ? { approvedBy: 'product owner and invitation owner', approvedOn: '2026-12-09', state: 'APPROVED' }
+                  : 'PENDING-APPROVER',
+              );
+            }
+            expect(dayOne.entries.every((entry) => entry.revisions.length === 0)).toBe(true);
+            // DENIED: a member without the capability reads nothing
+            expect((yield* review(reader)).reply.status).toBe(403);
+            // PREPARE and ACTIVATE through the EXISTING Actions, under the manager's own session
+            const prepared = yield* send(
+              manager,
+              '/communications/actions/prepare-template-revision',
+              {
+                body: '[FICTIONAL TEST COPY] {{verification_link}}',
+                channel: 'email',
+                language: 'cs',
+                messageType: VERIFY_EMAIL,
+                optionalPlaceholders: [],
+                reason: 'Fictional replacement for the authorization tests',
+                requiredPlaceholders: ['verification_link'],
+                scope: { kind: 'tenant' },
+                subject: '[FICTIONAL TEST COPY] Verify',
+              },
+              true,
             );
-          });
-
-          // ALLOWED: day one, the manager sees every seed text with nothing in force and no own revision
-          const dayOne = Option.getOrThrow((yield* review(manager)).result);
-          // the six Portal Auth seed texts and the two of the Counterparty invitation (#1405)
-          expect(dayOne.entries).toHaveLength(8);
-          expect(dayOne.entries.every((entry) => entry.inForce.source === 'NONE')).toBe(true);
-          const invitationType = COUNTERPARTY_INVITATION_COMMUNICATION.messageType;
-          expect(dayOne.entries.filter((entry) => entry.identity.messageType === invitationType)).toHaveLength(2);
-          for (const entry of dayOne.entries) {
-            expect(entry.builtInDefault.approval).toStrictEqual(
-              entry.identity.messageType === invitationType
-                ? { approvedBy: 'product owner and invitation owner', approvedOn: '2026-12-09', state: 'APPROVED' }
-                : 'PENDING-APPROVER',
+            expect(prepared.status, JSON.stringify(prepared.body)).toBe(200);
+            const { revisionId } = yield* Schema.decodeUnknownEffect(PrepareTemplateRevisionResultSchema)(
+              prepared.body,
             );
-          }
-          expect(dayOne.entries.every((entry) => entry.revisions.length === 0)).toBe(true);
-          // DENIED: a member without the capability reads nothing
-          expect((yield* review(reader)).reply.status).toBe(403);
-          // PREPARE and ACTIVATE through the EXISTING Actions, under the manager's own session
-          const prepared = yield* send(
-            manager,
-            '/communications/actions/prepare-template-revision',
-            {
-              body: '[FICTIONAL TEST COPY] {{verification_link}}',
-              channel: 'email',
-              language: 'cs',
-              messageType: VERIFY_EMAIL,
-              optionalPlaceholders: [],
-              reason: 'Fictional replacement for the authorization tests',
-              requiredPlaceholders: ['verification_link'],
-              scope: { kind: 'tenant' },
-              subject: '[FICTIONAL TEST COPY] Verify',
-            },
-            true,
-          );
-          expect(prepared.status, JSON.stringify(prepared.body)).toBe(200);
-          const { revisionId } = Schema.decodeUnknownSync(PrepareTemplateRevisionResultSchema)(prepared.body);
-          const activated = yield* send(
-            manager,
-            '/communications/actions/activate-template-revision',
-            { reason: 'Fictional replacement for the authorization tests', revisionId },
-            true,
-          );
-          expect(activated.status, JSON.stringify(activated.body)).toBe(200);
-          const replaced = yield* czechOf(manager);
-          expect(replaced).toMatchObject({
-            inForce: { revisionId, source: 'TENANT_REVISION' },
-          });
+            const activated = yield* send(
+              manager,
+              '/communications/actions/activate-template-revision',
+              { reason: 'Fictional replacement for the authorization tests', revisionId },
+              true,
+            );
+            expect(activated.status, JSON.stringify(activated.body)).toBe(200);
+            const replaced = yield* czechOf(manager);
+            expect(replaced).toMatchObject({
+              inForce: { revisionId, source: 'TENANT_REVISION' },
+            });
 
-          // CROSS-TENANT: the foreign manager sees only the foreign Tenant, where nothing is in force
-          expect((yield* czechOf(foreignManager)).inForce.source).toBe('NONE');
-          // a forged Tenant claim is refused before any Communications code runs
-          expect([401, 403]).toContain((yield* review({ ...foreignManager, tenantId: tenant.tenantId })).reply.status);
+            // CROSS-TENANT: the foreign manager sees only the foreign Tenant, where nothing is in force
+            expect((yield* czechOf(foreignManager)).inForce.source).toBe('NONE');
+            // a forged Tenant claim is refused before any Communications code runs
+            expect([401, 403]).toContain(
+              (yield* review({ ...foreignManager, tenantId: tenant.tenantId })).reply.status,
+            );
 
-          // GRANTED THEN REVOKED: a role of exactly the review capability admits the reader, then refuses it again
-          const roles = yield* makeTestTenantRoleAccess({
-            ...target,
-            legalEntityIds: [tenant.legalEntityId],
-            principalId: reader.principalId,
-            tenantId: tenant.tenantId,
-          });
-          const reviewRole = yield* roles.capabilityRole([DEFAULTS_LIST]);
-          yield* reviewRole.grant();
-          expect((yield* czechOf(reader)).inForce).toMatchObject({ revisionId, source: 'TENANT_REVISION' });
-          yield* reviewRole.revoke();
-          expect((yield* review(reader)).reply.status).toBe(403);
-        }),
-      ).pipe(Effect.provide(services)),
-    120_000,
-  );
-});
+            // GRANTED THEN REVOKED: a role of exactly the review capability admits the reader, then refuses it again
+            const roles = yield* makeTestTenantRoleAccess({
+              ...target,
+              legalEntityIds: [tenant.legalEntityId],
+              principalId: reader.principalId,
+              tenantId: tenant.tenantId,
+            });
+            const reviewRole = yield* roles.capabilityRole([DEFAULTS_LIST]);
+            yield* reviewRole.grant();
+            expect((yield* czechOf(reader)).inForce).toMatchObject({ revisionId, source: 'TENANT_REVISION' });
+            yield* reviewRole.revoke();
+            expect((yield* review(reader)).reply.status).toBe(403);
+          }),
+        ),
+      120_000,
+    );
+  },
+);
 
 /* ------------------------------------------------------------------------------------------------------------------ */
 /* submit-communication-request over the real boundary (#1406 D1, #1411 D.3, T2-17)                                    */
@@ -1824,7 +1832,7 @@ const submitHarness = Effect.fnUntraced(function* submitHarness() {
         }),
       );
     return { foreign: yield* rows(foreign.tenantId), tenant: yield* rows(tenant.tenantId) };
-  }).pipe(Effect.provide(nativeServices));
+  });
 
   return {
     authBehavior,
@@ -1845,194 +1853,200 @@ const submitHarness = Effect.fnUntraced(function* submitHarness() {
   };
 });
 
-describe('submit-communication-request over real HTTP, the registered workload gate and native PostgreSQL (#1406 D1, T2-17)', () => {
-  it.live(
-    'admits only the registered Portal Auth source worker of the Tenant to the handler; a human, an unregistered, foreign or other-module worker is refused and creates nothing',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* gate() {
-          const harness = yield* submitHarness();
-          const { foreignWorker, gateway, revision, runtime, stored, submitAs, tenant, unregistered, worker } = harness;
-          const nothing = { foreign: { intents: [], requests: [] }, tenant: { intents: [], requests: [] } };
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'submit-communication-request over real HTTP, the registered workload gate and native PostgreSQL (#1406 D1, T2-17)',
+  (suite) => {
+    suite.effect(
+      'admits only the registered Portal Auth source worker of the Tenant to the handler; a human, an unregistered, foreign or other-module worker is refused and creates nothing',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* gate() {
+            const harness = yield* submitHarness();
+            const { foreignWorker, gateway, revision, runtime, stored, submitAs, tenant, unregistered, worker } =
+              harness;
+            const nothing = { foreign: { intents: [], requests: [] }, tenant: { intents: [], requests: [] } };
 
-          // DENIED: a HUMAN staff member of the Tenant, however fully the Tenant grants it: the Action is workload-only
-          const human = yield* assertionFor(gateway, revision, tenant.manager);
-          const asHuman = yield* post(runtime, human, SUBMIT_PATH, yield* harness.requestOf(tenant.tenantId), true);
-          expect(asHuman.status, JSON.stringify(asHuman.body)).toBe(403);
-          // DENIED: a system principal that holds no request-source workload in this Tenant
-          const asUnregistered = yield* submitAs(unregistered, tenant.tenantId);
-          expect(asUnregistered.body, 'unregistered').toMatchObject({
-            reasons: ['deny.workload_unbound'],
-            status: 403,
-          });
-          // DENIED: the registered principal of ANOTHER Tenant never acts in this one
-          const asForeign = yield* submitAs(foreignWorker, tenant.tenantId);
-          expect([401, 403], JSON.stringify(asForeign.body)).toContain(asForeign.status);
-          // DENIED: an assertion naming another registered workload than the one the Action declares
-          const asOtherWorkload = yield* submitAs(worker, tenant.tenantId, { workloadKey: 'payment.source-ingress' });
-          expect([401, 403], JSON.stringify(asOtherWorkload.body)).toContain(asOtherWorkload.status);
-          expect(yield* stored).toEqual(nothing);
-
-          // DENIED: a worker of ANOTHER module than the delivery it claims to run in: Core's delivery liveness check binds the claim
-          // to the source module's own claimed Outbox delivery, so a foreign module is refused by the gate, before any handler
-          const asOtherModule = yield* submitAs(worker, tenant.tenantId, { sourceModule: 'payment.core' });
-          expect(asOtherModule.body, 'other module').toMatchObject({ reasons: ['deny.workload_unbound'], status: 403 });
-          expect(yield* stored).toEqual(nothing);
-
-          // ADMITTED: the registered worker passes the real gate (the redemption, the delivery liveness, the binding incarnation and
-          // the open admission fence) and reaches the handler: it is not refused by authorization
-          const admitted = yield* submitAs(worker, tenant.tenantId);
-          expect([401, 403], JSON.stringify(admitted.body)).not.toContain(admitted.status);
-        }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
-      ),
-  );
-
-  /**
-   * REGRESSION of D-2 (the production owner ports were refused by Core). Two causes, both fixed: the Communications manifest
-   * declared no `requirements.operations` entry for the asks of the intake Action and the pre-handoff workers (Auth's issuance
-   * Read, Privacy's two eligibility Reads), and the adapters sent a condition name instead of the requirement key; and this
-   * suite's loopback issuer answered an ABSOLUTE `apiBaseUrl`, which the published response schema refuses (the Shell issues a
-   * root-relative owner prefix). The scenario asks Auth through Core's delegated gateway with its real conditional-lease check.
-   */
-  it.live(
-    '[T2-17 DEFECT] an admitted source worker is decided through the production owner ports: stored, suppressed on the undeclared Privacy scope, replayed on a repeat',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* decidedByProduction() {
-          const harness = yield* submitHarness();
-          const {
-            authBehavior,
-            authPeer,
-            gateway,
-            requestOf,
-            revision,
-            runtime,
-            sourceBuildMarker,
-            stored,
-            tenant,
-            worker,
-          } = harness;
-          const nothing = { intents: [], requests: [] };
-          // Auth's published Read unavailable: the production owner ports fail CLOSED (retryable), nothing valid is created
-          authBehavior.current = 'UNAVAILABLE';
-          const request = yield* requestOf(tenant.tenantId);
-          const submitOnce = Effect.fnUntraced(function* submitOnce() {
-            const token = yield* workloadAssertionFor({
-              compositionRevision: revision,
-              gateway,
-              seed: worker,
-              sourceBuildMarker,
-              sourceModule: SOURCE_MODULE,
-              tenantId: tenant.tenantId,
-              workloadKey: REQUEST_SOURCE,
+            // DENIED: a HUMAN staff member of the Tenant, however fully the Tenant grants it: the Action is workload-only
+            const human = yield* assertionFor(gateway, revision, tenant.manager);
+            const asHuman = yield* post(runtime, human, SUBMIT_PATH, yield* harness.requestOf(tenant.tenantId), true);
+            expect(asHuman.status, JSON.stringify(asHuman.body)).toBe(403);
+            // DENIED: a system principal that holds no request-source workload in this Tenant
+            const asUnregistered = yield* submitAs(unregistered, tenant.tenantId);
+            expect(asUnregistered.body, 'unregistered').toMatchObject({
+              reasons: ['deny.workload_unbound'],
+              status: 403,
             });
-            return yield* post(runtime, token, SUBMIT_PATH, request, true);
-          });
-          const whileAuthDown = yield* submitOnce();
-          expect(whileAuthDown.status, JSON.stringify(whileAuthDown.body)).toBe(503);
-          expect((yield* stored).tenant).toEqual(nothing);
+            // DENIED: the registered principal of ANOTHER Tenant never acts in this one
+            const asForeign = yield* submitAs(foreignWorker, tenant.tenantId);
+            expect([401, 403], JSON.stringify(asForeign.body)).toContain(asForeign.status);
+            // DENIED: an assertion naming another registered workload than the one the Action declares
+            const asOtherWorkload = yield* submitAs(worker, tenant.tenantId, { workloadKey: 'payment.source-ingress' });
+            expect([401, 403], JSON.stringify(asOtherWorkload.body)).toContain(asOtherWorkload.status);
+            expect(yield* stored).toEqual(nothing);
 
-          // Auth answers Current: decided and stored. The production composition declares NO Privacy scope (an open owner gate,
-          // #1396 J), so the one message intent is SUPPRESSED as an unresolved Privacy context and nothing is handed off.
-          authBehavior.current = 'CURRENT';
-          const decidedReply = yield* submitOnce();
-          expect(decidedReply.status, JSON.stringify(decidedReply.body)).toBe(200);
-          expect(decidedReply.body).toMatchObject({
-            decision: {
-              intents: [{ reason: 'PRIVACY_CONTEXT_AMBIGUOUS', status: 'SUPPRESSED' }],
-              kind: 'MESSAGE_INTENTS',
-            },
-            outcome: 'DECIDED',
-            replayed: false,
-          });
-          const afterDecision = yield* stored;
-          expect(afterDecision.tenant.requests).toHaveLength(1);
-          expect(afterDecision.tenant.intents).toHaveLength(1);
-          // the same request again (a fresh Idempotency-Key) is a replay of the SAME decision, never a second message
-          const replayed = yield* submitOnce();
-          expect(replayed.body).toMatchObject({ outcome: 'DECIDED', replayed: true });
-          expect((yield* stored).tenant).toEqual(afterDecision.tenant);
-          // every ask of Auth carried fresh delegated authority. The intake Action asks ONCE per decision for both the occurrence
-          // and the recipient (#1632): once while Auth was down, once for the stored decision, and never for the replay
-          const asks = (yield* Ref.get(authPeer.received)).filter(({ path }) =>
-            path.endsWith('/reads/portal-auth-issuance-source'),
-          );
-          expect(asks).toHaveLength(2);
-          expect(asks.every(({ authorization }) => authorization === 'Bearer fictional-auth-owner-token')).toBe(true);
-        }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
-      ),
-  );
-
-  /**
-   * [#1679] "Same identity, other purpose". The purpose is part of the REQUEST identity (D21 I-02), so what refuses it is
-   * Core's invocation ledger: the source worker sends the request's own idempotency key as the Idempotency-Key, and Core keys
-   * an invocation by (Tenant, Action, principal, that key) and refuses another body under it. That is the whole of the
-   * protection, and the two controls show its limit: under another header key, or from another principal, the same
-   * occurrence with another purpose IS a new request and may become another message.
-   */
-  it.live(
-    '[#1679] the same Idempotency-Key with another purpose is refused by Core and stores nothing; another key or principal is a new request',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* otherPurpose() {
-          const harness = yield* submitHarness();
-          const { gateway, requestOf, revision, runtime, sourceBuildMarker, stored, tenant, worker } = harness;
-          const request = yield* requestOf(tenant.tenantId);
-          const otherUse = { ...request, purpose: `${SOURCE_MODULE}.portal-auth.reset-password` };
-          const sendAs = Effect.fnUntraced(function* sendAs(seed: typeof worker, body: typeof request, key: string) {
-            const token = yield* workloadAssertionFor({
-              compositionRevision: revision,
-              gateway,
-              seed,
-              sourceBuildMarker,
-              sourceModule: SOURCE_MODULE,
-              tenantId: tenant.tenantId,
-              workloadKey: REQUEST_SOURCE,
+            // DENIED: a worker of ANOTHER module than the delivery it claims to run in: Core's delivery liveness check binds the claim
+            // to the source module's own claimed Outbox delivery, so a foreign module is refused by the gate, before any handler
+            const asOtherModule = yield* submitAs(worker, tenant.tenantId, { sourceModule: 'payment.core' });
+            expect(asOtherModule.body, 'other module').toMatchObject({
+              reasons: ['deny.workload_unbound'],
+              status: 403,
             });
-            return yield* post(runtime, token, SUBMIT_PATH, body, key);
-          });
-          const database = yield* makeRuntimeDatabase().pipe(Effect.provide(nativeServices));
-          /** Everything of the Tenant a second request would leave behind, in Communications' rows and Core's outbox. */
-          const written = database
-            .everyRowOf(tenant.tenantId, { schemas: ['communications'], tables: ['core.outbox_messages'] })
-            .pipe(
-              // every HTTP call redeems its own assertion, whatever it is answered
-              Effect.map((tables) =>
-                tables.filter(({ table }) => table !== 'communications.gateway_assertion_redemptions'),
-              ),
-              Effect.provide(nativeServices),
+            expect(yield* stored).toEqual(nothing);
+
+            // ADMITTED: the registered worker passes the real gate (the redemption, the delivery liveness, the binding incarnation and
+            // the open admission fence) and reaches the handler: it is not refused by authorization
+            const admitted = yield* submitAs(worker, tenant.tenantId);
+            expect([401, 403], JSON.stringify(admitted.body)).not.toContain(admitted.status);
+          }),
+        ),
+    );
+
+    /**
+     * REGRESSION of D-2 (the production owner ports were refused by Core). Two causes, both fixed: the Communications manifest
+     * declared no `requirements.operations` entry for the asks of the intake Action and the pre-handoff workers (Auth's issuance
+     * Read, Privacy's two eligibility Reads), and the adapters sent a condition name instead of the requirement key; and this
+     * suite's loopback issuer answered an ABSOLUTE `apiBaseUrl`, which the published response schema refuses (the Shell issues a
+     * root-relative owner prefix). The scenario asks Auth through Core's delegated gateway with its real conditional-lease check.
+     */
+    suite.effect(
+      '[T2-17 DEFECT] an admitted source worker is decided through the production owner ports: stored, suppressed on the undeclared Privacy scope, replayed on a repeat',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* decidedByProduction() {
+            const harness = yield* submitHarness();
+            const {
+              authBehavior,
+              authPeer,
+              gateway,
+              requestOf,
+              revision,
+              runtime,
+              sourceBuildMarker,
+              stored,
+              tenant,
+              worker,
+            } = harness;
+            const nothing = { intents: [], requests: [] };
+            // Auth's published Read unavailable: the production owner ports fail CLOSED (retryable), nothing valid is created
+            authBehavior.current = 'UNAVAILABLE';
+            const request = yield* requestOf(tenant.tenantId);
+            const submitOnce = Effect.fnUntraced(function* submitOnce() {
+              const token = yield* workloadAssertionFor({
+                compositionRevision: revision,
+                gateway,
+                seed: worker,
+                sourceBuildMarker,
+                sourceModule: SOURCE_MODULE,
+                tenantId: tenant.tenantId,
+                workloadKey: REQUEST_SOURCE,
+              });
+              return yield* post(runtime, token, SUBMIT_PATH, request, true);
+            });
+            const whileAuthDown = yield* submitOnce();
+            expect(whileAuthDown.status, JSON.stringify(whileAuthDown.body)).toBe(503);
+            expect((yield* stored).tenant).toEqual(nothing);
+
+            // Auth answers Current: decided and stored. The production composition declares NO Privacy scope (an open owner gate,
+            // #1396 J), so the one message intent is SUPPRESSED as an unresolved Privacy context and nothing is handed off.
+            authBehavior.current = 'CURRENT';
+            const decidedReply = yield* submitOnce();
+            expect(decidedReply.status, JSON.stringify(decidedReply.body)).toBe(200);
+            expect(decidedReply.body).toMatchObject({
+              decision: {
+                intents: [{ reason: 'PRIVACY_CONTEXT_AMBIGUOUS', status: 'SUPPRESSED' }],
+                kind: 'MESSAGE_INTENTS',
+              },
+              outcome: 'DECIDED',
+              replayed: false,
+            });
+            const afterDecision = yield* stored;
+            expect(afterDecision.tenant.requests).toHaveLength(1);
+            expect(afterDecision.tenant.intents).toHaveLength(1);
+            // the same request again (a fresh Idempotency-Key) is a replay of the SAME decision, never a second message
+            const replayed = yield* submitOnce();
+            expect(replayed.body).toMatchObject({ outcome: 'DECIDED', replayed: true });
+            expect((yield* stored).tenant).toEqual(afterDecision.tenant);
+            // every ask of Auth carried fresh delegated authority. The intake Action asks ONCE per decision for both the occurrence
+            // and the recipient (#1632): once while Auth was down, once for the stored decision, and never for the replay
+            const asks = (yield* Ref.get(authPeer.received)).filter(({ path }) =>
+              path.endsWith('/reads/portal-auth-issuance-source'),
             );
+            expect(asks).toHaveLength(2);
+            expect(asks.every(({ authorization }) => authorization === 'Bearer fictional-auth-owner-token')).toBe(true);
+          }),
+        ),
+    );
 
-          const first = yield* sendAs(worker, request, request.idempotency.key);
-          expect(first.status, JSON.stringify(first.body)).toBe(200);
-          const afterFirst = yield* written;
-          const afterFirstOwner = (yield* stored).tenant;
-          expect([afterFirstOwner.requests.length, afterFirstOwner.intents.length]).toEqual([1, 1]);
+    /**
+     * [#1679] "Same identity, other purpose". The purpose is part of the REQUEST identity (D21 I-02), so what refuses it is
+     * Core's invocation ledger: the source worker sends the request's own idempotency key as the Idempotency-Key, and Core keys
+     * an invocation by (Tenant, Action, principal, that key) and refuses another body under it. That is the whole of the
+     * protection, and the two controls show its limit: under another header key, or from another principal, the same
+     * occurrence with another purpose IS a new request and may become another message.
+     */
+    suite.effect(
+      '[#1679] the same Idempotency-Key with another purpose is refused by Core and stores nothing; another key or principal is a new request',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* otherPurpose() {
+            const harness = yield* submitHarness();
+            const { gateway, requestOf, revision, runtime, sourceBuildMarker, stored, tenant, worker } = harness;
+            const request = yield* requestOf(tenant.tenantId);
+            const otherUse = { ...request, purpose: `${SOURCE_MODULE}.portal-auth.reset-password` };
+            const sendAs = Effect.fnUntraced(function* sendAs(seed: typeof worker, body: typeof request, key: string) {
+              const token = yield* workloadAssertionFor({
+                compositionRevision: revision,
+                gateway,
+                seed,
+                sourceBuildMarker,
+                sourceModule: SOURCE_MODULE,
+                tenantId: tenant.tenantId,
+                workloadKey: REQUEST_SOURCE,
+              });
+              return yield* post(runtime, token, SUBMIT_PATH, body, key);
+            });
+            const database = yield* makeRuntimeDatabase();
+            /** Everything of the Tenant a second request would leave behind, in Communications' rows and Core's outbox. */
+            const written = database
+              .everyRowOf(tenant.tenantId, { schemas: ['communications'], tables: ['core.outbox_messages'] })
+              .pipe(
+                // every HTTP call redeems its own assertion, whatever it is answered
+                Effect.map((tables) =>
+                  tables.filter(({ table }) => table !== 'communications.gateway_assertion_redemptions'),
+                ),
+              );
 
-          const refused = yield* sendAs(worker, otherUse, request.idempotency.key);
-          expect(refused.status, JSON.stringify(refused.body)).toBe(409);
-          expect(refused.body).toMatchObject({ code: 'action_request_hash_conflict' });
-          expect(yield* written).toEqual(afterFirst);
+            const first = yield* sendAs(worker, request, request.idempotency.key);
+            expect(first.status, JSON.stringify(first.body)).toBe(200);
+            const afterFirst = yield* written;
+            const afterFirstOwner = (yield* stored).tenant;
+            expect([afterFirstOwner.requests.length, afterFirstOwner.intents.length]).toEqual([1, 1]);
 
-          // the limit, first control: the same worker under another header key
-          const otherKey = yield* sendAs(worker, otherUse, `${request.idempotency.key}.again`);
-          expect(otherKey.status, JSON.stringify(otherKey.body)).toBe(200);
-          expect(otherKey.body).toMatchObject({ outcome: 'DECIDED', replayed: false });
-          expect((yield* stored).tenant.requests).toHaveLength(2);
+            const refused = yield* sendAs(worker, otherUse, request.idempotency.key);
+            expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+            expect(refused.body).toMatchObject({ code: 'action_request_hash_conflict' });
+            expect(yield* written).toEqual(afterFirst);
 
-          // second control: another registered principal under the very same header key, with a third purpose
-          const another = yield* seedSourceWorkerDelivery(harness.core, tenant.tenantId, { bound: true });
-          const otherPrincipal = yield* sendAs(
-            another,
-            { ...request, purpose: `${SOURCE_MODULE}.portal-auth.otp` },
-            request.idempotency.key,
-          );
-          expect(otherPrincipal.status, JSON.stringify(otherPrincipal.body)).toBe(200);
-          expect((yield* stored).tenant.requests).toHaveLength(3);
-        }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
-      ),
-  );
-});
+            // the limit, first control: the same worker under another header key
+            const otherKey = yield* sendAs(worker, otherUse, `${request.idempotency.key}.again`);
+            expect(otherKey.status, JSON.stringify(otherKey.body)).toBe(200);
+            expect(otherKey.body).toMatchObject({ outcome: 'DECIDED', replayed: false });
+            expect((yield* stored).tenant.requests).toHaveLength(2);
+
+            // second control: another registered principal under the very same header key, with a third purpose
+            const another = yield* seedSourceWorkerDelivery(harness.core, tenant.tenantId, { bound: true });
+            const otherPrincipal = yield* sendAs(
+              another,
+              { ...request, purpose: `${SOURCE_MODULE}.portal-auth.otp` },
+              request.idempotency.key,
+            );
+            expect(otherPrincipal.status, JSON.stringify(otherPrincipal.body)).toBe(200);
+            expect((yield* stored).tenant.requests).toHaveLength(3);
+          }),
+        ),
+    );
+  },
+);
 
 /**
  * [#1622] Who the PUBLIC ingest Action admits over HTTP: the generated client under a content-derived invocation
@@ -2086,161 +2100,155 @@ const seedKeyPrincipal = Effect.fnUntraced(function* seedKeyPrincipal(
   } satisfies Principal;
 });
 
-describe('provider observation ingest by the Messaging Adapter workload over real HTTP (#1622)', () => {
-  it.live(
-    'records only what the bound workload of the Tenant hands over; every other caller is refused and changes nothing',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* ingest() {
-          const { core, document, snapshot } = yield* publishComposition();
-          const { revision } = snapshot.composition;
-          const gateway = yield* makeGateway();
-          const runtime = yield* mountRuntime(gateway, document);
-          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-          const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
-            const fixture = yield* makeLiveOperationFixture({
-              access: 'allowed',
-              additionalLegalEntity: 'same-tenant',
-              authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-              compositionRevision: revision,
-              runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
-            });
-            yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
-            yield* activateCommunications(core, fixture.tenantId);
-            return fixture;
-          });
-          const tenant = yield* fixtureOf();
-          const foreign = yield* fixtureOf();
-          const { tenantId } = tenant;
+const ingestScenario = Effect.scoped(
+  Effect.gen(function* ingest() {
+    const { core, document, snapshot } = yield* publishComposition();
+    const { revision } = snapshot.composition;
+    const gateway = yield* makeGateway();
+    const runtime = yield* mountRuntime(gateway, document);
+    const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+    const fixtureOf = Effect.fnUntraced(function* fixtureOf() {
+      const fixture = yield* makeLiveOperationFixture({
+        access: 'allowed',
+        additionalLegalEntity: 'same-tenant',
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        compositionRevision: revision,
+        runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+      });
+      yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+      yield* activateCommunications(core, fixture.tenantId);
+      return fixture;
+    });
+    const tenant = yield* fixtureOf();
+    const foreign = yield* fixtureOf();
+    const { tenantId } = tenant;
 
-          // one accepted attempt of the Tenant, which evidence can be about
-          const world = yield* intakeWorld(yield* makeRuntimeDatabase(), { tenantId }).pipe(
-            Effect.provide(nativeServices),
-          );
-          const { intentId } = yield* decideOne(world).pipe(Effect.provide(nativeServices));
-          yield* step(world, handoffDouble(answers.accepted, 'fixture-provider'), intentId).pipe(
-            Effect.provide(nativeServices),
-          );
-          const [attempt] = yield* attemptsOf(world, intentId);
-          const target = targetOf(world, intentId, attempt?.attemptId ?? '');
-          const delivered = (observedAt: string) =>
-            step22Double.delivered(target, {
-              key: 'fictional-provider-event-1',
-              observedAt: DateTime.makeUnsafe(observedAt),
-              providerKey: 'fixture-provider',
-              providerRef: 'ref-1',
-            });
-          const stored = world.read((transaction) =>
-            transaction
-              .select({ kind: providerObservations.kind })
-              .from(providerObservations)
-              .where(eq(providerObservations.tenantId, tenantId)),
-          );
+    // one accepted attempt of the Tenant, which evidence can be about
+    const world = yield* intakeWorld(yield* makeRuntimeDatabase(), { tenantId });
+    const { intentId } = yield* decideOne(world);
+    yield* step(world, handoffDouble(answers.accepted, 'fixture-provider'), intentId);
+    const [attempt] = yield* attemptsOf(world, intentId);
+    const target = targetOf(world, intentId, attempt?.attemptId ?? '');
+    const delivered = (observedAt: string) =>
+      step22Double.delivered(target, {
+        key: 'fictional-provider-event-1',
+        observedAt: DateTime.makeUnsafe(observedAt),
+        providerKey: 'fixture-provider',
+        providerRef: 'ref-1',
+      });
+    const stored = world.read((transaction) =>
+      transaction
+        .select({ kind: providerObservations.kind })
+        .from(providerObservations)
+        .where(eq(providerObservations.tenantId, tenantId)),
+    );
 
-          const callers = new Map<string, IngestCaller>([
-            ['adapter', { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [MESSAGING_ADAPTER]) }],
-            ['unbound', { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', []) }],
-            [
-              'other-workload',
-              {
-                principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [
-                  'communications.core.handoff-relay',
-                ]),
-              },
-            ],
-            [
-              'second-adapter',
-              { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [MESSAGING_ADAPTER]) },
-            ],
-            [
-              'unbound-company',
-              {
-                legalEntityId: Option.getOrThrow(Option.fromNullishOr(tenant.secondaryLegalEntity?.legalEntityId)),
-                principal: yield* seedKeyPrincipal(core, tenantId, 'integration', []),
-              },
-            ],
-            // Core drops a selected company on tenant-wide operations; the workload binding still decides access.
-            [
-              'company',
-              {
-                legalEntityId: Option.getOrThrow(Option.fromNullishOr(tenant.secondaryLegalEntity?.legalEntityId)),
-                principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [MESSAGING_ADAPTER]),
-              },
-            ],
-            ['agent', { principal: yield* seedKeyPrincipal(core, tenantId, 'agent', []) }],
-            ['person', { principal: tenant.manager }],
-            [
-              'foreign-adapter',
-              { principal: yield* seedKeyPrincipal(core, foreign.tenantId, 'integration', [MESSAGING_ADAPTER]) },
-            ],
-          ]);
+    const callers = new Map<string, IngestCaller>([
+      ['adapter', { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [MESSAGING_ADAPTER]) }],
+      ['unbound', { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', []) }],
+      [
+        'other-workload',
+        {
+          principal: yield* seedKeyPrincipal(core, tenantId, 'integration', ['communications.core.handoff-relay']),
+        },
+      ],
+      ['second-adapter', { principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [MESSAGING_ADAPTER]) }],
+      [
+        'unbound-company',
+        {
+          legalEntityId: Option.getOrThrow(Option.fromNullishOr(tenant.secondaryLegalEntity?.legalEntityId)),
+          principal: yield* seedKeyPrincipal(core, tenantId, 'integration', []),
+        },
+      ],
+      // Core drops a selected company on tenant-wide operations; the workload binding still decides access.
+      [
+        'company',
+        {
+          legalEntityId: Option.getOrThrow(Option.fromNullishOr(tenant.secondaryLegalEntity?.legalEntityId)),
+          principal: yield* seedKeyPrincipal(core, tenantId, 'integration', [MESSAGING_ADAPTER]),
+        },
+      ],
+      ['agent', { principal: yield* seedKeyPrincipal(core, tenantId, 'agent', []) }],
+      ['person', { principal: tenant.manager }],
+      [
+        'foreign-adapter',
+        { principal: yield* seedKeyPrincipal(core, foreign.tenantId, 'integration', [MESSAGING_ADAPTER]) },
+      ],
+    ]);
 
-          /** The status the production runtime answered each handover with, in order. */
-          const statuses: number[] = [];
-          const wire = async (input: RequestInfo | URL, init?: RequestInit) => {
-            const response = await runtime.handler(new Request(input, init));
-            statuses.push(response.status);
-            return response;
-          };
-          /** One handover as one caller: the owner's outcome, or the refusal's own tag. */
-          const handOver = (caller: string, observation: ReturnType<typeof delivered>) =>
-            Effect.gen(function* handOverAs() {
-              const { legalEntityId, principal } = yield* Effect.fromOption(
-                Option.fromUndefinedOr(callers.get(caller)),
-              );
-              const token = yield* assertionFor(
-                gateway,
-                revision,
-                legalEntityId === undefined ? principal : { ...principal, legalEntityId },
-              );
-              const idempotencyKey = yield* invocationKeyOf(observation);
-              return yield* executeIngestProviderObservationWithAuthorization(
-                observation,
-                `Bearer ${token}`,
-                idempotencyKey,
-                { baseUrl: ORIGIN, compositionRevision: revision, idempotencyKey },
-              ).pipe(
-                Effect.match({
-                  onFailure: ({ _tag }) => _tag,
-                  onSuccess: ({ outcome }) => outcome,
-                }),
-                Effect.provide(FetchHttpClient.layer),
-                Effect.provideService(FetchHttpClient.Fetch, wire),
-              );
-            });
-          const REFUSED = 'IngestProviderObservationActionForbiddenProblem';
-          const first = delivered('2026-11-30T10:00:00.000Z');
+    /** The status the production runtime answered each handover with, in order. */
+    const statuses: number[] = [];
+    const wire = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await runtime.handler(new Request(input, init));
+      statuses.push(response.status);
+      return response;
+    };
+    const client = yield* Layer.build(FetchHttpClient.layer);
+    /** One handover as one caller: the owner's outcome, or the refusal's own tag. */
+    const handOver = (caller: string, observation: ReturnType<typeof delivered>) =>
+      Effect.gen(function* handOverAs() {
+        const { legalEntityId, principal } = yield* Effect.fromOption(Option.fromUndefinedOr(callers.get(caller)));
+        const token = yield* assertionFor(
+          gateway,
+          revision,
+          legalEntityId === undefined ? principal : { ...principal, legalEntityId },
+        );
+        const idempotencyKey = yield* invocationKeyOf(observation);
+        return yield* executeIngestProviderObservationWithAuthorization(
+          observation,
+          `Bearer ${token}`,
+          idempotencyKey,
+          { baseUrl: ORIGIN, compositionRevision: revision, idempotencyKey },
+        ).pipe(
+          Effect.match({
+            onFailure: ({ _tag }) => _tag,
+            onSuccess: ({ outcome }) => outcome,
+          }),
+          Effect.provideContext(client),
+          Effect.provideService(FetchHttpClient.Fetch, wire),
+        );
+      });
+    const REFUSED = 'IngestProviderObservationActionForbiddenProblem';
+    const first = delivered('2026-11-30T10:00:00.000Z');
 
-          // every caller but the bound workload of this Tenant is refused, and nothing is stored
-          for (const caller of ['person', 'agent', 'unbound', 'other-workload', 'unbound-company']) {
-            expect([caller, yield* handOver(caller, first)]).toEqual([caller, REFUSED]);
-          }
-          expect(statuses).toHaveLength(5);
-          expect(
-            statuses.every((status) => status === 403),
-            JSON.stringify(statuses),
-          ).toBe(true);
-          // the bound workload of ANOTHER Tenant is admitted in its own Tenant: the claimed Tenant binds nothing
-          expect(yield* handOver('foreign-adapter', first)).toBe('UNBOUND');
-          expect(yield* stored).toEqual([]);
+    // every caller but the bound workload of this Tenant is refused, and nothing is stored
+    for (const caller of ['person', 'agent', 'unbound', 'other-workload', 'unbound-company']) {
+      expect([caller, yield* handOver(caller, first)]).toEqual([caller, REFUSED]);
+    }
+    expect(statuses).toHaveLength(5);
+    expect(
+      statuses.every((status) => status === 403),
+      JSON.stringify(statuses),
+    ).toBe(true);
+    // the bound workload of ANOTHER Tenant is admitted in its own Tenant: the claimed Tenant binds nothing
+    expect(yield* handOver('foreign-adapter', first)).toBe('UNBOUND');
+    expect(yield* stored).toEqual([]);
 
-          const late = Option.getOrThrow(Option.fromNullishOr(callers.get('unbound'))).principal;
-          yield* core.transaction((transaction) =>
-            transaction.execute(bindWorkload(tenantId, late.principalId, MESSAGING_ADAPTER, randomUUID()), 'objects'),
-          );
-          // Core keeps the refused invocation: binding that principal afterwards does not reopen it ...
-          expect(yield* handOver('unbound', first)).toBe(REFUSED);
-          expect(yield* stored).toEqual([]);
-          // ... another bound principal records the evidence, and Core replays that one invocation to its repeat
-          expect(yield* handOver('adapter', first)).toBe('RECORDED');
-          expect(yield* handOver('adapter', first)).toBe('RECORDED');
-          // the same evidence under yet another principal is a duplicate, other content under the same event a conflict
-          expect(yield* handOver('second-adapter', first)).toBe('DUPLICATE');
-          expect(yield* handOver('company', first)).toBe('DUPLICATE');
-          expect(yield* handOver('adapter', delivered('2026-11-30T11:00:00.000Z'))).toBe('CONFLICT');
-          expect(yield* stored).toHaveLength(1);
-        }).pipe(Effect.provide(Layer.mergeAll(services, nativeServices))),
-      ),
-    240_000,
-  );
-});
+    const late = Option.getOrThrow(Option.fromNullishOr(callers.get('unbound'))).principal;
+    yield* core.transaction((transaction) =>
+      transaction.execute(bindWorkload(tenantId, late.principalId, MESSAGING_ADAPTER, randomUUID()), 'objects'),
+    );
+    // Core keeps the refused invocation: binding that principal afterwards does not reopen it ...
+    expect(yield* handOver('unbound', first)).toBe(REFUSED);
+    expect(yield* stored).toEqual([]);
+    // ... another bound principal records the evidence, and Core replays that one invocation to its repeat
+    expect(yield* handOver('adapter', first)).toBe('RECORDED');
+    expect(yield* handOver('adapter', first)).toBe('RECORDED');
+    // the same evidence under yet another principal is a duplicate, other content under the same event a conflict
+    expect(yield* handOver('second-adapter', first)).toBe('DUPLICATE');
+    expect(yield* handOver('company', first)).toBe('DUPLICATE');
+    expect(yield* handOver('adapter', delivered('2026-11-30T11:00:00.000Z'))).toBe('CONFLICT');
+    expect(yield* stored).toHaveLength(1);
+  }),
+);
+
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'provider observation ingest by the Messaging Adapter workload over real HTTP (#1622)',
+  (suite) => {
+    suite.effect(
+      'records only what the bound workload of the Tenant hands over; every other caller is refused and changes nothing',
+      () => ingestScenario,
+      240_000,
+    );
+  },
+);

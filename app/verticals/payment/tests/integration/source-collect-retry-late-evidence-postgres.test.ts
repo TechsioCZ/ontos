@@ -2,9 +2,9 @@ import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -45,9 +45,6 @@ import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native
  * rule forbids reopening A while B stands, so A keeps its outcome, the observation and its
  * OPERATION_CONFLICT case are committed, and Current coverage is held.
  */
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* lateEvidenceNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -192,48 +189,48 @@ const expectConflictDebt = Effect.fn('LateCollectEvidence.expectConflictDebt')(f
   expect(yield* evidence.coverage(paymentId)).toBe('Held UNRESOLVED_EVIDENCE');
 });
 
-it.live('#1151 Late collection success for a not-effected attempt after a live retry stays held conflict debt', () =>
-  native(
-    Effect.gen(function* lateSuccessAfterLiveRetry() {
-      const evidence = yield* scenario();
-      const { first, payment } = yield* retriedCollection(evidence);
+it.layer(Layer.mergeAll(NodeCrypto.layer, paymentUnavailableOwnerPortsLive), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1151 Late collection success for a not-effected attempt after a live retry stays held conflict debt',
+    () =>
+      Effect.gen(function* lateSuccessAfterLiveRetry() {
+        const evidence = yield* scenario();
+        const { first, payment } = yield* retriedCollection(evidence);
 
-      const ambiguous = yield* evidence.accept(
-        gopayStatement({
-          amount: czk(100_000),
-          economicEffectKey: 'gopay:payment:attempt-1',
-          factKind: 'COLLECTION_CONFIRMED',
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(ambiguous).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED', interpretation: 'HOLD' });
-      expect(ambiguous.operationId).toBeUndefined();
-      expect(ambiguous.reconciliationCaseId).toBeDefined();
-      expect(ambiguous.outcomeChange).toBeUndefined();
+        const ambiguous = yield* evidence.accept(
+          gopayStatement({
+            amount: czk(100_000),
+            economicEffectKey: 'gopay:payment:attempt-1',
+            factKind: 'COLLECTION_CONFIRMED',
+            paymentId: payment.paymentId,
+          }),
+        );
+        expect(ambiguous).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED', interpretation: 'HOLD' });
+        expect(ambiguous.operationId).toBeUndefined();
+        expect(ambiguous.reconciliationCaseId).toBeDefined();
+        expect(ambiguous.outcomeChange).toBeUndefined();
 
-      // GoPay later reports that attempt 1 did collect after all, while attempt 2 is still pending.
-      const late = yield* evidence.accept(
-        gopayStatement({
-          amount: czk(100_000),
-          economicEffectKey: 'gopay:payment:attempt-1',
-          factKind: 'COLLECTION_CONFIRMED',
-          operationId: first.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(late).toMatchObject({ acceptanceOutcome: 'CONFLICT', interpretation: 'CONFLICT' });
-      expect(late.outcomeChange).toBeUndefined();
-      expect(yield* outcomesOf(evidence, payment.paymentId)).toEqual([
-        ['collect-attempt-1', 'NOT_EFFECTED_CONFIRMED'],
-        ['collect-attempt-2', 'PENDING'],
-      ]);
-      yield* expectConflictDebt(evidence, payment.paymentId, first.operationId, late);
-    }),
-  ),
-);
+        // GoPay later reports that attempt 1 did collect after all, while attempt 2 is still pending.
+        const late = yield* evidence.accept(
+          gopayStatement({
+            amount: czk(100_000),
+            economicEffectKey: 'gopay:payment:attempt-1',
+            factKind: 'COLLECTION_CONFIRMED',
+            operationId: first.operationId,
+            paymentId: payment.paymentId,
+          }),
+        );
+        expect(late).toMatchObject({ acceptanceOutcome: 'CONFLICT', interpretation: 'CONFLICT' });
+        expect(late.outcomeChange).toBeUndefined();
+        expect(yield* outcomesOf(evidence, payment.paymentId)).toEqual([
+          ['collect-attempt-1', 'NOT_EFFECTED_CONFIRMED'],
+          ['collect-attempt-2', 'PENDING'],
+        ]);
+        yield* expectConflictDebt(evidence, payment.paymentId, first.operationId, late);
+      }),
+  );
 
-it.live('#1152 bank receipt proves its original source but cannot select between two collection attempts', () =>
-  native(
+  suite.effect('#1152 bank receipt proves its original source but cannot select between two collection attempts', () =>
     Effect.gen(function* bankReceiptAcrossRetries() {
       const evidence = yield* scenario();
       const source = {
@@ -303,48 +300,46 @@ it.live('#1152 bank receipt proves its original source but cannot select between
         outcomeChange: { to: 'EFFECT_CONFIRMED' },
       });
     }),
-  ),
-);
+  );
 
-it.live('#1151 A correction disproving the not-effected attempt after a proven retry stays held conflict debt', () =>
-  native(
-    Effect.gen(function* correctionAfterProvenRetry() {
-      const evidence = yield* scenario();
-      const { first, notEffected, payment, retry } = yield* retriedCollection(evidence);
-      const proven = yield* evidence.accept(
-        gopayStatement({
-          amount: czk(100_000),
-          economicEffectKey: 'gopay:payment:attempt-2',
-          factKind: 'COLLECTION_CONFIRMED',
-          operationId: retry.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(proven).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION', interpretation: 'TRANSITION' });
+  suite.effect(
+    '#1151 A correction disproving the not-effected attempt after a proven retry stays held conflict debt',
+    () =>
+      Effect.gen(function* correctionAfterProvenRetry() {
+        const evidence = yield* scenario();
+        const { first, notEffected, payment, retry } = yield* retriedCollection(evidence);
+        const proven = yield* evidence.accept(
+          gopayStatement({
+            amount: czk(100_000),
+            economicEffectKey: 'gopay:payment:attempt-2',
+            factKind: 'COLLECTION_CONFIRMED',
+            operationId: retry.operationId,
+            paymentId: payment.paymentId,
+          }),
+        );
+        expect(proven).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION', interpretation: 'TRANSITION' });
 
-      // GoPay withdraws its "attempt 1 did not collect" statement after attempt 2 already collected.
-      const correction = yield* evidence.accept(
-        gopayStatement({
-          correctsObservationId: notEffected.observationId,
-          economicEffectKey: 'gopay:correction:attempt-1',
-          factKind: 'SOURCE_CORRECTION',
-          operationId: first.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(correction).toMatchObject({ acceptanceOutcome: 'CONFLICT', interpretation: 'CONFLICT' });
-      expect(correction.outcomeChange).toBeUndefined();
-      expect(yield* outcomesOf(evidence, payment.paymentId)).toEqual([
-        ['collect-attempt-1', 'NOT_EFFECTED_CONFIRMED'],
-        ['collect-attempt-2', 'EFFECT_CONFIRMED'],
-      ]);
-      yield* expectConflictDebt(evidence, payment.paymentId, first.operationId, correction);
-    }),
-  ),
-);
+        // GoPay withdraws its "attempt 1 did not collect" statement after attempt 2 already collected.
+        const correction = yield* evidence.accept(
+          gopayStatement({
+            correctsObservationId: notEffected.observationId,
+            economicEffectKey: 'gopay:correction:attempt-1',
+            factKind: 'SOURCE_CORRECTION',
+            operationId: first.operationId,
+            paymentId: payment.paymentId,
+          }),
+        );
+        expect(correction).toMatchObject({ acceptanceOutcome: 'CONFLICT', interpretation: 'CONFLICT' });
+        expect(correction.outcomeChange).toBeUndefined();
+        expect(yield* outcomesOf(evidence, payment.paymentId)).toEqual([
+          ['collect-attempt-1', 'NOT_EFFECTED_CONFIRMED'],
+          ['collect-attempt-2', 'EFFECT_CONFIRMED'],
+        ]);
+        yield* expectConflictDebt(evidence, payment.paymentId, first.operationId, correction);
+      }),
+  );
 
-it.live('#1151 Open conflict debt blocks a further collection even when every COLLECT reads not effected', () =>
-  native(
+  suite.effect('#1151 Open conflict debt blocks a further collection even when every COLLECT reads not effected', () =>
     Effect.gen(function* collectionBlockedByDebt() {
       const database = yield* nativeDatabase;
       const scope = yield* makeTestScope;
@@ -380,19 +375,17 @@ it.live('#1151 Open conflict debt blocks a further collection even when every CO
 
       // The unresolved evidence says attempt 1 may already have collected: no third COLLECT is admitted.
       const refusal = yield* Effect.flip(
-        r1.actions
-          .runAction({
-            payload: {
-              amount: czk(100_000),
-              method: payment.method,
-              operationKey: 'collect-attempt-3',
-              paymentId: payment.paymentId,
-            },
-            principal: principalOf(scope),
-            registration: startPaymentCollectionAction,
-            transport: { correlationId: 'payment-collect-blocked-by-debt', idempotencyKey: randomUUID() },
-          })
-          .pipe(Effect.provide(paymentUnavailableOwnerPortsLive)),
+        r1.actions.runAction({
+          payload: {
+            amount: czk(100_000),
+            method: payment.method,
+            operationKey: 'collect-attempt-3',
+            paymentId: payment.paymentId,
+          },
+          principal: principalOf(scope),
+          registration: startPaymentCollectionAction,
+          transport: { correlationId: 'payment-collect-blocked-by-debt', idempotencyKey: randomUUID() },
+        }),
       );
       expect(refusal).toMatchObject({ code: 'payment_held_for_reconciliation' });
       expect((yield* outcomesOf(evidence, payment.paymentId)).map(([operationKey]) => operationKey)).toEqual([
@@ -400,5 +393,5 @@ it.live('#1151 Open conflict debt blocks a further collection even when every CO
         'collect-attempt-2',
       ]);
     }),
-  ),
-);
+  );
+});

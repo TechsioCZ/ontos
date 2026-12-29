@@ -200,6 +200,7 @@ const attempt = (runner: ReturnType<typeof recordingRunner>, current = order) =>
 
 it.live('Finance drafts the invoice under the identity of the order, never under a guessed number', () =>
   Effect.gen(function* draftUnderOrderIdentity() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const runner = recordingRunner();
     const outcome = yield* attempt(runner);
@@ -217,11 +218,12 @@ it.live('Finance drafts the invoice under the identity of the order, never under
         totalMinor: invoice.totalMinor,
       },
     ]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('after a failed link a fresh attempt links the invoice Finance holds for the order and creates none', () =>
   Effect.gen(function* retryOnlyLink() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const runner = recordingRunner(['unavailable']);
     const failedLink = yield* attempt(runner);
@@ -236,11 +238,12 @@ it.live('after a failed link a fresh attempt links the invoice Finance holds for
     expect(runner.sent).toHaveLength(2);
     expect(runner.sent[1]).toEqual(runner.sent[0]);
     expect(Predicate.isTagged(runner.sent[1], 'SalesOrderLinkInvoice')).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.effect('when Finance stored the invoice but its answer was lost, the retry links that invoice', () =>
   Effect.gen(function* lostAnswer() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const runner = recordingRunner();
     // Finance commits once but still cannot confirm the commit during gateway recovery.
@@ -294,11 +297,12 @@ it.effect('when Finance stored the invoice but its answer was lost, the retry li
         totalMinor: invoice.totalMinor,
       },
     ]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an invoice of another order, an advance or a voided one is not the order invoice and is never linked', () =>
   Effect.gen(function* foreignInvoices() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const runner = recordingRunner();
     financeRecords = snapshot([
@@ -317,11 +321,12 @@ it.live('an invoice of another order, an advance or a voided one is not the orde
     expect(outcome.ok).toBe(false);
     expect(creates).toHaveLength(1);
     expect(runner.sent).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('the order invoice issued to another customer in Finance is refused, never created again or linked', () =>
   Effect.gen(function* otherCustomerInFinance() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const runner = recordingRunner();
     financeRecords = snapshot([
@@ -336,11 +341,12 @@ it.live('the order invoice issued to another customer in Finance is refused, nev
     expect(creates).toHaveLength(0);
     expect(runner.sent).toEqual([]);
     expect(failures).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live("Finance's refusal for another customer reads as that, not as a generic failure", () =>
   Effect.gen(function* otherCustomerRefusal() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const runner = recordingRunner();
     createAnswer = Effect.fail(
@@ -356,11 +362,12 @@ it.live("Finance's refusal for another customer reads as that, not as a generic 
     yield* networkIdle;
     expect(outcome).toMatchObject({ ok: false, reason: 'customer' });
     expect(runner.sent).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('amounts edited in Finance are still the order invoice; the link takes number and amount from Finance', () =>
   Effect.gen(function* editedInFinance() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const runner = recordingRunner();
     financeRecords = snapshot([{ ...invoice, number: 'FV-2026-0002', totalMinor: 36_300 }]);
@@ -377,15 +384,16 @@ it.live('amounts edited in Finance are still the order invoice; the link takes n
         totalMinor: 36_300,
       },
     ]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('already linked orders refuse Finance creation before any read or write', () =>
   Effect.gen(function* refuseDuplicate() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const runner = recordingRunner();
-    const linkedOrder = Schema.decodeUnknownSync(SalesOrderSchema)({
-      ...Schema.encodeSync(SalesOrderSchema)(order),
+    const linkedOrder = yield* Schema.decodeUnknownEffect(SalesOrderSchema)({
+      ...(yield* Schema.encodeEffect(SalesOrderSchema)(order)),
       invoices: [{ invoiceId: invoice.ref.resourceId, linkedAt: timestamp, linkedBy: actor, number: invoice.number }],
     });
     const outcome = yield* attempt(runner, linkedOrder);
@@ -394,5 +402,5 @@ it.live('already linked orders refuse Finance creation before any read or write'
     expect(creates).toHaveLength(0);
     expect(reads).toHaveLength(0);
     expect(runner.sent).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );

@@ -161,8 +161,8 @@ const gatewayDouble = (
   const calls: { readonly context: OutboxWorkerHandlerContext; readonly request: CommunicationRequestEncoded }[] = [];
   const order: string[] = [];
   const reported: (PortalAuthSubmission | { readonly refused: string })[] = [];
-  const layer = Layer.mergeAll(
-    Layer.succeed(CommercePortalAuthCommunicationDecisionReporter, {
+  const context = Context.mergeAll(
+    Context.make(CommercePortalAuthCommunicationDecisionReporter, {
       decided: (request, submission) => {
         order.push(`report:${request.occurrence.occurrenceId}`);
         reported.push(submission);
@@ -177,21 +177,21 @@ const gatewayDouble = (
         return reportAnswer();
       },
     }),
-    Layer.succeed(PortalAuthCommunicationSourceGateway, {
-      submit: (request, context) => {
-        calls.push({ context, request });
+    Context.make(PortalAuthCommunicationSourceGateway, {
+      submit: (request, workerContext) => {
+        calls.push({ context: workerContext, request });
         order.push(`submit:${request.occurrence.occurrenceId}`);
         return answer();
       },
     }),
-    Layer.succeed(PortalAuthPreVerificationPrivacyGateway, {
+    Context.make(PortalAuthPreVerificationPrivacyGateway, {
       bind: (request) => {
         order.push(`bind:${request.occurrence.occurrenceId}`);
         return privacyAnswer();
       },
     }),
   );
-  return { calls, layer, order, reported };
+  return { calls, context, order, reported };
 };
 
 describe('The Portal Auth relay Action (#1406 D1)', () => {
@@ -233,7 +233,7 @@ describe('The Portal Auth source worker (#1406 D1)', () => {
       const request = yield* requestOf('pa-transport-4');
       const gateway = gatewayDouble();
       const run = handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(
-        Effect.provide(gateway.layer),
+        Effect.provideContext(gateway.context),
       );
       yield* run;
       yield* run;
@@ -268,7 +268,7 @@ describe('The Portal Auth source worker (#1406 D1)', () => {
           ),
       );
       const failure = yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(
-        Effect.provide(gateway.layer),
+        Effect.provideContext(gateway.context),
         Effect.flip,
       );
       expect(failure).toMatchObject({ code: 'PRIVACY_UNAVAILABLE', retryable: true });
@@ -288,7 +288,7 @@ describe('The Portal Auth source worker (#1406 D1)', () => {
       ];
       for (const delivery of foreign) {
         const failure = yield* handleSubmitPortalAuthCommunicationRequest({ request }, delivery).pipe(
-          Effect.provide(gateway.layer),
+          Effect.provideContext(gateway.context),
           Effect.flip,
         );
         expect(failure).toMatchObject({ code: 'WORKER_CONTEXT_INVALID', retryable: false });
@@ -296,7 +296,7 @@ describe('The Portal Auth source worker (#1406 D1)', () => {
       const companyScoped = { ...request, scope: { legalEntityId: LEGAL_ENTITY, tenantId: TENANT } };
       expect(
         yield* handleSubmitPortalAuthCommunicationRequest({ request: companyScoped }, deliveryOf()).pipe(
-          Effect.provide(gateway.layer),
+          Effect.provideContext(gateway.context),
           Effect.flip,
         ),
       ).toMatchObject({ code: 'WORKER_CONTEXT_INVALID' });
@@ -317,7 +317,7 @@ describe('The Portal Auth source worker (#1406 D1)', () => {
         ),
       );
       const failure = yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(
-        Effect.provide(gateway.layer),
+        Effect.provideContext(gateway.context),
         Effect.flip,
       );
       expect(failure).toMatchObject({ code: 'COMMUNICATIONS_UNAVAILABLE', retryable: true });
@@ -349,13 +349,13 @@ describe('The Portal Auth source worker past its ordinary retry budget (#1406 D1
         const early = yield* handleSubmitPortalAuthCommunicationRequest(
           { request },
           deliveryOf({ attemptNumber: 4 }),
-        ).pipe(Effect.provide(gateway.layer), Effect.flip);
+        ).pipe(Effect.provideContext(gateway.context), Effect.flip);
         expect(early).toMatchObject({ code: 'COMMUNICATIONS_UNAVAILABLE', retryable: true });
         for (const attemptNumber of [5, 5, 5]) {
           const failure = yield* handleSubmitPortalAuthCommunicationRequest(
             { request },
             deliveryOf({ attemptNumber }),
-          ).pipe(Effect.provide(gateway.layer), Effect.flip);
+          ).pipe(Effect.provideContext(gateway.context), Effect.flip);
           expect(Schema.is(OutboxWorkerDeferred)(failure)).toBe(true);
           expect(failure).toMatchObject({ wakeAtMs: now.epochMilliseconds + 60_000 });
         }
@@ -364,7 +364,7 @@ describe('The Portal Auth source worker past its ordinary retry budget (#1406 D1
           new Set([request.idempotency.key]),
         );
         expect(gateway.calls).toHaveLength(4);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect('a deferral never wakes past the issuance expiry, and past it the delivery ends as Core decides', () =>
@@ -376,17 +376,17 @@ describe('The Portal Auth source worker past its ordinary retry budget (#1406 D1
       const beforeExpiry = yield* handleSubmitPortalAuthCommunicationRequest(
         { request },
         deliveryOf({ attemptNumber: 5 }),
-      ).pipe(Effect.provide(gateway.layer), Effect.flip);
+      ).pipe(Effect.provideContext(gateway.context), Effect.flip);
       expect(Schema.is(OutboxWorkerDeferred)(beforeExpiry)).toBe(true);
       expect(beforeExpiry).toMatchObject({ wakeAtMs: expiresAt.epochMilliseconds });
       yield* TestClock.setTime(expiresAt.epochMilliseconds);
       const atExpiry = yield* handleSubmitPortalAuthCommunicationRequest(
         { request },
         deliveryOf({ attemptNumber: 5 }),
-      ).pipe(Effect.provide(gateway.layer), Effect.flip);
+      ).pipe(Effect.provideContext(gateway.context), Effect.flip);
       expect(Schema.is(SubmitPortalAuthCommunicationRequestRejected)(atExpiry)).toBe(true);
       expect(atExpiry).toMatchObject({ code: 'COMMUNICATIONS_UNAVAILABLE', retryable: true });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('a final refusal is never deferred', () =>
@@ -405,10 +405,10 @@ describe('The Portal Auth source worker past its ordinary retry budget (#1406 D1
       const refused = yield* handleSubmitPortalAuthCommunicationRequest(
         { request },
         deliveryOf({ attemptNumber: 5 }),
-      ).pipe(Effect.provide(gateway.layer), Effect.flip);
+      ).pipe(Effect.provideContext(gateway.context), Effect.flip);
       expect(Schema.is(SubmitPortalAuthCommunicationRequestRejected)(refused)).toBe(true);
       expect(refused).toMatchObject({ code: 'WORKER_CONTEXT_INVALID', retryable: false });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 });
 
@@ -452,11 +452,11 @@ describe('The Portal Auth source worker reports the decision back to Auth (#1406
       const request = yield* requestOf('pa-transport-report-1');
       const gateway = gatewayDouble(undefined, undefined, storeDown);
       const failure = yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(
-        Effect.provide(gateway.layer),
+        Effect.provideContext(gateway.context),
         Effect.flip,
       );
       expect(failure).toMatchObject({ code: 'AUTH_STORE_UNAVAILABLE', retryable: true });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('past the issuance expiry the delivery is acknowledged: the sweep already cleared the value', () =>
@@ -470,7 +470,9 @@ describe('The Portal Auth source worker reports the decision back to Auth (#1406
         () => Effect.succeedSome(binding),
         storeDown,
       );
-      yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(Effect.provide(gateway.layer));
+      yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(
+        Effect.provideContext(gateway.context),
+      );
       expect(gateway.order).toStrictEqual([
         'bind:pa-transport-report-2',
         'submit:pa-transport-report-2',
@@ -483,7 +485,7 @@ describe('The Portal Auth source worker reports the decision back to Auth (#1406
         },
       ]);
       expect(gateway.reported).toStrictEqual([decision]);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 });
 
@@ -498,14 +500,14 @@ describe('The Portal Auth source worker ends a request Communications refused fo
       for (const attemptNumber of [1, 5]) {
         // acknowledged: neither retried nor deferred, so Core never dead-letters it
         yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf({ attemptNumber })).pipe(
-          Effect.provide(gateway.layer),
+          Effect.provideContext(gateway.context),
         );
       }
       expect(gateway.reported).toStrictEqual([
         { refused: 'communication_request_source_mismatch' },
         { refused: 'communication_request_source_mismatch' },
       ]);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('keeps a usable issuance retryable only while Auth cannot record the refusal', () =>
@@ -518,11 +520,11 @@ describe('The Portal Auth source worker ends a request Communications refused fo
         storeDown,
       );
       const failure = yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(
-        Effect.provide(gateway.layer),
+        Effect.provideContext(gateway.context),
         Effect.flip,
       );
       expect(failure).toMatchObject({ code: 'AUTH_STORE_UNAVAILABLE', retryable: true });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 });
 
@@ -531,7 +533,9 @@ describe('The Portal Auth source worker submits Privacy references and never era
     Effect.gen(function* references() {
       const request = yield* requestOf('pa-transport-privacy-1');
       const gateway = gatewayDouble(undefined, () => Effect.succeedSome(boundBy('fictional-r1')));
-      yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(Effect.provide(gateway.layer));
+      yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(
+        Effect.provideContext(gateway.context),
+      );
       const submitted = gateway.calls[0]?.request;
       expect(privacyOf(submitted)).toStrictEqual([
         {
@@ -541,16 +545,18 @@ describe('The Portal Auth source worker submits Privacy references and never era
       ]);
       expect(JSON.stringify(submitted)).not.toContain('fictional-controller');
       expect(submitted?.idempotency).toStrictEqual(request.idempotency);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('submits a request Privacy bound nothing for without any reference', () =>
     Effect.gen(function* unbound() {
       const request = yield* requestOf('pa-transport-privacy-2');
       const gateway = gatewayDouble();
-      yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(Effect.provide(gateway.layer));
+      yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf()).pipe(
+        Effect.provideContext(gateway.context),
+      );
       expect(gateway.calls[0]?.request).toStrictEqual(request);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect(
@@ -575,13 +581,13 @@ describe('The Portal Auth source worker submits Privacy references and never era
         for (const gateway of [hashConflict, identityConflict]) {
           for (const attemptNumber of [1, 5]) {
             yield* handleSubmitPortalAuthCommunicationRequest({ request }, deliveryOf({ attemptNumber })).pipe(
-              Effect.provide(gateway.layer),
+              Effect.provideContext(gateway.context),
             );
           }
           expect(gateway.calls).toHaveLength(2);
           expect(gateway.reported).toStrictEqual([]);
         }
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 });
 
@@ -610,15 +616,17 @@ describe('The relay over the production transport (#1406 D1)', () => {
           retryMillis: 1000,
           tenantId: TENANT,
         }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              Layer.succeed(CommercePortalAuthCommunicationStore, store.service),
-              Layer.succeed(CommercePortalAuthCommunicationRequestSubmitter, {
-                submit: (sent) => {
-                  submitted.push(sent);
-                  return Effect.succeed({ outcome: 'RELAYED' } as const);
-                },
-              }),
+          Effect.provideContext(
+            yield* Layer.build(
+              Layer.mergeAll(
+                Layer.succeed(CommercePortalAuthCommunicationStore, store.service),
+                Layer.succeed(CommercePortalAuthCommunicationRequestSubmitter, {
+                  submit: (sent) => {
+                    submitted.push(sent);
+                    return Effect.succeed({ outcome: 'RELAYED' } as const);
+                  },
+                }),
+              ),
             ),
           ),
         );
@@ -630,7 +638,7 @@ describe('The relay over the production transport (#1406 D1)', () => {
           Option.isSome((yield* Ref.get(store.issuances)).get('pa-transport-8')?.sealedValue ?? Option.none()),
         ).toBe(true);
         expect(submitted).toStrictEqual([request]);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 });
 
@@ -649,8 +657,8 @@ const transportWith = (
   configuration: Record<string, string>,
   composition: Layer.Layer<ActiveApplicationCompositionService>,
 ) =>
-  CommercePortalAuthCommunicationRequestSubmitter.pipe(
-    Effect.provide(
+  Effect.scoped(
+    Layer.build(
       PortalAuthRelayTransportLive.pipe(
         Layer.provide(
           Layer.mergeAll(
@@ -660,7 +668,7 @@ const transportWith = (
           ),
         ),
       ),
-    ),
+    ).pipe(Effect.map(Context.get(CommercePortalAuthCommunicationRequestSubmitter))),
   );
 
 /** A loopback Shell that records every request reaching it and answers each with an unavailable gateway. */
@@ -736,7 +744,7 @@ describe('The relay loop and the production relay transport (#1406 D1)', () => {
         );
         expect(submitted).toStrictEqual(['pa-loop-own']);
         expect((yield* Ref.get(store.outbox)).get('pa-loop-foreign')?.state).toBe('PENDING');
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect(
@@ -785,7 +793,7 @@ describe('The relay loop and the production relay transport (#1406 D1)', () => {
         expect(Option.isNone(stored?.sealedValue ?? Option.some('missing'))).toBe(true);
         expect(submitted).toStrictEqual([]);
         expect((yield* Ref.get(store.outbox)).get('pa-sweep-expired')?.state).toBe('PENDING');
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.live(
@@ -809,14 +817,14 @@ describe('The relay loop and the production relay transport (#1406 D1)', () => {
         const admitted = yield* transportWith(configurationOf(shell.origin), yield* admittedComposition);
         expect(Schema.is(PortalAuthCommunicationUnavailable)(yield* Effect.flip(admitted.submit(request)))).toBe(true);
         expect(yield* Ref.get(shell.received)).toBeGreaterThanOrEqual(1);
-      }).pipe(Effect.scoped),
+      }),
   );
 });
 
 /** The relay configuration as an enabled relay reads it from the given deployment environment. */
 const readUnder = (environment: Record<string, string>) =>
   Effect.result(portalAuthCommunicationRelayConfiguration).pipe(
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
   );
 
 describe('The relay configuration and its one key per Tenant (#1406)', () => {
@@ -831,7 +839,7 @@ describe('The relay configuration and its one key per Tenant (#1406)', () => {
       // CONTROL: the trusted Tenant's own request does reach the Shell with the same key
       yield* Effect.flip(transport.submit(yield* requestOf('pa-transport-own')));
       expect(yield* Ref.get(shell.received)).toBeGreaterThanOrEqual(1);
-    }).pipe(Effect.scoped),
+    }),
   );
 
   it.effect('requires all four values once the relay is enabled, naming the missing keys and never a value', () =>
@@ -877,7 +885,7 @@ describe('The relay configuration and its one key per Tenant (#1406)', () => {
         [{ COMMERCE_PORTAL_AUTH_COMMUNICATION_RELAY_API_KEY: 'fictional-relay-key' }, true],
       ] as const) {
         const credential = yield* relayCredential.pipe(
-          Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
         );
         expect(Option.isSome(credential)).toBe(named);
       }

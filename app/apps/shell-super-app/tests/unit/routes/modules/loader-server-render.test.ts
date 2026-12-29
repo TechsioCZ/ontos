@@ -1,5 +1,5 @@
 // @rstest-environment node
-import { ConfigProvider, Effect, Schema } from 'effect';
+import { Layer, ConfigProvider, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ResolvedModuleTargetSchema, ShellTargetForbiddenProblemSchema } from '../../../../shared/browser-api.ts';
@@ -59,10 +59,12 @@ const serverModel = (context: ShellDocumentContext) => {
   const serverRequest = new Request('https://shell.example.test/en/contacts', {
     headers: { cookie: 'better-auth.session_token=test-session' },
   });
-  return loadModulePageModel({ canonicalPath: '/contacts', request: serverRequest }).pipe(
-    Effect.provide(bff.layer),
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
-    Effect.map((model) => ({ model, requests: bff.requests.map(({ body, endpoint }) => ({ body, endpoint })) })),
+  return Effect.flatMap(Layer.build(bff.layer), (fixtureServices) =>
+    loadModulePageModel({ canonicalPath: '/contacts', request: serverRequest }).pipe(
+      Effect.provideContext(fixtureServices),
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+      Effect.map((model) => ({ model, requests: bff.requests.map(({ body, endpoint }) => ({ body, endpoint })) })),
+    ),
   );
 };
 

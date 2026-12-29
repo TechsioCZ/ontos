@@ -341,47 +341,49 @@ it.effect('refuses outside stage and against any SpiceDB other than the fixed st
   }),
 );
 
-it.effect('records the verification as a readable status file under the workspace', () =>
-  Effect.gen(function* recordsStatus() {
-    const fs = yield* FileSystem.FileSystem;
-    const workspace = yield* fs.makeTempDirectoryScoped();
-    yield* recordReleaseAccessVerification(workspace, {
-      ...releaseAccessVerificationStatus('r1', { reconciled: 1, tenants: 2, tuples: 8, verified: 2 }),
-      finishedAt: DateTime.makeUnsafe('2026-11-05T12:00:00Z'),
-    });
-    const text = yield* fs.readFileString(`${workspace}/${RELEASE_ACCESS_VERIFICATION_STATUS_FILE}`);
-    expect(JSON.parse(text)).toEqual({
-      finishedAt: '2026-11-05T12:00:00.000Z',
-      outcome: 'verified',
-      reconciled: 1,
-      revision: 'r1',
-      tenants: 2,
-      tuples: 8,
-      verified: 2,
-    });
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('records the verification as a readable status file under the workspace', () =>
+    Effect.gen(function* recordsStatus() {
+      const fs = yield* FileSystem.FileSystem;
+      const workspace = yield* fs.makeTempDirectoryScoped();
+      yield* recordReleaseAccessVerification(workspace, {
+        ...releaseAccessVerificationStatus('r1', { reconciled: 1, tenants: 2, tuples: 8, verified: 2 }),
+        finishedAt: DateTime.makeUnsafe('2026-11-05T12:00:00Z'),
+      });
+      const text = yield* fs.readFileString(`${workspace}/${RELEASE_ACCESS_VERIFICATION_STATUS_FILE}`);
+      expect(JSON.parse(text)).toEqual({
+        finishedAt: '2026-11-05T12:00:00.000Z',
+        outcome: 'verified',
+        reconciled: 1,
+        revision: 'r1',
+        tenants: 2,
+        tuples: 8,
+        verified: 2,
+      });
+    }),
+  );
 
-it.effect('records a refusal with its revision', () =>
-  Effect.gen(function* recordsFailure() {
-    const fs = yield* FileSystem.FileSystem;
-    const workspace = yield* fs.makeTempDirectoryScoped();
-    yield* recordReleaseAccessVerification(workspace, {
-      ...releaseAccessVerificationFailure(
-        'r2',
-        new ReleaseAccessVerificationError({
-          reason: `Active Tenant ${ACTIVE_TENANT} has no canonical access scope`,
-          remediation: RELEASE_ACCESS_BOOTSTRAP_REMEDIATION,
-          tenantId: ACTIVE_TENANT,
-        }),
-      ),
-      finishedAt: DateTime.makeUnsafe('2026-11-05T12:00:00Z'),
-    });
-    const text = yield* fs.readFileString(`${workspace}/${RELEASE_ACCESS_VERIFICATION_STATUS_FILE}`);
-    const status = yield* Schema.decodeUnknownEffect(
-      Schema.fromJsonString(Schema.Struct({ outcome: Schema.Literal('failed'), revision: Schema.String })),
-    )(text);
-    expect(status.outcome).toBe('failed');
-    expect(status.revision).toBe('r2');
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect('records a refusal with its revision', () =>
+    Effect.gen(function* recordsFailure() {
+      const fs = yield* FileSystem.FileSystem;
+      const workspace = yield* fs.makeTempDirectoryScoped();
+      yield* recordReleaseAccessVerification(workspace, {
+        ...releaseAccessVerificationFailure(
+          'r2',
+          new ReleaseAccessVerificationError({
+            reason: `Active Tenant ${ACTIVE_TENANT} has no canonical access scope`,
+            remediation: RELEASE_ACCESS_BOOTSTRAP_REMEDIATION,
+            tenantId: ACTIVE_TENANT,
+          }),
+        ),
+        finishedAt: DateTime.makeUnsafe('2026-11-05T12:00:00Z'),
+      });
+      const text = yield* fs.readFileString(`${workspace}/${RELEASE_ACCESS_VERIFICATION_STATUS_FILE}`);
+      const status = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(Schema.Struct({ outcome: Schema.Literal('failed'), revision: Schema.String })),
+      )(text);
+      expect(status.outcome).toBe('failed');
+      expect(status.revision).toBe('r2');
+    }),
+  );
+});

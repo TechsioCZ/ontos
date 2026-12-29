@@ -1,8 +1,7 @@
-// @effect-diagnostics strictEffectProvide:off -- Native proof receiver fixture is the process entrypoint that composes its layers once; expires: 2027-03-31.
 import { inspect } from 'node:util';
 import { NodeHttpServer, NodeRuntime } from '@effect/platform-node';
 import { defineEffectBff } from '@modern-js/bff-effect/effect-edge';
-import { Cause, Config, Effect, Exit, Layer, Redacted, Schema, Tracer } from 'effect';
+import { Cause, Config, Context, Effect, Exit, Layer, Redacted, Schema, Tracer } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
 import apiRuntime from '../../api/index.ts';
@@ -58,7 +57,7 @@ const serve = Effect.scoped(
       Effect.sync(() => observed.createHandler()),
       (handler) => Effect.promise(handler.dispose.bind(handler)),
     );
-    const server = yield* HttpServer.HttpServer;
+    const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
     yield* server.serve(
       Effect.gen(function* forwardUnchangedDefaultRequest() {
         const request = yield* HttpServerRequest.HttpServerRequest;
@@ -93,4 +92,4 @@ const serve = Effect.scoped(
 );
 
 const main = process.argv.includes('--describe') ? describe : serve;
-NodeRuntime.runMain(main.pipe(Effect.provide(NodeHttpServer.layerTest)));
+NodeRuntime.runMain(main);

@@ -356,7 +356,7 @@ describe('Recover Inventory Effect Action', () => {
         ),
         Match.orElse(() => Effect.die('expected Reservation create resolution')),
       );
-      const reservationPayload = Schema.decodeUnknownSync(RecoverInventoryEffectPayloadSchema)({
+      const reservationPayload = yield* Schema.decodeUnknownEffect(RecoverInventoryEffectPayloadSchema)({
         effectId: record.effectId,
         expectedKind: 'RESERVATION_CREATE',
         targetRef: establishedEffect.request.reservation.ref,

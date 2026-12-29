@@ -371,23 +371,26 @@ const read = (script: Script = {}) => {
     return Effect.succeed({ prepare });
   };
   return Effect.gen(function* run() {
-    const db = yield* makeWithDefaults();
-    const result = yield* db.transaction((transaction) =>
-      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
-        Effect.flatMap((executor) =>
-          members === empty && script.pricing === undefined
-            ? readCatalogSearchSelections(executor, scope, input)
-            : readCatalogSearchSelectionsWith(
-                executor,
-                input,
-                owner,
-                script.pricing === undefined ? undefined : { amount: script.amount ?? '2', load },
-              ),
+    const databaseContext = yield* Layer.build(Layer.mergeAll(layer, NodeCrypto.layer));
+    const db = yield* makeWithDefaults().pipe(Effect.provideContext(databaseContext));
+    const result = yield* db
+      .transaction((transaction) =>
+        installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
+          Effect.flatMap((executor) =>
+            members === empty && script.pricing === undefined
+              ? readCatalogSearchSelections(executor, scope, input)
+              : readCatalogSearchSelectionsWith(
+                  executor,
+                  input,
+                  owner,
+                  script.pricing === undefined ? undefined : { amount: script.amount ?? '2', load },
+                ),
+          ),
         ),
-      ),
-    );
+      )
+      .pipe(Effect.provideContext(databaseContext));
     return { loads, owned, prepared, reads, releases, result };
-  }).pipe(Effect.provide(layer), Effect.provide(NodeCrypto.layer));
+  }).pipe(Effect.scoped);
 };
 
 it.effect('prepares every plain Variant and both uncoded alternatives beyond 50, never the packaging level', () =>
@@ -639,7 +642,7 @@ it.effect('matches an independent selection read and rejects a different head fo
     const emptyRef = { ...productRef, resourceId: uuid(20) };
     const input = { expectedBasis, productRefs: [emptyRef, productRef] };
     const { result } = yield* read({ input });
-    const priced = Schema.decodeUnknownSync(CatalogSearchPricingResponseSchema)(
+    const priced = yield* Schema.decodeUnknownEffect(CatalogSearchPricingResponseSchema)(
       (yield* read({ input, pricing: 'exact' })).result,
     );
     if (result.kind !== 'verified') {
@@ -659,15 +662,21 @@ it.effect('matches an independent selection read and rejects a different head fo
 const retail = (script: Script) => {
   const { headReads, input, layer, releases } = fixture(script);
   return Effect.gen(function* paired() {
-    const db = yield* makeWithDefaults();
-    const pricingRequest = Schema.decodeUnknownSync(CatalogSearchPricingRequestSchema)({ ...input, amount: '2.00' });
-    const result = yield* db.transaction((transaction) =>
-      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
-        Effect.flatMap((executor) => readCatalogRetailSearchPricing(executor, scope, pricingRequest)),
-      ),
-    );
+    const databaseContext = yield* Layer.build(Layer.mergeAll(layer, NodeCrypto.layer));
+    const db = yield* makeWithDefaults().pipe(Effect.provideContext(databaseContext));
+    const pricingRequest = yield* Schema.decodeUnknownEffect(CatalogSearchPricingRequestSchema)({
+      ...input,
+      amount: '2.00',
+    });
+    const result = yield* db
+      .transaction((transaction) =>
+        installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
+          Effect.flatMap((executor) => readCatalogRetailSearchPricing(executor, scope, pricingRequest)),
+        ),
+      )
+      .pipe(Effect.provideContext(databaseContext));
     return { headReads: headReads(), releases: releases.length, result };
-  }).pipe(Effect.provide(layer), Effect.provide(NodeCrypto.layer));
+  }).pipe(Effect.scoped);
 };
 
 it.effect('pairs two independently released empty rosters only at the same Product revision', () =>
@@ -703,13 +712,16 @@ const retailFromRoster = ({ layer, owner }: ReturnType<typeof fixture>) => {
       },
     );
   return Effect.gen(function* rosterOnly() {
-    const db = yield* makeWithDefaults();
-    return yield* db.transaction((transaction) =>
-      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
-        Effect.flatMap(readRetail),
-      ),
-    );
-  }).pipe(Effect.provide(layer), Effect.provide(NodeCrypto.layer));
+    const databaseContext = yield* Layer.build(Layer.mergeAll(layer, NodeCrypto.layer));
+    const db = yield* makeWithDefaults().pipe(Effect.provideContext(databaseContext));
+    return yield* db
+      .transaction((transaction) =>
+        installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
+          Effect.flatMap(readRetail),
+        ),
+      )
+      .pipe(Effect.provideContext(databaseContext));
+  }).pipe(Effect.scoped);
 };
 
 it.effect('reports one closed reason per withheld Retail roster', () =>
@@ -730,37 +742,39 @@ it.effect('reports one closed reason per withheld Retail roster', () =>
   }),
 );
 
-it.effect('prices 30 Retail targets and answers 31 as too many to price, before any price is read', () =>
-  Effect.gen(function* overflow() {
-    yield* TestClock.setTime(DateTime.toEpochMillis(at));
-    const members = population(28);
-    const accepted = yield* read({ members });
-    const priced = yield* read({ members, pricing: 'exact' });
-    const paired = yield* readCatalogRetailSearchPricingWith(
-      { ...request, amount: '2' },
-      {
-        pricing: () => Effect.succeed(Schema.decodeUnknownSync(CatalogSearchPricingResponseSchema)(priced.result)),
-        selections: () =>
-          Effect.succeed(Schema.decodeUnknownSync(CatalogSearchSelectionsResponseSchema)(accepted.result)),
-      },
-    ).pipe(Effect.provide(NodeCrypto.layer));
-    expect(paired.kind).toBe('verified');
-    if (paired.kind === 'verified') {
-      expect(paired.selections.products[0]?.selections).toHaveLength(30);
-      expect(paired.pricing.handoffs).toHaveLength(30);
-    }
-    // The roster is read in full, as for any Product the customer may see: 31 selections are a fact about the question.
-    const excess = yield* read({ members: population(29) });
-    expect(excess.result.kind).toBe('verified');
-    if (excess.result.kind === 'verified') {
-      expect(excess.result.products[0]?.selections).toHaveLength(31);
-    }
-    // One priced batch holds 30, so the retail read answers too many from that verified roster and never reads a
-    // price: a retry cannot price it, unlike an outage.
-    const oversized = fixture({ members: population(29) });
-    const answer = yield* retailFromRoster(oversized);
-    expect(answer).toStrictEqual({ kind: 'too_many' });
-    // One roster read: one head read, one release, and the owner's two reads of each of the 31 selections.
-    expect([oversized.headReads(), oversized.releases.length, oversized.reads.length]).toStrictEqual([1, 1, 62]);
-  }),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('prices 30 Retail targets and answers 31 as too many to price, before any price is read', () =>
+    Effect.gen(function* overflow() {
+      yield* TestClock.setTime(DateTime.toEpochMillis(at));
+      const members = population(28);
+      const accepted = yield* read({ members });
+      const priced = yield* read({ members, pricing: 'exact' });
+      const paired = yield* readCatalogRetailSearchPricingWith(
+        { ...request, amount: '2' },
+        {
+          pricing: () => Effect.succeed(Schema.decodeUnknownSync(CatalogSearchPricingResponseSchema)(priced.result)),
+          selections: () =>
+            Effect.succeed(Schema.decodeUnknownSync(CatalogSearchSelectionsResponseSchema)(accepted.result)),
+        },
+      );
+      expect(paired.kind).toBe('verified');
+      if (paired.kind === 'verified') {
+        expect(paired.selections.products[0]?.selections).toHaveLength(30);
+        expect(paired.pricing.handoffs).toHaveLength(30);
+      }
+      // The roster is read in full, as for any Product the customer may see: 31 selections are a fact about the question.
+      const excess = yield* read({ members: population(29) });
+      expect(excess.result.kind).toBe('verified');
+      if (excess.result.kind === 'verified') {
+        expect(excess.result.products[0]?.selections).toHaveLength(31);
+      }
+      // One priced batch holds 30, so the retail read answers too many from that verified roster and never reads a
+      // price: a retry cannot price it, unlike an outage.
+      const oversized = fixture({ members: population(29) });
+      const answer = yield* retailFromRoster(oversized);
+      expect(answer).toStrictEqual({ kind: 'too_many' });
+      // One roster read: one head read, one release, and the owner's two reads of each of the 31 selections.
+      expect([oversized.headReads(), oversized.releases.length, oversized.reads.length]).toStrictEqual([1, 1, 62]);
+    }),
+  );
+});

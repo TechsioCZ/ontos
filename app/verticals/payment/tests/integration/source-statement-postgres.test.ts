@@ -1,5 +1,5 @@
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
-import { Clock, Deferred, Effect, Fiber, Schema } from 'effect';
+import { Layer, Clock, Deferred, Effect, Fiber, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -246,7 +246,7 @@ const startRefund = Effect.fn('SourceTest.startRefund')(function* startRefund(
 ) {
   const refundExecutionRoute = yield* refundExecutionRouteOf(refundAuthority);
   const provenance = yield* provenanceFor(scope);
-  const refundBasis = Schema.decodeUnknownSync(PaymentRefundBasisSchema)({
+  const refundBasis = yield* Schema.decodeUnknownEffect(PaymentRefundBasisSchema)({
     _tag: 'REFUNDABLE_ITEMS',
     items: [{ amountMinor: 100_000, currency: 'CZK', itemRef: 'order-item-1', sourceEvidenceRef: 'aftercare-claim-1' }],
   });
@@ -1141,28 +1141,37 @@ describe('#1151 source ingress concurrency on native PostgreSQL', () => {
         });
 
         // Pause A's real qualification after it takes the source authority lock.
-        const first = yield* inActionTransaction(database, scope, COMPOSITION_REVISION, (services, base) =>
-          Effect.gen(function* acceptWhileHolding() {
-            yield* TestClock.setTime(receivedAtMs);
-            const source: PaymentSourceServices['source'] = {
-              ...services.source,
-              lockAuthorities: (...args: Parameters<typeof services.source.lockAuthorities>) =>
-                services.source.lockAuthorities(...args).pipe(Effect.tap(pauseQualification)),
-            };
-            const { descriptor } = acceptPaymentObservationAction;
-            const collector = createActionCollector(
-              descriptor.domainEvents,
-              'payment.core',
-              descriptor.accessEvidencePolicy,
-              descriptor.auditEvidenceSchema,
-            );
-            return yield* handleAcceptPaymentObservation(payload, {
-              ...base,
-              ...collector,
-              services: { ...services, source },
-            });
-          }).pipe(Effect.provide(TestClock.layer())),
-        ).pipe(Effect.forkChild);
+        const first = yield* inActionTransaction(database, scope, COMPOSITION_REVISION, (services, base) => {
+          const source: PaymentSourceServices['source'] = {
+            ...services.source,
+            lockAuthorities: (...args: Parameters<typeof services.source.lockAuthorities>) =>
+              services.source.lockAuthorities(...args).pipe(Effect.tap(pauseQualification)),
+          };
+          return Effect.scoped(
+            Layer.build(TestClock.layer()).pipe(
+              Effect.flatMap((clock) =>
+                Effect.provideContext(
+                  Effect.gen(function* acceptWhileHolding() {
+                    yield* TestClock.setTime(receivedAtMs);
+                    const { descriptor } = acceptPaymentObservationAction;
+                    const collector = createActionCollector(
+                      descriptor.domainEvents,
+                      'payment.core',
+                      descriptor.accessEvidencePolicy,
+                      descriptor.auditEvidenceSchema,
+                    );
+                    return yield* handleAcceptPaymentObservation(payload, {
+                      ...base,
+                      ...collector,
+                      services: { ...services, source },
+                    });
+                  }),
+                  clock,
+                ),
+              ),
+            ),
+          );
+        }).pipe(Effect.forkChild);
         const holderPid = yield* Deferred.await(locked);
 
         // Delivery B of the identical occurrence races through the real handler.

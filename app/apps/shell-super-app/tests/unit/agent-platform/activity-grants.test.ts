@@ -102,7 +102,7 @@ const fixture = Effect.gen(function* activityGrantsFixture() {
         publicSurface: {
           ...contract.manifest.publicSurface,
           actions: [
-            Schema.decodeUnknownSync(OntosActionContractSchema)({
+            yield* Schema.decodeUnknownEffect(OntosActionContractSchema)({
               accessDeclaration: {
                 key: 'fixture.notes.apply-command.run',
                 kind: 'action',
@@ -170,62 +170,64 @@ const fixture = Effect.gen(function* activityGrantsFixture() {
   ).pipe(
     Effect.provideService(ReadRuntime, reads),
     Effect.provideService(AgentReadRequestIdentity, { correlationId: 'activity-grants' }),
-    Effect.provide(
-      Layer.mergeAll(
-        makeInstalledModuleCatalogLayer(Effect.succeed(composition)),
-        Layer.mock(OAuthGrantRegistry, {
-          // Same contract as the store: no statuses means every status except draft.
-          listGrants: (filter) =>
-            Effect.sync(() => {
-              filters.push(filter);
-              const statuses = filter.statuses ?? [];
-              return stored.filter((row) =>
-                statuses.length === 0 ? row.status !== 'draft' : statuses.includes(row.status),
-              );
-            }),
-        }),
-        Layer.mock(CompanyDirectory, {
-          snapshot: Effect.succeed(directory),
-        }),
-        Layer.succeed(
-          AccessDecisionGate,
-          makeTestAccessDecision({
-            answers: {
-              'core.identity.people-directory.list': { outcome: 'ALLOWED' },
-              'fixture.notes.apply-command.run': { outcome: 'ALLOWED' },
-            },
+    Effect.provideService(
+      AccessDecisionGate,
+      makeTestAccessDecision({
+        answers: {
+          'core.identity.people-directory.list': { outcome: 'ALLOWED' },
+          'fixture.notes.apply-command.run': { outcome: 'ALLOWED' },
+        },
+      }),
+    ),
+    Effect.provideService(TenantModuleStateService, {
+      getTenantModuleStates: (_tenantId, moduleKeys) =>
+        Effect.succeed(
+          moduleKeys
+            .filter((moduleKey) => moduleKey === 'fixture.notes')
+            .map((moduleKey) => ({
+              moduleKey,
+              state: 'active' as const,
+            })),
+        ),
+      listActiveTenantModules: () => Effect.die('Unexpected active module listing'),
+      listTenantModuleStates: () => Effect.die('Unexpected module state listing'),
+    }),
+    Effect.provideService(ActionAuthority, {
+      checkActionAuthorities: ({ actionKeys }) =>
+        Effect.succeed(
+          actionKeys.map((actionKey) => ({
+            actionKey,
+            execute: 'allowed' as const,
+            propose: 'allowed' as const,
+          })),
+        ),
+      checkActionProposalPermission: () => Effect.die('Unexpected proposal permission check'),
+    }),
+    Effect.provideService(
+      ActiveApplicationCompositionService,
+      makeActiveApplicationCompositionService(Effect.die('Unexpected active composition read')),
+    ),
+    Effect.provideContext(
+      yield* Layer.build(
+        Layer.mergeAll(
+          makeInstalledModuleCatalogLayer(Effect.succeed(composition)),
+          Layer.mock(OAuthGrantRegistry, {
+            // Same contract as the store: no statuses means every status except draft.
+            listGrants: (filter) =>
+              Effect.sync(() => {
+                filters.push(filter);
+                const statuses = filter.statuses ?? [];
+                return stored.filter((row) =>
+                  statuses.length === 0 ? row.status !== 'draft' : statuses.includes(row.status),
+                );
+              }),
           }),
+          Layer.mock(CompanyDirectory, {
+            snapshot: Effect.succeed(directory),
+          }),
+          Layer.mock(ContextAccess, {}),
+          Layer.mock(GatewayIssuer, {}),
         ),
-        Layer.mock(ContextAccess, {}),
-        Layer.succeed(TenantModuleStateService, {
-          getTenantModuleStates: (_tenantId, moduleKeys) =>
-            Effect.succeed(
-              moduleKeys
-                .filter((moduleKey) => moduleKey === 'fixture.notes')
-                .map((moduleKey) => ({
-                  moduleKey,
-                  state: 'active' as const,
-                })),
-            ),
-          listActiveTenantModules: () => Effect.die('Unexpected active module listing'),
-          listTenantModuleStates: () => Effect.die('Unexpected module state listing'),
-        }),
-        Layer.succeed(ActionAuthority, {
-          checkActionAuthorities: ({ actionKeys }) =>
-            Effect.succeed(
-              actionKeys.map((actionKey) => ({
-                actionKey,
-                execute: 'allowed' as const,
-                propose: 'allowed' as const,
-              })),
-            ),
-          checkActionProposalPermission: () => Effect.die('Unexpected proposal permission check'),
-        }),
-        Layer.succeed(
-          ActiveApplicationCompositionService,
-          makeActiveApplicationCompositionService(Effect.die('Unexpected active composition read')),
-        ),
-        Layer.mock(GatewayIssuer, {}),
       ),
     ),
   );

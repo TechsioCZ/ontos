@@ -6,8 +6,8 @@ import {
   CoreDatabasePool,
 } from '@app/core-runtime';
 import { createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
-import { NodeHttpServer, NodeRuntime, NodeServices } from '@effect/platform-node';
-import { Cause, Effect, Exit, Layer, Predicate, Schema, Tracer } from 'effect';
+import { NodeHttpServer, NodeRuntime } from '@effect/platform-node';
+import { Cause, Context, Effect, Exit, Layer, Predicate, Schema, Tracer } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
 import {
@@ -80,9 +80,11 @@ const serve = Effect.scoped(
             Layer.provide(DatabaseConfigLive),
           ),
         ] satisfies typeof ShellAuthenticationApiRuntimeConfiguration.Service);
-    const runtime = yield* ShellAuthenticationApiRuntime.pipe(
-      Effect.provide(ShellAuthenticationApiRuntimeLive),
-      Effect.provideService(ShellAuthenticationApiRuntimeConfiguration, runtimeArguments),
+    const runtime = Context.get(
+      yield* Layer.build(ShellAuthenticationApiRuntimeLive).pipe(
+        Effect.provideService(ShellAuthenticationApiRuntimeConfiguration, runtimeArguments),
+      ),
+      ShellAuthenticationApiRuntime,
     );
     const observedRuntime = defineEffectBff({
       ...runtime,
@@ -150,6 +152,10 @@ const serve = Effect.scoped(
 
 NodeRuntime.runMain(
   process.argv.includes('--describe')
-    ? describe.pipe(Effect.provide(NodeServices.layer))
-    : serve.pipe(Effect.provide(NodeHttpServer.layerTest)),
+    ? describe
+    : Effect.scoped(
+        Layer.build(NodeHttpServer.layerTest).pipe(
+          Effect.flatMap((services) => serve.pipe(Effect.provideContext(services))),
+        ),
+      ),
 );

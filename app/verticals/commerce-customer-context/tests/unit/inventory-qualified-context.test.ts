@@ -1,11 +1,11 @@
-import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { purchasingContextAt } from '../support/storefront-purchasing-context.fixture.ts';
+
 import {
   InventoryQualifiedContextOutcomeSchema,
   InventoryQualifiedContextRequestSchema,
 } from '@app/commerce-customer-context-contracts/domain/inventory-qualified-context';
-import { ConfigProvider, DateTime, Effect, Layer, Option, Schema } from 'effect';
-import { Base64 } from 'effect/encoding';
-import { TestClock } from 'effect/testing';
+import { DateTime, Effect, Option, Schema } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { customerConfigurationEvidence } from '../../src/services/inventory-customer-configuration.service.ts';
@@ -28,14 +28,7 @@ const storefrontId = '40000000-0000-4000-8000-000000000001';
 const marketId = '50000000-0000-4000-8000-000000000001';
 const principalId = '60000000-0000-4000-8000-000000000001';
 const sessionId = '70000000-0000-4000-8000-000000000001';
-const platform = Layer.mergeAll(
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 4)),
-    }),
-  ),
-  nodeCryptoLayer,
-);
+const setup = purchasingContextAt(NOW, 4);
 const claim = {
   candidateDigest: 'a'.repeat(64),
   operation: 'PREPARE' as const,
@@ -99,50 +92,61 @@ const stated: InventoryCustomerConfigurationSource = {
 const unstated: InventoryCustomerConfigurationSource = { current: () => Effect.succeed(Option.none()) };
 
 it.effect('states the slice of a verified intent from the owner statement of the Customer Configuration', () =>
-  Effect.gen(function* verified() {
-    yield* TestClock.setTime(NOW);
-    const authority = authorityFor(true);
-    const issued = yield* authority.issue(claim);
-    const contextRef = 'contextRef' in issued ? issued.contextRef : '';
-    expect(contextRef).not.toBe('');
-    const outcome = yield* inventoryQualifiedContextProducer(authority, stated).produce({ contextRef, request: claim });
-    expect(Schema.is(InventoryQualifiedContextOutcomeSchema)(outcome)).toBe(true);
-    expect(labelOf(outcome)).toBe('INVENTORY_QUALIFIED_CONTEXT_CURRENT');
-    expect(outcome).toMatchObject({
-      channel: 'B2C',
-      commerceMarketRef: {
-        moduleId: 'commerce.market-catalog',
-        resourceId: marketId,
-        resourceType: 'commerce.market-catalog.market',
-        tenantId,
-      },
-      customerConfigurationId: 'customer-configuration-1',
-      evidenceRef: 'inventory:backend-configuration:cfg-1:r1',
-      observedAt: '2027-01-15T08:00:00.000Z',
-      sellingLegalEntityRef: {
-        moduleId: 'core.identity',
-        resourceId: sellingLegalEntityId,
-        resourceType: 'core.identity.legal-entity',
-        tenantId,
-      },
-      storefrontRef: { appId: storefrontId, tenantId },
-      tenantId,
-    });
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* verified() {
+        const authority = authorityFor(true);
+        const issued = yield* authority.issue(claim);
+        const contextRef = 'contextRef' in issued ? issued.contextRef : '';
+        expect(contextRef).not.toBe('');
+        const outcome = yield* inventoryQualifiedContextProducer(authority, stated).produce({
+          contextRef,
+          request: claim,
+        });
+        expect(Schema.is(InventoryQualifiedContextOutcomeSchema)(outcome)).toBe(true);
+        expect(labelOf(outcome)).toBe('INVENTORY_QUALIFIED_CONTEXT_CURRENT');
+        expect(outcome).toMatchObject({
+          channel: 'B2C',
+          commerceMarketRef: {
+            moduleId: 'commerce.market-catalog',
+            resourceId: marketId,
+            resourceType: 'commerce.market-catalog.market',
+            tenantId,
+          },
+          customerConfigurationId: 'customer-configuration-1',
+          evidenceRef: 'inventory:backend-configuration:cfg-1:r1',
+          observedAt: '2027-01-15T08:00:00.000Z',
+          sellingLegalEntityRef: {
+            moduleId: 'core.identity',
+            resourceId: sellingLegalEntityId,
+            resourceType: 'core.identity.legal-entity',
+            tenantId,
+          },
+          storefrontRef: { appId: storefrontId, tenantId },
+          tenantId,
+        });
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('is unavailable, never positive, without an owner statement of the Customer Configuration', () =>
-  Effect.gen(function* withoutStatement() {
-    yield* TestClock.setTime(NOW);
-    const authority = authorityFor(true);
-    const issued = yield* authority.issue(claim);
-    const contextRef = 'contextRef' in issued ? issued.contextRef : '';
-    const outcome = yield* inventoryQualifiedContextProducer(authority, unstated).produce({
-      contextRef,
-      request: claim,
-    });
-    expect(labelOf(outcome)).toBe('INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:CUSTOMER_CONFIGURATION_OWNER_UNAVAILABLE');
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* withoutStatement() {
+        const authority = authorityFor(true);
+        const issued = yield* authority.issue(claim);
+        const contextRef = 'contextRef' in issued ? issued.contextRef : '';
+        const outcome = yield* inventoryQualifiedContextProducer(authority, unstated).produce({
+          contextRef,
+          request: claim,
+        });
+        expect(labelOf(outcome)).toBe(
+          'INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:CUSTOMER_CONFIGURATION_OWNER_UNAVAILABLE',
+        );
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 const configurationTenant = '20000000-0000-4000-8000-000000000001';
@@ -173,22 +177,27 @@ it('accepts only the statement of exactly the asked Tenant and Customer Configur
 });
 
 it.effect('refuses another intent or a revoked right, and reports an owner that cannot answer as unavailable', () =>
-  Effect.gen(function* refusals() {
-    yield* TestClock.setTime(NOW);
-    const live = authorityFor(true);
-    const issued = yield* live.issue(claim);
-    const contextRef = 'contextRef' in issued ? issued.contextRef : '';
-    const produce = (authority: ReturnType<typeof authorityFor>, candidateDigest = claim.candidateDigest) =>
-      inventoryQualifiedContextProducer(authority, stated).produce({
-        contextRef,
-        request: { ...claim, candidateDigest },
-      });
-    expect(labelOf(yield* produce(live, 'b'.repeat(64)))).toBe('INVENTORY_QUALIFIED_CONTEXT_REFUSED:CONTEXT_MISMATCH');
-    expect(labelOf(yield* produce(authorityFor(false)))).toBe(
-      'INVENTORY_QUALIFIED_CONTEXT_REFUSED:CONTEXT_NOT_AUTHORIZED',
-    );
-    expect(labelOf(yield* produce(authorityFor(true, 'UNAVAILABLE')))).toBe(
-      'INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:PURCHASE_CONTEXT_UNAVAILABLE',
-    );
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* refusals() {
+        const live = authorityFor(true);
+        const issued = yield* live.issue(claim);
+        const contextRef = 'contextRef' in issued ? issued.contextRef : '';
+        const produce = (authority: ReturnType<typeof authorityFor>, candidateDigest = claim.candidateDigest) =>
+          inventoryQualifiedContextProducer(authority, stated).produce({
+            contextRef,
+            request: { ...claim, candidateDigest },
+          });
+        expect(labelOf(yield* produce(live, 'b'.repeat(64)))).toBe(
+          'INVENTORY_QUALIFIED_CONTEXT_REFUSED:CONTEXT_MISMATCH',
+        );
+        expect(labelOf(yield* produce(authorityFor(false)))).toBe(
+          'INVENTORY_QUALIFIED_CONTEXT_REFUSED:CONTEXT_NOT_AUTHORIZED',
+        );
+        expect(labelOf(yield* produce(authorityFor(true, 'UNAVAILABLE')))).toBe(
+          'INVENTORY_QUALIFIED_CONTEXT_UNAVAILABLE:PURCHASE_CONTEXT_UNAVAILABLE',
+        );
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );

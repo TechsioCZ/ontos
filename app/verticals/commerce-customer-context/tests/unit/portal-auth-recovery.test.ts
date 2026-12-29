@@ -206,10 +206,10 @@ const resetPasswordEmailData = {
  * for them, exactly as it did before reconciliation existed; the hook-wiring tests below override
  * the evidence methods to prove detection actually runs and is honored.
  */
-const runWithRecovery = <Value>(
+const runWithRecovery = <Value, E>(
   provider: CommercePortalAuthRecoveryProvider,
   store: CommercePortalAuthRecoveryStore,
-  invoke: (service: CommercePortalAuthRecoveryService['Service']) => Effect.Effect<Value, unknown>,
+  invoke: (service: CommercePortalAuthRecoveryService['Service']) => Effect.Effect<Value, E>,
 ) =>
   makeCommercePortalAuthRecoveryService(unauditedCommercePortalAuthRecorder).pipe(
     Effect.provideService(CommercePortalAuthRecoveryProviderService, provider),
@@ -376,16 +376,8 @@ it.effect(
     return makeCommercePortalAuthEmailDelivery(raw).pipe(
       Effect.provideService(CommercePortalAuthRecoveryStoreService, store),
       Effect.flatMap((delivery) =>
-        Effect.tryPromise({
-          catch: (cause) => cause,
-          try: () => delivery.sendVerificationEmail(verificationEmailData),
-        }).pipe(
-          Effect.flatMap(() =>
-            Effect.tryPromise({
-              catch: (cause) => cause,
-              try: () => delivery.sendResetPassword(resetPasswordEmailData),
-            }),
-          ),
+        Effect.tryPromise(() => delivery.sendVerificationEmail(verificationEmailData)).pipe(
+          Effect.flatMap(() => Effect.tryPromise(() => delivery.sendResetPassword(resetPasswordEmailData))),
           Effect.flatMap(() =>
             Effect.promise(() =>
               Promise.resolve(
@@ -435,10 +427,7 @@ it.effect('propagates a verification delivery failure after recording its bindin
   return makeCommercePortalAuthEmailDelivery(raw).pipe(
     Effect.provideService(CommercePortalAuthRecoveryStoreService, store),
     Effect.flatMap((delivery) =>
-      Effect.tryPromise({
-        catch: (cause) => cause,
-        try: () => delivery.sendVerificationEmail(verificationEmailData),
-      }).pipe(
+      Effect.tryPromise(() => delivery.sendVerificationEmail(verificationEmailData)).pipe(
         Effect.result,
         Effect.tap((result) =>
           Effect.sync(() => {
@@ -475,10 +464,7 @@ it.effect('stops verification delivery when ledger registration fails', () => {
   return makeCommercePortalAuthEmailDelivery(raw).pipe(
     Effect.provideService(CommercePortalAuthRecoveryStoreService, store),
     Effect.flatMap((delivery) =>
-      Effect.tryPromise({
-        catch: (cause) => cause,
-        try: () => delivery.sendVerificationEmail(verificationEmailData),
-      }).pipe(
+      Effect.tryPromise(() => delivery.sendVerificationEmail(verificationEmailData)).pipe(
         Effect.result,
         Effect.tap((result) =>
           Effect.sync(() => {
@@ -1288,11 +1274,11 @@ const makeRecordingRecorder = (failing?: string) => {
   return { events: () => events, recorder };
 };
 
-const runAuditedRecovery = <Value>(
+const runAuditedRecovery = <Value, E>(
   recorder: CommercePortalAuthAuditRecorder,
   provider: CommercePortalAuthRecoveryProvider,
   store: CommercePortalAuthRecoveryStore,
-  invoke: (service: CommercePortalAuthRecoveryService['Service']) => Effect.Effect<Value, unknown>,
+  invoke: (service: CommercePortalAuthRecoveryService['Service']) => Effect.Effect<Value, E>,
 ) =>
   makeCommercePortalAuthRecoveryService(recorder).pipe(
     Effect.provideService(CommercePortalAuthRecoveryProviderService, provider),

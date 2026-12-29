@@ -58,12 +58,13 @@ export const evaluateCurrent = (
   input: AvailabilityEvaluationInput,
   readCurrent: typeof AvailabilityCurrentnessEvidence.Service.readCurrent = () => Effect.succeed(input),
 ) =>
-  availabilityCurrentnessService(request).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        availabilityCurrentnessOwnerLayer,
-        Layer.succeed(AvailabilityCurrentnessEvidence, { readCurrent }),
-        Layer.succeed(AvailabilityOwnerValidityVerifier, { verify }),
-      ),
-    ),
+  Effect.scoped(
+    Effect.gen(function* evaluateWithOwnerEvidence() {
+      const owner = yield* Layer.build(availabilityCurrentnessOwnerLayer);
+      return yield* availabilityCurrentnessService(request).pipe(
+        Effect.provideContext(owner),
+        Effect.provideService(AvailabilityCurrentnessEvidence, { readCurrent }),
+        Effect.provideService(AvailabilityOwnerValidityVerifier, { verify }),
+      );
+    }),
   );

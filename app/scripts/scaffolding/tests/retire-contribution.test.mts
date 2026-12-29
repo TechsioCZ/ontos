@@ -136,7 +136,7 @@ const forModule = (text: string, { moduleId, slug }: FixtureModule): string =>
     .replaceAll(INVENTORY_MODULE, moduleId)
     .replaceAll('inventory', slug);
 
-const createFixture = (module: FixtureModule = INVENTORY): Effect.Effect<string, unknown> =>
+const createFixture = (module: FixtureModule = INVENTORY) =>
   Effect.gen(function* scenario5() {
     const root = yield* Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-retire-contribution-')));
     const at = (relative: string, content: string) =>
@@ -237,114 +237,118 @@ const retire = Effect.fn(function* scenario7(root: string, kind: 'action' | 'api
     RETIRE_CONTRIBUTION_COMMAND,
     [VERTICAL_FLAG, 'inventory', '--kind', kind, '--name', name],
     { workspaceRoot: root },
-  ).pipe(Effect.provide(NodeServices.layer));
+  );
 });
 
-it.live(
-  'retires generated Actions, page exposure, and APIs while preserving page source',
-  Effect.fn(function* scenario9() {
-    yield* withFixture(
-      Effect.fn(function* scenario10(root) {
-        yield* retire(root, 'action', ARCHIVE_ITEM);
-        yield* expectFailure(
-          Effect.promise(() => access(path.join(root, ARCHIVE_ITEM_ACTION_PATH))),
-          (error) => expect(error).toBeDefined(),
-        );
+const retireGeneratedContributions = Effect.fn(function* scenario9() {
+  yield* withFixture(
+    Effect.fn(function* scenario10(root) {
+      yield* retire(root, 'action', ARCHIVE_ITEM);
+      yield* expectFailure(
+        Effect.promise(() => access(path.join(root, ARCHIVE_ITEM_ACTION_PATH))),
+        (error) => expect(error).toBeDefined(),
+      );
 
-        // The page keys name the read too (`inventory.core.page.item-detail`): its exposure goes first.
-        yield* retire(root, 'page', ITEM_DETAIL);
-        yield* Effect.promise(() =>
-          access(path.join(root, 'verticals/inventory/src/routes/[lang]/inventory/items/[id]/page.tsx')),
-        );
+      // The page keys name the read too (`inventory.core.page.item-detail`): its exposure goes first.
+      yield* retire(root, 'page', ITEM_DETAIL);
+      yield* Effect.promise(() =>
+        access(path.join(root, 'verticals/inventory/src/routes/[lang]/inventory/items/[id]/page.tsx')),
+      );
 
-        yield* retire(root, 'api', ITEM_DETAIL);
-        yield* Effect.all(
-          [
-            'shared/apis/item-detail.ts',
-            'src/api/item-detail.read.ts',
-            'src/api/item-detail-client.ts',
-            'api/item-detail-read-server.ts',
-          ].map(
-            Effect.fn(function* scenario11(relative) {
-              return yield* expectFailure(
-                Effect.promise(() => access(path.join(root, INVENTORY_DIRECTORY, relative))),
-                (error) => expect(error).toBeDefined(),
-              );
-            }),
-          ),
-          { concurrency: 'unbounded' },
-        );
-        const [nextManifest, nextRegistration, nextSharedApi, nextHandlerRoot] = yield* Effect.all(
-          ['vertical.manifest.ts', FAMILY_REGISTRATION, 'shared/api.ts', 'api/index.ts'].map((file) =>
-            Effect.promise(() => readFile(path.join(root, INVENTORY_DIRECTORY, file), 'utf-8')),
-          ),
-          { concurrency: 'unbounded' },
-        );
-        expect(nextManifest).not.toMatch(/archiveItemAction|ItemDetailApi|ItemDetailPage|item-detail/u);
-        expect(nextRegistration).not.toMatch(/archiveItemAction|item-detail/u);
-        // The mount and the handler layer go with the read, so the module keeps no unbound API.
-        expect(nextSharedApi).not.toMatch(/ItemDetailApi/u);
-        expect(nextHandlerRoot).not.toMatch(/itemDetailReadApiLive/u);
-      }),
-    );
-  }),
-);
+      yield* retire(root, 'api', ITEM_DETAIL);
+      yield* Effect.all(
+        [
+          'shared/apis/item-detail.ts',
+          'src/api/item-detail.read.ts',
+          'src/api/item-detail-client.ts',
+          'api/item-detail-read-server.ts',
+        ].map(
+          Effect.fn(function* scenario11(relative) {
+            return yield* expectFailure(
+              Effect.promise(() => access(path.join(root, INVENTORY_DIRECTORY, relative))),
+              (error) => expect(error).toBeDefined(),
+            );
+          }),
+        ),
+        { concurrency: 'unbounded' },
+      );
+      const [nextManifest, nextRegistration, nextSharedApi, nextHandlerRoot] = yield* Effect.all(
+        ['vertical.manifest.ts', FAMILY_REGISTRATION, 'shared/api.ts', 'api/index.ts'].map((file) =>
+          Effect.promise(() => readFile(path.join(root, INVENTORY_DIRECTORY, file), 'utf-8')),
+        ),
+        { concurrency: 'unbounded' },
+      );
+      expect(nextManifest).not.toMatch(/archiveItemAction|ItemDetailApi|ItemDetailPage|item-detail/u);
+      expect(nextRegistration).not.toMatch(/archiveItemAction|item-detail/u);
+      // The mount and the handler layer go with the read, so the module keeps no unbound API.
+      expect(nextSharedApi).not.toMatch(/ItemDetailApi/u);
+      expect(nextHandlerRoot).not.toMatch(/itemDetailReadApiLive/u);
+    }),
+  );
+});
 
-it.live(
-  'refuses traversal, reruns, customized artifacts, and dependent Actions atomically',
-  Effect.fn(function* scenario12() {
-    yield* withFixture(
-      Effect.fn(function* scenario13(root) {
-        const beforeTraversal = yield* snapshotTree(root);
-        yield* expectFailure(retire(root, 'action', '../archive-item'), (error) =>
-          expect(String(error)).toMatch(/lower-kebab-case/u),
-        );
-        expect(yield* snapshotTree(root)).toEqual(beforeTraversal);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'retires generated Actions, page exposure, and APIs while preserving page source',
+    retireGeneratedContributions,
+  );
 
-        const actionPath = path.join(root, ARCHIVE_ITEM_ACTION_PATH);
-        yield* Effect.promise(() => writeFile(actionPath, 'export const archiveItemAction = {};\n', 'utf-8'));
-        const beforeCustomized = yield* snapshotTree(root);
-        yield* expectFailure(retire(root, 'action', ARCHIVE_ITEM), (error) =>
-          expect(String(error)).toMatch(/matching generated Action/u),
-        );
-        expect(yield* snapshotTree(root)).toEqual(beforeCustomized);
-      }),
-    );
+  suite.effect(
+    'refuses traversal, reruns, customized artifacts, and dependent Actions atomically',
+    Effect.fn(function* scenario12() {
+      yield* withFixture(
+        Effect.fn(function* scenario13(root) {
+          const beforeTraversal = yield* snapshotTree(root);
+          yield* expectFailure(retire(root, 'action', '../archive-item'), (error) =>
+            expect(String(error)).toMatch(/lower-kebab-case/u),
+          );
+          expect(yield* snapshotTree(root)).toEqual(beforeTraversal);
 
-    yield* withFixture(
-      Effect.fn(function* scenario14(root) {
-        const actionPath = path.join(root, ARCHIVE_ITEM_ACTION_PATH);
-        const action = yield* Effect.promise(() => readFile(actionPath, 'utf-8'));
-        yield* Effect.promise(() =>
-          writeFile(
-            actionPath,
-            action.replace(
-              '// </generated-outbox-message-exports>',
-              'export const createMessage = () => ({});\n// </generated-outbox-message-exports>',
+          const actionPath = path.join(root, ARCHIVE_ITEM_ACTION_PATH);
+          yield* Effect.promise(() => writeFile(actionPath, 'export const archiveItemAction = {};\n', 'utf-8'));
+          const beforeCustomized = yield* snapshotTree(root);
+          yield* expectFailure(retire(root, 'action', ARCHIVE_ITEM), (error) =>
+            expect(String(error)).toMatch(/matching generated Action/u),
+          );
+          expect(yield* snapshotTree(root)).toEqual(beforeCustomized);
+        }),
+      );
+
+      yield* withFixture(
+        Effect.fn(function* scenario14(root) {
+          const actionPath = path.join(root, ARCHIVE_ITEM_ACTION_PATH);
+          const action = yield* Effect.promise(() => readFile(actionPath, 'utf-8'));
+          yield* Effect.promise(() =>
+            writeFile(
+              actionPath,
+              action.replace(
+                '// </generated-outbox-message-exports>',
+                'export const createMessage = () => ({});\n// </generated-outbox-message-exports>',
+              ),
+              'utf-8',
             ),
-            'utf-8',
-          ),
-        );
-        const beforeDependent = yield* snapshotTree(root);
-        yield* expectFailure(retire(root, 'action', ARCHIVE_ITEM), (error) =>
-          expect(String(error)).toMatch(/published Outbox dependents/u),
-        );
-        expect(yield* snapshotTree(root)).toEqual(beforeDependent);
-      }),
-    );
+          );
+          const beforeDependent = yield* snapshotTree(root);
+          yield* expectFailure(retire(root, 'action', ARCHIVE_ITEM), (error) =>
+            expect(String(error)).toMatch(/published Outbox dependents/u),
+          );
+          expect(yield* snapshotTree(root)).toEqual(beforeDependent);
+        }),
+      );
 
-    yield* withFixture(
-      Effect.fn(function* scenario15(root) {
-        yield* retire(root, 'page', ITEM_DETAIL);
-        const retired = yield* snapshotTree(root);
-        yield* expectFailure(retire(root, 'page', ITEM_DETAIL), (error) =>
-          expect(String(error)).toMatch(/exactly one generated/u),
-        );
-        expect(yield* snapshotTree(root)).toEqual(retired);
-      }),
-    );
-  }),
-);
+      yield* withFixture(
+        Effect.fn(function* scenario15(root) {
+          yield* retire(root, 'page', ITEM_DETAIL);
+          const retired = yield* snapshotTree(root);
+          yield* expectFailure(retire(root, 'page', ITEM_DETAIL), (error) =>
+            expect(String(error)).toMatch(/exactly one generated/u),
+          );
+          expect(yield* snapshotTree(root)).toEqual(retired);
+        }),
+      );
+    }),
+  );
+});
 
 it('slot insertion and retirement share multiline indentation and preserve the owner suffix', () => {
   const start = '// <test-slot>';
@@ -374,67 +378,69 @@ after`);
   expect(() => removeGeneratedSlotEntry(removed, start, end, () => true, 'item')).toThrow(/found 0/u);
 });
 
-it.live(
-  'native scaffold CLI maps kebab-case flags, forwards trailing arguments, and states how retirement is proved',
-  Effect.fn(function* nativeCliFlagsTest() {
-    const cases = [
-      {
-        args: [
-          'action',
-          '--action',
-          'archive-item',
-          VERTICAL_FLAG,
-          'inventory',
-          LEGAL_ENTITY_SCOPE_FLAG,
-          'optional',
-          AUTHORIZATION_FLAG,
-          'protected',
-          '--access-risk',
-          'extreme',
-        ],
-        messages: ['--access-risk must be routine, sensitive, critical'],
-      },
-      {
-        args: [
-          'search-provider-access',
-          VERTICAL_FLAG,
-          'inventory',
-          '--name',
-          'items',
-          LEGAL_ENTITY_SCOPE_FLAG,
-          'sometimes',
-          '--request-filters',
-          'role',
-        ],
-        messages: ['--legal-entity-scope must be required or optional'],
-      },
-      {
-        args: [RETIRE_CONTRIBUTION_COMMAND, '--', VERTICAL_FLAG, 'inventory', '--name', 'item', '--kind', 'invalid'],
-        messages: ['--kind must be one of: action, api, page, worker, outbox-message, action-http'],
-      },
-      {
-        args: [RETIRE_CONTRIBUTION_COMMAND, '--help'],
-        messages: [
-          '--kind <action|api|page|worker|outbox-message|action-http>',
-          '--topic <topic>',
-          'The scan is textual and conservative',
-          'The compiler and CI prove import correctness.',
-        ],
-      },
-    ];
-    yield* Effect.gen(function* nativeCliFlags() {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      for (const { args, messages } of cases) {
-        const output = yield* spawner.string(
-          ChildProcess.make(process.execPath, [fileURLToPath(new URL('../cli.mts', import.meta.url)), ...args]),
-        );
-        for (const message of messages) {
-          expect(output.includes(message), output).toBeTruthy();
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'native scaffold CLI maps kebab-case flags, forwards trailing arguments, and states how retirement is proved',
+    Effect.fn(function* nativeCliFlagsTest() {
+      const cases = [
+        {
+          args: [
+            'action',
+            '--action',
+            'archive-item',
+            VERTICAL_FLAG,
+            'inventory',
+            LEGAL_ENTITY_SCOPE_FLAG,
+            'optional',
+            AUTHORIZATION_FLAG,
+            'protected',
+            '--access-risk',
+            'extreme',
+          ],
+          messages: ['--access-risk must be routine, sensitive, critical'],
+        },
+        {
+          args: [
+            'search-provider-access',
+            VERTICAL_FLAG,
+            'inventory',
+            '--name',
+            'items',
+            LEGAL_ENTITY_SCOPE_FLAG,
+            'sometimes',
+            '--request-filters',
+            'role',
+          ],
+          messages: ['--legal-entity-scope must be required or optional'],
+        },
+        {
+          args: [RETIRE_CONTRIBUTION_COMMAND, '--', VERTICAL_FLAG, 'inventory', '--name', 'item', '--kind', 'invalid'],
+          messages: ['--kind must be one of: action, api, page, worker, outbox-message, action-http'],
+        },
+        {
+          args: [RETIRE_CONTRIBUTION_COMMAND, '--help'],
+          messages: [
+            '--kind <action|api|page|worker|outbox-message|action-http>',
+            '--topic <topic>',
+            'The scan is textual and conservative',
+            'The compiler and CI prove import correctness.',
+          ],
+        },
+      ];
+      yield* Effect.gen(function* nativeCliFlags() {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        for (const { args, messages } of cases) {
+          const output = yield* spawner.string(
+            ChildProcess.make(process.execPath, [fileURLToPath(new URL('../cli.mts', import.meta.url)), ...args]),
+          );
+          for (const message of messages) {
+            expect(output.includes(message), output).toBeTruthy();
+          }
         }
-      }
-    }).pipe(Effect.provide(NodeServices.layer));
-  }),
-);
+      });
+    }),
+  );
+});
 
 const appRoot = path.resolve(import.meta.dirname, '../../..');
 const paymentVertical = 'verticals/payment-term-catalog';
@@ -505,61 +511,65 @@ const refusedInCopy = Effect.fn(function* refusedInCopy(name: string) {
       RETIRE_CONTRIBUTION_COMMAND,
       [VERTICAL_FLAG, paymentSlug, '--kind', 'api', '--name', name],
       { workspaceRoot: root },
-    ).pipe(Effect.provide(NodeServices.layer), Effect.flip);
+    ).pipe(Effect.flip);
     expect(yield* snapshotTree(root), name).toEqual(before);
     return String(refusal);
   }).pipe(Effect.ensuring(Effect.promise(() => rm(root, { force: true, recursive: true }))));
 });
 
-it.live(
-  "refuses to retire a read the module's own tests and package root still name, and changes nothing",
-  Effect.fn(function* refuseHandWrittenUses() {
-    const behaviour = `${paymentVertical}/tests/unit/payment-term-behavior.test.ts`;
-    const line = (yield* Effect.promise(() => readFile(path.join(appRoot, behaviour), 'utf-8')))
-      .split('\n')
-      .findIndex((text) => text.includes("from '../../src/api/payment-term-history.read.ts'"));
-    expect(line).toBeGreaterThan(-1);
-    expect(yield* refusedInCopy('payment-term-history')).toContain(
-      `${behaviour}:${line + 1} ${STILL_NAMES} payment-term-history.read`,
+const scaffoldedEntrySyntaxCase = Effect.fn(function* scaffoldedEntrySyntax() {
+  const root = yield* Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-scaffolded-entry-')));
+  yield* Effect.gen(function* scaffoldAndJudge() {
+    yield* copyModule(root, [paymentVertical, paymentContracts]);
+    yield* runScaffoldEffect(
+      'module-api',
+      [VERTICAL_FLAG, paymentSlug, '--name', 'payment-term-probe', AUTHORIZATION_FLAG, 'protected'],
+      { workspaceRoot: root },
     );
-    expect(yield* refusedInCopy('current-payment-terms')).toContain(
-      `${paymentContracts}/src/index.ts:2 ${STILL_NAMES} current-payment-terms`,
+    const files = yield* Effect.promise(workspaceManifests);
+    const manifests = yield* Effect.promise(() =>
+      Promise.all(files.map(async (file) => [file, await readFile(path.join(root, file), 'utf-8')] as const)),
     );
-  }),
-);
+    const trees = yield* Effect.promise(() =>
+      Promise.all([paymentVertical, paymentContracts].map((folder) => sourceTree(root, folder))),
+    );
+    const sources = new Map([...manifests, ...trees.flat()]);
+    expect(sources.get(`${paymentVertical}/shared/api.ts`)).toContain('PaymentTermProbeApi');
+    const diagnostics: string[] = [];
+    const valid = hasCompleteGeneratedModuleApiSeam(
+      sources,
+      `${paymentVertical}/shared/api.ts`,
+      paymentSlug,
+      diagnostics,
+    );
+    expect(valid, diagnostics.join('\n')).toBe(true);
+  }).pipe(Effect.ensuring(Effect.promise(() => rm(root, { force: true, recursive: true }))));
+});
 
-it.live(
-  // The owner entry net (`ENTRY_SYNTAX`) holds what the generators write: a read scaffolded today passes the seam whole.
-  'scaffolds a fresh read into Payment Term whose owner entries hold only the syntax the read check reads',
-  Effect.fn(function* scaffoldedEntrySyntax() {
-    const root = yield* Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-scaffolded-entry-')));
-    yield* Effect.gen(function* scaffoldAndJudge() {
-      yield* copyModule(root, [paymentVertical, paymentContracts]);
-      yield* runScaffoldEffect(
-        'module-api',
-        [VERTICAL_FLAG, paymentSlug, '--name', 'payment-term-probe', AUTHORIZATION_FLAG, 'protected'],
-        { workspaceRoot: root },
-      ).pipe(Effect.provide(NodeServices.layer));
-      const files = yield* Effect.promise(workspaceManifests);
-      const manifests = yield* Effect.promise(() =>
-        Promise.all(files.map(async (file) => [file, await readFile(path.join(root, file), 'utf-8')] as const)),
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    "refuses to retire a read the module's own tests and package root still name, and changes nothing",
+    Effect.fn(function* refuseHandWrittenUses() {
+      const behaviour = `${paymentVertical}/tests/unit/payment-term-behavior.test.ts`;
+      const line = (yield* Effect.promise(() => readFile(path.join(appRoot, behaviour), 'utf-8')))
+        .split('\n')
+        .findIndex((text) => text.includes("from '../../src/api/payment-term-history.read.ts'"));
+      expect(line).toBeGreaterThan(-1);
+      expect(yield* refusedInCopy('payment-term-history')).toContain(
+        `${behaviour}:${line + 1} ${STILL_NAMES} payment-term-history.read`,
       );
-      const trees = yield* Effect.promise(() =>
-        Promise.all([paymentVertical, paymentContracts].map((folder) => sourceTree(root, folder))),
+      expect(yield* refusedInCopy('current-payment-terms')).toContain(
+        `${paymentContracts}/src/index.ts:2 ${STILL_NAMES} current-payment-terms`,
       );
-      const sources = new Map([...manifests, ...trees.flat()]);
-      expect(sources.get(`${paymentVertical}/shared/api.ts`)).toContain('PaymentTermProbeApi');
-      const diagnostics: string[] = [];
-      const valid = hasCompleteGeneratedModuleApiSeam(
-        sources,
-        `${paymentVertical}/shared/api.ts`,
-        paymentSlug,
-        diagnostics,
-      );
-      expect(valid, diagnostics.join('\n')).toBe(true);
-    }).pipe(Effect.ensuring(Effect.promise(() => rm(root, { force: true, recursive: true }))));
-  }),
-);
+    }),
+  );
+
+  suite.effect(
+    // The owner entry net (`ENTRY_SYNTAX`) holds what the generators write: a read scaffolded today passes the seam whole.
+    'scaffolds a fresh read into Payment Term whose owner entries hold only the syntax the read check reads',
+    scaffoldedEntrySyntaxCase,
+  );
+});
 
 const FAMILY_TOPIC = 'inventory.items.archived.v1';
 const OTHER_TOPIC = 'inventory.items.indexed.v1';
@@ -587,10 +597,7 @@ const runModuleScaffold = (
   module: FixtureModule,
   command: Parameters<typeof runScaffoldEffect>[0],
   args: readonly string[],
-) =>
-  runScaffoldEffect(command, [VERTICAL_FLAG, module.slug, ...args], { workspaceRoot: root }).pipe(
-    Effect.provide(NodeServices.layer),
-  );
+) => runScaffoldEffect(command, [VERTICAL_FLAG, module.slug, ...args], { workspaceRoot: root });
 
 const runFamilyScaffold = (root: string, command: Parameters<typeof runScaffoldEffect>[0], args: readonly string[]) =>
   runModuleScaffold(root, INVENTORY, command, args);
@@ -792,14 +799,14 @@ const expectMissingModuleFile = Effect.fn(function* expectMissingModuleFileEffec
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   expect(yield* fileSystem.exists(path.join(root, moduleDirectory(module), file)), file).toBe(false);
-}, Effect.provide(NodeServices.layer));
+});
 
 const expectMissingFamilyFile = (root: string, file: string) => expectMissingModuleFile(root, INVENTORY, file);
 
 /** The operation fails with every message (or pattern) and leaves the whole tree byte for byte as it was. */
-const expectAtomicFailure = Effect.fn(function* expectAtomicFamilyFailure(
+const expectAtomicFailure = Effect.fn(function* expectAtomicFamilyFailure<A, E, R>(
   root: string,
-  operation: Effect.Effect<unknown, unknown>,
+  operation: Effect.Effect<A, E, R>,
   ...messages: readonly (string | RegExp)[]
 ) {
   const before = yield* snapshotTree(root);
@@ -824,105 +831,110 @@ const PRODUCT_TITLE_ACTION = 'rebuild-product-title-projection';
 const PRODUCT_TITLE_WORKER = 'rebuild-product-title-projection-worker';
 const PRODUCT_TITLE_TOPIC = 'commerce.search.product-title-projection-rebuild-requested.v1';
 
-it.live('retires a clean generated single-topic product-title family by the four V-INT-W10 invocations', () =>
-  withCreatedFixture(createFixture(COMMERCE_SEARCH))(
-    Effect.fn(function* productTitleFamily(root) {
-      const module = COMMERCE_SEARCH;
-      yield* initializeFamily(root, {
-        action: PRODUCT_TITLE_ACTION,
-        module,
-        topics: [PRODUCT_TITLE_TOPIC],
-        worker: PRODUCT_TITLE_WORKER,
-      });
-      const read = (file: string) => moduleFile(root, module, file);
-      const missing = (file: string) => expectMissingModuleFile(root, module, file);
-      const slug = topicToSlug(PRODUCT_TITLE_TOPIC);
-      const workerPath = `src/workers/${PRODUCT_TITLE_WORKER}.worker.ts`;
-      const workerSymbol = `${toCamelCase(PRODUCT_TITLE_WORKER)}Worker`;
-      const actionPath = `src/actions/${PRODUCT_TITLE_ACTION}.action.ts`;
-      const actionSymbol = `${toCamelCase(PRODUCT_TITLE_ACTION)}Action`;
-      const clientRoot = `shared/${module.slug}-client.ts`;
-      const worker = retireIn(root, module, 'worker', PRODUCT_TITLE_WORKER);
-      const outboxMessage = retireIn(
-        root,
-        module,
-        OUTBOX_MESSAGE_KIND,
-        PRODUCT_TITLE_ACTION,
-        TOPIC_FLAG,
-        PRODUCT_TITLE_TOPIC,
-      );
-      const actionHttp = retireIn(root, module, ACTION_HTTP, PRODUCT_TITLE_ACTION);
-      const action = retireIn(root, module, 'action', PRODUCT_TITLE_ACTION);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('retires a clean generated single-topic product-title family by the four V-INT-W10 invocations', () =>
+    withCreatedFixture(createFixture(COMMERCE_SEARCH))(
+      Effect.fn(function* productTitleFamily(root) {
+        const module = COMMERCE_SEARCH;
+        yield* initializeFamily(root, {
+          action: PRODUCT_TITLE_ACTION,
+          module,
+          topics: [PRODUCT_TITLE_TOPIC],
+          worker: PRODUCT_TITLE_WORKER,
+        });
+        const read = (file: string) => moduleFile(root, module, file);
+        const missing = (file: string) => expectMissingModuleFile(root, module, file);
+        const slug = topicToSlug(PRODUCT_TITLE_TOPIC);
+        const workerPath = `src/workers/${PRODUCT_TITLE_WORKER}.worker.ts`;
+        const workerSymbol = `${toCamelCase(PRODUCT_TITLE_WORKER)}Worker`;
+        const actionPath = `src/actions/${PRODUCT_TITLE_ACTION}.action.ts`;
+        const actionSymbol = `${toCamelCase(PRODUCT_TITLE_ACTION)}Action`;
+        const clientRoot = `shared/${module.slug}-client.ts`;
+        const worker = retireIn(root, module, 'worker', PRODUCT_TITLE_WORKER);
+        const outboxMessage = retireIn(
+          root,
+          module,
+          OUTBOX_MESSAGE_KIND,
+          PRODUCT_TITLE_ACTION,
+          TOPIC_FLAG,
+          PRODUCT_TITLE_TOPIC,
+        );
+        const actionHttp = retireIn(root, module, ACTION_HTTP, PRODUCT_TITLE_ACTION);
+        const action = retireIn(root, module, 'action', PRODUCT_TITLE_ACTION);
 
-      // Out of order, the subscribed topic and the Action with a published dependent refuse and change nothing.
-      const workerSource = yield* read(workerPath);
-      const topicLine = workerSource.split('\n').findIndex((line) => line.includes(PRODUCT_TITLE_TOPIC)) + 1;
-      yield* expectAtomicFailure(
-        root,
-        outboxMessage,
-        named(`${moduleDirectory(module)}/${workerPath}`, topicLine, PRODUCT_TITLE_TOPIC),
-      );
-      yield* expectAtomicFailure(root, action, 'published Outbox dependents');
+        // Out of order, the subscribed topic and the Action with a published dependent refuse and change nothing.
+        const workerSource = yield* read(workerPath);
+        const topicLine = workerSource.split('\n').findIndex((line) => line.includes(PRODUCT_TITLE_TOPIC)) + 1;
+        yield* expectAtomicFailure(
+          root,
+          outboxMessage,
+          named(`${moduleDirectory(module)}/${workerPath}`, topicLine, PRODUCT_TITLE_TOPIC),
+        );
+        yield* expectAtomicFailure(root, action, 'published Outbox dependents');
 
-      yield* worker;
-      yield* missing(workerPath);
-      expect(yield* read(FAMILY_REGISTRY)).not.toContain(workerSymbol);
-      const registrationAfterWorker = yield* read(FAMILY_REGISTRATION);
-      expect(registrationAfterWorker).not.toContain(workerSymbol);
-      expect(registrationAfterWorker).toContain(ARCHIVE_ITEM_DESCRIPTOR);
+        yield* worker;
+        yield* missing(workerPath);
+        expect(yield* read(FAMILY_REGISTRY)).not.toContain(workerSymbol);
+        const registrationAfterWorker = yield* read(FAMILY_REGISTRATION);
+        expect(registrationAfterWorker).not.toContain(workerSymbol);
+        expect(registrationAfterWorker).toContain(ARCHIVE_ITEM_DESCRIPTOR);
 
-      yield* outboxMessage;
-      yield* missing(`src/actions/${PRODUCT_TITLE_ACTION}-${slug}.outbox-message.ts`);
-      yield* missing(`shared/outbox/${slug}.ts`);
-      expect(yield* read(actionPath)).not.toContain(slug);
-      const packageAfterTopic = yield* read(FAMILY_PACKAGE);
-      expect(packageAfterTopic).not.toContain(`./outbox/${slug}`);
-      expect(packageAfterTopic).toContain(`./${clientRoot}`);
+        yield* outboxMessage;
+        yield* missing(`src/actions/${PRODUCT_TITLE_ACTION}-${slug}.outbox-message.ts`);
+        yield* missing(`shared/outbox/${slug}.ts`);
+        expect(yield* read(actionPath)).not.toContain(slug);
+        const packageAfterTopic = yield* read(FAMILY_PACKAGE);
+        expect(packageAfterTopic).not.toContain(`./outbox/${slug}`);
+        expect(packageAfterTopic).toContain(`./${clientRoot}`);
 
-      yield* actionHttp;
-      yield* Effect.forEach(httpFiles(PRODUCT_TITLE_ACTION), missing, { discard: true });
-      const shared = yield* read(FAMILY_SHARED_API);
-      expect(shared).not.toContain(`${toPascalCase(PRODUCT_TITLE_ACTION)}ActionApi`);
-      expect(shared).toContain('.addHttpApi(ItemDetailApi)');
-      const handlers = yield* read(FAMILY_HANDLERS);
-      expect(handlers).not.toContain(`${toCamelCase(PRODUCT_TITLE_ACTION)}ActionApiLive`);
-      expect(handlers).toContain('itemDetailReadApiLive.pipe(');
-      const client = yield* read(clientRoot);
-      expect(client).not.toContain(`${PRODUCT_TITLE_ACTION}-action-client`);
-      expect(client).toContain('executeItemDetailWithAuthorization');
+        yield* actionHttp;
+        yield* Effect.forEach(httpFiles(PRODUCT_TITLE_ACTION), missing, { discard: true });
+        const shared = yield* read(FAMILY_SHARED_API);
+        expect(shared).not.toContain(`${toPascalCase(PRODUCT_TITLE_ACTION)}ActionApi`);
+        expect(shared).toContain('.addHttpApi(ItemDetailApi)');
+        const handlers = yield* read(FAMILY_HANDLERS);
+        expect(handlers).not.toContain(`${toCamelCase(PRODUCT_TITLE_ACTION)}ActionApiLive`);
+        expect(handlers).toContain('itemDetailReadApiLive.pipe(');
+        const client = yield* read(clientRoot);
+        expect(client).not.toContain(`${PRODUCT_TITLE_ACTION}-action-client`);
+        expect(client).toContain('executeItemDetailWithAuthorization');
 
-      yield* action;
-      yield* missing(actionPath);
-      const [manifestAfter, registrationAfter] = yield* Effect.all([read(FAMILY_MANIFEST), read(FAMILY_REGISTRATION)]);
-      for (const owner of [manifestAfter, registrationAfter]) {
-        expect(owner).not.toContain(actionSymbol);
-        expect(owner).toContain(ARCHIVE_ITEM_DESCRIPTOR);
-      }
-      expect(yield* read(`shared/actions/${PRODUCT_TITLE_ACTION}.ts`)).toContain('PayloadSchema');
-      yield* Effect.promise(() => access(path.join(root, moduleDirectory(module), FAMILY_ACTION)));
-    }),
-  ),
-);
+        yield* action;
+        yield* missing(actionPath);
+        const [manifestAfter, registrationAfter] = yield* Effect.all([
+          read(FAMILY_MANIFEST),
+          read(FAMILY_REGISTRATION),
+        ]);
+        for (const owner of [manifestAfter, registrationAfter]) {
+          expect(owner).not.toContain(actionSymbol);
+          expect(owner).toContain(ARCHIVE_ITEM_DESCRIPTOR);
+        }
+        expect(yield* read(`shared/actions/${PRODUCT_TITLE_ACTION}.ts`)).toContain('PayloadSchema');
+        yield* Effect.promise(() => access(path.join(root, moduleDirectory(module), FAMILY_ACTION)));
+      }),
+    ),
+  );
 
-it.live('refuses a topic whose sibling contract still declares the same generic names, changing nothing', () =>
-  withFixture(
-    Effect.fn(function* siblingTopicCollision(root) {
-      yield* initializeFamily(root, { topics: [FAMILY_TOPIC, OTHER_TOPIC] });
-      yield* retireFamily(root, 'worker', FAMILY_WORKER);
-      const sibling = `shared/outbox/${topicToSlug(OTHER_TOPIC)}.ts`;
-      const line = (yield* fixtureFile(root, sibling))
-        .split('\n')
-        .findIndex((text) => text.startsWith('export const OutboxPayloadSchema'));
-      expect(line).toBeGreaterThan(-1);
-      yield* expectAtomicFailure(
-        root,
-        retireTopic(root, FAMILY_TOPIC),
-        named(`${INVENTORY_DIRECTORY}/${sibling}`, line + 1, 'OutboxPayloadSchema'),
-      );
-      yield* expectAtomicFailure(root, retireTopic(root, OTHER_TOPIC), 'OutboxPayloadSchema');
-    }),
-  ),
-);
+  suite.effect('refuses a topic whose sibling contract still declares the same generic names, changing nothing', () =>
+    withFixture(
+      Effect.fn(function* siblingTopicCollision(root) {
+        yield* initializeFamily(root, { topics: [FAMILY_TOPIC, OTHER_TOPIC] });
+        yield* retireFamily(root, 'worker', FAMILY_WORKER);
+        const sibling = `shared/outbox/${topicToSlug(OTHER_TOPIC)}.ts`;
+        const line = (yield* fixtureFile(root, sibling))
+          .split('\n')
+          .findIndex((text) => text.startsWith('export const OutboxPayloadSchema'));
+        expect(line).toBeGreaterThan(-1);
+        yield* expectAtomicFailure(
+          root,
+          retireTopic(root, FAMILY_TOPIC),
+          named(`${INVENTORY_DIRECTORY}/${sibling}`, line + 1, 'OutboxPayloadSchema'),
+        );
+        yield* expectAtomicFailure(root, retireTopic(root, OTHER_TOPIC), 'OutboxPayloadSchema');
+      }),
+    ),
+  );
+});
 
 const CONSUMER_MANIFEST = 'packages/consumer/package.json';
 const CONSUMER_PACKAGE = '@app/consumer';
@@ -955,693 +967,718 @@ const retireWithUnreadable = (root: string, unreadable: string, kind: string, na
             : fileSystem.readFileString(file, encoding),
       }),
     );
-  }).pipe(Effect.provide(NodeServices.layer));
+  });
 
-it.live(
-  'refuses an API retirement at the start of an unreadable surviving manifest, the full entrypoint key, and a sibling operation',
-  () =>
-    withFixture(
-      Effect.fn(function* apiRetirementText(root) {
-        yield* retire(root, 'page', ITEM_DETAIL);
-        // A surviving package manifest the API ownership discovery reads fails before anything else reads it.
-        yield* write(root, CONSUMER_MANIFEST, json({ name: CONSUMER_PACKAGE }));
-        yield* expectAtomicFailure(
-          root,
-          retireWithUnreadable(root, CONSUMER_MANIFEST, 'api', ITEM_DETAIL),
-          `${CONSUMER_MANIFEST}:1 <unreadable>`,
-          'permission denied',
-        );
+const independentReferencesCase = withFixture(
+  Effect.fn(function* independentReferences(root) {
+    yield* initializeFamily(root);
+    yield* write(root, CONSUMER_MANIFEST, json({ name: CONSUMER_PACKAGE }));
+    const retireHttp = retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM);
+    const client = `../${INVENTORY_DIRECTORY}/${FAMILY_HTTP_CLIENT}`;
+    const httpClient = 'archive-item-action-client';
+    // A static import, a dynamic import, a literal package-private import, and a re-export, each standing alone.
+    const cases = [
+      [
+        'tools/static-import.ts',
+        `import { executeArchiveItem } from '${INVENTORY_CLIENT_SPECIFIER}';\n`,
+        'executeArchiveItem',
+      ],
+      ['tools/dynamic-import.ts', `export const load = () => import('${client}');\n`, httpClient],
+      ['packages/consumer/src/private-import.ts', `import '#${httpClient}';\n`, httpClient],
+      [
+        'packages/consumer/src/relay.ts',
+        "export { ArchiveItemActionApi as Api } from '@app/inventory/shared-api';\n",
+        'ArchiveItemActionApi',
+      ],
+    ] as const;
+    yield* Effect.forEach(
+      cases,
+      ([file, source, identifier]) =>
+        Effect.gen(function* independentReference() {
+          yield* write(root, file, source);
+          yield* expectAtomicFailure(root, retireHttp, named(file, 1, identifier));
+          yield* Effect.promise(() => rm(path.join(root, file)));
+        }),
+      { discard: true },
+    );
 
-        // The read declares its full entrypoint key, which a survivor still names.
-        const readPath = 'src/api/item-detail.read.ts';
-        const readSource = yield* fixtureFile(root, readPath);
-        const entrypointKey = `${INVENTORY_MODULE}.api.${ITEM_DETAIL}`;
-        yield* writeFamilyFile(
-          root,
-          readPath,
-          `${readSource}const entrypoint = { entrypointKey: '${entrypointKey}' };\n`,
-        );
-        const keyUse = 'tools/entrypoint.ts';
-        yield* write(root, keyUse, `// first\n// ${entrypointKey}\n`);
-        yield* expectAtomicFailure(root, retire(root, 'api', ITEM_DETAIL), named(keyUse, 2, entrypointKey));
+    // A package-private specifier and its manifest are scanned apart: only the manifest names the retired client.
+    const privateSource = 'packages/consumer/src/client.ts';
+    yield* write(
+      root,
+      CONSUMER_MANIFEST,
+      json({
+        imports: { '#client': `../../${INVENTORY_DIRECTORY}/${FAMILY_HTTP_CLIENT}` },
+        name: CONSUMER_PACKAGE,
+      }),
+    );
+    yield* write(root, privateSource, "import '#client';\n");
+    yield* expectAtomicFailure(
+      root,
+      retireHttp,
+      named(CONSUMER_MANIFEST, 3, httpClient),
+      new RegExp(`^(?![\\s\\S]*${privateSource})`, 'u'),
+    );
+    yield* write(root, CONSUMER_MANIFEST, json({ name: CONSUMER_PACKAGE }));
 
-        // The same key in double quotes, with noncanonical spacing and a line break around the colon.
-        yield* writeFamilyFile(
-          root,
-          readPath,
-          `${readSource}const entrypoint = { entrypointKey  :\n  "${entrypointKey}" };\n`,
-        );
-        yield* expectAtomicFailure(root, retire(root, 'api', ITEM_DETAIL), named(keyUse, 2, entrypointKey));
-        yield* Effect.promise(() => rm(path.join(root, keyUse)));
+    // A regular file that fails to read with EACCES, whoever runs the test: refused at its start, never skipped.
+    const unreadable = 'tools/unreadable.ts';
+    yield* write(root, unreadable, 'export {};\n');
+    yield* expectAtomicFailure(
+      root,
+      retireWithUnreadable(root, unreadable, ACTION_HTTP, ARCHIVE_ITEM),
+      `${unreadable}:1 <unreadable>`,
+      'permission denied',
+    );
+    yield* Effect.promise(() => rm(path.join(root, unreadable)));
 
-        // A conditional whose test starts with the read's pipe call is not its generated handler layer: it refuses.
-        const handlerSource = yield* fixtureFile(root, FAMILY_HANDLERS);
-        yield* writeFamilyFile(
-          root,
-          FAMILY_HANDLERS,
-          handlerSource.replace(
-            'itemDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),',
-            'itemDetailReadApiLive.pipe(identity) ? keepIndependentLayer : anotherLayer,',
-          ),
-        );
-        yield* expectAtomicFailure(
-          root,
-          retire(root, 'api', ITEM_DETAIL),
-          'governed HTTP handler layer item-detail; found 0',
-        );
-        expect(yield* fixtureFile(root, FAMILY_HANDLERS)).toContain('keepIndependentLayer : anotherLayer');
-        yield* writeFamilyFile(root, FAMILY_HANDLERS, handlerSource);
+    yield* retireHttp;
+    yield* Effect.forEach(FAMILY_HTTP_FILES, (file) => expectMissingFamilyFile(root, file), { discard: true });
+    expect(yield* Effect.promise(() => readFile(path.join(root, privateSource), 'utf-8'))).toBe("import '#client';\n");
+  }),
+);
 
-        // A sibling operation whose comment names the read is not the read's operation: it stays and refuses.
-        const manifestSource = yield* fixtureFile(root, FAMILY_MANIFEST);
-        const sibling = `/* apiKey: '${ITEM_DETAIL}' */ { apiKey: 'other', operationKey: 'other.execute', registration: otherRead },`;
-        const withSibling = manifestSource.replace(
-          '    components: {',
-          `    operationContracts: [
+const rootImportersCase = withFixture(
+  Effect.fn(function* rootImporters(root) {
+    yield* initializeFamily(root);
+    const client = `${INVENTORY_DIRECTORY}/${FAMILY_HTTP_CLIENT}`;
+    const built = 'build/inspect-client.js';
+    const stale = `import '../${client}';\n`;
+    yield* write(root, built, stale);
+    yield* Effect.forEach(
+      ['tools/inspect-client.ts', 'inspect-client.mjs', 'tools/coverage/inspect.ts'],
+      (importer) =>
+        Effect.gen(function* importerTest() {
+          const prefix = path.relative(path.dirname(importer), '.');
+          yield* write(root, importer, `import '${prefix || '.'}/${client}';\n`);
+          yield* expectAtomicFailure(
+            root,
+            retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
+            named(importer, 1, 'archive-item-action-client'),
+          );
+          yield* Effect.promise(() => rm(path.join(root, importer)));
+        }),
+      { discard: true },
+    );
+    yield* retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM);
+    yield* expectMissingFamilyFile(root, FAMILY_HTTP_FILES[3]);
+    expect(yield* Effect.promise(() => readFile(path.join(root, built), 'utf-8'))).toBe(stale);
+  }),
+);
+
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'refuses an API retirement at the start of an unreadable surviving manifest, the full entrypoint key, and a sibling operation',
+    () =>
+      withFixture(
+        Effect.fn(function* apiRetirementText(root) {
+          yield* retire(root, 'page', ITEM_DETAIL);
+          // A surviving package manifest the API ownership discovery reads fails before anything else reads it.
+          yield* write(root, CONSUMER_MANIFEST, json({ name: CONSUMER_PACKAGE }));
+          yield* expectAtomicFailure(
+            root,
+            retireWithUnreadable(root, CONSUMER_MANIFEST, 'api', ITEM_DETAIL),
+            `${CONSUMER_MANIFEST}:1 <unreadable>`,
+            'permission denied',
+          );
+
+          // The read declares its full entrypoint key, which a survivor still names.
+          const readPath = 'src/api/item-detail.read.ts';
+          const readSource = yield* fixtureFile(root, readPath);
+          const entrypointKey = `${INVENTORY_MODULE}.api.${ITEM_DETAIL}`;
+          yield* writeFamilyFile(
+            root,
+            readPath,
+            `${readSource}const entrypoint = { entrypointKey: '${entrypointKey}' };\n`,
+          );
+          const keyUse = 'tools/entrypoint.ts';
+          yield* write(root, keyUse, `// first\n// ${entrypointKey}\n`);
+          yield* expectAtomicFailure(root, retire(root, 'api', ITEM_DETAIL), named(keyUse, 2, entrypointKey));
+
+          // The same key in double quotes, with noncanonical spacing and a line break around the colon.
+          yield* writeFamilyFile(
+            root,
+            readPath,
+            `${readSource}const entrypoint = { entrypointKey  :\n  "${entrypointKey}" };\n`,
+          );
+          yield* expectAtomicFailure(root, retire(root, 'api', ITEM_DETAIL), named(keyUse, 2, entrypointKey));
+          yield* Effect.promise(() => rm(path.join(root, keyUse)));
+
+          // A conditional whose test starts with the read's pipe call is not its generated handler layer: it refuses.
+          const handlerSource = yield* fixtureFile(root, FAMILY_HANDLERS);
+          yield* writeFamilyFile(
+            root,
+            FAMILY_HANDLERS,
+            handlerSource.replace(
+              'itemDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),',
+              'itemDetailReadApiLive.pipe(identity) ? keepIndependentLayer : anotherLayer,',
+            ),
+          );
+          yield* expectAtomicFailure(
+            root,
+            retire(root, 'api', ITEM_DETAIL),
+            'governed HTTP handler layer item-detail; found 0',
+          );
+          expect(yield* fixtureFile(root, FAMILY_HANDLERS)).toContain('keepIndependentLayer : anotherLayer');
+          yield* writeFamilyFile(root, FAMILY_HANDLERS, handlerSource);
+
+          // A sibling operation whose comment names the read is not the read's operation: it stays and refuses.
+          const manifestSource = yield* fixtureFile(root, FAMILY_MANIFEST);
+          const sibling = `/* apiKey: '${ITEM_DETAIL}' */ { apiKey: 'other', operationKey: 'other.execute', registration: otherRead },`;
+          const withSibling = manifestSource.replace(
+            '    components: {',
+            `    operationContracts: [
       // <generated-module-manifest-operation-contracts>
       ${sibling}
       // </generated-module-manifest-operation-contracts>
     ],
     components: {`,
+          );
+          yield* writeFamilyFile(root, FAMILY_MANIFEST, withSibling);
+          // The scan reads the planned manifest, which has lost the read's one-line import above the sibling.
+          const siblingLine = withSibling.split('\n').findIndex((line) => line.includes(sibling));
+          yield* expectAtomicFailure(
+            root,
+            retire(root, 'api', ITEM_DETAIL),
+            named(`${INVENTORY_DIRECTORY}/${FAMILY_MANIFEST}`, siblingLine, ITEM_DETAIL),
+          );
+          expect(yield* fixtureFile(root, FAMILY_MANIFEST)).toContain(sibling);
+        }),
+      ),
+  );
+
+  suite.effect('selects a page navigation object by its own keys, never by a comment spelling them', () =>
+    withFixture(
+      Effect.fn(function* commentedNavigation(root) {
+        const pageKey = `${INVENTORY_MODULE}.page.${ITEM_DETAIL}`;
+        const source = yield* fixtureFile(root, FAMILY_MANIFEST);
+        const sibling = `/* contributionKey: '${INVENTORY_MODULE}.navigation.${ITEM_DETAIL}', pageKey: '${pageKey}' */ { contributionKey: '${INVENTORY_MODULE}.navigation.stock', entrypoint: { entrypointKey: '${INVENTORY_MODULE}.page.stock' }, pageKey: '${INVENTORY_MODULE}.page.stock' },`;
+        // The target page has no navigation entry of its own; the sibling's comment spells both of its keys.
+        const withSibling = source.replace(
+          /^ *\{ contributionKey: 'inventory\.core\.navigation\.item-detail'.*$/mu,
+          `        ${sibling}`,
         );
+        expect(withSibling).not.toBe(source);
         yield* writeFamilyFile(root, FAMILY_MANIFEST, withSibling);
-        // The scan reads the planned manifest, which has lost the read's one-line import above the sibling.
+        // The planned manifest keeps the sibling and has lost the page's one-line import above it (the emptied component
+        // slot keeps its blank line): the one-based planned line is the zero-based index of the sibling here.
         const siblingLine = withSibling.split('\n').findIndex((line) => line.includes(sibling));
         yield* expectAtomicFailure(
           root,
-          retire(root, 'api', ITEM_DETAIL),
-          named(`${INVENTORY_DIRECTORY}/${FAMILY_MANIFEST}`, siblingLine, ITEM_DETAIL),
+          retire(root, 'page', ITEM_DETAIL),
+          named(`${INVENTORY_DIRECTORY}/${FAMILY_MANIFEST}`, siblingLine, pageKey),
         );
-        expect(yield* fixtureFile(root, FAMILY_MANIFEST)).toContain(sibling);
+        expect(yield* fixtureFile(root, FAMILY_MANIFEST)).toBe(withSibling);
       }),
     ),
-);
+  );
 
-it.live('selects a page navigation object by its own keys, never by a comment spelling them', () =>
-  withFixture(
-    Effect.fn(function* commentedNavigation(root) {
-      const pageKey = `${INVENTORY_MODULE}.page.${ITEM_DETAIL}`;
-      const source = yield* fixtureFile(root, FAMILY_MANIFEST);
-      const sibling = `/* contributionKey: '${INVENTORY_MODULE}.navigation.${ITEM_DETAIL}', pageKey: '${pageKey}' */ { contributionKey: '${INVENTORY_MODULE}.navigation.stock', entrypoint: { entrypointKey: '${INVENTORY_MODULE}.page.stock' }, pageKey: '${INVENTORY_MODULE}.page.stock' },`;
-      // The target page has no navigation entry of its own; the sibling's comment spells both of its keys.
-      const withSibling = source.replace(
-        /^ *\{ contributionKey: 'inventory\.core\.navigation\.item-detail'.*$/mu,
-        `        ${sibling}`,
-      );
-      expect(withSibling).not.toBe(source);
-      yield* writeFamilyFile(root, FAMILY_MANIFEST, withSibling);
-      // The planned manifest keeps the sibling and has lost the page's one-line import above it (the emptied component
-      // slot keeps its blank line): the one-based planned line is the zero-based index of the sibling here.
-      const siblingLine = withSibling.split('\n').findIndex((line) => line.includes(sibling));
-      yield* expectAtomicFailure(
-        root,
-        retire(root, 'page', ITEM_DETAIL),
-        named(`${INVENTORY_DIRECTORY}/${FAMILY_MANIFEST}`, siblingLine, pageKey),
-      );
-      expect(yield* fixtureFile(root, FAMILY_MANIFEST)).toBe(withSibling);
-    }),
-  ),
-);
+  suite.effect(
+    'refuses each independent surviving textual reference before writing anything',
+    () => independentReferencesCase,
+  );
 
-it.live('refuses each independent surviving textual reference before writing anything', () =>
-  withFixture(
-    Effect.fn(function* independentReferences(root) {
-      yield* initializeFamily(root);
-      yield* write(root, CONSUMER_MANIFEST, json({ name: CONSUMER_PACKAGE }));
-      const retireHttp = retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM);
-      const client = `../${INVENTORY_DIRECTORY}/${FAMILY_HTTP_CLIENT}`;
-      const httpClient = 'archive-item-action-client';
-      // A static import, a dynamic import, a literal package-private import, and a re-export, each standing alone.
-      const cases = [
-        [
-          'tools/static-import.ts',
-          `import { executeArchiveItem } from '${INVENTORY_CLIENT_SPECIFIER}';\n`,
-          'executeArchiveItem',
-        ],
-        ['tools/dynamic-import.ts', `export const load = () => import('${client}');\n`, httpClient],
-        ['packages/consumer/src/private-import.ts', `import '#${httpClient}';\n`, httpClient],
-        [
-          'packages/consumer/src/relay.ts',
-          "export { ArchiveItemActionApi as Api } from '@app/inventory/shared-api';\n",
-          'ArchiveItemActionApi',
-        ],
-      ] as const;
-      yield* Effect.forEach(
-        cases,
-        ([file, source, identifier]) =>
-          Effect.gen(function* independentReference() {
+  suite.effect(
+    'matches deleted base names, exported bindings, and removed keys as whole tokens, in edited files too',
+    () =>
+      withFixture(
+        Effect.fn(function* wholeTokens(root) {
+          yield* initializeFamily(root);
+          // An explicit alias of an imported binding the deleted worker exports under its outward name.
+          const workerSource = yield* fixtureFile(root, FAMILY_WORKER_PATH);
+          yield* writeFamilyFile(
+            root,
+            FAMILY_WORKER_PATH,
+            `${workerSource}import type { RetiredPayload as LocalPayload } from 'vendor';\nexport type { LocalPayload as RetiredPayload };\n`,
+          );
+          const payloadUse = 'tools/retired-payload.ts';
+          yield* write(root, payloadUse, '// RetiredPayload\n');
+          yield* expectAtomicFailure(
+            root,
+            retireFamily(root, 'worker', FAMILY_WORKER),
+            named(payloadUse, 1, 'RetiredPayload'),
+          );
+          // An explicit alias written in a direct re-export, even when it repeats the relayed name.
+          yield* writeFamilyFile(
+            root,
+            FAMILY_WORKER_PATH,
+            `${workerSource}export type { RetiredPayload as RetiredPayload } from 'vendor';\n`,
+          );
+          yield* expectAtomicFailure(
+            root,
+            retireFamily(root, 'worker', FAMILY_WORKER),
+            named(payloadUse, 1, 'RetiredPayload'),
+          );
+          yield* writeFamilyFile(root, FAMILY_WORKER_PATH, workerSource);
+          yield* Effect.promise(() => rm(path.join(root, payloadUse)));
+
+          // A removed key: the worker key.
+          const workerKey = 'tools/worker-key.ts';
+          yield* write(root, workerKey, `// ${INVENTORY_MODULE}.${FAMILY_WORKER}\n`);
+          yield* expectAtomicFailure(
+            root,
+            retireFamily(root, 'worker', FAMILY_WORKER),
+            named(workerKey, 1, `${INVENTORY_MODULE}.${FAMILY_WORKER}`),
+          );
+          yield* Effect.promise(() => rm(path.join(root, workerKey)));
+          yield* retireFamily(root, 'worker', FAMILY_WORKER);
+
+          // A removed key in a manifest the plan itself edits: the whole manifest is scanned, not only its changed entry.
+          const packageSource = yield* fixtureFile(root, FAMILY_PACKAGE);
+          yield* writeFamilyFile(
+            root,
+            FAMILY_PACKAGE,
+            packageSource.replace('{\n', `{\n  "description": "Publishes ${FAMILY_TOPIC}",\n`),
+          );
+          yield* expectAtomicFailure(
+            root,
+            retireTopic(root, FAMILY_TOPIC),
+            named(`${INVENTORY_DIRECTORY}/${FAMILY_PACKAGE}`, 2, FAMILY_TOPIC),
+          );
+          yield* writeFamilyFile(root, FAMILY_PACKAGE, packageSource);
+
+          // An explicit alias the deleted message spells for a relayed binding: its only mention refuses.
+          const alias = 'ArchiveItemInventoryItemsArchivedV1OutboxPayload';
+          expect(yield* fixtureFile(root, FAMILY_MESSAGE)).toContain(`as ${alias}`);
+          const aliasUse = 'tools/payload.ts';
+          yield* write(root, aliasUse, `import type { ${alias} } from '@app/inventory/actions';\n`);
+          yield* expectAtomicFailure(root, retireTopic(root, FAMILY_TOPIC), named(aliasUse, 1, alias));
+          yield* Effect.promise(() => rm(path.join(root, aliasUse)));
+          yield* retireTopic(root, FAMILY_TOPIC);
+
+          // An exported binding of a deleted file, in a source whose generated slots the plan also edits.
+          const sharedApi = yield* fixtureFile(root, FAMILY_SHARED_API);
+          yield* writeFamilyFile(root, FAMILY_SHARED_API, `// ArchiveItemActionApi is mounted below.\n${sharedApi}`);
+          yield* expectAtomicFailure(
+            root,
+            retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
+            named(`${INVENTORY_DIRECTORY}/${FAMILY_SHARED_API}`, 1, 'ArchiveItemActionApi'),
+          );
+          yield* writeFamilyFile(root, FAMILY_SHARED_API, sharedApi);
+
+          // A deleted base name in a comment, an exported binding in a string, and lines broken by each source terminator.
+          const problems = 'archive-item-action-problems';
+          for (const [file, source, identifier, line] of [
+            ['tools/notes.ts', `// see ${problems}\n`, problems, 1],
+            [
+              'tools/binding.ts',
+              "export const label = 'executeArchiveItemWithAuthorization';\n",
+              'executeArchiveItemWithAuthorization',
+              1,
+            ],
+            ['tools/carriage.js', `// first\r// ${problems}\n`, problems, 2],
+            ['tools/crlf.js', `// first\r\n// second\r\n// ${problems}\r\n`, problems, 3],
+            ['tools/separators.js', `// first\u2028// second\u2029// ${problems}\n`, problems, 3],
+          ] as const) {
             yield* write(root, file, source);
-            yield* expectAtomicFailure(root, retireHttp, named(file, 1, identifier));
-            yield* Effect.promise(() => rm(path.join(root, file)));
-          }),
-        { discard: true },
-      );
-
-      // A package-private specifier and its manifest are scanned apart: only the manifest names the retired client.
-      const privateSource = 'packages/consumer/src/client.ts';
-      yield* write(
-        root,
-        CONSUMER_MANIFEST,
-        json({ imports: { '#client': `../../${INVENTORY_DIRECTORY}/${FAMILY_HTTP_CLIENT}` }, name: CONSUMER_PACKAGE }),
-      );
-      yield* write(root, privateSource, "import '#client';\n");
-      yield* expectAtomicFailure(
-        root,
-        retireHttp,
-        named(CONSUMER_MANIFEST, 3, httpClient),
-        new RegExp(`^(?![\\s\\S]*${privateSource})`, 'u'),
-      );
-      yield* write(root, CONSUMER_MANIFEST, json({ name: CONSUMER_PACKAGE }));
-
-      // A regular file that fails to read with EACCES, whoever runs the test: refused at its start, never skipped.
-      const unreadable = 'tools/unreadable.ts';
-      yield* write(root, unreadable, 'export {};\n');
-      yield* expectAtomicFailure(
-        root,
-        retireWithUnreadable(root, unreadable, ACTION_HTTP, ARCHIVE_ITEM),
-        `${unreadable}:1 <unreadable>`,
-        'permission denied',
-      );
-      yield* Effect.promise(() => rm(path.join(root, unreadable)));
-
-      yield* retireHttp;
-      yield* Effect.forEach(FAMILY_HTTP_FILES, (file) => expectMissingFamilyFile(root, file), { discard: true });
-      expect(yield* Effect.promise(() => readFile(path.join(root, privateSource), 'utf-8'))).toBe(
-        "import '#client';\n",
-      );
-    }),
-  ),
-);
-
-it.live('matches deleted base names, exported bindings, and removed keys as whole tokens, in edited files too', () =>
-  withFixture(
-    Effect.fn(function* wholeTokens(root) {
-      yield* initializeFamily(root);
-      // An explicit alias of an imported binding the deleted worker exports under its outward name.
-      const workerSource = yield* fixtureFile(root, FAMILY_WORKER_PATH);
-      yield* writeFamilyFile(
-        root,
-        FAMILY_WORKER_PATH,
-        `${workerSource}import type { RetiredPayload as LocalPayload } from 'vendor';\nexport type { LocalPayload as RetiredPayload };\n`,
-      );
-      const payloadUse = 'tools/retired-payload.ts';
-      yield* write(root, payloadUse, '// RetiredPayload\n');
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, 'worker', FAMILY_WORKER),
-        named(payloadUse, 1, 'RetiredPayload'),
-      );
-      // An explicit alias written in a direct re-export, even when it repeats the relayed name.
-      yield* writeFamilyFile(
-        root,
-        FAMILY_WORKER_PATH,
-        `${workerSource}export type { RetiredPayload as RetiredPayload } from 'vendor';\n`,
-      );
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, 'worker', FAMILY_WORKER),
-        named(payloadUse, 1, 'RetiredPayload'),
-      );
-      yield* writeFamilyFile(root, FAMILY_WORKER_PATH, workerSource);
-      yield* Effect.promise(() => rm(path.join(root, payloadUse)));
-
-      // A removed key: the worker key.
-      const workerKey = 'tools/worker-key.ts';
-      yield* write(root, workerKey, `// ${INVENTORY_MODULE}.${FAMILY_WORKER}\n`);
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, 'worker', FAMILY_WORKER),
-        named(workerKey, 1, `${INVENTORY_MODULE}.${FAMILY_WORKER}`),
-      );
-      yield* Effect.promise(() => rm(path.join(root, workerKey)));
-      yield* retireFamily(root, 'worker', FAMILY_WORKER);
-
-      // A removed key in a manifest the plan itself edits: the whole manifest is scanned, not only its changed entry.
-      const packageSource = yield* fixtureFile(root, FAMILY_PACKAGE);
-      yield* writeFamilyFile(
-        root,
-        FAMILY_PACKAGE,
-        packageSource.replace('{\n', `{\n  "description": "Publishes ${FAMILY_TOPIC}",\n`),
-      );
-      yield* expectAtomicFailure(
-        root,
-        retireTopic(root, FAMILY_TOPIC),
-        named(`${INVENTORY_DIRECTORY}/${FAMILY_PACKAGE}`, 2, FAMILY_TOPIC),
-      );
-      yield* writeFamilyFile(root, FAMILY_PACKAGE, packageSource);
-
-      // An explicit alias the deleted message spells for a relayed binding: its only mention refuses.
-      const alias = 'ArchiveItemInventoryItemsArchivedV1OutboxPayload';
-      expect(yield* fixtureFile(root, FAMILY_MESSAGE)).toContain(`as ${alias}`);
-      const aliasUse = 'tools/payload.ts';
-      yield* write(root, aliasUse, `import type { ${alias} } from '@app/inventory/actions';\n`);
-      yield* expectAtomicFailure(root, retireTopic(root, FAMILY_TOPIC), named(aliasUse, 1, alias));
-      yield* Effect.promise(() => rm(path.join(root, aliasUse)));
-      yield* retireTopic(root, FAMILY_TOPIC);
-
-      // An exported binding of a deleted file, in a source whose generated slots the plan also edits.
-      const sharedApi = yield* fixtureFile(root, FAMILY_SHARED_API);
-      yield* writeFamilyFile(root, FAMILY_SHARED_API, `// ArchiveItemActionApi is mounted below.\n${sharedApi}`);
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
-        named(`${INVENTORY_DIRECTORY}/${FAMILY_SHARED_API}`, 1, 'ArchiveItemActionApi'),
-      );
-      yield* writeFamilyFile(root, FAMILY_SHARED_API, sharedApi);
-
-      // A deleted base name in a comment, an exported binding in a string, and lines broken by each source terminator.
-      const problems = 'archive-item-action-problems';
-      for (const [file, source, identifier, line] of [
-        ['tools/notes.ts', `// see ${problems}\n`, problems, 1],
-        [
-          'tools/binding.ts',
-          "export const label = 'executeArchiveItemWithAuthorization';\n",
-          'executeArchiveItemWithAuthorization',
-          1,
-        ],
-        ['tools/carriage.js', `// first\r// ${problems}\n`, problems, 2],
-        ['tools/crlf.js', `// first\r\n// second\r\n// ${problems}\r\n`, problems, 3],
-        ['tools/separators.js', `// first\u2028// second\u2029// ${problems}\n`, problems, 3],
-      ] as const) {
-        yield* write(root, file, source);
-        yield* expectAtomicFailure(root, retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM), named(file, line, identifier));
-        yield* Effect.promise(() => rm(path.join(root, file)));
-      }
-
-      // Longer identifiers holding the same letters are not matches, and a linked directory is never followed.
-      const longer = 'tools/longer.ts';
-      const longerSource =
-        "export const notes = ['executeArchiveItemWithAuthorizationLegacy', 'archive-item-action-client-v2', 'xArchiveItemActionApi', 'inventory.items.archived.v10'];\n";
-      yield* write(root, longer, longerSource);
-      const link = path.join(root, 'tools/linked-api');
-      yield* Effect.promise(() => symlink(`../${INVENTORY_DIRECTORY}/src/api`, link));
-      yield* retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM);
-      yield* Effect.forEach(FAMILY_HTTP_FILES, (file) => expectMissingFamilyFile(root, file), { discard: true });
-      expect(yield* Effect.promise(() => readFile(path.join(root, longer), 'utf-8'))).toBe(longerSource);
-      expect(yield* Effect.promise(() => readlink(link))).toBe(`../${INVENTORY_DIRECTORY}/src/api`);
-    }),
-  ),
-);
-
-it.live('refuses subscribers, importers, and unknown slot entries without changes', () =>
-  withFixture(
-    Effect.fn(function* guardedFamilyRetirement(root) {
-      yield* initializeFamily(root);
-      const worker = yield* fixtureFile(root, FAMILY_WORKER_PATH);
-      yield* retireFamily(root, 'worker', FAMILY_WORKER);
-      yield* write(root, CONSUMER_MANIFEST, json({ name: CONSUMER_PACKAGE }));
-      const subscriber = 'packages/consumer/src/subscriber.worker.ts';
-      const copied = worker.replaceAll(`${INVENTORY_MODULE}.${FAMILY_WORKER}`, 'consumer.core.archive-subscriber');
-      yield* write(root, subscriber, copied);
-      const topicLine = copied.split('\n').findIndex((line) => line.includes(FAMILY_TOPIC)) + 1;
-      yield* expectAtomicFailure(root, retireTopic(root, FAMILY_TOPIC), named(subscriber, topicLine, FAMILY_TOPIC));
-      yield* Effect.promise(() => rm(path.join(root, subscriber)));
-
-      const importer = 'packages/consumer/src/topic.ts';
-      yield* write(
-        root,
-        importer,
-        "export { outboxTopic } from '@app/inventory/outbox/inventory-items-archived-v1';\n",
-      );
-      yield* expectAtomicFailure(root, retireTopic(root, FAMILY_TOPIC), named(importer, 1, 'outboxTopic'));
-      yield* Effect.promise(() => rm(path.join(root, importer)));
-
-      const actionSource = yield* fixtureFile(root, FAMILY_ACTION);
-      const slotEnd = '// </generated-outbox-message-exports>';
-      yield* writeFamilyFile(root, 'src/actions/custom.outbox-message.ts', 'export const helper = 1;\n');
-      yield* writeFamilyFile(
-        root,
-        FAMILY_ACTION,
-        actionSource.replace(slotEnd, `export { helper } from './custom.outbox-message.ts';\n${slotEnd}`),
-      );
-      yield* expectAtomicFailure(root, retireTopic(root, FAMILY_TOPIC), UNSUPPORTED_SLOT, 'outbox-message-exports');
-      yield* writeFamilyFile(root, FAMILY_ACTION, actionSource);
-      yield* retireTopic(root, FAMILY_TOPIC);
-      yield* expectMissingFamilyFile(root, FAMILY_MESSAGE);
-
-      const client = yield* fixtureFile(root, FAMILY_CLIENT_ROOT);
-      yield* writeFamilyFile(
-        root,
-        FAMILY_CLIENT_ROOT,
-        client.replace(
-          '// </generated-action-http-client-exports>',
-          'export const unexpected = 1;\n// </generated-action-http-client-exports>',
-        ),
-      );
-      yield* expectAtomicFailure(root, retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM), UNSUPPORTED_SLOT);
-    }),
-  ),
-);
-
-it.live('requires the topic flag exclusively for outbox-message retirement', () =>
-  withFixture(
-    Effect.fn(function* topicFlag(root) {
-      yield* initializeFamily(root);
-      yield* expectAtomicFailure(root, retireFamily(root, OUTBOX_MESSAGE_KIND, ARCHIVE_ITEM), 'required');
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, 'worker', FAMILY_WORKER, TOPIC_FLAG, FAMILY_TOPIC),
-        'only allowed',
-      );
-    }),
-  ),
-);
-
-it.live('checks root-level and tools importers before retiring Action HTTP', () =>
-  withFixture(
-    Effect.fn(function* rootImporters(root) {
-      yield* initializeFamily(root);
-      const client = `${INVENTORY_DIRECTORY}/${FAMILY_HTTP_CLIENT}`;
-      const built = 'build/inspect-client.js';
-      const stale = `import '../${client}';\n`;
-      yield* write(root, built, stale);
-      yield* Effect.forEach(
-        ['tools/inspect-client.ts', 'inspect-client.mjs', 'tools/coverage/inspect.ts'],
-        (importer) =>
-          Effect.gen(function* importerTest() {
-            const prefix = path.relative(path.dirname(importer), '.');
-            yield* write(root, importer, `import '${prefix || '.'}/${client}';\n`);
             yield* expectAtomicFailure(
               root,
               retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
-              named(importer, 1, 'archive-item-action-client'),
+              named(file, line, identifier),
             );
-            yield* Effect.promise(() => rm(path.join(root, importer)));
-          }),
-        { discard: true },
-      );
-      yield* retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM);
-      yield* expectMissingFamilyFile(root, FAMILY_HTTP_FILES[3]);
-      expect(yield* Effect.promise(() => readFile(path.join(root, built), 'utf-8'))).toBe(stale);
-    }),
-  ),
-);
+            yield* Effect.promise(() => rm(path.join(root, file)));
+          }
 
-it.live('requires leading generator identity for every retired family leaf', () =>
-  withFixture(
-    Effect.fn(function* spoofedLeaf(root) {
-      yield* initializeFamily(root);
-      const replace = (file: string, operation: ReturnType<typeof retireFamily>) =>
-        Effect.gen(function* replaceLeaf() {
-          const source = yield* fixtureFile(root, file);
-          const boundary = source.search(/^(?!\/\/ @)[^\r\n]/mu);
-          const example = `export const example = \`\n${source.slice(0, boundary)}\`;\n`;
-          yield* writeFamilyFile(root, file, `${example}${source.slice(boundary)}`);
-          yield* expectAtomicFailure(root, operation, file, 'metadata is missing');
-          yield* writeFamilyFile(root, file, source);
-        });
-      yield* replace(FAMILY_WORKER_PATH, retireFamily(root, 'worker', FAMILY_WORKER));
-      yield* retireFamily(root, 'worker', FAMILY_WORKER);
-      yield* Effect.forEach(
-        [FAMILY_MESSAGE, FAMILY_CONTRACT],
-        (file) => replace(file, retireTopic(root, FAMILY_TOPIC)),
-        { discard: true },
-      );
-      yield* retireTopic(root, FAMILY_TOPIC);
-      yield* retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM);
-      yield* replace(FAMILY_ACTION, retireFamily(root, 'action', ARCHIVE_ITEM));
-      yield* retireFamily(root, 'action', ARCHIVE_ITEM);
-      yield* expectMissingFamilyFile(root, FAMILY_ACTION);
-    }),
-  ),
-);
+          // Longer identifiers holding the same letters are not matches, and a linked directory is never followed.
+          const longer = 'tools/longer.ts';
+          const longerSource =
+            "export const notes = ['executeArchiveItemWithAuthorizationLegacy', 'archive-item-action-client-v2', 'xArchiveItemActionApi', 'inventory.items.archived.v10'];\n";
+          yield* write(root, longer, longerSource);
+          const link = path.join(root, 'tools/linked-api');
+          yield* Effect.promise(() => symlink(`../${INVENTORY_DIRECTORY}/src/api`, link));
+          yield* retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM);
+          yield* Effect.forEach(FAMILY_HTTP_FILES, (file) => expectMissingFamilyFile(root, file), { discard: true });
+          expect(yield* Effect.promise(() => readFile(path.join(root, longer), 'utf-8'))).toBe(longerSource);
+          expect(yield* Effect.promise(() => readlink(link))).toBe(`../${INVENTORY_DIRECTORY}/src/api`);
+        }),
+      ),
+  );
 
-it.live('checks both split action owners before deleting the action', () =>
-  withFixture(
-    Effect.fn(function* splitOwners(root) {
-      const originalManifest = yield* fixtureFile(root, FAMILY_MANIFEST);
-      const originalRegistration = yield* fixtureFile(root, FAMILY_REGISTRATION);
-      const importEnd = '// </generated-module-manifest-imports>';
-      yield* writeFamilyFile(
-        root,
-        FAMILY_MANIFEST,
-        originalManifest.replace(importEnd, `import { Option } from 'effect';\n${importEnd}`),
-      );
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, 'action', ARCHIVE_ITEM),
-        UNSUPPORTED_SLOT,
-        'manifest-imports',
-      );
-      const dualImport = originalManifest.replace(
-        'import { archiveItemAction }',
-        'import {\n  archiveItemActionKey,\n  archiveItemAction,\n}',
-      );
-      const action = yield* fixtureFile(root, FAMILY_ACTION);
-      yield* writeFamilyFile(
-        root,
-        FAMILY_ACTION,
-        `${action}export const archiveItemActionKey = 'inventory.core.archive-item';\n`,
-      );
-      yield* writeFamilyFile(root, FAMILY_MANIFEST, dualImport);
-      const descriptorEnd = '// </generated-module-registration-actions>';
-      yield* writeFamilyFile(
-        root,
-        FAMILY_REGISTRATION,
-        originalRegistration.replace(descriptorEnd, `foreignAction,\n    ${descriptorEnd}`),
-      );
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, 'action', ARCHIVE_ITEM),
-        UNSUPPORTED_SLOT,
-        'registration-actions',
-      );
-      yield* writeFamilyFile(root, FAMILY_REGISTRATION, originalRegistration);
-      yield* retireFamily(root, 'action', ARCHIVE_ITEM);
-      yield* expectMissingFamilyFile(root, FAMILY_ACTION);
-    }),
-  ),
-);
+  suite.effect('refuses subscribers, importers, and unknown slot entries without changes', () =>
+    withFixture(
+      Effect.fn(function* guardedFamilyRetirement(root) {
+        yield* initializeFamily(root);
+        const worker = yield* fixtureFile(root, FAMILY_WORKER_PATH);
+        yield* retireFamily(root, 'worker', FAMILY_WORKER);
+        yield* write(root, CONSUMER_MANIFEST, json({ name: CONSUMER_PACKAGE }));
+        const subscriber = 'packages/consumer/src/subscriber.worker.ts';
+        const copied = worker.replaceAll(`${INVENTORY_MODULE}.${FAMILY_WORKER}`, 'consumer.core.archive-subscriber');
+        yield* write(root, subscriber, copied);
+        const topicLine = copied.split('\n').findIndex((line) => line.includes(FAMILY_TOPIC)) + 1;
+        yield* expectAtomicFailure(root, retireTopic(root, FAMILY_TOPIC), named(subscriber, topicLine, FAMILY_TOPIC));
+        yield* Effect.promise(() => rm(path.join(root, subscriber)));
 
-it.live('refuses a surviving ActionKey use beside the multiline action import it edits', () =>
-  withFixture(
-    Effect.fn(function* multilineActionImport(root) {
-      const source = manifest.replace(
-        "import { archiveItemAction } from './src/actions/archive-item.action.ts';",
-        `import {
+        const importer = 'packages/consumer/src/topic.ts';
+        yield* write(
+          root,
+          importer,
+          "export { outboxTopic } from '@app/inventory/outbox/inventory-items-archived-v1';\n",
+        );
+        yield* expectAtomicFailure(root, retireTopic(root, FAMILY_TOPIC), named(importer, 1, 'outboxTopic'));
+        yield* Effect.promise(() => rm(path.join(root, importer)));
+
+        const actionSource = yield* fixtureFile(root, FAMILY_ACTION);
+        const slotEnd = '// </generated-outbox-message-exports>';
+        yield* writeFamilyFile(root, 'src/actions/custom.outbox-message.ts', 'export const helper = 1;\n');
+        yield* writeFamilyFile(
+          root,
+          FAMILY_ACTION,
+          actionSource.replace(slotEnd, `export { helper } from './custom.outbox-message.ts';\n${slotEnd}`),
+        );
+        yield* expectAtomicFailure(root, retireTopic(root, FAMILY_TOPIC), UNSUPPORTED_SLOT, 'outbox-message-exports');
+        yield* writeFamilyFile(root, FAMILY_ACTION, actionSource);
+        yield* retireTopic(root, FAMILY_TOPIC);
+        yield* expectMissingFamilyFile(root, FAMILY_MESSAGE);
+
+        const client = yield* fixtureFile(root, FAMILY_CLIENT_ROOT);
+        yield* writeFamilyFile(
+          root,
+          FAMILY_CLIENT_ROOT,
+          client.replace(
+            '// </generated-action-http-client-exports>',
+            'export const unexpected = 1;\n// </generated-action-http-client-exports>',
+          ),
+        );
+        yield* expectAtomicFailure(root, retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM), UNSUPPORTED_SLOT);
+      }),
+    ),
+  );
+
+  suite.effect('requires the topic flag exclusively for outbox-message retirement', () =>
+    withFixture(
+      Effect.fn(function* topicFlag(root) {
+        yield* initializeFamily(root);
+        yield* expectAtomicFailure(root, retireFamily(root, OUTBOX_MESSAGE_KIND, ARCHIVE_ITEM), 'required');
+        yield* expectAtomicFailure(
+          root,
+          retireFamily(root, 'worker', FAMILY_WORKER, TOPIC_FLAG, FAMILY_TOPIC),
+          'only allowed',
+        );
+      }),
+    ),
+  );
+
+  suite.effect('checks root-level and tools importers before retiring Action HTTP', () => rootImportersCase);
+
+  suite.effect('requires leading generator identity for every retired family leaf', () =>
+    withFixture(
+      Effect.fn(function* spoofedLeaf(root) {
+        yield* initializeFamily(root);
+        const replace = (file: string, operation: ReturnType<typeof retireFamily>) =>
+          Effect.gen(function* replaceLeaf() {
+            const source = yield* fixtureFile(root, file);
+            const boundary = source.search(/^(?!\/\/ @)[^\r\n]/mu);
+            const example = `export const example = \`\n${source.slice(0, boundary)}\`;\n`;
+            yield* writeFamilyFile(root, file, `${example}${source.slice(boundary)}`);
+            yield* expectAtomicFailure(root, operation, file, 'metadata is missing');
+            yield* writeFamilyFile(root, file, source);
+          });
+        yield* replace(FAMILY_WORKER_PATH, retireFamily(root, 'worker', FAMILY_WORKER));
+        yield* retireFamily(root, 'worker', FAMILY_WORKER);
+        yield* Effect.forEach(
+          [FAMILY_MESSAGE, FAMILY_CONTRACT],
+          (file) => replace(file, retireTopic(root, FAMILY_TOPIC)),
+          { discard: true },
+        );
+        yield* retireTopic(root, FAMILY_TOPIC);
+        yield* retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM);
+        yield* replace(FAMILY_ACTION, retireFamily(root, 'action', ARCHIVE_ITEM));
+        yield* retireFamily(root, 'action', ARCHIVE_ITEM);
+        yield* expectMissingFamilyFile(root, FAMILY_ACTION);
+      }),
+    ),
+  );
+
+  suite.effect('checks both split action owners before deleting the action', () =>
+    withFixture(
+      Effect.fn(function* splitOwners(root) {
+        const originalManifest = yield* fixtureFile(root, FAMILY_MANIFEST);
+        const originalRegistration = yield* fixtureFile(root, FAMILY_REGISTRATION);
+        const importEnd = '// </generated-module-manifest-imports>';
+        yield* writeFamilyFile(
+          root,
+          FAMILY_MANIFEST,
+          originalManifest.replace(importEnd, `import { Option } from 'effect';\n${importEnd}`),
+        );
+        yield* expectAtomicFailure(
+          root,
+          retireFamily(root, 'action', ARCHIVE_ITEM),
+          UNSUPPORTED_SLOT,
+          'manifest-imports',
+        );
+        const dualImport = originalManifest.replace(
+          'import { archiveItemAction }',
+          'import {\n  archiveItemActionKey,\n  archiveItemAction,\n}',
+        );
+        const action = yield* fixtureFile(root, FAMILY_ACTION);
+        yield* writeFamilyFile(
+          root,
+          FAMILY_ACTION,
+          `${action}export const archiveItemActionKey = 'inventory.core.archive-item';\n`,
+        );
+        yield* writeFamilyFile(root, FAMILY_MANIFEST, dualImport);
+        const descriptorEnd = '// </generated-module-registration-actions>';
+        yield* writeFamilyFile(
+          root,
+          FAMILY_REGISTRATION,
+          originalRegistration.replace(descriptorEnd, `foreignAction,\n    ${descriptorEnd}`),
+        );
+        yield* expectAtomicFailure(
+          root,
+          retireFamily(root, 'action', ARCHIVE_ITEM),
+          UNSUPPORTED_SLOT,
+          'registration-actions',
+        );
+        yield* writeFamilyFile(root, FAMILY_REGISTRATION, originalRegistration);
+        yield* retireFamily(root, 'action', ARCHIVE_ITEM);
+        yield* expectMissingFamilyFile(root, FAMILY_ACTION);
+      }),
+    ),
+  );
+
+  suite.effect('refuses a surviving ActionKey use beside the multiline action import it edits', () =>
+    withFixture(
+      Effect.fn(function* multilineActionImport(root) {
+        const source = manifest.replace(
+          "import { archiveItemAction } from './src/actions/archive-item.action.ts';",
+          `import {
   archiveItemAction,
   archiveItemActionKey,
 } from './src/actions/archive-item.action.ts';`,
-      );
-      const liveUse = '  originatorActions: [archiveItemActionKey],\n';
-      yield* write(
-        root,
-        ARCHIVE_ITEM_ACTION_PATH,
-        `${yield* fixtureFile(root, FAMILY_ACTION)}export const archiveItemActionKey = 'inventory.core.archive-item';\n`,
-      );
-      yield* writeFamilyFile(root, FAMILY_MANIFEST, source.replace('  publicSurface:', `${liveUse}  publicSurface:`));
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, 'action', ARCHIVE_ITEM),
-        new RegExp(`${INVENTORY_DIRECTORY}/${FAMILY_MANIFEST}:\\d+ ${STILL_NAMES} archiveItemActionKey`, 'u'),
-      );
-      yield* writeFamilyFile(root, FAMILY_MANIFEST, (yield* fixtureFile(root, FAMILY_MANIFEST)).replace(liveUse, ''));
-      yield* retireFamily(root, 'action', ARCHIVE_ITEM);
-      yield* expectMissingFamilyFile(root, FAMILY_ACTION);
-      expect(yield* fixtureFile(root, FAMILY_MANIFEST)).not.toContain('archiveItemAction');
-      expect(yield* fixtureFile(root, FAMILY_REGISTRATION)).not.toContain('archiveItemAction');
-    }),
-  ),
-);
+        );
+        const liveUse = '  originatorActions: [archiveItemActionKey],\n';
+        yield* write(
+          root,
+          ARCHIVE_ITEM_ACTION_PATH,
+          `${yield* fixtureFile(root, FAMILY_ACTION)}export const archiveItemActionKey = 'inventory.core.archive-item';\n`,
+        );
+        yield* writeFamilyFile(root, FAMILY_MANIFEST, source.replace('  publicSurface:', `${liveUse}  publicSurface:`));
+        yield* expectAtomicFailure(
+          root,
+          retireFamily(root, 'action', ARCHIVE_ITEM),
+          new RegExp(`${INVENTORY_DIRECTORY}/${FAMILY_MANIFEST}:\\d+ ${STILL_NAMES} archiveItemActionKey`, 'u'),
+        );
+        yield* writeFamilyFile(root, FAMILY_MANIFEST, (yield* fixtureFile(root, FAMILY_MANIFEST)).replace(liveUse, ''));
+        yield* retireFamily(root, 'action', ARCHIVE_ITEM);
+        yield* expectMissingFamilyFile(root, FAMILY_ACTION);
+        expect(yield* fixtureFile(root, FAMILY_MANIFEST)).not.toContain('archiveItemAction');
+        expect(yield* fixtureFile(root, FAMILY_REGISTRATION)).not.toContain('archiveItemAction');
+      }),
+    ),
+  );
 
-it.live('refuses a published client symlink that redirects to another owner', () =>
-  withFixture(
-    Effect.fn(function* foreignClient(root) {
-      yield* initializeFamily(root);
-      const foreign = 'packages/foreign/shared/foreign-client.ts';
-      const content = yield* fixtureFile(root, FAMILY_CLIENT_ROOT);
-      yield* write(root, 'packages/foreign/package.json', json({ name: '@app/foreign' }));
-      yield* write(root, foreign, content);
-      const link = path.join(root, INVENTORY_DIRECTORY, FAMILY_CLIENT_ROOT);
-      const target = path.join(root, foreign);
-      yield* Effect.promise(async () => {
-        await rm(link);
-        await symlink(target, link);
-      });
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
-        'canonical owner file',
-        FAMILY_CLIENT_ROOT,
-      );
-      expect(yield* Effect.promise(() => readlink(link))).toBe(target);
-      expect(yield* Effect.promise(() => readFile(target, 'utf-8'))).toBe(content);
-    }),
-  ),
-);
+  suite.effect('refuses a published client symlink that redirects to another owner', () =>
+    withFixture(
+      Effect.fn(function* foreignClient(root) {
+        yield* initializeFamily(root);
+        const foreign = 'packages/foreign/shared/foreign-client.ts';
+        const content = yield* fixtureFile(root, FAMILY_CLIENT_ROOT);
+        yield* write(root, 'packages/foreign/package.json', json({ name: '@app/foreign' }));
+        yield* write(root, foreign, content);
+        const link = path.join(root, INVENTORY_DIRECTORY, FAMILY_CLIENT_ROOT);
+        const target = path.join(root, foreign);
+        yield* Effect.promise(async () => {
+          await rm(link);
+          await symlink(target, link);
+        });
+        yield* expectAtomicFailure(
+          root,
+          retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
+          'canonical owner file',
+          FAMILY_CLIENT_ROOT,
+        );
+        expect(yield* Effect.promise(() => readlink(link))).toBe(target);
+        expect(yield* Effect.promise(() => readFile(target, 'utf-8'))).toBe(content);
+      }),
+    ),
+  );
 
-it.live('validates slot-specific imports and retires only the bound multiline handler layer', () =>
-  withFixture(
-    Effect.fn(function* governedSlots(root) {
-      yield* initializeFamily(root);
-      const reserve = 'reserve-item';
-      yield* runFamilyScaffold(root, 'action', [
-        '--action',
-        reserve,
-        LEGAL_ENTITY_SCOPE_FLAG,
-        'required',
-        AUTHORIZATION_FLAG,
-        'protected',
-      ]);
-      yield* writeFamilyFile(
-        root,
-        'shared/actions/reserve-item.ts',
-        `import { Schema } from 'effect';
+  suite.effect('validates slot-specific imports and retires only the bound multiline handler layer', () =>
+    withFixture(
+      Effect.fn(function* governedSlots(root) {
+        yield* initializeFamily(root);
+        const reserve = 'reserve-item';
+        yield* runFamilyScaffold(root, 'action', [
+          '--action',
+          reserve,
+          LEGAL_ENTITY_SCOPE_FLAG,
+          'required',
+          AUTHORIZATION_FLAG,
+          'protected',
+        ]);
+        yield* writeFamilyFile(
+          root,
+          'shared/actions/reserve-item.ts',
+          `import { Schema } from 'effect';
 export const ReserveItemPayloadSchema = Schema.Struct({});
 export const ReserveItemResultSchema = Schema.Struct({});
 `,
-      );
-      const baseShared = yield* fixtureFile(root, FAMILY_SHARED_API);
-      const baseHandlers = yield* fixtureFile(root, FAMILY_HANDLERS);
-      yield* runFamilyScaffold(root, ACTION_HTTP, ['--action', reserve]);
-      const reserveApi = 'shared/apis/reserve-item-action.ts';
-      const reserveHandler = 'api/reserve-item-action-server.ts';
-      const apiSlotLabel = 'api-imports';
-      const apiEnd = '// </generated-governed-http-api-imports>';
-      const importsEnd = '// </generated-governed-http-handler-imports>';
-      const layersEnd = '// </generated-governed-http-handler-layers>';
-      const additionsEnd = '// </generated-governed-http-api-additions>';
-      const validApi = baseShared
-        .replace(
-          apiEnd,
-          `import { StockSummaryApi } from '@app/inventory-contracts/stock-summary';\nimport { ReserveItemActionApi } from './apis/reserve-item-action.ts';\n${apiEnd}`,
-        )
-        .replace(additionsEnd, `.addHttpApi(StockSummaryApi)\n  .addHttpApi(ReserveItemActionApi)\n  ${additionsEnd}`);
-      const neighboringLayer = `itemDetailReadApiLive.pipe(
+        );
+        const baseShared = yield* fixtureFile(root, FAMILY_SHARED_API);
+        const baseHandlers = yield* fixtureFile(root, FAMILY_HANDLERS);
+        yield* runFamilyScaffold(root, ACTION_HTTP, ['--action', reserve]);
+        const reserveApi = 'shared/apis/reserve-item-action.ts';
+        const reserveHandler = 'api/reserve-item-action-server.ts';
+        const apiSlotLabel = 'api-imports';
+        const apiEnd = '// </generated-governed-http-api-imports>';
+        const importsEnd = '// </generated-governed-http-handler-imports>';
+        const layersEnd = '// </generated-governed-http-handler-layers>';
+        const additionsEnd = '// </generated-governed-http-api-additions>';
+        const validApi = baseShared
+          .replace(
+            apiEnd,
+            `import { StockSummaryApi } from '@app/inventory-contracts/stock-summary';\nimport { ReserveItemActionApi } from './apis/reserve-item-action.ts';\n${apiEnd}`,
+          )
+          .replace(
+            additionsEnd,
+            `.addHttpApi(StockSummaryApi)\n  .addHttpApi(ReserveItemActionApi)\n  ${additionsEnd}`,
+          );
+        const neighboringLayer = `itemDetailReadApiLive.pipe(
     GovernedReadLayer.provide(governedReadRuntimeLive),
     Layer.provide(RepositoryLive),
   ),`;
-      const targetLayer = `archiveItemActionApiLive.pipe(
+        const targetLayer = `archiveItemActionApiLive.pipe(
     GovernedReadLayer.provide(governedActionRuntimeLive),
     Layer.provide(RepositoryLive),
   ),`;
-      const validHandlers = baseHandlers
-        .replace(
-          importsEnd,
-          `import { reserveItemActionApiLive } from './reserve-item-action-server.ts';\n${importsEnd}`,
-        )
-        .replace('itemDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),', neighboringLayer)
-        .replace('archiveItemActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),', targetLayer)
-        .replace(layersEnd, `reserveItemActionApiLive.pipe(Layer.provide(RepositoryLive)),\n  ${layersEnd}`);
-      yield* writeFamilyFile(root, FAMILY_SHARED_API, validApi);
-      yield* writeFamilyFile(
-        root,
-        FAMILY_HANDLERS,
-        validHandlers.replace(importsEnd, `import { Option } from 'effect';\n${importsEnd}`),
-      );
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
-        UNSUPPORTED_SLOT,
-        'handler-imports',
-      );
-      yield* writeFamilyFile(root, FAMILY_HANDLERS, validHandlers);
-      yield* writeFamilyFile(
-        root,
-        FAMILY_SHARED_API,
-        validApi.replace(apiEnd, `import { WrongApi } from './apis/item-detail.ts';\n${apiEnd}`),
-      );
-      yield* expectAtomicFailure(root, retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM), UNSUPPORTED_SLOT, apiSlotLabel);
-      yield* writeFamilyFile(root, FAMILY_SHARED_API, validApi);
-      yield* writeFamilyFile(
-        root,
-        FAMILY_HANDLERS,
-        `const unrelatedReadApiLive = Layer.empty;\n${validHandlers.replace(
-          layersEnd,
-          `unrelatedReadApiLive.pipe(Layer.provide(RepositoryLive)),\n  ${layersEnd}`,
-        )}`,
-      );
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
-        UNSUPPORTED_SLOT,
-        'handler-layers',
-      );
-      yield* writeFamilyFile(root, FAMILY_HANDLERS, validHandlers.replace(layersEnd, `${targetLayer}\n  ${layersEnd}`));
-      yield* expectAtomicFailure(root, retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM), 'found 2');
-      yield* writeFamilyFile(root, FAMILY_HANDLERS, validHandlers);
-      const apiLeaf = yield* fixtureFile(root, reserveApi);
-      const handlerLeaf = yield* fixtureFile(root, reserveHandler);
-      yield* retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM);
-      const remaining = yield* fixtureFile(root, FAMILY_HANDLERS);
-      expect(normalizeGeneratedSlotEntry(remaining)).toContain(normalizeGeneratedSlotEntry(neighboringLayer));
-      expect(remaining).toContain('reserveItemActionApiLive.pipe(');
-      expect(remaining).not.toContain('archiveItemActionApiLive');
-      const shared = yield* fixtureFile(root, FAMILY_SHARED_API);
-      expect(shared).toContain('.addHttpApi(StockSummaryApi)');
-      expect(shared).toContain('.addHttpApi(ReserveItemActionApi)');
-      expect(yield* fixtureFile(root, reserveApi)).toBe(apiLeaf);
-      expect(yield* fixtureFile(root, reserveHandler)).toBe(handlerLeaf);
-    }),
-  ),
-);
+        const validHandlers = baseHandlers
+          .replace(
+            importsEnd,
+            `import { reserveItemActionApiLive } from './reserve-item-action-server.ts';\n${importsEnd}`,
+          )
+          .replace('itemDetailReadApiLive.pipe(GovernedReadLayer.provide(governedReadRuntimeLive)),', neighboringLayer)
+          .replace('archiveItemActionApiLive.pipe(GovernedReadLayer.provide(governedActionRuntimeLive)),', targetLayer)
+          .replace(layersEnd, `reserveItemActionApiLive.pipe(Layer.provide(RepositoryLive)),\n  ${layersEnd}`);
+        yield* writeFamilyFile(root, FAMILY_SHARED_API, validApi);
+        yield* writeFamilyFile(
+          root,
+          FAMILY_HANDLERS,
+          validHandlers.replace(importsEnd, `import { Option } from 'effect';\n${importsEnd}`),
+        );
+        yield* expectAtomicFailure(
+          root,
+          retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
+          UNSUPPORTED_SLOT,
+          'handler-imports',
+        );
+        yield* writeFamilyFile(root, FAMILY_HANDLERS, validHandlers);
+        yield* writeFamilyFile(
+          root,
+          FAMILY_SHARED_API,
+          validApi.replace(apiEnd, `import { WrongApi } from './apis/item-detail.ts';\n${apiEnd}`),
+        );
+        yield* expectAtomicFailure(root, retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM), UNSUPPORTED_SLOT, apiSlotLabel);
+        yield* writeFamilyFile(root, FAMILY_SHARED_API, validApi);
+        yield* writeFamilyFile(
+          root,
+          FAMILY_HANDLERS,
+          `const unrelatedReadApiLive = Layer.empty;\n${validHandlers.replace(
+            layersEnd,
+            `unrelatedReadApiLive.pipe(Layer.provide(RepositoryLive)),\n  ${layersEnd}`,
+          )}`,
+        );
+        yield* expectAtomicFailure(
+          root,
+          retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
+          UNSUPPORTED_SLOT,
+          'handler-layers',
+        );
+        yield* writeFamilyFile(
+          root,
+          FAMILY_HANDLERS,
+          validHandlers.replace(layersEnd, `${targetLayer}\n  ${layersEnd}`),
+        );
+        yield* expectAtomicFailure(root, retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM), 'found 2');
+        yield* writeFamilyFile(root, FAMILY_HANDLERS, validHandlers);
+        const apiLeaf = yield* fixtureFile(root, reserveApi);
+        const handlerLeaf = yield* fixtureFile(root, reserveHandler);
+        yield* retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM);
+        const remaining = yield* fixtureFile(root, FAMILY_HANDLERS);
+        expect(normalizeGeneratedSlotEntry(remaining)).toContain(normalizeGeneratedSlotEntry(neighboringLayer));
+        expect(remaining).toContain('reserveItemActionApiLive.pipe(');
+        expect(remaining).not.toContain('archiveItemActionApiLive');
+        const shared = yield* fixtureFile(root, FAMILY_SHARED_API);
+        expect(shared).toContain('.addHttpApi(StockSummaryApi)');
+        expect(shared).toContain('.addHttpApi(ReserveItemActionApi)');
+        expect(yield* fixtureFile(root, reserveApi)).toBe(apiLeaf);
+        expect(yield* fixtureFile(root, reserveHandler)).toBe(handlerLeaf);
+      }),
+    ),
+  );
 
-it.live('retires a generated action family from its shared runtime declaration without touching either wrapper', () =>
-  withFixture(
-    Effect.fn(function* sharedActionFamily(root) {
-      yield* initializeFamily(root, { shared: true });
-      const manifestBefore = yield* fixtureFile(root, FAMILY_MANIFEST);
-      const registrationBefore = yield* fixtureFile(root, FAMILY_REGISTRATION);
-      yield* retireFamily(root, 'worker', FAMILY_WORKER);
-      yield* retireTopic(root, FAMILY_TOPIC);
-      yield* retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM);
-      expect(yield* fixtureFile(root, FAMILY_DECLARATION)).toContain(ARCHIVE_ITEM_DESCRIPTOR);
-      yield* retireFamily(root, 'action', ARCHIVE_ITEM);
-      yield* expectMissingFamilyFile(root, FAMILY_ACTION);
-      const declaration = yield* fixtureFile(root, FAMILY_DECLARATION);
-      expect(declaration).not.toContain('archiveItemAction');
-      expect(declaration).toContain("'item-detail': ItemDetailApi");
-      expect(yield* fixtureFile(root, FAMILY_MANIFEST)).toBe(manifestBefore);
-      expect(yield* fixtureFile(root, FAMILY_REGISTRATION)).toBe(registrationBefore);
-    }),
-  ),
-);
+  suite.effect(
+    'retires a generated action family from its shared runtime declaration without touching either wrapper',
+    () =>
+      withFixture(
+        Effect.fn(function* sharedActionFamily(root) {
+          yield* initializeFamily(root, { shared: true });
+          const manifestBefore = yield* fixtureFile(root, FAMILY_MANIFEST);
+          const registrationBefore = yield* fixtureFile(root, FAMILY_REGISTRATION);
+          yield* retireFamily(root, 'worker', FAMILY_WORKER);
+          yield* retireTopic(root, FAMILY_TOPIC);
+          yield* retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM);
+          expect(yield* fixtureFile(root, FAMILY_DECLARATION)).toContain(ARCHIVE_ITEM_DESCRIPTOR);
+          yield* retireFamily(root, 'action', ARCHIVE_ITEM);
+          yield* expectMissingFamilyFile(root, FAMILY_ACTION);
+          const declaration = yield* fixtureFile(root, FAMILY_DECLARATION);
+          expect(declaration).not.toContain('archiveItemAction');
+          expect(declaration).toContain("'item-detail': ItemDetailApi");
+          expect(yield* fixtureFile(root, FAMILY_MANIFEST)).toBe(manifestBefore);
+          expect(yield* fixtureFile(root, FAMILY_REGISTRATION)).toBe(registrationBefore);
+        }),
+      ),
+  );
 
-it.live('refuses a hand-written HTTP leaf containing generated markers inside an example', () =>
-  withFixture(
-    Effect.fn(function* embeddedHttpMarkers(root) {
-      yield* initializeFamily(root);
-      const [problems] = FAMILY_HTTP_FILES;
-      const generated = yield* fixtureFile(root, problems);
-      yield* writeFamilyFile(
-        root,
-        problems,
-        `export const example = \`\n${generated.replaceAll('`', '\\`').replaceAll('${', '\\${')}\`;\n`,
-      );
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
-        problems,
-        'matching generated Action HTTP metadata',
-      );
-    }),
-  ),
-);
+  suite.effect('refuses a hand-written HTTP leaf containing generated markers inside an example', () =>
+    withFixture(
+      Effect.fn(function* embeddedHttpMarkers(root) {
+        yield* initializeFamily(root);
+        const [problems] = FAMILY_HTTP_FILES;
+        const generated = yield* fixtureFile(root, problems);
+        yield* writeFamilyFile(
+          root,
+          problems,
+          `export const example = \`\n${generated.replaceAll('`', '\\`').replaceAll('${', '\\${')}\`;\n`,
+        );
+        yield* expectAtomicFailure(
+          root,
+          retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
+          problems,
+          'matching generated Action HTTP metadata',
+        );
+      }),
+    ),
+  );
 
-it.live('refuses to retire a generated public projection while surviving sources still name its base name', () =>
-  withFixture(
-    Effect.fn(function* publicProjection(root) {
-      yield* initializeFamily(root, { projected: true });
-      const original = yield* fixtureFile(root, FAMILY_SCHEMA_INPUT);
-      expect(yield* fixtureFile(root, FAMILY_PUBLIC_SCHEMA)).toContain("from '../archive-item-schemas.ts'");
-      const consumer = 'shared/consumer.ts';
-      yield* writeFamilyFile(root, consumer, "export { ArchiveItemResultSchema } from './actions/archive-item.ts';\n");
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
-        named(`${INVENTORY_DIRECTORY}/${consumer}`, 1, ARCHIVE_ITEM),
-      );
-      yield* Effect.promise(() => rm(path.join(root, INVENTORY_DIRECTORY, consumer)));
-      // The projection's base name is the Action's slug, which the surviving Action itself carries.
-      const slugLine = (yield* fixtureFile(root, FAMILY_ACTION))
-        .split('\n')
-        .indexOf(`// @ontos-action-slug ${ARCHIVE_ITEM}`);
-      yield* expectAtomicFailure(
-        root,
-        retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
-        named(ARCHIVE_ITEM_ACTION_PATH, slugLine + 1, ARCHIVE_ITEM),
-      );
-      expect(yield* fixtureFile(root, FAMILY_SCHEMA_INPUT)).toBe(original);
-    }),
-  ),
-);
+  suite.effect('refuses to retire a generated public projection while surviving sources still name its base name', () =>
+    withFixture(
+      Effect.fn(function* publicProjection(root) {
+        yield* initializeFamily(root, { projected: true });
+        const original = yield* fixtureFile(root, FAMILY_SCHEMA_INPUT);
+        expect(yield* fixtureFile(root, FAMILY_PUBLIC_SCHEMA)).toContain("from '../archive-item-schemas.ts'");
+        const consumer = 'shared/consumer.ts';
+        yield* writeFamilyFile(
+          root,
+          consumer,
+          "export { ArchiveItemResultSchema } from './actions/archive-item.ts';\n",
+        );
+        yield* expectAtomicFailure(
+          root,
+          retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
+          named(`${INVENTORY_DIRECTORY}/${consumer}`, 1, ARCHIVE_ITEM),
+        );
+        yield* Effect.promise(() => rm(path.join(root, INVENTORY_DIRECTORY, consumer)));
+        // The projection's base name is the Action's slug, which the surviving Action itself carries.
+        const slugLine = (yield* fixtureFile(root, FAMILY_ACTION))
+          .split('\n')
+          .indexOf(`// @ontos-action-slug ${ARCHIVE_ITEM}`);
+        yield* expectAtomicFailure(
+          root,
+          retireFamily(root, ACTION_HTTP, ARCHIVE_ITEM),
+          named(ARCHIVE_ITEM_ACTION_PATH, slugLine + 1, ARCHIVE_ITEM),
+        );
+        expect(yield* fixtureFile(root, FAMILY_SCHEMA_INPUT)).toBe(original);
+      }),
+    ),
+  );
+});

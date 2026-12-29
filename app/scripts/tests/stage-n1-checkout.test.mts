@@ -247,396 +247,120 @@ it('rejects checkout fixture drift before serving it', () => {
   expect(() => checkoutResponse({ outcome: 'VALID' })).toThrow(Schema.SchemaError);
 });
 
-it.effect('fails loudly with only an allowlisted category when Chromium is missing', () =>
-  Effect.gen(function* missingCheckoutBrowser() {
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped();
-    const result = yield* collectToolingProcess(
-      ChildProcess.make('node', [probe, 'quote', '--origin', 'http://127.0.0.1:1', '--out', directory], {
-        cwd: path.resolve(import.meta.dirname, '../..'),
-        env: {
-          E2E_PLAYWRIGHT_MODULE: playwrightModule,
-          PLAYWRIGHT_BROWSERS_PATH: path.join(directory, sentinel),
-        },
-        extendEnv: true,
-      }),
-    );
-    const output = `${result.stdout}\n${result.stderr}`;
-    expect(result.status, output).toBe(1);
-    expect(output).not.toContain(sentinel);
-    expect(yield* fs.readDirectory(directory)).toEqual([]);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-for (const scenario of [
-  { mode: 'sequence', status: 0 },
-  { mode: UNKNOWN_FIRST, status: 0 },
-  { mode: ALL_UNKNOWN, status: 3 },
-  { mode: UNKNOWN_MISSING_ADD, status: 1 },
-  { mode: 'limited', status: 0 },
-  { mode: 'no-stock-label', status: 0 },
-  { mode: 'no-price-first', status: 0 },
-  { mode: 'below-minimum-first', status: 0 },
-  { mode: ALL_NO_PRICE, status: 3 },
-  { mode: ALL_BELOW_MINIMUM, status: 3 },
-  { mode: 'dead-cart', status: 1 },
-  { mode: 'missing-quote-status', status: 1 },
-  { mode: 'missing-quote-line-total', status: 1 },
-  { mode: NEGATIVE_QUOTE_LINE_TOTAL, status: 1 },
-  { mode: 'empty', status: 3 },
-  { mode: 'all-rejected', status: 3 },
-  { mode: CART_SENTINEL_MODE, status: 1 },
-  { mode: CHECKOUT_SENTINEL_MODE, status: 1 },
-  { mode: 'mismatch', status: 1 },
-  { mode: 'kept', status: 0 },
-  { mode: 'page-cap', status: 3 },
-  { mode: PRODUCT_CAP, status: 3 },
-  { mode: 'dead-add', status: 1 },
-  { mode: 'missing-add', status: 1 },
-  { mode: 'duplicate-add', status: 1 },
-  { mode: 'hydrating', status: 0 },
-  { mode: 'no-shipping', status: 1 },
-]) {
-  it.effect(`drives the real probe over local HTTP: ${scenario.mode}`, () =>
-    Effect.gen(function* localCheckoutProbe() {
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('fails loudly with only an allowlisted category when Chromium is missing', () =>
+    Effect.gen(function* missingCheckoutBrowser() {
       const fs = yield* FileSystem.FileSystem;
       const directory = yield* fs.makeTempDirectoryScoped();
-      const posts: { path: string; selection: string }[] = [];
-      const visited: string[] = [];
-      const application = Effect.gen(function* checkoutFixtureHttp() {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const url = new URL(request.url, 'http://localhost');
-        if (request.method === 'POST') {
-          const body = yield* request.json;
-          if (url.pathname === CART_PATH) {
-            const input = yield* Schema.decodeUnknownEffect(CartQuoteRequestSchema)(body);
-            const id = input.lines.map((line) => line.productId).join(',');
-            posts.push({ path: url.pathname, selection: id });
-            if (scenario.mode === CART_SENTINEL_MODE) {
-              return HttpServerResponse.text(sentinel, { status: 502 });
-            }
-            const rejected = id === 'first' || scenario.mode === 'all-rejected';
-            const value = {
-              issues: rejected ? [{ code: 'NOT_AVAILABLE' }] : [],
-              outcome: rejected ? 'REJECTED' : 'VALID',
-              scope,
-              totalMinor: rejected ? null : 121,
-              totalVatMinor: rejected ? null : 21,
-            };
-            return HttpServerResponse.text(Schema.encodeUnknownSync(Schema.fromJsonString(CartQuoteSchema))(value), {
-              contentType: 'application/json',
-            });
-          }
-          const input = yield* Schema.decodeUnknownEffect(CheckoutRequestSchema)(body);
-          posts.push({ path: url.pathname, selection: input.shippingMethod });
-          expect(input.mode).toBe('quote');
-          if (scenario.mode === CHECKOUT_SENTINEL_MODE) {
-            return corruptCheckoutResponse({ unexpected: sentinel });
-          }
-          return quoteResponse(input, scenario.mode);
-        }
-        visited.push(url.pathname);
-        const bounded = boundedCatalogue(scenario.mode, url);
-        if (bounded !== null) {
-          return HttpServerResponse.html(bounded);
-        }
-        const documents = new Map([
-          ['/cs', document('<a href="/cs/produkt/first">První</a><a href="/cs/kategorie/all">Kategorie</a>')],
-          ['/cs/kategorie/all', document('<a href="/cs/produkt/second">Druhý</a>')],
-          ['/cs/produkt/first', firstProduct(scenario.mode)],
-          [
-            SECOND_PRODUCT,
-            url.searchParams.has('variantId')
-              ? selectedProduct(scenario.mode)
-              : document(
-                  '<button data-purchase-disabled="true" disabled>Vyberte variantu</button><a href="/cs/produkt/second?variantId=blue">Modrá</a>',
-                ),
-          ],
-          ['/cs/kosik', cart],
-          [CHECKOUT_PAGE, checkoutDocument(scenario.mode)],
-        ]);
-        const html = scenario.mode === 'empty' ? document('') : (documents.get(url.pathname) ?? document(''));
-        return HttpServerResponse.html(html);
-      }).pipe(Effect.orDie);
-      const context = yield* Layer.build(
-        HttpServer.serve(application).pipe(Layer.provideMerge(NodeHttpServer.layerTest)),
-      );
-      const { address } = Context.get(context, HttpServer.HttpServer);
-      if (NetAddress.isUnixPathAddress(address)) {
-        return yield* Effect.die(EXPECTED_TCP);
-      }
-      const origin = `http://127.0.0.1:${address.port}`;
-      const args = [probe, 'quote', '--origin', origin, '--out', directory];
-      if (scenario.mode !== 'kept') {
-        args.push('--expect-build-id', scenario.mode === 'mismatch' ? 'wrong-build' : build);
-      }
       const result = yield* collectToolingProcess(
-        ChildProcess.make('node', args, {
+        ChildProcess.make('node', [probe, 'quote', '--origin', 'http://127.0.0.1:1', '--out', directory], {
           cwd: path.resolve(import.meta.dirname, '../..'),
-          env: { E2E_PLAYWRIGHT_MODULE: playwrightModule },
+          env: {
+            E2E_PLAYWRIGHT_MODULE: playwrightModule,
+            PLAYWRIGHT_BROWSERS_PATH: path.join(directory, sentinel),
+          },
           extendEnv: true,
         }),
       );
-      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(scenario.status);
-      const files = yield* fs.readDirectory(directory);
-      expect(files).not.toContain('placement-storage.json');
-      expect(`${result.stdout}\n${result.stderr}`).not.toContain(sentinel);
-      const contents = yield* Effect.all(files.map((name) => fs.readFileString(path.join(directory, name))));
-      expect(contents.join('\n')).not.toContain(sentinel);
-      const summary = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(
-        yield* fs.readFileString(path.join(directory, RESULT_FILE)),
-      );
-      if (scenario.status === 0) {
-        expect(summary).toMatchObject({
-          coverage: scenario.mode === 'kept' ? 'currently-served-n1-build' : 'packaged-n1-build',
-          state: 'passed',
-        });
-        expect(posts).toEqual([
-          ...(skippedFirst.has(scenario.mode) ? [] : [{ path: CART_PATH, selection: 'first' }]),
-          { path: CART_PATH, selection: 'second' },
-          { path: CHECKOUT_PATH, selection: 'PPL' },
-          { path: CHECKOUT_PATH, selection: 'OSOBNI_ODBER' },
-        ]);
-      } else if (scenario.status === 3) {
-        expect(summary).toMatchObject({ state: 'no-purchasable-fixture' });
-      } else {
-        expect(summary).toMatchObject({ state: 'quote-broken' });
-      }
-      if (scenario.mode === CART_SENTINEL_MODE) {
-        expect(posts).toEqual([{ path: CART_PATH, selection: 'first' }]);
-      }
-      if (scenario.mode === CHECKOUT_SENTINEL_MODE) {
-        expect(posts).toEqual([
-          { path: CART_PATH, selection: 'first' },
-          { path: CART_PATH, selection: 'second' },
-          { path: CHECKOUT_PATH, selection: 'PPL' },
-        ]);
-      }
-      if (scenario.mode === 'mismatch') {
-        expect(posts).toEqual([]);
-      }
-      if (skippedFirst.has(scenario.mode) && scenario.status === 0) {
-        expect(visited).toContain('/cs/produkt/first');
-        expect(visited).toContain(SECOND_PRODUCT);
-      }
-      if ([ALL_UNKNOWN, UNKNOWN_MISSING_ADD].includes(scenario.mode)) {
-        expect(posts).toEqual([]);
-      }
-      if (scenario.mode === 'page-cap') {
-        expect(visited.filter((pathname) => pathname !== '/cs')).toHaveLength(50);
-        expect(posts).toEqual([]);
-      }
-      if (scenario.mode === PRODUCT_CAP) {
-        expect(visited.filter((pathname) => pathname.startsWith('/cs/produkt/'))).toHaveLength(25);
-        expect(posts).toEqual([]);
-      }
-      return yield* Effect.void;
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      const output = `${result.stdout}\n${result.stderr}`;
+      expect(result.status, output).toBe(1);
+      expect(output).not.toContain(sentinel);
+      expect(yield* fs.readDirectory(directory)).toEqual([]);
+    }),
   );
-}
 
-it.live('exits with an allowlisted deadline verdict when the local server never answers', () =>
-  Effect.gen(function* checkoutDeadline() {
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped();
-    const release = yield* Deferred.make<boolean>();
-    const context = yield* Layer.build(
-      HttpServer.serve(Deferred.await(release).pipe(Effect.as(HttpServerResponse.empty()))).pipe(
-        Layer.provideMerge(NodeHttpServer.layerTest),
-      ),
-    );
-    const { address } = Context.get(context, HttpServer.HttpServer);
-    if (NetAddress.isUnixPathAddress(address)) {
-      return yield* Effect.die(EXPECTED_TCP);
-    }
-    const result = yield* collectToolingProcess(
-      ChildProcess.make(
-        'node',
-        [probe, 'quote', '--origin', `http://127.0.0.1:${address.port}`, '--out', directory, '--budget-ms', '1000'],
-        {
-          env: { E2E_PLAYWRIGHT_MODULE: playwrightModule },
-          extendEnv: true,
-        },
-      ),
-    );
-    yield* Deferred.succeed(release, true);
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(4);
-    const verdict = { mode: 'quote', state: 'deadline' };
-    const decode = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
-    expect(decode(result.stdout.split('\n', 1)[0])).toEqual(verdict);
-    expect(decode(yield* fs.readFileString(path.join(directory, RESULT_FILE)))).toEqual(verdict);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.live('retains only cleanup identifiers before sending a place request that never gets a response', () =>
-  Effect.gen(function* killedPlacement() {
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped();
-    const sent = yield* Deferred.make<typeof CheckoutRequestSchema.Type>();
-    const release = yield* Deferred.make<boolean>();
-    const browserPath = yield* Config.String('PLAYWRIGHT_BROWSERS_PATH').pipe(Config.option);
-    const application = Effect.gen(function* stalledPlacementHttp() {
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      if (request.method === 'POST') {
-        if (request.url === CART_PATH) {
-          return HttpServerResponse.jsonUnsafe({
-            issues: [],
-            outcome: 'VALID',
-            scope,
-            totalMinor: 121,
-            totalVatMinor: 21,
-          });
-        }
-        const input = yield* Schema.decodeUnknownEffect(CheckoutRequestSchema)(yield* request.json);
-        if (input.mode === 'place') {
-          yield* Deferred.succeed(sent, input);
-          return yield* Deferred.await(release).pipe(Effect.as(HttpServerResponse.empty()));
-        }
-        return checkoutResponse({
-          issues: [],
-          lines: [
-            {
-              lineTotalMinor: 121,
-              name: 'Fixture',
-              productId: 'second',
-              quantity: 1,
-              sku: 'fixture',
-              unitPriceMinor: 100,
-              variantId: 'blue',
-            },
-          ],
-          orderId: null,
-          orderNumber: null,
-          outcome: 'VALID',
-          scope,
-          shippingPriceMinor: 0,
-          status: null,
-          totalMinor: 121,
-          totalVatMinor: 21,
-        });
-      }
-      const documents = new Map([
-        ['/cs', document('<a href="/cs/produkt/second">Produkt</a>')],
-        [SECOND_PRODUCT, product('second')],
-        ['/cs/kosik', cart],
-        [CHECKOUT_PAGE, checkout],
-      ]);
-      return HttpServerResponse.html(documents.get(request.url) ?? document(''));
-    }).pipe(Effect.orDie);
-    const context = yield* Layer.build(
-      HttpServer.serve(application).pipe(Layer.provideMerge(NodeHttpServer.layerTest)),
-    );
-    const { address } = Context.get(context, HttpServer.HttpServer);
-    if (NetAddress.isUnixPathAddress(address)) {
-      return yield* Effect.die(EXPECTED_TCP);
-    }
-    const child = yield* (yield* ChildProcessSpawner.ChildProcessSpawner).spawn(
-      ChildProcess.make(
-        'node',
-        [probe, 'place', '--i-will-clean-up', '--origin', `http://127.0.0.1:${address.port}`, '--out', directory],
-        {
-          env: {
-            ...Option.match(browserPath, {
-              onNone: () => ({}),
-              onSome: (value) => ({ PLAYWRIGHT_BROWSERS_PATH: value }),
-            }),
-            E2E_PLAYWRIGHT_MODULE: playwrightModule,
-            HOME: yield* Config.String('HOME'),
-            PATH: yield* Config.String('PATH'),
-          },
-        },
-      ),
-    );
-    const input = yield* Deferred.await(sent);
-    // Arrival at the server proves the pre-dispatch write must already be on disk; no polling or delay.
-    const record = yield* fs.readFileString(path.join(directory, 'place-requests.jsonl')).pipe(Effect.result);
-    yield* child.kill({ killSignal: 'SIGKILL' });
-    yield* Deferred.succeed(release, true);
-    const text = Result.getOrThrow(record);
-    expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(text.trim())).toEqual({
-      clientRequestId: input.clientRequestId,
-      lines: input.lines,
-      scope: input.scope,
-    });
-    expect(text).not.toMatch(/TEST|example.invalid|contact|address|localStorage/u);
-    expect(yield* fs.exists(path.join(directory, 'place-responses.jsonl'))).toBe(false);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-for (const journalWritable of [true, false]) {
-  it.live(
-    `persists the placement verdict and identity when the response journal is ${journalWritable ? 'writable' : 'unwritable'}`,
-    () =>
-      Effect.gen(function* placementJournalVerdict() {
+  for (const scenario of [
+    { mode: 'sequence', status: 0 },
+    { mode: UNKNOWN_FIRST, status: 0 },
+    { mode: ALL_UNKNOWN, status: 3 },
+    { mode: UNKNOWN_MISSING_ADD, status: 1 },
+    { mode: 'limited', status: 0 },
+    { mode: 'no-stock-label', status: 0 },
+    { mode: 'no-price-first', status: 0 },
+    { mode: 'below-minimum-first', status: 0 },
+    { mode: ALL_NO_PRICE, status: 3 },
+    { mode: ALL_BELOW_MINIMUM, status: 3 },
+    { mode: 'dead-cart', status: 1 },
+    { mode: 'missing-quote-status', status: 1 },
+    { mode: 'missing-quote-line-total', status: 1 },
+    { mode: NEGATIVE_QUOTE_LINE_TOTAL, status: 1 },
+    { mode: 'empty', status: 3 },
+    { mode: 'all-rejected', status: 3 },
+    { mode: CART_SENTINEL_MODE, status: 1 },
+    { mode: CHECKOUT_SENTINEL_MODE, status: 1 },
+    { mode: 'mismatch', status: 1 },
+    { mode: 'kept', status: 0 },
+    { mode: 'page-cap', status: 3 },
+    { mode: PRODUCT_CAP, status: 3 },
+    { mode: 'dead-add', status: 1 },
+    { mode: 'missing-add', status: 1 },
+    { mode: 'duplicate-add', status: 1 },
+    { mode: 'hydrating', status: 0 },
+    { mode: 'no-shipping', status: 1 },
+  ]) {
+    suite.effect(`drives the real probe over local HTTP: ${scenario.mode}`, () =>
+      Effect.gen(function* localCheckoutProbe() {
         const fs = yield* FileSystem.FileSystem;
         const directory = yield* fs.makeTempDirectoryScoped();
-        const journal = path.join(directory, 'place-responses.jsonl');
-        if (!journalWritable) {
-          yield* fs.makeDirectory(journal);
-        }
-        const placements: (typeof CheckoutRequestSchema.Type)[] = [];
-        const recoveries: unknown[] = [];
-        const placed = {
-          issues: [],
-          lines: [
-            {
-              lineTotalMinor: 121,
-              name: 'Fixture',
-              productId: 'second',
-              quantity: 1,
-              sku: 'fixture',
-              unitPriceMinor: 100,
-              variantId: 'blue',
-            },
-          ],
-          orderId: 'fixture-order',
-          orderNumber: 'TEST-001',
-          outcome: 'PLACED',
-          scope,
-          shippingPriceMinor: 0,
-          status: 'CONFIRMED',
-          totalMinor: 121,
-          totalVatMinor: 21,
-        };
-        const browserPath = yield* Config.String('PLAYWRIGHT_BROWSERS_PATH').pipe(Config.option);
-        const application = Effect.gen(function* placementJournalHttp() {
+        const posts: { path: string; selection: string }[] = [];
+        const visited: string[] = [];
+        const application = Effect.gen(function* checkoutFixtureHttp() {
           const request = yield* HttpServerRequest.HttpServerRequest;
+          const url = new URL(request.url, 'http://localhost');
           if (request.method === 'POST') {
             const body = yield* request.json;
-            if (request.url === CART_PATH) {
-              return HttpServerResponse.jsonUnsafe({
-                issues: [],
-                outcome: 'VALID',
+            if (url.pathname === CART_PATH) {
+              const input = yield* Schema.decodeUnknownEffect(CartQuoteRequestSchema)(body);
+              const id = input.lines.map((line) => line.productId).join(',');
+              posts.push({ path: url.pathname, selection: id });
+              if (scenario.mode === CART_SENTINEL_MODE) {
+                return HttpServerResponse.text(sentinel, { status: 502 });
+              }
+              const rejected = id === 'first' || scenario.mode === 'all-rejected';
+              const value = {
+                issues: rejected ? [{ code: 'NOT_AVAILABLE' }] : [],
+                outcome: rejected ? 'REJECTED' : 'VALID',
                 scope,
-                totalMinor: 121,
-                totalVatMinor: 21,
-              });
-            }
-            if (request.url === STATUS_PATH) {
-              recoveries.push(body);
-              return HttpServerResponse.jsonUnsafe({ result: checkoutFixture(placed), state: 'confirmed' });
+                totalMinor: rejected ? null : 121,
+                totalVatMinor: rejected ? null : 21,
+              };
+              return HttpServerResponse.text(
+                yield* Schema.encodeUnknownEffect(Schema.fromJsonString(CartQuoteSchema))(value),
+                {
+                  contentType: 'application/json',
+                },
+              );
             }
             const input = yield* Schema.decodeUnknownEffect(CheckoutRequestSchema)(body);
-            if (input.mode === 'place') {
-              placements.push(input);
-              return checkoutResponse(placed);
+            posts.push({ path: url.pathname, selection: input.shippingMethod });
+            expect(input.mode).toBe('quote');
+            if (scenario.mode === CHECKOUT_SENTINEL_MODE) {
+              return corruptCheckoutResponse({ unexpected: sentinel });
             }
-            return checkoutResponse({
-              ...placed,
-              orderId: null,
-              orderNumber: null,
-              outcome: 'VALID',
-            });
+            return quoteResponse(input, scenario.mode);
+          }
+          visited.push(url.pathname);
+          const bounded = boundedCatalogue(scenario.mode, url);
+          if (bounded !== null) {
+            return HttpServerResponse.html(bounded);
           }
           const documents = new Map([
-            ['/cs', document('<a href="/cs/produkt/second">Produkt</a>')],
-            [SECOND_PRODUCT, product('second')],
+            ['/cs', document('<a href="/cs/produkt/first">První</a><a href="/cs/kategorie/all">Kategorie</a>')],
+            ['/cs/kategorie/all', document('<a href="/cs/produkt/second">Druhý</a>')],
+            ['/cs/produkt/first', firstProduct(scenario.mode)],
+            [
+              SECOND_PRODUCT,
+              url.searchParams.has('variantId')
+                ? selectedProduct(scenario.mode)
+                : document(
+                    '<button data-purchase-disabled="true" disabled>Vyberte variantu</button><a href="/cs/produkt/second?variantId=blue">Modrá</a>',
+                  ),
+            ],
             ['/cs/kosik', cart],
-            [CHECKOUT_PAGE, checkout],
+            [CHECKOUT_PAGE, checkoutDocument(scenario.mode)],
           ]);
-          return HttpServerResponse.html(documents.get(request.url) ?? document(''));
+          const html = scenario.mode === 'empty' ? document('') : (documents.get(url.pathname) ?? document(''));
+          return HttpServerResponse.html(html);
         }).pipe(Effect.orDie);
         const context = yield* Layer.build(
           HttpServer.serve(application).pipe(Layer.provideMerge(NodeHttpServer.layerTest)),
@@ -645,56 +369,341 @@ for (const journalWritable of [true, false]) {
         if (NetAddress.isUnixPathAddress(address)) {
           return yield* Effect.die(EXPECTED_TCP);
         }
+        const origin = `http://127.0.0.1:${address.port}`;
+        const args = [probe, 'quote', '--origin', origin, '--out', directory];
+        if (scenario.mode !== 'kept') {
+          args.push('--expect-build-id', scenario.mode === 'mismatch' ? 'wrong-build' : build);
+        }
         const result = yield* collectToolingProcess(
-          ChildProcess.make(
-            'node',
-            [probe, 'place', '--i-will-clean-up', '--origin', `http://127.0.0.1:${address.port}`, '--out', directory],
-            {
-              env: {
-                ...Option.match(browserPath, {
-                  onNone: () => ({}),
-                  onSome: (value) => ({ PLAYWRIGHT_BROWSERS_PATH: value }),
-                }),
-                E2E_PLAYWRIGHT_MODULE: playwrightModule,
-                HOME: yield* Config.String('HOME'),
-                PATH: yield* Config.String('PATH'),
-              },
-            },
-          ),
+          ChildProcess.make('node', args, {
+            cwd: path.resolve(import.meta.dirname, '../..'),
+            env: { E2E_PLAYWRIGHT_MODULE: playwrightModule },
+            extendEnv: true,
+          }),
         );
-        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(journalWritable ? 0 : 1);
-        const summary = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(
+        expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(scenario.status);
+        const files = yield* fs.readDirectory(directory);
+        expect(files).not.toContain('placement-storage.json');
+        expect(`${result.stdout}\n${result.stderr}`).not.toContain(sentinel);
+        const contents = yield* Effect.all(files.map((name) => fs.readFileString(path.join(directory, name))));
+        expect(contents.join('\n')).not.toContain(sentinel);
+        const summary = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(
           yield* fs.readFileString(path.join(directory, RESULT_FILE)),
         );
-        expect(placements).toHaveLength(1);
-        const [input] = placements;
-        expect(input).toBeDefined();
-        expect(summary).toMatchObject({
-          clientRequestId: input?.clientRequestId,
-          mode: 'place',
-          orderId: placed.orderId,
-          orderNumber: placed.orderNumber,
-          scope,
-          state: journalWritable ? 'passed-cleanup-required' : 'failed-cleanup-required',
-        });
-        expect(recoveries.length).toBeGreaterThanOrEqual(2);
-        expect(
-          Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(
-            (yield* fs.readFileString(path.join(directory, 'place-requests.jsonl'))).trim(),
-          ),
-        ).toEqual({ clientRequestId: input?.clientRequestId, lines: input?.lines, scope });
-        if (journalWritable) {
-          expect(
-            Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))((yield* fs.readFileString(journal)).trim()),
-          ).toEqual({
-            clientRequestId: input?.clientRequestId,
-            orderId: placed.orderId,
-            orderNumber: placed.orderNumber,
+        if (scenario.status === 0) {
+          expect(summary).toMatchObject({
+            coverage: scenario.mode === 'kept' ? 'currently-served-n1-build' : 'packaged-n1-build',
+            state: 'passed',
           });
+          expect(posts).toEqual([
+            ...(skippedFirst.has(scenario.mode) ? [] : [{ path: CART_PATH, selection: 'first' }]),
+            { path: CART_PATH, selection: 'second' },
+            { path: CHECKOUT_PATH, selection: 'PPL' },
+            { path: CHECKOUT_PATH, selection: 'OSOBNI_ODBER' },
+          ]);
+        } else if (scenario.status === 3) {
+          expect(summary).toMatchObject({ state: 'no-purchasable-fixture' });
         } else {
-          expect(yield* fs.readDirectory(journal)).toEqual([]);
+          expect(summary).toMatchObject({ state: 'quote-broken' });
+        }
+        if (scenario.mode === CART_SENTINEL_MODE) {
+          expect(posts).toEqual([{ path: CART_PATH, selection: 'first' }]);
+        }
+        if (scenario.mode === CHECKOUT_SENTINEL_MODE) {
+          expect(posts).toEqual([
+            { path: CART_PATH, selection: 'first' },
+            { path: CART_PATH, selection: 'second' },
+            { path: CHECKOUT_PATH, selection: 'PPL' },
+          ]);
+        }
+        if (scenario.mode === 'mismatch') {
+          expect(posts).toEqual([]);
+        }
+        if (skippedFirst.has(scenario.mode) && scenario.status === 0) {
+          expect(visited).toContain('/cs/produkt/first');
+          expect(visited).toContain(SECOND_PRODUCT);
+        }
+        if ([ALL_UNKNOWN, UNKNOWN_MISSING_ADD].includes(scenario.mode)) {
+          expect(posts).toEqual([]);
+        }
+        if (scenario.mode === 'page-cap') {
+          expect(visited.filter((pathname) => pathname !== '/cs')).toHaveLength(50);
+          expect(posts).toEqual([]);
+        }
+        if (scenario.mode === PRODUCT_CAP) {
+          expect(visited.filter((pathname) => pathname.startsWith('/cs/produkt/'))).toHaveLength(25);
+          expect(posts).toEqual([]);
         }
         return yield* Effect.void;
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      }),
+    );
+  }
+});
+
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('exits with an allowlisted deadline verdict when the local server never answers', () =>
+    Effect.gen(function* checkoutDeadline() {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const release = yield* Deferred.make<boolean>();
+      const context = yield* Layer.build(
+        HttpServer.serve(Deferred.await(release).pipe(Effect.as(HttpServerResponse.empty()))).pipe(
+          Layer.provideMerge(NodeHttpServer.layerTest),
+        ),
+      );
+      const { address } = Context.get(context, HttpServer.HttpServer);
+      if (NetAddress.isUnixPathAddress(address)) {
+        return yield* Effect.die(EXPECTED_TCP);
+      }
+      const result = yield* collectToolingProcess(
+        ChildProcess.make(
+          'node',
+          [probe, 'quote', '--origin', `http://127.0.0.1:${address.port}`, '--out', directory, '--budget-ms', '1000'],
+          {
+            env: { E2E_PLAYWRIGHT_MODULE: playwrightModule },
+            extendEnv: true,
+          },
+        ),
+      );
+      yield* Deferred.succeed(release, true);
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(4);
+      const verdict = { mode: 'quote', state: 'deadline' };
+      const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json));
+      expect(yield* decode(result.stdout.split('\n', 1)[0])).toEqual(verdict);
+      expect(yield* decode(yield* fs.readFileString(path.join(directory, RESULT_FILE)))).toEqual(verdict);
+      return yield* Effect.void;
+    }),
   );
-}
+
+  suite.effect('retains only cleanup identifiers before sending a place request that never gets a response', () =>
+    Effect.gen(function* killedPlacement() {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const sent = yield* Deferred.make<typeof CheckoutRequestSchema.Type>();
+      const release = yield* Deferred.make<boolean>();
+      const browserPath = yield* Config.String('PLAYWRIGHT_BROWSERS_PATH').pipe(Config.option);
+      const application = Effect.gen(function* stalledPlacementHttp() {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        if (request.method === 'POST') {
+          if (request.url === CART_PATH) {
+            return HttpServerResponse.jsonUnsafe({
+              issues: [],
+              outcome: 'VALID',
+              scope,
+              totalMinor: 121,
+              totalVatMinor: 21,
+            });
+          }
+          const input = yield* Schema.decodeUnknownEffect(CheckoutRequestSchema)(yield* request.json);
+          if (input.mode === 'place') {
+            yield* Deferred.succeed(sent, input);
+            return yield* Deferred.await(release).pipe(Effect.as(HttpServerResponse.empty()));
+          }
+          return checkoutResponse({
+            issues: [],
+            lines: [
+              {
+                lineTotalMinor: 121,
+                name: 'Fixture',
+                productId: 'second',
+                quantity: 1,
+                sku: 'fixture',
+                unitPriceMinor: 100,
+                variantId: 'blue',
+              },
+            ],
+            orderId: null,
+            orderNumber: null,
+            outcome: 'VALID',
+            scope,
+            shippingPriceMinor: 0,
+            status: null,
+            totalMinor: 121,
+            totalVatMinor: 21,
+          });
+        }
+        const documents = new Map([
+          ['/cs', document('<a href="/cs/produkt/second">Produkt</a>')],
+          [SECOND_PRODUCT, product('second')],
+          ['/cs/kosik', cart],
+          [CHECKOUT_PAGE, checkout],
+        ]);
+        return HttpServerResponse.html(documents.get(request.url) ?? document(''));
+      }).pipe(Effect.orDie);
+      const context = yield* Layer.build(
+        HttpServer.serve(application).pipe(Layer.provideMerge(NodeHttpServer.layerTest)),
+      );
+      const { address } = Context.get(context, HttpServer.HttpServer);
+      if (NetAddress.isUnixPathAddress(address)) {
+        return yield* Effect.die(EXPECTED_TCP);
+      }
+      const child = yield* (yield* ChildProcessSpawner.ChildProcessSpawner).spawn(
+        ChildProcess.make(
+          'node',
+          [probe, 'place', '--i-will-clean-up', '--origin', `http://127.0.0.1:${address.port}`, '--out', directory],
+          {
+            env: {
+              ...Option.match(browserPath, {
+                onNone: () => ({}),
+                onSome: (value) => ({ PLAYWRIGHT_BROWSERS_PATH: value }),
+              }),
+              E2E_PLAYWRIGHT_MODULE: playwrightModule,
+              HOME: yield* Config.String('HOME'),
+              PATH: yield* Config.String('PATH'),
+            },
+          },
+        ),
+      );
+      const input = yield* Deferred.await(sent);
+      // Arrival at the server proves the pre-dispatch write must already be on disk; no polling or delay.
+      const record = yield* fs.readFileString(path.join(directory, 'place-requests.jsonl')).pipe(Effect.result);
+      yield* child.kill({ killSignal: 'SIGKILL' });
+      yield* Deferred.succeed(release, true);
+      const text = Result.getOrThrow(record);
+      expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(text.trim())).toEqual({
+        clientRequestId: input.clientRequestId,
+        lines: input.lines,
+        scope: input.scope,
+      });
+      expect(text).not.toMatch(/TEST|example.invalid|contact|address|localStorage/u);
+      expect(yield* fs.exists(path.join(directory, 'place-responses.jsonl'))).toBe(false);
+      return yield* Effect.void;
+    }),
+  );
+
+  for (const journalWritable of [true, false]) {
+    suite.effect(
+      `persists the placement verdict and identity when the response journal is ${journalWritable ? 'writable' : 'unwritable'}`,
+      () =>
+        Effect.gen(function* placementJournalVerdict() {
+          const fs = yield* FileSystem.FileSystem;
+          const directory = yield* fs.makeTempDirectoryScoped();
+          const journal = path.join(directory, 'place-responses.jsonl');
+          if (!journalWritable) {
+            yield* fs.makeDirectory(journal);
+          }
+          const placements: (typeof CheckoutRequestSchema.Type)[] = [];
+          const recoveries: unknown[] = [];
+          const placed = {
+            issues: [],
+            lines: [
+              {
+                lineTotalMinor: 121,
+                name: 'Fixture',
+                productId: 'second',
+                quantity: 1,
+                sku: 'fixture',
+                unitPriceMinor: 100,
+                variantId: 'blue',
+              },
+            ],
+            orderId: 'fixture-order',
+            orderNumber: 'TEST-001',
+            outcome: 'PLACED',
+            scope,
+            shippingPriceMinor: 0,
+            status: 'CONFIRMED',
+            totalMinor: 121,
+            totalVatMinor: 21,
+          };
+          const browserPath = yield* Config.String('PLAYWRIGHT_BROWSERS_PATH').pipe(Config.option);
+          const application = Effect.gen(function* placementJournalHttp() {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            if (request.method === 'POST') {
+              const body = yield* request.json;
+              if (request.url === CART_PATH) {
+                return HttpServerResponse.jsonUnsafe({
+                  issues: [],
+                  outcome: 'VALID',
+                  scope,
+                  totalMinor: 121,
+                  totalVatMinor: 21,
+                });
+              }
+              if (request.url === STATUS_PATH) {
+                recoveries.push(body);
+                return HttpServerResponse.jsonUnsafe({ result: checkoutFixture(placed), state: 'confirmed' });
+              }
+              const input = yield* Schema.decodeUnknownEffect(CheckoutRequestSchema)(body);
+              if (input.mode === 'place') {
+                placements.push(input);
+                return checkoutResponse(placed);
+              }
+              return checkoutResponse({
+                ...placed,
+                orderId: null,
+                orderNumber: null,
+                outcome: 'VALID',
+              });
+            }
+            const documents = new Map([
+              ['/cs', document('<a href="/cs/produkt/second">Produkt</a>')],
+              [SECOND_PRODUCT, product('second')],
+              ['/cs/kosik', cart],
+              [CHECKOUT_PAGE, checkout],
+            ]);
+            return HttpServerResponse.html(documents.get(request.url) ?? document(''));
+          }).pipe(Effect.orDie);
+          const context = yield* Layer.build(
+            HttpServer.serve(application).pipe(Layer.provideMerge(NodeHttpServer.layerTest)),
+          );
+          const { address } = Context.get(context, HttpServer.HttpServer);
+          if (NetAddress.isUnixPathAddress(address)) {
+            return yield* Effect.die(EXPECTED_TCP);
+          }
+          const result = yield* collectToolingProcess(
+            ChildProcess.make(
+              'node',
+              [probe, 'place', '--i-will-clean-up', '--origin', `http://127.0.0.1:${address.port}`, '--out', directory],
+              {
+                env: {
+                  ...Option.match(browserPath, {
+                    onNone: () => ({}),
+                    onSome: (value) => ({ PLAYWRIGHT_BROWSERS_PATH: value }),
+                  }),
+                  E2E_PLAYWRIGHT_MODULE: playwrightModule,
+                  HOME: yield* Config.String('HOME'),
+                  PATH: yield* Config.String('PATH'),
+                },
+              },
+            ),
+          );
+          expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(journalWritable ? 0 : 1);
+          const summary = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(
+            yield* fs.readFileString(path.join(directory, RESULT_FILE)),
+          );
+          expect(placements).toHaveLength(1);
+          const [input] = placements;
+          expect(input).toBeDefined();
+          expect(summary).toMatchObject({
+            clientRequestId: input?.clientRequestId,
+            mode: 'place',
+            orderId: placed.orderId,
+            orderNumber: placed.orderNumber,
+            scope,
+            state: journalWritable ? 'passed-cleanup-required' : 'failed-cleanup-required',
+          });
+          expect(recoveries.length).toBeGreaterThanOrEqual(2);
+          expect(
+            yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(
+              (yield* fs.readFileString(path.join(directory, 'place-requests.jsonl'))).trim(),
+            ),
+          ).toEqual({ clientRequestId: input?.clientRequestId, lines: input?.lines, scope });
+          if (journalWritable) {
+            expect(
+              yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(
+                (yield* fs.readFileString(journal)).trim(),
+              ),
+            ).toEqual({
+              clientRequestId: input?.clientRequestId,
+              orderId: placed.orderId,
+              orderNumber: placed.orderNumber,
+            });
+          } else {
+            expect(yield* fs.readDirectory(journal)).toEqual([]);
+          }
+          return yield* Effect.void;
+        }),
+    );
+  }
+});

@@ -104,7 +104,7 @@ export const diagnostics = () => {
     effect.pipe(
       Effect.provideService(References.MinimumLogLevel, 'All'),
       Effect.provideService(Tracer.Tracer, tracer),
-      Effect.provide(Logger.layer([logger])),
+      Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
       capturingOutput(output),
     );
   return { capture, logs, output, spans };

@@ -120,12 +120,12 @@ const services = () =>
   Effect.succeed<Services>({ load: (subject) => Effect.succeed({ secret: `owner:${subject}`, state: 'CURRENT' }) });
 
 type RunContext = ReadRunContext<Services, typeof calls, NoAccessQuestions>;
-type Run = (
+type Run<Failure> = (
   input: { readonly subject: string },
   context: RunContext,
-) => Effect.Effect<ReadHandlerResult<Result>, unknown>;
+) => Effect.Effect<ReadHandlerResult<Result>, Failure>;
 
-const runRead = (run: Run) => defineRead({ ...descriptor(), calls }, { run }, services);
+const runRead = <Failure>(run: Run<Failure>) => defineRead({ ...descriptor(), calls }, { run }, services);
 const answered = (value: Result) => readAnswer(value, { resultCount: 1 });
 
 /** The restriction a call outcome leaves the module, by its typed tag. */

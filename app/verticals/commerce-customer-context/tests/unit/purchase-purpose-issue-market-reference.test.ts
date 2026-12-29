@@ -1,3 +1,4 @@
+import { purchasingContextAt } from '../support/storefront-purchasing-context.fixture.ts';
 /**
  * E29 D2 (change 2): a signed-in holder's purchase-purpose context is issued on this owner's own sealed Market reference
  * of the same request (ADR-0036) and the Market owner is not called, because the customer's credential may not relay
@@ -8,10 +9,9 @@ import { RequestExecutionSchema } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import type { ResolveCommerceMarketRequest } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type { PurchasePurposeContextRequest } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
-import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { ConfigProvider, DateTime, Effect, Layer, Option } from 'effect';
-import { Base64 } from 'effect/encoding';
-import { TestClock } from 'effect/testing';
+
+import { DateTime, Effect, Option } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -44,14 +44,7 @@ const counterpartyId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const counterpartyProfileId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const sessionId = '70000000-0000-4000-8000-000000000001';
 const digest = 'e'.repeat(64);
-const platform = Layer.mergeAll(
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 4)),
-    }),
-  ),
-  nodeCryptoLayer,
-);
+const setup = purchasingContextAt(NOW, 4);
 const binding = { sellingLegalEntityId: legalEntityId, storefrontAppId: storefrontId, tenantId };
 
 const retailClaim = {
@@ -187,143 +180,168 @@ const issue = (
 it.effect(
   'issues a Retail and a Counterparty holder their context on the sealed Market reference, asking no Market',
   () =>
-    Effect.gen(function* issued() {
-      yield* TestClock.setTime(NOW);
-      const seen: ResolveCommerceMarketRequest[] = [];
-      const retail = yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts()), seen });
-      expect(labelOf(retail.result)).toBe('PURCHASE_CONTEXT_ISSUED');
-      const counterparty = yield* issue(counterpartyClaim, {
-        marketContextRef: yield* sealed(marketFacts({ channel: 'B2B' })),
-        seen,
-      });
-      expect(labelOf(counterparty.result)).toBe('PURCHASE_CONTEXT_ISSUED');
-      expect(seen).toHaveLength(0);
-      // Never valid longer than the Market reference it stands on.
-      const validTo =
-        'evidence' in retail.result
-          ? DateTime.toEpochMillis(DateTime.makeUnsafe(retail.result.evidence.currentness.validTo))
-          : 0;
-      expect(validTo).toBe(NOW + 120_000);
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* issued() {
+          const seen: ResolveCommerceMarketRequest[] = [];
+          const retail = yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts()), seen });
+          expect(labelOf(retail.result)).toBe('PURCHASE_CONTEXT_ISSUED');
+          const counterparty = yield* issue(counterpartyClaim, {
+            marketContextRef: yield* sealed(marketFacts({ channel: 'B2B' })),
+            seen,
+          });
+          expect(labelOf(counterparty.result)).toBe('PURCHASE_CONTEXT_ISSUED');
+          expect(seen).toHaveLength(0);
+          // Never valid longer than the Market reference it stands on.
+          const validTo =
+            'evidence' in retail.result
+              ? DateTime.toEpochMillis(DateTime.makeUnsafe(retail.result.evidence.currentness.validTo))
+              : 0;
+          expect(validTo).toBe(NOW + 120_000);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
 );
 
 it.effect('is unavailable, never issued, without a Market reference this owner sealed for this scope', () =>
-  Effect.gen(function* unverifiable() {
-    yield* TestClock.setTime(NOW);
-    const unavailable = 'PURCHASE_CONTEXT_UNAVAILABLE:MARKET_UNVERIFIABLE';
-    expect(labelOf((yield* issue(retailClaim)).result)).toBe(unavailable);
-    expect(labelOf((yield* issue(retailClaim, { marketContextRef: 'ccc:storefront:not.a.reference' })).result)).toBe(
-      unavailable,
-    );
-    // Another Storefront, company or Tenant sealed it: it does not open here.
-    for (const other of [
-      { storefrontAppId: '40000000-0000-4000-8000-000000000009' },
-      { sellingLegalEntityId: '22222222-2222-4222-8222-222222222229' },
-      { tenantId: '11111111-1111-4111-8111-111111111119' },
-    ]) {
-      expect(
-        labelOf((yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts(), other) })).result),
-      ).toBe(unavailable);
-    }
-    // Expired, and of an audience that is not the Market part.
-    expect(
-      labelOf((yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts({ expiresAt: NOW })) })).result),
-    ).toBe(unavailable);
-    // The storefront's display-only B2C reference is a `GUEST` one without a Guest session: it is the Market part.
-    expect(
-      labelOf(
-        (yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts({ audience: 'GUEST' })) })).result,
-      ),
-    ).not.toBe(unavailable);
-    for (const audience of ['RETAIL', 'COUNTERPARTY'] as const) {
-      expect(
-        labelOf((yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts({ audience })) })).result),
-      ).toBe(unavailable);
-    }
-    // A Guest's own context (it names a Guest session) is never the Market part of a signed-in customer's.
-    expect(
-      labelOf(
-        (yield* issue(retailClaim, {
-          marketContextRef: yield* sealed(marketFacts({ audience: 'GUEST', guestSessionId: sessionId })),
-        })).result,
-      ),
-    ).toBe(unavailable);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* unverifiable() {
+        const unavailable = 'PURCHASE_CONTEXT_UNAVAILABLE:MARKET_UNVERIFIABLE';
+        expect(labelOf((yield* issue(retailClaim)).result)).toBe(unavailable);
+        expect(
+          labelOf((yield* issue(retailClaim, { marketContextRef: 'ccc:storefront:not.a.reference' })).result),
+        ).toBe(unavailable);
+        // Another Storefront, company or Tenant sealed it: it does not open here.
+        for (const other of [
+          { storefrontAppId: '40000000-0000-4000-8000-000000000009' },
+          { sellingLegalEntityId: '22222222-2222-4222-8222-222222222229' },
+          { tenantId: '11111111-1111-4111-8111-111111111119' },
+        ]) {
+          expect(
+            labelOf((yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts(), other) })).result),
+          ).toBe(unavailable);
+        }
+        // Expired, and of an audience that is not the Market part.
+        expect(
+          labelOf(
+            (yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts({ expiresAt: NOW })) })).result,
+          ),
+        ).toBe(unavailable);
+        // The storefront's display-only B2C reference is a `GUEST` one without a Guest session: it is the Market part.
+        expect(
+          labelOf(
+            (yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts({ audience: 'GUEST' })) })).result,
+          ),
+        ).not.toBe(unavailable);
+        for (const audience of ['RETAIL', 'COUNTERPARTY'] as const) {
+          expect(
+            labelOf((yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts({ audience })) })).result),
+          ).toBe(unavailable);
+        }
+        // A Guest's own context (it names a Guest session) is never the Market part of a signed-in customer's.
+        expect(
+          labelOf(
+            (yield* issue(retailClaim, {
+              marketContextRef: yield* sealed(marketFacts({ audience: 'GUEST', guestSessionId: sessionId })),
+            })).result,
+          ),
+        ).toBe(unavailable);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('refuses a claim for another Market or Channel than the reference states, and an excluded profile', () =>
-  Effect.gen(function* refused() {
-    yield* TestClock.setTime(NOW);
-    const notEligible = 'PURCHASE_CONTEXT_NOT_AUTHORIZED:MARKET_NOT_ELIGIBLE';
-    expect(
-      labelOf(
-        (yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts({ marketId: otherMarketId })) }))
-          .result,
-      ),
-    ).toBe(notEligible);
-    expect(
-      labelOf((yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts({ channel: 'B2B' })) })).result),
-    ).toBe(notEligible);
-    expect(
-      labelOf(
-        (yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts()), state: 'SUSPENDED' })).result,
-      ),
-    ).toBe(notEligible);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* refused() {
+        const notEligible = 'PURCHASE_CONTEXT_NOT_AUTHORIZED:MARKET_NOT_ELIGIBLE';
+        expect(
+          labelOf(
+            (yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts({ marketId: otherMarketId })) }))
+              .result,
+          ),
+        ).toBe(notEligible);
+        expect(
+          labelOf(
+            (yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts({ channel: 'B2B' })) })).result,
+          ),
+        ).toBe(notEligible);
+        expect(
+          labelOf(
+            (yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts()), state: 'SUSPENDED' })).result,
+          ),
+        ).toBe(notEligible);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('still refuses a workload that names a person as the holder, with or without a reference', () =>
-  Effect.gen(function* workload() {
-    yield* TestClock.setTime(NOW);
-    const reference = yield* sealed(marketFacts());
-    for (const withReference of [true, false]) {
-      const options = withReference
-        ? { marketContextRef: reference, principalId: workloadPrincipalId }
-        : { principalId: workloadPrincipalId };
-      const outcome = yield* issue(retailClaim, options);
-      expect(labelOf(outcome.result)).toBe('PURCHASE_CONTEXT_MISMATCH:ACTOR_MISMATCH');
-    }
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* workload() {
+        const reference = yield* sealed(marketFacts());
+        for (const withReference of [true, false]) {
+          const options = withReference
+            ? { marketContextRef: reference, principalId: workloadPrincipalId }
+            : { principalId: workloadPrincipalId };
+          const outcome = yield* issue(retailClaim, options);
+          expect(labelOf(outcome.result)).toBe('PURCHASE_CONTEXT_MISMATCH:ACTOR_MISMATCH');
+        }
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('still asks the Market owner for a Guest and needs no reference there', () =>
-  Effect.gen(function* guest() {
-    yield* TestClock.setTime(NOW);
-    const seen: ResolveCommerceMarketRequest[] = [];
-    const outcome = yield* issue(guestClaim, { principalId: workloadPrincipalId, seen });
-    expect(labelOf(outcome.result)).toBe('PURCHASE_CONTEXT_ISSUED');
-    expect(seen.map(({ subject }) => subject?.kind)).toStrictEqual(['GUEST']);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* guest() {
+        const seen: ResolveCommerceMarketRequest[] = [];
+        const outcome = yield* issue(guestClaim, { principalId: workloadPrincipalId, seen });
+        expect(labelOf(outcome.result)).toBe('PURCHASE_CONTEXT_ISSUED');
+        expect(seen.map(({ subject }) => subject?.kind)).toStrictEqual(['GUEST']);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect(
   'refuses a Market reference whose Pricing support was not validated unless the claim needs no pricing (#2002)',
   () =>
-    Effect.gen(function* unvalidated() {
-      yield* TestClock.setTime(NOW);
-      const unavailable = 'PURCHASE_CONTEXT_UNAVAILABLE:MARKET_UNVERIFIABLE';
-      const marked = yield* sealed(marketFacts({ supportUnvalidated: '1' }));
-      // Priced, stated or not: no context is issued on it, for either holder.
-      for (const pricing of [undefined, 'REQUIRED' as const]) {
-        expect(labelOf((yield* issue(retailClaim, { marketContextRef: marked, pricing })).result)).toBe(unavailable);
-        expect(
-          labelOf(
-            (yield* issue(counterpartyClaim, {
-              marketContextRef: yield* sealed(marketFacts({ channel: 'B2B', supportUnvalidated: '1' })),
-              pricing,
-            })).result,
-          ),
-        ).toBe(unavailable);
-      }
-      // A candidate that prices nothing states it, and is issued as before.
-      expect(labelOf((yield* issue(retailClaim, { marketContextRef: marked, pricing: 'NOT_NEEDED' })).result)).toBe(
-        'PURCHASE_CONTEXT_ISSUED',
-      );
-      // A validated reference does not need the statement.
-      expect(
-        labelOf(
-          (yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts()), pricing: 'NOT_NEEDED' })).result,
-        ),
-      ).toBe('PURCHASE_CONTEXT_ISSUED');
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* unvalidated() {
+          const unavailable = 'PURCHASE_CONTEXT_UNAVAILABLE:MARKET_UNVERIFIABLE';
+          const marked = yield* sealed(marketFacts({ supportUnvalidated: '1' }));
+          // Priced, stated or not: no context is issued on it, for either holder.
+          for (const pricing of [undefined, 'REQUIRED' as const]) {
+            expect(labelOf((yield* issue(retailClaim, { marketContextRef: marked, pricing })).result)).toBe(
+              unavailable,
+            );
+            expect(
+              labelOf(
+                (yield* issue(counterpartyClaim, {
+                  marketContextRef: yield* sealed(marketFacts({ channel: 'B2B', supportUnvalidated: '1' })),
+                  pricing,
+                })).result,
+              ),
+            ).toBe(unavailable);
+          }
+          // A candidate that prices nothing states it, and is issued as before.
+          expect(labelOf((yield* issue(retailClaim, { marketContextRef: marked, pricing: 'NOT_NEEDED' })).result)).toBe(
+            'PURCHASE_CONTEXT_ISSUED',
+          );
+          // A validated reference does not need the statement.
+          expect(
+            labelOf(
+              (yield* issue(retailClaim, { marketContextRef: yield* sealed(marketFacts()), pricing: 'NOT_NEEDED' }))
+                .result,
+            ),
+          ).toBe('PURCHASE_CONTEXT_ISSUED');
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
 );

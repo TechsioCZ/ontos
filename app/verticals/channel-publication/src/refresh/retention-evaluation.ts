@@ -24,45 +24,44 @@ import { recordControllerOf } from './record-controller.ts';
 const NO_NOTES = { ineligible: [], missing: [], withoutLastmod: [] } as const;
 
 /** The builders, with the retention evaluation added to every report and required of every output. */
-export const RetentionEvaluatedBuildersLive = Layer.effect(
-  OutputBuilders,
-  Effect.gen(function* retentionEvaluatedBuilders() {
-    const builders = yield* OutputBuilders;
-    const rules = yield* RetentionRulesPort;
+export const makeRetentionEvaluatedBuilders = Effect.gen(function* retentionEvaluatedBuilders() {
+  const builders = yield* OutputBuilders;
+  const rules = yield* RetentionRulesPort;
 
-    const rulesOf = Effect.fn('Refresh.retentionRules')(function* rulesOf({ context, tenantId }: BuildRequest) {
-      const controller = Predicate.isTagged(context, 'FeedContext')
-        ? Option.some(context.commercial.sellingLegalEntityId)
-        : yield* recordControllerOf(tenantId);
-      return Option.isNone(controller)
-        ? { _tag: 'ControllerNotDetermined' as const }
-        : yield* rules.statuses(controller.value, RECORD_CATEGORIES.map(contentScopeOfCategory));
-    });
+  const rulesOf = Effect.fn('Refresh.retentionRules')(function* rulesOf({ context, tenantId }: BuildRequest) {
+    const controller = Predicate.isTagged(context, 'FeedContext')
+      ? Option.some(context.commercial.sellingLegalEntityId)
+      : yield* recordControllerOf(tenantId);
+    return Option.isNone(controller)
+      ? { _tag: 'ControllerNotDetermined' as const }
+      : yield* rules.statuses(controller.value, RECORD_CATEGORIES.map(contentScopeOfCategory));
+  });
 
-    return {
-      build: Effect.fn('Refresh.buildWithRetention')(function* buildWithRetention(request: BuildRequest) {
-        const outcome: BuildOutcome = yield* builders.build(request);
-        const built = Predicate.isTagged(outcome, 'Built');
-        if (!built && outcome.report === undefined) {
-          return outcome;
-        }
-        const retention = assessRetention(yield* rulesOf(request));
-        const report = { ...(outcome.report ?? NO_NOTES), retention };
-        const unruled = unruledPersonalCategories(retention);
-        if (!built || unruled.length === 0) {
-          return { ...outcome, report };
-        }
-        const stopped: NotBuilt = {
-          _tag: 'NotBuilt',
-          code: RETENTION_GATE_CODE,
-          detail: notBuiltDetail(`No approved Retention Rule covers these records: ${unruled.join(', ')}`),
-          evidence: [],
-          reason: 'MANDATORY_FACT_UNVERIFIABLE',
-          report,
-        };
-        // The items are kept, so staging still sees a published item this build confirms gone and stops issuing it.
-        return outcome.items === undefined ? stopped : { ...stopped, items: outcome.items };
-      }),
-    };
-  }),
-);
+  return {
+    build: Effect.fn('Refresh.buildWithRetention')(function* buildWithRetention(request: BuildRequest) {
+      const outcome: BuildOutcome = yield* builders.build(request);
+      const built = Predicate.isTagged(outcome, 'Built');
+      if (!built && outcome.report === undefined) {
+        return outcome;
+      }
+      const retention = assessRetention(yield* rulesOf(request));
+      const report = { ...(outcome.report ?? NO_NOTES), retention };
+      const unruled = unruledPersonalCategories(retention);
+      if (!built || unruled.length === 0) {
+        return { ...outcome, report };
+      }
+      const stopped: NotBuilt = {
+        _tag: 'NotBuilt',
+        code: RETENTION_GATE_CODE,
+        detail: notBuiltDetail(`No approved Retention Rule covers these records: ${unruled.join(', ')}`),
+        evidence: [],
+        reason: 'MANDATORY_FACT_UNVERIFIABLE',
+        report,
+      };
+      // The items are kept, so staging still sees a published item this build confirms gone and stops issuing it.
+      return outcome.items === undefined ? stopped : { ...stopped, items: outcome.items };
+    }),
+  };
+});
+
+export const RetentionEvaluatedBuildersLive = Layer.effect(OutputBuilders, makeRetentionEvaluatedBuilders);

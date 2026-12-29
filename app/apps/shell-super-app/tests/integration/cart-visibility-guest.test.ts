@@ -71,7 +71,7 @@ const composed = {
 };
 
 const appRoot = new URL('../../../../', import.meta.url).pathname;
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
+
 const GUEST_REF_PREFIX = 'ccc:guest-session:';
 const IDENTIFIER = /[0-9a-f]{8}-[0-9a-f-]{27}/gu;
 const SEVEN_DAYS = 7 * 86_400;
@@ -541,19 +541,19 @@ const guestVisibility = withAccessAdminCase((accessCase: AccessAdminCase) =>
         JSON.stringify({ defects: context.defects, observed: context.observed, problems }, undefined, 2),
       );
       expect(problems, 'every section of the proof held').toEqual([]);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'the composed Cart visibility proofs, Guest',
-  (suite) => {
-    describe('Guest', () => {
-      suite.effect(
-        'discloses by the read and prepare matrix, replays safely, restores by continuity, maps the idempotency refusals and logs nothing protected',
-        () => guestVisibility,
-        1_800_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('the composed Cart visibility proofs, Guest', (suite) => {
+  describe('Guest', () => {
+    suite.effect(
+      'discloses by the read and prepare matrix, replays safely, restores by continuity, maps the idempotency refusals and logs nothing protected',
+      () => guestVisibility,
+      1_800_000,
+    );
+  });
+});

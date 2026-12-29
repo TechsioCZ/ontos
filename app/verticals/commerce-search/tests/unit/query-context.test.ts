@@ -30,7 +30,8 @@ import type { EffectPgQueryEffectHKT } from 'drizzle-orm/effect-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PreparedQueryConfig } from 'drizzle-orm/pg-core';
 import { PgEffectPreparedQuery, PgEffectSession } from 'drizzle-orm/pg-core/effect';
-import { ConfigProvider, DateTime, Effect, Layer, Logger, Option, Ref, Result, Schema } from 'effect';
+import { Context, ConfigProvider, DateTime, Effect, Layer, Logger, Option, Ref, Result, Schema } from 'effect';
+import type { Scope } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import {
@@ -206,7 +207,7 @@ const runRequest = (
   );
 
 const captureDiagnostics = (messages: string[]) =>
-  Logger.layer([
+  new Set([
     Logger.make(({ message }) => {
       messages.push(...(Array.isArray(message) ? message : [message]).filter(Schema.is(Schema.String)));
     }),
@@ -238,7 +239,14 @@ const rule = (id: string) => ({
 const empty = { layers: [], schemaVersion: 1 } as const;
 const brandEnabled = (config: Effect.Success<ReturnType<typeof readEffectiveConfiguration>>) =>
   config.options.fields.find(({ key }) => key.kind === 'BRAND_NAME')?.enabled;
-const configurationLayers = Layer.merge(CommerceSearchCapabilitiesLive, EffectiveConfigurationCacheLive);
+const withCapabilities = Effect.provideServiceEffect(
+  CommerceSearchCapabilities,
+  Layer.build(CommerceSearchCapabilitiesLive).pipe(Effect.map(Context.get(CommerceSearchCapabilities))),
+);
+const withEmptyCache = Effect.provideServiceEffect(
+  EffectiveConfigurationCache,
+  Ref.make<ReadonlyMap<string, EffectiveSearchConfiguration>>(new Map()),
+);
 
 /** A Drizzle database whose session records every statement and answers no rows. */
 const recordingDatabase = Effect.fnUntraced(function* recordingDatabase(
@@ -285,7 +293,7 @@ describe('guest discovery context', () => {
             code: 'core_search_projection_unavailable',
             reason: 'private detail',
           }),
-        ).pipe(Effect.flip, Effect.provide(captureDiagnostics(messages)));
+        ).pipe(Effect.flip, Effect.provideService(Logger.CurrentLoggers, captureDiagnostics(messages)));
         expectRetryableUnavailable(failure);
         expect(messages).toEqual([diagnostic(stage)]);
         expect(JSON.stringify(failure)).not.toContain('private detail');
@@ -373,7 +381,7 @@ describe('guest discovery context', () => {
       const messages: string[] = [];
       const failure = yield* runRequest(' ', undefined, context).pipe(
         Effect.flip,
-        Effect.provide(captureDiagnostics(messages)),
+        Effect.provideService(Logger.CurrentLoggers, captureDiagnostics(messages)),
       );
       expectRetryableUnavailable(failure);
       expect(messages).toEqual([diagnostic('GuestScopeMismatch')]);
@@ -399,7 +407,7 @@ describe('guest discovery context', () => {
             const messages: string[] = [];
             const failure = yield* runRequest(' ', undefined, context).pipe(
               Effect.flip,
-              Effect.provide(captureDiagnostics(messages)),
+              Effect.provideService(Logger.CurrentLoggers, captureDiagnostics(messages)),
             );
             expectRetryableUnavailable(failure);
             expect(messages).toEqual([diagnostic('GuestScopeMismatch')]);
@@ -430,7 +438,7 @@ describe('guest discovery context', () => {
       const messages: string[] = [];
       const failure = yield* runRequest(' ', undefined, mismatched.context, 'another-market').pipe(
         Effect.flip,
-        Effect.provide(captureDiagnostics(messages)),
+        Effect.provideService(Logger.CurrentLoggers, captureDiagnostics(messages)),
       );
       expectRetryableUnavailable(failure);
       expect(messages).toEqual([diagnostic('GuestScopeMismatch')]);
@@ -479,7 +487,7 @@ describe('guest discovery context', () => {
       const messages: string[] = [];
       const failure = yield* runRequest(' ', undefined, atBoundary.context).pipe(
         Effect.flip,
-        Effect.provide(captureDiagnostics(messages)),
+        Effect.provideService(Logger.CurrentLoggers, captureDiagnostics(messages)),
       );
       expectRetryableUnavailable(failure);
       expect(messages).toEqual([diagnostic('GuestNotCurrent')]);
@@ -494,7 +502,7 @@ describe('guest discovery context', () => {
       const messages: string[] = [];
       const failure = yield* establishDiscoveryContext('cs', context).pipe(
         Effect.flip,
-        Effect.provide(captureDiagnostics(messages)),
+        Effect.provideService(Logger.CurrentLoggers, captureDiagnostics(messages)),
       );
       expectRetryableUnavailable(failure);
       expect(messages).toEqual([diagnostic('GuestUnavailable')]);
@@ -753,7 +761,7 @@ describe('guest discovery context', () => {
           pageChoice: Option.none(),
           profile,
           profileFingerprint: coreSearchStructuredProfileFingerprint(profile),
-          unitId: Schema.decodeUnknownSync(GroupUnitIdSchema)('7c000000-0000-4000-8000-000000000001'),
+          unitId: yield* Schema.decodeUnknownEffect(GroupUnitIdSchema)('7c000000-0000-4000-8000-000000000001'),
         },
       };
       const decoded = decodeServingEntry(
@@ -810,7 +818,7 @@ describe('guest discovery context', () => {
             const messages: string[] = [];
             const failure = yield* establishDiscoveryContext('cs', context).pipe(
               Effect.flip,
-              Effect.provide(captureDiagnostics(messages)),
+              Effect.provideService(Logger.CurrentLoggers, captureDiagnostics(messages)),
             );
             expectRetryableUnavailable(failure);
             expect(messages).toEqual([diagnostic(stage)]);
@@ -948,7 +956,7 @@ describe('guest discovery context', () => {
       const now = yield* testNow;
       const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now))));
       const discovery = yield* establishDiscoveryContext('cs', context);
-      const merchandising = Schema.decodeUnknownSync(MerchandisingSectionSchema)({
+      const merchandising = yield* Schema.decodeUnknownEffect(MerchandisingSectionSchema)({
         layers: [
           { kind: 'TENANT', rules: [rule('tenant')] },
           { kind: 'STOREFRONT', rules: [rule('only-a')], storefrontAppId: 'shop-a' },
@@ -969,7 +977,7 @@ describe('guest discovery context', () => {
         scope,
       );
       expect(config.merchandising.rules.map(({ id }) => id).toSorted()).toEqual(['only-b', 'tenant']);
-    }).pipe(Effect.provide(configurationLayers)),
+    }).pipe(withCapabilities, withEmptyCache),
   );
 
   it.effect('caches successful resolution by tenant generation, storefront, locale and capabilities revision', () =>
@@ -978,7 +986,7 @@ describe('guest discovery context', () => {
       const { context } = fixture(now, () => Effect.succeed(Option.some(readyEntry(now))));
       const discovery = yield* establishDiscoveryContext('cs', context);
       const capabilities = yield* CommerceSearchCapabilities;
-      const options = Schema.decodeUnknownSync(OptionsSectionSchema, { onExcessProperty: 'error' })({
+      const options = yield* Schema.decodeUnknownEffect(OptionsSectionSchema, { onExcessProperty: 'error' })({
         layers: [
           { kind: 'STOREFRONT_LOCALE', languageTag: 'cs', options: { wordPrefixEnabled: false }, storefrontAppId },
         ],
@@ -1028,7 +1036,7 @@ describe('guest discovery context', () => {
       expect(yield* read(nextDiscovery)).toBe(next);
       expectRetryableUnavailable(yield* Effect.flip(read()));
       expect(sectionLoads).toBe(5);
-    }).pipe(Effect.provide(configurationLayers)),
+    }).pipe(withCapabilities, withEmptyCache),
   );
 
   it.effect('answers the next query under an activation that retires a synonym or switches a field off', () =>
@@ -1062,17 +1070,19 @@ describe('guest discovery context', () => {
         loadRetirements: () => Effect.sync(() => (generation === 2 ? [{ ruleId: television.ruleId }] : [])),
         loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
         loadSections: () =>
-          Effect.sync(() => ({
-            lexicon: Schema.decodeUnknownSync(LexiconSectionSchema)({
-              layers: sections[generation].lexicon,
-              schemaVersion: 1,
-            }),
-            merchandising: empty,
-            options: Schema.decodeUnknownSync(OptionsSectionSchema)({
-              layers: sections[generation].options,
-              schemaVersion: 1,
-            }),
-          })),
+          Effect.gen(function* loadSections() {
+            return {
+              lexicon: yield* Schema.decodeUnknownEffect(LexiconSectionSchema)({
+                layers: sections[generation].lexicon,
+                schemaVersion: 1,
+              }).pipe(Effect.orDie),
+              merchandising: empty,
+              options: yield* Schema.decodeUnknownEffect(OptionsSectionSchema)({
+                layers: sections[generation].options,
+                schemaVersion: 1,
+              }).pipe(Effect.orDie),
+            };
+          }),
       };
       const before = yield* readEffectiveConfiguration(discovery, repository, scope);
       expect(before.lexicon.map(({ ruleId }) => ruleId)).toEqual([television.ruleId]);
@@ -1090,7 +1100,7 @@ describe('guest discovery context', () => {
       expect(after.generation).toBe(2);
       expect(after.lexicon).toEqual([]);
       expect(brandEnabled(after)).toBe(false);
-    }).pipe(Effect.provide(configurationLayers)),
+    }).pipe(withCapabilities, withEmptyCache),
   );
 
   it.effect('reloads the policy after a material variant or price policy activation instead of the cached one', () => {
@@ -1118,12 +1128,12 @@ describe('guest discovery context', () => {
             loadRetirements: () => Effect.succeed([]),
             loadRevision: () => Effect.succeed({ businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION }),
             loadSections: () =>
-              Effect.sync(() => {
+              Effect.gen(function* loadSections() {
                 sectionLoads += 1;
                 return {
                   lexicon: empty,
                   merchandising: empty,
-                  options: Schema.decodeUnknownSync(OptionsSectionSchema)({
+                  options: yield* Schema.decodeUnknownEffect(OptionsSectionSchema)({
                     layers: [
                       {
                         kind: 'TENANT',
@@ -1134,7 +1144,7 @@ describe('guest discovery context', () => {
                       },
                     ],
                     schemaVersion: 1,
-                  }),
+                  }).pipe(Effect.orDie),
                 };
               }),
           };
@@ -1157,7 +1167,7 @@ describe('guest discovery context', () => {
           expect(after.options.priceAvailabilityPolicy).toBe(expected.priceAvailabilityPolicy);
           expect(after.options.variantPolicy).toBe(expected.variantPolicy);
           expect(sectionLoads).toBe(2);
-        }).pipe(Effect.provide(configurationLayers)),
+        }).pipe(withCapabilities, withEmptyCache),
       { concurrency: 1, discard: true },
     );
   });
@@ -1208,7 +1218,7 @@ describe('guest discovery context', () => {
       expect(active.options.wordPrefixEnabled).toBe(true);
       expect(namedActive).toEqual(active);
       expect((yield* named(proposedId)).options.wordPrefixEnabled).toBe(false);
-    }).pipe(Effect.provide(configurationLayers)),
+    }).pipe(withCapabilities, withEmptyCache),
   );
 
   it.effect('selects historical defaults by the active revision pin, and before activation by the head pin', () =>
@@ -1240,12 +1250,7 @@ describe('guest discovery context', () => {
             loadSections: () => Effect.succeed({ lexicon: empty, merchandising: empty, options: empty }),
           };
           return yield* readEffectiveConfiguration(discovery, repository, scope, defaults);
-        }).pipe(
-          Effect.provideServiceEffect(
-            EffectiveConfigurationCache,
-            Ref.make<ReadonlyMap<string, EffectiveSearchConfiguration>>(new Map()),
-          ),
-        );
+        }).pipe(withEmptyCache);
       const historical = yield* read(1, BUSINESS_DEFAULTS_VERSION, currentVersion);
       expect(historical.options.wordPrefixEnabled).toBe(true);
       expect(historical.businessDefaultsVersion).toBe(BUSINESS_DEFAULTS_VERSION);
@@ -1267,7 +1272,7 @@ describe('guest discovery context', () => {
       expect(fresh.businessDefaultsVersion).toBe(currentVersion);
       expectRetryableUnavailable(yield* Effect.flip(read(2, 'unsupported-defaults', BUSINESS_DEFAULTS_VERSION)));
       expectRetryableUnavailable(yield* Effect.flip(read(0, BUSINESS_DEFAULTS_VERSION, 'unsupported-defaults')));
-    }).pipe(Effect.provide(configurationLayers)),
+    }).pipe(withCapabilities, withEmptyCache),
   );
 
   it.effect('applies the current serving safety invariant to an old defaults pin too', () =>
@@ -1301,7 +1306,7 @@ describe('guest discovery context', () => {
       const safe = yield* readWith(discoveryDefaultsV1);
       expect(safe.businessDefaultsVersion).toBe(BUSINESS_DEFAULTS_VERSION);
       expect(safe.options.semanticEnabled).toBe(false);
-    }).pipe(Effect.provide(configurationLayers)),
+    }).pipe(withCapabilities, withEmptyCache),
   );
 });
 
@@ -1322,53 +1327,61 @@ describe('guest configuration preview admission', () => {
   });
   /** The verified staff caller who asks for a preview; it is never admitted as the Guest. */
   const staffScope = relayed({ ...subjectFields, authMethod: 'session', principalId: edgePrincipalId });
-  const previewRun = (now: DateTime.Utc, authorizedScope: OperationalScope) =>
-    Effect.gen(function* runPreview() {
-      const standIn = makeExecutionStandIn(discoveryQueryCalls('commerce.search.api.storefront-product-search'), {
-        answers: { guest: () => Effect.succeed({ _tag: 'Ok', value: { context: guestAt(now), outcome: 'ADMITTED' } }) },
-        operationAt: now,
-        services: () => ({
-          configuration: unexpectedConfiguration,
-          directory: { lookup: unexpectedLookup },
-          readPreviewProfile: () => Effect.die('Blank preview must not read a slice profile'),
+  const runPreview = Effect.fnUntraced(function* runPreview(now: DateTime.Utc, authorizedScope: OperationalScope) {
+    const standIn = makeExecutionStandIn(discoveryQueryCalls('commerce.search.api.storefront-product-search'), {
+      answers: {
+        guest: () => Effect.succeed({ _tag: 'Ok', value: { context: guestAt(now), outcome: 'ADMITTED' } }),
+      },
+      operationAt: now,
+      services: () => ({
+        configuration: unexpectedConfiguration,
+        directory: { lookup: unexpectedLookup },
+        readPreviewProfile: () => Effect.die('Blank preview must not read a slice profile'),
+      }),
+    });
+    const intent = yield* decodeFullSearch({ languageTag: 'cs', query: ' ' });
+    const request = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
+      executionNonce: '33333333-3333-4333-8333-333333333333',
+      intent,
+      revisionId: principalId,
+      storefrontAppId,
+    });
+    const receipt = yield* issuePreviewAuthorization(request, staffScope, false);
+    const outcome = yield* runGuestPreview(request, receipt, { ...standIn, scope: authorizedScope }).pipe(
+      Effect.provideContext(yield* Layer.build(Layer.merge(previewLayer, EffectiveConfigurationCacheLive))),
+      Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore([])),
+      Effect.provideService(
+        DiscoveryReadStores,
+        DiscoveryReadStores.of({
+          forLane: () =>
+            Effect.succeed(
+              CoreSearchStructuredStore.of({
+                queryPage: unexpectedCore,
+                readFacetDictionary: unexpectedCore,
+                retireGenerations: unexpectedCore,
+              }),
+            ),
         }),
-      });
-      const intent = yield* decodeFullSearch({ languageTag: 'cs', query: ' ' });
-      const request = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)({
-        executionNonce: '33333333-3333-4333-8333-333333333333',
-        intent,
-        revisionId: principalId,
-        storefrontAppId,
-      });
-      const receipt = yield* issuePreviewAuthorization(request, staffScope, false);
-      const outcome = yield* runGuestPreview(request, receipt, { ...standIn, scope: authorizedScope }).pipe(
-        Effect.provide([previewLayer, EffectiveConfigurationCacheLive]),
-        Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore([])),
-        Effect.provideService(
-          DiscoveryReadStores,
-          DiscoveryReadStores.of({
-            forLane: () =>
-              Effect.succeed(
-                CoreSearchStructuredStore.of({
-                  queryPage: unexpectedCore,
-                  readFacetDictionary: unexpectedCore,
-                  retireGenerations: unexpectedCore,
-                }),
-              ),
-          }),
-        ),
-        Effect.result,
-      );
-      return { outcome, steps: standIn.steps };
-    }).pipe(
-      Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
-      Effect.provide([NodeCrypto.layer, previewKeysLayer]),
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromEnvRecord({
-            COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([{ id: 'test', key: 'A'.repeat(43) }]),
-          }),
-        ),
+      ),
+      Effect.result,
+    );
+    return { outcome, steps: standIn.steps };
+  });
+  const previewRun = (now: DateTime.Utc, authorizedScope: OperationalScope) =>
+    Effect.scopedWith(
+      Effect.fnUntraced(function* withPreviewKeys(keyScope: Scope.Scope) {
+        const previewServices = yield* Layer.buildWithScope(Layer.merge(NodeCrypto.layer, previewKeysLayer), keyScope);
+        return yield* runPreview(now, authorizedScope).pipe(
+          Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
+          Effect.provideContext(previewServices),
+        );
+      }),
+    ).pipe(
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromEnvRecord({
+          COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([{ id: 'test', key: 'A'.repeat(43) }]),
+        }),
       ),
     );
 

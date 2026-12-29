@@ -47,7 +47,7 @@ const authenticate = Effect.fn('DelegationAuthenticationTest.authenticate')(func
     compiler: PgClient.makeCompiler(),
     driver: 'controlled-auth-unit',
     spanAttributes: [],
-  }).pipe(Effect.provide(Reactivity.layer));
+  }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
   const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(
     Effect.provideService(PgClient.PgClient, controlledPgClient(sql)),
   );

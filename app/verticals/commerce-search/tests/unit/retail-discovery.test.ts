@@ -1,5 +1,4 @@
 import { SignedInDiscoveryDisclosureResponseSchema } from '@app/assortment-contracts/discovery-disclosure';
-import { verifyGuestDiscoveryCoverageOperation } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { formatDiscoveryClassificationBasis } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
@@ -383,6 +382,35 @@ const fixture = Effect.fnUntraced(function* fixture({ contentPages = [guide], pa
     validFrom: DateTime.toDateUtc(DateTime.subtract(now, { seconds: 1 })),
     validUntil: DateTime.toDateUtc(DateTime.add(now, { minutes: 1 })),
   };
+  const until = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+  const tuple = { channel: 'B2C', languageTag, marketId, sellingLegalEntityId: legalEntityId, storefrontAppId };
+  const guestContext = yield* Schema.decodeUnknownEffect(GuestStorefrontDiscoveryContextSchema)({
+    ...tuple,
+    evaluatedAt: DateTime.formatIso(now),
+    guestEvidence: {
+      evidenceRef: ref(guestDiscoveryOwner, guestDiscoveryEvidenceType, lane.sliceBasisKey),
+      ownerModuleId: guestDiscoveryOwner,
+    },
+    materialBasis: {
+      basisKey: lane.sliceBasisKey,
+      interval: { validUntil: until },
+      revisions: {
+        marketAssociationId: laneId,
+        marketAssociationRevision: 1,
+        marketDefinitionRevisionId: laneId,
+        registryOwnerRevision: '1',
+      },
+      storefrontApplicationId,
+      tuple: { ...tuple, tenantId },
+    },
+    nextApplicabilityBoundary: until,
+    subject: { kind: 'GUEST', subjectRef: lane.sliceBasisKey },
+    tenantId,
+  });
+  const guestBasis = guestContext.materialBasis;
+  if (guestBasis === undefined) {
+    return yield* Effect.die('Missing Guest fixture material basis');
+  }
   const entry = Option.some({
     configurationGeneration,
     groupUnits: pointers,
@@ -420,6 +448,9 @@ const fixture = Effect.fnUntraced(function* fixture({ contentPages = [guide], pa
   const initialMemo = yield* Ref.get(memo);
   const stores = DiscoveryReadStores.of({
     forLane: () => Effect.succeed(withCategoryPages(structuredStore, () => [categoryIndexHit(publicCategoryHit)])),
+  });
+  const deniedAdmission = yield* Schema.decodeUnknownEffect(signedInStorefrontDiscoveryContextOperation.response)({
+    outcome: 'DENIED',
   });
   // No signed-in request reads or fills the anonymous memo of the storefront fast path.
   const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -510,11 +541,7 @@ const fixture = Effect.fnUntraced(function* fixture({ contentPages = [guide], pa
           const at = yield* DateTime.now;
           return {
             _tag: 'Ok',
-            value: Schema.decodeUnknownSync(verifyGuestDiscoveryCoverageOperation.response)({
-              status: 'CURRENT',
-              validFrom: DateTime.formatIso(at),
-              validUntil: DateTime.formatIso(DateTime.add(at, { minutes: 1 })),
-            }),
+            value: { status: 'CURRENT', validFrom: at, validUntil: DateTime.add(at, { minutes: 1 }) },
           } as const;
         }),
       disclosure: (request) =>
@@ -543,31 +570,13 @@ const fixture = Effect.fnUntraced(function* fixture({ contentPages = [guide], pa
         Effect.gen(function* admitGuest() {
           expect(request).toEqual({ channel: 'B2C', languageTag, storefrontAppId, tenantId });
           const at = yield* DateTime.now;
-          const until = DateTime.formatIso(DateTime.add(at, { minutes: 1 }));
-          const tuple = { channel: 'B2C', languageTag, marketId, sellingLegalEntityId: legalEntityId, storefrontAppId };
-          const context = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema)({
-            ...tuple,
-            evaluatedAt: DateTime.formatIso(at),
-            guestEvidence: {
-              evidenceRef: ref(guestDiscoveryOwner, guestDiscoveryEvidenceType, lane.sliceBasisKey),
-              ownerModuleId: guestDiscoveryOwner,
-            },
-            materialBasis: {
-              basisKey: lane.sliceBasisKey,
-              interval: { validUntil: until },
-              revisions: {
-                marketAssociationId: laneId,
-                marketAssociationRevision: 1,
-                marketDefinitionRevisionId: laneId,
-                registryOwnerRevision: '1',
-              },
-              storefrontApplicationId,
-              tuple: { ...tuple, tenantId },
-            },
-            nextApplicabilityBoundary: until,
-            subject: { kind: 'GUEST', subjectRef: lane.sliceBasisKey },
-            tenantId,
-          });
+          const validUntil = DateTime.add(at, { minutes: 1 });
+          const context = {
+            ...guestContext,
+            evaluatedAt: at,
+            materialBasis: { ...guestBasis, interval: { validUntil } },
+            nextApplicabilityBoundary: validUntil,
+          };
           return { _tag: 'Ok', value: { context, outcome: 'ADMITTED' } } as const;
         }),
       signedIn: (request) =>
@@ -587,9 +596,7 @@ const fixture = Effect.fnUntraced(function* fixture({ contentPages = [guide], pa
           }
           return {
             _tag: 'Ok',
-            value: Schema.decodeUnknownSync(signedInStorefrontDiscoveryContextOperation.response)({
-              outcome: 'DENIED',
-            }),
+            value: deniedAdmission,
           } as const;
         }),
     };

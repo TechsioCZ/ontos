@@ -1,3 +1,5 @@
+import { NodeCrypto } from '@effect/platform-node';
+import { Digest } from 'effect/crypto';
 import { PgClient } from '@effect/sql-pg';
 import { createActionCollector } from '@app/core-runtime/testing/actions';
 import { DateTime, Effect, Layer, Schema } from 'effect';
@@ -27,6 +29,8 @@ import type { SeededTarget } from './schema-world.fixture.ts';
  */
 
 type TransactionFailure = Effect.Error<ReturnType<typeof inTenantTransaction<never, never, never>>>;
+
+export const refreshCrypto = Layer.merge(Digest.layerWebCrypto, NodeCrypto.layer);
 
 export const SCHEDULER_PRINCIPAL = '00000000-0000-4000-8000-0000000000d7';
 const S = '"channel_publication"';
@@ -106,6 +110,15 @@ export const runWorker = <Failure>(
   options: WorkerRunOptions = {},
 ) =>
   Effect.gen(function* run() {
+    const inputs = yield* Layer.build(
+      Layer.mergeAll(
+        options.owners ?? confirmingOwners,
+        databaseOf(world),
+        systemActionsOf(world, options.actions),
+        builders,
+        options.restoreHold ?? noRestoreHold,
+      ),
+    );
     const phase: TenantPhase<TransactionFailure, ChannelPublicationDatabase> = (operation) =>
       inTenantTransaction(target.tenantId, operation);
     return yield* runBuild(
@@ -116,18 +129,8 @@ export const runWorker = <Failure>(
         tenantId: target.tenantId,
       },
       phase,
-    );
-  }).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        options.owners ?? confirmingOwners,
-        databaseOf(world),
-        systemActionsOf(world, options.actions),
-        builders,
-        options.restoreHold ?? noRestoreHold,
-      ),
-    ),
-  );
+    ).pipe(Effect.provideContext(inputs));
+  }).pipe(Effect.scoped);
 
 /** One build of the target as its worker runs it, with the given builder answer. */
 export const buildRun = (

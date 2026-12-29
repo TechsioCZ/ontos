@@ -61,7 +61,7 @@ it.effect('rejects a seller outside the admitted company or a different operatio
     const otherFact = yield* decodeSymmySellerVatDeclarationSource({ ...source, sellingLegalEntityId: otherSeller });
     const wrongSeller = yield* Effect.flip(mapSymmySellerVatDeclaration(route, start, otherFact));
     expect(wrongSeller).toMatchObject({ reason: 'seller_scope_mismatch' });
-    const wrongVersion = Schema.decodeUnknownSync(SymmyRouteContextSchema)({
+    const wrongVersion = yield* Schema.decodeUnknownEffect(SymmyRouteContextSchema)({
       ...route,
       allowedOwnerOperations: [{ ...route.allowedOwnerOperations[0], schemaVersion: '2' }],
     });

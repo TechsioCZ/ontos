@@ -128,45 +128,49 @@ const resolverWith = (execute: CounterpartyReadExecutor) =>
   );
 
 it.effect('accepts one exact Current CUSTOMER role and preserves immutable Party evidence', () =>
-  Effect.gen(function* exactCurrentCustomerRole() {
-    yield* TestClock.setTime(Date.parse(now));
-    let observed:
-      | {
-          readonly correlation: string;
-          readonly request: Parameters<CounterpartyReadExecutor>[0];
-        }
-      | undefined;
-    const execute = ((request, correlation) => {
-      observed = { correlation, request };
-      return Effect.succeed(response);
-    }) satisfies CounterpartyReadExecutor;
+  Effect.flatMap(
+    Layer.build(profileCounterpartyRoleEligibilityResolverFactoryLive.pipe(Layer.provide(nodeCryptoLayer))),
+    (cryptoServices) =>
+      Effect.gen(function* exactCurrentCustomerRole() {
+        yield* TestClock.setTime(Date.parse(now));
+        let observed:
+          | {
+              readonly correlation: string;
+              readonly request: Parameters<CounterpartyReadExecutor>[0];
+            }
+          | undefined;
+        const execute = ((request, correlation) => {
+          observed = { correlation, request };
+          return Effect.succeed(response);
+        }) satisfies CounterpartyReadExecutor;
 
-    const factory = yield* ProfileCounterpartyRoleEligibilityResolverFactory;
-    const result = yield* factory.make(
-      { ...serverScope, requestCorrelation: 'profile-create:invocation-1' },
-      execute,
-    )({ counterpartyResourceId, tenantId });
+        const factory = yield* ProfileCounterpartyRoleEligibilityResolverFactory;
+        const result = yield* factory.make(
+          { ...serverScope, requestCorrelation: 'profile-create:invocation-1' },
+          execute,
+        )({ counterpartyResourceId, tenantId });
 
-    expect(observed).toEqual({
-      correlation: 'profile-create:invocation-1',
-      request: {
-        counterpartyRef: {
-          moduleId: 'party.registry',
-          resourceId: counterpartyResourceId,
-          resourceType: 'party.registry.counterparty',
-          tenantId,
-        },
-      },
-    });
-    expect(result).toEqual({
-      managedLegalEntityId: legalEntityId,
-      observedAt: now,
-      outcome: 'ELIGIBLE',
-      roleResourceId,
-      roleResourceRevision: recordedAt,
-      validUntil: '2026-09-09T10:00:30.000Z',
-    });
-  }).pipe(Effect.provide(profileCounterpartyRoleEligibilityResolverFactoryLive.pipe(Layer.provide(nodeCryptoLayer)))),
+        expect(observed).toEqual({
+          correlation: 'profile-create:invocation-1',
+          request: {
+            counterpartyRef: {
+              moduleId: 'party.registry',
+              resourceId: counterpartyResourceId,
+              resourceType: 'party.registry.counterparty',
+              tenantId,
+            },
+          },
+        });
+        expect(result).toEqual({
+          managedLegalEntityId: legalEntityId,
+          observedAt: now,
+          outcome: 'ELIGIBLE',
+          roleResourceId,
+          roleResourceRevision: recordedAt,
+          validUntil: '2026-09-09T10:00:30.000Z',
+        });
+      }).pipe(Effect.provideContext(cryptoServices)),
+  ),
 );
 
 it.effect('fails closed when Party Registry returns another managed Legal Entity', () =>
@@ -274,7 +278,7 @@ it.effect('rejects a non-canonical owner evidence version', () =>
 
 it.effect('maps governed Party Registry failures to the typed persistence dependency error', () =>
   Effect.gen(function* unavailableOwner() {
-    const unavailable = Schema.decodeUnknownSync(CounterpartyReadUnavailableProblemSchema)({
+    const unavailable = yield* Schema.decodeUnknownEffect(CounterpartyReadUnavailableProblemSchema)({
       _tag: 'CounterpartyReadUnavailableProblem',
       detail: 'Party Registry unavailable',
       retryable: true,

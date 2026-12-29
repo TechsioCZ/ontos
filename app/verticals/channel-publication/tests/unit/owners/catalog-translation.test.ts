@@ -74,8 +74,8 @@ const described = (facts: Partial<Extract<EncodedResponse, { readonly kind: 'des
 const catalog = (...answers: readonly CatalogPublicationSourceResponse[]) => {
   const asked: CatalogPublicationSourceRequest[] = [];
   const ask: CatalogSourceAsk = (request) =>
-    Effect.sync(() => {
-      asked.push(Schema.decodeUnknownSync(CatalogPublicationSourceRequestSchema)(request));
+    Effect.gen(function* recordRequest() {
+      asked.push(yield* Schema.decodeUnknownEffect(CatalogPublicationSourceRequestSchema)(request).pipe(Effect.orDie));
       return answers[Math.min(asked.length, answers.length) - 1] ?? bare('indeterminate');
     });
   return { ask, asked };
@@ -142,7 +142,10 @@ describe('Catalog translation: description (#1730)', () => {
       expectTagged(otherUnit, 'Absent', { reason: 'NOT_SELLABLE' });
       const otherSelection = yield* describeWith(
         catalog(described()).ask,
-        Schema.decodeUnknownSync(OfferSelectionSchema)({ ...offer, packageOptionRevisionId: packageRevisionId }),
+        yield* Schema.decodeUnknownEffect(OfferSelectionSchema)({
+          ...offer,
+          packageOptionRevisionId: packageRevisionId,
+        }),
       );
       expectTagged(otherSelection, 'Unverifiable', { reason: 'OWNER_CONFLICT' });
     }),
@@ -403,58 +406,61 @@ describe('Catalog translation: change coverage (#1722)', () => {
 const czechText = { description: 'Židle.', language: 'cs' };
 
 /** The descriptive facts of one offer over the translation, with a media owner that grants an image. */
-const feedFactsFor = (packagingLevel: 'PACKAGE' | 'VARIANT', text = czechText) =>
-  readDescriptiveFacts({ scope, selection }, cs, { descriptionRequired: false, imageRequired: false }).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        Layer.succeed(
-          CatalogOffersPort,
-          catalogOffersWith(
-            catalog(
-              described({
-                ...text,
-                gtin: { level: packagingLevel, value: '4006381333931' },
-                media: {
-                  representation: 'ILLUSTRATIVE_PRODUCT',
-                  resources: [{ moduleId: 'commerce.media', resourceId: id(7), resourceType: 'asset', tenantId }],
-                },
-              }),
-            ).ask,
-          ),
+const feedFactsFor = Effect.fnUntraced(function* feedFactsFor(packagingLevel: 'PACKAGE' | 'VARIANT', text = czechText) {
+  const inputs = yield* Layer.build(
+    Layer.mergeAll(
+      Layer.succeed(
+        CatalogOffersPort,
+        catalogOffersWith(
+          catalog(
+            described({
+              ...text,
+              gtin: { level: packagingLevel, value: '4006381333931' },
+              media: {
+                representation: 'ILLUSTRATIVE_PRODUCT',
+                resources: [{ moduleId: 'commerce.media', resourceId: id(7), resourceType: 'asset', tenantId }],
+              },
+            }),
+          ).ask,
         ),
-        Layer.succeed(OfferTextPort, {
-          approvedText: () =>
-            Effect.succeed({
-              _tag: 'Absent' as const,
-              evidence: {
-                contractVersion: '1',
-                observedAt: DateTime.makeUnsafe(state.observedAt),
-                owner: 'CONTENT' as const,
-                reference: 'test-text',
-              },
-              reason: 'NOT_FOUND' as const,
-            }),
-        }),
-        Layer.succeed(PublicMediaPort, {
-          publicImage: (request) =>
-            Effect.succeed({
-              _tag: 'Usable' as const,
-              evidence: {
-                contractVersion: '1',
-                observedAt: DateTime.makeUnsafe(state.observedAt),
-                owner: 'CATALOG' as const,
-                reference: 'test-image',
-              },
-              value: {
-                answeredFor: request,
-                fact: { url: PublicHttpsUrlSchema.make('https://cdn.example.cz/chair.jpg') },
-              },
-            }),
-        }),
-        Digest.layerWebCrypto,
       ),
+      Layer.succeed(OfferTextPort, {
+        approvedText: () =>
+          Effect.succeed({
+            _tag: 'Absent' as const,
+            evidence: {
+              contractVersion: '1',
+              observedAt: DateTime.makeUnsafe(state.observedAt),
+              owner: 'CONTENT' as const,
+              reference: 'test-text',
+            },
+            reason: 'NOT_FOUND' as const,
+          }),
+      }),
+      Layer.succeed(PublicMediaPort, {
+        publicImage: (request) =>
+          Effect.succeed({
+            _tag: 'Usable' as const,
+            evidence: {
+              contractVersion: '1',
+              observedAt: DateTime.makeUnsafe(state.observedAt),
+              owner: 'CATALOG' as const,
+              reference: 'test-image',
+            },
+            value: {
+              answeredFor: request,
+              fact: { url: PublicHttpsUrlSchema.make('https://cdn.example.cz/chair.jpg') },
+            },
+          }),
+      }),
+      Digest.layerWebCrypto,
     ),
   );
+  return yield* readDescriptiveFacts({ scope, selection }, cs, {
+    descriptionRequired: false,
+    imageRequired: false,
+  }).pipe(Effect.provideContext(inputs));
+});
 
 describe('Catalog facts as feed facts (#1730)', () => {
   it.effect('withholds a German Catalog description returned for a Czech request', () =>

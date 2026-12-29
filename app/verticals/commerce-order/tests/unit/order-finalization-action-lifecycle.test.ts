@@ -2,9 +2,8 @@ import { ApprovalOwnerGateway } from '../../src/services/approval-owner-gateway.
 import { OrderFinalSourceVerification } from '../../src/services/order-final-source-verification.service.ts';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
-import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
-import { Effect, Layer, Predicate, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Effect, Layer, Predicate, Schema, Unify } from 'effect';
+import { expect, it } from 'effect-rstest';
 import { CompleteOrderApprovalConsumptionPayloadSchema } from '../../shared/actions/complete-order-approval-consumption.ts';
 import { CompleteOrderPreparationPayloadSchema } from '../../shared/actions/complete-order-preparation.ts';
 import { RecordOrderProofSetPayloadSchema } from '../../shared/actions/record-order-proof-set.ts';
@@ -41,17 +40,10 @@ interface CompletionTransport {
   readonly correlationId: string;
   readonly idempotencyKey?: string;
 }
-interface Completion {
-  readonly label: string;
-  readonly run: (
-    harness: Harness,
-    transport: CompletionTransport,
-  ) => Effect.Effect<unknown, unknown, ApprovalOwnerGateway | CoreSearchStaffWriters | OrderFinalSourceVerification>;
-}
-const completions: readonly Completion[] = [
+const completions = [
   {
     label: 'preparation',
-    run: (harness, transport) =>
+    run: (harness: Harness, transport: CompletionTransport) =>
       Schema.decodeUnknownEffect(CompleteOrderPreparationPayloadSchema)({
         intentRef: ref('finalization-intent'),
         originatorActionInvocationId,
@@ -63,7 +55,7 @@ const completions: readonly Completion[] = [
   },
   {
     label: 'proof set',
-    run: (harness, transport) =>
+    run: (harness: Harness, transport: CompletionTransport) =>
       Schema.decodeUnknownEffect(RecordOrderProofSetPayloadSchema)({
         intentRef: ref('proof-request'),
         originatorActionInvocationId,
@@ -76,7 +68,7 @@ const completions: readonly Completion[] = [
   },
   {
     label: 'consumption',
-    run: (harness, transport) =>
+    run: (harness: Harness, transport: CompletionTransport) =>
       Schema.decodeUnknownEffect(CompleteOrderApprovalConsumptionPayloadSchema)({
         intentRef: ref('order'),
         originatorActionInvocationId,
@@ -95,49 +87,57 @@ const completions: readonly Completion[] = [
 
 // The public Core harness executes the actual owner registration and handler gates.
 // It supplies no owner data, foreign proof, SQL result, or genuine issuance claim.
-describe('Order restricted stage completions', () => {
+it.layer(unreachableOwnerServices)('Order restricted stage completions', (suite) => {
   for (const completion of completions) {
-    it.effect(`denies a buyer without executor permission before ${completion.label} owner work`, () =>
+    suite.effect(`denies a buyer without executor permission before ${completion.label} owner work`, () =>
       Effect.gen(function* denyWithoutExecutorPermission() {
         const harness = yield* makeActionTestHarness({
           access: 'denied',
           ownerRegistration: commerceOrderRegistration,
         });
-        const failure = yield* completion
-          .run(harness, { correlationId: 'order-stage-denied', idempotencyKey: `denied:${completion.label}` })
-          .pipe(Effect.flip);
+        const failure = yield* Unify.unify(
+          completion.run(harness, {
+            correlationId: 'order-stage-denied',
+            idempotencyKey: `denied:${completion.label}`,
+          }),
+        ).pipe(Effect.flip);
         expect(Predicate.isTagged(failure, 'ActionPermissionDenied')).toBe(true);
         expect(harness.snapshot().transactionCount).toBe(0);
         expect(harness.snapshot().committed).toHaveLength(0);
         expect(harness.snapshot().stages).not.toContain('handler_executed');
-      }).pipe(Effect.provide(unreachableOwnerServices)),
+      }),
     );
-    it.effect(`stops ${completion.label} when the Tenant module is suspended`, () =>
+    suite.effect(`stops ${completion.label} when the Tenant module is suspended`, () =>
       Effect.gen(function* stopWhenModuleSuspended() {
         const harness = yield* makeActionTestHarness({
           access: 'allowed',
           moduleState: 'suspended',
           ownerRegistration: commerceOrderRegistration,
         });
-        const failure = yield* completion
-          .run(harness, { correlationId: 'order-stage-suspended', idempotencyKey: `suspended:${completion.label}` })
-          .pipe(Effect.flip);
+        const failure = yield* Unify.unify(
+          completion.run(harness, {
+            correlationId: 'order-stage-suspended',
+            idempotencyKey: `suspended:${completion.label}`,
+          }),
+        ).pipe(Effect.flip);
         expect(Predicate.isTagged(failure, 'ModuleStateDeniedError')).toBe(true);
         expect(harness.snapshot().committed).toHaveLength(0);
         expect(harness.snapshot().stages).not.toContain('handler_executed');
-      }).pipe(Effect.provide(unreachableOwnerServices)),
+      }),
     );
-    it.effect(`requires a stable completion key before ${completion.label} invocation`, () =>
+    suite.effect(`requires a stable completion key before ${completion.label} invocation`, () =>
       Effect.gen(function* requireStableCompletionKey() {
         const harness = yield* makeActionTestHarness({
           access: 'allowed',
           ownerRegistration: commerceOrderRegistration,
         });
-        const failure = yield* completion.run(harness, { correlationId: 'order-stage-missing-key' }).pipe(Effect.flip);
+        const failure = yield* Unify.unify(completion.run(harness, { correlationId: 'order-stage-missing-key' })).pipe(
+          Effect.flip,
+        );
         expect(Predicate.isTagged(failure, 'ActionIdempotencyKeyRequired')).toBe(true);
         expect(harness.snapshot().invocations).toHaveLength(0);
         expect(harness.snapshot().transactionCount).toBe(0);
-      }).pipe(Effect.provide(unreachableOwnerServices)),
+      }),
     );
   }
 });

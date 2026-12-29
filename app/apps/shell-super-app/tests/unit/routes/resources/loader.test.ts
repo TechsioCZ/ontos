@@ -171,8 +171,8 @@ const shellInOtherCompany = {
 };
 
 const rejected = (params: typeof counterparty, prefix = 'generic') =>
-  Effect.flip(
-    Effect.tryPromise({ catch: (cause) => cause, try: () => loader({ params, request: requestFor(params, prefix) }) }),
+  Effect.flip(Effect.tryPromise(() => loader({ params, request: requestFor(params, prefix) }))).pipe(
+    Effect.map((failure) => failure.cause),
   );
 
 it.live.each([
@@ -196,6 +196,7 @@ it.live.each([
 ] as const)('legacy resources open the exact owner record without search-history state: %s', ([params, href]) => {
   const bff = resourceBff();
   return Effect.gen(function* reloadOpensExactOwnerRecord() {
+    yield* Layer.build(bff.browser);
     const result = yield* rejected(params);
     expect(isRedirect(result)).toBe(true);
     expect(result).toMatchObject({ options: { to: href } });
@@ -205,22 +206,24 @@ it.live.each([
       ...params,
       compositionRevision: authenticatedShellFixture().compositionRevision,
     });
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('retains the language prefix and never trusts an unrelated legacy query', () =>
   Effect.gen(function* localizedOwnerRedirect() {
+    yield* Layer.build(resourceBff().browser);
     const result = yield* rejected(counterparty, 'cs');
     expect(isRedirect(result)).toBe(true);
     expect(result).toMatchObject({ options: { to: `/cs/prodej/zakaznici/${evaId}` } });
-  }).pipe(Effect.provide(resourceBff().browser)),
+  }),
 );
 
 it.live('keeps an admitted English owner link in English', () =>
   Effect.gen(function* englishOwnerRedirect() {
+    yield* Layer.build(resourceBff().browser);
     const result = yield* rejected(counterparty, 'en');
     expect(result).toMatchObject({ options: { to: `/en/prodej/zakaznici/${evaId}` } });
-  }).pipe(Effect.provide(resourceBff().browser)),
+  }),
 );
 
 it('the unsupported wire response carries no guessed name or private detail fields', () => {
@@ -288,18 +291,17 @@ it.live.each([
   ['ShellReloadRequiredProblem', 'reload_required'],
 ] as const)('never redirects a denied, deleted, unknown or unavailable record: %s', ([tag, state]) =>
   Effect.gen(function* noRedirectOnReadFailure() {
+    yield* Layer.build(
+      tag === 'HttpClientError'
+        ? transportFailureNetwork
+        : resourceBff({ resourceDetail: () => failures[tag] }).browser,
+    );
     expect(
       yield* Effect.promise(() => loader({ params: counterparty, request: requestFor(counterparty) })),
     ).toMatchObject({
       state,
     });
-  }).pipe(
-    Effect.provide(
-      tag === 'HttpClientError'
-        ? transportFailureNetwork
-        : resourceBff({ resourceDetail: () => failures[tag] }).browser,
-    ),
-  ),
+  }),
 );
 
 it.live.each([
@@ -311,19 +313,16 @@ it.live.each([
   { moduleId: 'demo.merchandise', resourceId: `${company}.`, resourceType: 'demo.merchandise.product' },
 ])('unsupported or mismatched identities do not become a different record: %s', (params) =>
   Effect.gen(function* noInventedOwnerRecord() {
+    yield* Layer.build(resourceBff().browser);
     expect(yield* Effect.promise(() => loader({ params, request: requestFor(params) }))).toMatchObject({
       state: 'unavailable',
     });
-  }).pipe(Effect.provide(resourceBff().browser)),
+  }),
 );
 
 it.live('never redirects an unsupported response for a different record', () =>
   Effect.gen(function* validatesUnsupportedReference() {
-    expect(
-      yield* Effect.promise(() => loader({ params: counterparty, request: requestFor(counterparty) })),
-    ).toMatchObject({ state: 'unavailable' });
-  }).pipe(
-    Effect.provide(
+    yield* Layer.build(
       resourceBff({
         resourceDetail: () =>
           Effect.succeed({
@@ -334,14 +333,18 @@ it.live('never redirects an unsupported response for a different record', () =>
             }),
           }),
       }).browser,
-    ),
-  ),
+    );
+    expect(
+      yield* Effect.promise(() => loader({ params: counterparty, request: requestFor(counterparty) })),
+    ).toMatchObject({ state: 'unavailable' });
+  }),
 );
 
 it.live('a new scope makes a fresh resource read and cannot reuse another company admission', () => {
   let session = adaSignedIn;
   const bff = resourceBff({ currentSession: () => Effect.succeed(session) });
   return Effect.gen(function* scopeChangesDoNotCacheAdmission() {
+    yield* Layer.build(bff.browser);
     const params = {
       moduleId: 'demo.merchandise',
       resourceId: `${company}.${evaId}`,
@@ -356,18 +359,19 @@ it.live('a new scope makes a fresh resource read and cannot reuse another compan
     yield* networkIdle;
     expect(resourceRequests(bff)).toHaveLength(2);
     expect(sessionRequests(bff)).toHaveLength(2);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('does not read or redirect before composition admission', () => {
   const bff = resourceBff({ shellComposition: () => failures.ShellReloadRequiredProblem });
   return Effect.gen(function* admissionFirst() {
+    yield* Layer.build(bff.browser);
     expect(
       yield* Effect.promise(() => loader({ params: counterparty, request: requestFor(counterparty) })),
     ).toMatchObject({ state: 'reload_required' });
     yield* networkIdle;
     expect(resourceRequests(bff)).toHaveLength(0);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('does not carry private details from a successful read into a later denied scope', () => {
@@ -384,6 +388,7 @@ it.live('does not carry private details from a successful read into a later deni
     resourceDetail: () => answer,
   });
   return Effect.gen(function* privateDetailsStayInTheirRequest() {
+    yield* Layer.build(bff.browser);
     expect(
       yield* Effect.promise(() => loader({ params: counterparty, request: requestFor(counterparty) })),
     ).toMatchObject({ state: 'ready' });
@@ -395,5 +400,5 @@ it.live('does not carry private details from a successful read into a later deni
     expect(JSON.stringify(denied)).not.toContain('private@example.test');
     yield* networkIdle;
     expect(resourceRequests(bff)).toHaveLength(2);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });

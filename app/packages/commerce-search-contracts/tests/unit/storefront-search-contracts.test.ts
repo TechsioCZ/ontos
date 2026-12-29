@@ -361,7 +361,7 @@ it.effect('relays the selected market and opaque proof only in the listing POST 
     expect(Exit.isSuccess(exit)).toBe(true);
     expect(sent).toHaveLength(1);
     const [post] = sent;
-    expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(post?.body ?? '')).toEqual(signedIn);
+    expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(post?.body ?? '')).toEqual(signedIn);
     expect([post?.url, ...Object.values(post?.headers ?? {})].join('\n')).not.toContain(retail.discoveryProof);
   }),
 );

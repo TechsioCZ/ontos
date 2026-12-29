@@ -13,7 +13,7 @@ const stable = {
   E2E_VERIFICATION_PRINCIPAL_ID: '5f1c2b3a-6d7e-4f80-9a1b-2c3d4e5f6a70',
 };
 const read = (env: Record<string, string>) =>
-  loadVerificationIdentity.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))));
+  loadVerificationIdentity.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(env)));
 
 it.effect('the verification identity is the canonical CI tenant unless a deployment configures all of it', () =>
   Effect.gen(function* verificationIdentitySettings() {

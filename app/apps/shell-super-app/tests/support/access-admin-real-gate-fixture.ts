@@ -513,7 +513,6 @@ const prepareTemplateDatabase = Effect.gen(function* prepareTemplate() {
 }).pipe(
   Effect.scoped,
   Effect.tapCause((cause) => Effect.logError('P14 template database failed', cause)),
-  Effect.provide(NodeServices.layer),
   Effect.orDie,
 );
 
@@ -549,8 +548,7 @@ export const accessAdminTemplateLayer = Layer.effectDiscard(
         ),
       ),
   ),
-  // Every case's identities are minted from this suite-wide secure random source.
-).pipe(Layer.provideMerge(SecureRandom.layerWebCrypto));
+).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)));
 
 export const requireTemplate = Effect.suspend(() =>
   accessAdminTemplateReady
@@ -1204,26 +1202,20 @@ export const buildGate = (input: Parameters<typeof buildGateContext>[0]) =>
  */
 export const buildInspection = (input: Parameters<typeof buildGateContext>[0]) =>
   buildGateContext(input).pipe(
-    Effect.flatMap((context) =>
-      Effect.gen(function* inspectionOverCaseGate() {
-        const database = Context.get(context, CoreDatabase);
-        const enrollment = Context.get(context, DatabaseIdentityEnrollmentContext);
-        const decisionLog = yield* AccessDecisionLog.pipe(
-          Effect.provide(AccessDecisionLogLive),
-          Effect.provide(NodeCrypto.layer),
-          Effect.provideContext(context),
-        );
-        const service: SubjectAccessInspectionService = makeSubjectAccessInspection({
-          authorityFor: Context.get(context, AccessIntent).authorityFor,
-          check: Context.get(context, DecisionCheck),
-          currentCatalog: Effect.succeed({ actions: new Map(), revision: 'access-admin-real-gate' }),
-          decisionLog,
-          identities: makeDrizzleSubjectIdentityFacts({ enrollment, executor: database.executor }),
-          principalKinds: Context.get(context, AccessPrincipalKindSource),
-        });
-        return service;
-      }),
-    ),
+    Effect.map((context) => {
+      const database = Context.get(context, CoreDatabase);
+      const enrollment = Context.get(context, DatabaseIdentityEnrollmentContext);
+      const decisionLog = Context.get(context, AccessDecisionLog);
+      const service: SubjectAccessInspectionService = makeSubjectAccessInspection({
+        authorityFor: Context.get(context, AccessIntent).authorityFor,
+        check: Context.get(context, DecisionCheck),
+        currentCatalog: Effect.succeed({ actions: new Map(), revision: 'access-admin-real-gate' }),
+        decisionLog,
+        identities: makeDrizzleSubjectIdentityFacts({ enrollment, executor: database.executor }),
+        principalKinds: Context.get(context, AccessPrincipalKindSource),
+      });
+      return service;
+    }),
   );
 
 export const buildActionGate = (input: Parameters<typeof buildGateContext>[0]) =>
@@ -1899,13 +1891,13 @@ export const acquireAccessAdminCase = (options: AccessAdminCaseOptions = {}) =>
         ),
     };
     return accessCase;
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  });
 
 /**
  * One case for one scenario that changes intent: its own database and tenant, released when the scenario ends.
  */
-export const withAccessAdminCase = <Value, Failure>(
-  run: (accessCase: AccessAdminCase) => Effect.Effect<Value, Failure>,
+export const withAccessAdminCase = <Value, Failure, Requirements>(
+  run: (accessCase: AccessAdminCase) => Effect.Effect<Value, Failure, Requirements>,
   options: AccessAdminCaseOptions = {},
 ) => acquireAccessAdminCase(options).pipe(Effect.flatMap(run), Effect.scoped);
 
@@ -1917,7 +1909,7 @@ export const SharedAccessAdminCase = Context.Service<AccessAdminCase>('AccessAdm
  * them past the 30 s test timeout. A suite that changes intent uses `withAccessAdminCase`.
  */
 export const sharedAccessAdminCaseLayer = Layer.effect(SharedAccessAdminCase, acquireAccessAdminCase()).pipe(
-  Layer.provide(accessAdminTemplateLayer),
+  Layer.provideMerge(accessAdminTemplateLayer),
 );
 
 /**

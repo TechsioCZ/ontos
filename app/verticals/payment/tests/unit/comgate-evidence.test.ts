@@ -312,7 +312,7 @@ describe('#1156 Comgate evidence mapping', () => {
 
   it.effect('#1154 Comgate binding, lookup target and money boundaries', () =>
     Effect.gen(function* boundaries() {
-      const target = Schema.decodeUnknownSync(GatewayExecutionTargetSchema)({
+      const target = yield* Schema.decodeUnknownEffect(GatewayExecutionTargetSchema)({
         binding: {
           _tag: 'GATEWAY_ACCOUNT',
           environment: 'SANDBOX',

@@ -7,7 +7,7 @@ import { runOrderChecks } from './order.mts';
 import type { OrderPair } from './order.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
 import { answerOf, currentSku, productHit } from './product-answers.fixture.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The code-before-title order against scripted Guest answers: the Product whose current SKU is the question must lead
@@ -51,7 +51,7 @@ const run = (read: GuestRead) =>
     );
     const checks = yield* (yield* ProofRecorder).checks;
     return checks.map(({ step, verdict }) => [step, verdict]);
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 const ROUTE_STEPS = [
   'listing: an exact current SKU leads an exact title',

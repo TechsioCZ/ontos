@@ -117,7 +117,9 @@ for (const { handle, kind, registration } of workers) {
           return Effect.succeed(rows);
         });
         const sqlLayer = scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer));
-        const executor = yield* makeWithDefaults({ relations: projectsRelations }).pipe(Effect.provide(sqlLayer));
+        const executor = yield* makeWithDefaults({ relations: projectsRelations }).pipe(
+          Effect.provideContext(yield* Layer.build(sqlLayer)),
+        );
         const reader: CoreSearchWorkerSnapshotService = {
           read: (claim, use) =>
             Effect.suspend(() => {

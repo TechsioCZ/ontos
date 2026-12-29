@@ -161,9 +161,10 @@ const transaction = Effect.fnUntraced(function* makeTransaction(payload: (ids: r
       return [];
     }),
   );
-  const database = yield* makeWithDefaults().pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+  const pg = yield* Layer.build(
+    scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
   );
+  const database = yield* Effect.provideContext(makeWithDefaults(), pg);
   const tx = yield* installOperationalScopeFromTransactionService({
     ...principal,
     ...storedScope,
@@ -175,10 +176,12 @@ const transaction = Effect.fnUntraced(function* makeTransaction(payload: (ids: r
       install: () => Effect.succeed('session_setting' as const),
       scopedRoutineInvoker: () => ({
         invoke: (routine, values) =>
-          Effect.sync(() => {
+          Effect.gen(function* invoke() {
             calls.push({ routine: `${routine.schema}.${routine.name}`, values });
             const [input] = values;
-            const ids = Schema.decodeUnknownSync(Schema.Struct({ productRefs: Schema.Array(Schema.String) }))(input);
+            const ids = yield* Schema.decodeUnknownEffect(Schema.Struct({ productRefs: Schema.Array(Schema.String) }))(
+              input,
+            );
             return [{ payload: payload(ids.productRefs) }];
           }).pipe(
             Effect.flatMap((rows) => Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rows)),
@@ -212,6 +215,7 @@ const owners = (
   snapshot: (presented, ids) =>
     transaction((requested) => payloadFor(requested, { build: stored, generation: policyEpoch })).pipe(
       Effect.flatMap(({ tx }) => readGuestCoverageVerificationSnapshot(tx, presented, ids)),
+      Effect.scoped,
       Effect.orDie,
     ),
 });
@@ -230,7 +234,7 @@ it.effect('verifies an empty page and clips the answer to fresh admission materi
 it.effect('serves an old seal after a policy write, dropping only the Products the live policy no longer admits', () =>
   Effect.gen(function* check() {
     yield* atObservation;
-    const page = Schema.decodeUnknownSync(GuestCoverageVerifyRequestSchema)({
+    const page = yield* Schema.decodeUnknownEffect(GuestCoverageVerifyRequestSchema)({
       ...slice,
       productRefs: [productRef],
       seal: sealWire,
@@ -283,7 +287,7 @@ it.effect('returns UNVERIFIABLE for changed or absent Customer Context material'
     yield* atObservation;
     const { materialBasis, ...withoutMaterial } = context;
     expect(materialBasis).toBeDefined();
-    const changed = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema)({
+    const changed = yield* Schema.decodeUnknownEffect(GuestStorefrontDiscoveryContextSchema)({
       ...withoutMaterial,
       evaluatedAt: start,
       materialBasis: { ...materialBasis, basisKey: otherKey, interval: { validUntil: materialEnd } },
@@ -347,14 +351,14 @@ for (const status of ['CURRENT', 'CATCHING_UP'] as const) {
 it.effect('certifies a page or an empty page only for the storefront application its build persisted', () =>
   Effect.gen(function* check() {
     yield* atObservation;
-    const page = Schema.decodeUnknownSync(GuestCoverageVerifyRequestSchema)({
+    const page = yield* Schema.decodeUnknownEffect(GuestCoverageVerifyRequestSchema)({
       ...slice,
       productRefs: [productRef],
       seal: sealWire,
     });
     const { materialBasis, ...withoutMaterial } = context;
     expect(materialBasis).toBeDefined();
-    const liveElsewhere = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema)({
+    const liveElsewhere = yield* Schema.decodeUnknownEffect(GuestStorefrontDiscoveryContextSchema)({
       ...withoutMaterial,
       evaluatedAt: start,
       materialBasis: {
@@ -394,7 +398,7 @@ it.effect('verifies a matching member through one nonlocking owner routine state
   Effect.gen(function* checkReadOnly() {
     yield* atObservation;
     const { calls, tx } = yield* transaction((ids) => payloadFor(ids));
-    const page = Schema.decodeUnknownSync(GuestCoverageVerifyRequestSchema)({
+    const page = yield* Schema.decodeUnknownEffect(GuestCoverageVerifyRequestSchema)({
       ...slice,
       productRefs: [productRef],
       seal: sealWire,
@@ -474,6 +478,7 @@ const everyMemberSnapshot = (presented: GuestCoverageVerifyRequest['seal'], ids:
     sealed: { build, members: ids.map(memberOf), seal },
   })).pipe(
     Effect.flatMap(({ tx }) => readGuestCoverageVerificationSnapshot(tx, presented, ids)),
+    Effect.scoped,
     Effect.orDie,
   );
 
@@ -482,7 +487,7 @@ it.effect('serves an old seal while a fresh Product-local change catches up, dro
     // The seal is twenty minutes old; the unapplied Catalog change is one minute old.
     yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-22T10:20:00.000Z')));
     const unaffected = { ...productRef, resourceId: '018f8b4e-35a2-7b51-8d56-91a4f37d6c02' };
-    const page = Schema.decodeUnknownSync(GuestCoverageVerifyRequestSchema)({
+    const page = yield* Schema.decodeUnknownEffect(GuestCoverageVerifyRequestSchema)({
       ...slice,
       productRefs: [productRef, unaffected],
       seal: sealWire,
@@ -523,7 +528,7 @@ it.effect('serves an old seal while a shared Category change catches up, droppin
     yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-22T10:20:00.000Z')));
     const unaffected = { ...productRef, resourceId: '018f8b4e-35a2-7b51-8d56-91a4f37d6c02' };
     const unsealed = { ...productRef, resourceId: '018f8b4e-35a2-7b51-8d56-91a4f37d6c03' };
-    const page = Schema.decodeUnknownSync(GuestCoverageVerifyRequestSchema)({
+    const page = yield* Schema.decodeUnknownEffect(GuestCoverageVerifyRequestSchema)({
       ...slice,
       productRefs: [productRef, unaffected, unsealed],
       seal: sealWire,

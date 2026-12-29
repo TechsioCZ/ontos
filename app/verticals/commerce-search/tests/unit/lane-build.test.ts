@@ -17,7 +17,7 @@ import {
 import type { CoreSearchGenerationState } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { DateTime, Deferred, Effect, Fiber, Option, Predicate, Result, Schema } from 'effect';
+import { Layer, Context, DateTime, Deferred, Effect, Fiber, Option, Predicate, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -691,9 +691,13 @@ const context = {
   workerKey: 'commerce.search.run-search-projection-work',
 } satisfies OutboxWorkerHandlerContext;
 
+const installedCapabilities = Layer.build(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates)).pipe(
+  Effect.map(Context.get(CommerceSearchCapabilities)),
+);
+
 it.effect('the idle layout check compares the active Core generation with the effective descriptor', () =>
   Effect.gen(function* checksDocumentBinding() {
-    const capabilities = yield* CommerceSearchCapabilities;
+    const capabilities = yield* installedCapabilities;
     const { serving, work } = yield* fixtureSlices();
     const { withLease } = sqlFixture();
     const legacy = {
@@ -744,7 +748,7 @@ it.effect('the idle layout check compares the active Core generation with the ef
       yield* portsFor({ ...legacy, facetDictionaryBinding: 'a'.repeat(64) }).needsDocumentRebuild(work, serving),
     ).toBe(true);
     expect(yield* portsFor({ ...legacy, facetDictionaryBinding }).needsDocumentRebuild(work, serving)).toBe(false);
-  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+  }),
 );
 
 /** A host that installs neither group owner: no Category or Content unit is ever wanted. */
@@ -754,9 +758,12 @@ const withoutGroupOwners = {
   'content.publication': { kind: 'not_installed' },
 } as const;
 
-const claimPorts = (verified?: Parameters<typeof sqlFixture>[0]) =>
+const claimPorts = (verified?: Parameters<typeof sqlFixture>[0], states = commerceSearchCapabilityStates) =>
   Effect.gen(function* makeClaimPorts() {
-    const capabilities = yield* CommerceSearchCapabilities;
+    const capabilities = Context.get(
+      yield* Layer.build(commerceSearchCapabilitiesLayer(states)),
+      CommerceSearchCapabilities,
+    );
     const { routines, withLease } = sqlFixture(verified);
     const ports = deliveryLaneBuildPorts(
       {
@@ -920,7 +927,7 @@ const merchandisingBuildWork = (activeGeneration: number) => ({
 
 const merchandisingBuildFixture = (work: () => Schema.Json) =>
   Effect.gen(function* fixture() {
-    const capabilities = yield* CommerceSearchCapabilities;
+    const capabilities = yield* installedCapabilities;
     const worker = attestOutboxWorkerHandlerContext({
       ...context,
       consumerModuleKey: 'commerce.search',
@@ -934,7 +941,7 @@ const merchandisingBuildFixture = (work: () => Schema.Json) =>
       sourceEpoch: '1',
       tenantId,
     } as const;
-    const catalogAnswer = Schema.decodeUnknownSync(CatalogSearchSourceResponseSchema)({
+    const catalogAnswer = yield* Schema.decodeUnknownEffect(CatalogSearchSourceResponseSchema)({
       _tag: 'PAGE',
       basis,
       interval: { _tag: 'ROOT' },
@@ -1037,11 +1044,13 @@ it.effect('the lane build stages and publishes the scheduled merchandising relea
     );
     expect(publication).toHaveLength(1);
     const expected = DateTime.formatIso(DateTime.makeUnsafe(releaseDeadlineMs));
-    const stagedParameter = Schema.decodeUnknownSync(ReleaseDeadlineParameterSchema)(staged[0]?.params[3]);
-    const publicationParameter = Schema.decodeUnknownSync(ReleaseDeadlineParameterSchema)(publication[0]?.params[6]);
+    const stagedParameter = yield* Schema.decodeUnknownEffect(ReleaseDeadlineParameterSchema)(staged[0]?.params[3]);
+    const publicationParameter = yield* Schema.decodeUnknownEffect(ReleaseDeadlineParameterSchema)(
+      publication[0]?.params[6],
+    );
     expect(stagedParameter.value.releaseDeadline).toBe(expected);
     expect(publicationParameter.value.releaseDeadline).toBe(expected);
-  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+  }),
 );
 
 it.effect('the lane build fails as unavailable when the active configuration generation moves', () =>
@@ -1058,7 +1067,7 @@ it.effect('the lane build fails as unavailable when the active configuration gen
       code: 'core_search_projection_unavailable',
       reason: expect.any(String),
     });
-  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+  }),
 );
 
 it.effect('the live claim requests the lane of the default descriptor, then claims a fresh run on it', () =>
@@ -1090,13 +1099,13 @@ it.effect('the live claim requests the lane of the default descriptor, then clai
       '7',
       'runner',
     ]);
-  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+  }),
 );
 
 it.effect('a seal that expires at promotion leads to a fresh claim, not repeated promotion of the same lane', () =>
   Effect.gen(function* replacesExpiredCandidate() {
     const verified = { current: true, lane: lane({ laneId: plannedLaneId, state: 'VERIFIED' }) };
-    const { ports, routines } = yield* claimPorts(verified);
+    const { ports, routines } = yield* claimPorts(verified, withoutGroupOwners);
     const target = { rebuild: false, sliceId: plannedSliceId };
     const first = yield* ports.claim(target, descriptor);
     const candidate = first.kind === 'PROMOTE' ? first.lane : yield* Effect.die(`Expected PROMOTE, got ${first.kind}`);
@@ -1110,7 +1119,7 @@ it.effect('a seal that expires at promotion leads to a fresh claim, not repeated
     expect(replacement.sealRevision).toBe('0');
     expect(routines.at(-1)?.params[2]).toBe(replacement.laneId);
     // This host answers no Category or Content group, so no group unit is wanted: only the seal refused the lane.
-  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(withoutGroupOwners))),
+  }),
 );
 
 /*
@@ -1155,7 +1164,7 @@ it.effect('a lane whose seal expires while it waits for its group units is rebui
     };
     expect(yield* buildRequestedLanes(serving, idle)).toEqual({ pending: false });
     expect(promoted).toEqual([fresh]);
-  }).pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
+  }),
 );
 
 it.effect('a RECOVER installs the seller fence once per request and reports it committed', () =>
@@ -1236,33 +1245,33 @@ const reconcileServing = Effect.fnUntraced(function* reconcileServing(
       context: worker,
       owners: {
         catalog: (query) =>
-          Effect.sync(() => {
+          Effect.gen(function* catalog() {
             if (Predicate.isTagged(query, 'BY_REFS')) {
               reads.push('refs');
               expect(query.productRefs).toEqual([productRef]);
-              return Schema.decodeUnknownSync(CatalogSearchSourceResponseSchema)({
+              return yield* Schema.decodeUnknownEffect(CatalogSearchSourceResponseSchema)({
                 _tag: 'REFS',
                 basis: catalogBasis,
                 rows: [candidateHead],
-              });
+              }).pipe(Effect.orDie);
             }
             expect(Predicate.isTagged(query, 'ROOT')).toBe(true);
             expect(query).toMatchObject({ limit: 1, locale: catalogBasis.locale });
             return published
-              ? Schema.decodeUnknownSync(CatalogSearchSourceResponseSchema)({
+              ? yield* Schema.decodeUnknownEffect(CatalogSearchSourceResponseSchema)({
                   _tag: 'PAGE',
                   basis: catalogBasis,
                   interval: { _tag: 'ROOT', throughProductId: productRef.resourceId },
                   position: { _tag: 'SUFFIX_EXHAUSTED' },
                   rows: [candidateHead],
-                })
+                }).pipe(Effect.orDie)
               : catalogPage('1');
           }),
         coverage: (query) =>
-          Effect.sync(() => {
+          Effect.gen(function* coverage() {
             const seal = { digest: servingLaneRow.coverageDigest, setId: servingLaneRow.coverageSetId };
             expect(query).toEqual({ seal, slice: servingSlice, step: 'STATUS' });
-            return Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)({
+            return yield* Schema.decodeUnknownEffect(GuestCoverageBuildResponseSchema)({
               outcome: 'CURRENT',
               seal: {
                 ...seal,
@@ -1274,12 +1283,12 @@ const reconcileServing = Effect.fnUntraced(function* reconcileServing(
                 validUntil: '2100-01-01T00:00:00.000Z',
               },
               step: 'STATUS',
-            });
+            }).pipe(Effect.orDie);
           }),
         sliceBasis: (query) =>
-          Effect.sync(() => {
+          Effect.gen(function* sliceBasis() {
             expect(query).toEqual(servingSlice);
-            return Schema.decodeUnknownSync(GuestDiscoverySliceBasisOutcomeSchema)({
+            return yield* Schema.decodeUnknownEffect(GuestDiscoverySliceBasisOutcomeSchema)({
               basis: {
                 basisKey: servingLaneRow.sliceBasisKey,
                 interval: {},
@@ -1293,7 +1302,7 @@ const reconcileServing = Effect.fnUntraced(function* reconcileServing(
                 tuple: { ...servingSlice, sellingLegalEntityId: seller, tenantId },
               },
               outcome: 'ELIGIBLE_PROJECTION_BASIS',
-            });
+            }).pipe(Effect.orDie);
           }),
       },
       seller: { legalEntityId: seller, tenantId },

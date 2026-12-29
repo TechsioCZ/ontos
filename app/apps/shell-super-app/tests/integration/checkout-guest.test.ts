@@ -30,8 +30,6 @@ const composed = {
   makeShellAuthenticationApiRuntime,
 };
 
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
-
 const readResponse = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontCheckoutReadResponseSchema));
 const readReview = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontCheckoutReviewSchema));
 
@@ -114,17 +112,17 @@ const guestCheckout = withAccessAdminCase((accessCase) =>
         `select 1 from commerce_cart.cart_checkout_submissions where tenant_id = '${world.tenantA}' and cart_id = '${cartId}'`,
       );
       expect(submissions).toHaveLength(0);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'Checkout through the installed storefront',
-  (suite) => {
-    suite.effect(
-      'keeps the Guest Cart open when the purchase owners cannot supply the choices',
-      () => guestCheckout,
-      1_800_000,
-    );
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('Checkout through the installed storefront', (suite) => {
+  suite.effect(
+    'keeps the Guest Cart open when the purchase owners cannot supply the choices',
+    () => guestCheckout,
+    1_800_000,
+  );
+});

@@ -129,16 +129,16 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
     const effectId = '81000000-0000-4000-8000-000000000011';
     const execution = { jobId: '81000000-0000-4000-8000-000000000012', kind: 'JOB' };
     const scope = {
-      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
         ...ids,
         authBindingId: '81000000-0000-4000-8000-000000000004',
         authContextRef: 'internal:organization-business-unit',
         authenticationNamespaceId: 'core.staff',
         authMethod: base.context.authMethod,
-      }),
+      })),
       correlationId: 'internal:organization-business-unit',
     };
-    const record = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
+    const record = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)({
       createdAt: base.from,
       subject: { kind: 'SOURCE_ASSERTED', source: { ...sourceReference.source, recordId: sourceReference.recordId } },
       subjectRef: {
@@ -222,8 +222,8 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
             },
       ),
     );
-    const intent = Schema.decodeUnknownSync(OrganizationBusinessApplicabilityIntentSchema)(intentInput);
-    const request = Schema.decodeUnknownSync(OrganizationBusinessApplicabilityRequestSchema)(
+    const intent = yield* Schema.decodeUnknownEffect(OrganizationBusinessApplicabilityIntentSchema)(intentInput);
+    const request = yield* Schema.decodeUnknownEffect(OrganizationBusinessApplicabilityRequestSchema)(
       isSource
         ? {
             ...sourceIntent,
@@ -243,7 +243,7 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
       processingScopeRef,
       request: intent,
     };
-    const context = Schema.decodeUnknownSync(OrganizationBusinessApplicabilityContextSchema)(
+    const context = yield* Schema.decodeUnknownEffect(OrganizationBusinessApplicabilityContextSchema)(
       isSource
         ? {
             ...contextFields,
@@ -251,7 +251,7 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
           }
         : contextFields,
     );
-    const sourceProof = Schema.decodeUnknownSync(sourceFixtureProofSchema)({
+    const sourceProof = yield* Schema.decodeUnknownEffect(sourceFixtureProofSchema)({
       kind: 'SOURCE_ASSERTED',
       source: {
         acceptedAdmissionInvocationId: originalAdmissionInvocationId,
@@ -291,7 +291,7 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
       resourceType: 'party.registry.counterparty-role-period',
       tenantId: ids.tenantId,
     };
-    const profileProof = Schema.decodeUnknownSync(profileFixtureProofSchema)({
+    const profileProof = yield* Schema.decodeUnknownEffect(profileFixtureProofSchema)({
       kind: 'COUNTERPARTY_PROFILE',
       organization: {
         counterpartyRef,
@@ -323,7 +323,7 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
       },
     });
     const { organization } = profileProof;
-    const partyProof = Schema.decodeUnknownSync(partyFixtureProofSchema)({
+    const partyProof = yield* Schema.decodeUnknownEffect(partyFixtureProofSchema)({
       kind: 'PARTY',
       organization: {
         outcome: 'CURRENT_ORGANIZATION',
@@ -346,8 +346,10 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
         typeValidTo: organization.typeValidTo,
       },
     });
-    const nativeFacts = Schema.decodeUnknownSync(NativeOrganizationCustomerFactsSchema)(profileProof.organization);
-    const proof = Schema.decodeUnknownSync(OrganizationBusinessApplicabilityLiveProofSchema)(
+    const nativeFacts = yield* Schema.decodeUnknownEffect(NativeOrganizationCustomerFactsSchema)(
+      profileProof.organization,
+    );
+    const proof = yield* Schema.decodeUnknownEffect(OrganizationBusinessApplicabilityLiveProofSchema)(
       Match.value(mode).pipe(
         Match.when('NATIVE_EXPORT', () => ({ kind: 'COUNTERPARTY_CUSTOMER' as const, organization: nativeFacts })),
         Match.when('NAME_EXPORT', () => partyProof),
@@ -355,7 +357,7 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
       ),
     );
     const business = yield* organizationBusinessFacts(context, proof, base.evaluatedAt);
-    const policy = Schema.decodeUnknownSync(PrivacyApplicabilityPolicySchema)({
+    const policy = yield* Schema.decodeUnknownEffect(PrivacyApplicabilityPolicySchema)({
       composition: { precedence: 10, strategy: 'EXPLICIT_PRECEDENCE' },
       effectiveFrom: base.from,
       effectiveTo: base.until,
@@ -384,7 +386,7 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
     const encodedResponsibility = yield* Schema.encodeEffect(PrivacyResponsibilityAssignmentSchema)(responsibility);
     const recipient =
       intent.operation === 'PROFILE_EXPORT'
-        ? Schema.decodeUnknownSync(PrivacyResponsibilityAssignmentSchema)({
+        ? yield* Schema.decodeUnknownEffect(PrivacyResponsibilityAssignmentSchema)({
             ...encodedResponsibility,
             assignmentRef: { ...responsibility.assignmentRef, resourceId: 'synthetic-native-recipient-assignment' },
             holder: {
@@ -431,7 +433,7 @@ export const makeOrganizationBusinessApplicabilityFixture = Effect.fn('Test.orga
       },
       sourceAuthority: { read: () => Effect.succeed(sourceSnapshot) },
     };
-    const protection = Schema.decodeUnknownSync(AntiResurrectionProtectionSchema)({
+    const protection = yield* Schema.decodeUnknownEffect(AntiResurrectionProtectionSchema)({
       contentScopeRefs: ['internal:original-source-fields'],
       enforcementReceipt: {
         authorityRef: 'internal:source-enforcement',
@@ -509,7 +511,7 @@ export const makeOrganizationBusinessSourceDagFixture = Effect.fn('Test.organiza
       revision: 'profile-source-v1',
       route: { id: 'profile-route', revision: 'profile-route-v1' },
     };
-    const template = Schema.decodeUnknownSync(OrganizationBusinessOnboardTemplateSchema)({
+    const template = yield* Schema.decodeUnknownEffect(OrganizationBusinessOnboardTemplateSchema)({
       _tag: 'OnboardCounterpartyCustomerFromParty',
       fromPartyEffect: { effectKey: 'party-effect', itemKey: 'company-item' },
       payload: {
@@ -529,7 +531,7 @@ export const makeOrganizationBusinessSourceDagFixture = Effect.fn('Test.organiza
         validFrom: base.sourceSnapshot.record.createdAt,
       },
     });
-    const profileTemplate = Schema.decodeUnknownSync(OrganizationProfileSourceCreateTemplateSchema)({
+    const profileTemplate = yield* Schema.decodeUnknownEffect(OrganizationProfileSourceCreateTemplateSchema)({
       _tag: 'CreateCounterpartyProfileFromCounterparty',
       fromCounterpartyEffect: { effectKey: 'onboard-effect', itemKey: 'company-item' },
       payload: {
@@ -551,11 +553,11 @@ export const makeOrganizationBusinessSourceDagFixture = Effect.fn('Test.organiza
       ],
       { concurrency: 2 },
     );
-    const nativeOnboard = Schema.decodeUnknownSync(OrganizationBusinessOnboardInputSchema)({
+    const nativeOnboard = yield* Schema.decodeUnknownEffect(OrganizationBusinessOnboardInputSchema)({
       ...template.payload,
       partyRef: base.profileProof.organization.partyRef,
     });
-    const nativeProfile = Schema.decodeUnknownSync(OrganizationProfileSourceCreateSchema)({
+    const nativeProfile = yield* Schema.decodeUnknownEffect(OrganizationProfileSourceCreateSchema)({
       ...profileTemplate.payload,
       subject: { ...profileTemplate.payload.subject, counterpartyRef: base.profileProof.organization.counterpartyRef },
     });
@@ -597,7 +599,7 @@ export const makeOrganizationBusinessSourceDagFixture = Effect.fn('Test.organiza
       projectionVersion: selected.projectionVersion,
       sourceReference: reference,
     };
-    const intent = Schema.decodeUnknownSync(OrganizationBusinessApplicabilityIntentSchema)(
+    const intent = yield* Schema.decodeUnknownEffect(OrganizationBusinessApplicabilityIntentSchema)(
       isOnboard
         ? semanticFields
         : {
@@ -605,7 +607,7 @@ export const makeOrganizationBusinessSourceDagFixture = Effect.fn('Test.organiza
             profileSource: source,
           },
     );
-    const governanceProof = Schema.decodeUnknownSync(sourceFixtureProofSchema)({
+    const governanceProof = yield* Schema.decodeUnknownEffect(sourceFixtureProofSchema)({
       ...base.sourceProof,
       source: {
         ...base.sourceProof.source,
@@ -632,7 +634,7 @@ export const makeOrganizationBusinessSourceDagFixture = Effect.fn('Test.organiza
       },
     };
     const current = base.profileProof.organization;
-    const organization = Schema.decodeUnknownSync(CurrentOrganizationRecordFactsSchema)({
+    const organization = yield* Schema.decodeUnknownEffect(CurrentOrganizationRecordFactsSchema)({
       outcome: 'CURRENT_ORGANIZATION',
       partyRef: current.partyRef,
       partyRevision: current.partyRevision,
@@ -643,7 +645,7 @@ export const makeOrganizationBusinessSourceDagFixture = Effect.fn('Test.organiza
       typeValidFrom: current.typeValidFrom,
       typeValidTo: current.typeValidTo,
     });
-    const customer = Schema.decodeUnknownSync(CurrentOrganizationCustomerRecordFactsSchema)({
+    const customer = yield* Schema.decodeUnknownEffect(CurrentOrganizationCustomerRecordFactsSchema)({
       ...current,
       outcome: 'CURRENT_ORGANIZATION_CUSTOMER',
       sourceCitation: citation,
@@ -652,7 +654,7 @@ export const makeOrganizationBusinessSourceDagFixture = Effect.fn('Test.organiza
       actionInvocationId: citation.sourceActionInvocationId,
       effectId: base.sourceProof.source.effectId,
     };
-    const onboardMaterialization = Schema.decodeUnknownSync(SymmySourceOrganizationFactsMaterializedSchema)({
+    const onboardMaterialization = yield* Schema.decodeUnknownEffect(SymmySourceOrganizationFactsMaterializedSchema)({
       ...governanceProof.source,
       materialization: {
         inputDigest: onboardNative.inputDigest,
@@ -661,7 +663,7 @@ export const makeOrganizationBusinessSourceDagFixture = Effect.fn('Test.organiza
         target: { kind: 'PARTY', partyRef: organization.partyRef },
       },
     });
-    const profileMaterialization = Schema.decodeUnknownSync(SymmySourceOrganizationFactsMaterializedSchema)({
+    const profileMaterialization = yield* Schema.decodeUnknownEffect(SymmySourceOrganizationFactsMaterializedSchema)({
       ...governanceProof.source,
       materialization: {
         inputDigest: profileNativeDigest,
@@ -682,18 +684,20 @@ export const makeOrganizationBusinessSourceDagFixture = Effect.fn('Test.organiza
         },
       },
     });
-    const onboardProof = Schema.decodeUnknownSync(OrganizationBusinessSourceOnboardLiveProofSchema)({
+    const onboardProof = yield* Schema.decodeUnknownEffect(OrganizationBusinessSourceOnboardLiveProofSchema)({
       ...governanceProof,
       resolvedOwner: { kind: 'PARTY', organization },
       source: onboardMaterialization,
     });
-    const profileCreateProof = Schema.decodeUnknownSync(OrganizationBusinessSourceProfileCreateLiveProofSchema)({
+    const profileCreateProof = yield* Schema.decodeUnknownEffect(
+      OrganizationBusinessSourceProfileCreateLiveProofSchema,
+    )({
       ...governanceProof,
       resolvedOwner: { kind: 'COUNTERPARTY_CUSTOMER', organization: customer },
       source: profileMaterialization,
     });
     const proof = isOnboard ? onboardProof : profileCreateProof;
-    const request = Schema.decodeUnknownSync(OrganizationBusinessApplicabilityRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(OrganizationBusinessApplicabilityRequestSchema)({
       ...intent,
       processingWitness: {
         effectId: selected.effectId,
@@ -719,7 +723,7 @@ export const makeOrganizationBusinessSourceDagFixture = Effect.fn('Test.organiza
         reason: 'Expected an explicit deferred source fixture request',
       });
     }
-    const context = Schema.decodeUnknownSync(OrganizationBusinessApplicabilityContextSchema)({
+    const context = yield* Schema.decodeUnknownEffect(OrganizationBusinessApplicabilityContextSchema)({
       ...base.context,
       decisionRef: `internal:source-dag-decision:${mode}`,
       governanceSelector: {
@@ -730,7 +734,7 @@ export const makeOrganizationBusinessSourceDagFixture = Effect.fn('Test.organiza
       request: intent,
     });
     const business = yield* organizationBusinessFacts(context, governanceProof, base.evaluatedAt);
-    const policy = Schema.decodeUnknownSync(PrivacyApplicabilityPolicySchema)({
+    const policy = yield* Schema.decodeUnknownEffect(PrivacyApplicabilityPolicySchema)({
       ...base.policy,
       factPredicates: business.scope.facts.map(({ dimension, value }) => ({
         dimension,

@@ -1,13 +1,12 @@
-import { Effect } from 'effect';
+import { nativeHttpScenario } from './support/native-http-platform.mts';
 import { it } from 'effect-rstest';
 
-import {
-  runSymmyCustomerImportBenchmark,
-  symmyCustomerImportServices,
-} from './support/symmy-customer-import-benchmark.spec.mts';
+import { runSymmyCustomerImportBenchmark } from './support/symmy-customer-import-benchmark.spec.mts';
 
-it.live(
-  'measures the real AKROS customer import end to end',
-  () => runSymmyCustomerImportBenchmark().pipe(Effect.provide(symmyCustomerImportServices), Effect.scoped),
-  4 * 60 * 60 * 1000,
-);
+it.layer(nativeHttpScenario, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'measures the real AKROS customer import end to end',
+    () => runSymmyCustomerImportBenchmark(),
+    4 * 60 * 60 * 1000,
+  );
+});

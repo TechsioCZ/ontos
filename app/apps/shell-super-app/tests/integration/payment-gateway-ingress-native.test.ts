@@ -101,157 +101,161 @@ const expectRelayRefusalHeaders = (response: HttpClientResponse.HttpClientRespon
   expect(response.headers['location']).toBeUndefined();
 };
 
-it.live(
-  '#1157 the real Modern server mounts the Payment relay prefix with its transport headers and no aliases',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* realModernPaymentRelayMount() {
-        const crypto = yield* SecureRandom.SecureRandom;
-        const credentialTenantId = TenantIdSchema.make(yield* crypto.uuidV4());
-        const uncredentialedTenantId = TenantIdSchema.make(yield* crypto.uuidV4());
-        const shell = yield* startShell(credentialTenantId);
-        expect(shell.apiPrefix).toBe('/shell-super-app-api');
-        const client = yield* HttpClient.HttpClient;
-        const notification = (family: 'comgate' | 'gopay' | 'stripe', tenantId: string) =>
-          `${shell.origin}${PAYMENT_GATEWAY_RELAY_PATH_PREFIX}/notifications/${family}/${tenantId}/${routeKey}`;
-        const stripeEvent = HttpClientRequest.bodyText(
-          '{"id":"evt_fake","type":"payment_intent.succeeded"}',
-          'application/json',
-        );
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1157 the real Modern server mounts the Payment relay prefix with its transport headers and no aliases',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* realModernPaymentRelayMount() {
+          const crypto = yield* SecureRandom.SecureRandom;
+          const credentialTenantId = TenantIdSchema.make(yield* crypto.uuidV4());
+          const uncredentialedTenantId = TenantIdSchema.make(yield* crypto.uuidV4());
+          const shell = yield* startShell(credentialTenantId);
+          expect(shell.apiPrefix).toBe('/shell-super-app-api');
+          const client = yield* HttpClient.HttpClient;
+          const notification = (family: 'comgate' | 'gopay' | 'stripe', tenantId: string) =>
+            `${shell.origin}${PAYMENT_GATEWAY_RELAY_PATH_PREFIX}/notifications/${family}/${tenantId}/${routeKey}`;
+          const stripeEvent = HttpClientRequest.bodyText(
+            '{"id":"evt_fake","type":"payment_intent.succeeded"}',
+            'application/json',
+          );
 
-        // A tenant without a relay credential: the same 404 as an unknown route; authorization never runs.
-        const unknownTenant = yield* client.execute(
-          HttpClientRequest.post(notification('stripe', uncredentialedTenantId)).pipe(
-            stripeEvent,
-            HttpClientRequest.setHeader('stripe-signature', 't=1,v1=fake'),
-          ),
-        );
-        expect(unknownTenant.status).toBe(404);
-        expectRelayRefusalHeaders(unknownTenant);
-        yield* readProblem(unknownTenant, PaymentNotificationNotFoundProblemSchema);
-
-        // A credential Shell cannot verify (revoked, rotated or fake) is an operator fault: no ACK, PSP retries,
-        // and the reply never names the authentication scheme.
-        for (const request of [
-          HttpClientRequest.post(notification('stripe', credentialTenantId)).pipe(stripeEvent),
-          HttpClientRequest.get(notification('gopay', credentialTenantId)).pipe(
-            HttpClientRequest.setUrlParam('id', '3000000001'),
-          ),
-          HttpClientRequest.post(notification('comgate', credentialTenantId)).pipe(
-            HttpClientRequest.bodyText(
-              'merchant=fake&test=true&transId=FAKE-0000-0000&secret=not-a-secret&status=PAID',
-              'application/x-www-form-urlencoded',
+          // A tenant without a relay credential: the same 404 as an unknown route; authorization never runs.
+          const unknownTenant = yield* client.execute(
+            HttpClientRequest.post(notification('stripe', uncredentialedTenantId)).pipe(
+              stripeEvent,
+              HttpClientRequest.setHeader('stripe-signature', 't=1,v1=fake'),
             ),
-          ),
-        ]) {
-          const refused = yield* client.execute(request);
-          expect(refused.status).toBe(503);
-          expectRelayRefusalHeaders(refused);
-          yield* readProblem(refused, PaymentNotificationUnavailableProblemSchema);
-        }
+          );
+          expect(unknownTenant.status).toBe(404);
+          expectRelayRefusalHeaders(unknownTenant);
+          yield* readProblem(unknownTenant, PaymentNotificationNotFoundProblemSchema);
 
-        // A notification body above the captured limit never reaches authorization.
-        const tooLarge = yield* client.execute(
-          HttpClientRequest.post(notification('stripe', credentialTenantId)).pipe(
-            HttpClientRequest.bodyText(
-              `{"padding":"${'x'.repeat(PAYMENT_NOTIFICATION_MAXIMUM_BYTES)}"}`,
-              'application/json',
+          // A credential Shell cannot verify (revoked, rotated or fake) is an operator fault: no ACK, PSP retries,
+          // and the reply never names the authentication scheme.
+          for (const request of [
+            HttpClientRequest.post(notification('stripe', credentialTenantId)).pipe(stripeEvent),
+            HttpClientRequest.get(notification('gopay', credentialTenantId)).pipe(
+              HttpClientRequest.setUrlParam('id', '3000000001'),
             ),
-          ),
-        );
-        expect(tooLarge.status).toBe(413);
-        // The Modern host parses every JSON body before routing: unparsable JSON gets the host's own 400 and
-        // never reaches the relay or capture (recorded in the P2-SHELL handoff).
-        const unparsable = yield* client.execute(
-          HttpClientRequest.post(notification('stripe', credentialTenantId)).pipe(
-            HttpClientRequest.bodyText('{"id":', 'application/json'),
-          ),
-        );
-        expect(unparsable.status).toBe(400);
-
-        // Typed 405 and 404 inside the relay prefix; the prefix is not locale-redirected.
-        const wrongMethod = yield* client.execute(HttpClientRequest.get(notification('stripe', credentialTenantId)));
-        expect(wrongMethod.status).toBe(405);
-        expect(wrongMethod.headers['allow']).toBe('POST');
-        expectRelayRefusalHeaders(wrongMethod);
-        const unknownPath = yield* client.execute(
-          HttpClientRequest.get(`${shell.origin}${PAYMENT_GATEWAY_RELAY_PATH_PREFIX}/unknown`),
-        );
-        expect(unknownPath.status).toBe(404);
-        expectRelayRefusalHeaders(unknownPath);
-        yield* readProblem(unknownPath, PaymentGatewayRouteNotFoundProblemSchema);
-
-        // The framework batch envelope and the Shell OpenAPI document are not reachable under the relay prefix.
-        const batch = yield* client.execute(
-          HttpClientRequest.post(
-            `${shell.origin}${PAYMENT_GATEWAY_RELAY_PATH_PREFIX}${DEFAULT_DATA_BATCH_ENDPOINT}`,
-          ).pipe(
-            HttpClientRequest.bodyText(
-              '{"batchId":"alias","items":[{"id":"session","method":"GET","path":"/auth/session"}],"protocolVersion":2,"sentAt":0}',
-              'application/json',
+            HttpClientRequest.post(notification('comgate', credentialTenantId)).pipe(
+              HttpClientRequest.bodyText(
+                'merchant=fake&test=true&transId=FAKE-0000-0000&secret=not-a-secret&status=PAID',
+                'application/x-www-form-urlencoded',
+              ),
             ),
-          ),
-        );
-        expect(batch.status).toBe(404);
-        expectRelayRefusalHeaders(batch);
-        yield* readProblem(batch, PaymentGatewayRouteNotFoundProblemSchema);
-        const aliasOpenApi = yield* client.execute(
-          HttpClientRequest.get(`${shell.origin}${PAYMENT_GATEWAY_RELAY_PATH_PREFIX}/openapi.json`),
-        );
-        expect(aliasOpenApi.status).toBe(404);
-        const shellOpenApi = yield* client.execute(
-          HttpClientRequest.get(`${shell.origin}${shell.apiPrefix}/openapi.json`),
-        );
-        expect(shellOpenApi.status).toBe(200);
-        const document = yield* shellOpenApi.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(ShellOpenApiSchema)));
-        expect(Object.keys(document.paths).length).toBeGreaterThan(0);
-        expect(Object.keys(document.paths).filter((path) => path.includes(PAYMENT_GATEWAY_RELAY_PATH_PREFIX))).toEqual(
-          [],
-        );
+          ]) {
+            const refused = yield* client.execute(request);
+            expect(refused.status).toBe(503);
+            expectRelayRefusalHeaders(refused);
+            yield* readProblem(refused, PaymentNotificationUnavailableProblemSchema);
+          }
 
-        // The relay is reachable only at its own mount, never below the primary Shell mount.
-        const crossMounted = yield* client.execute(
-          HttpClientRequest.post(
-            `${shell.origin}${shell.apiPrefix}${notification('stripe', credentialTenantId).slice(shell.origin.length)}`,
-          ).pipe(stripeEvent),
-        );
-        expect(crossMounted.status).toBe(404);
-        expectRelayRefusalHeaders(crossMounted);
+          // A notification body above the captured limit never reaches authorization.
+          const tooLarge = yield* client.execute(
+            HttpClientRequest.post(notification('stripe', credentialTenantId)).pipe(
+              HttpClientRequest.bodyText(
+                `{"padding":"${'x'.repeat(PAYMENT_NOTIFICATION_MAXIMUM_BYTES)}"}`,
+                'application/json',
+              ),
+            ),
+          );
+          expect(tooLarge.status).toBe(413);
+          // The Modern host parses every JSON body before routing: unparsable JSON gets the host's own 400 and
+          // never reaches the relay or capture (recorded in the P2-SHELL handoff).
+          const unparsable = yield* client.execute(
+            HttpClientRequest.post(notification('stripe', credentialTenantId)).pipe(
+              HttpClientRequest.bodyText('{"id":', 'application/json'),
+            ),
+          );
+          expect(unparsable.status).toBe(400);
 
-        // Reconciliation: a contract violation is request_invalid before any authority; a key Shell cannot verify
-        // is 401 for the driver.
-        const reconciliation = `${shell.origin}${PAYMENT_GATEWAY_RELAY_PATH_PREFIX}/reconciliation/${routeKey}/recoveries`;
-        const malformed = yield* client.execute(
-          HttpClientRequest.post(reconciliation).pipe(HttpClientRequest.bodyText('{"a":1}', 'application/json')),
-        );
-        expect(malformed.status).toBe(422);
-        expect(malformed.headers['cache-control']).toBe('no-store');
-        expect(
-          yield* malformed.json.pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(PaymentReconciliationIneligibleProblemSchema)),
-          ),
-        ).toMatchObject({
-          code: 'request_invalid',
-        });
-        const recoveryPayload = yield* Schema.decodeUnknownEffect(PaymentReconciliationRecoveryPayloadSchema)({
-          operationId: yield* crypto.uuidV4(),
-          paymentId: yield* crypto.uuidV4(),
-          reason: 'Gateway reconciliation round 1',
-          trigger: 'OUTCOME_OVERDUE',
-        }).pipe(Effect.flatMap(Schema.encodeEffect(RecoveryPayloadJsonSchema)));
-        const unauthenticated = yield* client.execute(
-          HttpClientRequest.post(reconciliation).pipe(
-            HttpClientRequest.bodyText(recoveryPayload, 'application/json'),
-            HttpClientRequest.setHeaders({
-              'idempotency-key': 'payment.gateway-reconciliation:native-test:r1',
-              'x-api-key': 'fake-reconciliation-key-for-native-test',
-            }),
-          ),
-        );
-        expect(unauthenticated.status).toBe(401);
-        expect(unauthenticated.headers['cache-control']).toBe('no-store');
-        yield* readProblem(unauthenticated, PaymentReconciliationAuthenticationProblemSchema);
-      }),
-    ).pipe(Effect.provide(services)),
-  180_000,
-);
+          // Typed 405 and 404 inside the relay prefix; the prefix is not locale-redirected.
+          const wrongMethod = yield* client.execute(HttpClientRequest.get(notification('stripe', credentialTenantId)));
+          expect(wrongMethod.status).toBe(405);
+          expect(wrongMethod.headers['allow']).toBe('POST');
+          expectRelayRefusalHeaders(wrongMethod);
+          const unknownPath = yield* client.execute(
+            HttpClientRequest.get(`${shell.origin}${PAYMENT_GATEWAY_RELAY_PATH_PREFIX}/unknown`),
+          );
+          expect(unknownPath.status).toBe(404);
+          expectRelayRefusalHeaders(unknownPath);
+          yield* readProblem(unknownPath, PaymentGatewayRouteNotFoundProblemSchema);
+
+          // The framework batch envelope and the Shell OpenAPI document are not reachable under the relay prefix.
+          const batch = yield* client.execute(
+            HttpClientRequest.post(
+              `${shell.origin}${PAYMENT_GATEWAY_RELAY_PATH_PREFIX}${DEFAULT_DATA_BATCH_ENDPOINT}`,
+            ).pipe(
+              HttpClientRequest.bodyText(
+                '{"batchId":"alias","items":[{"id":"session","method":"GET","path":"/auth/session"}],"protocolVersion":2,"sentAt":0}',
+                'application/json',
+              ),
+            ),
+          );
+          expect(batch.status).toBe(404);
+          expectRelayRefusalHeaders(batch);
+          yield* readProblem(batch, PaymentGatewayRouteNotFoundProblemSchema);
+          const aliasOpenApi = yield* client.execute(
+            HttpClientRequest.get(`${shell.origin}${PAYMENT_GATEWAY_RELAY_PATH_PREFIX}/openapi.json`),
+          );
+          expect(aliasOpenApi.status).toBe(404);
+          const shellOpenApi = yield* client.execute(
+            HttpClientRequest.get(`${shell.origin}${shell.apiPrefix}/openapi.json`),
+          );
+          expect(shellOpenApi.status).toBe(200);
+          const document = yield* shellOpenApi.json.pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(ShellOpenApiSchema)),
+          );
+          expect(Object.keys(document.paths).length).toBeGreaterThan(0);
+          expect(
+            Object.keys(document.paths).filter((path) => path.includes(PAYMENT_GATEWAY_RELAY_PATH_PREFIX)),
+          ).toEqual([]);
+
+          // The relay is reachable only at its own mount, never below the primary Shell mount.
+          const crossMounted = yield* client.execute(
+            HttpClientRequest.post(
+              `${shell.origin}${shell.apiPrefix}${notification('stripe', credentialTenantId).slice(shell.origin.length)}`,
+            ).pipe(stripeEvent),
+          );
+          expect(crossMounted.status).toBe(404);
+          expectRelayRefusalHeaders(crossMounted);
+
+          // Reconciliation: a contract violation is request_invalid before any authority; a key Shell cannot verify
+          // is 401 for the driver.
+          const reconciliation = `${shell.origin}${PAYMENT_GATEWAY_RELAY_PATH_PREFIX}/reconciliation/${routeKey}/recoveries`;
+          const malformed = yield* client.execute(
+            HttpClientRequest.post(reconciliation).pipe(HttpClientRequest.bodyText('{"a":1}', 'application/json')),
+          );
+          expect(malformed.status).toBe(422);
+          expect(malformed.headers['cache-control']).toBe('no-store');
+          expect(
+            yield* malformed.json.pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(PaymentReconciliationIneligibleProblemSchema)),
+            ),
+          ).toMatchObject({
+            code: 'request_invalid',
+          });
+          const recoveryPayload = yield* Schema.decodeUnknownEffect(PaymentReconciliationRecoveryPayloadSchema)({
+            operationId: yield* crypto.uuidV4(),
+            paymentId: yield* crypto.uuidV4(),
+            reason: 'Gateway reconciliation round 1',
+            trigger: 'OUTCOME_OVERDUE',
+          }).pipe(Effect.flatMap(Schema.encodeEffect(RecoveryPayloadJsonSchema)));
+          const unauthenticated = yield* client.execute(
+            HttpClientRequest.post(reconciliation).pipe(
+              HttpClientRequest.bodyText(recoveryPayload, 'application/json'),
+              HttpClientRequest.setHeaders({
+                'idempotency-key': 'payment.gateway-reconciliation:native-test:r1',
+                'x-api-key': 'fake-reconciliation-key-for-native-test',
+              }),
+            ),
+          );
+          expect(unauthenticated.status).toBe(401);
+          expect(unauthenticated.headers['cache-control']).toBe('no-store');
+          yield* readProblem(unauthenticated, PaymentReconciliationAuthenticationProblemSchema);
+        }),
+      ),
+    180_000,
+  );
+});

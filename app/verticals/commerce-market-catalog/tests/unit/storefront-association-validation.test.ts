@@ -136,7 +136,7 @@ describe('Storefront association Current application validation', () => {
       const authority = makeCurrentStorefrontApplicationAuthority(() => Effect.succeed(currentResponse));
       expect(yield* authority.validateCurrent(currentRequest, 'association-current')).toEqual(evidence);
 
-      const mismatched = Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
+      const mismatched = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationResponseSchema)({
         ...currentResponse,
         storefrontAppId: 'other-shop',
       });
@@ -145,7 +145,7 @@ describe('Storefront association Current application validation', () => {
         .pipe(Effect.flip);
       expect(Predicate.isTagged(failure, 'StorefrontApplicationEvidenceStale')).toBe(true);
 
-      const crossTenant = Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
+      const crossTenant = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationResponseSchema)({
         ...currentResponse,
         tenantId: '99999999-9999-4999-8999-999999999999',
       });
@@ -204,7 +204,9 @@ describe('Storefront association Current application validation', () => {
       ] as const;
 
       for (const testCase of cases) {
-        const response = Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)(testCase.response);
+        const response = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationResponseSchema)(
+          testCase.response,
+        );
         const failure = yield* makeCurrentStorefrontApplicationAuthority(() => Effect.succeed(response))
           .validateCurrent(currentRequest, 'association-failure')
           .pipe(Effect.flip);
@@ -220,99 +222,103 @@ describe('Storefront association Current application validation', () => {
     }),
   );
 
-  it.effect('preflights associate with the exact tenant, app, channel, and effective instant before persistence', () =>
-    Effect.gen(function* associatePreflight() {
-      const calls: string[] = [];
-      const collector = createActionCollector(
-        associateStorefrontAction.descriptor.domainEvents,
-        'commerce.market-catalog',
-        associateStorefrontAction.descriptor.accessEvidencePolicy,
-        associateStorefrontAction.descriptor.auditEvidenceSchema,
-      );
-      const result = yield* getActionHandler(associateStorefrontAction)(associatePayload, {
-        actionInvocationId,
-        addDomainEvent: collector.addDomainEvent,
-        addOutboxMessage: collector.addOutboxMessage,
-        compositionRevision: 'a'.repeat(64),
-        recordAuditEvidence: collector.recordAuditEvidence,
-        recordDataAccess: collector.recordDataAccess,
-        scope,
-        services: {
-          ...unavailableServices,
-          associateStorefront: () => {
-            calls.push('persist');
-            return Effect.succeed({ _tag: 'associated', changed: false, generation: 4, revision: 1 } as const);
-          },
-          validateCurrent: (input, correlation) => {
-            calls.push('validate');
-            expect(input).toEqual(currentRequest);
-            expect(correlation).toBe(scope.correlationId);
-            return Effect.succeed(evidence);
-          },
-        },
-      });
-      expect(calls).toEqual(['validate', 'persist']);
-      expect(result).toMatchObject({ changed: false, revision: 1 });
-      expect(collector.snapshot().dataAccessEvents).toContainEqual(
-        expect.objectContaining({
-          queryHash: expect.stringContaining(evidence.ownerRevision),
-          servingModuleKey: 'commerce.storefront-registry',
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect(
+      'preflights associate with the exact tenant, app, channel, and effective instant before persistence',
+      () =>
+        Effect.gen(function* associatePreflight() {
+          const calls: string[] = [];
+          const collector = createActionCollector(
+            associateStorefrontAction.descriptor.domainEvents,
+            'commerce.market-catalog',
+            associateStorefrontAction.descriptor.accessEvidencePolicy,
+            associateStorefrontAction.descriptor.auditEvidenceSchema,
+          );
+          const result = yield* getActionHandler(associateStorefrontAction)(associatePayload, {
+            actionInvocationId,
+            addDomainEvent: collector.addDomainEvent,
+            addOutboxMessage: collector.addOutboxMessage,
+            compositionRevision: 'a'.repeat(64),
+            recordAuditEvidence: collector.recordAuditEvidence,
+            recordDataAccess: collector.recordDataAccess,
+            scope,
+            services: {
+              ...unavailableServices,
+              associateStorefront: () => {
+                calls.push('persist');
+                return Effect.succeed({ _tag: 'associated', changed: false, generation: 4, revision: 1 } as const);
+              },
+              validateCurrent: (input, correlation) => {
+                calls.push('validate');
+                expect(input).toEqual(currentRequest);
+                expect(correlation).toBe(scope.correlationId);
+                return Effect.succeed(evidence);
+              },
+            },
+          });
+          expect(calls).toEqual(['validate', 'persist']);
+          expect(result).toMatchObject({ changed: false, revision: 1 });
+          expect(collector.snapshot().dataAccessEvents).toContainEqual(
+            expect.objectContaining({
+              queryHash: expect.stringContaining(evidence.ownerRevision),
+              servingModuleKey: 'commerce.storefront-registry',
+            }),
+          );
         }),
-      );
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    );
 
-  it.effect('preflights revise and never calls persistence for any typed validation failure', () =>
-    Effect.gen(function* revisePreflight() {
-      const failures = [
-        new StorefrontApplicationNotCurrent({
-          code: 'storefront_application_not_current',
-          reason: 'Storefront is suspended',
-        }),
-        new StorefrontApplicationValidationUnavailable({
-          code: 'storefront_application_validation_unavailable',
-          reason: 'Storefront authority is unavailable',
-        }),
-        new StorefrontApplicationEvidenceStale({
-          code: 'storefront_application_evidence_stale',
-          reason: 'Storefront evidence is stale',
-        }),
-      ] as const;
-      for (const expectedFailure of failures) {
-        const persistenceCalls: string[] = [];
-        const collector = createActionCollector(
-          reviseStorefrontAssociationAction.descriptor.domainEvents,
-          'commerce.market-catalog',
-          reviseStorefrontAssociationAction.descriptor.accessEvidencePolicy,
-          reviseStorefrontAssociationAction.descriptor.auditEvidenceSchema,
-        );
-        const failure = yield* getActionHandler(reviseStorefrontAssociationAction)(revisePayload, {
-          actionInvocationId,
-          addDomainEvent: collector.addDomainEvent,
-          addOutboxMessage: collector.addOutboxMessage,
-          compositionRevision: 'a'.repeat(64),
-          recordAuditEvidence: collector.recordAuditEvidence,
-          recordDataAccess: collector.recordDataAccess,
-          scope,
-          services: {
-            ...unavailableServices,
-            reviseStorefrontAssociation: () => {
-              persistenceCalls.push('persist');
-              return unexpected();
+    suite.effect('preflights revise and never calls persistence for any typed validation failure', () =>
+      Effect.gen(function* revisePreflight() {
+        const failures = [
+          new StorefrontApplicationNotCurrent({
+            code: 'storefront_application_not_current',
+            reason: 'Storefront is suspended',
+          }),
+          new StorefrontApplicationValidationUnavailable({
+            code: 'storefront_application_validation_unavailable',
+            reason: 'Storefront authority is unavailable',
+          }),
+          new StorefrontApplicationEvidenceStale({
+            code: 'storefront_application_evidence_stale',
+            reason: 'Storefront evidence is stale',
+          }),
+        ] as const;
+        for (const expectedFailure of failures) {
+          const persistenceCalls: string[] = [];
+          const collector = createActionCollector(
+            reviseStorefrontAssociationAction.descriptor.domainEvents,
+            'commerce.market-catalog',
+            reviseStorefrontAssociationAction.descriptor.accessEvidencePolicy,
+            reviseStorefrontAssociationAction.descriptor.auditEvidenceSchema,
+          );
+          const failure = yield* getActionHandler(reviseStorefrontAssociationAction)(revisePayload, {
+            actionInvocationId,
+            addDomainEvent: collector.addDomainEvent,
+            addOutboxMessage: collector.addOutboxMessage,
+            compositionRevision: 'a'.repeat(64),
+            recordAuditEvidence: collector.recordAuditEvidence,
+            recordDataAccess: collector.recordDataAccess,
+            scope,
+            services: {
+              ...unavailableServices,
+              reviseStorefrontAssociation: () => {
+                persistenceCalls.push('persist');
+                return unexpected();
+              },
+              validateCurrent: (input, correlation) => {
+                expect(input).toEqual(currentRequest);
+                expect(correlation).toBe(scope.correlationId);
+                return Effect.fail(expectedFailure);
+              },
             },
-            validateCurrent: (input, correlation) => {
-              expect(input).toEqual(currentRequest);
-              expect(correlation).toBe(scope.correlationId);
-              return Effect.fail(expectedFailure);
-            },
-          },
-        }).pipe(Effect.flip);
-        expect(failure).toBe(expectedFailure);
-        expect(persistenceCalls).toHaveLength(0);
-        expect(collector.snapshot().dataAccessEvents).toHaveLength(0);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+          }).pipe(Effect.flip);
+          expect(failure).toBe(expectedFailure);
+          expect(persistenceCalls).toHaveLength(0);
+          expect(collector.snapshot().dataAccessEvents).toHaveLength(0);
+        }
+      }),
+    );
+  });
 });
 
 describe('Storefront invocation-local prepared authority', () => {
@@ -361,73 +367,73 @@ describe('Storefront invocation-local prepared authority', () => {
     }),
   );
 
-  it.effect('performs Shell and Storefront HTTP during preflight without acquiring an owner transaction', () =>
-    Effect.gen(function* remotePreparation() {
-      const requests: Request[] = [];
-      let checkedContract = false;
-      const preparation = prepareStorefrontAssociationServices(() =>
-        Effect.sync(() => {
-          checkedContract = true;
-        }),
-      );
-      const originalScope = trustVerifiedGatewayPrincipalContext(
-        {
-          ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-            authBindingId: actionInvocationId,
-            authContextRef: 'better-auth-session:storefront-preflight',
-            authMethod: 'session',
-            legalEntityId: sellerId,
-            principalId,
-            tenantId,
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('performs Shell and Storefront HTTP during preflight without acquiring an owner transaction', () =>
+      Effect.gen(function* remotePreparation() {
+        const requests: Request[] = [];
+        let checkedContract = false;
+        const preparation = prepareStorefrontAssociationServices(() =>
+          Effect.sync(() => {
+            checkedContract = true;
           }),
-          correlationId: scope.correlationId,
-        },
-        'a'.repeat(64),
-        {
-          assertion: Redacted.make('original-storefront-administrator-assertion'),
-          audience: 'commerce-market-catalog',
-        },
-      );
-      const fakeFetch: typeof fetch = (input, init) => {
-        const request = new Request(input, init);
-        expect(checkedContract).toBe(true);
-        requests.push(request);
-        return Promise.resolve(
-          Response.json(
-            new URL(request.url).pathname.endsWith('/auth/delegated/gateway-context')
-              ? {
-                  apiBaseUrl: '/module-api/commerce.storefront-registry',
-                  compositionRevision: 'a'.repeat(64),
-                  expiresAt: 1_700_000_300,
-                  token: 'owner-assertion',
-                }
-              : Schema.encodeSync(CurrentStorefrontApplicationResponseSchema)(currentResponse),
-          ),
         );
-      };
-      yield* holdTestModuleCredentials({ 'commerce-market-catalog': 'market-module-key' });
-      yield* preparation(associatePayload, {
-        actionInvocationId,
-        compositionRevision: 'a'.repeat(64),
-        scope: originalScope,
-        transaction: () => Effect.die('Payload-derived Storefront selector must not open SQL'),
-      }).pipe(
-        Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
-        Effect.provide(NodeCrypto.layer),
-        Effect.provide(
-          ConfigProvider.layer(
+        const originalScope = trustVerifiedGatewayPrincipalContext(
+          {
+            ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+              authBindingId: actionInvocationId,
+              authContextRef: 'better-auth-session:storefront-preflight',
+              authMethod: 'session',
+              legalEntityId: sellerId,
+              principalId,
+              tenantId,
+            })),
+            correlationId: scope.correlationId,
+          },
+          'a'.repeat(64),
+          {
+            assertion: Redacted.make('original-storefront-administrator-assertion'),
+            audience: 'commerce-market-catalog',
+          },
+        );
+        const fakeFetch: typeof fetch = (input, init) => {
+          const request = new Request(input, init);
+          expect(checkedContract).toBe(true);
+          requests.push(request);
+          return Promise.resolve(
+            Response.json(
+              new URL(request.url).pathname.endsWith('/auth/delegated/gateway-context')
+                ? {
+                    apiBaseUrl: '/module-api/commerce.storefront-registry',
+                    compositionRevision: 'a'.repeat(64),
+                    expiresAt: 1_700_000_300,
+                    token: 'owner-assertion',
+                  }
+                : Schema.encodeSync(CurrentStorefrontApplicationResponseSchema)(currentResponse),
+            ),
+          );
+        };
+        yield* holdTestModuleCredentials({ 'commerce-market-catalog': 'market-module-key' });
+        yield* preparation(associatePayload, {
+          actionInvocationId,
+          compositionRevision: 'a'.repeat(64),
+          scope: originalScope,
+          transaction: () => Effect.die('Payload-derived Storefront selector must not open SQL'),
+        }).pipe(
+          Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
             ConfigProvider.fromUnknown({
               ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/shell-super-app-api',
             }),
           ),
-        ),
-      );
-      expect(requests).toHaveLength(2);
-      expect(requests[0]?.url).toContain('/auth/delegated/gateway-context');
-      expect(requests[1]?.headers.get('authorization')).toBe('Bearer owner-assertion');
-      expect(requests[1]?.headers.get('x-api-key')).toBeNull();
-    }),
-  );
+        );
+        expect(requests).toHaveLength(2);
+        expect(requests[0]?.url).toContain('/auth/delegated/gateway-context');
+        expect(requests[1]?.headers.get('authorization')).toBe('Bearer owner-assertion');
+        expect(requests[1]?.headers.get('x-api-key')).toBeNull();
+      }),
+    );
+  });
 
   it('registers remote preparation for both association mutations', () => {
     expect(getActionServicePreflight(associateStorefrontAction)).toBe(prepareAssociateStorefrontServices);
@@ -437,19 +443,21 @@ describe('Storefront invocation-local prepared authority', () => {
   });
 });
 
-it.effect('keeps both production Storefront preflights fail-closed without a Core operation lease', () =>
-  Effect.gen(function* unadmittedStorefrontContract() {
-    const context = {
-      actionInvocationId,
-      compositionRevision: 'a'.repeat(64),
-      scope,
-      transaction: () => Effect.die('An unadmitted Storefront preflight must not acquire SQL'),
-    };
-    expect(yield* prepareAssociateStorefrontServices(associatePayload, context).pipe(Effect.flip)).toBeInstanceOf(
-      StorefrontApplicationValidationUnavailable,
-    );
-    expect(yield* prepareReviseStorefrontAssociationServices(revisePayload, context).pipe(Effect.flip)).toBeInstanceOf(
-      StorefrontApplicationValidationUnavailable,
-    );
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('keeps both production Storefront preflights fail-closed without a Core operation lease', () =>
+    Effect.gen(function* unadmittedStorefrontContract() {
+      const context = {
+        actionInvocationId,
+        compositionRevision: 'a'.repeat(64),
+        scope,
+        transaction: () => Effect.die('An unadmitted Storefront preflight must not acquire SQL'),
+      };
+      expect(yield* prepareAssociateStorefrontServices(associatePayload, context).pipe(Effect.flip)).toBeInstanceOf(
+        StorefrontApplicationValidationUnavailable,
+      );
+      expect(
+        yield* prepareReviseStorefrontAssociationServices(revisePayload, context).pipe(Effect.flip),
+      ).toBeInstanceOf(StorefrontApplicationValidationUnavailable);
+    }),
+  );
+});

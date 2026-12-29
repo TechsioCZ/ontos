@@ -23,24 +23,26 @@ const Workflow = Schema.Struct({
 });
 
 for (const status of [0, 23]) {
-  it.effect(`overlaps history with setup and joins its complete result (reader exit ${status})`, () =>
-    Effect.gen(function* concurrentHistory() {
-      const fs = yield* FileSystem.FileSystem;
-      const { steps } = Schema.decodeUnknownSync(Workflow)(parse(yield* fs.readFileString(workflow))).jobs.deliver;
-      const begin = steps.find((step) => step.name === 'Start reading the delivery history')?.run;
-      const end = steps.find((step) => step.name === 'Finish reading the delivery history')?.run;
-      if (begin === undefined || end === undefined) {
-        expect.fail('Missing history preparation scripts');
-      }
-      const root = yield* fs.makeTempDirectoryScoped();
-      const app = path.join(root, 'app');
-      const scripts = path.join(app, 'scripts/zerops');
-      yield* fs.makeDirectory(scripts, { recursive: true });
-      // The remote history request needs no installed dependencies. It cannot finish until the fixture's
-      // toolchain preparation runs, so starting it synchronously loses the complete result.
-      yield* fs.writeFileString(
-        path.join(scripts, 'read-delivery-history.sh'),
-        `#!/usr/bin/env bash
+  it.layer(NodeServices.layer)((suite) => {
+    suite.effect(`overlaps history with setup and joins its complete result (reader exit ${status})`, () =>
+      Effect.gen(function* concurrentHistory() {
+        const fs = yield* FileSystem.FileSystem;
+        const { steps } = (yield* Schema.decodeUnknownEffect(Workflow)(parse(yield* fs.readFileString(workflow)))).jobs
+          .deliver;
+        const begin = steps.find((step) => step.name === 'Start reading the delivery history')?.run;
+        const end = steps.find((step) => step.name === 'Finish reading the delivery history')?.run;
+        if (begin === undefined || end === undefined) {
+          expect.fail('Missing history preparation scripts');
+        }
+        const root = yield* fs.makeTempDirectoryScoped();
+        const app = path.join(root, 'app');
+        const scripts = path.join(app, 'scripts/zerops');
+        yield* fs.makeDirectory(scripts, { recursive: true });
+        // The remote history request needs no installed dependencies. It cannot finish until the fixture's
+        // toolchain preparation runs, so starting it synchronously loses the complete result.
+        yield* fs.writeFileString(
+          path.join(scripts, 'read-delivery-history.sh'),
+          `#!/usr/bin/env bash
 set -euo pipefail
 for ((attempt=0; attempt<200; attempt++)); do
   if [ -f "$RUNNER_TEMP/toolchain.ready" ]; then break; fi
@@ -51,29 +53,30 @@ echo history-diagnostic >&2
 printf '{"runs":[],"mutations":[],"comparison":null}\\n'
 exit ${status}
 `,
-      );
-      const execute = (script: string, cwd: string) =>
-        collectToolingProcess(
-          ChildProcess.make('bash', ['-e', '-u', '-o', 'pipefail', '-c', script], {
-            cwd,
-            env: { RUNNER_TEMP: root },
-            extendEnv: true,
-          }),
         );
-      const started = yield* execute(begin, app);
-      expect(started.status, started.stderr).toBe(0);
-      expect(started.stdout).toBe('');
-      yield* fs.writeFileString(path.join(root, 'toolchain.ready'), 'prepared');
-      const joined = yield* execute(end, root);
-      expect(joined.status).toBe(status === 0 ? 0 : 1);
-      expect(joined.stdout).toContain('history-diagnostic');
-      expect(yield* fs.readFileString(path.join(root, 'zerops-delivery/history.status'))).toBe(`${status}\n`);
-      if (status === 0) {
-        expect(joined.stdout).toContain('{"runs":0,"mutations":[],"comparison":null}');
-        expect(yield* fs.readFileString(path.join(root, 'zerops-delivery/history.json'))).toBe(
-          '{"runs":[],"mutations":[],"comparison":null}\n',
-        );
-      }
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
+        const execute = (script: string, cwd: string) =>
+          collectToolingProcess(
+            ChildProcess.make('bash', ['-e', '-u', '-o', 'pipefail', '-c', script], {
+              cwd,
+              env: { RUNNER_TEMP: root },
+              extendEnv: true,
+            }),
+          );
+        const started = yield* execute(begin, app);
+        expect(started.status, started.stderr).toBe(0);
+        expect(started.stdout).toBe('');
+        yield* fs.writeFileString(path.join(root, 'toolchain.ready'), 'prepared');
+        const joined = yield* execute(end, root);
+        expect(joined.status).toBe(status === 0 ? 0 : 1);
+        expect(joined.stdout).toContain('history-diagnostic');
+        expect(yield* fs.readFileString(path.join(root, 'zerops-delivery/history.status'))).toBe(`${status}\n`);
+        if (status === 0) {
+          expect(joined.stdout).toContain('{"runs":0,"mutations":[],"comparison":null}');
+          expect(yield* fs.readFileString(path.join(root, 'zerops-delivery/history.json'))).toBe(
+            '{"runs":[],"mutations":[],"comparison":null}\n',
+          );
+        }
+      }),
+    );
+  });
 }

@@ -18,7 +18,6 @@ import { ProviderDispatchLedger } from '../../src/integrations/psp/dispatch-ledg
 import type {
   ProviderDispatchIdentity,
   ProviderDispatchLedgerContract,
-  ProviderPrepareResult,
 } from '../../src/integrations/psp/dispatch-ledger.ts';
 import { ProviderEvidenceStoreLive } from '../../src/integrations/psp/evidence-store-live.ts';
 import { ProviderEvidenceStore } from '../../src/integrations/psp/evidence-store.ts';
@@ -143,7 +142,7 @@ const inWorker = <Value, Failure>(
         ),
       ),
     );
-  }).pipe(Effect.provide(storesLayer));
+  });
 
 /** One Core-scoped Read transaction, as the Read's service factory receives it. */
 const inReadTransaction = <Value, Failure>(
@@ -287,7 +286,7 @@ const prepareThroughLedger = (
   fixture: GatewayFixture,
   family: Family,
   returnTokenSeed: string,
-): Effect.Effect<ProviderPrepareResult, unknown> =>
+) =>
   Effect.gen(function* prepareDispatch() {
     const prepared = yield* preparedFor(fixture.collect, family);
     const returnToken = Option.some(yield* returnTokenFor(returnTokenSeed));
@@ -345,126 +344,134 @@ const paymentStateOf = (runtimeClient: PgClient.PgClient, scope: PaymentTestScop
     })),
   );
 
-it.live('#1156 The customer redirect appears only after the provider acknowledged it', () =>
-  Effect.scoped(
-    Effect.gen(function* customerRedirectAfterAck() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const stripe = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
-      const gopay = yield* gatewayFixture(runtime, runtimeClient, scope, 'GOPAY');
-      const customerAction = (fixture: GatewayFixture) =>
-        inReadTransaction(runtime, scope, (transaction) =>
-          readGatewayCustomerAction(
-            { operationId: fixture.collect.operationId, paymentId: fixture.paymentId },
-            pspDispatchReadPersistenceForTransaction(transaction),
-          ),
-        );
+const foreignReturnTokenNotFoundScenario = Effect.gen(function* foreignReturnTokenNotFound() {
+  const { runtime: runtimeClient } = yield* testDatabaseClients;
+  const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+  const scope = yield* makeTestScope;
+  // Same Tenant, another Selling Legal Entity: the token must not resolve across the boundary.
+  const otherLegalEntity = { ...(yield* makeTestScope), tenantId: scope.tenantId };
+  const own = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
+  const foreign = yield* gatewayFixture(runtime, runtimeClient, otherLegalEntity, 'STRIPE');
+  const ownSeed = 'return-scope-own-1';
+  const foreignSeed = 'return-scope-foreign-1';
+  yield* prepareThroughLedger(runtime, own, 'STRIPE', ownSeed);
+  yield* prepareThroughLedger(runtime, foreign, 'STRIPE', foreignSeed);
 
-      // No dispatch row yet: a pending COLLECT is awaiting the provider, never a redirect.
-      expect(yield* customerAction(stripe)).toEqual({ status: 'AWAITING_PROVIDER' });
-
-      // Prepared but not yet acknowledged: still awaiting, and no redirect URL.
-      const prepared = yield* prepareThroughLedger(runtime, stripe, 'STRIPE', 'customer-action-stripe-1');
-      const startsAt = yield* Match.value(prepared).pipe(
-        Match.tag('PREPARED', ({ record }) => Effect.succeed(Option.getOrThrow(record.preparedAt))),
-        Match.orElse(() => Effect.die('Expected the original dispatch')),
-      );
-      const expiresAt = DateTime.add(startsAt, { minutes: 30 });
-      const readAt = (offsetMs: number) =>
-        TestClock.setTime(DateTime.toEpochMillis(expiresAt) + offsetMs).pipe(
-          Effect.andThen(customerAction(stripe)),
-          Effect.provide(TestClock.layer()),
-        );
-      expect(yield* customerAction(stripe)).toEqual({ status: 'AWAITING_PROVIDER' });
-
-      // Acknowledged with a redirect URL: the redirect is shown.
-      yield* acknowledge(runtime, stripe, {
-        payment: yield* providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_customer_action' }),
-        redirect: CHECKOUT_URL,
-      });
-      expect(yield* readAt(-1)).toEqual({
-        expiresAt,
-        redirectUrl: CHECKOUT_URL,
-        startsAt,
-        status: 'REDIRECT_AVAILABLE',
-      });
-      expect(yield* readAt(0)).toEqual({ status: 'NOT_AVAILABLE' });
-      expect(yield* readAt(1)).toEqual({ status: 'NOT_AVAILABLE' });
-
-      // Acknowledged without a redirect URL: nothing to show, and no redirect URL is invented.
-      yield* prepareThroughLedger(runtime, gopay, 'GOPAY', 'customer-action-gopay-1');
-      yield* acknowledge(runtime, gopay, {});
-      expect(yield* customerAction(gopay)).toEqual({ status: 'NOT_AVAILABLE' });
-    }),
-  ),
-);
-
-it.live('#1157 Browser return without financial evidence does not change payment state', () =>
-  Effect.scoped(
-    Effect.gen(function* browserReturnChangesNothing() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const fixture = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
-      const seed = 'browser-return-stripe-1';
-      yield* prepareThroughLedger(runtime, fixture, 'STRIPE', seed);
-      yield* acknowledge(runtime, fixture, {
-        payment: yield* providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_browser_return' }),
-        redirect: CHECKOUT_URL,
-      });
-      const before = yield* paymentStateOf(runtimeClient, scope, fixture.collect.operationId);
-      expect(before).toEqual({ evidenceRows: 0, outcome: 'PENDING' });
-
+  const statusOf = (seed: string) =>
+    Effect.gen(function* statusOfToken() {
       const returnToken = yield* returnTokenFor(seed);
-      const status = yield* inReadTransaction(runtime, scope, (transaction) =>
+      return yield* inReadTransaction(runtime, scope, (transaction) =>
         readGatewayReturnStatus({ returnToken }, pspDispatchReadPersistenceForTransaction(transaction)),
       );
-      expect(status).toEqual({ dispatchState: 'ACKNOWLEDGED', outcome: 'PENDING' });
+    });
 
-      // The return only read: no evidence row was appended and the Payment outcome did not move.
-      expect(yield* paymentStateOf(runtimeClient, scope, fixture.collect.operationId)).toEqual(before);
-    }),
-  ),
-);
+  expect(yield* statusOf(ownSeed)).toEqual({ dispatchState: 'PREPARED', outcome: 'PENDING' });
+  expect(Predicate.isTagged(yield* statusOf(foreignSeed).pipe(Effect.flip), 'ReadHandlerNotFound')).toBe(true);
+  expect(Predicate.isTagged(yield* statusOf('unknown-token-seed-1').pipe(Effect.flip), 'ReadHandlerNotFound')).toBe(
+    true,
+  );
 
-it.live('#1157 Return token from another legal entity is not found', () =>
-  Effect.scoped(
-    Effect.gen(function* foreignReturnTokenNotFound() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      // Same Tenant, another Selling Legal Entity: the token must not resolve across the boundary.
-      const otherLegalEntity = { ...(yield* makeTestScope), tenantId: scope.tenantId };
-      const own = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
-      const foreign = yield* gatewayFixture(runtime, runtimeClient, otherLegalEntity, 'STRIPE');
-      const ownSeed = 'return-scope-own-1';
-      const foreignSeed = 'return-scope-foreign-1';
-      yield* prepareThroughLedger(runtime, own, 'STRIPE', ownSeed);
-      yield* prepareThroughLedger(runtime, foreign, 'STRIPE', foreignSeed);
+  // The foreign operation is not in scope for the customer action either.
+  const foreignAction = yield* inReadTransaction(runtime, scope, (transaction) =>
+    readGatewayCustomerAction(
+      { operationId: foreign.collect.operationId, paymentId: foreign.paymentId },
+      pspDispatchReadPersistenceForTransaction(transaction),
+    ).pipe(Effect.flip),
+  );
+  expect(Predicate.isTagged(foreignAction, 'ReadHandlerNotFound')).toBe(true);
+});
 
-      const statusOf = (seed: string) =>
-        Effect.gen(function* statusOfToken() {
-          const returnToken = yield* returnTokenFor(seed);
-          return yield* inReadTransaction(runtime, scope, (transaction) =>
-            readGatewayReturnStatus({ returnToken }, pspDispatchReadPersistenceForTransaction(transaction)),
+it.layer(storesLayer, { excludeTestServices: true })((suite) => {
+  suite.effect('#1156 The customer redirect appears only after the provider acknowledged it', () =>
+    Effect.scoped(
+      Effect.gen(function* customerRedirectAfterAck() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const stripe = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
+        const gopay = yield* gatewayFixture(runtime, runtimeClient, scope, 'GOPAY');
+        const customerAction = (fixture: GatewayFixture) =>
+          inReadTransaction(runtime, scope, (transaction) =>
+            readGatewayCustomerAction(
+              { operationId: fixture.collect.operationId, paymentId: fixture.paymentId },
+              pspDispatchReadPersistenceForTransaction(transaction),
+            ),
           );
+
+        // No dispatch row yet: a pending COLLECT is awaiting the provider, never a redirect.
+        expect(yield* customerAction(stripe)).toEqual({ status: 'AWAITING_PROVIDER' });
+
+        // Prepared but not yet acknowledged: still awaiting, and no redirect URL.
+        const prepared = yield* prepareThroughLedger(runtime, stripe, 'STRIPE', 'customer-action-stripe-1');
+        const startsAt = yield* Match.value(prepared).pipe(
+          Match.tag('PREPARED', ({ record }) => Effect.succeed(Option.getOrThrow(record.preparedAt))),
+          Match.orElse(() => Effect.die('Expected the original dispatch')),
+        );
+        const expiresAt = DateTime.add(startsAt, { minutes: 30 });
+        const readAt = (offsetMs: number) =>
+          Effect.scoped(
+            Layer.build(TestClock.layer()).pipe(
+              Effect.flatMap((clock) =>
+                Effect.provideContext(
+                  TestClock.setTime(DateTime.toEpochMillis(expiresAt) + offsetMs).pipe(
+                    Effect.andThen(customerAction(stripe)),
+                  ),
+                  clock,
+                ),
+              ),
+            ),
+          );
+        expect(yield* customerAction(stripe)).toEqual({ status: 'AWAITING_PROVIDER' });
+
+        // Acknowledged with a redirect URL: the redirect is shown.
+        yield* acknowledge(runtime, stripe, {
+          payment: yield* providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_customer_action' }),
+          redirect: CHECKOUT_URL,
         });
+        expect(yield* readAt(-1)).toEqual({
+          expiresAt,
+          redirectUrl: CHECKOUT_URL,
+          startsAt,
+          status: 'REDIRECT_AVAILABLE',
+        });
+        expect(yield* readAt(0)).toEqual({ status: 'NOT_AVAILABLE' });
+        expect(yield* readAt(1)).toEqual({ status: 'NOT_AVAILABLE' });
 
-      expect(yield* statusOf(ownSeed)).toEqual({ dispatchState: 'PREPARED', outcome: 'PENDING' });
-      expect(Predicate.isTagged(yield* statusOf(foreignSeed).pipe(Effect.flip), 'ReadHandlerNotFound')).toBe(true);
-      expect(Predicate.isTagged(yield* statusOf('unknown-token-seed-1').pipe(Effect.flip), 'ReadHandlerNotFound')).toBe(
-        true,
-      );
+        // Acknowledged without a redirect URL: nothing to show, and no redirect URL is invented.
+        yield* prepareThroughLedger(runtime, gopay, 'GOPAY', 'customer-action-gopay-1');
+        yield* acknowledge(runtime, gopay, {});
+        expect(yield* customerAction(gopay)).toEqual({ status: 'NOT_AVAILABLE' });
+      }),
+    ),
+  );
 
-      // The foreign operation is not in scope for the customer action either.
-      const foreignAction = yield* inReadTransaction(runtime, scope, (transaction) =>
-        readGatewayCustomerAction(
-          { operationId: foreign.collect.operationId, paymentId: foreign.paymentId },
-          pspDispatchReadPersistenceForTransaction(transaction),
-        ).pipe(Effect.flip),
-      );
-      expect(Predicate.isTagged(foreignAction, 'ReadHandlerNotFound')).toBe(true);
-    }),
-  ),
-);
+  suite.effect('#1157 Browser return without financial evidence does not change payment state', () =>
+    Effect.scoped(
+      Effect.gen(function* browserReturnChangesNothing() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const fixture = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
+        const seed = 'browser-return-stripe-1';
+        yield* prepareThroughLedger(runtime, fixture, 'STRIPE', seed);
+        yield* acknowledge(runtime, fixture, {
+          payment: yield* providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_browser_return' }),
+          redirect: CHECKOUT_URL,
+        });
+        const before = yield* paymentStateOf(runtimeClient, scope, fixture.collect.operationId);
+        expect(before).toEqual({ evidenceRows: 0, outcome: 'PENDING' });
+
+        const returnToken = yield* returnTokenFor(seed);
+        const status = yield* inReadTransaction(runtime, scope, (transaction) =>
+          readGatewayReturnStatus({ returnToken }, pspDispatchReadPersistenceForTransaction(transaction)),
+        );
+        expect(status).toEqual({ dispatchState: 'ACKNOWLEDGED', outcome: 'PENDING' });
+
+        // The return only read: no evidence row was appended and the Payment outcome did not move.
+        expect(yield* paymentStateOf(runtimeClient, scope, fixture.collect.operationId)).toEqual(before);
+      }),
+    ),
+  );
+
+  suite.effect('#1157 Return token from another legal entity is not found', () => foreignReturnTokenNotFoundScenario);
+});

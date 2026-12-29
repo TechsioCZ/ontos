@@ -77,7 +77,7 @@ export const runInventory = Effect.fnUntraced(function* runInventory(
   const knownVariantId = randomUUID();
   const productId = randomUUID();
   const variantId = randomUUID();
-  const initial = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
+  const initial = yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)({
     incarnation: randomUUID(),
     inventoryEpoch: '7',
     locale: 'cs-CZ',

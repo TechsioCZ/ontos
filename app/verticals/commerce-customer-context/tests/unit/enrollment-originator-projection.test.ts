@@ -62,17 +62,20 @@ const fixture = (originator: string | null, operationIds?: readonly string[]) =>
     if (routine.name === 'write_retail_enrollment_registration') {
       return registration.invoke(routine, values);
     }
-    return Effect.sync(() => {
+    return Effect.gen(function* invokeProgram() {
       if (routine.name === 'read_portal_enrollment_originator') {
         originatorReads.push(values);
-        return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([
+        return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
           { originator_action_invocation_id: originator },
-        ]);
+        ]).pipe(Effect.orDie);
       }
       const existing = created && routine.name === 'create_portal_enrollment_attempt';
       if (!created && routine.name === 'create_portal_enrollment_attempt') {
         const selected = values.at(6);
-        seller = selected === undefined || selected === null ? null : Schema.decodeUnknownSync(Schema.String)(selected);
+        seller =
+          selected === undefined || selected === null
+            ? null
+            : yield* Schema.decodeUnknownEffect(Schema.String)(selected).pipe(Effect.orDie);
         created = true;
       }
       const recorded = routine.name === 'record_portal_enrollment_outcome';
@@ -137,7 +140,7 @@ const fixture = (originator: string | null, operationIds?: readonly string[]) =>
               owner_invocation_id: id,
               transition_key: `operation-${id}`,
             }));
-      return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(rows);
+      return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rows).pipe(Effect.orDie);
     });
   };
   return {
@@ -150,14 +153,14 @@ const fixture = (originator: string | null, operationIds?: readonly string[]) =>
 it.effect('binds registration to the creating seller, actor and invocation, never a converging caller', () =>
   Effect.gen(function* registrationOriginator() {
     const { persistence, registrationWrites } = fixture(originatorId);
-    const input = Schema.decodeUnknownSync(StartEnrollmentAttemptInputSchema)({
+    const input = yield* Schema.decodeUnknownEffect(StartEnrollmentAttemptInputSchema)({
       ...start,
       retailRegistration: { displayName: 'Retail Customer', email: 'retail@example.test' },
       targetLegalEntityId: '70000000-0000-4000-8000-000000000001',
     });
     expect((yield* persistence.create(input)).outcome).toBe('CREATED');
     const converged = yield* persistence.create(
-      Schema.decodeUnknownSync(StartEnrollmentAttemptInputSchema)({
+      yield* Schema.decodeUnknownEffect(StartEnrollmentAttemptInputSchema)({
         ...input,
         actionInvocationId: ownerInvocationId,
         actorPrincipalId: '40000000-0000-4000-8000-000000000002',
@@ -184,7 +187,7 @@ it.effect('binds registration to the creating seller, actor and invocation, neve
 it.effect('refuses a registration without a seller before calling its writer', () =>
   Effect.gen(function* missingSeller() {
     const { persistence, registrationWrites } = fixture(originatorId);
-    const input = Schema.decodeUnknownSync(StartEnrollmentAttemptInputSchema)({
+    const input = yield* Schema.decodeUnknownEffect(StartEnrollmentAttemptInputSchema)({
       ...start,
       retailRegistration: { displayName: 'Retail Customer', email: 'retail@example.test' },
     });
@@ -229,7 +232,7 @@ it.effect('returns the same complete operation journal when equal-timestamp rows
     const secondOperationId = '50000000-0000-4000-8000-000000000002';
     const ascending = fixture(originatorId, [operationId, secondOperationId]).persistence;
     const descending = fixture(originatorId, [secondOperationId, operationId]).persistence;
-    const input = Schema.decodeUnknownSync(ReadEnrollmentAttemptInputSchema)({
+    const input = yield* Schema.decodeUnknownEffect(ReadEnrollmentAttemptInputSchema)({
       portalEnrollmentAttemptId: attemptId,
       tenantId,
     });

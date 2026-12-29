@@ -1,4 +1,3 @@
-// @effect-diagnostics strictEffectProvide:off -- Test-owned verifier layer is the application entrypoint for this integration proof; expires: 2026-12-31.
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principal-context';
@@ -17,7 +16,7 @@ import {
   OperationAuthenticationRequired,
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime';
-import { ConfigProvider, Effect, Redacted, Schema } from 'effect';
+import { ConfigProvider, Effect, Layer, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 
@@ -147,148 +146,140 @@ const legacyNamespaceMapping: LegacyGatewayNamespaceMapping = {
   issuer,
 };
 
-const verifyWithMapping = (
+const verify = (
   token: string,
   environment: { readonly ONTOS_GATEWAY_ISSUER: string; readonly ONTOS_GATEWAY_PUBLIC_JWKS: string },
-  mapping: LegacyGatewayNamespaceMapping = legacyNamespaceMapping,
+  mapping: LegacyGatewayNamespaceMapping | null = legacyNamespaceMapping,
 ) =>
-  bindGatewayPrincipalVerifier('party-registry', { appId: 'party-registry', buildMarker: GATEWAY_FIXTURE_BUILD_MARKER })
-    .verify(Redacted.make(`Bearer ${token}`), {
-      currentTimeSeconds: Effect.succeed(currentTimeSeconds),
-    })
-    .pipe(
-      Effect.provide(
-        makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(environment), {
-          legacyNamespaceMapping: mapping,
-        }),
+  Effect.gen(function* verifyAssertion() {
+    const configuration = yield* Layer.build(
+      makeGatewayPrincipalVerifierLayer(
+        ConfigProvider.fromUnknown(environment),
+        mapping === null ? {} : { legacyNamespaceMapping: mapping },
       ),
     );
-
-const verifyWithoutMapping = (
-  token: string,
-  environment: { readonly ONTOS_GATEWAY_ISSUER: string; readonly ONTOS_GATEWAY_PUBLIC_JWKS: string },
-) =>
-  bindGatewayPrincipalVerifier('party-registry', { appId: 'party-registry', buildMarker: GATEWAY_FIXTURE_BUILD_MARKER })
-    .verify(Redacted.make(`Bearer ${token}`), {
-      currentTimeSeconds: Effect.succeed(currentTimeSeconds),
+    return yield* bindGatewayPrincipalVerifier('party-registry', {
+      appId: 'party-registry',
+      buildMarker: GATEWAY_FIXTURE_BUILD_MARKER,
     })
-    .pipe(Effect.provide(makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(environment))));
+      .verify(Redacted.make(`Bearer ${token}`), { currentTimeSeconds: Effect.succeed(currentTimeSeconds) })
+      .pipe(Effect.provideContext(configuration));
+  });
 
-it.effect('maps a verified staff v1 assertion before Core resolves a migrated non-null binding', () =>
-  Effect.gen(function* legacyStaffResolution() {
-    const fixture = yield* makeAssertion();
-    const principal = yield* verifyWithMapping(fixture.token, fixture.environment);
-    expect(principal.authenticationNamespaceId).toBe(staffNamespace);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('maps a verified staff v1 assertion before Core resolves a migrated non-null binding', () =>
+    Effect.gen(function* legacyStaffResolution() {
+      const fixture = yield* makeAssertion();
+      const principal = yield* verify(fixture.token, fixture.environment);
+      expect(principal.authenticationNamespaceId).toBe(staffNamespace);
 
-    const resolver = yield* makeOperationalScopeResolver(
-      { load: () => Effect.succeed(activeStaffBinding) },
-      makeTestOperationalScopeAccess({ legalEntityIds: () => [] }),
-    );
-    const scope = yield* resolver
-      .resolve({
-        audience: 'party-registry',
-        correlationId: 'legacy-staff-resolution',
-        legalEntityScope: 'forbidden',
-        principal,
-      })
-      .pipe(
-        Effect.provideService(
-          AuthenticationNamespaceRegistry,
-          makeAuthenticationNamespaceRegistry([staffRegistration]),
-        ),
+      const resolver = yield* makeOperationalScopeResolver(
+        { load: () => Effect.succeed(activeStaffBinding) },
+        makeTestOperationalScopeAccess({ legalEntityIds: () => [] }),
       );
+      const scope = yield* resolver
+        .resolve({
+          audience: 'party-registry',
+          correlationId: 'legacy-staff-resolution',
+          legalEntityScope: 'forbidden',
+          principal,
+        })
+        .pipe(
+          Effect.provideService(
+            AuthenticationNamespaceRegistry,
+            makeAuthenticationNamespaceRegistry([staffRegistration]),
+          ),
+        );
 
-    expect(scope.authenticationNamespaceId).toBe(staffNamespace);
-    expect(scope.principalId).toBe(principalId);
-  }).pipe(
-    Effect.provideService(
-      ActiveApplicationCompositionService,
-      makeActiveApplicationCompositionService(gatewayComposition),
+      expect(scope.authenticationNamespaceId).toBe(staffNamespace);
+      expect(scope.principalId).toBe(principalId);
+    }).pipe(
+      Effect.provideService(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(gatewayComposition),
+      ),
     ),
-    Effect.provide(NodeCrypto.layer),
-  ),
-);
+  );
 
-it.effect('rejects a mapped v1 assertion whose binding IDs belong to another namespace', () =>
-  Effect.gen(function* externalBindingIds() {
-    const fixture = yield* makeAssertion();
-    const principal = yield* verifyWithMapping(fixture.token, fixture.environment);
-    const resolver = yield* makeOperationalScopeResolver(
-      {
-        load: () =>
-          Effect.succeed({
-            ...activeStaffBinding,
-            bindingAuthenticationNamespaceId: externalNamespace,
-          }),
-      },
-      makeTestOperationalScopeAccess({ legalEntityIds: () => [] }),
-    );
-    const failure = yield* resolver
-      .resolve({
-        audience: 'party-registry',
-        correlationId: 'legacy-external-binding',
-        legalEntityScope: 'forbidden',
-        principal,
-      })
-      .pipe(
-        Effect.provideService(
-          AuthenticationNamespaceRegistry,
-          makeAuthenticationNamespaceRegistry([staffRegistration]),
-        ),
-        Effect.flip,
+  suite.effect('rejects a mapped v1 assertion whose binding IDs belong to another namespace', () =>
+    Effect.gen(function* externalBindingIds() {
+      const fixture = yield* makeAssertion();
+      const principal = yield* verify(fixture.token, fixture.environment);
+      const resolver = yield* makeOperationalScopeResolver(
+        {
+          load: () =>
+            Effect.succeed({
+              ...activeStaffBinding,
+              bindingAuthenticationNamespaceId: externalNamespace,
+            }),
+        },
+        makeTestOperationalScopeAccess({ legalEntityIds: () => [] }),
       );
+      const failure = yield* resolver
+        .resolve({
+          audience: 'party-registry',
+          correlationId: 'legacy-external-binding',
+          legalEntityScope: 'forbidden',
+          principal,
+        })
+        .pipe(
+          Effect.provideService(
+            AuthenticationNamespaceRegistry,
+            makeAuthenticationNamespaceRegistry([staffRegistration]),
+          ),
+          Effect.flip,
+        );
 
-    expect(failure).toBeInstanceOf(OperationAuthenticationRequired);
-  }).pipe(
-    Effect.provideService(
-      ActiveApplicationCompositionService,
-      makeActiveApplicationCompositionService(gatewayComposition),
+      expect(failure).toBeInstanceOf(OperationAuthenticationRequired);
+    }).pipe(
+      Effect.provideService(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(gatewayComposition),
+      ),
     ),
-    Effect.provide(NodeCrypto.layer),
-  ),
-);
+  );
 
-it.effect('does not fall back to a namespace-less v1 context for a migrated staff binding', () =>
-  Effect.gen(function* missingMapping() {
-    const fixture = yield* makeAssertion();
-    const principal = yield* verifyWithoutMapping(fixture.token, fixture.environment);
-    const resolver = yield* makeOperationalScopeResolver(
-      { load: () => Effect.succeed(activeStaffBinding) },
-      makeTestOperationalScopeAccess({ legalEntityIds: () => [] }),
-    );
-    const failure = yield* resolver
-      .resolve({
-        audience: 'party-registry',
-        correlationId: 'legacy-missing-mapping',
-        legalEntityScope: 'forbidden',
-        principal,
-      })
-      .pipe(
-        Effect.provideService(
-          AuthenticationNamespaceRegistry,
-          makeAuthenticationNamespaceRegistry([staffRegistration]),
-        ),
-        Effect.flip,
+  suite.effect('does not fall back to a namespace-less v1 context for a migrated staff binding', () =>
+    Effect.gen(function* missingMapping() {
+      const fixture = yield* makeAssertion();
+      const principal = yield* verify(fixture.token, fixture.environment, null);
+      const resolver = yield* makeOperationalScopeResolver(
+        { load: () => Effect.succeed(activeStaffBinding) },
+        makeTestOperationalScopeAccess({ legalEntityIds: () => [] }),
       );
+      const failure = yield* resolver
+        .resolve({
+          audience: 'party-registry',
+          correlationId: 'legacy-missing-mapping',
+          legalEntityScope: 'forbidden',
+          principal,
+        })
+        .pipe(
+          Effect.provideService(
+            AuthenticationNamespaceRegistry,
+            makeAuthenticationNamespaceRegistry([staffRegistration]),
+          ),
+          Effect.flip,
+        );
 
-    expect(failure).toBeInstanceOf(OperationAuthenticationRequired);
-  }).pipe(
-    Effect.provideService(
-      ActiveApplicationCompositionService,
-      makeActiveApplicationCompositionService(gatewayComposition),
+      expect(failure).toBeInstanceOf(OperationAuthenticationRequired);
+    }).pipe(
+      Effect.provideService(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(gatewayComposition),
+      ),
     ),
-    Effect.provide(NodeCrypto.layer),
-  ),
-);
+  );
+});
 
 it.effect('keeps issuer and namespace mismatches fail closed', () =>
   Effect.gen(function* mismatchFailures() {
     const wrongIssuer = yield* makeAssertion({ issuerInToken: 'https://attacker.ontos.test' });
-    const issuerFailure = yield* verifyWithMapping(wrongIssuer.token, wrongIssuer.environment).pipe(Effect.flip);
+    const issuerFailure = yield* verify(wrongIssuer.token, wrongIssuer.environment).pipe(Effect.flip);
     expect(Schema.is(ActionPrincipalScopeErrorSchema)(issuerFailure)).toBe(true);
 
     const fixture = yield* makeAssertion();
-    const mismatchFailure = yield* verifyWithMapping(fixture.token, fixture.environment, {
+    const mismatchFailure = yield* verify(fixture.token, fixture.environment, {
       authenticationNamespaceId: 'ontos.staff.better-auth.v1',
       issuer: 'https://other-shell.ontos.test',
     }).pipe(Effect.flip);
@@ -306,14 +297,12 @@ it.effect('does not let the v1 JWT choose a namespace and leaves v2 namespace cl
     const forgedV1Namespace = yield* makeAssertion({
       principal: { ...legacyPrincipal, authenticationNamespaceId: externalNamespace },
     });
-    const forgedFailure = yield* verifyWithMapping(forgedV1Namespace.token, forgedV1Namespace.environment).pipe(
-      Effect.flip,
-    );
+    const forgedFailure = yield* verify(forgedV1Namespace.token, forgedV1Namespace.environment).pipe(Effect.flip);
     expect(Schema.is(ActionPrincipalInvalidErrorSchema)(forgedFailure)).toBe(true);
 
     const v2Principal = { ...legacyPrincipal, authenticationNamespaceId: externalNamespace };
     const v2 = yield* makeAssertion({ principal: v2Principal, version: 2 });
-    const verifiedV2 = yield* verifyWithMapping(v2.token, v2.environment);
+    const verifiedV2 = yield* verify(v2.token, v2.environment);
     expect(verifiedV2.authenticationNamespaceId).toBe(externalNamespace);
   }).pipe(
     Effect.provideService(

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -61,9 +61,6 @@ const codeOf = <Failure>(failure: Failure) =>
 // ---------------------------------------------------------------------------------------------------
 // Evidence harness (GoPay / POS / refund statements through the accept and local-evidence Actions).
 // ---------------------------------------------------------------------------------------------------
-
-const nativeEvidence = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* sourceReplayNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -216,9 +213,6 @@ const operationOutcome = (evidence: EvidenceScenario, paymentId: string, operati
 // ---------------------------------------------------------------------------------------------------
 // Bank-transfer harness (ERP receipts through the refund support driver), copied from the e6 ledger repro.
 // ---------------------------------------------------------------------------------------------------
-
-const nativeLedger = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const ledgerRuntime = Effect.gen(function* acquireLedgerNativeRuntime() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -422,10 +416,10 @@ const requestPickupRefund = (evidence: EvidenceScenario, paymentId: string, coll
 // Regression tests.
 // ---------------------------------------------------------------------------------------------------
 
-it.live(
-  '#1151 an unassigned occurrence replayed with a Payment is not silently treated as a duplicate (bank receipt)',
-  () =>
-    nativeLedger(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1151 an unassigned occurrence replayed with a Payment is not silently treated as a duplicate (bank receipt)',
+    () =>
       Effect.gen(function* replayCorrelatesUnassigned() {
         const { refundCase, second } = yield* twoBankTransferPayments();
         const unassigned = yield* acceptObservation(refundCase, unassignedReceiptOf('bank-statement-line-17'));
@@ -439,35 +433,37 @@ it.live(
         );
         expect(refusal).toBe('payment_source_occurrence_conflict');
       }),
-    ),
-);
+  );
 
-it.live('#1151 an unassigned pending occurrence replayed naming the same Payment is not an exact duplicate', () =>
-  nativeEvidence(
-    Effect.gen(function* unassignedReplayWithPayment() {
-      const evidence = yield* scenario();
-      const payment = yield* evidence.createPayment();
-      yield* evidence.startOperation({ amountMinor: 100_000, operationKey: 'collect-1', paymentId: payment.paymentId });
-      yield* configureGopay(evidence);
-      const orphan = {
-        amount: czk(100_000),
-        economicEffectKey: 'gopay:payment:1',
-        factKind: 'COLLECTION_CONFIRMED',
-        sourceOccurrenceId: `gopay-orphan-${randomUUID()}`,
-        sourceRevision: 1,
-      } as const;
-      expect(yield* acceptedAs(evidence.accept(gopay(orphan)))).toBe('HELD_UNRESOLVED/NOT_INTERPRETED');
-      // Same occurrence and revision, now correlated to the Payment: the correlation must not be discarded.
-      expect(yield* acceptedAs(evidence.accept(gopay({ ...orphan, paymentId: payment.paymentId })))).toBe(
-        'payment_source_occurrence_conflict',
-      );
-      expect(yield* evidence.coverage(payment.paymentId)).toBe('NotCollected');
-    }),
-  ),
-);
+  suite.effect(
+    '#1151 an unassigned pending occurrence replayed naming the same Payment is not an exact duplicate',
+    () =>
+      Effect.gen(function* unassignedReplayWithPayment() {
+        const evidence = yield* scenario();
+        const payment = yield* evidence.createPayment();
+        yield* evidence.startOperation({
+          amountMinor: 100_000,
+          operationKey: 'collect-1',
+          paymentId: payment.paymentId,
+        });
+        yield* configureGopay(evidence);
+        const orphan = {
+          amount: czk(100_000),
+          economicEffectKey: 'gopay:payment:1',
+          factKind: 'COLLECTION_CONFIRMED',
+          sourceOccurrenceId: `gopay-orphan-${randomUUID()}`,
+          sourceRevision: 1,
+        } as const;
+        expect(yield* acceptedAs(evidence.accept(gopay(orphan)))).toBe('HELD_UNRESOLVED/NOT_INTERPRETED');
+        // Same occurrence and revision, now correlated to the Payment: the correlation must not be discarded.
+        expect(yield* acceptedAs(evidence.accept(gopay({ ...orphan, paymentId: payment.paymentId })))).toBe(
+          'payment_source_occurrence_conflict',
+        );
+        expect(yield* evidence.coverage(payment.paymentId)).toBe('NotCollected');
+      }),
+  );
 
-it.live('#1151 a pending occurrence replayed with a claimed amount is not an exact duplicate', () =>
-  nativeEvidence(
+  suite.effect('#1151 a pending occurrence replayed with a claimed amount is not an exact duplicate', () =>
     Effect.gen(function* pendingReplayWithAmount() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment();
@@ -485,13 +481,11 @@ it.live('#1151 a pending occurrence replayed with a claimed amount is not an exa
         'payment_source_occurrence_conflict',
       );
     }),
-  ),
-);
+  );
 
-it.live(
-  '#1151 a changed replay is refused, a foreign operation stays unassigned and a qualified contradiction creates debt',
-  () =>
-    nativeEvidence(
+  suite.effect(
+    '#1151 a changed replay is refused, a foreign operation stays unassigned and a qualified contradiction creates debt',
+    () =>
       Effect.gen(function* contradictorySourceStatements() {
         const evidence = yield* scenario();
         yield* configureGopay(evidence);
@@ -540,118 +534,118 @@ it.live(
         expect(yield* evidence.rows.cases(first.paymentId)).toHaveLength(1);
         expect(yield* evidence.rows.cases(second.paymentId)).toHaveLength(0);
       }),
-    ),
-);
+  );
 
-it.live('#1152 canonical gateway refunds reject the gateway outcome authority while the exact executor succeeds', () =>
-  nativeEvidence(
-    Effect.gen(function* canonicalGatewayRefundAuthority() {
-      const evidence = yield* scenario();
-      const gateway = yield* configureGopay(evidence);
-      const payment = yield* evidence.createPayment();
-      const collect = yield* evidence.startOperation({
-        amountMinor: 100_000,
-        operationKey: 'collect-1',
-        paymentId: payment.paymentId,
-      });
-      yield* evidence.settle(payment.paymentId, collect.operationId, 1, 'EFFECT_CONFIRMED');
-      const route = yield* configuredRefundExecutionRouteFor(
-        evidence.native.database,
-        evidence.scope,
-        payment.executionBinding,
-      );
-      const refund = yield* evidence.startOperation({
-        amountMinor: 50_000,
-        kind: 'REFUND',
-        operationKey: 'refund-1',
-        paymentId: payment.paymentId,
-        refundBasis: itemsBasis('item-1', 50_000),
-        refundExecutionRoute: route,
-        targetOperationId: collect.operationId,
-      });
-      const reported = {
-        amount: czk(50_000),
-        economicEffectKey: 'gopay:return-canonical',
-        factKind: 'REFUND_CONFIRMED',
-        paymentId: payment.paymentId,
-        sourceOccurrenceId: 'gateway-canonical-attempt',
-        sourceRevision: 0,
-      } as const;
-      const gatewayClaim = gopay({ ...reported, operationId: refund.operationId });
-      expect(yield* failureCodeOf(evidence.accept(gatewayClaim))).toBe('payment_source_authority_forbidden');
+  suite.effect(
+    '#1152 canonical gateway refunds reject the gateway outcome authority while the exact executor succeeds',
+    () =>
+      Effect.gen(function* canonicalGatewayRefundAuthority() {
+        const evidence = yield* scenario();
+        const gateway = yield* configureGopay(evidence);
+        const payment = yield* evidence.createPayment();
+        const collect = yield* evidence.startOperation({
+          amountMinor: 100_000,
+          operationKey: 'collect-1',
+          paymentId: payment.paymentId,
+        });
+        yield* evidence.settle(payment.paymentId, collect.operationId, 1, 'EFFECT_CONFIRMED');
+        const route = yield* configuredRefundExecutionRouteFor(
+          evidence.native.database,
+          evidence.scope,
+          payment.executionBinding,
+        );
+        const refund = yield* evidence.startOperation({
+          amountMinor: 50_000,
+          kind: 'REFUND',
+          operationKey: 'refund-1',
+          paymentId: payment.paymentId,
+          refundBasis: itemsBasis('item-1', 50_000),
+          refundExecutionRoute: route,
+          targetOperationId: collect.operationId,
+        });
+        const reported = {
+          amount: czk(50_000),
+          economicEffectKey: 'gopay:return-canonical',
+          factKind: 'REFUND_CONFIRMED',
+          paymentId: payment.paymentId,
+          sourceOccurrenceId: 'gateway-canonical-attempt',
+          sourceRevision: 0,
+        } as const;
+        const gatewayClaim = gopay({ ...reported, operationId: refund.operationId });
+        expect(yield* failureCodeOf(evidence.accept(gatewayClaim))).toBe('payment_source_authority_forbidden');
 
-      const alternate = yield* evidence.accept(gopay({ ...reported, sourceOccurrenceId: 'gateway-unresolved-return' }));
-      expect(alternate).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED' });
-      expect(
-        yield* failureCodeOf(
-          evidence.decide({
-            caseId: alternate.reconciliationCaseId ?? '',
-            decision: {
-              _tag: 'ATTACH_EVIDENCE',
-              observationId: alternate.observationId,
-              operationId: refund.operationId,
-            },
-            reason: 'Try to attach an unresolved gateway outcome to a canonical refund',
-          }),
-        ),
-      ).toBe('payment_reconciliation_evidence_not_qualified');
+        const alternate = yield* evidence.accept(
+          gopay({ ...reported, sourceOccurrenceId: 'gateway-unresolved-return' }),
+        );
+        expect(alternate).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED' });
+        expect(
+          yield* failureCodeOf(
+            evidence.decide({
+              caseId: alternate.reconciliationCaseId ?? '',
+              decision: {
+                _tag: 'ATTACH_EVIDENCE',
+                observationId: alternate.observationId,
+                operationId: refund.operationId,
+              },
+              reason: 'Try to attach an unresolved gateway outcome to a canonical refund',
+            }),
+          ),
+        ).toBe('payment_reconciliation_evidence_not_qualified');
 
-      // Legacy ingress used to record the gateway-outcome authority against a canonical REFUND.
-      const legacy = { ...gatewayClaim, sourceOccurrenceId: 'gateway-legacy-refund' };
-      const originalStatement = yield* Schema.decodeEffect(AcceptPaymentObservationPayloadSchema)(legacy);
-      const statementHash = yield* computePaymentMaterialHash(paymentSourceStatementMaterial(originalStatement));
-      yield* evidence.recordObservation({
-        acceptanceOutcome: 'HELD_UNRESOLVED',
-        amountMinor: 50_000,
-        factKind: 'REFUND_CONFIRMED',
-        occurrenceId: legacy.sourceOccurrenceId,
-        operationId: refund.operationId,
-        paymentId: payment.paymentId,
-        source: { ...legacy.source, factFamily: legacy.factFamily },
-        sourceAuthorityId: gateway.sourceAuthorityId,
-        statementHash,
-      });
-      expect(yield* failureCodeOf(evidence.accept(legacy))).toBe('payment_source_authority_forbidden');
-      expect(yield* failureCodeOf(evidence.accept({ ...legacy, evidenceRef: 'changed-replay' }))).toBe(
-        'payment_source_authority_forbidden',
-      );
+        // Legacy ingress used to record the gateway-outcome authority against a canonical REFUND.
+        const legacy = { ...gatewayClaim, sourceOccurrenceId: 'gateway-legacy-refund' };
+        const originalStatement = yield* Schema.decodeEffect(AcceptPaymentObservationPayloadSchema)(legacy);
+        const statementHash = yield* computePaymentMaterialHash(paymentSourceStatementMaterial(originalStatement));
+        yield* evidence.recordObservation({
+          acceptanceOutcome: 'HELD_UNRESOLVED',
+          amountMinor: 50_000,
+          factKind: 'REFUND_CONFIRMED',
+          occurrenceId: legacy.sourceOccurrenceId,
+          operationId: refund.operationId,
+          paymentId: payment.paymentId,
+          source: { ...legacy.source, factFamily: legacy.factFamily },
+          sourceAuthorityId: gateway.sourceAuthorityId,
+          statementHash,
+        });
+        expect(yield* failureCodeOf(evidence.accept(legacy))).toBe('payment_source_authority_forbidden');
+        expect(yield* failureCodeOf(evidence.accept({ ...legacy, evidenceRef: 'changed-replay' }))).toBe(
+          'payment_source_authority_forbidden',
+        );
 
-      const exact = {
-        ...gatewayClaim,
-        factFamily: 'REFUND_EXECUTION',
-        sourceOccurrenceId: 'gateway-original-executor-refund',
-      } as const;
-      const applied = yield* evidence.accept(exact);
-      expect(applied).toMatchObject({
-        acceptanceOutcome: 'ACCEPTED_OBSERVATION',
-        outcomeChange: { to: 'EFFECT_CONFIRMED' },
-        sourceAuthorityId: route.sourceAuthorityId,
-      });
-      expect(yield* evidence.accept(exact)).toMatchObject({
-        acceptanceOutcome: 'DUPLICATE',
-        observationId: applied.observationId,
-        operationId: refund.operationId,
-        sourceAuthorityId: route.sourceAuthorityId,
-      });
-      const correction = gopay({
-        correctsObservationId: applied.observationId,
-        factKind: 'SOURCE_CORRECTION',
-        paymentId: payment.paymentId,
-        sourceOccurrenceId: 'gateway-canonical-correction',
-        sourceRevision: 0,
-      });
-      expect(yield* failureCodeOf(evidence.accept(correction))).toBe('payment_source_authority_forbidden');
-      expect(yield* evidence.accept({ ...correction, factFamily: 'REFUND_EXECUTION' })).toMatchObject({
-        acceptanceOutcome: 'ACCEPTED_OBSERVATION',
-        operationId: refund.operationId,
-        sourceAuthorityId: route.sourceAuthorityId,
-      });
-    }),
-  ),
-);
+        const exact = {
+          ...gatewayClaim,
+          factFamily: 'REFUND_EXECUTION',
+          sourceOccurrenceId: 'gateway-original-executor-refund',
+        } as const;
+        const applied = yield* evidence.accept(exact);
+        expect(applied).toMatchObject({
+          acceptanceOutcome: 'ACCEPTED_OBSERVATION',
+          outcomeChange: { to: 'EFFECT_CONFIRMED' },
+          sourceAuthorityId: route.sourceAuthorityId,
+        });
+        expect(yield* evidence.accept(exact)).toMatchObject({
+          acceptanceOutcome: 'DUPLICATE',
+          observationId: applied.observationId,
+          operationId: refund.operationId,
+          sourceAuthorityId: route.sourceAuthorityId,
+        });
+        const correction = gopay({
+          correctsObservationId: applied.observationId,
+          factKind: 'SOURCE_CORRECTION',
+          paymentId: payment.paymentId,
+          sourceOccurrenceId: 'gateway-canonical-correction',
+          sourceRevision: 0,
+        });
+        expect(yield* failureCodeOf(evidence.accept(correction))).toBe('payment_source_authority_forbidden');
+        expect(yield* evidence.accept({ ...correction, factFamily: 'REFUND_EXECUTION' })).toMatchObject({
+          acceptanceOutcome: 'ACCEPTED_OBSERVATION',
+          operationId: refund.operationId,
+          sourceAuthorityId: route.sourceAuthorityId,
+        });
+      }),
+  );
 
-it.live('#1151 an exact redelivery of an occurrence without amount still replays as a duplicate', () =>
-  nativeEvidence(
+  suite.effect('#1151 an exact redelivery of an occurrence without amount still replays as a duplicate', () =>
     Effect.gen(function* exactPendingRedelivery() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment();
@@ -666,103 +660,101 @@ it.live('#1151 an exact redelivery of an occurrence without amount still replays
       expect(yield* acceptedAs(evidence.accept(gopay(pending)))).toBe('ACCEPTED_OBSERVATION/NO_CHANGE');
       expect(yield* acceptedAs(evidence.accept(gopay(pending)))).toBe('DUPLICATE/NOT_INTERPRETED');
     }),
-  ),
-);
+  );
 
-it.live('#1152 a correction naming an accepted receipt is correlated to its Payment and never held unassigned', () =>
-  nativeEvidence(
-    Effect.gen(function* unassignedCorrection() {
-      const evidence = yield* scenario();
-      yield* configureGopay(evidence);
-      const payment = yield* evidence.createPayment();
-      const collect = yield* evidence.startOperation({
-        amountMinor: 100_000,
-        operationKey: 'collect-1',
-        paymentId: payment.paymentId,
-      });
-      const accepted = yield* evidence.accept(
-        gopay({
-          amount: czk(100_000),
-          factKind: 'COLLECTION_CONFIRMED',
-          operationId: collect.operationId,
+  suite.effect(
+    '#1152 a correction naming an accepted receipt is correlated to its Payment and never held unassigned',
+    () =>
+      Effect.gen(function* unassignedCorrection() {
+        const evidence = yield* scenario();
+        yield* configureGopay(evidence);
+        const payment = yield* evidence.createPayment();
+        const collect = yield* evidence.startOperation({
+          amountMinor: 100_000,
+          operationKey: 'collect-1',
           paymentId: payment.paymentId,
-          sourceOccurrenceId: `gopay-receipt-${randomUUID()}`,
-          sourceRevision: 0,
-        }),
-      );
-      expect(accepted).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION' });
-      // The correction names no Payment: it is resolved through the receipt it corrects.
-      const correction = yield* evidence.accept(
-        gopay({
-          amount: czk(100_000),
-          correctsObservationId: accepted.observationId,
-          factKind: 'SOURCE_CORRECTION',
-          sourceOccurrenceId: `gopay-correction-${randomUUID()}`,
-          sourceRevision: 0,
-        }),
-      );
-      expect(correction).toMatchObject({
-        acceptanceOutcome: 'ACCEPTED_OBSERVATION',
-        interpretation: 'CORRECTION',
-        paymentId: payment.paymentId,
-      });
-      expect(yield* operationOutcome(evidence, payment.paymentId, collect.operationId)).toBe('CONFLICT');
-      // The case is an operation case, so the governed conflict decision is applicable (no dead end). Closing
-      // then waits for the operation to reach a definitive outcome, which only a qualified statement can settle.
-      const caseId = correction.reconciliationCaseId ?? '';
-      expect(
-        yield* reasonOf(
-          evidence.decide({
-            caseId,
-            decision: { _tag: 'CLASSIFY_CONFLICT' },
-            reason: 'The disproof is the governed resolution of the receipt conflict',
+        });
+        const accepted = yield* evidence.accept(
+          gopay({
+            amount: czk(100_000),
+            factKind: 'COLLECTION_CONFIRMED',
+            operationId: collect.operationId,
+            paymentId: payment.paymentId,
+            sourceOccurrenceId: `gopay-receipt-${randomUUID()}`,
+            sourceRevision: 0,
           }),
-        ),
-      ).toBe('OK');
-      expect(
-        yield* reasonOf(
-          evidence.decide({
-            caseId,
-            decision: { _tag: 'CLOSE_CASE', evidenceRef: 'gopay-correction-resolution' },
-            reason: 'Operator resolves the correction',
+        );
+        expect(accepted).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION' });
+        // The correction names no Payment: it is resolved through the receipt it corrects.
+        const correction = yield* evidence.accept(
+          gopay({
+            amount: czk(100_000),
+            correctsObservationId: accepted.observationId,
+            factKind: 'SOURCE_CORRECTION',
+            sourceOccurrenceId: `gopay-correction-${randomUUID()}`,
+            sourceRevision: 0,
           }),
-        ),
-      ).toBe('payment_reconciliation_obligation_unresolved');
-    }),
-  ),
-);
+        );
+        expect(correction).toMatchObject({
+          acceptanceOutcome: 'ACCEPTED_OBSERVATION',
+          interpretation: 'CORRECTION',
+          paymentId: payment.paymentId,
+        });
+        expect(yield* operationOutcome(evidence, payment.paymentId, collect.operationId)).toBe('CONFLICT');
+        // The case is an operation case, so the governed conflict decision is applicable (no dead end). Closing
+        // then waits for the operation to reach a definitive outcome, which only a qualified statement can settle.
+        const caseId = correction.reconciliationCaseId ?? '';
+        expect(
+          yield* reasonOf(
+            evidence.decide({
+              caseId,
+              decision: { _tag: 'CLASSIFY_CONFLICT' },
+              reason: 'The disproof is the governed resolution of the receipt conflict',
+            }),
+          ),
+        ).toBe('OK');
+        expect(
+          yield* reasonOf(
+            evidence.decide({
+              caseId,
+              decision: { _tag: 'CLOSE_CASE', evidenceRef: 'gopay-correction-resolution' },
+              reason: 'Operator resolves the correction',
+            }),
+          ),
+        ).toBe('payment_reconciliation_obligation_unresolved');
+      }),
+  );
 
-it.live('#1152 a bound ACTIVE neutral authority corrects its own receipt after a method-specific row is added', () =>
-  nativeEvidence(
-    Effect.gen(function* neutralThenSpecificCorrection() {
-      const evidence = yield* scenario();
-      yield* evidence.configureSource(neutralGopayAuthority(evidence));
-      const setup = yield* provenReceipt(evidence);
-      // The method-specific row for the same binding; the same principal stays bound and ACTIVE on both rows.
-      yield* evidence.configureSource(specificGopayAuthority(evidence));
-      expect(yield* acceptedAs(evidence.accept(disproofOf(setup, setup.receipt.observationId)))).toBe(
-        'ACCEPTED_OBSERVATION/CORRECTION',
-      );
-    }),
-  ),
-);
+  suite.effect(
+    '#1152 a bound ACTIVE neutral authority corrects its own receipt after a method-specific row is added',
+    () =>
+      Effect.gen(function* neutralThenSpecificCorrection() {
+        const evidence = yield* scenario();
+        yield* evidence.configureSource(neutralGopayAuthority(evidence));
+        const setup = yield* provenReceipt(evidence);
+        // The method-specific row for the same binding; the same principal stays bound and ACTIVE on both rows.
+        yield* evidence.configureSource(specificGopayAuthority(evidence));
+        expect(yield* acceptedAs(evidence.accept(disproofOf(setup, setup.receipt.observationId)))).toBe(
+          'ACCEPTED_OBSERVATION/CORRECTION',
+        );
+      }),
+  );
 
-it.live('#1152 a method-specific receipt authority still corrects its receipt after a neutral row is added', () =>
-  nativeEvidence(
-    Effect.gen(function* specificThenNeutralCorrection() {
-      const evidence = yield* scenario();
-      yield* evidence.configureSource(specificGopayAuthority(evidence));
-      const setup = yield* provenReceipt(evidence);
-      yield* evidence.configureSource(neutralGopayAuthority(evidence));
-      expect(yield* acceptedAs(evidence.accept(disproofOf(setup, setup.receipt.observationId)))).toBe(
-        'ACCEPTED_OBSERVATION/CORRECTION',
-      );
-    }),
-  ),
-);
+  suite.effect(
+    '#1152 a method-specific receipt authority still corrects its receipt after a neutral row is added',
+    () =>
+      Effect.gen(function* specificThenNeutralCorrection() {
+        const evidence = yield* scenario();
+        yield* evidence.configureSource(specificGopayAuthority(evidence));
+        const setup = yield* provenReceipt(evidence);
+        yield* evidence.configureSource(neutralGopayAuthority(evidence));
+        expect(yield* acceptedAs(evidence.accept(disproofOf(setup, setup.receipt.observationId)))).toBe(
+          'ACCEPTED_OBSERVATION/CORRECTION',
+        );
+      }),
+  );
 
-it.live('#1150/#1152 a POS refund statement never confirms a REFUND requested through the bank route', () =>
-  nativeEvidence(
+  suite.effect('#1150/#1152 a POS refund statement never confirms a REFUND requested through the bank route', () =>
     Effect.gen(function* posStatementAgainstBankRoute() {
       const evidence = yield* scenario();
       const { collect, payment } = yield* confirmedPickupCollect(evidence);
@@ -789,11 +781,9 @@ it.live('#1150/#1152 a POS refund statement never confirms a REFUND requested th
       expect(refusal).toBe('payment_source_authority_forbidden');
       expect(yield* outcomeOf(evidence, payment.paymentId, refund.operationId)).toBe('PENDING');
     }),
-  ),
-);
+  );
 
-it.live('#1150/#1152 a bank refund statement never confirms a REFUND requested through the POS route', () =>
-  nativeEvidence(
+  suite.effect('#1150/#1152 a bank refund statement never confirms a REFUND requested through the POS route', () =>
     Effect.gen(function* bankStatementAgainstPosRoute() {
       const evidence = yield* scenario();
       const { collect, payment } = yield* confirmedPickupCollect(evidence);
@@ -820,5 +810,5 @@ it.live('#1150/#1152 a bank refund statement never confirms a REFUND requested t
       expect(refusal).toBe('payment_source_authority_forbidden');
       expect(yield* outcomeOf(evidence, payment.paymentId, refund.operationId)).toBe('PENDING');
     }),
-  ),
-);
+  );
+});

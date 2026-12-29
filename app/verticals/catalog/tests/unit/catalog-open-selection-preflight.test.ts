@@ -72,10 +72,12 @@ describe('Catalog Cart population Action preflight', () => {
       expect(
         yield* port.read({ tenantId }).pipe(insideDatabaseTransaction('commerce.catalog.govern-variant-axes')),
       ).toEqual(evidence);
-      const mismatch = yield* port.read({ tenantId: '44444444-4444-4444-8444-444444444444' }).pipe(Effect.flip);
+      const mismatch = yield* port
+        .read({ tenantId: '44444444-4444-4444-8444-444444444444' })
+        .pipe(Effect.asVoid, Effect.flip);
       expect(mismatch.code).toBe('cart_open_selection_population_unavailable');
       yield* TestClock.adjust('30 seconds');
-      const expired = yield* port.read({ tenantId }).pipe(Effect.flip);
+      const expired = yield* port.read({ tenantId }).pipe(Effect.asVoid, Effect.flip);
       expect(expired.code).toBe('cart_open_selection_population_unavailable');
       expect(remoteReads).toBe(1);
       const rejectedLiveRead = yield* source
@@ -95,7 +97,7 @@ describe('Catalog Cart population Action preflight', () => {
         Effect.provideService(CartOpenSelectionPopulationService, { read: () => Effect.fail(unavailable) }),
       );
       const failedPort = yield* Effect.fromNullishOr(failed);
-      expect(yield* failedPort.read({ tenantId }).pipe(Effect.flip)).toBe(unavailable);
+      expect(yield* failedPort.read({ tenantId }).pipe(Effect.asVoid, Effect.flip)).toBe(unavailable);
       const prepared = yield* prepareCatalogOpenSelectionPopulation({
         ...context,
         actionInvocationId: '55555555-5555-4555-8555-555555555555',
@@ -113,7 +115,7 @@ describe('Catalog Cart population Action preflight', () => {
       );
       const freshPort = yield* Effect.fromNullishOr(prepared);
       expect(yield* freshPort.read({ tenantId })).toMatchObject({ revisionToken: 'new-invocation' });
-      expect(yield* failedPort.read({ tenantId }).pipe(Effect.flip)).toBe(unavailable);
+      expect(yield* failedPort.read({ tenantId }).pipe(Effect.asVoid, Effect.flip)).toBe(unavailable);
     }),
   );
 

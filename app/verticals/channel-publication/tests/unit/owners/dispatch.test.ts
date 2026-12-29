@@ -1,6 +1,6 @@
 import { StorefrontDispatchTimeResponseSchema } from '@app/storefront-registry-contracts/storefront-dispatch-time';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
-import { Effect, Option, Schema } from 'effect';
+import { Context, Layer, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -65,14 +65,14 @@ const ask = (answer: Schema.Json) => {
       return Response.json(answer);
     });
   };
-  const outcome = DispatchPort.pipe(
+  const outcome = Layer.build(dispatchPortWith(acquire)).pipe(
+    Effect.map(Context.get(DispatchPort)),
     Effect.flatMap((port) =>
       port.dispatch({
         scope: { application: feed.application, channel: feed.channel, commercial: feed.commercial },
         selection,
       }),
     ),
-    Effect.provide(dispatchPortWith(acquire)),
     Effect.provideService(OwnerReadAuthority, Option.some({ _tag: 'Delivery' as const, context: delivery })),
     Effect.provideService(FetchHttpClient.Fetch, fetch),
   );

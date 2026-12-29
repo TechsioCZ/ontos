@@ -197,7 +197,7 @@ describe('Retention classification (#1734, #1737)', () => {
   it.effect('says it cannot answer, not that there is no rule, when the catalog cannot be read', () =>
     Effect.gen(function* unavailable() {
       const { result } = yield* handleRetentionClassification(
-        Schema.decodeUnknownSync(RetentionClassificationRequestSchema)({ contentScopeRefs: [scopeRef] }),
+        yield* Schema.decodeUnknownEffect(RetentionClassificationRequestSchema)({ contentScopeRefs: [scopeRef] }),
         {
           readKey,
           scope: workloadScope(),
@@ -254,10 +254,9 @@ const resolve = (approvals: string | undefined) =>
   retentionRuleGovernanceAuthorityFromApprovals
     .resolveRule(governanceQuestion)
     .pipe(
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown(approvals === undefined ? {} : { [RETENTION_RULE_APPROVALS_KEY]: approvals }),
-        ),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown(approvals === undefined ? {} : { [RETENTION_RULE_APPROVALS_KEY]: approvals }),
       ),
     );
 

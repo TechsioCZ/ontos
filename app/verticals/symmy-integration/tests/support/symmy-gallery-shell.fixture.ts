@@ -45,32 +45,39 @@ const productRefOf = (tenantId: string) =>
   }) as const;
 
 const inTenant = <A, E>(tenantId: string, run: (transaction: ScopedTransactionExecutor) => Effect.Effect<A, E>) =>
-  Config.Redacted('DATABASE_URL').pipe(
-    Effect.flatMap((url) => PgClient.makeClient({ url })),
-    Effect.flatMap((client) =>
-      makeWithDefaults({ relations: symmyIntegrationRelations }).pipe(Effect.provideService(PgClient.PgClient, client)),
-    ),
-    Effect.flatMap((database) =>
-      database.transaction((transaction) =>
-        installOperationalScope(
-          transaction,
-          {
-            ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-              authBindingId: crypto.randomUUID(),
-              authContextRef: 'better-auth-api-key:module-asset-adapter',
-              authMethod: 'api_key',
-              principalId: crypto.randomUUID(),
-              tenantId,
-            }),
-            audience: 'symmy-integration',
-            correlationId: 'module-asset-adapter',
-          },
-          fixtureEnrollment,
-        ).pipe(Effect.flatMap(run)),
-      ),
-    ),
-    Effect.scoped,
-    Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer)),
+  Effect.scoped(
+    Effect.gen(function* runTenantTransaction() {
+      const platform = yield* Layer.build(Layer.merge(NodeServices.layer, Reactivity.layer));
+      return yield* Config.Redacted('DATABASE_URL').pipe(
+        Effect.flatMap((url) => PgClient.makeClient({ url })),
+        Effect.flatMap((client) =>
+          makeWithDefaults({ relations: symmyIntegrationRelations }).pipe(
+            Effect.provideService(PgClient.PgClient, client),
+          ),
+        ),
+        Effect.flatMap((database) =>
+          database.transaction((transaction) =>
+            installOperationalScope(
+              transaction,
+              {
+                ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+                  authBindingId: crypto.randomUUID(),
+                  authContextRef: 'better-auth-api-key:module-asset-adapter',
+                  authMethod: 'api_key',
+                  principalId: crypto.randomUUID(),
+                  tenantId,
+                }),
+                audience: 'symmy-integration',
+                correlationId: 'module-asset-adapter',
+              },
+              fixtureEnrollment,
+            ).pipe(Effect.flatMap(run)),
+          ),
+        ),
+        Effect.provideContext(platform),
+      );
+    }),
+  ).pipe(
     // The adapter under test runs with its deployment's configuration only; the database is the run's.
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv()),
   );
@@ -289,21 +296,22 @@ const adapterRun = (
       })),
     ),
   ).pipe(Layer.provide(FetchHttpClient.layer));
-  return Effect.gen(function* executeGallery() {
-    yield* holdTestModuleCredentials({ 'symmy-integration': moduleApiKey });
-    const { adapters } = yield* SymmyMediaAdapters;
-    return yield* Option.getOrThrow(Option.fromUndefinedOr(adapters[0])).execute(input);
-  }).pipe(
-    withGalleryWorkerClaim(input.context),
-    Effect.provide(
-      SymmyMediaAdaptersLive.pipe(
-        Layer.provide(SymmyMediaUploadsLive),
-        Layer.provide(images),
-        Layer.provide(FetchHttpClient.layer),
-        Layer.provide(NodeCrypto.layer),
-      ),
-    ),
-    Effect.provide(NodeCrypto.layer),
+  const adapterServices = SymmyMediaAdaptersLive.pipe(
+    Layer.provide(SymmyMediaUploadsLive),
+    Layer.provide(images),
+    Layer.provide(FetchHttpClient.layer),
+    Layer.provideMerge(NodeCrypto.layer),
+  );
+  return Effect.scopedWith((adapterScope) =>
+    Effect.gen(function* runAdapter() {
+      const services = yield* Layer.buildWithScope(adapterServices, adapterScope);
+      return yield* Effect.gen(function* executeGallery() {
+        yield* holdTestModuleCredentials({ 'symmy-integration': moduleApiKey });
+        const { adapters } = yield* SymmyMediaAdapters;
+        return yield* Option.getOrThrow(Option.fromUndefinedOr(adapters[0])).execute(input);
+      }).pipe(withGalleryWorkerClaim(input.context), Effect.provideContext(services));
+    }),
+  ).pipe(
     Effect.provideService(FetchHttpClient.Fetch, peer),
     Effect.provideService(
       ConfigProvider.ConfigProvider,

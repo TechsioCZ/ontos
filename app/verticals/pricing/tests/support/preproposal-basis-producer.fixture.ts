@@ -1,4 +1,4 @@
-// @effect-diagnostics asyncFunction:off nestedEffectGenYield:off nodeBuiltinImport:off globalJsonInEffect:off strictEffectProvide:off -- Native proof producer child is a process entrypoint that reads private config and writes protocol frames on inherited file descriptors; expires: 2027-03-31.
+// @effect-diagnostics asyncFunction:off nestedEffectGenYield:off nodeBuiltinImport:off globalJsonInEffect:off -- Native proof producer child is a process entrypoint that reads private config and writes protocol frames on inherited file descriptors; expires: 2027-03-31.
 import { readFileSync, writeSync } from 'node:fs';
 import { inspect } from 'node:util';
 import {
@@ -207,7 +207,10 @@ if (process.argv.includes('--describe-preproposal-basis')) {
         ),
       ),
       Effect.mapError(() => unavailable('registered-setup-command')),
-      Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer)),
+      Layer.effectDiscard,
+      Layer.provide(Layer.merge(NodeServices.layer, FetchHttpClient.layer)),
+      Layer.build,
+      Effect.scoped,
     ),
     { disableErrorReporting: true },
   );

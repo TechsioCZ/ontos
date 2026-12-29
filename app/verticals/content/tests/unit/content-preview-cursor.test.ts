@@ -52,39 +52,41 @@ const fixture = (access: 'allowed' | 'denied') =>
 
 const request = { contentId, revisionId, variantId };
 
-it.live('skips the empty revision-list query while retaining the exact preview and ordinary history', () =>
-  Effect.gen(function* previewCursor() {
-    const harness = yield* fixture('allowed');
-    const read = (input: typeof request & { readonly revisionsBeforeSequence?: number }) =>
-      harness.runtime.runRead({
-        input,
-        principal,
-        registration: contentRevisionPreviewRead,
-        transport: { correlationId },
-      });
-    const full = yield* read(request);
-    const fullQueries = harness.snapshot().ownerQueries;
-    const compact = yield* read({ ...request, revisionsBeforeSequence: FIRST_CONTENT_REVISION_SEQUENCE });
-    expect(full.revisions).toHaveLength(1);
-    expect(compact).toEqual({ ...full, revisions: [] });
-    const compactQueries = harness.snapshot().ownerQueries.slice(fullQueries.length);
-    expect(compactQueries).toEqual(fullQueries.filter(({ sql }) => !sql.includes('order by')));
-    expect(compactQueries).toHaveLength(fullQueries.length - 1);
-  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('skips the empty revision-list query while retaining the exact preview and ordinary history', () =>
+    Effect.gen(function* previewCursor() {
+      const harness = yield* fixture('allowed');
+      const read = (input: typeof request & { readonly revisionsBeforeSequence?: number }) =>
+        harness.runtime.runRead({
+          input,
+          principal,
+          registration: contentRevisionPreviewRead,
+          transport: { correlationId },
+        });
+      const full = yield* read(request);
+      const fullQueries = harness.snapshot().ownerQueries;
+      const compact = yield* read({ ...request, revisionsBeforeSequence: FIRST_CONTENT_REVISION_SEQUENCE });
+      expect(full.revisions).toHaveLength(1);
+      expect(compact).toEqual({ ...full, revisions: [] });
+      const compactQueries = harness.snapshot().ownerQueries.slice(fullQueries.length);
+      expect(compactQueries).toEqual(fullQueries.filter(({ sql }) => !sql.includes('order by')));
+      expect(compactQueries).toHaveLength(fullQueries.length - 1);
+    }),
+  );
 
-it.live('checks the same variant permission before any owner query', () =>
-  Effect.gen(function* refusedCompactPreview() {
-    const harness = yield* fixture('denied');
-    const failure = yield* harness.runtime
-      .runRead({
-        input: { ...request, revisionsBeforeSequence: FIRST_CONTENT_REVISION_SEQUENCE },
-        principal,
-        registration: contentRevisionPreviewRead,
-        transport: { correlationId },
-      })
-      .pipe(Effect.flip);
-    expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
-    expect(harness.snapshot().ownerQueries).toEqual([]);
-  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('checks the same variant permission before any owner query', () =>
+    Effect.gen(function* refusedCompactPreview() {
+      const harness = yield* fixture('denied');
+      const failure = yield* harness.runtime
+        .runRead({
+          input: { ...request, revisionsBeforeSequence: FIRST_CONTENT_REVISION_SEQUENCE },
+          principal,
+          registration: contentRevisionPreviewRead,
+          transport: { correlationId },
+        })
+        .pipe(Effect.flip);
+      expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
+      expect(harness.snapshot().ownerQueries).toEqual([]);
+    }),
+  );
+});

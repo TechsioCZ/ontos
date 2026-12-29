@@ -1,5 +1,4 @@
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
-// @effect-diagnostics strictEffectProvide:off -- Integration test entrypoint composes its layers once; expires: 2027-03-31.
 /*
  * Finance's VAT settings and invoice VAT through Tax's own deployment root on PostgreSQL and SpiceDB.
  *
@@ -522,250 +521,252 @@ const setUp = Effect.fn('FinanceVatSettings.setUp')(function* setUp() {
 
 const live = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
-it.live(
-  'an accountant plans a new standard rate on the DPH page and sees it planned; a clerk is refused by Tax',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* plannedRate() {
-        const scenario = yield* setUp();
-        const { asAccountant, asClerk, correlation, now, ruleHistory, standard, throughTax, write } = scenario;
+it.layer(live, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'an accountant plans a new standard rate on the DPH page and sees it planned; a clerk is refused by Tax',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* plannedRate() {
+          const scenario = yield* setUp();
+          const { asAccountant, asClerk, correlation, now, ruleHistory, standard, throughTax, write } = scenario;
 
-        // The page's plan for "23 % from 1. 1. 2027": end the 21 % rate there, then add 23 % open-ended.
-        const before = classificationView(CZ_VAT_STANDARD, yield* ruleHistory(yield* asAccountant), now, false);
-        if (before.state !== 'ready') {
-          return yield* Effect.die('The standard rate exists');
-        }
-        const from = day('2027-01-01');
-        const plan = planRateChange(before, from, now);
-        if (plan === 'alreadyPlanned' || plan === 'notInFuture') {
-          return yield* Effect.die(`The plan is refused: ${plan}`);
-        }
-        expect(plan.end?.revisionRef).toEqual(standard.initialRevisionRef);
-        const ended = yield* throughTax(
-          executeEndTaxRuleRevisionWithAuthorization(
-            {
-              endedEffectiveTo: from,
-              expectedBasisFingerprint: before.basisFingerprint,
-              provenanceRef: 'ontos:finance-billing:vat-settings',
-              reason: 'Změna zákona o DPH',
-              taxRuleRevisionRef: standard.initialRevisionRef,
-            },
-            yield* asAccountant,
-            yield* correlation,
-            yield* write,
-          ),
-        );
-        expect(ended.ended).toBe(true);
-        const afterEnd = yield* ruleHistory(yield* asAccountant);
-        const created = yield* throughTax(
-          executeCreateTaxRuleRevisionWithAuthorization(
-            {
-              content: {
-                compositionKind: 'EXCLUSIVE',
-                effectiveFrom: plan.create.effectiveFrom,
-                jurisdiction: 'CZ_DOMESTIC',
-                ratePercent: '23',
-                taxClassificationCode: CZ_VAT_STANDARD,
-                treatmentCategory: 'TAXABLE',
+          // The page's plan for "23 % from 1. 1. 2027": end the 21 % rate there, then add 23 % open-ended.
+          const before = classificationView(CZ_VAT_STANDARD, yield* ruleHistory(yield* asAccountant), now, false);
+          if (before.state !== 'ready') {
+            return yield* Effect.die('The standard rate exists');
+          }
+          const from = day('2027-01-01');
+          const plan = planRateChange(before, from, now);
+          if (plan === 'alreadyPlanned' || plan === 'notInFuture') {
+            return yield* Effect.die(`The plan is refused: ${plan}`);
+          }
+          expect(plan.end?.revisionRef).toEqual(standard.initialRevisionRef);
+          const ended = yield* throughTax(
+            executeEndTaxRuleRevisionWithAuthorization(
+              {
+                endedEffectiveTo: from,
+                expectedBasisFingerprint: before.basisFingerprint,
+                provenanceRef: 'ontos:finance-billing:vat-settings',
+                reason: 'Změna zákona o DPH',
+                taxRuleRevisionRef: standard.initialRevisionRef,
               },
-              expectedBasisFingerprint: afterEnd.basisFingerprint,
-              provenanceRef: 'ontos:finance-billing:vat-settings',
-              reason: 'Změna zákona o DPH',
-              replacesRevisionRef: standard.initialRevisionRef,
-              taxRuleRef: standard.taxRuleRef,
-            },
-            yield* asAccountant,
-            yield* correlation,
-            yield* write,
-          ),
-        );
-        expect(created.created).toBe(true);
-
-        // A second change against the basis the page showed before is refused, never applied over the first.
-        const stale = yield* throughTax(
-          executeEndTaxRuleRevisionWithAuthorization(
-            {
-              endedEffectiveTo: day('2028-01-01'),
-              expectedBasisFingerprint: before.basisFingerprint,
-              provenanceRef: 'ontos:finance-billing:vat-settings',
-              reason: 'Souběžná změna',
-              taxRuleRevisionRef: created.taxRuleRevisionRef,
-            },
-            yield* asAccountant,
-            yield* correlation,
-            yield* write,
-          ),
-        ).pipe(Effect.flip);
-        expect(Predicate.isTagged(stale, 'EndTaxRuleRevisionActionConflictProblem')).toBe(true);
-
-        // The page lists 21 % as the current rate and 23 % from 1. 1. 2027 as planned.
-        const after = classificationView(CZ_VAT_STANDARD, yield* ruleHistory(yield* asAccountant), now, false);
-        if (after.state !== 'ready') {
-          return yield* Effect.die('The standard rate exists');
-        }
-        expect(after.current?.ratePercent).toBe('21');
-        expect(after.scheduled.map((entry) => [DateTime.formatIso(entry.from), entry.ratePercent])).toEqual([
-          [DateTime.formatIso(from), '23'],
-        ]);
-
-        // The clerk holds no Tax right: Tax refuses the read the DPH page makes, and the page shows "no access".
-        const refused = yield* scenario.ruleSet(CZ_VAT_STANDARD, yield* asClerk).pipe(Effect.flip);
-        expect(Predicate.isTagged(refused, 'ApplicableTaxRuleSetForbiddenProblem')).toBe(true);
-        const refusedAction = yield* throughTax(
-          executeEndTaxRuleRevisionWithAuthorization(
-            {
-              endedEffectiveTo: from,
-              expectedBasisFingerprint: (yield* ruleHistory(yield* asAccountant)).basisFingerprint,
-              provenanceRef: 'ontos:finance-billing:vat-settings',
-              reason: 'Pokus bez oprávnění',
-              taxRuleRevisionRef: created.taxRuleRevisionRef,
-            },
-            yield* asClerk,
-            yield* correlation,
-            yield* write,
-          ),
-        ).pipe(Effect.flip);
-        expect(Predicate.isTagged(refusedAction, 'EndTaxRuleRevisionActionForbiddenProblem')).toBe(true);
-        return yield* Effect.void;
-      }),
-    ).pipe(Effect.provide(live)),
-  120_000,
-);
-
-it.live(
-  'Finance reads the company rates and regime from Tax for a clerk without Tax rights',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* financeCallerPath() {
-        const scenario = yield* setUp();
-        const { correlation, financeForClerk, now, read, ruleSet, throughTax } = scenario;
-        const standardSet = yield* ruleSet(CZ_VAT_STANDARD, yield* financeForClerk());
-        expect(standardSet.outcome).toBe('SELECTED');
-        expect(standardSet.applicable.map((entry) => entry.ratePercent)).toEqual(['21']);
-        expect(standardSet.applicable[0]?.taxRuleRevisionRef).toEqual(scenario.standard.initialRevisionRef);
-        const reducedSet = yield* ruleSet(CZ_VAT_REDUCED, yield* financeForClerk());
-        expect(reducedSet.applicable.map((entry) => entry.ratePercent)).toEqual(['12']);
-        const regime = yield* throughTax(
-          executeSellerVatRegimeAtInstantWithAuthorization(
-            { instant: now },
-            yield* financeForClerk(),
-            yield* correlation,
-            read,
-          ),
-        );
-        expect(Predicate.isTagged(regime.selection, 'DECLARED')).toBe(true);
-        expect(regime.selection).toMatchObject({ regime: 'VAT_PAYER' });
-        // A module Tax does not name cannot act for the clerk.
-        const undeclared = yield* ruleSet(CZ_VAT_STANDARD, yield* financeForClerk(scenario.undeclaredModule)).pipe(
-          Effect.flip,
-        );
-        expect(Predicate.isTagged(undeclared, 'ApplicableTaxRuleSetForbiddenProblem')).toBe(true);
-      }),
-    ).pipe(Effect.provide(live)),
-  120_000,
-);
-
-it.live(
-  'an accountant with only the Tax reads sees rates and regime with history; Tax offers and admits her no change',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* readOnlyAccountant() {
-        const scenario = yield* setUp();
-        const {
-          asAccountant,
-          asReader,
-          changeRights,
-          correlation,
-          now,
-          regimeHistory,
-          ruleHistory,
-          ruleSet,
-          standard,
-          write,
-        } = scenario;
-        // What the DPH page reads as her: the rate, its history and the regime with its history.
-        const applicable = yield* ruleSet(CZ_VAT_STANDARD, yield* asReader);
-        expect(applicable.applicable.length).toBe(1);
-        const view = classificationView(CZ_VAT_STANDARD, yield* ruleHistory(yield* asReader), now, false);
-        expect(view.state === 'ready' ? view.current?.ratePercent : undefined).toBe('21');
-        const history = yield* regimeHistory(yield* asReader);
-        expect(history.revisions.map(({ regime }) => regime)).toEqual(['VAT_PAYER']);
-        // Tax tells the page she may make no change, and the author, who holds the rights, every one.
-        expect(yield* changeRights(yield* asReader)).toEqual({
-          createRevision: false,
-          createRule: false,
-          declareRegime: false,
-          endRevision: false,
-        });
-        expect(yield* changeRights(yield* asAccountant)).toEqual({
-          createRevision: true,
-          createRule: true,
-          declareRegime: true,
-          endRevision: true,
-        });
-        // A change sent anyway is refused by Tax: a new rate, ending the current one, and the regime declaration.
-        const from = day('2027-01-01');
-        const created = yield* scenario
-          .throughTax(
+              yield* asAccountant,
+              yield* correlation,
+              yield* write,
+            ),
+          );
+          expect(ended.ended).toBe(true);
+          const afterEnd = yield* ruleHistory(yield* asAccountant);
+          const created = yield* throughTax(
             executeCreateTaxRuleRevisionWithAuthorization(
               {
                 content: {
                   compositionKind: 'EXCLUSIVE',
-                  effectiveFrom: from,
+                  effectiveFrom: plan.create.effectiveFrom,
                   jurisdiction: 'CZ_DOMESTIC',
                   ratePercent: '23',
                   taxClassificationCode: CZ_VAT_STANDARD,
                   treatmentCategory: 'TAXABLE',
                 },
-                expectedBasisFingerprint: (yield* ruleHistory(yield* asReader)).basisFingerprint,
+                expectedBasisFingerprint: afterEnd.basisFingerprint,
                 provenanceRef: 'ontos:finance-billing:vat-settings',
-                reason: 'Pokus bez oprávnění',
+                reason: 'Změna zákona o DPH',
+                replacesRevisionRef: standard.initialRevisionRef,
                 taxRuleRef: standard.taxRuleRef,
               },
-              yield* asReader,
+              yield* asAccountant,
               yield* correlation,
               yield* write,
             ),
-          )
-          .pipe(Effect.flip);
-        expect(Predicate.isTagged(created, 'CreateTaxRuleRevisionActionForbiddenProblem')).toBe(true);
-        const [current] = (yield* ruleHistory(yield* asReader)).revisions;
-        if (current === undefined) {
-          return yield* Effect.die('The standard rate has a revision');
-        }
-        const ended = yield* scenario
-          .throughTax(
+          );
+          expect(created.created).toBe(true);
+
+          // A second change against the basis the page showed before is refused, never applied over the first.
+          const stale = yield* throughTax(
+            executeEndTaxRuleRevisionWithAuthorization(
+              {
+                endedEffectiveTo: day('2028-01-01'),
+                expectedBasisFingerprint: before.basisFingerprint,
+                provenanceRef: 'ontos:finance-billing:vat-settings',
+                reason: 'Souběžná změna',
+                taxRuleRevisionRef: created.taxRuleRevisionRef,
+              },
+              yield* asAccountant,
+              yield* correlation,
+              yield* write,
+            ),
+          ).pipe(Effect.flip);
+          expect(Predicate.isTagged(stale, 'EndTaxRuleRevisionActionConflictProblem')).toBe(true);
+
+          // The page lists 21 % as the current rate and 23 % from 1. 1. 2027 as planned.
+          const after = classificationView(CZ_VAT_STANDARD, yield* ruleHistory(yield* asAccountant), now, false);
+          if (after.state !== 'ready') {
+            return yield* Effect.die('The standard rate exists');
+          }
+          expect(after.current?.ratePercent).toBe('21');
+          expect(after.scheduled.map((entry) => [DateTime.formatIso(entry.from), entry.ratePercent])).toEqual([
+            [DateTime.formatIso(from), '23'],
+          ]);
+
+          // The clerk holds no Tax right: Tax refuses the read the DPH page makes, and the page shows "no access".
+          const refused = yield* scenario.ruleSet(CZ_VAT_STANDARD, yield* asClerk).pipe(Effect.flip);
+          expect(Predicate.isTagged(refused, 'ApplicableTaxRuleSetForbiddenProblem')).toBe(true);
+          const refusedAction = yield* throughTax(
             executeEndTaxRuleRevisionWithAuthorization(
               {
                 endedEffectiveTo: from,
-                expectedBasisFingerprint: (yield* ruleHistory(yield* asReader)).basisFingerprint,
+                expectedBasisFingerprint: (yield* ruleHistory(yield* asAccountant)).basisFingerprint,
                 provenanceRef: 'ontos:finance-billing:vat-settings',
                 reason: 'Pokus bez oprávnění',
-                taxRuleRevisionRef: current.taxRuleRevisionRef,
+                taxRuleRevisionRef: created.taxRuleRevisionRef,
               },
-              yield* asReader,
+              yield* asClerk,
               yield* correlation,
               yield* write,
             ),
-          )
-          .pipe(Effect.flip);
-        expect(Predicate.isTagged(ended, 'EndTaxRuleRevisionActionForbiddenProblem')).toBe(true);
-        const declared = yield* scenario
-          .throughTax(
-            executeDeclareSellerVatRegimeWithAuthorization(
-              { effectiveFrom: from, expectedCurrentRevision: 1, reason: 'Pokus bez oprávnění', regime: 'NON_PAYER' },
-              yield* asReader,
+          ).pipe(Effect.flip);
+          expect(Predicate.isTagged(refusedAction, 'EndTaxRuleRevisionActionForbiddenProblem')).toBe(true);
+          return yield* Effect.void;
+        }),
+      ),
+    120_000,
+  );
+
+  suite.effect(
+    'Finance reads the company rates and regime from Tax for a clerk without Tax rights',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* financeCallerPath() {
+          const scenario = yield* setUp();
+          const { correlation, financeForClerk, now, read, ruleSet, throughTax } = scenario;
+          const standardSet = yield* ruleSet(CZ_VAT_STANDARD, yield* financeForClerk());
+          expect(standardSet.outcome).toBe('SELECTED');
+          expect(standardSet.applicable.map((entry) => entry.ratePercent)).toEqual(['21']);
+          expect(standardSet.applicable[0]?.taxRuleRevisionRef).toEqual(scenario.standard.initialRevisionRef);
+          const reducedSet = yield* ruleSet(CZ_VAT_REDUCED, yield* financeForClerk());
+          expect(reducedSet.applicable.map((entry) => entry.ratePercent)).toEqual(['12']);
+          const regime = yield* throughTax(
+            executeSellerVatRegimeAtInstantWithAuthorization(
+              { instant: now },
+              yield* financeForClerk(),
               yield* correlation,
-              yield* write,
+              read,
             ),
-          )
-          .pipe(Effect.flip);
-        expect(Predicate.isTagged(declared, 'DeclareSellerVatRegimeActionForbiddenProblem')).toBe(true);
-        // Nothing changed.
-        expect((yield* regimeHistory(yield* asReader)).revisions.length).toBe(1);
-        expect((yield* ruleHistory(yield* asReader)).revisions.length).toBe(1);
-        return yield* Effect.void;
-      }),
-    ).pipe(Effect.provide(live)),
-  120_000,
-);
+          );
+          expect(Predicate.isTagged(regime.selection, 'DECLARED')).toBe(true);
+          expect(regime.selection).toMatchObject({ regime: 'VAT_PAYER' });
+          // A module Tax does not name cannot act for the clerk.
+          const undeclared = yield* ruleSet(CZ_VAT_STANDARD, yield* financeForClerk(scenario.undeclaredModule)).pipe(
+            Effect.flip,
+          );
+          expect(Predicate.isTagged(undeclared, 'ApplicableTaxRuleSetForbiddenProblem')).toBe(true);
+        }),
+      ),
+    120_000,
+  );
+
+  suite.effect(
+    'an accountant with only the Tax reads sees rates and regime with history; Tax offers and admits her no change',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* readOnlyAccountant() {
+          const scenario = yield* setUp();
+          const {
+            asAccountant,
+            asReader,
+            changeRights,
+            correlation,
+            now,
+            regimeHistory,
+            ruleHistory,
+            ruleSet,
+            standard,
+            write,
+          } = scenario;
+          // What the DPH page reads as her: the rate, its history and the regime with its history.
+          const applicable = yield* ruleSet(CZ_VAT_STANDARD, yield* asReader);
+          expect(applicable.applicable.length).toBe(1);
+          const view = classificationView(CZ_VAT_STANDARD, yield* ruleHistory(yield* asReader), now, false);
+          expect(view.state === 'ready' ? view.current?.ratePercent : undefined).toBe('21');
+          const history = yield* regimeHistory(yield* asReader);
+          expect(history.revisions.map(({ regime }) => regime)).toEqual(['VAT_PAYER']);
+          // Tax tells the page she may make no change, and the author, who holds the rights, every one.
+          expect(yield* changeRights(yield* asReader)).toEqual({
+            createRevision: false,
+            createRule: false,
+            declareRegime: false,
+            endRevision: false,
+          });
+          expect(yield* changeRights(yield* asAccountant)).toEqual({
+            createRevision: true,
+            createRule: true,
+            declareRegime: true,
+            endRevision: true,
+          });
+          // A change sent anyway is refused by Tax: a new rate, ending the current one, and the regime declaration.
+          const from = day('2027-01-01');
+          const created = yield* scenario
+            .throughTax(
+              executeCreateTaxRuleRevisionWithAuthorization(
+                {
+                  content: {
+                    compositionKind: 'EXCLUSIVE',
+                    effectiveFrom: from,
+                    jurisdiction: 'CZ_DOMESTIC',
+                    ratePercent: '23',
+                    taxClassificationCode: CZ_VAT_STANDARD,
+                    treatmentCategory: 'TAXABLE',
+                  },
+                  expectedBasisFingerprint: (yield* ruleHistory(yield* asReader)).basisFingerprint,
+                  provenanceRef: 'ontos:finance-billing:vat-settings',
+                  reason: 'Pokus bez oprávnění',
+                  taxRuleRef: standard.taxRuleRef,
+                },
+                yield* asReader,
+                yield* correlation,
+                yield* write,
+              ),
+            )
+            .pipe(Effect.flip);
+          expect(Predicate.isTagged(created, 'CreateTaxRuleRevisionActionForbiddenProblem')).toBe(true);
+          const [current] = (yield* ruleHistory(yield* asReader)).revisions;
+          if (current === undefined) {
+            return yield* Effect.die('The standard rate has a revision');
+          }
+          const ended = yield* scenario
+            .throughTax(
+              executeEndTaxRuleRevisionWithAuthorization(
+                {
+                  endedEffectiveTo: from,
+                  expectedBasisFingerprint: (yield* ruleHistory(yield* asReader)).basisFingerprint,
+                  provenanceRef: 'ontos:finance-billing:vat-settings',
+                  reason: 'Pokus bez oprávnění',
+                  taxRuleRevisionRef: current.taxRuleRevisionRef,
+                },
+                yield* asReader,
+                yield* correlation,
+                yield* write,
+              ),
+            )
+            .pipe(Effect.flip);
+          expect(Predicate.isTagged(ended, 'EndTaxRuleRevisionActionForbiddenProblem')).toBe(true);
+          const declared = yield* scenario
+            .throughTax(
+              executeDeclareSellerVatRegimeWithAuthorization(
+                { effectiveFrom: from, expectedCurrentRevision: 1, reason: 'Pokus bez oprávnění', regime: 'NON_PAYER' },
+                yield* asReader,
+                yield* correlation,
+                yield* write,
+              ),
+            )
+            .pipe(Effect.flip);
+          expect(Predicate.isTagged(declared, 'DeclareSellerVatRegimeActionForbiddenProblem')).toBe(true);
+          // Nothing changed.
+          expect((yield* regimeHistory(yield* asReader)).revisions.length).toBe(1);
+          expect((yield* ruleHistory(yield* asReader)).revisions.length).toBe(1);
+          return yield* Effect.void;
+        }),
+      ),
+    120_000,
+  );
+});

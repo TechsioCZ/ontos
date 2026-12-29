@@ -1,6 +1,6 @@
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { Effect, Predicate, Schema } from 'effect';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { getActionHandler } from '../../../../packages/core-runtime/src/actions/definition.ts';
@@ -194,7 +194,7 @@ const collectCreate = (changed: boolean) =>
     return { evidence: collector.snapshot(), result };
   });
 
-describe('Market administration Actions', () => {
+it.layer(NodeCrypto.layer)('Market administration Actions', (suite) => {
   it('keeps every mutation on the generated governed action/write boundary', () => {
     const actions = [
       activateMarketAction,
@@ -219,7 +219,7 @@ describe('Market administration Actions', () => {
     }
   });
 
-  it.effect('emits audit, data-access, domain, and outbox evidence once and emits no event on replay', () =>
+  suite.effect('emits audit, data-access, domain, and outbox evidence once and emits no event on replay', () =>
     Effect.gen(function* createEvidence() {
       const created = yield* collectCreate(true);
       expect(created.result).toMatchObject({ created: true });
@@ -240,7 +240,7 @@ describe('Market administration Actions', () => {
     }).pipe(withUnrecordedStaffWrites),
   );
 
-  it.effect('runs only local transition and receipt writes after locking the exact prepared admission', () =>
+  suite.effect('runs only local transition and receipt writes after locking the exact prepared admission', () =>
     Effect.gen(function* localRetirement() {
       const calls: string[] = [];
       const assessment = reservedRetirementImpactAssessment();
@@ -289,7 +289,7 @@ describe('Market administration Actions', () => {
       expect(calls).toEqual(['lock', 'transition', 'receipt']);
       expect(result).toMatchObject({ lifecycle: 'RETIRED', revision: 4 });
       expect(collector.snapshot().domainEvents).toHaveLength(1);
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
   for (const scenario of [
@@ -308,7 +308,7 @@ describe('Market administration Actions', () => {
       'provider-missing': 'MarketRetirementImpactAssessmentUnavailable',
       stale: 'MarketRetirementImpactAssessmentStale',
     } as const;
-    it.effect(`rejects ${scenario} before any local lifecycle write`, () =>
+    suite.effect(`rejects ${scenario} before any local lifecycle write`, () =>
       Effect.gen(function* rejectUnpreparedRetirement() {
         const collector = createActionCollector(
           retireMarketAction.descriptor.domainEvents,
@@ -369,11 +369,11 @@ describe('Market administration Actions', () => {
         expect(Predicate.isTagged(failure, expectedRejection[scenario])).toBe(true);
         expect(writes).toBe(0);
         expect(collector.snapshot().domainEvents).toHaveLength(0);
-      }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
+      }).pipe(withUnrecordedStaffWrites),
     );
   }
 
-  it.effect(
+  suite.effect(
     'denies missing or unavailable executor/resource authority before transaction or owner service resolution',
     () =>
       Effect.gen(function* permissionGate() {

@@ -137,10 +137,12 @@ if (import.meta.main) {
   );
   NodeRuntime.runMain(
     prepareStageCustomer().pipe(
-      Effect.provide(operatorDatabase),
+      Layer.effectDiscard,
+      Layer.provide(operatorDatabase),
+      Layer.provide(FetchHttpClient.layer),
+      Layer.provide(NodeServices.layer),
+      Layer.build,
       Effect.scoped,
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provide(NodeServices.layer),
       Effect.mapError((cause) =>
         Schema.is(StageCustomerFixtureError)(cause) ? cause : failed('customer_fixture_preparation_failed'),
       ),

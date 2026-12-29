@@ -3,9 +3,9 @@ import type { PaymentTermDefinitionSnapshot } from '@app/payment-term-catalog-co
 import { NodeCrypto } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
-import { DateTime, Deferred, Duration, Effect, Fiber, Option, Predicate, Result, Schema } from 'effect';
+import { Layer, DateTime, Deferred, Duration, Effect, Fiber, Option, Predicate, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -253,7 +253,7 @@ const makeHarness = Effect.fn('AuthorizationNativeTests.makeHarness')(function* 
         registration: issuePaymentAuthorizationAction,
         transport: { correlationId: `issue-${key}`, idempotencyKey: `issue-${key}` },
       });
-    }).pipe(Effect.provide(evidence.layer));
+    }).pipe(Effect.provideContext(evidence.context));
 
   const validate = (input: PaymentAuthorizationValidationRequest) =>
     Schema.encodeEffect(PaymentAuthorizationValidationRequestSchema)(input).pipe(
@@ -265,7 +265,7 @@ const makeHarness = Effect.fn('AuthorizationNativeTests.makeHarness')(function* 
           transport: { correlationId: 'payment-authorization-validation' },
         }),
       ),
-      Effect.provide(evidence.layer),
+      Effect.provideContext(evidence.context),
     );
 
   const history = (paymentId: string) =>
@@ -536,15 +536,13 @@ const failureCode = <A, E, R>(operation: Effect.Effect<A, E, R>) =>
   );
 
 /** Native PostgreSQL runs use the live runner Clock: proof times and lock waits are real. */
-const nativeRun = <A, E>(body: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(body).pipe(Effect.provide(NodeCrypto.layer));
 
 // ---------------------------------------------------------------------------------------------
 // Prepaid coverage
 // ---------------------------------------------------------------------------------------------
 
-it.live('#1149 Online payment returned to success page without financial proof issues no prepaid proof', () =>
-  nativeRun(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('#1149 Online payment returned to success page without financial proof issues no prepaid proof', () =>
     Effect.gen(function* onlineSuccessPage() {
       const harness = yield* makeHarness();
       const payment = yield* createPayment(harness);
@@ -565,11 +563,9 @@ it.live('#1149 Online payment returned to success page without financial proof i
       );
       expect(yield* outboxCount(harness)).toBe(0);
     }),
-  ),
-);
+  );
 
-it.live('#1149 bank receipt versus QR: the QR instruction never yields a proof, the bank receipt does', () =>
-  nativeRun(
+  suite.effect('#1149 bank receipt versus QR: the QR instruction never yields a proof, the bank receipt does', () =>
     Effect.gen(function* bankReceiptVersusQr() {
       const harness = yield* makeHarness();
       const payment = yield* createPayment(harness, {
@@ -596,71 +592,78 @@ it.live('#1149 bank receipt versus QR: the QR instruction never yields a proof, 
       expect(validation).toMatchObject({ currentCoverageRevision: 2, outcome: 'VALID', reasons: [] });
       expect(yield* outboxCount(harness)).toBe(1);
     }),
-  ),
-);
+  );
 
-it.live('#1149 one collection never backs Current prepaid proofs for two different Order Commitment Attempts', () =>
-  nativeRun(
-    Effect.gen(function* twoAttemptsOneCollection() {
-      const harness = yield* makeHarness();
-      const payment = yield* createPayment(harness);
-      yield* confirmCollect(harness, payment);
-      const T = yield* frozenT(harness, 1);
-      const bindingA = bindingFor(payment, 'attempt-A', T);
-      const bindingB = bindingFor(payment, 'attempt-B', T);
-      const proofA = yield* harness.issue(issuePayload(bindingA, 'key-A'));
-      // Attempt A holds the Current coverage: the same funds cannot also commit Attempt B.
-      expect(yield* failureCode(harness.issue(issuePayload(bindingB, 'key-B')))).toBe(
-        'payment_authorization_issuance_conflict',
-      );
-      // The same Attempt may still be served again under the same coverage.
-      expect((yield* harness.issue(issuePayload(bindingA, 'key-A2'))).issuance).toBe('ISSUED');
-      const validA = yield* harness.validate({ authorizationId: proofA.proof.authorizationId, binding: bindingA });
-      expect(validA.outcome).toBe('VALID');
-      expect(yield* outboxCount(harness)).toBe(2);
-    }),
-  ),
-);
-
-it.live('#1149 a different Attempt may be authorized only after every proof of the previous Attempt expired', () =>
-  nativeRun(
-    Effect.gen(function* afterPreviousAttemptExpired() {
-      const harness = yield* makeHarness();
-      const payment = yield* createPayment(harness);
-      yield* confirmCollect(harness, payment);
-      const T = yield* frozenT(harness, 1);
-      const bindingA = bindingFor(payment, 'attempt-A', T);
-      const bindingB = bindingFor(payment, 'attempt-B', T);
-      const proofA = yield* harness.issue(issuePayload(bindingA, 'key-A', 1));
-      expect(yield* failureCode(harness.issue(issuePayload(bindingB, 'key-B')))).toBe(
-        'payment_authorization_issuance_conflict',
-      );
-      // The business clock moves past A's expiry instead of waiting for it: every proof decision here
-      // reads expiry off the Effect clock, and PostgreSQL only stores the instants it is given.
-      const { expiredA, validations } = yield* Effect.gen(function* pastExpiryOfA() {
-        yield* TestClock.setTime(DateTime.toEpochMillis(proofA.proof.expiresAt) + 100);
-        const expiredProofA = yield* harness.validate({
-          authorizationId: proofA.proof.authorizationId,
-          binding: bindingA,
-        });
-        const proofB = yield* harness.issue(issuePayload(bindingB, 'key-B'));
-        const laterValidations = yield* Effect.all(
-          [
-            harness.validate({ authorizationId: proofA.proof.authorizationId, binding: bindingA }),
-            harness.validate({ authorizationId: proofB.proof.authorizationId, binding: bindingB }),
-          ],
-          { concurrency: 1 },
+  suite.effect(
+    '#1149 one collection never backs Current prepaid proofs for two different Order Commitment Attempts',
+    () =>
+      Effect.gen(function* twoAttemptsOneCollection() {
+        const harness = yield* makeHarness();
+        const payment = yield* createPayment(harness);
+        yield* confirmCollect(harness, payment);
+        const T = yield* frozenT(harness, 1);
+        const bindingA = bindingFor(payment, 'attempt-A', T);
+        const bindingB = bindingFor(payment, 'attempt-B', T);
+        const proofA = yield* harness.issue(issuePayload(bindingA, 'key-A'));
+        // Attempt A holds the Current coverage: the same funds cannot also commit Attempt B.
+        expect(yield* failureCode(harness.issue(issuePayload(bindingB, 'key-B')))).toBe(
+          'payment_authorization_issuance_conflict',
         );
-        return { expiredA: expiredProofA, validations: laterValidations };
-      }).pipe(Effect.provide(TestClock.layer()));
-      expect(expiredA.reasons).toEqual(['EXPIRED']);
-      expect(validations.map(({ outcome }) => outcome)).toEqual(['NOT_VALID', 'VALID']);
-    }),
-  ),
-);
+        // The same Attempt may still be served again under the same coverage.
+        expect((yield* harness.issue(issuePayload(bindingA, 'key-A2'))).issuance).toBe('ISSUED');
+        const validA = yield* harness.validate({ authorizationId: proofA.proof.authorizationId, binding: bindingA });
+        expect(validA.outcome).toBe('VALID');
+        expect(yield* outboxCount(harness)).toBe(2);
+      }),
+  );
 
-it.live('#1149 zero payable purchase issues an explicit ZERO_PAYABLE proof without any collection', () =>
-  nativeRun(
+  suite.effect(
+    '#1149 a different Attempt may be authorized only after every proof of the previous Attempt expired',
+    () =>
+      Effect.gen(function* afterPreviousAttemptExpired() {
+        const harness = yield* makeHarness();
+        const payment = yield* createPayment(harness);
+        yield* confirmCollect(harness, payment);
+        const T = yield* frozenT(harness, 1);
+        const bindingA = bindingFor(payment, 'attempt-A', T);
+        const bindingB = bindingFor(payment, 'attempt-B', T);
+        const proofA = yield* harness.issue(issuePayload(bindingA, 'key-A', 1));
+        expect(yield* failureCode(harness.issue(issuePayload(bindingB, 'key-B')))).toBe(
+          'payment_authorization_issuance_conflict',
+        );
+        // The business clock moves past A's expiry instead of waiting for it: every proof decision here
+        // reads expiry off the Effect clock, and PostgreSQL only stores the instants it is given.
+        const { expiredA, validations } = yield* Effect.scoped(
+          Layer.build(TestClock.layer()).pipe(
+            Effect.flatMap((clock) =>
+              Effect.provideContext(
+                Effect.gen(function* pastExpiryOfA() {
+                  yield* TestClock.setTime(DateTime.toEpochMillis(proofA.proof.expiresAt) + 100);
+                  const expiredProofA = yield* harness.validate({
+                    authorizationId: proofA.proof.authorizationId,
+                    binding: bindingA,
+                  });
+                  const proofB = yield* harness.issue(issuePayload(bindingB, 'key-B'));
+                  const laterValidations = yield* Effect.all(
+                    [
+                      harness.validate({ authorizationId: proofA.proof.authorizationId, binding: bindingA }),
+                      harness.validate({ authorizationId: proofB.proof.authorizationId, binding: bindingB }),
+                    ],
+                    { concurrency: 1 },
+                  );
+                  return { expiredA: expiredProofA, validations: laterValidations };
+                }),
+                clock,
+              ),
+            ),
+          ),
+        );
+        expect(expiredA.reasons).toEqual(['EXPIRED']);
+        expect(validations.map(({ outcome }) => outcome)).toEqual(['NOT_VALID', 'VALID']);
+      }),
+  );
+
+  suite.effect('#1149 zero payable purchase issues an explicit ZERO_PAYABLE proof without any collection', () =>
     Effect.gen(function* zeroPayable() {
       const harness = yield* makeHarness();
       const payment = yield* createPayment(harness, { amountMinor: 0 });
@@ -673,51 +676,49 @@ it.live('#1149 zero payable purchase issues an explicit ZERO_PAYABLE proof witho
         'VALID',
       );
     }),
-  ),
-);
+  );
 
-it.live('#1149 a superseded intent cannot issue or validate Current proof, but exact replay remains historical', () =>
-  nativeRun(
-    Effect.gen(function* supersededIntent() {
-      const harness = yield* makeHarness();
-      const payment = yield* createPayment(harness, { amountMinor: 0 });
-      const binding = bindingFor(payment, 'attempt-superseded', yield* frozenT(harness, 1));
-      const issuance = issuePayload(binding, 'before-successor');
-      const issued = yield* harness.issue(issuance);
-      const validation = { authorizationId: issued.proof.authorizationId, binding };
-      expect((yield* harness.validate(validation)).outcome).toBe('VALID');
+  suite.effect(
+    '#1149 a superseded intent cannot issue or validate Current proof, but exact replay remains historical',
+    () =>
+      Effect.gen(function* supersededIntent() {
+        const harness = yield* makeHarness();
+        const payment = yield* createPayment(harness, { amountMinor: 0 });
+        const binding = bindingFor(payment, 'attempt-superseded', yield* frozenT(harness, 1));
+        const issuance = issuePayload(binding, 'before-successor');
+        const issued = yield* harness.issue(issuance);
+        const validation = { authorizationId: issued.proof.authorizationId, binding };
+        expect((yield* harness.validate(validation)).outcome).toBe('VALID');
 
-      const successor = yield* newPaymentInput(harness.scope, 100_000);
-      yield* withPersistence(harness.database, harness.scope, (persistence) =>
-        persistence.insertPayment({
-          ...successor,
-          predecessorPaymentId: payment.paymentId,
-          purchaseCorrelationId: payment.purchaseCorrelationId,
-        }),
-      );
+        const successor = yield* newPaymentInput(harness.scope, 100_000);
+        yield* withPersistence(harness.database, harness.scope, (persistence) =>
+          persistence.insertPayment({
+            ...successor,
+            predecessorPaymentId: payment.paymentId,
+            purchaseCorrelationId: payment.purchaseCorrelationId,
+          }),
+        );
 
-      expect(yield* harness.validate(validation)).toMatchObject({
-        outcome: 'NOT_VALID',
-        reasons: ['PAYMENT_SUPERSEDED'],
-      });
-      expect(yield* failureCode(harness.issue(issuePayload(binding, 'after-successor')))).toBe(
-        'payment_authorization_issuance_conflict',
-      );
-      expect(yield* harness.issue(issuance)).toEqual({ issuance: 'REPLAYED', proof: issued.proof });
-      expect(yield* harness.history(payment.paymentId)).toMatchObject({
-        authorizations: [issued.proof],
-        currentValidityClaimed: false,
-      });
-    }),
-  ),
-);
+        expect(yield* harness.validate(validation)).toMatchObject({
+          outcome: 'NOT_VALID',
+          reasons: ['PAYMENT_SUPERSEDED'],
+        });
+        expect(yield* failureCode(harness.issue(issuePayload(binding, 'after-successor')))).toBe(
+          'payment_authorization_issuance_conflict',
+        );
+        expect(yield* harness.issue(issuance)).toEqual({ issuance: 'REPLAYED', proof: issued.proof });
+        expect(yield* harness.history(payment.paymentId)).toMatchObject({
+          authorizations: [issued.proof],
+          currentValidityClaimed: false,
+        });
+      }),
+  );
 
-// ---------------------------------------------------------------------------------------------
-// Method conditions
-// ---------------------------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------------------------
+  // Method conditions
+  // ---------------------------------------------------------------------------------------------
 
-it.live('#1149 COD commitment before handover issues a method-condition proof and records no collection', () =>
-  nativeRun(
+  suite.effect('#1149 COD commitment before handover issues a method-condition proof and records no collection', () =>
     Effect.gen(function* codBeforeHandover() {
       const harness = yield* makeHarness();
       const payment = yield* createPayment(harness, {
@@ -752,13 +753,11 @@ it.live('#1149 COD commitment before handover issues a method-condition proof an
       yield* harness.evidence.setCod('offer-1', 'UNAVAILABLE');
       expect((yield* harness.validate({ authorizationId, binding })).outcome).toBe('UNAVAILABLE_TO_VERIFY');
     }),
-  ),
-);
+  );
 
-it.live(
-  '#1149 Carrier later proves COD collection: collection is recorded separately, the proof is not converted',
-  () =>
-    nativeRun(
+  suite.effect(
+    '#1149 Carrier later proves COD collection: collection is recorded separately, the proof is not converted',
+    () =>
       Effect.gen(function* carrierProvesCollection() {
         const harness = yield* makeHarness();
         const payment = yield* createPayment(harness, {
@@ -784,11 +783,9 @@ it.live(
           proof: issued.proof,
         });
       }),
-    ),
-);
+  );
 
-it.live('#1149 pickup capability denial refuses the proof; an owner outage is unavailable, never absence', () =>
-  nativeRun(
+  suite.effect('#1149 pickup capability denial refuses the proof; an owner outage is unavailable, never absence', () =>
     Effect.gen(function* pickupDenial() {
       const harness = yield* makeHarness();
       const payment = yield* createPayment(harness, {
@@ -814,11 +811,9 @@ it.live('#1149 pickup capability denial refuses the proof; an owner outage is un
       expect(issued.proof.condition).toMatchObject({ pickupCapabilityRef: 'store-1' });
       expect(yield* operationCount(harness, payment.paymentId)).toBe(0);
     }),
-  ),
-);
+  );
 
-it.live('#1149 a deferred proof that expires while the term owner answers is not acknowledged as VALID', () =>
-  nativeRun(
+  suite.effect('#1149 a deferred proof that expires while the term owner answers is not acknowledged as VALID', () =>
     Effect.gen(function* deferredExpiresDuringOwnerCheck() {
       const harness = yield* makeHarness();
       const termRef = authorizationTermRefFor(harness.scope.tenantId, yield* randomUuid);
@@ -845,11 +840,9 @@ it.live('#1149 a deferred proof that expires while the term owner answers is not
       expect(validation).toMatchObject({ outcome: 'NOT_VALID', reasons: ['EXPIRED'] });
       expect(DateTime.isGreaterThanOrEqualTo(validation.validatedAt, expiresAt)).toBe(true);
     }),
-  ),
-);
+  );
 
-it.live('#1149 Deferred term is supported without a concrete invoice', () =>
-  nativeRun(
+  suite.effect('#1149 Deferred term is supported without a concrete invoice', () =>
     Effect.gen(function* deferredWithoutInvoice() {
       const harness = yield* makeHarness();
       const termRef = authorizationTermRefFor(harness.scope.tenantId, yield* randomUuid);
@@ -895,13 +888,11 @@ it.live('#1149 Deferred term is supported without a concrete invoice', () =>
         'VALID',
       );
     }),
-  ),
-);
+  );
 
-it.live(
-  '#1149 Deferred B2B invoice: once DEFERRED_INVOICE is withdrawn it no longer remains applicable for issuance or validation',
-  () =>
-    nativeRun(
+  suite.effect(
+    '#1149 Deferred B2B invoice: once DEFERRED_INVOICE is withdrawn it no longer remains applicable for issuance or validation',
+    () =>
       Effect.gen(function* deferredWithdrawn() {
         const harness = yield* makeHarness();
         const termRef = authorizationTermRefFor(harness.scope.tenantId, yield* randomUuid);
@@ -939,46 +930,44 @@ it.live(
         expect(yield* validate).toMatchObject({ outcome: 'NOT_VALID', reasons: ['METHOD_CONDITION_NOT_MET'] });
         expect(yield* outboxCount(harness)).toBe(1);
       }),
-    ),
-);
+  );
 
-it.live('#1149 COD method withdrawn by the merchant: the COD proof is no longer Current and none is issued', () =>
-  nativeRun(
-    Effect.gen(function* codWithdrawn() {
-      const harness = yield* makeHarness();
-      const payment = yield* createPayment(harness, {
-        executionBinding: {
-          _tag: 'COD_DELIVERY_OFFER',
-          capabilityEvidenceRef: 'offer-evidence-withdrawn',
-          carrier: AUTHORIZATION_COD_CARRIER,
-          deliveryOfferRef: 'offer-withdrawn',
-        },
-        method: 'CASH_ON_DELIVERY',
-      });
-      yield* harness.evidence.setCod('offer-withdrawn', 'SUPPORTED');
-      const binding = bindingFor(payment, 'attempt-cod-withdrawn', yield* frozenT(harness, 1));
-      const issued = yield* harness.issue(issuePayload(binding, 'cod-before-withdrawal'));
-      yield* configureEnablement(harness, {
-        customerConfigurationId: payment.customerConfigurationId,
-        enabled: false,
-        expectedRevision: 1,
-        method: 'CASH_ON_DELIVERY',
-      });
-      expect(yield* failureCode(harness.issue(issuePayload(binding, 'cod-after-withdrawal')))).toBe(
-        'payment_authorization_method_condition_not_met',
-      );
-      expect(yield* harness.validate({ authorizationId: issued.proof.authorizationId, binding })).toMatchObject({
-        outcome: 'NOT_VALID',
-        reasons: ['METHOD_CONDITION_NOT_MET'],
-      });
-    }),
-  ),
-);
+  suite.effect(
+    '#1149 COD method withdrawn by the merchant: the COD proof is no longer Current and none is issued',
+    () =>
+      Effect.gen(function* codWithdrawn() {
+        const harness = yield* makeHarness();
+        const payment = yield* createPayment(harness, {
+          executionBinding: {
+            _tag: 'COD_DELIVERY_OFFER',
+            capabilityEvidenceRef: 'offer-evidence-withdrawn',
+            carrier: AUTHORIZATION_COD_CARRIER,
+            deliveryOfferRef: 'offer-withdrawn',
+          },
+          method: 'CASH_ON_DELIVERY',
+        });
+        yield* harness.evidence.setCod('offer-withdrawn', 'SUPPORTED');
+        const binding = bindingFor(payment, 'attempt-cod-withdrawn', yield* frozenT(harness, 1));
+        const issued = yield* harness.issue(issuePayload(binding, 'cod-before-withdrawal'));
+        yield* configureEnablement(harness, {
+          customerConfigurationId: payment.customerConfigurationId,
+          enabled: false,
+          expectedRevision: 1,
+          method: 'CASH_ON_DELIVERY',
+        });
+        expect(yield* failureCode(harness.issue(issuePayload(binding, 'cod-after-withdrawal')))).toBe(
+          'payment_authorization_method_condition_not_met',
+        );
+        expect(yield* harness.validate({ authorizationId: issued.proof.authorizationId, binding })).toMatchObject({
+          outcome: 'NOT_VALID',
+          reasons: ['METHOD_CONDITION_NOT_MET'],
+        });
+      }),
+  );
 
-it.live(
-  "#1149 two buyers under one merchant configuration: only the exact buyer's Current entitlement authorizes its Payment",
-  () =>
-    nativeRun(
+  suite.effect(
+    "#1149 two buyers under one merchant configuration: only the exact buyer's Current entitlement authorizes its Payment",
+    () =>
       Effect.gen(function* entitlementPeriods() {
         const harness = yield* makeHarness();
         const termRef = authorizationTermRefFor(harness.scope.tenantId, yield* randomUuid);
@@ -1031,55 +1020,53 @@ it.live(
         yield* harness.evidence.setTermEvidenceUnavailable(true);
         expect((yield* validateA).outcome).toBe('UNAVAILABLE_TO_VERIFY');
       }),
-    ),
-);
+  );
 
-it.live('#1149 term semantic change produces a new Ref; neither the old Payment nor its proof is re-qualified', () =>
-  nativeRun(
-    Effect.gen(function* termSemanticChange() {
-      const harness = yield* makeHarness();
-      const oldRef = authorizationTermRefFor(harness.scope.tenantId, yield* randomUuid);
-      const newRef = authorizationTermRefFor(harness.scope.tenantId, yield* randomUuid);
-      const oldSnapshot = authorizationNetDaysSnapshot(oldRef, 14);
-      const payment = yield* createPayment(harness, {
-        buyer: 'buyer-term',
-        customerConfigurationId: 'ccc-term',
-        executionBinding: { _tag: 'BANK_ACCOUNTING_RECEIPT' },
-        method: 'DEFERRED_INVOICE',
-        termSnapshot: oldSnapshot,
-      });
-      const period = {
-        buyer: buyerOf(harness, 'buyer-term'),
-        entitlementEvidenceRef: 'period-term',
-        status: 'CURRENT' as const,
-      };
-      yield* harness.evidence.putEntitlementPeriod({ ...period, semanticSnapshot: oldSnapshot });
-      const binding = bindingFor(payment, 'attempt-term', yield* frozenT(harness, 1));
-      const issued = yield* harness.issue(issuePayload(binding, 'term-old'));
-      // The Attempt now carries the new Ref of the changed meaning: it is not this Payment's purchase.
-      expect(yield* failureCode(harness.issue(issuePayload({ ...binding, paymentTermRef: newRef }, 'term-new')))).toBe(
-        'payment_authorization_binding_mismatch',
-      );
-      // The owner reports a different meaning under the old Ref: the retained meaning no longer holds.
-      yield* harness.evidence.putEntitlementPeriod({
-        ...period,
-        semanticSnapshot: authorizationNetDaysSnapshot(oldRef, 30, 'c'.repeat(64)),
-      });
-      expect(yield* harness.validate({ authorizationId: issued.proof.authorizationId, binding })).toMatchObject({
-        outcome: 'NOT_VALID',
-        reasons: ['METHOD_CONDITION_NOT_MET'],
-      });
-      expect(yield* failureCode(harness.issue(issuePayload(binding, 'term-after-change')))).toBe(
-        'payment_authorization_method_condition_not_met',
-      );
-    }),
-  ),
-);
+  suite.effect(
+    '#1149 term semantic change produces a new Ref; neither the old Payment nor its proof is re-qualified',
+    () =>
+      Effect.gen(function* termSemanticChange() {
+        const harness = yield* makeHarness();
+        const oldRef = authorizationTermRefFor(harness.scope.tenantId, yield* randomUuid);
+        const newRef = authorizationTermRefFor(harness.scope.tenantId, yield* randomUuid);
+        const oldSnapshot = authorizationNetDaysSnapshot(oldRef, 14);
+        const payment = yield* createPayment(harness, {
+          buyer: 'buyer-term',
+          customerConfigurationId: 'ccc-term',
+          executionBinding: { _tag: 'BANK_ACCOUNTING_RECEIPT' },
+          method: 'DEFERRED_INVOICE',
+          termSnapshot: oldSnapshot,
+        });
+        const period = {
+          buyer: buyerOf(harness, 'buyer-term'),
+          entitlementEvidenceRef: 'period-term',
+          status: 'CURRENT' as const,
+        };
+        yield* harness.evidence.putEntitlementPeriod({ ...period, semanticSnapshot: oldSnapshot });
+        const binding = bindingFor(payment, 'attempt-term', yield* frozenT(harness, 1));
+        const issued = yield* harness.issue(issuePayload(binding, 'term-old'));
+        // The Attempt now carries the new Ref of the changed meaning: it is not this Payment's purchase.
+        expect(
+          yield* failureCode(harness.issue(issuePayload({ ...binding, paymentTermRef: newRef }, 'term-new'))),
+        ).toBe('payment_authorization_binding_mismatch');
+        // The owner reports a different meaning under the old Ref: the retained meaning no longer holds.
+        yield* harness.evidence.putEntitlementPeriod({
+          ...period,
+          semanticSnapshot: authorizationNetDaysSnapshot(oldRef, 30, 'c'.repeat(64)),
+        });
+        expect(yield* harness.validate({ authorizationId: issued.proof.authorizationId, binding })).toMatchObject({
+          outcome: 'NOT_VALID',
+          reasons: ['METHOD_CONDITION_NOT_MET'],
+        });
+        expect(yield* failureCode(harness.issue(issuePayload(binding, 'term-after-change')))).toBe(
+          'payment_authorization_method_condition_not_met',
+        );
+      }),
+  );
 
-it.live(
-  '#1149 a USABLE owner answer carrying an already retired C15 snapshot neither issues nor keeps a deferred proof Current',
-  () =>
-    nativeRun(
+  suite.effect(
+    '#1149 a USABLE owner answer carrying an already retired C15 snapshot neither issues nor keeps a deferred proof Current',
+    () =>
       Effect.gen(function* retiredTermSnapshot() {
         const harness = yield* makeHarness();
         const termRef = authorizationTermRefFor(harness.scope.tenantId, yield* randomUuid);
@@ -1117,15 +1104,13 @@ it.live(
         );
         expect(yield* validate).toMatchObject({ outcome: 'NOT_VALID', reasons: ['METHOD_CONDITION_NOT_MET'] });
       }),
-    ),
-);
+  );
 
-// ---------------------------------------------------------------------------------------------
-// Exact Attempt / binding / scope
-// ---------------------------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------------------------
+  // Exact Attempt / binding / scope
+  // ---------------------------------------------------------------------------------------------
 
-it.live('#1149 issuance and Current validation require the owner evidence for the exact Attempt', () =>
-  nativeRun(
+  suite.effect('#1149 issuance and Current validation require the owner evidence for the exact Attempt', () =>
     Effect.gen(function* exactOwnerEvidence() {
       const harness = yield* makeHarness({ explicitAttemptEvidence: true });
       const payment = yield* createPayment(harness);
@@ -1153,11 +1138,9 @@ it.live('#1149 issuance and Current validation require the owner evidence for th
       });
       expect(yield* harness.issue(request)).toMatchObject({ issuance: 'REPLAYED', proof: issued.proof });
     }),
-  ),
-);
+  );
 
-it.live('#1149 exact foreign or mismatched Attempt or binding never produces or validates a proof', () =>
-  nativeRun(
+  suite.effect('#1149 exact foreign or mismatched Attempt or binding never produces or validates a proof', () =>
     Effect.gen(function* foreignOrMismatched() {
       const harness = yield* makeHarness();
       const payment = yield* createPayment(harness);
@@ -1205,15 +1188,13 @@ it.live('#1149 exact foreign or mismatched Attempt or binding never produces or 
       expect(foreignValidation.proof).toBeUndefined();
       expect(yield* failureCode(foreign.issue(issuePayload(binding, 'foreign')))).toBe('payment_not_found');
     }),
-  ),
-);
+  );
 
-// ---------------------------------------------------------------------------------------------
-// Actual time versus frozen business T
-// ---------------------------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------------------------
+  // Actual time versus frozen business T
+  // ---------------------------------------------------------------------------------------------
 
-it.live('#1149 Actual valid use occurs after frozen business T', () =>
-  nativeRun(
+  suite.effect('#1149 Actual valid use occurs after frozen business T', () =>
     Effect.gen(function* actualUseAfterT() {
       const harness = yield* makeHarness();
       const payment = yield* createPayment(harness);
@@ -1234,11 +1215,9 @@ it.live('#1149 Actual valid use occurs after frozen business T', () =>
       expect(stored?.issuedAt.getTime()).toBe(DateTime.toEpochMillis(issued.proof.issuedAt));
       expect(stored?.methodConditionEvidence).toMatchObject({ orderCommitmentTime: DateTime.formatIso(T) });
     }),
-  ),
-);
+  );
 
-it.live('#1149 Proof expires while execution waits; replay and a refreshed Composition do not extend it', () =>
-  nativeRun(
+  suite.effect('#1149 Proof expires while execution waits; replay and a refreshed Composition do not extend it', () =>
     Effect.gen(function* expiresWhileWaiting() {
       const harness = yield* makeHarness();
       const payment = yield* createPayment(harness);
@@ -1261,19 +1240,28 @@ it.live('#1149 Proof expires while execution waits; replay and a refreshed Compo
        * proven to be queued on the Payment row lock. Expiry is decided off the Effect clock and never in
        * SQL, so no wall-clock wait is needed to put the decision after E.
        */
-      const validating = yield* Effect.gen(function* validateAcrossExpiry() {
-        yield* TestClock.setTime(DateTime.toEpochMillis(requestStart));
-        const validation = yield* harness.validate({ authorizationId, binding }).pipe(Effect.forkChild);
-        yield* Deferred.await(queued);
-        yield* TestClock.setTime(DateTime.toEpochMillis(expiresAt) + 150);
-        // ... while the lock holder keeps the row until the business clock is past E.
-        yield* Deferred.succeed(release, true);
-        const waited = yield* Fiber.join(validation);
-        const replay = yield* harness.issue(issuePayload(binding, 'expiring', 1));
-        const replayAtR2 = yield* harness.issue(issuePayload(binding, 'expiring', 1), R2);
-        const afterReplay = yield* harness.validate({ authorizationId, binding });
-        return { afterReplay, replay, replayAtR2, waited };
-      }).pipe(Effect.provide(TestClock.layer()), Effect.forkChild);
+      const validating = yield* Effect.scoped(
+        Layer.build(TestClock.layer()).pipe(
+          Effect.flatMap((clock) =>
+            Effect.provideContext(
+              Effect.gen(function* validateAcrossExpiry() {
+                yield* TestClock.setTime(DateTime.toEpochMillis(requestStart));
+                const validation = yield* harness.validate({ authorizationId, binding }).pipe(Effect.forkChild);
+                yield* Deferred.await(queued);
+                yield* TestClock.setTime(DateTime.toEpochMillis(expiresAt) + 150);
+                // ... while the lock holder keeps the row until the business clock is past E.
+                yield* Deferred.succeed(release, true);
+                const waited = yield* Fiber.join(validation);
+                const replay = yield* harness.issue(issuePayload(binding, 'expiring', 1));
+                const replayAtR2 = yield* harness.issue(issuePayload(binding, 'expiring', 1), R2);
+                const afterReplay = yield* harness.validate({ authorizationId, binding });
+                return { afterReplay, replay, replayAtR2, waited };
+              }),
+              clock,
+            ),
+          ),
+        ),
+      ).pipe(Effect.forkChild);
       // ... and PostgreSQL proves it waits on the Payment row lock (not merely slow) ...
       expect(
         yield* awaitQueuedLockWaiters(harness.adminClient, { expected: 1, holderPid }).pipe(
@@ -1292,15 +1280,13 @@ it.live('#1149 Proof expires while execution waits; replay and a refreshed Compo
       expect(replayAtR2.proof.provenance.compositionRevision).toBe(R1);
       expect(afterReplay.reasons).toEqual(['EXPIRED']);
     }),
-  ),
-);
+  );
 
-// ---------------------------------------------------------------------------------------------
-// Coverage reduction and the shared owner concurrency boundary
-// ---------------------------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------------------------
+  // Coverage reduction and the shared owner concurrency boundary
+  // ---------------------------------------------------------------------------------------------
 
-it.live('#1149 Refund races with prepaid proof issuance: refund first, issuance waits and is refused', () =>
-  nativeRun(
+  suite.effect('#1149 Refund races with prepaid proof issuance: refund first, issuance waits and is refused', () =>
     Effect.gen(function* refundBeforeIssuance() {
       const harness = yield* makeHarness();
       const payment = yield* createPayment(harness);
@@ -1328,82 +1314,80 @@ it.live('#1149 Refund races with prepaid proof issuance: refund first, issuance 
       expect(yield* Fiber.join(issuance)).toBe('payment_authorization_coverage_insufficient');
       expect(yield* outboxCount(harness)).toBe(0);
     }),
-  ),
-);
+  );
 
-it.live('#1149 Refund races with prepaid proof issuance: issuance first, the proof dies with the refund start', () =>
-  nativeRun(
-    Effect.gen(function* issuanceBeforeRefund() {
-      const harness = yield* makeHarness();
-      const payment = yield* createPayment(harness);
-      const collected = yield* confirmCollect(harness, payment);
-      const binding = bindingFor(payment, 'attempt-race-b', yield* frozenT(harness, 1));
-      const locked = yield* Deferred.make<number>();
-      const release = yield* Deferred.make<boolean>();
-      const holder = yield* holdPaymentRowLock(harness, payment.paymentId, locked, release).pipe(Effect.forkChild);
-      const holderPid = yield* Deferred.await(locked);
-      const issuance = yield* harness.issue(issuePayload(binding, 'race-b')).pipe(Effect.forkChild);
-      expect(
-        yield* awaitQueuedLockWaiters(harness.adminClient, { expected: 1, holderPid }).pipe(
-          Effect.onError(() => Deferred.succeed(release, true)),
-        ),
-      ).toBe(1);
-      const refund = yield* startRefund(harness, payment, collected.operationId).pipe(Effect.forkChild);
-      expect(
-        yield* awaitQueuedLockWaiters(harness.adminClient, { expected: 2, holderPid }).pipe(
-          Effect.ensuring(Deferred.succeed(release, true)),
-        ),
-      ).toBe(2);
-      yield* Fiber.join(holder);
-      const issued = yield* Fiber.join(issuance);
-      yield* Fiber.join(refund);
-      // Both committed, but never against the same coverage revision: the proof is no longer Current.
-      expect(yield* harness.validate({ authorizationId: issued.proof.authorizationId, binding })).toMatchObject({
-        outcome: 'NOT_VALID',
-        reasons: ['COVERAGE_REVISION_CHANGED', 'COVERAGE_INSUFFICIENT'],
-      });
-    }),
-  ),
-);
+  suite.effect(
+    '#1149 Refund races with prepaid proof issuance: issuance first, the proof dies with the refund start',
+    () =>
+      Effect.gen(function* issuanceBeforeRefund() {
+        const harness = yield* makeHarness();
+        const payment = yield* createPayment(harness);
+        const collected = yield* confirmCollect(harness, payment);
+        const binding = bindingFor(payment, 'attempt-race-b', yield* frozenT(harness, 1));
+        const locked = yield* Deferred.make<number>();
+        const release = yield* Deferred.make<boolean>();
+        const holder = yield* holdPaymentRowLock(harness, payment.paymentId, locked, release).pipe(Effect.forkChild);
+        const holderPid = yield* Deferred.await(locked);
+        const issuance = yield* harness.issue(issuePayload(binding, 'race-b')).pipe(Effect.forkChild);
+        expect(
+          yield* awaitQueuedLockWaiters(harness.adminClient, { expected: 1, holderPid }).pipe(
+            Effect.onError(() => Deferred.succeed(release, true)),
+          ),
+        ).toBe(1);
+        const refund = yield* startRefund(harness, payment, collected.operationId).pipe(Effect.forkChild);
+        expect(
+          yield* awaitQueuedLockWaiters(harness.adminClient, { expected: 2, holderPid }).pipe(
+            Effect.ensuring(Deferred.succeed(release, true)),
+          ),
+        ).toBe(2);
+        yield* Fiber.join(holder);
+        const issued = yield* Fiber.join(issuance);
+        yield* Fiber.join(refund);
+        // Both committed, but never against the same coverage revision: the proof is no longer Current.
+        expect(yield* harness.validate({ authorizationId: issued.proof.authorizationId, binding })).toMatchObject({
+          outcome: 'NOT_VALID',
+          reasons: ['COVERAGE_REVISION_CHANGED', 'COVERAGE_INSUFFICIENT'],
+        });
+      }),
+  );
 
-it.live('#1149 Refund races with prepaid proof validation: validation waits on the lock and sees the refund', () =>
-  nativeRun(
-    Effect.gen(function* refundBeforeValidation() {
-      const harness = yield* makeHarness();
-      const payment = yield* createPayment(harness);
-      const collected = yield* confirmCollect(harness, payment);
-      const binding = bindingFor(payment, 'attempt-race-c', yield* frozenT(harness, 1));
-      const issued = yield* harness.issue(issuePayload(binding, 'race-c'));
-      const validate = harness.validate({ authorizationId: issued.proof.authorizationId, binding });
-      expect((yield* validate).outcome).toBe('VALID');
-      const locked = yield* Deferred.make<number>();
-      const release = yield* Deferred.make<boolean>();
-      const holder = yield* holdPaymentRowLock(harness, payment.paymentId, locked, release).pipe(Effect.forkChild);
-      const holderPid = yield* Deferred.await(locked);
-      const refund = yield* startRefund(harness, payment, collected.operationId).pipe(Effect.forkChild);
-      expect(
-        yield* awaitQueuedLockWaiters(harness.adminClient, { expected: 1, holderPid }).pipe(
-          Effect.onError(() => Deferred.succeed(release, true)),
-        ),
-      ).toBe(1);
-      const validation = yield* validate.pipe(Effect.forkChild);
-      expect(
-        yield* awaitQueuedLockWaiters(harness.adminClient, { expected: 2, holderPid }).pipe(
-          Effect.ensuring(Deferred.succeed(release, true)),
-        ),
-      ).toBe(2);
-      yield* Fiber.join(holder);
-      yield* Fiber.join(refund);
-      expect(yield* Fiber.join(validation)).toMatchObject({
-        outcome: 'NOT_VALID',
-        reasons: ['COVERAGE_REVISION_CHANGED', 'COVERAGE_INSUFFICIENT'],
-      });
-    }),
-  ),
-);
+  suite.effect(
+    '#1149 Refund races with prepaid proof validation: validation waits on the lock and sees the refund',
+    () =>
+      Effect.gen(function* refundBeforeValidation() {
+        const harness = yield* makeHarness();
+        const payment = yield* createPayment(harness);
+        const collected = yield* confirmCollect(harness, payment);
+        const binding = bindingFor(payment, 'attempt-race-c', yield* frozenT(harness, 1));
+        const issued = yield* harness.issue(issuePayload(binding, 'race-c'));
+        const validate = harness.validate({ authorizationId: issued.proof.authorizationId, binding });
+        expect((yield* validate).outcome).toBe('VALID');
+        const locked = yield* Deferred.make<number>();
+        const release = yield* Deferred.make<boolean>();
+        const holder = yield* holdPaymentRowLock(harness, payment.paymentId, locked, release).pipe(Effect.forkChild);
+        const holderPid = yield* Deferred.await(locked);
+        const refund = yield* startRefund(harness, payment, collected.operationId).pipe(Effect.forkChild);
+        expect(
+          yield* awaitQueuedLockWaiters(harness.adminClient, { expected: 1, holderPid }).pipe(
+            Effect.onError(() => Deferred.succeed(release, true)),
+          ),
+        ).toBe(1);
+        const validation = yield* validate.pipe(Effect.forkChild);
+        expect(
+          yield* awaitQueuedLockWaiters(harness.adminClient, { expected: 2, holderPid }).pipe(
+            Effect.ensuring(Deferred.succeed(release, true)),
+          ),
+        ).toBe(2);
+        yield* Fiber.join(holder);
+        yield* Fiber.join(refund);
+        expect(yield* Fiber.join(validation)).toMatchObject({
+          outcome: 'NOT_VALID',
+          reasons: ['COVERAGE_REVISION_CHANGED', 'COVERAGE_INSUFFICIENT'],
+        });
+      }),
+  );
 
-it.live('#1149 Refund races with prepaid proof issuance: an unordered race never leaves a Current proof', () =>
-  nativeRun(
+  suite.effect('#1149 Refund races with prepaid proof issuance: an unordered race never leaves a Current proof', () =>
     Effect.gen(function* unorderedRace() {
       const harness = yield* makeHarness();
       const payment = yield* createPayment(harness);
@@ -1429,13 +1413,11 @@ it.live('#1149 Refund races with prepaid proof issuance: an unordered race never
         expect(validation.outcome).toBe('NOT_VALID');
       }
     }),
-  ),
-);
+  );
 
-it.live(
-  '#1149 confirmed and indeterminate coverage reduction make the prepaid proof unusable and block new issuance',
-  () =>
-    nativeRun(
+  suite.effect(
+    '#1149 confirmed and indeterminate coverage reduction make the prepaid proof unusable and block new issuance',
+    () =>
       Effect.gen(function* coverageReduction() {
         yield* installPaymentTestCompositionAuthority(COMPOSITION_REVISION);
         const harness = yield* makeHarness();
@@ -1463,13 +1445,11 @@ it.live(
           reasons: ['COVERAGE_REVISION_CHANGED', 'COVERAGE_INSUFFICIENT'],
         });
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1149 correct historical replay versus Current validation: replay returns the original, validation refuses it',
-  () =>
-    nativeRun(
+  suite.effect(
+    '#1149 correct historical replay versus Current validation: replay returns the original, validation refuses it',
+    () =>
       Effect.gen(function* replayVersusValidation() {
         const harness = yield* makeHarness();
         const payment = yield* createPayment(harness);
@@ -1496,13 +1476,11 @@ it.live(
           ),
         ).toBe('payment_authorization_issuance_conflict');
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1149 admitted runtime and late evidence: R2 checks Current state with new provenance and never rewrites R1',
-  () =>
-    nativeRun(
+  suite.effect(
+    '#1149 admitted runtime and late evidence: R2 checks Current state with new provenance and never rewrites R1',
+    () =>
       Effect.gen(function* admittedRuntime() {
         const harness = yield* makeHarness();
         const payment = yield* createPayment(harness);
@@ -1534,63 +1512,61 @@ it.live(
         );
         expect((yield* storedProof(harness, atR1.proof.authorizationId))?.compositionRevision).toBe(R1);
       }),
-    ),
-);
+  );
 
-// ---------------------------------------------------------------------------------------------
-// Core Module State matrix and Current permission (#1153 classification of these two entrypoints)
-// ---------------------------------------------------------------------------------------------
+  // ---------------------------------------------------------------------------------------------
+  // Core Module State matrix and Current permission (#1153 classification of these two entrypoints)
+  // ---------------------------------------------------------------------------------------------
 
-const READ_CAPABLE_STATES: ReadonlySet<TenantModuleState> = new Set(['active', 'deprecated', 'read_only']);
+  const READ_CAPABLE_STATES: ReadonlySet<TenantModuleState> = new Set(['active', 'deprecated', 'read_only']);
 
-it.live('#1149 all supported Core states: issuance needs active, Current validation needs a read-capable state', () =>
-  nativeRun(
-    Effect.gen(function* moduleStateMatrix() {
-      const harness = yield* makeHarness({ moduleState: 'active' });
-      const payment = yield* createPayment(harness);
-      yield* confirmCollect(harness, payment);
-      const binding = bindingFor(payment, 'attempt-state', yield* frozenT(harness, 1));
-      const issued = yield* harness.issue(issuePayload(binding, 'state-active'));
-      const validate = harness.validate({ authorizationId: issued.proof.authorizationId, binding });
-      const outcomes: (readonly [string, string, string])[] = [];
-      for (const state of TENANT_MODULE_STATES) {
-        yield* harness.admin
-          .update(tenantModuleStates)
-          .set({ state })
-          .where(
-            and(
-              eq(tenantModuleStates.tenantId, harness.scope.tenantId),
-              eq(tenantModuleStates.moduleKey, 'payment.core'),
-            ),
-          );
-        const issuance = yield* failureCode(harness.issue(issuePayload(binding, `state-${state}`)));
-        const validation = yield* Effect.result(validate);
-        const validationOutcome = Result.isSuccess(validation)
-          ? validation.success.outcome
-          : codeOf(validation.failure);
-        outcomes.push([state, issuance, validationOutcome]);
-      }
-      expect(outcomes).toEqual(
-        TENANT_MODULE_STATES.map((state) => [
-          state,
-          state === 'active' ? 'succeeded' : 'module_state_denied',
-          READ_CAPABLE_STATES.has(state) ? 'VALID' : 'module_state_denied',
-        ]),
-      );
-      // Missing module state denies everything; there is no fallback to retained evidence.
-      const missing = yield* makeHarness({ moduleState: 'MISSING' });
-      expect(yield* failureCode(missing.issue(issuePayload(binding, 'state-missing')))).toBe('module_state_denied');
-      expect(yield* failureCode(missing.validate({ authorizationId: issued.proof.authorizationId, binding }))).toBe(
-        'module_state_denied',
-      );
-    }),
-  ),
-);
+  suite.effect(
+    '#1149 all supported Core states: issuance needs active, Current validation needs a read-capable state',
+    () =>
+      Effect.gen(function* moduleStateMatrix() {
+        const harness = yield* makeHarness({ moduleState: 'active' });
+        const payment = yield* createPayment(harness);
+        yield* confirmCollect(harness, payment);
+        const binding = bindingFor(payment, 'attempt-state', yield* frozenT(harness, 1));
+        const issued = yield* harness.issue(issuePayload(binding, 'state-active'));
+        const validate = harness.validate({ authorizationId: issued.proof.authorizationId, binding });
+        const outcomes: (readonly [string, string, string])[] = [];
+        for (const state of TENANT_MODULE_STATES) {
+          yield* harness.admin
+            .update(tenantModuleStates)
+            .set({ state })
+            .where(
+              and(
+                eq(tenantModuleStates.tenantId, harness.scope.tenantId),
+                eq(tenantModuleStates.moduleKey, 'payment.core'),
+              ),
+            );
+          const issuance = yield* failureCode(harness.issue(issuePayload(binding, `state-${state}`)));
+          const validation = yield* Effect.result(validate);
+          const validationOutcome = Result.isSuccess(validation)
+            ? validation.success.outcome
+            : codeOf(validation.failure);
+          outcomes.push([state, issuance, validationOutcome]);
+        }
+        expect(outcomes).toEqual(
+          TENANT_MODULE_STATES.map((state) => [
+            state,
+            state === 'active' ? 'succeeded' : 'module_state_denied',
+            READ_CAPABLE_STATES.has(state) ? 'VALID' : 'module_state_denied',
+          ]),
+        );
+        // Missing module state denies everything; there is no fallback to retained evidence.
+        const missing = yield* makeHarness({ moduleState: 'MISSING' });
+        expect(yield* failureCode(missing.issue(issuePayload(binding, 'state-missing')))).toBe('module_state_denied');
+        expect(yield* failureCode(missing.validate({ authorizationId: issued.proof.authorizationId, binding }))).toBe(
+          'module_state_denied',
+        );
+      }),
+  );
 
-it.live(
-  '#1149 Historical proof is recovered while Payment is archived: payment-history returns the original proof and times',
-  () =>
-    nativeRun(
+  suite.effect(
+    '#1149 Historical proof is recovered while Payment is archived: payment-history returns the original proof and times',
+    () =>
       Effect.gen(function* historicalRecoveryWhileArchived() {
         const harness = yield* makeHarness({ moduleState: 'active' });
         const termRef = authorizationTermRefFor(harness.scope.tenantId, yield* randomUuid);
@@ -1629,13 +1605,11 @@ it.live(
         // and its source evidence, the term semantic reference, the issuance key and original times.
         expect(history.authorizations).toEqual([issued.proof]);
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1149 Historical proof while Payment is archived or quarantined: Current validation and new issuance are denied',
-  () =>
-    nativeRun(
+  suite.effect(
+    '#1149 Historical proof while Payment is archived or quarantined: Current validation and new issuance are denied',
+    () =>
       Effect.gen(function* archivedOrQuarantined() {
         const harness = yield* makeHarness({ moduleState: 'active' });
         const payment = yield* createPayment(harness);
@@ -1663,21 +1637,21 @@ it.live(
         const stored = yield* storedProof(harness, issued.proof.authorizationId);
         expect(stored?.issuedAt.getTime()).toBe(DateTime.toEpochMillis(issued.proof.issuedAt));
       }),
-    ),
-);
+  );
 
-it.live('#1149 Historical evidence does not bypass revoked access: Current validation and issuance are refused', () =>
-  nativeRun(
-    Effect.gen(function* revokedAccess() {
-      const harness = yield* makeHarness({ access: 'denied' });
-      const payment = yield* createPayment(harness);
-      yield* confirmCollect(harness, payment);
-      const binding = bindingFor(payment, 'attempt-revoked', yield* frozenT(harness, 1));
-      expect(yield* failureCode(harness.issue(issuePayload(binding, 'revoked')))).toBe('action_permission_denied');
-      expect(
-        yield* failureCode(harness.validate({ authorizationId: '00000000-0000-4000-8000-000000000001', binding })),
-      ).toBe('read_permission_denied');
-      expect(yield* outboxCount(harness)).toBe(0);
-    }),
-  ),
-);
+  suite.effect(
+    '#1149 Historical evidence does not bypass revoked access: Current validation and issuance are refused',
+    () =>
+      Effect.gen(function* revokedAccess() {
+        const harness = yield* makeHarness({ access: 'denied' });
+        const payment = yield* createPayment(harness);
+        yield* confirmCollect(harness, payment);
+        const binding = bindingFor(payment, 'attempt-revoked', yield* frozenT(harness, 1));
+        expect(yield* failureCode(harness.issue(issuePayload(binding, 'revoked')))).toBe('action_permission_denied');
+        expect(
+          yield* failureCode(harness.validate({ authorizationId: '00000000-0000-4000-8000-000000000001', binding })),
+        ).toBe('read_permission_denied');
+        expect(yield* outboxCount(harness)).toBe(0);
+      }),
+  );
+});

@@ -323,7 +323,7 @@ describe('Inventory physical Stock Receipt and Issue', () => {
             ...payload,
             quantity: {
               ...payload.quantity,
-              amount: Schema.decodeUnknownSync(ExactStockQuantityAmountSchema)('3'),
+              amount: yield* Schema.decodeUnknownEffect(ExactStockQuantityAmountSchema)('3'),
             },
           },
           {

@@ -41,7 +41,8 @@ import { coreSearchStableDigest, coreSearchStableJson } from '@app/core-runtime/
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
+import { Layer, DateTime, Effect, Option, Predicate, Result, Schema } from 'effect';
+import type { Scope } from 'effect';
 import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -914,7 +915,7 @@ const makeStorefront = (world: World, lane: LaneHolder) =>
       storefrontAppId: storefrontId,
       tenantId,
     } as const;
-    const guest = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema)({
+    const guest = yield* Schema.decodeUnknownEffect(GuestStorefrontDiscoveryContextSchema)({
       ...tuple,
       evaluatedAt: DateTime.formatIso(now),
       guestEvidence: {
@@ -975,29 +976,35 @@ const makeStorefront = (world: World, lane: LaneHolder) =>
         directory,
       }),
     });
-    const query = runDiscoveryQuery(
-      {
-        group: 'PRODUCTS',
-        include: { matchedMembers: 0, total: true },
-        intent,
-        pageSize: 24,
-        resolveTerms: () =>
-          Effect.succeed({
-            analyzer: { capability: { kind: 'not_installed' } },
-            facetValues: [],
-            listingTerms: { counts: [], filters: [], metricFilters: [] },
-            metrics: {},
-            protectedIdentityTerms: [],
-          } as const),
-      },
-      { call: standIn.call, scope: gatewayScope, transaction: standIn.transaction },
-    ).pipe(
-      Effect.provideService(CoreSearchProjectionStore, world.stores.projectionStore),
-      Effect.provideService(
-        DiscoveryReadStores,
-        DiscoveryReadStores.of({ forLane: () => Effect.succeed(world.stores.structuredStore) }),
-      ),
-      Effect.provide([CommerceSearchCapabilitiesLive, EffectiveConfigurationCacheLive]),
+    const searchCapabilities = yield* Layer.build(CommerceSearchCapabilitiesLive);
+    const query = Effect.scopedWith(
+      Effect.fnUntraced(function* readWithFreshCache(cacheScope: Scope.Scope) {
+        return yield* runDiscoveryQuery(
+          {
+            group: 'PRODUCTS',
+            include: { matchedMembers: 0, total: true },
+            intent,
+            pageSize: 24,
+            resolveTerms: () =>
+              Effect.succeed({
+                analyzer: { capability: { kind: 'not_installed' } },
+                facetValues: [],
+                listingTerms: { counts: [], filters: [], metricFilters: [] },
+                metrics: {},
+                protectedIdentityTerms: [],
+              } as const),
+          },
+          { call: standIn.call, scope: gatewayScope, transaction: standIn.transaction },
+        ).pipe(
+          Effect.provideService(CoreSearchProjectionStore, world.stores.projectionStore),
+          Effect.provideService(
+            DiscoveryReadStores,
+            DiscoveryReadStores.of({ forLane: () => Effect.succeed(world.stores.structuredStore) }),
+          ),
+          Effect.provideContext(searchCapabilities),
+          Effect.provideContext(yield* Layer.buildWithScope(EffectiveConfigurationCacheLive, cacheScope)),
+        );
+      }),
     );
     const callsSince = (offset: number) => ownerCalls(standIn.steps.slice(offset));
     return { calls: () => standIn.steps.length, callsSince, query };

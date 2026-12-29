@@ -205,6 +205,7 @@ it.live(
   'preloads the complete listed order, variants and ledger; opening reads synchronously without any request',
   () =>
     Effect.gen(function* preloadedOpen() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* ordersPageData.read(source);
       reads.length = 0;
@@ -249,11 +250,12 @@ it.live(
       });
       yield* networkIdle;
       expect(reads).toHaveLength(0);
-    }).pipe(Effect.provide(network)),
+    }),
 );
 
 it.live('concurrent prefetches and foreground selection join the same enrichment', () =>
   Effect.gen(function* deduplication() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     const gate = yield* Deferred.make<true>();
@@ -278,11 +280,12 @@ it.live('concurrent prefetches and foreground selection join the same enrichment
     } finally {
       yield* Deferred.succeed(gate, true);
     }
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a write preserves the caller revision, invalidates the row and refetches governed data', () =>
   Effect.gen(function* writeInvalidation() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     yield* preloadOrderDetails(source, base);
@@ -294,15 +297,18 @@ it.live('a write preserves the caller revision, invalidates the row and refetche
     yield* orderDetailData.read(detail);
     yield* networkIdle;
     expect(reads).toHaveLength(4);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('reset and rejected writes also invalidate details without changing the submitted revision', () =>
   Effect.gen(function* resetAndConflict() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     yield* preloadOrderDetails(source, base);
-    cleanupAnswer = Effect.succeed(Schema.decodeSync(ApplyCommandResultSchema)({ entityIds: [], revision: 8 }));
+    cleanupAnswer = Effect.succeed(
+      yield* Schema.decodeEffect(ApplyCommandResultSchema)({ entityIds: [], revision: 8 }),
+    );
     yield* resetDemoData('Reset proof', 7);
     expect(orderDetailData.snapshot(detail)).toBe(pageDataPending);
     expect(cleanupWrites[0]).toEqual({
@@ -322,11 +328,12 @@ it.live('reset and rejected writes also invalidate details without changing the 
     yield* Effect.exit(editOrder({ _tag: 'EditOrder', id: order.id, note: 'Not saved' }, 7));
     expect(orderDetailData.snapshot(detail)).toBe(pageDataPending);
     expect(catalogWrites[0]?.expectedRevision).toBe(7);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('authorization change never serves stale order data, and a subsequent allowed read retries', () =>
   Effect.gen(function* authorizationChange() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     yield* preloadOrderDetails(source, base);
@@ -339,11 +346,12 @@ it.live('authorization change never serves stale order data, and a subsequent al
     recordsAnswer = () => Effect.succeed({ ...base, products: [full] });
     yield* orderDetailData.read(detail);
     expect(orderDetailData.snapshot(detail).state).toBe('ready');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('unknown orders do not acquire fixture data or a reusable negative result', () =>
   Effect.gen(function* unknownOrder() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const unknown = { orderId: 'missing', scope };
     recordsAnswer = () => Effect.succeed({ ...base, orders: [] });
@@ -352,11 +360,12 @@ it.live('unknown orders do not acquire fixture data or a reusable negative resul
     yield* Effect.exit(orderDetailData.read(unknown));
     yield* networkIdle;
     expect(reads).toHaveLength(2);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('different companies, tenants and users never consume the warmed record', () =>
   Effect.gen(function* isolation() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     yield* preloadOrderDetails(source, base);
@@ -366,11 +375,12 @@ it.live('different companies, tenants and users never consume the warmed record'
     }
     yield* preloadOrderDetails({ legalEntityId: source.legalEntityId, query: source.query }, base);
     expect(orderDetailData.snapshot({ ...detail, scope: '' })).toBe(pageDataPending);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('only current-page rows are prefetched and cancellation stops queued rows', () =>
   Effect.gen(function* boundedPrefetch() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const gate = yield* Deferred.make<true>();
     const started = yield* Deferred.make<true>();
@@ -404,5 +414,5 @@ it.live('only current-page rows are prefetched and cancellation stops queued row
     yield* settle;
     yield* networkIdle;
     expect(requests).toBe(2);
-  }).pipe(Effect.provide(network)),
+  }),
 );

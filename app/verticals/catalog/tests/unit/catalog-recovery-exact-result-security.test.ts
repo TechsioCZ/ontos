@@ -82,8 +82,10 @@ describe('Catalog exact committed result recovery', () => {
       const database = snapshotTransaction();
       // @ts-expect-error This transaction implements only the snapshot query chains.
       const snapshots = catalogActionResultSnapshotForScope(database.tx, scope, codec);
-      const originalProductId = Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand('ProductId')))('original');
-      const changedProductId = Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand('ProductId')))(
+      const originalProductId = yield* Schema.decodeUnknownEffect(Schema.String.pipe(Schema.brand('ProductId')))(
+        'original',
+      );
+      const changedProductId = yield* Schema.decodeUnknownEffect(Schema.String.pipe(Schema.brand('ProductId')))(
         'new-current-value',
       );
       yield* snapshots.insert(identity, { productId: originalProductId });
@@ -122,7 +124,7 @@ describe('Catalog exact committed result recovery', () => {
       expect(yield* recover(scope, { ...identity, schemaVersion: 2 })).toEqual({ status: 'unavailable' });
       expect(actionRuns).toBe(0);
 
-      const divergentProductId = Schema.decodeUnknownSync(Schema.String.pipe(Schema.brand('ProductId')))(
+      const divergentProductId = yield* Schema.decodeUnknownEffect(Schema.String.pipe(Schema.brand('ProductId')))(
         'different-payload-result',
       );
       yield* Effect.flip(snapshots.insert(identity, { productId: divergentProductId }));

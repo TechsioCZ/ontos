@@ -214,7 +214,7 @@ it.effect('never marks an outage, a missing reference, or an answer that covers 
 
 it.effect('never marks the Assortment answer, whose PURCHASE decision is the same for every use', () =>
   Effect.gen(function* assortment() {
-    const eligible = Schema.decodeUnknownSync(VerifyPurchaseEvidenceResponseSchema)({
+    const eligible = yield* Schema.decodeUnknownEffect(VerifyPurchaseEvidenceResponseSchema)({
       candidateDigest: digest,
       decidedAt: '2026-12-22T10:00:00.000Z',
       evidenceRef: `assortment:purchase:${uuid(1)}`,

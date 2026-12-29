@@ -60,7 +60,7 @@ import {
   GatewayDelegatedContextRequestSchema,
   shellGatewayContextContract,
 } from '@app/shared-contracts';
-import type { ActiveApplicationCompositionSnapshot, TrustedPrincipalContext } from '@app/core-runtime';
+import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeCrypto, NodeHttpClient, NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
@@ -731,7 +731,7 @@ const builtMerchandiseReadsTax = Effect.fn('VatDeploy.builtMerchandise')(functio
   expect(merchandise.diagnostics.filter((line) => Redacted.value(line).includes(MERCHANDISE_KEY))).toEqual([]);
 });
 
-const nativeServices = NodeChildProcessSpawner.layer.pipe(
+const nativeServices = Layer.merge(NodeChildProcessSpawner.layer, FinanceTaxRatesLive).pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
 );
@@ -794,13 +794,13 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
   /** A call as a calling module's deployment makes it: its settings, its own held key, every request through the roots. */
   const asModule = <A, E, R>(call: Effect.Effect<A, E, R>) =>
     call.pipe(
-      Effect.provide(ConfigProvider.layer(settings)),
+      Effect.provideService(ConfigProvider.ConfigProvider, settings),
       Effect.provideService(FetchHttpClient.Fetch, fetchThroughRoots),
     );
 
   // The owner: the tenant's member the fixture created, signed in as staff of the company.
   const owner = native.principal;
-  const assertionPrincipal = Schema.decodeUnknownSync(AssertionPrincipalSchema)({
+  const assertionPrincipal = yield* Schema.decodeUnknownEffect(AssertionPrincipalSchema)({
     authBindingId: owner.authBindingId,
     authContextRef: owner.authContextRef,
     authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
@@ -842,10 +842,11 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
     yield* makeTestPgClient(database.runtime, { maxConnections: 2 }),
     merchandiseRelations,
   );
-  const read = (input: RecordsRequestEncoded, principal: TrustedPrincipalContext = owner) =>
+  const readContext = yield* Layer.build(native.layer);
+  const read = (input: RecordsRequestEncoded, correlationId = 'vat-deploy') =>
     native.runtime
-      .runRead({ input, principal, registration: recordsRead, transport: { correlationId: 'vat-deploy' } })
-      .pipe(Effect.provide(native.layer), Effect.provideService(AccessDecisionGate, allowAll.accessDecision));
+      .runRead({ input, principal: owner, registration: recordsRead, transport: { correlationId } })
+      .pipe(Effect.provideContext(readContext), Effect.provideService(AccessDecisionGate, allowAll.accessDecision));
   const storefront = Effect.forEach(
     Object.entries(views),
     ([name, view]) => read(view).pipe(Effect.map((response) => [name, comparable(response)] as const)),
@@ -861,8 +862,8 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
       [tenantId, companyId],
     );
     const expectedRevision = head?.revision ?? 0;
-    const { command } = Schema.decodeUnknownSync(Schema.Struct({ command: JsonRecordSchema }))(entry.command);
-    const payload = Schema.decodeUnknownSync(MerchandiseCommandPayloadSchema)({
+    const { command } = yield* Schema.decodeUnknownEffect(Schema.Struct({ command: JsonRecordSchema }))(entry.command);
+    const payload = yield* Schema.decodeUnknownEffect(MerchandiseCommandPayloadSchema)({
       command: { ...command, clientRequestId },
       expectedRevision,
     });
@@ -884,8 +885,8 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
       order:
         order === undefined
           ? undefined
-          : Schema.encodeSync(StorefrontOrderResultSchema)(
-              Schema.decodeUnknownSync(StorefrontOrderResultSchema)(order),
+          : yield* Schema.encodeEffect(StorefrontOrderResultSchema)(
+              yield* Schema.decodeUnknownEffect(StorefrontOrderResultSchema)(order),
             ),
       prepared,
     };
@@ -897,11 +898,11 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
   expectJacketAtVariantPrice(migrated);
   const placed = yield* placeOrder('vat-deploy-order-1');
   expect(placed.prepared.refused).toBe(true);
-  const orderBefore = Schema.decodeUnknownSync(JsonRecordSchema)(fixture.order.storefrontOrder);
+  const orderBefore = yield* Schema.decodeUnknownEffect(JsonRecordSchema)(fixture.order.storefrontOrder);
   expect(placed.order).toEqual({ ...orderBefore, orderId: placed.order?.orderId });
   // A jacket variant at 10 623,80 and the product with informational variants at its own price, as before.
   const jacket = yield* placeOrder('vat-transition-order-jacket', fixture.jacketOrder);
-  const jacketBefore = Schema.decodeUnknownSync(JsonRecordSchema)(fixture.jacketOrder.storefrontOrder);
+  const jacketBefore = yield* Schema.decodeUnknownEffect(JsonRecordSchema)(fixture.jacketOrder.storefrontOrder);
   expect(jacket.order).toEqual({ ...jacketBefore, orderId: jacket.order?.orderId });
   expect(jacket.order?.lines.map((sold) => sold.unitPriceMinor)).toEqual([JACKET_GROSS, INFORMATIONAL_GROSS]);
   const after = decodeResponses(yield* storefront);
@@ -909,24 +910,25 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
   expectJacketAtVariantPrice(after);
 
   // The seed as the owner, through its own planner, against Tax's root.
+  const random = yield* SecureRandom.SecureRandom;
   const taxCall: TaxCall = (run) =>
     signedIn(taxMarker.appId, taxMarker.buildMarker).pipe(
       Effect.flatMap(({ token }) => run(`Bearer ${token}`, { baseUrl: TAX_ORIGIN, compositionRevision: revision })),
       Effect.mapError(taxCallRefused),
       Effect.provideService(FetchHttpClient.Fetch, fetchThroughRoots),
-      Effect.provide(NodeCrypto.layer),
+      Effect.provideService(SecureRandom.SecureRandom, random),
     );
   const companyPort = seedPortOf(taxCall);
   const tenant: TaxBaselineTenantPort = {
     companies: [
       {
-        legalEntityId: Schema.decodeUnknownSync(LegalEntityIdSchema)(companyId),
+        legalEntityId: yield* Schema.decodeUnknownEffect(LegalEntityIdSchema)(companyId),
         name: 'Native Read test entity',
       },
     ],
     company: () => Effect.succeed(companyPort),
-    operatorPrincipalId: Schema.decodeUnknownSync(PrincipalIdSchema)(owner.principalId),
-    tenantId: Schema.decodeUnknownSync(TenantIdSchema)(tenantId),
+    operatorPrincipalId: yield* Schema.decodeUnknownEffect(PrincipalIdSchema)(owner.principalId),
+    tenantId: yield* Schema.decodeUnknownEffect(TenantIdSchema)(tenantId),
   };
   const allowed = new Map([[tenantId, 'Deploy rehearsal']]);
   const seed = (mode: 'apply' | 'dry-run' | 'verify', reviewed: Option.Option<string> = Option.none()) =>
@@ -936,24 +938,24 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
 
   // Finance reads Tax for the owner's invoice lines.
   const financeScope = yield* scopeIn(financeModule, 'vat-deploy-finance');
-  const financeChoices = (on: string) =>
-    asModule(
-      Effect.gen(function* financeVatChoices() {
-        const rates = yield* FinanceTaxRates;
-        return yield* rates.choices(financeScope, on);
-      }).pipe(Effect.provide(FinanceTaxRatesLive)),
-    );
+  const rates = yield* FinanceTaxRates;
+  const financeChoices = (on: string) => asModule(rates.choices(financeScope, on));
   const today = DateTime.formatIsoDateUtc(yield* DateTime.now);
 
   // 3. The release module-install step: Tax is installed as the platform and the tenant projected.
   const seedBeforeInstall = yield* Effect.exit(seed('dry-run'));
   const catalog = yield* buildApplicationCompositionCatalog(snapshot.composition).pipe(Effect.orDie);
-  const report = yield* installReleaseTenantModules({
-    catalog,
-    modules: [{ moduleKey: taxModuleKey, sellingModuleKeys, tenantId }],
-    reconcileRetrySpacing: Duration.zero,
-    runReference: revision,
-  }).pipe(Effect.provide(releaseRuntimeOf(database.runtime)));
+  const report = yield* Effect.scoped(
+    Effect.gen(function* installRelease() {
+      const runtime = yield* Layer.build(releaseRuntimeOf(database.runtime));
+      return yield* installReleaseTenantModules({
+        catalog,
+        modules: [{ moduleKey: taxModuleKey, sellingModuleKeys, tenantId }],
+        reconcileRetrySpacing: Duration.zero,
+        runReference: revision,
+      }).pipe(Effect.provideContext(runtime));
+    }),
+  );
   expect(report.modules.map(({ moduleKey, outcome }) => [moduleKey, outcome])).toEqual([[taxModuleKey, 'installed']]);
   expect(report.reconciles.map(({ failure }) => failure)).toEqual([undefined]);
   // Before the install the seed could not even read Tax for the company.
@@ -979,16 +981,7 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
       Effect.provideService(Clock.Clock, shiftedClock(real, Duration.sum(TAX_RATE_FRESHNESS, Duration.seconds(1)))),
     );
   const synced = yield* later(
-    asModule(
-      native.runtime
-        .runRead({
-          input: { view: { limit: 0, ordersLimit: 0, summary: true } },
-          principal: owner,
-          registration: recordsRead,
-          transport: { correlationId: 'vat-deploy-staff' },
-        })
-        .pipe(Effect.provide(native.layer), Effect.provideService(AccessDecisionGate, allowAll.accessDecision)),
-    ),
+    asModule(read({ view: { limit: 0, ordersLimit: 0, summary: true } }, 'vat-deploy-staff')),
   );
   expect([synced.sellerVatRegime, synced.taxRatesSource]).toEqual([Option.some('VAT_PAYER'), Option.some('TAX')]);
   expect(synced.taxRates?.map((rate) => [rate.code, rate.ratePercent, DateTime.formatIso(rate.effectiveFrom)])).toEqual(
@@ -1029,19 +1022,24 @@ const vatDeploySequence = Effect.fn('VatDeploy.sequence')(function* vatDeploySeq
       const body = request.method === 'GET' || request.method === 'HEAD' ? null : await request.arrayBuffer();
       return await fetchThroughRoots(target, { body, headers: request.headers, method: request.method });
     });
-    yield* builtMerchandiseReadsTax({
-      adminPg,
-      built: built.value,
-      companyId,
-      ingress,
-      issued,
-      revision,
-      staffToken: signedIn(merchandiseModule.appId, merchandiseModule.buildMarker).pipe(
-        Effect.map(({ token }) => token),
-        Effect.orDie,
-      ),
-      tenantId,
-    }).pipe(Effect.provide(NodeHttpClient.layerNodeHttp));
+    yield* Effect.scoped(
+      Effect.gen(function* readThroughIngress() {
+        const client = yield* Layer.build(NodeHttpClient.layerNodeHttp);
+        yield* builtMerchandiseReadsTax({
+          adminPg,
+          built: built.value,
+          companyId,
+          ingress,
+          issued,
+          revision,
+          staffToken: signedIn(merchandiseModule.appId, merchandiseModule.buildMarker).pipe(
+            Effect.map(({ token }) => token),
+            Effect.orDie,
+          ),
+          tenantId,
+        }).pipe(Effect.provideContext(client));
+      }),
+    );
   }
 });
 

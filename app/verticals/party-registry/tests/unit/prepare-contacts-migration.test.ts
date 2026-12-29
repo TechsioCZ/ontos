@@ -1,8 +1,7 @@
-// @effect-diagnostics strictEffectProvide:off -- Test-owned scripted database entrypoint; expires: 2026-12-31.
 import { loadModule, parseSync } from 'libpg-query';
 import type { TransactionStmtKind } from 'libpg-query';
 import { PgClient } from '@effect/sql-pg';
-import { Effect, Layer } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
@@ -39,12 +38,15 @@ const prepareJournal = (legacy: boolean, contacts: boolean, renameFailure?: SqlE
     return Effect.succeed([]);
   };
   return Effect.gen(function* prepareScriptedJournal() {
+    const services = yield* Effect.succeed(testSqlConnection(execute)).pipe(
+      scriptedPgClientLayer,
+      Layer.provide(Reactivity.layer),
+      Layer.build,
+    );
     yield* Effect.promise(() => loadModule());
-    return yield* prepareContactsMigration(yield* PgClient.PgClient);
+    return yield* services.pipe(Context.get(PgClient.PgClient), prepareContactsMigration);
   }).pipe(
-    Effect.provide(
-      scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(Layer.provideMerge(Reactivity.layer)),
-    ),
+    Effect.scoped,
     Effect.map((state) => ({ journal, events, state })),
     Effect.mapError((failure) => ({ failure, journal, events })),
   );

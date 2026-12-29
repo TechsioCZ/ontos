@@ -1,6 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { Cause, Context, DateTime, Effect, Exit, Fiber, Layer, Logger, Redacted, Schema } from 'effect';
-// @effect-diagnostics strictEffectProvide:off -- Test-owned logger capture entrypoint; expires: 2026-12-31.
 import { expect, it } from 'effect-rstest';
 import { FetchHttpClient, Headers, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from 'effect/http-api';
@@ -53,8 +52,8 @@ const problems = {
   unavailable: () => problem('unavailable', 503),
 };
 
-const capturedLoggerLayer = (entries: string[]) =>
-  Logger.layer([
+const capturedLoggers = (entries: string[]) =>
+  new Set([
     Logger.make((options) => {
       entries.push(JSON.stringify(Logger.formatStructured.log(options)));
     }),
@@ -488,7 +487,7 @@ it.effect('names the request on every log written while its Read runs', () =>
       Effect.exit,
       Effect.provideService(ReadRuntime, loggingRuntime),
       Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
-      Effect.provide(capturedLoggerLayer(logEntries)),
+      Effect.provideService(Logger.CurrentLoggers, capturedLoggers(logEntries)),
     );
     expect(logEntries).toHaveLength(2);
     for (const entry of logEntries) {
@@ -547,7 +546,7 @@ it.effect('records what became of every Read under its correlation, without any 
         Effect.exit,
         Effect.provideService(ReadRuntime, runtime),
         Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
-        Effect.provide(capturedLoggerLayer(logEntries)),
+        Effect.provideService(Logger.CurrentLoggers, capturedLoggers(logEntries)),
       );
     }
     const records = yield* Schema.decodeUnknownEffect(
@@ -610,7 +609,7 @@ it.effect(
           Effect.exit,
           Effect.provideService(ReadRuntime, countingRuntime),
           Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
-          Effect.provide(capturedLoggerLayer(logEntries)),
+          Effect.provideService(Logger.CurrentLoggers, capturedLoggers(logEntries)),
         );
         answers.push(Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined);
       }
@@ -662,7 +661,7 @@ it.effect('sanitizes unexpected defects at the complete governed handler boundar
     ).pipe(
       Effect.provideService(ReadRuntime, defectRuntime),
       Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
-      Effect.provide(capturedLoggerLayer(logEntries)),
+      Effect.provideService(Logger.CurrentLoggers, capturedLoggers(logEntries)),
     );
     expect(Exit.isFailure(exit)).toBe(true);
     if (Exit.isFailure(exit)) {
@@ -716,7 +715,7 @@ it.effect('logs only fixed classifications for internal Core read failures', () 
         Effect.exit,
         Effect.provideService(ReadRuntime, failingRuntime),
         Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
-        Effect.provide(capturedLoggerLayer(logEntries)),
+        Effect.provideService(Logger.CurrentLoggers, capturedLoggers(logEntries)),
       );
       expect(Exit.isFailure(exit)).toBe(true);
       if (Exit.isFailure(exit)) {
@@ -759,7 +758,7 @@ it.effect('adds no diagnostic beyond the Read record for denied or unavailable C
         Effect.exit,
         Effect.provideService(ReadRuntime, failingRuntime),
         Effect.provideService(HttpServerRequest.HttpServerRequest, requestService),
-        Effect.provide(capturedLoggerLayer(logEntries)),
+        Effect.provideService(Logger.CurrentLoggers, capturedLoggers(logEntries)),
       );
       expect(Exit.isFailure(exit)).toBe(true);
       if (Exit.isFailure(exit)) {
@@ -982,7 +981,7 @@ const loggedRead = (runRead: ReadRuntimeService['runRead'], success: typeof serv
           HttpApiBuilder.layer,
           Layer.provide(handlers),
           Layer.provide(HttpServer.layerServices),
-          Layer.provideMerge(capturedLoggerLayer(logEntries)),
+          Layer.provideMerge(Layer.succeed(Logger.CurrentLoggers, capturedLoggers(logEntries))),
           HttpRouter.toWebHandler,
         ),
       ),

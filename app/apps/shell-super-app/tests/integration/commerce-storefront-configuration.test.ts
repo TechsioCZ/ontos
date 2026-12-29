@@ -50,7 +50,7 @@ const withoutRouteLimits = (routeKey: string): EdgeDeployment => ({
   },
 });
 
-const inWorld = <Answer>(edgeDeployment: EdgeDeployment, proof: (world: World) => Effect.Effect<Answer, unknown>) =>
+const inWorld = <Answer, E>(edgeDeployment: EdgeDeployment, proof: (world: World) => Effect.Effect<Answer, E>) =>
   withAccessAdminCase((accessCase) =>
     Effect.scoped(
       Effect.gen(function* configured() {
@@ -73,7 +73,7 @@ const inWorld = <Answer>(edgeDeployment: EdgeDeployment, proof: (world: World) =
           },
         );
         return yield* proof(world);
-      }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+      }).pipe(Effect.orDie),
     ),
   );
 
@@ -86,38 +86,38 @@ const refusesEveryReadAsConfiguration = Effect.fn(function* refusesEveryReadAsCo
   }
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'configuration of the composed Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'fails only the route whose limits are missing and serves the others, Product reads included',
-      () =>
-        inWorld(withoutRouteLimits('me.read'), (world) =>
-          Effect.gen(function* oneRouteMissing() {
-            const bearer = yield* world.accessToken(world.storefront);
-            yield* expectProblem(world, yield* world.storefrontCall({ bearer, path: 'me' }), 503, CONFIGURATION);
-            expect((yield* world.context(bearer)).status).toBe(200);
-            // The Product routes run: this world holds no Assortment data, so they answer the owner's own refusal.
-            const products = productRequests(world, bearer);
-            const list = yield* products.list();
-            const detail = yield* products.detail(yield* uuid);
-            expect(list.text).toContain('ASSORTMENT_VERIFICATION_UNAVAILABLE');
-            expect(detail.text).not.toContain(CONFIGURATION);
-          }),
-        ),
-      1_200_000,
-    );
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('configuration of the composed Commerce Storefront API', (suite) => {
+  suite.effect(
+    'fails only the route whose limits are missing and serves the others, Product reads included',
+    () =>
+      inWorld(withoutRouteLimits('me.read'), (world) =>
+        Effect.gen(function* oneRouteMissing() {
+          const bearer = yield* world.accessToken(world.storefront);
+          yield* expectProblem(world, yield* world.storefrontCall({ bearer, path: 'me' }), 503, CONFIGURATION);
+          expect((yield* world.context(bearer)).status).toBe(200);
+          // The Product routes run: this world holds no Assortment data, so they answer the owner's own refusal.
+          const products = productRequests(world, bearer);
+          const list = yield* products.list();
+          const detail = yield* products.detail(yield* uuid);
+          expect(list.text).toContain('ASSORTMENT_VERIFICATION_UNAVAILABLE');
+          expect(detail.text).not.toContain(CONFIGURATION);
+        }),
+      ),
+    1_200_000,
+  );
 
-    suite.effect(
-      'answers a missing module key as the configuration on every route',
-      () => inWorld(withoutModuleKey, refusesEveryReadAsConfiguration),
-      1_200_000,
-    );
+  suite.effect(
+    'answers a missing module key as the configuration on every route',
+    () => inWorld(withoutModuleKey, refusesEveryReadAsConfiguration),
+    1_200_000,
+  );
 
-    suite.effect(
-      'answers a missing Shell URL as the configuration on every route',
-      () => inWorld(withoutSetting('ONTOS_SHELL_GATEWAY_BASE_URL'), refusesEveryReadAsConfiguration),
-      1_200_000,
-    );
-  },
-);
+  suite.effect(
+    'answers a missing Shell URL as the configuration on every route',
+    () => inWorld(withoutSetting('ONTOS_SHELL_GATEWAY_BASE_URL'), refusesEveryReadAsConfiguration),
+    1_200_000,
+  );
+});

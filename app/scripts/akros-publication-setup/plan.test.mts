@@ -249,14 +249,14 @@ it.effect('never enables a disabled language on a rerun or assigns a group path 
       ...group,
       members: [...group.members, { memberId: 'other', productId: id(10), variantId: id(11) }],
     };
-    const updated = Schema.decodeUnknownSync(ListingGroupSchema)({
+    const updated = yield* Schema.decodeUnknownEffect(ListingGroupSchema)({
       ...multiple,
       members: multiple.members.map((row) => ({ ...row, imageAssignmentIds: [] })),
       retired: false,
       revision: 2,
     });
     const many = yield* planCatalog(
-      Schema.decodeUnknownSync(AkrosManifestSchema)({ ...manifest, groups: [multiple] }),
+      yield* Schema.decodeUnknownEffect(AkrosManifestSchema)({ ...manifest, groups: [multiple] }),
       config,
       { ...current, groups: new Map([[group.groupId, updated]]) },
     );

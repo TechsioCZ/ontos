@@ -1,7 +1,7 @@
-import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { ConfigProvider, Effect, Layer, Option, Schema } from 'effect';
-import { Base64 } from 'effect/encoding';
-import { TestClock } from 'effect/testing';
+import { purchasingContextAt } from '../support/storefront-purchasing-context.fixture.ts';
+
+import { Effect, Option, Schema } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -26,14 +26,7 @@ const marketId = '50000000-0000-4000-8000-000000000001';
 const principalId = '30000000-0000-4000-8000-000000000001';
 const sessionId = '70000000-0000-4000-8000-000000000001';
 const digest = 'e'.repeat(64);
-const platform = Layer.mergeAll(
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 5)),
-    }),
-  ),
-  nodeCryptoLayer,
-);
+const setup = purchasingContextAt(NOW, 5);
 const selection = {
   productRef: {
     moduleId: 'commerce.catalog' as const,
@@ -136,98 +129,117 @@ const handle = (authority: ReturnType<typeof authorityFor>, request: ReturnType<
 };
 
 it.effect('resolves for a candidate only after its purchase-purpose context is verified', () =>
-  Effect.gen(function* verified() {
-    yield* TestClock.setTime(NOW);
-    const authority = authorityFor(guestRights(true));
-    const contextRef = yield* issued(authority);
-    expect(contextRef).not.toBe('');
-    const { resolvedCount, result } = handle(
-      authority,
-      requestOf({ candidateDigest: digest, contextRef, withContinuity: true }),
-    );
-    expect(labelOf((yield* result).result)).toBe('MISSING_COMMERCE_QUANTITY_POLICY');
-    expect(resolvedCount()).toBe(1);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* verified() {
+        const authority = authorityFor(guestRights(true));
+        const contextRef = yield* issued(authority);
+        expect(contextRef).not.toBe('');
+        const { resolvedCount, result } = handle(
+          authority,
+          requestOf({ candidateDigest: digest, contextRef, withContinuity: true }),
+        );
+        expect(labelOf((yield* result).result)).toBe('MISSING_COMMERCE_QUANTITY_POLICY');
+        expect(resolvedCount()).toBe(1);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('skips evidence for an unverifiable Quantity but binds an actual rules refusal', () =>
-  Effect.gen(function* candidateIssuance() {
-    yield* TestClock.setTime(NOW);
-    const authority = authorityFor(guestRights(true));
-    const request = requestOf({ candidateDigest: digest, contextRef: yield* issued(authority), withContinuity: true });
-    const unverifiable = { _tag: 'COMMERCE_QUANTITY_POLICY_UNVERIFIABLE', reason: 'CATALOG_EVIDENCE_STALE' } as const;
-    const rejected = Schema.decodeUnknownSync(CommerceQuantityResolutionResponseSchema)({
-      _tag: 'COMMERCE_QUANTITY_REJECTED',
-      actualQuantity: '7',
-      limit: '5',
-      lineIds: ['line-1'],
-      reason: 'NOT_MULTIPLE',
-    });
-    let writes = 0;
-    const resolve = (outcome: typeof unverifiable | typeof rejected) =>
-      handleCommerceQuantityResolution(request, {
-        readKey: 'commerce.customer-context.api.commerce-quantity-resolution',
-        scope,
-        services: {
-          candidates: purchaseCandidatePort(authority, principalId),
-          issueEvidence: () => {
-            writes += 1;
-            return Effect.succeedNone;
-          },
-          resolve: () => Effect.die('Expected the Catalog basis'),
-          resolveBasis: () => Effect.succeed({ catalogLines: [], outcome }),
-        },
-      });
-    expect(labelOf((yield* resolve(unverifiable)).result)).toBe(
-      'COMMERCE_QUANTITY_POLICY_UNVERIFIABLE:CATALOG_EVIDENCE_STALE',
-    );
-    expect(writes).toBe(0);
-    expect(labelOf((yield* resolve(rejected)).result)).toBe('COMMERCE_QUANTITY_REJECTED:NOT_MULTIPLE');
-    expect(writes).toBe(1);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((environment) =>
+      Effect.gen(function* candidateIssuance() {
+        const authority = authorityFor(guestRights(true));
+        const request = requestOf({
+          candidateDigest: digest,
+          contextRef: yield* issued(authority),
+          withContinuity: true,
+        });
+        const unverifiable = {
+          _tag: 'COMMERCE_QUANTITY_POLICY_UNVERIFIABLE',
+          reason: 'CATALOG_EVIDENCE_STALE',
+        } as const;
+        const rejected = yield* Schema.decodeUnknownEffect(CommerceQuantityResolutionResponseSchema)({
+          _tag: 'COMMERCE_QUANTITY_REJECTED',
+          actualQuantity: '7',
+          limit: '5',
+          lineIds: ['line-1'],
+          reason: 'NOT_MULTIPLE',
+        });
+        let writes = 0;
+        const resolve = (outcome: typeof unverifiable | typeof rejected) =>
+          handleCommerceQuantityResolution(request, {
+            readKey: 'commerce.customer-context.api.commerce-quantity-resolution',
+            scope,
+            services: {
+              candidates: purchaseCandidatePort(authority, principalId),
+              issueEvidence: () => {
+                writes += 1;
+                return Effect.succeedNone;
+              },
+              resolve: () => Effect.die('Expected the Catalog basis'),
+              resolveBasis: () => Effect.succeed({ catalogLines: [], outcome }),
+            },
+          });
+        expect(labelOf((yield* resolve(unverifiable)).result)).toBe(
+          'COMMERCE_QUANTITY_POLICY_UNVERIFIABLE:CATALOG_EVIDENCE_STALE',
+        );
+        expect(writes).toBe(0);
+        expect(labelOf((yield* resolve(rejected)).result)).toBe('COMMERCE_QUANTITY_REJECTED:NOT_MULTIPLE');
+        expect(writes).toBe(1);
+      }).pipe(Effect.provideContext(environment)),
+    ),
+  ),
 );
 
 it.effect(
   'refuses with a typed outcome and resolves nothing for another candidate, a missing holder or a ended Guest',
   () =>
-    Effect.gen(function* refused() {
-      yield* TestClock.setTime(NOW);
-      const live = authorityFor(guestRights(true));
-      const contextRef = yield* issued(live);
-      const outcomes = [
-        handle(live, requestOf({ candidateDigest: 'f'.repeat(64), contextRef, withContinuity: true })),
-        handle(live, requestOf({ candidateDigest: digest, contextRef, withContinuity: false })),
-        handle(
-          authorityFor(guestRights(false)),
-          requestOf({ candidateDigest: digest, contextRef, withContinuity: true }),
-        ),
-      ];
-      const reasons: string[] = [];
-      for (const { resolvedCount, result } of outcomes) {
-        const { result: answer } = yield* result;
-        reasons.push(JSON.stringify(answer));
-        expect(resolvedCount()).toBe(0);
-      }
-      expect(reasons).toStrictEqual([
-        '{"_tag":"COMMERCE_QUANTITY_CONTEXT_REFUSED","reason":"CONTEXT_MISMATCH"}',
-        '{"_tag":"COMMERCE_QUANTITY_CONTEXT_REFUSED","reason":"CONTEXT_MISMATCH"}',
-        '{"_tag":"COMMERCE_QUANTITY_CONTEXT_REFUSED","reason":"CONTEXT_NOT_AUTHORIZED"}',
-      ]);
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* refused() {
+          const live = authorityFor(guestRights(true));
+          const contextRef = yield* issued(live);
+          const outcomes = [
+            handle(live, requestOf({ candidateDigest: 'f'.repeat(64), contextRef, withContinuity: true })),
+            handle(live, requestOf({ candidateDigest: digest, contextRef, withContinuity: false })),
+            handle(
+              authorityFor(guestRights(false)),
+              requestOf({ candidateDigest: digest, contextRef, withContinuity: true }),
+            ),
+          ];
+          const reasons: string[] = [];
+          for (const { resolvedCount, result } of outcomes) {
+            const { result: answer } = yield* result;
+            reasons.push(JSON.stringify(answer));
+            expect(resolvedCount()).toBe(0);
+          }
+          expect(reasons).toStrictEqual([
+            '{"_tag":"COMMERCE_QUANTITY_CONTEXT_REFUSED","reason":"CONTEXT_MISMATCH"}',
+            '{"_tag":"COMMERCE_QUANTITY_CONTEXT_REFUSED","reason":"CONTEXT_MISMATCH"}',
+            '{"_tag":"COMMERCE_QUANTITY_CONTEXT_REFUSED","reason":"CONTEXT_NOT_AUTHORIZED"}',
+          ]);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
 );
 
 it.effect('is unavailable, never verified, while the Market of the candidate cannot be verified', () =>
-  Effect.gen(function* unavailable() {
-    yield* TestClock.setTime(NOW);
-    const contextRef = yield* issued(authorityFor(guestRights(true)));
-    const { resolvedCount, result } = handle(
-      authorityFor(guestRights(true), 'UNAVAILABLE'),
-      requestOf({ candidateDigest: digest, contextRef, withContinuity: true }),
-    );
-    const failure = yield* result.pipe(Effect.flip);
-    expect(failure).toMatchObject({ code: 'read_handler_unavailable' });
-    expect(resolvedCount()).toBe(0);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* unavailable() {
+        const contextRef = yield* issued(authorityFor(guestRights(true)));
+        const { resolvedCount, result } = handle(
+          authorityFor(guestRights(true), 'UNAVAILABLE'),
+          requestOf({ candidateDigest: digest, contextRef, withContinuity: true }),
+        );
+        const failure = yield* result.pipe(Effect.flip);
+        expect(failure).toMatchObject({ code: 'read_handler_unavailable' });
+        expect(resolvedCount()).toBe(0);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('leaves a request that names no candidate to the unchanged resolution', () =>

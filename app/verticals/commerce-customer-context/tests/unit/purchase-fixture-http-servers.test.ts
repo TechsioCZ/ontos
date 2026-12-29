@@ -15,8 +15,8 @@ import { makeEnrollmentApplicationCompositionSnapshot } from '../support/enrollm
 import { servePurchaseFixtureHttpServer } from '../support/purchase-fixture-http-server.ts';
 import { makeOwnerPlacement } from '../support/preproposal-basis-native.ts';
 
-it.live('owner placement announces its own keep-alive while preserving end-to-end response content', () =>
-  Effect.scoped(
+it.layer(FetchHttpClient.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('owner placement announces its own keep-alive while preserving end-to-end response content', () =>
     Effect.gen(function* honestPlacementConnection() {
       const ownerLayer = yield* Layer.build(NodeHttpServer.layerTest);
       const owner = Context.get(ownerLayer, HttpServer.HttpServer);
@@ -49,9 +49,9 @@ it.live('owner placement announces its own keep-alive while preserving end-to-en
       expect(response.headers['x-second-hop']).toBeUndefined();
       expect(response.headers['x-end-to-end']).toBe('retained-owner-value');
       expect(yield* response.text).toBe('owner response body');
-    }).pipe(Effect.provide(FetchHttpClient.layer)),
-  ),
-);
+    }),
+  );
+});
 
 it.layer(NodeHttpServer.layerTest, { excludeTestServices: true })('purchase fixture HTTP isolation', (test) => {
   test.effect('routes Catalog and composition requests through one root-owned listener without collisions', () =>

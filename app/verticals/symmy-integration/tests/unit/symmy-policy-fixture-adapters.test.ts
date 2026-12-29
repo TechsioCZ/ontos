@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Option, Ref, Schema } from 'effect';
+import { Layer, Effect, Option, Ref, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { symmyAssortmentRuleOperation } from '../../shared/domain/symmy-assortment-rule-mapping.ts';
@@ -53,76 +53,78 @@ const originalAttempt: SymmyEffectAdapterInput = {
   recordResolvedEffect: () => Effect.die('Recovery inspection cannot write'),
 };
 
-it.effect('allows the exact original key to finish an interrupted pin or an open Core invocation', () =>
-  Effect.gen(function* resumeOriginalFixtureEffect() {
-    const { adapters } = yield* SymmyPolicyFixtureAdapters;
-    const assortment = Option.getOrThrow(Option.fromUndefinedOr(adapters[0]));
-    expect(assortment.operation).toEqual(symmyAssortmentRuleOperation);
-    expect(yield* assortment.recover(originalAttempt)).toEqual({ status: 'retry_original_key' });
-    expect(yield* assortment.recover({ ...originalAttempt, originalRequestHash: requestHash })).toEqual({
-      status: 'unavailable',
-    });
-    for (const [status, expected] of [
-      ['received', 'retry_original_key'],
-      ['running', 'retry_original_key'],
-      ['indeterminate', 'unavailable'],
-      ['rejected', 'unavailable'],
-    ] as const) {
-      const outcome = yield* assortment.recover({
-        ...originalAttempt,
-        originalAuthContextRef: 'fixture-owner-attempt',
-        originalRequestHash: requestHash,
-        readOriginalActionInvocation: (query) =>
-          Effect.sync(() => {
-            expect(query).toEqual({
-              actionKey: symmyAssortmentRuleOperation.entrypointKey,
-              idempotencyKey: effect.ref.effectId,
-              originalPrincipalId: principalId,
-              requestHash,
-            });
-            return Option.some({ actionInvocationId, status });
-          }),
+it.layer(SymmyPolicyFixtureAdaptersLive.pipe(Layer.provideMerge(NodeCrypto.layer)))((suite) => {
+  suite.effect('allows the exact original key to finish an interrupted pin or an open Core invocation', () =>
+    Effect.gen(function* resumeOriginalFixtureEffect() {
+      const { adapters } = yield* SymmyPolicyFixtureAdapters;
+      const assortment = Option.getOrThrow(Option.fromUndefinedOr(adapters[0]));
+      expect(assortment.operation).toEqual(symmyAssortmentRuleOperation);
+      expect(yield* assortment.recover(originalAttempt)).toEqual({ status: 'retry_original_key' });
+      expect(yield* assortment.recover({ ...originalAttempt, originalRequestHash: requestHash })).toEqual({
+        status: 'unavailable',
       });
-      expect(outcome).toEqual({ status: expected });
-    }
-    expect(
-      yield* assortment.recover({
-        ...originalAttempt,
-        originalAuthContextRef: 'fixture-owner-attempt',
-        originalInvocationId: actionInvocationId,
-        originalRequestHash: requestHash,
-        readOriginalActionInvocation: () => Effect.succeed(Option.none()),
-      }),
-    ).toEqual({ status: 'unavailable' });
-    expect(yield* assortment.recover({ ...originalAttempt, canExecuteNewEffects: false })).toEqual({
-      status: 'unavailable',
-    });
-  }).pipe(Effect.provide(SymmyPolicyFixtureAdaptersLive), Effect.provide(NodeCrypto.layer)),
-);
+      for (const [status, expected] of [
+        ['received', 'retry_original_key'],
+        ['running', 'retry_original_key'],
+        ['indeterminate', 'unavailable'],
+        ['rejected', 'unavailable'],
+      ] as const) {
+        const outcome = yield* assortment.recover({
+          ...originalAttempt,
+          originalAuthContextRef: 'fixture-owner-attempt',
+          originalRequestHash: requestHash,
+          readOriginalActionInvocation: (query) =>
+            Effect.sync(() => {
+              expect(query).toEqual({
+                actionKey: symmyAssortmentRuleOperation.entrypointKey,
+                idempotencyKey: effect.ref.effectId,
+                originalPrincipalId: principalId,
+                requestHash,
+              });
+              return Option.some({ actionInvocationId, status });
+            }),
+        });
+        expect(outcome).toEqual({ status: expected });
+      }
+      expect(
+        yield* assortment.recover({
+          ...originalAttempt,
+          originalAuthContextRef: 'fixture-owner-attempt',
+          originalInvocationId: actionInvocationId,
+          originalRequestHash: requestHash,
+          readOriginalActionInvocation: () => Effect.succeed(Option.none()),
+        }),
+      ).toEqual({ status: 'unavailable' });
+      expect(yield* assortment.recover({ ...originalAttempt, canExecuteNewEffects: false })).toEqual({
+        status: 'unavailable',
+      });
+    }),
+  );
 
-it.effect('settles the exact committed policy effect after new execution authority is lost', () =>
-  Effect.gen(function* settleCommittedPolicyFixture() {
-    const { adapters } = yield* SymmyPolicyFixtureAdapters;
-    for (const adapter of adapters) {
-      const recorded = yield* Ref.make(Option.none<string>());
-      const original = {
-        ...originalAttempt,
-        canExecuteNewEffects: false,
-        effect: { ...effect, ref: { ...effect.ref, operation: adapter.operation } },
-        originalAuthContextRef: 'fixture-owner-attempt',
-        originalRequestHash: requestHash,
-        readOriginalActionInvocation: () => Effect.succeed(Option.some({ actionInvocationId, status: 'succeeded' })),
-        recordInvocationId: (invocationId: string) => Ref.set(recorded, Option.some(invocationId)),
-      };
-      expect(yield* adapter.recover(original)).toEqual({
-        outcome: {
-          effectId: effect.ref.effectId,
-          owner: adapter.operation.moduleId,
-          status: 'accepted_change',
-        },
-        status: 'settled',
-      });
-      expect(yield* Ref.get(recorded)).toEqual(Option.some(actionInvocationId));
-    }
-  }).pipe(Effect.provide(SymmyPolicyFixtureAdaptersLive), Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('settles the exact committed policy effect after new execution authority is lost', () =>
+    Effect.gen(function* settleCommittedPolicyFixture() {
+      const { adapters } = yield* SymmyPolicyFixtureAdapters;
+      for (const adapter of adapters) {
+        const recorded = yield* Ref.make(Option.none<string>());
+        const original = {
+          ...originalAttempt,
+          canExecuteNewEffects: false,
+          effect: { ...effect, ref: { ...effect.ref, operation: adapter.operation } },
+          originalAuthContextRef: 'fixture-owner-attempt',
+          originalRequestHash: requestHash,
+          readOriginalActionInvocation: () => Effect.succeed(Option.some({ actionInvocationId, status: 'succeeded' })),
+          recordInvocationId: (invocationId: string) => Ref.set(recorded, Option.some(invocationId)),
+        };
+        expect(yield* adapter.recover(original)).toEqual({
+          outcome: {
+            effectId: effect.ref.effectId,
+            owner: adapter.operation.moduleId,
+            status: 'accepted_change',
+          },
+          status: 'settled',
+        });
+        expect(yield* Ref.get(recorded)).toEqual(Option.some(actionInvocationId));
+      }
+    }),
+  );
+});

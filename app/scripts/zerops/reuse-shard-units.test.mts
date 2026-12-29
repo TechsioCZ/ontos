@@ -133,99 +133,109 @@ const stubs = (root: string) =>
     return bin;
   });
 
-it.live("runs the gates' STABLE unit build step: it builds the shard's units and packs them with the shared step", () =>
-  Effect.gen(function* buildStep() {
-    const fs = yield* FileSystem.FileSystem;
-    const script = yield* stepRun((yield* gates)['stage-units'], BUILD_STEP);
-    const { app, archive, root } = yield* fixture;
-    const bin = yield* stubs(root);
-    const searchPath = `${bin}:${yield* Config.String('PATH')}`;
-    yield* fs.writeFileString(
-      path.join(app, BUILD_APP),
-      [
-        'for unit in "$@"; do',
-        '  mkdir -p "verticals/$unit/dist"',
-        '  echo built >"verticals/$unit/dist/zerops-entry.mjs"',
-        '  echo "{}" >"verticals/$unit/dist/index.js.map"',
-        'done',
-        '',
-      ].join('\n'),
-    );
-    const result = yield* runStep(app, script, { PATH: searchPath, RUNNER_TEMP: root, SHARD: '2', SHARDS: '5' });
-    expect(result.status, result.stderr).toBe(0);
-    const entries = yield* archiveEntries(archive);
-    expect(entries).toContain('verticals/crm/dist/zerops-entry.mjs');
-    expect(entries).toContain('verticals/tax/dist/zerops-entry.mjs');
-    // Source maps never ship.
-    expect(entries.some((entry) => entry.endsWith('.map'))).toBe(false);
-    // A failing build fails the shard, so a proof never carries a partial set.
-    yield* fs.writeFileString(path.join(app, BUILD_APP), 'exit 4\n');
-    expect((yield* runStep(app, script, { PATH: searchPath, RUNNER_TEMP: root, SHARD: '2', SHARDS: '5' })).status).toBe(
-      4,
-    );
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    "runs the gates' STABLE unit build step: it builds the shard's units and packs them with the shared step",
+    () =>
+      Effect.gen(function* buildStep() {
+        const fs = yield* FileSystem.FileSystem;
+        const script = yield* stepRun((yield* gates)['stage-units'], BUILD_STEP);
+        const { app, archive, root } = yield* fixture;
+        const bin = yield* stubs(root);
+        const searchPath = `${bin}:${yield* Config.String('PATH')}`;
+        yield* fs.writeFileString(
+          path.join(app, BUILD_APP),
+          [
+            'for unit in "$@"; do',
+            '  mkdir -p "verticals/$unit/dist"',
+            '  echo built >"verticals/$unit/dist/zerops-entry.mjs"',
+            '  echo "{}" >"verticals/$unit/dist/index.js.map"',
+            'done',
+            '',
+          ].join('\n'),
+        );
+        const result = yield* runStep(app, script, { PATH: searchPath, RUNNER_TEMP: root, SHARD: '2', SHARDS: '5' });
+        expect(result.status, result.stderr).toBe(0);
+        const entries = yield* archiveEntries(archive);
+        expect(entries).toContain('verticals/crm/dist/zerops-entry.mjs');
+        expect(entries).toContain('verticals/tax/dist/zerops-entry.mjs');
+        // Source maps never ship.
+        expect(entries.some((entry) => entry.endsWith('.map'))).toBe(false);
+        // A failing build fails the shard, so a proof never carries a partial set.
+        yield* fs.writeFileString(path.join(app, BUILD_APP), 'exit 4\n');
+        expect(
+          (yield* runStep(app, script, { PATH: searchPath, RUNNER_TEMP: root, SHARD: '2', SHARDS: '5' })).status,
+        ).toBe(4);
+      }),
+  );
 
-it.live("runs the release's identity step: the digest table from build-app.sh, and a failure fails the release", () =>
-  Effect.gen(function* identityStep() {
-    const fs = yield* FileSystem.FileSystem;
-    const script = yield* stepRun((yield* release).jobs.deliver, IDENTITY_STEP);
-    const { app, root } = yield* fixture;
-    const bin = yield* stubs(root);
-    const searchPath = `${bin}:${yield* Config.String('PATH')}`;
-    yield* fs.writeFileString(
-      path.join(app, BUILD_APP),
-      `[ "$1" = --digests-only ] && printf 'crm\\t${DIGEST}\\tf\\tv\\n' >"$2"\n`,
-    );
-    const result = yield* runStep(app, script, { PATH: searchPath, RUNNER_TEMP: path.join(root, 'temp') });
-    expect(result.status, result.stderr).toBe(0);
-    expect(yield* fs.readFileString(path.join(root, 'temp/zerops-unit-identities', DIGESTS_FILE))).toBe(
-      `crm\t${DIGEST}\tf\tv\n`,
-    );
-    yield* fs.writeFileString(path.join(app, BUILD_APP), 'exit 4\n');
-    expect((yield* runStep(app, script, { PATH: searchPath, RUNNER_TEMP: path.join(root, 'temp2') })).status).toBe(4);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect(
+    "runs the release's identity step: the digest table from build-app.sh, and a failure fails the release",
+    () =>
+      Effect.gen(function* identityStep() {
+        const fs = yield* FileSystem.FileSystem;
+        const script = yield* stepRun((yield* release).jobs.deliver, IDENTITY_STEP);
+        const { app, root } = yield* fixture;
+        const bin = yield* stubs(root);
+        const searchPath = `${bin}:${yield* Config.String('PATH')}`;
+        yield* fs.writeFileString(
+          path.join(app, BUILD_APP),
+          `[ "$1" = --digests-only ] && printf 'crm\\t${DIGEST}\\tf\\tv\\n' >"$2"\n`,
+        );
+        const result = yield* runStep(app, script, { PATH: searchPath, RUNNER_TEMP: path.join(root, 'temp') });
+        expect(result.status, result.stderr).toBe(0);
+        expect(yield* fs.readFileString(path.join(root, 'temp/zerops-unit-identities', DIGESTS_FILE))).toBe(
+          `crm\t${DIGEST}\tf\tv\n`,
+        );
+        yield* fs.writeFileString(path.join(app, BUILD_APP), 'exit 4\n');
+        expect((yield* runStep(app, script, { PATH: searchPath, RUNNER_TEMP: path.join(root, 'temp2') })).status).toBe(
+          4,
+        );
+      }),
+  );
+});
 
-// The release takes the units of exactly the run that proved its commit; both sides declare one build environment,
-// so a unit's identity there is its identity here. Only a releasable proof builds them, and the gates require them.
-it.effect("builds the proving run's STABLE units in the environment the release computes", () =>
-  Effect.gen(function* wiring() {
-    const { env: releaseEnv, jobs } = yield* release;
-    const { deliver } = jobs;
-    const { 'stage-runtime': runtime, 'stage-units': stageUnits } = yield* gates;
-    const identity = deliver.steps.find((candidate) => candidate.name === IDENTITY_STEP);
-    const native = runtime.steps.find(
-      (candidate) => candidate.name === "Build and boot the Alpine release from this run's units",
-    );
-    expect(native?.env).toEqual(stageUnits.env);
-    for (const name of [
-      'ONTOS_PUBLIC_ORIGIN',
-      'ONTOS_SHOP_STOREFRONT_ORIGIN',
-      'ONTOS_STOREFRONT_ORIGIN',
-      'ULTRAMODERN_DEPLOYMENT_ENVIRONMENT',
-    ]) {
-      expect(identity?.env?.[name], name).toBe(stageUnits.env?.[name]);
-    }
-    expect(releaseEnv['ONTOS_INTERNAL_SYMMY_INGRESS']).toBe(stageUnits.env?.['ONTOS_INTERNAL_SYMMY_INGRESS']);
-    // Both layers come from the runtime proof of the same shards.
-    const download = runtime.steps.find((candidate) => candidate.name === DOWNLOAD_STEP);
-    expect(runtime.needs).toContain('stage-units');
-    expect(runtime.steps.find((step) => step.name === 'Upload the proven Alpine release')?.with?.['name']).toBe(
-      'zerops-native',
-    );
-    expect(
-      runtime.steps.find((step) => step.name === 'Upload the proven Alpine dependency store')?.with?.['name'],
-    ).toBe('zerops-dependencies');
-    const upload = stageUnits.steps.find((candidate) => candidate.name === "Upload the shard's STABLE unit builds");
-    expect(
-      path.matchesGlob(
-        String(upload?.with?.['name']).replace(/\$\{\{[^}]*\}\}/u, '3'),
-        String(download?.with?.['pattern']),
-      ),
-    ).toBe(true);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  // The release takes the units of exactly the run that proved its commit; both sides declare one build environment,
+  // so a unit's identity there is its identity here. Only a releasable proof builds them, and the gates require them.
+  suite.effect("builds the proving run's STABLE units in the environment the release computes", () =>
+    Effect.gen(function* wiring() {
+      const { env: releaseEnv, jobs } = yield* release;
+      const { deliver } = jobs;
+      const { 'stage-runtime': runtime, 'stage-units': stageUnits } = yield* gates;
+      const identity = deliver.steps.find((candidate) => candidate.name === IDENTITY_STEP);
+      const native = runtime.steps.find(
+        (candidate) => candidate.name === "Build and boot the Alpine release from this run's units",
+      );
+      expect(native?.env).toEqual(stageUnits.env);
+      for (const name of [
+        'ONTOS_PUBLIC_ORIGIN',
+        'ONTOS_SHOP_STOREFRONT_ORIGIN',
+        'ONTOS_STOREFRONT_ORIGIN',
+        'ULTRAMODERN_DEPLOYMENT_ENVIRONMENT',
+      ]) {
+        expect(identity?.env?.[name], name).toBe(stageUnits.env?.[name]);
+      }
+      expect(releaseEnv['ONTOS_INTERNAL_SYMMY_INGRESS']).toBe(stageUnits.env?.['ONTOS_INTERNAL_SYMMY_INGRESS']);
+      // Both layers come from the runtime proof of the same shards.
+      const download = runtime.steps.find((candidate) => candidate.name === DOWNLOAD_STEP);
+      expect(runtime.needs).toContain('stage-units');
+      expect(runtime.steps.find((step) => step.name === 'Upload the proven Alpine release')?.with?.['name']).toBe(
+        'zerops-native',
+      );
+      expect(
+        runtime.steps.find((step) => step.name === 'Upload the proven Alpine dependency store')?.with?.['name'],
+      ).toBe('zerops-dependencies');
+      const upload = stageUnits.steps.find((candidate) => candidate.name === "Upload the shard's STABLE unit builds");
+      expect(
+        path.matchesGlob(
+          String(upload?.with?.['name']).replace(/\$\{\{[^}]*\}\}/u, '3'),
+          String(download?.with?.['pattern']),
+        ),
+      ).toBe(true);
+    }),
+  );
+});
 
 const SHELL = 'shell-super-app';
 const TAKE_UNITS = 'take-units';
@@ -308,86 +318,90 @@ const takeUnits = (app: string, identities: string, archives: string) =>
   });
 
 for (const scenario of EARLIER_SCENARIOS) {
-  it.live(`lends earlier unit builds unit by unit for ${scenario.name}`, () =>
-    Effect.gen(function* takeEarlier() {
-      const { app, archives, identities } = yield* earlierArchives(scenario.units, scenario.shards);
-      const { missing, taken } = yield* takeUnits(app, identities, archives);
-      expect(missing).toEqual(scenario.missing);
-      expect(taken.toSorted()).toEqual(
-        [SHELL, 'crm', 'tax'].filter((unit) => !scenario.missing.includes(unit)).toSorted(),
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
+  it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+    suite.effect(`lends earlier unit builds unit by unit for ${scenario.name}`, () =>
+      Effect.gen(function* takeEarlier() {
+        const { app, archives, identities } = yield* earlierArchives(scenario.units, scenario.shards);
+        const { missing, taken } = yield* takeUnits(app, identities, archives);
+        expect(missing).toEqual(scenario.missing);
+        expect(taken.toSorted()).toEqual(
+          [SHELL, 'crm', 'tax'].filter((unit) => !scenario.missing.includes(unit)).toSorted(),
+        );
+      }),
+    );
+  });
 }
 
-it.live('lends units from the packed archive an earlier delivery pushed, which has no directory entries', () =>
-  Effect.gen(function* takePushed() {
-    const fs = yield* FileSystem.FileSystem;
-    const { app, archives, identities, root } = yield* earlierArchives(
-      { crm: DIGEST, [SHELL]: OTHER, tax: DIGEST },
-      [],
-    );
-    const pushed = path.join(archives, 'zerops-units-0');
-    yield* fs.makeDirectory(pushed, { recursive: true });
-    const dists = path.join(root, 'laid-out');
-    for (const dir of [`apps/${SHELL}/dist`, 'verticals/crm/dist']) {
-      yield* fs.makeDirectory(path.dirname(path.join(dists, dir)), { recursive: true });
-      yield* fs.copy(path.join(app, dir), path.join(dists, dir));
-    }
-    const packed = yield* collectToolingProcess(
-      ChildProcess.make('sh', [
-        path.join(APP, 'scripts/zerops/pack-prebuilt-units.sh'),
-        dists,
-        path.join(pushed, UNITS_ARCHIVE),
-      ]),
-    );
-    expect(packed.status, packed.stderr).toBe(0);
-    const { missing, taken } = yield* takeUnits(app, identities, archives);
-    expect(missing).toEqual(['tax']);
-    expect(taken.toSorted()).toEqual(['crm', SHELL]);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.live('lends nothing when there are no earlier archives or one is unreadable', () =>
-  Effect.gen(function* noEarlier() {
-    const fs = yield* FileSystem.FileSystem;
-    const { app, identities, root } = yield* fixture;
-    const empty = path.join(root, 'none');
-    expect((yield* takeUnits(app, identities, empty)).missing).toEqual([SHELL, 'crm', 'tax']);
-    yield* fs.makeDirectory(path.join(empty, 'zerops-units-0'), { recursive: true });
-    yield* fs.writeFileString(path.join(empty, 'zerops-units-0/units.tar.zst'), 'not an archive');
-    const unreadable = yield* takeUnits(app, identities, empty);
-    expect(unreadable.missing).toEqual([SHELL, 'crm', 'tax']);
-    expect(unreadable.result.stdout).toContain('is unreadable');
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.live(
-  'writes the identity table of a real build and builds nothing (build-app.sh --digests-only)',
-  () =>
-    Effect.gen(function* realDigests() {
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('lends units from the packed archive an earlier delivery pushed, which has no directory entries', () =>
+    Effect.gen(function* takePushed() {
       const fs = yield* FileSystem.FileSystem;
-      const temp = yield* fs.makeTempDirectoryScoped({ prefix: 'unit-digests-' });
-      const table = path.join(temp, DIGESTS_FILE);
-      const result = yield* collectToolingProcess(
-        ChildProcess.make('sh', [BUILD_APP, '--digests-only', table], {
-          cwd: APP,
-          env: {
-            BUILD_LOG_DIR: path.join(temp, 'logs'),
-            ONTOS_PUBLIC_ORIGIN: 'https://ontos-stage.web-revolution.cz',
-            ONTOS_SHOP_STOREFRONT_ORIGIN: 'https://ontos-stage-shop.web-revolution.cz',
-            ONTOS_STOREFRONT_ORIGIN: 'https://ontos-stage-akros.web-revolution.cz',
-            UNIT_CACHE_DIR: path.join(temp, 'cache'),
-          },
-          extendEnv: true,
-        }),
+      const { app, archives, identities, root } = yield* earlierArchives(
+        { crm: DIGEST, [SHELL]: OTHER, tax: DIGEST },
+        [],
       );
-      expect(result.status, result.stderr).toBe(0);
-      const rows = (yield* fs.readFileString(table)).trim().split('\n');
-      expect(rows.map((row) => row.split('\t')[0])).toContain('shell-super-app');
-      expect(rows.every((row) => /^[a-z-]+\t[a-f0-9]{64}\t/u.test(row))).toBe(true);
-      expect(result.stdout).toContain(`wrote the identities of ${String(rows.length)} units to ${table}`);
-      expect(result.stdout).not.toMatch(/\bbuilt\b|kept /u);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  120_000,
-);
+      const pushed = path.join(archives, 'zerops-units-0');
+      yield* fs.makeDirectory(pushed, { recursive: true });
+      const dists = path.join(root, 'laid-out');
+      for (const dir of [`apps/${SHELL}/dist`, 'verticals/crm/dist']) {
+        yield* fs.makeDirectory(path.dirname(path.join(dists, dir)), { recursive: true });
+        yield* fs.copy(path.join(app, dir), path.join(dists, dir));
+      }
+      const packed = yield* collectToolingProcess(
+        ChildProcess.make('sh', [
+          path.join(APP, 'scripts/zerops/pack-prebuilt-units.sh'),
+          dists,
+          path.join(pushed, UNITS_ARCHIVE),
+        ]),
+      );
+      expect(packed.status, packed.stderr).toBe(0);
+      const { missing, taken } = yield* takeUnits(app, identities, archives);
+      expect(missing).toEqual(['tax']);
+      expect(taken.toSorted()).toEqual(['crm', SHELL]);
+    }),
+  );
+
+  suite.effect('lends nothing when there are no earlier archives or one is unreadable', () =>
+    Effect.gen(function* noEarlier() {
+      const fs = yield* FileSystem.FileSystem;
+      const { app, identities, root } = yield* fixture;
+      const empty = path.join(root, 'none');
+      expect((yield* takeUnits(app, identities, empty)).missing).toEqual([SHELL, 'crm', 'tax']);
+      yield* fs.makeDirectory(path.join(empty, 'zerops-units-0'), { recursive: true });
+      yield* fs.writeFileString(path.join(empty, 'zerops-units-0/units.tar.zst'), 'not an archive');
+      const unreadable = yield* takeUnits(app, identities, empty);
+      expect(unreadable.missing).toEqual([SHELL, 'crm', 'tax']);
+      expect(unreadable.result.stdout).toContain('is unreadable');
+    }),
+  );
+
+  suite.effect(
+    'writes the identity table of a real build and builds nothing (build-app.sh --digests-only)',
+    () =>
+      Effect.gen(function* realDigests() {
+        const fs = yield* FileSystem.FileSystem;
+        const temp = yield* fs.makeTempDirectoryScoped({ prefix: 'unit-digests-' });
+        const table = path.join(temp, DIGESTS_FILE);
+        const result = yield* collectToolingProcess(
+          ChildProcess.make('sh', [BUILD_APP, '--digests-only', table], {
+            cwd: APP,
+            env: {
+              BUILD_LOG_DIR: path.join(temp, 'logs'),
+              ONTOS_PUBLIC_ORIGIN: 'https://ontos-stage.web-revolution.cz',
+              ONTOS_SHOP_STOREFRONT_ORIGIN: 'https://ontos-stage-shop.web-revolution.cz',
+              ONTOS_STOREFRONT_ORIGIN: 'https://ontos-stage-akros.web-revolution.cz',
+              UNIT_CACHE_DIR: path.join(temp, 'cache'),
+            },
+            extendEnv: true,
+          }),
+        );
+        expect(result.status, result.stderr).toBe(0);
+        const rows = (yield* fs.readFileString(table)).trim().split('\n');
+        expect(rows.map((row) => row.split('\t')[0])).toContain('shell-super-app');
+        expect(rows.every((row) => /^[a-z-]+\t[a-f0-9]{64}\t/u.test(row))).toBe(true);
+        expect(result.stdout).toContain(`wrote the identities of ${String(rows.length)} units to ${table}`);
+        expect(result.stdout).not.toMatch(/\bbuilt\b|kept /u);
+      }),
+    120_000,
+  );
+});

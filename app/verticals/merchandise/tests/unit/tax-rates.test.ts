@@ -663,24 +663,24 @@ it.effect('the confirmation time is the instant Tax was asked, not when its slow
   }),
 );
 
-it.effect('a module that holds no module credential reads as an outage that names it, before any request', () =>
-  Effect.gen(function* noModuleKey() {
-    const failure = yield* fetchTaxRateBook(scopeOf(randomUUID())).pipe(
-      Effect.flip,
-      Effect.provide(NodeCrypto.layer),
-      // The host handed this process no key of Merchandise; the Shell's address is set, but no request may be sent.
-      Effect.provideService(
-        ConfigProvider.ConfigProvider,
-        ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shell.test/api' }),
-      ),
-      Effect.provideService(FetchHttpClient.Fetch, () => Promise.reject(new Error('No request may be sent'))),
-    );
-    expect([failure.kind, failure.refusal]).toEqual([
-      'UNAVAILABLE',
-      'GatewayDelegationSourceError: No module credential of merchandise in this process: the host has not handed one over',
-    ]);
-  }),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('a module that holds no module credential reads as an outage that names it, before any request', () =>
+    Effect.gen(function* noModuleKey() {
+      const failure = yield* fetchTaxRateBook(scopeOf(randomUUID())).pipe(
+        Effect.flip,
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: 'http://shell.test/api' }),
+        ),
+        Effect.provideService(FetchHttpClient.Fetch, () => Promise.reject(new Error('No request may be sent'))),
+      );
+      expect([failure.kind, failure.refusal]).toEqual([
+        'UNAVAILABLE',
+        'GatewayDelegationSourceError: No module credential of merchandise in this process: the host has not handed one over',
+      ]);
+    }),
+  );
+});
 
 it.effect('the first staff read after Tax is set up takes its answer over itself, without a second read', () =>
   Effect.gen(function* staffReadSyncs() {

@@ -10,7 +10,7 @@ import {
 import { resolveRouteTarget, routeTargetKey } from '@app/storefront-foundation/routing';
 import type { ProductNavigation } from '@app/storefront-foundation/routing';
 import { storefrontNotice } from '@app/commerce-storefront-api-contracts/notices';
-import { Effect, Redacted } from 'effect';
+import { Layer, Effect, Redacted } from 'effect';
 
 import {
   detail,
@@ -34,8 +34,11 @@ const exact = (n: number, tenant = tenantId): ProductNavigation => ({
 });
 
 const run = (owners: RecordedOwners, navigation?: ProductNavigation, target = product) =>
-  resolveRouteTarget(navigation === undefined ? { context, target } : { context, navigation, target }).pipe(
-    Effect.provide(owners.layer),
+  Effect.flatMap(Layer.build(owners.layer), (facts) =>
+    Effect.provideContext(
+      resolveRouteTarget(navigation === undefined ? { context, target } : { context, navigation, target }),
+      facts,
+    ),
   );
 
 const visible = (variants: readonly number[], over = {}) =>
@@ -255,7 +258,7 @@ it.effect('keeps each owner failure and refusal apart', () =>
         context,
         customerSession: Redacted.make('session-token'),
         target: product,
-      }).pipe(Effect.provide(owners.layer));
+      }).pipe(Effect.provideContext(yield* Layer.build(owners.layer)));
       expect(resolution.outcome).toBe(outcome);
       if (resolution.outcome !== 'SAFE') {
         expect('diagnostic' in resolution ? resolution.diagnostic.reason : undefined).toBe(reason);
@@ -328,7 +331,7 @@ it.effect('reads nothing for a Product of another Tenant', () =>
     const resolution = yield* resolveRouteTarget({
       context,
       target: { kind: 'PRODUCT', productRef: productRef(10, '0198c000-0000-7000-8000-0000000000ff') },
-    }).pipe(Effect.provide(owners.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(owners.layer)));
     expect(resolution).toEqual({ diagnostic: { reason: 'NOT_DISCLOSED' }, outcome: 'MASKED' });
     expect(owners.calls.gate).toHaveLength(0);
     expect(owners.calls.product).toHaveLength(0);

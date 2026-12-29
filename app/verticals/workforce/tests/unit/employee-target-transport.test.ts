@@ -7,7 +7,7 @@ import {
   testCompositionRevision,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder, HttpServerRequest } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { EmployeeIdSchema, RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
@@ -19,8 +19,8 @@ it.live(
   () =>
     Effect.gen(function* targetReadTransport() {
       yield* pinTestDocument;
-      const employeeId = Schema.decodeUnknownSync(EmployeeIdSchema)('50000000-0000-4000-8000-000000000002');
-      const response = Schema.decodeUnknownSync(RecordsResponseSchema)({
+      const employeeId = yield* Schema.decodeUnknownEffect(EmployeeIdSchema)('50000000-0000-4000-8000-000000000002');
+      const response = yield* Schema.decodeUnknownEffect(RecordsResponseSchema)({
         actorPrincipalRef: {
           principalId: '30000000-0000-4000-8000-000000000001',
           tenantId: '10000000-0000-4000-8000-000000000001',
@@ -52,10 +52,11 @@ it.live(
           ),
         ),
       );
+      const transport = yield* Layer.build(inProcessFetch(issuer.application, owner));
       yield* Effect.gen(function* readEmployeeThroughGateway() {
         yield* executeRecords({ employeeId }, 'ordinary-record');
         yield* executeFreshRecords({ employeeId }, 'current-target');
-      }).pipe(Effect.provide(inProcessFetch(issuer.application, owner)));
+      }).pipe(Effect.provideContext(transport));
       expect(requests.map(({ headers }) => headers.get('cache-control'))).toEqual([null, 'no-store']);
       expect(requests.map(({ headers }) => headers.get('authorization'))).toEqual([
         'Bearer workforce-assertion-1',

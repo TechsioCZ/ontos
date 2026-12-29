@@ -5,7 +5,7 @@ import { ContentSelectionListResponseSchema } from '@app/content-contracts/conte
 import type { ContentKind } from '@app/content-contracts/content';
 import { ContentIdSchema } from '@app/content-contracts/identity';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
   fullDocument,
@@ -76,150 +76,153 @@ const documentFor = (
   );
 };
 
-describe('Content editorial journey over the public HTTP surface', () => {
-  it.live(
-    '1459-S01/S11 creates, edits, previews, selects, publishes and withdraws through Content Actions alone',
-    () =>
-      Effect.gen(function* journey() {
-        const content = yield* mountContent(makeContentApiRuntime);
-        const { fixture, post, read } = content;
-        const { manager, tenantId } = fixture;
-        yield* grantContentCapabilities(fixture, [
-          { capabilityKeys: CONTENT_CAPABILITIES, principalId: manager.principalId },
-        ]);
-        const create = Effect.fn('ContentTest.create')(function* create(kind: ContentKind, name: string) {
-          const body =
-            kind === 'MARKETING_COPY'
-              ? { internalName: name, kind, subject: { ...productRef(), tenantId } }
-              : { internalName: name, kind };
-          const { contentId } = yield* acceptedBody(
-            CreateContentResultSchema,
-            yield* post(manager, 'create-content', body),
-          );
-          const { variantId } = yield* acceptedBody(
-            CreateVariantResultSchema,
-            yield* post(manager, 'create-variant', { contentId, language: 'cs', scope: { kind: 'TENANT' } }),
-          );
-          return { contentId, variantId };
-        });
-        const shared = yield* create('NAMED_BLOCK', 'Shared delivery note');
-        const linked = yield* create('PAGE', 'Terms');
-        const own = { blockVariantId: shared.variantId, linkedContentId: linked.contentId, tenantId };
-
-        for (const families of FAMILIES) {
-          const [kind] = families;
-          const { contentId, variantId } = yield* create(kind, `${kind} journey`);
-          const named = { contentId, variantId };
-          const document = documentFor(families, own);
-
-          const first = yield* acceptedBody(
-            SaveRevisionResultSchema,
-            yield* post(manager, 'save-revision', {
-              ...named,
-              document: { blocks: [], title: 'First draft' },
-            }),
-          );
-          const { revisionId } = yield* acceptedBody(
-            SaveRevisionResultSchema,
-            yield* post(manager, 'save-revision', {
-              ...named,
-              document,
-              editorialNote: 'Check before release',
-              expectedHeadRevisionId: first.revisionId,
-            }),
-          );
-          /** The preview exactly as the wire carries it, so an added or lost document member shows. */
-          const preview = Effect.gen(function* currentPreview() {
-            const response = yield* read(manager, 'content-revision-preview', { ...named, revisionId });
-            expect(response.status, response.text).toBe(200);
-            return Schema.decodeUnknownSync(WirePreviewSchema)(response.body);
+it.layer(nativeServices, { excludeTestServices: true })(
+  'Content editorial journey over the public HTTP surface',
+  (suite) => {
+    suite.effect(
+      '1459-S01/S11 creates, edits, previews, selects, publishes and withdraws through Content Actions alone',
+      () =>
+        Effect.gen(function* journey() {
+          const content = yield* mountContent(makeContentApiRuntime);
+          const { fixture, post, read } = content;
+          const { manager, tenantId } = fixture;
+          yield* grantContentCapabilities(fixture, [
+            { capabilityKeys: CONTENT_CAPABILITIES, principalId: manager.principalId },
+          ]);
+          const create = Effect.fn('ContentTest.create')(function* create(kind: ContentKind, name: string) {
+            const body =
+              kind === 'MARKETING_COPY'
+                ? { internalName: name, kind, subject: { ...productRef(), tenantId } }
+                : { internalName: name, kind };
+            const { contentId } = yield* acceptedBody(
+              CreateContentResultSchema,
+              yield* post(manager, 'create-content', body),
+            );
+            const { variantId } = yield* acceptedBody(
+              CreateVariantResultSchema,
+              yield* post(manager, 'create-variant', { contentId, language: 'cs', scope: { kind: 'TENANT' } }),
+            );
+            return { contentId, variantId };
           });
-          const drafted = yield* preview;
-          expect(drafted).toMatchObject({ publication: { state: 'NEVER_PUBLISHED', version: 0 }, status: 'PREVIEW' });
-          expect(drafted.revision).toMatchObject({ editorialNote: 'Check before release', revisionId });
-          expect(drafted.revision.document).toEqual(document);
+          const shared = yield* create('NAMED_BLOCK', 'Shared delivery note');
+          const linked = yield* create('PAGE', 'Terms');
+          const own = { blockVariantId: shared.variantId, linkedContentId: linked.contentId, tenantId };
 
-          const use =
-            kind === 'MARKETING_COPY'
-              ? { subject: { ...productRef(), tenantId }, useKey: 'product-marketing' }
-              : { useKey: kind.toLowerCase().replaceAll('_', '-') };
-          yield* acceptedBody(
-            ChangeSelectionResultSchema,
-            yield* post(manager, 'change-selection', {
-              choice: 'VARIANT',
-              expectedVersion: 0,
-              language: 'cs',
-              target: { kind: 'TENANT' },
-              use,
-              variantId,
-            }),
-          );
-          const published = yield* acceptedBody(
-            PublishRevisionResultSchema,
-            yield* post(manager, 'publish-revision', { ...named, expectedPublicationVersion: 0, revisionId }),
-          );
-          expect(published).toMatchObject({ publicationVersion: 1, revisionId });
-          const released = yield* preview;
-          expect(released.publication).toMatchObject({ publishedRevisionId: revisionId, state: 'PUBLISHED' });
-          expect(released.revision.document).toEqual(document);
+          for (const families of FAMILIES) {
+            const [kind] = families;
+            const { contentId, variantId } = yield* create(kind, `${kind} journey`);
+            const named = { contentId, variantId };
+            const document = documentFor(families, own);
 
-          yield* acceptedBody(
-            WithdrawPublicationResultSchema,
-            yield* post(manager, 'withdraw-publication', { ...named, expectedPublicationVersion: 1 }),
-          );
-          const withdrawn = yield* preview;
-          expect(withdrawn.publication).toMatchObject({ state: 'WITHDRAWN', version: 2 });
-          expect(withdrawn.revision.document).toEqual(document);
+            const first = yield* acceptedBody(
+              SaveRevisionResultSchema,
+              yield* post(manager, 'save-revision', {
+                ...named,
+                document: { blocks: [], title: 'First draft' },
+              }),
+            );
+            const { revisionId } = yield* acceptedBody(
+              SaveRevisionResultSchema,
+              yield* post(manager, 'save-revision', {
+                ...named,
+                document,
+                editorialNote: 'Check before release',
+                expectedHeadRevisionId: first.revisionId,
+              }),
+            );
+            /** The preview exactly as the wire carries it, so an added or lost document member shows. */
+            const preview = Effect.gen(function* currentPreview() {
+              const response = yield* read(manager, 'content-revision-preview', { ...named, revisionId });
+              expect(response.status, response.text).toBe(200);
+              return yield* Schema.decodeUnknownEffect(WirePreviewSchema)(response.body);
+            });
+            const drafted = yield* preview;
+            expect(drafted).toMatchObject({ publication: { state: 'NEVER_PUBLISHED', version: 0 }, status: 'PREVIEW' });
+            expect(drafted.revision).toMatchObject({ editorialNote: 'Check before release', revisionId });
+            expect(drafted.revision.document).toEqual(document);
 
-          const detail = yield* acceptedBody(
-            ContentManagementDetailResponseSchema,
-            yield* read(manager, 'content-management-detail', { contentId }),
+            const use =
+              kind === 'MARKETING_COPY'
+                ? { subject: { ...productRef(), tenantId }, useKey: 'product-marketing' }
+                : { useKey: kind.toLowerCase().replaceAll('_', '-') };
+            yield* acceptedBody(
+              ChangeSelectionResultSchema,
+              yield* post(manager, 'change-selection', {
+                choice: 'VARIANT',
+                expectedVersion: 0,
+                language: 'cs',
+                target: { kind: 'TENANT' },
+                use,
+                variantId,
+              }),
+            );
+            const published = yield* acceptedBody(
+              PublishRevisionResultSchema,
+              yield* post(manager, 'publish-revision', { ...named, expectedPublicationVersion: 0, revisionId }),
+            );
+            expect(published).toMatchObject({ publicationVersion: 1, revisionId });
+            const released = yield* preview;
+            expect(released.publication).toMatchObject({ publishedRevisionId: revisionId, state: 'PUBLISHED' });
+            expect(released.revision.document).toEqual(document);
+
+            yield* acceptedBody(
+              WithdrawPublicationResultSchema,
+              yield* post(manager, 'withdraw-publication', { ...named, expectedPublicationVersion: 1 }),
+            );
+            const withdrawn = yield* preview;
+            expect(withdrawn.publication).toMatchObject({ state: 'WITHDRAWN', version: 2 });
+            expect(withdrawn.revision.document).toEqual(document);
+
+            const detail = yield* acceptedBody(
+              ContentManagementDetailResponseSchema,
+              yield* read(manager, 'content-management-detail', { contentId }),
+            );
+            expect(detail.variants).toMatchObject([
+              { headRevisionId: revisionId, publication: { state: 'WITHDRAWN', version: 2 }, variantId },
+            ]);
+            // Withdrawal removes no selection: the use still names the variant.
+            expect(detail.selections).toMatchObject([{ use, variantId, version: 1 }]);
+            const history = yield* acceptedBody(
+              ContentHistoryResponseSchema,
+              yield* read(manager, 'content-history', { contentId }),
+            );
+            expect(history.events.map((event) => (event.type === 'SELECTION' ? event.type : event.kind))).toEqual([
+              'SELECTION',
+              'PUBLISHED',
+              'WITHDRAWN',
+            ]);
+          }
+
+          const listed = yield* acceptedBody(
+            ContentManagementListResponseSchema,
+            yield* read(manager, 'content-management-list', {}),
           );
-          expect(detail.variants).toMatchObject([
-            { headRevisionId: revisionId, publication: { state: 'WITHDRAWN', version: 2 }, variantId },
+          expect(listed.contents).toHaveLength(FAMILIES.length + 2);
+          const selections = yield* acceptedBody(
+            ContentSelectionListResponseSchema,
+            yield* read(manager, 'content-selection-list', {}),
+          );
+          expect(selections.selections).toHaveLength(FAMILIES.length);
+
+          // The staff editor handles articles and pages, and every page, navigation entry and
+          // component it contributes is a read: each change still goes through the Actions above.
+          const { navigation, pages, publicComponents } = contentManifest.publicSurface.shellContributions;
+          expect(navigation.map(({ pageKey }) => pageKey)).toEqual([
+            'commerce.content.page.articles',
+            'commerce.content.page.system',
           ]);
-          // Withdrawal removes no selection: the use still names the variant.
-          expect(detail.selections).toMatchObject([{ use, variantId, version: 1 }]);
-          const history = yield* acceptedBody(
-            ContentHistoryResponseSchema,
-            yield* read(manager, 'content-history', { contentId }),
-          );
-          expect(history.events.map((event) => (event.type === 'SELECTION' ? event.type : event.kind))).toEqual([
-            'SELECTION',
-            'PUBLISHED',
-            'WITHDRAWN',
+          expect(pages.map(({ entrypoint }) => entrypoint.entrypointKey).toSorted()).toEqual([
+            'commerce.content.page.article-editor',
+            'commerce.content.page.article-new',
+            'commerce.content.page.articles',
+            'commerce.content.page.system',
+            'commerce.content.page.system-editor',
+            'commerce.content.page.system-new',
           ]);
-        }
-
-        const listed = yield* acceptedBody(
-          ContentManagementListResponseSchema,
-          yield* read(manager, 'content-management-list', {}),
-        );
-        expect(listed.contents).toHaveLength(FAMILIES.length + 2);
-        const selections = yield* acceptedBody(
-          ContentSelectionListResponseSchema,
-          yield* read(manager, 'content-selection-list', {}),
-        );
-        expect(selections.selections).toHaveLength(FAMILIES.length);
-
-        // The staff editor handles articles and pages, and every page, navigation entry and
-        // component it contributes is a read: each change still goes through the Actions above.
-        const { navigation, pages, publicComponents } = contentManifest.publicSurface.shellContributions;
-        expect(navigation.map(({ pageKey }) => pageKey)).toEqual([
-          'commerce.content.page.articles',
-          'commerce.content.page.system',
-        ]);
-        expect(pages.map(({ entrypoint }) => entrypoint.entrypointKey).toSorted()).toEqual([
-          'commerce.content.page.article-editor',
-          'commerce.content.page.article-new',
-          'commerce.content.page.articles',
-          'commerce.content.page.system',
-          'commerce.content.page.system-editor',
-          'commerce.content.page.system-new',
-        ]);
-        expect(publicComponents).toEqual([]);
-        expect(pages.map(({ entrypoint }) => entrypoint.access)).toEqual(pages.map(() => 'read'));
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-    300_000,
-  );
-});
+          expect(publicComponents).toEqual([]);
+          expect(pages.map(({ entrypoint }) => entrypoint.access)).toEqual(pages.map(() => 'read'));
+        }),
+      300_000,
+    );
+  },
+);

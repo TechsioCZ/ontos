@@ -310,6 +310,7 @@ it.effect('authenticated home renders server-composed navigation and selected le
 it.live('successful tenant switch performs a full document reload', () => {
   const bff = switchingBff();
   return Effect.gen(function* successfulTenantSwitchPerformsAFull() {
+    yield* Layer.build(bff.browser);
     const user = userEvent.setup();
     const { nextNavigation } = yield* renderHome(authenticatedModel());
     const boundary = sessionBoundary();
@@ -318,12 +319,13 @@ it.live('successful tenant switch performs a full document reload', () => {
     yield* networkIdle;
     expect(sent(bff, 'switchTenant')).toEqual([{ acceptLanguage: 'en', body: { tenantId: tenantId2 } }]);
     expect(boundary()).toEqual({ announced: true, resets: 1 });
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('successful legal-entity switch performs a full document reload', () => {
   const bff = switchingBff();
   return Effect.gen(function* successfulLegalEntitySwitchPerformsA() {
+    yield* Layer.build(bff.browser);
     const user = userEvent.setup();
     const { nextNavigation } = yield* renderHome(authenticatedModel());
     const boundary = sessionBoundary();
@@ -332,7 +334,7 @@ it.live('successful legal-entity switch performs a full document reload', () => 
     yield* networkIdle;
     expect(sent(bff, 'switchLegalEntity')).toEqual([{ acceptLanguage: 'en', body: { legalEntityId: legalEntityId2 } }]);
     expect(boundary()).toEqual({ announced: true, resets: 1 });
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.effect('offers no header search to a person the composition does not admit to it', () =>
@@ -424,6 +426,7 @@ it.live('top-bar typeahead searches each typed text, shows only the latest answe
       suggestions: ({ query }) => held.get(query) ?? Effect.succeed(suggestionsAnswer),
     });
     yield* Effect.gen(function* typeAndRead() {
+      yield* Layer.build(bff.browser);
       const user = userEvent.setup();
       yield* renderHome(authenticatedModel());
       const searchbox = screen.getByRole('searchbox');
@@ -462,7 +465,7 @@ it.live('top-bar typeahead searches each typed text, shows only the latest answe
       expect(document.activeElement).toBe(screen.getByRole('searchbox'));
       yield* Effect.promise(() => user.keyboard('{Escape}'));
       expect(screen.queryByRole('list', { name: 'party.registry' })).toBeNull();
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
   }),
 );
 
@@ -477,6 +480,7 @@ it.live('a late answer for an older text never reaches the current suggestions p
     },
   });
   return Effect.gen(function* lateOlderQuery() {
+    yield* Layer.build(bff.browser);
     const user = userEvent.setup();
     yield* renderHome(authenticatedModel());
     const input = screen.getByRole('searchbox');
@@ -490,7 +494,7 @@ it.live('a late answer for an older text never reaches the current suggestions p
     yield* Effect.sleep('50 millis');
     expect(screen.queryByText('Unit old')).toBeNull();
     expect(screen.getByText('Unit new')).toBeTruthy();
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('a late answer for the same text in an older composition or locale never reaches the panel', () => {
@@ -507,6 +511,7 @@ it.live('a late answer for the same text in an older composition or locale never
     },
   });
   return Effect.gen(function* lateOlderContext() {
+    yield* Layer.build(bff.browser);
     const view = render(suggestionProbe('1'.repeat(64), 'en'));
     yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(1)));
     view.rerender(suggestionProbe('2'.repeat(64), 'en'));
@@ -526,7 +531,7 @@ it.live('a late answer for the same text in an older composition or locale never
       { acceptLanguage: 'en', body: { compositionRevision: '2'.repeat(64), purpose: 'suggestions', query: 'Unit' } },
       { acceptLanguage: 'cs', body: { compositionRevision: '2'.repeat(64), purpose: 'suggestions', query: 'Unit' } },
     ]);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('a suggestion answered under an older composition or locale leaves the panel when the context changes', () => {
@@ -543,6 +548,7 @@ it.live('a suggestion answered under an older composition or locale leaves the p
     },
   });
   return Effect.gen(function* suggestionContextSwitch() {
+    yield* Layer.build(bff.browser);
     const view = render(suggestionProbe('1'.repeat(64), 'en'));
     yield* Effect.promise(() => waitFor(() => expect(sent(bff, 'suggestions')).toHaveLength(1)));
     yield* Deferred.succeed(first, suggestionAnswer('unit-first', 'Unit first'));
@@ -559,7 +565,7 @@ it.live('a suggestion answered under an older composition or locale leaves the p
     yield* Effect.promise(() => waitFor(() => expect(screen.queryByText('Unit second')).toBeNull()));
     yield* Deferred.succeed(third, suggestionAnswer('unit-third', 'Unit third'));
     yield* Effect.promise(() => screen.findByText('Unit third'));
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('"/" focuses the top-bar search outside text fields', () =>
@@ -574,6 +580,7 @@ it.live('"/" focuses the top-bar search outside text fields', () =>
 it.live('logout clears the authenticated composition together', () => {
   const bff = switchingBff();
   return Effect.gen(function* logoutClearsTheAuthenticatedCompositionTogether() {
+    yield* Layer.build(bff.browser);
     const user = userEvent.setup();
     const { nextNavigation } = yield* renderHome(authenticatedModel());
     const boundary = sessionBoundary();
@@ -590,7 +597,7 @@ it.live('logout clears the authenticated composition together', () => {
     // `toEqual` treats an absent body and an undefined one alike: sign-out sends none.
     expect(sent(bff, 'signOut')).toEqual([{ acceptLanguage: 'en' }]);
     expect(boundary()).toEqual({ announced: true, resets: 1 });
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 const tenantAuthenticationRequired = Schema.decodeUnknownSync(TenantAuthenticationRequiredProblemSchema)({
@@ -659,6 +666,7 @@ it.live.each(switchFailureCases)(
   ({ choice, endpoint, reloads, script }) => {
     const bff = switchingBff(script);
     return Effect.gen(function* settlesTheSwitchFailure() {
+      yield* Layer.build(bff.browser);
       const user = userEvent.setup();
       const { navigations, nextNavigation } = yield* renderHome(authenticatedModel());
       const boundary = sessionBoundary();
@@ -683,7 +691,7 @@ it.live.each(switchFailureCases)(
       );
       expect(Boolean(contextSwitch().nextElementSibling?.textContent)).toBe(!reloads);
       expect(retry.hasAttribute('disabled') || retry.getAttribute('aria-disabled') === 'true').toBe(false);
-    }).pipe(Effect.provide(bff.browser));
+    });
   },
 );
 
@@ -836,6 +844,7 @@ const tenantScopeLegalEntities: AuthenticatedHomePageModel['legalEntities'] = {
 it.live('offers explicit tenant scope only when admitted and reloads after selection', () => {
   const bff = switchingBff();
   return Effect.gen(function* selectTenantScope() {
+    yield* Layer.build(bff.browser);
     const model = authenticatedModel();
     const user = userEvent.setup();
     const { nextNavigation } = yield* renderHome({
@@ -852,7 +861,7 @@ it.live('offers explicit tenant scope only when admitted and reloads after selec
     expect(sent(bff, 'switchToTenantContext')).toEqual([{ acceptLanguage: 'en' }]);
     expect(sent(bff, 'switchLegalEntity')).toEqual([]);
     expect(boundary()).toEqual({ announced: true, resets: 1 });
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('does not expose tenant scope from company access alone', () =>

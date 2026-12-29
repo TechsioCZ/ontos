@@ -53,13 +53,19 @@ export const provisionPlatformModuleCredentials = Effect.fn('PlatformModuleCrede
       BETTER_AUTH_URL: input.authUrl,
       DATABASE_URL: input.databases.admin.connectionString,
     }).pipe(Effect.orDie);
-    const coreContext = yield* Layer.build(
-      CoreDatabaseLive.pipe(
-        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
-        Layer.provide(Layer.succeed(DatabaseConfig, input.databases.admin)),
+    const services = yield* Layer.build(
+      Layer.merge(
+        CoreDatabaseLive.pipe(
+          Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+          Layer.provide(Layer.succeed(DatabaseConfig, input.databases.admin)),
+        ),
+        ApiKeyServiceLive.pipe(
+          Layer.provide(Layer.succeed(AuthConfig, configuration)),
+          Layer.provideMerge(Layer.succeed(AuthDatabase, input.authDatabase)),
+        ),
       ),
     );
-    const core = Context.get(coreContext, CoreDatabase);
+    const core = Context.get(services, CoreDatabase);
     const provisioned = yield* provisionModuleCredentials({
       appIds: input.appIds,
       bootId: yield* crypto.uuidV4(),
@@ -69,13 +75,7 @@ export const provisionPlatformModuleCredentials = Effect.fn('PlatformModuleCrede
         composition: input.snapshot.composition,
         contracts: input.snapshot.composition.modules,
       }),
-    }).pipe(
-      Effect.provide(ApiKeyServiceLive),
-      Effect.provideService(AuthConfig, configuration),
-      Effect.provideService(AuthDatabase, input.authDatabase),
-      Effect.provideService(CoreDatabase, core),
-      Effect.orDie,
-    );
+    }).pipe(Effect.provideContext(services), Effect.orDie);
     const enrolment = yield* loadModuleCredentialEnrolment(core.executor).pipe(Effect.orDie);
     const credentials = new Map<string, PlatformModuleCredential>();
     for (const appId of input.appIds) {

@@ -59,7 +59,7 @@ it.live('runtime-role atomic query includes a concurrent unknown Position insert
         ),
         correlationId: 'position-set-postgres',
       };
-      const input = Schema.decodeUnknownSync(RelevantStockPositionSetRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(RelevantStockPositionSetRequestSchema)({
         mode: 'POTENTIALLY_RELEVANT_POSITIONS',
         scope: {
           ...request.scope,
@@ -216,7 +216,7 @@ it.live('runtime-role atomic query includes a concurrent unknown Position insert
         return;
       }
       expect(bindingChanged.previousProof).toBe('INVALIDATED');
-      const bindingSnapshot = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const bindingSnapshot = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         bindingRef: {
           moduleId: 'commerce.inventory',
           resourceId: bindingId,
@@ -257,7 +257,7 @@ it.live('runtime-role atomic query includes a concurrent unknown Position insert
         })),
       );
       for (const id of eligibilityIds) {
-        const sharingSnapshot = Schema.decodeUnknownSync(StockSharingEligibilitySchema)({
+        const sharingSnapshot = yield* Schema.decodeUnknownEffect(StockSharingEligibilitySchema)({
           commerceValidation: {
             evidenceRef: sharing.commerceValidationEvidenceRef,
             observedAt: sharing.commerceValidationObservedAt.toISOString(),

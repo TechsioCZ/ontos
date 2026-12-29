@@ -767,7 +767,7 @@ describe('Catalog Selection package and Unit owner basis', () => {
         ['resourceType', 'commerce.catalog.product'],
         ['tenantId', '99999999-9999-4999-8999-999999999999'],
       ] as const) {
-        const configured = Schema.decodeUnknownSync(CatalogSelectionSchema)({
+        const configured = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
           ...selection,
           configuration: {
             choices: [
@@ -899,7 +899,7 @@ describe('Catalog Selection package and Unit owner basis', () => {
       expect(result).toMatchObject({
         status: 'INVALID',
       });
-      const complete = Schema.decodeUnknownSync(CatalogSelectionSchema)({
+      const complete = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
         ...selection,
         configuration: {
           choices: ['length', 'type'].map((choiceKey) => ({ choiceKey, value: 'A' })),
@@ -1092,7 +1092,7 @@ describe('Catalog Selection package and Unit owner basis', () => {
         scope,
       ).read(selection, new Date('2026-09-18T10:00:00.000Z'));
       expect(after.status).toBe('INVALID');
-      const successorSelection = Schema.decodeUnknownSync(CatalogSelectionSchema)({
+      const successorSelection = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
         ...selection,
         packageOption: {
           ...selection.packageOption,
@@ -1144,7 +1144,7 @@ describe('Catalog Selection package and Unit owner basis', () => {
 
   it.effect('does not treat a predefined component configuration as open, but requires its exact Current proof', () =>
     Effect.gen(function* configuredComponent() {
-      const configured = Schema.decodeUnknownSync(CatalogSelectionSchema)({
+      const configured = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
         configuration: {
           choices: [
             {

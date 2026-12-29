@@ -93,41 +93,42 @@ const relayedAnswer = (body: Schema.Json, status = 200) =>
     headers: { "ontos-owner-set-cookies": "[]", "ontos-owner-status": String(status) },
   });
 
-const fixture = () => {
-  const requests: (typeof Read.Type)[] = [];
-  let unavailable = false;
-  const application = Layer.mergeAll(
-    tokenRoute,
-    HttpRouter.add(
-      "POST",
-      OWNER_DOUBLE_PATH,
-      Effect.gen(function* answerOwnerRead() {
-        const read = yield* relayedRead;
-        requests.push(read);
-        if (read.readName === "current-market-catalog") {
-          return unavailable
-            ? relayedAnswer({ code: "read_handler_unavailable" }, 503)
-            : relayedAnswer(marketCatalog);
-        }
-        return relayedAnswer({
-          market,
-          products: [{ id: "current-owner-product", name: "Aktuální produkt", slug: "aktualni" }],
-          revision: 7,
-        });
-      }).pipe(Effect.orDie),
-    ),
-  );
-  return {
-    fail: () => {
-      unavailable = true;
-    },
-    layer: ownerServer(application, environment),
-    recover: () => {
-      unavailable = false;
-    },
-    requests,
-  };
-};
+const fixture = () =>
+  Effect.gen(function* startOwner() {
+    const requests: (typeof Read.Type)[] = [];
+    let unavailable = false;
+    const application = Layer.mergeAll(
+      tokenRoute,
+      HttpRouter.add(
+        "POST",
+        OWNER_DOUBLE_PATH,
+        Effect.gen(function* answerOwnerRead() {
+          const read = yield* relayedRead;
+          requests.push(read);
+          if (read.readName === "current-market-catalog") {
+            return unavailable
+              ? relayedAnswer({ code: "read_handler_unavailable" }, 503)
+              : relayedAnswer(marketCatalog);
+          }
+          return relayedAnswer({
+            market,
+            products: [{ id: "current-owner-product", name: "Aktuální produkt", slug: "aktualni" }],
+            revision: 7,
+          });
+        }).pipe(Effect.orDie),
+      ),
+    );
+    yield* Layer.build(ownerServer(application, environment));
+    return {
+      fail: () => {
+        unavailable = true;
+      },
+      recover: () => {
+        unavailable = false;
+      },
+      requests,
+    };
+  });
 
 const RenderMessage = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("checkpoint") }),
@@ -326,19 +327,19 @@ const ownerReadNames = (requests: (typeof Read.Type)[]) =>
   readNames(requests.filter((read) => !isRevisionRead(read))).toSorted();
 
 describe("market read lifetime at the real server renderer", () => {
-  it.live("reuses the HTTP operation inside native App Route stores at full admission", () => {
-    const owner = fixture();
-    return Effect.gen(function* appRouteAdmission() {
+  it.live("reuses the HTTP operation inside native App Route stores at full admission", () =>
+    Effect.gen(function* appRouteAdmission() {
+      const owner = yield* fixture();
       const result = yield* Effect.promise(() => renderReads(1, () => {}, true));
       expect(result).toEqual([{ markets: marketCatalog, same: true }]);
       expect(readNames(owner.requests)).toEqual(["current-market-catalog"]);
-    }).pipe(Effect.provide(owner.layer));
-  });
+    }),
+  );
   it.live(
     "runs the shared catalogue read in its own operation beside the render's cart scope read",
-    () => {
-      const owner = fixture();
-      return Effect.gen(function* sharedLocaleRead() {
+    () =>
+      Effect.gen(function* sharedLocaleRead() {
+        const owner = yield* fixture();
         const result = yield* Effect.promise(() => renderReads(1));
         expect(result).toEqual([{ cart: readyCart, catalog: readyCatalog }]);
         // Awaiting the child close drains every HTTP chain before the exact-count assertions. The catalogue answer is
@@ -356,15 +357,14 @@ describe("market read lifetime at the real server renderer", () => {
             .map((read) => read.query.view?.storefrontCatalog.includeCategories)
             .toSorted((left, right) => Number(left) - Number(right)),
         ).toEqual([false, true]);
-      }).pipe(Effect.provide(owner.layer));
-    },
+      }),
   );
 
   it.live(
     "starts fresh cart scope reads per render and shares the catalogue answer of one revision",
-    () => {
-      const owner = fixture();
-      return Effect.gen(function* independentRenders() {
+    () =>
+      Effect.gen(function* independentRenders() {
+        const owner = yield* fixture();
         const result = yield* Effect.promise(() => renderReads(2));
         expect(result).toEqual(
           Array.from({ length: 2 }, () => ({ cart: readyCart, catalog: readyCatalog })),
@@ -379,14 +379,13 @@ describe("market read lifetime at the real server renderer", () => {
           "records",
           "records",
         ]);
-      }).pipe(Effect.provide(owner.layer));
-    },
+      }),
   );
 
-  it.live("retries a failed market read once per chain, then recovers on the next render", () => {
-    const owner = fixture();
-    owner.fail();
-    return Effect.gen(function* failedThenFreshRender() {
+  it.live("retries a failed market read once per chain, then recovers on the next render", () =>
+    Effect.gen(function* failedThenFreshRender() {
+      const owner = yield* fixture();
+      owner.fail();
       const result = yield* Effect.promise(() =>
         renderReads(2, () => {
           // The catalogue's own operation and the render's cart scope (shared by its later read) each retry once.
@@ -411,12 +410,12 @@ describe("market read lifetime at the real server renderer", () => {
         "records",
         "records",
       ]);
-    }).pipe(Effect.provide(owner.layer));
-  });
+    }),
+  );
 
-  it.live("does not share market or merchandise responses between calls outside a render", () => {
-    const owner = fixture();
-    return Effect.gen(function* separateScopeCalls() {
+  it.live("does not share market or merchandise responses between calls outside a render", () =>
+    Effect.gen(function* separateScopeCalls() {
+      const owner = yield* fixture();
       const first = yield* Effect.promise(() => storefrontRuntime.runPromise(getCartScope("cs")));
       const second = yield* Effect.promise(() => storefrontRuntime.runPromise(getCartScope("cs")));
       expect(first).toEqual(readyCart.scope);
@@ -427,38 +426,38 @@ describe("market read lifetime at the real server renderer", () => {
         "current-market-catalog",
         "records",
       ]);
-    }).pipe(Effect.provide(owner.layer));
-  });
+    }),
+  );
 });
 
-const pendingMarketOwner = () => {
-  const started = Promise.withResolvers<null>();
-  const stopped = Promise.withResolvers<null>();
-  const release = Promise.withResolvers<null>();
-  let requests = 0;
-  const application = Layer.mergeAll(
-    tokenRoute,
-    HttpRouter.add(
-      "POST",
-      OWNER_DOUBLE_PATH,
-      Effect.gen(function* pendingMarketRead() {
-        requests += 1;
-        started.resolve(null);
-        yield* Effect.promise(() => release.promise).pipe(
-          Effect.onInterrupt(() => Effect.sync(() => stopped.resolve(null))),
-        );
-        return relayedAnswer(marketCatalog);
-      }),
-    ),
-  );
-  return {
-    layer: ownerServer(application, environment),
-    release: () => release.resolve(null),
-    requests: () => requests,
-    started: started.promise,
-    stopped: stopped.promise,
-  };
-};
+const pendingMarketOwner = () =>
+  Effect.gen(function* startOwner() {
+    const started = Promise.withResolvers<null>();
+    const stopped = Promise.withResolvers<null>();
+    const release = Promise.withResolvers<null>();
+    let requests = 0;
+    const markStopped = Effect.sync(() => stopped.resolve(null));
+    const application = Layer.mergeAll(
+      tokenRoute,
+      HttpRouter.add(
+        "POST",
+        OWNER_DOUBLE_PATH,
+        Effect.gen(function* pendingMarketRead() {
+          requests += 1;
+          started.resolve(null);
+          yield* Effect.promise(() => release.promise).pipe(Effect.onInterrupt(() => markStopped));
+          return relayedAnswer(marketCatalog);
+        }),
+      ),
+    );
+    yield* Layer.build(ownerServer(application, environment));
+    return {
+      release: () => release.resolve(null),
+      requests: () => requests,
+      started: started.promise,
+      stopped: stopped.promise,
+    };
+  });
 
 describe("shared market operation cancellation", () => {
   it.effect(
@@ -470,6 +469,7 @@ describe("shared market operation cancellation", () => {
         return Response.json(marketCatalog);
       };
       return Effect.gen(function* unownedSharedDeadline() {
+        const client = yield* Layer.build(storefrontHttpClientLayer);
         const shared = yield* createMarketCatalogRead();
         yield* TestClock.adjust("30 seconds");
         const failure = yield* shared({
@@ -478,21 +478,18 @@ describe("shared market operation cancellation", () => {
           legalEntityId,
           shellUrl: "https://shell.example",
           tenantId,
-        }).pipe(Effect.flip);
+        }).pipe(Effect.provideContext(client), Effect.flip);
         expect(failure).toMatchObject({ reason: "deadline" });
         expect(calls).toBe(0);
-      }).pipe(
-        Effect.provide(storefrontHttpClientLayer),
-        Effect.provideService(FetchHttpClient.Fetch, fetch),
-      );
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
     },
   );
 
   it.live(
     "charges 32 subscribers to their own requests without a 33rd shared-source admission",
-    () => {
-      const owner = pendingMarketOwner();
-      return Effect.gen(function* sharedBurst() {
+    () =>
+      Effect.gen(function* sharedBurst() {
+        const owner = yield* pendingMarketOwner();
         const config = yield* readConfiguration(process.env);
         yield* Effect.promise(async () => {
           const shared = await storefrontRuntime.runPromise(createMarketCatalogRead());
@@ -517,15 +514,14 @@ describe("shared market operation cancellation", () => {
             await Promise.allSettled(pending);
           }
         });
-      }).pipe(Effect.provide(owner.layer));
-    },
+      }),
   );
 
   it.live(
     "does not restart the deadline when an explicitly owned shared read is subscribed lazily",
-    () => {
-      const owner = pendingMarketOwner();
-      return Effect.gen(function* lazyDeadline() {
+    () =>
+      Effect.gen(function* lazyDeadline() {
+        const owner = yield* pendingMarketOwner();
         const config = yield* readConfiguration(process.env);
         yield* Effect.promise(async () => {
           const operation = await storefrontRuntime.runPromise(createOperation({ timeoutMs: 120 }));
@@ -544,50 +540,46 @@ describe("shared market operation cancellation", () => {
             owner.release();
           }
         });
-      }).pipe(Effect.provide(owner.layer));
-    },
+      }),
   );
 
-  it.live(
-    "keeps the shared read alive for a surviving waiter after the first caller cancels",
-    () => {
-      const owner = pendingMarketOwner();
-      return Effect.gen(function* survivingWaiter() {
-        const config = yield* readConfiguration(process.env);
-        yield* Effect.promise(async () => {
-          const shared = await storefrontRuntime.runPromise(createMarketCatalogRead());
-          const first = new AbortController();
-          const second = new AbortController();
-          const firstResult = storefrontRuntime
-            .runPromise(withOwnerOperation(shared(config), { signal: first.signal }))
-            .then(() => "success")
-            .catch(() => "cancelled");
-          const secondResult = storefrontRuntime.runPromise(
-            withOwnerOperation(shared(config), { signal: second.signal }),
-          );
-          try {
-            await owner.started;
-            first.abort();
-            expect(await firstResult).toBe("cancelled");
-            owner.release();
-            const surviving = await secondResult;
-            expect(surviving.markets).toEqual(marketCatalog);
-            expect(owner.requests()).toBe(1);
-          } finally {
-            second.abort();
-            owner.release();
-            await secondResult.catch(() => {});
-          }
-        });
-      }).pipe(Effect.provide(owner.layer));
-    },
+  it.live("keeps the shared read alive for a surviving waiter after the first caller cancels", () =>
+    Effect.gen(function* survivingWaiter() {
+      const owner = yield* pendingMarketOwner();
+      const config = yield* readConfiguration(process.env);
+      yield* Effect.promise(async () => {
+        const shared = await storefrontRuntime.runPromise(createMarketCatalogRead());
+        const first = new AbortController();
+        const second = new AbortController();
+        const firstResult = storefrontRuntime
+          .runPromise(withOwnerOperation(shared(config), { signal: first.signal }))
+          .then(() => "success")
+          .catch(() => "cancelled");
+        const secondResult = storefrontRuntime.runPromise(
+          withOwnerOperation(shared(config), { signal: second.signal }),
+        );
+        try {
+          await owner.started;
+          first.abort();
+          expect(await firstResult).toBe("cancelled");
+          owner.release();
+          const surviving = await secondResult;
+          expect(surviving.markets).toEqual(marketCatalog);
+          expect(owner.requests()).toBe(1);
+        } finally {
+          second.abort();
+          owner.release();
+          await secondResult.catch(() => {});
+        }
+      });
+    }),
   );
 
   it.live(
     "interrupts HTTP when the last waiter cancels and never caches that interrupted read",
-    () => {
-      const owner = pendingMarketOwner();
-      return Effect.gen(function* abandonedRead() {
+    () =>
+      Effect.gen(function* abandonedRead() {
+        const owner = yield* pendingMarketOwner();
         const config = yield* readConfiguration(process.env);
         yield* Effect.promise(async () => {
           const shared = await storefrontRuntime.runPromise(createMarketCatalogRead());
@@ -620,7 +612,6 @@ describe("shared market operation cancellation", () => {
             await Promise.all([firstResult, secondResult]);
           }
         });
-      }).pipe(Effect.provide(owner.layer));
-    },
+      }),
   );
 });

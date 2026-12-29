@@ -75,15 +75,15 @@ describe('#1153 H1094-01=A payer contact by original binding', () => {
 describe('#1153 payer contact is not operation material', () => {
   it.effect('#1153 The material hash of a COLLECT is the same with or without a contact', () =>
     Effect.gen(function* materialWithoutContact() {
-      const decode = Schema.decodeUnknownSync(StartPaymentCollectionPayloadSchema);
+      const decode = Schema.decodeUnknownEffect(StartPaymentCollectionPayloadSchema);
       const base = {
         amount: { amountMinor: 10_000, currency: 'CZK' },
         method: 'ONLINE_GATEWAY',
         operationKey: 'collect-1',
         paymentId: '11111111-1111-4111-8111-111111111111',
       };
-      const payload = decode(base);
-      const contacted = decode({ ...base, payerContact: FULL });
+      const payload = yield* decode(base);
+      const contacted = yield* decode({ ...base, payerContact: FULL });
       expect(contacted.payerContact).toEqual(FULL);
       const binding = gateway('COMGATE');
       const without = collectionMaterialRequest(payload.paymentId, payload, binding);

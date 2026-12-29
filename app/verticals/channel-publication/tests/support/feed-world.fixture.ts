@@ -472,15 +472,11 @@ export interface FeedSetup {
 }
 
 /** One feed build of `offers` for `context`, against the test world, as a result: a built feed or why there is none. */
-export const runFeed = (
-  context: FeedContext,
-  offers: readonly WorldOffer[],
-  setup: FeedSetup = {},
-): Effect.Effect<Result.Result<BuiltFeed, OutputStopped>> =>
+export const runFeed = (context: FeedContext, offers: readonly WorldOffer[], setup: FeedSetup = {}) =>
   Effect.gen(function* run() {
     const configuration = yield* feedConfigurationOf(context.output, setup.entries, setup.registration);
     return yield* buildFeed(buildRequestFor(context)).pipe(
-      Effect.provide(feedBuildLayer(offers, configuration, setup)),
+      Effect.provideContext(yield* Layer.build(feedBuildLayer(offers, configuration, setup))),
       Effect.result,
     );
   }).pipe(Effect.orDie);

@@ -312,7 +312,7 @@ export const directOrderInput = Effect.fn('DirectOrderTest.input')(function* dir
       pricing:
         quote === undefined
           ? acceptedPricing(bundle, binding)
-          : Schema.encodeSync(PricingAcceptedOrderHandoffWireSchema)(quotationHandoff(quote, binding)),
+          : yield* Schema.encodeEffect(PricingAcceptedOrderHandoffWireSchema)(quotationHandoff(quote, binding)),
       ...(quote && {
         promotion: {
           ...times,

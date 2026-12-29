@@ -114,7 +114,7 @@ const explanationRequest = Schema.decodeUnknownSync(AssortmentDecisionExplanatio
 
 it.effect('requires one exact owner resource and trusted tenant for configuration reads', () =>
   Effect.gen(function* exactConfigurationResource() {
-    const configRequest = Schema.decodeUnknownSync(AssortmentConfigurationRequestSchema)({
+    const configRequest = yield* Schema.decodeUnknownEffect(AssortmentConfigurationRequestSchema)({
       resource: ref('commerce.assortment', 'commerce.assortment.rule-revision', 'revision-1'),
     });
     expect(configRequest.resource.resourceType).toStrictEqual('commerce.assortment.rule-revision');
@@ -150,7 +150,7 @@ it.effect('requires one exact owner resource and trusted tenant for configuratio
     );
     const result = yield* service.read(configRequest);
     expect(result.configuration.kind).toStrictEqual('REVISION');
-    const foreignRequest = Schema.decodeUnknownSync(AssortmentConfigurationRequestSchema)({
+    const foreignRequest = yield* Schema.decodeUnknownEffect(AssortmentConfigurationRequestSchema)({
       resource: ref(
         'commerce.assortment',
         'commerce.assortment.rule-revision',
@@ -330,7 +330,7 @@ it.effect('rejects forged, cross-tenant, and wrong-request explanation inputs', 
     const service = assortmentDecisionExplanationReadService(scope, () =>
       Effect.succeed({ evidence, outcome: 'ELIGIBLE' as const, request }),
     );
-    const foreignReference = Schema.decodeUnknownSync(AssortmentDecisionExplanationRequestSchema)({
+    const foreignReference = yield* Schema.decodeUnknownEffect(AssortmentDecisionExplanationRequestSchema)({
       evidenceRef: {
         evidenceRef: ref(
           'commerce.assortment',
@@ -354,7 +354,7 @@ it.effect('rejects forged, cross-tenant, and wrong-request explanation inputs', 
     });
     const foreignError = yield* Effect.flip(service.explain(foreignReference));
     expect(Schema.is(AssortmentPolicyTargetInvariant)(foreignError)).toStrictEqual(true);
-    const wrongRequest = Schema.decodeUnknownSync(AssortmentDecisionExplanationRequestSchema)({
+    const wrongRequest = yield* Schema.decodeUnknownEffect(AssortmentDecisionExplanationRequestSchema)({
       evidenceRef: { evidenceRef, ownerModuleId: 'commerce.assortment' },
       request: {
         decisionPurpose: 'VISIBILITY',
@@ -375,7 +375,7 @@ it.effect('rejects forged, cross-tenant, and wrong-request explanation inputs', 
 
 it.effect('keeps explanation bound to the stored component role as well as its selection', () =>
   Effect.gen(function* explainsComponentIdentity() {
-    const componentRequest = Schema.decodeUnknownSync(AssortmentPurchaseRequestSchema)({
+    const componentRequest = yield* Schema.decodeUnknownEffect(AssortmentPurchaseRequestSchema)({
       constituent: {
         catalogSelection: {
           configuration: { kind: 'NONE' },

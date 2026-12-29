@@ -86,21 +86,21 @@ const ChildReceiptSchema = Schema.Struct({
 const makeScenario = Effect.fn('Lane15.makeScenario')(function* makeScenario() {
   // The existing fixture loader falls back to its configured file. Never let this proof read .env.
   expect(APP_ENV_PATH).toBe('/dev/null');
-  const tenantId = Schema.decodeSync(EnrollmentTenantIdSchema)(yield* randomId);
-  const actorPrincipalId = Schema.decodeSync(EnrollmentPrincipalIdSchema)(yield* randomId);
+  const tenantId = yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(yield* randomId);
+  const actorPrincipalId = yield* Schema.decodeEffect(EnrollmentPrincipalIdSchema)(yield* randomId);
   const compositionRevision = yield* enrollmentApplicationCompositionRevision;
   const fixture = yield* makeEnrollmentAcceptanceFixture({ tenantId }, compositionRevision);
   const startInput = {
-    actionInvocationId: Schema.decodeSync(EnrollmentActionInvocationIdSchema)(yield* randomId),
+    actionInvocationId: yield* Schema.decodeEffect(EnrollmentActionInvocationIdSchema)(yield* randomId),
     actorPrincipalId,
     compositionRevision,
-    intentDigest: Schema.decodeSync(EnrollmentDigestSchema)('a'.repeat(64)),
+    intentDigest: yield* Schema.decodeEffect(EnrollmentDigestSchema)('a'.repeat(64)),
     intentKey: key(`lane15-${yield* randomId}`),
     journey: 'RETAIL_SELF_ENROLLMENT' as const,
     tenantId,
   };
   const attempt = yield* startEnrollmentAcceptanceAttempt(fixture, startInput);
-  const transition = Schema.decodeSync(CommerceEnrollmentOwnerTransitionSchema)({
+  const transition = yield* Schema.decodeEffect(CommerceEnrollmentOwnerTransitionSchema)({
     actorPrincipalId,
     compositionRevision,
     correlationId: `lane15-${yield* randomId}`,
@@ -148,7 +148,7 @@ const makeScenario = Effect.fn('Lane15.makeScenario')(function* makeScenario() {
   const { gateway, lookup } = yield* Effect.all({
     gateway: CommercePortalAuthAccountCreationGatewayService,
     lookup: CommercePortalAuthAccountLookupService,
-  }).pipe(Effect.provide(Layer.mergeAll(gatewayLive, lookupLive)));
+  }).pipe(Effect.provideContext(yield* Layer.build(Layer.mergeAll(gatewayLive, lookupLive))));
   const email = `lane15-${yield* randomId}@example.test`;
   const removeAccount = database.executor.delete(user).where(eq(user.email, email));
   yield* Effect.addFinalizer(() => removeAccount.pipe(Effect.orDie));
@@ -211,8 +211,8 @@ const makeScenario = Effect.fn('Lane15.makeScenario')(function* makeScenario() {
   };
 });
 
-it.live('lane15 positive control journals a native owner result and replays without another dispatch', () =>
-  Effect.scoped(
+it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
+  suite.effect('lane15 positive control journals a native owner result and replays without another dispatch', () =>
     Effect.gen(function* positiveControl() {
       const scenario = yield* makeScenario();
       const recorded = yield* scenario.reassemble().execute(scenario.transition);
@@ -224,12 +224,12 @@ it.live('lane15 positive control journals a native owner result and replays with
       expect(yield* Ref.get(scenario.dispatches)).toBe(1);
       expect(yield* scenario.accounts).toEqual(accounts);
     }).pipe(Effect.timeout('20 seconds')),
-  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+  );
+});
 
 for (const boundary of ['lost-response', 'record-failure'] as const) {
-  it.live(`lane15 ${boundary} retains one native effect, excludes a live lease and settles after closure`, () =>
-    Effect.scoped(
+  it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
+    suite.effect(`lane15 ${boundary} retains one native effect, excludes a live lease and settles after closure`, () =>
       Effect.gen(function* committedOwnerCrash() {
         const scenario = yield* makeScenario();
         const { fixture, transition } = scenario;
@@ -287,7 +287,7 @@ for (const boundary of ['lost-response', 'record-failure'] as const) {
         );
         const denied = yield* startEnrollmentAcceptanceAttempt(fixture, {
           ...scenario.startInput,
-          actionInvocationId: Schema.decodeSync(EnrollmentActionInvocationIdSchema)(yield* randomId),
+          actionInvocationId: yield* Schema.decodeEffect(EnrollmentActionInvocationIdSchema)(yield* randomId),
           intentKey: key(`lane15-denied-${yield* randomId}`),
         }).pipe(Effect.exit);
         expect(Exit.isFailure(denied)).toBe(true);
@@ -316,24 +316,24 @@ for (const boundary of ['lost-response', 'record-failure'] as const) {
         ]);
         const reconciledAttempt = yield* fixture.ownerStore.read({
           portalEnrollmentAttemptId: transition.portalEnrollmentAttemptId,
-          tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)(fixture.scope.tenantId),
+          tenantId: yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(fixture.scope.tenantId),
         });
         expect(reconciledAttempt.accountSubject?.providerSubjectId).toBe(committed[0]?.id);
         expect((yield* scenario.reassemble().execute(yield* scenario.refreshed)).outcome).toBe('REPLAYED');
         expect(yield* Ref.get(scenario.dispatches)).toBe(1);
         expect(yield* scenario.accounts).toEqual(committed);
       }).pipe(Effect.timeout('20 seconds')),
-    ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-  );
+    );
+  });
 }
 
-it.live('lane15 claim-only crash does not create an account until authoritative absence permits dispatch', () =>
-  Effect.scoped(
+it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
+  suite.effect('lane15 claim-only crash does not create an account until authoritative absence permits dispatch', () =>
     Effect.gen(function* claimOnlyCrash() {
       const scenario = yield* makeScenario();
       const { fixture, transition } = scenario;
       yield* fixture.ownerStore.claimTransition(
-        Schema.decodeSync(ClaimEnrollmentTransitionInputSchema)({
+        yield* Schema.decodeEffect(ClaimEnrollmentTransitionInputSchema)({
           actorPrincipalId: transition.actorPrincipalId,
           expectedRevision: transition.expectedRevision,
           leaseDurationMs: 60_000,
@@ -360,88 +360,88 @@ it.live('lane15 claim-only crash does not create an account until authoritative 
       expect(yield* scenario.accounts).toHaveLength(1);
       expect(yield* Ref.get(scenario.dispatches)).toBe(1);
     }).pipe(Effect.timeout('20 seconds')),
-  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+  );
+});
 
-it.live('lane15 kills a post-commit claimant and discovers its journal in a second native process', () =>
-  Effect.scoped(
-    Effect.gen(function* actualProcessRestart() {
-      const scenario = yield* makeScenario();
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const childPath = fileURLToPath(new URL('../support/stage-recovery-lane15-discovery.mts', import.meta.url));
-      const claimInput = yield* Schema.encodeEffect(Schema.fromJsonString(ChildInputSchema))({
-        mode: 'claim',
-        transition: scenario.transition,
-      });
-      const command = (input: string) =>
-        ChildProcess.make(process.execPath, [childPath, input], {
-          env: { APP_ENV_PATH: '/dev/null' },
-          extendEnv: true,
-          forceKillAfter: '2 seconds',
-          stderr: 'inherit',
-          stdin: 'ignore',
-          stdout: 'pipe',
+it.layer(Layer.mergeAll(NodeServices.layer, commercePortalAuthPlatformCryptoLive), { excludeTestServices: true })(
+  (suite) => {
+    suite.effect('lane15 kills a post-commit claimant and discovers its journal in a second native process', () =>
+      Effect.gen(function* actualProcessRestart() {
+        const scenario = yield* makeScenario();
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const childPath = fileURLToPath(new URL('../support/stage-recovery-lane15-discovery.mts', import.meta.url));
+        const claimInput = yield* Schema.encodeEffect(Schema.fromJsonString(ChildInputSchema))({
+          mode: 'claim',
+          transition: scenario.transition,
         });
-      const claimant = yield* spawner.spawn(command(claimInput));
-      const firstLine = yield* Effect.gen(function* readCommittedClaimReceipt() {
-        return yield* claimant.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
-      }).pipe(Effect.timeout('8 seconds'));
-      const receipt = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ChildReceiptSchema))(
-        Option.getOrNull(firstLine),
-      );
-      expect(receipt).toMatchObject({
-        attemptIds: [scenario.transition.portalEnrollmentAttemptId],
-        phase: 'claimed',
-        pid: Number(claimant.pid),
-      });
-      // Receipt is emitted only after claimTransition's native transaction returns.
-      expect(
-        yield* readEnrollmentAcceptanceOperations(scenario.fixture, scenario.transition.portalEnrollmentAttemptId),
-      ).toMatchObject([{ status: 'IN_PROGRESS' }]);
-      yield* claimant.kill({ killSignal: 'SIGKILL' });
-      // The native spawner represents signal termination as a typed failure, not an exit code.
-      expect(Exit.isFailure(yield* claimant.exitCode.pipe(Effect.exit))).toBe(true);
-      expect(yield* claimant.isRunning).toBe(false);
-      expect(yield* scenario.accounts).toEqual([]);
-      expect(yield* Ref.get(scenario.dispatches)).toBe(0);
-      yield* expireEnrollmentAcceptanceLeases(scenario.fixture, scenario.transition.portalEnrollmentAttemptId);
-      yield* backdateEnrollmentAcceptanceAttempt(
-        scenario.fixture,
-        scenario.transition.portalEnrollmentAttemptId,
-        '2001-01-01T00:00:00Z',
-      );
-      const discoveryInput = yield* Schema.encodeEffect(Schema.fromJsonString(ChildInputSchema))({
-        mode: 'discover',
-        transition: scenario.transition,
-      });
-      const replacement = yield* spawner.spawn(command(discoveryInput));
-      const [status, output] = yield* Effect.all(
-        [replacement.exitCode, replacement.stdout.pipe(Stream.decodeText(), Stream.mkString)],
-        { concurrency: 'unbounded' },
-      ).pipe(Effect.timeout('8 seconds'));
-      expect(Number(status)).toBe(0);
-      const discovery = yield* Schema.decodeEffect(Schema.fromJsonString(ChildReceiptSchema))(output.trim());
-      expect(discovery.pid).not.toBe(receipt.pid);
-      expect(discovery).toMatchObject({
-        attemptIds: [scenario.transition.portalEnrollmentAttemptId],
-        phase: 'discovered',
-      });
-      expect(yield* replacement.isRunning).toBe(false);
-      // Discovery alone cannot settle an unknown owner result or manufacture an account.
-      expect(yield* scenario.accounts).toEqual([]);
-      expect(yield* Ref.get(scenario.dispatches)).toBe(0);
-      expect((yield* scenario.reassemble().reconcile(yield* scenario.refreshed)).outcome).toBe('RECORDED');
-      expect((yield* scenario.reassemble().execute(yield* scenario.refreshed)).outcome).toBe('RECORDED');
-      expect(yield* scenario.accounts).toHaveLength(1);
-      expect(yield* Ref.get(scenario.dispatches)).toBe(1);
-    }).pipe(Effect.timeout('25 seconds')),
-  )
-    .pipe(Effect.provide(NodeServices.layer))
-    .pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
+        const command = (input: string) =>
+          ChildProcess.make(process.execPath, [childPath, input], {
+            env: { APP_ENV_PATH: '/dev/null' },
+            extendEnv: true,
+            forceKillAfter: '2 seconds',
+            stderr: 'inherit',
+            stdin: 'ignore',
+            stdout: 'pipe',
+          });
+        const claimant = yield* spawner.spawn(command(claimInput));
+        const firstLine = yield* Effect.gen(function* readCommittedClaimReceipt() {
+          return yield* claimant.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead);
+        }).pipe(Effect.timeout('8 seconds'));
+        const receipt = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ChildReceiptSchema))(
+          Option.getOrNull(firstLine),
+        );
+        expect(receipt).toMatchObject({
+          attemptIds: [scenario.transition.portalEnrollmentAttemptId],
+          phase: 'claimed',
+          pid: Number(claimant.pid),
+        });
+        // Receipt is emitted only after claimTransition's native transaction returns.
+        expect(
+          yield* readEnrollmentAcceptanceOperations(scenario.fixture, scenario.transition.portalEnrollmentAttemptId),
+        ).toMatchObject([{ status: 'IN_PROGRESS' }]);
+        yield* claimant.kill({ killSignal: 'SIGKILL' });
+        // The native spawner represents signal termination as a typed failure, not an exit code.
+        expect(Exit.isFailure(yield* claimant.exitCode.pipe(Effect.exit))).toBe(true);
+        expect(yield* claimant.isRunning).toBe(false);
+        expect(yield* scenario.accounts).toEqual([]);
+        expect(yield* Ref.get(scenario.dispatches)).toBe(0);
+        yield* expireEnrollmentAcceptanceLeases(scenario.fixture, scenario.transition.portalEnrollmentAttemptId);
+        yield* backdateEnrollmentAcceptanceAttempt(
+          scenario.fixture,
+          scenario.transition.portalEnrollmentAttemptId,
+          '2001-01-01T00:00:00Z',
+        );
+        const discoveryInput = yield* Schema.encodeEffect(Schema.fromJsonString(ChildInputSchema))({
+          mode: 'discover',
+          transition: scenario.transition,
+        });
+        const replacement = yield* spawner.spawn(command(discoveryInput));
+        const [status, output] = yield* Effect.all(
+          [replacement.exitCode, replacement.stdout.pipe(Stream.decodeText(), Stream.mkString)],
+          { concurrency: 'unbounded' },
+        ).pipe(Effect.timeout('8 seconds'));
+        expect(Number(status)).toBe(0);
+        const discovery = yield* Schema.decodeEffect(Schema.fromJsonString(ChildReceiptSchema))(output.trim());
+        expect(discovery.pid).not.toBe(receipt.pid);
+        expect(discovery).toMatchObject({
+          attemptIds: [scenario.transition.portalEnrollmentAttemptId],
+          phase: 'discovered',
+        });
+        expect(yield* replacement.isRunning).toBe(false);
+        // Discovery alone cannot settle an unknown owner result or manufacture an account.
+        expect(yield* scenario.accounts).toEqual([]);
+        expect(yield* Ref.get(scenario.dispatches)).toBe(0);
+        expect((yield* scenario.reassemble().reconcile(yield* scenario.refreshed)).outcome).toBe('RECORDED');
+        expect((yield* scenario.reassemble().execute(yield* scenario.refreshed)).outcome).toBe('RECORDED');
+        expect(yield* scenario.accounts).toHaveLength(1);
+        expect(yield* Ref.get(scenario.dispatches)).toBe(1);
+      }).pipe(Effect.timeout('25 seconds')),
+    );
+  },
 );
 
-it.live('lane15 unknown readback fails closed, isolates tenants and cleans only owned rows twice', () =>
-  Effect.scoped(
+it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
+  suite.effect('lane15 unknown readback fails closed, isolates tenants and cleans only owned rows twice', () =>
     Effect.gen(function* unknownControlAndCleanup() {
       const scenario = yield* makeScenario();
       const { fixture, transition } = scenario;
@@ -477,11 +477,11 @@ it.live('lane15 unknown readback fails closed, isolates tenants and cleans only 
       ).toBe(true);
       expect(yield* Ref.get(scenario.dispatches)).toBe(1);
       expect(yield* scenario.accounts).toHaveLength(1);
-      const otherTenant = Schema.decodeSync(EnrollmentTenantIdSchema)(yield* randomId);
+      const otherTenant = yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(yield* randomId);
       const foreign = yield* makeEnrollmentAcceptanceFixture({ tenantId: otherTenant }, fixture.compositionRevision);
       const foreignAttempt = yield* startEnrollmentAcceptanceAttempt(foreign, {
         ...scenario.startInput,
-        actionInvocationId: Schema.decodeSync(EnrollmentActionInvocationIdSchema)(yield* randomId),
+        actionInvocationId: yield* Schema.decodeEffect(EnrollmentActionInvocationIdSchema)(yield* randomId),
         tenantId: otherTenant,
       });
       expect(
@@ -535,5 +535,5 @@ it.live('lane15 unknown readback fails closed, isolates tenants and cleans only 
         ),
       ).toEqual([]);
     }).pipe(Effect.timeout('25 seconds')),
-  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+  );
+});

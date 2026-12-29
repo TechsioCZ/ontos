@@ -6,7 +6,7 @@ import { act, useLayoutEffect } from "react";
 import type { ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "effect-rstest";
 import { CardPurchase } from "../src/features/card-purchase";
 import { simpleCardEntry } from "../src/features/card-purchase-model";
@@ -143,6 +143,7 @@ afterEach(async () => {
 const registerSaveResult = (saved: boolean) => {
   it.live(`announces only the actual ${saved ? "saved" : "failed"} cart result`, () =>
     Effect.gen(function* announceSaveResult() {
+      yield* Layer.build(cardNetwork);
       const writes: { key: string; value: string }[] = [];
       yield* Effect.promise(() =>
         mount({
@@ -182,7 +183,7 @@ const registerSaveResult = (saved: boolean) => {
         expect(attempted.entries).toEqual([expect.objectContaining({ quantity: 3, unit: "m" })]);
         expect(window.localStorage.getItem(cartStorageKey(scope))).toBeNull();
       }
-    }).pipe(Effect.provide(cardNetwork)),
+    }),
   );
 };
 
@@ -294,6 +295,7 @@ describe("simple card purchase uses real native values", () => {
     `keeps the native minimum, unit and readiness guard in the listing action (%s)`,
     (loaded) =>
       Effect.gen(function* listingReadiness() {
+        yield* Layer.build(cardNetwork);
         let disabledBeforeRestore: boolean | undefined;
         yield* Effect.promise(() =>
           mount({
@@ -324,10 +326,11 @@ describe("simple card purchase uses real native values", () => {
           expect(window.localStorage.getItem(cartStorageKey(scope))).toBeNull();
           expect(toasts()).toHaveLength(0);
         }
-      }).pipe(Effect.provide(cardNetwork)),
+      }),
   );
   it.live("does not mutate or announce success through a disabled handler", () =>
     Effect.gen(function* disabledPurchase() {
+      yield* Layer.build(cardNetwork);
       let disabledBeforeRestore: boolean | undefined;
       yield* Effect.promise(() =>
         mount({
@@ -341,10 +344,11 @@ describe("simple card purchase uses real native values", () => {
       expect(disabledBeforeRestore).toBe(true);
       expect(window.localStorage.getItem(cartStorageKey(scope))).toBeNull();
       expect(toasts()).toHaveLength(0);
-    }).pipe(Effect.provide(cardNetwork)),
+    }),
   );
   it.live("prevents a reentrant second add while the cart operation is still running", () =>
     Effect.gen(function* reentrantPurchase() {
+      yield* Layer.build(cardNetwork);
       const writes: string[] = [];
       yield* Effect.promise(() =>
         mount({
@@ -367,7 +371,7 @@ describe("simple card purchase uses real native values", () => {
       expect(yield* storedEntries()).toEqual([expect.objectContaining({ quantity: 3, unit: "m" })]);
       expect(toasts()).toHaveLength(1);
       expect(toasts()[0]?.querySelector('[data-part="title"]')?.textContent).toBe(d.shopping.added);
-    }).pipe(Effect.provide(cardNetwork)),
+    }),
   );
 });
 

@@ -156,10 +156,10 @@ const scenario = Effect.fn('ApprovalCurrentness.nativeScenario')(function* nativ
   return { approved, externalCalls: () => externalCurrentCalls, readProofs, resolve };
 });
 
-it.live(
-  'reads genuine registered Approval snapshots through the actual factory and keeps later Current failure and wrong targets proof-free',
-  () =>
-    Effect.scoped(
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'reads genuine registered Approval snapshots through the actual factory and keeps later Current failure and wrong targets proof-free',
+    () =>
       Effect.gen(function* nativeCurrentnessBoundary() {
         const current = yield* scenario();
         expect(yield* current.readProofs()).toEqual([]);
@@ -196,6 +196,6 @@ it.live(
         expect(current.externalCalls()).toBe(beforeDenials + 1);
         expect(yield* current.readProofs()).toEqual([]);
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
+});

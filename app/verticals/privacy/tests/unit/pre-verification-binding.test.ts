@@ -487,7 +487,7 @@ describe('#1406 D.8 only the source owner binds, and only Communications asks', 
     Effect.gen(function* consumerBound() {
       const allowed = yield* askAs('communications');
       expect(allowed.outcome).toBe('ALLOWED');
-      const encoded = Schema.encodeSync(PreVerificationEligibilityResponseSchema)(allowed);
+      const encoded = yield* Schema.encodeEffect(PreVerificationEligibilityResponseSchema)(allowed);
       expect(Exit.isSuccess(Schema.decodeUnknownExit(PreVerificationEligibilityResponseSchema)(encoded))).toBe(true);
       for (const appId of ['commerce-customer-context', 'privacy', null]) {
         // an impostor learns nothing: no evaluation and no reason
@@ -764,7 +764,7 @@ describe('#1406 D.8 a Privacy operator locates the binding of a source account (
 
 const policiesFrom = (environment: Readonly<Record<string, string>>) =>
   preVerificationBindingPolicies.pipe(
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
     Effect.exit,
   );
 

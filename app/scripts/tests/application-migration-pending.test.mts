@@ -111,8 +111,8 @@ describe('ownerMigrationSourceOf', () => {
   });
 });
 
-describe('readLocalMigrations', () => {
-  it.effect('reads the folder as Drizzle does: entries with a migration.sql, hashed over their SQL', () =>
+it.layer(NodeServices.layer)('readLocalMigrations', (suite) => {
+  suite.effect('reads the folder as Drizzle does: entries with a migration.sql, hashed over their SQL', () =>
     Effect.gen(function* readsFolder() {
       const fs = yield* FileSystem.FileSystem;
       const folder = yield* fs.makeTempDirectoryScoped();
@@ -122,10 +122,10 @@ describe('readLocalMigrations', () => {
       yield* fs.writeFileString(path.join(folder, 'README.md'), 'not a migration');
       const migrations = yield* readLocalMigrations(fs, folder);
       expect(migrations).toEqual(Option.some([{ hash: sha('create table a ();'), name: FIRST }]));
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }),
   );
 
-  it.effect('refuses a folder Drizzle would read differently: an old journal or an unreviewed name', () =>
+  suite.effect('refuses a folder Drizzle would read differently: an old journal or an unreviewed name', () =>
     Effect.gen(function* refusesFolder() {
       const fs = yield* FileSystem.FileSystem;
       const legacy = yield* fs.makeTempDirectoryScoped();
@@ -136,11 +136,11 @@ describe('readLocalMigrations', () => {
       yield* fs.makeDirectory(path.join(unnamed, 'hand-written'));
       yield* fs.writeFileString(path.join(unnamed, 'hand-written', MIGRATION_SQL), 'select 1;');
       expect(Option.isNone(yield* readLocalMigrations(fs, unnamed))).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }),
   );
 });
 
-describe('the folder checks a skipped drizzle-kit migrate would have run', () => {
+it.layer(NodeServices.layer)('the folder checks a skipped drizzle-kit migrate would have run', (suite) => {
   const taxOwner = fileURLToPath(new URL('../../verticals/tax/', import.meta.url));
 
   it('passes only an explicit ok from drizzle-kit check', () => {
@@ -153,14 +153,14 @@ describe('the folder checks a skipped drizzle-kit migrate would have run', () =>
     expect(Option.isSome(folderCheckRefusal({ status: 'unknown' }))).toBe(true);
   });
 
-  it.effect("accepts an owner's real migration folder through the owner's own drizzle-kit", () =>
+  suite.effect("accepts an owner's real migration folder through the owner's own drizzle-kit", () =>
     Effect.gen(function* acceptsRealFolder() {
       const fs = yield* FileSystem.FileSystem;
       expect(yield* checkOwnerMigrationFolder(fs, taxOwner, path.join(taxOwner, 'drizzle'))).toEqual(Option.none());
-    }).pipe(Effect.provide(NodeServices.layer)),
+    }),
   );
 
-  it.effect('refuses a malformed snapshot, as drizzle-kit migrate would before touching the database', () =>
+  suite.effect('refuses a malformed snapshot, as drizzle-kit migrate would before touching the database', () =>
     Effect.gen(function* refusesMalformedSnapshot() {
       const fs = yield* FileSystem.FileSystem;
       const folder = yield* fs.makeTempDirectoryScoped();
@@ -169,16 +169,16 @@ describe('the folder checks a skipped drizzle-kit migrate would have run', () =>
       yield* fs.writeFileString(path.join(folder, FIRST, 'snapshot.json'), '{ not json');
       const refusal = yield* checkOwnerMigrationFolder(fs, taxOwner, folder);
       expect(Option.isSome(refusal)).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }),
   );
 
-  it.effect('runs the child when the owner has no drizzle-kit to check with', () =>
+  suite.effect('runs the child when the owner has no drizzle-kit to check with', () =>
     Effect.gen(function* missingDrizzleKit() {
       const fs = yield* FileSystem.FileSystem;
       const owner = yield* fs.makeTempDirectoryScoped();
       yield* fs.writeFileString(path.join(owner, 'package.json'), '{"name":"no-drizzle-kit"}');
       const refusal = yield* checkOwnerMigrationFolder(fs, owner, owner);
       expect(Option.isSome(refusal)).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }),
   );
 });

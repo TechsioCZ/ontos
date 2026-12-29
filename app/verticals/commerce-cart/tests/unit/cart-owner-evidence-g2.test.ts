@@ -233,7 +233,10 @@ it.effect(
         reconfirmation: { kind: 'NOT_REQUIRED' },
         revision: 2,
         status: 'OPEN',
-        verdicts: Schema.decodeUnknownSync(Schema.Array(CartOwnerVerdictSchema))([...assortment, ...availability]),
+        verdicts: yield* Schema.decodeUnknownEffect(Schema.Array(CartOwnerVerdictSchema))([
+          ...assortment,
+          ...availability,
+        ]),
       });
       expect(mixed.state).toBe('NOT_READY');
       expect(mixed.blockers).toContainEqual({

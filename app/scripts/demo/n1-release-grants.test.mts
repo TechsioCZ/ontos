@@ -10,9 +10,13 @@ it.effect('reads the reviewed access file but refuses to apply the retired grant
   Effect.gen(function* refusesRelease() {
     const reads: string[] = [];
     const failure = yield* releaseN1Grants.pipe(
-      Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' }))),
-      Effect.provide(
-        FileSystem.layerNoop({
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' }),
+      ),
+      Effect.provideService(
+        FileSystem.FileSystem,
+        FileSystem.makeNoop({
           readFileString: (file) => {
             reads.push(file);
             return Effect.succeed(readFileSync(new URL('n1-stage-access.json', import.meta.url), 'utf-8'));

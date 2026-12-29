@@ -1,5 +1,5 @@
 import { B2B_PRODUCT_OPERATIONS } from '@app/storefront-foundation/d24';
-import { Effect, FiberSet, Option, Schema } from 'effect';
+import { Layer, Effect, FiberSet, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Hono } from 'hono';
 
@@ -20,7 +20,9 @@ const RENDERED = 'rendered by the framework';
 /** One GET of the application's guard over the world; whatever the framework would render is the plain `RENDERED`. */
 const serve = (world: World, path: string, host: string = B2B_WORLD_HOST) =>
   Effect.gen(function* serving() {
-    const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>();
+    const run = yield* FiberSet.makeRuntimePromise<Effect.Services<ReturnType<typeof serveStorefrontRequest>>>().pipe(
+      Effect.provideContext(yield* Layer.build(Layer.merge(world.server, FrameworkScripts.layer))),
+    );
     const app = new Hono();
     app.use('*', async (context, next) => Option.getOrUndefined(await run(serveStorefrontRequest(context, next))));
     app.all('*', () => new Response(RENDERED));
@@ -28,7 +30,7 @@ const serve = (world: World, path: string, host: string = B2B_WORLD_HOST) =>
       async () => await app.request(`https://${host}${path}`, { headers: { host } }),
     );
     return { response, text: yield* Effect.promise(async () => await response.text()) };
-  }).pipe(Effect.scoped, Effect.provide(world.server), Effect.provide(FrameworkScripts.layer));
+  }).pipe(Effect.scoped);
 
 const pathsOf = (world: World) => world.reads().map((seen) => seen.url.pathname.replace(/^.*\/storefront\/v1/u, ''));
 

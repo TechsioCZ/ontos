@@ -297,7 +297,10 @@ describe('Publication availability', () => {
         ['not_found', 'NOT_FOUND'],
         ['not_sellable', 'NOT_SELLABLE'],
       ] as const) {
-        const catalog = Schema.decodeUnknownSync(CatalogPublicationSourceResponseSchema)({ ...catalogState, kind });
+        const catalog = yield* Schema.decodeUnknownEffect(CatalogPublicationSourceResponseSchema)({
+          ...catalogState,
+          kind,
+        });
         expect(yield* conclusion(execution({ catalog }))).toEqual({ outcome: 'NOT_OFFERED', reason });
       }
       const refused = yield* answerOf(execution({ purchase: purchase('NOT_ELIGIBLE') }));
@@ -386,7 +389,10 @@ describe('Publication availability', () => {
         undefined,
         { appId: 'commerce-storefront-api', buildMarker: 'test-build', principalId: sessionScope.principalId },
       );
-      const asked = Schema.decodeUnknownSync(PublicationAvailabilityRequestSchema)({ ...requestInput, channel: 'B2B' });
+      const asked = yield* Schema.decodeUnknownEffect(PublicationAvailabilityRequestSchema)({
+        ...requestInput,
+        channel: 'B2B',
+      });
       const admission = (scope: OperationalScope, publication: Publication = {}) =>
         Effect.gen(function* run() {
           let registryAsked = 0;

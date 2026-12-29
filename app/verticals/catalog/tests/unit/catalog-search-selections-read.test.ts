@@ -82,49 +82,51 @@ const input = Schema.decodeUnknownSync(CatalogSearchSelectionsRequestSchema)({
     { moduleId: 'commerce.catalog', resourceId: product(1), resourceType: 'commerce.catalog.product', tenantId },
   ],
 });
-it.effect('rejects unverified, misdirected and cross-scope calls before reading Catalog', () =>
-  Effect.gen(function* refuse() {
-    const binding = { read: () => Effect.die('unauthorized owner read') };
-    for (const scope of [
-      systemScope,
-      { ...systemScope, authMethod: 'api_key' as const },
-      workloadScope({ sourceAppId: 'assortment' }),
-      workloadScope({ declarationKey: 'commerce.catalog.catalog-search-source.read' }),
-      workloadScope({}, { legalEntityId: otherSeller }),
-      workloadScope({}, { tenantId: foreignTenantId }),
-    ]) {
-      expect(yield* Effect.flip(readCatalogSearchSelectionsAnswer(input, scope, binding))).toBeInstanceOf(
-        ReadPermissionDenied,
-      );
-    }
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-it.effect('preserves an incomplete owner answer and withholds a truncated verified roster', () =>
-  Effect.gen(function* boundRoster() {
-    const scope = workloadScope();
-    const products = input.productRefs.map((productRef) => ({
-      productRef,
-      productRevision: CatalogRevisionNumberSchema.make(1),
-      selections: [],
-    }));
-    const verified = { basis: input.expectedBasis, kind: 'verified', products } as const;
-    expect(
-      yield* readCatalogSearchSelectionsAnswer(input, scope, { read: () => Effect.succeed(verified) }),
-    ).toStrictEqual(verified);
-    expect(
-      yield* readCatalogSearchSelectionsAnswer(input, scope, {
-        read: () => Effect.succeed({ ...verified, basis: { ...input.expectedBasis, sourceEpoch: '42' } }),
-      }),
-    ).toStrictEqual({ kind: 'unavailable' });
-    expect(
-      yield* readCatalogSearchSelectionsAnswer(input, scope, {
-        read: () => Effect.succeed({ kind: 'incomplete' } as const),
-      }),
-    ).toEqual({ kind: 'incomplete' });
-    expect(
-      yield* readCatalogSearchSelectionsAnswer(input, scope, {
-        read: () => Effect.succeed({ basis: input.expectedBasis, kind: 'verified', products: [] } as const),
-      }),
-    ).toEqual({ kind: 'unavailable' });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('rejects unverified, misdirected and cross-scope calls before reading Catalog', () =>
+    Effect.gen(function* refuse() {
+      const binding = { read: () => Effect.die('unauthorized owner read') };
+      for (const scope of [
+        systemScope,
+        { ...systemScope, authMethod: 'api_key' as const },
+        workloadScope({ sourceAppId: 'assortment' }),
+        workloadScope({ declarationKey: 'commerce.catalog.catalog-search-source.read' }),
+        workloadScope({}, { legalEntityId: otherSeller }),
+        workloadScope({}, { tenantId: foreignTenantId }),
+      ]) {
+        expect(yield* Effect.flip(readCatalogSearchSelectionsAnswer(input, scope, binding))).toBeInstanceOf(
+          ReadPermissionDenied,
+        );
+      }
+    }),
+  );
+  suite.effect('preserves an incomplete owner answer and withholds a truncated verified roster', () =>
+    Effect.gen(function* boundRoster() {
+      const scope = workloadScope();
+      const products = input.productRefs.map((productRef) => ({
+        productRef,
+        productRevision: CatalogRevisionNumberSchema.make(1),
+        selections: [],
+      }));
+      const verified = { basis: input.expectedBasis, kind: 'verified', products } as const;
+      expect(
+        yield* readCatalogSearchSelectionsAnswer(input, scope, { read: () => Effect.succeed(verified) }),
+      ).toStrictEqual(verified);
+      expect(
+        yield* readCatalogSearchSelectionsAnswer(input, scope, {
+          read: () => Effect.succeed({ ...verified, basis: { ...input.expectedBasis, sourceEpoch: '42' } }),
+        }),
+      ).toStrictEqual({ kind: 'unavailable' });
+      expect(
+        yield* readCatalogSearchSelectionsAnswer(input, scope, {
+          read: () => Effect.succeed({ kind: 'incomplete' } as const),
+        }),
+      ).toEqual({ kind: 'incomplete' });
+      expect(
+        yield* readCatalogSearchSelectionsAnswer(input, scope, {
+          read: () => Effect.succeed({ basis: input.expectedBasis, kind: 'verified', products: [] } as const),
+        }),
+      ).toEqual({ kind: 'unavailable' });
+    }),
+  );
+});

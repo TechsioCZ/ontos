@@ -1,7 +1,19 @@
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import { NodeServices } from '@effect/platform-node';
-import { ByteSize, Clock, ConfigProvider, Console, DateTime, Effect, FileSystem, Option, Result, Schema } from 'effect';
+import {
+  Layer,
+  ByteSize,
+  Clock,
+  ConfigProvider,
+  Console,
+  DateTime,
+  Effect,
+  FileSystem,
+  Option,
+  Result,
+  Schema,
+} from 'effect';
 import { Command } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
@@ -13,7 +25,7 @@ import { GovernDiscoveryAuthorityPayloadSchema } from '../../verticals/catalog/s
 import { runToken } from '../search-local/seed-data.mts';
 import { categoryCommand } from './category.mts';
 import { cliOptions, proofHttp, reportFailure } from './guest-proof.mts';
-import { ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import { OWNER_ACTOR } from './seed.mts';
 
 const shellOrigin = 'https://ontos.web-revolution.cz';
@@ -261,16 +273,15 @@ const run = Effect.fnUntraced(function* run(step: string, reply: Response, args:
     Effect.tapError(reportFailure),
     Effect.result,
     Effect.provideService(FileSystem.FileSystem, fs),
-    Effect.provide(proofHttp),
     Effect.provideService(FetchHttpClient.Fetch, fetch),
-    Effect.provide(ProofRecorderLive),
+    Effect.provideServiceEffect(ProofRecorder, proofRecorder),
     Effect.provideService(Console.Console, output),
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ HOME: '/offline' }))),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({ HOME: '/offline' })),
     Effect.provideService(
       SecureRandom.SecureRandom,
       SecureRandom.make((size) => new Uint8Array(size).fill(0xab)),
     ),
-    Effect.provide(NodeServices.layer),
+    Effect.provideContext(yield* Layer.build(Layer.merge(NodeServices.layer, proofHttp))),
   );
   const printed = JSON.stringify([yield* output.logLines, yield* output.errorLines]);
   for (const value of [product.query, word.slice(0, -1), guest, hidden, owner.email]) {
@@ -307,7 +318,7 @@ it.live('waits only for publication, grants the Czech label, then retires the ex
     expect(actions).toEqual(writes);
     expect(new Set(keys).size).toBe(3);
     expect(keys.every((key) => key?.includes(runId) === true)).toBe(true);
-    const approved = Schema.decodeUnknownSync(GovernDiscoveryAuthorityPayloadSchema)(bodies.get(grant));
+    const approved = yield* Schema.decodeUnknownEffect(GovernDiscoveryAuthorityPayloadSchema)(bodies.get(grant));
     const [, firstGrant] = approved.changes;
     if (firstGrant?.kind !== 'FIELD_GRANT') {
       return yield* Effect.die('Missing field grant');

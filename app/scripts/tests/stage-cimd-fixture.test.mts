@@ -27,7 +27,7 @@ const responseFor = (
       HttpServerRequest.HttpServerRequest,
       HttpServerRequest.fromWeb(new Request(`${STAGE_CIMD_FIXTURE_URL}${suffix}`, { headers, method })),
     ),
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
   );
 
 describe('task-owned stage CIMD fixture', () => {
@@ -151,10 +151,9 @@ describe('task-owned stage CIMD fixture', () => {
             HttpServerRequest.HttpServerRequest,
             HttpServerRequest.fromWeb(new Request(STAGE_CIMD_FIXTURE_URL)),
           ),
-          Effect.provide(
-            ConfigProvider.layer(
-              ConfigProvider.fromUnknown({ ...stage, ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: environment }),
-            ),
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown({ ...stage, ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: environment }),
           ),
         );
         expect(response.status).toBe(environment === 'stage' ? 200 : 404);

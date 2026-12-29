@@ -1,11 +1,11 @@
-import { Clock, DateTime, Effect, Match, Option, Schema } from 'effect';
+import { Context, Layer, Clock, DateTime, Effect, Match, Option, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import { AddProductCategoryAssignmentPayloadSchema } from '../../verticals/catalog/shared/actions/add-product-category-assignment.ts';
 import { GovernDiscoveryAuthorityPayloadSchema } from '../../verticals/catalog/shared/actions/govern-discovery-authority.ts';
 import { openShellClient } from '../search-local/session.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import { seedRun } from './seed.mts';
 
 const shellOrigin = 'https://shell.invalid';
@@ -112,10 +112,8 @@ const exercise = (
         }),
       );
     };
-    const client = yield* openShellClient(shellOrigin).pipe(
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provideService(FetchHttpClient.Fetch, send),
-    );
+    const transport = Context.add(yield* Layer.build(FetchHttpClient.layer), FetchHttpClient.Fetch, send);
+    const client = yield* openShellClient(shellOrigin).pipe(Effect.provideContext(transport));
     const session = {
       client,
       compositionRevision,
@@ -127,7 +125,7 @@ const exercise = (
     const context = { runId, session, token: 'zzorchid' };
     const result = yield* seedRun(
       scenario === sharedSeed ? context : { ...context, grantGuestCategoryFacet: true },
-    ).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, send));
+    ).pipe(Effect.provideContext(transport));
     expect(assignments).toEqual([{ categoryRef, productRef, reason }]);
     const product = Option.getOrThrow(result.product);
     expect(product.productId).toBe(productRef.resourceId);
@@ -170,7 +168,7 @@ const exercise = (
     } else {
       expect(grant?.verdict).toBe('FAIL');
     }
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 it.effect('does not grant Guest authority to a shared seed by default', () => exercise(sharedSeed));
 it.effect('enables filtering only after the run assignment and guest FACET receipt', () => exercise('granted'));

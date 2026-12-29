@@ -1,3 +1,5 @@
+import { PgClient } from '@effect/sql-pg';
+import { Reactivity } from 'effect/reactivity';
 import {
   defineDatabaseIdentityEnrollment,
   TrustedPrincipalContextSchema,
@@ -8,16 +10,22 @@ import { DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { Effect, Layer, Schema } from 'effect';
+import { Effect, Layer, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { Reactivity } from 'effect/reactivity';
 import type { LanguagePolicyPortContract } from '../../src/services/language-policy-port.service.ts';
 import { postgresLanguagePolicyPort } from '../../src/services/language-policy.service.ts';
 import type { TemplateRevisionPortContract } from '../../src/services/template-revision-port.service.ts';
 import { postgresTemplateRevisionPort } from '../../src/services/template-revision.service.ts';
 import type { TemplateActor } from '../../src/services/template-revision-domain.service.ts';
 
-export const nativeServices = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
+export const nativePlatform = Layer.merge(NodeCrypto.layer, NodeServices.layer);
+
+/** Raw, single-connection probes own their Reactivity just like Core's managed clients. */
+export const openNativeClient = (connection: Pick<DatabaseConnectionPair['runtime'], 'connectionString'>) =>
+  PgClient.makeClient({ url: Redacted.make(connection.connectionString) }).pipe(
+    Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+  );
+export const adminClient = loadDatabaseConnectionPair().pipe(Effect.flatMap(({ admin }) => openNativeClient(admin)));
 export const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 export const actorWith = (actionInvocationId: string, legalEntityId: string | null = null): TemplateActor => ({

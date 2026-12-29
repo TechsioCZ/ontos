@@ -26,33 +26,35 @@ it.effect('reuses the native key for exact retries but not for a different actio
   }),
 );
 
-it.effect('starts with the Catalog Unit under tenant scope and does not seed other owners on refusal', () =>
-  Effect.gen(function* refusal() {
-    const refused = new DemoSeedError({ reason: 'Owner denied the write' });
-    const calls: { audience: string; key?: string; route: string }[] = [];
-    const company: SeedClient = {
-      apply: () => Effect.die('Unexpected command'),
-      authorize: () => Effect.die('Unexpected authorization request'),
-      call: () => Effect.die('Unexpected company call'),
-      read: () => Effect.die('Unexpected read'),
-      signOut: Effect.void,
-    };
-    const client = scopeLocalCatalogClient(
-      company,
-      (audience, route, _schema, _payload, _result, _compositionUrl, key) => {
-        calls.push(key === undefined ? { audience, route } : { audience, key, route });
-        return Effect.fail(refused);
-      },
-      new URL('http://127.0.0.1:3041/active'),
-    );
-    const outcome = yield* Effect.exit(seedLocalCommerceCatalog(client, '.unused'));
-    expect(Exit.isFailure(outcome)).toBe(true);
-    expect(calls.map(({ audience, route }) => ({ audience, route }))).toEqual([
-      { audience: 'catalog', route: '/catalog/actions/create-product-unit' },
-    ]);
-    expect(calls[0]?.key).toBeDefined();
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer))),
-);
+it.layer(Layer.mergeAll(NodeServices.layer, FetchHttpClient.layer))((suite) => {
+  suite.effect('starts with the Catalog Unit under tenant scope and does not seed other owners on refusal', () =>
+    Effect.gen(function* refusal() {
+      const refused = new DemoSeedError({ reason: 'Owner denied the write' });
+      const calls: { audience: string; key?: string; route: string }[] = [];
+      const company: SeedClient = {
+        apply: () => Effect.die('Unexpected command'),
+        authorize: () => Effect.die('Unexpected authorization request'),
+        call: () => Effect.die('Unexpected company call'),
+        read: () => Effect.die('Unexpected read'),
+        signOut: Effect.void,
+      };
+      const client = scopeLocalCatalogClient(
+        company,
+        (audience, route, _schema, _payload, _result, _compositionUrl, key) => {
+          calls.push(key === undefined ? { audience, route } : { audience, key, route });
+          return Effect.fail(refused);
+        },
+        new URL('http://127.0.0.1:3041/active'),
+      );
+      const outcome = yield* Effect.exit(seedLocalCommerceCatalog(client, '.unused'));
+      expect(Exit.isFailure(outcome)).toBe(true);
+      expect(calls.map(({ audience, route }) => ({ audience, route }))).toEqual([
+        { audience: 'catalog', route: '/catalog/actions/create-product-unit' },
+      ]);
+      expect(calls[0]?.key).toBeDefined();
+    }),
+  );
+});
 
 it.effect('verifies the exact Inventory setup without treating unknown on-hand as quantity', () =>
   Effect.gen(function* stockReadback() {

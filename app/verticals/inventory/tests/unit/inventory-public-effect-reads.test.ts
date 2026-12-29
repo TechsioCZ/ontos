@@ -144,7 +144,7 @@ it.effect('returns typed unresolved and indeterminate outcomes only under the or
     ).toEqual({ actualEffectId: effectId, nextStep: 'RECOVER_ORIGINAL_EFFECT' });
     expect(Schema.is(InventoryEffectOutcomeResponseSchema)(unresolved.result)).toBe(true);
 
-    const record = Schema.decodeUnknownSync(InventoryEffectLedgerRecordSchema)({
+    const record = yield* Schema.decodeUnknownEffect(InventoryEffectLedgerRecordSchema)({
       currentState: 'INDETERMINATE',
       effectId,
       intent,
@@ -186,7 +186,7 @@ it.effect('does not reveal a Protection outside the exact Tenant scope', () =>
       readHistory: unusedLedgerOperation,
       saveRevision: unusedLedgerOperation,
     };
-    const request = Schema.decodeUnknownSync(CommitmentProtectionVerificationRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(CommitmentProtectionVerificationRequestSchema)({
       attemptId: 'attempt-42',
       protectionRef: {
         moduleId: 'commerce.inventory',

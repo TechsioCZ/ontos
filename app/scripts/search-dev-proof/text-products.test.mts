@@ -1,11 +1,11 @@
-import { Effect, Match, Option, Schema, Scope } from 'effect';
+import { Context, Layer, Effect, Match, Option, Schema, Scope } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
 import { ProductRefSchema } from '@app/catalog-selection-contracts/resources/product';
 
 import { openShellClient } from '../search-local/session.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import { createRunProduct, retireRunProduct } from './catalog-run.mts';
 import { createWithdrawalProbe } from './index-drills.mts';
 import { trackRemoval } from './storefront.mts';
@@ -143,8 +143,8 @@ const exercise = (
         }),
       );
     };
-    const http = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      effect.pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, send));
+    const transport = Context.add(yield* Layer.build(FetchHttpClient.layer), FetchHttpClient.Fetch, send);
+    const http = Effect.provideContext(transport);
     const client = yield* http(openShellClient(shellOrigin));
     const session = {
       client,
@@ -283,7 +283,7 @@ const exercise = (
       retirement === 'confirmed' ? 'PASS' : 'FAIL',
       'PASS',
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 it.effect('uses and retires every Product the run made ACTIVE', () => exercise('granted'));
 it.effect('retires an ACTIVE Product whose SKU was refused without letting a check use it', () => exercise('refused'));

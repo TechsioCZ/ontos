@@ -483,13 +483,14 @@ const nativePurchasePermissionPlans = Effect.gen(function* nativePurchasePermiss
     expect(yield* invoke(route, guest)).toMatchObject({ status: 503 });
     expect(yield* invoke(route, withoutAddress)).toMatchObject({ status: 503 });
   }
+  const httpClient = yield* Layer.build(FetchHttpClient.layer);
   const invoiceInput = yield* Schema.decodeUnknownEffect(InvoiceRecipientResolutionRequestSchema)(withAddress);
   const invoiceClientFailure = yield* executeInvoiceRecipientResolutionWithAuthorization(
     invoiceInput,
     `Bearer ${yield* freshAssertion()}`,
     randomUUID(),
     { baseUrl, compositionRevision: snapshot.composition.revision },
-  ).pipe(Effect.provide(FetchHttpClient.layer), Effect.flip);
+  ).pipe(Effect.provideContext(httpClient), Effect.flip);
   expect(Schema.is(InvoiceRecipientResolutionUnavailableProblemSchema)(invoiceClientFailure)).toBe(true);
   const deliveryInput = yield* Schema.decodeUnknownEffect(DeliveryDestinationResolutionRequestSchema)(withAddress);
   const deliveryClientFailure = yield* executeDeliveryDestinationResolutionWithAuthorization(
@@ -497,7 +498,7 @@ const nativePurchasePermissionPlans = Effect.gen(function* nativePurchasePermiss
     `Bearer ${yield* freshAssertion()}`,
     randomUUID(),
     { baseUrl, compositionRevision: snapshot.composition.revision },
-  ).pipe(Effect.provide(FetchHttpClient.layer), Effect.flip);
+  ).pipe(Effect.provideContext(httpClient), Effect.flip);
   expect(Schema.is(DeliveryDestinationResolutionUnavailableProblemSchema)(deliveryClientFailure)).toBe(true);
   for (const route of ['invoice-recipient-resolution', 'delivery-destination-resolution']) {
     const allowed = yield* invoke(route, withAddress);
@@ -625,7 +626,7 @@ const nativePurchasePermissionPlans = Effect.gen(function* nativePurchasePermiss
     `Bearer ${yield* freshAssertion()}`,
     randomUUID(),
     { baseUrl: invoiceUrl, compositionRevision: snapshot.composition.revision },
-  ).pipe(Effect.provide(FetchHttpClient.layer));
+  ).pipe(Effect.provideContext(httpClient));
   expect(staleInvoice.resolution.kind).toBe('STALE_SOURCE');
 
   const unavailableChild = yield* ChildProcess.make(process.execPath, [artifact], {
@@ -658,11 +659,14 @@ const nativePurchasePermissionPlans = Effect.gen(function* nativePurchasePermiss
   return yield* Effect.void;
 });
 
-it.layer(nativeServices, { excludeTestServices: true })('native purchase permission plans', (suite) => {
-  suite.effect(
-    'guards the native purchase Reads and returns declared invoice identifiers with current owner evidence',
-    () => nativePurchasePermissionPlans.pipe(Effect.provide(UnrecordedStaffWritersLive)),
-    // Two receiver processes and the Tenant's v2 access bootstrap and projection.
-    120_000,
-  );
-});
+it.layer(Layer.merge(nativeServices, UnrecordedStaffWritersLive), { excludeTestServices: true })(
+  'native purchase permission plans',
+  (suite) => {
+    suite.effect(
+      'guards the native purchase Reads and returns declared invoice identifiers with current owner evidence',
+      () => nativePurchasePermissionPlans,
+      // Two receiver processes and the Tenant's v2 access bootstrap and projection.
+      120_000,
+    );
+  },
+);

@@ -146,155 +146,160 @@ describe('Catalog attribute value Actions', () => {
     ).toBe(true);
   });
 
-  it.effect('passes trusted execution identity and a typed value to scoped persistence', () =>
-    Effect.gen(function* handoff() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const payload = Schema.decodeUnknownSync(SetProductAttributeValuesPayloadSchema)({
-        ...base,
-        classification,
-        values: [{ kind: 'SPECIAL', state: 'UNKNOWN' }],
-      });
-      const services: AttributeValuesPersistence = {
-        removeProductValues: unexpected,
-        removeVariantOverride: unexpected,
-        setProductValues: (input) =>
-          Effect.sync(() => {
-            expect(input.actionInvocationId).toBe('66666666-6666-4666-8666-666666666666');
-            expect(input.principalId).toBe(scope.principalId);
-            expect(input.values).toEqual([{ kind: 'SPECIAL', state: 'UNKNOWN' }]);
-            return {
-              affectedVariantRefs: [],
-              attributeValueSetId: '77777777-7777-4777-8777-777777777777',
-              revision: 1,
-              state: 'SET' as const,
-            };
-          }),
-        setVariantOverride: unexpected,
-      };
-      const result = yield* handleSetProductAttributeValues(
-        payload,
-        makeContext(compositionSnapshot.composition.revision, services),
-      );
-      expect(result.state).toBe('SET');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('does not write either Product attribute mutation when open-selection impact is unavailable', () =>
-    Effect.gen(function* rejectedForUnavailableImpact() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const services: AttributeValuesPersistence = {
-        removeProductValues: unexpected,
-        removeVariantOverride: unexpected,
-        setProductValues: unexpected,
-        setVariantOverride: unexpected,
-      };
-      const context = makeContext(compositionSnapshot.composition.revision, services, unavailableImpact);
-      const set = Schema.decodeUnknownSync(SetProductAttributeValuesPayloadSchema)({
-        ...base,
-        classification,
-        values: [{ kind: 'TEXT', text: '90 cm' }],
-      });
-      const remove = Schema.decodeUnknownSync(RemoveProductAttributeValuesPayloadSchema)({ ...base, classification });
-      const outcomes = yield* Effect.all([
-        handleSetProductAttributeValues(set, context).pipe(Effect.flip),
-        handleRemoveProductAttributeValues(remove, context).pipe(Effect.flip),
-      ]);
-      expect(outcomes.every(Schema.is(CatalogOpenSelectionImpactUnavailable))).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('removes a Variant override only with the caller-observed inherited source revision', () =>
-    Effect.gen(function* removeOverrideHandoff() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const payload = Schema.decodeUnknownSync(RemoveVariantAttributeOverridePayloadSchema)({
-        ...base,
-        classification: variantClassification,
-        expectedProductValueRevision: 3,
-        expectedRevision: 2,
-        variantRef,
-      });
-      const services: AttributeValuesPersistence = {
-        removeProductValues: unexpected,
-        removeVariantOverride: (input) =>
-          Effect.sync(() => {
-            expect(input.expectedProductValueRevision).toBe(3);
-            expect(input.expectedRevision).toBe(2);
-            expect(input.variantRef.resourceId).toBe(variantRef.resourceId);
-            expect(input.actionInvocationId).toBe('66666666-6666-4666-8666-666666666666');
-            return {
-              attributeValueSetId: '77777777-7777-4777-8777-777777777777',
-              revision: 3,
-              state: 'REMOVED' as const,
-            };
-          }),
-        setProductValues: unexpected,
-        setVariantOverride: unexpected,
-      };
-      const result = yield* handleRemoveVariantAttributeOverride(
-        payload,
-        makeContext(compositionSnapshot.composition.revision, services),
-      );
-      expect(result.state).toBe('REMOVED');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('rejects a new Variant realization and fails closed on correction without Current revalidation', () =>
-    Effect.gen(function* classifyVariantChange() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const services: AttributeValuesPersistence = {
-        removeProductValues: unexpected,
-        removeVariantOverride: unexpected,
-        setProductValues: unexpected,
-        setVariantOverride: unexpected,
-      };
-      const newRealization = Schema.decodeUnknownSync(SetVariantAttributeOverridePayloadSchema)({
-        ...base,
-        classification: {
-          evidenceRefs: ['manufacturer-revision-2'],
-          kind: 'NEW_REALIZATION',
-          newVariantRef: { ...variantRef, resourceId: '88888888-8888-4888-8888-888888888888' },
-          reason: 'Manufacturer changed the atomic form',
-        },
-        values: [{ kind: 'TEXT', text: '90 cm' }],
-        variantRef,
-      });
-      const correction = Schema.decodeUnknownSync(RemoveVariantAttributeOverridePayloadSchema)({
-        ...base,
-        classification: {
-          evidenceRefs: ['original-measurement-error'],
-          kind: 'EVIDENCED_CORRECTION',
-          originalDataErrorEvidenceRef: 'original-measurement-error',
-          reason: 'Original record measured the same form incorrectly',
-        },
-        expectedProductValueRevision: null,
-        variantRef,
-      });
-      expect(
-        yield* handleSetVariantAttributeOverride(
-          newRealization,
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('passes trusted execution identity and a typed value to scoped persistence', () =>
+      Effect.gen(function* handoff() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const payload = yield* Schema.decodeUnknownEffect(SetProductAttributeValuesPayloadSchema)({
+          ...base,
+          classification,
+          values: [{ kind: 'SPECIAL', state: 'UNKNOWN' }],
+        });
+        const services: AttributeValuesPersistence = {
+          removeProductValues: unexpected,
+          removeVariantOverride: unexpected,
+          setProductValues: (input) =>
+            Effect.sync(() => {
+              expect(input.actionInvocationId).toBe('66666666-6666-4666-8666-666666666666');
+              expect(input.principalId).toBe(scope.principalId);
+              expect(input.values).toEqual([{ kind: 'SPECIAL', state: 'UNKNOWN' }]);
+              return {
+                affectedVariantRefs: [],
+                attributeValueSetId: '77777777-7777-4777-8777-777777777777',
+                revision: 1,
+                state: 'SET' as const,
+              };
+            }),
+          setVariantOverride: unexpected,
+        };
+        const result = yield* handleSetProductAttributeValues(
+          payload,
           makeContext(compositionSnapshot.composition.revision, services),
-        ).pipe(Effect.flip),
-      ).toBeInstanceOf(VariantAttributeChangeConflict);
-      expect(
-        yield* handleRemoveVariantAttributeOverride(
-          correction,
-          makeContext(compositionSnapshot.composition.revision, services, unavailableImpact),
-        ).pipe(Effect.flip),
-      ).toBeInstanceOf(CatalogOpenSelectionImpactUnavailable);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        );
+        expect(result.state).toBe('SET');
+      }),
+    );
+
+    suite.effect('does not write either Product attribute mutation when open-selection impact is unavailable', () =>
+      Effect.gen(function* rejectedForUnavailableImpact() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const services: AttributeValuesPersistence = {
+          removeProductValues: unexpected,
+          removeVariantOverride: unexpected,
+          setProductValues: unexpected,
+          setVariantOverride: unexpected,
+        };
+        const context = makeContext(compositionSnapshot.composition.revision, services, unavailableImpact);
+        const set = yield* Schema.decodeUnknownEffect(SetProductAttributeValuesPayloadSchema)({
+          ...base,
+          classification,
+          values: [{ kind: 'TEXT', text: '90 cm' }],
+        });
+        const remove = yield* Schema.decodeUnknownEffect(RemoveProductAttributeValuesPayloadSchema)({
+          ...base,
+          classification,
+        });
+        const outcomes = yield* Effect.all([
+          handleSetProductAttributeValues(set, context).pipe(Effect.flip),
+          handleRemoveProductAttributeValues(remove, context).pipe(Effect.flip),
+        ]);
+        expect(outcomes.every(Schema.is(CatalogOpenSelectionImpactUnavailable))).toBe(true);
+      }),
+    );
+
+    suite.effect('removes a Variant override only with the caller-observed inherited source revision', () =>
+      Effect.gen(function* removeOverrideHandoff() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const payload = yield* Schema.decodeUnknownEffect(RemoveVariantAttributeOverridePayloadSchema)({
+          ...base,
+          classification: variantClassification,
+          expectedProductValueRevision: 3,
+          expectedRevision: 2,
+          variantRef,
+        });
+        const services: AttributeValuesPersistence = {
+          removeProductValues: unexpected,
+          removeVariantOverride: (input) =>
+            Effect.sync(() => {
+              expect(input.expectedProductValueRevision).toBe(3);
+              expect(input.expectedRevision).toBe(2);
+              expect(input.variantRef.resourceId).toBe(variantRef.resourceId);
+              expect(input.actionInvocationId).toBe('66666666-6666-4666-8666-666666666666');
+              return {
+                attributeValueSetId: '77777777-7777-4777-8777-777777777777',
+                revision: 3,
+                state: 'REMOVED' as const,
+              };
+            }),
+          setProductValues: unexpected,
+          setVariantOverride: unexpected,
+        };
+        const result = yield* handleRemoveVariantAttributeOverride(
+          payload,
+          makeContext(compositionSnapshot.composition.revision, services),
+        );
+        expect(result.state).toBe('REMOVED');
+      }),
+    );
+
+    suite.effect('rejects a new Variant realization and fails closed on correction without Current revalidation', () =>
+      Effect.gen(function* classifyVariantChange() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const services: AttributeValuesPersistence = {
+          removeProductValues: unexpected,
+          removeVariantOverride: unexpected,
+          setProductValues: unexpected,
+          setVariantOverride: unexpected,
+        };
+        const newRealization = yield* Schema.decodeUnknownEffect(SetVariantAttributeOverridePayloadSchema)({
+          ...base,
+          classification: {
+            evidenceRefs: ['manufacturer-revision-2'],
+            kind: 'NEW_REALIZATION',
+            newVariantRef: { ...variantRef, resourceId: '88888888-8888-4888-8888-888888888888' },
+            reason: 'Manufacturer changed the atomic form',
+          },
+          values: [{ kind: 'TEXT', text: '90 cm' }],
+          variantRef,
+        });
+        const correction = yield* Schema.decodeUnknownEffect(RemoveVariantAttributeOverridePayloadSchema)({
+          ...base,
+          classification: {
+            evidenceRefs: ['original-measurement-error'],
+            kind: 'EVIDENCED_CORRECTION',
+            originalDataErrorEvidenceRef: 'original-measurement-error',
+            reason: 'Original record measured the same form incorrectly',
+          },
+          expectedProductValueRevision: null,
+          variantRef,
+        });
+        expect(
+          yield* handleSetVariantAttributeOverride(
+            newRealization,
+            makeContext(compositionSnapshot.composition.revision, services),
+          ).pipe(Effect.flip),
+        ).toBeInstanceOf(VariantAttributeChangeConflict);
+        expect(
+          yield* handleRemoveVariantAttributeOverride(
+            correction,
+            makeContext(compositionSnapshot.composition.revision, services, unavailableImpact),
+          ).pipe(Effect.flip),
+        ).toBeInstanceOf(CatalogOpenSelectionImpactUnavailable);
+      }),
+    );
+  });
 
   it('requires original-error evidence for a claimed Variant correction', () => {
     expect(
@@ -306,52 +311,54 @@ describe('Catalog attribute value Actions', () => {
     ).toBe(false);
   });
 
-  it.effect('preserves typed fail-closed conflicts from all four persistence operations', () =>
-    Effect.gen(function* rejectedChanges() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const services: AttributeValuesPersistence = {
-        removeProductValues: () => Effect.fail(failure('REQUIRED')),
-        removeVariantOverride: () => Effect.fail(failure('BASIS_CHANGED')),
-        setProductValues: () => Effect.fail(failure('CONTROLLED_RETIRED')),
-        setVariantOverride: () => Effect.fail(failure('IDENTITY_IMPACT')),
-      };
-      const context = makeContext(compositionSnapshot.composition.revision, services);
-      const variantContext = makeContext(compositionSnapshot.composition.revision, services);
-      const productSet = Schema.decodeUnknownSync(SetProductAttributeValuesPayloadSchema)({
-        ...base,
-        classification,
-        values: [{ kind: 'TEXT', text: 'Steel' }],
-      });
-      const productRemove = Schema.decodeUnknownSync(RemoveProductAttributeValuesPayloadSchema)({
-        ...base,
-        classification,
-      });
-      const variantSet = Schema.decodeUnknownSync(SetVariantAttributeOverridePayloadSchema)({
-        ...base,
-        classification: variantClassification,
-        values: [{ kind: 'TEXT', text: 'Blue' }],
-        variantRef,
-      });
-      const variantRemove = Schema.decodeUnknownSync(RemoveVariantAttributeOverridePayloadSchema)({
-        ...base,
-        classification: variantClassification,
-        expectedProductValueRevision: null,
-        variantRef,
-      });
-      const outcomes = yield* Effect.all([
-        handleSetProductAttributeValues(productSet, context).pipe(Effect.flip),
-        handleRemoveProductAttributeValues(productRemove, context).pipe(Effect.flip),
-        handleSetVariantAttributeOverride(variantSet, variantContext).pipe(Effect.flip),
-        handleRemoveVariantAttributeOverride(variantRemove, variantContext).pipe(Effect.flip),
-      ]);
-      expect(
-        outcomes.map((outcome) => (Schema.is(AttributeValuesConflict)(outcome) ? outcome.conflict : 'OTHER')),
-      ).toEqual(['CONTROLLED_RETIRED', 'REQUIRED', 'IDENTITY_IMPACT', 'BASIS_CHANGED']);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('preserves typed fail-closed conflicts from all four persistence operations', () =>
+      Effect.gen(function* rejectedChanges() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const services: AttributeValuesPersistence = {
+          removeProductValues: () => Effect.fail(failure('REQUIRED')),
+          removeVariantOverride: () => Effect.fail(failure('BASIS_CHANGED')),
+          setProductValues: () => Effect.fail(failure('CONTROLLED_RETIRED')),
+          setVariantOverride: () => Effect.fail(failure('IDENTITY_IMPACT')),
+        };
+        const context = makeContext(compositionSnapshot.composition.revision, services);
+        const variantContext = makeContext(compositionSnapshot.composition.revision, services);
+        const productSet = yield* Schema.decodeUnknownEffect(SetProductAttributeValuesPayloadSchema)({
+          ...base,
+          classification,
+          values: [{ kind: 'TEXT', text: 'Steel' }],
+        });
+        const productRemove = yield* Schema.decodeUnknownEffect(RemoveProductAttributeValuesPayloadSchema)({
+          ...base,
+          classification,
+        });
+        const variantSet = yield* Schema.decodeUnknownEffect(SetVariantAttributeOverridePayloadSchema)({
+          ...base,
+          classification: variantClassification,
+          values: [{ kind: 'TEXT', text: 'Blue' }],
+          variantRef,
+        });
+        const variantRemove = yield* Schema.decodeUnknownEffect(RemoveVariantAttributeOverridePayloadSchema)({
+          ...base,
+          classification: variantClassification,
+          expectedProductValueRevision: null,
+          variantRef,
+        });
+        const outcomes = yield* Effect.all([
+          handleSetProductAttributeValues(productSet, context).pipe(Effect.flip),
+          handleRemoveProductAttributeValues(productRemove, context).pipe(Effect.flip),
+          handleSetVariantAttributeOverride(variantSet, variantContext).pipe(Effect.flip),
+          handleRemoveVariantAttributeOverride(variantRemove, variantContext).pipe(Effect.flip),
+        ]);
+        expect(
+          outcomes.map((outcome) => (Schema.is(AttributeValuesConflict)(outcome) ? outcome.conflict : 'OTHER')),
+        ).toEqual(['CONTROLLED_RETIRED', 'REQUIRED', 'IDENTITY_IMPACT', 'BASIS_CHANGED']);
+      }),
+    );
+  });
 
   it('requires explicit tenant permission, idempotency and typed conflict on each mutation', () => {
     const conflict = new AttributeValuesConflict({

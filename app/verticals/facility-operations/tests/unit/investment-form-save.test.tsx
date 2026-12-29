@@ -150,6 +150,7 @@ afterEach(unmountAll);
 describe('investment plan item', () => {
   it.live('a new item is created once with the typed values', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountInRoute(<InvestmentForm onSubmit={{ onSaved, run: runnerAt(3) }} state={stateWith()} />, {
         url: '/cs/provoz/majetek',
@@ -169,11 +170,12 @@ describe('investment plan item', () => {
         }),
       ]);
       expect(saved).toEqual(['saved']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('an edit over someone else’s newer change is refused as a conflict; reload latest takes their version', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const panel = yield* mountInRoute(editOf(opened, 3), { url: '/cs/provoz/majetek' });
       yield* typeInto('#investment-responsible', 'Petr Dvořák');
@@ -194,6 +196,6 @@ describe('investment plan item', () => {
       expect(Predicate.isTagged(commands[1]?.command, 'AssetInvestmentUpdate')).toBe(true);
       expect(commands[1]?.command).toMatchObject({ investmentId: opened.id, responsible: 'Petr Dvořák' });
       expect(saved).toEqual(['saved']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

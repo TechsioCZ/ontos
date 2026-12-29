@@ -2,7 +2,7 @@ import { LegalEntityContext, LegalEntityContextUnavailableError, classifyActiveL
 import type { LegalEntityContextService, SafeLegalEntity } from '@app/core-runtime';
 import { AccessDecisionGate } from '@app/core-runtime/access/enforcement';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Predicate, Schema } from 'effect';
+import { Effect, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -83,9 +83,8 @@ const provideSelectionServices = <Success, Failure>(
   gate: ReturnType<typeof makeShellTestAccessGate>,
 ): Effect.Effect<Success, Failure> =>
   effect.pipe(
-    Effect.provide(
-      Layer.mergeAll(Layer.succeed(LegalEntityContext, legalEntityContext), Layer.succeed(AccessDecisionGate, gate)),
-    ),
+    Effect.provideService(LegalEntityContext, legalEntityContext),
+    Effect.provideService(AccessDecisionGate, gate),
   );
 
 it.effect('auto-selects the only selectable company and preserves an exact saved choice', () =>

@@ -2,7 +2,7 @@ import { ContentIdSchema } from '@app/content-contracts/identity';
 import type { PublishedContentResponse } from '@app/content-contracts/published-content';
 import type { ProductSubject } from '@app/content-contracts/subject';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
 import {
@@ -122,8 +122,8 @@ const storedSubject = ({ administrator, tenantId }: MarketingTenant, contentId: 
   administrator`select subject, subject_key from content.content
     where tenant_id = ${tenantId} and id = ${contentId}`.pipe(Effect.orDie);
 
-describe('marketing copy over the production HTTP assembly', () => {
-  it.live(
+it.layer(nativeServices, { excludeTestServices: true })('marketing copy over the production HTTP assembly', (suite) => {
+  suite.effect(
     '1454-S01/S03/S06/S07 publishes a changed slogan in its own language for the same product reference',
     () =>
       Effect.gen(function* slogan() {
@@ -191,11 +191,11 @@ describe('marketing copy over the production HTTP assembly', () => {
             variantId: first.variantId,
           }),
         ]);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1454-S04 binds only the owner reference, which no rename of Content and no word about the product moves',
     () =>
       Effect.gen(function* binding() {
@@ -246,11 +246,11 @@ describe('marketing copy over the production HTTP assembly', () => {
           use: { subject: { ...product, tenantId: randomUUID() }, useKey },
         });
         expect(foreign.status, foreign.text).toBe(422);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1454-R1/S02/S05 answers each product, variant and category only its own chosen copy, and generates none',
     () =>
       Effect.gen(function* ownCopy() {
@@ -325,11 +325,11 @@ describe('marketing copy over the production HTTP assembly', () => {
         });
         expect(yield* asStaff({ channel: 'B2B' })).toMatchObject({ outcome: 'NO_SELECTION' });
         expect(yield* askCopy(product)).toMatchObject({ blocks: [{ headline: 'About the product' }] });
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1454-S08/S09/R5/R6 keeps the own test and the per-product comparison with their revision and language',
     () =>
       Effect.gen(function* provenance() {
@@ -403,11 +403,11 @@ describe('marketing copy over the production HTTP assembly', () => {
         expect(translated.outcome === 'PUBLISHED' && translated.blocks.map(({ type }) => type)).toEqual(['marketing']);
         expect(translated).not.toHaveProperty('attribution');
         expect(translated).not.toHaveProperty('seo');
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1460-R4 states for each copy of one set page what that copy depends on',
     () =>
       Effect.gen(function* ownDependencies() {
@@ -438,11 +438,11 @@ describe('marketing copy over the production HTTP assembly', () => {
         );
         expect(stated.get(pictured.resourceId)).toEqual(ofPictured);
         expect(stated.get(linking.resourceId)).toEqual(ofLinking);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1460-R6 names the Content whose publication changes an answer asked for it that held no text',
     () =>
       Effect.gen(function* heldAbsence() {
@@ -467,11 +467,11 @@ describe('marketing copy over the production HTTP assembly', () => {
         yield* publish(czech, yield* save(czech, copy('Police')));
         expect((yield* ask).outcome).toBe('NO_SELECTION');
         expect(yield* changed(missing.changePosition)).toContainEqual(publicationOf(czech.variantId));
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1454-R1/1460-S03 reports no missing language for a text that could never be chosen for the asked use',
     () =>
       Effect.gen(function* anotherSubject() {
@@ -507,11 +507,11 @@ describe('marketing copy over the production HTTP assembly', () => {
             use: { useKey: 'about-us' },
           }),
         ).toMatchObject({ outcome: 'LANGUAGE_MISSING' });
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1454-R1/R5 states the product of a copy in its detail and of its selections in its history',
     () =>
       Effect.gen(function* managed() {
@@ -529,7 +529,7 @@ describe('marketing copy over the production HTTP assembly', () => {
             { subjectKey: `commerce.catalog.product|${product.resourceId}`, type: 'SELECTION', useKey },
           ],
         });
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 });

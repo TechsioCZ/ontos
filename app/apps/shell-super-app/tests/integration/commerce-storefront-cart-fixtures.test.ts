@@ -55,8 +55,6 @@ const composed = {
 
 const PriceSchema = Schema.fromJsonString(StorefrontProductVariantPriceResponseSchema);
 
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
-
 /** The Variants Catalog recorded for a seeded Product. */
 const variantOf = Effect.fn(function* variantOf(accessCase: AccessAdminCase, productId: string) {
   const [row] = yield* accessCase.admin
@@ -104,7 +102,7 @@ const taxAndCatalogFacts = withAccessAdminCase((accessCase) =>
       expect(Option.getOrUndefined(nonPayer.regime)?.selection).toMatchObject({ regime: 'NON_PAYER' });
       expect(nonPayer.rules).toMatchObject({ outcome: 'TAX_RULE_MISSING' });
       return yield* Effect.void;
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -150,7 +148,7 @@ const purchasableVariant = withAccessAdminCase((accessCase) =>
       const price = yield* requests.price(purchase.productId, purchase.variantId, selectors);
       const log = price.status === 200 ? '' : yield* diagnostics(world);
       expect({ status: price.status, text: price.text }, log).toMatchObject({ status: 200 });
-      expect(Schema.decodeUnknownSync(PriceSchema)(price.text).price).toMatchObject({
+      expect((yield* Schema.decodeUnknownEffect(PriceSchema)(price.text)).price).toMatchObject({
         amount: '200',
         outcome: 'PRICED',
       });
@@ -165,9 +163,11 @@ const purchasableVariant = withAccessAdminCase((accessCase) =>
       });
       const guestPrice = yield* requests.price(purchase.productId, purchase.variantId, selectors, guestSession);
       expect(guestPrice.status, guestPrice.text).toBe(200);
-      expect(Schema.decodeUnknownSync(PriceSchema)(guestPrice.text).price).toMatchObject({ outcome: 'PRICED' });
+      expect((yield* Schema.decodeUnknownEffect(PriceSchema)(guestPrice.text)).price).toMatchObject({
+        outcome: 'PRICED',
+      });
       return yield* Effect.void;
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -215,31 +215,31 @@ const cartGrants = withAccessAdminCase((accessCase) =>
       expect((yield* counterpartyGrantOf(accessCase, { code: 'counterparty.cart.read', ...input }))?.lifecycle).toBe(
         'REVOKED',
       );
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
-  'the seeds and identities of the Cart acceptance world',
-  (suite) => {
-    describe('owner facts', () => {
-      suite.effect(
-        'states the Catalog tax category, the TAX regimes and the applicable Tax Rules through their owners’ reads',
-        () => taxAndCatalogFacts,
-        1_200_000,
-      );
-      suite.effect(
-        'makes a Variant purchasable with a price, stock and a PURCHASE rule its owners read back',
-        () => purchasableVariant,
-        1_200_000,
-      );
-    });
-    describe('identities', () => {
-      suite.effect(
-        'holds the Retail and Counterparty Cart grants through the owners’ routines and loses each on revoke',
-        () => cartGrants,
-        1_200_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '300 seconds',
+})('the seeds and identities of the Cart acceptance world', (suite) => {
+  describe('owner facts', () => {
+    suite.effect(
+      'states the Catalog tax category, the TAX regimes and the applicable Tax Rules through their owners’ reads',
+      () => taxAndCatalogFacts,
+      1_200_000,
+    );
+    suite.effect(
+      'makes a Variant purchasable with a price, stock and a PURCHASE rule its owners read back',
+      () => purchasableVariant,
+      1_200_000,
+    );
+  });
+  describe('identities', () => {
+    suite.effect(
+      'holds the Retail and Counterparty Cart grants through the owners’ routines and loses each on revoke',
+      () => cartGrants,
+      1_200_000,
+    );
+  });
+});

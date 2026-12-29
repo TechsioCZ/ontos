@@ -13,8 +13,8 @@ import {
 } from '@app/core-runtime';
 import type { ActionCoreError, ActionRuntimeService } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Context, Effect, Layer, Result, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
 
 import {
   ProviderEvidenceIngest,
@@ -66,23 +66,27 @@ const coreDouble = (failure: ActionCoreError, enrolled = true) => {
 };
 
 const answerOf = (core: ReturnType<typeof coreDouble>) =>
-  ProviderEvidenceIngest.pipe(
-    Effect.flatMap((evidence) => evidence.ingest(observation, { idempotencyKey: KEY, tenantId: TENANT })),
-    Effect.result,
-    Effect.map(
-      Result.match({
-        onFailure: ({ failure, refusedForPrincipal, step }) => [step, failure, refusedForPrincipal === true],
-        onSuccess: ({ kind }) => [kind],
-      }),
-    ),
-    Effect.provide(Layer.mergeAll(ProviderEvidenceIngestLive.pipe(Layer.provide(core.layer)), NodeCrypto.layer)),
-  );
+  Effect.gen(function* ingest() {
+    const evidence = Context.get(
+      yield* Layer.build(ProviderEvidenceIngestLive.pipe(Layer.provide(core.layer))),
+      ProviderEvidenceIngest,
+    );
+    return yield* evidence.ingest(observation, { idempotencyKey: KEY, tenantId: TENANT }).pipe(
+      Effect.result,
+      Effect.map(
+        Result.match({
+          onFailure: ({ failure, refusedForPrincipal, step }) => [step, failure, refusedForPrincipal === true],
+          onSuccess: ({ kind }) => [kind],
+        }),
+      ),
+    );
+  });
 
 const invocationId = 'fictional-invocation';
 const reason = 'fictional';
 
-describe('only a committed ingest is acknowledged (#1655)', () => {
-  it.effect.each([
+it.layer(NodeCrypto.layer)('only a committed ingest is acknowledged (#1655)', (suite) => {
+  suite.effect.each([
     [new ActionAlreadyCommitted({ code: 'action_already_committed', invocationId, reason }), ['ALREADY_COMMITTED']],
     [
       new ActionPermissionDenied({ code: 'action_permission_denied', reason }),
@@ -108,7 +112,7 @@ describe('only a committed ingest is acknowledged (#1655)', () => {
     }),
   );
 
-  it.effect('asks Core nothing while the Tenant has no enrolled Principal', () =>
+  suite.effect('asks Core nothing while the Tenant has no enrolled Principal', () =>
     Effect.gen(function* unenrolled() {
       const core = coreDouble(new ActionPermissionDenied({ code: 'action_permission_denied', reason }), false);
       expect(yield* answerOf(core)).toStrictEqual(['PRINCIPAL', 'SystemPrincipalContextDeniedError', false]);

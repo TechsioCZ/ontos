@@ -12,7 +12,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { act, createElement, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -187,6 +187,7 @@ afterEach(() => {
 
 it.live('a failed reload keeps the editor mounted with its draft and reports the failure; a retry clears it', () =>
   Effect.gen(function* failedReload() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     serve('Cable');
     yield* show('product-1');
@@ -211,11 +212,12 @@ it.live('a failed reload keeps the editor mounted with its draft and reports the
     yield* networkIdle;
     expect(mounts).toBe(1);
     expect(text()).toBe('Cable 2 m');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a denied reload drops the shown product at once', () =>
   Effect.gen(function* deniedReload() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     serve('Cable');
     yield* show('product-1');
@@ -226,11 +228,12 @@ it.live('a denied reload drops the shown product at once', () =>
     yield* waitUntil(() => shown.at(-1) === 'error:forbidden');
     yield* networkIdle;
     expect(text()).toBe('');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a failed read of another product never shows the product read before', () =>
   Effect.gen(function* otherProduct() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     serve('Cable');
     yield* show('product-1');
@@ -245,5 +248,5 @@ it.live('a failed read of another product never shows the product read before', 
     yield* networkIdle;
     expect(shown.some((state) => state.startsWith('ready:'))).toBe(false);
     expect(text()).toBe('');
-  }).pipe(Effect.provide(network)),
+  }),
 );

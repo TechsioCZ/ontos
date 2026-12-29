@@ -856,5 +856,12 @@ const serveReceiver = Effect.gen(function* serveProductAxisReceiver() {
   return yield* Effect.never;
 });
 if (process.argv.includes('--serve-retained-controlled')) {
-  NodeRuntime.runMain(serveReceiver.pipe(Effect.scoped, Effect.provide(retainedControlledValueTestServices)));
+  NodeRuntime.runMain(
+    Effect.scoped(
+      Effect.gen(function* serveWithTestServices() {
+        const context = yield* Layer.build(retainedControlledValueTestServices);
+        return yield* serveReceiver.pipe(Effect.provideContext(context));
+      }),
+    ),
+  );
 }

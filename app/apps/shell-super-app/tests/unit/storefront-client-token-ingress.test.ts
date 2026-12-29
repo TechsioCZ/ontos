@@ -111,10 +111,13 @@ it.effect('refuses a JSON token body unread, uncacheable and counted by the thro
     expect(answers.map(({ status }) => status)).toEqual([400, 400, 429]);
     expect(answers.map(({ cacheControl }) => cacheControl)).toEqual(['no-store', 'no-store', 'no-store']);
     expect(
-      Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontClientTokenRejectedProblemSchema))(answers[0]?.text)
-        .error,
+      (yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontClientTokenRejectedProblemSchema))(
+        answers[0]?.text,
+      )).error,
     ).toBe('invalid_request');
-    Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontClientTokenThrottledProblemSchema))(answers[2]?.text);
+    yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontClientTokenThrottledProblemSchema))(
+      answers[2]?.text,
+    );
     expect(attempts.map(({ observed }) => observed.pulls)).toEqual([0, 0, 0]);
   }),
 );

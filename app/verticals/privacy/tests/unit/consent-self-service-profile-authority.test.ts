@@ -244,6 +244,12 @@ const run = (scenario: Scenario = {}) =>
       });
     const selectedScope = scenario.scope ?? scope;
     const selectedRequest = scenario.request ?? request;
+    const services = yield* Layer.build(
+      CommerceCustomerContextConsentWithdrawalServiceLive(acquire).pipe(
+        Layer.provide(PrivacySubjectPartyOwnerLive.pipe(Layer.provide(partyCredentialsLayer))),
+        Layer.provideMerge(FetchHttpClient.layer),
+      ),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
     const result = yield* Effect.gen(function* useProfileService() {
       const service = yield* CommerceCustomerContextConsentWithdrawalService;
       const ports = service.forScope({
@@ -259,15 +265,7 @@ const run = (scenario: Scenario = {}) =>
         principalRef: { principalId: selectedScope.principalId, tenantId: selectedScope.tenantId },
         request: selectedRequest,
       }).pipe(Effect.result);
-    }).pipe(
-      Effect.provide(
-        CommerceCustomerContextConsentWithdrawalServiceLive(acquire).pipe(
-          Layer.provide(PrivacySubjectPartyOwnerLive.pipe(Layer.provide(partyCredentialsLayer))),
-        ),
-      ),
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provideService(FetchHttpClient.Fetch, fetch),
-    );
+    }).pipe(Effect.provideContext(services), Effect.provideService(FetchHttpClient.Fetch, fetch));
     return { calls, cccCredentials, issued, partyCredentials, result };
   });
 

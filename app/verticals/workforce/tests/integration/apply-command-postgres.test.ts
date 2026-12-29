@@ -9,7 +9,7 @@ import {
 import type { ActionServicePreparationContext, ActionTargetSetAdmission, OperationalScope } from '@app/core-runtime';
 import { ModuleKeySchema, RecordKeySchema } from '@app/core-runtime/access/ids';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Effect, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -153,7 +153,7 @@ const nativeWorkforceCommands = Effect.scoped(
     );
     expect(Option.isNone(afterRollback)).toBe(true);
   }),
-).pipe(Effect.provide(UnrecordedStaffWritersLive));
+).pipe(Effect.provideContext(unrecordedStaffContext));
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('native workforce commands', (suite) => {
   suite.effect(

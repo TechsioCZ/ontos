@@ -56,79 +56,83 @@ const presentation = (
   ...overrides,
 });
 
-it.effect('opens a receipt for exactly the candidate, context, operation and scope it was sealed for', () =>
-  Effect.gen(function* opensOwnReceipt() {
-    const { candidateReceipt } = yield* sealed;
-    const opened = yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt));
-    expect(Option.isSome(opened) && opened.value.disclosure).toBe('CONTENT');
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('opens a receipt for exactly the candidate, context, operation and scope it was sealed for', () =>
+    Effect.gen(function* opensOwnReceipt() {
+      const { candidateReceipt } = yield* sealed;
+      const opened = yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt));
+      expect(Option.isSome(opened) && opened.value.disclosure).toBe('CONTENT');
+    }),
+  );
 
-it.effect('refuses another candidate, context, operation, Tenant, company or Storefront, and another key', () =>
-  Effect.gen(function* refusesForeign() {
-    const { candidateReceipt } = yield* sealed;
-    const refused = [
-      yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt, { digest: 'b'.repeat(64) })),
-      yield* openCartCandidateReceipt(
-        key,
-        binding,
-        presentation(candidateReceipt, { contextRef: 'ccc:purchase:zyxwvutsrqponmlkjihgfedcba' }),
-      ),
-      yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt, { operation: 'READ' })),
-      yield* openCartCandidateReceipt(
-        key,
-        { ...binding, tenantId: '10000000-0000-4000-8000-000000000002' },
-        presentation(candidateReceipt),
-      ),
-      yield* openCartCandidateReceipt(
-        key,
-        { ...binding, sellingLegalEntityId: '30000000-0000-4000-8000-000000000002' },
-        presentation(candidateReceipt),
-      ),
-      yield* openCartCandidateReceipt(
-        key,
-        { ...binding, storefrontId: '70000000-0000-4000-8000-000000000002' },
-        presentation(candidateReceipt),
-      ),
-      yield* openCartCandidateReceipt(otherKey, binding, presentation(candidateReceipt)),
-    ];
-    expect(refused.every(Option.isNone)).toBe(true);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('refuses another candidate, context, operation, Tenant, company or Storefront, and another key', () =>
+    Effect.gen(function* refusesForeign() {
+      const { candidateReceipt } = yield* sealed;
+      const refused = [
+        yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt, { digest: 'b'.repeat(64) })),
+        yield* openCartCandidateReceipt(
+          key,
+          binding,
+          presentation(candidateReceipt, { contextRef: 'ccc:purchase:zyxwvutsrqponmlkjihgfedcba' }),
+        ),
+        yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt, { operation: 'READ' })),
+        yield* openCartCandidateReceipt(
+          key,
+          { ...binding, tenantId: '10000000-0000-4000-8000-000000000002' },
+          presentation(candidateReceipt),
+        ),
+        yield* openCartCandidateReceipt(
+          key,
+          { ...binding, sellingLegalEntityId: '30000000-0000-4000-8000-000000000002' },
+          presentation(candidateReceipt),
+        ),
+        yield* openCartCandidateReceipt(
+          key,
+          { ...binding, storefrontId: '70000000-0000-4000-8000-000000000002' },
+          presentation(candidateReceipt),
+        ),
+        yield* openCartCandidateReceipt(otherKey, binding, presentation(candidateReceipt)),
+      ];
+      expect(refused.every(Option.isNone)).toBe(true);
+    }),
+  );
 
-it.effect('refuses a tampered body, a tampered authenticator and text that is no receipt', () =>
-  Effect.gen(function* refusesTampering() {
-    const { candidateReceipt } = yield* sealed;
-    const separator = candidateReceipt.lastIndexOf('.');
-    const refused = [
-      yield* openCartCandidateReceipt(key, binding, presentation(flip(candidateReceipt, 30))),
-      yield* openCartCandidateReceipt(key, binding, presentation(flip(candidateReceipt, separator + 3))),
-      yield* openCartCandidateReceipt(key, binding, presentation('cart:candidate-receipt:')),
-      yield* openCartCandidateReceipt(key, binding, presentation('not a receipt')),
-    ];
-    expect(refused.every(Option.isNone)).toBe(true);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('refuses a tampered body, a tampered authenticator and text that is no receipt', () =>
+    Effect.gen(function* refusesTampering() {
+      const { candidateReceipt } = yield* sealed;
+      const separator = candidateReceipt.lastIndexOf('.');
+      const refused = [
+        yield* openCartCandidateReceipt(key, binding, presentation(flip(candidateReceipt, 30))),
+        yield* openCartCandidateReceipt(key, binding, presentation(flip(candidateReceipt, separator + 3))),
+        yield* openCartCandidateReceipt(key, binding, presentation('cart:candidate-receipt:')),
+        yield* openCartCandidateReceipt(key, binding, presentation('not a receipt')),
+      ];
+      expect(refused.every(Option.isNone)).toBe(true);
+    }),
+  );
+});
 
-it.effect('expires after 30 seconds and never outlives the earliest evidence it states', () =>
-  Effect.gen(function* expires() {
-    const { candidateReceipt, expiresAt } = yield* sealed;
-    const now = yield* Clock.currentTimeMillis;
-    expect(expiresAt - now).toBe(30_000);
-    yield* TestClock.adjust('29 seconds');
-    expect(Option.isSome(yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt)))).toBe(true);
-    yield* TestClock.adjust('2 seconds');
-    expect(Option.isNone(yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt)))).toBe(true);
-    const early = yield* sealCartCandidateReceipt(key, binding, {
-      answers,
-      contextRef,
-      digest,
-      notAfter: (yield* Clock.currentTimeMillis) + 5000,
-      operation: 'PREPARE',
-    });
-    expect(early.expiresAt - (yield* Clock.currentTimeMillis)).toBe(5000);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('expires after 30 seconds and never outlives the earliest evidence it states', () =>
+    Effect.gen(function* expires() {
+      const { candidateReceipt, expiresAt } = yield* sealed;
+      const now = yield* Clock.currentTimeMillis;
+      expect(expiresAt - now).toBe(30_000);
+      yield* TestClock.adjust('29 seconds');
+      expect(Option.isSome(yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt)))).toBe(true);
+      yield* TestClock.adjust('2 seconds');
+      expect(Option.isNone(yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt)))).toBe(true);
+      const early = yield* sealCartCandidateReceipt(key, binding, {
+        answers,
+        contextRef,
+        digest,
+        notAfter: (yield* Clock.currentTimeMillis) + 5000,
+        operation: 'PREPARE',
+      });
+      expect(early.expiresAt - (yield* Clock.currentTimeMillis)).toBe(5000);
+    }),
+  );
+});
 
 it.effect('seals no receipt and opens none without a configured key', () =>
   Effect.gen(function* needsKey() {
@@ -173,47 +177,51 @@ it.effect('answers from the sealed answers only: an owner the receipt holds none
   }),
 );
 
-it.effect('keeps the owner verdicts it holds unreadable to whoever carries the receipt', () =>
-  Effect.gen(function* encryptedBody() {
-    const held: CartCandidateAnswers = {
-      ...answers,
-      paymentTerms: {
-        status: 'ANSWERED',
-        verdict: { outcome: 'REJECTED', owner: 'PAYMENT_TERMS', reason: 'MANDATORY_CHOICE_UNRESOLVED' },
-      },
-    };
-    const { candidateReceipt } = yield* sealCartCandidateReceipt(key, binding, {
-      answers: held,
-      contextRef,
-      digest,
-      operation: 'PREPARE',
-    });
-    const separator = candidateReceipt.lastIndexOf('.');
-    const carried = candidateReceipt.slice('cart:candidate-receipt:'.length, separator);
-    const readable = Buffer.from(carried, 'base64url').toString('latin1');
-    // What the customer's own request carries states neither the verdicts nor the digest, only the owner can open it.
-    expect(readable).not.toContain('MANDATORY_CHOICE_UNRESOLVED');
-    expect(readable).not.toContain('PAYMENT_TERMS');
-    expect(readable).not.toContain(digest);
-    const opened = yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt));
-    expect(Option.isSome(opened) && opened.value.paymentTerms).toEqual(held.paymentTerms);
-    // The same text opens with no other key, and a flipped byte of the ciphertext opens to nothing.
-    expect(Option.isNone(yield* openCartCandidateReceipt(otherKey, binding, presentation(candidateReceipt)))).toBe(
-      true,
-    );
-    expect(Option.isNone(yield* openCartCandidateReceipt(key, binding, presentation(flip(candidateReceipt, 40))))).toBe(
-      true,
-    );
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('keeps the owner verdicts it holds unreadable to whoever carries the receipt', () =>
+    Effect.gen(function* encryptedBody() {
+      const held: CartCandidateAnswers = {
+        ...answers,
+        paymentTerms: {
+          status: 'ANSWERED',
+          verdict: { outcome: 'REJECTED', owner: 'PAYMENT_TERMS', reason: 'MANDATORY_CHOICE_UNRESOLVED' },
+        },
+      };
+      const { candidateReceipt } = yield* sealCartCandidateReceipt(key, binding, {
+        answers: held,
+        contextRef,
+        digest,
+        operation: 'PREPARE',
+      });
+      const separator = candidateReceipt.lastIndexOf('.');
+      const carried = candidateReceipt.slice('cart:candidate-receipt:'.length, separator);
+      const readable = Buffer.from(carried, 'base64url').toString('latin1');
+      // What the customer's own request carries states neither the verdicts nor the digest, only the owner can open it.
+      expect(readable).not.toContain('MANDATORY_CHOICE_UNRESOLVED');
+      expect(readable).not.toContain('PAYMENT_TERMS');
+      expect(readable).not.toContain(digest);
+      const opened = yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt));
+      expect(Option.isSome(opened) && opened.value.paymentTerms).toEqual(held.paymentTerms);
+      // The same text opens with no other key, and a flipped byte of the ciphertext opens to nothing.
+      expect(Option.isNone(yield* openCartCandidateReceipt(otherKey, binding, presentation(candidateReceipt)))).toBe(
+        true,
+      );
+      expect(
+        Option.isNone(yield* openCartCandidateReceipt(key, binding, presentation(flip(candidateReceipt, 40)))),
+      ).toBe(true);
+    }),
+  );
+});
 
-it.effect('tolerates a clock a few seconds behind the one that sealed it, and no more', () =>
-  Effect.gen(function* clockSkew() {
-    yield* TestClock.setTime(1_000_000_000);
-    const { candidateReceipt } = yield* sealed;
-    yield* TestClock.setTime(1_000_000_000 - 3000);
-    expect(Option.isSome(yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt)))).toBe(true);
-    yield* TestClock.setTime(1_000_000_000 - 20_000);
-    expect(Option.isNone(yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt)))).toBe(true);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('tolerates a clock a few seconds behind the one that sealed it, and no more', () =>
+    Effect.gen(function* clockSkew() {
+      yield* TestClock.setTime(1_000_000_000);
+      const { candidateReceipt } = yield* sealed;
+      yield* TestClock.setTime(1_000_000_000 - 3000);
+      expect(Option.isSome(yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt)))).toBe(true);
+      yield* TestClock.setTime(1_000_000_000 - 20_000);
+      expect(Option.isNone(yield* openCartCandidateReceipt(key, binding, presentation(candidateReceipt)))).toBe(true);
+    }),
+  );
+});

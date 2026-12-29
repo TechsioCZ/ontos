@@ -14,6 +14,7 @@ import type { Redacted } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { FetchHttpClient } from 'effect/http';
 
+import type { HostedModuleCredentialsSealedError } from '../../../../packages/core-runtime/src/auth/hosted-module-credentials-sealed-error.ts';
 import { AddressBookUnavailable } from '../../shared/domain/address-errors.ts';
 import { SavedAddressSchema } from '../../shared/domain/address-book.ts';
 import { deliveryDestinationResolutionRead } from '../../src/api/delivery-destination-resolution.read.ts';
@@ -49,14 +50,14 @@ const InputSchema = Schema.Struct({
   storeModule: Schema.String,
 });
 
-type StoreClaim = (owners: readonly string[]) => Effect.Effect<HostedReceiver, unknown>;
+type StoreClaim = (owners: readonly string[]) => Effect.Effect<HostedReceiver, HostedModuleCredentialsSealedError>;
 const isStoreClaim = (cause: unknown): cause is StoreClaim => Predicate.isFunction(cause);
 const StoreModuleSchema = Schema.Struct({ claimHostedModuleCredentials: Schema.declare(isStoreClaim) });
 interface HostedReceiver {
   readonly accept: (handover: {
     readonly credentials: Readonly<Record<string, Redacted.Redacted>>;
     readonly schemaVersion: 1;
-  }) => Effect.Effect<unknown>;
+  }) => Effect.Effect<{ readonly accepted: readonly string[]; readonly refused: readonly string[] }>;
 }
 
 /**
@@ -223,20 +224,36 @@ const activeCompositionLive = ActiveApplicationCompositionConfigLive.pipe(
 );
 
 // Decode before live layers. Every failed path emits only a closed protocol tag, never its cause.
-NodeRuntime.runMain(
-  readInput.pipe(
-    Effect.flatMap((input) =>
-      Effect.scoped(holdModuleCredential(input).pipe(Effect.andThen(probe(input)))).pipe(
-        Effect.provide(activeCompositionLive),
-        Effect.provide(staffAuthenticationNamespaceRegistryLayer(['commerce-customer-context'])),
-        Effect.provide(Reactivity.layer),
-        Effect.provide(NodeHttpClient.layerUndici),
-        Effect.provide(NodeServices.layer),
-        Effect.provide(NodeCrypto.layer),
-      ),
+const probeServices = activeCompositionLive.pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(
+      staffAuthenticationNamespaceRegistryLayer(['commerce-customer-context']),
+      Reactivity.layer,
+      NodeHttpClient.layerUndici,
+      NodeServices.layer,
+      NodeCrypto.layer,
     ),
-    Effect.catchTag('PostalFactoryProbeFailure', (failure) => failProtocol(failure.stage)),
-    Effect.catchCause(() => failProtocol('execution')),
-    Effect.provide(Logger.layer([])),
+  ),
+);
+NodeRuntime.runMain(
+  Effect.scoped(
+    Effect.gen(function* runQuietly() {
+      const quiet = yield* Layer.build(Logger.layer([]));
+      return yield* readInput.pipe(
+        Effect.flatMap((input) =>
+          Effect.scoped(
+            Effect.gen(function* runProbe() {
+              const services = yield* Layer.build(probeServices);
+              return yield* Effect.scoped(holdModuleCredential(input).pipe(Effect.andThen(probe(input)))).pipe(
+                Effect.provideContext(services),
+              );
+            }),
+          ),
+        ),
+        Effect.catchTag('PostalFactoryProbeFailure', (failure) => failProtocol(failure.stage)),
+        Effect.catchCause(() => failProtocol('execution')),
+        Effect.provideContext(quiet),
+      );
+    }),
   ),
 );

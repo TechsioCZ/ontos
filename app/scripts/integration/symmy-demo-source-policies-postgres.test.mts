@@ -53,10 +53,12 @@ const productsPlan = {
 const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
-  Layer.provideMerge(Reactivity.layer),
 );
 const stage = bootstrapSymmyDemoSourcePolicies.pipe(
-  Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' }))),
+  Effect.provideService(
+    ConfigProvider.ConfigProvider,
+    ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' }),
+  ),
 );
 
 type Admin = PgClient.PgClient;
@@ -170,102 +172,107 @@ const readAdmission = (admin: Admin, admissionId: string) => admin`
     from symmy_integration.sync_admissions as admission
     where tenant_id=${tenantId} and admission_id=${admissionId}`;
 
-it.live('applies owner policies and re-enrolls source routes once, with no writes on replay', () =>
-  Effect.gen(function* applyAndReplay() {
-    const { admin, apply } = yield* isolatedFixture;
-    const first = yield* apply;
-    expect(first.inventoryOutcome).toBe('DEFINED');
-    expect(first.pricePolicies.map(({ outcome }) => outcome)).toEqual(['STORED', 'STORED']);
-    expect(first.routes).toEqual([
-      { outcome: 'REPLACED', routeId: legacyStockRouteId },
-      { outcome: 'REPLACED', routeId: productRouteId },
-    ]);
-    const [products] = yield* readRoute(admin, productRouteId);
-    const [stock] = yield* readRoute(admin, legacyStockRouteId);
-    assert.isDefined(products);
-    assert.isDefined(stock);
-    expect(products['fixture_plan']).toMatchObject({
-      catalogReadiness: { kind: 'AXIS_FREE_UNTYPED' },
-      inventorySource: first.inventorySource,
-    });
-    expect(stock['active']).toBe(true);
-    expect(stock['fixture_plan']).toMatchObject({ inventorySource: first.inventorySource });
-    expect(stock['fixture_plan']).not.toHaveProperty('stockScope');
-    const beforeReplay = yield* readWrites(admin);
-    const replay = yield* apply;
-    expect(replay.inventoryOutcome).toBe('EXACT_REPLAY');
-    expect(replay.pricePolicies).toEqual(first.pricePolicies.map((policy) => ({ ...policy, outcome: 'REUSED' })));
-    expect(replay.routes).toEqual(first.routes.map((route) => ({ ...route, outcome: 'UNCHANGED' })));
-    expect(yield* readWrites(admin)).toEqual(beforeReplay);
-  }).pipe(Effect.scoped, Effect.provide(services)),
-);
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect('applies owner policies and re-enrolls source routes once, with no writes on replay', () =>
+    Effect.gen(function* applyAndReplay() {
+      const { admin, apply } = yield* isolatedFixture;
+      const first = yield* apply;
+      expect(first.inventoryOutcome).toBe('DEFINED');
+      expect(first.pricePolicies.map(({ outcome }) => outcome)).toEqual(['STORED', 'STORED']);
+      expect(first.routes).toEqual([
+        { outcome: 'REPLACED', routeId: legacyStockRouteId },
+        { outcome: 'REPLACED', routeId: productRouteId },
+      ]);
+      const [products] = yield* readRoute(admin, productRouteId);
+      const [stock] = yield* readRoute(admin, legacyStockRouteId);
+      assert.isDefined(products);
+      assert.isDefined(stock);
+      expect(products['fixture_plan']).toMatchObject({
+        catalogReadiness: { kind: 'AXIS_FREE_UNTYPED' },
+        inventorySource: first.inventorySource,
+      });
+      expect(stock['active']).toBe(true);
+      expect(stock['fixture_plan']).toMatchObject({ inventorySource: first.inventorySource });
+      expect(stock['fixture_plan']).not.toHaveProperty('stockScope');
+      const beforeReplay = yield* readWrites(admin);
+      const replay = yield* apply;
+      expect(replay.inventoryOutcome).toBe('EXACT_REPLAY');
+      expect(replay.pricePolicies).toEqual(first.pricePolicies.map((policy) => ({ ...policy, outcome: 'REUSED' })));
+      expect(replay.routes).toEqual(first.routes.map((route) => ({ ...route, outcome: 'UNCHANGED' })));
+      expect(yield* readWrites(admin)).toEqual(beforeReplay);
+    }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
 
-it.live('preserves the enrolled product language across boots until an explicit, fenced upgrade', () =>
-  Effect.gen(function* separateLocaleUpgrade() {
-    const { admin, apply } = yield* isolatedFixture;
-    yield* apply;
-    yield* admin`update symmy_integration.job_routes
+  suite.effect('preserves the enrolled product language across boots until an explicit, fenced upgrade', () =>
+    Effect.gen(function* separateLocaleUpgrade() {
+      const { admin, apply } = yield* isolatedFixture;
+      yield* apply;
+      yield* admin`update symmy_integration.job_routes
       set fixture_plan=jsonb_set(fixture_plan, '{catalogReadiness,locale}', '"en"'::jsonb)
       where tenant_id=${tenantId} and route_id=${productRouteId}`;
-    const before = yield* readWrites(admin);
-    expect((yield* apply).routes).toContainEqual({ outcome: 'UNCHANGED', routeId: productRouteId });
-    expect(yield* readWrites(admin)).toEqual(before);
-    const upgraded = yield* upgradeSymmyDemoProductLocale.pipe(
-      Effect.provideService(PgClient.PgClient, admin),
-      Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' }))),
-    );
-    expect(upgraded.routes).toContainEqual({ outcome: 'REPLACED', routeId: productRouteId });
-    const [product] = yield* readRoute(admin, productRouteId);
-    expect(product?.['fixture_plan']).toMatchObject({ catalogReadiness: { locale: 'cs' } });
-    const after = yield* readWrites(admin);
-    yield* apply;
-    expect(yield* readWrites(admin)).toEqual(after);
-  }).pipe(Effect.scoped, Effect.provide(services)),
-);
+      const before = yield* readWrites(admin);
+      expect((yield* apply).routes).toContainEqual({ outcome: 'UNCHANGED', routeId: productRouteId });
+      expect(yield* readWrites(admin)).toEqual(before);
+      const upgraded = yield* upgradeSymmyDemoProductLocale.pipe(
+        Effect.provideService(PgClient.PgClient, admin),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' }),
+        ),
+      );
+      expect(upgraded.routes).toContainEqual({ outcome: 'REPLACED', routeId: productRouteId });
+      const [product] = yield* readRoute(admin, productRouteId);
+      expect(product?.['fixture_plan']).toMatchObject({ catalogReadiness: { locale: 'cs' } });
+      const after = yield* readWrites(admin);
+      yield* apply;
+      expect(yield* readWrites(admin)).toEqual(after);
+    }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
 
-it.live('upgrades a stored legacy stock plan without replacing the route that holds retained admissions', () =>
-  Effect.gen(function* upgradeLegacy() {
-    const { admin, apply } = yield* isolatedFixture;
-    const admissionId = '66666666-6666-4666-8666-666666666666';
-    yield* admin`
+  suite.effect('upgrades a stored legacy stock plan without replacing the route that holds retained admissions', () =>
+    Effect.gen(function* upgradeLegacy() {
+      const { admin, apply } = yield* isolatedFixture;
+      const admissionId = '66666666-6666-4666-8666-666666666666';
+      yield* admin`
       insert into symmy_integration.sync_admissions
         (admission_id, tenant_id, principal_id, route_id, route_key, route_revision, mapping_version,
          idempotency_digest, intent_digest, execution_plan)
       values (${admissionId}, ${tenantId}, ${principalId}, ${legacyStockRouteId}, 'inventoryStockBatch', ${version},
         ${version}, repeat('a', 64), repeat('b', 64), '{"items": []}'::jsonb)`;
-    const legacyBefore = yield* readRoute(admin, legacyStockRouteId);
-    const [admissionBefore] = yield* readAdmission(admin, admissionId);
-    assert.isDefined(admissionBefore);
-    expect(admissionBefore['route_id']).toBe(legacyStockRouteId);
-    const applied = yield* apply;
-    expect(applied.routes).toContainEqual({
-      outcome: 'ENROLLED',
-      retainedRouteId: legacyStockRouteId,
-      routeId: symmyDemoStockSourceRouteId,
-    });
-    expect(yield* readRoute(admin, legacyStockRouteId)).toEqual(legacyBefore);
-    const [replacement] = yield* readRoute(admin, symmyDemoStockSourceRouteId);
-    assert.isDefined(replacement);
-    expect(replacement['active']).toBe(true);
-    expect(replacement['fixture_plan']).toMatchObject({
-      inventorySource: applied.inventorySource,
-      sourceMappingVersion: version,
-      sourceRouteId: legacyStockRouteId,
-      sourceRouteRevision: version,
-    });
-    expect(replacement['fixture_plan']).not.toHaveProperty('stockScope');
-    expect(replacement['lifecycle_policy']).toEqual({
-      policyId: symmyDemoStockSourceRetention.policyId,
-      revision: symmyDemoStockSourceRetention.revision,
-    });
-    expect(yield* readAdmission(admin, admissionId)).toEqual([admissionBefore]);
-    const beforeReplay = yield* readWrites(admin);
-    const replay = yield* apply;
-    expect(replay.routes).toContainEqual({
-      outcome: 'UNCHANGED',
-      retainedRouteId: legacyStockRouteId,
-      routeId: symmyDemoStockSourceRouteId,
-    });
-    expect(yield* readWrites(admin)).toEqual(beforeReplay);
-  }).pipe(Effect.scoped, Effect.provide(services)),
-);
+      const legacyBefore = yield* readRoute(admin, legacyStockRouteId);
+      const [admissionBefore] = yield* readAdmission(admin, admissionId);
+      assert.isDefined(admissionBefore);
+      expect(admissionBefore['route_id']).toBe(legacyStockRouteId);
+      const applied = yield* apply;
+      expect(applied.routes).toContainEqual({
+        outcome: 'ENROLLED',
+        retainedRouteId: legacyStockRouteId,
+        routeId: symmyDemoStockSourceRouteId,
+      });
+      expect(yield* readRoute(admin, legacyStockRouteId)).toEqual(legacyBefore);
+      const [replacement] = yield* readRoute(admin, symmyDemoStockSourceRouteId);
+      assert.isDefined(replacement);
+      expect(replacement['active']).toBe(true);
+      expect(replacement['fixture_plan']).toMatchObject({
+        inventorySource: applied.inventorySource,
+        sourceMappingVersion: version,
+        sourceRouteId: legacyStockRouteId,
+        sourceRouteRevision: version,
+      });
+      expect(replacement['fixture_plan']).not.toHaveProperty('stockScope');
+      expect(replacement['lifecycle_policy']).toEqual({
+        policyId: symmyDemoStockSourceRetention.policyId,
+        revision: symmyDemoStockSourceRetention.revision,
+      });
+      expect(yield* readAdmission(admin, admissionId)).toEqual([admissionBefore]);
+      const beforeReplay = yield* readWrites(admin);
+      const replay = yield* apply;
+      expect(replay.routes).toContainEqual({
+        outcome: 'UNCHANGED',
+        retainedRouteId: legacyStockRouteId,
+        routeId: symmyDemoStockSourceRouteId,
+      });
+      expect(yield* readWrites(admin)).toEqual(beforeReplay);
+    }).pipe(Effect.scoped, Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+});

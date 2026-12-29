@@ -226,7 +226,7 @@ export const seedRetailProfile = Effect.fn(function* seedRetailProfile(
     `ensure_retail_profile('${tenantId}', '${legalEntityId}', '${partyId}', null, 'AUTHENTICATED', now(),
        'AUTHORIZED_ONBOARDING', '${randomUUID()}', '${actorPrincipalId}')`,
   );
-  const profileId = Schema.decodeUnknownSync(EnsuredSchema)(ensured?.payload).profileRef.resourceId;
+  const profileId = (yield* Schema.decodeUnknownEffect(EnsuredSchema)(ensured?.payload)).profileRef.resourceId;
   if (customer === undefined) {
     return { bindingId: '', partyId, profileId };
   }
@@ -237,7 +237,11 @@ export const seedRetailProfile = Effect.fn(function* seedRetailProfile(
        '${customer.authBindingId}', 'storefront-composed', null, null, 'BIND', now(), 'Composed proof',
        '${randomUUID()}', '${customer.principalId}')`,
   );
-  return { bindingId: Schema.decodeUnknownSync(BoundSchema)(bound?.payload).bindingRef.resourceId, partyId, profileId };
+  return {
+    bindingId: (yield* Schema.decodeUnknownEffect(BoundSchema)(bound?.payload)).bindingRef.resourceId,
+    partyId,
+    profileId,
+  };
 });
 
 /** Revokes exactly one atomic Retail Portal Permission of the binding through the owner's own routine. */
@@ -528,7 +532,7 @@ export const seedCounterpartyProfile = Effect.fn(function* seedCounterpartyProfi
     `ensure_counterparty_profile('${scope.tenantId}', '${scope.legalEntityId}', '${counterpartyId}', '1',
        '${randomUUID()}', '1', now(), 'AUTHORIZED_ONBOARDING', '${randomUUID()}', '${actorPrincipalId}')`,
   );
-  const profileId = Schema.decodeUnknownSync(EnsuredSchema)(ensured?.payload).profileRef.resourceId;
+  const profileId = (yield* Schema.decodeUnknownEffect(EnsuredSchema)(ensured?.payload)).profileRef.resourceId;
   return { counterpartyId, profileId };
 });
 

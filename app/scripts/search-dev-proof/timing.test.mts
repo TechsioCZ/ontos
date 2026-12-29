@@ -22,7 +22,7 @@ import { expect, it } from 'effect-rstest';
 import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { exchange } from './http.mts';
 import type { JsonBody } from './http.mts';
-import { ProofRecorder, ProofRecorderLive, timingLine } from './report.mts';
+import { ProofRecorder, proofRecorder, timingLine } from './report.mts';
 import { recordMarker } from '../search-local/seed-data.mts';
 import { typedPrefix } from './staff.mts';
 import { StorefrontClientFileSchema } from './config.mts';
@@ -55,7 +55,7 @@ const filterKind = 'storefront.filter';
 const categoryId = '435c5d01-e47d-47da-9c2c-c1393923a45b';
 
 it.effect('requests facets for exactly the assigned Category on the Czech listing', () =>
-  Effect.sync(() => {
+  Effect.gen(function* verifyQuestion() {
     const question = filteredQuestionOf('orchid', categoryId);
     expect(question).toStrictEqual({
       facets: true,
@@ -64,12 +64,12 @@ it.effect('requests facets for exactly the assigned Category on the Czech listin
       locale: 'cs',
       query: 'orchid',
     });
-    Schema.decodeUnknownSync(StorefrontProductSearchRequestSchema)(question);
+    yield* Schema.decodeUnknownEffect(StorefrontProductSearchRequestSchema)(question);
   }),
 );
 
 it.effect('requires one current Product and a unique selected Category count equal to the explicit total', () =>
-  Effect.sync(() => {
+  Effect.gen(function* verifyAnswers() {
     const product = { ...item, name: 'orchid Bílá orchidej' };
     const localized = { productId, productName: product.name };
     const bucket = (count: number, id = categoryId) => ({ count, value: { categoryId: id, kind: 'category' } });
@@ -79,24 +79,26 @@ it.effect('requires one current Product and a unique selected Category count equ
     });
     const page = { facets: ready(bucket(1)), items: [product], sort: 'RELEVANCE', state: 'results' };
     const complete = { ...page, total: 1 };
-    const decode = Schema.decodeUnknownSync(StorefrontProductSearchResponseSchema);
+    const decode = Schema.decodeUnknownEffect(StorefrontProductSearchResponseSchema);
     const admit = (body: JsonBody, status = 200) =>
-      judgeFilteredAnswer({ ...encoded(decode(body)), status }, localized, categoryId);
-    expect(admit(complete)).toBe(true);
-    expect(admit(page)).toBe(false);
-    expect(admit({ ...complete, nextCursor: 'another-page' })).toBe(false);
-    expect(admit({ ...complete, items: [stale] })).toBe(false);
-    expect(admit({ ...complete, items: [{ ...product, productId: tenantId }] })).toBe(false);
-    expect(admit({ ...complete, facets: ready(bucket(2)), items: [other, product], total: 2 })).toBe(false);
-    expect(admit({ ...complete, facets: ready(bucket(2)), total: 2 })).toBe(false);
-    expect(admit({ ...complete, facets: ready(bucket(1, tenantId)) })).toBe(false);
-    expect(admit({ ...complete, facets: ready(bucket(1), bucket(1)) })).toBe(false);
-    expect(admit({ ...complete, facets: ready(bucket(1), bucket(2, tenantId)) })).toBe(true);
-    expect(admit({ ...complete, facets: ready(bucket(2)), items: [product, product], total: 2 })).toBe(false);
-    expect(admit({ ...complete, facets: ready(bucket(2)) })).toBe(false);
-    expect(admit({ ...complete, facets: { state: 'unavailable' } })).toBe(false);
-    expect(admit(complete, 202)).toBe(false);
-    expect(admit(complete, 503)).toBe(false);
+      decode(body).pipe(
+        Effect.map((answer) => judgeFilteredAnswer({ ...encoded(answer), status }, localized, categoryId)),
+      );
+    expect(yield* admit(complete)).toBe(true);
+    expect(yield* admit(page)).toBe(false);
+    expect(yield* admit({ ...complete, nextCursor: 'another-page' })).toBe(false);
+    expect(yield* admit({ ...complete, items: [stale] })).toBe(false);
+    expect(yield* admit({ ...complete, items: [{ ...product, productId: tenantId }] })).toBe(false);
+    expect(yield* admit({ ...complete, facets: ready(bucket(2)), items: [other, product], total: 2 })).toBe(false);
+    expect(yield* admit({ ...complete, facets: ready(bucket(2)), total: 2 })).toBe(false);
+    expect(yield* admit({ ...complete, facets: ready(bucket(1, tenantId)) })).toBe(false);
+    expect(yield* admit({ ...complete, facets: ready(bucket(1), bucket(1)) })).toBe(false);
+    expect(yield* admit({ ...complete, facets: ready(bucket(1), bucket(2, tenantId)) })).toBe(true);
+    expect(yield* admit({ ...complete, facets: ready(bucket(2)), items: [product, product], total: 2 })).toBe(false);
+    expect(yield* admit({ ...complete, facets: ready(bucket(2)) })).toBe(false);
+    expect(yield* admit({ ...complete, facets: { state: 'unavailable' } })).toBe(false);
+    expect(yield* admit(complete, 202)).toBe(false);
+    expect(yield* admit(complete, 503)).toBe(false);
     expect(
       judgeFilteredAnswer(encoded({ ...complete, items: [{ name: product.name, productId }] }), localized, categoryId),
     ).toBe(false);
@@ -165,7 +167,7 @@ for (const route of ['listing', 'full', 'suggestions'] as const) {
         { errors: 3, firstMs: 1, maxMs: 4, samples: 4, statuses: { '200': 4 }, verdict: 'FAIL' },
       ]);
       expect(admit(encoded(page([other, item]))).ok).toBe(true);
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 
@@ -247,7 +249,7 @@ it.effect('only storefront reports correlate the earliest maximum, never console
     expect(summarizeTiming(fullKind, [first, missing, tie])).not.toHaveProperty('slowestCorrelationId');
     yield* timeKind(fullKind, 1, Effect.succeed(storefrontSample('full', target)(maximum)));
     expect(yield* (yield* ProofRecorder).timings).toMatchObject([{ slowestCorrelationId: correlationId }]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('counts each sample once, retaining transport times and rejecting schema-valid non-200s', () =>
@@ -280,7 +282,7 @@ it.effect('counts each sample once, retaining transport times and rejecting sche
         verdict: 'FAIL',
       },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('attributes both phases to the first slowest exchange, not the longest wait or read', () =>
@@ -307,7 +309,7 @@ it.effect('attributes both phases to the first slowest exchange, not the longest
         slowestPhases: { bodyReadMs: 40, headerWaitMs: 60 },
       },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('retains actual timings without inventing search samples when credential renewal fails', () =>
@@ -338,7 +340,7 @@ it.effect('retains actual timings without inventing search samples when credenti
     ]);
     expect((yield* recorder.timings)[0]).not.toHaveProperty('subsequentMaxMs');
     expect(yield* recorder.checks).toMatchObject([{ httpStatus: 503, verdict: 'FAIL' }]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('keeps the first request in the verdict even when p95 meets the limit', () =>
@@ -374,7 +376,7 @@ it.effect('reports no durations if the first credential fails', () =>
         verdict: 'BLOCKED',
       },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const tenant = {
@@ -593,7 +595,7 @@ for (const scenario of ['wrong count', 'ready', 'unassigned'] as const) {
           { errors: wrong ? 1 : 0, samples: 2, statuses: { '200': 2 }, verdict: wrong ? 'FAIL' : 'PASS' },
         ]);
       }
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 
@@ -648,17 +650,17 @@ it.effect('keeps all 200s and counts missing or wrong products separately for ea
     const { moduleId, resourceId, resourceType } = staffTarget;
     const ref = { moduleId, resourceId, resourceType, tenantId: config.accounts.owner.tenantId };
     const hit = { kind: 'resource', ref };
-    const decodeFull = Schema.decodeUnknownSync(OntosSearchResponseSchema);
-    const typeahead = Schema.decodeUnknownSync(OntosSearchSuggestionsResponseSchema);
-    const found = decodeFull({ partial: false, reports: [], results: [hit] });
-    const suggested = typeahead({ suggestions: [hit] });
+    const decodeFull = Schema.decodeUnknownEffect(OntosSearchResponseSchema);
+    const typeahead = Schema.decodeUnknownEffect(OntosSearchSuggestionsResponseSchema);
+    const found = yield* decodeFull({ partial: false, reports: [], results: [hit] });
+    const suggested = yield* typeahead({ suggestions: [hit] });
     const replies = [
       found,
-      decodeFull({ ...found, results: [] }),
+      yield* decodeFull({ ...found, results: [] }),
       found,
       suggested,
-      typeahead({ suggestions: [{ ...hit, ref: { ...ref, resourceId: 'product-2' } }] }),
-      typeahead({ suggestions: [] }),
+      yield* typeahead({ suggestions: [{ ...hit, ref: { ...ref, resourceId: 'product-2' } }] }),
+      yield* typeahead({ suggestions: [] }),
     ];
     const calls: unknown[] = [];
     const shell = HttpClient.make((request, url) => {
@@ -699,7 +701,7 @@ it.effect('keeps all 200s and counts missing or wrong products separately for ea
       { errors: 1, kind: 'staff.full', ...failed },
       { errors: 2, kind: STAFF_SUGGESTIONS, ...failed },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('proves old-name absence only from a complete, answered listing and by ID regardless of title', () =>

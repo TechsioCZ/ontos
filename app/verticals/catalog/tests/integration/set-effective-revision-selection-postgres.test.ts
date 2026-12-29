@@ -1149,861 +1149,873 @@ const makeSetEffectiveFixture = Effect.fn('SetEffectiveRevision.makeFixture')(fu
   };
 });
 
-it.live('keeps effective R1 through public future R2 publication and preserves exact history, CAS and recovery', () =>
-  Effect.gen(function* setEffectiveRevisionNative() {
-    const owner = yield* makeSetEffectiveFixture();
-    const { composition, fixture, otherProduct, produced } = owner;
-    const options = { baseUrl: owner.baseUrl, compositionRevision: composition.composition.revision };
-    const ref = {
-      moduleId: 'commerce.catalog',
-      resourceId: yield* nextId,
-      resourceType: 'commerce.catalog.set-composition',
-      tenantId: fixture.tenantId,
-    };
-    const componentIds = [yield* nextId, yield* nextId];
-    const revision = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema.fields.revision)({
-      components: [otherProduct.selected, otherProduct.alternate].map((selection, index) => ({
-        componentId: componentIds[index],
-        quantity: { amount: '1', unitRef: otherProduct.unitRef },
-        selection,
-      })),
-      productRef: produced.selected.productRef,
-      provenance: {
-        changeKind: 'INITIAL',
-        evidenceRefs: ['test:1270-actual-set'],
-        reason: 'Observed two fixed atomic component needs',
-      },
-      reference: { resourceRef: ref, revision: 1 },
-      variantRef: produced.selected.variantRef,
-    });
-    const componentOrder = Order.make<(typeof revision.components)[number]>((left, right) => {
-      const comparison = left.componentId.localeCompare(right.componentId);
-      if (comparison < 0) {
-        return -1;
-      }
-      if (comparison > 0) {
-        return 1;
-      }
-      return 0;
-    });
-    const canonicalRevision = (value: typeof revision) => ({
-      ...value,
-      components: EffectArray.sort(value.components, componentOrder),
-    });
-    const canonicalR1 = canonicalRevision(revision);
-    const canonicalStored = <Stored extends { readonly revision: typeof revision }>(stored: Stored) => ({
-      ...stored,
-      revision: canonicalRevision(stored.revision),
-    });
-    const initial = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema)({
-      effectiveFrom: DateTime.formatIso(composition.observedAt),
-      expectedRevision: 0,
-      lifecycleState: 'ACTIVE',
+const discoveryHeadGuardsScenario = Effect.gen(function* discoveryHeadGuards() {
+  const owner = yield* makeSetEffectiveFixture();
+  const { tenantId } = owner.fixture;
+  const grantId = yield* nextId;
+  const principalId = yield* nextId;
+  const decidedAt = DateTime.toEpochMillis(yield* DateTime.now);
+  const head = {
+    currentRevision: 1,
+    field: 'NAME',
+    grantId,
+    resourceId: yield* nextId,
+    resourceType: 'commerce.catalog.product',
+    scope: 'B2C_GUEST_DISCOVERY',
+    tenantId,
+    use: 'DISPLAY',
+  };
+  const decision = Effect.fn('SetEffectiveRevision.discoveryDecision')(function* discoveryDecision(
+    revision: number,
+    state: 'GRANTED' | 'REVOKED',
+  ) {
+    return {
+      actingPrincipalId: principalId,
+      actionInvocationId: yield* nextId,
+      effectiveFrom: new Date(decidedAt + revision),
+      evidenceRefs: [`test:1599-discovery-decision-${revision}`],
+      grantId,
+      reason: `Owner decision ${revision}`,
       revision,
-    });
-    const created = yield* requireExecutionResult(
-      SetCompositionMutationResultSchema,
-      executeCreateSetCompositionWithAuthorization(initial, yield* owner.authorization(), yield* nextId, {
-        ...options,
-        idempotencyKey: yield* nextId,
-      }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
-    );
-    expect(created.revision).toEqual(revision.reference);
-    const selected = (number: number) =>
-      Schema.decodeUnknownSync(CatalogSelectionSchema)({
-        ...owner.selected,
-        setComposition: { resourceRef: ref, revision: number },
-      });
-    const original = yield* owner.owner((transaction, scope) =>
-      setCompositionPersistenceForScope(transaction, scope)
-        .readRevision({
-          compositionId: ref.resourceId,
-          revision: 1,
-        })
-        .pipe(Effect.map(Option.map(canonicalStored))),
-    );
-    expect(Option.isSome(original)).toBe(true);
-    // The successor is published as genuinely future-effective, and every clock-sensitive
-    // observation below names the exact instant it reads at, so no step has a wall-clock deadline.
-    const publishedAt = yield* DateTime.now;
-    const t2 = DateTime.toEpochMillis(publishedAt) + 4000;
-    const at2 = new Date(t2);
-    const beforeInstant = DateTime.makeUnsafe(t2 - 1);
-    const afterInstant = DateTime.makeUnsafe(t2);
-    const next = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema)({
-      effectiveFrom: at2.toISOString(),
-      expectedRevision: 1,
-      lifecycleState: 'ACTIVE',
-      revision: {
-        ...revision,
-        components: revision.components.map((component, index) =>
-          index === 0 ? { ...component, quantity: { ...component.quantity, amount: '2' } } : component,
-        ),
-        predecessor: revision.reference,
-        provenance: {
-          changeKind: 'MATERIAL_CHANGE',
-          evidenceRefs: ['test:1270-material-assortment'],
-          reason: 'Deliver two units of the first fixed need',
-        },
-        reference: { resourceRef: ref, revision: 2 },
-      },
-    });
-    const requestKeys = [yield* nextId, yield* nextId];
-    const attempts = yield* owner.observedAt(
-      publishedAt,
-      Effect.all(
-        requestKeys.map((idempotencyKey) =>
-          Effect.gen(function* competingSuccessor() {
-            const result = yield* requireExecutionResult(
-              SetCompositionMutationResultSchema,
-              executeReviseSetCompositionWithAuthorization(next, yield* owner.authorization(), yield* nextId, {
-                ...options,
-                idempotencyKey,
-              }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
-            ).pipe(Effect.result);
-            return { idempotencyKey, result };
-          }),
-        ),
-        { concurrency: 2 },
-      ),
-    );
-    // Only finite labels and schema-validated literal codes may enter diagnostic output.
-    // Never log the captured failure, request, response, credential, or private cause.
-    const outcomeClasses = attempts.map(({ result }) => {
-      if (Result.isSuccess(result)) {
-        return 'SUCCESS';
-      }
-      const failure: unknown = result.failure;
-      if (Schema.is(ReviseSetCompositionActionInvalidProblemSchema)(failure)) {
-        return 'INVALID';
-      }
-      if (Schema.is(ReviseSetCompositionActionAuthenticationProblemSchema)(failure)) {
-        return 'AUTHENTICATION';
-      }
-      if (Schema.is(ReviseSetCompositionActionForbiddenProblemSchema)(failure)) {
-        return `FORBIDDEN:${failure.code}`;
-      }
-      if (Schema.is(ReviseSetCompositionActionNotFoundProblemSchema)(failure)) {
-        return `NOT_FOUND:${failure.code}`;
-      }
-      if (Schema.is(ReviseSetCompositionActionConflictProblemSchema)(failure)) {
-        return `CONFLICT:${failure.code}`;
-      }
-      if (Schema.is(ReviseSetCompositionActionIneligibleProblemSchema)(failure)) {
-        return `INELIGIBLE:${failure.code}`;
-      }
-      if (Schema.is(ReviseSetCompositionActionPreconditionProblemSchema)(failure)) {
-        return 'PRECONDITION';
-      }
-      if (Schema.is(ReviseSetCompositionActionUnavailableProblemSchema)(failure)) {
-        return `UNAVAILABLE:${failure.code}`;
-      }
-      if (Schema.is(ReviseSetCompositionActionAlreadyCommittedProblemSchema)(failure)) {
-        return 'ALREADY_COMMITTED';
-      }
-      if (Schema.is(ReviseSetCompositionActionCommitIndeterminateProblemSchema)(failure)) {
-        return 'COMMIT_INDETERMINATE';
-      }
-      if (Schema.is(ReviseSetCompositionActionInternalProblemSchema)(failure)) {
-        return 'INTERNAL';
-      }
-      return 'UNKNOWN_FAILURE';
-    });
-    yield* Effect.logInfo('1270_COMPETING_SUCCESSOR_OUTCOMES', outcomeClasses);
-    const successes = attempts.filter(({ result }) => Result.isSuccess(result));
-    const failures = attempts.filter(({ result }) => Result.isFailure(result));
-    expect(successes).toHaveLength(1);
-    expect(failures).toHaveLength(1);
-    const winning = Option.getOrThrow(Option.fromUndefinedOr(successes[0]));
-    const key2 = winning.idempotencyKey;
-    const published = Result.getOrThrow(winning.result);
-    const losing = Option.getOrThrow(Option.fromUndefinedOr(failures[0]));
-    if (Result.isFailure(losing.result)) {
-      expect(Schema.is(ReviseSetCompositionActionConflictProblemSchema)(losing.result.failure)).toBe(true);
-    }
-    expect(published.revision.revision).toBe(2);
-    const state = () =>
-      owner.owner((transaction) =>
-        Effect.all({
-          components: transaction
-            .select()
-            .from(setCompositionComponents)
-            .where(eq(setCompositionComponents.compositionId, ref.resourceId))
-            .orderBy(setCompositionComponents.revision, setCompositionComponents.componentId),
-          owner: transaction.select().from(setCompositions).where(eq(setCompositions.compositionId, ref.resourceId)),
-          revisions: transaction
-            .select()
-            .from(setCompositionRevisions)
-            .where(eq(setCompositionRevisions.compositionId, ref.resourceId))
-            .orderBy(setCompositionRevisions.revision),
-        }),
-      );
-    const afterPublication = yield* state();
-    expect(afterPublication.owner[0]?.currentRevision).toBe(2);
-    expect(afterPublication.revisions).toHaveLength(2);
-    expect(afterPublication.components).toHaveLength(4);
-    const beforeAt = DateTime.toDateUtc(beforeInstant);
-    const beforeOwner = yield* owner.owner((transaction, scope) =>
-      setCompositionPersistenceForScope(transaction, scope).readCurrent({
-        at: beforeAt,
-        compositionId: ref.resourceId,
+      state,
+      tenantId,
+    };
+  });
+  const advance = (transaction: ScopedTransactionExecutor, currentRevision: number) =>
+    transaction.update(discoveryFieldGrants).set({ currentRevision }).where(eq(discoveryFieldGrants.grantId, grantId));
+  const ledger = () =>
+    owner.owner((transaction) =>
+      Effect.gen(function* readDiscoveryLedger() {
+        const heads = yield* transaction
+          .select()
+          .from(discoveryFieldGrants)
+          .where(eq(discoveryFieldGrants.grantId, grantId));
+        const decisions = yield* transaction
+          .select()
+          .from(discoveryFieldGrantRevisions)
+          .where(eq(discoveryFieldGrantRevisions.grantId, grantId))
+          .orderBy(discoveryFieldGrantRevisions.revision);
+        return { decisions, heads };
       }),
     );
-    expect(Option.getOrThrow(beforeOwner).revision.reference.revision).toBe(1);
-    const beforeUnit = yield* owner.owner((transaction, scope) =>
-      catalogSelectionPackageUnitBasisForScope(transaction, scope).read(selected(1), beforeAt),
+  const rejected = Effect.fn('SetEffectiveRevision.rejectedDiscoveryWrite')(function* rejectedDiscoveryWrite<Failure>(
+    write: (transaction: ScopedTransactionExecutor) => Effect.Effect<unknown, Failure>,
+  ) {
+    // The marker is set only after every statement of the write was accepted, so a failure
+    // with the marker set was raised by the deferred guard at commit.
+    const statementsAccepted = yield* Ref.make(false);
+    const result = yield* Effect.exit(
+      owner.owner((transaction) => write(transaction).pipe(Effect.andThen(Ref.set(statementsAccepted, true)))),
     );
-    expect(beforeUnit).toMatchObject({ setCompositionRevision: 1, status: 'CURRENT' });
-    const beforePublic = yield* owner.observedAt(beforeInstant, owner.read(selected(1)));
-    expect(beforePublic.evidence).toMatchObject({ selection: selected(1), status: 'VALID' });
-    if (Schema.is(CatalogSelectionValidEvidenceSchema)(beforePublic.evidence)) {
-      expect(
-        beforePublic.evidence.basis.filter(({ role }) => role === 'SET_COMPOSITION').map(({ source }) => source),
-      ).toEqual([revision.reference]);
-      expect(DateTime.toEpochMillis(DateTime.makeUnsafe(beforePublic.evidence.assessedAt))).toBe(t2 - 1);
-    }
-    expect((yield* owner.observedAt(beforeInstant, owner.read(selected(2)))).evidence).toMatchObject({
-      status: 'INVALID',
-    });
-    const beforeCurrent = yield* owner.observedAt(
-      beforeInstant,
-      executeSetCompositionCurrentWithAuthorization(
-        { resourceRef: revision.reference.resourceRef },
-        yield* owner.authorization(),
-        yield* nextId,
-        options,
-      ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
-    );
-    expect(beforeCurrent.revision.reference.revision).toBe(1);
-    for (const at of [at2, new Date(t2 + 1)]) {
-      const current = yield* owner.owner((transaction, scope) =>
-        setCompositionPersistenceForScope(transaction, scope).readCurrent({ at, compositionId: ref.resourceId }),
-      );
-      expect(Option.getOrThrow(current).revision.reference.revision).toBe(2);
-      expect(
-        yield* owner.owner((transaction, scope) =>
-          catalogSelectionPackageUnitBasisForScope(transaction, scope).read(selected(2), at),
-        ),
-      ).toMatchObject({ setCompositionRevision: 2, status: 'CURRENT' });
-      expect(
-        yield* owner.owner((transaction, scope) =>
-          catalogSelectionPackageUnitBasisForScope(transaction, scope).read(selected(1), at),
-        ),
-      ).toMatchObject({ status: 'INVALID' });
-    }
-    const stale = yield* Effect.result(
-      executeReviseSetCompositionWithAuthorization(next, yield* owner.authorization(), yield* nextId, {
-        ...options,
-        idempotencyKey: yield* nextId,
-      }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
-    );
-    expect(Result.isFailure(stale)).toBe(true);
-    if (Result.isFailure(stale)) {
-      expect(Schema.is(ReviseSetCompositionActionConflictProblemSchema)(stale.failure)).toBe(true);
-    }
-    const repeated = yield* requireExecutionResult(
-      SetCompositionMutationResultSchema,
-      executeReviseSetCompositionWithAuthorization(next, yield* owner.authorization(), yield* nextId, {
-        ...options,
-        idempotencyKey: key2,
-      }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
-    );
-    expect(repeated).toEqual(published);
-    const afterPublic = yield* owner.observedAt(afterInstant, owner.read(selected(2)));
-    expect(afterPublic.evidence).toMatchObject({ selection: selected(2), status: 'VALID' });
-    if (Schema.is(CatalogSelectionValidEvidenceSchema)(afterPublic.evidence)) {
-      expect(
-        afterPublic.evidence.basis.filter(({ role }) => role === 'SET_COMPOSITION').map(({ source }) => source),
-      ).toEqual([next.revision.reference]);
-      expect(DateTime.toEpochMillis(DateTime.makeUnsafe(afterPublic.evidence.assessedAt))).toBe(t2);
-    }
-    for (const invalidSelection of [
-      Schema.decodeUnknownSync(CatalogSelectionSchema)({
-        ...selected(2),
-        setComposition: { ...selected(2).setComposition, revisionId: yield* nextId },
-      }),
-      Schema.decodeUnknownSync(CatalogSelectionSchema)({
-        ...selected(2),
-        setComposition: { ...selected(2).setComposition, resourceRef: { ...ref, resourceId: yield* nextId } },
-      }),
-      Schema.decodeUnknownSync(CatalogSelectionSchema)({
-        ...selected(2),
-        productRef: otherProduct.selected.productRef,
-        variantRef: otherProduct.selected.variantRef,
-      }),
-      Schema.decodeUnknownSync(CatalogSelectionSchema)({
-        ...selected(2),
-        variantRef: otherProduct.selected.variantRef,
-      }),
-    ]) {
-      expect((yield* owner.observedAt(afterInstant, owner.read(invalidSelection))).evidence).not.toMatchObject({
-        status: 'VALID',
-      });
-    }
-    expect((yield* owner.observedAt(afterInstant, owner.read(selected(1)))).evidence).toMatchObject({
-      status: 'INVALID',
-    });
-    const history = yield* executeSetCompositionHistoryWithAuthorization(
-      { reference: { resourceRef: revision.reference.resourceRef, revision: revision.reference.revision } },
-      yield* owner.authorization(),
-      yield* nextId,
-      options,
-    ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch));
-    expect(history.revision).toEqual(canonicalR1);
-    expect(history.historical).toBe(true);
-    const evidence = yield* fixture.evidence(owner.coreEvidenceExecutor);
-    const invocation = evidence.invocations.find((item) => item.idempotencyKey === key2);
-    expect(invocation?.status).toBe('succeeded');
-    const recovered = yield* executeReviseSetCompositionRecoveryWithAuthorization(
-      { invocationId: Option.getOrThrow(Option.fromUndefinedOr(invocation)).actionInvocationId },
-      yield* owner.authorization(),
-      yield* nextId,
-      options,
-    ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch));
-    expect(recovered).toEqual(published);
-    expect(yield* state()).toEqual(afterPublication);
-    expect(
-      yield* owner.owner((transaction, scope) =>
-        setCompositionPersistenceForScope(transaction, scope)
-          .readRevision({
-            compositionId: ref.resourceId,
-            revision: 1,
-          })
-          .pipe(Effect.map(Option.map(canonicalStored))),
-      ),
-    ).toEqual(original);
-    const draftedAt = afterInstant;
-    const t3 = t2 + 1500;
-    const beforeDraftInstant = DateTime.makeUnsafe(t3 - 1);
-    const atDraftInstant = DateTime.makeUnsafe(t3);
-    const draft = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema)({
-      effectiveFrom: new Date(t3).toISOString(),
-      expectedRevision: 2,
-      lifecycleState: 'DRAFT',
-      revision: {
-        ...next.revision,
-        components: next.revision.components.map((component, index) =>
-          index === 0 ? { ...component, quantity: { ...component.quantity, amount: '3' } } : component,
-        ),
-        predecessor: next.revision.reference,
-        provenance: {
-          changeKind: 'MATERIAL_CHANGE',
-          evidenceRefs: ['test:1270-draft-successor'],
-          reason: 'Future draft replacement must not resurrect old Active composition',
-        },
-        reference: { resourceRef: ref, revision: 3 },
-      },
-    });
-    yield* owner.observedAt(
-      draftedAt,
-      executeReviseSetCompositionWithAuthorization(draft, yield* owner.authorization(), yield* nextId, {
-        ...options,
-        idempotencyKey: yield* nextId,
-      }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
-    );
-    expect((yield* owner.observedAt(beforeDraftInstant, owner.read(selected(2)))).evidence).toMatchObject({
-      status: 'VALID',
-    });
-    for (const number of [2, 1, 3]) {
-      const refused = yield* owner.observedAt(atDraftInstant, owner.read(selected(number)));
-      expect(refused.evidence).toMatchObject({
-        purpose: 'PRICING',
-        selection: selected(number),
-        status: 'INDETERMINATE',
-      });
-      expect(refused.validity).toBeUndefined();
-    }
-    expect(
-      Option.isNone(
-        yield* owner.owner((transaction, scope) =>
-          setCompositionPersistenceForScope(transaction, scope).readCurrent({
-            at: new Date(t3),
-            compositionId: ref.resourceId,
-          }),
-        ),
-      ),
-    ).toBe(true);
-    expect(
-      (yield* executeSetCompositionHistoryWithAuthorization(
-        { reference: { resourceRef: revision.reference.resourceRef, revision: revision.reference.revision } },
-        yield* owner.authorization(),
-        yield* nextId,
-        options,
-      ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch))).revision,
-    ).toEqual(canonicalR1);
-    expect(
-      yield* executeReviseSetCompositionRecoveryWithAuthorization(
-        { invocationId: Option.getOrThrow(Option.fromUndefinedOr(invocation)).actionInvocationId },
-        yield* owner.authorization(),
-        yield* nextId,
-        options,
-      ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
-    ).toEqual(published);
-    expect((yield* state()).revisions).toHaveLength(3);
-    // TEST-ONLY invalid final-state witnesses: every injected owner row must roll back.
-    // No injected revision, invocation marker, or business head is accepted as producer evidence.
-    const integrityBefore = yield* state();
-    const integrityEvidence = yield* fixture.evidence(owner.coreEvidenceExecutor);
-    const latestRevision = Option.getOrThrow(Option.fromUndefinedOr(integrityBefore.revisions.at(-1)));
-    const retainedComponent = Option.getOrThrow(Option.fromUndefinedOr(integrityBefore.components[0]));
-    for (const control of ['ABSENT_HEAD', 'WRONG_IDENTITY', 'INCOMPLETE_ACTIVE_HEAD'] as const) {
-      const result = yield* Effect.exit(
-        owner.owner((transaction) =>
-          Effect.gen(function* rejectedSetFinalState() {
-            if (control === 'WRONG_IDENTITY') {
-              yield* transaction
-                .update(setCompositions)
-                .set({ productId: otherProduct.selected.productRef.resourceId })
-                .where(eq(setCompositions.compositionId, ref.resourceId));
-              return;
-            }
-            if (control === 'INCOMPLETE_ACTIVE_HEAD') {
-              yield* transaction.insert(setCompositionRevisions).values({
-                ...latestRevision,
-                actionInvocationId: yield* nextId,
-                effectiveFrom: new Date(t3 + 1),
-                effectiveTo: null,
-                lifecycleState: 'ACTIVE',
-                predecessorRevision: 3,
-                revision: 4,
-              });
-              yield* transaction.insert(setCompositionComponents).values({ ...retainedComponent, revision: 4 });
-            }
-            yield* transaction
-              .update(setCompositions)
-              .set({ currentRevision: control === 'ABSENT_HEAD' ? 99 : 4 })
-              .where(eq(setCompositions.compositionId, ref.resourceId));
-          }),
-        ),
-      );
-      expect(Exit.isFailure(result)).toBe(true);
-      if (Exit.isFailure(result)) {
-        expect(Option.map(findPostgresFailure(result.cause), ({ code }) => code)).toEqual(
-          Option.some(control === 'WRONG_IDENTITY' ? '55000' : '23514'),
-        );
-      }
-      expect(yield* state()).toEqual(integrityBefore);
-    }
-    const afterIntegrity = yield* fixture.evidence(owner.coreEvidenceExecutor);
-    expect(afterIntegrity.events).toHaveLength(integrityEvidence.events.length);
-    expect(afterIntegrity.outbox).toHaveLength(integrityEvidence.outbox.length);
-    expect(afterIntegrity.invocations).toHaveLength(integrityEvidence.invocations.length);
-    const t4 = DateTime.toEpochMillis(yield* DateTime.now) + 60_000;
-    const endedSuccessor = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema)({
-      effectiveFrom: new Date(t4).toISOString(),
-      effectiveTo: new Date(t4 + 1).toISOString(),
-      expectedRevision: 3,
-      lifecycleState: 'ACTIVE',
-      revision: {
-        ...next.revision,
-        predecessor: draft.revision.reference,
-        provenance: {
-          changeKind: 'MATERIAL_CHANGE',
-          evidenceRefs: ['test:1270-ended-successor'],
-          reason: 'A future bounded successor must not resurrect earlier Active history after its end',
-        },
-        reference: { resourceRef: ref, revision: 4 },
-      },
-    });
-    yield* executeReviseSetCompositionWithAuthorization(endedSuccessor, yield* owner.authorization(), yield* nextId, {
-      ...options,
-      idempotencyKey: yield* nextId,
-    }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch));
-    const atEndedBoundary = (at: number) =>
-      owner.owner((transaction, scope) =>
-        setCompositionPersistenceForScope(transaction, scope).readCurrent({
-          at: new Date(at),
-          compositionId: ref.resourceId,
-        }),
-      );
-    const effectiveFourth = yield* atEndedBoundary(t4);
-    expect(effectiveFourth.pipe(Option.map(({ revision: value }) => value.reference.revision))).toEqual(Option.some(4));
-    expect(Option.isNone(yield* atEndedBoundary(t4 + 1))).toBe(true);
-    expect(
-      yield* owner.owner((transaction, scope) =>
-        setCompositionPersistenceForScope(transaction, scope)
-          .readRevision({
-            compositionId: ref.resourceId,
-            revision: 1,
-          })
-          .pipe(Effect.map(Option.map(canonicalStored))),
-      ),
-    ).toEqual(original);
-  }).pipe(Effect.provide(nativeServices)),
-);
+    return {
+      code: Exit.isFailure(result)
+        ? Option.getOrNull(Option.map(findPostgresFailure(result.cause), ({ code }) => code))
+        : null,
+      failed: Exit.isFailure(result),
+      statementsAccepted: yield* Ref.get(statementsAccepted),
+    };
+  });
+  const atCommit = { code: '23514', failed: true, statementsAccepted: true };
+  const atStatement = { ...atCommit, statementsAccepted: false };
 
-it.live(
-  'keeps public Set trust boundaries and rolls back a failed successor without partial owner history or events',
-  () =>
-    Effect.gen(function* setTrustAndRollback() {
-      const owner = yield* makeSetEffectiveFixture();
-      const { deniedAccess, fixture, otherProduct, produced } = owner;
-      const options = { baseUrl: owner.baseUrl, compositionRevision: owner.composition.composition.revision };
-      const compositionRef = {
-        moduleId: 'commerce.catalog',
-        resourceId: yield* nextId,
-        resourceType: 'commerce.catalog.set-composition',
-        tenantId: fixture.tenantId,
-      };
-      const payload = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema)({
-        effectiveFrom: DateTime.formatIso(owner.composition.observedAt),
-        expectedRevision: 0,
-        lifecycleState: 'ACTIVE',
-        revision: {
-          components: yield* Effect.all(
-            [otherProduct.selected, otherProduct.alternate].map((selection) =>
-              nextId.pipe(
-                Effect.map((componentId) => ({
-                  componentId,
-                  quantity: { amount: '1', unitRef: otherProduct.unitRef },
-                  selection,
-                })),
-              ),
-            ),
-          ),
+  // A head cannot be created at a later revision, with or without a decision of that number.
+  const premature = yield* decision(2, 'GRANTED');
+  expect(
+    yield* rejected((transaction) =>
+      Effect.gen(function* createLaterHead() {
+        yield* transaction.insert(discoveryFieldGrants).values({ ...head, currentRevision: 2 });
+        yield* transaction.insert(discoveryFieldGrantRevisions).values(premature);
+      }),
+    ),
+  ).toEqual(atStatement);
+  // A head without any decision is accepted as a statement and rejected at commit.
+  expect(yield* rejected((transaction) => transaction.insert(discoveryFieldGrants).values(head))).toEqual(atCommit);
+  expect(yield* ledger()).toEqual({ decisions: [], heads: [] });
+
+  const first = yield* decision(1, 'GRANTED');
+  yield* owner.owner((transaction) =>
+    Effect.gen(function* createDiscoveryHead() {
+      yield* transaction.insert(discoveryFieldGrants).values(head);
+      yield* transaction.insert(discoveryFieldGrantRevisions).values(first);
+    }),
+  );
+  const created = yield* ledger();
+  expect(created.heads.map((row) => row.currentRevision)).toEqual([1]);
+  expect(created.decisions).toHaveLength(1);
+
+  // An atomic append-and-advance commits and keeps the earlier decision unchanged.
+  const second = yield* decision(2, 'REVOKED');
+  yield* owner.owner((transaction) =>
+    Effect.gen(function* appendAndAdvance() {
+      yield* transaction.insert(discoveryFieldGrantRevisions).values(second);
+      yield* advance(transaction, 2);
+    }),
+  );
+  const advanced = yield* ledger();
+  expect(advanced.heads.map((row) => [row.currentRevision, row.use])).toEqual([[2, 'DISPLAY']]);
+  expect(advanced.decisions.map((row) => [row.revision, row.state, row.actionInvocationId])).toEqual([
+    [1, 'GRANTED', first.actionInvocationId],
+    [2, 'REVOKED', second.actionInvocationId],
+  ]);
+  expect(advanced.decisions[0]).toEqual(created.decisions[0]);
+
+  // The use a grant was decided for is identity.
+  expect(
+    yield* rejected((transaction) =>
+      transaction.update(discoveryFieldGrants).set({ use: 'FACET' }).where(eq(discoveryFieldGrants.grantId, grantId)),
+    ),
+  ).toEqual({ code: '55000', failed: true, statementsAccepted: false });
+  // The pointer never moves back to an earlier decision.
+  expect(yield* rejected((transaction) => advance(transaction, 1))).toEqual({
+    code: '55000',
+    failed: true,
+    statementsAccepted: false,
+  });
+  // Naming a decision that does not exist fails at commit.
+  expect(yield* rejected((transaction) => advance(transaction, 3))).toEqual(atCommit);
+  // Appending a newer decision without advancing the head fails at commit.
+  const unadvanced = yield* decision(3, 'GRANTED');
+  expect(yield* rejected((transaction) => transaction.insert(discoveryFieldGrantRevisions).values(unadvanced))).toEqual(
+    atCommit,
+  );
+  // A skipped revision is rejected even when the head is advanced to it in the same transaction.
+  const skipped = yield* decision(4, 'GRANTED');
+  expect(
+    yield* rejected((transaction) =>
+      Effect.gen(function* skipRevision() {
+        yield* transaction.insert(discoveryFieldGrantRevisions).values(skipped);
+        yield* advance(transaction, 4);
+      }),
+    ),
+  ).toEqual(atStatement);
+  // An earlier revision number cannot be recorded after a later decision exists.
+  const backfilled = yield* decision(1, 'REVOKED');
+  expect(yield* rejected((transaction) => transaction.insert(discoveryFieldGrantRevisions).values(backfilled))).toEqual(
+    atStatement,
+  );
+  expect(yield* ledger()).toEqual(advanced);
+});
+
+it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'keeps effective R1 through public future R2 publication and preserves exact history, CAS and recovery',
+    () =>
+      Effect.gen(function* setEffectiveRevisionNative() {
+        const owner = yield* makeSetEffectiveFixture();
+        const { composition, fixture, otherProduct, produced } = owner;
+        const options = { baseUrl: owner.baseUrl, compositionRevision: composition.composition.revision };
+        const ref = {
+          moduleId: 'commerce.catalog',
+          resourceId: yield* nextId,
+          resourceType: 'commerce.catalog.set-composition',
+          tenantId: fixture.tenantId,
+        };
+        const componentIds = [yield* nextId, yield* nextId];
+        const revision = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema.fields.revision)({
+          components: [otherProduct.selected, otherProduct.alternate].map((selection, index) => ({
+            componentId: componentIds[index],
+            quantity: { amount: '1', unitRef: otherProduct.unitRef },
+            selection,
+          })),
           productRef: produced.selected.productRef,
           provenance: {
             changeKind: 'INITIAL',
-            evidenceRefs: ['test:1270-trust-control'],
-            reason: 'Record two actual atomic components',
+            evidenceRefs: ['test:1270-actual-set'],
+            reason: 'Observed two fixed atomic component needs',
           },
-          reference: { resourceRef: compositionRef, revision: 1 },
+          reference: { resourceRef: ref, revision: 1 },
           variantRef: produced.selected.variantRef,
-        },
-      });
-      // #1270 permits future successors, preserving the existing initial-future refusal.
-      const initialState = () =>
-        owner.owner((transaction) =>
-          Effect.all({
-            components: transaction.select().from(setCompositionComponents),
-            heads: transaction.select().from(setCompositions),
-            revisions: transaction.select().from(setCompositionRevisions),
-          }),
-        );
-      const beforeFutureInitial = yield* initialState();
-      const beforeFutureEvidence = yield* fixture.evidence(owner.coreEvidenceExecutor);
-      const futureInitial = yield* executeCreateSetCompositionWithAuthorization(
-        { ...payload, effectiveFrom: new Date(DateTime.toEpochMillis(yield* DateTime.now) + 60_000).toISOString() },
-        yield* owner.authorization(),
-        yield* nextId,
-        { ...options, idempotencyKey: yield* nextId },
-      ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch), Effect.flip);
-      expect(Schema.is(CreateSetCompositionActionUnavailableProblemSchema)(futureInitial)).toBe(true);
-      expect(yield* initialState()).toEqual(beforeFutureInitial);
-      const afterFutureEvidence = yield* fixture.evidence(owner.coreEvidenceExecutor);
-      expect(afterFutureEvidence.events).toHaveLength(beforeFutureEvidence.events.length);
-      expect(afterFutureEvidence.outbox).toHaveLength(beforeFutureEvidence.outbox.length);
-      expect(afterFutureEvidence.invocations.filter(({ status }) => status === 'succeeded')).toHaveLength(
-        beforeFutureEvidence.invocations.filter(({ status }) => status === 'succeeded').length,
-      );
-      yield* executeCreateSetCompositionWithAuthorization(payload, yield* owner.authorization(), yield* nextId, {
-        ...options,
-        idempotencyKey: yield* nextId,
-      }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch));
-      const selection = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
-        ...owner.selected,
-        setComposition: payload.revision.reference,
-      });
-      expect((yield* owner.read(selection)).evidence).toMatchObject({ status: 'VALID' });
-      const state = () =>
-        owner.owner((transaction) =>
-          Effect.all({
-            components: transaction
-              .select()
-              .from(setCompositionComponents)
-              .where(eq(setCompositionComponents.compositionId, compositionRef.resourceId))
-              .orderBy(setCompositionComponents.revision, setCompositionComponents.componentId),
-            owner: transaction
-              .select()
-              .from(setCompositions)
-              .where(eq(setCompositions.compositionId, compositionRef.resourceId)),
-            revisions: transaction
-              .select()
-              .from(setCompositionRevisions)
-              .where(eq(setCompositionRevisions.compositionId, compositionRef.resourceId))
-              .orderBy(setCompositionRevisions.revision),
-          }),
-        );
-      const before = yield* state();
-      const beforeEvidence = yield* fixture.evidence(owner.coreEvidenceExecutor);
-      const successor = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema)({
-        effectiveFrom: new Date(DateTime.toEpochMillis(yield* DateTime.now) + 60_000).toISOString(),
-        expectedRevision: 1,
-        lifecycleState: 'ACTIVE',
-        revision: {
-          ...payload.revision,
-          components: payload.revision.components.map((component, index) =>
-            index === 0 ? { ...component, quantity: { ...component.quantity, amount: '2' } } : component,
-          ),
-          predecessor: payload.revision.reference,
-          provenance: {
-            changeKind: 'MATERIAL_CHANGE',
-            evidenceRefs: ['test:1270-rollback'],
-            reason: 'This simulated failed transaction must leave no partial successor',
-          },
-          reference: { resourceRef: compositionRef, revision: 2 },
-        },
-      });
-      fixture.faultNextTransaction('rollback');
-      const failed = yield* executeReviseSetCompositionWithAuthorization(
-        successor,
-        yield* owner.authorization(),
-        yield* nextId,
-        { ...options, idempotencyKey: yield* nextId },
-      ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch), Effect.flip);
-      expect(Schema.is(ReviseSetCompositionActionUnavailableProblemSchema)(failed)).toBe(true);
-      expect(yield* state()).toEqual(before);
-      const afterFailure = yield* fixture.evidence(owner.coreEvidenceExecutor);
-      expect(afterFailure.events).toHaveLength(beforeEvidence.events.length);
-      expect(afterFailure.outbox).toHaveLength(beforeEvidence.outbox.length);
-      expect(afterFailure.invocations.filter(({ status }) => status === 'succeeded')).toHaveLength(
-        beforeEvidence.invocations.filter(({ status }) => status === 'succeeded').length,
-      );
-      // Selection evidence is tenant-wide. A selected company neither scopes the manager's read
-      // nor gives a company-only holder the tenant capability.
-      const managerWithCompany = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
-      expect((yield* owner.read(selection, managerWithCompany)).evidence).toMatchObject({ selection, status: 'VALID' });
-      const previousIds = new Set(afterFailure.accesses.map((access) => access.dataAccessEventId));
-      const afterCompanyRead = yield* fixture.evidence(owner.coreEvidenceExecutor);
-      const recorded = afterCompanyRead.accesses.filter((access) => !previousIds.has(access.dataAccessEventId));
-      expect(recorded).toHaveLength(1);
-      expect(recorded[0]).toMatchObject({
-        legalEntityId: null,
-        outcome: 'allowed',
-        principalId: fixture.manager.principalId,
-        tenantId: fixture.tenantId,
-      });
-      const readCapability = 'commerce.catalog.selection-evidence.read';
-      for (const actor of [fixture.legalEntityOnly, fixture.denied]) {
-        deniedAccess.deny(actor.principalId, readCapability);
-        const refused = yield* owner.read(selection, actor).pipe(Effect.flip);
-        expect(Schema.is(SelectionEvidenceForbiddenProblemSchema)(refused)).toBe(true);
-      }
-      const foreignTenant = yield* nextId;
-      const foreignSelection = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
-        productRef: { ...selection.productRef, tenantId: foreignTenant },
-        setComposition: {
-          ...payload.revision.reference,
-          resourceRef: { ...payload.revision.reference.resourceRef, tenantId: foreignTenant },
-        },
-        variantRef: { ...selection.variantRef, tenantId: foreignTenant },
-      });
-      expect(
-        Schema.is(SelectionEvidenceUnavailableProblemSchema)(yield* owner.read(foreignSelection).pipe(Effect.flip)),
-      ).toBe(true);
-      const token = yield* owner.authorization();
-      yield* executeSelectionEvidenceWithAuthorization(
-        { purpose: 'PRICING', selection },
-        token,
-        yield* nextId,
-        options,
-      ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch));
-      expect(
-        Schema.is(SelectionEvidenceAuthenticationProblemSchema)(
-          yield* executeSelectionEvidenceWithAuthorization(
-            { purpose: 'PRICING', selection },
-            token,
-            yield* nextId,
-            options,
-          ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch), Effect.flip),
-        ),
-      ).toBe(true);
-      expect(
-        Schema.is(SelectionEvidenceAuthenticationProblemSchema)(
-          yield* executeSelectionEvidenceWithAuthorization(
-            { purpose: 'PRICING', selection },
-            'Bearer unusable',
-            yield* nextId,
-            options,
-          ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch), Effect.flip),
-        ),
-      ).toBe(true);
-      // Selecting a company cannot bypass withdrawal of the manager's tenant capability.
-      deniedAccess.deny(fixture.manager.principalId, readCapability);
-      for (const actor of [fixture.manager, managerWithCompany]) {
-        const refused = yield* owner.read(selection, actor).pipe(Effect.flip);
-        expect(Schema.is(SelectionEvidenceForbiddenProblemSchema)(refused)).toBe(true);
-      }
-      deniedAccess.allow(fixture.manager.principalId, readCapability);
-      expect((yield* owner.read(selection)).evidence).toMatchObject({ status: 'VALID' });
-      expect(yield* state()).toEqual(before);
-    }).pipe(Effect.provide(nativeServices)),
-);
-
-it.live(
-  'appends discovery decisions in order and rejects a head that does not name its latest decision at commit',
-  () =>
-    Effect.gen(function* discoveryHeadGuards() {
-      const owner = yield* makeSetEffectiveFixture();
-      const { tenantId } = owner.fixture;
-      const grantId = yield* nextId;
-      const principalId = yield* nextId;
-      const decidedAt = DateTime.toEpochMillis(yield* DateTime.now);
-      const head = {
-        currentRevision: 1,
-        field: 'NAME',
-        grantId,
-        resourceId: yield* nextId,
-        resourceType: 'commerce.catalog.product',
-        scope: 'B2C_GUEST_DISCOVERY',
-        tenantId,
-        use: 'DISPLAY',
-      };
-      const decision = Effect.fn('SetEffectiveRevision.discoveryDecision')(function* discoveryDecision(
-        revision: number,
-        state: 'GRANTED' | 'REVOKED',
-      ) {
-        return {
-          actingPrincipalId: principalId,
-          actionInvocationId: yield* nextId,
-          effectiveFrom: new Date(decidedAt + revision),
-          evidenceRefs: [`test:1599-discovery-decision-${revision}`],
-          grantId,
-          reason: `Owner decision ${revision}`,
+        });
+        const componentOrder = Order.make<(typeof revision.components)[number]>((left, right) => {
+          const comparison = left.componentId.localeCompare(right.componentId);
+          if (comparison < 0) {
+            return -1;
+          }
+          if (comparison > 0) {
+            return 1;
+          }
+          return 0;
+        });
+        const canonicalRevision = (value: typeof revision) => ({
+          ...value,
+          components: EffectArray.sort(value.components, componentOrder),
+        });
+        const canonicalR1 = canonicalRevision(revision);
+        const canonicalStored = <Stored extends { readonly revision: typeof revision }>(stored: Stored) => ({
+          ...stored,
+          revision: canonicalRevision(stored.revision),
+        });
+        const initial = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema)({
+          effectiveFrom: DateTime.formatIso(composition.observedAt),
+          expectedRevision: 0,
+          lifecycleState: 'ACTIVE',
           revision,
-          state,
-          tenantId,
-        };
-      });
-      const advance = (transaction: ScopedTransactionExecutor, currentRevision: number) =>
-        transaction
-          .update(discoveryFieldGrants)
-          .set({ currentRevision })
-          .where(eq(discoveryFieldGrants.grantId, grantId));
-      const ledger = () =>
-        owner.owner((transaction) =>
-          Effect.gen(function* readDiscoveryLedger() {
-            const heads = yield* transaction
-              .select()
-              .from(discoveryFieldGrants)
-              .where(eq(discoveryFieldGrants.grantId, grantId));
-            const decisions = yield* transaction
-              .select()
-              .from(discoveryFieldGrantRevisions)
-              .where(eq(discoveryFieldGrantRevisions.grantId, grantId))
-              .orderBy(discoveryFieldGrantRevisions.revision);
-            return { decisions, heads };
+        });
+        const created = yield* requireExecutionResult(
+          SetCompositionMutationResultSchema,
+          executeCreateSetCompositionWithAuthorization(initial, yield* owner.authorization(), yield* nextId, {
+            ...options,
+            idempotencyKey: yield* nextId,
+          }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
+        );
+        expect(created.revision).toEqual(revision.reference);
+        const selected = (number: number) =>
+          Schema.decodeUnknownSync(CatalogSelectionSchema)({
+            ...owner.selected,
+            setComposition: { resourceRef: ref, revision: number },
+          });
+        const original = yield* owner.owner((transaction, scope) =>
+          setCompositionPersistenceForScope(transaction, scope)
+            .readRevision({
+              compositionId: ref.resourceId,
+              revision: 1,
+            })
+            .pipe(Effect.map(Option.map(canonicalStored))),
+        );
+        expect(Option.isSome(original)).toBe(true);
+        // The successor is published as genuinely future-effective, and every clock-sensitive
+        // observation below names the exact instant it reads at, so no step has a wall-clock deadline.
+        const publishedAt = yield* DateTime.now;
+        const t2 = DateTime.toEpochMillis(publishedAt) + 4000;
+        const at2 = new Date(t2);
+        const beforeInstant = DateTime.makeUnsafe(t2 - 1);
+        const afterInstant = DateTime.makeUnsafe(t2);
+        const next = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema)({
+          effectiveFrom: at2.toISOString(),
+          expectedRevision: 1,
+          lifecycleState: 'ACTIVE',
+          revision: {
+            ...revision,
+            components: revision.components.map((component, index) =>
+              index === 0 ? { ...component, quantity: { ...component.quantity, amount: '2' } } : component,
+            ),
+            predecessor: revision.reference,
+            provenance: {
+              changeKind: 'MATERIAL_CHANGE',
+              evidenceRefs: ['test:1270-material-assortment'],
+              reason: 'Deliver two units of the first fixed need',
+            },
+            reference: { resourceRef: ref, revision: 2 },
+          },
+        });
+        const requestKeys = [yield* nextId, yield* nextId];
+        const attempts = yield* owner.observedAt(
+          publishedAt,
+          Effect.all(
+            requestKeys.map((idempotencyKey) =>
+              Effect.gen(function* competingSuccessor() {
+                const result = yield* requireExecutionResult(
+                  SetCompositionMutationResultSchema,
+                  executeReviseSetCompositionWithAuthorization(next, yield* owner.authorization(), yield* nextId, {
+                    ...options,
+                    idempotencyKey,
+                  }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
+                ).pipe(Effect.result);
+                return { idempotencyKey, result };
+              }),
+            ),
+            { concurrency: 2 },
+          ),
+        );
+        // Only finite labels and schema-validated literal codes may enter diagnostic output.
+        // Never log the captured failure, request, response, credential, or private cause.
+        const outcomeClasses = attempts.map(({ result }) => {
+          if (Result.isSuccess(result)) {
+            return 'SUCCESS';
+          }
+          const failure: unknown = result.failure;
+          if (Schema.is(ReviseSetCompositionActionInvalidProblemSchema)(failure)) {
+            return 'INVALID';
+          }
+          if (Schema.is(ReviseSetCompositionActionAuthenticationProblemSchema)(failure)) {
+            return 'AUTHENTICATION';
+          }
+          if (Schema.is(ReviseSetCompositionActionForbiddenProblemSchema)(failure)) {
+            return `FORBIDDEN:${failure.code}`;
+          }
+          if (Schema.is(ReviseSetCompositionActionNotFoundProblemSchema)(failure)) {
+            return `NOT_FOUND:${failure.code}`;
+          }
+          if (Schema.is(ReviseSetCompositionActionConflictProblemSchema)(failure)) {
+            return `CONFLICT:${failure.code}`;
+          }
+          if (Schema.is(ReviseSetCompositionActionIneligibleProblemSchema)(failure)) {
+            return `INELIGIBLE:${failure.code}`;
+          }
+          if (Schema.is(ReviseSetCompositionActionPreconditionProblemSchema)(failure)) {
+            return 'PRECONDITION';
+          }
+          if (Schema.is(ReviseSetCompositionActionUnavailableProblemSchema)(failure)) {
+            return `UNAVAILABLE:${failure.code}`;
+          }
+          if (Schema.is(ReviseSetCompositionActionAlreadyCommittedProblemSchema)(failure)) {
+            return 'ALREADY_COMMITTED';
+          }
+          if (Schema.is(ReviseSetCompositionActionCommitIndeterminateProblemSchema)(failure)) {
+            return 'COMMIT_INDETERMINATE';
+          }
+          if (Schema.is(ReviseSetCompositionActionInternalProblemSchema)(failure)) {
+            return 'INTERNAL';
+          }
+          return 'UNKNOWN_FAILURE';
+        });
+        yield* Effect.logInfo('1270_COMPETING_SUCCESSOR_OUTCOMES', outcomeClasses);
+        const successes = attempts.filter(({ result }) => Result.isSuccess(result));
+        const failures = attempts.filter(({ result }) => Result.isFailure(result));
+        expect(successes).toHaveLength(1);
+        expect(failures).toHaveLength(1);
+        const winning = Option.getOrThrow(Option.fromUndefinedOr(successes[0]));
+        const key2 = winning.idempotencyKey;
+        const published = Result.getOrThrow(winning.result);
+        const losing = Option.getOrThrow(Option.fromUndefinedOr(failures[0]));
+        if (Result.isFailure(losing.result)) {
+          expect(Schema.is(ReviseSetCompositionActionConflictProblemSchema)(losing.result.failure)).toBe(true);
+        }
+        expect(published.revision.revision).toBe(2);
+        const state = () =>
+          owner.owner((transaction) =>
+            Effect.all({
+              components: transaction
+                .select()
+                .from(setCompositionComponents)
+                .where(eq(setCompositionComponents.compositionId, ref.resourceId))
+                .orderBy(setCompositionComponents.revision, setCompositionComponents.componentId),
+              owner: transaction
+                .select()
+                .from(setCompositions)
+                .where(eq(setCompositions.compositionId, ref.resourceId)),
+              revisions: transaction
+                .select()
+                .from(setCompositionRevisions)
+                .where(eq(setCompositionRevisions.compositionId, ref.resourceId))
+                .orderBy(setCompositionRevisions.revision),
+            }),
+          );
+        const afterPublication = yield* state();
+        expect(afterPublication.owner[0]?.currentRevision).toBe(2);
+        expect(afterPublication.revisions).toHaveLength(2);
+        expect(afterPublication.components).toHaveLength(4);
+        const beforeAt = DateTime.toDateUtc(beforeInstant);
+        const beforeOwner = yield* owner.owner((transaction, scope) =>
+          setCompositionPersistenceForScope(transaction, scope).readCurrent({
+            at: beforeAt,
+            compositionId: ref.resourceId,
           }),
         );
-      const rejected = Effect.fn('SetEffectiveRevision.rejectedDiscoveryWrite')(function* rejectedDiscoveryWrite<
-        Failure,
-      >(write: (transaction: ScopedTransactionExecutor) => Effect.Effect<unknown, Failure>) {
-        // The marker is set only after every statement of the write was accepted, so a failure
-        // with the marker set was raised by the deferred guard at commit.
-        const statementsAccepted = yield* Ref.make(false);
-        const result = yield* Effect.exit(
-          owner.owner((transaction) => write(transaction).pipe(Effect.andThen(Ref.set(statementsAccepted, true)))),
+        expect(Option.getOrThrow(beforeOwner).revision.reference.revision).toBe(1);
+        const beforeUnit = yield* owner.owner((transaction, scope) =>
+          catalogSelectionPackageUnitBasisForScope(transaction, scope).read(selected(1), beforeAt),
         );
-        return {
-          code: Exit.isFailure(result)
-            ? Option.getOrNull(Option.map(findPostgresFailure(result.cause), ({ code }) => code))
-            : null,
-          failed: Exit.isFailure(result),
-          statementsAccepted: yield* Ref.get(statementsAccepted),
+        expect(beforeUnit).toMatchObject({ setCompositionRevision: 1, status: 'CURRENT' });
+        const beforePublic = yield* owner.observedAt(beforeInstant, owner.read(selected(1)));
+        expect(beforePublic.evidence).toMatchObject({ selection: selected(1), status: 'VALID' });
+        if (Schema.is(CatalogSelectionValidEvidenceSchema)(beforePublic.evidence)) {
+          expect(
+            beforePublic.evidence.basis.filter(({ role }) => role === 'SET_COMPOSITION').map(({ source }) => source),
+          ).toEqual([revision.reference]);
+          expect(DateTime.toEpochMillis(DateTime.makeUnsafe(beforePublic.evidence.assessedAt))).toBe(t2 - 1);
+        }
+        expect((yield* owner.observedAt(beforeInstant, owner.read(selected(2)))).evidence).toMatchObject({
+          status: 'INVALID',
+        });
+        const beforeCurrent = yield* owner.observedAt(
+          beforeInstant,
+          executeSetCompositionCurrentWithAuthorization(
+            { resourceRef: revision.reference.resourceRef },
+            yield* owner.authorization(),
+            yield* nextId,
+            options,
+          ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
+        );
+        expect(beforeCurrent.revision.reference.revision).toBe(1);
+        for (const at of [at2, new Date(t2 + 1)]) {
+          const current = yield* owner.owner((transaction, scope) =>
+            setCompositionPersistenceForScope(transaction, scope).readCurrent({ at, compositionId: ref.resourceId }),
+          );
+          expect(Option.getOrThrow(current).revision.reference.revision).toBe(2);
+          expect(
+            yield* owner.owner((transaction, scope) =>
+              catalogSelectionPackageUnitBasisForScope(transaction, scope).read(selected(2), at),
+            ),
+          ).toMatchObject({ setCompositionRevision: 2, status: 'CURRENT' });
+          expect(
+            yield* owner.owner((transaction, scope) =>
+              catalogSelectionPackageUnitBasisForScope(transaction, scope).read(selected(1), at),
+            ),
+          ).toMatchObject({ status: 'INVALID' });
+        }
+        const stale = yield* Effect.result(
+          executeReviseSetCompositionWithAuthorization(next, yield* owner.authorization(), yield* nextId, {
+            ...options,
+            idempotencyKey: yield* nextId,
+          }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
+        );
+        expect(Result.isFailure(stale)).toBe(true);
+        if (Result.isFailure(stale)) {
+          expect(Schema.is(ReviseSetCompositionActionConflictProblemSchema)(stale.failure)).toBe(true);
+        }
+        const repeated = yield* requireExecutionResult(
+          SetCompositionMutationResultSchema,
+          executeReviseSetCompositionWithAuthorization(next, yield* owner.authorization(), yield* nextId, {
+            ...options,
+            idempotencyKey: key2,
+          }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
+        );
+        expect(repeated).toEqual(published);
+        const afterPublic = yield* owner.observedAt(afterInstant, owner.read(selected(2)));
+        expect(afterPublic.evidence).toMatchObject({ selection: selected(2), status: 'VALID' });
+        if (Schema.is(CatalogSelectionValidEvidenceSchema)(afterPublic.evidence)) {
+          expect(
+            afterPublic.evidence.basis.filter(({ role }) => role === 'SET_COMPOSITION').map(({ source }) => source),
+          ).toEqual([next.revision.reference]);
+          expect(DateTime.toEpochMillis(DateTime.makeUnsafe(afterPublic.evidence.assessedAt))).toBe(t2);
+        }
+        for (const invalidSelection of [
+          yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
+            ...selected(2),
+            setComposition: { ...selected(2).setComposition, revisionId: yield* nextId },
+          }),
+          yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
+            ...selected(2),
+            setComposition: { ...selected(2).setComposition, resourceRef: { ...ref, resourceId: yield* nextId } },
+          }),
+          yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
+            ...selected(2),
+            productRef: otherProduct.selected.productRef,
+            variantRef: otherProduct.selected.variantRef,
+          }),
+          yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
+            ...selected(2),
+            variantRef: otherProduct.selected.variantRef,
+          }),
+        ]) {
+          expect((yield* owner.observedAt(afterInstant, owner.read(invalidSelection))).evidence).not.toMatchObject({
+            status: 'VALID',
+          });
+        }
+        expect((yield* owner.observedAt(afterInstant, owner.read(selected(1)))).evidence).toMatchObject({
+          status: 'INVALID',
+        });
+        const history = yield* executeSetCompositionHistoryWithAuthorization(
+          { reference: { resourceRef: revision.reference.resourceRef, revision: revision.reference.revision } },
+          yield* owner.authorization(),
+          yield* nextId,
+          options,
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch));
+        expect(history.revision).toEqual(canonicalR1);
+        expect(history.historical).toBe(true);
+        const evidence = yield* fixture.evidence(owner.coreEvidenceExecutor);
+        const invocation = evidence.invocations.find((item) => item.idempotencyKey === key2);
+        expect(invocation?.status).toBe('succeeded');
+        const recovered = yield* executeReviseSetCompositionRecoveryWithAuthorization(
+          { invocationId: Option.getOrThrow(Option.fromUndefinedOr(invocation)).actionInvocationId },
+          yield* owner.authorization(),
+          yield* nextId,
+          options,
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch));
+        expect(recovered).toEqual(published);
+        expect(yield* state()).toEqual(afterPublication);
+        expect(
+          yield* owner.owner((transaction, scope) =>
+            setCompositionPersistenceForScope(transaction, scope)
+              .readRevision({
+                compositionId: ref.resourceId,
+                revision: 1,
+              })
+              .pipe(Effect.map(Option.map(canonicalStored))),
+          ),
+        ).toEqual(original);
+        const draftedAt = afterInstant;
+        const t3 = t2 + 1500;
+        const beforeDraftInstant = DateTime.makeUnsafe(t3 - 1);
+        const atDraftInstant = DateTime.makeUnsafe(t3);
+        const draft = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema)({
+          effectiveFrom: new Date(t3).toISOString(),
+          expectedRevision: 2,
+          lifecycleState: 'DRAFT',
+          revision: {
+            ...next.revision,
+            components: next.revision.components.map((component, index) =>
+              index === 0 ? { ...component, quantity: { ...component.quantity, amount: '3' } } : component,
+            ),
+            predecessor: next.revision.reference,
+            provenance: {
+              changeKind: 'MATERIAL_CHANGE',
+              evidenceRefs: ['test:1270-draft-successor'],
+              reason: 'Future draft replacement must not resurrect old Active composition',
+            },
+            reference: { resourceRef: ref, revision: 3 },
+          },
+        });
+        yield* owner.observedAt(
+          draftedAt,
+          executeReviseSetCompositionWithAuthorization(draft, yield* owner.authorization(), yield* nextId, {
+            ...options,
+            idempotencyKey: yield* nextId,
+          }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
+        );
+        expect((yield* owner.observedAt(beforeDraftInstant, owner.read(selected(2)))).evidence).toMatchObject({
+          status: 'VALID',
+        });
+        for (const number of [2, 1, 3]) {
+          const refused = yield* owner.observedAt(atDraftInstant, owner.read(selected(number)));
+          expect(refused.evidence).toMatchObject({
+            purpose: 'PRICING',
+            selection: selected(number),
+            status: 'INDETERMINATE',
+          });
+          expect(refused.validity).toBeUndefined();
+        }
+        expect(
+          Option.isNone(
+            yield* owner.owner((transaction, scope) =>
+              setCompositionPersistenceForScope(transaction, scope).readCurrent({
+                at: new Date(t3),
+                compositionId: ref.resourceId,
+              }),
+            ),
+          ),
+        ).toBe(true);
+        expect(
+          (yield* executeSetCompositionHistoryWithAuthorization(
+            { reference: { resourceRef: revision.reference.resourceRef, revision: revision.reference.revision } },
+            yield* owner.authorization(),
+            yield* nextId,
+            options,
+          ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch))).revision,
+        ).toEqual(canonicalR1);
+        expect(
+          yield* executeReviseSetCompositionRecoveryWithAuthorization(
+            { invocationId: Option.getOrThrow(Option.fromUndefinedOr(invocation)).actionInvocationId },
+            yield* owner.authorization(),
+            yield* nextId,
+            options,
+          ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch)),
+        ).toEqual(published);
+        expect((yield* state()).revisions).toHaveLength(3);
+        // TEST-ONLY invalid final-state witnesses: every injected owner row must roll back.
+        // No injected revision, invocation marker, or business head is accepted as producer evidence.
+        const integrityBefore = yield* state();
+        const integrityEvidence = yield* fixture.evidence(owner.coreEvidenceExecutor);
+        const latestRevision = Option.getOrThrow(Option.fromUndefinedOr(integrityBefore.revisions.at(-1)));
+        const retainedComponent = Option.getOrThrow(Option.fromUndefinedOr(integrityBefore.components[0]));
+        for (const control of ['ABSENT_HEAD', 'WRONG_IDENTITY', 'INCOMPLETE_ACTIVE_HEAD'] as const) {
+          const result = yield* Effect.exit(
+            owner.owner((transaction) =>
+              Effect.gen(function* rejectedSetFinalState() {
+                if (control === 'WRONG_IDENTITY') {
+                  yield* transaction
+                    .update(setCompositions)
+                    .set({ productId: otherProduct.selected.productRef.resourceId })
+                    .where(eq(setCompositions.compositionId, ref.resourceId));
+                  return;
+                }
+                if (control === 'INCOMPLETE_ACTIVE_HEAD') {
+                  yield* transaction.insert(setCompositionRevisions).values({
+                    ...latestRevision,
+                    actionInvocationId: yield* nextId,
+                    effectiveFrom: new Date(t3 + 1),
+                    effectiveTo: null,
+                    lifecycleState: 'ACTIVE',
+                    predecessorRevision: 3,
+                    revision: 4,
+                  });
+                  yield* transaction.insert(setCompositionComponents).values({ ...retainedComponent, revision: 4 });
+                }
+                yield* transaction
+                  .update(setCompositions)
+                  .set({ currentRevision: control === 'ABSENT_HEAD' ? 99 : 4 })
+                  .where(eq(setCompositions.compositionId, ref.resourceId));
+              }),
+            ),
+          );
+          expect(Exit.isFailure(result)).toBe(true);
+          if (Exit.isFailure(result)) {
+            expect(Option.map(findPostgresFailure(result.cause), ({ code }) => code)).toEqual(
+              Option.some(control === 'WRONG_IDENTITY' ? '55000' : '23514'),
+            );
+          }
+          expect(yield* state()).toEqual(integrityBefore);
+        }
+        const afterIntegrity = yield* fixture.evidence(owner.coreEvidenceExecutor);
+        expect(afterIntegrity.events).toHaveLength(integrityEvidence.events.length);
+        expect(afterIntegrity.outbox).toHaveLength(integrityEvidence.outbox.length);
+        expect(afterIntegrity.invocations).toHaveLength(integrityEvidence.invocations.length);
+        const t4 = DateTime.toEpochMillis(yield* DateTime.now) + 60_000;
+        const endedSuccessor = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema)({
+          effectiveFrom: new Date(t4).toISOString(),
+          effectiveTo: new Date(t4 + 1).toISOString(),
+          expectedRevision: 3,
+          lifecycleState: 'ACTIVE',
+          revision: {
+            ...next.revision,
+            predecessor: draft.revision.reference,
+            provenance: {
+              changeKind: 'MATERIAL_CHANGE',
+              evidenceRefs: ['test:1270-ended-successor'],
+              reason: 'A future bounded successor must not resurrect earlier Active history after its end',
+            },
+            reference: { resourceRef: ref, revision: 4 },
+          },
+        });
+        yield* executeReviseSetCompositionWithAuthorization(
+          endedSuccessor,
+          yield* owner.authorization(),
+          yield* nextId,
+          {
+            ...options,
+            idempotencyKey: yield* nextId,
+          },
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch));
+        const atEndedBoundary = (at: number) =>
+          owner.owner((transaction, scope) =>
+            setCompositionPersistenceForScope(transaction, scope).readCurrent({
+              at: new Date(at),
+              compositionId: ref.resourceId,
+            }),
+          );
+        const effectiveFourth = yield* atEndedBoundary(t4);
+        expect(effectiveFourth.pipe(Option.map(({ revision: value }) => value.reference.revision))).toEqual(
+          Option.some(4),
+        );
+        expect(Option.isNone(yield* atEndedBoundary(t4 + 1))).toBe(true);
+        expect(
+          yield* owner.owner((transaction, scope) =>
+            setCompositionPersistenceForScope(transaction, scope)
+              .readRevision({
+                compositionId: ref.resourceId,
+                revision: 1,
+              })
+              .pipe(Effect.map(Option.map(canonicalStored))),
+          ),
+        ).toEqual(original);
+      }),
+  );
+
+  suite.effect(
+    'keeps public Set trust boundaries and rolls back a failed successor without partial owner history or events',
+    () =>
+      Effect.gen(function* setTrustAndRollback() {
+        const owner = yield* makeSetEffectiveFixture();
+        const { deniedAccess, fixture, otherProduct, produced } = owner;
+        const options = { baseUrl: owner.baseUrl, compositionRevision: owner.composition.composition.revision };
+        const compositionRef = {
+          moduleId: 'commerce.catalog',
+          resourceId: yield* nextId,
+          resourceType: 'commerce.catalog.set-composition',
+          tenantId: fixture.tenantId,
         };
-      });
-      const atCommit = { code: '23514', failed: true, statementsAccepted: true };
-      const atStatement = { ...atCommit, statementsAccepted: false };
+        const payload = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema)({
+          effectiveFrom: DateTime.formatIso(owner.composition.observedAt),
+          expectedRevision: 0,
+          lifecycleState: 'ACTIVE',
+          revision: {
+            components: yield* Effect.all(
+              [otherProduct.selected, otherProduct.alternate].map((selection) =>
+                nextId.pipe(
+                  Effect.map((componentId) => ({
+                    componentId,
+                    quantity: { amount: '1', unitRef: otherProduct.unitRef },
+                    selection,
+                  })),
+                ),
+              ),
+            ),
+            productRef: produced.selected.productRef,
+            provenance: {
+              changeKind: 'INITIAL',
+              evidenceRefs: ['test:1270-trust-control'],
+              reason: 'Record two actual atomic components',
+            },
+            reference: { resourceRef: compositionRef, revision: 1 },
+            variantRef: produced.selected.variantRef,
+          },
+        });
+        // #1270 permits future successors, preserving the existing initial-future refusal.
+        const initialState = () =>
+          owner.owner((transaction) =>
+            Effect.all({
+              components: transaction.select().from(setCompositionComponents),
+              heads: transaction.select().from(setCompositions),
+              revisions: transaction.select().from(setCompositionRevisions),
+            }),
+          );
+        const beforeFutureInitial = yield* initialState();
+        const beforeFutureEvidence = yield* fixture.evidence(owner.coreEvidenceExecutor);
+        const futureInitial = yield* executeCreateSetCompositionWithAuthorization(
+          { ...payload, effectiveFrom: new Date(DateTime.toEpochMillis(yield* DateTime.now) + 60_000).toISOString() },
+          yield* owner.authorization(),
+          yield* nextId,
+          { ...options, idempotencyKey: yield* nextId },
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch), Effect.flip);
+        expect(Schema.is(CreateSetCompositionActionUnavailableProblemSchema)(futureInitial)).toBe(true);
+        expect(yield* initialState()).toEqual(beforeFutureInitial);
+        const afterFutureEvidence = yield* fixture.evidence(owner.coreEvidenceExecutor);
+        expect(afterFutureEvidence.events).toHaveLength(beforeFutureEvidence.events.length);
+        expect(afterFutureEvidence.outbox).toHaveLength(beforeFutureEvidence.outbox.length);
+        expect(afterFutureEvidence.invocations.filter(({ status }) => status === 'succeeded')).toHaveLength(
+          beforeFutureEvidence.invocations.filter(({ status }) => status === 'succeeded').length,
+        );
+        yield* executeCreateSetCompositionWithAuthorization(payload, yield* owner.authorization(), yield* nextId, {
+          ...options,
+          idempotencyKey: yield* nextId,
+        }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch));
+        const selection = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
+          ...owner.selected,
+          setComposition: payload.revision.reference,
+        });
+        expect((yield* owner.read(selection)).evidence).toMatchObject({ status: 'VALID' });
+        const state = () =>
+          owner.owner((transaction) =>
+            Effect.all({
+              components: transaction
+                .select()
+                .from(setCompositionComponents)
+                .where(eq(setCompositionComponents.compositionId, compositionRef.resourceId))
+                .orderBy(setCompositionComponents.revision, setCompositionComponents.componentId),
+              owner: transaction
+                .select()
+                .from(setCompositions)
+                .where(eq(setCompositions.compositionId, compositionRef.resourceId)),
+              revisions: transaction
+                .select()
+                .from(setCompositionRevisions)
+                .where(eq(setCompositionRevisions.compositionId, compositionRef.resourceId))
+                .orderBy(setCompositionRevisions.revision),
+            }),
+          );
+        const before = yield* state();
+        const beforeEvidence = yield* fixture.evidence(owner.coreEvidenceExecutor);
+        const successor = yield* Schema.decodeUnknownEffect(SetCompositionMutationPayloadSchema)({
+          effectiveFrom: new Date(DateTime.toEpochMillis(yield* DateTime.now) + 60_000).toISOString(),
+          expectedRevision: 1,
+          lifecycleState: 'ACTIVE',
+          revision: {
+            ...payload.revision,
+            components: payload.revision.components.map((component, index) =>
+              index === 0 ? { ...component, quantity: { ...component.quantity, amount: '2' } } : component,
+            ),
+            predecessor: payload.revision.reference,
+            provenance: {
+              changeKind: 'MATERIAL_CHANGE',
+              evidenceRefs: ['test:1270-rollback'],
+              reason: 'This simulated failed transaction must leave no partial successor',
+            },
+            reference: { resourceRef: compositionRef, revision: 2 },
+          },
+        });
+        fixture.faultNextTransaction('rollback');
+        const failed = yield* executeReviseSetCompositionWithAuthorization(
+          successor,
+          yield* owner.authorization(),
+          yield* nextId,
+          { ...options, idempotencyKey: yield* nextId },
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch), Effect.flip);
+        expect(Schema.is(ReviseSetCompositionActionUnavailableProblemSchema)(failed)).toBe(true);
+        expect(yield* state()).toEqual(before);
+        const afterFailure = yield* fixture.evidence(owner.coreEvidenceExecutor);
+        expect(afterFailure.events).toHaveLength(beforeEvidence.events.length);
+        expect(afterFailure.outbox).toHaveLength(beforeEvidence.outbox.length);
+        expect(afterFailure.invocations.filter(({ status }) => status === 'succeeded')).toHaveLength(
+          beforeEvidence.invocations.filter(({ status }) => status === 'succeeded').length,
+        );
+        // Selection evidence is tenant-wide. A selected company neither scopes the manager's read
+        // nor gives a company-only holder the tenant capability.
+        const managerWithCompany = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
+        expect((yield* owner.read(selection, managerWithCompany)).evidence).toMatchObject({
+          selection,
+          status: 'VALID',
+        });
+        const previousIds = new Set(afterFailure.accesses.map((access) => access.dataAccessEventId));
+        const afterCompanyRead = yield* fixture.evidence(owner.coreEvidenceExecutor);
+        const recorded = afterCompanyRead.accesses.filter((access) => !previousIds.has(access.dataAccessEventId));
+        expect(recorded).toHaveLength(1);
+        expect(recorded[0]).toMatchObject({
+          legalEntityId: null,
+          outcome: 'allowed',
+          principalId: fixture.manager.principalId,
+          tenantId: fixture.tenantId,
+        });
+        const readCapability = 'commerce.catalog.selection-evidence.read';
+        for (const actor of [fixture.legalEntityOnly, fixture.denied]) {
+          deniedAccess.deny(actor.principalId, readCapability);
+          const refused = yield* owner.read(selection, actor).pipe(Effect.flip);
+          expect(Schema.is(SelectionEvidenceForbiddenProblemSchema)(refused)).toBe(true);
+        }
+        const foreignTenant = yield* nextId;
+        const foreignSelection = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
+          productRef: { ...selection.productRef, tenantId: foreignTenant },
+          setComposition: {
+            ...payload.revision.reference,
+            resourceRef: { ...payload.revision.reference.resourceRef, tenantId: foreignTenant },
+          },
+          variantRef: { ...selection.variantRef, tenantId: foreignTenant },
+        });
+        expect(
+          Schema.is(SelectionEvidenceUnavailableProblemSchema)(yield* owner.read(foreignSelection).pipe(Effect.flip)),
+        ).toBe(true);
+        const token = yield* owner.authorization();
+        yield* executeSelectionEvidenceWithAuthorization(
+          { purpose: 'PRICING', selection },
+          token,
+          yield* nextId,
+          options,
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch));
+        expect(
+          Schema.is(SelectionEvidenceAuthenticationProblemSchema)(
+            yield* executeSelectionEvidenceWithAuthorization(
+              { purpose: 'PRICING', selection },
+              token,
+              yield* nextId,
+              options,
+            ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch), Effect.flip),
+          ),
+        ).toBe(true);
+        expect(
+          Schema.is(SelectionEvidenceAuthenticationProblemSchema)(
+            yield* executeSelectionEvidenceWithAuthorization(
+              { purpose: 'PRICING', selection },
+              'Bearer unusable',
+              yield* nextId,
+              options,
+            ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.nativeFetch), Effect.flip),
+          ),
+        ).toBe(true);
+        // Selecting a company cannot bypass withdrawal of the manager's tenant capability.
+        deniedAccess.deny(fixture.manager.principalId, readCapability);
+        for (const actor of [fixture.manager, managerWithCompany]) {
+          const refused = yield* owner.read(selection, actor).pipe(Effect.flip);
+          expect(Schema.is(SelectionEvidenceForbiddenProblemSchema)(refused)).toBe(true);
+        }
+        deniedAccess.allow(fixture.manager.principalId, readCapability);
+        expect((yield* owner.read(selection)).evidence).toMatchObject({ status: 'VALID' });
+        expect(yield* state()).toEqual(before);
+      }),
+  );
 
-      // A head cannot be created at a later revision, with or without a decision of that number.
-      const premature = yield* decision(2, 'GRANTED');
-      expect(
-        yield* rejected((transaction) =>
-          Effect.gen(function* createLaterHead() {
-            yield* transaction.insert(discoveryFieldGrants).values({ ...head, currentRevision: 2 });
-            yield* transaction.insert(discoveryFieldGrantRevisions).values(premature);
-          }),
-        ),
-      ).toEqual(atStatement);
-      // A head without any decision is accepted as a statement and rejected at commit.
-      expect(yield* rejected((transaction) => transaction.insert(discoveryFieldGrants).values(head))).toEqual(atCommit);
-      expect(yield* ledger()).toEqual({ decisions: [], heads: [] });
+  suite.effect(
+    'appends discovery decisions in order and rejects a head that does not name its latest decision at commit',
+    () => discoveryHeadGuardsScenario,
+  );
 
-      const first = yield* decision(1, 'GRANTED');
-      yield* owner.owner((transaction) =>
-        Effect.gen(function* createDiscoveryHead() {
-          yield* transaction.insert(discoveryFieldGrants).values(head);
-          yield* transaction.insert(discoveryFieldGrantRevisions).values(first);
-        }),
-      );
-      const created = yield* ledger();
-      expect(created.heads.map((row) => row.currentRevision)).toEqual([1]);
-      expect(created.decisions).toHaveLength(1);
+  suite.effect('rejects Catalog source stamp schema drift in the installed database', () =>
+    Effect.gen(function* discoverySourceStampSchemaDrift() {
+      const { adminClient, runOwnerBootstrap } = yield* makeSetEffectiveFixture();
+      const reason = 'Catalog discovery heads, immutable owner decisions or read-only source stamps differ';
 
-      // An atomic append-and-advance commits and keeps the earlier decision unchanged.
-      const second = yield* decision(2, 'REVOKED');
-      yield* owner.owner((transaction) =>
-        Effect.gen(function* appendAndAdvance() {
-          yield* transaction.insert(discoveryFieldGrantRevisions).values(second);
-          yield* advance(transaction, 2);
-        }),
-      );
-      const advanced = yield* ledger();
-      expect(advanced.heads.map((row) => [row.currentRevision, row.use])).toEqual([[2, 'DISPLAY']]);
-      expect(advanced.decisions.map((row) => [row.revision, row.state, row.actionInvocationId])).toEqual([
-        [1, 'GRANTED', first.actionInvocationId],
-        [2, 'REVOKED', second.actionInvocationId],
-      ]);
-      expect(advanced.decisions[0]).toEqual(created.decisions[0]);
-
-      // The use a grant was decided for is identity.
-      expect(
-        yield* rejected((transaction) =>
-          transaction
-            .update(discoveryFieldGrants)
-            .set({ use: 'FACET' })
-            .where(eq(discoveryFieldGrants.grantId, grantId)),
-        ),
-      ).toEqual({ code: '55000', failed: true, statementsAccepted: false });
-      // The pointer never moves back to an earlier decision.
-      expect(yield* rejected((transaction) => advance(transaction, 1))).toEqual({
-        code: '55000',
-        failed: true,
-        statementsAccepted: false,
-      });
-      // Naming a decision that does not exist fails at commit.
-      expect(yield* rejected((transaction) => advance(transaction, 3))).toEqual(atCommit);
-      // Appending a newer decision without advancing the head fails at commit.
-      const unadvanced = yield* decision(3, 'GRANTED');
-      expect(
-        yield* rejected((transaction) => transaction.insert(discoveryFieldGrantRevisions).values(unadvanced)),
-      ).toEqual(atCommit);
-      // A skipped revision is rejected even when the head is advanced to it in the same transaction.
-      const skipped = yield* decision(4, 'GRANTED');
-      expect(
-        yield* rejected((transaction) =>
-          Effect.gen(function* skipRevision() {
-            yield* transaction.insert(discoveryFieldGrantRevisions).values(skipped);
-            yield* advance(transaction, 4);
-          }),
-        ),
-      ).toEqual(atStatement);
-      // An earlier revision number cannot be recorded after a later decision exists.
-      const backfilled = yield* decision(1, 'REVOKED');
-      expect(
-        yield* rejected((transaction) => transaction.insert(discoveryFieldGrantRevisions).values(backfilled)),
-      ).toEqual(atStatement);
-      expect(yield* ledger()).toEqual(advanced);
-    }).pipe(Effect.provide(nativeServices)),
-);
-
-it.live('rejects Catalog source stamp schema drift in the installed database', () =>
-  Effect.gen(function* discoverySourceStampSchemaDrift() {
-    const { adminClient, runOwnerBootstrap } = yield* makeSetEffectiveFixture();
-    const reason = 'Catalog discovery heads, immutable owner decisions or read-only source stamps differ';
-
-    yield* adminClient`grant update (epoch) on catalog.search_source_epochs to ontos_runtime`;
-    const [acl] = yield* adminClient<{ column_update: boolean; table_update: boolean }>`select
+      yield* adminClient`grant update (epoch) on catalog.search_source_epochs to ontos_runtime`;
+      const [acl] = yield* adminClient<{ column_update: boolean; table_update: boolean }>`select
       has_column_privilege('ontos_runtime','catalog.search_source_epochs','epoch','UPDATE') as column_update,
       has_table_privilege('ontos_runtime','catalog.search_source_epochs','UPDATE') as table_update`;
-    expect(acl).toEqual({ column_update: true, table_update: false });
-    yield* runOwnerBootstrap('verify', reason);
-    yield* adminClient`revoke update (epoch) on catalog.search_source_epochs from ontos_runtime`;
-    yield* runOwnerBootstrap('verify');
+      expect(acl).toEqual({ column_update: true, table_update: false });
+      yield* runOwnerBootstrap('verify', reason);
+      yield* adminClient`revoke update (epoch) on catalog.search_source_epochs from ontos_runtime`;
+      yield* runOwnerBootstrap('verify');
 
-    yield* adminClient`alter table catalog.search_source_epochs
+      yield* adminClient`alter table catalog.search_source_epochs
       drop constraint catalog_search_source_epochs_epoch_ck,
       add constraint catalog_search_source_epochs_epoch_ck check (epoch >= 0)`;
-    yield* runOwnerBootstrap('verify', reason);
-  }).pipe(Effect.provide(nativeServices)),
-);
+      yield* runOwnerBootstrap('verify', reason);
+    }),
+  );
+});

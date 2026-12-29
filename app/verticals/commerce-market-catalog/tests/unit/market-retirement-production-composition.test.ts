@@ -98,9 +98,8 @@ const configuration = ConfigProvider.fromUnknown({
   ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/shell-super-app-api',
 });
 /** The gateway settings plus this module's key, handed over the way the host does. */
-const ownerConfiguration = Layer.merge(
-  ConfigProvider.layer(configuration),
-  Layer.effectDiscard(holdTestModuleCredentials({ 'commerce-market-catalog': 'module-key' })),
+const ownerConfiguration = holdTestModuleCredentials({ 'commerce-market-catalog': 'module-key' }).pipe(
+  Effect.as(configuration),
 );
 const assessment = {
   assessedMarketRef: payload.marketRef,
@@ -250,7 +249,7 @@ const makeWorkflowFixture = Effect.fn('MarketRetirementTest.makeWorkflowFixture'
   });
   const basis = {
     assessment: basisAssessment,
-    reserve: Schema.encodeSync(MarketRetirementReserveBasisSchema)({
+    reserve: yield* Schema.encodeEffect(MarketRetirementReserveBasisSchema)({
       assessmentDigest: originalAssessment.assessmentDigest,
       evaluatedAt: originalAssessment.evaluatedAt,
       sourceEvidence: originalAssessment.sourceEvidence,
@@ -513,7 +512,10 @@ const makeWorkflowFixture = Effect.fn('MarketRetirementTest.makeWorkflowFixture'
     reserveBodies,
     reserveKeys,
     run: () =>
-      run().pipe(Effect.provideService(FetchHttpClient.Fetch, transport.fetch), Effect.provide(ownerConfiguration)),
+      run().pipe(
+        Effect.provideService(FetchHttpClient.Fetch, transport.fetch),
+        Effect.provideServiceEffect(ConfigProvider.ConfigProvider, ownerConfiguration),
+      ),
     status: () => ownerStatus,
   };
 });
@@ -532,7 +534,10 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
           legalEntityId,
           reason: payload.reason,
         })
-        .pipe(Effect.provideService(FetchHttpClient.Fetch, transport.fetch), Effect.provide(ownerConfiguration));
+        .pipe(
+          Effect.provideService(FetchHttpClient.Fetch, transport.fetch),
+          Effect.provideServiceEffect(ConfigProvider.ConfigProvider, ownerConfiguration),
+        );
       expect(transport.requests).toHaveLength(2);
       const issuer = yield* Effect.fromNullishOr(transport.requests[0]);
       expect(yield* Effect.promise(() => issuer.json())).toMatchObject({
@@ -553,7 +558,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
         .cleanupOriginal(releaseProof)
         .pipe(
           Effect.provideService(FetchHttpClient.Fetch, transport.fetch),
-          Effect.provide(ownerConfiguration),
+          Effect.provideServiceEffect(ConfigProvider.ConfigProvider, ownerConfiguration),
           Effect.flip,
         );
       expect(Predicate.isTagged(failure, 'MarketRetirementImpactAssessmentUnavailable')).toBe(true);
@@ -590,7 +595,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
           .cleanupOriginal(releaseProof)
           .pipe(
             Effect.provideService(FetchHttpClient.Fetch, transport.fetch),
-            Effect.provide(ownerConfiguration),
+            Effect.provideServiceEffect(ConfigProvider.ConfigProvider, ownerConfiguration),
             Effect.flip,
           );
         expect(Predicate.isTagged(first, 'MarketRetirementImpactAssessmentUnavailable')).toBe(true);
@@ -600,7 +605,10 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
         late = true;
         yield* authority()
           .cleanupOriginal(releaseProof)
-          .pipe(Effect.provideService(FetchHttpClient.Fetch, transport.fetch), Effect.provide(ownerConfiguration));
+          .pipe(
+            Effect.provideService(FetchHttpClient.Fetch, transport.fetch),
+            Effect.provideServiceEffect(ConfigProvider.ConfigProvider, ownerConfiguration),
+          );
         expect(released).toBe(true);
       }),
   );
@@ -615,7 +623,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
         .cleanupOriginal(releaseProof)
         .pipe(
           Effect.provideService(FetchHttpClient.Fetch, transport.fetch),
-          Effect.provide(ownerConfiguration),
+          Effect.provideServiceEffect(ConfigProvider.ConfigProvider, ownerConfiguration),
           Effect.flip,
         );
       expect(Predicate.isTagged(failure, 'MarketRetirementImpactAssessmentUnavailable')).toBe(true);
@@ -880,7 +888,7 @@ describe('Market pure owner settlement and scripted transport (not Core authoriz
         const failure = yield* runtime
           .runAction({
             audience: 'commerce-market-catalog',
-            payload: boundary === 'payload' ? {} : Schema.encodeSync(RetireMarketPayloadSchema)(payload),
+            payload: boundary === 'payload' ? {} : yield* Schema.encodeEffect(RetireMarketPayloadSchema)(payload),
             principal: scope,
             registration: retireMarketAction,
             transport: { correlationId: scope.correlationId },

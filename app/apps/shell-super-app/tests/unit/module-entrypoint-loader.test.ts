@@ -293,7 +293,7 @@ it.effect('settles browser entrypoint success, rejection, incompatibility, and t
       { identity: 'incompatible', reason: 'incompatible', state: 'unavailable' },
       { identity: 'timed-out', reason: 'timeout', state: 'unavailable' },
     ]);
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect('settles several browser entrypoints without one failure hiding healthy loads', () =>
@@ -484,7 +484,7 @@ it.effect('abandons queued loads when the caller is interrupted', () =>
     yield* TestClock.adjust('1 millis');
     expect(started).toHaveLength(8);
     expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect('holds a running timed-out load permit until settlement then releases it to a live queued load', () =>
@@ -544,7 +544,7 @@ it.effect('holds a running timed-out load permit until settlement then releases 
       state: 'unavailable',
     });
     expect(results.slice(1).every(({ state }) => state === 'ready')).toBe(true);
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect('does not surface a late remote rejection after a timeout', () =>
@@ -609,7 +609,7 @@ it.effect('does not surface a late remote rejection after a timeout', () =>
     ]);
     expect(retried[0]?.state).toBe('ready');
     expect(starts).toBe(2);
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect('shares load permits across separate navigations until uncancellable imports settle', () =>
@@ -671,7 +671,7 @@ it.effect('shares load permits across separate navigations until uncancellable i
         }),
       ),
     );
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );
 
 it('separates exact owner artifact and exposed result identities', () => {
@@ -1249,8 +1249,9 @@ it.effect('logs the remote owner and original load error before mapping it to un
     expect(entries[0]).toContain('contacts.module');
     expect(JSON.parse(entries[0] ?? '')).toMatchObject({ annotations: { phase: 'load' }, level: 'ERROR' });
   }).pipe(
-    Effect.provide(
-      Logger.layer([Logger.make((options) => entries.push(JSON.stringify(Logger.formatStructured.log(options))))]),
+    Effect.provideService(
+      Logger.CurrentLoggers,
+      new Set([Logger.make((options) => entries.push(JSON.stringify(Logger.formatStructured.log(options))))]),
     ),
   );
 });
@@ -1274,8 +1275,9 @@ it.effect('logs contract incompatibility without serializing private remote name
     expect(entries[0]).not.toContain('PRIVATE_NAMESPACE_VALUE');
     expect(JSON.parse(entries[0] ?? '')).toMatchObject({ annotations: { phase: 'contract' } });
   }).pipe(
-    Effect.provide(
-      Logger.layer([Logger.make((options) => entries.push(JSON.stringify(Logger.formatStructured.log(options))))]),
+    Effect.provideService(
+      Logger.CurrentLoggers,
+      new Set([Logger.make((options) => entries.push(JSON.stringify(Logger.formatStructured.log(options))))]),
     ),
   );
 });
@@ -1303,8 +1305,9 @@ it.effect('logs the module owner when its existing caller deadline elapses', () 
     expect(entries[0]).toContain('contacts.module');
     expect(JSON.parse(entries[0] ?? '')).toMatchObject({ annotations: { phase: 'timeout' } });
   }).pipe(
-    Effect.provide(
-      Logger.layer([Logger.make((options) => entries.push(JSON.stringify(Logger.formatStructured.log(options))))]),
+    Effect.provideService(
+      Logger.CurrentLoggers,
+      new Set([Logger.make((options) => entries.push(JSON.stringify(Logger.formatStructured.log(options))))]),
     ),
   );
 });

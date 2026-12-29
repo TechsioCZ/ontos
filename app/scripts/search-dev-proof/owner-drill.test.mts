@@ -3,7 +3,7 @@ import { HttpClient } from 'effect/http';
 import { it, expect } from 'effect-rstest';
 import type { JsonValue, Exchange } from './http.mts';
 import { contentUnavailableStep, runOwnerWindow } from './owner-drill.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 const productId = 'c0d13f23-ec57-44f9-a10d-c43ddcaed4d9';
 const target = { marketId: 'market', productId, query: 'word' };
@@ -85,7 +85,7 @@ const drill = (owner: typeof owners.Type, answers: Exchange[], signal = true) =>
     });
     return yield* (yield* ProofRecorder).checks;
   }).pipe(
-    Effect.provide(ProofRecorderLive),
+    Effect.provideServiceEffect(ProofRecorder, proofRecorder),
     Effect.provideService(
       HttpClient.HttpClient,
       HttpClient.make(() => Effect.die('unexpected HTTP')),

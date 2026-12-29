@@ -45,7 +45,7 @@ const given = Effect.gen(function* given() {
   yield* TestClock.setTime(0);
   const at = DateTime.makeUnsafe(0);
   const effectiveAt = DateTime.formatIso(at);
-  const { scope, subject } = Schema.decodeUnknownSync(EstablishStockSharingEligibilityInputSchema)({
+  const { scope, subject } = yield* Schema.decodeUnknownEffect(EstablishStockSharingEligibilityInputSchema)({
     effectiveFrom: effectiveAt,
     scope: {
       customerConfigurationId: 'akros',
@@ -60,7 +60,7 @@ const given = Effect.gen(function* given() {
     resourceType: 'commerce.catalog.product-unit',
     tenantId,
   };
-  const position = Schema.decodeUnknownSync(StockPositionSchema)({
+  const position = yield* Schema.decodeUnknownEffect(StockPositionSchema)({
     createdAt: effectiveAt,
     endedAt: null,
     lifecycle: 'CURRENT',
@@ -74,7 +74,7 @@ const given = Effect.gen(function* given() {
       unitRef,
     },
   });
-  const catalog = Schema.decodeUnknownSync(CurrentMarketCatalogResponseSchema)({
+  const catalog = yield* Schema.decodeUnknownEffect(CurrentMarketCatalogResponseSchema)({
     associations: [
       {
         associationRef: {
@@ -117,7 +117,7 @@ const given = Effect.gen(function* given() {
     ],
     observedAt: effectiveAt,
   });
-  const registry = Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
+  const registry = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationResponseSchema)({
     allowedChannels: ['B2C'],
     allowedOrigins: [],
     effectiveAt,
@@ -195,7 +195,7 @@ it.effect('refuses missing, stale, cross-request and misbound owner evidence and
         validator.validateCurrent(scope, { ...selection.subject, channel: 'B2B' }, selection.effectiveAt),
       ),
     ).toMatchObject({ code: 'stock_sharing_eligibility_unavailable' });
-    const foreign = Schema.decodeUnknownSync(EstablishStockSharingEligibilityInputSchema)({
+    const foreign = yield* Schema.decodeUnknownEffect(EstablishStockSharingEligibilityInputSchema)({
       effectiveFrom: selection.effectiveAt,
       scope: { ...scope, customerConfigurationId: 'other' },
       subject: selection.subject,

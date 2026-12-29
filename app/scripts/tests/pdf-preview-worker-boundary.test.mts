@@ -122,37 +122,29 @@ const compilePreview = Effect.fn(function* compilePreview(target: string, remove
   return yield* Schema.decodeUnknownEffect(Compilation)(result.stdout);
 });
 
-it.live(
-  'the actual PDF preview excludes PDF.js from workerSSR and passes the native Worker verifier',
-  Effect.fn(
-    function* workerBoundary() {
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'the actual PDF preview excludes PDF.js from workerSSR and passes the native Worker verifier',
+    Effect.fn(function* workerBoundary() {
       const result = yield* compilePreview('node', false);
       expect(result.hasRenderer).toBe(false);
       expect(result.hasWorker).toBe(false);
       expect(result.issues).toEqual([]);
-    },
-    Effect.scoped,
-    Effect.provide(NodeServices.layer),
-  ),
-);
+    }),
+  );
 
-it.live(
-  'the browser build retains the real PDF renderer and in-page parser',
-  Effect.fn(
-    function* browserPreview() {
+  suite.effect(
+    'the browser build retains the real PDF renderer and in-page parser',
+    Effect.fn(function* browserPreview() {
       const result = yield* compilePreview('browser', false);
       expect(result.hasRenderer).toBe(true);
       expect(result.hasWorker).toBe(true);
-    },
-    Effect.scoped,
-    Effect.provide(NodeServices.layer),
-  ),
-);
+    }),
+  );
 
-it.live(
-  'removing the boundary reproduces the native non-static-import rejection',
-  Effect.fn(
-    function* unguardedControl() {
+  suite.effect(
+    'removing the boundary reproduces the native non-static-import rejection',
+    Effect.fn(function* unguardedControl() {
       const result = yield* compilePreview('node', true);
       expect(result.hasRenderer).toBe(true);
       expect(result.hasWorker).toBe(true);
@@ -162,8 +154,6 @@ it.live(
         code: 'invalid-worker-bundle',
         message: unsafeImportMessage,
       });
-    },
-    Effect.scoped,
-    Effect.provide(NodeServices.layer),
-  ),
-);
+    }),
+  );
+});

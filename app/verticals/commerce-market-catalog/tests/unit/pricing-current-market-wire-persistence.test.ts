@@ -94,47 +94,52 @@ const readWire = Effect.fn('MarketWireTest.read')(function* readWire(payload: Ma
   return result;
 });
 
-it.effect('decodes PostgreSQL JSON timestamps through the original owner factory and public Read lifecycle', () =>
-  Effect.scoped(
-    Effect.gen(function* validWireSnapshot() {
-      const result = yield* readWire(wireSnapshot);
-      expect(result.outcome).toBe('PRICING_MARKET_SOURCE_PRESENT');
-      if (result.outcome === 'PRICING_MARKET_SOURCE_PRESENT') {
-        expect(DateTime.formatIso(result.receipt.authority.observedAt)).toBe(observedAt);
-        expect(DateTime.formatIso(result.market.effectivePeriod.startsAt)).toBe(
-          wireSnapshot.market.effectivePeriod.startsAt,
-        );
-        expect(result.market.effectivePeriod.endsAt).toBeDefined();
-      }
-    }),
-  ).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-for (const [name, payload] of Object.entries({
-  effectiveStart: { ...wireSnapshot, effectivePeriod: { ...wireSnapshot.effectivePeriod, startsAt: 'invalid-date' } },
-  nestedEnd: {
-    ...wireSnapshot,
-    market: {
-      ...wireSnapshot.market,
-      effectivePeriod: { ...wireSnapshot.market.effectivePeriod, endsAt: 'invalid-date' },
-    },
-  },
-  nestedStart: {
-    ...wireSnapshot,
-    market: { ...wireSnapshot.market, effectivePeriod: { ...wireSnapshot.effectivePeriod, startsAt: 'invalid-date' } },
-  },
-  observedAt: { ...wireSnapshot, observedAt: 'invalid-date' },
-  reversedPeriod: {
-    ...wireSnapshot,
-    market: { ...wireSnapshot.market, effectivePeriod: { endsAt: at, startsAt: boundary } },
-  },
-})) {
-  it.effect(`keeps malformed ${name} wire snapshots unavailable`, () =>
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('decodes PostgreSQL JSON timestamps through the original owner factory and public Read lifecycle', () =>
     Effect.scoped(
-      Effect.gen(function* invalidWireSnapshot() {
-        const result = yield* readWire(payload);
-        expect(result.outcome).toBe('PRICING_MARKET_SOURCE_UNAVAILABLE');
+      Effect.gen(function* validWireSnapshot() {
+        const result = yield* readWire(wireSnapshot);
+        expect(result.outcome).toBe('PRICING_MARKET_SOURCE_PRESENT');
+        if (result.outcome === 'PRICING_MARKET_SOURCE_PRESENT') {
+          expect(DateTime.formatIso(result.receipt.authority.observedAt)).toBe(observedAt);
+          expect(DateTime.formatIso(result.market.effectivePeriod.startsAt)).toBe(
+            wireSnapshot.market.effectivePeriod.startsAt,
+          );
+          expect(result.market.effectivePeriod.endsAt).toBeDefined();
+        }
       }),
-    ).pipe(Effect.provide(NodeCrypto.layer)),
+    ),
   );
-}
+
+  for (const [name, payload] of Object.entries({
+    effectiveStart: { ...wireSnapshot, effectivePeriod: { ...wireSnapshot.effectivePeriod, startsAt: 'invalid-date' } },
+    nestedEnd: {
+      ...wireSnapshot,
+      market: {
+        ...wireSnapshot.market,
+        effectivePeriod: { ...wireSnapshot.market.effectivePeriod, endsAt: 'invalid-date' },
+      },
+    },
+    nestedStart: {
+      ...wireSnapshot,
+      market: {
+        ...wireSnapshot.market,
+        effectivePeriod: { ...wireSnapshot.effectivePeriod, startsAt: 'invalid-date' },
+      },
+    },
+    observedAt: { ...wireSnapshot, observedAt: 'invalid-date' },
+    reversedPeriod: {
+      ...wireSnapshot,
+      market: { ...wireSnapshot.market, effectivePeriod: { endsAt: at, startsAt: boundary } },
+    },
+  })) {
+    suite.effect(`keeps malformed ${name} wire snapshots unavailable`, () =>
+      Effect.scoped(
+        Effect.gen(function* invalidWireSnapshot() {
+          const result = yield* readWire(payload);
+          expect(result.outcome).toBe('PRICING_MARKET_SOURCE_UNAVAILABLE');
+        }),
+      ),
+    );
+  }
+});

@@ -1,5 +1,4 @@
-import { DateTime, Effect, Fiber, Logger, Option, Predicate, Schema } from 'effect';
-// @effect-diagnostics strictEffectProvide:off -- Tests intentionally provide isolated adapter and logger layers. expires: 2026-12-31.
+import { Context, DateTime, Effect, Fiber, Layer, Logger, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
@@ -56,14 +55,19 @@ const rawResponse = (
 
 const clientFrom = (runner: HttpRunner): HttpClient.HttpClient => HttpClient.make(runner);
 
+const aresFor = (client: HttpClient.HttpClient) =>
+  Layer.build(AresSubjectServiceLive).pipe(
+    Effect.provideService(HttpClient.HttpClient, client),
+    Effect.map((services) => Context.get(services, AresSubjectService)),
+  );
 const lookup = (client: HttpClient.HttpClient, ico = '48039101', correlationId = 'correlation-1') =>
   Effect.gen(function* lookupAresSubject() {
-    const service = yield* AresSubjectService;
+    const service = yield* aresFor(client);
     return yield* service.subject({ correlationId, ico });
-  }).pipe(Effect.provide(AresSubjectServiceLive), Effect.provideService(HttpClient.HttpClient, client));
+  }).pipe(Effect.scoped);
 
-const capturedLoggerLayer = (entries: string[]) =>
-  Logger.layer([
+const capturedLoggers = (entries: string[]) =>
+  new Set([
     Logger.make((options) => {
       entries.push(JSON.stringify(Logger.formatStructured.log(options)));
     }),
@@ -236,7 +240,7 @@ it.effect('retries transport faults with bounded backoff without exposing diagno
       yield* Effect.yieldNow;
       yield* TestClock.adjust('10 seconds');
       return yield* Fiber.join(fiber);
-    }).pipe(Effect.provide(capturedLoggerLayer(logs)));
+    }).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLoggers(logs)));
     const error = yield* program;
 
     expect(Predicate.isTagged(error, 'AresSubjectUnavailable')).toBe(true);
@@ -338,7 +342,7 @@ it.effect('coalesces identical requests and exposes cache age without changing o
       return Effect.sleep('1 second').pipe(Effect.andThen(Effect.succeed(jsonResponse(request, 200, rawSubject()))));
     });
     const program = Effect.gen(function* exerciseCache() {
-      const service = yield* AresSubjectService;
+      const service = yield* aresFor(client);
       const concurrent = yield* Effect.all(
         [
           service.subject({ correlationId: 'first', ico: '48039101' }),
@@ -356,7 +360,7 @@ it.effect('coalesces identical requests and exposes cache age without changing o
         ico: '48039101',
       });
       return { cached, initial };
-    }).pipe(Effect.provide(AresSubjectServiceLive), Effect.provideService(HttpClient.HttpClient, client));
+    }).pipe(Effect.scoped);
     const result = yield* program;
 
     expect(requests).toBe(1);
@@ -389,7 +393,7 @@ it.effect('bounds distinct upstream lookups to four concurrent requests', () =>
       ),
     );
     const program = Effect.gen(function* exerciseConcurrencyLimit() {
-      const service = yield* AresSubjectService;
+      const service = yield* aresFor(client);
       const fiber = yield* Effect.all(
         Array.from({ length: 8 }, (_, index) =>
           service.subject({
@@ -403,7 +407,7 @@ it.effect('bounds distinct upstream lookups to four concurrent requests', () =>
       expect(active).toBe(4);
       yield* TestClock.adjust('2 seconds');
       return yield* Fiber.join(fiber);
-    }).pipe(Effect.provide(AresSubjectServiceLive), Effect.provideService(HttpClient.HttpClient, client));
+    }).pipe(Effect.scoped);
     const results = yield* program;
 
     expect(results.length).toBe(8);

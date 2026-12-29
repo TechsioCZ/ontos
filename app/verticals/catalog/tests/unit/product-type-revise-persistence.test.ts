@@ -1,7 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ReviseProductTypePayloadSchema } from '../../shared/actions/revise-product-type.ts';
@@ -61,28 +61,28 @@ describe('Product Type revision persistence boundary', () => {
     expect(payload.proposedRules[0]?.attributeDefinitionRef).toEqual(secondDefinitionRef);
   });
 
-  it.effect('fails closed before any database read when the Cart owner population port is absent', () =>
-    Effect.gen(function* absentOwnerPopulation() {
-      // @ts-expect-error The port check precedes every scoped transaction operation.
-      const persistence = yield* productTypeRevisePersistenceForScope({}, scope);
-      const failure = yield* Effect.flip(
-        persistence.revise({
-          actionInvocationId: '66666666-6666-4666-8666-666666666666',
-          effectiveFrom: payload.effectiveFrom,
-          expectedCurrentRevision: payload.expectedCurrentRevision,
-          impactBasisToken: payload.impactBasisToken,
-          principalId: scope.principalId,
-          productTypeRef,
-          proposedRules: payload.proposedRules,
-          unresolvedProductRefs: [],
-        }),
-      );
-      expect(failure).toBeInstanceOf(ProductTypeImpactBasisUnavailable);
-      expect(failure).toMatchObject({
-        code: 'product_type_impact_basis_unavailable',
-      });
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+  it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))((suite) => {
+    suite.effect('fails closed before any database read when the Cart owner population port is absent', () =>
+      Effect.gen(function* absentOwnerPopulation() {
+        // @ts-expect-error The port check precedes every scoped transaction operation.
+        const persistence = yield* productTypeRevisePersistenceForScope({}, scope);
+        const failure = yield* Effect.flip(
+          persistence.revise({
+            actionInvocationId: '66666666-6666-4666-8666-666666666666',
+            effectiveFrom: payload.effectiveFrom,
+            expectedCurrentRevision: payload.expectedCurrentRevision,
+            impactBasisToken: payload.impactBasisToken,
+            principalId: scope.principalId,
+            productTypeRef,
+            proposedRules: payload.proposedRules,
+            unresolvedProductRefs: [],
+          }),
+        );
+        expect(failure).toBeInstanceOf(ProductTypeImpactBasisUnavailable);
+        expect(failure).toMatchObject({
+          code: 'product_type_impact_basis_unavailable',
+        });
+      }),
+    );
+  });
 });

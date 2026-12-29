@@ -662,7 +662,9 @@ it.effect('vouches for nothing that depends on a Party the journey has not resol
 
 it.effect('rejects a Create result that would link the Attempt to a Party in another Tenant', () =>
   Effect.gen(function* foreignTenantCreateResult() {
-    const foreignTenantId = Schema.decodeSync(EnrollmentTenantIdSchema)('90000000-0000-4000-8000-000000000001');
+    const foreignTenantId = yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(
+      '90000000-0000-4000-8000-000000000001',
+    );
     const failure = yield* retailPartyCandidateOwnerEffect(
       partyOwnerInput,
       partyExecutors({
@@ -678,7 +680,9 @@ it.effect('rejects a Create result that would link the Attempt to a Party in ano
 
 it.effect('rejects a recovered decision owned by another Tenant before producing durable success', () =>
   Effect.gen(function* foreignTenantRecoveryResult() {
-    const foreignTenantId = Schema.decodeSync(EnrollmentTenantIdSchema)('90000000-0000-4000-8000-000000000001');
+    const foreignTenantId = yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(
+      '90000000-0000-4000-8000-000000000001',
+    );
     const failure = yield* retailPartyCandidateOwnerEffect(
       partyOwnerInput,
       partyExecutors({

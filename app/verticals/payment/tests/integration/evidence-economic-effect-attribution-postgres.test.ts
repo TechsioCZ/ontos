@@ -43,9 +43,6 @@ import type { RefundNativeRuntime, SeedPaymentOptions } from '../support/refund-
  * Driven through the registered acceptance and reconciliation Actions on native PostgreSQL.
  */
 
-const native = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
-
 const nativeRuntime = Effect.gen(function* acquireAttributionNativeRuntime() {
   const { admin, runtime } = yield* testDatabaseClients;
   const database = yield* makeTestDatabaseFromClient(runtime, paymentTestRelations);
@@ -133,10 +130,46 @@ const collectOutcomeOf = Effect.fn('EconomicEffectAttributionTest.collectOutcome
   return aggregate.operations.find((operation) => operation.operationId === payment.collectOperationId)?.outcome;
 });
 
-it.live(
-  '#1151 one bank transaction confirms one Payment: the same transaction reported for another Payment is held',
-  () =>
-    native(
+/** The economic-effect attribution lookups Core persisted in the scenario's Tenant, with their Action. */
+const attributionLookupsOf = (refundCase: RefundCase) =>
+  refundCase.native.coreAdmin
+    .select({
+      accessKind: dataAccessEvents.accessKind,
+      actionKey: actionInvocations.actionKey,
+      queryHash: dataAccessEvents.queryHash,
+      resultCount: dataAccessEvents.resultCount,
+      targetResourceId: dataAccessEvents.targetResourceId,
+      targetResourceType: dataAccessEvents.targetResourceType,
+    })
+    .from(dataAccessEvents)
+    .innerJoin(
+      actionInvocations,
+      and(
+        eq(actionInvocations.tenantId, dataAccessEvents.tenantId),
+        eq(actionInvocations.actionInvocationId, dataAccessEvents.actionInvocationId),
+      ),
+    )
+    .where(
+      and(
+        eq(dataAccessEvents.tenantId, refundCase.scope.tenantId),
+        like(dataAccessEvents.queryHash, 'payment.core.economic-effect-attribution%'),
+      ),
+    )
+    .orderBy(asc(dataAccessEvents.occurredAt));
+
+const attributionLookup = (actionKey: string, paymentId: string) => ({
+  accessKind: 'read',
+  actionKey,
+  queryHash: `payment.core.economic-effect-attribution:${paymentId}`,
+  resultCount: 1,
+  targetResourceId: paymentId,
+  targetResourceType: 'payment.core.payment',
+});
+
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1151 one bank transaction confirms one Payment: the same transaction reported for another Payment is held',
+    () =>
       Effect.gen(function* oneTransactionOnePayment() {
         const { first, refundCase, second } = yield* twoBankTransferPayments();
         // The bank statement import confirms the receipt for the first Payment.
@@ -156,60 +189,58 @@ it.live(
         expect(yield* collectOutcomeOf(refundCase, first)).toBe('EFFECT_CONFIRMED');
         expect(yield* collectOutcomeOf(refundCase, second)).toBe('PENDING');
       }),
-    ),
-);
+  );
 
-it.live('#1151 a new keyless receipt cannot corroborate a standing confirmation, but exact redelivery replays', () =>
-  native(
-    Effect.gen(function* keylessReceiptRestatement() {
-      const { first, refundCase } = yield* twoBankTransferPayments();
-      const { economicEffectKey: _key, ...receipt } = receiptOf(first, 'keyless-bank-statement-line');
-      const confirmed = yield* acceptObservation(refundCase, receipt);
-      expect(confirmed.outcomeChange?.to).toBe('EFFECT_CONFIRMED');
-      const duplicate = yield* acceptObservation(refundCase, receipt);
-      expect(duplicate.acceptanceOutcome).toBe('DUPLICATE');
-      expect(duplicate.observationId).toBe(confirmed.observationId);
+  suite.effect(
+    '#1151 a new keyless receipt cannot corroborate a standing confirmation, but exact redelivery replays',
+    () =>
+      Effect.gen(function* keylessReceiptRestatement() {
+        const { first, refundCase } = yield* twoBankTransferPayments();
+        const { economicEffectKey: _key, ...receipt } = receiptOf(first, 'keyless-bank-statement-line');
+        const confirmed = yield* acceptObservation(refundCase, receipt);
+        expect(confirmed.outcomeChange?.to).toBe('EFFECT_CONFIRMED');
+        const duplicate = yield* acceptObservation(refundCase, receipt);
+        expect(duplicate.acceptanceOutcome).toBe('DUPLICATE');
+        expect(duplicate.observationId).toBe(confirmed.observationId);
 
-      const restated = yield* acceptObservation(refundCase, {
-        ...receipt,
-        sourceOccurrenceId: 'unlinked-erp-voucher',
-      });
-      expect(restated.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      expect(restated.reconciliationCaseId).toBeDefined();
-      expect(restated.outcomeChange).toBeUndefined();
-      expect(yield* collectOutcomeOf(refundCase, first)).toBe('EFFECT_CONFIRMED');
-    }),
-  ),
-);
+        const restated = yield* acceptObservation(refundCase, {
+          ...receipt,
+          sourceOccurrenceId: 'unlinked-erp-voucher',
+        });
+        expect(restated.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        expect(restated.reconciliationCaseId).toBeDefined();
+        expect(restated.outcomeChange).toBeUndefined();
+        expect(yield* collectOutcomeOf(refundCase, first)).toBe('EFFECT_CONFIRMED');
+      }),
+  );
 
-it.live('#1151 exact Payment correlation alone does not identify an economic effect across keyless receipts', () =>
-  native(
-    Effect.gen(function* twoKeylessReceipts() {
-      const { first, refundCase, second } = yield* twoBankTransferPayments();
-      const { economicEffectKey: _firstKey, ...bankStatement } = receiptOf(first, 'keyless-bank-statement');
-      const { economicEffectKey: _secondKey, ...erpVoucher } = receiptOf(second, 'keyless-erp-voucher');
+  suite.effect(
+    '#1151 exact Payment correlation alone does not identify an economic effect across keyless receipts',
+    () =>
+      Effect.gen(function* twoKeylessReceipts() {
+        const { first, refundCase, second } = yield* twoBankTransferPayments();
+        const { economicEffectKey: _firstKey, ...bankStatement } = receiptOf(first, 'keyless-bank-statement');
+        const { economicEffectKey: _secondKey, ...erpVoucher } = receiptOf(second, 'keyless-erp-voucher');
 
-      // Both receipts have a valid source and exact operation. No common economic identity is supplied.
-      const bankResult = yield* acceptObservation(refundCase, bankStatement);
-      const voucherResult = yield* acceptObservation(refundCase, erpVoucher);
-      expect(bankResult).toMatchObject({
-        acceptanceOutcome: 'ACCEPTED_OBSERVATION',
-        operationId: first.collectOperationId,
-      });
-      expect(voucherResult).toMatchObject({
-        acceptanceOutcome: 'ACCEPTED_OBSERVATION',
-        operationId: second.collectOperationId,
-      });
-      expect(yield* collectOutcomeOf(refundCase, first)).toBe('EFFECT_CONFIRMED');
-      expect(yield* collectOutcomeOf(refundCase, second)).toBe('EFFECT_CONFIRMED');
-    }),
-  ),
-);
+        // Both receipts have a valid source and exact operation. No common economic identity is supplied.
+        const bankResult = yield* acceptObservation(refundCase, bankStatement);
+        const voucherResult = yield* acceptObservation(refundCase, erpVoucher);
+        expect(bankResult).toMatchObject({
+          acceptanceOutcome: 'ACCEPTED_OBSERVATION',
+          operationId: first.collectOperationId,
+        });
+        expect(voucherResult).toMatchObject({
+          acceptanceOutcome: 'ACCEPTED_OBSERVATION',
+          operationId: second.collectOperationId,
+        });
+        expect(yield* collectOutcomeOf(refundCase, first)).toBe('EFFECT_CONFIRMED');
+        expect(yield* collectOutcomeOf(refundCase, second)).toBe('EFFECT_CONFIRMED');
+      }),
+  );
 
-it.live(
-  '#1151 one bank transaction confirms one Payment: concurrent first reports for two Payments confirm exactly one',
-  () =>
-    native(
+  suite.effect(
+    '#1151 one bank transaction confirms one Payment: concurrent first reports for two Payments confirm exactly one',
+    () =>
       Effect.gen(function* concurrentFirstAttribution() {
         const { first, refundCase, second } = yield* twoBankTransferPayments();
         const results = yield* Effect.all(
@@ -233,13 +264,11 @@ it.live(
           ),
         ).toEqual(['EFFECT_CONFIRMED', 'PENDING']);
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1151 one bank transaction confirms one Payment: governed attachment never counts a transaction that confirmed another Payment',
-  () =>
-    native(
+  suite.effect(
+    '#1151 one bank transaction confirms one Payment: governed attachment never counts a transaction that confirmed another Payment',
+    () =>
       Effect.gen(function* attachAfterAcceptance() {
         const { first, refundCase, second } = yield* twoBankTransferPayments();
         const confirmed = yield* acceptObservation(refundCase, receiptOf(first, 'bank-statement-line-17'));
@@ -266,13 +295,11 @@ it.live(
         expect(yield* collectOutcomeOf(refundCase, first)).toBe('EFFECT_CONFIRMED');
         expect(yield* collectOutcomeOf(refundCase, second)).toBe('CONFLICT');
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1151 one bank transaction confirms one Payment: a transaction attached by governance never confirms another Payment',
-  () =>
-    native(
+  suite.effect(
+    '#1151 one bank transaction confirms one Payment: a transaction attached by governance never confirms another Payment',
+    () =>
       Effect.gen(function* acceptanceAfterAttach() {
         const { first, refundCase, second } = yield* twoBankTransferPayments();
         yield* transitionOperation(refundCase.native.database, refundCase.scope, {
@@ -298,13 +325,11 @@ it.live(
         expect(reused.acceptanceOutcome).toBe('HELD_UNRESOLVED');
         expect(yield* collectOutcomeOf(refundCase, second)).toBe('PENDING');
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1151 one bank transaction confirms one Payment: a report racing an uncommitted attribution of another Payment ends held, not failed',
-  () =>
-    native(
+  suite.effect(
+    '#1151 one bank transaction confirms one Payment: a report racing an uncommitted attribution of another Payment ends held, not failed',
+    () =>
       Effect.gen(function* racingFirstAttribution() {
         const { first, refundCase, second } = yield* twoBankTransferPayments();
         const { database } = refundCase.native;
@@ -353,11 +378,9 @@ it.live(
         expect(reused.reconciliationCaseId).toBeDefined();
         expect(yield* collectOutcomeOf(refundCase, second)).toBe('PENDING');
       }),
-    ),
-);
+  );
 
-it.live('#1152 attachment waits for a pending authority revocation and refuses after it commits', () =>
-  native(
+  suite.effect('#1152 attachment waits for a pending authority revocation and refuses after it commits', () =>
     Effect.gen(function* revokeBeforeAttachment() {
       const { first, refundCase } = yield* twoBankTransferPayments();
       const { database } = refundCase.native;
@@ -433,49 +456,11 @@ it.live('#1152 attachment waits for a pending authority revocation and refuses a
       expect({ refusal, waited }).toEqual({ refusal: 'payment_reconciliation_evidence_not_qualified', waited: true });
       expect(yield* collectOutcomeOf(refundCase, first)).toBe('CONFLICT');
     }),
-  ),
-);
+  );
 
-/** The economic-effect attribution lookups Core persisted in the scenario's Tenant, with their Action. */
-const attributionLookupsOf = (refundCase: RefundCase) =>
-  refundCase.native.coreAdmin
-    .select({
-      accessKind: dataAccessEvents.accessKind,
-      actionKey: actionInvocations.actionKey,
-      queryHash: dataAccessEvents.queryHash,
-      resultCount: dataAccessEvents.resultCount,
-      targetResourceId: dataAccessEvents.targetResourceId,
-      targetResourceType: dataAccessEvents.targetResourceType,
-    })
-    .from(dataAccessEvents)
-    .innerJoin(
-      actionInvocations,
-      and(
-        eq(actionInvocations.tenantId, dataAccessEvents.tenantId),
-        eq(actionInvocations.actionInvocationId, dataAccessEvents.actionInvocationId),
-      ),
-    )
-    .where(
-      and(
-        eq(dataAccessEvents.tenantId, refundCase.scope.tenantId),
-        like(dataAccessEvents.queryHash, 'payment.core.economic-effect-attribution%'),
-      ),
-    )
-    .orderBy(asc(dataAccessEvents.occurredAt));
-
-const attributionLookup = (actionKey: string, paymentId: string) => ({
-  accessKind: 'read',
-  actionKey,
-  queryHash: `payment.core.economic-effect-attribution:${paymentId}`,
-  resultCount: 1,
-  targetResourceId: paymentId,
-  targetResourceType: 'payment.core.payment',
-});
-
-it.live(
-  '#1151 one bank transaction confirms one Payment: every decision on the attribution persists its Data Access Event',
-  () =>
-    native(
+  suite.effect(
+    '#1151 one bank transaction confirms one Payment: every decision on the attribution persists its Data Access Event',
+    () =>
       Effect.gen(function* attributionDataAccessEvidence() {
         const { first, refundCase, second } = yield* twoBankTransferPayments();
         yield* transitionOperation(refundCase.native.database, refundCase.scope, {
@@ -503,5 +488,5 @@ it.live(
           attributionLookup('payment.core.accept-payment-observation', second.paymentId),
         ]);
       }),
-    ),
-);
+  );
+});

@@ -1,7 +1,7 @@
 // @rstest-environment happy-dom
 import { acted, settle, waitUntil } from '@app/admin-ui/testing/module-ui';
 import { cleanup, renderHook } from '@testing-library/react';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, expect, it as test } from 'effect-rstest';
 import type { ReactNode } from 'react';
 
@@ -66,6 +66,7 @@ test.live('a new composition revision clears old results and an old response can
         ),
     });
     yield* Effect.gen(function* revisionScope() {
+      yield* Layer.build(bff.browser);
       const firstRevision = 'a'.repeat(64);
       const secondRevision = 'b'.repeat(64);
       const { rerender, result } = renderSuggestions({ language: 'en', revision: firstRevision });
@@ -94,13 +95,14 @@ test.live('a new composition revision clears old results and an old response can
       yield* networkIdle;
       yield* settle;
       expect(result.current.state.status).toBe('idle');
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
   }),
 );
 
 test.live('a language change clears results that belonged to the old language', () => {
   const bff = makeShellBff({ suggestions: () => Effect.succeed(response) });
   return Effect.gen(function* languageChangeClearsResults() {
+    yield* Layer.build(bff.browser);
     const { rerender, result } = renderSuggestions({ language: 'en', revision: 'c'.repeat(64) });
 
     yield* acted(() => {
@@ -115,5 +117,5 @@ test.live('a language change clears results that belonged to the old language', 
 
     rerender({ language: 'cs', revision: 'c'.repeat(64) });
     expect(result.current.state.status).toBe('idle');
-  }).pipe(Effect.provide(bff.browser));
+  });
 });

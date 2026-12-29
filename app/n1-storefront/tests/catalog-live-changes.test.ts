@@ -165,6 +165,7 @@ describe("catalogue freshness", () => {
           return counts.revisionReads - before;
         });
       return Effect.gen(function* streamLifetime() {
+        yield* Layer.build(shell.layer);
         yield* virtualTime;
         yield* Effect.addFinalizer(() => Effect.sync(shell.drop));
         // No stream: the owner is polled, and a save shows on a visit 1.5 s after it.
@@ -206,7 +207,7 @@ describe("catalogue freshness", () => {
         yield* pass(31_000);
         expect(counts.streamsOpened).toBe(2);
         expect(yield* revisionReadsIn(25_000)).toBeLessThanOrEqual(2);
-      }).pipe(Effect.scoped, Effect.provide(shell.layer));
+      }).pipe(Effect.scoped);
     },
     60_000,
   );

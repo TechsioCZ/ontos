@@ -135,316 +135,160 @@ const previousDecision = (kind: typeof request.requestedUse = 'INFORMATIONAL') =
     representedInBundle: false,
     subject,
     useBoundary: { ...base.useBoundary, kind },
-  }).pipe(
-    Effect.provide(
-      availabilityConsumerCurrentnessLive.pipe(Layer.provide(Layer.succeed(AvailabilityConsumerOwner, owner))),
-    ),
-    Effect.map((result) => result.currentDecision),
-  );
+  }).pipe(Effect.map((result) => result.currentDecision));
 const run = (value = request, resolvedOwner = owner, executionScope = scope) =>
-  availabilityConsumerContractService(value, executionScope).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        Layer.succeed(AvailabilityConsumerOwner, resolvedOwner),
-        availabilityConsumerCurrentnessLive.pipe(
-          Layer.provide(Layer.succeed(AvailabilityConsumerOwner, resolvedOwner)),
-        ),
+  Effect.gen(function* resolveConsumer() {
+    const ports = yield* Layer.build(
+      availabilityConsumerCurrentnessLive.pipe(
+        Layer.provideMerge(Layer.succeed(AvailabilityConsumerOwner, resolvedOwner)),
       ),
-    ),
-  );
+    );
+    return yield* availabilityConsumerContractService(value, executionScope).pipe(Effect.provideContext(ports));
+  });
 
-describe('Availability public consumer handoff', () => {
-  it.effect('round-trips exact provider-neutral result and strips private Inventory and guest authority', () =>
-    Effect.gen(function* roundTrip() {
-      const response = yield* run();
-      const encoded = yield* Schema.encodeEffect(AvailabilityConsumerResponseSchema)(response);
-      expect(yield* Schema.decodeEffect(AvailabilityConsumerResponseSchema)(encoded)).toEqual(response);
-      expect(response.currentDecision.outcome).toBe('AVAILABLE');
-      expect(response.currentDecision.quantity).toEqual(request.quantity);
-      expect(response.currentDecision.purchasingContext.scope.legalEntityId).toBe(seller);
-      expect(response.currentDecision.authority).toBe('CURRENT_EXACT_USE');
-      expect(response.currentDecision.reservationProof).toBe('NOT_PROVIDED');
-      const serialized = JSON.stringify(encoded);
-      for (const privateField of [
-        'stockInput',
-        'sourceEvidence',
-        'backendId',
-        'positionRef',
-        'guestSessionRef',
-        'subjectAuthority',
-      ]) {
-        expect(serialized).not.toContain(privateField);
-      }
-    }),
-  );
-  for (const amount of ['0', '-1', '01', '1e2', '0.00']) {
-    it.effect(`rejects invalid exact quantity ${amount} at public codec`, () =>
-      Effect.gen(function* invalidQuantity() {
-        const decoded = yield* Schema.decodeUnknownEffect(AvailabilityConsumerRequestSchema)({
-          ...request,
-          quantity: { ...request.quantity, amount },
-        }).pipe(Effect.result);
-        expect(Result.isFailure(decoded)).toBe(true);
+it.layer(availabilityConsumerCurrentnessLive.pipe(Layer.provide(Layer.succeed(AvailabilityConsumerOwner, owner))))(
+  'Availability public consumer handoff',
+  (suite) => {
+    suite.effect('round-trips exact provider-neutral result and strips private Inventory and guest authority', () =>
+      Effect.gen(function* roundTrip() {
+        const response = yield* run();
+        const encoded = yield* Schema.encodeEffect(AvailabilityConsumerResponseSchema)(response);
+        expect(yield* Schema.decodeEffect(AvailabilityConsumerResponseSchema)(encoded)).toEqual(response);
+        expect(response.currentDecision.outcome).toBe('AVAILABLE');
+        expect(response.currentDecision.quantity).toEqual(request.quantity);
+        expect(response.currentDecision.purchasingContext.scope.legalEntityId).toBe(seller);
+        expect(response.currentDecision.authority).toBe('CURRENT_EXACT_USE');
+        expect(response.currentDecision.reservationProof).toBe('NOT_PROVIDED');
+        const serialized = JSON.stringify(encoded);
+        for (const privateField of [
+          'stockInput',
+          'sourceEvidence',
+          'backendId',
+          'positionRef',
+          'guestSessionRef',
+          'subjectAuthority',
+        ]) {
+          expect(serialized).not.toContain(privateField);
+        }
       }),
     );
-  }
-  it.effect('Storefront informational result cannot become Checkout authority', () =>
-    Effect.gen(function* informational() {
-      const response = yield* run({ ...request, requestedUse: 'INFORMATIONAL' });
-      expect(response.currentDecision.outcome).toBe('AVAILABLE');
-      expect(response.currentDecision.authority).toBe('INFORMATIONAL_ONLY');
-      expect(response.currentDecision.useBoundary.kind).toBe('INFORMATIONAL');
-    }),
-  );
-  it.effect('required business evidence outage is uncertainty while unresolved trust stays a typed failure', () =>
-    Effect.gen(function* outage() {
-      const uncertain = yield* run(request, {
-        ...owner,
-        readCurrent: () => Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
-      });
-      expect(uncertain.currentDecision.outcome).toBe('INDETERMINATE');
-      expect(uncertain.currentDecision.authority).toBe('UNPROVEN');
-      const denied = yield* availabilityConsumerContractService(request, scope).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            AvailabilityConsumerOwnerUnavailableLive,
-            availabilityConsumerCurrentnessLive.pipe(Layer.provide(AvailabilityConsumerOwnerUnavailableLive)),
-          ),
-        ),
-        Effect.result,
+    for (const amount of ['0', '-1', '01', '1e2', '0.00']) {
+      suite.effect(`rejects invalid exact quantity ${amount} at public codec`, () =>
+        Effect.gen(function* invalidQuantity() {
+          const decoded = yield* Schema.decodeUnknownEffect(AvailabilityConsumerRequestSchema)({
+            ...request,
+            quantity: { ...request.quantity, amount },
+          }).pipe(Effect.result);
+          expect(Result.isFailure(decoded)).toBe(true);
+        }),
       );
-      expect(Result.isFailure(denied)).toBe(true);
-      if (Result.isFailure(denied)) {
-        expect(Schema.is(ReadHandlerUnavailable)(denied.failure)).toBe(true);
-      }
-    }),
-  );
-  it.effect('rejects cross-context scope and substituted quantity before reading evidence', () =>
-    Effect.gen(function* scopeMismatch() {
-      let reads = 0;
-      const readCurrent = () => {
-        reads += 1;
-        return Effect.succeed(input);
-      };
-      for (const invalidSubject of [
-        { ...subject, quantity: { ...subject.quantity, amount: '5' } },
-        {
-          ...subject,
-          purchasingContext: {
-            contextVerification: {
-              ...subject.purchasingContext.contextVerification,
-              evidence: {
-                ...subject.purchasingContext.contextVerification.evidence,
-                verifiedScope: {
-                  ...subject.purchasingContext.contextVerification.evidence.verifiedScope,
-                  legalEntityId: 'different-seller',
+    }
+    suite.effect('Storefront informational result cannot become Checkout authority', () =>
+      Effect.gen(function* informational() {
+        const response = yield* run({ ...request, requestedUse: 'INFORMATIONAL' });
+        expect(response.currentDecision.outcome).toBe('AVAILABLE');
+        expect(response.currentDecision.authority).toBe('INFORMATIONAL_ONLY');
+        expect(response.currentDecision.useBoundary.kind).toBe('INFORMATIONAL');
+      }),
+    );
+    suite.effect('required business evidence outage is uncertainty while unresolved trust stays a typed failure', () =>
+      Effect.gen(function* outage() {
+        const uncertain = yield* run(request, {
+          ...owner,
+          readCurrent: () => Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
+        });
+        expect(uncertain.currentDecision.outcome).toBe('INDETERMINATE');
+        expect(uncertain.currentDecision.authority).toBe('UNPROVEN');
+        const unavailable = yield* Layer.build(
+          availabilityConsumerCurrentnessLive.pipe(Layer.provideMerge(AvailabilityConsumerOwnerUnavailableLive)),
+        );
+        const denied = yield* availabilityConsumerContractService(request, scope).pipe(
+          Effect.provideContext(unavailable),
+          Effect.result,
+        );
+        expect(Result.isFailure(denied)).toBe(true);
+        if (Result.isFailure(denied)) {
+          expect(Schema.is(ReadHandlerUnavailable)(denied.failure)).toBe(true);
+        }
+      }),
+    );
+    suite.effect('rejects cross-context scope and substituted quantity before reading evidence', () =>
+      Effect.gen(function* scopeMismatch() {
+        let reads = 0;
+        const readCurrent = () => {
+          reads += 1;
+          return Effect.succeed(input);
+        };
+        for (const invalidSubject of [
+          { ...subject, quantity: { ...subject.quantity, amount: '5' } },
+          {
+            ...subject,
+            purchasingContext: {
+              contextVerification: {
+                ...subject.purchasingContext.contextVerification,
+                evidence: {
+                  ...subject.purchasingContext.contextVerification.evidence,
+                  verifiedScope: {
+                    ...subject.purchasingContext.contextVerification.evidence.verifiedScope,
+                    legalEntityId: 'different-seller',
+                  },
                 },
               },
             },
           },
-        },
-      ]) {
-        const result = yield* run(request, {
-          ...owner,
-          readCurrent,
-          resolve: () =>
-            Effect.succeed({
-              evaluatedAt: base.useBoundary.requiredAt,
-              representedInBundle: false,
-              subject: invalidSubject,
-              useBoundary: { ...base.useBoundary, kind: 'CHECKOUT_SUBMISSION' },
-            }),
-        }).pipe(Effect.result);
-        expect(Result.isFailure(result)).toBe(true);
-      }
-      expect(reads).toBe(0);
-    }),
-  );
-  it.effect('requires the resolved context to include the governed storefront', () =>
-    Effect.gen(function* storefrontMismatch() {
-      const failure = yield* run(request, owner, {
-        ...scope,
-        ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({ ...scope, trustedStorefrontId: 'storefront-a' }),
-      }).pipe(Effect.flip);
-      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
-    }),
-  );
-  it.effect(
-    'rejects Search and historical Order identifiers substituted for the verified context before evidence reads',
-    () =>
-      Effect.gen(function* projectionNonAuthority() {
-        let reads = 0;
-        const fresh = {
-          ...owner,
-          readCurrent: () => {
-            reads += 1;
-            return Effect.succeed(input);
-          },
-        };
-        for (const contextResolutionRef of ['search-hit', 'search-omission', 'repeat-order:accepted-history']) {
-          const result = yield* run({ ...request, contextResolutionRef }, fresh).pipe(Effect.flip);
-          expect(result).toBeInstanceOf(ReadHandlerUnavailable);
+        ]) {
+          const result = yield* run(request, {
+            ...owner,
+            readCurrent,
+            resolve: () =>
+              Effect.succeed({
+                evaluatedAt: base.useBoundary.requiredAt,
+                representedInBundle: false,
+                subject: invalidSubject,
+                useBoundary: { ...base.useBoundary, kind: 'CHECKOUT_SUBMISSION' },
+              }),
+          }).pipe(Effect.result);
+          expect(Result.isFailure(result)).toBe(true);
         }
         expect(reads).toBe(0);
       }),
-  );
-  it.effect('changed included evidence requires Bundle replacement without patching original history', () =>
-    Effect.gen(function* replacement() {
-      const ownerLayer = Layer.succeed(AvailabilityConsumerOwner, owner);
-      const previous = (yield* availabilityCurrentnessService({
-        evaluatedAt: base.useBoundary.requiredAt,
-        representedInBundle: false,
-        subject,
-        useBoundary: { ...base.useBoundary, kind: 'INFORMATIONAL' },
-      }).pipe(Effect.provide(availabilityConsumerCurrentnessLive.pipe(Layer.provide(ownerLayer))))).currentDecision;
-      let verifications = 0;
-      const changedOwner = {
-        ...owner,
-        resolve: (value: typeof request) =>
-          owner.resolve(value, scope).pipe(Effect.map((resolved) => ({ ...resolved, previous }))),
-        verify: (value: Parameters<typeof owner.verify>[0]) => {
-          verifications += 1;
-          return verifications === 1
-            ? Effect.succeed({ _tag: 'INVALID' as const, reason: 'MATERIAL_CHANGED' })
-            : owner.verify(value).pipe(Effect.map((proof) => revisionTwo(proof)));
-        },
-      };
-      const result = yield* run(
-        { ...request, previousResultRef: 'attempt-A:R1', representedInBundle: true },
-        changedOwner,
-      );
-      expect(result.bundleDisposition).toBe('REPLACEMENT_REQUIRED');
-      expect(result.originalDecision?.materialEvidence[0]?.sourceRevisionRefs).toEqual(['R1']);
-      expect(result.currentDecision.materialEvidence[0]?.sourceRevisionRefs).toEqual(['R2']);
-      expect(result.originalDecision?.authority).toBe('HISTORICAL_ONLY');
-      expect(result.currentDecision.reservationProof).toBe('NOT_PROVIDED');
-    }),
-  );
-  it.effect('fresh same-context verification reaches current owner authority without rewriting history', () =>
-    Effect.gen(function* freshContext() {
-      const previous = yield* previousDecision();
-      const later = '2026-10-05T12:05:00.000Z';
-      const context = subject.purchasingContext.contextVerification;
-      const freshSubject = {
-        ...subject,
-        purchasingContext: {
-          contextVerification: {
-            ...context,
-            evidence: {
-              ...context.evidence,
-              currentness: { ...context.evidence.currentness, evaluatedAt: later, observedAt: later },
-              verificationRef: 'fresh-verification',
+    );
+    suite.effect('requires the resolved context to include the governed storefront', () =>
+      Effect.gen(function* storefrontMismatch() {
+        const failure = yield* run(request, owner, {
+          ...scope,
+          ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+            ...scope,
+            trustedStorefrontId: 'storefront-a',
+          })),
+        }).pipe(Effect.flip);
+        expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
+      }),
+    );
+    suite.effect(
+      'rejects Search and historical Order identifiers substituted for the verified context before evidence reads',
+      () =>
+        Effect.gen(function* projectionNonAuthority() {
+          let reads = 0;
+          const fresh = {
+            ...owner,
+            readCurrent: () => {
+              reads += 1;
+              return Effect.succeed(input);
             },
-            request: { ...context.request, operationTime: later },
-          },
-        },
-      };
-      let verifications = 0;
-      const freshOwner = {
-        ...owner,
-        resolve: (value: typeof request) =>
-          owner.resolve(value, scope).pipe(
-            Effect.map((resolved) => ({
-              ...resolved,
-              evaluatedAt: later,
-              previous,
-              subject: freshSubject,
-              useBoundary: { ...resolved.useBoundary, requiredAt: later },
-            })),
-          ),
-        verify: (value: Parameters<typeof owner.verify>[0]) => {
-          verifications += 1;
-          return owner.verify(value);
-        },
-      };
-      const response = yield* run(
-        { ...request, previousResultRef: 'cart-prior', representedInBundle: true },
-        freshOwner,
-      );
-      expect(verifications).toBe(1);
-      expect(response.currentDecision.outcome).toBe('AVAILABLE');
-      expect(response.currentDecision.authority).toBe('CURRENT_EXACT_USE');
-      expect(response.originalDecision?.authority).toBe('HISTORICAL_ONLY');
-      expect(previous.decision.subject.purchasingContext.contextVerification.evidence.verificationRef).not.toBe(
-        'fresh-verification',
-      );
-      expect(response.bundleDisposition).toBe('REPLACEMENT_REQUIRED');
-    }),
-  );
-
-  it.effect('preserves independently selected authority failure in provider-neutral handoff', () =>
-    Effect.gen(function* publicAuthorityReason() {
-      const mismatched = Schema.decodeUnknownSync(Schema.toType(AvailabilityEvaluationInputSchema))({
-        ...input,
-        ownerQualification: {
-          ...input.ownerQualification,
-          selectedBackendAuthority: {
-            _tag: 'PROVEN' as const,
-            configuration: {
-              ...input.stockInput.selectedBackendConfiguration,
-              configurationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
-            },
-          },
-        },
-      });
-      const response = yield* run(request, { ...owner, readCurrent: () => Effect.succeed(mismatched) });
-      expect(response.currentDecision.outcome).toBe('INDETERMINATE');
-      expect(response.currentDecision.reasons).toContain('SELECTED_AUTHORITY_MISMATCH');
-      expect(response.currentDecision.reasons).not.toContain('POSITION_SCOPE_MISMATCH');
-      expect(JSON.stringify(response)).not.toContain('configurationId');
-    }),
-  );
-
-  it.effect('foreign-context history is rejected before any owner read or public disclosure', () =>
-    Effect.gen(function* crossContextHistory() {
-      const previous = yield* previousDecision();
-      const context = subject.purchasingContext.contextVerification;
-      const newSubject = {
-        ...subject,
-        purchasingContext: {
-          contextVerification: {
-            ...context,
-            evidence: {
-              ...context.evidence,
-              verifiedScope: { ...context.evidence.verifiedScope, channelId: 'wholesale' },
-            },
-            request: {
-              ...context.request,
-              purchasingContext: { ...context.request.purchasingContext, channelId: 'wholesale' },
-            },
-          },
-        },
-      };
-      const newInput = {
-        ...input,
-        ownerQualification: { ...input.ownerQualification, subject: newSubject },
-        policy: { ...input.policy, subject: newSubject },
-        subject: newSubject,
-      };
-      let reads = 0;
-      const changed = {
-        ...owner,
-        readCurrent: () => {
-          reads += 1;
-          return Effect.succeed(newInput);
-        },
-        resolve: (value: typeof request) =>
-          owner.resolve(value, scope).pipe(Effect.map((resolved) => ({ ...resolved, previous, subject: newSubject }))),
-      };
-      const response = yield* run({ ...request, previousResultRef: 'cart-old-channel' }, changed).pipe(Effect.result);
-      expect(reads).toBe(0);
-      expect(Result.isFailure(response)).toBe(true);
-      if (Result.isFailure(response)) {
-        expect(Schema.is(ReadHandlerUnavailable)(response.failure)).toBe(true);
-      }
-    }),
-  );
-  for (const kind of ['CHECKOUT_SUBMISSION', 'ORDER_COMMITMENT'] as const) {
-    it.effect(`retained ${kind} history cannot authorize a new request after material invalidation`, () =>
-      Effect.gen(function* invalidatedAuthority() {
-        const previous = yield* previousDecision(kind);
+          };
+          for (const contextResolutionRef of ['search-hit', 'search-omission', 'repeat-order:accepted-history']) {
+            const result = yield* run({ ...request, contextResolutionRef }, fresh).pipe(Effect.flip);
+            expect(result).toBeInstanceOf(ReadHandlerUnavailable);
+          }
+          expect(reads).toBe(0);
+        }),
+    );
+    suite.effect('changed included evidence requires Bundle replacement without patching original history', () =>
+      Effect.gen(function* replacement() {
+        const previous = yield* previousDecision();
         let verifications = 0;
-        const changed = {
+        const changedOwner = {
           ...owner,
           resolve: (value: typeof request) =>
             owner.resolve(value, scope).pipe(Effect.map((resolved) => ({ ...resolved, previous }))),
@@ -452,88 +296,247 @@ describe('Availability public consumer handoff', () => {
             verifications += 1;
             return verifications === 1
               ? Effect.succeed({ _tag: 'INVALID' as const, reason: 'MATERIAL_CHANGED' })
-              : owner.verify(value).pipe(Effect.map(revisionTwo));
+              : owner.verify(value).pipe(Effect.map((proof) => revisionTwo(proof)));
           },
         };
-        const response = yield* run({ ...request, representedInBundle: true, requestedUse: kind }, changed);
+        const result = yield* run(
+          { ...request, previousResultRef: 'attempt-A:R1', representedInBundle: true },
+          changedOwner,
+        );
+        expect(result.bundleDisposition).toBe('REPLACEMENT_REQUIRED');
+        expect(result.originalDecision?.materialEvidence[0]?.sourceRevisionRefs).toEqual(['R1']);
+        expect(result.currentDecision.materialEvidence[0]?.sourceRevisionRefs).toEqual(['R2']);
+        expect(result.originalDecision?.authority).toBe('HISTORICAL_ONLY');
+        expect(result.currentDecision.reservationProof).toBe('NOT_PROVIDED');
+      }),
+    );
+    suite.effect('fresh same-context verification reaches current owner authority without rewriting history', () =>
+      Effect.gen(function* freshContext() {
+        const previous = yield* previousDecision();
+        const later = '2026-10-05T12:05:00.000Z';
+        const context = subject.purchasingContext.contextVerification;
+        const freshSubject = {
+          ...subject,
+          purchasingContext: {
+            contextVerification: {
+              ...context,
+              evidence: {
+                ...context.evidence,
+                currentness: { ...context.evidence.currentness, evaluatedAt: later, observedAt: later },
+                verificationRef: 'fresh-verification',
+              },
+              request: { ...context.request, operationTime: later },
+            },
+          },
+        };
+        let verifications = 0;
+        const freshOwner = {
+          ...owner,
+          resolve: (value: typeof request) =>
+            owner.resolve(value, scope).pipe(
+              Effect.map((resolved) => ({
+                ...resolved,
+                evaluatedAt: later,
+                previous,
+                subject: freshSubject,
+                useBoundary: { ...resolved.useBoundary, requiredAt: later },
+              })),
+            ),
+          verify: (value: Parameters<typeof owner.verify>[0]) => {
+            verifications += 1;
+            return owner.verify(value);
+          },
+        };
+        const response = yield* run(
+          { ...request, previousResultRef: 'cart-prior', representedInBundle: true },
+          freshOwner,
+        );
+        expect(verifications).toBe(1);
+        expect(response.currentDecision.outcome).toBe('AVAILABLE');
         expect(response.currentDecision.authority).toBe('CURRENT_EXACT_USE');
         expect(response.originalDecision?.authority).toBe('HISTORICAL_ONLY');
-        expect(response.originalDecision?.outcome).toBe('AVAILABLE');
-        expect(response.originalDecision?.materialEvidence).toEqual(previous.materialEvidence);
-        expect(response.originalDecision?.useBoundary).toEqual(previous.decision.useBoundary);
+        expect(previous.decision.subject.purchasingContext.contextVerification.evidence.verificationRef).not.toBe(
+          'fresh-verification',
+        );
         expect(response.bundleDisposition).toBe('REPLACEMENT_REQUIRED');
       }),
     );
-    it.effect(`retained ${kind} history cannot authorize a new request when owner validity is unproven`, () =>
-      Effect.gen(function* unprovenAuthority() {
-        const previous = yield* previousDecision(kind);
-        const uncertain = {
-          ...owner,
-          resolve: (value: typeof request) =>
-            owner.resolve(value, scope).pipe(Effect.map((resolved) => ({ ...resolved, previous }))),
-          verify: () => Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
-        };
-        const response = yield* run({ ...request, requestedUse: kind }, uncertain);
+
+    suite.effect('preserves independently selected authority failure in provider-neutral handoff', () =>
+      Effect.gen(function* publicAuthorityReason() {
+        const mismatched = yield* Schema.decodeUnknownEffect(Schema.toType(AvailabilityEvaluationInputSchema))({
+          ...input,
+          ownerQualification: {
+            ...input.ownerQualification,
+            selectedBackendAuthority: {
+              _tag: 'PROVEN' as const,
+              configuration: {
+                ...input.stockInput.selectedBackendConfiguration,
+                configurationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+              },
+            },
+          },
+        });
+        const response = yield* run(request, { ...owner, readCurrent: () => Effect.succeed(mismatched) });
         expect(response.currentDecision.outcome).toBe('INDETERMINATE');
-        expect(response.currentDecision.authority).toBe('UNPROVEN');
-        expect(response.originalDecision?.authority).toBe('HISTORICAL_ONLY');
-        expect(response.originalDecision?.outcome).toBe('AVAILABLE');
-        expect(response.originalDecision?.materialEvidence).toEqual(previous.materialEvidence);
+        expect(response.currentDecision.reasons).toContain('SELECTED_AUTHORITY_MISMATCH');
+        expect(response.currentDecision.reasons).not.toContain('POSITION_SCOPE_MISMATCH');
+        expect(JSON.stringify(response)).not.toContain('configurationId');
       }),
     );
-  }
-  for (const [status, tag] of [
-    [400, 'CurrentAvailabilityInvalidProblem'],
-    [401, 'CurrentAvailabilityAuthenticationProblem'],
-    [403, 'CurrentAvailabilityForbiddenProblem'],
-    [409, 'CurrentAvailabilityPolicyConflictProblem'],
-    [422, 'CurrentAvailabilityPolicyProblem'],
-    [503, 'CurrentAvailabilityUnavailableProblem'],
-  ] as const) {
-    const fakeFetch: typeof fetch = () =>
-      Promise.resolve(
-        Response.json(
-          {
-            _tag: tag,
-            detail: 'Unavailable',
-            retryable: status === 503 ? true : undefined,
-            status,
-            title: 'Request failure',
-            type: 'about:blank',
-          },
-          { headers: { 'content-type': 'application/problem+json' }, status },
-        ),
-      );
 
-    it.effect(`generated Effect client retains declared ${status} failure`, () =>
-      Effect.gen(function* clientProblem() {
-        const result = yield* executeCurrentAvailabilityWithAuthorization(request, 'Bearer controlled', 'client-test', {
-          baseUrl: 'https://availability.example/availability-api',
-        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.result);
-        expect(Result.isFailure(result)).toBe(true);
-        if (Result.isFailure(result)) {
-          expect(Schema.is(Schema.TaggedStruct(tag, { status: Schema.Literal(status) }))(result.failure)).toBe(true);
+    suite.effect('foreign-context history is rejected before any owner read or public disclosure', () =>
+      Effect.gen(function* crossContextHistory() {
+        const previous = yield* previousDecision();
+        const context = subject.purchasingContext.contextVerification;
+        const newSubject = {
+          ...subject,
+          purchasingContext: {
+            contextVerification: {
+              ...context,
+              evidence: {
+                ...context.evidence,
+                verifiedScope: { ...context.evidence.verifiedScope, channelId: 'wholesale' },
+              },
+              request: {
+                ...context.request,
+                purchasingContext: { ...context.request.purchasingContext, channelId: 'wholesale' },
+              },
+            },
+          },
+        };
+        const newInput = {
+          ...input,
+          ownerQualification: { ...input.ownerQualification, subject: newSubject },
+          policy: { ...input.policy, subject: newSubject },
+          subject: newSubject,
+        };
+        let reads = 0;
+        const changed = {
+          ...owner,
+          readCurrent: () => {
+            reads += 1;
+            return Effect.succeed(newInput);
+          },
+          resolve: (value: typeof request) =>
+            owner
+              .resolve(value, scope)
+              .pipe(Effect.map((resolved) => ({ ...resolved, previous, subject: newSubject }))),
+        };
+        const response = yield* run({ ...request, previousResultRef: 'cart-old-channel' }, changed).pipe(Effect.result);
+        expect(reads).toBe(0);
+        expect(Result.isFailure(response)).toBe(true);
+        if (Result.isFailure(response)) {
+          expect(Schema.is(ReadHandlerUnavailable)(response.failure)).toBe(true);
         }
       }),
     );
-  }
-  it.effect('generated client preserves decoding and transport failures as typed failures', () =>
-    Effect.gen(function* transport() {
-      for (const fakeFetch of [
-        (() =>
-          Promise.resolve(
-            new Response('{}', { headers: { 'content-type': 'application/json' } }),
-          )) satisfies typeof fetch,
-        (() => Promise.reject(new TypeError('Controlled network failure'))) satisfies typeof fetch,
-      ]) {
-        const result = yield* executeCurrentAvailabilityWithAuthorization(request, 'Bearer controlled', 'client-test', {
-          baseUrl: 'https://availability.example/availability-api',
-        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.result);
-        expect(Result.isFailure(result)).toBe(true);
-      }
-    }),
-  );
-});
+    for (const kind of ['CHECKOUT_SUBMISSION', 'ORDER_COMMITMENT'] as const) {
+      suite.effect(`retained ${kind} history cannot authorize a new request after material invalidation`, () =>
+        Effect.gen(function* invalidatedAuthority() {
+          const previous = yield* previousDecision(kind);
+          let verifications = 0;
+          const changed = {
+            ...owner,
+            resolve: (value: typeof request) =>
+              owner.resolve(value, scope).pipe(Effect.map((resolved) => ({ ...resolved, previous }))),
+            verify: (value: Parameters<typeof owner.verify>[0]) => {
+              verifications += 1;
+              return verifications === 1
+                ? Effect.succeed({ _tag: 'INVALID' as const, reason: 'MATERIAL_CHANGED' })
+                : owner.verify(value).pipe(Effect.map(revisionTwo));
+            },
+          };
+          const response = yield* run({ ...request, representedInBundle: true, requestedUse: kind }, changed);
+          expect(response.currentDecision.authority).toBe('CURRENT_EXACT_USE');
+          expect(response.originalDecision?.authority).toBe('HISTORICAL_ONLY');
+          expect(response.originalDecision?.outcome).toBe('AVAILABLE');
+          expect(response.originalDecision?.materialEvidence).toEqual(previous.materialEvidence);
+          expect(response.originalDecision?.useBoundary).toEqual(previous.decision.useBoundary);
+          expect(response.bundleDisposition).toBe('REPLACEMENT_REQUIRED');
+        }),
+      );
+      suite.effect(`retained ${kind} history cannot authorize a new request when owner validity is unproven`, () =>
+        Effect.gen(function* unprovenAuthority() {
+          const previous = yield* previousDecision(kind);
+          const uncertain = {
+            ...owner,
+            resolve: (value: typeof request) =>
+              owner.resolve(value, scope).pipe(Effect.map((resolved) => ({ ...resolved, previous }))),
+            verify: () => Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
+          };
+          const response = yield* run({ ...request, requestedUse: kind }, uncertain);
+          expect(response.currentDecision.outcome).toBe('INDETERMINATE');
+          expect(response.currentDecision.authority).toBe('UNPROVEN');
+          expect(response.originalDecision?.authority).toBe('HISTORICAL_ONLY');
+          expect(response.originalDecision?.outcome).toBe('AVAILABLE');
+          expect(response.originalDecision?.materialEvidence).toEqual(previous.materialEvidence);
+        }),
+      );
+    }
+    for (const [status, tag] of [
+      [400, 'CurrentAvailabilityInvalidProblem'],
+      [401, 'CurrentAvailabilityAuthenticationProblem'],
+      [403, 'CurrentAvailabilityForbiddenProblem'],
+      [409, 'CurrentAvailabilityPolicyConflictProblem'],
+      [422, 'CurrentAvailabilityPolicyProblem'],
+      [503, 'CurrentAvailabilityUnavailableProblem'],
+    ] as const) {
+      const fakeFetch: typeof fetch = () =>
+        Promise.resolve(
+          Response.json(
+            {
+              _tag: tag,
+              detail: 'Unavailable',
+              retryable: status === 503 ? true : undefined,
+              status,
+              title: 'Request failure',
+              type: 'about:blank',
+            },
+            { headers: { 'content-type': 'application/problem+json' }, status },
+          ),
+        );
+
+      suite.effect(`generated Effect client retains declared ${status} failure`, () =>
+        Effect.gen(function* clientProblem() {
+          const result = yield* executeCurrentAvailabilityWithAuthorization(
+            request,
+            'Bearer controlled',
+            'client-test',
+            {
+              baseUrl: 'https://availability.example/availability-api',
+            },
+          ).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.result);
+          expect(Result.isFailure(result)).toBe(true);
+          if (Result.isFailure(result)) {
+            expect(Schema.is(Schema.TaggedStruct(tag, { status: Schema.Literal(status) }))(result.failure)).toBe(true);
+          }
+        }),
+      );
+    }
+    suite.effect('generated client preserves decoding and transport failures as typed failures', () =>
+      Effect.gen(function* transport() {
+        for (const fakeFetch of [
+          (() =>
+            Promise.resolve(
+              new Response('{}', { headers: { 'content-type': 'application/json' } }),
+            )) satisfies typeof fetch,
+          (() => Promise.reject(new TypeError('Controlled network failure'))) satisfies typeof fetch,
+        ]) {
+          const result = yield* executeCurrentAvailabilityWithAuthorization(
+            request,
+            'Bearer controlled',
+            'client-test',
+            {
+              baseUrl: 'https://availability.example/availability-api',
+            },
+          ).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.result);
+          expect(Result.isFailure(result)).toBe(true);
+        }
+      }),
+    );
+  },
+);
 
 describe('Availability governed server seam', () => {
   for (const failure of [

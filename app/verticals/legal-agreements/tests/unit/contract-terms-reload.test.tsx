@@ -233,6 +233,7 @@ afterEach(unmountAll);
 describe('contract terms panel across a background reload', () => {
   it.live('keeps typed input, its status and the leave question; Save sends it against the old revision', () =>
     Effect.gen(function* typedSurvives() {
+      yield* Layer.build(network);
       yield* openTerms(firstId);
       yield* type(owner, 'typed-person');
       expect(button(labels.save).disabled).toBe(false);
@@ -268,11 +269,12 @@ describe('contract terms panel across a background reload', () => {
         command: { _tag: 'SetContractTerms', responsiblePerson: 'typed-person' },
         expectedRevision: 7,
       });
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('another contract never shows the draft typed for this one', () =>
     Effect.gen(function* otherContract() {
+      yield* Layer.build(network);
       const { rerender } = yield* openTerms(firstId);
       yield* type(owner, 'typed-person');
       yield* rerender(<RecordsPage {...propsFor(secondId)} />);
@@ -283,6 +285,6 @@ describe('contract terms panel across a background reload', () => {
       yield* waitUntil(() => Option.isSome(maybeField(owner)));
       yield* quietExceptCounterparties();
       expect(value(owner)).toBe('second-person');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

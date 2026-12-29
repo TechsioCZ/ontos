@@ -176,7 +176,9 @@ it.effect('the recorded outcome binds the created account to the claim PostgreSQ
 it.effect('a provider answer about another Attempt or another revision is never recorded', () =>
   Effect.gen(function* foreignProviderAnswerIsRefused() {
     const claim = yield* claimFor();
-    const otherAttemptId = Schema.decodeSync(EnrollmentAttemptIdSchema)('22000000-0000-4000-8000-000000000002');
+    const otherAttemptId = yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(
+      '22000000-0000-4000-8000-000000000002',
+    );
 
     const named = yield* Effect.flip(
       commercePortalAuthEnrollmentAccountCreationOutcome(
@@ -240,7 +242,7 @@ it.effect('replays only the exact creator, seller and provider claim from the li
     });
     const current = {
       ...saved,
-      accountSubject: Schema.decodeSync(CommercePortalAccountSubjectSchema)({
+      accountSubject: yield* Schema.decodeEffect(CommercePortalAccountSubjectSchema)({
         authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
         providerSubjectId: PROVIDER_SUBJECT_ID,
         subjectType: 'user',
@@ -263,11 +265,16 @@ it.effect('replays only the exact creator, seller and provider claim from the li
         invocationId,
       );
     expect(yield* replay({}, {})).toStrictEqual(current);
-    const otherSeller = Schema.decodeSync(EnrollmentLegalEntityIdSchema)('88000000-0000-4000-8000-000000000002');
+    const otherSeller = yield* Schema.decodeEffect(EnrollmentLegalEntityIdSchema)(
+      '88000000-0000-4000-8000-000000000002',
+    );
     for (const mismatch of [
       replay({ createdByPrincipalId: otherPrincipalId }, {}),
       replay({ targetLegalEntityId: otherSeller }, {}),
-      replay({ tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)('11000000-0000-4000-8000-000000000002') }, {}),
+      replay(
+        { tenantId: yield* Schema.decodeEffect(EnrollmentTenantIdSchema)('11000000-0000-4000-8000-000000000002') },
+        {},
+      ),
       replay({ originatorActionInvocationId: claim.ownerInvocationId }, {}),
       replay({ intentDigest: 'a'.repeat(64) }, {}),
       replay({}, { actorPrincipalId: otherPrincipalId }),
@@ -278,7 +285,7 @@ it.effect('replays only the exact creator, seller and provider claim from the li
       expect((yield* Effect.flip(mismatch)).code).toBe('attempt_not_found');
     }
     const rejected = {
-      failureCode: Schema.decodeSync(EnrollmentKeySchema)('provider_account_rejected'),
+      failureCode: yield* Schema.decodeEffect(EnrollmentKeySchema)('provider_account_rejected'),
       status: 'FAILED' as const,
     };
     expect((yield* Effect.flip(replay({}, rejected))).code).toBe('enrollment_rejected');
@@ -387,7 +394,7 @@ it.effect(
     Effect.gen(function* restartSellerAuthority() {
       const seller = startInput.sellingLegalEntityId;
       const source = attempt({
-        accountSubject: Schema.decodeSync(CommercePortalAccountSubjectSchema)({
+        accountSubject: yield* Schema.decodeEffect(CommercePortalAccountSubjectSchema)({
           authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
           providerSubjectId: PROVIDER_SUBJECT_ID,
           subjectType: 'user',

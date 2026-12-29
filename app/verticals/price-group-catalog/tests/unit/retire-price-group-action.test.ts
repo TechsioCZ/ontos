@@ -115,7 +115,7 @@ it.effect('persists a scheduled terminal transition and records separate trusted
       },
     ]);
     expect(observedInputs[0]?.effectiveAt.getTime()).toBeGreaterThan(new Date(trustedOperationAt).getTime());
-    expect(Schema.decodeUnknownSync(PriceGroupRetirementAcceptanceSchema)(result)).toEqual(result);
+    expect(yield* Schema.decodeUnknownEffect(PriceGroupRetirementAcceptanceSchema)(result)).toEqual(result);
     expect(result).toMatchObject({
       acceptedCatalogRevision: 11,
       currentDefinitionRevisionId: definitionRevisionId,
@@ -162,7 +162,7 @@ it.effect('persists a scheduled terminal transition and records separate trusted
       },
     ]);
     expect(
-      Schema.decodeUnknownSync(RetirePriceGroupPricingPriceGroupRetirementAcceptedOutboxPayloadSchema)(result),
+      yield* Schema.decodeUnknownEffect(RetirePriceGroupPricingPriceGroupRetirementAcceptedOutboxPayloadSchema)(result),
     ).toEqual(result);
   }),
 );

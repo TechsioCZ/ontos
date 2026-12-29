@@ -290,7 +290,7 @@ it.effect('binds exact owner Cart material including quantity, configuration, re
 );
 
 it.effect('compares independent owner money before any expected claim can become facts', () =>
-  Effect.sync(() => {
+  Effect.gen(function* compareOwnerMoney() {
     expect(basisCurrentnessMatchesClaim(resolved, claim, scope, proposal)).toBe(true);
     expect(
       basisCurrentnessMatchesClaim(
@@ -299,7 +299,7 @@ it.effect('compares independent owner money before any expected claim can become
           ...claim,
           claimedPurchaseValue: {
             ...claim.claimedPurchaseValue,
-            monetaryAmount: Schema.decodeUnknownSync(
+            monetaryAmount: yield* Schema.decodeUnknownEffect(
               PurchaseProposalRevisionSchema.fields.purchaseValue.fields.monetaryAmount,
             )(money('119')),
           },
@@ -358,7 +358,7 @@ it.effect('refuses unknown or foreign source and revision even when money is ide
 );
 
 it.effect('refuses wrong actual scope, actor, Counterparty or full proposal identity', () =>
-  Effect.sync(() => {
+  Effect.gen(function* refuseForeignProposal() {
     for (const actual of [
       { ...scope, tenantId: id },
       { ...scope, legalEntityId: id },
@@ -367,7 +367,7 @@ it.effect('refuses wrong actual scope, actor, Counterparty or full proposal iden
     ]) {
       expect(basisCurrentnessMatchesClaim(resolved, claim, actual, proposal)).toBe(false);
     }
-    const otherCounterparty = Schema.decodeUnknownSync(PurchaseLimitCounterpartyRefSchema)({
+    const otherCounterparty = yield* Schema.decodeUnknownEffect(PurchaseLimitCounterpartyRefSchema)({
       ...counterpartyRef,
       resourceId: 'other',
     });
@@ -381,7 +381,7 @@ it.effect('refuses wrong actual scope, actor, Counterparty or full proposal iden
           ...proposal.sourceCart,
           cartRef: {
             ...proposal.sourceCart.cartRef,
-            resourceId: Schema.decodeUnknownSync(
+            resourceId: yield* Schema.decodeUnknownEffect(
               PurchaseProposalRevisionSchema.fields.sourceCart.fields.cartRef.fields.resourceId,
             )('other-cart'),
           },
@@ -395,7 +395,7 @@ it.effect('refuses wrong actual scope, actor, Counterparty or full proposal iden
           ...proposal.identity,
           profileRef: {
             ...proposal.identity.profileRef,
-            resourceId: Schema.decodeUnknownSync(
+            resourceId: yield* Schema.decodeUnknownEffect(
               PurchaseProposalRevisionSchema.fields.identity.fields.profileRef.fields.resourceId,
             )('other-profile'),
           },

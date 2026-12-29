@@ -312,10 +312,10 @@ it.effect('retains bounded invalid GTIN candidates through admission and the sea
       '\u0000',
       '\uD800',
     ]) {
-      const admitted = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)({
+      const admitted = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)({
         idempotencyKey: 'bounded-gtin-candidate',
         priceGroupFacts: [],
-        products: Schema.encodeSync(SymmyProductRowsSchema)(
+        products: yield* Schema.encodeEffect(SymmyProductRowsSchema)(
           rowsOf(
             product({}, [
               variant({
@@ -326,13 +326,13 @@ it.effect('retains bounded invalid GTIN candidates through admission and the sea
         ),
         routeKey: 'productsBatch',
       });
-      const roundtrip = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(
-        Schema.encodeSync(AdmitSymmyJobPayloadSchema)(admitted),
+      const roundtrip = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(
+        yield* Schema.encodeEffect(AdmitSymmyJobPayloadSchema)(admitted),
       );
       const rows = Option.getOrThrow(Option.fromUndefinedOr(roundtrip.products));
       for (const withoutLegalEntity of [false, true]) {
         const built = Option.getOrThrow(yield* build(rows, { template: enrolled, withoutLegalEntity }));
-        const plan = decodeTemplate(Schema.encodeSync(SymmyFixtureExecutionPlanSchema)(built));
+        const plan = decodeTemplate(yield* Schema.encodeEffect(SymmyFixtureExecutionPlanSchema)(built));
         const request = dependentOf(effectOf(plan, 'product-0-variant-0', 'variant-gtin'))?.request;
         const payload = Option.getOrThrow(
           Match.value(request).pipe(
@@ -424,10 +424,10 @@ it.effect('retains bounded invalid GTIN candidates through admission and the sea
       '\u0000',
       '\uD800',
     ]) {
-      const admitted = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)({
+      const admitted = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)({
         idempotencyKey: 'bounded-gtin-candidate',
         priceGroupFacts: [],
-        products: Schema.encodeSync(SymmyProductRowsSchema)(
+        products: yield* Schema.encodeEffect(SymmyProductRowsSchema)(
           rowsOf(
             product({}, [
               variant({
@@ -438,13 +438,13 @@ it.effect('retains bounded invalid GTIN candidates through admission and the sea
         ),
         routeKey: 'productsBatch',
       });
-      const roundtrip = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(
-        Schema.encodeSync(AdmitSymmyJobPayloadSchema)(admitted),
+      const roundtrip = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(
+        yield* Schema.encodeEffect(AdmitSymmyJobPayloadSchema)(admitted),
       );
       const rows = Option.getOrThrow(Option.fromUndefinedOr(roundtrip.products));
       for (const withoutLegalEntity of [false, true]) {
         const built = Option.getOrThrow(yield* build(rows, { template: enrolled, withoutLegalEntity }));
-        const plan = decodeTemplate(Schema.encodeSync(SymmyFixtureExecutionPlanSchema)(built));
+        const plan = decodeTemplate(yield* Schema.encodeEffect(SymmyFixtureExecutionPlanSchema)(built));
         const request = dependentOf(effectOf(plan, 'product-0-variant-0', 'variant-gtin'))?.request;
         const payload = Option.getOrThrow(
           Match.value(request).pipe(
@@ -720,8 +720,8 @@ describe('Symmy product plan from the public rows', () => {
         ]);
         // A term is no owner write: the same rows without terms plan exactly the same effects.
         const unstated = rowsOf(product({}, [variant(), variant(), variant()]), product({}, [variant()]));
-        const encode = Schema.encodeSync(SymmyFixtureExecutionPlanSchema);
-        expect(encode(plan)).toEqual(encode(Option.getOrThrow(yield* build(unstated))));
+        const encode = Schema.encodeEffect(SymmyFixtureExecutionPlanSchema);
+        expect(yield* encode(plan)).toEqual(yield* encode(Option.getOrThrow(yield* build(unstated))));
         expect(
           yield* symmyProductVariantSalesTerms({ digest, prices: Option.none(), rows: unstated, tenantId }),
         ).toEqual([]);
@@ -820,8 +820,8 @@ describe('Symmy product plan from the public rows', () => {
         const first = Option.getOrThrow(yield* build(rows));
         const second = Option.getOrThrow(yield* build(rows));
         const other = Option.getOrThrow(yield* build(rows, { idempotencyKey: 'product-key-2' }));
-        const encode = Schema.encodeSync(SymmyFixtureExecutionPlanSchema);
-        expect(encode(second)).toEqual(encode(first));
+        const encode = Schema.encodeEffect(SymmyFixtureExecutionPlanSchema);
+        expect(yield* encode(second)).toEqual(yield* encode(first));
         expect(other.items.map(({ sourceOccurrenceId }) => sourceOccurrenceId)).not.toEqual(
           first.items.map(({ sourceOccurrenceId }) => sourceOccurrenceId),
         );
@@ -1286,13 +1286,13 @@ describe('Symmy product plan from the public rows', () => {
       const payload = Schema.decodeUnknownResult(AdmitSymmyJobPayloadSchema)({
         idempotencyKey: 'product-key-1',
         priceGroupFacts: [],
-        products: Schema.encodeSync(SymmyProductRowsSchema)(rows),
+        products: yield* Schema.encodeEffect(SymmyProductRowsSchema)(rows),
         routeKey: 'productsBatch',
       });
       expect(Result.isSuccess(payload)).toBe(true);
       const withoutFacts = Schema.decodeUnknownResult(AdmitSymmyJobPayloadSchema)({
         idempotencyKey: 'product-key-1',
-        products: Schema.encodeSync(SymmyProductRowsSchema)(rows),
+        products: yield* Schema.encodeEffect(SymmyProductRowsSchema)(rows),
         routeKey: 'productsBatch',
       });
       expect(Result.isFailure(withoutFacts)).toBe(true);

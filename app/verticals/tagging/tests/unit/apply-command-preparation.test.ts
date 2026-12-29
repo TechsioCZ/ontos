@@ -7,11 +7,11 @@ import { expect, it } from 'effect-rstest';
 import { TaggingCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 import { taggingRegistration } from '../../vertical.registration.ts';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 
 /** One scoped owner run; its saves write staff entries nowhere (this suite proves access, not search). */
 const scopedOwnerRun = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
-  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive));
+  Effect.scoped(effect).pipe(Effect.provideContext(unrecordedStaffContext));
 
 const principal = {
   authBindingId: '10000000-0000-4000-8000-000000000001',
@@ -45,7 +45,7 @@ for (const [index, command] of commands.entries()) {
         Effect.gen(function* refusesBeforeSql() {
           const harness = yield* makeActionTestHarness({ access, ownerRegistration: taggingRegistration });
           const request = {
-            payload: Schema.encodeSync(TaggingCommandPayloadSchema)(command),
+            payload: yield* Schema.encodeEffect(TaggingCommandPayloadSchema)(command),
             principal,
             transport: { correlationId: 'tagging-command', idempotencyKey: `tagging-${index}-${access}` },
           };

@@ -340,13 +340,13 @@ describe('Commerce Search public contracts', () => {
       };
       const scope = trustVerifiedGatewayPrincipalContext(
         {
-          ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+          ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
             authBindingId: row.actionInvocationId,
             authContextRef: 'search-history-test',
             authMethod: 'session',
             principalId: row.principalId,
             tenantId,
-          }),
+          })),
           correlationId: 'search-history-test',
         },
         'a'.repeat(64),

@@ -390,7 +390,7 @@ it.effect('pins company processing intent and requires its current governed capa
       resourceType: 'party.registry.counterparty',
       tenantId,
     };
-    const original = Schema.decodeUnknownSync(CounterpartyPriceGroupAssignmentOriginalCommandSchema)({
+    const original = yield* Schema.decodeUnknownEffect(CounterpartyPriceGroupAssignmentOriginalCommandSchema)({
       _tag: 'COUNTERPARTY',
       payload: {
         counterpartyRef,
@@ -402,7 +402,7 @@ it.effect('pins company processing intent and requires its current governed capa
         source,
       },
     });
-    const companyResult = Schema.decodeUnknownSync(AssignCustomerPriceGroupResultSchema)({
+    const companyResult = yield* Schema.decodeUnknownEffect(AssignCustomerPriceGroupResultSchema)({
       ...result,
       assignment: { ...result.assignment, profile: counterpartyProfile, reason: null },
     });
@@ -414,14 +414,14 @@ it.effect('pins company processing intent and requires its current governed capa
     ).captureAssignmentReceipt(invocationId, companyResult, original);
     expect(storage.original()).toHaveProperty('organizationBusiness', true);
     expect(storage.original()).not.toHaveProperty('reason');
-    const exactRequest = Schema.decodeUnknownSync(CustomerPriceGroupAssignmentReceiptRequestSchema)({
+    const exactRequest = yield* Schema.decodeUnknownEffect(CustomerPriceGroupAssignmentReceiptRequestSchema)({
       actionInvocationId: invocationId,
       authorizationSubject: { counterpartyRef, kind: 'COUNTERPARTY' },
       originalCommand: original,
       profile: counterpartyProfile,
     });
     const reader = yield* customerPriceGroupAssignmentReceiptService(storage.invoker, scope, true);
-    const personal = Schema.decodeUnknownSync(CounterpartyPriceGroupAssignmentOriginalCommandSchema)({
+    const personal = yield* Schema.decodeUnknownEffect(CounterpartyPriceGroupAssignmentOriginalCommandSchema)({
       ...original,
       payload: { ...original.payload, processingKind: 'PERSONAL_DATA', reason: 'New personal intent' },
     });

@@ -46,11 +46,11 @@ interface Input {
   /** Listed by both storefronts; in Category Y with `firstOnly`. */
   readonly sharedProductId: string;
 }
-interface Controls<R> {
-  readonly first: Effect.Effect<DiscoveryGuest, unknown, HttpClient.HttpClient>;
+interface Controls<FirstError, ReconcileError, SecondError, R> {
+  readonly first: Effect.Effect<DiscoveryGuest, FirstError, HttpClient.HttpClient>;
   /** Catalog's new Categories reach both storefronts' Czech lanes. */
-  readonly reconcile: Effect.Effect<unknown, unknown, R>;
-  readonly second: Effect.Effect<DiscoveryGuest, unknown, HttpClient.HttpClient>;
+  readonly reconcile: Effect.Effect<unknown, ReconcileError, R>;
+  readonly second: Effect.Effect<DiscoveryGuest, SecondError, HttpClient.HttpClient>;
 }
 type Listing = typeof StorefrontProductSearchResultsSchema.Type;
 
@@ -200,10 +200,12 @@ const seedCategories = Effect.fnUntraced(function* seedCategories(input: Input, 
   return { added: added.category.categoryRef.resourceId, chosen: chosen.category.categoryRef.resourceId };
 });
 
-export const runDiscoveryProspective = Effect.fnUntraced(function* runDiscoveryProspective<R>(
-  input: Input,
-  controls: Controls<R>,
-) {
+export const runDiscoveryProspective = Effect.fnUntraced(function* runDiscoveryProspective<
+  FirstError,
+  ReconcileError,
+  SecondError,
+  R,
+>(input: Input, controls: Controls<FirstError, ReconcileError, SecondError, R>) {
   yield* Effect.logInfo('D26 scenario E3: prospective Category counts across two storefronts');
   const { firstOnlyCandidates, selectedProductId, sharedProductId } = input;
   const candidates = firstOnlyCandidates.filter((id) => id !== selectedProductId && id !== sharedProductId);

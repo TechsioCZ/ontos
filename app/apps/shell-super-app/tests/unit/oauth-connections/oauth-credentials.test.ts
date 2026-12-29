@@ -1,6 +1,6 @@
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { Effect, Exit, Layer } from 'effect';
+import { Context, Effect, Exit, Layer } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { AuthDatabase } from '../../../api/auth/db/client.ts';
@@ -39,7 +39,7 @@ const fixture = (referenceId: string | null, failCleanup = false) => {
   };
   const executor = {
     ...operations,
-    transaction: (body: (transaction: typeof operations) => Effect.Effect<void, unknown>) =>
+    transaction: <E>(body: (transaction: typeof operations) => Effect.Effect<void, E>) =>
       Effect.suspend(() => {
         events.push('begin');
         return body(executor);
@@ -61,12 +61,13 @@ const fixture = (referenceId: string | null, failCleanup = false) => {
   const database = { executor } as never;
   const layer = OAuthCredentialsLive.pipe(Layer.provide(Layer.succeed(AuthDatabase, database)));
   const revoke = Effect.gen(function* revoke() {
-    yield* (yield* OAuthCredentials).revokeFamily({
+    const credentials = Context.get(yield* Layer.build(layer), OAuthCredentials);
+    yield* credentials.revokeFamily({
       clientId: 'retained-client',
       id: 'retained-refresh-row',
       referenceId,
     });
-  }).pipe(Effect.provide(layer));
+  });
   return { events, revoke, statements };
 };
 const queryOf = (statement: Statement | undefined) => {

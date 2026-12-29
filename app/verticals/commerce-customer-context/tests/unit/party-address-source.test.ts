@@ -194,7 +194,7 @@ it.effect('classifies definitive Party HTTP outcomes without making them retryab
       ],
     ] as const;
     for (const [problemSchema, tag, status, expectedCode] of problems) {
-      const problem = Schema.decodeUnknownSync(problemSchema)({
+      const problem = yield* Schema.decodeUnknownEffect(problemSchema)({
         _tag: tag,
         detail: 'Definitive Party response',
         status,
@@ -211,7 +211,7 @@ it.effect('classifies definitive Party HTTP outcomes without making them retryab
 
 it.effect('preserves a retryable Party 503 as typed Address Book unavailability', () =>
   Effect.gen(function* retryablePartyFailure() {
-    const problem = Schema.decodeUnknownSync(PartyContactPointDetailUnavailableProblemSchema)({
+    const problem = yield* Schema.decodeUnknownEffect(PartyContactPointDetailUnavailableProblemSchema)({
       _tag: 'PartyContactPointDetailUnavailableProblem',
       detail: 'Party Registry is unavailable',
       retryable: true,
@@ -235,7 +235,7 @@ it.effect('classifies Party authentication and internal HTTP outcomes as depende
       [PartyContactPointDetailInternalProblemSchema, 'PartyContactPointDetailInternalProblem', 500],
     ] as const;
     for (const [problemSchema, tag, status] of problems) {
-      const problem = Schema.decodeUnknownSync(problemSchema)({
+      const problem = yield* Schema.decodeUnknownEffect(problemSchema)({
         _tag: tag,
         detail: 'Party Registry dependency failure',
         status,
@@ -505,66 +505,68 @@ const unverifiedScope = {
   correlationId: 'postal-relay-unit',
 };
 
-it.effect('keeps the actual COMMERCE_ONLY adapter independent of Party relay credentials', () =>
-  Effect.gen(function* localAddress() {
-    const crypto = yield* SecureRandom.SecureRandom;
-    const localOrigin = {
-      kind: 'COMMERCE_ONLY',
-      postalAddress: { addressLine1: '1 Main Street', city: 'Prague', countryCode: 'CZ', postalCode: '11000' },
-    } as const;
-    yield* partyBackedAddressSourceValidatorForScope(
-      unverifiedScope,
-      crypto,
-      'commerce.customer-context.requirement.add-saved-address-party',
-    )({ ...payload, origin: localOrigin });
-    const resolved = yield* partyBackedPostalAddressResolverForScope(
-      unverifiedScope,
-      crypto,
-      'commerce.customer-context.requirement.delivery-destination-resolution-party',
-    )({ ...savedPartyAddress, origin: localOrigin });
-    expect(resolved).toEqual({
-      kind: 'FOUND',
-      value: { kind: 'COMMERCE_ONLY', postalAddress: localOrigin.postalAddress },
-    });
-  }).pipe(Effect.provide(nodeCryptoLayer)),
-);
-
-it.effect('fails closed at the actual Party-backed adapter without trusted source admission', () =>
-  Effect.gen(function* unverifiedPartySource() {
-    const crypto = yield* SecureRandom.SecureRandom;
-    const failure = yield* Effect.flip(partyBackedAddressSourceValidatorForScope(unverifiedScope, crypto)(payload));
-    expect(Schema.is(AddressBookUnavailable)(failure)).toBe(true);
-    const readFailure = yield* Effect.flip(
-      partyBackedPostalAddressResolverForScope(unverifiedScope, crypto)(savedPartyAddress),
-    );
-    expect(Schema.is(AddressBookUnavailable)(readFailure)).toBe(true);
-  }).pipe(Effect.provide(nodeCryptoLayer)),
-);
-
-it.effect('does not invoke a configured Party transport without a genuine operation lease', () =>
-  Effect.gen(function* missingOperationLease() {
-    const crypto = yield* SecureRandom.SecureRandom;
-    let calls = 0;
-    const execute: typeof executePartyContactPointDetail = () => {
-      calls += 1;
-      return Effect.succeed(currentPostalContactPoint);
-    };
-    const validation = yield* Effect.flip(
-      partyBackedAddressSourceValidatorForScope(
+it.layer(nodeCryptoLayer)((suite) => {
+  suite.effect('keeps the actual COMMERCE_ONLY adapter independent of Party relay credentials', () =>
+    Effect.gen(function* localAddress() {
+      const crypto = yield* SecureRandom.SecureRandom;
+      const localOrigin = {
+        kind: 'COMMERCE_ONLY',
+        postalAddress: { addressLine1: '1 Main Street', city: 'Prague', countryCode: 'CZ', postalCode: '11000' },
+      } as const;
+      yield* partyBackedAddressSourceValidatorForScope(
         unverifiedScope,
         crypto,
         'commerce.customer-context.requirement.add-saved-address-party',
-      )(payload).pipe(Effect.provideService(PartyAddressSourceExecutor, execute)),
-    );
-    expect(Schema.is(AddressBookUnavailable)(validation)).toBe(true);
-    const resolution = yield* Effect.flip(
-      partyBackedPostalAddressResolverForScope(
+      )({ ...payload, origin: localOrigin });
+      const resolved = yield* partyBackedPostalAddressResolverForScope(
         unverifiedScope,
         crypto,
         'commerce.customer-context.requirement.delivery-destination-resolution-party',
-      )(savedPartyAddress).pipe(Effect.provideService(PartyAddressSourceExecutor, execute)),
-    );
-    expect(Schema.is(AddressBookUnavailable)(resolution)).toBe(true);
-    expect(calls).toBe(0);
-  }).pipe(Effect.provide(nodeCryptoLayer)),
-);
+      )({ ...savedPartyAddress, origin: localOrigin });
+      expect(resolved).toEqual({
+        kind: 'FOUND',
+        value: { kind: 'COMMERCE_ONLY', postalAddress: localOrigin.postalAddress },
+      });
+    }),
+  );
+
+  suite.effect('fails closed at the actual Party-backed adapter without trusted source admission', () =>
+    Effect.gen(function* unverifiedPartySource() {
+      const crypto = yield* SecureRandom.SecureRandom;
+      const failure = yield* Effect.flip(partyBackedAddressSourceValidatorForScope(unverifiedScope, crypto)(payload));
+      expect(Schema.is(AddressBookUnavailable)(failure)).toBe(true);
+      const readFailure = yield* Effect.flip(
+        partyBackedPostalAddressResolverForScope(unverifiedScope, crypto)(savedPartyAddress),
+      );
+      expect(Schema.is(AddressBookUnavailable)(readFailure)).toBe(true);
+    }),
+  );
+
+  suite.effect('does not invoke a configured Party transport without a genuine operation lease', () =>
+    Effect.gen(function* missingOperationLease() {
+      const crypto = yield* SecureRandom.SecureRandom;
+      let calls = 0;
+      const execute: typeof executePartyContactPointDetail = () => {
+        calls += 1;
+        return Effect.succeed(currentPostalContactPoint);
+      };
+      const validation = yield* Effect.flip(
+        partyBackedAddressSourceValidatorForScope(
+          unverifiedScope,
+          crypto,
+          'commerce.customer-context.requirement.add-saved-address-party',
+        )(payload).pipe(Effect.provideService(PartyAddressSourceExecutor, execute)),
+      );
+      expect(Schema.is(AddressBookUnavailable)(validation)).toBe(true);
+      const resolution = yield* Effect.flip(
+        partyBackedPostalAddressResolverForScope(
+          unverifiedScope,
+          crypto,
+          'commerce.customer-context.requirement.delivery-destination-resolution-party',
+        )(savedPartyAddress).pipe(Effect.provideService(PartyAddressSourceExecutor, execute)),
+      );
+      expect(Schema.is(AddressBookUnavailable)(resolution)).toBe(true);
+      expect(calls).toBe(0);
+    }),
+  );
+});

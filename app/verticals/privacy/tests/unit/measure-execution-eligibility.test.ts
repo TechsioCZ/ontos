@@ -25,7 +25,7 @@ describe('exact current destructive measure eligibility', () => {
     'rechecks a nonterminal Symmy owner block only with exact persisted outcome evidence and current protections',
     () =>
       Effect.gen(function* retryCurrentOwnerBlock() {
-        const blockedOutcome = Schema.decodeUnknownSync(OwnerExecutionOutcomeSchema)({
+        const blockedOutcome = yield* Schema.decodeUnknownEffect(OwnerExecutionOutcomeSchema)({
           attempt: 1,
           evidenceRefs: ['internal:actual-owner-block'],
           idempotencyKey: fixture.handoff.idempotencyKey,

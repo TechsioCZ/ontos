@@ -146,7 +146,10 @@ const outcomeOf = (output: (typeof FORMATS)[number], tested: WorldOffer, scenari
     const configuration = yield* feedConfigurationOf(output, entries);
     const base = feedBuildLayer([tested, filler], configuration);
     const layer = scenario.price === undefined ? base : priceOverride(scenario.price).pipe(Layer.provideMerge(base));
-    const result = yield* buildFeed(buildRequestFor(contextOf(output))).pipe(Effect.provide(layer), Effect.result);
+    const result = yield* buildFeed(buildRequestFor(contextOf(output))).pipe(
+      Effect.provideContext(yield* Layer.build(layer)),
+      Effect.result,
+    );
     return Result.match(result, {
       onFailure: (): Outcome => 'Stopped',
       onSuccess: ({ outcome }): Outcome => (outcome.itemCount === 2 ? 'Listed' : 'Withheld'),

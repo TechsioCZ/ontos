@@ -184,6 +184,7 @@ const makeScenario = Effect.fn('ClosedNoncommitRelease.makeScenario')(function* 
     configuration = { ...configuration, connections };
   }
   const fixture = yield* makeNativeReadTestContext(configuration);
+  const runtime = yield* Layer.build(fixture.layer);
   const { tenantId } = fixture.principal;
   const lineage = yield* buildInventoryOwnerAcceptanceBindingCorrectionLineage;
   const crypto = yield* SecureRandom.SecureRandom;
@@ -326,7 +327,7 @@ const makeScenario = Effect.fn('ClosedNoncommitRelease.makeScenario')(function* 
         }
       }),
     )
-    .pipe(Effect.provide(fixture.layer));
+    .pipe(Effect.provideContext(runtime));
   const payload = {
     attemptId: reservation.origin.attemptId,
     releaseEffectId: ReservationReleaseEffectIdSchema.make('release:closed-noncommit-native'),
@@ -366,7 +367,7 @@ const makeScenario = Effect.fn('ClosedNoncommitRelease.makeScenario')(function* 
           tenantId,
         });
       })
-      .pipe(Effect.provide(fixture.layer));
+      .pipe(Effect.provideContext(runtime));
   const execute = (original: ReservationReleaseRequest, options?: ExecutionOptions) =>
     fixture
       .prepareOwner((transaction, scope) => {
@@ -392,7 +393,7 @@ const makeScenario = Effect.fn('ClosedNoncommitRelease.makeScenario')(function* 
           .execute({ legalEntityId: scope.legalEntityId, tenantId }, original)
           .pipe(Effect.andThen(options?.rollback ? Effect.fail('controlled-owner-rollback') : Effect.void));
       })
-      .pipe(Effect.provide(fixture.layer));
+      .pipe(Effect.provideContext(runtime));
   const observe = () =>
     fixture
       .prepareOwner((transaction: ScopedTransactionExecutor, scope: OperationalScope) =>
@@ -430,184 +431,190 @@ const makeScenario = Effect.fn('ClosedNoncommitRelease.makeScenario')(function* 
           };
         }),
       )
-      .pipe(Effect.provide(fixture.layer));
-  return { calls, established, execute, fixture, observe, payload, protection, request, reservation };
+      .pipe(Effect.provideContext(runtime));
+  return { calls, established, execute, fixture, observe, payload, protection, request, reservation, runtime };
 });
 
-it.live(
-  'closed noncommit releases the original whole Reservation with truthful historical Protection, native routines and availability proof',
-  () =>
-    Effect.gen(function* nativeClosedNoncommit() {
-      const scenario = yield* makeScenario(true);
-      const requested = yield* scenario.request();
-      const original = requested.result.effect.request;
-      const before = yield* scenario.observe();
-      expect(before.allocations).toHaveLength(1);
-      yield* Effect.all([scenario.execute(original), scenario.execute(original)], { concurrency: 2 });
-      const committed = yield* scenario.observe();
-      const effect = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)(committed.effect);
-      expect(effect.safeReleaseProof).toEqual({ order: closed, protection: scenario.established });
-      expect(committed.allocations).toEqual([]);
-      expect(committed.ledger).toMatchObject([{ currentState: 'SUCCEEDED' }]);
-      expect(committed.history).toHaveLength(2);
-      expect(committed.protection).toEqual(before.protection);
-      expect(yield* Ref.get(scenario.calls)).toEqual([original]);
-      expect((yield* scenario.request()).result.outcome).toBe('ALREADY_RELEASED');
-      yield* scenario.execute(original);
-      expect(yield* scenario.observe()).toEqual(committed);
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'closed noncommit releases the original whole Reservation with truthful historical Protection, native routines and availability proof',
+    () =>
+      Effect.gen(function* nativeClosedNoncommit() {
+        const scenario = yield* makeScenario(true);
+        const requested = yield* scenario.request();
+        const original = requested.result.effect.request;
+        const before = yield* scenario.observe();
+        expect(before.allocations).toHaveLength(1);
+        yield* Effect.all([scenario.execute(original), scenario.execute(original)], { concurrency: 2 });
+        const committed = yield* scenario.observe();
+        const effect = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)(committed.effect);
+        expect(effect.safeReleaseProof).toEqual({ order: closed, protection: scenario.established });
+        expect(committed.allocations).toEqual([]);
+        expect(committed.ledger).toMatchObject([{ currentState: 'SUCCEEDED' }]);
+        expect(committed.history).toHaveLength(2);
+        expect(committed.protection).toEqual(before.protection);
+        expect(yield* Ref.get(scenario.calls)).toEqual([original]);
+        expect((yield* scenario.request()).result.outcome).toBe('ALREADY_RELEASED');
+        yield* scenario.execute(original);
+        expect(yield* scenario.observe()).toEqual(committed);
 
-      const rollback = yield* makeScenario(true);
-      const pending = (yield* rollback.request()).result.effect.request;
-      const pendingState = yield* rollback.observe();
-      expect(yield* rollback.execute(pending, { rollback: true }).pipe(Effect.flip)).toBe('controlled-owner-rollback');
-      expect(yield* rollback.observe()).toEqual(pendingState);
-      yield* rollback.execute(pending);
-      expect(
-        yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)((yield* rollback.observe()).effect),
-      ).toMatchObject({
-        releaseOutcome: 'ALREADY_RELEASED',
-        safelyReusable: true,
-      });
-      expect((yield* Ref.get(rollback.calls)).map(({ effectId }) => effectId)).toEqual([
-        pending.effectId,
-        pending.effectId,
-      ]);
+        const rollback = yield* makeScenario(true);
+        const pending = (yield* rollback.request()).result.effect.request;
+        const pendingState = yield* rollback.observe();
+        expect(yield* rollback.execute(pending, { rollback: true }).pipe(Effect.flip)).toBe(
+          'controlled-owner-rollback',
+        );
+        expect(yield* rollback.observe()).toEqual(pendingState);
+        yield* rollback.execute(pending);
+        expect(
+          yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)((yield* rollback.observe()).effect),
+        ).toMatchObject({
+          releaseOutcome: 'ALREADY_RELEASED',
+          safelyReusable: true,
+        });
+        expect((yield* Ref.get(rollback.calls)).map(({ effectId }) => effectId)).toEqual([
+          pending.effectId,
+          pending.effectId,
+        ]);
 
-      const absent = yield* makeScenario(false);
-      yield* absent.execute((yield* absent.request()).result.effect.request, {
-        protection: { _tag: 'ABSENT_PROVEN', evidenceRef: 'protection-owner:absent', observedAt: instant },
-      });
-      const absentEffect = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)(
-        (yield* absent.observe()).effect,
-      );
-      expect(Schema.is(ReservationReleaseProtectionAbsentTruthSchema)(absentEffect.safeReleaseProof.protection)).toBe(
-        true,
-      );
-      expect(absentEffect.safeReleaseProof.protection).toMatchObject({
-        evidenceRef: 'protection-owner:absent',
-        observedAt: instant,
-      });
+        const absent = yield* makeScenario(false);
+        yield* absent.execute((yield* absent.request()).result.effect.request, {
+          protection: { _tag: 'ABSENT_PROVEN', evidenceRef: 'protection-owner:absent', observedAt: instant },
+        });
+        const absentEffect = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)(
+          (yield* absent.observe()).effect,
+        );
+        expect(Schema.is(ReservationReleaseProtectionAbsentTruthSchema)(absentEffect.safeReleaseProof.protection)).toBe(
+          true,
+        );
+        expect(absentEffect.safeReleaseProof.protection).toMatchObject({
+          evidenceRef: 'protection-owner:absent',
+          observedAt: instant,
+        });
 
-      const unresolved = yield* makeScenario(true);
-      const unresolvedRequest = (yield* unresolved.request()).result.effect.request;
-      yield* unresolved.execute(unresolvedRequest, {
-        order: { _tag: 'NOT_COMMITTED_OPEN', evidenceRef: 'order-owner:still-open', observedAt: instant },
-      });
-      expect((yield* unresolved.observe()).allocations).toHaveLength(1);
-      expect(yield* Ref.get(unresolved.calls)).toHaveLength(0);
-      yield* unresolved.execute(unresolvedRequest, {
-        order: { _tag: 'INDETERMINATE', observedAt: instant, reason: 'ORDER_EVIDENCE_UNAVAILABLE' },
-      });
-      yield* unresolved.execute(unresolvedRequest, {
-        protection: { _tag: 'INDETERMINATE', observedAt: instant, reason: 'PROTECTION_EVIDENCE_UNAVAILABLE' },
-      });
-      expect(yield* Ref.get(unresolved.calls)).toHaveLength(0);
-      yield* unresolved.execute(unresolvedRequest, { backend: 'INDETERMINATE' });
-      expect((yield* unresolved.observe()).effect).toMatchObject({ safelyReusable: false });
-      yield* unresolved.execute(unresolvedRequest, { backend: 'COMMITTED' });
-      const committedFence = yield* unresolved.observe();
-      expect(committedFence.allocations).toHaveLength(1);
-      expect(committedFence.ledger).toMatchObject([{ currentState: 'REJECTED' }]);
-      yield* unresolved.execute(unresolvedRequest);
-      expect(yield* unresolved.observe()).toEqual(committedFence);
-      expect(yield* Ref.get(unresolved.calls)).toHaveLength(2);
+        const unresolved = yield* makeScenario(true);
+        const unresolvedRequest = (yield* unresolved.request()).result.effect.request;
+        yield* unresolved.execute(unresolvedRequest, {
+          order: { _tag: 'NOT_COMMITTED_OPEN', evidenceRef: 'order-owner:still-open', observedAt: instant },
+        });
+        expect((yield* unresolved.observe()).allocations).toHaveLength(1);
+        expect(yield* Ref.get(unresolved.calls)).toHaveLength(0);
+        yield* unresolved.execute(unresolvedRequest, {
+          order: { _tag: 'INDETERMINATE', observedAt: instant, reason: 'ORDER_EVIDENCE_UNAVAILABLE' },
+        });
+        yield* unresolved.execute(unresolvedRequest, {
+          protection: { _tag: 'INDETERMINATE', observedAt: instant, reason: 'PROTECTION_EVIDENCE_UNAVAILABLE' },
+        });
+        expect(yield* Ref.get(unresolved.calls)).toHaveLength(0);
+        yield* unresolved.execute(unresolvedRequest, { backend: 'INDETERMINATE' });
+        expect((yield* unresolved.observe()).effect).toMatchObject({ safelyReusable: false });
+        yield* unresolved.execute(unresolvedRequest, { backend: 'COMMITTED' });
+        const committedFence = yield* unresolved.observe();
+        expect(committedFence.allocations).toHaveLength(1);
+        expect(committedFence.ledger).toMatchObject([{ currentState: 'REJECTED' }]);
+        yield* unresolved.execute(unresolvedRequest);
+        expect(yield* unresolved.observe()).toEqual(committedFence);
+        expect(yield* Ref.get(unresolved.calls)).toHaveLength(2);
 
-      const malformed = yield* makeScenario(true);
-      const malformedRequest = (yield* malformed.request()).result.effect.request;
-      const beforeMalformed = yield* malformed.observe();
-      const invalidProof = yield* malformed.fixture
-        .prepareOwner((transaction) =>
-          transaction.invoke(finalizeReservationReleaseEffectForWorkerRoutine, [
-            malformedRequest.effectId,
-            1,
-            {
+        const malformed = yield* makeScenario(true);
+        const malformedRequest = (yield* malformed.request()).result.effect.request;
+        const beforeMalformed = yield* malformed.observe();
+        const invalidProof = yield* malformed.fixture
+          .prepareOwner((transaction) =>
+            transaction.invoke(finalizeReservationReleaseEffectForWorkerRoutine, [
+              malformedRequest.effectId,
+              1,
+              {
+                ...effect,
+                request: malformedRequest,
+                safeReleaseProof: { order: closed, protection: { ...malformed.established, establishedAt: null } },
+              },
+            ]),
+          )
+          .pipe(Effect.provideContext(malformed.runtime), Effect.flip);
+        assert(Schema.is(ScopedRoutineInvocationError)(invalidProof));
+        expect(invalidProof.postgresCode).toEqual(Option.some('23514'));
+        expect(yield* malformed.observe()).toEqual(beforeMalformed);
+        const foreign = yield* forTenant(
+          ReservationReleaseRequestSchema,
+          malformedRequest,
+          new Map([[malformedRequest.reservation.ref.tenantId, scenario.reservation.ref.tenantId]]),
+        );
+        const foreignFailure = yield* malformed.execute(foreign).pipe(Effect.flip);
+        expect(Schema.is(InventoryReservationReleaseRejected)(foreignFailure)).toBe(true);
+        expect(foreignFailure).toMatchObject({ reason: 'TENANT_SCOPE_MISMATCH' });
+        expect(yield* malformed.observe()).toEqual(beforeMalformed);
+
+        const hidden = yield* malformed.fixture
+          .prepareOwner((transaction) =>
+            transaction
+              .select({ effectId: inventoryReservationReleaseEffects.releaseEffectId })
+              .from(inventoryReservationReleaseEffects)
+              .where(eq(inventoryReservationReleaseEffects.tenantId, scenario.reservation.ref.tenantId)),
+          )
+          .pipe(Effect.provideContext(malformed.runtime));
+        expect(hidden).toEqual([]);
+        const requestedSnapshot = yield* Schema.decodeUnknownEffect(RequestedReleaseEffectSchema)(
+          beforeMalformed.effect,
+        );
+        const historical = yield* malformed.fixture
+          .prepareOwner((transaction, scope) =>
+            reservationReleaseEffectPersistenceForScope(transaction, scope).save(requestedSnapshot, {
+              _tag: 'NOT_RELEASABLE',
+              evidenceRef: 'historical-protection:terminal-refusal',
+              observedAt: instant,
+              reason: 'PROTECTION_ESTABLISHED',
+              request: malformedRequest,
+              revision: 2,
+              safelyReusable: false,
+            }),
+          )
+          .pipe(Effect.provideContext(malformed.runtime));
+        yield* malformed.execute(malformedRequest);
+        const historicalState = yield* malformed.observe();
+        expect(historicalState.effect).toEqual(historical);
+        expect(historicalState.ledger).toMatchObject([{ currentState: 'REJECTED' }]);
+        expect(yield* Ref.get(malformed.calls)).toHaveLength(0);
+        const forbiddenRewrite = yield* malformed.fixture
+          .prepareOwner((transaction, scope) =>
+            reservationReleaseEffectPersistenceForScope(transaction, scope).save(historical, {
               ...effect,
               request: malformedRequest,
-              safeReleaseProof: { order: closed, protection: { ...malformed.established, establishedAt: null } },
-            },
-          ]),
-        )
-        .pipe(Effect.provide(malformed.fixture.layer), Effect.flip);
-      assert(Schema.is(ScopedRoutineInvocationError)(invalidProof));
-      expect(invalidProof.postgresCode).toEqual(Option.some('23514'));
-      expect(yield* malformed.observe()).toEqual(beforeMalformed);
-      const foreign = yield* forTenant(
-        ReservationReleaseRequestSchema,
-        malformedRequest,
-        new Map([[malformedRequest.reservation.ref.tenantId, scenario.reservation.ref.tenantId]]),
-      );
-      const foreignFailure = yield* malformed.execute(foreign).pipe(Effect.flip);
-      expect(Schema.is(InventoryReservationReleaseRejected)(foreignFailure)).toBe(true);
-      expect(foreignFailure).toMatchObject({ reason: 'TENANT_SCOPE_MISMATCH' });
-      expect(yield* malformed.observe()).toEqual(beforeMalformed);
+              revision: 3,
+            }),
+          )
+          .pipe(Effect.provideContext(malformed.runtime), Effect.flip);
+        expect(Option.isSome(findPostgresFailure(forbiddenRewrite, ({ code }) => code === '23514'))).toBe(true);
+        yield* malformed.execute(malformedRequest);
+        expect(yield* malformed.observe()).toEqual(historicalState);
 
-      const hidden = yield* malformed.fixture
-        .prepareOwner((transaction) =>
-          transaction
-            .select({ effectId: inventoryReservationReleaseEffects.releaseEffectId })
-            .from(inventoryReservationReleaseEffects)
-            .where(eq(inventoryReservationReleaseEffects.tenantId, scenario.reservation.ref.tenantId)),
-        )
-        .pipe(Effect.provide(malformed.fixture.layer));
-      expect(hidden).toEqual([]);
-      const requestedSnapshot = yield* Schema.decodeUnknownEffect(RequestedReleaseEffectSchema)(beforeMalformed.effect);
-      const historical = yield* malformed.fixture
-        .prepareOwner((transaction, scope) =>
-          reservationReleaseEffectPersistenceForScope(transaction, scope).save(requestedSnapshot, {
-            _tag: 'NOT_RELEASABLE',
-            evidenceRef: 'historical-protection:terminal-refusal',
-            observedAt: instant,
-            reason: 'PROTECTION_ESTABLISHED',
-            request: malformedRequest,
-            revision: 2,
-            safelyReusable: false,
-          }),
-        )
-        .pipe(Effect.provide(malformed.fixture.layer));
-      yield* malformed.execute(malformedRequest);
-      const historicalState = yield* malformed.observe();
-      expect(historicalState.effect).toEqual(historical);
-      expect(historicalState.ledger).toMatchObject([{ currentState: 'REJECTED' }]);
-      expect(yield* Ref.get(malformed.calls)).toHaveLength(0);
-      const forbiddenRewrite = yield* malformed.fixture
-        .prepareOwner((transaction, scope) =>
-          reservationReleaseEffectPersistenceForScope(transaction, scope).save(historical, {
-            ...effect,
-            request: malformedRequest,
-            revision: 3,
-          }),
-        )
-        .pipe(Effect.provide(malformed.fixture.layer), Effect.flip);
-      expect(Option.isSome(findPostgresFailure(forbiddenRewrite, ({ code }) => code === '23514'))).toBe(true);
-      yield* malformed.execute(malformedRequest);
-      expect(yield* malformed.observe()).toEqual(historicalState);
-
-      yield* Effect.forEach(
-        ['WRONG_ISSUER', 'WRONG_SCOPE', 'WRONG_EFFECT'] as const,
-        (backend) =>
-          Effect.gen(function* rejectWrongReceipt() {
-            const wrong = yield* makeScenario(true);
-            const originalRequest = (yield* wrong.request()).result.effect.request;
-            const beforeWrong = yield* wrong.observe();
-            const failure = yield* wrong.execute(originalRequest, { backend }).pipe(Effect.flip);
-            expect(Schema.is(InventoryReservationReleaseRejected)(failure)).toBe(true);
-            expect(failure).toMatchObject({ reason: 'INVALID_BACKEND_OBSERVATION' });
-            expect(yield* wrong.observe()).toEqual(beforeWrong);
-          }),
-        { concurrency: 1 },
-      );
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+        yield* Effect.forEach(
+          ['WRONG_ISSUER', 'WRONG_SCOPE', 'WRONG_EFFECT'] as const,
+          (backend) =>
+            Effect.gen(function* rejectWrongReceipt() {
+              const wrong = yield* makeScenario(true);
+              const originalRequest = (yield* wrong.request()).result.effect.request;
+              const beforeWrong = yield* wrong.observe();
+              const failure = yield* wrong.execute(originalRequest, { backend }).pipe(Effect.flip);
+              expect(Schema.is(InventoryReservationReleaseRejected)(failure)).toBe(true);
+              expect(failure).toMatchObject({ reason: 'INVALID_BACKEND_OBSERVATION' });
+              expect(yield* wrong.observe()).toEqual(beforeWrong);
+            }),
+          { concurrency: 1 },
+        );
+      }),
+  );
+});
 
 const freshNativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
 );
 
-it.live(
-  'migrates the immutable full Inventory journal twice on a genuinely empty owned database and enforces Release proof',
-  () =>
-    Effect.scoped(
+it.layer(freshNativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'migrates the immutable full Inventory journal twice on a genuinely empty owned database and enforces Release proof',
+    () =>
       Effect.gen(function* freshInventoryMigration() {
         const isolated = yield* makeIsolatedNativeDatabaseFixture({
           mode: 'empty',
@@ -621,7 +628,9 @@ it.live(
           Layer.provideMerge(Reactivity.layer),
         );
         const databaseServices = yield* Layer.build(client);
-        const admin = yield* makeWithDefaults({ relations: inventoryRelations }).pipe(Effect.provide(databaseServices));
+        const admin = yield* makeWithDefaults({ relations: inventoryRelations }).pipe(
+          Effect.provideContext(databaseServices),
+        );
         const [before] = yield* admin.execute<{ readonly absent: boolean; readonly database: string }>(
           sql`select current_database() as database, to_regclass('inventory.reservation_release_effects') is null as absent`,
           'objects',
@@ -722,7 +731,7 @@ it.live(
         expect(yield* scenario.observe()).toEqual(observed);
         expect(yield* readJournal()).toEqual(firstJournal);
       }),
-    ).pipe(Effect.provide(freshNativeServices)),
-  // Cold core migration, two full Inventory CLI passes and schema verification share this deadline.
-  120_000,
-);
+    // Cold core migration, two full Inventory CLI passes and schema verification share this deadline.
+    120_000,
+  );
+});

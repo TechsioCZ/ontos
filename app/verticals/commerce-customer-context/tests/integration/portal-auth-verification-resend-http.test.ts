@@ -154,18 +154,20 @@ const enrolledAccount = Effect.fn('VerificationResendHttp.account')(function* ac
     tenantId,
   });
   const { email } = deployment.realm;
-  const invocation = Schema.decodeSync(EnrollmentActionInvocationIdSchema)(randomUUID());
+  const invocation = yield* Schema.decodeEffect(EnrollmentActionInvocationIdSchema)(randomUUID());
+  const headers = new Headers({
+    ...Object.fromEntries(headersOf(deployment.realm.ip)),
+    [COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS.attempt]:
+      yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(randomUUID()),
+    [COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS.ownerInvocation]: invocation,
+    [COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS.tenant]:
+      yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(tenantId),
+  });
   yield* Effect.promise(
     async () =>
       await deployment.realm.auth.api.signUpEmail({
         body: { email, name: 'Verification request fixture', password: PASSWORD },
-        headers: new Headers({
-          ...Object.fromEntries(headersOf(deployment.realm.ip)),
-          [COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS.attempt]:
-            Schema.decodeSync(EnrollmentAttemptIdSchema)(randomUUID()),
-          [COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS.ownerInvocation]: invocation,
-          [COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS.tenant]: Schema.decodeSync(EnrollmentTenantIdSchema)(tenantId),
-        }),
+        headers,
       }),
   );
   const [row] = yield* deployment.realm.accountOf(email);
@@ -198,11 +200,11 @@ describe('the public request for a new verification e-mail (#1616)', () => {
         });
         const enrollment = {
           email: enrolling.realm.email,
-          enrollmentAttemptId: Schema.decodeSync(EnrollmentAttemptIdSchema)(randomUUID()),
+          enrollmentAttemptId: yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(randomUUID()),
           name: 'Locked out fixture',
-          ownerInvocationId: Schema.decodeSync(EnrollmentActionInvocationIdSchema)(randomUUID()),
+          ownerInvocationId: yield* Schema.decodeEffect(EnrollmentActionInvocationIdSchema)(randomUUID()),
           password: Redacted.make(PASSWORD),
-          tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)(tenantId),
+          tenantId: yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(tenantId),
           verificationOrigin: new URL('https://storefront.example.test'),
         };
         yield* Effect.flip(enrolling.gateway.create(enrollment));

@@ -112,17 +112,17 @@ const composedRun = withAccessAdminCase((accessCase) =>
           expect(['NOT_RUN', 'BLOCKED_UPSTREAM', 'PASS'], row.id).toContain(row.outcome.status);
         }
       }
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '1800 seconds' })(
-  'the composed D25 acceptance harness',
-  (suite) => {
-    suite.effect(
-      'boots the world with two Tenants and three deployments, runs the registry and writes a report that stands on recorded exchanges',
-      () => composedRun,
-      1_800_000,
-    );
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '1800 seconds',
+})('the composed D25 acceptance harness', (suite) => {
+  suite.effect(
+    'boots the world with two Tenants and three deployments, runs the registry and writes a report that stands on recorded exchanges',
+    () => composedRun,
+    1_800_000,
+  );
+});

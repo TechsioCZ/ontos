@@ -7,7 +7,7 @@ import { branchQuestions, runCategoryMoveChecks } from './category-moves.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import { newTally } from './outcomes.mts';
 import type { GuestRead } from './outcomes.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import { judgeListing } from './settle.mts';
 
 /*
@@ -113,7 +113,7 @@ it.effect('passes the whole branch before the move and the new branches after it
     expect(verdicts).toEqual(Array.from({ length: 8 }, () => 'PASS'));
     expect(asked[0]).toEqual({ facets: true, filters: { categoryIds: [tree.parent] }, limit: 24, locale: 'cs' });
     expect(asked[3]).toEqual({ facets: true, limit: 24, locale: 'cs', query });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('waits for the moved branch and fails an answer that keeps the old counts to the bound', () =>
@@ -123,7 +123,7 @@ it.effect('waits for the moved branch and fails an answer that keeps the old cou
     expect(waited.verdicts).toEqual(Array.from({ length: 8 }, () => 'PASS'));
     const { verdicts } = yield* runScripted([...BEFORE, ...Array.from({ length: 5 }, () => old), ...AFTER.slice(1)]);
     expect(verdicts.slice(8)).toEqual(['PASS', 'PASS', 'PASS', 'PASS', 'FAIL', 'PASS', 'PASS', 'PASS']);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('blocks the move when the branch is wrong before it and never moves a Category it could not judge', () =>
@@ -133,7 +133,7 @@ it.effect('blocks the move when the branch is wrong before it and never moves a 
     const { moved, verdicts } = yield* runScripted([...Array.from({ length: 5 }, () => direct), ...BEFORE.slice(1)]);
     expect(moved).toBe(0);
     expect(verdicts).toEqual(['FAIL', 'PASS', 'PASS', 'PASS', 'BLOCKED']);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('judges counts exactly: a missing bucket is zero and an over-count fails', () =>
@@ -173,6 +173,6 @@ for (const duplicate of [true, false]) {
         step: 'category branch: the parent lists and counts each Product once across assignment paths',
         verdict: 'FAIL',
       });
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }

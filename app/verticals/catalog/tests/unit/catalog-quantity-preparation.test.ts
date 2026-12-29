@@ -361,7 +361,7 @@ describe('Catalog quantity preparation', () => {
       if (prepared.status !== 'PREPARED') {
         return;
       }
-      const changedSelection = Schema.decodeUnknownSync(CatalogSelectionSchema)({
+      const changedSelection = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
         ...selection,
         setComposition: {
           resourceRef: {

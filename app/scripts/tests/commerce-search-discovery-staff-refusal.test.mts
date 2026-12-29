@@ -74,7 +74,7 @@ describe('Guest staff selector refusal', () => {
       const staff = randomUUID();
       const { bodies, paths, run } = journey(staff);
       const proof = yield* run;
-      const absent = Schema.decodeUnknownSync(PrincipalIdSchema)(bodies[1]?.['principalId']);
+      const absent = yield* Schema.decodeUnknownEffect(PrincipalIdSchema)(bodies[1]?.['principalId']);
       expect(Schema.is(Schema.String.check(Schema.isUUID(4)))(absent)).toBe(true);
       expect(absent).not.toBe(staff);
       const base = { locale: facts.intent.languageTag, query: facts.title.query };

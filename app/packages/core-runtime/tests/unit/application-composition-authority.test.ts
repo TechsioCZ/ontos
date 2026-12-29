@@ -1,7 +1,6 @@
-// @effect-diagnostics strictEffectProvide:off -- Test-owned composition service entrypoints; expires: 2026-12-31.
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
-import { ConfigProvider, DateTime, Effect, Layer, Schema } from 'effect';
+import { ConfigProvider, Context, DateTime, Effect, Layer, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient, HttpClient } from 'effect/http';
@@ -54,45 +53,21 @@ const invalidSnapshotJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unkno
   validUntil: encodedSnapshot.observedAt,
 });
 
-const loadConfiguredSnapshot = (environment: Readonly<Record<string, string>>, body: string, onRead: () => void) =>
-  Effect.gen(function* loadSnapshot() {
-    const authority = yield* ActiveApplicationCompositionService.pipe(
-      Effect.provide(
-        ActiveApplicationCompositionConfigLive.pipe(
-          Layer.provide(ActiveApplicationCompositionSourceLive),
-          Layer.provide(FetchHttpClient.layer),
-          Layer.provide(
-            Layer.succeed(FetchHttpClient.Fetch, () => {
-              onRead();
-              return Promise.resolve(new Response(body));
-            }),
-          ),
-          Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
-        ),
-      ),
-    );
-    return yield* loadActiveApplicationComposition(authority);
-  });
+const configuredAuthority = (environment: Readonly<Record<string, string>>, fetch: typeof globalThis.fetch) =>
+  ActiveApplicationCompositionConfigLive.pipe(
+    Layer.provide(ActiveApplicationCompositionSourceLive),
+    Layer.provide(FetchHttpClient.layer),
+    Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+    Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+    Layer.build,
+    Effect.map(Context.get(ActiveApplicationCompositionService)),
+  );
+const environmentWithUrl = { ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: 'https://authority.example/active' };
 
 it.effect('delivers one decoded, bounded active Application Composition snapshot', () =>
   Effect.gen(function* decodedSnapshot() {
     yield* TestClock.setTime(Date.parse('2026-09-22T10:00:00.000Z'));
-    const authority = yield* ActiveApplicationCompositionService.pipe(
-      Effect.provide(
-        ActiveApplicationCompositionConfigLive.pipe(
-          Layer.provide(ActiveApplicationCompositionSourceLive),
-          Layer.provide(FetchHttpClient.layer),
-          Layer.provide(Layer.succeed(FetchHttpClient.Fetch, () => Promise.resolve(new Response(snapshotJson)))),
-          Layer.provide(
-            ConfigProvider.layer(
-              ConfigProvider.fromUnknown({
-                ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: 'https://authority.example/active',
-              }),
-            ),
-          ),
-        ),
-      ),
-    );
+    const authority = yield* configuredAuthority(environmentWithUrl, () => Promise.resolve(new Response(snapshotJson)));
     const loadedSnapshot = yield* loadActiveApplicationComposition(authority);
 
     expect(Schema.is(ActiveApplicationCompositionSnapshotSchema)(loadedSnapshot)).toBe(true);
@@ -114,9 +89,10 @@ it.effect('fails with the typed unavailable error when the configured source is 
       },
     ]) {
       let requests = 0;
-      const failure = yield* loadConfiguredSnapshot(environment, invalidSnapshotJson, () => {
+      const failure = yield* configuredAuthority(environment, () => {
         requests += 1;
-      }).pipe(Effect.flip);
+        return Promise.resolve(new Response(invalidSnapshotJson));
+      }).pipe(Effect.flatMap(loadActiveApplicationComposition), Effect.flip);
       expect(Schema.is(ActiveApplicationCompositionUnavailableError)(failure)).toBe(true);
       expect(failure.code).toBe('active_application_composition_unavailable');
       expect(requests).toBe(expectedRequests);
@@ -134,11 +110,14 @@ it.effect('preserves a typed source-unavailable failure through the service laye
     reason: 'Deployment composition publisher is unavailable',
   });
   return Effect.gen(function* sourceUnavailable() {
-    const failure = yield* loadActiveApplicationComposition(yield* ActiveApplicationCompositionService).pipe(
+    const services = yield* Effect.fail(unavailable).pipe(makeActiveApplicationCompositionLayer, Layer.build);
+    const failure = yield* services.pipe(
+      Context.get(ActiveApplicationCompositionService),
+      loadActiveApplicationComposition,
       Effect.flip,
     );
     expect(failure).toBe(unavailable);
-  }).pipe(Effect.provide(unavailable.pipe(Effect.fail, makeActiveApplicationCompositionLayer)));
+  });
 });
 
 it.effect('the snapshot authority lease bounds source caching and cannot be extended', () =>
@@ -147,28 +126,10 @@ it.effect('the snapshot authority lease bounds source caching and cannot be exte
     const expires = yield* Schema.decodeEffect(Schema.DateTimeUtcFromString)('2026-09-22T10:00:00.500Z');
     const body = yield* Schema.encodeEffect(snapshotJsonSchema)({ ...snapshot, validUntil: expires });
     let requests = 0;
-    const nativeHttp = Layer.mergeAll(
-      FetchHttpClient.layer,
-      Layer.succeed(FetchHttpClient.Fetch, () => {
-        requests += 1;
-        return Promise.resolve(new Response(body));
-      }),
-    );
-    const authority = yield* ActiveApplicationCompositionService.pipe(
-      Effect.provide(
-        ActiveApplicationCompositionConfigLive.pipe(
-          Layer.provide(ActiveApplicationCompositionSourceLive),
-          Layer.provide(nativeHttp),
-          Layer.provide(
-            ConfigProvider.layer(
-              ConfigProvider.fromUnknown({
-                ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: 'https://authority.example/active',
-              }),
-            ),
-          ),
-        ),
-      ),
-    );
+    const authority = yield* configuredAuthority(environmentWithUrl, () => {
+      requests += 1;
+      return Promise.resolve(new Response(body));
+    });
     expect(requests).toBe(0);
     expect((yield* loadActiveApplicationComposition(authority)).composition.revision).toBe(revision);
     expect(requests).toBe(1);
@@ -210,11 +171,11 @@ it.effect('pins authoritative HTTP transport across caller overrides and cache r
         ),
       ),
     );
-    const authority = yield* ActiveApplicationCompositionService.pipe(Effect.provide(sourceLayer));
+    const authority = Context.get(yield* Layer.build(sourceLayer), ActiveApplicationCompositionService);
     const unrelatedOwnerCall = Effect.gen(function* rejectedOwnerTransport() {
       const client = yield* HttpClient.HttpClient;
       return yield* Effect.flip(client.get('https://authority.example/active'));
-    }).pipe(Effect.provide(FetchHttpClient.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(FetchHttpClient.layer)));
     const underOwnerRelay = <Value, Failure>(effect: Effect.Effect<Value, Failure>) =>
       effect.pipe(
         Effect.provideService(FetchHttpClient.Fetch, rejectingOwnerFetch),
@@ -237,8 +198,8 @@ it.effect('pins authoritative HTTP transport across caller overrides and cache r
 it.effect('builds the live authority service before source configuration is available', () => {
   let requestCount = 0;
   return Effect.gen(function* coldAuthorityBootstrap() {
-    const service = yield* ActiveApplicationCompositionService.pipe(
-      Effect.provide(
+    const service = Context.get(
+      yield* Layer.build(
         ActiveApplicationCompositionConfigLive.pipe(
           Layer.provide(ActiveApplicationCompositionSourceLive),
           Layer.provide(
@@ -257,16 +218,16 @@ it.effect('builds the live authority service before source configuration is avai
           Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
         ),
       ),
+      ActiveApplicationCompositionService,
     );
     expect(requestCount).toBe(0);
 
     const failure = yield* loadActiveApplicationComposition(service).pipe(
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown({
-            ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: 'https://authority.example/active',
-          }),
-        ),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({
+          ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: 'https://authority.example/active',
+        }),
       ),
       Effect.flip,
     );

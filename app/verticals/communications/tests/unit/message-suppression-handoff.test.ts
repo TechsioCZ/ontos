@@ -1,4 +1,4 @@
-import { Array as EffectArray, Effect, Layer, Option, Schema } from 'effect';
+import { Context, Array as EffectArray, Effect, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -71,7 +71,7 @@ const decide = (
     privacyQueries: privacyGate.queries,
     recipientQueries: recipientGate.queries,
     run: decideMessageHandoffs({ recipient, source: owners.source ?? currentSource }, items).pipe(
-      Effect.provide(Layer.mergeAll(recipientGate.layer, privacyGate.layer)),
+      Effect.provideContext(Context.merge(recipientGate.context, privacyGate.context)),
     ),
   };
 };

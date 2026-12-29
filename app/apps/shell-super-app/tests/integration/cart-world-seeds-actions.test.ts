@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { StorefrontCartReadResponseSchema } from '@app/commerce-storefront-api-contracts/carts';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeExternalIdentityProviderDeployment } from '../../api/auth/external-identity-provider-deployment.ts';
@@ -130,7 +130,7 @@ const guestBuysAProductSeededByActions = withAccessAdminCase((accessCase: Access
         { action_key: 'commerce.assortment.create-applicability-binding', auth_method: 'session', status: 'succeeded' },
         { action_key: 'commerce.assortment.create-rule', auth_method: 'api_key', status: 'succeeded' },
       ]);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -261,7 +261,7 @@ const anotherMarketAndAVoucherSeededByActions = withAccessAdminCase((accessCase:
         )
         .pipe(Effect.orDie);
       expect(recorded?.total ?? 0).toBe(4);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -371,11 +371,11 @@ const guestBuysAProductWhoseStockInventoryActionsWrote = withAccessAdminCase((ac
         )
         .pipe(Effect.orDie);
       expect(rows).toEqual({ eligibilities: 1, reservations: 0 });
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
+it.layer(Layer.merge(accessAdminTemplateLayer, platform), { excludeTestServices: true, timeout: '300 seconds' })(
   'the composed world seeded by the owners own Actions',
   (suite) => {
     suite.effect(

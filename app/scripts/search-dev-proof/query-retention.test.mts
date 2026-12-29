@@ -18,7 +18,7 @@ import {
   sourceLabel,
 } from './query-retention.mts';
 import type { LogReading, LogSource, SentinelAsk, SentinelRoute, SentSentinel } from './query-retention.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 const [staffFull, staffSuggestions, storefrontListing, storefrontFull, storefrontSuggestions, storefrontPreview] =
   SENTINEL_ROUTES;
@@ -199,7 +199,7 @@ it.effect('asks accepted and refused questions, then judges every sink until eac
     // The first round reads every sink; the unreadable and the quiet one are read again until they settle.
     expect(reads.slice(0, LOG_SOURCES.length)).toEqual(LOG_SOURCES.map(sourceLabel));
     expect(reads.filter((label) => label === storefrontApplication)).toHaveLength(1);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('blocks the log check without a reader or any route to ask', () =>
@@ -224,7 +224,7 @@ it.effect('blocks the log check without a reader or any route to ask', () =>
       step: 'DEV logs hold no search words',
       verdict: 'BLOCKED',
     });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const demoProjectId = 'stable-project';
@@ -238,7 +238,7 @@ const devConfig = (projectId: string) =>
     variables: {},
   });
 const files = (text: string) =>
-  FileSystem.layerNoop({ exists: () => Effect.succeed(true), readFileString: () => Effect.succeed(text) });
+  FileSystem.makeNoop({ exists: () => Effect.succeed(true), readFileString: () => Effect.succeed(text) });
 
 it.effect('names the DEV log target from arguments and refuses STABLE or a blank id', () =>
   Effect.sync(() => {
@@ -261,7 +261,9 @@ it.effect('names the DEV log target from arguments and refuses STABLE or a blank
 
 it.effect('reads the DEV project and services for zcli and refuses STABLE', () =>
   Effect.gen(function* target() {
-    const loaded = yield* loadLogTarget('/dev-config.json', '/zcli').pipe(Effect.provide(files(devConfig('dev'))));
+    const loaded = yield* loadLogTarget('/dev-config.json', '/zcli').pipe(
+      Effect.provideService(FileSystem.FileSystem, files(devConfig('dev'))),
+    );
     expect(Option.isSome(loaded)).toBe(true);
     if (Option.isSome(loaded)) {
       expect(zcliLogArguments(loaded.value, { messageType: 'WEBSERVER', service: 'storefront' })).toEqual([
@@ -282,13 +284,13 @@ it.effect('reads the DEV project and services for zcli and refuses STABLE', () =
       ]);
     }
     const stable = yield* loadLogTarget('/dev-config.json', '/zcli').pipe(
-      Effect.provide(files(devConfig('stable-project'))),
+      Effect.provideService(FileSystem.FileSystem, files(devConfig('stable-project'))),
     );
     expect(Option.isNone(stable)).toBe(true);
     const checks = yield* (yield* ProofRecorder).checks;
     expect(checks.map(({ verdict }) => verdict)).toEqual(['PASS', 'FAIL']);
     expect(checks[1]).toMatchObject({ expected: 'the DEV project, never STABLE' });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const lostOrRefused = (text: string, invalid: boolean) => {
@@ -334,7 +336,7 @@ it.effect('catches refused questions by hash in every sink and blocks a lost ref
     expect(checks.find(({ step }) => step === `${staffFull} refuses 201 characters`)?.verdict).toBe('PASS');
     expect(checks.find(({ step }) => step === `${staffFull} refuses invalid language`)?.verdict).toBe('BLOCKED');
     expect(JSON.stringify(checks)).not.toContain(token);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails a route that answers a question it must refuse', () =>
@@ -355,5 +357,5 @@ it.effect('fails a route that answers a question it must refuse', () =>
     });
     const checks = yield* (yield* ProofRecorder).checks;
     expect(checks.slice(0, 3).map(({ verdict }) => verdict)).toEqual(['PASS', 'FAIL', 'FAIL']);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );

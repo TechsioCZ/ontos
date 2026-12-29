@@ -11,11 +11,11 @@ import {
   FacilityOperationsReferenceUnavailable,
 } from '../../shared/actions/apply-command.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 
 /** One scoped owner run; its agenda saves write staff entries nowhere (this suite proves access, not search). */
 const scopedOwnerRun = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
-  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive));
+  Effect.scoped(effect).pipe(Effect.provideContext(unrecordedStaffContext));
 
 const principal = {
   authBindingId: '10000000-0000-4000-8000-000000000001',

@@ -1,7 +1,7 @@
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { CurrentSupportedCurrenciesSuccessSchema } from '@app/pricing-contracts';
 import { Effect, Redacted, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { purchaseCurrencyPricingPortFromEnvironment } from '../../src/integrations/purchase-currency-pricing.ts';
 import type { DelegatedAcquire } from '../support/delegated-gateway-acquisition.fixture.ts';
@@ -80,8 +80,8 @@ const purchaseContexts = [
   },
 ] as const;
 
-describe('Tenant Currency Support purchase-context invariance', () => {
-  it.effect('uses distinct gateway security contexts but one Tenant capability request and root', () => {
+it.layer(nodeCryptoLayer)('Tenant Currency Support purchase-context invariance', (suite) => {
+  suite.effect('uses distinct gateway security contexts but one Tenant capability request and root', () => {
     const issued: unknown[] = [];
     const calls: unknown[] = [];
     const subject = originatorSubject('a'.repeat(64), '20000000-0000-4000-8000-000000000001');
@@ -150,6 +150,6 @@ describe('Tenant Currency Support purchase-context invariance', () => {
           expect(JSON.stringify(calls)).not.toContain(purchaseOnlyValue);
         }
       }
-    }).pipe(Effect.provide(nodeCryptoLayer));
+    });
   });
 });

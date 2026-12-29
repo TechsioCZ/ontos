@@ -1,6 +1,6 @@
 import { createOperation } from "@ontos/storefront-runtime";
 import { HttpServerResponse } from "@modern-js/bff-effect/effect-edge";
-import { Effect, Schema } from "effect";
+import { Layer, Effect, Schema } from "effect";
 import { describe, expect, it } from "effect-rstest";
 import type { getCatalog } from "../src/ontos/catalog";
 import type { CatalogResponseSchema } from "../src/ontos/catalog-model";
@@ -83,12 +83,11 @@ const getPreview = (url: string) =>
       ONTOS_STOREFRONT_LEGAL_ENTITY_ID: legalEntityId,
       ONTOS_STOREFRONT_TENANT_ID: tenantId,
     };
-    return yield* Effect.gen(function* readPreview() {
-      const response = yield* Effect.promise(async () => await GET(new Request(url)));
-      const body: unknown = yield* Effect.promise(async () => await response.json());
-      return { body, requests, response };
-    }).pipe(Effect.provide(ownerServer(owner, environment)));
-  });
+    yield* Layer.build(ownerServer(owner, environment));
+    const response = yield* Effect.promise(async () => await GET(new Request(url)));
+    const body: unknown = yield* Effect.promise(async () => await response.json());
+    return { body, requests, response };
+  }).pipe(Effect.scoped);
 
 describe("search suggestions read boundary", () => {
   it("does not call the owner for a blank query", async () => {

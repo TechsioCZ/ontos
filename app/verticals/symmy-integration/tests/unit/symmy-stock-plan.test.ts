@@ -120,7 +120,7 @@ const build = (
 describe('Symmy stock from the public Inventory resolution contract', () => {
   it.effect('keeps Catalog work for mixed SKU and EAN-only variants without inventing stock keys', () =>
     Effect.gen(function* test() {
-      const productTemplate = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+      const productTemplate = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
         inventoryBackendId: source.issuer.backendId,
         inventorySource: source,
         items: [
@@ -147,7 +147,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
           priceGroups: [],
           receivedAt: DateTime.makeUnsafe('2026-01-01T12:00:00.000Z'),
           route: { mappingVersion: 'v1', routeId: '66666666-6666-4666-8666-666666666666' },
-          rows: Schema.decodeUnknownSync(SymmyProductRowsSchema)([
+          rows: yield* Schema.decodeUnknownEffect(SymmyProductRowsSchema)([
             {
               identifier: { type: 'erpId', value: 'SKU-product' },
               name: 'SKU',
@@ -261,7 +261,9 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
       const rows = rowsOf(row('unseen-A'));
       const [fact] = factsOf('unseen-A');
       assert.isDefined(fact);
-      const current = Schema.decodeUnknownSync(SourceStockPositionResolutionResponseSchema.members[0])(fact.resolution);
+      const current = yield* Schema.decodeUnknownEffect(SourceStockPositionResolutionResponseSchema.members[0])(
+        fact.resolution,
+      );
       const deniedFacts = [
         { ...fact, request: { ...fact.request, namespace: 'foreign-source' } },
         { ...fact, request: { ...fact.request, issuer: { ...fact.request.issuer, backendId: 'foreign-backend' } } },
@@ -289,7 +291,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
       ];
       for (const denied of deniedFacts) {
         expect(
-          Option.isNone(yield* build(rows, Schema.decodeUnknownSync(SymmyStockPositionFactsSchema)([denied]))),
+          Option.isNone(yield* build(rows, yield* Schema.decodeUnknownEffect(SymmyStockPositionFactsSchema)([denied]))),
         ).toBe(true);
       }
       for (const denied of [
@@ -355,7 +357,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
     'products schedule one replayable provisioning effect per unseen SKU using only the one source policy',
     () =>
       Effect.gen(function* test() {
-        const productTemplate = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+        const productTemplate = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
           inventoryBackendId: source.issuer.backendId,
           inventorySource: source,
           items: [
@@ -377,7 +379,7 @@ describe('Symmy stock from the public Inventory resolution contract', () => {
             priceGroups: [],
             receivedAt: DateTime.makeUnsafe('2026-01-01T12:00:00.000Z'),
             route: { mappingVersion: 'v1', routeId: '66666666-6666-4666-8666-666666666666' },
-            rows: Schema.decodeUnknownSync(SymmyProductRowsSchema)(
+            rows: yield* Schema.decodeUnknownEffect(SymmyProductRowsSchema)(
               ['unseen-A', 'unseen-B'].map((sku) => ({
                 identifier: { type: 'sku', value: sku },
                 name: sku,

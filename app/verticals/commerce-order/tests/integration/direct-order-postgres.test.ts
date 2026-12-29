@@ -10,7 +10,7 @@ import {
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { findPostgresFailure } from '@app/core-runtime';
-import { DateTime, Deferred, Effect, Fiber, Option, Schema, Struct } from 'effect';
+import { Layer, DateTime, Deferred, Effect, Fiber, Option, Schema, Struct } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -28,6 +28,100 @@ import { actor, freshScope, history, request, scopeOf, uuid } from '../support/d
 import type { Scope } from '../support/direct-order-database.ts';
 
 const staff = (scope: Scope, id: string) => inScope(scope, (tx) => orderStaffRecordsOf(tx).byId(id));
+
+const actualCommitScenario = Effect.gen(function* actualCommit() {
+  yield* TestClock.setTime(1_800_000_000_000);
+  const now = yield* DateTime.now;
+  const scope = yield* freshScope;
+  const ready = Effect.fn('DirectOrderTest.ready')(function* ready(
+    key: string,
+    inventory: Partial<CommitDirect['proofs']['items'][number]['inventory']>,
+  ) {
+    const { commit, prepare } = yield* directOrderInput(scope, 'GUEST', key);
+    const proofs = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema.fields.proofs))({
+      ...commit.proofs,
+      items: commit.proofs.items.map((item) => ({ ...item, inventory: { ...item.inventory, ...inventory } })),
+    });
+    const submission = yield* submissionFor(prepare.bundle);
+    yield* request(scope, (s) => s.receive(submission));
+    yield* request(scope, (s) => s.prepare(prepare));
+    return { ...commit, proofs };
+  });
+  // Established at :57 after its Confirmation lapsed at :56: refused before anything is retained.
+  const late = yield* ready('late', {
+    confirmationExpiresAt: DateTime.subtract(now, { seconds: 4 }),
+    confirmationIssuedAt: DateTime.subtract(now, { seconds: 6 }),
+  });
+  expect(yield* request(scope, (s) => s.record(late.proofs)).pipe(Effect.flip)).toMatchObject({
+    code: 'order_commitment_conflict',
+  });
+  const lapsing = yield* ready('lapsing', {});
+  const boundary = yield* ready('boundary', { expiresAt: DateTime.add(now, { seconds: 21 }) });
+  for (const input of [lapsing, boundary]) {
+    yield* request(scope, (s) => s.record(input.proofs));
+  }
+  // At +21 s the Confirmation (+20 s) has lapsed and the shortened Protection ends exactly now.
+  yield* TestClock.adjust('21 seconds');
+  expect((yield* request(scope, (s) => s.commit(lapsing))).result.status).toBe('COMMITTED');
+  expect(yield* request(scope, (s) => s.commit(boundary)).pipe(Effect.flip)).toMatchObject({
+    code: 'order_commitment_ineligible',
+  });
+  expect(yield* request(scope, (s) => s.outcome(boundary.binding))).toMatchObject({ status: 'READY' });
+  expect(yield* request(scope, (s) => s.outcome(late.binding))).toMatchObject({ status: 'READY' });
+  expect(yield* history(scope)).toHaveLength(1);
+});
+
+const interleavingScenario = Effect.fnUntraced(function* interleaving(first: 'close' | 'commit' | 'expire') {
+  const scope = yield* freshScope;
+  const { admin } = yield* OrderRecordsDatabase;
+  yield* TestClock.setTime(1_800_000_000_000);
+  const { commit, prepare } = yield* directOrderInput(scope);
+  const submission = yield* submissionFor(prepare.bundle);
+  yield* request(scope, (s) => s.receive(submission));
+  yield* request(scope, (s) => s.prepare(prepare));
+  yield* request(scope, (s) => s.record(commit.proofs));
+  const locked = yield* Deferred.make<boolean>();
+  const release = yield* Deferred.make<boolean>();
+  const holding = yield* request(scope, (s) =>
+    Effect.gen(function* hold() {
+      if (first === 'commit') {
+        yield* s.commit(commit);
+      } else if (first === 'close') {
+        yield* s.close(commit);
+      } else {
+        yield* s.prepare(prepare);
+      }
+      yield* Deferred.succeed(locked, true);
+      yield* Deferred.await(release);
+    }),
+  ).pipe(Effect.forkChild);
+  yield* Deferred.await(locked);
+  const waiting = yield* (
+    first === 'commit'
+      ? request(scope, (s) => s.close(commit))
+      : request(scope, (s) => s.commit(commit)).pipe(Effect.flip)
+  ).pipe(Effect.forkChild);
+  const blocked = yield* admin
+    .unsafe<{ blocked: boolean }>(`select exists(select 1 from pg_stat_activity
+          where datname=current_database() and wait_event_type='Lock' and query like '%commitment_attempts%for update%') as blocked`)
+    .pipe(Effect.repeat({ times: 1000, until: (rows) => rows[0]?.blocked === true }));
+  expect(blocked[0]?.blocked).toBe(true);
+  if (first === 'expire') {
+    yield* TestClock.adjust('65 seconds');
+  }
+  yield* Deferred.succeed(release, true);
+  yield* Fiber.join(holding);
+  const finished = yield* Fiber.join(waiting);
+  if (first === 'expire') {
+    expect(finished).toMatchObject({ code: 'order_commitment_ineligible' });
+  }
+  if (first === 'commit') {
+    expect(finished).toMatchObject({ status: 'COMMITTED' });
+  }
+  const outcome = yield* request(scope, (s) => s.outcome(commit.binding));
+  expect(outcome.status).toBe({ close: 'CLOSED', commit: 'COMMITTED', expire: 'READY' }[first]);
+  expect(yield* history(scope)).toHaveLength(first === 'commit' ? 1 : 0);
+});
 
 it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   excludeTestServices: true,
@@ -378,102 +472,14 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   // #2158/#2163/#2167: each guarantee is judged at the actual write after the clock moved, never at T or at record
   // time. Protection established inside its Confirmation outlives that Confirmation; its own end is exclusive.
   suite.effect('judges Inventory Protection at the actual commit and keeps one established in time', () =>
-    Effect.gen(function* actualCommit() {
-      yield* TestClock.setTime(1_800_000_000_000);
-      const now = yield* DateTime.now;
-      const scope = yield* freshScope;
-      const ready = Effect.fn('DirectOrderTest.ready')(function* ready(
-        key: string,
-        inventory: Partial<CommitDirect['proofs']['items'][number]['inventory']>,
-      ) {
-        const { commit, prepare } = yield* directOrderInput(scope, 'GUEST', key);
-        const proofs = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema.fields.proofs))({
-          ...commit.proofs,
-          items: commit.proofs.items.map((item) => ({ ...item, inventory: { ...item.inventory, ...inventory } })),
-        });
-        const submission = yield* submissionFor(prepare.bundle);
-        yield* request(scope, (s) => s.receive(submission));
-        yield* request(scope, (s) => s.prepare(prepare));
-        return { ...commit, proofs };
-      });
-      // Established at :57 after its Confirmation lapsed at :56: refused before anything is retained.
-      const late = yield* ready('late', {
-        confirmationExpiresAt: DateTime.subtract(now, { seconds: 4 }),
-        confirmationIssuedAt: DateTime.subtract(now, { seconds: 6 }),
-      });
-      expect(yield* request(scope, (s) => s.record(late.proofs)).pipe(Effect.flip)).toMatchObject({
-        code: 'order_commitment_conflict',
-      });
-      const lapsing = yield* ready('lapsing', {});
-      const boundary = yield* ready('boundary', { expiresAt: DateTime.add(now, { seconds: 21 }) });
-      for (const input of [lapsing, boundary]) {
-        yield* request(scope, (s) => s.record(input.proofs));
-      }
-      // At +21 s the Confirmation (+20 s) has lapsed and the shortened Protection ends exactly now.
-      yield* TestClock.adjust('21 seconds');
-      expect((yield* request(scope, (s) => s.commit(lapsing))).result.status).toBe('COMMITTED');
-      expect(yield* request(scope, (s) => s.commit(boundary)).pipe(Effect.flip)).toMatchObject({
-        code: 'order_commitment_ineligible',
-      });
-      expect(yield* request(scope, (s) => s.outcome(boundary.binding))).toMatchObject({ status: 'READY' });
-      expect(yield* request(scope, (s) => s.outcome(late.binding))).toMatchObject({ status: 'READY' });
-      expect(yield* history(scope)).toHaveLength(1);
-    }).pipe(Effect.provide(TestClock.layer())),
+    Effect.flatMap(Layer.build(TestClock.layer()), (clock) => actualCommitScenario.pipe(Effect.provideContext(clock))),
   );
 
   for (const first of ['commit', 'close', 'expire'] as const) {
     suite.effect(`serializes a waiting request when ${first} wins the Attempt lock`, () =>
-      Effect.gen(function* interleaving() {
-        const scope = yield* freshScope;
-        const { admin } = yield* OrderRecordsDatabase;
-        yield* TestClock.setTime(1_800_000_000_000);
-        const { commit, prepare } = yield* directOrderInput(scope);
-        const submission = yield* submissionFor(prepare.bundle);
-        yield* request(scope, (s) => s.receive(submission));
-        yield* request(scope, (s) => s.prepare(prepare));
-        yield* request(scope, (s) => s.record(commit.proofs));
-        const locked = yield* Deferred.make<boolean>();
-        const release = yield* Deferred.make<boolean>();
-        const holding = yield* request(scope, (s) =>
-          Effect.gen(function* hold() {
-            if (first === 'commit') {
-              yield* s.commit(commit);
-            } else if (first === 'close') {
-              yield* s.close(commit);
-            } else {
-              yield* s.prepare(prepare);
-            }
-            yield* Deferred.succeed(locked, true);
-            yield* Deferred.await(release);
-          }),
-        ).pipe(Effect.forkChild);
-        yield* Deferred.await(locked);
-        const waiting = yield* (
-          first === 'commit'
-            ? request(scope, (s) => s.close(commit))
-            : request(scope, (s) => s.commit(commit)).pipe(Effect.flip)
-        ).pipe(Effect.forkChild);
-        const blocked = yield* admin
-          .unsafe<{ blocked: boolean }>(`select exists(select 1 from pg_stat_activity
-          where datname=current_database() and wait_event_type='Lock' and query like '%commitment_attempts%for update%') as blocked`)
-          .pipe(Effect.repeat({ times: 1000, until: (rows) => rows[0]?.blocked === true }));
-        expect(blocked[0]?.blocked).toBe(true);
-        if (first === 'expire') {
-          yield* TestClock.adjust('65 seconds');
-        }
-        yield* Deferred.succeed(release, true);
-        yield* Fiber.join(holding);
-        const finished = yield* Fiber.join(waiting);
-        if (first === 'expire') {
-          expect(finished).toMatchObject({ code: 'order_commitment_ineligible' });
-        }
-        if (first === 'commit') {
-          expect(finished).toMatchObject({ status: 'COMMITTED' });
-        }
-        const outcome = yield* request(scope, (s) => s.outcome(commit.binding));
-        expect(outcome.status).toBe({ close: 'CLOSED', commit: 'COMMITTED', expire: 'READY' }[first]);
-        expect(yield* history(scope)).toHaveLength(first === 'commit' ? 1 : 0);
-      }).pipe(Effect.provide(TestClock.layer())),
+      Effect.flatMap(Layer.build(TestClock.layer()), (clock) =>
+        interleavingScenario(first).pipe(Effect.provideContext(clock)),
+      ),
     );
   }
 
@@ -518,74 +524,83 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   );
 
   suite.effect('retries a failed attempt with a new proof revision and keeps the accepted result after expiry', () =>
-    Effect.gen(function* retryable() {
-      const scope = yield* freshScope;
-      const { commit, prepare } = yield* directOrderInput(scope);
-      const submission = yield* submissionFor(prepare.bundle);
-      yield* request(scope, (s) => s.receive(submission));
-      const { binding, proofs } = commit;
-      yield* request(scope, (s) => s.prepare(prepare));
-      yield* request(scope, (s) => s.record(proofs));
-      const failed = yield* request(scope, (s) => s.fail(commit));
-      expect(failed).toEqual({ revision: 2, status: 'RETRYABLE' });
-      expect(yield* request(scope, (s) => s.outcome(binding))).toEqual(failed);
-      expect(yield* request(scope, (s) => s.commit(commit)).pipe(Effect.flip)).toMatchObject({
-        code: 'order_commitment_conflict',
-      });
-      const revised = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema))({
-        ...commit,
-        authority: { ...commit.authority, expectedRevision: 2 },
-        expectedRevision: 2,
-        proofs: { ...proofs, expectedRevision: 2, proofSetId: 'replacement-proofs', requestId: 'replacement-request' },
-      });
-      for (const reused of [{ proofSetId: proofs.proofSetId }, { requestId: proofs.requestId }]) {
-        expect(
-          yield* request(scope, (s) => s.record({ ...revised.proofs, ...reused })).pipe(Effect.flip),
-        ).toMatchObject({
+    Effect.flatMap(Layer.build(TestClock.layer()), (clock) =>
+      Effect.gen(function* retryable() {
+        const scope = yield* freshScope;
+        const { commit, prepare } = yield* directOrderInput(scope);
+        const submission = yield* submissionFor(prepare.bundle);
+        yield* request(scope, (s) => s.receive(submission));
+        const { binding, proofs } = commit;
+        yield* request(scope, (s) => s.prepare(prepare));
+        yield* request(scope, (s) => s.record(proofs));
+        const failed = yield* request(scope, (s) => s.fail(commit));
+        expect(failed).toEqual({ revision: 2, status: 'RETRYABLE' });
+        expect(yield* request(scope, (s) => s.outcome(binding))).toEqual(failed);
+        expect(yield* request(scope, (s) => s.commit(commit)).pipe(Effect.flip)).toMatchObject({
           code: 'order_commitment_conflict',
         });
-      }
-      for (const change of [
-        { reservationId: 'other' },
-        { confirmationId: 'other' },
-        { proofId: 'other' },
-        { confirmationExpiresAt: DateTime.add(yield* DateTime.now, { seconds: 21 }) },
-      ]) {
-        const replacement = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema.fields.proofs))({
-          ...revised.proofs,
-          items: revised.proofs.items.map((item) => ({ ...item, inventory: { ...item.inventory, ...change } })),
+        const revised = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema))({
+          ...commit,
+          authority: { ...commit.authority, expectedRevision: 2 },
+          expectedRevision: 2,
+          proofs: {
+            ...proofs,
+            expectedRevision: 2,
+            proofSetId: 'replacement-proofs',
+            requestId: 'replacement-request',
+          },
         });
-        expect(yield* request(scope, (s) => s.record(replacement)).pipe(Effect.flip)).toMatchObject({
-          code: 'order_commitment_conflict',
-        });
-      }
-      yield* request(scope, (s) => s.record(revised.proofs));
-      const { result } = yield* request(scope, (s) => s.commit(revised));
-      yield* TestClock.adjust('3 minutes');
-      expect(yield* request(scope, (s) => s.fail(revised))).toEqual(result);
-      expect(yield* request(scope, (s) => s.outcome(binding))).toEqual(result);
-      expect(yield* request(scope, (s) => s.commit(revised))).toEqual({ first: false, result });
-      expect(yield* history(scope)).toMatchObject([{ bundle: prepare.bundle, orderRef: result.orderRef }]);
-    }).pipe(Effect.provide(TestClock.layer())),
+        for (const reused of [{ proofSetId: proofs.proofSetId }, { requestId: proofs.requestId }]) {
+          expect(
+            yield* request(scope, (s) => s.record({ ...revised.proofs, ...reused })).pipe(Effect.flip),
+          ).toMatchObject({
+            code: 'order_commitment_conflict',
+          });
+        }
+        for (const change of [
+          { reservationId: 'other' },
+          { confirmationId: 'other' },
+          { proofId: 'other' },
+          { confirmationExpiresAt: DateTime.add(yield* DateTime.now, { seconds: 21 }) },
+        ]) {
+          const replacement = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema.fields.proofs))({
+            ...revised.proofs,
+            items: revised.proofs.items.map((item) => ({ ...item, inventory: { ...item.inventory, ...change } })),
+          });
+          expect(yield* request(scope, (s) => s.record(replacement)).pipe(Effect.flip)).toMatchObject({
+            code: 'order_commitment_conflict',
+          });
+        }
+        yield* request(scope, (s) => s.record(revised.proofs));
+        const { result } = yield* request(scope, (s) => s.commit(revised));
+        yield* TestClock.adjust('3 minutes');
+        expect(yield* request(scope, (s) => s.fail(revised))).toEqual(result);
+        expect(yield* request(scope, (s) => s.outcome(binding))).toEqual(result);
+        expect(yield* request(scope, (s) => s.commit(revised))).toEqual({ first: false, result });
+        expect(yield* history(scope)).toMatchObject([{ bundle: prepare.bundle, orderRef: result.orderRef }]);
+      }).pipe(Effect.provideContext(clock)),
+    ),
   );
 
   suite.effect('continues the same seller sequence across a new year and a different channel', () =>
-    Effect.gen(function* sellerSequence() {
-      const scope = yield* freshScope;
-      yield* TestClock.setTime(Date.parse('2026-12-31T12:00:00Z'));
-      for (const [channel, number] of [
-        ['web', '0000000001'],
-        ['mobile', '0000000002'],
-      ] as const) {
-        const { commit, prepare } = yield* directOrderInput(scope, 'GUEST', channel, 'card', channel);
-        const submission = yield* submissionFor(prepare.bundle);
-        yield* request(scope, (s) => s.receive(submission));
-        yield* request(scope, (s) => s.prepare(prepare));
-        yield* request(scope, (s) => s.record(commit.proofs));
-        expect((yield* request(scope, (s) => s.commit(commit))).result.orderNumber).toBe(number);
-        yield* TestClock.adjust('1 day');
-      }
-    }).pipe(Effect.provide(TestClock.layer())),
+    Effect.flatMap(Layer.build(TestClock.layer()), (clock) =>
+      Effect.gen(function* sellerSequence() {
+        const scope = yield* freshScope;
+        yield* TestClock.setTime(Date.parse('2026-12-31T12:00:00Z'));
+        for (const [channel, number] of [
+          ['web', '0000000001'],
+          ['mobile', '0000000002'],
+        ] as const) {
+          const { commit, prepare } = yield* directOrderInput(scope, 'GUEST', channel, 'card', channel);
+          const submission = yield* submissionFor(prepare.bundle);
+          yield* request(scope, (s) => s.receive(submission));
+          yield* request(scope, (s) => s.prepare(prepare));
+          yield* request(scope, (s) => s.record(commit.proofs));
+          expect((yield* request(scope, (s) => s.commit(commit))).result.orderNumber).toBe(number);
+          yield* TestClock.adjust('1 day');
+        }
+      }).pipe(Effect.provideContext(clock)),
+    ),
   );
 
   suite.effect('rolls back the order and its number before racing two independent purchases', () =>

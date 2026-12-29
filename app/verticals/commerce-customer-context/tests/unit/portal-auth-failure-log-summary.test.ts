@@ -1,7 +1,7 @@
 import { APIError } from 'better-auth';
 import { ActionPermissionDenied, ActionPolicyDenied } from '@app/core-runtime';
 import { attemptUnavailable } from '../../src/enrollment/attempts/errors.ts';
-import { Effect, Logger, Redacted } from 'effect';
+import { Layer, Effect, Logger, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { failureLogSummary } from '../../api/portal-auth/problems-support.ts';
@@ -50,8 +50,9 @@ it.effect('logs a governed enrollment refusal without publishing its internal re
       failure,
     ).pipe(
       Effect.flip,
-      Effect.provide(
-        Logger.layer([
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([
           Logger.make((options) => {
             logs.push(JSON.stringify(Logger.formatStructured.log(options)));
           }),
@@ -78,8 +79,9 @@ it.effect('distinguishes an unavailable permission check while retaining the exi
       reason: 'private-storage-diagnostic',
     }).pipe(
       Effect.flip,
-      Effect.provide(
-        Logger.layer([
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([
           Logger.make((options) => {
             logs.push(JSON.stringify(Logger.formatStructured.log(options)));
           }),
@@ -104,8 +106,9 @@ it.effect('preserves transport invalid and unavailable problems without reclassi
         original,
       ).pipe(
         Effect.flip,
-        Effect.provide(
-          Logger.layer([
+        Effect.provideService(
+          Logger.CurrentLoggers,
+          new Set([
             Logger.make((options) => {
               logs.push(JSON.stringify(Logger.formatStructured.log(options)));
             }),
@@ -128,7 +131,7 @@ it.effect('retains retryable Attempt outages and keeps Policy explanations priva
     ]);
     const unavailable = yield* answerEnrollmentActionFailure('commerce.customer-context.start-portal-enrollment')(
       attemptUnavailable('private-database-detail'),
-    ).pipe(Effect.flip, Effect.provide(capture));
+    ).pipe(Effect.flip, Effect.provideContext(yield* Layer.build(capture)));
     expect(unavailable).toMatchObject({ code: 'enrollment_unavailable', retryable: true, status: 503 });
     const denied = yield* answerEnrollmentActionFailure('commerce.customer-context.start-portal-enrollment')(
       new ActionPolicyDenied({
@@ -136,7 +139,7 @@ it.effect('retains retryable Attempt outages and keeps Policy explanations priva
         policyReasonCode: 'private-policy-detail',
         reason: 'private-reason',
       }),
-    ).pipe(Effect.flip, Effect.provide(capture));
+    ).pipe(Effect.flip, Effect.provideContext(yield* Layer.build(capture)));
     expect(denied).toMatchObject({ code: 'enrollment_rejected', status: 403 });
     expect(logs).toHaveLength(2);
     expect(logs[0]).toContain('CommerceEnrollmentAttemptUnavailable');
@@ -153,8 +156,9 @@ it.effect('logs only closed permission codes when the refusal is not a workload 
         new ActionPermissionDenied({ code, reason: 'private-reason', reasons: ['private-denial-code'] }),
       ).pipe(
         Effect.flip,
-        Effect.provide(
-          Logger.layer([
+        Effect.provideService(
+          Logger.CurrentLoggers,
+          new Set([
             Logger.make((options) => {
               logs.push(JSON.stringify(Logger.formatStructured.log(options)));
             }),
@@ -176,8 +180,9 @@ it.effect('never logs a caller-controlled failure tag', () =>
       _tag: 'private-address@example.test',
     }).pipe(
       Effect.flip,
-      Effect.provide(
-        Logger.layer([
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([
           Logger.make((options) => {
             logs.push(JSON.stringify(Logger.formatStructured.log(options)));
           }),

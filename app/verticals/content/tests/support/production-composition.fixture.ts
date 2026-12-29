@@ -18,7 +18,7 @@ import {
   makeModuleContractFixture,
 } from '@app/core-runtime/testing/module-contract';
 import { eq, sql } from 'drizzle-orm';
-import { Context, Duration, Effect, FileSystem, Schedule, Schema } from 'effect';
+import { Context, Duration, Effect, FileSystem, Layer, Schedule, Schema } from 'effect';
 
 import { applicationCompositionAuthority, coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import {
@@ -144,8 +144,10 @@ const publishOnce = Effect.fnUntraced(function* publishOnce() {
     validUntil: base.validUntil,
   });
   const { admin } = yield* testDatabaseClients;
-  const core = yield* AdministratorCore.pipe(
-    Effect.provide(layerTestDatabaseFromClient(AdministratorCore, admin, coreRelations)),
+  const core = yield* Effect.scoped(
+    Layer.build(layerTestDatabaseFromClient(AdministratorCore, admin, coreRelations)).pipe(
+      Effect.map(Context.get(AdministratorCore)),
+    ),
   );
   yield* core.transaction((transaction) =>
     Effect.gen(function* publish() {

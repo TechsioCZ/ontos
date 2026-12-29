@@ -1,4 +1,4 @@
-import { Effect, Layer } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import { Digest } from 'effect/crypto';
 
 import type { FeedConfiguration } from '../../src/feeds/configuration.ts';
@@ -32,57 +32,33 @@ import type { SitemapWorld } from './sitemap-world.fixture.ts';
  * a sitemap and every feed. A test-only layer: nothing under `src` imports it.
  */
 
-/** What the sitemap world answers, read once; a world is made of constant layers, so nothing is left running. */
-const sitemapPortsOf = (sitemap: SitemapWorld) =>
-  Effect.gen(function* readSitemapPorts() {
-    return {
-      content: yield* ContentSelectionPort,
-      disclosure: yield* DisclosurePort,
-      siteScopes: yield* SiteScopesPort,
-    };
-  }).pipe(Effect.provide(sitemapWorldPorts(sitemap)));
-
-/** What the feed world answers, read once. */
-const feedPortsOf = (offers: readonly WorldOffer[], inventory: WorldOptions) =>
-  Effect.gen(function* readFeedPorts() {
-    return {
-      availability: yield* AvailabilityPort,
-      catalog: yield* CatalogOffersPort,
-      disclosure: yield* DisclosurePort,
-      dispatch: yield* DispatchPort,
-      media: yield* PublicMediaPort,
-      minimumQuantity: yield* MinimumQuantityPort,
-      price: yield* PublicPricePort,
-      siteScopes: yield* SiteScopesPort,
-      storefront: yield* StorefrontContextPort,
-      text: yield* OfferTextPort,
-    };
-  }).pipe(Effect.provide(feedWorld(offers, inventory)));
-
 /**
  * Every owner port in one layer, each question answered by the world that owns it: addresses, Content and route
  * disclosure by the sitemap world; the Catalog, the offer facts, the offer address and offer disclosure by the feed world.
  */
 const composedOwnerPorts = (sitemap: SitemapWorld, offers: readonly WorldOffer[], inventory: WorldOptions) =>
   Layer.unwrap(
-    Effect.all([sitemapPortsOf(sitemap), feedPortsOf(offers, inventory)]).pipe(
+    Effect.all([Layer.build(sitemapWorldPorts(sitemap)), Layer.build(feedWorld(offers, inventory))]).pipe(
       Effect.map(([fromSitemap, fromFeeds]) =>
         Layer.merge(
           testOwnerPorts({
-            availability: fromFeeds.availability,
-            catalog: fromFeeds.catalog,
-            content: fromSitemap.content,
+            availability: Context.get(fromFeeds, AvailabilityPort),
+            catalog: Context.get(fromFeeds, CatalogOffersPort),
+            content: Context.get(fromSitemap, ContentSelectionPort),
             disclosure: {
-              discloseRoute: fromSitemap.disclosure.discloseRoute,
-              discloseSelection: fromFeeds.disclosure.discloseSelection,
+              discloseRoute: Context.get(fromSitemap, DisclosurePort).discloseRoute,
+              discloseSelection: Context.get(fromFeeds, DisclosurePort).discloseSelection,
             },
-            dispatch: fromFeeds.dispatch,
-            media: fromFeeds.media,
-            minimumQuantity: fromFeeds.minimumQuantity,
-            price: fromFeeds.price,
-            siteScopes: { ...fromSitemap.siteScopes, offerAddress: fromFeeds.siteScopes.offerAddress },
-            storefront: fromFeeds.storefront,
-            text: fromFeeds.text,
+            dispatch: Context.get(fromFeeds, DispatchPort),
+            media: Context.get(fromFeeds, PublicMediaPort),
+            minimumQuantity: Context.get(fromFeeds, MinimumQuantityPort),
+            price: Context.get(fromFeeds, PublicPricePort),
+            siteScopes: {
+              ...Context.get(fromSitemap, SiteScopesPort),
+              offerAddress: Context.get(fromFeeds, SiteScopesPort).offerAddress,
+            },
+            storefront: Context.get(fromFeeds, StorefrontContextPort),
+            text: Context.get(fromFeeds, OfferTextPort),
           }),
           sitemapContentReadPort(sitemap),
         ),

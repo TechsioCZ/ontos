@@ -7,7 +7,7 @@ import { HttpApi, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { HttpApiBuilder, HttpRouter, HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
 import { useLoaderData } from '@modern-js/plugin-tanstack/runtime';
 import { cleanup, screen } from '@testing-library/react';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 
 import { ShellAuthenticationApi, shellAuthenticationApiContract } from '../../shared/browser-api.ts';
@@ -93,6 +93,7 @@ afterEach(cleanup);
 
 it.live('opens the linked real agent editor in-place, without a workforce route or redirect', () =>
   Effect.gen(function* openLinkedAgent() {
+    yield* Layer.build(agentNetwork(() => overview()));
     yield* pinTestDocument;
     yield* agentEntitiesData.refresh('company');
     const router = agentRouter();
@@ -102,11 +103,12 @@ it.live('opens the linked real agent editor in-place, without a workforce route 
     expect(router.state.location.href).toBe(linkedUrl);
     yield* waitUntil(() => issueButton() !== null);
     yield* networkIdle;
-  }).pipe(Effect.provide(agentNetwork(() => overview()))),
+  }),
 );
 
 it.live('does not allow key issuance from a linked agent without a profile', () =>
   Effect.gen(function* absentAgentProfile() {
+    yield* Layer.build(agentNetwork(() => overview(false)));
     yield* pinTestDocument;
     yield* agentEntitiesData.refresh('company');
     yield* renderShellRoute(agentRouter(), czech);
@@ -114,13 +116,14 @@ it.live('does not allow key issuance from a linked agent without a profile', () 
     yield* networkIdle;
     expect(editorName().getAttribute('value')).toBe(agentName);
     expect(issueButton()).toBeNull();
-  }).pipe(Effect.provide(agentNetwork(() => overview(false)))),
+  }),
 );
 
 it.live('drops an old agent detail when the selected company no longer admits that principal', () => {
   let company = 'company';
   let answer = overview();
   return Effect.gen(function* dropUnadmittedAgent() {
+    yield* Layer.build(agentNetwork(() => answer));
     yield* pinTestDocument;
     yield* agentEntitiesData.refresh(company);
     const router = agentRouter(() => company);
@@ -135,11 +138,12 @@ it.live('drops an old agent detail when the selected company no longer admits th
     yield* Effect.promise(async () => await router.invalidate());
     yield* settle;
     expect(editor()).toBeNull();
-  }).pipe(Effect.provide(agentNetwork(() => answer)));
+  });
 });
 
 it.live('does not render an admin-only creation control for a member without agent administration', () =>
   Effect.gen(function* forbiddenAgentAdministration() {
+    yield* Layer.build(agentNetwork(() => overview(), true));
     yield* pinTestDocument;
     yield* agentEntitiesData.refresh('forbidden-company');
     yield* renderShellRoute(
@@ -148,5 +152,5 @@ it.live('does not render an admin-only creation control for a member without age
     );
     yield* waitUntil(() => screen.queryAllByRole('alert').length > 0);
     expect(screen.getByRole('button').closest('[role=alert]')).not.toBeNull();
-  }).pipe(Effect.provide(agentNetwork(() => overview(), true))),
+  }),
 );

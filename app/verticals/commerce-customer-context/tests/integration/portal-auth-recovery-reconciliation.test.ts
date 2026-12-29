@@ -2,7 +2,6 @@ import { Config, DateTime, Effect, Option, Redacted } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { CommerceAuthSha256 } from '../../src/portal-auth/sha256.ts';
 import { expect, it } from 'effect-rstest';
-import type { Scope } from 'effect';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { eq, inArray, sql } from 'drizzle-orm';
 
@@ -22,7 +21,6 @@ import {
   CommercePortalAuthRecoveryStoreService,
   makeCommercePortalAuthRecoveryReconciliation,
 } from '../../api/portal-auth/provider/recovery/index.ts';
-import type { CommercePortalAuthRecoveryStore } from '../../api/portal-auth/provider/recovery/index.ts';
 import { acquireOutlivingCleanup } from '../../../../packages/core-runtime/tests/support/database.ts';
 
 const ORIGIN = 'https://portal.example.test';
@@ -42,11 +40,7 @@ const tokenDigestFor = (token: Redacted.Redacted) =>
 
 /** A store instance plus the raw database, for tests that exercise the password-reset ledger directly. */
 const makeResetLedgerHarness = Effect.fn('CommercePortalAuthRecoveryIntegration.makeResetLedgerHarness')(
-  function* makeHarness(): Effect.fn.Return<
-    { readonly database: ProviderDatabase; readonly store: CommercePortalAuthRecoveryStore },
-    unknown,
-    Scope.Scope
-  > {
+  function* makeHarness() {
     const connectionString = yield* DATABASE_URL;
     const configuration = yield* parseCommercePortalAuthConfig({
       COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(connectionString),
@@ -81,7 +75,7 @@ interface ReconciliationFixture {
  * can prove detection never touches it.
  */
 const makeReconciliationFixture = Effect.fn('CommercePortalAuthRecoveryReconciliationIntegration.makeFixture')(
-  function* makeFixture(caseName: string): Effect.fn.Return<ReconciliationFixture, unknown, Scope.Scope> {
+  function* makeFixture(caseName: string) {
     const connectionString = yield* DATABASE_URL;
     const configuration = yield* parseCommercePortalAuthConfig({
       COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(connectionString),

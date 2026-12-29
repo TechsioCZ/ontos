@@ -32,7 +32,7 @@ import type {
   CurrentStorefrontApplicationResponse,
 } from '@app/storefront-registry-contracts/current-storefront-application';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Logger, Option, Schema } from 'effect';
+import { DateTime, Effect, Layer, Logger, Option, Schema } from 'effect';
 import type { Duration } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -838,7 +838,7 @@ const guestReadComposition = Effect.gen(function* guestReadComposition() {
       ...providerContracts,
     ],
     publishedShellRuntime: {
-      document: Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))({
+      document: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
         contributionAbi: ONTOS_SHELL_CONTRIBUTION_ABI,
         coreCapabilities: [],
         deployment: receiverDeployment,
@@ -851,47 +851,47 @@ const guestReadComposition = Effect.gen(function* guestReadComposition() {
   return { deployment: consumer.deployment, host, snapshot };
 });
 
-it.effect(
-  'denies through the production read when the governed decision selected no storefront-client enrollment',
-  () =>
-    Effect.gen(function* governedWithoutEnrollment() {
-      const { deployment, host, snapshot } = yield* guestReadComposition;
-      const { revision } = snapshot.composition;
-      // The scripted gate allows the read but seals no subject workload, so Core's own factory selects none.
-      const relayed = fixture({ principal: { relay: 'commerce-search' } }).context.scope;
-      const principal = trustVerifiedGatewayPrincipalContext(relayed, revision, undefined, {
-        appId: 'commerce-search',
-        buildMarker: 'commerce-search-build',
-        principalId,
-      });
-      const harness = yield* makeReadTestHarness({
-        access: 'allowed',
-        applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-        compositionRevision: revision,
-        executeOwnerQuery: () => Effect.die('Guest discovery has no local business query'),
-        expectedDeployment: deployment,
-        moduleCallRoute: { send: () => Effect.die('No owner call may run without the subject enrollment') },
-        operationTime: DateTime.toDateUtc(firstAt),
-        ownerAuthorizationDecision: 'allowed',
-        ownerRegistration: host,
-        scope: principal,
-        scopeAccess: 'allowed',
-      });
-      const result = yield* harness.runtime.runRead({
-        audience: 'commerce-customer-context',
-        input: explicit,
-        principal,
-        registration: guestStorefrontDiscoveryContextRead,
-        transport: { correlationId: principal.correlationId },
-      });
-      expect(result).toStrictEqual(deniedOutcome);
-      expect(harness.snapshot().routedCalls).toEqual([]);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide([NodeCrypto.layer, staffAuthenticationNamespaceRegistryLayer(['commerce-customer-context'])]),
-    ),
+it.layer(Layer.merge(NodeCrypto.layer, staffAuthenticationNamespaceRegistryLayer(['commerce-customer-context'])))(
+  (suite) => {
+    suite.effect(
+      'denies through the production read when the governed decision selected no storefront-client enrollment',
+      () =>
+        Effect.gen(function* governedWithoutEnrollment() {
+          const { deployment, host, snapshot } = yield* guestReadComposition;
+          const { revision } = snapshot.composition;
+          // The scripted gate allows the read but seals no subject workload, so Core's own factory selects none.
+          const relayed = fixture({ principal: { relay: 'commerce-search' } }).context.scope;
+          const principal = trustVerifiedGatewayPrincipalContext(relayed, revision, undefined, {
+            appId: 'commerce-search',
+            buildMarker: 'commerce-search-build',
+            principalId,
+          });
+          const harness = yield* makeReadTestHarness({
+            access: 'allowed',
+            applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+            compositionRevision: revision,
+            executeOwnerQuery: () => Effect.die('Guest discovery has no local business query'),
+            expectedDeployment: deployment,
+            moduleCallRoute: { send: () => Effect.die('No owner call may run without the subject enrollment') },
+            operationTime: DateTime.toDateUtc(firstAt),
+            ownerAuthorizationDecision: 'allowed',
+            ownerRegistration: host,
+            scope: principal,
+            scopeAccess: 'allowed',
+          });
+          const result = yield* harness.runtime.runRead({
+            audience: 'commerce-customer-context',
+            input: explicit,
+            principal,
+            registration: guestStorefrontDiscoveryContextRead,
+            transport: { correlationId: principal.correlationId },
+          });
+          expect(result).toStrictEqual(deniedOutcome);
+          expect(harness.snapshot().routedCalls).toEqual([]);
+        }),
+    );
+  },
 );
-
 const laterRecheckBoundary = DateTime.makeUnsafe('2030-08-15T00:00:00.000Z');
 const applicationFirst = { oauthExpiry: laterRecheckBoundary, registryExpiry: registryBoundary } as const;
 

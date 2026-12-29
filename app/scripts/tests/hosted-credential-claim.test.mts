@@ -89,11 +89,11 @@ const API_BUNDLE_OUTPUTS = [
   },
 ] as const;
 
-for (const bundling of API_BUNDLE_OUTPUTS) {
-  it.live(
-    `fills a built ${bundling.format} bundle copy only through its own exposed claim, never from the host copy or the environment`,
-    () =>
-      Effect.scoped(
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  for (const bundling of API_BUNDLE_OUTPUTS) {
+    suite.effect(
+      `fills a built ${bundling.format} bundle copy only through its own exposed claim, never from the host copy or the environment`,
+      () =>
         Effect.gen(function* builtBundle() {
           const fs = yield* FileSystem.FileSystem;
           // Inside the workspace, so the bundle resolves its external `effect` as a built unit does.
@@ -130,7 +130,7 @@ for (const bundling of API_BUNDLE_OUTPUTS) {
             { concurrency: 2 },
           );
           expect(code).toBe(0);
-          expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(output.trim())).toEqual({
+          expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(output.trim())).toEqual({
             afterHandover: 'crm-module-key-000000',
             answer: { accepted: ['crm'], refused: ['pricing'] },
             beforeHandover: null,
@@ -139,9 +139,9 @@ for (const bundling of API_BUNDLE_OUTPUTS) {
             throughHostCopy: null,
           });
         }),
-      ).pipe(Effect.provide(NodeServices.layer)),
-  );
-}
+    );
+  }
+});
 
 const TopologySchema = Schema.Struct({
   verticals: Schema.Array(Schema.Struct({ id: Schema.String, path: Schema.String })),
@@ -151,29 +151,33 @@ const TopologySchema = Schema.Struct({
  * The built-artefact inspection runs only where the artefacts exist: the job that built the units and the Outbox
  * Worker turns it on with `ONTOS_INSPECT_BUILT_ARTEFACTS=true`. Turned on, it fails when it finds nothing to inspect.
  */
-it.effect('serves no credential store copy a host cannot claim, in any built unit or the Outbox Worker bundle', () =>
-  Effect.gen(function* builtUnits() {
-    const inspect = yield* Config.Boolean('ONTOS_INSPECT_BUILT_ARTEFACTS').pipe(Config.withDefault(false));
-    if (!inspect) {
-      return;
-    }
-    const fs = yield* FileSystem.FileSystem;
-    const topology = Schema.decodeUnknownSync(Schema.fromJsonString(TopologySchema))(
-      yield* fs.readFileString(path.join(workspace, 'topology/reference-topology.json')),
-    );
-    const units = [...topology.verticals.map(({ path: unit }) => unit), 'apps/shell-super-app'];
-    const built = yield* Effect.filter(units, (unit) => fs.exists(path.join(workspace, unit, API_BUNDLE)), {
-      concurrency: 1,
-    });
-    expect(built.length).toBeGreaterThan(0);
-    const problems = yield* Effect.forEach(built, (unit) => inspectServedUnit(path.join(workspace, unit)), {
-      concurrency: 1,
-    });
-    expect(problems.flat()).toEqual([]);
-    const worker = path.join(workspace, '.zerops/runtime/outbox-worker-host/worker.mjs');
-    expect(yield* fs.exists(worker)).toBe(true);
-    const source = yield* fs.readFileString(worker);
-    // One bundle, one copy: the host program's own, which it claims for every caller (`holdOwnStoreCopy`).
-    expect(storeCopiesIn(source)).toBe(1);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'serves no credential store copy a host cannot claim, in any built unit or the Outbox Worker bundle',
+    () =>
+      Effect.gen(function* builtUnits() {
+        const inspect = yield* Config.Boolean('ONTOS_INSPECT_BUILT_ARTEFACTS').pipe(Config.withDefault(false));
+        if (!inspect) {
+          return;
+        }
+        const fs = yield* FileSystem.FileSystem;
+        const topology = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(TopologySchema))(
+          yield* fs.readFileString(path.join(workspace, 'topology/reference-topology.json')),
+        );
+        const units = [...topology.verticals.map(({ path: unit }) => unit), 'apps/shell-super-app'];
+        const built = yield* Effect.filter(units, (unit) => fs.exists(path.join(workspace, unit, API_BUNDLE)), {
+          concurrency: 1,
+        });
+        expect(built.length).toBeGreaterThan(0);
+        const problems = yield* Effect.forEach(built, (unit) => inspectServedUnit(path.join(workspace, unit)), {
+          concurrency: 1,
+        });
+        expect(problems.flat()).toEqual([]);
+        const worker = path.join(workspace, '.zerops/runtime/outbox-worker-host/worker.mjs');
+        expect(yield* fs.exists(worker)).toBe(true);
+        const source = yield* fs.readFileString(worker);
+        // One bundle, one copy: the host program's own, which it claims for every caller (`holdOwnStoreCopy`).
+        expect(storeCopiesIn(source)).toBe(1);
+      }),
+  );
+});

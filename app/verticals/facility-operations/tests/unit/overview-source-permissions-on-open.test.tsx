@@ -13,7 +13,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import {
   CustomerListApi,
@@ -103,6 +103,7 @@ afterEach(unmountAll);
 
 it.live('opening the operations overview settles every independent source with its owner permission result', () =>
   Effect.gen(function* sourcePermissions() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* Effect.promise(() => preloadPage({ routeParams: {}, search: '' }));
     yield* mountInRoute(<SourceResults />, { path: 'provoz/prehled', url: '/cs/provoz/prehled' });
@@ -110,5 +111,5 @@ it.live('opening the operations overview settles every independent source with i
     for (const source of ['agreements', 'occupancy', 'property', 'finance', 'work', 'sales', 'parties', 'ops']) {
       expect(text()).toContain(`${source}: forbidden;`);
     }
-  }).pipe(Effect.ensuring(Effect.sync(unmountAll)), Effect.provide(network)),
+  }).pipe(Effect.ensuring(Effect.sync(unmountAll))),
 );

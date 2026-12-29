@@ -237,7 +237,11 @@ const withNativeTransaction = <A, E, R>(
         return yield* work(transaction);
       }),
     );
-  }).pipe(Effect.scoped, Effect.provide(Reactivity.layer), Effect.mapError(unavailable));
+  }).pipe(
+    Effect.scoped,
+    Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+    Effect.mapError(unavailable),
+  );
 
 const prepare = Effect.fn('PrivacyOrganizationBusinessSourceNative.prepare')(function* prepare(
   transaction: PrivacyTransaction,

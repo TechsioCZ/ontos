@@ -190,7 +190,7 @@ describe('Package Stock Item Binding', () => {
   it.effect('does not treat quantity-entry convenience as a Package Option', () =>
     Effect.gen(function* rejectConvenienceAsPackage() {
       const item = stockItem(1, '66666666-6666-4666-8666-666666666666');
-      const request = Schema.decodeUnknownSync(CatalogStockDemandSchema)({
+      const request = yield* Schema.decodeUnknownEffect(CatalogStockDemandSchema)({
         ...demand(1),
         catalogSelection: ordinarySelection,
       });
@@ -204,7 +204,7 @@ describe('Package Stock Item Binding', () => {
 
   it.effect('requires Catalog to identify the Selection meaning as a Package Option', () =>
     Effect.gen(function* requirePackageMeaning() {
-      const request = Schema.decodeUnknownSync(CatalogStockDemandSchema)({
+      const request = yield* Schema.decodeUnknownEffect(CatalogStockDemandSchema)({
         ...demand(1),
         exactSelectionMeaning: {
           id: 'catalog-owner:ordinary-variant',
@@ -212,7 +212,7 @@ describe('Package Stock Item Binding', () => {
         },
       });
 
-      const variantItem = Schema.decodeUnknownSync(StockItemSchema)({
+      const variantItem = yield* Schema.decodeUnknownEffect(StockItemSchema)({
         ...stockItem(1, '66666666-6666-4666-8666-666666666666'),
         exactSelectionMeaning: request.exactSelectionMeaning,
       });
@@ -247,7 +247,7 @@ describe('Package Stock Item Binding', () => {
   it.effect('rejects reuse of the historical Package Stock Item for a new exact Package meaning', () =>
     Effect.gen(function* rejectHistoricalItemReuse() {
       const historicalItem = stockItem(1, '66666666-6666-4666-8666-666666666666');
-      const erroneousBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const erroneousBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         ...binding(2, '99999999-9999-4999-8999-999999999999', stockItem(2, historicalItem.stockItemRef.resourceId)),
         stockItemRef: historicalItem.stockItemRef,
       });

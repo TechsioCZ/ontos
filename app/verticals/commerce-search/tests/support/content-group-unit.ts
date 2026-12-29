@@ -250,7 +250,7 @@ export const contentGroupUnit = Effect.fnUntraced(function* contentGroupUnit(inp
 }) {
   const { languageTag, options, storefrontAppId, tenantId } = input;
   const pageChoice = input.pageChoice ?? pageChoiceOf(TEST_STOREFRONT_REGISTRATION);
-  const unitId = Schema.decodeUnknownSync(GroupUnitIdSchema)(input.unitId);
+  const unitId = yield* Schema.decodeUnknownEffect(GroupUnitIdSchema)(input.unitId);
   const profile = yield* discoveryStructuredProfile({
     analyzer: { kind: 'none' },
     group: 'CONTENT',

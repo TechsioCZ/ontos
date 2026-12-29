@@ -390,8 +390,8 @@ it.live('decides a Set INELIGIBLE from one refused component whatever the undeci
             : Effect.fail(cannotVerify()),
       });
       const claim = claimOf(retailHolder, 'e'.repeat(64));
-      const refusedSet = Schema.decodeUnknownSync(AssortmentCatalogSelectionSchema)({
-        ...Schema.encodeSync(AssortmentCatalogSelectionSchema)(setSelection),
+      const refusedSet = yield* Schema.decodeUnknownEffect(AssortmentCatalogSelectionSchema)({
+        ...(yield* Schema.encodeEffect(AssortmentCatalogSelectionSchema)(setSelection)),
         variantRef: refusedSetVariant,
       });
       const issue = () =>

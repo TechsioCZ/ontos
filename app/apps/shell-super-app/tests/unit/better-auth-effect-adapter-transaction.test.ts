@@ -40,7 +40,9 @@ const fixture = Effect.gen(function* nativeTransactionFixture() {
     },
   );
   const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(
-    Effect.provide(scriptedPgClientLayer(acquire).pipe(Layer.provideMerge(Reactivity.layer))),
+    Effect.provideContext(
+      yield* Layer.build(scriptedPgClientLayer(acquire).pipe(Layer.provideMerge(Reactivity.layer))),
+    ),
   );
   const adapter = yield* makeEffectDrizzleAuthAdapter(executor, authDatabaseSchema);
   return { acquisitionContexts, adapter: adapter({}), endpointContext, statements };

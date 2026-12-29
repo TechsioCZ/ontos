@@ -3,7 +3,7 @@ import type { ActionHandlerContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
@@ -117,8 +117,8 @@ const context = (persistence: Services) =>
     return { events, outbox, value };
   });
 
-describe('Product attribute value committed selection source event', () => {
-  it.effect('publishes one linked source revision for each proven inheriting Variant', () =>
+it.layer(NodeCrypto.layer)('Product attribute value committed selection source event', (suite) => {
+  suite.effect('publishes one linked source revision for each proven inheriting Variant', () =>
     Effect.gen(function* sourceRevised() {
       const state = yield* context(
         services({
@@ -163,10 +163,10 @@ describe('Product attribute value committed selection source event', () => {
             message.topic === 'commerce.catalog.selection-source-changed.v1',
         ),
       ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('publishes the exact affected Variant for a Product source removal', () =>
+  suite.effect('publishes the exact affected Variant for a Product source removal', () =>
     Effect.gen(function* sourceRemoved() {
       const state = yield* context(
         services({
@@ -188,10 +188,10 @@ describe('Product attribute value committed selection source event', () => {
         variantRef: inheritedVariants[1],
       });
       expect(state.outbox[0]?.event).toBe(state.events[0]?.reference);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('stays silent for an empty proven population and fails closed when proof is absent', () =>
+  suite.effect('stays silent for an empty proven population and fails closed when proof is absent', () =>
     Effect.gen(function* silenceAndFailClosed() {
       const overridden = yield* context(
         services({
@@ -212,6 +212,6 @@ describe('Product attribute value committed selection source event', () => {
       expect(Schema.is(CatalogPersistenceUnavailable)(failure)).toBe(true);
       expect(unproven.events).toHaveLength(0);
       expect(unproven.outbox).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

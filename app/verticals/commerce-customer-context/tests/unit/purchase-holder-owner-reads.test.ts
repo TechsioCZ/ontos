@@ -1,3 +1,4 @@
+import { purchasingContextAt } from '../support/storefront-purchasing-context.fixture.ts';
 /**
  * E29 Q2 (ADR-0041, #898, #1952): Customer Context answers Assortment (the memberships) and Pricing (the Price Group) for
  * the Customer Profile of the HOLDER of a purchase-purpose context it verifies again itself, never for a profile the
@@ -12,10 +13,9 @@ import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/sys
 import { RequestExecutionSchema } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import type { PurchasePurposeContextRequest } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
-import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { Cause, ConfigProvider, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
-import { Base64 } from 'effect/encoding';
-import { TestClock } from 'effect/testing';
+
+import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -44,14 +44,7 @@ const counterpartyId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const counterpartyProfileId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const digest = 'e'.repeat(64);
 const asOf = '2026-12-01T10:00:00.000Z';
-const platform = Layer.mergeAll(
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 6)),
-    }),
-  ),
-  nodeCryptoLayer,
-);
+const setup = purchasingContextAt(NOW, 6);
 
 const storefrontClient: OperationalScope = {
   authBindingId: '33333333-3333-4333-8333-333333333333',
@@ -297,113 +290,132 @@ const denied = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 const fresh = (): Observed => ({ memberships: 0, priceGroups: 0 });
 
 it.effect('reads the memberships of the profile the verified context is held by, Retail and Counterparty alike', () =>
-  Effect.gen(function* held() {
-    yield* TestClock.setTime(NOW);
-    const observed = fresh();
-    const retail = yield* memberships(retailClaim, yield* issuedRef(retailClaim), retailProfile, { observed });
-    expect(retail.result.profile).toStrictEqual(retailProfile);
-    // The Counterparty holder's purchasing profile is the owner's own fact, not the Counterparty the claim names.
-    const counterparty = yield* memberships(
-      counterpartyClaim,
-      yield* issuedRef(counterpartyClaim),
-      counterpartyProfile,
-      { observed },
-    );
-    expect(counterparty.result.profile).toStrictEqual(counterpartyProfile);
-    expect(observed.memberships).toBe(2);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* held() {
+        const observed = fresh();
+        const retail = yield* memberships(retailClaim, yield* issuedRef(retailClaim), retailProfile, { observed });
+        expect(retail.result.profile).toStrictEqual(retailProfile);
+        // The Counterparty holder's purchasing profile is the owner's own fact, not the Counterparty the claim names.
+        const counterparty = yield* memberships(
+          counterpartyClaim,
+          yield* issuedRef(counterpartyClaim),
+          counterpartyProfile,
+          { observed },
+        );
+        expect(counterparty.result.profile).toStrictEqual(counterpartyProfile);
+        expect(observed.memberships).toBe(2);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect(
   'refuses memberships for a profile the verified context is not held by, another holder or a revoked right',
   () =>
-    Effect.gen(function* refusals() {
-      yield* TestClock.setTime(NOW);
-      const observed = fresh();
-      const contextRef = yield* issuedRef(retailClaim);
-      const other = { ...retailProfile, profileRef: { ...retailProfile.profileRef, resourceId: otherProfileId } };
-      expect(yield* denied(memberships(retailClaim, contextRef, other, { observed }))).toBe(true);
-      // The Counterparty profile named for a Retail holder is another profile of another kind.
-      expect(yield* denied(memberships(retailClaim, contextRef, counterpartyProfile, { observed }))).toBe(true);
-      // The holder lost the right between the issue and this use.
-      expect(yield* denied(memberships(retailClaim, contextRef, retailProfile, { held: false, observed }))).toBe(true);
-      // A Guest has no profile.
-      const guest = {
-        ...retailClaim,
-        scope: {
-          ...retailClaim.scope,
-          holder: {
-            continuity: { guestEvidenceRef: 'ccc:guest-evidence:x', guestSessionRef: 'ccc:guest-session:x' },
-            kind: 'GUEST' as const,
-          },
-        },
-      };
-      expect(yield* denied(memberships(guest, contextRef, retailProfile, { observed }))).toBe(true);
-      expect(observed.memberships).toBe(0);
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* refusals() {
+          const observed = fresh();
+          const contextRef = yield* issuedRef(retailClaim);
+          const other = { ...retailProfile, profileRef: { ...retailProfile.profileRef, resourceId: otherProfileId } };
+          expect(yield* denied(memberships(retailClaim, contextRef, other, { observed }))).toBe(true);
+          // The Counterparty profile named for a Retail holder is another profile of another kind.
+          expect(yield* denied(memberships(retailClaim, contextRef, counterpartyProfile, { observed }))).toBe(true);
+          // The holder lost the right between the issue and this use.
+          expect(yield* denied(memberships(retailClaim, contextRef, retailProfile, { held: false, observed }))).toBe(
+            true,
+          );
+          // A Guest has no profile.
+          const guest = {
+            ...retailClaim,
+            scope: {
+              ...retailClaim.scope,
+              holder: {
+                continuity: { guestEvidenceRef: 'ccc:guest-evidence:x', guestSessionRef: 'ccc:guest-session:x' },
+                kind: 'GUEST' as const,
+              },
+            },
+          };
+          expect(yield* denied(memberships(guest, contextRef, retailProfile, { observed }))).toBe(true);
+          expect(observed.memberships).toBe(0);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
 );
 
 it.effect('refuses the memberships to a relayed customer and to every actor but Assortment', () =>
-  Effect.gen(function* actors() {
-    yield* TestClock.setTime(NOW);
-    const observed = fresh();
-    const contextRef = yield* issuedRef(retailClaim);
-    for (const scope of [
-      relayedBy('assortment', customerSession),
-      ...['commerce-cart', 'pricing', 'availability', 'tax', 'commerce-storefront-api'].map((appId) =>
-        relayedBy(appId),
-      ),
-      storefrontClient,
-    ]) {
-      expect(yield* denied(memberships(retailClaim, contextRef, retailProfile, { observed, scope }))).toBe(true);
-    }
-    expect(observed.memberships).toBe(0);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* actors() {
+        const observed = fresh();
+        const contextRef = yield* issuedRef(retailClaim);
+        for (const scope of [
+          relayedBy('assortment', customerSession),
+          ...['commerce-cart', 'pricing', 'availability', 'tax', 'commerce-storefront-api'].map((appId) =>
+            relayedBy(appId),
+          ),
+          storefrontClient,
+        ]) {
+          expect(yield* denied(memberships(retailClaim, contextRef, retailProfile, { observed, scope }))).toBe(true);
+        }
+        expect(observed.memberships).toBe(0);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('resolves the Price Group of the profile the verified context is held by, and of no other', () =>
-  Effect.gen(function* resolved() {
-    yield* TestClock.setTime(NOW);
-    const observed = fresh();
-    const contextRef = yield* issuedRef(retailClaim);
-    const answer = yield* priceGroup(priceGroupRequest(retailClaim, contextRef, 'RETAIL', profileId), { observed });
-    expect(answer.result.profile.resourceId).toBe(profileId);
-    // The snapshot and its recheck each read the assignment set once.
-    expect(observed.priceGroups).toBe(2);
-    // Another profile named, a revoked right and a Guest are refused and nothing is resolved for them.
-    expect(
-      yield* denied(priceGroup(priceGroupRequest(retailClaim, contextRef, 'RETAIL', otherProfileId), { observed })),
-    ).toBe(true);
-    expect(
-      yield* denied(
-        priceGroup(priceGroupRequest(retailClaim, contextRef, 'RETAIL', profileId), { held: false, observed }),
-      ),
-    ).toBe(true);
-    expect(
-      yield* denied(
-        priceGroup(priceGroupRequest(retailClaim, contextRef, 'COUNTERPARTY', counterpartyProfileId), { observed }),
-      ),
-    ).toBe(true);
-    expect(observed.priceGroups).toBe(2);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* resolved() {
+        const observed = fresh();
+        const contextRef = yield* issuedRef(retailClaim);
+        const answer = yield* priceGroup(priceGroupRequest(retailClaim, contextRef, 'RETAIL', profileId), { observed });
+        expect(answer.result.profile.resourceId).toBe(profileId);
+        // The snapshot and its recheck each read the assignment set once.
+        expect(observed.priceGroups).toBe(2);
+        // Another profile named, a revoked right and a Guest are refused and nothing is resolved for them.
+        expect(
+          yield* denied(priceGroup(priceGroupRequest(retailClaim, contextRef, 'RETAIL', otherProfileId), { observed })),
+        ).toBe(true);
+        expect(
+          yield* denied(
+            priceGroup(priceGroupRequest(retailClaim, contextRef, 'RETAIL', profileId), { held: false, observed }),
+          ),
+        ).toBe(true);
+        expect(
+          yield* denied(
+            priceGroup(priceGroupRequest(retailClaim, contextRef, 'COUNTERPARTY', counterpartyProfileId), { observed }),
+          ),
+        ).toBe(true);
+        expect(observed.priceGroups).toBe(2);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('refuses the Price Group to a relayed customer, the Cart, Assortment, TAX and the unrelayed client', () =>
-  Effect.gen(function* actors() {
-    yield* TestClock.setTime(NOW);
-    const observed = fresh();
-    const contextRef = yield* issuedRef(retailClaim);
-    for (const scope of [
-      relayedBy('pricing', customerSession),
-      ...['commerce-cart', 'assortment', 'availability', 'tax', 'commerce-storefront-api'].map((appId) =>
-        relayedBy(appId),
-      ),
-      storefrontClient,
-    ]) {
-      expect(
-        yield* denied(priceGroup(priceGroupRequest(retailClaim, contextRef, 'RETAIL', profileId), { observed, scope })),
-      ).toBe(true);
-    }
-    expect(observed.priceGroups).toBe(0);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* actors() {
+        const observed = fresh();
+        const contextRef = yield* issuedRef(retailClaim);
+        for (const scope of [
+          relayedBy('pricing', customerSession),
+          ...['commerce-cart', 'assortment', 'availability', 'tax', 'commerce-storefront-api'].map((appId) =>
+            relayedBy(appId),
+          ),
+          storefrontClient,
+        ]) {
+          expect(
+            yield* denied(
+              priceGroup(priceGroupRequest(retailClaim, contextRef, 'RETAIL', profileId), { observed, scope }),
+            ),
+          ).toBe(true);
+        }
+        expect(observed.priceGroups).toBe(0);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );

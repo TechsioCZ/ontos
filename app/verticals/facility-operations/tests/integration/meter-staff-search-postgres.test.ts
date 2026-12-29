@@ -14,14 +14,14 @@ import type { CoreSearchStaffAuthorization } from '@app/core-runtime/search/foun
 import { ontosSearchCorpusDeployment } from '@app/core-runtime/search/foundation/staff-corpus';
 import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
 import { makePostgresCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/live';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { makeCoreSearchStaffWriters } from '@app/core-runtime/search/structured/persistence-write';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
 import { Effect, Layer, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it } from 'effect-rstest';
+
+import { expect, it } from 'effect-rstest';
 
 import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
 import { ApplyCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
@@ -41,11 +41,11 @@ import { facilityOperationsManifest } from '../../vertical.manifest.ts';
 
 const ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 const registrations = projectOntosStaffSearchRegistrations(facilityOperationsManifest) ?? [];
-const staffWritersLive = CoreSearchStaffWritersLive({
+const staffWriters = makeCoreSearchStaffWriters({
   registrations,
   writerModuleKey: meterStaffIndexUnit.writerModuleKey,
 });
-const services = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
+
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 class RolledBack extends Schema.TaggedError<RolledBack>()('RolledBack', {}) {}
@@ -96,15 +96,16 @@ const makeFacilityDatabase = Effect.fn('MeterStaffSearchPostgres.database')(func
     }),
   );
   const tenant: OperationalScope = {
-    ...Schema.decodeSync(TrustedPrincipalContextSchema)({
+    ...(yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
       authContextRef: 'job:meter-staff-search-postgres:run:1',
       authMethod: 'system',
       principalId,
       tenantId,
-    }),
+    })),
     correlationId: 'meter-staff-search-postgres',
   };
   const company: OperationalScope = { ...tenant, legalEntityId };
+  const writers = yield* staffWriters;
   /** One runtime-role transaction in `scope`; it commits when `work` succeeds and rolls back otherwise. */
   const inScope = <Value, Failure>(
     scope: OperationalScope,
@@ -114,7 +115,7 @@ const makeFacilityDatabase = Effect.fn('MeterStaffSearchPostgres.database')(func
       .transaction((raw: RawTransaction) =>
         installOperationalScope(raw, scope, ENROLLMENT).pipe(Effect.orDie, Effect.flatMap(work)),
       )
-      .pipe(Effect.provide(staffWritersLive));
+      .pipe(Effect.provideService(CoreSearchStaffWriters, writers));
   const deployment = yield* ontosSearchCorpusDeployment(tenantId);
   const corpus = makePostgresCoreSearchStaffCorpus(runtime, { ...deployment, enrollment: ENROLLMENT });
   const profileFingerprint = deployment.binding.fingerprint;
@@ -176,87 +177,93 @@ const makeFacilityDatabase = Effect.fn('MeterStaffSearchPostgres.database')(func
   return { authorized, company, inScope, otherLegalEntityId, principalId, search, tenant };
 });
 
-describe('Meter staff search on native PostgreSQL', () => {
-  it.live('finds a meter in the commit that creates it, only by its operational facts and staff its read admits', () =>
-    Effect.gen(function* meterStaffSearch() {
-      const database = yield* makeFacilityDatabase();
-      const { company } = database;
+const meterStaffSearchScenario = Effect.gen(function* meterStaffSearch() {
+  const database = yield* makeFacilityDatabase();
+  const { company } = database;
 
-      // The unit serves before any meter: the first build of an empty Tenant.
-      yield* database.inScope(database.tenant, (transaction) =>
-        Effect.gen(function* firstBuild() {
-          const writer = yield* (yield* CoreSearchStaffWriters).forTransaction(transaction);
-          const { buildingEpoch } = yield* writer.changeEpoch(
-            { kind: 'begin-first', unit: meterStaffIndexUnit },
-            database.tenant,
-          );
-          yield* writer.changeEpoch(
-            {
-              expectedEpoch: CORE_SEARCH_STAFF_NO_EPOCH,
-              kind: 'flip',
-              nextEpoch: buildingEpoch ?? '',
-              unit: meterStaffIndexUnit,
-            },
-            database.tenant,
-          );
-        }),
+  // The unit serves before any meter: the first build of an empty Tenant.
+  yield* database.inScope(database.tenant, (transaction) =>
+    Effect.gen(function* firstBuild() {
+      const writer = yield* (yield* CoreSearchStaffWriters).forTransaction(transaction);
+      const { buildingEpoch } = yield* writer.changeEpoch(
+        { kind: 'begin-first', unit: meterStaffIndexUnit },
+        database.tenant,
       );
-      /** Applies one meter command as Action `invocationId` in a company transaction; `fail` rolls it back. */
-      const apply = (payload: Effect.Success<ReturnType<typeof command>>, invocationId: string, fail = false) =>
-        database.inScope(company, (transaction) =>
-          persistenceService(transaction, { preparedGrants: manager, scope: company }).pipe(
-            Effect.flatMap((facility) => facility.apply(payload.command, payload.expectedRevision, invocationId)),
-            Effect.andThen(fail ? Effect.fail(new RolledBack()) : Effect.void),
-          ),
-        );
-
-      const meterId = yield* nextId;
-      const meter = {
-        _tag: 'MeterCreate',
-        consumer: 'Nájemce Kavárna',
-        medium: 'ELECTRICITY',
-        serialNumber: 'EL-2026-0042',
-        supplier: 'Dodavatel Proudomil',
-        supplyPoint: 'EAN859182400100000042',
-        unit: 'kWh',
-      } as const;
-      yield* apply(yield* command(meter, 0), meterId);
-      // A creation that rolls back leaves no meter and nothing to find.
-      yield* Effect.flip(
-        apply(
-          yield* command({ ...meter, medium: 'WATER', serialNumber: 'VO-2026-0007', unit: 'm3' }, 1),
-          yield* nextId,
-          true,
-        ),
+      yield* writer.changeEpoch(
+        {
+          expectedEpoch: CORE_SEARCH_STAFF_NO_EPOCH,
+          kind: 'flip',
+          nextEpoch: buildingEpoch ?? '',
+          unit: meterStaffIndexUnit,
+        },
+        database.tenant,
       );
-
-      const everyMeter = database.authorized(allInScope);
-      const found = { ids: [`${company.legalEntityId}.${meterId}`], total: 1 };
-      const nothing = { ids: [], total: 0 };
-      expect(yield* database.search('EL-2026-0042', everyMeter)).toEqual(found);
-      expect(yield* database.search('EL-20', everyMeter, { kind: 'prefix' })).toEqual(found);
-      expect(yield* database.search('EAN859182400100000042', everyMeter, { kind: 'code' })).toEqual(found);
-      expect(yield* database.search('Elektřina', everyMeter)).toEqual(found);
-      // The supplier and consumer are not facts the meter read opens: no entry carries them.
-      expect(yield* database.search('Proudomil', everyMeter)).toEqual(nothing);
-      expect(yield* database.search('VO-2026-0007', everyMeter)).toEqual(nothing);
-
-      // Without the meter read or in another company: nothing is found and the total stays zero.
-      for (const [text, kind] of [
-        ['EL-2026-0042', 'word'],
-        ['EL-20', 'prefix'],
-        ['EAN859182400100000042', 'code'],
-      ] as const) {
-        expect(yield* database.search(text, database.authorized(), { kind })).toEqual(nothing);
-        expect(yield* database.search(text, everyMeter, { kind, legalEntityId: database.otherLegalEntityId })).toEqual(
-          nothing,
-        );
-      }
-
-      // Retiring the meter tombstones its entry in the commit that retires it.
-      const { _tag: _create, ...fields } = meter;
-      yield* apply(yield* command({ ...fields, _tag: 'MeterUpdate', meterId, status: 'RETIRED' }, 1), yield* nextId);
-      expect(yield* database.search('EL-2026-0042', everyMeter)).toEqual(nothing);
-    }).pipe(Effect.scoped, Effect.provide(services)),
+    }),
   );
+  /** Applies one meter command as Action `invocationId` in a company transaction; `fail` rolls it back. */
+  const apply = (payload: Effect.Success<ReturnType<typeof command>>, invocationId: string, fail = false) =>
+    database.inScope(company, (transaction) =>
+      persistenceService(transaction, { preparedGrants: manager, scope: company }).pipe(
+        Effect.flatMap((facility) => facility.apply(payload.command, payload.expectedRevision, invocationId)),
+        Effect.andThen(fail ? Effect.fail(new RolledBack()) : Effect.void),
+      ),
+    );
+
+  const meterId = yield* nextId;
+  const meter = {
+    _tag: 'MeterCreate',
+    consumer: 'Nájemce Kavárna',
+    medium: 'ELECTRICITY',
+    serialNumber: 'EL-2026-0042',
+    supplier: 'Dodavatel Proudomil',
+    supplyPoint: 'EAN859182400100000042',
+    unit: 'kWh',
+  } as const;
+  yield* apply(yield* command(meter, 0), meterId);
+  // A creation that rolls back leaves no meter and nothing to find.
+  yield* Effect.flip(
+    apply(
+      yield* command({ ...meter, medium: 'WATER', serialNumber: 'VO-2026-0007', unit: 'm3' }, 1),
+      yield* nextId,
+      true,
+    ),
+  );
+
+  const everyMeter = database.authorized(allInScope);
+  const found = { ids: [`${company.legalEntityId}.${meterId}`], total: 1 };
+  const nothing = { ids: [], total: 0 };
+  expect(yield* database.search('EL-2026-0042', everyMeter)).toEqual(found);
+  expect(yield* database.search('EL-20', everyMeter, { kind: 'prefix' })).toEqual(found);
+  expect(yield* database.search('EAN859182400100000042', everyMeter, { kind: 'code' })).toEqual(found);
+  expect(yield* database.search('Elektřina', everyMeter)).toEqual(found);
+  // The supplier and consumer are not facts the meter read opens: no entry carries them.
+  expect(yield* database.search('Proudomil', everyMeter)).toEqual(nothing);
+  expect(yield* database.search('VO-2026-0007', everyMeter)).toEqual(nothing);
+
+  // Without the meter read or in another company: nothing is found and the total stays zero.
+  for (const [text, kind] of [
+    ['EL-2026-0042', 'word'],
+    ['EL-20', 'prefix'],
+    ['EAN859182400100000042', 'code'],
+  ] as const) {
+    expect(yield* database.search(text, database.authorized(), { kind })).toEqual(nothing);
+    expect(yield* database.search(text, everyMeter, { kind, legalEntityId: database.otherLegalEntityId })).toEqual(
+      nothing,
+    );
+  }
+
+  // Retiring the meter tombstones its entry in the commit that retires it.
+  const { _tag: _create, ...fields } = meter;
+  yield* apply(yield* command({ ...fields, _tag: 'MeterUpdate', meterId, status: 'RETIRED' }, 1), yield* nextId);
+  expect(yield* database.search('EL-2026-0042', everyMeter)).toEqual(nothing);
 });
+
+it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })(
+  'Meter staff search on native PostgreSQL',
+  (suite) => {
+    suite.effect(
+      'finds a meter in the commit that creates it, only by its operational facts and staff its read admits',
+      () => meterStaffSearchScenario,
+    );
+  },
+);

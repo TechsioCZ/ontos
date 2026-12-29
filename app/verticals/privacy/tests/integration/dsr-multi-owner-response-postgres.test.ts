@@ -121,7 +121,7 @@ const makeDsrNative = Effect.fn('DsrMultiOwner.makeNative')(function* makeDsrNat
       Layer.provideMerge(Reactivity.layer),
     ),
   );
-  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(coreEvidenceServices));
+  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provideContext(coreEvidenceServices));
   const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
     ...fixture.manager,
     legalEntityId: fixture.legalEntityId,
@@ -599,7 +599,7 @@ const makeDsrHttp = Effect.fn('DsrMultiOwner.makeHttp')(function* makeDsrHttp(
     return yield* executeDsrCasesWithAuthorization({ caseRefs: [native.caseRef] }, yield* authorize(), yield* nextId, {
       baseUrl,
       compositionRevision: native.snapshot.composition.revision,
-    }).pipe(Effect.provide(FetchHttpClient.layer));
+    });
   });
   const respond = Effect.fn('DsrMultiOwner.mountedResponse')(function* respond(idempotencyKey: string) {
     return yield* executeRecordDsrResponseWithAuthorization(
@@ -616,7 +616,7 @@ const makeDsrHttp = Effect.fn('DsrMultiOwner.makeHttp')(function* makeDsrHttp(
       yield* authorize(),
       yield* nextId,
       { baseUrl, compositionRevision: native.snapshot.composition.revision, idempotencyKey },
-    ).pipe(Effect.provide(FetchHttpClient.layer));
+    );
   });
   return { read, respond };
 });
@@ -700,219 +700,225 @@ it('rejects mismatched TEST endpoint metadata, elevated native identities and su
   expect(dsrTestStorageGuards.privileges({ ...allowed, select: false })).toBe(false);
 });
 
-it.live(
-  'persists both required owners of one obligation and gates final response, delivery, closure and replay',
-  () =>
-    Effect.gen(function* completeMultiOwner() {
-      const native = yield* makeDsrNative([testOwnerA, testOwnerB], DateTime.formatIso(yield* DateTime.now));
-      yield* Effect.gen(function* registeredWorkflow() {
-        yield* native.create();
-        yield* native.decide();
-        const taskA = yield* native.recordTask(testOwnerA);
-        const responseKey = yield* nextId;
-        const missingB = yield* native.respond(false, responseKey).pipe(Effect.flip);
-        expect(missingB).toMatchObject({ code: 'privacy_operation_conflict' });
-        const [missingOwnerCase] = (yield* native.read()).items;
-        assert(missingOwnerCase !== undefined);
-        expect(missingOwnerCase.responses).toEqual([]);
-        const taskB = yield* native.recordTask(testOwnerB);
-        expect(taskA.taskRef).not.toBe(taskB.taskRef);
-        expect(taskA.idempotencyKey).not.toBe(taskB.idempotencyKey);
-        expect(taskA.outcomeRef).not.toEqual(taskB.outcomeRef);
-        const interim = yield* native.respond(false, responseKey);
-        expect(interim.final).toBe(false);
-        const workflow = yield* native.read();
-        assert(workflow.items[0] !== undefined);
-        expect(workflow.items[0].tasks).toHaveLength(2);
-        expect(workflow.items[0].decisions).toHaveLength(1);
-        expect(workflow.items[0].responses).toEqual([interim]);
-        expect(new Set(workflow.items[0].tasks.map(({ ownerModuleId }) => ownerModuleId))).toEqual(
-          new Set([testOwnerA, testOwnerB]),
-        );
-        const noDelivery = yield* native.respond(true, yield* nextId).pipe(Effect.flip);
-        expect(noDelivery).toMatchObject({ code: 'privacy_operation_conflict' });
-        const prematureClose = yield* native.close('CLOSED').pipe(Effect.flip);
-        expect(prematureClose).toMatchObject({ code: 'privacy_operation_conflict' });
-        yield* native.deliver();
-        const finalKey = yield* nextId;
-        const final = yield* native.respond(true, finalKey, native.evidenceRef);
-        const retained = yield* native.read();
-        assert(retained.items[0] !== undefined);
-        expect(retained.items[0].responses).toEqual([interim, final]);
-        const beforeReplay = yield* native.fixture.evidence(native.coreEvidenceExecutor);
-        const replay = yield* native.respond(true, finalKey, native.evidenceRef).pipe(Effect.flip);
-        expect(Schema.is(ActionAlreadyCommitted)(replay)).toBe(true);
-        const afterReplay = yield* native.fixture.evidence(native.coreEvidenceExecutor);
-        expect(afterReplay.invocations).toEqual(beforeReplay.invocations);
-        expect(afterReplay.audits).toEqual(beforeReplay.audits);
-        expect(afterReplay.events).toEqual(beforeReplay.events);
-        expect(afterReplay.outbox).toEqual(beforeReplay.outbox);
-        const [afterReplayCase] = (yield* native.read()).items;
-        assert(afterReplayCase !== undefined);
-        expect(afterReplayCase.responses).toEqual(retained.items[0].responses);
-        yield* native.close('RESPONDED');
-        yield* native.close('CLOSED');
-        const [closedCase] = (yield* native.read()).items;
-        assert(closedCase !== undefined);
-        expect(closedCase.caseRecord.status).toBe('CLOSED');
-        const [retainedTasksCase] = (yield* native.read()).items;
-        assert(retainedTasksCase !== undefined);
-        expect(retainedTasksCase.tasks).toEqual(retained.items[0].tasks);
-      }).pipe(Effect.provideContext(native.context));
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
-  120_000,
-);
-
-it.live(
-  'retains incomplete interim work and rejects conflicting or foreign multi-owner evidence',
-  () =>
-    Effect.gen(function* incompleteMultiOwner() {
-      const native = yield* makeDsrNative([testOwnerA, testOwnerB], DateTime.formatIso(yield* DateTime.now));
-      yield* Effect.gen(function* registeredNegatives() {
-        yield* native.create();
-        yield* native.decide();
-        yield* native.recordTask(testOwnerA);
-        yield* Ref.set(native.status, 'PENDING');
-        yield* native.recordTask(testOwnerB);
-        const interim = yield* native.respond(false, yield* nextId);
-        expect(interim.final).toBe(false);
-        yield* native.deliver();
-        const incomplete = yield* native.respond(true, yield* nextId, native.evidenceRef).pipe(Effect.flip);
-        expect(incomplete).toMatchObject({ code: 'privacy_operation_conflict' });
-        const [incompleteCase] = (yield* native.read()).items;
-        assert(incompleteCase !== undefined);
-        expect(incompleteCase.responses).toEqual([interim]);
-        for (const mode of ['duplicate', 'foreign', 'unavailable'] as const) {
-          yield* Ref.set(native.inventoryMode, mode);
-          const refused = yield* native.respond(false, yield* nextId).pipe(Effect.flip);
-          expect(refused).toMatchObject({
-            code: mode === 'unavailable' ? 'privacy_operation_persistence_unavailable' : 'privacy_action_rejected',
-          });
-          const [refusedInventoryCase] = (yield* native.read()).items;
-          assert(refusedInventoryCase !== undefined);
-          expect(refusedInventoryCase.responses).toEqual([interim]);
-        }
-        yield* Ref.set(native.inventoryMode, 'valid');
-        yield* Ref.set(native.status, 'SUCCEEDED');
-        yield* native.recordTask(testOwnerB);
-        yield* native.recordTask(testOwnerB, 'competing-task');
-        const competing = yield* native.respond(false, yield* nextId).pipe(Effect.flip);
-        expect(competing).toMatchObject({ code: 'privacy_operation_conflict' });
-        // v2: the one access gate decides this Action (O62); a principal without the executor
-        // assignment is refused by the gate, named on the fixture's own per-request owner seam.
-        native.deniedAccess.deny(native.fixture.legalEntityOnly.principalId, 'privacy.core.dsr-response.record');
-        const denied = yield* runAction({
-          payload: {
-            response: {
-              caseRef: native.caseRef,
-              decisionRefs: [`TEST.decision:${native.caseRef}`],
-              deliveryEvidenceRef: null,
-              final: false,
-              responseRef: 'TEST.denied',
-              scopeRefs: [native.obligationRef],
-            },
-          },
-          principal: { ...native.fixture.legalEntityOnly, legalEntityId: native.fixture.legalEntityId },
-          registration: recordDsrResponseAction,
-          transport: yield* native.transport(),
-        }).pipe(Effect.flip);
-        expect(denied).toMatchObject({ code: 'action_permission_denied' });
-        const [deniedCase] = (yield* native.read()).items;
-        assert(deniedCase !== undefined);
-        expect(deniedCase.responses).toEqual([interim]);
-      }).pipe(Effect.provideContext(native.context));
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
-  120_000,
-);
-
-it.live(
-  'accepts multi-owner response over actual generated HTTP receiving and returns retained workflow',
-  () =>
-    Effect.gen(function* publicMultiOwner() {
-      const native = yield* makeDsrNative([testOwnerA, testOwnerB], DateTime.formatIso(yield* DateTime.now));
-      yield* Effect.gen(function* publicWorkflow() {
-        yield* native.create();
-        yield* native.decide();
-        yield* native.recordTask(testOwnerA);
-        yield* native.recordTask(testOwnerB);
-        const http = yield* makeDsrHttp(native);
-        const response = yield* http.respond(yield* nextId);
-        const retained = yield* http.read();
-        assert(retained.items[0] !== undefined);
-        expect(retained.items[0].responses).toEqual([response]);
-        expect(retained.items[0].tasks).toHaveLength(2);
-        expect(retained.items[0].decisions).toHaveLength(1);
-      }).pipe(Effect.provideContext(native.context));
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
-  120_000,
-);
-
-it.live(
-  'keeps single-owner responses and scoped responses among distinct obligations under the same Controller',
-  () =>
-    Effect.gen(function* separateObligations() {
-      const native = yield* makeDsrNative([testOwnerA], DateTime.formatIso(yield* DateTime.now), 2);
-      yield* Effect.gen(function* scopedResponse() {
-        yield* native.create();
-        yield* native.decide();
-        yield* native.recordTask(testOwnerA);
-        const firstResponse = yield* native.respond(false, yield* nextId);
-        expect(firstResponse.scopeRefs).toEqual([native.obligationRef]);
-        const [firstObligationCase] = (yield* native.read()).items;
-        assert(firstObligationCase !== undefined);
-        expect(firstObligationCase.caseRecord.controllerObligations).toHaveLength(2);
-        const [firstResponseCase] = (yield* native.read()).items;
-        assert(firstResponseCase !== undefined);
-        expect(firstResponseCase.responses).toEqual([firstResponse]);
-        yield* native.decide(1);
-        yield* native.recordTask(testOwnerA, 'second-obligation', 1);
-        const nextResponse = yield* native.respond(false, yield* nextId);
-        const retained = yield* native.read();
-        assert(retained.items[0] !== undefined);
-        expect(retained.items[0].tasks).toHaveLength(2);
-        expect(retained.items[0].decisions).toHaveLength(2);
-        expect(retained.items[0].responses).toEqual([firstResponse, nextResponse]);
-      }).pipe(Effect.provideContext(native.context));
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
-  120_000,
-);
-
-it.live(
-  'TEST native redemption serializes duplicates, preserves replay across restart and retains typed store failure',
-  () =>
-    Effect.gen(function* nativeRedemption() {
-      const { makeRedemption } = yield* makeDsrIsolation();
-      const jti = yield* nextId;
-      const expiresAtEpochSeconds = Math.floor((yield* DateTime.nowAsDate).getTime() / 1000) + 300;
-      const input = { audience: 'privacy', expiresAtEpochSeconds, issuer: 'TEST.issuer', jti };
-      const closedService = yield* Effect.scoped(
-        Effect.gen(function* firstStorageScope() {
-          const layer = yield* makeRedemption();
-          const service = Context.get(yield* Layer.build(layer), GatewayAssertionRedemptionService);
-          const raced = yield* Effect.all(
-            [Effect.result(service.consume(input)), Effect.result(service.consume(input))],
-            { concurrency: 2 },
+it.layer(Layer.mergeAll(UnrecordedStaffWritersLive, nativeServices, FetchHttpClient.layer), {
+  excludeTestServices: true,
+})((suite) => {
+  suite.effect(
+    'persists both required owners of one obligation and gates final response, delivery, closure and replay',
+    () =>
+      Effect.gen(function* completeMultiOwner() {
+        const native = yield* makeDsrNative([testOwnerA, testOwnerB], DateTime.formatIso(yield* DateTime.now));
+        yield* Effect.gen(function* registeredWorkflow() {
+          yield* native.create();
+          yield* native.decide();
+          const taskA = yield* native.recordTask(testOwnerA);
+          const responseKey = yield* nextId;
+          const missingB = yield* native.respond(false, responseKey).pipe(Effect.flip);
+          expect(missingB).toMatchObject({ code: 'privacy_operation_conflict' });
+          const [missingOwnerCase] = (yield* native.read()).items;
+          assert(missingOwnerCase !== undefined);
+          expect(missingOwnerCase.responses).toEqual([]);
+          const taskB = yield* native.recordTask(testOwnerB);
+          expect(taskA.taskRef).not.toBe(taskB.taskRef);
+          expect(taskA.idempotencyKey).not.toBe(taskB.idempotencyKey);
+          expect(taskA.outcomeRef).not.toEqual(taskB.outcomeRef);
+          const interim = yield* native.respond(false, responseKey);
+          expect(interim.final).toBe(false);
+          const workflow = yield* native.read();
+          assert(workflow.items[0] !== undefined);
+          expect(workflow.items[0].tasks).toHaveLength(2);
+          expect(workflow.items[0].decisions).toHaveLength(1);
+          expect(workflow.items[0].responses).toEqual([interim]);
+          expect(new Set(workflow.items[0].tasks.map(({ ownerModuleId }) => ownerModuleId))).toEqual(
+            new Set([testOwnerA, testOwnerB]),
           );
-          expect(raced.filter(Result.isSuccess)).toHaveLength(1);
-          expect(
-            raced.filter(Result.isFailure).every(({ failure }) => Schema.is(GatewayAssertionReplayError)(failure)),
-          ).toBe(true);
-          yield* service.consume({ ...input, audience: 'TEST.other-audience' });
-          yield* service.consume({ ...input, issuer: 'TEST.other-issuer' });
-          const expiredJti = yield* nextId;
-          const expired = yield* service
-            .consume({ ...input, expiresAtEpochSeconds: 0, jti: expiredJti })
-            .pipe(Effect.flip);
-          expect(Schema.is(GatewayAssertionReplayError)(expired)).toBe(true);
-          yield* service.consume({ ...input, jti: expiredJti });
-          return service;
-        }),
-      );
-      const unavailable = yield* closedService.consume({ ...input, jti: yield* nextId }).pipe(Effect.flip);
-      expect(Schema.is(GatewayAssertionRedemptionUnavailableError)(unavailable)).toBe(true);
-      const reopened = Context.get(yield* Layer.build(yield* makeRedemption()), GatewayAssertionRedemptionService);
-      const replay = yield* reopened.consume(input).pipe(Effect.flip);
-      expect(Schema.is(GatewayAssertionReplayError)(replay)).toBe(true);
-    }).pipe(Effect.provide(nativeServices)),
-  120_000,
-);
+          const noDelivery = yield* native.respond(true, yield* nextId).pipe(Effect.flip);
+          expect(noDelivery).toMatchObject({ code: 'privacy_operation_conflict' });
+          const prematureClose = yield* native.close('CLOSED').pipe(Effect.flip);
+          expect(prematureClose).toMatchObject({ code: 'privacy_operation_conflict' });
+          yield* native.deliver();
+          const finalKey = yield* nextId;
+          const final = yield* native.respond(true, finalKey, native.evidenceRef);
+          const retained = yield* native.read();
+          assert(retained.items[0] !== undefined);
+          expect(retained.items[0].responses).toEqual([interim, final]);
+          const beforeReplay = yield* native.fixture.evidence(native.coreEvidenceExecutor);
+          const replay = yield* native.respond(true, finalKey, native.evidenceRef).pipe(Effect.flip);
+          expect(Schema.is(ActionAlreadyCommitted)(replay)).toBe(true);
+          const afterReplay = yield* native.fixture.evidence(native.coreEvidenceExecutor);
+          expect(afterReplay.invocations).toEqual(beforeReplay.invocations);
+          expect(afterReplay.audits).toEqual(beforeReplay.audits);
+          expect(afterReplay.events).toEqual(beforeReplay.events);
+          expect(afterReplay.outbox).toEqual(beforeReplay.outbox);
+          const [afterReplayCase] = (yield* native.read()).items;
+          assert(afterReplayCase !== undefined);
+          expect(afterReplayCase.responses).toEqual(retained.items[0].responses);
+          yield* native.close('RESPONDED');
+          yield* native.close('CLOSED');
+          const [closedCase] = (yield* native.read()).items;
+          assert(closedCase !== undefined);
+          expect(closedCase.caseRecord.status).toBe('CLOSED');
+          const [retainedTasksCase] = (yield* native.read()).items;
+          assert(retainedTasksCase !== undefined);
+          expect(retainedTasksCase.tasks).toEqual(retained.items[0].tasks);
+        }).pipe(Effect.provideContext(native.context));
+      }),
+    120_000,
+  );
+
+  suite.effect(
+    'retains incomplete interim work and rejects conflicting or foreign multi-owner evidence',
+    () =>
+      Effect.gen(function* incompleteMultiOwner() {
+        const native = yield* makeDsrNative([testOwnerA, testOwnerB], DateTime.formatIso(yield* DateTime.now));
+        yield* Effect.gen(function* registeredNegatives() {
+          yield* native.create();
+          yield* native.decide();
+          yield* native.recordTask(testOwnerA);
+          yield* Ref.set(native.status, 'PENDING');
+          yield* native.recordTask(testOwnerB);
+          const interim = yield* native.respond(false, yield* nextId);
+          expect(interim.final).toBe(false);
+          yield* native.deliver();
+          const incomplete = yield* native.respond(true, yield* nextId, native.evidenceRef).pipe(Effect.flip);
+          expect(incomplete).toMatchObject({ code: 'privacy_operation_conflict' });
+          const [incompleteCase] = (yield* native.read()).items;
+          assert(incompleteCase !== undefined);
+          expect(incompleteCase.responses).toEqual([interim]);
+          for (const mode of ['duplicate', 'foreign', 'unavailable'] as const) {
+            yield* Ref.set(native.inventoryMode, mode);
+            const refused = yield* native.respond(false, yield* nextId).pipe(Effect.flip);
+            expect(refused).toMatchObject({
+              code: mode === 'unavailable' ? 'privacy_operation_persistence_unavailable' : 'privacy_action_rejected',
+            });
+            const [refusedInventoryCase] = (yield* native.read()).items;
+            assert(refusedInventoryCase !== undefined);
+            expect(refusedInventoryCase.responses).toEqual([interim]);
+          }
+          yield* Ref.set(native.inventoryMode, 'valid');
+          yield* Ref.set(native.status, 'SUCCEEDED');
+          yield* native.recordTask(testOwnerB);
+          yield* native.recordTask(testOwnerB, 'competing-task');
+          const competing = yield* native.respond(false, yield* nextId).pipe(Effect.flip);
+          expect(competing).toMatchObject({ code: 'privacy_operation_conflict' });
+          // v2: the one access gate decides this Action (O62); a principal without the executor
+          // assignment is refused by the gate, named on the fixture's own per-request owner seam.
+          native.deniedAccess.deny(native.fixture.legalEntityOnly.principalId, 'privacy.core.dsr-response.record');
+          const denied = yield* runAction({
+            payload: {
+              response: {
+                caseRef: native.caseRef,
+                decisionRefs: [`TEST.decision:${native.caseRef}`],
+                deliveryEvidenceRef: null,
+                final: false,
+                responseRef: 'TEST.denied',
+                scopeRefs: [native.obligationRef],
+              },
+            },
+            principal: { ...native.fixture.legalEntityOnly, legalEntityId: native.fixture.legalEntityId },
+            registration: recordDsrResponseAction,
+            transport: yield* native.transport(),
+          }).pipe(Effect.flip);
+          expect(denied).toMatchObject({ code: 'action_permission_denied' });
+          const [deniedCase] = (yield* native.read()).items;
+          assert(deniedCase !== undefined);
+          expect(deniedCase.responses).toEqual([interim]);
+        }).pipe(Effect.provideContext(native.context));
+      }),
+    120_000,
+  );
+
+  suite.effect(
+    'accepts multi-owner response over actual generated HTTP receiving and returns retained workflow',
+    () =>
+      Effect.gen(function* publicMultiOwner() {
+        const native = yield* makeDsrNative([testOwnerA, testOwnerB], DateTime.formatIso(yield* DateTime.now));
+        yield* Effect.gen(function* publicWorkflow() {
+          yield* native.create();
+          yield* native.decide();
+          yield* native.recordTask(testOwnerA);
+          yield* native.recordTask(testOwnerB);
+          const http = yield* makeDsrHttp(native);
+          const response = yield* http.respond(yield* nextId);
+          const retained = yield* http.read();
+          assert(retained.items[0] !== undefined);
+          expect(retained.items[0].responses).toEqual([response]);
+          expect(retained.items[0].tasks).toHaveLength(2);
+          expect(retained.items[0].decisions).toHaveLength(1);
+        }).pipe(Effect.provideContext(native.context));
+      }),
+    120_000,
+  );
+
+  suite.effect(
+    'keeps single-owner responses and scoped responses among distinct obligations under the same Controller',
+    () =>
+      Effect.gen(function* separateObligations() {
+        const native = yield* makeDsrNative([testOwnerA], DateTime.formatIso(yield* DateTime.now), 2);
+        yield* Effect.gen(function* scopedResponse() {
+          yield* native.create();
+          yield* native.decide();
+          yield* native.recordTask(testOwnerA);
+          const firstResponse = yield* native.respond(false, yield* nextId);
+          expect(firstResponse.scopeRefs).toEqual([native.obligationRef]);
+          const [firstObligationCase] = (yield* native.read()).items;
+          assert(firstObligationCase !== undefined);
+          expect(firstObligationCase.caseRecord.controllerObligations).toHaveLength(2);
+          const [firstResponseCase] = (yield* native.read()).items;
+          assert(firstResponseCase !== undefined);
+          expect(firstResponseCase.responses).toEqual([firstResponse]);
+          yield* native.decide(1);
+          yield* native.recordTask(testOwnerA, 'second-obligation', 1);
+          const nextResponse = yield* native.respond(false, yield* nextId);
+          const retained = yield* native.read();
+          assert(retained.items[0] !== undefined);
+          expect(retained.items[0].tasks).toHaveLength(2);
+          expect(retained.items[0].decisions).toHaveLength(2);
+          expect(retained.items[0].responses).toEqual([firstResponse, nextResponse]);
+        }).pipe(Effect.provideContext(native.context));
+      }),
+    120_000,
+  );
+});
+
+it.layer(Layer.mergeAll(nativeServices, FetchHttpClient.layer), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'TEST native redemption serializes duplicates, preserves replay across restart and retains typed store failure',
+    () =>
+      Effect.gen(function* nativeRedemption() {
+        const { makeRedemption } = yield* makeDsrIsolation();
+        const jti = yield* nextId;
+        const expiresAtEpochSeconds = Math.floor((yield* DateTime.nowAsDate).getTime() / 1000) + 300;
+        const input = { audience: 'privacy', expiresAtEpochSeconds, issuer: 'TEST.issuer', jti };
+        const closedService = yield* Effect.scoped(
+          Effect.gen(function* firstStorageScope() {
+            const layer = yield* makeRedemption();
+            const service = Context.get(yield* Layer.build(layer), GatewayAssertionRedemptionService);
+            const raced = yield* Effect.all(
+              [Effect.result(service.consume(input)), Effect.result(service.consume(input))],
+              { concurrency: 2 },
+            );
+            expect(raced.filter(Result.isSuccess)).toHaveLength(1);
+            expect(
+              raced.filter(Result.isFailure).every(({ failure }) => Schema.is(GatewayAssertionReplayError)(failure)),
+            ).toBe(true);
+            yield* service.consume({ ...input, audience: 'TEST.other-audience' });
+            yield* service.consume({ ...input, issuer: 'TEST.other-issuer' });
+            const expiredJti = yield* nextId;
+            const expired = yield* service
+              .consume({ ...input, expiresAtEpochSeconds: 0, jti: expiredJti })
+              .pipe(Effect.flip);
+            expect(Schema.is(GatewayAssertionReplayError)(expired)).toBe(true);
+            yield* service.consume({ ...input, jti: expiredJti });
+            return service;
+          }),
+        );
+        const unavailable = yield* closedService.consume({ ...input, jti: yield* nextId }).pipe(Effect.flip);
+        expect(Schema.is(GatewayAssertionRedemptionUnavailableError)(unavailable)).toBe(true);
+        const reopened = Context.get(yield* Layer.build(yield* makeRedemption()), GatewayAssertionRedemptionService);
+        const replay = yield* reopened.consume(input).pipe(Effect.flip);
+        expect(Schema.is(GatewayAssertionReplayError)(replay)).toBe(true);
+      }),
+    120_000,
+  );
+});

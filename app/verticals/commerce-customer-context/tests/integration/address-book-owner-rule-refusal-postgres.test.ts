@@ -96,10 +96,10 @@ const ProfileSchema = Schema.Struct({
 });
 const ownerRuleReasons = ['deny.owner.counterparty_grant_missing', 'requires.counterparty.address_book.manage'];
 
-it.live(
-  'refuses a Counterparty address for the full-access owner by the owner grant rule and says why; another company, tenant or person is refused at the operation context before that rule',
-  () =>
-    Effect.scoped(
+it.layer(Layer.mergeAll(services, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'refuses a Counterparty address for the full-access owner by the owner grant rule and says why; another company, tenant or person is refused at the operation context before that rule',
+    () =>
       Effect.gen(function* ownerRuleRefusal() {
         const snapshot = yield* enrollmentApplicationCompositionSnapshot;
         const isolated = yield* makeIsolatedNativeDatabaseFixture({
@@ -265,8 +265,6 @@ it.live(
         ]);
         return true;
       }),
-    )
-      .pipe(Effect.provide(services))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  180_000,
-);
+    180_000,
+  );
+});

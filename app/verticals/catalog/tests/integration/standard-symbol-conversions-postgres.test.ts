@@ -303,17 +303,15 @@ const measure = Effect.fn('StandardSymbolTest.measure')(function* measure(
     transaction,
     scopeOf(tenant.tenantId, tenant.principalId),
   );
-  const { attributeValueSetId } = yield* service
-    .setProductValues({
-      actionInvocationId: randomUUID(),
-      attributeDefinitionRef: reference('attribute-definition', attributeDefinitionId, tenant.tenantId),
-      expectedRevision: null,
-      principalId: tenant.principalId,
-      productRef: reference('product', productId, tenant.tenantId),
-      reason: 'Measured value',
-      values: [{ amount, kind: 'MEASUREMENT', unit }],
-    })
-    .pipe(Effect.provide(NodeCrypto.layer));
+  const { attributeValueSetId } = yield* service.setProductValues({
+    actionInvocationId: randomUUID(),
+    attributeDefinitionRef: reference('attribute-definition', attributeDefinitionId, tenant.tenantId),
+    expectedRevision: null,
+    principalId: tenant.principalId,
+    productRef: reference('product', productId, tenant.tenantId),
+    reason: 'Measured value',
+    values: [{ amount, kind: 'MEASUREMENT', unit }],
+  });
   const [stored] = yield* transaction
     .select({ amount: attributeValueItems.numericValue, unit: attributeValueItems.unit })
     .from(attributeValueItems)
@@ -593,207 +591,213 @@ interface Rehearsal {
   writesBefore?: unknown;
 }
 
-it.live('records the two standard facts and changes no existing Tenant row or Search value', () =>
-  Effect.scoped(
-    Effect.gen(function* existingTenantsUnchanged() {
-      expect(migration.some((statement) => /\b(?:TRIGGER|FUNCTION|UPDATE|DELETE)\b/u.test(statement))).toBe(false);
-      expect(seed).toContain('ON CONFLICT DO NOTHING');
-      const { admin } = yield* fixtureClients;
-      const observed: Rehearsal = {};
-      const outcome = yield* Effect.flip(
-        admin.transaction((transaction) =>
-          Effect.gen(function* rehearse() {
-            yield* transaction.execute(sql`set transaction isolation level repeatable read`);
-            const [tenantA, tenantB] = [newTenant(), newTenant()];
-            const a = yield* seedTenantA(transaction, tenantA);
-            const b = yield* seedTenantB(transaction, tenantB);
-            const tenants = [
-              { products: a.products, tenantId: tenantA.tenantId },
-              { products: b.products, tenantId: tenantB.tenantId },
-            ];
-            // The database exactly as it was after 20261217111840, with the fixtures in it.
-            yield* transaction.execute(sql`drop table "catalog"."standard_symbol_conversions"`);
-            observed.before = yield* dumpOf(transaction, tenants);
-            observed.writesBefore = yield* writesOf(transaction);
-            yield* Effect.forEach(migration, (statement) => transaction.execute(sql.raw(statement)), {
-              concurrency: 1,
-              discard: true,
-            });
-            observed.after = yield* dumpOf(transaction, tenants);
-            observed.writesAfter = yield* writesOf(transaction);
-            yield* transaction.execute(sql.raw(seed));
-            observed.reference = yield* transaction.select().from(standardSymbolConversions);
-            const [count] = yield* transaction.execute<{ rows: number }>(
-              sql`select count(*)::integer as rows from catalog.standard_symbol_conversions`,
-              'objects',
-            );
-            observed.reseeded = count?.rows ?? 0;
-            return yield* Effect.fail(rollback);
-          }),
-        ),
-      );
-      expect(outcome).toBe(rollback);
-      expect(observed.after).toEqual(observed.before);
-      expect(JSON.stringify(observed.after)).toBe(JSON.stringify(observed.before));
-      expect(observed.writesAfter).toEqual(observed.writesBefore);
-      expect(observed.reseeded).toBe(2);
-      expect(observed.reference).toEqual(
-        expect.arrayContaining([
-          { denominator: '1', fromSymbol: 'cm', measuredQuantity: 'length', numerator: '10', toSymbol: 'mm' },
-          { denominator: '10', fromSymbol: 'mm', measuredQuantity: 'length', numerator: '1', toSymbol: 'cm' },
-        ]),
-      );
-    }),
-  ),
-);
-
-// ---------------------------------------------------------------------------------------------
-// 2. cm <-> mm converts exactly as before, whatever the bindings are.
-
-it.live('converts cm and mm by the old factors on every length attribute, whatever its bindings', () =>
-  Effect.scoped(
-    Effect.gen(function* standardFactors() {
-      const { admin, runtime } = yield* fixtureClients;
-      const tenant = newTenant();
-      const a = yield* admin.transaction((transaction) => seedTenantA(transaction, tenant));
-      const capital = yield* admin.transaction((transaction) =>
-        enterTenant(transaction, tenant).pipe(Effect.andThen(defineMeasured(transaction, tenant, 'mm', 'Length'))),
-      );
-      const write = (definition: string, amount: number, unit: string) =>
-        runtime.transaction((transaction: CatalogTransaction) =>
-          measure(transaction, tenant, definition, amount, unit).pipe(Effect.map(({ stored }) => stored)),
+const existingTenantsUnchangedScenario = Effect.gen(function* existingTenantsUnchanged() {
+  expect(migration.some((statement) => /\b(?:TRIGGER|FUNCTION|UPDATE|DELETE)\b/u.test(statement))).toBe(false);
+  expect(seed).toContain('ON CONFLICT DO NOTHING');
+  const { admin } = yield* fixtureClients;
+  const observed: Rehearsal = {};
+  const outcome = yield* Effect.flip(
+    admin.transaction((transaction) =>
+      Effect.gen(function* rehearse() {
+        yield* transaction.execute(sql`set transaction isolation level repeatable read`);
+        const [tenantA, tenantB] = [newTenant(), newTenant()];
+        const a = yield* seedTenantA(transaction, tenantA);
+        const b = yield* seedTenantB(transaction, tenantB);
+        const tenants = [
+          { products: a.products, tenantId: tenantA.tenantId },
+          { products: b.products, tenantId: tenantB.tenantId },
+        ];
+        // The database exactly as it was after 20261217111840, with the fixtures in it.
+        yield* transaction.execute(sql`drop table "catalog"."standard_symbol_conversions"`);
+        observed.before = yield* dumpOf(transaction, tenants);
+        observed.writesBefore = yield* writesOf(transaction);
+        yield* Effect.forEach(migration, (statement) => transaction.execute(sql.raw(statement)), {
+          concurrency: 1,
+          discard: true,
+        });
+        observed.after = yield* dumpOf(transaction, tenants);
+        observed.writesAfter = yield* writesOf(transaction);
+        yield* transaction.execute(sql.raw(seed));
+        observed.reference = yield* transaction.select().from(standardSymbolConversions);
+        const [count] = yield* transaction.execute<{ rows: number }>(
+          sql`select count(*)::integer as rows from catalog.standard_symbol_conversions`,
+          'objects',
         );
-      const lengths = [
-        [a.attribute.millimetres, 'mm'],
-        [a.attribute.centimetres, 'cm'],
-        [a.attribute.sharedCentimetres, 'cm'],
-        [a.attribute.sharedMillimetres, 'mm'],
-        [a.attribute.both, 'mm'],
-        [a.attribute.retiredCentimetres, 'mm'],
-        [a.attribute.unbound, 'cm'],
-        [a.attribute.retiredUnit, 'cm'],
-        [a.attribute.future, 'mm'],
-        [a.attribute.movedBinding, 'mm'],
-        [a.attribute.oldBinding, 'mm'],
-        [a.attribute.withheld, 'cm'],
-      ] as const;
-      yield* Effect.forEach(
-        lengths,
-        ([definition, canonical]) =>
-          Effect.gen(function* sameFactors() {
-            const inMillimetres = canonical === 'mm';
-            expect(yield* write(definition, 8, 'cm')).toEqual(inMillimetres ? [80, 'mm'] : [8, 'cm']);
-            expect(yield* write(definition, 1.5, 'cm')).toEqual(inMillimetres ? [15, 'mm'] : [1.5, 'cm']);
-            expect(yield* write(definition, 80, 'mm')).toEqual(inMillimetres ? [80, 'mm'] : [8, 'cm']);
-            // A canonical-unit change reads the same conversion from the old symbol.
-            const [from, to] = inMillimetres ? ['cm', 'mm'] : ['mm', 'cm'];
-            const change = yield* admin.transaction((transaction) =>
-              readAttributeUnitConversions(
-                // @ts-expect-error The real test transaction lacks only Core's private scope brand.
-                transaction,
-                tenant.tenantId,
-                { attributeDefinitionId: definition, canonicalUnit: from, measuredQuantity: 'length' },
-                [to],
-              ),
-            );
-            expect(change).toEqual([
+        observed.reseeded = count?.rows ?? 0;
+        return yield* Effect.fail(rollback);
+      }),
+    ),
+  );
+  expect(outcome).toBe(rollback);
+  expect(observed.after).toEqual(observed.before);
+  expect(JSON.stringify(observed.after)).toBe(JSON.stringify(observed.before));
+  expect(observed.writesAfter).toEqual(observed.writesBefore);
+  expect(observed.reseeded).toBe(2);
+  expect(observed.reference).toEqual(
+    expect.arrayContaining([
+      { denominator: '1', fromSymbol: 'cm', measuredQuantity: 'length', numerator: '10', toSymbol: 'mm' },
+      { denominator: '10', fromSymbol: 'mm', measuredQuantity: 'length', numerator: '1', toSymbol: 'cm' },
+    ]),
+  );
+});
+
+const standardFactorsScenario = Effect.gen(function* standardFactors() {
+  const { admin, runtime } = yield* fixtureClients;
+  const tenant = newTenant();
+  const a = yield* admin.transaction((transaction) => seedTenantA(transaction, tenant));
+  const capital = yield* admin.transaction((transaction) =>
+    enterTenant(transaction, tenant).pipe(Effect.andThen(defineMeasured(transaction, tenant, 'mm', 'Length'))),
+  );
+  const write = (definition: string, amount: number, unit: string) =>
+    runtime.transaction((transaction: CatalogTransaction) =>
+      measure(transaction, tenant, definition, amount, unit).pipe(Effect.map(({ stored }) => stored)),
+    );
+  const lengths = [
+    [a.attribute.millimetres, 'mm'],
+    [a.attribute.centimetres, 'cm'],
+    [a.attribute.sharedCentimetres, 'cm'],
+    [a.attribute.sharedMillimetres, 'mm'],
+    [a.attribute.both, 'mm'],
+    [a.attribute.retiredCentimetres, 'mm'],
+    [a.attribute.unbound, 'cm'],
+    [a.attribute.retiredUnit, 'cm'],
+    [a.attribute.future, 'mm'],
+    [a.attribute.movedBinding, 'mm'],
+    [a.attribute.oldBinding, 'mm'],
+    [a.attribute.withheld, 'cm'],
+  ] as const;
+  yield* Effect.forEach(
+    lengths,
+    ([definition, canonical]) =>
+      Effect.gen(function* sameFactors() {
+        const inMillimetres = canonical === 'mm';
+        expect(yield* write(definition, 8, 'cm')).toEqual(inMillimetres ? [80, 'mm'] : [8, 'cm']);
+        expect(yield* write(definition, 1.5, 'cm')).toEqual(inMillimetres ? [15, 'mm'] : [1.5, 'cm']);
+        expect(yield* write(definition, 80, 'mm')).toEqual(inMillimetres ? [80, 'mm'] : [8, 'cm']);
+        // A canonical-unit change reads the same conversion from the old symbol.
+        const [from, to] = inMillimetres ? ['cm', 'mm'] : ['mm', 'cm'];
+        const change = yield* admin.transaction((transaction) =>
+          readAttributeUnitConversions(
+            // @ts-expect-error The real test transaction lacks only Core's private scope brand.
+            transaction,
+            tenant.tenantId,
+            { attributeDefinitionId: definition, canonicalUnit: from, measuredQuantity: 'length' },
+            [to],
+          ),
+        );
+        expect(change).toEqual([
+          {
+            denominator: inMillimetres ? '10' : '1',
+            from: to,
+            numerator: inMillimetres ? '1' : '10',
+            quantity: 'length',
+            to: from,
+          },
+        ]);
+      }),
+    { concurrency: 1, discard: true },
+  );
+  // The quantity must match exactly, and a unit with no evidenced conversion is never guessed.
+  expect(yield* Effect.flip(write(capital, 8, 'cm'))).toMatchObject({ conflict: 'INVALID_VALUE' });
+  expect(yield* Effect.flip(write(a.attribute.millimetres, 1, 'in'))).toMatchObject({
+    conflict: 'INVALID_VALUE',
+  });
+  expect(yield* Effect.flip(write(a.attribute.unbound, 1, 'in'))).toMatchObject({ conflict: 'INVALID_VALUE' });
+});
+
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'records the two standard facts and changes no existing Tenant row or Search value',
+    () => existingTenantsUnchangedScenario,
+  );
+
+  // ---------------------------------------------------------------------------------------------
+  // 2. cm <-> mm converts exactly as before, whatever the bindings are.
+
+  suite.effect(
+    'converts cm and mm by the old factors on every length attribute, whatever its bindings',
+    () => standardFactorsScenario,
+  );
+
+  // ---------------------------------------------------------------------------------------------
+  // 3. Merchant conversions and Catalog's facts together; a contradiction is cut, nothing guessed.
+
+  suite.effect("combines the merchant's own conversions with Catalog's facts and cuts only a contradiction", () =>
+    Effect.scoped(
+      Effect.gen(function* combinedSources() {
+        const { admin, runtime } = yield* fixtureClients;
+        const [tenantA, tenantB] = [newTenant(), newTenant()];
+        const a = yield* admin.transaction((transaction) => seedTenantA(transaction, tenantA));
+        const write = (tenant: Tenant, definition: string, amount: number, unit: string) =>
+          runtime.transaction((transaction: CatalogTransaction) =>
+            measure(transaction, tenant, definition, amount, unit),
+          );
+        const valuesOf = (tenantId: string, productId: string, definition: string) =>
+          admin.transaction((transaction) => handedOver(transaction, tenantId, productId, definition));
+
+        // Tenant A: in = 2.54 of the merchant's cm converts, and reaches Search beside cm = 10 mm.
+        const inch = yield* write(tenantA, a.attribute.centimetres, 1, 'in');
+        expect(inch.stored).toEqual([2.54, 'cm']);
+        expect(yield* valuesOf(tenantA.tenantId, inch.productId, a.attribute.centimetres)).toEqual([
+          {
+            amount: '2.54',
+            dimension: 'length',
+            equivalents: [
+              { amount: '1', dimension: 'length', unit: { revision: 1, unitRef: unitRefOf(tenantA.tenantId, a.inch) } },
               {
-                denominator: inMillimetres ? '10' : '1',
-                from: to,
-                numerator: inMillimetres ? '1' : '10',
-                quantity: 'length',
-                to: from,
+                amount: '25.4',
+                dimension: 'length',
+                unit: { revision: 1, unitRef: unitRefOf(tenantA.tenantId, a.unit.millimetre) },
               },
-            ]);
-          }),
-        { concurrency: 1, discard: true },
-      );
-      // The quantity must match exactly, and a unit with no evidenced conversion is never guessed.
-      expect(yield* Effect.flip(write(capital, 8, 'cm'))).toMatchObject({ conflict: 'INVALID_VALUE' });
-      expect(yield* Effect.flip(write(a.attribute.millimetres, 1, 'in'))).toMatchObject({ conflict: 'INVALID_VALUE' });
-      expect(yield* Effect.flip(write(a.attribute.unbound, 1, 'in'))).toMatchObject({ conflict: 'INVALID_VALUE' });
-    }),
-  ),
-);
+            ].toSorted((left, right) => (left.unit.unitRef.resourceId < right.unit.unitRef.resourceId ? -1 : 1)),
+            kind: 'MEASUREMENT',
+            unit: { revision: 1, unitRef: unitRefOf(tenantA.tenantId, a.unit.centimetre) },
+          },
+        ]);
+        // 'bal' means BAL10 on one attribute and BAL20 on another; each converts to ks.
+        expect((yield* write(tenantA, a.attribute.packedBy10, 2, 'bal')).stored).toEqual([20, 'ks']);
+        expect((yield* write(tenantA, a.attribute.packedBy20, 2, 'bal')).stored).toEqual([40, 'ks']);
+        const before = yield* valuesOf(tenantA.tenantId, inch.productId, a.attribute.centimetres);
 
-// ---------------------------------------------------------------------------------------------
-// 3. Merchant conversions and Catalog's facts together; a contradiction is cut, nothing guessed.
-
-it.live("combines the merchant's own conversions with Catalog's facts and cuts only a contradiction", () =>
-  Effect.scoped(
-    Effect.gen(function* combinedSources() {
-      const { admin, runtime } = yield* fixtureClients;
-      const [tenantA, tenantB] = [newTenant(), newTenant()];
-      const a = yield* admin.transaction((transaction) => seedTenantA(transaction, tenantA));
-      const write = (tenant: Tenant, definition: string, amount: number, unit: string) =>
-        runtime.transaction((transaction: CatalogTransaction) =>
-          measure(transaction, tenant, definition, amount, unit),
-        );
-      const valuesOf = (tenantId: string, productId: string, definition: string) =>
-        admin.transaction((transaction) => handedOver(transaction, tenantId, productId, definition));
-
-      // Tenant A: in = 2.54 of the merchant's cm converts, and reaches Search beside cm = 10 mm.
-      const inch = yield* write(tenantA, a.attribute.centimetres, 1, 'in');
-      expect(inch.stored).toEqual([2.54, 'cm']);
-      expect(yield* valuesOf(tenantA.tenantId, inch.productId, a.attribute.centimetres)).toEqual([
-        {
-          amount: '2.54',
-          dimension: 'length',
-          equivalents: [
-            { amount: '1', dimension: 'length', unit: { revision: 1, unitRef: unitRefOf(tenantA.tenantId, a.inch) } },
-            {
-              amount: '25.4',
-              dimension: 'length',
-              unit: { revision: 1, unitRef: unitRefOf(tenantA.tenantId, a.unit.millimetre) },
-            },
-          ].toSorted((left, right) => (left.unit.unitRef.resourceId < right.unit.unitRef.resourceId ? -1 : 1)),
-          kind: 'MEASUREMENT',
-          unit: { revision: 1, unitRef: unitRefOf(tenantA.tenantId, a.unit.centimetre) },
-        },
-      ]);
-      // 'bal' means BAL10 on one attribute and BAL20 on another; each converts to ks.
-      expect((yield* write(tenantA, a.attribute.packedBy10, 2, 'bal')).stored).toEqual([20, 'ks']);
-      expect((yield* write(tenantA, a.attribute.packedBy20, 2, 'bal')).stored).toEqual([40, 'ks']);
-      const before = yield* valuesOf(tenantA.tenantId, inch.productId, a.attribute.centimetres);
-
-      // Tenant B recorded cm and mm both as 1/100 m: cm <-> mm still converts by Catalog's fact.
-      const b = yield* admin.transaction((transaction) => seedTenantB(transaction, tenantB));
-      expect((yield* write(tenantB, b.length, 8, 'cm')).stored).toEqual([80, 'mm']);
-      expect(yield* Effect.flip(write(tenantB, b.length, 1, 'in'))).toMatchObject({ conflict: 'INVALID_VALUE' });
-      const [lengthProduct, distanceProduct] = b.products;
-      if (lengthProduct === undefined || distanceProduct === undefined) {
-        return yield* Effect.die('Missing Tenant B Products');
-      }
-      // The contradicting Units hand Search no equivalent at all.
-      expect(yield* valuesOf(tenantB.tenantId, lengthProduct, b.length)).toEqual([
-        {
-          amount: '80',
-          dimension: 'length',
-          kind: 'MEASUREMENT',
-          unit: { revision: 1, unitRef: expect.objectContaining({ tenantId: tenantB.tenantId }) },
-        },
-      ]);
-      // km = 1000 m through the kept m still converts and reaches Search.
-      expect((yield* write(tenantB, b.distance, 500, 'm')).stored).toEqual([0.5, 'km']);
-      expect(yield* valuesOf(tenantB.tenantId, distanceProduct, b.distance)).toEqual([
-        {
-          amount: '0.5',
-          dimension: 'length',
-          equivalents: [
-            {
-              amount: '500',
-              dimension: 'length',
-              unit: { revision: 1, unitRef: unitRefOf(tenantB.tenantId, b.unit.metre) },
-            },
-          ],
-          kind: 'MEASUREMENT',
-          unit: { revision: 1, unitRef: unitRefOf(tenantB.tenantId, b.unit.kilometre) },
-        },
-      ]);
-      // Tenant B's contradiction leaves Tenant A as it was.
-      expect(yield* valuesOf(tenantA.tenantId, inch.productId, a.attribute.centimetres)).toEqual(before);
-      expect((yield* write(tenantA, a.attribute.millimetres, 8, 'cm')).stored).toEqual([80, 'mm']);
-      return yield* Effect.void;
-    }),
-  ),
-);
+        // Tenant B recorded cm and mm both as 1/100 m: cm <-> mm still converts by Catalog's fact.
+        const b = yield* admin.transaction((transaction) => seedTenantB(transaction, tenantB));
+        expect((yield* write(tenantB, b.length, 8, 'cm')).stored).toEqual([80, 'mm']);
+        expect(yield* Effect.flip(write(tenantB, b.length, 1, 'in'))).toMatchObject({ conflict: 'INVALID_VALUE' });
+        const [lengthProduct, distanceProduct] = b.products;
+        if (lengthProduct === undefined || distanceProduct === undefined) {
+          return yield* Effect.die('Missing Tenant B Products');
+        }
+        // The contradicting Units hand Search no equivalent at all.
+        expect(yield* valuesOf(tenantB.tenantId, lengthProduct, b.length)).toEqual([
+          {
+            amount: '80',
+            dimension: 'length',
+            kind: 'MEASUREMENT',
+            unit: { revision: 1, unitRef: expect.objectContaining({ tenantId: tenantB.tenantId }) },
+          },
+        ]);
+        // km = 1000 m through the kept m still converts and reaches Search.
+        expect((yield* write(tenantB, b.distance, 500, 'm')).stored).toEqual([0.5, 'km']);
+        expect(yield* valuesOf(tenantB.tenantId, distanceProduct, b.distance)).toEqual([
+          {
+            amount: '0.5',
+            dimension: 'length',
+            equivalents: [
+              {
+                amount: '500',
+                dimension: 'length',
+                unit: { revision: 1, unitRef: unitRefOf(tenantB.tenantId, b.unit.metre) },
+              },
+            ],
+            kind: 'MEASUREMENT',
+            unit: { revision: 1, unitRef: unitRefOf(tenantB.tenantId, b.unit.kilometre) },
+          },
+        ]);
+        // Tenant B's contradiction leaves Tenant A as it was.
+        expect(yield* valuesOf(tenantA.tenantId, inch.productId, a.attribute.centimetres)).toEqual(before);
+        expect((yield* write(tenantA, a.attribute.millimetres, 8, 'cm')).stored).toEqual([80, 'mm']);
+        return yield* Effect.void;
+      }),
+    ),
+  );
+});

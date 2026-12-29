@@ -79,7 +79,7 @@ const publish = Effect.gen(function* publishVariants() {
     metrics: [price],
     options: discoveryDefaultsV1.options,
   });
-  const scope = Schema.decodeUnknownSync(LexicalScopeSchema)({
+  const scope = yield* Schema.decodeUnknownEffect(LexicalScopeSchema)({
     actualLanguage: 'en',
     consumer: 'commerce-search',
     storefrontId: 'store-one',

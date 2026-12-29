@@ -11,7 +11,6 @@ import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { NodeCrypto } from '@effect/platform-node';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { DateTime, Effect, Layer } from 'effect';
-import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 
 import { IdentityAdministrationDeniedAuditLive } from '../../../../packages/core-runtime/src/auth/identity-administration-audit-denied.ts';
@@ -41,12 +40,12 @@ export const nativeDemoAccountTestServices = Effect.fn('NativeDemoAccountTestSer
     transport: OperationalScopeRequest,
     contextAccess: (typeof ContextAccess)['Service'],
   ) {
-    const crypto = yield* SecureRandom.SecureRandom;
     const driver = scriptedPgClientLayer(
       Effect.succeed(testSqlConnection(() => Effect.die('Unexpected identity SQL'))),
     ).pipe(Layer.provideMerge(Reactivity.layer));
-    const coreExecutor = yield* makeWithDefaults({ relations: coreRelations }).pipe(Effect.provide(driver));
-    const authExecutor = yield* makeWithDefaults({ relations: authRelations }).pipe(Effect.provide(driver));
+    const postgres = yield* Layer.build(driver);
+    const coreExecutor = yield* makeWithDefaults({ relations: coreRelations }).pipe(Effect.provideContext(postgres));
+    const authExecutor = yield* makeWithDefaults({ relations: authRelations }).pipe(Effect.provideContext(postgres));
     const core = Layer.succeed(CoreDatabase, { executor: coreExecutor });
     const access = Layer.succeed(ContextAccess, contextAccess);
     const resolver = administrationScopeLayer({ principal: caller.principal });
@@ -96,7 +95,6 @@ export const nativeDemoAccountTestServices = Effect.fn('NativeDemoAccountTestSer
       active,
       review,
       Layer.succeed(ReadRuntime, reads.runtime),
-    ).pipe(Layer.provide(Layer.succeed(SecureRandom.SecureRandom, crypto)));
+    ).pipe(Layer.provide(NodeCrypto.layer));
   },
-  Effect.provide(NodeCrypto.layer),
 );

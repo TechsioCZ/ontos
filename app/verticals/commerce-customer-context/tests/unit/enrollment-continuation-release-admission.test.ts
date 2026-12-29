@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   ActiveApplicationCompositionUnavailableError,
   OntosModuleDeploymentContractSchema,
+  ScopedRoutineInvocationError,
   canonicalizeApplicationComposition,
 } from '@app/core-runtime';
 import {
@@ -12,7 +13,7 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import type { ActiveApplicationCompositionSnapshot } from '@app/core-runtime';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { DateTime, Effect, Exit, Layer, Option, Ref, Schema } from 'effect';
+import { Context, DateTime, Effect, Exit, Layer, Option, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -136,13 +137,13 @@ const harness = Effect.fnUntraced(function* makeReleaseAdmissionHarness(
         if (admitted && readmissionRevision !== undefined) {
           admittedRevision = readmissionRevision;
         }
-        return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([{ admitted }]);
+        return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ admitted }]);
       }
       if (routine.name === 'set_portal_enrollment_verification_state') {
         verificationWrites.push(values);
         currentState = values.at(2) === true ? 'VERIFICATION_REQUIRED' : 'IN_PROGRESS';
         currentRevision += 1;
-        return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([{ updated: true }]);
+        return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ updated: true }]);
       }
       if (routine.name === 'claim_portal_enrollment_transition' && afterClaim !== undefined) {
         const leaseToken = '60000000-0000-4000-8000-000000000001';
@@ -168,7 +169,7 @@ const harness = Effect.fnUntraced(function* makeReleaseAdmissionHarness(
         };
         calls.durableClaims.push(claim);
         yield* afterClaim;
-        return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([claim]);
+        return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([claim]);
       }
       if (
         persistedState === 'VERIFICATION_REQUIRED' &&
@@ -176,7 +177,7 @@ const harness = Effect.fnUntraced(function* makeReleaseAdmissionHarness(
         values.at(2) === 'provider.account.create'
       ) {
         const row = attemptRow(admittedRevision, persistedState);
-        return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([
+        return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([
           {
             ...row,
             actor_principal_id: row.created_by_principal_id,
@@ -196,8 +197,20 @@ const harness = Effect.fnUntraced(function* makeReleaseAdmissionHarness(
         routine.name === 'read_portal_enrollment_attempt'
           ? [{ ...attemptRow(admittedRevision, currentState), revision: currentRevision }]
           : [];
-      return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(rows);
-    });
+      return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rows);
+    }).pipe(
+      Effect.mapError(
+        (decodeFailure) =>
+          new ScopedRoutineInvocationError({
+            code: 'scoped_routine_result_invalid',
+            constraint: Option.none(),
+            ownerModuleKey: routine.ownerModuleKey,
+            postgresCode: Option.none(),
+            reason: decodeFailure.message,
+            routineKey: routine.routineKey,
+          }),
+      ),
+    );
   const dialect = new PgDialect();
   const runner: CommerceEnrollmentOwnerTransactionRunnerService = {
     run: (_scope, operation) => operation({ invoke }),
@@ -267,9 +280,12 @@ const harness = Effect.fnUntraced(function* makeReleaseAdmissionHarness(
   );
   return {
     calls,
+    continuation: Context.get(
+      yield* Layer.build(CommerceEnrollmentContinuationLive(compiled).pipe(Layer.provide(dependencies))),
+      CommerceEnrollmentContinuation,
+    ),
     currentRevision: () => currentRevision,
     currentState: () => currentState,
-    layer: CommerceEnrollmentContinuationLive(compiled).pipe(Layer.provide(dependencies)),
     setDueRevision: (compositionRevision: string) =>
       Ref.set(dueRows, [
         {
@@ -345,8 +361,8 @@ it.effect('rejects the wrong compiled owner before work and recovers when its ow
       { appId, buildMarker: 'continuation-release-b' },
       releaseA.composition.revision,
     );
-    yield* Effect.gen(function* verifiesCompiledReleaseAdmission() {
-      const continuation = yield* CommerceEnrollmentContinuation;
+    {
+      const { continuation } = scripted;
       expect(scripted.calls.loads).toBe(0);
       expect(yield* Effect.flip(continuation.advance(attemptInput))).toBeInstanceOf(
         CommerceEnrollmentAttemptUnavailable,
@@ -362,7 +378,7 @@ it.effect('rejects the wrong compiled owner before work and recovers when its ow
       expect(pass.compositionRevision).toBe(releaseB.composition.revision);
       expect(yield* pass.listDue(dueInput)).toStrictEqual([]);
       expect(scripted.calls.worker).toHaveLength(1);
-    }).pipe(Effect.provide(scripted.layer));
+    }
   }),
 );
 
@@ -370,8 +386,8 @@ it.effect('boots lazily and recovers from missing and invalid observations', () 
   Effect.gen(function* recoversBeforeFirstApprovedRelease() {
     const release = yield* makeEnrollmentApplicationCompositionSnapshot(buildMarker, []);
     const scripted = yield* harness(Option.none(), { appId, buildMarker }, release.composition.revision);
-    yield* Effect.gen(function* verifiesLazySourceRecovery() {
-      const continuation = yield* CommerceEnrollmentContinuation;
+    {
+      const { continuation } = scripted;
       expect(scripted.calls.loads).toBe(0);
       expect(yield* Effect.flip(continuation.openSweepPass)).toBeInstanceOf(CommerceEnrollmentAttemptUnavailable);
       yield* scripted.setSource({ ...release, composition: { ...release.composition, revision: '0'.repeat(64) } });
@@ -382,7 +398,7 @@ it.effect('boots lazily and recovers from missing and invalid observations', () 
       expect(yield* pass.listDue(dueInput)).toStrictEqual([]);
       expect(scripted.calls.loads).toBe(3);
       expect(scripted.calls.worker).toHaveLength(1);
-    }).pipe(Effect.provide(scripted.layer));
+    }
   }),
 );
 
@@ -397,8 +413,8 @@ it.effect('opens a new composition for the same owner while each existing pass r
       releaseA.composition.revision,
       'COMPLETE',
     );
-    yield* Effect.gen(function* verifiesPassRevisionIsolation() {
-      const continuation = yield* CommerceEnrollmentContinuation;
+    {
+      const { continuation } = scripted;
       const passA = yield* continuation.openSweepPass;
       expect(scripted.calls.loads).toBe(1);
       yield* scripted.setSource(releaseB);
@@ -437,7 +453,7 @@ it.effect('opens a new composition for the same owner while each existing pass r
         releaseA.composition.revision,
       ]);
       expect(scripted.calls.loads).toBe(2);
-    }).pipe(Effect.provide(scripted.layer));
+    }
   }),
 );
 
@@ -445,8 +461,8 @@ it.effect('expires captured callbacks even when the source renews that same rele
   Effect.gen(function* preservesCapturedLeaseExpiry() {
     const release = yield* makeEnrollmentApplicationCompositionSnapshot(buildMarker, []);
     const scripted = yield* harness(Option.some(release), { appId, buildMarker }, release.composition.revision);
-    yield* Effect.gen(function* verifiesSweepPassLease() {
-      const continuation = yield* CommerceEnrollmentContinuation;
+    {
+      const { continuation } = scripted;
       const oldPass = yield* continuation.openSweepPass;
       yield* TestClock.adjust('61 minutes');
       yield* scripted.setSource(yield* renew(release));
@@ -467,7 +483,7 @@ it.effect('expires captured callbacks even when the source renews that same rele
       expect(yield* renewedPass.claimSweep(sweepInput(release.composition.revision))).toStrictEqual(Option.some(1));
       expect(scripted.calls.loads).toBe(2);
       expect(scripted.calls.worker).toHaveLength(2);
-    }).pipe(Effect.provide(scripted.layer));
+    }
   }),
 );
 
@@ -476,8 +492,8 @@ it.effect('rejects public contract drift under the same compiled build marker', 
     const release = yield* makeEnrollmentApplicationCompositionSnapshot(buildMarker, []);
     const changed = yield* changeOwnerContract(release);
     const scripted = yield* harness(Option.some(release), { appId, buildMarker }, release.composition.revision);
-    yield* Effect.gen(function* verifiesCompiledOwnerContractIdentity() {
-      const continuation = yield* CommerceEnrollmentContinuation;
+    {
+      const { continuation } = scripted;
       const originalPass = yield* continuation.openSweepPass;
       yield* scripted.setSource(changed);
       expect(yield* Effect.flip(continuation.openSweepPass)).toBeInstanceOf(CommerceEnrollmentAttemptUnavailable);
@@ -485,7 +501,7 @@ it.effect('rejects public contract drift under the same compiled build marker', 
       expect(scripted.calls.routines).toStrictEqual([]);
       expect(yield* originalPass.listDue(dueInput)).toStrictEqual([]);
       expect(scripted.calls.loads).toBe(2);
-    }).pipe(Effect.provide(scripted.layer));
+    }
   }),
 );
 
@@ -499,10 +515,7 @@ it.effect('preserves a durable pending claim without owner effects when the capt
       'IN_PROGRESS',
       Effect.void,
     );
-    yield* CommerceEnrollmentContinuation.pipe(
-      Effect.flatMap((continuation) => continuation.advance(attemptInput)),
-      Effect.provide(immediate.layer),
-    );
+    yield* immediate.continuation.advance(attemptInput);
     expect(immediate.calls.owner).toBe(1);
     const scripted = yield* harness(
       Option.some(release),
@@ -511,8 +524,8 @@ it.effect('preserves a durable pending claim without owner effects when the capt
       'IN_PROGRESS',
       TestClock.adjust('61 minutes'),
     );
-    yield* Effect.gen(function* verifiesPostClaimAuthorityLease() {
-      const continuation = yield* CommerceEnrollmentContinuation;
+    {
+      const { continuation } = scripted;
       const pass = yield* continuation.openSweepPass;
       const result = yield* pass.advance(attemptInput);
       expect(result).toMatchObject({ halt: { reason: 'RECONCILIATION_REQUIRED' }, outcome: 'HALTED' });
@@ -527,7 +540,7 @@ it.effect('preserves a durable pending claim without owner effects when the capt
       expect(scripted.calls.routines).not.toContain('record_portal_enrollment_outcome');
       expect(scripted.calls.owner).toBe(0);
       expect(scripted.calls.loads).toBe(1);
-    }).pipe(Effect.provide(scripted.layer));
+    }
   }),
 );
 
@@ -536,8 +549,8 @@ it.effect('requires native readmission before resolving a parked Attempt from an
     const release = yield* makeEnrollmentApplicationCompositionSnapshot(buildMarker, []);
     const originalRevision = 'b'.repeat(64);
     const scripted = yield* harness(Option.some(release), { appId, buildMarker }, originalRevision);
-    yield* Effect.gen(function* verifiesDurableAttemptRevision() {
-      const continuation = yield* CommerceEnrollmentContinuation;
+    {
+      const { continuation } = scripted;
       const pass = yield* continuation.openSweepPass;
       expect(yield* Effect.flip(pass.advance(attemptInput))).toBeInstanceOf(CommerceEnrollmentAttemptUnavailable);
       expect(scripted.calls.routines).toStrictEqual([
@@ -558,7 +571,7 @@ it.effect('requires native readmission before resolving a parked Attempt from an
       expect(yield* pass.claimSweep(sweepInput(release.composition.revision))).toStrictEqual(Option.some(1));
       expect(scripted.calls.claimRevisions).toStrictEqual([release.composition.revision]);
       expect(scripted.calls.loads).toBe(1);
-    }).pipe(Effect.provide(scripted.layer));
+    }
   }),
 );
 
@@ -573,10 +586,7 @@ it.effect('re-reads native admitted authority before any owner preparation under
       Effect.void,
       release.composition.revision,
     );
-    yield* CommerceEnrollmentContinuation.pipe(
-      Effect.flatMap((continuation) => continuation.advance(attemptInput)),
-      Effect.provide(scripted.layer),
-    );
+    yield* scripted.continuation.advance(attemptInput);
     expect(scripted.calls.routines.slice(0, 5)).toStrictEqual([
       'read_portal_enrollment_attempt',
       'read_portal_enrollment_originator',
@@ -598,10 +608,7 @@ it.effect('an unverified signup halts before subject resolution, Party claim or 
       release.composition.revision,
       'VERIFICATION_REQUIRED',
     );
-    const result = yield* CommerceEnrollmentContinuation.pipe(
-      Effect.flatMap((continuation) => continuation.advance(attemptInput)),
-      Effect.provide(scripted.layer),
-    );
+    const result = yield* scripted.continuation.advance(attemptInput);
     expect(result).toMatchObject({ halt: { reason: 'VERIFICATION_REQUIRED' }, outcome: 'HALTED' });
     expect(scripted.calls.subject).toBe(0);
     expect(scripted.calls.registry).toBe(0);
@@ -623,12 +630,7 @@ it.effect('verified HTTP continuation commits the native wake and yields before 
       undefined,
       false,
     );
-    const exit = yield* CommerceEnrollmentContinuation.pipe(
-      Effect.flatMap((continuation) =>
-        Effect.exit(continuation.advance(attemptInput, { yieldAfterVerification: true })),
-      ),
-      Effect.provide(scripted.layer),
-    );
+    const exit = yield* Effect.exit(scripted.continuation.advance(attemptInput, { yieldAfterVerification: true }));
     expect(Exit.isSuccess(exit)).toBe(true);
     if (Exit.isSuccess(exit)) {
       expect(exit.value).toMatchObject({ halt: { reason: 'VERIFICATION_ACCEPTED' }, outcome: 'HALTED' });
@@ -652,10 +654,7 @@ it.effect('the HTTP yield policy cannot wake an unverified provider subject', ()
       release.composition.revision,
       'VERIFICATION_REQUIRED',
     );
-    const result = yield* CommerceEnrollmentContinuation.pipe(
-      Effect.flatMap((continuation) => continuation.advance(attemptInput, { yieldAfterVerification: true })),
-      Effect.provide(scripted.layer),
-    );
+    const result = yield* scripted.continuation.advance(attemptInput, { yieldAfterVerification: true });
     expect(result).toMatchObject({ halt: { reason: 'VERIFICATION_REQUIRED' }, outcome: 'HALTED' });
     expect(scripted.currentState()).toBe('VERIFICATION_REQUIRED');
     expect(scripted.calls.verificationWrites).toStrictEqual([]);
@@ -674,10 +673,7 @@ it.effect('already-running explicit recovery still advances without any backgrou
       'IN_PROGRESS',
       Effect.void,
     );
-    yield* CommerceEnrollmentContinuation.pipe(
-      Effect.flatMap((continuation) => continuation.advance(attemptInput, { yieldAfterVerification: true })),
-      Effect.provide(scripted.layer),
-    );
+    yield* scripted.continuation.advance(attemptInput, { yieldAfterVerification: true });
     expect(scripted.calls.owner).toBe(1);
     expect(scripted.calls.durableClaims).toHaveLength(1);
     expect(scripted.calls.verificationWrites).toStrictEqual([]);
@@ -752,7 +748,7 @@ it.effect('reconciles admitted owner work without treating current verification 
         };
       };
       const invoke: EnrollmentAttemptScopedRoutineInvoker['invoke'] = (routine, values) =>
-        Effect.sync(() => {
+        Effect.gen(function* invokeProgram() {
           let rows: readonly object[] = [];
           if (routine.name === 'read_portal_enrollment_attempt') {
             rows = [{ ...row(), revision }];
@@ -778,7 +774,7 @@ it.effect('reconciles admitted owner work without treating current verification 
             revision += 1;
             rows = [{ updated: true }];
           }
-          return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(rows);
+          return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rows).pipe(Effect.orDie);
         });
       const dependencies = Layer.mergeAll(
         Layer.succeed(
@@ -801,15 +797,15 @@ it.effect('reconciles admitted owner work without treating current verification 
                 requestDigest: 'a'.repeat(64),
               }),
               reconcile: (input) =>
-                Effect.sync(() => {
+                Effect.gen(function* reconcile() {
                   calls.ownerReads += 1;
                   expect(input.ownerInvocationId).toBe(ownerInvocationId);
-                  return Schema.decodeSync(ReconcileEnrollmentResolutionSchema)({
+                  return yield* Schema.decodeEffect(ReconcileEnrollmentResolutionSchema)({
                     actorPrincipalId: input.actorPrincipalId,
                     failureCode: pendingCode,
                     reconciliationRef: '70000000-0000-4000-8000-000000000001',
                     status: initial === 'RECOVERED' ? 'SUCCEEDED' : 'FAILED',
-                  });
+                  }).pipe(Effect.orDie);
                 }),
             }),
           verificationRequired: () =>
@@ -857,7 +853,11 @@ it.effect('reconciles admitted owner work without treating current verification 
           });
         }
       }).pipe(
-        Effect.provide(CommerceEnrollmentContinuationLive({ appId, buildMarker }).pipe(Layer.provide(dependencies))),
+        Effect.provideContext(
+          yield* Layer.build(
+            CommerceEnrollmentContinuationLive({ appId, buildMarker }).pipe(Layer.provide(dependencies)),
+          ),
+        ),
       );
       expect(calls.verification).toBe(initial === 'RECOVERED' ? 2 : 0);
       expect(calls.dispatches).toBe(0);

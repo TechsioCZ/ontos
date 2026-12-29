@@ -1,5 +1,5 @@
 import { inlineScriptHashSources } from '@app/storefront-foundation/bff';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { Digest } from 'effect/crypto';
 
 /** An inline script of a page and whether a browser enforcing the page's policy would run it. */
@@ -25,6 +25,7 @@ export const imageAllowed = (policy: string, pageOrigin: string, src: string): b
  */
 export const inlineScriptVerdicts = (policy: string, html: string) =>
   Effect.gen(function* verdicts() {
+    const crypto = yield* Layer.build(Digest.layerWebCrypto);
     const sources = new Set(
       (policy.split(';').find((part) => part.trim().startsWith('script-src')) ?? '').trim().split(/\s+/u).slice(1),
     );
@@ -37,11 +38,11 @@ export const inlineScriptVerdicts = (policy: string, html: string) =>
         Effect.gen(function* verdict() {
           const text = groups?.['text'] ?? '';
           const nonce = /\snonce="(?<value>[^"]*)"/iu.exec(groups?.['attributes'] ?? '')?.groups?.['value'];
-          const [hash] = yield* inlineScriptHashSources(`<script>${text}</script>`);
+          const [hash] = yield* inlineScriptHashSources(`<script>${text}</script>`).pipe(Effect.provideContext(crypto));
           const allowed =
             (nonce !== undefined && sources.has(`'nonce-${nonce}'`)) || (hash !== undefined && sources.has(hash));
           return { allowed, text } satisfies InlineScriptVerdict;
         }),
       { concurrency: 1 },
     );
-  }).pipe(Effect.provide(Digest.layerWebCrypto));
+  }).pipe(Effect.scoped);

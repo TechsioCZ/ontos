@@ -89,7 +89,7 @@ export const installedComposition = Effect.gen(function* installedComposition() 
     schemaVersion: '2',
   });
   return yield* makeCompositionSnapshot(contracts, 600_000, { document, receiverDeployment });
-}).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
+}).pipe(Effect.orDie);
 
 interface SpanRecord {
   readonly ms: number;
@@ -184,7 +184,7 @@ const publishedCatalog = Effect.gen(function* publishedCatalog() {
     Schema.fromJsonString(Schema.Struct({ modules: AccessCatalogModulesSchema, schemaVersion: Schema.Number })),
   )(yield* fileSystem.readFileString(yield* path.fromFileUrl(catalogArtifactPath)));
   return artifact.modules;
-}).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
+}).pipe(Effect.orDie);
 
 /** A signed-in staff session's trusted scope; `correlationId` tags the evidence rows its reads write. */
 export const sessionScope = (input: {
@@ -250,144 +250,151 @@ const runCellsOf = (catalog: typeof AccessCatalogModulesSchema.Type, moduleKey: 
 export const withAuthorityCase = <A, E, R>(
   moduleId: string,
   run: (authorityCase: AuthorityCase) => Effect.Effect<A, E, R>,
-) =>
-  Effect.scoped(
-    Effect.gen(function* authorityCase() {
-      const crypto = yield* SecureRandom.SecureRandom;
-      const server = yield* loadDatabaseConnectionPair();
-      const caseDatabase = `acting_authority_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-      const serverAdmin = yield* makeTestPgClient(server.admin.connectionString, { maxConnections: 1 });
-      yield* cloneDatabase(serverAdmin, caseDatabase);
-      yield* Effect.addFinalizer(() =>
-        serverAdmin.unsafe(`drop database if exists "${caseDatabase}" with (force)`).pipe(Effect.orDie),
-      );
-      const databases = yield* parseDatabaseConnectionPair({
-        DATABASE_ADMIN_URL: replacedDatabase(server.admin.connectionString, caseDatabase),
-        DATABASE_URL: replacedDatabase(server.runtime.connectionString, caseDatabase),
-      });
-      const admin = yield* makeTestPgClient(databases.admin.connectionString, { maxConnections: 2 });
-      const configuration = yield* loadSpiceDbConfig();
-      yield* Effect.acquireUseRelease(
-        Effect.sync(() => newSpiceDbGrpcClient(configuration)),
-        (client) =>
-          Effect.tryPromise(
-            async () =>
-              await client.promises.writeSchema(v1.WriteSchemaRequest.create({ schema: ONTOS_SPICEDB_SCHEMA })),
-          ),
-        (client) => Effect.sync(() => client.close()),
-      );
-      const catalog = yield* publishedCatalog;
-      const tenantId = yield* crypto.uuidV4();
-      const companyId = yield* crypto.uuidV4();
-      const otherCompanyId = yield* crypto.uuidV4();
-      const owner = yield* crypto.uuidV4();
-      const person = yield* crypto.uuidV4();
-      yield* admin.unsafe(
-        `insert into core.tenants (tenant_id, slug, name, status, default_locale)
+) => {
+  const scenario = Effect.gen(function* authorityCase() {
+    const crypto = yield* SecureRandom.SecureRandom;
+    const server = yield* loadDatabaseConnectionPair();
+    const caseDatabase = `acting_authority_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
+    const serverAdmin = yield* makeTestPgClient(server.admin.connectionString, { maxConnections: 1 });
+    yield* cloneDatabase(serverAdmin, caseDatabase);
+    yield* Effect.addFinalizer(() =>
+      serverAdmin.unsafe(`drop database if exists "${caseDatabase}" with (force)`).pipe(Effect.orDie),
+    );
+    const databases = yield* parseDatabaseConnectionPair({
+      DATABASE_ADMIN_URL: replacedDatabase(server.admin.connectionString, caseDatabase),
+      DATABASE_URL: replacedDatabase(server.runtime.connectionString, caseDatabase),
+    });
+    const admin = yield* makeTestPgClient(databases.admin.connectionString, { maxConnections: 2 });
+    const configuration = yield* loadSpiceDbConfig();
+    yield* Effect.acquireUseRelease(
+      Effect.sync(() => newSpiceDbGrpcClient(configuration)),
+      (client) =>
+        Effect.tryPromise(
+          async () => await client.promises.writeSchema(v1.WriteSchemaRequest.create({ schema: ONTOS_SPICEDB_SCHEMA })),
+        ),
+      (client) => Effect.sync(() => client.close()),
+    );
+    const catalog = yield* publishedCatalog;
+    const tenantId = yield* crypto.uuidV4();
+    const companyId = yield* crypto.uuidV4();
+    const otherCompanyId = yield* crypto.uuidV4();
+    const owner = yield* crypto.uuidV4();
+    const person = yield* crypto.uuidV4();
+    yield* admin.unsafe(
+      `insert into core.tenants (tenant_id, slug, name, status, default_locale)
          values ('${tenantId}', 'acting-${tenantId.slice(0, 8)}', 'Acting authority tenant', 'active', 'cs')`,
-      );
-      for (const legalEntityId of [companyId, otherCompanyId]) {
-        yield* admin.unsafe(
-          `insert into core.legal_entities
+    );
+    for (const legalEntityId of [companyId, otherCompanyId]) {
+      yield* admin.unsafe(
+        `insert into core.legal_entities
              (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
            values ('${legalEntityId}', '${tenantId}', 'Acting authority company', 'CZ', '${legalEntityId.slice(-8)}',
                    'active')`,
-        );
-      }
-      for (const principalId of [owner, person]) {
-        yield* admin.unsafe(
-          `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
-           values ('${principalId}', '${tenantId}', 'human', 'Acting authority person', 'active')`,
-        );
-      }
-      for (const { moduleId: moduleKey } of catalog) {
-        yield* admin.unsafe(
-          `insert into core.tenant_module_states (tenant_module_state_id, tenant_id, module_key, state)
-           values (gen_random_uuid(), '${tenantId}', '${moduleKey}', 'active')`,
-        );
-      }
-      const graph = yield* buildAccessGraph({ adminUrl: databases.runtime.connectionString, configuration });
-      const ownerScope = yield* sessionScope({ correlationId: 'acting-authority-seed', principalId: owner, tenantId });
-      const bootstrap = yield* graph.bootstrap.bootstrapTenantAccess({
-        legalEntityIds: [LegalEntityIdSchema.make(companyId), LegalEntityIdSchema.make(otherCompanyId)],
-        modules: catalog,
-        scope: ownerScope,
-      });
-      const scopeIds = yield* admin.unsafe<{ readonly legal_entity_id: string | null; readonly scope_id: string }>(
-        `select scope_id, legal_entity_id from core.access_scopes where tenant_id = '${tenantId}'`,
       );
-      for (const { scope_id: scopeId } of scopeIds) {
-        yield* admin.unsafe(
-          `insert into core.access_memberships
+    }
+    for (const principalId of [owner, person]) {
+      yield* admin.unsafe(
+        `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
+           values ('${principalId}', '${tenantId}', 'human', 'Acting authority person', 'active')`,
+      );
+    }
+    for (const { moduleId: moduleKey } of catalog) {
+      yield* admin.unsafe(
+        `insert into core.tenant_module_states (tenant_module_state_id, tenant_id, module_key, state)
+           values (gen_random_uuid(), '${tenantId}', '${moduleKey}', 'active')`,
+      );
+    }
+    const graph = yield* buildAccessGraph({ adminUrl: databases.runtime.connectionString, configuration });
+    const ownerScope = yield* sessionScope({
+      correlationId: 'acting-authority-seed',
+      principalId: owner,
+      tenantId,
+    });
+    const bootstrap = yield* graph.bootstrap.bootstrapTenantAccess({
+      legalEntityIds: [LegalEntityIdSchema.make(companyId), LegalEntityIdSchema.make(otherCompanyId)],
+      modules: catalog,
+      scope: ownerScope,
+    });
+    const scopeIds = yield* admin.unsafe<{ readonly legal_entity_id: string | null; readonly scope_id: string }>(
+      `select scope_id, legal_entity_id from core.access_scopes where tenant_id = '${tenantId}'`,
+    );
+    for (const { scope_id: scopeId } of scopeIds) {
+      yield* admin.unsafe(
+        `insert into core.access_memberships
              (membership_id, tenant_id, scope_id, principal_id, kind, status, valid_from, recorded_by)
            values (gen_random_uuid(), '${tenantId}', '${scopeId}', '${person}', 'member', 'active',
                    now() - interval '1 day', '${owner}')`,
-        );
-      }
-      const grantRole = (moduleKey: string, legalEntityId: string) =>
-        Effect.gen(function* grantRoleOf() {
-          const grantScopeId = scopeIdOf(scopeIds, legalEntityId);
-          const cells = runCellsOf(catalog, moduleKey);
-          const roleId = yield* crypto.uuidV4();
-          const roleRevisionId = yield* crypto.uuidV4();
-          yield* admin.unsafe(
-            `insert into core.access_roles (role_id, tenant_id, created_by, name)
+      );
+    }
+    const grantRole = (moduleKey: string, legalEntityId: string) =>
+      Effect.gen(function* grantRoleOf() {
+        const grantScopeId = scopeIdOf(scopeIds, legalEntityId);
+        const cells = runCellsOf(catalog, moduleKey);
+        const roleId = yield* crypto.uuidV4();
+        const roleRevisionId = yield* crypto.uuidV4();
+        yield* admin.unsafe(
+          `insert into core.access_roles (role_id, tenant_id, created_by, name)
              values ('${roleId}', '${tenantId}', '${owner}', 'Module ${moduleKey} ${legalEntityId.slice(-4)}')`,
-          );
-          yield* admin.unsafe(
-            `insert into core.access_role_revisions
+        );
+        yield* admin.unsafe(
+          `insert into core.access_role_revisions
                (role_revision_id, tenant_id, role_id, revision, catalog_snapshot_id, cells_json, created_by, provenance)
              values ('${roleRevisionId}', '${tenantId}', '${roleId}', 1, '${bootstrap.catalogSnapshotId}',
                      '${jsonText(cells)}'::jsonb, '${owner}', 'manual')`,
-          );
-          for (const cell of cells) {
-            yield* admin.unsafe(
-              `insert into core.access_grant_incarnations
+        );
+        for (const cell of cells) {
+          yield* admin.unsafe(
+            `insert into core.access_grant_incarnations
                  (grant_incarnation_id, tenant_id, scope_id, role_id, capability_key, mode, slot, cell_json, status)
                values (gen_random_uuid(), '${tenantId}', '${grantScopeId}', '${roleId}', '${cell.capabilityKey}',
                        'run', 'all', '${jsonText(cell)}'::jsonb, 'active')`,
-            );
-          }
-          yield* admin.unsafe(
-            `insert into core.access_assignments
+          );
+        }
+        yield* admin.unsafe(
+          `insert into core.access_assignments
                (incarnation_id, tenant_id, scope_id, principal_id, role_id, role_revision_id, status, assigned_by,
                 valid_from)
              values (gen_random_uuid(), '${tenantId}', '${grantScopeId}', '${person}', '${roleId}',
                      '${roleRevisionId}', 'active', '${owner}', now() - interval '1 day')`,
-          );
-        });
-      yield* grantRole(moduleId, companyId);
-      yield* graph.writer.reconcileTenant({ scope: ownerScope });
-      const reinstall = (moduleKeys: readonly string[]) =>
-        Effect.gen(function* reinstallModules() {
-          yield* admin.unsafe(`delete from core.tenant_module_states where tenant_id = '${tenantId}'`);
-          for (const moduleKey of moduleKeys) {
-            yield* admin.unsafe(
-              `insert into core.tenant_module_states (tenant_module_state_id, tenant_id, module_key, state)
-               values (gen_random_uuid(), '${tenantId}', '${moduleKey}', 'active')`,
-            );
-          }
-          yield* graph.writer.reconcileTenant({ scope: ownerScope });
-        }).pipe(Effect.orDie);
-      const grant = (moduleKey: string, legalEntityId: string) =>
-        grantRole(moduleKey, legalEntityId).pipe(
-          Effect.andThen(graph.writer.reconcileTenant({ scope: ownerScope })),
-          Effect.asVoid,
-          Effect.orDie,
         );
-      return yield* run({
-        admin,
-        companyId,
-        grant,
-        otherCompanyId,
-        owner,
-        person,
-        reinstall,
-        runtime: databases.runtime,
-        tenantId,
       });
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    yield* grantRole(moduleId, companyId);
+    yield* graph.writer.reconcileTenant({ scope: ownerScope });
+    const reinstall = (moduleKeys: readonly string[]) =>
+      Effect.gen(function* reinstallModules() {
+        yield* admin.unsafe(`delete from core.tenant_module_states where tenant_id = '${tenantId}'`);
+        for (const moduleKey of moduleKeys) {
+          yield* admin.unsafe(
+            `insert into core.tenant_module_states (tenant_module_state_id, tenant_id, module_key, state)
+               values (gen_random_uuid(), '${tenantId}', '${moduleKey}', 'active')`,
+          );
+        }
+        yield* graph.writer.reconcileTenant({ scope: ownerScope });
+      }).pipe(Effect.orDie);
+    const grant = (moduleKey: string, legalEntityId: string) =>
+      grantRole(moduleKey, legalEntityId).pipe(
+        Effect.andThen(graph.writer.reconcileTenant({ scope: ownerScope })),
+        Effect.asVoid,
+        Effect.orDie,
+      );
+    return yield* run({
+      admin,
+      companyId,
+      grant,
+      otherCompanyId,
+      owner,
+      person,
+      reinstall,
+      runtime: databases.runtime,
+      tenantId,
+    });
+  });
+  return Effect.scoped(
+    Layer.build(NodeCrypto.layer).pipe(
+      Effect.flatMap((cryptoServices) => scenario.pipe(Effect.provideContext(cryptoServices))),
+    ),
   );
+};
 
 const tally = (records: readonly SpanRecord[]) => {
   const byName = new Map<string, { count: number; ms: number }>();
@@ -410,10 +417,16 @@ export const measured = <A, E, R>(input: {
   Effect.gen(function* measuredRead() {
     const counters: Counters = { checkBulk: 0, checkItems: 0, compositionLoads: 0 };
     const records: SpanRecord[] = [];
-    const value = yield* input.read.pipe(
-      Effect.withSpan('measured.read'),
-      Effect.withTracer(recordingTracer(records)),
-      Effect.provide(gateLayer({ authorityCase: input.authorityCase, counters, snapshot: input.snapshot })),
+    const value = yield* Effect.scoped(
+      Layer.build(gateLayer({ authorityCase: input.authorityCase, counters, snapshot: input.snapshot })).pipe(
+        Effect.flatMap((services) =>
+          input.read.pipe(
+            Effect.withSpan('measured.read'),
+            Effect.withTracer(recordingTracer(records)),
+            Effect.provideContext(services),
+          ),
+        ),
+      ),
     );
     const [rows] = yield* input.authorityCase.admin.unsafe<{ readonly count: number }>(
       `select count(*)::int as count from core.access_decision_logs where correlation_id = '${input.correlationId}'`,

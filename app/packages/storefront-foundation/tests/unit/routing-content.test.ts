@@ -8,7 +8,7 @@ import {
 import type { ContentFactsQuery } from '@app/storefront-foundation/resolution';
 import { resolveRouteTarget, routeTargetKey } from '@app/storefront-foundation/routing';
 import type { StorefrontContent } from '@app/commerce-storefront-api-contracts/product-content';
-import { Effect, Redacted } from 'effect';
+import { Layer, Effect, Redacted } from 'effect';
 
 import {
   categoryAnswer,
@@ -36,7 +36,9 @@ const context = requestContext();
 const page = contentTarget(12);
 
 const run = (owners: RecordedOwners, target = page, ctx = context) =>
-  resolveRouteTarget({ context: ctx, target }).pipe(Effect.provide(owners.layer));
+  Effect.flatMap(Layer.build(owners.layer), (facts) =>
+    Effect.provideContext(resolveRouteTarget({ context: ctx, target }), facts),
+  );
 
 const published = (over: Partial<StorefrontContent> = {}) =>
   recordedOwners({ content: Effect.succeed(disclosed(content(12, over))), gate: open });
@@ -286,7 +288,7 @@ it.effect('blocks a Category target on the missing public read and never builds 
       product: Effect.succeed(disclosed(detail(10, [20]))),
     });
     const resolution = yield* resolveRouteTarget({ context, target: categoryTarget(11) }).pipe(
-      Effect.provide(owners.layer),
+      Effect.provideContext(yield* Layer.build(owners.layer)),
     );
     expect(resolution).toEqual({
       capability: 'PRODUCT_CATEGORY_PUBLIC_READ',
@@ -303,7 +305,7 @@ it.effect('answers a Category the owner discloses with its id, language and name
   Effect.gen(function* category() {
     const owners = recordedOwners({ category: Effect.succeed(categoryAnswer(11)), gate: open });
     const resolution = yield* resolveRouteTarget({ context, target: categoryTarget(11) }).pipe(
-      Effect.provide(owners.layer),
+      Effect.provideContext(yield* Layer.build(owners.layer)),
     );
     expect(resolution).toEqual({
       category: { categoryId: uuid(11), language: 'cs', name: 'Nářadí' },
@@ -319,7 +321,7 @@ it.effect('serves the homepage without asking any owner', () =>
   Effect.gen(function* homepage() {
     const owners = recordedOwners();
     const resolution = yield* resolveRouteTarget({ context, target: homepageTarget }).pipe(
-      Effect.provide(owners.layer),
+      Effect.provideContext(yield* Layer.build(owners.layer)),
     );
     expect(resolution).toEqual({ family: 'HOMEPAGE', outcome: 'SAFE', target: homepageTarget });
     expect(owners.calls.gate).toHaveLength(0);
@@ -338,7 +340,9 @@ it.effect('passes the session of the request to the owners and invents none', ()
     expect(anonymous.calls.content[0]).not.toHaveProperty('customerSession');
     const signedIn = published();
     const customerSession = Redacted.make('session-token');
-    yield* resolveRouteTarget({ context, customerSession, target: page }).pipe(Effect.provide(signedIn.layer));
+    yield* resolveRouteTarget({ context, customerSession, target: page }).pipe(
+      Effect.provideContext(yield* Layer.build(signedIn.layer)),
+    );
     expect(signedIn.calls.gate[0]?.customerSession).toBe(customerSession);
     expect(signedIn.calls.content[0]?.customerSession).toBe(customerSession);
   }),

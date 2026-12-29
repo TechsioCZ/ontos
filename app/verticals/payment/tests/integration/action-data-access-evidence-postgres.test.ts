@@ -5,7 +5,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { and, asc, eq } from 'drizzle-orm';
 import { Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -45,9 +45,6 @@ import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native
  * read evidence (resource kind and ids, counts, no payload) of every successful invocation, including an
  * operation replay, and nothing for a failed one.
  */
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* dataAccessNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -140,7 +137,7 @@ const collect = Effect.fn('PaymentDataAccess.collect')(function* collect(
       registration: startPaymentCollectionAction,
       transport: { correlationId: 'payment-data-access-collect', idempotencyKey: randomUUID() },
     })
-    .pipe(Effect.provide(owners.layer));
+    .pipe(Effect.provideContext(owners.context));
 });
 
 /** Every Data Access Event Core persisted in the scenario's fresh Tenant, with its invoking Action. */
@@ -194,45 +191,58 @@ const paymentAggregateRead = (paymentId: string, policyKey: string) => ({
 const eventsOfInvocation = (events: readonly AccessEvent[], actionInvocationId: string | null | undefined) =>
   events.filter((event) => event.actionInvocationId === actionInvocationId);
 
-it.live('ACTIONS.md: a successful COLLECT start persists Data Access Events for its Payment invariant reads', () =>
-  native(
-    Effect.gen(function* successfulCollectEvidence() {
-      const evidence = yield* scenario();
-      const payment = yield* evidence.createPayment();
+/** A GoPay gateway outcome naming a Payment that does not exist in the invoking scope. */
+const unresolvedStatement = (missingPaymentId: string) =>
+  ({
+    amount: { amountMinor: 100_000, currency: 'CZK' },
+    economicEffectKey: `gopay:payment:${missingPaymentId}`,
+    factFamily: 'GATEWAY_OUTCOME',
+    factKind: 'COLLECTION_CONFIRMED',
+    paymentId: missingPaymentId,
+    source: GOPAY_SOURCE,
+    sourceOccurrenceId: `gopay-callback-${randomUUID()}`,
+    sourceRevision: 0,
+  }) as const;
 
-      const started = yield* collect(evidence, {
-        amountMinor: 100_000,
-        operationKey: 'collect-data-access',
-        paymentId: payment.paymentId,
-      });
-      expect(started.replayed).toBe(false);
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'ACTIONS.md: a successful COLLECT start persists Data Access Events for its Payment invariant reads',
+    () =>
+      Effect.gen(function* successfulCollectEvidence() {
+        const evidence = yield* scenario();
+        const payment = yield* evidence.createPayment();
 
-      const events = yield* accessEventsOf(evidence);
-      expect(events.length).toBeGreaterThan(0);
-      expect(events.every((event) => event.actionKey === COLLECT_ACTION && event.outcome === 'allowed')).toBe(true);
-      expect(events).toContainEqual({
-        ...paymentAggregateRead(payment.paymentId, 'payment.core.start-payment-collection.access.v1'),
-        actionInvocationId: events[0]?.actionInvocationId,
-        actionKey: COLLECT_ACTION,
-      });
-      // The competing-intent lookup of the purchase is evidenced by its bounded count, never its key.
-      expect(events).toContainEqual(
-        expect.objectContaining({
-          accessKind: 'list',
-          queryHash: 'payment.core.purchase-intents',
-          resultCount: 1,
-          targetResourceId: null,
-        }),
-      );
-      // Bounded metadata only: no evidence payload and no purchase or intent key in any query hash.
-      expect(events.every((event) => event.evidencePayloadJson === null)).toBe(true);
-      expect(events.some((event) => event.queryHash?.includes(payment.purchaseCorrelationId) === true)).toBe(false);
-    }),
-  ),
-);
+        const started = yield* collect(evidence, {
+          amountMinor: 100_000,
+          operationKey: 'collect-data-access',
+          paymentId: payment.paymentId,
+        });
+        expect(started.replayed).toBe(false);
 
-it.live('ACTIONS.md: a COLLECT replay under a new invocation persists its own Data Access Events', () =>
-  native(
+        const events = yield* accessEventsOf(evidence);
+        expect(events.length).toBeGreaterThan(0);
+        expect(events.every((event) => event.actionKey === COLLECT_ACTION && event.outcome === 'allowed')).toBe(true);
+        expect(events).toContainEqual({
+          ...paymentAggregateRead(payment.paymentId, 'payment.core.start-payment-collection.access.v1'),
+          actionInvocationId: events[0]?.actionInvocationId,
+          actionKey: COLLECT_ACTION,
+        });
+        // The competing-intent lookup of the purchase is evidenced by its bounded count, never its key.
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            accessKind: 'list',
+            queryHash: 'payment.core.purchase-intents',
+            resultCount: 1,
+            targetResourceId: null,
+          }),
+        );
+        // Bounded metadata only: no evidence payload and no purchase or intent key in any query hash.
+        expect(events.every((event) => event.evidencePayloadJson === null)).toBe(true);
+        expect(events.some((event) => event.queryHash?.includes(payment.purchaseCorrelationId) === true)).toBe(false);
+      }),
+  );
+
+  suite.effect('ACTIONS.md: a COLLECT replay under a new invocation persists its own Data Access Events', () =>
     Effect.gen(function* replayedCollectEvidence() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment();
@@ -255,11 +265,9 @@ it.live('ACTIONS.md: a COLLECT replay under a new invocation persists its own Da
         actionKey: COLLECT_ACTION,
       });
     }),
-  ),
-);
+  );
 
-it.live('ACTIONS.md: a failed COLLECT start persists no Data Access Event', () =>
-  native(
+  suite.effect('ACTIONS.md: a failed COLLECT start persists no Data Access Event', () =>
     Effect.gen(function* failedCollectEvidence() {
       const evidence = yield* scenario();
       const payment = yield* evidence.createPayment();
@@ -272,90 +280,75 @@ it.live('ACTIONS.md: a failed COLLECT start persists no Data Access Event', () =
 
       expect(yield* accessEventsOf(evidence)).toStrictEqual([]);
     }),
-  ),
-);
+  );
 
-it.live('ACTIONS.md: an accepted source statement persists Data Access Events for the reads it was decided on', () =>
-  native(
-    Effect.gen(function* acceptedObservationEvidence() {
-      const evidence = yield* scenario();
-      const configured = yield* evidence.configureSource({
-        factFamily: 'GATEWAY_OUTCOME',
-        reason: 'GoPay callbacks are the gateway outcome authority',
-        refundRoute: false,
-        source: GOPAY_SOURCE,
-        status: 'ACTIVE',
-        submitterPrincipalIds: [evidence.scope.principalId],
-      });
-      const payment = yield* evidence.createPayment();
-      const operation = yield* evidence.startOperation({
-        amountMinor: 100_000,
-        operationKey: 'collect-observed',
-        paymentId: payment.paymentId,
-      });
+  suite.effect(
+    'ACTIONS.md: an accepted source statement persists Data Access Events for the reads it was decided on',
+    () =>
+      Effect.gen(function* acceptedObservationEvidence() {
+        const evidence = yield* scenario();
+        const configured = yield* evidence.configureSource({
+          factFamily: 'GATEWAY_OUTCOME',
+          reason: 'GoPay callbacks are the gateway outcome authority',
+          refundRoute: false,
+          source: GOPAY_SOURCE,
+          status: 'ACTIVE',
+          submitterPrincipalIds: [evidence.scope.principalId],
+        });
+        const payment = yield* evidence.createPayment();
+        const operation = yield* evidence.startOperation({
+          amountMinor: 100_000,
+          operationKey: 'collect-observed',
+          paymentId: payment.paymentId,
+        });
 
-      const accepted = yield* evidence.accept({
-        amount: { amountMinor: 100_000, currency: 'CZK' },
-        economicEffectKey: 'gopay:payment:observed',
-        factFamily: 'GATEWAY_OUTCOME',
-        factKind: 'COLLECTION_CONFIRMED',
-        operationId: operation.operationId,
-        paymentId: payment.paymentId,
-        source: GOPAY_SOURCE,
-        sourceOccurrenceId: `gopay-callback-${randomUUID()}`,
-        sourceRevision: 0,
-      });
-      expect(accepted).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION', paymentId: payment.paymentId });
+        const accepted = yield* evidence.accept({
+          amount: { amountMinor: 100_000, currency: 'CZK' },
+          economicEffectKey: 'gopay:payment:observed',
+          factFamily: 'GATEWAY_OUTCOME',
+          factKind: 'COLLECTION_CONFIRMED',
+          operationId: operation.operationId,
+          paymentId: payment.paymentId,
+          source: GOPAY_SOURCE,
+          sourceOccurrenceId: `gopay-callback-${randomUUID()}`,
+          sourceRevision: 0,
+        });
+        expect(accepted).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION', paymentId: payment.paymentId });
 
-      const events = yield* accessEventsOf(evidence);
-      const configureEvents = events.filter(
-        (event) => event.actionKey === 'payment.core.configure-payment-source-authority',
-      );
-      expect(configureEvents).toContainEqual(
-        expect.objectContaining({
-          accessKind: 'read',
-          queryHash: `payment.core.source-authority:${configured.sourceAuthorityId}`,
-          resultCount: 0,
-        }),
-      );
-      const acceptEvents = events.filter((event) => event.actionKey === 'payment.core.accept-payment-observation');
-      expect(acceptEvents).toContainEqual({
-        ...paymentAggregateRead(payment.paymentId, 'payment.core.accept-payment-observation.access.v1'),
-        actionInvocationId: acceptEvents[0]?.actionInvocationId,
-        actionKey: 'payment.core.accept-payment-observation',
-      });
-      // The configured authorities of the statement's source and fact family, evidenced by count only.
-      expect(acceptEvents).toContainEqual(
-        expect.objectContaining({
-          accessKind: 'list',
-          queryHash: 'payment.core.source-authorities',
-          resultCount: 1,
-          targetResourceId: null,
-        }),
-      );
-      // The occurrence was new: the duplicate lookup found nothing.
-      expect(acceptEvents).toContainEqual(
-        expect.objectContaining({ queryHash: 'payment.core.source-occurrence', resultCount: 0 }),
-      );
-    }),
-  ),
-);
+        const events = yield* accessEventsOf(evidence);
+        const configureEvents = events.filter(
+          (event) => event.actionKey === 'payment.core.configure-payment-source-authority',
+        );
+        expect(configureEvents).toContainEqual(
+          expect.objectContaining({
+            accessKind: 'read',
+            queryHash: `payment.core.source-authority:${configured.sourceAuthorityId}`,
+            resultCount: 0,
+          }),
+        );
+        const acceptEvents = events.filter((event) => event.actionKey === 'payment.core.accept-payment-observation');
+        expect(acceptEvents).toContainEqual({
+          ...paymentAggregateRead(payment.paymentId, 'payment.core.accept-payment-observation.access.v1'),
+          actionInvocationId: acceptEvents[0]?.actionInvocationId,
+          actionKey: 'payment.core.accept-payment-observation',
+        });
+        // The configured authorities of the statement's source and fact family, evidenced by count only.
+        expect(acceptEvents).toContainEqual(
+          expect.objectContaining({
+            accessKind: 'list',
+            queryHash: 'payment.core.source-authorities',
+            resultCount: 1,
+            targetResourceId: null,
+          }),
+        );
+        // The occurrence was new: the duplicate lookup found nothing.
+        expect(acceptEvents).toContainEqual(
+          expect.objectContaining({ queryHash: 'payment.core.source-occurrence', resultCount: 0 }),
+        );
+      }),
+  );
 
-/** A GoPay gateway outcome naming a Payment that does not exist in the invoking scope. */
-const unresolvedStatement = (missingPaymentId: string) =>
-  ({
-    amount: { amountMinor: 100_000, currency: 'CZK' },
-    economicEffectKey: `gopay:payment:${missingPaymentId}`,
-    factFamily: 'GATEWAY_OUTCOME',
-    factKind: 'COLLECTION_CONFIRMED',
-    paymentId: missingPaymentId,
-    source: GOPAY_SOURCE,
-    sourceOccurrenceId: `gopay-callback-${randomUUID()}`,
-    sourceRevision: 0,
-  }) as const;
-
-it.live('ACTIONS.md: a statement held for a missing Payment persists its zero-result Payment lookup', () =>
-  native(
+  suite.effect('ACTIONS.md: a statement held for a missing Payment persists its zero-result Payment lookup', () =>
     Effect.gen(function* unresolvedTargetEvidence() {
       const evidence = yield* scenario();
       yield* evidence.configureSource({
@@ -390,11 +383,9 @@ it.live('ACTIONS.md: a statement held for a missing Payment persists its zero-re
         targetResourceType: null,
       });
     }),
-  ),
-);
+  );
 
-it.live('ACTIONS.md: a refused statement for a missing Payment persists no Data Access Event', () =>
-  native(
+  suite.effect('ACTIONS.md: a refused statement for a missing Payment persists no Data Access Event', () =>
     Effect.gen(function* refusedUnresolvedTargetEvidence() {
       const evidence = yield* scenario();
 
@@ -404,5 +395,5 @@ it.live('ACTIONS.md: a refused statement for a missing Payment persists no Data 
 
       expect(yield* accessEventsOf(evidence)).toStrictEqual([]);
     }),
-  ),
-);
+  );
+});

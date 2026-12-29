@@ -113,7 +113,7 @@ const onCatalog = <A, E>(run: (fixture: MerchandiseFixture) => Effect.Effect<A, 
 const configureListing = (fixture: MerchandiseFixture, storefrontAppId: string, mainSourceProductsOnly: boolean) =>
   fixture.db.transaction((transaction) =>
     Effect.gen(function* configureStorefrontListing() {
-      const { command } = Schema.decodeUnknownSync(ManageCatalogPayloadSchema)({
+      const { command } = yield* Schema.decodeUnknownEffect(ManageCatalogPayloadSchema)({
         command: {
           _tag: 'ConfigureStorefrontCatalog',
           mainSourceProductsOnly,
@@ -165,7 +165,7 @@ const placeProfileOrder = ({ db, scope }: MerchandiseFixture, now: DateTime.Utc,
         quantity: 6,
         variantId: 'v1',
       };
-      const command = Schema.decodeUnknownSync(PlaceStorefrontOrderPayloadSchema.fields.command)({
+      const command = yield* Schema.decodeUnknownEffect(PlaceStorefrontOrderPayloadSchema.fields.command)({
         _tag: 'PlaceStorefrontOrder',
         clientRequestId: requestId,
         contact: { email: 'preview@example.invalid', name: 'Preview Buyer' },
@@ -314,7 +314,12 @@ it.live('lists only main source products where the storefront policy says so and
       expect(yield* idsOf(fixture, { ...akros, productIds: ['orphan'] })).toEqual(['orphan']);
       expect(yield* idsOf(fixture, sroubshop)).toEqual(['main', 'legacy']);
       expect(yield* idsOf(fixture, n1)).toHaveLength(3);
-      const staff = yield* staffProducts(fixture.db, fixture.scope, Schema.decodeSync(RecordsViewSchema)({}), false);
+      const staff = yield* staffProducts(
+        fixture.db,
+        fixture.scope,
+        yield* Schema.decodeEffect(RecordsViewSchema)({}),
+        false,
+      );
       expect(staff.total).toBe(3);
       // Saved choices are isolated per shop.
       yield* configureListing(fixture, 'akros-storefront', false);
@@ -417,7 +422,7 @@ it.live('previews only the first three active sellable variant names without hyd
       const staff = yield* staffProducts(
         fixture.db,
         fixture.scope,
-        Schema.decodeSync(RecordsViewSchema)({ productId: 'p1', summary: true }),
+        yield* Schema.decodeEffect(RecordsViewSchema)({ productId: 'p1', summary: true }),
         false,
       );
       expect(staff.products[0]).not.toHaveProperty('storefrontVariantPreview');
@@ -1534,7 +1539,7 @@ it.live('in-app AKROS reset writes the bundled baseline part by part and advance
         (yield* staffProducts(
           db,
           scope,
-          Schema.decodeSync(RecordsViewSchema)({ productIds: ['p1'], summary: true }),
+          yield* Schema.decodeEffect(RecordsViewSchema)({ productIds: ['p1'], summary: true }),
           false,
         )).total,
       ).toBe(0);
@@ -1841,7 +1846,7 @@ const marketPage = (fixture: MerchandiseFixture, marketId: string, query: Storef
     const market = yield* loadMarket(fixture.db, fixture.scope, marketId);
     return yield* storefrontProducts(fixture.db, fixture.scope, {
       market: catalogMarketScope(fixture.scope, market),
-      query: Schema.decodeSync(StorefrontCatalogQuerySchema)({ fields: 'card', ...query }),
+      query: yield* Schema.decodeEffect(StorefrontCatalogQuerySchema)({ fields: 'card', ...query }),
     });
   });
 const marketIds = (fixture: MerchandiseFixture, marketId: string, query: StorefrontCatalogQueryInput = {}) =>
@@ -2171,7 +2176,7 @@ it.live('PlaceStorefrontOrder in a market reprices, rejects what the market does
       const page = yield* orderPage(
         fixture.db,
         fixture.scope,
-        Schema.decodeSync(RecordsViewSchema)({ ordersLimit: 10 }),
+        yield* Schema.decodeEffect(RecordsViewSchema)({ ordersLimit: 10 }),
       );
       const stored = page.orders.find((order) => order.id === placed.resourceId);
       expect(stored?.market).toEqual({
@@ -2194,7 +2199,11 @@ it.live('PlaceStorefrontOrder in a market reprices, rejects what the market does
         expect.objectContaining({ code: 'NOT_OFFERED_IN_MARKET', productId: 'p1', variantId: 'v1' }),
       ]);
       expect(
-        (yield* orderPage(fixture.db, fixture.scope, Schema.decodeSync(RecordsViewSchema)({ ordersLimit: 10 }))).orders,
+        (yield* orderPage(
+          fixture.db,
+          fixture.scope,
+          yield* Schema.decodeEffect(RecordsViewSchema)({ ordersLimit: 10 }),
+        )).orders,
       ).toHaveLength(page.orders.length);
     }),
   ),

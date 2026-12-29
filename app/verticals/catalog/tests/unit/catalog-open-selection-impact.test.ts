@@ -11,7 +11,7 @@ import { TrustedPrincipalContextSchema, trustVerifiedGatewayPrincipalContext } f
 import { preserveSystemPrincipalContextTrust } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import type { GatewayDelegationSubject } from '@app/shared-contracts/gateway-context-server';
-import { DateTime, Effect, Fiber, Match, Option, Redacted, Schema } from 'effect';
+import { Layer, DateTime, Effect, Fiber, Match, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { getActionServiceFactory } from '../../../../packages/core-runtime/src/actions/definition.ts';
 
@@ -181,59 +181,64 @@ describe('Catalog open-selection impact', () => {
     }),
   );
 
-  it.effect('fails closed without a durable complete population source', () =>
-    Effect.gen(function* rejectUnprovenPopulation() {
-      // @ts-expect-error The deliberately unused transaction has no full Drizzle methods.
-      const service = catalogOpenSelectionImpactForScope(untouchedTransaction, scope);
-      const result = yield* Effect.flip(service.assess(productRef));
-      expect(result.code).toBe('catalog_open_selection_impact_unavailable');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('fails closed without a durable complete population source', () =>
+      Effect.gen(function* rejectUnprovenPopulation() {
+        // @ts-expect-error The deliberately unused transaction has no full Drizzle methods.
+        const service = catalogOpenSelectionImpactForScope(untouchedTransaction, scope);
+        const result = yield* Effect.flip(service.assess(productRef));
+        expect(result.code).toBe('catalog_open_selection_impact_unavailable');
+      }),
+    );
 
-  it.effect('proceeds when the injected Cart owner population is complete and references no open selection', () =>
-    Effect.gen(function* provenClear() {
-      // @ts-expect-error The deliberately unused transaction is never read for a clear population.
-      const service = catalogOpenSelectionImpactForScope(untouchedTransaction, scope, population([]));
-      const result = yield* service.assess(productRef);
-      expect(result).toBeUndefined();
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('proceeds when the injected Cart owner population is complete and references no open selection', () =>
+      Effect.gen(function* provenClear() {
+        // @ts-expect-error The deliberately unused transaction is never read for a clear population.
+        const service = catalogOpenSelectionImpactForScope(untouchedTransaction, scope, population([]));
+        const result = yield* service.assess(productRef);
+        expect(result).toBeUndefined();
+      }),
+    );
 
-  it.effect('injects the public Cart service into an affected Attribute Action factory', () =>
-    Effect.gen(function* actionFactoryBinding() {
-      const port = population([]);
-      const snapshot = yield* makeApplicationCompositionSnapshotFixture(['catalog'], ultramodernApiMarker.buildMarker);
-      const services = yield* getActionServiceFactory(setProductAttributeValuesAction)(
-        // @ts-expect-error The impact check over an empty population never reads Catalog persistence.
-        untouchedTransaction,
-        scope,
-        snapshot.composition.revision,
-      ).pipe(Effect.provideService(CartOpenSelectionPopulationService, port));
-      expect(yield* services.assessOpenSelectionImpact(productRef)).toBeUndefined();
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('injects the public Cart service into an affected Attribute Action factory', () =>
+      Effect.gen(function* actionFactoryBinding() {
+        const port = population([]);
+        const snapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const services = yield* getActionServiceFactory(setProductAttributeValuesAction)(
+          // @ts-expect-error The impact check over an empty population never reads Catalog persistence.
+          untouchedTransaction,
+          scope,
+          snapshot.composition.revision,
+        ).pipe(Effect.provideService(CartOpenSelectionPopulationService, port));
+        expect(yield* services.assessOpenSelectionImpact(productRef)).toBeUndefined();
+      }),
+    );
 
-  it.effect('rejects a Cart population attested for another Tenant', () =>
-    Effect.gen(function* wrongTenantPopulation() {
-      const service = catalogOpenSelectionImpactForScope(
-        // @ts-expect-error The transaction is never reached when the owner attestation is foreign.
-        untouchedTransaction,
-        scope,
-        {
-          read: ({ tenantId: requestedTenantId }) =>
-            Effect.succeed({
-              complete: true,
-              observedAt: '2026-09-18T12:00:00.000Z',
-              revisionToken: `cart-population-for-${requestedTenantId}`,
-              selections: [],
-              tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-            }),
-        },
-      );
-      const failure = yield* service.assess(productRef).pipe(Effect.flip);
-      expect(failure.code).toBe('catalog_open_selection_impact_unavailable');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('rejects a Cart population attested for another Tenant', () =>
+      Effect.gen(function* wrongTenantPopulation() {
+        const service = catalogOpenSelectionImpactForScope(
+          // @ts-expect-error The transaction is never reached when the owner attestation is foreign.
+          untouchedTransaction,
+          scope,
+          {
+            read: ({ tenantId: requestedTenantId }) =>
+              Effect.succeed({
+                complete: true,
+                observedAt: '2026-09-18T12:00:00.000Z',
+                revisionToken: `cart-population-for-${requestedTenantId}`,
+                selections: [],
+                tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+              }),
+          },
+        );
+        const failure = yield* service.assess(productRef).pipe(Effect.flip);
+        expect(failure.code).toBe('catalog_open_selection_impact_unavailable');
+      }),
+    );
+  });
 
   it.effect('rejects a complete population containing a Selection from another Tenant', () =>
     Effect.gen(function* foreignInnerSelection() {
@@ -276,46 +281,48 @@ describe('Catalog open-selection impact', () => {
     }),
   );
 
-  it.effect('blocks an impact write when an open selection references the Product', () =>
-    Effect.gen(function* referencedProduct() {
-      const service = catalogOpenSelectionImpactForScope(
-        // @ts-expect-error The transaction is reached only through the injected Catalog evidence reader.
-        untouchedTransaction,
-        scope,
-        population([{ selection, selectionId: 'cart-selection-1' }]),
-        () => Effect.succeed({ evidence: { kind: 'NOT_FOUND', requested: selection } }),
-      );
-      const result = yield* Effect.flip(service.assess(productRef));
-      expect(result.code).toBe('catalog_open_selection_impact_unavailable');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('blocks an impact write when an open selection references the Product', () =>
+      Effect.gen(function* referencedProduct() {
+        const service = catalogOpenSelectionImpactForScope(
+          // @ts-expect-error The transaction is reached only through the injected Catalog evidence reader.
+          untouchedTransaction,
+          scope,
+          population([{ selection, selectionId: 'cart-selection-1' }]),
+          () => Effect.succeed({ evidence: { kind: 'NOT_FOUND', requested: selection } }),
+        );
+        const result = yield* Effect.flip(service.assess(productRef));
+        expect(result.code).toBe('catalog_open_selection_impact_unavailable');
+      }),
+    );
 
-  it.effect('fails closed when the injected Cart owner read is unavailable', () =>
-    Effect.gen(function* ownerUnavailable() {
-      const service = catalogOpenSelectionImpactForScope(
-        // @ts-expect-error The transaction is never reached when the owner read fails.
-        untouchedTransaction,
-        scope,
-        {
-          read: () =>
-            Effect.fail(
-              new CartOpenSelectionPopulationUnavailable({
-                code: 'cart_open_selection_population_unavailable',
-                reason: 'Cart is unavailable',
-              }),
-            ),
-        },
-      );
-      const result = yield* Effect.flip(service.assess(productRef));
-      expect(result.code).toBe('catalog_open_selection_impact_unavailable');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('fails closed when the injected Cart owner read is unavailable', () =>
+      Effect.gen(function* ownerUnavailable() {
+        const service = catalogOpenSelectionImpactForScope(
+          // @ts-expect-error The transaction is never reached when the owner read fails.
+          untouchedTransaction,
+          scope,
+          {
+            read: () =>
+              Effect.fail(
+                new CartOpenSelectionPopulationUnavailable({
+                  code: 'cart_open_selection_population_unavailable',
+                  reason: 'Cart is unavailable',
+                }),
+              ),
+          },
+        );
+        const result = yield* Effect.flip(service.assess(productRef));
+        expect(result.code).toBe('catalog_open_selection_impact_unavailable');
+      }),
+    );
+  });
 });
 
 it.effect('does not release Catalog evidence on an unavailable Cart material hash', () =>
   Effect.gen(function* verifyOutage() {
     const digest = '4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
-    const response = Schema.decodeUnknownSync(Schema.toType(OpenSelectionPopulationResponseSchema))({
+    const response = yield* Schema.decodeUnknownEffect(Schema.toType(OpenSelectionPopulationResponseSchema))({
       complete: true,
       digest,
       entries: [],
@@ -334,7 +341,7 @@ it.effect('does not release Catalog evidence on an unavailable Cart material has
       webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
     ]) {
       const fiber = yield* verifyCartPopulation(response, tenantId).pipe(
-        Effect.provide(WebCrypto.layer(host)),
+        Effect.provideContext(yield* Layer.build(WebCrypto.layer(host))),
         Effect.flip,
         Effect.forkChild,
       );

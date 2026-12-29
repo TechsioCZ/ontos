@@ -67,122 +67,124 @@ import { expect, it } from 'effect-rstest';
 
 import { privacyOperationRepositoryForScope } from '../../src/persistence/privacy-operation-postgres-repository.ts';
 
-it.live('rejects resolved person admission without authoritative Party proof in the native owner factory', () =>
-  Effect.gen(function* unprovenPersonNative() {
-    const native = yield* makeNativeReadTestContext({
-      access: 'allowed',
-      contextPermissions: ['privacy.subjects.read'],
-      moduleId: 'privacy.core',
-      ownerFixtureRetention: 'retain-complete-context',
-    }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, privacyRegistration));
-    const crypto = yield* SecureRandom.SecureRandom;
-    const subjectId = yield* crypto.uuidV4();
-    const partyId = yield* crypto.uuidV4();
-    const result = yield* Effect.result(
-      native
-        .prepareOwner(
-          Effect.fn('unprovenPersonOwner')(function* unprovenPersonOwner(transaction, scope) {
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('rejects resolved person admission without authoritative Party proof in the native owner factory', () =>
+    Effect.gen(function* unprovenPersonNative() {
+      const native = yield* makeNativeReadTestContext({
+        access: 'allowed',
+        contextPermissions: ['privacy.subjects.read'],
+        moduleId: 'privacy.core',
+        ownerFixtureRetention: 'retain-complete-context',
+      }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, privacyRegistration));
+      const nativeContext = yield* Layer.build(native.layer);
+      const crypto = yield* SecureRandom.SecureRandom;
+      const subjectId = yield* crypto.uuidV4();
+      const partyId = yield* crypto.uuidV4();
+      const result = yield* Effect.result(
+        native
+          .prepareOwner(
+            Effect.fn('unprovenPersonOwner')(function* unprovenPersonOwner(transaction, scope) {
+              const owner = yield* privacyOperationRepositoryForScope(transaction, scope);
+              return yield* owner.createSubject(
+                {
+                  legalEntityId: Option.getOrThrow(Option.fromUndefinedOr(scope.legalEntityId)),
+                  tenantId: scope.tenantId,
+                },
+                {
+                  actionInvocationId: yield* crypto.uuidV4(),
+                  subject: {
+                    createdAt: '2026-01-01T00:00:00Z',
+                    subject: {
+                      kind: 'DATA_SUBJECT',
+                      partyRef: yield* Schema.decodeUnknownEffect(PrivacyPartyRefSchema)({
+                        moduleId: 'party.registry',
+                        resourceId: partyId,
+                        resourceType: 'party.registry.party',
+                        tenantId: scope.tenantId,
+                      }),
+                    },
+                    subjectRef: {
+                      moduleId: 'privacy.core',
+                      resourceId: subjectId,
+                      resourceType: 'privacy.core.privacy-subject',
+                      tenantId: scope.tenantId,
+                    },
+                    updatedAt: '2026-01-01T00:00:00Z',
+                  },
+                },
+              );
+            }),
+          )
+          .pipe(Effect.provideContext(nativeContext)),
+      );
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) {
+        expect(result.failure).toMatchObject({ code: 'privacy_operation_persistence_unavailable' });
+      }
+    }),
+  );
+
+  suite.effect('foreign-only Subject references cannot select all trusted-Tenant records', () =>
+    Effect.gen(function* exactForeignSubjectSelection() {
+      const native = yield* makeNativeReadTestContext({
+        access: 'allowed',
+        contextPermissions: ['privacy.subjects.read'],
+        moduleId: 'privacy.core',
+        ownerFixtureRetention: 'retain-complete-context',
+      }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, privacyRegistration));
+      return yield* Effect.gen(function* governedOperations() {
+        const crypto = yield* SecureRandom.SecureRandom;
+        const created = yield* native.prepareOwner(
+          Effect.fn('anonymousSubjectSelectionOwner')(function* anonymousSubjectSelectionOwner(transaction, scope) {
             const owner = yield* privacyOperationRepositoryForScope(transaction, scope);
+            const subject = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)({
+              createdAt: '2026-01-01T00:00:00Z',
+              subject: {
+                anonymousContext: {
+                  addressability: 'SESSION',
+                  contextRef: yield* crypto.uuidV4(),
+                  createdAt: '2026-01-01T00:00:00Z',
+                  expiresAt: '2027-01-01T00:00:00Z',
+                  kind: 'ANONYMOUS_PRIVACY_CONTEXT',
+                  provenance: { method: 'SESSION', source: 'native-selection-test' },
+                },
+                kind: 'ANONYMOUS',
+              },
+              subjectRef: {
+                moduleId: 'privacy.core',
+                resourceId: yield* crypto.uuidV4(),
+                resourceType: 'privacy.core.privacy-subject',
+                tenantId: scope.tenantId,
+              },
+              updatedAt: '2026-01-01T00:00:00Z',
+            });
             return yield* owner.createSubject(
               {
                 legalEntityId: Option.getOrThrow(Option.fromUndefinedOr(scope.legalEntityId)),
                 tenantId: scope.tenantId,
               },
-              {
-                actionInvocationId: yield* crypto.uuidV4(),
-                subject: {
-                  createdAt: '2026-01-01T00:00:00Z',
-                  subject: {
-                    kind: 'DATA_SUBJECT',
-                    partyRef: Schema.decodeUnknownSync(PrivacyPartyRefSchema)({
-                      moduleId: 'party.registry',
-                      resourceId: partyId,
-                      resourceType: 'party.registry.party',
-                      tenantId: scope.tenantId,
-                    }),
-                  },
-                  subjectRef: {
-                    moduleId: 'privacy.core',
-                    resourceId: subjectId,
-                    resourceType: 'privacy.core.privacy-subject',
-                    tenantId: scope.tenantId,
-                  },
-                  updatedAt: '2026-01-01T00:00:00Z',
-                },
-              },
+              { actionInvocationId: yield* crypto.uuidV4(), subject },
             );
           }),
-        )
-        .pipe(Effect.provide(native.layer)),
-    );
-    expect(Result.isFailure(result)).toBe(true);
-    if (Result.isFailure(result)) {
-      expect(result.failure).toMatchObject({ code: 'privacy_operation_persistence_unavailable' });
-    }
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.live('foreign-only Subject references cannot select all trusted-Tenant records', () =>
-  Effect.gen(function* exactForeignSubjectSelection() {
-    const native = yield* makeNativeReadTestContext({
-      access: 'allowed',
-      contextPermissions: ['privacy.subjects.read'],
-      moduleId: 'privacy.core',
-      ownerFixtureRetention: 'retain-complete-context',
-    }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, privacyRegistration));
-    const crypto = yield* SecureRandom.SecureRandom;
-    const created = yield* native
-      .prepareOwner(
-        Effect.fn('anonymousSubjectSelectionOwner')(function* anonymousSubjectSelectionOwner(transaction, scope) {
-          const owner = yield* privacyOperationRepositoryForScope(transaction, scope);
-          const subject = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)({
-            createdAt: '2026-01-01T00:00:00Z',
-            subject: {
-              anonymousContext: {
-                addressability: 'SESSION',
-                contextRef: yield* crypto.uuidV4(),
-                createdAt: '2026-01-01T00:00:00Z',
-                expiresAt: '2027-01-01T00:00:00Z',
-                kind: 'ANONYMOUS_PRIVACY_CONTEXT',
-                provenance: { method: 'SESSION', source: 'native-selection-test' },
-              },
-              kind: 'ANONYMOUS',
-            },
-            subjectRef: {
-              moduleId: 'privacy.core',
-              resourceId: yield* crypto.uuidV4(),
-              resourceType: 'privacy.core.privacy-subject',
-              tenantId: scope.tenantId,
-            },
-            updatedAt: '2026-01-01T00:00:00Z',
-          });
-          return yield* owner.createSubject(
-            { legalEntityId: Option.getOrThrow(Option.fromUndefinedOr(scope.legalEntityId)), tenantId: scope.tenantId },
-            { actionInvocationId: yield* crypto.uuidV4(), subject },
-          );
-        }),
-      )
-      .pipe(Effect.provide(native.layer));
-    const all = yield* native.runtime
-      .runRead({
-        input: { subjectRefs: [] },
-        principal: native.principal,
-        registration: privacySubjectsRead,
-        transport: { correlationId: yield* crypto.uuidV4() },
-      })
-      .pipe(Effect.provide(native.layer));
-    expect(all.items).toEqual([created]);
-    const foreign = yield* native.runtime
-      .runRead({
-        input: { subjectRefs: [{ ...created.subjectRef, tenantId: yield* crypto.uuidV4() }] },
-        principal: native.principal,
-        registration: privacySubjectsRead,
-        transport: { correlationId: yield* crypto.uuidV4() },
-      })
-      .pipe(Effect.provide(native.layer));
-    expect(foreign.items).toEqual([]);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+        );
+        const all = yield* native.runtime.runRead({
+          input: { subjectRefs: [] },
+          principal: native.principal,
+          registration: privacySubjectsRead,
+          transport: { correlationId: yield* crypto.uuidV4() },
+        });
+        expect(all.items).toEqual([created]);
+        const foreign = yield* native.runtime.runRead({
+          input: { subjectRefs: [{ ...created.subjectRef, tenantId: yield* crypto.uuidV4() }] },
+          principal: native.principal,
+          registration: privacySubjectsRead,
+          transport: { correlationId: yield* crypto.uuidV4() },
+        });
+        expect(foreign.items).toEqual([]);
+      }).pipe(Effect.provideContext(yield* Layer.build(native.layer)));
+    }),
+  );
+});
 
 const appRoot = new URL('../../../../', import.meta.url).pathname;
 class PrivacyPartyNativeIdentityError extends Schema.TaggedError<PrivacyPartyNativeIdentityError>()(
@@ -527,8 +529,8 @@ it.layer(publicProofServices, { excludeTestServices: true })('actual Party owner
         });
         return `Bearer ${token}`;
       });
-      const owner = yield* PrivacySubjectPartyOwner.pipe(
-        Effect.provide(
+      const owner = Context.get(
+        yield* Layer.build(
           PrivacySubjectPartyOwnerLive.pipe(
             Layer.provide(
               Layer.succeed(PrivacySubjectPartyCredentials, {
@@ -545,6 +547,7 @@ it.layer(publicProofServices, { excludeTestServices: true })('actual Party owner
             ),
           ),
         ),
+        PrivacySubjectPartyOwner,
       );
       const context = yield* Layer.build(fixture.layer);
       const runtime = yield* ReadRuntime.pipe(Effect.provideContext(context));
@@ -660,7 +663,7 @@ it.layer(publicProofServices, { excludeTestServices: true })('actual Party owner
           expect(created.ownerAdmission?.typeAssertions.length).toBeGreaterThan(0);
           const changedIdentity = yield* Effect.flip(
             createSubject(
-              Schema.decodeUnknownSync(PrivacyPartyRefSchema)({ ...ref, resourceId: yield* nextId() }),
+              yield* Schema.decodeUnknownEffect(PrivacyPartyRefSchema)({ ...ref, resourceId: yield* nextId() }),
               subjectId,
               yield* nextId(),
             ),
@@ -696,7 +699,7 @@ it.layer(publicProofServices, { excludeTestServices: true })('actual Party owner
       // An unknown same-Tenant Party fails owner admission; a foreign-Tenant Party is refused before it.
       const rejectedRefs = [
         [
-          Schema.decodeUnknownSync(PrivacyPartyRefSchema)({
+          yield* Schema.decodeUnknownEffect(PrivacyPartyRefSchema)({
             moduleId: 'party.registry',
             resourceId: yield* nextId(),
             resourceType: 'party.registry.party',
@@ -705,7 +708,7 @@ it.layer(publicProofServices, { excludeTestServices: true })('actual Party owner
           'privacy_operation_persistence_unavailable',
         ],
         [
-          Schema.decodeUnknownSync(PrivacyPartyRefSchema)({
+          yield* Schema.decodeUnknownEffect(PrivacyPartyRefSchema)({
             moduleId: 'party.registry',
             resourceId: yield* nextId(),
             resourceType: 'party.registry.party',
@@ -779,7 +782,7 @@ it.layer(publicProofServices, { excludeTestServices: true })('actual Party owner
               legalEntityId,
               privacySubjectId: legacy.subjectRef.resourceId,
               subjectKind: legacy.subject.kind,
-              subjectRecord: Schema.encodeSync(PrivacySubjectRecordSchema)(legacy),
+              subjectRecord: yield* Schema.encodeEffect(PrivacySubjectRecordSchema)(legacy),
               tenantId: scope.tenantId,
               updatedAt: new Date(legacy.updatedAt),
             });
@@ -818,7 +821,9 @@ it.layer(publicProofServices, { excludeTestServices: true })('actual Party owner
           'required',
         )
         .pipe(Effect.provideContext(context));
-      expect(legacyRetained).toEqual([{ record: Schema.encodeSync(PrivacySubjectRecordSchema)(compatibility.legacy) }]);
+      expect(legacyRetained).toEqual([
+        { record: yield* Schema.encodeEffect(PrivacySubjectRecordSchema)(compatibility.legacy) },
+      ]);
       const admitted = admittedSubjects.at(0);
       const person = createdParties.find((party) => party.partyType === 'PERSON');
       if (admitted === undefined || person === undefined) {
@@ -864,7 +869,7 @@ it.layer(publicProofServices, { excludeTestServices: true })('actual Party owner
           'required',
         )
         .pipe(Effect.provideContext(context));
-      expect(retained).toEqual([{ record: Schema.encodeSync(PrivacySubjectRecordSchema)(admitted) }]);
+      expect(retained).toEqual([{ record: yield* Schema.encodeEffect(PrivacySubjectRecordSchema)(admitted) }]);
       return yield* Effect.void;
     }),
   );

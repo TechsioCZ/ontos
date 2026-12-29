@@ -307,8 +307,11 @@ const purchasePurposeReads = Effect.gen(function* purchasePurposeReadsEffect() {
   )
     .issue(request)
     .pipe(
-      Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_PURCHASING_CONTEXT_KEY: KEY }))),
-      Effect.provide(NodeCrypto.layer),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({ ONTOS_PURCHASING_CONTEXT_KEY: KEY }),
+      ),
+      Effect.provideContext(yield* Layer.build(NodeCrypto.layer)),
     );
   const contextRef = 'contextRef' in sealed ? sealed.contextRef : '';
   expect(contextRef.startsWith('ccc:purchase:')).toBe(true);

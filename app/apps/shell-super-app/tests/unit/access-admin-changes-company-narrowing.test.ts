@@ -371,12 +371,12 @@ it.effect('lists only the roles and items whose companies admitted the list, bef
 
 it.effect('withholds an item whose recorded selection only acknowledged company B’s Role', () =>
   Effect.gen(function* acknowledgedRoleStaysHidden() {
-    const decisionId = decode(AccessChangeDecisionIdSchema)(uuid(71));
+    const decisionId = yield* Schema.decodeUnknownEffect(AccessChangeDecisionIdSchema)(uuid(71));
     const { bff } = fixture(MANAGER, {
       read: {
         decisions: [
           {
-            batchId: decode(AccessChangeBatchIdSchema)(uuid(72)),
+            batchId: yield* Schema.decodeUnknownEffect(AccessChangeBatchIdSchema)(uuid(72)),
             decidedAt: instant(3),
             decidedBy: PERSON,
             decision: 'adopt',

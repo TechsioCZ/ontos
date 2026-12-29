@@ -75,9 +75,9 @@ const successSchema = Schema.Struct({ boundaryId: BoundaryIdSchema, created: Sch
 const replacementSuccessSchema = Schema.Struct({ createdBoundaryId: BoundaryIdSchema, replaced: Schema.Boolean });
 const overlap = { conflict: 'CONCURRENT_OVERLAP', kind: 'conflict' };
 
-const runScoped = <Value>(
+const runScoped = <Value, E>(
   fixture: BoundaryFixture,
-  operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, unknown>,
+  operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, E>,
 ) => fixture.run(operation);
 
 const cleanupFixture = (admin: TestDatabaseFromClient<typeof assortmentRelations>, scope: OperationalScope) =>
@@ -92,7 +92,7 @@ const cleanupFixture = (admin: TestDatabaseFromClient<typeof assortmentRelations
     }),
   );
 
-const withFixture = <Value>(run: (fixture: BoundaryFixture) => Effect.Effect<Value, unknown>) =>
+const withFixture = <Value, E>(run: (fixture: BoundaryFixture) => Effect.Effect<Value, E>) =>
   Effect.scoped(
     Effect.gen(function* boundaryFixture() {
       const databases = yield* requestLogin;

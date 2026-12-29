@@ -22,9 +22,10 @@ import type {
   ExternalIdentityClientPort,
   ResolveExternalSubjectRequest,
 } from '@app/shared-contracts/server/external-identity-client';
-import { Clock, ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { Context, Clock, ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
+import { expect, it } from 'effect-rstest';
+
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
 import { CommerceAuthenticationNamespaceRegistryLive } from '../../api/portal-auth/authentication-namespace-registry.ts';
@@ -103,6 +104,7 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
     ['commerce-customer-context'],
     ultramodernApiMarker.buildMarker,
   );
+  yield* TestClock.setTime(Date.parse('2026-11-25T10:00:00.000Z'));
   const pair = yield* Effect.promise(() => generateKeyPair('EdDSA'));
   const jwk = yield* Effect.promise(() => exportJWK(pair.publicKey));
   const environment = {
@@ -240,16 +242,16 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
     ownerAuthorizationDecision: 'allowed',
     ownerRegistration: commerceCustomerContextRegistration,
     scope: preserveSystemPrincipalContextTrust(principal, { ...principal, correlationId: 'customer-authority-native' }),
-  }).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive));
+  }).pipe(Effect.provideContext(yield* Layer.build(commercePortalAuthPlatformCryptoLive)));
   const invoke: EnrollmentAttemptScopedRoutineInvoker['invoke'] = (routine, values) =>
-    Effect.sync(() => {
+    Effect.gen(function* invokeProgram() {
       expect(routine.name).toBe('read_retail_enrollment_account_party');
       observedReads.push([...values]);
       const exact =
         values.at(0) === input.providerSubjectId && values.at(1) === principalId && values.at(2) === authBindingId;
-      return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(
+      return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(
         state.retained && exact ? [{ party_id: partyId, profile_id: profileId }] : [],
-      );
+      ).pipe(Effect.orDie);
     });
   const client: ExternalIdentityClientPort = {
     activatePrincipalBinding: unused,
@@ -281,15 +283,13 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
           correlations.push(options.requestCorrelation);
         }
         return state.coreDenied
-          ? Effect.fail(
-              Schema.decodeUnknownSync(ExternalIdentityForbiddenProblemSchema)({
-                _tag: 'ExternalIdentityForbiddenProblem',
-                detail: 'Current identity refused',
-                status: 403,
-                title: 'Forbidden',
-                type: 'https://ontos.dev/problems/external-identity-forbidden',
-              }),
-            )
+          ? Schema.decodeUnknownEffect(ExternalIdentityForbiddenProblemSchema)({
+              _tag: 'ExternalIdentityForbiddenProblem',
+              detail: 'Current identity refused',
+              status: 403,
+              title: 'Forbidden',
+              type: 'https://ontos.dev/problems/external-identity-forbidden',
+            }).pipe(Effect.orDie, Effect.flatMap(Effect.fail))
           : Effect.succeed(state.identity);
       }),
   };
@@ -326,15 +326,17 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
       runWorker: unused,
     }),
   );
+  const services = yield* Layer.build(commerceCustomerAuthorityLive.pipe(Layer.provideMerge(dependencies)));
   return {
+    authority: Context.get(services, CommerceCustomerAuthority),
     correlations,
     gate,
     gatewayRequests,
-    layer: commerceCustomerAuthorityLive.pipe(Layer.provideMerge(dependencies)),
     observedReads,
     redeemed,
     requests,
     runtime,
+    services,
     snapshot,
     state,
   };
@@ -343,31 +345,30 @@ const harness = Effect.fnUntraced(function* authorityHarness() {
 it.effect('redeems a real customer assertion and runs the original registered retail access Read', () =>
   Effect.gen(function* exactSubject() {
     const h = yield* harness();
-    yield* Effect.gen(function* checks() {
-      const authority = yield* CommerceCustomerAuthority;
-      expect(yield* authority.admit(input)).toMatchObject({
-        authBindingId,
-        partyId,
-        principal: actor,
-        principalId,
-        profileId,
-      });
-      expect(h.gatewayRequests).toEqual([
-        {
-          ...h.requests[0],
-          audience: 'commerce-customer-context',
-          legalEntityId,
-          sessionCredential: input.sessionCredential,
-        },
-      ]);
-      expect(h.observedReads).toEqual([[input.providerSubjectId, principalId, authBindingId]]);
-      expect(h.redeemed).toHaveLength(1);
-      expect(h.runtime.snapshot().evidenceWrites).toBeGreaterThan(0);
-      yield* authority.admit({ ...input, permission: 'retail.consent.manage' });
-      expect(h.redeemed).toHaveLength(2);
-      expect(new Set(h.redeemed).size).toBe(2);
-      expect(new Set(h.correlations).size).toBe(2);
-    }).pipe(Effect.provide(h.layer));
+
+    const { authority, services } = h;
+    expect(yield* authority.admit(input).pipe(Effect.provideContext(services))).toMatchObject({
+      authBindingId,
+      partyId,
+      principal: actor,
+      principalId,
+      profileId,
+    });
+    expect(h.gatewayRequests).toEqual([
+      {
+        ...h.requests[0],
+        audience: 'commerce-customer-context',
+        legalEntityId,
+        sessionCredential: input.sessionCredential,
+      },
+    ]);
+    expect(h.observedReads).toEqual([[input.providerSubjectId, principalId, authBindingId]]);
+    expect(h.redeemed).toHaveLength(1);
+    expect(h.runtime.snapshot().evidenceWrites).toBeGreaterThan(0);
+    yield* authority.admit({ ...input, permission: 'retail.consent.manage' }).pipe(Effect.provideContext(services));
+    expect(h.redeemed).toHaveLength(2);
+    expect(new Set(h.redeemed).size).toBe(2);
+    expect(new Set(h.correlations).size).toBe(2);
   }),
 );
 
@@ -438,22 +439,21 @@ for (const [reason, change] of Object.entries(negatives)) {
   it.effect(`fails closed after current admission changes: ${reason}`, () =>
     Effect.gen(function* currentNegative() {
       const h = yield* harness();
-      yield* Effect.gen(function* calls() {
-        const authority = yield* CommerceCustomerAuthority;
-        yield* authority.admit(input);
-        change(h.state);
-        const refused = yield* authority.admit(input).pipe(Effect.result);
-        expect(Result.isFailure(refused)).toBe(true);
-        if (Result.isFailure(refused)) {
-          expect(
-            Schema.is(
-              reason === 'malformed-binding' || reason === 'gate-unavailable'
-                ? CustomerAuthorityUnavailable
-                : CustomerAuthorityRejected,
-            )(refused.failure),
-          ).toBe(true);
-        }
-      }).pipe(Effect.provide(h.layer));
-    }).pipe(Effect.provide(TestClock.layer())),
+
+      const { authority, services } = h;
+      yield* authority.admit(input).pipe(Effect.provideContext(services));
+      change(h.state);
+      const refused = yield* authority.admit(input).pipe(Effect.provideContext(services), Effect.result);
+      expect(Result.isFailure(refused)).toBe(true);
+      if (Result.isFailure(refused)) {
+        expect(
+          Schema.is(
+            reason === 'malformed-binding' || reason === 'gate-unavailable'
+              ? CustomerAuthorityUnavailable
+              : CustomerAuthorityRejected,
+          )(refused.failure),
+        ).toBe(true);
+      }
+    }),
   );
 }

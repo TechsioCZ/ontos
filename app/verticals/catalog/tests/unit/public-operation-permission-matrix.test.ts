@@ -760,7 +760,7 @@ it.layer(NodeCrypto.layer)('Catalog registered resource target agreement', (suit
           ownerRegistration: catalogRegistration,
           scope: targetScope,
         });
-        const principal = Schema.decodeSync(TrustedPrincipalContextSchema)(
+        const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)(
           Struct.pick(targetScope, ['authBindingId', 'authContextRef', 'authMethod', 'principalId', 'tenantId']),
         );
         const failure = yield* read.run(harness.runtime, principal, resourceTargetInputs()).pipe(Effect.flip);
@@ -888,18 +888,16 @@ it.layer(NodeCrypto.layer)('Catalog registered resource target agreement', (suit
       // The v2 replacement for the descriptor/resolver agreement: a scope-wide capability answers no
       // single record, so a detail read may not carry an accessTarget for it. It fails at definition
       // time, before any handler or owner SQL runs.
-      const failure = yield* Effect.try({
-        catch: (error) => error,
-        try: () =>
-          defineRead(
-            {
-              ...quantityPreparationRead.descriptor,
-              accessTarget: () => ({ moduleKey: 'commerce.catalog', recordKey: targetProductId }),
-            },
-            () => Effect.die('Mismatch must fail before handler'),
-            () => Effect.succeed({}),
-          ),
-      }).pipe(Effect.flip);
+      const { cause: failure } = yield* Effect.try(() =>
+        defineRead(
+          {
+            ...quantityPreparationRead.descriptor,
+            accessTarget: () => ({ moduleKey: 'commerce.catalog', recordKey: targetProductId }),
+          },
+          () => Effect.die('Mismatch must fail before handler'),
+          () => Effect.succeed({}),
+        ),
+      ).pipe(Effect.flip);
       expect(Schema.is(Schema.TaggedStruct('ReadDefinitionInvariantError', {}))(failure)).toBe(true);
     }),
   );

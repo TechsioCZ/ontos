@@ -221,15 +221,18 @@ const fixture = (
         };
       }),
     acquireRouteAssertion: (request) =>
-      Effect.sync(() => {
-        routeSelections.push(Schema.decodeUnknownSync(SymmyRouteContextRequestSchema)(request));
-        return {
-          apiBaseUrl: symmyBase,
-          assertion: Redacted.make('membership-scoped-credential'),
-          compositionRevision: admission.compositionRevision,
-          route: options.selected ?? membershipRoute(options.replay),
-        };
-      }),
+      Schema.decodeUnknownEffect(SymmyRouteContextRequestSchema)(request).pipe(
+        Effect.orDie,
+        Effect.map((selection) => {
+          routeSelections.push(selection);
+          return {
+            apiBaseUrl: symmyBase,
+            assertion: Redacted.make('membership-scoped-credential'),
+            compositionRevision: admission.compositionRevision,
+            route: options.selected ?? membershipRoute(options.replay),
+          };
+        }),
+      ),
     apiBaseUrl: symmyBase,
     assertion: Redacted.make('tenant-context-credential'),
     compositionRevision: 'b'.repeat(64),
@@ -274,7 +277,7 @@ describe('membership fresh admission owner reads', () => {
         expect(reads).toEqual([
           { ...customerSource, furtherRecordIds: ['unknown', 'organization'], mode: 'CURRENT', recordId: 'person' },
         ]);
-        const admitted = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(current.calls.at(-1)?.body);
+        const admitted = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(current.calls.at(-1)?.body);
         expect(
           admitted.groupCustomerFacts?.profiles.map(({ customerSource: source, processingKind }) => [
             source.recordId,
@@ -298,7 +301,7 @@ describe('membership fresh admission owner reads', () => {
       const current = fixture();
       yield* current.submit('unknown');
       expect(
-        Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(current.calls.at(-1)?.body).groupCustomerFacts,
+        (yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(current.calls.at(-1)?.body)).groupCustomerFacts,
       ).toEqual({ authority: customerSource, profiles: [] });
     }),
   );
@@ -309,7 +312,7 @@ describe('membership fresh admission owner reads', () => {
       expect(current.calls).toHaveLength(1);
       expect(current.acquisitions).toEqual([]);
       expect(
-        Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(current.calls[0]?.body).groupCustomerFacts,
+        (yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(current.calls[0]?.body)).groupCustomerFacts,
       ).toBeUndefined();
     }),
   );
@@ -350,9 +353,9 @@ describe('membership fresh admission owner reads', () => {
         .map(({ body }) => Schema.decodeUnknownSync(CustomerProfileSourceRequestSchema)(body));
       const [recordId, ...furtherRecordIds] = canonicalIds;
       expect(reads).toEqual([{ ...customerSource, furtherRecordIds, mode: 'CURRENT', recordId }]);
-      const admitted = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(current.calls.at(-1)?.body);
-      const roundtrip = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(
-        Schema.encodeSync(AdmitSymmyJobPayloadSchema)(admitted),
+      const admitted = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(current.calls.at(-1)?.body);
+      const roundtrip = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(
+        yield* Schema.encodeEffect(AdmitSymmyJobPayloadSchema)(admitted),
       );
       expect(roundtrip.groupCustomerFacts?.profiles.map(({ customerSource: source }) => source.recordId)).toEqual(
         canonicalIds,
@@ -478,7 +481,7 @@ describe('membership fresh admission owner reads', () => {
         },
       });
       expect(yield* current.submit('person')).toBe(jobId);
-      const admitted = Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(current.calls.at(-1)?.body);
+      const admitted = yield* Schema.decodeUnknownEffect(AdmitSymmyJobPayloadSchema)(current.calls.at(-1)?.body);
       expect(admitted.groupCustomerFacts).toEqual({ authority: customerSource, profiles: [] });
       expect(admitted.groupCustomers?.map(({ customerId }) => customerId)).toEqual(['person']);
     }),

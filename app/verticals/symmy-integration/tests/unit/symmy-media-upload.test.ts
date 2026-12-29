@@ -17,36 +17,37 @@ const upload = {
   tenantId,
 };
 
-it.effect('uploads and republishes with the current Symmy credential, never following redirects', () => {
-  const requests: Request[] = [];
-  const peer: typeof globalThis.fetch = async (url, init) => {
-    requests.push(new Request(url, init));
-    return Response.json({
-      mediaAssetRef: { moduleId: 'core.media', resourceId: assetId, resourceType: 'core.media.asset', tenantId },
-    });
-  };
-  return Effect.gen(function* uploadAndPublish() {
-    const client = yield* HttpClient.HttpClient;
-    yield* holdTestModuleCredentials({ 'symmy-integration': 'initial-key' });
-    expect(yield* storeSymmyImage(client, upload)).toBe(assetId);
-    yield* holdTestModuleCredentials({ 'symmy-integration': 'rotated-key' });
-    expect(yield* publishSymmyImage(client, { assetId, tenantId })).toBe(true);
-    const path = `${baseUrl}/core/media/module-assets`;
-    expect(
-      requests.map(({ headers, method, redirect, url }) => [method, url, headers.get('x-api-key'), redirect]),
-    ).toEqual([
-      ['PUT', path, 'initial-key', 'manual'],
-      ['PUT', `${path}/${assetId}/public-use`, 'rotated-key', 'manual'],
-    ]);
-    expect(requests[0]?.headers.get('x-media-file-name')).toBe(encodeURIComponent(upload.fileName));
-    expect(requests[0]?.headers.get('idempotency-key')).toBe(upload.idempotencyKey);
-    expect(requests.map(({ headers }) => headers.get('x-media-tenant-id'))).toEqual([tenantId, tenantId]);
-  }).pipe(
-    Effect.provide(FetchHttpClient.layer),
-    Effect.provideService(FetchHttpClient.Fetch, peer),
-    Effect.provideService(
-      ConfigProvider.ConfigProvider,
-      ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: baseUrl }),
-    ),
-  );
+it.layer(FetchHttpClient.layer)((suite) => {
+  suite.effect('uploads and republishes with the current Symmy credential, never following redirects', () => {
+    const requests: Request[] = [];
+    const peer: typeof globalThis.fetch = async (url, init) => {
+      requests.push(new Request(url, init));
+      return Response.json({
+        mediaAssetRef: { moduleId: 'core.media', resourceId: assetId, resourceType: 'core.media.asset', tenantId },
+      });
+    };
+    return Effect.gen(function* uploadAndPublish() {
+      const client = yield* HttpClient.HttpClient;
+      yield* holdTestModuleCredentials({ 'symmy-integration': 'initial-key' });
+      expect(yield* storeSymmyImage(client, upload)).toBe(assetId);
+      yield* holdTestModuleCredentials({ 'symmy-integration': 'rotated-key' });
+      expect(yield* publishSymmyImage(client, { assetId, tenantId })).toBe(true);
+      const path = `${baseUrl}/core/media/module-assets`;
+      expect(
+        requests.map(({ headers, method, redirect, url }) => [method, url, headers.get('x-api-key'), redirect]),
+      ).toEqual([
+        ['PUT', path, 'initial-key', 'manual'],
+        ['PUT', `${path}/${assetId}/public-use`, 'rotated-key', 'manual'],
+      ]);
+      expect(requests[0]?.headers.get('x-media-file-name')).toBe(encodeURIComponent(upload.fileName));
+      expect(requests[0]?.headers.get('idempotency-key')).toBe(upload.idempotencyKey);
+      expect(requests.map(({ headers }) => headers.get('x-media-tenant-id'))).toEqual([tenantId, tenantId]);
+    }).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, peer),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: baseUrl }),
+      ),
+    );
+  });
 });

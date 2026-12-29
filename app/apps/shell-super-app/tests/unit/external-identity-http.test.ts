@@ -14,14 +14,13 @@ import {
   externalIdentityWorkloadAuthorizationLive,
 } from '../../api/auth/external-identity/index.ts';
 import type { ExternalIdentityHttpConfiguration } from '../../api/auth/external-identity/index.ts';
-import type { ExternalIdentityWorkloadAuthorizationError } from '../../api/auth/external-identity/workload-authorization.ts';
 import { admitChannelClient } from '../../api/auth/external-identity/channel-client.ts';
 import { GatewayDelegationVerification } from '../../api/auth/gateway-delegation-verification.ts';
 import {
   makeInstalledModuleCatalogLoader,
   ShellInstalledModuleCatalog,
 } from '../../api/modules/installed-module-catalog.ts';
-import { Cause, Effect, Exit, Layer, Option, Predicate, Redacted, Schema } from 'effect';
+import { Context, Cause, Effect, Exit, Layer, Option, Predicate, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { ModuleCredentialEnrolmentSource } from '../../api/auth/gateway-delegation-policy.ts';
@@ -59,7 +58,7 @@ const configuration = Schema.decodeUnknownSync(ExternalIdentityHttpConfiguration
   providerEndpointAudience: audience,
 });
 
-const makeAuthorization = (
+const makeAuthorization = Effect.fn('Test.workloadAuthorization')(function* makeAuthorization(
   overrides: {
     readonly configuration?: ExternalIdentityHttpConfiguration;
     readonly enrolment?: Layer.Layer<ModuleCredentialEnrolmentSource>;
@@ -68,7 +67,7 @@ const makeAuthorization = (
     /** The workload key check; by default no principal is a module's internal workload. */
     readonly workloadKeys?: Layer.Layer<PlatformWorkloadKeyAdmission>;
   } = {},
-) => {
+) {
   let resolutions = 0;
   let verificationCalls = 0;
   const apiKeyService = makeApiKeyServiceDouble({
@@ -92,48 +91,43 @@ const makeAuthorization = (
         }),
       ),
   });
-  const dependencies = Layer.mergeAll(
-    overrides.workloadKeys ?? noInternalWorkloadPrincipals,
-    Layer.succeed(ApiKeyService, apiKeyService),
-    Layer.succeed(ExternalIdentityHttpConfigurationService, overrides.configuration ?? configuration),
-    Layer.succeed(PrincipalResolver, principalResolver),
-    Layer.succeed(
+  const services = (yield* Layer.build(
+    Layer.mergeAll(
+      overrides.workloadKeys ?? noInternalWorkloadPrincipals,
+      externalIdentityWorkloadAuthorizationLive.pipe(
+        Layer.provide(overrides.enrolment ?? enrolledModuleCredentials([])),
+      ),
+    ),
+  )).pipe(
+    Context.add(ApiKeyService, apiKeyService),
+    Context.add(ExternalIdentityHttpConfigurationService, overrides.configuration ?? configuration),
+    Context.add(PrincipalResolver, principalResolver),
+    Context.add(
       StorefrontClientAdmission,
       makeStorefrontClientAdmissionDouble(
         overrides.isStorefrontClient === undefined ? {} : { isStorefrontClient: overrides.isStorefrontClient },
       ),
     ),
-    externalIdentityWorkloadAuthorizationLive.pipe(Layer.provide(overrides.enrolment ?? enrolledModuleCredentials([]))),
   );
-  const authorize = <A>(
-    effect: Effect.Effect<
-      A,
-      ExternalIdentityWorkloadAuthorizationError,
-      | ExternalIdentityWorkloadAuthorization
-      | ApiKeyService
-      | PrincipalResolver
-      | ExternalIdentityHttpConfigurationService
-      | PlatformWorkloadKeyAdmission
-      | StorefrontClientAdmission
-    >,
-  ) => effect.pipe(Effect.provide(dependencies));
-  return { authorize, resolutions: () => resolutions, verificationCalls: () => verificationCalls };
-};
+
+  return {
+    authorization: Context.get(services, ExternalIdentityWorkloadAuthorization),
+    resolutions: () => resolutions,
+    services,
+    verificationCalls: () => verificationCalls,
+  };
+});
 
 it.effect('verifies the workload key on every authorization and returns an API-key principal context', () =>
   Effect.gen(function* workloadAuthenticationScenario() {
-    const fixture = makeAuthorization();
-    const result = yield* fixture.authorize(
-      ExternalIdentityWorkloadAuthorization.pipe(
-        Effect.flatMap((authorization) =>
-          authorization.authorize({
-            apiKey: Redacted.make('workload-api-key'),
-            operation: 'read',
-            targetAuthenticationNamespaceId: customerNamespace,
-          }),
-        ),
-      ),
-    );
+    const fixture = yield* makeAuthorization();
+    const result = yield* fixture.authorization
+      .authorize({
+        apiKey: Redacted.make('workload-api-key'),
+        operation: 'read',
+        targetAuthenticationNamespaceId: customerNamespace,
+      })
+      .pipe(Effect.provideContext(fixture.services));
     const decoded = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)(result);
     expect(decoded).toEqual({
       authBindingId: workloadBindingId,
@@ -149,44 +143,35 @@ it.effect('verifies the workload key on every authorization and returns an API-k
 
 it.effect('refuses a key of an internal workload principal the platform did not issue', () =>
   Effect.gen(function* refusesUnattestedWorkloadKey() {
-    const fixture = makeAuthorization({ workloadKeys: refusingInternalWorkloadKeys });
+    const fixture = yield* makeAuthorization({ workloadKeys: refusingInternalWorkloadKeys });
     const failure = yield* Effect.flip(
-      fixture.authorize(
-        ExternalIdentityWorkloadAuthorization.pipe(
-          Effect.flatMap((authorization) =>
-            authorization.authorize({
-              apiKey: Redacted.make('workload-api-key'),
-              operation: 'read',
-              targetAuthenticationNamespaceId: customerNamespace,
-            }),
-          ),
-        ),
-      ),
+      fixture.authorization
+        .authorize({
+          apiKey: Redacted.make('workload-api-key'),
+          operation: 'read',
+          targetAuthenticationNamespaceId: customerNamespace,
+        })
+        .pipe(Effect.provideContext(fixture.services)),
     );
     expect(Predicate.isTagged(failure, 'ExternalIdentityWorkloadForbiddenError')).toBe(true);
   }),
 );
 
 /** One workload authorization over the given enrolment, and how many principals it resolved on the way. */
-const attemptWorkload = (enrolment: Layer.Layer<ModuleCredentialEnrolmentSource>) => {
-  const fixture = makeAuthorization({ enrolment });
-  return fixture
-    .authorize(
-      ExternalIdentityWorkloadAuthorization.pipe(
-        Effect.flatMap((authorization) =>
-          authorization.authorize({
-            apiKey: Redacted.make('module-api-key'),
-            operation: 'read',
-            targetAuthenticationNamespaceId: customerNamespace,
-          }),
-        ),
-      ),
-    )
+const attemptWorkload = Effect.fn(function* attemptWorkload(enrolment: Layer.Layer<ModuleCredentialEnrolmentSource>) {
+  const fixture = yield* makeAuthorization({ enrolment });
+  return yield* fixture.authorization
+    .authorize({
+      apiKey: Redacted.make('module-api-key'),
+      operation: 'read',
+      targetAuthenticationNamespaceId: customerNamespace,
+    })
+    .pipe(Effect.provideContext(fixture.services))
     .pipe(
       Effect.flip,
       Effect.map((error) => ({ error, resolutions: fixture.resolutions() })),
     );
-};
+});
 
 it.effect('refuses a platform module credential as a workload and answers an unreadable enrolment as unavailable', () =>
   Effect.gen(function* moduleCredentialScenario() {
@@ -204,19 +189,15 @@ it.effect('refuses a platform module credential as a workload and answers an unr
 
 it.effect('requires an exact configured target namespace and does not re-use a wildcard grant', () =>
   Effect.gen(function* exactNamespaceScenario() {
-    const fixture = makeAuthorization();
+    const fixture = yield* makeAuthorization();
     const exit = yield* Effect.exit(
-      fixture.authorize(
-        ExternalIdentityWorkloadAuthorization.pipe(
-          Effect.flatMap((authorization) =>
-            authorization.authorize({
-              apiKey: Redacted.make('workload-api-key'),
-              operation: 'read',
-              targetAuthenticationNamespaceId: 'test.other.external.v1',
-            }),
-          ),
-        ),
-      ),
+      fixture.authorization
+        .authorize({
+          apiKey: Redacted.make('workload-api-key'),
+          operation: 'read',
+          targetAuthenticationNamespaceId: 'test.other.external.v1',
+        })
+        .pipe(Effect.provideContext(fixture.services)),
     );
     expect(Exit.isFailure(exit)).toBe(true);
     expect(fixture.verificationCalls()).toBe(1);
@@ -225,8 +206,8 @@ it.effect('requires an exact configured target namespace and does not re-use a w
 
 it.effect('rejects a grant that omits the target namespace', () =>
   Effect.gen(function* wildcardGrantScenario() {
-    const fixture = makeAuthorization({
-      configuration: Schema.decodeUnknownSync(ExternalIdentityHttpConfigurationSchema)({
+    const fixture = yield* makeAuthorization({
+      configuration: yield* Schema.decodeUnknownEffect(ExternalIdentityHttpConfigurationSchema)({
         grants: [
           {
             operation: 'read',
@@ -240,17 +221,13 @@ it.effect('rejects a grant that omits the target namespace', () =>
       }),
     });
     const exit = yield* Effect.exit(
-      fixture.authorize(
-        ExternalIdentityWorkloadAuthorization.pipe(
-          Effect.flatMap((authorization) =>
-            authorization.authorize({
-              apiKey: Redacted.make('workload-api-key'),
-              operation: 'read',
-              targetAuthenticationNamespaceId: customerNamespace,
-            }),
-          ),
-        ),
-      ),
+      fixture.authorization
+        .authorize({
+          apiKey: Redacted.make('workload-api-key'),
+          operation: 'read',
+          targetAuthenticationNamespaceId: customerNamespace,
+        })
+        .pipe(Effect.provideContext(fixture.services)),
     );
     expect(Exit.isFailure(exit)).toBe(true);
     expect(fixture.verificationCalls()).toBe(1);
@@ -259,19 +236,15 @@ it.effect('rejects a grant that omits the target namespace', () =>
 
 it.effect('rejects an absent key before invoking the provider verifier', () =>
   Effect.gen(function* missingKeyScenario() {
-    const fixture = makeAuthorization();
+    const fixture = yield* makeAuthorization();
     const exit = yield* Effect.exit(
-      fixture.authorize(
-        ExternalIdentityWorkloadAuthorization.pipe(
-          Effect.flatMap((authorization) =>
-            authorization.authorize({
-              apiKey: Redacted.make(''),
-              operation: 'read',
-              targetAuthenticationNamespaceId: customerNamespace,
-            }),
-          ),
-        ),
-      ),
+      fixture.authorization
+        .authorize({
+          apiKey: Redacted.make(''),
+          operation: 'read',
+          targetAuthenticationNamespaceId: customerNamespace,
+        })
+        .pipe(Effect.provideContext(fixture.services)),
     );
     expect(Exit.isFailure(exit)).toBe(true);
     expect(fixture.verificationCalls()).toBe(0);
@@ -282,7 +255,7 @@ it.effect(
   'rejects a customer session principal from a workload-authorized grant with ExternalIdentityWorkloadForbiddenError',
   () =>
     Effect.gen(function* sessionPrincipalForbiddenScenario() {
-      const fixture = makeAuthorization();
+      const fixture = yield* makeAuthorization();
       // Same principalId/namespace/tenant as the configured workload grant, but authMethod is
       // 'session' rather than 'api_key' — the shape a customer's browser session would carry.
       const sessionPrincipal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
@@ -294,16 +267,12 @@ it.effect(
         tenantId,
       });
       const exit = yield* Effect.exit(
-        fixture.authorize(
-          ExternalIdentityWorkloadAuthorization.pipe(
-            Effect.flatMap((authorization) =>
-              authorization.authorizePrincipal(sessionPrincipal, {
-                operation: 'read',
-                targetAuthenticationNamespaceId: customerNamespace,
-              }),
-            ),
-          ),
-        ),
+        fixture.authorization
+          .authorizePrincipal(sessionPrincipal, {
+            operation: 'read',
+            targetAuthenticationNamespaceId: customerNamespace,
+          })
+          .pipe(Effect.provideContext(fixture.services)),
       );
       expect(Exit.isFailure(exit)).toBe(true);
       const failure = Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none();
@@ -315,7 +284,7 @@ it.effect(
 
 it.effect('a valid workload principal is never granted an operation outside its exact configured grant', () =>
   Effect.gen(function* workloadPrincipalNeverUnionedScenario() {
-    const fixture = makeAuthorization();
+    const fixture = yield* makeAuthorization();
     const workloadPrincipal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
       authBindingId: workloadBindingId,
       authContextRef: 'better-auth-api-key:better-auth-workload-key',
@@ -324,31 +293,23 @@ it.effect('a valid workload principal is never granted an operation outside its 
       principalId: workloadPrincipalId,
       tenantId,
     });
-    const granted = yield* fixture.authorize(
-      ExternalIdentityWorkloadAuthorization.pipe(
-        Effect.flatMap((authorization) =>
-          authorization.authorizePrincipal(workloadPrincipal, {
-            operation: 'read',
-            targetAuthenticationNamespaceId: customerNamespace,
-          }),
-        ),
-      ),
-    );
+    const granted = yield* fixture.authorization
+      .authorizePrincipal(workloadPrincipal, {
+        operation: 'read',
+        targetAuthenticationNamespaceId: customerNamespace,
+      })
+      .pipe(Effect.provideContext(fixture.services));
     expect(granted).toEqual(workloadPrincipal);
 
     // An ungranted capability (a session-only 'status' operation) must not be unioned in just
     // because the principal was already authorized for something else.
     const ungrantedExit = yield* Effect.exit(
-      fixture.authorize(
-        ExternalIdentityWorkloadAuthorization.pipe(
-          Effect.flatMap((authorization) =>
-            authorization.authorizePrincipal(workloadPrincipal, {
-              operation: 'status',
-              targetAuthenticationNamespaceId: customerNamespace,
-            }),
-          ),
-        ),
-      ),
+      fixture.authorization
+        .authorizePrincipal(workloadPrincipal, {
+          operation: 'status',
+          targetAuthenticationNamespaceId: customerNamespace,
+        })
+        .pipe(Effect.provideContext(fixture.services)),
     );
     expect(Exit.isFailure(ungrantedExit)).toBe(true);
     const ungrantedFailure = Exit.isFailure(ungrantedExit) ? Cause.findErrorOption(ungrantedExit.cause) : Option.none();
@@ -366,13 +327,10 @@ it.effect('refuses a storefront client key on every external identity operation,
       ['ExternalIdentityWorkloadUnavailableError', () => Effect.fail(new StorefrontClientUnavailable({}))],
     ] as const;
     for (const [tag, isStorefrontClient] of cases) {
-      const fixture = makeAuthorization({ isStorefrontClient });
-      const failure = yield* fixture
-        .authorize(
-          ExternalIdentityWorkloadAuthorization.pipe(
-            Effect.flatMap((authorization) => authorization.authenticate(Redacted.make('workload-api-key'))),
-          ),
-        )
+      const fixture = yield* makeAuthorization({ isStorefrontClient });
+      const failure = yield* fixture.authorization
+        .authenticate(Redacted.make('workload-api-key'))
+        .pipe(Effect.provideContext(fixture.services))
         .pipe(Effect.flip);
       expect(Predicate.isTagged(failure, tag)).toBe(true);
     }
@@ -408,24 +366,20 @@ it.effect('answers a principal store outage under the channel client as unavaila
         compositionRevision: revision,
         legalEntityId: '30000000-0000-4000-8000-000000000002',
       }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            Layer.succeed(
-              ApiKeyService,
-              makeApiKeyServiceDouble({ verify: () => Effect.succeed({ providerKeyId: 'edge-module-key' }) }),
-            ),
-            Layer.succeed(
-              PrincipalResolver,
-              makePrincipalResolverDouble({ resolveBetterAuthApiKey: () => Effect.fail(outage) }),
-            ),
-            Layer.succeed(ShellInstalledModuleCatalog, {
-              load: makeInstalledModuleCatalogLoader(Effect.succeed(snapshot)),
-            }),
-            Layer.succeed(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble()),
-            Layer.succeed(GatewayDelegationVerification, { load: Effect.die('The caller is refused before this') }),
-            enrolment,
-          ),
+        Effect.provideService(
+          ApiKeyService,
+          makeApiKeyServiceDouble({ verify: () => Effect.succeed({ providerKeyId: 'edge-module-key' }) }),
         ),
+        Effect.provideService(
+          PrincipalResolver,
+          makePrincipalResolverDouble({ resolveBetterAuthApiKey: () => Effect.fail(outage) }),
+        ),
+        Effect.provideService(ShellInstalledModuleCatalog, {
+          load: makeInstalledModuleCatalogLoader(Effect.succeed(snapshot)),
+        }),
+        Effect.provideService(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble()),
+        Effect.provideService(GatewayDelegationVerification, { load: Effect.die('The caller is refused before this') }),
+        Effect.provideContext(yield* Layer.build(enrolment)),
         Effect.flip,
       );
       expect(failure.code, outage._tag).toBe(code);

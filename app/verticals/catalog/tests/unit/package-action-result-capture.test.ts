@@ -2,7 +2,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { withUnrecordedStaffWrites } from '../support/recording-staff-writers.ts';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
   getActionDecodedSuccessHook,
@@ -72,8 +72,8 @@ const failedSnapshotTransaction = {
   }),
 };
 
-describe('Package Action result capture', () => {
-  it.effect('stores exact decoded results and Action identities in the supplied transaction', () =>
+it.layer(NodeCrypto.layer)('Package Action result capture', (suite) => {
+  suite.effect('stores exact decoded results and Action identities in the supplied transaction', () =>
     Effect.gen(function* capturesPackageResults() {
       const rows: (typeof catalogResultSnapshots.$inferInsert)[] = [];
       const transaction = snapshotTransaction(rows);
@@ -117,10 +117,10 @@ describe('Package Action result capture', () => {
         { optionRevision: 3, state: 'ACTIVE' },
         { optionRevision: 3, state: 'RETIRED' },
       ]);
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
+    }).pipe(withUnrecordedStaffWrites),
   );
 
-  it.effect('fails the decoded-success hook if snapshot storage fails', () =>
+  suite.effect('fails the decoded-success hook if snapshot storage fails', () =>
     Effect.gen(function* rejectsSnapshotFailure() {
       const transaction = failedSnapshotTransaction;
       // @ts-expect-error Focused transaction mock implements only the failing snapshot insert chain.
@@ -133,6 +133,6 @@ describe('Package Action result capture', () => {
         );
         expect(failure).toMatchObject({ code: 'action_transaction_failed' });
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

@@ -38,7 +38,7 @@ const fixture = Effect.gen(function* fixture() {
     email: 'original@example.test',
     journey: 'RETAIL_SELF_ENROLLMENT',
     password: Redacted.make('fixture-credential-not-used'),
-    sellingLegalEntityId: Schema.decodeSync(EnrollmentLegalEntityIdSchema)(scope.legalEntityId),
+    sellingLegalEntityId: yield* Schema.decodeEffect(EnrollmentLegalEntityIdSchema)(scope.legalEntityId),
   });
   const request = {
     expectedScope: scope,

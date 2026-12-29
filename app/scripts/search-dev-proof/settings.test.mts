@@ -1,4 +1,4 @@
-import { Duration, Effect, Exit, Option, Redacted, Schema } from 'effect';
+import { Layer, Duration, Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -28,7 +28,7 @@ import { ownerRefused } from '../search-local/outcomes.mts';
 import { layerFingerprint } from './configuration.mts';
 import type { Exchange, JsonBody } from './http.mts';
 import type { GuestRead } from './outcomes.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import { pinnedOrder, runPinCheck } from './pin.mts';
 import { runPreviewCheck } from './preview.mts';
 import { runPolicies } from './retail-policy.mts';
@@ -390,7 +390,10 @@ const runAgainst = (
       tenantId,
       timeout: Duration.seconds(2),
       token: 'zkabcdefghij',
-    }).pipe(Effect.provideService(HttpClient.HttpClient, noHttp), Effect.provide(SecureRandom.layerWebCrypto));
+    }).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
+    );
     const recorder = yield* ProofRecorder;
     const checks = yield* recorder.checks;
     return {
@@ -399,7 +402,7 @@ const runAgainst = (
       needsOnDev: yield* recorder.needsOnDev,
       steps: checks.map(({ step, verdict }) => [step, verdict]),
     };
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 /** The draft head is active again, with the original fingerprint and the original effective options. */
 const leftAsFound = (result: Search & { readonly before: ReturnType<Search['view']> }) => {
@@ -657,57 +660,59 @@ const pairs = [
   'BROAD_PRODUCT/PRODUCT_LEVEL',
 ] as const;
 const reply = (status: number, body: string): Exchange => ({ body, elapsedMs: 1, status });
-const runMatrix = (fault: '' | 'broken' | 'stale' | 'dies') =>
-  Effect.gen(function* matrix() {
-    const search = yield* scriptedSearch(Scenario.WellBehaved);
-    const before = search.view();
-    const restart = Schema.encodeUnknownSync(Schema.fromJsonString(StorefrontConflictProblemSchema))(
-      yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, 'proof'),
-    );
-    const encodePage = Schema.encodeUnknownSync(Schema.fromJsonString(StorefrontProductSearchResultsSchema));
-    const ask = (extra: JsonBody) =>
-      Effect.suspend(() => {
-        const { layer } = search.state.served;
-        const metricScope = layer.priceAvailabilityPolicy ?? 'MATCHING_SELECTIONS';
-        const second = layer.variantPolicy === 'STRICT_COMPATIBILITY' && metricScope === 'PRODUCT_LEVEL';
-        if (second && fault === 'dies' && extra['sort'] !== undefined) {
-          return Effect.die('the run dies while the second pair is active');
-        }
-        if (second && fault === 'broken') {
-          return Effect.succeed(reply(503, '{}'));
-        }
-        const issued = `generation-${String(search.state.generation)}`;
-        if (extra['cursor'] !== undefined && extra['cursor'] !== issued && !(second && fault === 'stale')) {
-          return Effect.succeed(reply(409, restart));
-        }
-        const one = extra['limit'] === 1;
-        const items = PRODUCTS.slice(0, one ? 1 : 2).map(listingItem(DEMO_QUERY));
-        const cursor = one ? { nextCursor: issued } : {};
-        const page = { ...cursor, items, metricScope, sort: 'RELEVANCE', state: 'results', total: 2 };
-        return Effect.succeed(reply(200, encodePage(page)));
-      });
-    const input = {
-      owner: search.owner,
-      queries: [DEMO_QUERY],
-      read: search.read,
-      storefrontAppId,
-      tenantId,
-      timeout: Duration.seconds(2),
-      token: 'zkabcdefghij',
-    };
-    const exit = yield* runPolicies({ ask, input, marketId: 'market', retail: {} }).pipe(
-      Effect.provideService(HttpClient.HttpClient, noHttp),
-      Effect.provide(SecureRandom.layerWebCrypto),
-      Effect.exit,
-    );
-    const recorder = yield* ProofRecorder;
-    const steps = (yield* recorder.checks).map(({ step, verdict }) => [step, verdict]);
-    return { ...search, before, died: Exit.isFailure(exit), steps };
-  }).pipe(Effect.provide(ProofRecorderLive));
+const runMatrix = Effect.fnUntraced(function* matrix(fault: '' | 'broken' | 'stale' | 'dies') {
+  const search = yield* scriptedSearch(Scenario.WellBehaved);
+  const before = search.view();
+  const restart = yield* Schema.encodeUnknownEffect(Schema.fromJsonString(StorefrontConflictProblemSchema))(
+    yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, 'proof'),
+  );
+  const encodePage = Schema.encodeUnknownEffect(Schema.fromJsonString(StorefrontProductSearchResultsSchema));
+  const ask = (extra: JsonBody) =>
+    Effect.suspend(() => {
+      const { layer } = search.state.served;
+      const metricScope = layer.priceAvailabilityPolicy ?? 'MATCHING_SELECTIONS';
+      const second = layer.variantPolicy === 'STRICT_COMPATIBILITY' && metricScope === 'PRODUCT_LEVEL';
+      if (second && fault === 'dies' && extra['sort'] !== undefined) {
+        return Effect.die('the run dies while the second pair is active');
+      }
+      if (second && fault === 'broken') {
+        return Effect.succeed(reply(503, '{}'));
+      }
+      const issued = `generation-${String(search.state.generation)}`;
+      if (extra['cursor'] !== undefined && extra['cursor'] !== issued && !(second && fault === 'stale')) {
+        return Effect.succeed(reply(409, restart));
+      }
+      const one = extra['limit'] === 1;
+      const items = PRODUCTS.slice(0, one ? 1 : 2).map(listingItem(DEMO_QUERY));
+      const cursor = one ? { nextCursor: issued } : {};
+      const page = { ...cursor, items, metricScope, sort: 'RELEVANCE', state: 'results', total: 2 };
+      return encodePage(page).pipe(
+        Effect.orDie,
+        Effect.map((body) => reply(200, body)),
+      );
+    });
+  const input = {
+    owner: search.owner,
+    queries: [DEMO_QUERY],
+    read: search.read,
+    storefrontAppId,
+    tenantId,
+    timeout: Duration.seconds(2),
+    token: 'zkabcdefghij',
+  };
+  const exit = yield* runPolicies({ ask, input, marketId: 'market', retail: {} }).pipe(
+    Effect.provideService(HttpClient.HttpClient, noHttp),
+    Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
+    Effect.exit,
+  );
+  const recorder = yield* ProofRecorder;
+  const steps = (yield* recorder.checks).map(({ step, verdict }) => [step, verdict]);
+  return { ...search, before, died: Exit.isFailure(exit), steps };
+});
 it.live('activates all four policy pairs, restores each and records it, also when the second pair fails or dies', () =>
   Effect.gen(function* policies() {
     for (const fault of ['', 'broken', 'stale', 'dies'] as const) {
-      const result = yield* runMatrix(fault);
+      const result = yield* runMatrix(fault).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
       const activated = fault === 'dies' ? pairs.slice(0, 2) : pairs;
       expect(result.died).toBe(fault === 'dies');
       expect(result.steps).toContainEqual([

@@ -1,4 +1,4 @@
-import { Clock, ConfigProvider, DateTime, Deferred, Effect, Exit, Fiber, Layer, Ref, Schema } from 'effect';
+import { Clock, ConfigProvider, Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Ref, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { identity } from 'effect/Function';
 import { TestClock } from 'effect/testing';
@@ -198,11 +198,11 @@ const hostEnvironment = (
   values: Record<string, string>,
   send: typeof globalThis.fetch = () => Promise.resolve(Response.json({})),
 ) =>
-  Effect.provide(
-    Layer.merge(
-      ConfigProvider.layer(ConfigProvider.fromUnknown({ OUTBOX_WORKER_POLL_INTERVAL_MS: '10', ...values })),
-      Layer.succeed(FetchHttpClient.Fetch, send),
-    ),
+  Effect.provideContext(
+    Context.make(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown({ OUTBOX_WORKER_POLL_INTERVAL_MS: '10', ...values }),
+    ).pipe(Context.add(FetchHttpClient.Fetch, send)),
   );
 
 const freeHealthPort = Effect.scoped(
@@ -332,9 +332,7 @@ it.effect('hosts two workers with distinct claim owners and independent polling 
 
 it.effect('serves one readiness endpoint that is ready only while every hosted loop is healthy', () =>
   Effect.gen(function* aggregatedReadiness() {
-    const client = yield* Layer.build(FetchHttpClient.layer).pipe(
-      Effect.flatMap((services) => Effect.provide(HttpClient.HttpClient, services)),
-    );
+    const client = Context.get(yield* Layer.build(FetchHttpClient.layer), HttpClient.HttpClient);
     const billing = yield* observedLoop;
     const ledger = yield* observedLoop;
     yield* Ref.set(billing.outcome, 'fail');
@@ -359,9 +357,7 @@ it.effect('serves one readiness endpoint that is ready only while every hosted l
 
 it.effect("reports each owner's admitted revision, including owners behind a wrapper", () =>
   Effect.gen(function* hostAdmissionStatus() {
-    const client = yield* Layer.build(FetchHttpClient.layer).pipe(
-      Effect.flatMap((services) => Effect.provide(HttpClient.HttpClient, services)),
-    );
+    const client = Context.get(yield* Layer.build(FetchHttpClient.layer), HttpClient.HttpClient);
     const billing = yield* observedLoop;
     const ledger = yield* observedLoop;
     yield* Ref.set(billing.outcome, 'fail');
@@ -511,9 +507,7 @@ it.effect('admits a fresh revision each cycle without restarting an unchanged co
 
 it.effect('keeps health alive during an authority outage and admits later revisions without restarting', () =>
   Effect.gen(function* waitForInitialWorkerAuthority() {
-    const client = yield* Layer.build(FetchHttpClient.layer).pipe(
-      Effect.flatMap((services) => Effect.provide(HttpClient.HttpClient, services)),
-    );
+    const client = Context.get(yield* Layer.build(FetchHttpClient.layer), HttpClient.HttpClient);
     const waiting = yield* observedLoop;
     const ledger = yield* observedLoop;
     const firstLoad = yield* Deferred.make<null>();

@@ -76,74 +76,71 @@ const setup = Effect.fn('DirectOrderActionTest.setup')(function* setup(mode: 'al
     services: [bindActionTestServices(commitOrderAction, services)],
   });
   const run = (idempotencyKey: string) =>
-    harness.runtime
-      .runAction({
-        payload,
-        principal,
-        registration: commitOrderAction,
-        savedReply: 'answer',
-        transport: { correlationId: 'direct-order', idempotencyKey },
-      })
-      .pipe(
-        Effect.provide(
-          Layer.mergeAll(NodeCrypto.layer, Layer.mock(ApprovalOwnerGateway, {}), UnrecordedStaffWritersLive),
-        ),
-      );
+    harness.runtime.runAction({
+      payload,
+      principal,
+      registration: commitOrderAction,
+      savedReply: 'answer',
+      transport: { correlationId: 'direct-order', idempotencyKey },
+    });
   return { commitDirect, run, snapshot: harness.snapshot };
 });
 
-it.effect(
-  'publishes only the first direct acceptance and returns only the receipt on a fresh invocation of the same purchase',
-  () =>
-    Effect.gen(function* acceptDirectOrder() {
-      const { run, snapshot } = yield* setup('allowed');
-      expect(yield* run('commit:1')).toEqual(receipt);
-      const payload = {
-        eventId: 'accepted:order:opaque',
-        legalEntityId: principal.legalEntityId,
-        orderRef,
-        version: 'commerce.order.accepted.v1',
-      };
-      const [accepted] = snapshot().committed;
-      expect(accepted?.evidence.domainEvents).toHaveLength(1);
-      expect(accepted?.evidence.domainEvents[0]?.eventType).toBe(payload.version);
-      expect(accepted?.evidence.domainEvents[0]?.payloadJson).toEqual(payload);
-      expect(accepted?.evidence.outboxMessages).toEqual([
-        {
-          domainEventIndex: 0,
-          message: { payloadJson: payload, producerModuleKey: 'commerce.order', topic: 'commerce.order.accepted' },
-        },
-      ]);
-      expect(yield* run('commit:2')).toEqual(receipt);
-      const [, retry] = snapshot().committed;
-      expect(retry?.evidence.domainEvents).toEqual([]);
-      expect(retry?.evidence.outboxMessages).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(Layer.mergeAll(NodeCrypto.layer, Layer.mock(ApprovalOwnerGateway, {}), UnrecordedStaffWritersLive))(
+  (suite) => {
+    suite.effect(
+      'publishes only the first direct acceptance and returns only the receipt on a fresh invocation of the same purchase',
+      () =>
+        Effect.gen(function* acceptDirectOrder() {
+          const { run, snapshot } = yield* setup('allowed');
+          expect(yield* run('commit:1')).toEqual(receipt);
+          const payload = {
+            eventId: 'accepted:order:opaque',
+            legalEntityId: principal.legalEntityId,
+            orderRef,
+            version: 'commerce.order.accepted.v1',
+          };
+          const [accepted] = snapshot().committed;
+          expect(accepted?.evidence.domainEvents).toHaveLength(1);
+          expect(accepted?.evidence.domainEvents[0]?.eventType).toBe(payload.version);
+          expect(accepted?.evidence.domainEvents[0]?.payloadJson).toEqual(payload);
+          expect(accepted?.evidence.outboxMessages).toEqual([
+            {
+              domainEventIndex: 0,
+              message: { payloadJson: payload, producerModuleKey: 'commerce.order', topic: 'commerce.order.accepted' },
+            },
+          ]);
+          expect(yield* run('commit:2')).toEqual(receipt);
+          const [, retry] = snapshot().committed;
+          expect(retry?.evidence.domainEvents).toEqual([]);
+          expect(retry?.evidence.outboxMessages).toEqual([]);
+        }),
+    );
 
-it.effect('withholds the saved receipt when the replay overlay denies the identical direct request', () =>
-  Effect.gen(function* refuseReplay() {
-    const { commitDirect, run, snapshot } = yield* setup('allowed');
-    expect(yield* run('commit:1')).toEqual(receipt);
-    expect(Predicate.isTagged(yield* Effect.flip(run('commit:1')), 'ActionPermissionDenied')).toBe(true);
-    expect(commitDirect).toHaveBeenCalledOnce();
-    expect(snapshot().committed).toHaveLength(1);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+    suite.effect('withholds the saved receipt when the replay overlay denies the identical direct request', () =>
+      Effect.gen(function* refuseReplay() {
+        const { commitDirect, run, snapshot } = yield* setup('allowed');
+        expect(yield* run('commit:1')).toEqual(receipt);
+        expect(Predicate.isTagged(yield* Effect.flip(run('commit:1')), 'ActionPermissionDenied')).toBe(true);
+        expect(commitDirect).toHaveBeenCalledOnce();
+        expect(snapshot().committed).toHaveLength(1);
+      }),
+    );
+    for (const [mode, tag] of [
+      ['denied', 'ActionPermissionDenied'],
+      ['rejected', 'OrderCommitmentRejected'],
+    ] as const) {
+      suite.effect(`releases nothing when the direct commit is ${mode}`, () =>
+        Effect.gen(function* refuseDirectOrder() {
+          const { commitDirect, run, snapshot } = yield* setup(mode);
+          expect(Predicate.isTagged(yield* Effect.flip(run('commit:1')), tag)).toBe(true);
+          if (mode === 'denied') {
+            expect(commitDirect).not.toHaveBeenCalled();
+          }
+          expect(snapshot().committed.flatMap(({ evidence }) => evidence.domainEvents)).toEqual([]);
+          expect(snapshot().committed.flatMap(({ evidence }) => evidence.outboxMessages)).toEqual([]);
+        }),
+      );
+    }
+  },
 );
-
-for (const [mode, tag] of [
-  ['denied', 'ActionPermissionDenied'],
-  ['rejected', 'OrderCommitmentRejected'],
-] as const) {
-  it.effect(`releases nothing when the direct commit is ${mode}`, () =>
-    Effect.gen(function* refuseDirectOrder() {
-      const { commitDirect, run, snapshot } = yield* setup(mode);
-      expect(Predicate.isTagged(yield* Effect.flip(run('commit:1')), tag)).toBe(true);
-      if (mode === 'denied') {
-        expect(commitDirect).not.toHaveBeenCalled();
-      }
-      expect(snapshot().committed.flatMap(({ evidence }) => evidence.domainEvents)).toEqual([]);
-      expect(snapshot().committed.flatMap(({ evidence }) => evidence.outboxMessages)).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-}

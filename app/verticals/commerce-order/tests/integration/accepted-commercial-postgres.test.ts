@@ -4,7 +4,7 @@ import {
   makeTestPgClient,
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { TestClock } from 'effect/testing';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { prepareOrderCommitmentAction } from '../../src/actions/prepare-order-commitment.action.ts';
@@ -192,132 +192,136 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
     );
   }
   suite.effect('adopts Pricing #789 with ordered Promotion allocations and replays after expiry', () =>
-    Effect.gen(function* promoted() {
-      yield* TestClock.setTime(Date.parse('2026-09-28T12:00:07.000Z'));
-      const { binding: candidate } = orderCandidateQuotation;
-      const scope = scopeOf(candidate.tenantId, candidate.commercialScope.sellingLegalEntityId);
-      const { commit, prepare } = yield* directOrderInput(scope, 'RETAIL', 'promo', 'promotion');
-      const submission = yield* submissionFor(prepare.bundle);
-      yield* request(scope, (s) => s.receive(submission));
-      yield* request(scope, (s) => s.prepare(prepare));
-      const abbreviated = acceptedPricing(prepare.bundle, commit.binding);
-      expect(
-        yield* request(scope, (s) => s.record({ ...commit.proofs, pricing: abbreviated })).pipe(Effect.flip),
-      ).toMatchObject({ code: 'order_commitment_conflict' });
-      yield* request(scope, (s) => s.record(commit.proofs));
-      const { result } = yield* request(scope, (s) => s.commit(commit));
-      yield* TestClock.adjust('1 day');
-      expect(yield* request(scope, (s) => s.commit(commit))).toEqual({ first: false, result });
-      const [stored] = yield* inScope(scope, (tx) =>
-        tx
-          .select({ result: finalizationIntents.result })
-          .from(finalizationIntents)
-          .where(eq(finalizationIntents.intentId, commit.proofs.requestId)),
-      );
-      const proofs = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(CommitDirectSchema.fields.proofs))(
-        stored?.result,
-      );
-      expect(proofs.pricing).toEqual(commit.proofs.pricing);
-      const handoff = yield* Schema.decodeUnknownEffect(PricingAcceptedOrderHandoffWireSchema)(proofs.pricing);
-      expect(handoff.acceptedAt).toBe('2026-09-28T12:00:01.000Z');
-      expect(handoff.terms.sourceEvidence.preRound.rawComposition.promotionComposition).toMatchObject({
-        composition: {
-          promotion: {
-            applicationSet: {
-              applications: [{ allocations: [{ amount: '10', occurrenceId: 'line-779' }], layer: 'CART' }],
-              cartRanking: { policyRevision: 7 },
+    Effect.flatMap(Layer.build(TestClock.layer()), (clock) =>
+      Effect.gen(function* promoted() {
+        yield* TestClock.setTime(Date.parse('2026-09-28T12:00:07.000Z'));
+        const { binding: candidate } = orderCandidateQuotation;
+        const scope = scopeOf(candidate.tenantId, candidate.commercialScope.sellingLegalEntityId);
+        const { commit, prepare } = yield* directOrderInput(scope, 'RETAIL', 'promo', 'promotion');
+        const submission = yield* submissionFor(prepare.bundle);
+        yield* request(scope, (s) => s.receive(submission));
+        yield* request(scope, (s) => s.prepare(prepare));
+        const abbreviated = acceptedPricing(prepare.bundle, commit.binding);
+        expect(
+          yield* request(scope, (s) => s.record({ ...commit.proofs, pricing: abbreviated })).pipe(Effect.flip),
+        ).toMatchObject({ code: 'order_commitment_conflict' });
+        yield* request(scope, (s) => s.record(commit.proofs));
+        const { result } = yield* request(scope, (s) => s.commit(commit));
+        yield* TestClock.adjust('1 day');
+        expect(yield* request(scope, (s) => s.commit(commit))).toEqual({ first: false, result });
+        const [stored] = yield* inScope(scope, (tx) =>
+          tx
+            .select({ result: finalizationIntents.result })
+            .from(finalizationIntents)
+            .where(eq(finalizationIntents.intentId, commit.proofs.requestId)),
+        );
+        const proofs = yield* Schema.decodeUnknownEffect(Schema.toCodecJson(CommitDirectSchema.fields.proofs))(
+          stored?.result,
+        );
+        expect(proofs.pricing).toEqual(commit.proofs.pricing);
+        const handoff = yield* Schema.decodeUnknownEffect(PricingAcceptedOrderHandoffWireSchema)(proofs.pricing);
+        expect(handoff.acceptedAt).toBe('2026-09-28T12:00:01.000Z');
+        expect(handoff.terms.sourceEvidence.preRound.rawComposition.promotionComposition).toMatchObject({
+          composition: {
+            promotion: {
+              applicationSet: {
+                applications: [{ allocations: [{ amount: '10', occurrenceId: 'line-779' }], layer: 'CART' }],
+                cartRanking: { policyRevision: 7 },
+              },
+              ownerDecisionRevision: 'promotion-r779',
             },
-            ownerDecisionRevision: 'promotion-r779',
           },
-        },
-      });
-      const [order] = yield* history(scope);
-      expect(order?.acceptedAt.epochMilliseconds).toBe(Date.parse(prepare.bundle.orderCommitmentTime));
-      expect(order?.committedAt.epochMilliseconds).toBe(Date.parse('2026-09-28T12:00:07.000Z'));
-      const [row] = yield* inScope(scope, (tx) => orderDetailRows(tx, result.orderRef.resourceId));
-      expect(row?.record).toMatchObject({
-        lines: [{ publishedLineValue: { amount: '60' } }],
-        payable: { amount: '72.60' },
-        purchaseValue: { amount: '60' },
-      });
-      expect(JSON.stringify(row?.record)).not.toContain('promotion-proof-779');
-    }).pipe(Effect.provide(TestClock.layer())),
+        });
+        const [order] = yield* history(scope);
+        expect(order?.acceptedAt.epochMilliseconds).toBe(Date.parse(prepare.bundle.orderCommitmentTime));
+        expect(order?.committedAt.epochMilliseconds).toBe(Date.parse('2026-09-28T12:00:07.000Z'));
+        const [row] = yield* inScope(scope, (tx) => orderDetailRows(tx, result.orderRef.resourceId));
+        expect(row?.record).toMatchObject({
+          lines: [{ publishedLineValue: { amount: '60' } }],
+          payable: { amount: '72.60' },
+          purchaseValue: { amount: '60' },
+        });
+        expect(JSON.stringify(row?.record)).not.toContain('promotion-proof-779');
+      }).pipe(Effect.provideContext(clock)),
+    ),
   );
   suite.effect('keeps accepted B2B terms, address and contacts after their sources change and proofs expire', () =>
-    Effect.gen(function* independentHistory() {
-      const scope = yield* freshScope;
-      const { commit, prepare } = yield* directOrderInput(scope, 'COUNTERPARTY', 'terms', 'invoice');
-      const submission = yield* submissionFor(prepare.bundle);
-      yield* request(scope, (s) => s.receive(submission));
-      yield* request(scope, (s) => s.prepare(prepare));
-      yield* request(scope, (s) => s.record(commit.proofs));
-      const { result } = yield* request(scope, (s) => s.commit(commit));
-      const detail = inScope(scope, (tx) => orderDetailRows(tx, result.orderRef.resourceId));
-      const before = yield* detail;
-      const { buyer } = prepare.bundle.purchase;
-      const original = { partyId: buyer.partyId, profileId: buyer.profileId };
-      const grant = {
-        allowed: true,
-        legalEntityId: commit.binding.legalEntityId,
-        lineId: 'line-1',
-        orderId: result.orderRef.resourceId,
-        principalId: scope.principalId,
-        tenantId: scope.tenantId,
-      };
-      const read = inScope(scope, (tx) => readGrantedOrderLine(tx, scope, grant.orderId, grant.lineId, grant));
-      expect(yield* read).toEqual(before[0]?.record.lines[0]);
-      const { commercial, purchase } = prepare.bundle;
-      expect(before).toMatchObject([
-        {
-          record: {
-            invoiceAddress: purchase.invoiceRecipient.address,
-            lines: [{ language: 'cs', name: 'Stůl' }],
-            paymentMethod: 'DEFERRED_INVOICE',
+    Effect.flatMap(Layer.build(TestClock.layer()), (clock) =>
+      Effect.gen(function* independentHistory() {
+        const scope = yield* freshScope;
+        const { commit, prepare } = yield* directOrderInput(scope, 'COUNTERPARTY', 'terms', 'invoice');
+        const submission = yield* submissionFor(prepare.bundle);
+        yield* request(scope, (s) => s.receive(submission));
+        yield* request(scope, (s) => s.prepare(prepare));
+        yield* request(scope, (s) => s.record(commit.proofs));
+        const { result } = yield* request(scope, (s) => s.commit(commit));
+        const detail = inScope(scope, (tx) => orderDetailRows(tx, result.orderRef.resourceId));
+        const before = yield* detail;
+        const { buyer } = prepare.bundle.purchase;
+        const original = { partyId: buyer.partyId, profileId: buyer.profileId };
+        const grant = {
+          allowed: true,
+          legalEntityId: commit.binding.legalEntityId,
+          lineId: 'line-1',
+          orderId: result.orderRef.resourceId,
+          principalId: scope.principalId,
+          tenantId: scope.tenantId,
+        };
+        const read = inScope(scope, (tx) => readGrantedOrderLine(tx, scope, grant.orderId, grant.lineId, grant));
+        expect(yield* read).toEqual(before[0]?.record.lines[0]);
+        const { commercial, purchase } = prepare.bundle;
+        expect(before).toMatchObject([
+          {
+            record: {
+              invoiceAddress: purchase.invoiceRecipient.address,
+              lines: [{ language: 'cs', name: 'Stůl' }],
+              paymentMethod: 'DEFERRED_INVOICE',
+            },
           },
-        },
-      ]);
-      // Change the publishers' input objects independently of the stored JSON. No publisher is available on read.
-      const { resolution } = commercial.payment;
-      if (!('definition' in resolution) || commercial.delivery === null) {
-        return yield* Effect.fail('Missing terms or offer');
-      }
-      Object.assign(resolution.definition, {
-        name: '60 dní',
-        semantics: { ...resolution.definition.semantics, days: 60 },
-      });
-      Object.assign(buyer, { partyId: 'corrected', profileId: 'replacement' });
-      Object.assign(commercial.pricing.lines[0].publishedLineValue, { amount: '1500' });
-      Object.assign(purchase.invoiceRecipient.address, { street: 'Main 2' });
-      Object.assign(purchase.confirmation, { email: 'new@example.test' });
-      Object.assign(purchase.lines[0], { language: 'en', name: 'Desk' });
-      Object.assign(commercial.delivery, { name: 'Other', price: { amount: '200', currency: 'CZK' } });
-      yield* TestClock.adjust('1 day');
-      expect(yield* detail).toEqual(before);
-      expect(yield* read).toEqual(before[0]?.record.lines[0]);
-      grant.allowed = false;
-      expect(yield* read).toBeNull();
-      expect(yield* history(scope)).toMatchObject([
-        {
-          bundle: {
-            commercial: {
-              delivery: { language: 'cs', name: 'Kurýr', price: { amount: '99' } },
-              payment: {
-                name: 'Faktura',
-                resolution: { definition: { name: '30 dní', semantics: { days: 30, kind: 'NET_DAYS' } } },
+        ]);
+        // Change the publishers' input objects independently of the stored JSON. No publisher is available on read.
+        const { resolution } = commercial.payment;
+        if (!('definition' in resolution) || commercial.delivery === null) {
+          return yield* Effect.fail('Missing terms or offer');
+        }
+        Object.assign(resolution.definition, {
+          name: '60 dní',
+          semantics: { ...resolution.definition.semantics, days: 60 },
+        });
+        Object.assign(buyer, { partyId: 'corrected', profileId: 'replacement' });
+        Object.assign(commercial.pricing.lines[0].publishedLineValue, { amount: '1500' });
+        Object.assign(purchase.invoiceRecipient.address, { street: 'Main 2' });
+        Object.assign(purchase.confirmation, { email: 'new@example.test' });
+        Object.assign(purchase.lines[0], { language: 'en', name: 'Desk' });
+        Object.assign(commercial.delivery, { name: 'Other', price: { amount: '200', currency: 'CZK' } });
+        yield* TestClock.adjust('1 day');
+        expect(yield* detail).toEqual(before);
+        expect(yield* read).toEqual(before[0]?.record.lines[0]);
+        grant.allowed = false;
+        expect(yield* read).toBeNull();
+        expect(yield* history(scope)).toMatchObject([
+          {
+            bundle: {
+              commercial: {
+                delivery: { language: 'cs', name: 'Kurýr', price: { amount: '99' } },
+                payment: {
+                  name: 'Faktura',
+                  resolution: { definition: { name: '30 dní', semantics: { days: 30, kind: 'NET_DAYS' } } },
+                },
+                pricing: { lines: [{ publishedLineValue: { amount: '1000' } }] },
               },
-              pricing: { lines: [{ publishedLineValue: { amount: '1000' } }] },
+              purchase: {
+                buyer: original,
+                confirmation: { email: 'buyer@example.test', purpose: 'ORDER_CONFIRMATION' },
+                invoiceRecipient: { address: { street: 'Main 1' } },
+              },
             },
-            purchase: {
-              buyer: original,
-              confirmation: { email: 'buyer@example.test', purpose: 'ORDER_CONFIRMATION' },
-              invoiceRecipient: { address: { street: 'Main 1' } },
-            },
+            orderRef: result.orderRef,
           },
-          orderRef: result.orderRef,
-        },
-      ]);
-      return yield* Effect.void;
-    }).pipe(Effect.provide(TestClock.layer())),
+        ]);
+        return yield* Effect.void;
+      }).pipe(Effect.provideContext(clock)),
+    ),
   );
   suite.effect('keeps distinct cuts and identical occurrences, a free item and no Delivery Offer', () =>
     Effect.gen(function* configured() {

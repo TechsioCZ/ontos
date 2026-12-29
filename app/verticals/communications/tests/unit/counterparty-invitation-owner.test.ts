@@ -1,7 +1,7 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { CommunicationRequest } from '@app/communications-contracts/communication-request';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Option, Redacted, Schema } from 'effect';
+import { Layer, Effect, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationDecisionUnavailable } from '../../shared/communication-intake-errors.ts';
@@ -102,8 +102,10 @@ const decide = (
       resend: makeInMemoryResendPort().port,
       templates: templates.port,
     }).pipe(
-      Effect.provide(
-        communicationsOwnerPortsOver({ invitation: owner.assessment, portalAuth, privacy: allowingPrivacy }),
+      Effect.provideContext(
+        yield* Layer.build(
+          communicationsOwnerPortsOver({ invitation: owner.assessment, portalAuth, privacy: allowingPrivacy }),
+        ),
       ),
       underOwnerCall(ownerCall),
       withSoleRecipientReading(request.originalRecipients),
@@ -111,7 +113,7 @@ const decide = (
     // another module-mate type's owner is never asked about an invitation
     expect(portalAuthAsked).toEqual([]);
     return plan;
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  });
 
 const noMessageReasonOf = (plan: Effect.Success<ReturnType<typeof decide>>) =>
   CommunicationOutcome.$match(plan.decision.outcome, {
@@ -119,8 +121,8 @@ const noMessageReasonOf = (plan: Effect.Success<ReturnType<typeof decide>>) =>
     NoMessage: ({ reason }) => reason,
   });
 
-describe('The invitation decision over the production owner ports (#1405 AC-01)', () => {
-  it.effect('selects the original recipient, the approved type, Czech and its pin from one owner answer', () =>
+it.layer(NodeCrypto.layer)('The invitation decision over the production owner ports (#1405 AC-01)', (suite) => {
+  suite.effect('selects the original recipient, the approved type, Czech and its pin from one owner answer', () =>
     Effect.gen(function* decided() {
       const owner = invitationOwnerDouble();
       const plan = yield* decide(owner);
@@ -148,7 +150,7 @@ describe('The invitation decision over the production owner ports (#1405 AC-01)'
     }),
   );
 
-  it.effect(
+  suite.effect(
     'without Privacy references, as the source publishes it today, stops as an unresolved Privacy context',
     () =>
       Effect.gen(function* production() {
@@ -177,7 +179,7 @@ describe('The invitation decision over the production owner ports (#1405 AC-01)'
     ['CONTACT_NOT_TIED', 'SOURCE_NO_LONGER_VALID'],
   ] as const satisfies readonly (readonly [InvitationOwnerState, string])[];
 
-  it.effect.each(STOPS)('an owner answer %s creates no message and says %s', ([state, reason]) =>
+  suite.effect.each(STOPS)('an owner answer %s creates no message and says %s', ([state, reason]) =>
     Effect.gen(function* stopped() {
       const plan = yield* decide(invitationOwnerDouble(state));
       expect(noMessageReasonOf(plan)).toBe(reason);
@@ -185,7 +187,7 @@ describe('The invitation decision over the production owner ports (#1405 AC-01)'
     }),
   );
 
-  it.effect.each(['UNCONFIRMED', 'OUTAGE'] as const)(
+  suite.effect.each(['UNCONFIRMED', 'OUTAGE'] as const)(
     '%s decides nothing at all, so the same request is decided later and no invalidity is stored (#1664)',
     (state) =>
       Effect.gen(function* undecided() {
@@ -197,7 +199,7 @@ describe('The invitation decision over the production owner ports (#1405 AC-01)'
       }),
   );
 
-  it.effect.each([
+  suite.effect.each([
     ['UNCONFIRMED', 'SOURCE_UNCONFIRMED'],
     ['OUTAGE', 'OWNER_UNAVAILABLE'],
   ] as const)(
@@ -213,22 +215,24 @@ describe('The invitation decision over the production owner ports (#1405 AC-01)'
           const authority = yield* SourceOccurrenceAuthority;
           return yield* authority.read(decisionRequest);
         }).pipe(
-          Effect.provide(
-            communicationsOwnerPortsOver({
-              invitation: invitationOwnerDouble(state).assessment,
-              portalAuth: () => Effect.die('not asked'),
-              privacy: allowingPrivacy,
-            }),
+          Effect.provideContext(
+            yield* Layer.build(
+              communicationsOwnerPortsOver({
+                invitation: invitationOwnerDouble(state).assessment,
+                portalAuth: () => Effect.die('not asked'),
+                privacy: allowingPrivacy,
+              }),
+            ),
           ),
           underOwnerCall(ownerCall),
           withSoleRecipientReading(request.originalRecipients),
           Effect.flip,
         );
         expect(failure).toEqual(new SourceOccurrenceUnavailable({ reason }));
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('sends the request’s own contact to the owner, which refuses a contact of another proof', () =>
+  suite.effect('sends the request’s own contact to the owner, which refuses a contact of another proof', () =>
     Effect.gen(function* mismatch() {
       const owner = invitationOwnerDouble('BINDING_MISMATCH');
       yield* decide(
@@ -407,91 +411,94 @@ describe('The invitation protected release adapter (#1405 AC-04/AC-05, #1665)', 
   );
 });
 
-describe('The invitation seed copy is a draft that says only what PO 1B allows (#1405 AC-02)', () => {
-  it.effect.each(invitationDefaultCopy.map((copy) => [copy.language, copy] as const))(
-    '%s fits the approved type, can be activated only by an administrator and previews with invented values',
-    ([language, copy]) =>
-      Effect.gen(function* draft() {
-        const content = {
-          body: copy.body,
-          optionalPlaceholders: [],
-          requiredPlaceholders: copy.requiredPlaceholders,
-          subject: copy.subject,
-        };
-        expect(yield* templateContentDigest(content)).toBe(copy.contentDigest);
-        const memory = makeInMemoryTemplatePort();
-        const { revision } = yield* prepareRevision(
-          memory.port,
-          fictionalDraft({ ...identity({ language, messageType: TYPE_ID }), ...content }),
-          adminOne,
-        );
-        // a prepared draft is nothing in force
-        expect(memory.state.activations).toEqual([]);
-        yield* activateRevision(
-          memory.port,
-          { reason: 'FICTIONAL approval', revisionId: revision.revisionId },
-          adminOne,
-        );
-        if (invitationType === undefined) {
-          throw new Error('the invitation type is not approved');
-        }
-        const rendered = renderPinnedRevision({
-          contract: templateContractOf(invitationType),
-          language,
-          revision: { ...revision, ...content },
-          values: { inviting_company_name: { kind: 'text', value: INVITATION_FIXTURE.companyName } },
-        });
-        const preview = JSON.stringify(rendered);
-        expect(preview).toContain(INVITATION_FIXTURE.companyName);
-        // the link is the owner's to fill, so no preview holds one
-        expect(preview).not.toContain('https://');
-        expect(`${copy.subject}\n${copy.body}`).not.toMatch(/permission|oprávněn|role|counterparty/iu);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it('pins the digests of the wording the owner approved on 9 December 2026: any reworded text fails until re-approved', () => {
-    expect(INVITATION_COPY_VERSION).toBe(1);
-    expect(INVITATION_COPY_APPROVAL).toEqual({
-      approvedBy: 'product owner and invitation owner',
-      approvedOn: '2026-12-09',
-      state: 'APPROVED',
-    });
-    expect(invitationDefaultCopy.map((copy) => [copy.language, copy.contentDigest])).toEqual([
-      ['cs', 'e40dce673d6178046bf01e4ce2851484d839e28fec61790e797e7793d2d81e4e'],
-      ['en', '63bdfd5cd2a32f89fc248c1d5788e71554a693e195c24084f61eaf4262d1aa30'],
-    ]);
-  });
-
-  it('the review marks every text approved by the owner and previews it with invented values only', () => {
-    const review = invitationCopyReview();
-    expect(review.match(/Approval: APPROVED by product owner and invitation owner on 2026-12-09/gu)).toHaveLength(2);
-    expect(review).not.toContain('PENDING-APPROVER');
-    expect(review).toContain('FICTIONAL Example Company');
-    expect(review).toContain('https://example.invalid/invitation#FICTIONAL');
-  });
-
-  it.effect('a revision that would put the intended Permissions in the message cannot be activated', () =>
-    Effect.gen(function* permissions() {
-      const memory = makeInMemoryTemplatePort();
-      const [copy] = invitationDefaultCopy;
-      const failure = yield* prepareRevision(
-        memory.port,
-        fictionalDraft({
-          ...identity({ messageType: TYPE_ID }),
-          body: `${copy?.body ?? ''}\n\n{{intended_permissions}}`,
-          optionalPlaceholders: [],
-          requiredPlaceholders: ['intended_permissions', 'invitation_link', 'inviting_company_name'],
-          subject: copy?.subject ?? '',
+it.layer(NodeCrypto.layer)(
+  'The invitation seed copy is a draft that says only what PO 1B allows (#1405 AC-02)',
+  (suite) => {
+    suite.effect.each(invitationDefaultCopy.map((copy) => [copy.language, copy] as const))(
+      '%s fits the approved type, can be activated only by an administrator and previews with invented values',
+      ([language, copy]) =>
+        Effect.gen(function* draft() {
+          const content = {
+            body: copy.body,
+            optionalPlaceholders: [],
+            requiredPlaceholders: copy.requiredPlaceholders,
+            subject: copy.subject,
+          };
+          expect(yield* templateContentDigest(content)).toBe(copy.contentDigest);
+          const memory = makeInMemoryTemplatePort();
+          const { revision } = yield* prepareRevision(
+            memory.port,
+            fictionalDraft({ ...identity({ language, messageType: TYPE_ID }), ...content }),
+            adminOne,
+          );
+          // a prepared draft is nothing in force
+          expect(memory.state.activations).toEqual([]);
+          yield* activateRevision(
+            memory.port,
+            { reason: 'FICTIONAL approval', revisionId: revision.revisionId },
+            adminOne,
+          );
+          if (invitationType === undefined) {
+            throw new Error('the invitation type is not approved');
+          }
+          const rendered = renderPinnedRevision({
+            contract: templateContractOf(invitationType),
+            language,
+            revision: { ...revision, ...content },
+            values: { inviting_company_name: { kind: 'text', value: INVITATION_FIXTURE.companyName } },
+          });
+          const preview = JSON.stringify(rendered);
+          expect(preview).toContain(INVITATION_FIXTURE.companyName);
+          // the link is the owner's to fill, so no preview holds one
+          expect(preview).not.toContain('https://');
+          expect(`${copy.subject}\n${copy.body}`).not.toMatch(/permission|oprávněn|role|counterparty/iu);
         }),
-        adminOne,
-      ).pipe(
-        Effect.flatMap(({ revision }) =>
-          activateRevision(memory.port, { reason: 'FICTIONAL approval', revisionId: revision.revisionId }, adminOne),
-        ),
-        Effect.flip,
-      );
-      expect(memory.state.activations).toEqual([]);
-      expect(failure).toBeDefined();
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-});
+    );
+
+    it('pins the digests of the wording the owner approved on 9 December 2026: any reworded text fails until re-approved', () => {
+      expect(INVITATION_COPY_VERSION).toBe(1);
+      expect(INVITATION_COPY_APPROVAL).toEqual({
+        approvedBy: 'product owner and invitation owner',
+        approvedOn: '2026-12-09',
+        state: 'APPROVED',
+      });
+      expect(invitationDefaultCopy.map((copy) => [copy.language, copy.contentDigest])).toEqual([
+        ['cs', 'e40dce673d6178046bf01e4ce2851484d839e28fec61790e797e7793d2d81e4e'],
+        ['en', '63bdfd5cd2a32f89fc248c1d5788e71554a693e195c24084f61eaf4262d1aa30'],
+      ]);
+    });
+
+    it('the review marks every text approved by the owner and previews it with invented values only', () => {
+      const review = invitationCopyReview();
+      expect(review.match(/Approval: APPROVED by product owner and invitation owner on 2026-12-09/gu)).toHaveLength(2);
+      expect(review).not.toContain('PENDING-APPROVER');
+      expect(review).toContain('FICTIONAL Example Company');
+      expect(review).toContain('https://example.invalid/invitation#FICTIONAL');
+    });
+
+    suite.effect('a revision that would put the intended Permissions in the message cannot be activated', () =>
+      Effect.gen(function* permissions() {
+        const memory = makeInMemoryTemplatePort();
+        const [copy] = invitationDefaultCopy;
+        const failure = yield* prepareRevision(
+          memory.port,
+          fictionalDraft({
+            ...identity({ messageType: TYPE_ID }),
+            body: `${copy?.body ?? ''}\n\n{{intended_permissions}}`,
+            optionalPlaceholders: [],
+            requiredPlaceholders: ['intended_permissions', 'invitation_link', 'inviting_company_name'],
+            subject: copy?.subject ?? '',
+          }),
+          adminOne,
+        ).pipe(
+          Effect.flatMap(({ revision }) =>
+            activateRevision(memory.port, { reason: 'FICTIONAL approval', revisionId: revision.revisionId }, adminOne),
+          ),
+          Effect.flip,
+        );
+        expect(memory.state.activations).toEqual([]);
+        expect(failure).toBeDefined();
+      }),
+    );
+  },
+);

@@ -1,3 +1,4 @@
+import type { SqlError } from 'effect/sql/SqlError';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import type { PgClient } from '@effect/sql-pg';
@@ -827,7 +828,7 @@ it.live(
         const pageFrom = (
           cursor: readonly [string, string, string],
           collected: readonly DueRow[],
-        ): Effect.Effect<readonly DueRow[], unknown> =>
+        ): Effect.Effect<readonly DueRow[], SqlError> =>
           listDue(runtimeClient, cursor, 3, 3).pipe(
             runtimeClient.withTransaction,
             Effect.flatMap((rows) => {

@@ -23,7 +23,10 @@ import { OrderIdSchema } from '@app/merchandise-storefront-contracts/merchandise
 import { ApplyCommandResultSchema } from '../../shared/actions/apply-command.ts';
 import { ManageCatalogActionApi } from '../../shared/apis/manage-catalog-action.ts';
 import type { ManageCatalogPayloadSchema } from '../../shared/apis/manage-catalog-action.ts';
-import { manageCatalogActionSchemaErrorLive } from '../../api/manage-catalog-action-problems.ts';
+import {
+  manageCatalogActionProblem,
+  manageCatalogActionSchemaErrorLive,
+} from '../../api/manage-catalog-action-problems.ts';
 import { customerDirectoryData } from '../../src/routes/[lang]/prodej/objednavky/customers-directory.ts';
 import {
   editOrder,
@@ -138,18 +141,18 @@ const network = browserNetwork(
     OwnerCatalogApi,
     HttpApiBuilder.group(OwnerCatalogApi, 'manageCatalogAction', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.sync(() => {
+        Effect.gen(function* applyEdit() {
           commands.push(payload);
           if (!Predicate.isTagged(payload.command, 'EditOrder') || payload.expectedRevision !== register.revision) {
             throw new Error('Fixture requires an edit against the current owner revision');
           }
           register.note = payload.command.note ?? '';
           register.revision += 1;
-          return Schema.decodeSync(ApplyCommandResultSchema)({
+          return yield* Schema.decodeEffect(ApplyCommandResultSchema)({
             entityIds: [payload.command.id],
             revision: register.revision,
           });
-        }),
+        }).pipe(Effect.mapError(manageCatalogActionProblem.internal)),
       ),
     ).pipe(Layer.provide(manageCatalogActionSchemaErrorLive)),
   ),
@@ -222,6 +225,7 @@ afterEach(() => {
 
 it.live('an idle orders list reloads its page every 20 s and warms its rows once', () =>
   Effect.gen(function* idleList() {
+    yield* Layer.build(network);
     yield* mount(OrdersList);
     yield* idle(5);
     expect([count('list'), count('detail')]).toEqual([1, WARMED * DETAIL_READS]);
@@ -232,30 +236,33 @@ it.live('an idle orders list reloads its page every 20 s and warms its rows once
     expect(count('list')).toBeGreaterThanOrEqual(2);
     expect(count('list')).toBeLessThanOrEqual(3);
     expect(count('detail')).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an opened orders list warms its rows only once the browser is idle', () =>
   Effect.gen(function* warmWhenIdle() {
+    yield* Layer.build(network);
     yield* mount(OrdersList);
     yield* networkIdle;
     expect([count('list'), count('detail')]).toEqual([1, 0]);
     yield* idle(1);
     expect(count('detail')).toBe(WARMED * DETAIL_READS);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an orders list unmounted before the browser is idle sends no detail read', () =>
   Effect.gen(function* leaveBeforeIdle() {
+    yield* Layer.build(network);
     yield* mount(OrdersList);
     yield* closePage();
     yield* idle(5);
     expect(count('detail')).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('merchandise live changes reload the page, not the details of its unchanged rows', () =>
   Effect.gen(function* liveList() {
+    yield* Layer.build(network);
     yield* mount(OrdersList);
     yield* idle(5);
     reads.length = 0;
@@ -266,11 +273,12 @@ it.live('merchandise live changes reload the page, not the details of its unchan
     }
     expect(count('list')).toBe(5);
     expect(count('detail')).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('live changes of modules the orders do not show read nothing', () =>
   Effect.gen(function* unrelatedChanges() {
+    yield* Layer.build(network);
     yield* mount(OrdersList);
     yield* idle(5);
     reads.length = 0;
@@ -280,11 +288,12 @@ it.live('live changes of modules the orders do not show read nothing', () =>
       yield* idle(2);
     }
     expect(reads).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a write that moves the revision reloads the page and warms its rows again', () =>
   Effect.gen(function* afterWrite() {
+    yield* Layer.build(network);
     yield* mount(OrdersList);
     yield* idle(5);
     reads.length = 0;
@@ -294,7 +303,7 @@ it.live('a write that moves the revision reloads the page and warms its rows aga
       throw new Error('Fixture requires the complete company scope');
     }
     const source = { legalEntityId: company.legalEntityId, query: firstOrdersPage(PAGE_SIZE), scope };
-    const orderId = Schema.decodeSync(OrderIdSchema)('order-1');
+    const orderId = yield* Schema.decodeEffect(OrderIdSchema)('order-1');
     const previousDetail = { orderId, revision: 7, scope, source };
     expect(orderDetailData.snapshot(previousDetail).state).toBe('ready');
     yield* editOrder({ _tag: 'EditOrder', id: orderId, note: 'Edited through the owner' }, 7);
@@ -316,11 +325,12 @@ it.live('a write that moves the revision reloads the page and warms its rows aga
         revision: 8,
       },
     });
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('pointing at a row whose warmed detail expired reads that detail once', () =>
   Effect.gen(function* intent() {
+    yield* Layer.build(network);
     yield* mount(OrdersList);
     yield* idle(25);
     reads.length = 0;
@@ -343,7 +353,7 @@ it.live('pointing at a row whose warmed detail expired reads that detail once', 
     props.onPointerDown({ currentTarget: row });
     yield* idle(1);
     expect(count('detail')).toBe(DETAIL_READS);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 /** The list with one actual order detail mounted, as the page wires them. */
@@ -369,16 +379,18 @@ const openOrderReadsPerBusyMinute = (change: Effect.Effect<void>) =>
 
 it.live('an idle open order ignores other modules committing every 2 s', () =>
   Effect.gen(function* otherModulesBusy() {
+    yield* Layer.build(network);
     const perMinute = yield* openOrderReadsPerBusyMinute(liveChange(['finance-billing', 'party-registry', 'shell']));
     expect(perMinute).toBe(15);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a change event without an app list still reloads the open order every time (as before scoping)', () =>
   Effect.gen(function* unscopedBusy() {
+    yield* Layer.build(network);
     const perMinute = yield* openOrderReadsPerBusyMinute(
       Effect.sync(() => window.dispatchEvent(new Event(moduleChangeEvent))),
     );
     expect(perMinute).toBe(150);
-  }).pipe(Effect.provide(network)),
+  }),
 );

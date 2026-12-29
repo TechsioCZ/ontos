@@ -269,12 +269,12 @@ export const makePurchasingApprovalNativeFixture = Effect.fn('PurchasingApproval
           );
         if (!exact || known === undefined) {
           return yield* Effect.fail(
-            Schema.decodeUnknownSync(PurchaseLimitDependencyUnavailableSchema)({
+            yield* Schema.decodeUnknownEffect(PurchaseLimitDependencyUnavailableSchema)({
               _tag: 'PurchaseLimitDependencyUnavailable',
               code: 'purchase_limit_dependency_unavailable',
               dependency: 'TEST_EXACT_APPROVAL_SOURCE',
               reason: 'This TEST source has no authoritative evidence for that exact request',
-            }),
+            }).pipe(Effect.orDie),
           );
         }
         // TEST source observations share the consumer's Effect clock, not PostgreSQL's independent clock.
@@ -284,12 +284,12 @@ export const makePurchasingApprovalNativeFixture = Effect.fn('PurchasingApproval
           DateTime.isGreaterThan(request.observedAt, current)
         ) {
           return yield* Effect.fail(
-            Schema.decodeUnknownSync(PurchaseLimitDependencyUnavailableSchema)({
+            yield* Schema.decodeUnknownEffect(PurchaseLimitDependencyUnavailableSchema)({
               _tag: 'PurchaseLimitDependencyUnavailable',
               code: 'purchase_limit_dependency_unavailable',
               dependency: 'TEST_EXACT_APPROVAL_SOURCE',
               reason: 'The requested observation is outside the known TEST fact interval',
-            }),
+            }).pipe(Effect.orDie),
           );
         }
         return known.facts;
@@ -669,12 +669,12 @@ export const makePurchasingApprovalNativeFixture = Effect.fn('PurchasingApproval
           Effect.gen(function* changeActualOwnerPolicy() {
             return yield* runAction({
               payload: yield* Schema.encodeEffect(ChangeCounterpartyPurchaseLimitPayloadSchema)(
-                Schema.decodeUnknownSync(ChangeCounterpartyPurchaseLimitPayloadSchema)({
+                yield* Schema.decodeUnknownEffect(ChangeCounterpartyPurchaseLimitPayloadSchema)({
                   change: { _tag: 'SET', policy: { _tag: 'MONETARY_LIMIT', limit: money('60') } },
                   counterpartyRef,
                   expectedRevision: policy.counterpartyPolicies[0]?.revision ?? null,
                   reason: 'TEST actual policy revision change between Approval proofs',
-                }),
+                }).pipe(Effect.orDie),
               ),
               principal: yield* authenticatedPrincipal(),
               registration: changeCounterpartyPurchaseLimitAction,

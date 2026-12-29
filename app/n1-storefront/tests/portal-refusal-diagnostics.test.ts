@@ -47,7 +47,7 @@ it.effect(
       expect(response.status).toBe(403);
       expect(response.headers.get("content-type")).toContain("application/problem+json");
       expect(
-        Schema.decodeUnknownSync(Schema.fromJsonString(PortalRefusedProblem), {
+        yield* Schema.decodeUnknownEffect(Schema.fromJsonString(PortalRefusedProblem), {
           onExcessProperty: "error",
         })(body),
       ).toMatchObject({

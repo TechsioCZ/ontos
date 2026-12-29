@@ -1,5 +1,5 @@
 import { expect, it } from 'effect-rstest';
-import { Effect, Schema } from 'effect';
+import { Context, Layer, Effect, Schema } from 'effect';
 
 import {
   AssortmentDependencyFailureError,
@@ -196,16 +196,13 @@ it('requires trusted context and owner-qualified set scopes rather than client c
 
 it.effect('fails closed with sanitized owner failures and rejects incomplete Customer Context responses', () =>
   Effect.gen(function* failClosed() {
-    const request = Schema.decodeUnknownSync(AssortmentFactCurrentnessRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(AssortmentFactCurrentnessRequestSchema)({
       factRef: ref('owner.currentness', 'owner.currentness.fact', 'fact-1'),
       observedAt: instant,
       tenantId,
     });
-    const unavailable = yield* AssortmentOwnerEvidence.pipe(
-      Effect.flatMap((ports) => ports.verifyFactCurrentness(request)),
-      Effect.provide(AssortmentOwnerEvidenceUnavailableLive),
-      Effect.flip,
-    );
+    const ports = Context.get(yield* Layer.build(AssortmentOwnerEvidenceUnavailableLive), AssortmentOwnerEvidence);
+    const unavailable = yield* Effect.flip(ports.verifyFactCurrentness(request));
     expect(Schema.is(AssortmentDependencyFailureError)(unavailable)).toBe(true);
 
     const adapter = adaptCommerceCustomerGroupMemberships({
@@ -222,7 +219,7 @@ it.effect('fails closed with sanitized owner failures and rejects incomplete Cus
     });
     const failure = yield* adapter
       .resolveCustomerGroupMemberships(
-        Schema.decodeUnknownSync(AssortmentCustomerGroupMembershipRequestSchema)({
+        yield* Schema.decodeUnknownEffect(AssortmentCustomerGroupMembershipRequestSchema)({
           asOf: instant,
           profileRef: profileRef(),
           tenantId,
@@ -358,7 +355,9 @@ it.effect('maps exact native v1 Membership witnesses without inventing proof res
     });
     expect(set.completeness.scope.length).toBeLessThan(500);
     expect(
-      Schema.decodeUnknownSync(Schema.fromJsonString(CommerceMembershipScopeTokenSchema))(set.completeness.scope),
+      yield* Schema.decodeUnknownEffect(Schema.fromJsonString(CommerceMembershipScopeTokenSchema))(
+        set.completeness.scope,
+      ),
     ).toEqual({ legalEntityId, proof: ownerObservation().proof, version: 1 });
     expect((yield* adapter.verifySetCompleteness(completeSetRequest(set))).evidence).toEqual(set.completeness);
     const counterparty = {
@@ -375,7 +374,7 @@ it.effect('maps exact native v1 Membership witnesses without inventing proof res
       { ...ownerCurrent(), profile: counterparty },
     );
     const counterpartySet = yield* counterpartyAdapter.resolveCustomerGroupMemberships(
-      Schema.decodeUnknownSync(AssortmentCustomerGroupMembershipRequestSchema)({
+      yield* Schema.decodeUnknownEffect(AssortmentCustomerGroupMembershipRequestSchema)({
         asOf: instant,
         profileRef: counterparty.profileRef,
         tenantId,
@@ -441,7 +440,7 @@ it.effect('rejects torn, duplicate, ineffective and mismatched owner observation
     );
     const wrongTenant = { ...membershipRequest(), tenantId: ref('owner', 'owner.fact', 'x', otherTenantId).tenantId };
     expectUnavailable(yield* nativeAdapter().resolveCustomerGroupMemberships(wrongTenant).pipe(Effect.flip));
-    const boundTenantMismatch = Schema.decodeUnknownSync(AssortmentCustomerGroupMembershipRequestSchema)({
+    const boundTenantMismatch = yield* Schema.decodeUnknownEffect(AssortmentCustomerGroupMembershipRequestSchema)({
       asOf: instant,
       profileRef: { ...profileRef(), tenantId: otherTenantId },
       tenantId: otherTenantId,
@@ -511,10 +510,10 @@ it.effect('rejects malformed tokens and inconsistent Current verifier scopes ins
   Effect.gen(function* rejectInvalidVerification() {
     const set = yield* nativeAdapter().resolveCustomerGroupMemberships(membershipRequest());
     const request = completeSetRequest(set);
-    const token = Schema.decodeUnknownSync(Schema.fromJsonString(CommerceMembershipScopeTokenSchema))(
+    const token = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(CommerceMembershipScopeTokenSchema))(
       set.completeness.scope,
     );
-    const wrongSeller = Schema.encodeSync(Schema.fromJsonString(CommerceMembershipScopeTokenSchema))({
+    const wrongSeller = yield* Schema.encodeEffect(Schema.fromJsonString(CommerceMembershipScopeTokenSchema))({
       ...token,
       legalEntityId: otherLegalEntityId,
     });
@@ -527,7 +526,7 @@ it.effect('rejects malformed tokens and inconsistent Current verifier scopes ins
       { ...request, scope: wrongSeller },
       { ...request, scopeRef: ref('commerce.customer-context', 'commerce.customer-context.customer-group', 'group') },
       { ...request, tenantId: ref('owner', 'owner.fact', 'x', otherTenantId).tenantId },
-      Schema.decodeUnknownSync(AssortmentSetCompletenessRequestSchema)({
+      yield* Schema.decodeUnknownEffect(AssortmentSetCompletenessRequestSchema)({
         asOf: instant,
         predicate: request.predicate,
         scope: request.scope,

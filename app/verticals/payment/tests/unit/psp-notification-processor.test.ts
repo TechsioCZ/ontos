@@ -424,7 +424,7 @@ const layerFor = (setup: Setup, world: World) => {
         if (existing !== undefined) {
           return existing;
         }
-        const stored = Schema.decodeUnknownSync(StoredProviderEvidenceSchema)({
+        const stored = yield* Schema.decodeUnknownEffect(StoredProviderEvidenceSchema)({
           bindingId: input.bindingId,
           evidence: input.evidence,
           evidenceId: `0000000${rows.length}-0000-4000-8000-000000000000`,
@@ -437,7 +437,15 @@ const layerFor = (setup: Setup, world: World) => {
           submissionExecutorPrincipalId: setup.pinnedExecutor,
           submissionState: 'PENDING_SUBMISSION',
           verifiedAt: input.evidence.observedAt,
-        });
+        }).pipe(
+          Effect.mapError(
+            (error) =>
+              new GatewayLedgerUnavailable({
+                code: 'gateway_ledger_unavailable',
+                reason: `evidence_record_invalid: ${error._tag}`,
+              }),
+          ),
+        );
         yield* Ref.set(world.evidence, [...rows, stored]);
         return stored;
       }),
@@ -552,12 +560,15 @@ const run = (setup: Setup, notificationId: string) =>
           }),
         ),
     };
+    const services = yield* Layer.build(layerFor(setup, world));
     const result = yield* processProviderNotification({
-      notificationId: Schema.decodeUnknownSync(StoredProviderNotificationSchema.fields.notificationId)(notificationId),
+      notificationId: yield* Schema.decodeUnknownEffect(StoredProviderNotificationSchema.fields.notificationId)(
+        notificationId,
+      ),
       scope,
       workerContext,
     }).pipe(
-      Effect.provide(layerFor(setup, world)),
+      Effect.provideContext(services),
       Effect.provideService(ProviderEvidenceSubmissionTransport, transport),
       Effect.provideService(NotificationExpectedEffectReader, expectations),
     );
@@ -917,10 +928,10 @@ describe('process-provider-notification', () => {
 
   it.effect('#1157 a pending collection is not submitted as a Payment fact', () =>
     Effect.gen(function* pendingCollection() {
-      const pending = Schema.decodeUnknownSync(ProviderFindingResultSchema)({
-        ...Schema.encodeSync(ProviderFindingResultSchema)(
+      const pending = yield* Schema.decodeUnknownEffect(ProviderFindingResultSchema)({
+        ...(yield* Schema.encodeEffect(ProviderFindingResultSchema)(
           findingOf({ factKind: 'COLLECTION_CONFIRMED', kind: 'COLLECT', refs: [PI] }),
-        ),
+        )),
         evidence: Option.none(),
         finding: 'ACCEPTED_PENDING',
       });
@@ -959,7 +970,7 @@ describe('process-provider-notification', () => {
     Effect.gen(function* drainsDispatchEvidence() {
       const confirmed = findingOf({ factKind: 'REFUND_CONFIRMED', kind: 'REFUND', refs: [REFUND] });
       // The executor's own statement of the same refund: another occurrence than the notification lookup's.
-      const stored = Schema.decodeUnknownSync(StoredProviderEvidenceSchema)({
+      const stored = yield* Schema.decodeUnknownEffect(StoredProviderEvidenceSchema)({
         bindingId: bindingA,
         evidence: {
           ...Option.getOrThrow(confirmed.evidence),

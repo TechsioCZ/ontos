@@ -148,7 +148,7 @@ describe('#1157 Comgate push verification', () => {
 
       // The lookup that follows says CANCELLED: the push is not rejected, the difference is recorded,
       // and the evidence comes only from the lookup.
-      const transId = Schema.decodeUnknownSync(ComgateTransIdSchema)('AB12-EF34-IJ56');
+      const transId = yield* Schema.decodeUnknownEffect(ComgateTransIdSchema)('AB12-EF34-IJ56');
       const answer = decodeComgateStatusBody(
         JSON.stringify({
           ...fixtureJson('status-paid.json'),

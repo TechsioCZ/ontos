@@ -249,6 +249,7 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
   );
 
   /** A role of exactly these capabilities for the inviting administrator, added to the roles already held. */
+  const inviterServices = yield* Layer.build(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer));
   const grantInviter = (capabilityKeys: readonly string[]) =>
     environmentTestAccessTarget.pipe(
       Effect.flatMap((target) =>
@@ -259,7 +260,7 @@ export const deployedInvitationOwner = Effect.fnUntraced(function* deployedInvit
           tenantId: realm.tenantId,
         }),
       ),
-      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Effect.provideContext(inviterServices),
     );
   yield* grantInviter([
     'commerce.customer-context.counterparty-access-invitation.create',

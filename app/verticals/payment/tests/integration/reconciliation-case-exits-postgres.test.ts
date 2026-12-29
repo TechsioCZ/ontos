@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -48,9 +48,6 @@ import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native
  * statement, unassigned held copies of an already counted economic effect, a POS refund attached to a
  * bank-routed REFUND.
  */
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* caseExitsNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -255,95 +252,7 @@ const operationOutcome = (evidence: EvidenceScenario, paymentId: string, operati
     .operations(paymentId)
     .pipe(Effect.map((rows) => rows.find((row) => row.operationId === operationId)?.outcome));
 
-it.live('#1151 a repeated full correction of an already disproven attached statement cannot leave a stuck case', () =>
-  native(
-    Effect.gen(function* repeatedDisproofStuck() {
-      const evidence = yield* scenario();
-      const { payment, statement } = yield* attachedCollection(evidence);
-      expect(yield* closeOutcome(evidence, statement.reconciliationCaseId ?? '', 'attached-callback')).toBe('CLOSED');
-      const first = yield* correct(evidence, payment.paymentId, statement.observationId);
-      expect(first).toMatchObject({ interpretation: 'CORRECTION' });
-      // The source re-sends the same disproof under a new key: no new money, only lineage.
-      const repeated = yield* correct(evidence, payment.paymentId, statement.observationId, {
-        economicEffectKey: 'gopay:payment:1:correction:resent',
-      });
-      expect(repeated).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED' });
-      expect(yield* closeOutcome(evidence, repeated.reconciliationCaseId ?? '', 'resent-disproof')).toBe('CLOSED');
-    }),
-  ),
-);
-
-it.live(
-  '#1151 E7 lower held revision of an effect a higher revision already established is resolvable by governance',
-  () =>
-    native(
-      Effect.gen(function* orphanLowerRevision() {
-        const evidence = yield* scenario();
-        const payment = yield* evidence.createPayment();
-        const collect = yield* evidence.startOperation({
-          amountMinor: 100_000,
-          operationKey: 'collect-1',
-          paymentId: payment.paymentId,
-        });
-        yield* configureGopay(evidence);
-        const occurrence = `gopay-orphan-rev-${randomUUID()}`;
-        // Revision 1 arrives without a Payment correlation: held, unassigned.
-        const held = yield* evidence.accept(
-          gopay({
-            amount: czk(100_000),
-            economicEffectKey: 'gopay:payment:1',
-            factKind: 'COLLECTION_CONFIRMED',
-            sourceOccurrenceId: occurrence,
-            sourceRevision: 1,
-          }),
-        );
-        expect(held).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED' });
-        const caseId = held.reconciliationCaseId ?? '';
-        expect(
-          yield* reasonOf(
-            evidence.decide({
-              caseId,
-              decision: {
-                _tag: 'ATTACH_EVIDENCE',
-                observationId: held.observationId,
-                operationId: collect.operationId,
-              },
-              reason: 'Proposed correlation without an updated source statement',
-            }),
-          ),
-        ).toBe('payment_reconciliation_decision_not_applicable');
-        // Revision 2 of the same occurrence proves the same effect for the Payment.
-        expect(
-          yield* acceptedAs(
-            evidence.accept(
-              gopay({
-                amount: czk(100_000),
-                economicEffectKey: 'gopay:payment:1',
-                factKind: 'COLLECTION_CONFIRMED',
-                paymentId: payment.paymentId,
-                sourceOccurrenceId: occurrence,
-                sourceRevision: 2,
-              }),
-            ),
-          ),
-        ).toBe('ACCEPTED_OBSERVATION/TRANSITION');
-        expect(yield* operationOutcome(evidence, payment.paymentId, collect.operationId)).toBe('EFFECT_CONFIRMED');
-        const close = yield* reasonOf(
-          evidence.decide({
-            caseId,
-            decision: { _tag: 'CLOSE_CASE', evidenceRef: 'gopay-occurrence-revision-2' },
-            reason: 'Same economic effect is already accounted for',
-          }),
-        );
-        // Invariant 4: an OPEN case must be closable through some governed sequence.
-        expect(close).toBe('OK');
-      }),
-    ),
-);
-
 // ---- Refund route (#1150/#1152) harness ----
-const nativeRoutes = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeRoutesDatabase = Effect.gen(function* caseExitsNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -404,6 +313,7 @@ const posOperator = {
   sourceKind: 'LOCAL_POS_OPERATOR',
   sourceSystem: 'store-pos',
 } as const satisfies PaymentSourceBinding;
+
 const pickupBinding: PaymentExecutionBinding = {
   _tag: 'PICKUP_CAPABILITY',
   capabilityEvidenceRef: 'pickup-capability-evidence-1',
@@ -518,81 +428,7 @@ const requestPickupRefund = (evidence: EvidenceScenario, paymentId: string, coll
     });
   });
 
-// Finding 1 (acceptance path): REFUND requested through the bank route; a POS statement from a later-configured POS refund route
-// must not confirm it, because the REFUND keeps the executor it was requested through.
-// Finding 3 (attach path): a POS refund held without its operation (capability proven, no REFUND named) is attached to a REFUND
-// that was requested through the bank route. The attachment must be refused as a foreign executor.
-it.live(
-  '#1150/#1152 a POS refund held without its operation cannot be attached to a REFUND requested through the bank route',
-  () =>
-    nativeRoutes(
-      Effect.gen(function* posHeldAttachToBankRoute() {
-        const evidence = yield* routeScenario();
-        const { collect, payment } = yield* confirmedPickupCollect(evidence);
-        const bank = yield* configureBankRefundRoute(evidence);
-        const refund = yield* requestPickupRefund(
-          evidence,
-          payment.paymentId,
-          collect.operationId,
-          bank.sourceAuthorityId,
-        );
-        yield* configurePos(evidence, 'REFUND_EXECUTION');
-        const held = yield* recordLocal(
-          evidence,
-          posStatement(payment.paymentId, {
-            evidenceRef: 'pos-refund-unnamed-1',
-            factFamily: 'REFUND_EXECUTION',
-            factKind: 'REFUND_CONFIRMED',
-            sourceOccurrenceId: 'pos-refund-unnamed-1',
-          }),
-        );
-        expect(held.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-        const refusal = yield* failureCodeOf(
-          evidence.decide({
-            caseId: held.reconciliationCaseId ?? '',
-            decision: { _tag: 'ATTACH_EVIDENCE', observationId: held.observationId, operationId: refund.operationId },
-            reason: 'Operator attaches the POS refund to the bank-routed REFUND',
-          }),
-        );
-        expect(refusal).toBe('payment_reconciliation_evidence_not_qualified');
-        expect(yield* outcomeOf(evidence, payment.paymentId, refund.operationId)).toBe('PENDING');
-      }),
-    ),
-);
-
-// A POS return that never proved the selected pickup capability is no counted prior return: its case stays open.
-it.live('#1152 a POS return stated without the selected pickup capability never counts as a prior return', () =>
-  nativeRoutes(
-    Effect.gen(function* uncorrelatedPosReturn() {
-      const evidence = yield* routeScenario();
-      const { collect, payment } = yield* confirmedPickupCollect(evidence);
-      yield* configurePos(evidence, 'REFUND_EXECUTION');
-      const { pickupCapabilityRef: _unproven, ...withoutCapability } = posStatement(payment.paymentId, {
-        amount: routeCzk(40_000),
-        evidenceRef: 'pos-return-unproven-1',
-        factFamily: 'REFUND_EXECUTION',
-        factKind: 'REFUND_CONFIRMED',
-        operationId: collect.operationId,
-        sourceOccurrenceId: 'pos-return-unproven-1',
-      });
-      const held = yield* recordLocal(evidence, withoutCapability);
-      expect(held.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      expect(
-        yield* failureCodeOf(
-          evidence.decide({
-            caseId: held.reconciliationCaseId ?? '',
-            decision: { _tag: 'CLOSE_CASE', evidenceRef: 'pos-return-unproven-1' },
-            reason: 'Close the POS return as an already counted prior return',
-          }),
-        ),
-      ).toBe('payment_reconciliation_obligation_unresolved');
-    }),
-  ),
-);
-
 // ---- Economic effect ledger (#1151) harness ----
-const nativeLedger = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeLedgerRuntime = Effect.gen(function* acquireLedgerNativeRuntime() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -692,49 +528,204 @@ const unassignedReceiptOf = (sourceOccurrenceId: string): AcceptEncoded => ({
   sourceRevision: 0,
 });
 
-// Scenario 4: an unassigned receipt of the key is recorded first; the key then confirms the first Payment.
-it.live('#1151 e6 ledger: an unassigned receipt carrying a key already counted for a Payment can be closed', () =>
-  nativeLedger(
-    Effect.gen(function* unassignedBeforeAttribution() {
-      const { first, refundCase } = yield* twoBankTransferPayments();
-      const unassigned = yield* acceptObservation(refundCase, unassignedReceiptOf('bank-statement-line-17-unassigned'));
-      expect(unassigned.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      expect(unassigned.paymentId).toBeUndefined();
-      const confirmed = yield* acceptObservation(refundCase, receiptOf(first, 'erp-receipt-voucher-17'));
-      expect(confirmed.outcomeChange?.to).toBe('EFFECT_CONFIRMED');
-      // The same bank transaction is already counted once for the first Payment: the orphan report is accounted for.
-      const closed = yield* decideReconciliation(refundCase, {
-        caseId: unassigned.reconciliationCaseId ?? '',
-        decision: { _tag: 'CLOSE_CASE', evidenceRef: 'erp-receipt-voucher-17' },
-        reason: 'The transaction is already counted for the first Payment',
-      });
-      expect(closed.caseStatus).toBe('CLOSED');
-    }),
-  ),
-);
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1151 a repeated full correction of an already disproven attached statement cannot leave a stuck case',
+    () =>
+      Effect.gen(function* repeatedDisproofStuck() {
+        const evidence = yield* scenario();
+        const { payment, statement } = yield* attachedCollection(evidence);
+        expect(yield* closeOutcome(evidence, statement.reconciliationCaseId ?? '', 'attached-callback')).toBe('CLOSED');
+        const first = yield* correct(evidence, payment.paymentId, statement.observationId);
+        expect(first).toMatchObject({ interpretation: 'CORRECTION' });
+        // The source re-sends the same disproof under a new key: no new money, only lineage.
+        const repeated = yield* correct(evidence, payment.paymentId, statement.observationId, {
+          economicEffectKey: 'gopay:payment:1:correction:resent',
+        });
+        expect(repeated).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED' });
+        expect(yield* closeOutcome(evidence, repeated.reconciliationCaseId ?? '', 'resent-disproof')).toBe('CLOSED');
+      }),
+  );
 
-// Scenario 5: the key confirms the first Payment; a later unassigned report of the same transaction is closed.
-it.live('#1151 e6 ledger: an unassigned duplicate report of a key already counted for a Payment can be closed', () =>
-  nativeLedger(
-    Effect.gen(function* unassignedAfterAttribution() {
-      const { first, refundCase } = yield* twoBankTransferPayments();
-      const confirmed = yield* acceptObservation(refundCase, receiptOf(first, 'bank-statement-line-17'));
-      expect(confirmed.outcomeChange?.to).toBe('EFFECT_CONFIRMED');
-      const unassigned = yield* acceptObservation(refundCase, unassignedReceiptOf('erp-orphan-copy-17'));
-      expect(unassigned.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      const closed = yield* decideReconciliation(refundCase, {
-        caseId: unassigned.reconciliationCaseId ?? '',
-        decision: { _tag: 'CLOSE_CASE', evidenceRef: 'erp-orphan-copy-17' },
-        reason: 'The same transaction is already counted once for the first Payment',
-      });
-      expect(closed.caseStatus).toBe('CLOSED');
-    }),
-  ),
-);
+  suite.effect(
+    '#1151 E7 lower held revision of an effect a higher revision already established is resolvable by governance',
+    () =>
+      Effect.gen(function* orphanLowerRevision() {
+        const evidence = yield* scenario();
+        const payment = yield* evidence.createPayment();
+        const collect = yield* evidence.startOperation({
+          amountMinor: 100_000,
+          operationKey: 'collect-1',
+          paymentId: payment.paymentId,
+        });
+        yield* configureGopay(evidence);
+        const occurrence = `gopay-orphan-rev-${randomUUID()}`;
+        // Revision 1 arrives without a Payment correlation: held, unassigned.
+        const held = yield* evidence.accept(
+          gopay({
+            amount: czk(100_000),
+            economicEffectKey: 'gopay:payment:1',
+            factKind: 'COLLECTION_CONFIRMED',
+            sourceOccurrenceId: occurrence,
+            sourceRevision: 1,
+          }),
+        );
+        expect(held).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED' });
+        const caseId = held.reconciliationCaseId ?? '';
+        expect(
+          yield* reasonOf(
+            evidence.decide({
+              caseId,
+              decision: {
+                _tag: 'ATTACH_EVIDENCE',
+                observationId: held.observationId,
+                operationId: collect.operationId,
+              },
+              reason: 'Proposed correlation without an updated source statement',
+            }),
+          ),
+        ).toBe('payment_reconciliation_decision_not_applicable');
+        // Revision 2 of the same occurrence proves the same effect for the Payment.
+        expect(
+          yield* acceptedAs(
+            evidence.accept(
+              gopay({
+                amount: czk(100_000),
+                economicEffectKey: 'gopay:payment:1',
+                factKind: 'COLLECTION_CONFIRMED',
+                paymentId: payment.paymentId,
+                sourceOccurrenceId: occurrence,
+                sourceRevision: 2,
+              }),
+            ),
+          ),
+        ).toBe('ACCEPTED_OBSERVATION/TRANSITION');
+        expect(yield* operationOutcome(evidence, payment.paymentId, collect.operationId)).toBe('EFFECT_CONFIRMED');
+        const close = yield* reasonOf(
+          evidence.decide({
+            caseId,
+            decision: { _tag: 'CLOSE_CASE', evidenceRef: 'gopay-occurrence-revision-2' },
+            reason: 'Same economic effect is already accounted for',
+          }),
+        );
+        // Invariant 4: an OPEN case must be closable through some governed sequence.
+        expect(close).toBe('OK');
+      }),
+  );
 
-// Guard: the same key with different money is contradictory evidence, never an accounted copy.
-it.live('#1151 an unassigned report of a counted key that states different money cannot be closed', () =>
-  nativeLedger(
+  // Finding 1 (acceptance path): REFUND requested through the bank route; a POS statement from a later-configured POS refund route
+  // must not confirm it, because the REFUND keeps the executor it was requested through.
+  // Finding 3 (attach path): a POS refund held without its operation (capability proven, no REFUND named) is attached to a REFUND
+  // that was requested through the bank route. The attachment must be refused as a foreign executor.
+  suite.effect(
+    '#1150/#1152 a POS refund held without its operation cannot be attached to a REFUND requested through the bank route',
+    () =>
+      Effect.gen(function* posHeldAttachToBankRoute() {
+        const evidence = yield* routeScenario();
+        const { collect, payment } = yield* confirmedPickupCollect(evidence);
+        const bank = yield* configureBankRefundRoute(evidence);
+        const refund = yield* requestPickupRefund(
+          evidence,
+          payment.paymentId,
+          collect.operationId,
+          bank.sourceAuthorityId,
+        );
+        yield* configurePos(evidence, 'REFUND_EXECUTION');
+        const held = yield* recordLocal(
+          evidence,
+          posStatement(payment.paymentId, {
+            evidenceRef: 'pos-refund-unnamed-1',
+            factFamily: 'REFUND_EXECUTION',
+            factKind: 'REFUND_CONFIRMED',
+            sourceOccurrenceId: 'pos-refund-unnamed-1',
+          }),
+        );
+        expect(held.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        const refusal = yield* failureCodeOf(
+          evidence.decide({
+            caseId: held.reconciliationCaseId ?? '',
+            decision: { _tag: 'ATTACH_EVIDENCE', observationId: held.observationId, operationId: refund.operationId },
+            reason: 'Operator attaches the POS refund to the bank-routed REFUND',
+          }),
+        );
+        expect(refusal).toBe('payment_reconciliation_evidence_not_qualified');
+        expect(yield* outcomeOf(evidence, payment.paymentId, refund.operationId)).toBe('PENDING');
+      }),
+  );
+
+  // A POS return that never proved the selected pickup capability is no counted prior return: its case stays open.
+  suite.effect('#1152 a POS return stated without the selected pickup capability never counts as a prior return', () =>
+    Effect.gen(function* uncorrelatedPosReturn() {
+      const evidence = yield* routeScenario();
+      const { collect, payment } = yield* confirmedPickupCollect(evidence);
+      yield* configurePos(evidence, 'REFUND_EXECUTION');
+      const { pickupCapabilityRef: _unproven, ...withoutCapability } = posStatement(payment.paymentId, {
+        amount: routeCzk(40_000),
+        evidenceRef: 'pos-return-unproven-1',
+        factFamily: 'REFUND_EXECUTION',
+        factKind: 'REFUND_CONFIRMED',
+        operationId: collect.operationId,
+        sourceOccurrenceId: 'pos-return-unproven-1',
+      });
+      const held = yield* recordLocal(evidence, withoutCapability);
+      expect(held.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+      expect(
+        yield* failureCodeOf(
+          evidence.decide({
+            caseId: held.reconciliationCaseId ?? '',
+            decision: { _tag: 'CLOSE_CASE', evidenceRef: 'pos-return-unproven-1' },
+            reason: 'Close the POS return as an already counted prior return',
+          }),
+        ),
+      ).toBe('payment_reconciliation_obligation_unresolved');
+    }),
+  );
+
+  // Scenario 4: an unassigned receipt of the key is recorded first; the key then confirms the first Payment.
+  suite.effect(
+    '#1151 e6 ledger: an unassigned receipt carrying a key already counted for a Payment can be closed',
+    () =>
+      Effect.gen(function* unassignedBeforeAttribution() {
+        const { first, refundCase } = yield* twoBankTransferPayments();
+        const unassigned = yield* acceptObservation(
+          refundCase,
+          unassignedReceiptOf('bank-statement-line-17-unassigned'),
+        );
+        expect(unassigned.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        expect(unassigned.paymentId).toBeUndefined();
+        const confirmed = yield* acceptObservation(refundCase, receiptOf(first, 'erp-receipt-voucher-17'));
+        expect(confirmed.outcomeChange?.to).toBe('EFFECT_CONFIRMED');
+        // The same bank transaction is already counted once for the first Payment: the orphan report is accounted for.
+        const closed = yield* decideReconciliation(refundCase, {
+          caseId: unassigned.reconciliationCaseId ?? '',
+          decision: { _tag: 'CLOSE_CASE', evidenceRef: 'erp-receipt-voucher-17' },
+          reason: 'The transaction is already counted for the first Payment',
+        });
+        expect(closed.caseStatus).toBe('CLOSED');
+      }),
+  );
+
+  // Scenario 5: the key confirms the first Payment; a later unassigned report of the same transaction is closed.
+  suite.effect(
+    '#1151 e6 ledger: an unassigned duplicate report of a key already counted for a Payment can be closed',
+    () =>
+      Effect.gen(function* unassignedAfterAttribution() {
+        const { first, refundCase } = yield* twoBankTransferPayments();
+        const confirmed = yield* acceptObservation(refundCase, receiptOf(first, 'bank-statement-line-17'));
+        expect(confirmed.outcomeChange?.to).toBe('EFFECT_CONFIRMED');
+        const unassigned = yield* acceptObservation(refundCase, unassignedReceiptOf('erp-orphan-copy-17'));
+        expect(unassigned.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        const closed = yield* decideReconciliation(refundCase, {
+          caseId: unassigned.reconciliationCaseId ?? '',
+          decision: { _tag: 'CLOSE_CASE', evidenceRef: 'erp-orphan-copy-17' },
+          reason: 'The same transaction is already counted once for the first Payment',
+        });
+        expect(closed.caseStatus).toBe('CLOSED');
+      }),
+  );
+
+  // Guard: the same key with different money is contradictory evidence, never an accounted copy.
+  suite.effect('#1151 an unassigned report of a counted key that states different money cannot be closed', () =>
     Effect.gen(function* unassignedCopyWithOtherMoney() {
       const { first, refundCase } = yield* twoBankTransferPayments();
       const confirmed = yield* acceptObservation(refundCase, receiptOf(first, 'bank-statement-line-17'));
@@ -754,12 +745,10 @@ it.live('#1151 an unassigned report of a counted key that states different money
         ),
       ).toBe('payment_reconciliation_obligation_unresolved');
     }),
-  ),
-);
+  );
 
-// Guard: a held copy of an effect counted only for ANOTHER Payment is not accounted for and cannot be closed.
-it.live('#1151 e6 ledger: a held copy of an effect counted only for another Payment cannot be closed', () =>
-  nativeLedger(
+  // Guard: a held copy of an effect counted only for ANOTHER Payment is not accounted for and cannot be closed.
+  suite.effect('#1151 e6 ledger: a held copy of an effect counted only for another Payment cannot be closed', () =>
     Effect.gen(function* heldCopyOfOtherPaymentsEffect() {
       const { first, refundCase, second } = yield* twoBankTransferPayments();
       const confirmed = yield* acceptObservation(refundCase, receiptOf(first, 'bank-statement-line-17'));
@@ -786,5 +775,5 @@ it.live('#1151 e6 ledger: a held copy of an effect counted only for another Paym
       );
       expect(refusal).toBe('payment_reconciliation_obligation_unresolved');
     }),
-  ),
-);
+  );
+});

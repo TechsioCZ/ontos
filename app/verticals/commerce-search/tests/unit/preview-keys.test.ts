@@ -1,4 +1,4 @@
-import { ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
+import { Context, ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
 import { Base64Url } from 'effect/encoding';
 import { describe, expect, it } from 'effect-rstest';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
@@ -9,14 +9,16 @@ import { previewCapabilitiesLayer, previewKeysLayer } from '../../api/preview-ke
 const active = { id: 'current', key: Base64Url.encode(new Uint8Array(32).fill(1)) };
 const previous = { id: 'previous', key: Base64Url.encode(new Uint8Array(32).fill(2)) };
 const configured = (value?: string) =>
-  ConfigProvider.layer(ConfigProvider.fromEnvRecord({ COMMERCE_SEARCH_PREVIEW_KEYS: value }));
+  Effect.provideService(
+    ConfigProvider.ConfigProvider,
+    ConfigProvider.fromEnvRecord({ COMMERCE_SEARCH_PREVIEW_KEYS: value }),
+  );
 
 const previewState = (value?: string) =>
-  CommerceSearchCapabilities.pipe(
-    Effect.flatMap(({ read }) => read),
+  Layer.build(previewCapabilitiesLayer.pipe(Layer.provide(CommerceSearchCapabilitiesLive))).pipe(
+    Effect.flatMap((registry) => Context.get(registry, CommerceSearchCapabilities).read),
     Effect.map((states) => states['preview.guest-test-scope'].kind),
-    Effect.provide(previewCapabilitiesLayer.pipe(Layer.provide(CommerceSearchCapabilitiesLive))),
-    Effect.provide(configured(value)),
+    configured(value),
   );
 
 describe('protected preview keys', () => {
@@ -24,7 +26,7 @@ describe('protected preview keys', () => {
     Effect.gen(function* custody() {
       expect(yield* previewState(JSON.stringify([active, previous]))).toBe('installed');
       const handles = yield* Effect.gen(function* handles() {
-        const { open } = yield* PreviewKeys;
+        const { open } = Context.get(yield* Layer.build(previewKeysLayer), PreviewKeys);
         const ring = yield* Effect.scoped(open);
         expect(yield* Effect.scoped(open)).toBe(ring);
         expect(ring.activeKeyId).toBe(active.id);
@@ -36,11 +38,7 @@ describe('protected preview keys', () => {
           expect(key.usages).toEqual(['encrypt', 'decrypt']);
         }
         return [...ring.keys.values()];
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(previewKeysLayer),
-        Effect.provide(configured(JSON.stringify([active, previous]))),
-      );
+      }).pipe(Effect.scoped, configured(JSON.stringify([active, previous])));
       for (const handle of handles) {
         expect(Result.isFailure(Result.try(() => Redacted.value(handle)))).toBe(true);
       }
@@ -62,11 +60,11 @@ describe('protected preview keys', () => {
       (value) =>
         Effect.gen(function* invalidConfig() {
           expect(yield* previewState(value)).toBe('not_installed');
-          const error = yield* PreviewKeys.pipe(
-            Effect.flatMap(({ open }) => open),
+          const error = yield* Layer.build(previewKeysLayer).pipe(
+            Effect.flatMap((services) => Context.get(services, PreviewKeys).open),
             Effect.scoped,
-            Effect.provide(previewKeysLayer),
-            Effect.provide(configured(value)),
+
+            configured(value),
             Effect.flip,
           );
           expect(Schema.is(QueryUnavailable)(error)).toBe(true);

@@ -134,9 +134,9 @@ class AcceptanceCoreDatabase extends Context.Service<
 
 const acceptanceDatabase = Effect.fnUntraced(function* acceptanceDatabase(connectionString: string) {
   const client = yield* acquireFixturePgClient(connectionString, 3);
-  const executor = yield* AcceptanceCoreDatabase.pipe(
-    Effect.provide(layerTestDatabaseFromClient(AcceptanceCoreDatabase, client, coreRelations)),
-    Effect.orDie,
+  const executor = Context.get(
+    yield* Layer.build(layerTestDatabaseFromClient(AcceptanceCoreDatabase, client, coreRelations)).pipe(Effect.orDie),
+    AcceptanceCoreDatabase,
   );
   return { executor };
 });
@@ -149,7 +149,7 @@ export interface EnrollmentAcceptanceIdentityFixture {
   /** Owner-role handle, used only to seed and to inspect durable rows. */
   readonly admin: CoreDatabaseHandle;
   readonly commitResolution: CommerceEnrollmentCommitResolutionServicePort;
-  readonly identityServicesLive: Layer.Layer<AuthenticationNamespaceRegistry | ContextAccess>;
+  readonly identityServices: Context.Context<AuthenticationNamespaceRegistry | ContextAccess>;
   readonly registry: AuthenticationNamespaceRegistryService;
   readonly runtime: (typeof ActionRuntime)['Service'];
   /** Runtime-role handle that owner repositories run through, as in production. */
@@ -349,16 +349,16 @@ export const makeEnrollmentAcceptanceIdentityFixture = Effect.fnUntraced(
     const context = yield* Layer.buildWithScope(fixtureLive, fixtureScope);
     return {
       actor: trustResolvedSystemPrincipalContext(
-        Schema.decodeSync(TrustedPrincipalContextSchema)({
+        yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
           authContextRef: `job:enrollment-identity-acceptance:run:${tenantId}`,
           authMethod: 'system',
           principalId: actorPrincipalId,
           tenantId,
-        }),
+        }).pipe(Effect.orDie),
       ),
       admin,
       commitResolution: Context.get(context, CommerceEnrollmentCommitResolutionService),
-      identityServicesLive,
+      identityServices: context.pipe(Context.pick(AuthenticationNamespaceRegistry, ContextAccess)),
       registry: Context.get(context, AuthenticationNamespaceRegistry),
       runtime: Context.get(context, ActionRuntime),
       runtimeDatabase,
@@ -390,7 +390,7 @@ export const runReservation = (
       registration: reservePrincipalBindingAction,
       transport: transportFor(subject, idempotencyKey),
     })
-    .pipe(Effect.provide(fixture.identityServicesLive));
+    .pipe(Effect.provideContext(fixture.identityServices));
 
 /** The governed Core activation of a pending reservation, likewise a real committed invocation. */
 export const runActivation = (
@@ -407,7 +407,7 @@ export const runActivation = (
       registration: activatePrincipalBindingAction,
       transport: transportFor(subject, idempotencyKey),
     })
-    .pipe(Effect.provide(fixture.identityServicesLive));
+    .pipe(Effect.provideContext(fixture.identityServices));
 
 /** The invocation id the runtime minted for an idempotency key, as Core recorded it. */
 export const committedInvocationId = (fixture: EnrollmentAcceptanceIdentityFixture, idempotencyKey: string) =>
@@ -545,7 +545,7 @@ export const admitSession = (
       legalEntityScope: 'forbidden',
       principal,
     })
-    .pipe(Effect.provide(fixture.identityServicesLive));
+    .pipe(Effect.provideContext(fixture.identityServices));
 
 export const identityReadFor = (subject: CommercePortalAccountSubject) => ({
   accountSubject: subject,

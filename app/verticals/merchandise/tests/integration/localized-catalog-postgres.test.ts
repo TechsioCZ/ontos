@@ -172,7 +172,7 @@ it.live('lists and opens a category by its slug in any language', () =>
 it.live('a new category loads every category answering to its slug in any language before it is created', () =>
   withMerchandise(localizedState, (fixture) =>
     Effect.gen(function* categoryCollision() {
-      const command = Schema.decodeUnknownSync(ApplyCreateCategoryCommandSchema)({
+      const command = yield* Schema.decodeUnknownEffect(ApplyCreateCategoryCommandSchema)({
         _tag: 'CreateCategory',
         id: 'n',
         localized: { en: { name: 'Screws' } },
@@ -208,7 +208,7 @@ it.live('a former slug still finds its product or category, so its old URL moves
       });
       expect(tree.find(({ id }) => id === 'r')?.longDescription).toBe('Dlouhý popis kořene');
       // A write naming a slug another record once had loads that record too, so the slug is not given away.
-      const command = Schema.decodeUnknownSync(ApplyCreateCategoryCommandSchema)({
+      const command = yield* Schema.decodeUnknownEffect(ApplyCreateCategoryCommandSchema)({
         _tag: 'CreateCategory',
         id: 'n',
         localized: { en: { name: 'Bolts' } },

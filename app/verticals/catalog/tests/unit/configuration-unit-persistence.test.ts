@@ -69,12 +69,12 @@ describe('Configuration Unit revision chain', () => {
     Effect.gen(function* rejectsOverlap() {
       // @ts-expect-error Mock covers the scoped Drizzle select/insert chains used here.
       const persistence = configurationUnitPersistenceForScope(fixture(), scope);
-      const bounded = Schema.decodeUnknownSync(CreateConfigurationUnitPayloadSchema)({
+      const bounded = yield* Schema.decodeUnknownEffect(CreateConfigurationUnitPayloadSchema)({
         ...createPayload,
         effectiveTo: '2026-12-01T00:00:00.000Z',
       });
       expect((yield* persistence.create({ ...evidence, payload: bounded })).status).toBe('CREATED');
-      const overlapping = Schema.decodeUnknownSync(ReviseConfigurationUnitPayloadSchema)({
+      const overlapping = yield* Schema.decodeUnknownEffect(ReviseConfigurationUnitPayloadSchema)({
         dimension: 'length',
         effectiveFrom: '2026-11-01T00:00:00.000Z',
         evidenceRefs: ['owner:engineering:2'],
@@ -99,7 +99,7 @@ describe('Configuration Unit revision chain', () => {
       const persistence = configurationUnitPersistenceForScope(transaction, scope);
       expect((yield* persistence.create({ ...evidence, payload: createPayload })).status).toBe('CREATED');
       expect((yield* persistence.readCurrent(unitId, new Date('2026-09-10T00:00:00Z'))).status).toBe('CONFIRMED');
-      const revise = Schema.decodeUnknownSync(ReviseConfigurationUnitPayloadSchema)({
+      const revise = yield* Schema.decodeUnknownEffect(ReviseConfigurationUnitPayloadSchema)({
         dimension: 'length',
         effectiveFrom: '2026-10-01T00:00:00.000Z',
         evidenceRefs: ['owner:engineering:2'],
@@ -121,7 +121,7 @@ describe('Configuration Unit revision chain', () => {
       if (future.status === 'CONFIRMED') {
         expect(future.revision.revision).toBe(2);
       }
-      const retire = Schema.decodeUnknownSync(RetireConfigurationUnitPayloadSchema)({
+      const retire = yield* Schema.decodeUnknownEffect(RetireConfigurationUnitPayloadSchema)({
         effectiveFrom: '2026-11-01T00:00:00.000Z',
         evidenceRefs: ['owner:engineering:3'],
         expectedRevision: 2,

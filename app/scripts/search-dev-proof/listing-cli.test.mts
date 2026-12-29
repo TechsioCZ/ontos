@@ -1,6 +1,6 @@
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { NodeServices } from '@effect/platform-node';
-import { ByteSize, Clock, ConfigProvider, Console, Effect, FileSystem, Option, Result } from 'effect';
+import { Layer, ByteSize, Clock, ConfigProvider, Console, Effect, FileSystem, Option, Result } from 'effect';
 import { Command } from 'effect/cli';
 import { FetchHttpClient } from 'effect/http';
 import { TestConsole } from 'effect/testing';
@@ -10,7 +10,7 @@ import { base64url } from 'jose';
 import { makeStorefrontProblem } from '../../packages/commerce-storefront-api-contracts/src/problems.ts';
 import { cliOptions, proofHttp, reportFailure, tenantId } from './guest-proof.mts';
 import { listingCommand } from './listing-cli.mts';
-import { ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 // Synthetic inputs to the shared DEV loader. No staff session, gateway or action route is available.
 const shellOrigin = 'https://ontos.web-revolution.cz';
@@ -204,12 +204,11 @@ const run = Effect.fnUntraced(function* run(flags: readonly string[], failCheck 
     Effect.tapError(reportFailure),
     Effect.result,
     Effect.provideService(FileSystem.FileSystem, fs),
-    Effect.provide(proofHttp),
     Effect.provideService(FetchHttpClient.Fetch, fetch),
-    Effect.provide(ProofRecorderLive),
+    Effect.provideServiceEffect(ProofRecorder, proofRecorder),
     Effect.provideService(Console.Console, output),
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ HOME: '/offline' }))),
-    Effect.provide(NodeServices.layer),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({ HOME: '/offline' })),
+    Effect.provideContext(yield* Layer.build(Layer.merge(NodeServices.layer, proofHttp))),
   );
   const printed = JSON.stringify([yield* output.logLines, yield* output.errorLines]);
   for (const value of [query, fullCursor, listCursor, hidden, guest, clientId, productId]) {

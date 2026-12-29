@@ -5,7 +5,7 @@ import {
   createActionCollector,
   makeActionTestHarness,
 } from '@app/core-runtime/testing/actions';
-import { Context, Effect, Option, Schema } from 'effect';
+import { Layer, Context, Effect, Option, Schema } from 'effect';
 
 import { RelayMessageHandoffPayloadSchema } from '../../shared/message-handoff-relay.ts';
 import {
@@ -61,7 +61,9 @@ export const relayPreparedHandoff = Effect.fn('HandoffRelayTest.relay')(function
     services,
   };
   // the relay reads the catalog only for an intent that was already evaluated, which this helper never relays
-  yield* handleRelayMessageHandoff(payload, context).pipe(Effect.provide(productionCatalogLayer));
+  yield* handleRelayMessageHandoff(payload, context).pipe(
+    Effect.provideContext(yield* Layer.build(productionCatalogLayer)),
+  );
   const [queued] = collector.snapshot().outboxMessages;
   const { message } = yield* Effect.fromOption(Option.fromNullishOr(queued));
   return { payloadJson: message.payloadJson, topic: message.topic };
@@ -70,11 +72,13 @@ export const relayPreparedHandoff = Effect.fn('HandoffRelayTest.relay')(function
 /** What the REAL relay read says of an intent, over the world's native store and its own approved types. */
 export const relayAnswerOf = (world: World, payload: RelayMessageHandoffPayload) =>
   world.database
-    .inTenant(world.tenantId, (transaction) =>
-      relayMessageHandoffService(transaction).pipe(
-        Effect.flatMap(({ relay }) => relay.read(payload)),
-        Effect.provide(world.portsFor(world.types)),
-      ),
+    .inTenant(
+      world.tenantId,
+      Effect.fnUntraced(function* readRelay(transaction: ScopedTransactionExecutor) {
+        const ports = yield* Layer.build(world.portsFor(world.types));
+        const { relay } = yield* relayMessageHandoffService(transaction).pipe(Effect.provideContext(ports));
+        return yield* relay.read(payload).pipe(Effect.provideContext(ports));
+      }),
     )
     .pipe(Effect.orDie);
 
@@ -117,22 +121,26 @@ export const relayActionOf = Effect.fn('HandoffRelayTest.relayAction')(function*
     sequence += 1;
     const key = `relay-call-${String(sequence)}`;
     return world.database
-      .inTenant(world.tenantId, (scoped) =>
-        harness.runtime
-          .runAction({
-            payload: encode(payload),
-            principal: relayOf(world.tenantId, principalId),
-            registration: relayMessageHandoffAction,
-            transport: { correlationId: key, idempotencyKey: key },
-          })
-          .pipe(
-            Effect.match({
-              onFailure: ({ code }) => code,
-              onSuccess: ({ outcome }) => outcome,
-            }),
-            Effect.provide(world.portsFor(world.types)),
-            Effect.provideService(transaction, Option.some(scoped)),
-          ),
+      .inTenant(
+        world.tenantId,
+        Effect.fnUntraced(function* runAction(scoped: ScopedTransactionExecutor) {
+          const ports = yield* Layer.build(world.portsFor(world.types));
+          return yield* harness.runtime
+            .runAction({
+              payload: encode(payload),
+              principal: relayOf(world.tenantId, principalId),
+              registration: relayMessageHandoffAction,
+              transport: { correlationId: key, idempotencyKey: key },
+            })
+            .pipe(
+              Effect.match({
+                onFailure: ({ code }) => code,
+                onSuccess: ({ outcome }) => outcome,
+              }),
+              Effect.provideContext(ports),
+              Effect.provideService(transaction, Option.some(scoped)),
+            );
+        }),
       )
       .pipe(Effect.orDie);
   };

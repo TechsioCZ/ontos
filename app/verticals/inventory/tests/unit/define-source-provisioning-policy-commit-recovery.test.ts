@@ -186,9 +186,15 @@ const checkCommitRecovery = () =>
       status: 403,
     });
     expect(calls).toEqual([open, committed, unknown, absent]);
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  });
 
 // Recovery reached 3.62 s in the parallel artifact shard. Keep Inventory’s 4x margin.
-it.live('recovers only the operator’s exact policy invocation without executing an Action', checkCommitRecovery, {
-  timeout: 14_480,
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'recovers only the operator’s exact policy invocation without executing an Action',
+    checkCommitRecovery,
+    {
+      timeout: 14_480,
+    },
+  );
 });

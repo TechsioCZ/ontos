@@ -1,6 +1,5 @@
-// @effect-diagnostics strictEffectProvide:off -- Test-owned scripted issuer client; expires: 2026-12-31.
 import { PgClient } from '@effect/sql-pg';
-import { Cause, Effect, Exit, Layer, Option, Predicate, Redacted, Schema } from 'effect';
+import { Cause, Context, Effect, Exit, Layer, Option, Predicate, Redacted, Schema } from 'effect';
 import type { Effect as EffectType } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Reactivity } from 'effect/reactivity';
@@ -40,20 +39,26 @@ const registerWith = (
     Effect.succeed([]),
 ) =>
   Effect.gen(function* registerWithScriptedIssuer() {
-    const client = yield* PgClient.PgClient;
+    const services = yield* Effect.succeed(testSqlConnection(execute)).pipe(
+      scriptedPgClientLayer,
+      Layer.provide(Reactivity.layer),
+      Layer.build,
+    );
+    const client = Context.get(services, PgClient.PgClient);
     const result = yield* Effect.exit(
       makeGatewayScopeGrantRegistrar(client, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).register(input),
     );
     return { result };
-  }).pipe(
-    Effect.provide(
-      scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(Layer.provideMerge(Reactivity.layer)),
-    ),
-  );
+  });
 
 it.effect('scripted PostgreSQL clients retain native SQL identity and single-session pool statistics', () =>
   Effect.gen(function* scriptedClientNativeContract() {
-    const client = yield* PgClient.PgClient;
+    const services = yield* Effect.succeed(testSqlConnection(() => Effect.succeed([]))).pipe(
+      scriptedPgClientLayer,
+      Layer.provide(Reactivity.layer),
+      Layer.build,
+    );
+    const client = Context.get(services, PgClient.PgClient);
     const sqlClient = SqlClient.SqlClient.of(client);
     expect(yield* sqlClient.unsafe('select 1')).toEqual([]);
     expect(client.poolStats).toBeDefined();
@@ -62,13 +67,7 @@ it.effect('scripted PostgreSQL clients retain native SQL identity and single-ses
     expect(Exit.isFailure(raw) && Cause.squash(raw.cause)).toBe(
       'Raw text results are unavailable on a scripted PostgreSQL client',
     );
-  }).pipe(
-    Effect.provide(
-      scriptedPgClientLayer(Effect.succeed(testSqlConnection(() => Effect.succeed([])))).pipe(
-        Layer.provideMerge(Reactivity.layer),
-      ),
-    ),
-  ),
+  }),
 );
 
 it.effect('audiences without a gateway-grant identity register nothing', () =>

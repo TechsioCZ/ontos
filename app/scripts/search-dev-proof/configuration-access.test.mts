@@ -1,4 +1,4 @@
-import { Effect, Option, Predicate, Redacted, Schema } from 'effect';
+import { Layer, Effect, Option, Predicate, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -12,7 +12,7 @@ import { runConfigurationAccess } from './configuration-access.mts';
 import type { StorefrontWriter } from './configuration-access.mts';
 import type { ConfigurationOwner } from './configuration.mts';
 import type { ProofAccountKey } from './config.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import type { StaffBrowser } from './staff.mts';
 
 /*
@@ -251,10 +251,13 @@ const exercise = (scenario: Scenario, norole: NoroleSession = REFUSED_NOROLE) =>
       ownerRevision: revision,
       sales: Option.some({ browser: session('sales', noHttp), writer }),
       storefrontAppId,
-    }).pipe(Effect.provideService(HttpClient.HttpClient, noHttp), Effect.provide(SecureRandom.layerWebCrypto));
+    }).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
+    );
     const checks = yield* (yield* ProofRecorder).checks;
     return { calls, steps: checks.map(({ step, verdict }) => [step, verdict]) };
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 const followSteps = (verdict: string) =>
   SPLIT_KEYS.map((key) => [`Full access follows the access release: ${key}`, verdict]);

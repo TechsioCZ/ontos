@@ -2,8 +2,8 @@ import { AvailabilityCurrentnessPolicy } from '../../shared/domain/availability-
 import { AvailabilityCurrentnessEvidence } from '../../shared/domain/availability-currentness-evidence-port.ts';
 import { AvailabilityOwnerValidityVerifier } from '../../shared/domain/availability-currentness-owner-port.ts';
 import type { AvailabilityOwnerVerificationRequest } from '../../shared/domain/availability-currentness-owner-port.ts';
-import { Effect, Layer } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Effect } from 'effect';
+import { expect, it } from 'effect-rstest';
 
 import { availabilityMaterialOwners } from '../../shared/domain/availability-currentness.ts';
 import type {
@@ -63,18 +63,13 @@ const run = (
   readCurrent: typeof AvailabilityCurrentnessEvidence.Service.readCurrent = () => Effect.succeed(read),
 ) =>
   availabilityCurrentnessService(input).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        availabilityCurrentnessOwnerLayer,
-        Layer.succeed(AvailabilityCurrentnessEvidence, { readCurrent }),
-        Layer.succeed(AvailabilityOwnerValidityVerifier, { verify }),
-      ),
-    ),
+    Effect.provideService(AvailabilityCurrentnessEvidence, { readCurrent }),
+    Effect.provideService(AvailabilityOwnerValidityVerifier, { verify }),
   );
 const valid = (input: AvailabilityOwnerVerificationRequest) => Effect.succeed(proof(input.evidence, input.useBoundary));
 
-describe('owner-defined Availability Currentness and revalidation', () => {
-  it.effect('actual owner currentness keeps unusable independent stock irrelevant to a proven usable shortage', () =>
+it.layer(availabilityCurrentnessOwnerLayer)('owner-defined Availability Currentness and revalidation', (suite) => {
+  suite.effect('actual owner currentness keeps unusable independent stock irrelevant to a proven usable shortage', () =>
     Effect.gen(function* qualifiedMaterialShortage() {
       const original = makeBroaderCurrentnessInput(['3', '10'], '5');
       const input: AvailabilityEvaluationInput = {
@@ -122,7 +117,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
     }),
   );
 
-  it.effect('integrates real policy and evaluator for 3 units supporting exact 2, but not 5', () =>
+  suite.effect('integrates real policy and evaluator for 3 units supporting exact 2, but not 5', () =>
     Effect.gen(function* quantity() {
       const positive = yield* run(request(), valid);
       expect(positive.currentDecision.decision.outcome).toBe('AVAILABLE');
@@ -134,21 +129,23 @@ describe('owner-defined Availability Currentness and revalidation', () => {
     }),
   );
 
-  it.effect('keeps original immutable Bundle evidence when owner proves retained validity during source outage', () =>
-    Effect.gen(function* retainedEvidence() {
-      const previous = (yield* run(request(), valid)).currentDecision;
-      const retained = yield* run(request(previous), valid, base, () =>
-        Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
-      );
-      expect(retained.currentDecision.decision.outcome).toBe('AVAILABLE');
-      expect(retained.bundleDisposition).toBe('UNCHANGED');
-      expect(retained.originalDecision).toEqual(previous);
-      expect(Object.isFrozen(retained.originalDecision?.decision.evidence)).toBe(true);
-      expect(previous.decision.useBoundary.kind).toBe('ORDER_COMMITMENT');
-    }),
+  suite.effect(
+    'keeps original immutable Bundle evidence when owner proves retained validity during source outage',
+    () =>
+      Effect.gen(function* retainedEvidence() {
+        const previous = (yield* run(request(), valid)).currentDecision;
+        const retained = yield* run(request(previous), valid, base, () =>
+          Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
+        );
+        expect(retained.currentDecision.decision.outcome).toBe('AVAILABLE');
+        expect(retained.bundleDisposition).toBe('UNCHANGED');
+        expect(retained.originalDecision).toEqual(previous);
+        expect(Object.isFrozen(retained.originalDecision?.decision.evidence)).toBe(true);
+        expect(previous.decision.useBoundary.kind).toBe('ORDER_COMMITMENT');
+      }),
   );
 
-  it.effect('keeps represented owner evidence unchanged when its array order changes', () =>
+  suite.effect('keeps represented owner evidence unchanged when its array order changes', () =>
     Effect.gen(function* ownerOrder() {
       const previous = (yield* run(request(), valid)).currentDecision;
       const result = yield* run(request(previous), (input) => {
@@ -164,7 +161,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
     }),
   );
 
-  it.effect('resolves the exact policy before each bounded owner verification attempt', () =>
+  suite.effect('resolves the exact policy before each bounded owner verification attempt', () =>
     Effect.gen(function* policyCoherence() {
       const stages: string[] = [];
       let attempts = 0;
@@ -175,24 +172,19 @@ describe('owner-defined Availability Currentness and revalidation', () => {
             return Effect.succeed({ ...base.policy, subject: input.subject, useBoundary: input.useBoundary });
           },
         }),
-        Effect.provide(
-          Layer.mergeAll(
-            availabilityCurrentnessOwnerLayer,
-            Layer.succeed(AvailabilityCurrentnessEvidence, { readCurrent: () => Effect.succeed(base) }),
-            Layer.succeed(AvailabilityOwnerValidityVerifier, {
-              verify: (input) => {
-                stages.push('verify');
-                attempts += 1;
-                expect(input.evidence.policy.useBoundary).toEqual(request().useBoundary);
-                return Effect.succeed(
-                  attempts === 1
-                    ? { _tag: 'UNPROVEN' as const, reason: 'POLICY_OWNER_CHANGED' }
-                    : proof(input.evidence, input.useBoundary, 'P2'),
-                );
-              },
-            }),
-          ),
-        ),
+        Effect.provideService(AvailabilityCurrentnessEvidence, { readCurrent: () => Effect.succeed(base) }),
+        Effect.provideService(AvailabilityOwnerValidityVerifier, {
+          verify: (input) => {
+            stages.push('verify');
+            attempts += 1;
+            expect(input.evidence.policy.useBoundary).toEqual(request().useBoundary);
+            return Effect.succeed(
+              attempts === 1
+                ? { _tag: 'UNPROVEN' as const, reason: 'POLICY_OWNER_CHANGED' }
+                : proof(input.evidence, input.useBoundary, 'P2'),
+            );
+          },
+        }),
       );
       expect(stages).toEqual(['policy', 'verify', 'policy', 'verify']);
       expect(result.currentDecision.currentness).toBe('OWNER_VERIFIED_CURRENT');
@@ -203,7 +195,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
     }),
   );
 
-  it.effect('never accepts expired owner validity or generic recent checkout as actual commitment authority', () =>
+  suite.effect('never accepts expired owner validity or generic recent checkout as actual commitment authority', () =>
     Effect.gen(function* expiry() {
       const expired = yield* run(request(), (input) => {
         const response = proof(input.evidence, input.useBoundary);
@@ -221,7 +213,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
     }),
   );
 
-  it.effect(
+  suite.effect(
     'requires replacement for changed represented evidence even when quantity and AVAILABLE are unchanged',
     () =>
       Effect.gen(function* replacement() {
@@ -243,7 +235,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
   );
 
   for (const change of materialPositionChanges) {
-    it.effect(`discards invalid R1 and evaluates actual coherent R2 after ${change}`, () =>
+    suite.effect(`discards invalid R1 and evaluates actual coherent R2 after ${change}`, () =>
       Effect.gen(function* changedSnapshot() {
         const previous = (yield* run(request(), valid)).currentDecision;
         const r2 = makeChangedCurrentnessInput(change);
@@ -290,7 +282,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
     );
   }
 
-  it.effect('boundedly retries an unproven mixed-revision snapshot then returns truthful uncertainty', () =>
+  suite.effect('boundedly retries an unproven mixed-revision snapshot then returns truthful uncertainty', () =>
     Effect.gen(function* races() {
       let attempts = 0;
       const result = yield* run(request(), () => {
@@ -303,7 +295,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
     }),
   );
 
-  it.effect('source outage without owner-verifiable validity is neither a positive nor a negative', () =>
+  suite.effect('source outage without owner-verifiable validity is neither a positive nor a negative', () =>
     Effect.gen(function* unavailable() {
       const result = yield* run(request(), () =>
         Effect.fail(new AvailabilityOwnerEvidenceUnavailable({ owner: 'INVENTORY' })),
@@ -313,7 +305,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
     }),
   );
 
-  it.effect('does not infer cross-context or completeness proof from successfully returned rows', () =>
+  suite.effect('does not infer cross-context or completeness proof from successfully returned rows', () =>
     Effect.gen(function* coverage() {
       const result = yield* run(request(), (input) => {
         const response = proof(input.evidence, input.useBoundary);
@@ -325,7 +317,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
       expect(result.currentDecision.decision.outcome).toBe('INDETERMINATE');
     }),
   );
-  it.effect('detaches and freezes historical evidence before caller mutation', () =>
+  suite.effect('detaches and freezes historical evidence before caller mutation', () =>
     Effect.gen(function* immutableHistory() {
       const mutable = makeCurrentnessInput(['3'], '2');
       const result = yield* run(request(), valid, mutable);
@@ -336,7 +328,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
     }),
   );
 
-  it.effect(
+  suite.effect(
     'revalidates original evidence at commitment without rewriting informational history or reacting to unrelated revision change',
     () =>
       Effect.gen(function* revisionOnly() {
@@ -354,7 +346,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
       }),
   );
 
-  it.effect('rejects duplicate owners and fresh proof lineage bound to a different exact snapshot', () =>
+  suite.effect('rejects duplicate owners and fresh proof lineage bound to a different exact snapshot', () =>
     Effect.gen(function* exactProofBinding() {
       const duplicate = yield* run(request(), (input) => {
         const completeProof = proof(input.evidence, input.useBoundary);
@@ -389,7 +381,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
     }),
   );
 
-  it.effect('requires all five material owner contracts, not only Inventory rows', () =>
+  suite.effect('requires all five material owner contracts, not only Inventory rows', () =>
     Effect.gen(function* incompleteContracts() {
       const result = yield* run(request(), (input) => {
         const completeProof = proof(input.evidence, input.useBoundary);
@@ -402,7 +394,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
     }),
   );
 
-  it.effect(
+  suite.effect(
     'can safely finish after whole-snapshot retry with owner-proven coherence across different revision tokens',
     () =>
       Effect.gen(function* coherentRetry() {
@@ -425,7 +417,7 @@ describe('owner-defined Availability Currentness and revalidation', () => {
         expect(result.currentDecision.decision.outcome).toBe('AVAILABLE');
       }),
   );
-  it.effect(
+  suite.effect(
     'preserves external assertion, committed obligation, source coverage and unresolved effects while using independently proven support',
     () =>
       Effect.gen(function* richEvidence() {

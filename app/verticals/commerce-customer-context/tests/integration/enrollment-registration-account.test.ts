@@ -112,623 +112,621 @@ const issuedFixtureExpiry = Effect.fn('EnrollmentAccountFixture.issuedExpiry')(f
 const randomId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 /** All fixture data are rolled back, including when an assertion fails. */
-it.live('persists immutable credential-free registration and admits only exact live scoped account bindings', () =>
-  Effect.scoped(
-    Effect.gen(function* registrationAccountAcceptance() {
-      yield* installEnrollmentTestAuthority(ENROLLMENT_TEST_COMPOSITION_REVISION);
-      const connections = yield* loadDatabaseConnectionPair();
-      const client = yield* makeTestPgClient(connections.admin.connectionString);
-      const admin = yield* makeTestDatabaseFromClient(client, commerceCustomerContextRelations);
-      const tenantId = yield* randomId;
-      const legalEntityId = yield* randomId;
-      const originatorId = yield* randomId;
-      const partyId = yield* randomId;
-      const bindingId = yield* randomId;
-      const authBindingId = yield* randomId;
-      const profileId = yield* randomId;
-      const principalId = yield* randomId;
-      const subject = `provider-registration-${yield* randomId}`;
-      const registration = JSON.stringify({
-        displayName: 'Real Customer',
-        email: 'real@example.test',
-        phone: '+420777123456',
-      });
-      const rollback = new Error('registration acceptance rollback');
-      yield* admin
-        .transaction((transaction) => {
-          const execute = (statement: Parameters<typeof transaction.execute>[0]) =>
-            transaction.execute(statement, 'objects');
-          return Effect.gen(function* registrationTransaction() {
-            // Exercise the installed routines and grants, without replacing them with older migration bodies.
-            yield* execute(sql`set local role ontos_runtime`);
-            yield* execute(
-              sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', '', true)`,
-            );
-            const created = yield* execute(sql`
+const registrationAccountAcceptanceScenario = Effect.gen(function* registrationAccountAcceptance() {
+  yield* installEnrollmentTestAuthority(ENROLLMENT_TEST_COMPOSITION_REVISION);
+  const connections = yield* loadDatabaseConnectionPair();
+  const client = yield* makeTestPgClient(connections.admin.connectionString);
+  const admin = yield* makeTestDatabaseFromClient(client, commerceCustomerContextRelations);
+  const tenantId = yield* randomId;
+  const legalEntityId = yield* randomId;
+  const originatorId = yield* randomId;
+  const partyId = yield* randomId;
+  const bindingId = yield* randomId;
+  const authBindingId = yield* randomId;
+  const profileId = yield* randomId;
+  const principalId = yield* randomId;
+  const subject = `provider-registration-${yield* randomId}`;
+  const registration = JSON.stringify({
+    displayName: 'Real Customer',
+    email: 'real@example.test',
+    phone: '+420777123456',
+  });
+  const rollback = new Error('registration acceptance rollback');
+  yield* admin
+    .transaction((transaction) => {
+      const execute = (statement: Parameters<typeof transaction.execute>[0]) =>
+        transaction.execute(statement, 'objects');
+      return Effect.gen(function* registrationTransaction() {
+        // Exercise the installed routines and grants, without replacing them with older migration bodies.
+        yield* execute(sql`set local role ontos_runtime`);
+        yield* execute(
+          sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', '', true)`,
+        );
+        const created = yield* execute(sql`
               select portal_enrollment_attempt_id from commerce_customer_context.create_portal_enrollment_attempt(
                 ${tenantId}::uuid, ${originatorId}::uuid, ${principalId}::uuid, 'RETAIL_SELF_ENROLLMENT'::text,
                 ${originatorId}::text, ${'a'.repeat(64)}::text, null::uuid, ${legalEntityId}::uuid, null::text,
                 ${ENROLLMENT_TEST_COMPOSITION_REVISION}::text)`);
-            const [{ portal_enrollment_attempt_id: attemptId }] = Schema.decodeUnknownSync(
-              Schema.NonEmptyArray(
-                Schema.Struct({ portal_enrollment_attempt_id: Schema.String.check(Schema.isUUID()) }),
-              ),
-            )(created);
-            const write = (
-              body: string,
-              seller = legalEntityId,
-              actor = principalId,
-              originator = originatorId,
-              tenant = tenantId,
-            ) =>
-              execute(
-                sql`select * from commerce_customer_context.write_retail_enrollment_registration(
+        const [{ portal_enrollment_attempt_id: attemptId }] = yield* Schema.decodeUnknownEffect(
+          Schema.NonEmptyArray(Schema.Struct({ portal_enrollment_attempt_id: Schema.String.check(Schema.isUUID()) })),
+        )(created);
+        const write = (
+          body: string,
+          seller = legalEntityId,
+          actor = principalId,
+          originator = originatorId,
+          tenant = tenantId,
+        ) =>
+          execute(
+            sql`select * from commerce_customer_context.write_retail_enrollment_registration(
                   ${tenant}::uuid, ${attemptId}::uuid, ${seller}::uuid, ${actor}::uuid, ${originator}::uuid, ${body}::text)`,
-              );
-            const refused = Effect.fnUntraced(function* refused(operation: ReturnType<typeof write>) {
-              yield* execute(sql`savepoint registration_identity`);
-              const result = yield* operation.pipe(Effect.result);
-              yield* execute(sql`rollback to savepoint registration_identity`);
-              yield* execute(sql`release savepoint registration_identity`);
-              expect(Result.isFailure(result)).toBe(true);
-            });
-            yield* refused(write(registration, yield* randomId));
-            yield* refused(write(registration, legalEntityId, yield* randomId));
-            yield* refused(write(registration, legalEntityId, principalId, yield* randomId));
-            yield* refused(write(registration, legalEntityId, principalId, originatorId, yield* randomId));
-            yield* refused(
-              write(
-                JSON.stringify({ displayName: 'Real Customer', email: 'real@example.test', password: yield* randomId }),
-              ),
-            );
-            yield* execute(sql`select set_config('ontos.legal_entity_id', ${yield* randomId}, true)`);
-            yield* refused(write(registration));
-            yield* execute(sql`select set_config('ontos.legal_entity_id', '', true)`);
-            expect(yield* write(registration)).toEqual([{ written: true }]);
-            yield* write(registration);
-            yield* refused(write(JSON.stringify({ displayName: 'Changed Customer', email: 'real@example.test' })));
-            const read = () =>
-              execute(
-                sql`select * from commerce_customer_context.read_retail_enrollment_registration(${tenantId}::uuid, ${attemptId}::uuid)`,
-              );
-            expect(yield* read()).toEqual([]);
-            yield* execute(sql`select set_config('ontos.legal_entity_id', ${legalEntityId}, true)`);
-            expect(yield* read()).toEqual([{ registration: JSON.parse(registration) }]);
-            yield* execute(sql`reset role`);
-            yield* execute(sql`update commerce_customer_context.portal_enrollment_attempts
+          );
+        const refused = Effect.fnUntraced(function* refused(operation: ReturnType<typeof write>) {
+          yield* execute(sql`savepoint registration_identity`);
+          const result = yield* operation.pipe(Effect.result);
+          yield* execute(sql`rollback to savepoint registration_identity`);
+          yield* execute(sql`release savepoint registration_identity`);
+          expect(Result.isFailure(result)).toBe(true);
+        });
+        yield* refused(write(registration, yield* randomId));
+        yield* refused(write(registration, legalEntityId, yield* randomId));
+        yield* refused(write(registration, legalEntityId, principalId, yield* randomId));
+        yield* refused(write(registration, legalEntityId, principalId, originatorId, yield* randomId));
+        yield* refused(
+          write(
+            JSON.stringify({
+              displayName: 'Real Customer',
+              email: 'real@example.test',
+              password: yield* randomId,
+            }),
+          ),
+        );
+        yield* execute(sql`select set_config('ontos.legal_entity_id', ${yield* randomId}, true)`);
+        yield* refused(write(registration));
+        yield* execute(sql`select set_config('ontos.legal_entity_id', '', true)`);
+        expect(yield* write(registration)).toEqual([{ written: true }]);
+        yield* write(registration);
+        yield* refused(write(JSON.stringify({ displayName: 'Changed Customer', email: 'real@example.test' })));
+        const read = () =>
+          execute(
+            sql`select * from commerce_customer_context.read_retail_enrollment_registration(${tenantId}::uuid, ${attemptId}::uuid)`,
+          );
+        expect(yield* read()).toEqual([]);
+        yield* execute(sql`select set_config('ontos.legal_entity_id', ${legalEntityId}, true)`);
+        expect(yield* read()).toEqual([{ registration: JSON.parse(registration) }]);
+        yield* execute(sql`reset role`);
+        yield* execute(sql`update commerce_customer_context.portal_enrollment_attempts
               set state = 'COMPLETE', authentication_namespace_id = 'ontos.commerce.portal.better-auth.v1',
                   subject_type = 'user', provider_subject_id = ${subject}::text
               where tenant_id = ${tenantId}::uuid and portal_enrollment_attempt_id = ${attemptId}::uuid`);
-            yield* execute(
-              sql`insert into commerce_customer_context.customer_profiles (customer_profile_id, tenant_id, legal_entity_id, profile_kind) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, 'RETAIL')`,
-            );
-            yield* execute(
-              sql`insert into commerce_customer_context.retail_customer_profiles (retail_customer_profile_id, tenant_id, legal_entity_id, party_resource_id) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${partyId})`,
-            );
-            yield* execute(sql`insert into commerce_customer_context.retail_portal_profile_bindings
+        yield* execute(
+          sql`insert into commerce_customer_context.customer_profiles (customer_profile_id, tenant_id, legal_entity_id, profile_kind) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, 'RETAIL')`,
+        );
+        yield* execute(
+          sql`insert into commerce_customer_context.retail_customer_profiles (retail_customer_profile_id, tenant_id, legal_entity_id, party_resource_id) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${partyId})`,
+        );
+        yield* execute(sql`insert into commerce_customer_context.retail_portal_profile_bindings
         (retail_portal_profile_binding_id, tenant_id, legal_entity_id, auth_binding_id, principal_id, retail_customer_profile_id, enrollment_evidence_ref, action_invocation_id, actor_principal_id)
         values (${bindingId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${authBindingId}::uuid, ${principalId}::uuid, ${profileId}::uuid, 'registration-acceptance', ${yield* randomId}::uuid, ${principalId}::uuid)`);
-            for (const operation of [
-              { owner: 'party.registry', result: partyId, transition: 'party.candidate.submit' },
-              { owner: 'commerce.portal-auth', result: subject, transition: 'provider.account.create' },
-              {
-                owner: 'commerce.customer-context',
-                result: bindingId,
-                transition: 'commerce.customer-context.bind-retail-portal-profile',
-              },
-            ]) {
-              yield* execute(sql`insert into commerce_customer_context.portal_enrollment_owner_operations
+        for (const operation of [
+          { owner: 'party.registry', result: partyId, transition: 'party.candidate.submit' },
+          { owner: 'commerce.portal-auth', result: subject, transition: 'provider.account.create' },
+          {
+            owner: 'commerce.customer-context',
+            result: bindingId,
+            transition: 'commerce.customer-context.bind-retail-portal-profile',
+          },
+        ]) {
+          yield* execute(sql`insert into commerce_customer_context.portal_enrollment_owner_operations
         (tenant_id, portal_enrollment_attempt_id, owner_module_key, transition_key, owner_invocation_id, request_digest, actor_principal_id, status, completed_at, result_reference)
         values (${tenantId}::uuid, ${attemptId}::uuid, ${operation.owner}, ${operation.transition}, ${yield* randomId}::uuid, ${'b'.repeat(64)}, ${principalId}::uuid, 'SUCCEEDED', now(), ${operation.result})`);
-            }
-            yield* execute(sql`set local role ontos_runtime`);
-            // A selected seller does not let the runtime reopen a completed registration.
-            yield* refused(write(registration));
-            const account = (
-              lookupTenant = tenantId,
-              lookupLegalEntity = legalEntityId,
-              lookupSubject = subject,
-              lookupPrincipal = principalId,
-              lookupBinding = authBindingId,
-            ) =>
-              execute(
-                sql`select * from commerce_customer_context.read_retail_enrollment_account_party(${lookupTenant}::uuid, ${lookupLegalEntity}::uuid, ${lookupSubject}, ${lookupPrincipal}::uuid, ${lookupBinding}::uuid)`,
-              );
-            expect(yield* account()).toEqual([{ party_id: partyId, profile_id: profileId }]);
-            expect(yield* account(tenantId, legalEntityId, 'unknown-provider-subject')).toEqual([]);
-            expect(yield* account(tenantId, legalEntityId, subject, yield* randomId)).toEqual([]);
-            expect(yield* account(tenantId, legalEntityId, subject, principalId, yield* randomId)).toEqual([]);
-            for (const wrong of [
-              { entity: legalEntityId, tenant: yield* randomId },
-              { entity: yield* randomId, tenant: tenantId },
-            ]) {
-              yield* execute(sql`savepoint account_scope`);
-              const result = yield* account(wrong.tenant, wrong.entity).pipe(Effect.result);
-              yield* execute(sql`rollback to savepoint account_scope`);
-              expect(Result.isFailure(result)).toBe(true);
-            }
-            yield* execute(sql`select set_config('ontos.legal_entity_id', ${yield* randomId}, true)`);
-            expect(yield* read()).toEqual([]);
-            yield* execute(sql`select set_config('ontos.legal_entity_id', ${legalEntityId}, true)`);
-            yield* execute(sql`reset role`);
-            // Bindings now persist only final owner access states; intermediate states must not fit the table.
-            for (const state of ['PENDING_GRANT', 'PENDING_REVOKE', 'RECONCILIATION_REQUIRED']) {
-              yield* execute(sql`savepoint invalid_binding_state`);
-              const invalidState = yield* execute(
-                sql`update commerce_customer_context.retail_portal_profile_bindings set authorization_state = ${state} where retail_portal_profile_binding_id = ${bindingId}::uuid`,
-              ).pipe(Effect.result);
-              yield* execute(sql`rollback to savepoint invalid_binding_state`);
-              expect(Result.isFailure(invalidState)).toBe(true);
-            }
-            yield* execute(sql`set local role ontos_runtime`);
-            expect(yield* account()).toEqual([{ party_id: partyId, profile_id: profileId }]);
-            yield* execute(sql`reset role`);
-            yield* execute(
-              sql`update commerce_customer_context.retail_portal_profile_bindings
+        }
+        yield* execute(sql`set local role ontos_runtime`);
+        // A selected seller does not let the runtime reopen a completed registration.
+        yield* refused(write(registration));
+        const account = (
+          lookupTenant = tenantId,
+          lookupLegalEntity = legalEntityId,
+          lookupSubject = subject,
+          lookupPrincipal = principalId,
+          lookupBinding = authBindingId,
+        ) =>
+          execute(
+            sql`select * from commerce_customer_context.read_retail_enrollment_account_party(${lookupTenant}::uuid, ${lookupLegalEntity}::uuid, ${lookupSubject}, ${lookupPrincipal}::uuid, ${lookupBinding}::uuid)`,
+          );
+        expect(yield* account()).toEqual([{ party_id: partyId, profile_id: profileId }]);
+        expect(yield* account(tenantId, legalEntityId, 'unknown-provider-subject')).toEqual([]);
+        expect(yield* account(tenantId, legalEntityId, subject, yield* randomId)).toEqual([]);
+        expect(yield* account(tenantId, legalEntityId, subject, principalId, yield* randomId)).toEqual([]);
+        for (const wrong of [
+          { entity: legalEntityId, tenant: yield* randomId },
+          { entity: yield* randomId, tenant: tenantId },
+        ]) {
+          yield* execute(sql`savepoint account_scope`);
+          const result = yield* account(wrong.tenant, wrong.entity).pipe(Effect.result);
+          yield* execute(sql`rollback to savepoint account_scope`);
+          expect(Result.isFailure(result)).toBe(true);
+        }
+        yield* execute(sql`select set_config('ontos.legal_entity_id', ${yield* randomId}, true)`);
+        expect(yield* read()).toEqual([]);
+        yield* execute(sql`select set_config('ontos.legal_entity_id', ${legalEntityId}, true)`);
+        yield* execute(sql`reset role`);
+        // Bindings now persist only final owner access states; intermediate states must not fit the table.
+        for (const state of ['PENDING_GRANT', 'PENDING_REVOKE', 'RECONCILIATION_REQUIRED']) {
+          yield* execute(sql`savepoint invalid_binding_state`);
+          const invalidState = yield* execute(
+            sql`update commerce_customer_context.retail_portal_profile_bindings set authorization_state = ${state} where retail_portal_profile_binding_id = ${bindingId}::uuid`,
+          ).pipe(Effect.result);
+          yield* execute(sql`rollback to savepoint invalid_binding_state`);
+          expect(Result.isFailure(invalidState)).toBe(true);
+        }
+        yield* execute(sql`set local role ontos_runtime`);
+        expect(yield* account()).toEqual([{ party_id: partyId, profile_id: profileId }]);
+        yield* execute(sql`reset role`);
+        yield* execute(
+          sql`update commerce_customer_context.retail_portal_profile_bindings
                 set lifecycle = 'REVOKED', authorization_operation = 'revoke', authorization_state = 'REVOKED',
                   revoked_at = now()
                 where retail_portal_profile_binding_id = ${bindingId}::uuid`,
-            );
-            yield* execute(sql`set local role ontos_runtime`);
-            expect(yield* account()).toEqual([]);
-            yield* execute(sql`reset role`);
-            yield* execute(
-              sql`update commerce_customer_context.retail_portal_profile_bindings
+        );
+        yield* execute(sql`set local role ontos_runtime`);
+        expect(yield* account()).toEqual([]);
+        yield* execute(sql`reset role`);
+        yield* execute(
+          sql`update commerce_customer_context.retail_portal_profile_bindings
                 set lifecycle = 'ACTIVE', authorization_operation = 'grant', authorization_state = 'ACTIVE',
                   revoked_at = null
                 where retail_portal_profile_binding_id = ${bindingId}::uuid`,
-            );
-            yield* execute(
-              sql`update commerce_customer_context.customer_profiles set lifecycle = 'SUSPENDED' where customer_profile_id = ${profileId}::uuid`,
-            );
-            yield* execute(sql`set local role ontos_runtime`);
-            expect(yield* account()).toEqual([]);
-            yield* execute(sql`reset role`);
-            yield* execute(
-              sql`update commerce_customer_context.customer_profiles set lifecycle = 'ACTIVE' where customer_profile_id = ${profileId}::uuid`,
-            );
-            yield* execute(
-              sql`update commerce_customer_context.portal_enrollment_attempts set state = 'IN_PROGRESS' where portal_enrollment_attempt_id = ${attemptId}::uuid`,
-            );
-            yield* execute(sql`set local role ontos_runtime`);
-            expect(yield* account()).toEqual([]);
-            return yield* Effect.fail(rollback);
-          });
-        })
-        .pipe(
-          Effect.catchIf(
-            (failure) => failure === rollback,
-            () => Effect.void,
-          ),
         );
-    }),
-  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+        yield* execute(
+          sql`update commerce_customer_context.customer_profiles set lifecycle = 'SUSPENDED' where customer_profile_id = ${profileId}::uuid`,
+        );
+        yield* execute(sql`set local role ontos_runtime`);
+        expect(yield* account()).toEqual([]);
+        yield* execute(sql`reset role`);
+        yield* execute(
+          sql`update commerce_customer_context.customer_profiles set lifecycle = 'ACTIVE' where customer_profile_id = ${profileId}::uuid`,
+        );
+        yield* execute(
+          sql`update commerce_customer_context.portal_enrollment_attempts set state = 'IN_PROGRESS' where portal_enrollment_attempt_id = ${attemptId}::uuid`,
+        );
+        yield* execute(sql`set local role ontos_runtime`);
+        expect(yield* account()).toEqual([]);
+        return yield* Effect.fail(rollback);
+      });
+    })
+    .pipe(
+      Effect.catchIf(
+        (failure) => failure === rollback,
+        () => Effect.void,
+      ),
+    );
+});
+
+it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'persists immutable credential-free registration and admits only exact live scoped account bindings',
+    () => registrationAccountAcceptanceScenario,
+  );
+});
 
 const unusedAccountMutation = () => Effect.die('Account admission may only resolve the presented provider session');
 
 /** Real provider, native park/wake/journal/mapping and native permission checks; only remote owners are scripted. */
-it.live('admits the new provider account immediately after verification and one parked enrollment resume', () =>
-  Effect.scoped(
-    Effect.gen(function* immediatelyAdmitsVerifiedEnrollment() {
-      const origin = 'http://localhost:3020';
-      const tenantId = Schema.decodeSync(EnrollmentTenantIdSchema)(yield* randomId);
-      const legalEntityId = yield* randomId;
-      const actorPrincipalId = Schema.decodeSync(EnrollmentPrincipalIdSchema)(yield* randomId);
-      const principalId = yield* randomId;
-      const authBindingId = yield* randomId;
-      const partyId = yield* randomId;
-      const profileId = yield* randomId;
-      const bindingId = yield* randomId;
-      const email = `enrollment-account-${yield* randomId}@example.test`;
-      const password = Redacted.make(yield* randomId);
-      const fixture = yield* makeEnrollmentAcceptanceFixture(
-        { legalEntityId, tenantId },
-        yield* enrollmentApplicationCompositionRevision,
-      );
-      const configuration = yield* parseCommercePortalAuthConfig({
-        COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(
-          yield* Config.Redacted('COMMERCE_PORTAL_AUTH_DATABASE_URL').pipe(
-            Config.orElse(() => Config.Redacted('DATABASE_URL')),
-          ),
-        ),
-        COMMERCE_PORTAL_AUTH_SECRET: 'a'.repeat(64),
-        COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS: origin,
-        COMMERCE_PORTAL_AUTH_URL: origin,
-      });
-      const provider = yield* makeCommercePortalAuthDatabase(configuration);
-      const verificationTokens: string[] = [];
-      const auth = yield* makeCommercePortalAuth({
-        configuration,
-        databaseAdapter: provider.adapter,
-        emailDelivery: {
-          sendOTP: () => Promise.resolve(),
-          sendResetPassword: () => Promise.resolve(),
-          sendVerificationEmail: ({ token }) => {
-            verificationTokens.push(token);
-            return Promise.resolve();
-          },
-        },
-      });
-      // These are this test's own rows. The isolated provider connection remains open for cleanup.
-      yield* Effect.addFinalizer(() =>
-        provider.executor
-          .transaction((transaction) =>
-            Effect.gen(function* removeProviderFixture() {
-              yield* transaction.delete(user).where(eq(user.email, email));
-              yield* transaction.delete(verification).where(eq(verification.identifier, email));
-            }),
-          )
-          .pipe(Effect.orDie),
-      );
-      yield* Effect.addFinalizer(() =>
-        fixture.admin
-          .transaction((transaction) =>
-            Effect.gen(function* removeProfileFixture() {
-              // Enrollment grants the portal permissions, whose append-only transitions reference the binding with
-              // ON DELETE RESTRICT; they drop first, outside their append-only trigger.
-              yield* transaction.execute(sql`set local session_replication_role = 'replica'`, 'objects');
-              yield* transaction.execute(
-                sql`delete from commerce_customer_context.retail_portal_permission_grant_transitions where tenant_id = ${tenantId}::uuid`,
-                'objects',
-              );
-              yield* transaction.execute(
-                sql`delete from commerce_customer_context.retail_portal_profile_bindings where tenant_id = ${tenantId}::uuid`,
-                'objects',
-              );
-              yield* transaction.execute(
-                sql`delete from commerce_customer_context.retail_customer_profiles where tenant_id = ${tenantId}::uuid`,
-                'objects',
-              );
-              yield* transaction.execute(
-                sql`delete from commerce_customer_context.customer_profiles where tenant_id = ${tenantId}::uuid`,
-                'objects',
-              );
-            }),
-          )
-          .pipe(Effect.orDie),
-      );
-      const startInput = Schema.decodeUnknownSync(CommercePortalAuthEnrollmentStartInputSchema)({
-        displayName: 'Verified enrollment account',
-        email,
-        journey: 'RETAIL_SELF_ENROLLMENT' as const,
-        password,
-        sellingLegalEntityId: legalEntityId,
-      });
-      if (startInput.journey !== 'RETAIL_SELF_ENROLLMENT') {
-        return yield* Effect.die('The fixture must create a fresh retail account');
-      }
-      const started = yield* startEnrollmentAcceptanceAttempt(fixture, {
-        ...(yield* commercePortalAuthEnrollmentIntent(startInput)),
-        actionInvocationId: Schema.decodeSync(EnrollmentActionInvocationIdSchema)(yield* randomId),
-        actorPrincipalId,
-        compositionRevision: fixture.compositionRevision,
-        tenantId,
-      });
-      const identity = { portalEnrollmentAttemptId: started.portalEnrollmentAttemptId, tenantId };
-      const claim = yield* commercePortalAuthEnrollmentAccountCreationClaim(
-        startInput,
-        started.portalEnrollmentAttemptId,
-      );
-      const claimed = yield* fixture.ownerStore.claimTransition(
-        Schema.decodeUnknownSync(ClaimEnrollmentTransitionInputSchema)({
-          actorPrincipalId,
-          expectedRevision: started.revision,
-          leaseDurationMs: 30_000,
-          ownerInvocationId: claim.ownerInvocationId,
-          ownerModuleKey: claim.ownerModuleKey,
-          portalEnrollmentAttemptId: started.portalEnrollmentAttemptId,
-          requestDigest: claim.requestDigest,
-          required: true,
-          tenantId,
-          transitionKey: claim.transitionKey,
-          workerId: 'commerce.portal-auth.enrollment-start',
+const immediatelyAdmitsVerifiedEnrollmentScenario = Effect.gen(function* immediatelyAdmitsVerifiedEnrollment() {
+  const origin = 'http://localhost:3020';
+  const tenantId = yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(yield* randomId);
+  const legalEntityId = yield* randomId;
+  const actorPrincipalId = yield* Schema.decodeEffect(EnrollmentPrincipalIdSchema)(yield* randomId);
+  const principalId = yield* randomId;
+  const authBindingId = yield* randomId;
+  const partyId = yield* randomId;
+  const profileId = yield* randomId;
+  const bindingId = yield* randomId;
+  const email = `enrollment-account-${yield* randomId}@example.test`;
+  const password = Redacted.make(yield* randomId);
+  const fixture = yield* makeEnrollmentAcceptanceFixture(
+    { legalEntityId, tenantId },
+    yield* enrollmentApplicationCompositionRevision,
+  );
+  const configuration = yield* parseCommercePortalAuthConfig({
+    COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(
+      yield* Config.Redacted('COMMERCE_PORTAL_AUTH_DATABASE_URL').pipe(
+        Config.orElse(() => Config.Redacted('DATABASE_URL')),
+      ),
+    ),
+    COMMERCE_PORTAL_AUTH_SECRET: 'a'.repeat(64),
+    COMMERCE_PORTAL_AUTH_TRUSTED_ORIGINS: origin,
+    COMMERCE_PORTAL_AUTH_URL: origin,
+  });
+  const provider = yield* makeCommercePortalAuthDatabase(configuration);
+  const verificationTokens: string[] = [];
+  const auth = yield* makeCommercePortalAuth({
+    configuration,
+    databaseAdapter: provider.adapter,
+    emailDelivery: {
+      sendOTP: () => Promise.resolve(),
+      sendResetPassword: () => Promise.resolve(),
+      sendVerificationEmail: ({ token }) => {
+        verificationTokens.push(token);
+        return Promise.resolve();
+      },
+    },
+  });
+  // These are this test's own rows. The isolated provider connection remains open for cleanup.
+  yield* Effect.addFinalizer(() =>
+    provider.executor
+      .transaction((transaction) =>
+        Effect.gen(function* removeProviderFixture() {
+          yield* transaction.delete(user).where(eq(user.email, email));
+          yield* transaction.delete(verification).where(eq(verification.identifier, email));
         }),
-      );
-      if (claimed.outcome !== 'CLAIMED') {
-        return yield* Effect.die('Fresh provider creation must own its native transition');
-      }
-      const authorized = yield* fixture.run(fixture.scope, (transaction) =>
-        commerceEnrollmentAttemptPersistenceForTransaction(transaction, fixture.scope).authorizeAccountCreation({
-          ownerInvocationId: claim.ownerInvocationId,
-          portalEnrollmentAttemptId: started.portalEnrollmentAttemptId,
-          tenantId,
+      )
+      .pipe(Effect.orDie),
+  );
+  yield* Effect.addFinalizer(() =>
+    fixture.admin
+      .transaction((transaction) =>
+        Effect.gen(function* removeProfileFixture() {
+          // Enrollment grants the portal permissions, whose append-only transitions reference the binding with
+          // ON DELETE RESTRICT; they drop first, outside their append-only trigger.
+          yield* transaction.execute(sql`set local session_replication_role = 'replica'`, 'objects');
+          yield* transaction.execute(
+            sql`delete from commerce_customer_context.retail_portal_permission_grant_transitions where tenant_id = ${tenantId}::uuid`,
+            'objects',
+          );
+          yield* transaction.execute(
+            sql`delete from commerce_customer_context.retail_portal_profile_bindings where tenant_id = ${tenantId}::uuid`,
+            'objects',
+          );
+          yield* transaction.execute(
+            sql`delete from commerce_customer_context.retail_customer_profiles where tenant_id = ${tenantId}::uuid`,
+            'objects',
+          );
+          yield* transaction.execute(
+            sql`delete from commerce_customer_context.customer_profiles where tenant_id = ${tenantId}::uuid`,
+            'objects',
+          );
         }),
-      );
-      const signup = yield* Effect.promise(
-        async () =>
-          await auth.api.signUpEmail({
-            body: { email, name: startInput.displayName, password: Redacted.value(password) },
-            headers: {
-              [COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS.attempt]: started.portalEnrollmentAttemptId,
-              [COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS.ownerInvocation]: claim.ownerInvocationId,
-              [COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS.tenant]: tenantId,
-            },
-            returnHeaders: true,
-          }),
-      );
-      const providerSubjectId = signup.response.user.id;
-      yield* commercePortalAuthEnrollmentAccountCreationOutcome(claim, claimed.attempt, claimed.operation, {
-        enrollmentAttemptId: started.portalEnrollmentAttemptId,
-        evidenceRef: authorized.evidenceRef,
-        outcome: 'CREATED',
-        providerSubjectId,
-        revision: authorized.revision,
-      }).pipe(Effect.flatMap((outcome) => fixture.ownerStore.recordOutcome(outcome)));
-      const lookup = yield* CommercePortalAuthAccountLookupService.pipe(
-        Effect.provide(
-          CommercePortalAuthAccountLookupLive.pipe(Layer.provide(Layer.succeed(CommercePortalAuthDatabase, provider))),
-        ),
-      );
-      const owner = enrollmentAcceptanceScriptedOwner({
-        actorPrincipalId,
-        answers: {
-          [BIND_RETAIL_PORTAL_PROFILE_TRANSITION_KEY]: {
-            kind: 'SUCCEEDED',
-            outcomeCode: 'retail_portal_profile_bound',
-            resultReference: bindingId,
-          },
-          [ENSURE_RETAIL_CUSTOMER_PROFILE_TRANSITION_KEY]: {
-            kind: 'SUCCEEDED',
-            outcomeCode: 'retail_customer_profile_ensured',
-            resultReference: profileId,
-          },
-          [PARTY_CANDIDATE_SUBMISSION_TRANSITION_KEY]: {
-            kind: 'SUCCEEDED',
-            outcomeCode: 'party_candidate_created',
-            resultReference: partyId,
-          },
-          [RETAIL_CUSTOMER_DIRECTORY_TRANSITION_KEY]: {
-            kind: 'SUCCEEDED',
-            outcomeCode: 'customer_directory_enrolled',
-            resultReference: partyId,
-          },
+      )
+      .pipe(Effect.orDie),
+  );
+  const startInput = yield* Schema.decodeUnknownEffect(CommercePortalAuthEnrollmentStartInputSchema)({
+    displayName: 'Verified enrollment account',
+    email,
+    journey: 'RETAIL_SELF_ENROLLMENT' as const,
+    password,
+    sellingLegalEntityId: legalEntityId,
+  });
+  if (startInput.journey !== 'RETAIL_SELF_ENROLLMENT') {
+    return yield* Effect.die('The fixture must create a fresh retail account');
+  }
+  const started = yield* startEnrollmentAcceptanceAttempt(fixture, {
+    ...(yield* commercePortalAuthEnrollmentIntent(startInput)),
+    actionInvocationId: yield* Schema.decodeEffect(EnrollmentActionInvocationIdSchema)(yield* randomId),
+    actorPrincipalId,
+    compositionRevision: fixture.compositionRevision,
+    tenantId,
+  });
+  const identity = { portalEnrollmentAttemptId: started.portalEnrollmentAttemptId, tenantId };
+  const claim = yield* commercePortalAuthEnrollmentAccountCreationClaim(startInput, started.portalEnrollmentAttemptId);
+  const claimed = yield* fixture.ownerStore.claimTransition(
+    yield* Schema.decodeUnknownEffect(ClaimEnrollmentTransitionInputSchema)({
+      actorPrincipalId,
+      expectedRevision: started.revision,
+      leaseDurationMs: 30_000,
+      ownerInvocationId: claim.ownerInvocationId,
+      ownerModuleKey: claim.ownerModuleKey,
+      portalEnrollmentAttemptId: started.portalEnrollmentAttemptId,
+      requestDigest: claim.requestDigest,
+      required: true,
+      tenantId,
+      transitionKey: claim.transitionKey,
+      workerId: 'commerce.portal-auth.enrollment-start',
+    }),
+  );
+  if (claimed.outcome !== 'CLAIMED') {
+    return yield* Effect.die('Fresh provider creation must own its native transition');
+  }
+  const authorized = yield* fixture.run(fixture.scope, (transaction) =>
+    commerceEnrollmentAttemptPersistenceForTransaction(transaction, fixture.scope).authorizeAccountCreation({
+      ownerInvocationId: claim.ownerInvocationId,
+      portalEnrollmentAttemptId: started.portalEnrollmentAttemptId,
+      tenantId,
+    }),
+  );
+  const signup = yield* Effect.promise(
+    async () =>
+      await auth.api.signUpEmail({
+        body: { email, name: startInput.displayName, password: Redacted.value(password) },
+        headers: {
+          [COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS.attempt]: started.portalEnrollmentAttemptId,
+          [COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS.ownerInvocation]: claim.ownerInvocationId,
+          [COMMERCE_PORTAL_ACCOUNT_CORRELATION_HEADERS.tenant]: tenantId,
         },
-      });
-      const commitProfile = fixture.admin
-        .transaction((transaction) =>
-          Effect.gen(function* profileOwnerCommit() {
-            yield* transaction.execute(
-              sql`insert into commerce_customer_context.customer_profiles (customer_profile_id, tenant_id, legal_entity_id, profile_kind) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, 'RETAIL')`,
-              'objects',
-            );
-            yield* transaction.execute(
-              sql`insert into commerce_customer_context.retail_customer_profiles (retail_customer_profile_id, tenant_id, legal_entity_id, party_resource_id) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${partyId})`,
-              'objects',
-            );
-          }),
-        )
-        .pipe(Effect.orDie);
-      const commitBinding = (ownerInvocationId: string) =>
-        fixture.admin
-          .transaction((transaction) =>
-            transaction.execute(
-              sql`insert into commerce_customer_context.retail_portal_profile_bindings (retail_portal_profile_binding_id, tenant_id, legal_entity_id, auth_binding_id, principal_id, retail_customer_profile_id, enrollment_evidence_ref, action_invocation_id, actor_principal_id) values (${bindingId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${authBindingId}::uuid, ${principalId}::uuid, ${profileId}::uuid, 'verified-account-acceptance', ${ownerInvocationId}::uuid, ${actorPrincipalId}::uuid)`,
-              'objects',
-            ),
-          )
-          .pipe(Effect.orDie);
-      const registry = Layer.succeed(CommerceEnrollmentOwnerEffectRegistry, {
-        resolve: (transition) =>
-          Effect.succeed(
-            Option.some({
-              dispatch: Option.some({
-                effect: (operation) =>
-                  Effect.gen(function* remoteOwnerCommit() {
-                    if (operation.transitionKey === ENSURE_RETAIL_CUSTOMER_PROFILE_TRANSITION_KEY) {
-                      yield* commitProfile;
-                    }
-                    if (operation.transitionKey === BIND_RETAIL_PORTAL_PROFILE_TRANSITION_KEY) {
-                      yield* commitBinding(operation.ownerInvocationId);
-                    }
-                    return yield* owner.effect.dispatch(operation);
-                  }),
-                requestDigest: enrollmentDigest(transition.transitionKey),
+        returnHeaders: true,
+      }),
+  );
+  const providerSubjectId = signup.response.user.id;
+  yield* commercePortalAuthEnrollmentAccountCreationOutcome(claim, claimed.attempt, claimed.operation, {
+    enrollmentAttemptId: started.portalEnrollmentAttemptId,
+    evidenceRef: authorized.evidenceRef,
+    outcome: 'CREATED',
+    providerSubjectId,
+    revision: authorized.revision,
+  }).pipe(Effect.flatMap((outcome) => fixture.ownerStore.recordOutcome(outcome)));
+  const lookup = yield* Layer.build(
+    CommercePortalAuthAccountLookupLive.pipe(Layer.provide(Layer.succeed(CommercePortalAuthDatabase, provider))),
+  ).pipe(Effect.map(Context.get(CommercePortalAuthAccountLookupService)));
+  const owner = enrollmentAcceptanceScriptedOwner({
+    actorPrincipalId,
+    answers: {
+      [BIND_RETAIL_PORTAL_PROFILE_TRANSITION_KEY]: {
+        kind: 'SUCCEEDED',
+        outcomeCode: 'retail_portal_profile_bound',
+        resultReference: bindingId,
+      },
+      [ENSURE_RETAIL_CUSTOMER_PROFILE_TRANSITION_KEY]: {
+        kind: 'SUCCEEDED',
+        outcomeCode: 'retail_customer_profile_ensured',
+        resultReference: profileId,
+      },
+      [PARTY_CANDIDATE_SUBMISSION_TRANSITION_KEY]: {
+        kind: 'SUCCEEDED',
+        outcomeCode: 'party_candidate_created',
+        resultReference: partyId,
+      },
+      [RETAIL_CUSTOMER_DIRECTORY_TRANSITION_KEY]: {
+        kind: 'SUCCEEDED',
+        outcomeCode: 'customer_directory_enrolled',
+        resultReference: partyId,
+      },
+    },
+  });
+  const commitProfile = fixture.admin
+    .transaction((transaction) =>
+      Effect.gen(function* profileOwnerCommit() {
+        yield* transaction.execute(
+          sql`insert into commerce_customer_context.customer_profiles (customer_profile_id, tenant_id, legal_entity_id, profile_kind) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, 'RETAIL')`,
+          'objects',
+        );
+        yield* transaction.execute(
+          sql`insert into commerce_customer_context.retail_customer_profiles (retail_customer_profile_id, tenant_id, legal_entity_id, party_resource_id) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${partyId})`,
+          'objects',
+        );
+      }),
+    )
+    .pipe(Effect.orDie);
+  const commitBinding = (ownerInvocationId: string) =>
+    fixture.admin
+      .transaction((transaction) =>
+        transaction.execute(
+          sql`insert into commerce_customer_context.retail_portal_profile_bindings (retail_portal_profile_binding_id, tenant_id, legal_entity_id, auth_binding_id, principal_id, retail_customer_profile_id, enrollment_evidence_ref, action_invocation_id, actor_principal_id) values (${bindingId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${authBindingId}::uuid, ${principalId}::uuid, ${profileId}::uuid, 'verified-account-acceptance', ${ownerInvocationId}::uuid, ${actorPrincipalId}::uuid)`,
+          'objects',
+        ),
+      )
+      .pipe(Effect.orDie);
+  const registry = Layer.succeed(CommerceEnrollmentOwnerEffectRegistry, {
+    resolve: (transition) =>
+      Effect.succeed(
+        Option.some({
+          dispatch: Option.some({
+            effect: (operation) =>
+              Effect.gen(function* remoteOwnerCommit() {
+                if (operation.transitionKey === ENSURE_RETAIL_CUSTOMER_PROFILE_TRANSITION_KEY) {
+                  yield* commitProfile;
+                }
+                if (operation.transitionKey === BIND_RETAIL_PORTAL_PROFILE_TRANSITION_KEY) {
+                  yield* commitBinding(operation.ownerInvocationId);
+                }
+                return yield* owner.effect.dispatch(operation);
               }),
-              reconcile: owner.effect.reconcile,
-            }),
-          ),
-        verificationRequired: (context) => retailEnrollmentVerificationRequired(context, lookup),
-      });
-      const runner = Layer.succeed(CommerceEnrollmentOwnerTransactionRunner, {
-        run: fixture.run,
-        runWorker: fixture.runWorker,
-      });
-      const continuation = yield* CommerceEnrollmentContinuation.pipe(
-        Effect.provide(
-          CommerceEnrollmentContinuationLive(ultramodernApiMarker).pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                registry,
-                runner,
-                enrollmentApplicationCompositionLayer,
-                Layer.succeed(CommerceEnrollmentPreparationSubjectResolver, {
-                  resolve: () =>
-                    Effect.succeed({
-                      partyCandidateDigest: retailPartyCandidateDigest(['PERSON', email]),
-                      partyRef: Option.none(),
-                      portalEnrollmentAttemptId: started.portalEnrollmentAttemptId,
-                      principalRef: {
-                        moduleId: 'core.identity' as const,
-                        resourceId: principalId,
-                        resourceType: 'core.identity.principal' as const,
-                        tenantId,
-                      },
-                      sellingLegalEntityRef: {
-                        moduleId: 'core.identity' as const,
-                        resourceId: legalEntityId,
-                        resourceType: 'core.identity.legal-entity' as const,
-                        tenantId,
-                      },
-                    }),
-                }),
-              ),
-            ),
-          ),
-        ),
-      );
-      const parked = yield* fixture.ownerStore.read(identity);
-      expect(parked.state).toBe('VERIFICATION_REQUIRED');
-      expect(parked.lease).toBeUndefined();
-      expect((yield* continuation.advance(identity)).outcome).toBe('HALTED');
-      expect(owner.log.dispatched).toEqual([]);
-      yield* Effect.promise(async () => await auth.api.sendVerificationEmail({ body: { email } }));
-      const token = verificationTokens.at(-1);
-      if (token === undefined) {
-        return yield* Effect.die('The fresh provider must send a real verification token');
-      }
-      yield* Effect.promise(async () => await auth.api.verifyEmail({ query: { token }, returnHeaders: true }));
-      const signedIn = yield* Effect.promise(
-        async () =>
-          await auth.api.signInEmail({
-            body: { email, password: Redacted.value(password) },
-            headers: new Headers({ origin }),
-            returnHeaders: true,
+            requestDigest: enrollmentDigest(transition.transitionKey),
           }),
-      );
-      const cookie = signedIn.headers
-        .getSetCookie()
-        .map((value) => value.split(';')[0])
-        .join('; ');
-      expect((yield* continuation.advance(identity)).outcome).toBe('COMPLETE');
-      expect((yield* fixture.ownerStore.read(identity)).accountSubject?.providerSubjectId).toBe(providerSubjectId);
-      expect(owner.log.dispatched).toHaveLength(4);
-      // The customer is a person of this Tenant: Core resolves every governed read from the persisted Tenant,
-      // Principal and Commerce portal binding, and the one gate admits the access check from v2 intent.
-      yield* seedCommercePortalCoreRealm({
-        legalEntityId,
-        people: [{ authBindingId, displayName: 'Registered portal customer', principalId, providerSubjectId }],
-        storefront: { authBindingId: yield* randomId, principalId: actorPrincipalId },
-        tenantId,
-        title: 'Enrollment registration account',
-      });
-      yield* grantTestTenantRoleAccess({
-        ...(yield* environmentTestAccessTarget),
-        holders: [{ capabilityKeys: ['commerce.customer-context.retail-access.check'], principalId }],
-        legalEntityIds: [legalEntityId],
-        tenantId,
-      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
-      const gateway = yield* makeAcceptanceGatewayIssuer(
-        'http://gateway.enrollment-account.test',
-        'enrollment-account',
-      );
-      const resolvedSubjects: string[] = [];
-      const core = Layer.succeed(ExternalIdentityClient, {
-        activatePrincipalBinding: unusedAccountMutation,
-        changePrincipalBindingStatus: unusedAccountMutation,
-        issueExternalGatewayContext: (request) =>
-          issueAcceptanceGatewayAssertion(fixture.admin, gateway, 'commerce-customer-context', {
-            authBindingId,
-            authContextRef: request.authenticationRef,
-            authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-            authMethod: 'session',
-            legalEntityId,
-            principalId,
-            tenantId,
-          }).pipe(
-            Effect.flatMap((assertionToken) =>
-              issuedFixtureExpiry(assertionToken).pipe(
-                Effect.map((expiresAt) => ({
-                  apiBaseUrl: origin,
-                  compositionRevision: fixture.compositionRevision,
-                  expiresAt,
-                  token: assertionToken,
-                })),
-              ),
-            ),
-            Effect.orDie,
-          ),
-        readPrincipalBinding: unusedAccountMutation,
-        reservePrincipalBinding: unusedAccountMutation,
-        resolveExternalSubject: (request) =>
-          Effect.sync(() => {
-            resolvedSubjects.push(request.providerSubjectId);
-            return Schema.decodeUnknownSync(ResolveExternalSubjectResultSchema)({
-              authBindingId,
-              authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-              bindingRevision: 1,
-              bindingStatus: 'active' as const,
-              outcome: 'RESOLVED' as const,
-              principalId,
-              tenantId,
-            });
+          reconcile: owner.effect.reconcile,
+        }),
+      ),
+    verificationRequired: (context) => retailEnrollmentVerificationRequired(context, lookup),
+  });
+  const runner = Layer.succeed(CommerceEnrollmentOwnerTransactionRunner, {
+    run: fixture.run,
+    runWorker: fixture.runWorker,
+  });
+  const continuation = yield* Layer.build(
+    CommerceEnrollmentContinuationLive(ultramodernApiMarker).pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          registry,
+          runner,
+          enrollmentApplicationCompositionLayer,
+          Layer.succeed(CommerceEnrollmentPreparationSubjectResolver, {
+            resolve: () =>
+              Effect.succeed({
+                partyCandidateDigest: retailPartyCandidateDigest(['PERSON', email]),
+                partyRef: Option.none(),
+                portalEnrollmentAttemptId: started.portalEnrollmentAttemptId,
+                principalRef: {
+                  moduleId: 'core.identity' as const,
+                  resourceId: principalId,
+                  resourceType: 'core.identity.principal' as const,
+                  tenantId,
+                },
+                sellingLegalEntityRef: {
+                  moduleId: 'core.identity' as const,
+                  resourceId: legalEntityId,
+                  resourceType: 'core.identity.legal-entity' as const,
+                  tenantId,
+                },
+              }),
           }),
-      });
-      const authority = commerceCustomerAuthorityLive.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            core,
-            // The production read runtime admits its reads against this deployment's composition source.
-            productionReadRuntimeLive.pipe(Layer.provide(gateway.verificationLive)),
-            commercePortalAuthPlatformCryptoLive,
-            runner,
-            ContextAccessLive,
-            enrollmentApplicationCompositionLayer,
-            Layer.succeed(CommerceCoreIdentityClientConfig, {
-              baseUrl: 'https://core.example.test',
-              credentials: everyTenantTestCredentials('test-only-external-owner'),
-            }),
-          ),
         ),
-      );
-      const lifecycle = makeCommercePortalAuthSessionLifecycle(
-        makeCommercePortalAuthSessionStore(provider.executor, yield* SecureRandom.SecureRandom),
-        makeCommercePortalAuthSessionProvider(auth),
-        unauditedCommercePortalAuthRecorder,
-      );
-      const api = HttpApi.make('CommerceCustomerContextApi').addHttpApi(CommercePortalAuthSessionApi);
-      const apiLayer = HttpApiBuilder.layer(api).pipe(
-        Layer.provide(portalAuthSessionApiLive),
-        Layer.provide(
-          Layer.mergeAll(
-            authority,
-            CommerceAuthenticationNamespaceRegistryLive,
-            GatewayPrincipalVerifierLive.pipe(Layer.provide(gateway.verificationLive)),
-            enrollmentApplicationCompositionLayer,
-            Layer.succeed(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
-            Layer.succeed(ActionRuntime, {
-              resolveActionCommit: () => Effect.die('Account GET must not resolve an Action commit'),
-              resolveActionExecution: () => Effect.die('Account GET must not resolve an Action'),
-              runAction: () => Effect.die('Account GET must not execute an Action'),
-            }),
-            Layer.succeed(CommercePortalAuthService, { api: auth.api }),
-            Layer.succeed(CommercePortalAuthSessionLifecycle, lifecycle),
-            Layer.succeed(CommercePortalAuthConfig, configuration),
-            Layer.succeed(CommercePortalAuthAudit, unauditedCommercePortalAuthRecorder),
-            Layer.succeed(CommercePortalAuthRecoveryRateLimitService, {
-              consume: () => Effect.die('Account GET must not spend a sign-in budget'),
-            }),
-            HttpServer.layerServices,
-          ),
-        ),
-      );
-      const app = yield* Effect.acquireRelease(
-        Effect.sync(() => HttpRouter.toWebHandler(apiLayer, { disableLogger: true })),
-        (handler) => Effect.promise(handler.dispose.bind(handler)).pipe(Effect.orDie),
-      );
-      const assertion = yield* issueAcceptanceGatewayAssertion(fixture.admin, gateway, 'commerce-customer-context', {
-        authBindingId: yield* randomId,
-        authContextRef: 'storefront-workload-session',
+      ),
+    ),
+  ).pipe(Effect.map(Context.get(CommerceEnrollmentContinuation)));
+  const parked = yield* fixture.ownerStore.read(identity);
+  expect(parked.state).toBe('VERIFICATION_REQUIRED');
+  expect(parked.lease).toBeUndefined();
+  expect((yield* continuation.advance(identity)).outcome).toBe('HALTED');
+  expect(owner.log.dispatched).toEqual([]);
+  yield* Effect.promise(async () => await auth.api.sendVerificationEmail({ body: { email } }));
+  const token = verificationTokens.at(-1);
+  if (token === undefined) {
+    return yield* Effect.die('The fresh provider must send a real verification token');
+  }
+  yield* Effect.promise(async () => await auth.api.verifyEmail({ query: { token }, returnHeaders: true }));
+  const signedIn = yield* Effect.promise(
+    async () =>
+      await auth.api.signInEmail({
+        body: { email, password: Redacted.value(password) },
+        headers: new Headers({ origin }),
+        returnHeaders: true,
+      }),
+  );
+  const cookie = signedIn.headers
+    .getSetCookie()
+    .map((value) => value.split(';')[0])
+    .join('; ');
+  expect((yield* continuation.advance(identity)).outcome).toBe('COMPLETE');
+  expect((yield* fixture.ownerStore.read(identity)).accountSubject?.providerSubjectId).toBe(providerSubjectId);
+  expect(owner.log.dispatched).toHaveLength(4);
+  // The customer is a person of this Tenant: Core resolves every governed read from the persisted Tenant,
+  // Principal and Commerce portal binding, and the one gate admits the access check from v2 intent.
+  yield* seedCommercePortalCoreRealm({
+    legalEntityId,
+    people: [{ authBindingId, displayName: 'Registered portal customer', principalId, providerSubjectId }],
+    storefront: { authBindingId: yield* randomId, principalId: actorPrincipalId },
+    tenantId,
+    title: 'Enrollment registration account',
+  });
+  yield* grantTestTenantRoleAccess({
+    ...(yield* environmentTestAccessTarget),
+    holders: [{ capabilityKeys: ['commerce.customer-context.retail-access.check'], principalId }],
+    legalEntityIds: [legalEntityId],
+    tenantId,
+  }).pipe(Effect.provideContext(yield* Layer.build(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))));
+  const gateway = yield* makeAcceptanceGatewayIssuer('http://gateway.enrollment-account.test', 'enrollment-account');
+  const resolvedSubjects: string[] = [];
+  const core = Layer.succeed(ExternalIdentityClient, {
+    activatePrincipalBinding: unusedAccountMutation,
+    changePrincipalBindingStatus: unusedAccountMutation,
+    issueExternalGatewayContext: (request) =>
+      issueAcceptanceGatewayAssertion(fixture.admin, gateway, 'commerce-customer-context', {
+        authBindingId,
+        authContextRef: request.authenticationRef,
         authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
         authMethod: 'session',
         legalEntityId,
-        principalId: actorPrincipalId,
+        principalId,
         tenantId,
-      });
-      const response = yield* Effect.promise(
-        async () =>
-          await app.handler(
-            new Request(`${origin}/api/portal-auth/customer-account`, {
-              headers: { authorization: `Bearer ${assertion}`, cookie },
-            }),
-            Context.makeUnsafe<unknown>(new Map()),
+      }).pipe(
+        Effect.flatMap((assertionToken) =>
+          issuedFixtureExpiry(assertionToken).pipe(
+            Effect.map((expiresAt) => ({
+              apiBaseUrl: origin,
+              compositionRevision: fixture.compositionRevision,
+              expiresAt,
+              token: assertionToken,
+            })),
           ),
-      );
-      expect(response.status).toBe(200);
-      const body = yield* Effect.promise(async () => await response.json());
-      expect(body).toMatchObject({ account: { id: providerSubjectId, partyId, tenantId }, state: 'authenticated' });
-      expect(resolvedSubjects).toEqual([providerSubjectId]);
-      return yield* Effect.void;
-    }),
-  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+        ),
+        Effect.orDie,
+      ),
+    readPrincipalBinding: unusedAccountMutation,
+    reservePrincipalBinding: unusedAccountMutation,
+    resolveExternalSubject: (request) =>
+      Effect.gen(function* resolveExternalSubject() {
+        resolvedSubjects.push(request.providerSubjectId);
+        return yield* Schema.decodeUnknownEffect(ResolveExternalSubjectResultSchema)({
+          authBindingId,
+          authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+          bindingRevision: 1,
+          bindingStatus: 'active' as const,
+          outcome: 'RESOLVED' as const,
+          principalId,
+          tenantId,
+        }).pipe(Effect.orDie);
+      }),
+  });
+  const authority = commerceCustomerAuthorityLive.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        core,
+        // The production read runtime admits its reads against this deployment's composition source.
+        productionReadRuntimeLive.pipe(Layer.provide(gateway.verificationLive)),
+        commercePortalAuthPlatformCryptoLive,
+        runner,
+        ContextAccessLive,
+        enrollmentApplicationCompositionLayer,
+        Layer.succeed(CommerceCoreIdentityClientConfig, {
+          baseUrl: 'https://core.example.test',
+          credentials: everyTenantTestCredentials('test-only-external-owner'),
+        }),
+      ),
+    ),
+  );
+  const lifecycle = makeCommercePortalAuthSessionLifecycle(
+    makeCommercePortalAuthSessionStore(provider.executor, yield* SecureRandom.SecureRandom),
+    makeCommercePortalAuthSessionProvider(auth),
+    unauditedCommercePortalAuthRecorder,
+  );
+  const api = HttpApi.make('CommerceCustomerContextApi').addHttpApi(CommercePortalAuthSessionApi);
+  const apiLayer = HttpApiBuilder.layer(api).pipe(
+    Layer.provide(portalAuthSessionApiLive),
+    Layer.provide(
+      Layer.mergeAll(
+        authority,
+        CommerceAuthenticationNamespaceRegistryLive,
+        GatewayPrincipalVerifierLive.pipe(Layer.provide(gateway.verificationLive)),
+        enrollmentApplicationCompositionLayer,
+        Layer.succeed(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
+        Layer.succeed(ActionRuntime, {
+          resolveActionCommit: () => Effect.die('Account GET must not resolve an Action commit'),
+          resolveActionExecution: () => Effect.die('Account GET must not resolve an Action'),
+          runAction: () => Effect.die('Account GET must not execute an Action'),
+        }),
+        Layer.succeed(CommercePortalAuthService, { api: auth.api }),
+        Layer.succeed(CommercePortalAuthSessionLifecycle, lifecycle),
+        Layer.succeed(CommercePortalAuthConfig, configuration),
+        Layer.succeed(CommercePortalAuthAudit, unauditedCommercePortalAuthRecorder),
+        Layer.succeed(CommercePortalAuthRecoveryRateLimitService, {
+          consume: () => Effect.die('Account GET must not spend a sign-in budget'),
+        }),
+        HttpServer.layerServices,
+      ),
+    ),
+  );
+  const app = yield* Effect.acquireRelease(
+    Effect.sync(() => HttpRouter.toWebHandler(apiLayer, { disableLogger: true })),
+    (handler) => Effect.promise(handler.dispose.bind(handler)).pipe(Effect.orDie),
+  );
+  const assertion = yield* issueAcceptanceGatewayAssertion(fixture.admin, gateway, 'commerce-customer-context', {
+    authBindingId: yield* randomId,
+    authContextRef: 'storefront-workload-session',
+    authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+    authMethod: 'session',
+    legalEntityId,
+    principalId: actorPrincipalId,
+    tenantId,
+  });
+  const response = yield* Effect.promise(
+    async () =>
+      await app.handler(
+        new Request(`${origin}/api/portal-auth/customer-account`, {
+          headers: { authorization: `Bearer ${assertion}`, cookie },
+        }),
+        Context.makeUnsafe<unknown>(new Map()),
+      ),
+  );
+  expect(response.status).toBe(200);
+  const body = yield* Effect.promise(async () => await response.json());
+  expect(body).toMatchObject({ account: { id: providerSubjectId, partyId, tenantId }, state: 'authenticated' });
+  expect(resolvedSubjects).toEqual([providerSubjectId]);
+  return yield* Effect.void;
+});
+
+it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'admits the new provider account immediately after verification and one parked enrollment resume',
+    () => immediatelyAdmitsVerifiedEnrollmentScenario,
+  );
+});

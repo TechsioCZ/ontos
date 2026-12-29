@@ -21,7 +21,7 @@ import { ContentUseSchema } from '@app/content-contracts/use';
 import { ContentScopeSchema } from '@app/content-contracts/scope';
 import type { ContentScope } from '@app/content-contracts/scope';
 import { ProductCategoryRefSchema } from '@app/content-contracts/subject';
-import { Duration, Effect, Fiber, Redacted, Schema } from 'effect';
+import { Layer, Duration, Effect, Fiber, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 
 import { fakeNetwork, json } from '@app/storefront-foundation/testing';
@@ -77,6 +77,9 @@ const readProduct = (customerSession?: string) =>
       : facts.read({ context: context(), customerSession: Redacted.make(customerSession), productRef: productRef() }),
   );
 
+const readProductOn = (network: ReturnType<typeof fakeNetwork>, session?: string) =>
+  Effect.flatMap(Layer.build(pageLayer(network)), (page) => Effect.provideContext(readProduct(session), page));
+
 const resourceContext = {
   context: { channel: 'B2C', choices: [], status: 'SELECTION_REQUIRED' },
   hostRevision: 3,
@@ -91,7 +94,9 @@ it.effect('sends scoped uses to the content collection in the same request as th
       [(seen) => seen.url.pathname.endsWith('/storefront/v1/contents'), json(200, unknownResource)],
     ]);
     const query = { homepageUses: 'TENANT:homepage,CHANNEL:banner', host: shopHost, path: '/cs' };
-    const reply = yield* readLocalizedResource(decodeProfile(), query).pipe(Effect.provide(pageLayer(network)));
+    const reply = yield* readLocalizedResource(decodeProfile(), query).pipe(
+      Effect.provideContext(yield* Layer.build(pageLayer(network))),
+    );
     expect(reply).toEqual({ outcome: 'ANSWER', value: { ...resourceContext, page: { _tag: 'UNKNOWN' } } });
     const requests = network.seen.filter((seen) => !isToken(seen));
     expect(requests.map(({ url }) => Object.fromEntries(url.searchParams))).toEqual([
@@ -110,7 +115,7 @@ it.effect('rejects identifier answers to path reads without a second request', (
     for (const [path, body] of cases) {
       const network = fakeNetwork([token, [(seen) => !isToken(seen), json(200, body)]]);
       const error = yield* readLocalizedResource(decodeProfile(), { host: shopHost, path }).pipe(
-        Effect.provide(pageLayer(network)),
+        Effect.provideContext(yield* Layer.build(pageLayer(network))),
         Effect.flip,
       );
       expect(error).toBeInstanceOf(OwnerResponseMismatchError);
@@ -124,13 +129,13 @@ it.effect('rejects localized answers to legacy product and content reads', () =>
     const network = fakeNetwork([token, [(seen) => !isToken(seen), json(200, unknownResource)]]);
     const check = Effect.gen(function* identifiers() {
       const content = yield* ContentFacts;
-      const pageUse = Schema.decodeUnknownSync(ContentUseSchema)({ useKey: 'about-us' });
+      const pageUse = yield* Schema.decodeUnknownEffect(ContentUseSchema)({ useKey: 'about-us' });
       expect(yield* Effect.flip(readProduct())).toBeInstanceOf(OwnerResponseMismatchError);
       expect(
         yield* Effect.flip(content.read({ context: context(), pageUse, scope: { kind: 'TENANT' } })),
       ).toBeInstanceOf(OwnerResponseMismatchError);
     });
-    yield* check.pipe(Effect.provide(pageLayer(network)));
+    yield* check.pipe(Effect.provideContext(yield* Layer.build(pageLayer(network))));
     expect(network.seen.filter((seen) => !isToken(seen))).toHaveLength(2);
   }),
 );
@@ -138,7 +143,7 @@ it.effect('rejects localized answers to legacy product and content reads', () =>
 it.effect('reads a Product with the headers of its own context and nothing of a visitor', () =>
   Effect.gen(function* publicRead() {
     const network = fakeNetwork([token, product]);
-    const answer = yield* readProduct('portal-session-secret').pipe(Effect.provide(pageLayer(network)));
+    const answer = yield* readProductOn(network, 'portal-session-secret');
     expect(answer.outcome).toBe('DISCLOSED');
     const sent = network.seen.find(isProduct);
     expect(sent?.url.pathname).toBe(`/commerce-storefront-api-api/storefront/v1/products/${productId}`);
@@ -158,7 +163,7 @@ it.effect('reads a Product with the headers of its own context and nothing of a 
 it.effect('answers a hidden and an absent Product the same way, with the API code kept for the server', () =>
   Effect.gen(function* hiddenProduct() {
     const network = fakeNetwork([token, [isProduct, problem('products.availability', 404)]]);
-    const answer = yield* readProduct().pipe(Effect.provide(pageLayer(network)));
+    const answer = yield* readProductOn(network);
     expect(answer).toEqual({
       correlationId: 'example-correlation-1',
       outcome: 'NOT_DISCLOSED',
@@ -173,7 +178,7 @@ it.effect('never sends a Tenant reference that is not the application’s', () =
     const foreignTenant = '0198c000-0000-7000-8000-0000000000ff';
     const answer = yield* Effect.flatMap(Effect.service(ProductFacts), (facts) =>
       facts.read({ context: context(), productRef: productRef(foreignTenant) }),
-    ).pipe(Effect.provide(pageLayer(network)));
+    ).pipe(Effect.provideContext(yield* Layer.build(pageLayer(network))));
     expect(answer).toEqual({ outcome: 'NOT_DISCLOSED' });
     expect(network.seen).toHaveLength(0);
   }),
@@ -192,7 +197,7 @@ it.effect('refuses a request context that is not the deployment’s application,
     for (const other of others) {
       const error = yield* Effect.flatMap(Effect.service(ProductFacts), (facts) =>
         facts.read({ context: other, productRef: productRef() }),
-      ).pipe(Effect.provide(pageLayer(network)), Effect.flip);
+      ).pipe(Effect.provideContext(yield* Layer.build(pageLayer(network))), Effect.flip);
       expect(error).toBeInstanceOf(OwnerConfigurationError);
     }
     expect(network.seen).toHaveLength(0);
@@ -201,7 +206,7 @@ it.effect('refuses a request context that is not the deployment’s application,
 
 const fails = (answer: Response) => {
   const network = fakeNetwork([token, [isProduct, answer]]);
-  return { network, run: readProduct().pipe(Effect.provide(pageLayer(network)), Effect.flip) };
+  return { network, run: readProductOn(network).pipe(Effect.flip) };
 };
 
 it.effect('tells an owner that cannot verify from one that is down, and neither from a missing Product', () =>
@@ -252,7 +257,7 @@ it.effect('answers an application fault as a configuration fault and never as a 
 it.effect('answers a refused client at the issuer as a configuration fault', () =>
   Effect.gen(function* revoked() {
     const network = fakeNetwork([[isToken, json(401, { error: 'invalid_client', status: 401 })], product]);
-    const error = yield* readProduct().pipe(Effect.provide(pageLayer(network)), Effect.flip);
+    const error = yield* readProductOn(network).pipe(Effect.flip);
     expect(error).toBeInstanceOf(OwnerConfigurationError);
     expect(network.seen.filter(isProduct)).toHaveLength(0);
   }),
@@ -268,7 +273,7 @@ it.effect('renews the token once when the API refuses a token the issuer had giv
         (seen) => (seen.headers['authorization'] === 'Bearer token-1' ? revoked.clone() : json(200, detailBody)),
       ],
     ]);
-    const answer = yield* readProduct().pipe(Effect.provide(pageLayer(network)));
+    const answer = yield* readProductOn(network);
     expect(answer.outcome).toBe('DISCLOSED');
     expect(network.seen.filter(isProduct).map((seen) => seen.headers['authorization'])).toEqual([
       'Bearer token-1',
@@ -284,7 +289,7 @@ it.effect('repeats a read the API asked to delay by a short Retry-After, within 
       token,
       [isProduct, (_seen, attempt) => (attempt < 3 ? busy.clone() : json(200, detailBody))],
     ]);
-    const fiber = yield* readProduct().pipe(Effect.provide(pageLayer(network)), Effect.forkChild);
+    const fiber = yield* readProductOn(network).pipe(Effect.forkChild);
     yield* TestClock.adjust(Duration.seconds(3));
     const answer = yield* Fiber.join(fiber);
     expect(answer.outcome).toBe('DISCLOSED');
@@ -296,14 +301,14 @@ it.effect('gives up after three attempts, and at once when the delay asked for i
   Effect.gen(function* giveUp() {
     const short = yield* refusal({ code: 'REQUEST_LIMIT_EXCEEDED' }, { 'retry-after': '1' });
     const network = fakeNetwork([token, [isProduct, short]]);
-    const fiber = yield* readProduct().pipe(Effect.provide(pageLayer(network)), Effect.flip, Effect.forkChild);
+    const fiber = yield* readProductOn(network).pipe(Effect.flip, Effect.forkChild);
     yield* TestClock.adjust(Duration.seconds(5));
     expect(yield* Fiber.join(fiber)).toBeInstanceOf(OwnerRateLimitedError);
     expect(network.seen.filter(isProduct)).toHaveLength(3);
 
     const long = yield* refusal({ code: 'REQUEST_LIMIT_EXCEEDED' }, { 'retry-after': '30' });
     const patient = fakeNetwork([token, [isProduct, long]]);
-    const error = yield* readProduct().pipe(Effect.provide(pageLayer(patient)), Effect.flip);
+    const error = yield* readProductOn(patient).pipe(Effect.flip);
     expect(error).toBeInstanceOf(OwnerRateLimitedError);
     expect(error).toMatchObject({ retryAfterSeconds: 30 });
     expect(patient.seen.filter(isProduct)).toHaveLength(1);
@@ -326,7 +331,7 @@ it.effect('spends no more calls than the page was given, retries included', () =
       const second = yield* readProduct().pipe(Effect.flip);
       return { first, second };
     });
-    const { first, second } = yield* program.pipe(Effect.provide(pageLayer(network, 1)));
+    const { first, second } = yield* program.pipe(Effect.provideContext(yield* Layer.build(pageLayer(network, 1))));
     expect(first.outcome).toBe('DISCLOSED');
     expect(second).toBeInstanceOf(OwnerUnavailableError);
     expect(network.seen.filter(isProduct)).toHaveLength(1);
@@ -352,7 +357,7 @@ it.effect('answers an answer that does not match the contract, or is for somethi
 it.effect('never discloses a Product from an answer it cannot read', () =>
   Effect.gen(function* unreadable() {
     const network = fakeNetwork([token], new Response('<html>bad gateway</html>', { status: 502 }));
-    const error = yield* readProduct().pipe(Effect.provide(pageLayer(network)), Effect.flip);
+    const error = yield* readProductOn(network).pipe(Effect.flip);
     expect(Schema.is(Schema.Union([OwnerResponseMismatchError, OwnerUnavailableError]))(error)).toBe(true);
   }),
 );
@@ -374,7 +379,7 @@ it.effect('uses the exact guest purchase in the product response without calling
       sellingLegalEntityId: sellerOne,
     } as const;
     const ask = { ...purchase, context: context({ market }) };
-    const response = Schema.decodeUnknownSync(LocalizedProductResponseSchema)({
+    const response = yield* Schema.decodeUnknownEffect(LocalizedProductResponseSchema)({
       _tag: 'FOUND',
       alternates: { entries: [], revision: 1, status: 'COMPLETE' },
       canonicalUrl: 'https://shop.example.test/cs/cs-product/drill',
@@ -410,7 +415,7 @@ it.effect('uses the exact guest purchase in the product response without calling
       );
       expect(yield* available.read({ ...ask, context: context() })).toEqual({ outcome: 'NOT_DISCLOSED' });
     });
-    yield* check.pipe(Effect.provide(pageLayer(network, 8, undefined, response)));
+    yield* check.pipe(Effect.provideContext(yield* Layer.build(pageLayer(network, 8, undefined, response))));
     expect(network.seen).toHaveLength(0);
   }),
 );
@@ -432,7 +437,7 @@ it.effect('asks the price and the availability of the exact purchase and checks 
       Effect.flatMap(Effect.service(PriceFacts), (facts) => facts.read(purchase)),
       Effect.flatMap(Effect.service(AvailabilityFacts), (facts) => facts.read(purchase)),
     ]);
-    const [price, availability] = yield* program.pipe(Effect.provide(pageLayer(network)));
+    const [price, availability] = yield* program.pipe(Effect.provideContext(yield* Layer.build(pageLayer(network))));
     expect(price).toMatchObject({ facts: { amount: '24.90', outcome: 'PRICED' }, outcome: 'DISCLOSED' });
     expect(availability).toMatchObject({ facts: { outcome: 'INDETERMINATE' }, outcome: 'DISCLOSED' });
     const priceRequest = network.seen.find((seen) => seen.url.pathname.endsWith('/price'));
@@ -456,7 +461,7 @@ it.effect('does not take a price for another quantity as the price of this one',
     ]);
     const error = yield* Effect.flatMap(Effect.service(PriceFacts), (facts) =>
       facts.read({ ...purchase, quantity: '3' }),
-    ).pipe(Effect.provide(pageLayer(network)), Effect.flip);
+    ).pipe(Effect.provideContext(yield* Layer.build(pageLayer(network))), Effect.flip);
     expect(error).toBeInstanceOf(OwnerResponseMismatchError);
   }),
 );
@@ -472,7 +477,7 @@ it.effect('uses the token of the seller of the explicit Market, and never one se
       yield* Effect.flatMap(Effect.service(MarketFacts), (facts) => facts.read({ context: marketIn(sellerTwo) }));
       yield* Effect.flatMap(Effect.service(MarketFacts), (facts) => facts.read({ context: marketIn(sellerOne) }));
     });
-    yield* program.pipe(Effect.provide(pageLayer(network)));
+    yield* program.pipe(Effect.provideContext(yield* Layer.build(pageLayer(network))));
     const forms = network.seen.filter(isToken).map((seen) => new URLSearchParams(seen.body).get('legal_entity_id'));
     expect(forms).toEqual([sellerOne, sellerTwo]);
     const used = network.seen
@@ -494,7 +499,7 @@ it.effect(
       const network = fakeNetwork([token, [(seen) => seen.url.pathname.endsWith('/context'), json(200, choices)]]);
       const answer = yield* Effect.flatMap(Effect.service(MarketFacts), (facts) =>
         facts.read({ context: context() }),
-      ).pipe(Effect.provide(pageLayer(network)));
+      ).pipe(Effect.provideContext(yield* Layer.build(pageLayer(network))));
       expect(answer).toEqual({
         facts: { choices: [{ marketId: marketOne, sellingLegalEntityId: sellerOne }], status: 'SELECTION_REQUIRED' },
         outcome: 'DISCLOSED',
@@ -511,22 +516,22 @@ it.effect(
         token,
         [(seen) => seen.url.pathname.endsWith('/contents/about-us'), json(200, exampleBody('contents.read', 200))],
       ]);
-      const pageUse = Schema.decodeUnknownSync(ContentUseSchema)({ useKey: 'about-us' });
+      const pageUse = yield* Schema.decodeUnknownEffect(ContentUseSchema)({ useKey: 'about-us' });
       const read = (scope: ContentScope) =>
         Effect.flatMap(Effect.service(ContentFacts), (facts) => facts.read({ context: context(), pageUse, scope }));
-      const layer = pageLayer(network);
+      const page = Layer.build(pageLayer(network));
       const scopeSent = () => network.seen.findLast((seen) => seen.url.pathname.endsWith('/contents/about-us'));
-      const tenant = yield* read({ kind: 'TENANT' }).pipe(Effect.provide(layer));
+      const tenant = yield* read({ kind: 'TENANT' }).pipe(Effect.provideContext(yield* page));
       expect(tenant).toMatchObject({ outcome: 'DISCLOSED', servedScope: { kind: 'TENANT' } });
       expect(scopeSent()?.url.searchParams.has('contentScope')).toBe(false);
-      const channel = yield* read({ channel: 'B2C', kind: 'CHANNEL' }).pipe(Effect.provide(layer));
+      const channel = yield* read({ channel: 'B2C', kind: 'CHANNEL' }).pipe(Effect.provideContext(yield* page));
       expect(channel).toMatchObject({ outcome: 'DISCLOSED', servedScope: { channel: 'B2C', kind: 'CHANNEL' } });
       expect(scopeSent()?.url.searchParams.get('contentScope')).toBe('CHANNEL');
       const storefront = yield* read({
         channel: 'B2C',
         kind: 'STOREFRONT',
         storefrontAppId: application.storefrontAppId,
-      }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provideContext(yield* page));
       expect(storefront).toMatchObject({ outcome: 'DISCLOSED', servedScope: { kind: 'STOREFRONT' } });
       expect(scopeSent()?.url.searchParams.get('contentScope')).toBe('STOREFRONT');
       expect(scopeSent()?.url.searchParams.has('storefrontAppId')).toBe(false);
@@ -537,8 +542,8 @@ it.effect(
         { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: 'other-shop' },
       ] as const;
       for (const scope of foreign) {
-        const failure = yield* read(Schema.decodeUnknownSync(ContentScopeSchema)(scope)).pipe(
-          Effect.provide(layer),
+        const failure = yield* read(yield* Schema.decodeUnknownEffect(ContentScopeSchema)(scope)).pipe(
+          Effect.provideContext(yield* page),
           Effect.flip,
         );
         expect(failure).toBeInstanceOf(OwnerConfigurationError);
@@ -546,10 +551,10 @@ it.effect(
       expect(network.seen).toHaveLength(asked);
       const category = yield* Effect.flatMap(Effect.service(CategoryFacts), (facts) =>
         facts.read({ categoryRef, context: context() }),
-      ).pipe(Effect.provide(layer), Effect.flip);
+      ).pipe(Effect.provideContext(yield* page), Effect.flip);
       expect(category).toMatchObject({ capability: 'PRODUCT_CATEGORY_PUBLIC_READ' });
       const publicRead = yield* Effect.flatMap(Effect.service(CategoryFacts), (facts) => facts.publicRead).pipe(
-        Effect.provide(layer),
+        Effect.provideContext(yield* page),
         Effect.flip,
       );
       expect(publicRead).toMatchObject({ capability: 'PRODUCT_CATEGORY_PUBLIC_READ' });
@@ -564,13 +569,18 @@ it.effect('states the Content read missing for a Variant or a Category subject, 
   Effect.gen(function* subjects() {
     const network = fakeNetwork([token]);
     const readSubject = (subject: typeof categoryRef | ReturnType<typeof variantRef>) =>
-      Effect.flatMap(Effect.service(ContentFacts), (facts) =>
-        facts.read({
-          context: context(),
-          pageUse: Schema.decodeUnknownSync(ContentUseSchema)({ subject, useKey: 'about-us' }),
-          scope: { kind: 'TENANT' },
-        }),
-      ).pipe(Effect.provide(pageLayer(network)), Effect.flip);
+      Effect.flatMap(Layer.build(pageLayer(network)), (page) =>
+        Effect.provideContext(
+          Effect.flatMap(Effect.service(ContentFacts), (facts) =>
+            facts.read({
+              context: context(),
+              pageUse: Schema.decodeUnknownSync(ContentUseSchema)({ subject, useKey: 'about-us' }),
+              scope: { kind: 'TENANT' },
+            }),
+          ),
+          page,
+        ),
+      ).pipe(Effect.flip);
     expect(yield* readSubject(variantRef())).toMatchObject({ capability: 'CONTENT_VARIANT_SUBJECT_READ' });
     expect(yield* readSubject(categoryRef)).toMatchObject({ capability: 'CONTENT_CATEGORY_SUBJECT_READ' });
     expect(network.seen.filter((seen) => seen.url.pathname.includes('/contents/'))).toHaveLength(0);
@@ -589,7 +599,7 @@ it.effect('tells a missing language from a text that is not published, and keeps
         pageUse: Schema.decodeUnknownSync(ContentUseSchema)({ useKey: 'about-us' }),
         scope: { kind: 'TENANT' },
       }),
-    ).pipe(Effect.provide(pageLayer(network)));
+    ).pipe(Effect.provideContext(yield* Layer.build(pageLayer(network))));
     expect(answer).toMatchObject({ outcome: 'LANGUAGE_MISSING', ownerCode: 'CONTENT_LANGUAGE_MISSING' });
     expect(tenantA).toBeDefined();
   }),

@@ -170,7 +170,7 @@ it.effect('refuses a reusable Guest assertion on first use even with the same co
 it.effect('refuses Retail before any owner call when Core reuses a successfully admitted Guest scope', () =>
   Effect.gen(function* refuseWarmGuest() {
     yield* TestClock.setTime(epoch);
-    const guest = Schema.decodeUnknownSync(Schema.toType(GuestStorefrontDiscoveryContextSchema))({
+    const guest = yield* Schema.decodeUnknownEffect(Schema.toType(GuestStorefrontDiscoveryContextSchema))({
       ...tuple,
       evaluatedAt: at(0),
       guestEvidence: {
@@ -310,7 +310,7 @@ it.effect('requires one matching decision per requested Product, never Guest, pa
   Effect.gen(function* refuseIncomplete() {
     yield* TestClock.setTime(epoch);
     const answer = disclosure(products);
-    const guest = Schema.decodeUnknownSync(Schema.toType(DiscoveryDisclosureResponseSchema))({
+    const guest = yield* Schema.decodeUnknownEffect(Schema.toType(DiscoveryDisclosureResponseSchema))({
       context: {
         ...answer.context,
         subject: {
@@ -384,14 +384,15 @@ it.effect('distinguishes owner call failures, unavailable answers, mismatched sc
   Effect.gen(function* diagnostics() {
     yield* TestClock.setTime(epoch);
     const messages: string[] = [];
-    const capture = Logger.layer([
+    const capture = new Set([
       Logger.make(({ message }) => {
         messages.push(String(message));
       }),
     ]);
     const admission = yield* fixture().admit;
     yield* TestClock.setTime(epoch + 500);
-    const cases: readonly (readonly [Effect.Effect<unknown, unknown>, string])[] = [
+    type Attempt = ReturnType<typeof fixture>['admit'] | ReturnType<typeof admission.disclose>;
+    const cases: readonly (readonly [Effect.Effect<Effect.Success<Attempt>, Effect.Error<Attempt>>, string])[] = [
       [
         fixture({
           signedIn: () =>
@@ -412,7 +413,7 @@ it.effect('distinguishes owner call failures, unavailable answers, mismatched sc
       [admission.disclose(products), 'RetailProofExpired'],
     ];
     for (const [effect, stage] of cases) {
-      const failure = yield* effect.pipe(Effect.flip, Effect.provide(capture));
+      const failure = yield* effect.pipe(Effect.flip, Effect.provideService(Logger.CurrentLoggers, capture));
       expect(failure).toBeInstanceOf(QueryUnavailable);
       expect(failure).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });
       expect(messages.splice(0)).toEqual([`storefront-read-failure ${client.correlationId} ${stage}`]);

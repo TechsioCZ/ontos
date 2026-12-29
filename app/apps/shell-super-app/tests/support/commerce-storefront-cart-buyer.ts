@@ -203,6 +203,7 @@ export const revokeCounterpartyPermission = Effect.fn(function* revokeCounterpar
     readonly tenantId: string;
   },
 ) {
+  const services = yield* Layer.build(platform);
   yield* revokeBuyerPermission(
     accessCase,
     { legalEntityId: input.legalEntityId, tenantId: input.tenantId },
@@ -212,5 +213,5 @@ export const revokeCounterpartyPermission = Effect.fn(function* revokeCounterpar
       permissionCode: input.permissionCode,
       principalId: input.principalId,
     },
-  ).pipe(Effect.provide(platform));
-});
+  ).pipe(Effect.provideContext(services));
+}, Effect.scoped);

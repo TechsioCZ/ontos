@@ -1,6 +1,6 @@
 import { decodeTargetReference } from '@app/storefront-url-contracts/consumer';
 import type { Schema } from 'effect';
-import { ConfigProvider, Duration, Effect, Layer, Logger, Option } from 'effect';
+import { Context, ConfigProvider, Duration, Effect, Layer, Logger, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { storefrontAddressLookupLayer } from '../../api/index.ts';
@@ -81,7 +81,7 @@ const configured = (credentials: Option.Option<Schema.Json>, shellUrl = Option.s
   if (Option.isSome(shellUrl)) {
     variables['ONTOS_SHELL_GATEWAY_BASE_URL'] = shellUrl.value;
   }
-  return ConfigProvider.layer(ConfigProvider.fromUnknown(variables));
+  return ConfigProvider.fromUnknown(variables);
 };
 const listing = (...keys: Schema.Json[]) => configured(Option.some(keys));
 
@@ -95,9 +95,11 @@ const withInstalled = <A>(
   entries: string[],
   use: (installed: Option.Option<typeof StorefrontAddressesLookupService.Service>) => Effect.Effect<A>,
 ) =>
-  Effect.serviceOption(StorefrontAddressesLookupService).pipe(
-    Effect.flatMap(use),
-    Effect.provide(storefrontAddressLookupLayer.pipe(Layer.provideMerge(wire.layer), Layer.provide(config))),
+  Layer.build(storefrontAddressLookupLayer).pipe(
+    Effect.provideService(ConfigProvider.ConfigProvider, config),
+    Effect.flatMap((services) => use(Context.getOption(services, StorefrontAddressesLookupService))),
+    wire.transport,
+    Effect.scoped,
     Effect.provideService(
       Logger.CurrentLoggers,
       new Set([Logger.make((options) => entries.push(JSON.stringify(Logger.formatStructured.log(options))))]),

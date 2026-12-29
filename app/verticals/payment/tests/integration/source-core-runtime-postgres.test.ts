@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { Effect, Predicate, Schema } from 'effect';
+import { Layer, Effect, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -59,9 +59,6 @@ import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
  * the Core Outbox. Permission and context access are opened here; their matrix is #1153's acceptance.
  * The ERP bank statement and the POS statement are public-contract fixtures of external sources.
  */
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const erpBank = {
   accountRef: 'CZ6508000000192000145399',
@@ -124,8 +121,8 @@ const runtimesFor = Effect.fn('SourceCoreRuntime.runtimes')(function* runtimesFo
   );
 });
 
-it.live('#1152 #1151 Late bank evidence through the real Core runtime: ERP receipt accepted once under R2', () =>
-  native(
+it.layer(Layer.mergeAll(NodeCrypto.layer, paymentUnavailableOwnerPortsLive), { excludeTestServices: true })((suite) => {
+  suite.effect('#1152 #1151 Late bank evidence through the real Core runtime: ERP receipt accepted once under R2', () =>
     Effect.gen(function* lateReceiptThroughCore() {
       const { admin, runtime } = yield* testDatabaseClients;
       const database: EvidenceNativeDatabase = {
@@ -160,19 +157,17 @@ it.live('#1152 #1151 Late bank evidence through the real Core runtime: ERP recei
       const payment = yield* withPersistence(database.database, scope, (persistence) =>
         persistence.insertPayment({ ...paymentInput, executionBinding: bankBinding, method: 'BANK_TRANSFER_ADVANCE' }),
       );
-      const collect = yield* atR1
-        .runAction({
-          payload: {
-            amount: { amountMinor: 100_000, currency: 'CZK' },
-            method: 'BANK_TRANSFER_ADVANCE',
-            operationKey: 'collect-1',
-            paymentId: payment.record.paymentId,
-          },
-          principal,
-          registration: startPaymentCollectionAction,
-          transport: { correlationId: 'payment-bank-collect', idempotencyKey: randomUUID() },
-        })
-        .pipe(Effect.provide(paymentUnavailableOwnerPortsLive));
+      const collect = yield* atR1.runAction({
+        payload: {
+          amount: { amountMinor: 100_000, currency: 'CZK' },
+          method: 'BANK_TRANSFER_ADVANCE',
+          operationKey: 'collect-1',
+          paymentId: payment.record.paymentId,
+        },
+        principal,
+        registration: startPaymentCollectionAction,
+        transport: { correlationId: 'payment-bank-collect', idempotencyKey: randomUUID() },
+      });
 
       const receipt = {
         amount: { amountMinor: 100_000, currency: 'CZK' },
@@ -241,11 +236,9 @@ it.live('#1152 #1151 Late bank evidence through the real Core runtime: ERP recei
         toOutcome: 'EFFECT_CONFIRMED',
       });
     }),
-  ),
-);
+  );
 
-it.live('#1152 Unauthorized manual mark paid through the real Core runtime: refused, nothing committed', () =>
-  native(
+  suite.effect('#1152 Unauthorized manual mark paid through the real Core runtime: refused, nothing committed', () =>
     Effect.gen(function* unauthorizedThroughCore() {
       const { admin, runtime } = yield* testDatabaseClients;
       const database: EvidenceNativeDatabase = {
@@ -303,117 +296,115 @@ it.live('#1152 Unauthorized manual mark paid through the real Core runtime: refu
       );
       expect(after.payment.coverageRevision).toBe(payment.record.coverageRevision);
     }),
-  ),
-);
+  );
 
-/** The refusal of a statement from a principal that is not bound to the claimed source authority. */
-const isSourceRejected = Schema.is(PaymentSourceRejected);
-const expectForbiddenSource = (failure: { readonly _tag: string }) =>
-  expect(isSourceRejected(failure) ? failure.code : undefined).toBe('payment_source_authority_forbidden');
+  /** The refusal of a statement from a principal that is not bound to the claimed source authority. */
+  const isSourceRejected = Schema.is(PaymentSourceRejected);
+  const expectForbiddenSource = (failure: { readonly _tag: string }) =>
+    expect(isSourceRejected(failure) ? failure.code : undefined).toBe('payment_source_authority_forbidden');
 
-it.live('#1152 an occurrence replay requires the exact original authority, even on the same source account', () =>
-  native(
-    Effect.gen(function* occurrenceAuthority() {
-      const { admin, runtime } = yield* testDatabaseClients;
-      const database: EvidenceNativeDatabase = {
-        coreAdmin: yield* makeTestDatabaseFromClient(admin, coreRelations),
-        database: yield* makeTestDatabaseFromClient(runtime, coreRelations),
-        runtimeClient: runtime,
-      };
-      const scope = yield* makeTestScope;
-      yield* seedCoreScope(database, scope);
-      const originalPrincipal = principalOf(scope);
-      const alternate = yield* seedPrincipal(database, scope, 'Deferred-only source submitter');
-      const actions = yield* runtimesFor(database, COMPOSITION_R1);
-      const factFamily = 'SETTLEMENT_REMITTANCE';
-      const configure = (
-        method: 'BANK_TRANSFER_ADVANCE' | 'DEFERRED_INVOICE',
-        submitter: string,
-        status: 'ACTIVE' | 'REVOKED',
-      ) =>
-        actions.runAction({
-          payload: {
-            factFamily,
-            method,
-            reason: 'Settlement reporting authority',
-            refundRoute: false,
-            source: erpBank,
-            status,
-            submitterPrincipalIds: [submitter],
-          },
-          principal: originalPrincipal,
-          registration: configurePaymentSourceAuthorityAction,
-          transport: { correlationId: 'settlement-authority', idempotencyKey: randomUUID() },
+  suite.effect(
+    '#1152 an occurrence replay requires the exact original authority, even on the same source account',
+    () =>
+      Effect.gen(function* occurrenceAuthority() {
+        const { admin, runtime } = yield* testDatabaseClients;
+        const database: EvidenceNativeDatabase = {
+          coreAdmin: yield* makeTestDatabaseFromClient(admin, coreRelations),
+          database: yield* makeTestDatabaseFromClient(runtime, coreRelations),
+          runtimeClient: runtime,
+        };
+        const scope = yield* makeTestScope;
+        yield* seedCoreScope(database, scope);
+        const originalPrincipal = principalOf(scope);
+        const alternate = yield* seedPrincipal(database, scope, 'Deferred-only source submitter');
+        const actions = yield* runtimesFor(database, COMPOSITION_R1);
+        const factFamily = 'SETTLEMENT_REMITTANCE';
+        const configure = (
+          method: 'BANK_TRANSFER_ADVANCE' | 'DEFERRED_INVOICE',
+          submitter: string,
+          status: 'ACTIVE' | 'REVOKED',
+        ) =>
+          actions.runAction({
+            payload: {
+              factFamily,
+              method,
+              reason: 'Settlement reporting authority',
+              refundRoute: false,
+              source: erpBank,
+              status,
+              submitterPrincipalIds: [submitter],
+            },
+            principal: originalPrincipal,
+            registration: configurePaymentSourceAuthorityAction,
+            transport: { correlationId: 'settlement-authority', idempotencyKey: randomUUID() },
+          });
+        const original = yield* configure('BANK_TRANSFER_ADVANCE', scope.principalId, 'ACTIVE');
+        yield* configure('DEFERRED_INVOICE', alternate.principalId, 'ACTIVE');
+
+        const input = yield* newPaymentInput(scope);
+        const { record: payment } = yield* withPersistence(database.database, scope, (persistence) =>
+          persistence.insertPayment({ ...input, executionBinding: bankBinding, method: 'BANK_TRANSFER_ADVANCE' }),
+        );
+        const collect = yield* collectInput(scope, { amountMinor: 100_000, paymentId: payment.paymentId }, 'collect-1');
+        const { record: operation } = yield* withPersistence(database.database, scope, (persistence) =>
+          persistence.insertOperation({ ...collect, binding: bankBinding }),
+        );
+        const statement = {
+          factFamily,
+          factKind: 'SETTLEMENT_OBSERVED',
+          operationId: operation.operationId,
+          paymentId: payment.paymentId,
+          source: erpBank,
+          sourceOccurrenceId: 'bank-settlement-occurrence',
+          sourceRevision: 1,
+        } as const;
+        const changed = { ...statement, evidenceRef: 'different-document' };
+        const submit = (
+          principal: ReturnType<typeof principalOf>,
+          payload: typeof AcceptPaymentObservationPayloadSchema.Encoded,
+        ) =>
+          actions.runAction({
+            payload,
+            principal,
+            registration: acceptPaymentObservationAction,
+            transport: { correlationId: 'settlement-observation', idempotencyKey: randomUUID() },
+          });
+
+        const first = yield* submit(originalPrincipal, statement);
+        expect(first).toMatchObject({
+          acceptanceOutcome: 'ACCEPTED_OBSERVATION',
+          sourceAuthorityId: original.sourceAuthorityId,
         });
-      const original = yield* configure('BANK_TRANSFER_ADVANCE', scope.principalId, 'ACTIVE');
-      yield* configure('DEFERRED_INVOICE', alternate.principalId, 'ACTIVE');
-
-      const input = yield* newPaymentInput(scope);
-      const { record: payment } = yield* withPersistence(database.database, scope, (persistence) =>
-        persistence.insertPayment({ ...input, executionBinding: bankBinding, method: 'BANK_TRANSFER_ADVANCE' }),
-      );
-      const collect = yield* collectInput(scope, { amountMinor: 100_000, paymentId: payment.paymentId }, 'collect-1');
-      const { record: operation } = yield* withPersistence(database.database, scope, (persistence) =>
-        persistence.insertOperation({ ...collect, binding: bankBinding }),
-      );
-      const statement = {
-        factFamily,
-        factKind: 'SETTLEMENT_OBSERVED',
-        operationId: operation.operationId,
-        paymentId: payment.paymentId,
-        source: erpBank,
-        sourceOccurrenceId: 'bank-settlement-occurrence',
-        sourceRevision: 1,
-      } as const;
-      const changed = { ...statement, evidenceRef: 'different-document' };
-      const submit = (
-        principal: ReturnType<typeof principalOf>,
-        payload: typeof AcceptPaymentObservationPayloadSchema.Encoded,
-      ) =>
-        actions.runAction({
-          payload,
-          principal,
-          registration: acceptPaymentObservationAction,
-          transport: { correlationId: 'settlement-observation', idempotencyKey: randomUUID() },
+        const originalReplay = yield* submit(originalPrincipal, statement);
+        expect(originalReplay).toMatchObject({
+          acceptanceOutcome: 'DUPLICATE',
+          observationId: first.observationId,
+          operationId: operation.operationId,
+          paymentId: payment.paymentId,
+          sourceAuthorityId: original.sourceAuthorityId,
         });
+        expect(yield* failureCodeOf(submit(originalPrincipal, changed))).toBe('payment_source_occurrence_conflict');
+        expectForbiddenSource(yield* submit(alternate.principal, statement).pipe(Effect.flip));
+        expectForbiddenSource(yield* submit(alternate.principal, changed).pipe(Effect.flip));
 
-      const first = yield* submit(originalPrincipal, statement);
-      expect(first).toMatchObject({
-        acceptanceOutcome: 'ACCEPTED_OBSERVATION',
-        sourceAuthorityId: original.sourceAuthorityId,
-      });
-      const originalReplay = yield* submit(originalPrincipal, statement);
-      expect(originalReplay).toMatchObject({
-        acceptanceOutcome: 'DUPLICATE',
-        observationId: first.observationId,
-        operationId: operation.operationId,
-        paymentId: payment.paymentId,
-        sourceAuthorityId: original.sourceAuthorityId,
-      });
-      expect(yield* failureCodeOf(submit(originalPrincipal, changed))).toBe('payment_source_occurrence_conflict');
-      expectForbiddenSource(yield* submit(alternate.principal, statement).pipe(Effect.flip));
-      expectForbiddenSource(yield* submit(alternate.principal, changed).pipe(Effect.flip));
+        yield* configure('BANK_TRANSFER_ADVANCE', scope.principalId, 'REVOKED');
+        expectForbiddenSource(yield* submit(originalPrincipal, statement).pipe(Effect.flip));
+        expectForbiddenSource(yield* submit(alternate.principal, statement).pipe(Effect.flip));
+        const [recorded] = yield* admin.unsafe<{ observations: number }>(
+          'select count(*)::integer as observations from payment.observations where tenant_id = $1',
+          [scope.tenantId],
+        );
+        expect(recorded?.observations).toBe(1);
+      }),
+  );
 
-      yield* configure('BANK_TRANSFER_ADVANCE', scope.principalId, 'REVOKED');
-      expectForbiddenSource(yield* submit(originalPrincipal, statement).pipe(Effect.flip));
-      expectForbiddenSource(yield* submit(alternate.principal, statement).pipe(Effect.flip));
-      const [recorded] = yield* admin.unsafe<{ observations: number }>(
-        'select count(*)::integer as observations from payment.observations where tenant_id = $1',
-        [scope.tenantId],
-      );
-      expect(recorded?.observations).toBe(1);
-    }),
-  ),
-);
+  const bankReceiptCases = [
+    { factFamily: 'BANK_ACCOUNTING_RECEIPT', method: 'BANK_TRANSFER_ADVANCE' },
+    { factFamily: 'DEFERRED_INVOICE_RECEIPT', method: 'DEFERRED_INVOICE' },
+  ] as const;
 
-const bankReceiptCases = [
-  { factFamily: 'BANK_ACCOUNTING_RECEIPT', method: 'BANK_TRANSFER_ADVANCE' },
-  { factFamily: 'DEFERRED_INVOICE_RECEIPT', method: 'DEFERRED_INVOICE' },
-] as const;
-
-for (const { factFamily, method } of bankReceiptCases) {
-  it.live(`#1152 ${method} pins the original bank receipt authority without rebinding legacy collections`, () =>
-    native(
+  for (const { factFamily, method } of bankReceiptCases) {
+    suite.effect(`#1152 ${method} pins the original bank receipt authority without rebinding legacy collections`, () =>
       Effect.gen(function* originalBankReceiptAuthority() {
         const { admin, runtime } = yield* testDatabaseClients;
         const database: EvidenceNativeDatabase = {
@@ -451,19 +442,17 @@ for (const { factFamily, method } of bankReceiptCases) {
           return record;
         });
         const start = (paymentId: string) =>
-          actions
-            .runAction({
-              payload: {
-                amount: { amountMinor: 100_000, currency: 'CZK' },
-                method,
-                operationKey: 'collect-1',
-                paymentId,
-              },
-              principal,
-              registration: startPaymentCollectionAction,
-              transport: { correlationId: 'payment-bank-collect', idempotencyKey: randomUUID() },
-            })
-            .pipe(Effect.provide(paymentUnavailableOwnerPortsLive));
+          actions.runAction({
+            payload: {
+              amount: { amountMinor: 100_000, currency: 'CZK' },
+              method,
+              operationKey: 'collect-1',
+              paymentId,
+            },
+            principal,
+            registration: startPaymentCollectionAction,
+            transport: { correlationId: 'payment-bank-collect', idempotencyKey: randomUUID() },
+          });
         const submit = (paymentId: string, operationId: string, source: Receipt['source']) =>
           actions.runAction({
             payload: {
@@ -541,14 +530,12 @@ for (const { factFamily, method } of bankReceiptCases) {
         );
         expect(recorded?.observations).toBe(1);
       }),
-    ),
-  );
-}
+    );
+  }
 
-it.live(
-  '#1153 #1152 Only principals bound to a source authority speak as it: bound accepted, another permitted principal and a revoked binding refused',
-  () =>
-    native(
+  suite.effect(
+    '#1153 #1152 Only principals bound to a source authority speak as it: bound accepted, another permitted principal and a revoked binding refused',
+    () =>
       Effect.gen(function* boundSubmitters() {
         const { admin, runtime } = yield* testDatabaseClients;
         const database: EvidenceNativeDatabase = {
@@ -682,115 +669,115 @@ it.live(
           { revision: 2, submitter_principal_ids: [carrier.principalId] },
         ]);
       }),
-    ),
-);
+  );
 
-it.live('#1153 #1152 Local POS evidence is accepted only from an operator bound to the configured POS source', () =>
-  native(
-    Effect.gen(function* boundOperator() {
-      const { admin, runtime } = yield* testDatabaseClients;
-      const database: EvidenceNativeDatabase = {
-        coreAdmin: yield* makeTestDatabaseFromClient(admin, coreRelations),
-        database: yield* makeTestDatabaseFromClient(runtime, coreRelations),
-        runtimeClient: runtime,
-      };
-      const scope = yield* makeTestScope;
-      yield* seedCoreScope(database, scope);
-      const staff = principalOf(scope);
-      const cashier = yield* seedPrincipal(database, scope, 'Prague store cashier');
-      const actions = yield* runtimesFor(database, COMPOSITION_R1);
-      const posSource = {
-        accountRef: 'pos-drawer-1',
-        environment: 'production',
-        sourceKind: 'LOCAL_POS_OPERATOR',
-        sourceSystem: 'store-pos',
-      } as const;
-      const configurePos = (pickupCapabilityRef: string) =>
-        actions.runAction({
-          payload: {
-            factFamily: 'LOCAL_POS_COLLECTION',
+  suite.effect(
+    '#1153 #1152 Local POS evidence is accepted only from an operator bound to the configured POS source',
+    () =>
+      Effect.gen(function* boundOperator() {
+        const { admin, runtime } = yield* testDatabaseClients;
+        const database: EvidenceNativeDatabase = {
+          coreAdmin: yield* makeTestDatabaseFromClient(admin, coreRelations),
+          database: yield* makeTestDatabaseFromClient(runtime, coreRelations),
+          runtimeClient: runtime,
+        };
+        const scope = yield* makeTestScope;
+        yield* seedCoreScope(database, scope);
+        const staff = principalOf(scope);
+        const cashier = yield* seedPrincipal(database, scope, 'Prague store cashier');
+        const actions = yield* runtimesFor(database, COMPOSITION_R1);
+        const posSource = {
+          accountRef: 'pos-drawer-1',
+          environment: 'production',
+          sourceKind: 'LOCAL_POS_OPERATOR',
+          sourceSystem: 'store-pos',
+        } as const;
+        const configurePos = (pickupCapabilityRef: string) =>
+          actions.runAction({
+            payload: {
+              factFamily: 'LOCAL_POS_COLLECTION',
+              method: 'PAY_ON_PICKUP_OR_ON_SITE',
+              pickupCapabilityRef,
+              reason: 'This store POS records pickup payments at its configured site',
+              refundRoute: false,
+              source: posSource,
+              status: 'ACTIVE',
+              submitterPrincipalIds: [cashier.principalId],
+            },
+            principal: staff,
+            registration: configurePaymentSourceAuthorityAction,
+            transport: { correlationId: 'payment-source-pos', idempotencyKey: randomUUID() },
+          });
+        const paymentInput = yield* newPaymentInput(scope);
+        const payment = yield* withPersistence(database.database, scope, (persistence) =>
+          persistence.insertPayment({
+            ...paymentInput,
+            executionBinding: pickupBinding,
             method: 'PAY_ON_PICKUP_OR_ON_SITE',
-            pickupCapabilityRef,
-            reason: 'This store POS records pickup payments at its configured site',
-            refundRoute: false,
-            source: posSource,
-            status: 'ACTIVE',
-            submitterPrincipalIds: [cashier.principalId],
-          },
-          principal: staff,
-          registration: configurePaymentSourceAuthorityAction,
-          transport: { correlationId: 'payment-source-pos', idempotencyKey: randomUUID() },
-        });
-      const paymentInput = yield* newPaymentInput(scope);
-      const payment = yield* withPersistence(database.database, scope, (persistence) =>
-        persistence.insertPayment({
-          ...paymentInput,
-          executionBinding: pickupBinding,
+          }),
+        );
+        const collectRequest = yield* collectInput(
+          scope,
+          { amountMinor: 100_000, paymentId: payment.record.paymentId },
+          'collect-1',
+        );
+        yield* withPersistence(database.database, scope, (persistence) =>
+          persistence.insertOperation({ ...collectRequest, binding: pickupBinding }),
+        );
+        const record = (principal: ReturnType<typeof principalOf>, sourceOccurrenceId: string) =>
+          actions.runAction({
+            payload: {
+              amount: { amountMinor: 100_000, currency: 'CZK' },
+              evidenceRef: sourceOccurrenceId,
+              factFamily: 'LOCAL_POS_COLLECTION',
+              factKind: 'COLLECTION_CONFIRMED',
+              paymentId: payment.record.paymentId,
+              pickupCapabilityRef: 'pickup-prague-1',
+              reason: 'Customer paid at pickup',
+              source: posSource,
+              sourceOccurrenceId,
+              sourceRevision: 1,
+            },
+            principal,
+            registration: recordPaymentLocalEvidenceAction,
+            transport: { correlationId: 'payment-source-pos-record', idempotencyKey: randomUUID() },
+          });
+
+        yield* seedSourceAuthority(database.database, scope, {
+          ...posSource,
+          factFamily: 'LOCAL_POS_COLLECTION',
           method: 'PAY_ON_PICKUP_OR_ON_SITE',
-        }),
-      );
-      const collectRequest = yield* collectInput(
-        scope,
-        { amountMinor: 100_000, paymentId: payment.record.paymentId },
-        'collect-1',
-      );
-      yield* withPersistence(database.database, scope, (persistence) =>
-        persistence.insertOperation({ ...collectRequest, binding: pickupBinding }),
-      );
-      const record = (principal: ReturnType<typeof principalOf>, sourceOccurrenceId: string) =>
-        actions.runAction({
-          payload: {
-            amount: { amountMinor: 100_000, currency: 'CZK' },
-            evidenceRef: sourceOccurrenceId,
-            factFamily: 'LOCAL_POS_COLLECTION',
-            factKind: 'COLLECTION_CONFIRMED',
-            paymentId: payment.record.paymentId,
-            pickupCapabilityRef: 'pickup-prague-1',
-            reason: 'Customer paid at pickup',
-            source: posSource,
-            sourceOccurrenceId,
-            sourceRevision: 1,
-          },
-          principal,
-          registration: recordPaymentLocalEvidenceAction,
-          transport: { correlationId: 'payment-source-pos-record', idempotencyKey: randomUUID() },
+          refundRoute: false,
         });
+        expectForbiddenSource(yield* record(staff, 'pos-receipt-legacy-site').pipe(Effect.flip));
+        const wrongSite = yield* configurePos('pickup-brno-1');
+        expectForbiddenSource(yield* record(cashier.principal, 'pos-receipt-wrong-site').pipe(Effect.flip));
+        const exactSite = yield* configurePos(pickupBinding.pickupCapabilityRef);
+        expect(exactSite).toMatchObject({ pickupCapabilityRef: pickupBinding.pickupCapabilityRef });
+        expect(exactSite.sourceAuthorityId).not.toBe(wrongSite.sourceAuthorityId);
+        yield* expectSqlFailure(
+          admin.unsafe(
+            'update payment.source_authorities set pickup_capability_ref = $1, revision = revision + 1 where source_authority_id = $2',
+            ['pickup-ostrava-1', exactSite.sourceAuthorityId],
+          ),
+          '23514',
+          'payment_source_authority_transition_ck',
+        );
 
-      yield* seedSourceAuthority(database.database, scope, {
-        ...posSource,
-        factFamily: 'LOCAL_POS_COLLECTION',
-        method: 'PAY_ON_PICKUP_OR_ON_SITE',
-        refundRoute: false,
-      });
-      expectForbiddenSource(yield* record(staff, 'pos-receipt-legacy-site').pipe(Effect.flip));
-      const wrongSite = yield* configurePos('pickup-brno-1');
-      expectForbiddenSource(yield* record(cashier.principal, 'pos-receipt-wrong-site').pipe(Effect.flip));
-      const exactSite = yield* configurePos(pickupBinding.pickupCapabilityRef);
-      expect(exactSite).toMatchObject({ pickupCapabilityRef: pickupBinding.pickupCapabilityRef });
-      expect(exactSite.sourceAuthorityId).not.toBe(wrongSite.sourceAuthorityId);
-      yield* expectSqlFailure(
-        admin.unsafe(
-          'update payment.source_authorities set pickup_capability_ref = $1, revision = revision + 1 where source_authority_id = $2',
-          ['pickup-ostrava-1', exactSite.sourceAuthorityId],
-        ),
-        '23514',
-        'payment_source_authority_transition_ck',
-      );
+        // Holding the local-evidence permission is not being the configured POS operator.
+        expectForbiddenSource(yield* record(staff, 'pos-receipt-staff').pipe(Effect.flip));
+        const [before] = yield* admin.unsafe<{ observations: number }>(
+          'select count(*)::integer as observations from payment.observations where tenant_id = $1',
+          [scope.tenantId],
+        );
+        expect(before).toEqual({ observations: 0 });
 
-      // Holding the local-evidence permission is not being the configured POS operator.
-      expectForbiddenSource(yield* record(staff, 'pos-receipt-staff').pipe(Effect.flip));
-      const [before] = yield* admin.unsafe<{ observations: number }>(
-        'select count(*)::integer as observations from payment.observations where tenant_id = $1',
-        [scope.tenantId],
-      );
-      expect(before).toEqual({ observations: 0 });
-
-      const accepted = yield* record(cashier.principal, 'pos-receipt-882');
-      expect(accepted).toMatchObject({
-        acceptanceOutcome: 'ACCEPTED_OBSERVATION',
-        outcomeChange: { from: 'PENDING', to: 'EFFECT_CONFIRMED' },
-        sourceAuthorityId: exactSite.sourceAuthorityId,
-      });
-    }),
-  ),
-);
+        const accepted = yield* record(cashier.principal, 'pos-receipt-882');
+        expect(accepted).toMatchObject({
+          acceptanceOutcome: 'ACCEPTED_OBSERVATION',
+          outcomeChange: { from: 'PENDING', to: 'EFFECT_CONFIRMED' },
+          sourceAuthorityId: exactSite.sourceAuthorityId,
+        });
+      }),
+  );
+});

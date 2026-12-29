@@ -200,7 +200,7 @@ describe('B2B projection Market tuple', () => {
       const jobKey = 'commerce.search.run-search-projection-work';
       const runReference = '77777777-7777-4777-8777-777777777777';
       const principalId = '44444444-4444-4444-8444-444444444444';
-      const workload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+      const workload = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
         admissionInvocationId: '55555555-5555-4555-8555-555555555555',
         bindingIncarnation: '66666666-6666-4666-8666-666666666666',
         declarationKey: b2bDeclaration,
@@ -247,8 +247,8 @@ describe('B2B projection Market tuple', () => {
           },
           { operationAt: instant(ownerInstant), sequence: 1 },
         );
-      const guestAssertion = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
-        ...Schema.encodeSync(RegisteredGatewayWorkloadSchema)(workload),
+      const guestAssertion = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
+        ...(yield* Schema.encodeEffect(RegisteredGatewayWorkloadSchema)(workload)),
         declarationKey: guestProjectionMarketTupleRead.descriptor.accessDeclaration?.key,
         entrypointKey: guestProjectionMarketTupleRead.descriptor.entrypoint.entrypointKey,
       });
@@ -257,8 +257,8 @@ describe('B2B projection Market tuple', () => {
           // An assertion admitted for the Guest B2C read never obtains B2B facts.
           verified(guestAssertion),
           verified(
-            Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
-              ...Schema.encodeSync(RegisteredGatewayWorkloadSchema)(workload),
+            yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
+              ...(yield* Schema.encodeEffect(RegisteredGatewayWorkloadSchema)(workload)),
               sourceAppId: 'commerce-search',
             }),
           ),

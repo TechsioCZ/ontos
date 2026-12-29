@@ -118,8 +118,10 @@ const wonOpportunity = Effect.gen(function* wonOpportunityFixture() {
     subjectResourceType: 'opportunity',
     tenantId,
   });
-  const evidence = GatewayOriginatorEvidenceLive.pipe(
-    Layer.provide(Layer.mergeAll(Layer.succeed(CoreDatabase, { executor: core }), Layer.succeed(AuthDatabase, auth))),
+  const evidence = yield* Layer.build(
+    GatewayOriginatorEvidenceLive.pipe(
+      Layer.provide(Layer.mergeAll(Layer.succeed(CoreDatabase, { executor: core }), Layer.succeed(AuthDatabase, auth))),
+    ),
   );
   return { companyA, companyB, evidence, invocation, otherCompany, otherTenantId, tenantId };
 });
@@ -164,45 +166,47 @@ const decide = (claim: Parameters<typeof originatorClaim>[0]) =>
     );
   });
 
-it.live('lets a won-opportunity message of company A obtain a delegated context for company A only', () =>
-  Effect.scoped(
-    Effect.gen(function* wonOpportunityIsCompanyBound() {
-      const fixture = yield* wonOpportunity;
-      const run = (claim: Parameters<typeof originatorClaim>[0]) =>
-        decide(claim).pipe(Effect.provide(fixture.evidence));
-      const base = { actionInvocationId: fixture.invocation, tenantId: fixture.tenantId };
-      // The message is company A's: the context names A, whether the caller restates A or names nothing.
-      expect(yield* run({ ...base, messageLegalEntityId: fixture.companyA })).toBe(fixture.companyA);
-      expect(yield* run({ ...base, legalEntityId: fixture.companyA, messageLegalEntityId: fixture.companyA })).toBe(
-        fixture.companyA,
-      );
-      // Naming company B beside company A's message is refused.
-      expect(yield* run({ ...base, legalEntityId: fixture.companyB, messageLegalEntityId: fixture.companyA })).toBe(
-        'refused:originator_company_mismatch',
-      );
-      // A message claimed for company B, of an invocation Core recorded in company A, is refused as well.
-      expect(yield* run({ ...base, messageLegalEntityId: fixture.companyB })).toBe(
-        'refused:originator_company_mismatch',
-      );
-    }),
-  ).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer))),
-);
-
-it.live('finds the message company only where Core recorded the event: its company, in its own tenant', () =>
-  Effect.scoped(
-    Effect.gen(function* messageCompanyLookup() {
-      const fixture = yield* wonOpportunity;
-      const recorded = (input: { readonly legalEntityId: string; readonly tenantId: string }) =>
-        GatewayOriginatorEvidence.pipe(
-          Effect.flatMap((evidence) =>
-            evidence.messageCompanyRecorded({ actionInvocationId: fixture.invocation, ...input }),
-          ),
-          Effect.provide(fixture.evidence),
+it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })((suite) => {
+  suite.effect('lets a won-opportunity message of company A obtain a delegated context for company A only', () =>
+    Effect.scoped(
+      Effect.gen(function* wonOpportunityIsCompanyBound() {
+        const fixture = yield* wonOpportunity;
+        const run = (claim: Parameters<typeof originatorClaim>[0]) =>
+          decide(claim).pipe(Effect.provideContext(fixture.evidence));
+        const base = { actionInvocationId: fixture.invocation, tenantId: fixture.tenantId };
+        // The message is company A's: the context names A, whether the caller restates A or names nothing.
+        expect(yield* run({ ...base, messageLegalEntityId: fixture.companyA })).toBe(fixture.companyA);
+        expect(yield* run({ ...base, legalEntityId: fixture.companyA, messageLegalEntityId: fixture.companyA })).toBe(
+          fixture.companyA,
         );
-      expect(yield* recorded({ legalEntityId: fixture.companyA, tenantId: fixture.tenantId })).toBe(true);
-      expect(yield* recorded({ legalEntityId: fixture.companyB, tenantId: fixture.tenantId })).toBe(false);
-      expect(yield* recorded({ legalEntityId: fixture.companyA, tenantId: fixture.otherTenantId })).toBe(false);
-      expect(yield* recorded({ legalEntityId: fixture.otherCompany, tenantId: fixture.otherTenantId })).toBe(false);
-    }),
-  ).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer))),
-);
+        // Naming company B beside company A's message is refused.
+        expect(yield* run({ ...base, legalEntityId: fixture.companyB, messageLegalEntityId: fixture.companyA })).toBe(
+          'refused:originator_company_mismatch',
+        );
+        // A message claimed for company B, of an invocation Core recorded in company A, is refused as well.
+        expect(yield* run({ ...base, messageLegalEntityId: fixture.companyB })).toBe(
+          'refused:originator_company_mismatch',
+        );
+      }),
+    ),
+  );
+
+  suite.effect('finds the message company only where Core recorded the event: its company, in its own tenant', () =>
+    Effect.scoped(
+      Effect.gen(function* messageCompanyLookup() {
+        const fixture = yield* wonOpportunity;
+        const recorded = (input: { readonly legalEntityId: string; readonly tenantId: string }) =>
+          GatewayOriginatorEvidence.pipe(
+            Effect.flatMap((evidence) =>
+              evidence.messageCompanyRecorded({ actionInvocationId: fixture.invocation, ...input }),
+            ),
+            Effect.provideContext(fixture.evidence),
+          );
+        expect(yield* recorded({ legalEntityId: fixture.companyA, tenantId: fixture.tenantId })).toBe(true);
+        expect(yield* recorded({ legalEntityId: fixture.companyB, tenantId: fixture.tenantId })).toBe(false);
+        expect(yield* recorded({ legalEntityId: fixture.companyA, tenantId: fixture.otherTenantId })).toBe(false);
+        expect(yield* recorded({ legalEntityId: fixture.otherCompany, tenantId: fixture.otherTenantId })).toBe(false);
+      }),
+    ),
+  );
+});

@@ -14,7 +14,7 @@ import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/ac
 import type { TestGateAnswer } from '@app/core-runtime/access/enforcement';
 import { staffAuthenticationNamespaceRegistryLayer } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
-import { Effect, Layer, Result, Schema } from 'effect';
+import { Context, Effect, Layer, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ShellCryptoLive } from '../../api/auth/gateway-issuer.ts';
@@ -174,153 +174,158 @@ const contract = (selectorBearing: boolean) => ({
 });
 
 /** Actual Shell registration and Core Read lifecycle, with only authority and transport I/O scripted. */
-const runResource = Effect.fn('ResourcePresentationTest.run')(
-  function* runResource(selectorBearing: boolean, answer: TestGateAnswer, detailAllowed = true) {
-    const snapshot = yield* makeCompositionSnapshot([contract(selectorBearing)]);
-    const catalog = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
-    const access = makeTestAccessDecision({
-      answers: {
-        [detailKey]: { outcome: detailAllowed === true ? 'ALLOWED' : 'DENIED' },
-        [searchAccessKey]: answer,
-      },
-    });
-    const calls = { assertions: 0, detail: 0 };
-    const states = {
-      getTenantModuleStates: (_tenantId: string, moduleIds: readonly string[]) =>
-        Effect.succeed(moduleIds.map((moduleKey) => ({ moduleKey, state: 'active' as const }))),
-      listActiveTenantModules: neverCalled,
-      listTenantModuleStates: neverCalled,
-    };
-    const definitionsLayer = createShellGovernedReadDefinitionsLayer(
-      {
-        resource: {
-          detail: () => {
-            calls.detail += 1;
-            return Effect.succeed({ fields: [], title: 'Private record detail' });
-          },
-          timeline: neverCalled,
+const runResource = Effect.fn('ResourcePresentationTest.run')(function* runResource(
+  selectorBearing: boolean,
+  answer: TestGateAnswer,
+  detailAllowed = true,
+) {
+  const snapshot = yield* makeCompositionSnapshot([contract(selectorBearing)]);
+  const catalog = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
+  const access = makeTestAccessDecision({
+    answers: {
+      [detailKey]: { outcome: detailAllowed === true ? 'ALLOWED' : 'DENIED' },
+      [searchAccessKey]: answer,
+    },
+  });
+  const calls = { assertions: 0, detail: 0 };
+  const states = {
+    getTenantModuleStates: (_tenantId: string, moduleIds: readonly string[]) =>
+      Effect.succeed(moduleIds.map((moduleKey) => ({ moduleKey, state: 'active' as const }))),
+    listActiveTenantModules: neverCalled,
+    listTenantModuleStates: neverCalled,
+  };
+  const definitionsLayer = createShellGovernedReadDefinitionsLayer(
+    {
+      resource: {
+        detail: () => {
+          calls.detail += 1;
+          return Effect.succeed({ fields: [], title: 'Private record detail' });
         },
-        search: { search: neverCalled },
+        timeline: neverCalled,
       },
-      {
-        issueAssertion: () => {
-          calls.assertions += 1;
-          return Effect.succeed('Bearer resource-detail-fixture');
-        },
+      search: { search: neverCalled },
+    },
+    {
+      issueAssertion: () => {
+        calls.assertions += 1;
+        return Effect.succeed('Bearer resource-detail-fixture');
       },
-      () => states,
-    ).pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.succeed(AccessDecisionGate, access),
-          Layer.succeed(ContextAccess, legacyAccess),
-          Layer.succeed(TenantModuleStateService, states),
-          ShellCompositionFactoryLive,
-          UnsearchedOntosSearchLive,
-          ShellResourceServicesFactoryLive,
-        ),
+    },
+    () => states,
+  ).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(AccessDecisionGate, access),
+        Layer.succeed(ContextAccess, legacyAccess),
+        Layer.succeed(TenantModuleStateService, states),
+        ShellCompositionFactoryLive,
+        UnsearchedOntosSearchLive,
+        ShellResourceServicesFactoryLive,
       ),
-    );
-    const registrations = yield* ShellGovernedReadDefinitions.pipe(Effect.provide(definitionsLayer));
-    const harness = yield* makeReadTestHarness({
-      access: 'allowed',
-      applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-      compositionRevision: catalog.composition.revision,
-      executeOwnerQuery: neverCalled,
-      expectedDeployment: catalog.composition.shell.deployment,
-      operationTime: new Date('2026-11-07T04:00:00Z'),
-      ownerAuthorizationDecision: 'allowed',
-      scope: { ...principal, correlationId },
-      shellSystemReads: registrations,
-    });
-    const reads = yield* ShellGovernedReads.pipe(
-      Effect.provide(
-        createShellGovernedReadsLayer(registrations)
-          .pipe(Layer.provide(UnsearchedOntosSearchLive))
-          .pipe(Layer.provide(Layer.succeed(ReadRuntime, harness.runtime))),
-      ),
-    );
-    const result = yield* reads
-      .resourceDetail({ correlationId, principal, ref })
-      .pipe(
-        Effect.provideService(CapturedShellCompositionCatalog, catalog),
-        Effect.provide(
+    ),
+  );
+  const registrations = Context.get(yield* Layer.build(definitionsLayer), ShellGovernedReadDefinitions);
+  const harness = yield* makeReadTestHarness({
+    access: 'allowed',
+    applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+    compositionRevision: catalog.composition.revision,
+    executeOwnerQuery: neverCalled,
+    expectedDeployment: catalog.composition.shell.deployment,
+    operationTime: new Date('2026-11-07T04:00:00Z'),
+    ownerAuthorizationDecision: 'allowed',
+    scope: { ...principal, correlationId },
+    shellSystemReads: registrations,
+  });
+  const reads = Context.get(
+    yield* Layer.build(
+      createShellGovernedReadsLayer(registrations)
+        .pipe(Layer.provide(UnsearchedOntosSearchLive))
+        .pipe(Layer.provide(Layer.succeed(ReadRuntime, harness.runtime))),
+    ),
+    ShellGovernedReads,
+  );
+  const result = yield* reads
+    .resourceDetail({ correlationId, principal, ref })
+    .pipe(
+      Effect.provideService(CapturedShellCompositionCatalog, catalog),
+      Effect.provideContext(
+        yield* Layer.build(
           staffAuthenticationNamespaceRegistryLayer([catalog.composition.shell.deployment.appId]).pipe(Layer.orDie),
         ),
-        Effect.result,
-      );
-    return { access, calls, lifecycle: harness.snapshot(), result };
-  },
-  Effect.scoped,
-  Effect.provide(ShellCryptoLive),
-);
+      ),
+      Effect.result,
+    );
+  return { access, calls, lifecycle: harness.snapshot(), result };
+}, Effect.scoped);
 
-for (const selectorBearing of [false, true]) {
-  const mode = selectorBearing ? 'selector-bearing LIST' : 'scope-wide decision';
-  it.effect(`admits resource presentation through the published ${mode} carrier`, () =>
-    Effect.gen(function* admittedPresentation() {
-      const { access, calls, lifecycle, result } = yield* runResource(selectorBearing, { outcome: 'ALLOWED' });
-      expect(Result.isSuccess(result)).toBe(true);
-      if (Result.isSuccess(result)) {
-        expect(result.success.presentation?.business.entries).toMatchObject([
-          { ownerModuleId, resourceType, searchKey },
-        ]);
-        expect(result.success.presentation?.pages).toEqual([
-          { ownerModuleId, pageKey, routePath: '/sample/records/:recordId' },
-        ]);
-      }
-      const decisions = access.askedDecisions.filter(
-        ({ carrier }) => carrier.accessDeclaration?.key === searchAccessKey,
-      );
-      expect(decisions).toHaveLength(selectorBearing ? 0 : 1);
-      expect(access.askedLists).toHaveLength(selectorBearing ? 1 : 0);
-      const question = selectorBearing ? access.askedLists[0] : decisions[0];
-      expect(question?.carrier.accessDeclaration?.selectors).toEqual(selectorBearing ? ['all'] : []);
-      expect(question?.legalEntityScope).toBe('required');
-      expect(question?.scope).toMatchObject({ ...principal, correlationId });
-      expect(calls).toEqual({ assertions: 1, detail: 1 });
-      expect(lifecycle.ownerQueries).toEqual([]);
-      expect(lifecycle.evidenceWrites).toBeGreaterThan(0);
-      expect(lifecycle.statements.some((statement) => statement.toLowerCase() === 'commit')).toBe(true);
-    }),
-  );
+it.layer(ShellCryptoLive)((suite) => {
+  for (const selectorBearing of [false, true]) {
+    const mode = selectorBearing ? 'selector-bearing LIST' : 'scope-wide decision';
+    suite.effect(`admits resource presentation through the published ${mode} carrier`, () =>
+      Effect.gen(function* admittedPresentation() {
+        const { access, calls, lifecycle, result } = yield* runResource(selectorBearing, { outcome: 'ALLOWED' });
+        expect(Result.isSuccess(result)).toBe(true);
+        if (Result.isSuccess(result)) {
+          expect(result.success.presentation?.business.entries).toMatchObject([
+            { ownerModuleId, resourceType, searchKey },
+          ]);
+          expect(result.success.presentation?.pages).toEqual([
+            { ownerModuleId, pageKey, routePath: '/sample/records/:recordId' },
+          ]);
+        }
+        const decisions = access.askedDecisions.filter(
+          ({ carrier }) => carrier.accessDeclaration?.key === searchAccessKey,
+        );
+        expect(decisions).toHaveLength(selectorBearing ? 0 : 1);
+        expect(access.askedLists).toHaveLength(selectorBearing ? 1 : 0);
+        const question = selectorBearing ? access.askedLists[0] : decisions[0];
+        expect(question?.carrier.accessDeclaration?.selectors).toEqual(selectorBearing ? ['all'] : []);
+        expect(question?.legalEntityScope).toBe('required');
+        expect(question?.scope).toMatchObject({ ...principal, correlationId });
+        expect(calls).toEqual({ assertions: 1, detail: 1 });
+        expect(lifecycle.ownerQueries).toEqual([]);
+        expect(lifecycle.evidenceWrites).toBeGreaterThan(0);
+        expect(lifecycle.statements.some((statement) => statement.toLowerCase() === 'commit')).toBe(true);
+      }),
+    );
 
-  it.effect(`omits denied ${mode} presentation without dispatching its search provider`, () =>
-    Effect.gen(function* deniedPresentation() {
-      const { calls, result } = yield* runResource(selectorBearing, { outcome: 'DENIED' });
-      expect(Result.isSuccess(result)).toBe(true);
-      if (Result.isSuccess(result)) {
-        expect(result.success).toMatchObject({ detail: { fields: [], title: 'Private record detail' } });
-        expect(result.success.presentation?.business.entries).toEqual([]);
-        expect(result.success.presentation?.pages).toEqual([]);
-      }
-      expect(calls).toEqual({ assertions: 1, detail: 1 });
-    }),
-  );
+    suite.effect(`omits denied ${mode} presentation without dispatching its search provider`, () =>
+      Effect.gen(function* deniedPresentation() {
+        const { calls, result } = yield* runResource(selectorBearing, { outcome: 'DENIED' });
+        expect(Result.isSuccess(result)).toBe(true);
+        if (Result.isSuccess(result)) {
+          expect(result.success).toMatchObject({ detail: { fields: [], title: 'Private record detail' } });
+          expect(result.success.presentation?.business.entries).toEqual([]);
+          expect(result.success.presentation?.pages).toEqual([]);
+        }
+        expect(calls).toEqual({ assertions: 1, detail: 1 });
+      }),
+    );
 
-  it.effect(`fails unavailable ${mode} presentation in the typed channel without disclosing the detail`, () =>
-    Effect.gen(function* unavailablePresentation() {
-      const { calls, result } = yield* runResource(selectorBearing, { outcome: 'UNAVAILABLE' });
+    suite.effect(`fails unavailable ${mode} presentation in the typed channel without disclosing the detail`, () =>
+      Effect.gen(function* unavailablePresentation() {
+        const { calls, result } = yield* runResource(selectorBearing, { outcome: 'UNAVAILABLE' });
+        expect(Result.isFailure(result)).toBe(true);
+        if (Result.isFailure(result)) {
+          expect(Schema.is(ReadHandlerUnavailable)(result.failure)).toBe(true);
+          expect(JSON.stringify(result.failure)).not.toContain('Private record detail');
+        }
+        // Detail resolution precedes presentation admission; no additional search provider/assertion may run.
+        expect(calls).toEqual({ assertions: 1, detail: 1 });
+      }),
+    );
+  }
+
+  suite.effect('denies the detail before any provider, assertion or presentation admission', () =>
+    Effect.gen(function* deniedDetail() {
+      const { access, calls, result } = yield* runResource(true, { outcome: 'ALLOWED' }, false);
       expect(Result.isFailure(result)).toBe(true);
       if (Result.isFailure(result)) {
-        expect(Schema.is(ReadHandlerUnavailable)(result.failure)).toBe(true);
-        expect(JSON.stringify(result.failure)).not.toContain('Private record detail');
+        expect(Schema.is(ReadPermissionDenied)(result.failure)).toBe(true);
       }
-      // Detail resolution precedes presentation admission; no additional search provider/assertion may run.
-      expect(calls).toEqual({ assertions: 1, detail: 1 });
+      expect(calls).toEqual({ assertions: 0, detail: 0 });
+      expect(access.askedLists).toEqual([]);
+      expect(access.askedDecisions.map(({ carrier }) => carrier.accessDeclaration?.key)).toEqual([detailKey]);
     }),
   );
-}
-
-it.effect('denies the detail before any provider, assertion or presentation admission', () =>
-  Effect.gen(function* deniedDetail() {
-    const { access, calls, result } = yield* runResource(true, { outcome: 'ALLOWED' }, false);
-    expect(Result.isFailure(result)).toBe(true);
-    if (Result.isFailure(result)) {
-      expect(Schema.is(ReadPermissionDenied)(result.failure)).toBe(true);
-    }
-    expect(calls).toEqual({ assertions: 0, detail: 0 });
-    expect(access.askedLists).toEqual([]);
-    expect(access.askedDecisions.map(({ carrier }) => carrier.accessDeclaration?.key)).toEqual([detailKey]);
-  }),
-);
+});

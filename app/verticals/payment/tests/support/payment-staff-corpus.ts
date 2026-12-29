@@ -81,7 +81,7 @@ export const makePaymentStaffCorpus = Effect.fn('PaymentStaffCorpus.make')(funct
     consumerScope: 'staff-corpus',
     tenantId: tenantScope.tenantId,
   } as const;
-  const lexicalScope = Schema.decodeSync(LexicalScopeSchema)(lexicalScopeInput);
+  const lexicalScope = yield* Schema.decodeEffect(LexicalScopeSchema)(lexicalScopeInput);
   const binding: CoreSearchStructuredBinding = {
     fingerprint: profileFingerprint,
     lexicalScope,
@@ -96,7 +96,7 @@ export const makePaymentStaffCorpus = Effect.fn('PaymentStaffCorpus.make')(funct
   } as const;
   const corpus = yield* makeInMemoryCoreSearchStaffCorpus({
     binding,
-    corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusInput),
+    corpus: yield* Schema.decodeEffect(CoreSearchProjectionUnitSchema)(corpusInput),
     units: registrations,
   });
   const writer = corpus.writer(MODULE);

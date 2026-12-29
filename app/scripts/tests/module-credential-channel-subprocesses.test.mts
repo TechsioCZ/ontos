@@ -204,9 +204,11 @@ it('loads no code that can start a subprocess into a process holding a module cr
   expect(spawning).toEqual([]);
 });
 
-it.effect('gives a channel holder a spawner that refuses every command', () =>
-  Effect.gen(function* refusedSpawn() {
-    const spawned = yield* Effect.exit(Effect.scoped(ChildProcess.make('true', [])));
-    expect(Exit.isFailure(spawned)).toBe(true);
-  }).pipe(Effect.provide(NoSubprocessServicesLive)),
-);
+it.layer(NoSubprocessServicesLive)((suite) => {
+  suite.effect('gives a channel holder a spawner that refuses every command', () =>
+    Effect.gen(function* refusedSpawn() {
+      const spawned = yield* Effect.exit(Effect.scoped(ChildProcess.make('true', [])));
+      expect(Exit.isFailure(spawned)).toBe(true);
+    }),
+  );
+});

@@ -79,176 +79,185 @@ const permissions = {
   access: 'allowed',
 } as const;
 
-it.effect('retains the finite request rather than a truncated replay row, and does not duplicate a committed key', () =>
-  Effect.gen(function* retainOriginalRequest() {
-    const captured: string[] = [];
-    const services = {
-      captureAssignmentReceipt: (invocationId: string) =>
-        Effect.sync(() => {
-          captured.push(invocationId);
-        }),
-      catalog: {
-        resolveCurrent: () => Effect.succeed({ _tag: 'USABLE' as const, compatibility, priceGroupRef: group }),
-      },
-      now: Effect.succeed(from),
-      profileValidation: {
-        inspect: () =>
-          Effect.succeed({ _tag: 'CURRENT' as const, counterpartyRef: null, revision: 1, state: 'ACTIVE' as const }),
-      },
-      store: {
-        ...unusedStore,
-        assign: () =>
-          Effect.succeed({
-            _tag: 'assigned' as const,
-            assignment: assignment('assignment', '2027-03-01T00:00:00.000Z'),
-            changed: false,
-            replacedAssignmentRef: ref('predecessor'),
-          }),
-      },
-      validateAssignmentSource: () => Effect.void,
-    };
-    const harness = yield* makeActionTestHarness({
-      ownerRegistration: commerceCustomerContextRegistration,
-      ...permissions,
-      preparationReads: [priceGroupProfileAbsentPreparationRead],
-      services: [bindActionTestServices(assignCustomerPriceGroupAction, services)],
-    });
-    const request = {
-      payload: {
-        effectiveFrom: from,
-        effectiveTo: end,
-        expectedProfileRevision: 1,
-        priceGroupRef: group,
-        profile,
-        reason: 'Original finite intent',
-      },
-      principal,
-      registration: assignCustomerPriceGroupAction,
-      transport: { correlationId: 'finite-request', idempotencyKey: 'finite-request' },
-    };
-    const result = yield* harness.runtime.runAction(request);
-    expect(result.assignment.effectiveTo).toBe('2027-03-01T00:00:00.000Z');
-    const { committed } = harness.snapshot();
-    expect(committed).toHaveLength(1);
-    expect(committed[0]?.evidence.auditEvidence).toEqual({
-      assignmentId: 'assignment',
-      assignmentRevision: 2,
-      changed: false,
-      operation: 'ASSIGN',
-      replacedAssignmentId: 'predecessor',
-      requestedEffectiveFrom: from,
-      requestedEffectiveTo: end,
-    });
-    expect(committed[0]?.evidence.domainEvents).toHaveLength(0);
-    const replay = yield* Effect.flip(harness.runtime.runAction(request));
-    expect(Schema.is(ActionAlreadyCommitted)(replay)).toBe(true);
-    expect(harness.snapshot().committed).toHaveLength(1);
-    expect(captured).toHaveLength(1);
-  }).pipe(Effect.provide(nodeCryptoLayer)),
-);
+it.layer(nodeCryptoLayer)((suite) => {
+  suite.effect(
+    'retains the finite request rather than a truncated replay row, and does not duplicate a committed key',
+    () =>
+      Effect.gen(function* retainOriginalRequest() {
+        const captured: string[] = [];
+        const services = {
+          captureAssignmentReceipt: (invocationId: string) =>
+            Effect.sync(() => {
+              captured.push(invocationId);
+            }),
+          catalog: {
+            resolveCurrent: () => Effect.succeed({ _tag: 'USABLE' as const, compatibility, priceGroupRef: group }),
+          },
+          now: Effect.succeed(from),
+          profileValidation: {
+            inspect: () =>
+              Effect.succeed({
+                _tag: 'CURRENT' as const,
+                counterpartyRef: null,
+                revision: 1,
+                state: 'ACTIVE' as const,
+              }),
+          },
+          store: {
+            ...unusedStore,
+            assign: () =>
+              Effect.succeed({
+                _tag: 'assigned' as const,
+                assignment: assignment('assignment', '2027-03-01T00:00:00.000Z'),
+                changed: false,
+                replacedAssignmentRef: ref('predecessor'),
+              }),
+          },
+          validateAssignmentSource: () => Effect.void,
+        };
+        const harness = yield* makeActionTestHarness({
+          ownerRegistration: commerceCustomerContextRegistration,
+          ...permissions,
+          preparationReads: [priceGroupProfileAbsentPreparationRead],
+          services: [bindActionTestServices(assignCustomerPriceGroupAction, services)],
+        });
+        const request = {
+          payload: {
+            effectiveFrom: from,
+            effectiveTo: end,
+            expectedProfileRevision: 1,
+            priceGroupRef: group,
+            profile,
+            reason: 'Original finite intent',
+          },
+          principal,
+          registration: assignCustomerPriceGroupAction,
+          transport: { correlationId: 'finite-request', idempotencyKey: 'finite-request' },
+        };
+        const result = yield* harness.runtime.runAction(request);
+        expect(result.assignment.effectiveTo).toBe('2027-03-01T00:00:00.000Z');
+        const { committed } = harness.snapshot();
+        expect(committed).toHaveLength(1);
+        expect(committed[0]?.evidence.auditEvidence).toEqual({
+          assignmentId: 'assignment',
+          assignmentRevision: 2,
+          changed: false,
+          operation: 'ASSIGN',
+          replacedAssignmentId: 'predecessor',
+          requestedEffectiveFrom: from,
+          requestedEffectiveTo: end,
+        });
+        expect(committed[0]?.evidence.domainEvents).toHaveLength(0);
+        const replay = yield* Effect.flip(harness.runtime.runAction(request));
+        expect(Schema.is(ActionAlreadyCommitted)(replay)).toBe(true);
+        expect(harness.snapshot().committed).toHaveLength(1);
+        expect(captured).toHaveLength(1);
+      }),
+  );
 
-it.effect('collects worst escaped identifiers and open schedules below the actual 4096 byte cap', () =>
-  Effect.gen(function* collectWorstValidIntent() {
-    const id = '\u0000'.repeat(300);
-    const services = {
-      captureAssignmentReceipt: () => Effect.void,
-      catalog: {
-        resolveCurrent: () => Effect.succeed({ _tag: 'USABLE' as const, compatibility, priceGroupRef: group }),
-      },
-      now: Effect.succeed(from),
-      profileValidation: {
-        inspect: () =>
-          Effect.succeed({ _tag: 'CURRENT' as const, counterpartyRef: null, revision: 1, state: 'ACTIVE' as const }),
-      },
-      store: {
-        ...unusedStore,
-        assign: () =>
-          Effect.succeed({
-            _tag: 'assigned' as const,
-            assignment: { ...assignment(id, null), revision: Number.MAX_SAFE_INTEGER },
-            changed: false,
-            replacedAssignmentRef: ref(id),
-          }),
-      },
-      validateAssignmentSource: () => Effect.void,
-    };
-    const harness = yield* makeActionTestHarness({
-      ownerRegistration: commerceCustomerContextRegistration,
-      ...permissions,
-      preparationReads: [priceGroupProfileAbsentPreparationRead],
-      services: [bindActionTestServices(assignCustomerPriceGroupAction, services)],
-    });
-    yield* harness.runtime.runAction({
-      payload: {
-        effectiveFrom: from,
-        expectedProfileRevision: 1,
-        priceGroupRef: group,
-        profile,
-        reason: '界'.repeat(1000),
-      },
-      principal,
-      registration: assignCustomerPriceGroupAction,
-      transport: { correlationId: 'worst-open', idempotencyKey: 'worst-open' },
-    });
-    const custom = harness.snapshot().committed[0]?.evidence.auditEvidence;
-    expect(Schema.is(CustomerPriceGroupAssignedAuditEvidenceSchema)(custom)).toBe(true);
-    expect(custom).not.toHaveProperty('requestedEffectiveTo');
-    const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(CustomerPriceGroupAssignedAuditEvidenceSchema))(
-      Schema.decodeUnknownSync(CustomerPriceGroupAssignedAuditEvidenceSchema)(custom),
-    );
-    expect(new TextEncoder().encode(encoded).byteLength).toBeLessThanOrEqual(4096);
-  }).pipe(Effect.provide(nodeCryptoLayer)),
-);
+  suite.effect('collects worst escaped identifiers and open schedules below the actual 4096 byte cap', () =>
+    Effect.gen(function* collectWorstValidIntent() {
+      const id = '\u0000'.repeat(300);
+      const services = {
+        captureAssignmentReceipt: () => Effect.void,
+        catalog: {
+          resolveCurrent: () => Effect.succeed({ _tag: 'USABLE' as const, compatibility, priceGroupRef: group }),
+        },
+        now: Effect.succeed(from),
+        profileValidation: {
+          inspect: () =>
+            Effect.succeed({ _tag: 'CURRENT' as const, counterpartyRef: null, revision: 1, state: 'ACTIVE' as const }),
+        },
+        store: {
+          ...unusedStore,
+          assign: () =>
+            Effect.succeed({
+              _tag: 'assigned' as const,
+              assignment: { ...assignment(id, null), revision: Number.MAX_SAFE_INTEGER },
+              changed: false,
+              replacedAssignmentRef: ref(id),
+            }),
+        },
+        validateAssignmentSource: () => Effect.void,
+      };
+      const harness = yield* makeActionTestHarness({
+        ownerRegistration: commerceCustomerContextRegistration,
+        ...permissions,
+        preparationReads: [priceGroupProfileAbsentPreparationRead],
+        services: [bindActionTestServices(assignCustomerPriceGroupAction, services)],
+      });
+      yield* harness.runtime.runAction({
+        payload: {
+          effectiveFrom: from,
+          expectedProfileRevision: 1,
+          priceGroupRef: group,
+          profile,
+          reason: '界'.repeat(1000),
+        },
+        principal,
+        registration: assignCustomerPriceGroupAction,
+        transport: { correlationId: 'worst-open', idempotencyKey: 'worst-open' },
+      });
+      const custom = harness.snapshot().committed[0]?.evidence.auditEvidence;
+      expect(Schema.is(CustomerPriceGroupAssignedAuditEvidenceSchema)(custom)).toBe(true);
+      expect(custom).not.toHaveProperty('requestedEffectiveTo');
+      const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(CustomerPriceGroupAssignedAuditEvidenceSchema))(
+        yield* Schema.decodeUnknownEffect(CustomerPriceGroupAssignedAuditEvidenceSchema)(custom),
+      );
+      expect(new TextEncoder().encode(encoded).byteLength).toBeLessThanOrEqual(4096);
+    }),
+  );
 
-it.effect('records exact cancellation instants without imposing a nonempty interval', () =>
-  Effect.gen(function* collectCancellation() {
-    const services = {
-      now: Effect.succeed(from),
-      store: {
-        ...unusedStore,
-        remove: () =>
-          Effect.succeed({
-            _tag: 'removed' as const,
-            assignment: { ...assignment('cancelled', from), state: 'CANCELLED' as const },
-            changed: false,
-          }),
-      },
-    };
-    const harness = yield* makeActionTestHarness({
-      ownerRegistration: commerceCustomerContextRegistration,
-      ...permissions,
-      services: [bindActionTestServices(removeCustomerPriceGroupAction, services)],
-    });
-    yield* harness.runtime.runAction({
-      payload: {
-        assignmentRef: ref('cancelled'),
-        effectiveAt: from,
-        expectedRevision: 2,
-        profile,
-        reason: 'Cancel at start',
-      },
-      principal,
-      registration: removeCustomerPriceGroupAction,
-      transport: { correlationId: 'cancel-at-start', idempotencyKey: 'cancel-at-start' },
-    });
-    expect(harness.snapshot().committed[0]?.evidence.auditEvidence).toEqual({
-      assignmentId: 'cancelled',
-      assignmentRevision: 2,
-      changed: false,
-      operation: 'REMOVE',
-      requestedEffectiveAt: from,
-    });
-    expect(
-      Schema.is(CustomerPriceGroupRemovedAuditEvidenceSchema)({
+  suite.effect('records exact cancellation instants without imposing a nonempty interval', () =>
+    Effect.gen(function* collectCancellation() {
+      const services = {
+        now: Effect.succeed(from),
+        store: {
+          ...unusedStore,
+          remove: () =>
+            Effect.succeed({
+              _tag: 'removed' as const,
+              assignment: { ...assignment('cancelled', from), state: 'CANCELLED' as const },
+              changed: false,
+            }),
+        },
+      };
+      const harness = yield* makeActionTestHarness({
+        ownerRegistration: commerceCustomerContextRegistration,
+        ...permissions,
+        services: [bindActionTestServices(removeCustomerPriceGroupAction, services)],
+      });
+      yield* harness.runtime.runAction({
+        payload: {
+          assignmentRef: ref('cancelled'),
+          effectiveAt: from,
+          expectedRevision: 2,
+          profile,
+          reason: 'Cancel at start',
+        },
+        principal,
+        registration: removeCustomerPriceGroupAction,
+        transport: { correlationId: 'cancel-at-start', idempotencyKey: 'cancel-at-start' },
+      });
+      expect(harness.snapshot().committed[0]?.evidence.auditEvidence).toEqual({
         assignmentId: 'cancelled',
         assignmentRevision: 2,
         changed: false,
         operation: 'REMOVE',
         requestedEffectiveAt: from,
-      }),
-    ).toBe(true);
-  }).pipe(Effect.provide(nodeCryptoLayer)),
-);
+      });
+      expect(
+        Schema.is(CustomerPriceGroupRemovedAuditEvidenceSchema)({
+          assignmentId: 'cancelled',
+          assignmentRevision: 2,
+          changed: false,
+          operation: 'REMOVE',
+          requestedEffectiveAt: from,
+        }),
+      ).toBe(true);
+    }),
+  );
+});
 
 it('does not infer an original open schedule from legacy evidence', () => {
   expect(Schema.is(CustomerPriceGroupAssignedAuditEvidenceSchema)({ actionKey: 'legacy', resultHash: 'opaque' })).toBe(

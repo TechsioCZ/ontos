@@ -426,7 +426,7 @@ const mountEdit = (id: string) =>
   Effect.gen(function* mountArticleEditor() {
     yield* pinTestDocument;
     yield* mountInRoute(
-      <ArticleEditorPage routeParams={Schema.decodeUnknownSync(ArticleEditorRouteParams)({ id })} />,
+      <ArticleEditorPage routeParams={yield* Schema.decodeUnknownEffect(ArticleEditorRouteParams)({ id })} />,
       { language: 'cs', path: 'obsah/clanky/$id', url: `/cs/obsah/clanky/${id}` },
     );
     yield* networkIdle;
@@ -476,6 +476,7 @@ afterEach(unmountAll);
 
 it.live('uploads to the saved variant and reads private bytes through its staff preview', () =>
   Effect.gen(function* articleImage() {
+    yield* Layer.build(network);
     yield* mountEdit(uuid(1));
     yield* waitUntil(() => text().includes('Perex: Jak vybrat správný šroub'));
     const owner = { contentId: NEW_ARTICLE, variantId: NEW_VARIANT };
@@ -485,22 +486,24 @@ it.live('uploads to the saved variant and reads private bytes through its staff 
     const preview = yield* downloadImage(owner.variantId, ref.resourceId);
     expect(preview.type).toBe('image/jpeg');
     expect(preview.size).toBe(3);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('the list shows the tenant articles with status, address and last change, and no other content', () =>
   Effect.gen(function* listsArticles() {
+    yield* Layer.build(network);
     yield* mountList;
     yield* waitUntil(() => text().includes('Jak vybrat správný šroub'));
     expect(document.querySelectorAll('tbody tr')).toHaveLength(2);
     expect(rowButton('Jak vybrat správný šroub', list('unpublish')).disabled).toBe(false);
     expect(rowButton('Nerez A2, nebo A4?', list('publish')).disabled).toBe(false);
     expect(buttons(list('newArticle'))).not.toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('Articles renders data already prepared for that tenant, principal and composition', () =>
   Effect.gen(function* warmEditorialList() {
+    yield* Layer.build(network);
     const props = {
       compositionRevision: 'article-list-warm-revision',
       routeParams: {},
@@ -515,11 +518,12 @@ it.live('Articles renders data already prepared for that tenant, principal and c
     yield* networkIdle;
     expect(text()).toContain('Jak vybrat správný šroub');
     expect(document.querySelectorAll('tbody tr')).toHaveLength(2);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a prepared Pages result cannot appear under a different revision', () =>
   Effect.gen(function* obsoleteEditorialList() {
+    yield* Layer.build(network);
     const props = {
       compositionRevision: 'system-pages-old-revision',
       routeParams: {},
@@ -537,22 +541,24 @@ it.live('a prepared Pages result cannot appear under a different revision', () =
     yield* networkIdle;
     expect(text()).not.toContain('Obchodní podmínky');
     expect(document.querySelector('table')).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('staff without the Content grant are refused instead of shown an empty list', () =>
   Effect.gen(function* refusesWithoutGrant() {
+    yield* Layer.build(network);
     listRefused = true;
     yield* mountList;
     expect(document.querySelector('table')).toBeNull();
     expect(sent()).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live(
   'unpublishing a published article sends the withdraw Action for its variant at the read publication version',
   () =>
     Effect.gen(function* unpublishes() {
+      yield* Layer.build(network);
       yield* mountList;
       yield* waitUntil(() => text().includes('Jak vybrat správný šroub'));
       yield* acted(() => rowButton('Jak vybrat správný šroub', list('unpublish')).click());
@@ -564,11 +570,12 @@ it.live(
         expectedPublicationVersion: 3,
         variantId: variantOf(found(uuid(1))),
       });
-    }).pipe(Effect.provide(network)),
+    }),
 );
 
 it.live('publishing a draft sends the publish Action for its head revision', () =>
   Effect.gen(function* publishes() {
+    yield* Layer.build(network);
     yield* mountList;
     yield* waitUntil(() => text().includes('Nerez A2, nebo A4?'));
     yield* acted(() => rowButton('Nerez A2, nebo A4?', list('publish')).click());
@@ -581,11 +588,12 @@ it.live('publishing a draft sends the publish Action for its head revision', () 
       revisionId: found(uuid(2)).head,
       variantId: variantOf(found(uuid(2))),
     });
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('saving an empty article shows the Czech validation and sends no Action', () =>
   Effect.gen(function* validates() {
+    yield* Layer.build(network);
     yield* mountNew;
     yield* acted(() => buttons(editor('actions.save'))[0]?.click());
     yield* networkIdle;
@@ -595,11 +603,12 @@ it.live('saving an empty article shows the Czech validation and sends no Action'
     yield* pasteText(0, 'Perex.');
     yield* acted(() => buttons(editor('actions.save'))[0]?.click());
     expect(sent()).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('saving a new article creates the Content, its Tenant variant, the revision but not the blog selection', () =>
   Effect.gen(function* saves() {
+    yield* Layer.build(network);
     yield* mountNew;
     yield* typeInto('#article-title', 'Nový článek o šroubech');
     yield* typeInto('#article-slug', 'novy-clanek-o-roubech');
@@ -622,11 +631,12 @@ it.live('saving a new article creates the Content, its Tenant variant, the revis
       },
       variantId: NEW_VARIANT,
     });
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('publishing requires an explicit save and publishes exactly that revision', () =>
   Effect.gen(function* savesThenPublishes() {
+    yield* Layer.build(network);
     yield* mountNew;
     yield* typeInto('#article-title', 'Nový článek');
     yield* typeInto('#article-slug', 'novy-clanek');
@@ -656,11 +666,12 @@ it.live('publishing requires an explicit save and publishes exactly that revisio
       variantId: NEW_VARIANT,
     });
     expect(buttons(editor('actions.unpublish'))).not.toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an existing published article opens with its text and unpublishes through the withdraw Action', () =>
   Effect.gen(function* editsExisting() {
+    yield* Layer.build(network);
     yield* mountEdit(uuid(1));
     yield* waitUntil(
       () => document.querySelector<HTMLInputElement>('#article-title')?.value === 'Jak vybrat správný šroub',
@@ -676,21 +687,23 @@ it.live('an existing published article opens with its text and unpublishes throu
       expectedPublicationVersion: 3,
       variantId: variantOf(found(uuid(1))),
     });
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('lists only standalone pages, with a root address rather than a blog link', () =>
   Effect.gen(function* listPages() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountInRoute(<SystemPage />, { language: 'cs', path: 'obsah/stranky', url: '/cs/obsah/stranky' });
     yield* networkIdle;
     yield* waitUntil(() => document.querySelectorAll('tbody tr').length === 1);
     expect(rowOf('Obchodní podmínky').isConnected).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('publishes the saved page under its own root address without requiring a blog lead', () =>
   Effect.gen(function* publishPage() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountInRoute(<NewSystemPage />, {
       language: 'cs',
@@ -707,5 +720,5 @@ it.live('publishes the saved page under its own root address without requiring a
     yield* acted(() => buttons(editor('actions.publish'))[0]?.click());
     yield* networkIdle;
     expect(payloadOf('change-selection')).toMatchObject({ use: { useKey: 'page-o-nas' }, variantId: NEW_VARIANT });
-  }).pipe(Effect.provide(network)),
+  }),
 );

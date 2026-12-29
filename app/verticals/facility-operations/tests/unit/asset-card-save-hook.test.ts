@@ -237,6 +237,7 @@ afterEach(() => {
 describe('mounted asset card draft against refreshed reads', () => {
   it.live('a settled draft follows a refreshed same-record read and saves on its base', () =>
     Effect.gen(function* cleanRefresh() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const server = serverOf(3, atInstant);
       const view = yield* Effect.promise(() => mount(opened, runnerOf({ revision: 3, updatedAt: atInstant })));
@@ -275,11 +276,12 @@ describe('mounted asset card draft against refreshed reads', () => {
       yield* Effect.promise(() => waitUntil(() => draftOf().status === 'saved'));
       yield* networkIdle;
       expect(server.saves).toHaveLength(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a dirty draft keeps its base, conflicts, and reload adopts the refreshed base', () =>
     Effect.gen(function* dirtyRefresh() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const server = serverOf(3, atInstant);
       const view = yield* Effect.promise(() => mount(opened, runnerOf({ revision: 3, updatedAt: atInstant })));
@@ -346,11 +348,12 @@ describe('mounted asset card draft against refreshed reads', () => {
       yield* Effect.promise(() => waitUntil(() => draftOf().status === 'saved'));
       yield* networkIdle;
       expect(server.saves).toHaveLength(2);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a refreshed read of a different record replaces the draft and its base', () =>
     Effect.gen(function* otherRecord() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const server = serverOf(3, atInstant);
       const view = yield* Effect.promise(() => mount(opened, runnerOf({ revision: 3, updatedAt: atInstant })));
@@ -391,11 +394,12 @@ describe('mounted asset card draft against refreshed reads', () => {
       yield* Effect.promise(() => waitUntil(() => draftOf().status === 'saved'));
       yield* networkIdle;
       expect(server.saves).toHaveLength(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a save whose acknowledged read lands while pending settles onto the new base', () =>
     Effect.gen(function* pendingAcknowledgement() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const server = serverOf(3, atInstant);
       const view = yield* Effect.promise(() => mount(opened, runnerOf({ revision: 3, updatedAt: atInstant })));
@@ -458,11 +462,12 @@ describe('mounted asset card draft against refreshed reads', () => {
       yield* Effect.promise(() => waitUntil(() => draftOf().status === 'saved'));
       yield* networkIdle;
       expect(server.saves).toHaveLength(2);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a refresh batched with a typed edit does not overwrite the edit', () =>
     Effect.gen(function* refreshRace() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const server = serverOf(3, atInstant);
       const view = yield* Effect.promise(() => mount(opened, runnerOf({ revision: 3, updatedAt: atInstant })));
@@ -495,6 +500,6 @@ describe('mounted asset card draft against refreshed reads', () => {
       yield* Effect.promise(() => waitUntil(() => draftOf().status === 'conflict'));
       yield* networkIdle;
       expect(server.saves).toHaveLength(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

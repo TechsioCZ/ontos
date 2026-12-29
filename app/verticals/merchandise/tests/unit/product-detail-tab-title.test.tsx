@@ -13,7 +13,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Helmet } from '@modern-js/runtime/head';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import type { ReactNode } from 'react';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
@@ -98,16 +98,18 @@ afterEach(unmountAll);
 
 it.live('names the browser tab after the product once it is loaded', () =>
   Effect.gen(function* loaded() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount();
     yield* waitUntil(() => text().includes('product-name'));
     yield* settle;
     expect(document.title).toBe(copy.productTab);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('gives the tab back to the Shell once the page is left', () =>
   Effect.gen(function* leaving() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const page = yield* mount();
     yield* waitUntil(() => document.title === copy.productTab);
@@ -115,11 +117,12 @@ it.live('gives the tab back to the Shell once the page is left', () =>
     yield* networkIdle;
     yield* settle;
     expect(document.title).toBe(copy.shellTitle);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('does not name the tab before the product has loaded', () =>
   Effect.gen(function* loading() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const arrived = yield* Deferred.make<boolean>();
     answer = Deferred.succeed(arrived, true).pipe(Effect.andThen(Effect.never));
@@ -128,5 +131,5 @@ it.live('does not name the tab before the product has loaded', () =>
     yield* networkQuietExcept(1);
     yield* settle;
     expect(document.title).toBe(copy.shellTitle);
-  }).pipe(Effect.provide(network)),
+  }),
 );

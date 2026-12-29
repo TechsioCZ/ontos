@@ -92,38 +92,6 @@ const gracefulShutdown = (signal: 'SIGINT' | 'SIGTERM', fixture = 'tests/fixture
     expect(output).toMatch(/disposed/u);
   });
 
-const assertGracefulShutdown = (
-  signal: 'SIGINT' | 'SIGTERM',
-  fixture = 'tests/fixtures/outbox-worker-process.fixture.ts',
-) =>
-  Layer.build(NodeServices.layer).pipe(
-    Effect.flatMap((nodeServices) => gracefulShutdown(signal, fixture).pipe(Effect.provide(nodeServices))),
-    Effect.scoped,
-  );
-
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  it.live(
-    `${signal} interrupts polling and disposes the managed worker runtime`,
-    () => assertGracefulShutdown(signal),
-    12_000,
-  );
-}
-
-it.live(
-  'reports a worker that exits before readiness with its exit code and stderr',
-  () =>
-    Effect.gen(function* reportStartupExit() {
-      const failure = yield* Effect.flip(
-        assertGracefulShutdown('SIGTERM', 'tests/fixtures/outbox-worker-startup-failure.fixture.ts'),
-      );
-      expect(failure).toBeInstanceOf(WorkerProcessTestFailure);
-      expect(failure).toMatchObject({ exitCode: 1, phase: 'startup', reason: 'early_exit' });
-      expect(failure.message).toContain('WorkerDatabaseUnreachable');
-      expect(failure.message).toContain('Defect');
-    }),
-  12_000,
-);
-
 const failFastProcess = Effect.gen(function* failFastProcessEffect() {
   const traces: string[] = [];
   const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
@@ -182,12 +150,34 @@ const failFastProcess = Effect.gen(function* failFastProcessEffect() {
   expect(errors).not.toMatch(/fixture loop defect/u);
 });
 
-it.live(
-  'a failing host disposes every runtime, exports polling spans and exits non-zero',
-  () =>
-    Layer.build(NodeServices.layer).pipe(
-      Effect.flatMap((nodeServices) => failFastProcess.pipe(Effect.provide(nodeServices))),
-      Effect.scoped,
-    ),
-  10_000,
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    suite.effect(
+      `${signal} interrupts polling and disposes the managed worker runtime`,
+      () => gracefulShutdown(signal).pipe(Effect.scoped),
+      12_000,
+    );
+  }
+
+  suite.effect(
+    'reports a worker that exits before readiness with its exit code and stderr',
+    () =>
+      Effect.gen(function* reportStartupExit() {
+        const failure = yield* gracefulShutdown(
+          'SIGTERM',
+          'tests/fixtures/outbox-worker-startup-failure.fixture.ts',
+        ).pipe(Effect.scoped, Effect.flip);
+        expect(failure).toBeInstanceOf(WorkerProcessTestFailure);
+        expect(failure).toMatchObject({ exitCode: 1, phase: 'startup', reason: 'early_exit' });
+        expect(failure.message).toContain('WorkerDatabaseUnreachable');
+        expect(failure.message).toContain('Defect');
+      }),
+    12_000,
+  );
+
+  suite.effect(
+    'a failing host disposes every runtime, exports polling spans and exits non-zero',
+    () => failFastProcess.pipe(Effect.scoped),
+    10_000,
+  );
+});

@@ -3,7 +3,7 @@ import type { CartRelayAnswered, CartRelayInput, CartRelayResult } from '@app/st
 import { StorefrontConnection } from '@app/storefront-foundation/host/deployment';
 import { fakeNetwork, json, problemAnswer } from '@app/storefront-foundation/testing';
 import type { SeenRequest } from '@app/storefront-foundation/testing';
-import { Effect, Layer, Redacted } from 'effect';
+import { Context, Effect, Layer, Redacted } from 'effect';
 import type { Schema } from 'effect';
 import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -36,9 +36,9 @@ const relayLayer = (network: ReturnType<typeof fakeNetwork>) =>
   );
 
 const run = (network: ReturnType<typeof fakeNetwork>, input: CartRelayInput) =>
-  CartRelay.pipe(
+  Layer.build(relayLayer(network)).pipe(
+    Effect.map(Context.get(CartRelay)),
     Effect.flatMap((relay) => relay.relay(input)),
-    Effect.provide(relayLayer(network)),
   );
 
 /** The requests that left for the Cart routes; the token request is the application's own and is not counted. */

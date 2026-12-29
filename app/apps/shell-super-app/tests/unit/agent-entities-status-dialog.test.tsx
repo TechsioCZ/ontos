@@ -80,6 +80,7 @@ for (const status of ['active', 'disabled'] as const) {
         ),
       );
       return Effect.gen(function* retainArchivePayload() {
+        yield* Layer.build(network);
         yield* agentEntitiesData.refresh(company);
         yield* renderShellRoute(
           makeShellRouter({ page: { component: AgentSection, path: 'people' }, url: '/cs/people' }),
@@ -128,7 +129,7 @@ for (const status of ['active', 'disabled'] as const) {
         expect(requests[1]).toEqual(requests[0]);
         expect(new Set(requests.map(({ key }) => key)).size).toBe(1);
         yield* settle;
-      }).pipe(Effect.provide(network));
+      });
     },
   );
 }

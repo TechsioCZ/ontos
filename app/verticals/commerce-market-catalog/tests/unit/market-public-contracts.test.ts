@@ -895,7 +895,7 @@ describe('Guest projection Market tuple publication', () => {
       };
       const jobKey = 'commerce.search.run-search-projection-work';
       const runReference = '77777777-7777-4777-8777-777777777777';
-      const workload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+      const workload = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
         admissionInvocationId: associationId,
         bindingIncarnation: marketId,
         declarationKey: guestProjectionMarketTupleRead.descriptor.accessDeclaration?.key,

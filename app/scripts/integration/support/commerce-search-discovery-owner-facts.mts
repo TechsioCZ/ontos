@@ -222,7 +222,7 @@ export const discoveryOwnerActionLayer = Layer.mergeAll(
   ),
 );
 
-export const captureOwnerAction = (action: Action, invocationEffect: Effect.Effect<unknown, unknown>) =>
+export const captureOwnerAction = <E,>(action: Action, invocationEffect: Effect.Effect<unknown, E>) =>
   Effect.gen(function* captureAction() {
     const replies: (Response | undefined)[] = [];
     const result = yield* invocationEffect.pipe(
@@ -236,8 +236,8 @@ export const captureOwnerAction = (action: Action, invocationEffect: Effect.Effe
     return { result, wire };
   });
 
-export const expectDiscoveryLateAllowDenial = (
-  invocationEffect: Effect.Effect<unknown, unknown>,
+export const expectDiscoveryLateAllowDenial = <E,>(
+  invocationEffect: Effect.Effect<unknown, E>,
 ): Effect.Effect<void, Error> =>
   Effect.gen(function* lateAllowDenial() {
     const { result, wire } = yield* captureOwnerAction('replace-applicability-binding', invocationEffect);
@@ -263,7 +263,7 @@ export const expectDiscoveryLateAllowDenial = (
     }
   });
 
-export const expectDiscoveryRebuildDenial = (invocationEffect: Effect.Effect<unknown, unknown>) =>
+export const expectDiscoveryRebuildDenial = <E,>(invocationEffect: Effect.Effect<unknown, E>) =>
   Effect.gen(function* rebuildDenial() {
     const { result, wire } = yield* captureOwnerAction('request-search-projection-work', invocationEffect);
     const failure = new Error('Discovery REBUILD: expected staff permission denial');
@@ -287,8 +287,8 @@ export const expectDiscoveryRebuildDenial = (invocationEffect: Effect.Effect<unk
     }
   });
 
-export const expectDiscoveryBlockedActivation = (
-  invocationEffect: Effect.Effect<unknown, unknown>,
+export const expectDiscoveryBlockedActivation = <E,>(
+  invocationEffect: Effect.Effect<unknown, E>,
 ): Effect.Effect<void, Error> =>
   Effect.gen(function* blockedActivation() {
     const action = 'activate-storefront-search-configuration';
@@ -313,10 +313,10 @@ export const expectDiscoveryBlockedActivation = (
     }
   });
 
-export const runDiscoveryOwnerAction = <A, I>(
+export const runDiscoveryOwnerAction = <A, I, E>(
   action: Action,
   schema: Schema.Codec<A, I>,
-  invocationEffect: Effect.Effect<unknown, unknown>,
+  invocationEffect: Effect.Effect<unknown, E>,
 ) =>
   Effect.gen(function* runAction() {
     const { result, wire } = yield* captureOwnerAction(action, invocationEffect);

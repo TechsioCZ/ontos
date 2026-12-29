@@ -56,16 +56,18 @@ const withOptionalProperty = <Base extends object, Key extends PropertyKey, Valu
   trailing: Trailing,
 ) => (condition ? { ...base, [key]: value, ...trailing } : { ...base, ...trailing });
 
-it.effect('provides native randomness and payload digests for Shell-hosted Core Media', () =>
-  Effect.gen(function* shellCryptoServices() {
-    const random = yield* SecureRandom.SecureRandom;
-    expect(Schema.is(Schema.String.check(Schema.isUUID(4)))(yield* random.uuidV4())).toBe(true);
-    const digest = yield* Digest.Digest;
-    expect(yield* digest.digestHex(Digest.sha256, new TextEncoder().encode('abc'))).toBe(
-      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
-    );
-  }).pipe(Effect.provide(ShellCryptoLive)),
-);
+it.layer(ShellCryptoLive)((suite) => {
+  suite.effect('provides native randomness and payload digests for Shell-hosted Core Media', () =>
+    Effect.gen(function* shellCryptoServices() {
+      const random = yield* SecureRandom.SecureRandom;
+      expect(Schema.is(Schema.String.check(Schema.isUUID(4)))(yield* random.uuidV4())).toBe(true);
+      const digest = yield* Digest.Digest;
+      expect(yield* digest.digestHex(Digest.sha256, new TextEncoder().encode('abc'))).toBe(
+        'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      );
+    }),
+  );
+});
 
 const issuer = 'https://shell.example.test';
 const compositionRevision = 'a'.repeat(64);
@@ -126,6 +128,11 @@ const dependencies = (
   ...overrides,
 });
 
+const issuerContext = (
+  options: GatewayIssuerLayerOptions,
+  registrar?: Parameters<typeof scopeGrantRegistrarLayer>[0],
+) => Layer.build(makeGatewayIssuerLayer(options).pipe(Layer.provide(scopeGrantRegistrarLayer(registrar))));
+
 const issueGatewayContextAssertionWith = <Principal>(
   input: {
     readonly audience: string;
@@ -134,23 +141,28 @@ const issueGatewayContextAssertionWith = <Principal>(
   },
   options: GatewayIssuerLayerOptions,
 ) =>
-  issueGatewayContextAssertion({
-    ...input,
-    compositionRevision: input.compositionRevision ?? compositionRevision,
-  }).pipe(Effect.provide(makeGatewayIssuerLayer(options).pipe(Layer.provide(scopeGrantRegistrarLayer()))));
+  Effect.flatMap(issuerContext(options), (fixtureServices) =>
+    Effect.provideContext(
+      issueGatewayContextAssertion({
+        ...input,
+        compositionRevision: input.compositionRevision ?? compositionRevision,
+      }),
+      fixtureServices,
+    ),
+  );
 
 it.effect('memoises configuration within the refresh window and issues signed assertions', () =>
   Effect.gen(function* testProgram2() {
     const { configuration, publicKey } = yield* makeConfiguration();
     let configurationLoads = 0;
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         loadConfig: Effect.sync(() => {
           configurationLoads += 1;
           return configuration;
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    );
     const [result] = yield* Effect.all(
       [
         issueGatewayContextAssertion({
@@ -165,7 +177,7 @@ it.effect('memoises configuration within the refresh window and issues signed as
         }),
       ],
       { concurrency: 2 },
-    ).pipe(Effect.provide(layer));
+    ).pipe(Effect.provideContext(services));
     const header = decodeProtectedHeader(result.token);
     const claims = decodeJwt(result.token);
     const verified = yield* Effect.promise(() =>
@@ -199,7 +211,7 @@ it.effect('memoises configuration within the refresh window and issues signed as
       targetBuildMarker: 'property-registry-build',
       ver: 1,
     });
-    const legacyClaims = Schema.decodeUnknownSync(GatewayContextClaimsSchema)(claims);
+    const legacyClaims = yield* Schema.decodeUnknownEffect(GatewayContextClaimsSchema)(claims);
     expect(legacyClaims.principal.authenticationNamespaceId).toBeUndefined();
     expect(verified.payload['principal']).toEqual(principal);
     expect(JSON.stringify(claims)).not.toMatch(
@@ -213,14 +225,14 @@ it.effect('shares cached configuration across concurrent valid issuances', () =>
   Effect.gen(function* testProgram3() {
     const { configuration, publicKey } = yield* makeConfiguration();
     let loadConfigCount = 0;
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         loadConfig: Effect.sync(() => {
           loadConfigCount += 1;
           return configuration;
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    );
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         rs.restoreAllMocks();
@@ -236,7 +248,7 @@ it.effect('shares cached configuration across concurrent valid issuances', () =>
         }),
       ),
       { concurrency: 8 },
-    ).pipe(Effect.provide(layer));
+    ).pipe(Effect.provideContext(services));
     // The signing key is imported once and shared: the slot serialises concurrent first callers.
     expect(importKey).toHaveBeenCalledTimes(1);
     expect(results).toHaveLength(8);
@@ -265,7 +277,7 @@ it.effect('admits a document once and signs each available audience independentl
     const { configuration, publicKey } = yield* makeConfiguration();
     let admissionLoads = 0;
     let signatures = 0;
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         generateJti: Effect.sync(() => {
           signatures += 1;
@@ -282,7 +294,7 @@ it.effect('admits a document once and signs each available audience independentl
           };
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    );
     const assertions = yield* GatewayIssuer.pipe(
       Effect.flatMap((gateway) =>
         gateway.issueDocument({
@@ -291,7 +303,7 @@ it.effect('admits a document once and signs each available audience independentl
           principal,
         }),
       ),
-      Effect.provide(layer),
+      Effect.provideContext(services),
     );
     expect(admissionLoads).toBe(1);
     expect(signatures).toBe(2);
@@ -320,7 +332,7 @@ it.effect(
       const { inputs, registrar } = capturingScopeGrantRegistrar();
       let admissionLoads = 0;
       let jtis = 0;
-      const layer = makeGatewayIssuerLayer(
+      const services = yield* issuerContext(
         dependencies(configuration, {
           generateJti: Effect.sync(() => {
             jtis += 1;
@@ -337,7 +349,8 @@ it.effect(
             };
           }),
         }),
-      ).pipe(Layer.provide(scopeGrantRegistrarLayer(registrar)));
+        registrar,
+      );
       const assertions = yield* GatewayIssuer.pipe(
         Effect.flatMap((gateway) =>
           gateway.issueDocument({
@@ -353,7 +366,7 @@ it.effect(
             principal,
           }),
         ),
-        Effect.provide(layer),
+        Effect.provideContext(services),
       );
       // One admission for the whole batch; the refused audience is left out each time it is named and fails no other.
       expect(admissionLoads).toBe(1);
@@ -414,7 +427,7 @@ it.effect('rereads document admission after revocation and revision changes befo
     let admissionLoads = 0;
     let admitted = true;
     let revision = compositionRevision;
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         loadAdmission: Effect.sync(() => {
           admissionLoads += 1;
@@ -426,7 +439,7 @@ it.effect('rereads document admission after revocation and revision changes befo
           };
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    );
     yield* Effect.gen(function* changeAdmissionBetweenDocuments() {
       const gateway = yield* GatewayIssuer;
       const input = { audiences: ['property-registry'], compositionRevision, principal };
@@ -439,7 +452,7 @@ it.effect('rereads document admission after revocation and revision changes befo
       const refreshed = yield* gateway.issueDocument({ ...input, compositionRevision: revision });
       expect(refreshed[0]?.compositionRevision).toBe(revision);
       expect(admissionLoads).toBe(4);
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(services));
   }),
 );
 
@@ -447,14 +460,14 @@ it.effect('rejects an invalid document principal before admission and leaves an 
   Effect.gen(function* invalidDocumentPrincipal() {
     const { configuration } = yield* makeConfiguration();
     let admissionLoads = 0;
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         loadAdmission: Effect.sync(() => {
           admissionLoads += 1;
           return { audiences: new Map<string, string>(), revision: compositionRevision };
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    );
     yield* Effect.gen(function* documentPrincipalChecks() {
       const gateway = yield* GatewayIssuer;
       const failure = yield* Effect.flip(
@@ -467,171 +480,182 @@ it.effect('rejects an invalid document principal before admission and leaves an 
       expect(failure.stage).toBe('principal');
       expect(yield* gateway.issueDocument({ audiences: [], compositionRevision, principal })).toEqual([]);
       expect(admissionLoads).toBe(0);
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(services));
   }),
 );
 
 it.effect('issues and verifies v2 assertions for namespaced principals', () =>
-  Effect.gen(function* testProgramNamespacedPrincipal() {
-    const { configuration, publicKey } = yield* makeConfiguration();
-    const snapshot = yield* makeCompositionSnapshot([
-      makeModuleContractFixture({ appId: 'property-registry', moduleId: 'property.registry' }),
-    ]);
-    const selectedRevision = snapshot.composition.revision;
-    const layer = makeGatewayIssuerLayer(
-      dependencies(configuration, {
-        loadAdmission: Effect.succeed({
-          audiences: new Map([['property-registry', 'property-registry-build']]),
-          revision: selectedRevision,
-        }),
-      }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
-    const [legacyResult, result] = yield* Effect.all([
-      issueGatewayContextAssertion({
-        audience: 'property-registry',
-        compositionRevision: selectedRevision,
-        principal,
-      }),
-      issueGatewayContextAssertion({
-        audience: 'property-registry',
-        compositionRevision: selectedRevision,
-        principal: namespacedPrincipal,
-      }),
-    ]).pipe(Effect.provide(layer));
-    const verified = yield* Effect.promise(() =>
-      jwtVerify(result.token, publicKey, {
-        algorithms: ['EdDSA'],
-        audience: 'property-registry',
-        currentDate: DateTime.toDateUtc(DateTime.makeUnsafe(1_700_000_001_000)),
-        issuer,
-      }),
-    );
-    const claims = Schema.decodeUnknownSync(GatewayContextV2ClaimsSchema)(verified.payload);
-
-    expect(claims.ver).toBe(EXTERNAL_GATEWAY_ASSERTION_VERSION);
-    expect(claims.principal).toEqual(namespacedPrincipal);
-    expect(claims.sub).toBe(namespacedPrincipal.principalId);
-
-    const receiverEnvironment = {
-      ONTOS_GATEWAY_ISSUER: issuer,
-      ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
-        keys: [
-          {
-            alg: configuration.privateJwk.alg,
-            crv: configuration.privateJwk.crv,
-            kid: configuration.privateJwk.kid,
-            kty: configuration.privateJwk.kty,
-            use: configuration.privateJwk.use,
-            x: configuration.privateJwk.x,
-          },
-        ],
-      }),
-    } as const;
-    const receiver = bindGatewayPrincipalVerifier('property-registry', {
-      appId: 'property-registry',
-      buildMarker: 'property-registry-build',
-    });
-    const receiverLayer = makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(receiverEnvironment));
-    const mappedLegacy = yield* receiver
-      .verify(Redacted.make(`Bearer ${legacyResult.token}`), {
-        currentTimeSeconds: Effect.succeed(1_700_000_001),
-      })
-      .pipe(
-        Effect.provide(
-          makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(receiverEnvironment), {
-            legacyNamespaceMapping: {
-              authenticationNamespaceId: namespacedPrincipal.authenticationNamespaceId,
-              issuer,
-            },
-          }),
-        ),
-      );
-    expect(mappedLegacy).toEqual({
-      ...principal,
-      authenticationNamespaceId: namespacedPrincipal.authenticationNamespaceId,
-    });
-    expect(mappedLegacy.tenantId).toBe(principal.tenantId);
-
-    const verifiedByReceiver = yield* receiver
-      .verify(Redacted.make(`Bearer ${result.token}`), {
-        currentTimeSeconds: Effect.succeed(1_700_000_001),
-      })
-      .pipe(Effect.provide(receiverLayer));
-    expect(verifiedByReceiver).toEqual(namespacedPrincipal);
-    expect(verifiedByReceiver.tenantId).toBe(namespacedPrincipal.tenantId);
-
-    const wrongAudienceFailure = yield* Effect.flip(
-      bindGatewayPrincipalVerifier('billing', { appId: 'billing', buildMarker: 'billing-build' })
-        .verify(Redacted.make(`Bearer ${result.token}`), {
-          currentTimeSeconds: Effect.succeed(1_700_000_001),
-        })
-        .pipe(Effect.provide(receiverLayer)),
-    );
-    expect(Schema.is(ActionPrincipalScopeErrorSchema)(wrongAudienceFailure)).toBe(true);
-
-    const wrongIssuerFailure = yield* Effect.flip(
-      receiver
-        .verify(Redacted.make(`Bearer ${result.token}`), {
-          currentTimeSeconds: Effect.succeed(1_700_000_001),
-        })
-        .pipe(
-          Effect.provide(
-            makeGatewayPrincipalVerifierLayer(
-              ConfigProvider.fromUnknown({
-                ...receiverEnvironment,
-                ONTOS_GATEWAY_ISSUER: 'https://other-shell.example.test',
-              }),
-            ),
-          ),
-        ),
-    );
-    expect(Schema.is(ActionPrincipalScopeErrorSchema)(wrongIssuerFailure)).toBe(true);
-
-    const tokenParts = result.token.split('.');
-    const signature = tokenParts[2] ?? '';
-    const tamperedToken = [
-      tokenParts[0],
-      tokenParts[1],
-      `${signature.startsWith('A') ? 'B' : 'A'}${signature.slice(1)}`,
-    ].join('.');
-    const tamperedFailure = yield* Effect.flip(
-      receiver
-        .verify(Redacted.make(`Bearer ${tamperedToken}`), {
-          currentTimeSeconds: Effect.succeed(1_700_000_001),
-        })
-        .pipe(Effect.provide(receiverLayer)),
-    );
-    expect(Schema.is(ActionPrincipalInvalidErrorSchema)(tamperedFailure)).toBe(true);
-
-    const redemptionInputs: Parameters<GatewayAssertionRedemption['consume']>[0][] = [];
-    const redemption: GatewayAssertionRedemption = {
-      consume: (input) =>
-        Effect.sync(() => {
-          redemptionInputs.push(input);
-        }),
-    };
-    const redeemed = yield* receiver
-      .verifyAndRedeem(Redacted.make(`Bearer ${result.token}`), {
-        currentTimeSeconds: Effect.succeed(1_700_000_001),
-        redemption,
-      })
-      .pipe(Effect.provide(receiverLayer));
-    expect(redeemed).toEqual(namespacedPrincipal);
-    expect(redemptionInputs).toHaveLength(1);
-    expect(redemptionInputs[0]).toEqual({
-      audience: 'property-registry',
-      expiresAtEpochSeconds: 1_700_000_300,
-      issuer,
-      jti: '60000000-0000-4000-8000-000000000001',
-    });
-  }).pipe(
-    Effect.provide(
+  Effect.flatMap(
+    Layer.build(
       makeActiveApplicationCompositionLayer(
         makeCompositionSnapshot([
           makeModuleContractFixture({ appId: 'property-registry', moduleId: 'property.registry' }),
         ]),
       ),
     ),
+    (fixtureServices) =>
+      Effect.provideContext(
+        Effect.gen(function* testProgramNamespacedPrincipal() {
+          const { configuration, publicKey } = yield* makeConfiguration();
+          const snapshot = yield* makeCompositionSnapshot([
+            makeModuleContractFixture({ appId: 'property-registry', moduleId: 'property.registry' }),
+          ]);
+          const selectedRevision = snapshot.composition.revision;
+          const services = yield* issuerContext(
+            dependencies(configuration, {
+              loadAdmission: Effect.succeed({
+                audiences: new Map([['property-registry', 'property-registry-build']]),
+                revision: selectedRevision,
+              }),
+            }),
+          );
+          const [legacyResult, result] = yield* Effect.all([
+            issueGatewayContextAssertion({
+              audience: 'property-registry',
+              compositionRevision: selectedRevision,
+              principal,
+            }),
+            issueGatewayContextAssertion({
+              audience: 'property-registry',
+              compositionRevision: selectedRevision,
+              principal: namespacedPrincipal,
+            }),
+          ]).pipe(Effect.provideContext(services));
+          const verified = yield* Effect.promise(() =>
+            jwtVerify(result.token, publicKey, {
+              algorithms: ['EdDSA'],
+              audience: 'property-registry',
+              currentDate: DateTime.toDateUtc(DateTime.makeUnsafe(1_700_000_001_000)),
+              issuer,
+            }),
+          );
+          const claims = yield* Schema.decodeUnknownEffect(GatewayContextV2ClaimsSchema)(verified.payload);
+
+          expect(claims.ver).toBe(EXTERNAL_GATEWAY_ASSERTION_VERSION);
+          expect(claims.principal).toEqual(namespacedPrincipal);
+          expect(claims.sub).toBe(namespacedPrincipal.principalId);
+
+          const receiverEnvironment = {
+            ONTOS_GATEWAY_ISSUER: issuer,
+            ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
+              keys: [
+                {
+                  alg: configuration.privateJwk.alg,
+                  crv: configuration.privateJwk.crv,
+                  kid: configuration.privateJwk.kid,
+                  kty: configuration.privateJwk.kty,
+                  use: configuration.privateJwk.use,
+                  x: configuration.privateJwk.x,
+                },
+              ],
+            }),
+          } as const;
+          const receiver = bindGatewayPrincipalVerifier('property-registry', {
+            appId: 'property-registry',
+            buildMarker: 'property-registry-build',
+          });
+          const receiverServices = yield* Layer.build(
+            makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(receiverEnvironment)),
+          );
+          const mappedLegacy = yield* receiver
+            .verify(Redacted.make(`Bearer ${legacyResult.token}`), {
+              currentTimeSeconds: Effect.succeed(1_700_000_001),
+            })
+            .pipe(
+              Effect.provideContext(
+                yield* Layer.build(
+                  makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(receiverEnvironment), {
+                    legacyNamespaceMapping: {
+                      authenticationNamespaceId: namespacedPrincipal.authenticationNamespaceId,
+                      issuer,
+                    },
+                  }),
+                ),
+              ),
+            );
+          expect(mappedLegacy).toEqual({
+            ...principal,
+            authenticationNamespaceId: namespacedPrincipal.authenticationNamespaceId,
+          });
+          expect(mappedLegacy.tenantId).toBe(principal.tenantId);
+
+          const verifiedByReceiver = yield* receiver
+            .verify(Redacted.make(`Bearer ${result.token}`), {
+              currentTimeSeconds: Effect.succeed(1_700_000_001),
+            })
+            .pipe(Effect.provideContext(receiverServices));
+          expect(verifiedByReceiver).toEqual(namespacedPrincipal);
+          expect(verifiedByReceiver.tenantId).toBe(namespacedPrincipal.tenantId);
+
+          const wrongAudienceFailure = yield* Effect.flip(
+            bindGatewayPrincipalVerifier('billing', { appId: 'billing', buildMarker: 'billing-build' })
+              .verify(Redacted.make(`Bearer ${result.token}`), {
+                currentTimeSeconds: Effect.succeed(1_700_000_001),
+              })
+              .pipe(Effect.provideContext(receiverServices)),
+          );
+          expect(Schema.is(ActionPrincipalScopeErrorSchema)(wrongAudienceFailure)).toBe(true);
+
+          const wrongIssuerFailure = yield* Effect.flip(
+            receiver
+              .verify(Redacted.make(`Bearer ${result.token}`), {
+                currentTimeSeconds: Effect.succeed(1_700_000_001),
+              })
+              .pipe(
+                Effect.provideContext(
+                  yield* Layer.build(
+                    makeGatewayPrincipalVerifierLayer(
+                      ConfigProvider.fromUnknown({
+                        ...receiverEnvironment,
+                        ONTOS_GATEWAY_ISSUER: 'https://other-shell.example.test',
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+          );
+          expect(Schema.is(ActionPrincipalScopeErrorSchema)(wrongIssuerFailure)).toBe(true);
+
+          const tokenParts = result.token.split('.');
+          const signature = tokenParts[2] ?? '';
+          const tamperedToken = [
+            tokenParts[0],
+            tokenParts[1],
+            `${signature.startsWith('A') ? 'B' : 'A'}${signature.slice(1)}`,
+          ].join('.');
+          const tamperedFailure = yield* Effect.flip(
+            receiver
+              .verify(Redacted.make(`Bearer ${tamperedToken}`), {
+                currentTimeSeconds: Effect.succeed(1_700_000_001),
+              })
+              .pipe(Effect.provideContext(receiverServices)),
+          );
+          expect(Schema.is(ActionPrincipalInvalidErrorSchema)(tamperedFailure)).toBe(true);
+
+          const redemptionInputs: Parameters<GatewayAssertionRedemption['consume']>[0][] = [];
+          const redemption: GatewayAssertionRedemption = {
+            consume: (input) =>
+              Effect.sync(() => {
+                redemptionInputs.push(input);
+              }),
+          };
+          const redeemed = yield* receiver
+            .verifyAndRedeem(Redacted.make(`Bearer ${result.token}`), {
+              currentTimeSeconds: Effect.succeed(1_700_000_001),
+              redemption,
+            })
+            .pipe(Effect.provideContext(receiverServices));
+          expect(redeemed).toEqual(namespacedPrincipal);
+          expect(redemptionInputs).toHaveLength(1);
+          expect(redemptionInputs[0]).toEqual({
+            audience: 'property-registry',
+            expiresAtEpochSeconds: 1_700_000_300,
+            issuer,
+            jti: '60000000-0000-4000-8000-000000000001',
+          });
+        }),
+        fixtureServices,
+      ),
   ),
 );
 
@@ -663,11 +687,7 @@ it.effect('allows the next issuance after interrupting a pending key import', ()
         compositionRevision,
         principal,
       });
-    }).pipe(
-      Effect.provide(
-        makeGatewayIssuerLayer(dependencies(configuration)).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      ),
-    );
+    }).pipe(Effect.provideContext(yield* issuerContext(dependencies(configuration))));
     yield* Effect.promise(() =>
       jwtVerify(result.token, publicKey, {
         algorithms: ['EdDSA'],
@@ -691,14 +711,14 @@ it.effect('refreshes configuration after 30 seconds and replaces the rotated sig
       },
     };
     let loadConfigCount = 0;
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(initialConfiguration, {
         loadConfig: Effect.sync(() => {
           loadConfigCount += 1;
           return loadConfigCount === 1 ? initialConfiguration : rotatedConfiguration;
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    );
     const [initialResult, rotatedResult] = yield* Effect.gen(function* gatewayRotationSequence() {
       const initial = yield* issueGatewayContextAssertion({
         audience: 'property-registry',
@@ -719,7 +739,7 @@ it.effect('refreshes configuration after 30 seconds and replaces the rotated sig
         principal,
       });
       return [initial, rotated] as const;
-    }).pipe(Effect.provide(layer), Effect.provide(TestClock.layer()));
+    }).pipe(Effect.provideContext(services));
     const initialHeader = decodeProtectedHeader(initialResult.token);
     const rotatedHeader = decodeProtectedHeader(rotatedResult.token);
 
@@ -750,14 +770,14 @@ it.effect('does not cache configuration failures', () =>
   Effect.gen(function* testProgram7() {
     const { configuration } = yield* makeConfiguration();
     let loadConfigCount = 0;
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         loadConfig: Effect.suspend(() => {
           loadConfigCount += 1;
           return loadConfigCount === 1 ? parseGatewayIssuerConfig({}) : Effect.succeed(configuration);
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    );
     const [configurationError, result] = yield* Effect.gen(function* gatewayFailureSequence() {
       const configurationFailure = yield* Effect.flip(
         issueGatewayContextAssertion({
@@ -772,7 +792,7 @@ it.effect('does not cache configuration failures', () =>
         principal,
       });
       return [configurationFailure, issuedResult] as const;
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(services));
     expect(configurationError.stage).toBe('configuration');
     expect(result.token.length).toBeGreaterThan(0);
     expect(loadConfigCount).toBe(2);
@@ -802,11 +822,7 @@ it.effect('retries a failed key import on the next issuance', () =>
         principal,
       });
       return [failed, issued] as const;
-    }).pipe(
-      Effect.provide(
-        makeGatewayIssuerLayer(dependencies(configuration)).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      ),
-    );
+    }).pipe(Effect.provideContext(yield* issuerContext(dependencies(configuration))));
     expect(error.stage).toBe('signing');
     yield* Effect.promise(() =>
       jwtVerify(result.token, publicKey, {
@@ -908,7 +924,7 @@ it.effect('reserves the Symmy audience for fresh verified Integration Principal 
       principalId: principal.principalId,
       tenantId: principal.tenantId,
     };
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         loadAdmission: Effect.succeed({
           audiences: new Map([
@@ -918,7 +934,7 @@ it.effect('reserves the Symmy audience for fresh verified Integration Principal 
           revision: compositionRevision,
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    );
     yield* Effect.gen(function* checkSymmyAndUnchangedAudiences() {
       const generic = yield* Effect.flip(
         issueGatewayContextAssertion({
@@ -965,7 +981,7 @@ it.effect('reserves the Symmy audience for fresh verified Integration Principal 
         principal: apiKeyPrincipal,
       });
       expect(decodeJwt(regular.token).aud).toBe('property-registry');
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(services));
   }),
 );
 
@@ -1110,14 +1126,14 @@ it.effect('mints a distinct assertion for every sequential and concurrent downst
   Effect.gen(function* freshAssertions() {
     const { configuration } = yield* makeConfiguration();
     let minted = 0;
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         generateJti: Effect.sync(() => {
           minted += 1;
           return `60000000-0000-4000-8000-${String(minted).padStart(12, '0')}`;
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    );
     yield* Effect.gen(function* issueSequence() {
       const gateway = yield* GatewayIssuer;
       const input = { audience: 'property-registry', compositionRevision, principal };
@@ -1128,7 +1144,7 @@ it.effect('mints a distinct assertion for every sequential and concurrent downst
       expect(new Set(issued.map(({ token }) => token)).size).toBe(6);
       expect(new Set(issued.map(({ token }) => decodeJwt(token).jti)).size).toBe(6);
       expect(minted).toBe(6);
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(services));
   }),
 );
 
@@ -1141,15 +1157,16 @@ it.effect('registers a gateway scope grant for the exact signed party-registry a
       compositionRevision,
       principal,
     }).pipe(
-      Effect.provide(
-        makeGatewayIssuerLayer(
+      Effect.provideContext(
+        yield* issuerContext(
           dependencies(configuration, {
             loadAdmission: Effect.succeed({
               audiences: new Map([['party-registry', 'party-registry-build']]),
               revision: compositionRevision,
             }),
           }),
-        ).pipe(Layer.provide(scopeGrantRegistrarLayer(registrar))),
+          registrar,
+        ),
       ),
     );
     const claims = decodeJwt(result.token);
@@ -1180,11 +1197,7 @@ it.effect('omits the legal entity from the scope grant when the principal has no
       audience: 'property-registry',
       compositionRevision,
       principal: tenantOnlyPrincipal,
-    }).pipe(
-      Effect.provide(
-        makeGatewayIssuerLayer(dependencies(configuration)).pipe(Layer.provide(scopeGrantRegistrarLayer(registrar))),
-      ),
-    );
+    }).pipe(Effect.provideContext(yield* issuerContext(dependencies(configuration), registrar)));
     expect(inputs).toHaveLength(1);
     expect(inputs[0] === undefined ? undefined : Redacted.value(inputs[0].assertion)).toBe(issued.token);
     expect(Object.hasOwn(inputs[0] ?? {}, 'legalEntityId')).toBe(false);
@@ -1201,23 +1214,19 @@ it.effect('returns no token when the scope grant registration fails', () =>
         compositionRevision,
         principal,
       }).pipe(
-        Effect.provide(
-          makeGatewayIssuerLayer(dependencies(configuration)).pipe(
-            Layer.provide(
-              scopeGrantRegistrarLayer({
-                register: () =>
-                  Effect.suspend(() => {
-                    attempts += 1;
-                    return Effect.fail(
-                      new GatewayScopeGrantUnavailableError({
-                        reason: 'The gateway scope grant could not be registered',
-                        sqlState: '22023',
-                      }),
-                    );
+        Effect.provideContext(
+          yield* issuerContext(dependencies(configuration), {
+            register: () =>
+              Effect.suspend(() => {
+                attempts += 1;
+                return Effect.fail(
+                  new GatewayScopeGrantUnavailableError({
+                    reason: 'The gateway scope grant could not be registered',
+                    sqlState: '22023',
                   }),
+                );
               }),
-            ),
-          ),
+          }),
         ),
       ),
     );
@@ -1238,7 +1247,7 @@ it.effect('fails the whole document batch when one entry cannot register its sco
     const { configuration } = yield* makeConfiguration();
     const registered: string[] = [];
     let attempts = 0;
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         loadAdmission: Effect.succeed({
           audiences: new Map([
@@ -1248,25 +1257,22 @@ it.effect('fails the whole document batch when one entry cannot register its sco
           revision: compositionRevision,
         }),
       }),
-    ).pipe(
-      Layer.provide(
-        scopeGrantRegistrarLayer({
-          register: (input: { readonly audience: string }) =>
-            Effect.suspend(() => {
-              attempts += 1;
-              // The third registration of the batch cannot be written.
-              if (attempts === 3) {
-                return Effect.fail(
-                  new GatewayScopeGrantUnavailableError({
-                    reason: 'The gateway scope grant could not be registered',
-                  }),
-                );
-              }
-              registered.push(input.audience);
-              return Effect.void;
-            }),
-        }),
-      ),
+      {
+        register: (input: { readonly audience: string }) =>
+          Effect.suspend(() => {
+            attempts += 1;
+            // The third registration of the batch cannot be written.
+            if (attempts === 3) {
+              return Effect.fail(
+                new GatewayScopeGrantUnavailableError({
+                  reason: 'The gateway scope grant could not be registered',
+                }),
+              );
+            }
+            registered.push(input.audience);
+            return Effect.void;
+          }),
+      },
     );
     const error = yield* Effect.flip(
       GatewayIssuer.pipe(
@@ -1277,7 +1283,7 @@ it.effect('fails the whole document batch when one entry cannot register its sco
             principal,
           }),
         ),
-        Effect.provide(layer),
+        Effect.provideContext(services),
       ),
     );
     // No assertion of the batch is handed out, and nothing leaks the tokens that were signed before the failure.
@@ -1303,7 +1309,7 @@ it.effect('registers one scope grant per entry of a full document batch', () =>
       'inventory',
     ];
     let minted = 0;
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         // A fresh id per assertion, as the production issuer mints them; the fixture default is one constant id.
         generateJti: Effect.sync(() => {
@@ -1315,13 +1321,14 @@ it.effect('registers one scope grant per entry of a full document batch', () =>
           revision: compositionRevision,
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer(registrar)));
+      registrar,
+    );
     // The ceiling of one request: eight audiences, eight assertions each.
     const entries = audiences.flatMap((audience) => namedTimes(audience, DOCUMENT_GATEWAY_ASSERTIONS_PER_AUDIENCE));
     expect(entries).toHaveLength(DOCUMENT_GATEWAY_ASSERTION_LIMIT);
     const assertions = yield* GatewayIssuer.pipe(
       Effect.flatMap((gateway) => gateway.issueDocument({ audiences: entries, compositionRevision, principal })),
-      Effect.provide(layer),
+      Effect.provideContext(services),
     );
     expect(assertions).toHaveLength(DOCUMENT_GATEWAY_ASSERTION_LIMIT);
     // One registration per assertion, each with that assertion's own token, and no token registered twice.
@@ -1344,17 +1351,18 @@ it.effect('passes every issued audience to the scope grant registrar', () =>
     const { configuration } = yield* makeConfiguration();
     const { inputs, registrar } = capturingScopeGrantRegistrar();
     const audiences = ['shell-super-app', 'party-registry', 'property-registry', 'catalog'];
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         loadAdmission: Effect.succeed({
           audiences: new Map(audiences.map((audience) => [audience, `${audience}-build`] as const)),
           revision: compositionRevision,
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer(registrar)));
+      registrar,
+    );
     const results = yield* Effect.all(
       audiences.map((audience) => issueGatewayContextAssertion({ audience, compositionRevision, principal })),
-    ).pipe(Effect.provide(layer));
+    ).pipe(Effect.provideContext(services));
 
     expect(inputs.map(({ audience }) => audience)).toEqual(audiences);
     expect(inputs.map(({ assertion }) => Redacted.value(assertion))).toEqual(results.map(({ token }) => token));
@@ -1370,12 +1378,12 @@ it.effect('retains the original proof interval while issuing a fresh destination
       principal: namespacedPrincipal,
       sourceValidity: { expiresAt: 1_700_000_150, issuedAt: 1_699_999_850 },
     }).pipe(
-      Effect.provide(
-        makeGatewayIssuerLayer(
+      Effect.provideContext(
+        yield* issuerContext(
           dependencies(configuration, {
             generateJti: Effect.succeed('60000000-0000-4000-8000-000000000002'),
           }),
-        ).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+        ),
       ),
     );
     const claims = decodeJwt(result.token);
@@ -1392,14 +1400,14 @@ it.effect('rejects expired, future and extended source intervals before allocati
   Effect.gen(function* invalidRelayIntervals() {
     const { configuration } = yield* makeConfiguration();
     let allocations = 0;
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         generateJti: Effect.sync(() => {
           allocations += 1;
           return '60000000-0000-4000-8000-000000000002';
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    );
     for (const sourceValidity of [
       { expiresAt: 1_700_000_000, issuedAt: 1_699_999_700 },
       { expiresAt: 1_700_000_301, issuedAt: 1_700_000_001 },
@@ -1410,7 +1418,7 @@ it.effect('rejects expired, future and extended source intervals before allocati
         compositionRevision,
         principal,
         sourceValidity,
-      }).pipe(Effect.provide(layer), Effect.flip);
+      }).pipe(Effect.provideContext(services), Effect.flip);
       expect(error.stage).toBe('clock');
     }
     expect(allocations).toBe(0);
@@ -1433,11 +1441,7 @@ const issueForSubject = (subject: typeof namespacedPrincipal | typeof principal,
     const issued =
       actor === undefined ? issueGatewayContextAssertion(request) : issueGatewayContextAssertion({ ...request, actor });
     const exit = yield* Effect.exit(
-      issued.pipe(
-        Effect.provide(
-          makeGatewayIssuerLayer(dependencies(configuration)).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-        ),
-      ),
+      issued.pipe(Effect.provideContext(yield* issuerContext(dependencies(configuration)))),
     );
     return { exit, publicKey };
   });
@@ -1515,7 +1519,7 @@ it.effect('signs an exact route scope only through its private issuance wrapper'
       tenantId: principal.tenantId,
     };
     const input = { audience: 'property-registry', compositionRevision, principal: apiKeyPrincipal, routeScope };
-    const layer = makeGatewayIssuerLayer(dependencies(configuration)).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    const services = yield* issuerContext(dependencies(configuration));
     const result = yield* Effect.gen(function* enforcePrivateRouteSeal() {
       const gateway = yield* GatewayIssuer;
       const genericFailure = yield* Effect.flip(gateway.issue(input));
@@ -1535,7 +1539,7 @@ it.effect('signs an exact route scope only through its private issuance wrapper'
       );
       expect(wrongCompany.stage).toBe('principal');
       return yield* issueRouteScopedGatewayContextAssertion(input);
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(services));
     const verified = yield* Effect.promise(() =>
       jwtVerify(result.token, publicKey, {
         algorithms: ['EdDSA'],
@@ -1561,15 +1565,15 @@ const storefrontPrincipal = {
   trustedStorefrontResourceId: '80000000-0000-4000-8000-000000000001',
 };
 
-const storefrontIssuerLayer = (configuration: GatewayIssuerConfigValue) =>
-  makeGatewayIssuerLayer(
+const storefrontIssuerContext = (configuration: GatewayIssuerConfigValue) =>
+  issuerContext(
     dependencies(configuration, {
       loadAdmission: Effect.succeed({
         audiences: new Map([['commerce-storefront-api', 'edge-build']]),
         revision: compositionRevision,
       }),
     }),
-  ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+  );
 
 it.effect('refuses the storefront edge audience on every issuance path except the token endpoint', () =>
   Effect.gen(function* refusesEdgeAudience() {
@@ -1589,8 +1593,9 @@ it.effect('refuses the storefront edge audience on every issuance path except th
         sourceValidity: { expiresAt: 1_700_000_150, issuedAt: 1_699_999_850 },
       }),
     ];
+    const services = yield* storefrontIssuerContext(configuration);
     for (const attempt of attempts) {
-      const failure = yield* attempt.pipe(Effect.flip, Effect.provide(storefrontIssuerLayer(configuration)));
+      const failure = yield* attempt.pipe(Effect.flip, Effect.provideContext(services));
       expect(failure.code).toBe('gateway_audience_invalid');
     }
   }),
@@ -1602,8 +1607,8 @@ it.effect('issues the storefront access token only for a complete API-key storef
     const issued = yield* issueStorefrontAccessTokenAssertion({
       compositionRevision,
       principal: storefrontPrincipal,
-    }).pipe(Effect.provide(storefrontIssuerLayer(configuration)));
-    const claims = Schema.decodeUnknownSync(GatewayContextV2ClaimsSchema)(decodeJwt(issued.token));
+    }).pipe(Effect.provideContext(yield* storefrontIssuerContext(configuration)));
+    const claims = yield* Schema.decodeUnknownEffect(GatewayContextV2ClaimsSchema)(decodeJwt(issued.token));
     expect(claims.aud).toBe('commerce-storefront-api');
     expect(claims.tokenUse).toBe(STOREFRONT_ACCESS_TOKEN_USE);
     expect(claims.principal).toEqual(storefrontPrincipal);
@@ -1625,7 +1630,7 @@ it.effect('issues the storefront access token only for a complete API-key storef
     ]) {
       const outcome = yield* issueStorefrontAccessTokenAssertion({ compositionRevision, principal: incomplete }).pipe(
         Effect.exit,
-        Effect.provide(storefrontIssuerLayer(configuration)),
+        Effect.provideContext(yield* storefrontIssuerContext(configuration)),
       );
       expect(Exit.isFailure(outcome)).toBe(true);
     }
@@ -1635,11 +1640,7 @@ it.effect('issues the storefront access token only for a complete API-key storef
       audience: 'property-registry',
       compositionRevision,
       principal: storefrontPrincipal,
-    }).pipe(
-      Effect.provide(
-        makeGatewayIssuerLayer(dependencies(configuration)).pipe(Layer.provide(scopeGrantRegistrarLayer())),
-      ),
-    );
+    }).pipe(Effect.provideContext(yield* issuerContext(dependencies(configuration))));
     expect(decodeJwt(ordinary.token)).not.toHaveProperty('tokenUse');
   }),
 );
@@ -1663,7 +1664,7 @@ it.effect('restricts a customer assertion to the invitation acceptance, which on
       tenantId: '50000000-0000-4000-8000-000000000001',
       trustedStorefrontId: 'shop-b2b',
     };
-    const layer = makeGatewayIssuerLayer(
+    const services = yield* issuerContext(
       dependencies(configuration, {
         loadAdmission: Effect.succeed({
           audiences: new Map([
@@ -1673,15 +1674,15 @@ it.effect('restricts a customer assertion to the invitation acceptance, which on
           revision,
         }),
       }),
-    ).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+    );
     const operation = INVITATION_ACCEPTANCE_GATEWAY_OPERATION;
     const issued = yield* issueOperationRestrictedGatewayContextAssertion({
       audience: 'commerce-customer-context',
       compositionRevision: revision,
       operation,
       principal: customer,
-    }).pipe(Effect.provide(layer));
-    const claims = Schema.decodeUnknownSync(GatewayContextV2ClaimsSchema)(decodeJwt(issued.token));
+    }).pipe(Effect.provideContext(services));
+    const claims = yield* Schema.decodeUnknownEffect(GatewayContextV2ClaimsSchema)(decodeJwt(issued.token));
     expect(claims.operation).toBe(operation);
     expect(claims.principal).toEqual(customer);
 
@@ -1704,7 +1705,7 @@ it.effect('restricts a customer assertion to the invitation acceptance, which on
         compositionRevision: revision,
         operation,
         principal: candidate,
-      }).pipe(Effect.exit, Effect.provide(layer));
+      }).pipe(Effect.exit, Effect.provideContext(services));
       expect(Exit.isFailure(refused)).toBe(true);
     }
     // An ordinary issuance cannot set the claim.
@@ -1713,13 +1714,13 @@ it.effect('restricts a customer assertion to the invitation acceptance, which on
       compositionRevision: revision,
       operation,
       principal: customer,
-    }).pipe(Effect.exit, Effect.provide(layer));
+    }).pipe(Effect.exit, Effect.provideContext(services));
     expect(Exit.isFailure(smuggled)).toBe(true);
     const ordinary = yield* issueGatewayContextAssertion({
       audience: 'commerce-customer-context',
       compositionRevision: revision,
       principal: customer,
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(services));
     expect(decodeJwt(ordinary.token)).not.toHaveProperty('operation');
 
     const receiverLayer = makeGatewayPrincipalVerifierLayer(
@@ -1747,15 +1748,14 @@ it.effect('restricts a customer assertion to the invitation acceptance, which on
     const bearer = Redacted.make(`Bearer ${issued.token}`);
     const redemption: GatewayAssertionRedemption = { consume: () => Effect.void };
     const composition = makeActiveApplicationCompositionLayer(makeCompositionSnapshot(contracts));
+    const verification = yield* Layer.build(Layer.merge(receiverLayer, composition));
     // Every route that names no operation refuses it, before it is trusted or redeemed.
     const refusals = [
-      yield* receiver.verify(bearer, now).pipe(Effect.flip, Effect.provide(receiverLayer), Effect.provide(composition)),
-      yield* receiver
-        .verifyAssertionClaims(bearer, now)
-        .pipe(Effect.flip, Effect.provide(receiverLayer), Effect.provide(composition)),
+      yield* receiver.verify(bearer, now).pipe(Effect.flip, Effect.provideContext(verification)),
+      yield* receiver.verifyAssertionClaims(bearer, now).pipe(Effect.flip, Effect.provideContext(verification)),
       yield* receiver
         .verifyAndRedeem(bearer, { ...now, redemption })
-        .pipe(Effect.flip, Effect.provide(receiverLayer), Effect.provide(composition)),
+        .pipe(Effect.flip, Effect.provideContext(verification)),
     ];
     for (const failure of refusals) {
       expect(Schema.is(ActionPrincipalScopeErrorSchema)(failure)).toBe(true);
@@ -1763,11 +1763,11 @@ it.effect('restricts a customer assertion to the invitation acceptance, which on
     // The acceptance route accepts it, and an ordinary assertion as before.
     const accepted = yield* receiver
       .verifyAndRedeem(bearer, { ...now, acceptsOperation: operation, redemption })
-      .pipe(Effect.provide(receiverLayer), Effect.provide(composition));
+      .pipe(Effect.provideContext(verification));
     expect(accepted).toEqual(customer);
     const ordinaryAccepted = yield* receiver
       .verify(Redacted.make(`Bearer ${ordinary.token}`), { ...now, acceptsOperation: operation })
-      .pipe(Effect.provide(receiverLayer), Effect.provide(composition));
+      .pipe(Effect.provideContext(verification));
     expect(ordinaryAccepted).toEqual(customer);
   }),
 );

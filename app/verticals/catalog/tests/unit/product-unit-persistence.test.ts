@@ -118,133 +118,135 @@ const retireUpdate = (current: typeof activeUnit) => () => ({
   }),
 });
 
+const createsUnitScenario = Effect.gen(function* createsUnit() {
+  const writes: unknown[] = [];
+  const transaction = {
+    insert: (table: typeof productUnits | typeof productUnitRuleRevisions) => ({
+      values: (value: typeof productUnits.$inferInsert | typeof productUnitRuleRevisions.$inferInsert) => {
+        writes.push([table, value]);
+        return table === productUnits ? { returning: () => Effect.succeed([value]) } : Effect.succeed([]);
+      },
+    }),
+    select: selectUnit([]),
+  };
+  // @ts-expect-error Mock implements only the exercised Drizzle chains.
+  const service = productUnitPersistenceForScope(transaction, scope);
+  const result = yield* service.create({ ...evidence, payload: createPayload });
+  expect(
+    Match.value(result).pipe(
+      Match.tag('created', () => true),
+      Match.orElse(() => false),
+    ),
+  ).toBe(true);
+  expect(writes).toEqual([
+    [productUnits, expect.objectContaining({ currentRuleRevision: 1, lifecycleState: 'ACTIVE', tenantId, unitId })],
+    [
+      productUnitRuleRevisions,
+      expect.objectContaining({
+        changeKind: 'CREATED',
+        evidenceRefs: ['catalog-record:unit'],
+        revision: 1,
+        rounding: 'UP',
+        step: '0.01',
+        unitId,
+      }),
+    ],
+  ]);
+});
+
 describe('Product Unit persistence', () => {
-  it.effect('creates one stable Unit and appends its first rule revision', () =>
-    Effect.gen(function* createsUnit() {
-      const writes: unknown[] = [];
-      const transaction = {
-        insert: (table: typeof productUnits | typeof productUnitRuleRevisions) => ({
-          values: (value: typeof productUnits.$inferInsert | typeof productUnitRuleRevisions.$inferInsert) => {
-            writes.push([table, value]);
-            return table === productUnits ? { returning: () => Effect.succeed([value]) } : Effect.succeed([]);
+  it.layer(UnrecordedStaffWritersLive)((suite) => {
+    suite.effect('creates one stable Unit and appends its first rule revision', () => createsUnitScenario);
+
+    suite.effect('rejects cross-tenant identity before database access', () =>
+      Effect.gen(function* rejectsCrossTenant() {
+        const transaction = {
+          select: () => {
+            throw new Error('must not read');
           },
-        }),
-        select: selectUnit([]),
-      };
-      // @ts-expect-error Mock implements only the exercised Drizzle chains.
-      const service = productUnitPersistenceForScope(transaction, scope);
-      const result = yield* service.create({ ...evidence, payload: createPayload });
-      expect(
-        Match.value(result).pipe(
-          Match.tag('created', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-      expect(writes).toEqual([
-        [productUnits, expect.objectContaining({ currentRuleRevision: 1, lifecycleState: 'ACTIVE', tenantId, unitId })],
-        [
-          productUnitRuleRevisions,
-          expect.objectContaining({
-            changeKind: 'CREATED',
-            evidenceRefs: ['catalog-record:unit'],
-            revision: 1,
-            rounding: 'UP',
-            step: '0.01',
-            unitId,
-          }),
-        ],
-      ]);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+        };
+        // @ts-expect-error No query should occur.
+        const service = productUnitPersistenceForScope(transaction, scope);
+        const result = yield* service.create({
+          ...evidence,
+          payload: {
+            ...createPayload,
+            unitRef: { ...createPayload.unitRef, tenantId: '66666666-6666-4666-8666-666666666666' },
+          },
+        });
+        expect(
+          Match.value(result).pipe(
+            Match.tag('invalid', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }),
+    );
 
-  it.effect('rejects cross-tenant identity before database access', () =>
-    Effect.gen(function* rejectsCrossTenant() {
-      const transaction = {
-        select: () => {
-          throw new Error('must not read');
-        },
-      };
-      // @ts-expect-error No query should occur.
-      const service = productUnitPersistenceForScope(transaction, scope);
-      const result = yield* service.create({
-        ...evidence,
-        payload: {
-          ...createPayload,
-          unitRef: { ...createPayload.unitRef, tenantId: '66666666-6666-4666-8666-666666666666' },
-        },
-      });
-      expect(
-        Match.value(result).pipe(
-          Match.tag('invalid', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+    suite.effect('rejects stale rule revision without writes', () =>
+      Effect.gen(function* rejectsStaleRevision() {
+        const transaction = {
+          select: selectUnit([{ currentRuleRevision: 3, lifecycleState: 'ACTIVE', tenantId, unitId }]),
+          update: () => {
+            throw new Error('stale update');
+          },
+        };
+        const payload = yield* Schema.decodeUnknownEffect(ReviseProductUnitPayloadSchema)({
+          evidenceRefs: ['record:2'],
+          expectedCurrent: { revision: 2, unit: unitRef },
+          reason: 'Revised precision',
+          rule: { rounding: 'DOWN', step: '0.1' },
+        });
+        // @ts-expect-error Mock implements only the exercised Drizzle chains.
+        const service = productUnitPersistenceForScope(transaction, scope);
+        const result = yield* service.revise({ ...evidence, payload });
+        expect(
+          Match.value(result).pipe(
+            Match.tag('stale', ({ actualRevision }) => actualRevision),
+            Match.orElse(() => -1),
+          ),
+        ).toBe(3);
+      }),
+    );
 
-  it.effect('rejects stale rule revision without writes', () =>
-    Effect.gen(function* rejectsStaleRevision() {
-      const transaction = {
-        select: selectUnit([{ currentRuleRevision: 3, lifecycleState: 'ACTIVE', tenantId, unitId }]),
-        update: () => {
-          throw new Error('stale update');
-        },
-      };
-      const payload = Schema.decodeUnknownSync(ReviseProductUnitPayloadSchema)({
-        evidenceRefs: ['record:2'],
-        expectedCurrent: { revision: 2, unit: unitRef },
-        reason: 'Revised precision',
-        rule: { rounding: 'DOWN', step: '0.1' },
-      });
-      // @ts-expect-error Mock implements only the exercised Drizzle chains.
-      const service = productUnitPersistenceForScope(transaction, scope);
-      const result = yield* service.revise({ ...evidence, payload });
-      expect(
-        Match.value(result).pipe(
-          Match.tag('stale', ({ actualRevision }) => actualRevision),
-          Match.orElse(() => -1),
-        ),
-      ).toBe(3);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
-
-  it.effect('retires without changing the prior exact step and rounding', () =>
-    Effect.gen(function* retiresWithoutRuleChange() {
-      const writes: unknown[] = [];
-      const current = { currentRuleRevision: 1, lifecycleState: 'ACTIVE', tenantId, unitId };
-      const transaction = {
-        insert: recordRuleWrite(writes),
-        select: selectUnitAndRule([current]),
-        update: retireUpdate(current),
-      };
-      const payload = Schema.decodeUnknownSync(RetireProductUnitPayloadSchema)({
-        evidenceRefs: ['record:4'],
-        expectedCurrent: { revision: 1, unit: unitRef },
-        reason: 'No longer sold',
-      });
-      // @ts-expect-error Mock implements only the exercised Drizzle chains.
-      const service = productUnitPersistenceForScope(transaction, scope);
-      const result = yield* service.retire({ ...evidence, payload });
-      expect(
-        Match.value(result).pipe(
-          Match.tag('retired', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-      expect(writes).toEqual([
-        [
-          productUnitRuleRevisions,
-          expect.objectContaining({
-            changeKind: 'RETIRED',
-            lifecycleState: 'RETIRED',
-            revision: 2,
-            rounding: 'UP',
-            step: '0.01',
-          }),
-        ],
-      ]);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+    suite.effect('retires without changing the prior exact step and rounding', () =>
+      Effect.gen(function* retiresWithoutRuleChange() {
+        const writes: unknown[] = [];
+        const current = { currentRuleRevision: 1, lifecycleState: 'ACTIVE', tenantId, unitId };
+        const transaction = {
+          insert: recordRuleWrite(writes),
+          select: selectUnitAndRule([current]),
+          update: retireUpdate(current),
+        };
+        const payload = yield* Schema.decodeUnknownEffect(RetireProductUnitPayloadSchema)({
+          evidenceRefs: ['record:4'],
+          expectedCurrent: { revision: 1, unit: unitRef },
+          reason: 'No longer sold',
+        });
+        // @ts-expect-error Mock implements only the exercised Drizzle chains.
+        const service = productUnitPersistenceForScope(transaction, scope);
+        const result = yield* service.retire({ ...evidence, payload });
+        expect(
+          Match.value(result).pipe(
+            Match.tag('retired', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+        expect(writes).toEqual([
+          [
+            productUnitRuleRevisions,
+            expect.objectContaining({
+              changeKind: 'RETIRED',
+              lifecycleState: 'RETIRED',
+              revision: 2,
+              rounding: 'UP',
+              step: '0.01',
+            }),
+          ],
+        ]);
+      }),
+    );
+  });
 
   it.effect('fails closed when Current target basis is absent', () =>
     Effect.gen(function* rejectsAbsentBasis() {
@@ -257,7 +259,7 @@ describe('Product Unit persistence', () => {
           throw new Error('must not write');
         },
       };
-      const payload = Schema.decodeUnknownSync(SetProductUnitTargetDivisibilityPayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(SetProductUnitTargetDivisibilityPayloadSchema)({
         divisible: true,
         evidenceRefs: ['record:3'],
         expectedSources,
@@ -282,7 +284,7 @@ describe('Product Unit persistence', () => {
           throw new Error('must not write');
         },
       };
-      const payload = Schema.decodeUnknownSync(SetProductUnitTargetDivisibilityPayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(SetProductUnitTargetDivisibilityPayloadSchema)({
         divisible: true,
         evidenceRefs: ['record:3'],
         expectedSources,
@@ -312,7 +314,7 @@ describe('Product Unit persistence', () => {
           throw new Error('must not write');
         },
       };
-      const payload = Schema.decodeUnknownSync(SetProductUnitTargetDivisibilityPayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(SetProductUnitTargetDivisibilityPayloadSchema)({
         divisible: true,
         evidenceRefs: ['record:3'],
         expectedSources,
@@ -343,7 +345,7 @@ describe('Product Unit persistence', () => {
           throw new Error('must not write');
         },
       };
-      const payload = Schema.decodeUnknownSync(SetProductUnitTargetDivisibilityPayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(SetProductUnitTargetDivisibilityPayloadSchema)({
         divisible: true,
         evidenceRefs: ['record:3'],
         expectedSources,

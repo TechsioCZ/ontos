@@ -9,9 +9,9 @@ import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outb
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
 import type { SymmyPartRefusal } from '@app/shared-contracts/symmy';
 import { NodeCrypto } from '@effect/platform-node';
-import { Deferred, Effect, Exit, Layer, Option, Schema } from 'effect';
+import { Context, Layer, Deferred, Effect, Exit, Option, Schema } from 'effect';
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import type { SymmyExecutionOutcome } from '../../shared/domain/symmy-job-execution.ts';
 import { SymmyJobIdSchema } from '../../shared/domain/symmy-job-identities.ts';
@@ -29,7 +29,10 @@ import {
   makeSymmyJobNotificationService,
   SymmyJobNotification,
 } from '../../src/services/symmy-job-notification.service.ts';
-import { SymmyJobNotificationStoreLive } from '../../src/services/symmy-job-notification-store.ts';
+import {
+  SymmyJobNotificationStore,
+  SymmyJobNotificationStoreLive,
+} from '../../src/services/symmy-job-notification-store.ts';
 import {
   makeSymmyJobWorker,
   SymmyEffectAdapters,
@@ -291,7 +294,10 @@ const makeRequest = (verdicts: readonly (readonly Verdict[])[]) => {
     });
     return makeSymmyJobWorker.pipe(
       Effect.flatMap((worker) => worker.execute({ jobId: partId(part) }, context)),
-      Effect.provide(SymmyJobNotificationStoreLive),
+      Effect.provideServiceEffect(
+        SymmyJobNotificationStore,
+        Layer.build(SymmyJobNotificationStoreLive).pipe(Effect.map(Context.get(SymmyJobNotificationStore))),
+      ),
       Effect.provideService(OutboxWorkerTenantScope, tenantScope),
       Effect.provideService(SymmyJobNotification, makeSymmyJobNotificationService([policy])),
       Effect.provideService(SymmyJobExecutionPersistence, {
@@ -326,8 +332,7 @@ const makeRequest = (verdicts: readonly (readonly Verdict[])[]) => {
         ],
       }),
       Effect.provideService(HttpClient.HttpClient, http),
-      Effect.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
-      Effect.provide(NodeCrypto.layer),
+      Effect.provideService(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' }),
     );
   };
   return {
@@ -376,8 +381,8 @@ const orders = (parts: readonly number[]): readonly (readonly number[])[] =>
 const verdicts = [['accepted_change', 'accepted_change'], ['denied'], ['accepted_change']] as const;
 const itemsInOrder = [itemIdOf(0, 0), itemIdOf(0, 1), itemIdOf(1, 0), itemIdOf(2, 0)];
 
-describe('the callback of a request cut into jobs', () => {
-  it.effect('is sent once, by the part that settles last, in whatever order the parts settle', () =>
+it.layer(NodeCrypto.layer)('the callback of a request cut into jobs', (suite) => {
+  suite.effect('is sent once, by the part that settles last, in whatever order the parts settle', () =>
     Effect.gen(function* everyOrder() {
       for (const order of orders([0, 1, 2])) {
         const request = makeRequest(verdicts);
@@ -408,7 +413,7 @@ describe('the callback of a request cut into jobs', () => {
     }),
   );
 
-  it.effect('is sent once when two deliveries settle the last two parts together', () =>
+  suite.effect('is sent once when two deliveries settle the last two parts together', () =>
     Effect.gen(function* together() {
       const request = makeRequest(verdicts);
       for (const part of [0, 1, 2]) {
@@ -439,7 +444,7 @@ describe('the callback of a request cut into jobs', () => {
     }),
   );
 
-  it.effect('retries under one key when the recipient fails, without another part taking over', () =>
+  suite.effect('retries under one key when the recipient fails, without another part taking over', () =>
     Effect.gen(function* recipientFails() {
       const request = makeRequest(verdicts);
       for (const part of [0, 1, 2]) {
@@ -456,7 +461,7 @@ describe('the callback of a request cut into jobs', () => {
     }),
   );
 
-  it.effect('waits for a part recorded after the others settled, and reports the rows of a refused one', () =>
+  suite.effect('waits for a part recorded after the others settled, and reports the rows of a refused one', () =>
     Effect.gen(function* refusedLast() {
       for (const refused of [0, 2]) {
         const request = makeRequest(verdicts);
@@ -482,7 +487,7 @@ describe('the callback of a request cut into jobs', () => {
     }),
   );
 
-  it.effect('is sent by the delivery of a part recorded as refused after every other part settled', () =>
+  suite.effect('is sent by the delivery of a part recorded as refused after every other part settled', () =>
     Effect.gen(function* refusedLastWakes() {
       const request = makeRequest(verdicts);
       request.record(0);
@@ -500,7 +505,7 @@ describe('the callback of a request cut into jobs', () => {
     }),
   );
 
-  it.effect('leaves an unfinished request to its open parts when a part is recorded as refused', () =>
+  suite.effect('leaves an unfinished request to its open parts when a part is recorded as refused', () =>
     Effect.gen(function* refusedEarly() {
       const request = makeRequest(verdicts);
       request.record(0);
@@ -517,7 +522,7 @@ describe('the callback of a request cut into jobs', () => {
     }),
   );
 
-  it.effect('counts the items of a request above one page instead of listing them', () =>
+  suite.effect('counts the items of a request above one page instead of listing them', () =>
     Effect.gen(function* largeRequest() {
       const count = SYMMY_REQUEST_PAGE_PARTS + 4;
       const request = makeRequest(
@@ -545,7 +550,7 @@ describe('the callback of a request cut into jobs', () => {
     }),
   );
 
-  it.effect('reports the steps that ended unavailable once the retries are over, and nothing before', () =>
+  suite.effect('reports the steps that ended unavailable once the retries are over, and nothing before', () =>
     Effect.gen(function* exhausted() {
       const cases = [
         { event: 'symmy.import_job.failed', sent: [['unavailable']], status: 'completed_none' },
@@ -583,7 +588,7 @@ describe('the callback of a request cut into jobs', () => {
     }),
   );
 
-  it.effect('is not sent while a part is blocked', () =>
+  suite.effect('is not sent while a part is blocked', () =>
     Effect.gen(function* blockedPart() {
       const request = makeRequest(verdicts);
       for (const part of [0, 1, 2]) {

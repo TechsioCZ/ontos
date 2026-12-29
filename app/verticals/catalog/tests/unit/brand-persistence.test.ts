@@ -41,63 +41,65 @@ const brandRow = { brandId: brandRef.resourceId, currentRevision: 1, lifecycleSt
 const lockedRows = <T>(rows: T[]) => ({ where: () => ({ for: () => ({ limit: () => Effect.succeed(rows) }) }) });
 const noRows = () => lockedRows([]);
 
-describe('Brand persistence', () => {
-  it.effect('creates stable Brand identity and appends revision evidence', () =>
-    Effect.gen(function* createBrand() {
-      const writes: unknown[] = [];
-      const transaction = {
-        insert: (table: typeof brands | typeof brandRevisions) => ({
-          values: (value: typeof brands.$inferInsert | typeof brandRevisions.$inferInsert) => {
-            writes.push([table, value]);
-            return table === brands ? { returning: () => Effect.succeed([brandRow]) } : Effect.succeed([]);
-          },
-        }),
-        select: () => ({ from: noRows }),
-      };
-      // @ts-expect-error Mock implements only exercised Drizzle chains.
-      const service = brandPersistenceForScope(transaction, scope);
-      const result = yield* service.create({
-        ...evidence,
-        payload: { brandRef, evidenceRefs, name: 'Alfa', reason: 'Verified identity' },
-      });
-      expect(
-        Match.value(result).pipe(
-          Match.tag('applied', ({ result: applied }) => applied.revision),
-          Match.orElse(() => 0),
-        ),
-      ).toBe(1);
-      expect(writes).toEqual([
-        [brands, expect.objectContaining({ brandId: brandRef.resourceId, tenantId })],
-        [brandRevisions, expect.objectContaining({ changeKind: 'CREATED', revision: 1, tenantId })],
-      ]);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+const createBrandScenario = Effect.gen(function* createBrand() {
+  const writes: unknown[] = [];
+  const transaction = {
+    insert: (table: typeof brands | typeof brandRevisions) => ({
+      values: (value: typeof brands.$inferInsert | typeof brandRevisions.$inferInsert) => {
+        writes.push([table, value]);
+        return table === brands ? { returning: () => Effect.succeed([brandRow]) } : Effect.succeed([]);
+      },
+    }),
+    select: () => ({ from: noRows }),
+  };
+  // @ts-expect-error Mock implements only exercised Drizzle chains.
+  const service = brandPersistenceForScope(transaction, scope);
+  const result = yield* service.create({
+    ...evidence,
+    payload: { brandRef, evidenceRefs, name: 'Alfa', reason: 'Verified identity' },
+  });
+  expect(
+    Match.value(result).pipe(
+      Match.tag('applied', ({ result: applied }) => applied.revision),
+      Match.orElse(() => 0),
+    ),
+  ).toBe(1);
+  expect(writes).toEqual([
+    [brands, expect.objectContaining({ brandId: brandRef.resourceId, tenantId })],
+    [brandRevisions, expect.objectContaining({ changeKind: 'CREATED', revision: 1, tenantId })],
+  ]);
+});
 
-  it.effect('rejects stale rename without writes', () =>
-    Effect.gen(function* rejectStale() {
-      const transaction = {
-        insert: () => {
-          throw new Error('must not write');
-        },
-        select: () => ({ from: () => lockedRows([brandRow]) }),
-        update: () => {
-          throw new Error('must not write');
-        },
-      };
-      // @ts-expect-error Mock implements only exercised Drizzle chains.
-      const service = brandPersistenceForScope(transaction, scope);
-      const result = yield* service.rename({
-        ...evidence,
-        payload: { brandRef, evidenceRefs, expectedRevision: 2, name: 'Alfa Home', reason: 'Verified continuation' },
-      });
-      expect(
-        Match.value(result).pipe(
-          Match.tag('stale', ({ actualRevision }) => actualRevision),
-          Match.orElse(() => 0),
-        ),
-      ).toBe(1);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+describe('Brand persistence', () => {
+  it.layer(UnrecordedStaffWritersLive)((suite) => {
+    suite.effect('creates stable Brand identity and appends revision evidence', () => createBrandScenario);
+
+    suite.effect('rejects stale rename without writes', () =>
+      Effect.gen(function* rejectStale() {
+        const transaction = {
+          insert: () => {
+            throw new Error('must not write');
+          },
+          select: () => ({ from: () => lockedRows([brandRow]) }),
+          update: () => {
+            throw new Error('must not write');
+          },
+        };
+        // @ts-expect-error Mock implements only exercised Drizzle chains.
+        const service = brandPersistenceForScope(transaction, scope);
+        const result = yield* service.rename({
+          ...evidence,
+          payload: { brandRef, evidenceRefs, expectedRevision: 2, name: 'Alfa Home', reason: 'Verified continuation' },
+        });
+        expect(
+          Match.value(result).pipe(
+            Match.tag('stale', ({ actualRevision }) => actualRevision),
+            Match.orElse(() => 0),
+          ),
+        ).toBe(1);
+      }),
+    );
+  });
 
   it.effect('sets one Product Brand claim and records its first revision', () =>
     Effect.gen(function* setProductBrand() {

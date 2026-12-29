@@ -163,13 +163,14 @@ const scoped = <A, E>(
   run: (executor: ScopedTransactionExecutor) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* transact() {
-    const db = yield* makeWithDefaults();
+    const databaseContext = yield* Layer.build(script.layer);
+    const db = yield* makeWithDefaults().pipe(Effect.provideContext(databaseContext));
     return yield* db.transaction((transaction) =>
       installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
         Effect.flatMap((executor) => measure(script, scope, run, executor)),
       ),
     );
-  }).pipe(Effect.provide(script.layer));
+  }).pipe(Effect.scoped);
 
 const kindOf = (statement: Statement): string | undefined => {
   const family = familyOf(statement.sql);

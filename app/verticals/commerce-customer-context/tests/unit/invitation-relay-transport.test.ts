@@ -116,8 +116,11 @@ const relayPeer = (answer: () => Response, credentials = [ownKey]) => {
 
 const runOnce = (answer: () => Response) => {
   const peer = relayPeer(answer);
-  return handleRequestCounterpartyInvitationCommunication(reference, delivery).pipe(
-    Effect.provide(peer.layer),
+  return Effect.scoped(
+    Effect.flatMap(Layer.build(peer.layer), (context) =>
+      Effect.provideContext(handleRequestCounterpartyInvitationCommunication(reference, delivery), context),
+    ),
+  ).pipe(
     Effect.result,
     Effect.map((result) => ({ relayed: peer.relayed, result })),
   );
@@ -157,14 +160,13 @@ describe('The invitation relay worker over the production relay transport', () =
       const unresolved = { apiKey: ['$', '{migrator_RELAY_KEY}'].join(''), tenantId: TENANT };
       for (const credentials of [[unresolved], [ownKey, unresolved], [ownKey, ownKey]]) {
         const peer = relayPeer(relayProblem('Forbidden', 403), credentials);
-        const failure = yield* handleRequestCounterpartyInvitationCommunication(reference, delivery).pipe(
-          Effect.provide(peer.layer),
-          Effect.flip,
-        );
+        const failure = yield* Effect.flatMap(Layer.build(peer.layer), (context) =>
+          Effect.provideContext(handleRequestCounterpartyInvitationCommunication(reference, delivery), context),
+        ).pipe(Effect.flip);
         expect(Schema.is(OutboxWorkerDeferred)(failure)).toBe(true);
         expect(peer.issued).toHaveLength(0);
       }
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   for (const [name, answer] of finalRefusals) {
@@ -178,7 +180,7 @@ describe('The invitation relay worker over the production relay transport', () =
           expect(result.failure).toMatchObject({ code: 'INVITATION_RELAY_REFUSED' });
         }
         expect(relayed).toHaveLength(1);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
     );
   }
 
@@ -188,7 +190,7 @@ describe('The invitation relay worker over the production relay transport', () =
         yield* TestClock.setTime(ISSUED_MS);
         const { result } = yield* runOnce(answer);
         expect(Result.isFailure(result) && Schema.is(OutboxWorkerDeferred)(result.failure)).toBe(true);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
     );
   }
 
@@ -204,6 +206,6 @@ describe('The invitation relay worker over the production relay transport', () =
         }),
       );
       expect(Result.isSuccess(result)).toBe(true);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 });

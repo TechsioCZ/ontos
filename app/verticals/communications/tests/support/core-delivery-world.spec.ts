@@ -12,11 +12,9 @@ import {
 } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerTenantScopeService } from '@app/core-runtime/outbox/worker';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
-import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
 import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { Reactivity } from 'effect/reactivity';
 
 import {
   domainEvents,
@@ -35,7 +33,7 @@ import { prepareMessageHandoffWorker } from '../../src/workers/prepare-message-h
 import { relayPreparedHandoff } from './handoff-relay.ts';
 import type { intakeWorld } from './intake-world.ts';
 import { decided } from './intake-world.ts';
-import { makeRuntimeDatabase, nativeServices, nextId } from './persistence.fixture.ts';
+import { makeRuntimeDatabase, nextId } from './persistence.fixture.ts';
 
 /**
  * TEST-ONLY wiring of the REAL pre-handoff worker under Core's own outbox runtime (claim, retry, dead letter, redrive) on an
@@ -46,13 +44,6 @@ import { makeRuntimeDatabase, nativeServices, nextId } from './persistence.fixtu
 const MODULE_KEY = 'communications.core';
 const registrations = [prepareMessageHandoffWorker];
 export const MAX_DELIVERIES = prepareMessageHandoffWorker.descriptor.retryPolicy.maxAttempts;
-
-export const coreDeliveryServices = Layer.mergeAll(
-  NodeServices.layer,
-  NodeCrypto.layer,
-  Reactivity.layer,
-  nativeServices,
-);
 
 /**
  * What goes wrong in one Core delivery. A step that calls runs four scoped transactions: read, begin the attempt, take the
@@ -205,27 +196,28 @@ export const makeCoreDeliveryWorld = Effect.fn('CoreDeliveryWorld.make')(functio
     fault: Fault = 'NONE',
     { afterPermit, beforePermit, realTime }: CycleOptions = {},
   ) =>
-    Effect.suspend(() => {
-      hours += 1;
-      const input = {
-        claimOwner: 'communications-delivery-test',
-        compositionRevision: revision,
-        maxDeliveries: 1,
-        registrations,
-        subscriptions: extractOutboxWorkerSubscriptions(registrations),
-      };
-      return composition
-        .bind(
+    Effect.scoped(
+      Effect.gen(function* runCycle() {
+        hours += 1;
+        const input = {
+          claimOwner: 'communications-delivery-test',
+          compositionRevision: revision,
+          maxDeliveries: 1,
           registrations,
-          outbox.runCycle(
-            realTime === true ? input : { ...input, now: DateTime.toDateUtc(DateTime.add(startedAt, { hours })) },
-          ),
-        )
-        .pipe(
-          Effect.provide(ports),
-          Effect.provideService(OutboxWorkerTenantScope, faultyScope(scope, fault, { afterPermit, beforePermit })),
-        );
-    });
+          subscriptions: extractOutboxWorkerSubscriptions(registrations),
+        };
+        const tenantScope = faultyScope(scope, fault, { afterPermit, beforePermit });
+        const services = yield* Layer.build(ports).pipe(Effect.provideService(OutboxWorkerTenantScope, tenantScope));
+        return yield* composition
+          .bind(
+            registrations,
+            outbox.runCycle(
+              realTime === true ? input : { ...input, now: DateTime.toDateUtc(DateTime.add(startedAt, { hours })) },
+            ),
+          )
+          .pipe(Effect.provideContext(services), Effect.provideService(OutboxWorkerTenantScope, tenantScope));
+      }),
+    );
 
   const delivery = (outboxMessageId: string) =>
     core.executor

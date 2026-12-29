@@ -211,9 +211,12 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
         ownerRegistration: merchandiseRegistration,
         scope: catalogScope,
       });
+      const readServices = yield* Layer.build(harness.layer).pipe(
+        Effect.provideService(AccessDecisionGate, gate.accessDecision),
+      );
       const result = yield* harness.runtime
         .runRead(catalogInvocation({ includeCategories: true, mode: 'categories' }))
-        .pipe(Effect.provide(harness.layer), Effect.provideService(AccessDecisionGate, gate.accessDecision));
+        .pipe(Effect.provideContext(readServices));
       expect(result.products).toEqual([]);
       expect(result.orders).toEqual([]);
       expect(result.movements).toEqual([]);
@@ -292,6 +295,9 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
         ownerRegistration: merchandiseRegistration,
         scope: catalogScope,
       });
+      const readServices = yield* Layer.build(harness.layer).pipe(
+        Effect.provideService(AccessDecisionGate, gate.accessDecision),
+      );
       const queries: readonly StorefrontCatalogQueryInput[] = [
         { fields: 'card', includeCategories: true },
         { fields: 'card', includeCategories: true, mode: 'products' },
@@ -299,7 +305,7 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
       for (const query of queries) {
         const result = yield* harness.runtime
           .runRead(catalogInvocation(query))
-          .pipe(Effect.provide(harness.layer), Effect.provideService(AccessDecisionGate, gate.accessDecision));
+          .pipe(Effect.provideContext(readServices));
         expect(result).toMatchObject({
           homepageFeaturedProductIds: ['featured-id'],
           page: 1,
@@ -327,16 +333,15 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
         ownerRegistration: merchandiseRegistration,
         scope: catalogScope,
       });
+      const readServices = yield* Layer.build(harness.layer).pipe(
+        Effect.provideService(AccessDecisionGate, gate.accessDecision),
+      );
       const failure = yield* harness.runtime
         .runRead({
           ...catalogInvocation({ mode: 'categories' }),
           principal: { ...catalogScope, tenantId: '55555555-5555-4555-8555-555555555555' },
         })
-        .pipe(
-          Effect.provide(harness.layer),
-          Effect.provideService(AccessDecisionGate, gate.accessDecision),
-          Effect.flip,
-        );
+        .pipe(Effect.provideContext(readServices), Effect.flip);
       expect(Schema.is(OperationContextDenied)(failure)).toBe(true);
       expect(harness.snapshot().ownerQueries).toEqual([]);
     }),
@@ -358,9 +363,12 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
         ownerRegistration: merchandiseRegistration,
         scope: catalogScope,
       });
+      const readServices = yield* Layer.build(harness.layer).pipe(
+        Effect.provideService(AccessDecisionGate, gate.accessDecision),
+      );
       const result = yield* harness.runtime
         .runRead(catalogInvocation({ mode: 'categories' }))
-        .pipe(Effect.provide(harness.layer), Effect.provideService(AccessDecisionGate, gate.accessDecision));
+        .pipe(Effect.provideContext(readServices));
       expect(result).toMatchObject({ products: [], revision: 0 });
       // The head is read, never written: a read creates no catalog row.
       expect(tables[0]).toBe('catalog_heads');
@@ -388,13 +396,12 @@ it.layer(NodeCrypto.layer)('Merchandise governed catalog reads', (suite) => {
         ownerRegistration: merchandiseRegistration,
         scope: catalogScope,
       });
+      const readServices = yield* Layer.build(harness.layer).pipe(
+        Effect.provideService(AccessDecisionGate, gate.accessDecision),
+      );
       const failure = yield* harness.runtime
         .runRead(catalogInvocation({ mode: 'categories' }))
-        .pipe(
-          Effect.provide(harness.layer),
-          Effect.provideService(AccessDecisionGate, gate.accessDecision),
-          Effect.flip,
-        );
+        .pipe(Effect.provideContext(readServices), Effect.flip);
       expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
       expect(harness.snapshot().ownerQueries).toHaveLength(1);
       expect(harness.snapshot().evidenceWrites).toBe(0);

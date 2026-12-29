@@ -106,6 +106,7 @@ afterEach(unmountAll);
 
 it.live('sends the classification staff picked in the CreateProduct payload', () =>
   Effect.gen(function* pickedClassification() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(payerWith(standardRate, reducedRate));
     expect(vatSelect().value).toBe(CZ_VAT_STANDARD);
@@ -115,11 +116,12 @@ it.live('sends the classification staff picked in the CreateProduct payload', ()
     yield* waitUntil(() => commands.length > 0);
     yield* networkIdle;
     expect(sentClassifications()).toEqual([CZ_VAT_REDUCED]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('starts on the first classification with a rate when the standard one has none', () =>
   Effect.gen(function* firstPricedClassification() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(payerWith(reducedRate));
     expect(vatSelect().value).toBe(CZ_VAT_REDUCED);
@@ -128,11 +130,12 @@ it.live('starts on the first classification with a rate when the standard one ha
     yield* waitUntil(() => commands.length > 0);
     yield* networkIdle;
     expect(sentClassifications()).toEqual([CZ_VAT_REDUCED]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a company without any rate in force is told why, and nothing is sent', () =>
   Effect.gen(function* noRateInForce() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(payerWith());
     yield* fillRequired;
@@ -140,5 +143,5 @@ it.live('a company without any rate in force is told why, and nothing is sent', 
     // A wrong send (gateway context, then the Action) has reached the owner by the time the network is idle.
     yield* networkIdle;
     expect(sentClassifications()).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );

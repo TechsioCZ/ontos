@@ -413,39 +413,41 @@ it('proves both Codesmith credential entries and rejects credential-flow mutatio
   }
 });
 
-it.effect(
-  'regenerates the shipped Merchandise export transport from its recorded scaffold policy',
-  Effect.fn(function* regenerateMerchandiseExportTransport() {
-    const root = path.resolve(import.meta.dirname, '../..');
-    const config = { authorization: 'protected', name: MERCHANDISE_EXPORT_NAME, vertical: 'merchandise' } as const;
-    const clientPath = path.join(root, 'verticals/merchandise/src/api/demo-order-export-client.ts');
-    const filesystem = yield* FileSystem.FileSystem;
-    const shipped = yield* filesystem.readFileString(clientPath);
-    const plan = planGovernedContributionScaffold(root, 'module-api', config);
-    expect((yield* plan).mutations).toEqual([]);
-    const regenerated = yield* plan.pipe(
-      Effect.provideService(FileSystem.FileSystem, {
-        ...filesystem,
-        exists: (file) => (file === clientPath ? Effect.succeed(false) : filesystem.exists(file)),
-      }),
-    );
-    expect(regenerated.mutations).toMatchObject([{ kind: 'create', path: clientPath }]);
-
-    const cacheOnly = renderApiClient({ appId: config.vertical }, config.name, { requestCache: 'no-store' });
-    const withoutCache = shipped.replace(NO_STORE_OPTIONS, 'options');
-    for (const drifted of [cacheOnly, withoutCache]) {
-      const error = yield* plan.pipe(
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'regenerates the shipped Merchandise export transport from its recorded scaffold policy',
+    Effect.fn(function* regenerateMerchandiseExportTransport() {
+      const root = path.resolve(import.meta.dirname, '../..');
+      const config = { authorization: 'protected', name: MERCHANDISE_EXPORT_NAME, vertical: 'merchandise' } as const;
+      const clientPath = path.join(root, 'verticals/merchandise/src/api/demo-order-export-client.ts');
+      const filesystem = yield* FileSystem.FileSystem;
+      const shipped = yield* filesystem.readFileString(clientPath);
+      const plan = planGovernedContributionScaffold(root, 'module-api', config);
+      expect((yield* plan).mutations).toEqual([]);
+      const regenerated = yield* plan.pipe(
         Effect.provideService(FileSystem.FileSystem, {
           ...filesystem,
-          readFileString: (file, encoding) =>
-            file === clientPath ? Effect.succeed(drifted) : filesystem.readFileString(file, encoding),
+          exists: (file) => (file === clientPath ? Effect.succeed(false) : filesystem.exists(file)),
         }),
-        Effect.flip,
       );
-      expect(error).toBeInstanceOf(ScaffoldFailure);
-    }
-  }, Effect.provide(NodeServices.layer)),
-);
+      expect(regenerated.mutations).toMatchObject([{ kind: 'create', path: clientPath }]);
+
+      const cacheOnly = renderApiClient({ appId: config.vertical }, config.name, { requestCache: 'no-store' });
+      const withoutCache = shipped.replace(NO_STORE_OPTIONS, 'options');
+      for (const drifted of [cacheOnly, withoutCache]) {
+        const error = yield* plan.pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...filesystem,
+            readFileString: (file, encoding) =>
+              file === clientPath ? Effect.succeed(drifted) : filesystem.readFileString(file, encoding),
+          }),
+          Effect.flip,
+        );
+        expect(error).toBeInstanceOf(ScaffoldFailure);
+      }
+    }),
+  );
+});
 
 it.effect(
   'rejects independent Merchandise export policy drift in the complete owner seam',
@@ -476,37 +478,39 @@ it.effect(
   }),
 );
 
-it.effect(
-  'scaffolds opt-in credential and cache policies in a companion contract package',
-  Effect.fn(function* generateCompanionClientPolicy() {
-    const root = path.resolve(import.meta.dirname, '../..');
-    const config = {
-      authorization: 'protected',
-      clientPolicy: { authorizationCredential: 'redacted', requestCache: 'no-store' },
-      name: 'current-payment-terms',
-      vertical: 'payment-term-catalog',
-    } as const;
-    const packagePath = path.join(root, 'packages/payment-term-catalog-contracts/src');
-    const contractPath = path.join(packagePath, 'apis/current-payment-terms.ts');
-    const clientPath = path.join(packagePath, 'api/current-payment-terms-client.ts');
-    const filesystem = yield* FileSystem.FileSystem;
-    const plan = yield* planGovernedContributionScaffold(root, 'module-api', config).pipe(
-      Effect.provideService(FileSystem.FileSystem, {
-        ...filesystem,
-        exists: (file) =>
-          file === clientPath || file === contractPath ? Effect.succeed(false) : filesystem.exists(file),
-      }),
-    );
-    const writes = plan.mutations.filter((mutation) => mutation.kind !== 'delete');
-    const client = writes.find((mutation) => mutation.path === clientPath);
-    const contract = writes.find((mutation) => mutation.path === contractPath);
-    expect(plan.mutations).toHaveLength(2);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'scaffolds opt-in credential and cache policies in a companion contract package',
+    Effect.fn(function* generateCompanionClientPolicy() {
+      const root = path.resolve(import.meta.dirname, '../..');
+      const config = {
+        authorization: 'protected',
+        clientPolicy: { authorizationCredential: 'redacted', requestCache: 'no-store' },
+        name: 'current-payment-terms',
+        vertical: 'payment-term-catalog',
+      } as const;
+      const packagePath = path.join(root, 'packages/payment-term-catalog-contracts/src');
+      const contractPath = path.join(packagePath, 'apis/current-payment-terms.ts');
+      const clientPath = path.join(packagePath, 'api/current-payment-terms-client.ts');
+      const filesystem = yield* FileSystem.FileSystem;
+      const plan = yield* planGovernedContributionScaffold(root, 'module-api', config).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...filesystem,
+          exists: (file) =>
+            file === clientPath || file === contractPath ? Effect.succeed(false) : filesystem.exists(file),
+        }),
+      );
+      const writes = plan.mutations.filter((mutation) => mutation.kind !== 'delete');
+      const client = writes.find((mutation) => mutation.path === clientPath);
+      const contract = writes.find((mutation) => mutation.path === contractPath);
+      expect(plan.mutations).toHaveLength(2);
 
-    expect(client?.kind).toBe('create');
+      expect(client?.kind).toBe('create');
 
-    expect(contract?.kind).toBe('create');
-  }, Effect.provide(NodeServices.layer)),
-);
+      expect(contract?.kind).toBe('create');
+    }),
+  );
+});
 
 it.effect('an Action error export must be the actual mounted endpoint tuple', () =>
   Effect.gen(function* publishedActionErrors() {
@@ -730,7 +734,7 @@ it.live(
       yield* write(root, support, supportSource);
 
       yield* checkModuleEntrypointBoundaries(root);
-      const inventory = Schema.decodeUnknownSync(EngagementInventorySchema)(
+      const inventory = yield* Schema.decodeUnknownEffect(EngagementInventorySchema)(
         yield* Effect.promise(() => readFile(path.join(root, BOUNDARY_FIXTURE_INVENTORY), 'utf-8')),
       );
       expect(
@@ -806,7 +810,7 @@ it.live(
     const root = yield* makeFixture(true);
     yield* writeEngagementLifecycleFixture(root);
     yield* checkModuleEntrypointBoundaries(root);
-    const inventory = Schema.decodeUnknownSync(EngagementInventorySchema)(
+    const inventory = yield* Schema.decodeUnknownEffect(EngagementInventorySchema)(
       yield* Effect.promise(() => readFile(path.join(root, BOUNDARY_FIXTURE_INVENTORY), 'utf-8')),
     );
     expect(inventory.entries.filter((entry) => entry.owner === PARTY_MODULE_ID)).toEqual(
@@ -4207,26 +4211,28 @@ export const privateCatalogDispatch = () => globalThis;`,
   }),
 );
 
-it.live('exempts from the barrel-file lint only the Pricing Action forwarders that still exist', () =>
-  Effect.gen(function* actionForwarderLintExemption() {
-    const workspace = path.resolve(import.meta.dirname, '../..');
-    const configModule: unknown = yield* Effect.promise(() => import(path.join(workspace, 'oxlint.config.ts')));
-    const forwarders = Schema.decodeUnknownSync(
-      Schema.Struct({
-        default: Schema.Struct({
-          overrides: Schema.Array(Schema.Struct({ files: Schema.Array(Schema.String) })),
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('exempts from the barrel-file lint only the Pricing Action forwarders that still exist', () =>
+    Effect.gen(function* actionForwarderLintExemption() {
+      const workspace = path.resolve(import.meta.dirname, '../..');
+      const configModule: unknown = yield* Effect.promise(() => import(path.join(workspace, 'oxlint.config.ts')));
+      const forwarders = (yield* Schema.decodeUnknownEffect(
+        Schema.Struct({
+          default: Schema.Struct({
+            overrides: Schema.Array(Schema.Struct({ files: Schema.Array(Schema.String) })),
+          }),
         }),
-      }),
-    )(configModule).default.overrides.filter(({ files }) =>
-      files.includes('verticals/pricing/shared/apis/manage-quotation-action.ts'),
-    );
-    expect(forwarders).toHaveLength(1);
-    const fs = yield* Effect.provide(FileSystem.FileSystem, NodeServices.layer);
-    for (const file of forwarders[0]?.files ?? []) {
-      expect(yield* fs.exists(path.join(workspace, file)), file).toBe(true);
-    }
-  }),
-);
+      )(configModule)).default.overrides.filter(({ files }) =>
+        files.includes('verticals/pricing/shared/apis/manage-quotation-action.ts'),
+      );
+      expect(forwarders).toHaveLength(1);
+      const fs = yield* FileSystem.FileSystem;
+      for (const file of forwarders[0]?.files ?? []) {
+        expect(yield* fs.exists(path.join(workspace, file)), file).toBe(true);
+      }
+    }),
+  );
+});
 
 /**
  * AD-7 (docs/pr-2211-d22-audit-decisions.md): a generated read may declare a schema version above 1, but only as a plain

@@ -1,3 +1,4 @@
+import { purchasingContextAt } from '../support/storefront-purchasing-context.fixture.ts';
 /**
  * E29 D2 (change 1): the Cart (and the owners that answer about the same candidate) verify the context of a SIGNED-IN
  * holder as the managed storefront client. The Market owner, asked with the holder as `subject`, would call this owner's
@@ -13,10 +14,9 @@ import { RequestExecutionSchema } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import type { ResolveCommerceMarketRequest } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type { PurchasePurposeContextRequest } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
-import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { ConfigProvider, DateTime, Effect, Layer, Option, Schema } from 'effect';
-import { Base64 } from 'effect/encoding';
-import { TestClock } from 'effect/testing';
+
+import { DateTime, Effect, Option, Schema } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -42,14 +42,7 @@ const profileId = '99999999-9999-4999-8999-999999999999';
 const counterpartyId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const counterpartyProfileId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const digest = 'e'.repeat(64);
-const platform = Layer.mergeAll(
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 6)),
-    }),
-  ),
-  nodeCryptoLayer,
-);
+const setup = purchasingContextAt(NOW, 6);
 
 const storefrontClient: OperationalScope = {
   authBindingId: '33333333-3333-4333-8333-333333333333',
@@ -183,51 +176,63 @@ const verifyAsCart = (
 };
 
 it.effect('verifies the context of a signed-in Retail holder for the Cart without a Market subject', () =>
-  Effect.gen(function* retail() {
-    yield* TestClock.setTime(NOW);
-    const seen: ResolveCommerceMarketRequest[] = [];
-    const verified = yield* verifyAsCart(retailClaim, yield* issuedRef(retailClaim), { seen });
-    expect(labelOf(verified.result)).toBe('PURCHASE_CONTEXT_VERIFIED');
-    expect(subjectKinds(seen)).toStrictEqual([undefined]);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* retail() {
+        const seen: ResolveCommerceMarketRequest[] = [];
+        const verified = yield* verifyAsCart(retailClaim, yield* issuedRef(retailClaim), { seen });
+        expect(labelOf(verified.result)).toBe('PURCHASE_CONTEXT_VERIFIED');
+        expect(subjectKinds(seen)).toStrictEqual([undefined]);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('verifies the context of a signed-in Counterparty holder for the Cart without a Market subject', () =>
-  Effect.gen(function* counterparty() {
-    yield* TestClock.setTime(NOW);
-    const seen: ResolveCommerceMarketRequest[] = [];
-    const verified = yield* verifyAsCart(counterpartyClaim, yield* issuedRef(counterpartyClaim), { seen });
-    expect(labelOf(verified.result)).toBe('PURCHASE_CONTEXT_VERIFIED');
-    expect(subjectKinds(seen)).toStrictEqual([undefined]);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* counterparty() {
+        const seen: ResolveCommerceMarketRequest[] = [];
+        const verified = yield* verifyAsCart(counterpartyClaim, yield* issuedRef(counterpartyClaim), { seen });
+        expect(labelOf(verified.result)).toBe('PURCHASE_CONTEXT_VERIFIED');
+        expect(subjectKinds(seen)).toStrictEqual([undefined]);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect(
   'applies the holder restrictions itself: an inactive profile, another seller or Channel is not eligible',
   () =>
-    Effect.gen(function* restricted() {
-      yield* TestClock.setTime(NOW);
-      const seen: ResolveCommerceMarketRequest[] = [];
-      const contextRef = yield* issuedRef(retailClaim);
-      const suspended = yield* verifyAsCart(retailClaim, contextRef, { seen, state: 'SUSPENDED' });
-      expect(labelOf(suspended.result)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:MARKET_NOT_ELIGIBLE');
-      const otherSeller = yield* verifyAsCart(retailClaim, contextRef, {
-        seen,
-        sellerId: '33333333-3333-4333-8333-333333333334',
-      });
-      expect(labelOf(otherSeller.result)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:MARKET_NOT_ELIGIBLE');
-      // A Counterparty is B2B only: a Market resolved for another Channel is not the claimed one.
-      const wrongChannel = yield* verifyAsCart(retailClaim, contextRef, { marketChannel: 'B2B', seen });
-      expect(labelOf(wrongChannel.result)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:MARKET_NOT_ELIGIBLE');
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* restricted() {
+          const seen: ResolveCommerceMarketRequest[] = [];
+          const contextRef = yield* issuedRef(retailClaim);
+          const suspended = yield* verifyAsCart(retailClaim, contextRef, { seen, state: 'SUSPENDED' });
+          expect(labelOf(suspended.result)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:MARKET_NOT_ELIGIBLE');
+          const otherSeller = yield* verifyAsCart(retailClaim, contextRef, {
+            seen,
+            sellerId: '33333333-3333-4333-8333-333333333334',
+          });
+          expect(labelOf(otherSeller.result)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:MARKET_NOT_ELIGIBLE');
+          // A Counterparty is B2B only: a Market resolved for another Channel is not the claimed one.
+          const wrongChannel = yield* verifyAsCart(retailClaim, contextRef, { marketChannel: 'B2B', seen });
+          expect(labelOf(wrongChannel.result)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:MARKET_NOT_ELIGIBLE');
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
 );
 
 it.effect('still ends a context whose holder lost the right, and never puts the holder to the Market owner', () =>
-  Effect.gen(function* revoked() {
-    yield* TestClock.setTime(NOW);
-    const seen: ResolveCommerceMarketRequest[] = [];
-    const lost = yield* verifyAsCart(retailClaim, yield* issuedRef(retailClaim), { held: false, seen });
-    expect(labelOf(lost.result)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:PERMISSION_NOT_HELD');
-    expect(seen.every(({ subject }) => subject === undefined)).toBe(true);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* revoked() {
+        const seen: ResolveCommerceMarketRequest[] = [];
+        const lost = yield* verifyAsCart(retailClaim, yield* issuedRef(retailClaim), { held: false, seen });
+        expect(labelOf(lost.result)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:PERMISSION_NOT_HELD');
+        expect(seen.every(({ subject }) => subject === undefined)).toBe(true);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );

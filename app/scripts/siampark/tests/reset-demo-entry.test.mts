@@ -21,18 +21,20 @@ const local: DemoResetChildEnvironment = {
   ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'development',
 };
 
-it.effect('the native migration executable starts with inherited PATH and validated overrides', () =>
-  Effect.gen(function* nativeMigrationStartup() {
-    const command = makeDemoResetCommand(local, 'migrate');
-    expect(command.options.extendEnv).toBe(true);
-    expect(command.options.env).toEqual({ ...local, MISE_ARGV0: '' });
-    expect(command.args).toEqual(['db:migrate']);
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    // Reuse the real executable/environment; --version is deliberately read only.
-    const exitCode = yield* spawner.exitCode(ChildProcess.make(command.command, ['--version'], command.options));
-    expect(exitCode).toBe(ChildProcessSpawner.ExitCode(0));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('the native migration executable starts with inherited PATH and validated overrides', () =>
+    Effect.gen(function* nativeMigrationStartup() {
+      const command = makeDemoResetCommand(local, 'migrate');
+      expect(command.options.extendEnv).toBe(true);
+      expect(command.options.env).toEqual({ ...local, MISE_ARGV0: '' });
+      expect(command.args).toEqual(['db:migrate']);
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      // Reuse the real executable/environment; --version is deliberately read only.
+      const exitCode = yield* spawner.exitCode(ChildProcess.make(command.command, ['--version'], command.options));
+      expect(exitCode).toBe(ChildProcessSpawner.ExitCode(0));
+    }),
+  );
+});
 
 it.effect('rejects unsafe configuration before any migration or fixture subprocess can run', () =>
   Effect.gen(function* refusesUnsafeReset() {

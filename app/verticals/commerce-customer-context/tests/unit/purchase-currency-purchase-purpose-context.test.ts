@@ -1,7 +1,7 @@
-import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { ConfigProvider, Effect, Layer, Option, Schema } from 'effect';
-import { Base64 } from 'effect/encoding';
-import { TestClock } from 'effect/testing';
+import { purchasingContextAt } from '../support/storefront-purchasing-context.fixture.ts';
+
+import { Effect, Option, Schema } from 'effect';
+
 import { describe, expect, it } from 'effect-rstest';
 
 import { unavailablePurchaseCurrencyDependency } from '../../shared/domain/purchase-currency-dependency.ts';
@@ -25,14 +25,7 @@ const SESSION_ID = '70000000-0000-4000-8000-000000000001';
 const DIGEST = 'c'.repeat(64);
 const OBSERVED_AT = '2026-12-21T09:00:00.000Z';
 
-const platform = Layer.mergeAll(
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 9)),
-    }),
-  ),
-  nodeCryptoLayer,
-);
+const setup = purchasingContextAt(NOW, 9);
 
 const baseContext = {
   channelId: 'B2C',
@@ -142,87 +135,102 @@ describe('Purchase Currency context for a pre-write candidate (#1959)', () => {
   });
 
   it.effect('verifies the context of a candidate with no Cart and returns the claimed facts', () =>
-    Effect.gen(function* verified() {
-      yield* TestClock.setTime(NOW);
-      const authority = authorityFor(guestRights(true));
-      const contextRef = yield* issueGuestContext(authority);
-      expect(contextRef).not.toBe('');
-      const request = candidateRequest(contextRef);
-      const facts = yield* purchaseCurrencyPortForCandidates(authority, cartBound).resolveCurrent(
-        resolveInput(request),
-      );
-      expect(facts.contextRevision).toBe(contextRef);
-      expect(facts.purchasingContext).toStrictEqual(request.purchasingContext);
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* verified() {
+          const authority = authorityFor(guestRights(true));
+          const contextRef = yield* issueGuestContext(authority);
+          expect(contextRef).not.toBe('');
+          const request = candidateRequest(contextRef);
+          const facts = yield* purchaseCurrencyPortForCandidates(authority, cartBound).resolveCurrent(
+            resolveInput(request),
+          );
+          expect(facts.contextRevision).toBe(contextRef);
+          expect(facts.purchasingContext).toStrictEqual(request.purchasingContext);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect(
     'refuses with a typed failure when the candidate, the reference or the Guest session is not the one verified',
     () =>
-      Effect.gen(function* refused() {
-        yield* TestClock.setTime(NOW);
-        const live = authorityFor(guestRights(true));
-        const contextRef = yield* issueGuestContext(live);
-        const port = purchaseCurrencyPortForCandidates(live, cartBound);
-        const refusal = (request: ReturnType<typeof requestOf>, target = port) =>
-          Effect.flip(target.resolveCurrent(resolveInput(request)));
-        // Another candidate than the one the context was issued for.
-        expect(isRefusal(yield* refusal(candidateRequest(contextRef, 'd'.repeat(64))))).toBe(true);
-        // A reference that is no purchase context.
-        expect(isRefusal(yield* refusal(candidateRequest('not-a-context')))).toBe(true);
-        // The Guest session ended after issue: the same reference no longer verifies.
-        const ended = purchaseCurrencyPortForCandidates(authorityFor(guestRights(false)), cartBound);
-        expect(isRefusal(yield* refusal(candidateRequest(contextRef), ended))).toBe(true);
-      }).pipe(Effect.provide(platform)),
+      setup.pipe(
+        Effect.flatMap((services) =>
+          Effect.gen(function* refused() {
+            const live = authorityFor(guestRights(true));
+            const contextRef = yield* issueGuestContext(live);
+            const port = purchaseCurrencyPortForCandidates(live, cartBound);
+            const refusal = (request: ReturnType<typeof requestOf>, target = port) =>
+              Effect.flip(target.resolveCurrent(resolveInput(request)));
+            // Another candidate than the one the context was issued for.
+            expect(isRefusal(yield* refusal(candidateRequest(contextRef, 'd'.repeat(64))))).toBe(true);
+            // A reference that is no purchase context.
+            expect(isRefusal(yield* refusal(candidateRequest('not-a-context')))).toBe(true);
+            // The Guest session ended after issue: the same reference no longer verifies.
+            const ended = purchaseCurrencyPortForCandidates(authorityFor(guestRights(false)), cartBound);
+            expect(isRefusal(yield* refusal(candidateRequest(contextRef), ended))).toBe(true);
+          }).pipe(Effect.provideContext(services)),
+        ),
+      ),
   );
 
   it.effect('never lets a claimed revision equal a refusal: the former sentinel is refused like any other claim', () =>
-    Effect.gen(function* sentinel() {
-      yield* TestClock.setTime(NOW);
-      const port = purchaseCurrencyPortForCandidates(authorityFor(guestRights(true)), cartBound);
-      for (const claimed of ['purchase-purpose:refused', 'refused', 'purchase-purpose.v1']) {
-        const failure = yield* Effect.flip(port.resolveCurrent(resolveInput(candidateRequest(claimed))));
-        expect(isRefusal(failure)).toBe(true);
-      }
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* sentinel() {
+          const port = purchaseCurrencyPortForCandidates(authorityFor(guestRights(true)), cartBound);
+          for (const claimed of ['purchase-purpose:refused', 'refused', 'purchase-purpose.v1']) {
+            const failure = yield* Effect.flip(port.resolveCurrent(resolveInput(candidateRequest(claimed))));
+            expect(isRefusal(failure)).toBe(true);
+          }
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('refuses a context that names both a Cart and a candidate before reading any owner fact', () =>
-    Effect.gen(function* both() {
-      yield* TestClock.setTime(NOW);
-      const authority = authorityFor(guestRights(true));
-      const contextRef = yield* issueGuestContext(authority);
-      const request = candidateRequest(contextRef);
-      const cartRequest = requestOf({ cartId: 'cart-1' });
-      const port = purchaseCurrencyPortForCandidates(authority, cartBound);
-      const failure = yield* Effect.flip(
-        port.resolveCurrent({
-          ...resolveInput(request),
-          claimedContext: { ...cartRequest.purchasingContext, ...request.purchasingContext },
-        }),
-      );
-      expect(isRefusal(failure)).toBe(true);
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* both() {
+          const authority = authorityFor(guestRights(true));
+          const contextRef = yield* issueGuestContext(authority);
+          const request = candidateRequest(contextRef);
+          const cartRequest = requestOf({ cartId: 'cart-1' });
+          const port = purchaseCurrencyPortForCandidates(authority, cartBound);
+          const failure = yield* Effect.flip(
+            port.resolveCurrent({
+              ...resolveInput(request),
+              claimedContext: { ...cartRequest.purchasingContext, ...request.purchasingContext },
+            }),
+          );
+          expect(isRefusal(failure)).toBe(true);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('sends a purchase that names a Cart to the Cart port and needs a verified Principal for a profile', () =>
-    Effect.gen(function* routing() {
-      yield* TestClock.setTime(NOW);
-      const port = purchaseCurrencyPortForCandidates(authorityFor(guestRights(true)), cartBound);
-      const viaCart = yield* Effect.flip(port.resolveCurrent(resolveInput(requestOf({ cartId: 'cart-1' }))));
-      expect('reason' in viaCart && viaCart.reason).toBe('cart port');
-      const profileRequest = requestOf({ candidateDigest: DIGEST }, 'ccc:purchase:aaaaaaaaaaaaaaaaaaaaaaaa', {
-        authorizationSubject: { kind: 'RETAIL' },
-        kind: 'PROFILE',
-        profileRef: {
-          moduleId: 'commerce.customer-context',
-          resourceId: 'profile-1',
-          resourceType: 'commerce.customer-context.retail-customer-profile',
-          tenantId: TENANT,
-        },
-      });
-      const noPrincipal = yield* Effect.flip(port.resolveCurrent(withoutPrincipal(profileRequest)));
-      expect('code' in noPrincipal && noPrincipal.code).toBe('purchasing_context_unavailable');
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* routing() {
+          const port = purchaseCurrencyPortForCandidates(authorityFor(guestRights(true)), cartBound);
+          const viaCart = yield* Effect.flip(port.resolveCurrent(resolveInput(requestOf({ cartId: 'cart-1' }))));
+          expect('reason' in viaCart && viaCart.reason).toBe('cart port');
+          const profileRequest = requestOf({ candidateDigest: DIGEST }, 'ccc:purchase:aaaaaaaaaaaaaaaaaaaaaaaa', {
+            authorizationSubject: { kind: 'RETAIL' },
+            kind: 'PROFILE',
+            profileRef: {
+              moduleId: 'commerce.customer-context',
+              resourceId: 'profile-1',
+              resourceType: 'commerce.customer-context.retail-customer-profile',
+              tenantId: TENANT,
+            },
+          });
+          const noPrincipal = yield* Effect.flip(port.resolveCurrent(withoutPrincipal(profileRequest)));
+          expect('code' in noPrincipal && noPrincipal.code).toBe('purchasing_context_unavailable');
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 });

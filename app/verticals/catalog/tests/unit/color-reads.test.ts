@@ -175,7 +175,7 @@ describe('Color governed reads', () => {
       const legacy = yield* reads.current(valueRef);
       expect(Option.isSome(legacy) && legacy.value.colorDetails).toBeNull();
       if (Option.isSome(legacy)) {
-        const encoded = Schema.encodeSync(ColorCurrentResponseSchema)({
+        const encoded = yield* Schema.encodeEffect(ColorCurrentResponseSchema)({
           ...legacy.value,
           colorDetails: Option.none(),
           recordedAt: legacy.value.recordedAt.toISOString(),

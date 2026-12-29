@@ -22,7 +22,6 @@ import {
   Schema,
 } from '@modern-js/bff-effect/effect-edge';
 import { Cause, Clock, ConfigProvider, Duration, Predicate, Redacted } from 'effect';
-import type { Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { SignJWT, exportJWK, generateKeyPair, generateSecret, importJWK } from 'jose';
 import type { JWK } from 'jose';
@@ -51,6 +50,7 @@ import {
   makeApplicationCompositionSnapshotFixture,
   makeModuleContractFixture,
 } from '../../../packages/core-runtime/src/testing/module-contract.ts';
+import type { ActionRuntime } from '../../../packages/core-runtime/src/index.ts';
 import {
   OntosModuleDeploymentContractSchema,
   OntosModuleIdSchema,
@@ -64,6 +64,7 @@ import {
   GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS,
   GATEWAY_ASSERTION_TTL_SECONDS,
 } from '../../../packages/shared-contracts/src/gateway-context.ts';
+import type { authenticateOperationPrincipal } from '../../../verticals/party-registry/api/auth/action-principal.ts';
 import type { bindActionHttpRunner as ActionHttpRunnerBinding } from '../../../verticals/party-registry/api/action-http-runner.ts';
 import {
   governedRedemptionRuntimeTarget,
@@ -385,7 +386,11 @@ type GeneratedOwnerHarnessFactory = (
 type GeneratedOwnerActionHttp = (
   runner: ReturnType<typeof ActionHttpRunnerBinding>,
   input: Omit<Parameters<ReturnType<typeof ActionHttpRunnerBinding>>[0], 'registration'>,
-) => Effect.Effect<typeof GeneratedBindingResultSchema.Type, EndpointProblem, unknown>;
+) => Effect.Effect<
+  typeof GeneratedBindingResultSchema.Type,
+  EndpointProblem,
+  ActionRuntime | Effect.Services<ReturnType<typeof authenticateOperationPrincipal>>
+>;
 
 type MakeCompositionService = typeof makeActiveApplicationCompositionService;
 
@@ -699,13 +704,10 @@ const modernAppEnvironmentTypes = require.resolve('@modern-js/app-tools/types');
 
 const makeGatewayKey = (
   kid: string,
-): Effect.Effect<
-  {
-    configuration: GatewayIssuerConfigValue;
-    publicJwk: JWK;
-  },
-  unknown
-> =>
+): Effect.Effect<{
+  configuration: GatewayIssuerConfigValue;
+  publicJwk: JWK;
+}> =>
   Effect.gen(function* scenario1() {
     const pair = yield* Effect.promise(() => generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }));
     const privateJwk = yield* Effect.promise(() => exportJWK(pair.privateKey));
@@ -727,7 +729,7 @@ const makeGatewayKey = (
     };
   });
 
-const createVertical = (root: string, vertical: FixtureVertical): Effect.Effect<void, unknown> =>
+const createVertical = (root: string, vertical: FixtureVertical) =>
   Effect.gen(function* mergedScenario15() {
     yield* write(root, `verticals/${vertical.slug}/module-federation.config.ts`, 'export default { exposes: {} };\n');
     yield* write(
@@ -857,7 +859,7 @@ export const ${resourcesName} = {
     );
   });
 
-const createFixture = (): Effect.Effect<Fixture, unknown> =>
+const createFixture = () =>
   Effect.gen(function* scenario5() {
     const root = yield* Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-scaffolding-')));
     yield* write(root, rootPackageFile, json({ name: 'fixture', private: true }));
@@ -912,7 +914,7 @@ export const coreActionCatalog = [
             {
               workspaceRoot: root,
             },
-          ).pipe(Effect.provide(NodeServices.layer));
+          );
         }),
       ),
       { concurrency: 'unbounded' },
@@ -920,9 +922,7 @@ export const coreActionCatalog = [
     return { root };
   });
 
-const withFixture = (
-  run: (fixture: Fixture) => Effect.Effect<void, unknown, Scope.Scope>,
-): Effect.Effect<void, unknown> =>
+const withFixture = <E, R>(run: (fixture: Fixture) => Effect.Effect<void, E, R>) =>
   Effect.gen(function* scenario7() {
     const fixture = yield* createFixture();
     yield* Effect.scoped(run(fixture)).pipe(
@@ -930,7 +930,7 @@ const withFixture = (
     );
   });
 
-const readFixtureFile = (root: string, relativePath: string): Effect.Effect<string, unknown> =>
+const readFixtureFile = (root: string, relativePath: string) =>
   Effect.gen(function* scenario11() {
     return yield* Effect.promise(() => readFile(path.join(root, relativePath), 'utf-8'));
   });
@@ -971,7 +971,7 @@ const run = Effect.fn(function* scenario12(
       routeRefresh: ({ appId }) => Effect.sync(() => routeRefresh?.(appId)),
       workspaceRoot: fixture.root,
     },
-  ).pipe(Effect.provide(NodeServices.layer));
+  );
 });
 
 /** Refusal must preserve the fixture byte-for-byte. */
@@ -986,7 +986,7 @@ const assertScaffoldRefused = Effect.fn(function* assertScaffoldRefused(
   expect(yield* snapshotTree(fixture.root)).toEqual(before);
 });
 
-const addInventoryItemResourceType = (fixture: Fixture): Effect.Effect<void, unknown> =>
+const addInventoryItemResourceType = (fixture: Fixture) =>
   Effect.gen(function* scenario13() {
     const manifestPath = path.join(fixture.root, inventoryManifestFile);
     const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
@@ -1015,227 +1015,233 @@ const addInventoryItemResourceType = (fixture: Fixture): Effect.Effect<void, unk
     );
   });
 
-it.live(
-  'documents every command and treats --help as a write-free operation',
-  Effect.fn(function* scenario14() {
-    yield* Effect.all(
-      (
-        [
-          'action',
-          scaffoldCommand.actionService,
-          scaffoldCommand.externalHttpAdapter,
-          scaffoldCommand.microverticalActionBoundary,
-          scaffoldCommand.microverticalPage,
-          MODULE_CONTRACT_COMMAND,
-          scaffoldCommand.moduleApi,
-          scaffoldCommand.outboxMessage,
-          scaffoldCommand.outboxWorker,
-          'policy',
-          scaffoldCommand.publicComponent,
-          'report',
-          scaffoldCommand.searchProviderAccess,
-          scaffoldCommand.searchProvider,
-        ] as const
-      ).map(
-        Effect.fn(function* scenario15(command) {
-          const result = yield* runScaffoldEffect(command, ['--', '--help'], {
-            workspaceRoot: path.join(tmpdir(), 'does-not-need-to-exist'),
-          }).pipe(Effect.provide(NodeServices.layer));
-          expect(result).toEqual({ help: getHelpText(command), kind: 'help' });
-          if (result.kind !== 'help') {
-            throw new Error('Expected help result');
-          }
-          expect(result.help).toMatch(new RegExp(`scaffold:${command}`, 'u'));
-        }),
-      ),
-      { concurrency: 'unbounded' },
-    );
-    expect(getHelpText('action')).toMatch(/--vertical <vertical>/u);
-    expect(getHelpText('action')).toMatch(/--scope core --module <core\.module>/u);
-    expect(getHelpText(scaffoldCommand.microverticalPage)).toMatch(/--url <url>/u);
-    expect(getHelpText(scaffoldCommand.microverticalPage)).toMatch(/defaults to \/<vertical>\/<page>/u);
-    expect(getHelpText(scaffoldCommand.microverticalPage)).toMatch(/:parameter/u);
-    expect(getHelpText(scaffoldCommand.microverticalPage)).toMatch(/\/contacts\/customers\/:id\/edit/u);
-    expect(getHelpText(scaffoldCommand.externalHttpAdapter)).toMatch(
-      /scaffold:external-http-adapter -- --vertical <vertical> --provider <provider> --operation <operation>/u,
-    );
-    expect(getHelpText(scaffoldCommand.externalHttpAdapter)).toMatch(
-      /--vertical contacts --provider ares --operation subject/u,
-    );
-    expect(getHelpText(scaffoldCommand.outboxMessage)).toMatch(
-      /scaffold:outbox-message -- --scope core --module <core\.module>/u,
-    );
-    expect(getHelpText(scaffoldCommand.searchProviderAccess)).toMatch(/--legal-entity-scope <required\|optional>/u);
-    expect(getHelpText('action')).toMatch(/--access-risk <risk>/u);
-    expect(getHelpText('action')).toMatch(/--access-workload <reason>/u);
-    expect(getHelpText('action')).toMatch(/--access-workload-keys <keys>/u);
-    expect(getHelpText(scaffoldCommand.moduleApi)).toMatch(/--access-selectors/u);
-  }),
-);
-
-it.live(
-  'search-provider access updates only generated access metadata and fails atomically on drift',
-  Effect.fn(function* mergedScenario18() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario17(fixture) {
-        yield* Effect.promise(() =>
-          mkdir(path.join(fixture.root, 'verticals/retired/node_modules'), {
-            recursive: true,
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'documents every command and treats --help as a write-free operation',
+    Effect.fn(function* scenario14() {
+      yield* Effect.all(
+        (
+          [
+            'action',
+            scaffoldCommand.actionService,
+            scaffoldCommand.externalHttpAdapter,
+            scaffoldCommand.microverticalActionBoundary,
+            scaffoldCommand.microverticalPage,
+            MODULE_CONTRACT_COMMAND,
+            scaffoldCommand.moduleApi,
+            scaffoldCommand.outboxMessage,
+            scaffoldCommand.outboxWorker,
+            'policy',
+            scaffoldCommand.publicComponent,
+            'report',
+            scaffoldCommand.searchProviderAccess,
+            scaffoldCommand.searchProvider,
+          ] as const
+        ).map(
+          Effect.fn(function* scenario15(command) {
+            const result = yield* runScaffoldEffect(command, ['--', '--help'], {
+              workspaceRoot: path.join(tmpdir(), 'does-not-need-to-exist'),
+            });
+            expect(result).toEqual({ help: getHelpText(command), kind: 'help' });
+            if (result.kind !== 'help') {
+              throw new Error('Expected help result');
+            }
+            expect(result.help).toMatch(new RegExp(`scaffold:${command}`, 'u'));
           }),
-        );
-        yield* addInventoryItemResourceType(fixture);
-        yield* run(fixture, scaffoldCommand.searchProvider, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.inventoryItems,
-          scaffoldFlag.resource,
-          'item',
-        ]);
-        yield* run(fixture, scaffoldCommand.searchProviderAccess, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.inventoryItems,
-          scaffoldFlag.legalEntityScope,
-          'optional',
-          scaffoldFlag.requestFilters,
-          'includeArchived',
-        ]);
+        ),
+        { concurrency: 'unbounded' },
+      );
+      expect(getHelpText('action')).toMatch(/--vertical <vertical>/u);
+      expect(getHelpText('action')).toMatch(/--scope core --module <core\.module>/u);
+      expect(getHelpText(scaffoldCommand.microverticalPage)).toMatch(/--url <url>/u);
+      expect(getHelpText(scaffoldCommand.microverticalPage)).toMatch(/defaults to \/<vertical>\/<page>/u);
+      expect(getHelpText(scaffoldCommand.microverticalPage)).toMatch(/:parameter/u);
+      expect(getHelpText(scaffoldCommand.microverticalPage)).toMatch(/\/contacts\/customers\/:id\/edit/u);
+      expect(getHelpText(scaffoldCommand.externalHttpAdapter)).toMatch(
+        /scaffold:external-http-adapter -- --vertical <vertical> --provider <provider> --operation <operation>/u,
+      );
+      expect(getHelpText(scaffoldCommand.externalHttpAdapter)).toMatch(
+        /--vertical contacts --provider ares --operation subject/u,
+      );
+      expect(getHelpText(scaffoldCommand.outboxMessage)).toMatch(
+        /scaffold:outbox-message -- --scope core --module <core\.module>/u,
+      );
+      expect(getHelpText(scaffoldCommand.searchProviderAccess)).toMatch(/--legal-entity-scope <required\|optional>/u);
+      expect(getHelpText('action')).toMatch(/--access-risk <risk>/u);
+      expect(getHelpText('action')).toMatch(/--access-workload <reason>/u);
+      expect(getHelpText('action')).toMatch(/--access-workload-keys <keys>/u);
+      expect(getHelpText(scaffoldCommand.moduleApi)).toMatch(/--access-selectors/u);
+    }),
+  );
 
-        const [manifest, provider, contract] = yield* Effect.all(
-          [
-            readFixtureFile(fixture.root, inventoryManifestFile),
-            readFixtureFile(fixture.root, inventorySearchProviderFile),
-            readFixtureFile(fixture.root, inventorySearchContractFile),
-          ],
-          { concurrency: 'unbounded' },
-        );
-        expect(manifest).toMatch(
-          /accessKey: 'inventory\.stock\.inventory-items\.search'[\s\S]*?requestFilters: \['includeArchived'\]/u,
-        );
-        expect(provider).toMatch(/legalEntityScope: 'optional'/u);
-        expect(contract).toMatch(/includeArchived: Schema\.optionalKey\(Schema\.Boolean\)/u);
-
-        const beforeProviderRerun = yield* snapshotTree(fixture.root);
-        yield* run(fixture, scaffoldCommand.searchProvider, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.inventoryItems,
-          scaffoldFlag.resource,
-          'item',
-        ]);
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeProviderRerun);
-
-        const providerPath = path.join(fixture.root, inventorySearchProviderFile);
-        yield* Effect.promise(() =>
-          writeFile(providerPath, `${provider}\n// Owner-customized searchable semantics remain untouched.\n`),
-        );
-        const beforeIdempotentUpdate = yield* snapshotTree(fixture.root);
-        yield* run(fixture, scaffoldCommand.searchProviderAccess, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.inventoryItems,
-          scaffoldFlag.legalEntityScope,
-          'optional',
-          scaffoldFlag.requestFilters,
-          'includeArchived',
-        ]);
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeIdempotentUpdate);
-        yield* Effect.promise(() =>
-          writeFile(providerPath, provider.replace('// @generated by OntOS Codesmith ', '// custom ')),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.searchProviderAccess,
-          [
+  suite.effect(
+    'search-provider access updates only generated access metadata and fails atomically on drift',
+    Effect.fn(function* mergedScenario18() {
+      yield* withFixture(
+        Effect.fn(function* mergedScenario17(fixture) {
+          yield* Effect.promise(() =>
+            mkdir(path.join(fixture.root, 'verticals/retired/node_modules'), {
+              recursive: true,
+            }),
+          );
+          yield* addInventoryItemResourceType(fixture);
+          yield* run(fixture, scaffoldCommand.searchProvider, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.inventoryItems,
+            scaffoldFlag.resource,
+            'item',
+          ]);
+          yield* run(fixture, scaffoldCommand.searchProviderAccess, [
             scaffoldFlag.vertical,
             inventorySlug,
             '--name',
             fixtureName.inventoryItems,
             scaffoldFlag.legalEntityScope,
-            'required',
+            'optional',
             scaffoldFlag.requestFilters,
-            'includeArchived,role',
-          ],
-          /Codesmith-owned provider/u,
-        );
-      }),
-    );
-  }),
-);
+            'includeArchived',
+          ]);
 
-it.live(
-  'generated API owner slots sort property keys before suffix variants',
-  Effect.fn(function* scenario18() {
-    yield* withFixture(
-      Effect.fn(function* scenario19(fixture) {
-        yield* run(fixture, scaffoldCommand.moduleApi, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          'party-match-decision',
-        ]);
-        yield* run(fixture, scaffoldCommand.moduleApi, [scaffoldFlag.vertical, inventorySlug, '--name', 'party-match']);
-        const sources = yield* Effect.all(
-          [inventoryManifestFile, inventoryRegistrationFile].map(
-            Effect.fn(function* scenario20(owner) {
-              return yield* readFixtureFile(fixture.root, owner);
-            }),
-          ),
-          { concurrency: 'unbounded' },
-        );
-        for (const source of sources) {
-          expect(source.indexOf("'party-match':") < source.indexOf("'party-match-decision':")).toBe(true);
-        }
-      }),
-    );
-  }),
-);
+          const [manifest, provider, contract] = yield* Effect.all(
+            [
+              readFixtureFile(fixture.root, inventoryManifestFile),
+              readFixtureFile(fixture.root, inventorySearchProviderFile),
+              readFixtureFile(fixture.root, inventorySearchContractFile),
+            ],
+            { concurrency: 'unbounded' },
+          );
+          expect(manifest).toMatch(
+            /accessKey: 'inventory\.stock\.inventory-items\.search'[\s\S]*?requestFilters: \['includeArchived'\]/u,
+          );
+          expect(provider).toMatch(/legalEntityScope: 'optional'/u);
+          expect(contract).toMatch(/includeArchived: Schema\.optionalKey\(Schema\.Boolean\)/u);
 
-it.live(
-  'generated read clients fetch mounted owner URLs and support separately deployed hosts',
-  Effect.fn(function* mergedScenario21() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario20(fixture) {
-        yield* addInventoryItemResourceType(fixture);
-        yield* run(fixture, scaffoldCommand.moduleApi, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.resourceDetail,
-        ]);
-        yield* run(fixture, scaffoldCommand.searchProvider, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.inventoryItems,
-          scaffoldFlag.resource,
-          'item',
-        ]);
-        yield* run(fixture, 'report', [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.stockLevels,
-          scaffoldFlag.resource,
-          'item',
-        ]);
-        yield* linkFixtureDependencies(fixture.root, appRoot, {
-          '@app/core-runtime': coreRuntimePackagePath,
-          '@app/shared-contracts': sharedContractsPackagePath,
-          '@modern-js/bff-effect': bffEffectNodeModulePath,
-          '@modern-js/plugin-bff': pluginBffNodeModulePath,
-          effect: effectNodeModulePath,
-        });
-        const result = spawnSync(
-          process.execPath,
-          [
-            '--input-type=module',
-            '--eval',
-            `import { Effect, Match, Result } from 'effect';
+          const beforeProviderRerun = yield* snapshotTree(fixture.root);
+          yield* run(fixture, scaffoldCommand.searchProvider, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.inventoryItems,
+            scaffoldFlag.resource,
+            'item',
+          ]);
+          expect(yield* snapshotTree(fixture.root)).toEqual(beforeProviderRerun);
+
+          const providerPath = path.join(fixture.root, inventorySearchProviderFile);
+          yield* Effect.promise(() =>
+            writeFile(providerPath, `${provider}\n// Owner-customized searchable semantics remain untouched.\n`),
+          );
+          const beforeIdempotentUpdate = yield* snapshotTree(fixture.root);
+          yield* run(fixture, scaffoldCommand.searchProviderAccess, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.inventoryItems,
+            scaffoldFlag.legalEntityScope,
+            'optional',
+            scaffoldFlag.requestFilters,
+            'includeArchived',
+          ]);
+          expect(yield* snapshotTree(fixture.root)).toEqual(beforeIdempotentUpdate);
+          yield* Effect.promise(() =>
+            writeFile(providerPath, provider.replace('// @generated by OntOS Codesmith ', '// custom ')),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.searchProviderAccess,
+            [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--name',
+              fixtureName.inventoryItems,
+              scaffoldFlag.legalEntityScope,
+              'required',
+              scaffoldFlag.requestFilters,
+              'includeArchived,role',
+            ],
+            /Codesmith-owned provider/u,
+          );
+        }),
+      );
+    }),
+  );
+
+  suite.effect(
+    'generated API owner slots sort property keys before suffix variants',
+    Effect.fn(function* scenario18() {
+      yield* withFixture(
+        Effect.fn(function* scenario19(fixture) {
+          yield* run(fixture, scaffoldCommand.moduleApi, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            'party-match-decision',
+          ]);
+          yield* run(fixture, scaffoldCommand.moduleApi, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            'party-match',
+          ]);
+          const sources = yield* Effect.all(
+            [inventoryManifestFile, inventoryRegistrationFile].map(
+              Effect.fn(function* scenario20(owner) {
+                return yield* readFixtureFile(fixture.root, owner);
+              }),
+            ),
+            { concurrency: 'unbounded' },
+          );
+          for (const source of sources) {
+            expect(source.indexOf("'party-match':") < source.indexOf("'party-match-decision':")).toBe(true);
+          }
+        }),
+      );
+    }),
+  );
+
+  suite.effect(
+    'generated read clients fetch mounted owner URLs and support separately deployed hosts',
+    Effect.fn(function* mergedScenario21() {
+      yield* withFixture(
+        Effect.fn(function* mergedScenario20(fixture) {
+          yield* addInventoryItemResourceType(fixture);
+          yield* run(fixture, scaffoldCommand.moduleApi, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.resourceDetail,
+          ]);
+          yield* run(fixture, scaffoldCommand.searchProvider, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.inventoryItems,
+            scaffoldFlag.resource,
+            'item',
+          ]);
+          yield* run(fixture, 'report', [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.stockLevels,
+            scaffoldFlag.resource,
+            'item',
+          ]);
+          yield* linkFixtureDependencies(fixture.root, appRoot, {
+            '@app/core-runtime': coreRuntimePackagePath,
+            '@app/shared-contracts': sharedContractsPackagePath,
+            '@modern-js/bff-effect': bffEffectNodeModulePath,
+            '@modern-js/plugin-bff': pluginBffNodeModulePath,
+            effect: effectNodeModulePath,
+          });
+          const result = spawnSync(
+            process.execPath,
+            [
+              '--input-type=module',
+              '--eval',
+              `import { Effect, Match, Result } from 'effect';
 import { pinDocumentCompositionRevision } from '@app/shared-contracts';
 import { FetchHttpClient } from 'effect/http';
 import { executeResourceDetail, executeResourceDetailWithAuthorization } from './verticals/inventory-stock/src/api/resource-detail-client.ts';
@@ -1377,58 +1383,59 @@ const revisionMismatch = Match.value(mismatch).pipe(
 console.log(JSON.stringify({ calls, documentUnavailable, endpointRequestsAfterGatewayFailure, endpointRequestsAfterRevisionMismatch, gatewayAttempts, gatewayUnavailable, releaseReadsAfterRevisionMismatch, requestsWithoutDocument, revisionMismatch }));
 }).pipe(Effect.scoped, NodeRuntime.runMain);
 `,
-          ],
-          { cwd: fixture.root, encoding: 'utf-8' },
-        );
-        expect(result.error).toBeUndefined();
-        expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
-        const proof = yield* Schema.decodeUnknownEffect(
-          Schema.fromJsonString(
-            Schema.Struct({
-              calls: Schema.Array(Schema.Record(Schema.String, Schema.String)),
-              documentUnavailable: Schema.Boolean,
-              endpointRequestsAfterGatewayFailure: Schema.Number,
-              endpointRequestsAfterRevisionMismatch: Schema.Number,
-              gatewayAttempts: Schema.Number,
-              gatewayUnavailable: Schema.Boolean,
-              releaseReadsAfterRevisionMismatch: Schema.Number,
-              requestsWithoutDocument: Schema.Number,
-              revisionMismatch: Schema.Boolean,
-            }),
-          ),
-        )(result.stdout);
-        expect(proof.calls).toEqual(
-          [
-            'https://inventory.example.test/custom/inventory-stock-api/reads/resource-detail',
-            'https://inventory.example.test/custom/inventory-stock-api/inventory.stock/search/inventory-items',
-            'https://inventory.example.test/custom/inventory-stock-api/inventory.stock/reports/stock-levels',
-            'https://shell.example.test/inventory-stock-api/reads/resource-detail',
-            'https://shell.example.test/inventory-stock-api/inventory.stock/search/inventory-items',
-            'https://shell.example.test/inventory-stock-api/inventory.stock/reports/stock-levels',
-            'https://shell.example.test/release/inventory-stock-api/reads/resource-detail',
-            'https://shell.example.test/release/inventory-stock-api/inventory.stock/search/inventory-items',
-            'https://shell.example.test/release/inventory-stock-api/inventory.stock/reports/stock-levels',
-          ].map((url) => ({
-            authorization: 'Bearer proof',
-            compositionRevision: 'a'.repeat(64),
-            correlationId: 'correlation-proof',
-            method: 'POST',
-            url,
-          })),
-        );
-        expect(proof.documentUnavailable).toBe(true);
-        expect(proof.requestsWithoutDocument).toBe(0);
-        // 3 issued calls, then the unavailable issuer and the other release each run 1 + 6 recovery rounds (15b9d091e0).
-        expect(proof.gatewayAttempts).toBe(17);
-        expect(proof.gatewayUnavailable).toBe(true);
-        expect(proof.endpointRequestsAfterGatewayFailure).toBe(0);
-        expect(proof.revisionMismatch).toBe(true);
-        expect(proof.endpointRequestsAfterRevisionMismatch).toBe(0);
-        expect(proof.releaseReadsAfterRevisionMismatch).toBe(6);
-      }),
-    );
-  }),
-);
+            ],
+            { cwd: fixture.root, encoding: 'utf-8' },
+          );
+          expect(result.error).toBeUndefined();
+          expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+          const proof = yield* Schema.decodeUnknownEffect(
+            Schema.fromJsonString(
+              Schema.Struct({
+                calls: Schema.Array(Schema.Record(Schema.String, Schema.String)),
+                documentUnavailable: Schema.Boolean,
+                endpointRequestsAfterGatewayFailure: Schema.Number,
+                endpointRequestsAfterRevisionMismatch: Schema.Number,
+                gatewayAttempts: Schema.Number,
+                gatewayUnavailable: Schema.Boolean,
+                releaseReadsAfterRevisionMismatch: Schema.Number,
+                requestsWithoutDocument: Schema.Number,
+                revisionMismatch: Schema.Boolean,
+              }),
+            ),
+          )(result.stdout);
+          expect(proof.calls).toEqual(
+            [
+              'https://inventory.example.test/custom/inventory-stock-api/reads/resource-detail',
+              'https://inventory.example.test/custom/inventory-stock-api/inventory.stock/search/inventory-items',
+              'https://inventory.example.test/custom/inventory-stock-api/inventory.stock/reports/stock-levels',
+              'https://shell.example.test/inventory-stock-api/reads/resource-detail',
+              'https://shell.example.test/inventory-stock-api/inventory.stock/search/inventory-items',
+              'https://shell.example.test/inventory-stock-api/inventory.stock/reports/stock-levels',
+              'https://shell.example.test/release/inventory-stock-api/reads/resource-detail',
+              'https://shell.example.test/release/inventory-stock-api/inventory.stock/search/inventory-items',
+              'https://shell.example.test/release/inventory-stock-api/inventory.stock/reports/stock-levels',
+            ].map((url) => ({
+              authorization: 'Bearer proof',
+              compositionRevision: 'a'.repeat(64),
+              correlationId: 'correlation-proof',
+              method: 'POST',
+              url,
+            })),
+          );
+          expect(proof.documentUnavailable).toBe(true);
+          expect(proof.requestsWithoutDocument).toBe(0);
+          // 3 issued calls, then the unavailable issuer and the other release each run 1 + 6 recovery rounds (15b9d091e0).
+          expect(proof.gatewayAttempts).toBe(17);
+          expect(proof.gatewayUnavailable).toBe(true);
+          expect(proof.endpointRequestsAfterGatewayFailure).toBe(0);
+          expect(proof.revisionMismatch).toBe(true);
+          expect(proof.endpointRequestsAfterRevisionMismatch).toBe(0);
+          expect(proof.releaseReadsAfterRevisionMismatch).toBe(6);
+        }),
+      );
+    }),
+  );
+});
 
 const compactGovernedSource = (source: string): string =>
   source.replaceAll(/\s+/gu, '').replaceAll(/,(?=[)}\]])/gu, '');
@@ -1462,167 +1469,168 @@ const regenerateSearchWithOptionalHeaderCodec = Effect.fn(function* regenerateSe
   expect(yield* readFixtureFile(fixture.root, inventorySearchContractFile)).toBe(contract);
 });
 
-it.live(
-  'client generation follows the authoritative optional header codec without adding headers to header-free contracts',
-  Effect.fn(function* generatedHeaderCodecEnvelope() {
-    yield* withFixture(
-      Effect.fn(function* headerCodecFixture(fixture) {
-        yield* addInventoryItemResourceType(fixture);
-        yield* scaffoldInventorySearch(fixture);
-        const headerFree = yield* readFixtureFile(fixture.root, inventorySearchClientFile);
-        expect(compactGovernedSource(headerFree)).toContain('.execute({payload})');
-        expect(headerFree).not.toContain('headers:');
-        yield* regenerateSearchWithOptionalHeaderCodec(fixture);
-        const withHeaders = yield* readFixtureFile(fixture.root, inventorySearchClientFile);
-        expect(compactGovernedSource(withHeaders)).toContain('.execute({headers:{},payload})');
-        yield* scaffoldInventorySearch(fixture);
-        expect(yield* readFixtureFile(fixture.root, inventorySearchClientFile)).toBe(withHeaders);
-      }),
-    );
-  }),
-);
-
-it.live(
-  'all live Party read and search transports match actual scaffold output',
-  Effect.fn(function* livePartyTransports() {
-    yield* withFixture(
-      Effect.fn(function* generatedTransportFixture(fixture) {
-        yield* addInventoryItemResourceType(fixture);
-        yield* run(fixture, scaffoldCommand.moduleApi, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.resourceDetail,
-        ]);
-        yield* scaffoldInventorySearch(fixture);
-        yield* regenerateSearchWithOptionalHeaderCodec(fixture);
-        const owner = path.join(appRoot, 'verticals/party-registry');
-        const ownerFiles = yield* Effect.promise(() => readdir(path.join(owner, 'api')));
-        const serverNames = ownerFiles.filter((name) => /-(?:read|search)-server\.ts$/u.test(name));
-        expect(serverNames.toSorted()).toEqual([
-          'ares-lookup-read-server.ts',
-          'contact-point-counterparty-link-read-server.ts',
-          'contact-point-original-email-read-server.ts',
-          'counterparties-search-server.ts',
-          'counterparty-current-read-server.ts',
-          'counterparty-identities-read-server.ts',
-          'counterparty-migration-correlation-read-server.ts',
-          'counterparty-organization-ico-facts-read-server.ts',
-          'counterparty-read-read-server.ts',
-          'counterparty-role-history-read-server.ts',
-          'crm-client-intake-review-read-server.ts',
-          'customer-list-read-server.ts',
-          'customer-profile-export-read-server.ts',
-          'duplicate-candidate-detail-read-server.ts',
-          'duplicate-candidate-list-read-server.ts',
-          'guest-party-resolution-read-server.ts',
-          'legacy-ico-inventory-read-server.ts',
-          'organization-business-name-export-read-server.ts',
-          'organization-engagement-profile-read-server.ts',
-          'organization-ico-facts-read-server.ts',
-          'organization-record-facts-read-server.ts',
-          'owned-retail-party-result-read-server.ts',
-          'parties-search-server.ts',
-          'party-contact-point-detail-read-server.ts',
-          'party-contact-points-read-server.ts',
-          'party-correction-read-server.ts',
-          'party-detail-read-server.ts',
-          'party-match-decision-read-server.ts',
-          'party-match-read-server.ts',
-          'party-merge-readiness-read-server.ts',
-          'party-official-identifier-detail-read-server.ts',
-          'party-official-identifier-history-read-server.ts',
-          'party-relationship-detail-read-server.ts',
-          'party-source-effect-receipt-read-server.ts',
-          'person-engagement-profile-read-server.ts',
-          'privacy-measure-execution-read-server.ts',
-          'retail-customer-profile-read-server.ts',
-          'search-labels-read-server.ts',
-          'source-admission-set-read-server.ts',
-          'source-contact-points-read-server.ts',
-          'source-counterparty-admission-read-server.ts',
-          'source-party-search-read-server.ts',
-          'source-person-admission-read-server.ts',
-          'source-profile-export-read-server.ts',
-          'vies-lookup-read-server.ts',
-        ]);
-        // A read Party Registry publishes in its contracts package keeps its contract and client there, as Catalog's do.
-        const publishedApis: unknown = JSON.parse(
-          yield* Effect.promise(() =>
-            readFile(path.join(appRoot, 'packages/party-registry-currentness-contracts/package.json'), 'utf-8'),
-          ),
-        );
-        const published = new Set(
-          Schema.decodeUnknownSync(
-            Schema.Struct({ ontosContractOwner: Schema.Struct({ moduleApis: Schema.Array(Schema.String) }) }),
-          )(publishedApis).ontosContractOwner.moduleApis.map((api) => `${api}-read-server.ts`),
-        );
-        yield* Effect.all(
-          serverNames
-            .filter((serverName) => !published.has(serverName))
-            .map(
-              Effect.fn(function* compareLiveTransport(serverName) {
-                const search = serverName.endsWith('-search-server.ts');
-                const suffix = search ? 'search' : 'read';
-                const name = serverName.slice(0, -`-${suffix}-server.ts`.length);
-                const camel = name.replaceAll(/-(?<letter>[a-z])/gu, (_, letter: string) => letter.toUpperCase());
-                const pascal = `${camel.charAt(0).toUpperCase()}${camel.slice(1)}`;
-                const fixtureNameValue = search ? 'inventory-items' : 'resource-detail';
-                const fixtureCamel = search ? 'inventoryItems' : 'resourceDetail';
-                const fixturePascal = search ? 'InventoryItems' : 'ResourceDetail';
-                const clientName = `${name}${search ? '-search' : ''}-client.ts`;
-                const normalize = (source: string): string =>
-                  compactGovernedSource(
-                    source
-                      .replaceAll(`/${name}`, `/${fixtureNameValue}`)
-                      .replaceAll(pascal, fixturePascal)
-                      .replaceAll(camel, fixtureCamel)
-                      .replaceAll(`${fixturePascal}SearchClientOptions`, `${fixturePascal}ClientOptions`)
-                      .replaceAll('partyRegistryApi', 'fixtureApi')
-                      .replaceAll('/party-registry-api', inventoryApiBaseUrl),
-                  );
-                const expectedServer = yield* readFixtureFile(
-                  fixture.root,
-                  `verticals/inventory-stock/api/${fixtureNameValue}-${suffix}-server.ts`,
+const livePartyTransportsCase = Effect.fn(function* livePartyTransports() {
+  yield* withFixture(
+    Effect.fn(function* generatedTransportFixture(fixture) {
+      yield* addInventoryItemResourceType(fixture);
+      yield* run(fixture, scaffoldCommand.moduleApi, [
+        scaffoldFlag.vertical,
+        inventorySlug,
+        '--name',
+        fixtureName.resourceDetail,
+      ]);
+      yield* scaffoldInventorySearch(fixture);
+      yield* regenerateSearchWithOptionalHeaderCodec(fixture);
+      const owner = path.join(appRoot, 'verticals/party-registry');
+      const ownerFiles = yield* Effect.promise(() => readdir(path.join(owner, 'api')));
+      const serverNames = ownerFiles.filter((name) => /-(?:read|search)-server\.ts$/u.test(name));
+      expect(serverNames.toSorted()).toEqual([
+        'ares-lookup-read-server.ts',
+        'contact-point-counterparty-link-read-server.ts',
+        'contact-point-original-email-read-server.ts',
+        'counterparties-search-server.ts',
+        'counterparty-current-read-server.ts',
+        'counterparty-identities-read-server.ts',
+        'counterparty-migration-correlation-read-server.ts',
+        'counterparty-organization-ico-facts-read-server.ts',
+        'counterparty-read-read-server.ts',
+        'counterparty-role-history-read-server.ts',
+        'crm-client-intake-review-read-server.ts',
+        'customer-list-read-server.ts',
+        'customer-profile-export-read-server.ts',
+        'duplicate-candidate-detail-read-server.ts',
+        'duplicate-candidate-list-read-server.ts',
+        'guest-party-resolution-read-server.ts',
+        'legacy-ico-inventory-read-server.ts',
+        'organization-business-name-export-read-server.ts',
+        'organization-engagement-profile-read-server.ts',
+        'organization-ico-facts-read-server.ts',
+        'organization-record-facts-read-server.ts',
+        'owned-retail-party-result-read-server.ts',
+        'parties-search-server.ts',
+        'party-contact-point-detail-read-server.ts',
+        'party-contact-points-read-server.ts',
+        'party-correction-read-server.ts',
+        'party-detail-read-server.ts',
+        'party-match-decision-read-server.ts',
+        'party-match-read-server.ts',
+        'party-merge-readiness-read-server.ts',
+        'party-official-identifier-detail-read-server.ts',
+        'party-official-identifier-history-read-server.ts',
+        'party-relationship-detail-read-server.ts',
+        'party-source-effect-receipt-read-server.ts',
+        'person-engagement-profile-read-server.ts',
+        'privacy-measure-execution-read-server.ts',
+        'retail-customer-profile-read-server.ts',
+        'search-labels-read-server.ts',
+        'source-admission-set-read-server.ts',
+        'source-contact-points-read-server.ts',
+        'source-counterparty-admission-read-server.ts',
+        'source-party-search-read-server.ts',
+        'source-person-admission-read-server.ts',
+        'source-profile-export-read-server.ts',
+        'vies-lookup-read-server.ts',
+      ]);
+      // A read Party Registry publishes in its contracts package keeps its contract and client there, as Catalog's do.
+      const publishedApis: unknown = JSON.parse(
+        yield* Effect.promise(() =>
+          readFile(path.join(appRoot, 'packages/party-registry-currentness-contracts/package.json'), 'utf-8'),
+        ),
+      );
+      const published = new Set(
+        (yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ ontosContractOwner: Schema.Struct({ moduleApis: Schema.Array(Schema.String) }) }),
+        )(publishedApis)).ontosContractOwner.moduleApis.map((api) => `${api}-read-server.ts`),
+      );
+      yield* Effect.all(
+        serverNames
+          .filter((serverName) => !published.has(serverName))
+          .map(
+            Effect.fn(function* compareLiveTransport(serverName) {
+              const search = serverName.endsWith('-search-server.ts');
+              const suffix = search ? 'search' : 'read';
+              const name = serverName.slice(0, -`-${suffix}-server.ts`.length);
+              const camel = name.replaceAll(/-(?<letter>[a-z])/gu, (_, letter: string) => letter.toUpperCase());
+              const pascal = `${camel.charAt(0).toUpperCase()}${camel.slice(1)}`;
+              const fixtureNameValue = search ? 'inventory-items' : 'resource-detail';
+              const fixtureCamel = search ? 'inventoryItems' : 'resourceDetail';
+              const fixturePascal = search ? 'InventoryItems' : 'ResourceDetail';
+              const clientName = `${name}${search ? '-search' : ''}-client.ts`;
+              const normalize = (source: string): string =>
+                compactGovernedSource(
+                  source
+                    .replaceAll(`/${name}`, `/${fixtureNameValue}`)
+                    .replaceAll(pascal, fixturePascal)
+                    .replaceAll(camel, fixtureCamel)
+                    .replaceAll(`${fixturePascal}SearchClientOptions`, `${fixturePascal}ClientOptions`)
+                    .replaceAll('partyRegistryApi', 'fixtureApi')
+                    .replaceAll('/party-registry-api', inventoryApiBaseUrl),
                 );
-                const expectedClient = yield* readFixtureFile(
-                  fixture.root,
-                  `verticals/inventory-stock/src/api/${fixtureNameValue}${search ? '-search' : ''}-client.ts`,
+              const expectedServer = yield* readFixtureFile(
+                fixture.root,
+                `verticals/inventory-stock/api/${fixtureNameValue}-${suffix}-server.ts`,
+              );
+              const expectedClient = yield* readFixtureFile(
+                fixture.root,
+                `verticals/inventory-stock/src/api/${fixtureNameValue}${search ? '-search' : ''}-client.ts`,
+              );
+              const liveServer = yield* Effect.promise(() => readFile(path.join(owner, 'api', serverName), 'utf-8'));
+              if (name === 'retail-customer-profile') {
+                // Domain mapping is owner-adaptable; the generated authentication, problems,
+                // registration and HTTP handler composition must still match the scaffold.
+                expect(governedProblemsSource(expectedServer)).not.toBe('');
+                expect(normalize(governedProblemsSource(liveServer))).toBe(
+                  compactGovernedSource(governedProblemsSource(expectedServer)),
                 );
-                const liveServer = yield* Effect.promise(() => readFile(path.join(owner, 'api', serverName), 'utf-8'));
-                if (name === 'retail-customer-profile') {
-                  // Domain mapping is owner-adaptable; the generated authentication, problems,
-                  // registration and HTTP handler composition must still match the scaffold.
-                  expect(governedProblemsSource(expectedServer)).not.toBe('');
-                  expect(normalize(governedProblemsSource(liveServer))).toBe(
-                    compactGovernedSource(governedProblemsSource(expectedServer)),
-                  );
-                  expect(liveServer).toContain('mapDomainError: mapRetailCustomerProfileDomainError,');
-                  expect(
-                    normalize(
-                      liveServer
-                        .slice(liveServer.indexOf('export const '))
-                        .replace('mapDomainError: mapRetailCustomerProfileDomainError,', ''),
-                    ),
-                    serverName,
-                  ).toBe(compactGovernedSource(expectedServer.slice(expectedServer.indexOf('export const '))));
-                } else {
-                  expect(normalize(liveServer), serverName).toBe(compactGovernedSource(expectedServer));
-                }
+                expect(liveServer).toContain('mapDomainError: mapRetailCustomerProfileDomainError,');
                 expect(
-                  normalize(yield* Effect.promise(() => readFile(path.join(owner, 'src/api', clientName), 'utf-8'))),
-                  clientName,
-                ).toBe(compactGovernedSource(expectedClient));
-              }),
-            ),
-          { concurrency: 'unbounded' },
-        );
-        const sharedApi = yield* readFixtureFile(fixture.root, inventorySharedApiFile);
-        expect(sharedApi).not.toMatch(/export const governedHttpApi\s*=/u);
-      }),
-    );
-  }),
-);
+                  normalize(
+                    liveServer
+                      .slice(liveServer.indexOf('export const '))
+                      .replace('mapDomainError: mapRetailCustomerProfileDomainError,', ''),
+                  ),
+                  serverName,
+                ).toBe(compactGovernedSource(expectedServer.slice(expectedServer.indexOf('export const '))));
+              } else {
+                expect(normalize(liveServer), serverName).toBe(compactGovernedSource(expectedServer));
+              }
+              expect(
+                normalize(yield* Effect.promise(() => readFile(path.join(owner, 'src/api', clientName), 'utf-8'))),
+                clientName,
+              ).toBe(compactGovernedSource(expectedClient));
+            }),
+          ),
+        { concurrency: 'unbounded' },
+      );
+      const sharedApi = yield* readFixtureFile(fixture.root, inventorySharedApiFile);
+      expect(sharedApi).not.toMatch(/export const governedHttpApi\s*=/u);
+    }),
+  );
+});
+
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'client generation follows the authoritative optional header codec without adding headers to header-free contracts',
+    Effect.fn(function* generatedHeaderCodecEnvelope() {
+      yield* withFixture(
+        Effect.fn(function* headerCodecFixture(fixture) {
+          yield* addInventoryItemResourceType(fixture);
+          yield* scaffoldInventorySearch(fixture);
+          const headerFree = yield* readFixtureFile(fixture.root, inventorySearchClientFile);
+          expect(compactGovernedSource(headerFree)).toContain('.execute({payload})');
+          expect(headerFree).not.toContain('headers:');
+          yield* regenerateSearchWithOptionalHeaderCodec(fixture);
+          const withHeaders = yield* readFixtureFile(fixture.root, inventorySearchClientFile);
+          expect(compactGovernedSource(withHeaders)).toContain('.execute({headers:{},payload})');
+          yield* scaffoldInventorySearch(fixture);
+          expect(yield* readFixtureFile(fixture.root, inventorySearchClientFile)).toBe(withHeaders);
+        }),
+      );
+    }),
+  );
+
+  suite.effect('all live Party read and search transports match actual scaffold output', livePartyTransportsCase);
+});
 
 it.live(
   'the migrated Party governed API slot accepts future generated additions',
@@ -1723,177 +1731,385 @@ const assertGovernedProblemDetailsContracts = (contracts: readonly string[]): vo
   }
 };
 
-it.live(
-  'governed contribution generators patch owner contracts and lazy adapters atomically',
-  Effect.fn(function* mergedScenario29() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario28(fixture) {
-        const manifestPath = path.join(fixture.root, inventoryManifestFile);
-        yield* addInventoryItemResourceType(fixture);
-
-        yield* run(fixture, scaffoldCommand.moduleApi, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.resourceDetail,
-        ]);
-        yield* run(fixture, scaffoldCommand.moduleApi, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          'resource-history',
-        ]);
-        yield* run(fixture, scaffoldCommand.publicComponent, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          'inventory-summary',
-        ]);
-        yield* run(fixture, scaffoldCommand.publicComponent, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          'inventory-alerts',
-        ]);
-        yield* run(fixture, scaffoldCommand.searchProvider, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.inventoryItems,
-          scaffoldFlag.resource,
-          'item',
-        ]);
-        yield* run(fixture, scaffoldCommand.searchProvider, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          'inventory-suppliers',
-          scaffoldFlag.resource,
-          'item',
-        ]);
-        yield* run(fixture, 'report', [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.stockLevels,
-          scaffoldFlag.resource,
-          'item',
-        ]);
-
-        const [nextManifest, registration, federation] = yield* Effect.all(
-          [
-            Effect.promise(() => readFile(manifestPath, 'utf-8')),
-            readFixtureFile(fixture.root, inventoryRegistrationFile),
-            readFixtureFile(fixture.root, inventoryFederationConfigFile),
-          ],
-          { concurrency: 'unbounded' },
-        );
-        expect(nextManifest).toMatch(/inventory\.stock\.component\.inventory-summary/u);
-        expect(nextManifest).toMatch(/expose: '\.\/InventorySummary'/u);
-        expect(nextManifest).toMatch(/expose: '\.\/InventoryAlerts'/u);
-        expect(nextManifest).toMatch(/inventory\.stock\.search\.inventory-items/u);
-        expect(nextManifest).toMatch(/inventory\.stock\.report\.stock-levels/u);
-        expect(registration).toMatch(/import\('\.\/src\/api\/resource-detail-client\.ts'\)/u);
-        expect(registration).toMatch(/import\('\.\/src\/api\/inventory-items-search-client\.ts'\)/u);
-        expect(registration).toMatch(/import\('\.\/src\/api\/stock-levels-report-client\.ts'\)/u);
-        expect(federation).toMatch(/\.\/InventoryAlerts/u);
-        expect(federation).toMatch(/\.\/InventorySummary/u);
-        expect(nextManifest).not.toMatch(/import\('/u);
-        const searchClient = yield* readFixtureFile(
-          fixture.root,
-          'verticals/inventory-stock/src/api/inventory-items-search-client.ts',
-        );
-        const reportClient = yield* readFixtureFile(fixture.root, inventoryReportClientFile);
-        expect(searchClient).toMatch(/export interface InventoryItemsClientOptions/u);
-        expect(searchClient).not.toMatch(/export interface InventoryItemsSearchClientOptions/u);
-        expect(reportClient).toMatch(/export interface StockLevelsClientOptions/u);
-        expect(reportClient).not.toMatch(/export interface StockLevelsReportClientOptions/u);
-        const moduleApiClient = yield* readFixtureFile(fixture.root, inventoryModuleApiClientFile);
-        const moduleApiContract = yield* readFixtureFile(fixture.root, inventoryModuleApiContractFile);
-        const secondModuleApiContract = yield* readFixtureFile(
-          fixture.root,
-          'verticals/inventory-stock/shared/apis/resource-history.ts',
-        );
-        const secondModuleApiClient = yield* readFixtureFile(
-          fixture.root,
-          'verticals/inventory-stock/src/api/resource-history-client.ts',
-        );
-        const searchProvider = yield* readFixtureFile(fixture.root, inventorySearchProviderFile);
-        const reportProvider = yield* readFixtureFile(fixture.root, inventoryReportProviderFile);
-        const moduleApiRead = yield* readFixtureFile(fixture.root, inventoryModuleApiReadFile);
-        const searchServer = yield* readFixtureFile(fixture.root, inventorySearchServerFile);
-        const reportServer = yield* readFixtureFile(fixture.root, inventoryReportServerFile);
-        const moduleApiServer = yield* readFixtureFile(fixture.root, inventoryModuleApiServerFile);
-        const operationBoundary = yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile);
-        const composedApi = yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/shared/api.ts');
-        const composedHandlers = yield* readFixtureFile(fixture.root, inventoryHandlerRootFile);
-        expect(searchClient).toMatch(/api: InventoryItemsSearchApi,/u);
-        expect(reportClient).toMatch(/api: StockLevelsReportApi,/u);
-        expect(moduleApiContract).toMatch(
-          /\],\s+payload: ResourceDetailRequestSchema,\s+success: ResourceDetailResponseSchema,/u,
-        );
-        expect(moduleApiContract).not.toMatch(/(?:headers|params|query): \{\}/u);
-        expect(moduleApiContract).toContain(
-          'export type ResourceDetailRequest = typeof ResourceDetailRequestSchema.Type;',
-        );
-        expect(moduleApiContract).toContain('export const ResourceDetailResponseSchema = Schema.Struct(');
-        expect(moduleApiContract).not.toMatch(/export type ResourceDetailResponse\b/u);
-        expect(moduleApiClient).toContain('client.resourceDetail.execute({ payload })');
-        expect(moduleApiContract).toMatch(/HttpApiGroup\.make\('resourceDetail'\)/u);
-        // Every public read carries the typed reference a consumer passes to the Core SDK's `call`.
-        expect(moduleApiContract).toContain("import { moduleOperation } from '@app/core-runtime/sdk';");
-        expect(moduleApiContract).toMatch(
-          /export const resourceDetailOperation = moduleOperation\(\{\s+kind: 'read',\s+path: '\/reads\/resource-detail',\s+provider: \{ entrypointKey: 'inventory\.stock\.api\.resource-detail', moduleId: 'inventory\.stock', schemaVersion: '1' \},\s+request: ResourceDetailRequestSchema,\s+response: ResourceDetailResponseSchema,\s+\}\);/u,
-        );
-        expect(secondModuleApiContract).toMatch(/HttpApiGroup\.make\('resourceHistory'\)/u);
-        expect(secondModuleApiClient).toMatch(/client\.resourceHistory\.execute\(/u);
-        assertGovernedReadClients([moduleApiClient, searchClient, reportClient]);
-        expect(searchClient).not.toMatch(/\.provider\.ts|import\(/u);
-        expect(reportClient).not.toMatch(/\.provider\.ts|import\(/u);
-        assertGovernedReadProviders([searchProvider, reportProvider]);
-        expect(searchProvider).toMatch(/result\.map\(\(\{ ref \}\) => ref\)/u);
-        for (const [source, entrypoint, read] of [
-          [moduleApiRead, 'resourceDetail', 'resourceDetail'],
-          [searchProvider, 'inventoryItems', 'inventoryItems'],
-          [reportProvider, 'stockLevels', 'stockLevels'],
-        ]) {
-          expect(source).toMatch(new RegExp(`const ${entrypoint}Entrypoint = defineTenantModuleEntrypoint\\(\\{`, 'u'));
-          expect(source).not.toMatch(new RegExp(`export const ${entrypoint}Entrypoint`, 'u'));
-          expect(source).toMatch(new RegExp(`export const ${read}Read = defineRead\\(`, 'u'));
-        }
-        expect(moduleApiRead).toMatch(/defineRead\(/u);
-        expect(moduleApiRead).toMatch(/legalEntityScope: 'required'/u);
-        assertGovernedReadServers([moduleApiServer, searchServer, reportServer]);
-        expect(operationBoundary).toMatch(/export const authenticateOperationPrincipal/u);
-        assertComposedGovernedReads(composedApi, composedHandlers);
-        const searchContract = yield* readFixtureFile(fixture.root, inventorySearchContractFile);
-        const reportContract = yield* readFixtureFile(
-          fixture.root,
-          'verticals/inventory-stock/shared/apis/stock-levels-report.ts',
-        );
-        assertGovernedProblemDetailsContracts([moduleApiContract, searchContract, reportContract]);
-        expect(searchContract).toMatch(
-          /HttpApiEndpoint\.post\('execute', '\/inventory\.stock\/search\/inventory-items'/u,
-        );
-        expect(searchContract).not.toMatch(/tenantId|legalEntityId|principalId/u);
-        expect(searchContract).toMatch(/PolicyConflictProblem/u);
-        expect(searchContract).toMatch(
-          /makeProblemDetailsSchema\(\s*'InventoryItemsProviderPolicyConflictProblem',\s*409,?\s*\)/u,
-        );
-        expect(searchContract).toMatch(/HttpApiGroup\.make\('inventoryItemsSearch'\)/u);
-
-        yield* linkFixtureDependencies(fixture.root, appRoot, {
-          '@app/core-runtime': coreRuntimePackagePath,
-          '@app/shared-contracts': sharedContractsPackagePath,
-          '@effect/platform-node': 'packages/core-runtime/node_modules/@effect/platform-node',
-          '@modern-js/bff-effect': bffEffectNodeModulePath,
-          '@modern-js/plugin-bff': pluginBffNodeModulePath,
-          effect: effectNodeModulePath,
+const rejectSpoofedSlots = Effect.fn(function* mergedScenario34() {
+  yield* withFixture(
+    Effect.fn(function* mergedScenario33(fixture) {
+      const scaffoldArguments = [scaffoldFlag.vertical, inventorySlug, '--name', fixtureName.resourceDetail] as const;
+      yield* run(fixture, scaffoldCommand.moduleApi, scaffoldArguments);
+      const apiContract = yield* readFixtureFile(fixture.root, inventoryModuleApiContractFile);
+      const assertInvalidApiContractRerunRejected = (invalidApiContract: string) =>
+        Effect.gen(function* mergedScenario32() {
+          yield* write(fixture.root, inventoryModuleApiContractFile, invalidApiContract);
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.moduleApi,
+            scaffoldArguments,
+            /refusing to overwrite existing business file/u,
+          );
         });
-        yield* write(
-          fixture.root,
-          inventoryActionPrincipalFile,
-          `import { Effect, Layer, Redacted } from 'effect';
+      // The endpoint path itself: the operation reference above the API names the same path.
+      yield* assertInvalidApiContractRerunRejected(
+        apiContract.replace("'execute', '/reads/resource-detail'", "'execute', '/reads/wrong'"),
+      );
+      yield* assertInvalidApiContractRerunRejected(
+        apiContract.replace(
+          "HttpApiEndpoint.post('execute', '/reads/resource-detail', {",
+          "HttpApiEndpoint.post('wrong', '/reads/resource-detail', {",
+        ),
+      );
+      yield* assertInvalidApiContractRerunRejected(
+        apiContract.replace(
+          /\.add\(\n {2}HttpApiGroup\.make\('resourceDetail'\)\.add\([\s\S]*?\n {2}\),\n\);\n$/u,
+          ".add(HttpApiGroup.make('resourceDetail'));\n",
+        ),
+      );
+      yield* write(fixture.root, inventoryModuleApiContractFile, apiContract);
+      const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
+      const ownerImport = "import { ResourceDetailApi } from './shared/apis/resource-detail.ts';";
+      yield* write(fixture.root, inventoryManifestFile, `${manifest.replace(ownerImport, '')}\n/* ${ownerImport} */\n`);
+      yield* run(fixture, scaffoldCommand.moduleApi, scaffoldArguments);
+      const repairedManifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
+      expect(repairedManifest.split(/\r?\n/u).filter((line) => line === ownerImport)).toHaveLength(1);
+
+      const registration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
+      const entry = "'resource-detail': () => import('./src/api/resource-detail-client.ts'),";
+      const corrupted = registration.replace(entry, `${entry}\n${entry}`);
+      yield* write(fixture.root, inventoryRegistrationFile, corrupted);
+      yield* assertScaffoldRefused(
+        fixture,
+        scaffoldCommand.moduleApi,
+        scaffoldArguments,
+        /generated export already exists|generated owner slot/u,
+      );
+
+      yield* write(fixture.root, inventoryRegistrationFile, registration);
+      yield* write(
+        fixture.root,
+        inventoryRegistrationFile,
+        registration.replace(entry, "'resource-detail': () => import('./src/api/evil-client.ts'),"),
+      );
+      yield* assertScaffoldRefused(
+        fixture,
+        scaffoldCommand.moduleApi,
+        scaffoldArguments,
+        /generated owner slot contains mismatched identity/u,
+      );
+
+      const wrongSlotRegistration = registration
+        .replace(`${entry}\n`, '')
+        .replace(
+          '      // </generated-module-registration-search>',
+          `      ${entry}\n      // </generated-module-registration-search>`,
+        );
+      yield* write(fixture.root, inventoryRegistrationFile, wrongSlotRegistration);
+      yield* assertScaffoldRefused(
+        fixture,
+        scaffoldCommand.moduleApi,
+        scaffoldArguments,
+        /generated owner slot contains mismatched identity/u,
+      );
+
+      yield* write(
+        fixture.root,
+        inventoryRegistrationFile,
+        registration.replace(
+          entry,
+          "'unrelated': () => import('./src/api/unrelated-client.ts') /* 'resource-detail': spoof */,",
+        ),
+      );
+      yield* run(fixture, scaffoldCommand.moduleApi, scaffoldArguments);
+      const commentSafeRegistration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
+      expect(commentSafeRegistration.split(entry).length - 1).toBe(1);
+
+      yield* write(
+        fixture.root,
+        inventoryManifestFile,
+        repairedManifest.replace(ownerImport, "import { ResourceDetailApi } from './shared/apis/evil.ts';"),
+      );
+      yield* assertScaffoldRefused(
+        fixture,
+        scaffoldCommand.moduleApi,
+        scaffoldArguments,
+        /generated owner import binding conflicts/u,
+      );
+    }),
+  );
+});
+
+const requireExecutableIdentity = Effect.fn(function* mergedScenario41() {
+  yield* withFixture(
+    Effect.fn(function* mergedScenario40(fixture) {
+      const assertSpoofsRejected = (
+        spoofs: readonly (readonly [string, string])[],
+        command: Parameters<typeof run>[1],
+        commandArguments: readonly string[],
+      ) =>
+        Effect.gen(function* rejectSpoofs() {
+          for (const [file, identity] of spoofs) {
+            const current = yield* readFixtureFile(fixture.root, file);
+            const removedIdentity = 'const removedIdentity = undefined;';
+            yield* write(
+              fixture.root,
+              file,
+              `${current.replace(identity, removedIdentity)}\n/* ${identity} */\nconst identitySpoof = ${JSON.stringify(identity)};\n`,
+            );
+            yield* assertScaffoldRefused(
+              fixture,
+              command,
+              commandArguments,
+              /refusing to overwrite existing business file/u,
+            );
+            yield* write(fixture.root, file, current);
+          }
+        });
+      yield* addInventoryItemResourceType(fixture);
+      const moduleArguments = [scaffoldFlag.vertical, inventorySlug, '--name', fixtureName.resourceDetail] as const;
+      yield* run(fixture, scaffoldCommand.moduleApi, moduleArguments);
+      const moduleSpoofs = [
+        [inventoryModuleApiContractFile, "export const ResourceDetailApi = HttpApi.make('ResourceDetailApi')"],
+        [inventoryModuleApiReadFile, 'export const resourceDetailRead = defineRead('],
+        [inventoryModuleApiServerFile, 'export const resourceDetailReadApiLive = HttpApiBuilder.group('],
+      ] as const;
+      yield* assertSpoofsRejected(moduleSpoofs, scaffoldCommand.moduleApi, moduleArguments);
+
+      const assertAdaptationRejected = (file: string, adapt: (source: string) => string) =>
+        Effect.gen(function* mergedScenario39() {
+          const current = yield* readFixtureFile(fixture.root, file);
+          yield* write(fixture.root, file, adapt(current));
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.moduleApi,
+            moduleArguments,
+            /refusing to overwrite existing business file/u,
+          );
+          yield* write(fixture.root, file, current);
+        });
+      yield* assertAdaptationRejected(
+        inventoryModuleApiContractFile,
+        (source) =>
+          `${source.replace(
+            "export const ResourceDetailApi = HttpApi.make('ResourceDetailApi')",
+            "namespace Decoy { export const ResourceDetailApi = HttpApi.make('ResourceDetailApi')",
+          )}\n}`,
+      );
+      yield* assertAdaptationRejected(inventoryActionGatewayFile, (source) =>
+        source.replace(
+          'export const operationGateway = makeOperationGateway();',
+          "namespace Decoy { export const operationGateway = makeOperationGateway(); }\nconst spoof = 'export const operationGateway = actionGateway';",
+        ),
+      );
+      yield* assertAdaptationRejected(
+        inventoryModuleApiServerFile,
+        (source) =>
+          `${source.replace(
+            'authenticatePrincipal: authenticateOperationPrincipal',
+            'authenticatePrincipal: unverifiedPrincipal',
+          )}\nconst unverifiedPrincipal = authenticateOperationPrincipal;`,
+      );
+      yield* assertAdaptationRejected(
+        inventoryModuleApiServerFile,
+        (source) =>
+          `${source.replace('registration: resourceDetailRead', 'registration: otherRead')}\nvoid ReadRuntime;`,
+      );
+      yield* assertAdaptationRejected(
+        inventoryModuleApiServerFile,
+        (source) =>
+          `${source.replace('makeGovernedReadHttpHandler({', 'unsafeReadHandler({')}\nconst spoof = '.runRead({';`,
+      );
+
+      const searchArguments = [
+        scaffoldFlag.vertical,
+        inventorySlug,
+        '--name',
+        fixtureName.inventoryItems,
+        scaffoldFlag.resource,
+        'item',
+      ] as const;
+      yield* run(fixture, scaffoldCommand.searchProvider, searchArguments);
+      const providerSpoofs = [
+        [inventorySearchProviderFile, 'export const inventoryItemsRead = defineRead('],
+        [inventorySearchContractFile, "export const InventoryItemsSearchApi = HttpApi.make('InventoryItemsSearchApi')"],
+        [inventorySearchServerFile, 'export const inventoryItemsReadApiLive = HttpApiBuilder.group('],
+      ] as const;
+      yield* assertSpoofsRejected(providerSpoofs, scaffoldCommand.searchProvider, searchArguments);
+    }),
+  );
+});
+
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'governed contribution generators patch owner contracts and lazy adapters atomically',
+    Effect.fn(function* mergedScenario29() {
+      yield* withFixture(
+        Effect.fn(function* mergedScenario28(fixture) {
+          const manifestPath = path.join(fixture.root, inventoryManifestFile);
+          yield* addInventoryItemResourceType(fixture);
+
+          yield* run(fixture, scaffoldCommand.moduleApi, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.resourceDetail,
+          ]);
+          yield* run(fixture, scaffoldCommand.moduleApi, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            'resource-history',
+          ]);
+          yield* run(fixture, scaffoldCommand.publicComponent, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            'inventory-summary',
+          ]);
+          yield* run(fixture, scaffoldCommand.publicComponent, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            'inventory-alerts',
+          ]);
+          yield* run(fixture, scaffoldCommand.searchProvider, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.inventoryItems,
+            scaffoldFlag.resource,
+            'item',
+          ]);
+          yield* run(fixture, scaffoldCommand.searchProvider, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            'inventory-suppliers',
+            scaffoldFlag.resource,
+            'item',
+          ]);
+          yield* run(fixture, 'report', [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.stockLevels,
+            scaffoldFlag.resource,
+            'item',
+          ]);
+
+          const [nextManifest, registration, federation] = yield* Effect.all(
+            [
+              Effect.promise(() => readFile(manifestPath, 'utf-8')),
+              readFixtureFile(fixture.root, inventoryRegistrationFile),
+              readFixtureFile(fixture.root, inventoryFederationConfigFile),
+            ],
+            { concurrency: 'unbounded' },
+          );
+          expect(nextManifest).toMatch(/inventory\.stock\.component\.inventory-summary/u);
+          expect(nextManifest).toMatch(/expose: '\.\/InventorySummary'/u);
+          expect(nextManifest).toMatch(/expose: '\.\/InventoryAlerts'/u);
+          expect(nextManifest).toMatch(/inventory\.stock\.search\.inventory-items/u);
+          expect(nextManifest).toMatch(/inventory\.stock\.report\.stock-levels/u);
+          expect(registration).toMatch(/import\('\.\/src\/api\/resource-detail-client\.ts'\)/u);
+          expect(registration).toMatch(/import\('\.\/src\/api\/inventory-items-search-client\.ts'\)/u);
+          expect(registration).toMatch(/import\('\.\/src\/api\/stock-levels-report-client\.ts'\)/u);
+          expect(federation).toMatch(/\.\/InventoryAlerts/u);
+          expect(federation).toMatch(/\.\/InventorySummary/u);
+          expect(nextManifest).not.toMatch(/import\('/u);
+          const searchClient = yield* readFixtureFile(
+            fixture.root,
+            'verticals/inventory-stock/src/api/inventory-items-search-client.ts',
+          );
+          const reportClient = yield* readFixtureFile(fixture.root, inventoryReportClientFile);
+          expect(searchClient).toMatch(/export interface InventoryItemsClientOptions/u);
+          expect(searchClient).not.toMatch(/export interface InventoryItemsSearchClientOptions/u);
+          expect(reportClient).toMatch(/export interface StockLevelsClientOptions/u);
+          expect(reportClient).not.toMatch(/export interface StockLevelsReportClientOptions/u);
+          const moduleApiClient = yield* readFixtureFile(fixture.root, inventoryModuleApiClientFile);
+          const moduleApiContract = yield* readFixtureFile(fixture.root, inventoryModuleApiContractFile);
+          const secondModuleApiContract = yield* readFixtureFile(
+            fixture.root,
+            'verticals/inventory-stock/shared/apis/resource-history.ts',
+          );
+          const secondModuleApiClient = yield* readFixtureFile(
+            fixture.root,
+            'verticals/inventory-stock/src/api/resource-history-client.ts',
+          );
+          const searchProvider = yield* readFixtureFile(fixture.root, inventorySearchProviderFile);
+          const reportProvider = yield* readFixtureFile(fixture.root, inventoryReportProviderFile);
+          const moduleApiRead = yield* readFixtureFile(fixture.root, inventoryModuleApiReadFile);
+          const searchServer = yield* readFixtureFile(fixture.root, inventorySearchServerFile);
+          const reportServer = yield* readFixtureFile(fixture.root, inventoryReportServerFile);
+          const moduleApiServer = yield* readFixtureFile(fixture.root, inventoryModuleApiServerFile);
+          const operationBoundary = yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile);
+          const composedApi = yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/shared/api.ts');
+          const composedHandlers = yield* readFixtureFile(fixture.root, inventoryHandlerRootFile);
+          expect(searchClient).toMatch(/api: InventoryItemsSearchApi,/u);
+          expect(reportClient).toMatch(/api: StockLevelsReportApi,/u);
+          expect(moduleApiContract).toMatch(
+            /\],\s+payload: ResourceDetailRequestSchema,\s+success: ResourceDetailResponseSchema,/u,
+          );
+          expect(moduleApiContract).not.toMatch(/(?:headers|params|query): \{\}/u);
+          expect(moduleApiContract).toContain(
+            'export type ResourceDetailRequest = typeof ResourceDetailRequestSchema.Type;',
+          );
+          expect(moduleApiContract).toContain('export const ResourceDetailResponseSchema = Schema.Struct(');
+          expect(moduleApiContract).not.toMatch(/export type ResourceDetailResponse\b/u);
+          expect(moduleApiClient).toContain('client.resourceDetail.execute({ payload })');
+          expect(moduleApiContract).toMatch(/HttpApiGroup\.make\('resourceDetail'\)/u);
+          // Every public read carries the typed reference a consumer passes to the Core SDK's `call`.
+          expect(moduleApiContract).toContain("import { moduleOperation } from '@app/core-runtime/sdk';");
+          expect(moduleApiContract).toMatch(
+            /export const resourceDetailOperation = moduleOperation\(\{\s+kind: 'read',\s+path: '\/reads\/resource-detail',\s+provider: \{ entrypointKey: 'inventory\.stock\.api\.resource-detail', moduleId: 'inventory\.stock', schemaVersion: '1' \},\s+request: ResourceDetailRequestSchema,\s+response: ResourceDetailResponseSchema,\s+\}\);/u,
+          );
+          expect(secondModuleApiContract).toMatch(/HttpApiGroup\.make\('resourceHistory'\)/u);
+          expect(secondModuleApiClient).toMatch(/client\.resourceHistory\.execute\(/u);
+          assertGovernedReadClients([moduleApiClient, searchClient, reportClient]);
+          expect(searchClient).not.toMatch(/\.provider\.ts|import\(/u);
+          expect(reportClient).not.toMatch(/\.provider\.ts|import\(/u);
+          assertGovernedReadProviders([searchProvider, reportProvider]);
+          expect(searchProvider).toMatch(/result\.map\(\(\{ ref \}\) => ref\)/u);
+          for (const [source, entrypoint, read] of [
+            [moduleApiRead, 'resourceDetail', 'resourceDetail'],
+            [searchProvider, 'inventoryItems', 'inventoryItems'],
+            [reportProvider, 'stockLevels', 'stockLevels'],
+          ]) {
+            expect(source).toMatch(
+              new RegExp(`const ${entrypoint}Entrypoint = defineTenantModuleEntrypoint\\(\\{`, 'u'),
+            );
+            expect(source).not.toMatch(new RegExp(`export const ${entrypoint}Entrypoint`, 'u'));
+            expect(source).toMatch(new RegExp(`export const ${read}Read = defineRead\\(`, 'u'));
+          }
+          expect(moduleApiRead).toMatch(/defineRead\(/u);
+          expect(moduleApiRead).toMatch(/legalEntityScope: 'required'/u);
+          assertGovernedReadServers([moduleApiServer, searchServer, reportServer]);
+          expect(operationBoundary).toMatch(/export const authenticateOperationPrincipal/u);
+          assertComposedGovernedReads(composedApi, composedHandlers);
+          const searchContract = yield* readFixtureFile(fixture.root, inventorySearchContractFile);
+          const reportContract = yield* readFixtureFile(
+            fixture.root,
+            'verticals/inventory-stock/shared/apis/stock-levels-report.ts',
+          );
+          assertGovernedProblemDetailsContracts([moduleApiContract, searchContract, reportContract]);
+          expect(searchContract).toMatch(
+            /HttpApiEndpoint\.post\('execute', '\/inventory\.stock\/search\/inventory-items'/u,
+          );
+          expect(searchContract).not.toMatch(/tenantId|legalEntityId|principalId/u);
+          expect(searchContract).toMatch(/PolicyConflictProblem/u);
+          expect(searchContract).toMatch(
+            /makeProblemDetailsSchema\(\s*'InventoryItemsProviderPolicyConflictProblem',\s*409,?\s*\)/u,
+          );
+          expect(searchContract).toMatch(/HttpApiGroup\.make\('inventoryItemsSearch'\)/u);
+
+          yield* linkFixtureDependencies(fixture.root, appRoot, {
+            '@app/core-runtime': coreRuntimePackagePath,
+            '@app/shared-contracts': sharedContractsPackagePath,
+            '@effect/platform-node': 'packages/core-runtime/node_modules/@effect/platform-node',
+            '@modern-js/bff-effect': bffEffectNodeModulePath,
+            '@modern-js/plugin-bff': pluginBffNodeModulePath,
+            effect: effectNodeModulePath,
+          });
+          yield* write(
+            fixture.root,
+            inventoryActionPrincipalFile,
+            `import { Effect, Layer, Redacted } from 'effect';
 
 const principal = {
   authContextRef: 'job:generated-fixture:run:governed-read',
@@ -1909,11 +2125,11 @@ export const authenticateOperationPrincipal = (authorization, problems) =>
     ? Effect.succeed(principal)
     : Effect.fail(problems.authentication());
 `,
-        );
-        yield* write(
-          fixture.root,
-          'execute-generated-governed-reads.mts',
-          `import { ReadRuntime } from '@app/core-runtime';
+          );
+          yield* write(
+            fixture.root,
+            'execute-generated-governed-reads.mts',
+            `import { ReadRuntime } from '@app/core-runtime';
 import {
   defineEffectBff,
   Effect,
@@ -2012,297 +2228,297 @@ console.log(
   );
 }).pipe(Effect.scoped, NodeRuntime.runMain);
 `,
-        );
-        const governedHttpBundle = spawnSync(
-          esbuildPath,
-          [
-            'execute-generated-governed-reads.mts',
-            '--bundle',
-            '--format=esm',
-            '--platform=node',
-            '--packages=external',
-            '--outfile=execute-generated-governed-reads.mjs',
-          ],
-          { cwd: fixture.root, encoding: 'utf-8' },
-        );
-        expect(governedHttpBundle.status, governedHttpBundle.stderr).toBe(0);
-        const execution = spawnSync(process.execPath, ['execute-generated-governed-reads.mjs'], {
-          cwd: fixture.root,
-          encoding: 'utf-8',
-          env: {
-            DATABASE_ADMIN_URL: 'postgresql://ontos_admin:admin@localhost:5433/ontos',
-            DATABASE_URL: 'postgresql://ontos_runtime:runtime@localhost:5433/ontos',
-          },
-        });
-        expect(execution.status, execution.stderr).toBe(0);
-        const expectedGeneratedPrincipal = {
-          authContextRef: 'job:generated-fixture:run:governed-read',
-          authMethod: 'system',
-          principalId: '00000000-0000-4000-8000-000000000001',
-          tenantId: '00000000-0000-4000-8000-000000000002',
-        };
-        const expectedGeneratedTransport = {
-          correlationId: 'generated-correlation',
-        };
-        const lastGeneratedLine = execution.stdout.trim().split('\n').at(-1);
-        if (lastGeneratedLine === undefined) {
-          expect.unreachable('expected generated runtime output');
-        }
-        expect(JSON.parse(lastGeneratedLine)).toEqual({
-          calls: [
-            {
-              input: {},
-              principal: expectedGeneratedPrincipal,
-              readKey: 'inventory.stock.api.resource-detail',
-              transport: expectedGeneratedTransport,
-            },
-            {
-              input: { query: 'chair' },
-              principal: expectedGeneratedPrincipal,
-              readKey: 'inventory.stock.search.inventory-items',
-              transport: expectedGeneratedTransport,
-            },
-            {
-              input: { query: 'supplier' },
-              principal: expectedGeneratedPrincipal,
-              readKey: 'inventory.stock.search.inventory-suppliers',
-              transport: expectedGeneratedTransport,
-            },
-            {
-              input: { parameters: {} },
-              principal: expectedGeneratedPrincipal,
-              readKey: 'inventory.stock.report.stock-levels',
-              transport: expectedGeneratedTransport,
-            },
-          ],
-          callsAfterSuccess: 4,
-          generatedRootStatus: 400,
-          missingCorrelationStatuses: [400, 400, 400, 400],
-          successes: [
-            { body: { ok: true }, status: 200 },
-            { body: [], status: 200 },
-            { body: [], status: 200 },
-            { body: { rows: [] }, status: 200 },
-          ],
-        });
-
-        // Restore the generated contract after the execution-only authentication stub. Reruns
-        // must validate the real owned boundary, not silently accept handwritten fixture code.
-        yield* write(fixture.root, inventoryActionPrincipalFile, operationBoundary);
-        const packageJson = yield* decodeFixturePackage(yield* readFixtureFile(fixture.root, inventoryPackageFile));
-        expect(packageJson.dependencies['@app/shared-contracts']).toBe(workspaceVersion);
-
-        // Owner contracts, reads, and clients remain adaptable; thin HTTP adapters stay generator-owned.
-        const adaptedGeneratedArtifacts = [
-          [
-            inventoryModuleApiContractFile,
-            'export const ResourceDetailOwnerExtensionSchema = Schema.Struct({ note: Schema.String });',
-          ],
-          [inventoryModuleApiReadFile, 'export const resourceDetailOwnerProjection = (value: string) => value;'],
-          [inventoryModuleApiClientFile, '// Owner-maintained client documentation.'],
-          [inventorySearchProviderFile, 'export const inventoryItemsOwnerRanking = (score: number) => score;'],
-          [
-            inventorySearchContractFile,
-            'export const InventoryItemsOwnerFilterSchema = Schema.Struct({ tag: Schema.String });',
-          ],
-          [inventorySearchClientFile, '// Owner-maintained search client documentation.'],
-          [inventoryReportProviderFile, 'export const stockLevelsOwnerProjection = (column: string) => column;'],
-          [
-            inventoryReportContractFile,
-            'export const StockLevelsOwnerColumnSchema = Schema.Struct({ column: Schema.String });',
-          ],
-          [inventoryReportClientFile, '// Owner-maintained report client documentation.'],
-        ] as const;
-        yield* Effect.all(
-          adaptedGeneratedArtifacts.map(
-            Effect.fn(function* mergedScenario27([relativePath, ownerAddition]) {
-              const generated = yield* readFixtureFile(fixture.root, relativePath);
-              yield* write(fixture.root, relativePath, `${generated}\n${ownerAddition}\n`);
-            }),
-          ),
-          { concurrency: 'unbounded' },
-        );
-
-        const adaptedManifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
-        expect(adaptedManifest).toMatch(/dimensions: \[\]/u);
-        expect(adaptedManifest).toMatch(/label: 'Stock Levels'/u);
-        yield* write(
-          fixture.root,
-          inventoryManifestFile,
-          adaptedManifest
-            .replace('dimensions: []', "dimensions: ['warehouse']")
-            .replace("label: 'Stock Levels'", "label: 'Warehouse stock'"),
-        );
-
-        for (const [relativePath] of adaptedGeneratedArtifacts) {
-          const filePath = path.join(fixture.root, relativePath);
-          const formatted = spawnSync(oxfmtPath, [`--stdin-filepath=${relativePath}`], {
-            cwd: appRoot,
+          );
+          const governedHttpBundle = spawnSync(
+            esbuildPath,
+            [
+              'execute-generated-governed-reads.mts',
+              '--bundle',
+              '--format=esm',
+              '--platform=node',
+              '--packages=external',
+              '--outfile=execute-generated-governed-reads.mjs',
+            ],
+            { cwd: fixture.root, encoding: 'utf-8' },
+          );
+          expect(governedHttpBundle.status, governedHttpBundle.stderr).toBe(0);
+          const execution = spawnSync(process.execPath, ['execute-generated-governed-reads.mjs'], {
+            cwd: fixture.root,
             encoding: 'utf-8',
-            input: yield* Effect.promise(() => readFile(filePath, 'utf-8')),
+            env: {
+              DATABASE_ADMIN_URL: 'postgresql://ontos_admin:admin@localhost:5433/ontos',
+              DATABASE_URL: 'postgresql://ontos_runtime:runtime@localhost:5433/ontos',
+            },
           });
-          expect(formatted.status, formatted.stderr).toBe(0);
-          yield* Effect.promise(() => writeFile(filePath, formatted.stdout, 'utf-8'));
-        }
+          expect(execution.status, execution.stderr).toBe(0);
+          const expectedGeneratedPrincipal = {
+            authContextRef: 'job:generated-fixture:run:governed-read',
+            authMethod: 'system',
+            principalId: '00000000-0000-4000-8000-000000000001',
+            tenantId: '00000000-0000-4000-8000-000000000002',
+          };
+          const expectedGeneratedTransport = {
+            correlationId: 'generated-correlation',
+          };
+          const lastGeneratedLine = execution.stdout.trim().split('\n').at(-1);
+          if (lastGeneratedLine === undefined) {
+            expect.unreachable('expected generated runtime output');
+          }
+          expect(JSON.parse(lastGeneratedLine)).toEqual({
+            calls: [
+              {
+                input: {},
+                principal: expectedGeneratedPrincipal,
+                readKey: 'inventory.stock.api.resource-detail',
+                transport: expectedGeneratedTransport,
+              },
+              {
+                input: { query: 'chair' },
+                principal: expectedGeneratedPrincipal,
+                readKey: 'inventory.stock.search.inventory-items',
+                transport: expectedGeneratedTransport,
+              },
+              {
+                input: { query: 'supplier' },
+                principal: expectedGeneratedPrincipal,
+                readKey: 'inventory.stock.search.inventory-suppliers',
+                transport: expectedGeneratedTransport,
+              },
+              {
+                input: { parameters: {} },
+                principal: expectedGeneratedPrincipal,
+                readKey: 'inventory.stock.report.stock-levels',
+                transport: expectedGeneratedTransport,
+              },
+            ],
+            callsAfterSuccess: 4,
+            generatedRootStatus: 400,
+            missingCorrelationStatuses: [400, 400, 400, 400],
+            successes: [
+              { body: { ok: true }, status: 200 },
+              { body: [], status: 200 },
+              { body: [], status: 200 },
+              { body: { rows: [] }, status: 200 },
+            ],
+          });
 
-        const beforeRepeat = yield* snapshotTree(fixture.root);
-        yield* run(fixture, scaffoldCommand.moduleApi, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.resourceDetail,
-        ]);
-        yield* run(fixture, scaffoldCommand.searchProvider, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.inventoryItems,
-          scaffoldFlag.resource,
-          'item',
-        ]);
-        yield* run(fixture, 'report', [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.stockLevels,
-          scaffoldFlag.resource,
-          'item',
-        ]);
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeRepeat);
-        yield* expectFailure(
-          run(fixture, scaffoldCommand.publicComponent, [
+          // Restore the generated contract after the execution-only authentication stub. Reruns
+          // must validate the real owned boundary, not silently accept handwritten fixture code.
+          yield* write(fixture.root, inventoryActionPrincipalFile, operationBoundary);
+          const packageJson = yield* decodeFixturePackage(yield* readFixtureFile(fixture.root, inventoryPackageFile));
+          expect(packageJson.dependencies['@app/shared-contracts']).toBe(workspaceVersion);
+
+          // Owner contracts, reads, and clients remain adaptable; thin HTTP adapters stay generator-owned.
+          const adaptedGeneratedArtifacts = [
+            [
+              inventoryModuleApiContractFile,
+              'export const ResourceDetailOwnerExtensionSchema = Schema.Struct({ note: Schema.String });',
+            ],
+            [inventoryModuleApiReadFile, 'export const resourceDetailOwnerProjection = (value: string) => value;'],
+            [inventoryModuleApiClientFile, '// Owner-maintained client documentation.'],
+            [inventorySearchProviderFile, 'export const inventoryItemsOwnerRanking = (score: number) => score;'],
+            [
+              inventorySearchContractFile,
+              'export const InventoryItemsOwnerFilterSchema = Schema.Struct({ tag: Schema.String });',
+            ],
+            [inventorySearchClientFile, '// Owner-maintained search client documentation.'],
+            [inventoryReportProviderFile, 'export const stockLevelsOwnerProjection = (column: string) => column;'],
+            [
+              inventoryReportContractFile,
+              'export const StockLevelsOwnerColumnSchema = Schema.Struct({ column: Schema.String });',
+            ],
+            [inventoryReportClientFile, '// Owner-maintained report client documentation.'],
+          ] as const;
+          yield* Effect.all(
+            adaptedGeneratedArtifacts.map(
+              Effect.fn(function* mergedScenario27([relativePath, ownerAddition]) {
+                const generated = yield* readFixtureFile(fixture.root, relativePath);
+                yield* write(fixture.root, relativePath, `${generated}\n${ownerAddition}\n`);
+              }),
+            ),
+            { concurrency: 'unbounded' },
+          );
+
+          const adaptedManifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
+          expect(adaptedManifest).toMatch(/dimensions: \[\]/u);
+          expect(adaptedManifest).toMatch(/label: 'Stock Levels'/u);
+          yield* write(
+            fixture.root,
+            inventoryManifestFile,
+            adaptedManifest
+              .replace('dimensions: []', "dimensions: ['warehouse']")
+              .replace("label: 'Stock Levels'", "label: 'Warehouse stock'"),
+          );
+
+          for (const [relativePath] of adaptedGeneratedArtifacts) {
+            const filePath = path.join(fixture.root, relativePath);
+            const formatted = spawnSync(oxfmtPath, [`--stdin-filepath=${relativePath}`], {
+              cwd: appRoot,
+              encoding: 'utf-8',
+              input: yield* Effect.promise(() => readFile(filePath, 'utf-8')),
+            });
+            expect(formatted.status, formatted.stderr).toBe(0);
+            yield* Effect.promise(() => writeFile(filePath, formatted.stdout, 'utf-8'));
+          }
+
+          const beforeRepeat = yield* snapshotTree(fixture.root);
+          yield* run(fixture, scaffoldCommand.moduleApi, [
             scaffoldFlag.vertical,
             inventorySlug,
             '--name',
-            'inventory-summary',
-          ]),
-          (error) => expect(String(error)).toMatch(/refusing to overwrite/u),
-        );
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeRepeat);
-        for (const generated of [
-          {
-            command: scaffoldCommand.moduleApi,
-            name: fixtureName.resourceDetail,
-            resource: false,
-            server: 'resource-detail-read-server.ts',
-          },
-          {
-            command: scaffoldCommand.searchProvider,
-            name: fixtureName.inventoryItems,
-            resource: true,
-            server: 'inventory-items-search-server.ts',
-          },
-          {
-            command: 'report',
-            name: fixtureName.stockLevels,
-            resource: true,
-            server: 'stock-levels-report-server.ts',
-          },
-        ] as const) {
-          // Byte-identical owned output is a deterministic no-op for every governed read kind.
-          yield* run(fixture, generated.command, [
+            fixtureName.resourceDetail,
+          ]);
+          yield* run(fixture, scaffoldCommand.searchProvider, [
             scaffoldFlag.vertical,
             inventorySlug,
             '--name',
-            generated.name,
-            ...(generated.resource ? [scaffoldFlag.resource, 'item'] : []),
+            fixtureName.inventoryItems,
+            scaffoldFlag.resource,
+            'item',
+          ]);
+          yield* run(fixture, 'report', [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.stockLevels,
+            scaffoldFlag.resource,
+            'item',
           ]);
           expect(yield* snapshotTree(fixture.root)).toEqual(beforeRepeat);
-          const serverPath = path.join(fixture.root, 'verticals/inventory-stock/api', generated.server);
-          const ownedServer = yield* Effect.promise(() => readFile(serverPath, 'utf-8'));
-          yield* Effect.promise(() => writeFile(serverPath, `${ownedServer}// owner customization\n`, 'utf-8'));
           yield* expectFailure(
-            run(fixture, generated.command, [
+            run(fixture, scaffoldCommand.publicComponent, [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--name',
+              'inventory-summary',
+            ]),
+            (error) => expect(String(error)).toMatch(/refusing to overwrite/u),
+          );
+          expect(yield* snapshotTree(fixture.root)).toEqual(beforeRepeat);
+          for (const generated of [
+            {
+              command: scaffoldCommand.moduleApi,
+              name: fixtureName.resourceDetail,
+              resource: false,
+              server: 'resource-detail-read-server.ts',
+            },
+            {
+              command: scaffoldCommand.searchProvider,
+              name: fixtureName.inventoryItems,
+              resource: true,
+              server: 'inventory-items-search-server.ts',
+            },
+            {
+              command: 'report',
+              name: fixtureName.stockLevels,
+              resource: true,
+              server: 'stock-levels-report-server.ts',
+            },
+          ] as const) {
+            // Byte-identical owned output is a deterministic no-op for every governed read kind.
+            yield* run(fixture, generated.command, [
               scaffoldFlag.vertical,
               inventorySlug,
               '--name',
               generated.name,
               ...(generated.resource ? [scaffoldFlag.resource, 'item'] : []),
-            ]),
-            (error) => expect(String(error)).toMatch(/refusing to overwrite/u),
-          );
-          yield* Effect.promise(() => writeFile(serverPath, ownedServer, 'utf-8'));
-        }
-        const sharedApiPath = path.join(fixture.root, inventorySharedApiFile);
-        const validSharedApi = yield* Effect.promise(() => readFile(sharedApiPath, 'utf-8'));
-        yield* Effect.promise(() =>
-          writeFile(
-            sharedApiPath,
-            validSharedApi.replace(
-              '// </generated-governed-http-api-additions>',
-              'ownerCustomLayer()\n  // </generated-governed-http-api-additions>',
+            ]);
+            expect(yield* snapshotTree(fixture.root)).toEqual(beforeRepeat);
+            const serverPath = path.join(fixture.root, 'verticals/inventory-stock/api', generated.server);
+            const ownedServer = yield* Effect.promise(() => readFile(serverPath, 'utf-8'));
+            yield* Effect.promise(() => writeFile(serverPath, `${ownedServer}// owner customization\n`, 'utf-8'));
+            yield* expectFailure(
+              run(fixture, generated.command, [
+                scaffoldFlag.vertical,
+                inventorySlug,
+                '--name',
+                generated.name,
+                ...(generated.resource ? [scaffoldFlag.resource, 'item'] : []),
+              ]),
+              (error) => expect(String(error)).toMatch(/refusing to overwrite/u),
+            );
+            yield* Effect.promise(() => writeFile(serverPath, ownedServer, 'utf-8'));
+          }
+          const sharedApiPath = path.join(fixture.root, inventorySharedApiFile);
+          const validSharedApi = yield* Effect.promise(() => readFile(sharedApiPath, 'utf-8'));
+          yield* Effect.promise(() =>
+            writeFile(
+              sharedApiPath,
+              validSharedApi.replace(
+                '// </generated-governed-http-api-additions>',
+                'ownerCustomLayer()\n  // </generated-governed-http-api-additions>',
+              ),
+              'utf-8',
             ),
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.moduleApi,
-          [scaffoldFlag.vertical, inventorySlug, '--name', fixtureName.resourceDetail],
-          /composition slots are not bound|unsupported developer content/u,
-        );
-        yield* Effect.promise(() => writeFile(sharedApiPath, validSharedApi, 'utf-8'));
-
-        yield* assertRelocatedSlotRefused(fixture, sharedApiPath, validSharedApi, [
-          GOVERNED_HTTP_API_ADDITION_SLOT_START,
-          GOVERNED_HTTP_API_ADDITION_SLOT_END,
-        ]);
-
-        const registrationPath = path.join(fixture.root, 'verticals/inventory-stock/vertical.registration.ts');
-        const validRegistration = yield* Effect.promise(() => readFile(registrationPath, 'utf-8'));
-        const resourceDetailRegistration =
-          "      'resource-detail': () => import('./src/api/resource-detail-client.ts'),\n";
-        const wrongCategoryRegistration = validRegistration.replace(
-          '// </generated-module-registration-search>',
-          `${resourceDetailRegistration}      // </generated-module-registration-search>`,
-        );
-        for (const invalidRegistration of [
-          wrongCategoryRegistration,
-          wrongCategoryRegistration.replace(resourceDetailRegistration, ''),
-        ]) {
-          yield* Effect.promise(() => writeFile(registrationPath, invalidRegistration, 'utf-8'));
+          );
           yield* assertScaffoldRefused(
             fixture,
             scaffoldCommand.moduleApi,
             [scaffoldFlag.vertical, inventorySlug, '--name', fixtureName.resourceDetail],
-            /wrong contribution category/u,
+            /composition slots are not bound|unsupported developer content/u,
           );
-        }
-        yield* Effect.promise(() => writeFile(registrationPath, validRegistration, 'utf-8'));
+          yield* Effect.promise(() => writeFile(sharedApiPath, validSharedApi, 'utf-8'));
 
-        const handlerRootPath = path.join(fixture.root, inventoryHandlerRootFile);
-        const validHandlerRoot = yield* Effect.promise(() => readFile(handlerRootPath, 'utf-8'));
-        yield* Effect.promise(() =>
-          writeFile(
-            handlerRootPath,
-            validHandlerRoot.replace(
-              /resourceDetailReadApiLive\.pipe\(\s*GovernedReadLayer\.provide\(governedReadRuntimeLive\),?\s*\),/u,
-              'resourceDetailReadApiLive.pipe(\n    GovernedReadLayer.provide(governedReadRuntimeLive),\n    GovernedReadLayer.provide(ownerCustomizedRuntime),\n  ),',
+          yield* assertRelocatedSlotRefused(fixture, sharedApiPath, validSharedApi, [
+            GOVERNED_HTTP_API_ADDITION_SLOT_START,
+            GOVERNED_HTTP_API_ADDITION_SLOT_END,
+          ]);
+
+          const registrationPath = path.join(fixture.root, 'verticals/inventory-stock/vertical.registration.ts');
+          const validRegistration = yield* Effect.promise(() => readFile(registrationPath, 'utf-8'));
+          const resourceDetailRegistration =
+            "      'resource-detail': () => import('./src/api/resource-detail-client.ts'),\n";
+          const wrongCategoryRegistration = validRegistration.replace(
+            '// </generated-module-registration-search>',
+            `${resourceDetailRegistration}      // </generated-module-registration-search>`,
+          );
+          for (const invalidRegistration of [
+            wrongCategoryRegistration,
+            wrongCategoryRegistration.replace(resourceDetailRegistration, ''),
+          ]) {
+            yield* Effect.promise(() => writeFile(registrationPath, invalidRegistration, 'utf-8'));
+            yield* assertScaffoldRefused(
+              fixture,
+              scaffoldCommand.moduleApi,
+              [scaffoldFlag.vertical, inventorySlug, '--name', fixtureName.resourceDetail],
+              /wrong contribution category/u,
+            );
+          }
+          yield* Effect.promise(() => writeFile(registrationPath, validRegistration, 'utf-8'));
+
+          const handlerRootPath = path.join(fixture.root, inventoryHandlerRootFile);
+          const validHandlerRoot = yield* Effect.promise(() => readFile(handlerRootPath, 'utf-8'));
+          yield* Effect.promise(() =>
+            writeFile(
+              handlerRootPath,
+              validHandlerRoot.replace(
+                /resourceDetailReadApiLive\.pipe\(\s*GovernedReadLayer\.provide\(governedReadRuntimeLive\),?\s*\),/u,
+                'resourceDetailReadApiLive.pipe(\n    GovernedReadLayer.provide(governedReadRuntimeLive),\n    GovernedReadLayer.provide(ownerCustomizedRuntime),\n  ),',
+              ),
+              'utf-8',
             ),
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.moduleApi,
-          [scaffoldFlag.vertical, inventorySlug, '--name', fixtureName.resourceDetail],
-          /contains drift/u,
-        );
-        yield* Effect.promise(() => writeFile(handlerRootPath, validHandlerRoot, 'utf-8'));
-        yield* assertRelocatedSlotRefused(fixture, handlerRootPath, validHandlerRoot, [
-          GOVERNED_HTTP_HANDLER_LAYER_SLOT_START,
-          GOVERNED_HTTP_HANDLER_LAYER_SLOT_END,
-        ]);
-        yield* expectFailure(
-          run(fixture, scaffoldCommand.moduleApi, [scaffoldFlag.vertical, inventorySlug, '--name', '../unsafe']),
-          (error) => expect(String(error)).toMatch(/lower-kebab-case/u),
-        );
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeRepeat);
-        const billingFederationPath = path.join(fixture.root, 'verticals/billing/module-federation.config.ts');
-        yield* Effect.promise(() =>
-          writeFile(
-            billingFederationPath,
-            `const ignored = /exposes: \\{\\}/u;
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.moduleApi,
+            [scaffoldFlag.vertical, inventorySlug, '--name', fixtureName.resourceDetail],
+            /contains drift/u,
+          );
+          yield* Effect.promise(() => writeFile(handlerRootPath, validHandlerRoot, 'utf-8'));
+          yield* assertRelocatedSlotRefused(fixture, handlerRootPath, validHandlerRoot, [
+            GOVERNED_HTTP_HANDLER_LAYER_SLOT_START,
+            GOVERNED_HTTP_HANDLER_LAYER_SLOT_END,
+          ]);
+          yield* expectFailure(
+            run(fixture, scaffoldCommand.moduleApi, [scaffoldFlag.vertical, inventorySlug, '--name', '../unsafe']),
+            (error) => expect(String(error)).toMatch(/lower-kebab-case/u),
+          );
+          expect(yield* snapshotTree(fixture.root)).toEqual(beforeRepeat);
+          const billingFederationPath = path.join(fixture.root, 'verticals/billing/module-federation.config.ts');
+          yield* Effect.promise(() =>
+            writeFile(
+              billingFederationPath,
+              `const ignored = /exposes: \\{\\}/u;
 // exposes: {}
 export default {
   exposes: {},
@@ -2312,309 +2528,92 @@ export default {
 };
 void ignored;
 `,
-            'utf-8',
-          ),
-        );
-        yield* run(fixture, scaffoldCommand.publicComponent, [
-          scaffoldFlag.vertical,
-          'billing',
-          '--name',
-          'billing-summary',
-        ]);
-        const commentSafeFederation = yield* Effect.promise(() => readFile(billingFederationPath, 'utf-8'));
-        expect(commentSafeFederation).toMatch(/\/exposes: \\\{\\\}\/u/u);
-        expect(commentSafeFederation).toMatch(/\.\/BillingSummary/u);
-        yield* Effect.promise(() => writeFile(billingFederationPath, 'export default {};\n', 'utf-8'));
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.publicComponent,
-          [scaffoldFlag.vertical, 'billing', '--name', 'billing-details'],
-          /exposes object is missing/u,
-        );
-      }),
-    );
-  }),
-);
-
-it.live(
-  'governed contribution reruns cannot be spoofed by comments or corrupt owner slots',
-  Effect.fn(function* mergedScenario34() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario33(fixture) {
-        const scaffoldArguments = [scaffoldFlag.vertical, inventorySlug, '--name', fixtureName.resourceDetail] as const;
-        yield* run(fixture, scaffoldCommand.moduleApi, scaffoldArguments);
-        const apiContract = yield* readFixtureFile(fixture.root, inventoryModuleApiContractFile);
-        const assertInvalidApiContractRerunRejected = (invalidApiContract: string): Effect.Effect<void, unknown> =>
-          Effect.gen(function* mergedScenario32() {
-            yield* write(fixture.root, inventoryModuleApiContractFile, invalidApiContract);
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.moduleApi,
-              scaffoldArguments,
-              /refusing to overwrite existing business file/u,
-            );
-          });
-        // The endpoint path itself: the operation reference above the API names the same path.
-        yield* assertInvalidApiContractRerunRejected(
-          apiContract.replace("'execute', '/reads/resource-detail'", "'execute', '/reads/wrong'"),
-        );
-        yield* assertInvalidApiContractRerunRejected(
-          apiContract.replace(
-            "HttpApiEndpoint.post('execute', '/reads/resource-detail', {",
-            "HttpApiEndpoint.post('wrong', '/reads/resource-detail', {",
-          ),
-        );
-        yield* assertInvalidApiContractRerunRejected(
-          apiContract.replace(
-            /\.add\(\n {2}HttpApiGroup\.make\('resourceDetail'\)\.add\([\s\S]*?\n {2}\),\n\);\n$/u,
-            ".add(HttpApiGroup.make('resourceDetail'));\n",
-          ),
-        );
-        yield* write(fixture.root, inventoryModuleApiContractFile, apiContract);
-        const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
-        const ownerImport = "import { ResourceDetailApi } from './shared/apis/resource-detail.ts';";
-        yield* write(
-          fixture.root,
-          inventoryManifestFile,
-          `${manifest.replace(ownerImport, '')}\n/* ${ownerImport} */\n`,
-        );
-        yield* run(fixture, scaffoldCommand.moduleApi, scaffoldArguments);
-        const repairedManifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
-        expect(repairedManifest.split(/\r?\n/u).filter((line) => line === ownerImport)).toHaveLength(1);
-
-        const registration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
-        const entry = "'resource-detail': () => import('./src/api/resource-detail-client.ts'),";
-        const corrupted = registration.replace(entry, `${entry}\n${entry}`);
-        yield* write(fixture.root, inventoryRegistrationFile, corrupted);
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.moduleApi,
-          scaffoldArguments,
-          /generated export already exists|generated owner slot/u,
-        );
-
-        yield* write(fixture.root, inventoryRegistrationFile, registration);
-        yield* write(
-          fixture.root,
-          inventoryRegistrationFile,
-          registration.replace(entry, "'resource-detail': () => import('./src/api/evil-client.ts'),"),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.moduleApi,
-          scaffoldArguments,
-          /generated owner slot contains mismatched identity/u,
-        );
-
-        const wrongSlotRegistration = registration
-          .replace(`${entry}\n`, '')
-          .replace(
-            '      // </generated-module-registration-search>',
-            `      ${entry}\n      // </generated-module-registration-search>`,
+              'utf-8',
+            ),
           );
-        yield* write(fixture.root, inventoryRegistrationFile, wrongSlotRegistration);
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.moduleApi,
-          scaffoldArguments,
-          /generated owner slot contains mismatched identity/u,
-        );
+          yield* run(fixture, scaffoldCommand.publicComponent, [
+            scaffoldFlag.vertical,
+            'billing',
+            '--name',
+            'billing-summary',
+          ]);
+          const commentSafeFederation = yield* Effect.promise(() => readFile(billingFederationPath, 'utf-8'));
+          expect(commentSafeFederation).toMatch(/\/exposes: \\\{\\\}\/u/u);
+          expect(commentSafeFederation).toMatch(/\.\/BillingSummary/u);
+          yield* Effect.promise(() => writeFile(billingFederationPath, 'export default {};\n', 'utf-8'));
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.publicComponent,
+            [scaffoldFlag.vertical, 'billing', '--name', 'billing-details'],
+            /exposes object is missing/u,
+          );
+        }),
+      );
+    }),
+  );
 
-        yield* write(
-          fixture.root,
-          inventoryRegistrationFile,
-          registration.replace(
-            entry,
-            "'unrelated': () => import('./src/api/unrelated-client.ts') /* 'resource-detail': spoof */,",
-          ),
-        );
-        yield* run(fixture, scaffoldCommand.moduleApi, scaffoldArguments);
-        const commentSafeRegistration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
-        expect(commentSafeRegistration.split(entry).length - 1).toBe(1);
+  suite.effect('governed contribution reruns cannot be spoofed by comments or corrupt owner slots', rejectSpoofedSlots);
 
-        yield* write(
-          fixture.root,
-          inventoryManifestFile,
-          repairedManifest.replace(ownerImport, "import { ResourceDetailApi } from './shared/apis/evil.ts';"),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.moduleApi,
-          scaffoldArguments,
-          /generated owner import binding conflicts/u,
-        );
-      }),
-    );
-  }),
-);
+  suite.effect(
+    'adapted governed artifacts require executable owner identity instead of comments or strings',
+    requireExecutableIdentity,
+  );
 
-it.live(
-  'adapted governed artifacts require executable owner identity instead of comments or strings',
-  Effect.fn(function* mergedScenario41() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario40(fixture) {
-        const assertSpoofsRejected = (
-          spoofs: readonly (readonly [string, string])[],
-          command: Parameters<typeof run>[1],
-          commandArguments: readonly string[],
-        ): Effect.Effect<void, unknown> =>
-          Effect.gen(function* mergedScenario38() {
-            const [spoof, ...remaining] = spoofs;
-            if (spoof === undefined) {
-              return;
-            }
-            const [file, identity] = spoof;
-            const current = yield* readFixtureFile(fixture.root, file);
-            const removedIdentity = 'const removedIdentity = undefined;';
-            yield* write(
-              fixture.root,
-              file,
-              `${current.replace(identity, removedIdentity)}\n/* ${identity} */\nconst identitySpoof = ${JSON.stringify(identity)};\n`,
-            );
-            yield* assertScaffoldRefused(
-              fixture,
-              command,
-              commandArguments,
-              /refusing to overwrite existing business file/u,
-            );
-            yield* write(fixture.root, file, current);
-            yield* assertSpoofsRejected(remaining, command, commandArguments);
-          });
-        yield* addInventoryItemResourceType(fixture);
-        const moduleArguments = [scaffoldFlag.vertical, inventorySlug, '--name', fixtureName.resourceDetail] as const;
-        yield* run(fixture, scaffoldCommand.moduleApi, moduleArguments);
-        const moduleSpoofs = [
-          [inventoryModuleApiContractFile, "export const ResourceDetailApi = HttpApi.make('ResourceDetailApi')"],
-          [inventoryModuleApiReadFile, 'export const resourceDetailRead = defineRead('],
-          [inventoryModuleApiServerFile, 'export const resourceDetailReadApiLive = HttpApiBuilder.group('],
-        ] as const;
-        yield* assertSpoofsRejected(moduleSpoofs, scaffoldCommand.moduleApi, moduleArguments);
+  suite.effect(
+    'governed client generation rejects an incompatible shared runtime dependency atomically',
+    Effect.fn(function* mergedScenario44() {
+      yield* withFixture(
+        Effect.fn(function* mergedScenario43(fixture) {
+          yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
+          const packagePath = path.join(fixture.root, inventoryPackageFile);
+          const packageJson = yield* decodeFixturePackage(yield* Effect.promise(() => readFile(packagePath, 'utf-8')));
+          yield* Effect.promise(() =>
+            writeFile(
+              packagePath,
+              json({
+                ...packageJson,
+                dependencies: {
+                  ...packageJson.dependencies,
+                  '@app/shared-contracts': '^1.0.0',
+                },
+              }),
+              'utf-8',
+            ),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.moduleApi,
+            [scaffoldFlag.vertical, inventorySlug, '--name', fixtureName.resourceDetail],
+            /incompatible @app\/shared-contracts dependency/u,
+          );
+        }),
+      );
+    }),
+  );
 
-        const assertAdaptationRejected = (
-          file: string,
-          adapt: (source: string) => string,
-        ): Effect.Effect<void, unknown> =>
-          Effect.gen(function* mergedScenario39() {
-            const current = yield* readFixtureFile(fixture.root, file);
-            yield* write(fixture.root, file, adapt(current));
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.moduleApi,
-              moduleArguments,
-              /refusing to overwrite existing business file/u,
-            );
-            yield* write(fixture.root, file, current);
-          });
-        yield* assertAdaptationRejected(
-          inventoryModuleApiContractFile,
-          (source) =>
-            `${source.replace(
-              "export const ResourceDetailApi = HttpApi.make('ResourceDetailApi')",
-              "namespace Decoy { export const ResourceDetailApi = HttpApi.make('ResourceDetailApi')",
-            )}\n}`,
-        );
-        yield* assertAdaptationRejected(inventoryActionGatewayFile, (source) =>
-          source.replace(
-            'export const operationGateway = makeOperationGateway();',
-            "namespace Decoy { export const operationGateway = makeOperationGateway(); }\nconst spoof = 'export const operationGateway = actionGateway';",
-          ),
-        );
-        yield* assertAdaptationRejected(
-          inventoryModuleApiServerFile,
-          (source) =>
-            `${source.replace(
-              'authenticatePrincipal: authenticateOperationPrincipal',
-              'authenticatePrincipal: unverifiedPrincipal',
-            )}\nconst unverifiedPrincipal = authenticateOperationPrincipal;`,
-        );
-        yield* assertAdaptationRejected(
-          inventoryModuleApiServerFile,
-          (source) =>
-            `${source.replace('registration: resourceDetailRead', 'registration: otherRead')}\nvoid ReadRuntime;`,
-        );
-        yield* assertAdaptationRejected(
-          inventoryModuleApiServerFile,
-          (source) =>
-            `${source.replace('makeGovernedReadHttpHandler({', 'unsafeReadHandler({')}\nconst spoof = '.runRead({';`,
-        );
+  suite.effect(
+    'governed client generation restores its missing owner-local operation gateway',
+    Effect.fn(function* mergedScenario47() {
+      yield* withFixture(
+        Effect.fn(function* mergedScenario46(fixture) {
+          yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
+          yield* Effect.promise(() => rm(path.join(fixture.root, inventoryActionGatewayFile)));
 
-        const searchArguments = [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.inventoryItems,
-          scaffoldFlag.resource,
-          'item',
-        ] as const;
-        yield* run(fixture, scaffoldCommand.searchProvider, searchArguments);
-        const providerSpoofs = [
-          [inventorySearchProviderFile, 'export const inventoryItemsRead = defineRead('],
-          [
-            inventorySearchContractFile,
-            "export const InventoryItemsSearchApi = HttpApi.make('InventoryItemsSearchApi')",
-          ],
-          [inventorySearchServerFile, 'export const inventoryItemsReadApiLive = HttpApiBuilder.group('],
-        ] as const;
-        yield* assertSpoofsRejected(providerSpoofs, scaffoldCommand.searchProvider, searchArguments);
-      }),
-    );
-  }),
-);
+          yield* run(fixture, scaffoldCommand.moduleApi, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.resourceDetail,
+          ]);
 
-it.live(
-  'governed client generation rejects an incompatible shared runtime dependency atomically',
-  Effect.fn(function* mergedScenario44() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario43(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
-        const packagePath = path.join(fixture.root, inventoryPackageFile);
-        const packageJson = yield* decodeFixturePackage(yield* Effect.promise(() => readFile(packagePath, 'utf-8')));
-        yield* Effect.promise(() =>
-          writeFile(
-            packagePath,
-            json({
-              ...packageJson,
-              dependencies: {
-                ...packageJson.dependencies,
-                '@app/shared-contracts': '^1.0.0',
-              },
-            }),
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.moduleApi,
-          [scaffoldFlag.vertical, inventorySlug, '--name', fixtureName.resourceDetail],
-          /incompatible @app\/shared-contracts dependency/u,
-        );
-      }),
-    );
-  }),
-);
-
-it.live(
-  'governed client generation restores its missing owner-local operation gateway',
-  Effect.fn(function* mergedScenario47() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario46(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
-        yield* Effect.promise(() => rm(path.join(fixture.root, inventoryActionGatewayFile)));
-
-        yield* run(fixture, scaffoldCommand.moduleApi, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.resourceDetail,
-        ]);
-
-        const gateway = yield* readFixtureFile(fixture.root, inventoryActionGatewayFile);
-        expect(gateway).toMatch(/@ontos-action-boundary-owner inventory-stock/u);
-        expect(gateway).toMatch(/export const operationGateway = makeOperationGateway\(\)/u);
-      }),
-    );
-  }),
-);
+          const gateway = yield* readFixtureFile(fixture.root, inventoryActionGatewayFile);
+          expect(gateway).toMatch(/@ontos-action-boundary-owner inventory-stock/u);
+          expect(gateway).toMatch(/export const operationGateway = makeOperationGateway\(\)/u);
+        }),
+      );
+    }),
+  );
+});
 
 it('recognizes only exact schema-only Outbox package subpaths as cross-vertical contracts', () => {
   const producerPackage = {
@@ -2648,442 +2647,284 @@ it('recognizes only exact schema-only Outbox package subpaths as cross-vertical 
   ).toThrow(/not a published schema-only Outbox contract dependency/u);
 });
 
-it.live(
-  'rejects malformed command contracts and leaves the fixture unchanged',
-  Effect.fn(function* scenario25() {
-    yield* withFixture(
-      Effect.fn(function* scenario26(fixture) {
-        const before = yield* snapshotTree(fixture.root);
-        yield* expectFailure(
-          runScaffoldEffect(
-            'action',
-            [
-              scaffoldFlag.vertical,
-              inventorySlug,
-              '--action',
-              fixtureName.action,
-              scaffoldFlag.authorization,
-              'protected',
-            ],
-            { workspaceRoot: fixture.root },
-          ).pipe(Effect.provide(NodeServices.layer)),
-          (error) => expect(String(error)).toMatch(/missing required flag --legal-entity-scope/u),
-        );
-        expect(yield* snapshotTree(fixture.root)).toEqual(before);
-        const invalidCalls: readonly [ScaffoldCommand, readonly string[], RegExp][] = [
-          ['action', [scaffoldFlag.vertical, inventorySlug], /missing required flag --action/u],
+const rejectMalformedCommands = Effect.fn(function* scenario25() {
+  yield* withFixture(
+    Effect.fn(function* scenario26(fixture) {
+      const before = yield* snapshotTree(fixture.root);
+      yield* expectFailure(
+        runScaffoldEffect(
+          'action',
           [
-            'action',
-            [
-              scaffoldFlag.vertical,
-              inventorySlug,
-              '--action',
-              fixtureName.action,
-              scaffoldFlag.legalEntityScope,
-              'invalid',
-            ],
-            /must be required, optional, or forbidden/u,
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--action',
+            fixtureName.action,
+            scaffoldFlag.authorization,
+            'protected',
           ],
+          { workspaceRoot: fixture.root },
+        ),
+        (error) => expect(String(error)).toMatch(/missing required flag --legal-entity-scope/u),
+      );
+      expect(yield* snapshotTree(fixture.root)).toEqual(before);
+      const invalidCalls: readonly [ScaffoldCommand, readonly string[], RegExp][] = [
+        ['action', [scaffoldFlag.vertical, inventorySlug], /missing required flag --action/u],
+        [
+          'action',
           [
-            'action',
-            [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action, '--unknown', 'x'],
-            /unknown flag --unknown/u,
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--action',
+            fixtureName.action,
+            scaffoldFlag.legalEntityScope,
+            'invalid',
           ],
+          /must be required, optional, or forbidden/u,
+        ],
+        [
+          'action',
+          [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action, '--unknown', 'x'],
+          /unknown flag --unknown/u,
+        ],
+        [
+          'action',
+          [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action, '--action', 'again'],
+          /only once/u,
+        ],
+        ['action', [scaffoldFlag.vertical, '', '--action', fixtureName.action], /non-empty value/u],
+        ['action', [scaffoldFlag.vertical, '../billing', '--action', fixtureName.action], /lower-kebab-case/u],
+        ['action', [scaffoldFlag.vertical, '/absolute/billing', '--action', fixtureName.action], /lower-kebab-case/u],
+        [
+          'action',
           [
-            'action',
-            [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action, '--action', 'again'],
-            /only once/u,
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--scope',
+            'core',
+            '--module',
+            fixtureName.actionModule,
+            '--action',
+            fixtureName.action,
           ],
-          ['action', [scaffoldFlag.vertical, '', '--action', fixtureName.action], /non-empty value/u],
-          ['action', [scaffoldFlag.vertical, '../billing', '--action', fixtureName.action], /lower-kebab-case/u],
-          ['action', [scaffoldFlag.vertical, '/absolute/billing', '--action', fixtureName.action], /lower-kebab-case/u],
-          [
-            'action',
-            [
-              scaffoldFlag.vertical,
-              inventorySlug,
-              '--scope',
-              'core',
-              '--module',
-              fixtureName.actionModule,
-              '--action',
-              fixtureName.action,
-            ],
-            /mutually exclusive/u,
-          ],
-          ['action', ['--scope', 'core', '--action', fixtureName.action], /--module is required/u],
-          [
-            'action',
-            ['--scope', 'other', '--module', fixtureName.actionModule, '--action', fixtureName.action],
-            /--scope core is required/u,
-          ],
-          [
-            'action',
-            ['--scope', 'core', '--module', 'billing.modules', '--action', fixtureName.action],
-            /stable lowercase core/u,
-          ],
-          [
-            'action',
-            ['--scope', 'core', '--module', 'core.../modules', '--action', fixtureName.action],
-            /stable lowercase core/u,
-          ],
-          [
-            'action',
-            [scaffoldFlag.vertical, 'missing', '--action', fixtureName.action],
-            /package metadata is missing/u,
-          ],
-          [
-            scaffoldCommand.microverticalActionBoundary,
-            [scaffoldFlag.vertical, inventorySlug, '--unknown', 'x'],
-            /unknown flag --unknown/u,
-          ],
-          [scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, '../billing'], /lower-kebab-case/u],
-          [
-            'policy',
-            ['--scope', 'global', '--policy', fixtureName.policy, scaffoldFlag.vertical, inventorySlug],
-            /forbidden/u,
-          ],
-          ['policy', ['--scope', 'microvertical', '--policy', fixtureName.policy], /required/u],
-          ['policy', ['--scope', 'other', '--policy', fixtureName.policy], /global or microvertical/u],
-          [
-            scaffoldCommand.outboxMessage,
-            [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action, '--topic', 'Not.Safe'],
-            /dot-separated/u,
-          ],
-          [
-            scaffoldCommand.outboxWorker,
-            [
-              scaffoldFlag.vertical,
-              'billing',
-              '--worker',
-              fixtureName.ordersLogger,
-              scaffoldFlag.producer,
-              inventorySlug,
-              '--topic',
-              '../orders.created',
-            ],
-            /dot-separated/u,
-          ],
-        ];
-        yield* Effect.all(
-          invalidCalls.map(
-            Effect.fn(function* scenario27([command, generatorArguments, expected]) {
-              yield* expectFailure(run(fixture, command, generatorArguments), (error) =>
-                expect(String(error)).toMatch(expected),
-              );
-              expect(yield* snapshotTree(fixture.root)).toEqual(before);
-            }),
-          ),
-          { concurrency: 'unbounded' },
-        );
-      }),
-    );
-  }),
-);
-
-it.live(
-  'generates one immutable Action identity boundary and exact direct dependencies',
-  Effect.fn(function* mergedScenario50() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario49(fixture) {
-        const shellBefore = yield* readFixtureFile(fixture.root, shellSentinelFile);
-        const topologyBefore = yield* readFixtureFile(fixture.root, topologyFile);
-        const result = yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-        ]);
-        expect(result.kind).toBe('generated');
-        const server = yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile);
-        const actionHttpRunner = yield* readFixtureFile(fixture.root, inventoryActionHttpRunnerFile);
-        const client = yield* readFixtureFile(fixture.root, inventoryActionGatewayFile);
-        const redemption = yield* readFixtureFile(
-          fixture.root,
-          'verticals/inventory-stock/api/auth/gateway-assertion-redemption.ts',
-        );
-        for (const source of [server, client]) {
-          expect(source).toMatch(/@ontos-action-boundary-owner inventory-stock/u);
-          expect(source).toMatch(/@ontos-action-boundary-audience inventory-stock/u);
-          expect(source).toMatch(/ACTION_GATEWAY_AUDIENCE = 'inventory-stock'/u);
-        }
-        expect(server).toMatch(/@app\/gateway-principal-verifier\/server/u);
-        expect(server).toMatch(/bindGatewayPrincipalVerifier\(ACTION_GATEWAY_AUDIENCE, ultramodernApiMarker\)/u);
-        expect(server).toMatch(/from '\.\.\/\.\.\/shared\/ultramodern-build\.ts'/u);
-        expect(server).toMatch(/ActiveApplicationCompositionConfigLive/u);
-        expect(server).not.toMatch(/createLocalJWKSet|decodeProtectedHeader|jwtVerify|PublicVerificationKeySchema/u);
-        expect(client).toMatch(/makeOperationGateway as makeSharedOperationGateway/u);
-        expect(client).toMatch(/makeSharedOperationGateway\(ACTION_GATEWAY_AUDIENCE, acquire\)/u);
-        expect(client).toMatch(/export const operationGateway = makeOperationGateway\(\)/u);
-        expect(client).not.toMatch(/ActionGatewayIssuer|ActionGatewayAttempt|makeActionGateway|\bactionGateway\b/u);
-        expect(client).not.toMatch(/Effect\.flatMap|Bearer \$\{|acquire\(\{ audience/u);
-        expect(client).not.toMatch(
-          /api\/auth\/action-principal|gateway-assertion-redemption|GatewayContextProtectedHeader|verticals\//u,
-        );
-        expect(client).not.toMatch(/localStorage|sessionStorage/u);
-        expect(server).toMatch(/verifyAndRedeem/u);
-        expect(actionHttpRunner).toMatch(/bindGovernedActionHttp/u);
-        expect(actionHttpRunner).toMatch(/bindActionHttpRunner/u);
-        expect(actionHttpRunner).toMatch(/authenticateOperationPrincipal/u);
-        expect(actionHttpRunner).not.toMatch(/ActionRuntime|ActionCoreError|HttpApiEndpoint/u);
-        expect(redemption).toMatch(/GatewayAssertionRedemptionUnavailableError/u);
-        const packageJson = yield* decodeFixturePackage(yield* readFixtureFile(fixture.root, inventoryPackageFile));
-        expect(packageJson.dependencies).toEqual({
-          '@app/core-runtime': workspaceVersion,
-          '@app/gateway-principal-verifier': workspaceVersion,
-          '@app/shared-contracts': workspaceVersion,
-          '@effect/platform-node': effectReleaseVersion,
-          effect: effectReleaseVersion,
-          zeta: '1.0.0',
-        });
-        expect(packageJson.scripts['existing']).toBe(preservedFixtureValue);
-        expect(yield* readFixtureFile(fixture.root, shellSentinelFile)).toBe(shellBefore);
-        expect(yield* readFixtureFile(fixture.root, topologyFile)).toBe(topologyBefore);
-      }),
-    );
-  }),
-);
-
-it.live(
-  'Action identity boundary preflight refuses unsafe writes',
-  Effect.fn(function* scenario30() {
-    yield* withFixture(
-      Effect.fn(function* scenario31(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
-        const afterFirstRun = yield* snapshotTree(fixture.root);
-        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
-        expect(yield* snapshotTree(fixture.root)).toEqual(afterFirstRun);
-      }),
-    );
-    yield* withFixture(
-      Effect.fn(function* scenario32(fixture) {
-        yield* write(
-          fixture.root,
-          inventoryActionPrincipalFile,
-          `// Owner-authored identity adapter
-export const ownerCode = true;
-`,
-        );
-        yield* assertScaffoldRefused(
-          fixture,
+          /mutually exclusive/u,
+        ],
+        ['action', ['--scope', 'core', '--action', fixtureName.action], /--module is required/u],
+        [
+          'action',
+          ['--scope', 'other', '--module', fixtureName.actionModule, '--action', fixtureName.action],
+          /--scope core is required/u,
+        ],
+        [
+          'action',
+          ['--scope', 'core', '--module', 'billing.modules', '--action', fixtureName.action],
+          /stable lowercase core/u,
+        ],
+        [
+          'action',
+          ['--scope', 'core', '--module', 'core.../modules', '--action', fixtureName.action],
+          /stable lowercase core/u,
+        ],
+        ['action', [scaffoldFlag.vertical, 'missing', '--action', fixtureName.action], /package metadata is missing/u],
+        [
           scaffoldCommand.microverticalActionBoundary,
-          [scaffoldFlag.vertical, inventorySlug],
-          /refusing to overwrite existing business file/u,
-        );
-      }),
-    );
-  }),
-);
-
-it.live(
-  'governed generators reject legacy principal boundaries before writing files',
-  Effect.fn(function* mergedScenario57() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario56(fixture) {
-        yield* addInventoryItemResourceType(fixture);
-        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
-        const generated = yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile);
-        const legacy = generated.replace(
-          /const verifyOperationPrincipal =[\s\S]*$/u,
-          'export const verifyOperationPrincipal = verifyActionPrincipal;\n',
-        );
-        expect(legacy).not.toMatch(/export const authenticateOperationPrincipal/u);
-        yield* write(fixture.root, inventoryActionPrincipalFile, legacy);
-        const before = yield* snapshotTree(fixture.root);
-        const calls: readonly [ScaffoldCommand, readonly string[]][] = [
-          [scaffoldCommand.microverticalActionBoundary, []],
-          [scaffoldCommand.moduleApi, ['--name', fixtureName.resourceDetail]],
-          [scaffoldCommand.searchProvider, ['--name', fixtureName.inventoryItems, scaffoldFlag.resource, 'item']],
-          ['report', ['--name', fixtureName.stockLevels, scaffoldFlag.resource, 'item']],
-        ];
-        yield* Effect.all(
-          calls.map(
-            Effect.fn(function* mergedScenario55([command, args]) {
-              yield* expectFailure(run(fixture, command, [scaffoldFlag.vertical, inventorySlug, ...args]), (error) =>
-                expect(String(error)).toMatch(
-                  /incompatible generated Action boundary:.*export authenticateOperationPrincipal.*provide ActionPrincipalVerifierLive|refusing to overwrite existing business file: operation boundary/u,
-                ),
-              );
-              expect(yield* snapshotTree(fixture.root)).toEqual(before);
-            }),
-          ),
-          { concurrency: 'unbounded' },
-        );
-      }),
-    );
-  }),
-);
-
-it.live(
-  'action boundary reruns reject a boundary without the staff namespace registration',
-  Effect.fn(function* rejectBoundaryWithoutStaffNamespace() {
-    yield* withFixture(
-      Effect.fn(function* rejectBoundaryWithoutStaffNamespaceFixture(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
-        const generated = yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile);
-        const stale = generated
-          .replace(/^import \{ staffAuthenticationNamespaceRegistryLayer \}.*\n/mu, '')
-          .replaceAll(/(?<!\s)\s*\| ReturnType<typeof staffAuthenticationNamespaceRegistryLayer>/gu, '')
-          .replace(/staffAuthenticationNamespaceRegistryLayer\(\[ACTION_GATEWAY_AUDIENCE\]\)/u, 'Layer.empty');
-        expect(stale).not.toMatch(/AuthenticationNamespaceRegistry/u);
-        yield* write(fixture.root, inventoryActionPrincipalFile, stale);
-        const before = yield* snapshotTree(fixture.root);
-        yield* expectFailure(
-          run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]),
-          (error) =>
-            expect(String(error)).toMatch(
-              /incompatible generated Action boundary:.*Register the staff authentication namespace for this audience/u,
-            ),
-        );
-        expect(yield* snapshotTree(fixture.root)).toEqual(before);
-      }),
-    );
-  }),
-);
-
-it.live(
-  'governed generation preserves compatible owner principal adaptations',
-  Effect.fn(function* preserveOwnerPrincipalAdaptations() {
-    yield* withFixture(
-      Effect.fn(function* preserveOwnerPrincipalFixture(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
-        const adapted = `${yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile)}\n// Owner-specific diagnostics remain private to this adapter.\n`;
-        yield* write(fixture.root, inventoryActionPrincipalFile, adapted);
-        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
-        yield* run(fixture, scaffoldCommand.moduleApi, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.resourceDetail,
-        ]);
-        expect(yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile)).toBe(adapted);
-      }),
-    );
-  }),
-);
-
-it.live(
-  'generated verifier executes real Shell assertions and overlapping Ed25519 rotation',
-  Effect.fn(function* mergedScenario68() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario67(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
-        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, 'billing']);
-        yield* Effect.promise(() =>
-          mkdir(path.join(fixture.root, 'node_modules', '@app'), {
-            recursive: true,
-          }),
-        );
-        yield* Effect.promise(() =>
-          symlink(
-            path.join(appRoot, coreRuntimePackagePath),
-            path.join(fixture.root, 'node_modules/@app/core-runtime'),
-            'dir',
-          ),
-        );
-        yield* Effect.promise(() =>
-          symlink(
-            path.join(appRoot, sharedContractsPackagePath),
-            path.join(fixture.root, sharedContractsNodeModulePath),
-            'dir',
-          ),
-        );
-        yield* Effect.promise(() =>
-          symlink(
-            path.join(appRoot, 'packages/gateway-principal-verifier'),
-            path.join(fixture.root, 'node_modules/@app/gateway-principal-verifier'),
-            'dir',
-          ),
-        );
-        yield* Effect.promise(() =>
-          symlink(
-            path.join(appRoot, 'packages/core-runtime/node_modules/effect'),
-            path.join(fixture.root, effectNodeModulePath),
-            'dir',
-          ),
-        );
-        yield* Effect.promise(() =>
-          symlink(
-            path.join(appRoot, 'apps/shell-super-app/node_modules/jose'),
-            path.join(fixture.root, 'node_modules/jose'),
-            'dir',
-          ),
-        );
-        const edgeBundleDirectory = path.join(fixture.root, 'edge-bundle');
-        yield* Effect.promise(() => mkdir(edgeBundleDirectory, { recursive: true }));
-        const edgeMetafile = path.join(edgeBundleDirectory, 'meta.json');
-        const edgeBundle = spawnSync(
-          esbuildPath,
+          [scaffoldFlag.vertical, inventorySlug, '--unknown', 'x'],
+          /unknown flag --unknown/u,
+        ],
+        [scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, '../billing'], /lower-kebab-case/u],
+        [
+          'policy',
+          ['--scope', 'global', '--policy', fixtureName.policy, scaffoldFlag.vertical, inventorySlug],
+          /forbidden/u,
+        ],
+        ['policy', ['--scope', 'microvertical', '--policy', fixtureName.policy], /required/u],
+        ['policy', ['--scope', 'other', '--policy', fixtureName.policy], /global or microvertical/u],
+        [
+          scaffoldCommand.outboxMessage,
+          [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action, '--topic', 'Not.Safe'],
+          /dot-separated/u,
+        ],
+        [
+          scaffoldCommand.outboxWorker,
           [
-            path.join(fixture.root, inventoryActionPrincipalFile),
-            '--bundle',
-            '--format=esm',
-            `--metafile=${edgeMetafile}`,
-            `--outfile=${path.join(edgeBundleDirectory, 'action-principal.mjs')}`,
-            '--platform=browser',
+            scaffoldFlag.vertical,
+            'billing',
+            '--worker',
+            fixtureName.ordersLogger,
+            scaffoldFlag.producer,
+            inventorySlug,
+            '--topic',
+            '../orders.created',
           ],
-          { encoding: 'utf-8' },
+          /dot-separated/u,
+        ],
+      ];
+      yield* Effect.all(
+        invalidCalls.map(
+          Effect.fn(function* scenario27([command, generatorArguments, expected]) {
+            yield* expectFailure(run(fixture, command, generatorArguments), (error) =>
+              expect(String(error)).toMatch(expected),
+            );
+            expect(yield* snapshotTree(fixture.root)).toEqual(before);
+          }),
+        ),
+        { concurrency: 'unbounded' },
+      );
+    }),
+  );
+});
+
+const rejectLegacyPrincipals = Effect.fn(function* mergedScenario57() {
+  yield* withFixture(
+    Effect.fn(function* mergedScenario56(fixture) {
+      yield* addInventoryItemResourceType(fixture);
+      yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
+      const generated = yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile);
+      const legacy = generated.replace(
+        /const verifyOperationPrincipal =[\s\S]*$/u,
+        'export const verifyOperationPrincipal = verifyActionPrincipal;\n',
+      );
+      expect(legacy).not.toMatch(/export const authenticateOperationPrincipal/u);
+      yield* write(fixture.root, inventoryActionPrincipalFile, legacy);
+      const before = yield* snapshotTree(fixture.root);
+      const calls: readonly [ScaffoldCommand, readonly string[]][] = [
+        [scaffoldCommand.microverticalActionBoundary, []],
+        [scaffoldCommand.moduleApi, ['--name', fixtureName.resourceDetail]],
+        [scaffoldCommand.searchProvider, ['--name', fixtureName.inventoryItems, scaffoldFlag.resource, 'item']],
+        ['report', ['--name', fixtureName.stockLevels, scaffoldFlag.resource, 'item']],
+      ];
+      yield* Effect.all(
+        calls.map(
+          Effect.fn(function* mergedScenario55([command, args]) {
+            yield* expectFailure(run(fixture, command, [scaffoldFlag.vertical, inventorySlug, ...args]), (error) =>
+              expect(String(error)).toMatch(
+                /incompatible generated Action boundary:.*export authenticateOperationPrincipal.*provide ActionPrincipalVerifierLive|refusing to overwrite existing business file: operation boundary/u,
+              ),
+            );
+            expect(yield* snapshotTree(fixture.root)).toEqual(before);
+          }),
+        ),
+        { concurrency: 'unbounded' },
+      );
+    }),
+  );
+});
+
+const verifyShellRotation = Effect.fn(function* mergedScenario68() {
+  yield* withFixture(
+    Effect.fn(function* mergedScenario67(fixture) {
+      yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
+      yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, 'billing']);
+      yield* Effect.promise(() =>
+        mkdir(path.join(fixture.root, 'node_modules', '@app'), {
+          recursive: true,
+        }),
+      );
+      yield* Effect.promise(() =>
+        symlink(
+          path.join(appRoot, coreRuntimePackagePath),
+          path.join(fixture.root, 'node_modules/@app/core-runtime'),
+          'dir',
+        ),
+      );
+      yield* Effect.promise(() =>
+        symlink(
+          path.join(appRoot, sharedContractsPackagePath),
+          path.join(fixture.root, sharedContractsNodeModulePath),
+          'dir',
+        ),
+      );
+      yield* Effect.promise(() =>
+        symlink(
+          path.join(appRoot, 'packages/gateway-principal-verifier'),
+          path.join(fixture.root, 'node_modules/@app/gateway-principal-verifier'),
+          'dir',
+        ),
+      );
+      yield* Effect.promise(() =>
+        symlink(
+          path.join(appRoot, 'packages/core-runtime/node_modules/effect'),
+          path.join(fixture.root, effectNodeModulePath),
+          'dir',
+        ),
+      );
+      yield* Effect.promise(() =>
+        symlink(
+          path.join(appRoot, 'apps/shell-super-app/node_modules/jose'),
+          path.join(fixture.root, 'node_modules/jose'),
+          'dir',
+        ),
+      );
+      const edgeBundleDirectory = path.join(fixture.root, 'edge-bundle');
+      yield* Effect.promise(() => mkdir(edgeBundleDirectory, { recursive: true }));
+      const edgeMetafile = path.join(edgeBundleDirectory, 'meta.json');
+      const edgeBundle = spawnSync(
+        esbuildPath,
+        [
+          path.join(fixture.root, inventoryActionPrincipalFile),
+          '--bundle',
+          '--format=esm',
+          `--metafile=${edgeMetafile}`,
+          `--outfile=${path.join(edgeBundleDirectory, 'action-principal.mjs')}`,
+          '--platform=browser',
+        ],
+        { encoding: 'utf-8' },
+      );
+      const edgeBundleErrorMessage = edgeBundle.error?.message;
+      let edgeBundleFailureMessage = 'edge bundle command did not start';
+      if (edgeBundle.stderr.length > 0) {
+        edgeBundleFailureMessage = edgeBundle.stderr;
+      } else if (edgeBundleErrorMessage !== undefined && edgeBundleErrorMessage.length > 0) {
+        edgeBundleFailureMessage = edgeBundleErrorMessage;
+      }
+      expect(edgeBundle.status, edgeBundleFailureMessage).toBe(0);
+      const edgeInputs = Object.keys(
+        (yield* Schema.decodeUnknownEffect(EsbuildMetafileSchema)(
+          JSON.parse(yield* Effect.promise(() => readFile(edgeMetafile, 'utf-8'))),
+        )).inputs,
+      ).join('\n');
+      expect(edgeInputs).toMatch(/core-runtime\/src\/auth\/gateway-assertion-redemption\.ts/u);
+      expect(edgeInputs).not.toMatch(/core-runtime\/src\/db|node:(?:crypto|path)|\/pg\//u);
+      const generatedModule = yield* Schema.decodeUnknownEffect(GeneratedPrincipalModuleSchema)(
+        yield* Effect.promise(() => import(pathToFileURL(path.join(fixture.root, inventoryActionPrincipalFile)).href)),
+      );
+      const billingGeneratedModule = yield* Schema.decodeUnknownEffect(GeneratedPrincipalModuleSchema)(
+        yield* Effect.promise(
+          () => import(pathToFileURL(path.join(fixture.root, 'verticals/billing/api/auth/action-principal.ts')).href),
+        ),
+      );
+      const generatedActionHttpRunnerModule = yield* Schema.decodeUnknownEffect(GeneratedActionHttpRunnerModuleSchema)(
+        yield* Effect.promise(() => import(pathToFileURL(path.join(fixture.root, inventoryActionHttpRunnerFile)).href)),
+      );
+      const current = yield* makeGatewayKey('current');
+      const retiring = yield* makeGatewayKey('retiring');
+      yield* run(fixture, 'action', [
+        scaffoldFlag.vertical,
+        inventorySlug,
+        '--action',
+        'generated-binding',
+        '--legal-entity-scope',
+        'optional',
+      ]);
+      const generatedActionPath = path.join(
+        fixture.root,
+        'verticals/inventory-stock/src/actions/generated-binding.action.ts',
+      );
+      const generatedActionSource = yield* Effect.promise(() => readFile(generatedActionPath, 'utf-8'));
+      const implementedAction = generatedActionSource
+        .replace(
+          'const GeneratedBindingResultSchema = Schema.Struct({});',
+          'const GeneratedBindingResultSchema = Schema.Struct({ accepted: Schema.Literal(true) });',
+        )
+        .replace(
+          /const handleGeneratedBinding = \(\) =>[\s\S]*?(?=export const generatedBindingAction)/u,
+          'const handleGeneratedBinding = () => Effect.succeed({ accepted: true as const });\n\n',
         );
-        const edgeBundleErrorMessage = edgeBundle.error?.message;
-        let edgeBundleFailureMessage = 'edge bundle command did not start';
-        if (edgeBundle.stderr.length > 0) {
-          edgeBundleFailureMessage = edgeBundle.stderr;
-        } else if (edgeBundleErrorMessage !== undefined && edgeBundleErrorMessage.length > 0) {
-          edgeBundleFailureMessage = edgeBundleErrorMessage;
-        }
-        expect(edgeBundle.status, edgeBundleFailureMessage).toBe(0);
-        const edgeInputs = Object.keys(
-          (yield* Schema.decodeUnknownEffect(EsbuildMetafileSchema)(
-            JSON.parse(yield* Effect.promise(() => readFile(edgeMetafile, 'utf-8'))),
-          )).inputs,
-        ).join('\n');
-        expect(edgeInputs).toMatch(/core-runtime\/src\/auth\/gateway-assertion-redemption\.ts/u);
-        expect(edgeInputs).not.toMatch(/core-runtime\/src\/db|node:(?:crypto|path)|\/pg\//u);
-        const generatedModule = yield* Schema.decodeUnknownEffect(GeneratedPrincipalModuleSchema)(
-          yield* Effect.promise(
-            () => import(pathToFileURL(path.join(fixture.root, inventoryActionPrincipalFile)).href),
-          ),
-        );
-        const billingGeneratedModule = yield* Schema.decodeUnknownEffect(GeneratedPrincipalModuleSchema)(
-          yield* Effect.promise(
-            () => import(pathToFileURL(path.join(fixture.root, 'verticals/billing/api/auth/action-principal.ts')).href),
-          ),
-        );
-        const generatedActionHttpRunnerModule = yield* Schema.decodeUnknownEffect(
-          GeneratedActionHttpRunnerModuleSchema,
-        )(
-          yield* Effect.promise(
-            () => import(pathToFileURL(path.join(fixture.root, inventoryActionHttpRunnerFile)).href),
-          ),
-        );
-        const current = yield* makeGatewayKey('current');
-        const retiring = yield* makeGatewayKey('retiring');
-        yield* run(fixture, 'action', [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          'generated-binding',
-          '--legal-entity-scope',
-          'optional',
-        ]);
-        const generatedActionPath = path.join(
-          fixture.root,
-          'verticals/inventory-stock/src/actions/generated-binding.action.ts',
-        );
-        const generatedActionSource = yield* Effect.promise(() => readFile(generatedActionPath, 'utf-8'));
-        const implementedAction = generatedActionSource
-          .replace(
-            'const GeneratedBindingResultSchema = Schema.Struct({});',
-            'const GeneratedBindingResultSchema = Schema.Struct({ accepted: Schema.Literal(true) });',
-          )
-          .replace(
-            /const handleGeneratedBinding = \(\) =>[\s\S]*?(?=export const generatedBindingAction)/u,
-            'const handleGeneratedBinding = () => Effect.succeed({ accepted: true as const });\n\n',
-          );
-        expect(implementedAction).toContain('Effect.succeed({ accepted: true as const })');
-        yield* Effect.promise(() => writeFile(generatedActionPath, implementedAction));
-        yield* write(
-          fixture.root,
-          'generated-owner-action-harness.mts',
-          `import { getVerticalRuntimeActions, isActionRegistration, makeActiveApplicationCompositionService } from '@app/core-runtime';
+      expect(implementedAction).toContain('Effect.succeed({ accepted: true as const })');
+      yield* Effect.promise(() => writeFile(generatedActionPath, implementedAction));
+      yield* write(
+        fixture.root,
+        'generated-owner-action-harness.mts',
+        `import { getVerticalRuntimeActions, isActionRegistration, makeActiveApplicationCompositionService } from '@app/core-runtime';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { inventoryStockRegistration } from './verticals/inventory-stock/vertical.registration.ts';
 import { ultramodernDeliveryUnit } from './verticals/inventory-stock/shared/ultramodern-build.ts';
@@ -3097,100 +2938,99 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
   expectedDeployment: ultramodernDeliveryUnit, ownerRegistration: inventoryStockRegistration,
 });
 `,
-        );
-        const ownerHarnessModule = yield* Schema.decodeUnknownEffect(GeneratedOwnerActionHarnessModuleSchema)(
-          yield* Effect.promise(
-            () => import(pathToFileURL(path.join(fixture.root, 'generated-owner-action-harness.mts')).href),
-          ),
-        );
-        const historicalSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-          [inventorySlug, 'billing'],
-          fixtureBuildMarker,
-        );
-        const inventoryContract = yield* Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema)(
-          makeModuleContractFixture({
-            appId: inventorySlug,
-            buildMarker: fixtureBuildMarker,
-            moduleId: ownerHarnessModule.moduleId,
-          }),
-        );
-        const inventoryContractDocument = yield* Schema.encodeEffect(
-          Schema.fromJsonString(OntosModuleDeploymentContractSchema),
-        )(inventoryContract);
-        const sharedRuntimeConfig = createSharedRuntimeConfig(
-          {
-            '@modern-js/plugin-i18n/runtime': observedPackageVersion('@modern-js/plugin-i18n'),
-            '@modern-js/runtime': observedPackageVersion('@modern-js/runtime'),
-            '@tanstack/react-router': observedPackageVersion('@tanstack/react-router'),
-            react: observedPackageVersion('react'),
-            'react-dom': observedPackageVersion('react-dom'),
+      );
+      const ownerHarnessModule = yield* Schema.decodeUnknownEffect(GeneratedOwnerActionHarnessModuleSchema)(
+        yield* Effect.promise(
+          () => import(pathToFileURL(path.join(fixture.root, 'generated-owner-action-harness.mts')).href),
+        ),
+      );
+      const historicalSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+        [inventorySlug, 'billing'],
+        fixtureBuildMarker,
+      );
+      const inventoryContract = yield* Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema)(
+        makeModuleContractFixture({
+          appId: inventorySlug,
+          buildMarker: fixtureBuildMarker,
+          moduleId: ownerHarnessModule.moduleId,
+        }),
+      );
+      const inventoryContractDocument = yield* Schema.encodeEffect(
+        Schema.fromJsonString(OntosModuleDeploymentContractSchema),
+      )(inventoryContract);
+      const sharedRuntimeConfig = createSharedRuntimeConfig(
+        {
+          '@modern-js/plugin-i18n/runtime': observedPackageVersion('@modern-js/plugin-i18n'),
+          '@modern-js/runtime': observedPackageVersion('@modern-js/runtime'),
+          '@tanstack/react-router': observedPackageVersion('@tanstack/react-router'),
+          react: observedPackageVersion('react'),
+          'react-dom': observedPackageVersion('react-dom'),
+        },
+        {
+          role: 'host',
+          uiKit: resolveUiKitShare(new URL('../../../apps/shell-super-app/package.json', import.meta.url).href),
+        },
+      );
+      const observedShared = Object.entries(sharedRuntimeConfig).map(([name, shared]) => ({
+        name,
+        requiredVersion: shared.requiredVersion,
+        singleton: shared.singleton,
+      }));
+      const shellRuntimeDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosShellRuntimeContractSchema))({
+        contributionAbi: historicalSnapshot.composition.shell.contributionAbi,
+        coreCapabilities: historicalSnapshot.composition.shell.coreCapabilities,
+        deployment: historicalSnapshot.composition.shell.deployment,
+        schemaVersion: '2',
+      });
+      const encoder = new TextEncoder();
+      const approvedSnapshot = yield* deriveActiveApplicationCompositionSnapshot({
+        environment: 'development',
+        modules: historicalSnapshot.composition.modules.map((module) => ({
+          appId: module.deployment.appId,
+          backend: module.backend,
+          contract: {
+            bytes: encoder.encode(
+              module.deployment.appId === inventorySlug ? inventoryContractDocument : module.contractDocument,
+            ),
+            url: module.contract.url,
           },
-          {
-            role: 'host',
-            uiKit: resolveUiKitShare(new URL('../../../apps/shell-super-app/package.json', import.meta.url).href),
+        })),
+        observedAt: historicalSnapshot.observedAt,
+        shell: {
+          federationManifest: {
+            bytes: encoder.encode(JSON.stringify({ exposes: [], name: 'shell', shared: observedShared })),
+            url: historicalSnapshot.composition.shell.federationManifest.url,
           },
-        );
-        const observedShared = Object.entries(sharedRuntimeConfig).map(([name, shared]) => ({
-          name,
-          requiredVersion: shared.requiredVersion,
-          singleton: shared.singleton,
-        }));
-        const shellRuntimeDocument = yield* Schema.encodeEffect(Schema.fromJsonString(OntosShellRuntimeContractSchema))(
-          {
-            contributionAbi: historicalSnapshot.composition.shell.contributionAbi,
-            coreCapabilities: historicalSnapshot.composition.shell.coreCapabilities,
-            deployment: historicalSnapshot.composition.shell.deployment,
-            schemaVersion: '2',
+          runtimeContract: {
+            bytes: encoder.encode(shellRuntimeDocument),
+            url: historicalSnapshot.composition.shell.runtimeContract.url,
           },
-        );
-        const encoder = new TextEncoder();
-        const approvedSnapshot = yield* deriveActiveApplicationCompositionSnapshot({
-          environment: 'development',
-          modules: historicalSnapshot.composition.modules.map((module) => ({
-            appId: module.deployment.appId,
-            backend: module.backend,
-            contract: {
-              bytes: encoder.encode(
-                module.deployment.appId === inventorySlug ? inventoryContractDocument : module.contractDocument,
-              ),
-              url: module.contract.url,
-            },
-          })),
-          observedAt: historicalSnapshot.observedAt,
-          shell: {
-            federationManifest: {
-              bytes: encoder.encode(JSON.stringify({ exposes: [], name: 'shell', shared: observedShared })),
-              url: historicalSnapshot.composition.shell.federationManifest.url,
-            },
-            runtimeContract: {
-              bytes: encoder.encode(shellRuntimeDocument),
-              url: historicalSnapshot.composition.shell.runtimeContract.url,
-            },
-          },
-          validity: Duration.hours(1),
-        });
-        const compositionService = ownerHarnessModule.makeCompositionService(Effect.succeed(approvedSnapshot));
-        const encodedComposition = yield* Schema.encodeEffect(
-          Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema),
-        )(approvedSnapshot);
-        const principal = {
-          authBindingId: '30000000-0000-4000-8000-000000000001',
-          authContextRef: 'better-auth-session:scaffold-test',
-          authMethod: 'session' as const,
-          principalId: '40000000-0000-4000-8000-000000000001',
-          tenantId: '50000000-0000-4000-8000-000000000001',
-        };
-        const issue = Effect.fn(function* mergedScenario63(
-          configuration: GatewayIssuerConfigValue,
-          issuedAt: number,
-          audience: string = inventorySlug,
-        ) {
-          return yield* issueGatewayContextAssertion({
-            audience,
-            compositionRevision: approvedSnapshot.composition.revision,
-            principal,
-          }).pipe(
-            Effect.provide(
+        },
+        validity: Duration.hours(1),
+      });
+      const compositionService = ownerHarnessModule.makeCompositionService(Effect.succeed(approvedSnapshot));
+      const encodedComposition = yield* Schema.encodeEffect(
+        Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema),
+      )(approvedSnapshot);
+      const principal = {
+        authBindingId: '30000000-0000-4000-8000-000000000001',
+        authContextRef: 'better-auth-session:scaffold-test',
+        authMethod: 'session' as const,
+        principalId: '40000000-0000-4000-8000-000000000001',
+        tenantId: '50000000-0000-4000-8000-000000000001',
+      };
+      const issue = Effect.fn(function* mergedScenario63(
+        configuration: GatewayIssuerConfigValue,
+        issuedAt: number,
+        audience: string = inventorySlug,
+      ) {
+        return yield* issueGatewayContextAssertion({
+          audience,
+          compositionRevision: approvedSnapshot.composition.revision,
+          principal,
+        }).pipe(
+          Effect.provideContext(
+            yield* Layer.build(
               makeGatewayIssuerLayer({
                 currentTimeSeconds: Effect.succeed(issuedAt),
                 generateJti: Effect.succeed(fixtureGatewayJti),
@@ -3204,365 +3044,769 @@ export const makeHarness = (applicationComposition) => makeActionTestHarness({
                 loadConfig: Effect.succeed(configuration),
               }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
             ),
-          );
-        });
-        const environment = {
-          ONTOS_GATEWAY_ISSUER: fixtureGatewayIssuer,
-          ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
-            keys: [current.publicJwk, retiring.publicJwk],
-          }),
-        };
-        const currentAssertion = yield* issue(current.configuration, 1_700_000_000);
-        const billingAssertion = yield* issue(current.configuration, 1_700_000_000, 'billing');
-        const retiringAssertion = yield* issue(retiring.configuration, 1_700_000_000);
-        const testRedemption = { consume: () => Effect.void };
-        const verify = (token: string, override: GeneratedPrincipalEnvironment = environment, now = 1_700_000_001) =>
-          generatedModule
-            .verifyActionPrincipal(`Bearer ${token}`, {
-              currentTimeSeconds: Effect.succeed(now),
-              environment: override,
-              redemption: testRedemption,
-            })
-            .pipe(Effect.provideService(ActiveApplicationCompositionService, compositionService));
-
-        expect(yield* verify(currentAssertion.token)).toEqual(principal);
-        expect(
-          yield* billingGeneratedModule
-            .verifyActionPrincipal(`Bearer ${billingAssertion.token}`, {
-              currentTimeSeconds: Effect.succeed(1_700_000_001),
-              environment,
-              redemption: testRedemption,
-            })
-            .pipe(Effect.provideService(ActiveApplicationCompositionService, compositionService)),
-        ).toEqual(principal);
-        yield* expectFailure(
-          generatedModule.verifyActionPrincipal(`Bearer ${billingAssertion.token}`, {
-            currentTimeSeconds: Effect.succeed(1_700_000_001),
-            environment,
-            redemption: testRedemption,
-          }),
-          (error) => expect(isGeneratedPrincipalError('ActionPrincipalScopeError')(error)).toBe(true),
-        );
-        yield* expectFailure(
-          billingGeneratedModule.verifyActionPrincipal(`Bearer ${currentAssertion.token}`, {
-            currentTimeSeconds: Effect.succeed(1_700_000_001),
-            environment,
-            redemption: testRedemption,
-          }),
-          (error) => expect(isGeneratedPrincipalError('ActionPrincipalScopeError')(error)).toBe(true),
-        );
-        expect(yield* verify(retiringAssertion.token)).toEqual(principal);
-        yield* expectFailure(verify('not-a-jwt'), (error) =>
-          expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
-        );
-        yield* Effect.all(
-          [
-            { keys: [] },
-            { keys: [current.publicJwk, current.publicJwk] },
-            { keys: [{ ...current.publicJwk, d: 'private-material' }] },
-            { keys: [{ ...current.publicJwk, key_ops: ['sign'] }] },
-            { keys: [{ ...current.publicJwk, alg: 'HS256' }] },
-            { keys: [{ ...current.publicJwk, x: '' }] },
-          ].map(
-            Effect.fn(function* mergedScenario66(jwks) {
-              return yield* expectFailure(
-                verify(currentAssertion.token, {
-                  ...environment,
-                  ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify(jwks),
-                }),
-                (error) => expect(isGeneratedPrincipalError('ActionPrincipalConfigurationError')(error)).toBe(true),
-              );
-            }),
           ),
-          { concurrency: 'unbounded' },
         );
-        yield* expectFailure(
-          verify(currentAssertion.token, {
-            ...environment,
-            ONTOS_GATEWAY_ISSUER: 'file:///not-an-http-issuer',
-          }),
-          (error) => expect(isGeneratedPrincipalError('ActionPrincipalConfigurationError')(error)).toBe(true),
-        );
-        yield* expectFailure(
-          verify(
-            retiringAssertion.token,
-            {
-              ...environment,
-              ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
-                keys: [current.publicJwk],
-              }),
-            },
-            1_700_000_000 + GATEWAY_ASSERTION_TTL_SECONDS + GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS + 1,
-          ),
-          (error) => expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
-        );
-        const wrongAudience = yield* issue(current.configuration, 1_700_000_000, 'billing');
-        yield* expectFailure(verify(wrongAudience.token), (error) =>
-          expect(isGeneratedPrincipalError('ActionPrincipalScopeError')(error)).toBe(true),
-        );
-        const wrongIssuer = yield* issue(
-          { ...current.configuration, issuer: 'https://other.example.test' },
-          1_700_000_000,
-        );
-        yield* expectFailure(verify(wrongIssuer.token), (error) =>
-          expect(isGeneratedPrincipalError('ActionPrincipalScopeError')(error)).toBe(true),
-        );
-        const unknownKid = yield* issue(
-          {
-            ...current.configuration,
-            privateJwk: { ...current.configuration.privateJwk, kid: 'unknown' },
-          },
-          1_700_000_000,
-        );
-        yield* expectFailure(verify(unknownKid.token), (error) =>
-          expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
-        );
-        const expired = yield* issue(current.configuration, 1_699_999_000);
-        yield* expectFailure(verify(expired.token), (error) =>
-          expect(isGeneratedPrincipalError('ActionPrincipalExpiredError')(error)).toBe(true),
-        );
-        const future = yield* issue(current.configuration, 1_700_000_032);
-        yield* expectFailure(verify(future.token), (error) =>
-          expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
-        );
-        const signingKey = yield* Effect.promise(() => importJWK(current.configuration.privateJwk, 'EdDSA'));
-        const mismatchedSubject = yield* Effect.promise(() =>
-          new SignJWT({ principal, ver: 1 })
-            .setProtectedHeader({ alg: 'EdDSA', kid: 'current', typ: 'JWT' })
-            .setIssuer(fixtureGatewayIssuer)
-            .setAudience(inventorySlug)
-            .setSubject('70000000-0000-4000-8000-000000000001')
-            .setIssuedAt(1_700_000_000)
-            .setExpirationTime(1_700_000_300)
-            .setJti(fixtureGatewayJti)
-            .sign(signingKey),
-        );
-        yield* expectFailure(verify(mismatchedSubject), (error) =>
-          expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
-        );
-        const invalidContext = yield* Effect.promise(() =>
-          new SignJWT({
-            principal: { ...principal, principalId: 'not-a-uuid' },
-            ver: 1,
+      });
+      const environment = {
+        ONTOS_GATEWAY_ISSUER: fixtureGatewayIssuer,
+        ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
+          keys: [current.publicJwk, retiring.publicJwk],
+        }),
+      };
+      const currentAssertion = yield* issue(current.configuration, 1_700_000_000);
+      const billingAssertion = yield* issue(current.configuration, 1_700_000_000, 'billing');
+      const retiringAssertion = yield* issue(retiring.configuration, 1_700_000_000);
+      const testRedemption = { consume: () => Effect.void };
+      const verify = (token: string, override: GeneratedPrincipalEnvironment = environment, now = 1_700_000_001) =>
+        generatedModule
+          .verifyActionPrincipal(`Bearer ${token}`, {
+            currentTimeSeconds: Effect.succeed(now),
+            environment: override,
+            redemption: testRedemption,
           })
-            .setProtectedHeader({ alg: 'EdDSA', kid: 'current', typ: 'JWT' })
-            .setIssuer(fixtureGatewayIssuer)
-            .setAudience(inventorySlug)
-            .setSubject('not-a-uuid')
-            .setIssuedAt(1_700_000_000)
-            .setExpirationTime(1_700_000_300)
-            .setJti(fixtureGatewayJti)
-            .sign(signingKey),
-        );
-        yield* expectFailure(verify(invalidContext), (error) =>
-          expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
-        );
-        const hmacSecret = yield* Effect.promise(() => generateSecret('HS256'));
-        const hmacToken = yield* Effect.promise(() =>
-          new SignJWT({ principal, ver: 1 })
-            .setProtectedHeader({ alg: 'HS256', kid: 'current', typ: 'JWT' })
-            .setIssuer(fixtureGatewayIssuer)
-            .setAudience(inventorySlug)
-            .setSubject(principal.principalId)
-            .setIssuedAt(1_700_000_000)
-            .setExpirationTime(1_700_000_300)
-            .setJti(fixtureGatewayJti)
-            .sign(hmacSecret),
-        );
-        yield* expectFailure(verify(hmacToken), (error) =>
-          expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
-        );
-        const tokenParts = currentAssertion.token.split('.');
-        const encodedPayload = tokenParts[1] ?? '';
-        const tampered = `${tokenParts[0]}.${encodedPayload.startsWith('a') ? 'b' : 'a'}${encodedPayload.slice(1)}.${tokenParts[2]}`;
-        yield* expectFailure(verify(tampered), (error) =>
-          expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
-        );
-        yield* expectFailure(
-          generatedModule.verifyActionPrincipal(undefined, {
-            currentTimeSeconds: Effect.succeed(1_700_000_001),
-            environment,
-            redemption: testRedemption,
-          }),
-          (error) => expect(isGeneratedPrincipalError('ActionPrincipalMissingError')(error)).toBe(true),
-        );
-        yield* expectFailure(
-          generatedModule.verifyActionPrincipal('bearer malformed', {
-            currentTimeSeconds: Effect.succeed(1_700_000_001),
-            environment,
-            redemption: testRedemption,
-          }),
-          (error) => expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
-        );
-        yield* expectFailure(
-          generatedModule.verifyActionPrincipal(`Bearer ${currentAssertion.token}`, {
-            currentTimeSeconds: Effect.succeed(1_700_000_001),
-            environment: {},
-            redemption: testRedemption,
-          }),
-          (error) => expect(isGeneratedPrincipalError('ActionPrincipalConfigurationError')(error)).toBe(true),
-        );
-        const actionApi = HttpApi.make('generatedActionIdentityFixture').add(
-          HttpApiGroup.make('action').add(
-            HttpApiEndpoint.post('invoke', '/actions/invoke', {
-              error: [ActionAuthenticationProblemSchema, ActionVerificationUnavailableProblemSchema],
-              success: TrustedPrincipalContextSchema,
-            }),
-          ),
-        );
-        let actionReached = false;
-        let endpointEnvironment: GeneratedPrincipalEnvironment = environment;
-        const markActionReached = Effect.sync(() => {
-          actionReached = true;
-        });
-        const actionGroupLive = HttpApiBuilder.group(actionApi, 'action', (handlers) =>
-          handlers.handle('invoke', ({ request }) =>
-            generatedModule
-              .verifyActionPrincipal(request.headers['authorization'], {
-                currentTimeSeconds: Effect.succeed(1_700_000_001),
-                environment: endpointEnvironment,
-                redemption: testRedemption,
-              })
-              .pipe(
-                Effect.provideService(ActiveApplicationCompositionService, compositionService),
-                Effect.tap(markActionReached),
-                Effect.catchTags(generatedPrincipalErrorHandlers),
-              ),
-          ),
-        );
-        const actionRuntime = defineEffectBff({
-          api: actionApi,
-          layer: HttpApiBuilder.layer(actionApi).pipe(Layer.provide(actionGroupLive)),
-        });
-        const actionHandler = actionRuntime.createHandler();
-        yield* Effect.addFinalizer(() => Effect.promise(() => actionHandler.dispose()));
-        const missingResponse = yield* Effect.promise(() =>
-          actionHandler.handler(new Request(actionInvokeUrl, { method: 'POST' })),
-        );
-        expect(missingResponse.status).toBe(401);
-        expect(missingResponse.headers.get('www-authenticate')).toBe('Bearer');
-        expect(missingResponse.headers.get('content-type') ?? '').toMatch(/application\/problem\+json/u);
-        expect(actionReached).toBe(false);
-        endpointEnvironment = {};
-        const unavailableResponse = yield* Effect.promise(() =>
-          actionHandler.handler(
-            new Request(actionInvokeUrl, {
-              headers: { authorization: `Bearer ${currentAssertion.token}` },
-              method: 'POST',
-            }),
-          ),
-        );
-        expect(unavailableResponse.status).toBe(503);
-        expect(
-          (yield* Schema.decodeUnknownEffect(RetryableProblemSchema)(
-            yield* Effect.promise(() => unavailableResponse.json()),
-          )).retryable,
-        ).toBe(true);
-        expect(actionReached).toBe(false);
-        endpointEnvironment = environment;
-        const successResponse = yield* Effect.promise(() =>
-          actionHandler.handler(
-            new Request(actionInvokeUrl, {
-              headers: { authorization: `Bearer ${currentAssertion.token}` },
-              method: 'POST',
-            }),
-          ),
-        );
-        expect(successResponse.status).toBe(200);
-        expect(yield* Effect.promise(() => successResponse.json())).toEqual(principal);
-        expect(actionReached).toBe(true);
+          .pipe(Effect.provideService(ActiveApplicationCompositionService, compositionService));
 
-        const generatedBindingApi = HttpApi.make('generatedActionRunnerFixture').add(
-          HttpApiGroup.make('action').add(
-            HttpApiEndpoint.post('invoke', '/actions/generated-runner', {
-              error: [ActionAuthenticationProblemSchema, ActionVerificationUnavailableProblemSchema],
-              success: GeneratedBindingResultSchema,
-            }),
-          ),
-        );
-        const runGeneratedActionHttp = generatedActionHttpRunnerModule.bindActionHttpRunner({
-          authentication: actionAuthenticationProblem,
-          unavailable: actionVerificationUnavailableProblem,
-        });
-        const harness = yield* ownerHarnessModule.makeHarness(compositionService);
-        const generatedBindingGroupLive = HttpApiBuilder.group(generatedBindingApi, 'action', (handlers) =>
-          handlers.handle('invoke', ({ request }) =>
-            ownerHarnessModule.runWithOwnedAction(runGeneratedActionHttp, {
-              endpointHeaders: {
-                idempotencyKey: request.headers['idempotency-key'],
-                traceId: 'generated-trace',
-              },
-              internalProblem: actionVerificationUnavailableProblem,
-              invalidCorrelationProblem: actionAuthenticationProblem,
-              mapError: actionVerificationUnavailableProblem,
-              payload: {},
-              requestHeaders: {
-                authorization: Redacted.make(request.headers['authorization']),
-                'x-correlation-id': request.headers['x-correlation-id'],
-              },
-            }),
-          ),
-        ).pipe(
-          Layer.provide(Layer.orDie(generatedModule.ActionPrincipalVerifierLive)),
-          Layer.provide(Layer.succeed(GatewayAssertionRedemptionService, testRedemption)),
-          Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
-          Layer.provide(
-            Layer.succeed(ActiveApplicationCompositionSource, { load: Effect.succeed(encodedComposition) }),
-          ),
-          Layer.provide(harness.layer),
-        );
-        const generatedBindingRuntime = defineEffectBff({
-          api: generatedBindingApi,
-          layer: HttpApiBuilder.layer(generatedBindingApi).pipe(
-            Layer.provide(generatedBindingGroupLive),
-            Layer.provideMerge(harness.layer),
-          ),
-        });
-        const generatedBindingHandler = generatedBindingRuntime.createHandler();
-        yield* Effect.addFinalizer(() => Effect.promise(() => generatedBindingHandler.dispose()));
-        const liveIssuedAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-        const liveAssertion = yield* issue(current.configuration, liveIssuedAt);
-        const generatedBindingResponse = yield* Effect.promise(() =>
-          generatedBindingHandler.handler(
-            new Request('https://inventory.example.test/actions/generated-runner', {
-              headers: {
-                authorization: `Bearer ${liveAssertion.token}`,
-                'idempotency-key': 'generated-owner-binding-fixture',
-                'x-correlation-id': 'generated-runner-correlation',
-              },
-              method: 'POST',
-            }),
-          ),
-        );
-        const generatedBindingRawBody: unknown = yield* Effect.promise(() => generatedBindingResponse.json());
-        expect(
-          generatedBindingResponse.status,
-          JSON.stringify({
-            body: generatedBindingRawBody,
-            snapshot: harness.snapshot(),
+      expect(yield* verify(currentAssertion.token)).toEqual(principal);
+      expect(
+        yield* billingGeneratedModule
+          .verifyActionPrincipal(`Bearer ${billingAssertion.token}`, {
+            currentTimeSeconds: Effect.succeed(1_700_000_001),
+            environment,
+            redemption: testRedemption,
+          })
+          .pipe(Effect.provideService(ActiveApplicationCompositionService, compositionService)),
+      ).toEqual(principal);
+      yield* expectFailure(
+        generatedModule.verifyActionPrincipal(`Bearer ${billingAssertion.token}`, {
+          currentTimeSeconds: Effect.succeed(1_700_000_001),
+          environment,
+          redemption: testRedemption,
+        }),
+        (error) => expect(isGeneratedPrincipalError('ActionPrincipalScopeError')(error)).toBe(true),
+      );
+      yield* expectFailure(
+        billingGeneratedModule.verifyActionPrincipal(`Bearer ${currentAssertion.token}`, {
+          currentTimeSeconds: Effect.succeed(1_700_000_001),
+          environment,
+          redemption: testRedemption,
+        }),
+        (error) => expect(isGeneratedPrincipalError('ActionPrincipalScopeError')(error)).toBe(true),
+      );
+      expect(yield* verify(retiringAssertion.token)).toEqual(principal);
+      yield* expectFailure(verify('not-a-jwt'), (error) =>
+        expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
+      );
+      yield* Effect.all(
+        [
+          { keys: [] },
+          { keys: [current.publicJwk, current.publicJwk] },
+          { keys: [{ ...current.publicJwk, d: 'private-material' }] },
+          { keys: [{ ...current.publicJwk, key_ops: ['sign'] }] },
+          { keys: [{ ...current.publicJwk, alg: 'HS256' }] },
+          { keys: [{ ...current.publicJwk, x: '' }] },
+        ].map(
+          Effect.fn(function* mergedScenario66(jwks) {
+            return yield* expectFailure(
+              verify(currentAssertion.token, {
+                ...environment,
+                ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify(jwks),
+              }),
+              (error) => expect(isGeneratedPrincipalError('ActionPrincipalConfigurationError')(error)).toBe(true),
+            );
           }),
-        ).toBe(200);
-        const generatedBindingBody =
-          yield* Schema.decodeUnknownEffect(GeneratedBindingResultSchema)(generatedBindingRawBody);
-        expect(generatedBindingBody).toEqual({ accepted: true });
-        expect(harness.snapshot().invocations).toHaveLength(1);
-        expect(harness.snapshot().transactionCount).toBe(1);
-      }),
-    );
-  }),
+        ),
+        { concurrency: 'unbounded' },
+      );
+      yield* expectFailure(
+        verify(currentAssertion.token, {
+          ...environment,
+          ONTOS_GATEWAY_ISSUER: 'file:///not-an-http-issuer',
+        }),
+        (error) => expect(isGeneratedPrincipalError('ActionPrincipalConfigurationError')(error)).toBe(true),
+      );
+      yield* expectFailure(
+        verify(
+          retiringAssertion.token,
+          {
+            ...environment,
+            ONTOS_GATEWAY_PUBLIC_JWKS: JSON.stringify({
+              keys: [current.publicJwk],
+            }),
+          },
+          1_700_000_000 + GATEWAY_ASSERTION_TTL_SECONDS + GATEWAY_ASSERTION_CLOCK_SKEW_SECONDS + 1,
+        ),
+        (error) => expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
+      );
+      const wrongAudience = yield* issue(current.configuration, 1_700_000_000, 'billing');
+      yield* expectFailure(verify(wrongAudience.token), (error) =>
+        expect(isGeneratedPrincipalError('ActionPrincipalScopeError')(error)).toBe(true),
+      );
+      const wrongIssuer = yield* issue(
+        { ...current.configuration, issuer: 'https://other.example.test' },
+        1_700_000_000,
+      );
+      yield* expectFailure(verify(wrongIssuer.token), (error) =>
+        expect(isGeneratedPrincipalError('ActionPrincipalScopeError')(error)).toBe(true),
+      );
+      const unknownKid = yield* issue(
+        {
+          ...current.configuration,
+          privateJwk: { ...current.configuration.privateJwk, kid: 'unknown' },
+        },
+        1_700_000_000,
+      );
+      yield* expectFailure(verify(unknownKid.token), (error) =>
+        expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
+      );
+      const expired = yield* issue(current.configuration, 1_699_999_000);
+      yield* expectFailure(verify(expired.token), (error) =>
+        expect(isGeneratedPrincipalError('ActionPrincipalExpiredError')(error)).toBe(true),
+      );
+      const future = yield* issue(current.configuration, 1_700_000_032);
+      yield* expectFailure(verify(future.token), (error) =>
+        expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
+      );
+      const signingKey = yield* Effect.promise(() => importJWK(current.configuration.privateJwk, 'EdDSA'));
+      const mismatchedSubject = yield* Effect.promise(() =>
+        new SignJWT({ principal, ver: 1 })
+          .setProtectedHeader({ alg: 'EdDSA', kid: 'current', typ: 'JWT' })
+          .setIssuer(fixtureGatewayIssuer)
+          .setAudience(inventorySlug)
+          .setSubject('70000000-0000-4000-8000-000000000001')
+          .setIssuedAt(1_700_000_000)
+          .setExpirationTime(1_700_000_300)
+          .setJti(fixtureGatewayJti)
+          .sign(signingKey),
+      );
+      yield* expectFailure(verify(mismatchedSubject), (error) =>
+        expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
+      );
+      const invalidContext = yield* Effect.promise(() =>
+        new SignJWT({
+          principal: { ...principal, principalId: 'not-a-uuid' },
+          ver: 1,
+        })
+          .setProtectedHeader({ alg: 'EdDSA', kid: 'current', typ: 'JWT' })
+          .setIssuer(fixtureGatewayIssuer)
+          .setAudience(inventorySlug)
+          .setSubject('not-a-uuid')
+          .setIssuedAt(1_700_000_000)
+          .setExpirationTime(1_700_000_300)
+          .setJti(fixtureGatewayJti)
+          .sign(signingKey),
+      );
+      yield* expectFailure(verify(invalidContext), (error) =>
+        expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
+      );
+      const hmacSecret = yield* Effect.promise(() => generateSecret('HS256'));
+      const hmacToken = yield* Effect.promise(() =>
+        new SignJWT({ principal, ver: 1 })
+          .setProtectedHeader({ alg: 'HS256', kid: 'current', typ: 'JWT' })
+          .setIssuer(fixtureGatewayIssuer)
+          .setAudience(inventorySlug)
+          .setSubject(principal.principalId)
+          .setIssuedAt(1_700_000_000)
+          .setExpirationTime(1_700_000_300)
+          .setJti(fixtureGatewayJti)
+          .sign(hmacSecret),
+      );
+      yield* expectFailure(verify(hmacToken), (error) =>
+        expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
+      );
+      const tokenParts = currentAssertion.token.split('.');
+      const encodedPayload = tokenParts[1] ?? '';
+      const tampered = `${tokenParts[0]}.${encodedPayload.startsWith('a') ? 'b' : 'a'}${encodedPayload.slice(1)}.${tokenParts[2]}`;
+      yield* expectFailure(verify(tampered), (error) =>
+        expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
+      );
+      yield* expectFailure(
+        generatedModule.verifyActionPrincipal(undefined, {
+          currentTimeSeconds: Effect.succeed(1_700_000_001),
+          environment,
+          redemption: testRedemption,
+        }),
+        (error) => expect(isGeneratedPrincipalError('ActionPrincipalMissingError')(error)).toBe(true),
+      );
+      yield* expectFailure(
+        generatedModule.verifyActionPrincipal('bearer malformed', {
+          currentTimeSeconds: Effect.succeed(1_700_000_001),
+          environment,
+          redemption: testRedemption,
+        }),
+        (error) => expect(isGeneratedPrincipalError('ActionPrincipalInvalidError')(error)).toBe(true),
+      );
+      yield* expectFailure(
+        generatedModule.verifyActionPrincipal(`Bearer ${currentAssertion.token}`, {
+          currentTimeSeconds: Effect.succeed(1_700_000_001),
+          environment: {},
+          redemption: testRedemption,
+        }),
+        (error) => expect(isGeneratedPrincipalError('ActionPrincipalConfigurationError')(error)).toBe(true),
+      );
+      const actionApi = HttpApi.make('generatedActionIdentityFixture').add(
+        HttpApiGroup.make('action').add(
+          HttpApiEndpoint.post('invoke', '/actions/invoke', {
+            error: [ActionAuthenticationProblemSchema, ActionVerificationUnavailableProblemSchema],
+            success: TrustedPrincipalContextSchema,
+          }),
+        ),
+      );
+      let actionReached = false;
+      let endpointEnvironment: GeneratedPrincipalEnvironment = environment;
+      const markActionReached = Effect.sync(() => {
+        actionReached = true;
+      });
+      const actionGroupLive = HttpApiBuilder.group(actionApi, 'action', (handlers) =>
+        handlers.handle('invoke', ({ request }) =>
+          generatedModule
+            .verifyActionPrincipal(request.headers['authorization'], {
+              currentTimeSeconds: Effect.succeed(1_700_000_001),
+              environment: endpointEnvironment,
+              redemption: testRedemption,
+            })
+            .pipe(
+              Effect.provideService(ActiveApplicationCompositionService, compositionService),
+              Effect.tap(markActionReached),
+              Effect.catchTags(generatedPrincipalErrorHandlers),
+            ),
+        ),
+      );
+      const actionRuntime = defineEffectBff({
+        api: actionApi,
+        layer: HttpApiBuilder.layer(actionApi).pipe(Layer.provide(actionGroupLive)),
+      });
+      const actionHandler = actionRuntime.createHandler();
+      yield* Effect.addFinalizer(() => Effect.promise(() => actionHandler.dispose()));
+      const missingResponse = yield* Effect.promise(() =>
+        actionHandler.handler(new Request(actionInvokeUrl, { method: 'POST' })),
+      );
+      expect(missingResponse.status).toBe(401);
+      expect(missingResponse.headers.get('www-authenticate')).toBe('Bearer');
+      expect(missingResponse.headers.get('content-type') ?? '').toMatch(/application\/problem\+json/u);
+      expect(actionReached).toBe(false);
+      endpointEnvironment = {};
+      const unavailableResponse = yield* Effect.promise(() =>
+        actionHandler.handler(
+          new Request(actionInvokeUrl, {
+            headers: { authorization: `Bearer ${currentAssertion.token}` },
+            method: 'POST',
+          }),
+        ),
+      );
+      expect(unavailableResponse.status).toBe(503);
+      expect(
+        (yield* Schema.decodeUnknownEffect(RetryableProblemSchema)(
+          yield* Effect.promise(() => unavailableResponse.json()),
+        )).retryable,
+      ).toBe(true);
+      expect(actionReached).toBe(false);
+      endpointEnvironment = environment;
+      const successResponse = yield* Effect.promise(() =>
+        actionHandler.handler(
+          new Request(actionInvokeUrl, {
+            headers: { authorization: `Bearer ${currentAssertion.token}` },
+            method: 'POST',
+          }),
+        ),
+      );
+      expect(successResponse.status).toBe(200);
+      expect(yield* Effect.promise(() => successResponse.json())).toEqual(principal);
+      expect(actionReached).toBe(true);
+
+      const generatedBindingApi = HttpApi.make('generatedActionRunnerFixture').add(
+        HttpApiGroup.make('action').add(
+          HttpApiEndpoint.post('invoke', '/actions/generated-runner', {
+            error: [ActionAuthenticationProblemSchema, ActionVerificationUnavailableProblemSchema],
+            success: GeneratedBindingResultSchema,
+          }),
+        ),
+      );
+      const runGeneratedActionHttp = generatedActionHttpRunnerModule.bindActionHttpRunner({
+        authentication: actionAuthenticationProblem,
+        unavailable: actionVerificationUnavailableProblem,
+      });
+      const harness = yield* ownerHarnessModule.makeHarness(compositionService);
+      const generatedBindingGroupLive = HttpApiBuilder.group(generatedBindingApi, 'action', (handlers) =>
+        handlers.handle('invoke', ({ request }) =>
+          ownerHarnessModule.runWithOwnedAction(runGeneratedActionHttp, {
+            endpointHeaders: {
+              idempotencyKey: request.headers['idempotency-key'],
+              traceId: 'generated-trace',
+            },
+            internalProblem: actionVerificationUnavailableProblem,
+            invalidCorrelationProblem: actionAuthenticationProblem,
+            mapError: actionVerificationUnavailableProblem,
+            payload: {},
+            requestHeaders: {
+              authorization: Redacted.make(request.headers['authorization']),
+              'x-correlation-id': request.headers['x-correlation-id'],
+            },
+          }),
+        ),
+      ).pipe(
+        Layer.provide(Layer.orDie(generatedModule.ActionPrincipalVerifierLive)),
+        Layer.provide(Layer.succeed(GatewayAssertionRedemptionService, testRedemption)),
+        Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+        Layer.provide(Layer.succeed(ActiveApplicationCompositionSource, { load: Effect.succeed(encodedComposition) })),
+        Layer.provide(harness.layer),
+      );
+      const generatedBindingRuntime = defineEffectBff({
+        api: generatedBindingApi,
+        layer: HttpApiBuilder.layer(generatedBindingApi).pipe(
+          Layer.provide(generatedBindingGroupLive),
+          Layer.provideMerge(harness.layer),
+        ),
+      });
+      const generatedBindingHandler = generatedBindingRuntime.createHandler();
+      yield* Effect.addFinalizer(() => Effect.promise(() => generatedBindingHandler.dispose()));
+      const liveIssuedAt = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+      const liveAssertion = yield* issue(current.configuration, liveIssuedAt);
+      const generatedBindingResponse = yield* Effect.promise(() =>
+        generatedBindingHandler.handler(
+          new Request('https://inventory.example.test/actions/generated-runner', {
+            headers: {
+              authorization: `Bearer ${liveAssertion.token}`,
+              'idempotency-key': 'generated-owner-binding-fixture',
+              'x-correlation-id': 'generated-runner-correlation',
+            },
+            method: 'POST',
+          }),
+        ),
+      );
+      const generatedBindingRawBody: unknown = yield* Effect.promise(() => generatedBindingResponse.json());
+      expect(
+        generatedBindingResponse.status,
+        JSON.stringify({
+          body: generatedBindingRawBody,
+          snapshot: harness.snapshot(),
+        }),
+      ).toBe(200);
+      const generatedBindingBody =
+        yield* Schema.decodeUnknownEffect(GeneratedBindingResultSchema)(generatedBindingRawBody);
+      expect(generatedBindingBody).toEqual({ accepted: true });
+      expect(harness.snapshot().invocations).toHaveLength(1);
+      expect(harness.snapshot().transactionCount).toBe(1);
+    }),
+  );
+});
+
+const renderLocalizedPage = Effect.fn(function* scenario82() {
+  yield* withFixture(
+    Effect.fn(function* scenario83(fixture) {
+      yield* run(fixture, scaffoldCommand.microverticalPage, [
+        scaffoldFlag.vertical,
+        inventorySlug,
+        '--page',
+        'customers',
+      ]);
+      yield* Effect.promise(() =>
+        mkdir(path.join(fixture.root, 'node_modules', '@modern-js'), {
+          recursive: true,
+        }),
+      );
+      yield* Effect.all(
+        ['react', 'react-dom'].map(
+          Effect.fn(function* scenario84(packageName) {
+            return yield* Effect.promise(() =>
+              symlink(
+                path.join(appRoot, 'apps', shellAppId, 'node_modules', packageName),
+                path.join(fixture.root, 'node_modules', packageName),
+                'dir',
+              ),
+            );
+          }),
+        ),
+        { concurrency: 'unbounded' },
+      );
+      yield* write(
+        fixture.root,
+        'node_modules/@modern-js/plugin-i18n/package.json',
+        json({
+          exports: { './runtime': './runtime.tsx', './runtime/consumer': './runtime.tsx' },
+          name: '@modern-js/plugin-i18n',
+          type: 'module',
+        }),
+      );
+      yield* write(
+        fixture.root,
+        'node_modules/@modern-js/plugin-i18n/runtime.tsx',
+        `import { createContext, useContext } from 'react';
+import type { ReactNode } from 'react';
+
+interface BoundaryValue {
+  readonly defaultNamespace: string;
+  readonly resources: Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, string>>>>>>;
+}
+
+const BoundaryContext = createContext<BoundaryValue>({ defaultNamespace: '', resources: {} });
+
+export const FederatedI18nBoundary = ({
+  children,
+  defaultNamespace,
+  resources,
+}: BoundaryValue & { readonly children: ReactNode }) => (
+  <BoundaryContext.Provider value={{ defaultNamespace, resources }}>
+    {children}
+  </BoundaryContext.Provider>
 );
 
-it.live(
-  'generates one self-contained typed fail-closed Action and preserves package metadata',
-  Effect.fn(function* scenario38() {
-    yield* withFixture(
-      Effect.fn(function* scenario39(fixture) {
-        yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', 'create-order2']);
-        const action = yield* readFixtureFile(
-          fixture.root,
-          'verticals/inventory-stock/src/actions/create-order2.action.ts',
-        );
-        expect(action).toBe(`// @generated by OntOS Codesmith Action v1
+export const useModernI18n = () => {
+  const boundary = useContext(BoundaryContext);
+  return {
+    t: (key: string) =>
+      boundary.resources[process.env['PAGE_LANGUAGE'] ?? 'en']?.[boundary.defaultNamespace]?.[key] ??
+      key,
+  };
+};
+`,
+      );
+      const runnerPath = path.join(fixture.root, 'render-generated-page.tsx');
+      yield* Effect.promise(() =>
+        writeFile(
+          runnerPath,
+          `import { renderToStaticMarkup } from 'react-dom/server';
+import Page from './verticals/inventory-stock/src/routes/[lang]/inventory-stock/customers/page.tsx';
+
+process.stdout.write(renderToStaticMarkup(<Page />));
+`,
+          'utf-8',
+        ),
+      );
+      const bundlePath = path.join(fixture.root, 'render-generated-page.cjs');
+      const bundle = spawnSync(
+        esbuildPath,
+        [runnerPath, '--bundle', '--format=cjs', '--jsx=automatic', '--platform=node', `--outfile=${bundlePath}`],
+        { cwd: fixture.root, encoding: 'utf-8' },
+      );
+      expect(bundle.error).toBeUndefined();
+      expect(bundle.status, bundle.stderr).toBe(0);
+      // A generated page ships no CSS of its own: the kit stylesheet the Shell loads styles it.
+      expect(existsSync(path.join(fixture.root, 'render-generated-page.css'))).toBe(false);
+      const renderLanguage = (language: 'cs' | 'en') =>
+        spawnSync(process.execPath, [bundlePath], {
+          cwd: fixture.root,
+          encoding: 'utf-8',
+          env: { PAGE_LANGUAGE: language },
+        });
+      const english = renderLanguage('en');
+      const czech = renderLanguage('cs');
+      expect(english.status, english.stderr).toBe(0);
+      expect(czech.status, czech.stderr).toBe(0);
+      expect(english.stdout).toMatch(/>New Page<\/h1>/u);
+      expect(czech.stdout).toMatch(/>Nová stránka<\/h1>/u);
+    }),
+  );
+});
+
+const extendFormattedOwner = Effect.fn(function* scenario85() {
+  yield* withFixture(
+    Effect.fn(function* scenario86(fixture) {
+      const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
+      const formattedOwnerPaths = [inventoryManifestFile, inventoryRegistrationFile] as const;
+      const formatOwners = Effect.fn(function* scenario87() {
+        for (const relativePath of formattedOwnerPaths) {
+          const filePath = path.join(fixture.root, relativePath);
+          const formatted = spawnSync(oxfmtPath, [`--stdin-filepath=${relativePath}`], {
+            cwd: appRoot,
+            encoding: 'utf-8',
+            input: yield* Effect.promise(() => readFile(filePath, 'utf-8')),
+          });
+          expect(formatted.status, formatted.stderr).toBe(0);
+          yield* Effect.promise(() => writeFile(filePath, formatted.stdout, 'utf-8'));
+        }
+      });
+
+      yield* run(fixture, scaffoldCommand.microverticalPage, [
+        scaffoldFlag.vertical,
+        inventorySlug,
+        '--page',
+        fixtureName.purchaseOrdersPage,
+      ]);
+      yield* formatOwners();
+
+      yield* run(fixture, scaffoldCommand.microverticalPage, [
+        scaffoldFlag.vertical,
+        inventorySlug,
+        '--page',
+        'customers',
+      ]);
+      yield* formatOwners();
+
+      yield* run(fixture, scaffoldCommand.microverticalPage, [
+        scaffoldFlag.vertical,
+        inventorySlug,
+        '--page',
+        'customer-notes',
+      ]);
+
+      const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
+      const registration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
+      yield* Effect.all(
+        ['customer-notes', 'customers', fixtureName.purchaseOrdersPage].map(
+          Effect.fn(function* scenario89(page) {
+            expect(manifest).toMatch(new RegExp(`inventory\\.stock\\.page\\.${page}`, 'u'));
+            expect(registration).toMatch(new RegExp(`'page-${page}'`, 'u'));
+            yield* Effect.promise(() =>
+              stat(
+                path.join(fixture.root, `verticals/inventory-stock/src/routes/[lang]/inventory-stock/${page}/page.tsx`),
+              ),
+            );
+          }),
+        ),
+        { concurrency: 'unbounded' },
+      );
+      expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
+    }),
+  );
+});
+
+const rejectObsoleteOutput = Effect.fn(function* mergedScenario78() {
+  yield* withFixture(
+    Effect.fn(function* mergedScenario77(fixture) {
+      const generatorArguments = [scaffoldFlag.vertical, inventorySlug, '--page', 'orders', '--url', '/orders'];
+      yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
+      yield* write(
+        fixture.root,
+        inventoryOrdersRouteFile,
+        `import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
+import { UltramodernRouteHead } from '../../ultramodern-route-head';
+
+export const OrdersPage = () => {
+  const { t } = useModernI18n();
+  const headingId = 'orders-heading';
+
+  return (
+    <>
+      <UltramodernRouteHead />
+      <main className="inventory:min-h-screen inventory:bg-(--color-page-bg) inventory:px-4 inventory:py-8 inventory:text-(--color-page-fg) inventory:sm:px-8 inventory:lg:px-12">
+        <div className="inventory:mx-auto inventory:flex inventory:max-w-5xl inventory:flex-col inventory:gap-8">
+          <header className="inventory:space-y-3">
+            <h1
+              className="inventory:text-3xl inventory:font-bold inventory:sm:text-4xl"
+              id={headingId}
+            >
+              {t('inventory.pages.orders.title')}
+            </h1>
+            <p className="inventory:max-w-2xl inventory:text-base inventory:sm:text-lg">
+              {t('inventory.pages.orders.description')}
+            </p>
+          </header>
+          <section
+            aria-labelledby={headingId}
+            className="inventory:bg-(--color-surface) inventory:p-6 inventory:sm:p-8"
+          >
+            <p>{t('inventory.pages.orders.empty')}</p>
+          </section>
+        </div>
+      </main>
+    </>
+  );
+};
+
+export default OrdersPage;
+`,
+      );
+      yield* Effect.all(
+        ['cs', 'en'].map(
+          Effect.fn(function* mergedScenario76(locale) {
+            const localePath = path.join(fixture.root, `verticals/inventory-stock/locales/${locale}/inventory.json`);
+            const catalog = yield* decodeInventoryLocale(yield* Effect.promise(() => readFile(localePath, 'utf-8')));
+            const ordersPage =
+              locale === 'cs'
+                ? {
+                    description: 'Tato stránka je připravena k implementaci.',
+                    empty: 'Zatím zde není žádný obsah.',
+                    title: 'Nová stránka',
+                  }
+                : {
+                    description: pagePlaceholder,
+                    empty: 'No content has been added yet.',
+                    title: 'New Page',
+                  };
+            const nextCatalog = yield* Schema.decodeUnknownEffect(Schema.Json)({
+              ...catalog,
+              inventory: {
+                ...catalog.inventory,
+                pages: { ...catalog.inventory.pages, orders: ordersPage },
+              },
+            });
+            yield* Effect.promise(() => writeFile(localePath, json(nextCatalog), 'utf-8'));
+          }),
+        ),
+        { concurrency: 'unbounded' },
+      );
+
+      yield* assertScaffoldRefused(
+        fixture,
+        scaffoldCommand.microverticalPage,
+        generatorArguments,
+        /page route already exists or collides/u,
+      );
+    }),
+  );
+});
+
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('rejects malformed command contracts and leaves the fixture unchanged', rejectMalformedCommands);
+
+  suite.effect(
+    'generates one immutable Action identity boundary and exact direct dependencies',
+    Effect.fn(function* mergedScenario50() {
+      yield* withFixture(
+        Effect.fn(function* mergedScenario49(fixture) {
+          const shellBefore = yield* readFixtureFile(fixture.root, shellSentinelFile);
+          const topologyBefore = yield* readFixtureFile(fixture.root, topologyFile);
+          const result = yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+          ]);
+          expect(result.kind).toBe('generated');
+          const server = yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile);
+          const actionHttpRunner = yield* readFixtureFile(fixture.root, inventoryActionHttpRunnerFile);
+          const client = yield* readFixtureFile(fixture.root, inventoryActionGatewayFile);
+          const redemption = yield* readFixtureFile(
+            fixture.root,
+            'verticals/inventory-stock/api/auth/gateway-assertion-redemption.ts',
+          );
+          for (const source of [server, client]) {
+            expect(source).toMatch(/@ontos-action-boundary-owner inventory-stock/u);
+            expect(source).toMatch(/@ontos-action-boundary-audience inventory-stock/u);
+            expect(source).toMatch(/ACTION_GATEWAY_AUDIENCE = 'inventory-stock'/u);
+          }
+          expect(server).toMatch(/@app\/gateway-principal-verifier\/server/u);
+          expect(server).toMatch(/bindGatewayPrincipalVerifier\(ACTION_GATEWAY_AUDIENCE, ultramodernApiMarker\)/u);
+          expect(server).toMatch(/from '\.\.\/\.\.\/shared\/ultramodern-build\.ts'/u);
+          expect(server).toMatch(/ActiveApplicationCompositionConfigLive/u);
+          expect(server).not.toMatch(/createLocalJWKSet|decodeProtectedHeader|jwtVerify|PublicVerificationKeySchema/u);
+          expect(client).toMatch(/makeOperationGateway as makeSharedOperationGateway/u);
+          expect(client).toMatch(/makeSharedOperationGateway\(ACTION_GATEWAY_AUDIENCE, acquire\)/u);
+          expect(client).toMatch(/export const operationGateway = makeOperationGateway\(\)/u);
+          expect(client).not.toMatch(/ActionGatewayIssuer|ActionGatewayAttempt|makeActionGateway|\bactionGateway\b/u);
+          expect(client).not.toMatch(/Effect\.flatMap|Bearer \$\{|acquire\(\{ audience/u);
+          expect(client).not.toMatch(
+            /api\/auth\/action-principal|gateway-assertion-redemption|GatewayContextProtectedHeader|verticals\//u,
+          );
+          expect(client).not.toMatch(/localStorage|sessionStorage/u);
+          expect(server).toMatch(/verifyAndRedeem/u);
+          expect(actionHttpRunner).toMatch(/bindGovernedActionHttp/u);
+          expect(actionHttpRunner).toMatch(/bindActionHttpRunner/u);
+          expect(actionHttpRunner).toMatch(/authenticateOperationPrincipal/u);
+          expect(actionHttpRunner).not.toMatch(/ActionRuntime|ActionCoreError|HttpApiEndpoint/u);
+          expect(redemption).toMatch(/GatewayAssertionRedemptionUnavailableError/u);
+          const packageJson = yield* decodeFixturePackage(yield* readFixtureFile(fixture.root, inventoryPackageFile));
+          expect(packageJson.dependencies).toEqual({
+            '@app/core-runtime': workspaceVersion,
+            '@app/gateway-principal-verifier': workspaceVersion,
+            '@app/shared-contracts': workspaceVersion,
+            '@effect/platform-node': effectReleaseVersion,
+            effect: effectReleaseVersion,
+            zeta: '1.0.0',
+          });
+          expect(packageJson.scripts['existing']).toBe(preservedFixtureValue);
+          expect(yield* readFixtureFile(fixture.root, shellSentinelFile)).toBe(shellBefore);
+          expect(yield* readFixtureFile(fixture.root, topologyFile)).toBe(topologyBefore);
+        }),
+      );
+    }),
+  );
+
+  suite.effect(
+    'Action identity boundary preflight refuses unsafe writes',
+    Effect.fn(function* scenario30() {
+      yield* withFixture(
+        Effect.fn(function* scenario31(fixture) {
+          yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
+          const afterFirstRun = yield* snapshotTree(fixture.root);
+          yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
+          expect(yield* snapshotTree(fixture.root)).toEqual(afterFirstRun);
+        }),
+      );
+      yield* withFixture(
+        Effect.fn(function* scenario32(fixture) {
+          yield* write(
+            fixture.root,
+            inventoryActionPrincipalFile,
+            `// Owner-authored identity adapter
+export const ownerCode = true;
+`,
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.microverticalActionBoundary,
+            [scaffoldFlag.vertical, inventorySlug],
+            /refusing to overwrite existing business file/u,
+          );
+        }),
+      );
+    }),
+  );
+
+  suite.effect('governed generators reject legacy principal boundaries before writing files', rejectLegacyPrincipals);
+
+  suite.effect(
+    'action boundary reruns reject a boundary without the staff namespace registration',
+    Effect.fn(function* rejectBoundaryWithoutStaffNamespace() {
+      yield* withFixture(
+        Effect.fn(function* rejectBoundaryWithoutStaffNamespaceFixture(fixture) {
+          yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
+          const generated = yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile);
+          const stale = generated
+            .replace(/^import \{ staffAuthenticationNamespaceRegistryLayer \}.*\n/mu, '')
+            .replaceAll(/(?<!\s)\s*\| ReturnType<typeof staffAuthenticationNamespaceRegistryLayer>/gu, '')
+            .replace(/staffAuthenticationNamespaceRegistryLayer\(\[ACTION_GATEWAY_AUDIENCE\]\)/u, 'Layer.empty');
+          expect(stale).not.toMatch(/AuthenticationNamespaceRegistry/u);
+          yield* write(fixture.root, inventoryActionPrincipalFile, stale);
+          const before = yield* snapshotTree(fixture.root);
+          yield* expectFailure(
+            run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]),
+            (error) =>
+              expect(String(error)).toMatch(
+                /incompatible generated Action boundary:.*Register the staff authentication namespace for this audience/u,
+              ),
+          );
+          expect(yield* snapshotTree(fixture.root)).toEqual(before);
+        }),
+      );
+    }),
+  );
+
+  suite.effect(
+    'governed generation preserves compatible owner principal adaptations',
+    Effect.fn(function* preserveOwnerPrincipalAdaptations() {
+      yield* withFixture(
+        Effect.fn(function* preserveOwnerPrincipalFixture(fixture) {
+          yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
+          const adapted = `${yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile)}\n// Owner-specific diagnostics remain private to this adapter.\n`;
+          yield* write(fixture.root, inventoryActionPrincipalFile, adapted);
+          yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
+          yield* run(fixture, scaffoldCommand.moduleApi, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.resourceDetail,
+          ]);
+          expect(yield* readFixtureFile(fixture.root, inventoryActionPrincipalFile)).toBe(adapted);
+        }),
+      );
+    }),
+  );
+
+  suite.effect(
+    'generated verifier executes real Shell assertions and overlapping Ed25519 rotation',
+    verifyShellRotation,
+  );
+
+  suite.effect(
+    'generates one self-contained typed fail-closed Action and preserves package metadata',
+    Effect.fn(function* scenario38() {
+      yield* withFixture(
+        Effect.fn(function* scenario39(fixture) {
+          yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', 'create-order2']);
+          const action = yield* readFixtureFile(
+            fixture.root,
+            'verticals/inventory-stock/src/actions/create-order2.action.ts',
+          );
+          expect(action).toBe(`// @generated by OntOS Codesmith Action v1
 // @ontos-action-owner inventory.stock
 // @ontos-action-slug create-order2
 import { Effect, Schema } from 'effect';
@@ -3627,82 +3871,85 @@ export const createOrder2Action = defineAction(
 // <generated-outbox-message-exports>
 // </generated-outbox-message-exports>
 `);
-        const packageJson = yield* decodeFixturePackage(yield* readFixtureFile(fixture.root, inventoryPackageFile));
-        expect(packageJson.dependencies).toEqual({
-          '@app/core-runtime': workspaceVersion,
-          '@effect/platform-node': effectReleaseVersion,
-          zeta: '1.0.0',
-        });
-        expect(packageJson.scripts['existing']).toBe(preservedFixtureValue);
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          [scaffoldFlag.vertical, inventorySlug, '--action', 'create-order2'],
-          /refusing to overwrite/u,
-        );
-      }),
-    );
-  }),
-);
+          const packageJson = yield* decodeFixturePackage(yield* readFixtureFile(fixture.root, inventoryPackageFile));
+          expect(packageJson.dependencies).toEqual({
+            '@app/core-runtime': workspaceVersion,
+            '@effect/platform-node': effectReleaseVersion,
+            zeta: '1.0.0',
+          });
+          expect(packageJson.scripts['existing']).toBe(preservedFixtureValue);
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            [scaffoldFlag.vertical, inventorySlug, '--action', 'create-order2'],
+            /refusing to overwrite/u,
+          );
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'generates an owner-local Action service without overwriting business logic',
-  Effect.fn(function* scenario40() {
-    yield* withFixture(
-      Effect.fn(function* scenario41(fixture) {
-        yield* run(fixture, scaffoldCommand.actionService, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--service',
-          'inventory-persistence',
-        ]);
-        const service = yield* readFixtureFile(
-          fixture.root,
-          'verticals/inventory-stock/src/services/inventory-persistence.service.ts',
-        );
-        expect(service).toBe(`// @generated by OntOS Codesmith Action Service v1
+  suite.effect(
+    'generates an owner-local Action service without overwriting business logic',
+    Effect.fn(function* scenario40() {
+      yield* withFixture(
+        Effect.fn(function* scenario41(fixture) {
+          yield* run(fixture, scaffoldCommand.actionService, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--service',
+            'inventory-persistence',
+          ]);
+          const service = yield* readFixtureFile(
+            fixture.root,
+            'verticals/inventory-stock/src/services/inventory-persistence.service.ts',
+          );
+          expect(service).toBe(`// @generated by OntOS Codesmith Action Service v1
 import { Effect } from 'effect';
 
 export const inventoryPersistenceService = () => Effect.succeed({});
 `);
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.actionService,
-          [scaffoldFlag.vertical, inventorySlug, '--service', 'inventory-persistence'],
-          /refusing to overwrite/u,
-        );
-      }),
-    );
-  }),
-);
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.actionService,
+            [scaffoldFlag.vertical, inventorySlug, '--service', 'inventory-persistence'],
+            /refusing to overwrite/u,
+          );
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'generates exactly one private owner-local external HTTP adapter',
-  Effect.fn(function* scenario42() {
-    yield* withFixture(
-      Effect.fn(function* scenario43(fixture) {
-        const before = yield* snapshotTree(fixture.root);
-        const result = yield* run(fixture, scaffoldCommand.externalHttpAdapter, [
-          scaffoldFlag.vertical,
-          'contacts',
-          scaffoldFlag.provider,
-          'ares',
-          scaffoldFlag.operation,
-          'subject',
-        ]);
-        const adapterPath = path.join(fixture.root, 'verticals/contacts/src/integrations/ares/ares-subject.service.ts');
-        expect(result).toEqual({
-          kind: 'generated',
-          result: { adapterPath },
-        });
-        const after = yield* snapshotTree(fixture.root);
-        const changedPaths = new Set([
-          ...Object.keys(before).filter((file) => before[file] !== after[file]),
-          ...Object.keys(after).filter((file) => before[file] !== after[file]),
-        ]);
-        expect([...changedPaths]).toEqual(['verticals/contacts/src/integrations/ares/ares-subject.service.ts']);
-        expect(after['verticals/contacts/src/integrations/ares/ares-subject.service.ts'])
-          .toBe(`// @generated by OntOS Codesmith External HTTP Adapter v1
+  suite.effect(
+    'generates exactly one private owner-local external HTTP adapter',
+    Effect.fn(function* scenario42() {
+      yield* withFixture(
+        Effect.fn(function* scenario43(fixture) {
+          const before = yield* snapshotTree(fixture.root);
+          const result = yield* run(fixture, scaffoldCommand.externalHttpAdapter, [
+            scaffoldFlag.vertical,
+            'contacts',
+            scaffoldFlag.provider,
+            'ares',
+            scaffoldFlag.operation,
+            'subject',
+          ]);
+          const adapterPath = path.join(
+            fixture.root,
+            'verticals/contacts/src/integrations/ares/ares-subject.service.ts',
+          );
+          expect(result).toEqual({
+            kind: 'generated',
+            result: { adapterPath },
+          });
+          const after = yield* snapshotTree(fixture.root);
+          const changedPaths = new Set([
+            ...Object.keys(before).filter((file) => before[file] !== after[file]),
+            ...Object.keys(after).filter((file) => before[file] !== after[file]),
+          ]);
+          expect([...changedPaths]).toEqual(['verticals/contacts/src/integrations/ares/ares-subject.service.ts']);
+          expect(after['verticals/contacts/src/integrations/ares/ares-subject.service.ts'])
+            .toBe(`// @generated by OntOS Codesmith External HTTP Adapter v1
 import { Context, Effect, Layer, Schema } from 'effect';
 import { HttpClient } from 'effect/http';
 
@@ -3739,454 +3986,465 @@ const makeAresSubjectService = Effect.gen(function* () {
 
 export const AresSubjectServiceLive = Layer.effect(AresSubjectService, makeAresSubjectService);
 `);
-        const source = after['verticals/contacts/src/integrations/ares/ares-subject.service.ts'] ?? '';
-        expect(source).toMatch(/HttpClient\.HttpClient/u);
-        expect(source).toMatch(/Layer\.effect/u);
-        expect(source).not.toMatch(
-          /fetch\(|httpClient\.(?:execute|get|head|post|patch|put|del|options)\(|https?:\/\//u,
-        );
-
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.externalHttpAdapter,
-          [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'subject'],
-          /refusing to overwrite/u,
-        );
-      }),
-    );
-  }),
-);
-
-it.live(
-  'rejects unsafe external HTTP adapter command input without writing',
-  Effect.fn(function* scenario44() {
-    yield* withFixture(
-      Effect.fn(function* scenario45(fixture) {
-        const before = yield* snapshotTree(fixture.root);
-        const invalidCalls: readonly [readonly string[], RegExp][] = [
-          [[scaffoldFlag.vertical, 'contacts', scaffoldFlag.operation, 'subject'], /missing required flag --provider/u],
-          [[scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares'], /missing required flag --operation/u],
-          [[scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'subject'], /missing required flag --vertical/u],
-          [
-            [
-              scaffoldFlag.vertical,
-              'contacts',
-              scaffoldFlag.provider,
-              'ares',
-              scaffoldFlag.operation,
-              'subject',
-              '--unknown',
-              'x',
-            ],
-            /unknown flag --unknown/u,
-          ],
-          [
-            [
-              scaffoldFlag.vertical,
-              'contacts',
-              scaffoldFlag.provider,
-              'ares',
-              scaffoldFlag.provider,
-              'other',
-              scaffoldFlag.operation,
-              'subject',
-            ],
-            /only once/u,
-          ],
-          [
-            [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'Ares', scaffoldFlag.operation, 'subject'],
-            /provider must be canonical lower-kebab-case/u,
-          ],
-          [
-            [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'Subject'],
-            /operation must be canonical lower-kebab-case/u,
-          ],
-          [
-            [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'src', scaffoldFlag.operation, 'subject'],
-            /provider must be canonical lower-kebab-case/u,
-          ],
-          [
-            [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'node_modules'],
-            /operation must be canonical lower-kebab-case/u,
-          ],
-          [
-            [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, '../ares', scaffoldFlag.operation, 'subject'],
-            /provider must be canonical lower-kebab-case/u,
-          ],
-          [
-            [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, '../subject'],
-            /operation must be canonical lower-kebab-case/u,
-          ],
-          [
-            [scaffoldFlag.vertical, 'missing', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'subject'],
-            /package metadata is missing/u,
-          ],
-        ];
-        for (const [generatorArguments, expected] of invalidCalls) {
-          yield* expectFailure(run(fixture, scaffoldCommand.externalHttpAdapter, generatorArguments), (error) =>
-            expect(String(error)).toMatch(expected),
+          const source = after['verticals/contacts/src/integrations/ares/ares-subject.service.ts'] ?? '';
+          expect(source).toMatch(/HttpClient\.HttpClient/u);
+          expect(source).toMatch(/Layer\.effect/u);
+          expect(source).not.toMatch(
+            /fetch\(|httpClient\.(?:execute|get|head|post|patch|put|del|options)\(|https?:\/\//u,
           );
-          expect(yield* snapshotTree(fixture.root)).toEqual(before);
-        }
-      }),
-    );
-  }),
-);
 
-it.live(
-  'external HTTP adapter planner rejects malformed OntOS ownership atomically',
-  Effect.fn(function* scenario47() {
-    yield* withFixture(
-      Effect.fn(function* scenario48(fixture) {
-        const manifestPath = path.join(fixture.root, 'verticals/contacts/vertical.manifest.ts');
-        const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
-        yield* Effect.promise(() =>
-          writeFile(
-            manifestPath,
-            manifest.replace('// @generated by OntOS Codesmith Module Contract v1', '// developer-owned manifest'),
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.externalHttpAdapter,
-          [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'subject'],
-          /is not a generated module owner/u,
-        );
-      }),
-    );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.externalHttpAdapter,
+            [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'subject'],
+            /refusing to overwrite/u,
+          );
+        }),
+      );
+    }),
+  );
 
-    yield* withFixture(
-      Effect.fn(function* scenario49(fixture) {
-        yield* write(
-          fixture.root,
-          'verticals/contacts/src/integrations',
-          'planner fixture blocks the required directory\n',
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.externalHttpAdapter,
-          [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'subject'],
-          /ENOTDIR|not a directory/u,
-        );
-      }),
-    );
-  }),
-);
+  suite.effect(
+    'rejects unsafe external HTTP adapter command input without writing',
+    Effect.fn(function* scenario44() {
+      yield* withFixture(
+        Effect.fn(function* scenario45(fixture) {
+          const before = yield* snapshotTree(fixture.root);
+          const invalidCalls: readonly [readonly string[], RegExp][] = [
+            [
+              [scaffoldFlag.vertical, 'contacts', scaffoldFlag.operation, 'subject'],
+              /missing required flag --provider/u,
+            ],
+            [[scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares'], /missing required flag --operation/u],
+            [[scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'subject'], /missing required flag --vertical/u],
+            [
+              [
+                scaffoldFlag.vertical,
+                'contacts',
+                scaffoldFlag.provider,
+                'ares',
+                scaffoldFlag.operation,
+                'subject',
+                '--unknown',
+                'x',
+              ],
+              /unknown flag --unknown/u,
+            ],
+            [
+              [
+                scaffoldFlag.vertical,
+                'contacts',
+                scaffoldFlag.provider,
+                'ares',
+                scaffoldFlag.provider,
+                'other',
+                scaffoldFlag.operation,
+                'subject',
+              ],
+              /only once/u,
+            ],
+            [
+              [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'Ares', scaffoldFlag.operation, 'subject'],
+              /provider must be canonical lower-kebab-case/u,
+            ],
+            [
+              [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'Subject'],
+              /operation must be canonical lower-kebab-case/u,
+            ],
+            [
+              [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'src', scaffoldFlag.operation, 'subject'],
+              /provider must be canonical lower-kebab-case/u,
+            ],
+            [
+              [
+                scaffoldFlag.vertical,
+                'contacts',
+                scaffoldFlag.provider,
+                'ares',
+                scaffoldFlag.operation,
+                'node_modules',
+              ],
+              /operation must be canonical lower-kebab-case/u,
+            ],
+            [
+              [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, '../ares', scaffoldFlag.operation, 'subject'],
+              /provider must be canonical lower-kebab-case/u,
+            ],
+            [
+              [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, '../subject'],
+              /operation must be canonical lower-kebab-case/u,
+            ],
+            [
+              [scaffoldFlag.vertical, 'missing', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'subject'],
+              /package metadata is missing/u,
+            ],
+          ];
+          for (const [generatorArguments, expected] of invalidCalls) {
+            yield* expectFailure(run(fixture, scaffoldCommand.externalHttpAdapter, generatorArguments), (error) =>
+              expect(String(error)).toMatch(expected),
+            );
+            expect(yield* snapshotTree(fixture.root)).toEqual(before);
+          }
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'Action generation rejects unrelated imports in its governed owner slots',
-  Effect.fn(function* scenario50() {
-    yield* withFixture(
-      Effect.fn(function* scenario51(fixture) {
-        const manifestPath = path.join(fixture.root, inventoryManifestFile);
-        const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
-        yield* Effect.promise(() =>
-          writeFile(
-            manifestPath,
-            manifest.replace(
-              '// <generated-module-manifest-imports>',
-              `// <generated-module-manifest-imports>
+  suite.effect(
+    'external HTTP adapter planner rejects malformed OntOS ownership atomically',
+    Effect.fn(function* scenario47() {
+      yield* withFixture(
+        Effect.fn(function* scenario48(fixture) {
+          const manifestPath = path.join(fixture.root, 'verticals/contacts/vertical.manifest.ts');
+          const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
+          yield* Effect.promise(() =>
+            writeFile(
+              manifestPath,
+              manifest.replace('// @generated by OntOS Codesmith Module Contract v1', '// developer-owned manifest'),
+              'utf-8',
+            ),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.externalHttpAdapter,
+            [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'subject'],
+            /is not a generated module owner/u,
+          );
+        }),
+      );
+
+      yield* withFixture(
+        Effect.fn(function* scenario49(fixture) {
+          yield* write(
+            fixture.root,
+            'verticals/contacts/src/integrations',
+            'planner fixture blocks the required directory\n',
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.externalHttpAdapter,
+            [scaffoldFlag.vertical, 'contacts', scaffoldFlag.provider, 'ares', scaffoldFlag.operation, 'subject'],
+            /ENOTDIR|not a directory/u,
+          );
+        }),
+      );
+    }),
+  );
+
+  suite.effect(
+    'Action generation rejects unrelated imports in its governed owner slots',
+    Effect.fn(function* scenario50() {
+      yield* withFixture(
+        Effect.fn(function* scenario51(fixture) {
+          const manifestPath = path.join(fixture.root, inventoryManifestFile);
+          const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
+          yield* Effect.promise(() =>
+            writeFile(
+              manifestPath,
+              manifest.replace(
+                '// <generated-module-manifest-imports>',
+                `// <generated-module-manifest-imports>
 import { fakeRead } from '../foreign/src/api/fake.read.ts';`,
+              ),
+              'utf-8',
             ),
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          [scaffoldFlag.vertical, inventorySlug, '--action', 'create-order3'],
-          /generated owner slot contains unsupported developer content/u,
-        );
-      }),
-    );
-  }),
-);
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            [scaffoldFlag.vertical, inventorySlug, '--action', 'create-order3'],
+            /generated owner slot contains unsupported developer content/u,
+          );
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'generates Core-owned Actions only through the Core owner slot with atomic preflight',
-  Effect.fn(function* scenario52() {
-    yield* withFixture(
-      Effect.fn(function* scenario53(fixture) {
-        yield* run(fixture, 'action', [
-          '--scope',
-          'core',
-          '--module',
-          fixtureName.actionModule,
-          '--action',
-          'z-last-change',
-        ]);
-        yield* run(fixture, 'action', [
-          '--scope',
-          'core',
-          '--module',
-          fixtureName.actionModule,
-          '--action',
-          'account-change',
-        ]);
+  suite.effect(
+    'generates Core-owned Actions only through the Core owner slot with atomic preflight',
+    Effect.fn(function* scenario52() {
+      yield* withFixture(
+        Effect.fn(function* scenario53(fixture) {
+          yield* run(fixture, 'action', [
+            '--scope',
+            'core',
+            '--module',
+            fixtureName.actionModule,
+            '--action',
+            'z-last-change',
+          ]);
+          yield* run(fixture, 'action', [
+            '--scope',
+            'core',
+            '--module',
+            fixtureName.actionModule,
+            '--action',
+            'account-change',
+          ]);
 
-        const action = yield* readFixtureFile(
-          fixture.root,
-          'packages/core-runtime/src/modules/actions/account-change.action.ts',
-        );
-        expect(action).toMatch(/@ontos-action-owner core\.modules/u);
-        expect(action).toMatch(/actionKey: 'core\.modules\.account-change'/u);
-        expect(action).toMatch(/entrypoint: defineSystemModuleEntrypoint\(\{/u);
-        expect(action).toMatch(/access: 'write'/u);
-        expect(action).toMatch(/role: 'action'/u);
-        expect(action).toMatch(/from '\.\.\/\.\.\/actions\/definition\.ts'/u);
-        expect(action).not.toMatch(/verticals|fetch\(/u);
+          const action = yield* readFixtureFile(
+            fixture.root,
+            'packages/core-runtime/src/modules/actions/account-change.action.ts',
+          );
+          expect(action).toMatch(/@ontos-action-owner core\.modules/u);
+          expect(action).toMatch(/actionKey: 'core\.modules\.account-change'/u);
+          expect(action).toMatch(/entrypoint: defineSystemModuleEntrypoint\(\{/u);
+          expect(action).toMatch(/access: 'write'/u);
+          expect(action).toMatch(/role: 'action'/u);
+          expect(action).toMatch(/from '\.\.\/\.\.\/actions\/definition\.ts'/u);
+          expect(action).not.toMatch(/verticals|fetch\(/u);
 
-        const coreIndex = yield* readFixtureFile(fixture.root, coreRuntimeIndexFile);
-        const accountExport = "export { accountChangeAction } from './modules/actions/account-change.action.ts';";
-        const zExport = "export { zLastChangeAction } from './modules/actions/z-last-change.action.ts';";
-        expect(coreIndex.includes(accountExport)).toBe(true);
-        expect(coreIndex.includes(zExport)).toBe(true);
-        expect(coreIndex.indexOf(accountExport) < coreIndex.indexOf(zExport)).toBe(true);
-        expect(coreIndex).toMatch(/export const existingCoreSurface = true/u);
+          const coreIndex = yield* readFixtureFile(fixture.root, coreRuntimeIndexFile);
+          const accountExport = "export { accountChangeAction } from './modules/actions/account-change.action.ts';";
+          const zExport = "export { zLastChangeAction } from './modules/actions/z-last-change.action.ts';";
+          expect(coreIndex.includes(accountExport)).toBe(true);
+          expect(coreIndex.includes(zExport)).toBe(true);
+          expect(coreIndex.indexOf(accountExport) < coreIndex.indexOf(zExport)).toBe(true);
+          expect(coreIndex).toMatch(/export const existingCoreSurface = true/u);
 
-        const coreCatalog = yield* readFixtureFile(fixture.root, coreActionCatalogFile);
-        const accountImport = "import { accountChangeAction } from './account-change.action.ts';";
-        const zImport = "import { zLastChangeAction } from './z-last-change.action.ts';";
-        expect(coreCatalog.includes(accountImport)).toBe(true);
-        expect(coreCatalog.includes(zImport)).toBe(true);
-        expect(coreCatalog.includes('accountChangeAction.descriptor,')).toBe(true);
-        expect(coreCatalog.includes('zLastChangeAction.descriptor,')).toBe(true);
-        expect(coreCatalog.indexOf(accountImport) < coreCatalog.indexOf(zImport)).toBe(true);
-        expect(
-          coreCatalog.indexOf('accountChangeAction.descriptor,') < coreCatalog.indexOf('zLastChangeAction.descriptor,'),
-        ).toBe(true);
-        expect(coreCatalog).toMatch(/export const existingCatalogSurface = true/u);
+          const coreCatalog = yield* readFixtureFile(fixture.root, coreActionCatalogFile);
+          const accountImport = "import { accountChangeAction } from './account-change.action.ts';";
+          const zImport = "import { zLastChangeAction } from './z-last-change.action.ts';";
+          expect(coreCatalog.includes(accountImport)).toBe(true);
+          expect(coreCatalog.includes(zImport)).toBe(true);
+          expect(coreCatalog.includes('accountChangeAction.descriptor,')).toBe(true);
+          expect(coreCatalog.includes('zLastChangeAction.descriptor,')).toBe(true);
+          expect(coreCatalog.indexOf(accountImport) < coreCatalog.indexOf(zImport)).toBe(true);
+          expect(
+            coreCatalog.indexOf('accountChangeAction.descriptor,') <
+              coreCatalog.indexOf('zLastChangeAction.descriptor,'),
+          ).toBe(true);
+          expect(coreCatalog).toMatch(/export const existingCatalogSurface = true/u);
 
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          ['--scope', 'core', '--module', fixtureName.actionModule, '--action', 'account-change'],
-          /refusing to overwrite/u,
-        );
-      }),
-    );
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            ['--scope', 'core', '--module', fixtureName.actionModule, '--action', 'account-change'],
+            /refusing to overwrite/u,
+          );
+        }),
+      );
 
-    yield* withFixture(
-      Effect.fn(function* scenario54(fixture) {
-        const indexPath = path.join(fixture.root, coreRuntimeIndexFile);
-        yield* Effect.promise(() =>
-          writeFile(
-            indexPath,
-            `export const existingCoreSurface = true;\n\n// <generated-global-policy-exports>\n// </generated-global-policy-exports>\n`,
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          ['--scope', 'core', '--module', fixtureName.actionModule, '--action', fixtureName.action],
-          /generated owner file does not contain one valid/u,
-        );
-      }),
-    );
-
-    yield* withFixture(
-      Effect.fn(function* scenario55(fixture) {
-        const indexPath = path.join(fixture.root, coreRuntimeIndexFile);
-        const index = yield* Effect.promise(() => readFile(indexPath, 'utf-8'));
-        yield* Effect.promise(() =>
-          writeFile(
-            indexPath,
-            index.replace(
-              '// <generated-core-action-exports>\n',
-              '// <generated-core-action-exports>\nexport const developerOwned = true;\n',
+      yield* withFixture(
+        Effect.fn(function* scenario54(fixture) {
+          const indexPath = path.join(fixture.root, coreRuntimeIndexFile);
+          yield* Effect.promise(() =>
+            writeFile(
+              indexPath,
+              `export const existingCoreSurface = true;\n\n// <generated-global-policy-exports>\n// </generated-global-policy-exports>\n`,
+              'utf-8',
             ),
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          ['--scope', 'core', '--module', fixtureName.actionModule, '--action', fixtureName.action],
-          /unsupported developer content/u,
-        );
-      }),
-    );
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            ['--scope', 'core', '--module', fixtureName.actionModule, '--action', fixtureName.action],
+            /generated owner file does not contain one valid/u,
+          );
+        }),
+      );
 
-    yield* withFixture(
-      Effect.fn(function* scenario56(fixture) {
-        const catalogPath = path.join(fixture.root, coreActionCatalogFile);
-        const catalog = yield* Effect.promise(() => readFile(catalogPath, 'utf-8'));
-        yield* Effect.promise(() =>
-          writeFile(
-            catalogPath,
-            catalog.replace(
-              '// <generated-core-action-catalog-values>\n',
-              '// <generated-core-action-catalog-values>\n  developerOwned.descriptor,\n',
+      yield* withFixture(
+        Effect.fn(function* scenario55(fixture) {
+          const indexPath = path.join(fixture.root, coreRuntimeIndexFile);
+          const index = yield* Effect.promise(() => readFile(indexPath, 'utf-8'));
+          yield* Effect.promise(() =>
+            writeFile(
+              indexPath,
+              index.replace(
+                '// <generated-core-action-exports>\n',
+                '// <generated-core-action-exports>\nexport const developerOwned = true;\n',
+              ),
+              'utf-8',
             ),
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          ['--scope', 'core', '--module', fixtureName.actionModule, '--action', fixtureName.action],
-          /unsupported developer content/u,
-        );
-      }),
-    );
-  }),
-);
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            ['--scope', 'core', '--module', fixtureName.actionModule, '--action', fixtureName.action],
+            /unsupported developer content/u,
+          );
+        }),
+      );
 
-it.live(
-  'preflights the Action dependency patch before creating a file',
-  Effect.fn(function* scenario57() {
-    yield* withFixture(
-      Effect.fn(function* scenario58(fixture) {
-        const packagePath = path.join(fixture.root, inventoryPackageFile);
-        const packageJson = yield* decodeFixturePackage(yield* Effect.promise(() => readFile(packagePath, 'utf-8')));
-        yield* Effect.promise(() =>
-          writeFile(
-            packagePath,
-            json({
-              ...packageJson,
-              dependencies: { '@app/core-runtime': '^1.0.0', zeta: '1.0.0' },
-            }),
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action],
-          /incompatible/u,
-        );
-      }),
-    );
-  }),
-);
+      yield* withFixture(
+        Effect.fn(function* scenario56(fixture) {
+          const catalogPath = path.join(fixture.root, coreActionCatalogFile);
+          const catalog = yield* Effect.promise(() => readFile(catalogPath, 'utf-8'));
+          yield* Effect.promise(() =>
+            writeFile(
+              catalogPath,
+              catalog.replace(
+                '// <generated-core-action-catalog-values>\n',
+                '// <generated-core-action-catalog-values>\n  developerOwned.descriptor,\n',
+              ),
+              'utf-8',
+            ),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            ['--scope', 'core', '--module', fixtureName.actionModule, '--action', fixtureName.action],
+            /unsupported developer content/u,
+          );
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'rejects Action generation when a vertical app identity is duplicated',
-  Effect.fn(function* scenario59() {
-    yield* withFixture(
-      Effect.fn(function* scenario60(fixture) {
-        const billingPackagePath = path.join(fixture.root, 'verticals/billing/package.json');
-        const billingPackage = yield* decodeFixturePackage(
-          yield* Effect.promise(() => readFile(billingPackagePath, 'utf-8')),
-        );
-        yield* Effect.promise(() =>
-          writeFile(
-            billingPackagePath,
-            json({
-              ...billingPackage,
-              modernjs: {
-                ...billingPackage.modernjs,
-                appId: inventoryVertical.appId,
-              },
-            }),
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action],
-          /duplicate generated appId inventory-stock/u,
-        );
-      }),
-    );
-  }),
-);
+  suite.effect(
+    'preflights the Action dependency patch before creating a file',
+    Effect.fn(function* scenario57() {
+      yield* withFixture(
+        Effect.fn(function* scenario58(fixture) {
+          const packagePath = path.join(fixture.root, inventoryPackageFile);
+          const packageJson = yield* decodeFixturePackage(yield* Effect.promise(() => readFile(packagePath, 'utf-8')));
+          yield* Effect.promise(() =>
+            writeFile(
+              packagePath,
+              json({
+                ...packageJson,
+                dependencies: { '@app/core-runtime': '^1.0.0', zeta: '1.0.0' },
+              }),
+              'utf-8',
+            ),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action],
+            /incompatible/u,
+          );
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'rejects Action generation when the target identity is absent from topology',
-  Effect.fn(function* scenario61() {
-    yield* withFixture(
-      Effect.fn(function* scenario62(fixture) {
-        const packagePath = path.join(fixture.root, inventoryPackageFile);
-        const packageJson = yield* decodeFixturePackage(yield* Effect.promise(() => readFile(packagePath, 'utf-8')));
-        yield* Effect.promise(() =>
-          writeFile(
-            packagePath,
-            json({
-              ...packageJson,
-              modernjs: { ...packageJson.modernjs, appId: 'inventory-shadow' },
-            }),
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action],
-          /must have exactly one matching generated topology entry/u,
-        );
-      }),
-    );
-  }),
-);
+  suite.effect(
+    'rejects Action generation when a vertical app identity is duplicated',
+    Effect.fn(function* scenario59() {
+      yield* withFixture(
+        Effect.fn(function* scenario60(fixture) {
+          const billingPackagePath = path.join(fixture.root, 'verticals/billing/package.json');
+          const billingPackage = yield* decodeFixturePackage(
+            yield* Effect.promise(() => readFile(billingPackagePath, 'utf-8')),
+          );
+          yield* Effect.promise(() =>
+            writeFile(
+              billingPackagePath,
+              json({
+                ...billingPackage,
+                modernjs: {
+                  ...billingPackage.modernjs,
+                  appId: inventoryVertical.appId,
+                },
+              }),
+              'utf-8',
+            ),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action],
+            /duplicate generated appId inventory-stock/u,
+          );
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'preserves owner JSON document style while patching the Core dependency',
-  Effect.fn(function* scenario63() {
-    yield* withFixture(
-      Effect.fn(function* scenario64(fixture) {
-        const packagePath = path.join(fixture.root, inventoryPackageFile);
-        const packageJson = yield* decodeFixturePackage(yield* Effect.promise(() => readFile(packagePath, 'utf-8')));
-        const styledPackage = JSON.stringify(packageJson, null, 4).replaceAll('\n', '\r\n');
-        yield* Effect.promise(() => writeFile(packagePath, styledPackage, 'utf-8'));
+  suite.effect(
+    'rejects Action generation when the target identity is absent from topology',
+    Effect.fn(function* scenario61() {
+      yield* withFixture(
+        Effect.fn(function* scenario62(fixture) {
+          const packagePath = path.join(fixture.root, inventoryPackageFile);
+          const packageJson = yield* decodeFixturePackage(yield* Effect.promise(() => readFile(packagePath, 'utf-8')));
+          yield* Effect.promise(() =>
+            writeFile(
+              packagePath,
+              json({
+                ...packageJson,
+                modernjs: { ...packageJson.modernjs, appId: 'inventory-shadow' },
+              }),
+              'utf-8',
+            ),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action],
+            /must have exactly one matching generated topology entry/u,
+          );
+        }),
+      );
+    }),
+  );
 
-        yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action]);
+  suite.effect(
+    'preserves owner JSON document style while patching the Core dependency',
+    Effect.fn(function* scenario63() {
+      yield* withFixture(
+        Effect.fn(function* scenario64(fixture) {
+          const packagePath = path.join(fixture.root, inventoryPackageFile);
+          const packageJson = yield* decodeFixturePackage(yield* Effect.promise(() => readFile(packagePath, 'utf-8')));
+          const styledPackage = JSON.stringify(packageJson, null, 4).replaceAll('\n', '\r\n');
+          yield* Effect.promise(() => writeFile(packagePath, styledPackage, 'utf-8'));
 
-        const patched = yield* Effect.promise(() => readFile(packagePath, 'utf-8'));
-        expect(patched).toMatch(/\r\n {4}"dependencies": \{\r\n/u);
-        expect(patched).toMatch(/\r\n {8}"existing": "preserve-me"/u);
-        expect(patched).not.toMatch(/(?<!\r)\n/u);
-        expect(patched.endsWith('\r\n')).toBe(false);
-      }),
-    );
-  }),
-);
+          yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action]);
 
-it.live(
-  'generates Action-owned Outbox Messages and sorts only the owned export slot',
-  Effect.fn(function* scenario65() {
-    yield* withFixture(
-      Effect.fn(function* scenario66(fixture) {
-        yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action]);
-        const actionPath = path.join(fixture.root, inventoryActionFile);
-        const generatedAction = yield* Effect.promise(() => readFile(actionPath, 'utf-8'));
-        yield* Effect.promise(() =>
-          writeFile(actionPath, `${generatedAction}\nexport const developerOwned = true;\n`, 'utf-8'),
-        );
-        yield* run(fixture, scaffoldCommand.outboxMessage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          fixtureName.action,
-          '--topic',
-          fixtureName.ordersShipped,
-        ]);
-        yield* run(fixture, scaffoldCommand.outboxMessage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          fixtureName.action,
-          '--topic',
-          fixtureName.ordersCreated,
-        ]);
-        const beforeRerun = yield* snapshotTree(fixture.root);
-        yield* run(fixture, scaffoldCommand.outboxMessage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          fixtureName.action,
-          '--topic',
-          fixtureName.ordersCreated,
-        ]);
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeRerun);
-        const message = yield* readFixtureFile(
-          fixture.root,
-          'verticals/inventory-stock/src/actions/create-order-orders-created.outbox-message.ts',
-        );
-        expect(message).toBe(`// @generated by OntOS Codesmith Outbox Message v2
+          const patched = yield* Effect.promise(() => readFile(packagePath, 'utf-8'));
+          expect(patched).toMatch(/\r\n {4}"dependencies": \{\r\n/u);
+          expect(patched).toMatch(/\r\n {8}"existing": "preserve-me"/u);
+          expect(patched).not.toMatch(/(?<!\r)\n/u);
+          expect(patched.endsWith('\r\n')).toBe(false);
+        }),
+      );
+    }),
+  );
+
+  suite.effect(
+    'generates Action-owned Outbox Messages and sorts only the owned export slot',
+    Effect.fn(function* scenario65() {
+      yield* withFixture(
+        Effect.fn(function* scenario66(fixture) {
+          yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action]);
+          const actionPath = path.join(fixture.root, inventoryActionFile);
+          const generatedAction = yield* Effect.promise(() => readFile(actionPath, 'utf-8'));
+          yield* Effect.promise(() =>
+            writeFile(actionPath, `${generatedAction}\nexport const developerOwned = true;\n`, 'utf-8'),
+          );
+          yield* run(fixture, scaffoldCommand.outboxMessage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--action',
+            fixtureName.action,
+            '--topic',
+            fixtureName.ordersShipped,
+          ]);
+          yield* run(fixture, scaffoldCommand.outboxMessage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--action',
+            fixtureName.action,
+            '--topic',
+            fixtureName.ordersCreated,
+          ]);
+          const beforeRerun = yield* snapshotTree(fixture.root);
+          yield* run(fixture, scaffoldCommand.outboxMessage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--action',
+            fixtureName.action,
+            '--topic',
+            fixtureName.ordersCreated,
+          ]);
+          expect(yield* snapshotTree(fixture.root)).toEqual(beforeRerun);
+          const message = yield* readFixtureFile(
+            fixture.root,
+            'verticals/inventory-stock/src/actions/create-order-orders-created.outbox-message.ts',
+          );
+          expect(message).toBe(`// @generated by OntOS Codesmith Outbox Message v2
 // @ontos-outbox-action inventory.stock.create-order
 // @ontos-outbox-topic orders.created
 import type { OutboxMessage } from '@app/core-runtime';
@@ -4206,8 +4464,8 @@ export const createCreateOrderOrdersCreatedOutboxMessage = (payload: OutboxPaylo
   topic: outboxTopic,
 });
 `);
-        expect(yield* readFixtureFile(fixture.root, inventoryOutboxContractFile))
-          .toBe(`// @generated by OntOS Codesmith Outbox Message Contract v1
+          expect(yield* readFixtureFile(fixture.root, inventoryOutboxContractFile))
+            .toBe(`// @generated by OntOS Codesmith Outbox Message Contract v1
 // @ontos-outbox-producer inventory.stock
 // @ontos-outbox-topic orders.created
 import { Schema } from 'effect';
@@ -4220,169 +4478,97 @@ export type OutboxPayload = Schema.Schema.Type<typeof OutboxPayloadSchema>;
 export const outboxTopic = 'orders.created' as const;
 export const outboxProducerModuleKey = 'inventory.stock' as const;
 `);
-        const producerPackage = yield* decodeFixturePackage(yield* readFixtureFile(fixture.root, inventoryPackageFile));
-        expect(producerPackage.exports['./outbox/orders-created']).toBe(generatedOutboxContractPath);
-        const action = yield* Effect.promise(() => readFile(actionPath, 'utf-8'));
-        const createdExport =
-          "export { CreateOrderOrdersCreatedOutboxPayloadSchema } from './create-order-orders-created.outbox-message.ts';";
-        const shippedExport =
-          "export { CreateOrderOrdersShippedOutboxPayloadSchema } from './create-order-orders-shipped.outbox-message.ts';";
-        expect(action.indexOf(createdExport) < action.indexOf(shippedExport)).toBe(true);
-        expect(action).toMatch(/export const developerOwned = true;/u);
-        expect(message).not.toMatch(/addDomainEvent|addOutboxMessage|subjectResource|transport|worker/u);
+          const producerPackage = yield* decodeFixturePackage(
+            yield* readFixtureFile(fixture.root, inventoryPackageFile),
+          );
+          expect(producerPackage.exports['./outbox/orders-created']).toBe(generatedOutboxContractPath);
+          const action = yield* Effect.promise(() => readFile(actionPath, 'utf-8'));
+          const createdExport =
+            "export { CreateOrderOrdersCreatedOutboxPayloadSchema } from './create-order-orders-created.outbox-message.ts';";
+          const shippedExport =
+            "export { CreateOrderOrdersShippedOutboxPayloadSchema } from './create-order-orders-shipped.outbox-message.ts';";
+          expect(action.indexOf(createdExport) < action.indexOf(shippedExport)).toBe(true);
+          expect(action).toMatch(/export const developerOwned = true;/u);
+          expect(message).not.toMatch(/addDomainEvent|addOutboxMessage|subjectResource|transport|worker/u);
 
-        const canonicalShippedMessage =
-          'verticals/inventory-stock/src/actions/create-order-orders-shipped.outbox-message.ts';
-        const legacyShippedMessage =
-          'verticals/inventory-stock/src/actions/create-order.orders-shipped.outbox-message.ts';
-        yield* Effect.promise(() =>
-          rename(path.join(fixture.root, canonicalShippedMessage), path.join(fixture.root, legacyShippedMessage)),
-        );
-        const legacyShippedPath = path.join(fixture.root, legacyShippedMessage);
-        const legacyShippedContent = (yield* Effect.promise(() => readFile(legacyShippedPath, 'utf-8'))).replace(
-          `// @generated by OntOS Codesmith Outbox Message v2
+          const canonicalShippedMessage =
+            'verticals/inventory-stock/src/actions/create-order-orders-shipped.outbox-message.ts';
+          const legacyShippedMessage =
+            'verticals/inventory-stock/src/actions/create-order.orders-shipped.outbox-message.ts';
+          yield* Effect.promise(() =>
+            rename(path.join(fixture.root, canonicalShippedMessage), path.join(fixture.root, legacyShippedMessage)),
+          );
+          const legacyShippedPath = path.join(fixture.root, legacyShippedMessage);
+          const legacyShippedContent = (yield* Effect.promise(() => readFile(legacyShippedPath, 'utf-8'))).replace(
+            `// @generated by OntOS Codesmith Outbox Message v2
 // @ontos-outbox-action inventory.stock.create-order
 // @ontos-outbox-topic orders.shipped
 `,
-          '',
-        );
-        yield* Effect.promise(() => writeFile(legacyShippedPath, legacyShippedContent, 'utf-8'));
-        const actionWithLegacyMessagePath = (yield* Effect.promise(() => readFile(actionPath, 'utf-8'))).replaceAll(
-          './create-order-orders-shipped.outbox-message.ts',
-          './create-order.orders-shipped.outbox-message.ts',
-        );
-        yield* Effect.promise(() => writeFile(actionPath, actionWithLegacyMessagePath, 'utf-8'));
-        yield* run(fixture, scaffoldCommand.outboxMessage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          fixtureName.action,
-          '--topic',
-          fixtureName.ordersShipped,
-        ]);
-        const migratedTree = yield* snapshotTree(fixture.root);
-        expect(migratedTree[canonicalShippedMessage]).toBeDefined();
-        expect(migratedTree[legacyShippedMessage]).toBeUndefined();
+            '',
+          );
+          yield* Effect.promise(() => writeFile(legacyShippedPath, legacyShippedContent, 'utf-8'));
+          const actionWithLegacyMessagePath = (yield* Effect.promise(() => readFile(actionPath, 'utf-8'))).replaceAll(
+            './create-order-orders-shipped.outbox-message.ts',
+            './create-order.orders-shipped.outbox-message.ts',
+          );
+          yield* Effect.promise(() => writeFile(actionPath, actionWithLegacyMessagePath, 'utf-8'));
+          yield* run(fixture, scaffoldCommand.outboxMessage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--action',
+            fixtureName.action,
+            '--topic',
+            fixtureName.ordersShipped,
+          ]);
+          const migratedTree = yield* snapshotTree(fixture.root);
+          expect(migratedTree[canonicalShippedMessage]).toBeDefined();
+          expect(migratedTree[legacyShippedMessage]).toBeUndefined();
 
-        yield* run(fixture, scaffoldCommand.outboxMessage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          fixtureName.action,
-          '--topic',
-          'events.foo-1-bar',
-        ]);
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.outboxMessage,
-          [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action, '--topic', 'events.foo1-bar'],
-          /Outbox identifier CreateOrderEventsFoo1BarOutbox already exists/u,
-        );
-      }),
-    );
-  }),
-);
+          yield* run(fixture, scaffoldCommand.outboxMessage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--action',
+            fixtureName.action,
+            '--topic',
+            'events.foo-1-bar',
+          ]);
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.outboxMessage,
+            [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action, '--topic', 'events.foo1-bar'],
+            /Outbox identifier CreateOrderEventsFoo1BarOutbox already exists/u,
+          );
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'generates Core-owned Outbox Messages from system-scoped Actions and reruns atomically',
-  Effect.fn(function* scenario67a() {
-    yield* withFixture(
-      Effect.fn(function* scenario67b(fixture) {
-        yield* run(fixture, 'action', [
-          scaffoldFlag.scope,
-          'core',
-          scaffoldFlag.module,
-          fixtureName.coreIdentityModule,
-          '--action',
-          fixtureName.coreIdentityAction,
-        ]);
-        yield* write(
-          fixture.root,
-          coreRuntimePackageFile,
-          json({
-            dependencies: {},
-            exports: { '.': coreRuntimePackageEntryExport },
-            modernjs: {},
-            name: coreRuntimePackageName,
-            private: true,
-            scripts: {},
-          }),
-        );
-        const coreOutboxArguments = [
-          scaffoldFlag.scope,
-          'core',
-          scaffoldFlag.module,
-          fixtureName.coreIdentityModule,
-          '--action',
-          fixtureName.coreIdentityAction,
-          '--topic',
-          fixtureName.coreIdentityTopic,
-        ];
-        yield* run(fixture, scaffoldCommand.outboxMessage, coreOutboxArguments);
-
-        const actionPath = 'packages/core-runtime/src/modules/actions/change-user-binding-status.action.ts';
-        const messagePath =
-          'packages/core-runtime/src/modules/actions/change-user-binding-status-core-identity-user-binding-status-changed-v1.outbox-message.ts';
-        const contractPath = 'packages/core-runtime/src/outbox/core-identity-user-binding-status-changed-v1.ts';
-        const beforeRerun = yield* snapshotTree(fixture.root);
-        yield* run(fixture, scaffoldCommand.outboxMessage, coreOutboxArguments);
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeRerun);
-
-        const action = yield* readFixtureFile(fixture.root, actionPath);
-        expect(action).toMatch(/entrypoint: defineSystemModuleEntrypoint\(\{/u);
-        expect(action).toMatch(/<generated-outbox-message-exports>/u);
-        expect(action).toMatch(
-          /export \{ ChangeUserBindingStatusCoreIdentityUserBindingStatusChangedV1OutboxPayloadSchema \} from '\.\/change-user-binding-status-core-identity-user-binding-status-changed-v1\.outbox-message\.ts';/u,
-        );
-        const message = yield* readFixtureFile(fixture.root, messagePath);
-        expect(message).toMatch(/@ontos-outbox-action core\.identity\.change-user-binding-status/u);
-        expect(message).toMatch(/import type \{ OutboxMessage \} from '\.\.\/\.\.\/actions\/events\.ts';/u);
-        expect(message).toMatch(/\.\.\/outbox\/core-identity-user-binding-status-changed-v1\.ts/u);
-        expect(message).toMatch(/createChangeUserBindingStatusCoreIdentityUserBindingStatusChangedV1OutboxMessage/u);
-        const contract = yield* readFixtureFile(fixture.root, contractPath);
-        expect(contract).toMatch(/@ontos-outbox-producer core\.identity/u);
-        expect(contract).toMatch(/outboxTopic = 'core\.identity\.user-binding-status-changed\.v1'/u);
-        expect(contract).toMatch(/outboxProducerModuleKey = 'core\.identity'/u);
-        const coreRuntimePackage = yield* decodeFixturePackage(
-          yield* readFixtureFile(fixture.root, coreRuntimePackageFile),
-        );
-        expect(coreRuntimePackage.exports['./outbox/core-identity-user-binding-status-changed-v1']).toBe(
-          './src/outbox/core-identity-user-binding-status-changed-v1.ts',
-        );
-      }),
-    );
-
-    yield* withFixture(
-      Effect.fn(function* scenario67c(fixture) {
-        yield* run(fixture, 'action', [
-          scaffoldFlag.scope,
-          'core',
-          scaffoldFlag.module,
-          fixtureName.coreIdentityModule,
-          '--action',
-          fixtureName.coreIdentityAction,
-        ]);
-        yield* write(
-          fixture.root,
-          coreRuntimePackageFile,
-          json({
-            dependencies: {},
-            exports: { '.': coreRuntimePackageEntryExport },
-            modernjs: {},
-            name: coreRuntimePackageName,
-            private: true,
-            scripts: {},
-          }),
-        );
-        yield* write(
-          fixture.root,
-          'packages/core-runtime/src/outbox/core-identity-user-binding-status-changed-v1.ts',
-          'export const handwritten = true;\n',
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.outboxMessage,
-          [
+  suite.effect(
+    'generates Core-owned Outbox Messages from system-scoped Actions and reruns atomically',
+    Effect.fn(function* scenario67a() {
+      yield* withFixture(
+        Effect.fn(function* scenario67b(fixture) {
+          yield* run(fixture, 'action', [
+            scaffoldFlag.scope,
+            'core',
+            scaffoldFlag.module,
+            fixtureName.coreIdentityModule,
+            '--action',
+            fixtureName.coreIdentityAction,
+          ]);
+          yield* write(
+            fixture.root,
+            coreRuntimePackageFile,
+            json({
+              dependencies: {},
+              exports: { '.': coreRuntimePackageEntryExport },
+              modernjs: {},
+              name: coreRuntimePackageName,
+              private: true,
+              scripts: {},
+            }),
+          );
+          const coreOutboxArguments = [
             scaffoldFlag.scope,
             'core',
             scaffoldFlag.module,
@@ -4391,156 +4577,237 @@ it.live(
             fixtureName.coreIdentityAction,
             '--topic',
             fixtureName.coreIdentityTopic,
-          ],
-          /refusing to overwrite existing business file/u,
-        );
-      }),
-    );
+          ];
+          yield* run(fixture, scaffoldCommand.outboxMessage, coreOutboxArguments);
 
-    yield* withFixture(
-      Effect.fn(function* scenario67d(fixture) {
-        yield* run(fixture, 'action', [
-          scaffoldFlag.scope,
-          'core',
-          scaffoldFlag.module,
-          fixtureName.actionModule,
-          '--action',
-          fixtureName.action,
-        ]);
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.outboxMessage,
-          [
+          const actionPath = 'packages/core-runtime/src/modules/actions/change-user-binding-status.action.ts';
+          const messagePath =
+            'packages/core-runtime/src/modules/actions/change-user-binding-status-core-identity-user-binding-status-changed-v1.outbox-message.ts';
+          const contractPath = 'packages/core-runtime/src/outbox/core-identity-user-binding-status-changed-v1.ts';
+          const beforeRerun = yield* snapshotTree(fixture.root);
+          yield* run(fixture, scaffoldCommand.outboxMessage, coreOutboxArguments);
+          expect(yield* snapshotTree(fixture.root)).toEqual(beforeRerun);
+
+          const action = yield* readFixtureFile(fixture.root, actionPath);
+          expect(action).toMatch(/entrypoint: defineSystemModuleEntrypoint\(\{/u);
+          expect(action).toMatch(/<generated-outbox-message-exports>/u);
+          expect(action).toMatch(
+            /export \{ ChangeUserBindingStatusCoreIdentityUserBindingStatusChangedV1OutboxPayloadSchema \} from '\.\/change-user-binding-status-core-identity-user-binding-status-changed-v1\.outbox-message\.ts';/u,
+          );
+          const message = yield* readFixtureFile(fixture.root, messagePath);
+          expect(message).toMatch(/@ontos-outbox-action core\.identity\.change-user-binding-status/u);
+          expect(message).toMatch(/import type \{ OutboxMessage \} from '\.\.\/\.\.\/actions\/events\.ts';/u);
+          expect(message).toMatch(/\.\.\/outbox\/core-identity-user-binding-status-changed-v1\.ts/u);
+          expect(message).toMatch(/createChangeUserBindingStatusCoreIdentityUserBindingStatusChangedV1OutboxMessage/u);
+          const contract = yield* readFixtureFile(fixture.root, contractPath);
+          expect(contract).toMatch(/@ontos-outbox-producer core\.identity/u);
+          expect(contract).toMatch(/outboxTopic = 'core\.identity\.user-binding-status-changed\.v1'/u);
+          expect(contract).toMatch(/outboxProducerModuleKey = 'core\.identity'/u);
+          const coreRuntimePackage = yield* decodeFixturePackage(
+            yield* readFixtureFile(fixture.root, coreRuntimePackageFile),
+          );
+          expect(coreRuntimePackage.exports['./outbox/core-identity-user-binding-status-changed-v1']).toBe(
+            './src/outbox/core-identity-user-binding-status-changed-v1.ts',
+          );
+        }),
+      );
+
+      yield* withFixture(
+        Effect.fn(function* scenario67c(fixture) {
+          yield* run(fixture, 'action', [
             scaffoldFlag.scope,
             'core',
             scaffoldFlag.module,
             fixtureName.coreIdentityModule,
             '--action',
+            fixtureName.coreIdentityAction,
+          ]);
+          yield* write(
+            fixture.root,
+            coreRuntimePackageFile,
+            json({
+              dependencies: {},
+              exports: { '.': coreRuntimePackageEntryExport },
+              modernjs: {},
+              name: coreRuntimePackageName,
+              private: true,
+              scripts: {},
+            }),
+          );
+          yield* write(
+            fixture.root,
+            'packages/core-runtime/src/outbox/core-identity-user-binding-status-changed-v1.ts',
+            'export const handwritten = true;\n',
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.outboxMessage,
+            [
+              scaffoldFlag.scope,
+              'core',
+              scaffoldFlag.module,
+              fixtureName.coreIdentityModule,
+              '--action',
+              fixtureName.coreIdentityAction,
+              '--topic',
+              fixtureName.coreIdentityTopic,
+            ],
+            /refusing to overwrite existing business file/u,
+          );
+        }),
+      );
+
+      yield* withFixture(
+        Effect.fn(function* scenario67d(fixture) {
+          yield* run(fixture, 'action', [
+            scaffoldFlag.scope,
+            'core',
+            scaffoldFlag.module,
+            fixtureName.actionModule,
+            '--action',
             fixtureName.action,
-            '--topic',
-            fixtureName.coreIdentityTopic,
-          ],
-          /matching generated Core Action with its governed write entrypoint/u,
-        );
-      }),
-    );
-  }),
-);
+          ]);
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.outboxMessage,
+            [
+              scaffoldFlag.scope,
+              'core',
+              scaffoldFlag.module,
+              fixtureName.coreIdentityModule,
+              '--action',
+              fixtureName.action,
+              '--topic',
+              fixtureName.coreIdentityTopic,
+            ],
+            /matching generated Core Action with its governed write entrypoint/u,
+          );
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'rejects missing, handwritten, duplicate, and normalized-collision Outbox targets without partial writes',
-  Effect.fn(function* scenario67() {
-    yield* withFixture(
-      Effect.fn(function* scenario68(fixture) {
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.outboxMessage,
-          [scaffoldFlag.vertical, inventorySlug, '--action', 'missing-action', '--topic', fixtureName.ordersCreated],
-          /requires the generated Action/u,
-        );
+  suite.effect(
+    'rejects missing, handwritten, duplicate, and normalized-collision Outbox targets without partial writes',
+    Effect.fn(function* scenario67() {
+      yield* withFixture(
+        Effect.fn(function* scenario68(fixture) {
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.outboxMessage,
+            [scaffoldFlag.vertical, inventorySlug, '--action', 'missing-action', '--topic', fixtureName.ordersCreated],
+            /requires the generated Action/u,
+          );
 
-        yield* write(
-          fixture.root,
-          'verticals/inventory-stock/src/actions/handwritten.action.ts',
-          `// <generated-outbox-message-exports>\n// </generated-outbox-message-exports>\n`,
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.outboxMessage,
-          [scaffoldFlag.vertical, inventorySlug, '--action', 'handwritten', '--topic', fixtureName.ordersCreated],
-          /only the matching generated Action/u,
-        );
+          yield* write(
+            fixture.root,
+            'verticals/inventory-stock/src/actions/handwritten.action.ts',
+            `// <generated-outbox-message-exports>\n// </generated-outbox-message-exports>\n`,
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.outboxMessage,
+            [scaffoldFlag.vertical, inventorySlug, '--action', 'handwritten', '--topic', fixtureName.ordersCreated],
+            /only the matching generated Action/u,
+          );
 
-        yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action]);
-        const governedActionPath = inventoryActionFile;
-        const governedAction = yield* readFixtureFile(fixture.root, governedActionPath);
-        yield* write(
-          fixture.root,
-          governedActionPath,
-          governedAction.replace("      access: 'write',", "      access: 'read',"),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.outboxMessage,
-          [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action, '--topic', fixtureName.ordersCreated],
-          /matching generated Action with its governed write entrypoint/u,
-        );
-        yield* write(fixture.root, governedActionPath, governedAction);
-        yield* run(fixture, scaffoldCommand.outboxMessage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          fixtureName.action,
-          '--topic',
-          'orders.created-v2',
-        ]);
-        const beforeCollision = yield* snapshotTree(fixture.root);
-        // Re-running the same generated topic is intentionally idempotent.
-        yield* run(fixture, scaffoldCommand.outboxMessage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          fixtureName.action,
-          '--topic',
-          'orders.created-v2',
-        ]);
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeCollision);
-
-        // A topic that normalizes to the same path but has a different identity
-        // must still be rejected without mutating the fixture.
-        yield* expectFailure(
-          run(fixture, scaffoldCommand.outboxMessage, [
+          yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action]);
+          const governedActionPath = inventoryActionFile;
+          const governedAction = yield* readFixtureFile(fixture.root, governedActionPath);
+          yield* write(
+            fixture.root,
+            governedActionPath,
+            governedAction.replace("      access: 'write',", "      access: 'read',"),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.outboxMessage,
+            [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--action',
+              fixtureName.action,
+              '--topic',
+              fixtureName.ordersCreated,
+            ],
+            /matching generated Action with its governed write entrypoint/u,
+          );
+          yield* write(fixture.root, governedActionPath, governedAction);
+          yield* run(fixture, scaffoldCommand.outboxMessage, [
             scaffoldFlag.vertical,
             inventorySlug,
             '--action',
             fixtureName.action,
             '--topic',
-            'orders-created.v2',
-          ]),
-          (error) => expect(String(error)).toMatch(/refusing to overwrite existing business file/u),
-        );
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeCollision);
-      }),
-    );
-  }),
-);
+            'orders.created-v2',
+          ]);
+          const beforeCollision = yield* snapshotTree(fixture.root);
+          // Re-running the same generated topic is intentionally idempotent.
+          yield* run(fixture, scaffoldCommand.outboxMessage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--action',
+            fixtureName.action,
+            '--topic',
+            'orders.created-v2',
+          ]);
+          expect(yield* snapshotTree(fixture.root)).toEqual(beforeCollision);
 
-it.live(
-  'generates isolated Outbox Workers from published contracts and composes a stable registry',
-  Effect.fn(function* mergedScenario71() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario70(fixture) {
-        const billingApiBefore = yield* readFixtureFile(fixture.root, billingApiIndexFile);
-        yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action]);
-        yield* run(fixture, scaffoldCommand.outboxMessage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          fixtureName.action,
-          '--topic',
-          fixtureName.ordersCreated,
-        ]);
-        const producerBefore = Object.fromEntries(
-          Object.entries(yield* snapshotTree(fixture.root)).filter(([file]) =>
-            file.startsWith('verticals/inventory-stock/'),
-          ),
-        );
+          // A topic that normalizes to the same path but has a different identity
+          // must still be rejected without mutating the fixture.
+          yield* expectFailure(
+            run(fixture, scaffoldCommand.outboxMessage, [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--action',
+              fixtureName.action,
+              '--topic',
+              'orders-created.v2',
+            ]),
+            (error) => expect(String(error)).toMatch(/refusing to overwrite existing business file/u),
+          );
+          expect(yield* snapshotTree(fixture.root)).toEqual(beforeCollision);
+        }),
+      );
+    }),
+  );
 
-        yield* run(fixture, scaffoldCommand.outboxWorker, [
-          scaffoldFlag.vertical,
-          'billing',
-          '--worker',
-          fixtureName.ordersCreatedLogger,
-          scaffoldFlag.producer,
-          inventorySlug,
-          '--topic',
-          fixtureName.ordersCreated,
-        ]);
-        const worker = yield* readFixtureFile(
-          fixture.root,
-          'verticals/billing/src/workers/orders-created-logger.worker.ts',
-        );
-        expect(worker).toBe(`// @generated by OntOS Codesmith Outbox Worker v1
+  suite.effect(
+    'generates isolated Outbox Workers from published contracts and composes a stable registry',
+    Effect.fn(function* mergedScenario71() {
+      yield* withFixture(
+        Effect.fn(function* mergedScenario70(fixture) {
+          const billingApiBefore = yield* readFixtureFile(fixture.root, billingApiIndexFile);
+          yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action]);
+          yield* run(fixture, scaffoldCommand.outboxMessage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--action',
+            fixtureName.action,
+            '--topic',
+            fixtureName.ordersCreated,
+          ]);
+          const producerBefore = Object.fromEntries(
+            Object.entries(yield* snapshotTree(fixture.root)).filter(([file]) =>
+              file.startsWith('verticals/inventory-stock/'),
+            ),
+          );
+
+          yield* run(fixture, scaffoldCommand.outboxWorker, [
+            scaffoldFlag.vertical,
+            'billing',
+            '--worker',
+            fixtureName.ordersCreatedLogger,
+            scaffoldFlag.producer,
+            inventorySlug,
+            '--topic',
+            fixtureName.ordersCreated,
+          ]);
+          const worker = yield* readFixtureFile(
+            fixture.root,
+            'verticals/billing/src/workers/orders-created-logger.worker.ts',
+          );
+          expect(worker).toBe(`// @generated by OntOS Codesmith Outbox Worker v1
 // @ontos-outbox-worker-key billing.core.orders-created-logger
 // @ontos-outbox-worker-owner billing.core
 // @ontos-outbox-worker-producer inventory.stock
@@ -4591,8 +4858,8 @@ export const ordersCreatedLoggerWorker = defineOutboxWorker(
   handleOrdersCreatedLogger,
 );
 `);
-        expect(yield* readFixtureFile(fixture.root, billingWorkersIndexFile))
-          .toBe(`import type { AnyOutboxWorkerRegistration } from '@app/core-runtime';
+          expect(yield* readFixtureFile(fixture.root, billingWorkersIndexFile))
+            .toBe(`import type { AnyOutboxWorkerRegistration } from '@app/core-runtime';
 
 // <generated-outbox-worker-imports>
 import { ordersCreatedLoggerWorker } from './orders-created-logger.worker.ts';
@@ -4604,8 +4871,8 @@ export const outboxWorkers = Object.freeze([
   // </generated-outbox-worker-registrations>
 ]) satisfies readonly AnyOutboxWorkerRegistration[];
 `);
-        expect(yield* readFixtureFile(fixture.root, 'verticals/billing/src/worker-host/layer.ts'))
-          .toBe(`// @generated by scaffold:outbox-worker worker-host
+          expect(yield* readFixtureFile(fixture.root, 'verticals/billing/src/worker-host/layer.ts'))
+            .toBe(`// @generated by scaffold:outbox-worker worker-host
 // @ontos-outbox-worker-host-owner billing.core
 import { Layer } from 'effect';
 import { OutboxWorkerInfrastructureLive } from '@app/core-runtime/outbox/worker';
@@ -4619,8 +4886,8 @@ const outboxWorkerHandlerLayer = Layer.empty;
 
 export const outboxWorkerLayer = Layer.merge(OutboxWorkerInfrastructureLive, outboxWorkerHandlerLayer);
 `);
-        expect(yield* readFixtureFile(fixture.root, 'verticals/billing/src/worker-host/entry.ts'))
-          .toBe(`// @generated by scaffold:outbox-worker worker-host
+          expect(yield* readFixtureFile(fixture.root, 'verticals/billing/src/worker-host/entry.ts'))
+            .toBe(`// @generated by scaffold:outbox-worker worker-host
 // @ontos-outbox-worker-host-owner billing.core
 import { NodeCrypto } from '@effect/platform-node';
 import { Layer } from 'effect';
@@ -4672,251 +4939,253 @@ export const outboxWorkerEntry = defineOutboxWorkerEntry({
   subscriptions: extractOutboxWorkerSubscriptions(outboxWorkers),
 });
 `);
-        expect(yield* readFixtureFile(fixture.root, billingApiIndexFile)).toBe(billingApiBefore);
-        const consumerPackage = yield* decodeFixturePackage(
-          yield* readFixtureFile(fixture.root, 'verticals/billing/package.json'),
-        );
-        expect(consumerPackage.dependencies['@app/core-runtime']).toBe(workspaceVersion);
-        expect(consumerPackage.dependencies[PLATFORM_NODE_PACKAGE]).toBe(effectReleaseVersion);
-        expect(consumerPackage.dependencies[inventoryPackageName]).toBe(workspaceVersion);
-        expect(consumerPackage.exports['./workers']).toBeUndefined();
-        expect(consumerPackage.exports['./outbox-worker-host']).toBe('./src/worker-host/entry.ts');
-        expect(consumerPackage.scripts['dev:worker']).toBeUndefined();
-        // The worker host imports the hosted entry from the workspace root, so the root depends on its owner.
-        const rootPackage = Schema.decodeUnknownSync(
-          Schema.Struct({ dependencies: StringRecordSchema, name: Schema.String }),
-        )(JSON.parse(yield* readFixtureFile(fixture.root, rootPackageFile)));
-        expect(rootPackage).toEqual({
-          dependencies: {
-            '@app/billing': workspaceVersion,
-            '@app/core-runtime': workspaceVersion,
-          },
-          name: 'fixture',
-        });
-        expect(consumerPackage.scripts['worker:start']).toBe(workerStartScript);
-        expect(yield* readFixtureFile(fixture.root, 'verticals/billing/src/worker-host/main.ts'))
-          .toBe(`// @generated by scaffold:outbox-worker worker-host
+          expect(yield* readFixtureFile(fixture.root, billingApiIndexFile)).toBe(billingApiBefore);
+          const consumerPackage = yield* decodeFixturePackage(
+            yield* readFixtureFile(fixture.root, 'verticals/billing/package.json'),
+          );
+          expect(consumerPackage.dependencies['@app/core-runtime']).toBe(workspaceVersion);
+          expect(consumerPackage.dependencies[PLATFORM_NODE_PACKAGE]).toBe(effectReleaseVersion);
+          expect(consumerPackage.dependencies[inventoryPackageName]).toBe(workspaceVersion);
+          expect(consumerPackage.exports['./workers']).toBeUndefined();
+          expect(consumerPackage.exports['./outbox-worker-host']).toBe('./src/worker-host/entry.ts');
+          expect(consumerPackage.scripts['dev:worker']).toBeUndefined();
+          // The worker host imports the hosted entry from the workspace root, so the root depends on its owner.
+          const rootPackage = yield* Schema.decodeUnknownEffect(
+            Schema.Struct({ dependencies: StringRecordSchema, name: Schema.String }),
+          )(JSON.parse(yield* readFixtureFile(fixture.root, rootPackageFile)));
+          expect(rootPackage).toEqual({
+            dependencies: {
+              '@app/billing': workspaceVersion,
+              '@app/core-runtime': workspaceVersion,
+            },
+            name: 'fixture',
+          });
+          expect(consumerPackage.scripts['worker:start']).toBe(workerStartScript);
+          expect(yield* readFixtureFile(fixture.root, 'verticals/billing/src/worker-host/main.ts'))
+            .toBe(`// @generated by scaffold:outbox-worker worker-host
 // @ontos-outbox-worker-host-owner billing.core
 import { startOutboxWorkerHost } from '@app/core-runtime/outbox/worker';
 import { outboxWorkerEntry } from './entry.ts';
 
 startOutboxWorkerHost({ entries: [outboxWorkerEntry], health: true });
 `);
-        const consumerTsconfig = yield* Schema.decodeUnknownEffect(FixtureTsconfigSchema)(
-          JSON.parse(yield* readFixtureFile(fixture.root, 'verticals/billing/tsconfig.json')),
-        );
-        expect(consumerTsconfig.references).toEqual([{ path: '../inventory-stock' }]);
-        const producerAfter = Object.fromEntries(
-          Object.entries(yield* snapshotTree(fixture.root)).filter(([file]) =>
-            file.startsWith('verticals/inventory-stock/'),
-          ),
-        );
-        expect(producerAfter).toEqual(producerBefore);
+          const consumerTsconfig = yield* Schema.decodeUnknownEffect(FixtureTsconfigSchema)(
+            JSON.parse(yield* readFixtureFile(fixture.root, 'verticals/billing/tsconfig.json')),
+          );
+          expect(consumerTsconfig.references).toEqual([{ path: '../inventory-stock' }]);
+          const producerAfter = Object.fromEntries(
+            Object.entries(yield* snapshotTree(fixture.root)).filter(([file]) =>
+              file.startsWith('verticals/inventory-stock/'),
+            ),
+          );
+          expect(producerAfter).toEqual(producerBefore);
 
-        yield* run(fixture, scaffoldCommand.outboxMessage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          fixtureName.action,
-          '--topic',
-          fixtureName.ordersShipped,
-        ]);
-        yield* run(fixture, scaffoldCommand.outboxWorker, [
-          scaffoldFlag.vertical,
-          'billing',
-          '--worker',
-          'orders-shipped-projector',
-          scaffoldFlag.producer,
-          inventorySlug,
-          '--topic',
-          fixtureName.ordersShipped,
-        ]);
-        const registry = yield* readFixtureFile(fixture.root, billingWorkersIndexFile);
-        expect(
-          registry.indexOf('ordersCreatedLoggerWorker') < registry.indexOf('ordersShippedProjectorWorker'),
-        ).toBeTruthy();
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.outboxWorker,
-          [
+          yield* run(fixture, scaffoldCommand.outboxMessage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--action',
+            fixtureName.action,
+            '--topic',
+            fixtureName.ordersShipped,
+          ]);
+          yield* run(fixture, scaffoldCommand.outboxWorker, [
             scaffoldFlag.vertical,
             'billing',
             '--worker',
-            fixtureName.ordersCreatedLogger,
+            'orders-shipped-projector',
+            scaffoldFlag.producer,
+            inventorySlug,
+            '--topic',
+            fixtureName.ordersShipped,
+          ]);
+          const registry = yield* readFixtureFile(fixture.root, billingWorkersIndexFile);
+          expect(
+            registry.indexOf('ordersCreatedLoggerWorker') < registry.indexOf('ordersShippedProjectorWorker'),
+          ).toBeTruthy();
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.outboxWorker,
+            [
+              scaffoldFlag.vertical,
+              'billing',
+              '--worker',
+              fixtureName.ordersCreatedLogger,
+              scaffoldFlag.producer,
+              inventorySlug,
+              '--topic',
+              fixtureName.ordersCreated,
+            ],
+            /refusing to overwrite/u,
+          );
+        }),
+      );
+    }),
+  );
+
+  suite.effect(
+    'generates self-consuming Outbox Workers without circular project or package dependencies',
+    Effect.fn(function* scenario72() {
+      yield* withFixture(
+        Effect.fn(function* scenario73(fixture) {
+          yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action]);
+          yield* run(fixture, scaffoldCommand.outboxMessage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--action',
+            fixtureName.action,
+            '--topic',
+            fixtureName.ordersCreated,
+          ]);
+          const manifestBefore = yield* readFixtureFile(fixture.root, inventoryManifestFile);
+          const tsconfigBefore = yield* readFixtureFile(fixture.root, inventoryTsconfigFile);
+          const args = [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--worker',
+            'orders-created-projector',
             scaffoldFlag.producer,
             inventorySlug,
             '--topic',
             fixtureName.ordersCreated,
-          ],
-          /refusing to overwrite/u,
-        );
-      }),
-    );
-  }),
-);
+          ];
+          yield* run(fixture, scaffoldCommand.outboxWorker, args);
+          const worker = yield* readFixtureFile(
+            fixture.root,
+            'verticals/inventory-stock/src/workers/orders-created-projector.worker.ts',
+          );
+          expect(worker.includes('// @ontos-outbox-worker-owner inventory.stock')).toBe(true);
+          expect(worker.includes('// @ontos-outbox-worker-producer inventory.stock')).toBe(true);
+          expect(worker.includes("from '@app/inventory-stock/outbox/orders-created'")).toBe(true);
+          const registry = yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/src/workers/index.ts');
+          const hostLayer = yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/src/worker-host/layer.ts');
+          const hostEntry = yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/src/worker-host/entry.ts');
+          expect(registry.includes(workerRegistryEntry)).toBe(true);
+          expect(hostLayer.includes('OutboxWorkerInfrastructureLive')).toBe(true);
+          expect(hostEntry.includes('export const outboxWorkerEntry = defineOutboxWorkerEntry({')).toBe(true);
+          expect(hostEntry.includes("claimOwnerPrefix: 'inventory.stock-outbox-worker',")).toBe(true);
+          const registration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
+          expect(registration.includes('createOrderAction,')).toBe(true);
+          expect(registration.includes(workerRegistryEntry)).toBe(true);
+          expect(yield* readFixtureFile(fixture.root, inventoryManifestFile)).toBe(manifestBefore);
+          expect(yield* readFixtureFile(fixture.root, inventoryTsconfigFile)).toBe(tsconfigBefore);
+          const ownerPackage = yield* decodeFixturePackage(yield* readFixtureFile(fixture.root, inventoryPackageFile));
+          expect(ownerPackage.dependencies['@app/core-runtime']).toBe(workspaceVersion);
+          expect(ownerPackage.dependencies[inventoryPackageName]).toBeUndefined();
+          expect(ownerPackage.exports['./outbox/orders-created']).toBe(generatedOutboxContractPath);
+          expect(ownerPackage.exports['./outbox-worker-host']).toBe('./src/worker-host/entry.ts');
+          expect(ownerPackage.scripts['dev:worker']).toBeUndefined();
+          expect(ownerPackage.scripts['worker:start']).toBe(workerStartScript);
+          const hostMain = yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/src/worker-host/main.ts');
+          expect(hostMain.includes('startOutboxWorkerHost({ entries: [outboxWorkerEntry], health: true });')).toBe(
+            true,
+          );
+          yield* assertScaffoldRefused(fixture, scaffoldCommand.outboxWorker, args, /refusing to overwrite/u);
+          yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', 'request-rebuild']);
+          const registrationAfterAction = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
+          expect(registrationAfterAction.includes('requestRebuildAction,')).toBe(true);
+          expect(registrationAfterAction.includes(workerRegistryEntry)).toBe(true);
+          yield* write(
+            fixture.root,
+            inventoryTsconfigFile,
+            JSON.stringify({ references: [{ path: '../inventory-stock' }] }),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.outboxWorker,
+            [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--worker',
+              'orders-created-audit',
+              scaffoldFlag.producer,
+              inventorySlug,
+              '--topic',
+              fixtureName.ordersCreated,
+            ],
+            /circular self project reference/u,
+          );
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'generates self-consuming Outbox Workers without circular project or package dependencies',
-  Effect.fn(function* scenario72() {
-    yield* withFixture(
-      Effect.fn(function* scenario73(fixture) {
-        yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action]);
-        yield* run(fixture, scaffoldCommand.outboxMessage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          fixtureName.action,
-          '--topic',
-          fixtureName.ordersCreated,
-        ]);
-        const manifestBefore = yield* readFixtureFile(fixture.root, inventoryManifestFile);
-        const tsconfigBefore = yield* readFixtureFile(fixture.root, inventoryTsconfigFile);
-        const args = [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--worker',
-          'orders-created-projector',
-          scaffoldFlag.producer,
-          inventorySlug,
-          '--topic',
-          fixtureName.ordersCreated,
-        ];
-        yield* run(fixture, scaffoldCommand.outboxWorker, args);
-        const worker = yield* readFixtureFile(
-          fixture.root,
-          'verticals/inventory-stock/src/workers/orders-created-projector.worker.ts',
-        );
-        expect(worker.includes('// @ontos-outbox-worker-owner inventory.stock')).toBe(true);
-        expect(worker.includes('// @ontos-outbox-worker-producer inventory.stock')).toBe(true);
-        expect(worker.includes("from '@app/inventory-stock/outbox/orders-created'")).toBe(true);
-        const registry = yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/src/workers/index.ts');
-        const hostLayer = yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/src/worker-host/layer.ts');
-        const hostEntry = yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/src/worker-host/entry.ts');
-        expect(registry.includes(workerRegistryEntry)).toBe(true);
-        expect(hostLayer.includes('OutboxWorkerInfrastructureLive')).toBe(true);
-        expect(hostEntry.includes('export const outboxWorkerEntry = defineOutboxWorkerEntry({')).toBe(true);
-        expect(hostEntry.includes("claimOwnerPrefix: 'inventory.stock-outbox-worker',")).toBe(true);
-        const registration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
-        expect(registration.includes('createOrderAction,')).toBe(true);
-        expect(registration.includes(workerRegistryEntry)).toBe(true);
-        expect(yield* readFixtureFile(fixture.root, inventoryManifestFile)).toBe(manifestBefore);
-        expect(yield* readFixtureFile(fixture.root, inventoryTsconfigFile)).toBe(tsconfigBefore);
-        const ownerPackage = yield* decodeFixturePackage(yield* readFixtureFile(fixture.root, inventoryPackageFile));
-        expect(ownerPackage.dependencies['@app/core-runtime']).toBe(workspaceVersion);
-        expect(ownerPackage.dependencies[inventoryPackageName]).toBeUndefined();
-        expect(ownerPackage.exports['./outbox/orders-created']).toBe(generatedOutboxContractPath);
-        expect(ownerPackage.exports['./outbox-worker-host']).toBe('./src/worker-host/entry.ts');
-        expect(ownerPackage.scripts['dev:worker']).toBeUndefined();
-        expect(ownerPackage.scripts['worker:start']).toBe(workerStartScript);
-        const hostMain = yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/src/worker-host/main.ts');
-        expect(hostMain.includes('startOutboxWorkerHost({ entries: [outboxWorkerEntry], health: true });')).toBe(true);
-        yield* assertScaffoldRefused(fixture, scaffoldCommand.outboxWorker, args, /refusing to overwrite/u);
-        yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', 'request-rebuild']);
-        const registrationAfterAction = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
-        expect(registrationAfterAction.includes('requestRebuildAction,')).toBe(true);
-        expect(registrationAfterAction.includes(workerRegistryEntry)).toBe(true);
-        yield* write(
-          fixture.root,
-          inventoryTsconfigFile,
-          JSON.stringify({ references: [{ path: '../inventory-stock' }] }),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.outboxWorker,
-          [
+  suite.effect(
+    'refuses unpublished or malformed Outbox contracts without partial consumer writes',
+    Effect.fn(function* scenario74() {
+      yield* withFixture(
+        Effect.fn(function* scenario75(fixture) {
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.outboxWorker,
+            [
+              scaffoldFlag.vertical,
+              'billing',
+              '--worker',
+              fixtureName.ordersLogger,
+              scaffoldFlag.producer,
+              inventorySlug,
+              '--topic',
+              'orders.missing',
+            ],
+            /published producer Outbox contract is missing/u,
+          );
+
+          yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action]);
+          yield* run(fixture, scaffoldCommand.outboxMessage, [
             scaffoldFlag.vertical,
             inventorySlug,
-            '--worker',
-            'orders-created-audit',
-            scaffoldFlag.producer,
-            inventorySlug,
+            '--action',
+            fixtureName.action,
             '--topic',
             fixtureName.ordersCreated,
-          ],
-          /circular self project reference/u,
-        );
-      }),
-    );
-  }),
-);
+          ]);
+          const contractPath = path.join(fixture.root, inventoryOutboxContractFile);
+          const validContract = yield* Effect.promise(() => readFile(contractPath, 'utf-8'));
+          yield* Effect.promise(() =>
+            writeFile(
+              contractPath,
+              validContract.replace('// @ontos-outbox-producer inventory.stock', '// @ontos-outbox-producer billing'),
+              'utf-8',
+            ),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.outboxWorker,
+            [
+              scaffoldFlag.vertical,
+              'billing',
+              '--worker',
+              fixtureName.ordersLogger,
+              scaffoldFlag.producer,
+              inventorySlug,
+              '--topic',
+              fixtureName.ordersCreated,
+            ],
+            /owner\/topic\/schema mismatch/u,
+          );
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'refuses unpublished or malformed Outbox contracts without partial consumer writes',
-  Effect.fn(function* scenario74() {
-    yield* withFixture(
-      Effect.fn(function* scenario75(fixture) {
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.outboxWorker,
-          [
+  suite.effect(
+    'generates fail-closed global and owner-local Policies with narrow exports',
+    Effect.fn(function* scenario76() {
+      yield* withFixture(
+        Effect.fn(function* scenario77(fixture) {
+          yield* run(fixture, 'policy', ['--scope', 'global', '--policy', fixtureName.policy]);
+          yield* run(fixture, 'policy', ['--scope', 'global', '--policy', 'account-open']);
+          yield* run(fixture, 'policy', [
+            '--scope',
+            'microvertical',
+            '--policy',
+            'stock-available',
             scaffoldFlag.vertical,
-            'billing',
-            '--worker',
-            fixtureName.ordersLogger,
-            scaffoldFlag.producer,
             inventorySlug,
-            '--topic',
-            'orders.missing',
-          ],
-          /published producer Outbox contract is missing/u,
-        );
+          ]);
 
-        yield* run(fixture, 'action', [scaffoldFlag.vertical, inventorySlug, '--action', fixtureName.action]);
-        yield* run(fixture, scaffoldCommand.outboxMessage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          fixtureName.action,
-          '--topic',
-          fixtureName.ordersCreated,
-        ]);
-        const contractPath = path.join(fixture.root, inventoryOutboxContractFile);
-        const validContract = yield* Effect.promise(() => readFile(contractPath, 'utf-8'));
-        yield* Effect.promise(() =>
-          writeFile(
-            contractPath,
-            validContract.replace('// @ontos-outbox-producer inventory.stock', '// @ontos-outbox-producer billing'),
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.outboxWorker,
-          [
-            scaffoldFlag.vertical,
-            'billing',
-            '--worker',
-            fixtureName.ordersLogger,
-            scaffoldFlag.producer,
-            inventorySlug,
-            '--topic',
-            fixtureName.ordersCreated,
-          ],
-          /owner\/topic\/schema mismatch/u,
-        );
-      }),
-    );
-  }),
-);
-
-it.live(
-  'generates fail-closed global and owner-local Policies with narrow exports',
-  Effect.fn(function* scenario76() {
-    yield* withFixture(
-      Effect.fn(function* scenario77(fixture) {
-        yield* run(fixture, 'policy', ['--scope', 'global', '--policy', fixtureName.policy]);
-        yield* run(fixture, 'policy', ['--scope', 'global', '--policy', 'account-open']);
-        yield* run(fixture, 'policy', [
-          '--scope',
-          'microvertical',
-          '--policy',
-          'stock-available',
-          scaffoldFlag.vertical,
-          inventorySlug,
-        ]);
-
-        expect(yield* readFixtureFile(fixture.root, 'packages/core-runtime/src/policies/tenant-active.policy.ts'))
-          .toBe(`import { Effect } from 'effect';
+          expect(yield* readFixtureFile(fixture.root, 'packages/core-runtime/src/policies/tenant-active.policy.ts'))
+            .toBe(`import { Effect } from 'effect';
 import { defineGlobalPolicy, denyPolicy } from '../actions/policy.ts';
 
 export const tenantActivePolicy = defineGlobalPolicy<unknown>({
@@ -4924,8 +5193,9 @@ export const tenantActivePolicy = defineGlobalPolicy<unknown>({
   policyKey: 'global.tenant-active.v1',
 });
 `);
-        expect(yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/src/policies/stock-available.policy.ts'))
-          .toBe(`import { Effect } from 'effect';
+          expect(
+            yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/src/policies/stock-available.policy.ts'),
+          ).toBe(`import { Effect } from 'effect';
 import { defineMicroverticalPolicy, denyPolicy } from '@app/core-runtime';
 
 export const stockAvailablePolicy = defineMicroverticalPolicy<unknown, 'inventory.stock'>({
@@ -4934,8 +5204,8 @@ export const stockAvailablePolicy = defineMicroverticalPolicy<unknown, 'inventor
   policyKey: 'inventory.stock.stock-available.v1',
 });
 `);
-        const coreIndex = yield* readFixtureFile(fixture.root, coreRuntimeIndexFile);
-        expect(coreIndex).toBe(`export const existingCoreSurface = true;
+          const coreIndex = yield* readFixtureFile(fixture.root, coreRuntimeIndexFile);
+          expect(coreIndex).toBe(`export const existingCoreSurface = true;
 
 // <generated-core-action-exports>
 // </generated-core-action-exports>
@@ -4945,57 +5215,57 @@ export { accountOpenPolicy } from './policies/account-open.policy.ts';
 export { tenantActivePolicy } from './policies/tenant-active.policy.ts';
 // </generated-global-policy-exports>
 `);
-        expect(coreIndex).not.toMatch(/stockAvailablePolicy/u);
-        expect(
-          (yield* decodeFixturePackage(yield* readFixtureFile(fixture.root, inventoryPackageFile))).dependencies[
-            '@app/core-runtime'
-          ],
-        ).toBe(workspaceVersion);
-        yield* assertScaffoldRefused(
-          fixture,
-          'policy',
-          ['--scope', 'global', '--policy', fixtureName.policy],
-          /refusing to overwrite/u,
-        );
+          expect(coreIndex).not.toMatch(/stockAvailablePolicy/u);
+          expect(
+            (yield* decodeFixturePackage(yield* readFixtureFile(fixture.root, inventoryPackageFile))).dependencies[
+              '@app/core-runtime'
+            ],
+          ).toBe(workspaceVersion);
+          yield* assertScaffoldRefused(
+            fixture,
+            'policy',
+            ['--scope', 'global', '--policy', fixtureName.policy],
+            /refusing to overwrite/u,
+          );
 
-        yield* run(fixture, 'policy', ['--scope', 'global', '--policy', 'foo-1-bar']);
-        yield* assertScaffoldRefused(
-          fixture,
-          'policy',
-          ['--scope', 'global', '--policy', 'foo1-bar'],
-          /Policy identifier foo1BarPolicy already exists/u,
-        );
-      }),
-    );
-  }),
-);
+          yield* run(fixture, 'policy', ['--scope', 'global', '--policy', 'foo-1-bar']);
+          yield* assertScaffoldRefused(
+            fixture,
+            'policy',
+            ['--scope', 'global', '--policy', 'foo1-bar'],
+            /Policy identifier foo1BarPolicy already exists/u,
+          );
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'generates a title-only authenticated page at the default MicroVertical URL',
-  Effect.fn(function* scenario78() {
-    yield* withFixture(
-      Effect.fn(function* scenario79(fixture) {
-        const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
-        const englishLocalePath = path.join(fixture.root, inventoryEnglishLocaleFile);
-        yield* Effect.promise(() =>
-          writeFile(englishLocalePath, '{\r\n    "inventory": {"existing":"en-preserved"}\r\n}', 'utf-8'),
-        );
-        const refreshes: string[] = [];
-        yield* run(
-          fixture,
-          scaffoldCommand.microverticalPage,
-          [scaffoldFlag.vertical, inventorySlug, '--page', fixtureName.purchaseOrdersPage],
-          (appId) => {
-            refreshes.push(appId);
-          },
-        );
-        expect(refreshes).toEqual([inventorySlug]);
-        const page = yield* readFixtureFile(
-          fixture.root,
-          'verticals/inventory-stock/src/routes/[lang]/inventory-stock/purchase-orders/page.tsx',
-        );
-        expect(page)
-          .toBe(`import { FederatedI18nBoundary, useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
+  suite.effect(
+    'generates a title-only authenticated page at the default MicroVertical URL',
+    Effect.fn(function* scenario78() {
+      yield* withFixture(
+        Effect.fn(function* scenario79(fixture) {
+          const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
+          const englishLocalePath = path.join(fixture.root, inventoryEnglishLocaleFile);
+          yield* Effect.promise(() =>
+            writeFile(englishLocalePath, '{\r\n    "inventory": {"existing":"en-preserved"}\r\n}', 'utf-8'),
+          );
+          const refreshes: string[] = [];
+          yield* run(
+            fixture,
+            scaffoldCommand.microverticalPage,
+            [scaffoldFlag.vertical, inventorySlug, '--page', fixtureName.purchaseOrdersPage],
+            (appId) => {
+              refreshes.push(appId);
+            },
+          );
+          expect(refreshes).toEqual([inventorySlug]);
+          const page = yield* readFixtureFile(
+            fixture.root,
+            'verticals/inventory-stock/src/routes/[lang]/inventory-stock/purchase-orders/page.tsx',
+          );
+          expect(page)
+            .toBe(`import { FederatedI18nBoundary, useModernI18n } from '@modern-js/plugin-i18n/runtime/consumer';
 import { UltramodernRouteHead } from '../../../ultramodern-route-head';
 import { inventoryStockI18nResources } from '../../../../i18n/resources';
 
@@ -5028,28 +5298,28 @@ export const PurchaseOrdersPage = () => (
 
 export default PurchaseOrdersPage;
 `);
-        const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
-        const registration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
-        const federation = yield* readFixtureFile(fixture.root, inventoryFederationConfigFile);
-        expect(manifest).toMatch(/inventory\.stock\.navigation\.purchase-orders/u);
-        expect(manifest).toMatch(/inventory\.stock\.page\.purchase-orders/u);
-        expect(manifest).toMatch(/routePath: '\/inventory-stock\/purchase-orders'/u);
-        expect(registration).toMatch(/page-purchase-orders/u);
-        expect(federation).toMatch(
-          /'\.\/PagePurchaseOrders': '\.\/src\/routes\/\[lang\]\/inventory-stock\/purchase-orders\/page\.tsx'/u,
-        );
-        expect(manifest).toMatch(/expose: '\.\/PagePurchaseOrders'/u);
-        expect(page).toMatch(/<FederatedI18nBoundary/u);
-        expect(page).toMatch(/resources=\{inventoryStockI18nResources\}/u);
-        expect(Object.keys(yield* snapshotTree(fixture.root))).not.toContain(
-          'verticals/inventory-stock/src/federation/page-purchase-orders.tsx',
-        );
-        expect(
-          yield* readFixtureFile(
-            fixture.root,
-            'verticals/inventory-stock/src/routes/[lang]/inventory-stock/purchase-orders/route.meta.ts',
-          ),
-        ).toBe(`import { defineTenantModuleEntrypoint } from '@app/core-runtime/module-entrypoint';
+          const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
+          const registration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
+          const federation = yield* readFixtureFile(fixture.root, inventoryFederationConfigFile);
+          expect(manifest).toMatch(/inventory\.stock\.navigation\.purchase-orders/u);
+          expect(manifest).toMatch(/inventory\.stock\.page\.purchase-orders/u);
+          expect(manifest).toMatch(/routePath: '\/inventory-stock\/purchase-orders'/u);
+          expect(registration).toMatch(/page-purchase-orders/u);
+          expect(federation).toMatch(
+            /'\.\/PagePurchaseOrders': '\.\/src\/routes\/\[lang\]\/inventory-stock\/purchase-orders\/page\.tsx'/u,
+          );
+          expect(manifest).toMatch(/expose: '\.\/PagePurchaseOrders'/u);
+          expect(page).toMatch(/<FederatedI18nBoundary/u);
+          expect(page).toMatch(/resources=\{inventoryStockI18nResources\}/u);
+          expect(Object.keys(yield* snapshotTree(fixture.root))).not.toContain(
+            'verticals/inventory-stock/src/federation/page-purchase-orders.tsx',
+          );
+          expect(
+            yield* readFixtureFile(
+              fixture.root,
+              'verticals/inventory-stock/src/routes/[lang]/inventory-stock/purchase-orders/route.meta.ts',
+            ),
+          ).toBe(`import { defineTenantModuleEntrypoint } from '@app/core-runtime/module-entrypoint';
 import { defineRouteMeta } from '@app/core-runtime/route-meta';
 
 const routeMeta = defineRouteMeta({
@@ -5088,335 +5358,162 @@ const routeMeta = defineRouteMeta({
 export default routeMeta;
 export { routeMeta };
 `);
-        const englishContent = yield* Effect.promise(() => readFile(englishLocalePath, 'utf-8'));
-        const english = yield* decodeInventoryLocale(englishContent);
-        const czech = yield* decodeInventoryLocale(
-          yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/locales/cs/inventory.json'),
-        );
-        expect(english.inventory.existing).toBe('en-preserved');
-        expect(englishContent).toMatch(/"inventory": \{"existing":"en-preserved", "pages":/u);
-        expect(englishContent).not.toMatch(/(?<!\r)\n/u);
-        expect(englishContent.endsWith('\r\n')).toBe(false);
-        expect(english.inventory.pages['purchaseOrders']).toEqual({
-          description: pagePlaceholder,
-          title: 'New Page',
-        });
-        expect(czech.inventory.pages['purchaseOrders']).toEqual({
-          description: 'Tato stránka je připravena k implementaci.',
-          title: 'Nová stránka',
-        });
-        expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
-        expect(page).not.toMatch(/fetch\(|useState|useEffect|<style|\.description|\.empty/u);
-      }),
-    );
-  }),
-);
-
-it.live(
-  'allows a two-letter MicroVertical slug in a derived default page URL',
-  Effect.fn(function* scenario80() {
-    yield* withFixture(
-      Effect.fn(function* scenario81(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalPage, [scaffoldFlag.vertical, 'hr', '--page', 'people']);
-        yield* Effect.promise(() => stat(path.join(fixture.root, 'verticals/hr/src/routes/[lang]/hr/people/page.tsx')));
-        expect(yield* readFixtureFile(fixture.root, 'verticals/hr/vertical.manifest.ts')).toMatch(
-          /routePath: '\/hr\/people'/u,
-        );
-      }),
-    );
-  }),
-);
-
-it.live(
-  'renders a newly generated federated page with English and Czech owner resources',
-  Effect.fn(function* scenario82() {
-    yield* withFixture(
-      Effect.fn(function* scenario83(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalPage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--page',
-          'customers',
-        ]);
-        yield* Effect.promise(() =>
-          mkdir(path.join(fixture.root, 'node_modules', '@modern-js'), {
-            recursive: true,
-          }),
-        );
-        yield* Effect.all(
-          ['react', 'react-dom'].map(
-            Effect.fn(function* scenario84(packageName) {
-              return yield* Effect.promise(() =>
-                symlink(
-                  path.join(appRoot, 'apps', shellAppId, 'node_modules', packageName),
-                  path.join(fixture.root, 'node_modules', packageName),
-                  'dir',
-                ),
-              );
-            }),
-          ),
-          { concurrency: 'unbounded' },
-        );
-        yield* write(
-          fixture.root,
-          'node_modules/@modern-js/plugin-i18n/package.json',
-          json({
-            exports: { './runtime': './runtime.tsx', './runtime/consumer': './runtime.tsx' },
-            name: '@modern-js/plugin-i18n',
-            type: 'module',
-          }),
-        );
-        yield* write(
-          fixture.root,
-          'node_modules/@modern-js/plugin-i18n/runtime.tsx',
-          `import { createContext, useContext } from 'react';
-import type { ReactNode } from 'react';
-
-interface BoundaryValue {
-  readonly defaultNamespace: string;
-  readonly resources: Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, string>>>>>>;
-}
-
-const BoundaryContext = createContext<BoundaryValue>({ defaultNamespace: '', resources: {} });
-
-export const FederatedI18nBoundary = ({
-  children,
-  defaultNamespace,
-  resources,
-}: BoundaryValue & { readonly children: ReactNode }) => (
-  <BoundaryContext.Provider value={{ defaultNamespace, resources }}>
-    {children}
-  </BoundaryContext.Provider>
-);
-
-export const useModernI18n = () => {
-  const boundary = useContext(BoundaryContext);
-  return {
-    t: (key: string) =>
-      boundary.resources[process.env['PAGE_LANGUAGE'] ?? 'en']?.[boundary.defaultNamespace]?.[key] ??
-      key,
-  };
-};
-`,
-        );
-        const runnerPath = path.join(fixture.root, 'render-generated-page.tsx');
-        yield* Effect.promise(() =>
-          writeFile(
-            runnerPath,
-            `import { renderToStaticMarkup } from 'react-dom/server';
-import Page from './verticals/inventory-stock/src/routes/[lang]/inventory-stock/customers/page.tsx';
-
-process.stdout.write(renderToStaticMarkup(<Page />));
-`,
-            'utf-8',
-          ),
-        );
-        const bundlePath = path.join(fixture.root, 'render-generated-page.cjs');
-        const bundle = spawnSync(
-          esbuildPath,
-          [runnerPath, '--bundle', '--format=cjs', '--jsx=automatic', '--platform=node', `--outfile=${bundlePath}`],
-          { cwd: fixture.root, encoding: 'utf-8' },
-        );
-        expect(bundle.error).toBeUndefined();
-        expect(bundle.status, bundle.stderr).toBe(0);
-        // A generated page ships no CSS of its own: the kit stylesheet the Shell loads styles it.
-        expect(existsSync(path.join(fixture.root, 'render-generated-page.css'))).toBe(false);
-        const renderLanguage = (language: 'cs' | 'en') =>
-          spawnSync(process.execPath, [bundlePath], {
-            cwd: fixture.root,
-            encoding: 'utf-8',
-            env: { PAGE_LANGUAGE: language },
+          const englishContent = yield* Effect.promise(() => readFile(englishLocalePath, 'utf-8'));
+          const english = yield* decodeInventoryLocale(englishContent);
+          const czech = yield* decodeInventoryLocale(
+            yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/locales/cs/inventory.json'),
+          );
+          expect(english.inventory.existing).toBe('en-preserved');
+          expect(englishContent).toMatch(/"inventory": \{"existing":"en-preserved", "pages":/u);
+          expect(englishContent).not.toMatch(/(?<!\r)\n/u);
+          expect(englishContent.endsWith('\r\n')).toBe(false);
+          expect(english.inventory.pages['purchaseOrders']).toEqual({
+            description: pagePlaceholder,
+            title: 'New Page',
           });
-        const english = renderLanguage('en');
-        const czech = renderLanguage('cs');
-        expect(english.status, english.stderr).toBe(0);
-        expect(czech.status, czech.stderr).toBe(0);
-        expect(english.stdout).toMatch(/>New Page<\/h1>/u);
-        expect(czech.stdout).toMatch(/>Nová stránka<\/h1>/u);
-      }),
-    );
-  }),
-);
+          expect(czech.inventory.pages['purchaseOrders']).toEqual({
+            description: 'Tato stránka je připravena k implementaci.',
+            title: 'Nová stránka',
+          });
+          expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
+          expect(page).not.toMatch(/fetch\(|useState|useEffect|<style|\.description|\.empty/u);
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'adds further pages after generated owner files have been formatted',
-  Effect.fn(function* scenario85() {
-    yield* withFixture(
-      Effect.fn(function* scenario86(fixture) {
-        const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
-        const formattedOwnerPaths = [inventoryManifestFile, inventoryRegistrationFile] as const;
-        const formatOwners = Effect.fn(function* scenario87() {
-          for (const relativePath of formattedOwnerPaths) {
-            const filePath = path.join(fixture.root, relativePath);
-            const formatted = spawnSync(oxfmtPath, [`--stdin-filepath=${relativePath}`], {
-              cwd: appRoot,
-              encoding: 'utf-8',
-              input: yield* Effect.promise(() => readFile(filePath, 'utf-8')),
-            });
-            expect(formatted.status, formatted.stderr).toBe(0);
-            yield* Effect.promise(() => writeFile(filePath, formatted.stdout, 'utf-8'));
-          }
-        });
+  suite.effect(
+    'allows a two-letter MicroVertical slug in a derived default page URL',
+    Effect.fn(function* scenario80() {
+      yield* withFixture(
+        Effect.fn(function* scenario81(fixture) {
+          yield* run(fixture, scaffoldCommand.microverticalPage, [scaffoldFlag.vertical, 'hr', '--page', 'people']);
+          yield* Effect.promise(() =>
+            stat(path.join(fixture.root, 'verticals/hr/src/routes/[lang]/hr/people/page.tsx')),
+          );
+          expect(yield* readFixtureFile(fixture.root, 'verticals/hr/vertical.manifest.ts')).toMatch(
+            /routePath: '\/hr\/people'/u,
+          );
+        }),
+      );
+    }),
+  );
 
-        yield* run(fixture, scaffoldCommand.microverticalPage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--page',
-          fixtureName.purchaseOrdersPage,
-        ]);
-        yield* formatOwners();
+  suite.effect('renders a newly generated federated page with English and Czech owner resources', renderLocalizedPage);
 
-        yield* run(fixture, scaffoldCommand.microverticalPage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--page',
-          'customers',
-        ]);
-        yield* formatOwners();
+  suite.effect('adds further pages after generated owner files have been formatted', extendFormattedOwner);
 
-        yield* run(fixture, scaffoldCommand.microverticalPage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--page',
-          'customer-notes',
-        ]);
-
-        const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
-        const registration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
-        yield* Effect.all(
-          ['customer-notes', 'customers', fixtureName.purchaseOrdersPage].map(
-            Effect.fn(function* scenario89(page) {
-              expect(manifest).toMatch(new RegExp(`inventory\\.stock\\.page\\.${page}`, 'u'));
-              expect(registration).toMatch(new RegExp(`'page-${page}'`, 'u'));
-              yield* Effect.promise(() =>
-                stat(
-                  path.join(
-                    fixture.root,
-                    `verticals/inventory-stock/src/routes/[lang]/inventory-stock/${page}/page.tsx`,
-                  ),
-                ),
-              );
-            }),
-          ),
-          { concurrency: 'unbounded' },
-        );
-        expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
-      }),
-    );
-  }),
-);
-
-it.live(
-  'supports an explicit nested page URL and rejects unsafe URL inputs atomically',
-  Effect.fn(function* scenario90() {
-    yield* withFixture(
-      Effect.fn(function* scenario91(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalPage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--page',
-          fixtureName.purchaseOrdersPage,
-          '--url',
-          purchasingOrdersUrl,
-        ]);
-        const page = yield* readFixtureFile(
-          fixture.root,
-          'verticals/inventory-stock/src/routes/[lang]/purchasing/orders/page.tsx',
-        );
-        expect(page).toMatch(/from '\.\.\/\.\.\/\.\.\/ultramodern-route-head'/u);
-        const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
-        expect(manifest).toMatch(/routePath: '\/purchasing\/orders'/u);
-        const beforeRerun = yield* snapshotTree(fixture.root);
-        yield* run(fixture, scaffoldCommand.microverticalPage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--page',
-          fixtureName.purchaseOrdersPage,
-          '--url',
-          purchasingOrdersUrl,
-        ]);
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeRerun);
-        yield* expectFailure(
-          run(fixture, scaffoldCommand.microverticalPage, [
+  suite.effect(
+    'supports an explicit nested page URL and rejects unsafe URL inputs atomically',
+    Effect.fn(function* scenario90() {
+      yield* withFixture(
+        Effect.fn(function* scenario91(fixture) {
+          yield* run(fixture, scaffoldCommand.microverticalPage, [
             scaffoldFlag.vertical,
             inventorySlug,
             '--page',
             fixtureName.purchaseOrdersPage,
             '--url',
-            '/different/orders',
-          ]),
-          (error) => expect(String(error)).toMatch(/already exists at another URL/u),
-        );
-        yield* expectFailure(
-          run(fixture, scaffoldCommand.microverticalPage, [
+            purchasingOrdersUrl,
+          ]);
+          const page = yield* readFixtureFile(
+            fixture.root,
+            'verticals/inventory-stock/src/routes/[lang]/purchasing/orders/page.tsx',
+          );
+          expect(page).toMatch(/from '\.\.\/\.\.\/\.\.\/ultramodern-route-head'/u);
+          const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
+          expect(manifest).toMatch(/routePath: '\/purchasing\/orders'/u);
+          const beforeRerun = yield* snapshotTree(fixture.root);
+          yield* run(fixture, scaffoldCommand.microverticalPage, [
             scaffoldFlag.vertical,
             inventorySlug,
             '--page',
-            'different-page',
+            fixtureName.purchaseOrdersPage,
             '--url',
             purchasingOrdersUrl,
-          ]),
-          (error) => expect(String(error)).toMatch(/already exists|collides/u),
-        );
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeRerun);
-      }),
-    );
-
-    yield* withFixture(
-      Effect.fn(function* scenario92(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalPage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--page',
-          'orders',
-          '--url',
-          '/orders',
-        ]);
-        yield* Effect.promise(() => stat(path.join(fixture.root, inventoryOrdersRouteFile)));
-        expect(yield* readFixtureFile(fixture.root, inventoryManifestFile)).toMatch(/routePath: '\/orders'/u);
-      }),
-    );
-
-    yield* Effect.all(
-      [
-        '/cs/orders',
-        '/de/orders',
-        '/en-us/orders',
-        '/orders/',
-        '/Orders',
-        '/orders?state=open',
-        '/orders#open',
-        '/%2e%2e/orders',
-        'https://example.test/orders',
-      ].map(
-        Effect.fn(function* scenario93(url) {
-          return yield* withFixture(
-            Effect.fn(function* scenario94(fixture) {
-              yield* assertScaffoldRefused(
-                fixture,
-                scaffoldCommand.microverticalPage,
-                [scaffoldFlag.vertical, inventorySlug, '--page', 'orders', '--url', url],
-                /--url/u,
-              );
-            }),
+          ]);
+          expect(yield* snapshotTree(fixture.root)).toEqual(beforeRerun);
+          yield* expectFailure(
+            run(fixture, scaffoldCommand.microverticalPage, [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--page',
+              fixtureName.purchaseOrdersPage,
+              '--url',
+              '/different/orders',
+            ]),
+            (error) => expect(String(error)).toMatch(/already exists at another URL/u),
           );
+          yield* expectFailure(
+            run(fixture, scaffoldCommand.microverticalPage, [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--page',
+              'different-page',
+              '--url',
+              purchasingOrdersUrl,
+            ]),
+            (error) => expect(String(error)).toMatch(/already exists|collides/u),
+          );
+          expect(yield* snapshotTree(fixture.root)).toEqual(beforeRerun);
         }),
-      ),
-      { concurrency: 'unbounded' },
-    );
-  }),
-);
+      );
 
-it.live(
-  'generates a non-navigational dynamic page with canonical parameters and router directories',
-  Effect.fn(function* scenario95() {
-    yield* withFixture(
-      Effect.fn(function* scenario96(fixture) {
-        const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
-        yield* write(
-          fixture.root,
-          inventoryFederationConfigFile,
-          `export default {
+      yield* withFixture(
+        Effect.fn(function* scenario92(fixture) {
+          yield* run(fixture, scaffoldCommand.microverticalPage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--page',
+            'orders',
+            '--url',
+            '/orders',
+          ]);
+          yield* Effect.promise(() => stat(path.join(fixture.root, inventoryOrdersRouteFile)));
+          expect(yield* readFixtureFile(fixture.root, inventoryManifestFile)).toMatch(/routePath: '\/orders'/u);
+        }),
+      );
+
+      yield* Effect.all(
+        [
+          '/cs/orders',
+          '/de/orders',
+          '/en-us/orders',
+          '/orders/',
+          '/Orders',
+          '/orders?state=open',
+          '/orders#open',
+          '/%2e%2e/orders',
+          'https://example.test/orders',
+        ].map(
+          Effect.fn(function* scenario93(url) {
+            return yield* withFixture(
+              Effect.fn(function* scenario94(fixture) {
+                yield* assertScaffoldRefused(
+                  fixture,
+                  scaffoldCommand.microverticalPage,
+                  [scaffoldFlag.vertical, inventorySlug, '--page', 'orders', '--url', url],
+                  /--url/u,
+                );
+              }),
+            );
+          }),
+        ),
+        { concurrency: 'unbounded' },
+      );
+    }),
+  );
+
+  suite.effect(
+    'generates a non-navigational dynamic page with canonical parameters and router directories',
+    Effect.fn(function* scenario95() {
+      yield* withFixture(
+        Effect.fn(function* scenario96(fixture) {
+          const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
+          yield* write(
+            fixture.root,
+            inventoryFederationConfigFile,
+            `export default {
   exposes: {
     './PageInventoryStock': './src/federation-entry.tsx',
   },
@@ -5425,320 +5522,152 @@ it.live(
   },
 };
 `,
-        );
-        const generatorArguments = [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--page',
-          fixtureName.customerEditPage,
-          '--url',
-          '/contacts/customers/:id/edit',
-        ];
-        yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
+          );
+          const generatorArguments = [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--page',
+            fixtureName.customerEditPage,
+            '--url',
+            '/contacts/customers/:id/edit',
+          ];
+          yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
 
-        const ownerRoute = 'verticals/inventory-stock/src/routes/[lang]/contacts/customers/[id]/edit';
-        const page = yield* readFixtureFile(fixture.root, `${ownerRoute}/page.tsx`);
-        const ownerMetadata = yield* readFixtureFile(fixture.root, `${ownerRoute}/route.meta.ts`);
-        const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
-        const registration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
-        const federation = yield* readFixtureFile(fixture.root, inventoryFederationConfigFile);
+          const ownerRoute = 'verticals/inventory-stock/src/routes/[lang]/contacts/customers/[id]/edit';
+          const page = yield* readFixtureFile(fixture.root, `${ownerRoute}/page.tsx`);
+          const ownerMetadata = yield* readFixtureFile(fixture.root, `${ownerRoute}/route.meta.ts`);
+          const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
+          const registration = yield* readFixtureFile(fixture.root, inventoryRegistrationFile);
+          const federation = yield* readFixtureFile(fixture.root, inventoryFederationConfigFile);
 
-        expect(page).toMatch(/export const CustomerEditPageRouteParams = Schema\.Struct/u);
-        expect(page).toMatch(/id: Schema\.String\.pipe\(Schema\.brand\('CustomerEditPageIdRouteParameter'\)\)/u);
-        expect(page).toMatch(/export type CustomerEditPageRouteParams = typeof CustomerEditPageRouteParams\.Type/u);
-        expect(page).toMatch(/Schema\.toStandardSchemaV1\(\s*CustomerEditPageRouteParams,?\s*\)/u);
-        expect(page).toMatch(/CustomerEditPage = \(\{ routeParams \}/u);
-        expect(page).toMatch(/void routeParams;/u);
-        expect(ownerMetadata).toMatch(/canonicalPath: '\/contacts\/customers\/:id\/edit'/u);
-        expect(ownerMetadata).toMatch(/en: '\/contacts\/customers\/:id\/edit'/u);
-        expect(manifest).toMatch(/routePath: '\/contacts\/customers\/:id\/edit'/u);
-        expect(manifest).toMatch(/inventory\.stock\.page\.customer-edit/u);
-        expect(manifest).not.toMatch(/inventory\.stock\.navigation\.customer-edit/u);
-        expect(registration).toMatch(/'page-customer-edit'/u);
-        expect(federation).toMatch(
-          /'\.\/PageCustomerEdit': '\.\/src\/routes\/\[lang\]\/contacts\/customers\/\[id\]\/edit\/page\.tsx'/u,
-        );
-        expect(manifest).toMatch(/expose: '\.\/PageCustomerEdit'/u);
-        expect(page).toMatch(/<FederatedI18nBoundary/u);
-        expect(page).toMatch(/<CustomerEditPageContent routeParams=\{routeParams\} \/>/u);
-        expect(yield* readFixtureFile(fixture.root, inventoryEnglishLocaleFile)).toMatch(/"customerEdit"/u);
-        expect(yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/locales/cs/inventory.json')).toMatch(
-          /"customerEdit"/u,
-        );
+          expect(page).toMatch(/export const CustomerEditPageRouteParams = Schema\.Struct/u);
+          expect(page).toMatch(/id: Schema\.String\.pipe\(Schema\.brand\('CustomerEditPageIdRouteParameter'\)\)/u);
+          expect(page).toMatch(/export type CustomerEditPageRouteParams = typeof CustomerEditPageRouteParams\.Type/u);
+          expect(page).toMatch(/Schema\.toStandardSchemaV1\(\s*CustomerEditPageRouteParams,?\s*\)/u);
+          expect(page).toMatch(/CustomerEditPage = \(\{ routeParams \}/u);
+          expect(page).toMatch(/void routeParams;/u);
+          expect(ownerMetadata).toMatch(/canonicalPath: '\/contacts\/customers\/:id\/edit'/u);
+          expect(ownerMetadata).toMatch(/en: '\/contacts\/customers\/:id\/edit'/u);
+          expect(manifest).toMatch(/routePath: '\/contacts\/customers\/:id\/edit'/u);
+          expect(manifest).toMatch(/inventory\.stock\.page\.customer-edit/u);
+          expect(manifest).not.toMatch(/inventory\.stock\.navigation\.customer-edit/u);
+          expect(registration).toMatch(/'page-customer-edit'/u);
+          expect(federation).toMatch(
+            /'\.\/PageCustomerEdit': '\.\/src\/routes\/\[lang\]\/contacts\/customers\/\[id\]\/edit\/page\.tsx'/u,
+          );
+          expect(manifest).toMatch(/expose: '\.\/PageCustomerEdit'/u);
+          expect(page).toMatch(/<FederatedI18nBoundary/u);
+          expect(page).toMatch(/<CustomerEditPageContent routeParams=\{routeParams\} \/>/u);
+          expect(yield* readFixtureFile(fixture.root, inventoryEnglishLocaleFile)).toMatch(/"customerEdit"/u);
+          expect(yield* readFixtureFile(fixture.root, 'verticals/inventory-stock/locales/cs/inventory.json')).toMatch(
+            /"customerEdit"/u,
+          );
 
-        const afterFirstRun = yield* snapshotTree(fixture.root);
-        yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
-        expect(yield* snapshotTree(fixture.root)).toEqual(afterFirstRun);
-        expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
-      }),
-    );
-  }),
-);
+          const afterFirstRun = yield* snapshotTree(fixture.root);
+          yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
+          expect(yield* snapshotTree(fixture.root)).toEqual(afterFirstRun);
+          expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'generates the Contacts Contact-detail two-parameter page atomically and safely reruns it',
-  Effect.fn(function* scenario97() {
-    const generatorArguments = [
-      scaffoldFlag.vertical,
-      inventorySlug,
-      '--page',
-      'contact-detail',
-      '--url',
-      '/contacts/customers/:id/contacts/:contactId',
-    ];
+  suite.effect(
+    'generates the Contacts Contact-detail two-parameter page atomically and safely reruns it',
+    Effect.fn(function* scenario97() {
+      const generatorArguments = [
+        scaffoldFlag.vertical,
+        inventorySlug,
+        '--page',
+        'contact-detail',
+        '--url',
+        '/contacts/customers/:id/contacts/:contactId',
+      ];
 
-    yield* withFixture(
-      Effect.fn(function* scenario98(fixture) {
-        const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
-        const ownerRoute = 'verticals/inventory-stock/src/routes/[lang]/contacts/customers/[id]/contacts/[contactId]';
+      yield* withFixture(
+        Effect.fn(function* scenario98(fixture) {
+          const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
+          const ownerRoute = 'verticals/inventory-stock/src/routes/[lang]/contacts/customers/[id]/contacts/[contactId]';
 
-        yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
+          yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
 
-        const page = yield* readFixtureFile(fixture.root, `${ownerRoute}/page.tsx`);
-        const ownerMetadata = yield* readFixtureFile(fixture.root, `${ownerRoute}/route.meta.ts`);
-        const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
+          const page = yield* readFixtureFile(fixture.root, `${ownerRoute}/page.tsx`);
+          const ownerMetadata = yield* readFixtureFile(fixture.root, `${ownerRoute}/route.meta.ts`);
+          const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
 
-        expect(page).toMatch(/export const ContactDetailPageRouteParams = Schema\.Struct/u);
-        expect(page).toMatch(/id: Schema\.String\.pipe\(Schema\.brand\('ContactDetailPageIdRouteParameter'\)\)/u);
-        expect(page).toMatch(
-          /contactId: Schema\.String\.pipe\(Schema\.brand\('ContactDetailPageContactIdRouteParameter'\)\)/u,
-        );
-        expect(page).toMatch(/export type ContactDetailPageRouteParams = typeof ContactDetailPageRouteParams\.Type/u);
-        expect(page).toMatch(/Schema\.toStandardSchemaV1\(\s*ContactDetailPageRouteParams,?\s*\)/u);
-        expect(ownerMetadata).toMatch(/canonicalPath: '\/contacts\/customers\/:id\/contacts\/:contactId'/u);
-        expect(manifest).toMatch(/routePath: '\/contacts\/customers\/:id\/contacts\/:contactId'/u);
-        expect(manifest).toMatch(/inventory\.stock\.page\.contact-detail/u);
-        expect(manifest).not.toMatch(/inventory\.stock\.navigation\.contact-detail/u);
-        yield* Effect.promise(() => stat(path.join(fixture.root, ownerRoute)));
+          expect(page).toMatch(/export const ContactDetailPageRouteParams = Schema\.Struct/u);
+          expect(page).toMatch(/id: Schema\.String\.pipe\(Schema\.brand\('ContactDetailPageIdRouteParameter'\)\)/u);
+          expect(page).toMatch(
+            /contactId: Schema\.String\.pipe\(Schema\.brand\('ContactDetailPageContactIdRouteParameter'\)\)/u,
+          );
+          expect(page).toMatch(/export type ContactDetailPageRouteParams = typeof ContactDetailPageRouteParams\.Type/u);
+          expect(page).toMatch(/Schema\.toStandardSchemaV1\(\s*ContactDetailPageRouteParams,?\s*\)/u);
+          expect(ownerMetadata).toMatch(/canonicalPath: '\/contacts\/customers\/:id\/contacts\/:contactId'/u);
+          expect(manifest).toMatch(/routePath: '\/contacts\/customers\/:id\/contacts\/:contactId'/u);
+          expect(manifest).toMatch(/inventory\.stock\.page\.contact-detail/u);
+          expect(manifest).not.toMatch(/inventory\.stock\.navigation\.contact-detail/u);
+          yield* Effect.promise(() => stat(path.join(fixture.root, ownerRoute)));
 
-        const afterFirstRun = yield* snapshotTree(fixture.root);
-        yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
-        expect(yield* snapshotTree(fixture.root)).toEqual(afterFirstRun);
-        expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
-      }),
-    );
+          const afterFirstRun = yield* snapshotTree(fixture.root);
+          yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
+          expect(yield* snapshotTree(fixture.root)).toEqual(afterFirstRun);
+          expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
+        }),
+      );
 
-    yield* withFixture(
-      Effect.fn(function* scenario99(fixture) {
-        yield* write(
-          fixture.root,
-          'apps/shell-super-app/src/routes/[lang]/contacts/customers/[id]/contacts/[contactId]/page.tsx',
-          'export default function DeveloperOwnedPage() { return null; }\n',
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.microverticalPage,
-          generatorArguments,
-          /refusing to overwrite|already exists/u,
-        );
-      }),
-    );
-  }),
-);
-
-it.live(
-  'rejects unsafe dynamic parameters and equivalent route collisions without writing',
-  Effect.fn(function* scenario100() {
-    yield* Effect.all(
-      [
-        '/inventory/customers/:1id/edit',
-        '/inventory/customers/:customer-id/edit',
-        '/inventory/customers/:id?/edit',
-        '/inventory/customers/:id*/edit',
-        '/inventory/customers/*id/edit',
-        '/inventory/customers/[id]/edit',
-        '/inventory/customers/:id/edit/:id',
-        '/inventory/customers/%2e%2e/:id',
-        '/cs/inventory/customers/:id',
-      ].map(
-        Effect.fn(function* scenario101(url) {
-          return yield* withFixture(
-            Effect.fn(function* scenario102(fixture) {
-              yield* assertScaffoldRefused(
-                fixture,
-                scaffoldCommand.microverticalPage,
-                [scaffoldFlag.vertical, inventorySlug, '--page', fixtureName.customerEditPage, '--url', url],
-                /--url/u,
-              );
-            }),
+      yield* withFixture(
+        Effect.fn(function* scenario99(fixture) {
+          yield* write(
+            fixture.root,
+            'apps/shell-super-app/src/routes/[lang]/contacts/customers/[id]/contacts/[contactId]/page.tsx',
+            'export default function DeveloperOwnedPage() { return null; }\n',
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.microverticalPage,
+            generatorArguments,
+            /refusing to overwrite|already exists/u,
           );
         }),
-      ),
-      { concurrency: 'unbounded' },
-    );
+      );
+    }),
+  );
 
-    yield* Effect.all(
-      [
-        withFixture(
-          Effect.fn(function* scenario103(fixture) {
-            yield* run(fixture, scaffoldCommand.microverticalPage, [
-              scaffoldFlag.vertical,
-              inventorySlug,
-              '--page',
-              fixtureName.customerDetailPage,
-              '--url',
-              customerDetailUrl,
-            ]);
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.microverticalPage,
-              [
-                scaffoldFlag.vertical,
-                inventorySlug,
-                '--page',
-                fixtureName.customerEditPage,
-                '--url',
-                '/inventory/customers/:customerId',
-              ],
-              /routing collision|already registered|collides/u,
+  suite.effect(
+    'rejects unsafe dynamic parameters and equivalent route collisions without writing',
+    Effect.fn(function* scenario100() {
+      yield* Effect.all(
+        [
+          '/inventory/customers/:1id/edit',
+          '/inventory/customers/:customer-id/edit',
+          '/inventory/customers/:id?/edit',
+          '/inventory/customers/:id*/edit',
+          '/inventory/customers/*id/edit',
+          '/inventory/customers/[id]/edit',
+          '/inventory/customers/:id/edit/:id',
+          '/inventory/customers/%2e%2e/:id',
+          '/cs/inventory/customers/:id',
+        ].map(
+          Effect.fn(function* scenario101(url) {
+            return yield* withFixture(
+              Effect.fn(function* scenario102(fixture) {
+                yield* assertScaffoldRefused(
+                  fixture,
+                  scaffoldCommand.microverticalPage,
+                  [scaffoldFlag.vertical, inventorySlug, '--page', fixtureName.customerEditPage, '--url', url],
+                  /--url/u,
+                );
+              }),
             );
           }),
         ),
-        withFixture(
-          Effect.fn(function* scenario104(fixture) {
-            const generatorArguments = [
-              scaffoldFlag.vertical,
-              inventorySlug,
-              '--page',
-              fixtureName.customerEditPage,
-              '--url',
-              customerEditUrl,
-            ];
-            yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
-            const pagePath = path.join(fixture.root, inventoryCustomerEditRouteFile);
-            const pageSource = yield* Effect.promise(() => readFile(pagePath, 'utf-8'));
-            yield* Effect.promise(() => writeFile(pagePath, `${pageSource}\n// developer edit\n`, 'utf-8'));
-            yield* assertScaffoldRefused(fixture, scaffoldCommand.microverticalPage, generatorArguments, /collides/u);
-          }),
-        ),
-        withFixture(
-          Effect.fn(function* scenario105(fixture) {
-            yield* write(
-              fixture.root,
-              inventoryCustomerEditRouteFile,
-              'export default function PartialPage() { return null; }\n',
-            );
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.microverticalPage,
-              [scaffoldFlag.vertical, inventorySlug, '--page', fixtureName.customerEditPage, '--url', customerEditUrl],
-              /collides with nested content/u,
-            );
-          }),
-        ),
-        withFixture(
-          Effect.fn(function* scenario106(fixture) {
-            const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
-            yield* run(fixture, scaffoldCommand.microverticalPage, [
-              scaffoldFlag.vertical,
-              inventorySlug,
-              '--page',
-              'customer-new',
-              '--url',
-              '/inventory/customers/new',
-            ]);
-            yield* run(fixture, scaffoldCommand.microverticalPage, [
-              scaffoldFlag.vertical,
-              inventorySlug,
-              '--page',
-              fixtureName.customerEditPage,
-              '--url',
-              customerDetailUrl,
-            ]);
-            const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
-            expect(manifest).toMatch(/routePath: '\/inventory\/customers\/new'/u);
-            expect(manifest).toMatch(/routePath: '\/inventory\/customers\/:id'/u);
-            expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
-          }),
-        ),
-        withFixture(
-          Effect.fn(function* scenario107(fixture) {
-            yield* run(fixture, scaffoldCommand.microverticalPage, [
-              scaffoldFlag.vertical,
-              'billing',
-              '--page',
-              fixtureName.customerEditPage,
-              '--url',
-              '/shared/customers/:id/edit',
-            ]);
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.microverticalPage,
-              [
-                scaffoldFlag.vertical,
-                inventorySlug,
-                '--page',
-                fixtureName.customerEditPage,
-                '--url',
-                '/shared/customers/:id/edit',
-              ],
-              /already registered by billing/u,
-            );
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.microverticalPage,
-              [
-                scaffoldFlag.vertical,
-                inventorySlug,
-                '--page',
-                fixtureName.customerEditPage,
-                '--url',
-                '/shared/customers/:customerId/edit',
-              ],
-              /routing collision.*registered by billing/u,
-            );
-          }),
-        ),
-      ],
-      { concurrency: 'unbounded' },
-    );
-  }),
-);
+        { concurrency: 'unbounded' },
+      );
 
-it.live(
-  'extends an existing dynamic route branch without reclassifying an existing static sibling',
-  Effect.fn(function* scenario108() {
-    yield* withFixture(
-      Effect.fn(function* scenario109(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalPage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--page',
-          fixtureName.customerDetailPage,
-          '--url',
-          customerDetailUrl,
-        ]);
-        yield* write(
-          fixture.root,
-          'apps/shell-super-app/src/routes/[lang]/inventory/customers/new/page.tsx',
-          'export default function ExistingStaticSibling() { return null; }\n',
-        );
-        const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
-
-        yield* run(fixture, scaffoldCommand.microverticalPage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--page',
-          fixtureName.customerEditPage,
-          '--url',
-          customerEditUrl,
-        ]);
-
-        yield* Effect.promise(() => stat(path.join(fixture.root, inventoryCustomerEditRouteFile)));
-        expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
-      }),
-    );
-  }),
-);
-
-it.live(
-  'rejects reserved, dynamic, and cross-owner page URLs before writing',
-  Effect.fn(function* scenario110() {
-    yield* Effect.all(
-      [
-        ...['$', '[...tail]', '*tail'].map((catchAllSegment) =>
+      yield* Effect.all(
+        [
           withFixture(
-            Effect.fn(function* nativeCatchAllBlocksDynamicSuffix(fixture) {
+            Effect.fn(function* scenario103(fixture) {
               yield* run(fixture, scaffoldCommand.microverticalPage, [
                 scaffoldFlag.vertical,
                 inventorySlug,
@@ -5747,10 +5676,44 @@ it.live(
                 '--url',
                 customerDetailUrl,
               ]);
+              yield* assertScaffoldRefused(
+                fixture,
+                scaffoldCommand.microverticalPage,
+                [
+                  scaffoldFlag.vertical,
+                  inventorySlug,
+                  '--page',
+                  fixtureName.customerEditPage,
+                  '--url',
+                  '/inventory/customers/:customerId',
+                ],
+                /routing collision|already registered|collides/u,
+              );
+            }),
+          ),
+          withFixture(
+            Effect.fn(function* scenario104(fixture) {
+              const generatorArguments = [
+                scaffoldFlag.vertical,
+                inventorySlug,
+                '--page',
+                fixtureName.customerEditPage,
+                '--url',
+                customerEditUrl,
+              ];
+              yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
+              const pagePath = path.join(fixture.root, inventoryCustomerEditRouteFile);
+              const pageSource = yield* Effect.promise(() => readFile(pagePath, 'utf-8'));
+              yield* Effect.promise(() => writeFile(pagePath, `${pageSource}\n// developer edit\n`, 'utf-8'));
+              yield* assertScaffoldRefused(fixture, scaffoldCommand.microverticalPage, generatorArguments, /collides/u);
+            }),
+          ),
+          withFixture(
+            Effect.fn(function* scenario105(fixture) {
               yield* write(
                 fixture.root,
-                `apps/shell-super-app/src/routes/[lang]/inventory/customers/new/${catchAllSegment}/page.tsx`,
-                'export default function NativeCatchAllPage() { return null; }\n',
+                inventoryCustomerEditRouteFile,
+                'export default function PartialPage() { return null; }\n',
               );
               yield* assertScaffoldRefused(
                 fixture,
@@ -5761,443 +5724,509 @@ it.live(
                   '--page',
                   fixtureName.customerEditPage,
                   '--url',
-                  '/inventory/customers/:id/edit/details',
+                  customerEditUrl,
+                ],
+                /collides with nested content/u,
+              );
+            }),
+          ),
+          withFixture(
+            Effect.fn(function* scenario106(fixture) {
+              const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
+              yield* run(fixture, scaffoldCommand.microverticalPage, [
+                scaffoldFlag.vertical,
+                inventorySlug,
+                '--page',
+                'customer-new',
+                '--url',
+                '/inventory/customers/new',
+              ]);
+              yield* run(fixture, scaffoldCommand.microverticalPage, [
+                scaffoldFlag.vertical,
+                inventorySlug,
+                '--page',
+                fixtureName.customerEditPage,
+                '--url',
+                customerDetailUrl,
+              ]);
+              const manifest = yield* readFixtureFile(fixture.root, inventoryManifestFile);
+              expect(manifest).toMatch(/routePath: '\/inventory\/customers\/new'/u);
+              expect(manifest).toMatch(/routePath: '\/inventory\/customers\/:id'/u);
+              expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
+            }),
+          ),
+          withFixture(
+            Effect.fn(function* scenario107(fixture) {
+              yield* run(fixture, scaffoldCommand.microverticalPage, [
+                scaffoldFlag.vertical,
+                'billing',
+                '--page',
+                fixtureName.customerEditPage,
+                '--url',
+                '/shared/customers/:id/edit',
+              ]);
+              yield* assertScaffoldRefused(
+                fixture,
+                scaffoldCommand.microverticalPage,
+                [
+                  scaffoldFlag.vertical,
+                  inventorySlug,
+                  '--page',
+                  fixtureName.customerEditPage,
+                  '--url',
+                  '/shared/customers/:id/edit',
+                ],
+                /already registered by billing/u,
+              );
+              yield* assertScaffoldRefused(
+                fixture,
+                scaffoldCommand.microverticalPage,
+                [
+                  scaffoldFlag.vertical,
+                  inventorySlug,
+                  '--page',
+                  fixtureName.customerEditPage,
+                  '--url',
+                  '/shared/customers/:customerId/edit',
+                ],
+                /routing collision.*registered by billing/u,
+              );
+            }),
+          ),
+        ],
+        { concurrency: 'unbounded' },
+      );
+    }),
+  );
+
+  suite.effect(
+    'extends an existing dynamic route branch without reclassifying an existing static sibling',
+    Effect.fn(function* scenario108() {
+      yield* withFixture(
+        Effect.fn(function* scenario109(fixture) {
+          yield* run(fixture, scaffoldCommand.microverticalPage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--page',
+            fixtureName.customerDetailPage,
+            '--url',
+            customerDetailUrl,
+          ]);
+          yield* write(
+            fixture.root,
+            'apps/shell-super-app/src/routes/[lang]/inventory/customers/new/page.tsx',
+            'export default function ExistingStaticSibling() { return null; }\n',
+          );
+          const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
+
+          yield* run(fixture, scaffoldCommand.microverticalPage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--page',
+            fixtureName.customerEditPage,
+            '--url',
+            customerEditUrl,
+          ]);
+
+          yield* Effect.promise(() => stat(path.join(fixture.root, inventoryCustomerEditRouteFile)));
+          expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
+        }),
+      );
+    }),
+  );
+
+  suite.effect(
+    'rejects reserved, dynamic, and cross-owner page URLs before writing',
+    Effect.fn(function* scenario110() {
+      yield* Effect.all(
+        [
+          ...['$', '[...tail]', '*tail'].map((catchAllSegment) =>
+            withFixture(
+              Effect.fn(function* nativeCatchAllBlocksDynamicSuffix(fixture) {
+                yield* run(fixture, scaffoldCommand.microverticalPage, [
+                  scaffoldFlag.vertical,
+                  inventorySlug,
+                  '--page',
+                  fixtureName.customerDetailPage,
+                  '--url',
+                  customerDetailUrl,
+                ]);
+                yield* write(
+                  fixture.root,
+                  `apps/shell-super-app/src/routes/[lang]/inventory/customers/new/${catchAllSegment}/page.tsx`,
+                  'export default function NativeCatchAllPage() { return null; }\n',
+                );
+                yield* assertScaffoldRefused(
+                  fixture,
+                  scaffoldCommand.microverticalPage,
+                  [
+                    scaffoldFlag.vertical,
+                    inventorySlug,
+                    '--page',
+                    fixtureName.customerEditPage,
+                    '--url',
+                    '/inventory/customers/:id/edit/details',
+                  ],
+                  /reserved|collision|collides/u,
+                );
+              }),
+            ),
+          ),
+          withFixture(
+            Effect.fn(function* nativeRouteBlocksDynamicSuffix(fixture) {
+              yield* run(fixture, scaffoldCommand.microverticalPage, [
+                scaffoldFlag.vertical,
+                inventorySlug,
+                '--page',
+                fixtureName.customerDetailPage,
+                '--url',
+                customerDetailUrl,
+              ]);
+              yield* write(
+                fixture.root,
+                'apps/shell-super-app/src/routes/[lang]/inventory/customers/new/edit/page.tsx',
+                'export default function NativeEditPage() { return null; }\n',
+              );
+              yield* assertScaffoldRefused(
+                fixture,
+                scaffoldCommand.microverticalPage,
+                [
+                  scaffoldFlag.vertical,
+                  inventorySlug,
+                  '--page',
+                  fixtureName.customerEditPage,
+                  '--url',
+                  customerEditUrl,
                 ],
                 /reserved|collision|collides/u,
               );
             }),
           ),
-        ),
-        withFixture(
-          Effect.fn(function* nativeRouteBlocksDynamicSuffix(fixture) {
-            yield* run(fixture, scaffoldCommand.microverticalPage, [
-              scaffoldFlag.vertical,
-              inventorySlug,
-              '--page',
-              fixtureName.customerDetailPage,
-              '--url',
-              customerDetailUrl,
-            ]);
-            yield* write(
-              fixture.root,
-              'apps/shell-super-app/src/routes/[lang]/inventory/customers/new/edit/page.tsx',
-              'export default function NativeEditPage() { return null; }\n',
-            );
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.microverticalPage,
-              [scaffoldFlag.vertical, inventorySlug, '--page', fixtureName.customerEditPage, '--url', customerEditUrl],
-              /reserved|collision|collides/u,
-            );
-          }),
-        ),
-        withFixture(
-          Effect.fn(function* scenario111(fixture) {
-            yield* write(
-              fixture.root,
-              'apps/shell-super-app/src/routes/[lang]/modules/[moduleId]/page.tsx',
-              'export default function ModulePage() { return null; }\n',
-            );
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.microverticalPage,
-              [scaffoldFlag.vertical, inventorySlug, '--page', 'customers', '--url', '/modules/customers'],
-              /collides with dynamic route segment \[moduleId\]/u,
-            );
-          }),
-        ),
-        withFixture(
-          Effect.fn(function* scenario112(fixture) {
-            yield* write(
-              fixture.root,
-              'apps/shell-super-app/src/routes/[lang]/login/page.tsx',
-              'export default function LoginPage() { return null; }\n',
-            );
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.microverticalPage,
-              [scaffoldFlag.vertical, inventorySlug, '--page', 'customers', '--url', '/login/customers'],
-              /reserved route prefix \/login/u,
-            );
-          }),
-        ),
-        withFixture(
-          Effect.fn(function* scenario113(fixture) {
-            yield* run(fixture, scaffoldCommand.microverticalPage, [
-              scaffoldFlag.vertical,
-              'billing',
-              '--page',
-              'customers',
-              '--url',
-              '/shared/customers',
-            ]);
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.microverticalPage,
-              [scaffoldFlag.vertical, inventorySlug, '--page', 'customer-list', '--url', '/shared/customers'],
-              /already registered by billing/u,
-            );
-          }),
-        ),
-      ],
-      { concurrency: 'unbounded' },
-    );
-  }),
-);
-
-it.live(
-  'uses exact page identities and rejects edited generated wiring',
-  Effect.fn(function* scenario114() {
-    yield* withFixture(
-      Effect.fn(function* scenario115(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalPage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--page',
-          'order-lines',
-        ]);
-        yield* run(fixture, scaffoldCommand.microverticalPage, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--page',
-          'order',
-        ]);
-        yield* Effect.promise(() =>
-          stat(path.join(fixture.root, 'verticals/inventory-stock/src/routes/[lang]/inventory-stock/order/page.tsx')),
-        );
-      }),
-    );
-
-    yield* Effect.all(
-      [
-        withFixture(
-          Effect.fn(function* scenario116(fixture) {
-            yield* run(fixture, scaffoldCommand.microverticalPage, [
-              scaffoldFlag.vertical,
-              inventorySlug,
-              '--page',
-              'orders',
-              '--url',
-              '/first/orders',
-            ]);
-            const manifestPath = path.join(fixture.root, inventoryManifestFile);
-            const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
-            yield* Effect.promise(() =>
-              writeFile(
-                manifestPath,
-                manifest
-                  .replaceAll("'page-orders'", '"page-orders"')
-                  .replaceAll("'inventory.stock.page.orders'", '"inventory.stock.page.orders"'),
-                'utf-8',
-              ),
-            );
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.microverticalPage,
-              [scaffoldFlag.vertical, inventorySlug, '--page', 'orders', '--url', '/second/orders'],
-              /page identity inventory\.stock\.page\.orders already exists/u,
-            );
-          }),
-        ),
-        withFixture(
-          Effect.fn(function* scenario117(fixture) {
-            const generatorArguments = [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'];
-            yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
-            const manifestPath = path.join(fixture.root, inventoryManifestFile);
-            const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
-            yield* Effect.promise(() => writeFile(manifestPath, manifest.replace('order: 100', 'order: 101'), 'utf-8'));
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.microverticalPage,
-              generatorArguments,
-              /already exists|collides/u,
-            );
-          }),
-        ),
-        withFixture(
-          Effect.fn(function* scenario118(fixture) {
-            const generatorArguments = [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'];
-            yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
-            const manifestPath = path.join(fixture.root, inventoryManifestFile);
-            const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
-            yield* Effect.promise(() =>
-              writeFile(
-                manifestPath,
-                manifest.replace(
-                  '// </generated-module-shell-navigation>',
-                  `{ contributionKey : "inventory.stock.navigation.orders", entrypoint: { access: 'read', entrypointKey: 'inventory.stock.page.orders', moduleKey: 'inventory.stock', role: 'page', scope: 'tenant' }, groupKey: 'shell.navigation.modules', order: 101, pageKey: 'inventory.stock.page.orders' },
-        // </generated-module-shell-navigation>`,
-                ),
-                'utf-8',
-              ),
-            );
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.microverticalPage,
-              generatorArguments,
-              /already exists|collides/u,
-            );
-          }),
-        ),
-        withFixture(
-          Effect.fn(function* scenario119(fixture) {
-            const generatorArguments = [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'];
-            yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
-            const federationPath = path.join(fixture.root, inventoryFederationConfigFile);
-            const federation = yield* Effect.promise(() => readFile(federationPath, 'utf-8'));
-            yield* Effect.promise(() =>
-              writeFile(
-                federationPath,
-                federation.replace(
-                  "'./src/routes/[lang]/inventory-stock/orders/page.tsx'",
-                  "'./src/routes/[lang]/inventory-stock/other/page.tsx'",
-                ),
-                'utf-8',
-              ),
-            );
-            yield* assertScaffoldRefused(
-              fixture,
-              scaffoldCommand.microverticalPage,
-              generatorArguments,
-              /already exists|collides/u,
-            );
-          }),
-        ),
-      ],
-      { concurrency: 'unbounded' },
-    );
-  }),
-);
-
-it.live(
-  'generates and reruns owner pages without reading or changing the Shell page registry or runtime catchall',
-  Effect.fn(function* ownerPageIgnoresShellRegistry() {
-    yield* withFixture(
-      Effect.fn(function* shellRemainsUnchanged(fixture) {
-        yield* write(
-          fixture.root,
-          'apps/shell-super-app/src/api/vertical-clients.ts',
-          'export const developerOwnedShellContent = true;\n',
-        );
-        yield* write(
-          fixture.root,
-          'apps/shell-super-app/src/routes/[lang]/$/route.meta.ts',
-          'export default { id: "runtime-module-page", public: false, indexable: false };\n',
-        );
-        yield* write(
-          fixture.root,
-          'apps/shell-super-app/src/routes/[lang]/$.tsx',
-          'export default function RuntimeModulePage() { return null; }\n',
-        );
-        const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
-        const generatorArguments = [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'];
-        yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
-        expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
-        const afterFirstRun = yield* snapshotTree(fixture.root);
-        yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
-        expect(yield* snapshotTree(fixture.root)).toEqual(afterFirstRun);
-      }),
-    );
-  }),
-);
-
-it.live(
-  'rejects obsolete generated page output without changing files',
-  Effect.fn(function* mergedScenario78() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario77(fixture) {
-        const generatorArguments = [scaffoldFlag.vertical, inventorySlug, '--page', 'orders', '--url', '/orders'];
-        yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
-        yield* write(
-          fixture.root,
-          inventoryOrdersRouteFile,
-          `import { useModernI18n } from '@modern-js/plugin-i18n/runtime';
-import { UltramodernRouteHead } from '../../ultramodern-route-head';
-
-export const OrdersPage = () => {
-  const { t } = useModernI18n();
-  const headingId = 'orders-heading';
-
-  return (
-    <>
-      <UltramodernRouteHead />
-      <main className="inventory:min-h-screen inventory:bg-(--color-page-bg) inventory:px-4 inventory:py-8 inventory:text-(--color-page-fg) inventory:sm:px-8 inventory:lg:px-12">
-        <div className="inventory:mx-auto inventory:flex inventory:max-w-5xl inventory:flex-col inventory:gap-8">
-          <header className="inventory:space-y-3">
-            <h1
-              className="inventory:text-3xl inventory:font-bold inventory:sm:text-4xl"
-              id={headingId}
-            >
-              {t('inventory.pages.orders.title')}
-            </h1>
-            <p className="inventory:max-w-2xl inventory:text-base inventory:sm:text-lg">
-              {t('inventory.pages.orders.description')}
-            </p>
-          </header>
-          <section
-            aria-labelledby={headingId}
-            className="inventory:bg-(--color-surface) inventory:p-6 inventory:sm:p-8"
-          >
-            <p>{t('inventory.pages.orders.empty')}</p>
-          </section>
-        </div>
-      </main>
-    </>
+          withFixture(
+            Effect.fn(function* scenario111(fixture) {
+              yield* write(
+                fixture.root,
+                'apps/shell-super-app/src/routes/[lang]/modules/[moduleId]/page.tsx',
+                'export default function ModulePage() { return null; }\n',
+              );
+              yield* assertScaffoldRefused(
+                fixture,
+                scaffoldCommand.microverticalPage,
+                [scaffoldFlag.vertical, inventorySlug, '--page', 'customers', '--url', '/modules/customers'],
+                /collides with dynamic route segment \[moduleId\]/u,
+              );
+            }),
+          ),
+          withFixture(
+            Effect.fn(function* scenario112(fixture) {
+              yield* write(
+                fixture.root,
+                'apps/shell-super-app/src/routes/[lang]/login/page.tsx',
+                'export default function LoginPage() { return null; }\n',
+              );
+              yield* assertScaffoldRefused(
+                fixture,
+                scaffoldCommand.microverticalPage,
+                [scaffoldFlag.vertical, inventorySlug, '--page', 'customers', '--url', '/login/customers'],
+                /reserved route prefix \/login/u,
+              );
+            }),
+          ),
+          withFixture(
+            Effect.fn(function* scenario113(fixture) {
+              yield* run(fixture, scaffoldCommand.microverticalPage, [
+                scaffoldFlag.vertical,
+                'billing',
+                '--page',
+                'customers',
+                '--url',
+                '/shared/customers',
+              ]);
+              yield* assertScaffoldRefused(
+                fixture,
+                scaffoldCommand.microverticalPage,
+                [scaffoldFlag.vertical, inventorySlug, '--page', 'customer-list', '--url', '/shared/customers'],
+                /already registered by billing/u,
+              );
+            }),
+          ),
+        ],
+        { concurrency: 'unbounded' },
+      );
+    }),
   );
-};
 
-export default OrdersPage;
-`,
-        );
-        yield* Effect.all(
-          ['cs', 'en'].map(
-            Effect.fn(function* mergedScenario76(locale) {
-              const localePath = path.join(fixture.root, `verticals/inventory-stock/locales/${locale}/inventory.json`);
-              const catalog = yield* decodeInventoryLocale(yield* Effect.promise(() => readFile(localePath, 'utf-8')));
-              const ordersPage =
-                locale === 'cs'
-                  ? {
-                      description: 'Tato stránka je připravena k implementaci.',
-                      empty: 'Zatím zde není žádný obsah.',
-                      title: 'Nová stránka',
-                    }
-                  : {
-                      description: pagePlaceholder,
-                      empty: 'No content has been added yet.',
-                      title: 'New Page',
-                    };
-              const nextCatalog = yield* Schema.decodeUnknownEffect(Schema.Json)({
-                ...catalog,
-                inventory: {
-                  ...catalog.inventory,
-                  pages: { ...catalog.inventory.pages, orders: ordersPage },
-                },
-              });
-              yield* Effect.promise(() => writeFile(localePath, json(nextCatalog), 'utf-8'));
-            }),
-          ),
-          { concurrency: 'unbounded' },
-        );
+  suite.effect(
+    'uses exact page identities and rejects edited generated wiring',
+    Effect.fn(function* scenario114() {
+      yield* withFixture(
+        Effect.fn(function* scenario115(fixture) {
+          yield* run(fixture, scaffoldCommand.microverticalPage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--page',
+            'order-lines',
+          ]);
+          yield* run(fixture, scaffoldCommand.microverticalPage, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--page',
+            'order',
+          ]);
+          yield* Effect.promise(() =>
+            stat(path.join(fixture.root, 'verticals/inventory-stock/src/routes/[lang]/inventory-stock/order/page.tsx')),
+          );
+        }),
+      );
 
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.microverticalPage,
-          generatorArguments,
-          /page route already exists or collides/u,
-        );
-      }),
-    );
-  }),
-);
-
-it.live(
-  'rejects page generation when an owning locale has no truthful starter translation',
-  Effect.fn(function* scenario124() {
-    yield* withFixture(
-      Effect.fn(function* scenario125(fixture) {
-        const packagePath = path.join(fixture.root, inventoryPackageFile);
-        const packageJson = yield* decodeFixturePackage(yield* Effect.promise(() => readFile(packagePath, 'utf-8')));
-        yield* Effect.promise(() =>
-          writeFile(
-            packagePath,
-            json({
-              ...packageJson,
-              exports: {
-                ...packageJson.exports,
-                './locales/de': './locales/de/inventory.json',
-              },
-            }),
-            'utf-8',
-          ),
-        );
-        yield* write(
-          fixture.root,
-          'verticals/inventory-stock/locales/de/inventory.json',
-          json({ inventory: { existing: 'de-preserved' } }),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.microverticalPage,
-          [scaffoldFlag.vertical, inventorySlug, '--page', fixtureName.purchaseOrdersPage],
-          /no starter translation for locale de/u,
-        );
-      }),
-    );
-  }),
-);
-
-it.live(
-  'page prerequisite and nested-route failures are preflighted, while refresh failure is safely rerunnable',
-  Effect.fn(function* scenario126() {
-    yield* withFixture(
-      Effect.fn(function* scenario127(fixture) {
-        yield* Effect.promise(() =>
-          rm(path.join(fixture.root, 'verticals/inventory-stock/src/routes/ultramodern-route-head.tsx')),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.microverticalPage,
-          [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'],
-          /UltramodernRouteHead is missing/u,
-        );
-      }),
-    );
-
-    yield* withFixture(
-      Effect.fn(function* scenario128(fixture) {
-        yield* write(
-          fixture.root,
-          'verticals/inventory-stock/src/routes/[lang]/inventory-stock/orders/nested.ts',
-          'export {};\n',
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.microverticalPage,
-          [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'],
-          /collides with nested content/u,
-        );
-      }),
-    );
-
-    yield* withFixture(
-      Effect.fn(function* scenario129(fixture) {
-        yield* expectFailure(
-          runScaffoldEffect(
-            scaffoldCommand.microverticalPage,
-            [scaffoldFlag.vertical, inventorySlug, '--page', 'orders', scaffoldFlag.authorization, 'protected'],
-            {
-              routeRefresh: () =>
-                Effect.fail(
-                  new ScaffoldingError({
-                    message: 'route refresh fixture failure',
-                  }),
+      yield* Effect.all(
+        [
+          withFixture(
+            Effect.fn(function* scenario116(fixture) {
+              yield* run(fixture, scaffoldCommand.microverticalPage, [
+                scaffoldFlag.vertical,
+                inventorySlug,
+                '--page',
+                'orders',
+                '--url',
+                '/first/orders',
+              ]);
+              const manifestPath = path.join(fixture.root, inventoryManifestFile);
+              const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
+              yield* Effect.promise(() =>
+                writeFile(
+                  manifestPath,
+                  manifest
+                    .replaceAll("'page-orders'", '"page-orders"')
+                    .replaceAll("'inventory.stock.page.orders'", '"inventory.stock.page.orders"'),
+                  'utf-8',
                 ),
-              workspaceRoot: fixture.root,
-            },
-          ).pipe(Effect.provide(NodeServices.layer)),
-          (error) => expect(String(error)).toMatch(/route refresh fixture failure/u),
-        );
-        yield* Effect.promise(() =>
-          stat(path.join(fixture.root, 'verticals/inventory-stock/src/routes/[lang]/inventory-stock/orders/page.tsx')),
-        );
-        const afterRefreshFailure = yield* snapshotTree(fixture.root);
-        const refreshes: string[] = [];
-        yield* run(
-          fixture,
-          scaffoldCommand.microverticalPage,
-          [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'],
-          (appId) => {
-            refreshes.push(appId);
-          },
-        );
-        expect(refreshes).toEqual([inventorySlug]);
-        expect(yield* snapshotTree(fixture.root)).toEqual(afterRefreshFailure);
-      }),
-    );
-  }),
-);
+              );
+              yield* assertScaffoldRefused(
+                fixture,
+                scaffoldCommand.microverticalPage,
+                [scaffoldFlag.vertical, inventorySlug, '--page', 'orders', '--url', '/second/orders'],
+                /page identity inventory\.stock\.page\.orders already exists/u,
+              );
+            }),
+          ),
+          withFixture(
+            Effect.fn(function* scenario117(fixture) {
+              const generatorArguments = [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'];
+              yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
+              const manifestPath = path.join(fixture.root, inventoryManifestFile);
+              const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
+              yield* Effect.promise(() =>
+                writeFile(manifestPath, manifest.replace('order: 100', 'order: 101'), 'utf-8'),
+              );
+              yield* assertScaffoldRefused(
+                fixture,
+                scaffoldCommand.microverticalPage,
+                generatorArguments,
+                /already exists|collides/u,
+              );
+            }),
+          ),
+          withFixture(
+            Effect.fn(function* scenario118(fixture) {
+              const generatorArguments = [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'];
+              yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
+              const manifestPath = path.join(fixture.root, inventoryManifestFile);
+              const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
+              yield* Effect.promise(() =>
+                writeFile(
+                  manifestPath,
+                  manifest.replace(
+                    '// </generated-module-shell-navigation>',
+                    `{ contributionKey : "inventory.stock.navigation.orders", entrypoint: { access: 'read', entrypointKey: 'inventory.stock.page.orders', moduleKey: 'inventory.stock', role: 'page', scope: 'tenant' }, groupKey: 'shell.navigation.modules', order: 101, pageKey: 'inventory.stock.page.orders' },
+        // </generated-module-shell-navigation>`,
+                  ),
+                  'utf-8',
+                ),
+              );
+              yield* assertScaffoldRefused(
+                fixture,
+                scaffoldCommand.microverticalPage,
+                generatorArguments,
+                /already exists|collides/u,
+              );
+            }),
+          ),
+          withFixture(
+            Effect.fn(function* scenario119(fixture) {
+              const generatorArguments = [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'];
+              yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
+              const federationPath = path.join(fixture.root, inventoryFederationConfigFile);
+              const federation = yield* Effect.promise(() => readFile(federationPath, 'utf-8'));
+              yield* Effect.promise(() =>
+                writeFile(
+                  federationPath,
+                  federation.replace(
+                    "'./src/routes/[lang]/inventory-stock/orders/page.tsx'",
+                    "'./src/routes/[lang]/inventory-stock/other/page.tsx'",
+                  ),
+                  'utf-8',
+                ),
+              );
+              yield* assertScaffoldRefused(
+                fixture,
+                scaffoldCommand.microverticalPage,
+                generatorArguments,
+                /already exists|collides/u,
+              );
+            }),
+          ),
+        ],
+        { concurrency: 'unbounded' },
+      );
+    }),
+  );
 
-const runCombinedScenario = (fixture: Fixture): Effect.Effect<Readonly<Record<string, string>>, unknown> =>
+  suite.effect(
+    'generates and reruns owner pages without reading or changing the Shell page registry or runtime catchall',
+    Effect.fn(function* ownerPageIgnoresShellRegistry() {
+      yield* withFixture(
+        Effect.fn(function* shellRemainsUnchanged(fixture) {
+          yield* write(
+            fixture.root,
+            'apps/shell-super-app/src/api/vertical-clients.ts',
+            'export const developerOwnedShellContent = true;\n',
+          );
+          yield* write(
+            fixture.root,
+            'apps/shell-super-app/src/routes/[lang]/$/route.meta.ts',
+            'export default { id: "runtime-module-page", public: false, indexable: false };\n',
+          );
+          yield* write(
+            fixture.root,
+            'apps/shell-super-app/src/routes/[lang]/$.tsx',
+            'export default function RuntimeModulePage() { return null; }\n',
+          );
+          const shellBefore = yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId));
+          const generatorArguments = [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'];
+          yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
+          expect(yield* snapshotTree(path.join(fixture.root, 'apps', shellAppId))).toEqual(shellBefore);
+          const afterFirstRun = yield* snapshotTree(fixture.root);
+          yield* run(fixture, scaffoldCommand.microverticalPage, generatorArguments);
+          expect(yield* snapshotTree(fixture.root)).toEqual(afterFirstRun);
+        }),
+      );
+    }),
+  );
+
+  suite.effect('rejects obsolete generated page output without changing files', rejectObsoleteOutput);
+
+  suite.effect(
+    'rejects page generation when an owning locale has no truthful starter translation',
+    Effect.fn(function* scenario124() {
+      yield* withFixture(
+        Effect.fn(function* scenario125(fixture) {
+          const packagePath = path.join(fixture.root, inventoryPackageFile);
+          const packageJson = yield* decodeFixturePackage(yield* Effect.promise(() => readFile(packagePath, 'utf-8')));
+          yield* Effect.promise(() =>
+            writeFile(
+              packagePath,
+              json({
+                ...packageJson,
+                exports: {
+                  ...packageJson.exports,
+                  './locales/de': './locales/de/inventory.json',
+                },
+              }),
+              'utf-8',
+            ),
+          );
+          yield* write(
+            fixture.root,
+            'verticals/inventory-stock/locales/de/inventory.json',
+            json({ inventory: { existing: 'de-preserved' } }),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.microverticalPage,
+            [scaffoldFlag.vertical, inventorySlug, '--page', fixtureName.purchaseOrdersPage],
+            /no starter translation for locale de/u,
+          );
+        }),
+      );
+    }),
+  );
+
+  suite.effect(
+    'page prerequisite and nested-route failures are preflighted, while refresh failure is safely rerunnable',
+    Effect.fn(function* scenario126() {
+      yield* withFixture(
+        Effect.fn(function* scenario127(fixture) {
+          yield* Effect.promise(() =>
+            rm(path.join(fixture.root, 'verticals/inventory-stock/src/routes/ultramodern-route-head.tsx')),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.microverticalPage,
+            [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'],
+            /UltramodernRouteHead is missing/u,
+          );
+        }),
+      );
+
+      yield* withFixture(
+        Effect.fn(function* scenario128(fixture) {
+          yield* write(
+            fixture.root,
+            'verticals/inventory-stock/src/routes/[lang]/inventory-stock/orders/nested.ts',
+            'export {};\n',
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.microverticalPage,
+            [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'],
+            /collides with nested content/u,
+          );
+        }),
+      );
+
+      yield* withFixture(
+        Effect.fn(function* scenario129(fixture) {
+          yield* expectFailure(
+            runScaffoldEffect(
+              scaffoldCommand.microverticalPage,
+              [scaffoldFlag.vertical, inventorySlug, '--page', 'orders', scaffoldFlag.authorization, 'protected'],
+              {
+                routeRefresh: () =>
+                  Effect.fail(
+                    new ScaffoldingError({
+                      message: 'route refresh fixture failure',
+                    }),
+                  ),
+                workspaceRoot: fixture.root,
+              },
+            ),
+            (error) => expect(String(error)).toMatch(/route refresh fixture failure/u),
+          );
+          yield* Effect.promise(() =>
+            stat(
+              path.join(fixture.root, 'verticals/inventory-stock/src/routes/[lang]/inventory-stock/orders/page.tsx'),
+            ),
+          );
+          const afterRefreshFailure = yield* snapshotTree(fixture.root);
+          const refreshes: string[] = [];
+          yield* run(
+            fixture,
+            scaffoldCommand.microverticalPage,
+            [scaffoldFlag.vertical, inventorySlug, '--page', 'orders'],
+            (appId) => {
+              refreshes.push(appId);
+            },
+          );
+          expect(refreshes).toEqual([inventorySlug]);
+          expect(yield* snapshotTree(fixture.root)).toEqual(afterRefreshFailure);
+        }),
+      );
+    }),
+  );
+});
+
+const runCombinedScenario = (fixture: Fixture) =>
   Effect.gen(function* scenario130() {
     yield* addInventoryItemResourceType(fixture);
     yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
@@ -6279,7 +6308,7 @@ const runCombinedScenario = (fixture: Fixture): Effect.Effect<Readonly<Record<st
  * shipped verticals resolve, so the proof is a real typecheck of every generated file. The caller owns
  * the tree, which lets the one expensive combined build serve both this proof and the determinism pair.
  */
-const typecheckGeneratedWorkspace = (fixture: Fixture): Effect.Effect<void, unknown> =>
+const typecheckGeneratedWorkspace = (fixture: Fixture) =>
   Effect.gen(function* mergedScenario91() {
     yield* run(fixture, scaffoldCommand.outboxWorker, [
       scaffoldFlag.vertical,
@@ -6505,44 +6534,46 @@ const typecheckGeneratedWorkspace = (fixture: Fixture): Effect.Effect<void, unkn
     expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
   });
 
-it.live(
-  'all generators compose deterministically without crossing owner boundaries and the result typechecks',
-  Effect.fn(function* scenario131() {
-    // The combined scaffold scenario is the most expensive build in this suite, so the determinism
-    // pair is the only pair built: the typecheck consumes the second tree after determinism is proven.
-    const first = yield* createFixture();
-    const second = yield* createFixture();
-    yield* Effect.gen(function* useResource3() {
-      const billingBefore = Object.fromEntries(
-        Object.entries(yield* snapshotTree(first.root)).filter(([file]) => file.startsWith('verticals/billing/')),
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'all generators compose deterministically without crossing owner boundaries and the result typechecks',
+    Effect.fn(function* scenario131() {
+      // The combined scaffold scenario is the most expensive build in this suite, so the determinism
+      // pair is the only pair built: the typecheck consumes the second tree after determinism is proven.
+      const first = yield* createFixture();
+      const second = yield* createFixture();
+      yield* Effect.gen(function* useResource3() {
+        const billingBefore = Object.fromEntries(
+          Object.entries(yield* snapshotTree(first.root)).filter(([file]) => file.startsWith('verticals/billing/')),
+        );
+        const shellBefore = yield* readFixtureFile(first.root, shellSentinelFile);
+        const topologyBefore = yield* readFixtureFile(first.root, topologyFile);
+        const firstTree = yield* runCombinedScenario(first);
+        const secondTree = yield* runCombinedScenario(second);
+        expect(firstTree).toEqual(secondTree);
+        const billingAfter = Object.fromEntries(
+          Object.entries(firstTree).filter(([file]) => file.startsWith('verticals/billing/')),
+        );
+        expect(billingAfter).toEqual(billingBefore);
+        expect(yield* readFixtureFile(first.root, shellSentinelFile)).toBe(shellBefore);
+        expect(yield* readFixtureFile(first.root, topologyFile)).toBe(topologyBefore);
+        const combinedSource = Object.values(firstTree).join('\n');
+        expect(combinedSource).not.toMatch(/from ['"]\.\.\/\.\.\/billing|fetch\(/u);
+        // `second` is byte-identical to `first` above, so typechecking it typechecks the generated tree.
+        yield* typecheckGeneratedWorkspace(second);
+      }).pipe(
+        Effect.ensuring(
+          Effect.gen(function* releaseResources3() {
+            yield* Effect.promise(() => rm(first.root, { force: true, recursive: true }));
+            yield* Effect.promise(() => rm(second.root, { force: true, recursive: true }));
+          }),
+        ),
       );
-      const shellBefore = yield* readFixtureFile(first.root, shellSentinelFile);
-      const topologyBefore = yield* readFixtureFile(first.root, topologyFile);
-      const firstTree = yield* runCombinedScenario(first);
-      const secondTree = yield* runCombinedScenario(second);
-      expect(firstTree).toEqual(secondTree);
-      const billingAfter = Object.fromEntries(
-        Object.entries(firstTree).filter(([file]) => file.startsWith('verticals/billing/')),
-      );
-      expect(billingAfter).toEqual(billingBefore);
-      expect(yield* readFixtureFile(first.root, shellSentinelFile)).toBe(shellBefore);
-      expect(yield* readFixtureFile(first.root, topologyFile)).toBe(topologyBefore);
-      const combinedSource = Object.values(firstTree).join('\n');
-      expect(combinedSource).not.toMatch(/from ['"]\.\.\/\.\.\/billing|fetch\(/u);
-      // `second` is byte-identical to `first` above, so typechecking it typechecks the generated tree.
-      yield* typecheckGeneratedWorkspace(second);
-    }).pipe(
-      Effect.ensuring(
-        Effect.gen(function* releaseResources3() {
-          yield* Effect.promise(() => rm(first.root, { force: true, recursive: true }));
-          yield* Effect.promise(() => rm(second.root, { force: true, recursive: true }));
-        }),
-      ),
-    );
-  }),
-  // Two scaffold builds plus a real typecheck: the sum of what the two separate tests each had.
-  { timeout: 240_000 },
-);
+    }),
+    // Two scaffold builds plus a real typecheck: the sum of what the two separate tests each had.
+    { timeout: 240_000 },
+  );
+});
 
 it('generated fluent slots preserve nested chains beside independent top-level entries', () => {
   const nestedEntry = `.addHttpApi(
@@ -6652,32 +6683,34 @@ it('generated fluent slots preserve multiline call entries', () => {
   expect(entries[0] ?? '').toMatch(/FirstApi/u);
 });
 
-for (const [start, end] of [
-  [GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_START, GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_END],
-  [GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_START, GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_END],
-] as const) {
-  it.live(
-    `governed generation accepts the independent support slot without ${start}`,
-    Effect.fn(function* mergedScenario95() {
-      yield* withFixture(
-        Effect.fn(function* mergedScenario94(fixture) {
-          const rootPath = path.join(fixture.root, inventoryHandlerRootFile);
-          const source = yield* Effect.promise(() => readFile(rootPath, 'utf-8'));
-          expect(source.includes(start)).toBeTruthy();
-          yield* Effect.promise(() => writeFile(rootPath, source.replace(start, '').replace(end, ''), 'utf-8'));
-          yield* run(fixture, scaffoldCommand.moduleApi, [
-            scaffoldFlag.vertical,
-            inventorySlug,
-            '--name',
-            fixtureName.resourceDetail,
-          ]);
-          const generated = yield* Effect.promise(() => readFile(rootPath, 'utf-8'));
-          expect(generated).toMatch(/resourceDetailReadApiLive/u);
-        }),
-      );
-    }),
-  );
-}
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  for (const [start, end] of [
+    [GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_START, GOVERNED_HTTP_HANDLER_SUPPORT_IMPORT_SLOT_END],
+    [GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_START, GOVERNED_HTTP_HANDLER_SUPPORT_LAYER_SLOT_END],
+  ] as const) {
+    suite.effect(
+      `governed generation accepts the independent support slot without ${start}`,
+      Effect.fn(function* mergedScenario95() {
+        yield* withFixture(
+          Effect.fn(function* mergedScenario94(fixture) {
+            const rootPath = path.join(fixture.root, inventoryHandlerRootFile);
+            const source = yield* Effect.promise(() => readFile(rootPath, 'utf-8'));
+            expect(source.includes(start)).toBeTruthy();
+            yield* Effect.promise(() => writeFile(rootPath, source.replace(start, '').replace(end, ''), 'utf-8'));
+            yield* run(fixture, scaffoldCommand.moduleApi, [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--name',
+              fixtureName.resourceDetail,
+            ]);
+            const generated = yield* Effect.promise(() => readFile(rootPath, 'utf-8'));
+            expect(generated).toMatch(/resourceDetailReadApiLive/u);
+          }),
+        );
+      }),
+    );
+  }
+});
 
 const redemptionModule = './auth/gateway-assertion-redemption.ts';
 const readRedemptionTestSupportEntries = (source: string) =>
@@ -6688,93 +6721,97 @@ const readRedemptionTestSupportEntries = (source: string) =>
   );
 const redemptionTestModuleArgs = (name: string) => [scaffoldFlag.vertical, inventorySlug, '--name', name];
 
-it.live(
-  'governed generation preserves either redemption support import order and rejects unsupported bindings',
-  Effect.fn(function* redemptionSupportImportOrder() {
-    yield* withFixture(
-      Effect.fn(function* checkRedemptionSupportImports(fixture) {
-        const rootPath = path.join(fixture.root, inventoryHandlerRootFile);
-        const readRoot = () => Effect.promise(() => readFile(rootPath, 'utf-8'));
-        const writeRoot = (source: string) => Effect.promise(() => writeFile(rootPath, source, 'utf-8'));
-        yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.resourceDetail));
-        const source = yield* readRoot();
-        const database = 'GatewayAssertionRedemptionDatabaseLive';
-        const alias = 'GovernedGatewayAssertionRedemptionLive';
-        const live = `GatewayAssertionRedemptionLive as ${alias}`;
-        const single = `import { ${live} } from '${redemptionModule}';`;
-        const pgClient = 'gatewayAssertionRedemptionPgClient';
-        const triple = (first: string, second: string, third: string) =>
-          `import {\n  ${first},\n  ${second},\n  ${third},\n} from '${redemptionModule}';`;
-        const databaseFirst = triple(database, live, pgClient);
-        const databaseFirstRoot = source.replace(single, databaseFirst);
-        yield* writeRoot(databaseFirstRoot);
-        const databaseLine = `${database},`;
-        const invalidImports = [
-          databaseFirst.replace(alias, 'OtherGatewayAssertionRedemptionLive'),
-          databaseFirst.replace(database, `${database} as RedemptionDatabaseLive`),
-          databaseFirst.replace(databaseLine, `${databaseLine}\n  ${database},`),
-          databaseFirst.replace(redemptionModule, './auth/other-redemption.ts'),
-          `${databaseFirst}\n${single}`,
-        ];
-        yield* Effect.all(
-          invalidImports.map((invalid) =>
-            writeRoot(databaseFirstRoot.replace(databaseFirst, invalid)).pipe(
-              Effect.andThen(
-                assertScaffoldRefused(
-                  fixture,
-                  scaffoldCommand.moduleApi,
-                  redemptionTestModuleArgs(fixtureName.stockLevels),
-                  /unsupported developer content/u,
-                ),
+const redemptionSupportImportOrderCase = Effect.fn(function* redemptionSupportImportOrder() {
+  yield* withFixture(
+    Effect.fn(function* checkRedemptionSupportImports(fixture) {
+      const rootPath = path.join(fixture.root, inventoryHandlerRootFile);
+      const readRoot = () => Effect.promise(() => readFile(rootPath, 'utf-8'));
+      const writeRoot = (source: string) => Effect.promise(() => writeFile(rootPath, source, 'utf-8'));
+      yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.resourceDetail));
+      const source = yield* readRoot();
+      const database = 'GatewayAssertionRedemptionDatabaseLive';
+      const alias = 'GovernedGatewayAssertionRedemptionLive';
+      const live = `GatewayAssertionRedemptionLive as ${alias}`;
+      const single = `import { ${live} } from '${redemptionModule}';`;
+      const pgClient = 'gatewayAssertionRedemptionPgClient';
+      const triple = (first: string, second: string, third: string) =>
+        `import {\n  ${first},\n  ${second},\n  ${third},\n} from '${redemptionModule}';`;
+      const databaseFirst = triple(database, live, pgClient);
+      const databaseFirstRoot = source.replace(single, databaseFirst);
+      yield* writeRoot(databaseFirstRoot);
+      const databaseLine = `${database},`;
+      const invalidImports = [
+        databaseFirst.replace(alias, 'OtherGatewayAssertionRedemptionLive'),
+        databaseFirst.replace(database, `${database} as RedemptionDatabaseLive`),
+        databaseFirst.replace(databaseLine, `${databaseLine}\n  ${database},`),
+        databaseFirst.replace(redemptionModule, './auth/other-redemption.ts'),
+        `${databaseFirst}\n${single}`,
+      ];
+      yield* Effect.all(
+        invalidImports.map((invalid) =>
+          writeRoot(databaseFirstRoot.replace(databaseFirst, invalid)).pipe(
+            Effect.andThen(
+              assertScaffoldRefused(
+                fixture,
+                scaffoldCommand.moduleApi,
+                redemptionTestModuleArgs(fixtureName.stockLevels),
+                /unsupported developer content/u,
               ),
-              Effect.andThen(writeRoot(databaseFirstRoot)),
             ),
+            Effect.andThen(writeRoot(databaseFirstRoot)),
           ),
-          { concurrency: 1, discard: true },
-        );
-        yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.stockLevels));
-        const stockLevelsRoot = yield* readRoot();
-        const entries = readRedemptionTestSupportEntries(stockLevelsRoot);
-        expect(entries).toHaveLength(2);
-        expect(entries.filter((entry) => entry.includes(redemptionModule))).toEqual([databaseFirst]);
-        expect(stockLevelsRoot).toMatch(/stockLevelsReadApiLive/u);
+        ),
+        { concurrency: 1, discard: true },
+      );
+      yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.stockLevels));
+      const stockLevelsRoot = yield* readRoot();
+      const entries = readRedemptionTestSupportEntries(stockLevelsRoot);
+      expect(entries).toHaveLength(2);
+      expect(entries.filter((entry) => entry.includes(redemptionModule))).toEqual([databaseFirst]);
+      expect(stockLevelsRoot).toMatch(/stockLevelsReadApiLive/u);
 
-        const liveFirstRoot = stockLevelsRoot.replace(databaseFirst, triple(live, database, pgClient));
-        yield* writeRoot(liveFirstRoot);
-        yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.inventoryItems));
-        expect(readRedemptionTestSupportEntries(yield* readRoot())).toEqual(
-          readRedemptionTestSupportEntries(liveFirstRoot),
-        );
-      }),
-    );
-  }),
-);
+      const liveFirstRoot = stockLevelsRoot.replace(databaseFirst, triple(live, database, pgClient));
+      yield* writeRoot(liveFirstRoot);
+      yield* run(fixture, scaffoldCommand.moduleApi, redemptionTestModuleArgs(fixtureName.inventoryItems));
+      expect(readRedemptionTestSupportEntries(yield* readRoot())).toEqual(
+        readRedemptionTestSupportEntries(liveFirstRoot),
+      );
+    }),
+  );
+});
 
-it.live(
-  'Action identity boundary rejects an owned file without the authentication adapter',
-  Effect.fn(function* mergedScenario98() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario97(fixture) {
-        yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
-        const serverPath = path.join(fixture.root, inventoryActionPrincipalFile);
-        const source = yield* Effect.promise(() => readFile(serverPath, 'utf-8'));
-        yield* Effect.promise(() =>
-          writeFile(
-            serverPath,
-            source.replaceAll('authenticateOperationPrincipal', 'removedAuthenticationAdapter'),
-            'utf-8',
-          ),
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.microverticalActionBoundary,
-          [scaffoldFlag.vertical, inventorySlug],
-          /refusing|owned|boundary/u,
-        );
-      }),
-    );
-  }),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'governed generation preserves either redemption support import order and rejects unsupported bindings',
+    redemptionSupportImportOrderCase,
+  );
+
+  suite.effect(
+    'Action identity boundary rejects an owned file without the authentication adapter',
+    Effect.fn(function* mergedScenario98() {
+      yield* withFixture(
+        Effect.fn(function* mergedScenario97(fixture) {
+          yield* run(fixture, scaffoldCommand.microverticalActionBoundary, [scaffoldFlag.vertical, inventorySlug]);
+          const serverPath = path.join(fixture.root, inventoryActionPrincipalFile);
+          const source = yield* Effect.promise(() => readFile(serverPath, 'utf-8'));
+          yield* Effect.promise(() =>
+            writeFile(
+              serverPath,
+              source.replaceAll('authenticateOperationPrincipal', 'removedAuthenticationAdapter'),
+              'utf-8',
+            ),
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.microverticalActionBoundary,
+            [scaffoldFlag.vertical, inventorySlug],
+            /refusing|owned|boundary/u,
+          );
+        }),
+      );
+    }),
+  );
+});
 
 it.live(
   'local immutable governed support layers stay bound to the actual Symmy owner runtime',
@@ -6807,34 +6844,36 @@ it.live(
   }),
 );
 
-it.live(
-  'module API scaffolding accepts local generated support layer declarations',
-  Effect.fn(function* scaffoldLocalGovernedSupport() {
-    yield* withFixture(
-      Effect.fn(function* localGovernedSupportFixture(fixture) {
-        const file = path.join(fixture.root, inventoryHandlerRootFile);
-        const handler = yield* Effect.promise(() => readFile(file, 'utf-8'));
-        expect(handler).toContain(EXPORTED_GOVERNED_SUPPORT_DECLARATION);
-        const local = handler.replace(EXPORTED_GOVERNED_SUPPORT_DECLARATION, LOCAL_GOVERNED_SUPPORT_DECLARATION);
-        yield* Effect.promise(() => writeFile(file, local, 'utf-8'));
-        yield* run(fixture, scaffoldCommand.moduleApi, [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--name',
-          fixtureName.resourceDetail,
-          '--authorization',
-          'protected',
-        ]);
-        const generated = yield* Effect.promise(() => readFile(file, 'utf-8'));
-        const shared = yield* readFixtureFile(fixture.root, inventorySharedApiFile);
-        expect(generated).toContain(LOCAL_GOVERNED_SUPPORT_DECLARATION);
-        expect(generated).not.toContain(EXPORTED_GOVERNED_SUPPORT_DECLARATION);
-        expect(generated).toContain('resourceDetailReadApiLive');
-        expect(hasValidGovernedHttpCompositionRoot(shared, generated)).toBe(true);
-      }),
-    );
-  }),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'module API scaffolding accepts local generated support layer declarations',
+    Effect.fn(function* scaffoldLocalGovernedSupport() {
+      yield* withFixture(
+        Effect.fn(function* localGovernedSupportFixture(fixture) {
+          const file = path.join(fixture.root, inventoryHandlerRootFile);
+          const handler = yield* Effect.promise(() => readFile(file, 'utf-8'));
+          expect(handler).toContain(EXPORTED_GOVERNED_SUPPORT_DECLARATION);
+          const local = handler.replace(EXPORTED_GOVERNED_SUPPORT_DECLARATION, LOCAL_GOVERNED_SUPPORT_DECLARATION);
+          yield* Effect.promise(() => writeFile(file, local, 'utf-8'));
+          yield* run(fixture, scaffoldCommand.moduleApi, [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--name',
+            fixtureName.resourceDetail,
+            '--authorization',
+            'protected',
+          ]);
+          const generated = yield* Effect.promise(() => readFile(file, 'utf-8'));
+          const shared = yield* readFixtureFile(fixture.root, inventorySharedApiFile);
+          expect(generated).toContain(LOCAL_GOVERNED_SUPPORT_DECLARATION);
+          expect(generated).not.toContain(EXPORTED_GOVERNED_SUPPORT_DECLARATION);
+          expect(generated).toContain('resourceDetailReadApiLive');
+          expect(hasValidGovernedHttpCompositionRoot(shared, generated)).toBe(true);
+        }),
+      );
+    }),
+  );
+});
 
 it.live(
   'typed injected governed runtime stays bound to the exported owner composition',
@@ -7318,144 +7357,126 @@ const configureApiOnlyInventory = Effect.fn(function* configureApiOnlyInventory(
   yield* Effect.promise(() => rm(path.join(fixture.root, inventoryFederationConfigFile)));
 });
 
-it.live(
-  'API-only business generators preserve server ownership and rerun adaptations',
-  Effect.fn(function* apiOnlyBusinessGenerators() {
-    yield* withFixture(
-      Effect.fn(function* apiOnlyBusinessFixture(fixture) {
-        yield* configureApiOnlyInventory(fixture);
-        const before = yield* snapshotTree(fixture.root);
-        const commands: readonly (readonly [ScaffoldCommand, readonly string[]])[] = [
-          ['resource', [scaffoldFlag.vertical, inventorySlug, scaffoldFlag.resource, 'selection']],
-          ['action', [scaffoldFlag.vertical, inventorySlug, '--action', selectionActionName]],
-          [scaffoldCommand.moduleApi, [scaffoldFlag.vertical, inventorySlug, '--name', 'open-selection-population']],
-        ];
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          [
-            scaffoldFlag.vertical,
-            inventorySlug,
-            '--action',
-            selectionActionName,
-            scaffoldFlag.accessRisk,
-            accessRiskFailure,
-          ],
-          /--access-risk must be routine, sensitive, critical/u,
-        );
-        for (const [command, args] of commands) {
-          expect((yield* run(fixture, command, args)).kind).toBe('generated');
-        }
-        const generated = yield* snapshotTree(fixture.root);
-        const added = Object.keys(generated).filter((file) => !Object.hasOwn(before, file));
-        expect(added.length).toBeGreaterThan(4);
-        expect(added.filter((file) => /module-federation|src\/components|src\/routes|^apps\//u.test(file))).toEqual([]);
-        expect(generated[shellSentinelFile]).toBe(before[shellSentinelFile]);
-        expect(generated[inventoryManifestFile]).toContain(
-          "import { OpenSelectionPopulationApi } from './shared/apis/open-selection-population.ts';",
-        );
-        expect(generated[inventoryManifestFile]).toContain("'open-selection-population': OpenSelectionPopulationApi,");
-        const readPath = 'verticals/inventory-stock/src/api/open-selection-population.read.ts';
-        const originalRead = generated[readPath] ?? '';
-        expect(originalRead).toContain('defineRead(');
-        expect(originalRead).toContain("readKey: 'inventory.stock.api.open-selection-population'");
-        yield* write(fixture.root, readPath, `${originalRead}\n// owner adaptation preserved\n`);
-        const adapted = yield* snapshotTree(fixture.root);
-        for (const [command, args] of commands) {
-          yield* command === scaffoldCommand.moduleApi
-            ? run(fixture, command, args)
-            : assertScaffoldRefused(fixture, command, args, /refusing to overwrite/u);
-        }
-        expect(yield* snapshotTree(fixture.root)).toEqual(adapted);
-      }),
-    );
-  }),
-);
-
-it.live(
-  'API-only browser contributions fail before mutation even with a rogue browser config',
-  Effect.fn(function* apiOnlyBrowserRefusal() {
-    yield* withFixture(
-      Effect.fn(function* apiOnlyBrowserFixture(fixture) {
-        yield* configureApiOnlyInventory(fixture);
-        for (const rogue of [false, true]) {
-          if (rogue) {
-            yield* write(fixture.root, inventoryFederationConfigFile, 'export default { exposes: {} };\n');
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'API-only business generators preserve server ownership and rerun adaptations',
+    Effect.fn(function* apiOnlyBusinessGenerators() {
+      yield* withFixture(
+        Effect.fn(function* apiOnlyBusinessFixture(fixture) {
+          yield* configureApiOnlyInventory(fixture);
+          const before = yield* snapshotTree(fixture.root);
+          const commands: readonly (readonly [ScaffoldCommand, readonly string[]])[] = [
+            ['resource', [scaffoldFlag.vertical, inventorySlug, scaffoldFlag.resource, 'selection']],
+            ['action', [scaffoldFlag.vertical, inventorySlug, '--action', selectionActionName]],
+            [scaffoldCommand.moduleApi, [scaffoldFlag.vertical, inventorySlug, '--name', 'open-selection-population']],
+          ];
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--action',
+              selectionActionName,
+              scaffoldFlag.accessRisk,
+              accessRiskFailure,
+            ],
+            /--access-risk must be routine, sensitive, critical/u,
+          );
+          for (const [command, args] of commands) {
+            expect((yield* run(fixture, command, args)).kind).toBe('generated');
           }
-          yield* assertScaffoldRefused(
-            fixture,
-            'public-component',
-            [scaffoldFlag.vertical, inventorySlug, '--name', 'selection-card'],
-            /public components require a browser/u,
+          const generated = yield* snapshotTree(fixture.root);
+          const added = Object.keys(generated).filter((file) => !Object.hasOwn(before, file));
+          expect(added.length).toBeGreaterThan(4);
+          expect(added.filter((file) => /module-federation|src\/components|src\/routes|^apps\//u.test(file))).toEqual(
+            [],
           );
-          yield* assertScaffoldRefused(
-            fixture,
-            'microvertical-page',
-            [scaffoldFlag.vertical, inventorySlug, '--page', 'selections'],
-            /Module Federation metadata/u,
+          expect(generated[shellSentinelFile]).toBe(before[shellSentinelFile]);
+          expect(generated[inventoryManifestFile]).toContain(
+            "import { OpenSelectionPopulationApi } from './shared/apis/open-selection-population.ts';",
           );
-        }
-      }),
-    );
-  }),
-);
+          expect(generated[inventoryManifestFile]).toContain(
+            "'open-selection-population': OpenSelectionPopulationApi,",
+          );
+          const readPath = 'verticals/inventory-stock/src/api/open-selection-population.read.ts';
+          const originalRead = generated[readPath] ?? '';
+          expect(originalRead).toContain('defineRead(');
+          expect(originalRead).toContain("readKey: 'inventory.stock.api.open-selection-population'");
+          yield* write(fixture.root, readPath, `${originalRead}\n// owner adaptation preserved\n`);
+          const adapted = yield* snapshotTree(fixture.root);
+          for (const [command, args] of commands) {
+            yield* command === scaffoldCommand.moduleApi
+              ? run(fixture, command, args)
+              : assertScaffoldRefused(fixture, command, args, /refusing to overwrite/u);
+          }
+          expect(yield* snapshotTree(fixture.root)).toEqual(adapted);
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'access carriers scaffold a record scope, a workload marker and refuse the invalid combinations',
-  Effect.fn(function* mergedScenarioAccessCarriers() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenarioAccessCarrierFixture(fixture) {
-        const recordScopedActionName = 'reserve-stock';
-        const workloadActionName = 'apply-stock-hold';
-        const actionPath = `verticals/inventory-stock/src/actions/${recordScopedActionName}.action.ts`;
-        yield* run(fixture, 'action', [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          recordScopedActionName,
-          scaffoldFlag.legalEntityScope,
-          'required',
-          scaffoldFlag.accessRisk,
-          'critical',
-          scaffoldFlag.accessSelectors,
-          'assigned,team',
-        ]);
-        const recordScoped = yield* readFixtureFile(fixture.root, actionPath);
-        expect(recordScoped).toMatch(/accessDeclaration: \{/u);
-        expect(recordScoped).toMatch(/risk: 'critical',/u);
-        expect(recordScoped).toMatch(/selectors: \['assigned', 'team'\],/u);
-        expect(recordScoped).toMatch(/recordId: Schema\.String\.check\(Schema\.isUUID\(\)\),/u);
-        expect(recordScoped).toMatch(
-          /accessTarget: \(input\) => \(\{ moduleKey: 'inventory\.stock', recordKey: input\.recordId \}\),/u,
-        );
-        expect(recordScoped).toMatch(/authorization: \{ kind: 'protected' \},/u);
-        expect(recordScoped).not.toMatch(/provisioning|permissionTarget|action_execution/u);
+  suite.effect(
+    'API-only browser contributions fail before mutation even with a rogue browser config',
+    Effect.fn(function* apiOnlyBrowserRefusal() {
+      yield* withFixture(
+        Effect.fn(function* apiOnlyBrowserFixture(fixture) {
+          yield* configureApiOnlyInventory(fixture);
+          for (const rogue of [false, true]) {
+            if (rogue) {
+              yield* write(fixture.root, inventoryFederationConfigFile, 'export default { exposes: {} };\n');
+            }
+            yield* assertScaffoldRefused(
+              fixture,
+              'public-component',
+              [scaffoldFlag.vertical, inventorySlug, '--name', 'selection-card'],
+              /public components require a browser/u,
+            );
+            yield* assertScaffoldRefused(
+              fixture,
+              'microvertical-page',
+              [scaffoldFlag.vertical, inventorySlug, '--page', 'selections'],
+              /Module Federation metadata/u,
+            );
+          }
+        }),
+      );
+    }),
+  );
 
-        const workloadPath = `verticals/inventory-stock/src/actions/${workloadActionName}.action.ts`;
-        yield* run(fixture, 'action', [
-          scaffoldFlag.vertical,
-          inventorySlug,
-          '--action',
-          workloadActionName,
-          scaffoldFlag.legalEntityScope,
-          'required',
-          scaffoldFlag.accessWorkload,
-          'the stock projection worker reserves stock outside any human session',
-          scaffoldFlag.accessWorkloadKeys,
-          'inventory.stock-projection-worker',
-        ]);
-        const workload = yield* readFixtureFile(fixture.root, workloadPath);
-        expect(workload).toMatch(
-          /accessWorkload: \{\n\s+reason: 'the stock projection worker reserves stock outside any human session',\n\s+workloads: \['inventory\.stock-projection-worker'\],\n\s+\},/u,
-        );
-        expect(workload).not.toMatch(/accessDeclaration: \{/u);
-        expect(workload).not.toMatch(/recordId: Schema/u);
+  suite.effect(
+    'access carriers scaffold a record scope, a workload marker and refuse the invalid combinations',
+    Effect.fn(function* mergedScenarioAccessCarriers() {
+      yield* withFixture(
+        Effect.fn(function* mergedScenarioAccessCarrierFixture(fixture) {
+          const recordScopedActionName = 'reserve-stock';
+          const workloadActionName = 'apply-stock-hold';
+          const actionPath = `verticals/inventory-stock/src/actions/${recordScopedActionName}.action.ts`;
+          yield* run(fixture, 'action', [
+            scaffoldFlag.vertical,
+            inventorySlug,
+            '--action',
+            recordScopedActionName,
+            scaffoldFlag.legalEntityScope,
+            'required',
+            scaffoldFlag.accessRisk,
+            'critical',
+            scaffoldFlag.accessSelectors,
+            'assigned,team',
+          ]);
+          const recordScoped = yield* readFixtureFile(fixture.root, actionPath);
+          expect(recordScoped).toMatch(/accessDeclaration: \{/u);
+          expect(recordScoped).toMatch(/risk: 'critical',/u);
+          expect(recordScoped).toMatch(/selectors: \['assigned', 'team'\],/u);
+          expect(recordScoped).toMatch(/recordId: Schema\.String\.check\(Schema\.isUUID\(\)\),/u);
+          expect(recordScoped).toMatch(
+            /accessTarget: \(input\) => \(\{ moduleKey: 'inventory\.stock', recordKey: input\.recordId \}\),/u,
+          );
+          expect(recordScoped).toMatch(/authorization: \{ kind: 'protected' \},/u);
+          expect(recordScoped).not.toMatch(/provisioning|permissionTarget|action_execution/u);
 
-        // O73: a workload marker without its registered keys is refused before anything is written.
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          [
+          const workloadPath = `verticals/inventory-stock/src/actions/${workloadActionName}.action.ts`;
+          yield* run(fixture, 'action', [
             scaffoldFlag.vertical,
             inventorySlug,
             '--action',
@@ -7463,79 +7484,103 @@ it.live(
             scaffoldFlag.legalEntityScope,
             'required',
             scaffoldFlag.accessWorkload,
-            'a machine writes here',
-          ],
-          /--access-workload requires --access-workload-keys/u,
-        );
-
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          [
-            scaffoldFlag.vertical,
-            inventorySlug,
-            '--action',
-            workloadActionName,
-            scaffoldFlag.legalEntityScope,
-            'required',
-            scaffoldFlag.accessWorkload,
-            'a machine writes here',
+            'the stock projection worker reserves stock outside any human session',
             scaffoldFlag.accessWorkloadKeys,
-            'inventory.machine-provisioner',
-            scaffoldFlag.accessSelectors,
-            'assigned',
-          ],
-          /a workload Action declares no access risk or selectors/u,
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          [
-            scaffoldFlag.vertical,
-            inventorySlug,
-            '--action',
-            recordScopedActionName,
-            scaffoldFlag.legalEntityScope,
-            'required',
-            scaffoldFlag.accessSelectors,
-            'assigned,tenant',
-          ],
-          /--access-selectors may contain only all, assigned, entrusted, team/u,
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          'action',
-          [
-            scaffoldFlag.vertical,
-            inventorySlug,
-            '--action',
-            recordScopedActionName,
-            scaffoldFlag.legalEntityScope,
-            'required',
-            scaffoldFlag.authorization,
-            'authenticated_principal',
-          ],
-          /--authorization must be protected for Actions/u,
-        );
-        yield* assertScaffoldRefused(
-          fixture,
-          scaffoldCommand.microverticalPage,
-          [
-            scaffoldFlag.vertical,
-            inventorySlug,
-            '--page',
-            'selections',
-            scaffoldFlag.authorization,
-            'protected',
-            scaffoldFlag.accessSelectors,
-            'assigned',
-          ],
-          /--access-selectors require a single-record read/u,
-        );
-      }),
-    );
-  }),
-);
+            'inventory.stock-projection-worker',
+          ]);
+          const workload = yield* readFixtureFile(fixture.root, workloadPath);
+          expect(workload).toMatch(
+            /accessWorkload: \{\n\s+reason: 'the stock projection worker reserves stock outside any human session',\n\s+workloads: \['inventory\.stock-projection-worker'\],\n\s+\},/u,
+          );
+          expect(workload).not.toMatch(/accessDeclaration: \{/u);
+          expect(workload).not.toMatch(/recordId: Schema/u);
+
+          // O73: a workload marker without its registered keys is refused before anything is written.
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--action',
+              workloadActionName,
+              scaffoldFlag.legalEntityScope,
+              'required',
+              scaffoldFlag.accessWorkload,
+              'a machine writes here',
+            ],
+            /--access-workload requires --access-workload-keys/u,
+          );
+
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--action',
+              workloadActionName,
+              scaffoldFlag.legalEntityScope,
+              'required',
+              scaffoldFlag.accessWorkload,
+              'a machine writes here',
+              scaffoldFlag.accessWorkloadKeys,
+              'inventory.machine-provisioner',
+              scaffoldFlag.accessSelectors,
+              'assigned',
+            ],
+            /a workload Action declares no access risk or selectors/u,
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--action',
+              recordScopedActionName,
+              scaffoldFlag.legalEntityScope,
+              'required',
+              scaffoldFlag.accessSelectors,
+              'assigned,tenant',
+            ],
+            /--access-selectors may contain only all, assigned, entrusted, team/u,
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            'action',
+            [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--action',
+              recordScopedActionName,
+              scaffoldFlag.legalEntityScope,
+              'required',
+              scaffoldFlag.authorization,
+              'authenticated_principal',
+            ],
+            /--authorization must be protected for Actions/u,
+          );
+          yield* assertScaffoldRefused(
+            fixture,
+            scaffoldCommand.microverticalPage,
+            [
+              scaffoldFlag.vertical,
+              inventorySlug,
+              '--page',
+              'selections',
+              scaffoldFlag.authorization,
+              'protected',
+              scaffoldFlag.accessSelectors,
+              'assigned',
+            ],
+            /--access-selectors require a single-record read/u,
+          );
+        }),
+      );
+    }),
+  );
+});
 
 const runScaffoldCli = (fixture: Fixture, args: readonly string[]) =>
   spawnSync(process.execPath, [STRIP_TYPES_FLAG, path.join(appRoot, SCAFFOLD_CLI_PATH), ...args], {
@@ -7570,90 +7615,91 @@ const refusedCommands: readonly (readonly [readonly string[], RegExp | null])[] 
 ];
 
 // Each CLI invocation starts a real Node process; do not charge all seven starts to one test deadline.
-for (const [args, named] of refusedCommands) {
-  it.live(
-    `scaffold executable rejects ${args.join(' ')} without writes`,
-    Effect.fn(function* executableRefusal() {
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  for (const [args, named] of refusedCommands) {
+    suite.effect(
+      `scaffold executable rejects ${args.join(' ')} without writes`,
+      Effect.fn(function* executableRefusal() {
+        yield* withFixture(
+          Effect.fn(function* refusalFixture(fixture) {
+            yield* configureApiOnlyInventory(fixture);
+            const before = yield* snapshotTree(fixture.root);
+            const result = runScaffoldCli(fixture, args);
+            const output = result.stderr + result.stdout;
+            expect(result.error).toBeUndefined();
+            expect(result.signal).toBeNull();
+            expect(result.status, `${args.join(' ')}: ${output}`).not.toBe(0);
+            expect(output, args.join(' ')).not.toBe('');
+            if (named !== null) {
+              expect(output, args.join(' ')).toMatch(named);
+            }
+            expect(yield* snapshotTree(fixture.root)).toEqual(before);
+          }),
+        );
+      }),
+      { timeout: 30_000 },
+    );
+  }
+
+  suite.effect(
+    'scaffold executable prints resource help without writes',
+    Effect.fn(function* executableHelp() {
       yield* withFixture(
-        Effect.fn(function* refusalFixture(fixture) {
+        Effect.fn(function* helpFixture(fixture) {
           yield* configureApiOnlyInventory(fixture);
-          const before = yield* snapshotTree(fixture.root);
-          const result = runScaffoldCli(fixture, args);
-          const output = result.stderr + result.stdout;
-          expect(result.error).toBeUndefined();
-          expect(result.signal).toBeNull();
-          expect(result.status, `${args.join(' ')}: ${output}`).not.toBe(0);
-          expect(output, args.join(' ')).not.toBe('');
-          if (named !== null) {
-            expect(output, args.join(' ')).toMatch(named);
-          }
-          expect(yield* snapshotTree(fixture.root)).toEqual(before);
+          const beforeHelp = yield* snapshotTree(fixture.root);
+          const help = runScaffoldCli(fixture, ['resource', '--help']);
+          expect(help.error).toBeUndefined();
+          expect(help.status, help.stderr).toBe(0);
+          expect(help.stdout).toContain('scaffold:resource');
+          expect(yield* snapshotTree(fixture.root)).toEqual(beforeHelp);
         }),
       );
     }),
     { timeout: 30_000 },
   );
-}
 
-it.live(
-  'scaffold executable prints resource help without writes',
-  Effect.fn(function* executableHelp() {
-    yield* withFixture(
-      Effect.fn(function* helpFixture(fixture) {
-        yield* configureApiOnlyInventory(fixture);
-        const beforeHelp = yield* snapshotTree(fixture.root);
-        const help = runScaffoldCli(fixture, ['resource', '--help']);
-        expect(help.error).toBeUndefined();
-        expect(help.status, help.stderr).toBe(0);
-        expect(help.stdout).toContain('scaffold:resource');
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeHelp);
-      }),
-    );
-  }),
-  { timeout: 30_000 },
-);
+  suite.effect(
+    'scaffold executable creates a resource and a subsequent typed failure preserves it',
+    Effect.fn(function* executableStatusControls() {
+      yield* withFixture(
+        Effect.fn(function* executableStatusFixture(fixture) {
+          yield* configureApiOnlyInventory(fixture);
+          const success = runScaffoldCli(fixture, [
+            'resource',
+            scaffoldFlag.vertical,
+            inventorySlug,
+            scaffoldFlag.resource,
+            'selection',
+          ]);
+          expect(success.error).toBeUndefined();
+          expect(success.status, success.stderr).toBe(0);
+          expect(yield* readFixtureFile(fixture.root, inventoryManifestFile)).toContain('selection');
+          const beforeTyped = yield* snapshotTree(fixture.root);
+          yield* expectFailure(
+            runScaffoldEffect(
+              MODULE_CONTRACT_COMMAND,
+              [scaffoldFlag.vertical, MISSING_OWNER, scaffoldFlag.module, MISSING_MODULE],
+              {
+                workspaceRoot: fixture.root,
+              },
+            ),
+            (error) => expect(error).toBeInstanceOf(ScaffoldingError),
+          );
+          expect(yield* snapshotTree(fixture.root)).toEqual(beforeTyped);
+        }),
+      );
+    }),
+    { timeout: 30_000 },
+  );
 
-it.live(
-  'scaffold executable creates a resource and a subsequent typed failure preserves it',
-  Effect.fn(function* executableStatusControls() {
-    yield* withFixture(
-      Effect.fn(function* executableStatusFixture(fixture) {
-        yield* configureApiOnlyInventory(fixture);
-        const success = runScaffoldCli(fixture, [
-          'resource',
-          scaffoldFlag.vertical,
-          inventorySlug,
-          scaffoldFlag.resource,
-          'selection',
-        ]);
-        expect(success.error).toBeUndefined();
-        expect(success.status, success.stderr).toBe(0);
-        expect(yield* readFixtureFile(fixture.root, inventoryManifestFile)).toContain('selection');
-        const beforeTyped = yield* snapshotTree(fixture.root);
-        yield* expectFailure(
-          runScaffoldEffect(
-            MODULE_CONTRACT_COMMAND,
-            [scaffoldFlag.vertical, MISSING_OWNER, scaffoldFlag.module, MISSING_MODULE],
-            {
-              workspaceRoot: fixture.root,
-            },
-          ).pipe(Effect.provide(NodeServices.layer)),
-          (error) => expect(error).toBeInstanceOf(ScaffoldingError),
-        );
-        expect(yield* snapshotTree(fixture.root)).toEqual(beforeTyped);
-      }),
-    );
-  }),
-  { timeout: 30_000 },
-);
-
-it.live(
-  'scaffold library failure reaches the Node CLI runtime after scoped finalizers complete',
-  Effect.fn(function* executableFinalizerControl() {
-    yield* withFixture(
-      Effect.fn(function* executableFinalizerFixture(fixture) {
-        const marker = path.join(fixture.root, 'failure-finalized.txt');
-        const program = `import { Effect } from ${JSON.stringify(pathToFileURL(require.resolve('effect')).href)};
+  suite.effect(
+    'scaffold library failure reaches the Node CLI runtime after scoped finalizers complete',
+    Effect.fn(function* executableFinalizerControl() {
+      yield* withFixture(
+        Effect.fn(function* executableFinalizerFixture(fixture) {
+          const marker = path.join(fixture.root, 'failure-finalized.txt');
+          const program = `import { Effect } from ${JSON.stringify(pathToFileURL(require.resolve('effect')).href)};
 import { NodeRuntime, NodeServices } from ${JSON.stringify(pathToFileURL(require.resolve(PLATFORM_NODE_PACKAGE)).href)};
 import { writeFile } from 'node:fs/promises';
 import { runScaffoldEffect } from ${JSON.stringify(pathToFileURL(path.join(appRoot, SCAFFOLD_CLI_PATH)).href)};
@@ -7662,16 +7708,17 @@ NodeRuntime.runMain(runScaffoldEffect(${JSON.stringify(MODULE_CONTRACT_COMMAND)}
   Effect.provide(NodeServices.layer),
 ), { disableErrorReporting: true });
 `;
-        const result = spawnSync(process.execPath, [STRIP_TYPES_FLAG, '--input-type=module', '--eval', program], {
-          cwd: fixture.root,
-          encoding: 'utf-8',
-          timeout: 20_000,
-        });
-        expect(result.error).toBeUndefined();
-        expect(result.signal).toBeNull();
-        expect(result.status, result.stderr + result.stdout).not.toBe(0);
-        expect(yield* Effect.promise(() => readFile(marker, 'utf-8'))).toBe('finalized');
-      }),
-    );
-  }),
-);
+          const result = spawnSync(process.execPath, [STRIP_TYPES_FLAG, '--input-type=module', '--eval', program], {
+            cwd: fixture.root,
+            encoding: 'utf-8',
+            timeout: 20_000,
+          });
+          expect(result.error).toBeUndefined();
+          expect(result.signal).toBeNull();
+          expect(result.status, result.stderr + result.stdout).not.toBe(0);
+          expect(yield* Effect.promise(() => readFile(marker, 'utf-8'))).toBe('finalized');
+        }),
+      );
+    }),
+  );
+});

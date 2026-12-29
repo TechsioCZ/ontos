@@ -175,7 +175,7 @@ it.effect('preserves configured packaged set intent and its pinned revisions', (
         {
           ...retail,
           bundle: {
-            purchase: Schema.decodeUnknownSync(Schema.toType(AcceptedPurchaseSchema))({
+            purchase: yield* Schema.decodeUnknownEffect(Schema.toType(AcceptedPurchaseSchema))({
               ...purchase,
               lines: [configuredLine],
             }),

@@ -249,8 +249,10 @@ it.effect('an unreadable durable journal cannot become a successful recovery cyc
 it.effect('a RUNNING owner receipt remains tracked and unresolved after a healthy sweep', () =>
   Effect.gen(function* runningReceiptIsNotRecovery() {
     const attempt = {
-      portalEnrollmentAttemptId: Schema.decodeSync(EnrollmentAttemptIdSchema)('20000000-0000-4000-8000-000000000011'),
-      tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)('10000000-0000-4000-8000-000000000011'),
+      portalEnrollmentAttemptId: yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(
+        '20000000-0000-4000-8000-000000000011',
+      ),
+      tenantId: yield* Schema.decodeEffect(EnrollmentTenantIdSchema)('10000000-0000-4000-8000-000000000011'),
     };
     const inspected = yield* Ref.make(0);
     // The parent proves the native received-receipt mapping separately. At the runtime boundary,
@@ -332,10 +334,7 @@ it.effect('entry interruption waits for recovery and outbox disposal', () =>
       ...emptyContinuation,
       openSweepPass: Deferred.succeed(recoveryStarted, null).pipe(Effect.andThen(emptyContinuation.openSweepPass)),
     };
-    const layer = Layer.effect(
-      CommerceEnrollmentContinuation,
-      Effect.acquireRelease(Effect.succeed(service), () => Ref.set(recoveryDisposed, true)),
-    );
+    const continuation = Effect.acquireRelease(Effect.succeed(service), () => Ref.set(recoveryDisposed, true));
     const entry = withCommerceEnrollmentRecovery(
       {
         claimOwnerPrefix: 'commerce-recovery-proof',
@@ -347,7 +346,12 @@ it.effect('entry interruption waits for recovery and outbox disposal', () =>
             () => Ref.set(outboxDisposed, true),
           ),
       },
-      (health) => runCommerceEnrollmentRecovery(health).pipe(Effect.provide(layer)),
+      (health) =>
+        Effect.scoped(
+          runCommerceEnrollmentRecovery(health).pipe(
+            Effect.provideServiceEffect(CommerceEnrollmentContinuation, continuation),
+          ),
+        ),
     );
     const fiber = yield* Effect.forkScoped(entry.runLoop({ config }));
     yield* Deferred.await(outboxStarted);
@@ -392,12 +396,15 @@ it.effect('a recovery layer configuration failure fails the owner entry', () =>
     const entry = withCommerceEnrollmentRecovery(
       { claimOwnerPrefix: 'commerce-recovery-proof', registrations: 1, runLoop: () => Effect.never },
       (health) =>
-        runCommerceEnrollmentRecovery(health).pipe(
-          Effect.provide(
-            Layer.effect(
-              CommerceEnrollmentContinuation,
-              Effect.fail(attemptUnavailable('Recovery configuration is missing')),
+        Effect.scoped(
+          Effect.flatMap(
+            Layer.build(
+              Layer.effect(
+                CommerceEnrollmentContinuation,
+                Effect.fail(attemptUnavailable('Recovery configuration is missing')),
+              ),
             ),
+            (context) => Effect.provideContext(runCommerceEnrollmentRecovery(health), context),
           ),
         ),
     );

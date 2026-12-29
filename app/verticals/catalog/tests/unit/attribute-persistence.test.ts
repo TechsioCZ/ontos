@@ -462,8 +462,8 @@ const revisionScenario = (options: RevisionScenarioOptions = {}) =>
     return { persistence, stores };
   });
 
-describe('Attribute rule revision value migration (#434)', () => {
-  it.effect('converts one recorded measured value exactly and appends a new accepted revision', () =>
+it.layer(UnrecordedStaffWritersLive)('Attribute rule revision value migration (#434)', (suite) => {
+  suite.effect('converts one recorded measured value exactly and appends a new accepted revision', () =>
     Effect.gen(function* exactConversion() {
       const { persistence, stores } = yield* revisionScenario();
       const result = yield* persistence.reviseDefinitionRules(revisionInput());
@@ -491,10 +491,10 @@ describe('Attribute rule revision value migration (#434)', () => {
       });
       expect(stores.definitionRevisions).toHaveLength(1);
       expect(stores.definitionRevisions[0]).toMatchObject({ canonicalUnit: 'mm', name: 'Width', revision: 2 });
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    }),
   );
 
-  it.effect('refuses to reinterpret an unproven unit change and returns typed remediation', () =>
+  suite.effect('refuses to reinterpret an unproven unit change and returns typed remediation', () =>
     Effect.gen(function* unprovenConversion() {
       const { persistence, stores } = yield* revisionScenario();
       const failure = yield* persistence
@@ -509,20 +509,20 @@ describe('Attribute rule revision value migration (#434)', () => {
       expect(stores.revisions).toHaveLength(1);
       expect(stores.definitionRevisions).toEqual([]);
       expect(stores.updates).toEqual([]);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    }),
   );
 
-  it.effect("converts cm to mm only by Catalog's recorded standard symbol fact", () =>
+  suite.effect("converts cm to mm only by Catalog's recorded standard symbol fact", () =>
     Effect.gen(function* unrecordedConversion() {
       const { persistence, stores } = yield* revisionScenario({ standard: [] });
       const failure = yield* persistence.reviseDefinitionRules(revisionInput()).pipe(Effect.flip);
       expect(failure).toMatchObject({ conflict: 'REMEDIATION_REQUIRED' });
       expect(stores.items).toEqual([]);
       expect(stores.updates).toEqual([]);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    }),
   );
 
-  it.effect('atomically converts every exactly convertible shared value and preserves prior snapshots', () =>
+  suite.effect('atomically converts every exactly convertible shared value and preserves prior snapshots', () =>
     Effect.gen(function* sharedConversion() {
       const { persistence, stores } = yield* revisionScenario({
         revisions: [measurementRevision(setId), measurementRevision(secondSetId, { amount: 90 })],
@@ -562,10 +562,10 @@ describe('Attribute rule revision value migration (#434)', () => {
       expect(new Set(stores.migratedInvocationIds).size).toBe(2);
       expect(stores.migratedInvocationIds).not.toContain(invocationId);
       expect(stores.definitionRevisions).toHaveLength(1);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    }),
   );
 
-  it.effect('writes nothing when any subject in a shared unit change needs remediation', () =>
+  suite.effect('writes nothing when any subject in a shared unit change needs remediation', () =>
     Effect.gen(function* sharedRemediation() {
       const { persistence, stores } = yield* revisionScenario({
         revisions: [measurementRevision(setId), measurementRevision(secondSetId, { amount: 90, evidenceRefs: [] })],
@@ -581,10 +581,10 @@ describe('Attribute rule revision value migration (#434)', () => {
       expect(stores.revisions).toHaveLength(2);
       expect(stores.definitionRevisions).toEqual([]);
       expect(stores.updates).toEqual([]);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    }),
   );
 
-  it.effect('keeps definition identity for a same-meaning TEXT rule revision without rewriting values', () =>
+  suite.effect('keeps definition identity for a same-meaning TEXT rule revision without rewriting values', () =>
     Effect.gen(function* nonMeasurementRevision() {
       const { persistence, stores } = yield* revisionScenario({
         definition: textDefinition(),
@@ -596,10 +596,10 @@ describe('Attribute rule revision value migration (#434)', () => {
       expect(stores.definitionRevisions[0]).toMatchObject({ applicableLevels: ['PRODUCT'], revision: 2 });
       expect(stores.revisions).toHaveLength(1);
       expect(stores.items).toEqual([]);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    }),
   );
 
-  it.effect('blocks the migration while the injected Cart population holds an impacted open selection', () =>
+  suite.effect('blocks the migration while the injected Cart population holds an impacted open selection', () =>
     Effect.gen(function* openSelectionImpact() {
       const { persistence, stores } = yield* revisionScenario({
         populationRead: Effect.succeed(populationWith(['cart-selection-1'])),
@@ -608,19 +608,19 @@ describe('Attribute rule revision value migration (#434)', () => {
       expect(Schema.is(AttributePersistenceConflict)(failure)).toBe(true);
       expect(failure).toMatchObject({ conflict: 'REMEDIATION_REQUIRED' });
       expect(stores.definitionRevisions).toEqual([]);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    }),
   );
 
-  it.effect('fails closed without the injected Cart open-selection owner contract', () =>
+  suite.effect('fails closed without the injected Cart open-selection owner contract', () =>
     Effect.gen(function* missingPort() {
       const { persistence } = yield* revisionScenario({ missingPort: true });
       const failure = yield* persistence.reviseDefinitionRules(revisionInput()).pipe(Effect.flip);
       expect(Schema.is(AttributePersistenceConflict)(failure)).toBe(true);
       expect(failure).toMatchObject({ conflict: 'OPEN_SELECTION_IMPACT_UNAVAILABLE' });
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    }),
   );
 
-  it.effect('fails closed when the injected Cart population read is unavailable', () =>
+  suite.effect('fails closed when the injected Cart population read is unavailable', () =>
     Effect.gen(function* unavailablePopulation() {
       const { persistence } = yield* revisionScenario({
         populationRead: Effect.fail(
@@ -633,6 +633,6 @@ describe('Attribute rule revision value migration (#434)', () => {
       const failure = yield* persistence.reviseDefinitionRules(revisionInput()).pipe(Effect.flip);
       expect(Schema.is(AttributePersistenceConflict)(failure)).toBe(true);
       expect(failure).toMatchObject({ conflict: 'OPEN_SELECTION_IMPACT_UNAVAILABLE' });
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    }),
   );
 });

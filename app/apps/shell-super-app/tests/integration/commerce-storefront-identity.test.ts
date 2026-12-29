@@ -50,7 +50,7 @@ const expectStatus = Effect.fn(function* expectStatus(world: World, answer: Answ
 
 const expectContext = Effect.fn(function* expectContext(world: World, answer: Answer) {
   yield* expectStatus(world, answer, 200);
-  return Schema.decodeUnknownSync(ContextSchema)(answer.text);
+  return yield* Schema.decodeUnknownEffect(ContextSchema)(answer.text);
 });
 
 const tokenRequest = (
@@ -579,44 +579,44 @@ const answersUnavailableWithoutTheShell = Effect.fn(function* answersUnavailable
   yield* refusesEveryRouteForm(world, unavailable);
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'identity on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'keeps applications apart and refuses expired, withdrawn, revoked and unverifiable identity without downgrade',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* storefrontIdentity() {
-              const [companyA = ''] = accessCase.companies;
-              const world = yield* makeWorld(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
-                },
-                {
-                  additionalStorefronts: [{ sellingLegalEntityIds: [companyA], storefrontAppId: SECOND_APP }],
-                  routeDeadlineMillis: 60_000,
-                },
-              );
-              const second = yield* seedSecondApplication(world);
-              yield* keepsApplicationsApart(world, second);
-              const { shared } = yield* answersEachApplicationItsOwnProducts(world, second);
-              yield* stopsOneApplicationAlone(world, second);
-              yield* refusesUnusableSessions(world);
-              const served = yield* refusesExpiredTokenAndWithdrawnChannel(world, shared);
-              // Last: the Shell stays down.
-              yield* answersUnavailableWithoutTheShell(world, served);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('identity on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'keeps applications apart and refuses expired, withdrawn, revoked and unverifiable identity without downgrade',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* storefrontIdentity() {
+            const [companyA = ''] = accessCase.companies;
+            const world = yield* makeWorld(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              {
+                additionalStorefronts: [{ sellingLegalEntityIds: [companyA], storefrontAppId: SECOND_APP }],
+                routeDeadlineMillis: 60_000,
+              },
+            );
+            const second = yield* seedSecondApplication(world);
+            yield* keepsApplicationsApart(world, second);
+            const { shared } = yield* answersEachApplicationItsOwnProducts(world, second);
+            yield* stopsOneApplicationAlone(world, second);
+            yield* refusesUnusableSessions(world);
+            const served = yield* refusesExpiredTokenAndWithdrawnChannel(world, shared);
+            // Last: the Shell stays down.
+            yield* answersUnavailableWithoutTheShell(world, served);
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});

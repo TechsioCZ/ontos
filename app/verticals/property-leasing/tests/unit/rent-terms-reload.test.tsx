@@ -208,6 +208,7 @@ describe('rent panel across a background reload', () => {
     'keeps typed input, its status and the leave question; Save sends it against the old revision',
     () =>
       Effect.gen(function* typedSurvives() {
+        yield* Layer.build(network);
         yield* openRent;
         yield* type(monthly, '20000');
         expect(panelButton(labels.save).disabled).toBe(false);
@@ -249,7 +250,7 @@ describe('rent panel across a background reload', () => {
           command: { _tag: 'SetRentTerms', rentTerms: { monthlyRentMinor: 2_000_000, paymentDay: 15 } },
           expectedRevision: 7,
         });
-      }).pipe(Effect.provide(network)),
+      }),
     // Mounts the real lease page, reloads its records and saves: 2.56 s on a loaded runner.
     { timeout: 20_000 },
   );
@@ -275,6 +276,7 @@ describe('an expired login on an edit-panel save', () => {
     'the rent save says to sign in again, not that saving failed',
     () =>
       Effect.gen(function* expiredRentSave() {
+        yield* Layer.build(network);
         commandAnswer = Effect.fail(signedOut);
         yield* openRent;
         yield* type(monthly, '20000');
@@ -286,7 +288,7 @@ describe('an expired login on an edit-panel save', () => {
         expect(bar).toContain(signedOutText);
         expect(bar).not.toContain(labels.failed);
         expect(commands).toMatchObject([{ command: { _tag: 'SetRentTerms' } }]);
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
 
@@ -294,6 +296,7 @@ describe('an expired login on an edit-panel save', () => {
     'a dossier save says to sign in again, not that saving failed',
     () =>
       Effect.gen(function* expiredDossierSave() {
+        yield* Layer.build(network);
         commandAnswer = Effect.fail(signedOut);
         yield* pinTestDocument;
         yield* mountInRoute(<RecordsPage context={context} />, {
@@ -317,7 +320,7 @@ describe('an expired login on an edit-panel save', () => {
         expect(bar).toContain(signedOutText);
         expect(bar).not.toContain(labels.failed);
         expect(commands).toMatchObject([{ command: { _tag: 'UpdateTenantDossier', caseState: 'IN_PROGRESS' } }]);
-      }).pipe(Effect.provide(network)),
+      }),
     { timeout: 20_000 },
   );
 });

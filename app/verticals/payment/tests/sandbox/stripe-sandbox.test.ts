@@ -186,7 +186,7 @@ const confirmedTestPaymentIntent = (
     expect(intent.status).toBe('succeeded');
     return {
       _tag: 'STRIPE_PAYMENT_INTENT',
-      id: Schema.decodeUnknownSync(ProviderObjectIdSchema)(intent.id),
+      id: yield* Schema.decodeUnknownEffect(ProviderObjectIdSchema)(intent.id),
     } satisfies ProviderObjectRef;
   });
 

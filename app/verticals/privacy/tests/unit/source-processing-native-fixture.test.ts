@@ -1,7 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { ConfigProvider, Effect, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import {
   SourceProcessingNativeFixtureError,
   seedCommittedProfileSourceProcessingNativeFixture,
@@ -56,8 +56,8 @@ const input = {
   tenantId: '10000000-0000-4000-8000-000000000001',
 };
 
-describe('native source fixture isolation boundary', () => {
-  it.effect('uses the live public receipt admission and rejects another target before database writes', () =>
+it.layer(NodeCrypto.layer)('native source fixture isolation boundary', (suite) => {
+  suite.effect('uses the live public receipt admission and rejects another target before database writes', () =>
     Effect.gen(function* committedTargetMismatch() {
       const source = {
         effectId: 'internal:profile-effect',
@@ -181,12 +181,9 @@ describe('native source fixture isolation boundary', () => {
         return yield* Effect.fail(error);
       }
       return yield* Effect.void;
-    }).pipe(
-      Effect.provide(NodeCrypto.layer),
-      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
-    ),
+    }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({}))),
   );
-  it.effect('refuses deployed execution before opening either database connection', () =>
+  suite.effect('refuses deployed execution before opening either database connection', () =>
     Effect.gen(function* deployedFixtureRefusal() {
       const error = yield* Effect.flip(
         seedSourceProcessingNativeFixture(input).pipe(
@@ -197,9 +194,9 @@ describe('native source fixture isolation boundary', () => {
         ),
       );
       expect(Schema.is(SourceProcessingNativeFixtureError)(error)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
-  it.effect(
+  suite.effect(
     'refuses unsafe database boundaries, conflicting classification, and native-target requests without I/O',
     () =>
       Effect.gen(function* foreignFixtureRefusal() {
@@ -216,9 +213,6 @@ describe('native source fixture isolation boundary', () => {
           const error = yield* Effect.flip(seedSourceProcessingNativeFixture(request));
           expect(Schema.is(SourceProcessingNativeFixtureError)(error)).toBe(true);
         }
-      }).pipe(
-        Effect.provide(NodeCrypto.layer),
-        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
-      ),
+      }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({}))),
   );
 });

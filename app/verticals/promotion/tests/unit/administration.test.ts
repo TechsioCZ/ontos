@@ -40,7 +40,7 @@ describe('Promotion management scope and audit', () => {
 
   it.effect('rejects cross-Tenant allowed methods and exact selection references', () =>
     Effect.gen(function* tenantReferenceGuard() {
-      const shipping = Schema.decodeUnknownSync(AutomaticFreeShippingMeaningSchema)({
+      const shipping = yield* Schema.decodeUnknownEffect(AutomaticFreeShippingMeaningSchema)({
         ...common,
         activation: 'AUTOMATIC',
         allowedMethodRefs: [
@@ -65,7 +65,7 @@ describe('Promotion management scope and audit', () => {
         resourceType: 'commerce.catalog.variant',
         tenantId,
       };
-      const selected = Schema.decodeUnknownSync(AutomaticCartMeaningSchema)({
+      const selected = yield* Schema.decodeUnknownEffect(AutomaticCartMeaningSchema)({
         ...common,
         activation: 'AUTOMATIC',
         benefit: { kind: 'PERCENTAGE', percentage: '10' },

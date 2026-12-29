@@ -555,7 +555,7 @@ describe('bounded category recovery', () => {
       expect(yield* budget.take).toBe(true);
       yield* TestClock.adjust('45 seconds');
       expect(yield* budget.take).toBe(false);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
   it.effect('rejects invalid record limits', () =>
     Effect.gen(function* invalidRecordBudget() {

@@ -14,7 +14,7 @@ import {
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { pageDataScopeKey } from '@app/shared-contracts/page-data';
 import type { ModulePageContext } from '@app/shared-contracts/page-data';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { act, createElement, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -226,6 +226,7 @@ afterEach(() => {
 
 it.live('the rows, the write capability and the header counts stay on screen while the same page reloads', () =>
   Effect.gen(function* held() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     serve({ counted: 3, pages: { 0: ['ORD-1', 'ORD-2'] }, revision: 7 });
     yield* mount(company, 0);
@@ -247,11 +248,12 @@ it.live('the rows, the write capability and the header counts stay on screen whi
     yield* networkIdle;
     expect(shown.filter((table) => !table.startsWith('rows:'))).toEqual([]);
     expect(mounts).toBe(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('another tenant never shows the rows of the tenant before it', () =>
   Effect.gen(function* otherTenantRows() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     serve({ counted: 3, pages: { 0: ['ORD-1', 'ORD-2'] }, revision: 7 });
     const view = yield* mount(company, 0);
@@ -271,11 +273,12 @@ it.live('another tenant never shows the rows of the tenant before it', () =>
     yield* waitUntil(() => shown.at(-1) === 'rows:ORD-9|write|shipped:1');
     yield* networkIdle;
     expect(shown.filter((table) => table.startsWith('rows:ORD-1'))).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a refused reload takes the held rows away at once', () =>
   Effect.gen(function* refused() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     serve({ counted: 3, pages: { 0: ['ORD-1', 'ORD-2'] }, revision: 7 });
     yield* mount(company, 0);
@@ -286,5 +289,5 @@ it.live('a refused reload takes the held rows away at once', () =>
     yield* waitUntil(() => shown.at(-1) === 'forbidden');
     yield* networkIdle;
     expect(mounts).toBe(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );

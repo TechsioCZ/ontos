@@ -1,3 +1,4 @@
+import { openNativeClient } from './persistence.fixture.ts';
 import {
   loadDatabaseConnectionPair,
   makeActiveApplicationCompositionService,
@@ -7,8 +8,8 @@ import {
 import type { ActiveApplicationCompositionSnapshotSchema } from '@app/core-runtime/modules/active-application-composition';
 import type { TestAccessOutcome } from '@app/core-runtime/testing/access-gate';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
-import { PgClient } from '@effect/sql-pg';
-import { DateTime, Effect, Layer, Redacted, Schema } from 'effect';
+
+import { Context, DateTime, Effect, Schema } from 'effect';
 
 import type { MessageHistoryDetailRequest } from '../../shared/apis/message-history-detail.ts';
 import type { MessageHistoryListRequestSchema } from '../../shared/apis/message-history-list.ts';
@@ -38,7 +39,7 @@ const READ_TIME = DateTime.toDateUtc(DateTime.makeUnsafe('2126-11-19T12:00:00Z')
 
 /** One runtime-role connection, as `ontos_runtime`: the Tenant of every statement is installed in its own transaction. */
 export const nativeRuntimeClient = loadDatabaseConnectionPair().pipe(
-  Effect.flatMap(({ runtime }) => PgClient.makeClient({ url: Redacted.make(runtime.connectionString) })),
+  Effect.flatMap(({ runtime }) => openNativeClient(runtime)),
   Effect.orDie,
 );
 
@@ -70,7 +71,7 @@ export const visibilityDouble = (
   answers: (query: SourceVisibilityQuery) => SourceVisibility | 'NOT_COMPOSED' | 'UNAVAILABLE',
 ) => {
   const asked: SourceVisibilityQuery[] = [];
-  const layer = Layer.succeed(SourceScopeVisibility, {
+  const context = Context.make(SourceScopeVisibility, {
     check: (query) =>
       Effect.suspend(() => {
         asked.push(query);
@@ -84,7 +85,7 @@ export const visibilityDouble = (
           : Effect.succeed(answer);
       }),
   });
-  return { asked, layer };
+  return { asked, context };
 };
 
 export interface AccessReadOptions {

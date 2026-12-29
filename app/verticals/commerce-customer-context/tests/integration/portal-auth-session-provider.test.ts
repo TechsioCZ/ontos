@@ -16,9 +16,8 @@ import {
   Schema,
 } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { TestClock } from 'effect/testing';
+
 import { randomUUID } from 'node:crypto';
 
 import { makeCommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database.ts';
@@ -74,7 +73,7 @@ interface ProviderFixture {
   readonly auth: ProviderAuth;
   readonly database: ProviderDatabase;
   readonly email: string;
-  readonly handler: (request: Request) => Effect.Effect<Response, unknown>;
+  readonly handler: (request: Request) => Effect.Effect<Response>;
   readonly ipPrefix: string;
   readonly password: string;
 }
@@ -132,10 +131,7 @@ const assertProviderCookieRenewal = (headers: Headers): void => {
 const readSafeResponseBody = (
   response: Response,
 ): Effect.Effect<Option.Option<typeof SafePublicResponseBodySchema.Type>> =>
-  Effect.tryPromise({
-    catch: (cause) => cause,
-    try: () => response.clone().json(),
-  }).pipe(
+  Effect.tryPromise(() => response.clone().json()).pipe(
     Effect.result,
     Effect.map((result) =>
       Result.match(result, {
@@ -191,25 +187,20 @@ const assertPublicStatus = (
     );
   });
 
-const readProviderSession = (
-  auth: ProviderAuth,
-  headers: Headers,
-): Effect.Effect<Option.Option<ProviderSession>, unknown> =>
+const readProviderSession = (auth: ProviderAuth, headers: Headers) =>
   Effect.gen(function* readProviderSessionEffect() {
-    const result = yield* Effect.tryPromise({
-      catch: (cause) => cause,
-      try: () =>
-        auth.api.getSession({
-          headers,
-          query: { disableCookieCache: true, disableRefresh: true },
-          returnHeaders: true,
-        }),
-    });
+    const result = yield* Effect.tryPromise(() =>
+      auth.api.getSession({
+        headers,
+        query: { disableCookieCache: true, disableRefresh: true },
+        returnHeaders: true,
+      }),
+    );
     // With returnHeaders, Better Auth keeps the envelope even when the cookie no longer has a session.
     if (result.response === null) {
       return Option.none<ProviderSession>();
     }
-    const response = Schema.decodeUnknownSync(ProviderSessionResponseSchema)(result.response);
+    const response = yield* Schema.decodeUnknownEffect(ProviderSessionResponseSchema)(result.response);
     return Option.some({
       createdAt: dateFromProvider(response.session.createdAt),
       expiresAt: dateFromProvider(response.session.expiresAt),
@@ -266,7 +257,7 @@ const setSessionTemporalState = (
   temporalState: { readonly createdAt: Date; readonly expiresAt: Date; readonly updatedAt: Date },
 ) => database.executor.update(session).set(temporalState).where(eq(session.id, sessionId));
 
-const readWaitingLockCount = (database: ProviderDatabase): Effect.Effect<number, unknown> =>
+const readWaitingLockCount = (database: ProviderDatabase) =>
   database.executor
     .execute(
       sql<{ readonly count: number }>`
@@ -284,22 +275,22 @@ const readWaitingLockCount = (database: ProviderDatabase): Effect.Effect<number,
       }),
     );
 
-const awaitWaitingLocks = (database: ProviderDatabase, expectedCount: number): Effect.Effect<void, unknown> =>
+const awaitWaitingLocks = (database: ProviderDatabase, expectedCount: number) =>
   Effect.gen(function* awaitWaitingLocksEffect() {
-    const deadline = (yield* TestClock.withLive(DateTime.nowAsDate)).getTime() + LOCK_WAIT_DEADLINE_MILLIS;
+    const deadline = (yield* DateTime.nowAsDate).getTime() + LOCK_WAIT_DEADLINE_MILLIS;
     let waitingCount = yield* readWaitingLockCount(database);
     while (waitingCount < expectedCount) {
-      const now = yield* TestClock.withLive(DateTime.nowAsDate);
+      const now = yield* DateTime.nowAsDate;
       if (now.getTime() >= deadline) {
         return yield* Effect.fail(
           new Error(`Expected ${expectedCount} PostgreSQL lock waiters, observed ${waitingCount} before deadline`),
         );
       }
-      yield* TestClock.withLive(Effect.sleep(Duration.millis(LOCK_WAIT_POLL_MILLIS)));
+      yield* Effect.sleep(Duration.millis(LOCK_WAIT_POLL_MILLIS));
       waitingCount = yield* readWaitingLockCount(database);
     }
     return yield* Effect.void;
-  }).pipe(Effect.provide(TestClock.layer()));
+  });
 
 const cleanupFixture = (fixture: ProviderFixture) =>
   fixture.database.executor.transaction((transaction) =>
@@ -316,7 +307,7 @@ const cleanupFixture = (fixture: ProviderFixture) =>
     }),
   );
 
-const publicSignIn = (fixture: ProviderFixture, ip: string): Effect.Effect<Response, unknown> => {
+const publicSignIn = (fixture: ProviderFixture, ip: string): Effect.Effect<Response> => {
   const headers = requestHeaders(ip);
   headers.set('content-type', 'application/json');
   return fixture.handler(
@@ -328,7 +319,7 @@ const publicSignIn = (fixture: ProviderFixture, ip: string): Effect.Effect<Respo
   );
 };
 
-const publicRefresh = (fixture: ProviderFixture, headers: Headers): Effect.Effect<Response, unknown> => {
+const publicRefresh = (fixture: ProviderFixture, headers: Headers): Effect.Effect<Response> => {
   const requestHeadersForRefresh = new Headers(headers);
   requestHeadersForRefresh.set('content-type', 'application/json');
   return fixture.handler(
@@ -343,7 +334,7 @@ const publicRefresh = (fixture: ProviderFixture, headers: Headers): Effect.Effec
 const makeProviderFixture = Effect.fn('CommercePortalAuthProviderIntegration.makeFixture')(function* makeFixture(
   caseName: string,
   ipPrefix: string,
-): Effect.fn.Return<ProviderFixture, unknown, Scope.Scope | SecureRandom.SecureRandom> {
+) {
   const connectionString = yield* DATABASE_URL;
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(connectionString),
@@ -366,15 +357,13 @@ const makeProviderFixture = Effect.fn('CommercePortalAuthProviderIntegration.mak
   });
   const email = `session-provider-${caseName}-${randomUUID()}@example.test`;
   const signUpHeaders = requestHeaders(`${ipPrefix}1`);
-  yield* Effect.tryPromise({
-    catch: (cause) => cause,
-    try: () =>
-      auth.api.signUpEmail({
-        body: { email, name: 'Provider integration fixture', password: PASSWORD },
-        headers: signUpHeaders,
-        returnHeaders: true,
-      }),
-  });
+  yield* Effect.tryPromise(() =>
+    auth.api.signUpEmail({
+      body: { email, name: 'Provider integration fixture', password: PASSWORD },
+      headers: signUpHeaders,
+      returnHeaders: true,
+    }),
+  );
   yield* Effect.promise(
     async () => await auth.api.sendVerificationEmail({ body: { email }, headers: signUpHeaders, returnHeaders: true }),
   );
@@ -382,15 +371,13 @@ const makeProviderFixture = Effect.fn('CommercePortalAuthProviderIntegration.mak
   if (verificationToken === undefined) {
     return yield* Effect.fail(new Error('Provider fixture did not receive an email verification token'));
   }
-  yield* Effect.tryPromise({
-    catch: (cause) => cause,
-    try: () =>
-      auth.api.verifyEmail({
-        headers: signUpHeaders,
-        query: { token: verificationToken },
-        returnHeaders: true,
-      }),
-  });
+  yield* Effect.tryPromise(() =>
+    auth.api.verifyEmail({
+      headers: signUpHeaders,
+      query: { token: verificationToken },
+      returnHeaders: true,
+    }),
+  );
   const store = makeCommercePortalAuthSessionStore(database.executor, yield* SecureRandom.SecureRandom);
   const lifecycle = makeCommercePortalAuthSessionLifecycle(
     store,
@@ -418,16 +405,16 @@ const makeProviderFixture = Effect.fn('CommercePortalAuthProviderIntegration.mak
     ),
     (webHandler) => Effect.promise(webHandler.dispose.bind(webHandler)).pipe(Effect.orDie),
   );
-  const handler = (request: Request): Effect.Effect<Response, unknown> =>
+  const handler = (request: Request): Effect.Effect<Response> =>
     Effect.promise(() => app.handler(request, requestContext));
-  return { auth, database, email, handler, ipPrefix, password: PASSWORD };
+  return { auth, database, email, handler, ipPrefix, password: PASSWORD } satisfies ProviderFixture;
 });
 
 const withFixtureCleanup = (fixture: ProviderFixture) =>
   Effect.addFinalizer(() => cleanupFixture(fixture).pipe(Effect.orDie));
 
-it.live('proves the production Better Auth adapter factory initializes and public sign-in works', () =>
-  Effect.scoped(
+it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
+  suite.effect('proves the production Better Auth adapter factory initializes and public sign-in works', () =>
     Effect.gen(function* providerFactoryAndPublicSignIn() {
       const fixture = yield* makeProviderFixture('signin', '198.51.110.');
       yield* withFixtureCleanup(fixture);
@@ -436,10 +423,7 @@ it.live('proves the production Better Auth adapter factory initializes and publi
       const response = yield* publicSignIn(fixture, `${fixture.ipPrefix}2`);
       yield* assertPublicStatus(fixture, response, 200, 'Public sign-in');
       assertProviderCookieRenewal(response.headers);
-      const body = yield* Effect.tryPromise({
-        catch: (cause) => cause,
-        try: () => response.json(),
-      });
+      const body = yield* Effect.tryPromise(() => response.json());
       const serializedBody = JSON.stringify(body);
       expect(/token|password/iu.test(serializedBody)).toBe(false);
 
@@ -453,11 +437,9 @@ it.live('proves the production Better Auth adapter factory initializes and publi
       const row = yield* readSessionRow(fixture.database, providerSession.value.sessionId);
       expect(row).not.toBeNull();
     }),
-  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+  );
 
-it.live('renews cookies on repeated explicit refreshes while keeping DB inactivity and absolute bounds', () =>
-  Effect.scoped(
+  suite.effect('renews cookies on repeated explicit refreshes while keeping DB inactivity and absolute bounds', () =>
     Effect.gen(function* providerRefreshProof() {
       const fixture = yield* makeProviderFixture('refresh', '198.51.120.');
       yield* withFixtureCleanup(fixture);
@@ -552,10 +534,7 @@ it.live('renews cookies on repeated explicit refreshes while keeping DB inactivi
       // `refresh` publishes expiry as a declared 200 success variant, not a problem: the caller
       // learns when the session died and can start a fresh sign-in without parsing an error body.
       expect(pastDeadlineResponse.status).toBe(200);
-      const pastDeadlineBody = yield* Effect.tryPromise({
-        catch: (cause) => cause,
-        try: () => pastDeadlineResponse.json(),
-      });
+      const pastDeadlineBody = yield* Effect.tryPromise(() => pastDeadlineResponse.json());
       // Decoding proves the wire shape: `expiredAt` is a real UTC instant, not any string.
       const pastDeadlineExpiry = yield* Schema.decodeUnknownEffect(
         Schema.Struct({ expiredAt: Schema.DateTimeUtcFromString, outcome: Schema.Literal('SESSION_EXPIRED') }),
@@ -568,11 +547,9 @@ it.live('renews cookies on repeated explicit refreshes while keeping DB inactivi
       expect(pastDeadlineRow.createdAt.getTime()).toBe(pastDeadlineCreatedAt.getTime());
       expect(pastDeadlineRow.expiresAt.getTime() <= pastDeadlineNow.getTime()).toBe(true);
     }),
-  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+  );
 
-it.live('admits every concurrent public sign-in at the five-session cap by ending the oldest sessions', () =>
-  Effect.scoped(
+  suite.effect('admits every concurrent public sign-in at the five-session cap by ending the oldest sessions', () =>
     Effect.gen(function* providerConcurrentSignInProof() {
       const fixture = yield* makeProviderFixture('cap', '198.51.130.');
       yield* withFixtureCleanup(fixture);
@@ -646,5 +623,5 @@ it.live('admits every concurrent public sign-in at the five-session cap by endin
       expect(after.length).toBe(5);
       expect(Option.isNone(yield* readProviderSession(fixture.auth, firstBrowserHeaders))).toBe(true);
     }),
-  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+  );
+});

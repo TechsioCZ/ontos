@@ -133,178 +133,182 @@ const rejectedNoticeAuthority: NoticeChannelDeliveryAuthorityService = {
 };
 
 describe('Privacy Actions', () => {
-  it.effect('allows ended V1 withdrawal to reach retained-basis persistence without allowing a new grant', () =>
-    Effect.gen(function* endedPurposeActionAdmission() {
-      yield* TestClock.setTime(Date.parse('2026-03-01T00:00:00.000Z'));
-      const purposes = yield* makeInMemoryProcessingPurposeRepository();
-      const original = yield* purposes.create(tenantId, legalEntityId, actionInvocationId, {
-        businessCode: 'RETAINED_WITHDRAWAL',
-        effectiveFrom: '2026-01-01T00:00:00Z',
-        governanceOwnerId: scope.principalId,
-        meaning: 'Original retained Consent meaning',
-      });
-      const version = Option.getOrThrow(Option.fromUndefinedOr(original.versions[0]));
-      const retained = { ...original, versions: [{ ...version, effectiveTo: '2026-02-01T00:00:00Z' }] };
-      for (const kind of ['WITHDRAWN', 'GRANTED', 'REFUSED'] as const) {
-        const collector = createActionCollector(
-          recordConsentDecisionAction.descriptor.domainEvents,
-          'privacy.core',
-          recordConsentDecisionAction.descriptor.accessEvidencePolicy,
-          recordConsentDecisionAction.descriptor.auditEvidenceSchema,
-        );
-        const result = yield* Effect.exit(
-          handleRecordConsentDecision(
-            {
-              decision: {
-                actorEvidence: null,
-                decision: kind,
-                decisionId: `ended:${kind}`,
-                effectiveAt: '2026-03-01T00:00:00.000Z',
-                flowEvidenceRefs: [],
-                noticeEvidenceRefs: ['notice:retained'],
-                provenanceRefs: ['choice:retained'],
-                recordedAt: '2026-03-01T00:00:00.000Z',
-                scope: {
-                  controllerRef: 'controller:retained',
-                  materialDimensions: [],
-                  privacySubjectRef: {
-                    moduleId: 'privacy.core',
-                    resourceId: 'subject:retained',
-                    resourceType: 'privacy.core.privacy-subject',
-                    tenantId,
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('allows ended V1 withdrawal to reach retained-basis persistence without allowing a new grant', () =>
+      Effect.gen(function* endedPurposeActionAdmission() {
+        yield* TestClock.setTime(Date.parse('2026-03-01T00:00:00.000Z'));
+        const purposes = yield* makeInMemoryProcessingPurposeRepository();
+        const original = yield* purposes.create(tenantId, legalEntityId, actionInvocationId, {
+          businessCode: 'RETAINED_WITHDRAWAL',
+          effectiveFrom: '2026-01-01T00:00:00Z',
+          governanceOwnerId: scope.principalId,
+          meaning: 'Original retained Consent meaning',
+        });
+        const version = Option.getOrThrow(Option.fromUndefinedOr(original.versions[0]));
+        const retained = { ...original, versions: [{ ...version, effectiveTo: '2026-02-01T00:00:00Z' }] };
+        for (const kind of ['WITHDRAWN', 'GRANTED', 'REFUSED'] as const) {
+          const collector = createActionCollector(
+            recordConsentDecisionAction.descriptor.domainEvents,
+            'privacy.core',
+            recordConsentDecisionAction.descriptor.accessEvidencePolicy,
+            recordConsentDecisionAction.descriptor.auditEvidenceSchema,
+          );
+          const result = yield* Effect.exit(
+            handleRecordConsentDecision(
+              {
+                decision: {
+                  actorEvidence: null,
+                  decision: kind,
+                  decisionId: `ended:${kind}`,
+                  effectiveAt: '2026-03-01T00:00:00.000Z',
+                  flowEvidenceRefs: [],
+                  noticeEvidenceRefs: ['notice:retained'],
+                  provenanceRefs: ['choice:retained'],
+                  recordedAt: '2026-03-01T00:00:00.000Z',
+                  scope: {
+                    controllerRef: 'controller:retained',
+                    materialDimensions: [],
+                    privacySubjectRef: {
+                      moduleId: 'privacy.core',
+                      resourceId: 'subject:retained',
+                      resourceType: 'privacy.core.privacy-subject',
+                      tenantId,
+                    },
+                    processingPurposeRef: original.purposeRef,
+                    purposeMeaning: version.meaning,
+                    purposeVersionRef: version.versionId,
+                    scopeRef: 'scope:retained',
                   },
-                  processingPurposeRef: original.purposeRef,
-                  purposeMeaning: version.meaning,
-                  purposeVersionRef: version.versionId,
-                  scopeRef: 'scope:retained',
                 },
               },
-            },
-            {
-              actionInvocationId,
-              addDomainEvent: collector.addDomainEvent,
-              addOutboxMessage: collector.addOutboxMessage,
-              compositionRevision: 'test-composition',
-              recordAuditEvidence: collector.recordAuditEvidence,
-              recordDataAccess: collector.recordDataAccess,
-              scope,
-              services: {
-                get: () => Effect.succeed(Option.some(retained)),
-                recordConsentDecision: (_tenant, _legal, _invocation, value) => Effect.succeed(value),
+              {
+                actionInvocationId,
+                addDomainEvent: collector.addDomainEvent,
+                addOutboxMessage: collector.addOutboxMessage,
+                compositionRevision: 'test-composition',
+                recordAuditEvidence: collector.recordAuditEvidence,
+                recordDataAccess: collector.recordDataAccess,
+                scope,
+                services: {
+                  get: () => Effect.succeed(Option.some(retained)),
+                  recordConsentDecision: (_tenant, _legal, _invocation, value) => Effect.succeed(value),
+                },
               },
+            ),
+          );
+          expect(Exit.isSuccess(result)).toBe(kind === 'WITHDRAWN');
+        }
+      }),
+    );
+  });
+
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('rejects applicability authority from another tenant before resolving caller references', () =>
+      Effect.gen(function* rejectsForeignApplicabilityAuthority() {
+        const foreignTenantId = '00000000-0000-4000-8000-000000000099';
+        const payload = yield* Schema.decodeUnknownEffect(RecordPrivacyApplicabilityPayloadSchema)({
+          authority: {
+            controllerRef: {
+              moduleId: 'privacy.core',
+              resourceId: 'controller:foreign',
+              resourceType: 'privacy.core.controller',
+              tenantId: foreignTenantId,
             },
-          ),
+            legalEntityId,
+            purposeRef: {
+              moduleId: 'privacy.core',
+              resourceId: 'purpose:foreign',
+              resourceType: 'privacy.core.processing-purpose',
+              tenantId: foreignTenantId,
+            },
+            purposeVersionRef: {
+              moduleId: 'privacy.core',
+              resourceId: '00000000-0000-4000-8000-000000000098',
+              resourceType: 'privacy.core.processing-purpose-version',
+              tenantId: foreignTenantId,
+            },
+            tenantId: foreignTenantId,
+          },
+          decisionId: 'applicability:foreign',
+          proposedActivity: true,
+          responsibilityAssignmentRefs: [],
+          scope: {
+            facts: [],
+            operation: 'ACCOUNT_CREATE',
+            processingScopeRef: { scopeId: 'scope:account', scopeType: 'privacy.processing-scope' },
+          },
+        });
+        const collector = createActionCollector(
+          recordPrivacyApplicabilityAction.descriptor.domainEvents,
+          'privacy.core',
+          recordPrivacyApplicabilityAction.descriptor.accessEvidencePolicy,
+          recordPrivacyApplicabilityAction.descriptor.auditEvidenceSchema,
         );
-        expect(Exit.isSuccess(result)).toBe(kind === 'WITHDRAWN');
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('rejects applicability authority from another tenant before resolving caller references', () =>
-    Effect.gen(function* rejectsForeignApplicabilityAuthority() {
-      const foreignTenantId = '00000000-0000-4000-8000-000000000099';
-      const payload = Schema.decodeUnknownSync(RecordPrivacyApplicabilityPayloadSchema)({
-        authority: {
-          controllerRef: {
-            moduleId: 'privacy.core',
-            resourceId: 'controller:foreign',
-            resourceType: 'privacy.core.controller',
-            tenantId: foreignTenantId,
-          },
-          legalEntityId,
-          purposeRef: {
-            moduleId: 'privacy.core',
-            resourceId: 'purpose:foreign',
-            resourceType: 'privacy.core.processing-purpose',
-            tenantId: foreignTenantId,
-          },
-          purposeVersionRef: {
-            moduleId: 'privacy.core',
-            resourceId: '00000000-0000-4000-8000-000000000098',
-            resourceType: 'privacy.core.processing-purpose-version',
-            tenantId: foreignTenantId,
-          },
-          tenantId: foreignTenantId,
-        },
-        decisionId: 'applicability:foreign',
-        proposedActivity: true,
-        responsibilityAssignmentRefs: [],
-        scope: {
-          facts: [],
-          operation: 'ACCOUNT_CREATE',
-          processingScopeRef: { scopeId: 'scope:account', scopeType: 'privacy.processing-scope' },
-        },
-      });
-      const collector = createActionCollector(
-        recordPrivacyApplicabilityAction.descriptor.domainEvents,
-        'privacy.core',
-        recordPrivacyApplicabilityAction.descriptor.accessEvidencePolicy,
-        recordPrivacyApplicabilityAction.descriptor.auditEvidenceSchema,
-      );
-      const error = yield* Effect.flip(
-        handleRecordPrivacyApplicability(payload, {
-          actionInvocationId,
-          addDomainEvent: collector.addDomainEvent,
-          addOutboxMessage: collector.addOutboxMessage,
-          compositionRevision: 'test-composition',
-          recordAuditEvidence: collector.recordAuditEvidence,
-          recordDataAccess: collector.recordDataAccess,
-          scope,
-          services: {
-            authority: {
-              resolve: () =>
-                Effect.fail(
-                  new PrivacyApplicabilityBusinessFactAuthorityError({
-                    code: 'AUTHORITY_CONFLICT',
-                    reason: 'Applicability authority must belong to the trusted Tenant',
-                  }),
-                ),
-              resolveEligibility: () => Effect.die('eligibility authority must not be called by this Action'),
+        const error = yield* Effect.flip(
+          handleRecordPrivacyApplicability(payload, {
+            actionInvocationId,
+            addDomainEvent: collector.addDomainEvent,
+            addOutboxMessage: collector.addOutboxMessage,
+            compositionRevision: 'test-composition',
+            recordAuditEvidence: collector.recordAuditEvidence,
+            recordDataAccess: collector.recordDataAccess,
+            scope,
+            services: {
+              authority: {
+                resolve: () =>
+                  Effect.fail(
+                    new PrivacyApplicabilityBusinessFactAuthorityError({
+                      code: 'AUTHORITY_CONFLICT',
+                      reason: 'Applicability authority must belong to the trusted Tenant',
+                    }),
+                  ),
+                resolveEligibility: () => Effect.die('eligibility authority must not be called by this Action'),
+              },
+              getPurpose: () => Effect.die('foreign authority must fail before Purpose lookup'),
+              listApplicabilityPolicies: () => Effect.die('foreign authority must fail before policy lookup'),
+              listResponsibilities: () => Effect.die('foreign authority must fail before responsibility lookup'),
+              recordApplicability: () => Effect.die('foreign authority must never be persisted'),
             },
-            getPurpose: () => Effect.die('foreign authority must fail before Purpose lookup'),
-            listApplicabilityPolicies: () => Effect.die('foreign authority must fail before policy lookup'),
-            listResponsibilities: () => Effect.die('foreign authority must fail before responsibility lookup'),
-            recordApplicability: () => Effect.die('foreign authority must never be persisted'),
+          }),
+        );
+        expect(error.code).toBe('privacy_action_rejected');
+      }),
+    );
+
+    suite.effect('creates and retains a Processing Purpose through the Action service seam', () =>
+      Effect.gen(function* createPurpose() {
+        const repository = yield* makeInMemoryProcessingPurposeRepository();
+        const collector = createActionCollector(
+          createProcessingPurposeAction.descriptor.domainEvents,
+          'privacy.core',
+          createProcessingPurposeAction.descriptor.accessEvidencePolicy,
+          createProcessingPurposeAction.descriptor.auditEvidenceSchema,
+        );
+        const result = yield* handleCreateProcessingPurpose(
+          {
+            businessCode: 'ACCOUNT_SECURITY',
+            effectiveFrom: '2026-01-01T00:00:00Z',
+            governanceOwnerId: '00000000-0000-4000-8000-000000000005',
+            meaning: 'Protect accounts from unauthorized access',
           },
-        }),
-      );
-      expect(error.code).toBe('privacy_action_rejected');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+          {
+            actionInvocationId,
+            addDomainEvent: collector.addDomainEvent,
+            addOutboxMessage: collector.addOutboxMessage,
+            compositionRevision: 'test-composition',
+            recordAuditEvidence: collector.recordAuditEvidence,
+            recordDataAccess: collector.recordDataAccess,
+            scope,
+            services: { create: repository.create, staff: unrecordedPrivacyStaffEntries },
+          },
+        );
 
-  it.effect('creates and retains a Processing Purpose through the Action service seam', () =>
-    Effect.gen(function* createPurpose() {
-      const repository = yield* makeInMemoryProcessingPurposeRepository();
-      const collector = createActionCollector(
-        createProcessingPurposeAction.descriptor.domainEvents,
-        'privacy.core',
-        createProcessingPurposeAction.descriptor.accessEvidencePolicy,
-        createProcessingPurposeAction.descriptor.auditEvidenceSchema,
-      );
-      const result = yield* handleCreateProcessingPurpose(
-        {
-          businessCode: 'ACCOUNT_SECURITY',
-          effectiveFrom: '2026-01-01T00:00:00Z',
-          governanceOwnerId: '00000000-0000-4000-8000-000000000005',
-          meaning: 'Protect accounts from unauthorized access',
-        },
-        {
-          actionInvocationId,
-          addDomainEvent: collector.addDomainEvent,
-          addOutboxMessage: collector.addOutboxMessage,
-          compositionRevision: 'test-composition',
-          recordAuditEvidence: collector.recordAuditEvidence,
-          recordDataAccess: collector.recordDataAccess,
-          scope,
-          services: { create: repository.create, staff: unrecordedPrivacyStaffEntries },
-        },
-      );
-
-      expect(result.businessCode).toBe('ACCOUNT_SECURITY');
-      expect(result.legalEntityId).toBe(legalEntityId);
-      expect(collector.snapshot().auditEvidence['purposeId']).toBe(result.purposeRef.resourceId);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        expect(result.businessCode).toBe('ACCOUNT_SECURITY');
+        expect(result.legalEntityId).toBe(legalEntityId);
+        expect(collector.snapshot().auditEvidence['purposeId']).toBe(result.purposeRef.resourceId);
+      }),
+    );
+  });
 
   it('rejects a legacy caller-supplied Notice Provision proof at the public schema', () => {
     expect(() =>
@@ -427,133 +431,135 @@ describe('Privacy Actions', () => {
       expect(Schema.is(RecordNoticeProvisionError)(error)).toBe(true);
     }),
   );
-  it.effect('rejects consent that does not resolve to the authoritative Purpose Version', () =>
-    Effect.gen(function* rejectUnresolvedPurposeVersion() {
-      const purposeRepository = yield* makeInMemoryProcessingPurposeRepository();
-      const purpose = yield* purposeRepository.create(tenantId, legalEntityId, actionInvocationId, {
-        businessCode: 'ACCOUNT_SECURITY',
-        effectiveFrom: '2026-01-01T00:00:00Z',
-        governanceOwnerId: '00000000-0000-4000-8000-000000000005',
-        meaning: 'Protect accounts from unauthorized access',
-      });
-      const collector = createActionCollector(
-        recordConsentDecisionAction.descriptor.domainEvents,
-        'privacy.core',
-        recordConsentDecisionAction.descriptor.accessEvidencePolicy,
-        recordConsentDecisionAction.descriptor.auditEvidenceSchema,
-      );
-      const result = yield* Effect.exit(
-        handleRecordConsentDecision(
-          {
-            decision: {
-              actorEvidence: null,
-              decision: 'GRANTED',
-              decisionId: 'consent:unresolved-version',
-              effectiveAt: '2026-02-01T00:00:00Z',
-              flowEvidenceRefs: [],
-              noticeEvidenceRefs: ['notice-proof:1'],
-              provenanceRefs: ['consent-provenance:1'],
-              recordedAt: '2026-02-01T00:00:00Z',
-              scope: {
-                controllerRef: 'controller:1',
-                materialDimensions: [],
-                privacySubjectRef: {
-                  moduleId: 'privacy.core',
-                  resourceId: 'subject:1',
-                  resourceType: 'privacy.core.privacy-subject',
-                  tenantId,
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('rejects consent that does not resolve to the authoritative Purpose Version', () =>
+      Effect.gen(function* rejectUnresolvedPurposeVersion() {
+        const purposeRepository = yield* makeInMemoryProcessingPurposeRepository();
+        const purpose = yield* purposeRepository.create(tenantId, legalEntityId, actionInvocationId, {
+          businessCode: 'ACCOUNT_SECURITY',
+          effectiveFrom: '2026-01-01T00:00:00Z',
+          governanceOwnerId: '00000000-0000-4000-8000-000000000005',
+          meaning: 'Protect accounts from unauthorized access',
+        });
+        const collector = createActionCollector(
+          recordConsentDecisionAction.descriptor.domainEvents,
+          'privacy.core',
+          recordConsentDecisionAction.descriptor.accessEvidencePolicy,
+          recordConsentDecisionAction.descriptor.auditEvidenceSchema,
+        );
+        const result = yield* Effect.exit(
+          handleRecordConsentDecision(
+            {
+              decision: {
+                actorEvidence: null,
+                decision: 'GRANTED',
+                decisionId: 'consent:unresolved-version',
+                effectiveAt: '2026-02-01T00:00:00Z',
+                flowEvidenceRefs: [],
+                noticeEvidenceRefs: ['notice-proof:1'],
+                provenanceRefs: ['consent-provenance:1'],
+                recordedAt: '2026-02-01T00:00:00Z',
+                scope: {
+                  controllerRef: 'controller:1',
+                  materialDimensions: [],
+                  privacySubjectRef: {
+                    moduleId: 'privacy.core',
+                    resourceId: 'subject:1',
+                    resourceType: 'privacy.core.privacy-subject',
+                    tenantId,
+                  },
+                  processingPurposeRef: purpose.purposeRef,
+                  purposeMeaning: 'Protect accounts from unauthorized access',
+                  purposeVersionRef: '00000000-0000-4000-8000-000000000099',
+                  scopeRef: 'scope:account-security',
                 },
-                processingPurposeRef: purpose.purposeRef,
-                purposeMeaning: 'Protect accounts from unauthorized access',
-                purposeVersionRef: '00000000-0000-4000-8000-000000000099',
-                scopeRef: 'scope:account-security',
               },
             },
-          },
-          {
-            actionInvocationId,
-            addDomainEvent: collector.addDomainEvent,
-            addOutboxMessage: collector.addOutboxMessage,
-            compositionRevision: 'test-composition',
-            recordAuditEvidence: collector.recordAuditEvidence,
-            recordDataAccess: collector.recordDataAccess,
-            scope,
-            services: {
-              get: purposeRepository.get,
-              recordConsentDecision: (_tenant, _legalEntity, _invocation, decision) => Effect.succeed(decision),
-            },
-          },
-        ),
-      );
-
-      expect(Exit.isFailure(result)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('rejects consent missing a material dimension required by the authoritative Purpose Version', () =>
-    Effect.gen(function* rejectMissingPurposeDimension() {
-      const purposeRepository = yield* makeInMemoryProcessingPurposeRepository();
-      const purpose = yield* purposeRepository.create(tenantId, legalEntityId, actionInvocationId, {
-        businessCode: 'CONSENT_CHANNEL',
-        effectiveFrom: '2026-01-01T00:00:00Z',
-        governanceOwnerId: '00000000-0000-4000-8000-000000000005',
-        meaning: 'Send consented channel communications',
-        requiredConsentDimensions: ['COMMUNICATION_CHANNEL'],
-      });
-      const purposeVersion = Option.getOrThrow(Option.fromUndefinedOr(purpose.versions.at(0)));
-      const collector = createActionCollector(
-        recordConsentDecisionAction.descriptor.domainEvents,
-        'privacy.core',
-        recordConsentDecisionAction.descriptor.accessEvidencePolicy,
-        recordConsentDecisionAction.descriptor.auditEvidenceSchema,
-      );
-      const result = yield* Effect.exit(
-        handleRecordConsentDecision(
-          {
-            decision: {
-              actorEvidence: null,
-              decision: 'GRANTED',
-              decisionId: 'consent:missing-channel',
-              effectiveAt: '2026-02-01T00:00:00Z',
-              flowEvidenceRefs: [],
-              noticeEvidenceRefs: ['notice-proof:1'],
-              provenanceRefs: ['consent-provenance:1'],
-              recordedAt: '2026-02-01T00:00:00Z',
-              scope: {
-                controllerRef: 'controller:1',
-                materialDimensions: [],
-                privacySubjectRef: {
-                  moduleId: 'privacy.core',
-                  resourceId: 'subject:1',
-                  resourceType: 'privacy.core.privacy-subject',
-                  tenantId,
-                },
-                processingPurposeRef: purpose.purposeRef,
-                purposeMeaning: purposeVersion.meaning,
-                purposeVersionRef: purposeVersion.versionId,
-                scopeRef: 'scope:account-security',
+            {
+              actionInvocationId,
+              addDomainEvent: collector.addDomainEvent,
+              addOutboxMessage: collector.addOutboxMessage,
+              compositionRevision: 'test-composition',
+              recordAuditEvidence: collector.recordAuditEvidence,
+              recordDataAccess: collector.recordDataAccess,
+              scope,
+              services: {
+                get: purposeRepository.get,
+                recordConsentDecision: (_tenant, _legalEntity, _invocation, decision) => Effect.succeed(decision),
               },
             },
-          },
-          {
-            actionInvocationId,
-            addDomainEvent: collector.addDomainEvent,
-            addOutboxMessage: collector.addOutboxMessage,
-            compositionRevision: 'test-composition',
-            recordAuditEvidence: collector.recordAuditEvidence,
-            recordDataAccess: collector.recordDataAccess,
-            scope,
-            services: {
-              get: purposeRepository.get,
-              recordConsentDecision: (_tenant, _legalEntity, _invocation, decision) => Effect.succeed(decision),
-            },
-          },
-        ),
-      );
+          ),
+        );
 
-      expect(Exit.isFailure(result)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        expect(Exit.isFailure(result)).toBe(true);
+      }),
+    );
+
+    suite.effect('rejects consent missing a material dimension required by the authoritative Purpose Version', () =>
+      Effect.gen(function* rejectMissingPurposeDimension() {
+        const purposeRepository = yield* makeInMemoryProcessingPurposeRepository();
+        const purpose = yield* purposeRepository.create(tenantId, legalEntityId, actionInvocationId, {
+          businessCode: 'CONSENT_CHANNEL',
+          effectiveFrom: '2026-01-01T00:00:00Z',
+          governanceOwnerId: '00000000-0000-4000-8000-000000000005',
+          meaning: 'Send consented channel communications',
+          requiredConsentDimensions: ['COMMUNICATION_CHANNEL'],
+        });
+        const purposeVersion = Option.getOrThrow(Option.fromUndefinedOr(purpose.versions.at(0)));
+        const collector = createActionCollector(
+          recordConsentDecisionAction.descriptor.domainEvents,
+          'privacy.core',
+          recordConsentDecisionAction.descriptor.accessEvidencePolicy,
+          recordConsentDecisionAction.descriptor.auditEvidenceSchema,
+        );
+        const result = yield* Effect.exit(
+          handleRecordConsentDecision(
+            {
+              decision: {
+                actorEvidence: null,
+                decision: 'GRANTED',
+                decisionId: 'consent:missing-channel',
+                effectiveAt: '2026-02-01T00:00:00Z',
+                flowEvidenceRefs: [],
+                noticeEvidenceRefs: ['notice-proof:1'],
+                provenanceRefs: ['consent-provenance:1'],
+                recordedAt: '2026-02-01T00:00:00Z',
+                scope: {
+                  controllerRef: 'controller:1',
+                  materialDimensions: [],
+                  privacySubjectRef: {
+                    moduleId: 'privacy.core',
+                    resourceId: 'subject:1',
+                    resourceType: 'privacy.core.privacy-subject',
+                    tenantId,
+                  },
+                  processingPurposeRef: purpose.purposeRef,
+                  purposeMeaning: purposeVersion.meaning,
+                  purposeVersionRef: purposeVersion.versionId,
+                  scopeRef: 'scope:account-security',
+                },
+              },
+            },
+            {
+              actionInvocationId,
+              addDomainEvent: collector.addDomainEvent,
+              addOutboxMessage: collector.addOutboxMessage,
+              compositionRevision: 'test-composition',
+              recordAuditEvidence: collector.recordAuditEvidence,
+              recordDataAccess: collector.recordDataAccess,
+              scope,
+              services: {
+                get: purposeRepository.get,
+                recordConsentDecision: (_tenant, _legalEntity, _invocation, decision) => Effect.succeed(decision),
+              },
+            },
+          ),
+        );
+
+        expect(Exit.isFailure(result)).toBe(true);
+      }),
+    );
+  });
 
   it('does not accept a caller-supplied applicability decision in the legal-basis payload', () => {
     const decoded = Schema.decodeUnknownSync(AssignLegalBasisPayloadSchema)({
@@ -597,7 +603,7 @@ describe('Privacy Actions', () => {
 
   it.effect('assigns legal basis from the stored current applicability decision', () =>
     Effect.gen(function* assignFromStoredDecision() {
-      const applicabilityDecision = Schema.decodeUnknownSync(PrivacyApplicabilityDecisionSchema)({
+      const applicabilityDecision = yield* Schema.decodeUnknownEffect(PrivacyApplicabilityDecisionSchema)({
         authority: {
           controllerRef: {
             moduleId: 'privacy.core',

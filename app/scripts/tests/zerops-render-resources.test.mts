@@ -136,24 +136,26 @@ try {
 }
 `;
 
-for (const format of ['cjs', 'esm', 'esm-node']) {
-  for (const mode of ['lazy', 'eager', 'development']) {
-    it.effect(`preserves the ${format} ${mode} render-resource lifetime`, () =>
-      Effect.gen(function* verifyRenderResources() {
-        const result = yield* collectToolingProcess(
-          ChildProcess.make(process.execPath, ['--input-type=module', '--eval', renderResourcesProbe, format, mode], {
-            env: {
-              MODERN_SERVER_RENDER_RESOURCES: mode,
-              NODE_ENV: mode === 'development' ? 'development' : 'production',
-            },
-            extendEnv: true,
-            stderr: 'pipe',
-            stdin: 'ignore',
-            stdout: 'pipe',
-          }),
-        );
-        expect(result.status, result.stderr).toBe(0);
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-    );
+it.layer(NodeServices.layer)((suite) => {
+  for (const format of ['cjs', 'esm', 'esm-node']) {
+    for (const mode of ['lazy', 'eager', 'development']) {
+      suite.effect(`preserves the ${format} ${mode} render-resource lifetime`, () =>
+        Effect.gen(function* verifyRenderResources() {
+          const result = yield* collectToolingProcess(
+            ChildProcess.make(process.execPath, ['--input-type=module', '--eval', renderResourcesProbe, format, mode], {
+              env: {
+                MODERN_SERVER_RENDER_RESOURCES: mode,
+                NODE_ENV: mode === 'development' ? 'development' : 'production',
+              },
+              extendEnv: true,
+              stderr: 'pipe',
+              stdin: 'ignore',
+              stdout: 'pipe',
+            }),
+          );
+          expect(result.status, result.stderr).toBe(0);
+        }),
+      );
+    }
   }
-}
+});

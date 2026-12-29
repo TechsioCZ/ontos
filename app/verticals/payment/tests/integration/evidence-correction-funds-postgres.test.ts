@@ -5,7 +5,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -37,9 +37,6 @@ import {
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
 import { acceptReturnEvidence } from '../support/refund-native-runtime.ts';
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* h1NativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -168,10 +165,10 @@ const calculatorOf = (evidence: EvidenceScenario, paymentId: string) =>
  * Invariant (#1151, money invariants 2 and 4): a Held Current coverage is held reconciliation debt, so it
  * must be visible as at least one OPEN case or unresolved operation that governed decisions can settle.
  */
-it.live(
-  '#1151 a correction that over-reduces a collect after a confirmed return reads Held with visible OPEN debt',
-  () =>
-    native(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1151 a correction that over-reduces a collect after a confirmed return reads Held with visible OPEN debt',
+    () =>
       Effect.gen(function* s6OverReducedAfterReturn() {
         const evidence = yield* scenario();
         const { collect, first, payment } = yield* confirmedCollect(evidence);
@@ -231,11 +228,9 @@ it.live(
         ).toBe('payment_reconciliation_obligation_unresolved');
         expect((yield* evidence.coverage(payment.paymentId)).startsWith('Held ')).toBe(true);
       }),
-    ),
-);
+  );
 
-it.live('#1151 a partial correction below a PENDING refund reservation reads Held with visible OPEN debt', () =>
-  native(
+  suite.effect('#1151 a partial correction below a PENDING refund reservation reads Held with visible OPEN debt', () =>
     Effect.gen(function* s12PendingReservationOverReduced() {
       const evidence = yield* scenario();
       const { collect, first, payment } = yield* confirmedCollect(evidence);
@@ -268,144 +263,144 @@ it.live('#1151 a partial correction below a PENDING refund reservation reads Hel
       const debt = yield* evidence.debt({ paymentId: payment.paymentId });
       expect(debt.openCases.length + debt.unresolvedOperations.length).toBeGreaterThan(0);
     }),
-  ),
-);
+  );
 
-/**
- * #1150/#1151: the correction admission and the funds reader measure one prior return the same way.
- * A return stated against the collection counts for what it still proves after its own partial
- * corrections, so a collection correction that the funds reader can explain is applied, not held.
- */
-it.live('#1151 a collection correction is admitted against what a partially corrected prior return still proves', () =>
-  native(
-    Effect.gen(function* correctedPriorReturnAdmission() {
-      const evidence = yield* scenario();
-      const { collect, first, payment } = yield* confirmedCollect(evidence);
-      const [receipt] = yield* evidence.native.coreAdmin
-        .select({ sourceAuthorityId: observations.sourceAuthorityId })
-        .from(observations)
-        .where(eq(observations.observationId, first.observationId));
-      const returnKey = `gopay:refund:prior:${randomUUID()}`;
-      // 900 CZK of the 1000 CZK collection already went back, stated against the collection itself.
-      yield* acceptReturnEvidence(evidence.native.database, evidence.scope, {
-        amountMinor: 90_000,
-        economicEffectKey: returnKey,
-        operationId: collect.operationId,
-        paymentId: payment.paymentId,
-        sourceAuthorityId: receipt?.sourceAuthorityId ?? '',
-        sourceOccurrenceId: `gopay-prior-return-${randomUUID()}`,
-      });
-      const [priorReturn] = yield* evidence.native.coreAdmin
-        .select({ observationId: observations.observationId })
-        .from(observations)
-        .where(and(eq(observations.paymentId, payment.paymentId), eq(observations.economicEffectKey, returnKey)));
-      // 200 CZK of that return statement was erroneous: 700 CZK actually went back.
-      const returnCorrection = yield* evidence.accept(
-        gopayStatement({
-          amount: czk(20_000),
-          correctsObservationId: priorReturn?.observationId ?? '',
-          economicEffectKey: `gopay:refund:prior:correction:${randomUUID()}`,
-          factKind: 'SOURCE_CORRECTION',
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(returnCorrection.acceptanceOutcome).toBe('ACCEPTED_OBSERVATION');
-      // 200 CZK of the collection is disproven: 800 CZK collected still covers the 700 CZK returned.
-      const reduction = yield* evidence.accept(
-        gopayStatement({
-          amount: czk(20_000),
-          correctsObservationId: first.observationId,
-          economicEffectKey: `gopay:charge:reduced:${randomUUID()}`,
-          factKind: 'SOURCE_CORRECTION',
+  /**
+   * #1150/#1151: the correction admission and the funds reader measure one prior return the same way.
+   * A return stated against the collection counts for what it still proves after its own partial
+   * corrections, so a collection correction that the funds reader can explain is applied, not held.
+   */
+  suite.effect(
+    '#1151 a collection correction is admitted against what a partially corrected prior return still proves',
+    () =>
+      Effect.gen(function* correctedPriorReturnAdmission() {
+        const evidence = yield* scenario();
+        const { collect, first, payment } = yield* confirmedCollect(evidence);
+        const [receipt] = yield* evidence.native.coreAdmin
+          .select({ sourceAuthorityId: observations.sourceAuthorityId })
+          .from(observations)
+          .where(eq(observations.observationId, first.observationId));
+        const returnKey = `gopay:refund:prior:${randomUUID()}`;
+        // 900 CZK of the 1000 CZK collection already went back, stated against the collection itself.
+        yield* acceptReturnEvidence(evidence.native.database, evidence.scope, {
+          amountMinor: 90_000,
+          economicEffectKey: returnKey,
           operationId: collect.operationId,
           paymentId: payment.paymentId,
-        }),
-      );
-      expect(reduction).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION', interpretation: 'CORRECTION' });
-      expect(yield* evidence.coverage(payment.paymentId)).toBe(
-        'Established collected=80000 returned=70000 remaining=10000',
-      );
-      // Control: 110 CZK more would leave 690 CZK collected against 700 CZK returned, so it is held.
-      const excess = yield* evidence.accept(
-        gopayStatement({
-          amount: czk(11_000),
-          correctsObservationId: first.observationId,
-          economicEffectKey: `gopay:charge:over-reduced:${randomUUID()}`,
-          factKind: 'SOURCE_CORRECTION',
-          operationId: collect.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(excess.interpretation).toBe('HOLD');
-      expect((yield* evidence.coverage(payment.paymentId)).startsWith('Held ')).toBe(true);
-    }),
-  ),
-);
-
-it.live('#1151 one return restated from the collection to its REFUND is counted once by the correction admission', () =>
-  native(
-    Effect.gen(function* returnRestatedAgainstRefund() {
-      const evidence = yield* scenario();
-      const { collect, first, payment } = yield* confirmedCollect(evidence);
-      const returnKey = `gopay:refund:restated:${randomUUID()}`;
-      const returnStatement = (operationId: string, factFamily: 'GATEWAY_OUTCOME' | 'REFUND_EXECUTION') =>
-        evidence.accept({
-          ...gopayStatement({
-            amount: czk(60_000),
-            economicEffectKey: returnKey,
-            factKind: 'REFUND_CONFIRMED',
-            operationId,
+          sourceAuthorityId: receipt?.sourceAuthorityId ?? '',
+          sourceOccurrenceId: `gopay-prior-return-${randomUUID()}`,
+        });
+        const [priorReturn] = yield* evidence.native.coreAdmin
+          .select({ observationId: observations.observationId })
+          .from(observations)
+          .where(and(eq(observations.paymentId, payment.paymentId), eq(observations.economicEffectKey, returnKey)));
+        // 200 CZK of that return statement was erroneous: 700 CZK actually went back.
+        const returnCorrection = yield* evidence.accept(
+          gopayStatement({
+            amount: czk(20_000),
+            correctsObservationId: priorReturn?.observationId ?? '',
+            economicEffectKey: `gopay:refund:prior:correction:${randomUUID()}`,
+            factKind: 'SOURCE_CORRECTION',
             paymentId: payment.paymentId,
           }),
-          factFamily,
-        });
-      // The gateway first states the 600 CZK return against the collection...
-      const againstCollect = yield* returnStatement(collect.operationId, 'GATEWAY_OUTCOME');
-      const route = yield* evidence.configureSource({
-        factFamily: 'REFUND_EXECUTION',
-        method: 'ONLINE_GATEWAY',
-        reason: 'GoPay executes refunds for its own account',
-        refundRoute: true,
-        source: GOPAY_SOURCE,
-        status: 'ACTIVE',
-        submitterPrincipalIds: [evidence.scope.principalId],
-      });
-      const refund = yield* evidence.startOperation({
-        amountMinor: 60_000,
-        kind: 'REFUND',
-        operationKey: `refund-restated-${randomUUID()}`,
-        paymentId: payment.paymentId,
-        refundBasis: {
-          _tag: 'REFUNDABLE_ITEMS',
-          items: [{ amountMinor: 60_000, currency: 'CZK', itemRef: 'line-restated', sourceEvidenceRef: 'order-line' }],
-        },
-        refundExecutionRoute: yield* evidence.refundRouteOf(route.sourceAuthorityId),
-        targetOperationId: collect.operationId,
-      });
-      yield* evidence.settle(payment.paymentId, refund.operationId, 1, 'EFFECT_CONFIRMED');
-      // ...and later the same economic effect against the Payment REFUND that executed it.
-      const againstRefund = yield* returnStatement(refund.operationId, 'REFUND_EXECUTION');
-      // The first statement stays held debt of its own case; the second corroborates the confirmed REFUND.
-      expect(againstCollect).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED', interpretation: 'HOLD' });
-      expect(againstRefund).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION', interpretation: 'NO_CHANGE' });
-      // 100 CZK of the collection is disproven: 900 CZK collected still covers the one 600 CZK return.
-      const reduction = yield* evidence.accept(
-        gopayStatement({
-          amount: czk(10_000),
-          correctsObservationId: first.observationId,
-          economicEffectKey: `gopay:charge:reduced:${randomUUID()}`,
-          factKind: 'SOURCE_CORRECTION',
-          operationId: collect.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(reduction).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION', interpretation: 'CORRECTION' });
-    }),
-  ),
-);
+        );
+        expect(returnCorrection.acceptanceOutcome).toBe('ACCEPTED_OBSERVATION');
+        // 200 CZK of the collection is disproven: 800 CZK collected still covers the 700 CZK returned.
+        const reduction = yield* evidence.accept(
+          gopayStatement({
+            amount: czk(20_000),
+            correctsObservationId: first.observationId,
+            economicEffectKey: `gopay:charge:reduced:${randomUUID()}`,
+            factKind: 'SOURCE_CORRECTION',
+            operationId: collect.operationId,
+            paymentId: payment.paymentId,
+          }),
+        );
+        expect(reduction).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION', interpretation: 'CORRECTION' });
+        expect(yield* evidence.coverage(payment.paymentId)).toBe(
+          'Established collected=80000 returned=70000 remaining=10000',
+        );
+        // Control: 110 CZK more would leave 690 CZK collected against 700 CZK returned, so it is held.
+        const excess = yield* evidence.accept(
+          gopayStatement({
+            amount: czk(11_000),
+            correctsObservationId: first.observationId,
+            economicEffectKey: `gopay:charge:over-reduced:${randomUUID()}`,
+            factKind: 'SOURCE_CORRECTION',
+            operationId: collect.operationId,
+            paymentId: payment.paymentId,
+          }),
+        );
+        expect(excess.interpretation).toBe('HOLD');
+        expect((yield* evidence.coverage(payment.paymentId)).startsWith('Held ')).toBe(true);
+      }),
+  );
 
-it.live('#1151 a disputed reused correction cannot release a second recorded return through case closure', () =>
-  native(
+  suite.effect(
+    '#1151 one return restated from the collection to its REFUND is counted once by the correction admission',
+    () =>
+      Effect.gen(function* returnRestatedAgainstRefund() {
+        const evidence = yield* scenario();
+        const { collect, first, payment } = yield* confirmedCollect(evidence);
+        const returnKey = `gopay:refund:restated:${randomUUID()}`;
+        const returnStatement = (operationId: string, factFamily: 'GATEWAY_OUTCOME' | 'REFUND_EXECUTION') =>
+          evidence.accept({
+            ...gopayStatement({
+              amount: czk(60_000),
+              economicEffectKey: returnKey,
+              factKind: 'REFUND_CONFIRMED',
+              operationId,
+              paymentId: payment.paymentId,
+            }),
+            factFamily,
+          });
+        // The gateway first states the 600 CZK return against the collection...
+        const againstCollect = yield* returnStatement(collect.operationId, 'GATEWAY_OUTCOME');
+        const route = yield* evidence.configureSource({
+          factFamily: 'REFUND_EXECUTION',
+          method: 'ONLINE_GATEWAY',
+          reason: 'GoPay executes refunds for its own account',
+          refundRoute: true,
+          source: GOPAY_SOURCE,
+          status: 'ACTIVE',
+          submitterPrincipalIds: [evidence.scope.principalId],
+        });
+        const refund = yield* evidence.startOperation({
+          amountMinor: 60_000,
+          kind: 'REFUND',
+          operationKey: `refund-restated-${randomUUID()}`,
+          paymentId: payment.paymentId,
+          refundBasis: {
+            _tag: 'REFUNDABLE_ITEMS',
+            items: [
+              { amountMinor: 60_000, currency: 'CZK', itemRef: 'line-restated', sourceEvidenceRef: 'order-line' },
+            ],
+          },
+          refundExecutionRoute: yield* evidence.refundRouteOf(route.sourceAuthorityId),
+          targetOperationId: collect.operationId,
+        });
+        yield* evidence.settle(payment.paymentId, refund.operationId, 1, 'EFFECT_CONFIRMED');
+        // ...and later the same economic effect against the Payment REFUND that executed it.
+        const againstRefund = yield* returnStatement(refund.operationId, 'REFUND_EXECUTION');
+        // The first statement stays held debt of its own case; the second corroborates the confirmed REFUND.
+        expect(againstCollect).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED', interpretation: 'HOLD' });
+        expect(againstRefund).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION', interpretation: 'NO_CHANGE' });
+        // 100 CZK of the collection is disproven: 900 CZK collected still covers the one 600 CZK return.
+        const reduction = yield* evidence.accept(
+          gopayStatement({
+            amount: czk(10_000),
+            correctsObservationId: first.observationId,
+            economicEffectKey: `gopay:charge:reduced:${randomUUID()}`,
+            factKind: 'SOURCE_CORRECTION',
+            operationId: collect.operationId,
+            paymentId: payment.paymentId,
+          }),
+        );
+        expect(reduction).toMatchObject({ acceptanceOutcome: 'ACCEPTED_OBSERVATION', interpretation: 'CORRECTION' });
+      }),
+  );
+
+  suite.effect('#1151 a disputed reused correction cannot release a second recorded return through case closure', () =>
     Effect.gen(function* reusedReturnCorrection() {
       const evidence = yield* scenario();
       const { collect, payment } = yield* confirmedCollect(evidence);
@@ -457,5 +452,5 @@ it.live('#1151 a disputed reused correction cannot release a second recorded ret
         yield* evidence.coverage(payment.paymentId),
       ]).toEqual(['payment_reconciliation_obligation_unresolved', 'Held UNRESOLVED_EVIDENCE']);
     }),
-  ),
-);
+  );
+});

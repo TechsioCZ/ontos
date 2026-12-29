@@ -85,7 +85,7 @@ const hostsTheCartAndTax = withAccessAdminCase((accessCase: AccessAdminCase) =>
         status: 200,
         text: '{"state":"NO_OPEN_CART"}',
       });
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -94,26 +94,26 @@ const refusesWithoutItsOwners = withAccessAdminCase((accessCase: AccessAdminCase
     Effect.gen(function* refuses() {
       const exit = yield* Effect.exit(makeWorld(accessCase, composed, { cart: { tax: true } }));
       expect(Exit.isFailure(exit), 'a Cart world without Pricing, Availability and Payment Terms started').toBe(true);
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer))),
+    }),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
-  'the composed world hosts the Cart and TAX',
-  (suite) => {
-    describe('hosting', () => {
-      suite.effect(
-        'starts Commerce Cart and TAX, and a signed-in customer’s Cart read reaches the Cart and finds no open Cart',
-        () => hostsTheCartAndTax,
-        1_200_000,
-      );
-    });
-    describe('refusals', () => {
-      suite.effect(
-        'refuses a Cart world without the owners the Cart verifies a candidate with',
-        () => refusesWithoutItsOwners,
-        1_200_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '300 seconds',
+})('the composed world hosts the Cart and TAX', (suite) => {
+  describe('hosting', () => {
+    suite.effect(
+      'starts Commerce Cart and TAX, and a signed-in customer’s Cart read reaches the Cart and finds no open Cart',
+      () => hostsTheCartAndTax,
+      1_200_000,
+    );
+  });
+  describe('refusals', () => {
+    suite.effect(
+      'refuses a Cart world without the owners the Cart verifies a candidate with',
+      () => refusesWithoutItsOwners,
+      1_200_000,
+    );
+  });
+});

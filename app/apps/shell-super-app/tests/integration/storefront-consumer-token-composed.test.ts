@@ -75,21 +75,13 @@ const refusesConsumerAssertion = Effect.fn('StorefrontConsumerToken.issues')(fun
   expectRefused(yield* requestAssertion(world, consumer, world.applicationId));
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '900 seconds' })(
-  'the composed address consumer token',
-  (suite) => {
-    suite.effect(
-      'rejects the retired assertion scope even for an enrolled workload',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            refusesConsumerAssertion(accessCase).pipe(
-              Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)),
-              Effect.orDie,
-            ),
-          ),
-        ),
-      900_000,
-    );
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '900 seconds',
+})('the composed address consumer token', (suite) => {
+  suite.effect(
+    'rejects the retired assertion scope even for an enrolled workload',
+    () => withAccessAdminCase((accessCase) => Effect.scoped(refusesConsumerAssertion(accessCase).pipe(Effect.orDie))),
+    900_000,
+  );
+});

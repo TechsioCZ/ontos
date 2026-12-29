@@ -1006,9 +1006,7 @@ const startOwner = Effect.fn('RetainedAccount.startOwner')(function* startOwner(
   });
   return { child, next, send, stderrTail };
 });
-const firstLine = Effect.fn('RetainedAccount.firstLine')(function* firstLine(
-  stream: Stream.Stream<Uint8Array, unknown>,
-) {
+const firstLine = Effect.fn('RetainedAccount.firstLine')(function* firstLine<E>(stream: Stream.Stream<Uint8Array, E>) {
   // A process that receives module credentials reports each handover on stdout; it is not a readiness line.
   const line = yield* Stream.runHead(
     stream.pipe(
@@ -1407,7 +1405,7 @@ const RetainedNativeInfrastructure = Context.Service<RetainedInfrastructureState
 const retainedNativeInfrastructure = Layer.effect(
   RetainedNativeInfrastructure,
   acquireRetainedInfrastructure().pipe(Effect.provideService(Clock.Clock, defaultNativeClock)),
-).pipe(Layer.provideMerge(retainedPublicArtifacts), Layer.provide(nativeServices));
+).pipe(Layer.provideMerge(retainedPublicArtifacts), Layer.provideMerge(nativeServices));
 
 const knownAuditCodes = Schema.Literals([
   'action_executed',
@@ -1549,7 +1547,7 @@ const retainedPublicJourney = Effect.fn('RetainedAccount.publicJourney')(functio
       Layer.provideMerge(Reactivity.layer),
     ),
   );
-  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(coreEvidenceServices));
+  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provideContext(coreEvidenceServices));
   const context = yield* Layer.build(fixture.layer);
   const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
     ...fixture.manager,
@@ -3470,17 +3468,17 @@ process.stdout.write(JSON.stringify(rows[0].pid) + '\\n');
             expect(yield* client`select pid from pg_stat_activity where pid = ${backendPid}`).toEqual([]);
             expect(yield* client`select pid from pg_locks where pid = ${backendPid}`).toEqual([]);
           }),
-        ).pipe(Effect.provide(nativeServices)),
+        ),
       30_000,
     );
     suite.effect(
       'serves and acknowledges the exact Notice, grants V1, appends V2 and withdraws retained V1 through a real Commerce account',
-      () => retainedPublicJourney('revoked').pipe(Effect.scoped, Effect.provide(nativeServices)),
+      () => retainedPublicJourney('revoked'),
       publicJourneyTimeoutMillis,
     );
     suite.effect(
       'preserves the genuine retained V1 lifecycle then refuses acknowledgement when the real Commerce owner process stops',
-      () => retainedPublicJourney('owner-outage').pipe(Effect.scoped, Effect.provide(nativeServices)),
+      () => retainedPublicJourney('owner-outage'),
       publicJourneyTimeoutMillis,
     );
   },

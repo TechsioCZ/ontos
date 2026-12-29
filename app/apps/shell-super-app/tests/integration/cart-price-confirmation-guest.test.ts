@@ -46,8 +46,6 @@ const composed = {
   makeShellAuthenticationApiRuntime,
 };
 
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
-
 const ReadSchema = Schema.Struct({
   amounts: Schema.optionalKey(Schema.Struct({ termsRef: Schema.String, total: Schema.String })),
   readiness: Schema.optionalKey(
@@ -240,19 +238,19 @@ const priceConfirmation = withAccessAdminCase((accessCase: AccessAdminCase) =>
       // The other visitor never confirmed: its Cart is still held back at the same price.
       const stillOther = yield* readFor(context, guestB);
       expect(stillOther.codes).toContain('PRICE_RECONFIRMATION');
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'the composed Price Reconfirmation proofs, Guest',
-  (suite) => {
-    describe('Guest', () => {
-      suite.effect(
-        'holds a changed price back until the exact terms are confirmed, up and down, refuses stale and foreign terms and keeps every confirmation',
-        () => priceConfirmation,
-        1_800_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('the composed Price Reconfirmation proofs, Guest', (suite) => {
+  describe('Guest', () => {
+    suite.effect(
+      'holds a changed price back until the exact terms are confirmed, up and down, refuses stale and foreign terms and keeps every confirmation',
+      () => priceConfirmation,
+      1_800_000,
+    );
+  });
+});

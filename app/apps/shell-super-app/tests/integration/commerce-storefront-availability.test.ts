@@ -208,7 +208,7 @@ const stockedWorld = Effect.fn(function* stockedWorld(accessCase: AccessAdminCas
     const answer = yield* ask(subject, quantity, options);
     const log = answer.status === 200 ? '' : yield* diagnostics(world);
     expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
-    const { currentDecision } = Schema.decodeUnknownSync(AnswerSchema)(answer.text);
+    const { currentDecision } = yield* Schema.decodeUnknownEffect(AnswerSchema)(answer.text);
     yield* Effect.logInfo({
       authority: currentDecision.authority,
       currentness: currentDecision.currentness,
@@ -404,7 +404,7 @@ const decidesFromOwnerFacts = withAccessAdminCase((accessCase) =>
         );
         const log = answer.status === 200 ? '' : yield* diagnostics(world);
         expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
-        return Schema.decodeUnknownSync(StorefrontAvailabilitySchema)(answer.text);
+        return yield* Schema.decodeUnknownEffect(StorefrontAvailabilitySchema)(answer.text);
       });
       expect(yield* storefront(stocked, '10')).toStrictEqual({
         availability: {
@@ -424,7 +424,7 @@ const decidesFromOwnerFacts = withAccessAdminCase((accessCase) =>
       });
       // The Product detail answers its own facts and asks no availability at all.
       const unasked = yield* requests.detail(stocked.productId, 'locale=en');
-      expect(Schema.decodeUnknownSync(DetailSchema)(unasked.text).name).toBe('Observed sample');
+      expect((yield* Schema.decodeUnknownEffect(DetailSchema)(unasked.text)).name).toBe('Observed sample');
       expect(unasked.text).not.toContain('availability');
       // A Variant the visible Product does not list is an invalid request, neither confirmed nor denied.
       const unrecorded = yield* requests.availability(
@@ -472,17 +472,17 @@ const decidesFromOwnerFacts = withAccessAdminCase((accessCase) =>
       // Asking decides nothing for anyone: no Reservation, confirmation or commitment protection exists.
       expect(yield* commitmentsOf(accessCase)).toBe('0');
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
-  'availability on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'decides from real Customer Context, Catalog, Assortment and Inventory reads, and claims nothing through an unpriced storefront',
-      () => decidesFromOwnerFacts,
-      1_200_000,
-    );
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '300 seconds',
+})('availability on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'decides from real Customer Context, Catalog, Assortment and Inventory reads, and claims nothing through an unpriced storefront',
+    () => decidesFromOwnerFacts,
+    1_200_000,
+  );
+});

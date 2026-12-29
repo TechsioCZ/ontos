@@ -84,13 +84,13 @@ export const discoveryMaximumPolicyRevision = (proof: typeof Schema.Unknown.Type
 // Identical code, browse and negative questions at defaults and maximum, plus the bounds probes at each transition.
 export const maximumPolicyCaseCount = 2 * (discoveryQuestionCaseCount + 6) + 3 * policyBoundsExchangeCount;
 const invalid = () => Effect.fail(new Error('D24 maximum policy: inconsistent publication, questions or activation'));
-export const verifyDiscoveryMaximum = Effect.fn('Discovery.verifyMaximum')(function* verify(
+export const verifyDiscoveryMaximum = Effect.fn('Discovery.verifyMaximum')(function* verify<E>(
   input: Basis &
     Parameters<typeof observeDiscoveryPolicyBounds>[0] & {
       readonly configuration: DiscoveryConfigurationAccess;
       readonly repeatQuestions: (
         maximumProof: DiscoveryMaximumActivation,
-      ) => Effect.Effect<DiscoveryQuestionsProof, unknown, HttpClient.HttpClient>;
+      ) => Effect.Effect<DiscoveryQuestionsProof, E, HttpClient.HttpClient>;
     },
 ) {
   const { catalog, configuration, groupsProof, projectionRevision, questionsProof } = input;

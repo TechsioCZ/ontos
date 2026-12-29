@@ -114,60 +114,57 @@ describe('Stripe TEST operator', () => {
       }
     }),
   );
-  it.live(
-    'subscribes exactly once, saves a private signing receipt, and refuses a missing or incorrectly permissioned one',
-    () => {
-      const endpoint = {
-        enabled_events: STRIPE_MAPPED_EVENT_TYPES,
-        id: 'we_fixture',
-        livemode: false,
-        status: 'enabled',
-        url: binding.notificationUrl,
-      };
-      const requests: string[] = [];
-      const http = HttpClient.make((request) =>
-        Effect.sync(() => {
-          const created = requests.includes('POST');
-          requests.push(request.method);
-          if (request.method === 'POST') {
-            expect(request.headers['idempotency-key']).toBe(`ontos-stripe-test-${binding.bindingId}`);
-            const form = new URLSearchParams(
-              Predicate.isTagged(request.body, 'Uint8Array') ? new TextDecoder().decode(request.body.body) : '',
+  it.layer(Layer.merge(NodeFileSystem.layer, NodePath.layer), { excludeTestServices: true })((suite) => {
+    suite.effect(
+      'subscribes exactly once, saves a private signing receipt, and refuses a missing or incorrectly permissioned one',
+      () => {
+        const endpoint = {
+          enabled_events: STRIPE_MAPPED_EVENT_TYPES,
+          id: 'we_fixture',
+          livemode: false,
+          status: 'enabled',
+          url: binding.notificationUrl,
+        };
+        const requests: string[] = [];
+        const http = HttpClient.make((request) =>
+          Effect.sync(() => {
+            const created = requests.includes('POST');
+            requests.push(request.method);
+            if (request.method === 'POST') {
+              expect(request.headers['idempotency-key']).toBe(`ontos-stripe-test-${binding.bindingId}`);
+              const form = new URLSearchParams(
+                Predicate.isTagged(request.body, 'Uint8Array') ? new TextDecoder().decode(request.body.body) : '',
+              );
+              expect(form.getAll('enabled_events[]')).toEqual(STRIPE_MAPPED_EVENT_TYPES);
+              expect(form.get('url')).toBe(binding.notificationUrl);
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json(
+                request.method === 'POST'
+                  ? { ...endpoint, secret: 'whsec_fixture' }
+                  : { data: created ? [endpoint] : [], has_more: false },
+              ),
             );
-            expect(form.getAll('enabled_events[]')).toEqual(STRIPE_MAPPED_EVENT_TYPES);
-            expect(form.get('url')).toBe(binding.notificationUrl);
-          }
-          return HttpClientResponse.fromWeb(
-            request,
-            Response.json(
-              request.method === 'POST'
-                ? { ...endpoint, secret: 'whsec_fixture' }
-                : { data: created ? [endpoint] : [], has_more: false },
-            ),
-          );
-        }),
-      );
-      return Effect.gen(function* webhook() {
-        const fs = yield* FileSystem.FileSystem;
-        const directory = yield* fs.makeTempDirectoryScoped();
-        const file = `${directory}/webhook`;
-        const key = yield* testKey(fixtureKey);
-        yield* ensureWebhook(key, binding, file, false);
-        expect((yield* fs.stat(file)).mode % 0o1000).toBe(0o600);
-        expect(yield* fs.readFileString(file)).toContain('whsec_fixture');
-        yield* ensureWebhook(key, binding, file, true);
-        expect(
-          Schema.is(SetupRefused)(yield* ensureWebhook(key, binding, `${file}.missing`, false).pipe(Effect.flip)),
-        ).toBe(true);
-        yield* fs.chmod(file, 0o400);
-        expect(Schema.is(SetupRefused)(yield* ensureWebhook(key, binding, file, true).pipe(Effect.flip))).toBe(true);
-        expect(requests).toEqual(['GET', 'POST', 'GET', 'GET', 'GET']);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(
-          Layer.mergeAll(NodeFileSystem.layer, NodePath.layer, Layer.succeed(HttpClient.HttpClient, http)),
-        ),
-      );
-    },
-  );
+          }),
+        );
+        return Effect.gen(function* webhook() {
+          const fs = yield* FileSystem.FileSystem;
+          const directory = yield* fs.makeTempDirectoryScoped();
+          const file = `${directory}/webhook`;
+          const key = yield* testKey(fixtureKey);
+          yield* ensureWebhook(key, binding, file, false);
+          expect((yield* fs.stat(file)).mode % 0o1000).toBe(0o600);
+          expect(yield* fs.readFileString(file)).toContain('whsec_fixture');
+          yield* ensureWebhook(key, binding, file, true);
+          expect(
+            Schema.is(SetupRefused)(yield* ensureWebhook(key, binding, `${file}.missing`, false).pipe(Effect.flip)),
+          ).toBe(true);
+          yield* fs.chmod(file, 0o400);
+          expect(Schema.is(SetupRefused)(yield* ensureWebhook(key, binding, file, true).pipe(Effect.flip))).toBe(true);
+          expect(requests).toEqual(['GET', 'POST', 'GET', 'GET', 'GET']);
+        }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+      },
+    );
+  });
 });

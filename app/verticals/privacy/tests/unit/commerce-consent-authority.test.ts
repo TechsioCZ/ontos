@@ -1,8 +1,11 @@
+import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { ConfigProvider, DateTime, Effect, Exit, Option, Ref, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { makeActiveApplicationCompositionLayer } from '@app/core-runtime/modules/active-application-composition';
-import { TestClock } from 'effect/testing';
+import {
+  ActiveApplicationCompositionService,
+  makeActiveApplicationCompositionService,
+} from '@app/core-runtime/modules/active-application-composition';
 import {
   PrivacyNoticeAuthorityFactSchema,
   RecordNoticeProvisionPayloadSchema,
@@ -115,10 +118,14 @@ const unavailableNotice: CommerceConsentAuthorityLookupService['resolveNotice'] 
     }),
   );
 
+const authorityTime = TestClock.testClockWith((clock) =>
+  clock.currentTimeMillis.pipe(Effect.map((millis) => DateTime.makeUnsafe(millis))),
+);
+
 describe('Commerce consent authority preparation', () => {
   it.effect('prepares before transaction, preserves ordinary authorization, and consumes exactly once', () =>
     Effect.gen(function* consentAuthorityCase1() {
-      const now = yield* DateTime.now;
+      const now = yield* authorityTime;
       let reads = 0;
       const execution = yield* prepareExecution({
         resolve: () =>
@@ -134,11 +141,11 @@ describe('Commerce consent authority preparation', () => {
       expect(yield* execution.authority.ports.verifyOperationCredential(args)).toEqual(fact(now));
       expect(reads).toBe(1);
       expect(Exit.isFailure(yield* Effect.exit(execution.authority.ports.verifyOperationCredential(args)))).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+    }),
   );
   it.effect('never shares prepared evidence between concurrent native invocations', () =>
     Effect.gen(function* consentAuthorityCase2() {
-      const now = yield* DateTime.now;
+      const now = yield* authorityTime;
       const lookup = { resolve: () => Effect.succeed(fact(now)), resolveNotice: unavailableNotice };
       const first = yield* prepareExecution(lookup);
       const second = yield* prepareExecution(lookup);
@@ -166,11 +173,11 @@ describe('Commerce consent authority preparation', () => {
           ),
         ),
       ).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+    }),
   );
   it.effect('rejects changed operation, decision, notice and scope rather than reusing a proof', () =>
     Effect.gen(function* consentAuthorityCase3() {
-      const now = yield* DateTime.now;
+      const now = yield* authorityTime;
       for (const changed of [
         { ...request, decision: 'WITHDRAWN' as const },
         { ...request, noticeEvidenceRefs: ['notice-provision:forged'] },
@@ -193,11 +200,11 @@ describe('Commerce consent authority preparation', () => {
           ),
         ).toBe(true);
       }
-    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+    }),
   );
   it.effect('denies unsupported profile/support paths without calling the owner', () =>
     Effect.gen(function* consentAuthorityCase4() {
-      const now = yield* DateTime.now;
+      const now = yield* authorityTime;
       let reads = 0;
       const execution = yield* prepareExecution({
         resolve: () =>
@@ -233,11 +240,11 @@ describe('Commerce consent authority preparation', () => {
         });
       }
       expect(reads).toBe(0);
-    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+    }),
   );
   it.effect('denies conflicting actor, stale session proof and cross-tenant authority', () =>
     Effect.gen(function* consentAuthorityCase5() {
-      const now = yield* DateTime.now;
+      const now = yield* authorityTime;
       for (const changed of [
         { ...fact(now), actorPrincipalRef: { principalId: legalEntityId, tenantId } },
         { ...fact(now), status: 'REVOKED' as const },
@@ -250,7 +257,7 @@ describe('Commerce consent authority preparation', () => {
         });
         expect(yield* execution.preflight.prepare(input)).toEqual({ outcome: 'denied' });
       }
-    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+    }),
   );
   it.effect('fails closed on owner outage and leaves unrelated native Actions untouched', () =>
     Effect.gen(function* consentAuthorityCase6() {
@@ -269,7 +276,7 @@ describe('Commerce consent authority preparation', () => {
       ).toEqual({ outcome: 'not_applicable' });
       expect(reads).toBe(0);
       expect(Exit.isFailure(yield* Effect.exit(execution.preflight.prepare(input)))).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+    }),
   );
 });
 
@@ -351,7 +358,7 @@ describe('Commerce notice authority preparation', () => {
       expect(Exit.isFailure(yield* Effect.exit(execution.noticeAuthority.resolve(noticeRequest, noticeContext)))).toBe(
         true,
       );
-    }).pipe(Effect.scoped),
+    }),
   );
   it.effect('rejects changed request, invocation, actor and owner scope, consuming the mismatched evidence', () =>
     Effect.gen(function* noticeRequestBinding() {
@@ -379,7 +386,7 @@ describe('Commerce notice authority preparation', () => {
           ),
         ),
       ).toBe(true);
-    }).pipe(Effect.scoped),
+    }),
   );
   it.effect('rejects mismatched receipt claims and inconsistent native scopes before preparing evidence', () =>
     Effect.gen(function* noticeClaimBinding() {
@@ -394,7 +401,7 @@ describe('Commerce notice authority preparation', () => {
       expect(
         yield* execution.preflight.prepare({ ...noticeInput, scope: { ...input.scope, tenantId: legalEntityId } }),
       ).toEqual({ outcome: 'denied' });
-    }).pipe(Effect.scoped),
+    }),
   );
   it.effect('keeps independent invocation evidence isolated and erases it when the owner scope closes', () =>
     Effect.gen(function* noticeScopeFinalization() {
@@ -415,7 +422,7 @@ describe('Commerce notice authority preparation', () => {
         true,
       );
       expect(yield* second.noticeAuthority.resolve(noticeRequest, noticeContext)).toEqual(noticeFact);
-    }).pipe(Effect.scoped),
+    }),
   );
   it.effect('fails closed on an owner outage without retaining previously prepared evidence', () =>
     Effect.gen(function* noticeUnavailable() {
@@ -433,7 +440,7 @@ describe('Commerce notice authority preparation', () => {
       expect(Exit.isFailure(yield* Effect.exit(execution.noticeAuthority.resolve(noticeRequest, noticeContext)))).toBe(
         true,
       );
-    }).pipe(Effect.scoped),
+    }),
   );
 });
 
@@ -484,7 +491,10 @@ it.effect('never presents its gateway key to a plain-HTTP Shell address off the 
       return Promise.resolve(Response.json({}));
     };
     const lookup = yield* commerceConsentAuthorityLookup.pipe(
-      Effect.provide(makeActiveApplicationCompositionLayer(Effect.die('the composition is not reached'))),
+      Effect.provideService(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(Effect.die('the composition is not reached')),
+      ),
     );
     const outcome = yield* Effect.exit(
       lookup.resolve({ credentialRef: 'session:one', preflight: input, request }).pipe(

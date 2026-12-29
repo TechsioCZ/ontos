@@ -228,7 +228,7 @@ it.effect('real owner client sends native creates with bearer, idempotency and c
       calls.push(new Request(input, init));
       return Response.json(answer);
     };
-    const payload = Schema.decodeUnknownSync(ImportSourceCatalogPayloadSchema)({
+    const payload = yield* Schema.decodeUnknownEffect(ImportSourceCatalogPayloadSchema)({
       command: { _tag: 'ImportNativeRows', rows: [{ _tag: 'CreateProduct', ...product }] },
       expectedRevision: 0,
       sourceRequestDigest,
@@ -285,7 +285,7 @@ it.effect('owner denial, already committed and uncertain commit stay failures, n
         status: 503,
       }),
     ];
-    const payload = Schema.decodeUnknownSync(ImportSourceCatalogPayloadSchema)({
+    const payload = yield* Schema.decodeUnknownEffect(ImportSourceCatalogPayloadSchema)({
       command: { _tag: 'ImportNativeRows', rows: [{ _tag: 'CreateProduct', ...product }] },
       expectedRevision: 0,
       sourceRequestDigest,
@@ -340,7 +340,7 @@ it.effect(
       const categories = yield* withOwnerFetch(
         executeSymmyDemoCategoriesBatch(
           context,
-          Schema.decodeUnknownSync(SymmyDemoCategoriesBatchRequestSchema)({
+          yield* Schema.decodeUnknownEffect(SymmyDemoCategoriesBatchRequestSchema)({
             categories: [{ code: 'new', name: 'New category', slug: 'new-category' }],
             expectedRevision: 0,
           }),
@@ -351,7 +351,7 @@ it.effect(
       const products = yield* withOwnerFetch(
         executeSymmyDemoProductsBatch(
           context,
-          Schema.decodeUnknownSync(SymmyDemoProductsBatchRequestSchema)({
+          yield* Schema.decodeUnknownEffect(SymmyDemoProductsBatchRequestSchema)({
             expectedRevision: categories.revision,
             products: [{ ...product, categoryId: created.entityId }],
           }),
@@ -360,7 +360,7 @@ it.effect(
       const uploaded = yield* withOwnerFetch(
         executeSymmyDemoMediaUpload(
           context,
-          Schema.decodeUnknownSync(SymmyDemoMediaUploadRequestSchema)({
+          yield* Schema.decodeUnknownEffect(SymmyDemoMediaUploadRequestSchema)({
             expectedRevision: products.revision,
             image: { filename: 'new-product.png', full: { contentBase64: 'iVBORw==' } },
             productId: 'owner-created-product',
@@ -533,7 +533,9 @@ for (const kind of ['categories', 'products', 'updates'] as const) {
       );
       assert.equal(result.revision, 507);
       expect(
-        Schema.encodeSync(SymmyDemoCatalogBatchResponseSchema)(result).items.map(({ updatedAt }) => updatedAt),
+        (yield* Schema.encodeEffect(SymmyDemoCatalogBatchResponseSchema)(result)).items.map(
+          ({ updatedAt }) => updatedAt,
+        ),
       ).toEqual(result.items.map(({ revision }) => (kind === 'updates' ? savedAt(revision) : undefined)));
     }),
   );
@@ -629,7 +631,7 @@ it.effect('a product counts its variants towards an owner call, and one heavier 
     yield* owner.run(
       executeSymmyDemoProductsBatch(
         context,
-        Schema.decodeUnknownSync(SymmyDemoProductsBatchRequestSchema)({
+        yield* Schema.decodeUnknownEffect(SymmyDemoProductsBatchRequestSchema)({
           expectedRevision: 0,
           products: [
             { ...product, sku: 'light' },
@@ -671,7 +673,7 @@ it.effect('an owner answer that does not match the rows sent is never reported a
 it.effect('missing company or owner enrollment is refused before obtaining any assertion', () =>
   Effect.gen(function* forbiddenScope() {
     let attempts = 0;
-    const request = Schema.decodeUnknownSync(SymmyDemoCategoriesBatchRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(SymmyDemoCategoriesBatchRequestSchema)({
       categories: [{ code: 'new', name: 'New', slug: 'new' }],
       expectedRevision: 0,
     });
@@ -704,7 +706,7 @@ it.effect('preflight rejects category cycles, foreign native ids and unconfigure
       calls += 1;
       return Response.json({});
     };
-    const cycle = Schema.decodeUnknownSync(SymmyDemoCategoriesBatchRequestSchema)({
+    const cycle = yield* Schema.decodeUnknownEffect(SymmyDemoCategoriesBatchRequestSchema)({
       categories: [
         { code: 'parent', name: 'Parent', parentCode: 'child', slug: 'parent' },
         { code: 'child', name: 'Child', parentCode: 'parent', slug: 'child' },
@@ -720,7 +722,7 @@ it.effect('preflight rejects category cycles, foreign native ids and unconfigure
       { categoryId: yield* symmyDemoCategoryId({ ...scope, issuerId: 'foreign' }, 'new') },
       { images: ['https://unconfigured-image-host.example.test/new.png'] },
     ]) {
-      const request = Schema.decodeUnknownSync(SymmyDemoProductsBatchRequestSchema)({
+      const request = yield* Schema.decodeUnknownEffect(SymmyDemoProductsBatchRequestSchema)({
         expectedRevision: 0,
         products: [{ ...product, ...extra }],
       });
@@ -752,7 +754,7 @@ it.effect('a changed composition is refused before native transport and uncertai
       calls += 1;
       return Response.json(problem, { headers: { 'content-type': 'application/problem+json' }, status: 503 });
     };
-    const request = Schema.decodeUnknownSync(SymmyDemoProductsBatchRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(SymmyDemoProductsBatchRequestSchema)({
       expectedRevision: 0,
       products: [product],
     });
@@ -895,7 +897,7 @@ it.effect('looks up by variant SKU and returns native versions for idempotent ed
     const [lookup] = calls;
     assert.ok(lookup);
     expect(yield* Effect.promise(() => lookup.json())).toEqual({ lookup: { sku: 'ERP-V1' } });
-    const body = Schema.decodeUnknownSync(SymmyDemoProductUpdatesSchema)({
+    const body = yield* Schema.decodeUnknownEffect(SymmyDemoProductUpdatesSchema)({
       expectedRevision: read.revision,
       products: [nativeEdit],
     });
@@ -903,7 +905,7 @@ it.effect('looks up by variant SKU and returns native versions for idempotent ed
       const saved = yield* executeSymmyDemoProductUpdates(context, body).pipe(
         Effect.provideService(FetchHttpClient.Fetch, fetch),
       );
-      expect(Schema.encodeSync(SymmyDemoCatalogBatchResponseSchema)(saved).items).toEqual([
+      expect((yield* Schema.encodeEffect(SymmyDemoCatalogBatchResponseSchema)(saved)).items).toEqual([
         { entityId: 'native', index: 0, outcome: 'APPLIED', revision: 8, updatedAt },
       ]);
     }

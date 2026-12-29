@@ -1,4 +1,4 @@
-import { ConfigProvider, Effect, Layer, Redacted } from 'effect';
+import { ConfigProvider, Effect, Redacted } from 'effect';
 import type { Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
@@ -61,13 +61,10 @@ const ask = (presented: string, answer: () => Response, environment: Record<stri
         onSuccess: (verified) => ({ verified }),
       }),
       Effect.provideContext(channelOutboundTransport),
-      Effect.provide(
-        Layer.mergeAll(
-          Layer.succeed(FetchHttpClient.Fetch, fetch),
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown({ ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: base, ...environment }),
-          ),
-        ),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({ ONTOS_COMMERCE_CUSTOMER_CONTEXT_API_BASE_URL: base, ...environment }),
       ),
     );
     return { calls, result };

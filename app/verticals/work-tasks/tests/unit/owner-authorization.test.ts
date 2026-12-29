@@ -265,7 +265,7 @@ it.effect('totals cover exactly the listed tasks and refuse the same reference f
     const grants = { lookupAccess, predicate: assigned, readAll: false, writeAll: false };
     const mixed = {
       ...loaded,
-      state: Schema.encodeSync(WorkStateSchema)({
+      state: yield* Schema.encodeEffect(WorkStateSchema)({
         ...state,
         tasks: [
           { ...task, dueDate: '1969-12-31' },

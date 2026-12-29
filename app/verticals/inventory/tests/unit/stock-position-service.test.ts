@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Ref, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
   CurrentOnHandEvidenceSchema,
@@ -151,8 +151,8 @@ const allocationReader = (amounts: readonly string[]): CurrentSuccessfulStockAll
     ),
 });
 
-describe('Inventory Stock Position owner service', () => {
-  it.effect('keeps ordinary stock changes on one identity and derives RESERVED at read time', () =>
+it.layer(NodeCrypto.layer)('Inventory Stock Position owner service', (suite) => {
+  suite.effect('keeps ordinary stock changes on one identity and derives RESERVED at read time', () =>
     Effect.gen(function* updateAndRead() {
       const persistence = yield* makePersistence;
       const service = makeStockPositionService({
@@ -164,7 +164,7 @@ describe('Inventory Stock Position owner service', () => {
       const updated = yield* service.recordOnHand(established.ref, {
         ...currentOnHand,
         evidenceRef: 'wms-snapshot:43',
-        quantity: { amount: Schema.decodeSync(ExactStockQuantityAmountSchema)('3'), unitRef },
+        quantity: { amount: yield* Schema.decodeEffect(ExactStockQuantityAmountSchema)('3'), unitRef },
       });
       const view = yield* service.read(established.ref);
 
@@ -176,10 +176,10 @@ describe('Inventory Stock Position owner service', () => {
         expect(view.reserved.quantity.amount).toBe('2.75');
       }
       expect(view).not.toHaveProperty('available');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('ends P1 before establishing distinct P2 for the same exact scope', () =>
+  suite.effect('ends P1 before establishing distinct P2 for the same exact scope', () =>
     Effect.gen(function* replaceIdentityWithoutRewritingHistory() {
       const persistence = yield* makePersistence;
       const service = makeStockPositionService({
@@ -196,7 +196,7 @@ describe('Inventory Stock Position owner service', () => {
         ...input,
         onHand: {
           ...currentOnHand,
-          quantity: { amount: Schema.decodeSync(ExactStockQuantityAmountSchema)('0'), unitRef },
+          quantity: { amount: yield* Schema.decodeEffect(ExactStockQuantityAmountSchema)('0'), unitRef },
         },
       });
       const historicalService = makeStockPositionService({
@@ -219,10 +219,10 @@ describe('Inventory Stock Position owner service', () => {
         reason: 'POSITION_NOT_CURRENT',
       });
       expect(second.scope).toEqual(first.scope);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails closed when ON_HAND names a backend configuration other than the selected owner', () =>
+  suite.effect('fails closed when ON_HAND names a backend configuration other than the selected owner', () =>
     Effect.gen(function* rejectOwnerMismatch() {
       const persistence = yield* makePersistence;
       const service = makeStockPositionService({
@@ -243,10 +243,10 @@ describe('Inventory Stock Position owner service', () => {
         .pipe(Effect.flip);
 
       expect(failure).toMatchObject({ reason: 'OWNER_CONFIGURATION_MISMATCH' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails closed when the Customer Configuration has no selected Inventory Backend', () =>
+  suite.effect('fails closed when the Customer Configuration has no selected Inventory Backend', () =>
     Effect.gen(function* rejectMissingOwner() {
       const persistence = yield* makePersistence;
       const service = makeStockPositionService({
@@ -259,10 +259,10 @@ describe('Inventory Stock Position owner service', () => {
       const failure = yield* service.establish(input).pipe(Effect.flip);
 
       expect(failure).toMatchObject({ reason: 'OWNER_CONFIGURATION_MISMATCH' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('does not replace ON_HAND with evidence from an unselected backend configuration', () =>
+  suite.effect('does not replace ON_HAND with evidence from an unselected backend configuration', () =>
     Effect.gen(function* rejectReplacementOwner() {
       const persistence = yield* makePersistence;
       const service = makeStockPositionService({
@@ -282,6 +282,6 @@ describe('Inventory Stock Position owner service', () => {
 
       expect(failure).toMatchObject({ reason: 'OWNER_CONFIGURATION_MISMATCH' });
       expect(Option.getOrThrow(retained)).toEqual(established);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

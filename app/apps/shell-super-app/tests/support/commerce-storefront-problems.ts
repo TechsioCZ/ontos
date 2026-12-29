@@ -56,8 +56,8 @@ export const expectCatalogued = Effect.fn(function* expectCatalogued(
   const correlationId = expected.correlationId ?? storefrontCorrelationId;
   const retryable = expected.retryable ?? entry.retry === 'yes';
   const words = expected.code.toLowerCase().split('_');
-  const problem = Schema.decodeUnknownSync(ProblemSchema)(answer.text);
-  const body = Schema.decodeUnknownSync(BodySchema)(answer.text);
+  const problem = yield* Schema.decodeUnknownEffect(ProblemSchema)(answer.text);
+  const body = yield* Schema.decodeUnknownEffect(BodySchema)(answer.text);
   const optional = [
     ...(isRecoveryCode(expected.code) ? Object.entries(recovery[expected.code]) : []),
     ...(retryable ? [['retryable', true] as const] : []),

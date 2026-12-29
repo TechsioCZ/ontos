@@ -208,7 +208,7 @@ const executePayload = (): ExecuteAccessApprovalPayload => ({
 });
 
 /** The problem an effect refused with; a test asserts on it instead of on a thrown value. */
-const problemOf = (effect: Effect.Effect<unknown, AccessAdminProblem>) => Effect.flip(effect);
+const problemOf = <A>(effect: Effect.Effect<A, AccessAdminProblem>) => Effect.flip(effect);
 
 /* ------------------------------------------------------------------------------------------------
  * The gate: one declared capability per operation, always in tenant context (O28).

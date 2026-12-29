@@ -13,7 +13,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 
 import { CounterpartyReadApi } from '../../../party-registry/shared/apis/counterparty-read.ts';
@@ -159,6 +159,7 @@ afterEach(unmountAll);
 
 it.live('opens the exact document deep link from the owner records without a search title or customer read', () =>
   Effect.gen(function* directDocumentLink() {
+    yield* Layer.build(network);
     yield* Effect.promise(() => preloadPage(props));
     yield* show(props);
     yield* waitUntil(() => text().includes('Předávací protokol'));
@@ -174,11 +175,12 @@ it.live('opens the exact document deep link from the owner records without a sea
     yield* Deferred.await(customersServed);
     expect(reads).toHaveLength(1);
     expect(counterpartyReads).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('renders two selectors as invalid without reading records or choosing one', () =>
   Effect.gen(function* twoSelectors() {
+    yield* Layer.build(network);
     const invalid = { ...props, search: `?resourceId=${contractId}&documentId=${documentId}` };
     yield* Effect.promise(() => preloadPage(invalid));
     expect(reads).toEqual([]);
@@ -190,11 +192,12 @@ it.live('renders two selectors as invalid without reading records or choosing on
     expect(counterpartyReads).toEqual([]);
     expect(reads).toEqual([]);
     expect(text()).not.toContain('Předávací protokol');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('keeps a missing document indistinguishable while a failed read stays forbidden', () =>
   Effect.gen(function* missingAndForbidden() {
+    yield* Layer.build(network);
     const missingProps = { ...props, search: `?documentId=${missingDocumentId}` };
     yield* Effect.promise(() => preloadPage(missingProps));
     yield* show(missingProps);
@@ -209,5 +212,5 @@ it.live('keeps a missing document indistinguishable while a failed read stays fo
     yield* waitUntil(() => document.querySelector('a[href="/cs/smlouvy"]') !== null);
     expect(text()).not.toBe(missing);
     expect(text()).not.toContain('Předávací protokol');
-  }).pipe(Effect.provide(network)),
+  }),
 );

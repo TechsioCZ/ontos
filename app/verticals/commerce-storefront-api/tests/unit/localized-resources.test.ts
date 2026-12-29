@@ -861,7 +861,9 @@ it.effect('stops at a market choice before resolving or enriching a destination'
       readArticle(request, channel),
       readProductDetail(request, channel),
       readHomepage(request, channel),
-    ]).pipe(Effect.provide(Layer.mergeAll(services, NodeCrypto.layer, FetchHttpClient.layer)));
+    ]).pipe(
+      Effect.provideContext(yield* Layer.build(Layer.mergeAll(services, NodeCrypto.layer, FetchHttpClient.layer))),
+    );
     for (const answer of answers) {
       expect(answer).toMatchObject({ context, hostRevision: 1, indexable: true, page: { _tag: 'UNKNOWN' } });
       expect(answer).not.toHaveProperty('binding');

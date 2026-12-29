@@ -462,7 +462,7 @@ describe('Catalog Variant on-hand page', () => {
   it.effect('refuses a Variant of another Tenant and a Customer Configuration without a selected backend', () =>
     Effect.gen(function* notFound() {
       const services = owner({});
-      const foreign = Schema.decodeUnknownSync(CatalogVariantOnHandPageRequestSchema)({
+      const foreign = yield* Schema.decodeUnknownEffect(CatalogVariantOnHandPageRequestSchema)({
         customerConfigurationId,
         variantRefs: [{ ...variantRef(1), tenantId: '99999999-9999-4999-8999-999999999999' }],
       });
@@ -471,7 +471,7 @@ describe('Catalog Variant on-hand page', () => {
       const otherConfiguration = yield* readCatalogVariantOnHandPage(
         {
           ...request(1),
-          customerConfigurationId: Schema.decodeUnknownSync(
+          customerConfigurationId: yield* Schema.decodeUnknownEffect(
             CatalogVariantOnHandPageRequestSchema.fields.customerConfigurationId,
           )('other-shop'),
         },
@@ -608,7 +608,7 @@ it.layer(NodeCrypto.layer)('Catalog Variant on-hand page governed runtime', (sui
       });
       const failure = yield* harness.runtime
         .runRead({
-          input: Schema.encodeSync(CatalogVariantOnHandPageRequestSchema)(request(1)),
+          input: yield* Schema.encodeEffect(CatalogVariantOnHandPageRequestSchema)(request(1)),
           principal: scope,
           registration: catalogVariantOnHandPageRead,
           transport: { correlationId: scope.correlationId },

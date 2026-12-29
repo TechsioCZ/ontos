@@ -55,7 +55,7 @@ describe('Current Market subject restrictions owner read', () => {
   it.effect('issues fixed Retail seller and B2C evidence from the Current owner profile', () =>
     Effect.gen(function* retailRestrictions() {
       yield* TestClock.setTime(Date.parse(observedAt));
-      const input = Schema.decodeUnknownSync(MarketSubjectRestrictionsCurrentRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(MarketSubjectRestrictionsCurrentRequestSchema)({
         subject: { kind: 'RETAIL_PROFILE', profileRef: retailProfileRef },
       });
       const result = yield* readCurrentMarketSubjectRestrictionsFromServices(input, scope, {
@@ -84,7 +84,7 @@ describe('Current Market subject restrictions owner read', () => {
   it.effect('issues the Counterparty seller set only after durable Counterparty identity matches', () =>
     Effect.gen(function* counterpartyRestrictions() {
       yield* TestClock.setTime(Date.parse(observedAt));
-      const input = Schema.decodeUnknownSync(MarketSubjectRestrictionsCurrentRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(MarketSubjectRestrictionsCurrentRequestSchema)({
         subject: { counterpartyRef, kind: 'COUNTERPARTY', profileRef: counterpartyProfileRef },
       });
       const services = {
@@ -127,7 +127,7 @@ describe('Current Market subject restrictions owner read', () => {
   it.effect('keeps owner unavailability separate from a known denied lifecycle', () =>
     Effect.gen(function* unavailableAndDenied() {
       yield* TestClock.setTime(Date.parse(observedAt));
-      const input = Schema.decodeUnknownSync(MarketSubjectRestrictionsCurrentRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(MarketSubjectRestrictionsCurrentRequestSchema)({
         subject: { kind: 'RETAIL_PROFILE', profileRef: retailProfileRef },
       });
       const failure = new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'fixture unavailable' });

@@ -26,7 +26,8 @@ import type {
   CoreSearchStructuredPageRequestInput,
 } from '@app/core-runtime/search/structured/contracts';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { ConfigProvider, DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { Layer, ConfigProvider, DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import type { Scope } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it, rs } from 'effect-rstest';
 import {
@@ -43,7 +44,7 @@ import { AttributeDefinitionRefSchema } from '../../shared/configuration/policy.
 import { BUSINESS_DEFAULTS_VERSION, discoveryDefaultsV1 } from '../../src/configuration/policy/defaults.ts';
 import { discoveryFieldRole, discoveryProfileFingerprint } from '../../src/configuration/policy/profile.ts';
 import { EffectiveConfigurationCacheLive } from '../../src/query/configuration.ts';
-import { CursorKeyring, cursorKeyringLayer } from '../../src/query/cursor-keyring.ts';
+import { CursorKeyring, makeCursorKeyring } from '../../src/query/cursor-keyring.ts';
 import { QueryUnavailable } from '../../src/query/outcome.ts';
 import { previewKeysLayer } from '../../api/preview-keys.ts';
 import { issuePreviewAuthorization } from '../../src/query/preview-authorization.ts';
@@ -99,7 +100,7 @@ const guestScope = principal('api_key');
 /** The same storefront API key fields without the Shell-verified gateway provenance. */
 const unverifiedApiKeyScope = principalFields('api_key', tenantId, storefrontAppId);
 const calls = discoveryQueryCalls('commerce.search.api.guest-preview');
-const keyLayer = cursorKeyringLayer({
+const installedKeys = makeCursorKeyring({
   activeKeyId: 'unit-key',
   credentials: [{ credential: Redacted.make('synthetic-preview-module-credential-0123456789'), id: 'unit-key' }],
 });
@@ -224,13 +225,23 @@ const presentedTarget = ({ explain, presentedExplain }: Settings) => {
   return presentedExplain === 'none' ? undefined : presentedExplain;
 };
 
+const pageDocument = (resourceId: string, position: number) =>
+  Schema.decodeUnknownEffect(CoreSearchProjectionHitSchema)({
+    archived: false,
+    facets: [],
+    // Consecutive pages of both classification stamps, as a generation can hold them until rebuilt.
+    metadata: mixedClassificationMetadata(position),
+    ref: { moduleId: 'commerce.catalog', resourceId, resourceType: 'commerce.catalog.product', tenantId },
+    title: 'Table',
+  });
+
 const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   yield* TestClock.setTime(clockStart);
   const now = yield* DateTime.now;
   const until = DateTime.add(now, { milliseconds: untilMs });
   const boundaries = { boundary: now, past: DateTime.subtract(now, { milliseconds: 1 }) };
   const boundary = settings.guest === 'past' || settings.guest === 'boundary' ? boundaries[settings.guest] : until;
-  const guest = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema)({
+  const guest = yield* Schema.decodeUnknownEffect(GuestStorefrontDiscoveryContextSchema)({
     ...tuple,
     evaluatedAt: DateTime.formatIso(now),
     guestEvidence: {
@@ -342,7 +353,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     },
     startsAt: clockStart + 2,
   };
-  const scheduledDraft = Schema.decodeUnknownSync(MerchandisingRuleSchema)(
+  const scheduledDraft = yield* Schema.decodeUnknownEffect(MerchandisingRuleSchema)(
     settings.draftCondition === undefined ? pin : { ...pin, condition: settings.draftCondition },
   );
   const draftSort = settings.draft === 'scheduled' ? 'RELEVANCE' : 'TITLE_DESC';
@@ -475,6 +486,9 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
         }),
     }),
   });
+  const firstDocument = yield* pageDocument(id('4'), 1);
+  const evenDocument = yield* pageDocument(id('5'), 2);
+  const oddDocument = yield* pageDocument(id('5'), 3);
   const core = CoreSearchStructuredStore.of({
     queryPage: (input, scope) =>
       Effect.gen(function* queryPage() {
@@ -504,18 +518,12 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           return { basis, counts: [], hits: [], total: 0 };
         }
         const resourceId = requests.length === 1 ? id('4') : id('5');
-        const ref = { moduleId: 'commerce.catalog', resourceId, resourceType: 'commerce.catalog.product', tenantId };
+        const subsequentDocument = requests.length % 2 === 0 ? evenDocument : oddDocument;
+        const document = requests.length === 1 ? firstDocument : subsequentDocument;
         const key = { rowId: resourceId };
         const hit = {
           codeMatches: [],
-          document: Schema.decodeUnknownSync(CoreSearchProjectionHitSchema)({
-            archived: false,
-            facets: [],
-            // Consecutive pages of both classification stamps, as a generation can hold them until rebuilt.
-            metadata: mixedClassificationMetadata(requests.length),
-            ref,
-            title: 'Table',
-          }),
+          document,
           key,
           matchedMembers: [],
           pinned: false,
@@ -537,7 +545,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     ...makeInMemoryCoreSearchProjectionStore([]),
     readGeneration: () => Effect.succeed(generation),
   });
-  const keyring = yield* CursorKeyring.pipe(Effect.provide(keyLayer));
+  const keyring = yield* installedKeys;
   const keys = {
     get active() {
       steps.push('keyring');
@@ -566,22 +574,36 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   const target =
     settings.cursor === true ? { ...request, intent: { ...request.intent, cursor: 'client-cursor' } } : presented;
   const run = (installed = true) =>
-    issuePreviewAuthorization(request, settings.caller ?? staffScope, settings.merchandisingRules === true).pipe(
-      Effect.flatMap((receipt) => previewDiscovery(target, receipt, services)),
-      Effect.provide([
-        installed ? previewLayer(settings.revoked) : CommerceSearchCapabilitiesLive,
-        EffectiveConfigurationCacheLive,
-      ]),
-      Effect.provideService(CoreSearchProjectionStore, projection),
-      Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: () => Effect.succeed(core) })),
-      Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
-      Effect.provide([NodeCrypto.layer, previewKeysLayer]),
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromEnvRecord({
-            COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([{ id: 'test', key: 'A'.repeat(43) }]),
-          }),
-        ),
+    Effect.scopedWith(
+      Effect.fnUntraced(function* withPreviewKeys(keyScope: Scope.Scope) {
+        const previewServices = yield* Layer.buildWithScope(
+          Layer.mergeAll(
+            installed ? previewLayer(settings.revoked) : CommerceSearchCapabilitiesLive,
+            EffectiveConfigurationCacheLive,
+            NodeCrypto.layer,
+            previewKeysLayer,
+          ),
+          keyScope,
+        );
+        return yield* issuePreviewAuthorization(
+          request,
+          settings.caller ?? staffScope,
+          settings.merchandisingRules === true,
+        ).pipe(
+          Effect.flatMap((receipt) => previewDiscovery(target, receipt, services)),
+
+          Effect.provideService(CoreSearchProjectionStore, projection),
+          Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: () => Effect.succeed(core) })),
+          Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
+          Effect.provideContext(previewServices),
+        );
+      }),
+    ).pipe(
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromEnvRecord({
+          COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([{ id: 'test', key: 'A'.repeat(43) }]),
+        }),
       ),
       Effect.provideService(CursorKeyring, keys),
     );
@@ -880,7 +902,7 @@ describe('Guest configuration preview', () => {
             yield* TestClock.setTime(clockStart + 3);
             const spy = rs
               .spyOn(pipeline, 'runBoundDiscoveryQuery')
-              .mockImplementation((...args) =>
+              .mockImplementation(<E, R>(...args: Parameters<typeof run<E, R>>) =>
                 args[1].configurationSelector.kind === 'revision'
                   ? TestClock.setTime(clockStart + 1).pipe(Effect.andThen(run(...args)))
                   : run(...args),

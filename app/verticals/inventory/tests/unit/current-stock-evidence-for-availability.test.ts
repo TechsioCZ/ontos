@@ -518,7 +518,7 @@ describe('Current Stock Evidence for Availability', () => {
 
   it.effect('rejects a Position returned for a different exact Resource identity', () =>
     Effect.gen(function* wrongPositionIdentity() {
-      const wrongPosition = Schema.decodeUnknownSync(StockPositionSchema)({
+      const wrongPosition = yield* Schema.decodeUnknownEffect(StockPositionSchema)({
         ...position(),
         ref: { ...positionRef, resourceId: '18181818-1818-4818-8818-181818181818' },
       });
@@ -556,15 +556,15 @@ describe('Current Stock Evidence for Availability', () => {
 
   it.effect('rejects authority, binding Unit, and binding meaning scope mismatches', () =>
     Effect.gen(function* exactCrossFieldScope() {
-      const wrongAuthority = Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)({
+      const wrongAuthority = yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationSchema)({
         ...authority(),
         customerConfigurationId: 'customer-configuration-other',
       });
-      const wrongUnitBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const wrongUnitBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         ...binding,
         unitRef: { ...unitRef, resourceId: '19191919-1919-4919-8919-191919191919' },
       });
-      const wrongMeaningBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const wrongMeaningBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         ...binding,
         exactSelectionMeaning: { id: 'catalog:meaning:other', kind: 'PRODUCT_VARIANT' },
       });
@@ -594,7 +594,7 @@ describe('Current Stock Evidence for Availability', () => {
 
   it.effect('rejects external assertion evidence bound to a different exact Location', () =>
     Effect.gen(function* externalAssertionScope() {
-      const mismatchedAssertion = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({
+      const mismatchedAssertion = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
         ...sourceAssertion,
         stockLocationRef: { ...locationRef, resourceId: '20202020-2020-4020-8020-202020202020' },
       });
@@ -614,7 +614,7 @@ describe('Current Stock Evidence for Availability', () => {
 
   it.effect('rejects an unresolved create allocation with a mismatched Stock Item', () =>
     Effect.gen(function* unresolvedAllocationScope() {
-      const mismatchedEffect = Schema.decodeUnknownSync(ReconciliationRequiredReservationCreateEffectSchema)({
+      const mismatchedEffect = yield* Schema.decodeUnknownEffect(ReconciliationRequiredReservationCreateEffectSchema)({
         ...exactConstraint,
         constrainedAllocations: [
           {

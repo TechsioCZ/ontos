@@ -225,70 +225,72 @@ const unavailablePersistence: CustomerGroupPersistence = {
   update: () => Effect.fail(persistenceUnavailable()),
 };
 
-it.effect('records bounded audit evidence for a maximum-size valid group definition', () =>
-  Effect.gen(function* maximumCustomerGroupDefinitionAudit() {
-    const maximumText = 'x'.repeat(4000);
-    const maximumDefinition = {
-      changeKind: 'CREATED' as const,
-      description: maximumText,
-      membershipCriteria: maximumText,
-      name: 'Maximum definition',
-      purpose: maximumText,
-      reason: 'Create a maximum-size definition',
-      recordedAt: createdAt,
-      revision: 1,
-    };
-    const maximumGroup = Schema.decodeUnknownSync(CommerceCustomerGroupSchema)({
-      ...group,
-      currentDefinition: maximumDefinition,
-      definitionHistory: [maximumDefinition],
-      revision: 1,
-    });
-    const payload = Schema.decodeUnknownSync(CreateCustomerGroupPayloadSchema)({
-      businessCode: maximumGroup.businessCode,
-      description: maximumText,
-      initialState: 'ACTIVE',
-      meaningKey: maximumGroup.meaningKey,
-      membershipCriteria: maximumText,
-      name: maximumDefinition.name,
-      purpose: maximumText,
-      reason: maximumDefinition.reason,
-    });
-    const collector = createActionCollector(
-      createCustomerGroupAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      createCustomerGroupAction.descriptor.accessEvidencePolicy,
-      createCustomerGroupAction.descriptor.auditEvidenceSchema,
-    );
-    yield* getActionHandler(createCustomerGroupAction)(payload, {
-      actionInvocationId: '60000000-0000-4000-8000-000000000002',
-      addDomainEvent: collector.addDomainEvent,
-      addOutboxMessage: collector.addOutboxMessage,
-      compositionRevision: 'a'.repeat(64),
-      recordAuditEvidence: collector.recordAuditEvidence,
-      recordDataAccess: collector.recordDataAccess,
-      scope: {
-        authBindingId: '70000000-0000-4000-8000-000000000002',
-        authContextRef: 'better-auth-session:maximum-group-definition-test',
-        authMethod: 'session',
-        correlationId: 'customer-group-maximum-definition',
-        legalEntityId,
-        principalId: '70000000-0000-4000-8000-000000000001',
-        tenantId,
-      },
-      services: {
-        ...unavailablePersistence,
-        create: () => Effect.succeed({ _tag: 'created', group: maximumGroup }),
-      },
-    });
-    const evidence = collector.snapshot();
-    expect(JSON.stringify(evidence.auditEvidence).length).toBeLessThan(4096);
-    expect(evidence.auditEvidence).toMatchObject({
-      afterDefinitionRevision: 1,
-      definitionChangeKind: 'CREATED',
-    });
-  }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-);
+it.layer(UnrecordedStaffWritersLive)((suite) => {
+  suite.effect('records bounded audit evidence for a maximum-size valid group definition', () =>
+    Effect.gen(function* maximumCustomerGroupDefinitionAudit() {
+      const maximumText = 'x'.repeat(4000);
+      const maximumDefinition = {
+        changeKind: 'CREATED' as const,
+        description: maximumText,
+        membershipCriteria: maximumText,
+        name: 'Maximum definition',
+        purpose: maximumText,
+        reason: 'Create a maximum-size definition',
+        recordedAt: createdAt,
+        revision: 1,
+      };
+      const maximumGroup = yield* Schema.decodeUnknownEffect(CommerceCustomerGroupSchema)({
+        ...group,
+        currentDefinition: maximumDefinition,
+        definitionHistory: [maximumDefinition],
+        revision: 1,
+      });
+      const payload = yield* Schema.decodeUnknownEffect(CreateCustomerGroupPayloadSchema)({
+        businessCode: maximumGroup.businessCode,
+        description: maximumText,
+        initialState: 'ACTIVE',
+        meaningKey: maximumGroup.meaningKey,
+        membershipCriteria: maximumText,
+        name: maximumDefinition.name,
+        purpose: maximumText,
+        reason: maximumDefinition.reason,
+      });
+      const collector = createActionCollector(
+        createCustomerGroupAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        createCustomerGroupAction.descriptor.accessEvidencePolicy,
+        createCustomerGroupAction.descriptor.auditEvidenceSchema,
+      );
+      yield* getActionHandler(createCustomerGroupAction)(payload, {
+        actionInvocationId: '60000000-0000-4000-8000-000000000002',
+        addDomainEvent: collector.addDomainEvent,
+        addOutboxMessage: collector.addOutboxMessage,
+        compositionRevision: 'a'.repeat(64),
+        recordAuditEvidence: collector.recordAuditEvidence,
+        recordDataAccess: collector.recordDataAccess,
+        scope: {
+          authBindingId: '70000000-0000-4000-8000-000000000002',
+          authContextRef: 'better-auth-session:maximum-group-definition-test',
+          authMethod: 'session',
+          correlationId: 'customer-group-maximum-definition',
+          legalEntityId,
+          principalId: '70000000-0000-4000-8000-000000000001',
+          tenantId,
+        },
+        services: {
+          ...unavailablePersistence,
+          create: () => Effect.succeed({ _tag: 'created', group: maximumGroup }),
+        },
+      });
+      const evidence = collector.snapshot();
+      expect(JSON.stringify(evidence.auditEvidence).length).toBeLessThan(4096);
+      expect(evidence.auditEvidence).toMatchObject({
+        afterDefinitionRevision: 1,
+        definitionChangeKind: 'CREATED',
+      });
+    }),
+  );
+});
 
 const collectRemoval = (membership: typeof CommerceCustomerGroupMembershipSchema.Type, changed: boolean) =>
   Effect.gen(function* collectCustomerGroupRemoval() {
@@ -329,22 +331,24 @@ const collectRemoval = (membership: typeof CommerceCustomerGroupMembershipSchema
     return collector.snapshot();
   });
 
-it.effect('selects the removal topic from persisted state and emits nothing on replay', () =>
-  Effect.gen(function* customerGroupRemovalAttachment() {
-    const endedEvidence = yield* collectRemoval(endedMembership, true);
-    expect(endedEvidence.domainEvents).toHaveLength(1);
-    expect(endedEvidence.outboxMessages).toHaveLength(1);
-    expect(endedEvidence.outboxMessages[0]?.domainEventIndex).toBe(0);
-    expect(endedEvidence.outboxMessages[0]?.message.topic).toBe(customerGroupMembershipEndedTopic);
+it.layer(UnrecordedStaffWritersLive)((suite) => {
+  suite.effect('selects the removal topic from persisted state and emits nothing on replay', () =>
+    Effect.gen(function* customerGroupRemovalAttachment() {
+      const endedEvidence = yield* collectRemoval(endedMembership, true);
+      expect(endedEvidence.domainEvents).toHaveLength(1);
+      expect(endedEvidence.outboxMessages).toHaveLength(1);
+      expect(endedEvidence.outboxMessages[0]?.domainEventIndex).toBe(0);
+      expect(endedEvidence.outboxMessages[0]?.message.topic).toBe(customerGroupMembershipEndedTopic);
 
-    const cancelledEvidence = yield* collectRemoval(cancelledMembership, true);
-    expect(cancelledEvidence.domainEvents).toHaveLength(1);
-    expect(cancelledEvidence.outboxMessages).toHaveLength(1);
-    expect(cancelledEvidence.outboxMessages[0]?.domainEventIndex).toBe(0);
-    expect(cancelledEvidence.outboxMessages[0]?.message.topic).toBe(customerGroupMembershipCancelledTopic);
+      const cancelledEvidence = yield* collectRemoval(cancelledMembership, true);
+      expect(cancelledEvidence.domainEvents).toHaveLength(1);
+      expect(cancelledEvidence.outboxMessages).toHaveLength(1);
+      expect(cancelledEvidence.outboxMessages[0]?.domainEventIndex).toBe(0);
+      expect(cancelledEvidence.outboxMessages[0]?.message.topic).toBe(customerGroupMembershipCancelledTopic);
 
-    const replayEvidence = yield* collectRemoval(endedMembership, false);
-    expect(replayEvidence.domainEvents).toHaveLength(0);
-    expect(replayEvidence.outboxMessages).toHaveLength(0);
-  }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-);
+      const replayEvidence = yield* collectRemoval(endedMembership, false);
+      expect(replayEvidence.domainEvents).toHaveLength(0);
+      expect(replayEvidence.outboxMessages).toHaveLength(0);
+    }),
+  );
+});

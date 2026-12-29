@@ -176,7 +176,7 @@ describe('Symmy customer plan from the public rows', () => {
         symmyManagedRouteRequest({
           routeKey: 'customersBatch',
           scope: { legalEntityId, principalId: '44444444-4444-4444-8444-444444444444', tenantId },
-          settings: Schema.decodeUnknownSync(SymmyRouteSettingsSchema)({
+          settings: yield* Schema.decodeUnknownEffect(SymmyRouteSettingsSchema)({
             retentionDays: 30,
             source: { issuerId: 'route-issuer', sourceNamespace: 'route-namespace' },
           }),
@@ -189,12 +189,12 @@ describe('Symmy customer plan from the public rows', () => {
       ).toMatchObject({
         reads: [{ entrypointKey: 'party.registry.api.organization-record-facts', schemaVersion: '1' }],
       });
-      const template = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)(route.configuration);
+      const template = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)(route.configuration);
       const plan = Option.getOrThrow(yield* build(rowsOf(organization()), { template }));
       expect(plan.items.flatMap(({ effects }) => effects.map(({ intent }) => intent?._tag))).toContain(
         'UpdateOrganizationNameFromParty',
       );
-      const withoutNameUpdate = Schema.decodeUnknownSync(SymmyRouteEnrollmentRequestSchema)({
+      const withoutNameUpdate = yield* Schema.decodeUnknownEffect(SymmyRouteEnrollmentRequestSchema)({
         ...route,
         configuration: {
           ...route.configuration,
@@ -208,7 +208,9 @@ describe('Symmy customer plan from the public rows', () => {
       expect(
         Option.isNone(
           yield* build(rowsOf(organization()), {
-            template: Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)(withoutNameUpdate.configuration),
+            template: yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)(
+              withoutNameUpdate.configuration,
+            ),
           }),
         ),
       ).toBe(true);
@@ -516,7 +518,7 @@ describe('Symmy customer plan from the public rows', () => {
       expect(plan.items.flatMap((item) => item.effects)).toHaveLength(18);
       expect(plan.items[0]?.effects).toHaveLength(3);
       const decoded = Schema.decodeUnknownResult(SymmyFixtureExecutionPlanSchema);
-      expect(Result.isSuccess(decoded(Schema.encodeSync(SymmyFixtureExecutionPlanSchema)(plan)))).toBe(true);
+      expect(Result.isSuccess(decoded(yield* Schema.encodeEffect(SymmyFixtureExecutionPlanSchema)(plan)))).toBe(true);
       const widest = Option.getOrThrow(
         yield* build(rowsOf(organization({ addresses: addressesOf(10), contacts: contactsOf(10) }))),
       );
@@ -705,7 +707,7 @@ describe('Symmy customer import without a buyer VAT status (#2396)', () => {
   it.effect('plans a company with an ICO and a DIC and no status, and no effect reaches TAX or states a status', () =>
     Effect.gen(function* withoutStatus() {
       // Even a route that enrolled the TAX declaration gets no TAX effect: nothing in the row states a status.
-      const enrolled = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+      const enrolled = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
         ...fullTemplate,
         items: fullTemplate.items.map((item) => ({
           ...item,

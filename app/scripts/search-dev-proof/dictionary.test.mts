@@ -1,4 +1,4 @@
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -7,7 +7,7 @@ import { ConfigurationScopeSchema } from '../../verticals/commerce-search/shared
 import { commerceSearchCapabilityStates } from '../../verticals/commerce-search/src/capabilities/registry.ts';
 import { ownerRefused } from '../search-local/outcomes.mts';
 import { runDictionaryCheck } from './dictionary.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import type { CapabilitiesFound, SettingsOwner } from './settings.mts';
 
 /*
@@ -62,7 +62,7 @@ const runWith = (capabilities: SettingsOwner['capabilities']) =>
   Effect.gen(function* dictionary() {
     yield* runDictionaryCheck({ owner: { capabilities }, storefrontAppId, tenantId }).pipe(
       Effect.provideService(HttpClient.HttpClient, noHttp),
-      Effect.provide(SecureRandom.layerWebCrypto),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
     );
     const recorder = yield* ProofRecorder;
     const checks = yield* recorder.checks;
@@ -70,7 +70,7 @@ const runWith = (capabilities: SettingsOwner['capabilities']) =>
       needsOnDev: yield* recorder.needsOnDev,
       steps: checks.map(({ fields, step, verdict }) => ({ fields, step, verdict })),
     };
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 it.live('passes on the full Czech data usable for the Demo storefront, and reports its version', () =>
   Effect.gen(function* full() {

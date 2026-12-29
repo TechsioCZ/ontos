@@ -14,7 +14,7 @@ const akrosTenant = 'bceaa540-13eb-5508-9ac0-9ed7e40a2ee9';
 const withEnvironment =
   (environment: Readonly<Record<string, string>>) =>
   <A, E>(effect: Effect.Effect<A, E>) =>
-    effect.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))));
+    effect.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)));
 const credentials = JSON.stringify({
   [akrosTenant]: { coreIdentityApiKey: 'akros-core-identity-key', gatewayApiKey: 'akros-gateway-api-key' },
   [demoTenant]: { coreIdentityApiKey: 'demo-core-identity-key-', gatewayApiKey: 'demo-gateway-api-key-01' },

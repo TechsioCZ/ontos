@@ -1,7 +1,7 @@
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { makeOwnerApplicationCompositionFixture } from '@app/core-runtime/testing/module-contract';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 
 import { RevalidateOrderCommitmentPayloadSchema } from '../../shared/actions/revalidate-order-commitment.ts';
 import { revalidateOrderCommitmentAction } from '../../src/actions/revalidate-order-commitment.action.ts';
@@ -94,6 +94,6 @@ export const runOrderRevalidation = Effect.fn('OrderRevalidationWork.run')(funct
       registration: revalidateOrderCommitmentAction,
       transport: { correlationId: 'order-finalization-completion', idempotencyKey: 'transport:1' },
     })
-    .pipe(Effect.provide(NodeCrypto.layer));
+    .pipe(Effect.provideContext(yield* Layer.build(NodeCrypto.layer)));
   return { admittedRevision: composition.snapshot.composition.revision, committed: harness.snapshot().committed };
 });

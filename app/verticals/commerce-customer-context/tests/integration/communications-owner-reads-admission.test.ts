@@ -21,7 +21,7 @@ import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platf
 import { PgClient } from '@effect/sql-pg';
 import { Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { CommerceAuthenticationNamespaceRegistryLive } from '../../api/portal-auth/authentication-namespace-registry.ts';
 import { PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
@@ -247,13 +247,9 @@ const asActFor = (tenant: Tenant, caller: ReaderPrincipal, legalEntityId?: strin
 
 const owner = Effect.gen(function* authOwner() {
   const store = makeCommunicationStoreDouble();
-  const handoff = yield* CommercePortalAuthProtectedHandoff.pipe(
-    Effect.provide(
-      protectedHandoffLayer(() => Effect.succeed('CURRENT')).pipe(
-        Layer.provide(communicationStoreLayers(store.service)),
-      ),
-    ),
-  );
+  const handoff = yield* Layer.build(
+    protectedHandoffLayer(() => Effect.succeed('CURRENT')).pipe(Layer.provide(communicationStoreLayers(store.service))),
+  ).pipe(Effect.map(Context.get(CommercePortalAuthProtectedHandoff)));
   const now = yield* DateTime.now;
   const issuance = {
     expiresAt: DateTime.add(now, { minutes: 15 }),
@@ -309,7 +305,7 @@ const seedInvitation = Effect.fn('AdmissionTest.seedInvitation')(function* seed(
     }),
   );
   const inviting = yield* counterpartyAccessOwnerRun(realm, runtimeConnectionString);
-  const expiresAt = Schema.decodeUnknownSync(AccessInstantSchema)(yield* inviting.expiryInOneDay);
+  const expiresAt = yield* Schema.decodeUnknownEffect(AccessInstantSchema)(yield* inviting.expiryInOneDay);
   yield* inviting.run((transaction) =>
     withCounterpartyAccessPort(realm, transaction, capture.live, (port) =>
       port.createInvitation({
@@ -328,14 +324,14 @@ const seedInvitation = Effect.fn('AdmissionTest.seedInvitation')(function* seed(
     return yield* Effect.die('The owner sealed no proof');
   }
   const { binding, secret } = sealed;
-  const subject = Schema.decodeUnknownSync(CounterpartyInvitationAssessmentRequestSchema)({
+  const subject = yield* Schema.decodeUnknownEffect(CounterpartyInvitationAssessmentRequestSchema)({
     contactProofReference: binding.proofReference,
     counterpartyId: binding.counterpartyResourceId,
     invitationId: binding.invitationId,
     issueActionInvocationId: binding.issueActionInvocationId,
     proofReference: binding.proofReference,
   });
-  const release = Schema.decodeUnknownSync(CounterpartyInvitationReleaseRequestSchema)({
+  const release = yield* Schema.decodeUnknownEffect(CounterpartyInvitationReleaseRequestSchema)({
     ...subject,
     binding: { attemptId: 'attempt-1', intentId: 'intent-1', templateContentDigest: 'digest-1' },
   });
@@ -501,74 +497,79 @@ const expectRefused = (
   ).toMatch(REFUSAL);
 };
 
-describe("Who can read Portal Auth's owner answers (#1632, #1633)", () => {
-  it.live(
-    'admits the Communications workload: the assessment at the handoff and at intake, the release only at the handoff',
-    () =>
-      Effect.gen(function* admitted() {
-        const { coreRows, read, tenant } = yield* world;
-        const handoffAssessment = yield* read('assessment', asWorkload(tenant, { read: 'assessment' }));
-        expect(Option.getOrThrow(handoffAssessment.answer)).toMatchObject({
-          kind: 'FACTS',
-          verdict: { kind: 'CURRENT' },
-        });
-        expect(JSON.stringify(Option.getOrThrow(handoffAssessment.answer))).not.toContain(ADDRESS);
-        const intake = yield* read('assessment', asWorkload(tenant, { mode: 'admission', read: 'assessment' }));
-        expect(Option.getOrThrow(intake.answer)).toMatchObject({ kind: 'FACTS' });
+it.layer(platform, { excludeTestServices: true })(
+  "Who can read Portal Auth's owner answers (#1632, #1633)",
+  (suite) => {
+    suite.effect(
+      'admits the Communications workload: the assessment at the handoff and at intake, the release only at the handoff',
+      () =>
+        Effect.gen(function* admitted() {
+          const { coreRows, read, tenant } = yield* world;
+          const handoffAssessment = yield* read('assessment', asWorkload(tenant, { read: 'assessment' }));
+          expect(Option.getOrThrow(handoffAssessment.answer)).toMatchObject({
+            kind: 'FACTS',
+            verdict: { kind: 'CURRENT' },
+          });
+          expect(JSON.stringify(Option.getOrThrow(handoffAssessment.answer))).not.toContain(ADDRESS);
+          const intake = yield* read('assessment', asWorkload(tenant, { mode: 'admission', read: 'assessment' }));
+          expect(Option.getOrThrow(intake.answer)).toMatchObject({ kind: 'FACTS' });
 
-        const released = yield* read('release', asWorkload(tenant, { read: 'release' }));
-        expect(Option.getOrThrow(released.answer)).toMatchObject({ kind: 'RELEASED', slot: 'verification_link' });
-        // a Read result is never stored: no Core row of the Tenant holds the address or the link
-        const stored = yield* coreRows;
-        expect(stored).toContain('portal-auth-protected-release');
-        expect(stored).not.toContain(ADDRESS);
-        expect(stored).not.toContain('fictional-admission-token');
-      }).pipe(Effect.scoped, Effect.provide(platform)),
-  );
+          const released = yield* read('release', asWorkload(tenant, { read: 'release' }));
+          expect(Option.getOrThrow(released.answer)).toMatchObject({ kind: 'RELEASED', slot: 'verification_link' });
+          // a Read result is never stored: no Core row of the Tenant holds the address or the link
+          const stored = yield* coreRows;
+          expect(stored).toContain('portal-auth-protected-release');
+          expect(stored).not.toContain(ADDRESS);
+          expect(stored).not.toContain('fictional-admission-token');
+        }),
+    );
 
-  it.live('refuses a person, any own API key, another app, key or principal, another Tenant and every act call', () =>
-    Effect.gen(function* refused() {
-      const { otherTenant, read, tenant } = yield* world;
-      for (const name of ['assessment', 'release'] as const) {
-        const cases: readonly (readonly [string, TrustedPrincipalContext])[] = [
-          ['a person holding the grant', asThemselves(tenant, tenant.person, 'session')],
-          ["a person's API key", asThemselves(tenant, tenant.personWithKey, 'api_key')],
-          [
-            "the handoff relay's own API key, which holds the receiver key",
-            asThemselves(tenant, tenant.handoffRelay, 'api_key'),
-          ],
-          ["the source relay's own API key", asThemselves(tenant, tenant.sourceRelay, 'api_key')],
-          ['another calling app', asWorkload(tenant, { overrides: { sourceAppId: 'privacy' }, read: name })],
-          ['another workload key', asWorkload(tenant, { overrides: { workloadKey: ORIGIN_KEY }, read: name })],
-          ['a principal without the binding', asWorkload(tenant, { read: name, subject: tenant.unbound })],
-          ['the same workload in another Tenant', asWorkload(otherTenant, { read: name })],
-          ['a call made on behalf of a person', asActFor(tenant, tenant.person)],
-        ];
-        for (const [why, principalContext] of cases) {
-          const label = [name, why].join(': ');
-          expectRefused(yield* read(name, principalContext), label);
-        }
-      }
-    }).pipe(Effect.scoped, Effect.provide(platform)),
-  );
+    suite.effect(
+      'refuses a person, any own API key, another app, key or principal, another Tenant and every act call',
+      () =>
+        Effect.gen(function* refused() {
+          const { otherTenant, read, tenant } = yield* world;
+          for (const name of ['assessment', 'release'] as const) {
+            const cases: readonly (readonly [string, TrustedPrincipalContext])[] = [
+              ['a person holding the grant', asThemselves(tenant, tenant.person, 'session')],
+              ["a person's API key", asThemselves(tenant, tenant.personWithKey, 'api_key')],
+              [
+                "the handoff relay's own API key, which holds the receiver key",
+                asThemselves(tenant, tenant.handoffRelay, 'api_key'),
+              ],
+              ["the source relay's own API key", asThemselves(tenant, tenant.sourceRelay, 'api_key')],
+              ['another calling app', asWorkload(tenant, { overrides: { sourceAppId: 'privacy' }, read: name })],
+              ['another workload key', asWorkload(tenant, { overrides: { workloadKey: ORIGIN_KEY }, read: name })],
+              ['a principal without the binding', asWorkload(tenant, { read: name, subject: tenant.unbound })],
+              ['the same workload in another Tenant', asWorkload(otherTenant, { read: name })],
+              ['a call made on behalf of a person', asActFor(tenant, tenant.person)],
+            ];
+            for (const [why, principalContext] of cases) {
+              const label = [name, why].join(': ');
+              expectRefused(yield* read(name, principalContext), label);
+            }
+          }
+        }),
+    );
 
-  it.live('releases nothing to an intake decision or to the reconcile worker', () =>
-    Effect.gen(function* releaseOnlyAtHandoff() {
-      const { read, tenant } = yield* world;
-      expectRefused(
-        yield* read('release', asWorkload(tenant, { mode: 'admission', read: 'release' })),
-        'an intake-time context',
-      );
-      expectRefused(
-        yield* read('release', asWorkload(tenant, { delivery: tenant.reconcile, read: 'release' })),
-        'the reconcile worker',
-      );
-    }).pipe(Effect.scoped, Effect.provide(platform)),
-  );
-});
+    suite.effect('releases nothing to an intake decision or to the reconcile worker', () =>
+      Effect.gen(function* releaseOnlyAtHandoff() {
+        const { read, tenant } = yield* world;
+        expectRefused(
+          yield* read('release', asWorkload(tenant, { mode: 'admission', read: 'release' })),
+          'an intake-time context',
+        );
+        expectRefused(
+          yield* read('release', asWorkload(tenant, { delivery: tenant.reconcile, read: 'release' })),
+          'the reconcile worker',
+        );
+      }),
+    );
+  },
+);
 
-describe("Who can read the invitation owner's answers (#1663)", () => {
-  it.live(
+it.layer(platform, { excludeTestServices: true })("Who can read the invitation owner's answers (#1663)", (suite) => {
+  suite.effect(
     'admits the Communications workload in the company: the assessment at the handoff and at intake, the release only at the handoff',
     () =>
       Effect.gen(function* admitted() {
@@ -606,11 +607,11 @@ describe("Who can read the invitation owner's answers (#1663)", () => {
         for (const secret of [INVITEE_ADDRESS, invitation.secret, CLAIM_LINK]) {
           expect(stored).not.toContain(secret);
         }
-      }).pipe(Effect.scoped, Effect.provide(platform)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     'refuses a person, any own API key, another app, key or principal and every act call',
     () =>
       Effect.gen(function* refused() {
@@ -673,7 +674,7 @@ describe("Who can read the invitation owner's answers (#1663)", () => {
           ),
           'the reconcile worker',
         );
-      }).pipe(Effect.scoped, Effect.provide(platform)),
+      }),
     120_000,
   );
 });

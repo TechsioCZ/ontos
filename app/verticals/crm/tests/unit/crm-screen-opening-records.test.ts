@@ -7,7 +7,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { RecordsRequest } from '../../shared/apis/records.ts';
@@ -69,6 +69,7 @@ it.live.each([
   { preload: preloadApprovals, screen: 'AI approvals' },
 ])('$screen preloads governed CRM data before opening without a refresh click', ({ preload }) =>
   Effect.gen(function* opensScreen() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     crmRecordsData.invalidate();
     requests.length = 0;
@@ -84,5 +85,5 @@ it.live.each([
     });
     expect(requests).toHaveLength(1);
     expect(requests[0]?.clientId).toBeUndefined();
-  }).pipe(Effect.provide(network)),
+  }),
 );

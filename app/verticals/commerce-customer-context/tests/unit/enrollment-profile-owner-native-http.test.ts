@@ -1,7 +1,7 @@
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { CommerceEnrollmentOwnerEffectUnavailable } from '../../src/enrollment/orchestration/owner-transition-errors.ts';
 import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
-import { ConfigProvider, DateTime, Effect, Layer, Schema } from 'effect';
+import { Context, ConfigProvider, DateTime, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -164,7 +164,7 @@ type IssuanceMode = typeof IssuanceModeSchema.Type;
 
 type RecoveryState = (typeof EnrollmentCommandRecoveryResultSchema.Type)['state'];
 const nativeOwnerServer = (mode: IssuanceMode, recoveryState: RecoveryState = 'RETRYABLE', proposal = false) =>
-  Effect.sync(() => {
+  Effect.gen(function* startNativeOwner() {
     const requests: CapturedRequest[] = [];
     const nativeFetch: typeof fetch = (input, init) => {
       const request = new Request(input, init);
@@ -218,56 +218,51 @@ const nativeOwnerServer = (mode: IssuanceMode, recoveryState: RecoveryState = 'R
         return Response.json(bindingResponse);
       });
     };
-    return { baseUrl: new URL('https://shell.example.test/shell-super-app-api'), nativeFetch, requests };
+    yield* holdTestModuleCredentials({ 'commerce-customer-context': 'reviewed-ccc-module-key' });
+    const context = Context.make(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/shell-super-app-api' }),
+    ).pipe(Context.add(FetchHttpClient.Fetch, nativeFetch));
+    return { context, requests };
   });
 
-const configured = (baseUrl: URL) =>
-  Layer.merge(
-    ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: baseUrl.href })),
-    Layer.effectDiscard(holdTestModuleCredentials({ 'commerce-customer-context': 'reviewed-ccc-module-key' })),
+it.layer(FetchHttpClient.layer)((suite) => {
+  suite.effect('dispatches scheduled profile and portal owners over native HTTP without a browser Document', () =>
+    Effect.gen(function* nativeScheduledDispatch() {
+      expect(globalThis).not.toHaveProperty('document');
+      const server = yield* nativeOwnerServer('current');
+      yield* retailCustomerProfileActionExecutor(profileInput, crypto)(profilePayload, requestCorrelation, {
+        idempotencyKey: 'profile-invocation',
+      }).pipe(Effect.provideContext(server.context));
+      yield* retailPortalBindingActionExecutor(bindingInput, crypto)(bindingPayload, requestCorrelation, {
+        idempotencyKey: 'binding-invocation',
+      }).pipe(Effect.provideContext(server.context));
+      expect(server.requests).toHaveLength(4);
+      const issuance = server.requests.filter(({ path }) => path.endsWith('/gateway-context'));
+      expect(issuance.map(({ payload }) => payload)).toEqual([delegationPayload, delegationPayload]);
+      expect(issuance.every(({ headers }) => headers.get('x-api-key') === 'reviewed-ccc-module-key')).toBe(true);
+      const owners = server.requests.filter(({ path }) => path.startsWith('/selected-owner-api'));
+      expect(owners.map(({ path }) => path)).toEqual([
+        '/selected-owner-api/commerce-customer-context/actions/ensure-retail-customer-profile',
+        '/selected-owner-api/commerce-customer-context/actions/bind-retail-portal-profile',
+      ]);
+      expect(
+        owners.every(
+          ({ headers }) =>
+            headers.get('authorization') === `Bearer ${issuedAssertion('current')}` &&
+            headers.get('x-ontos-composition-revision') === revision &&
+            headers.get('x-correlation-id') === requestCorrelation &&
+            headers.get('x-api-key') === null,
+        ),
+      ).toBe(true);
+      expect(owners.map(({ headers }) => headers.get('idempotency-key'))).toEqual([
+        'profile-invocation',
+        'binding-invocation',
+      ]);
+      expect(owners.map(({ payload }) => payload)).toEqual([profilePayload, bindingPayload]);
+    }),
   );
-
-it.effect('dispatches scheduled profile and portal owners over native HTTP without a browser Document', () =>
-  Effect.gen(function* nativeScheduledDispatch() {
-    expect(globalThis).not.toHaveProperty('document');
-    const server = yield* nativeOwnerServer('current');
-    yield* retailCustomerProfileActionExecutor(profileInput, crypto)(profilePayload, requestCorrelation, {
-      idempotencyKey: 'profile-invocation',
-    }).pipe(
-      Effect.provide(configured(server.baseUrl)),
-      Effect.provideService(FetchHttpClient.Fetch, server.nativeFetch),
-    );
-    yield* retailPortalBindingActionExecutor(bindingInput, crypto)(bindingPayload, requestCorrelation, {
-      idempotencyKey: 'binding-invocation',
-    }).pipe(
-      Effect.provide(configured(server.baseUrl)),
-      Effect.provideService(FetchHttpClient.Fetch, server.nativeFetch),
-    );
-    expect(server.requests).toHaveLength(4);
-    const issuance = server.requests.filter(({ path }) => path.endsWith('/gateway-context'));
-    expect(issuance.map(({ payload }) => payload)).toEqual([delegationPayload, delegationPayload]);
-    expect(issuance.every(({ headers }) => headers.get('x-api-key') === 'reviewed-ccc-module-key')).toBe(true);
-    const owners = server.requests.filter(({ path }) => path.startsWith('/selected-owner-api'));
-    expect(owners.map(({ path }) => path)).toEqual([
-      '/selected-owner-api/commerce-customer-context/actions/ensure-retail-customer-profile',
-      '/selected-owner-api/commerce-customer-context/actions/bind-retail-portal-profile',
-    ]);
-    expect(
-      owners.every(
-        ({ headers }) =>
-          headers.get('authorization') === `Bearer ${issuedAssertion('current')}` &&
-          headers.get('x-ontos-composition-revision') === revision &&
-          headers.get('x-correlation-id') === requestCorrelation &&
-          headers.get('x-api-key') === null,
-      ),
-    ).toBe(true);
-    expect(owners.map(({ headers }) => headers.get('idempotency-key'))).toEqual([
-      'profile-invocation',
-      'binding-invocation',
-    ]);
-    expect(owners.map(({ payload }) => payload)).toEqual([profilePayload, bindingPayload]);
-  }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped),
-);
+});
 
 for (const mode of [
   'stale',
@@ -277,57 +272,54 @@ for (const mode of [
   'wrong-assertion-revision',
   'wrong-actor',
 ] as const) {
-  it.effect(`rejects ${mode} enrollment composition before contacting either business owner`, () =>
-    Effect.gen(function* rejectedScheduledDispatch() {
-      const server = yield* nativeOwnerServer(mode);
-      const profileFailure = yield* retailCustomerProfileActionExecutor(profileInput, crypto)(
-        profilePayload,
-        requestCorrelation,
-        { idempotencyKey: 'profile-invocation' },
-      ).pipe(
-        Effect.provide(configured(server.baseUrl)),
-        Effect.provideService(FetchHttpClient.Fetch, server.nativeFetch),
-        Effect.flip,
-      );
-      const bindingFailure = yield* retailPortalBindingActionExecutor(bindingInput, crypto)(
-        bindingPayload,
-        requestCorrelation,
-        { idempotencyKey: 'binding-invocation' },
-      ).pipe(
-        Effect.provide(configured(server.baseUrl)),
-        Effect.provideService(FetchHttpClient.Fetch, server.nativeFetch),
-        Effect.flip,
-      );
-      expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(profileFailure)).toBe(true);
-      expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(bindingFailure)).toBe(true);
-      expect(server.requests).toHaveLength(2);
-      expect(server.requests.every(({ path }) => path.endsWith('/gateway-context'))).toBe(true);
-    }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped),
-  );
+  it.layer(FetchHttpClient.layer)((suite) => {
+    suite.effect(`rejects ${mode} enrollment composition before contacting either business owner`, () =>
+      Effect.gen(function* rejectedScheduledDispatch() {
+        const server = yield* nativeOwnerServer(mode);
+        const profileFailure = yield* retailCustomerProfileActionExecutor(profileInput, crypto)(
+          profilePayload,
+          requestCorrelation,
+          { idempotencyKey: 'profile-invocation' },
+        ).pipe(Effect.provideContext(server.context), Effect.flip);
+        const bindingFailure = yield* retailPortalBindingActionExecutor(bindingInput, crypto)(
+          bindingPayload,
+          requestCorrelation,
+          { idempotencyKey: 'binding-invocation' },
+        ).pipe(Effect.provideContext(server.context), Effect.flip);
+        expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(profileFailure)).toBe(true);
+        expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(bindingFailure)).toBe(true);
+        expect(server.requests).toHaveLength(2);
+        expect(server.requests.every(({ path }) => path.endsWith('/gateway-context'))).toBe(true);
+      }),
+    );
+  });
 }
 
-it.effect('pins enrollment revision, tenant, Legal Entity and correlation before a caller can mutate its input', () =>
-  Effect.gen(function* pinnedScheduledAuthority() {
-    const server = yield* nativeOwnerServer('current');
-    const mutableInput = {
-      ...profileInput,
-      partyRef: { ...partyRef },
-      sellingLegalEntityRef: { ...sellingLegalEntityRef },
-    };
-    const execute = retailCustomerProfileActionExecutor(mutableInput, crypto);
-    mutableInput.compositionRevision = 'b'.repeat(64);
-    mutableInput.requestCorrelation = 'mutated-correlation';
-    Object.assign(mutableInput.partyRef, { tenantId: '90000000-0000-4000-8000-000000000001' });
-    Object.assign(mutableInput.sellingLegalEntityRef, { resourceId: '70000000-0000-4000-8000-000000000001' });
-    yield* execute(profilePayload, 'mutated-correlation', { idempotencyKey: 'profile-invocation' }).pipe(
-      Effect.provide(configured(server.baseUrl)),
-      Effect.provideService(FetchHttpClient.Fetch, server.nativeFetch),
-    );
-    expect(server.requests[0]?.payload).toEqual(delegationPayload);
-    expect(server.requests[1]?.headers.get('x-ontos-composition-revision')).toBe(revision);
-    expect(server.requests[1]?.headers.get('x-correlation-id')).toBe(requestCorrelation);
-  }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped),
-);
+it.layer(FetchHttpClient.layer)((suite) => {
+  suite.effect(
+    'pins enrollment revision, tenant, Legal Entity and correlation before a caller can mutate its input',
+    () =>
+      Effect.gen(function* pinnedScheduledAuthority() {
+        const server = yield* nativeOwnerServer('current');
+        const mutableInput = {
+          ...profileInput,
+          partyRef: { ...partyRef },
+          sellingLegalEntityRef: { ...sellingLegalEntityRef },
+        };
+        const execute = retailCustomerProfileActionExecutor(mutableInput, crypto);
+        mutableInput.compositionRevision = 'b'.repeat(64);
+        mutableInput.requestCorrelation = 'mutated-correlation';
+        Object.assign(mutableInput.partyRef, { tenantId: '90000000-0000-4000-8000-000000000001' });
+        Object.assign(mutableInput.sellingLegalEntityRef, { resourceId: '70000000-0000-4000-8000-000000000001' });
+        yield* execute(profilePayload, 'mutated-correlation', { idempotencyKey: 'profile-invocation' }).pipe(
+          Effect.provideContext(server.context),
+        );
+        expect(server.requests[0]?.payload).toEqual(delegationPayload);
+        expect(server.requests[1]?.headers.get('x-ontos-composition-revision')).toBe(revision);
+        expect(server.requests[1]?.headers.get('x-correlation-id')).toBe(requestCorrelation);
+      }),
+  );
+});
 
 for (const state of ['NOT_STARTED', 'RETRYABLE', 'RUNNING', 'COMMITTED', 'REJECTED'] as const) {
   it.effect(`projects ${state} over exact selected-release owner recovery without dispatch`, () =>
@@ -341,10 +333,7 @@ for (const state of ['NOT_STARTED', 'RETRYABLE', 'RUNNING', 'COMMITTED', 'REJECT
         { compositionRevision: revision, legalEntityId, originator, requestCorrelation, tenantId },
         payload,
         crypto,
-      ).pipe(
-        Effect.provide(configured(server.baseUrl)),
-        Effect.provideService(FetchHttpClient.Fetch, server.nativeFetch),
-      );
+      ).pipe(Effect.provideContext(server.context));
       expect(outcome.state).toBe(state);
       expect(outcome.retryCommand).toBe(state === 'NOT_STARTED' || state === 'RETRYABLE');
       expect(server.requests).toHaveLength(2);
@@ -356,20 +345,18 @@ for (const state of ['NOT_STARTED', 'RETRYABLE', 'RUNNING', 'COMMITTED', 'REJECT
   );
 }
 
-it.effect('never treats a 202 profile proposal as an ensured committed profile', () =>
-  Effect.gen(function* profileProposalIsNotCommit() {
-    const server = yield* nativeOwnerServer('current', 'NOT_STARTED', true);
-    const outcome = yield* retailCustomerProfileActionExecutor(profileInput, crypto)(
-      profilePayload,
-      requestCorrelation,
-      { idempotencyKey: 'pending-profile-owner' },
-    ).pipe(
-      Effect.provide(configured(server.baseUrl)),
-      Effect.provideService(FetchHttpClient.Fetch, server.nativeFetch),
-      Effect.flip,
-    );
-    expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(outcome)).toBe(true);
-    expect(server.requests.filter(({ path }) => path.includes('/actions/'))).toHaveLength(1);
-    expect(server.requests.some(({ path }) => path.endsWith('/bind-retail-portal-profile'))).toBe(false);
-  }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped),
-);
+it.layer(FetchHttpClient.layer)((suite) => {
+  suite.effect('never treats a 202 profile proposal as an ensured committed profile', () =>
+    Effect.gen(function* profileProposalIsNotCommit() {
+      const server = yield* nativeOwnerServer('current', 'NOT_STARTED', true);
+      const outcome = yield* retailCustomerProfileActionExecutor(profileInput, crypto)(
+        profilePayload,
+        requestCorrelation,
+        { idempotencyKey: 'pending-profile-owner' },
+      ).pipe(Effect.provideContext(server.context), Effect.flip);
+      expect(Schema.is(CommerceEnrollmentOwnerEffectUnavailable)(outcome)).toBe(true);
+      expect(server.requests.filter(({ path }) => path.includes('/actions/'))).toHaveLength(1);
+      expect(server.requests.some(({ path }) => path.endsWith('/bind-retail-portal-profile'))).toBe(false);
+    }),
+  );
+});

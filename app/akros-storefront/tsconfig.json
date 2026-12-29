@@ -17,6 +17,18 @@
     "plugins": [
       {
         "name": "next"
+      },
+      {
+        "name": "@effect/language-service",
+        "diagnostics": true,
+        "ignoreEffectErrorsInTscExitCode": false,
+        "diagnosticSeverity": {
+          "anyUnknownInErrorContext": "error",
+          "schemaSyncInEffect": "error",
+          "strictEffectProvide": "error",
+          "unstableApiUsage": "suggestion"
+        },
+        "overrides": []
       }
     ],
     "paths": {

@@ -45,13 +45,11 @@ it.effect(
         workloads,
         (workloadKey) =>
           Effect.gen(function* workloadProviderName() {
-            const rejection = yield* Effect.tryPromise({
-              catch: (cause) => cause,
-              try: () =>
-                auth.api.createApiKey({
-                  body: { expiresIn: 86_400, name: `workload:${workloadKey}`, userId: 'fixture-platform-owner' },
-                }),
-            }).pipe(Effect.flip);
+            const { cause: rejection } = yield* Effect.tryPromise(() =>
+              auth.api.createApiKey({
+                body: { expiresIn: 86_400, name: `workload:${workloadKey}`, userId: 'fixture-platform-owner' },
+              }),
+            ).pipe(Effect.flip);
             expect(rejection).toMatchObject({ body: { code: 'INVALID_NAME_LENGTH' } });
             const name = workloadCredentialProviderName(workloadKey);
             const created = yield* Effect.promise(() =>

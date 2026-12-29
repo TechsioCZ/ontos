@@ -1,5 +1,5 @@
 import { CommunicationRecipientPrivacySchema } from '@app/communications-contracts/communication-request';
-import { Effect, Schema } from 'effect';
+import { Layer, Context, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { AudienceSlotKeySchema, RecipientRoleSchema } from '../../src/domain/catalog/vocabulary.ts';
@@ -27,17 +27,20 @@ const declaredFrom = (privacy: PublishedPrivacy) =>
     const request = communicationRequest({ bindings: [recipient] });
     const [published, ...others] = request.originalRecipients;
     const sourceRecipients: typeof request.originalRecipients = [
-      { ...published, privacy: Schema.decodeUnknownSync(CommunicationRecipientPrivacySchema)(privacy) },
+      { ...published, privacy: yield* Schema.decodeUnknownEffect(CommunicationRecipientPrivacySchema)(privacy) },
       ...others,
     ];
-    return yield* (yield* ProcessingScopeDeclaration).declare({
+    return yield* Context.get(
+      yield* Layer.build(sourceDeclaredProcessingScopeLayer),
+      ProcessingScopeDeclaration,
+    ).declare({
       binding: recipient,
       request: fixtureRequest(),
       slotKey: AudienceSlotKeySchema.make('primary'),
       sourceRecipients,
       type: fixtureType(),
     });
-  }).pipe(Effect.provide(sourceDeclaredProcessingScopeLayer));
+  });
 
 const queryOf = (scope: ProcessingEligibilityQuery['scope']): ProcessingEligibilityQuery => ({
   occurrence: fixtureRequest().occurrence,

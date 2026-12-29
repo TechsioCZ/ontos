@@ -126,7 +126,7 @@ it.effect('admits, merges into the durable queue, then publishes the wake of tha
     const result = yield* handleRequestSearchProjectionWork(payload, context);
     expect(result).toEqual({ requestId: invocationId });
     expect(order).toEqual(['admission', `enqueue:${invocationId}:ENROLL`, 'event', 'outbox']);
-    const wake = Schema.decodeUnknownSync(OutboxPayloadSchema)(
+    const wake = yield* Schema.decodeUnknownEffect(OutboxPayloadSchema)(
       { requestId: invocationId, sellingLegalEntityId: seller },
       PROJECTION_WORK_PARSE_OPTIONS,
     );
@@ -245,37 +245,37 @@ const sellerScopes = () => {
   return { fanout, opened, statements };
 };
 
-it.effect('a foreign delivery has no build authority and opens no seller scope', () =>
-  Effect.gen(function* refusesForeignDelivery() {
-    const { fanout, opened, statements } = sellerScopes();
-    const foreign = [
-      deliveryContext,
-      attestOutboxWorkerHandlerContext({ ...deliveryContext, producerModuleKey: 'commerce.catalog' }),
-      attestOutboxWorkerHandlerContext({ ...deliveryContext, workerKey: 'commerce.search.other-worker' }),
-      attestOutboxWorkerHandlerContext({ ...deliveryContext, legalEntityScope: 'forbidden' }),
-    ];
-    for (const context of foreign) {
-      const refused = yield* handleRunSearchProjectionWork(wake, context).pipe(
-        Effect.provide(discoveryProjectionStoreLive),
-        Effect.provideService(OutboxWorkerLegalEntityScopeFanout, fanout),
-        Effect.flip,
-      );
-      expect(Schema.is(CoreSearchProjectionUnavailable)(refused)).toBe(true);
-    }
-    expect(opened).toEqual([]);
-    expect(statements).toEqual([]);
-  }),
-);
+it.layer(discoveryProjectionStoreLive)((suite) => {
+  suite.effect('a foreign delivery has no build authority and opens no seller scope', () =>
+    Effect.gen(function* refusesForeignDelivery() {
+      const { fanout, opened, statements } = sellerScopes();
+      const foreign = [
+        deliveryContext,
+        attestOutboxWorkerHandlerContext({ ...deliveryContext, producerModuleKey: 'commerce.catalog' }),
+        attestOutboxWorkerHandlerContext({ ...deliveryContext, workerKey: 'commerce.search.other-worker' }),
+        attestOutboxWorkerHandlerContext({ ...deliveryContext, legalEntityScope: 'forbidden' }),
+      ];
+      for (const context of foreign) {
+        const refused = yield* handleRunSearchProjectionWork(wake, context).pipe(
+          Effect.provideService(OutboxWorkerLegalEntityScopeFanout, fanout),
+          Effect.flip,
+        );
+        expect(Schema.is(CoreSearchProjectionUnavailable)(refused)).toBe(true);
+      }
+      expect(opened).toEqual([]);
+      expect(statements).toEqual([]);
+    }),
+  );
 
-it.effect('a verified delivery claims the lease of the seller it names and never touches another seller', () =>
-  Effect.gen(function* isolatesTheSeller() {
-    const { fanout, opened, statements } = sellerScopes();
-    yield* handleRunSearchProjectionWork(wake, attestOutboxWorkerHandlerContext(deliveryContext)).pipe(
-      Effect.provide(discoveryProjectionStoreLive),
-      Effect.provideService(OutboxWorkerLegalEntityScopeFanout, fanout),
-    );
-    expect(opened).toEqual([otherSeller, seller]);
-    expect(statements.length).toBeGreaterThan(0);
-    expect(statements.every((statement) => statement.seller === seller)).toBe(true);
-  }),
-);
+  suite.effect('a verified delivery claims the lease of the seller it names and never touches another seller', () =>
+    Effect.gen(function* isolatesTheSeller() {
+      const { fanout, opened, statements } = sellerScopes();
+      yield* handleRunSearchProjectionWork(wake, attestOutboxWorkerHandlerContext(deliveryContext)).pipe(
+        Effect.provideService(OutboxWorkerLegalEntityScopeFanout, fanout),
+      );
+      expect(opened).toEqual([otherSeller, seller]);
+      expect(statements.length).toBeGreaterThan(0);
+      expect(statements.every((statement) => statement.seller === seller)).toBe(true);
+    }),
+  );
+});

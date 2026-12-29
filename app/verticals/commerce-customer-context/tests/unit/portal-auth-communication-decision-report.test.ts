@@ -1,4 +1,4 @@
-import { DateTime, Effect, Layer, Option, Ref, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { PortalAuthIssuanceRefSchema } from '../../shared/portal-auth-communications.ts';
@@ -76,13 +76,11 @@ const reportedAfterRelay = Effect.fn('PortalAuthDecisionReportTest.run')(functio
     outcome: Option.some('{"outcome":"RELAYED"}'),
     state: 'RELAYED',
   });
-  const reporter = yield* CommercePortalAuthCommunicationDecisionReporter.pipe(
-    Effect.provide(
-      communicationDecisionReporterLayer.pipe(
-        Layer.provide(Layer.succeed(CommercePortalAuthCommunicationStore, store.service)),
-      ),
+  const reporter = yield* Layer.build(
+    communicationDecisionReporterLayer.pipe(
+      Layer.provide(Layer.succeed(CommercePortalAuthCommunicationStore, store.service)),
     ),
-  );
+  ).pipe(Effect.map(Context.get(CommercePortalAuthCommunicationDecisionReporter)));
   const report = 'refused' in answer ? reporter.refused(request, answer.refused) : reporter.decided(request, answer);
   yield* report;
   const first = (yield* Ref.get(store.outbox)).get(name);

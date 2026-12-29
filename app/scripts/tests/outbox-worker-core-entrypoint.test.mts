@@ -115,81 +115,86 @@ const WorkerPackageSchema = Schema.fromJsonString(
   }),
 );
 
-it.live('bundles every deployed worker with the original production dependency resolver', () =>
-  Effect.gen(function* actualHostedWorkerBundle() {
-    const workspaceRoot = path.resolve(import.meta.dirname, '../..');
-    const fs = yield* FileSystem.FileSystem;
-    const nativePath = yield* Path.Path;
-    const packages: Parameters<typeof makeProductionDependenciesPlugin>[0]['packages'] = new Map();
-    const workerHostEntries = new Map<string, string>();
-    for (const directory of ['packages', 'apps', 'verticals']) {
-      const parent = path.join(workspaceRoot, directory);
-      for (const entry of yield* fs.readDirectory(parent)) {
-        const manifestFile = path.join(parent, entry, 'package.json');
-        if (yield* fs.exists(manifestFile)) {
-          const manifest = yield* Schema.decodeUnknownEffect(WorkerPackageSchema)(
-            yield* fs.readFileString(manifestFile),
-          );
-          const { exports: packageExports, ...packageManifest } = manifest;
-          packages.set(manifest.name, { manifest: packageManifest });
-          const workerHost = packageExports?.['./outbox-worker-host'];
-          if (workerHost !== undefined) {
-            workerHostEntries.set(`${manifest.name}/outbox-worker-host`, path.posix.join(directory, entry, workerHost));
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('bundles every deployed worker with the original production dependency resolver', () =>
+    Effect.gen(function* actualHostedWorkerBundle() {
+      const workspaceRoot = path.resolve(import.meta.dirname, '../..');
+      const fs = yield* FileSystem.FileSystem;
+      const nativePath = yield* Path.Path;
+      const packages: Parameters<typeof makeProductionDependenciesPlugin>[0]['packages'] = new Map();
+      const workerHostEntries = new Map<string, string>();
+      for (const directory of ['packages', 'apps', 'verticals']) {
+        const parent = path.join(workspaceRoot, directory);
+        for (const entry of yield* fs.readDirectory(parent)) {
+          const manifestFile = path.join(parent, entry, 'package.json');
+          if (yield* fs.exists(manifestFile)) {
+            const manifest = yield* Schema.decodeUnknownEffect(WorkerPackageSchema)(
+              yield* fs.readFileString(manifestFile),
+            );
+            const { exports: packageExports, ...packageManifest } = manifest;
+            packages.set(manifest.name, { manifest: packageManifest });
+            const workerHost = packageExports?.['./outbox-worker-host'];
+            if (workerHost !== undefined) {
+              workerHostEntries.set(
+                `${manifest.name}/outbox-worker-host`,
+                path.posix.join(directory, entry, workerHost),
+              );
+            }
           }
         }
       }
-    }
-    const hostSource = yield* fs.readFileString(path.join(workspaceRoot, 'scripts/outbox-worker-host.generated.mts'));
-    const deployedEntries = parseSync('outbox-worker-host.generated.mts', hostSource)
-      .module.staticImports.map((statement) => statement.moduleRequest.value)
-      .filter((specifier) => specifier.endsWith('/outbox-worker-host'));
-    // The generated host is the deployed discovery result; it must enroll many owners, each with a real entry file.
-    expect(deployedEntries.length).toBeGreaterThan(10);
-    const result = yield* Effect.promise(() =>
-      build({
-        absWorkingDir: workspaceRoot,
-        bundle: true,
-        entryPoints: ['scripts/outbox-worker-host.generated.mts'],
-        format: 'esm',
-        logLevel: 'silent',
-        metafile: true,
-        platform: 'node',
-        plugins: [makeProductionDependenciesPlugin({ packages, path: nativePath, workspaceRoot })],
-        target: 'node26',
-        write: false,
-      }),
-    );
-    const inputs = Object.keys(result.metafile.inputs);
-    expect(inputs).toContain('packages/core-runtime/src/outbox/worker-entrypoint.ts');
-    for (const specifier of deployedEntries) {
-      expect(inputs, specifier).toContain(workerHostEntries.get(specifier));
-    }
-    expect(inputs.filter((file) => /\.(?:tsx|css)$/u.test(file))).toEqual([]);
-    const entrypoint = focusedEntrypointValueExports(
-      yield* fs.readFileString(path.join(workspaceRoot, 'packages/core-runtime/src/outbox/worker-entrypoint.ts')),
-    );
-    expect(entrypoint.has('defineDatabaseIdentityEnrollment')).toBe(true);
-    const enrollmentSpecifiers: string[] = [];
-    for (const input of inputs.filter((file) => /^(?:apps|verticals)\/.*\.(?:ts|mts)$/u.test(file))) {
-      const source = yield* fs.readFileString(path.join(workspaceRoot, input));
-      // The materializer's own guard: a re-exported Core name absent from the facade would bundle as undefined.
-      for (const name of coreRuntimeValueReExports(input, source)) {
-        expect(entrypoint.has(name), `${input} re-exports ${name}`).toBe(true);
+      const hostSource = yield* fs.readFileString(path.join(workspaceRoot, 'scripts/outbox-worker-host.generated.mts'));
+      const deployedEntries = parseSync('outbox-worker-host.generated.mts', hostSource)
+        .module.staticImports.map((statement) => statement.moduleRequest.value)
+        .filter((specifier) => specifier.endsWith('/outbox-worker-host'));
+      // The generated host is the deployed discovery result; it must enroll many owners, each with a real entry file.
+      expect(deployedEntries.length).toBeGreaterThan(10);
+      const result = yield* Effect.promise(() =>
+        build({
+          absWorkingDir: workspaceRoot,
+          bundle: true,
+          entryPoints: ['scripts/outbox-worker-host.generated.mts'],
+          format: 'esm',
+          logLevel: 'silent',
+          metafile: true,
+          platform: 'node',
+          plugins: [makeProductionDependenciesPlugin({ packages, path: nativePath, workspaceRoot })],
+          target: 'node26',
+          write: false,
+        }),
+      );
+      const inputs = Object.keys(result.metafile.inputs);
+      expect(inputs).toContain('packages/core-runtime/src/outbox/worker-entrypoint.ts');
+      for (const specifier of deployedEntries) {
+        expect(inputs, specifier).toContain(workerHostEntries.get(specifier));
       }
-      for (const statement of parseSync(input, source).module.staticImports) {
-        if (
-          statement.entries.some(
-            (entry) => !entry.isType && entry.importName.name === 'defineDatabaseIdentityEnrollment',
-          )
-        ) {
-          enrollmentSpecifiers.push(`${input} ${statement.moduleRequest.value}`);
-          expect(statement.moduleRequest.value, input).toBe(WORKER_ENTRY_SPECIFIER);
+      expect(inputs.filter((file) => /\.(?:tsx|css)$/u.test(file))).toEqual([]);
+      const entrypoint = focusedEntrypointValueExports(
+        yield* fs.readFileString(path.join(workspaceRoot, 'packages/core-runtime/src/outbox/worker-entrypoint.ts')),
+      );
+      expect(entrypoint.has('defineDatabaseIdentityEnrollment')).toBe(true);
+      const enrollmentSpecifiers: string[] = [];
+      for (const input of inputs.filter((file) => /^(?:apps|verticals)\/.*\.(?:ts|mts)$/u.test(file))) {
+        const source = yield* fs.readFileString(path.join(workspaceRoot, input));
+        // The materializer's own guard: a re-exported Core name absent from the facade would bundle as undefined.
+        for (const name of coreRuntimeValueReExports(input, source)) {
+          expect(entrypoint.has(name), `${input} re-exports ${name}`).toBe(true);
+        }
+        for (const statement of parseSync(input, source).module.staticImports) {
+          if (
+            statement.entries.some(
+              (entry) => !entry.isType && entry.importName.name === 'defineDatabaseIdentityEnrollment',
+            )
+          ) {
+            enrollmentSpecifiers.push(`${input} ${statement.moduleRequest.value}`);
+            expect(statement.moduleRequest.value, input).toBe(WORKER_ENTRY_SPECIFIER);
+          }
         }
       }
-    }
-    expect(enrollmentSpecifiers.length).toBeGreaterThan(0);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+      expect(enrollmentSpecifiers.length).toBeGreaterThan(0);
+    }),
+  );
+});
 
 it('exports the pool configuration a hosted owner uses to open its own database pool', () => {
   const entrypoint = focusedEntrypointValueExports(

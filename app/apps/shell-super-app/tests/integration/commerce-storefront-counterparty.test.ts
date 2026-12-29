@@ -86,7 +86,7 @@ const decoded = Effect.fn(function* decoded<Value, Encoded>(
 ) {
   yield* expectStatus(world, answer, status);
   expect(answer.headers.get('cache-control')).toBe('no-store');
-  return Schema.decodeUnknownSync(Schema.fromJsonString(schema))(answer.text);
+  return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(answer.text);
 });
 
 interface Request {
@@ -671,90 +671,90 @@ const withholdsSubjectsUnderReconciliation = Effect.fn(function* withholdsSubjec
   yield* expectProblem(world, yield* session.call(profilePath(administered)), 409, 'PROFILE_RECONCILIATION_REQUIRED');
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'Counterparties on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'lists, reads and changes only what the representative’s own Counterparty Commerce Access opens',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* storefrontCounterparties() {
-              const shellLog: string[] = [];
-              yield* captureShellLog(shellLog);
-              const ledger = makeLedger();
-              const composed = yield* makeWorld(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
-                },
-                {
-                  additionalStorefronts: [B2B_APP, SECOND_B2B_APP].map((storefrontAppId) => ({
-                    sellingLegalEntityIds: accessCase.companies.slice(0, 1),
-                    storefrontAppId,
-                  })),
-                  routeDeadlineMillis: 60_000,
-                  unitEnvironment: rememberingEnvironment(ledger),
-                },
-              );
-              const world = recordingWorld(composed, ledger);
-              const [client, secondClient] = world.additionalStorefronts;
-              for (const [appId, storefront] of [
-                [B2B_APP, client],
-                [SECOND_B2B_APP, secondClient],
-              ] as const) {
-                yield* seedStorefront(accessCase, {
-                  allowedChannels: '["B2B"]',
-                  appId,
-                  client: storefront,
-                  tenantId: world.tenantA,
-                });
-              }
-              expect([client, secondClient]).not.toContain(undefined);
-              const bearer = yield* world.accessToken(client ?? world.storefront);
-              const otherBearer = yield* world.accessToken(secondClient ?? world.storefront);
-              const seeded = yield* seedCounterparties(world);
-              for (const counterparty of [seeded.administered, seeded.bought, seeded.elsewhere]) {
-                remember(ledger, 'counterparty id', counterparty.counterpartyId);
-                remember(ledger, 'counterparty profile id', counterparty.profileId);
-              }
-              for (const value of [seeded.representative.email, seeded.colleague.email, ...personalValues]) {
-                remember(ledger, 'personal value', value);
-              }
-              const cookie = yield* signIn(world, seeded.representative.email);
-              const representative = sessionOf(world, bearer, cookie);
-              yield* listsOwnCounterparties(world, representative, seeded);
-              yield* keepsChannelsApart(world, { bearer, cookie }, seeded);
-              yield* readsOnlyWithTheExactPermission(world, representative, seeded);
-              yield* maintainsTheSharedAddressBook(world, representative, seeded);
-              yield* delegatesAndRevokesAccess(world, { bearer, representative }, seeded);
-              yield* replacesOnlyTheChangedGrantScope(world, { bearer, otherBearer, representative }, seeded);
-              yield* revokesOnlyAnInvitationItHolds(world, representative, seeded);
-              const correlationId = yield* followedCorrelationId('counterparty');
-              const path = profilePath(seeded.administered);
-              yield* expectStatus(
-                world,
-                yield* world.storefrontCall({ bearer, channel: 'B2B', cookie, correlationId, path }),
-                200,
-              );
-              // Last: it leaves the profiles under an open case.
-              yield* withholdsSubjectsUnderReconciliation(world, representative, seeded);
-              const logs = yield* logsOf(world, shellLog);
-              expectServedReads(logs, correlationId, [
-                { readKey: 'commerce.storefront-registry.api.current-storefront-application', unit: registry },
-                { readKey: 'commerce.customer-context.api.customer-profile-read', unit: customerContext },
-              ]);
-              keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, 'shell']);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('Counterparties on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'lists, reads and changes only what the representative’s own Counterparty Commerce Access opens',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* storefrontCounterparties() {
+            const shellLog: string[] = [];
+            yield* captureShellLog(shellLog);
+            const ledger = makeLedger();
+            const composed = yield* makeWorld(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              {
+                additionalStorefronts: [B2B_APP, SECOND_B2B_APP].map((storefrontAppId) => ({
+                  sellingLegalEntityIds: accessCase.companies.slice(0, 1),
+                  storefrontAppId,
+                })),
+                routeDeadlineMillis: 60_000,
+                unitEnvironment: rememberingEnvironment(ledger),
+              },
+            );
+            const world = recordingWorld(composed, ledger);
+            const [client, secondClient] = world.additionalStorefronts;
+            for (const [appId, storefront] of [
+              [B2B_APP, client],
+              [SECOND_B2B_APP, secondClient],
+            ] as const) {
+              yield* seedStorefront(accessCase, {
+                allowedChannels: '["B2B"]',
+                appId,
+                client: storefront,
+                tenantId: world.tenantA,
+              });
+            }
+            expect([client, secondClient]).not.toContain(undefined);
+            const bearer = yield* world.accessToken(client ?? world.storefront);
+            const otherBearer = yield* world.accessToken(secondClient ?? world.storefront);
+            const seeded = yield* seedCounterparties(world);
+            for (const counterparty of [seeded.administered, seeded.bought, seeded.elsewhere]) {
+              remember(ledger, 'counterparty id', counterparty.counterpartyId);
+              remember(ledger, 'counterparty profile id', counterparty.profileId);
+            }
+            for (const value of [seeded.representative.email, seeded.colleague.email, ...personalValues]) {
+              remember(ledger, 'personal value', value);
+            }
+            const cookie = yield* signIn(world, seeded.representative.email);
+            const representative = sessionOf(world, bearer, cookie);
+            yield* listsOwnCounterparties(world, representative, seeded);
+            yield* keepsChannelsApart(world, { bearer, cookie }, seeded);
+            yield* readsOnlyWithTheExactPermission(world, representative, seeded);
+            yield* maintainsTheSharedAddressBook(world, representative, seeded);
+            yield* delegatesAndRevokesAccess(world, { bearer, representative }, seeded);
+            yield* replacesOnlyTheChangedGrantScope(world, { bearer, otherBearer, representative }, seeded);
+            yield* revokesOnlyAnInvitationItHolds(world, representative, seeded);
+            const correlationId = yield* followedCorrelationId('counterparty');
+            const path = profilePath(seeded.administered);
+            yield* expectStatus(
+              world,
+              yield* world.storefrontCall({ bearer, channel: 'B2B', cookie, correlationId, path }),
+              200,
+            );
+            // Last: it leaves the profiles under an open case.
+            yield* withholdsSubjectsUnderReconciliation(world, representative, seeded);
+            const logs = yield* logsOf(world, shellLog);
+            expectServedReads(logs, correlationId, [
+              { readKey: 'commerce.storefront-registry.api.current-storefront-application', unit: registry },
+              { readKey: 'commerce.customer-context.api.customer-profile-read', unit: customerContext },
+            ]);
+            keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, 'shell']);
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});

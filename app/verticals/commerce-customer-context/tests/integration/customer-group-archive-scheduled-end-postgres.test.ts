@@ -1067,8 +1067,8 @@ const nativeFixture = Effect.fn('GroupArchive.nativeFixture')(function* nativeFi
   };
 });
 
-it.live('ends a genuinely scheduled membership at Archive and never restores it through Reactivate', () =>
-  Effect.scoped(
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect('ends a genuinely scheduled membership at Archive and never restores it through Reactivate', () =>
     Effect.gen(function* scheduledArchive() {
       const test = yield* nativeFixture();
       const group = yield* test.create('MAIN');
@@ -1309,12 +1309,10 @@ it.live('ends a genuinely scheduled membership at Archive and never restores it 
         next.membershipRef,
       ]);
       expect(yield* test.membershipRows()).toHaveLength(2);
-    }).pipe(Effect.provide(services)),
-  ),
-);
+    }),
+  );
 
-it.live('keeps exact real profile identity, kind and overlap boundaries through registered Actions', () =>
-  Effect.scoped(
+  suite.effect('keeps exact real profile identity, kind and overlap boundaries through registered Actions', () =>
     Effect.gen(function* exactProfileBoundaries() {
       const test = yield* nativeFixture();
       const other = yield* test.createProfile();
@@ -1361,12 +1359,10 @@ it.live('keeps exact real profile identity, kind and overlap boundaries through 
       ]);
       expect(yield* test.membershipRows()).toHaveLength(2);
       yield* test.permissions();
-    }).pipe(Effect.provide(services)),
-  ),
-);
+    }),
+  );
 
-it.live('preserves exact end boundaries and cancelled future periods', () =>
-  Effect.scoped(
+  suite.effect('preserves exact end boundaries and cancelled future periods', () =>
     Effect.gen(function* archiveBoundaries() {
       const test = yield* nativeFixture();
       const group = yield* test.create('BOUNDARIES');
@@ -1420,12 +1416,10 @@ it.live('preserves exact end boundaries and cancelled future periods', () =>
       expect(yield* test.membershipRows()).toEqual(deniedBefore);
       const effectiveFuture = yield* test.read(future);
       expect(effectiveFuture.items).toEqual([]);
-    }).pipe(Effect.provide(services)),
-  ),
-);
+    }),
+  );
 
-it.live('cancels a future-ended never-effective period and atomically rolls back failed Archive', () =>
-  Effect.scoped(
+  suite.effect('cancels a future-ended never-effective period and atomically rolls back failed Archive', () =>
     Effect.gen(function* futureAndRollback() {
       const test = yield* nativeFixture();
       const group = yield* test.create('FUTURE_END');
@@ -1484,9 +1478,9 @@ it.live('cancels a future-ended never-effective period and atomically rolls back
       expect(
         (yield* test.membershipRows()).find((row) => row.customerGroupMembershipId === member.membershipRef.resourceId),
       ).toEqual(native);
-    }).pipe(Effect.provide(services)),
-  ),
-);
+    }),
+  );
+});
 
 const serialization = Effect.fn('GroupArchive.serialization')(function* serialization(first: 'ARCHIVE' | 'REMOVE') {
   const test = yield* nativeFixture();
@@ -1600,41 +1594,41 @@ const serialization = Effect.fn('GroupArchive.serialization')(function* serializ
   expect((yield* test.read((yield* test.now()).at)).items).toEqual([]);
 });
 
-it.live('serializes committed future Remove before waiting Archive without skipping ENDED', () =>
-  Effect.scoped(serialization('REMOVE').pipe(Effect.provide(services))),
-);
-it.live('serializes Archive before conflicting Remove without overwriting archive end', () =>
-  Effect.scoped(serialization('ARCHIVE').pipe(Effect.provide(services))),
-);
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect('serializes committed future Remove before waiting Archive without skipping ENDED', () =>
+    serialization('REMOVE'),
+  );
+  suite.effect('serializes Archive before conflicting Remove without overwriting archive end', () =>
+    serialization('ARCHIVE'),
+  );
 
-it.live('cancels a never-effective membership beginning exactly at Archive without invalid interval mutation', () =>
-  Effect.scoped(
-    Effect.gen(function* startsAtArchive() {
-      const test = yield* nativeFixture();
-      const group = yield* test.create('EXACT_START');
-      const at = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe((yield* test.now()).at), { seconds: 2 }));
-      const member = yield* test.assign(group.groupRef, at);
-      yield* test.admin.execute(
-        sql`select pg_sleep(greatest(0, extract(epoch from ${at}::timestamptz - clock_timestamp())))`,
-        'objects',
-      );
-      const result = yield* test.archive(group, at);
-      expect(result).toMatchObject({ cancelledCount: 1, endedCount: 0 });
-      const native = (yield* test.membershipRows()).find(
-        (row) => row.customerGroupMembershipId === member.membershipRef.resourceId,
-      );
-      expect(native?.lifecycle).toBe('CANCELLED');
-      expect(native?.effectiveFrom.toISOString()).toBe(at);
-      expect(native?.effectiveTo).toBeNull();
-      const { at: revivedAt } = yield* test.now();
-      yield* test.reactivate(result.group, revivedAt);
-      expect((yield* test.read(revivedAt)).items).toEqual([]);
-    }).pipe(Effect.provide(services)),
-  ),
-);
+  suite.effect(
+    'cancels a never-effective membership beginning exactly at Archive without invalid interval mutation',
+    () =>
+      Effect.gen(function* startsAtArchive() {
+        const test = yield* nativeFixture();
+        const group = yield* test.create('EXACT_START');
+        const at = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe((yield* test.now()).at), { seconds: 2 }));
+        const member = yield* test.assign(group.groupRef, at);
+        yield* test.admin.execute(
+          sql`select pg_sleep(greatest(0, extract(epoch from ${at}::timestamptz - clock_timestamp())))`,
+          'objects',
+        );
+        const result = yield* test.archive(group, at);
+        expect(result).toMatchObject({ cancelledCount: 1, endedCount: 0 });
+        const native = (yield* test.membershipRows()).find(
+          (row) => row.customerGroupMembershipId === member.membershipRef.resourceId,
+        );
+        expect(native?.lifecycle).toBe('CANCELLED');
+        expect(native?.effectiveFrom.toISOString()).toBe(at);
+        expect(native?.effectiveTo).toBeNull();
+        const { at: revivedAt } = yield* test.now();
+        yield* test.reactivate(result.group, revivedAt);
+        expect((yield* test.read(revivedAt)).items).toEqual([]);
+      }),
+  );
 
-it.live('denies wrong native Tenant or SLE settings before disclosing membership rows', () =>
-  Effect.scoped(
+  suite.effect('denies wrong native Tenant or SLE settings before disclosing membership rows', () =>
     Effect.gen(function* nativeScopeDenials() {
       const test = yield* nativeFixture();
       const group = yield* test.create('SCOPE');
@@ -1669,12 +1663,10 @@ it.live('denies wrong native Tenant or SLE settings before disclosing membership
         expect(Option.getOrThrow(findPostgresFailure(failure)).code).toBe('42501');
       }
       expect(yield* test.membershipRows()).toEqual(before);
-    }).pipe(Effect.provide(services)),
-  ),
-);
+    }),
+  );
 
-it.live('refuses Archive at the gate before any owner write when the capability is denied', () =>
-  Effect.scoped(
+  suite.effect('refuses Archive at the gate before any owner write when the capability is denied', () =>
     Effect.gen(function* deniedArchiveGate() {
       // The v2 capability is scope-wide (Q2), so one principal no longer differs from another by a
       // tuple; the denial under test is the gate's own answer for the Archive capability. Setup
@@ -1695,12 +1687,10 @@ it.live('refuses Archive at the gate before any owner write when the capability 
 
       expect(Schema.is(ActionPermissionDenied)(denied)).toBe(true);
       expect(yield* test.membershipRows()).toEqual(deniedBefore);
-    }).pipe(Effect.provide(services)),
-  ),
-);
+    }),
+  );
 
-it.live('keeps native source processing class explicit despite untrusted projection settings', () =>
-  Effect.scoped(
+  suite.effect('keeps native source processing class explicit despite untrusted projection settings', () =>
     Effect.gen(function* nativeProcessingClassIsolation() {
       const test = yield* nativeFixture();
       const group = yield* test.create('PROCESSING_CLASS', 'Internal source processing-class isolation');
@@ -1879,12 +1869,10 @@ it.live('keeps native source processing class explicit despite untrusted project
       expect(proofs).toHaveLength(1);
       expect(proofs[0]?.processingKind).toBe('ORG_BUSINESS_REFERENCE');
       expect(yield* test.membershipRows()).toHaveLength(1);
-    }).pipe(Effect.provide(services)),
-  ),
-);
+    }),
+  );
 
-it.live('governs explicit organization source memberships with safe native receipts and events', () =>
-  Effect.scoped(
+  suite.effect('governs explicit organization source memberships with safe native receipts and events', () =>
     Effect.gen(function* organizationSourceMembership() {
       const test = yield* nativeFixture('allowed', 'source');
       const firstGroup = yield* test.create('ORG_SOURCE_FIRST', 'Internal explicit Organization source cohort');
@@ -1963,7 +1951,12 @@ it.live('governs explicit organization source memberships with safe native recei
         groupRefs: [secondGroup.groupRef],
         operation: 'PARTIAL',
         reasonCode: 'SOURCE_PARTIAL_SET_ASSERTED',
-        source: { ...assign.source, assertionId: 'organization-source-2', effectId: 'organization-source-2', order: 2 },
+        source: {
+          ...assign.source,
+          assertionId: 'organization-source-2',
+          effectId: 'organization-source-2',
+          order: 2,
+        },
       });
       yield* test.applySource(partial);
       const future = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(at), { hours: 1 }));
@@ -1974,7 +1967,12 @@ it.live('governs explicit organization source memberships with safe native recei
         membershipRef: firstItem.membership.membershipRef,
         operation: 'REMOVE',
         reasonCode: 'SOURCE_MEMBERSHIP_WITHDRAWN',
-        source: { ...assign.source, assertionId: 'organization-source-3', effectId: 'organization-source-3', order: 3 },
+        source: {
+          ...assign.source,
+          assertionId: 'organization-source-3',
+          effectId: 'organization-source-3',
+          order: 3,
+        },
       });
       yield* test.applySource(remove);
       const complete = yield* Schema.decodeUnknownEffect(OrganizationMembershipSourcePayloadSchema)({
@@ -1984,7 +1982,12 @@ it.live('governs explicit organization source memberships with safe native recei
         groupRefs: [],
         operation: 'COMPLETE',
         reasonCode: 'SOURCE_COMPLETE_SET_RECONCILED',
-        source: { ...assign.source, assertionId: 'organization-source-4', effectId: 'organization-source-4', order: 4 },
+        source: {
+          ...assign.source,
+          assertionId: 'organization-source-4',
+          effectId: 'organization-source-4',
+          order: 4,
+        },
       });
       const admission = yield* Schema.decodeUnknownEffect(AdmitCustomerGroupMembershipSnapshotPayloadSchema)({
         completenessContract: {
@@ -2035,12 +2038,10 @@ it.live('governs explicit organization source memberships with safe native recei
         expect(evidence.outbox.filter((message) => message.domainEventId === event.domainEventId)).toHaveLength(1);
       }
       expect((yield* test.membershipRows()).every((membership) => membership.lifecycle === 'ENDED')).toBe(true);
-    }).pipe(Effect.provide(services)),
-  ),
-);
+    }),
+  );
 
-it.live('commits source effects once and gates historical receipts through governed owner operations', () =>
-  Effect.scoped(
+  suite.effect('commits source effects once and gates historical receipts through governed owner operations', () =>
     Effect.gen(function* sourceMembership() {
       const oldSql = yield* Config.Boolean('ONTOS_GROUP_ARCHIVE_PRE_MIGRATION').pipe(Config.withDefault(false));
       if (oldSql) {
@@ -2197,265 +2198,268 @@ it.live('commits source effects once and gates historical receipts through gover
       expect(yield* Effect.flip(test.applySource(rotated))).toMatchObject({ code: 'TARGET_INELIGIBLE' });
       expect(yield* test.membershipRows()).toHaveLength(1);
     }),
-  ).pipe(Effect.provide(services)),
-);
+  );
 
-it.live('reconciles only the exact source manager and preserves scheduled removal through group reactivation', () =>
-  Effect.scoped(
-    Effect.gen(function* sourceCompleteMembership() {
-      const test = yield* nativeFixture('allowed', 'source');
-      const manualGroup = yield* test.create('SOURCE_MANUAL', 'Internal manual membership retention');
-      const ownedGroup = yield* test.create('SOURCE_OWNED', 'Internal source E assigned customer cohort');
-      const foreignGroup = yield* test.create('SOURCE_FOREIGN', 'Internal source F assigned customer cohort');
-      const { at } = yield* test.now();
-      const manual = yield* test.assign(manualGroup.groupRef, at);
-      const payload = (issuer: string, group: typeof ownedGroup, order: number) =>
-        Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
-          effectiveAt: at,
-          groupRef: group.groupRef,
-          manager: {
-            factFamily: 'CUSTOMER_GROUP_MEMBERSHIP',
+  suite.effect(
+    'reconciles only the exact source manager and preserves scheduled removal through group reactivation',
+    () =>
+      Effect.gen(function* sourceCompleteMembership() {
+        const test = yield* nativeFixture('allowed', 'source');
+        const manualGroup = yield* test.create('SOURCE_MANUAL', 'Internal manual membership retention');
+        const ownedGroup = yield* test.create('SOURCE_OWNED', 'Internal source E assigned customer cohort');
+        const foreignGroup = yield* test.create('SOURCE_FOREIGN', 'Internal source F assigned customer cohort');
+        const { at } = yield* test.now();
+        const manual = yield* test.assign(manualGroup.groupRef, at);
+        const payload = (issuer: string, group: typeof ownedGroup, order: number) =>
+          Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
+            effectiveAt: at,
+            groupRef: group.groupRef,
+            manager: {
+              factFamily: 'CUSTOMER_GROUP_MEMBERSHIP',
+              issuer,
+              sourceNamespace: 'membership',
+              tenantId: test.tenantId,
+            },
+            operation: 'ASSIGN',
+            profile: test.subject,
+            reason: 'INTERNAL_CONTRACT explicit source assignment',
+            route: { id: issuer, revision: '1' },
+            source: {
+              assertionId: `${issuer}-${order}`,
+              effectId: `${issuer}-${order}`,
+              order,
+              sourceRecordId: 'internal-profile',
+            },
+          });
+        for (const issuer of ['source-e', 'source-f']) {
+          yield* test.admin.insert(customerGroupMembershipSourceRoutes).values({
+            active: true,
+            allowComplete: true,
             issuer,
+            legalEntityId: test.legalEntityId,
+            principalId: test.fixture.manager.principalId,
+            routeId: issuer,
+            routeRevision: '1',
             sourceNamespace: 'membership',
             tenantId: test.tenantId,
-          },
-          operation: 'ASSIGN',
-          profile: test.subject,
-          reason: 'INTERNAL_CONTRACT explicit source assignment',
-          route: { id: issuer, revision: '1' },
-          source: {
-            assertionId: `${issuer}-${order}`,
-            effectId: `${issuer}-${order}`,
-            order,
-            sourceRecordId: 'internal-profile',
-          },
-        });
-      for (const issuer of ['source-e', 'source-f']) {
-        yield* test.admin.insert(customerGroupMembershipSourceRoutes).values({
-          active: true,
-          allowComplete: true,
-          issuer,
-          legalEntityId: test.legalEntityId,
-          principalId: test.fixture.manager.principalId,
-          routeId: issuer,
-          routeRevision: '1',
-          sourceNamespace: 'membership',
-          tenantId: test.tenantId,
-        });
-      }
-      const firstInput = yield* payload('source-e', ownedGroup, 1);
-      const first = yield* test.applySource(firstInput);
-      const foreignInput = yield* payload('source-f', foreignGroup, 1);
-      yield* test.applySource(foreignInput);
-      const satisfied = yield* test.applySource(yield* payload('source-e', manualGroup, 2));
-      expect(satisfied.items).toEqual([{ groupRef: manualGroup.groupRef, outcome: 'SATISFIED_BY_OTHER_MANAGER' }]);
-      const complete = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
-        ...firstInput,
-        completenessProofRef: 'internal-complete-3',
-        groupRefs: [],
-        operation: 'COMPLETE',
-        source: { ...firstInput.source, assertionId: 'source-e-3', effectId: 'source-e-3', order: 3 },
-      });
-      expect(yield* Effect.flip(test.applySource(complete))).toMatchObject({ code: 'SOURCE_AUTHORITY_DENIED' });
-      const invalidComplete = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
-        ...complete,
-        completenessProofRef: 'internal-invalid-complete-3',
-        groupRefs: [{ ...ownedGroup.groupRef, resourceId: randomUUID() }],
-      });
-      const completenessContract = {
-        coverage: 'ALL_GROUP_MEMBERSHIPS_FOR_EXACT_PROFILE',
-        ref: 'internal-qualified-membership-snapshot',
-        revision: '1',
-      };
-      const invalidAdmission = yield* Schema.decodeUnknownEffect(AdmitCustomerGroupMembershipSnapshotPayloadSchema)({
-        completenessContract,
-        expiresAt: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe((yield* test.now()).at), { hours: 1 })),
-        snapshot: invalidComplete,
-      });
-      // A caller cannot turn its own declaration into authority on an unqualified route.
-      expect(yield* Effect.flip(test.admitSnapshot(invalidAdmission))).toMatchObject({
-        code: 'SOURCE_AUTHORITY_DENIED',
-      });
-      // INTERNAL_CONTRACT operator qualification, independent from incoming snapshot contents.
-      yield* test.admin
-        .update(customerGroupMembershipSourceRoutes)
-        .set({
-          completenessContractCoverage: completenessContract.coverage,
-          completenessContractRef: completenessContract.ref,
-          completenessContractRevision: completenessContract.revision,
-        })
-        .where(
-          and(
-            eq(customerGroupMembershipSourceRoutes.tenantId, test.tenantId),
-            eq(customerGroupMembershipSourceRoutes.legalEntityId, test.legalEntityId),
-          ),
-        );
-      expect(yield* Effect.flip(test.admitSnapshot(invalidAdmission))).toMatchObject({ code: 'TARGET_NOT_FOUND' });
-      expect((yield* test.read(at)).items).toHaveLength(3);
-      const foreignAdmission = yield* Schema.decodeUnknownEffect(AdmitCustomerGroupMembershipSnapshotPayloadSchema)({
-        completenessContract,
-        expiresAt: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe((yield* test.now()).at), { hours: 1 })),
-        snapshot: {
-          ...foreignInput,
-          completenessProofRef: 'internal-source-f-proof-2',
-          groupRefs: [foreignGroup.groupRef],
+          });
+        }
+        const firstInput = yield* payload('source-e', ownedGroup, 1);
+        const first = yield* test.applySource(firstInput);
+        const foreignInput = yield* payload('source-f', foreignGroup, 1);
+        yield* test.applySource(foreignInput);
+        const satisfied = yield* test.applySource(yield* payload('source-e', manualGroup, 2));
+        expect(satisfied.items).toEqual([{ groupRef: manualGroup.groupRef, outcome: 'SATISFIED_BY_OTHER_MANAGER' }]);
+        const complete = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
+          ...firstInput,
+          completenessProofRef: 'internal-complete-3',
+          groupRefs: [],
           operation: 'COMPLETE',
-          source: { ...foreignInput.source, assertionId: 'source-f-2', effectId: 'source-f-2', order: 2 },
-        },
-      });
-      const foreignProof = yield* test.admitSnapshot(foreignAdmission);
-      const foreignProofRows = yield* test.admin
-        .select()
-        .from(customerGroupMembershipSnapshotProofs)
-        .where(
-          and(
-            eq(customerGroupMembershipSnapshotProofs.tenantId, test.tenantId),
-            eq(customerGroupMembershipSnapshotProofs.proofRef, foreignProof.proofRef),
-          ),
+          source: { ...firstInput.source, assertionId: 'source-e-3', effectId: 'source-e-3', order: 3 },
+        });
+        expect(yield* Effect.flip(test.applySource(complete))).toMatchObject({ code: 'SOURCE_AUTHORITY_DENIED' });
+        const invalidComplete = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
+          ...complete,
+          completenessProofRef: 'internal-invalid-complete-3',
+          groupRefs: [{ ...ownedGroup.groupRef, resourceId: randomUUID() }],
+        });
+        const completenessContract = {
+          coverage: 'ALL_GROUP_MEMBERSHIPS_FOR_EXACT_PROFILE',
+          ref: 'internal-qualified-membership-snapshot',
+          revision: '1',
+        };
+        const invalidAdmission = yield* Schema.decodeUnknownEffect(AdmitCustomerGroupMembershipSnapshotPayloadSchema)({
+          completenessContract,
+          expiresAt: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe((yield* test.now()).at), { hours: 1 })),
+          snapshot: invalidComplete,
+        });
+        // A caller cannot turn its own declaration into authority on an unqualified route.
+        expect(yield* Effect.flip(test.admitSnapshot(invalidAdmission))).toMatchObject({
+          code: 'SOURCE_AUTHORITY_DENIED',
+        });
+        // INTERNAL_CONTRACT operator qualification, independent from incoming snapshot contents.
+        yield* test.admin
+          .update(customerGroupMembershipSourceRoutes)
+          .set({
+            completenessContractCoverage: completenessContract.coverage,
+            completenessContractRef: completenessContract.ref,
+            completenessContractRevision: completenessContract.revision,
+          })
+          .where(
+            and(
+              eq(customerGroupMembershipSourceRoutes.tenantId, test.tenantId),
+              eq(customerGroupMembershipSourceRoutes.legalEntityId, test.legalEntityId),
+            ),
+          );
+        expect(yield* Effect.flip(test.admitSnapshot(invalidAdmission))).toMatchObject({ code: 'TARGET_NOT_FOUND' });
+        expect((yield* test.read(at)).items).toHaveLength(3);
+        const foreignAdmission = yield* Schema.decodeUnknownEffect(AdmitCustomerGroupMembershipSnapshotPayloadSchema)({
+          completenessContract,
+          expiresAt: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe((yield* test.now()).at), { hours: 1 })),
+          snapshot: {
+            ...foreignInput,
+            completenessProofRef: 'internal-source-f-proof-2',
+            groupRefs: [foreignGroup.groupRef],
+            operation: 'COMPLETE',
+            source: { ...foreignInput.source, assertionId: 'source-f-2', effectId: 'source-f-2', order: 2 },
+          },
+        });
+        const foreignProof = yield* test.admitSnapshot(foreignAdmission);
+        const foreignProofRows = yield* test.admin
+          .select()
+          .from(customerGroupMembershipSnapshotProofs)
+          .where(
+            and(
+              eq(customerGroupMembershipSnapshotProofs.tenantId, test.tenantId),
+              eq(customerGroupMembershipSnapshotProofs.proofRef, foreignProof.proofRef),
+            ),
+          );
+        expect(foreignProofRows).toHaveLength(1);
+        const producerInvocationId = foreignProofRows[0]?.qualifiedByActionInvocationId;
+        expect(producerInvocationId).not.toBeNull();
+        const producerEvidence = yield* test.fixture.evidence(test.coreEvidenceExecutor);
+        const producerAccesses = producerEvidence.accesses.filter(
+          (access) => access.actionInvocationId === producerInvocationId,
         );
-      expect(foreignProofRows).toHaveLength(1);
-      const producerInvocationId = foreignProofRows[0]?.qualifiedByActionInvocationId;
-      expect(producerInvocationId).not.toBeNull();
-      const producerEvidence = yield* test.fixture.evidence(test.coreEvidenceExecutor);
-      const producerAccesses = producerEvidence.accesses.filter(
-        (access) => access.actionInvocationId === producerInvocationId,
-      );
-      expect(producerAccesses).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            queryHash: `membership-snapshot-profile:${test.subject.profileRef.resourceId}`,
-            resultCount: 1,
-            targetResourceId: test.subject.profileRef.resourceId,
-            targetResourceType: test.subject.profileRef.resourceType,
-          }),
-          expect.objectContaining({
-            queryHash: `membership-snapshot-group:${foreignGroup.groupRef.resourceId}`,
-            resultCount: 1,
-            targetModuleKey: foreignGroup.groupRef.moduleId,
-            targetResourceId: foreignGroup.groupRef.resourceId,
-            targetResourceType: foreignGroup.groupRef.resourceType,
-          }),
-        ]),
-      );
-      for (const access of producerAccesses) {
-        expect(access.evidenceCaptureMode).toBe('metadata_only');
-        expect(access.evidencePayloadJson).toBeNull();
-      }
-      expect(yield* test.admitSnapshot(foreignAdmission)).toEqual(foreignProof);
-      const replayEvidence = yield* test.fixture.evidence(test.coreEvidenceExecutor);
-      const newProducerAccesses = replayEvidence.accesses.filter(
-        (access) => !producerEvidence.accesses.some((before) => before.dataAccessEventId === access.dataAccessEventId),
-      );
-      expect(
-        newProducerAccesses.filter((access) => access.targetResourceType === foreignGroup.groupRef.resourceType),
-      ).toEqual([]);
-      const admission = yield* Schema.decodeUnknownEffect(AdmitCustomerGroupMembershipSnapshotPayloadSchema)({
-        completenessContract,
-        expiresAt: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe((yield* test.now()).at), { seconds: 5 })),
-        snapshot: complete,
-      });
-      const unqualifiedAdmission = yield* Schema.decodeUnknownEffect(AdmitCustomerGroupMembershipSnapshotPayloadSchema)(
-        {
+        expect(producerAccesses).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              queryHash: `membership-snapshot-profile:${test.subject.profileRef.resourceId}`,
+              resultCount: 1,
+              targetResourceId: test.subject.profileRef.resourceId,
+              targetResourceType: test.subject.profileRef.resourceType,
+            }),
+            expect.objectContaining({
+              queryHash: `membership-snapshot-group:${foreignGroup.groupRef.resourceId}`,
+              resultCount: 1,
+              targetModuleKey: foreignGroup.groupRef.moduleId,
+              targetResourceId: foreignGroup.groupRef.resourceId,
+              targetResourceType: foreignGroup.groupRef.resourceType,
+            }),
+          ]),
+        );
+        for (const access of producerAccesses) {
+          expect(access.evidenceCaptureMode).toBe('metadata_only');
+          expect(access.evidencePayloadJson).toBeNull();
+        }
+        expect(yield* test.admitSnapshot(foreignAdmission)).toEqual(foreignProof);
+        const replayEvidence = yield* test.fixture.evidence(test.coreEvidenceExecutor);
+        const newProducerAccesses = replayEvidence.accesses.filter(
+          (access) =>
+            !producerEvidence.accesses.some((before) => before.dataAccessEventId === access.dataAccessEventId),
+        );
+        expect(
+          newProducerAccesses.filter((access) => access.targetResourceType === foreignGroup.groupRef.resourceType),
+        ).toEqual([]);
+        const admission = yield* Schema.decodeUnknownEffect(AdmitCustomerGroupMembershipSnapshotPayloadSchema)({
+          completenessContract,
+          expiresAt: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe((yield* test.now()).at), { seconds: 5 })),
+          snapshot: complete,
+        });
+        const unqualifiedAdmission = yield* Schema.decodeUnknownEffect(
+          AdmitCustomerGroupMembershipSnapshotPayloadSchema,
+        )({
           ...admission,
           completenessContract: { ...completenessContract, revision: 'unqualified' },
-        },
-      );
-      expect(yield* Effect.flip(test.admitSnapshot(unqualifiedAdmission))).toMatchObject({
-        code: 'SOURCE_AUTHORITY_DENIED',
-      });
-      test.setSourcePrivacyDenied(true);
-      expect(yield* Effect.flip(test.admitSnapshot(admission))).toMatchObject({ code: 'SOURCE_AUTHORITY_DENIED' });
-      test.setSourcePrivacyDenied(false);
-      const proof = yield* test.admitSnapshot(admission);
-      expect(proof.proofRef).toBe('internal-complete-3');
-      expect(yield* test.admitSnapshot(admission)).toEqual(proof);
-      const alteredAdmission = yield* Schema.decodeUnknownEffect(AdmitCustomerGroupMembershipSnapshotPayloadSchema)({
-        ...admission,
-        expiresAt: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(admission.expiresAt), { minutes: 1 })),
-      });
-      expect(yield* Effect.flip(test.admitSnapshot(alteredAdmission))).toMatchObject({ code: 'SOURCE_CONFLICT' });
-      const proofRows = yield* test.admin
-        .select()
-        .from(customerGroupMembershipSnapshotProofs)
-        .where(
-          and(
-            eq(customerGroupMembershipSnapshotProofs.tenantId, test.tenantId),
-            eq(customerGroupMembershipSnapshotProofs.proofRef, proof.proofRef),
-          ),
+        });
+        expect(yield* Effect.flip(test.admitSnapshot(unqualifiedAdmission))).toMatchObject({
+          code: 'SOURCE_AUTHORITY_DENIED',
+        });
+        test.setSourcePrivacyDenied(true);
+        expect(yield* Effect.flip(test.admitSnapshot(admission))).toMatchObject({ code: 'SOURCE_AUTHORITY_DENIED' });
+        test.setSourcePrivacyDenied(false);
+        const proof = yield* test.admitSnapshot(admission);
+        expect(proof.proofRef).toBe('internal-complete-3');
+        expect(yield* test.admitSnapshot(admission)).toEqual(proof);
+        const alteredAdmission = yield* Schema.decodeUnknownEffect(AdmitCustomerGroupMembershipSnapshotPayloadSchema)({
+          ...admission,
+          expiresAt: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(admission.expiresAt), { minutes: 1 })),
+        });
+        expect(yield* Effect.flip(test.admitSnapshot(alteredAdmission))).toMatchObject({ code: 'SOURCE_CONFLICT' });
+        const proofRows = yield* test.admin
+          .select()
+          .from(customerGroupMembershipSnapshotProofs)
+          .where(
+            and(
+              eq(customerGroupMembershipSnapshotProofs.tenantId, test.tenantId),
+              eq(customerGroupMembershipSnapshotProofs.proofRef, proof.proofRef),
+            ),
+          );
+        expect(proofRows).toHaveLength(1);
+        expect(proofRows[0]?.qualifiedByActionInvocationId).not.toBeNull();
+        expect(proofRows[0]?.qualifiedByPrincipalId).toBe(test.fixture.manager.principalId);
+        expect(proofRows[0]?.proofDigest).toBe(proof.digest);
+        const ended = yield* test.applySource(complete);
+        expect(ended.items).toHaveLength(1);
+        expect(ended.items[0]).toMatchObject({ membership: { groupRef: ownedGroup.groupRef }, outcome: 'ENDED' });
+        const remaining = yield* test.read(at);
+        expect(remaining.items.some((item) => item.membershipRef.resourceId === manual.membershipRef.resourceId)).toBe(
+          true,
         );
-      expect(proofRows).toHaveLength(1);
-      expect(proofRows[0]?.qualifiedByActionInvocationId).not.toBeNull();
-      expect(proofRows[0]?.qualifiedByPrincipalId).toBe(test.fixture.manager.principalId);
-      expect(proofRows[0]?.proofDigest).toBe(proof.digest);
-      const ended = yield* test.applySource(complete);
-      expect(ended.items).toHaveLength(1);
-      expect(ended.items[0]).toMatchObject({ membership: { groupRef: ownedGroup.groupRef }, outcome: 'ENDED' });
-      const remaining = yield* test.read(at);
-      expect(remaining.items.some((item) => item.membershipRef.resourceId === manual.membershipRef.resourceId)).toBe(
-        true,
-      );
-      expect(remaining.items.some((item) => item.groupRef.resourceId === foreignGroup.groupRef.resourceId)).toBe(true);
-      expect(remaining.items).toHaveLength(2);
-      yield* Effect.sleep('5100 millis');
-      // Expired admission cannot authorize a new diff; exact recovery returns the retained effect.
-      expect(yield* test.applySource(complete)).toEqual(ended);
-      const conflictingComplete = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
-        ...complete,
-        reason: 'Conflicting content',
-      });
-      expect(yield* Effect.flip(test.applySource(conflictingComplete))).toMatchObject({
-        code: 'SOURCE_CONFLICT',
-      });
-      const lateOld = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
-        ...firstInput,
-        source: { ...firstInput.source, assertionId: 'late-old', effectId: 'late-old' },
-      });
-      expect(yield* Effect.flip(test.applySource(lateOld))).toMatchObject({ code: 'SOURCE_CONFLICT' });
-      const recovered = yield* test.recoverSource({
-        effectId: firstInput.source.effectId,
-        manager: firstInput.manager,
-        profile: firstInput.profile,
-        route: firstInput.route,
-      });
-      expect(recovered).toEqual(first);
-      expect((yield* test.read(at)).items).toHaveLength(2);
-      const scheduledGroup = yield* test.create('SOURCE_SCHEDULED', 'Internal scheduled source membership lifecycle');
-      const assignedAt = (yield* test.now()).at;
-      const scheduledInput = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
-        ...firstInput,
-        effectiveAt: assignedAt,
-        groupRef: scheduledGroup.groupRef,
-        source: { ...firstInput.source, assertionId: 'source-e-4', effectId: 'source-e-4', order: 4 },
-      });
-      const scheduled = yield* test.applySource(scheduledInput);
-      const [assignedItem] = scheduled.items;
-      assert(assignedItem?.outcome === 'ASSIGNED');
-      const futureAt = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(assignedAt), { hours: 1 }));
-      const scheduledRemove = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
-        ...scheduledInput,
-        effectiveAt: futureAt,
-        expectedRevision: assignedItem.membership.revision,
-        membershipRef: assignedItem.membership.membershipRef,
-        operation: 'REMOVE',
-        source: { ...firstInput.source, assertionId: 'source-e-5', effectId: 'source-e-5', order: 5 },
-      });
-      const removed = yield* test.applySource(scheduledRemove);
-      expect(removed.items[0]).toMatchObject({ membership: { effectiveTo: futureAt }, outcome: 'ENDED' });
-      const archiveAt = (yield* test.now()).at;
-      const archived = yield* test.archive(scheduledGroup, archiveAt);
-      const reactivatedAt = (yield* test.now()).at;
-      yield* test.reactivate(archived.group, reactivatedAt);
-      expect(
-        (yield* test.read(futureAt)).items.some(
-          (item) => item.groupRef.resourceId === scheduledGroup.groupRef.resourceId,
-        ),
-      ).toBe(false);
-      expect(yield* test.applySource(scheduledInput)).toEqual(scheduled);
-      expect(
-        (yield* test.read(futureAt)).items.some(
-          (item) => item.groupRef.resourceId === scheduledGroup.groupRef.resourceId,
-        ),
-      ).toBe(false);
-    }),
-  ).pipe(Effect.provide(services)),
-);
+        expect(remaining.items.some((item) => item.groupRef.resourceId === foreignGroup.groupRef.resourceId)).toBe(
+          true,
+        );
+        expect(remaining.items).toHaveLength(2);
+        yield* Effect.sleep('5100 millis');
+        // Expired admission cannot authorize a new diff; exact recovery returns the retained effect.
+        expect(yield* test.applySource(complete)).toEqual(ended);
+        const conflictingComplete = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
+          ...complete,
+          reason: 'Conflicting content',
+        });
+        expect(yield* Effect.flip(test.applySource(conflictingComplete))).toMatchObject({
+          code: 'SOURCE_CONFLICT',
+        });
+        const lateOld = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
+          ...firstInput,
+          source: { ...firstInput.source, assertionId: 'late-old', effectId: 'late-old' },
+        });
+        expect(yield* Effect.flip(test.applySource(lateOld))).toMatchObject({ code: 'SOURCE_CONFLICT' });
+        const recovered = yield* test.recoverSource({
+          effectId: firstInput.source.effectId,
+          manager: firstInput.manager,
+          profile: firstInput.profile,
+          route: firstInput.route,
+        });
+        expect(recovered).toEqual(first);
+        expect((yield* test.read(at)).items).toHaveLength(2);
+        const scheduledGroup = yield* test.create('SOURCE_SCHEDULED', 'Internal scheduled source membership lifecycle');
+        const assignedAt = (yield* test.now()).at;
+        const scheduledInput = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
+          ...firstInput,
+          effectiveAt: assignedAt,
+          groupRef: scheduledGroup.groupRef,
+          source: { ...firstInput.source, assertionId: 'source-e-4', effectId: 'source-e-4', order: 4 },
+        });
+        const scheduled = yield* test.applySource(scheduledInput);
+        const [assignedItem] = scheduled.items;
+        assert(assignedItem?.outcome === 'ASSIGNED');
+        const futureAt = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(assignedAt), { hours: 1 }));
+        const scheduledRemove = yield* Schema.decodeUnknownEffect(ApplyCustomerGroupMembershipSourcePayloadSchema)({
+          ...scheduledInput,
+          effectiveAt: futureAt,
+          expectedRevision: assignedItem.membership.revision,
+          membershipRef: assignedItem.membership.membershipRef,
+          operation: 'REMOVE',
+          source: { ...firstInput.source, assertionId: 'source-e-5', effectId: 'source-e-5', order: 5 },
+        });
+        const removed = yield* test.applySource(scheduledRemove);
+        expect(removed.items[0]).toMatchObject({ membership: { effectiveTo: futureAt }, outcome: 'ENDED' });
+        const archiveAt = (yield* test.now()).at;
+        const archived = yield* test.archive(scheduledGroup, archiveAt);
+        const reactivatedAt = (yield* test.now()).at;
+        yield* test.reactivate(archived.group, reactivatedAt);
+        expect(
+          (yield* test.read(futureAt)).items.some(
+            (item) => item.groupRef.resourceId === scheduledGroup.groupRef.resourceId,
+          ),
+        ).toBe(false);
+        expect(yield* test.applySource(scheduledInput)).toEqual(scheduled);
+        expect(
+          (yield* test.read(futureAt)).items.some(
+            (item) => item.groupRef.resourceId === scheduledGroup.groupRef.resourceId,
+          ),
+        ).toBe(false);
+      }),
+  );
+});

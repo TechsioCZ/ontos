@@ -145,7 +145,9 @@ it.live('verifies a Retail purchasing subject against committed owner binding ro
         resourceType: 'commerce.customer-context.retail-customer-profile',
         tenantId,
       } as const;
-      const currentRequest = Schema.decodeUnknownSync(RetailPurchasingSubjectCurrentV1RequestSchema)({ profileRef });
+      const currentRequest = yield* Schema.decodeUnknownEffect(RetailPurchasingSubjectCurrentV1RequestSchema)({
+        profileRef,
+      });
       const observed = yield* inScope(scope, (transaction) =>
         readRetailPurchasingSubjectCurrentV1(currentRequest, scope, servicesFor(transaction, scope)),
       );
@@ -160,7 +162,7 @@ it.live('verifies a Retail purchasing subject against committed owner binding ro
         return;
       }
 
-      const verifyRequest = Schema.decodeUnknownSync(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
+      const verifyRequest = yield* Schema.decodeUnknownEffect(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
         observedProof,
         profileRef,
       });

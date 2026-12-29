@@ -240,7 +240,7 @@ const harness = ({
         }
         const ownerRevision = changesRevision && registryReads > 1 ? 'storefront-r2' : 'storefront-r1';
         if (registryAnswer === 'UNAVAILABLE') {
-          return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
+          return yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationResponseSchema)({
             ...request,
             outcome: 'UNAVAILABLE',
             reason: 'Current Storefront application authority is temporarily unavailable',
@@ -249,14 +249,14 @@ const harness = ({
         }
         if (registryAnswer !== undefined) {
           // Registry states both the same way: no revision applies at the instant.
-          return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
+          return yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationResponseSchema)({
             ...request,
             outcome: 'UNVERIFIABLE',
             reason: 'No registration revision is applicable at the requested instant',
           });
         }
         if (registryChannelDenied) {
-          return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)({
+          return yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationResponseSchema)({
             ...request,
             allowedChannels: ['B2B'],
             outcome: 'CHANNEL_NOT_ALLOWED',
@@ -288,7 +288,7 @@ const harness = ({
                 : storefrontApplicationId,
           });
         }
-        return Schema.decodeUnknownSync(CurrentStorefrontApplicationResponseSchema)(response);
+        return yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationResponseSchema)(response);
       }),
   };
   return { calls, ports, requests };

@@ -170,11 +170,13 @@ it('rejects mismatched permission identities and foreign developer imports in th
   }
 });
 
-it.effect('actual owner discovery reaches the legitimate shared MCP declaration without writing owner files', () =>
-  Effect.gen(function* discoverPartyOwner() {
-    const root = new URL('../../../', import.meta.url).pathname;
-    const discovered = yield* discoverOntosModuleEffect(root, 'party-registry');
-    expect(discovered.runtimeDeclaration?.content).toContain('export const partyRegistryRuntimeManifest');
-    expect(discovered.moduleId).toBe('party.registry');
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('actual owner discovery reaches the legitimate shared MCP declaration without writing owner files', () =>
+    Effect.gen(function* discoverPartyOwner() {
+      const root = new URL('../../../', import.meta.url).pathname;
+      const discovered = yield* discoverOntosModuleEffect(root, 'party-registry');
+      expect(discovered.runtimeDeclaration?.content).toContain('export const partyRegistryRuntimeManifest');
+      expect(discovered.moduleId).toBe('party.registry');
+    }),
+  );
+});

@@ -2,7 +2,7 @@
 import { AgentProposalSubmitResponseSchema } from '@app/shared-contracts/agent-proposals';
 import { Effect, Schema } from 'effect';
 import { Digest } from 'effect/crypto';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { ShellCryptoLive } from '../../../api/auth/gateway-issuer.ts';
 import type { McpCatalog } from '../../../api/mcp/catalog.ts';
@@ -15,7 +15,7 @@ const buildTools = Effect.fn('McpIntentTest.buildTools')(function* buildTools(
   catalog = fixtureCatalog(),
   writePolicy: 'approval' | 'direct' = 'direct',
 ) {
-  const digest = yield* Effect.service(Digest.Digest).pipe(Effect.provide(ShellCryptoLive));
+  const digest = yield* Digest.Digest;
   return buildConnectionTools({
     backend,
     catalog,
@@ -65,8 +65,8 @@ const collidingCatalog = (): McpCatalog => {
   };
 };
 
-describe('mutation schemas keep caller intent separate from Action-owned fields', () => {
-  it.effect('requires a bounded caller key on generic, batch and noncolliding typed writes', () =>
+it.layer(ShellCryptoLive)('mutation schemas keep caller intent separate from Action-owned fields', (suite) => {
+  suite.effect('requires a bounded caller key on generic, batch and noncolliding typed writes', () =>
     Effect.gen(function* requiredMutationKeys() {
       const tools = yield* buildTools(noBackend);
       for (const [name, args] of [
@@ -98,7 +98,7 @@ describe('mutation schemas keep caller intent separate from Action-owned fields'
     }),
   );
 
-  it.effect('plans genuine key collisions through the generic wrapper, preserving all Action-owned fields', () =>
+  suite.effect('plans genuine key collisions through the generic wrapper, preserving all Action-owned fields', () =>
     Effect.gen(function* preserveCollidingActionFields() {
       const calls: { readonly body: unknown; readonly key: string | undefined }[] = [];
       const backend: McpBackend = {
@@ -135,21 +135,21 @@ describe('mutation schemas keep caller intent separate from Action-owned fields'
     }),
   );
 
-  it.effect('does not consume Action-owned key/reason/run fields when creating proposals', () =>
+  suite.effect('does not consume Action-owned key/reason/run fields when creating proposals', () =>
     Effect.gen(function* preserveProposedActionFields() {
       const proposals: Parameters<McpBackend['submitProposals']>[] = [];
       const tools = yield* buildTools(
         {
           ...noBackend,
           submitProposals: (request, intent) =>
-            Effect.sync(() => {
+            Effect.suspend(() => {
               proposals.push([request, intent]);
-              return Schema.decodeUnknownSync(AgentProposalSubmitResponseSchema)({
+              return Schema.decodeUnknownEffect(AgentProposalSubmitResponseSchema)({
                 batchId: 'batch',
                 proposalIds: ['proposal'],
                 replayed: false,
                 reviewPath: '/cs/sprava/ke-schvaleni',
-              });
+              }).pipe(Effect.orDie);
             }),
         },
         collidingCatalog(),

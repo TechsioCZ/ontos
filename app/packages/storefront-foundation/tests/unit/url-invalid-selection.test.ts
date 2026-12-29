@@ -99,7 +99,7 @@ it.effect('logs no warning and no owner mismatch for a selection the owner does 
     });
     const served = world({ ...visible, ...stored, market: owner });
     yield* receive(served, 'GET', productPath, { cookie: forged['an unknown Market'] }).pipe(
-      Effect.provide(Logger.layer([logger])),
+      Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
       Effect.provideService(References.MinimumLogLevel, 'Info'),
     );
     expect(levels).not.toContain('Warn');
@@ -140,7 +140,7 @@ it.effect('reads the homepage Market without a selection the owner does not offe
     const decision = yield* decideMarket(profile, requestContext(), {
       marketId: offered.marketId,
       sellingLegalEntityId: foreignSeller,
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(layer)));
     expect(decision).toMatchObject({ choices, outcome: 'SELECTION_REQUIRED' });
     expect(asked).toHaveLength(2);
     expect(asked[1]).toBeUndefined();

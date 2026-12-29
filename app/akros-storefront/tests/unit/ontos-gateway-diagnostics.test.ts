@@ -78,12 +78,12 @@ beforeEach(async () => {
   started = Promise.withResolvers<null>();
   network = await serveGateway();
   const base = await network.runtime.runPromise(createOperation());
-  const logs = Logger.layer([
+  const logs = new Set([
     Logger.make((options) => entries.push(Logger.formatStructured.log(options))),
   ]);
   operation = {
     ...base,
-    run: (work) => base.run(work.pipe(Effect.provide(logs))),
+    run: (work) => base.run(work.pipe(Effect.provideService(Logger.CurrentLoggers, logs))),
   };
   rstest.stubEnv("ONTOS_SHELL_URL", network.origin);
   rstest.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", "diagnostics-client");

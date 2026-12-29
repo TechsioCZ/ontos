@@ -7,7 +7,7 @@ import { QueryBuilder } from 'drizzle-orm/pg-core';
 import { communicationRequests, communicationDecisions } from '../../src/database/schema.ts';
 import { Effect, Layer, Option, Schema } from 'effect';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
   CommunicationRequestScopeMismatch,
@@ -106,7 +106,7 @@ const world = Effect.fn('PublicBoundaryTest.world')(function* publicBoundaryWorl
   yield* seedLanguages(templates.port, ['cs', 'en'], {
     ...baseIdentity,
     messageType: types[0]?.typeId ?? 'fixture.single-message',
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  });
   const intake = inMemoryIntakePort();
   const policies = makeInMemoryLanguagePolicyPort();
   const resend = makeInMemoryResendPort(originals);
@@ -182,14 +182,15 @@ const world = Effect.fn('PublicBoundaryTest.world')(function* publicBoundaryWorl
     'contact-approver-2': usable(),
     'contact-customer-1': usable(),
   });
-  const ports = Layer.mergeAll(
-    catalogOf(...types),
-    recipientLanguageDouble().layer,
-    source.layer,
-    scopeDeclarationDouble().layer,
-    recipients.layer,
-    privacy.layer,
-    NodeCrypto.layer,
+  const ports = yield* Layer.build(
+    Layer.mergeAll(
+      catalogOf(...types),
+      recipientLanguageDouble().layer,
+      source.layer,
+      scopeDeclarationDouble().layer,
+      recipients.layer,
+      privacy.layer,
+    ),
   );
   /** The fake source: it calls the PUBLIC Action as its registered workload, with a transport key of its own. */
   const issue = (request: Parameters<typeof encode>[0], key: string) =>
@@ -200,7 +201,7 @@ const world = Effect.fn('PublicBoundaryTest.world')(function* publicBoundaryWorl
         registration: submitCommunicationRequestAction,
         transport: { correlationId: key, idempotencyKey: key },
       })
-      .pipe(Effect.provide(ports));
+      .pipe(Effect.provideContext(ports));
   /** The same public call with a body that is NOT a Communication Request: whatever a source published instead of one. */
   const issueRaw = (payload: Schema.Json, key: string) =>
     harness.runtime
@@ -210,13 +211,13 @@ const world = Effect.fn('PublicBoundaryTest.world')(function* publicBoundaryWorl
         registration: submitCommunicationRequestAction,
         transport: { correlationId: key, idempotencyKey: key },
       })
-      .pipe(Effect.provide(ports));
+      .pipe(Effect.provideContext(ports));
   return { fenceChecks, harness, intake, issue, issueRaw, lookup, privacy, recipients, resend, source };
 });
 
 const ORIGINAL_INTENT_ID = '33333333-3333-4333-8333-333333333333';
 
-describe('Explicit Resend over the public Action boundary (#1403)', () => {
+it.layer(NodeCrypto.layer)('Explicit Resend over the public Action boundary (#1403)', (suite) => {
   const resendOf = { originalIntentId: ORIGINAL_INTENT_ID, reason: 'RECIPIENT_NOT_RECEIVED' };
   const request = (key: string, legalEntityId?: string) =>
     communicationRequest({
@@ -235,7 +236,7 @@ describe('Explicit Resend over the public Action boundary (#1403)', () => {
     typeId,
   });
 
-  it.effect(
+  suite.effect(
     "[S08 AC-04] a type without the source owner's resend approval is refused with a closed reason, and the original is never even read",
     () =>
       Effect.gen(function* unapproved() {
@@ -250,10 +251,10 @@ describe('Explicit Resend over the public Action boundary (#1403)', () => {
         expect(t.resend.reads).toEqual([]);
         expect(t.recipients.queries).toEqual([]);
         expect(t.privacy.queries).toEqual([]);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect(
+  suite.effect(
     '[S07 R-02] an approved type with an original of the same source owner and type is decided like any request',
     () =>
       Effect.gen(function* approved() {
@@ -286,12 +287,12 @@ describe('Explicit Resend over the public Action boundary (#1403)', () => {
         expect(refused.outcome === 'DECIDED' && refused.decision).toEqual(
           notThere.outcome === 'DECIDED' && notThere.decision,
         );
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 });
 
-describe('Resend admission reads only the named original', () => {
-  it.effect('another source is indistinguishable from absence and a wrong type reads no history', () =>
+it.layer(NodeCrypto.layer)('Resend admission reads only the named original', (suite) => {
+  suite.effect('another source is indistinguishable from absence and a wrong type reads no history', () =>
     Effect.gen(function* inaccessibleOriginal() {
       const type = fixtureType({ resend: 'SOURCE_APPROVED' });
       const request = communicationRequest({
@@ -326,12 +327,12 @@ describe('Resend admission reads only the named original', () => {
         decision: { kind: 'NO_MESSAGE', reason: 'RESEND_ORIGINAL_TYPE_MISMATCH' },
       });
       expect(mismatch.harness.snapshot().preparationQueries).toHaveLength(2);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 
-describe('Communication Request intake over the public Action boundary (#1401, AC-01)', () => {
-  it.effect('a concurrent winner is replayed even when source preparation fails after the empty lookup', () =>
+it.layer(NodeCrypto.layer)('Communication Request intake over the public Action boundary (#1401, AC-01)', (suite) => {
+  suite.effect('a concurrent winner is replayed even when source preparation fails after the empty lookup', () =>
     Effect.gen(function* concurrentWinner() {
       const t = yield* world();
       const request = communicationRequest({ bindings: [originalRecipient('customer-1')], tenantId });
@@ -347,11 +348,11 @@ describe('Communication Request intake over the public Action boundary (#1401, A
       expect(t.source.state.reads).toBe(2);
       expect(t.intake.decisions).toHaveLength(1);
       expect(t.harness.snapshot().committed.at(-1)?.evidence.outboxMessages).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
   for (const failure of ['existence', 'resend'] as const) {
-    it.effect(`a concurrent winner is replayed after a typed ${failure} snapshot failure`, () =>
+    suite.effect(`a concurrent winner is replayed after a typed ${failure} snapshot failure`, () =>
       Effect.gen(function* snapshotWinner() {
         const type = fixtureType({ resend: 'SOURCE_APPROVED' });
         const t = yield* world([type]);
@@ -374,9 +375,9 @@ describe('Communication Request intake over the public Action boundary (#1401, A
         expect(t.source.state.reads).toBe(sourceReads);
         expect(t.intake.decisions).toHaveLength(1);
         expect(t.harness.snapshot().committed.at(-1)?.evidence.outboxMessages).toEqual([]);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
     );
-    it.effect(`a typed ${failure} snapshot failure without a winner remains unavailable`, () =>
+    suite.effect(`a typed ${failure} snapshot failure without a winner remains unavailable`, () =>
       Effect.gen(function* snapshotNoWinner() {
         const t = yield* world([fixtureType({ resend: 'SOURCE_APPROVED' })]);
         t.lookup.failure = failure;
@@ -392,11 +393,11 @@ describe('Communication Request intake over the public Action boundary (#1401, A
         expect(t.source.state.reads).toBe(0);
         expect(t.intake.stored.size).toBe(0);
         expect(t.harness.snapshot().committed).toEqual([]);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
     );
   }
 
-  it.effect('source preparation failure with no concurrent decision stays retryable and stores nothing', () =>
+  suite.effect('source preparation failure with no concurrent decision stays retryable and stores nothing', () =>
     Effect.gen(function* noWinner() {
       const t = yield* world();
       t.source.state.available = false;
@@ -407,9 +408,9 @@ describe('Communication Request intake over the public Action boundary (#1401, A
       ).toMatchObject({ code: 'communication_decision_unavailable' });
       expect(t.intake.stored.size).toBe(0);
       expect(t.harness.snapshot().committed).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
-  it.effect('revocation after admission but before the preparation lookup reads no Communications data', () =>
+  suite.effect('revocation after admission but before the preparation lookup reads no Communications data', () =>
     Effect.gen(function* revokeAfterAdmission() {
       const request = communicationRequest({ bindings: [originalRecipient('customer-1')], tenantId });
       const admitted = yield* world();
@@ -424,9 +425,9 @@ describe('Communication Request intake over the public Action boundary (#1401, A
       expect(t.harness.snapshot().preparationQueries).toEqual([]);
       expect(t.source.state.reads).toBe(0);
       expect(t.harness.snapshot().committed).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
-  it.effect('a revoked source execution cannot prepare a decision or queue an intent', () =>
+  suite.effect('a revoked source execution cannot prepare a decision or queue an intent', () =>
     Effect.gen(function* revokedSourceExecution() {
       const t = yield* world([fixtureType()], 'fixture.source', {}, false);
       yield* Effect.flip(
@@ -435,9 +436,9 @@ describe('Communication Request intake over the public Action boundary (#1401, A
       expect(t.intake.stored.size).toBe(0);
       expect(t.harness.snapshot().preparationQueries).toEqual([]);
       expect(t.harness.snapshot().committed).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
-  it.effect(
+  suite.effect(
     '[AC-01 S01 S03] a source request yields 0, 1 and N messages with stable identities; an event alone creates nothing',
     () =>
       Effect.gen(function* zeroOneN() {
@@ -478,10 +479,10 @@ describe('Communication Request intake over the public Action boundary (#1401, A
         expect(oneAgain).toEqual({ ...one, replayed: true });
         // only the three submitted requests exist; a Domain Event without a request created nothing
         expect(t.intake.stored.size).toBe(3);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect(
+  suite.effect(
     '[E05 BDD] a source domain event that is not a Communication Request creates no message: the public Action refuses it and nothing is stored',
     () =>
       Effect.gen(function* eventWithoutRequest() {
@@ -511,10 +512,10 @@ describe('Communication Request intake over the public Action boundary (#1401, A
         );
         expect(real).toMatchObject({ decision: { kind: 'MESSAGE_INTENTS' }, outcome: 'DECIDED' });
         expect(t.intake.stored.size).toBe(1);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect(
+  suite.effect(
     '[AC-02 AC-03] Core refuses a replayed transport key as already committed; a new key returns the stored decision; another meaning is a conflict',
     () =>
       Effect.gen(function* replayAndConflict() {
@@ -542,10 +543,10 @@ describe('Communication Request intake over the public Action boundary (#1401, A
         });
         expect(t.intake.conflicts).toHaveLength(1);
         expect(t.intake.stored.size).toBe(1);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('[trusted scope] a payload claiming another Tenant is refused by the Action and stores nothing', () =>
+  suite.effect('[trusted scope] a payload claiming another Tenant is refused by the Action and stores nothing', () =>
     Effect.gen(function* foreignClaim() {
       const t = yield* world();
       const failure = yield* Effect.flip(
@@ -559,10 +560,10 @@ describe('Communication Request intake over the public Action boundary (#1401, A
       );
       expect(Schema.is(CommunicationRequestScopeMismatch)(failure)).toBe(true);
       expect(t.intake.stored.size).toBe(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect(
+  suite.effect(
     '[caller binding] a caller that is not the claimed source module is refused, typed, with nothing stored or queued',
     () =>
       Effect.gen(function* impersonation() {
@@ -578,7 +579,7 @@ describe('Communication Request intake over the public Action boundary (#1401, A
         expect(
           yield* own.issue(communicationRequest({ bindings: [originalRecipient('customer-1')], tenantId }), 'k-own'),
         ).toMatchObject({ outcome: 'DECIDED' });
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
   it('[AC-02] the public payload is the published contract: an extra field, an address or a language is refused', () => {

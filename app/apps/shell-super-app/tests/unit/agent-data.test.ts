@@ -2,7 +2,7 @@
 import { AGENT_ACCESS_PATHS } from '@app/shared-contracts/agent-access';
 import { browserNetwork, inProcessFetch, networkIdle } from '@app/shared-contracts/testing/http-double';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
-import { Clock, Deferred, Effect, Fiber } from 'effect';
+import { Clock, Deferred, Effect, Layer, Fiber } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -26,6 +26,12 @@ const agentEndpoint = (
   answer: Effect.Effect<HttpServerResponse.HttpServerResponse, never, HttpServerRequest.HttpServerRequest>,
 ) => HttpRouter.add('POST', AGENT_ACCESS_PATHS.list, answer);
 
+const readAgentEntities = (endpoint: ReturnType<typeof agentEndpoint>) =>
+  Effect.gen(function* readFromAgentEndpoint() {
+    const transport = yield* Layer.build(FetchHttpClient.layer.pipe(Layer.provideMerge(inProcessFetch(endpoint))));
+    return yield* Effect.provideContext(loadAgentEntitiesWithRetry, transport);
+  }).pipe(Effect.scoped);
+
 it.effect('recovers a quickly refused agent list soon, then a second later, with no user refresh', () =>
   Effect.gen(function* retryAgentList() {
     const attempts: number[] = [];
@@ -41,10 +47,7 @@ it.effect('recovers a quickly refused agent list soon, then a second later, with
           : HttpServerResponse.jsonUnsafe(overview);
       }).pipe(Effect.provideService(Clock.Clock, clock)),
     );
-    const read = loadAgentEntitiesWithRetry.pipe(
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provide(inProcessFetch(endpoint)),
-    );
+    const read = readAgentEntities(endpoint);
     const result = yield* read.pipe(Effect.forkChild);
     yield* TestClock.adjust('2 seconds');
     expect(yield* Fiber.join(result)).toEqual(overview);
@@ -61,12 +64,7 @@ it.effect('stops after two automatic retries so persistent failures offer the ac
         return HttpServerResponse.jsonUnsafe({}, { status: 503 });
       }),
     );
-    const read = yield* loadAgentEntitiesWithRetry.pipe(
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provide(inProcessFetch(endpoint)),
-      Effect.flip,
-      Effect.forkChild,
-    );
+    const read = yield* readAgentEntities(endpoint).pipe(Effect.flip, Effect.forkChild);
     yield* TestClock.adjust('2 seconds');
     expect((yield* Fiber.join(read)).reason).toBe('error');
     expect(attempts).toBe(3);
@@ -89,12 +87,7 @@ for (const [failure, answer] of slowFailures) {
           return answer;
         }).pipe(Effect.provideService(Clock.Clock, clock)),
       );
-      const read = yield* loadAgentEntitiesWithRetry.pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provide(inProcessFetch(endpoint)),
-        Effect.flip,
-        Effect.forkChild,
-      );
+      const read = yield* readAgentEntities(endpoint).pipe(Effect.flip, Effect.forkChild);
       yield* TestClock.adjust('40 seconds');
       expect((yield* Fiber.join(read)).reason).toBe('error');
       expect(attempts).toBe(1);
@@ -117,11 +110,7 @@ for (const [status, reason] of [
           return HttpServerResponse.jsonUnsafe({ detail: 'Přístup není dostupný.' }, { status });
         }),
       );
-      const failure = yield* loadAgentEntitiesWithRetry.pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provide(inProcessFetch(endpoint)),
-        Effect.flip,
-      );
+      const failure = yield* readAgentEntities(endpoint).pipe(Effect.flip);
       expect(failure.reason).toBe(reason);
       expect(attempts).toBe(1);
     }),
@@ -141,6 +130,7 @@ it.live('starts the selected company agent list when the People page loads, not 
       }),
     );
     yield* Effect.gen(function* verifyPageLoadWarmup() {
+      yield* Layer.build(browserNetwork(endpoint));
       yield* warmAgentEntities();
       yield* networkIdle;
       expect(requested).toEqual([]);
@@ -151,6 +141,6 @@ it.live('starts the selected company agent list when the People page loads, not 
       expect(requested).toHaveLength(1);
       expect(requested[0]?.endsWith(AGENT_ACCESS_PATHS.list)).toBe(true);
       yield* Effect.sync(() => agentEntitiesData.invalidate());
-    }).pipe(Effect.provide(browserNetwork(endpoint)));
+    }).pipe(Effect.scoped);
   }).pipe(Effect.scoped),
 );

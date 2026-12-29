@@ -6,7 +6,7 @@
 import { text, unmountAll } from '@app/admin-ui/testing/module-ui';
 import { CZ_VAT_STANDARD } from '@app/shared-contracts/cz-vat-classifications';
 import { browserNetwork, pinTestDocument, shellGatewayIssuer } from '@app/shared-contracts/testing/http-double';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
 import { constVoid } from 'effect/Function';
 import { afterEach, expect, it } from 'effect-rstest';
 import { OrderSchema } from '../../shared/apis/records.ts';
@@ -123,6 +123,7 @@ afterEach(unmountAll);
 
 it.live('shows who is billed and who receives the goods where, in two labelled blocks', () =>
   Effect.gen(function* billedAndDelivered() {
+    yield* Layer.build(network);
     yield* mountDetail(storefrontOrder({ city: 'Brno', postalCode: '602 00', street: 'Skladová 7' }));
     const billing = block(czech('merchandise.pages.orders.detail.billing'));
     expect(billing).toContain('Jana Fakturová');
@@ -137,29 +138,32 @@ it.live('shows who is billed and who receives the goods where, in two labelled b
     expect(delivery).toContain('702 555 123');
     expect(delivery).toContain('Skladová 7, 602 00 Brno, CZ');
     expect(delivery).not.toContain('Jana Fakturová');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('says so when the goods go to the billing address', () =>
   Effect.gen(function* sameAddress() {
+    yield* Layer.build(network);
     yield* mountDetail(storefrontOrder(billingAddress));
     expect(block(czech('merchandise.pages.orders.detail.delivery'))).toContain(
       czech('merchandise.pages.orders.detail.sameAsBilling'),
     );
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('shows each quantity in its unit and the card payment reference', () =>
   Effect.gen(function* linesAndPayment() {
+    yield* Layer.build(network);
     yield* mountDetail(storefrontOrder({ city: 'Brno', postalCode: '602 00', street: 'Skladová 7' }));
     const quantity = [...document.querySelectorAll('td')].map((cell) => cell.textContent?.replaceAll(/\s/gu, ' '));
     expect(quantity).toContain('1 003 ks');
     expect(text()).toContain('mock-5ff27fde-c381-2755-d99a-e1a17e27f55c');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('shows the amount and reference for accounting when payment reached a cancelled order', () =>
   Effect.gen(function* paidAfterCancellation() {
+    yield* Layer.build(network);
     const order = storefrontOrder(billingAddress);
     const review = {
       ...order,
@@ -181,11 +185,12 @@ it.live('shows the amount and reference for accounting when payment reached a ca
     expect(text()).toContain('CG-LATE');
     expect(text()).toContain('770,92');
     expect(text()).not.toContain('Čeká na zaplacení');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('shows the original card receipt separately from COD, without implying a refund or changing collection', () =>
   Effect.gen(function* reviewPayment() {
+    yield* Layer.build(network);
     const order = storefrontOrder(billingAddress);
     const review = {
       ...order,
@@ -199,5 +204,5 @@ it.live('shows the original card receipt separately from COD, without implying a
     expect(text()).toContain('Dobírka');
     expect(text()).toContain('peníze nebyly vráceny');
     expect(text()).not.toContain('Předat účetní k vrácení');
-  }).pipe(Effect.provide(network)),
+  }),
 );

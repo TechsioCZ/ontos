@@ -485,7 +485,7 @@ const preparePatch = Effect.fn('GuestCoverageStoreTest.preparePatch')(function* 
       ...suffix,
       interval: {
         ...suffix.interval,
-        throughProductId: Schema.decodeUnknownSync(CatalogSearchCursorSchema.fields.afterProductId)(c),
+        throughProductId: yield* Schema.decodeUnknownEffect(CatalogSearchCursorSchema.fields.afterProductId)(c),
       },
       productRefs: last.productRefs,
     },

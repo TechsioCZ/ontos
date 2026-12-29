@@ -43,19 +43,21 @@ interface ActivationHistory {
   readonly revisionId: string;
   readonly sourceActivationId?: string;
 }
-interface Controls<R> {
-  readonly activate: (rules: typeof MerchandisingRulesSchema.Encoded) => Effect.Effect<DiscoveryActivation, unknown, R>;
+interface Controls<ActivationError, DiscardError, HistoryError, RollbackError, R> {
+  readonly activate: (
+    rules: typeof MerchandisingRulesSchema.Encoded,
+  ) => Effect.Effect<DiscoveryActivation, ActivationError, R>;
   /**
    * A rollback activates history but leaves the Tenant's one draft as it was. Every later validation requires the
    * draft to equal the active configuration outside its own target, so the draft returns to the rolled-back
    * synonym-add revision, merchandising and lexicon both, leaving later Tenant drafts with no pending storefront
    * change.
    */
-  readonly discardDraft: Effect.Effect<unknown, unknown, R>;
-  readonly history: Effect.Effect<readonly ActivationHistory[], unknown, R>;
+  readonly discardDraft: Effect.Effect<unknown, DiscardError, R>;
+  readonly history: Effect.Effect<readonly ActivationHistory[], HistoryError, R>;
   /** The storefront's activation before merchandising: the rollback returns to it. */
   readonly previous: DiscoveryActivation;
-  readonly rollback: (source: DiscoveryActivation) => Effect.Effect<DiscoveryActivation, unknown, R>;
+  readonly rollback: (source: DiscoveryActivation) => Effect.Effect<DiscoveryActivation, RollbackError, R>;
 }
 
 const products = 'product-searches';
@@ -110,10 +112,13 @@ const merchandisingProblem = (before: Answers, during: Answers, expected: readon
   return isDeepStrictEqual(during.exact, before.exact) ? null : 'the Pin moved a Product above an exact code match';
 };
 
-export const runDiscoveryMerchandising = Effect.fnUntraced(function* runDiscoveryMerchandising<R>(
-  input: Input,
-  controls: Controls<R>,
-) {
+export const runDiscoveryMerchandising = Effect.fnUntraced(function* runDiscoveryMerchandising<
+  ActivationError,
+  DiscardError,
+  HistoryError,
+  RollbackError,
+  R,
+>(input: Input, controls: Controls<ActivationError, DiscardError, HistoryError, RollbackError, R>) {
   const before = yield* observe(input);
   const others = checkBaseline(input, before);
   const [buried] = others ?? [];

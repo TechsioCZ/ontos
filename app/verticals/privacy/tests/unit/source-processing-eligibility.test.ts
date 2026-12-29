@@ -2,7 +2,7 @@ import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { SourceProcessingEligibilityRequestSchema } from '@app/privacy-contracts/source-processing-eligibility';
 import { SourceProcessingContextSchema } from '../../shared/domain/source-processing-context.ts';
 import {
@@ -85,8 +85,8 @@ const services = (input = trustedInputs): SourceProcessingEligibilityServices =>
 const run = (value = services(), request: SourceProcessingEligibilityRequest = fixture.request) =>
   evaluateSourceProcessingEligibility(request, scope, value, fixture.evaluatedAt);
 
-describe('current exact source processing eligibility', () => {
-  it.effect('binds a recovery hash to the decoded native request and rejects extra control fields', () =>
+it.layer(NodeCrypto.layer)('current exact source processing eligibility', (suite) => {
+  suite.effect('binds a recovery hash to the decoded native request and rejects extra control fields', () =>
     Effect.gen(function* normalizedRecoveryInput() {
       const decode = Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema, {
         onExcessProperty: 'error',
@@ -98,7 +98,7 @@ describe('current exact source processing eligibility', () => {
       expect(Result.isFailure(rejected)).toBe(true);
     }),
   );
-  it.effect('binds an unknown Retail creation target only through its explicit original Party source receipt', () =>
+  suite.effect('binds an unknown Retail creation target only through its explicit original Party source receipt', () =>
     Effect.gen(function* profileCreationSelector() {
       const partySourceReference = {
         occurrenceId: 'party-create:one',
@@ -119,7 +119,7 @@ describe('current exact source processing eligibility', () => {
         ...fixture.context.applicabilityAuthority.scope,
         operation: intendedScope.operation,
       };
-      const policy = Schema.decodeUnknownSync(PrivacyApplicabilityPolicySchema)({
+      const policy = yield* Schema.decodeUnknownEffect(PrivacyApplicabilityPolicySchema)({
         ...fixture.policy,
         scopeKey: fixture.policy.scopeKey.replace(/:CREATE$/u, ':PROFILE_CREATE'),
       });
@@ -133,7 +133,7 @@ describe('current exact source processing eligibility', () => {
         proposedActivity: true,
         scope: applicabilityScope,
       });
-      const context = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
+      const context = yield* Schema.decodeUnknownEffect(SourceProcessingContextSchema)({
         ...fixture.context,
         applicabilityAuthority: { ...authority, scope: applicabilityScope },
         intendedScope,
@@ -201,7 +201,7 @@ describe('current exact source processing eligibility', () => {
       ).toBe('DENIED');
       expect((yield* run({ ...profileServices, contexts: [] }, request)).outcome).toBe('DENIED');
       const targetSubject = '20000000-0000-4000-8000-000000000027';
-      const targetProtection = Schema.decodeUnknownSync(AntiResurrectionProtectionSchema)({
+      const targetProtection = yield* Schema.decodeUnknownEffect(AntiResurrectionProtectionSchema)({
         contentScopeRefs: context.contentScopeRefs,
         enforcementReceipt: {
           authorityRef: 'fixture:target-enforcement',
@@ -241,7 +241,7 @@ describe('current exact source processing eligibility', () => {
           request,
         ),
       ).toMatchObject({ outcome: 'DENIED', reason: 'PROTECTED_MATERIAL' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
   it('never uses the company ICO applicability marker as permission for personal processing', () => {
     const outcome = evaluatePrivacyEligibility({
@@ -278,46 +278,48 @@ describe('current exact source processing eligibility', () => {
     expect(outcome.outcome).not.toBe('ALLOWED');
   });
 
-  it.effect('keeps source subjects truthful and exact without Party identity or anonymous-session substitution', () =>
-    Effect.gen(function* test() {
-      const record = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
-        createdAt: fixture.from,
-        subject: { kind: 'SOURCE_ASSERTED', source: fixture.request.source },
-        subjectRef: fixture.context.intendedScope.subjectRef,
-        updatedAt: fixture.from,
-      });
-      expect(sourceSubjectMatchesRequest(record, fixture.request)).toBe(true);
-      expect(
-        sourceSubjectMatchesRequest(record, {
-          ...fixture.request,
-          source: { ...fixture.request.source, recordId: 'other' },
-        }),
-      ).toBe(false);
-      expect(
-        sourceSubjectMatchesRequest(record, {
-          ...fixture.request,
-          target: { kind: 'PARTY', resourceId: 'party:other' },
-        }),
-      ).toBe(false);
-      const wire = { subject: record.subject, subjectRef: record.subjectRef };
-      const decoded = yield* Schema.decodeUnknownEffect(CreatePrivacySubjectPayloadSchema)(wire);
-      expect(yield* Schema.encodeEffect(CreatePrivacySubjectPayloadSchema)(decoded)).toEqual(wire);
-      const anonymous = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
-        ...record,
-        subject: {
-          anonymousContext: {
-            addressability: 'SESSION',
-            contextRef: 'session:actual',
-            createdAt: fixture.from,
-            expiresAt: fixture.until,
-            kind: 'ANONYMOUS_PRIVACY_CONTEXT',
-            provenance: { method: 'SESSION', source: 'test' },
+  suite.effect(
+    'keeps source subjects truthful and exact without Party identity or anonymous-session substitution',
+    () =>
+      Effect.gen(function* test() {
+        const record = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)({
+          createdAt: fixture.from,
+          subject: { kind: 'SOURCE_ASSERTED', source: fixture.request.source },
+          subjectRef: fixture.context.intendedScope.subjectRef,
+          updatedAt: fixture.from,
+        });
+        expect(sourceSubjectMatchesRequest(record, fixture.request)).toBe(true);
+        expect(
+          sourceSubjectMatchesRequest(record, {
+            ...fixture.request,
+            source: { ...fixture.request.source, recordId: 'other' },
+          }),
+        ).toBe(false);
+        expect(
+          sourceSubjectMatchesRequest(record, {
+            ...fixture.request,
+            target: { kind: 'PARTY', resourceId: 'party:other' },
+          }),
+        ).toBe(false);
+        const wire = { subject: record.subject, subjectRef: record.subjectRef };
+        const decoded = yield* Schema.decodeUnknownEffect(CreatePrivacySubjectPayloadSchema)(wire);
+        expect(yield* Schema.encodeEffect(CreatePrivacySubjectPayloadSchema)(decoded)).toEqual(wire);
+        const anonymous = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)({
+          ...record,
+          subject: {
+            anonymousContext: {
+              addressability: 'SESSION',
+              contextRef: 'session:actual',
+              createdAt: fixture.from,
+              expiresAt: fixture.until,
+              kind: 'ANONYMOUS_PRIVACY_CONTEXT',
+              provenance: { method: 'SESSION', source: 'test' },
+            },
+            kind: 'ANONYMOUS',
           },
-          kind: 'ANONYMOUS',
-        },
-      });
-      expect(sourceSubjectMatchesRequest(anonymous, fixture.request)).toBe(false);
-    }),
+        });
+        expect(sourceSubjectMatchesRequest(anonymous, fixture.request)).toBe(false);
+      }),
   );
   it('binds Party inventory to the actual Data Subject Party reference', () => {
     const record = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
@@ -373,13 +375,10 @@ describe('current exact source processing eligibility', () => {
       );
     }
   });
-  it.effect('evaluates explicit current owner facts without fabricating consent', () =>
-    run().pipe(
-      Effect.map((result) => expect(result.outcome).toBe('ALLOWED')),
-      Effect.provide(NodeCrypto.layer),
-    ),
+  suite.effect('evaluates explicit current owner facts without fabricating consent', () =>
+    run().pipe(Effect.map((result) => expect(result.outcome).toBe('ALLOWED'))),
   );
-  it.effect('accepts an exact native owner context without inventing an external issuer', () => {
+  suite.effect('accepts an exact native owner context without inventing an external issuer', () => {
     const request: SourceProcessingEligibilityRequest = {
       ...fixture.request,
       source: null,
@@ -388,10 +387,9 @@ describe('current exact source processing eligibility', () => {
     const context = { ...fixture.context, request, resourceRefs: ['fixture:party'] };
     return run({ ...services(), contexts: [context] }, request).pipe(
       Effect.map((result) => expect(result.outcome).toBe('ALLOWED')),
-      Effect.provide(NodeCrypto.layer),
     );
   });
-  it.effect('denies absent subjects, mismatched targets and ambiguous current contexts', () =>
+  suite.effect('denies absent subjects, mismatched targets and ambiguous current contexts', () =>
     Effect.gen(function* test() {
       expect((yield* run({ ...services(), subjectExists: () => Effect.succeed(false) })).outcome).toBe('DENIED');
       expect(
@@ -402,15 +400,12 @@ describe('current exact source processing eligibility', () => {
         (yield* run(services(), { ...fixture.request, target: { kind: 'PARTY', resourceId: 'unbound:party' } }))
           .outcome,
       ).toBe('DENIED');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
-  it.effect('revokes immediately when the current configuration removes the binding', () =>
-    run({ ...services(), contexts: [] }).pipe(
-      Effect.map((result) => expect(result.outcome).toBe('DENIED')),
-      Effect.provide(NodeCrypto.layer),
-    ),
+  suite.effect('revokes immediately when the current configuration removes the binding', () =>
+    run({ ...services(), contexts: [] }).pipe(Effect.map((result) => expect(result.outcome).toBe('DENIED'))),
   );
-  it.effect('denies changed occurrences and foreign issuers before resolving subject details', () =>
+  suite.effect('denies changed occurrences and foreign issuers before resolving subject details', () =>
     Effect.gen(function* test() {
       for (const source of [
         { ...fixture.request.source, occurrenceId: 'other' },
@@ -428,9 +423,9 @@ describe('current exact source processing eligibility', () => {
         );
         expect(result.outcome).toBe('DENIED');
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
-  it.effect('denies expired context, changed current policy and superseding unresolved decisions', () =>
+  suite.effect('denies expired context, changed current policy and superseding unresolved decisions', () =>
     Effect.gen(function* test() {
       const expired = yield* run({
         ...services(),
@@ -454,9 +449,9 @@ describe('current exact source processing eligibility', () => {
         },
       });
       expect(newer.outcome).toBe('DENIED');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
-  it.effect('denies active restriction and missing legal basis under an otherwise current source binding', () =>
+  suite.effect('denies active restriction and missing legal basis under an otherwise current source binding', () =>
     Effect.gen(function* test() {
       for (const inputs of [
         { ...trustedInputs, legalBasis: null },
@@ -472,9 +467,9 @@ describe('current exact source processing eligibility', () => {
       ]) {
         expect((yield* run(services(inputs))).outcome).toBe('DENIED');
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
-  it.effect('blocks erased protected material on source replay', () => {
+  suite.effect('blocks erased protected material on source replay', () => {
     const protection = Schema.decodeUnknownSync(AntiResurrectionProtectionSchema)({
       contentScopeRefs: ['party:name'],
       enforcementReceipt: {
@@ -524,7 +519,6 @@ describe('current exact source processing eligibility', () => {
         }
         return results;
       }),
-      Effect.provide(NodeCrypto.layer),
     );
   });
 });

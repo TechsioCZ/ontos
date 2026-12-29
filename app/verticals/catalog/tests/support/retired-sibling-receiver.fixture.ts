@@ -957,5 +957,12 @@ const serveReceiver = Effect.gen(function* serveProductAxisReceiver() {
   return yield* Effect.never;
 });
 if (process.argv.includes('--serve-retired-sibling')) {
-  NodeRuntime.runMain(serveReceiver.pipe(Effect.scoped, Effect.provide(retiredSiblingTestServices)));
+  NodeRuntime.runMain(
+    Effect.scoped(
+      Effect.gen(function* serveWithTestServices() {
+        const context = yield* Layer.build(retiredSiblingTestServices);
+        return yield* serveReceiver.pipe(Effect.provideContext(context));
+      }),
+    ),
+  );
 }

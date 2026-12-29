@@ -306,7 +306,7 @@ export const journey = (
           status: 200,
         });
       }
-      const payload = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(requestText(request));
+      const payload = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.JsonObject))(requestText(request));
       expect(headers['content-type']).toBe('application/json');
       if (url.href === `${cccBaseUrl}/api/portal-auth/sign-in/email`) {
         expect(headers['origin']).toBe(retail.trustedOrigin);
@@ -384,7 +384,13 @@ export const journey = (
         headers: new Headers({ 'cache-control': 'no-store', 'x-correlation-id': randomUUID() }),
         status: 200,
       });
-    }),
+    }).pipe(
+      Effect.mapError((cause) =>
+        HttpClientError.isHttpClientError(cause)
+          ? cause
+          : new HttpClientError.HttpClientError({ reason: new HttpClientError.EncodeError({ cause, request }) }),
+      ),
+    ),
   );
   const input = {
     ...storefront,

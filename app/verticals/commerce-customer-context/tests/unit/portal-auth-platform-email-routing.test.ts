@@ -12,13 +12,15 @@ const sendVerification = (to: string, environment: Record<string, string>) =>
       const delivery = yield* EmailDeliveryService;
       yield* delivery.send({ subject: 'Verify your OntOS Commerce email address', text: Redacted.make('link'), to });
     }).pipe(
-      Effect.provide(
-        CommercePortalAuthPlatformEmailDeliveryLive((_delivery, message) =>
-          Effect.sync(() => {
-            submitted.push(message.to);
-            return { accepted: true as const, id: 'accepted' };
-          }),
-        ).pipe(Layer.provide(Layer.succeed(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)))),
+      Effect.provideContext(
+        yield* Layer.build(
+          CommercePortalAuthPlatformEmailDeliveryLive((_delivery, message) =>
+            Effect.sync(() => {
+              submitted.push(message.to);
+              return { accepted: true as const, id: 'accepted' };
+            }),
+          ).pipe(Layer.provide(Layer.succeed(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)))),
+        ),
       ),
     );
     return submitted;

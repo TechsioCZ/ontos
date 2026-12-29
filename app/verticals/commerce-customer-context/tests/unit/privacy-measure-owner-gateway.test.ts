@@ -130,53 +130,55 @@ const configuredGateway = PrivacyMeasureOwnerGatewayLive.pipe(
 
 // Owner replies are scripted at the HTTP peer; acknowledgement and error mapping use the real customer gateway.
 it.effect('acknowledges only an executed or already committed customer outcome report', () =>
-  Effect.gen(function* customerReportAcknowledgement() {
-    const gateway = yield* PrivacyMeasureOwnerGateway;
-    const report = () => gateway.report(ownerOutcome, 'customer-report:1', compositionRevision, originator);
-    const encodedOutcome = yield* Schema.encodeEffect(OwnerExecutionOutcomeSchema)(ownerOutcome);
+  Effect.flatMap(Layer.build(configuredGateway), (context) =>
+    Effect.gen(function* customerReportAcknowledgement() {
+      const gateway = yield* PrivacyMeasureOwnerGateway;
+      const report = () => gateway.report(ownerOutcome, 'customer-report:1', compositionRevision, originator);
+      const encodedOutcome = yield* Schema.encodeEffect(OwnerExecutionOutcomeSchema)(ownerOutcome);
 
-    transport.reply(() => Response.json(encodedOutcome));
-    yield* report();
-    // Workers act for the invocation that originated the delivery, never for a module credential.
-    const [delegated] = yield* transport.delegatedBodies;
-    expect(delegated).toMatchObject({
-      audience: 'privacy',
-      compositionRevision,
-      legalEntityScope: 'subject',
-      subject: {
-        _tag: 'Originator',
-        actionInvocationId: originator.actionInvocationId,
-        tenantId: originator.tenantId,
-      },
-    });
-    expect(transport.requests[0]?.headers.get('x-correlation-id')).toBe('customer-report:1');
-    expect(transport.requests[0]?.headers.get('x-api-key')).toBe('customer-fixture-module-key');
+      transport.reply(() => Response.json(encodedOutcome));
+      yield* report();
+      // Workers act for the invocation that originated the delivery, never for a module credential.
+      const [delegated] = yield* transport.delegatedBodies;
+      expect(delegated).toMatchObject({
+        audience: 'privacy',
+        compositionRevision,
+        legalEntityScope: 'subject',
+        subject: {
+          _tag: 'Originator',
+          actionInvocationId: originator.actionInvocationId,
+          tenantId: originator.tenantId,
+        },
+      });
+      expect(transport.requests[0]?.headers.get('x-correlation-id')).toBe('customer-report:1');
+      expect(transport.requests[0]?.headers.get('x-api-key')).toBe('customer-fixture-module-key');
 
-    // A retry after a lost reply carries the same key and payload, so Privacy answers the saved outcome.
-    yield* report();
-    const reportKeys = transport.requests
-      .filter((request) => new URL(request.url).pathname === reportPath)
-      .map((request) => request.headers.get('idempotency-key'));
-    expect(reportKeys).toEqual(['owner-outcome:customer-measure:1:1', 'owner-outcome:customer-measure:1:1']);
+      // A retry after a lost reply carries the same key and payload, so Privacy answers the saved outcome.
+      yield* report();
+      const reportKeys = transport.requests
+        .filter((request) => new URL(request.url).pathname === reportPath)
+        .map((request) => request.headers.get('idempotency-key'));
+      expect(reportKeys).toEqual(['owner-outcome:customer-measure:1:1', 'owner-outcome:customer-measure:1:1']);
 
-    // An outcome Privacy committed before it saved replies still answers 409 action_already_committed.
-    transport.reply(alreadyCommitted);
-    yield* report();
+      // An outcome Privacy committed before it saved replies still answers 409 action_already_committed.
+      transport.reply(alreadyCommitted);
+      yield* report();
 
-    transport.reply(commitIndeterminate);
-    const uncertain = yield* Effect.result(report());
-    expect(Result.isFailure(uncertain)).toBe(true);
-    if (Result.isFailure(uncertain)) {
-      expect(uncertain.failure).toMatchObject({ code: 'OWNER_COMMIT_INDETERMINATE', retryable: true });
-    }
+      transport.reply(commitIndeterminate);
+      const uncertain = yield* Effect.result(report());
+      expect(Result.isFailure(uncertain)).toBe(true);
+      if (Result.isFailure(uncertain)) {
+        expect(uncertain.failure).toMatchObject({ code: 'OWNER_COMMIT_INDETERMINATE', retryable: true });
+      }
 
-    expect(Schema.is(ActionProposalAcceptedSchema)(parked)).toBe(true);
-    const encodedParked = yield* Schema.encodeEffect(ActionProposalAcceptedSchema)(parked);
-    transport.reply(() => Response.json(encodedParked, { status: 202 }));
-    const unexecuted = yield* Effect.result(report());
-    expect(Result.isFailure(unexecuted)).toBe(true);
-    if (Result.isFailure(unexecuted)) {
-      expect(unexecuted.failure).toMatchObject({ code: 'OWNER_GATEWAY_UNAVAILABLE', retryable: true });
-    }
-  }).pipe(Effect.provide(configuredGateway)),
+      expect(Schema.is(ActionProposalAcceptedSchema)(parked)).toBe(true);
+      const encodedParked = yield* Schema.encodeEffect(ActionProposalAcceptedSchema)(parked);
+      transport.reply(() => Response.json(encodedParked, { status: 202 }));
+      const unexecuted = yield* Effect.result(report());
+      expect(Result.isFailure(unexecuted)).toBe(true);
+      if (Result.isFailure(unexecuted)) {
+        expect(unexecuted.failure).toMatchObject({ code: 'OWNER_GATEWAY_UNAVAILABLE', retryable: true });
+      }
+    }).pipe(Effect.provideContext(context)),
+  ),
 );

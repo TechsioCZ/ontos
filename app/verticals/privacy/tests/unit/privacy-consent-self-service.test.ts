@@ -315,7 +315,7 @@ describe('Consent self-service authoritative boundary', () => {
             },
           },
           principalRef,
-          request: Schema.decodeUnknownSync(ConsentSelfServiceRequestSchema)({
+          request: yield* Schema.decodeUnknownEffect(ConsentSelfServiceRequestSchema)({
             ...request,
             path: {
               ...request.path,

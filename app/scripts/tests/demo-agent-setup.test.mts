@@ -59,7 +59,6 @@ const actor = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
   principalId: humanId,
   tenantId,
 });
-const operator = { principal: actor, requestHeaders: new Headers({ cookie: 'fixture-session' }) };
 const input = Schema.decodeUnknownSync(AgentProfileSetupInputSchema)({
   description: 'Reviewed profile display data',
   displayName: 'Reviewed agent',
@@ -113,7 +112,7 @@ const directoryPerson = (principalId: string, kind: string) => ({
   status: 'active',
 });
 
-const fixture = (
+const fixture = Effect.fnUntraced(function* fixture(
   options: {
     readonly alreadyCommitted?: boolean;
     readonly denyCompany?: string;
@@ -125,7 +124,8 @@ const fixture = (
     readonly profile?: unknown;
     readonly target?: 'human' | 'agent';
   } = {},
-) => {
+) {
+  const operator = { principal: actor, requestHeaders: new Headers({ cookie: 'fixture-session' }) };
   const profiles = new Map<string, unknown>();
   if (options.profile !== undefined) {
     profiles.set(agentId, options.profile);
@@ -133,7 +133,7 @@ const fixture = (
   const targets = new Set(options.target === undefined ? [] : [agentId]);
   let command: unknown = options.existingOperators === undefined ? undefined : nativeCommand(options.existingOperators);
   let selectedCompanyId = companyId;
-  let selectedPrincipal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+  let selectedPrincipal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
     ...actor,
     legalEntityId: companyId,
   });
@@ -228,15 +228,15 @@ const fixture = (
           state: 'authenticated' as const,
         }),
       switchLegalEntity: (id, headers) =>
-        Effect.sync(() => {
+        Effect.gen(function* switchCompany() {
           expect(headers).toBe(operator.requestHeaders);
           selectedCompanyId = id;
-          selectedPrincipal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+          selectedPrincipal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
             ...actor,
             authBindingId:
               options.mismatchBinding === true ? '50000000-0000-4000-8000-000000000002' : actor.authBindingId,
             legalEntityId: id,
-          });
+          }).pipe(Effect.orDie);
           selections.push(id);
           return { selectedLegalEntityId: id, setCookieHeaders: [] };
         }),
@@ -304,22 +304,20 @@ const fixture = (
                 reason: 'Committed',
               }),
             )
-          : Effect.sync(() => Schema.decodeUnknownSync(request.registration.descriptor.resultSchema)(result));
+          : Schema.decodeUnknownEffect(request.registration.descriptor.resultSchema)(result).pipe(Effect.orDie);
       },
     }),
     Layer.mock(ReadRuntime, {
       runRead: (request) => {
         expect(request.registration).toBe(companyManagedPrincipalsRead);
         expect(request.input).toMatchObject({ principalId: agentId, scope: 'company-agent' });
-        return Effect.sync(() =>
-          Schema.decodeUnknownSync(request.registration.descriptor.resultSchema)({
-            items:
-              options.profile === undefined || options.target !== 'agent'
-                ? []
-                : [{ integrationKind: null, kind: 'agent', principalId: agentId, principalStatus: 'active' }],
-            nextOffset: null,
-          }),
-        );
+        return Schema.decodeUnknownEffect(request.registration.descriptor.resultSchema)({
+          items:
+            options.profile === undefined || options.target !== 'agent'
+              ? []
+              : [{ integrationKind: null, kind: 'agent', principalId: agentId, principalStatus: 'active' }],
+          nextOffset: null,
+        }).pipe(Effect.orDie);
       },
     }),
     Layer.mock(AccessPeopleDirectory, {
@@ -349,13 +347,27 @@ const fixture = (
       loadTenantContextScopeId: () => Effect.succeed(Option.some(tenantScopeId)),
     }),
   );
-  return { layer, profiles, scopes, seeded, selections, writes };
-};
+  const context = yield* Layer.build(layer);
+  const operators = [{ agentPrincipalId: agentId, legalEntityId: companyId, operatorPrincipalIds: [humanId] }];
+  return {
+    applyOperators: runAgentOperatorSetup(operator, operators, 'apply').pipe(Effect.provideContext(context)),
+    applyProfile: runAgentProfileSetup(operator, [input], 'apply', source).pipe(Effect.provideContext(context)),
+    context,
+    operator,
+    profiles,
+    scopes,
+    seeded,
+    selectCompany: selectAgentOperatorCompany(operator, companyId).pipe(Effect.provideContext(context)),
+    selections,
+    verifyProfile: runAgentProfileSetup(operator, [input], 'verify', source).pipe(Effect.provideContext(context)),
+    writes,
+  };
+});
 
 it.effect('creates only native profile metadata using selected-session provenance and exact scope', () =>
   Effect.gen(function* nativeProfile() {
-    const f = fixture();
-    const result = yield* runAgentProfileSetup(operator, [input], 'apply', source).pipe(Effect.provide(f.layer));
+    const f = yield* fixture();
+    const result = yield* f.applyProfile;
     expect(result).toMatchObject({ applied: 1, authority: 'not-provisioned', verified: true });
     expect(f.selections).toEqual([companyId, companyId]);
     expect(f.writes).toHaveLength(1);
@@ -369,8 +381,8 @@ it.effect('creates only native profile metadata using selected-session provenanc
 
 it.effect('does not replay a matching profile or change any credentials', () =>
   Effect.gen(function* idempotentProfile() {
-    const f = fixture({ profile: evidence(), target: 'agent' });
-    const result = yield* runAgentProfileSetup(operator, [input], 'apply', source).pipe(Effect.provide(f.layer));
+    const f = yield* fixture({ profile: evidence(), target: 'agent' });
+    const result = yield* f.applyProfile;
     expect(result.applied).toBe(0);
     expect(f.writes).toEqual([]);
   }),
@@ -378,21 +390,21 @@ it.effect('does not replay a matching profile or change any credentials', () =>
 
 it.effect('keeps the same native idempotency identity for the same reviewed payload', () =>
   Effect.gen(function* retryIdentity() {
-    const a = fixture();
-    const b = fixture({ alreadyCommitted: true });
-    yield* runAgentProfileSetup(operator, [input], 'apply', source).pipe(Effect.provide(a.layer));
-    yield* runAgentProfileSetup(operator, [input], 'apply', source).pipe(Effect.provide(b.layer));
+    const a = yield* fixture();
+    const b = yield* fixture({ alreadyCommitted: true });
+    yield* a.applyProfile;
+    yield* b.applyProfile;
     expect(a.writes[0]?.idempotencyKey).toBe(b.writes[0]?.idempotencyKey);
   }),
 );
 
 it.effect('refuses a later administrator profile instead of overwriting it', () =>
   Effect.gen(function* newerProfile() {
-    const f = fixture({ profile: { ...evidence(), displayName: 'Administrator name', revision: 2 }, target: 'agent' });
-    const failure = yield* runAgentProfileSetup(operator, [input], 'apply', source).pipe(
-      Effect.provide(f.layer),
-      Effect.flip,
-    );
+    const f = yield* fixture({
+      profile: { ...evidence(), displayName: 'Administrator name', revision: 2 },
+      target: 'agent',
+    });
+    const failure = yield* Effect.flip(f.applyProfile);
     expect(Schema.is(AgentProfileSetupError)(failure)).toBe(true);
     expect(f.writes).toEqual([]);
   }),
@@ -400,11 +412,8 @@ it.effect('refuses a later administrator profile instead of overwriting it', () 
 
 it.effect('rechecks current audit evidence after an idempotent commit', () =>
   Effect.gen(function* committedConflict() {
-    const f = fixture({ alreadyCommitted: true, newerAfterCommit: true });
-    const failure = yield* runAgentProfileSetup(operator, [input], 'apply', source).pipe(
-      Effect.provide(f.layer),
-      Effect.flip,
-    );
+    const f = yield* fixture({ alreadyCommitted: true, newerAfterCommit: true });
+    const failure = yield* Effect.flip(f.applyProfile);
     expect(Schema.is(AgentProfileSetupError)(failure)).toBe(true);
     expect(f.writes).toHaveLength(1);
   }),
@@ -412,13 +421,13 @@ it.effect('rechecks current audit evidence after an idempotent commit', () =>
 
 it.effect('preflights every company before any write and never accepts propose-only authority', () =>
   Effect.gen(function* batchDenial() {
-    const f = fixture({ denyCompany: secondCompanyId });
+    const f = yield* fixture({ denyCompany: secondCompanyId });
     const failure = yield* runAgentProfileSetup(
-      operator,
+      f.operator,
       [input, { ...input, legalEntityId: secondCompanyId, principalId: secondAgentId }],
       'apply',
       source,
-    ).pipe(Effect.provide(f.layer), Effect.flip);
+    ).pipe(Effect.provideContext(f.context), Effect.flip);
     expect(Schema.is(AgentProfileSetupError)(failure)).toBe(true);
     expect(f.writes).toEqual([]);
     expect(f.selections).toEqual([companyId, secondCompanyId]);
@@ -427,25 +436,25 @@ it.effect('preflights every company before any write and never accepts propose-o
 
 it.effect('does not let profile writePolicy or module flags override denied role authority', () =>
   Effect.gen(function* metadataDoesNotGrant() {
-    const f = fixture({ denyCompany: companyId, profile: evidence(), target: 'agent' });
-    yield* runAgentProfileSetup(operator, [input], 'verify', source).pipe(Effect.provide(f.layer), Effect.flip);
+    const f = yield* fixture({ denyCompany: companyId, profile: evidence(), target: 'agent' });
+    yield* Effect.flip(f.verifyProfile);
     expect(f.writes).toEqual([]);
   }),
 );
 
 it.effect('does not adopt a human identity as an agent', () =>
   Effect.gen(function* wrongKind() {
-    const f = fixture({ target: 'human' });
-    yield* runAgentProfileSetup(operator, [input], 'apply', source).pipe(Effect.provide(f.layer), Effect.flip);
+    const f = yield* fixture({ target: 'human' });
+    yield* Effect.flip(f.applyProfile);
     expect(f.writes).toEqual([]);
   }),
 );
 
 it.effect('requires exact company membership before configuring an existing agent', () =>
   Effect.gen(function* membershipMissing() {
-    const f = fixture({ missingMembership: true, target: 'agent' });
-    yield* runAgentProfileSetup(operator, [{ ...input, operation: configureAgentOperation }], 'apply', source).pipe(
-      Effect.provide(f.layer),
+    const f = yield* fixture({ missingMembership: true, target: 'agent' });
+    yield* runAgentProfileSetup(f.operator, [{ ...input, operation: configureAgentOperation }], 'apply', source).pipe(
+      Effect.provideContext(f.context),
       Effect.flip,
     );
     expect(f.writes).toEqual([]);
@@ -455,8 +464,11 @@ it.effect('requires exact company membership before configuring an existing agen
 it.effect('refuses another tenant and duplicate input without writing', () =>
   Effect.gen(function* invalidBatch() {
     for (const rows of [[input, input], [{ ...input, tenantId: '10000000-0000-4000-8000-000000000002' }]]) {
-      const f = fixture();
-      yield* runAgentProfileSetup(operator, rows, 'apply', source).pipe(Effect.provide(f.layer), Effect.flip);
+      const f = yield* fixture();
+      yield* runAgentProfileSetup(f.operator, rows, 'apply', source).pipe(
+        Effect.provideContext(f.context),
+        Effect.flip,
+      );
       expect(f.writes).toEqual([]);
     }
   }),
@@ -464,26 +476,28 @@ it.effect('refuses another tenant and duplicate input without writing', () =>
 
 it.effect('preserves persisted display names and rejects non-agent explicit setup input', () =>
   Effect.gen(function* explicitIdentity() {
-    const f = fixture({ target: 'agent' });
-    const rows = yield* explicitProfileInputs([input]).pipe(Effect.provide(f.layer));
+    const f = yield* fixture({ target: 'agent' });
+    const rows = yield* explicitProfileInputs([input]).pipe(Effect.provideContext(f.context));
     expect(rows[0]).toMatchObject({ displayName: persistedAgentName, operation: configureAgentOperation });
-    const human = fixture({ target: 'human' });
-    yield* explicitProfileInputs([input]).pipe(Effect.provide(human.layer), Effect.flip);
+    const human = yield* fixture({ target: 'human' });
+    yield* explicitProfileInputs([input]).pipe(Effect.provideContext(human.context), Effect.flip);
   }),
 );
 
 it.effect('keeps reviewed replay configure-only and preserves the persisted name', () =>
   Effect.gen(function* reviewedIdentity() {
-    const f = fixture({ target: 'agent' });
-    const rows = yield* reviewedProfileInputs({ profiles: [input], schemaVersion: 2 }).pipe(Effect.provide(f.layer));
+    const f = yield* fixture({ target: 'agent' });
+    const rows = yield* reviewedProfileInputs({ profiles: [input], schemaVersion: 2 }).pipe(
+      Effect.provideContext(f.context),
+    );
     expect(rows[0]).toMatchObject({ displayName: persistedAgentName, operation: configureAgentOperation });
   }),
 );
 
 it.effect('rejects an authentication binding change during native company selection', () =>
   Effect.gen(function* selectionBinding() {
-    const f = fixture({ mismatchBinding: true });
-    yield* selectAgentOperatorCompany(operator, companyId).pipe(Effect.provide(f.layer), Effect.flip);
+    const f = yield* fixture({ mismatchBinding: true });
+    yield* Effect.flip(f.selectCompany);
     expect(f.writes).toEqual([]);
     expect(f.scopes).toEqual([]);
   }),
@@ -491,12 +505,8 @@ it.effect('rejects an authentication binding change during native company select
 
 it.effect('records the union of existing and requested native human oversight without materializing grants', () =>
   Effect.gen(function* nativeOperators() {
-    const f = fixture({ existingOperators: [existingHumanId], profile: evidence(), target: 'agent' });
-    const result = yield* runAgentOperatorSetup(
-      operator,
-      [{ agentPrincipalId: agentId, legalEntityId: companyId, operatorPrincipalIds: [humanId] }],
-      'apply',
-    ).pipe(Effect.provide(f.layer));
+    const f = yield* fixture({ existingOperators: [existingHumanId], profile: evidence(), target: 'agent' });
+    const result = yield* f.applyOperators;
     expect(result).toEqual({ applied: 1, authority: 'not-provisioned', mode: 'apply', pending: 0 });
     expect(f.writes[0]?.payload).toMatchObject({
       expectedRevision: 1,
@@ -509,62 +519,50 @@ it.effect('records the union of existing and requested native human oversight wi
 
 it.effect('does not repeat matching native oversight commands', () =>
   Effect.gen(function* idempotentOperators() {
-    const f = fixture({ existingOperators: [humanId], profile: evidence(), target: 'agent' });
-    yield* runAgentOperatorSetup(
-      operator,
-      [{ agentPrincipalId: agentId, legalEntityId: companyId, operatorPrincipalIds: [humanId] }],
-      'apply',
-    ).pipe(Effect.provide(f.layer));
+    const f = yield* fixture({ existingOperators: [humanId], profile: evidence(), target: 'agent' });
+    yield* f.applyOperators;
     expect(f.writes).toEqual([]);
   }),
 );
 
 it.effect('does not replace a human operator with a service identity', () =>
   Effect.gen(function* nonHumanOperator() {
-    const f = fixture({ directoryKind: 'agent', profile: evidence(), target: 'agent' });
-    yield* runAgentOperatorSetup(
-      operator,
-      [{ agentPrincipalId: agentId, legalEntityId: companyId, operatorPrincipalIds: [humanId] }],
-      'apply',
-    ).pipe(Effect.provide(f.layer), Effect.flip);
+    const f = yield* fixture({ directoryKind: 'agent', profile: evidence(), target: 'agent' });
+    yield* Effect.flip(f.applyOperators);
     expect(f.writes).toEqual([]);
   }),
 );
 
 it.effect('fails before any write when the complete preserved operator set is invalid', () =>
   Effect.gen(function* missingPreservedOperator() {
-    const f = fixture({ existingOperators: [secondAgentId], profile: evidence(), target: 'agent' });
-    yield* runAgentOperatorSetup(
-      operator,
-      [{ agentPrincipalId: agentId, legalEntityId: companyId, operatorPrincipalIds: [humanId] }],
-      'apply',
-    ).pipe(Effect.provide(f.layer), Effect.flip);
+    const f = yield* fixture({ existingOperators: [secondAgentId], profile: evidence(), target: 'agent' });
+    yield* Effect.flip(f.applyOperators);
     expect(f.writes).toEqual([]);
   }),
 );
 
 it.effect('does not write in dry-run or turn missing native operator intent into verified success', () =>
   Effect.gen(function* previewOnly() {
-    const f = fixture({ profile: evidence(), target: 'agent' });
+    const f = yield* fixture({ profile: evidence(), target: 'agent' });
     const rows = [{ agentPrincipalId: agentId, legalEntityId: companyId, operatorPrincipalIds: [humanId] }];
-    const result = yield* runAgentOperatorSetup(operator, rows, 'dry-run').pipe(Effect.provide(f.layer));
+    const result = yield* runAgentOperatorSetup(f.operator, rows, 'dry-run').pipe(Effect.provideContext(f.context));
     expect(result.pending).toBe(1);
-    yield* runAgentOperatorSetup(operator, rows, 'verify').pipe(Effect.provide(f.layer), Effect.flip);
+    yield* runAgentOperatorSetup(f.operator, rows, 'verify').pipe(Effect.provideContext(f.context), Effect.flip);
     expect(f.writes).toEqual([]);
   }),
 );
 
 it.effect('requires the exact native Action authority rather than an unrelated allowed answer', () =>
   Effect.gen(function* exactAction() {
-    const f = fixture();
-    const selected = yield* selectAgentOperatorCompany(operator, companyId).pipe(Effect.provide(f.layer));
+    const f = yield* fixture();
+    const selected = yield* f.selectCompany;
     const failure = yield* requireAgentSetupAuthority(selected, configureAgentKey).pipe(
       Effect.provideService(ActionAuthority, {
         checkActionAuthorities: () =>
           Effect.succeed([{ actionKey: 'other.action', execute: 'allowed', propose: 'allowed' }]),
         checkActionProposalPermission: () => Effect.succeed('allowed' as const),
       }),
-      Effect.provide(f.layer),
+      Effect.provideContext(f.context),
       Effect.flip,
     );
     expect(Schema.is(AgentProfileSetupError)(failure)).toBe(true);
@@ -573,18 +571,8 @@ it.effect('requires the exact native Action authority rather than an unrelated a
 
 it.effect('does not accept an active directory label without live canonical company membership', () =>
   Effect.gen(function* noMembershipFromLabels() {
-    const f = fixture({ missingMembership: true, profile: evidence(), target: 'agent' });
-    const failure = yield* runAgentOperatorSetup(
-      operator,
-      [
-        {
-          agentPrincipalId: agentId,
-          legalEntityId: companyId,
-          operatorPrincipalIds: [humanId],
-        },
-      ],
-      'apply',
-    ).pipe(Effect.provide(f.layer), Effect.flip);
+    const f = yield* fixture({ missingMembership: true, profile: evidence(), target: 'agent' });
+    const failure = yield* Effect.flip(f.applyOperators);
     expect(Schema.is(AgentProfileSetupError)(failure)).toBe(true);
     expect(f.writes).toEqual([]);
   }),
@@ -596,34 +584,39 @@ it.effect('keeps updated native session cookies across company selection without
       principal: actor,
       requestHeaders: new Headers({ cookie: 'fixture-session=old; unrelated=keep' }),
     };
-    const selected = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({ ...actor, legalEntityId: companyId });
+    const selected = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      ...actor,
+      legalEntityId: companyId,
+    });
     const result = yield* selectAgentOperatorCompany(session, companyId).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          Layer.mock(AuthenticationService, {
-            resolveShellContext: (headers) => {
-              expect(headers.get('cookie')).toBe('fixture-session=new; unrelated=keep');
-              return Effect.succeed({
-                availableLegalEntities: [],
-                identity: {
-                  displayName: 'Human',
-                  email: 'fixture@example.test',
-                  legalEntityId: companyId,
-                  legalName: 'Company',
-                  principalId: humanId,
-                  tenantId,
-                },
-                principal: selected,
-                setCookieHeaders: [],
-                state: 'authenticated' as const,
-              });
-            },
-            switchLegalEntity: (selectedLegalEntityId) =>
-              Effect.succeed({ selectedLegalEntityId, setCookieHeaders: ['fixture-session=new; Path=/; HttpOnly'] }),
-          }),
-          Layer.mock(ContextAccess, {}),
-          Layer.mock(LegalEntityContext, {}),
-          Layer.mock(AccessDecisionGate, {}),
+      Effect.provideContext(
+        yield* Layer.build(
+          Layer.mergeAll(
+            Layer.mock(AuthenticationService, {
+              resolveShellContext: (headers) => {
+                expect(headers.get('cookie')).toBe('fixture-session=new; unrelated=keep');
+                return Effect.succeed({
+                  availableLegalEntities: [],
+                  identity: {
+                    displayName: 'Human',
+                    email: 'fixture@example.test',
+                    legalEntityId: companyId,
+                    legalName: 'Company',
+                    principalId: humanId,
+                    tenantId,
+                  },
+                  principal: selected,
+                  setCookieHeaders: [],
+                  state: 'authenticated' as const,
+                });
+              },
+              switchLegalEntity: (selectedLegalEntityId) =>
+                Effect.succeed({ selectedLegalEntityId, setCookieHeaders: ['fixture-session=new; Path=/; HttpOnly'] }),
+            }),
+            Layer.mock(ContextAccess, {}),
+            Layer.mock(LegalEntityContext, {}),
+            Layer.mock(AccessDecisionGate, {}),
+          ),
         ),
       ),
     );
@@ -634,10 +627,12 @@ it.effect('keeps updated native session cookies across company selection without
 
 it.effect('does not write during profile dry-run or verify a missing audited profile', () =>
   Effect.gen(function* readOnlyProfileModes() {
-    const f = fixture();
-    const preview = yield* runAgentProfileSetup(operator, [input], 'dry-run', source).pipe(Effect.provide(f.layer));
+    const f = yield* fixture();
+    const preview = yield* runAgentProfileSetup(f.operator, [input], 'dry-run', source).pipe(
+      Effect.provideContext(f.context),
+    );
     expect(preview.verified).toBe(false);
-    yield* runAgentProfileSetup(operator, [input], 'verify', source).pipe(Effect.provide(f.layer), Effect.flip);
+    yield* Effect.flip(f.verifyProfile);
     expect(f.writes).toEqual([]);
   }),
 );

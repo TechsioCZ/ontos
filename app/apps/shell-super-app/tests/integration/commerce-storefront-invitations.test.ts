@@ -78,7 +78,7 @@ const decoded = Effect.fn(function* decoded<Value, Encoded>(
 ) {
   yield* expectStatus(world, answer, status);
   expect(answer.headers.get('cache-control')).toBe('no-store');
-  return Schema.decodeUnknownSync(Schema.fromJsonString(schema))(answer.text);
+  return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(answer.text);
 });
 
 /** The entity tag of a revision, as `ETag` answers it and `If-Match` states it. */
@@ -452,71 +452,71 @@ const createsResendsAndRevokes = Effect.fn(function* createsResendsAndRevokes(
   expect(revoked.text).toBe('');
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'Counterparty invitations on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'creates, resends and revokes an invitation to a contact Party Registry ties to the Counterparty',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* storefrontInvitations() {
-              const shellLog: string[] = [];
-              yield* captureShellLog(shellLog);
-              const ledger = makeLedger();
-              const composed = yield* makeWorld(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('Counterparty invitations on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'creates, resends and revokes an invitation to a contact Party Registry ties to the Counterparty',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* storefrontInvitations() {
+            const shellLog: string[] = [];
+            yield* captureShellLog(shellLog);
+            const ledger = makeLedger();
+            const composed = yield* makeWorld(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              {
+                additionalStorefronts: [
+                  { sellingLegalEntityIds: accessCase.companies.slice(0, 1), storefrontAppId: B2B_APP },
+                ],
+                invitations: true,
+                routeDeadlineMillis: 60_000,
+                unitEnvironment: (unit, environment) => {
+                  const { COMMERCE_INVITATION_PROOF_SEAL_KEY: seal } = environment;
+                  if (seal !== undefined) {
+                    remember(ledger, 'invitation seal secret', seal);
+                  }
+                  return rememberingEnvironment(ledger)(unit, environment);
                 },
-                {
-                  additionalStorefronts: [
-                    { sellingLegalEntityIds: accessCase.companies.slice(0, 1), storefrontAppId: B2B_APP },
-                  ],
-                  invitations: true,
-                  routeDeadlineMillis: 60_000,
-                  unitEnvironment: (unit, environment) => {
-                    const { COMMERCE_INVITATION_PROOF_SEAL_KEY: seal } = environment;
-                    if (seal !== undefined) {
-                      remember(ledger, 'invitation seal secret', seal);
-                    }
-                    return rememberingEnvironment(ledger)(unit, environment);
-                  },
-                },
-              );
-              const world = recordingWorld(composed, ledger);
-              yield* seedStorefront(accessCase, {
-                allowedChannels: '["B2B"]',
-                appId: B2B_APP,
-                client: world.additionalStorefronts.at(0),
-                tenantId: world.tenantA,
-              });
-              const client = world.additionalStorefronts.at(0);
-              expect(client).toBeDefined();
-              const bearer = yield* world.accessToken(client ?? world.storefront);
-              const seeded = yield* seedInvitationWorld(world);
-              remember(ledger, 'counterparty id', seeded.administered.counterpartyId);
-              for (const value of [seeded.representative.email, inviteeAddress, strangerAddress]) {
-                remember(ledger, 'personal value', value);
-              }
-              const cookie = yield* signIn(world, seeded.representative.email);
-              yield* createsResendsAndRevokes(
-                world,
-                (path, request) => world.storefrontCall({ bearer, channel: 'B2B', cookie, path, ...request }),
-                seeded,
-              );
-              const logs = yield* logsOf(world, shellLog);
-              keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, partyRegistry, 'shell']);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+              },
+            );
+            const world = recordingWorld(composed, ledger);
+            yield* seedStorefront(accessCase, {
+              allowedChannels: '["B2B"]',
+              appId: B2B_APP,
+              client: world.additionalStorefronts.at(0),
+              tenantId: world.tenantA,
+            });
+            const client = world.additionalStorefronts.at(0);
+            expect(client).toBeDefined();
+            const bearer = yield* world.accessToken(client ?? world.storefront);
+            const seeded = yield* seedInvitationWorld(world);
+            remember(ledger, 'counterparty id', seeded.administered.counterpartyId);
+            for (const value of [seeded.representative.email, inviteeAddress, strangerAddress]) {
+              remember(ledger, 'personal value', value);
+            }
+            const cookie = yield* signIn(world, seeded.representative.email);
+            yield* createsResendsAndRevokes(
+              world,
+              (path, request) => world.storefrontCall({ bearer, channel: 'B2B', cookie, path, ...request }),
+              seeded,
+            );
+            const logs = yield* logsOf(world, shellLog);
+            keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, partyRegistry, 'shell']);
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});

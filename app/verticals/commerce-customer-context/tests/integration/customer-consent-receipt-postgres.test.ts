@@ -159,6 +159,6 @@ it.live(
         recordCustomerConsentReceipt(scope, { ...acknowledged, sessionRef: 'different-session' }),
       );
       expect(Schema.is(ConsentConflictProblemSchema)(conflict)).toBe(true);
-    }).pipe(Effect.provide(productionRunner));
+    }).pipe(Effect.provideContext(yield* Layer.build(productionRunner)));
   }),
 );

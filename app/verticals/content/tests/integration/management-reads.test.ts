@@ -5,7 +5,7 @@ import { subjectKeyOf } from '@app/content-contracts/subject';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { sql } from 'drizzle-orm';
 import { Deferred, Effect, Fiber, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
 import { changeSelectionAction } from '../../src/actions/change-selection.action.ts';
@@ -93,8 +93,8 @@ const wholeList = Effect.fn('ContentTest.wholeList')(function* wholeList(model: 
   return pages;
 });
 
-describe('Content management list on native PostgreSQL', () => {
-  it.live('pages every Content of the Tenant once in a stable order, and none of another Tenant', () =>
+it.layer(nativeServices, { excludeTestServices: true })('Content management list on native PostgreSQL', (suite) => {
+  suite.effect('pages every Content of the Tenant once in a stable order, and none of another Tenant', () =>
     Effect.gen(function* list() {
       const model = yield* newModel();
       const other = yield* newModel();
@@ -136,10 +136,10 @@ describe('Content management list on native PostgreSQL', () => {
         version: 2,
       });
       expect(listed.every((content) => !('subject' in content) || content.kind === 'MARKETING_COPY')).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('skips and repeats no existing Content when Content is created and renamed between two pages', () =>
+  suite.effect('skips and repeats no existing Content when Content is created and renamed between two pages', () =>
     Effect.gen(function* writtenBetweenPages() {
       const model = yield* newModel();
       const existing = yield* Effect.forEach(['M1', 'M2', 'M3', 'M4'], (name) => createPage(model, name), {
@@ -168,14 +168,64 @@ describe('Content management list on native PostgreSQL', () => {
         existing.map(({ contentId }) => contentId).toSorted(),
       );
       expect(new Set(listed).size).toBe(listed.length);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });
 
 const detail = (model: Model, contentId: string) => model.actions.read(contentManagementDetailRead, { contentId });
 
-describe('Content management detail on native PostgreSQL', () => {
-  it.live('shows the variants with their states and versions and the uses that determine them now', () =>
+const pagingScenario = Effect.gen(function* paging() {
+  const model = yield* newModel();
+  const czech = yield* model.variantOf();
+  const { contentId } = czech;
+  const variantIds = [czech.variantId, ...(yield* Effect.forEach(Array.from({ length: 100 }), () => nextId))];
+  const selectionIds = yield* Effect.forEach(Array.from({ length: 101 }), () => nextId);
+  yield* model.database.inTenant(model.tenantId, (transaction) =>
+    Effect.gen(function* manyRows() {
+      const { tenantId } = model;
+      yield* transaction.insert(contentVariants).values(
+        variantIds.slice(1).map((id, index) => ({
+          contentId,
+          id,
+          language: `cs-x-v${index}`,
+          scopeKind: 'TENANT',
+          tenantId,
+        })),
+      );
+      yield* transaction.insert(useSelections).values(
+        selectionIds.map((id, index) => ({
+          choice: 'VARIANT',
+          id,
+          language: 'cs',
+          targetKind: 'TENANT',
+          tenantId,
+          useKey: `use-${index}`,
+          variantId: czech.variantId,
+        })),
+      );
+    }),
+  );
+
+  const first = yield* detail(model, contentId);
+  const added = yield* model.variantOf({ contentId, language: 'de' });
+  const rest = yield* model.actions.read(contentManagementDetailRead, {
+    afterSelectionId: first.nextAfterSelectionId ?? '',
+    afterVariantId: first.nextAfterVariantId ?? '',
+    contentId,
+  });
+
+  expect([first.variants.length, first.selections.length]).toEqual([100, 100]);
+  const variants = [...first.variants, ...rest.variants].map(({ variantId }) => variantId);
+  expect(variants.filter((variantId) => variantId !== added.variantId)).toEqual(variantIds.toSorted());
+  expect([...first.selections, ...rest.selections].map(({ selectionId }) => selectionId)).toEqual(
+    selectionIds.toSorted(),
+  );
+  expect(Object.keys(rest)).not.toContain('nextAfterVariantId');
+  expect(Object.keys(rest)).not.toContain('nextAfterSelectionId');
+});
+
+it.layer(nativeServices, { excludeTestServices: true })('Content management detail on native PostgreSQL', (suite) => {
+  suite.effect('shows the variants with their states and versions and the uses that determine them now', () =>
     Effect.gen(function* oneContent() {
       const model = yield* newModel();
       const czech = yield* model.publishedVariant();
@@ -218,62 +268,15 @@ describe('Content management detail on native PostgreSQL', () => {
       expect(Object.keys(shown)).not.toContain('nextAfterVariantId');
       // No document or note: the preview is the only read of the text.
       expect(JSON.stringify(shown)).not.toContain('Entwurf');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('pages more variants and determinations than one page once each, also while a variant is added', () =>
-    Effect.gen(function* paging() {
-      const model = yield* newModel();
-      const czech = yield* model.variantOf();
-      const { contentId } = czech;
-      const variantIds = [czech.variantId, ...(yield* Effect.forEach(Array.from({ length: 100 }), () => nextId))];
-      const selectionIds = yield* Effect.forEach(Array.from({ length: 101 }), () => nextId);
-      yield* model.database.inTenant(model.tenantId, (transaction) =>
-        Effect.gen(function* manyRows() {
-          const { tenantId } = model;
-          yield* transaction.insert(contentVariants).values(
-            variantIds.slice(1).map((id, index) => ({
-              contentId,
-              id,
-              language: `cs-x-v${index}`,
-              scopeKind: 'TENANT',
-              tenantId,
-            })),
-          );
-          yield* transaction.insert(useSelections).values(
-            selectionIds.map((id, index) => ({
-              choice: 'VARIANT',
-              id,
-              language: 'cs',
-              targetKind: 'TENANT',
-              tenantId,
-              useKey: `use-${index}`,
-              variantId: czech.variantId,
-            })),
-          );
-        }),
-      );
-
-      const first = yield* detail(model, contentId);
-      const added = yield* model.variantOf({ contentId, language: 'de' });
-      const rest = yield* model.actions.read(contentManagementDetailRead, {
-        afterSelectionId: first.nextAfterSelectionId ?? '',
-        afterVariantId: first.nextAfterVariantId ?? '',
-        contentId,
-      });
-
-      expect([first.variants.length, first.selections.length]).toEqual([100, 100]);
-      const variants = [...first.variants, ...rest.variants].map(({ variantId }) => variantId);
-      expect(variants.filter((variantId) => variantId !== added.variantId)).toEqual(variantIds.toSorted());
-      expect([...first.selections, ...rest.selections].map(({ selectionId }) => selectionId)).toEqual(
-        selectionIds.toSorted(),
-      );
-      expect(Object.keys(rest)).not.toContain('nextAfterVariantId');
-      expect(Object.keys(rest)).not.toContain('nextAfterSelectionId');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  suite.effect(
+    'pages more variants and determinations than one page once each, also while a variant is added',
+    () => pagingScenario,
   );
 
-  it.live('answers from one moment when a withdrawal and a selection commit while it reads', () =>
+  suite.effect('answers from one moment when a withdrawal and a selection commit while it reads', () =>
     Effect.gen(function* oneMoment() {
       const model = yield* newModel();
       const { contentId, variantId } = yield* model.publishedVariant();
@@ -296,10 +299,10 @@ describe('Content management detail on native PostgreSQL', () => {
       // The variants were read before the write; the answer still shows the moment of the determinations.
       expect(shown.variants.map(({ publication }) => publication)).toEqual([{ state: 'WITHDRAWN', version: 2 }]);
       expect(shown.selections.map(({ version }) => version)).toEqual([2]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('answers a missing Content exactly like one of another Tenant', () =>
+  suite.effect('answers a missing Content exactly like one of another Tenant', () =>
     Effect.gen(function* chain() {
       const model = yield* newModel();
       const other = yield* newModel();
@@ -313,7 +316,7 @@ describe('Content management detail on native PostgreSQL', () => {
 
       expect(failures.every((failure) => Schema.is(ReadHandlerNotFound)(failure))).toBe(true);
       expect(new Set(failures.map((failure) => JSON.stringify(failure))).size).toBe(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });
 
@@ -323,8 +326,8 @@ const shop = (storefrontAppId: string): ContentScope => ({
   storefrontAppId: StorefrontApplicationIdSchema.make(storefrontAppId),
 });
 
-describe('Content selection list on native PostgreSQL', () => {
-  it.live('shows every determination, also removed or emptied ones, with its version and its history', () =>
+it.layer(nativeServices, { excludeTestServices: true })('Content selection list on native PostgreSQL', (suite) => {
+  suite.effect('shows every determination, also removed or emptied ones, with its version and its history', () =>
     Effect.gen(function* selections() {
       const model = yield* newModel();
       const other = yield* newModel();
@@ -404,10 +407,10 @@ describe('Content selection list on native PostgreSQL', () => {
       expect([...first.events, ...rest.events]).toEqual(all.events);
       expect(Object.keys(rest)).not.toContain('nextAfterPosition');
       expect(Object.keys(rest)).not.toContain('nextAfterSelectionId');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('answers determinations and history from one moment when a selection commits while it reads', () =>
+  suite.effect('answers determinations and history from one moment when a selection commits while it reads', () =>
     Effect.gen(function* oneMoment() {
       const model = yield* newModel();
       const { variantId } = yield* model.publishedVariant();
@@ -436,10 +439,10 @@ describe('Content selection list on native PostgreSQL', () => {
 
       expect(listed.selections.map(({ choice, version }) => [choice, version])).toEqual([['NONE', 2]]);
       expect(listed.events.map(({ next }) => next.choice)).toEqual(['VARIANT', 'NONE']);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('states the subject of a use and narrows to one Storefront target exactly', () =>
+  suite.effect('states the subject of a use and narrows to one Storefront target exactly', () =>
     Effect.gen(function* subjects() {
       const model = yield* newModel();
       const subject = {
@@ -457,7 +460,7 @@ describe('Content selection list on native PostgreSQL', () => {
             target,
             use: { subject, useKey },
           })
-          .pipe(Effect.provide(storefrontAnswers('ELIGIBLE')));
+          .pipe(Effect.provideContext(storefrontAnswers('ELIGIBLE')));
       yield* determine(shop('shop-cz'), 'product-marketing');
       yield* determine(shop('shop-sk'), 'product-marketing');
       yield* model.select({ choice: 'NONE', useKey: 'product-marketing' });
@@ -494,7 +497,7 @@ describe('Content selection list on native PostgreSQL', () => {
       });
       expect(without.selections.map(({ use }) => use)).toEqual([{ useKey: 'product-marketing' }]);
       expect(without.events).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });
 
@@ -509,8 +512,8 @@ const decideHost = (model: Model, host: string, allowed: boolean) =>
     }),
   );
 
-describe('Content external domains on native PostgreSQL', () => {
-  it.live('shows every decided host with its version and the history of decisions, of this Tenant only', () =>
+it.layer(nativeServices, { excludeTestServices: true })('Content external domains on native PostgreSQL', (suite) => {
+  suite.effect('shows every decided host with its version and the history of decisions, of this Tenant only', () =>
     Effect.gen(function* domains() {
       const model = yield* newModel();
       const other = yield* newModel();
@@ -540,10 +543,10 @@ describe('Content external domains on native PostgreSQL', () => {
       });
       expect([...first.domains, ...rest.domains]).toEqual(all.domains);
       expect([...first.events, ...rest.events]).toEqual(all.events);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('answers hosts and decisions from one moment when a decision commits while it reads', () =>
+  suite.effect('answers hosts and decisions from one moment when a decision commits while it reads', () =>
     Effect.gen(function* oneMoment() {
       const model = yield* newModel();
       yield* decideHost(model, 'zeta.example', true);
@@ -570,6 +573,6 @@ describe('Content external domains on native PostgreSQL', () => {
 
       expect(shown.domains).toEqual([{ allowed: false, host: 'zeta.example', version: 2 }]);
       expect(shown.events.map(({ allowed }) => allowed)).toEqual([true, false]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });

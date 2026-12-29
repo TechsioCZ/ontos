@@ -1,7 +1,7 @@
 import { ExternalHostSchema } from '@app/content-contracts/external-url';
 import { asc, eq, sql } from 'drizzle-orm';
 import { Deferred, Effect, Fiber, Option, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { contentChanges, externalHostEvents, externalHosts } from '../../src/database/schema.ts';
 import { externalDomainDecisionService } from '../../src/services/external-domain-decision.service.ts';
@@ -105,8 +105,8 @@ const stored = (database: ContentTestDatabase, tenantId: string) =>
     ),
   );
 
-describe('concurrent host decisions on native PostgreSQL', () => {
-  it.live('1455-R4 applies one of two first decisions about a host and leaves no feed entry of the other', () =>
+it.layer(nativeServices, { excludeTestServices: true })('concurrent host decisions on native PostgreSQL', (suite) => {
+  suite.effect('1455-R4 applies one of two first decisions about a host and leaves no feed entry of the other', () =>
     Effect.gen(function* firstDecisions() {
       const database = yield* makeContentDatabase();
       const tenantId = yield* nextId;
@@ -125,10 +125,10 @@ describe('concurrent host decisions on native PostgreSQL', () => {
         feed: [{ position: 1 }],
         hosts: [{ allowed: true, version: 1 }],
       });
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('1455-R4 holds the host row from the read to the commit, so a later version is decided once', () =>
+  suite.effect('1455-R4 holds the host row from the read to the commit, so a later version is decided once', () =>
     Effect.gen(function* laterDecisions() {
       const database = yield* makeContentDatabase();
       const tenantId = yield* nextId;
@@ -146,6 +146,6 @@ describe('concurrent host decisions on native PostgreSQL', () => {
         feed: [{ position: 1 }, { position: 2 }],
         hosts: [{ allowed: false, version: 2 }],
       });
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });

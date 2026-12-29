@@ -309,7 +309,7 @@ describe('Symmy group membership plan from the public customers', () => {
       );
       const literalInDerivedForm = `symmy-customer:${'a'.repeat(64)}`;
       const ids = ['customer-1', 'x'.repeat(200), 'ž'.repeat(201), ' padded ', 'e\u0301', 'é', literalInDerivedForm];
-      const template = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+      const template = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
         items: [
           {
             effects: [
@@ -356,7 +356,7 @@ describe('Symmy group membership plan from the public customers', () => {
           idempotencyKey: 'customer-protocol',
           legalEntityId,
           receivedAt: DateTime.makeUnsafe('2026-11-20T10:00:00.000Z'),
-          rows: Schema.decodeUnknownSync(SymmyCustomerRowsSchema)(
+          rows: yield* Schema.decodeUnknownEffect(SymmyCustomerRowsSchema)(
             ids.map((customerId) => ({
               addresses: [],
               contacts: [],
@@ -658,7 +658,7 @@ describe('Current customer membership authority independent of delivery history'
         expect(planned.items[1]?.effects).toEqual([]);
         const intent = planned.items[0]?.effects[0]?.intent;
         expect(intent).toMatchObject({ payload: { customerSource: { ...customerAuthority, recordId: 'customer-1' } } });
-        const membership = Schema.decodeUnknownSync(
+        const membership = yield* Schema.decodeUnknownEffect(
           Schema.Struct({
             _tag: Schema.Literal('CustomerGroupMembership'),
             payload: ApplyCustomerGroupMembershipSourcePayloadSchema,

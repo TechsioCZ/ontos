@@ -69,7 +69,7 @@ export const makeBrowserCacheNetwork = (audience: string, revision: string) => {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const path = new URL(request.url, 'http://shell.test').pathname.slice(base.length);
     const body = yield* request.text.pipe(Effect.orDie);
-    const source = Schema.decodeUnknownSync(Schema.instanceOf(Request))(request.source);
+    const source = yield* Schema.decodeUnknownEffect(Schema.instanceOf(Request))(request.source).pipe(Effect.orDie);
     const received = {
       authorization: request.headers['authorization'],
       body,

@@ -360,7 +360,7 @@ describe('database work of the Symmy job store', () => {
     () =>
       Effect.gen(function* unresolvedRows() {
         const { stock, stockFacts = [] } = input;
-        const partly = Schema.decodeUnknownSync(Schema.toType(AdmitSymmySyncPayloadSchema))({
+        const partly = yield* Schema.decodeUnknownEffect(Schema.toType(AdmitSymmySyncPayloadSchema))({
           ...input,
           stockFacts: stockFacts.filter((_fact, index) => index !== 0 && index !== 7),
           unresolvedRows: [7, 0],

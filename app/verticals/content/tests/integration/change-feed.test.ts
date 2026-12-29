@@ -1,7 +1,7 @@
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import { asc, eq } from 'drizzle-orm';
 import { Deferred, Duration, Effect, Fiber, Logger, References, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
 import { contentChanges } from '../../src/database/schema.ts';
@@ -24,8 +24,8 @@ const feedOf = (database: ContentTestDatabase, tenantId: string) =>
       .orderBy(asc(contentChanges.position)),
   );
 
-describe('Content change positions on native PostgreSQL', () => {
-  it.live('numbers each Tenant from one, independently of every other Tenant', () =>
+it.layer(nativeServices, { excludeTestServices: true })('Content change positions on native PostgreSQL', (suite) => {
+  suite.effect('numbers each Tenant from one, independently of every other Tenant', () =>
     Effect.gen(function* numbering() {
       const database = yield* makeContentDatabase();
       const first = yield* nextId;
@@ -37,10 +37,10 @@ describe('Content change positions on native PostgreSQL', () => {
         { host: 'a.example', position: 1 },
         { host: 'b.example', position: 2 },
       ]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('hands the position of a rolled-back writer to the next writer', () =>
+  suite.effect('hands the position of a rolled-back writer to the next writer', () =>
     Effect.gen(function* rollback() {
       const database = yield* makeContentDatabase();
       const tenant = yield* nextId;
@@ -54,10 +54,10 @@ describe('Content change positions on native PostgreSQL', () => {
       );
       expect(yield* record(database, tenant, 'b.example')).toBe(2);
       expect((yield* feedOf(database, tenant)).map(({ host }) => host)).toEqual(['a.example', 'b.example']);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('makes a second writer wait until the first commits, so position order is commit order', () =>
+  suite.effect('makes a second writer wait until the first commits, so position order is commit order', () =>
     Effect.gen(function* ordering() {
       const database = yield* makeContentDatabase();
       const tenant = yield* nextId;
@@ -83,10 +83,10 @@ describe('Content change positions on native PostgreSQL', () => {
       expect(yield* Deferred.isDone(secondRecorded)).toBe(false);
       yield* Deferred.succeed(release, true);
       expect([yield* Fiber.join(first), yield* Fiber.join(second)]).toEqual([1, 2]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('neither skips a position nor deadlocks when concurrent writers each record several changes', () =>
+  suite.effect('neither skips a position nor deadlocks when concurrent writers each record several changes', () =>
     Effect.gen(function* contention() {
       const database = yield* makeContentDatabase();
       const tenant = yield* nextId;
@@ -110,10 +110,10 @@ describe('Content change positions on native PostgreSQL', () => {
       expect(positions.flat().toSorted((left, right) => left - right)).toEqual(
         Array.from({ length: 16 }, (_value, index) => index + 1),
       );
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('stores the ids and keys each change kind names', () =>
+  suite.effect('stores the ids and keys each change kind names', () =>
     Effect.gen(function* fields() {
       const database = yield* makeContentDatabase();
       const own = yield* seedTenant(database);
@@ -160,17 +160,18 @@ describe('Content change positions on native PostgreSQL', () => {
         useKey: 'product-marketing',
         variantId: null,
       });
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('fails with an error that carries no database detail and no parameter, and logs where it failed', () =>
+  suite.effect('fails with an error that carries no database detail and no parameter, and logs where it failed', () =>
     Effect.gen(function* sanitized() {
       const database = yield* makeContentDatabase();
       const tenant = yield* nextId;
       const logged: unknown[] = [];
       const failure = yield* Effect.flip(record(database, tenant, 'SENTINEL-not-a-canonical-host')).pipe(
-        Effect.provide(
-          Logger.layer([
+        Effect.provideService(
+          Logger.CurrentLoggers,
+          new Set([
             Logger.make(({ fiber, message }) => {
               logged.push({ annotations: fiber.getRef(References.CurrentLogAnnotations), message });
             }),
@@ -188,6 +189,6 @@ describe('Content change positions on native PostgreSQL', () => {
       expect(inspect([failure, logged], options)).not.toContain('SENTINEL');
       expect(inspect(failure, options)).not.toMatch(/content_change_host_ck|23514/u);
       expect(yield* feedOf(database, tenant)).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });

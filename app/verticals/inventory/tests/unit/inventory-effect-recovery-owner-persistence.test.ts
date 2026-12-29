@@ -730,8 +730,10 @@ it.effect('does not relax nonterminal owner application or hide unavailable owne
 describe('Inventory recovery owner persistence', () => {
   it.effect('CAS-applies authoritative create and release outcomes before closing the ledger', () =>
     Effect.gen(function* applyCreateAndRelease() {
-      const createEffectId = Schema.decodeUnknownSync(ReservationAuthorityEffectIdSchema)('create:attempt-checkout-1');
-      const createRequest = Schema.decodeUnknownSync(InventoryReservationCreateRequestSchema)({
+      const createEffectId = yield* Schema.decodeUnknownEffect(ReservationAuthorityEffectIdSchema)(
+        'create:attempt-checkout-1',
+      );
+      const createRequest = yield* Schema.decodeUnknownEffect(InventoryReservationCreateRequestSchema)({
         authority: authorityConfiguration,
         commerceContext: {
           channel: 'B2C',
@@ -756,7 +758,7 @@ describe('Inventory recovery owner persistence', () => {
         },
         effectId: createEffectId,
         legalEntityId,
-        mutationId: Schema.decodeUnknownSync(InventoryReservationCreateMutationIdSchema)(
+        mutationId: yield* Schema.decodeUnknownEffect(InventoryReservationCreateMutationIdSchema)(
           'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
         ),
         requestedAt,
@@ -764,7 +766,7 @@ describe('Inventory recovery owner persistence', () => {
         sourceActionInvocationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
       });
       const requestedCreate = { _tag: 'REQUESTED' as const, request: createRequest };
-      const establishedCreate = Schema.decodeUnknownSync(EstablishedReservationCreateEffectSchema)({
+      const establishedCreate = yield* Schema.decodeUnknownEffect(EstablishedReservationCreateEffectSchema)({
         _tag: 'ESTABLISHED',
         ownerEvidenceRef: 'erp:create:1',
         request: createRequest,
@@ -793,11 +795,13 @@ describe('Inventory recovery owner persistence', () => {
         }),
       });
 
-      const releaseEffectId = Schema.decodeUnknownSync(ReservationReleaseEffectIdSchema)('release:attempt-checkout-1');
-      const releaseRequest = Schema.decodeUnknownSync(ReservationReleaseRequestSchema)({
+      const releaseEffectId = yield* Schema.decodeUnknownEffect(ReservationReleaseEffectIdSchema)(
+        'release:attempt-checkout-1',
+      );
+      const releaseRequest = yield* Schema.decodeUnknownEffect(ReservationReleaseRequestSchema)({
         effectId: releaseEffectId,
         legalEntityId,
-        mutationId: Schema.decodeUnknownSync(ReservationReleaseMutationIdSchema)(
+        mutationId: yield* Schema.decodeUnknownEffect(ReservationReleaseMutationIdSchema)(
           'cccccccc-cccc-4ccc-8ccc-ccccccccccc1',
         ),
         requestedAt,
@@ -805,7 +809,7 @@ describe('Inventory recovery owner persistence', () => {
         sourceActionInvocationId: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
       });
       const requestedRelease = { _tag: 'REQUESTED' as const, request: releaseRequest, revision: 1 as const };
-      const released = Schema.decodeUnknownSync(ReleasedReservationEffectSchema)({
+      const released = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)({
         _tag: 'RELEASED',
         activeAllocations: [],
         authorityIssuer: {
@@ -854,10 +858,10 @@ describe('Inventory recovery owner persistence', () => {
     'accepts an exact committed Reservation descendant during terminal create replay without downgrading it',
     () =>
       Effect.gen(function* preserveCommittedReservation() {
-        const createEffectId = Schema.decodeUnknownSync(ReservationAuthorityEffectIdSchema)(
+        const createEffectId = yield* Schema.decodeUnknownEffect(ReservationAuthorityEffectIdSchema)(
           'create:committed-at-replay',
         );
-        const createRequest = Schema.decodeUnknownSync(InventoryReservationCreateRequestSchema)({
+        const createRequest = yield* Schema.decodeUnknownEffect(InventoryReservationCreateRequestSchema)({
           authority: authorityConfiguration,
           commerceContext: {
             channel: 'B2C',
@@ -882,20 +886,20 @@ describe('Inventory recovery owner persistence', () => {
           },
           effectId: createEffectId,
           legalEntityId,
-          mutationId: Schema.decodeUnknownSync(InventoryReservationCreateMutationIdSchema)(
+          mutationId: yield* Schema.decodeUnknownEffect(InventoryReservationCreateMutationIdSchema)(
             '19191919-1919-4919-8919-191919191919',
           ),
           requestedAt,
           reservation: { origin: reservation.origin, ref: reservation.ref, requirements: reservation.requirements },
           sourceActionInvocationId: '20202020-2020-4020-8020-202020202020',
         });
-        const establishedCreate = Schema.decodeUnknownSync(EstablishedReservationCreateEffectSchema)({
+        const establishedCreate = yield* Schema.decodeUnknownEffect(EstablishedReservationCreateEffectSchema)({
           _tag: 'ESTABLISHED',
           ownerEvidenceRef: 'erp:create:committed-replay',
           request: createRequest,
           reservation,
         });
-        const committed = Schema.decodeUnknownSync(RuntimeCommittedInventoryObligationSchema)({
+        const committed = yield* Schema.decodeUnknownEffect(RuntimeCommittedInventoryObligationSchema)({
           ...reservation,
           confirmationTerminationReleasesStock: false,
           historicalBindingPolicy: 'PRESERVE_AND_RECONCILE',
@@ -967,7 +971,7 @@ describe('Inventory recovery owner persistence', () => {
   it.effect('rejects contradictory physical owner state without terminalizing the ledger', () =>
     Effect.gen(function* rejectContradictoryPhysicalOwner() {
       const scenario = physicalScenario('ISSUE', '15151515-1515-4515-8515-151515151515');
-      const contradictory = Schema.decodeUnknownSync(PhysicalStockEffectRecordSchema)({
+      const contradictory = yield* Schema.decodeUnknownEffect(PhysicalStockEffectRecordSchema)({
         _tag: 'REJECTED',
         reason: 'BACKEND_REJECTED',
         request: scenario.terminal.request,
@@ -1033,9 +1037,11 @@ describe('Inventory recovery owner persistence', () => {
 
   it.effect('accepts late-learned in-time Protection and rejects post-expiry or contradictory proof', () =>
     Effect.gen(function* protectionTime() {
-      const confirmationEffectId = Schema.decodeUnknownSync(ReservationAuthorityEffectIdSchema)('confirmation:1');
+      const confirmationEffectId = yield* Schema.decodeUnknownEffect(ReservationAuthorityEffectIdSchema)(
+        'confirmation:1',
+      );
       const confirmation = yield* establishReservationConfirmation({
-        authorityEvidence: Schema.decodeUnknownSync(AuthoritativeReservationEvidenceSchema)({
+        authorityEvidence: yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
           effectId: confirmationEffectId,
           evidence: {
             allocations: reservation.requirements.flatMap(({ allocations }) =>
@@ -1058,7 +1064,7 @@ describe('Inventory recovery owner persistence', () => {
           kind: 'AUTHORITATIVE_RESERVATION_EVIDENCE',
           operation: 'RESERVATION_CONFIRMATION',
         }),
-        confirmationRef: Schema.decodeUnknownSync(ReservationConfirmationRefSchema)({
+        confirmationRef: yield* Schema.decodeUnknownEffect(ReservationConfirmationRefSchema)({
           moduleId: 'commerce.inventory',
           resourceId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
           resourceType: 'commerce.inventory.reservation-confirmation',
@@ -1066,13 +1072,13 @@ describe('Inventory recovery owner persistence', () => {
         }),
         reservation,
       });
-      const protectionEffectId = Schema.decodeUnknownSync(ReservationAuthorityEffectIdSchema)('protection:1');
-      const protectionRequest = Schema.decodeUnknownSync(CommitmentProtectionEffectRequestSchema)({
+      const protectionEffectId = yield* Schema.decodeUnknownEffect(ReservationAuthorityEffectIdSchema)('protection:1');
+      const protectionRequest = yield* Schema.decodeUnknownEffect(CommitmentProtectionEffectRequestSchema)({
         confirmation,
         effectId: protectionEffectId,
         legalEntityId,
         mutationId: '17171717-1717-4717-8717-171717171717',
-        protectionRef: Schema.decodeUnknownSync(CommitmentProtectionRefSchema)({
+        protectionRef: yield* Schema.decodeUnknownEffect(CommitmentProtectionRefSchema)({
           moduleId: 'commerce.inventory',
           resourceId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
           resourceType: 'commerce.inventory.commitment-protection',
@@ -1081,7 +1087,7 @@ describe('Inventory recovery owner persistence', () => {
         requestedAt,
         sourceActionInvocationId: '18181818-1818-4818-8818-181818181818',
       });
-      const authorityEvidence = Schema.decodeUnknownSync(AuthoritativeReservationEvidenceSchema)({
+      const authorityEvidence = yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
         effectId: protectionEffectId,
         evidence: {
           allocations: confirmation.reservation.requirements.flatMap(({ allocations }) =>
@@ -1129,7 +1135,7 @@ describe('Inventory recovery owner persistence', () => {
       for (const contradiction of ['POST_EXPIRY', 'OCCURRED_AT_MISMATCH', 'EVIDENCE_REF_MISMATCH'] as const) {
         const candidate =
           contradiction === 'POST_EXPIRY'
-            ? Schema.decodeUnknownSync(CommitmentProtectionSchema)({
+            ? yield* Schema.decodeUnknownEffect(CommitmentProtectionSchema)({
                 ...protection,
                 authorityEvidence: {
                   ...protection.authorityEvidence,
@@ -1170,7 +1176,7 @@ describe('Inventory recovery owner persistence', () => {
 
       const offsetEstablishedAt = '2026-09-24T19:30:00.000-02:00';
       const offsetExpiresAt = '2026-09-24T20:00:00.000Z';
-      const offsetProtection = Schema.decodeUnknownSync(CommitmentProtectionSchema)({
+      const offsetProtection = yield* Schema.decodeUnknownEffect(CommitmentProtectionSchema)({
         ...protection,
         authorityEvidence: {
           ...protection.authorityEvidence,

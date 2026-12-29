@@ -1,7 +1,7 @@
 import type { Server } from 'node:http';
 import { format as formatLine } from 'node:util';
 
-import { NodeCrypto, NodeServices } from '@effect/platform-node';
+import { NodeServices } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import {
   DatabaseConfig,
@@ -79,7 +79,7 @@ import type { Cell } from '../../../../packages/core-runtime/src/access/model.ts
 import type { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
 import type { ActionRuntimeService, makeActionRuntime } from '../../../../packages/core-runtime/src/actions/runtime.ts';
 import type { CoreDatabaseExecutor } from '../../../../packages/core-runtime/src/db/types.ts';
-import type { MediaRestoreHold } from '../../../../packages/core-runtime/src/media/restore-hold.ts';
+import { MediaRestoreHold } from '../../../../packages/core-runtime/src/media/restore-hold.ts';
 import type { ObjectStorageService } from '../../../../packages/core-runtime/src/media/object-storage.ts';
 import { EMPTY_PAYLOAD_SHA256, signS3Request } from '../../../../packages/core-runtime/src/media/s3-signing.ts';
 import { deriveMediaStorageKey } from '../../../../packages/core-runtime/src/media/storage-key.ts';
@@ -90,7 +90,7 @@ import {
 import { bindLiveAccessGate } from '../../../../packages/core-runtime/src/operations/access-gate.ts';
 import type { OperationalScope } from '../../../../packages/core-runtime/src/operations/context.ts';
 import type { makeReadRuntime, ReadRuntimeService } from '../../../../packages/core-runtime/src/reads/runtime.ts';
-import { mediaRestoreHoldReleasedLayer } from '../../../../packages/core-runtime/src/testing/media-restore-hold.ts';
+import { releasedMediaRestoreHold } from '../../../../packages/core-runtime/src/testing/media-restore-hold.ts';
 import { testOperationalScopeResolver } from '../../../../packages/core-runtime/tests/fixtures/operational-scope.ts';
 import { openModuleEntrypointGateway } from '../../../../packages/core-runtime/tests/support/open-module-entrypoint-gateway.ts';
 import { openModuleStateGate } from '../../../../packages/core-runtime/tests/support/open-module-state-gate.ts';
@@ -371,12 +371,13 @@ const openStorage = Effect.gen(function* openObjectStorage() {
     onNone: () => shellFacing,
     onSome: ({ s3 }) => ({ ...shellFacing, endpoint: new URL(s3) }),
   });
-  const services = Layer.mergeAll(FetchHttpClient.layer, NodeCrypto.layer);
+  const http = yield* Layer.build(FetchHttpClient.layer);
   return {
+    client: Context.get(http, HttpClient.HttpClient),
     direct,
-    directStorage: yield* makeS3ObjectStorage(direct).pipe(Effect.provide(services)),
+    directStorage: yield* makeS3ObjectStorage(direct).pipe(Effect.provideContext(http)),
     shellFacing,
-    shellFacingStorage: yield* makeS3ObjectStorage(shellFacing).pipe(Effect.provide(services)),
+    shellFacingStorage: yield* makeS3ObjectStorage(shellFacing).pipe(Effect.provideContext(http)),
     upstream,
   };
 });
@@ -846,27 +847,23 @@ const bindSystemWorkloadOf = (
 
 /** CONTROLLED FAULT INJECTION: one object is deleted at the emulator, outside every Core path. */
 const removeStored = (storage: OpenedStorage) =>
-  Effect.fn('MediaE2e.removeStoredObject')(
-    function* removeStoredObject(key: string) {
-      const settings = storage.direct;
-      const client = yield* HttpClient.HttpClient;
-      const url = new URL(`${settings.endpoint.origin}/${settings.bucket}/${key}`);
-      const clock = yield* client.execute(HttpClientRequest.get(settings.endpoint.href));
-      const headers = signS3Request({
-        accessKeyId: settings.accessKeyId,
-        headers: {},
-        method: 'DELETE',
-        now: DateTime.makeUnsafe(clock.headers['date'] ?? ''),
-        payloadSha256: EMPTY_PAYLOAD_SHA256,
-        region: settings.region,
-        secretAccessKey: settings.secretAccessKey,
-        url,
-      });
-      yield* client.execute(HttpClientRequest.make('DELETE')(url.href).pipe(HttpClientRequest.setHeaders(headers)));
-    },
-    Effect.provide(FetchHttpClient.layer),
-    Effect.orDie,
-  );
+  Effect.fn('MediaE2e.removeStoredObject')(function* removeStoredObject(key: string) {
+    const settings = storage.direct;
+    const { client } = storage;
+    const url = new URL(`${settings.endpoint.origin}/${settings.bucket}/${key}`);
+    const clock = yield* client.execute(HttpClientRequest.get(settings.endpoint.href));
+    const headers = signS3Request({
+      accessKeyId: settings.accessKeyId,
+      headers: {},
+      method: 'DELETE',
+      now: DateTime.makeUnsafe(clock.headers['date'] ?? ''),
+      payloadSha256: EMPTY_PAYLOAD_SHA256,
+      region: settings.region,
+      secretAccessKey: settings.secretAccessKey,
+      url,
+    });
+    yield* client.execute(HttpClientRequest.make('DELETE')(url.href).pipe(HttpClientRequest.setHeaders(headers)));
+  }, Effect.orDie);
 
 /** CONTROLLED FAULT INJECTION: the stored bytes of one asset are replaced at the emulator, outside every Core path. */
 const replaceStored = (storage: OpenedStorage, tenantId: string) =>
@@ -915,10 +912,10 @@ const requireEnvironment = (ctx: { readonly skip: (note?: string) => void }, nam
   });
 
 /** One E2E world: a cloned database, two tenants through the real install path, and the real engine. */
-export const withMediaE2eWorld = <Value, Failure>(
+export const withMediaE2eWorld = <Value, Failure, Requirements>(
   ctx: { readonly skip: (note?: string) => void },
   platform: E2ePlatform,
-  run: (world: MediaE2eWorld) => Effect.Effect<Value, Failure, MediaRestoreHold>,
+  run: (world: MediaE2eWorld) => Effect.Effect<Value, Failure, MediaRestoreHold | Requirements>,
   options: { readonly contracts?: readonly unknown[]; readonly requires?: readonly string[] } = {},
 ) =>
   Effect.scoped(
@@ -1022,5 +1019,5 @@ export const withMediaE2eWorld = <Value, Failure>(
         tenantId,
         withStorage: (effect) => Effect.provideService(effect, ObjectStorage, storage.shellFacingStorage),
       });
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, mediaRestoreHoldReleasedLayer))),
+    }).pipe(Effect.provideService(MediaRestoreHold, releasedMediaRestoreHold)),
   );

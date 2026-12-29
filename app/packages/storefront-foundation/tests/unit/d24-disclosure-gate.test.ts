@@ -5,7 +5,7 @@ import {
   OwnerUnavailableError,
 } from '@app/storefront-foundation/resolution';
 import type { StorefrontRouteTarget } from '@app/storefront-url-contracts';
-import { Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -32,9 +32,9 @@ import type { RecordedOwners } from './support/routing-fixtures.ts';
 /** The gate over recorded fact ports: what it answers for a target, and what it asked of the owners to answer it. */
 const check = (owners: RecordedOwners, target: StorefrontRouteTarget) =>
   Effect.gen(function* ask() {
-    const gate = yield* DisclosureGate;
+    const gate = Context.get(yield* Layer.build(D24DisclosureGate.pipe(Layer.provide(owners.layer))), DisclosureGate);
     return yield* gate.check({ context: requestContext(), target });
-  }).pipe(Effect.provide(D24DisclosureGate.pipe(Layer.provide(owners.layer))));
+  });
 
 const askedNothing = (owners: RecordedOwners) =>
   owners.calls.product.length + owners.calls.content.length + owners.calls.category.length === 0;

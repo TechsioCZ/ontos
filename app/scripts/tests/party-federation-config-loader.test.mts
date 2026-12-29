@@ -42,10 +42,10 @@ for (const file of process.argv.slice(1)) {
 process.stdout.write(JSON.stringify(configs));
 `;
 
-it.live(
-  'the published Module Federation Jiti loader imports both actual Party configs',
-  Effect.fn(
-    function* publishedFederationConfigLoader() {
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'the published Module Federation Jiti loader imports both actual Party configs',
+    Effect.fn(function* publishedFederationConfigLoader() {
       const result = yield* collectToolingProcess(
         ChildProcess.make(process.execPath, ['--input-type=module', '--eval', probe, ...configFiles], {
           cwd: workspaceRoot,
@@ -56,7 +56,9 @@ it.live(
         }),
       );
       expect(result.status, result.stderr).toBe(0);
-      const configs = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(LoadedConfigSchema)))(result.stdout);
+      const configs = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(LoadedConfigSchema)))(
+        result.stdout,
+      );
       expect(configs).toMatchObject([
         {
           exposes: {
@@ -74,11 +76,9 @@ it.live(
           shared: { effect: { singleton: true } },
         },
       ]);
-    },
-    Effect.scoped,
-    Effect.provide(NodeServices.layer),
-  ),
-);
+    }),
+  );
+});
 
 it.layer(NodeServices.layer)('Party development discovery', (suite) => {
   // Compose the actual development fragment with the native preset; i18n stands behind its middleware.
@@ -180,6 +180,6 @@ it.layer(NodeServices.layer)('Party development discovery', (suite) => {
         expect(end).not.toHaveBeenCalled();
         expect(response.getHeaders()).toEqual({});
       }
-    }).pipe(Effect.scoped),
+    }),
   );
 });

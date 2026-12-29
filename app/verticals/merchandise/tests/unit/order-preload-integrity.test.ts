@@ -10,7 +10,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
-import { Effect, Result, Schema } from 'effect';
+import { Effect, Layer, Result, Schema } from 'effect';
 import { createElement } from 'react';
 import { pageDataPending, pageDataScopeKey } from '@app/shared-contracts/page-data';
 import {
@@ -164,6 +164,7 @@ afterEach(unmountAll);
 
 it.live('the order hook cannot resurrect a retained ready page it holds no read of after strict invalidation', () =>
   Effect.gen(function* retainedHookState() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     const OrdersProbe = ({ offset }: { readonly offset: number }) =>
@@ -190,20 +191,22 @@ it.live('the order hook cannot resurrect a retained ready page it holds no read 
     yield* networkQuietExcept(2);
     yield* waitUntil(() => output() === '<output>forbidden</output>');
     expect(output()).toBe('<output>forbidden</output>');
-  }).pipe(Effect.ensuring(Effect.sync(unmountAll)), Effect.provide(network)),
+  }).pipe(Effect.ensuring(Effect.sync(unmountAll))),
 );
 
 it.live('distinct request arrays cannot collide in the scoped order page key', () =>
   Effect.gen(function* distinctKeys() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const first = { ...source, query: { ...source.query, taggedIds: ['a,b'] } };
     const second = { ...source, query: { ...source.query, taggedIds: ['a', 'b'] } };
     expect(ordersPageData.key(first)).not.toBe(ordersPageData.key(second));
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('invalidating the authorized order page immediately removes its rows and capabilities', () =>
   Effect.gen(function* strictPageInvalidation() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     expect(ordersPageData.snapshot(source).state).toBe('ready');
@@ -212,11 +215,12 @@ it.live('invalidating the authorized order page immediately removes its rows and
     answer = () => Effect.fail(denied);
     yield* ordersPageData.refresh(source);
     expect(ordersPageData.snapshot(source)).toEqual({ error: denied, refreshing: false, state: 'failed' });
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a missing required product cannot be cached as a complete warm order', () =>
   Effect.gen(function* missingProduct() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     answer = () => Effect.succeed({ ...base, orders: [], products: [] });
@@ -224,31 +228,34 @@ it.live('a missing required product cannot be cached as a complete warm order', 
     expect(orderDetailData.snapshot(detail).state).toBe('failed');
     const outcome = yield* Effect.result(orderDetailData.read(detail));
     expect(Result.isFailure(outcome)).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a missing full variant product never falls back to a summary product', () =>
   Effect.gen(function* missingFullProduct() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     answer = ({ view }) => Effect.succeed({ ...base, orders: [], products: view?.summary === true ? [summary] : [] });
     yield* preloadOrderDetails(source, base);
     expect(orderDetailData.snapshot(detail).state).toBe('failed');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a full product missing the sold variant cannot mark the detail ready', () =>
   Effect.gen(function* missingVariant() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     answer = () => Effect.succeed({ ...base, orders: [], products: [summary] });
     yield* preloadOrderDetails(source, base);
     expect(orderDetailData.snapshot(detail).state).toBe('failed');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a complete warm order keeps the full variant read revision and retries after a partial result', () =>
   Effect.gen(function* enrichmentRevision() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     answer = () => Effect.fail(denied);
@@ -268,11 +275,12 @@ it.live('a complete warm order keeps the full variant read revision and retries 
     expect(yield* orderDetailData.read(detail)).toBe(ready);
     yield* networkIdle;
     expect(reads).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a cold exact order link obtains the same complete product and revision data', () =>
   Effect.gen(function* coldOrderLink() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     answer = ({ view }) =>
       Effect.succeed<RecordsResponse>({
@@ -290,5 +298,5 @@ it.live('a cold exact order link obtains the same complete product and revision 
       vat: { rates: [], regime: null },
     });
     expect(reads[0]?.view?.orderId).toBe(order.id);
-  }).pipe(Effect.provide(network)),
+  }),
 );

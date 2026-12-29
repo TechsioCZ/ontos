@@ -11,7 +11,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { RecordsApi as TasksApi, RecordsResponseSchema as TasksResponse } from '@app/work-tasks/contracts/records';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import { createElement } from 'react';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
@@ -176,6 +176,7 @@ afterEach(unmountAll);
 
 it.live('opening an activity link preloads its records, leaving follow-up tasks until the form is shown', () =>
   Effect.gen(function* opensActivity() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     activities.invalidate();
     followUpTasks.invalidate();
@@ -193,11 +194,12 @@ it.live('opening an activity link preloads its records, leaving follow-up tasks 
         revision: 6,
       },
     });
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('selecting a follow-up task preserves its ID', () =>
   Effect.gen(function* selectsFollowUp() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     activities.invalidate();
     followUpTasks.invalidate();
@@ -213,11 +215,12 @@ it.live('selecting a follow-up task preserves its ID', () =>
     yield* choose(moduleText('cs')('crm-activities.pages.records.followUp'), 'Domluvit prohlídku Nájemparku');
     yield* waitUntil(() => select.value === 'task-456');
     expect(select.value).toBe('task-456');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('selecting a contact preserves its reference ID', () =>
   Effect.gen(function* selectsContact() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     activities.invalidate();
     followUpTasks.invalidate();
@@ -244,5 +247,5 @@ it.live('selecting a contact preserves its reference ID', () =>
     yield* choose(moduleText('cs')('crm-activities.pages.records.contact'), 'Jiří Šťastný');
     yield* waitUntil(() => select.value === contactId);
     expect(select.value).toBe(contactId);
-  }).pipe(Effect.provide(network)),
+  }),
 );

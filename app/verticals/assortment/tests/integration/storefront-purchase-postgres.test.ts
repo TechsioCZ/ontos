@@ -303,9 +303,12 @@ it.live('decides each Selection of a set as it is decided alone, and records it 
       });
 
       // Both orders at once, while neither decision has a record yet: neither request may wait for the other forever.
-      const asked = Schema.decodeUnknownSync(Schema.toType(StorefrontPurchaseEligibilityRequestSchema));
+      const asked = Schema.decodeUnknownEffect(Schema.toType(StorefrontPurchaseEligibilityRequestSchema));
       const [together, reversed] = yield* Effect.all(
-        [ask(fixture, world, asked(setOf(questions))), ask(fixture, world, asked(setOf(questions.toReversed())))],
+        [
+          ask(fixture, world, yield* asked(setOf(questions))),
+          ask(fixture, world, yield* asked(setOf(questions.toReversed()))),
+        ],
         { concurrency: 2 },
       );
       expect(together).toMatchObject([{ outcome: 'ELIGIBLE' }, { outcome: 'INELIGIBLE' }, UNDECIDED, UNAVAILABLE]);

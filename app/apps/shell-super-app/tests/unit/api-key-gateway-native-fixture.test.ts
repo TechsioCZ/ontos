@@ -325,9 +325,9 @@ it.effect('forwards only production-schema-validated Regions configuration in th
       route: { integrationRouteId: 'fixture-regions-route', tenantId },
       sourceNamespace: 'fixture-cz',
     };
-    const json = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
+    const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
     const value = { routes: [route], schemaVersion: 1 };
-    const environment = yield* decodeShellNativeRegionsEnvironment(json(value));
+    const environment = yield* decodeShellNativeRegionsEnvironment(yield* json(value));
     expect(Object.keys(environment)).toEqual(['ONTOS_SYMMY_REGIONS_PROJECTION']);
     const decoded = yield* Schema.decodeUnknownEffect(
       Schema.Struct({ ONTOS_SYMMY_REGIONS_PROJECTION: Schema.fromJsonString(Schema.Json) }),
@@ -335,10 +335,10 @@ it.effect('forwards only production-schema-validated Regions configuration in th
     expect(decoded.ONTOS_SYMMY_REGIONS_PROJECTION).toEqual(value);
     for (const invalid of [
       '{',
-      json({ ...value, schemaVersion: 2 }),
-      json({ ...value, secret: 'caller-selected' }),
-      json({ routes: [{ ...route, regions: [region, region] }], schemaVersion: 1 }),
-      json({
+      yield* json({ ...value, schemaVersion: 2 }),
+      yield* json({ ...value, secret: 'caller-selected' }),
+      yield* json({ routes: [{ ...route, regions: [region, region] }], schemaVersion: 1 }),
+      yield* json({
         routes: [
           {
             ...route,
@@ -497,23 +497,23 @@ it.effect('fails malformed fixture setup with only the closed missing-method dia
 it.effect('decodes closed child events but rejects raw stderr, private fields and unbounded diagnostics', () =>
   Effect.gen(function* decodePrivateIssuerDiagnostic() {
     const diagnostic = { _tag: 'issuer-contract-failure', method: 'issueSymmy', phase: 'observed' };
-    const json = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
-    const decoded = yield* decodeShellNativeChildDiagnostic(json(diagnostic));
+    const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
+    const decoded = yield* decodeShellNativeChildDiagnostic(yield* json(diagnostic));
     expect(Schema.is(ShellNativeIssuerContractFailureSchema)(decoded)).toBe(true);
     expect(decoded).toEqual(expect.objectContaining({ method: 'issueSymmy', phase: 'observed' }));
-    expect(yield* decodeShellNativeChildDiagnostic(json({ stage: 'composing_runtime' }))).toEqual({
+    expect(yield* decodeShellNativeChildDiagnostic(yield* json({ stage: 'composing_runtime' }))).toEqual({
       stage: 'composing_runtime',
     });
     for (const line of [
       'TypeError: private-request-data',
       '{',
-      json({ ...diagnostic, method: 'caller-selected' }),
-      json({ ...diagnostic, phase: 'caller-selected' }),
-      json({ ...diagnostic, secret: 'credential' }),
-      json({ ...diagnostic, cause: { request: 'private-request-data' } }),
-      json({ ...diagnostic, stage: 'defect' }),
-      json({ secret: 'credential', stage: 'entry' }),
-      json(diagnostic) + ' '.repeat(2048),
+      yield* json({ ...diagnostic, method: 'caller-selected' }),
+      yield* json({ ...diagnostic, phase: 'caller-selected' }),
+      yield* json({ ...diagnostic, secret: 'credential' }),
+      yield* json({ ...diagnostic, cause: { request: 'private-request-data' } }),
+      yield* json({ ...diagnostic, stage: 'defect' }),
+      yield* json({ secret: 'credential', stage: 'entry' }),
+      (yield* json(diagnostic)) + ' '.repeat(2048),
     ]) {
       expect(Result.isFailure(yield* decodeShellNativeChildDiagnostic(line).pipe(Effect.result))).toBe(true);
     }
@@ -702,7 +702,7 @@ it.effect('keeps the exact twenty-second timeout and records its safe phase with
       { elapsedMillis: 0, phase: 'dispatch_started', surface: 'symmy' },
       { elapsedMillis: 20_000, phase: 'dispatch_timeout', surface: 'symmy' },
     ]);
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );
 
 it('keeps startup phases and private human setup commands closed to bounded data', () => {

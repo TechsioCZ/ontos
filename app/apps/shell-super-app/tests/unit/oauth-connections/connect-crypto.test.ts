@@ -4,7 +4,7 @@ import { shellTestScope } from '../../support/access-decision-double.ts';
 import { ContextAccess, OAuthGrantRegistry } from '@app/core-runtime';
 import { ActionAuthority } from '@app/core-runtime/actions/runtime-wiring';
 import { ConnectDraftRequestSchema } from '@app/shared-contracts/oauth-connections';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -59,15 +59,18 @@ const fixture = (previousProfileId: Option.Option<string>) =>
         },
       ],
     });
-    const dependencies = Layer.mergeAll(
-      inspection.layer,
-      agentConnectionStoreDouble().layer,
-      unusedPeopleCommandsLayer,
-      Layer.succeed(SecureRandom.SecureRandom, random),
-      makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
-      Layer.mock(ContextAccess, { modules: () => Effect.succeed([]) }),
-      Layer.mock(ActionAuthority, { checkActionAuthorities: () => Effect.succeed([]) }),
-      Layer.succeed(OAuthFlow, {
+    const dependencies = (yield* Layer.build(
+      Layer.mergeAll(
+        inspection.layer,
+        agentConnectionStoreDouble().layer,
+        unusedPeopleCommandsLayer,
+        makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
+        Layer.mock(ContextAccess, { modules: () => Effect.succeed([]) }),
+        Layer.mock(ActionAuthority, { checkActionAuthorities: () => Effect.succeed([]) }),
+      ),
+    )).pipe(
+      Context.add(SecureRandom.SecureRandom, random),
+      Context.add(OAuthFlow, {
         deleteGrantTokens: () => Effect.die('Unexpected token deletion'),
         findClient: () =>
           Effect.succeed(
@@ -84,7 +87,7 @@ const fixture = (previousProfileId: Option.Option<string>) =>
             state: null,
           }),
       }),
-      Layer.succeed(
+      Context.add(
         OAuthGrantRegistry,
         grantRegistryFixture({
           findPreviousProfileId: () => Effect.succeed(previousProfileId),
@@ -98,7 +101,7 @@ const fixture = (previousProfileId: Option.Option<string>) =>
     );
     return {
       inserted,
-      run: createDraft(session, request).pipe(Effect.provide(dependencies)),
+      run: createDraft(session, request).pipe(Effect.provideContext(dependencies)),
       uuidCalls: () => uuidCalls,
     };
   });

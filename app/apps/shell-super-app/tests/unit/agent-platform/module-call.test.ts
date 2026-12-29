@@ -102,20 +102,22 @@ const run = (command: AgentCommand, action: ModuleCommandAction, published = tru
     const snapshot = yield* installedModule(published);
     const load = Effect.succeed(snapshot);
     return yield* applyModuleCommand(principal, FIXTURE_APP_ID, command, { action, idempotencyKey: 'key-1' }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          Layer.succeed(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(load)),
-          Layer.succeed(AgentReadRequestIdentity, { correlationId: 'module-call' }),
-          Layer.mock(GatewayIssuer, {
-            issue: () =>
-              Effect.succeed({
-                apiBaseUrl: API_BASE,
-                compositionRevision: snapshot.composition.revision,
-                expiresAt: 0,
-                token: 't',
-              }),
-          }),
-          Layer.mock(ShellInstalledModuleCatalog, { load: makeInstalledModuleCatalogLoader(load) }),
+      Effect.provideService(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(load)),
+      Effect.provideService(AgentReadRequestIdentity, { correlationId: 'module-call' }),
+      Effect.provideContext(
+        yield* Layer.build(
+          Layer.mergeAll(
+            Layer.mock(GatewayIssuer, {
+              issue: () =>
+                Effect.succeed({
+                  apiBaseUrl: API_BASE,
+                  compositionRevision: snapshot.composition.revision,
+                  expiresAt: 0,
+                  token: 't',
+                }),
+            }),
+            Layer.mock(ShellInstalledModuleCatalog, { load: makeInstalledModuleCatalogLoader(load) }),
+          ),
         ),
       ),
     );

@@ -234,7 +234,11 @@ describe('CRM clients', () => {
           toSalespersonId: 'b',
         });
         expect(projectCrmState(moved, repA).clients.items).toEqual([]);
-        const repB = Schema.decodeUnknownSync(CrmViewerSchema)({ ...repA, principalId: 'p-b', salespersonId: 'b' });
+        const repB = yield* Schema.decodeUnknownEffect(CrmViewerSchema)({
+          ...repA,
+          principalId: 'p-b',
+          salespersonId: 'b',
+        });
         const seenByB = projectCrmState(moved, repB);
         expect(seenByB.clients.items.map((entry) => entry.id)).toEqual(['x', 'y']);
         expect(seenByB.visits.items.map((entry) => entry.authorPrincipalId)).toEqual(['p-a']);

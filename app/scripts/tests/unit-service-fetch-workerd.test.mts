@@ -102,7 +102,9 @@ it.live('reaches a Worker release through the binding declared for that exact re
       (miniflare) => Effect.promise(() => miniflare.dispose()),
     );
     const response = yield* Effect.promise(() => worker.dispatchFetch('https://probe.invalid/'));
-    const result = Schema.decodeUnknownSync(BindingProbeResultSchema)(yield* Effect.promise(() => response.json()));
+    const result = yield* Schema.decodeUnknownEffect(BindingProbeResultSchema)(
+      yield* Effect.promise(() => response.json()),
+    );
     expect(moduleReleaseServiceBinding(catalogRelease)).toBe(`ONTOS_RELEASE_${catalogRelease.slice('ontos-'.length)}`);
     expect(result).toEqual({
       bound: `201 binding POST ${catalogRelease}.fixture.workers.dev/catalog-api/items?page=2 Bearer signed-owner-proof owner-body`,
@@ -258,7 +260,7 @@ it.live(
         (miniflare) => Effect.promise(() => miniflare.dispose()),
       );
       const response = yield* Effect.promise(() => worker.dispatchFetch('https://probe.invalid/'));
-      const result = Schema.decodeUnknownSync(ModuleReleaseProbeResultSchema)(
+      const result = yield* Schema.decodeUnknownEffect(ModuleReleaseProbeResultSchema)(
         yield* Effect.promise(() => response.json()),
       );
       const observedRequests = yield* Effect.forEach((request: Request) =>

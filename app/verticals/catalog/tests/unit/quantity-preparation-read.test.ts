@@ -1,7 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { ReadHandlerNotFound } from '@app/core-runtime';
 import { Effect, Result, Schema } from 'effect';
-import { assert, describe, expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import {
   QuantityPreparationRequestSchema,
@@ -32,8 +32,8 @@ const request = Schema.decodeUnknownSync(QuantityPreparationRequestSchema)({
 
 const mustNotRead = () => Effect.die('must not read');
 
-describe('Catalog governed Quantity preparation', () => {
-  it.effect('returns the purpose-scoped Catalog handoff without claiming a commercial verdict', () =>
+it.layer(NodeCrypto.layer)('Catalog governed Quantity preparation', (suite) => {
+  suite.effect('returns the purpose-scoped Catalog handoff without claiming a commercial verdict', () =>
     Effect.gen(function* preparesHandoff() {
       const observed: unknown[] = [];
       const services = {
@@ -52,10 +52,10 @@ describe('Catalog governed Quantity preparation', () => {
       expect(result.items[0]?.status).toBe('UNVERIFIABLE');
       expect(() => Schema.encodeSync(QuantityPreparationResponseSchema)(result)).not.toThrow();
       expect(JSON.stringify(result)).not.toMatch(/allowed|approved|customer/iu);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect(
+  suite.effect(
     'preserves independent repeated observations around a refusal, without asking about a foreign Product',
     () =>
       Effect.gen(function* mixed() {
@@ -84,10 +84,10 @@ describe('Catalog governed Quantity preparation', () => {
         });
         const refused = { reason: 'Catalog Quantity preparation is temporarily unavailable', status: 'UNVERIFIABLE' };
         expect(result.items).toEqual([first, refused, refused, last]);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('rejects a foreign Product before owner-local persistence', () =>
+  suite.effect('rejects a foreign Product before owner-local persistence', () =>
     Effect.gen(function* rejectsForeignProduct() {
       const services = { prepareTogether: mustNotRead };
       const failure = yield* readQuantityPreparation(request, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', services).pipe(
@@ -101,6 +101,6 @@ describe('Catalog governed Quantity preparation', () => {
         subject: 'identity',
         subjectWorkloads: ['commerce.storefront-client'],
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

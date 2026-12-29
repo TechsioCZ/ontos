@@ -130,7 +130,7 @@ it.live('each Worker identity reads only its own native Hyperdrive binding and f
       (miniflare) => Effect.promise(() => miniflare.dispose()),
     );
     const response = yield* Effect.promise(() => worker.dispatchFetch('https://probe.invalid/'));
-    const result = Schema.decodeUnknownSync(ProbeResultSchema)(yield* Effect.promise(() => response.json()));
+    const result = yield* Schema.decodeUnknownEffect(ProbeResultSchema)(yield* Effect.promise(() => response.json()));
 
     const shared = new URL(result.bindings.shared);
     const issuer = new URL(result.bindings.issuer);

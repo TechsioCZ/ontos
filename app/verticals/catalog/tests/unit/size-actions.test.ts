@@ -183,7 +183,7 @@ describe('governed Size Actions', () => {
   it.effect('preserves local order and revision CAS with trusted actor and evidence', () =>
     Effect.gen(function* replaceSizes() {
       const compositionRevision = yield* catalogCompositionRevision;
-      const payload = Schema.decodeUnknownSync(ReplaceProductSizesPayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(ReplaceProductSizesPayloadSchema)({
         evidenceRefs: ['catalog-range-2026'],
         expectedRevision: 2,
         list: { orderedSizeRefs: [size42, sizeM], productRef },
@@ -211,7 +211,7 @@ describe('governed Size Actions', () => {
   it.effect('passes only evidenced scoped assertions through persistence', () =>
     Effect.gen(function* assertEquivalence() {
       const compositionRevision = yield* catalogCompositionRevision;
-      const payload = Schema.decodeUnknownSync(AssertSizeEquivalencePayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(AssertSizeEquivalencePayloadSchema)({
         assertion: {
           evidence: 'manufacturer-chart-2026',
           leftSizeRef: sizeM,
@@ -239,7 +239,7 @@ describe('governed Size Actions', () => {
   it.effect('rejects cross-tenant references before persistence and preserves typed CAS failures', () =>
     Effect.gen(function* rejectInvalidSizes() {
       const compositionRevision = yield* catalogCompositionRevision;
-      const foreign = Schema.decodeUnknownSync(ReplaceProductSizesPayloadSchema)({
+      const foreign = yield* Schema.decodeUnknownEffect(ReplaceProductSizesPayloadSchema)({
         evidenceRefs: [],
         expectedRevision: 0,
         list: {
@@ -251,7 +251,7 @@ describe('governed Size Actions', () => {
       const foreignHandler = context(compositionRevision).handler;
       const invalid = yield* handleReplaceProductSizes(foreign, foreignHandler).pipe(Effect.flip);
       expect(invalid).toMatchObject({ conflict: 'INVALID_INPUT' });
-      const valid = Schema.decodeUnknownSync(ReplaceProductSizesPayloadSchema)({
+      const valid = yield* Schema.decodeUnknownEffect(ReplaceProductSizesPayloadSchema)({
         evidenceRefs: [],
         expectedRevision: 1,
         list: { orderedSizeRefs: [sizeM], productRef },

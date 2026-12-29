@@ -5,7 +5,7 @@ import { StorefrontApplicationIdentitySchema } from '@app/storefront-url-contrac
 import { decodeTargetReference } from '@app/storefront-url-contracts/consumer';
 import { StorefrontAddressesResponseSchema } from '@app/storefront-url-contracts/storefront-addresses';
 import type { StorefrontAddressesRequest } from '@app/storefront-url-contracts/storefront-addresses';
-import { Duration, Effect, Layer, Option, Predicate, Redacted, Schema } from 'effect';
+import { Context, Duration, Effect, Layer, Option, Predicate, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   linkTargetOfCategory,
@@ -76,7 +76,20 @@ const confirm = (
   market?: { marketId: string; sellingLegalEntityId: string },
 ) =>
   Effect.gen(function* confirmPage() {
-    const service = yield* StorefrontAddressesLookupService;
+    const services = yield* Layer.build(StorefrontAddressesLookupServiceLive).pipe(
+      Effect.provideService(SearchConsumerCredential, {
+        hasUniqueKey: () => true,
+        read: ({ payload }) => {
+          seen.push(payload);
+          return decode(Predicate.isFunction(responses) ? responses(payload) : responses[seen.length - 1]).pipe(
+            Effect.mapError(
+              () => new SearchConsumerCredentialUnavailableError({ reason: 'Invalid Registry response' }),
+            ),
+          );
+        },
+      }),
+    );
+    const service = Context.get(services, StorefrontAddressesLookupService);
     return yield* service.confirm({
       deadline: Duration.seconds(1),
       language: 'cs',
@@ -87,23 +100,6 @@ const confirm = (
       tenantId,
     });
   }).pipe(
-    Effect.provide(
-      StorefrontAddressesLookupServiceLive.pipe(
-        Layer.provide(
-          Layer.succeed(SearchConsumerCredential, {
-            hasUniqueKey: () => true,
-            read: ({ payload }) => {
-              seen.push(payload);
-              return decode(Predicate.isFunction(responses) ? responses(payload) : responses[seen.length - 1]).pipe(
-                Effect.mapError(
-                  () => new SearchConsumerCredentialUnavailableError({ reason: 'Invalid Registry response' }),
-                ),
-              );
-            },
-          }),
-        ),
-      ),
-    ),
     Effect.updateService(StorefrontLinkComposition, () => Option.some('b'.repeat(64))),
     Effect.updateService(StorefrontLinkCorrelation, () => Option.some(id(10))),
   );
@@ -164,24 +160,23 @@ it.effect('checks only the original deadline for a local skip, but rechecks even
         checks.push(kind);
       });
     const read = (keys: readonly (typeof key)[], { category = false, expired = false, language = 'cs' } = {}) =>
-      withRelayedStorefrontLinks(
-        { scope },
-        language,
-        Duration.seconds(1),
-      )(() =>
-        Effect.gen(function* page() {
+      Effect.gen(function* readLinks() {
+        const page = Effect.gen(function* page() {
           const capture = yield* StorefrontReleaseGuard;
           yield* capture(record('fresh'), expired ? Effect.fail(unavailableCoreQuery()) : record('local'));
           return suggestions(category);
-        }),
-      ).pipe(
-        Effect.provide(
+        });
+        const links = yield* Layer.build(
           StorefrontAddressesLookupServiceLive.pipe(
             Layer.provide(searchConsumerCredentialLayer({ keys, shellUrl: 'https://shell.example.test' })),
           ),
-        ),
-        Effect.provide(wire.layer),
-      );
+        );
+        return yield* withRelayedStorefrontLinks(
+          { scope },
+          language,
+          Duration.seconds(1),
+        )(() => page).pipe(Effect.provideContext(links));
+      }).pipe(wire.transport);
     const invalidKey = { ...key, tenantId: id(11) };
     for (const local of [
       read([invalidKey], { category: true }),

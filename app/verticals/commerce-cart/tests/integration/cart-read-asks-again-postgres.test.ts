@@ -50,74 +50,80 @@ const counting = () => {
   return { asked, overrides };
 };
 
-it.live('asks every owner again on each read, also when nothing changed, and never moves the revision (#1971)', () =>
-  Effect.gen(function* readAsksAgain() {
-    const h = yield* l1bHarness(services);
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const first = yield* h.submit(principalA, scope, noCart, h.add(variant(1), '1'));
-    const { asked, overrides } = counting();
-    const one = yield* h.read(principalA, scope, overrides);
-    expect(asked).toMatchObject({ assortment: 1, availability: 1, pricing: 1 });
-    // The same Cart, the same revision, an evidence that is still valid: every owner is asked once more.
-    const two = yield* h.read(principalA, scope, overrides);
-    expect(asked).toMatchObject({ assortment: 2, availability: 2, pricing: 2 });
-    expect(two).toMatchObject({ revision: first.revision, state: 'OPEN_CART' });
-    expect(one).toMatchObject({ revision: first.revision, state: 'OPEN_CART' });
-    expect((yield* h.revisionRows(first.cartRef.resourceId)).length).toBe(1);
-    // After a change the owners are asked about the changed candidate; the read itself wrote nothing.
-    const changed = yield* h.submit(
-      principalA,
-      scope,
-      { cartRef: first.cartRef, kind: 'OPEN_CART', revision: first.revision },
-      h.add(variant(2), '1'),
-    );
-    const before = { ...asked };
-    const three = yield* h.read(principalA, scope, overrides);
-    expect(asked.pricing).toBe(before.pricing + 1);
-    expect(asked.availability).toBe(before.availability + 1);
-    expect(three).toMatchObject({ revision: changed.revision });
-    expect(three.state === 'OPEN_CART' ? three.occurrences.length : 0).toBe(2);
-    expect((yield* h.revisionRows(first.cartRef.resourceId)).length).toBe(2);
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'asks every owner again on each read, also when nothing changed, and never moves the revision (#1971)',
+    () =>
+      Effect.gen(function* readAsksAgain() {
+        const h = yield* l1bHarness(services);
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        const first = yield* h.submit(principalA, scope, noCart, h.add(variant(1), '1'));
+        const { asked, overrides } = counting();
+        const one = yield* h.read(principalA, scope, overrides);
+        expect(asked).toMatchObject({ assortment: 1, availability: 1, pricing: 1 });
+        // The same Cart, the same revision, an evidence that is still valid: every owner is asked once more.
+        const two = yield* h.read(principalA, scope, overrides);
+        expect(asked).toMatchObject({ assortment: 2, availability: 2, pricing: 2 });
+        expect(two).toMatchObject({ revision: first.revision, state: 'OPEN_CART' });
+        expect(one).toMatchObject({ revision: first.revision, state: 'OPEN_CART' });
+        expect((yield* h.revisionRows(first.cartRef.resourceId)).length).toBe(1);
+        // After a change the owners are asked about the changed candidate; the read itself wrote nothing.
+        const changed = yield* h.submit(
+          principalA,
+          scope,
+          { cartRef: first.cartRef, kind: 'OPEN_CART', revision: first.revision },
+          h.add(variant(2), '1'),
+        );
+        const before = { ...asked };
+        const three = yield* h.read(principalA, scope, overrides);
+        expect(asked.pricing).toBe(before.pricing + 1);
+        expect(asked.availability).toBe(before.availability + 1);
+        expect(three).toMatchObject({ revision: changed.revision });
+        expect(three.state === 'OPEN_CART' ? three.occurrences.length : 0).toBe(2);
+        expect((yield* h.revisionRows(first.cartRef.resourceId)).length).toBe(2);
+      }),
+  );
 
-it.live('shows an owner rule that changed after the add on the next read, and changes nothing it holds (#1952)', () =>
-  Effect.gen(function* ruleChangedAfterAdd() {
-    const h = yield* l1bHarness(services);
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const added = yield* h.submit(principalA, scope, noCart, h.add(variant(1), '1'));
-    const first = yield* h.read(principalA, scope, approvingPorts());
-    expect(first).toMatchObject({ readiness: { state: 'READY' }, revision: added.revision, state: 'OPEN_CART' });
-    // The Assortment rule for the held selection now refuses it: the very next read states the refusal.
-    const refusing: PortOverrides = {
-      assortment: {
-        decide: (request) =>
-          Effect.succeed(
-            answered(
-              request.occurrences.map(({ occurrenceId: id }) =>
-                verdict('ASSORTMENT', id, 'REJECTED', 'NOT_PURCHASABLE'),
+  suite.effect(
+    'shows an owner rule that changed after the add on the next read, and changes nothing it holds (#1952)',
+    () =>
+      Effect.gen(function* ruleChangedAfterAdd() {
+        const h = yield* l1bHarness(services);
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        const added = yield* h.submit(principalA, scope, noCart, h.add(variant(1), '1'));
+        const first = yield* h.read(principalA, scope, approvingPorts());
+        expect(first).toMatchObject({ readiness: { state: 'READY' }, revision: added.revision, state: 'OPEN_CART' });
+        // The Assortment rule for the held selection now refuses it: the very next read states the refusal.
+        const refusing: PortOverrides = {
+          assortment: {
+            decide: (request) =>
+              Effect.succeed(
+                answered(
+                  request.occurrences.map(({ occurrenceId: id }) =>
+                    verdict('ASSORTMENT', id, 'REJECTED', 'NOT_PURCHASABLE'),
+                  ),
+                ),
               ),
-            ),
-          ),
-      },
-    };
-    const refused = yield* h.read(principalA, scope, refusing);
-    expect(refused).toMatchObject({
-      readiness: {
-        blockers: [
-          { code: 'PURCHASE_ELIGIBILITY', outcome: 'REJECTED', owner: 'ASSORTMENT', reason: 'NOT_PURCHASABLE' },
-        ],
-        state: 'NOT_READY',
-      },
-      revision: added.revision,
-      state: 'OPEN_CART',
-    });
-    // Nothing was removed or rewritten: the same occurrence, the same single revision.
-    expect(refused.state === 'OPEN_CART' ? refused.occurrences.length : 0).toBe(1);
-    expect((yield* h.revisionRows(added.cartRef.resourceId)).length).toBe(1);
-    // The refusal is not remembered: once the owner states it again as allowed, the Cart is ready again.
-    expect(yield* h.read(principalA, scope, approvingPorts())).toMatchObject({ readiness: { state: 'READY' } });
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+          },
+        };
+        const refused = yield* h.read(principalA, scope, refusing);
+        expect(refused).toMatchObject({
+          readiness: {
+            blockers: [
+              { code: 'PURCHASE_ELIGIBILITY', outcome: 'REJECTED', owner: 'ASSORTMENT', reason: 'NOT_PURCHASABLE' },
+            ],
+            state: 'NOT_READY',
+          },
+          revision: added.revision,
+          state: 'OPEN_CART',
+        });
+        // Nothing was removed or rewritten: the same occurrence, the same single revision.
+        expect(refused.state === 'OPEN_CART' ? refused.occurrences.length : 0).toBe(1);
+        expect((yield* h.revisionRows(added.cartRef.resourceId)).length).toBe(1);
+        // The refusal is not remembered: once the owner states it again as allowed, the Cart is ready again.
+        expect(yield* h.read(principalA, scope, approvingPorts())).toMatchObject({ readiness: { state: 'READY' } });
+      }),
+  );
+});

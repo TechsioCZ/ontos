@@ -1,4 +1,4 @@
-import { Clock, Duration, Effect, Fiber, Option, Redacted, Schema } from 'effect';
+import { Layer, Clock, Duration, Effect, Fiber, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 import { TestClock } from 'effect/testing';
@@ -34,7 +34,7 @@ import type { DevProofConfig, ProofAccount, ProofAccountKey } from './config.mts
 import { BUSINESS_CUSTOMERS_NEED, BusinessPairSchema } from './customers.mts';
 import type { Exchange, JsonValue } from './http.mts';
 import type { ProjectionOperator } from './projection.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The business-buyer check's judgements on fixture answers of the storefront contract: what a company's buyer, another
@@ -219,7 +219,7 @@ it.effect('reports MISSING with what DEV lacks when no business buyers are provi
         HttpClient.HttpClient,
         HttpClient.make((_request, url) => Effect.die(`Unexpected request to ${url.href}`)),
       ),
-      Effect.provide(SecureRandom.layerWebCrypto),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
     );
     const recorder = yield* ProofRecorder;
     expect(yield* recorder.checks).toMatchObject([
@@ -238,7 +238,7 @@ it.effect('reports MISSING with what DEV lacks when no business buyers are provi
       { step: 'business: company search checks', verdict: 'BLOCKED' },
     ]);
     expect(yield* recorder.needsOnDev).toEqual([BUSINESS_CUSTOMERS_NEED]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it('credits the enrolment notice only with an answer received 30 s before the periodic reconciliation fell due', () => {
@@ -325,7 +325,7 @@ it.effect('polls A once a second with no request until 30 s before the periodic 
       { expected: NOTICE_DUE_NEED, fields: { attempts: 30, servedInMs: null }, verdict: 'BLOCKED' },
       { expected: NOTICE_KEY_NEED, fields: { attempts: 0, dueInMs: null }, verdict: 'BLOCKED' },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const REQUEST_ID = '0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0';
@@ -361,7 +361,7 @@ it.effect('asks the reconcile with the projection key only: BLOCKED without it, 
         HttpClient.HttpClient,
         HttpClient.make((_request, url) => Effect.die(`Unexpected request to ${url.href}`)),
       ),
-      Effect.provide(SecureRandom.layerWebCrypto),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
     );
     const recorder = yield* ProofRecorder;
     expect(kinds).toEqual(['RECONCILE']);
@@ -370,7 +370,7 @@ it.effect('asks the reconcile with the projection key only: BLOCKED without it, 
       { fields: { outcome: 'OwnerRefused' }, step, verdict: 'FAIL' },
       { fields: { requestId: REQUEST_ID }, step, verdict: 'PASS' },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const publicAnswer = (id: string) =>
@@ -508,7 +508,7 @@ it.effect('names missing buyer B, companies and existing publication key before 
         verdict: 'BLOCKED',
       },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it('requires explicit B2B context for the exact seller and market', () => {
@@ -730,7 +730,7 @@ for (const scenario of [
       }).pipe(
         Effect.provideService(FetchHttpClient.Fetch, send),
         Effect.provideService(HttpClient.HttpClient, http),
-        Effect.provide(SecureRandom.layerWebCrypto),
+        Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
       );
       expect(paths.slice(3, 6)).toEqual([
         'GET /storefront/v1/context',
@@ -767,6 +767,6 @@ for (const scenario of [
           expect.objectContaining({ step: 'business: company search checks', verdict: 'BLOCKED' }),
         );
       }
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }

@@ -71,7 +71,7 @@ it.effect(
         principalId: proposal.identity.buyer.principalId,
         tenantId: proposal.context.tenantId,
       };
-      const facts = Schema.decodeUnknownSync(PurchaseLimitEvaluationCurrentFactsSchema)({
+      const facts = yield* Schema.decodeUnknownEffect(PurchaseLimitEvaluationCurrentFactsSchema)({
         channelId: proposal.context.channelId,
         contextRevision: 'actual-owner-context:7',
         currentSourceRevisions: before.sourceRevisions.filter(
@@ -90,10 +90,10 @@ it.effect(
       });
       const input = {
         claimedPurchaseValue: proposal.purchaseValue,
-        counterpartyRef: Schema.decodeUnknownSync(PurchaseLimitCounterpartyRefSchema)(
+        counterpartyRef: yield* Schema.decodeUnknownEffect(PurchaseLimitCounterpartyRefSchema)(
           proposal.identity.counterpartyRef,
         ),
-        expectedSourceRevisions: Schema.decodeUnknownSync(PurchaseLimitSourceRevisionVectorSchema)(
+        expectedSourceRevisions: yield* Schema.decodeUnknownEffect(PurchaseLimitSourceRevisionVectorSchema)(
           before.sourceRevisions.map((source) => ({ ...source, revision: 'caller-expected' })),
         ),
         observedAt,

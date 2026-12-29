@@ -153,7 +153,7 @@ const makeDsrNative = Effect.fn('DsrExactDeadline.makeNative')(function* makeDsr
       Layer.provideMerge(Reactivity.layer),
     ),
   );
-  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(coreEvidenceServices));
+  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provideContext(coreEvidenceServices));
   const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
     ...fixture.manager,
     legalEntityId: fixture.legalEntityId,
@@ -547,7 +547,7 @@ const makeDsrHttp = Effect.fn('DsrExactDeadline.makeHttp')(function* makeDsrHttp
     return yield* executeDsrCasesWithAuthorization({ caseRefs: [native.caseRef] }, yield* authorize(), yield* nextId, {
       baseUrl,
       compositionRevision: native.snapshot.composition.revision,
-    }).pipe(Effect.provide(FetchHttpClient.layer));
+    });
   });
   const options = (idempotencyKey: string) => ({
     baseUrl,
@@ -560,7 +560,7 @@ const makeDsrHttp = Effect.fn('DsrExactDeadline.makeHttp')(function* makeDsrHttp
       yield* authorize(),
       yield* nextId,
       options(yield* nextId),
-    ).pipe(Effect.provide(FetchHttpClient.layer));
+    );
   });
   const deadline = Effect.fn('DsrExactDeadline.mountedDeadline')(function* deadline(
     obligationRef: string,
@@ -572,7 +572,7 @@ const makeDsrHttp = Effect.fn('DsrExactDeadline.makeHttp')(function* makeDsrHttp
       yield* authorize(),
       yield* nextId,
       options(idempotencyKey),
-    ).pipe(Effect.provide(FetchHttpClient.layer));
+    );
   });
   const deniedDeadline = Effect.fn('DsrExactDeadline.mountedDeniedDeadline')(function* deniedDeadline(
     principal: typeof native.principal,
@@ -584,479 +584,488 @@ const makeDsrHttp = Effect.fn('DsrExactDeadline.makeHttp')(function* makeDsrHttp
       invalidCredential ? 'Bearer TEST.invalid' : yield* authorize(principal),
       yield* nextId,
       options(yield* nextId),
-    ).pipe(Effect.provide(FetchHttpClient.layer));
+    );
   });
   return { create, deadline, deniedDeadline, read, readPermissionTransportCalls };
 });
 
-for (const reverse of [false, true]) {
-  for (const distinctTimes of [false, true]) {
-    it.live(
-      `records exact same-Controller obligations and restarted history (reverse=${reverse}, distinctTimes=${distinctTimes})`,
-      () =>
-        Effect.gen(function* exactObligations() {
-          const native = yield* makeDsrNative(reverse, distinctTimes);
-          const http = yield* makeDsrHttp(native);
-          yield* http.create();
-          const before = yield* http.read();
-          assert(before.items[0] !== undefined);
-          expect(before.items[0].caseRecord.controllerObligations.map(({ obligationRef }) => obligationRef)).toEqual(
-            native.request.controllerObligations.map(({ obligationRef }) => obligationRef),
-          );
-          for (const receipt of native.receipts) {
-            const result = yield* http.deadline(receipt.obligationRef, yield* nextId);
-            expect(result).toMatchObject({
-              caseRef: native.caseRef,
-              controllerRef: testController,
-              obligationRef: receipt.obligationRef,
-              policyRef: native.policy.policyRef,
-              policyVersion: native.policy.policyVersion,
-              receiptBasisRef: receipt.receiptBasisRef,
-              receivedAt: receipt.receivedAt,
-              version: 2,
-            });
-          }
-          const retained = yield* http.read();
-          assert(retained.items[0] !== undefined);
-          expect(retained.items[0].deadlines).toHaveLength(2);
-          expect(
-            new Set(
-              retained.items[0].deadlines.map((deadline) =>
-                deadline.identityStatus === 'EXACT' ? deadline.obligationRef : 'unresolved',
-              ),
-            ),
-          ).toEqual(new Set(native.receipts.map(({ obligationRef }) => obligationRef)));
-          const restarted = yield* makeDsrHttp(native);
-          const [restartedCase] = (yield* restarted.read()).items;
-          assert(restartedCase !== undefined);
-          expect(restartedCase.deadlines).toEqual(retained.items[0].deadlines);
-        }).pipe(Effect.provide(nativeServices)),
-      120_000,
-    );
-  }
-}
-
-it.live(
-  'reads a retained historical Deadline without obligationRef as LEGACY_UNRESOLVED, leaves it and its receipts byte-identical, and writes a later exact Deadline for O2 only',
-  () =>
-    Effect.gen(function* legacyHistoricalDeadline() {
-      // Two admissible obligations of ONE Controller with different receipt bases and times, so the
-      // legacy facts below could be mistaken for either one by a first-match or receipt-basis guess.
-      const native = yield* makeDsrNative(false, true);
-      const http = yield* makeDsrHttp(native);
-      yield* http.create();
-      const [first, second] = native.receipts;
-      assert(first !== undefined && second !== undefined);
-      expect(first.controllerRef).toBe(second.controllerRef);
-      expect(first.obligationRef).not.toBe(second.obligationRef);
-      expect(first.receivedAt).not.toBe(second.receivedAt);
-
-      // The retained row an older writer produced with the Controller-only first match (O1's receipt
-      // facts): no obligationRef and no version. No supported producer can create it any more, so it
-      // is seeded through the runtime role under the real Tenant/Legal Entity scope and forced RLS.
-      const legacyRecord = {
-        calendar: native.policy.calendar,
-        caseRef: native.caseRef,
-        controllerRef: testController,
-        deadlineAt: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(first.receivedAt), { months: 1 })),
-        months: native.policy.months,
-        policyRef: native.policy.policyRef,
-        policyVersion: native.policy.policyVersion,
-        receiptBasisRef: first.receiptBasisRef,
-        receivedAt: first.receivedAt,
-      };
-      yield* native.fixture
-        .prepareOwner(
-          Effect.fn('DsrExactDeadline.seedRetainedLegacyDeadline')(function* seed(transaction, scope) {
-            return yield* transaction.insert(dsrDeadlines).values({
-              actionInvocationId: yield* nextId,
-              caseRef: native.caseRef,
-              controllerRef: testController,
-              deadlineAt: new Date(legacyRecord.deadlineAt),
-              deadlineRecord: legacyRecord,
-              legalEntityId: scope.legalEntityId ?? native.fixture.legalEntityId,
-              tenantId: scope.tenantId,
-            });
-          }),
-          'required',
-        )
-        .pipe(Effect.provideContext(native.context));
-
-      // Stored bytes: canonical jsonb text of every retained Deadline and the Case with its retained
-      // obligation receipts, read as the scoped runtime role (never the admin role).
-      const storedBytes = Effect.fn('DsrExactDeadline.storedBytes')(function* storedBytes() {
-        return yield* native.fixture
-          .prepareOwner(
-            (transaction) =>
-              Effect.all({
-                cases: transaction
-                  .select({
-                    caseRef: dsrCases.caseRef,
-                    caseStatus: dsrCases.caseStatus,
-                    record: sql<string>`${dsrCases.caseRecord}::text`,
-                    updatedAt: dsrCases.updatedAt,
-                  })
-                  .from(dsrCases)
-                  .orderBy(asc(dsrCases.caseRef)),
-                deadlines: transaction
-                  .select({
-                    actionInvocationId: dsrDeadlines.actionInvocationId,
-                    deadlineAt: dsrDeadlines.deadlineAt,
-                    deadlineId: dsrDeadlines.deadlineId,
-                    record: sql<string>`${dsrDeadlines.deadlineRecord}::text`,
-                    recordedAt: dsrDeadlines.recordedAt,
-                  })
-                  .from(dsrDeadlines)
-                  .orderBy(asc(dsrDeadlines.recordedAt), asc(dsrDeadlines.deadlineId)),
-              }),
-            'required',
-          )
-          .pipe(Effect.provideContext(native.context));
-      });
-      const coreEvidence = native.fixture.evidence(native.coreEvidenceExecutor);
-      const storedBefore = yield* storedBytes();
-      const evidenceBefore = yield* coreEvidence;
-      expect(storedBefore.deadlines).toHaveLength(1);
-      const [originalDeadline] = storedBefore.deadlines;
-      assert(originalDeadline !== undefined);
-      const seeded = JSON.parse(originalDeadline.record);
-      expect(seeded).toEqual(legacyRecord);
-      expect(seeded).not.toHaveProperty('obligationRef');
-      expect(seeded).not.toHaveProperty('version');
-
-      // Read through the mounted, registered public workflow route, twice: repeated reads are stable.
-      const legacyView = { ...legacyRecord, identityStatus: 'LEGACY_UNRESOLVED', version: 1 };
-      const calls = yield* Ref.get(native.deadlineAuthorityCalls);
-      const readLegacyOnly = Effect.fn('DsrExactDeadline.readRetainedLegacy')(function* readLegacyOnly() {
-        const [item] = (yield* http.read()).items;
-        assert(item !== undefined);
-        expect(item.caseRecord.controllerObligations.map(({ obligationRef }) => obligationRef)).toEqual(
-          native.receipts.map(({ obligationRef }) => obligationRef),
-        );
-        expect(item.deadlines).toEqual([legacyView]);
-        // The unresolved identity is explicit: neither O1 nor O2 is chosen for it.
-        expect(item.deadlines[0]).not.toHaveProperty('obligationRef');
-        for (const receipt of native.receipts) {
-          expect(JSON.stringify(item.deadlines)).not.toContain(receipt.obligationRef);
-        }
-      });
-      yield* readLegacyOnly();
-      yield* readLegacyOnly();
-      expect(yield* Ref.get(native.deadlineAuthorityCalls)).toBe(calls);
-      const storedAfterRead = yield* storedBytes();
-      const evidenceAfterRead = yield* coreEvidence;
-      expect(storedAfterRead).toEqual(storedBefore);
-      expect(evidenceAfterRead.invocations).toEqual(evidenceBefore.invocations);
-      expect(evidenceAfterRead.audits).toEqual(evidenceBefore.audits);
-      expect(evidenceAfterRead.events).toEqual(evidenceBefore.events);
-      expect(evidenceAfterRead.outbox).toEqual(evidenceBefore.outbox);
-
-      // The row is immutable history: the runtime role holds no UPDATE grant, so it cannot be rewritten
-      // into an exact identity (the native grant, not the handler, refuses).
-      const rewrite = yield* native.fixture
-        .prepareOwner(
-          (transaction) =>
-            transaction
-              .update(dsrDeadlines)
-              .set({ deadlineRecord: { ...legacyRecord, obligationRef: second.obligationRef, version: 2 } }),
-          'required',
-        )
-        .pipe(Effect.provideContext(native.context), Effect.flip);
-      expect(String(rewrite.cause)).toContain('permission denied for table dsr_deadlines');
-      expect(yield* storedBytes()).toEqual(storedBefore);
-
-      // A later exact write for O2 only.
-      const recordedSecond = yield* http.deadline(second.obligationRef, yield* nextId);
-      expect(recordedSecond).toMatchObject({
-        caseRef: native.caseRef,
-        controllerRef: testController,
-        obligationRef: second.obligationRef,
-        receiptBasisRef: second.receiptBasisRef,
-        receivedAt: second.receivedAt,
-        version: 2,
-      });
-      const afterWrite = yield* http.read();
-      const [updatedCase] = afterWrite.items;
-      assert(updatedCase !== undefined);
-      const history = updatedCase.deadlines;
-      expect(history).toHaveLength(2);
-      expect(history.filter(({ identityStatus }) => identityStatus === 'LEGACY_UNRESOLVED')).toEqual([legacyView]);
-      expect(
-        history.flatMap((deadline) => (deadline.identityStatus === 'EXACT' ? [deadline.obligationRef] : [])),
-      ).toEqual([second.obligationRef]);
-      const storedAfterWrite = yield* storedBytes();
-      // Case, retained receipts and the legacy Deadline row are unchanged; the only addition is O2's row.
-      expect(storedAfterWrite.cases).toEqual(storedBefore.cases);
-      expect(storedAfterWrite.deadlines).toHaveLength(2);
-      expect(storedAfterWrite.deadlines).toContainEqual(originalDeadline);
-      const added = storedAfterWrite.deadlines.filter(({ deadlineId }) => deadlineId !== originalDeadline.deadlineId);
-      expect(added.map(({ record }) => JSON.parse(record).obligationRef)).toEqual([second.obligationRef]);
-
-      // O1 is unaffected by the O2 write: it still has no exact Deadline, and its later exact write
-      // is its own row beside the untouched legacy history and O2.
-      yield* http.deadline(first.obligationRef, yield* nextId);
-      const [finalCase] = (yield* http.read()).items;
-      assert(finalCase !== undefined);
-      const final = finalCase.deadlines;
-      expect(final).toHaveLength(3);
-      expect(final.filter(({ identityStatus }) => identityStatus === 'LEGACY_UNRESOLVED')).toEqual([legacyView]);
-      expect(
-        new Set(final.flatMap((deadline) => (deadline.identityStatus === 'EXACT' ? [deadline.obligationRef] : []))),
-      ).toEqual(new Set(native.receipts.map(({ obligationRef }) => obligationRef)));
-      const storedFinal = yield* storedBytes();
-      expect(storedFinal.cases).toEqual(storedBefore.cases);
-      expect(storedFinal.deadlines).toContainEqual(originalDeadline);
-    }).pipe(Effect.provide(nativeServices)),
-  180_000,
-);
-
-it.live(
-  'preserves single-obligation replay and append-only history while rejecting foreign selectors and mismatched authorities',
-  () =>
-    Effect.gen(function* exactNegativeControls() {
-      const native = yield* makeDsrNative(false, false, 1);
-      const http = yield* makeDsrHttp(native);
-      yield* http.create();
-      const [receipt] = native.receipts;
-      assert(receipt !== undefined);
-      const deniedPrincipal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
-        ...native.fixture.denied,
-        legalEntityId: native.fixture.legalEntityId,
-      });
-      const missingLegalEntity = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(
-        native.fixture.manager,
-      );
-      // v2: the one access gate decides this Action (O62), so the principal with no assignment is
-      // named on the fixture's own per-request owner seam (see `live-access-authority`).
-      native.deniedAccess.deny(native.fixture.denied.principalId, 'privacy.core.dsr-deadline.record');
-      for (const denied of [deniedPrincipal, missingLegalEntity]) {
-        const failure = yield* http.deniedDeadline(denied, false).pipe(Effect.flip);
-        expect(failure).toMatchObject({ status: 403 });
-        const [afterDenial] = (yield* http.read()).items;
-        assert(afterDenial !== undefined);
-        expect(afterDenial.deadlines).toEqual([]);
-      }
-      const invalid = yield* http.deniedDeadline(native.principal, true).pipe(Effect.flip);
-      expect(invalid).toMatchObject({ status: 401 });
-
-      const key = yield* nextId;
-      const recorded = yield* http.deadline(receipt.obligationRef, key);
-      const [recordedCase] = (yield* http.read()).items;
-      assert(recordedCase !== undefined);
-      const retained = recordedCase.deadlines;
-      // The same request with its committed key answers the original deadline and writes nothing:
-      // the authority is not asked again, and invocations, audits, events and outbox stay as they were.
-      const beforeReplay = yield* native.fixture.evidence(native.coreEvidenceExecutor);
-      const callsBeforeReplay = yield* Ref.get(native.deadlineAuthorityCalls);
-      const replay = yield* http.deadline(receipt.obligationRef, key);
-      expect(replay).toEqual(recorded);
-      const afterReplay = yield* native.fixture.evidence(native.coreEvidenceExecutor);
-      expect(afterReplay.invocations).toEqual(beforeReplay.invocations);
-      expect(afterReplay.audits).toEqual(beforeReplay.audits);
-      expect(afterReplay.events).toEqual(beforeReplay.events);
-      expect(afterReplay.outbox).toEqual(beforeReplay.outbox);
-      expect(yield* Ref.get(native.deadlineAuthorityCalls)).toBe(callsBeforeReplay);
-      const [afterReplayCase] = (yield* http.read()).items;
-      assert(afterReplayCase !== undefined);
-      expect(afterReplayCase.deadlines).toEqual(retained);
-      const changed = yield* http.deadline('TEST.foreign', key).pipe(Effect.flip);
-      expect(changed).toMatchObject({ status: 409 });
-      for (const selector of [
-        { controllerRef: testController, obligationRef: 'TEST.foreign' },
-        { controllerRef: 'TEST.foreign', obligationRef: receipt.obligationRef },
-      ]) {
-        const failure = yield* http
-          .deadline(selector.obligationRef, yield* nextId, selector.controllerRef)
-          .pipe(Effect.flip);
-        expect(failure).toMatchObject({ status: 422 });
-        const [afterForeignSelector] = (yield* http.read()).items;
-        assert(afterForeignSelector !== undefined);
-        expect(afterForeignSelector.deadlines).toEqual(retained);
-      }
-      for (const mode of [
-        'wrong-case',
-        'wrong-controller',
-        'wrong-obligation',
-        'wrong-basis',
-        'wrong-time',
-        'unavailable',
-      ] as const) {
-        yield* Ref.set(native.mode, mode);
-        const failure = yield* http.deadline(receipt.obligationRef, yield* nextId).pipe(Effect.flip);
-        expect(failure).toMatchObject({ status: mode === 'unavailable' ? 503 : 422 });
-        const [afterAuthorityFailure] = (yield* http.read()).items;
-        assert(afterAuthorityFailure !== undefined);
-        expect(afterAuthorityFailure.deadlines).toEqual(retained);
-      }
-      yield* Ref.set(native.mode, 'valid');
-      yield* http.deadline(receipt.obligationRef, yield* nextId);
-      const [afterAppend] = (yield* http.read()).items;
-      assert(afterAppend !== undefined);
-      expect(afterAppend.deadlines).toHaveLength(2);
-      // Native guard controls bypass only the handler for a failing attempt, never create success rows.
-      for (const mismatch of [
-        { receiptBasisRef: 'TEST.foreign' },
-        { obligationRef: 'TEST.foreign' },
-        { controllerRef: 'TEST.foreign' },
-        { receivedAt: DateTime.formatIso(DateTime.subtract(DateTime.makeUnsafe(receipt.receivedAt), { days: 1 })) },
-      ]) {
-        const failure = yield* native.fixture
-          .prepareOwner(
-            Effect.fn('DsrExactDeadline.nativeReceiptGuard')(function* guard(transaction, scope) {
-              const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
-              return yield* repository.recordDsrDeadline(scope.tenantId, native.fixture.legalEntityId, yield* nextId, {
-                calendar: native.policy.calendar,
+it.layer(Layer.mergeAll(nativeServices, FetchHttpClient.layer), { excludeTestServices: true })((suite) => {
+  for (const reverse of [false, true]) {
+    for (const distinctTimes of [false, true]) {
+      suite.effect(
+        `records exact same-Controller obligations and restarted history (reverse=${reverse}, distinctTimes=${distinctTimes})`,
+        () =>
+          Effect.gen(function* exactObligations() {
+            const native = yield* makeDsrNative(reverse, distinctTimes);
+            const http = yield* makeDsrHttp(native);
+            yield* http.create();
+            const before = yield* http.read();
+            assert(before.items[0] !== undefined);
+            expect(before.items[0].caseRecord.controllerObligations.map(({ obligationRef }) => obligationRef)).toEqual(
+              native.request.controllerObligations.map(({ obligationRef }) => obligationRef),
+            );
+            for (const receipt of native.receipts) {
+              const result = yield* http.deadline(receipt.obligationRef, yield* nextId);
+              expect(result).toMatchObject({
                 caseRef: native.caseRef,
                 controllerRef: testController,
-                deadlineAt: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(receipt.receivedAt), { months: 1 })),
-                months: native.policy.months,
                 obligationRef: receipt.obligationRef,
                 policyRef: native.policy.policyRef,
                 policyVersion: native.policy.policyVersion,
                 receiptBasisRef: receipt.receiptBasisRef,
                 receivedAt: receipt.receivedAt,
                 version: 2,
-                ...mismatch,
+              });
+            }
+            const retained = yield* http.read();
+            assert(retained.items[0] !== undefined);
+            expect(retained.items[0].deadlines).toHaveLength(2);
+            expect(
+              new Set(
+                retained.items[0].deadlines.map((deadline) =>
+                  deadline.identityStatus === 'EXACT' ? deadline.obligationRef : 'unresolved',
+                ),
+              ),
+            ).toEqual(new Set(native.receipts.map(({ obligationRef }) => obligationRef)));
+            const restarted = yield* makeDsrHttp(native);
+            const [restartedCase] = (yield* restarted.read()).items;
+            assert(restartedCase !== undefined);
+            expect(restartedCase.deadlines).toEqual(retained.items[0].deadlines);
+          }),
+        120_000,
+      );
+    }
+  }
+
+  suite.effect(
+    'reads a retained historical Deadline without obligationRef as LEGACY_UNRESOLVED, leaves it and its receipts byte-identical, and writes a later exact Deadline for O2 only',
+    () =>
+      Effect.gen(function* legacyHistoricalDeadline() {
+        // Two admissible obligations of ONE Controller with different receipt bases and times, so the
+        // legacy facts below could be mistaken for either one by a first-match or receipt-basis guess.
+        const native = yield* makeDsrNative(false, true);
+        const http = yield* makeDsrHttp(native);
+        yield* http.create();
+        const [first, second] = native.receipts;
+        assert(first !== undefined && second !== undefined);
+        expect(first.controllerRef).toBe(second.controllerRef);
+        expect(first.obligationRef).not.toBe(second.obligationRef);
+        expect(first.receivedAt).not.toBe(second.receivedAt);
+
+        // The retained row an older writer produced with the Controller-only first match (O1's receipt
+        // facts): no obligationRef and no version. No supported producer can create it any more, so it
+        // is seeded through the runtime role under the real Tenant/Legal Entity scope and forced RLS.
+        const legacyRecord = {
+          calendar: native.policy.calendar,
+          caseRef: native.caseRef,
+          controllerRef: testController,
+          deadlineAt: DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(first.receivedAt), { months: 1 })),
+          months: native.policy.months,
+          policyRef: native.policy.policyRef,
+          policyVersion: native.policy.policyVersion,
+          receiptBasisRef: first.receiptBasisRef,
+          receivedAt: first.receivedAt,
+        };
+        yield* native.fixture
+          .prepareOwner(
+            Effect.fn('DsrExactDeadline.seedRetainedLegacyDeadline')(function* seed(transaction, scope) {
+              return yield* transaction.insert(dsrDeadlines).values({
+                actionInvocationId: yield* nextId,
+                caseRef: native.caseRef,
+                controllerRef: testController,
+                deadlineAt: new Date(legacyRecord.deadlineAt),
+                deadlineRecord: legacyRecord,
+                legalEntityId: scope.legalEntityId ?? native.fixture.legalEntityId,
+                tenantId: scope.tenantId,
               });
             }),
             'required',
           )
+          .pipe(Effect.provideContext(native.context));
+
+        // Stored bytes: canonical jsonb text of every retained Deadline and the Case with its retained
+        // obligation receipts, read as the scoped runtime role (never the admin role).
+        const storedBytes = Effect.fn('DsrExactDeadline.storedBytes')(function* storedBytes() {
+          return yield* native.fixture
+            .prepareOwner(
+              (transaction) =>
+                Effect.all({
+                  cases: transaction
+                    .select({
+                      caseRef: dsrCases.caseRef,
+                      caseStatus: dsrCases.caseStatus,
+                      record: sql<string>`${dsrCases.caseRecord}::text`,
+                      updatedAt: dsrCases.updatedAt,
+                    })
+                    .from(dsrCases)
+                    .orderBy(asc(dsrCases.caseRef)),
+                  deadlines: transaction
+                    .select({
+                      actionInvocationId: dsrDeadlines.actionInvocationId,
+                      deadlineAt: dsrDeadlines.deadlineAt,
+                      deadlineId: dsrDeadlines.deadlineId,
+                      record: sql<string>`${dsrDeadlines.deadlineRecord}::text`,
+                      recordedAt: dsrDeadlines.recordedAt,
+                    })
+                    .from(dsrDeadlines)
+                    .orderBy(asc(dsrDeadlines.recordedAt), asc(dsrDeadlines.deadlineId)),
+                }),
+              'required',
+            )
+            .pipe(Effect.provideContext(native.context));
+        });
+        const coreEvidence = native.fixture.evidence(native.coreEvidenceExecutor);
+        const storedBefore = yield* storedBytes();
+        const evidenceBefore = yield* coreEvidence;
+        expect(storedBefore.deadlines).toHaveLength(1);
+        const [originalDeadline] = storedBefore.deadlines;
+        assert(originalDeadline !== undefined);
+        const seeded = JSON.parse(originalDeadline.record);
+        expect(seeded).toEqual(legacyRecord);
+        expect(seeded).not.toHaveProperty('obligationRef');
+        expect(seeded).not.toHaveProperty('version');
+
+        // Read through the mounted, registered public workflow route, twice: repeated reads are stable.
+        const legacyView = { ...legacyRecord, identityStatus: 'LEGACY_UNRESOLVED', version: 1 };
+        const calls = yield* Ref.get(native.deadlineAuthorityCalls);
+        const readLegacyOnly = Effect.fn('DsrExactDeadline.readRetainedLegacy')(function* readLegacyOnly() {
+          const [item] = (yield* http.read()).items;
+          assert(item !== undefined);
+          expect(item.caseRecord.controllerObligations.map(({ obligationRef }) => obligationRef)).toEqual(
+            native.receipts.map(({ obligationRef }) => obligationRef),
+          );
+          expect(item.deadlines).toEqual([legacyView]);
+          // The unresolved identity is explicit: neither O1 nor O2 is chosen for it.
+          expect(item.deadlines[0]).not.toHaveProperty('obligationRef');
+          for (const receipt of native.receipts) {
+            expect(JSON.stringify(item.deadlines)).not.toContain(receipt.obligationRef);
+          }
+        });
+        yield* readLegacyOnly();
+        yield* readLegacyOnly();
+        expect(yield* Ref.get(native.deadlineAuthorityCalls)).toBe(calls);
+        const storedAfterRead = yield* storedBytes();
+        const evidenceAfterRead = yield* coreEvidence;
+        expect(storedAfterRead).toEqual(storedBefore);
+        expect(evidenceAfterRead.invocations).toEqual(evidenceBefore.invocations);
+        expect(evidenceAfterRead.audits).toEqual(evidenceBefore.audits);
+        expect(evidenceAfterRead.events).toEqual(evidenceBefore.events);
+        expect(evidenceAfterRead.outbox).toEqual(evidenceBefore.outbox);
+
+        // The row is immutable history: the runtime role holds no UPDATE grant, so it cannot be rewritten
+        // into an exact identity (the native grant, not the handler, refuses).
+        const rewrite = yield* native.fixture
+          .prepareOwner(
+            (transaction) =>
+              transaction
+                .update(dsrDeadlines)
+                .set({ deadlineRecord: { ...legacyRecord, obligationRef: second.obligationRef, version: 2 } }),
+            'required',
+          )
           .pipe(Effect.provideContext(native.context), Effect.flip);
-        expect(failure).toMatchObject({ code: 'privacy_operation_conflict' });
-      }
-      const [afterGuardFailures] = (yield* http.read()).items;
-      assert(afterGuardFailures !== undefined);
-      expect(afterGuardFailures.deadlines).toHaveLength(2);
-    }).pipe(Effect.provide(nativeServices)),
-  120_000,
-);
+        expect(String(rewrite.cause)).toContain('permission denied for table dsr_deadlines');
+        expect(yield* storedBytes()).toEqual(storedBefore);
 
-it.live('isolates a real foreign Tenant and foreign Legal Entity without leaking deadline authority facts', () =>
-  Effect.gen(function* foreignScopeControls() {
-    const native = yield* makeDsrNative(false, false, 1);
-    assert(native.receipts[0] !== undefined);
-    const foreign = yield* makeDsrNative(false, false, 1, native);
-    assert(foreign.receipts[0] !== undefined);
-    const http = yield* makeDsrHttp(native);
-    const foreignHttp = yield* makeDsrHttp(foreign);
-    yield* http.create();
-    yield* foreignHttp.create();
-    yield* http.deadline(native.receipts[0].obligationRef, yield* nextId);
-    yield* foreignHttp.deadline(foreign.receipts[0].obligationRef, yield* nextId);
-    const [nativeCase] = (yield* http.read()).items;
-    assert(nativeCase !== undefined);
-    const retained = nativeCase.deadlines;
-    const [foreignCase] = (yield* foreignHttp.read()).items;
-    assert(foreignCase !== undefined);
-    const foreignRetained = foreignCase.deadlines;
-    const calls = yield* Ref.get(native.deadlineAuthorityCalls);
-    // This Principal has a genuine independent Tenant, LE, binding and positive native write.
-    const foreignTenant = yield* http.deniedDeadline(foreign.principal, false).pipe(Effect.flip);
-    expect(foreignTenant).toMatchObject({ status: 422 });
-    const foreignLegalEntity = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
-      ...native.principal,
-      legalEntityId: foreign.fixture.legalEntityId,
-    });
-    const wrongLegalEntity = yield* http.deniedDeadline(foreignLegalEntity, false).pipe(Effect.flip);
-    expect(wrongLegalEntity).toMatchObject({ status: 403 });
-    const missingTenant = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
-      ...native.principal,
-      tenantId: yield* nextId,
-    });
-    const absentContext = yield* http.deniedDeadline(missingTenant, false).pipe(Effect.flip);
-    expect(absentContext).toMatchObject({ status: 403 });
-    expect(yield* Ref.get(native.deadlineAuthorityCalls)).toBe(calls);
-    const [nativeAfterDenials] = (yield* http.read()).items;
-    assert(nativeAfterDenials !== undefined);
-    expect(nativeAfterDenials.deadlines).toEqual(retained);
-    const [foreignAfterDenials] = (yield* foreignHttp.read()).items;
-    assert(foreignAfterDenials !== undefined);
-    expect(foreignAfterDenials.deadlines).toEqual(foreignRetained);
-  }).pipe(Effect.provide(nativeServices)),
-);
+        // A later exact write for O2 only.
+        const recordedSecond = yield* http.deadline(second.obligationRef, yield* nextId);
+        expect(recordedSecond).toMatchObject({
+          caseRef: native.caseRef,
+          controllerRef: testController,
+          obligationRef: second.obligationRef,
+          receiptBasisRef: second.receiptBasisRef,
+          receivedAt: second.receivedAt,
+          version: 2,
+        });
+        const afterWrite = yield* http.read();
+        const [updatedCase] = afterWrite.items;
+        assert(updatedCase !== undefined);
+        const history = updatedCase.deadlines;
+        expect(history).toHaveLength(2);
+        expect(history.filter(({ identityStatus }) => identityStatus === 'LEGACY_UNRESOLVED')).toEqual([legacyView]);
+        expect(
+          history.flatMap((deadline) => (deadline.identityStatus === 'EXACT' ? [deadline.obligationRef] : [])),
+        ).toEqual([second.obligationRef]);
+        const storedAfterWrite = yield* storedBytes();
+        // Case, retained receipts and the legacy Deadline row are unchanged; the only addition is O2's row.
+        expect(storedAfterWrite.cases).toEqual(storedBefore.cases);
+        expect(storedAfterWrite.deadlines).toHaveLength(2);
+        expect(storedAfterWrite.deadlines).toContainEqual(originalDeadline);
+        const added = storedAfterWrite.deadlines.filter(({ deadlineId }) => deadlineId !== originalDeadline.deadlineId);
+        expect(added.map(({ record }) => JSON.parse(record).obligationRef)).toEqual([second.obligationRef]);
 
-it.live(
-  'uses the registered Core lifecycle Action to block inactive Privacy writes and preserve committed history',
-  () =>
-    Effect.gen(function* inactiveModuleControl() {
-      const native = yield* makeDsrNative(false, false, 1);
-      assert(native.receipts[0] !== undefined);
-      const http = yield* makeDsrHttp(native);
-      yield* http.create();
-      yield* http.deadline(native.receipts[0].obligationRef, yield* nextId);
-      const [activeCase] = (yield* http.read()).items;
-      assert(activeCase !== undefined);
-      const retained = activeCase.deadlines;
-      const calls = yield* Ref.get(native.deadlineAuthorityCalls);
-      const state = yield* native.changeModuleState('active', 'inactive');
-      expect(state).toMatchObject({ newState: 'inactive', previousState: 'active' });
-      const failure = yield* http.deadline(native.receipts[0].obligationRef, yield* nextId).pipe(Effect.flip);
-      expect(failure).toMatchObject({ status: 403 });
-      expect(yield* Ref.get(native.deadlineAuthorityCalls)).toBe(calls);
-      const deniedRead = yield* http.read().pipe(Effect.flip);
-      expect(deniedRead).toMatchObject({ status: 403 });
-      yield* native.changeModuleState('inactive', 'active');
-      const [reactivatedCase] = (yield* http.read()).items;
-      assert(reactivatedCase !== undefined);
-      expect(reactivatedCase.deadlines).toEqual(retained);
-      yield* http.deadline(native.receipts[0].obligationRef, yield* nextId);
-      const [afterSecondDeadline] = (yield* http.read()).items;
-      assert(afterSecondDeadline !== undefined);
-      expect(afterSecondDeadline.deadlines).toHaveLength(2);
-    }).pipe(Effect.provide(nativeServices)),
-);
-
-for (const fault of ['context-transport', 'permission-transport'] as const) {
-  it.live(`fails closed on actual ${fault} unavailability without presenting an empty workflow`, () =>
-    Effect.gen(function* indeterminateReadControl() {
-      const native = yield* makeDsrNative(false, false, 1);
-      assert(native.receipts[0] !== undefined);
-      const http = yield* makeDsrHttp(native);
-      yield* http.create();
-      yield* http.deadline(native.receipts[0].obligationRef, yield* nextId);
-      const [beforeTransportFailure] = (yield* http.read()).items;
-      assert(beforeTransportFailure !== undefined);
-      const retained = beforeTransportFailure.deadlines;
-      const calls = yield* Ref.get(native.deadlineAuthorityCalls);
-      const failed = yield* makeDsrHttp(native, fault);
-      const failure = yield* failed.read().pipe(Effect.flip);
-      expect(failure).toMatchObject({ status: 503 });
-      expect(yield* Ref.get(failed.readPermissionTransportCalls)).toBe(fault === 'permission-transport' ? 1 : 0);
-      expect(yield* Ref.get(native.deadlineAuthorityCalls)).toBe(calls);
-      const [afterTransportFailure] = (yield* http.read()).items;
-      assert(afterTransportFailure !== undefined);
-      expect(afterTransportFailure.deadlines).toEqual(retained);
-    }).pipe(Effect.provide(nativeServices)),
+        // O1 is unaffected by the O2 write: it still has no exact Deadline, and its later exact write
+        // is its own row beside the untouched legacy history and O2.
+        yield* http.deadline(first.obligationRef, yield* nextId);
+        const [finalCase] = (yield* http.read()).items;
+        assert(finalCase !== undefined);
+        const final = finalCase.deadlines;
+        expect(final).toHaveLength(3);
+        expect(final.filter(({ identityStatus }) => identityStatus === 'LEGACY_UNRESOLVED')).toEqual([legacyView]);
+        expect(
+          new Set(final.flatMap((deadline) => (deadline.identityStatus === 'EXACT' ? [deadline.obligationRef] : []))),
+        ).toEqual(new Set(native.receipts.map(({ obligationRef }) => obligationRef)));
+        const storedFinal = yield* storedBytes();
+        expect(storedFinal.cases).toEqual(storedBefore.cases);
+        expect(storedFinal.deadlines).toContainEqual(originalDeadline);
+      }),
+    180_000,
   );
-}
 
-it.live('rejects definite executor and workflow permission denials after a truthful positive context', () =>
-  Effect.gen(function* definitePermissionControls() {
-    const native = yield* makeDsrNative(false, false, 1);
-    assert(native.receipts[0] !== undefined);
-    const http = yield* makeDsrHttp(native);
-    yield* http.create();
-    yield* http.deadline(native.receipts[0].obligationRef, yield* nextId);
-    const [beforePermissionDenial] = (yield* http.read()).items;
-    assert(beforePermissionDenial !== undefined);
-    const retained = beforePermissionDenial.deadlines;
-    const calls = yield* Ref.get(native.deadlineAuthorityCalls);
-    // Core fixture's legalEntityOnly actor has valid Tenant/LE/module access but no manager-only executor grant.
-    const executorDenied = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(
-      native.fixture.legalEntityOnly,
+  suite.effect(
+    'preserves single-obligation replay and append-only history while rejecting foreign selectors and mismatched authorities',
+    () =>
+      Effect.gen(function* exactNegativeControls() {
+        const native = yield* makeDsrNative(false, false, 1);
+        const http = yield* makeDsrHttp(native);
+        yield* http.create();
+        const [receipt] = native.receipts;
+        assert(receipt !== undefined);
+        const deniedPrincipal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+          ...native.fixture.denied,
+          legalEntityId: native.fixture.legalEntityId,
+        });
+        const missingLegalEntity = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(
+          native.fixture.manager,
+        );
+        // v2: the one access gate decides this Action (O62), so the principal with no assignment is
+        // named on the fixture's own per-request owner seam (see `live-access-authority`).
+        native.deniedAccess.deny(native.fixture.denied.principalId, 'privacy.core.dsr-deadline.record');
+        for (const denied of [deniedPrincipal, missingLegalEntity]) {
+          const failure = yield* http.deniedDeadline(denied, false).pipe(Effect.flip);
+          expect(failure).toMatchObject({ status: 403 });
+          const [afterDenial] = (yield* http.read()).items;
+          assert(afterDenial !== undefined);
+          expect(afterDenial.deadlines).toEqual([]);
+        }
+        const invalid = yield* http.deniedDeadline(native.principal, true).pipe(Effect.flip);
+        expect(invalid).toMatchObject({ status: 401 });
+
+        const key = yield* nextId;
+        const recorded = yield* http.deadline(receipt.obligationRef, key);
+        const [recordedCase] = (yield* http.read()).items;
+        assert(recordedCase !== undefined);
+        const retained = recordedCase.deadlines;
+        // The same request with its committed key answers the original deadline and writes nothing:
+        // the authority is not asked again, and invocations, audits, events and outbox stay as they were.
+        const beforeReplay = yield* native.fixture.evidence(native.coreEvidenceExecutor);
+        const callsBeforeReplay = yield* Ref.get(native.deadlineAuthorityCalls);
+        const replay = yield* http.deadline(receipt.obligationRef, key);
+        expect(replay).toEqual(recorded);
+        const afterReplay = yield* native.fixture.evidence(native.coreEvidenceExecutor);
+        expect(afterReplay.invocations).toEqual(beforeReplay.invocations);
+        expect(afterReplay.audits).toEqual(beforeReplay.audits);
+        expect(afterReplay.events).toEqual(beforeReplay.events);
+        expect(afterReplay.outbox).toEqual(beforeReplay.outbox);
+        expect(yield* Ref.get(native.deadlineAuthorityCalls)).toBe(callsBeforeReplay);
+        const [afterReplayCase] = (yield* http.read()).items;
+        assert(afterReplayCase !== undefined);
+        expect(afterReplayCase.deadlines).toEqual(retained);
+        const changed = yield* http.deadline('TEST.foreign', key).pipe(Effect.flip);
+        expect(changed).toMatchObject({ status: 409 });
+        for (const selector of [
+          { controllerRef: testController, obligationRef: 'TEST.foreign' },
+          { controllerRef: 'TEST.foreign', obligationRef: receipt.obligationRef },
+        ]) {
+          const failure = yield* http
+            .deadline(selector.obligationRef, yield* nextId, selector.controllerRef)
+            .pipe(Effect.flip);
+          expect(failure).toMatchObject({ status: 422 });
+          const [afterForeignSelector] = (yield* http.read()).items;
+          assert(afterForeignSelector !== undefined);
+          expect(afterForeignSelector.deadlines).toEqual(retained);
+        }
+        for (const mode of [
+          'wrong-case',
+          'wrong-controller',
+          'wrong-obligation',
+          'wrong-basis',
+          'wrong-time',
+          'unavailable',
+        ] as const) {
+          yield* Ref.set(native.mode, mode);
+          const failure = yield* http.deadline(receipt.obligationRef, yield* nextId).pipe(Effect.flip);
+          expect(failure).toMatchObject({ status: mode === 'unavailable' ? 503 : 422 });
+          const [afterAuthorityFailure] = (yield* http.read()).items;
+          assert(afterAuthorityFailure !== undefined);
+          expect(afterAuthorityFailure.deadlines).toEqual(retained);
+        }
+        yield* Ref.set(native.mode, 'valid');
+        yield* http.deadline(receipt.obligationRef, yield* nextId);
+        const [afterAppend] = (yield* http.read()).items;
+        assert(afterAppend !== undefined);
+        expect(afterAppend.deadlines).toHaveLength(2);
+        // Native guard controls bypass only the handler for a failing attempt, never create success rows.
+        for (const mismatch of [
+          { receiptBasisRef: 'TEST.foreign' },
+          { obligationRef: 'TEST.foreign' },
+          { controllerRef: 'TEST.foreign' },
+          { receivedAt: DateTime.formatIso(DateTime.subtract(DateTime.makeUnsafe(receipt.receivedAt), { days: 1 })) },
+        ]) {
+          const failure = yield* native.fixture
+            .prepareOwner(
+              Effect.fn('DsrExactDeadline.nativeReceiptGuard')(function* guard(transaction, scope) {
+                const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+                return yield* repository.recordDsrDeadline(
+                  scope.tenantId,
+                  native.fixture.legalEntityId,
+                  yield* nextId,
+                  {
+                    calendar: native.policy.calendar,
+                    caseRef: native.caseRef,
+                    controllerRef: testController,
+                    deadlineAt: DateTime.formatIso(
+                      DateTime.add(DateTime.makeUnsafe(receipt.receivedAt), { months: 1 }),
+                    ),
+                    months: native.policy.months,
+                    obligationRef: receipt.obligationRef,
+                    policyRef: native.policy.policyRef,
+                    policyVersion: native.policy.policyVersion,
+                    receiptBasisRef: receipt.receiptBasisRef,
+                    receivedAt: receipt.receivedAt,
+                    version: 2,
+                    ...mismatch,
+                  },
+                );
+              }),
+              'required',
+            )
+            .pipe(Effect.provideContext(native.context), Effect.flip);
+          expect(failure).toMatchObject({ code: 'privacy_operation_conflict' });
+        }
+        const [afterGuardFailures] = (yield* http.read()).items;
+        assert(afterGuardFailures !== undefined);
+        expect(afterGuardFailures.deadlines).toHaveLength(2);
+      }),
+    120_000,
+  );
+
+  suite.effect('isolates a real foreign Tenant and foreign Legal Entity without leaking deadline authority facts', () =>
+    Effect.gen(function* foreignScopeControls() {
+      const native = yield* makeDsrNative(false, false, 1);
+      assert(native.receipts[0] !== undefined);
+      const foreign = yield* makeDsrNative(false, false, 1, native);
+      assert(foreign.receipts[0] !== undefined);
+      const http = yield* makeDsrHttp(native);
+      const foreignHttp = yield* makeDsrHttp(foreign);
+      yield* http.create();
+      yield* foreignHttp.create();
+      yield* http.deadline(native.receipts[0].obligationRef, yield* nextId);
+      yield* foreignHttp.deadline(foreign.receipts[0].obligationRef, yield* nextId);
+      const [nativeCase] = (yield* http.read()).items;
+      assert(nativeCase !== undefined);
+      const retained = nativeCase.deadlines;
+      const [foreignCase] = (yield* foreignHttp.read()).items;
+      assert(foreignCase !== undefined);
+      const foreignRetained = foreignCase.deadlines;
+      const calls = yield* Ref.get(native.deadlineAuthorityCalls);
+      // This Principal has a genuine independent Tenant, LE, binding and positive native write.
+      const foreignTenant = yield* http.deniedDeadline(foreign.principal, false).pipe(Effect.flip);
+      expect(foreignTenant).toMatchObject({ status: 422 });
+      const foreignLegalEntity = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+        ...native.principal,
+        legalEntityId: foreign.fixture.legalEntityId,
+      });
+      const wrongLegalEntity = yield* http.deniedDeadline(foreignLegalEntity, false).pipe(Effect.flip);
+      expect(wrongLegalEntity).toMatchObject({ status: 403 });
+      const missingTenant = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+        ...native.principal,
+        tenantId: yield* nextId,
+      });
+      const absentContext = yield* http.deniedDeadline(missingTenant, false).pipe(Effect.flip);
+      expect(absentContext).toMatchObject({ status: 403 });
+      expect(yield* Ref.get(native.deadlineAuthorityCalls)).toBe(calls);
+      const [nativeAfterDenials] = (yield* http.read()).items;
+      assert(nativeAfterDenials !== undefined);
+      expect(nativeAfterDenials.deadlines).toEqual(retained);
+      const [foreignAfterDenials] = (yield* foreignHttp.read()).items;
+      assert(foreignAfterDenials !== undefined);
+      expect(foreignAfterDenials.deadlines).toEqual(foreignRetained);
+    }),
+  );
+
+  suite.effect(
+    'uses the registered Core lifecycle Action to block inactive Privacy writes and preserve committed history',
+    () =>
+      Effect.gen(function* inactiveModuleControl() {
+        const native = yield* makeDsrNative(false, false, 1);
+        assert(native.receipts[0] !== undefined);
+        const http = yield* makeDsrHttp(native);
+        yield* http.create();
+        yield* http.deadline(native.receipts[0].obligationRef, yield* nextId);
+        const [activeCase] = (yield* http.read()).items;
+        assert(activeCase !== undefined);
+        const retained = activeCase.deadlines;
+        const calls = yield* Ref.get(native.deadlineAuthorityCalls);
+        const state = yield* native.changeModuleState('active', 'inactive');
+        expect(state).toMatchObject({ newState: 'inactive', previousState: 'active' });
+        const failure = yield* http.deadline(native.receipts[0].obligationRef, yield* nextId).pipe(Effect.flip);
+        expect(failure).toMatchObject({ status: 403 });
+        expect(yield* Ref.get(native.deadlineAuthorityCalls)).toBe(calls);
+        const deniedRead = yield* http.read().pipe(Effect.flip);
+        expect(deniedRead).toMatchObject({ status: 403 });
+        yield* native.changeModuleState('inactive', 'active');
+        const [reactivatedCase] = (yield* http.read()).items;
+        assert(reactivatedCase !== undefined);
+        expect(reactivatedCase.deadlines).toEqual(retained);
+        yield* http.deadline(native.receipts[0].obligationRef, yield* nextId);
+        const [afterSecondDeadline] = (yield* http.read()).items;
+        assert(afterSecondDeadline !== undefined);
+        expect(afterSecondDeadline.deadlines).toHaveLength(2);
+      }),
+  );
+
+  for (const fault of ['context-transport', 'permission-transport'] as const) {
+    suite.effect(`fails closed on actual ${fault} unavailability without presenting an empty workflow`, () =>
+      Effect.gen(function* indeterminateReadControl() {
+        const native = yield* makeDsrNative(false, false, 1);
+        assert(native.receipts[0] !== undefined);
+        const http = yield* makeDsrHttp(native);
+        yield* http.create();
+        yield* http.deadline(native.receipts[0].obligationRef, yield* nextId);
+        const [beforeTransportFailure] = (yield* http.read()).items;
+        assert(beforeTransportFailure !== undefined);
+        const retained = beforeTransportFailure.deadlines;
+        const calls = yield* Ref.get(native.deadlineAuthorityCalls);
+        const failed = yield* makeDsrHttp(native, fault);
+        const failure = yield* failed.read().pipe(Effect.flip);
+        expect(failure).toMatchObject({ status: 503 });
+        expect(yield* Ref.get(failed.readPermissionTransportCalls)).toBe(fault === 'permission-transport' ? 1 : 0);
+        expect(yield* Ref.get(native.deadlineAuthorityCalls)).toBe(calls);
+        const [afterTransportFailure] = (yield* http.read()).items;
+        assert(afterTransportFailure !== undefined);
+        expect(afterTransportFailure.deadlines).toEqual(retained);
+      }),
     );
-    // v2: the one access gate decides this Action (O62); a principal without the executor
-    // assignment is refused by the gate, named on the fixture's own per-request owner seam.
-    native.deniedAccess.deny(executorDenied.principalId, 'privacy.core.dsr-deadline.record');
-    const execution = yield* http.deniedDeadline(executorDenied, false).pipe(Effect.flip);
-    expect(execution).toMatchObject({ code: 'action_permission_denied', status: 403 });
-    yield* native.changeReadPermission('revoke');
-    const readDenial = yield* http.read().pipe(Effect.flip);
-    yield* native.changeReadPermission('grant');
-    expect(readDenial).toMatchObject({ status: 403 });
-    expect(yield* Ref.get(native.deadlineAuthorityCalls)).toBe(calls);
-    const [afterPermissionDenial] = (yield* http.read()).items;
-    assert(afterPermissionDenial !== undefined);
-    expect(afterPermissionDenial.deadlines).toEqual(retained);
-  }).pipe(Effect.provide(nativeServices)),
-);
+  }
+
+  suite.effect('rejects definite executor and workflow permission denials after a truthful positive context', () =>
+    Effect.gen(function* definitePermissionControls() {
+      const native = yield* makeDsrNative(false, false, 1);
+      assert(native.receipts[0] !== undefined);
+      const http = yield* makeDsrHttp(native);
+      yield* http.create();
+      yield* http.deadline(native.receipts[0].obligationRef, yield* nextId);
+      const [beforePermissionDenial] = (yield* http.read()).items;
+      assert(beforePermissionDenial !== undefined);
+      const retained = beforePermissionDenial.deadlines;
+      const calls = yield* Ref.get(native.deadlineAuthorityCalls);
+      // Core fixture's legalEntityOnly actor has valid Tenant/LE/module access but no manager-only executor grant.
+      const executorDenied = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)(
+        native.fixture.legalEntityOnly,
+      );
+      // v2: the one access gate decides this Action (O62); a principal without the executor
+      // assignment is refused by the gate, named on the fixture's own per-request owner seam.
+      native.deniedAccess.deny(executorDenied.principalId, 'privacy.core.dsr-deadline.record');
+      const execution = yield* http.deniedDeadline(executorDenied, false).pipe(Effect.flip);
+      expect(execution).toMatchObject({ code: 'action_permission_denied', status: 403 });
+      yield* native.changeReadPermission('revoke');
+      const readDenial = yield* http.read().pipe(Effect.flip);
+      yield* native.changeReadPermission('grant');
+      expect(readDenial).toMatchObject({ status: 403 });
+      expect(yield* Ref.get(native.deadlineAuthorityCalls)).toBe(calls);
+      const [afterPermissionDenial] = (yield* http.read()).items;
+      assert(afterPermissionDenial !== undefined);
+      expect(afterPermissionDenial.deadlines).toEqual(retained);
+    }),
+  );
+});

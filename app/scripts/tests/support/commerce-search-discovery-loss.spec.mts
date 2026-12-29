@@ -34,7 +34,7 @@ export const runLoss = Effect.fnUntraced(function* runLoss(
     storefrontAppId: randomUUID(),
     tenantId: randomUUID(),
   };
-  const initialBasis = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
+  const initialBasis = yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)({
     incarnation: randomUUID(),
     inventoryEpoch: '7',
     locale: slice.languageTag,

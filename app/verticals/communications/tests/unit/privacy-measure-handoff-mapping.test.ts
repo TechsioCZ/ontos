@@ -8,7 +8,7 @@ import {
   validateOwnerExecutionAuthorityResult,
 } from '@app/privacy-contracts/domain/privacy-measure-handoff';
 import type { PrivacyMeasureHandoff } from '@app/privacy-contracts/domain/privacy-measure-handoff';
-import { DateTime, Effect, Fiber, PlatformError, Result, Schema } from 'effect';
+import { Layer, DateTime, Effect, Fiber, PlatformError, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -140,7 +140,7 @@ describe('the owner-contract measure of a Privacy handoff', () => {
   });
 });
 
-describe('the scope digest and the handoff fingerprint', () => {
+it.layer(NodeCrypto.layer)('the scope digest and the handoff fingerprint', (suite) => {
   it('binds evidence to the exact scope: controller, subject, requested scope, lookups and obligation all change it', () => {
     const base = ownerScopeCanonicalText(dispatched());
     expect(
@@ -159,7 +159,7 @@ describe('the scope digest and the handoff fingerprint', () => {
     }
   });
 
-  it.effect('fingerprints the exact handoff with a stable, order-free digest', () =>
+  suite.effect('fingerprints the exact handoff with a stable, order-free digest', () =>
     Effect.gen(function* fingerprints() {
       const first = yield* fingerprintCommunicationsHandoff(handoffOf());
       expect(first).toMatch(/^[a-f0-9]{64}$/u);
@@ -171,14 +171,14 @@ describe('the scope digest and the handoff fingerprint', () => {
         yield* fingerprintCommunicationsHandoff(handoffOf({ ownerScope: { ...ownerScope, controllerRef: 'another' } })),
       ).not.toBe(first);
       expect(yield* sha256Hex('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 
-describe('the cross-owner fingerprint contract', () => {
-  it.effect('fingerprints the shared literal handoff exactly as Privacy does', () =>
+it.layer(NodeCrypto.layer)('the cross-owner fingerprint contract', (suite) => {
+  suite.effect('fingerprints the shared literal handoff exactly as Privacy does', () =>
     Effect.gen(function* crossOwnerFingerprint() {
-      const handoff = Schema.decodeUnknownSync(PrivacyMeasureHandoffSchema)({
+      const handoff = yield* Schema.decodeUnknownEffect(PrivacyMeasureHandoffSchema)({
         contentScopeRefs: ['communications.core.history'],
         controllerObligationRef: null,
         dispositionDecision: 'DELETE',
@@ -215,7 +215,7 @@ describe('the cross-owner fingerprint contract', () => {
       expect(yield* fingerprintCommunicationsHandoff(handoff)).toBe(
         'd766e8d812c4955f2c7c853cd14efe8da22fb34ea88abfb67f38e5a1fd1fdf3c',
       );
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 
@@ -354,7 +354,7 @@ it.effect('never records a Communications receipt when the native handoff hash r
         { invoke: () => Effect.die('unexpected receipt write') },
         handoffOf(),
         'fictional-invocation',
-      ).pipe(Effect.provide(WebCrypto.layer(host)), Effect.flip, Effect.forkChild);
+      ).pipe(Effect.provideContext(yield* Layer.build(WebCrypto.layer(host))), Effect.flip, Effect.forkChild);
       yield* TestClock.adjust('5 seconds');
       expect(PlatformError.isPlatformError(yield* Fiber.join(fiber))).toBe(true);
     }

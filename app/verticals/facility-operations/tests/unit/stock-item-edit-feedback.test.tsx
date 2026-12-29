@@ -48,9 +48,9 @@ const network = browserNetwork(
     Owner,
     HttpApiBuilder.group(Owner, 'applyCommandAction', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.suspend(() => {
-          sent.push(Schema.decodeUnknownSync(OpsCommandSchema)(payload.command));
-          return answer;
+        Effect.gen(function* recordCommand() {
+          sent.push(yield* Schema.decodeUnknownEffect(OpsCommandSchema)(payload.command).pipe(Effect.orDie));
+          return yield* answer;
         }),
       ),
     ).pipe(Layer.provide(applyCommandActionSchemaErrorLive)),
@@ -129,17 +129,19 @@ afterEach(unmountAll);
 describe('stock item edit', () => {
   it.live('a saved item shows the saved toast', () =>
     Effect.gen(function* savedItem() {
+      yield* Layer.build(network);
       yield* editName;
       yield* waitUntil(() => toasts().length === 1);
       yield* networkIdle;
       expect(sent).toHaveLength(1);
       expect(Predicate.isTagged(sent[0], 'StockItemUpdate')).toBe(true);
       expect(toasts()).toEqual([{ type: 'success' }]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a refused save retains the draft without a success toast', () =>
     Effect.gen(function* refused() {
+      yield* Layer.build(network);
       answer = Effect.fail(forbidden);
       yield* editName;
       yield* waitUntil(() => sent.length === 1);
@@ -147,6 +149,6 @@ describe('stock item edit', () => {
       expect(sent).toHaveLength(1);
       expect(document.querySelector<HTMLInputElement>('#item-edit-name')?.value).toBe('Filtr G4 kapsový');
       expect(toasts()).toEqual([]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

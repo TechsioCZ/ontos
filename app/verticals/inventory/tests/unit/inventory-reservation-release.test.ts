@@ -1,3 +1,4 @@
+import { ScopedRoutineInvocationError } from '@app/core-runtime';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
@@ -328,7 +329,7 @@ describe('Inventory Reservation Release', () => {
 
         yield* harness.execution.execute({ legalEntityId, tenantId }, requested.result.effect.request);
 
-        const released = Schema.decodeUnknownSync(ReleasedReservationEffectSchema)(harness.effects.read());
+        const released = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)(harness.effects.read());
         expect(released).toMatchObject({
           activeAllocations: [],
           releaseOutcome: 'RELEASED',
@@ -359,11 +360,23 @@ describe('Inventory Reservation Release', () => {
         tenantId,
       });
       yield* harness.execution.execute({ legalEntityId, tenantId }, requested.result.effect.request);
-      const terminal = Schema.decodeUnknownSync(ReleasedReservationEffectSchema)(harness.effects.read());
+      const terminal = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)(harness.effects.read());
       const publications: { readonly input: unknown; readonly topic: string }[] = [];
       const routineInvoker: ScopedRoutineInvoker = {
         invoke: (routine) =>
-          Effect.sync(() => Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([{ record: terminal }])),
+          Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([{ record: terminal }]).pipe(
+            Effect.mapError(
+              () =>
+                new ScopedRoutineInvocationError({
+                  code: 'scoped_routine_invocation_failed',
+                  constraint: Option.none(),
+                  ownerModuleKey: routine.ownerModuleKey,
+                  postgresCode: Option.none(),
+                  reason: 'Invalid scripted routine data',
+                  routineKey: routine.routineKey,
+                }),
+            ),
+          ),
       };
       const workerScope: OutboxWorkerLegalEntityScope = {
         completionPublisher: {
@@ -462,7 +475,7 @@ describe('Inventory Reservation Release', () => {
           tenantId,
         })
         .pipe(Effect.flip);
-      const rejection = Schema.decodeUnknownSync(InventoryReservationReleaseRejected)(failure);
+      const rejection = yield* Schema.decodeUnknownEffect(InventoryReservationReleaseRejected)(failure);
       expect(rejection.reason).toBe('PARTIAL_RELEASE_UNSUPPORTED');
       expect(harness.effects.read()).toBeUndefined();
     }),
@@ -484,7 +497,7 @@ describe('Inventory Reservation Release', () => {
         tenantId,
       });
       yield* harness.execution.execute({ legalEntityId, tenantId }, requested.result.effect.request);
-      const indeterminate = Schema.decodeUnknownSync(IndeterminateReservationReleaseEffectSchema)(
+      const indeterminate = yield* Schema.decodeUnknownEffect(IndeterminateReservationReleaseEffectSchema)(
         harness.effects.read(),
       );
       expect(indeterminate).toMatchObject({
@@ -511,7 +524,9 @@ describe('Inventory Reservation Release', () => {
         tenantId,
       });
       yield* harness.execution.execute({ legalEntityId, tenantId }, requested.result.effect.request);
-      const notReleasable = Schema.decodeUnknownSync(NotReleasableReservationEffectSchema)(harness.effects.read());
+      const notReleasable = yield* Schema.decodeUnknownEffect(NotReleasableReservationEffectSchema)(
+        harness.effects.read(),
+      );
       expect(notReleasable.reason).toBe('COMMITTED');
       expect(harness.backendCalls()).toBe(0);
     }),
@@ -534,7 +549,7 @@ describe('Inventory Reservation Release', () => {
         tenantId,
       });
       yield* harness.execution.execute({ legalEntityId, tenantId }, requested.result.effect.request);
-      const released = Schema.decodeUnknownSync(ReleasedReservationEffectSchema)(harness.effects.read());
+      const released = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)(harness.effects.read());
       expect(released.safeReleaseProof).toEqual({
         order: {
           _tag: 'NOT_COMMITTED_CLOSED',
@@ -630,7 +645,7 @@ describe('Inventory Reservation Release', () => {
       });
       yield* harness.execution.execute({ legalEntityId, tenantId }, requested.result.effect.request);
 
-      const indeterminate = Schema.decodeUnknownSync(IndeterminateReservationReleaseEffectSchema)(
+      const indeterminate = yield* Schema.decodeUnknownEffect(IndeterminateReservationReleaseEffectSchema)(
         harness.effects.read(),
       );
       expect(indeterminate.reason).toBe('PROTECTION_OUTCOME_UNKNOWN');
@@ -642,7 +657,7 @@ describe('Inventory Reservation Release', () => {
   it.effect('rejects Release evidence from a replacement backend without retargeting the original Reservation', () =>
     Effect.gen(function* rejectReplacementBackend() {
       const harness = makeHarness({
-        backendObservation: Schema.decodeUnknownSync(ReservationReleaseBackendObservationSchema)({
+        backendObservation: yield* Schema.decodeUnknownEffect(ReservationReleaseBackendObservationSchema)({
           _tag: 'RELEASED',
           effectId: releaseEffectId,
           issuer: {
@@ -665,7 +680,7 @@ describe('Inventory Reservation Release', () => {
         .execute({ legalEntityId, tenantId }, requested.result.effect.request)
         .pipe(Effect.flip);
 
-      const rejection = Schema.decodeUnknownSync(InventoryReservationReleaseRejected)(failure);
+      const rejection = yield* Schema.decodeUnknownEffect(InventoryReservationReleaseRejected)(failure);
       expect(rejection.reason).toBe('INVALID_BACKEND_OBSERVATION');
       expect(harness.backendCalls()).toBe(1);
     }),
@@ -695,7 +710,9 @@ describe('Inventory Reservation Release', () => {
         tenantId,
       });
 
-      const indeterminate = Schema.decodeUnknownSync(IndeterminateReservationReleaseEffectSchema)(retry.result.effect);
+      const indeterminate = yield* Schema.decodeUnknownEffect(IndeterminateReservationReleaseEffectSchema)(
+        retry.result.effect,
+      );
       expect(retry.result.outcome).toBe('INDETERMINATE');
       expect(indeterminate.safelyReusable).toBe(false);
       expect(retry.result.effect.request.effectId).toBe(releaseEffectId);

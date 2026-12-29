@@ -65,7 +65,7 @@ import {
   Schema,
 } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
 import { Reactivity } from 'effect/reactivity';
@@ -166,12 +166,6 @@ const readJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown
 const SentSchema = Schema.Struct({ from: Schema.String, text: Schema.String, to: Schema.Array(Schema.String) });
 const decodeSent = Schema.decodeUnknownOption(Schema.fromJsonString(SentSchema));
 
-const services = Layer.mergeAll(
-  NodeServices.layer,
-  NodeCrypto.layer,
-  Reactivity.layer,
-  makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT),
-);
 const connect = (url: string) =>
   Layer.build(PgClient.layer({ url: Redacted.make(url) }).pipe(Layer.provideMerge(Reactivity.layer)));
 
@@ -377,42 +371,44 @@ const world = Effect.gen(function* relayPathWorld() {
     { executor },
     { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID },
   );
-  const shell = Layer.merge(GatewayDelegationVerificationLive, GatewayOriginatorEvidenceLive).pipe(
-    Layer.provideMerge(signer),
-    Layer.provideMerge(
-      Layer.mergeAll(
-        persistence,
-        Layer.succeed(GatewayNativeRoutePolicy, symmyNativeRoutePolicy),
-        Layer.succeed(LegalEntityContext, makeLegalEntityContext({ executor })),
-        GatewayNativeEvidenceLive.pipe(Layer.provide(persistence)),
-        enrolledModuleCredentials(
-          APPS.map(({ appId, marker }) => ({
-            appId,
-            providerKeyId: `relay-path-${appId}`,
-            release: { buildMarker: marker, compositionRevision: revision },
-          })),
-        ),
-        Layer.succeed(
-          ActiveApplicationCompositionService,
-          makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-        ),
-        Layer.succeed(AccessDecisionGate, Context.get(access, AccessDecisionGate)),
-        Layer.succeed(AuthDatabase, auth),
-        Layer.succeed(PrincipalResolver, resolver),
-        Layer.succeed(TenantModuleStateService, makeTenantModuleStateService({ executor })),
-        Layer.succeed(ShellInstalledModuleCatalog, {
-          load: Effect.succeed(yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot))),
-        }),
-        Layer.succeed(GatewayDelegationExchangeLedger, makeGatewayDelegationExchangeLedger(auth.executor)),
-        Layer.succeed(
-          OperationalScopeResolver,
-          yield* makeOperationalScopeResolver(
-            makeOperationalScopeRepository({ executor }, APP_DATABASE_IDENTITY_ENROLLMENT),
-            makeTestOperationalScopeAccess({ decision: 'denied' }),
+  const shell = yield* Layer.build(
+    Layer.merge(GatewayDelegationVerificationLive, GatewayOriginatorEvidenceLive).pipe(
+      Layer.provideMerge(signer),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          persistence,
+          Layer.succeed(GatewayNativeRoutePolicy, symmyNativeRoutePolicy),
+          Layer.succeed(LegalEntityContext, makeLegalEntityContext({ executor })),
+          GatewayNativeEvidenceLive.pipe(Layer.provide(persistence)),
+          enrolledModuleCredentials(
+            APPS.map(({ appId, marker }) => ({
+              appId,
+              providerKeyId: `relay-path-${appId}`,
+              release: { buildMarker: marker, compositionRevision: revision },
+            })),
           ),
+          Layer.succeed(
+            ActiveApplicationCompositionService,
+            makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+          ),
+          Layer.succeed(AccessDecisionGate, Context.get(access, AccessDecisionGate)),
+          Layer.succeed(AuthDatabase, auth),
+          Layer.succeed(PrincipalResolver, resolver),
+          Layer.succeed(TenantModuleStateService, makeTenantModuleStateService({ executor })),
+          Layer.succeed(ShellInstalledModuleCatalog, {
+            load: Effect.succeed(yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot))),
+          }),
+          Layer.succeed(GatewayDelegationExchangeLedger, makeGatewayDelegationExchangeLedger(auth.executor)),
+          Layer.succeed(
+            OperationalScopeResolver,
+            yield* makeOperationalScopeResolver(
+              makeOperationalScopeRepository({ executor }, APP_DATABASE_IDENTITY_ENROLLMENT),
+              makeTestOperationalScopeAccess({ decision: 'denied' }),
+            ),
+          ),
+          staffAuthenticationNamespaceRegistryLayer(['shell-super-app', ...APPS.map(({ appId }) => appId)]),
+          NodeCrypto.layer,
         ),
-        staffAuthenticationNamespaceRegistryLayer(['shell-super-app', ...APPS.map(({ appId }) => appId)]),
-        NodeCrypto.layer,
       ),
     ),
   );
@@ -886,8 +882,15 @@ const world = Effect.gen(function* relayPathWorld() {
   };
 });
 
-describe('one Auth e-mail through the relays an operator enrolled (#2379)', () => {
-  it.live(
+it.layer(
+  Layer.mergeAll(
+    NodeServices.layer,
+    NodeCrypto.layer,
+    makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT),
+  ),
+  { excludeTestServices: true },
+)('one Auth e-mail through the relays an operator enrolled (#2379)', (suite) => {
+  suite.effect(
     'drains only current pinned work, once, across key loss, route changes and a lost D21 reply',
     () =>
       Effect.gen(function* relayPath() {
@@ -1014,7 +1017,7 @@ describe('one Auth e-mail through the relays an operator enrolled (#2379)', () =
         }
         expect(provider).toHaveLength(3);
         expect([...run.leaked]).toEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(services)),
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
     420_000,
   );
 });

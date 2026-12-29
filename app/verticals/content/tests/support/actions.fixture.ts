@@ -10,7 +10,7 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
-import { Effect, Layer, Predicate, Redacted } from 'effect';
+import { Context, Effect, Layer, Predicate, Redacted } from 'effect';
 import type { Schema, Scope } from 'effect';
 import type { SecureRandom } from 'effect/crypto';
 import { randomUUID } from 'node:crypto';
@@ -117,27 +117,37 @@ const acquireContentActions = Effect.fn('ContentTest.actions')(function* content
   /** The fixture's runtime with the staff writers the production host binds to Content. */
   const layer = Layer.merge(fixture.layer, contentStaffWritersLive);
   const run: ContentActions['run'] = (registration, payload, idempotencyKey) =>
-    Effect.gen(function* runContentAction() {
-      const key = idempotencyKey ?? randomUUID();
-      const runtime = yield* ActionRuntime;
-      return yield* runtime.runAction({
-        payload,
-        principal: fixture.manager,
-        registration,
-        savedReply: 'answer',
-        transport: { correlationId: 'content-action-tests', idempotencyKey: key },
-      });
-    }).pipe(Effect.provide(layer));
+    Effect.scoped(
+      Effect.gen(function* runContentAction() {
+        const services = yield* Layer.build(layer);
+        const key = idempotencyKey ?? randomUUID();
+        const runtime = Context.get(services, ActionRuntime);
+        return yield* runtime
+          .runAction({
+            payload,
+            principal: fixture.manager,
+            registration,
+            savedReply: 'answer',
+            transport: { correlationId: 'content-action-tests', idempotencyKey: key },
+          })
+          .pipe(Effect.provideContext(services));
+      }),
+    );
   const read: ContentActions['read'] = (registration, input) =>
-    Effect.gen(function* runContentRead() {
-      const runtime = yield* ReadRuntime;
-      return yield* runtime.runRead({
-        input,
-        principal: fixture.manager,
-        registration,
-        transport: { correlationId: 'content-read-tests', targetModuleKey: 'commerce.content' },
-      });
-    }).pipe(Effect.provide(fixture.layer));
+    Effect.scoped(
+      Effect.gen(function* runContentRead() {
+        const services = yield* Layer.build(fixture.layer);
+        const runtime = Context.get(services, ReadRuntime);
+        return yield* runtime
+          .runRead({
+            input,
+            principal: fixture.manager,
+            registration,
+            transport: { correlationId: 'content-read-tests', targetModuleKey: 'commerce.content' },
+          })
+          .pipe(Effect.provideContext(services));
+      }),
+    );
   const actions: ContentActions = {
     evidence: fixture.evidence(admin.executor),
     loseNextAcknowledgement: () => fixture.faultNextTransaction('lost-ack'),

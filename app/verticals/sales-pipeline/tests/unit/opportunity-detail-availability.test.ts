@@ -10,7 +10,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, describe, expect, it } from 'effect-rstest';
 import { act, createElement } from 'react';
 import { OpportunitySchema } from '../../shared/model/opportunity.ts';
@@ -130,7 +130,7 @@ describe('opportunity detail availability', () => {
         yield* pinTestDocument;
         const target = opportunity(1, 'Vybraná obchodní příležitost');
         const other = opportunity(2, 'Jiná příležitost');
-        const forbidden = Schema.decodeUnknownSync(RecordsForbiddenProblemSchema)({
+        const forbidden = yield* Schema.decodeUnknownEffect(RecordsForbiddenProblemSchema)({
           _tag: 'RecordsForbiddenProblem',
           detail: 'Přístup byl odepřen.',
           status: 403,
@@ -161,6 +161,7 @@ describe('opportunity detail availability', () => {
           }),
         );
         yield* Effect.gen(function* readStates() {
+          yield* Layer.build(network);
           localStorage.setItem(DETAIL_VIEW_MODE_KEY, 'panel');
           yield* openPage();
           yield* Deferred.await(entered);
@@ -186,7 +187,7 @@ describe('opportunity detail availability', () => {
             unmountAll();
           }
         }).pipe(
-          Effect.provide(network),
+          Effect.scoped,
           Effect.ensuring(
             Deferred.succeed(release, true).pipe(
               Effect.andThen(

@@ -10,7 +10,7 @@ import { NativeReadTestOwnerRegistration, makeNativeReadTestContext } from '@app
 import { loadDatabaseConnectionPair } from '@app/core-runtime';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -36,8 +36,6 @@ import { CompanyTaxRatesSchema } from '../../src/services/tax-rates.ts';
 import { merchandiseRegistration } from '../../vertical.registration.ts';
 import { TEST_COMPANY_TAX_RATES, TEST_PRICING } from '../support/tax-fixtures.ts';
 import { catalogInput, decodeState } from './support/merchandise-database.ts';
-
-type Fixture = Effect.Success<ReturnType<typeof makeNativeReadTestContext>>;
 
 const GOLDEN = new URL('../fixtures/storefront-records-golden.json', import.meta.url);
 
@@ -126,12 +124,15 @@ const companyOf = (principal: TrustedPrincipalContext): Effect.Effect<StoreScope
 
 const gate = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
 
-const nativeMerchandise = makeNativeReadTestContext({
-  accessDecision: gate.bound,
-  contextPermissions: [],
-  moduleId: 'demo.merchandise',
-  ownerFixtureRetention: 'retain-complete-context',
-}).pipe(Effect.provideService(NativeReadTestOwnerRegistration, merchandiseRegistration));
+const nativeMerchandise = Effect.gen(function* nativeReads() {
+  const fixture = yield* makeNativeReadTestContext({
+    accessDecision: gate.bound,
+    contextPermissions: [],
+    moduleId: 'demo.merchandise',
+    ownerFixtureRetention: 'retain-complete-context',
+  }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, merchandiseRegistration));
+  return { principal: fixture.principal, runtime: fixture.runtime, services: yield* Layer.build(fixture.layer) };
+});
 
 /** The storefront views the storefront apps use: listing cards, detail pages, cart, search, sorting, featured. */
 const storefrontViews = {
@@ -155,7 +156,7 @@ const comparable = (response: typeof RecordsResponseSchema.Type) => {
   return rest;
 };
 
-const readView = (fixture: Fixture, input: RecordsRequestEncoded) =>
+const readView = (fixture: Effect.Success<typeof nativeMerchandise>, input: RecordsRequestEncoded) =>
   fixture.runtime
     .runRead({
       input,
@@ -163,33 +164,35 @@ const readView = (fixture: Fixture, input: RecordsRequestEncoded) =>
       registration: recordsRead,
       transport: { correlationId: 'merchandise-storefront-golden' },
     })
-    .pipe(Effect.provide(fixture.layer), Effect.provideService(AccessDecisionGate, gate.accessDecision));
+    .pipe(Effect.provideContext(fixture.services), Effect.provideService(AccessDecisionGate, gate.accessDecision));
 
-it.live('storefront records responses keep the shape and gross prices they had before VAT classifications', () =>
-  Effect.scoped(
-    Effect.gen(function* storefrontGolden() {
-      const admin = yield* adminDatabase();
-      const fixture = yield* nativeMerchandise;
-      const company = yield* companyOf(fixture.principal);
-      yield* Effect.addFinalizer(() =>
-        Effect.all(
-          [products, productVariants, priceTiers, stockMovements, orders, categories, catalogHeads].map((table) =>
-            admin.delete(table).where(whereScope(table, company)),
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('storefront records responses keep the shape and gross prices they had before VAT classifications', () =>
+    Effect.scoped(
+      Effect.gen(function* storefrontGolden() {
+        const admin = yield* adminDatabase();
+        const fixture = yield* nativeMerchandise;
+        const company = yield* companyOf(fixture.principal);
+        yield* Effect.addFinalizer(() =>
+          Effect.all(
+            [products, productVariants, priceTiers, stockMovements, orders, categories, catalogHeads].map((table) =>
+              admin.delete(table).where(whereScope(table, company)),
+            ),
+            { concurrency: 1 },
+          ).pipe(Effect.orDie),
+        );
+        yield* writeCatalog(admin, company);
+        const actual = Object.fromEntries(
+          yield* Effect.forEach(
+            Object.entries(storefrontViews),
+            ([name, view]) =>
+              readView(fixture, view).pipe(Effect.map((response) => [name, comparable(response)] as const)),
+            { concurrency: 1 },
           ),
-          { concurrency: 1 },
-        ).pipe(Effect.orDie),
-      );
-      yield* writeCatalog(admin, company);
-      const actual = Object.fromEntries(
-        yield* Effect.forEach(
-          Object.entries(storefrontViews),
-          ([name, view]) =>
-            readView(fixture, view).pipe(Effect.map((response) => [name, comparable(response)] as const)),
-          { concurrency: 1 },
-        ),
-      );
-      const golden: unknown = JSON.parse(readFileSync(GOLDEN, 'utf-8'));
-      expect(actual).toEqual(golden);
-    }),
-  ).pipe(Effect.provide(NodeCrypto.layer)),
-);
+        );
+        const golden: unknown = JSON.parse(readFileSync(GOLDEN, 'utf-8'));
+        expect(actual).toEqual(golden);
+      }),
+    ),
+  );
+});

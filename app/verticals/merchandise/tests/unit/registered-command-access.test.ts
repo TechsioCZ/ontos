@@ -74,21 +74,31 @@ const registrations = [
   reviewOrderChangesAction,
 ] as const;
 
-const commandTests = <Payload extends Schema.ConstraintDecoder<unknown>, Owner extends string>(
-  registration: ActionRegistration<
-    Payload,
-    typeof ApplyCommandResultSchema,
-    typeof MerchandiseErrorSchema,
-    typeof applyCommandAction.descriptor.domainEvents,
-    Owner,
-    NonNullable<typeof applyCommandAction._services>,
-    NonNullable<typeof applyCommandAction._handlerRequirements>
-  >,
-  command: (typeof MerchandiseCommandPayloadSchema.Encoded)['command'],
-) => {
-  const key = Schema.decodeUnknownSync(Schema.String)(registration.descriptor.accessDeclaration?.key);
-  it.effect(`${registration.descriptor.actionKey} executes only under its own registered authority`, () =>
-    Effect.gen(function* narrowCommand() {
+const recordWrite =
+  (command: typeof MerchandiseCommandPayloadSchema.Encoded.command, onWrite: () => void) =>
+  (actual: typeof MerchandiseCommandPayloadSchema.Type.command, revision: number) =>
+    Effect.sync(() => {
+      expect(Predicate.isTagged(actual, command._tag)).toBe(true);
+      expect(revision).toBe(1);
+      onWrite();
+      return result;
+    });
+
+it.layer(unusedRuntimeDependencies)((suite) => {
+  const commandTests = <Payload extends Schema.ConstraintDecoder<unknown>, Owner extends string>(
+    registration: ActionRegistration<
+      Payload,
+      typeof ApplyCommandResultSchema,
+      typeof MerchandiseErrorSchema,
+      typeof applyCommandAction.descriptor.domainEvents,
+      Owner,
+      NonNullable<typeof applyCommandAction._services>,
+      NonNullable<typeof applyCommandAction._handlerRequirements>
+    >,
+    command: (typeof MerchandiseCommandPayloadSchema.Encoded)['command'],
+  ) => {
+    const key = Schema.decodeUnknownSync(Schema.String)(registration.descriptor.accessDeclaration?.key);
+    const executeUnderRegisteredAuthority = Effect.gen(function* narrowCommand() {
       const gate = makeTestBoundAccessGate({
         answers: { [key]: { outcome: 'ALLOWED' } },
         defaultAnswer: { outcome: 'DENIED' },
@@ -99,13 +109,9 @@ const commandTests = <Payload extends Schema.ConstraintDecoder<unknown>, Owner e
         ownerRegistration: merchandiseRegistration,
         services: [
           bindActionTestServices(registration, {
-            apply: (actual, revision) =>
-              Effect.sync(() => {
-                expect(Predicate.isTagged(actual, command._tag)).toBe(true);
-                expect(revision).toBe(1);
-                writes += 1;
-                return result;
-              }),
+            apply: recordWrite(command, () => {
+              writes += 1;
+            }),
             orderErpDocument: () => Effect.die('A command must not read documents'),
             productImage: () => Effect.die('A command must not read media'),
             records: () => Effect.die('A command must not read the catalog'),
@@ -125,32 +131,15 @@ const commandTests = <Payload extends Schema.ConstraintDecoder<unknown>, Owner e
       expect(gate.accessDecision.askedDecisions.every(({ carrier }) => carrier.accessDeclaration?.key === key)).toBe(
         true,
       );
-    }).pipe(Effect.provide(unusedRuntimeDependencies)),
-  );
-  it.effect(`${registration.descriptor.actionKey} does not commit on approval-only authority`, () =>
-    Effect.gen(function* approvalOnly() {
-      const harness = yield* makeActionTestHarness({
-        access: 'needs_approval',
-        ownerRegistration: merchandiseRegistration,
-      });
-      const failure = yield* harness.runtime
-        .runAction({
-          payload: { command, expectedRevision: 1 },
-          principal,
-          registration,
-          transport: { correlationId: 'approval-only', idempotencyKey: registration.descriptor.actionKey },
-        })
-        .pipe(Effect.flip);
-      expect(Predicate.isTagged(failure, 'ActionPermissionDenied')).toBe(true);
-      expect(harness.snapshot().committed).toEqual([]);
-      expect(harness.snapshot().transactionCount).toBe(0);
-    }).pipe(Effect.provide(unusedRuntimeDependencies)),
-  );
-  if (registration.descriptor.actionKey !== manageCatalogAction.descriptor.actionKey) {
-    it.effect(`catalog management cannot substitute for ${registration.descriptor.actionKey}`, () =>
-      Effect.gen(function* noBroadSubstitute() {
+    });
+    suite.effect(
+      `${registration.descriptor.actionKey} executes only under its own registered authority`,
+      () => executeUnderRegisteredAuthority,
+    );
+    suite.effect(`${registration.descriptor.actionKey} does not commit on approval-only authority`, () =>
+      Effect.gen(function* approvalOnly() {
         const harness = yield* makeActionTestHarness({
-          access: { 'demo.merchandise.catalog.manage': 'allowed' },
+          access: 'needs_approval',
           ownerRegistration: merchandiseRegistration,
         });
         const failure = yield* harness.runtime
@@ -158,153 +147,177 @@ const commandTests = <Payload extends Schema.ConstraintDecoder<unknown>, Owner e
             payload: { command, expectedRevision: 1 },
             principal,
             registration,
-            transport: { correlationId: 'no-broad-grant', idempotencyKey: registration.descriptor.actionKey },
+            transport: { correlationId: 'approval-only', idempotencyKey: registration.descriptor.actionKey },
           })
           .pipe(Effect.flip);
         expect(Predicate.isTagged(failure, 'ActionPermissionDenied')).toBe(true);
         expect(harness.snapshot().committed).toEqual([]);
         expect(harness.snapshot().transactionCount).toBe(0);
-      }).pipe(Effect.provide(unusedRuntimeDependencies)),
+      }),
     );
-  }
-  if (!Predicate.isTagged(command, 'CreateProduct')) {
-    it.effect(`the original dispatcher cannot bypass ${registration.descriptor.actionKey}`, () =>
-      Effect.gen(function* noDispatcherBypass() {
+    if (registration.descriptor.actionKey !== manageCatalogAction.descriptor.actionKey) {
+      suite.effect(`catalog management cannot substitute for ${registration.descriptor.actionKey}`, () =>
+        Effect.gen(function* noBroadSubstitute() {
+          const harness = yield* makeActionTestHarness({
+            access: { 'demo.merchandise.catalog.manage': 'allowed' },
+            ownerRegistration: merchandiseRegistration,
+          });
+          const failure = yield* harness.runtime
+            .runAction({
+              payload: { command, expectedRevision: 1 },
+              principal,
+              registration,
+              transport: { correlationId: 'no-broad-grant', idempotencyKey: registration.descriptor.actionKey },
+            })
+            .pipe(Effect.flip);
+          expect(Predicate.isTagged(failure, 'ActionPermissionDenied')).toBe(true);
+          expect(harness.snapshot().committed).toEqual([]);
+          expect(harness.snapshot().transactionCount).toBe(0);
+        }),
+      );
+    }
+    if (!Predicate.isTagged(command, 'CreateProduct')) {
+      suite.effect(`the original dispatcher cannot bypass ${registration.descriptor.actionKey}`, () =>
+        Effect.gen(function* noDispatcherBypass() {
+          const harness = yield* makeActionTestHarness({
+            access: 'allowed',
+            ownerRegistration: merchandiseRegistration,
+          });
+          const failure = yield* harness.runtime
+            .runAction({
+              payload: { command, expectedRevision: 1 },
+              principal,
+              registration: applyCommandAction,
+              transport: { correlationId: 'no-bypass', idempotencyKey: registration.descriptor.actionKey },
+            })
+            .pipe(Effect.flip);
+          expect(Predicate.isTagged(failure, 'ActionPayloadValidationError')).toBe(true);
+          expect(harness.snapshot().committed).toEqual([]);
+          expect(harness.snapshot().transactionCount).toBe(0);
+        }),
+      );
+    }
+  };
+  commandTests(applyCommandAction, {
+    _tag: 'CreateProduct',
+    active: true,
+    category: 'Hardware',
+    lowStockThreshold: 0,
+    name: 'Bolt',
+    priceMinor: 100,
+    sku: 'BOLT',
+    taxClassificationCode: 'cz.vat.standard',
+    unit: 'ks',
+  });
+  commandTests(manageCatalogAction, { _tag: 'UpdateProduct', id: 'product-1', patch: { name: 'Bolt' } });
+  commandTests(manageCatalogAction, {
+    _tag: 'ConfigureFeed',
+    access: 'a'.repeat(64),
+    feed: 'google.xml',
+    storefrontAppId: 'akros-storefront',
+  });
+  commandTests(manageCatalogAction, {
+    _tag: 'ConfigureStorefrontCatalog',
+    mainSourceProductsOnly: false,
+    storefrontAppId: 'akros-storefront',
+  });
+  suite.effect('a records-only staff member cannot change feed access', () =>
+    Effect.gen(function* noFeedWrite() {
+      const harness = yield* makeActionTestHarness({
+        access: { [recordsCarrier.accessDeclaration.key]: 'allowed' },
+        ownerRegistration: merchandiseRegistration,
+      });
+      const failure = yield* harness.runtime
+        .runAction({
+          payload: {
+            command: {
+              _tag: 'ConfigureFeed',
+              access: 'public',
+              feed: 'google.xml',
+              storefrontAppId: 'akros-storefront',
+            },
+            expectedRevision: 1,
+          },
+          principal,
+          registration: manageCatalogAction,
+          transport: { correlationId: 'no-feed-grant', idempotencyKey: 'no-feed-grant' },
+        })
+        .pipe(Effect.flip);
+      expect(Predicate.isTagged(failure, 'ActionPermissionDenied')).toBe(true);
+      expect(harness.snapshot().transactionCount).toBe(0);
+    }),
+  );
+  commandTests(manageMarketsAction, { _tag: 'RemoveMarket', marketId: '50000000-0000-4000-8000-000000000001' });
+  commandTests(cleanupDemoAction, { _tag: 'RemoveDemoOrder', id: 'order-1', reason: 'Remove demo fixture' });
+  commandTests(manageCatalogAction, { _tag: 'ArchiveProduct', id: 'product-1', reason: 'Remove demo fixture' });
+  commandTests(manageCatalogAction, { _tag: 'RestoreProduct', id: 'product-1' });
+  commandTests(manageCatalogAction, { _tag: 'DeleteCategory', id: 'category-1' });
+  // Archiving and deleting a category are catalogue work: the owner-only cleanup no longer takes an archive, and the
+  // catalogue grant every shop operator holds never takes the demo reset.
+  const refusesCommand = <Payload extends Schema.ConstraintDecoder<unknown>, Owner extends string>(
+    registration: ActionRegistration<
+      Payload,
+      typeof ApplyCommandResultSchema,
+      typeof MerchandiseErrorSchema,
+      typeof applyCommandAction.descriptor.domainEvents,
+      Owner,
+      NonNullable<typeof applyCommandAction._services>,
+      NonNullable<typeof applyCommandAction._handlerRequirements>
+    >,
+    command: (typeof MerchandiseCommandPayloadSchema.Encoded)['command'],
+  ) =>
+    suite.effect(`${registration.descriptor.actionKey} refuses ${command._tag} before any write`, () =>
+      Effect.gen(function* wrongOwnerCommand() {
         const harness = yield* makeActionTestHarness({ access: 'allowed', ownerRegistration: merchandiseRegistration });
         const failure = yield* harness.runtime
           .runAction({
             payload: { command, expectedRevision: 1 },
             principal,
-            registration: applyCommandAction,
-            transport: { correlationId: 'no-bypass', idempotencyKey: registration.descriptor.actionKey },
+            registration,
+            transport: { correlationId: 'wrong-owner', idempotencyKey: `wrong-owner-${command._tag}` },
           })
           .pipe(Effect.flip);
         expect(Predicate.isTagged(failure, 'ActionPayloadValidationError')).toBe(true);
         expect(harness.snapshot().committed).toEqual([]);
         expect(harness.snapshot().transactionCount).toBe(0);
-      }).pipe(Effect.provide(unusedRuntimeDependencies)),
+      }),
     );
-  }
-};
-commandTests(applyCommandAction, {
-  _tag: 'CreateProduct',
-  active: true,
-  category: 'Hardware',
-  lowStockThreshold: 0,
-  name: 'Bolt',
-  priceMinor: 100,
-  sku: 'BOLT',
-  taxClassificationCode: 'cz.vat.standard',
-  unit: 'ks',
+  refusesCommand(cleanupDemoAction, { _tag: 'ArchiveProduct', id: 'product-1', reason: 'Remove demo fixture' });
+  refusesCommand(cleanupDemoAction, { _tag: 'DeleteCategory', id: 'category-1' });
+  refusesCommand(manageCatalogAction, { _tag: 'ResetDemoData', confirmation: 'OBNOVIT', reason: 'Obnovit demo data' });
+  refusesCommand(manageCatalogAction, { _tag: 'RemoveDemoOrder', id: 'order-1', reason: 'Remove demo fixture' });
+  commandTests(changeProductImagesAction, {
+    _tag: 'ChangeProductImages',
+    change: { _tag: 'Reorder', images: [] },
+    id: 'product-1',
+  });
+  commandTests(recordStockMovementAction, {
+    _tag: 'RecordStockMovement',
+    delta: 1,
+    productId: 'product-1',
+    reason: 'RECEIPT',
+  });
+  commandTests(changeOrderStatusAction, { _tag: 'ChangeOrderStatus', id: 'order-1', status: 'CONFIRMED' });
+  commandTests(placeStorefrontOrderAction, {
+    _tag: 'PlaceStorefrontOrder',
+    clientRequestId: 'order-request-1',
+    lines: [{ expectedUnitPriceMinor: 121, productId: 'product-1', quantity: 1 }],
+    shippingMethod: 'OSOBNI_ODBER',
+  });
+  commandTests(proposeOrderChangesAction, {
+    _tag: 'AiProposeChanges',
+    changes: [
+      { operation: { _tag: 'ChangeOrderStatus', id: 'order-1', status: 'CONFIRMED' }, reason: 'Customer confirmed' },
+    ],
+    instruction: 'Confirm the order',
+  });
+  commandTests(reviewOrderChangesAction, { _tag: 'AiDecideChanges', changeIds: ['change-1'], decision: 'approve' });
 });
-commandTests(manageCatalogAction, { _tag: 'UpdateProduct', id: 'product-1', patch: { name: 'Bolt' } });
-commandTests(manageCatalogAction, {
-  _tag: 'ConfigureFeed',
-  access: 'a'.repeat(64),
-  feed: 'google.xml',
-  storefrontAppId: 'akros-storefront',
-});
-commandTests(manageCatalogAction, {
-  _tag: 'ConfigureStorefrontCatalog',
-  mainSourceProductsOnly: false,
-  storefrontAppId: 'akros-storefront',
-});
-it.effect('a records-only staff member cannot change feed access', () =>
-  Effect.gen(function* noFeedWrite() {
-    const harness = yield* makeActionTestHarness({
-      access: { [recordsCarrier.accessDeclaration.key]: 'allowed' },
-      ownerRegistration: merchandiseRegistration,
-    });
-    const failure = yield* harness.runtime
-      .runAction({
-        payload: {
-          command: {
-            _tag: 'ConfigureFeed',
-            access: 'public',
-            feed: 'google.xml',
-            storefrontAppId: 'akros-storefront',
-          },
-          expectedRevision: 1,
-        },
-        principal,
-        registration: manageCatalogAction,
-        transport: { correlationId: 'no-feed-grant', idempotencyKey: 'no-feed-grant' },
-      })
-      .pipe(Effect.flip);
-    expect(Predicate.isTagged(failure, 'ActionPermissionDenied')).toBe(true);
-    expect(harness.snapshot().transactionCount).toBe(0);
-  }).pipe(Effect.provide(unusedRuntimeDependencies)),
-);
-commandTests(manageMarketsAction, { _tag: 'RemoveMarket', marketId: '50000000-0000-4000-8000-000000000001' });
-commandTests(cleanupDemoAction, { _tag: 'RemoveDemoOrder', id: 'order-1', reason: 'Remove demo fixture' });
-commandTests(manageCatalogAction, { _tag: 'ArchiveProduct', id: 'product-1', reason: 'Remove demo fixture' });
-commandTests(manageCatalogAction, { _tag: 'RestoreProduct', id: 'product-1' });
-commandTests(manageCatalogAction, { _tag: 'DeleteCategory', id: 'category-1' });
-// Archiving and deleting a category are catalogue work: the owner-only cleanup no longer takes an archive, and the
-// catalogue grant every shop operator holds never takes the demo reset.
-const refusesCommand = <Payload extends Schema.ConstraintDecoder<unknown>, Owner extends string>(
-  registration: ActionRegistration<
-    Payload,
-    typeof ApplyCommandResultSchema,
-    typeof MerchandiseErrorSchema,
-    typeof applyCommandAction.descriptor.domainEvents,
-    Owner,
-    NonNullable<typeof applyCommandAction._services>,
-    NonNullable<typeof applyCommandAction._handlerRequirements>
-  >,
-  command: (typeof MerchandiseCommandPayloadSchema.Encoded)['command'],
-) =>
-  it.effect(`${registration.descriptor.actionKey} refuses ${command._tag} before any write`, () =>
-    Effect.gen(function* wrongOwnerCommand() {
-      const harness = yield* makeActionTestHarness({ access: 'allowed', ownerRegistration: merchandiseRegistration });
-      const failure = yield* harness.runtime
-        .runAction({
-          payload: { command, expectedRevision: 1 },
-          principal,
-          registration,
-          transport: { correlationId: 'wrong-owner', idempotencyKey: `wrong-owner-${command._tag}` },
-        })
-        .pipe(Effect.flip);
-      expect(Predicate.isTagged(failure, 'ActionPayloadValidationError')).toBe(true);
-      expect(harness.snapshot().committed).toEqual([]);
-      expect(harness.snapshot().transactionCount).toBe(0);
-    }).pipe(Effect.provide(unusedRuntimeDependencies)),
-  );
-refusesCommand(cleanupDemoAction, { _tag: 'ArchiveProduct', id: 'product-1', reason: 'Remove demo fixture' });
-refusesCommand(cleanupDemoAction, { _tag: 'DeleteCategory', id: 'category-1' });
-refusesCommand(manageCatalogAction, { _tag: 'ResetDemoData', confirmation: 'OBNOVIT', reason: 'Obnovit demo data' });
-refusesCommand(manageCatalogAction, { _tag: 'RemoveDemoOrder', id: 'order-1', reason: 'Remove demo fixture' });
-commandTests(changeProductImagesAction, {
-  _tag: 'ChangeProductImages',
-  change: { _tag: 'Reorder', images: [] },
-  id: 'product-1',
-});
-commandTests(recordStockMovementAction, {
-  _tag: 'RecordStockMovement',
-  delta: 1,
-  productId: 'product-1',
-  reason: 'RECEIPT',
-});
-commandTests(changeOrderStatusAction, { _tag: 'ChangeOrderStatus', id: 'order-1', status: 'CONFIRMED' });
-commandTests(placeStorefrontOrderAction, {
-  _tag: 'PlaceStorefrontOrder',
-  clientRequestId: 'order-request-1',
-  lines: [{ expectedUnitPriceMinor: 121, productId: 'product-1', quantity: 1 }],
-  shippingMethod: 'OSOBNI_ODBER',
-});
-commandTests(proposeOrderChangesAction, {
-  _tag: 'AiProposeChanges',
-  changes: [
-    { operation: { _tag: 'ChangeOrderStatus', id: 'order-1', status: 'CONFIRMED' }, reason: 'Customer confirmed' },
-  ],
-  instruction: 'Confirm the order',
-});
-commandTests(reviewOrderChangesAction, { _tag: 'AiDecideChanges', changeIds: ['change-1'], decision: 'approve' });
 
 for (const registration of registrations) {
   it.effect(`${registration.descriptor.actionKey} cannot grant another operation's UI capability`, () =>
     Effect.gen(function* independentCapabilities() {
-      const key = Schema.decodeUnknownSync(Schema.String)(registration.descriptor.accessDeclaration?.key);
+      const key = yield* Schema.decodeUnknownEffect(Schema.String)(registration.descriptor.accessDeclaration?.key);
       const gate = makeTestAccessDecision({
         answers: {
           [key]: { outcome: 'ALLOWED' },
@@ -334,7 +347,7 @@ for (const registration of registrations) {
         recordsCarrier.accessDeclaration.key,
         ...registrations.map(({ descriptor }) => descriptor.accessDeclaration?.key),
       ]);
-    }).pipe(Effect.provide(unusedRuntimeDependencies)),
+    }),
   );
 }
 it.effect('records authority alone does not become a catalog write or typed proposal authority', () =>
@@ -362,7 +375,7 @@ it.effect('a saved cart requires the relayed account but does not refresh Tax un
       defaultAnswer: { outcome: 'ALLOWED', reasons: ['allow.actor_identity'] },
     });
     const direct = makeTestAccessDecision({ defaultAnswer: { outcome: 'ALLOWED', reasons: ['allow.workload'] } });
-    const cart = Schema.decodeUnknownSync(RecordsRequestSchema)({ view });
+    const cart = yield* Schema.decodeUnknownEffect(RecordsRequestSchema)({ view });
     const prepared = yield* merchandiseRecordsPreparation(scope, cart).pipe(
       Effect.provideService(AccessDecisionGate, relayed),
       Effect.provideService(TaxRateSource, { read: () => Effect.die('Unexpected Tax request for a saved cart') }),
@@ -376,7 +389,7 @@ it.effect('a saved cart requires the relayed account but does not refresh Tax un
         Effect.flip,
       ),
     ).toMatchObject({ code: 'merchandise_permission_denied' });
-    const combined = Schema.decodeUnknownSync(RecordsRequestSchema)({
+    const combined = yield* Schema.decodeUnknownEffect(RecordsRequestSchema)({
       view: { ...view, storefrontCatalog: { fields: 'card' } },
     });
     expect(
@@ -466,66 +479,72 @@ const startPayment = {
   orderId: 'order-1',
 };
 
-it.effect('the AKROS storefront key opens a payment through the storefront order Action, not the guest receipt', () =>
-  Effect.gen(function* storefrontStartsPayment() {
-    const key = Schema.decodeUnknownSync(Schema.String)(placeStorefrontOrderAction.descriptor.accessDeclaration?.key);
-    const gate = makeTestBoundAccessGate({
-      answers: { [key]: { outcome: 'ALLOWED' } },
-      defaultAnswer: { outcome: 'DENIED' },
-    });
-    const applied: string[] = [];
-    const harness = yield* makeActionTestHarness({
-      accessDecision: gate.bound,
-      ownerRegistration: merchandiseRegistration,
-      services: [
-        bindActionTestServices(placeStorefrontOrderAction, {
-          apply: (command) =>
-            Effect.sync(() => {
-              applied.push(command._tag);
-              return { entityIds: [], revision: 1 };
+it.layer(unusedRuntimeDependencies)((suite) => {
+  suite.effect(
+    'the AKROS storefront key opens a payment through the storefront order Action, not the guest receipt',
+    () =>
+      Effect.gen(function* storefrontStartsPayment() {
+        const key = yield* Schema.decodeUnknownEffect(Schema.String)(
+          placeStorefrontOrderAction.descriptor.accessDeclaration?.key,
+        );
+        const gate = makeTestBoundAccessGate({
+          answers: { [key]: { outcome: 'ALLOWED' } },
+          defaultAnswer: { outcome: 'DENIED' },
+        });
+        const applied: string[] = [];
+        const harness = yield* makeActionTestHarness({
+          accessDecision: gate.bound,
+          ownerRegistration: merchandiseRegistration,
+          services: [
+            bindActionTestServices(placeStorefrontOrderAction, {
+              apply: (command) =>
+                Effect.sync(() => {
+                  applied.push(command._tag);
+                  return { entityIds: [], revision: 1 };
+                }),
+              orderErpDocument: () => Effect.die('Opening a payment must not read documents'),
+              productImage: () => Effect.die('Opening a payment must not read media'),
+              records: () => Effect.die('Opening a payment must not read the records'),
+              ...noStaffWrites,
             }),
-          orderErpDocument: () => Effect.die('Opening a payment must not read documents'),
-          productImage: () => Effect.die('Opening a payment must not read media'),
-          records: () => Effect.die('Opening a payment must not read the records'),
-          ...noStaffWrites,
-        }),
-      ],
-    });
-    yield* harness.runtime.runAction({
-      payload: { command: startPayment, expectedRevision: 0 },
-      principal: akrosStorefrontKey,
-      registration: placeStorefrontOrderAction,
-      transport: { correlationId: 'start-payment', idempotencyKey: 'sf-pay-start-1' },
-    });
-    expect(applied).toEqual(['StartStorefrontPayment']);
-    // A staff session never opens a shopper's payment: the command is the storefront relay's own.
-    const staff = yield* harness.runtime
-      .runAction({
-        payload: { command: startPayment, expectedRevision: 0 },
-        principal,
-        registration: placeStorefrontOrderAction,
-        transport: { correlationId: 'start-payment-staff', idempotencyKey: 'sf-pay-start-2' },
-      })
-      .pipe(Effect.flip);
-    expect(Predicate.isTagged(staff, 'MerchandisePermissionDenied')).toBe(true);
-    expect(applied).toEqual(['StartStorefrontPayment']);
-    const change = { ...startPayment, _tag: 'ChangeStorefrontPayment' } as const;
-    const payload = { command: change, expectedRevision: 0 };
-    yield* harness.runtime.runAction({
-      payload,
-      principal: akrosStorefrontKey,
-      registration: placeStorefrontOrderAction,
-      transport: { correlationId: 'change-payment', idempotencyKey: 'sf-pay-change-1' },
-    });
-    const denied = yield* harness.runtime
-      .runAction({
-        payload,
-        principal,
-        registration: placeStorefrontOrderAction,
-        transport: { correlationId: 'change-payment-staff', idempotencyKey: 'sf-pay-change-2' },
-      })
-      .pipe(Effect.flip);
-    expect(Predicate.isTagged(denied, 'MerchandisePermissionDenied')).toBe(true);
-    expect(applied).toEqual(['StartStorefrontPayment', 'ChangeStorefrontPayment']);
-  }).pipe(Effect.provide(unusedRuntimeDependencies)),
-);
+          ],
+        });
+        yield* harness.runtime.runAction({
+          payload: { command: startPayment, expectedRevision: 0 },
+          principal: akrosStorefrontKey,
+          registration: placeStorefrontOrderAction,
+          transport: { correlationId: 'start-payment', idempotencyKey: 'sf-pay-start-1' },
+        });
+        expect(applied).toEqual(['StartStorefrontPayment']);
+        // A staff session never opens a shopper's payment: the command is the storefront relay's own.
+        const staff = yield* harness.runtime
+          .runAction({
+            payload: { command: startPayment, expectedRevision: 0 },
+            principal,
+            registration: placeStorefrontOrderAction,
+            transport: { correlationId: 'start-payment-staff', idempotencyKey: 'sf-pay-start-2' },
+          })
+          .pipe(Effect.flip);
+        expect(Predicate.isTagged(staff, 'MerchandisePermissionDenied')).toBe(true);
+        expect(applied).toEqual(['StartStorefrontPayment']);
+        const change = { ...startPayment, _tag: 'ChangeStorefrontPayment' } as const;
+        const payload = { command: change, expectedRevision: 0 };
+        yield* harness.runtime.runAction({
+          payload,
+          principal: akrosStorefrontKey,
+          registration: placeStorefrontOrderAction,
+          transport: { correlationId: 'change-payment', idempotencyKey: 'sf-pay-change-1' },
+        });
+        const denied = yield* harness.runtime
+          .runAction({
+            payload,
+            principal,
+            registration: placeStorefrontOrderAction,
+            transport: { correlationId: 'change-payment-staff', idempotencyKey: 'sf-pay-change-2' },
+          })
+          .pipe(Effect.flip);
+        expect(Predicate.isTagged(denied, 'MerchandisePermissionDenied')).toBe(true);
+        expect(applied).toEqual(['StartStorefrontPayment', 'ChangeStorefrontPayment']);
+      }),
+  );
+});

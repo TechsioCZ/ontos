@@ -135,6 +135,7 @@ beforeEach(() => {
 
 it.live('passes the property owner credential and preserves the structured reference', () =>
   Effect.gen(function* serviceTaskReference() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const created = yield* createServiceTask(draft, { device, tenantId });
     expect(created.status).toBe('created');
@@ -153,13 +154,14 @@ it.live('passes the property owner credential and preserves the structured refer
       ],
     });
     expect(call.referenceCredentials).toBe(propertyCredentials(0));
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.effect('never retries an unavailable owner by dropping contextRefs', () =>
   Effect.gen(function* serviceTaskReference() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
-    const unavailable = Schema.decodeUnknownSync(ApplyCommandActionUnavailableProblemSchema)({
+    const unavailable = yield* Schema.decodeUnknownEffect(ApplyCommandActionUnavailableProblemSchema)({
       _tag: 'ApplyCommandActionUnavailableProblem',
       code: 'work_reference_unavailable',
       detail: 'The property owner is unavailable',
@@ -196,13 +198,14 @@ it.effect('never retries an unavailable owner by dropping contextRefs', () =>
       referenceCredentials: propertyCredentials(0),
     });
     expect(commands).toEqual(Array.from({ length: 7 }, () => commands[0]));
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('retries only one revision conflict, still carrying the unit link and credential', () =>
   Effect.gen(function* serviceTaskReference() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
-    const conflict = Schema.decodeUnknownSync(ApplyCommandActionConflictProblemSchema)({
+    const conflict = yield* Schema.decodeUnknownEffect(ApplyCommandActionConflictProblemSchema)({
       _tag: 'ApplyCommandActionConflictProblem',
       code: 'work_revision_conflict',
       detail: 'The task revision changed',
@@ -223,14 +226,15 @@ it.live('retries only one revision conflict, still carrying the unit link and cr
       expect(call.payload.command).toMatchObject({ contextRefs: [{ resourceType: 'property.portfolio.unit' }] });
       expect(call.referenceCredentials).toBe(propertyCredentials(index));
     }
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('reports a parked proposal as pending approval without a task and never resubmits it', () =>
   Effect.gen(function* serviceTaskReference() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     answer = Effect.succeed(
-      Schema.decodeUnknownSync(ActionProposalAcceptedSchema)({
+      yield* Schema.decodeUnknownEffect(ActionProposalAcceptedSchema)({
         _tag: 'ActionProposalAccepted',
         expiresAt: '2026-10-27T08:00:00Z',
         proposalId: '73000000-0000-4000-8000-000000000022',
@@ -240,5 +244,5 @@ it.live('reports a parked proposal as pending approval without a task and never 
     yield* networkIdle;
     expect(commands).toHaveLength(1);
     expect(commands[0]?.referenceCredentials).toBe(propertyCredentials(0));
-  }).pipe(Effect.provide(network)),
+  }),
 );

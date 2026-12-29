@@ -21,6 +21,7 @@ import type { defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { NodeHttpServer } from '@effect/platform-node';
 import { Cause, Context, Effect, Layer, Predicate, Schema } from 'effect';
 import type { Scope } from 'effect';
+import type { HttpClientError } from 'effect/http';
 import { HttpEffect, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
 import { describe, afterEach, assert, expect, it, rs } from 'effect-rstest';
@@ -331,7 +332,12 @@ type CreateGeneratedHttpHandler = () => GeneratedHttpHandler;
 
 type GeneratedReadiness = typeof MicroVerticalReadinessSchema.Type;
 
-type GeneratedReadinessEffect = Effect.Effect<GeneratedReadiness, unknown>;
+type GeneratedReadinessEffect = Effect.Effect<
+  GeneratedReadiness,
+  | HttpClientError.HttpClientError
+  | Schema.SchemaError
+  | { readonly _tag: 'InventoryStockNotFound' | 'OrderManagementNotFound' | 'CheckoutNotFound'; readonly id: string }
+>;
 
 type GetGeneratedReadiness = (options?: { readonly baseUrl?: string | URL }) => GeneratedReadinessEffect;
 
@@ -524,7 +530,7 @@ const TopologySchema = Schema.Struct({
   ),
 });
 
-const loadReleaseFramework = (modulePath: string): Effect.Effect<ReleaseFramework, unknown> =>
+const loadReleaseFramework = (modulePath: string) =>
   Effect.gen(function* scenario1() {
     const source: unknown = yield* Effect.promise(() => import(pathToFileURL(modulePath).href));
     const framework = yield* Schema.decodeUnknownEffect(ReleaseFrameworkModuleSchema)(source);
@@ -540,27 +546,20 @@ const loadReleaseFramework = (modulePath: string): Effect.Effect<ReleaseFramewor
     };
   });
 
-const readJson = <JsonSchema extends Schema.ConstraintDecoder<unknown>>(
-  schema: JsonSchema,
-  filePath: string,
-): Effect.Effect<JsonSchema['Type'], unknown> =>
+const readJson = <JsonSchema extends Schema.ConstraintDecoder<unknown>>(schema: JsonSchema, filePath: string) =>
   Effect.gen(function* scenario2() {
     return yield* Schema.decodeUnknownEffect(schema)(
       JSON.parse(yield* Effect.promise(() => readFile(filePath, 'utf-8'))),
     );
   });
 
-const writeJson = <Value extends object>(
-  root: string,
-  logicalPath: string,
-  value: Value,
-): Effect.Effect<void, unknown> =>
+const writeJson = <Value extends object>(root: string, logicalPath: string, value: Value) =>
   Effect.gen(function* scenario3() {
     yield* Effect.promise(() => mkdir(path.dirname(path.join(root, logicalPath)), { recursive: true }));
     yield* Effect.promise(() => writeFile(path.join(root, logicalPath), JSON.stringify(value)));
   });
 
-const writeText = (root: string, logicalPath: string, value: string): Effect.Effect<void, unknown> =>
+const writeText = (root: string, logicalPath: string, value: string) =>
   Effect.gen(function* scenario4() {
     yield* Effect.promise(() => mkdir(path.dirname(path.join(root, logicalPath)), { recursive: true }));
     yield* Effect.promise(() => writeFile(path.join(root, logicalPath), value));
@@ -1613,7 +1612,7 @@ it.live(
     const apiServiceSource: unknown = yield* Effect.promise(
       () => import(pathToFileURL(path.join(generatorRoot, generatedApiServiceModule)).href),
     );
-    const apiServiceGenerator = Schema.decodeUnknownSync(ApiServiceGeneratorModuleSchema)(apiServiceSource);
+    const apiServiceGenerator = yield* Schema.decodeUnknownEffect(ApiServiceGeneratorModuleSchema)(apiServiceSource);
     const generatedSource = apiServiceGenerator.createApiServiceEntry(
       {
         api: {
@@ -1883,7 +1882,7 @@ it.live(
             () => import(pathToFileURL(path.join(codeToolsRoot, moduleFormat)).href),
           );
           return {
-            module: Schema.decodeUnknownSync(StrictEffectApiBoundaryRuleModuleSchema)(imported),
+            module: yield* Schema.decodeUnknownEffect(StrictEffectApiBoundaryRuleModuleSchema)(imported),
             moduleFormat,
           };
         }),
@@ -2030,11 +2029,11 @@ const releaseFixture = Effect.fn(function* scenario5(moduleFormat: 'cjs' | 'esm'
     },
     remotes: [],
   };
-  const putJson = <Value extends object>(logicalPath: string, value: Value): Effect.Effect<void, unknown> =>
+  const putJson = <Value extends object>(logicalPath: string, value: Value) =>
     Effect.gen(function* scenario6() {
       return yield* writeJson(root, logicalPath, value);
     });
-  const putText = (logicalPath: string, value: string): Effect.Effect<void, unknown> =>
+  const putText = (logicalPath: string, value: string) =>
     Effect.gen(function* scenario7() {
       return yield* writeText(root, logicalPath, value);
     });
@@ -3148,22 +3147,15 @@ const cloudflareProofModule: unknown = await import(
   pathToFileURL(path.join(generatorRoot, 'templates/workspace-scripts/ultramodern-cloudflare-proof.mjs')).href
 );
 
-const validateApp = (
-  app: ApiOnlyAppFixture,
-  applicationPublicUrl: string,
-): Effect.Effect<typeof CloudflareEvidenceSchema.Type, unknown> =>
+const validateApp = (app: ApiOnlyAppFixture, applicationPublicUrl: string) =>
   Effect.gen(function* validateGeneratedCloudflareProof() {
-    const output: unknown = yield* Effect.promise(() => {
-      const framework = Schema.decodeUnknownSync(
-        Schema.Struct({
-          validateApp:
-            callable<
-              (fixture: ApiOnlyAppFixture, publicUrl: string) => Promise<typeof CloudflareEvidenceSchema.Type>
-            >(),
-        }),
-      )(cloudflareProofModule);
-      return framework.validateApp(app, applicationPublicUrl);
-    });
+    const framework = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({
+        validateApp:
+          callable<(fixture: ApiOnlyAppFixture, publicUrl: string) => Promise<typeof CloudflareEvidenceSchema.Type>>(),
+      }),
+    )(cloudflareProofModule);
+    const output: unknown = yield* Effect.promise(() => framework.validateApp(app, applicationPublicUrl));
     return yield* Schema.decodeUnknownEffect(CloudflareEvidenceSchema)(output);
   });
 

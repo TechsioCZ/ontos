@@ -18,8 +18,8 @@ export const linkFixtureDependencies = Effect.fn(function* linkFixtureDependenci
 
 /** Keep fixture ownership local, including cleanup when the scenario fails. */
 export const withCreatedFixture =
-  (create: Effect.Effect<string, unknown>) =>
-  (run: (root: string) => Effect.Effect<void, unknown>): Effect.Effect<void, unknown> =>
+  <E, R>(create: Effect.Effect<string, E, R>) =>
+  <E2, R2>(run: (root: string) => Effect.Effect<void, E2, R2>) =>
     Effect.acquireUseRelease(create, run, (root) =>
       Effect.promise(async () => await rm(root, { force: true, recursive: true })),
     );

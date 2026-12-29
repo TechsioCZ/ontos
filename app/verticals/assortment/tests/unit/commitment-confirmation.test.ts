@@ -270,12 +270,12 @@ it.effect('rejects validation before issuance as invalid and permits overlapping
       validateAssortmentCommitmentConfirmation(
         confirmation,
         payload,
-        Schema.decodeUnknownSync(Schema.DateTimeUtcFromString)('2026-09-24T09:59:59.999Z'),
+        yield* Schema.decodeUnknownEffect(Schema.DateTimeUtcFromString)('2026-09-24T09:59:59.999Z'),
       ),
     );
     expect(Exit.isFailure(beforeIssued)).toBe(true);
 
-    const overlapping = Schema.decodeUnknownSync(AssortmentCommitmentConfirmationResultSchema)({
+    const overlapping = yield* Schema.decodeUnknownEffect(AssortmentCommitmentConfirmationResultSchema)({
       ...payload,
       confirmationRef: ref('commerce.assortment', 'commerce.assortment.commitment-confirmation', 'confirmation-2'),
       expiresAt: '2026-09-24T10:00:31.000Z',
@@ -285,134 +285,136 @@ it.effect('rejects validation before issuance as invalid and permits overlapping
       assortmentCommitmentConfirmationMatchesExactScope(
         overlapping,
         payload,
-        Schema.decodeUnknownSync(Schema.DateTimeUtcFromString)('2026-09-24T10:00:01.000Z'),
+        yield* Schema.decodeUnknownEffect(Schema.DateTimeUtcFromString)('2026-09-24T10:00:01.000Z'),
       ),
     ).toBe(true);
   }),
 );
 
-it.effect('issues a selected maximal proof, renews it with overlap, and does not revalidate old evidence', () =>
-  Effect.gen(function* issueAndRenew() {
-    const firstRepository = makeInMemoryRepository();
-    const service = makeAssortmentCommitmentConfirmationService(
-      confirmationScope,
-      makeAuthoritativeEvaluation(),
-      firstRepository.repository,
-    );
-    const metadata = { actionInvocationId: 'invocation-1', actorPrincipalId: 'principal-1' };
-    const first = yield* service.issue(payload, metadata);
-    expect(firstRepository.persisted).toHaveLength(1);
-    expect(first.candidate).toEqual(payload.candidate);
-
-    const secondRepository = makeInMemoryRepository();
-    const renewed = yield* makeAssortmentCommitmentConfirmationService(
-      confirmationScope,
-      makeAuthoritativeEvaluation(),
-      secondRepository.repository,
-    ).issue(payload, { actionInvocationId: 'invocation-2', actorPrincipalId: 'principal-1' });
-    expect(renewed.confirmationRef.resourceId).not.toBe(first.confirmationRef.resourceId);
-    expect(DateTime.toEpochMillis(renewed.issuedAt)).toBeGreaterThanOrEqual(DateTime.toEpochMillis(first.issuedAt));
-    expect(DateTime.toEpochMillis(renewed.issuedAt)).toBeLessThan(DateTime.toEpochMillis(first.expiresAt));
-
-    const stillValid = yield* validateAssortmentCommitmentConfirmation(first, payload, first.issuedAt);
-    expect(stillValid.confirmationRef.resourceId).toBe(first.confirmationRef.resourceId);
-    const renewedAtFirst = yield* validateAssortmentCommitmentConfirmation(first, payload, renewed.issuedAt);
-    const renewedAtRenewal = yield* validateAssortmentCommitmentConfirmation(renewed, payload, renewed.issuedAt);
-    expect(renewedAtFirst.confirmationRef.resourceId).toBe(first.confirmationRef.resourceId);
-    expect(renewedAtRenewal.confirmationRef.resourceId).toBe(renewed.confirmationRef.resourceId);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('rejects a valid ALLOW candidate that is present but not maximal', () =>
-  Effect.gen(function* rejectNonMaximal() {
-    const broadCandidate = Schema.decodeUnknownSync(AssortmentCandidateSchema)({
-      ...candidate,
-      bindingRef: ref('commerce.assortment', 'commerce.assortment.applicability-binding', 'binding-broad'),
-      ruleRevision: {
-        ...candidate.ruleRevision,
-        revision: 'r-broad',
-        sourceRef: ref('commerce.assortment', 'commerce.assortment.rule-revision', 'revision-broad'),
-      },
-      selector: { kind: 'ALL' },
-    });
-    const broadPayload = Schema.decodeUnknownSync(AssortmentCommitmentConfirmationPayloadSchema)({
-      ...payload,
-      candidate: broadCandidate,
-    });
-    const failed = yield* Effect.exit(
-      makeAssortmentCommitmentConfirmationService(
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('issues a selected maximal proof, renews it with overlap, and does not revalidate old evidence', () =>
+    Effect.gen(function* issueAndRenew() {
+      const firstRepository = makeInMemoryRepository();
+      const service = makeAssortmentCommitmentConfirmationService(
         confirmationScope,
-        makeAuthoritativeEvaluation(false, [broadCandidate, candidate]),
-        makeInMemoryRepository().repository,
-      ).issue(broadPayload, { actionInvocationId: 'invocation-non-maximal', actorPrincipalId: 'principal-1' }),
-    );
-    expect(Exit.isFailure(failed)).toBe(true);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+        makeAuthoritativeEvaluation(),
+        firstRepository.repository,
+      );
+      const metadata = { actionInvocationId: 'invocation-1', actorPrincipalId: 'principal-1' };
+      const first = yield* service.issue(payload, metadata);
+      expect(firstRepository.persisted).toHaveLength(1);
+      expect(first.candidate).toEqual(payload.candidate);
 
-it.effect('rejects stale positive evidence and fails closed without an evaluator', () =>
-  Effect.gen(function* rejectStaleAndUnavailable() {
-    const staleRepository = makeInMemoryRepository();
-    const staleExit = yield* Effect.exit(
-      makeAssortmentCommitmentConfirmationService(
+      const secondRepository = makeInMemoryRepository();
+      const renewed = yield* makeAssortmentCommitmentConfirmationService(
         confirmationScope,
-        makeAuthoritativeEvaluation(true),
-        staleRepository.repository,
-      ).issue(payload, { actionInvocationId: 'invocation-stale', actorPrincipalId: 'principal-1' }),
-    );
-    expect(Exit.isFailure(staleExit)).toBe(true);
-    expect(staleRepository.persisted).toHaveLength(0);
+        makeAuthoritativeEvaluation(),
+        secondRepository.repository,
+      ).issue(payload, { actionInvocationId: 'invocation-2', actorPrincipalId: 'principal-1' });
+      expect(renewed.confirmationRef.resourceId).not.toBe(first.confirmationRef.resourceId);
+      expect(DateTime.toEpochMillis(renewed.issuedAt)).toBeGreaterThanOrEqual(DateTime.toEpochMillis(first.issuedAt));
+      expect(DateTime.toEpochMillis(renewed.issuedAt)).toBeLessThan(DateTime.toEpochMillis(first.expiresAt));
 
-    const unavailableExit = yield* Effect.exit(
-      makeAssortmentCommitmentConfirmationService(confirmationScope).issue(payload, {
-        actionInvocationId: 'invocation-unavailable',
-        actorPrincipalId: 'principal-1',
-      }),
-    );
-    expect(Exit.isFailure(unavailableExit)).toBe(true);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+      const stillValid = yield* validateAssortmentCommitmentConfirmation(first, payload, first.issuedAt);
+      expect(stillValid.confirmationRef.resourceId).toBe(first.confirmationRef.resourceId);
+      const renewedAtFirst = yield* validateAssortmentCommitmentConfirmation(first, payload, renewed.issuedAt);
+      const renewedAtRenewal = yield* validateAssortmentCommitmentConfirmation(renewed, payload, renewed.issuedAt);
+      expect(renewedAtFirst.confirmationRef.resourceId).toBe(first.confirmationRef.resourceId);
+      expect(renewedAtRenewal.confirmationRef.resourceId).toBe(renewed.confirmationRef.resourceId);
+    }),
+  );
 
-it.effect('issues a required-component proof only for its own exact selection and role', () =>
-  Effect.gen(function* confirmsExactComponent() {
-    const componentPayload = {
-      ...payload,
-      constituent: { ...payload.constituent, role: 'REQUIRED_COMPONENT' as const },
-    };
-    const { persisted, repository } = makeInMemoryRepository();
-    const service = makeAssortmentCommitmentConfirmationService(
-      confirmationScope,
-      makeAuthoritativeEvaluation(),
-      repository,
-    );
-    const result = yield* service.issue(componentPayload, {
-      actionInvocationId: 'component-issue-1',
-      actorPrincipalId: confirmationScope.principalId,
-    });
-    expect(result.constituent.role).toBe('REQUIRED_COMPONENT');
-    expect(persisted).toHaveLength(1);
-    expect(
-      assortmentCommitmentConfirmationMatchesExactScope(
-        result,
-        { ...componentPayload, constituent: payload.constituent },
-        result.issuedAt,
-      ),
-    ).toBe(false);
-    const wrongRoleEvaluation: AssortmentCommitmentConfirmationEvaluationPort = {
-      evaluate: (requested, scope, now) =>
-        makeAuthoritativeEvaluation().evaluate(
-          { ...requested, constituent: { ...requested.constituent, role: 'TOP_LEVEL' } },
-          scope,
-          now,
+  suite.effect('rejects a valid ALLOW candidate that is present but not maximal', () =>
+    Effect.gen(function* rejectNonMaximal() {
+      const broadCandidate = yield* Schema.decodeUnknownEffect(AssortmentCandidateSchema)({
+        ...candidate,
+        bindingRef: ref('commerce.assortment', 'commerce.assortment.applicability-binding', 'binding-broad'),
+        ruleRevision: {
+          ...candidate.ruleRevision,
+          revision: 'r-broad',
+          sourceRef: ref('commerce.assortment', 'commerce.assortment.rule-revision', 'revision-broad'),
+        },
+        selector: { kind: 'ALL' },
+      });
+      const broadPayload = yield* Schema.decodeUnknownEffect(AssortmentCommitmentConfirmationPayloadSchema)({
+        ...payload,
+        candidate: broadCandidate,
+      });
+      const failed = yield* Effect.exit(
+        makeAssortmentCommitmentConfirmationService(
+          confirmationScope,
+          makeAuthoritativeEvaluation(false, [broadCandidate, candidate]),
+          makeInMemoryRepository().repository,
+        ).issue(broadPayload, { actionInvocationId: 'invocation-non-maximal', actorPrincipalId: 'principal-1' }),
+      );
+      expect(Exit.isFailure(failed)).toBe(true);
+    }),
+  );
+
+  suite.effect('rejects stale positive evidence and fails closed without an evaluator', () =>
+    Effect.gen(function* rejectStaleAndUnavailable() {
+      const staleRepository = makeInMemoryRepository();
+      const staleExit = yield* Effect.exit(
+        makeAssortmentCommitmentConfirmationService(
+          confirmationScope,
+          makeAuthoritativeEvaluation(true),
+          staleRepository.repository,
+        ).issue(payload, { actionInvocationId: 'invocation-stale', actorPrincipalId: 'principal-1' }),
+      );
+      expect(Exit.isFailure(staleExit)).toBe(true);
+      expect(staleRepository.persisted).toHaveLength(0);
+
+      const unavailableExit = yield* Effect.exit(
+        makeAssortmentCommitmentConfirmationService(confirmationScope).issue(payload, {
+          actionInvocationId: 'invocation-unavailable',
+          actorPrincipalId: 'principal-1',
+        }),
+      );
+      expect(Exit.isFailure(unavailableExit)).toBe(true);
+    }),
+  );
+
+  suite.effect('issues a required-component proof only for its own exact selection and role', () =>
+    Effect.gen(function* confirmsExactComponent() {
+      const componentPayload = {
+        ...payload,
+        constituent: { ...payload.constituent, role: 'REQUIRED_COMPONENT' as const },
+      };
+      const { persisted, repository } = makeInMemoryRepository();
+      const service = makeAssortmentCommitmentConfirmationService(
+        confirmationScope,
+        makeAuthoritativeEvaluation(),
+        repository,
+      );
+      const result = yield* service.issue(componentPayload, {
+        actionInvocationId: 'component-issue-1',
+        actorPrincipalId: confirmationScope.principalId,
+      });
+      expect(result.constituent.role).toBe('REQUIRED_COMPONENT');
+      expect(persisted).toHaveLength(1);
+      expect(
+        assortmentCommitmentConfirmationMatchesExactScope(
+          result,
+          { ...componentPayload, constituent: payload.constituent },
+          result.issuedAt,
         ),
-    };
-    const refused = yield* Effect.exit(
-      makeAssortmentCommitmentConfirmationService(confirmationScope, wrongRoleEvaluation, repository).issue(
-        componentPayload,
-        { actionInvocationId: 'component-issue-2', actorPrincipalId: confirmationScope.principalId },
-      ),
-    );
-    expect(Exit.isFailure(refused)).toBe(true);
-    expect(persisted).toHaveLength(1);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+      ).toBe(false);
+      const wrongRoleEvaluation: AssortmentCommitmentConfirmationEvaluationPort = {
+        evaluate: (requested, scope, now) =>
+          makeAuthoritativeEvaluation().evaluate(
+            { ...requested, constituent: { ...requested.constituent, role: 'TOP_LEVEL' } },
+            scope,
+            now,
+          ),
+      };
+      const refused = yield* Effect.exit(
+        makeAssortmentCommitmentConfirmationService(confirmationScope, wrongRoleEvaluation, repository).issue(
+          componentPayload,
+          { actionInvocationId: 'component-issue-2', actorPrincipalId: confirmationScope.principalId },
+        ),
+      );
+      expect(Exit.isFailure(refused)).toBe(true);
+      expect(persisted).toHaveLength(1);
+    }),
+  );
+});

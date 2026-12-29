@@ -1,8 +1,8 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
-import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Layer, Effect, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
 
 import {
   getActionDecodedSuccessHook,
@@ -63,67 +63,66 @@ const failedSnapshotTransaction = {
   }),
 };
 
-describe('Product Type Action result capture', () => {
-  it.effect('captures exact decoded results under each declared Action identity', () =>
-    Effect.gen(function* captureResults() {
-      const rows: (typeof catalogResultSnapshots.$inferInsert)[] = [];
-      const transaction = successfulSnapshotTransaction(rows);
-      const cases = [
-        [createProductTypeAction, { productTypeRef, revision: 1 }],
-        [
-          reviseProductTypeAction,
-          { effectiveFrom: '2026-09-18T10:00:00.000Z', productTypeRef, revision: 2, unresolvedProductRefs: [] },
-        ],
-        [
-          setProductTypeAction,
-          { currentProductTypeRef: productTypeRef, productRef, revision: 2, unresolvedProductRefs: [] },
-        ],
-      ] as const;
-      for (const [action, result] of cases) {
-        // @ts-expect-error The focused transaction mock implements only the snapshot insert chain.
-        const services = yield* getActionServiceFactory(action)(transaction, scope);
-        // @ts-expect-error Union of distinct Action result schemas cannot satisfy one registration generic.
-        const hook = getActionDecodedSuccessHook(action);
+it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
+  'Product Type Action result capture',
+  (suite) => {
+    suite.effect('captures exact decoded results under each declared Action identity', () =>
+      Effect.gen(function* captureResults() {
+        const rows: (typeof catalogResultSnapshots.$inferInsert)[] = [];
+        const transaction = successfulSnapshotTransaction(rows);
+        const cases = [
+          [createProductTypeAction, { productTypeRef, revision: 1 }],
+          [
+            reviseProductTypeAction,
+            { effectiveFrom: '2026-09-18T10:00:00.000Z', productTypeRef, revision: 2, unresolvedProductRefs: [] },
+          ],
+          [
+            setProductTypeAction,
+            { currentProductTypeRef: productTypeRef, productRef, revision: 2, unresolvedProductRefs: [] },
+          ],
+        ] as const;
+        for (const [action, result] of cases) {
+          // @ts-expect-error The focused transaction mock implements only the snapshot insert chain.
+          const services = yield* getActionServiceFactory(action)(transaction, scope);
+          // @ts-expect-error Union of distinct Action result schemas cannot satisfy one registration generic.
+          const hook = getActionDecodedSuccessHook(action);
+          expect(hook).toBeDefined();
+          if (hook !== undefined) {
+            // @ts-expect-error Each result matches its corresponding Action in the cases tuple.
+            yield* hook({ actionInvocationId, result, scope, services });
+          }
+        }
+        expect(rows.map(({ actionKey, schemaVersion }) => ({ actionKey, schemaVersion }))).toEqual([
+          { actionKey: 'commerce.catalog.create-product-type', schemaVersion: 1 },
+          { actionKey: 'commerce.catalog.revise-product-type', schemaVersion: 1 },
+          { actionKey: 'commerce.catalog.set-product-type', schemaVersion: 1 },
+        ]);
+        expect(rows.map(({ encodedResult }) => encodedResult)).toEqual(cases.map(([, result]) => result));
+      }),
+    );
+
+    suite.effect('fails the success hook when the snapshot write fails', () =>
+      Effect.gen(function* rejectCaptureFailure() {
+        const transaction = failedSnapshotTransaction;
+        // @ts-expect-error The focused transaction mock implements only the failing snapshot insert chain.
+        const services = yield* getActionServiceFactory(createProductTypeAction)(transaction, scope);
+        const hook = getActionDecodedSuccessHook(createProductTypeAction);
         expect(hook).toBeDefined();
         if (hook !== undefined) {
-          // @ts-expect-error Each result matches its corresponding Action in the cases tuple.
-          yield* hook({ actionInvocationId, result, scope, services });
-        }
-      }
-      expect(rows.map(({ actionKey, schemaVersion }) => ({ actionKey, schemaVersion }))).toEqual([
-        { actionKey: 'commerce.catalog.create-product-type', schemaVersion: 1 },
-        { actionKey: 'commerce.catalog.revise-product-type', schemaVersion: 1 },
-        { actionKey: 'commerce.catalog.set-product-type', schemaVersion: 1 },
-      ]);
-      expect(rows.map(({ encodedResult }) => encodedResult)).toEqual(cases.map(([, result]) => result));
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
-
-  it.effect('fails the success hook when the snapshot write fails', () =>
-    Effect.gen(function* rejectCaptureFailure() {
-      const transaction = failedSnapshotTransaction;
-      // @ts-expect-error The focused transaction mock implements only the failing snapshot insert chain.
-      const services = yield* getActionServiceFactory(createProductTypeAction)(transaction, scope);
-      const hook = getActionDecodedSuccessHook(createProductTypeAction);
-      expect(hook).toBeDefined();
-      if (hook !== undefined) {
-        const failure = yield* Effect.flip(
-          hook({
-            actionInvocationId,
-            result: Schema.decodeUnknownSync(createProductTypeAction.descriptor.resultSchema)({
-              productTypeRef,
-              revision: 1,
+          const failure = yield* Effect.flip(
+            hook({
+              actionInvocationId,
+              result: yield* Schema.decodeUnknownEffect(createProductTypeAction.descriptor.resultSchema)({
+                productTypeRef,
+                revision: 1,
+              }),
+              scope,
+              services,
             }),
-            scope,
-            services,
-          }),
-        );
-        expect(failure).toMatchObject({ code: 'action_transaction_failed' });
-      }
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
-});
+          );
+          expect(failure).toMatchObject({ code: 'action_transaction_failed' });
+        }
+      }),
+    );
+  },
+);

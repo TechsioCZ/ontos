@@ -1,4 +1,3 @@
-import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Layer } from 'effect';
 
@@ -14,11 +13,11 @@ import {
   providerObservationConflicts,
   providerObservations,
 } from '../../src/database/schema.ts';
-import { HandoffStoreUnavailable, processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
+import { HandoffStoreUnavailable } from '../../src/handoff/process-intent-handoff.ts';
 import type { ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
 import { reconcileAndEvaluate, reconcileProviderEvidence } from '../../src/recovery/reconcile-provider-evidence.ts';
 import { fixtureRecovery, fixtureType } from '../unit/support/catalog-fixtures.ts';
-import { scopedIn } from './history-world.ts';
+import { stepOver, scopedIn } from './history-world.ts';
 import type { World } from './history-world.ts';
 import type { handoffDouble } from './intake-fixtures.ts';
 
@@ -42,10 +41,7 @@ export const stepWith = (
   types = world.types,
   callLeaseMs?: number,
   scoped: ScopedRunner = scopedIn(world),
-) =>
-  processIntentHandoff({ callLeaseMs, intentId, tenantId: world.tenantId }, scoped).pipe(
-    Effect.provide(Layer.mergeAll(world.portsFor(types), handoff.layer, NodeCrypto.layer)),
-  );
+) => stepOver(world, handoff.layer, intentId, scoped, types, callLeaseMs);
 
 /** The answers a provider (the labelled double) can give. */
 export const answers = {
@@ -136,12 +132,7 @@ export const crashAfterProviderCall = (
   world: World,
   handoff: ReturnType<typeof handoffDouble>,
   intentId: typeof MessageIntentIdSchema.Type,
-) =>
-  Effect.exit(
-    processIntentHandoff({ intentId, tenantId: world.tenantId }, runnerFailingAt(world, 4)).pipe(
-      Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff.layer, NodeCrypto.layer)),
-    ),
-  );
+) => Effect.exit(stepOver(world, handoff.layer, intentId, runnerFailingAt(world, 4)));
 
 /**
  * "The lease of the delivery has elapsed since the attempt was prepared" as test data: the tests cannot wait the Core worker
@@ -157,8 +148,14 @@ export const reconcileThenStep = (
   evidence: Parameters<typeof reconcileAndEvaluate>[0]['evidence'],
   callLeaseMs = ELAPSED_CALL_LEASE_MS,
 ) =>
-  reconcileAndEvaluate({ callLeaseMs, evidence, intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
-    Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff.layer, NodeCrypto.layer)),
+  Effect.scoped(
+    Effect.gen(function* reconcile() {
+      const ports = yield* Layer.build(Layer.merge(world.portsFor(world.types), handoff.layer));
+      return yield* reconcileAndEvaluate(
+        { callLeaseMs, evidence, intentId, tenantId: world.tenantId },
+        scopedIn(world),
+      ).pipe(Effect.provideContext(ports));
+    }),
   );
 
 /** Reconciliation evidence only: appended, settled where it settles anything, and nothing evaluated or sent. */
@@ -169,5 +166,5 @@ export const reconcileOnly = (
   callLeaseMs = ELAPSED_CALL_LEASE_MS,
 ) =>
   reconcileProviderEvidence({ callLeaseMs, evidence, intentId }, scopedIn(world)).pipe(
-    Effect.provide(NodeCrypto.layer),
+    Effect.provideContext(world.crypto),
   );

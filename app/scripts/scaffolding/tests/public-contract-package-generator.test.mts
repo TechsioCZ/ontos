@@ -78,67 +78,69 @@ const loadCustomerContractSources = () =>
 const expectsCompletePaymentSeam = (sources: ReadonlyMap<string, string>): boolean =>
   hasCompleteGeneratedModuleApiSeam(sources, sharedApiFile, paymentVertical);
 
-it.effect(
-  'accepts the Payment-owned companion contract package as an idempotent module API scaffold',
-  Effect.fn(function* publicContractPackageIdempotence() {
-    const before = yield* loadPaymentContractSources();
-    const plan = yield* planGovernedContributionScaffold(appRoot, moduleApiKind, {
-      authorization: 'protected',
-      name: 'current-payment-terms',
-      vertical: paymentVertical,
-    }).pipe(Effect.provide(NodeServices.layer));
-    const after = yield* loadPaymentContractSources();
-
-    expect(plan.mutations).toEqual([]);
-    expect(governedContractFiles.map((file) => after.get(file))).toEqual(
-      governedContractFiles.map((file) => before.get(file)),
-    );
-    expect(plan.result).toEqual({
-      artifactPath: path.join(appRoot, canonicalContractFile),
-      clientPath: path.join(appRoot, canonicalClientFile),
-      serverPath: path.join(appRoot, paymentVerticalPath, 'api/current-payment-terms-read-server.ts'),
-    });
-    // The read lives in its package alone: the owner keeps no contract or client file for it.
-    expect([ownerContractFile, ownerClientFile].filter((file) => after.has(file))).toEqual([]);
-    expect(expectsCompletePaymentSeam(after)).toBe(true);
-  }),
-);
-
-it.effect(
-  'rejects unknown, renamed and duplicate governed support imports without writing owner files',
-  Effect.fn(function* rejectsSupportImportDrift() {
-    const filesystem = yield* FileSystem.FileSystem;
-    const handlerPath = path.join(appRoot, paymentVerticalPath, 'api/index.ts');
-    const original = yield* filesystem.readFileString(handlerPath);
-    for (const changed of [
-      original.replace('GatewayAssertionRedemptionDatabaseLive,', 'UnknownDatabaseLive,'),
-      original.replace(
-        'GatewayAssertionRedemptionDatabaseLive,',
-        'GatewayAssertionRedemptionDatabaseLive as OtherDatabase,',
-      ),
-      original.replace(
-        '// </generated-governed-http-handler-support-imports>',
-        "import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';\n// </generated-governed-http-handler-support-imports>",
-      ),
-    ]) {
-      expect(changed).not.toBe(original);
-      const error = yield* planGovernedContributionScaffold(appRoot, moduleApiKind, {
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'accepts the Payment-owned companion contract package as an idempotent module API scaffold',
+    Effect.fn(function* publicContractPackageIdempotence() {
+      const before = yield* loadPaymentContractSources();
+      const plan = yield* planGovernedContributionScaffold(appRoot, moduleApiKind, {
         authorization: 'protected',
         name: 'current-payment-terms',
         vertical: paymentVertical,
-      }).pipe(
-        Effect.provideService(FileSystem.FileSystem, {
-          ...filesystem,
-          readFileString: (file, encoding) =>
-            file === handlerPath ? Effect.succeed(changed) : filesystem.readFileString(file, encoding),
-        }),
-        Effect.flip,
+      });
+      const after = yield* loadPaymentContractSources();
+
+      expect(plan.mutations).toEqual([]);
+      expect(governedContractFiles.map((file) => after.get(file))).toEqual(
+        governedContractFiles.map((file) => before.get(file)),
       );
-      expect(String(error)).toMatch(/unsupported developer content/u);
-      expect(yield* filesystem.readFileString(handlerPath)).toBe(original);
-    }
-  }, Effect.provide(NodeServices.layer)),
-);
+      expect(plan.result).toEqual({
+        artifactPath: path.join(appRoot, canonicalContractFile),
+        clientPath: path.join(appRoot, canonicalClientFile),
+        serverPath: path.join(appRoot, paymentVerticalPath, 'api/current-payment-terms-read-server.ts'),
+      });
+      // The read lives in its package alone: the owner keeps no contract or client file for it.
+      expect([ownerContractFile, ownerClientFile].filter((file) => after.has(file))).toEqual([]);
+      expect(expectsCompletePaymentSeam(after)).toBe(true);
+    }),
+  );
+
+  suite.effect(
+    'rejects unknown, renamed and duplicate governed support imports without writing owner files',
+    Effect.fn(function* rejectsSupportImportDrift() {
+      const filesystem = yield* FileSystem.FileSystem;
+      const handlerPath = path.join(appRoot, paymentVerticalPath, 'api/index.ts');
+      const original = yield* filesystem.readFileString(handlerPath);
+      for (const changed of [
+        original.replace('GatewayAssertionRedemptionDatabaseLive,', 'UnknownDatabaseLive,'),
+        original.replace(
+          'GatewayAssertionRedemptionDatabaseLive,',
+          'GatewayAssertionRedemptionDatabaseLive as OtherDatabase,',
+        ),
+        original.replace(
+          '// </generated-governed-http-handler-support-imports>',
+          "import { GatewayAssertionRedemptionLive as GovernedGatewayAssertionRedemptionLive } from './auth/gateway-assertion-redemption.ts';\n// </generated-governed-http-handler-support-imports>",
+        ),
+      ]) {
+        expect(changed).not.toBe(original);
+        const error = yield* planGovernedContributionScaffold(appRoot, moduleApiKind, {
+          authorization: 'protected',
+          name: 'current-payment-terms',
+          vertical: paymentVertical,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...filesystem,
+            readFileString: (file, encoding) =>
+              file === handlerPath ? Effect.succeed(changed) : filesystem.readFileString(file, encoding),
+          }),
+          Effect.flip,
+        );
+        expect(String(error)).toMatch(/unsupported developer content/u);
+        expect(yield* filesystem.readFileString(handlerPath)).toBe(original);
+      }
+    }),
+  );
+});
 
 it.live(
   'rejects canonical companion contract and client drift at the complete module API seam',
@@ -176,33 +178,35 @@ it.live(
   }),
 );
 
-it.effect(
-  'accepts the Customer-owned affected-use companion package as an idempotent module API scaffold',
-  Effect.fn(function* customerPublicContractPackageIdempotence() {
-    const before = yield* loadCustomerContractSources();
-    const plan = yield* planGovernedContributionScaffold(appRoot, moduleApiKind, {
-      authorization: 'protected',
-      name: 'payment-term-affected-use-assessment',
-      vertical: 'commerce-customer-context',
-    }).pipe(Effect.provide(NodeServices.layer));
-    const after = yield* loadCustomerContractSources();
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'accepts the Customer-owned affected-use companion package as an idempotent module API scaffold',
+    Effect.fn(function* customerPublicContractPackageIdempotence() {
+      const before = yield* loadCustomerContractSources();
+      const plan = yield* planGovernedContributionScaffold(appRoot, moduleApiKind, {
+        authorization: 'protected',
+        name: 'payment-term-affected-use-assessment',
+        vertical: 'commerce-customer-context',
+      });
+      const after = yield* loadCustomerContractSources();
 
-    expect(plan.mutations).toEqual([]);
-    expect(customerGovernedContractFiles.map((file) => after.get(file))).toEqual(
-      customerGovernedContractFiles.map((file) => before.get(file)),
-    );
-    expect(plan.result).toEqual({
-      artifactPath: path.join(appRoot, customerCanonicalContractFile),
-      clientPath: path.join(appRoot, customerCanonicalClientFile),
-      serverPath: path.join(appRoot, customerVerticalPath, 'api/payment-term-affected-use-assessment-read-server.ts'),
-    });
-    const diagnostics: string[] = [];
-    expect(
-      hasCompleteGeneratedModuleApiSeam(after, customerSharedApiFile, 'commerce-customer-context', diagnostics),
-      diagnostics.join('\n'),
-    ).toBe(true);
-  }),
-);
+      expect(plan.mutations).toEqual([]);
+      expect(customerGovernedContractFiles.map((file) => after.get(file))).toEqual(
+        customerGovernedContractFiles.map((file) => before.get(file)),
+      );
+      expect(plan.result).toEqual({
+        artifactPath: path.join(appRoot, customerCanonicalContractFile),
+        clientPath: path.join(appRoot, customerCanonicalClientFile),
+        serverPath: path.join(appRoot, customerVerticalPath, 'api/payment-term-affected-use-assessment-read-server.ts'),
+      });
+      const diagnostics: string[] = [];
+      expect(
+        hasCompleteGeneratedModuleApiSeam(after, customerSharedApiFile, 'commerce-customer-context', diagnostics),
+        diagnostics.join('\n'),
+      ).toBe(true);
+    }),
+  );
+});
 
 it.live(
   'rejects a companion package whose ownership metadata no longer matches the Payment module',
@@ -225,21 +229,25 @@ it.live(
   }),
 );
 
-it.effect(
-  'plans a new owner read beside a package read, whose package import the declaration slots accept',
-  Effect.fn(function* ownerReadBesidePackageRead() {
-    const plan = yield* planGovernedContributionScaffold(appRoot, moduleApiKind, {
-      authorization: 'protected',
-      name: 'payment-term-probe',
-      vertical: paymentVertical,
-    }).pipe(Effect.provide(NodeServices.layer));
-    const manifest = plan.mutations.find(
-      (mutation) => mutation.path === path.join(appRoot, paymentVerticalPath, 'vertical.manifest.ts'),
-    );
-    expect(manifest?.kind).toBe('update');
-    expect(manifest !== undefined && 'content' in manifest ? manifest.content : '').toContain(
-      "import { CurrentPaymentTermsApi } from '@app/payment-term-catalog-contracts/current-payment-terms';",
-    );
-    expect(plan.result.artifactPath).toBe(path.join(appRoot, paymentVerticalPath, 'shared/apis/payment-term-probe.ts'));
-  }),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'plans a new owner read beside a package read, whose package import the declaration slots accept',
+    Effect.fn(function* ownerReadBesidePackageRead() {
+      const plan = yield* planGovernedContributionScaffold(appRoot, moduleApiKind, {
+        authorization: 'protected',
+        name: 'payment-term-probe',
+        vertical: paymentVertical,
+      });
+      const manifest = plan.mutations.find(
+        (mutation) => mutation.path === path.join(appRoot, paymentVerticalPath, 'vertical.manifest.ts'),
+      );
+      expect(manifest?.kind).toBe('update');
+      expect(manifest !== undefined && 'content' in manifest ? manifest.content : '').toContain(
+        "import { CurrentPaymentTermsApi } from '@app/payment-term-catalog-contracts/current-payment-terms';",
+      );
+      expect(plan.result.artifactPath).toBe(
+        path.join(appRoot, paymentVerticalPath, 'shared/apis/payment-term-probe.ts'),
+      );
+    }),
+  );
+});

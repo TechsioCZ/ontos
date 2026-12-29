@@ -5,7 +5,7 @@ import type {
   CounterpartyInvitationHistoryVisibilityRequest,
   CounterpartyInvitationHistoryVisibilityResponse,
 } from '@app/counterparty-invitation-contracts/counterparty-invitation-history-visibility';
-import { Effect, Fiber, Option, Schema } from 'effect';
+import { Layer, Context, Effect, Fiber, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -72,9 +72,12 @@ const ownerAnswering = (answer: Effect.Effect<CounterpartyInvitationHistoryVisib
 const checkWith = (transport: CounterpartyHistoryVisibilityTransport, scope: CommunicationRequestScope) =>
   Effect.gen(function* check() {
     const caller = yield* operationalScopeOf({ access: 'allowed', legalEntityId: COMPANY, tenantId: TENANT });
-    const visibility = yield* SourceScopeVisibility;
+    const visibility = Context.get(
+      yield* Layer.build(counterpartySourceScopeVisibilityOver({ checkTimeout: '10 seconds' }, transport)),
+      SourceScopeVisibility,
+    );
     return yield* visibility.check({ caller, principalId: caller.principalId, scope });
-  }).pipe(Effect.provide(counterpartySourceScopeVisibilityOver({ checkTimeout: '10 seconds' }, transport)));
+  });
 
 const failureReasonOf = <Value, Requirements>(
   effect: Effect.Effect<Value, { readonly reason: string }, Requirements>,

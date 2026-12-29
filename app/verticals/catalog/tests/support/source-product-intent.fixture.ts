@@ -22,7 +22,7 @@ export const sourceProductIntentFixture = Effect.fn('sourceProductIntentFixture'
       routeScope: 'source-route',
       sourceOccurrenceId: 'new-batch-occurrence',
     };
-    const sourceProduct = Schema.decodeUnknownSync(CreateProductPayloadSchema)({
+    const sourceProduct = yield* Schema.decodeUnknownEffect(CreateProductPayloadSchema)({
       classification: { kind: 'INDEPENDENT_PRODUCT' },
       name: 'Ready product',
       reason: 'Symmy product import',

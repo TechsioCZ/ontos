@@ -185,7 +185,9 @@ describe('Inventory effect ledger', () => {
           ...physicalRequest,
           quantity: {
             ...physicalRequest.quantity,
-            amount: Schema.decodeUnknownSync(PhysicalStockEffectRequestSchema.fields.quantity.fields.amount)('3'),
+            amount: yield* Schema.decodeUnknownEffect(PhysicalStockEffectRequestSchema.fields.quantity.fields.amount)(
+              '3',
+            ),
           },
         },
       });
@@ -238,7 +240,7 @@ describe('Inventory effect ledger', () => {
     Effect.gen(function* changedResolutionIntent() {
       const { service } = yield* makeHarness();
       const claimed = yield* service.claim(tenantId, effectId, baseIntent);
-      const changedResolution = Schema.decodeUnknownSync(PhysicalIssueInventoryEffectLedgerResolutionSchema)({
+      const changedResolution = yield* Schema.decodeUnknownEffect(PhysicalIssueInventoryEffectLedgerResolutionSchema)({
         ...rejectedResolution,
         effect: {
           ...rejectedResolution.effect,

@@ -15,7 +15,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import type { ModulePageContext } from '@app/shared-contracts/page-data';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { createElement, useEffect } from 'react';
 import type { ReactElement } from 'react';
@@ -212,6 +212,7 @@ afterEach(unmountAll);
 
 it.live('a refused reload takes the held rows away at once', () =>
   Effect.gen(function* refused() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     serve({ 0: ['Cable', 'Switch'] }, 7);
     yield* mount(0);
@@ -221,11 +222,12 @@ it.live('a refused reload takes the held rows away at once', () =>
     yield* invalidate;
     yield* waitUntil(() => shown.at(-1)?.startsWith('error:') === true);
     expect(shown.at(-1)).toBe('error:forbidden');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a tree category stays in the request and its rows on screen while the filter choices reload', () =>
   Effect.gen(function* heldChoices() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     serveCompany(true, 7);
     yield* mountFiltered(company);
@@ -250,11 +252,12 @@ it.live('a tree category stays in the request and its rows on screen while the f
     expect(new Set(shown)).toEqual(new Set([filteredBefore, 'tree/rows:Cable|write|r8']));
     expect(requested.filter((request) => request === 'list:*')).toEqual([]);
     expect(mounts).toBe(mountsBefore);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('another company never gets the tree filter of the company before it', () =>
   Effect.gen(function* otherCompanyChoices() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     serveCompany(true, 7);
     const view = yield* mountFiltered(company);
@@ -275,5 +278,5 @@ it.live('another company never gets the tree filter of the company before it', (
     yield* networkIdle;
     expect(shown.filter((table) => table.startsWith('tree/'))).toEqual([]);
     expect(requested.filter((request) => request === `list:${TREE_CATEGORY}`)).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );

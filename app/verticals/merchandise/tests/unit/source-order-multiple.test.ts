@@ -224,7 +224,7 @@ it.effect('each variant of a product with several takes its own ERP multiple, ke
       {
         _tag: 'UpdateProduct',
         id: productId,
-        patch: { variants: Schema.encodeSync(Schema.Array(ProductVariantSchema))(variants) },
+        patch: { variants: yield* Schema.encodeEffect(Schema.Array(ProductVariantSchema))(variants) },
       },
       'staff-variants',
       later,

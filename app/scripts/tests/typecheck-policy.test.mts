@@ -2,7 +2,12 @@ import { readFileSync } from 'node:fs';
 
 import { expect, it } from 'effect-rstest';
 
-import { auditOptions, buildOutputs } from '../ci/typecheck-policy.mts';
+import akros from '../../akros-storefront/tsconfig.json' with { type: 'json' };
+import n1 from '../../n1-storefront/tsconfig.json' with { type: 'json' };
+import oxlint from '../../tools/oxlint/effect-native/tsconfig.json' with { type: 'json' };
+import browser from '../../e2e/akros/tsconfig.json' with { type: 'json' };
+import baseConfig from '../../tsconfig.base.json' with { type: 'json' };
+import { assertOrdinaryPolicy, auditOptions, buildOutputs } from '../ci/typecheck-policy.mts';
 
 const readme = readFileSync(new URL('../../node_modules/@effect/tsgo/README.md', import.meta.url), 'utf-8');
 const plugin = {
@@ -15,6 +20,37 @@ const plugin = {
   ],
   skipDisabledOptimization: true,
 };
+
+it('keeps strict Effect errors in projects with their own plugin list', () => {
+  for (const project of [akros, n1, oxlint, browser]) {
+    const plugins = project.compilerOptions.plugins.filter((entry) => entry.name === '@effect/language-service');
+    expect(plugins).toHaveLength(1);
+    for (const entry of plugins) {
+      assertOrdinaryPolicy(entry);
+    }
+  }
+});
+
+it('requires ordinary errors in the checked-in base and every override before focused promotion', () => {
+  const [ordinary] = baseConfig.compilerOptions.plugins;
+  if (!ordinary) {
+    throw new Error('Missing Effect plugin');
+  }
+  assertOrdinaryPolicy(ordinary);
+  for (const rule of ['anyUnknownInErrorContext', 'strictEffectProvide', 'schemaSyncInEffect']) {
+    const diagnosticSeverity = { ...ordinary.diagnosticSeverity, [rule]: 'warning' };
+    expect(() => assertOrdinaryPolicy({ ...ordinary, diagnosticSeverity })).toThrow(rule);
+    const overrides = [
+      ...ordinary.overrides,
+      { include: ['**/tests/**'], options: { diagnosticSeverity: { [rule]: 'off' } } },
+    ];
+    const weakened = { ...ordinary, overrides };
+    expect(() => assertOrdinaryPolicy(weakened)).toThrow(rule);
+    expect(
+      auditOptions('maximum', weakened, readme).plugins[0]?.overrides.at(-1)?.options.diagnosticSeverity[rule],
+    ).toBe('error');
+  }
+});
 
 it('promotes only the 47 focused rules on an empty severity map', () => {
   const safetyTable = readme.slice(readme.indexOf('<strong>Correctness'), readme.indexOf('<strong>Effect-native'));

@@ -9,7 +9,7 @@ import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Option, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { SetLanguagePolicyPayloadSchema } from '../../shared/language-policy.ts';
 import { setLanguagePolicyAction } from '../../src/actions/set-language-policy.action.ts';
 import { languagePolicyRead } from '../../src/api/language-policy.read.ts';
@@ -37,8 +37,8 @@ const principalOf = (tenantId: string) => ({
 });
 const transport = (key: string) => ({ correlationId: key, idempotencyKey: key });
 
-describe('The effective Tenant language mode (L-13)', () => {
-  it.effect(
+it.layer(NodeCrypto.layer)('The effective Tenant language mode (L-13)', (suite) => {
+  suite.effect(
     '[AC-11] a Tenant with no own choice is on the platform default B, and the pin says it is the default',
     () =>
       Effect.gen(function* defaultMode() {
@@ -50,7 +50,7 @@ describe('The effective Tenant language mode (L-13)', () => {
       }),
   );
 
-  it.effect('[S08 AC-11] B to A to B appends versions, each with a safe reference and no principal data', () =>
+  suite.effect('[S08 AC-11] B to A to B appends versions, each with a safe reference and no principal data', () =>
     Effect.gen(function* switching() {
       const { port } = makeInMemoryLanguagePolicyPort();
       const toA = yield* setLanguageMode(port, 'A', actor);
@@ -60,20 +60,20 @@ describe('The effective Tenant language mode (L-13)', () => {
       expect(toB.effective.policy).toMatchObject({ source: 'tenant', versionNumber: 2 });
       expect(Object.keys(toB.effective.policy).toSorted()).toEqual(['policyVersionId', 'source', 'versionNumber']);
       expect(yield* effectiveLanguagePolicy(port)).toEqual(toB.effective);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('[AC-11] choosing the mode that is already the own latest choice appends nothing', () =>
+  suite.effect('[AC-11] choosing the mode that is already the own latest choice appends nothing', () =>
     Effect.gen(function* same() {
       const { port, state } = makeInMemoryLanguagePolicyPort();
       yield* setLanguageMode(port, 'A', actor);
       const again = yield* setLanguageMode(port, 'A', actor);
       expect(again.changed).toBe(false);
       expect(state.versions).toHaveLength(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('[S08 S09 AC-11] two Tenants keep their own mode: one Tenant changing does not change the other', () =>
+  suite.effect('[S08 S09 AC-11] two Tenants keep their own mode: one Tenant changing does not change the other', () =>
     Effect.gen(function* isolation() {
       const one = makeInMemoryLanguagePolicyPort();
       const two = makeInMemoryLanguagePolicyPort();
@@ -83,10 +83,10 @@ describe('The effective Tenant language mode (L-13)', () => {
         mode: 'B',
         policy: { source: 'platform-default' },
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('[AC-11] an unreadable setting is "unreadable" for a decision, never the platform default', () =>
+  suite.effect('[AC-11] an unreadable setting is "unreadable" for a decision, never the platform default', () =>
     Effect.gen(function* unreadable() {
       const { port, state } = makeInMemoryLanguagePolicyPort();
       yield* setLanguageMode(port, 'A', actor);
@@ -95,7 +95,7 @@ describe('The effective Tenant language mode (L-13)', () => {
       expect(Option.isNone(yield* Effect.option(effectiveLanguagePolicy(port)))).toBe(true);
       state.unreadable = false;
       expect(yield* readLanguagePolicySnapshot(port)).toMatchObject({ kind: 'effective', mode: 'A' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 
@@ -109,8 +109,8 @@ const makeHarness = (access: 'allowed' | 'denied' | 'needs_approval', port = mak
     return { harness, memory: port };
   });
 
-describe('The set Action through the Core Action runtime', () => {
-  it.effect('[S08 AC-11] a permitted actor changes the own Tenant mode B to A and back to B', () =>
+it.layer(NodeCrypto.layer)('The set Action through the Core Action runtime', (suite) => {
+  suite.effect('[S08 AC-11] a permitted actor changes the own Tenant mode B to A and back to B', () =>
     Effect.gen(function* permitted() {
       const { harness, memory } = yield* makeHarness('allowed');
       const run = (mode: 'A' | 'B', key: string) =>
@@ -127,36 +127,38 @@ describe('The set Action through the Core Action runtime', () => {
       expect(
         memory.state.versions.every((version) => version.setByPrincipalId === principalOf(tenantOne).principalId),
       ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('[S09 AC-11] a value other than A or B is rejected and nothing changes, even for a permitted actor', () =>
-    Effect.gen(function* invalid() {
-      const { harness, memory } = yield* makeHarness('allowed');
-      for (const [key, body] of [
-        ['set-c', '{"mode":"C"}'],
-        ['set-lower', '{"mode":"a"}'],
-        ['set-empty', '{"mode":""}'],
-        ['set-missing', '{}'],
-        ['set-null', '{"mode":null}'],
-      ] as const) {
-        const failure = yield* Effect.flip(
-          harness.runtime.runAction({
-            payload: JSON.parse(body),
-            principal: principalOf(tenantOne),
-            registration: setLanguagePolicyAction,
-            transport: transport(key),
-          }),
-        );
-        expect(Schema.is(ActionPayloadValidationError)(failure)).toBe(true);
-      }
-      expect(memory.state.versions).toEqual([]);
-      expect(harness.snapshot().stages).not.toContain('handler_executed');
-      expect(Schema.is(SetLanguagePolicyPayloadSchema)({ mode: 'C' })).toBe(false);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+  suite.effect(
+    '[S09 AC-11] a value other than A or B is rejected and nothing changes, even for a permitted actor',
+    () =>
+      Effect.gen(function* invalid() {
+        const { harness, memory } = yield* makeHarness('allowed');
+        for (const [key, body] of [
+          ['set-c', '{"mode":"C"}'],
+          ['set-lower', '{"mode":"a"}'],
+          ['set-empty', '{"mode":""}'],
+          ['set-missing', '{}'],
+          ['set-null', '{"mode":null}'],
+        ] as const) {
+          const failure = yield* Effect.flip(
+            harness.runtime.runAction({
+              payload: JSON.parse(body),
+              principal: principalOf(tenantOne),
+              registration: setLanguagePolicyAction,
+              transport: transport(key),
+            }),
+          );
+          expect(Schema.is(ActionPayloadValidationError)(failure)).toBe(true);
+        }
+        expect(memory.state.versions).toEqual([]);
+        expect(harness.snapshot().stages).not.toContain('handler_executed');
+        expect(Schema.is(SetLanguagePolicyPayloadSchema)({ mode: 'C' })).toBe(false);
+      }),
   );
 
-  it.effect('[S09 AC-11] an actor without the Current permission is denied and the mode stays', () =>
+  suite.effect('[S09 AC-11] an actor without the Current permission is denied and the mode stays', () =>
     Effect.gen(function* denied() {
       for (const access of ['denied', 'needs_approval'] as const) {
         const { harness, memory } = yield* makeHarness(access);
@@ -172,10 +174,10 @@ describe('The set Action through the Core Action runtime', () => {
         expect(memory.state.versions).toEqual([]);
         expect(harness.snapshot().stages).not.toContain('handler_executed');
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect(
+  suite.effect(
     '[S09 AC-11] the payload has no Tenant field: a Tenant named in it is refused (isolation itself: PostgreSQL integration test)',
     () =>
       Effect.gen(function* noTenantInPayload() {
@@ -192,10 +194,10 @@ describe('The set Action through the Core Action runtime', () => {
         expect(memory.state.versions).toEqual([]);
         expect(harness.snapshot().stages).not.toContain('handler_executed');
         expect(Object.keys(SetLanguagePolicyPayloadSchema.fields)).toEqual(['mode']);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect(
+  suite.effect(
     '[#1400 S13] a Tenant cannot set a switch for optional notifications: the only Tenant setting refuses one and nothing changes',
     () =>
       Effect.gen(function* noOptionalNotificationSwitch() {
@@ -237,10 +239,10 @@ describe('The set Action through the Core Action runtime', () => {
           'policy',
         ]);
         expect(memory.state.versions.map((version) => version.mode)).toEqual(['A']);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('[AC-11] a replay with the same idempotency key appends nothing and answers the saved result', () =>
+  suite.effect('[AC-11] a replay with the same idempotency key appends nothing and answers the saved result', () =>
     Effect.gen(function* replay() {
       const { harness, memory } = yield* makeHarness('allowed');
       const run = (mode: 'A' | 'B', key: string, savedReply?: 'answer') =>
@@ -263,10 +265,10 @@ describe('The set Action through the Core Action runtime', () => {
       const conflict = yield* Effect.flip(run('B', 'set-once'));
       expect(Schema.is(ActionRequestHashConflict)(conflict)).toBe(true);
       expect(memory.state.versions).toHaveLength(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect(
+  suite.effect(
     '[S09 AC-11] the mode is Tenant-wide: a caller that selects a Legal Entity sets it in the Tenant context',
     () =>
       Effect.gen(function* legalEntityScoped() {
@@ -281,13 +283,13 @@ describe('The set Action through the Core Action runtime', () => {
         expect(memory.state.versions.map((version) => version.mode)).toEqual(['A']);
         expect(setLanguagePolicyAction.descriptor.legalEntityScope).toBe('forbidden');
         expect(languagePolicyRead.descriptor.legalEntityScope).toBe('forbidden');
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 });
 
 const at = (iso: string) => DateTime.makeUnsafe(iso);
 
-describe('Business time of a version follows the Tenant lock, not the transaction start', () => {
+it.layer(NodeCrypto.layer)('Business time of a version follows the Tenant lock, not the transaction start', (suite) => {
   it('[clock] the clamp never lets a version time precede the version it follows', () => {
     const clock = at('2026-11-19T10:00:00Z');
     expect(clampBusinessTime(clock, Option.none())).toEqual(clock);
@@ -295,7 +297,7 @@ describe('Business time of a version follows the Tenant lock, not the transactio
     expect(clampBusinessTime(clock, Option.some(at('2026-11-19T10:00:01Z')))).toEqual(at('2026-11-19T10:00:01Z'));
   });
 
-  it.effect('[clock] a lagging clock is clamped: set_at never decreases while the version number grows', () =>
+  suite.effect('[clock] a lagging clock is clamped: set_at never decreases while the version number grows', () =>
     Effect.gen(function* lagging() {
       const { port, state } = makeInMemoryLanguagePolicyPort();
       state.clock = at('2026-11-19T10:00:00Z');
@@ -310,7 +312,7 @@ describe('Business time of a version follows the Tenant lock, not the transactio
         [2, '2026-11-19T10:00:00.000Z'],
         [3, '2026-11-19T10:05:00.000Z'],
       ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 
@@ -324,7 +326,7 @@ const versionRow = (tenantId: string, mode: 'A' | 'B') => ({
   version_number: 1,
 });
 
-describe('The language policy Read through the Core Read runtime', () => {
+it.layer(NodeCrypto.layer)('The language policy Read through the Core Read runtime', (suite) => {
   const principal = principalOf(tenantOne);
   const scope = { ...principal, correlationId: 'language-policy-read' };
   const makeReadHarness = (access: 'allowed' | 'denied', rows: readonly object[]) =>
@@ -355,16 +357,16 @@ describe('The language policy Read through the Core Read runtime', () => {
       return { harness, result };
     });
 
-  it.effect('[AC-11] answers B from the platform default when the Tenant has no own choice', () =>
+  suite.effect('[AC-11] answers B from the platform default when the Tenant has no own choice', () =>
     Effect.scoped(
       Effect.gen(function* defaultRead() {
         const { result } = yield* readOnce('allowed', []);
         expect(result).toEqual({ mode: 'B', policy: { platformDefaultVersion: 1, source: 'platform-default' } });
       }),
-    ).pipe(Effect.provide(NodeCrypto.layer)),
+    ),
   );
 
-  it.effect('[AC-11] answers the own latest choice with its safe version reference', () =>
+  suite.effect('[AC-11] answers the own latest choice with its safe version reference', () =>
     Effect.scoped(
       Effect.gen(function* ownRead() {
         const { result } = yield* readOnce('allowed', [versionRow(tenantOne, 'A')]);
@@ -373,10 +375,10 @@ describe('The language policy Read through the Core Read runtime', () => {
           policy: { policyVersionId: '00000000-0000-4000-8000-0000000000f1', source: 'tenant', versionNumber: 1 },
         });
       }),
-    ).pipe(Effect.provide(NodeCrypto.layer)),
+    ),
   );
 
-  it.effect('[S09 AC-11] a caller that selects a Legal Entity reads the mode in the Tenant context', () =>
+  suite.effect('[S09 AC-11] a caller that selects a Legal Entity reads the mode in the Tenant context', () =>
     Effect.scoped(
       Effect.gen(function* companyRead() {
         const harness = yield* makeReadHarness('allowed', [versionRow(tenantOne, 'A')]);
@@ -388,10 +390,10 @@ describe('The language policy Read through the Core Read runtime', () => {
         });
         expect(result).toMatchObject({ mode: 'A', policy: { source: 'tenant' } });
       }),
-    ).pipe(Effect.provide(NodeCrypto.layer)),
+    ),
   );
 
-  it.effect('[S09 AC-11] an unauthorized caller is denied before any Tenant data is read', () =>
+  suite.effect('[S09 AC-11] an unauthorized caller is denied before any Tenant data is read', () =>
     Effect.scoped(
       Effect.gen(function* deniedRead() {
         const harness = yield* makeReadHarness('denied', [versionRow(tenantOne, 'A')]);
@@ -407,6 +409,6 @@ describe('The language policy Read through the Core Read runtime', () => {
         expect(harness.snapshot().ownerQueries).toEqual([]);
         expect(harness.snapshot().stages).not.toContain('handler_executed');
       }),
-    ).pipe(Effect.provide(NodeCrypto.layer)),
+    ),
   );
 });

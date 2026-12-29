@@ -41,15 +41,10 @@ const fixture = Effect.gen(function* makeFixture() {
   const shellDirectory = path.join(root, topology.shell.path);
   yield* Effect.tryPromise(() => mkdir(shellDirectory, { recursive: true }));
   yield* Effect.tryPromise(() => mkdir(path.join(root, 'topology')));
-  yield* Effect.tryPromise(() =>
-    writeFile(path.join(root, 'topology/reference-topology.json'), Schema.encodeSync(Json)(topology)),
-  );
-  yield* Effect.tryPromise(() =>
-    writeFile(
-      path.join(root, 'topology/authorization-catalog.json'),
-      Schema.encodeSync(Json)({ declaredWorkloadKeys: [], modules: [], schemaVersion: 2 }),
-    ),
-  );
+  const referenceJson = yield* Schema.encodeEffect(Json)(topology);
+  yield* Effect.tryPromise(() => writeFile(path.join(root, 'topology/reference-topology.json'), referenceJson));
+  const catalogJson = yield* Schema.encodeEffect(Json)({ declaredWorkloadKeys: [], modules: [], schemaVersion: 2 });
+  yield* Effect.tryPromise(() => writeFile(path.join(root, 'topology/authorization-catalog.json'), catalogJson));
   yield* Effect.tryPromise(() => writeFile(path.join(root, '.gitignore'), 'dist/\ndist-cloudflare/\n'));
   yield* Effect.tryPromise(() => writeFile(path.join(shellDirectory, 'source.ts'), 'export const release = 1;\n'));
   yield* git(root, 'init', '--quiet');
@@ -79,71 +74,69 @@ const writeCompiledIdentity = (
   Effect.gen(function* writeIdentity() {
     const dist = path.join(shellDirectory, 'dist');
     yield* Effect.tryPromise(() => mkdir(dist, { recursive: true }));
-    yield* Effect.tryPromise(() =>
-      writeFile(
-        path.join(dist, 'ultramodern-build.json'),
-        Schema.encodeSync(Json)({
-          deliveryUnit: {
-            appId,
-            build: buildMarker,
-            buildMarker,
-            sourceRevision,
-            unitId: 'app/shell-super-app',
-          },
-        }),
-      ),
-    );
+    const buildJson = yield* Schema.encodeEffect(Json)({
+      deliveryUnit: {
+        appId,
+        build: buildMarker,
+        buildMarker,
+        sourceRevision,
+        unitId: 'app/shell-super-app',
+      },
+    });
+    yield* Effect.tryPromise(() => writeFile(path.join(dist, 'ultramodern-build.json'), buildJson));
   });
 
-it.live('publishes the emitted Node identity for a local compiled Shell', () =>
-  Effect.gen(function* identifiesCompiledWorkspaceShell() {
-    const { shellDirectory } = yield* fixture;
-    yield* Effect.tryPromise(() => writeFile(path.join(shellDirectory, 'source.ts'), 'export const release = 2;\n'));
-    yield* writeCompiledIdentity(shellDirectory);
-    const file = yield* generateOntosShellRuntimeContract({ shellDirectory, target: 'dist' });
-    expect((yield* readContract(file)).deployment).toEqual({
-      appId: shellAppId,
-      buildMarker: localCompiledBuild,
-    });
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.live('requires the matching compiled identity for a clean release', () =>
-  Effect.gen(function* validatesCompiledReleaseIdentity() {
-    const { root, shellDirectory } = yield* fixture;
-    const sourceRevision = yield* git(root, 'rev-parse', 'HEAD');
-    const { buildMarker } = resolveUltramodernReleaseIdentity({
-      environment: { ULTRAMODERN_SOURCE_REVISION: sourceRevision },
-      generationBuildMarker: topology.shell.deliveryUnit.buildMarker,
-      unitId: topology.shell.deliveryUnit.unitId,
-      workspaceRoot: root,
-    });
-    const generate = () =>
-      spawnSync(process.execPath, [generatorPath, '--shell-directory', shellDirectory, '--target', 'dist'], {
-        encoding: 'utf-8',
-        env: { ULTRAMODERN_SOURCE_REVISION: sourceRevision },
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('publishes the emitted Node identity for a local compiled Shell', () =>
+    Effect.gen(function* identifiesCompiledWorkspaceShell() {
+      const { shellDirectory } = yield* fixture;
+      yield* Effect.tryPromise(() => writeFile(path.join(shellDirectory, 'source.ts'), 'export const release = 2;\n'));
+      yield* writeCompiledIdentity(shellDirectory);
+      const file = yield* generateOntosShellRuntimeContract({ shellDirectory, target: 'dist' });
+      expect((yield* readContract(file)).deployment).toEqual({
+        appId: shellAppId,
+        buildMarker: localCompiledBuild,
       });
-    const expectRejection = () => {
-      const result = generate();
-      expect(result.status).toBe(1);
-      expect(existsSync(path.join(shellDirectory, 'dist/public', ONTOS_SHELL_RUNTIME_CONTRACT_PATH.slice(1)))).toBe(
-        false,
+    }),
+  );
+
+  suite.effect('requires the matching compiled identity for a clean release', () =>
+    Effect.gen(function* validatesCompiledReleaseIdentity() {
+      const { root, shellDirectory } = yield* fixture;
+      const sourceRevision = yield* git(root, 'rev-parse', 'HEAD');
+      const { buildMarker } = resolveUltramodernReleaseIdentity({
+        environment: { ULTRAMODERN_SOURCE_REVISION: sourceRevision },
+        generationBuildMarker: topology.shell.deliveryUnit.buildMarker,
+        unitId: topology.shell.deliveryUnit.unitId,
+        workspaceRoot: root,
+      });
+      const generate = () =>
+        spawnSync(process.execPath, [generatorPath, '--shell-directory', shellDirectory, '--target', 'dist'], {
+          encoding: 'utf-8',
+          env: { ULTRAMODERN_SOURCE_REVISION: sourceRevision },
+        });
+      const expectRejection = () => {
+        const result = generate();
+        expect(result.status).toBe(1);
+        expect(existsSync(path.join(shellDirectory, 'dist/public', ONTOS_SHELL_RUNTIME_CONTRACT_PATH.slice(1)))).toBe(
+          false,
+        );
+      };
+      yield* writeCompiledIdentity(shellDirectory, { appId: 'another-shell' });
+      expectRejection();
+      yield* writeCompiledIdentity(shellDirectory);
+      expectRejection();
+      yield* writeCompiledIdentity(shellDirectory, { sourceRevision });
+      expectRejection();
+      yield* writeCompiledIdentity(shellDirectory, { buildMarker, sourceRevision });
+      expect(generate().status).toBe(0);
+      const contract = yield* readContract(
+        path.join(shellDirectory, 'dist/public', ONTOS_SHELL_RUNTIME_CONTRACT_PATH.slice(1)),
       );
-    };
-    yield* writeCompiledIdentity(shellDirectory, { appId: 'another-shell' });
-    expectRejection();
-    yield* writeCompiledIdentity(shellDirectory);
-    expectRejection();
-    yield* writeCompiledIdentity(shellDirectory, { sourceRevision });
-    expectRejection();
-    yield* writeCompiledIdentity(shellDirectory, { buildMarker, sourceRevision });
-    expect(generate().status).toBe(0);
-    const contract = yield* readContract(
-      path.join(shellDirectory, 'dist/public', ONTOS_SHELL_RUNTIME_CONTRACT_PATH.slice(1)),
-    );
-    expect(contract.deployment).toEqual({ appId: shellAppId, buildMarker });
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+      expect(contract.deployment).toEqual({ appId: shellAppId, buildMarker });
+    }),
+  );
+});
 
 it.live('stamps both deployment targets with the actual immutable Shell release identity', () =>
   Effect.gen(function* identifiesPromotedShell() {
@@ -194,30 +187,25 @@ it.live('stamps both deployment targets with the actual immutable Shell release 
   }),
 );
 
-it.live('rejects an output directory that belongs to a different deployment', () =>
-  Effect.gen(function* rejectsForeignShellDirectory() {
-    const { root } = yield* fixture;
-    const rejected = yield* generateOntosShellRuntimeContract({
-      shellDirectory: path.join(root, 'apps/foreign-shell'),
-      target: 'dist',
-    }).pipe(Effect.provide(NodeServices.layer), Effect.flip);
-    expect(Schema.is(ShellRuntimeContractGenerationError)(rejected)).toBe(true);
-  }),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('rejects an output directory that belongs to a different deployment', () =>
+    Effect.gen(function* rejectsForeignShellDirectory() {
+      const { root } = yield* fixture;
+      const rejected = yield* generateOntosShellRuntimeContract({
+        shellDirectory: path.join(root, 'apps/foreign-shell'),
+        target: 'dist',
+      }).pipe(Effect.flip);
+      expect(Schema.is(ShellRuntimeContractGenerationError)(rejected)).toBe(true);
+    }),
+  );
 
-it.live('rejects a topology that names another Shell identity', () =>
-  Effect.gen(function* rejectsContradictoryIdentity() {
-    const { root, shellDirectory } = yield* fixture;
-    yield* Effect.tryPromise(() =>
-      writeFile(
-        path.join(root, 'topology/reference-topology.json'),
-        Schema.encodeSync(Json)({ shell: { ...topology.shell, id: 'another-shell' } }),
-      ),
-    );
-    const rejected = yield* generateOntosShellRuntimeContract({ shellDirectory, target: 'dist' }).pipe(
-      Effect.provide(NodeServices.layer),
-      Effect.flip,
-    );
-    expect(Schema.is(ShellRuntimeContractGenerationError)(rejected)).toBe(true);
-  }),
-);
+  suite.effect('rejects a topology that names another Shell identity', () =>
+    Effect.gen(function* rejectsContradictoryIdentity() {
+      const { root, shellDirectory } = yield* fixture;
+      const otherShellJson = yield* Schema.encodeEffect(Json)({ shell: { ...topology.shell, id: 'another-shell' } });
+      yield* Effect.tryPromise(() => writeFile(path.join(root, 'topology/reference-topology.json'), otherShellJson));
+      const rejected = yield* generateOntosShellRuntimeContract({ shellDirectory, target: 'dist' }).pipe(Effect.flip);
+      expect(Schema.is(ShellRuntimeContractGenerationError)(rejected)).toBe(true);
+    }),
+  );
+});

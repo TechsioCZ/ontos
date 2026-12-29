@@ -221,14 +221,14 @@ it.effect('refuses conflicting versions and effect keys rather than replacing ex
 );
 
 /** Real Effect SQL/Drizzle and Core writers over a scripted wire connection; no native database or services. */
-const fixture = (
+const fixture = Effect.fnUntraced(function* fixture(
   options: {
     readonly outstanding?: boolean;
     readonly provision?: 'active' | 'missing' | 'revoked';
     readonly revoked?: boolean;
     readonly tenantReader?: boolean;
   } = {},
-) => {
+) {
   const routes = [route('productsBatch'), route('adminProducts')].map((row) => ({ ...row }));
   if (options.provision !== undefined) {
     const products = routes.find(({ routeKey }) => routeKey === 'productsBatch');
@@ -392,10 +392,12 @@ const fixture = (
       }
       return coreStatement(sql, parameters) ?? routeStatement(sql, parameters);
     });
-  const live = scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(Layer.provide(Reactivity.layer));
+  const database = yield* Layer.build(scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute)))).pipe(
+    Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+  );
   const run = (mode: 'apply' | 'verify', environment = 'stage') =>
     bootstrapSymmyDemoExchangeAuthority(mode).pipe(
-      Effect.provide(live),
+      Effect.provideContext(database),
       Effect.provideService(
         ConfigProvider.ConfigProvider,
         ConfigProvider.fromUnknown({
@@ -404,11 +406,11 @@ const fixture = (
       ),
     );
   return { bindings, companies, routes, run, statements };
-};
+});
 
 it.effect('applies through Core writers and real route rows; a second apply and verify rotate no further epochs', () =>
   Effect.gen(function* bootstrapTwice() {
-    const state = fixture();
+    const state = yield* fixture();
     const applied = yield* state.run('apply');
     const { legalEntityId, principalId, tenantId } = symmyDemoExchangeScope;
     expect(applied.grants).toEqual(
@@ -445,7 +447,7 @@ it.effect('refuses outstanding work, revoked grants and verify-before-apply with
       [{ revoked: true }, 'apply'],
       [{}, 'verify'],
     ] as const) {
-      const state = fixture(options);
+      const state = yield* fixture(options);
       expect(Exit.isFailure(yield* Effect.exit(state.run(mode)))).toBe(true);
       expect(state.statements.some((sql) => sql.startsWith(updateRoute))).toBe(false);
       expect(
@@ -458,7 +460,7 @@ it.effect('refuses outstanding work, revoked grants and verify-before-apply with
 
 it.effect('narrows the actual tenant-only reader without creating ambiguous duplicate routes and then converges', () =>
   Effect.gen(function* narrowExistingReader() {
-    const state = fixture({ tenantReader: true });
+    const state = yield* fixture({ tenantReader: true });
     const reader = state.routes.find(({ routeKey }) => routeKey === 'adminProducts');
     const originalId = reader?.routeId;
     expect(reader?.legalEntityId).toBeNull();
@@ -483,7 +485,7 @@ it.effect('refuses narrowing an unrelated reader or another company instead of b
         true,
       );
     }
-    const blocked = fixture({ outstanding: true, tenantReader: true });
+    const blocked = yield* fixture({ outstanding: true, tenantReader: true });
     expect(Exit.isFailure(yield* Effect.exit(blocked.run('apply')))).toBe(true);
     expect(blocked.routes.find(({ routeKey }) => routeKey === 'adminProducts')?.legalEntityId).toBeNull();
   }),
@@ -491,7 +493,7 @@ it.effect('refuses narrowing an unrelated reader or another company instead of b
 
 it.effect('rejects production before issuing any database statement', () =>
   Effect.gen(function* stageOnly() {
-    const state = fixture();
+    const state = yield* fixture();
     const outcome = yield* Effect.exit(state.run('apply', 'production'));
     expect(Exit.isFailure(outcome)).toBe(true);
     expect(JSON.stringify(outcome)).toContain('restricted to stage');
@@ -502,14 +504,14 @@ it.effect('rejects production before issuing any database statement', () =>
 
 it.effect('binds only the job worker for enrolled stock provisioning and refuses missing or revoked authority', () =>
   Effect.gen(function* provisionWorker() {
-    const active = fixture({ provision: 'active' });
+    const active = yield* fixture({ provision: 'active' });
     yield* active.run('apply');
     expect(active.bindings.has(provisionWorkload)).toBe(true);
     expect(active.companies.has(provisionWorkload)).toBe(false);
     yield* active.run('apply');
     yield* active.run('verify');
     for (const provision of ['missing', 'revoked'] as const) {
-      const invalid = fixture({ provision });
+      const invalid = yield* fixture({ provision });
       expect(Exit.isFailure(yield* Effect.exit(invalid.run('apply')))).toBe(true);
       expect(invalid.bindings.size).toBe(0);
     }

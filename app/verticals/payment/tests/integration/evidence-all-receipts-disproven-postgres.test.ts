@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -31,9 +31,6 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* allReceiptsDisproven() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -149,42 +146,44 @@ const confirmedCollect = Effect.fn('AllReceiptsDisproven.confirmedCollect')(func
 // (overlap). A distinct second 100k charge arriving afterwards must be held as its own OPEN debt, but it is
 // accepted as NO_CHANGE / ACCEPTED_OBSERVATION because the held full retraction empties the standing
 // confirmations, so the empty-standing rule in restatesEstablishedEffect treats it as corroboration.
-it.live('#1151 a distinct charge after a held full overlap of a partial correction is held, not corroborating', () =>
-  native(
-    Effect.gen(function* s11HeldOverlapThenDistinct() {
-      const evidence = yield* scenario();
-      const { collect, first, payment } = yield* confirmedCollect(evidence, `gopay:charge:s11-first-${randomUUID()}`);
-      yield* evidence.accept(
-        gopayStatement({
-          amount: czk(60_000),
-          correctsObservationId: first.observationId,
-          economicEffectKey: `gopay:corr:partial-${randomUUID()}`,
-          factKind: 'SOURCE_CORRECTION',
-          operationId: collect.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      const heldFull = yield* evidence.accept(
-        gopayStatement({
-          correctsObservationId: first.observationId,
-          economicEffectKey: `gopay:corr:full-${randomUUID()}`,
-          factKind: 'SOURCE_CORRECTION',
-          operationId: collect.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(heldFull).toMatchObject({ interpretation: 'HOLD' });
-      const second = yield* evidence.accept(
-        gopayStatement({
-          amount: czk(100_000),
-          economicEffectKey: `gopay:charge:s11-second-${randomUUID()}`,
-          factKind: 'COLLECTION_CONFIRMED',
-          operationId: collect.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(second.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      expect(second.reconciliationCaseId).toBeDefined();
-    }),
-  ),
-);
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1151 a distinct charge after a held full overlap of a partial correction is held, not corroborating',
+    () =>
+      Effect.gen(function* s11HeldOverlapThenDistinct() {
+        const evidence = yield* scenario();
+        const { collect, first, payment } = yield* confirmedCollect(evidence, `gopay:charge:s11-first-${randomUUID()}`);
+        yield* evidence.accept(
+          gopayStatement({
+            amount: czk(60_000),
+            correctsObservationId: first.observationId,
+            economicEffectKey: `gopay:corr:partial-${randomUUID()}`,
+            factKind: 'SOURCE_CORRECTION',
+            operationId: collect.operationId,
+            paymentId: payment.paymentId,
+          }),
+        );
+        const heldFull = yield* evidence.accept(
+          gopayStatement({
+            correctsObservationId: first.observationId,
+            economicEffectKey: `gopay:corr:full-${randomUUID()}`,
+            factKind: 'SOURCE_CORRECTION',
+            operationId: collect.operationId,
+            paymentId: payment.paymentId,
+          }),
+        );
+        expect(heldFull).toMatchObject({ interpretation: 'HOLD' });
+        const second = yield* evidence.accept(
+          gopayStatement({
+            amount: czk(100_000),
+            economicEffectKey: `gopay:charge:s11-second-${randomUUID()}`,
+            factKind: 'COLLECTION_CONFIRMED',
+            operationId: collect.operationId,
+            paymentId: payment.paymentId,
+          }),
+        );
+        expect(second.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        expect(second.reconciliationCaseId).toBeDefined();
+      }),
+  );
+});

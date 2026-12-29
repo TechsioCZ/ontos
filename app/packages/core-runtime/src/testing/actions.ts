@@ -1,4 +1,4 @@
-// @effect-diagnostics strictEffectProvide:off multipleEffectProvide:off -- Test-owned scripted database entrypoint for Action fixtures; Reactivity feeds both the scripted client and the executor. expires: 2026-12-31.
+// @effect-diagnostics multipleEffectProvide:off -- Test-owned scripted database entrypoint for Action fixtures; Reactivity feeds both the scripted client and the executor. expires: 2026-12-31.
 import { NodeCrypto } from '@effect/platform-node';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { DateTime, Deferred, Effect, flow, Layer, Option, Predicate, Schema } from 'effect';
@@ -683,15 +683,15 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
         return testSqlConnection(execute);
       });
     });
-    const database = yield* Effect.scoped(
-      Effect.gen(function* makeTestDatabase() {
-        return {
-          executor: yield* makeWithDefaults({ relations: coreRelations }).pipe(
-            Effect.provide(scriptedPgClientLayer(acquireConnection)),
-            Effect.provide(Reactivity.layer),
-          ),
-        };
-      }),
+    const database = yield* acquireConnection.pipe(
+      scriptedPgClientLayer,
+      Layer.build,
+      Effect.flatMap((services) =>
+        makeWithDefaults({ relations: coreRelations }).pipe(Effect.provideContext(services)),
+      ),
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+      Effect.map((executor) => ({ executor })),
+      Effect.scoped,
     );
     const contextAccess: ContextAccessService = {
       legalEntities: ({ legalEntityIds, permission }) =>
@@ -952,7 +952,11 @@ const actionTestHarness = Effect.fn('ActionTestHarness.make')(
         }),
     });
   },
-  (harness, _options?: ActionTestHarnessOptions) => Effect.provide(harness, NodeCrypto.layer),
+  (harness, _options?: ActionTestHarnessOptions) =>
+    Layer.build(NodeCrypto.layer).pipe(
+      Effect.flatMap((services) => Effect.provideContext(harness, services)),
+      Effect.scoped,
+    ),
 );
 
 export const makeActionTestHarness: typeof actionTestHarness = actionTestHarness;

@@ -5,7 +5,7 @@ import { IssuedPurchasingContextViewSchema } from '@app/commerce-customer-contex
 import { StorefrontPriceSchema } from '@app/commerce-storefront-api-contracts/price';
 import { STOREFRONT_OWNER_CAPABILITIES } from '@app/commerce-storefront-api-contracts/provenance';
 import { CurrentPricingDecisionResponseSchema } from '@app/pricing-contracts/current-pricing-decision';
-import { Clock, Context, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Clock, Context, Effect, Option, Redacted, Ref, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -304,7 +304,7 @@ const taxed = (answers: {
       issued,
       { quantity: { resulting: '2' }, quantityBasis: { unitRuleRevision: 1 } },
       { amount: '200.00', currencyCode: 'CZK' },
-    ).pipe(Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)));
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
     return { asked: asked.toSorted((left, right) => left.localeCompare(right)), sent, stated };
   });
 

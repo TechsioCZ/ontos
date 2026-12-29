@@ -405,9 +405,10 @@ const policyTransaction = Effect.fnUntraced(function* makePolicyTransaction(poli
       );
     }),
   );
-  const database = yield* makeWithDefaults().pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+  const pg = yield* Layer.build(
+    scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
   );
+  const database = yield* Effect.provideContext(makeWithDefaults(), pg);
   const transaction: DecisionSetReadTransaction = {
     invoke: (routine) =>
       Effect.suspend(() =>
@@ -472,7 +473,7 @@ const harness = Effect.fnUntraced(function* makeHarness(initial: Policy) {
   const store = memoryStore();
   const policy: Policy = { ...initial };
   const transact: GuestBuildTransact<DecisionSetReadTransaction> = (work) =>
-    policyTransaction(policy).pipe(Effect.flatMap(work));
+    policyTransaction(policy).pipe(Effect.flatMap(work), Effect.scoped);
   const repositoryFor = () => Effect.succeed(store.repo);
   const run = (request: CounterpartyCoverageBuildRequest) =>
     resolveCounterpartyBuildCoverageWith(request, scope, owners, transact, repositoryFor);
@@ -609,7 +610,7 @@ it.effect('never lets the Guest entrypoint continue, read or reuse a company set
     const reference = { digest: seal.digest, setId: seal.setId };
     expect(
       yield* runGuest(
-        Schema.decodeUnknownSync(guestPage)({
+        yield* Schema.decodeUnknownEffect(guestPage)({
           buildId: id(201),
           catalogBasis: catalogStamp,
           interval: { kind: 'root', terminal: true, throughProductId: p2 },
@@ -621,7 +622,7 @@ it.effect('never lets the Guest entrypoint continue, read or reuse a company set
     ).toEqual({ outcome: 'REJECTED', reason: 'BUILD_UNKNOWN', step: 'PAGE' });
     expect(
       yield* runGuest(
-        Schema.decodeUnknownSync(guestSeal)({
+        yield* Schema.decodeUnknownEffect(guestSeal)({
           buildId: id(201),
           catalogBasis: catalogStamp,
           pageCount: 1,
@@ -632,7 +633,7 @@ it.effect('never lets the Guest entrypoint continue, read or reuse a company set
     ).toEqual({ outcome: 'REJECTED', reason: 'BUILD_UNKNOWN', step: 'SEAL' });
     expect(
       yield* runGuest(
-        Schema.decodeUnknownSync(guestStatus)({
+        yield* Schema.decodeUnknownEffect(guestStatus)({
           seal: reference,
           slice: { channel: 'B2C', languageTag, marketId, storefrontAppId },
           step: 'STATUS',
@@ -641,12 +642,16 @@ it.effect('never lets the Guest entrypoint continue, read or reuse a company set
     ).toEqual({ outcome: 'UNVERIFIABLE', step: 'STATUS' });
     // The company's own STATUS is CURRENT; the same seal asked for another company is UNVERIFIABLE.
     expect(
-      yield* run(Schema.decodeUnknownSync(statusSchema)({ seal: reference, slice: sliceOf(companyA), step: 'STATUS' })),
+      yield* run(
+        yield* Schema.decodeUnknownEffect(statusSchema)({ seal: reference, slice: sliceOf(companyA), step: 'STATUS' }),
+      ),
     ).toMatchObject({
       outcome: 'CURRENT',
     });
     expect(
-      yield* run(Schema.decodeUnknownSync(statusSchema)({ seal: reference, slice: sliceOf(companyB), step: 'STATUS' })),
+      yield* run(
+        yield* Schema.decodeUnknownEffect(statusSchema)({ seal: reference, slice: sliceOf(companyB), step: 'STATUS' }),
+      ),
     ).toEqual({
       outcome: 'UNVERIFIABLE',
       step: 'STATUS',
@@ -661,7 +666,7 @@ it.effect('reports STALE once any Assortment policy change follows the seal', ()
     policy.epoch = '13';
     expect(
       yield* run(
-        Schema.decodeUnknownSync(statusSchema)({
+        yield* Schema.decodeUnknownEffect(statusSchema)({
           seal: { digest: seal.digest, setId: seal.setId },
           slice: sliceOf(companyA),
           step: 'STATUS',
@@ -720,9 +725,10 @@ const snapshotTransaction = Effect.fnUntraced(function* makeSnapshotTransaction(
   memberCount: number,
 ) {
   const connection = testSqlConnection(() => Effect.succeed(ids.map((productId) => ({ id: productId, memberCount }))));
-  const database = yield* makeWithDefaults().pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+  const pg = yield* Layer.build(
+    scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
   );
+  const database = yield* Effect.provideContext(makeWithDefaults(), pg);
   return yield* installOperationalScopeFromTransactionService({
     ...principal,
     correlationId: 'counterparty-coverage-verification',
@@ -819,6 +825,7 @@ const verifier = (
       ? Effect.succeedNone
       : policyTransaction(options.live).pipe(
           Effect.flatMap((transaction) => decideCompanyPublication(transaction, basis, company, time, refs)),
+          Effect.scoped,
           Effect.orDie,
         )) satisfies CounterpartyVerificationOwnerReads<never>['decide'],
   snapshot: (seal: GuestCoverageSeal, productIds: readonly string[]) => {
@@ -835,6 +842,7 @@ const verifier = (
       options.memberCount ?? record?.memberCount ?? 0,
     ).pipe(
       Effect.flatMap((transaction) => readCompanyVerificationSnapshot(transaction, seal, productIds)),
+      Effect.scoped,
       Effect.orDie,
     );
   },
@@ -979,7 +987,7 @@ it.effect('never verifies a company set for another company, a revoked buyer, an
       ),
     ).toEqual(unverifiable);
     // A retail buyer is no company buyer.
-    const retailContext = Schema.decodeUnknownSync(SignedInStorefrontDiscoveryContextSchema)({
+    const retailContext = yield* Schema.decodeUnknownEffect(SignedInStorefrontDiscoveryContextSchema)({
       channel: 'B2C',
       evaluatedAt: at,
       evidenceRef: `v1:${'c'.repeat(64)}`,
@@ -1021,7 +1029,7 @@ it.effect("ends a company set at the seller's first later Binding end, and fails
         outcome: 'ADMITTED',
       },
     } as const;
-    const status = Schema.decodeUnknownSync(statusSchema)({
+    const status = yield* Schema.decodeUnknownEffect(statusSchema)({
       seal: { digest: seal.digest, setId: seal.setId },
       slice: sliceOf(companyA),
       step: 'STATUS',

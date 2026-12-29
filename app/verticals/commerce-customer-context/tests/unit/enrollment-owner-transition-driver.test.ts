@@ -670,7 +670,7 @@ it.effect('refuses dispatch when claim identity or lease is missing, expired, or
           lease: {
             leaseExpiresAt: activeUntil,
             leaseToken,
-            workerId: Schema.decodeSync(EnrollmentKeySchema)('other-worker'),
+            workerId: yield* Schema.decodeEffect(EnrollmentKeySchema)('other-worker'),
           },
         }),
       }),
@@ -767,7 +767,7 @@ it.effect('reconciles a FAILED operation the owner left pending, not a terminal 
     let reconciliations = 0;
     let recordedResolution: ReconcileEnrollmentResolution | undefined;
     const pendingOperation = operation({
-      failureCode: Schema.decodeSync(EnrollmentKeySchema)(OWNER_RECONCILIATION_REQUIRED_FAILURE_CODE),
+      failureCode: yield* Schema.decodeEffect(EnrollmentKeySchema)(OWNER_RECONCILIATION_REQUIRED_FAILURE_CODE),
       status: 'FAILED',
     });
     const store = makeAttemptStore(claimResult(), {
@@ -802,7 +802,9 @@ it.effect('reconciles a FAILED operation the owner left pending, not a terminal 
 it.effect('leaves a FAILED operation the owner left pending untouched when it is still pending', () =>
   Effect.gen(function* reconcileNoEffectOnRepeatPending() {
     let reconcileOutcomeCalls = 0;
-    const pendingFailureCode = Schema.decodeSync(EnrollmentKeySchema)(OWNER_RECONCILIATION_REQUIRED_FAILURE_CODE);
+    const pendingFailureCode = yield* Schema.decodeEffect(EnrollmentKeySchema)(
+      OWNER_RECONCILIATION_REQUIRED_FAILURE_CODE,
+    );
     const pendingOperation = operation({
       failureCode: pendingFailureCode,
       status: 'FAILED',
@@ -838,8 +840,8 @@ it.effect('leaves a FAILED operation the owner left pending untouched when it is
 
 it.effect('does not classify a current Core binding without exact owner evidence', () =>
   Effect.gen(function* rejectsUnprovenCoreRead() {
-    const authBindingId = Schema.decodeSync(AuthBindingIdSchema)('80000000-0000-4000-8000-000000000001');
-    const found = Schema.decodeSync(ReadPrincipalBindingResultSchema)({
+    const authBindingId = yield* Schema.decodeEffect(AuthBindingIdSchema)('80000000-0000-4000-8000-000000000001');
+    const found = yield* Schema.decodeEffect(ReadPrincipalBindingResultSchema)({
       authBindingId,
       authenticationNamespaceId: 'ontos.commerce.portal.better-auth.v1',
       bindingRevision: 2,
@@ -884,8 +886,8 @@ it.effect('does not classify a current Core binding without exact owner evidence
 it.effect('requires original invocation provenance before invoking Core read interpretation', () =>
   Effect.gen(function* acceptsExactCoreRead() {
     let interpretations = 0;
-    const authBindingId = Schema.decodeSync(AuthBindingIdSchema)('80000000-0000-4000-8000-000000000001');
-    const found = Schema.decodeSync(ReadPrincipalBindingResultSchema)({
+    const authBindingId = yield* Schema.decodeEffect(AuthBindingIdSchema)('80000000-0000-4000-8000-000000000001');
+    const found = yield* Schema.decodeEffect(ReadPrincipalBindingResultSchema)({
       authBindingId,
       authenticationNamespaceId: 'ontos.commerce.portal.better-auth.v1',
       bindingRevision: 2,
@@ -936,8 +938,8 @@ it.effect('requires original invocation provenance before invoking Core read int
 
 it.effect('rejects a Core reservation that returns a non-current existing binding', () =>
   Effect.gen(function* rejectsNonCurrentCoreBinding() {
-    const authBindingId = Schema.decodeSync(AuthBindingIdSchema)('80000000-0000-4000-8000-000000000002');
-    const existing = Schema.decodeSync(ReservePrincipalBindingResultSchema)({
+    const authBindingId = yield* Schema.decodeEffect(AuthBindingIdSchema)('80000000-0000-4000-8000-000000000002');
+    const existing = yield* Schema.decodeEffect(ReservePrincipalBindingResultSchema)({
       authBindingId,
       bindingRevision: 4,
       bindingStatus: 'revoked',
@@ -988,15 +990,15 @@ it.effect('rejects a Core reservation that returns a non-current existing bindin
 
 it.effect('binds Core reserve and activate payloads to the original revision and invocation', () =>
   Effect.gen(function* forwardsOriginalCoreMutationIdentity() {
-    const authBindingId = Schema.decodeSync(AuthBindingIdSchema)('80000000-0000-4000-8000-000000000003');
-    const reserved = Schema.decodeSync(ReservePrincipalBindingResultSchema)({
+    const authBindingId = yield* Schema.decodeEffect(AuthBindingIdSchema)('80000000-0000-4000-8000-000000000003');
+    const reserved = yield* Schema.decodeEffect(ReservePrincipalBindingResultSchema)({
       authBindingId,
       bindingRevision: 1,
       bindingStatus: 'pending',
       outcome: 'RESERVED',
       principalId: '90000000-0000-4000-8000-000000000003',
     });
-    const activated = Schema.decodeSync(ActivatePrincipalBindingResultSchema)({
+    const activated = yield* Schema.decodeEffect(ActivatePrincipalBindingResultSchema)({
       authBindingId,
       bindingRevision: 2,
       bindingStatus: 'active',

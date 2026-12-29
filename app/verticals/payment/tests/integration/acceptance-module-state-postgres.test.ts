@@ -5,9 +5,9 @@ import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writ
 import type { ActionRuntimeService, ReadRuntimeService } from '@app/core-runtime';
 import { NodeCrypto } from '@effect/platform-node';
 import { count, eq } from 'drizzle-orm';
-import { DateTime, Effect, Predicate, Result } from 'effect';
+import { Layer, DateTime, Effect, Predicate, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -109,9 +109,6 @@ const ISSUE_1153_MATRIX = {
   suspended: { historical_read: 'allow', read: 'deny', write: 'deny' },
 } as const satisfies Readonly<Record<StateSetup, Readonly<Record<AccessClass, Decision>>>>;
 const STATE_SETUPS: readonly StateSetup[] = [...TENANT_MODULE_STATES, 'missing'];
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* acceptanceNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -235,30 +232,33 @@ const tenantFootprint = (scenario: StateScenario) => {
   );
 };
 
-interface Invocation {
+interface Invocation<E> {
   readonly access: AccessClass;
   readonly entrypointKey: string;
-  readonly run: () => Effect.Effect<unknown, unknown>;
+  readonly run: () => Effect.Effect<unknown, E, Layer.Success<typeof productionPorts>>;
 }
 
 const actionTransport = () => ({ correlationId: 'payment-acceptance-module-state', idempotencyKey: randomUUID() });
 const readTransport = { correlationId: 'payment-acceptance-module-state' } as const;
 /** The production fail-closed owner ports, as `api/index.ts` merges them into both runtimes. */
-const withProductionPorts = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  effect.pipe(Effect.provide(paymentUnavailableOwnerPortsLive), Effect.provide(UnrecordedStaffWritersLive));
-const writeInvocation = (entrypointKey: string, run: Invocation['run']): Invocation => ({
+const productionPorts = Layer.merge(paymentUnavailableOwnerPortsLive, UnrecordedStaffWritersLive);
+const writeInvocation = <E>(entrypointKey: string, run: Invocation<E>['run']): Invocation<E> => ({
   access: 'write',
   entrypointKey,
   run,
 });
-const readInvocation = (entrypointKey: string, run: Invocation['run'], access: AccessClass = 'read'): Invocation => ({
+const readInvocation = <E>(
+  entrypointKey: string,
+  run: Invocation<E>['run'],
+  access: AccessClass = 'read',
+): Invocation<E> => ({
   access,
   entrypointKey,
   run,
 });
 
 /** One valid public request for every registered Payment entrypoint (16 = 11 Actions + 5 Reads). */
-const invocations = (scenario: StateScenario): readonly Invocation[] => {
+const invocations = (scenario: StateScenario) => {
   const { authorizationId, caseId, collect, payment, runtimes, scope } = scenario;
   const { actions, reads } = runtimes;
   const principal = principalOf(scope);
@@ -387,165 +387,135 @@ const invocations = (scenario: StateScenario): readonly Invocation[] => {
   } satisfies typeof PaymentMethodApplicabilityRequestSchema.Encoded;
   return [
     writeInvocation('payment.core.configure-payment-method-enablement', () =>
-      withProductionPorts(
-        actions.runAction({
-          payload: enablement,
-          principal,
-          registration: configurePaymentMethodEnablementAction,
-          transport: actionTransport(),
-        }),
-      ),
+      actions.runAction({
+        payload: enablement,
+        principal,
+        registration: configurePaymentMethodEnablementAction,
+        transport: actionTransport(),
+      }),
     ),
     writeInvocation('payment.core.configure-payment-source-authority', () =>
-      withProductionPorts(
-        actions.runAction({
-          payload: authority,
-          principal,
-          registration: configurePaymentSourceAuthorityAction,
-          transport: actionTransport(),
-        }),
-      ),
+      actions.runAction({
+        payload: authority,
+        principal,
+        registration: configurePaymentSourceAuthorityAction,
+        transport: actionTransport(),
+      }),
     ),
     writeInvocation('payment.core.create-payment', () =>
-      withProductionPorts(
-        actions.runAction({
-          payload: intent,
-          principal,
-          registration: createPaymentAction,
-          transport: actionTransport(),
-        }),
-      ),
+      actions.runAction({
+        payload: intent,
+        principal,
+        registration: createPaymentAction,
+        transport: actionTransport(),
+      }),
     ),
     writeInvocation('payment.core.start-payment-collection', () =>
-      withProductionPorts(
-        actions.runAction({
-          payload: collection,
-          principal,
-          registration: startPaymentCollectionAction,
-          transport: actionTransport(),
-        }),
-      ),
+      actions.runAction({
+        payload: collection,
+        principal,
+        registration: startPaymentCollectionAction,
+        transport: actionTransport(),
+      }),
     ),
     writeInvocation('payment.core.issue-payment-authorization', () =>
-      withProductionPorts(
-        actions.runAction({
-          payload: issuance,
-          principal,
-          registration: issuePaymentAuthorizationAction,
-          transport: actionTransport(),
-        }),
-      ),
+      actions.runAction({
+        payload: issuance,
+        principal,
+        registration: issuePaymentAuthorizationAction,
+        transport: actionTransport(),
+      }),
     ),
     writeInvocation('payment.core.request-payment-cancellation', () =>
-      withProductionPorts(
-        actions.runAction({
-          payload: cancellation,
-          principal,
-          registration: requestPaymentCancellationAction,
-          transport: actionTransport(),
-        }),
-      ),
+      actions.runAction({
+        payload: cancellation,
+        principal,
+        registration: requestPaymentCancellationAction,
+        transport: actionTransport(),
+      }),
     ),
     writeInvocation('payment.core.request-payment-refund', () =>
-      withProductionPorts(
-        actions.runAction({
-          payload: refund,
-          principal,
-          registration: requestPaymentRefundAction,
-          transport: actionTransport(),
-        }),
-      ),
+      actions.runAction({
+        payload: refund,
+        principal,
+        registration: requestPaymentRefundAction,
+        transport: actionTransport(),
+      }),
     ),
     writeInvocation('payment.core.accept-payment-observation', () =>
-      withProductionPorts(
-        actions.runAction({
-          payload: callback,
-          principal,
-          registration: acceptPaymentObservationAction,
-          transport: actionTransport(),
-        }),
-      ),
+      actions.runAction({
+        payload: callback,
+        principal,
+        registration: acceptPaymentObservationAction,
+        transport: actionTransport(),
+      }),
     ),
     writeInvocation('payment.core.record-payment-local-evidence', () =>
-      withProductionPorts(
-        actions.runAction({
-          payload: localEvidence,
-          principal,
-          registration: recordPaymentLocalEvidenceAction,
-          transport: actionTransport(),
-        }),
-      ),
+      actions.runAction({
+        payload: localEvidence,
+        principal,
+        registration: recordPaymentLocalEvidenceAction,
+        transport: actionTransport(),
+      }),
     ),
     writeInvocation('payment.core.request-payment-operation-recovery', () =>
-      withProductionPorts(
-        actions.runAction({
-          payload: recovery,
-          principal,
-          registration: requestPaymentOperationRecoveryAction,
-          transport: actionTransport(),
-        }),
-      ),
+      actions.runAction({
+        payload: recovery,
+        principal,
+        registration: requestPaymentOperationRecoveryAction,
+        transport: actionTransport(),
+      }),
     ),
     writeInvocation('payment.core.record-payment-reconciliation-decision', () =>
-      withProductionPorts(
-        actions.runAction({
-          payload: decision,
-          principal,
-          registration: recordPaymentReconciliationDecisionAction,
-          transport: actionTransport(),
-        }),
-      ),
+      actions.runAction({
+        payload: decision,
+        principal,
+        registration: recordPaymentReconciliationDecisionAction,
+        transport: actionTransport(),
+      }),
     ),
     readInvocation('payment.core.api.payment-method-applicability', () =>
-      withProductionPorts(
-        reads.runRead({
-          input: applicability,
-          principal,
-          registration: paymentMethodApplicabilityRead,
-          transport: readTransport,
-        }),
-      ),
+      reads.runRead({
+        input: applicability,
+        principal,
+        registration: paymentMethodApplicabilityRead,
+        transport: readTransport,
+      }),
     ),
     readInvocation('payment.core.api.current-payment', () =>
-      withProductionPorts(
-        reads.runRead({
-          input: { paymentId: payment.paymentId },
-          principal,
-          registration: currentPaymentRead,
-          transport: readTransport,
-        }),
-      ),
+      reads.runRead({
+        input: { paymentId: payment.paymentId },
+        principal,
+        registration: currentPaymentRead,
+        transport: readTransport,
+      }),
     ),
     readInvocation('payment.core.api.payment-authorization-validation', () =>
-      withProductionPorts(
-        reads.runRead({
-          input: { authorizationId, binding },
-          principal,
-          registration: paymentAuthorizationValidationRead,
-          transport: readTransport,
-        }),
-      ),
+      reads.runRead({
+        input: { authorizationId, binding },
+        principal,
+        registration: paymentAuthorizationValidationRead,
+        transport: readTransport,
+      }),
     ),
     readInvocation('payment.core.api.payment-reconciliation-debt', () =>
-      withProductionPorts(
-        reads.runRead({ input: {}, principal, registration: paymentReconciliationDebtRead, transport: readTransport }),
-      ),
+      reads.runRead({ input: {}, principal, registration: paymentReconciliationDebtRead, transport: readTransport }),
     ),
     readInvocation(
       'payment.core.api.payment-history',
       () =>
-        withProductionPorts(
-          reads.runRead({
-            input: { paymentId: payment.paymentId },
-            principal,
-            registration: paymentHistoryRead,
-            transport: readTransport,
-          }),
-        ),
+        reads.runRead({
+          input: { paymentId: payment.paymentId },
+          principal,
+          registration: paymentHistoryRead,
+          transport: readTransport,
+        }),
       'historical_read',
     ),
   ];
 };
+
+type InvocationFailure = Effect.Error<ReturnType<ReturnType<typeof invocations>[number]['run']>>;
 
 interface Observed {
   readonly decision: Decision;
@@ -555,7 +525,7 @@ interface Observed {
 }
 
 /** Runs one entrypoint and reports whether the Core gate admitted it, from the runtime's own stages. */
-const observe = (scenario: StateScenario, invocation: Invocation) =>
+const observe = (scenario: StateScenario, invocation: Invocation<InvocationFailure>) =>
   Effect.gen(function* observeInvocation() {
     scenario.stages.length = 0;
     const result = yield* Effect.result(invocation.run());
@@ -573,102 +543,103 @@ const observe = (scenario: StateScenario, invocation: Invocation) =>
     } satisfies Observed;
   });
 
-for (const state of STATE_SETUPS) {
-  it.live(`#1153 Module State ${state}: every registered Payment entrypoint is gated exactly as the #1153 matrix`, () =>
-    native(
-      Effect.gen(function* moduleStateRow() {
-        const scenario = yield* stateScenario(state);
-        const before = yield* tenantFootprint(scenario);
-        const observed: Observed[] = [];
-        const all = invocations(scenario);
-        for (const invocation of all) {
-          observed.push(yield* observe(scenario, invocation));
-        }
-        expect(observed.map((entry) => [entry.entrypointKey, entry.decision])).toEqual(
-          all.map((invocation) => [invocation.entrypointKey, ISSUE_1153_MATRIX[state][invocation.access]]),
-        );
-        // A denial is the typed Core Module State refusal, decided before any owner handler runs.
-        for (const denied of observed.filter((entry) => entry.decision === 'deny')) {
-          expect([denied.entrypointKey, denied.failureTag, denied.handlerExecuted]).toEqual([
-            denied.entrypointKey,
-            'ModuleStateDeniedError',
-            false,
-          ]);
-        }
-        if (state !== 'active') {
-          // No write is admitted outside `active`: the Tenant's Payment rows and Outbox are untouched.
-          expect(yield* tenantFootprint(scenario)).toEqual(before);
-        }
-      }),
-    ),
+const suspendedPaymentScenario = Effect.gen(function* suspendedPayment() {
+  const scenario = yield* stateScenario('suspended');
+  const all = invocations(scenario);
+  const run = (entrypointKey: string) =>
+    Effect.gen(function* runEntrypoint() {
+      const invocation: Invocation<InvocationFailure> | undefined = all.find(
+        (candidate) => candidate.entrypointKey === entrypointKey,
+      );
+      expect(invocation).toBeDefined();
+      return yield* Effect.result(invocation === undefined ? Effect.void : invocation.run());
+    });
+  const before = yield* tenantFootprint(scenario);
+
+  // The declared immutable projection returns the retained history of the old Payment.
+  const history = yield* scenario.evidence.history(scenario.payment.paymentId);
+  expect(history).toMatchObject({
+    currentValidityClaimed: false,
+    operations: [
+      {
+        binding: GATEWAY_BINDING,
+        operationId: scenario.collect.operationId,
+        operationKey: 'collect-retained',
+        operationKind: 'COLLECT',
+      },
+    ],
+    projection: 'HISTORICAL_IMMUTABLE',
+    transitions: [{ causeKind: 'CREATION', operationId: scenario.collect.operationId, toOutcome: 'PENDING' }],
+  });
+
+  // Callback acceptance, local evidence, refund, cancellation and recovery stay denied by Core.
+  for (const key of [
+    'payment.core.accept-payment-observation',
+    'payment.core.record-payment-local-evidence',
+    'payment.core.request-payment-refund',
+    'payment.core.request-payment-cancellation',
+    'payment.core.request-payment-operation-recovery',
+    'payment.core.record-payment-reconciliation-decision',
+  ]) {
+    const result = yield* run(key);
+    expect([key, Result.isFailure(result) && Predicate.isTagged(result.failure, 'ModuleStateDeniedError')]).toEqual([
+      key,
+      true,
+    ]);
+  }
+  // historical_read is not a fallback: the Current read of the same Payment is refused, not answered
+  // from history, and Current proof validation is refused too.
+  for (const key of ['payment.core.api.current-payment', 'payment.core.api.payment-authorization-validation']) {
+    const result = yield* run(key);
+    expect([key, Result.isFailure(result) && Predicate.isTagged(result.failure, 'ModuleStateDeniedError')]).toEqual([
+      key,
+      true,
+    ]);
+  }
+  // The unresolved COLLECT keeps its original outcome; no observation, recovery or refund was recorded.
+  const after = yield* tenantFootprint(scenario);
+  expect(after).toEqual(before);
+  expect(after.operations).toEqual([{ outcome: 'PENDING', revision: 1 }]);
+});
+
+it.layer(Layer.merge(NodeCrypto.layer, productionPorts), { excludeTestServices: true })((suite) => {
+  for (const state of STATE_SETUPS) {
+    suite.effect(
+      `#1153 Module State ${state}: every registered Payment entrypoint is gated exactly as the #1153 matrix`,
+      () =>
+        Effect.gen(function* moduleStateRow() {
+          const scenario = yield* stateScenario(state);
+          const before = yield* tenantFootprint(scenario);
+          const observed: Observed[] = [];
+          const all = invocations(scenario);
+          for (const invocation of all) {
+            observed.push(yield* observe(scenario, invocation));
+          }
+          expect(observed.map((entry) => [entry.entrypointKey, entry.decision])).toEqual(
+            all.map((invocation) => [invocation.entrypointKey, ISSUE_1153_MATRIX[state][invocation.access]]),
+          );
+          // A denial is the typed Core Module State refusal, decided before any owner handler runs.
+          for (const denied of observed.filter((entry) => entry.decision === 'deny')) {
+            expect([denied.entrypointKey, denied.failureTag, denied.handlerExecuted]).toEqual([
+              denied.entrypointKey,
+              'ModuleStateDeniedError',
+              false,
+            ]);
+          }
+          if (state !== 'active') {
+            // No write is admitted outside `active`: the Tenant's Payment rows and Outbox are untouched.
+            expect(yield* tenantFootprint(scenario)).toEqual(before);
+          }
+        }),
+    );
+  }
+
+  suite.effect(
+    '#1153 Historical information does not authorize suspended-module writes: history is returned, callback, refund and recovery are denied',
+    () => suspendedPaymentScenario,
   );
-}
 
-it.live(
-  '#1153 Historical information does not authorize suspended-module writes: history is returned, callback, refund and recovery are denied',
-  () =>
-    native(
-      Effect.gen(function* suspendedPayment() {
-        const scenario = yield* stateScenario('suspended');
-        const all = invocations(scenario);
-        const run = (entrypointKey: string) =>
-          Effect.gen(function* runEntrypoint() {
-            const invocation = all.find((candidate) => candidate.entrypointKey === entrypointKey);
-            expect(invocation).toBeDefined();
-            return yield* Effect.result(invocation === undefined ? Effect.void : invocation.run());
-          });
-        const before = yield* tenantFootprint(scenario);
-
-        // The declared immutable projection returns the retained history of the old Payment.
-        const history = yield* scenario.evidence.history(scenario.payment.paymentId);
-        expect(history).toMatchObject({
-          currentValidityClaimed: false,
-          operations: [
-            {
-              binding: GATEWAY_BINDING,
-              operationId: scenario.collect.operationId,
-              operationKey: 'collect-retained',
-              operationKind: 'COLLECT',
-            },
-          ],
-          projection: 'HISTORICAL_IMMUTABLE',
-          transitions: [{ causeKind: 'CREATION', operationId: scenario.collect.operationId, toOutcome: 'PENDING' }],
-        });
-
-        // Callback acceptance, local evidence, refund, cancellation and recovery stay denied by Core.
-        for (const key of [
-          'payment.core.accept-payment-observation',
-          'payment.core.record-payment-local-evidence',
-          'payment.core.request-payment-refund',
-          'payment.core.request-payment-cancellation',
-          'payment.core.request-payment-operation-recovery',
-          'payment.core.record-payment-reconciliation-decision',
-        ]) {
-          const result = yield* run(key);
-          expect([
-            key,
-            Result.isFailure(result) && Predicate.isTagged(result.failure, 'ModuleStateDeniedError'),
-          ]).toEqual([key, true]);
-        }
-        // historical_read is not a fallback: the Current read of the same Payment is refused, not answered
-        // from history, and Current proof validation is refused too.
-        for (const key of ['payment.core.api.current-payment', 'payment.core.api.payment-authorization-validation']) {
-          const result = yield* run(key);
-          expect([
-            key,
-            Result.isFailure(result) && Predicate.isTagged(result.failure, 'ModuleStateDeniedError'),
-          ]).toEqual([key, true]);
-        }
-        // The unresolved COLLECT keeps its original outcome; no observation, recovery or refund was recorded.
-        const after = yield* tenantFootprint(scenario);
-        expect(after).toEqual(before);
-        expect(after.operations).toEqual([{ outcome: 'PENDING', revision: 1 }]);
-      }),
-    ),
-);
-
-it.live('#1153 quarantine denies every Payment entrypoint, including the historical projection', () =>
-  native(
+  suite.effect('#1153 quarantine denies every Payment entrypoint, including the historical projection', () =>
     Effect.gen(function* quarantinedPayment() {
       const scenario = yield* stateScenario('quarantined');
       const history = yield* Effect.flip(scenario.evidence.history(scenario.payment.paymentId));
@@ -685,11 +656,9 @@ it.live('#1153 quarantine denies every Payment entrypoint, including the histori
       );
       expect(Predicate.isTagged(recovery, 'ModuleStateDeniedError')).toBe(true);
     }),
-  ),
-);
+  );
 
-it.live('#1153 inactive and archived Payment keep history readable while Current reads stay denied', () =>
-  native(
+  suite.effect('#1153 inactive and archived Payment keep history readable while Current reads stay denied', () =>
     Effect.gen(function* retiredPayment() {
       for (const state of ['inactive', 'archived'] as const) {
         const scenario = yield* stateScenario(state);
@@ -706,5 +675,5 @@ it.live('#1153 inactive and archived Payment keep history readable while Current
         expect([state, Predicate.isTagged(current, 'ModuleStateDeniedError')]).toEqual([state, true]);
       }
     }),
-  ),
-);
+  );
+});

@@ -1,5 +1,5 @@
 import { D24Reader } from '@app/storefront-foundation/d24';
-import { Clock, Deferred, Duration, Effect, Fiber, Option } from 'effect';
+import { Layer, Clock, Deferred, Duration, Effect, Fiber, Option } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -27,15 +27,17 @@ const expectProductReads = (world: ReturnType<typeof productWorld>, path: string
 
 const request = (options: ProductWorldOptions, rawPath: string, method = 'GET', requestedHost = host) => {
   const world = productWorld(options);
-  return decideWithin(BUDGET)({
-    headers: new Headers({ host: requestedHost }),
-    method,
-    rawPath,
-    rawQuery: '',
-  }).pipe(
-    Effect.provide(world.layer),
-    Effect.map((decision) => ({ decision, world })),
-  );
+  return Effect.flatMap(Layer.build(world.layer), (services) =>
+    Effect.provideContext(
+      decideWithin(BUDGET)({
+        headers: new Headers({ host: requestedHost }),
+        method,
+        rawPath,
+        rawQuery: '',
+      }),
+      services,
+    ),
+  ).pipe(Effect.map((decision) => ({ decision, world })));
 };
 
 const bytesOf = (response: Response) =>
@@ -111,8 +113,7 @@ const timedEntry = (path: string, readMillis: number, addressOutage = false) =>
         ...reader,
         read: (input) => clock.adjust(Duration.millis(readMillis)).pipe(Effect.andThen(reader.read(input))),
       })),
-      Effect.provide(world.server),
-      Effect.provide(FrameworkScripts.layer),
+      Effect.provideContext(yield* Layer.build(Layer.merge(world.server, FrameworkScripts.layer))),
       // Advance the masking sleep immediately. Leave the longer request timeouts pending.
       Effect.provideService(Clock.Clock, {
         ...clock,

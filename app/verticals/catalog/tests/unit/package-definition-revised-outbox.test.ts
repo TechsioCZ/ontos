@@ -95,40 +95,42 @@ const context = (revise: PackagePersistence['revise']) => {
 };
 
 describe('Package Definition committed revision event', () => {
-  it.effect('links one message to the exact committed successor revision without claiming it is Current', () =>
-    Effect.gen(function* revisedEvent() {
-      const state = context(() =>
-        Effect.succeed({ _tag: 'revised', contentRevision: revision, definitionRef: trustedRef }),
-      );
-      yield* handleRevisePackageDefinition(payload, state.value);
-      expect(state.events).toHaveLength(1);
-      expect(state.events[0]?.eventType).toBe('commerce.catalog.package-definition-revised.v1');
-      expect(state.events[0]?.subjectResourceId).toBe(definitionRef.resourceId);
-      expect(state.outbox).toHaveLength(1);
-      expect(state.outbox[0]?.event).toBe(state.events[0]?.reference);
-      expect(state.outbox[0]?.message).toMatchObject({
-        payloadJson: {
-          changeKind: 'physical_change',
-          contentRevision: revision,
-          definitionRef: trustedRef,
-          effectiveAt,
-          tenantId,
-        },
-        producerModuleKey: 'commerce.catalog',
-        topic: 'commerce.catalog.package-definition-revised.v1',
-      });
-      expect(Object.keys(state.outbox[0]?.message.payloadJson ?? {})).not.toContain('currentAtCommit');
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('links one message to the exact committed successor revision without claiming it is Current', () =>
+      Effect.gen(function* revisedEvent() {
+        const state = context(() =>
+          Effect.succeed({ _tag: 'revised', contentRevision: revision, definitionRef: trustedRef }),
+        );
+        yield* handleRevisePackageDefinition(payload, state.value);
+        expect(state.events).toHaveLength(1);
+        expect(state.events[0]?.eventType).toBe('commerce.catalog.package-definition-revised.v1');
+        expect(state.events[0]?.subjectResourceId).toBe(definitionRef.resourceId);
+        expect(state.outbox).toHaveLength(1);
+        expect(state.outbox[0]?.event).toBe(state.events[0]?.reference);
+        expect(state.outbox[0]?.message).toMatchObject({
+          payloadJson: {
+            changeKind: 'physical_change',
+            contentRevision: revision,
+            definitionRef: trustedRef,
+            effectiveAt,
+            tenantId,
+          },
+          producerModuleKey: 'commerce.catalog',
+          topic: 'commerce.catalog.package-definition-revised.v1',
+        });
+        expect(Object.keys(state.outbox[0]?.message.payloadJson ?? {})).not.toContain('currentAtCommit');
+      }).pipe(withUnrecordedStaffWrites),
+    );
 
-  it.effect('emits no completed-change event for a rejected revision', () =>
-    Effect.gen(function* rejectedRevision() {
-      const state = context(() => Effect.succeed({ _tag: 'stale', actualRevision: 3 }));
-      yield* handleRevisePackageDefinition(payload, state.value).pipe(Effect.flip);
-      expect(state.events).toHaveLength(0);
-      expect(state.outbox).toHaveLength(0);
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('emits no completed-change event for a rejected revision', () =>
+      Effect.gen(function* rejectedRevision() {
+        const state = context(() => Effect.succeed({ _tag: 'stale', actualRevision: 3 }));
+        yield* handleRevisePackageDefinition(payload, state.value).pipe(Effect.flip);
+        expect(state.events).toHaveLength(0);
+        expect(state.outbox).toHaveLength(0);
+      }).pipe(withUnrecordedStaffWrites),
+    );
+  });
 
   it('requires an exact tenant and matching Package Definition revision in the published payload', () => {
     const valid = {

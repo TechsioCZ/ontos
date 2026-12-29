@@ -222,7 +222,7 @@ it.effect(
 
 it.effect('groups records by kind and keeps same-title records independently navigable', () =>
   Effect.gen(function* groupedResults() {
-    const crmModuleId = Schema.decodeUnknownSync(ModuleIdSchema)('work.tasks');
+    const crmModuleId = yield* Schema.decodeUnknownEffect(ModuleIdSchema)('work.tasks');
     const hit = (resourceId: string, title: string, context: string): OntosSearchResult => ({
       context,
       kind: 'resource',
@@ -247,7 +247,7 @@ it.effect('groups records by kind and keeps same-title records independently nav
             opens: { kind: 'record-view' },
             ref: {
               moduleId: inventoryModuleId,
-              resourceId: Schema.decodeUnknownSync(ResourceIdSchema)('unit-1'),
+              resourceId: yield* Schema.decodeUnknownEffect(ResourceIdSchema)('unit-1'),
               resourceType: 'commerce.catalog.product',
             },
             title: 'Invoice stand',

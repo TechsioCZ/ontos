@@ -1,7 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { productVariants, products } from '../../src/database/schema.ts';
 import { catalogSelectionMembershipForScope } from '../../src/persistence/catalog-selection-membership.ts';
@@ -35,8 +35,8 @@ const selectedRows = (rows: readonly object[]) => {
   return { where: () => ({ for: () => ({ limit: () => effect }) }) };
 };
 
-describe('Catalog Selection membership', () => {
-  it.effect('does not query across tenant scope', () =>
+it.layer(NodeCrypto.layer)('Catalog Selection membership', (suite) => {
+  suite.effect('does not query across tenant scope', () =>
     Effect.gen(function* rejectForeignTenant() {
       const transaction = {
         select: () => {
@@ -49,10 +49,10 @@ describe('Catalog Selection membership', () => {
         variantRef,
       );
       expect(result).toEqual({ reason: 'WRONG_SCOPE', status: 'INVALID' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('issues only for the locked Product and Variant Current rows', () =>
+  suite.effect('issues only for the locked Product and Variant Current rows', () =>
     Effect.gen(function* issueMembership() {
       const locked: object[] = [];
       const transaction = {
@@ -74,10 +74,10 @@ describe('Catalog Selection membership', () => {
         expect(result.membership.productRef).toEqual(productRef);
         expect(result.membership.source).toBe('CATALOG_OWNER_CURRENT_READ');
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects a Variant belonging to another Product', () =>
+  suite.effect('rejects a Variant belonging to another Product', () =>
     Effect.gen(function* rejectWrongProduct() {
       const transaction = {
         select: () => ({
@@ -94,6 +94,6 @@ describe('Catalog Selection membership', () => {
         reason: 'WRONG_PRODUCT',
         status: 'INVALID',
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

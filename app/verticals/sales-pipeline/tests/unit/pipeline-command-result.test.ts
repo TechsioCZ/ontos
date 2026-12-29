@@ -70,6 +70,7 @@ beforeEach(() => {
 });
 it.live('a parked proposal never reaches committed command callbacks or revision retries', () =>
   Effect.gen(function* pending() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     let committed = false;
     const receipt = yield* applyPipelineCommand(command, 7).pipe(
@@ -85,25 +86,27 @@ it.live('a parked proposal never reaches committed command callbacks or revision
     yield* networkIdle;
     expect(commands).toHaveLength(1);
     expect(reads).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('a parked guarded save reports proposed rather than adopting a fabricated revision', () =>
   Effect.gen(function* pendingSave() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const result = yield* opportunitySaveResult(applyPipelineCommandIfUnchanged(command, 7, () => true));
     expect(result).toBe('proposed');
     yield* networkIdle;
     expect(commands).toHaveLength(1);
     expect(reads).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('only a decoded committed owner result publishes its actual revision', () =>
   Effect.gen(function* committed() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const result = yield* Schema.decodeUnknownEffect(ApplyCommandResultSchema)({ opportunities: [], revision: 8 });
     response = result;
     expect(yield* applyPipelineCommand(command, 7)).toStrictEqual(result);
     yield* networkIdle;
     expect(commands).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );

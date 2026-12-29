@@ -194,7 +194,7 @@ describe('Stock Correction source evidence persistence', () => {
       const foreignFailure = yield* foreignScopePersistence.appendTrusted(evidence).pipe(Effect.flip);
       expect(foreignFailure).toMatchObject({ code: 'stock_correction_unavailable', retryable: true });
 
-      const invalidOrder = Schema.decodeUnknownSync(OntosWmsStockCorrectionSourceEvidenceSchema)({
+      const invalidOrder = yield* Schema.decodeUnknownEffect(OntosWmsStockCorrectionSourceEvidenceSchema)({
         ...evidence,
         orderingEvidence: { _tag: 'SOURCE_REVISION', revision: '42' },
       });

@@ -177,7 +177,7 @@ const makeFixture = (mode: Mode, write?: { readonly body: unknown; readonly orig
         returnHeaders: true,
       }),
     );
-    const providerSubjectId = Schema.decodeUnknownSync(CommercePortalAuthProviderSubjectIdSchema)(
+    const providerSubjectId = yield* Schema.decodeUnknownEffect(CommercePortalAuthProviderSubjectIdSchema)(
       signedUp.response.user.id,
     );
     const cookie = signedUp.headers

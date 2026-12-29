@@ -185,7 +185,7 @@ it.effect('reads a line saved with a trailing tab, which the CHECK constraints l
       commerceOnlyAddPayload,
       { actionInvocationId, principalId },
     );
-    const { origin } = Schema.encodeSync(SavedAddressSchema)(result.address);
+    const { origin } = yield* Schema.encodeEffect(SavedAddressSchema)(result.address);
     expect(origin).toEqual({ kind: 'COMMERCE_ONLY', postalAddress: postal });
   }),
 );

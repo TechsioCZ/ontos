@@ -1,5 +1,4 @@
 import { provisionFixtureStaffSearch, testActionAccessScopeIds } from '@app/core-runtime/testing/actions';
-// @effect-diagnostics strictEffectProvide:off -- Integration test entrypoint composes its layers once; expires: 2027-03-31.
 /*
  * Merchandise prices goods with the VAT rates Tax publishes for the selling company. This proves that call
  * through Tax's own deployment root on PostgreSQL and SpiceDB: an authorized staff member records the company's
@@ -374,204 +373,208 @@ const statusOf = <A, E, R>(call: Effect.Effect<A, E, R>) =>
     }),
   );
 
-it.live(
-  'Merchandise reads the selling company VAT rates and regime from Tax for a staff member without Tax rights',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* merchandiseDelegatedRateRead() {
-        const snapshot = yield* compositionSnapshot;
-        const { revision } = snapshot.composition;
-        const moduleOf = (appId: string) =>
-          Effect.fromOption(
-            Option.fromNullishOr(snapshot.composition.modules.find((module) => module.deployment.appId === appId)),
-          ).pipe(Effect.orDie);
-        const [merchandiseModule, undeclaredModule] = yield* Effect.all([
-          moduleOf(MERCHANDISE_APP),
-          moduleOf(UNDECLARED_APP),
-        ]);
-        const admin = yield* adminClient;
-        yield* installCompositionAuthority(admin, revision);
-        const realm = yield* seedRealm(admin, snapshot);
-        // The author holds exactly Tax's rule and regime authoring rights; the staff member holds only a
-        // Merchandise right, so nothing in Tax admits them on their own.
-        yield* grantTestTenantRoleAccess({
-          ...(yield* environmentTestAccessTarget),
-          holders: [
-            {
-              capabilityKeys: ['commerce.tax.seller-vat-regime-declaration.declare'],
-              principalId: realm.author.principalId,
-            },
-            { capabilityKeys: ['demo.merchandise.api-records.read'], principalId: realm.staff.principalId },
-          ],
-          legalEntityIds: [realm.payerCompanyId, realm.nonPayerCompanyId],
-          tenantId: realm.tenantId,
-        });
-
-        const createCapability = 'commerce.tax.tax-rule.create';
-        yield* grantTestTenantRoleAccess({
-          ...(yield* environmentTestAccessTarget),
-          assignmentScope: 'companies',
-          holders: [{ capabilityKeys: [createCapability], principalId: realm.author.principalId }],
-          legalEntityIds: [realm.payerCompanyId],
-          tenantId: realm.tenantId,
-        });
-
-        // Tax's own deployment root; only the release source it fetches is answered by the fixture.
-        const runtime = yield* serveTaxRoot(snapshot);
-        const throughTax = <A, E, R>(call: Effect.Effect<A, E, R>) =>
-          call.pipe(
-            Effect.provideService(FetchHttpClient.Fetch, (input, init) => runtime.handler(new Request(input, init))),
-          );
-        const read = { baseUrl: TAX_ORIGIN, compositionRevision: revision };
-        const write = uuid.pipe(Effect.map((idempotencyKey) => ({ ...read, idempotencyKey })));
-        const correlation = uuid.pipe(Effect.map((id) => `tax-delegation-${id}`));
-        const sign = yield* makeGatewaySigner(admin);
-        const asAuthor = (companyId: string) => sign(revision, realm.author, realm.tenantId, companyId);
-        const asStaff = (companyId: string) => sign(revision, realm.staff, realm.tenantId, companyId);
-        const viaModule = (companyId: string, module = merchandiseModule) =>
-          sign(revision, realm.staff, realm.tenantId, companyId, {
-            appId: module.deployment.appId,
-            buildMarker: module.deployment.buildMarker,
-            principalId: realm.merchandiseService,
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'Merchandise reads the selling company VAT rates and regime from Tax for a staff member without Tax rights',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* merchandiseDelegatedRateRead() {
+          const snapshot = yield* compositionSnapshot;
+          const { revision } = snapshot.composition;
+          const moduleOf = (appId: string) =>
+            Effect.fromOption(
+              Option.fromNullishOr(snapshot.composition.modules.find((module) => module.deployment.appId === appId)),
+            ).pipe(Effect.orDie);
+          const [merchandiseModule, undeclaredModule] = yield* Effect.all([
+            moduleOf(MERCHANDISE_APP),
+            moduleOf(UNDECLARED_APP),
+          ]);
+          const admin = yield* adminClient;
+          yield* installCompositionAuthority(admin, revision);
+          const realm = yield* seedRealm(admin, snapshot);
+          // The author holds exactly Tax's rule and regime authoring rights; the staff member holds only a
+          // Merchandise right, so nothing in Tax admits them on their own.
+          yield* grantTestTenantRoleAccess({
+            ...(yield* environmentTestAccessTarget),
+            holders: [
+              {
+                capabilityKeys: ['commerce.tax.seller-vat-regime-declaration.declare'],
+                principalId: realm.author.principalId,
+              },
+              { capabilityKeys: ['demo.merchandise.api-records.read'], principalId: realm.staff.principalId },
+            ],
+            legalEntityIds: [realm.payerCompanyId, realm.nonPayerCompanyId],
+            tenantId: realm.tenantId,
           });
-        const effectiveFrom = DateTime.makeUnsafe('2024-01-01T00:00:00.000Z');
 
-        // The payer company: a VAT payer with a standard and a reduced rate, recorded by the author.
-        const createRule = Effect.fn('TaxMerchandiseDelegation.createRule')(function* createRule(
-          code: string,
-          ratePercent: string,
-          credential: string,
-          correlationId: string,
-        ) {
-          return yield* throughTax(
-            executeCreateTaxRuleWithAuthorization(
-              {
-                initialRevision: {
-                  compositionKind: 'EXCLUSIVE',
-                  effectiveFrom,
-                  jurisdiction: 'CZ_DOMESTIC',
-                  ratePercent,
-                  taxClassificationCode: code,
-                  treatmentCategory: 'TAXABLE',
+          const createCapability = 'commerce.tax.tax-rule.create';
+          yield* grantTestTenantRoleAccess({
+            ...(yield* environmentTestAccessTarget),
+            assignmentScope: 'companies',
+            holders: [{ capabilityKeys: [createCapability], principalId: realm.author.principalId }],
+            legalEntityIds: [realm.payerCompanyId],
+            tenantId: realm.tenantId,
+          });
+
+          // Tax's own deployment root; only the release source it fetches is answered by the fixture.
+          const runtime = yield* serveTaxRoot(snapshot);
+          const throughTax = <A, E, R>(call: Effect.Effect<A, E, R>) =>
+            call.pipe(
+              Effect.provideService(FetchHttpClient.Fetch, (input, init) => runtime.handler(new Request(input, init))),
+            );
+          const read = { baseUrl: TAX_ORIGIN, compositionRevision: revision };
+          const write = uuid.pipe(Effect.map((idempotencyKey) => ({ ...read, idempotencyKey })));
+          const correlation = uuid.pipe(Effect.map((id) => `tax-delegation-${id}`));
+          const sign = yield* makeGatewaySigner(admin);
+          const asAuthor = (companyId: string) => sign(revision, realm.author, realm.tenantId, companyId);
+          const asStaff = (companyId: string) => sign(revision, realm.staff, realm.tenantId, companyId);
+          const viaModule = (companyId: string, module = merchandiseModule) =>
+            sign(revision, realm.staff, realm.tenantId, companyId, {
+              appId: module.deployment.appId,
+              buildMarker: module.deployment.buildMarker,
+              principalId: realm.merchandiseService,
+            });
+          const effectiveFrom = DateTime.makeUnsafe('2024-01-01T00:00:00.000Z');
+
+          // The payer company: a VAT payer with a standard and a reduced rate, recorded by the author.
+          const createRule = Effect.fn('TaxMerchandiseDelegation.createRule')(function* createRule(
+            code: string,
+            ratePercent: string,
+            credential: string,
+            correlationId: string,
+          ) {
+            return yield* throughTax(
+              executeCreateTaxRuleWithAuthorization(
+                {
+                  initialRevision: {
+                    compositionKind: 'EXCLUSIVE',
+                    effectiveFrom,
+                    jurisdiction: 'CZ_DOMESTIC',
+                    ratePercent,
+                    taxClassificationCode: code,
+                    treatmentCategory: 'TAXABLE',
+                  },
+                  meaningKind: 'VAT_RATE',
+                  provenanceRef: 'zakon-235-2004',
+                  reason: 'Czech VAT rate for the selling company',
+                  stableCode: code,
                 },
-                meaningKind: 'VAT_RATE',
-                provenanceRef: 'zakon-235-2004',
-                reason: 'Czech VAT rate for the selling company',
-                stableCode: code,
-              },
-              credential,
-              correlationId,
-              yield* write,
-            ),
+                credential,
+                correlationId,
+                yield* write,
+              ),
+            );
+          });
+          expect(
+            yield* statusOf(createRule(STANDARD, '21', yield* asStaff(realm.payerCompanyId), yield* correlation)),
+          ).toBe(403);
+          const refused = yield* correlation;
+          const allowed = yield* correlation;
+          expect(yield* statusOf(createRule(STANDARD, '21', yield* asAuthor(realm.nonPayerCompanyId), refused))).toBe(
+            403,
           );
-        });
-        expect(
-          yield* statusOf(createRule(STANDARD, '21', yield* asStaff(realm.payerCompanyId), yield* correlation)),
-        ).toBe(403);
-        const refused = yield* correlation;
-        const allowed = yield* correlation;
-        expect(yield* statusOf(createRule(STANDARD, '21', yield* asAuthor(realm.nonPayerCompanyId), refused))).toBe(
-          403,
-        );
-        const standard = yield* createRule(STANDARD, '21', yield* asAuthor(realm.payerCompanyId), allowed);
-        const { principalId } = realm.author;
-        const { legalEntityScopeIds } = testActionAccessScopeIds({
-          legalEntityIds: [realm.payerCompanyId, realm.nonPayerCompanyId],
-          principalId,
-          tenantId: realm.tenantId,
-        });
-        const evidence = yield* admin.unsafe(
-          'select correlation_id, outcome, actor_principal_id, capability_key, scope_id from core.access_decision_logs where tenant_id = $1 and correlation_id in ($2, $3) order by correlation_id = $3',
-          [realm.tenantId, refused, allowed],
-        );
-        const actor = { actor_principal_id: principalId, capability_key: createCapability };
-        const admitted = { ...actor, correlation_id: allowed, outcome: 'ALLOWED', scope_id: legalEntityScopeIds[0] };
-        expect(evidence).toEqual([
-          { ...actor, correlation_id: refused, outcome: 'DENIED', scope_id: legalEntityScopeIds[1] },
-          admitted,
-          admitted,
-        ]);
-        const reduced = yield* createRule(REDUCED, '12', yield* asAuthor(realm.payerCompanyId), yield* correlation);
-        expect([standard.created, reduced.created]).toEqual([true, true]);
-        const declare = Effect.fn('TaxMerchandiseDelegation.declare')(function* declare(
-          companyId: string,
-          regime: 'VAT_PAYER' | 'NON_PAYER',
-        ) {
-          return yield* throughTax(
-            executeDeclareSellerVatRegimeWithAuthorization(
-              {
-                effectiveFrom,
-                expectedCurrentRevision: 0,
-                reason: 'Declared since the company was founded',
-                regime,
-              },
-              yield* asAuthor(companyId),
-              yield* correlation,
-              yield* write,
-            ),
+          const standard = yield* createRule(STANDARD, '21', yield* asAuthor(realm.payerCompanyId), allowed);
+          const { principalId } = realm.author;
+          const { legalEntityScopeIds } = testActionAccessScopeIds({
+            legalEntityIds: [realm.payerCompanyId, realm.nonPayerCompanyId],
+            principalId,
+            tenantId: realm.tenantId,
+          });
+          const evidence = yield* admin.unsafe(
+            'select correlation_id, outcome, actor_principal_id, capability_key, scope_id from core.access_decision_logs where tenant_id = $1 and correlation_id in ($2, $3) order by correlation_id = $3',
+            [realm.tenantId, refused, allowed],
           );
-        });
-        expect(Predicate.isTagged(yield* declare(realm.payerCompanyId, 'VAT_PAYER'), 'DECLARED')).toBe(true);
-        expect(Predicate.isTagged(yield* declare(realm.nonPayerCompanyId, 'NON_PAYER'), 'DECLARED')).toBe(true);
+          const actor = { actor_principal_id: principalId, capability_key: createCapability };
+          const admitted = { ...actor, correlation_id: allowed, outcome: 'ALLOWED', scope_id: legalEntityScopeIds[0] };
+          expect(evidence).toEqual([
+            { ...actor, correlation_id: refused, outcome: 'DENIED', scope_id: legalEntityScopeIds[1] },
+            admitted,
+            admitted,
+          ]);
+          const reduced = yield* createRule(REDUCED, '12', yield* asAuthor(realm.payerCompanyId), yield* correlation);
+          expect([standard.created, reduced.created]).toEqual([true, true]);
+          const declare = Effect.fn('TaxMerchandiseDelegation.declare')(function* declare(
+            companyId: string,
+            regime: 'VAT_PAYER' | 'NON_PAYER',
+          ) {
+            return yield* throughTax(
+              executeDeclareSellerVatRegimeWithAuthorization(
+                {
+                  effectiveFrom,
+                  expectedCurrentRevision: 0,
+                  reason: 'Declared since the company was founded',
+                  regime,
+                },
+                yield* asAuthor(companyId),
+                yield* correlation,
+                yield* write,
+              ),
+            );
+          });
+          expect(Predicate.isTagged(yield* declare(realm.payerCompanyId, 'VAT_PAYER'), 'DECLARED')).toBe(true);
+          expect(Predicate.isTagged(yield* declare(realm.nonPayerCompanyId, 'NON_PAYER'), 'DECLARED')).toBe(true);
 
-        const now = yield* databaseNow(admin);
-        const ruleSet = Effect.fn('TaxMerchandiseDelegation.ruleSet')(function* ruleSet(
-          code: string,
-          credential: string,
-        ) {
-          return yield* throughTax(
-            executeApplicableTaxRuleSetWithAuthorization(
-              { jurisdiction: 'CZ_DOMESTIC', taxClassificationCode: code, taxRelevantTime: now },
-              credential,
+          const now = yield* databaseNow(admin);
+          const ruleSet = Effect.fn('TaxMerchandiseDelegation.ruleSet')(function* ruleSet(
+            code: string,
+            credential: string,
+          ) {
+            return yield* throughTax(
+              executeApplicableTaxRuleSetWithAuthorization(
+                { jurisdiction: 'CZ_DOMESTIC', taxClassificationCode: code, taxRelevantTime: now },
+                credential,
+                yield* correlation,
+                read,
+              ),
+            );
+          });
+          const regimeAt = Effect.fn('TaxMerchandiseDelegation.regimeAt')(function* regimeAt(credential: string) {
+            return yield* throughTax(
+              executeSellerVatRegimeAtInstantWithAuthorization({ instant: now }, credential, yield* correlation, read),
+            );
+          });
+
+          // Merchandise, for the staff member, reads both rates, the regime and the rule history.
+          const started = yield* databaseNow(admin);
+          const standardSet = yield* ruleSet(STANDARD, yield* viaModule(realm.payerCompanyId));
+          const elapsedMs = DateTime.distance(started, yield* databaseNow(admin));
+          const reducedSet = yield* ruleSet(REDUCED, yield* viaModule(realm.payerCompanyId));
+          expect(standardSet.outcome).toBe('SELECTED');
+          expect(standardSet.applicable.map((rule) => rule.ratePercent)).toEqual(['21']);
+          expect(standardSet.applicable[0]?.taxRuleRevisionRef).toEqual(standard.initialRevisionRef);
+          expect(standardSet.completeness.setFingerprint).toMatch(/^[0-9a-f]{64}$/u);
+          expect(reducedSet.applicable.map((rule) => rule.ratePercent)).toEqual(['12']);
+          const payerSelection = (yield* regimeAt(yield* viaModule(realm.payerCompanyId))).selection;
+          expect(Predicate.isTagged(payerSelection, 'DECLARED')).toBe(true);
+          expect(payerSelection).toMatchObject({ regime: 'VAT_PAYER' });
+          const history = yield* throughTax(
+            executeTaxRuleHistoryWithAuthorization(
+              { taxRuleRef: standard.taxRuleRef },
+              yield* viaModule(realm.payerCompanyId),
               yield* correlation,
               read,
             ),
           );
-        });
-        const regimeAt = Effect.fn('TaxMerchandiseDelegation.regimeAt')(function* regimeAt(credential: string) {
-          return yield* throughTax(
-            executeSellerVatRegimeAtInstantWithAuthorization({ instant: now }, credential, yield* correlation, read),
+          expect(history.revisions.map((entry) => entry.ratePercent)).toEqual(['21']);
+
+          // A non-payer company with no rules: an explicit missing outcome and a NON_PAYER regime, never a rate.
+          expect(yield* ruleSet(STANDARD, yield* viaModule(realm.nonPayerCompanyId))).toMatchObject({
+            applicable: [],
+            outcome: 'TAX_RULE_MISSING',
+          });
+          const nonPayerSelection = (yield* regimeAt(yield* viaModule(realm.nonPayerCompanyId))).selection;
+          expect(Predicate.isTagged(nonPayerSelection, 'DECLARED')).toBe(true);
+          expect(nonPayerSelection).toMatchObject({ regime: 'NON_PAYER' });
+
+          // The staff member alone holds no Tax right, and a module Tax does not name cannot act for them.
+          expect(yield* statusOf(ruleSet(STANDARD, yield* asStaff(realm.payerCompanyId)))).toBe(403);
+          expect(yield* statusOf(ruleSet(STANDARD, yield* viaModule(realm.payerCompanyId, undeclaredModule)))).toBe(
+            403,
           );
-        });
 
-        // Merchandise, for the staff member, reads both rates, the regime and the rule history.
-        const started = yield* databaseNow(admin);
-        const standardSet = yield* ruleSet(STANDARD, yield* viaModule(realm.payerCompanyId));
-        const elapsedMs = DateTime.distance(started, yield* databaseNow(admin));
-        const reducedSet = yield* ruleSet(REDUCED, yield* viaModule(realm.payerCompanyId));
-        expect(standardSet.outcome).toBe('SELECTED');
-        expect(standardSet.applicable.map((rule) => rule.ratePercent)).toEqual(['21']);
-        expect(standardSet.applicable[0]?.taxRuleRevisionRef).toEqual(standard.initialRevisionRef);
-        expect(standardSet.completeness.setFingerprint).toMatch(/^[0-9a-f]{64}$/u);
-        expect(reducedSet.applicable.map((rule) => rule.ratePercent)).toEqual(['12']);
-        const payerSelection = (yield* regimeAt(yield* viaModule(realm.payerCompanyId))).selection;
-        expect(Predicate.isTagged(payerSelection, 'DECLARED')).toBe(true);
-        expect(payerSelection).toMatchObject({ regime: 'VAT_PAYER' });
-        const history = yield* throughTax(
-          executeTaxRuleHistoryWithAuthorization(
-            { taxRuleRef: standard.taxRuleRef },
-            yield* viaModule(realm.payerCompanyId),
-            yield* correlation,
-            read,
-          ),
-        );
-        expect(history.revisions.map((entry) => entry.ratePercent)).toEqual(['21']);
-
-        // A non-payer company with no rules: an explicit missing outcome and a NON_PAYER regime, never a rate.
-        expect(yield* ruleSet(STANDARD, yield* viaModule(realm.nonPayerCompanyId))).toMatchObject({
-          applicable: [],
-          outcome: 'TAX_RULE_MISSING',
-        });
-        const nonPayerSelection = (yield* regimeAt(yield* viaModule(realm.nonPayerCompanyId))).selection;
-        expect(Predicate.isTagged(nonPayerSelection, 'DECLARED')).toBe(true);
-        expect(nonPayerSelection).toMatchObject({ regime: 'NON_PAYER' });
-
-        // The staff member alone holds no Tax right, and a module Tax does not name cannot act for them.
-        expect(yield* statusOf(ruleSet(STANDARD, yield* asStaff(realm.payerCompanyId)))).toBe(403);
-        expect(yield* statusOf(ruleSet(STANDARD, yield* viaModule(realm.payerCompanyId, undeclaredModule)))).toBe(403);
-
-        yield* Effect.logInfo(`Delegated applicable-tax-rule-set read took ${Duration.format(elapsedMs)}`);
-      }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-  120_000,
-);
+          yield* Effect.logInfo(`Delegated applicable-tax-rule-set read took ${Duration.format(elapsedMs)}`);
+        }),
+      ),
+    120_000,
+  );
+});

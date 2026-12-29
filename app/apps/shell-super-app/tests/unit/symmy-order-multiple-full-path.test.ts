@@ -165,8 +165,8 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
       resourceType: 'commerce.catalog.variant',
       tenantId,
     };
-    const catalogPage = Schema.encodeSync(CatalogSourceProductPageResponseSchema)(
-      Schema.decodeUnknownSync(CatalogSourceProductPageResponseSchema)({
+    const catalogPage = yield* Schema.encodeEffect(CatalogSourceProductPageResponseSchema)(
+      yield* Schema.decodeUnknownEffect(CatalogSourceProductPageResponseSchema)({
         count: 1,
         items: [
           {
@@ -232,8 +232,8 @@ it.effect('a variant sent with order multiple 10 is refused at 2 pieces and orde
     expect(copied).toEqual({ outcomes: { APPLIED: 1, CREATED: 0, REFUSED: 0, UNCHANGED: 0, UPDATED: 0 } });
     expect(writes).toHaveLength(1);
     // The write is the source upsert the import Action takes; decoding it as that command proves the kind.
-    const command = Schema.encodeSync(ApplyUpsertSourceProductCommandSchema)(
-      Schema.decodeUnknownSync(UpsertWriteSchema)(writes[0]).command,
+    const command = yield* Schema.encodeEffect(ApplyUpsertSourceProductCommandSchema)(
+      (yield* Schema.decodeUnknownEffect(UpsertWriteSchema)(writes[0])).command,
     );
     expect(command.variants).toEqual([
       { catalogVariantId: variantId, discountsExcluded: false, orderMultiple: 10, sku },

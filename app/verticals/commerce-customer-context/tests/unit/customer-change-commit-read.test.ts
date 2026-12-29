@@ -10,7 +10,7 @@ import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import type { TestAccessOutcome } from '@app/core-runtime/testing/access-gate';
 import { CustomerChangeCommitViewApi } from '@app/commerce-customer-context-contracts/customer-change-commits';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Predicate, Schema } from 'effect';
+import { Layer, DateTime, Effect, Predicate, Schema } from 'effect';
 import { OpenApi } from 'effect/http-api';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -83,7 +83,7 @@ const ask = Effect.fn(function* ask(input: {
       registration: customerChangeCommitRead,
       transport: { correlationId: scope.correlationId },
     })
-    .pipe(Effect.provide(harness.layer));
+    .pipe(Effect.provideContext(yield* Layer.build(harness.layer)));
   const { answer } = input;
   const exit = yield* (
     answer === undefined

@@ -1,8 +1,8 @@
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { CatalogSelectionEvidenceSchema } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Match, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Layer, Effect, Match, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
 
 import { CreateProductPayloadSchema, CreateProductResultSchema } from '../../shared/actions/create-product.ts';
 import { SetProductUnitTargetDivisibilityPayloadSchema } from '../../shared/actions/set-product-unit-target-divisibility.ts';
@@ -152,8 +152,6 @@ const categoryRow: LedgerRow = {
 };
 const hierarchyRow: LedgerRow = { ...base, assignment_revision: 7, hierarchy_revision: 3, updated_at: LEDGER_INSTANT };
 
-const provided = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
-  effect.pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(NodeCrypto.layer));
 const change = { actionInvocationId: invocationId, evidenceRefs, principalId: ledgerPrincipalId, reason };
 const variantTarget = { kind: 'VARIANT', tenantId: ledgerTenantId, variantId: variantIdOf(1) } as const;
 
@@ -305,298 +303,310 @@ const readPage = (count: number) =>
     ),
   );
 
-describe('what one Product card costs the Catalog', () => {
-  it.effect('reads a source record back without assessing or locking its Product', () =>
-    Effect.gen(function* lookups() {
-      const active = yield* lookup('ACTIVE');
-      expectCost(active.statements, {
-        after: { locks: [], statements: 7 },
-        before: { locks: [...ASSESSMENT_BEFORE, ...ASSESSMENT_BEFORE], statements: 37 },
+const creationScenario = Effect.gen(function* creation() {
+  const { statements, value } = yield* recordStatements({}, (transaction) =>
+    Effect.gen(function* create() {
+      const correlation = catalogSourceCorrelationForScope(transaction, ledgerScope);
+      yield* correlation.recoverProduct(createPayload);
+      const catalog = yield* catalogPersistenceWithCurrentSelectionEvidenceForScope(transaction, ledgerScope);
+      const outcome = yield* catalog.create({
+        actionInvocationId: invocationId,
+        description: undefined,
+        name: 'Card 1',
+        principalId: ledgerPrincipalId,
+        reason: undefined,
+        tenantId: ledgerTenantId,
+        variantId: undefined,
       });
-      expect(active.value.items[0]).toMatchObject({
-        localized: { name: 'Karta 1', revision: 1 },
-        product: { lifecycle: 'ACTIVE', name: 'Card 1', revision: 1 },
-      });
-      // An answer that does not assess the readiness does not state one either.
-      expect(active.value.items[0]?.product).not.toHaveProperty('catalogReady');
-      const draft = yield* lookup('DRAFT');
-      expectCost(draft.statements, { after: { locks: [], statements: 7 }, before: { locks: [], statements: 9 } });
-    }).pipe(provided),
-  );
-
-  it.effect('reads a page of Products together, so only the Variant locks grow with it', () =>
-    Effect.gen(function* pages() {
-      const page = yield* readPage(20);
-      expect(page.value.items).toHaveLength(20);
-      // Before: 6 for the page and 31 for each of its Products, 626 in all.
-      expect(page.statements).toHaveLength(55);
-      // The assessment and its revalidation each lock the Variants of one Product at a time.
-      expect(lockedRowsOf(page.statements).filter((lock) => lock === 'product_variants share')).toHaveLength(40);
-      const single = yield* readPage(1);
-      expect(page.statements.length - single.statements.length).toBe(2 * 19);
-    }).pipe(provided),
-  );
-
-  it.effect('gives each Product of a page the readiness of its own selection', () =>
-    Effect.gen(function* readiness() {
-      const { asked, reader } = onlyReady(productIdOf(2));
-      const { value } = yield* recordStatements(cards(3, 'ACTIVE'), (transaction) =>
-        loadCurrentProducts(transaction, ledgerScope, [1, 2, 3].map(productIdOf), reader),
-      );
-      expect(asked.map((requests) => requests.length)).toEqual([3]);
-      expect([1, 2, 3].map((index) => value.get(productIdOf(index))?.catalogReady)).toEqual([false, true, false]);
-    }).pipe(provided),
-  );
-
-  it.effect('creates a Product from the rows the inserts return', () =>
-    Effect.gen(function* creation() {
-      const { statements, value } = yield* recordStatements({}, (transaction) =>
-        Effect.gen(function* create() {
-          const correlation = catalogSourceCorrelationForScope(transaction, ledgerScope);
-          yield* correlation.recoverProduct(createPayload);
-          const catalog = yield* catalogPersistenceWithCurrentSelectionEvidenceForScope(transaction, ledgerScope);
-          const outcome = yield* catalog.create({
-            actionInvocationId: invocationId,
-            description: undefined,
-            name: 'Card 1',
-            principalId: ledgerPrincipalId,
-            reason: undefined,
-            tenantId: ledgerTenantId,
-            variantId: undefined,
-          });
-          const created = yield* Match.value(outcome).pipe(
-            Match.tag('created', ({ product, variantId }) =>
-              Schema.decodeUnknownEffect(CreateProductResultSchema)({ product, variantId }),
-            ),
-            Match.orElse(() => Effect.die('The Product was not created')),
-          );
-          yield* correlation.captureProduct(createPayload, created, invocationId);
-          return created;
-        }),
-      );
-      expectCost(statements, { after: { locks: [], statements: 6 }, before: { locks: [], statements: 9 } });
-      expect(value.product).toMatchObject({ catalogReady: false, lifecycle: 'DRAFT', name: 'Card 1', revision: 1 });
-      expect(value.product.variants.map(({ variantId }) => variantId)).toEqual([value.variantId]);
-    }).pipe(provided),
-  );
-
-  it.effect('assesses only the Product a lifecycle change returns', () =>
-    Effect.gen(function* lifecycle() {
-      const activated = yield* updateLifecycle('DRAFT');
-      expectCost(activated.statements, {
-        after: { locks: [...ASSESSMENT, ...ASSESSMENT], statements: 14 },
-        before: { locks: [...ASSESSMENT_BEFORE, ...ASSESSMENT_BEFORE], statements: 44 },
-      });
-      expect(activated.value).toMatchObject({ changed: true, product: { lifecycle: 'ACTIVE', revision: 2 } });
-      const repeated = yield* updateLifecycle('ACTIVE');
-      expectCost(repeated.statements, {
-        after: { locks: [...ASSESSMENT, ...ASSESSMENT], statements: 11 },
-        before: { locks: [...ASSESSMENT_BEFORE, ...ASSESSMENT_BEFORE], statements: 32 },
-      });
-      expect(repeated.value).toMatchObject({ changed: false, product: { revision: 1 } });
-    }).pipe(provided),
-  );
-
-  it.effect('takes the Tenant row of the Categories only to write, and after everything it can read first', () =>
-    Effect.gen(function* categories() {
-      const added = yield* assignCategory({ assigned: false, revisions: true });
-      expectCost(added.statements, {
-        after: { locks: [TENANT_ROW], statements: 6 },
-        before: { locks: [TENANT_ROW], statements: 8 },
-      });
-      expect(addedRevision(added.value)).toBe(8);
-      // Before, six more statements ran while every other category write of the Tenant waited. The Category is read
-      // again under the row, never locked: overlapping assignments would keep a change of it waiting without end.
-      const locked = added.statements.findIndex(({ lock }) => lock === 'update');
-      expect(added.statements.slice(locked + 1).map(({ kind, table }) => `${kind} ${table}`)).toEqual([
-        'select product_categories',
-        'insert product_category_assignments',
-        'update product_category_hierarchy_revisions',
-        'insert product_category_events',
-      ]);
-      // A card sent again writes nothing and no longer waits for the Tenant row at all.
-      const repeated = yield* assignCategory({ assigned: true, revisions: true });
-      expectCost(repeated.statements, {
-        after: { locks: [], statements: 1 },
-        before: { locks: [TENANT_ROW], statements: 5 },
-      });
-      expect(unchangedRevision(repeated.value)).toBe(7);
-      // The first category write of a Tenant creates its row.
-      const first = yield* assignCategory({ assigned: false, revisions: false });
-      expect(addedRevision(first.value)).toBe(1);
-      expect(lockedRowsOf(first.statements)).toEqual([TENANT_ROW, TENANT_ROW]);
-    }).pipe(provided),
-  );
-
-  it.effect('reads the localized facts of a Product once', () =>
-    Effect.gen(function* productFacts() {
-      const { statements, value } = yield* recordStatements(cards(1, 'ACTIVE'), (transaction) =>
-        localizedProductFactsPersistenceForScope(transaction, ledgerScope).changeProduct({
-          ...change,
-          expectedRevision: 1,
-          locale: 'cs-CZ',
-          productRef: productRefOf(1),
-          value: { facts: { name: 'Nová' }, kind: 'SET' },
-        }),
-      );
-      expectCost(statements, {
-        after: { locks: ['products update'], statements: 5 },
-        before: { locks: ['products update', 'product_localized_facts update'], statements: 8 },
-      });
-      expect(value).toEqual({ kind: 'CHANGED', revision: 2 });
-    }).pipe(provided),
-  );
-
-  it.effect('leaves the uniqueness of a SKU to its unique keys', () =>
-    Effect.gen(function* sku() {
-      const { statements, value } = yield* recordStatements(cards(1, 'ACTIVE'), (transaction) =>
-        skuPersistenceForScope(transaction, ledgerScope).assignFromSource(
-          { ...change, code: 'SKU-1', expectedRevision: 0, target: variantTarget },
-          { ...source, mappingRevision: 'v1', recordId: 'variant:1' },
+      const created = yield* Match.value(outcome).pipe(
+        Match.tag('created', ({ product, variantId }) =>
+          Schema.decodeUnknownEffect(CreateProductResultSchema)({ product, variantId }),
         ),
+        Match.orElse(() => Effect.die('The Product was not created')),
       );
-      expectCost(statements, {
-        after: { locks: ['product_variants update'], statements: 12 },
-        before: { locks: ['commercial_sku_reservations update', 'product_variants update'], statements: 14 },
-      });
-      expect(appliedSkuRevision(value)).toBe(1);
-    }).pipe(provided),
+      yield* correlation.captureProduct(createPayload, created, invocationId);
+      return created;
+    }),
   );
+  expectCost(statements, { after: { locks: [], statements: 6 }, before: { locks: [], statements: 9 } });
+  expect(value.product).toMatchObject({ catalogReady: false, lifecycle: 'DRAFT', name: 'Card 1', revision: 1 });
+  expect(value.product.variants.map(({ variantId }) => variantId)).toEqual([value.variantId]);
+});
 
-  it.effect('locks the Variant before the reservation when a source rename competes with a confirmed handover', () =>
-    Effect.gen(function* renameSourceSku() {
-      const current = {
-        ...base,
-        current_revision: 1,
-        display_code: 'SKU-1',
-        normalized_code: 'SKU-1',
-        package_definition_id: null,
-        product_id: productIdOf(1),
-        state: 'CURRENT',
-        updated_at: LEDGER_INSTANT,
-        variant_id: variantTarget.variantId,
-      };
-      const { statements, value } = yield* recordStatements(
-        { ...cards(1, 'ACTIVE'), commercial_sku_reservations: [current] },
-        (transaction) =>
+it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))(
+  'what one Product card costs the Catalog',
+  (suite) => {
+    suite.effect('reads a source record back without assessing or locking its Product', () =>
+      Effect.gen(function* lookups() {
+        const active = yield* lookup('ACTIVE');
+        expectCost(active.statements, {
+          after: { locks: [], statements: 7 },
+          before: { locks: [...ASSESSMENT_BEFORE, ...ASSESSMENT_BEFORE], statements: 37 },
+        });
+        expect(active.value.items[0]).toMatchObject({
+          localized: { name: 'Karta 1', revision: 1 },
+          product: { lifecycle: 'ACTIVE', name: 'Card 1', revision: 1 },
+        });
+        // An answer that does not assess the readiness does not state one either.
+        expect(active.value.items[0]?.product).not.toHaveProperty('catalogReady');
+        const draft = yield* lookup('DRAFT');
+        expectCost(draft.statements, { after: { locks: [], statements: 7 }, before: { locks: [], statements: 9 } });
+      }),
+    );
+
+    suite.effect('reads a page of Products together, so only the Variant locks grow with it', () =>
+      Effect.gen(function* pages() {
+        const page = yield* readPage(20);
+        expect(page.value.items).toHaveLength(20);
+        // Before: 6 for the page and 31 for each of its Products, 626 in all.
+        expect(page.statements).toHaveLength(55);
+        // The assessment and its revalidation each lock the Variants of one Product at a time.
+        expect(lockedRowsOf(page.statements).filter((lock) => lock === 'product_variants share')).toHaveLength(40);
+        const single = yield* readPage(1);
+        expect(page.statements.length - single.statements.length).toBe(2 * 19);
+      }),
+    );
+
+    suite.effect('gives each Product of a page the readiness of its own selection', () =>
+      Effect.gen(function* readiness() {
+        const { asked, reader } = onlyReady(productIdOf(2));
+        const { value } = yield* recordStatements(cards(3, 'ACTIVE'), (transaction) =>
+          loadCurrentProducts(transaction, ledgerScope, [1, 2, 3].map(productIdOf), reader),
+        );
+        expect(asked.map((requests) => requests.length)).toEqual([3]);
+        expect([1, 2, 3].map((index) => value.get(productIdOf(index))?.catalogReady)).toEqual([false, true, false]);
+      }),
+    );
+
+    suite.effect('creates a Product from the rows the inserts return', () => creationScenario);
+
+    suite.effect('assesses only the Product a lifecycle change returns', () =>
+      Effect.gen(function* lifecycle() {
+        const activated = yield* updateLifecycle('DRAFT');
+        expectCost(activated.statements, {
+          after: { locks: [...ASSESSMENT, ...ASSESSMENT], statements: 14 },
+          before: { locks: [...ASSESSMENT_BEFORE, ...ASSESSMENT_BEFORE], statements: 44 },
+        });
+        expect(activated.value).toMatchObject({ changed: true, product: { lifecycle: 'ACTIVE', revision: 2 } });
+        const repeated = yield* updateLifecycle('ACTIVE');
+        expectCost(repeated.statements, {
+          after: { locks: [...ASSESSMENT, ...ASSESSMENT], statements: 11 },
+          before: { locks: [...ASSESSMENT_BEFORE, ...ASSESSMENT_BEFORE], statements: 32 },
+        });
+        expect(repeated.value).toMatchObject({ changed: false, product: { revision: 1 } });
+      }),
+    );
+
+    suite.effect('takes the Tenant row of the Categories only to write, and after everything it can read first', () =>
+      Effect.gen(function* categories() {
+        const added = yield* assignCategory({ assigned: false, revisions: true });
+        expectCost(added.statements, {
+          after: { locks: [TENANT_ROW], statements: 6 },
+          before: { locks: [TENANT_ROW], statements: 8 },
+        });
+        expect(addedRevision(added.value)).toBe(8);
+        // Before, six more statements ran while every other category write of the Tenant waited. The Category is read
+        // again under the row, never locked: overlapping assignments would keep a change of it waiting without end.
+        const locked = added.statements.findIndex(({ lock }) => lock === 'update');
+        expect(added.statements.slice(locked + 1).map(({ kind, table }) => `${kind} ${table}`)).toEqual([
+          'select product_categories',
+          'insert product_category_assignments',
+          'update product_category_hierarchy_revisions',
+          'insert product_category_events',
+        ]);
+        // A card sent again writes nothing and no longer waits for the Tenant row at all.
+        const repeated = yield* assignCategory({ assigned: true, revisions: true });
+        expectCost(repeated.statements, {
+          after: { locks: [], statements: 1 },
+          before: { locks: [TENANT_ROW], statements: 5 },
+        });
+        expect(unchangedRevision(repeated.value)).toBe(7);
+        // The first category write of a Tenant creates its row.
+        const first = yield* assignCategory({ assigned: false, revisions: false });
+        expect(addedRevision(first.value)).toBe(1);
+        expect(lockedRowsOf(first.statements)).toEqual([TENANT_ROW, TENANT_ROW]);
+      }),
+    );
+
+    suite.effect('reads the localized facts of a Product once', () =>
+      Effect.gen(function* productFacts() {
+        const { statements, value } = yield* recordStatements(cards(1, 'ACTIVE'), (transaction) =>
+          localizedProductFactsPersistenceForScope(transaction, ledgerScope).changeProduct({
+            ...change,
+            expectedRevision: 1,
+            locale: 'cs-CZ',
+            productRef: productRefOf(1),
+            value: { facts: { name: 'Nová' }, kind: 'SET' },
+          }),
+        );
+        expectCost(statements, {
+          after: { locks: ['products update'], statements: 5 },
+          before: { locks: ['products update', 'product_localized_facts update'], statements: 8 },
+        });
+        expect(value).toEqual({ kind: 'CHANGED', revision: 2 });
+      }),
+    );
+
+    suite.effect('leaves the uniqueness of a SKU to its unique keys', () =>
+      Effect.gen(function* sku() {
+        const { statements, value } = yield* recordStatements(cards(1, 'ACTIVE'), (transaction) =>
           skuPersistenceForScope(transaction, ledgerScope).assignFromSource(
-            { ...change, code: 'NEW-SKU', expectedRevision: 0, target: variantTarget },
+            { ...change, code: 'SKU-1', expectedRevision: 0, target: variantTarget },
             { ...source, mappingRevision: 'v1', recordId: 'variant:1' },
           ),
-      );
-      expect(lockedRowsOf(statements)).toEqual(['product_variants update', 'commercial_sku_reservations update']);
-      expect(appliedSkuRevision(value)).toBe(1);
-    }).pipe(provided),
-  );
+        );
+        expectCost(statements, {
+          after: { locks: ['product_variants update'], statements: 12 },
+          before: { locks: ['commercial_sku_reservations update', 'product_variants update'], statements: 14 },
+        });
+        expect(appliedSkuRevision(value)).toBe(1);
+      }),
+    );
 
-  it.effect('locks a Product before its Variant for a GTIN, as the confirmation of a Variant does', () =>
-    Effect.gen(function* gtin() {
-      const { statements, value } = yield* recordStatements(cards(1, 'ACTIVE'), (transaction) =>
-        gtinPersistenceForScope(transaction, ledgerScope).confirm({
-          actionInvocationId: invocationId,
-          attributionEvidenceRef: 'fixture:erp',
-          code: '4006381333931',
-          effectiveAt: new Date(LEDGER_INSTANT),
-          expectedRevision: 0,
-          principalId: ledgerPrincipalId,
+    suite.effect(
+      'locks the Variant before the reservation when a source rename competes with a confirmed handover',
+      () =>
+        Effect.gen(function* renameSourceSku() {
+          const current = {
+            ...base,
+            current_revision: 1,
+            display_code: 'SKU-1',
+            normalized_code: 'SKU-1',
+            package_definition_id: null,
+            product_id: productIdOf(1),
+            state: 'CURRENT',
+            updated_at: LEDGER_INSTANT,
+            variant_id: variantTarget.variantId,
+          };
+          const { statements, value } = yield* recordStatements(
+            { ...cards(1, 'ACTIVE'), commercial_sku_reservations: [current] },
+            (transaction) =>
+              skuPersistenceForScope(transaction, ledgerScope).assignFromSource(
+                { ...change, code: 'NEW-SKU', expectedRevision: 0, target: variantTarget },
+                { ...source, mappingRevision: 'v1', recordId: 'variant:1' },
+              ),
+          );
+          expect(lockedRowsOf(statements)).toEqual(['product_variants update', 'commercial_sku_reservations update']);
+          expect(appliedSkuRevision(value)).toBe(1);
+        }),
+    );
+
+    suite.effect('locks a Product before its Variant for a GTIN, as the confirmation of a Variant does', () =>
+      Effect.gen(function* gtin() {
+        const { statements, value } = yield* recordStatements(cards(1, 'ACTIVE'), (transaction) =>
+          gtinPersistenceForScope(transaction, ledgerScope).confirm({
+            actionInvocationId: invocationId,
+            attributionEvidenceRef: 'fixture:erp',
+            code: '4006381333931',
+            effectiveAt: new Date(LEDGER_INSTANT),
+            expectedRevision: 0,
+            principalId: ledgerPrincipalId,
+            reason,
+            target: variantTarget,
+          }),
+        );
+        const code = 'commercial_gtin_assignments update';
+        expectCost(statements, {
+          after: { locks: [code, 'products update', 'product_variants update'], statements: 11 },
+          before: { locks: [code, 'product_variants update', 'products update'], statements: 11 },
+        });
+        expect(
+          Match.value(value).pipe(
+            Match.tag('confirmed', ({ revision }) => revision),
+            Match.orElse(() => 0),
+          ),
+        ).toBe(1);
+      }),
+    );
+
+    suite.effect('shares the Unit every Product is sold in, and locks the Product before its Variant', () =>
+      Effect.gen(function* unit() {
+        const payload = yield* Schema.decodeUnknownEffect(SetProductUnitTargetDivisibilityPayloadSchema)({
+          divisible: false,
+          evidenceRefs,
+          expectedSources: {
+            product: { resourceRef: productRefOf(1), revision: 1 },
+            variant: { resourceRef: variantRefOf(1), revision: 1 },
+          },
           reason,
-          target: variantTarget,
-        }),
-      );
-      const code = 'commercial_gtin_assignments update';
-      expectCost(statements, {
-        after: { locks: [code, 'products update', 'product_variants update'], statements: 11 },
-        before: { locks: [code, 'product_variants update', 'products update'], statements: 11 },
-      });
-      expect(
-        Match.value(value).pipe(
-          Match.tag('confirmed', ({ revision }) => revision),
-          Match.orElse(() => 0),
-        ),
-      ).toBe(1);
-    }).pipe(provided),
-  );
+          target: {
+            targetId: variantIdOf(1),
+            targetType: 'commerce.catalog.variant',
+            tenantId: ledgerTenantId,
+            unit: refOf('product-unit', unitId),
+          },
+        });
+        const { statements, value } = yield* recordStatements(
+          {
+            ...cards(1, 'ACTIVE'),
+            product_unit_rule_revisions: [{ ...base, revision: 1, rounding: 'HALF_UP', step: '1', unit_id: unitId }],
+            product_units: [
+              {
+                ...base,
+                code: 'ks',
+                current_rule_revision: 1,
+                label: 'ks',
+                lifecycle_state: 'ACTIVE',
+                unit_id: unitId,
+              },
+            ],
+          },
+          (transaction) =>
+            productUnitPersistenceForScope(
+              transaction,
+              ledgerScope,
+              productUnitTargetBasisForScope(transaction, ledgerScope),
+            ).setTargetDivisibility({ actionInvocationId: invocationId, payload, principalId: ledgerPrincipalId }),
+        );
+        const written = 'variant_unit_divisibility update';
+        expectCost(statements, {
+          after: {
+            locks: ['product_units share', 'products update', 'product_variants update', written],
+            statements: 7,
+          },
+          before: {
+            locks: ['product_units update', 'product_variants update', 'products update', written],
+            statements: 7,
+          },
+        });
+        expect(
+          Match.value(value).pipe(
+            Match.tag('divisibility_set', ({ changed }) => changed),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }),
+    );
 
-  it.effect('shares the Unit every Product is sold in, and locks the Product before its Variant', () =>
-    Effect.gen(function* unit() {
-      const payload = Schema.decodeUnknownSync(SetProductUnitTargetDivisibilityPayloadSchema)({
-        divisible: false,
-        evidenceRefs,
-        expectedSources: {
-          product: { resourceRef: productRefOf(1), revision: 1 },
-          variant: { resourceRef: variantRefOf(1), revision: 1 },
-        },
-        reason,
-        target: {
-          targetId: variantIdOf(1),
-          targetType: 'commerce.catalog.variant',
-          tenantId: ledgerTenantId,
-          unit: refOf('product-unit', unitId),
-        },
-      });
-      const { statements, value } = yield* recordStatements(
-        {
-          ...cards(1, 'ACTIVE'),
-          product_unit_rule_revisions: [{ ...base, revision: 1, rounding: 'HALF_UP', step: '1', unit_id: unitId }],
-          product_units: [
-            { ...base, code: 'ks', current_rule_revision: 1, label: 'ks', lifecycle_state: 'ACTIVE', unit_id: unitId },
-          ],
-        },
-        (transaction) =>
-          productUnitPersistenceForScope(
-            transaction,
-            ledgerScope,
-            productUnitTargetBasisForScope(transaction, ledgerScope),
-          ).setTargetDivisibility({ actionInvocationId: invocationId, payload, principalId: ledgerPrincipalId }),
-      );
-      const written = 'variant_unit_divisibility update';
-      expectCost(statements, {
-        after: {
-          locks: ['product_units share', 'products update', 'product_variants update', written],
-          statements: 7,
-        },
-        before: {
-          locks: ['product_units update', 'product_variants update', 'products update', written],
-          statements: 7,
-        },
-      });
-      expect(
-        Match.value(value).pipe(
-          Match.tag('divisibility_set', ({ changed }) => changed),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(provided),
-  );
-
-  it.effect('locks only its own Product or Variant to create a Variant and to change its texts', () =>
-    Effect.gen(function* variants() {
-      const created = yield* recordStatements({ products: [productRow(1, 'DRAFT')] }, (transaction) =>
-        variantPersistenceForScope(transaction, ledgerScope).create({
-          ...change,
-          expectedProductRevision: 1,
-          productRef: productRefOf(1),
-          variantRef: variantRefOf(1),
-        }),
-      );
-      expect(created.statements).toHaveLength(4);
-      expect(lockedRowsOf(created.statements)).toEqual(['products update', 'manufacturer_relations update']);
-      const facts = yield* recordStatements(cards(1, 'ACTIVE'), (transaction) =>
-        localizedProductFactsPersistenceForScope(transaction, ledgerScope).changeVariant({
-          ...change,
-          expectedRevision: 0,
-          locale: 'cs-CZ',
-          productRef: productRefOf(1),
-          value: { facts: { name: 'Nová' }, kind: 'SET' },
-          variantRef: variantRefOf(1),
-        }),
-      );
-      expect(facts.value).toEqual({ kind: 'CHANGED', revision: 1 });
-      expect(facts.statements).toHaveLength(10);
-      expect(lockedRowsOf(facts.statements)).toEqual(['product_variants update', 'variant_localized_facts update']);
-      // The names of the staff entry are read by the key that leads with the Product.
-      const names = facts.statements.findLast(({ table }) => table === 'variant_localized_facts');
-      expect(names?.params).toContain(productIdOf(1));
-    }).pipe(provided),
-  );
-});
+    suite.effect('locks only its own Product or Variant to create a Variant and to change its texts', () =>
+      Effect.gen(function* variants() {
+        const created = yield* recordStatements({ products: [productRow(1, 'DRAFT')] }, (transaction) =>
+          variantPersistenceForScope(transaction, ledgerScope).create({
+            ...change,
+            expectedProductRevision: 1,
+            productRef: productRefOf(1),
+            variantRef: variantRefOf(1),
+          }),
+        );
+        expect(created.statements).toHaveLength(4);
+        expect(lockedRowsOf(created.statements)).toEqual(['products update', 'manufacturer_relations update']);
+        const facts = yield* recordStatements(cards(1, 'ACTIVE'), (transaction) =>
+          localizedProductFactsPersistenceForScope(transaction, ledgerScope).changeVariant({
+            ...change,
+            expectedRevision: 0,
+            locale: 'cs-CZ',
+            productRef: productRefOf(1),
+            value: { facts: { name: 'Nová' }, kind: 'SET' },
+            variantRef: variantRefOf(1),
+          }),
+        );
+        expect(facts.value).toEqual({ kind: 'CHANGED', revision: 1 });
+        expect(facts.statements).toHaveLength(10);
+        expect(lockedRowsOf(facts.statements)).toEqual(['product_variants update', 'variant_localized_facts update']);
+        // The names of the staff entry are read by the key that leads with the Product.
+        const names = facts.statements.findLast(({ table }) => table === 'variant_localized_facts');
+        expect(names?.params).toContain(productIdOf(1));
+      }),
+    );
+  },
+);

@@ -42,7 +42,7 @@ import {
 import { NodeCrypto } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { and, eq, sql } from 'drizzle-orm';
-import { Array as Arr, DateTime, Deferred, Effect, Fiber, Option, Ref, Schema } from 'effect';
+import { Layer, Array as Arr, DateTime, Deferred, Effect, Fiber, Option, Ref, Schema } from 'effect';
 import { Statement } from 'effect/sql';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -130,7 +130,7 @@ const workerScope = Effect.fnUntraced(function* workerScope(issuer: PgClient.PgC
     defineDatabaseIdentityEnrollment([]),
   );
   const { provider } = sealGuestDiscoveryCoverageOperation;
-  const claim = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+  const claim = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
     admissionInvocationId: randomUUID(),
     bindingIncarnation: randomUUID(),
     declarationKey: 'commerce.assortment.seal-guest-discovery-coverage.read',
@@ -267,7 +267,7 @@ const verify = (
       storefrontAppId: slice.storefrontAppId,
       tenantId: scope.tenantId,
     };
-    const context = Schema.decodeUnknownSync(GuestStorefrontDiscoveryContextSchema)({
+    const context = yield* Schema.decodeUnknownEffect(GuestStorefrontDiscoveryContextSchema)({
       ...slice,
       evaluatedAt: DateTime.formatIso(yield* DateTime.now),
       guestEvidence: {
@@ -279,7 +279,7 @@ const verify = (
         },
         ownerModuleId: 'commerce.customer-context',
       },
-      materialBasis: Schema.encodeSync(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)(
+      materialBasis: yield* Schema.encodeEffect(GuestDiscoverySliceBasisResponseSchema.members[0].fields.basis)(
         materialFor(scope, applicationId),
       ),
       sellingLegalEntityId: scope.legalEntityId,
@@ -292,9 +292,14 @@ const verify = (
       guestPolicy: () => Effect.die('No policy write happens between a seal and its verification in this suite'),
       snapshot: (seal, ids) => {
         const read = inScope(runtime, scope, (tx) => readGuestCoverageVerificationSnapshot(tx, seal, ids));
-        return at === undefined
-          ? read
-          : TestClock.setTime(DateTime.toEpochMillis(at)).pipe(Effect.andThen(read), Effect.provide(TestClock.layer()));
+        if (at === undefined) {
+          return read;
+        }
+        return Effect.scoped(
+          Effect.flatMap(Layer.build(TestClock.layer()), (clock) =>
+            TestClock.setTime(DateTime.toEpochMillis(at)).pipe(Effect.andThen(read), Effect.provideContext(clock)),
+          ),
+        );
       },
     });
   });
@@ -306,7 +311,7 @@ const buildCoverage = Effect.fnUntraced(function* buildCoverage(
   expected: number,
 ) {
   const buildId = randomUUID();
-  const basis = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
+  const basis = yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)({
     incarnation: buildId,
     inventoryEpoch: '1',
     locale: slice.languageTag,
@@ -383,7 +388,7 @@ const buildCoverage = Effect.fnUntraced(function* buildCoverage(
         .where(and(eq(guestCoveragePages.buildId, buildId), eq(guestCoveragePages.pageOrdinal, 0))),
     );
     const receipt = page ?? expect.unreachable('Expected a committed PAGE receipt');
-    const candidate = Schema.decodeUnknownSync(Schema.toType(GuestCoverageSealSchema))(
+    const candidate = yield* Schema.decodeUnknownEffect(Schema.toType(GuestCoverageSealSchema))(
       {
         catalogBasis: receipt.catalogBasis,
         classificationBasis: receipt.classificationBasis,
@@ -582,7 +587,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
         // D24 browsing at an instant inside the current ALLOW, before the scheduled DENY starts, sees only the Bindings
         // current then; the build below must still end its validity at the scheduled start.
         expect(DateTime.isLessThan(DateTime.makeUnsafe(browseOperationTime), transitionAt)).toBe(true);
-        const browsed = Schema.decodeUnknownSync(CandidateRowsSchema)(
+        const browsed = yield* Schema.decodeUnknownEffect(CandidateRowsSchema)(
           yield* inScope(runtime, primary, () => client.unsafe(candidateRead.statement, candidateRead.parameters(own))),
         );
         const browsedIds = browsed.flatMap(({ payload }) => payload.bindings.map(({ bindingId }) => bindingId));
@@ -755,7 +760,7 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
             { concurrency: 1, discard: true },
           );
           // Only the sealed Seller's Bindings are candidates, whatever the settings name.
-          const candidates = Schema.decodeUnknownSync(CandidateRowsSchema)(
+          const candidates = yield* Schema.decodeUnknownEffect(CandidateRowsSchema)(
             yield* underSealedScope(
               client,
               own,

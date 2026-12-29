@@ -1,4 +1,3 @@
-import { verifyCounterpartyDiscoveryCoverageOperation } from '@app/assortment-contracts/verify-counterparty-discovery-coverage';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { formatDiscoveryClassificationBasis } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
@@ -423,17 +422,16 @@ const fixture = Effect.fnUntraced(function* fixture() {
       observe: () => Effect.die('A company is never served on the storefront fast path'),
     },
   };
+  const deniedAdmission = yield* Schema.decodeUnknownEffect(signedInStorefrontDiscoveryContextOperation.response)({
+    outcome: 'DENIED',
+  });
   const answers: ExecutionStandInAnswers<typeof listingCalls> = {
     companyCoverage: () =>
       Effect.gen(function* verify() {
         const at = yield* DateTime.now;
         return {
           _tag: 'Ok',
-          value: Schema.decodeUnknownSync(verifyCounterpartyDiscoveryCoverageOperation.response)({
-            status: 'CURRENT',
-            validFrom: DateTime.formatIso(at),
-            validUntil: DateTime.formatIso(DateTime.add(at, { minutes: 1 })),
-          }),
+          value: { status: 'CURRENT', validFrom: at, validUntil: DateTime.add(at, { minutes: 1 }) },
         } as const;
       }),
     coverage: () => Effect.die('A company is never verified as a Guest'),
@@ -449,7 +447,7 @@ const fixture = Effect.fnUntraced(function* fixture() {
         }
         return {
           _tag: 'Ok',
-          value: Schema.decodeUnknownSync(signedInStorefrontDiscoveryContextOperation.response)({ outcome: 'DENIED' }),
+          value: deniedAdmission,
         } as const;
       }),
   };

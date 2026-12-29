@@ -189,7 +189,7 @@ const registerGrant = (issuer: PgClient.PgClient, options: GrantOptions = {}) =>
 
 const expectSqlState =
   (code: string) =>
-  (operation: Effect.Effect<unknown, unknown>): Effect.Effect<void, unknown> =>
+  <A, E, R>(operation: Effect.Effect<A, E, R>) =>
     operation.pipe(
       Effect.flip,
       Effect.map((failure) =>

@@ -61,17 +61,19 @@ it.effect('the receipt produces paired full and prefix checks and an exact-only 
   }),
 );
 
-it.effect('creates a private file and never replaces an existing proof', () =>
-  Effect.gen(function* privateFile() {
-    const fs = yield* FileSystem.FileSystem;
-    const path = `${yield* fs.makeTempDirectoryScoped()}/proof.json`;
-    const fixture = Option.getOrThrow(taskProof(scope, task, query, allowed, tag));
-    yield* writeTaskProof(path, fixture);
-    expect((yield* fs.stat(path)).mode % 0o1000).toBe(0o600);
-    expect(yield* Effect.isFailure(writeTaskProof(path, fixture))).toBe(true);
-    expect(yield* fs.readFileString(path)).toBe(JSON.stringify(fixture));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('creates a private file and never replaces an existing proof', () =>
+    Effect.gen(function* privateFile() {
+      const fs = yield* FileSystem.FileSystem;
+      const path = `${yield* fs.makeTempDirectoryScoped()}/proof.json`;
+      const fixture = Option.getOrThrow(taskProof(scope, task, query, allowed, tag));
+      yield* writeTaskProof(path, fixture);
+      expect((yield* fs.stat(path)).mode % 0o1000).toBe(0o600);
+      expect(yield* Effect.isFailure(writeTaskProof(path, fixture))).toBe(true);
+      expect(yield* fs.readFileString(path)).toBe(JSON.stringify(fixture));
+    }),
+  );
+});
 
 it('no proof for missing, uncertain, cross-company or all-positive access', () => {
   for (const answers of [

@@ -1,7 +1,7 @@
 import { withD24Page } from '@app/storefront-foundation/d24';
 import { StorefrontDeployment } from '@app/storefront-foundation/host/deployment';
 import type { StorefrontMarketContext } from '@app/storefront-url-contracts';
-import { Effect } from 'effect';
+import { Context, Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { homepageReads } from '../../src/bff/homepage-reads.ts';
@@ -13,7 +13,8 @@ const pathsOf = (world: ReturnType<typeof storefrontWorld>) =>
 /** The reads of the homepage of the reference deployment, with the Market the request was already resolved for, if any. */
 const readHomepage = (world: ReturnType<typeof storefrontWorld>, market?: StorefrontMarketContext) =>
   Effect.gen(function* read() {
-    const { profile } = yield* StorefrontDeployment;
+    const services = yield* Layer.build(world.layer);
+    const { profile } = Context.get(services, StorefrontDeployment);
     const [approved] = profile.approvedHosts;
     const [served] = profile.languages;
     const context = {
@@ -22,8 +23,11 @@ const readHomepage = (world: ReturnType<typeof storefrontWorld>, market?: Storef
       host: approved?.host ?? '',
       language: served?.language ?? '',
     };
-    return yield* homepageReads(profile)({ context: market === undefined ? context : { ...context, market } });
-  }).pipe(withD24Page(6, 'test-page'), Effect.provide(world.layer));
+    return yield* homepageReads(profile)({ context: market === undefined ? context : { ...context, market } }).pipe(
+      withD24Page(6, 'test-page'),
+      Effect.provideContext(services),
+    );
+  });
 
 // review N4: a page that is handed the Market its address resolution read does not ask the owner for it again
 it.effect('reads the Content of the page in the Market it was handed, without asking the owner for the Market', () =>

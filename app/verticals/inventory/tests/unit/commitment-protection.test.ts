@@ -115,7 +115,7 @@ const stockItem = Schema.decodeUnknownSync(StockItemSchema)({
 const buildConfirmation = () =>
   Effect.gen(function* fixture() {
     const reservation = yield* establishInventoryReservation(
-      Schema.decodeUnknownSync(EstablishInventoryReservationInputSchema)({
+      yield* Schema.decodeUnknownEffect(EstablishInventoryReservationInputSchema)({
         authority: {
           configurationId,
           customerConfigurationId: 'customer-configuration-primary',
@@ -168,16 +168,16 @@ const buildConfirmation = () =>
         ],
       }),
     );
-    const confirmationRef = Schema.decodeUnknownSync(ReservationConfirmationRefSchema)({
+    const confirmationRef = yield* Schema.decodeUnknownEffect(ReservationConfirmationRefSchema)({
       moduleId: 'commerce.inventory',
       resourceId: confirmationId,
       resourceType: 'commerce.inventory.reservation-confirmation',
       tenantId,
     });
-    const confirmationEffectId = Schema.decodeUnknownSync(ReservationAuthorityEffectIdSchema)(
+    const confirmationEffectId = yield* Schema.decodeUnknownEffect(ReservationAuthorityEffectIdSchema)(
       'effect:confirmation:attempt-1',
     );
-    const confirmationEvidence = Schema.decodeUnknownSync(AuthoritativeReservationEvidenceSchema)({
+    const confirmationEvidence = yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
       effectId: confirmationEffectId,
       evidence: {
         allocations: reservation.requirements.flatMap(({ allocations }) =>
@@ -551,9 +551,9 @@ describe('Inventory Commitment Protection', () => {
         },
         topic: 'commerce.inventory.commitment-protection-establishment-requested.v1',
       });
-      const persistedEnvelope = Schema.decodeUnknownSync(
+      const persistedEnvelope = (yield* Schema.decodeUnknownEffect(
         Schema.Struct({ request: CommitmentProtectionEffectRequestSchema }),
-      )(first.material.outboxMessages[0]?.message.payloadJson).request;
+      )(first.material.outboxMessages[0]?.message.payloadJson)).request;
       const persistedIntent = commitmentProtectionLedgerIntent(persistedEnvelope);
       expect(Predicate.isTagged(persistedIntent, 'ESTABLISH_COMMITMENT_PROTECTION')).toBe(true);
       expect(persistedIntent).toMatchObject({ request: persistedEnvelope });
@@ -601,7 +601,7 @@ describe('Inventory Commitment Protection', () => {
         .establish(
           {
             ...payload,
-            protectionRef: Schema.decodeUnknownSync(CommitmentProtectionRefSchema)({
+            protectionRef: yield* Schema.decodeUnknownEffect(CommitmentProtectionRefSchema)({
               ...protectionRef,
               resourceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
             }),

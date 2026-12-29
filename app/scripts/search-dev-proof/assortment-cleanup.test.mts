@@ -1,7 +1,7 @@
 import { Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { trackRemoval } from './storefront.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 const exercise = (refuse: boolean) =>
   Effect.gen(function* run() {
@@ -29,6 +29,6 @@ const exercise = (refuse: boolean) =>
       ["run's Assortment rules removed: binding", refuse ? 'FAIL' : 'PASS'],
       ["run's Assortment rules removed: rule", 'PASS'],
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 it.effect('ends only newly created bindings before retiring their rules after setup failure', () => exercise(false));
 it.effect('records a refused end and still retires the rule', () => exercise(true));

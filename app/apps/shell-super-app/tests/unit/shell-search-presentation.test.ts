@@ -166,10 +166,12 @@ it.effect('compiles the admitted owner route and metadata from the captured publ
       searchKey,
     });
     expect(result.success.pages).toEqual([{ ownerModuleId, pageKey, routePath: '/sample/records/:recordId' }]);
-    const encoded = Schema.encodeSync(Schema.fromJsonString(ShellSearchPresentationInventorySchema))(result.success);
-    expect(Schema.decodeUnknownSync(Schema.fromJsonString(ShellSearchPresentationInventorySchema))(encoded)).toEqual(
+    const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(ShellSearchPresentationInventorySchema))(
       result.success,
     );
+    expect(
+      yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ShellSearchPresentationInventorySchema))(encoded),
+    ).toEqual(result.success);
     const [page] = result.success.pages;
     if (page === undefined) {
       throw new Error('The declared record page must resolve');
@@ -244,7 +246,7 @@ it.effect('returns real tenant-scoped owner results and presentation through the
     expect(response.results).toHaveLength(1);
     expect(response.results[0]).not.toHaveProperty('selectedLegalEntityId');
     expect(response.presentation?.business.entries[0]?.presentation.scope).toBe('tenant');
-    expect(Schema.decodeUnknownSync(ShellSearchResponseSchema)(response)).toEqual(response);
+    expect(yield* Schema.decodeUnknownEffect(ShellSearchResponseSchema)(response)).toEqual(response);
     const selectedCompanyResponse = yield* makeShellSearch(dependencies(true), {
       search: () =>
         Effect.succeed([
@@ -253,7 +255,7 @@ it.effect('returns real tenant-scoped owner results and presentation through the
     }).search({ ...tenantContext, legalEntityId }, 'Record');
     expect(selectedCompanyResponse.results).toEqual(response.results);
     expect(selectedCompanyResponse.results[0]).not.toHaveProperty('selectedLegalEntityId');
-    expect(Schema.decodeUnknownSync(ShellSearchResponseSchema)(selectedCompanyResponse)).toEqual(
+    expect(yield* Schema.decodeUnknownEffect(ShellSearchResponseSchema)(selectedCompanyResponse)).toEqual(
       selectedCompanyResponse,
     );
     expect(
@@ -286,7 +288,7 @@ it.effect('keeps selected-company ownership while attaching the compiled present
     }).search({ ...tenantContext, legalEntityId }, 'Record');
     expect(response.results).toHaveLength(1);
     expect(response.presentation?.pages).toEqual([{ ownerModuleId, pageKey, routePath: '/sample/records/:recordId' }]);
-    expect(Schema.decodeUnknownSync(ShellSearchResponseSchema)(response)).toEqual(response);
+    expect(yield* Schema.decodeUnknownEffect(ShellSearchResponseSchema)(response)).toEqual(response);
   }),
 );
 
@@ -318,7 +320,7 @@ it.effect('projects an admitted owner DTO onto shared hit fields without leaking
     expect(JSON.stringify(response)).not.toContain('PRIVATE-OWNER-DATA');
     expect(response.results[0]).not.toHaveProperty('prefix');
     expect(response.results[0]).not.toHaveProperty('lifecycleState');
-    expect(Schema.decodeUnknownSync(ShellSearchResponseSchema)(response)).toEqual(response);
+    expect(yield* Schema.decodeUnknownEffect(ShellSearchResponseSchema)(response)).toEqual(response);
   }),
 );
 

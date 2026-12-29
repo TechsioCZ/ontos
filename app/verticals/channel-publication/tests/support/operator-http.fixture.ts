@@ -120,8 +120,9 @@ const publishComposition = Effect.fnUntraced(function* publishComposition() {
   const input = { ...base.composition, modules: [...base.composition.modules, owner], shell };
   const composition = { ...input, revision: yield* applicationCompositionContentRevision(input) };
   const { admin } = yield* testDatabaseClients;
-  const core = yield* AdministratorCore.pipe(
-    Effect.provide(layerTestDatabaseFromClient(AdministratorCore, admin, coreRelations)),
+  const core = Context.get(
+    yield* Layer.build(layerTestDatabaseFromClient(AdministratorCore, admin, coreRelations)),
+    AdministratorCore,
   );
   const snapshot = yield* core.transaction(
     Effect.fnUntraced(function* publishUnderLock(transaction) {

@@ -2,7 +2,7 @@ import { ReadPermissionDenied } from '@app/core-runtime';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Array as EffectArray, Option, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { TemplateResolutionFailed } from '../../shared/template-revision-errors.ts';
 import type { BuiltInTemplateDefaultEntry, TemplateIdentity, TemplateScope } from '../../shared/template-revision.ts';
@@ -63,8 +63,8 @@ const ownDraft = (language: 'cs' | 'en', scope: TemplateScope = tenantScope) =>
     subject: `[FICTIONAL TEST COPY] ${language} verify`,
   });
 
-describe('Template resolution never falls back to a built-in text (#1398, R-D1)', () => {
-  it.effect('fails with no active revision for every identity an administrator never activated', () =>
+it.layer(NodeCrypto.layer)('Template resolution never falls back to a built-in text (#1398, R-D1)', (suite) => {
+  suite.effect('fails with no active revision for every identity an administrator never activated', () =>
     Effect.gen(function* untouched() {
       const memory = makeInMemoryTemplatePort();
       const t = domainFor(memory.port);
@@ -77,10 +77,10 @@ describe('Template resolution never falls back to a built-in text (#1398, R-D1)'
       expect([memory.state.types, memory.state.revisions, memory.state.activations]).toEqual([[], [], []]);
       yield* t.prepare(ownDraft('cs'));
       expect(yield* Effect.flip(t.resolve(identityOf('cs')))).toMatchObject({ code: 'template_no_active_revision' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect(
+  suite.effect(
     "uses the Tenant's own active revision, attributed to the real person who activated it, and nothing else",
     () =>
       Effect.gen(function* own() {
@@ -98,10 +98,10 @@ describe('Template resolution never falls back to a built-in text (#1398, R-D1)'
         expect(prepared.revision.createdByPrincipalId).toBe(adminTwo.principalId);
         // English was never taken over: it has no text, there is no built-in to stand in for it
         expect(yield* Effect.flip(t.resolve(identityOf('en')))).toMatchObject({ code: 'template_no_active_revision' });
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('fails closed once the Tenant took the identity over and stopped it', () =>
+  suite.effect('fails closed once the Tenant took the identity over and stopped it', () =>
     Effect.gen(function* takenOver() {
       const memory = makeInMemoryTemplatePort();
       const t = domainFor(memory.port);
@@ -113,10 +113,10 @@ describe('Template resolution never falls back to a built-in text (#1398, R-D1)'
       yield* t.approve(english.revision.revisionId);
       yield* t.invalidate(english.revision.revisionId);
       expect(yield* Effect.flip(t.resolve(identityOf('en')))).toMatchObject({ code: 'template_no_active_revision' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('keeps scopes exact: a Legal Entity text is not a Tenant-wide text', () =>
+  suite.effect('keeps scopes exact: a Legal Entity text is not a Tenant-wide text', () =>
     Effect.gen(function* scopes() {
       const memory = makeInMemoryTemplatePort();
       const t = domainFor(memory.port);
@@ -125,42 +125,44 @@ describe('Template resolution never falls back to a built-in text (#1398, R-D1)'
       yield* t.approve(prepared.revision.revisionId, company);
       expect((yield* t.resolve(identityOf('cs', { scope: companyScope(companyA) }))).source).toBe('TENANT_REVISION');
       expect(yield* Effect.flip(t.resolve(identityOf('cs')))).toMatchObject({ code: 'template_no_active_revision' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('stops an untouched Tenant at "no Czech text, do not send" (TPL-05), whatever the recipient asks for', () =>
-    Effect.gen(function* languages() {
-      const memory = makeInMemoryTemplatePort();
-      const policies = makeInMemoryLanguagePolicyPort();
-      const decide = (recipient: Parameters<typeof decideMessageLanguage>[2]['recipient']) =>
-        decideMessageLanguage(memory.port, policies.port, {
-          base: { channel: 'email', messageType: VERIFY, scope: tenantScope },
-          ownerPermittedLanguages: ['cs', 'en'],
-          recipient,
+  suite.effect(
+    'stops an untouched Tenant at "no Czech text, do not send" (TPL-05), whatever the recipient asks for',
+    () =>
+      Effect.gen(function* languages() {
+        const memory = makeInMemoryTemplatePort();
+        const policies = makeInMemoryLanguagePolicyPort();
+        const decide = (recipient: Parameters<typeof decideMessageLanguage>[2]['recipient']) =>
+          decideMessageLanguage(memory.port, policies.port, {
+            base: { channel: 'email', messageType: VERIFY, scope: tenantScope },
+            ownerPermittedLanguages: ['cs', 'en'],
+            recipient,
+          });
+        expect(yield* decide({ kind: 'not-established' })).toMatchObject({
+          outcome: 'not-sent',
+          reason: 'czech_revision_unavailable',
         });
-      expect(yield* decide({ kind: 'not-established' })).toMatchObject({
-        outcome: 'not-sent',
-        reason: 'czech_revision_unavailable',
-      });
-      expect(yield* decide({ kind: 'trusted', language: 'en' })).toMatchObject({
-        outcome: 'not-sent',
-        reason: 'czech_revision_unavailable',
-      });
-      // with an own active Czech text, Czech is selected and English still needs its own text
-      const t = domainFor(memory.port);
-      const czech = yield* t.prepare(ownDraft('cs'));
-      yield* t.approve(czech.revision.revisionId);
-      expect(yield* decide({ kind: 'trusted', language: 'en' })).toMatchObject({
-        language: 'cs',
-        outcome: 'selected',
-        pin: { source: 'TENANT_REVISION' },
-      });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+        expect(yield* decide({ kind: 'trusted', language: 'en' })).toMatchObject({
+          outcome: 'not-sent',
+          reason: 'czech_revision_unavailable',
+        });
+        // with an own active Czech text, Czech is selected and English still needs its own text
+        const t = domainFor(memory.port);
+        const czech = yield* t.prepare(ownDraft('cs'));
+        yield* t.approve(czech.revision.revisionId);
+        expect(yield* decide({ kind: 'trusted', language: 'en' })).toMatchObject({
+          language: 'cs',
+          outcome: 'selected',
+          pin: { source: 'TENANT_REVISION' },
+        });
+      }),
   );
 });
 
-describe('The seed text review shows content, never a text in force (#1398, R-D1, E-09)', () => {
-  it.effect('lists every seeded type and language with its approval state and nothing in force', () =>
+it.layer(NodeCrypto.layer)('The seed text review shows content, never a text in force (#1398, R-D1, E-09)', (suite) => {
+  suite.effect('lists every seeded type and language with its approval state and nothing in force', () =>
     Effect.gen(function* review() {
       const memory = makeInMemoryTemplatePort();
       const entries = yield* reviewBuiltInTemplateDefaults(memory.port, tenantScope);
@@ -187,10 +189,10 @@ describe('The seed text review shows content, never a text in force (#1398, R-D1
         expect(entry.revisions).toEqual([]);
       }
       expect([memory.state.types, memory.state.revisions, memory.state.activations]).toEqual([[], [], []]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('shows an administrator-activated revision as the text in force and agrees with resolution', () =>
+  suite.effect('shows an administrator-activated revision as the text in force and agrees with resolution', () =>
     Effect.gen(function* replaced() {
       const memory = makeInMemoryTemplatePort();
       const t = domainFor(memory.port);
@@ -212,7 +214,7 @@ describe('The seed text review shows content, never a text in force (#1398, R-D1
       });
       expect((yield* t.resolve(identityOf('cs'))).revisionId).toBe(czech.revision.revisionId);
       expect(yield* Effect.flip(t.resolve(identityOf('en')))).toMatchObject({ code: 'template_no_active_revision' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 
@@ -243,7 +245,7 @@ const readHarness = (access: 'allowed' | 'denied') =>
     scope: { ...principal, correlationId: 'built-in-defaults-read' },
   });
 
-describe('The review Read through the Core Read runtime (#1398, #1406)', () => {
+it.layer(NodeCrypto.layer)('The review Read through the Core Read runtime (#1398, #1406)', (suite) => {
   it('declares ONE proposed template-revision permission, scope-wide, for a human caller only', () => {
     expect(builtInTemplateDefaultsRead.descriptor.accessDeclaration).toMatchObject({
       key: 'communications.core.template-revision.list',
@@ -255,36 +257,38 @@ describe('The review Read through the Core Read runtime (#1398, #1406)', () => {
     expect(builtInTemplateDefaultsRead.descriptor.legalEntityScope).toBe('optional');
   });
 
-  it.effect('answers the seed texts with nothing in force for the trusted Tenant; a denied caller reads nothing', () =>
-    Effect.scoped(
-      Effect.gen(function* throughRead() {
-        const allowed = yield* readHarness('allowed');
-        const result = yield* allowed.runtime.runRead({
-          input: {},
-          principal,
-          registration: builtInTemplateDefaultsRead,
-          transport: { correlationId: 'built-in-defaults-read' },
-        });
-        expect(result.scope).toEqual(tenantScope);
-        expect(result.entries.map(({ identity }) => `${identity.messageType}/${identity.language}`).toSorted()).toEqual(
-          SEED_COPY.map(({ language, messageType }) => `${messageType}/${language}`).toSorted(),
-        );
-        for (const entry of result.entries) {
-          expect(entry.inForce.source).toBe('NONE');
-          expect(entry.builtInDefault.approval).toEqual(approvalOf(entry.identity.messageType));
-        }
-        const denied = yield* readHarness('denied');
-        const failure = yield* Effect.flip(
-          denied.runtime.runRead({
+  suite.effect(
+    'answers the seed texts with nothing in force for the trusted Tenant; a denied caller reads nothing',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* throughRead() {
+          const allowed = yield* readHarness('allowed');
+          const result = yield* allowed.runtime.runRead({
             input: {},
             principal,
             registration: builtInTemplateDefaultsRead,
-            transport: { correlationId: 'built-in-defaults-read-denied' },
-          }),
-        );
-        expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
-        expect(denied.snapshot().ownerQueries).toEqual([]);
-      }),
-    ).pipe(Effect.provide(NodeCrypto.layer)),
+            transport: { correlationId: 'built-in-defaults-read' },
+          });
+          expect(result.scope).toEqual(tenantScope);
+          expect(
+            result.entries.map(({ identity }) => `${identity.messageType}/${identity.language}`).toSorted(),
+          ).toEqual(SEED_COPY.map(({ language, messageType }) => `${messageType}/${language}`).toSorted());
+          for (const entry of result.entries) {
+            expect(entry.inForce.source).toBe('NONE');
+            expect(entry.builtInDefault.approval).toEqual(approvalOf(entry.identity.messageType));
+          }
+          const denied = yield* readHarness('denied');
+          const failure = yield* Effect.flip(
+            denied.runtime.runRead({
+              input: {},
+              principal,
+              registration: builtInTemplateDefaultsRead,
+              transport: { correlationId: 'built-in-defaults-read-denied' },
+            }),
+          );
+          expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
+          expect(denied.snapshot().ownerQueries).toEqual([]);
+        }),
+      ),
   );
 });

@@ -21,11 +21,11 @@ import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api
 import { SymmyEffectIdSchema } from '@app/shared-contracts/symmy';
 import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
 import { SymmyRouteExecutionConfigurationSchema } from '@app/symmy-integration/symmy-internal-contracts';
-import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
+
 import { PgClient } from '@effect/sql-pg';
 import { assert, expect } from 'effect-rstest';
-import { Clock, Config, Duration, Effect, FileSystem, Layer, Option, Redacted, Ref, Schema } from 'effect';
-import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
+import { Clock, Config, Duration, Effect, FileSystem, Option, Redacted, Ref, Schema } from 'effect';
+import { HttpBody, HttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 
 import { ingressProblems, SymmyFixtureJobStatusSchema } from '../../../apps/shell-super-app/api/symmy/contract.ts';
@@ -81,12 +81,6 @@ import {
 import { recordSymmyRetentionPolicies } from './symmy-route-data-fixture.mts';
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../database/identity-enrollment.ts';
 
-const services = NodeChildProcessSpawner.layer.pipe(
-  Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
-  Layer.provideMerge(Reactivity.layer),
-  Layer.provideMerge(FetchHttpClient.layer),
-);
 const receiptSchema = Schema.Struct({
   jobId: SymmyJobStatusResponseSchema.members[0].fields.jobId,
   status: Schema.Literal('queued'),
@@ -1692,5 +1686,5 @@ export const runCustomerConformance = Effect.fn('runCustomerConformance')(
   },
   Effect.scoped,
   Effect.tap(() => Effect.logInfo({ phase: 'customer-teardown-complete' })),
-  Effect.provide(services),
+  Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
 );

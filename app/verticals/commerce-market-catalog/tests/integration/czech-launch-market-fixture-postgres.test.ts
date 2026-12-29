@@ -4,7 +4,7 @@ import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runt
 import { NodeCrypto } from '@effect/platform-node';
 import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts';
 import { sql } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CZECH_LAUNCH_COMMERCE_FIXTURE } from '../../../../scripts/czech-launch-commerce-fixture.mts';
@@ -177,7 +177,7 @@ it.live('persists and reads the Czech Launch Market fixture through owner Action
         revision: created.revision,
       });
 
-      const associatePayload = Schema.decodeUnknownSync(AssociateStorefrontPayloadSchema)({
+      const associatePayload = yield* Schema.decodeUnknownEffect(AssociateStorefrontPayloadSchema)({
         associationId,
         channel: fixtureAssociation.channel,
         effectivePeriod: fixtureAssociation.effectivePeriod,
@@ -189,6 +189,7 @@ it.live('persists and reads the Czech Launch Market fixture through owner Action
         storefrontRef,
       });
 
+      const crypto = yield* Layer.build(NodeCrypto.layer);
       const associate = () =>
         scoped(runtime, (transaction) =>
           Effect.gen(function* executeAssociateStorefrontAction() {
@@ -215,7 +216,7 @@ it.live('persists and reads the Czech Launch Market fixture through owner Action
               services,
             });
             return yield* Schema.decodeUnknownEffect(associateStorefrontAction.descriptor.resultSchema)(result);
-          }).pipe(Effect.provide(NodeCrypto.layer)),
+          }).pipe(Effect.provideContext(crypto)),
         );
 
       const associated = yield* associate();

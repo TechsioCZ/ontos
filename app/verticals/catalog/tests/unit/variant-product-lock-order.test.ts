@@ -1,4 +1,4 @@
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
@@ -67,22 +67,24 @@ const parentLocks = (locks: readonly string[]) => locks.filter((lock) => PRODUCT
 // A GTIN, a unit target and a Variant change lock the Product and then the Variant. A write that takes the two the
 // other way round deadlocks with them, and PostgreSQL aborts one of the two.
 describe('the one order in which Catalog writes lock a Product and its Variant', () => {
-  it.effect('locks the Product first for the SKU of a Package Option', () =>
-    Effect.gen(function* packageOptionSku() {
-      // The ledger holds no effective date, so every revision reads as long past.
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(LEDGER_INSTANT)));
-      const { statements, value } = yield* recordStatements(tables, (transaction) =>
-        skuPersistenceForScope(transaction, ledgerScope).assign({
-          ...change,
-          code: 'BOX-6',
-          expectedRevision: 0,
-          target: { kind: 'PACKAGE_OPTION', packageDefinitionId, tenantId: ledgerTenantId },
-        }),
-      );
-      expect(value).toMatchObject({ revision: 1 });
-      expect(parentLocks(lockedRowsOf(statements))).toEqual(PRODUCT_THEN_VARIANT);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('locks the Product first for the SKU of a Package Option', () =>
+      Effect.gen(function* packageOptionSku() {
+        // The ledger holds no effective date, so every revision reads as long past.
+        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(LEDGER_INSTANT)));
+        const { statements, value } = yield* recordStatements(tables, (transaction) =>
+          skuPersistenceForScope(transaction, ledgerScope).assign({
+            ...change,
+            code: 'BOX-6',
+            expectedRevision: 0,
+            target: { kind: 'PACKAGE_OPTION', packageDefinitionId, tenantId: ledgerTenantId },
+          }),
+        );
+        expect(value).toMatchObject({ revision: 1 });
+        expect(parentLocks(lockedRowsOf(statements))).toEqual(PRODUCT_THEN_VARIANT);
+      }).pipe(Effect.provideContext(unrecordedStaffContext)),
+    );
+  });
 
   it.effect('locks the Product first for the media of a Variant, whose first set references that Product', () =>
     Effect.gen(function* variantMedia() {

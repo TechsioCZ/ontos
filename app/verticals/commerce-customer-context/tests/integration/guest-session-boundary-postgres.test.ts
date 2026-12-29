@@ -24,9 +24,9 @@ import type { PurchasePurposeTrustedScope } from '../../src/services/purchase-pu
 
 const envPath = new URL('../../../../.env', import.meta.url).pathname;
 const SESSION_LIFETIME_SECONDS = 5;
-const contextKey = ConfigProvider.layer(
-  ConfigProvider.fromUnknown({ ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 5)) }),
-);
+const contextKey = ConfigProvider.fromUnknown({
+  ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 5)),
+});
 const STOREFRONT = '40000000-0000-4000-8000-0000001931b2';
 const MARKET = '50000000-0000-4000-8000-0000001931b2';
 const DIGEST = 'c'.repeat(64);
@@ -95,10 +95,10 @@ const refOf = (outcome: { readonly _tag: string }) => ('contextRef' in outcome ?
  * Current, and a presented ended session is not continuity (the issue Action replaces it). The Cart's own inactivity
  * clock is not an input of that decision.
  */
-it.live(
-  'accepts a Guest purchase just before the session ends and refuses it once the session has ended, context still unexpired',
-  () =>
-    Effect.scoped(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'accepts a Guest purchase just before the session ends and refuses it once the session has ended, context still unexpired',
+    () =>
       Effect.gen(function* guestPurchaseAtSessionEnd() {
         const connections = yield* loadDatabaseConnectionPair({ envPath });
         const runtime = yield* makeTestPgClient(connections.runtime.connectionString, { maxConnections: 4 });
@@ -129,7 +129,7 @@ it.live(
           storefrontId: STOREFRONT,
           tenantId,
         };
-        const request = Schema.decodeUnknownSync(PurchasePurposeContextRequestSchema)({
+        const request = yield* Schema.decodeUnknownEffect(PurchasePurposeContextRequestSchema)({
           candidateDigest: DIGEST,
           operation: 'PREPARE',
           purpose: 'PURCHASE',
@@ -145,10 +145,12 @@ it.live(
             tenantId,
           },
         });
-        const issue = run((invoker) => authorityOver(invoker, trusted).issue(request)).pipe(Effect.provide(contextKey));
+        const issue = run((invoker) => authorityOver(invoker, trusted).issue(request)).pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, contextKey),
+        );
         const verify = (contextRef: string) =>
           run((invoker) => authorityOver(invoker, trusted).verify({ contextRef, request })).pipe(
-            Effect.provide(contextKey),
+            Effect.provideService(ConfigProvider.ConfigProvider, contextKey),
           );
         const continuity = run((invoker) =>
           verifyPresentedGuestSession({
@@ -177,7 +179,7 @@ it.live(
           }),
         );
         expect(Option.getOrThrow(record)).toMatchObject({ revision: 1, revoked: false });
-      }).pipe(Effect.provide(NodeCrypto.layer)),
-    ),
-  { timeout: 60_000 },
-);
+      }),
+    { timeout: 60_000 },
+  );
+});

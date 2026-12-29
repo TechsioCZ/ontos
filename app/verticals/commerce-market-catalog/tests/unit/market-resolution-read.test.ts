@@ -15,7 +15,7 @@ import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { MarketSubjectRestrictionsCurrentResponseSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
 import type { MarketSubjectRestrictionsCurrentResponse } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
 import { OwnerVerifiableSetCompletenessEvidenceSchema } from '@app/shared-contracts';
-import { DateTime, Effect, Schema } from 'effect';
+import { DateTime, Effect, Schema, Unify } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { EligibleMarketTuplesRequestSchema } from '../../shared/apis/eligible-market-tuples.ts';
@@ -415,7 +415,7 @@ describe('Commerce Market governed resolution reads', () => {
 
   it.effect('returns safe complete eligible tuples under trusted Storefront context', () =>
     Effect.gen(function* eligibleRead() {
-      const input = Schema.decodeUnknownSync(EligibleMarketTuplesRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(EligibleMarketTuplesRequestSchema)({
         channel: 'B2B',
         effectiveAt: at,
         sellingLegalEntityRestriction: sellerRef,
@@ -433,7 +433,7 @@ describe('Commerce Market governed resolution reads', () => {
 
   it.effect('fails closed when the Storefront differs from trusted operational context', () =>
     Effect.gen(function* deniedStorefront() {
-      const input = Schema.decodeUnknownSync(EligibleMarketTuplesRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(EligibleMarketTuplesRequestSchema)({
         channel: 'B2C',
         effectiveAt: at,
         storefrontRef: { ...storefrontRef, appId: 'untrusted-shop' },
@@ -445,7 +445,7 @@ describe('Commerce Market governed resolution reads', () => {
 
   it.effect('refuses a relayed workload subject that carries no trusted Storefront', () =>
     Effect.gen(function* relayedWithoutStorefront() {
-      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(ResolveCommerceMarketRequestSchema)({
         channel: 'B2C',
         effectiveAt: at,
         sellingLegalEntityRestriction: sellerRef,
@@ -461,7 +461,7 @@ describe('Commerce Market governed resolution reads', () => {
 
   it.effect('uses owner restrictions instead of treating trusted principal seller scope as authority', () =>
     Effect.gen(function* ownerRestrictedSeller() {
-      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(ResolveCommerceMarketRequestSchema)({
         channel: 'B2B',
         effectiveAt: at,
         sellingLegalEntityRestriction: {
@@ -479,7 +479,7 @@ describe('Commerce Market governed resolution reads', () => {
   it.effect('forwards fixed Retail seller restrictions into the authoritative eligibility predicate', () =>
     Effect.gen(function* retailRestrictions() {
       let receivedRestrictions: MarketSubjectRestrictionSnapshot | undefined;
-      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(ResolveCommerceMarketRequestSchema)({
         channel: 'B2C',
         effectiveAt: at,
         storefrontRef,
@@ -520,7 +520,7 @@ describe('Commerce Market governed resolution reads', () => {
 
   it.effect('changes Counterparty eligibility when the owner changes the allowed seller set', () =>
     Effect.gen(function* changedCounterpartyRestriction() {
-      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(ResolveCommerceMarketRequestSchema)({
         channel: 'B2B',
         effectiveAt: at,
         storefrontRef,
@@ -559,7 +559,7 @@ describe('Commerce Market governed resolution reads', () => {
 
   it.effect('attaches only safe owner-issued subject restriction evidence', () =>
     Effect.gen(function* restrictedResolution() {
-      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(ResolveCommerceMarketRequestSchema)({
         channel: 'B2B',
         effectiveAt: at,
         sellingLegalEntityRestriction: sellerRef,
@@ -589,7 +589,7 @@ describe('Commerce Market governed resolution reads', () => {
     () =>
       Effect.gen(function* unavailableSubjectOwner() {
         let persistenceCalls = 0;
-        const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+        const input = yield* Schema.decodeUnknownEffect(ResolveCommerceMarketRequestSchema)({
           channel: 'B2B',
           effectiveAt: at,
           storefrontRef,
@@ -616,7 +616,7 @@ describe('Commerce Market governed resolution reads', () => {
   it.effect('fails eligible-set discovery closed when mandatory subject-owner state is unavailable', () =>
     Effect.gen(function* unavailableEligibleSubjectOwner() {
       let persistenceCalls = 0;
-      const input = Schema.decodeUnknownSync(EligibleMarketTuplesRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(EligibleMarketTuplesRequestSchema)({
         channel: 'B2B',
         effectiveAt: at,
         storefrontRef,
@@ -643,7 +643,7 @@ describe('Commerce Market governed resolution reads', () => {
 
   it.effect('invalidates completeness when the owner subject revision changes', () =>
     Effect.gen(function* changedSubjectRevision() {
-      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(ResolveCommerceMarketRequestSchema)({
         channel: 'B2B',
         effectiveAt: at,
         storefrontRef,
@@ -675,7 +675,7 @@ describe('Commerce Market governed resolution reads', () => {
 
   it.effect('returns a separate retryable inability when owner completeness cannot be established', () =>
     Effect.gen(function* unavailableResolution() {
-      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(ResolveCommerceMarketRequestSchema)({
         channel: 'B2C',
         effectiveAt: at,
         storefrontRef,
@@ -691,7 +691,7 @@ describe('Commerce Market governed resolution reads', () => {
 
   it.effect('invalidates prior completeness after a material lifecycle or association revision changes', () =>
     Effect.gen(function* invalidatedCompleteness() {
-      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(ResolveCommerceMarketRequestSchema)({
         channel: 'B2B',
         effectiveAt: at,
         storefrontRef,
@@ -718,7 +718,7 @@ describe('Commerce Market governed resolution reads', () => {
 
   it.effect('keeps exact predicate completeness stable across an unrelated tenant generation change', () =>
     Effect.gen(function* stableExactPredicate() {
-      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(ResolveCommerceMarketRequestSchema)({
         channel: 'B2B',
         effectiveAt: at,
         storefrontRef,
@@ -846,8 +846,7 @@ describe('Commerce Market governed resolution reads', () => {
               restriction === undefined ? encoded : { ...encoded, sellingLegalEntityRestriction: restriction },
               { persistence, scope: clientSellerScope },
             );
-            const answered: Effect.Effect<unknown, unknown> = outcome;
-            return answered.pipe(
+            return Unify.unify(outcome).pipe(
               Effect.map(() => 'answered'),
               Effect.catchIf(Schema.is(ReadPermissionDenied), () => Effect.succeed('denied')),
               Effect.map((answer) => ({ answer, name, sellers, steps: probe.steps() })),
@@ -879,7 +878,7 @@ describe('Commerce Market governed resolution reads', () => {
   it.effect('denies a storefront client explicit selection of another seller before any call', () =>
     Effect.gen(function* explicitForeignSeller() {
       const otherSellerRef = { ...sellerRef, resourceId: '99999999-9999-4999-8999-999999999990' };
-      const input = Schema.decodeUnknownSync(ResolveCommerceMarketRequestSchema)({
+      const input = yield* Schema.decodeUnknownEffect(ResolveCommerceMarketRequestSchema)({
         channel: 'B2C',
         effectiveAt: at,
         explicitSelection: { marketRef: eligibleTuple.marketRef, sellingLegalEntityRef: otherSellerRef },

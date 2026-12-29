@@ -9,7 +9,7 @@ import { StorefrontProductsDetailResponseSchema } from '@app/commerce-storefront
 import { ConfigProvider, Effect, Exit, Layer, Schema } from 'effect';
 import { Mac, SecureRandom } from 'effect/crypto';
 import { Base64 } from 'effect/encoding';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { projectProductDetail, projectProductList } from '../../api/ingress/product-projection.ts';
 import { publicVariantAxisValueKey, variantAxisValueKeyring } from '../../api/ingress/variant-axis-key.ts';
@@ -88,7 +88,25 @@ const answerWith = (keys: readonly string[], carried: readonly string[]) => ({
   })),
 });
 
-describe('Anonymous Product projection', () => {
+const edge = (catalog: ReturnType<typeof answerWith>) => ({
+  ...catalog,
+  channel: 'B2C',
+  notices: [],
+  provenance: {
+    product: 'commerce.catalog.api.customer-product-detail',
+    visibility: 'commerce.assortment.api.storefront-product-visibility',
+  },
+  variantAxes: catalog.variantAxes.map((axis) => ({
+    ...axis,
+    values: axis.values.map((value) => ({
+      items: value.items.map(({ state }) => ({ kind: 'special', state })),
+      key: value.key,
+    })),
+  })),
+  visibilityContext: 'PUBLIC',
+});
+
+it.layer(keyed)('Anonymous Product projection', (suite) => {
   it('lists the disclosable Products and states a missing translation as a notice', () => {
     expect(projectProductList(items)).toStrictEqual({
       channel: 'B2C',
@@ -111,9 +129,9 @@ describe('Anonymous Product projection', () => {
     });
   });
 
-  it.effect('publishes the Variant identities of a detail and nothing about price or availability', () =>
+  suite.effect('publishes the Variant identities of a detail and nothing about price or availability', () =>
     Effect.gen(function* plainDetail() {
-      const view = Schema.decodeUnknownSync(CustomerProductDetailResponseSchema)({
+      const view = yield* Schema.decodeUnknownEffect(CustomerProductDetailResponseSchema)({
         description: 'Dubová židle',
         locale: 'cs-CZ',
         name: 'Židle',
@@ -136,74 +154,59 @@ describe('Anonymous Product projection', () => {
         variants: [{ name: 'Dub', unitId, unitLabel: 'ks', variantId }, { variantId: untranslated }],
         visibilityContext: 'PUBLIC',
       });
-    }).pipe(Effect.provide(keyed)),
+    }),
   );
 
-  it.effect('passes on the Variant Axes field by field, with public keys and labels only where Catalog gave them', () =>
-    Effect.gen(function* axesOfListedVariants() {
-      const projected = yield* projectProductDetail(axisView, variantAxisValueKeyring, tenantId);
-      const keyring = yield* variantAxisValueKeyring;
-      const publicKey = (catalogKey: string) =>
-        publicVariantAxisValueKey(keyring, { axisId, catalogKey, productId: shown, tenantId });
-      const [oakKey, ashKey] = [yield* publicKey(oak), yield* publicKey(ash)];
-      expect(projected.variantAxes).toStrictEqual([
-        {
-          axisId,
-          label: 'Dřevo',
-          values: [
-            { items: [{ kind: 'controlled', label: 'Dub', valueId }], key: oakKey },
-            {
-              items: [
-                { amount: '42.5', kind: 'measurement', unitId: measurementUnitId, unitLabel: 'mm' },
-                { kind: 'special', state: 'NOT_APPLICABLE' },
-              ],
-              key: ashKey,
-            },
-          ],
-        },
-      ]);
-      expect(projected.variants).toStrictEqual([
-        { axisValues: [{ axisId, key: oakKey }], unitId, variantId },
-        { axisValues: [{ axisId, key: ashKey }], variantId: untranslated },
-      ]);
-      // Catalog's own keys, whose values a guess could be checked against, never leave the edge.
-      expect(JSON.stringify(projected)).not.toContain(oak);
-      expect(JSON.stringify(projected)).not.toContain(ash);
-      expect(
-        Exit.isSuccess(
-          Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(projected, { onExcessProperty: 'error' }),
-        ),
-      ).toBe(true);
-      // The same answer has the same keys on every request; another Tenant's answer has others.
-      expect((yield* projectProductDetail(axisView, variantAxisValueKeyring, tenantId)).variantAxes).toStrictEqual(
-        projected.variantAxes,
-      );
-      const foreign = yield* projectProductDetail(axisView, variantAxisValueKeyring, otherTenantId);
-      expect(foreign.variantAxes?.[0]?.values[0]?.key).not.toBe(oakKey);
-    }).pipe(Effect.provide(keyed)),
+  suite.effect(
+    'passes on the Variant Axes field by field, with public keys and labels only where Catalog gave them',
+    () =>
+      Effect.gen(function* axesOfListedVariants() {
+        const projected = yield* projectProductDetail(axisView, variantAxisValueKeyring, tenantId);
+        const keyring = yield* variantAxisValueKeyring;
+        const publicKey = (catalogKey: string) =>
+          publicVariantAxisValueKey(keyring, { axisId, catalogKey, productId: shown, tenantId });
+        const [oakKey, ashKey] = [yield* publicKey(oak), yield* publicKey(ash)];
+        expect(projected.variantAxes).toStrictEqual([
+          {
+            axisId,
+            label: 'Dřevo',
+            values: [
+              { items: [{ kind: 'controlled', label: 'Dub', valueId }], key: oakKey },
+              {
+                items: [
+                  { amount: '42.5', kind: 'measurement', unitId: measurementUnitId, unitLabel: 'mm' },
+                  { kind: 'special', state: 'NOT_APPLICABLE' },
+                ],
+                key: ashKey,
+              },
+            ],
+          },
+        ]);
+        expect(projected.variants).toStrictEqual([
+          { axisValues: [{ axisId, key: oakKey }], unitId, variantId },
+          { axisValues: [{ axisId, key: ashKey }], variantId: untranslated },
+        ]);
+        // Catalog's own keys, whose values a guess could be checked against, never leave the edge.
+        expect(JSON.stringify(projected)).not.toContain(oak);
+        expect(JSON.stringify(projected)).not.toContain(ash);
+        expect(
+          Exit.isSuccess(
+            Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(projected, { onExcessProperty: 'error' }),
+          ),
+        ).toBe(true);
+        // The same answer has the same keys on every request; another Tenant's answer has others.
+        expect((yield* projectProductDetail(axisView, variantAxisValueKeyring, tenantId)).variantAxes).toStrictEqual(
+          projected.variantAxes,
+        );
+        const foreign = yield* projectProductDetail(axisView, variantAxisValueKeyring, otherTenantId);
+        expect(foreign.variantAxes?.[0]?.values[0]?.key).not.toBe(oakKey);
+      }),
   );
 
   it('refuses, at Catalog and at the edge, an axis value that no listed Variant carries, and an axis of one value', () => {
     const listed = 'a'.repeat(64);
     const other = 'b'.repeat(64);
     const hidden = 'c'.repeat(64);
-    const edge = (catalog: ReturnType<typeof answerWith>) => ({
-      ...catalog,
-      channel: 'B2C',
-      notices: [],
-      provenance: {
-        product: 'commerce.catalog.api.customer-product-detail',
-        visibility: 'commerce.assortment.api.storefront-product-visibility',
-      },
-      variantAxes: catalog.variantAxes.map((axis) => ({
-        ...axis,
-        values: axis.values.map((value) => ({
-          items: value.items.map(({ state }) => ({ kind: 'special', state })),
-          key: value.key,
-        })),
-      })),
-      visibilityContext: 'PUBLIC',
-    });
     // A Catalog answer the owner contract refuses is the owner's data being unavailable, never a narrower answer.
     for (const refused of [answerWith([listed, hidden], [listed, listed]), answerWith([listed], [listed, listed])]) {
       expect(Exit.isFailure(Schema.decodeUnknownExit(CustomerProductDetailResponseSchema)(refused))).toBe(true);
@@ -216,13 +219,13 @@ describe('Anonymous Product projection', () => {
     expect(Exit.isSuccess(Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(edge(told)))).toBe(true);
   });
 
-  it.effect(
+  suite.effect(
     "lists a Variant's whole packs by their own ids, without the content revision the owners are asked with",
     () =>
       Effect.gen(function* listedPacks() {
         const packageDefinitionId = '5c2a1d0e-7f64-4a0b-8d3c-2b9f1e6a7c45';
         const listedVariantId = '3e9c8d85-ca3b-4d86-8eab-6c9c3c6fcd44';
-        const view = Schema.decodeUnknownSync(CustomerProductDetailResponseSchema)({
+        const view = yield* Schema.decodeUnknownEffect(CustomerProductDetailResponseSchema)({
           locale: 'cs-CZ',
           name: 'Židle',
           productId: shown,
@@ -248,14 +251,14 @@ describe('Anonymous Product projection', () => {
             variantId: listedVariantId,
           },
         ]);
-      }).pipe(Effect.provide(keyed)),
+      }),
   );
 
-  it.effect('passes on every Catalog answer at its limits of axes and of items per value', () =>
+  suite.effect('passes on every Catalog answer at its limits of axes and of items per value', () =>
     Effect.gen(function* atTheLimits() {
       const keys = ['a'.repeat(64), 'b'.repeat(64)];
       const axisIds = Array.from({ length: CUSTOMER_PRODUCT_VARIANT_AXIS_MAXIMUM }, (_, index) => axisIdOf(index));
-      const view = Schema.decodeUnknownSync(CustomerProductDetailResponseSchema)({
+      const view = yield* Schema.decodeUnknownEffect(CustomerProductDetailResponseSchema)({
         locale: 'cs-CZ',
         name: 'Židle',
         productId: shown,
@@ -278,12 +281,12 @@ describe('Anonymous Product projection', () => {
           Schema.decodeUnknownExit(StorefrontProductsDetailResponseSchema)(projected, { onExcessProperty: 'error' }),
         ),
       ).toBe(true);
-    }).pipe(Effect.provide(keyed)),
+    }),
   );
 
-  it.effect('answers a Product with no recorded Variant as an empty list, not as an outage', () =>
+  suite.effect('answers a Product with no recorded Variant as an empty list, not as an outage', () =>
     Effect.gen(function* noVariants() {
-      const view = Schema.decodeUnknownSync(CustomerProductDetailResponseSchema)({
+      const view = yield* Schema.decodeUnknownEffect(CustomerProductDetailResponseSchema)({
         locale: 'cs-CZ',
         name: 'Židle',
         productId: shown,
@@ -303,6 +306,6 @@ describe('Anonymous Product projection', () => {
         variants: [],
         visibilityContext: 'PUBLIC',
       });
-    }).pipe(Effect.provide(keyed)),
+    }),
   );
 });

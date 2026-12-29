@@ -8,7 +8,7 @@ import {
 import { HttpApiBuilder } from "@modern-js/bff-effect/effect-edge";
 import { ToastProvider, useToast } from "@techsio/ui-kit/molecules/toast";
 import { rs } from "@rstest/core";
-import { Deferred, Effect } from "effect";
+import { Deferred, Effect, Layer } from "effect";
 import { act, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
@@ -173,13 +173,14 @@ describe("mounted card variant preview request lifecycle", () => {
     Effect.gen(function* untouchedPreview() {
       const p = yield* preview();
       yield* Effect.gen(function* verifyUntouched() {
+        yield* Layer.build(p.network);
         yield* p.mount;
         yield* idle;
         expect(busy()).toBe("false");
         expect(p.reads).toEqual([]);
         expectClosed();
         expect(notifications()).toHaveLength(0);
-      }).pipe(Effect.provide(p.network));
+      }).pipe(Effect.scoped);
     }),
   );
 
@@ -189,6 +190,7 @@ describe("mounted card variant preview request lifecycle", () => {
       Effect.gen(function* cancelReadyPreview() {
         const p = yield* preview();
         yield* Effect.gen(function* verifyCancellation() {
+          yield* Layer.build(p.network);
           yield* p.mount;
           yield* interact(() => trigger().click());
           yield* p.pending;
@@ -208,7 +210,7 @@ describe("mounted card variant preview request lifecycle", () => {
           yield* p.settle(p.ready);
           expectClosed();
           expect(notifications()).toHaveLength(0);
-        }).pipe(Effect.provide(p.network));
+        }).pipe(Effect.scoped);
       }),
   );
 
@@ -218,6 +220,7 @@ describe("mounted card variant preview request lifecycle", () => {
       Effect.gen(function* allowArrowDown() {
         const p = yield* preview();
         yield* Effect.gen(function* verifyReady() {
+          yield* Layer.build(p.network);
           yield* p.mount;
           yield* interact(() => trigger().click());
           yield* p.pending;
@@ -246,7 +249,7 @@ describe("mounted card variant preview request lifecycle", () => {
           );
           yield* idle;
           expect(notifications()).toHaveLength(0);
-        }).pipe(Effect.provide(p.network));
+        }).pipe(Effect.scoped);
       }),
   );
 
@@ -256,6 +259,7 @@ describe("mounted card variant preview request lifecycle", () => {
       Effect.gen(function* announceUnavailable() {
         const p = yield* preview(locale);
         yield* Effect.gen(function* verifyAnnouncement() {
+          yield* Layer.build(p.network);
           yield* p.mount;
           yield* interact(() => trigger().click());
           yield* p.pending;
@@ -276,7 +280,7 @@ describe("mounted card variant preview request lifecycle", () => {
               type: "error",
             }),
           ]);
-        }).pipe(Effect.provide(p.network));
+        }).pipe(Effect.scoped);
       }),
   );
 
@@ -286,6 +290,7 @@ describe("mounted card variant preview request lifecycle", () => {
       Effect.gen(function* passivePreview() {
         const p = yield* preview();
         yield* Effect.gen(function* verifyPassiveFailure() {
+          yield* Layer.build(p.network);
           yield* p.mount;
           yield* interact(() => {
             if (source === "focus") {
@@ -300,7 +305,7 @@ describe("mounted card variant preview request lifecycle", () => {
           yield* p.settle({ state: "unavailable" });
           expectClosed();
           expect(notifications()).toHaveLength(0);
-        }).pipe(Effect.provide(p.network));
+        }).pipe(Effect.scoped);
       }),
   );
 
@@ -308,6 +313,7 @@ describe("mounted card variant preview request lifecycle", () => {
     Effect.gen(function* cancelUnavailable() {
       const p = yield* preview();
       yield* Effect.gen(function* verifyCancelledFailure() {
+        yield* Layer.build(p.network);
         yield* p.mount;
         yield* interact(() => trigger().click());
         yield* p.pending;
@@ -323,7 +329,7 @@ describe("mounted card variant preview request lifecycle", () => {
         yield* p.settle({ state: "unavailable" });
         expectClosed();
         expect(notifications()).toHaveLength(0);
-      }).pipe(Effect.provide(p.network));
+      }).pipe(Effect.scoped);
     }),
   );
 });

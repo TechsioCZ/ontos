@@ -3,7 +3,7 @@ import { LegalEntityContext, LegalEntityContextInactiveError } from '@app/core-r
 import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { PROVIDER_BINDING_ROUTE_OPERATIONS } from '@app/payment/api/provider-binding-route';
-import { DateTime, Effect, Layer, Option } from 'effect';
+import { Context, DateTime, Effect, Layer, Option } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -136,12 +136,9 @@ const fixture = Effect.fn('PaymentRouteScopeTest.fixture')(function* fixture(opt
   });
   return {
     calls,
-    layer: Layer.mergeAll(
-      GatewayNativeEvidenceLive.pipe(Layer.provide(database)),
-      issuer,
-      company,
-      Layer.succeed(FetchHttpClient.Fetch, fakeFetch),
-    ),
+    context: (yield* Layer.build(
+      Layer.mergeAll(GatewayNativeEvidenceLive.pipe(Layer.provide(database)), issuer, company),
+    )).pipe(Context.add(FetchHttpClient.Fetch, fakeFetch)),
     publicKey,
   };
 });
@@ -163,7 +160,7 @@ it.effect('reads the binding route as the integration principal and signs exactl
       const proof = yield* acquirePaymentRouteScopeProof(notificationRequest);
       expect((yield* readPaymentRouteScope(proof)).bindingId).toBe(bindingId);
       return yield* issuePaymentRouteScopeAssertion(proof, { principal });
-    }).pipe(Effect.provide(current.layer));
+    }).pipe(Effect.provideContext(current.context));
     expect(current.calls).toHaveLength(1);
     expect(current.calls[0]?.url).toBe(
       'https://payment-owner-relay.invalid/module-api/payment/native-payment-build/payment-api/reads/provider-binding-route',
@@ -196,7 +193,7 @@ it.effect('signs only operation recovery for the reconciliation workload, with a
     const issue = Effect.gen(function* acquireAndIssue() {
       const proof = yield* acquirePaymentRouteScopeProof(reconciliationRequest);
       return yield* issuePaymentRouteScopeAssertion(proof, { principal });
-    }).pipe(Effect.provide(current.layer));
+    }).pipe(Effect.provideContext(current.context));
     const first = yield* issue;
     const second = yield* issue;
     const [firstClaims, secondClaims] = yield* Effect.all(
@@ -217,14 +214,14 @@ it.effect('refuses a principal without the requested route workload or the Payme
     });
     const wrongWorkload = yield* acquirePaymentRouteScopeProof(reconciliationRequest).pipe(
       Effect.flip,
-      Effect.provide(notificationOnly.layer),
+      Effect.provideContext(notificationOnly.context),
     );
     expect(wrongWorkload.code).toBe('forbidden');
     expect(notificationOnly.calls).toHaveLength(0);
     const sourceless = yield* fixture({ activeWorkloads: ['payment.provider-notification-ingress'] });
     const withoutSource = yield* acquirePaymentRouteScopeProof(notificationRequest).pipe(
       Effect.flip,
-      Effect.provide(sourceless.layer),
+      Effect.provideContext(sourceless.context),
     );
     expect(withoutSource.code).toBe('forbidden');
     expect(sourceless.calls).toHaveLength(0);
@@ -237,13 +234,13 @@ it.effect('refuses a tenant mismatch between the path, the key principal and the
     const pathMismatch = yield* acquirePaymentRouteScopeProof({
       ...notificationRequest,
       notificationPath: Option.some({ providerFamily: 'STRIPE' as const, tenantId: otherTenant }),
-    }).pipe(Effect.flip, Effect.provide(current.layer));
+    }).pipe(Effect.flip, Effect.provideContext(current.context));
     expect(pathMismatch.code).toBe('forbidden');
     expect(current.calls).toHaveLength(0);
     const foreignRoute = yield* fixture({ routeOverride: { tenantId: otherTenant } });
     const routeMismatch = yield* acquirePaymentRouteScopeProof(notificationRequest).pipe(
       Effect.flip,
-      Effect.provide(foreignRoute.layer),
+      Effect.provideContext(foreignRoute.context),
     );
     expect(routeMismatch.code).toBe('forbidden');
   }),
@@ -254,7 +251,7 @@ it.effect('answers an unknown route and a route of another provider family as th
     const otherFamily = yield* fixture({ routeOverride: { providerFamily: 'GOPAY' } });
     const familyMismatch = yield* acquirePaymentRouteScopeProof(notificationRequest).pipe(
       Effect.flip,
-      Effect.provide(otherFamily.layer),
+      Effect.provideContext(otherFamily.context),
     );
     expect(familyMismatch.code).toBe('not_found');
     const unknown = yield* fixture({
@@ -271,12 +268,12 @@ it.effect('answers an unknown route and a route of another provider family as th
     });
     const unknownRoute = yield* acquirePaymentRouteScopeProof(notificationRequest).pipe(
       Effect.flip,
-      Effect.provide(unknown.layer),
+      Effect.provideContext(unknown.context),
     );
     expect(unknownRoute.code).toBe('not_found');
     const malformedKey = yield* acquirePaymentRouteScopeProof({ ...notificationRequest, routeKey: 'short' }).pipe(
       Effect.flip,
-      Effect.provide(unknown.layer),
+      Effect.provideContext(unknown.context),
     );
     expect(malformedKey.code).toBe('not_found');
   }),
@@ -287,7 +284,7 @@ it.effect('refuses an inactive Legal Entity and a Read that is unavailable', () 
     const inactive = yield* fixture({ companyInactive: true });
     const inactiveFailure = yield* acquirePaymentRouteScopeProof(notificationRequest).pipe(
       Effect.flip,
-      Effect.provide(inactive.layer),
+      Effect.provideContext(inactive.context),
     );
     expect(inactiveFailure.code).toBe('forbidden');
     const down = yield* fixture({
@@ -305,7 +302,7 @@ it.effect('refuses an inactive Legal Entity and a Read that is unavailable', () 
     });
     const unavailable = yield* acquirePaymentRouteScopeProof(notificationRequest).pipe(
       Effect.flip,
-      Effect.provide(down.layer),
+      Effect.provideContext(down.context),
     );
     expect(unavailable.code).toBe('unavailable');
   }),
@@ -326,6 +323,6 @@ it.effect('refuses reflected or copied proofs and a different principal at issua
         }),
       );
       expect(otherPrincipal.code).toBe('forbidden');
-    }).pipe(Effect.provide(current.layer));
+    }).pipe(Effect.provideContext(current.context));
   }),
 );

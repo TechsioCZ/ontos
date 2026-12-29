@@ -19,6 +19,7 @@ import {
   Effect,
   Fiber,
   FileSystem,
+  Layer,
   Option,
   Path,
   Queue,
@@ -1027,6 +1028,10 @@ export const provisionSourceModuleCredential = Effect.fn('ServerOwnerRelayNative
     readonly persistence: typeof AuthDatabase.Service;
   }) {
     const crypto = yield* SecureRandom.SecureRandom;
+    const keyContext = yield* Layer.build(ApiKeyServiceLive).pipe(
+      Effect.provideService(AuthConfig, input.configuration),
+      Effect.provideService(AuthDatabase, input.persistence),
+    );
     const provisioned = yield* provisionModuleCredentials({
       appIds: [input.appId],
       bootId: yield* crypto.uuidV4(),
@@ -1037,8 +1042,7 @@ export const provisionSourceModuleCredential = Effect.fn('ServerOwnerRelayNative
         contracts: input.composition.composition.modules,
       }),
     }).pipe(
-      Effect.provide(ApiKeyServiceLive),
-      Effect.provideService(AuthConfig, input.configuration),
+      Effect.provideContext(keyContext),
       Effect.provideService(AuthDatabase, input.persistence),
       Effect.provideService(CoreDatabase, { executor: input.database }),
     );
@@ -1058,4 +1062,5 @@ export const provisionSourceModuleCredential = Effect.fn('ServerOwnerRelayNative
       serviceId: enrolled.principalId,
     };
   },
+  Effect.scoped,
 );

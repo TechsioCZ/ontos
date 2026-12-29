@@ -990,9 +990,9 @@ it.live('reserves against installed Cart and Order evidence and refuses it when 
         ),
       );
       expect(
-        Schema.decodeUnknownSync(Schema.Array(MarketAffectedUseSourceEvidenceSchema))(stored.source_evidence).map(
-          ({ sourceId }) => sourceId,
-        ),
+        (yield* Schema.decodeUnknownEffect(Schema.Array(MarketAffectedUseSourceEvidenceSchema))(
+          stored.source_evidence,
+        )).map(({ sourceId }) => sourceId),
       ).toEqual([
         'application-composition:commerce.cart:INSTALLED',
         'application-composition:commerce.order:INSTALLED',

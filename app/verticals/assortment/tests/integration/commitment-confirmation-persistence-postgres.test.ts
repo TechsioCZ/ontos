@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { OperationalScope, ScopedTransactionExecutor } from '@app/core-runtime';
 import { and, eq, sql } from 'drizzle-orm';
-import { DateTime, Effect, Exit, Predicate, Result, Schema } from 'effect';
+import { Layer, DateTime, Effect, Exit, Predicate, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -43,6 +43,7 @@ import {
   assortmentCommitmentConfirmationVerifierForScope,
   makeAssortmentCommitmentConfirmationService,
 } from '../../src/services/assortment-commitment-confirmation.service.ts';
+import type { AssortmentCommitmentConfirmationEvaluationPort } from '../../src/services/assortment-commitment-confirmation.service.ts';
 import { assortmentCommitmentConfirmationRepositoryForScope } from '../../src/services/assortment-commitment-confirmation.repository.ts';
 import { assortmentDecisionEvidenceRepositoryForScope } from '../../src/services/decision-evidence.repository.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime/db/database-identity-manifest';
@@ -217,10 +218,10 @@ const positiveComponentAttemptAt = (component: typeof constituent, now: DateTime
   return { ...decoded, request };
 };
 
-const runScoped = <Value>(
+const runScoped = <Value, E>(
   database: AssortmentTestDatabase,
   operationScope: OperationalScope,
-  operation: (transaction: AssortmentTransaction) => Effect.Effect<Value, unknown>,
+  operation: (transaction: AssortmentTransaction) => Effect.Effect<Value, E>,
 ) =>
   database.transaction((transaction) =>
     Effect.gen(function* runOwnerScopedOperation() {
@@ -232,10 +233,10 @@ const runScoped = <Value>(
     }),
   );
 
-const runRepositoryScoped = <Value>(
+const runRepositoryScoped = <Value, E>(
   database: AssortmentTestDatabase,
   operationScope: OperationalScope,
-  operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, unknown>,
+  operation: (transaction: ScopedTransactionExecutor) => Effect.Effect<Value, E>,
 ) =>
   database.transaction((transaction) =>
     Effect.gen(function* runRepositoryOperation() {
@@ -351,7 +352,7 @@ it.live('persists immutable confirmations with replay, RLS isolation, and append
       expect(persistedEvidence.evidence).toEqual(evidenceDecision.evidence);
       // Trusted source fixtures prove the owner contract through real storage;
       // they do not claim deployed owner provenance or Attempt/Bundle authority.
-      const component = Schema.decodeUnknownSync(AssortmentPurchaseConstituentSchema)({
+      const component = yield* Schema.decodeUnknownEffect(AssortmentPurchaseConstituentSchema)({
         ...evidenceRequest.constituent,
         role: 'REQUIRED_COMPONENT',
       });
@@ -360,7 +361,7 @@ it.live('persists immutable confirmations with replay, RLS isolation, and append
         revision: 'set-r1',
         sourceRef: ref('catalog.owner', 'catalog.set-composition-revision', 'set-r1'),
       };
-      const setRequest = Schema.decodeUnknownSync(Schema.toType(AssortmentPurchaseRequestSchema))({
+      const setRequest = yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentPurchaseRequestSchema))({
         ...evidenceRequest,
         constituent: {
           catalogSelection: {
@@ -386,7 +387,7 @@ it.live('persists immutable confirmations with replay, RLS isolation, and append
           persistenceFailed = true;
         });
         const unknown = freeze(
-          Schema.decodeUnknownSync(AssortmentGovernedDecisionSchema)({
+          yield* Schema.decodeUnknownEffect(AssortmentGovernedDecisionSchema)({
             failure: {
               _tag: 'AssortmentDependencyFailureError',
               code: 'DEPENDENCY_FAILURE',
@@ -489,25 +490,25 @@ it.live('persists immutable confirmations with replay, RLS isolation, and append
       // Trusted complete Current and Attempt/Bundle fixtures prove Assortment's
       // service-to-real-repository chain; the production factory remains unavailable.
       // A scoped fixed clock binds freshly stored evidence to the issuer's exact now.
-      yield* Effect.gen(function* issuesPersistedComponentConfirmation() {
-        const now = yield* DateTime.now;
-        const attemptEvidence = positiveComponentAttemptAt(component, now);
-        const freshComponentRef = yield* runRepositoryScoped(runtime, scope, (transaction) =>
-          assortmentDecisionEvidenceRepositoryForScope(transaction, scope).persist({
-            constituent: component,
-            decision: attemptEvidence.decision,
-            request: attemptEvidence.request,
-          }),
-        );
-        const componentPayload = Schema.decodeUnknownSync(AssortmentCommitmentConfirmationPayloadSchema)({
-          ...payload,
-          constituent: component,
-          decisionEvidenceRef: freshComponentRef,
-        });
-        const issued = yield* runRepositoryScoped(runtime, scope, (transaction) =>
-          makeAssortmentCommitmentConfirmationService(
-            scope,
-            {
+      yield* Effect.scoped(
+        Effect.flatMap(Layer.build(TestClock.layer()), (clock) =>
+          Effect.gen(function* issuesPersistedComponentConfirmation() {
+            const now = yield* DateTime.now;
+            const attemptEvidence = positiveComponentAttemptAt(component, now);
+            const freshComponentRef = yield* runRepositoryScoped(runtime, scope, (transaction) =>
+              assortmentDecisionEvidenceRepositoryForScope(transaction, scope).persist({
+                constituent: component,
+                decision: attemptEvidence.decision,
+                request: attemptEvidence.request,
+              }),
+            );
+            const componentPayload = yield* Schema.decodeUnknownEffect(AssortmentCommitmentConfirmationPayloadSchema)({
+              ...payload,
+              constituent: component,
+              decisionEvidenceRef: freshComponentRef,
+            });
+            const crypto = yield* Layer.build(NodeCrypto.layer);
+            const evaluation: AssortmentCommitmentConfirmationEvaluationPort = {
               evaluate: (requested, _evaluationScope, issuedNow) => {
                 const currentAttempt = positiveComponentAttemptAt(component, issuedNow);
                 const { request: currentRequest } = currentAttempt;
@@ -540,7 +541,10 @@ it.live('persists immutable confirmations with replay, RLS isolation, and append
                   ...ordinaryInput,
                   completeness: {
                     ...ordinaryInput.completeness,
-                    evidence: { ...ordinaryInput.completeness.evidence, predicate: 'an unproven subset of candidates' },
+                    evidence: {
+                      ...ordinaryInput.completeness.evidence,
+                      predicate: 'an unproven subset of candidates',
+                    },
                   },
                 };
                 expect(resolveAssortmentOrdinary(wrongPredicate)).toEqual({
@@ -557,37 +561,43 @@ it.live('persists immutable confirmations with replay, RLS isolation, and append
                   prospectivePurchaseMeaningRef: requested.prospectivePurchaseMeaningRef,
                 });
               },
-            },
-            assortmentCommitmentConfirmationRepositoryForScope(transaction, scope),
-          )
-            .issue(componentPayload, {
-              actionInvocationId: randomUUID(),
-              actorPrincipalId: principalId,
-            })
-            .pipe(Effect.provide(NodeCrypto.layer)),
-        );
-        expect(issued.constituent).toEqual(component);
-        expect(issued.constituent.role).toBe('REQUIRED_COMPONENT');
-        expect(issued.candidate).toEqual(componentPayload.candidate);
-        expect(issued.decisionEvidenceRef).toEqual(freshComponentRef);
-        expect(DateTime.toEpochMillis(issued.issuedAt)).toBe(DateTime.toEpochMillis(now));
-        const savedComponentEvidence = yield* runRepositoryScoped(runtime, scope, (transaction) =>
-          assortmentDecisionEvidenceRepositoryForScope(transaction, scope).resolve(
-            issued.decisionEvidenceRef.evidenceRef,
-          ),
-        );
-        expect(savedComponentEvidence.request).toEqual(attemptEvidence.request);
-        expect(savedComponentEvidence.evidence).toEqual(attemptEvidence.decision.evidence);
-        const savedRows = yield* runScoped(runtime, scope, (transaction) =>
-          transaction
-            .select()
-            .from(commitmentConfirmations)
-            .where(eq(commitmentConfirmations.commitmentConfirmationId, issued.confirmationRef.resourceId)),
-        );
-        expect(savedRows).toHaveLength(1);
-        expect(savedRows[0]?.constituentJson).toEqual(component);
-        expect(savedRows[0]?.decisionEvidenceJson).toEqual(freshComponentRef);
-      }).pipe(Effect.provide(TestClock.layer()));
+            };
+            const issued = yield* runRepositoryScoped(runtime, scope, (transaction) =>
+              makeAssortmentCommitmentConfirmationService(
+                scope,
+                evaluation,
+                assortmentCommitmentConfirmationRepositoryForScope(transaction, scope),
+              )
+                .issue(componentPayload, {
+                  actionInvocationId: randomUUID(),
+                  actorPrincipalId: principalId,
+                })
+                .pipe(Effect.provideContext(crypto)),
+            );
+            expect(issued.constituent).toEqual(component);
+            expect(issued.constituent.role).toBe('REQUIRED_COMPONENT');
+            expect(issued.candidate).toEqual(componentPayload.candidate);
+            expect(issued.decisionEvidenceRef).toEqual(freshComponentRef);
+            expect(DateTime.toEpochMillis(issued.issuedAt)).toBe(DateTime.toEpochMillis(now));
+            const savedComponentEvidence = yield* runRepositoryScoped(runtime, scope, (transaction) =>
+              assortmentDecisionEvidenceRepositoryForScope(transaction, scope).resolve(
+                issued.decisionEvidenceRef.evidenceRef,
+              ),
+            );
+            expect(savedComponentEvidence.request).toEqual(attemptEvidence.request);
+            expect(savedComponentEvidence.evidence).toEqual(attemptEvidence.decision.evidence);
+            const savedRows = yield* runScoped(runtime, scope, (transaction) =>
+              transaction
+                .select()
+                .from(commitmentConfirmations)
+                .where(eq(commitmentConfirmations.commitmentConfirmationId, issued.confirmationRef.resourceId)),
+            );
+            expect(savedRows).toHaveLength(1);
+            expect(savedRows[0]?.constituentJson).toEqual(component);
+            expect(savedRows[0]?.decisionEvidenceJson).toEqual(freshComponentRef);
+          }).pipe(Effect.provideContext(clock)),
+        ),
+      );
 
       const wrongScope = { ...scope, tenantId: foreignTenantId };
       const wrongScopeEvidence = yield* runRepositoryScoped(runtime, wrongScope, (transaction) =>
@@ -622,7 +632,7 @@ it.live('persists immutable confirmations with replay, RLS isolation, and append
       );
       expect(Schema.is(AssortmentCommitmentConfirmationInvalid)(changedActor)).toBe(true);
 
-      const changedPayload = Schema.decodeUnknownSync(AssortmentCommitmentConfirmationPayloadSchema)({
+      const changedPayload = yield* Schema.decodeUnknownEffect(AssortmentCommitmentConfirmationPayloadSchema)({
         ...payload,
         prospectivePurchaseMeaningRef: ref(
           'example.consumer',
@@ -630,7 +640,7 @@ it.live('persists immutable confirmations with replay, RLS isolation, and append
           'meaning-2',
         ),
       });
-      const changedPayloadResult = Schema.decodeUnknownSync(AssortmentCommitmentConfirmationResultSchema)({
+      const changedPayloadResult = yield* Schema.decodeUnknownEffect(AssortmentCommitmentConfirmationResultSchema)({
         ...changedPayload,
         confirmationRef: ref('commerce.assortment', 'commerce.assortment.commitment-confirmation', randomUUID()),
         expiresAt: '2026-09-24T10:00:30.000Z',

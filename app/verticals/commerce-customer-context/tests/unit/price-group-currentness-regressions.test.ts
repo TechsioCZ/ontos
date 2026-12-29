@@ -291,38 +291,40 @@ const migrationPayload = {
   targets: [{ assignmentRef, expectedProfileRevision: 1, expectedRevision: 1, profile }],
 };
 
-it.effect('B2 validates all four scheduled assignment and migration Actions at the server operation time', () =>
-  Effect.gen(function* separateOperationAndEffectiveTimes() {
-    const { requests, services, stored } = scheduleServices();
-    yield* getActionHandler(assignCustomerPriceGroupAction)(
-      assignPayload,
-      contextFor(assignCustomerPriceGroupAction.descriptor, services),
-    );
-    yield* getActionHandler(assignCounterpartyPriceGroupAction)(
-      { ...assignPayload, counterpartyRef, profile: counterpartyProfile },
-      contextFor(assignCounterpartyPriceGroupAction.descriptor, services),
-    );
-    yield* getActionHandler(migrateCustomerPriceGroupAction)(
-      migrationPayload,
-      contextFor(migrateCustomerPriceGroupAction.descriptor, services),
-    );
-    yield* getActionHandler(migrateCounterpartyPriceGroupAction)(
-      {
-        ...migrationPayload,
-        counterpartyRef,
-        targets: [{ assignmentRef, expectedProfileRevision: 1, expectedRevision: 1, profile: counterpartyProfile }],
-      },
-      contextFor(migrateCounterpartyPriceGroupAction.descriptor, services),
-    );
-    expect(requests.map((request) => request.trustedOperationAt)).toEqual([
-      operationAt,
-      operationAt,
-      operationAt,
-      operationAt,
-    ]);
-    expect(stored).toHaveLength(4);
-    expect(
-      stored.every((input) => input.effectiveFrom === scheduledAt && input.trustedOperationAt === operationAt),
-    ).toBe(true);
-  }).pipe(Effect.provide(nodeCryptoLayer)),
-);
+it.layer(nodeCryptoLayer)((suite) => {
+  suite.effect('B2 validates all four scheduled assignment and migration Actions at the server operation time', () =>
+    Effect.gen(function* separateOperationAndEffectiveTimes() {
+      const { requests, services, stored } = scheduleServices();
+      yield* getActionHandler(assignCustomerPriceGroupAction)(
+        assignPayload,
+        contextFor(assignCustomerPriceGroupAction.descriptor, services),
+      );
+      yield* getActionHandler(assignCounterpartyPriceGroupAction)(
+        { ...assignPayload, counterpartyRef, profile: counterpartyProfile },
+        contextFor(assignCounterpartyPriceGroupAction.descriptor, services),
+      );
+      yield* getActionHandler(migrateCustomerPriceGroupAction)(
+        migrationPayload,
+        contextFor(migrateCustomerPriceGroupAction.descriptor, services),
+      );
+      yield* getActionHandler(migrateCounterpartyPriceGroupAction)(
+        {
+          ...migrationPayload,
+          counterpartyRef,
+          targets: [{ assignmentRef, expectedProfileRevision: 1, expectedRevision: 1, profile: counterpartyProfile }],
+        },
+        contextFor(migrateCounterpartyPriceGroupAction.descriptor, services),
+      );
+      expect(requests.map((request) => request.trustedOperationAt)).toEqual([
+        operationAt,
+        operationAt,
+        operationAt,
+        operationAt,
+      ]);
+      expect(stored).toHaveLength(4);
+      expect(
+        stored.every((input) => input.effectiveFrom === scheduledAt && input.trustedOperationAt === operationAt),
+      ).toBe(true);
+    }),
+  );
+});

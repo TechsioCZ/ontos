@@ -292,17 +292,87 @@ const retainMonetaryProof = Effect.fn('EvaluationTest.retainProof')(function* re
   return proof;
 });
 
-describe('Real Promotion evaluator composition', () => {
-  it.effect(
+const allEffectPairingsScenario = Effect.gen(function* allEffectPairings() {
+  const effects: readonly PromotionMonetaryEffect[] = [
+    { amount: '100', currencyCode: 'CZK', kind: 'FIXED_MONETARY_AMOUNT' },
+    { kind: 'PERCENTAGE', percentage: '10' },
+  ];
+  yield* Effect.forEach(
+    effects,
+    (product) =>
+      Effect.forEach(
+        effects,
+        Effect.fn('EvaluationTest.pairing')(function* pairing(cart) {
+          const input = {
+            ...request,
+            voucherChoices: { product: [{ occurrenceId: 'line-A', voucherId: productId }] },
+          };
+          const f = yield* fixture(input);
+          f.state.promotions = [
+            yield* monetary(productId, 'PRODUCT_VOUCHER', product),
+            yield* monetary(cartId, 'AUTOMATIC_CART', cart),
+          ];
+          f.state.vouchers = [
+            { disabled: false, normalizedCode: 'product', promotionId: productId, voucherId: productId },
+          ];
+          f.state.policies.ranking = [rankingRow('CART', [cartId])];
+          const calculation = yield* f.evaluate(input);
+          expect(calculation.result.applications.map((application) => application.layer)).toEqual(['PRODUCT', 'CART']);
+          expect(calculation.result.applications[0]?.appliedBenefit).toBe('100');
+          expect(calculation.result.lines[0]?.exactRemainingAmount).toBe(cart.kind === 'PERCENTAGE' ? '810' : '800');
+          expect(calculation.result.applications[1]?.allocations).toEqual([
+            { amount: cart.kind === 'PERCENTAGE' ? '90' : '100', eligibleBasis: '900', occurrenceId: 'line-A' },
+          ]);
+        }),
+        { concurrency: 1 },
+      ),
+    { concurrency: 1 },
+  );
+});
+
+const generationRaceAndFutureStartScenario = Effect.gen(function* generationRaceAndFutureStart() {
+  const f = yield* fixture(request);
+  const future = yield* monetary(cartId, 'AUTOMATIC_CART', { kind: 'PERCENTAGE', percentage: '10' });
+  f.state.promotions = [
+    {
+      ...future,
+      meaning: { ...future.meaning, effectivePeriod: { from: DateTime.makeUnsafe('2026-11-06T10:30:00Z') } },
+    },
+  ];
+  f.state.policies.ranking = [rankingRow('CART', [cartId])];
+  yield* retainMonetaryProof(f, yield* f.evaluate(request));
+  f.state.operationAt = DateTime.makeUnsafe('2026-11-06T10:30:00Z');
+  expect((yield* Effect.flip(f.ship(request, proofId, selectedOffer))).code).toBe('STALE');
+  f.state.operationAt = at;
+  const raced = makePromotionEvaluation({
+    ...f.context,
+    external: {
+      ...f.context.external,
+      loadMerchandise: (purchase, operationAt, rules, basis) =>
+        f.context.external.loadMerchandise(purchase, operationAt, rules, basis).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              f.state.generation += 1;
+            }),
+          ),
+        ),
+    },
+  });
+  expect((yield* Effect.flip(raced.evaluateMerchandise(request))).code).toBe('UNVERIFIABLE');
+});
+
+it.layer(NodeCrypto.layer)('Real Promotion evaluator composition', (suite) => {
+  suite.effect(
     'binds the Purchasing Subject with unchanged SHA-256 bytes and reports a rejected host digest as unavailable',
     () =>
       Effect.gen(function* subjectBindingDigest() {
-        expect(yield* promotionSubjectBinding(request.purchase).pipe(Effect.provide(NodeCrypto.layer))).toBe(
+        expect(yield* promotionSubjectBinding(request.purchase)).toBe(
           'd90f5ea9c2dad8e9a252900c288aa793a252288e24d1471eb846550d251aa9ed',
         );
         const error = yield* promotionSubjectBinding(request.purchase).pipe(
-          Effect.provide(
-            WebCrypto.layer(webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure')))),
+          Effect.provideService(
+            WebCrypto.WebCrypto,
+            webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
           ),
           Effect.flip,
         );
@@ -311,7 +381,7 @@ describe('Real Promotion evaluator composition', () => {
       }),
   );
 
-  it.effect('completes proven monetary absence before Shipping and normalizes authoritative source order', () =>
+  suite.effect('completes proven monetary absence before Shipping and normalizes authoritative source order', () =>
     Effect.gen(function* monetaryBeforeShipping() {
       const input = {
         ...request,
@@ -342,55 +412,15 @@ describe('Real Promotion evaluator composition', () => {
           request: f.input,
         })).claim,
       ).toBe('CURRENT');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('runs all four fixed/percentage combinations in product then cart order', () =>
-    Effect.gen(function* allEffectPairings() {
-      const effects: readonly PromotionMonetaryEffect[] = [
-        { amount: '100', currencyCode: 'CZK', kind: 'FIXED_MONETARY_AMOUNT' },
-        { kind: 'PERCENTAGE', percentage: '10' },
-      ];
-      yield* Effect.forEach(
-        effects,
-        (product) =>
-          Effect.forEach(
-            effects,
-            Effect.fn('EvaluationTest.pairing')(function* pairing(cart) {
-              const input = {
-                ...request,
-                voucherChoices: { product: [{ occurrenceId: 'line-A', voucherId: productId }] },
-              };
-              const f = yield* fixture(input);
-              f.state.promotions = [
-                yield* monetary(productId, 'PRODUCT_VOUCHER', product),
-                yield* monetary(cartId, 'AUTOMATIC_CART', cart),
-              ];
-              f.state.vouchers = [
-                { disabled: false, normalizedCode: 'product', promotionId: productId, voucherId: productId },
-              ];
-              f.state.policies.ranking = [rankingRow('CART', [cartId])];
-              const calculation = yield* f.evaluate(input);
-              expect(calculation.result.applications.map((application) => application.layer)).toEqual([
-                'PRODUCT',
-                'CART',
-              ]);
-              expect(calculation.result.applications[0]?.appliedBenefit).toBe('100');
-              expect(calculation.result.lines[0]?.exactRemainingAmount).toBe(
-                cart.kind === 'PERCENTAGE' ? '810' : '800',
-              );
-              expect(calculation.result.applications[1]?.allocations).toEqual([
-                { amount: cart.kind === 'PERCENTAGE' ? '90' : '100', eligibleBasis: '900', occurrenceId: 'line-A' },
-              ]);
-            }),
-            { concurrency: 1 },
-          ),
-        { concurrency: 1 },
-      );
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+  suite.effect(
+    'runs all four fixed/percentage combinations in product then cart order',
+    () => allEffectPairingsScenario,
   );
 
-  it.effect(
+  suite.effect(
     'uses shared cart ranking and distinguishes missing authority or ambiguous ranking from proven absence',
     () =>
       Effect.gen(function* rankingAndUnavailable() {
@@ -416,10 +446,10 @@ describe('Real Promotion evaluator composition', () => {
           },
         });
         expect((yield* Effect.flip(absent.evaluateMerchandise(input))).code).toBe('UNAVAILABLE');
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('resolves a current B2B agreement ahead of persisted general tenant policy', () =>
+  suite.effect('resolves a current B2B agreement ahead of persisted general tenant policy', () =>
     Effect.gen(function* agreementBeforeRule() {
       const input = {
         ...request,
@@ -460,10 +490,10 @@ describe('Real Promotion evaluator composition', () => {
       const calculation = yield* f.evaluate(input);
       expect(calculation.result.basis.source.kind).toBe('SPECIFIC_AGREEMENT');
       expect(calculation.result.basis.mode).toBe('NET_TAX_EXCLUSIVE');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect(
+  suite.effect(
     'joins a separate Shipping entitlement without reapplying monetary effects and requires the right published basis',
     () =>
       Effect.gen(function* stagedShipping() {
@@ -495,10 +525,10 @@ describe('Real Promotion evaluator composition', () => {
         expect((yield* f.ship(request, proofId, selectedOffer)).result.outcome).toBe('PROVEN_NONE');
         f.state.generation += 1;
         expect((yield* Effect.flip(f.ship(request, proofId, selectedOffer))).code).toBe('STALE');
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('does not require a publication when Shipping minimum is absent', () =>
+  suite.effect('does not require a publication when Shipping minimum is absent', () =>
     Effect.gen(function* noShippingMinimum() {
       const f = yield* fixture(request);
       f.state.promotions = [yield* shipping(Option.none())];
@@ -534,10 +564,10 @@ describe('Real Promotion evaluator composition', () => {
       expect((yield* Effect.flip(verifyPromotionProof(makePromotionProofPort(f.context), verification))).code).toBe(
         'STALE',
       );
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect(
+  suite.effect(
     'previews an actual unpublished product draft through the real calculator without a fabricated Voucher identity',
     () =>
       Effect.gen(function* productDraftPreview() {
@@ -569,43 +599,15 @@ describe('Real Promotion evaluator composition', () => {
             }),
           )).code,
         ).toBe('INCOMPLETE');
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('rejects concurrent owner changes and a scheduled offer crossing its applicability boundary', () =>
-    Effect.gen(function* generationRaceAndFutureStart() {
-      const f = yield* fixture(request);
-      const future = yield* monetary(cartId, 'AUTOMATIC_CART', { kind: 'PERCENTAGE', percentage: '10' });
-      f.state.promotions = [
-        {
-          ...future,
-          meaning: { ...future.meaning, effectivePeriod: { from: DateTime.makeUnsafe('2026-11-06T10:30:00Z') } },
-        },
-      ];
-      f.state.policies.ranking = [rankingRow('CART', [cartId])];
-      yield* retainMonetaryProof(f, yield* f.evaluate(request));
-      f.state.operationAt = DateTime.makeUnsafe('2026-11-06T10:30:00Z');
-      expect((yield* Effect.flip(f.ship(request, proofId, selectedOffer))).code).toBe('STALE');
-      f.state.operationAt = at;
-      const raced = makePromotionEvaluation({
-        ...f.context,
-        external: {
-          ...f.context.external,
-          loadMerchandise: (purchase, operationAt, rules, basis) =>
-            f.context.external.loadMerchandise(purchase, operationAt, rules, basis).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  f.state.generation += 1;
-                }),
-              ),
-            ),
-        },
-      });
-      expect((yield* Effect.flip(raced.evaluateMerchandise(request))).code).toBe('UNVERIFIABLE');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+  suite.effect(
+    'rejects concurrent owner changes and a scheduled offer crossing its applicability boundary',
+    () => generationRaceAndFutureStartScenario,
   );
 
-  it.effect('resolves the shipping Voucher independently alongside the selected monetary cart application', () =>
+  suite.effect('resolves the shipping Voucher independently alongside the selected monetary cart application', () =>
     Effect.gen(function* separateShippingVoucher() {
       const input = { ...request, voucherChoices: { product: [], shippingVoucherId: productId } };
       const f = yield* fixture(input);
@@ -629,9 +631,9 @@ describe('Real Promotion evaluator composition', () => {
       expect(completed.result.application?.activation).toBe('VOUCHER');
       expect(completed.result.application?.voucherRef?.resourceId).toBe(productId);
       expect(completed.result.application?.promotionRef.resourceId).toBe(shippingId);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
-  it.effect(
+  suite.effect(
     'expires basis evidence at owned rule ends and future authoritative agreement starts without a generation change',
     () =>
       Effect.gen(function* basisTemporalBoundaries() {
@@ -718,10 +720,10 @@ describe('Real Promotion evaluator composition', () => {
           }),
           { concurrency: 1 },
         );
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('preserves the zero-capacity explanation through owner proof replay without an application', () =>
+  suite.effect('preserves the zero-capacity explanation through owner proof replay without an application', () =>
     Effect.gen(function* explicitNonBenefitEvidence() {
       const f = yield* fixture(request);
       f.state.inputAmount = '0';
@@ -749,7 +751,7 @@ describe('Real Promotion evaluator composition', () => {
         request,
       });
       expect(replay.proof.merchandise.notApplicable).toEqual(calculation.result.notApplicable);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 

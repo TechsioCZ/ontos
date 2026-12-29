@@ -1,5 +1,5 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import { Layer, Context, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { MessageTypeIdSchema, RecipientRoleSchema } from '../../src/domain/catalog/vocabulary.ts';
@@ -76,9 +76,12 @@ const AT = '2026-11-19T10:00:01.000Z';
 
 const checkWith = (transport: PrivacyOwnerTransport, scope = boundScope) =>
   Effect.gen(function* check() {
-    const gate = yield* ProcessingEligibilityGate;
+    const gate = Context.get(
+      yield* Layer.build(privacyProcessingEligibilityGateOver({ checkTimeout: TEST_GATE_CHECK_TIMEOUT }, transport)),
+      ProcessingEligibilityGate,
+    );
     return yield* gate.check(queryOf(scope));
-  }).pipe(Effect.provide(privacyProcessingEligibilityGateOver({ checkTimeout: TEST_GATE_CHECK_TIMEOUT }, transport)));
+  });
 
 const answering =
   (answer: OwnerAnswer): PrivacyOwnerTransport =>
@@ -186,15 +189,17 @@ describe('#1406 D.8 the answer for a bound subject keeps three outcomes and ever
     Effect.gen(function* foreignSubject() {
       const assessed = yield* assessPrivacyEligibility(queryOf(boundScope)).pipe(
         underOwnerCall(ownerCall),
-        Effect.provide(
-          privacyProcessingEligibilityGateOver(
-            { checkTimeout: TEST_GATE_CHECK_TIMEOUT },
-            answering({
-              ...echo,
-              evaluatedAt: AT,
-              evidence: evidenceFor('ALLOWED', '30000000-0000-4000-8000-0000000000ff'),
-              outcome: 'ALLOWED',
-            }),
+        Effect.provideContext(
+          yield* Layer.build(
+            privacyProcessingEligibilityGateOver(
+              { checkTimeout: TEST_GATE_CHECK_TIMEOUT },
+              answering({
+                ...echo,
+                evaluatedAt: AT,
+                evidence: evidenceFor('ALLOWED', '30000000-0000-4000-8000-0000000000ff'),
+                outcome: 'ALLOWED',
+              }),
+            ),
           ),
         ),
       );

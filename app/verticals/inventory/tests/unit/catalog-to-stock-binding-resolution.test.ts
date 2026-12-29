@@ -118,7 +118,7 @@ describe('Catalog-to-Stock Binding typed resolution outcomes', () => {
       )
         .resolve(demand)
         .pipe(Effect.catchTag('CatalogToStockBindingRejected', failCatalogToStockBindingResolution), Effect.flip);
-      const incompatibleItem = Schema.decodeUnknownSync(StockItemSchema)({
+      const incompatibleItem = yield* Schema.decodeUnknownEffect(StockItemSchema)({
         ...originalItem,
         exactSelectionMeaning: { id: 'catalog-owner:different-meaning', kind: 'PRODUCT_VARIANT' },
       });
@@ -231,7 +231,7 @@ describe('Catalog-to-Stock Binding typed resolution outcomes', () => {
 
   it.effect('classifies a requested Unit mismatch as INCOMPATIBLE without conversion', () =>
     Effect.gen(function* rejectConversion() {
-      const millimeterDemand = Schema.decodeUnknownSync(CatalogStockDemandSchema)({
+      const millimeterDemand = yield* Schema.decodeUnknownEffect(CatalogStockDemandSchema)({
         ...demand,
         quantity: '1000',
         unitRef: { ...unitRef, resourceId: '99999999-9999-4999-8999-999999999999' },
@@ -300,7 +300,7 @@ const committedObligation = Schema.decodeUnknownSync(CommittedInventoryObligatio
 describe('Catalog-to-Stock Binding correction consequences', () => {
   it.effect('keeps a pre-Protection Reservation on X and marks its Confirmation AT_RISK', () =>
     Effect.gen(function* preserveReservationLineage() {
-      const input = Schema.decodeUnknownSync(CatalogBindingCorrectionInputSchema)({
+      const input = yield* Schema.decodeUnknownEffect(CatalogBindingCorrectionInputSchema)({
         correctedBinding,
         correctionEvidence,
         obligations: [
@@ -333,7 +333,7 @@ describe('Catalog-to-Stock Binding correction consequences', () => {
 
   it.effect('keeps established Protection fenced over X and requires reconciliation without releasing X', () =>
     Effect.gen(function* preserveProtectionLineage() {
-      const input = Schema.decodeUnknownSync(CatalogBindingCorrectionInputSchema)({
+      const input = yield* Schema.decodeUnknownEffect(CatalogBindingCorrectionInputSchema)({
         correctedBinding,
         correctionEvidence,
         obligations: [
@@ -364,7 +364,7 @@ describe('Catalog-to-Stock Binding correction consequences', () => {
 
   it.effect('preserves committed X lineage and never rewrites or rolls back the Accepted Order', () =>
     Effect.gen(function* preserveCommittedLineage() {
-      const input = Schema.decodeUnknownSync(CatalogBindingCorrectionInputSchema)({
+      const input = yield* Schema.decodeUnknownEffect(CatalogBindingCorrectionInputSchema)({
         correctedBinding,
         correctionEvidence,
         obligations: [
@@ -396,7 +396,7 @@ describe('Catalog-to-Stock Binding correction consequences', () => {
 
   it.effect('rejects proof that retargets an existing Allocation while reusing its Reservation identity', () =>
     Effect.gen(function* rejectRetargetedProof() {
-      const retargetedProtection = Schema.decodeUnknownSync(AuthoritativeReservationEvidenceSchema)({
+      const retargetedProtection = yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
         ...protection,
         evidence: {
           ...protection.evidence,
@@ -406,7 +406,7 @@ describe('Catalog-to-Stock Binding correction consequences', () => {
           })),
         },
       });
-      const input = Schema.decodeUnknownSync(CatalogBindingCorrectionInputSchema)({
+      const input = yield* Schema.decodeUnknownEffect(CatalogBindingCorrectionInputSchema)({
         correctedBinding,
         correctionEvidence,
         obligations: [

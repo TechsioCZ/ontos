@@ -171,7 +171,7 @@ describe('Catalog discovery classification batches', () => {
             root,
             {
               ...grant('FACET'),
-              label: Schema.decodeUnknownSync(CatalogSearchGrantedTextSchema)(
+              label: yield* Schema.decodeUnknownEffect(CatalogSearchGrantedTextSchema)(
                 { locale: 'cs', revision: 2, text: 'Nářadí', uses: ['FACET'] },
                 CATALOG_SEARCH_PARSE_OPTIONS,
               ),
@@ -253,7 +253,7 @@ describe('Catalog discovery classification batches', () => {
       expect(split.some(({ uses, vias }) => uses.includes('FACET') && vias.includes(second))).toBe(false);
       expect(split.some(({ uses, vias }) => uses.includes('MATCH') && vias.includes(first))).toBe(false);
       // A label granted for MATCH only travels with the MATCH path: the FACET path never borrows it.
-      const matchLabel = Schema.decodeUnknownSync(CatalogSearchGrantedTextSchema)(
+      const matchLabel = yield* Schema.decodeUnknownEffect(CatalogSearchGrantedTextSchema)(
         { locale: 'cs', revision: 3, text: 'Kořen', uses: ['MATCH'] },
         CATALOG_SEARCH_PARSE_OPTIONS,
       );
@@ -487,16 +487,16 @@ const nodeRowsOf = (hierarchy: Hierarchy, categoryIds: readonly string[]) =>
 const walkInMemory = (hierarchy: Hierarchy, productIds: readonly string[]) => {
   const dialect = new PgDialect();
   return readCatalogSearchClassificationClosure({ productIds, tenantId }, (statement, family) =>
-    Effect.sync(() => {
+    Effect.gen(function* loadClassificationRows() {
       if (family === 'classifications.direct') {
         const { params } = dialect.sqlToQuery(statement);
         expect(params).toContain(tenantId);
         expect(params).toContainEqual(productIds);
         return directRowsOf(hierarchy, productIds);
       }
-      const [categoryIds, requestedTenant] = Schema.decodeUnknownSync(ParamsSchema)(
+      const [categoryIds, requestedTenant] = yield* Schema.decodeUnknownEffect(ParamsSchema)(
         dialect.sqlToQuery(statement).params,
-      );
+      ).pipe(Effect.orDie);
       expect(requestedTenant).toBe(tenantId);
       return nodeRowsOf(hierarchy, categoryIds);
     }),

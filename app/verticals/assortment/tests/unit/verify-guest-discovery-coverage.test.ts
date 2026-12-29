@@ -186,9 +186,10 @@ const verificationPayload = {
 
 const transaction = Effect.fnUntraced(function* makeTransaction() {
   const connection = testSqlConnection(() => Effect.die('Coverage verification issues no SQL of its own'));
-  const database = yield* makeWithDefaults().pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+  const pg = yield* Layer.build(
+    scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
   );
+  const database = yield* Effect.provideContext(makeWithDefaults(), pg);
   return yield* installOperationalScopeFromTransactionService(seller).pipe(
     Effect.provideService(OperationalScopeTransaction, {
       delete: database.delete.bind(database),
@@ -282,7 +283,7 @@ const runRegistered = (
           return Effect.sync(() => {
             fixture.steps.push('snapshot');
           }).pipe(
-            Effect.andThen(transaction()),
+            Effect.andThen(Effect.scoped(transaction())),
             Effect.orDie,
             Effect.flatMap((tx) => body({ transaction: tx }, { operationAt: observedAt, sequence: 1 })),
           );

@@ -47,9 +47,7 @@ const scope = trustVerifiedGatewayPrincipalContext(
 const origin = 'https://shell.example.test';
 const gatewayPath = '/shell-super-app-api/auth/delegated/gateway-context';
 const moduleKey = 'assortment-module-key';
-const configuration = ConfigProvider.layer(
-  ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: `${origin}/shell-super-app-api` }),
-);
+const configuration = ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: `${origin}/shell-super-app-api` });
 /** This test process as a host: it hands Assortment its own module credential once, before any delegated call. */
 const handOverModuleKey = claimHostedModuleCredentials(['assortment']).pipe(
   Effect.flatMap((receiver) =>
@@ -106,7 +104,7 @@ const exercise = <A, E, R>(
     };
     const result = yield* prove(crypto).pipe(
       Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
-      Effect.provide(configuration),
+      Effect.provideService(ConfigProvider.ConfigProvider, configuration),
     );
 
     expect(requests).toHaveLength(reads.length * 2);
@@ -127,7 +125,7 @@ const exercise = <A, E, R>(
         legalEntityScope: read.legalEntityScope,
         subject: { _tag: 'Assertion', sourceAssertion },
       });
-      exchangeIds.add(Schema.decodeUnknownSync(GatewayDelegatedContextRequestSchema)(exchange).exchangeId);
+      exchangeIds.add((yield* Schema.decodeUnknownEffect(GatewayDelegatedContextRequestSchema)(exchange)).exchangeId);
       expect(owner.url).toBe(`${origin}/module-api/${read.moduleId}/reads/${read.read}`);
       expect(owner.method).toBe('POST');
       expect(owner.headers.get('authorization')).toBe(`Bearer owner-token-${2 * index}`);
@@ -652,7 +650,7 @@ it.effect('declines a B2B Binding whose Market sells or associates only B2C, or 
 it.effect('never proves a company on B2C or a Retail profile on B2B, without asking any owner', () =>
   Effect.gen(function* unprovableChannels() {
     const retailOnB2b = bindingOf(
-      Schema.encodeSync(CreateApplicabilityBindingPayloadSchema)(profileBinding()).audience,
+      (yield* Schema.encodeEffect(CreateApplicabilityBindingPayloadSchema)(profileBinding())).audience,
       'B2B',
     );
     const companyOnB2c = bindingOf(companyAudience, 'B2C');

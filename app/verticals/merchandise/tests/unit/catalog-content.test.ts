@@ -276,7 +276,7 @@ it.effect('membership derivation rejects unknown direct ids, missing ancestors a
 
 it.effect('CreateProduct derives primary category ancestry without additional category ids', () =>
   Effect.gen(function* primaryCategoryOnCreation() {
-    const command = Schema.decodeUnknownSync(MerchandiseCommandSchema)({
+    const command = yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)({
       _tag: 'CreateProduct',
       active: true,
       category: 'Untrusted label',

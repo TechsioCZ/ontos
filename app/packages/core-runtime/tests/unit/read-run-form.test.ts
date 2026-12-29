@@ -141,13 +141,15 @@ const services = () =>
   });
 
 type RunContext = ReadRunContext<Services, typeof calls, NoAccessQuestions>;
-type Run = (
+type Run<Failure> = (
   input: { readonly subject: string },
   context: RunContext,
-) => Effect.Effect<ReadHandlerResult<unknown>, unknown>;
+) => Effect.Effect<ReadHandlerResult<unknown>, Failure>;
 
-const runRead = (run: Run, factory: (transaction: ScopedTransactionExecutor) => Effect.Effect<Services> = services) =>
-  defineRead({ ...descriptor(), calls }, { run }, factory);
+const runRead = <Failure>(
+  run: Run<Failure>,
+  factory: (transaction: ScopedTransactionExecutor) => Effect.Effect<Services> = services,
+) => defineRead({ ...descriptor(), calls }, { run }, factory);
 const answered = <Value>(value: Value) => readAnswer(value, { resultCount: 1 });
 
 /** Statements the scripted database answers; everything else answers no rows. */

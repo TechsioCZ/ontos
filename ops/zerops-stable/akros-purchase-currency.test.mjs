@@ -27,6 +27,7 @@ const markets = ['CZ', 'SK', 'EU'].map((code) => ({
   validity,
 }));
 test('native owner lifecycle: no dry-run or verify writes, recover after lost commit reply and converge', async () => {
+  /** @type {Parameters<typeof administerPurchaseCurrencyPolicy>[0]} */
   let state = emptyCustomerCommercePolicySet('PURCHASE_CURRENCY');
   const definitions = markets.map(({ marketCode, marketId }) => ({
     channels: ['B2C'],
@@ -70,28 +71,29 @@ test('native owner lifecycle: no dry-run or verify writes, recover after lost co
   const configured = await Effect.runPromise(discover(client));
   const lostReply = new Error('lost reply');
   const keys = new Set();
-  const run = (mode) =>
-    Effect.runPromise(
-      reconcileCurrency(client, mode, configured, (payload, key) => {
-        assert.equal(payload.revision.idempotencyKey, key);
-        assert.ok(!keys.has(key));
-        keys.add(key);
-        const command = toTrustedPurchaseCurrencyPolicyAdministrationCommand(
-          payload,
-          {
-            actionInvocationId: randomUUID(),
-            actorPrincipalId: randomUUID(),
-            sellingLegalEntityId,
-            tenantId,
-          },
-          payload.revision.effectiveFrom,
-        );
-        const result = administerPurchaseCurrencyPolicy(state, command);
-        assert.equal(result._tag, 'CHANGED');
-        state = result.state;
-        return state.generation === 1 ? Effect.fail(lostReply) : Effect.void;
-      }),
+  /** @type {Parameters<typeof reconcileCurrency<Error, never>>[3]} */
+  const administer = (payload, key) => {
+    assert.equal(payload._tag, 'CREATE_REVISION');
+    assert.equal(payload.revision.idempotencyKey, key);
+    assert.ok(!keys.has(key));
+    keys.add(key);
+    const command = toTrustedPurchaseCurrencyPolicyAdministrationCommand(
+      payload,
+      {
+        actionInvocationId: randomUUID(),
+        actorPrincipalId: randomUUID(),
+        sellingLegalEntityId,
+        tenantId,
+      },
+      payload.revision.effectiveFrom,
     );
+    const result = administerPurchaseCurrencyPolicy(state, command);
+    assert.equal(result._tag, 'CHANGED');
+    state = result.state;
+    return state.generation === 1 ? Effect.fail(lostReply) : Effect.void;
+  };
+  /** @param {Parameters<typeof reconcileCurrency>[1]} mode */
+  const run = (mode) => Effect.runPromise(reconcileCurrency(client, mode, configured, administer));
   scheduled = true;
   await assert.rejects(run('apply'), operationalError);
   assert.equal(keys.size, 0);

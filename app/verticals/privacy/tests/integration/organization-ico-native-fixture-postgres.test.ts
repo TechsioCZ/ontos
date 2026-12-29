@@ -61,119 +61,123 @@ const requestsFor = (ids: Effect.Success<typeof scope>) => ({
   }),
 });
 
-it.live(
-  'seeds exact organization/profile governance without decisions or receipts and appends current hold history',
-  () =>
-    Effect.gen(function* explicitGovernanceOnly() {
-      const ownedDatabase = yield* isolation();
-      const ids = yield* scope;
-      const requests = requestsFor(ids);
-      const shared = {
-        callers: [
-          { authMethod: 'session' as const, principalId: ids.governancePrincipalId },
-          { authMethod: 'api_key' as const, principalId: ids.principalId },
-        ],
-        connections: ownedDatabase.connections,
-        governancePrincipalId: ids.governancePrincipalId,
-        legalEntityId: ids.legalEntityId,
-        ownedDatabase,
-        purpose: 'implementation-1096-registered-workload-gateway' as const,
-        tenantId: ids.tenantId,
-      };
-      const party = yield* seedOrganizationIcoNativeFixture({
-        ...shared,
-        target: { expectedRevision: 7, kind: 'PARTY', request: requests.party },
-      });
-      const profile = yield* seedOrganizationIcoNativeFixture({
-        ...shared,
-        target: { expectedRevision: 9, kind: 'PROFILE', request: requests.profile },
-      });
-      expect(party.organizationContexts).toHaveLength(2);
-      expect(party.profileContexts).toHaveLength(0);
-      expect(profile.profileContexts).toHaveLength(2);
-      expect(profile.organizationContexts).toHaveLength(0);
-      expect(party.processingScopeRef.scopeId).toBe(
-        `party.registry.organization-ico-business-fields.v1:${ids.partyId}`,
-      );
-      expect(profile.processingScopeRef.scopeId).toBe(
-        `commerce.customer-context.organization-ico-business-fields.v1:${ids.profileId}`,
-      );
-      expect(party.recordPayload.decisionId).toBe(party.decisionRef);
-      expect(profile.recordPayload.scope.operation).toBe('customer-profile-ico.write');
-      expect(yield* party.observe()).toEqual({ decision: Option.none() });
-      expect(yield* profile.observe()).toEqual({ decision: Option.none() });
-      expect(yield* party.setHold(true)).toBe(true);
-      expect(yield* party.setHold(false)).toBe(false);
-      const client = yield* PgClient.make({ url: Redacted.make(ownedDatabase.connections.admin.connectionString) });
-      const rows =
-        yield* client`select policy_record from privacy.applicability_policies where tenant_id=${ids.tenantId}::uuid and legal_entity_id=${ids.legalEntityId}::uuid order by policy_key`;
-      const records = yield* Schema.decodeUnknownEffect(
-        Schema.Array(Schema.Struct({ policy_record: PrivacyApplicabilityPolicySchema })),
-      )(rows);
-      expect(records).toHaveLength(2);
-      const profilePolicy = records.find(
-        ({ policy_record }) => policy_record.policyKey === profile.policyRef,
-      )?.policy_record;
-      expect(profilePolicy?.factPredicates).toContainEqual({
-        dimension: 'OWNER_RESOURCE_REVISION',
-        operator: 'EQUALS',
-        values: ['9'],
-      });
-      expect(profilePolicy?.factPredicates).toContainEqual({
-        dimension: 'OWNER_RESOURCE',
-        operator: 'EQUALS',
-        values: [`commerce.customer-context.counterparty-purchasing-profile:${ids.profileId}`],
-      });
-      expect(profilePolicy?.nonPersonalApplicability).toEqual({
-        allowedFields: requests.profile.fields,
-        fieldContractVersion: 'commerce.customer-context.organization-ico-business-fields.v1',
-        holdBehavior: 'NO_ACTIVE_SCOPE_HOLD',
-        kind: 'ORGANIZATION_ICO_ONLY',
-      });
-      const counts = yield* client`select
+it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'seeds exact organization/profile governance without decisions or receipts and appends current hold history',
+    () =>
+      Effect.gen(function* explicitGovernanceOnly() {
+        const ownedDatabase = yield* isolation();
+        const ids = yield* scope;
+        const requests = requestsFor(ids);
+        const shared = {
+          callers: [
+            { authMethod: 'session' as const, principalId: ids.governancePrincipalId },
+            { authMethod: 'api_key' as const, principalId: ids.principalId },
+          ],
+          connections: ownedDatabase.connections,
+          governancePrincipalId: ids.governancePrincipalId,
+          legalEntityId: ids.legalEntityId,
+          ownedDatabase,
+          purpose: 'implementation-1096-registered-workload-gateway' as const,
+          tenantId: ids.tenantId,
+        };
+        const party = yield* seedOrganizationIcoNativeFixture({
+          ...shared,
+          target: { expectedRevision: 7, kind: 'PARTY', request: requests.party },
+        });
+        const profile = yield* seedOrganizationIcoNativeFixture({
+          ...shared,
+          target: { expectedRevision: 9, kind: 'PROFILE', request: requests.profile },
+        });
+        expect(party.organizationContexts).toHaveLength(2);
+        expect(party.profileContexts).toHaveLength(0);
+        expect(profile.profileContexts).toHaveLength(2);
+        expect(profile.organizationContexts).toHaveLength(0);
+        expect(party.processingScopeRef.scopeId).toBe(
+          `party.registry.organization-ico-business-fields.v1:${ids.partyId}`,
+        );
+        expect(profile.processingScopeRef.scopeId).toBe(
+          `commerce.customer-context.organization-ico-business-fields.v1:${ids.profileId}`,
+        );
+        expect(party.recordPayload.decisionId).toBe(party.decisionRef);
+        expect(profile.recordPayload.scope.operation).toBe('customer-profile-ico.write');
+        expect(yield* party.observe()).toEqual({ decision: Option.none() });
+        expect(yield* profile.observe()).toEqual({ decision: Option.none() });
+        expect(yield* party.setHold(true)).toBe(true);
+        expect(yield* party.setHold(false)).toBe(false);
+        const client = yield* PgClient.make({ url: Redacted.make(ownedDatabase.connections.admin.connectionString) });
+        const rows =
+          yield* client`select policy_record from privacy.applicability_policies where tenant_id=${ids.tenantId}::uuid and legal_entity_id=${ids.legalEntityId}::uuid order by policy_key`;
+        const records = yield* Schema.decodeUnknownEffect(
+          Schema.Array(Schema.Struct({ policy_record: PrivacyApplicabilityPolicySchema })),
+        )(rows);
+        expect(records).toHaveLength(2);
+        const profilePolicy = records.find(
+          ({ policy_record }) => policy_record.policyKey === profile.policyRef,
+        )?.policy_record;
+        expect(profilePolicy?.factPredicates).toContainEqual({
+          dimension: 'OWNER_RESOURCE_REVISION',
+          operator: 'EQUALS',
+          values: ['9'],
+        });
+        expect(profilePolicy?.factPredicates).toContainEqual({
+          dimension: 'OWNER_RESOURCE',
+          operator: 'EQUALS',
+          values: [`commerce.customer-context.counterparty-purchasing-profile:${ids.profileId}`],
+        });
+        expect(profilePolicy?.nonPersonalApplicability).toEqual({
+          allowedFields: requests.profile.fields,
+          fieldContractVersion: 'commerce.customer-context.organization-ico-business-fields.v1',
+          holdBehavior: 'NO_ACTIVE_SCOPE_HOLD',
+          kind: 'ORGANIZATION_ICO_ONLY',
+        });
+        const counts = yield* client`select
       (select count(*)::int from privacy.processing_purposes where tenant_id=${ids.tenantId}::uuid) as purposes,
       (select count(*)::int from privacy.purpose_versions where tenant_id=${ids.tenantId}::uuid) as versions,
       (select count(*)::int from privacy.responsibility_assignments where tenant_id=${ids.tenantId}::uuid and role='CONTROLLER') as controllers,
       (select count(*)::int from privacy.applicability_decisions where tenant_id=${ids.tenantId}::uuid) as decisions,
       (select count(*)::int from privacy.legal_holds where tenant_id=${ids.tenantId}::uuid) as holds,
       (select count(*)::int from privacy.legal_holds where tenant_id=${ids.tenantId}::uuid and released_at is not null) as releases`;
-      expect(counts).toEqual([{ controllers: 2, decisions: 0, holds: 2, purposes: 2, releases: 1, versions: 2 }]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices), Effect.provide(Reactivity.layer)),
-);
+        expect(counts).toEqual([{ controllers: 2, decisions: 0, holds: 2, purposes: 2, releases: 1, versions: 2 }]);
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
 
-it.live('refuses copied ownership, altered connection targets and cross-tenant input before governance mutation', () =>
-  Effect.gen(function* refuseForgedBoundaries() {
-    const ownedDatabase = yield* isolation();
-    const ids = yield* scope;
-    const request = requestsFor(ids).party;
-    const input = {
-      callers: [{ authMethod: 'session' as const, principalId: ids.governancePrincipalId }],
-      connections: ownedDatabase.connections,
-      governancePrincipalId: ids.governancePrincipalId,
-      legalEntityId: ids.legalEntityId,
-      ownedDatabase,
-      purpose: 'implementation-1096-registered-workload-gateway' as const,
-      target: { expectedRevision: 1, kind: 'PARTY' as const, request },
-      tenantId: ids.tenantId,
-    };
-    const invalid = [
-      { ...input, ownedDatabase: { ...ownedDatabase } },
-      {
-        ...input,
-        connections: {
-          ...input.connections,
-          admin: { ...input.connections.admin, connectionString: 'postgres://invalid@127.0.0.1:1/ontos' },
-        },
-      },
-      { ...input, tenantId: ids.legalEntityId },
-    ];
-    for (const candidate of invalid) {
-      const error = yield* Effect.flip(seedOrganizationIcoNativeFixture(candidate));
-      expect(Schema.is(OrganizationIcoNativeFixtureError)(error)).toBe(true);
-    }
-    const client = yield* PgClient.make({ url: Redacted.make(ownedDatabase.connections.admin.connectionString) });
-    expect(
-      yield* client`select count(*)::int as total from privacy.processing_purposes where tenant_id=${ids.tenantId}::uuid`,
-    ).toEqual([{ total: 0 }]);
-  }).pipe(Effect.scoped, Effect.provide(nativeServices), Effect.provide(Reactivity.layer)),
-);
+  suite.effect(
+    'refuses copied ownership, altered connection targets and cross-tenant input before governance mutation',
+    () =>
+      Effect.gen(function* refuseForgedBoundaries() {
+        const ownedDatabase = yield* isolation();
+        const ids = yield* scope;
+        const request = requestsFor(ids).party;
+        const input = {
+          callers: [{ authMethod: 'session' as const, principalId: ids.governancePrincipalId }],
+          connections: ownedDatabase.connections,
+          governancePrincipalId: ids.governancePrincipalId,
+          legalEntityId: ids.legalEntityId,
+          ownedDatabase,
+          purpose: 'implementation-1096-registered-workload-gateway' as const,
+          target: { expectedRevision: 1, kind: 'PARTY' as const, request },
+          tenantId: ids.tenantId,
+        };
+        const invalid = [
+          { ...input, ownedDatabase: { ...ownedDatabase } },
+          {
+            ...input,
+            connections: {
+              ...input.connections,
+              admin: { ...input.connections.admin, connectionString: 'postgres://invalid@127.0.0.1:1/ontos' },
+            },
+          },
+          { ...input, tenantId: ids.legalEntityId },
+        ];
+        for (const candidate of invalid) {
+          const error = yield* Effect.flip(seedOrganizationIcoNativeFixture(candidate));
+          expect(Schema.is(OrganizationIcoNativeFixtureError)(error)).toBe(true);
+        }
+        const client = yield* PgClient.make({ url: Redacted.make(ownedDatabase.connections.admin.connectionString) });
+        expect(
+          yield* client`select count(*)::int as total from privacy.processing_purposes where tenant_id=${ids.tenantId}::uuid`,
+        ).toEqual([{ total: 0 }]);
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+});

@@ -117,6 +117,7 @@ afterEach(unmountAll);
 
 it.live('toggling a market offer writes nothing; Save writes the offer once', () =>
   Effect.gen(function* toggleThenSave() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(4);
     expect(saveButton().disabled).toBe(true);
@@ -138,11 +139,12 @@ it.live('toggling a market offer writes nothing; Save writes the offer once', ()
     ]);
     expect(committed).toEqual([czech('merchandise.pages.products.markets.saved')]);
     expect(register.offers.get(PL)).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('one Save sends every changed market once, each naming the offer it was read from', () =>
   Effect.gen(function* twoMarkets() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(4);
     yield* click(offerSwitch('AKROS-PL'));
@@ -166,11 +168,12 @@ it.live('one Save sends every changed market once, each naming the offer it was 
         expectedRevision: 4,
       },
     ]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a save over a newer offer change by someone else is refused and keeps the draft', () =>
   Effect.gen(function* stale() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(4);
     // Someone else withdrew the product from AKROS-SK after the tab was read (shown as offered).
@@ -188,5 +191,5 @@ it.live('a save over a newer offer change by someone else is refused and keeps t
     expect(committed).toEqual([]);
     expect(offerSwitch('AKROS-PL').checked).toBe(true);
     expect(buttons(labels.reloadLatest).length).toBe(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );

@@ -355,17 +355,19 @@ describe('Pricing Purchase Context owner authority #790', () => {
   });
 
   it.effect('keeps the missing production authority explicit and fail-closed', () =>
-    Effect.gen(function* explicitProductionBlocker() {
-      const verifier = yield* PricingPurchaseContextVerification;
-      const result = yield* verifier.verify(request, scope);
-      expect(result).toMatchObject({
-        outcome: 'PURCHASE_CONTEXT_UNAVAILABLE',
-        retryable: true,
-      });
-    }).pipe(
-      Effect.provide(
+    Effect.flatMap(
+      Layer.build(
         pricingPurchaseContextVerificationLive.pipe(Layer.provide(pricingPurchaseContextOwnerAuthorityUnavailableLive)),
       ),
+      (context) =>
+        Effect.gen(function* explicitProductionBlocker() {
+          const verifier = yield* PricingPurchaseContextVerification;
+          const result = yield* verifier.verify(request, scope);
+          expect(result).toMatchObject({
+            outcome: 'PURCHASE_CONTEXT_UNAVAILABLE',
+            retryable: true,
+          });
+        }).pipe(Effect.provideContext(context)),
     ),
   );
 });

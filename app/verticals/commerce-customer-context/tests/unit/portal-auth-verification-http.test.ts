@@ -201,8 +201,8 @@ const makeMissingProjectionResolver = () => ({
 const makeAdapter = (
   projectionResolver = makeProjectionResolver(defaultProjection),
 ): Effect.Effect<CommercePortalAuthAdmissionAdapterService> =>
-  Effect.service(CommercePortalAuthAdmissionAdapter).pipe(
-    Effect.provide(
+  Effect.scoped(
+    Layer.build(
       commercePortalAuthAdmissionAdapterLive.pipe(
         Layer.provide(Layer.succeed(CommercePortalAuthBindingProjectionResolver, projectionResolver)),
         Layer.provide(
@@ -212,20 +212,20 @@ const makeAdapter = (
           }),
         ),
       ),
-    ),
+    ).pipe(Effect.map(Context.get(CommercePortalAuthAdmissionAdapter))),
   );
 
 const makeObservation = (
   client: CommercePortalAuthVerificationClientPort,
   projectionResolver = makeProjectionResolver(defaultProjection),
 ): Effect.Effect<TrustedAdmissionObservationService> =>
-  Effect.service(TrustedAdmissionObservation).pipe(
-    Effect.provide(
+  Effect.scoped(
+    Layer.build(
       commercePortalAuthAdmissionObservationLive.pipe(
         Layer.provide(Layer.succeed(CommercePortalAuthBindingProjectionResolver, projectionResolver)),
         Layer.provide(Layer.succeed(CommercePortalAuthVerificationClient, client)),
       ),
-    ),
+    ).pipe(Effect.map(Context.get(TrustedAdmissionObservation))),
   );
 
 const verifyWith = (
@@ -547,27 +547,31 @@ const runWorkloadAuthorization = (
   grantConfiguration = workloadGrantConfiguration,
   redemption: GatewayAssertionRedemption = defaultRedemption,
 ) =>
-  Effect.gen(function* runWorkloadAuthorizationEffect() {
-    const authority = yield* CommercePortalAuthVerificationWorkloadAuthorization;
-    return yield* authority.authorize({
-      authorization: Redacted.make(authorization),
-      request,
-      requestCorrelation: 'workload-authorization-test',
-    });
-  }).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        commercePortalAuthVerificationWorkloadAuthorizationLive,
-        Layer.succeed(CommercePortalAuthVerificationWorkloadGrantConfiguration, grantConfiguration),
-        Layer.succeed(GatewayAssertionRedemptionService, redemption),
+  Effect.scoped(
+    Effect.flatMap(
+      Layer.build(
+        Layer.mergeAll(
+          commercePortalAuthVerificationWorkloadAuthorizationLive,
+          Layer.succeed(CommercePortalAuthVerificationWorkloadGrantConfiguration, grantConfiguration),
+          Layer.succeed(GatewayAssertionRedemptionService, redemption),
+        ),
       ),
+      (context) =>
+        Effect.gen(function* runWorkloadAuthorizationEffect() {
+          const authority = yield* CommercePortalAuthVerificationWorkloadAuthorization;
+          return yield* authority.authorize({
+            authorization: Redacted.make(authorization),
+            request,
+            requestCorrelation: 'workload-authorization-test',
+          });
+        }).pipe(Effect.provideContext(context)),
     ),
   );
 
 it.effect('authorizes only a fresh, exact api_key workload grant', () =>
   Effect.gen(function* exactWorkloadGrant() {
     const fixture = yield* makeWorkloadFixture();
-    const request = Schema.decodeUnknownSync(CommercePortalAuthVerificationRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(CommercePortalAuthVerificationRequestSchema)({
       audience: 'commerce-customer-context',
       authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
       authenticationOperation: 'resolve',
@@ -579,18 +583,20 @@ it.effect('authorizes only a fresh, exact api_key workload grant', () =>
       subjectType: 'user',
       tenantId: workloadTenantId,
     });
-    const verifierLayer = Layer.merge(
-      makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(fixture.environment)),
-      Layer.succeed(
-        ActiveApplicationCompositionService,
-        makeActiveApplicationCompositionService(Effect.succeed(fixture.snapshot)),
+    const verifier = yield* Layer.build(
+      Layer.merge(
+        makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(fixture.environment)),
+        Layer.succeed(
+          ActiveApplicationCompositionService,
+          makeActiveApplicationCompositionService(Effect.succeed(fixture.snapshot)),
+        ),
       ),
     );
     const allowed = yield* runWorkloadAuthorization(`Bearer ${fixture.token}`, request).pipe(
-      Effect.provide(verifierLayer),
+      Effect.provideContext(verifier),
     );
     expect(allowed).toEqual(
-      Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
         authBindingId: workloadAuthBindingId,
         authContextRef: 'gateway-api-key:commerce-workload-test',
         authenticationNamespaceId: workloadAuthenticationNamespaceId,
@@ -610,7 +616,7 @@ it.effect('authorizes only a fresh, exact api_key workload grant', () =>
           ActiveApplicationCompositionService,
           makeActiveApplicationCompositionService(Effect.succeed(nextRelease)),
         ),
-        Effect.provide(makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(fixture.environment))),
+        Effect.provideContext(verifier),
       ),
     );
     expect(Schema.is(CommercePortalAuthVerificationWorkloadRejected)(supersededRelease)).toBe(true);
@@ -623,7 +629,7 @@ it.effect('authorizes only a fresh, exact api_key workload grant', () =>
             Effect.fail(new ActiveApplicationCompositionUnavailableError({ reason: 'authority unavailable' })),
           ),
         ),
-        Effect.provide(makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(fixture.environment))),
+        Effect.provideContext(verifier),
       ),
     );
     expect(Schema.is(CommercePortalAuthVerificationWorkloadUnavailable)(compositionUnavailable)).toBe(true);
@@ -636,7 +642,7 @@ it.effect('authorizes only a fresh, exact api_key workload grant', () =>
               reason: 'replayed workload assertion',
             }),
           ),
-      }).pipe(Effect.provide(verifierLayer)),
+      }).pipe(Effect.provideContext(verifier)),
     );
     expect(Schema.is(CommercePortalAuthVerificationWorkloadRejected)(replay)).toBe(true);
 
@@ -644,18 +650,18 @@ it.effect('authorizes only a fresh, exact api_key workload grant', () =>
       runWorkloadAuthorization(`Bearer ${fixture.token}`, {
         ...request,
         audience: 'another-commerce-receiver',
-      }).pipe(Effect.provide(verifierLayer)),
+      }).pipe(Effect.provideContext(verifier)),
     );
     expect(Schema.is(CommercePortalAuthVerificationWorkloadRejected)(wrongAudience)).toBe(true);
 
     const wrongTenant = yield* Effect.flip(
       runWorkloadAuthorization(
         `Bearer ${fixture.token}`,
-        Schema.decodeUnknownSync(CommercePortalAuthVerificationRequestSchema)({
+        yield* Schema.decodeUnknownEffect(CommercePortalAuthVerificationRequestSchema)({
           ...request,
           tenantId: '10000000-0000-4000-8000-000000000014',
         }),
-      ).pipe(Effect.provide(verifierLayer)),
+      ).pipe(Effect.provideContext(verifier)),
     );
     expect(Schema.is(CommercePortalAuthVerificationWorkloadRejected)(wrongTenant)).toBe(true);
 
@@ -668,7 +674,9 @@ it.effect('authorizes only a fresh, exact api_key workload grant', () =>
       ),
     );
     const sessionPrincipal = yield* Effect.flip(
-      runWorkloadAuthorization(`Bearer ${sessionFixture.token}`, request).pipe(Effect.provide(sessionVerifierLayer)),
+      runWorkloadAuthorization(`Bearer ${sessionFixture.token}`, request).pipe(
+        Effect.provideContext(yield* Layer.build(sessionVerifierLayer)),
+      ),
     );
     expect(Schema.is(CommercePortalAuthVerificationWorkloadRejected)(sessionPrincipal)).toBe(true);
 
@@ -685,7 +693,7 @@ it.effect('authorizes only a fresh, exact api_key workload grant', () =>
     );
     const impersonationPrincipal = yield* Effect.flip(
       runWorkloadAuthorization(`Bearer ${impersonationFixture.token}`, request).pipe(
-        Effect.provide(impersonationVerifierLayer),
+        Effect.provideContext(yield* Layer.build(impersonationVerifierLayer)),
       ),
     );
     expect(Schema.is(CommercePortalAuthVerificationWorkloadRejected)(impersonationPrincipal)).toBe(true);
@@ -694,7 +702,7 @@ it.effect('authorizes only a fresh, exact api_key workload grant', () =>
       runWorkloadAuthorization(`Bearer ${fixture.token}`, request, {
         ...workloadGrantConfiguration,
         grants: [],
-      }).pipe(Effect.provide(verifierLayer)),
+      }).pipe(Effect.provideContext(verifier)),
     );
     expect(Schema.is(CommercePortalAuthVerificationWorkloadRejected)(emptyConfiguration)).toBe(true);
 
@@ -706,15 +714,15 @@ it.effect('authorizes only a fresh, exact api_key workload grant', () =>
               reason: 'redemption unavailable',
             }),
           ),
-      }).pipe(Effect.provide(verifierLayer)),
+      }).pipe(Effect.provideContext(verifier)),
     );
     expect(Schema.is(CommercePortalAuthVerificationWorkloadUnavailable)(unavailable)).toBe(true);
   }),
 );
 
 const loadGrants = (providerEndpointAudience: string) =>
-  CommercePortalAuthVerificationWorkloadGrantConfiguration.pipe(
-    Effect.provide(
+  Effect.scoped(
+    Layer.build(
       commercePortalAuthVerificationWorkloadGrantsLive.pipe(
         Layer.provide(
           ConfigProvider.layer(
@@ -727,7 +735,7 @@ const loadGrants = (providerEndpointAudience: string) =>
           ),
         ),
       ),
-    ),
+    ).pipe(Effect.map(Context.get(CommercePortalAuthVerificationWorkloadGrantConfiguration))),
   );
 
 it.effect('grants nobody when the grants name a provider endpoint audience other than this owner', () =>

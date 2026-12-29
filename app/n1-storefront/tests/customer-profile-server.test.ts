@@ -1,4 +1,4 @@
-import { describe, expect } from "@rstest/core";
+import { expect } from "@rstest/core";
 import { it } from "effect-rstest";
 import { Effect, Result } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -91,8 +91,8 @@ const backend = (options: BackendOptions = {}) => {
   return { calls, fetch };
 };
 
-describe("native own customer profile", () => {
-  it.effect("uses fresh admission and assertions while keeping login identity separate", () =>
+it.layer(FetchHttpClient.layer)("native own customer profile", (suite) => {
+  suite.effect("uses fresh admission and assertions while keeping login identity separate", () =>
     Effect.gen(function* freshNativeProfile() {
       const owner = backend();
       const context = portalRequestContext(
@@ -100,7 +100,6 @@ describe("native own customer profile", () => {
         "staff.session=do-not-forward; commerce-portal.session_token=initial-session",
       );
       const result = yield* readCustomerProfileWithConfiguration(config, context).pipe(
-        Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(result).toEqual({ profile, state: "ready", viewerEmail: "login@example.test" });
@@ -127,52 +126,44 @@ describe("native own customer profile", () => {
       expect(context.setCookies).toHaveLength(1);
     }),
   );
-  it.effect("keeps native provider and Party identities server-side for subsequent own reads", () =>
-    Effect.gen(function* ownServerIdentity() {
-      const owner = backend();
-      const identity = yield* readPortalIdentityWithConfiguration(
-        config,
-        portalRequestContext(origin, "commerce-portal.session_token=initial-session"),
-      ).pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-      );
-      expect(identity).toMatchObject({
-        account: {
-          id: "provider-subject-1",
-          partyId: "71000000-0000-4000-8000-000000000096",
-          tenantId: config.tenantId,
-        },
-        state: "admitted",
-      });
-      expect(owner.calls).toHaveLength(1);
-    }),
+  suite.effect(
+    "keeps native provider and Party identities server-side for subsequent own reads",
+    () =>
+      Effect.gen(function* ownServerIdentity() {
+        const owner = backend();
+        const identity = yield* readPortalIdentityWithConfiguration(
+          config,
+          portalRequestContext(origin, "commerce-portal.session_token=initial-session"),
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
+        expect(identity).toMatchObject({
+          account: {
+            id: "provider-subject-1",
+            partyId: "71000000-0000-4000-8000-000000000096",
+            tenantId: config.tenantId,
+          },
+          state: "admitted",
+        });
+        expect(owner.calls).toHaveLength(1);
+      }),
   );
-  it.effect("returns anonymous without requesting private profile data", () =>
+  suite.effect("returns anonymous without requesting private profile data", () =>
     Effect.gen(function* anonymousProfile() {
       const owner = backend({ anonymous: true });
       const result = yield* readCustomerProfileWithConfiguration(
         config,
         portalRequestContext(origin, ""),
-      ).pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-      );
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
       expect(result).toEqual({ state: "anonymous" });
       expect(owner.calls).toHaveLength(1);
     }),
   );
-  it.effect("rejects an admitted account from a different tenant before profile access", () =>
+  suite.effect("rejects an admitted account from a different tenant before profile access", () =>
     Effect.gen(function* wrongTenant() {
       const owner = backend({ foreignTenant: true });
       const result = yield* readCustomerProfileWithConfiguration(
         config,
         portalRequestContext(origin, "commerce-portal.session_token=initial-session"),
-      ).pipe(
-        Effect.result,
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-      );
+      ).pipe(Effect.result, Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
       expect(Result.isFailure(result)).toBe(true);
       if (Result.isFailure(result)) {
         expect(result.failure.state).toBe("unavailable");
@@ -180,7 +171,7 @@ describe("native own customer profile", () => {
       expect(owner.calls).toHaveLength(1);
     }),
   );
-  it.effect(
+  suite.effect(
     "passes the exact native CAS version and returns only owner-confirmed profile fields",
     () =>
       Effect.gen(function* ownProfileUpdate() {
@@ -189,10 +180,7 @@ describe("native own customer profile", () => {
           config,
           changed,
           portalRequestContext(origin, "commerce-portal.session_token=initial-session"),
-        ).pipe(
-          Effect.provide(FetchHttpClient.layer),
-          Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-        );
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
         expect(result).toEqual({
           profile: { ...changed, version: "b".repeat(64) },
           state: "ready",
@@ -207,7 +195,7 @@ describe("native own customer profile", () => {
         expect(posts[0]?.headers.get("authorization")).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
       }),
   );
-  it.effect(
+  suite.effect(
     "answers a profile read the realm reports in conflict as unavailable, never as data",
     () =>
       Effect.gen(function* profileReadConflict() {
@@ -215,11 +203,7 @@ describe("native own customer profile", () => {
         const failure = yield* readCustomerProfileWithConfiguration(
           config,
           portalRequestContext(origin, "commerce-portal.session_token=initial-session"),
-        ).pipe(
-          Effect.flip,
-          Effect.provide(FetchHttpClient.layer),
-          Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-        );
+        ).pipe(Effect.flip, Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
         // A read has no revision to conflict on; the Storefront API answers it CUSTOMER_DATA_UNAVAILABLE.
         expect(failure.state).toBe("unavailable");
         expect(
@@ -229,18 +213,14 @@ describe("native own customer profile", () => {
         ).toHaveLength(1);
       }),
   );
-  it.effect("does not overwrite a concurrent edit or automatically retry a conflict", () =>
+  suite.effect("does not overwrite a concurrent edit or automatically retry a conflict", () =>
     Effect.gen(function* profileCasConflict() {
       const owner = backend({ profileStatus: 409 });
       const result = yield* updateCustomerProfileWithConfiguration(
         config,
         changed,
         portalRequestContext(origin, "commerce-portal.session_token=initial-session"),
-      ).pipe(
-        Effect.result,
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-      );
+      ).pipe(Effect.result, Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
       expect(Result.isFailure(result)).toBe(true);
       if (Result.isFailure(result)) {
         expect(result.failure.state).toBe("conflict");
@@ -256,18 +236,14 @@ describe("native own customer profile", () => {
     { profileStatus: 503 } satisfies BackendOptions,
     { invalidUpdateReply: true },
   ]) {
-    it.effect(`keeps an unconfirmed write after ${JSON.stringify(options)}`, () =>
+    suite.effect(`keeps an unconfirmed write after ${JSON.stringify(options)}`, () =>
       Effect.gen(function* uncertainProfileWrite() {
         const owner = backend(options);
         const result = yield* updateCustomerProfileWithConfiguration(
           config,
           changed,
           portalRequestContext(origin, "commerce-portal.session_token=initial-session"),
-        ).pipe(
-          Effect.result,
-          Effect.provide(FetchHttpClient.layer),
-          Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-        );
+        ).pipe(Effect.result, Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
         expect(Result.isFailure(result)).toBe(true);
         if (Result.isFailure(result)) {
           expect(result.failure.state).toBe("unconfirmed");
@@ -281,17 +257,13 @@ describe("native own customer profile", () => {
     );
   }
   for (const profileStatus of [401, 403] satisfies readonly BackendOptions["profileStatus"][]) {
-    it.effect(`preserves profile authorization state ${profileStatus}`, () =>
+    suite.effect(`preserves profile authorization state ${profileStatus}`, () =>
       Effect.gen(function* ownerAuthorization() {
         const owner = backend({ profileStatus });
         const result = yield* readCustomerProfileWithConfiguration(
           config,
           portalRequestContext(origin, "commerce-portal.session_token=initial-session"),
-        ).pipe(
-          Effect.result,
-          Effect.provide(FetchHttpClient.layer),
-          Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-        );
+        ).pipe(Effect.result, Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
         expect(Result.isFailure(result)).toBe(true);
         if (Result.isFailure(result)) {
           expect(result.failure.state).toBe(profileStatus === 401 ? "anonymous" : "forbidden");

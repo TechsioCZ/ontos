@@ -2,7 +2,7 @@ import { ActionPermissionDenied } from '@app/core-runtime';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Option, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { activateTemplateRevisionAction } from '../../src/actions/activate-template-revision.action.ts';
 import { deactivateTemplateRevisionAction } from '../../src/actions/deactivate-template-revision.action.ts';
@@ -49,8 +49,8 @@ const makeHarness = (access: 'allowed' | 'denied' | 'needs_approval') => {
   });
 };
 
-describe('Template revision Actions through the Core Action runtime', () => {
-  it.effect('[AC-01 S01 S02] one permitted administrator prepares, activates, deactivates and invalidates', () =>
+it.layer(NodeCrypto.layer)('Template revision Actions through the Core Action runtime', (suite) => {
+  suite.effect('[AC-01 S01 S02] one permitted administrator prepares, activates, deactivates and invalidates', () =>
     Effect.gen(function* permitted() {
       const { harness, memory } = yield* makeHarness('allowed');
       const { runtime } = harness;
@@ -86,10 +86,10 @@ describe('Template revision Actions through the Core Action runtime', () => {
       });
       expect(invalidated.endedActivationId).toBeUndefined();
       expect(memory.state.invalidations).toHaveLength(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect(
+  suite.effect(
     '[S03 AC-01] an unauthorized attempt is denied by the Core gate: nothing is activated, the current revision stays',
     () =>
       Effect.gen(function* denied() {
@@ -114,9 +114,9 @@ describe('Template revision Actions through the Core Action runtime', () => {
         expect(Schema.is(ActionPermissionDenied)(failure)).toBe(true);
         expect(memory.state.activations.map((found) => found.activationId)).toEqual(before);
         expect((yield* t.resolve(identity())).revisionId).toBe(current.revisionId);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
-  it.effect(
+  suite.effect(
     '[S03 AC-01] an unauthorized prepare, deactivate or invalidate is denied by the Core gate and changes nothing',
     () =>
       Effect.gen(function* deniedLifecycle() {
@@ -160,10 +160,10 @@ describe('Template revision Actions through the Core Action runtime', () => {
         expect(memory.state.activations.every((found) => Option.isNone(found.ending))).toBe(true);
         expect((yield* t.resolve(identity())).revisionId).toBe(active.revisionId);
         expect(harness.snapshot().stages).not.toContain('handler_executed');
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect(
+  suite.effect(
     '[S03 T-03] an Action needing approval is refused before its owner handler runs, without a granted mandate',
     () =>
       Effect.gen(function* needsApproval() {
@@ -197,10 +197,10 @@ describe('Template revision Actions through the Core Action runtime', () => {
         expect(memory.state.activations).toHaveLength(0);
         expect(harness.snapshot().committed).toEqual([]);
         expect(harness.snapshot().stages).not.toContain('handler_executed');
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect(
+  suite.effect(
     '[S03 AC-01] an operation outside the exact scope is refused by the Action itself with template_scope_mismatch',
     () =>
       Effect.gen(function* scopeMismatch() {
@@ -254,6 +254,6 @@ describe('Template revision Actions through the Core Action runtime', () => {
         );
         expect(foreign).toMatchObject({ code: 'template_scope_mismatch' });
         expect(memory.state.activations.every((found) => Option.isNone(found.ending))).toBe(true);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 });

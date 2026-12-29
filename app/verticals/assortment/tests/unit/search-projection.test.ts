@@ -149,7 +149,7 @@ it.effect('rebuilds deterministic exact-context state and rejects duplicate slic
 
     const duplicateFailure = yield* Effect.flip(evaluate(rebuildAssortmentSearchProjection([first, first])));
     expect(duplicateFailure).toBeDefined();
-    const encoded = Schema.encodeSync(AssortmentSearchProjectionStateSchema)(rebuilt);
+    const encoded = yield* Schema.encodeEffect(AssortmentSearchProjectionStateSchema)(rebuilt);
     expect('eventOffset' in encoded).toBe(false);
     expect('ttl' in encoded).toBe(false);
     expect('indexComplete' in encoded).toBe(false);
@@ -214,15 +214,15 @@ it.effect('requires explicit Assortment equivalence before reusing a broader pro
     const target = context('profile-2');
     const productRef = product('product-1');
     const sourceEntry = entry(source, productRef);
-    const equivalence = Schema.decodeUnknownSync(AssortmentDiscoveryDisclosureEquivalenceSchema)({
+    const equivalence = yield* Schema.decodeUnknownEffect(AssortmentDiscoveryDisclosureEquivalenceSchema)({
       kind: 'ASSORTMENT_PROVEN_CONTEXT_EQUIVALENCE',
       productRef,
       proof: {
         evidenceRef: ref('commerce.assortment', 'commerce.assortment.discovery-proof', 'equivalence-proof'),
         ownerModuleId: 'commerce.assortment',
       },
-      source: Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(source),
-      target: Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(target),
+      source: yield* Schema.encodeEffect(AssortmentDiscoveryDisclosureContextSchema)(source),
+      target: yield* Schema.encodeEffect(AssortmentDiscoveryDisclosureContextSchema)(target),
     });
 
     const withoutEquivalence = yield* evaluate(
@@ -263,15 +263,15 @@ it.effect('does not let a Guest slice refill an identified context without exact
     );
     expect(withoutEquivalence.decision).toBe('OMIT');
 
-    const equivalence = Schema.decodeUnknownSync(AssortmentDiscoveryDisclosureEquivalenceSchema)({
+    const equivalence = yield* Schema.decodeUnknownEffect(AssortmentDiscoveryDisclosureEquivalenceSchema)({
       kind: 'ASSORTMENT_PROVEN_CONTEXT_EQUIVALENCE',
       productRef,
       proof: {
         evidenceRef: ref('commerce.assortment', 'commerce.assortment.discovery-proof', 'guest-equivalence-proof'),
         ownerModuleId: 'commerce.assortment',
       },
-      source: Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(source),
-      target: Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(target),
+      source: yield* Schema.encodeEffect(AssortmentDiscoveryDisclosureContextSchema)(source),
+      target: yield* Schema.encodeEffect(AssortmentDiscoveryDisclosureContextSchema)(target),
     });
     expect(
       (yield* evaluate(
@@ -279,8 +279,8 @@ it.effect('does not let a Guest slice refill an identified context without exact
       )).decision,
     ).toBe('INCLUDE');
 
-    const wrongProductEquivalence = Schema.decodeUnknownSync(AssortmentDiscoveryDisclosureEquivalenceSchema)({
-      ...Schema.encodeSync(AssortmentDiscoveryDisclosureEquivalenceSchema)(equivalence),
+    const wrongProductEquivalence = yield* Schema.decodeUnknownEffect(AssortmentDiscoveryDisclosureEquivalenceSchema)({
+      ...(yield* Schema.encodeEffect(AssortmentDiscoveryDisclosureEquivalenceSchema)(equivalence)),
       productRef: product('different-product'),
     });
     expect(
@@ -324,15 +324,15 @@ it.effect('requires explicit Assortment equivalence to reuse Guest coverage for 
     );
     expect(withoutEquivalence.decision).toBe('OMIT');
 
-    const guestToA = Schema.decodeUnknownSync(AssortmentDiscoveryDisclosureEquivalenceSchema)({
+    const guestToA = yield* Schema.decodeUnknownEffect(AssortmentDiscoveryDisclosureEquivalenceSchema)({
       kind: 'ASSORTMENT_PROVEN_CONTEXT_EQUIVALENCE',
       productRef,
       proof: {
         evidenceRef: ref('commerce.assortment', 'commerce.assortment.discovery-proof', 'guest-to-company-a-proof'),
         ownerModuleId: 'commerce.assortment',
       },
-      source: Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(source),
-      target: Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(companyA),
+      source: yield* Schema.encodeEffect(AssortmentDiscoveryDisclosureContextSchema)(source),
+      target: yield* Schema.encodeEffect(AssortmentDiscoveryDisclosureContextSchema)(companyA),
     });
     expect(
       (yield* evaluate(
@@ -375,8 +375,8 @@ it.effect('stops an invalidated exact slice until replacement coverage is rebuil
     const value = context('profile-1');
     const productRef = product('product-1');
     const state = yield* evaluate(rebuildAssortmentSearchProjection([entry(value, productRef)]));
-    const invalidation = Schema.decodeUnknownSync(AssortmentDiscoveryDisclosureInvalidationSchema)({
-      context: Schema.encodeSync(AssortmentDiscoveryDisclosureContextSchema)(value),
+    const invalidation = yield* Schema.decodeUnknownEffect(AssortmentDiscoveryDisclosureInvalidationSchema)({
+      context: yield* Schema.encodeEffect(AssortmentDiscoveryDisclosureContextSchema)(value),
       productRef,
       proof: {
         evidenceRef: ref(
@@ -428,7 +428,7 @@ it.effect('keeps cross-context entries isolated in batch evaluation', () =>
 
 it.effect('requires an authoritative detail recheck and fails closed on port failure', () =>
   Effect.gen(function* detailRecheck() {
-    const request = Schema.decodeUnknownSync(AssortmentVisibilityEvaluationRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(AssortmentVisibilityEvaluationRequestSchema)({
       decisionPurpose: 'VISIBILITY',
       productRef: product('product-1'),
       subject: context('profile-1').subject,

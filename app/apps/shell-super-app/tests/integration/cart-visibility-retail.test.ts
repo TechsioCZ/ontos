@@ -51,7 +51,6 @@ const composed = {
 };
 
 const appRoot = new URL('../../../../', import.meta.url).pathname;
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
 
 interface Customer {
   readonly bearer: string;
@@ -175,19 +174,19 @@ const retailVisibility = withAccessAdminCase((accessCase: AccessAdminCase) =>
         JSON.stringify({ observed: customer.observed, problems }, undefined, 2),
       );
       expect(problems, 'every section of the proof held').toEqual([]);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'the composed Cart visibility proofs, Retail Customer',
-  (suite) => {
-    describe('Retail', () => {
-      suite.effect(
-        'reads and prepares with the rights, and gives no content and accepts no change after Customer Context revokes them',
-        () => retailVisibility,
-        1_800_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('the composed Cart visibility proofs, Retail Customer', (suite) => {
+  describe('Retail', () => {
+    suite.effect(
+      'reads and prepares with the rights, and gives no content and accepts no change after Customer Context revokes them',
+      () => retailVisibility,
+      1_800_000,
+    );
+  });
+});

@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it, rs } from 'effect-rstest';
 
@@ -62,7 +62,7 @@ const enrol = Effect.fn('MediaMachineE2e.enrol')(function* enrol(
   yield* change(
     database,
     action === 'register' ? { ...subject, action, rebindRevoked: false } : { ...subject, action },
-  ).pipe(Effect.provide(NodeCrypto.layer));
+  );
 });
 
 /** The provider's row of one managed key, holding only the digest of the key; `expiresAt` is a SQL expression. */
@@ -89,11 +89,7 @@ const bindKey = Effect.fn('MediaMachineE2e.bindKey')(function* bindKey(
   const key = `d20-machine-${name}-`.padEnd(48, '0');
   const keyId = `machine-${name}`;
   const principalId =
-    existingPrincipalId ??
-    (yield* SecureRandom.SecureRandom.pipe(
-      Effect.flatMap((random) => random.uuidV4()),
-      Effect.provide(NodeCrypto.layer),
-    ));
+    existingPrincipalId ?? (yield* SecureRandom.SecureRandom.pipe(Effect.flatMap((random) => random.uuidV4())));
   if (existingPrincipalId === undefined) {
     yield* world.admin.unsafe(
       `insert into core.principals (principal_id, tenant_id, kind, display_name, status)
@@ -293,7 +289,9 @@ const shellBootedWith = (world: MediaE2eWorld, machine: Parameters<typeof machin
     Effect.map((edge) => machineRequests(edge, machine)),
   );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
+const machineServices = Layer.merge(accessAdminTemplateLayer, NodeCrypto.layer);
+
+it.layer(machineServices, { excludeTestServices: true, timeout: '600 seconds' })(
   'Core Media machine ingress',
   (suite) => {
     suite.effect('integration and import callers reserve and seal exact bytes through the real public ingress', (ctx) =>
@@ -720,7 +718,7 @@ const INELIGIBLE = [
   },
 ] as const;
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
+it.layer(machineServices, { excludeTestServices: true, timeout: '600 seconds' })(
   'Core Media machine ingress eligibility',
   (suite) => {
     for (const state of INELIGIBLE) {
@@ -798,7 +796,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
 );
 
 // A deployment key cannot enter an end-user integration route, even with an ingest binding.
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
+it.layer(machineServices, { excludeTestServices: true, timeout: '600 seconds' })(
   'Core Media ingress credential separation',
   (suite) => {
     suite.effect('deployment, person and unattested system keys cannot borrow the ingest workload', (ctx) =>
@@ -853,7 +851,7 @@ it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 se
   },
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
+it.layer(machineServices, { excludeTestServices: true, timeout: '600 seconds' })(
   'Core Media machine own-upload metadata permission',
   (suite) => {
     suite.effect('metadata has a separate grant, stays with the uploading principal and is freshly revoked', (ctx) =>

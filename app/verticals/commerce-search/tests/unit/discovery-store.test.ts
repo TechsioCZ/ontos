@@ -39,7 +39,7 @@ import type {
 import { OutboxWake, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import { GuestDiscoverySliceBasisResponseSchema } from '@app/commerce-customer-context-contracts/guest-discovery-slice-basis';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { DateTime, Effect, Layer, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { expect, it } from 'effect-rstest';
@@ -226,44 +226,9 @@ const fixture = (
       forRetirement: () => Effect.die('no retired lane is reclaimed here'),
     }),
     Effect.provideService(GroupUnitStores, { forRegistration: () => Effect.die('no group unit is stored here') }),
-    Effect.provide(Layer.mergeAll(RunStateLive, commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
   );
   return { completed, input, recorded, steps, writes };
 };
-
-it.effect(
-  'plans an enrolled tuple from the owner basis under the verified seller and commits exactly its request',
-  () =>
-    Effect.gen(function* plansFromTheOwnerBasis() {
-      const { completed, input, steps, writes } = fixture(Effect.succeed(eligible));
-      const result = yield* (yield* steps).plan(yield* input([request('ENROLL')]));
-      expect(result).toEqual({ pending: false });
-      expect(completed).toEqual([[requestId]]);
-      expect(writes).toHaveLength(1);
-      expect(writes[0]?.name).toBe(runRoutines.upsertSlicePlan.name);
-      expect(writes[0]?.params).toEqual(expect.arrayContaining(['cz-shop', 'cz', 'cs-CZ']));
-      expect(JSON.stringify(writes[0]?.params)).toContain(`v1:${'a'.repeat(64)}`);
-    }),
-);
-
-it.effect('plans one slice per enrolled company beside the Guest slice of the tuple', () =>
-  Effect.gen(function* plansCompanies() {
-    const { completed, input, steps, writes } = fixture(
-      Effect.succeed(eligible),
-      [],
-      enrolledCompanies(companyA, companyB),
-    );
-    expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
-    expect(completed).toEqual([[requestId]]);
-    expect(writes.map(({ name }) => name)).toEqual([
-      runRoutines.upsertSlicePlan.name,
-      runRoutines.upsertSlicePlan.name,
-      runRoutines.upsertSlicePlan.name,
-    ]);
-    // The Guest slice names no company; each company slice names exactly its own Counterparty.
-    expect(writes.map(({ params }) => params.at(-1))).toEqual([null, companyA, companyB]);
-  }),
-);
 
 /** A stored company slice of the tuple. */
 const storedCompanySlice = (counterpartyId: string, sliceId: string) => ({
@@ -273,245 +238,275 @@ const storedCompanySlice = (counterpartyId: string, sliceId: string) => ({
   sliceId,
 });
 
-/**
- * The production company sources over the owners' wire: Customer Context answers its B2B basis and enrolment pages, as
- * scripted, through the real clients and contracts.
- */
-/** One enrolment page as Customer Context answers it: the listed companies, or an owner answer of its own. */
-type EnrolmentAnswer = readonly string[] | { readonly ids: readonly string[]; readonly next: string } | 'UNAVAILABLE';
+it.layer(Layer.mergeAll(RunStateLive, commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates)))((suite) => {
+  suite.effect(
+    'plans an enrolled tuple from the owner basis under the verified seller and commits exactly its request',
+    () =>
+      Effect.gen(function* plansFromTheOwnerBasis() {
+        const { completed, input, steps, writes } = fixture(Effect.succeed(eligible));
+        const result = yield* (yield* steps).plan(yield* input([request('ENROLL')]));
+        expect(result).toEqual({ pending: false });
+        expect(completed).toEqual([[requestId]]);
+        expect(writes).toHaveLength(1);
+        expect(writes[0]?.name).toBe(runRoutines.upsertSlicePlan.name);
+        expect(writes[0]?.params).toEqual(expect.arrayContaining(['cz-shop', 'cz', 'cs-CZ']));
+        expect(JSON.stringify(writes[0]?.params)).toContain(`v1:${'a'.repeat(64)}`);
+      }),
+  );
 
-const enrolmentWire = (answer: EnrolmentAnswer) => {
-  if (answer === 'UNAVAILABLE') {
-    return { outcome: 'UNAVAILABLE', retryable: true };
-  }
-  const ids = 'ids' in answer ? answer.ids : answer;
-  const generation = `v1:${'e'.repeat(64)}`;
-  const page = {
-    counterparties: ids.map((counterpartyId) => ({ counterpartyId, profileId: storedSliceId })),
-    generation: 'ids' in answer ? generation : `v1:${String(ids.length).repeat(64)}`,
-    outcome: 'ENROLLED_COUNTERPARTIES',
-  };
-  return 'next' in answer ? { ...page, next: { counterpartyId: answer.next, generation } } : page;
-};
-
-const companiesOverTheWire = (enrolment: (page: number) => EnrolmentAnswer) => {
-  let pages = 0;
-  const context = attestOutboxWorkerHandlerContext({
-    attemptNumber: 1,
-    claimId: tenantId,
-    compositionRevision: 'admitted-release',
-    consumerModuleKey: 'commerce.search',
-    deliveryId: requestId,
-    domainEventId: storedSliceId,
-    legalEntityScope: 'required',
-    messageId: requestId,
-    producerModuleKey: 'commerce.search',
-    tenantId,
-    tenantSequenceNo: 1n,
-    topic: 'commerce.search.projection-work-requested.v1',
-    workerKey: 'commerce.search.run-search-projection-work',
-  } as const);
-  const sources = makeCounterpartyDiscoverySources({ context, legalEntityId: sellerKey }, (delegation) =>
-    Effect.succeed({
-      apiBaseUrl: `https://${delegation.audience}.example.test/owner-api`,
-      authorization: 'Bearer delegated' as const,
-      compositionRevision: 'resolved-release',
-      expiresAt: 1_800_000_000,
+  suite.effect('plans one slice per enrolled company beside the Guest slice of the tuple', () =>
+    Effect.gen(function* plansCompanies() {
+      const { completed, input, steps, writes } = fixture(
+        Effect.succeed(eligible),
+        [],
+        enrolledCompanies(companyA, companyB),
+      );
+      expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
+      expect(completed).toEqual([[requestId]]);
+      expect(writes.map(({ name }) => name)).toEqual([
+        runRoutines.upsertSlicePlan.name,
+        runRoutines.upsertSlicePlan.name,
+        runRoutines.upsertSlicePlan.name,
+      ]);
+      // The Guest slice names no company; each company slice names exactly its own Counterparty.
+      expect(writes.map(({ params }) => params.at(-1))).toEqual([null, companyA, companyB]);
     }),
   );
-  const fetch: typeof globalThis.fetch = (input) => {
-    const read = new URL(new Request(input).url).pathname.replace('/owner-api/reads/', '');
-    const enrolled = read === 'b2b-discovery-slice-basis' ? undefined : enrolment(pages);
-    pages += read === 'b2b-discovery-slice-basis' ? 0 : 1;
-    return Promise.resolve(
-      Response.json(
-        read === 'b2b-discovery-slice-basis'
-          ? {
-              basis: {
-                basisKey: `v1:${'b'.repeat(64)}`,
-                interval: {},
-                revisions: {
-                  marketAssociationId: 'association',
-                  marketAssociationRevision: 1,
-                  marketDefinitionRevisionId: 'definition',
-                  registryOwnerRevision: '1',
-                },
-                storefrontApplicationId: '7d7506dd-70d8-47e5-be2a-65615d8af230',
-                tuple: { channel: 'B2B', ...tuple, sellingLegalEntityId: sellerKey, tenantId },
-              },
-              outcome: 'ELIGIBLE_PROJECTION_BASIS',
-            }
-          : enrolmentWire(enrolled ?? 'UNAVAILABLE'),
-      ),
-    );
-  };
-  return { fetch, sources };
-};
 
-it.effect(
-  'plans a slice for each company Customer Context enrols, and retires a company once its grant is revoked',
-  () =>
-    Effect.gen(function* wiredCompanies() {
-      let enrolled: readonly string[] = [companyA, companyB];
-      const wire = companiesOverTheWire(() => enrolled);
-      const planned = fixture(Effect.succeed(eligible), [], wire.sources);
-      const first = (yield* planned.steps).plan(yield* planned.input([request('ENROLL')]));
-      expect(yield* first.pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch))).toEqual({ pending: false });
-      expect(planned.writes.map(({ params }) => params.at(-1))).toEqual([null, companyA, companyB]);
-      // Company B's last grant is revoked: the next pass finds it no longer enrolled and retires only its slice.
-      enrolled = [companyA];
-      const revokedSlice = '00000000-0000-4000-8000-0000000000c2';
+  /**
+   * The production company sources over the owners' wire: Customer Context answers its B2B basis and enrolment pages, as
+   * scripted, through the real clients and contracts.
+   */
+  /** One enrolment page as Customer Context answers it: the listed companies, or an owner answer of its own. */
+  type EnrolmentAnswer = readonly string[] | { readonly ids: readonly string[]; readonly next: string } | 'UNAVAILABLE';
+
+  const enrolmentWire = (answer: EnrolmentAnswer) => {
+    if (answer === 'UNAVAILABLE') {
+      return { outcome: 'UNAVAILABLE', retryable: true };
+    }
+    const ids = 'ids' in answer ? answer.ids : answer;
+    const generation = `v1:${'e'.repeat(64)}`;
+    const page = {
+      counterparties: ids.map((counterpartyId) => ({ counterpartyId, profileId: storedSliceId })),
+      generation: 'ids' in answer ? generation : `v1:${String(ids.length).repeat(64)}`,
+      outcome: 'ENROLLED_COUNTERPARTIES',
+    };
+    return 'next' in answer ? { ...page, next: { counterpartyId: answer.next, generation } } : page;
+  };
+
+  const companiesOverTheWire = (enrolment: (page: number) => EnrolmentAnswer) => {
+    let pages = 0;
+    const context = attestOutboxWorkerHandlerContext({
+      attemptNumber: 1,
+      claimId: tenantId,
+      compositionRevision: 'admitted-release',
+      consumerModuleKey: 'commerce.search',
+      deliveryId: requestId,
+      domainEventId: storedSliceId,
+      legalEntityScope: 'required',
+      messageId: requestId,
+      producerModuleKey: 'commerce.search',
+      tenantId,
+      tenantSequenceNo: 1n,
+      topic: 'commerce.search.projection-work-requested.v1',
+      workerKey: 'commerce.search.run-search-projection-work',
+    } as const);
+    const sources = makeCounterpartyDiscoverySources({ context, legalEntityId: sellerKey }, (delegation) =>
+      Effect.succeed({
+        apiBaseUrl: `https://${delegation.audience}.example.test/owner-api`,
+        authorization: 'Bearer delegated' as const,
+        compositionRevision: 'resolved-release',
+        expiresAt: 1_800_000_000,
+      }),
+    );
+    const fetch: typeof globalThis.fetch = (input) => {
+      const read = new URL(new Request(input).url).pathname.replace('/owner-api/reads/', '');
+      const enrolled = read === 'b2b-discovery-slice-basis' ? undefined : enrolment(pages);
+      pages += read === 'b2b-discovery-slice-basis' ? 0 : 1;
+      return Promise.resolve(
+        Response.json(
+          read === 'b2b-discovery-slice-basis'
+            ? {
+                basis: {
+                  basisKey: `v1:${'b'.repeat(64)}`,
+                  interval: {},
+                  revisions: {
+                    marketAssociationId: 'association',
+                    marketAssociationRevision: 1,
+                    marketDefinitionRevisionId: 'definition',
+                    registryOwnerRevision: '1',
+                  },
+                  storefrontApplicationId: '7d7506dd-70d8-47e5-be2a-65615d8af230',
+                  tuple: { channel: 'B2B', ...tuple, sellingLegalEntityId: sellerKey, tenantId },
+                },
+                outcome: 'ELIGIBLE_PROJECTION_BASIS',
+              }
+            : enrolmentWire(enrolled ?? 'UNAVAILABLE'),
+        ),
+      );
+    };
+    return { fetch, sources };
+  };
+
+  suite.effect(
+    'plans a slice for each company Customer Context enrols, and retires a company once its grant is revoked',
+    () =>
+      Effect.gen(function* wiredCompanies() {
+        let enrolled: readonly string[] = [companyA, companyB];
+        const wire = companiesOverTheWire(() => enrolled);
+        const planned = fixture(Effect.succeed(eligible), [], wire.sources);
+        const first = (yield* planned.steps).plan(yield* planned.input([request('ENROLL')]));
+        expect(yield* first.pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch))).toEqual({ pending: false });
+        expect(planned.writes.map(({ params }) => params.at(-1))).toEqual([null, companyA, companyB]);
+        // Company B's last grant is revoked: the next pass finds it no longer enrolled and retires only its slice.
+        enrolled = [companyA];
+        const revokedSlice = '00000000-0000-4000-8000-0000000000c2';
+        const next = fixture(
+          Effect.succeed(eligible),
+          [
+            { basisKey: `v1:${'a'.repeat(64)}`, key: sliceKey, retired: false, sliceId: storedSliceId },
+            storedCompanySlice(companyA, '00000000-0000-4000-8000-0000000000c1'),
+            storedCompanySlice(companyB, revokedSlice),
+          ],
+          wire.sources,
+        );
+        const second = (yield* next.steps).plan(yield* next.input([request('ENROLL')]));
+        expect(yield* second.pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch))).toEqual({
+          pending: false,
+        });
+        expect(next.writes.map(({ name }) => name)).toEqual([runRoutines.retireSlice.name]);
+        expect(next.writes[0]?.params).toContain(revokedSlice);
+      }),
+  );
+
+  suite.effect('keeps every stored company slice when the enrolment fails after its first page', () =>
+    Effect.gen(function* partialEnrolment() {
+      // Page 1 lists company A and promises more; page 2 is unavailable, so B's absence is never proven.
+      const wire = companiesOverTheWire((page) => (page === 0 ? { ids: [companyA], next: companyA } : 'UNAVAILABLE'));
       const next = fixture(
         Effect.succeed(eligible),
         [
           { basisKey: `v1:${'a'.repeat(64)}`, key: sliceKey, retired: false, sliceId: storedSliceId },
           storedCompanySlice(companyA, '00000000-0000-4000-8000-0000000000c1'),
-          storedCompanySlice(companyB, revokedSlice),
+          storedCompanySlice(companyB, '00000000-0000-4000-8000-0000000000c2'),
         ],
         wire.sources,
       );
-      const second = (yield* next.steps).plan(yield* next.input([request('ENROLL')]));
-      expect(yield* second.pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch))).toEqual({ pending: false });
-      expect(next.writes.map(({ name }) => name)).toEqual([runRoutines.retireSlice.name]);
-      expect(next.writes[0]?.params).toContain(revokedSlice);
+      const plan = (yield* next.steps).plan(yield* next.input([request('ENROLL')]));
+      expect(yield* plan.pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch))).toEqual({ pending: false });
+      expect(next.writes).toEqual([]);
     }),
-);
+  );
 
-it.effect('keeps every stored company slice when the enrolment fails after its first page', () =>
-  Effect.gen(function* partialEnrolment() {
-    // Page 1 lists company A and promises more; page 2 is unavailable, so B's absence is never proven.
-    const wire = companiesOverTheWire((page) => (page === 0 ? { ids: [companyA], next: companyA } : 'UNAVAILABLE'));
-    const next = fixture(
-      Effect.succeed(eligible),
-      [
-        { basisKey: `v1:${'a'.repeat(64)}`, key: sliceKey, retired: false, sliceId: storedSliceId },
-        storedCompanySlice(companyA, '00000000-0000-4000-8000-0000000000c1'),
-        storedCompanySlice(companyB, '00000000-0000-4000-8000-0000000000c2'),
-      ],
-      wire.sources,
-    );
-    const plan = (yield* next.steps).plan(yield* next.input([request('ENROLL')]));
-    expect(yield* plan.pipe(Effect.provideService(FetchHttpClient.Fetch, wire.fetch))).toEqual({ pending: false });
-    expect(next.writes).toEqual([]);
-  }),
-);
+  suite.effect('an unavailable company owner neither holds the enrollment nor touches any company slice', () =>
+    Effect.gen(function* keepsCompanies() {
+      const companySlice = {
+        basisKey: `v1:${'b'.repeat(64)}`,
+        key: { ...sliceKey, channel: 'B2B', counterpartyId: companyA, subjectClass: 'COUNTERPARTY' },
+        retired: false,
+        sliceId: '00000000-0000-4000-8000-0000000000c1',
+      };
+      const { completed, input, steps, writes } = fixture(Effect.succeed(eligible), [companySlice]);
+      expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
+      expect(completed).toEqual([[requestId]]);
+      expect(writes.map(({ params }) => params.at(-1))).toEqual([null]);
+    }),
+  );
 
-it.effect('an unavailable company owner neither holds the enrollment nor touches any company slice', () =>
-  Effect.gen(function* keepsCompanies() {
-    const companySlice = {
-      basisKey: `v1:${'b'.repeat(64)}`,
-      key: { ...sliceKey, channel: 'B2B', counterpartyId: companyA, subjectClass: 'COUNTERPARTY' },
-      retired: false,
-      sliceId: '00000000-0000-4000-8000-0000000000c1',
-    };
-    const { completed, input, steps, writes } = fixture(Effect.succeed(eligible), [companySlice]);
-    expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
-    expect(completed).toEqual([[requestId]]);
-    expect(writes.map(({ params }) => params.at(-1))).toEqual([null]);
-  }),
-);
+  suite.effect('remembers a B2B-only tuple whose companies are unknown at the ENROLL, without planning any slice', () =>
+    Effect.gen(function* remembersTheTuple() {
+      // No Guest basis applies to a storefront that serves only business buyers, so no Guest slice anchors the tuple.
+      const { completed, input, recorded, steps, writes } = fixture(Effect.succeed({ outcome: 'NOT_APPLICABLE' }));
+      expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
+      expect(completed).toEqual([[requestId]]);
+      expect(writes).toEqual([]);
+      expect(recorded).toEqual([[tenantId, sellerKey, 'cz-shop', 'cz', 'cs-CZ']]);
+    }),
+  );
 
-it.effect('remembers a B2B-only tuple whose companies are unknown at the ENROLL, without planning any slice', () =>
-  Effect.gen(function* remembersTheTuple() {
-    // No Guest basis applies to a storefront that serves only business buyers, so no Guest slice anchors the tuple.
-    const { completed, input, recorded, steps, writes } = fixture(Effect.succeed({ outcome: 'NOT_APPLICABLE' }));
-    expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
-    expect(completed).toEqual([[requestId]]);
-    expect(writes).toEqual([]);
-    expect(recorded).toEqual([[tenantId, sellerKey, 'cz-shop', 'cz', 'cs-CZ']]);
-  }),
-);
+  suite.effect('an unavailable Guest owner records no tuple, because the ENROLL stays queued', () =>
+    Effect.gen(function* keepsTheTupleUnrecorded() {
+      const { completed, input, recorded, steps } = fixture(Effect.fail(ownerDown));
+      expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: true });
+      expect(completed).toEqual([]);
+      expect(recorded).toEqual([]);
+    }),
+  );
 
-it.effect('an unavailable Guest owner records no tuple, because the ENROLL stays queued', () =>
-  Effect.gen(function* keepsTheTupleUnrecorded() {
-    const { completed, input, recorded, steps } = fixture(Effect.fail(ownerDown));
-    expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: true });
-    expect(completed).toEqual([]);
-    expect(recorded).toEqual([]);
-  }),
-);
+  suite.effect('a company the enrolment no longer lists loses its slice, and only that company', () =>
+    Effect.gen(function* retiresALeavingCompany() {
+      const leaving = '00000000-0000-4000-8000-0000000000c1';
+      const staying = '00000000-0000-4000-8000-0000000000c2';
+      const { input, steps, writes } = fixture(
+        Effect.succeed(eligible),
+        [
+          { basisKey: `v1:${'a'.repeat(64)}`, key: sliceKey, retired: false, sliceId: storedSliceId },
+          storedCompanySlice(companyA, leaving),
+          storedCompanySlice(companyB, staying),
+        ],
+        enrolledCompanies(companyB),
+      );
+      expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
+      expect(writes.map(({ name }) => name)).toEqual([runRoutines.retireSlice.name]);
+      expect(writes[0]?.params).toContain(leaving);
+      expect(writes[0]?.params).not.toContain(staying);
+      expect(writes[0]?.params).not.toContain(storedSliceId);
+    }),
+  );
 
-it.effect('a company the enrolment no longer lists loses its slice, and only that company', () =>
-  Effect.gen(function* retiresALeavingCompany() {
-    const leaving = '00000000-0000-4000-8000-0000000000c1';
-    const staying = '00000000-0000-4000-8000-0000000000c2';
-    const { input, steps, writes } = fixture(
-      Effect.succeed(eligible),
-      [
-        { basisKey: `v1:${'a'.repeat(64)}`, key: sliceKey, retired: false, sliceId: storedSliceId },
-        storedCompanySlice(companyA, leaving),
-        storedCompanySlice(companyB, staying),
-      ],
-      enrolledCompanies(companyB),
-    );
-    expect(yield* (yield* steps).plan(yield* input([request('ENROLL')]))).toEqual({ pending: false });
-    expect(writes.map(({ name }) => name)).toEqual([runRoutines.retireSlice.name]);
-    expect(writes[0]?.params).toContain(leaving);
-    expect(writes[0]?.params).not.toContain(staying);
-    expect(writes[0]?.params).not.toContain(storedSliceId);
-  }),
-);
+  suite.effect('retires the stored slice when the owner proves the tuple no longer applies', () =>
+    Effect.gen(function* retiresWhenNotApplicable() {
+      const { completed, input, steps, writes } = fixture(Effect.succeed({ outcome: 'NOT_APPLICABLE' }), [
+        { basisKey: 'v1', key: sliceKey, retired: false, sliceId: storedSliceId },
+      ]);
+      const result = yield* (yield* steps).plan(yield* input([request('ENROLL')]));
+      expect(result).toEqual({ pending: false });
+      expect(completed).toEqual([[requestId]]);
+      expect(writes.map(({ name }) => name)).toEqual([runRoutines.retireSlice.name]);
+      expect(writes[0]?.params).toContain(storedSliceId);
+    }),
+  );
 
-it.effect('retires the stored slice when the owner proves the tuple no longer applies', () =>
-  Effect.gen(function* retiresWhenNotApplicable() {
-    const { completed, input, steps, writes } = fixture(Effect.succeed({ outcome: 'NOT_APPLICABLE' }), [
-      { basisKey: 'v1', key: sliceKey, retired: false, sliceId: storedSliceId },
-    ]);
-    const result = yield* (yield* steps).plan(yield* input([request('ENROLL')]));
-    expect(result).toEqual({ pending: false });
-    expect(completed).toEqual([[requestId]]);
-    expect(writes.map(({ name }) => name)).toEqual([runRoutines.retireSlice.name]);
-    expect(writes[0]?.params).toContain(storedSliceId);
-  }),
-);
+  suite.effect('an unavailable owner proves nothing: the enrollment stays queued and nothing is written', () =>
+    Effect.gen(function* keepsTheEnrollment() {
+      const failure = new CoreSearchProjectionUnavailable({
+        code: 'core_search_projection_unavailable',
+        reason: 'Customer Context is down',
+      });
+      const { completed, input, steps, writes } = fixture(Effect.fail(failure));
+      const result = yield* (yield* steps).plan(yield* input([request('ENROLL')]));
+      expect(result).toEqual({ pending: true });
+      expect(completed).toEqual([]);
+      expect(writes).toEqual([]);
+    }),
+  );
 
-it.effect('an unavailable owner proves nothing: the enrollment stays queued and nothing is written', () =>
-  Effect.gen(function* keepsTheEnrollment() {
-    const failure = new CoreSearchProjectionUnavailable({
-      code: 'core_search_projection_unavailable',
-      reason: 'Customer Context is down',
-    });
-    const { completed, input, steps, writes } = fixture(Effect.fail(failure));
-    const result = yield* (yield* steps).plan(yield* input([request('ENROLL')]));
-    expect(result).toEqual({ pending: true });
-    expect(completed).toEqual([]);
-    expect(writes).toEqual([]);
-  }),
-);
-
-it.effect('catch-up, recovery and retirement are idle without their requests', () =>
-  Effect.gen(function* idleWithoutWork() {
-    const { input, steps, writes } = fixture(Effect.die('unused'));
-    const delivery = yield* steps;
-    expect(yield* delivery.catchUp(yield* input([]))).toEqual({ pending: false });
-    expect(yield* delivery.recover(yield* input([]))).toEqual({ pending: false });
-    expect(yield* delivery.retire(yield* input([]))).toEqual({ pending: false });
-    expect(writes).toEqual([]);
-  }),
-);
-
+  suite.effect('catch-up, recovery and retirement are idle without their requests', () =>
+    Effect.gen(function* idleWithoutWork() {
+      const { input, steps, writes } = fixture(Effect.die('unused'));
+      const delivery = yield* steps;
+      expect(yield* delivery.catchUp(yield* input([]))).toEqual({ pending: false });
+      expect(yield* delivery.recover(yield* input([]))).toEqual({ pending: false });
+      expect(yield* delivery.retire(yield* input([]))).toEqual({ pending: false });
+      expect(writes).toEqual([]);
+    }),
+  );
+});
 it.effect('a Catalog notice wakes only the continuation of the seller it names, in canonical spelling', () =>
   Effect.gen(function* wakesTheNamedSeller() {
     const requests: unknown[] = [];
     const wakeAt = DateTime.makeUnsafe('2026-12-09T10:00:00.000Z');
-    yield* Effect.gen(function* advance() {
-      const continuation = yield* ProjectionContinuationWake;
-      yield* continuation.advance({ legalEntityId: seller, tenantId, wakeAtMs: DateTime.toEpochMillis(wakeAt) });
-    }).pipe(
-      Effect.provide(
-        ProjectionContinuationWakeLive.pipe(
-          Layer.provide(
-            Layer.succeed(OutboxWake, {
-              advance: (wake) =>
-                Effect.sync(() => {
-                  requests.push(wake);
-                  return 1;
-                }),
-            }),
-          ),
-        ),
-      ),
+    const services = yield* Layer.build(ProjectionContinuationWakeLive).pipe(
+      Effect.provideService(OutboxWake, {
+        advance: (wake) =>
+          Effect.sync(() => {
+            requests.push(wake);
+            return 1;
+          }),
+      }),
     );
+    const continuation = Context.get(services, ProjectionContinuationWake);
+    yield* continuation.advance({ legalEntityId: seller, tenantId, wakeAtMs: DateTime.toEpochMillis(wakeAt) });
     expect(requests).toEqual([
       {
         consumerModuleKey: 'commerce.search',
@@ -585,21 +580,18 @@ const deliverNotice = Effect.fn('test.deliverNotice')(function* deliverNotice(
     topic: descriptor.topic,
     workerKey: descriptor.workerKey,
   };
+  const services = yield* Layer.build(ProjectionContinuationWakeLive).pipe(
+    Effect.provideService(OutboxWake, {
+      advance: (wake) =>
+        Effect.sync(() => {
+          advanced.push(wake);
+          return 1;
+        }),
+    }),
+  );
   yield* recordDiscoveryNotice(context).pipe(
     Effect.provideService(OutboxWorkerLegalEntityScopeFanout, fanout),
-    Effect.provide(
-      ProjectionContinuationWakeLive.pipe(
-        Layer.provide(
-          Layer.succeed(OutboxWake, {
-            advance: (wake) =>
-              Effect.sync(() => {
-                advanced.push(wake);
-                return 1;
-              }),
-          }),
-        ),
-      ),
-    ),
+    Effect.provideContext(services),
   );
   return { advanced, noted };
 });

@@ -75,11 +75,11 @@ it.effect('merges and deduplicates Core/business hits with stable ordering', () 
 );
 it.effect('preserves approved relevance across business and People instead of alphabetizing the merge', () =>
   Effect.gen(function* commonRelevance() {
-    const business = Schema.decodeUnknownSync(ShellSearchResponseSchema)({
+    const business = yield* Schema.decodeUnknownEffect(ShellSearchResponseSchema)({
       partial: false,
       results: businessResponse.results.map((row) => ({ ...row, relevance: { score: 100, version: '1' } })),
     });
-    const people = Schema.decodeUnknownSync(ShellSearchResponseSchema)({
+    const people = yield* Schema.decodeUnknownEffect(ShellSearchResponseSchema)({
       partial: false,
       results: coreResponse.results.map((row) => ({ ...row, relevance: { score: 900, version: '1' } })),
     });
@@ -96,7 +96,7 @@ it.effect('preserves approved relevance across business and People instead of al
 
 it.effect('breaks equal relevance by normalized title and complete ref without boosting optional display fields', () =>
   Effect.gen(function* deterministicTies() {
-    const business = Schema.decodeUnknownSync(ShellSearchResponseSchema)({
+    const business = yield* Schema.decodeUnknownEffect(ShellSearchResponseSchema)({
       partial: false,
       results: businessResponse.results.map((row) => ({
         ...row,
@@ -104,7 +104,7 @@ it.effect('breaks equal relevance by normalized title and complete ref without b
         title: 'Žofie',
       })),
     });
-    const people = Schema.decodeUnknownSync(ShellSearchResponseSchema)({
+    const people = yield* Schema.decodeUnknownEffect(ShellSearchResponseSchema)({
       partial: false,
       results: coreResponse.results.flatMap((row) => [
         { ...row, title: 'zofie' },
@@ -159,7 +159,7 @@ it.effect('a governed business-then-People merge spends one deadline, not a new 
 
 it.effect('preserves the captured Core-native catalog once across the real merge and keeps the full person ID', () =>
   Effect.gen(function* capturedSystemTarget() {
-    const presentation = Schema.decodeUnknownSync(ShellSearchPresentationInventorySchema)({
+    const presentation = yield* Schema.decodeUnknownEffect(ShellSearchPresentationInventorySchema)({
       business: { compositionRevision: 'a'.repeat(64), entries: [], schemaVersion: '1' },
       pages: [],
       system: corePeopleSystemSearchProvider.presentation,
@@ -187,11 +187,11 @@ it.effect('preserves the captured Core-native catalog once across the real merge
 
 it.effect('refuses a catalog from another captured revision during merge', () =>
   Effect.gen(function* crossRevisionCatalog() {
-    const business = Schema.decodeUnknownSync(ShellSearchPresentationInventorySchema)({
+    const business = yield* Schema.decodeUnknownEffect(ShellSearchPresentationInventorySchema)({
       business: { compositionRevision: 'a'.repeat(64), entries: [], schemaVersion: '1' },
       pages: [],
     });
-    const system = Schema.decodeUnknownSync(ShellSearchPresentationInventorySchema)({
+    const system = yield* Schema.decodeUnknownEffect(ShellSearchPresentationInventorySchema)({
       business: { compositionRevision: 'b'.repeat(64), entries: [], schemaVersion: '1' },
       pages: [],
       system: corePeopleSystemSearchProvider.presentation,

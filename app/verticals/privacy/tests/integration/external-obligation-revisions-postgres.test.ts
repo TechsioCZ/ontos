@@ -1,8 +1,10 @@
+import { DATABASE_POOLS, DatabaseConfig, DatabaseConfigLive } from '@app/core-runtime';
+import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { CoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { NodeCrypto } from '@effect/platform-node';
 import { Cause, Effect, Exit, Fiber, Layer, Option, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
   assessExternalObligations,
@@ -31,7 +33,6 @@ import type { PrivacyLedgerScope } from '../support/privacy-ledger-scope.ts';
  * through the repository the protected `record-external-obligation` Action runs. Every value is FICTIONAL. The access
  * gate is a different seam.
  */
-const layer = Layer.mergeAll(NodeCrypto.layer, privacyLedgerDatabaseLive);
 
 /** One write as the protected Action makes it, in its own transaction under the exact scope. */
 const recordIn = (scope: PrivacyLedgerScope, invocationId: string, value: ExternalObligation) =>
@@ -84,8 +85,10 @@ const publishedRefusalIn = (scope: PrivacyLedgerScope, invocationId: string, obl
 };
 
 /** One step that builds and closes its own connection pool, as a restarted process would. No process is killed here. */
-const withFreshPool = <Value, Failure>(step: Effect.Effect<Value, Failure, Layer.Success<typeof layer>>) =>
-  step.pipe(Effect.provide(layer, { local: true }));
+const freshPool = DatabaseConfig.pipe(
+  Effect.flatMap((config) => makeCoreDatabase(config, DATABASE_POOLS.ownerRequest)),
+);
+const afterRestart = Effect.provideServiceEffect(CoreDatabase, freshPool);
 
 const at = '2026-11-01T10:05:00.000Z';
 const effect = (ref: string) =>
@@ -163,8 +166,10 @@ const world = Effect.fn('PrivacyTests.externalObligationWorld')(function* makeWo
   return { obligation, publishedRefusal, record, scope, stored: storedIn(scope) };
 });
 
-describe('#1677 an External Obligation keeps its identity and needs evidence for an effect (native PostgreSQL)', () => {
-  it.live('stores an acknowledged request as pending, and refuses to call it achieved without evidence', () =>
+it.layer(Layer.mergeAll(NodeCrypto.layer, DatabaseConfigLive, privacyLedgerDatabaseLive), {
+  excludeTestServices: true,
+})('#1677 an External Obligation keeps its identity and needs evidence for an effect (native PostgreSQL)', (suite) => {
+  suite.effect('stores an acknowledged request as pending, and refuses to call it achieved without evidence', () =>
     Effect.gen(function* acknowledged() {
       const w = yield* world();
       yield* w.record(w.obligation(1));
@@ -176,10 +181,10 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
       expect(rows.map(({ record, status }) => [record.revision, record.executionStatus, status])).toEqual([
         [1, 'PENDING', 'PENDING'],
       ]);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
-  it.live('refuses a first record that claims an effect without evidence', () =>
+  suite.effect('refuses a first record that claims an effect without evidence', () =>
     Effect.gen(function* claimed() {
       const w = yield* world();
       for (const evidence of [[], [ack('fictional-provider-ack')]]) {
@@ -187,139 +192,151 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
         expect(Schema.is(ExternalObligationInvariantError)(refused)).toBe(true);
       }
       expect(yield* w.stored).toEqual([]);
-    }).pipe(Effect.provide(layer)),
-  );
-
-  it.live('keeps partial and indeterminate results, and never lets a revision move to another measure or scope', () =>
-    Effect.gen(function* revisions() {
-      const w = yield* world();
-      yield* w.record(w.obligation(1));
-      yield* w.record(w.obligation(2, { evidence: [effect('fictional-partial-effect')], executionStatus: 'PARTIAL' }));
-      for (const change of [
-        { measureId: 'fictional-measure-2' },
-        { affectedScopeRefs: ['fictional-scope-a', 'fictional-scope-b'] },
-        { processingRelationshipRef: 'fictional-disclosure-2' },
-        { sourceDecisionRevision: 2 },
-        { requiredResult: 'fictional notification' },
-        {
-          roleHolder: {
-            holderKnown: true,
-            holderRef: 'fictional-subprocessor',
-            role: 'PROCESSOR',
-            unknownReason: null,
-          },
-        },
-      ] as const) {
-        const refused = yield* Effect.flip(
-          w.record(
-            w.obligation(3, {
-              ...change,
-              evidence: [effect('fictional-partial-effect'), effect('fictional-effect')],
-              executionStatus: 'ACHIEVED',
-            }),
-          ),
-        );
-        expect(Schema.is(ExternalObligationInvariantError)(refused)).toBe(true);
-        expect(refused).toMatchObject({ reason: expect.stringContaining('identity') });
-      }
-      // each read is a new transaction: what stays is what a restarted process finds
-      const [row] = yield* w.stored;
-      expect(Option.fromNullishOr(row).pipe(Option.map(({ record }) => record))).toEqual(
-        Option.some(w.obligation(2, { evidence: [effect('fictional-partial-effect')], executionStatus: 'PARTIAL' })),
-      );
-      yield* w.record(
-        w.obligation(3, { evidence: [effect('fictional-partial-effect')], executionStatus: 'INDETERMINATE' }),
-      );
-      expect((yield* w.stored).map(({ status }) => status)).toEqual(['INDETERMINATE']);
-    }).pipe(Effect.provide(layer)),
-  );
-
-  it.live('keeps A partial across fresh pools and a receipt for B until both have effect entries (#1790, #2382)', () =>
-    Effect.gen(function* partialScopes() {
-      const w = yield* withFreshPool(world());
-      const affectedScopeRefs = ['fictional-scope-a', 'fictional-scope-b'];
-      const onA = { ...effect('fictional-effect-a'), targetRef: 'fictional-scope-a' };
-      const onB = { ...effect('fictional-effect-b'), targetRef: 'fictional-scope-b' };
-      const receipt = { ...ack('fictional-receipt-b'), issuerRef: 'fictional-replacement', targetRef: onB.targetRef };
-      const pending = w.obligation(1, {
-        affectedScopeRefs,
-        forwardingStatus: 'PENDING',
-        notificationStatus: 'PENDING',
-        provenanceRefs: ['fictional-activity', 'resend:account-x:production'],
-        responsibleOwnerRef: 'communications.core',
-      });
-      const partial = { ...pending, evidence: [onA], executionStatus: 'PARTIAL', revision: 2 } as const;
-      yield* withFreshPool(w.record(pending));
-      yield* withFreshPool(w.record(partial));
-      const reload = withFreshPool(w.stored);
-      const rows = yield* reload;
-      expect(rows).toEqual([{ record: partial, revision: 2, status: 'PARTIAL' }]);
-      const { record } = Option.getOrThrow(Option.fromUndefinedOr(rows[0]));
-
-      // A receipt for B changes delivery only. The caller must pass the evidence already on the ledger.
-      const update = updateExternalObligationDelivery(record, {
-        evidence: [...record.evidence, receipt],
-        forwardingStatus: 'ACKNOWLEDGED',
-        notificationStatus: 'ACKNOWLEDGED',
-        reason: null,
-        updatedAt: at,
-      });
-      const replacementA = { ...onA, ref: 'fictional-effect-a2' };
-      expect(yield* withFreshPool(w.publishedRefusal({ ...update, evidence: [replacementA, receipt] }))).toMatchObject({
-        status: 422,
-      });
-      expect(yield* reload).toEqual(rows);
-      yield* withFreshPool(w.record(update));
-      const after = yield* reload;
-      expect(after).toEqual([
-        {
-          record: {
-            ...partial,
-            evidence: [onA, receipt],
-            forwardingStatus: 'ACKNOWLEDGED',
-            notificationStatus: 'ACKNOWLEDGED',
-            revision: 3,
-            updatedAt: at,
-          },
-          revision: 3,
-          status: 'PARTIAL',
-        },
-      ]);
-      const { record: current } = Option.getOrThrow(Option.fromUndefinedOr(after[0]));
-      expect(assessExternalObligations([current])).toMatchObject({
-        complete: false,
-        unresolvedObligationIds: [pending.obligationId],
-      });
-
-      // Give each identity check a complete, otherwise admissible candidate retaining all earlier evidence.
-      const closing = {
-        ...current,
-        evidence: [...current.evidence, onB],
-        executionStatus: 'ACHIEVED',
-        revision: 4,
-      } as const;
-      for (const invalid of [
-        { ...closing, evidence: current.evidence },
-        { ...closing, evidence: [...current.evidence, replacementA] },
-        { ...closing, evidence: [...current.evidence, { ...onB, issuerRef: receipt.issuerRef }] },
-        { ...closing, processingRelationshipRef: 'fictional-replacement-relationship' },
-        { ...closing, sourceDecisionRevision: 2 },
-      ]) {
-        expect(yield* withFreshPool(w.publishedRefusal(invalid))).toMatchObject({
-          code: 'privacy_action_rejected',
-          status: 422,
-        });
-        expect(yield* reload).toEqual(after);
-      }
-      // Structural control only. The Action has no independent confirmation from the declared processor.
-      yield* withFreshPool(w.record(closing));
-      const final = yield* reload;
-      expect(final).toEqual([{ record: closing, revision: 4, status: 'ACHIEVED' }]);
-      expect(assessExternalObligations(final.map((row) => row.record)).complete).toBe(true);
     }),
   );
 
-  it.live('only one concurrent successor persists, visible only in its original tenant and entity (#2382)', () =>
+  suite.effect(
+    'keeps partial and indeterminate results, and never lets a revision move to another measure or scope',
+    () =>
+      Effect.gen(function* revisions() {
+        const w = yield* world();
+        yield* w.record(w.obligation(1));
+        yield* w.record(
+          w.obligation(2, { evidence: [effect('fictional-partial-effect')], executionStatus: 'PARTIAL' }),
+        );
+        for (const change of [
+          { measureId: 'fictional-measure-2' },
+          { affectedScopeRefs: ['fictional-scope-a', 'fictional-scope-b'] },
+          { processingRelationshipRef: 'fictional-disclosure-2' },
+          { sourceDecisionRevision: 2 },
+          { requiredResult: 'fictional notification' },
+          {
+            roleHolder: {
+              holderKnown: true,
+              holderRef: 'fictional-subprocessor',
+              role: 'PROCESSOR',
+              unknownReason: null,
+            },
+          },
+        ] as const) {
+          const refused = yield* Effect.flip(
+            w.record(
+              w.obligation(3, {
+                ...change,
+                evidence: [effect('fictional-partial-effect'), effect('fictional-effect')],
+                executionStatus: 'ACHIEVED',
+              }),
+            ),
+          );
+          expect(Schema.is(ExternalObligationInvariantError)(refused)).toBe(true);
+          expect(refused).toMatchObject({ reason: expect.stringContaining('identity') });
+        }
+        // each read is a new transaction: what stays is what a restarted process finds
+        const [row] = yield* w.stored;
+        expect(Option.fromNullishOr(row).pipe(Option.map(({ record }) => record))).toEqual(
+          Option.some(w.obligation(2, { evidence: [effect('fictional-partial-effect')], executionStatus: 'PARTIAL' })),
+        );
+        yield* w.record(
+          w.obligation(3, { evidence: [effect('fictional-partial-effect')], executionStatus: 'INDETERMINATE' }),
+        );
+        expect((yield* w.stored).map(({ status }) => status)).toEqual(['INDETERMINATE']);
+      }),
+  );
+
+  suite.effect(
+    'keeps A partial across fresh pools and a receipt for B until both have effect entries (#1790, #2382)',
+    () =>
+      Effect.gen(function* partialScopes() {
+        const w = yield* world().pipe(afterRestart, Effect.scoped);
+        const affectedScopeRefs = ['fictional-scope-a', 'fictional-scope-b'];
+        const onA = { ...effect('fictional-effect-a'), targetRef: 'fictional-scope-a' };
+        const onB = { ...effect('fictional-effect-b'), targetRef: 'fictional-scope-b' };
+        const receipt = {
+          ...ack('fictional-receipt-b'),
+          issuerRef: 'fictional-replacement',
+          targetRef: onB.targetRef,
+        };
+        const pending = w.obligation(1, {
+          affectedScopeRefs,
+          forwardingStatus: 'PENDING',
+          notificationStatus: 'PENDING',
+          provenanceRefs: ['fictional-activity', 'resend:account-x:production'],
+          responsibleOwnerRef: 'communications.core',
+        });
+        const partial = { ...pending, evidence: [onA], executionStatus: 'PARTIAL', revision: 2 } as const;
+        yield* w.record(pending).pipe(afterRestart, Effect.scoped);
+        yield* w.record(partial).pipe(afterRestart, Effect.scoped);
+        const reload = w.stored.pipe(afterRestart, Effect.scoped);
+        const rows = yield* reload;
+        expect(rows).toEqual([{ record: partial, revision: 2, status: 'PARTIAL' }]);
+        const { record } = Option.getOrThrow(Option.fromUndefinedOr(rows[0]));
+
+        // A receipt for B changes delivery only. The caller must pass the evidence already on the ledger.
+        const update = updateExternalObligationDelivery(record, {
+          evidence: [...record.evidence, receipt],
+          forwardingStatus: 'ACKNOWLEDGED',
+          notificationStatus: 'ACKNOWLEDGED',
+          reason: null,
+          updatedAt: at,
+        });
+        const replacementA = { ...onA, ref: 'fictional-effect-a2' };
+        expect(
+          yield* w.publishedRefusal({ ...update, evidence: [replacementA, receipt] }).pipe(afterRestart, Effect.scoped),
+        ).toMatchObject({
+          status: 422,
+        });
+        expect(yield* reload).toEqual(rows);
+        yield* w.record(update).pipe(afterRestart, Effect.scoped);
+        const after = yield* reload;
+        expect(after).toEqual([
+          {
+            record: {
+              ...partial,
+              evidence: [onA, receipt],
+              forwardingStatus: 'ACKNOWLEDGED',
+              notificationStatus: 'ACKNOWLEDGED',
+              revision: 3,
+              updatedAt: at,
+            },
+            revision: 3,
+            status: 'PARTIAL',
+          },
+        ]);
+        const { record: current } = Option.getOrThrow(Option.fromUndefinedOr(after[0]));
+        expect(assessExternalObligations([current])).toMatchObject({
+          complete: false,
+          unresolvedObligationIds: [pending.obligationId],
+        });
+
+        // Give each identity check a complete, otherwise admissible candidate retaining all earlier evidence.
+        const closing = {
+          ...current,
+          evidence: [...current.evidence, onB],
+          executionStatus: 'ACHIEVED',
+          revision: 4,
+        } as const;
+        for (const invalid of [
+          { ...closing, evidence: current.evidence },
+          { ...closing, evidence: [...current.evidence, replacementA] },
+          { ...closing, evidence: [...current.evidence, { ...onB, issuerRef: receipt.issuerRef }] },
+          { ...closing, processingRelationshipRef: 'fictional-replacement-relationship' },
+          { ...closing, sourceDecisionRevision: 2 },
+        ]) {
+          expect(yield* w.publishedRefusal(invalid).pipe(afterRestart, Effect.scoped)).toMatchObject({
+            code: 'privacy_action_rejected',
+            status: 422,
+          });
+          expect(yield* reload).toEqual(after);
+        }
+        // Structural control only. The Action has no independent confirmation from the declared processor.
+        yield* w.record(closing).pipe(afterRestart, Effect.scoped);
+        const final = yield* reload;
+        expect(final).toEqual([{ record: closing, revision: 4, status: 'ACHIEVED' }]);
+        expect(assessExternalObligations(final.map((row) => row.record)).complete).toBe(true);
+      }),
+  );
+
+  suite.effect('only one concurrent successor persists, visible only in its original tenant and entity (#2382)', () =>
     Effect.gen(function* concurrent() {
       const w = yield* world();
       const other = yield* freshPrivacyLedgerScope();
@@ -339,7 +356,7 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
         }),
       ).toEqual([]);
       // Closing the pool interrupts a reader. An unavailable ledger cannot yield an empty scope.
-      const closed = yield* withFreshPool(Effect.service(CoreDatabase));
+      const closed = yield* Effect.scoped(freshPool);
       const unavailable = yield* w.stored.pipe(
         Effect.provideService(CoreDatabase, closed),
         Effect.forkChild,
@@ -347,10 +364,10 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
       );
       expect(Exit.isFailure(unavailable) && Cause.hasInterruptsOnly(unavailable.cause)).toBe(true);
       expect(yield* w.stored).toEqual([{ record: winners[0], revision: 2, status: 'PENDING' }]);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
-  it.live('publishes a changed identity as a final refusal, and only a stale revision as retryable', () =>
+  suite.effect('publishes a changed identity as a final refusal, and only a stale revision as retryable', () =>
     Effect.gen(function* published() {
       const w = yield* world();
       yield* w.record(w.obligation(1));
@@ -366,10 +383,10 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
         status: 503,
       });
       expect((yield* w.stored).map(({ record }) => record.revision)).toEqual([1]);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 
-  it.live('never turns a held acknowledgement or the approval record into effect evidence', () =>
+  suite.effect('never turns a held acknowledgement or the approval record into effect evidence', () =>
     Effect.gen(function* acknowledgementReference() {
       const w = yield* world();
       yield* w.record(w.obligation(1, { evidence: [ack('fictional-ack')] }));
@@ -385,9 +402,12 @@ describe('#1677 an External Obligation keeps its identity and needs evidence for
       expect(yield* w.publishedRefusal(w.obligation(2))).toMatchObject({ status: 422 });
       expect((yield* w.stored).map(({ record, status }) => [record.revision, status])).toEqual([[1, 'PENDING']]);
       yield* w.record(
-        w.obligation(2, { evidence: [ack('fictional-ack'), effect('fictional-effect')], executionStatus: 'ACHIEVED' }),
+        w.obligation(2, {
+          evidence: [ack('fictional-ack'), effect('fictional-effect')],
+          executionStatus: 'ACHIEVED',
+        }),
       );
       expect((yield* w.stored).map(({ status }) => status)).toEqual(['ACHIEVED']);
-    }).pipe(Effect.provide(layer)),
+    }),
   );
 });

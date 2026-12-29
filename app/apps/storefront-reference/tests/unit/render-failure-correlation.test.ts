@@ -1,4 +1,4 @@
-import { Effect, FiberSet, Logger, Option, References } from 'effect';
+import { Layer, Effect, FiberSet, Logger, Option, References } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Hono } from 'hono';
 
@@ -33,7 +33,9 @@ it.effect(
       records.push({ message, requestId: fiber.getRef(References.CurrentLogAnnotations)['requestId'] });
     });
     return Effect.gen(function* failedRender() {
-      const run = yield* FiberSet.makeRuntimePromise<GuardServices>();
+      const run = yield* FiberSet.makeRuntimePromise<GuardServices>().pipe(
+        Effect.provideContext(yield* Layer.build(Layer.merge(world.layer, FrameworkScripts.layer))),
+      );
       const listeners: Monitor[] = [];
       const monitors: Monitors = {
         debug: quiet,
@@ -77,9 +79,7 @@ it.effect(
       // the visitor is told no id: it would tell a request apart from another
       expect(JSON.stringify([...response.headers])).not.toContain(String(correlation));
     }).pipe(
-      Effect.provide(world.layer),
-      Effect.provide(FrameworkScripts.layer),
-      Effect.provide(Logger.layer([logger])),
+      Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
       Effect.provideService(References.MinimumLogLevel, 'Info'),
     );
   },

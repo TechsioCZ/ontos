@@ -9,7 +9,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { RecordsRequest } from '../../shared/apis/records.ts';
@@ -80,6 +80,7 @@ afterEach(unmountAll);
 
 it.live('mounting the activity card requests its feed and a live change reloads only the displayed company', () =>
   Effect.gen(function* displayedActivity() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     aiActivityData.invalidate();
     reads.length = 0;
@@ -107,5 +108,5 @@ it.live('mounting the activity card requests its feed and a live change reloads 
     expect(reads).toEqual([{ includeAiActivity: true }, { includeAiActivity: true }, { includeAiActivity: true }]);
     expect(aiActivityData.snapshot(otherCompany)).toEqual(inactiveBeforeChange);
     expect(document.querySelectorAll('tbody tr')).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );

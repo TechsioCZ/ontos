@@ -1,5 +1,17 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { ConfigProvider, DateTime, Effect, Exit, Layer, Logger, Option, Ref, References, Schema } from 'effect';
+import {
+  Context,
+  ConfigProvider,
+  DateTime,
+  Effect,
+  Exit,
+  Layer,
+  Logger,
+  Option,
+  Ref,
+  References,
+  Schema,
+} from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -89,8 +101,9 @@ const runLoop = Effect.fn('PortalAuthRelayDriverTest.run')(function* runLoop(
       yield* TestClock.adjust('2 seconds');
     }),
   ).pipe(
-    Effect.provide(
-      Logger.layer([
+    Effect.provideService(
+      Logger.CurrentLoggers,
+      new Set([
         Logger.make(({ fiber, message }) => {
           const { failure, reason } = fiber.getRef(References.CurrentLogAnnotations);
           logged.push({ failure, message, reason });
@@ -142,7 +155,7 @@ describe('The Portal Auth relay as the worker entry maintenance loop (#1406 D1)'
       const { row, submitted } = yield* runLoop(Effect.succeed(true), trustedTenant);
       expect(submitted).toStrictEqual(['pa-driver-1']);
       expect(row?.state).toBe('RELAYED');
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('relays nothing while the approved release is another build, and the row stays due', () =>
@@ -150,7 +163,7 @@ describe('The Portal Auth relay as the worker entry maintenance loop (#1406 D1)'
       const { row, submitted } = yield* runLoop(Effect.succeed(false), trustedTenant);
       expect(submitted).toStrictEqual([]);
       expect(row?.state).toBe('PENDING');
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('relays nothing without a trusted Tenant', () =>
@@ -158,7 +171,7 @@ describe('The Portal Auth relay as the worker entry maintenance loop (#1406 D1)'
       const { row, submitted } = yield* runLoop(Effect.succeed(true), unconfiguredTrustedScopeLayer);
       expect(submitted).toStrictEqual([]);
       expect(row?.state).toBe('PENDING');
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('reports a realm without a usable trusted Tenant once, as a typed, value-free configuration error', () =>
@@ -174,18 +187,15 @@ describe('The Portal Auth relay as the worker entry maintenance loop (#1406 D1)'
           reason: 'NOT_CONFIGURED',
         },
       ]);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 });
 
 /** The realm's trusted scope as the configured layer reads it from the given deployment environment. */
 const currentUnder = (environment: Record<string, string>) =>
-  CommercePortalAuthTrustedScope.pipe(
-    Effect.flatMap(({ current }) => Effect.exit(current)),
-    Effect.provide(
-      configuredTrustedScopeLayer.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment)))),
-    ),
-  );
+  Layer.build(
+    configuredTrustedScopeLayer.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment)))),
+  ).pipe(Effect.flatMap((services) => Effect.exit(Context.get(services, CommercePortalAuthTrustedScope).current)));
 
 describe('The trusted Tenant of the Portal Auth realm comes from reviewed deployment configuration (#1406)', () => {
   it.effect(
@@ -238,6 +248,6 @@ describe('The trusted Tenant of the Portal Auth realm comes from reviewed deploy
       );
       expect(submitted).toStrictEqual(['pa-driver-1']);
       expect(row?.state).toBe('RELAYED');
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 });

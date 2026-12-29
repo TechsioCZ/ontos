@@ -11,7 +11,7 @@ import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { ConfigProvider, DateTime, Effect, Layer, Result, Schema } from 'effect';
+import { Context, ConfigProvider, DateTime, Effect, Layer, Result, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -23,6 +23,7 @@ import { previewKeysLayer } from '../../api/preview-keys.ts';
 import { issuePreviewAuthorization } from '../../src/query/preview-authorization.ts';
 import { decodeFullSearch } from '../../src/query/request.ts';
 import {
+  CommerceSearchCapabilities,
   CommerceSearchCapabilitiesLive,
   commerceSearchCapabilitiesLayer,
   commerceSearchCapabilityStates,
@@ -109,12 +110,18 @@ const discovery: DiscoveryContext = {
     validUntil: DateTime.makeUnsafe(2000),
   },
 };
+const withCapabilities = Effect.provideServiceEffect(
+  CommerceSearchCapabilities,
+  Layer.build(CommerceSearchCapabilitiesLive).pipe(Effect.map(Context.get(CommerceSearchCapabilities))),
+);
 const profileRead = Effect.fnUntraced(function* profileRead(rows: readonly unknown[][]) {
   yield* TestClock.setTime(1000);
   const scope = verified('api_key');
   const connection = testSqlConnection(() => Effect.succeed(rows));
   const db = yield* makeWithDefaults({ relations: defineRelations({}) }).pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+    Effect.provideContext(
+      yield* Layer.build(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+    ),
   );
   const run = execution((input) => readPreviewProfile({ scope, select: db.select.bind(db) }, scope, input));
   const services = guestPreviewServices({ ...run, scope });
@@ -128,53 +135,62 @@ describe('Guest preview production composition', () => {
   it.effect(
     'rejects copied fields, sessions, foreign callers and mismatched targets before any owner or database work',
     () =>
-      Effect.gen(function* rejectForeign() {
-        const run = execution();
-        const staff = trustVerifiedGatewayPrincipalContext(
-          { ...fields, authMethod: 'session', principalId: fields.authBindingId },
-          'a'.repeat(64),
-        );
-        const decodeRequest = Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema);
-        const request = yield* decodeRequest({
-          executionNonce: fields.authBindingId,
-          intent: yield* decodeFullSearch({ languageTag: 'en', query: 'table' }),
-          revisionId: fields.principalId,
-          storefrontAppId: fields.trustedStorefrontId,
-        });
-        const receipt = yield* issuePreviewAuthorization(request, staff, false);
-        const guest = verified('api_key');
-        for (const [scope, target] of [
-          [fields, request],
-          [verified('session'), request],
-          [verified('api_key', 'another-app'), request],
-          [verified('api_key', undefined, fields.legalEntityId), request],
-          [guest, yield* decodeRequest({ ...request, storefrontAppId: 'other-shop' })],
-          [guest, yield* decodeRequest({ ...request, revisionId: fields.tenantId })],
-        ] as const) {
-          expect(yield* Effect.flip(runGuestPreview(target, receipt, { ...run, scope }))).toMatchObject({
-            code: 'read_permission_denied',
-          });
-        }
-        expect(run.steps).toEqual([]);
-      }).pipe(
-        Effect.provideService(GatewayAssertionRedemptionService, {
-          consume: () => Effect.die('Unexpected receipt redemption'),
-        }),
-        Effect.provide([NodeCrypto.layer, previewKeysLayer]),
-        Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromEnvRecord({
-              COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([{ id: 'test', key: 'A'.repeat(43) }]),
+      Effect.scopedWith((keyScope) =>
+        Effect.gen(function* withPreviewKeys() {
+          const previewServices = yield* Layer.buildWithScope(
+            Layer.mergeAll(
+              commerceSearchCapabilitiesLayer({
+                ...commerceSearchCapabilityStates,
+                'preview.guest-test-scope': { adapterRevision: 'test-v1', kind: 'installed' },
+              }),
+              EffectiveConfigurationCacheLive,
+              NodeCrypto.layer,
+              previewKeysLayer,
+            ),
+            keyScope,
+          );
+          return yield* Effect.gen(function* rejectForeign() {
+            const run = execution();
+            const staff = trustVerifiedGatewayPrincipalContext(
+              { ...fields, authMethod: 'session', principalId: fields.authBindingId },
+              'a'.repeat(64),
+            );
+            const decodeRequest = Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema);
+            const request = yield* decodeRequest({
+              executionNonce: fields.authBindingId,
+              intent: yield* decodeFullSearch({ languageTag: 'en', query: 'table' }),
+              revisionId: fields.principalId,
+              storefrontAppId: fields.trustedStorefrontId,
+            });
+            const receipt = yield* issuePreviewAuthorization(request, staff, false);
+            const guest = verified('api_key');
+            for (const [scope, target] of [
+              [fields, request],
+              [verified('session'), request],
+              [verified('api_key', 'another-app'), request],
+              [verified('api_key', undefined, fields.legalEntityId), request],
+              [guest, yield* decodeRequest({ ...request, storefrontAppId: 'other-shop' })],
+              [guest, yield* decodeRequest({ ...request, revisionId: fields.tenantId })],
+            ] as const) {
+              expect(yield* Effect.flip(runGuestPreview(target, receipt, { ...run, scope }))).toMatchObject({
+                code: 'read_permission_denied',
+              });
+            }
+            expect(run.steps).toEqual([]);
+          }).pipe(
+            Effect.provideService(GatewayAssertionRedemptionService, {
+              consume: () => Effect.die('Unexpected receipt redemption'),
             }),
-          ),
-        ),
-        Effect.provide([
-          commerceSearchCapabilitiesLayer({
-            ...commerceSearchCapabilityStates,
-            'preview.guest-test-scope': { adapterRevision: 'test-v1', kind: 'installed' },
+            Effect.provideContext(previewServices),
+          );
+        }),
+      ).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnvRecord({
+            COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([{ id: 'test', key: 'A'.repeat(43) }]),
           }),
-          EffectiveConfigurationCacheLive,
-        ]),
+        ),
         Effect.provideService(CoreSearchProjectionStore, makeInMemoryCoreSearchProjectionStore([])),
         Effect.provideService(DiscoveryReadStores, DiscoveryReadStores.of({ forLane: unexpected })),
       ),
@@ -193,7 +209,7 @@ describe('Guest preview production composition', () => {
         { kind: 'begin', sequence: 1 },
         { kind: 'end', sequence: 1 },
       ]);
-    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+    }).pipe(withCapabilities),
   );
   it.effect('fails closed when the serving pointer disappears or the planned layout is missing', () =>
     Effect.gen(function* missingLayout() {
@@ -201,14 +217,14 @@ describe('Guest preview production composition', () => {
         const result = yield* profileRead(rows);
         expect(Result.isFailure(result) && result.failure).toMatchObject({ code: 'commerce_search_unavailable' });
       }
-    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+    }).pipe(withCapabilities),
   );
   it.effect('keeps the planned layout when the left join has no verified alternative', () =>
     Effect.gen(function* noCandidate() {
       const layout = { metricBindings: {}, metrics: [] };
       const result = yield* profileRead([[...Array.from({ length: 9 }, () => null), layout]]);
       expect(Result.getOrThrow(result)).toEqual({ candidates: [], metrics: [] });
-    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+    }).pipe(withCapabilities),
   );
   it.effect('returns only slim alternatives still valid before both exclusive deadlines', () =>
     Effect.gen(function* alternatives() {
@@ -245,6 +261,6 @@ describe('Guest preview production composition', () => {
         ],
         metrics: [],
       });
-    }).pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+    }).pipe(withCapabilities),
   );
 });

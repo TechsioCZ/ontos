@@ -199,10 +199,10 @@ const revoke = Effect.fn('RetailPurchaseSubmitPermission.revoke')(function* revo
 
 const sorted = (codes: readonly string[]) => EffectArray.sort(codes, Order.String);
 
-it.live(
-  'keeps a pre-v3 Binding at its grants, gives a new Binding the submit code as v3 and never regrants a revoked one',
-  () =>
-    Effect.scoped(
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'keeps a pre-v3 Binding at its grants, gives a new Binding the submit code as v3 and never regrants a revoked one',
+    () =>
       Effect.gen(function* retailPurchaseSubmitPermission() {
         const crypto = yield* SecureRandom.SecureRandom;
         const fs = yield* FileSystem.FileSystem;
@@ -315,6 +315,6 @@ it.live(
           sorted(RETAIL_PORTAL_SELF_SERVICE_BASELINE_V2),
         );
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-  600_000,
-);
+    600_000,
+  );
+});

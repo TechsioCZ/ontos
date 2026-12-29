@@ -16,7 +16,7 @@ import {
   CommunicationRequestSchema,
   makeRuntimeDatabase,
   makeSourceOwnerWorld,
-  nativeServices,
+  nativePlatform,
 } from '@app/communications/testing/source-owner-world';
 import type { CommunicationRequestEncoded } from '@app/communications/testing/source-owner-world';
 import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
@@ -333,7 +333,7 @@ class Composed extends Context.Service<Composed, Effect.Success<ReturnType<typeo
 ) {
   static readonly layer = Layer.effect(Composed, composedWorld()).pipe(
     Layer.provideMerge(
-      Layer.mergeAll(nativeServices, makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)),
+      Layer.mergeAll(nativePlatform, makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)),
     ),
   );
 }

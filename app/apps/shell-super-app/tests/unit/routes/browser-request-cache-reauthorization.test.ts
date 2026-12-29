@@ -1,7 +1,7 @@
 // @rstest-environment happy-dom
 import { networkIdle, networkQuietExcept } from '@app/shared-contracts/testing/http-double';
 import { HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
-import { Deferred, Effect, Exit, Fiber, Schema } from 'effect';
+import { Deferred, Effect, Layer, Exit, Fiber, Schema } from 'effect';
 import { beforeAll, expect, it } from 'effect-rstest';
 
 import { clearBrowserRequestCache, installBrowserRequestCache } from '../../../src/routes/browser-request-cache.ts';
@@ -15,6 +15,7 @@ let refused = new Set<string>();
 let refuseAll = false;
 const presented: string[] = [];
 const setup = Effect.gen(function* setupOwner() {
+  yield* Layer.build(fixture.network);
   refused = new Set();
   refuseAll = false;
   presented.length = 0;
@@ -37,9 +38,10 @@ const setup = Effect.gen(function* setupOwner() {
 });
 
 /** What a remote does: one assertion from the Shell, then one owner call with it. */
-const issue = Effect.promise(async () => {
-  const response = await fixture.gatewayRequest();
-  return Schema.decodeUnknownSync(GatewayAnswerJson)(await response.text()).token;
+const issue = Effect.gen(function* issueAssertion() {
+  const response = yield* Effect.promise(() => fixture.gatewayRequest());
+  const text = yield* Effect.promise(() => response.text());
+  return (yield* Schema.decodeUnknownEffect(GatewayAnswerJson)(text)).token;
 });
 
 const call = (path: string, token: string, init: RequestInit = {}) =>
@@ -85,7 +87,6 @@ it.live('sends a refused read once more with a fresh assertion, and every caller
         expect(fixture.singles).toHaveLength(2);
       }),
     ),
-    Effect.provide(fixture.network),
   ),
 );
 
@@ -99,11 +100,11 @@ const refusedOnce = (path: string, init: RequestInit) =>
   });
 
 it.live('sends a refused no-store read once more with a fresh assertion', () =>
-  setup.pipe(Effect.andThen(refusedOnce('/reads/orders', { cache: 'no-store' })), Effect.provide(fixture.network)),
+  setup.pipe(Effect.andThen(refusedOnce('/reads/orders', { cache: 'no-store' }))),
 );
 
 it.live('sends a refused search read once more with a fresh assertion', () =>
-  setup.pipe(Effect.andThen(refusedOnce('/search/orders', {})), Effect.provide(fixture.network)),
+  setup.pipe(Effect.andThen(refusedOnce('/search/orders', {}))),
 );
 
 it.live('answers a second refusal as it is, without asking again', () =>
@@ -121,7 +122,6 @@ it.live('answers a second refusal as it is, without asking again', () =>
         }
       }),
     ),
-    Effect.provide(fixture.network),
   ),
 );
 
@@ -137,7 +137,6 @@ it.live('never sends a write twice, even when its assertion is refused', () =>
         expect(fixture.singles).toHaveLength(1);
       }),
     ),
-    Effect.provide(fixture.network),
   ),
 );
 
@@ -164,7 +163,7 @@ const refusedAfterBoundary = (init: RequestInit) =>
 it.live('renews nothing for a shared read refused after its context ended, and rejects its callers', () =>
   setup.pipe(
     Effect.andThen(refusedAfterBoundary({})),
-    Effect.provide(fixture.network),
+    Effect.scoped,
     Effect.map((exit) => expect(Exit.isFailure(exit)).toBe(true)),
   ),
 );
@@ -172,7 +171,7 @@ it.live('renews nothing for a shared read refused after its context ended, and r
 it.live('renews nothing for a no-store read refused after its context ended, and keeps the refusal', () =>
   setup.pipe(
     Effect.andThen(refusedAfterBoundary({ cache: 'no-store' })),
-    Effect.provide(fixture.network),
+    Effect.scoped,
     Effect.map((exit) => expect(Exit.isSuccess(exit) ? exit.value.status : 'rejected').toBe(401)),
   ),
 );

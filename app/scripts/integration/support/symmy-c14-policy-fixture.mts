@@ -9,12 +9,11 @@ import { writeTestTenantScopes } from '@app/core-runtime/testing/tenant-access';
 import { SYMMY_ROUTES } from '@app/shared-contracts/symmy';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
 import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
-import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
+
 import { PgClient } from '@effect/sql-pg';
 import { assert } from 'effect-rstest';
-import { Duration, Effect, Layer, Redacted, Schema } from 'effect';
-import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
-import { Reactivity } from 'effect/reactivity';
+import { Duration, Effect, Redacted, Schema } from 'effect';
+import { HttpBody, HttpClient } from 'effect/http';
 
 import {
   SymmyC14ProductFixtureUnavailable,
@@ -51,12 +50,7 @@ const polledJob = Schema.Struct({
   jobId: admissionReceipt.fields.jobId,
   status: Schema.String,
 });
-export const policyFixtureServices = NodeChildProcessSpawner.layer.pipe(
-  Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
-  Layer.provideMerge(Reactivity.layer),
-  Layer.provideMerge(FetchHttpClient.layer),
-);
+
 export const encodePolicyFixtureJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 
 const addPrincipal = Effect.fn('SymmyC14Policy.addPrincipal')(function* addPrincipal(

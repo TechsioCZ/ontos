@@ -47,10 +47,10 @@ const unavailableResponse: SelectionEvidenceResponse = {
   missingRoles: [],
 };
 
-describe('Catalog selection-evidence read owner routing', () => {
-  it.effect('assesses PRICING from Catalog owner-local evidence without reading Cart evidence', () =>
+it.layer(NodeCrypto.layer)('Catalog selection-evidence read owner routing', (suite) => {
+  suite.effect('assesses PRICING from Catalog owner-local evidence without reading Cart evidence', () =>
     Effect.gen(function* pricingOwnerLocalEvidence() {
-      const request = Schema.decodeSync(SelectionEvidenceRequestSchema)({ purpose: 'PRICING', selection });
+      const request = yield* Schema.decodeEffect(SelectionEvidenceRequestSchema)({ purpose: 'PRICING', selection });
       let cartReads = 0;
       let receivedOwnerEvidence: CatalogSelectionInjectedOwnerEvidence | 'not-called' | undefined = 'not-called';
       const services: SelectionEvidenceServices = {
@@ -70,13 +70,16 @@ describe('Catalog selection-evidence read owner routing', () => {
       expect(result).toEqual(unavailableResponse);
       expect(receivedOwnerEvidence).toBeUndefined();
       expect(cartReads).toBe(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('preserves injected Cart evidence for non-PRICING purposes', () =>
+  suite.effect('preserves injected Cart evidence for non-PRICING purposes', () =>
     Effect.gen(function* cartQualifiedEvidence() {
-      const request = Schema.decodeSync(SelectionEvidenceRequestSchema)({ purpose: 'CART_VALIDATION', selection });
-      const ownerEvidence = Schema.decodeSync(CatalogSelectionInjectedOwnerEvidenceSchema)({
+      const request = yield* Schema.decodeEffect(SelectionEvidenceRequestSchema)({
+        purpose: 'CART_VALIDATION',
+        selection,
+      });
+      const ownerEvidence = yield* Schema.decodeEffect(CatalogSelectionInjectedOwnerEvidenceSchema)({
         evidenceId: 'cart-selection-evidence-v1',
         observedAt: '2026-09-27T10:00:00.000Z',
         owner: 'CART',
@@ -104,12 +107,12 @@ describe('Catalog selection-evidence read owner routing', () => {
 
       expect(result).toEqual(unavailableResponse);
       expect(receivedOwnerEvidence).toEqual(ownerEvidence);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('answers PRICE_SOURCE_ASSERTION from the membership-only answer, never the readiness assessment', () =>
+  suite.effect('answers PRICE_SOURCE_ASSERTION from the membership-only answer, never the readiness assessment', () =>
     Effect.gen(function* priceSourceEvidence() {
-      const request = Schema.decodeSync(SelectionEvidenceRequestSchema)({
+      const request = yield* Schema.decodeEffect(SelectionEvidenceRequestSchema)({
         purpose: 'PRICE_SOURCE_ASSERTION',
         selection,
       });
@@ -125,7 +128,7 @@ describe('Catalog selection-evidence read owner routing', () => {
 
       expect(yield* readSelectionEvidence(request, tenantId, services)).toEqual(unavailableResponse);
       expect(asked).toEqual([selection]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 

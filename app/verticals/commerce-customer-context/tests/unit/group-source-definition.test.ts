@@ -106,108 +106,110 @@ it('publishes bounded typed source conflicts through the generated Action HTTP c
   expect(JSON.stringify(result)).not.toContain('Internal fixture conflict');
 });
 
-it.effect('refuses the manual Group path for a source workload before any owner service runs', () =>
-  Effect.gen(function* machineRequiresSourceContext() {
-    const payload = yield* Schema.decodeUnknownEffect(CreateCustomerGroupPayloadSchema)(definition);
-    const { source: declaredSource, ...manualPayload } = payload;
-    expect(declaredSource).toEqual(source);
-    let calls = 0;
-    const unavailable = () => {
-      calls += 1;
-      return Effect.fail(
-        new CustomerGroupPersistenceUnavailable({
-          code: 'customer_group_persistence_unavailable',
-          reason: 'Unexpected owner service call',
-        }),
+it.layer(UnrecordedStaffWritersLive)((suite) => {
+  suite.effect('refuses the manual Group path for a source workload before any owner service runs', () =>
+    Effect.gen(function* machineRequiresSourceContext() {
+      const payload = yield* Schema.decodeUnknownEffect(CreateCustomerGroupPayloadSchema)(definition);
+      const { source: declaredSource, ...manualPayload } = payload;
+      expect(declaredSource).toEqual(source);
+      let calls = 0;
+      const unavailable = () => {
+        calls += 1;
+        return Effect.fail(
+          new CustomerGroupPersistenceUnavailable({
+            code: 'customer_group_persistence_unavailable',
+            reason: 'Unexpected owner service call',
+          }),
+        );
+      };
+      const services: CustomerGroupPersistence = {
+        archive: unavailable,
+        assign: unavailable,
+        counterpartyMemberships: unavailable,
+        create: unavailable,
+        detail: unavailable,
+        effectiveMemberships: unavailable,
+        history: unavailable,
+        members: unavailable,
+        reactivate: unavailable,
+        remove: unavailable,
+        update: unavailable,
+      };
+      const collector = createActionCollector(
+        { ...createCustomerGroupAction.descriptor.domainEvents, ...updateCustomerGroupAction.descriptor.domainEvents },
+        'commerce.customer-context',
+        createCustomerGroupAction.descriptor.accessEvidencePolicy,
+        createCustomerGroupAction.descriptor.auditEvidenceSchema,
       );
-    };
-    const services: CustomerGroupPersistence = {
-      archive: unavailable,
-      assign: unavailable,
-      counterpartyMemberships: unavailable,
-      create: unavailable,
-      detail: unavailable,
-      effectiveMemberships: unavailable,
-      history: unavailable,
-      members: unavailable,
-      reactivate: unavailable,
-      remove: unavailable,
-      update: unavailable,
-    };
-    const collector = createActionCollector(
-      { ...createCustomerGroupAction.descriptor.domainEvents, ...updateCustomerGroupAction.descriptor.domainEvents },
-      'commerce.customer-context',
-      createCustomerGroupAction.descriptor.accessEvidencePolicy,
-      createCustomerGroupAction.descriptor.auditEvidenceSchema,
-    );
-    const context = {
-      actionInvocationId: 'de000000-0000-4000-8000-000000000001',
-      addDomainEvent: collector.addDomainEvent,
-      addOutboxMessage: collector.addOutboxMessage,
-      compositionRevision: 'd'.repeat(64),
-      recordAuditEvidence: collector.recordAuditEvidence,
-      recordDataAccess: collector.recordDataAccess,
-      scope: {
-        authMethod: 'system' as const,
-        correlationId: 'internal-machine-no-source',
+      const context = {
+        actionInvocationId: 'de000000-0000-4000-8000-000000000001',
+        addDomainEvent: collector.addDomainEvent,
+        addOutboxMessage: collector.addOutboxMessage,
+        compositionRevision: 'd'.repeat(64),
+        recordAuditEvidence: collector.recordAuditEvidence,
+        recordDataAccess: collector.recordDataAccess,
+        scope: {
+          authMethod: 'system' as const,
+          correlationId: 'internal-machine-no-source',
+          legalEntityId: 'de000000-0000-4000-8000-000000000002',
+          principalId: 'de000000-0000-4000-8000-000000000003',
+          tenantId: 'de000000-0000-4000-8000-000000000004',
+        },
+        services,
+      };
+      const createFailure = yield* Effect.flip(getActionHandler(createCustomerGroupAction)(manualPayload, context));
+      expect(createFailure).toBeInstanceOf(CustomerGroupDefinitionSourceRejected);
+      expect(createFailure).toMatchObject({ code: 'customer_group_source_authority_denied' });
+      const updatePayload = yield* Schema.decodeUnknownEffect(UpdateCustomerGroupPayloadSchema)({
+        ...manualPayload,
+        expectedRevision: 1,
+        groupRef: {
+          moduleId: 'commerce.customer-context',
+          resourceId: 'de000000-0000-4000-8000-000000000005',
+          resourceType: 'commerce.customer-context.customer-group',
+          tenantId: context.scope.tenantId,
+        },
+      });
+      const updateFailure = yield* Effect.flip(getActionHandler(updateCustomerGroupAction)(updatePayload, context));
+      expect(updateFailure).toBeInstanceOf(CustomerGroupDefinitionSourceRejected);
+      expect(updateFailure).toMatchObject({ code: 'customer_group_source_authority_denied' });
+      expect(calls).toBe(0);
+      expect(collector.snapshot().domainEvents).toHaveLength(0);
+    }),
+  );
+
+  suite.effect('refuses caller-shaped API-key source carriers before manual Group persistence', () =>
+    Effect.gen(function* unsealedGroupSourceCarrierDenied() {
+      let calls = 0;
+      const invoker: CustomerGroupScopedRoutineInvoker = {
+        invoke: (routine) => {
+          calls += 1;
+          return Effect.succeed(Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([]));
+        },
+      };
+      const scope = {
+        authContextRef: 'api-key:internal-source',
+        authMethod: 'api_key' as const,
+        correlationId: 'unsealed-group-source',
         legalEntityId: 'de000000-0000-4000-8000-000000000002',
         principalId: 'de000000-0000-4000-8000-000000000003',
         tenantId: 'de000000-0000-4000-8000-000000000004',
-      },
-      services,
-    };
-    const createFailure = yield* Effect.flip(getActionHandler(createCustomerGroupAction)(manualPayload, context));
-    expect(createFailure).toBeInstanceOf(CustomerGroupDefinitionSourceRejected);
-    expect(createFailure).toMatchObject({ code: 'customer_group_source_authority_denied' });
-    const updatePayload = yield* Schema.decodeUnknownEffect(UpdateCustomerGroupPayloadSchema)({
-      ...manualPayload,
-      expectedRevision: 1,
-      groupRef: {
-        moduleId: 'commerce.customer-context',
-        resourceId: 'de000000-0000-4000-8000-000000000005',
-        resourceType: 'commerce.customer-context.customer-group',
-        tenantId: context.scope.tenantId,
-      },
-    });
-    const updateFailure = yield* Effect.flip(getActionHandler(updateCustomerGroupAction)(updatePayload, context));
-    expect(updateFailure).toBeInstanceOf(CustomerGroupDefinitionSourceRejected);
-    expect(updateFailure).toMatchObject({ code: 'customer_group_source_authority_denied' });
-    expect(calls).toBe(0);
-    expect(collector.snapshot().domainEvents).toHaveLength(0);
-  }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-);
-
-it.effect('refuses caller-shaped API-key source carriers before manual Group persistence', () =>
-  Effect.gen(function* unsealedGroupSourceCarrierDenied() {
-    let calls = 0;
-    const invoker: CustomerGroupScopedRoutineInvoker = {
-      invoke: (routine) => {
-        calls += 1;
-        return Effect.succeed(Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([]));
-      },
-    };
-    const scope = {
-      authContextRef: 'api-key:internal-source',
-      authMethod: 'api_key' as const,
-      correlationId: 'unsealed-group-source',
-      legalEntityId: 'de000000-0000-4000-8000-000000000002',
-      principalId: 'de000000-0000-4000-8000-000000000003',
-      tenantId: 'de000000-0000-4000-8000-000000000004',
-      workloadKeys: ['commerce.customer-context.source-write'],
-    };
-    const services = yield* customerGroupServiceFactory(invoker, scope);
-    const { source: assertion, ...manual } = definition;
-    expect(assertion).toEqual(source);
-    const payload = yield* Schema.decodeUnknownEffect(CreateCustomerGroupPayloadSchema)(manual);
-    const command = {
-      ...payload,
-      actionInvocationId: 'de000000-0000-4000-8000-000000000001',
-      legalEntityId: scope.legalEntityId,
-      principalId: scope.principalId,
-      recordedAt: '2026-11-07T10:00:00.000Z',
-      tenantId: scope.tenantId,
-    };
-    expect(yield* Effect.flip(services.create(command))).toBeInstanceOf(CustomerGroupPersistenceUnavailable);
-    expect(calls).toBe(0);
-  }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-);
+        workloadKeys: ['commerce.customer-context.source-write'],
+      };
+      const services = yield* customerGroupServiceFactory(invoker, scope);
+      const { source: assertion, ...manual } = definition;
+      expect(assertion).toEqual(source);
+      const payload = yield* Schema.decodeUnknownEffect(CreateCustomerGroupPayloadSchema)(manual);
+      const command = {
+        ...payload,
+        actionInvocationId: 'de000000-0000-4000-8000-000000000001',
+        legalEntityId: scope.legalEntityId,
+        principalId: scope.principalId,
+        recordedAt: '2026-11-07T10:00:00.000Z',
+        tenantId: scope.tenantId,
+      };
+      expect(yield* Effect.flip(services.create(command))).toBeInstanceOf(CustomerGroupPersistenceUnavailable);
+      expect(calls).toBe(0);
+    }),
+  );
+});

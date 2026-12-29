@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { Cause, DateTime, Effect, Exit, Layer, Match, Predicate } from 'effect';
+import { Context, Cause, DateTime, Effect, Exit, Layer, Match, Predicate } from 'effect';
 import { Digest } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -80,12 +80,16 @@ const layers = (
     Digest.layerWebCrypto,
   );
 
-const built = (
+const built = Effect.fnUntraced(function* built(
   state: SitemapWorld,
   options?: Parameters<typeof layers>[1],
   limits: SitemapLimits = PROTOCOL_LIMITS,
   attempt = 1,
-) => buildSitemapWith(limits)(request(attempt)).pipe(Effect.provide(layers(state, options)));
+  context = sitemapContext(),
+) {
+  const inputs = yield* Layer.build(layers(state, options));
+  return yield* buildSitemapWith(limits)(request(attempt, context)).pipe(Effect.provideContext(inputs));
+});
 
 const stopped = (
   state: SitemapWorld,
@@ -106,8 +110,13 @@ const many = (count: number): SitemapWorld => ({
   scopes: [{ host: 'obchod.cz', languages: ['cs'], pathPrefix: '/' }],
 });
 
-const builders = (state: SitemapWorld, options?: Parameters<typeof layers>[1]) =>
-  SitemapOutputBuildersLive.pipe(Layer.provide(layers(state, options)));
+const buildOutput = Effect.fnUntraced(function* buildOutput(
+  inputs: ReturnType<typeof layers>,
+  context: FeedContext | SitemapContext = sitemapContext(),
+) {
+  const services = yield* Layer.build(SitemapOutputBuildersLive.pipe(Layer.provide(inputs)));
+  return yield* Context.get(services, OutputBuilders).build(request(1, context));
+});
 
 const BUILT = 'BUILT';
 const answered = (outcome: Effect.Success<ReturnType<(typeof OutputBuilders.Service)['build']>>) =>
@@ -121,11 +130,7 @@ const ask = (
   state: SitemapWorld,
   options?: Parameters<typeof layers>[1],
   context: FeedContext | SitemapContext = sitemapContext(),
-) =>
-  OutputBuilders.pipe(Effect.flatMap((all) => all.build(request(1, context)))).pipe(
-    Effect.provide(builders(state, options)),
-    Effect.map(answered),
-  );
+) => buildOutput(layers(state, options), context).pipe(Effect.map(answered));
 
 describe('The sitemap build (#1728)', () => {
   it.effect('builds one index and its part, with the digest of exactly the stored bytes', () =>
@@ -200,9 +205,7 @@ describe('The sitemap build (#1728)', () => {
       };
       const context = sitemapContext({ siteArea: { host: 'obchod.cz', pathPrefix: '/shop' } });
       const make = (partBase: string) =>
-        buildSitemap(request(1, context)).pipe(
-          Effect.provide(layers(state, { location: sitemapLocationPort(partBase) })),
-        );
+        built(state, { location: sitemapLocationPort(partBase) }, PROTOCOL_LIMITS, 1, context);
       const inside = yield* make(`${BASE}/shop/`);
       expect(locsOf(decode(inside.outcome.artifacts[0]?.bytes ?? new Uint8Array()))).toEqual([
         `${BASE}/shop/${partName(uuid(1), 1)}`,
@@ -350,10 +353,7 @@ describe('No eligible address and unproven sets (#1728)', () => {
         expect([problem.code, problem.reason]).toEqual(['INVENTORY_NOT_ESTABLISHED', 'ELIGIBLE_SET_NOT_ESTABLISHED']);
         expect(problem.evidence).toBeUndefined();
       }
-      const answer = yield* OutputBuilders.pipe(
-        Effect.flatMap((all) => all.build(request())),
-        Effect.provide(builders({ ...none, inventoryCompletenessBy: 'PRICING' })),
-      );
+      const answer = yield* buildOutput(layers({ ...none, inventoryCompletenessBy: 'PRICING' }));
       expect(answered(answer)).toBe('ELIGIBLE_SET_NOT_ESTABLISHED');
     }),
   );
@@ -372,9 +372,7 @@ describe('No eligible address and unproven sets (#1728)', () => {
 describe('The lifecycle seam (#1728)', () => {
   it.effect('answers a built set with its artifacts and the index first', () =>
     Effect.gen(function* seam() {
-      const outcome = yield* OutputBuilders.pipe(Effect.flatMap((all) => all.build(request()))).pipe(
-        Effect.provide(builders(world())),
-      );
+      const outcome = yield* buildOutput(layers(world()));
       expect(answered(outcome)).toBe(BUILT);
       expect(Predicate.isTagged(outcome, 'Built') ? outcome.artifacts[0].kind : '').toBe('SITEMAP_INDEX');
     }),
@@ -392,19 +390,13 @@ describe('The lifecycle seam (#1728)', () => {
 
   it.effect('builds nothing with the production ports, which are unavailable until their owners are delivered', () =>
     Effect.gen(function* unavailable() {
-      const production = SitemapOutputBuildersLive.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            sitemapWorldPorts(world()),
-            SitemapChangePortUnavailable,
-            SitemapLocationPortUnavailable,
-            Digest.layerWebCrypto,
-          ),
-        ),
+      const production = Layer.mergeAll(
+        sitemapWorldPorts(world()),
+        SitemapChangePortUnavailable,
+        SitemapLocationPortUnavailable,
+        Digest.layerWebCrypto,
       );
-      const outcome = yield* OutputBuilders.pipe(Effect.flatMap((all) => all.build(request()))).pipe(
-        Effect.provide(production),
-      );
+      const outcome = yield* buildOutput(production);
       expect(answered(outcome)).toBe('MANDATORY_FACT_UNVERIFIABLE');
     }),
   );
@@ -472,11 +464,7 @@ describe('What a stop keeps for the operator (#1726, #1728)', () => {
   it.effect('does not let a defect of an owner port become an answer: it stays a defect for the outer seam', () =>
     Effect.gen(function* defect() {
       const dying = Layer.succeed(SitemapChangePort, { lastSignificantChange: () => Effect.die('a port bug') });
-      const exit = yield* OutputBuilders.pipe(
-        Effect.flatMap((all) => all.build(request())),
-        Effect.provide(SitemapOutputBuildersLive.pipe(Layer.provide(Layer.merge(layers(world()), dying)))),
-        Effect.exit,
-      );
+      const exit = yield* Effect.exit(buildOutput(Layer.merge(layers(world()), dying)));
       expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
     }),
   );
@@ -558,13 +546,12 @@ describe('The homepage and the site scope (#1726, #1728)', () => {
   const shop = { host: 'obchod.cz', languages: ['cs'], pathPrefix: '/shop' };
   const context = sitemapContext({ siteArea: { host: 'obchod.cz', pathPrefix: '/shop' } });
   const make = (homepageUrl: string, partBase = `${BASE}/shop/`) =>
-    buildSitemap(request(1, context)).pipe(
-      Effect.provide(
-        layers(
-          { inventory: [{ language: 'cs', route: homepage, url: homepageUrl }], scopes: [shop] },
-          { location: sitemapLocationPort(partBase) },
-        ),
-      ),
+    built(
+      { inventory: [{ language: 'cs', route: homepage, url: homepageUrl }], scopes: [shop] },
+      { location: sitemapLocationPort(partBase) },
+      PROTOCOL_LIMITS,
+      1,
+      context,
     );
 
   it.effect('cannot list the homepage at the path prefix itself and says why, but lists it with a closing slash', () =>
@@ -615,10 +602,7 @@ describe('The report is bounded in count, not only in text (#1726, #1728)', () =
           ],
           scopes: [{ host: 'obchod.cz', languages: ['cs'], pathPrefix: '/' }],
         };
-        const answer = yield* OutputBuilders.pipe(
-          Effect.flatMap((all) => all.build(request())),
-          Effect.provide(builders(state)),
-        );
+        const answer = yield* buildOutput(layers(state));
         expect(Predicate.isTagged(answer, 'Built')).toBe(true);
         const report = Predicate.isTagged(answer, 'Built') ? answer.report : undefined;
         expect(report?.ineligible).toHaveLength(REPORT_MAX_ENTRIES);
@@ -662,7 +646,7 @@ describe('The bound on the candidates is met while the owner pages are read (#17
       Effect.gen(function* paging() {
         const asked = { count: 0 };
         const problem = yield* buildSitemap(request()).pipe(
-          Effect.provide(countingInventory(huge(MAX_CANDIDATES + 30_000), asked)),
+          Effect.provideContext(yield* Layer.build(countingInventory(huge(MAX_CANDIDATES + 30_000), asked))),
           Effect.flip,
         );
         expect([problem.code, problem.reason]).toEqual(['LIMIT_EXCEEDED', 'ARTIFACT_LIMIT_EXCEEDED']);
@@ -679,7 +663,7 @@ describe('The bound on the candidates is met while the owner pages are read (#17
         const asked = { count: 0 };
         // Only the pages are counted: one page short of the bound is read to its end and its set is judged.
         const problem = yield* selectCandidates(sitemapContext()).pipe(
-          Effect.provide(countingInventory(huge(2 * pageSize), asked)),
+          Effect.provideContext(yield* Layer.build(countingInventory(huge(2 * pageSize), asked))),
           Effect.map(({ ineligible, missing, resolved }) => resolved.length + ineligible.length + missing.length),
         );
         expect(asked.count).toBe(2);

@@ -13,7 +13,7 @@ import { makeCoreMediaDigestStepTimeoutLive } from '../../api/index.ts';
 
 const guardOf = (environment: Readonly<Record<string, string>>) => {
   const entries: string[] = [];
-  const logger = Logger.layer([
+  const logger = new Set([
     Logger.make((options) => {
       entries.push(JSON.stringify(Logger.formatStructured.log(options)));
     }),
@@ -24,7 +24,7 @@ const guardOf = (environment: Readonly<Record<string, string>>) => {
     );
     const timeout = Duration.toMillis(yield* Effect.service(DigestStepTimeout).pipe(Effect.provideContext(context)));
     return { entries, timeout };
-  }).pipe(Effect.scoped, Effect.provide(logger));
+  }).pipe(Effect.scoped, Effect.provideService(Logger.CurrentLoggers, logger));
 };
 
 it.effect('provides the configured value as the guard of every digest step', () =>

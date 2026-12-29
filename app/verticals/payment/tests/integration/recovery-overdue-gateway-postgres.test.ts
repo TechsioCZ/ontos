@@ -1,6 +1,6 @@
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import { randomUUID } from 'node:crypto';
-import type { CoreSearchStaffWriters } from '@app/core-runtime/search/foundation/contracts';
+
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -19,9 +19,9 @@ import {
 import { openModuleEntrypointGateway } from '../../../../packages/core-runtime/tests/support/open-module-entrypoint-gateway.ts';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { Effect, Option } from 'effect';
+import { Layer, Effect, Option } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { createPaymentAction } from '../../src/actions/create-payment.action.ts';
@@ -48,10 +48,6 @@ import {
 import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
 
 /** Recovery overdue: create/collect/recovery lifecycle through the registered Actions on PostgreSQL. */
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope | CoreSearchStaffWriters>) =>
-  // A new Payment writes its staff search entry; these cases prove the Payment, not the corpus.
-  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* recoveryOverdueNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -163,7 +159,7 @@ const setup = Effect.fn('RecoveryOverdue.setup')(function* setup() {
         registration: createPaymentAction,
         transport: { correlationId: 'recovery-overdue-create', idempotencyKey: randomUUID() },
       })
-      .pipe(Effect.provide(owners.layer));
+      .pipe(Effect.provideContext(owners.context));
   const collect = (paymentId: string, operationKey: string, amountMinor = 100_000, runtimes = r1) =>
     runtimes.actions
       .runAction({
@@ -177,7 +173,7 @@ const setup = Effect.fn('RecoveryOverdue.setup')(function* setup() {
         registration: startPaymentCollectionAction,
         transport: { correlationId: 'recovery-overdue-collect', idempotencyKey: randomUUID() },
       })
-      .pipe(Effect.provide(owners.layer));
+      .pipe(Effect.provideContext(owners.context));
   const unknownWork = (operationId: string) =>
     database.coreAdmin
       .select({ originalRevision: applicationCompositionDurableWork.originalRevision })
@@ -199,10 +195,10 @@ const setup = Effect.fn('RecoveryOverdue.setup')(function* setup() {
 
 type Setup = Effect.Success<ReturnType<typeof setup>>;
 
-it.live(
-  '#1151 an overdue gateway COLLECT with no callback becomes INDETERMINATE (spec: timeout/missing callback)',
-  () =>
-    native(
+it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1151 an overdue gateway COLLECT with no callback becomes INDETERMINATE (spec: timeout/missing callback)',
+    () =>
       Effect.gen(function* overdueGatewayCollect() {
         yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
         const s: Setup = yield* setup();
@@ -219,5 +215,5 @@ it.live(
         expect(recovered).toMatchObject({ operationOutcome: 'INDETERMINATE', previousOutcome: 'PENDING' });
         expect(yield* s.unknownWork(operationId)).toHaveLength(1);
       }),
-    ),
-);
+  );
+});

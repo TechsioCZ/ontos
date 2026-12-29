@@ -225,6 +225,7 @@ afterEach(unmountAll);
 describe('edit market dialog', () => {
   it.live('typing changes only the draft; Save revises the market once and reports it', () =>
     Effect.gen(function* editTypingSendsNothing() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const done: string[] = [];
       const onDone = (message: string) => {
@@ -250,11 +251,12 @@ describe('edit market dialog', () => {
       expect(revisions.length).toBe(1);
       yield* waitUntil(() => done.length > 0);
       expect(done).toHaveLength(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('leaving with unsaved input asks first and sends nothing', () =>
     Effect.gen(function* editLeaveAsks() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const closed: true[] = [];
       const onClose = () => {
@@ -275,7 +277,7 @@ describe('edit market dialog', () => {
       expect(closed).toHaveLength(0);
       yield* networkIdle;
       expect(revisions.length).toBe(0);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });
 
@@ -293,6 +295,7 @@ const suspendDialog = (onDone: (message: string) => void) => (
 describe('suspend market dialog', () => {
   it.live('a missing reason names the field and sends nothing', () =>
     Effect.gen(function* suspendNeedsReason() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountInRoute(suspendDialog(constVoid));
       expect(fieldById('suspend-market-reason').value).toBe(keyOf('detail.lifecycle.suspendReason'));
@@ -301,11 +304,12 @@ describe('suspend market dialog', () => {
       yield* networkIdle;
       expect(suspensions.length).toBe(0);
       expect(document.body.textContent).toContain(keyOf('form.reasonError'));
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('confirming suspends the market once with the reason and reports it', () =>
     Effect.gen(function* suspendOnce() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const done: string[] = [];
       yield* mountInRoute(
@@ -320,13 +324,14 @@ describe('suspend market dialog', () => {
       expect(suspensions).toHaveLength(1);
       expect(suspensions[0]).toMatchObject({ expectedRevision: 1, reason: 'Inventura' });
       expect(done).toEqual([czech('commerce-market-catalog.detail.lifecycle.suspended', { code: market.marketCode })]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });
 
 describe('new market dialog', () => {
   it.live('asks without a market id and never infers a default from the only choice', () =>
     Effect.gen(function* firstMarket() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountInRoute(
         <NewMarketDialog
@@ -341,11 +346,12 @@ describe('new market dialog', () => {
       yield* waitUntil(() => document.querySelector('option[value="USD"]') !== null);
       expect(eligibility).toEqual([{}]);
       expect(document.querySelector('option[value="USD"]')?.closest('select')?.value).toBe('');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('typing changes only the draft; Save creates the market once', () =>
     Effect.gen(function* newMarketTypingSendsNothing() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const createdResults: Parameters<NewMarketDialogProps['onCreated']>[0][] = [];
       const onCreated: NewMarketDialogProps['onCreated'] = (result) => {
@@ -377,11 +383,12 @@ describe('new market dialog', () => {
       expect(creations.length).toBe(1);
       yield* waitUntil(() => createdResults.length > 0);
       expect(createdResults).toHaveLength(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('leaving with unsaved input asks first', () =>
     Effect.gen(function* newMarketLeaveAsks() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const closed: true[] = [];
       const onClose = () => {
@@ -403,7 +410,7 @@ describe('new market dialog', () => {
       expect(closed).toHaveLength(0);
       yield* networkIdle;
       expect(creations.length).toBe(0);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });
 
@@ -421,6 +428,7 @@ const section = (onDone: (message: string) => void) => (
 describe('storefront association dialog', () => {
   it.live('typing changes only the draft; Save associates the e-shop once', () =>
     Effect.gen(function* associationTypingSendsNothing() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const done: string[] = [];
       const onDone = (message: string) => {
@@ -439,11 +447,12 @@ describe('storefront association dialog', () => {
       expect(associations.length).toBe(1);
       yield* waitUntil(() => done.length > 0);
       expect(done).toHaveLength(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('the pre-selected e-shop saves without typing; leaving untouched asks nothing', () =>
     Effect.gen(function* associationDefaultsSave() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountInRoute(section(constVoid));
       yield* clickButton(keyOf('detail.storefronts.associate'));
@@ -456,11 +465,12 @@ describe('storefront association dialog', () => {
       yield* waitUntil(() => associations.length > 0);
       yield* networkIdle;
       expect(associations.length).toBe(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('leaving with unsaved input asks first', () =>
     Effect.gen(function* associationLeaveAsks() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountInRoute(section(constVoid));
       yield* clickButton(keyOf('detail.storefronts.associate'));
@@ -469,6 +479,6 @@ describe('storefront association dialog', () => {
       expect(isOpen('Zůstat')).toBe(true);
       yield* networkIdle;
       expect(associations.length).toBe(0);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

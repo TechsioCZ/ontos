@@ -153,7 +153,7 @@ it.effect('requires authoritative resolution for record and rejects a substitute
 
     const wrongActorBinding = {
       ...recordBinding,
-      actorPrincipalId: Schema.decodeSync(EnrollmentPrincipalIdSchema)('80000000-0000-4000-8000-000000000001'),
+      actorPrincipalId: yield* Schema.decodeEffect(EnrollmentPrincipalIdSchema)('80000000-0000-4000-8000-000000000001'),
     };
     const mismatch = yield* execution.capability.take(wrongActorBinding).pipe(Effect.flip);
     expect(Schema.is(CommerceEnrollmentAttemptRejected)(mismatch)).toBe(true);

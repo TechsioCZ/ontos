@@ -163,10 +163,45 @@ const servicesFor = (changed: boolean, denied = false) => {
   return { observed: () => ({ nativeReason, organizationRoutine, receipts, writes }), services };
 };
 
-it.effect('projects the first result and the separate company event and preserves no-change event suppression', () =>
-  Effect.gen(function* safeCompanyProjection() {
-    for (const changed of [true, false]) {
-      const fixture = servicesFor(changed);
+it.layer(nodeCryptoLayer)((suite) => {
+  suite.effect(
+    'projects the first result and the separate company event and preserves no-change event suppression',
+    () =>
+      Effect.gen(function* safeCompanyProjection() {
+        for (const changed of [true, false]) {
+          const fixture = servicesFor(changed);
+          const { descriptor } = assignCounterpartyPriceGroupAction;
+          const collector = createActionCollector(
+            descriptor.domainEvents,
+            'commerce.customer-context',
+            descriptor.accessEvidencePolicy,
+            descriptor.auditEvidenceSchema,
+          );
+          const result = yield* getActionHandler(assignCounterpartyPriceGroupAction)(payload, {
+            actionInvocationId: 'c1131000-0000-4000-8000-000000000004',
+            ...collector,
+            compositionRevision: 'a'.repeat(64),
+            scope,
+            services: fixture.services,
+          });
+          expect(Schema.is(OrganizationPriceGroupAssignmentResultSchema)(result)).toBe(true);
+          expect(result).not.toHaveProperty('assignment.reason');
+          expect(result).not.toHaveProperty('assignment.compatibility');
+          expect(fixture.observed()).toEqual({ nativeReason: null, organizationRoutine: true, receipts: 1, writes: 1 });
+          const evidence = collector.snapshot();
+          expect(evidence.domainEvents).toHaveLength(changed ? 1 : 0);
+          expect(evidence.outboxMessages).toHaveLength(changed ? 1 : 0);
+          expect(JSON.stringify(evidence)).not.toContain('Legacy private text');
+          expect(evidence.domainEvents.map((event) => event.eventType)).toEqual(
+            changed ? ['commerce.customer-context.organization-counterparty-price-group-assigned.v1'] : [],
+          );
+        }
+      }),
+  );
+
+  suite.effect('stops before catalog writes, receipts and events when current company authority is revoked', () =>
+    Effect.gen(function* deniedCompanyAssignment() {
+      const fixture = servicesFor(true, true);
       const { descriptor } = assignCounterpartyPriceGroupAction;
       const collector = createActionCollector(
         descriptor.domainEvents,
@@ -174,50 +209,19 @@ it.effect('projects the first result and the separate company event and preserve
         descriptor.accessEvidencePolicy,
         descriptor.auditEvidenceSchema,
       );
-      const result = yield* getActionHandler(assignCounterpartyPriceGroupAction)(payload, {
-        actionInvocationId: 'c1131000-0000-4000-8000-000000000004',
-        ...collector,
-        compositionRevision: 'a'.repeat(64),
-        scope,
-        services: fixture.services,
-      });
-      expect(Schema.is(OrganizationPriceGroupAssignmentResultSchema)(result)).toBe(true);
-      expect(result).not.toHaveProperty('assignment.reason');
-      expect(result).not.toHaveProperty('assignment.compatibility');
-      expect(fixture.observed()).toEqual({ nativeReason: null, organizationRoutine: true, receipts: 1, writes: 1 });
-      const evidence = collector.snapshot();
-      expect(evidence.domainEvents).toHaveLength(changed ? 1 : 0);
-      expect(evidence.outboxMessages).toHaveLength(changed ? 1 : 0);
-      expect(JSON.stringify(evidence)).not.toContain('Legacy private text');
-      expect(evidence.domainEvents.map((event) => event.eventType)).toEqual(
-        changed ? ['commerce.customer-context.organization-counterparty-price-group-assigned.v1'] : [],
+      const failure = yield* Effect.flip(
+        getActionHandler(assignCounterpartyPriceGroupAction)(payload, {
+          actionInvocationId: 'c1131000-0000-4000-8000-000000000004',
+          ...collector,
+          compositionRevision: 'a'.repeat(64),
+          scope,
+          services: fixture.services,
+        }),
       );
-    }
-  }).pipe(Effect.provide(nodeCryptoLayer)),
-);
-
-it.effect('stops before catalog writes, receipts and events when current company authority is revoked', () =>
-  Effect.gen(function* deniedCompanyAssignment() {
-    const fixture = servicesFor(true, true);
-    const { descriptor } = assignCounterpartyPriceGroupAction;
-    const collector = createActionCollector(
-      descriptor.domainEvents,
-      'commerce.customer-context',
-      descriptor.accessEvidencePolicy,
-      descriptor.auditEvidenceSchema,
-    );
-    const failure = yield* Effect.flip(
-      getActionHandler(assignCounterpartyPriceGroupAction)(payload, {
-        actionInvocationId: 'c1131000-0000-4000-8000-000000000004',
-        ...collector,
-        compositionRevision: 'a'.repeat(64),
-        scope,
-        services: fixture.services,
-      }),
-    );
-    expect(Schema.is(CustomerPriceGroupSourceRejected)(failure)).toBe(true);
-    expect(fixture.observed()).toEqual({ nativeReason: null, organizationRoutine: false, receipts: 0, writes: 0 });
-    expect(collector.snapshot().domainEvents).toHaveLength(0);
-    expect(collector.snapshot().outboxMessages).toHaveLength(0);
-  }).pipe(Effect.provide(nodeCryptoLayer)),
-);
+      expect(Schema.is(CustomerPriceGroupSourceRejected)(failure)).toBe(true);
+      expect(fixture.observed()).toEqual({ nativeReason: null, organizationRoutine: false, receipts: 0, writes: 0 });
+      expect(collector.snapshot().domainEvents).toHaveLength(0);
+      expect(collector.snapshot().outboxMessages).toHaveLength(0);
+    }),
+  );
+});

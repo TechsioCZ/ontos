@@ -133,6 +133,7 @@ const admittedHere = new Map([[Schema.decodeSync(NormalizedHostSchema)(host), bo
 
 /** One request of the application's host; `null` when the relay leaves it to the guard. */
 const ask = Effect.fnUntraced(function* ask(
+  services: Context.Context<Layer.Success<ReturnType<typeof relaying>>>,
   path: string,
   init: RequestInit = {},
   requestHost = host,
@@ -140,7 +141,9 @@ const ask = Effect.fnUntraced(function* ask(
 ) {
   const headers = new Headers(init.headers);
   headers.set('host', requestHost);
-  const answered = yield* answerSitemapRelay(new Request(`https://${requestHost}${path}`, { ...init, headers }));
+  const answered = yield* answerSitemapRelay(new Request(`https://${requestHost}${path}`, { ...init, headers })).pipe(
+    Effect.provideContext(services),
+  );
   if (Option.isNone(answered)) {
     return null;
   }
@@ -155,124 +158,109 @@ const ask = Effect.fnUntraced(function* ask(
 const relayOf = (origin: string, pathPrefix = '/') => ({ documentUrl: `${origin}${DOCUMENT}`, host, pathPrefix });
 
 it.live('passes the index and a part through with only the conditional header', () =>
-  Effect.scoped(
-    Effect.gen(function* passThrough() {
-      const upstream = yield* publication();
-      yield* Effect.gen(function* asked() {
-        const index = yield* ask('/sitemap.xml', { headers: { authorization: 'Bearer x', cookie: 'a=b' } });
-        expect([index?.status, index?.body]).toEqual([200, INDEX]);
-        expect(Object.fromEntries(index?.headers ?? [])).toMatchObject({
-          'cache-control': 'no-cache',
-          'content-length': String(INDEX.length),
-          'content-type': 'application/xml; charset=utf-8',
-          etag: TAG,
-          'x-content-type-options': 'nosniff',
-        });
-        expect(Object.keys(upstream.seen[0]?.headers ?? {})).not.toEqual(
-          expect.arrayContaining(['authorization', 'cookie']),
-        );
-        expect(upstream.seen[0]?.headers).toMatchObject({ 'accept-encoding': 'identity' });
-        const unchanged = yield* ask('/sitemap.xml', { headers: { 'if-none-match': TAG } });
-        expect([unchanged?.status, unchanged?.body, unchanged?.headers.get('etag')]).toEqual([304, '', TAG]);
-        const part = yield* ask(`/${PART_FILE}`);
-        expect([part?.status, part?.body]).toEqual([200, PART]);
-        expect(upstream.seen.at(-1)?.path).toBe(`${DOCUMENT}/parts/${PART_FILE}`);
-      }).pipe(Effect.provide(relaying([relayOf(upstream.origin)], admittedHere)));
-    }),
-  ),
+  Effect.gen(function* passThrough() {
+    const upstream = yield* publication();
+    const services = yield* Layer.build(relaying([relayOf(upstream.origin)], admittedHere));
+    const index = yield* ask(services, '/sitemap.xml', { headers: { authorization: 'Bearer x', cookie: 'a=b' } });
+    expect([index?.status, index?.body]).toEqual([200, INDEX]);
+    expect(Object.fromEntries(index?.headers ?? [])).toMatchObject({
+      'cache-control': 'no-cache',
+      'content-length': String(INDEX.length),
+      'content-type': 'application/xml; charset=utf-8',
+      etag: TAG,
+      'x-content-type-options': 'nosniff',
+    });
+    expect(Object.keys(upstream.seen[0]?.headers ?? {})).not.toEqual(
+      expect.arrayContaining(['authorization', 'cookie']),
+    );
+    expect(upstream.seen[0]?.headers).toMatchObject({ 'accept-encoding': 'identity' });
+    const unchanged = yield* ask(services, '/sitemap.xml', { headers: { 'if-none-match': TAG } });
+    expect([unchanged?.status, unchanged?.body, unchanged?.headers.get('etag')]).toEqual([304, '', TAG]);
+    const part = yield* ask(services, `/${PART_FILE}`);
+    expect([part?.status, part?.body]).toEqual([200, PART]);
+    expect(upstream.seen.at(-1)?.path).toBe(`${DOCUMENT}/parts/${PART_FILE}`);
+  }),
 );
 
 it.live('keeps nothing: a withdrawal, a redirect and an aborted transfer are never answered with a document', () =>
-  Effect.scoped(
-    Effect.gen(function* nothingKept() {
-      const upstream = yield* publication();
-      yield* Effect.gen(function* asked() {
-        expect((yield* ask('/sitemap.xml'))?.status).toBe(200);
-        // What the publication stops serving stops here with the next request.
-        upstream.state.answers = 'WITHDRAWN';
-        const gone = yield* ask('/sitemap.xml', { headers: { 'if-none-match': TAG } });
-        expect([gone?.status, gone?.body, gone?.headers.get('cache-control')]).toEqual([404, NOT_FOUND, 'no-store']);
-        const withdrawnHead = yield* ask('/sitemap.xml', { method: 'HEAD' });
-        expect([withdrawnHead?.status, withdrawnHead?.body]).toEqual([404, '']);
-        upstream.state.answers = 'REDIRECT';
-        const redirected = yield* ask('/sitemap.xml');
-        expect([redirected?.status, redirected?.headers.get('location')]).toEqual([503, null]);
-        // A transfer the publication aborts is aborted here too, never ended as a shorter file.
-        upstream.state.answers = 'CUT';
-        const cut = yield* ask('/sitemap.xml', {}, host, upstream.cut);
-        expect([cut?.status, cut?.body]).toEqual([200, 'TRANSFER_FAILED']);
-      }).pipe(Effect.provide(relaying([relayOf(upstream.origin)], admittedHere)));
-    }),
-  ),
+  Effect.gen(function* nothingKept() {
+    const upstream = yield* publication();
+    const services = yield* Layer.build(relaying([relayOf(upstream.origin)], admittedHere));
+    expect((yield* ask(services, '/sitemap.xml'))?.status).toBe(200);
+    // What the publication stops serving stops here with the next request.
+    upstream.state.answers = 'WITHDRAWN';
+    const gone = yield* ask(services, '/sitemap.xml', { headers: { 'if-none-match': TAG } });
+    expect([gone?.status, gone?.body, gone?.headers.get('cache-control')]).toEqual([404, NOT_FOUND, 'no-store']);
+    const withdrawnHead = yield* ask(services, '/sitemap.xml', { method: 'HEAD' });
+    expect([withdrawnHead?.status, withdrawnHead?.body]).toEqual([404, '']);
+    upstream.state.answers = 'REDIRECT';
+    const redirected = yield* ask(services, '/sitemap.xml');
+    expect([redirected?.status, redirected?.headers.get('location')]).toEqual([503, null]);
+    // A transfer the publication aborts is aborted here too, never ended as a shorter file.
+    upstream.state.answers = 'CUT';
+    const cut = yield* ask(services, '/sitemap.xml', {}, host, upstream.cut);
+    expect([cut?.status, cut?.body]).toEqual([200, 'TRANSFER_FAILED']);
+  }),
 );
 
 it.live('states its relay, names the index in robots.txt and serves a scope below a path prefix', () =>
-  Effect.scoped(
-    Effect.gen(function* stated() {
-      const upstream = yield* publication();
-      yield* Effect.gen(function* asked() {
-        const statement = yield* ask('/shop/.well-known/ontos-sitemap-relay.json');
-        expect([statement?.status, statement?.headers.get('cache-control')]).toEqual([200, 'no-store']);
-        const decoded = yield* Schema.decodeEffect(Schema.fromJsonString(SitemapRelayStatementSchema))(
-          statement?.body ?? '',
-        );
-        expect(decoded).toMatchObject({
-          application: {
-            storefrontAppId: application.storefrontAppId,
-            storefrontApplicationId: application.storefrontApplicationId,
-          },
-          host,
-          pathPrefix: '/shop',
-        });
-        expect(decoded.documentKeyDigest).toBe(createHash('sha256').update(KEY).digest('hex'));
-        expect(statement?.body).not.toContain(KEY);
-        const robots = yield* ask('/robots.txt');
-        expect(robots?.body).toBe(`User-agent: *\nDisallow:\nSitemap: https://${host}/shop/sitemap.xml\n`);
-        const index = yield* ask('/shop/sitemap.xml');
-        expect([index?.status, index?.body]).toEqual([200, INDEX]);
-        const posted = yield* ask('/shop/sitemap.xml', { method: 'POST' });
-        expect([posted?.status, posted?.headers.get('allow')]).toEqual([405, 'GET, HEAD']);
-        // Everything else stays with the guard, which resolves it as an address.
-        expect(yield* ask('/sitemap.xml')).toBeNull();
-        expect(yield* ask('/shop/deeper/sitemap.xml')).toBeNull();
-        expect(yield* ask('/shop/sitemap.xml', {}, 'other.example.test')).toBeNull();
-      }).pipe(Effect.provide(relaying([relayOf(upstream.origin, '/shop')], admittedHere)));
-    }),
-  ),
+  Effect.gen(function* stated() {
+    const upstream = yield* publication();
+    const services = yield* Layer.build(relaying([relayOf(upstream.origin, '/shop')], admittedHere));
+    const statement = yield* ask(services, '/shop/.well-known/ontos-sitemap-relay.json');
+    expect([statement?.status, statement?.headers.get('cache-control')]).toEqual([200, 'no-store']);
+    const decoded = yield* Schema.decodeEffect(Schema.fromJsonString(SitemapRelayStatementSchema))(
+      statement?.body ?? '',
+    );
+    expect(decoded).toMatchObject({
+      application: {
+        storefrontAppId: application.storefrontAppId,
+        storefrontApplicationId: application.storefrontApplicationId,
+      },
+      host,
+      pathPrefix: '/shop',
+    });
+    expect(decoded.documentKeyDigest).toBe(createHash('sha256').update(KEY).digest('hex'));
+    expect(statement?.body).not.toContain(KEY);
+    const robots = yield* ask(services, '/robots.txt');
+    expect(robots?.body).toBe(`User-agent: *\nDisallow:\nSitemap: https://${host}/shop/sitemap.xml\n`);
+    const index = yield* ask(services, '/shop/sitemap.xml');
+    expect([index?.status, index?.body]).toEqual([200, INDEX]);
+    const posted = yield* ask(services, '/shop/sitemap.xml', { method: 'POST' });
+    expect([posted?.status, posted?.headers.get('allow')]).toEqual([405, 'GET, HEAD']);
+    // Everything else stays with the guard, which resolves it as an address.
+    expect(yield* ask(services, '/sitemap.xml')).toBeNull();
+    expect(yield* ask(services, '/shop/deeper/sitemap.xml')).toBeNull();
+    expect(yield* ask(services, '/shop/sitemap.xml', {}, 'other.example.test')).toBeNull();
+  }),
 );
 
 it.live('serves nothing on a host the Registry does not bind to this application now', () =>
-  Effect.scoped(
-    Effect.gen(function* unbound() {
-      const upstream = yield* publication();
-      yield* Effect.gen(function* asked() {
-        for (const path of ['/sitemap.xml', `/${PART_FILE}`, '/robots.txt', '/.well-known/ontos-sitemap-relay.json']) {
-          // A consumer that fetched the file before the binding was revoked asks again with its validator.
-          for (const init of [{}, { method: 'HEAD' }, { headers: { 'if-none-match': TAG } }]) {
-            const answered = yield* ask(path, init);
-            expect([answered?.status, answered?.body], path).toEqual([404, '']);
-          }
-        }
-        expect(upstream.seen).toEqual([]);
-      }).pipe(Effect.provide(relaying([relayOf(upstream.origin)], new Map())));
-    }),
-  ),
+  Effect.gen(function* unbound() {
+    const upstream = yield* publication();
+    const services = yield* Layer.build(relaying([relayOf(upstream.origin)], new Map()));
+    for (const path of ['/sitemap.xml', `/${PART_FILE}`, '/robots.txt', '/.well-known/ontos-sitemap-relay.json']) {
+      // A consumer that fetched the file before the binding was revoked asks again with its validator.
+      for (const init of [{}, { method: 'HEAD' }, { headers: { 'if-none-match': TAG } }]) {
+        const answered = yield* ask(services, path, init);
+        expect([answered?.status, answered?.body], path).toEqual([404, '']);
+      }
+    }
+    expect(upstream.seen).toEqual([]);
+  }),
 );
 
 it.live('drops a released host without disrupting the remaining sitemap', () =>
-  Effect.scoped(
-    Effect.gen(function* released() {
-      const upstream = yield* publication();
-      const active = relayOf(upstream.origin);
-      const stale = { ...active, host: 'other.example.test' };
-      yield* Effect.gen(function* requested() {
-        expect((yield* SitemapRelays).map((relay) => relay.host)).toEqual([host]);
-        const head = yield* ask('/sitemap.xml', { method: 'HEAD' });
-        expect([head?.status, head?.body, head?.headers.get('etag')]).toEqual([200, '', TAG]);
-        expect((yield* ask('/sitemap.xml'))?.body).toBe(INDEX);
-      }).pipe(Effect.provide(relaying([active, stale], admittedHere)));
-    }),
-  ),
+  Effect.gen(function* released() {
+    const upstream = yield* publication();
+    const active = relayOf(upstream.origin);
+    const stale = { ...active, host: 'other.example.test' };
+    const services = yield* Layer.build(relaying([active, stale], admittedHere));
+    expect(Context.get(services, SitemapRelays).map((relay) => relay.host)).toEqual([host]);
+    const head = yield* ask(services, '/sitemap.xml', { method: 'HEAD' });
+    expect([head?.status, head?.body, head?.headers.get('etag')]).toEqual([200, '', TAG]);
+    expect((yield* ask(services, '/sitemap.xml'))?.body).toBe(INDEX);
+  }),
 );
 
 it.effect('does not start with a repeated scope or another kind of address', () =>
@@ -287,7 +275,7 @@ it.effect('does not start with a repeated scope or another kind of address', () 
       [{ documentUrl: `http://ontos.example.test${DOCUMENT}`, host, pathPrefix: '/' }],
       [{ documentUrl: document, host, pathPrefix: '/shop/' }],
     ]) {
-      const built = yield* Effect.void.pipe(Effect.provide(relaying(relays, admittedHere)), Effect.exit);
+      const built = yield* Effect.exit(Layer.build(relaying(relays, admittedHere)));
       expect(Exit.isFailure(built)).toBe(true);
     }
   }),

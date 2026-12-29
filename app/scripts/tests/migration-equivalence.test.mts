@@ -94,7 +94,11 @@ const metadataReply = (
 };
 
 /** Scripts the wire only. Native Drizzle and Effect own all migration and transaction decisions. */
-const nativeFixture = (journals: readonly JournalFixture[], options: FixtureOptions = {}) => {
+const nativeFixture = Effect.fnUntraced(function* nativeFixture(
+  sources: Parameters<typeof convergeMigrationHistories>[0],
+  journals: readonly JournalFixture[],
+  options: FixtureOptions = {},
+) {
   const ledger = new Map(journals.map(({ history, rows }) => [history, [...rows]]));
   const state = { advisoryLocks: 0, commits: 0, exclusiveLocks: 0, inserts: 0, rollbacks: 0, schemaCreates: 0 };
   let transactionStart: Map<MigrationHistory, MigrationLedgerRow[]> | undefined;
@@ -113,7 +117,7 @@ const nativeFixture = (journals: readonly JournalFixture[], options: FixtureOpti
     }
   };
   const execute = (text: string, params: readonly unknown[]) =>
-    Effect.suspend<readonly object[], SqlError, never>(() => {
+    Effect.gen(function* executeStatement() {
       recordOperation(text);
       if (text === 'BEGIN') {
         transactionStart = new Map([...ledger].map(([history, rows]) => [history, [...rows]]));
@@ -127,36 +131,37 @@ const nativeFixture = (journals: readonly JournalFixture[], options: FixtureOpti
       }
       const metadata = metadataReply(text, params, ledger, options);
       if (metadata !== undefined) {
-        return Effect.succeed(metadata);
+        return metadata;
       }
       const history = historyIn(text);
       if (text.includes('CREATE TABLE IF NOT EXISTS') && history !== undefined) {
         ledger.set(history, ledger.get(history) ?? []);
       }
       if (/select id, (?:name, hash|hash, created_at)/u.test(text) && history !== undefined) {
-        return Effect.succeed(ledger.get(history) ?? []);
+        return ledger.get(history) ?? [];
       }
       if (text.includes(journalInsert) && history !== undefined) {
         state.inserts += 1;
         const rows = ledger.get(history);
         if (rows === undefined) {
-          return Effect.die('Missing scripted native journal');
+          return yield* Effect.die('Missing scripted native journal');
         }
-        const row = Schema.decodeUnknownSync(MigrationRowInputSchema)({
+        const row = yield* Schema.decodeUnknownEffect(MigrationRowInputSchema)({
           created_at: params[1],
           hash: params[0],
           name: params[2],
-        });
+        }).pipe(Effect.orDie);
         rows.push({ ...row, id: rows.length + 1 });
       }
       if (options.failDdl === true && text.includes('CREATE SCHEMA IF NOT EXISTS')) {
-        return Effect.fail(new SqlError({ reason: new UnknownError({ cause: 'Scripted native DDL failure' }) }));
+        return yield* Effect.fail(new SqlError({ reason: new UnknownError({ cause: 'Scripted native DDL failure' }) }));
       }
-      return Effect.succeed([]);
+      return [];
     });
   const layer = scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(Layer.provide(Reactivity.layer));
-  return { layer, ledger, state };
-};
+  const converge = convergeMigrationHistories(sources).pipe(Effect.provideContext(yield* Layer.build(layer)));
+  return { converge, ledger, state };
+});
 
 it('retains an original migration equivalence failure inside native SQL wrappers', () => {
   const original = new MigrationEquivalenceError({
@@ -221,7 +226,7 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layer))((suite) => {
       const failure = describeMigrationFailure(
         'party',
         [migration],
-        Schema.decodeUnknownSync(NativeMigrationFailureSchema)({
+        yield* Schema.decodeUnknownEffect(NativeMigrationFailureSchema)({
           cause: { reason: { cause: { code: '42703', message: 'private database failure details' } } },
           params: ['private row value'],
           query,
@@ -278,8 +283,8 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layer))((suite) => {
             history: source.manifest.history,
             rows: appliedRows(source, lineage),
           }));
-          const fixture = nativeFixture(journals);
-          yield* convergeMigrationHistories(sources).pipe(Effect.provide(fixture.layer));
+          const fixture = yield* nativeFixture(sources, journals);
+          yield* fixture.converge;
           for (const journal of journals) {
             const actual = fixture.ledger.get(journal.history) ?? [];
             expect(actual.slice(0, journal.rows.length)).toEqual(journal.rows);
@@ -288,7 +293,7 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layer))((suite) => {
             ]);
           }
           const insertsBefore = fixture.state.inserts;
-          yield* convergeMigrationHistories(sources).pipe(Effect.provide(fixture.layer));
+          yield* fixture.converge;
           expect(fixture.state.inserts).toBe(insertsBefore);
           expect(fixture.state).toMatchObject({ commits: 2, rollbacks: 0 });
           expect(fixture.state.advisoryLocks).toBeGreaterThanOrEqual(2);
@@ -300,8 +305,8 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layer))((suite) => {
   suite.effect('fresh native migration executes only canonical identities and keeps all other migrations', () =>
     Effect.gen(function* nativeFresh() {
       const sources = yield* loadSources;
-      const fixture = nativeFixture([]);
-      yield* convergeMigrationHistories(sources).pipe(Effect.provide(fixture.layer));
+      const fixture = yield* nativeFixture(sources, []);
+      yield* fixture.converge;
       expect(fixture.state).toMatchObject({ commits: 1, rollbacks: 0 });
       for (const source of sources) {
         const plan = yield* planEquivalentMigrations(source.manifest.history, source.migrations, []);
@@ -355,13 +360,14 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layer))((suite) => {
           [...valid, rowFor(other, valid.length)],
         ];
         for (const rows of invalidCases) {
-          const fixture = nativeFixture(
+          const fixture = yield* nativeFixture(
+            sources,
             sources.map((item) => ({
               history: item.manifest.history,
               rows: item === source ? rows : appliedRows(item, 'demo'),
             })),
           );
-          yield* convergeMigrationHistories(sources).pipe(Effect.provide(fixture.layer), Effect.flip);
+          yield* Effect.flip(fixture.converge);
           expect(fixture.state).toMatchObject({ commits: 0, inserts: 0, rollbacks: 1, schemaCreates: 0 });
         }
       }
@@ -372,11 +378,12 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layer))((suite) => {
     Effect.gen(function* unknownJournal() {
       const sources = yield* loadSources;
       for (const options of [{ legacyColumns: true }, { unknownExistence: true }]) {
-        const fixture = nativeFixture(
+        const fixture = yield* nativeFixture(
+          sources,
           sources.map((source) => ({ history: source.manifest.history, rows: appliedRows(source, 'main') })),
           options,
         );
-        yield* convergeMigrationHistories(sources).pipe(Effect.provide(fixture.layer), Effect.flip);
+        yield* Effect.flip(fixture.converge);
         expect(fixture.state).toMatchObject({ commits: 0, inserts: 0, rollbacks: 1, schemaCreates: 0 });
       }
     }),
@@ -436,8 +443,8 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layer))((suite) => {
   suite.effect('native failure rolls back without fabricating equivalent journal rows', () =>
     Effect.gen(function* nativeRollback() {
       const sources = yield* loadSources;
-      const fixture = nativeFixture([], { failDdl: true });
-      const failure = yield* convergeMigrationHistories(sources).pipe(Effect.provide(fixture.layer), Effect.flip);
+      const fixture = yield* nativeFixture(sources, [], { failDdl: true });
+      const failure = yield* Effect.flip(fixture.converge);
       expect(Predicate.isTagged(failure, 'MigrationEquivalenceError')).toBe(true);
       expect(fixture.ledger.size).toBe(0);
       expect(fixture.state).toMatchObject({ commits: 0, rollbacks: 1 });

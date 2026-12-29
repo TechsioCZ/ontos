@@ -33,14 +33,7 @@ import {
 } from '@app/core-runtime';
 import { extractOutboxWorkerSubscriptions } from '@app/core-runtime/outbox/worker';
 import { ActiveApplicationCompositionSourceLive } from '@app/core-runtime/modules/active-application-composition-source';
-import {
-  NodeChildProcessSpawner,
-  NodeCrypto,
-  NodeHttpServer,
-  NodeRuntime,
-  NodeServices,
-  NodeSocket,
-} from '@effect/platform-node';
+import { NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices, NodeSocket } from '@effect/platform-node';
 import { HttpApiBuilder, createEffectBffTestHandler, defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import {
   Array as EffectArray,
@@ -65,8 +58,9 @@ import { Socket } from 'effect/socket';
 import { ChildProcess } from 'effect/process';
 import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
+import { CommerceCustomerContextApiRuntime } from '../../api/commerce-customer-context-api-runtime.ts';
 import {
-  makeCommerceCustomerContextApiRuntime,
+  commerceCustomerContextApiRuntimeLayer,
   productionActionRuntimeLive,
   productionReadRuntimeLive,
   commercePortalAuthRealmLive,
@@ -435,7 +429,7 @@ const grantOwnedPortalAuthTables = Effect.fn('RetainedConsentOwner.grantOwnedPor
       return yield* failed(providerRuntimeRole);
     }
     const admin = yield* PgClient.make({ maxConnections: 1, url: Redacted.make(creator.connectionString) }).pipe(
-      Effect.provide(Reactivity.layer),
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
     );
     const identity = yield* admin
       .unsafe(`select current_database() as database, current_user as role`)
@@ -524,7 +518,7 @@ const ownedProviderStorageIsReady = Effect.fn('RetainedConsentOwner.ownedProvide
       return yield* failed('provider-database');
     }
     const observed = yield* PgClient.make({ maxConnections: 1, url: providerConnection }).pipe(
-      Effect.provide(Reactivity.layer),
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
     );
     const identities = yield* observed
       .unsafe(`select current_database() as database, current_user as role,
@@ -1014,6 +1008,11 @@ const serve = Effect.scoped(
     const ownerTransactions = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
       Layer.provide(fixturePreflightDatabaseLive.pipe(Layer.provide(core))),
     );
+    const observationServices = ownerTransactions.pipe(
+      Layer.provideMerge(ActionPrincipalVerifierLive.pipe(Layer.provide(compositionSource))),
+    );
+    // Each observation command owns its scope, separate from the realm with its private inbox transport.
+    const observationContext = Layer.build(observationServices);
     const configuredRealmContext = yield* Layer.build(
       commercePortalAuthRealmLive.pipe(
         Layer.provide(
@@ -1083,14 +1082,19 @@ const serve = Effect.scoped(
       RetailPartyDetailExecutor,
       Context.get(serverPartyContext, RetailPartyDetailExecutor),
     );
-    const configuredRuntime = makeCommerceCustomerContextApiRuntime(
-      productionReadRuntimeLive.pipe(Layer.merge(serverParty)),
-      productionActionRuntimeLive.pipe(Layer.merge(serverParty)),
-      replay,
-      configuredRealm,
-      Layer.empty,
-      DatabaseConfigLive,
-      ContextAccessLive,
+    const configuredRuntime = Context.get(
+      yield* Layer.build(
+        commerceCustomerContextApiRuntimeLayer(
+          productionReadRuntimeLive.pipe(Layer.merge(serverParty)),
+          productionActionRuntimeLive.pipe(Layer.merge(serverParty)),
+          replay,
+          configuredRealm,
+          Layer.empty,
+          DatabaseConfigLive,
+          ContextAccessLive,
+        ),
+      ),
+      CommerceCustomerContextApiRuntime,
     );
     const runtimeLayer = configuredRuntime.layer.pipe(
       Layer.merge(Logger.layer([continuationLogger])),
@@ -1209,9 +1213,9 @@ const serve = Effect.scoped(
           return privateReply(writer, serverPartyObservationSchema.make(serverPartyObservation));
         }
         if (Schema.is(observeBindingCommand)(command)) {
-          return readOwnedBinding(command).pipe(
-            Effect.provide(ownerTransactions),
-            Effect.provide(ActionPrincipalVerifierLive.pipe(Layer.provide(compositionSource))),
+          return observationContext.pipe(
+            Effect.flatMap((context) => readOwnedBinding(command).pipe(Effect.provideContext(context))),
+            Effect.scoped,
             Effect.flatMap((value) => privateReply(writer, value)),
             Effect.catch(() =>
               privateReply(writer, {
@@ -1229,9 +1233,11 @@ const serve = Effect.scoped(
           yield* Ref.set(commandObservation, Option.none());
           if (Schema.is(observeEnrollmentCommand)(command)) {
             yield* Ref.set(commandOperation, 'OBSERVE_ENROLLMENT');
-            const observation = yield* readDeclaredEnrollmentPhases(command, continuationObservation).pipe(
-              Effect.provide(ownerTransactions),
-              Effect.provide(ActionPrincipalVerifierLive.pipe(Layer.provide(compositionSource))),
+            const observation = yield* observationContext.pipe(
+              Effect.flatMap((context) =>
+                readDeclaredEnrollmentPhases(command, continuationObservation).pipe(Effect.provideContext(context)),
+              ),
+              Effect.scoped,
               Effect.mapError(() => failed(enrollmentObservationStage)),
             );
             return yield* privateReply(writer, observation);
@@ -1441,21 +1447,19 @@ const runFixtureMode = Effect.fn('RetainedConsentOwner.runFixtureMode')(function
     );
   }
   if (process.argv.includes('--prepare-owned-provider')) {
-    yield* Effect.scoped(prepareOwnedProviderStorage()).pipe(Effect.provide(NodeChildProcessSpawner.layer));
+    yield* Effect.scoped(prepareOwnedProviderStorage());
     return yield* Effect.sync(() => process.stdout.write(`${JSON.stringify({ type: 'provider-prepared' })}\n`));
   }
+  const server = yield* Layer.build(NodeHttpServer.layerTest);
   return yield* serve.pipe(
     Effect.tapErrorTag('RetainedConsentOwnerFixtureError', reportKnownStartupFailure),
-    Effect.provide(NodeHttpServer.layerTest),
-    Effect.provide(NodeChildProcessSpawner.layer),
+    Effect.provideContext(server),
   );
 });
 
 NodeRuntime.runMain(
-  runFixtureMode().pipe(
-    Effect.provide(NodeServices.layer),
-    Effect.provide(NodeCrypto.layer),
-    Effect.provide(Logger.layer([])),
+  Effect.scoped(runFixtureMode()).pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Logger.layer([]))),
   ),
   { disableErrorReporting: true },
 );

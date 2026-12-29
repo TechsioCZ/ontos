@@ -2,7 +2,7 @@ import { scopePartRefs } from '@app/communications-contracts/privacy-owner/inven
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { Effect, Layer } from 'effect';
 import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { runOwnerInventory } from '../../src/api/owner-inventory.read.ts';
 import {
@@ -26,7 +26,7 @@ import { communicationsOwnerDouble, ownerUnavailable } from '../support/communic
  * governed call, SpiceDB and the governed Read transport are not run: the call is answered in the SDK's outcome vocabulary.
  */
 
-const services = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
+const services = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
 const tenantId = fixtureTenantId;
 const owner = (backupEvaluated: boolean, forTenant = tenantId) =>
   communicationsOwnerDouble({
@@ -46,64 +46,69 @@ const communicationsActivity = (activityTenantId: string) =>
 const entryOf = (answer: Effect.Success<ReturnType<typeof runOwnerInventory>>) =>
   answer.result.entries.find(({ moduleId }) => moduleId === 'communications.core');
 
-describe('Privacy -> Communications -> Privacy over the published Owner Coverage contract (AC-15)', () => {
-  it.live('finds the existing own data of the subject and evidences it with owner references', () =>
-    Effect.gen(function* existingData() {
-      const { capabilities } = capabilitiesOf(communicationsActivity(tenantId), tenantId, owner(true));
-      const answer = yield* runOwnerInventory(lookupRequestOf(tenantId, 'customer-1'), capabilities);
-      const entry = entryOf(answer);
-      expect(entry?.status).toBe('FOUND');
-      expect(entry?.resourceRefs.some((ref) => ref.startsWith('communications.core.request:'))).toBe(true);
-      expect(entry?.resourceRefs.some((ref) => ref.startsWith('communications.core.intent:'))).toBe(true);
-      expect(answer.result.complete).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(services)),
-  );
+it.layer(services, { excludeTestServices: true })(
+  'Privacy -> Communications -> Privacy over the published Owner Coverage contract (AC-15)',
+  (suite) => {
+    suite.effect('finds the existing own data of the subject and evidences it with owner references', () =>
+      Effect.gen(function* existingData() {
+        const { capabilities } = capabilitiesOf(communicationsActivity(tenantId), tenantId, owner(true));
+        const answer = yield* runOwnerInventory(lookupRequestOf(tenantId, 'customer-1'), capabilities);
+        const entry = entryOf(answer);
+        expect(entry?.status).toBe('FOUND');
+        expect(entry?.resourceRefs.some((ref) => ref.startsWith('communications.core.request:'))).toBe(true);
+        expect(entry?.resourceRefs.some((ref) => ref.startsWith('communications.core.intent:'))).toBe(true);
+        expect(answer.result.complete).toBe(true);
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    );
 
-  it.live(
-    'proves a separately and completely evaluated empty scope as NO_DATA, only with the whole scope evidenced',
-    () =>
-      Effect.gen(function* emptyScope() {
-        const activity = communicationsActivity(tenantId);
-        const request = lookupRequestOf(tenantId, 'customer-404');
-        const complete = capabilitiesOf(activity, tenantId, owner(true));
-        const evaluatedAnswer = yield* runOwnerInventory(request, complete.capabilities);
-        expect(entryOf(evaluatedAnswer)?.status).toBe('NO_DATA');
-        expect(evaluatedAnswer.result.complete).toBe(true);
-        // the very same empty search without the backup evaluation is partial, never a false empty scope (empty table != proof)
-        const incomplete = capabilitiesOf(activity, tenantId, owner(false));
-        const unevaluatedAnswer = yield* runOwnerInventory(request, incomplete.capabilities);
-        expect(entryOf(unevaluatedAnswer)?.status).toBe('PARTIAL');
-        expect(unevaluatedAnswer.result.complete).toBe(false);
-      }).pipe(Effect.scoped, Effect.provide(services)),
-  );
+    suite.effect(
+      'proves a separately and completely evaluated empty scope as NO_DATA, only with the whole scope evidenced',
+      () =>
+        Effect.gen(function* emptyScope() {
+          const activity = communicationsActivity(tenantId);
+          const request = lookupRequestOf(tenantId, 'customer-404');
+          const complete = capabilitiesOf(activity, tenantId, owner(true));
+          const evaluatedAnswer = yield* runOwnerInventory(request, complete.capabilities);
+          expect(entryOf(evaluatedAnswer)?.status).toBe('NO_DATA');
+          expect(evaluatedAnswer.result.complete).toBe(true);
+          // the very same empty search without the backup evaluation is partial, never a false empty scope (empty table != proof)
+          const incomplete = capabilitiesOf(activity, tenantId, owner(false));
+          const unevaluatedAnswer = yield* runOwnerInventory(request, incomplete.capabilities);
+          expect(entryOf(unevaluatedAnswer)?.status).toBe('PARTIAL');
+          expect(unevaluatedAnswer.result.complete).toBe(false);
+        }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    );
 
-  it.live('keeps a partial coverage partial for an existing subject when the backup cannot be observed', () =>
-    Effect.gen(function* partial() {
-      const { capabilities } = capabilitiesOf(communicationsActivity(tenantId), tenantId, owner(false));
-      const answer = yield* runOwnerInventory(lookupRequestOf(tenantId, 'customer-1'), capabilities);
-      expect(entryOf(answer)?.status).toBe('PARTIAL');
-      expect(answer.result.complete).toBe(false);
-    }).pipe(Effect.scoped, Effect.provide(services)),
-  );
+    suite.effect('keeps a partial coverage partial for an existing subject when the backup cannot be observed', () =>
+      Effect.gen(function* partial() {
+        const { capabilities } = capabilitiesOf(communicationsActivity(tenantId), tenantId, owner(false));
+        const answer = yield* runOwnerInventory(lookupRequestOf(tenantId, 'customer-1'), capabilities);
+        expect(entryOf(answer)?.status).toBe('PARTIAL');
+        expect(answer.result.complete).toBe(false);
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    );
 
-  it.live('keeps an unavailable module unavailable: it is never NO_DATA and never complete', () =>
-    Effect.gen(function* unavailableModule() {
-      const { capabilities } = capabilitiesOf(communicationsActivity(tenantId), tenantId, () =>
-        Effect.succeed(ownerUnavailable),
-      );
-      const answer = yield* runOwnerInventory(lookupRequestOf(tenantId, 'customer-404'), capabilities);
-      expect(entryOf(answer)?.status).toBe('UNAVAILABLE');
-      expect(answer.result.complete).toBe(false);
-    }).pipe(Effect.scoped, Effect.provide(services)),
-  );
+    suite.effect('keeps an unavailable module unavailable: it is never NO_DATA and never complete', () =>
+      Effect.gen(function* unavailableModule() {
+        const { capabilities } = capabilitiesOf(communicationsActivity(tenantId), tenantId, () =>
+          Effect.succeed(ownerUnavailable),
+        );
+        const answer = yield* runOwnerInventory(lookupRequestOf(tenantId, 'customer-404'), capabilities);
+        expect(entryOf(answer)?.status).toBe('UNAVAILABLE');
+        expect(answer.result.complete).toBe(false);
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    );
 
-  it.live('never confirms an answer for another tenant: the owner does not find a scope of a different tenant', () =>
-    Effect.gen(function* foreignScope() {
-      const foreignTenant = '00000000-0000-4000-8000-0000000000ff';
-      // the owner knows only the home tenant: the scope of another tenant is not found, whatever the activity claims
-      const { capabilities } = capabilitiesOf(communicationsActivity(foreignTenant), foreignTenant, owner(true));
-      const answer = yield* runOwnerInventory(lookupRequestOf(foreignTenant, 'customer-1'), capabilities);
-      expect(entryOf(answer)?.status).toBe('UNAVAILABLE');
-    }).pipe(Effect.scoped, Effect.provide(services)),
-  );
-});
+    suite.effect(
+      'never confirms an answer for another tenant: the owner does not find a scope of a different tenant',
+      () =>
+        Effect.gen(function* foreignScope() {
+          const foreignTenant = '00000000-0000-4000-8000-0000000000ff';
+          // the owner knows only the home tenant: the scope of another tenant is not found, whatever the activity claims
+          const { capabilities } = capabilitiesOf(communicationsActivity(foreignTenant), foreignTenant, owner(true));
+          const answer = yield* runOwnerInventory(lookupRequestOf(foreignTenant, 'customer-1'), capabilities);
+          expect(entryOf(answer)?.status).toBe('UNAVAILABLE');
+        }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    );
+  },
+);

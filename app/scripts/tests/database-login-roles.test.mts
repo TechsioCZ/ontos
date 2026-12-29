@@ -13,6 +13,7 @@ import { DATABASE_ROLE_GRANT_MANIFEST } from '../postgres/database-role-manifest
 import { bootstrapRuntimeRoles, explicitEntries } from '../postgres/runtime-role-bootstrap.mts';
 import type { ProtectedLoginConnect } from '../postgres/runtime-role-bootstrap.mts';
 
+const withFreshReactivity = Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make);
 const TEST_CREDENTIAL = 'unit-test-password';
 const PRIVATE_DRIVER_DETAIL = 'private-driver-detail';
 const INITIALIZE_LOCAL = 'initialize-local';
@@ -149,7 +150,7 @@ for (const interrupted of [false, true]) {
 
       expect(JSON.stringify(exit)).not.toContain(TEST_CREDENTIAL);
       expect(JSON.stringify(exit)).not.toContain(PRIVATE_DRIVER_DETAIL);
-    }).pipe(Effect.provide(Reactivity.layer)),
+    }).pipe(withFreshReactivity),
   );
 }
 
@@ -169,7 +170,7 @@ for (const { identity: protectedIdentity } of explicitEntries) {
 
       expect(mutations(statements)).toEqual([]);
       expect(opened).toEqual([]);
-    }).pipe(Effect.provide(Reactivity.layer)),
+    }).pipe(withFreshReactivity),
   );
 
   it.effect(`stops before any mutation when ${protectedIdentity.role} credentials fail`, () =>
@@ -193,7 +194,7 @@ for (const { identity: protectedIdentity } of explicitEntries) {
       expect(JSON.stringify(failure)).not.toContain(TEST_CREDENTIAL);
       expect(JSON.stringify(failure)).not.toContain(PRIVATE_DRIVER_DETAIL);
       expect(mutations(statements)).toEqual([]);
-    }).pipe(Effect.provide(Reactivity.layer)),
+    }).pipe(withFreshReactivity),
   );
 }
 
@@ -221,7 +222,7 @@ it.effect(
       };
       yield* bootstrapRuntimeRoles(client, connections, passwords, 'reconcile', connect);
       expect(authenticated).toEqual(explicitEntries.map(({ identity }) => identity.role));
-    }).pipe(Effect.provide(Reactivity.layer)),
+    }).pipe(withFreshReactivity),
 );
 
 for (const session of [
@@ -236,7 +237,7 @@ for (const session of [
         makeClient([], () => [session]),
       ).pipe(Effect.flip);
       expect(mutations(statements)).toEqual([]);
-    }).pipe(Effect.provide(Reactivity.layer)),
+    }).pipe(withFreshReactivity),
   );
 }
 
@@ -247,7 +248,7 @@ it.effect('a caller cannot omit a protected connection to avoid the preflight', 
     yield* bootstrapRuntimeRoles(client, { ...connections, runtime: {} }, passwords, 'reconcile').pipe(Effect.flip);
 
     expect(mutations(statements)).toEqual([]);
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withFreshReactivity),
 );
 
 it.effect('initializes fresh local roles without network preflight', () =>
@@ -259,7 +260,7 @@ it.effect('initializes fresh local roles without network preflight', () =>
     const opened: string[] = [];
     yield* bootstrapRuntimeRoles(client, connections, passwords, INITIALIZE_LOCAL, unusedConnector(opened));
     expect(opened).toEqual([]);
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withFreshReactivity),
 );
 
 it.effect('refuses initialization on a non-local target before any SQL', () =>
@@ -273,7 +274,7 @@ it.effect('refuses initialization on a non-local target before any SQL', () =>
       INITIALIZE_LOCAL,
     ).pipe(Effect.flip);
     expect(statements).toEqual([]);
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withFreshReactivity),
 );
 
 it.effect('an existing-credential login never falls back to CREATE when the role disappears', () =>
@@ -286,5 +287,5 @@ it.effect('an existing-credential login never falls back to CREATE when the role
       role: 'protected_role',
     }).pipe(Effect.flip);
     expect(mutations(statements)).toEqual([]);
-  }).pipe(Effect.provide(Reactivity.layer)),
+  }).pipe(withFreshReactivity),
 );

@@ -34,7 +34,7 @@ export interface DiscoveryCompanyAccess {
   readonly signBuyer: (
     audience: typeof customerContext | typeof partyRegistry,
     legalEntity: true,
-  ) => Effect.Effect<Redacted.Redacted, unknown>;
+  ) => Effect.Effect<Redacted.Redacted, Error>;
   readonly tenantId: string;
 }
 export interface DiscoveryPortalPerson {

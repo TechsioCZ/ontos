@@ -1,7 +1,7 @@
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontProblemCause } from '@app/commerce-storefront-api-contracts/problems';
 import type { Schema } from 'effect';
-import { Clock, Effect, Layer, Option, Redacted } from 'effect';
+import { Clock, Effect, Option, Redacted } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -159,7 +159,7 @@ it.live('states the declared reduction of the public B2B price with the referenc
       'ELIGIBLE',
       Effect.succeed(Option.some({ channelId: 'B2B', currencyCode: 'CZK', marketId: 'cz-market' })),
       (yield* Clock.currentTimeMillis) + 60_000,
-    ).pipe(Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)));
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
     expect(priced.price).toMatchObject({
       amount: '200',
       outcome: 'PRICED',
@@ -185,7 +185,7 @@ it.live('states no public B2B amount and asks no owner unless anyone may buy the
         eligibility,
         Effect.succeed(Option.some({ channelId: 'B2B', currencyCode: 'CZK', marketId: 'cz-market' })),
         finishBy,
-      ).pipe(Effect.provide(Layer.succeed(FetchHttpClient.Fetch, noOwner)));
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, noOwner));
     const answers = yield* Effect.all([read('NOT_ELIGIBLE'), read('INDETERMINATE'), read()], {
       concurrency: 1,
     });

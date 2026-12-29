@@ -11,7 +11,6 @@
  * Category and Content groups are owner reads outside these proofs: both answer an empty group.
  */
 
-import { verifyCounterpartyDiscoveryCoverageOperation } from '@app/assortment-contracts/verify-counterparty-discovery-coverage';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { signedInStorefrontDiscoveryContextOperation } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import { StorefrontProductSearchRequestSchema } from '@app/commerce-search-contracts/storefront-product-search';
@@ -574,29 +573,29 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
       },
       outcome: 'ADMITTED',
     });
+  const deniedAdmission = yield* Schema.decodeUnknownEffect(signedInStorefrontDiscoveryContextOperation.response)({
+    outcome: 'DENIED',
+  });
   const answers: ExecutionStandInAnswers<typeof listingCalls> = {
     // Assortment re-admits the buyer and answers CURRENT only for the company's own Current seal.
     companyCoverage: (request) =>
       Effect.gen(function* currentCompanyCoverage() {
         const sealed = ownerFacts.enrolled.get(request.counterpartyId);
         const now = yield* databaseNow;
-        const decode = Schema.decodeUnknownSync(verifyCounterpartyDiscoveryCoverageOperation.response);
         const current =
           sealed !== undefined &&
           request.seal.digest === sealed.coverageDigest &&
           request.seal.policyEpoch === sealed.policyEpoch;
         return {
-          _tag: 'Ok',
-          value: decode(
-            current
-              ? {
-                  status: 'CURRENT',
-                  validFrom: DateTime.formatIso(now),
-                  validUntil: DateTime.formatIso(DateTime.add(now, { hours: 1 })),
-                }
-              : { status: 'STALE' },
-          ),
-        } as const;
+          _tag: 'Ok' as const,
+          value: current
+            ? {
+                status: 'CURRENT' as const,
+                validFrom: now,
+                validUntil: DateTime.add(now, { hours: 1 }),
+              }
+            : { status: 'STALE' as const },
+        };
       }),
     // Customer Context admits a person only for a company it Currently enrols; any other proof is DENIED.
     signedIn: (request) =>
@@ -605,9 +604,7 @@ const companyRecoveryFixture = Effect.gen(function* companyRecoveryFixture() {
         if (counterpartyId === undefined || !ownerFacts.enrolled.has(counterpartyId)) {
           return {
             _tag: 'Ok',
-            value: Schema.decodeUnknownSync(signedInStorefrontDiscoveryContextOperation.response)({
-              outcome: 'DENIED',
-            }),
+            value: deniedAdmission,
           } as const;
         }
         return { _tag: 'Ok', value: companyAdmission(counterpartyId, yield* databaseNow) } as const;
@@ -989,7 +986,7 @@ it.live(
       expect(yAfter[2]).toMatchObject({ facets: { state: 'ready' }, products: { total: { kind: 'exact', value: 2 } } });
     }).pipe(
       Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
-      Effect.provide(Reactivity.layer),
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
     ),
   240_000,
 );
@@ -1060,7 +1057,7 @@ it.live(
       expect(exposedIds(yield* answerOf(yield* fixture.reads.search(buyers.y, 'shelf')), ids)).toEqual([sharedId, yId]);
     }).pipe(
       Effect.provideService(DatabaseIdentityEnrollmentContext, fixtureEnrollment),
-      Effect.provide(Reactivity.layer),
+      Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
     ),
   240_000,
 );

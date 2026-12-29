@@ -181,205 +181,207 @@ const holders = [
   { name: 'a Counterparty buyer', scopeOf: (h: Harness) => h.principalScope(principalA, 'COUNTERPARTY') },
 ] as const;
 
-for (const holder of holders) {
-  it.live(
-    `hands the durable direct submission of ${holder.name} with its identity, both revisions and the original T, and no personal data (#2152, #2155, #1993)`,
-    () =>
-      Effect.gen(function* directSubmissionOutput() {
-        const h = yield* harness();
-        yield* h.initialize;
-        const scope = holder.scopeOf(h);
-        const { ack, currentDecision, evidence, frozen, pricing, review } = yield* submitted(h, scope);
-        expect(frozen).toMatchObject({ closingRevision: 3, sourceRevision: 2 });
-        // the record is durable: one stored submission with the T fixed at the real submission
-        const rows = yield* h.admin<{ order_commitment_time: Date; review_id: string; submission_id: string }>`
+it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+  for (const holder of holders) {
+    suite.effect(
+      `hands the durable direct submission of ${holder.name} with its identity, both revisions and the original T, and no personal data (#2152, #2155, #1993)`,
+      () =>
+        Effect.gen(function* directSubmissionOutput() {
+          const h = yield* harness();
+          yield* h.initialize;
+          const scope = holder.scopeOf(h);
+          const { ack, currentDecision, evidence, frozen, pricing, review } = yield* submitted(h, scope);
+          expect(frozen).toMatchObject({ closingRevision: 3, sourceRevision: 2 });
+          // the record is durable: one stored submission with the T fixed at the real submission
+          const rows = yield* h.admin<{ order_commitment_time: Date; review_id: string; submission_id: string }>`
           select submission_id, review_id, order_commitment_time from commerce_cart.cart_checkout_submissions
           where tenant_id = ${h.tenantId} and cart_id = ${ack.cartRef.resourceId}`;
-        expect(rows).toHaveLength(1);
-        const [stored] = rows;
-        const time = DateTime.formatIso(frozen.orderCommitmentTime);
-        const output = (
-          ports: Partial<CartHandoffPortSet> | 'PRODUCTION_DEFAULT',
-          as = scope,
-          closingRevision = 3,
-          actor = principalA,
-        ) =>
-          h.inHandoff(actor, ports === 'PRODUCTION_DEFAULT' ? {} : { ports: portsWith(ports) }, (service) =>
-            service.directPathOutput(
-              { compositionRevision: 'rev-1', contextRef, scope: as },
-              { cartRef: ack.cartRef, closingRevision, sourceRevision: 2 },
-            ),
-          );
-        const given = yield* output(authorized);
-        expect(given.kind).toBe('OUTPUT');
-        if (given.kind !== 'OUTPUT') {
-          return;
-        }
-        expect(given.output.occurrences.map(({ requested }) => requested.amount)).toEqual(['1.5', '1.5']);
-        expect(new Set(given.output.occurrences.map(({ occurrenceId }) => occurrenceId)).size).toBe(2);
-        expect(given.output.submission).toEqual({
-          choices: { deliveryOfferId: 'offer-1', paymentMethodId: 'card' },
-          closingRevision: given.output.closingRevision,
-          evidence,
-          orderCommitmentTime: time,
-          path: 'DIRECT',
-          reviewId: review.reviewId,
-          sourceRevision: given.output.sourceRevision,
-          submissionId: stored?.submission_id,
-          terms: review.terms,
-        });
-        expect(stored?.order_commitment_time.toISOString()).toBe(time);
-        expect(JSON.stringify(given)).not.toContain('currentDecision');
-        expect(JSON.stringify(given)).not.toMatch(/jana|nováková|dlouhá|krátká|praha|brno|\+420|11000|60200/iu);
-        if (stored === undefined) {
-          expect.fail('Missing direct submission');
-        }
-        const recover = (submissionRef: string, revision = 2) =>
-          h.inHandoff(principalA, {}, (service) =>
-            service.directSubmission(
-              { compositionRevision: 'rev-1', contextRef, scope },
-              { cartRef: ack.cartRef, revision, submissionRef },
-            ),
-          );
-        const purchase = yield* recover(review.reviewId);
-        const expected = {
-          cartRef: ack.cartRef,
-          choices: review.choices,
-          occurrences: given.output.occurrences,
-          pricing,
-          submission: given.output.submission,
-        };
-        expect(purchase).toEqual(currentDecision === undefined ? expected : { ...expected, currentDecision });
-        expect(yield* recover(stored.submission_id)).toEqual(purchase);
-        expect(yield* Effect.flip(recover(randomUUID()))).toMatchObject({ code: 'cart_not_found' });
-        expect(yield* Effect.flip(recover(review.reviewId, 1))).toMatchObject({ code: 'cart_not_found' });
-        // the customer's own first hop on the production default receives exactly the same, and a retry too
-        expect(yield* output('PRODUCTION_DEFAULT')).toEqual(given);
-        expect(yield* output(authorized)).toEqual(given);
-        // a stranger of the same kind, acting as itself, is not told it exists; an unavailable recipient releases nothing
-        const stranger =
-          holder.name === 'a Guest'
-            ? h.guestScope(`ccc:guest-session:${randomUUID()}`)
-            : h.principalScope(principalB, holder.name === 'a Retail customer' ? 'RETAIL' : 'COUNTERPARTY');
-        expect((yield* output(authorized, stranger, 3, holder.name === 'a Guest' ? principalA : principalB)).kind).toBe(
-          'NOT_FOUND',
-        );
-        expect(yield* Effect.flip(output({}))).toMatchObject({ code: 'cart_authority_unavailable' });
-        // the closing revision is never taken for another one
-        expect((yield* output(authorized, scope, 4)).kind).toBe('NOT_FOUND');
-        // the Cart closed once, from the source revision, and the handoff wrote nothing
-        expect((yield* h.revisionRows(ack.cartRef.resourceId)).map(({ status }) => status)).toEqual([
-          'OPEN',
-          'OPEN',
-          'CLOSED',
-        ]);
-      }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-  );
-}
+          expect(rows).toHaveLength(1);
+          const [stored] = rows;
+          const time = DateTime.formatIso(frozen.orderCommitmentTime);
+          const output = (
+            ports: Partial<CartHandoffPortSet> | 'PRODUCTION_DEFAULT',
+            as = scope,
+            closingRevision = 3,
+            actor = principalA,
+          ) =>
+            h.inHandoff(actor, ports === 'PRODUCTION_DEFAULT' ? {} : { ports: portsWith(ports) }, (service) =>
+              service.directPathOutput(
+                { compositionRevision: 'rev-1', contextRef, scope: as },
+                { cartRef: ack.cartRef, closingRevision, sourceRevision: 2 },
+              ),
+            );
+          const given = yield* output(authorized);
+          expect(given.kind).toBe('OUTPUT');
+          if (given.kind !== 'OUTPUT') {
+            return;
+          }
+          expect(given.output.occurrences.map(({ requested }) => requested.amount)).toEqual(['1.5', '1.5']);
+          expect(new Set(given.output.occurrences.map(({ occurrenceId }) => occurrenceId)).size).toBe(2);
+          expect(given.output.submission).toEqual({
+            choices: { deliveryOfferId: 'offer-1', paymentMethodId: 'card' },
+            closingRevision: given.output.closingRevision,
+            evidence,
+            orderCommitmentTime: time,
+            path: 'DIRECT',
+            reviewId: review.reviewId,
+            sourceRevision: given.output.sourceRevision,
+            submissionId: stored?.submission_id,
+            terms: review.terms,
+          });
+          expect(stored?.order_commitment_time.toISOString()).toBe(time);
+          expect(JSON.stringify(given)).not.toContain('currentDecision');
+          expect(JSON.stringify(given)).not.toMatch(/jana|nováková|dlouhá|krátká|praha|brno|\+420|11000|60200/iu);
+          if (stored === undefined) {
+            expect.fail('Missing direct submission');
+          }
+          const recover = (submissionRef: string, revision = 2) =>
+            h.inHandoff(principalA, {}, (service) =>
+              service.directSubmission(
+                { compositionRevision: 'rev-1', contextRef, scope },
+                { cartRef: ack.cartRef, revision, submissionRef },
+              ),
+            );
+          const purchase = yield* recover(review.reviewId);
+          const expected = {
+            cartRef: ack.cartRef,
+            choices: review.choices,
+            occurrences: given.output.occurrences,
+            pricing,
+            submission: given.output.submission,
+          };
+          expect(purchase).toEqual(currentDecision === undefined ? expected : { ...expected, currentDecision });
+          expect(yield* recover(stored.submission_id)).toEqual(purchase);
+          expect(yield* Effect.flip(recover(randomUUID()))).toMatchObject({ code: 'cart_not_found' });
+          expect(yield* Effect.flip(recover(review.reviewId, 1))).toMatchObject({ code: 'cart_not_found' });
+          // the customer's own first hop on the production default receives exactly the same, and a retry too
+          expect(yield* output('PRODUCTION_DEFAULT')).toEqual(given);
+          expect(yield* output(authorized)).toEqual(given);
+          // a stranger of the same kind, acting as itself, is not told it exists; an unavailable recipient releases nothing
+          const stranger =
+            holder.name === 'a Guest'
+              ? h.guestScope(`ccc:guest-session:${randomUUID()}`)
+              : h.principalScope(principalB, holder.name === 'a Retail customer' ? 'RETAIL' : 'COUNTERPARTY');
+          expect(
+            (yield* output(authorized, stranger, 3, holder.name === 'a Guest' ? principalA : principalB)).kind,
+          ).toBe('NOT_FOUND');
+          expect(yield* Effect.flip(output({}))).toMatchObject({ code: 'cart_authority_unavailable' });
+          // the closing revision is never taken for another one
+          expect((yield* output(authorized, scope, 4)).kind).toBe('NOT_FOUND');
+          // the Cart closed once, from the source revision, and the handoff wrote nothing
+          expect((yield* h.revisionRows(ack.cartRef.resourceId)).map(({ status }) => status)).toEqual([
+            'OPEN',
+            'OPEN',
+            'CLOSED',
+          ]);
+        }),
+    );
+  }
 
-it.live(
-  'gives the Order commitment context of a direct submission only under its own identity, with the original T and the producer evidence (#2155, #1996)',
-  () =>
-    Effect.gen(function* directSubmissionContext() {
-      const h = yield* harness();
-      yield* h.initialize;
-      const scope = h.guestScope(`ccc:guest-session:${randomUUID()}`);
-      const { ack, frozen, review } = yield* submitted(h, scope);
-      const context = (
-        submissionRef: string,
-        ports: Partial<CartHandoffPortSet> = issued,
-        overrides = {},
-        revision = 2,
-      ) =>
-        h.inHandoff(principalA, { overrides, ports: portsWith(ports) }, (service) =>
-          service.commitmentContext(
-            { compositionRevision: 'rev-1', contextRef, scope },
-            {
-              cartRef: ack.cartRef,
-              revision,
-              submissionRef,
-            },
-          ),
-        );
-      const [stored] = yield* h.admin<{ submission_id: string }>`
+  suite.effect(
+    'gives the Order commitment context of a direct submission only under its own identity, with the original T and the producer evidence (#2155, #1996)',
+    () =>
+      Effect.gen(function* directSubmissionContext() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const scope = h.guestScope(`ccc:guest-session:${randomUUID()}`);
+        const { ack, frozen, review } = yield* submitted(h, scope);
+        const context = (
+          submissionRef: string,
+          ports: Partial<CartHandoffPortSet> = issued,
+          overrides = {},
+          revision = 2,
+        ) =>
+          h.inHandoff(principalA, { overrides, ports: portsWith(ports) }, (service) =>
+            service.commitmentContext(
+              { compositionRevision: 'rev-1', contextRef, scope },
+              {
+                cartRef: ack.cartRef,
+                revision,
+                submissionRef,
+              },
+            ),
+          );
+        const [stored] = yield* h.admin<{ submission_id: string }>`
         select submission_id from commerce_cart.cart_checkout_submissions
         where tenant_id = ${h.tenantId} and cart_id = ${ack.cartRef.resourceId}`;
-      if (stored === undefined) {
-        expect.fail('Checkout did not persist the submission');
-      }
-      // Concurrent recovery through either alias must return the entire same frozen purchase (#2120).
-      const [ready, bySubmission] = yield* Effect.all([context(review.reviewId), context(stored.submission_id)], {
-        concurrency: 2,
-      });
-      expect(ready).toMatchObject({
-        context: {
-          evidenceRef: 'evidence-1',
-          kind: 'CONTEXT_READY',
-          orderCommitmentTime: DateTime.formatIso(frozen.orderCommitmentTime),
-          source: { creates: { commitment: 'NONE', orderCommitmentTime: 'NONE', reservation: 'NONE' }, revision: 2 },
-          submission: { path: 'DIRECT', reviewId: review.reviewId, sourceRevision: { revision: 2 } },
-          submissionRef: review.reviewId,
-        },
-        kind: 'CONTEXT',
-      });
-      if (ready.kind !== 'CONTEXT' || ready.context.kind !== 'CONTEXT_READY') {
-        expect.fail('The reviewed purchase was unavailable');
-      }
-      expect(ready.context.submission?.submissionId).toBe(stored.submission_id);
-      expect(bySubmission).toEqual({
-        context: { ...ready.context, submissionRef: stored.submission_id },
-        kind: 'CONTEXT',
-      });
-      // another purchase's reference, the closing revision or an unavailable producer never yield a positive context
-      expect((yield* context(randomUUID())).kind).toBe('NOT_FOUND');
-      expect((yield* context(review.reviewId, issued, {}, 3)).kind).toBe('NOT_FOUND');
-      expect(yield* context(review.reviewId, authorized)).toEqual({
-        context: { code: 'COMMITMENT_EVIDENCE_UNAVAILABLE', kind: 'UNAVAILABLE' },
-        kind: 'CONTEXT',
-      });
-      // a first hop without the read right to the content receives no submission
-      expect(
-        yield* Effect.flip(
-          context(review.reviewId, issued, {
-            purchasingContext: {
-              verify: () => Effect.succeed({ disclosure: 'ACKNOWLEDGEMENT_ONLY', status: 'VERIFIED' } as const),
-            },
-          }),
+        if (stored === undefined) {
+          expect.fail('Checkout did not persist the submission');
+        }
+        // Concurrent recovery through either alias must return the entire same frozen purchase (#2120).
+        const [ready, bySubmission] = yield* Effect.all([context(review.reviewId), context(stored.submission_id)], {
+          concurrency: 2,
+        });
+        expect(ready).toMatchObject({
+          context: {
+            evidenceRef: 'evidence-1',
+            kind: 'CONTEXT_READY',
+            orderCommitmentTime: DateTime.formatIso(frozen.orderCommitmentTime),
+            source: { creates: { commitment: 'NONE', orderCommitmentTime: 'NONE', reservation: 'NONE' }, revision: 2 },
+            submission: { path: 'DIRECT', reviewId: review.reviewId, sourceRevision: { revision: 2 } },
+            submissionRef: review.reviewId,
+          },
+          kind: 'CONTEXT',
+        });
+        if (ready.kind !== 'CONTEXT' || ready.context.kind !== 'CONTEXT_READY') {
+          expect.fail('The reviewed purchase was unavailable');
+        }
+        expect(ready.context.submission?.submissionId).toBe(stored.submission_id);
+        expect(bySubmission).toEqual({
+          context: { ...ready.context, submissionRef: stored.submission_id },
+          kind: 'CONTEXT',
+        });
+        // another purchase's reference, the closing revision or an unavailable producer never yield a positive context
+        expect((yield* context(randomUUID())).kind).toBe('NOT_FOUND');
+        expect((yield* context(review.reviewId, issued, {}, 3)).kind).toBe('NOT_FOUND');
+        expect(yield* context(review.reviewId, authorized)).toEqual({
+          context: { code: 'COMMITMENT_EVIDENCE_UNAVAILABLE', kind: 'UNAVAILABLE' },
+          kind: 'CONTEXT',
+        });
+        // a first hop without the read right to the content receives no submission
+        expect(
+          yield* Effect.flip(
+            context(review.reviewId, issued, {
+              purchasingContext: {
+                verify: () => Effect.succeed({ disclosure: 'ACKNOWLEDGEMENT_ONLY', status: 'VERIFIED' } as const),
+              },
+            }),
+          ),
+        ).toMatchObject({ code: 'cart_authority_denied' });
+        expect(yield* Effect.flip(context(review.reviewId, {}))).toMatchObject({ code: 'cart_authority_unavailable' });
+        expect(yield* h.revisionRows(ack.cartRef.resourceId)).toHaveLength(3);
+      }),
+  );
+
+  suite.effect('rejects Order recovery when a legacy submission has no matching pricing authority', () =>
+    Effect.gen(function* missingPricing() {
+      const h = yield* harness();
+      yield* h.initialize;
+      const scope = h.principalScope(principalA);
+      const { ack, review } = yield* submitted(h, scope, 'LEGACY_MISS');
+      const recovery = h.inHandoff(principalA, {}, (service) =>
+        service.directSubmission(
+          { compositionRevision: 'rev-1', contextRef, scope },
+          { cartRef: ack.cartRef, revision: 2, submissionRef: review.reviewId },
         ),
-      ).toMatchObject({ code: 'cart_authority_denied' });
-      expect(yield* Effect.flip(context(review.reviewId, {}))).toMatchObject({ code: 'cart_authority_unavailable' });
-      expect(yield* h.revisionRows(ack.cartRef.resourceId)).toHaveLength(3);
-    }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+      );
+      expect(yield* Effect.flip(recovery)).toMatchObject({ code: 'cart_population_unavailable' });
+    }),
+  );
 
-it.live('rejects Order recovery when a legacy submission has no matching pricing authority', () =>
-  Effect.gen(function* missingPricing() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const { ack, review } = yield* submitted(h, scope, 'LEGACY_MISS');
-    const recovery = h.inHandoff(principalA, {}, (service) =>
-      service.directSubmission(
-        { compositionRevision: 'rev-1', contextRef, scope },
-        { cartRef: ack.cartRef, revision: 2, submissionRef: review.reviewId },
-      ),
-    );
-    expect(yield* Effect.flip(recovery)).toMatchObject({ code: 'cart_population_unavailable' });
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
-
-it.live('recovers legacy pricing from a matching confirmation on the submitted revision', () =>
-  Effect.gen(function* legacyPricing() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const { ack, pricing, review } = yield* submitted(h, scope, 'LEGACY_MATCH');
-    const recovered = yield* h.inHandoff(principalA, {}, (service) =>
-      service.directSubmission(
-        { compositionRevision: 'rev-1', contextRef, scope },
-        { cartRef: ack.cartRef, revision: 2, submissionRef: review.reviewId },
-      ),
-    );
-    expect(recovered.pricing).toEqual(pricing);
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+  suite.effect('recovers legacy pricing from a matching confirmation on the submitted revision', () =>
+    Effect.gen(function* legacyPricing() {
+      const h = yield* harness();
+      yield* h.initialize;
+      const scope = h.principalScope(principalA);
+      const { ack, pricing, review } = yield* submitted(h, scope, 'LEGACY_MATCH');
+      const recovered = yield* h.inHandoff(principalA, {}, (service) =>
+        service.directSubmission(
+          { compositionRevision: 'rev-1', contextRef, scope },
+          { cartRef: ack.cartRef, revision: 2, submissionRef: review.reviewId },
+        ),
+      );
+      expect(recovered.pricing).toEqual(pricing);
+    }),
+  );
+});

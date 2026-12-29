@@ -119,6 +119,7 @@ afterEach(unmountAll);
 describe('tag edit panel with one Save button', () => {
   it.live('one click on Save sends one update and shows it saved', () =>
     Effect.gen(function* saveOnce() {
+      yield* Layer.build(network);
       yield* mount;
       yield* typeName('VIP klient');
       yield* click(button('Uložit'));
@@ -130,11 +131,12 @@ describe('tag edit panel with one Save button', () => {
         patch: { name: 'VIP klient' },
       });
       expect(button('Uložit').disabled).toBe(true);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a tag someone else changed ends in a conflict, not an overwrite', () =>
     Effect.gen(function* conflict() {
+      yield* Layer.build(network);
       recordsAnswer = { ...records, tags: [{ ...vip, name: 'VIP změněný někým jiným' }] };
       yield* mount;
       yield* typeName('VIP klient');
@@ -144,6 +146,6 @@ describe('tag edit panel with one Save button', () => {
       expect(buttons('Načíst aktuální verzi')).toHaveLength(1);
       expect(reads).toHaveLength(1);
       expect(commands).toHaveLength(0);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

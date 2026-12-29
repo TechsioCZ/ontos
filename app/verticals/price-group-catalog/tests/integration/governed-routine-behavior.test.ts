@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, Option, Result, Schema } from 'effect';
+import { DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -808,7 +808,7 @@ it.live('executes the tenant-only Price Group lifecycle through the six governed
       // scheduled retirement stays in the Action's future no matter when the suite runs.
       const actionTrustedOperationAt = '2026-09-20T00:00:00.000Z';
       const actionRetirementEffectiveAt = '2026-10-01T00:00:00.000Z';
-      const actionRetirementPayload = Schema.decodeUnknownSync(RetirePriceGroupPayloadSchema)({
+      const actionRetirementPayload = yield* Schema.decodeUnknownEffect(RetirePriceGroupPayloadSchema)({
         effectiveAt: actionRetirementEffectiveAt,
         expectedCurrent: {
           catalogRevision: actionDbGroup.acceptedCatalogRevision,
@@ -819,7 +819,7 @@ it.live('executes the tenant-only Price Group lifecycle through the six governed
         },
         reason: 'Schedule retirement through the real Action and database path.',
       });
-      const actionDbRetirement = yield* Effect.gen(function* retireThroughActionAtPinnedClock() {
+      const retireAtPinnedTime = Effect.gen(function* retireThroughActionAtPinnedClock() {
         yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(actionTrustedOperationAt)));
         return yield* inScope((invoker) => {
           const collector = createActionCollector(
@@ -839,7 +839,12 @@ it.live('executes the tenant-only Price Group lifecycle through the six governed
             services: priceGroupCatalogPersistenceFromRoutineInvoker(invoker, scope),
           });
         });
-      }).pipe(Effect.provide(TestClock.layer()));
+      });
+      const actionDbRetirement = yield* Effect.scoped(
+        Layer.build(TestClock.layer()).pipe(
+          Effect.flatMap((clock) => retireAtPinnedTime.pipe(Effect.provideContext(clock))),
+        ),
+      );
       expect(actionDbRetirement.trustedOperationAt).toBe(actionTrustedOperationAt);
       expect(actionDbRetirement.retirementEffectiveAt).toBe(actionRetirementEffectiveAt);
       expect(Date.parse(actionDbRetirement.trustedOperationAt)).toBeLessThanOrEqual(

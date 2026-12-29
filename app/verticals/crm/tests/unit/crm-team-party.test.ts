@@ -123,7 +123,7 @@ describe('salespeople (CRM.md §8)', () => {
         registeredBy: 'p-lead',
       });
       const assigned = yield* ok(registered.state, { _tag: 'AssignClient', clientId: 'z', toSalespersonId: id }, lead);
-      const viewer = viewerFor(assigned.state, Schema.decodeUnknownSync(PrincipalIdSchema)('p-c'), {
+      const viewer = viewerFor(assigned.state, yield* Schema.decodeUnknownEffect(PrincipalIdSchema)('p-c'), {
         assign: false,
         readSelector: 'assigned',
         write: true,
@@ -156,7 +156,10 @@ describe('salespeople (CRM.md §8)', () => {
         lead,
       );
       expect(
-        salespersonOfPrincipal(deactivated.state.salespeople, Schema.decodeUnknownSync(PrincipalIdSchema)('p-a')),
+        salespersonOfPrincipal(
+          deactivated.state.salespeople,
+          yield* Schema.decodeUnknownEffect(PrincipalIdSchema)('p-a'),
+        ),
       ).toBeUndefined();
       expect(
         yield* failTag(deactivated.state, { _tag: 'AssignClient', clientId: 'z', toSalespersonId: 'a' }, lead),
@@ -178,7 +181,7 @@ describe('Party Registry links (CRM.md §3)', () => {
       );
       const linked = yield* ok(base, { _tag: 'LinkClientParty', clientId: 'z', partyRef: link }, lead, verified);
       const partyRef = linked.state.clients.items.find((entry) => entry.id === 'z')?.partyRef;
-      expect(partyRef === undefined ? undefined : Schema.encodeSync(PartyRefSchema)(partyRef)).toEqual({
+      expect(partyRef === undefined ? undefined : yield* Schema.encodeEffect(PartyRefSchema)(partyRef)).toEqual({
         counterpartyId: 'cp-1',
         linkedAt: at,
         linkedBy: 'p-lead',

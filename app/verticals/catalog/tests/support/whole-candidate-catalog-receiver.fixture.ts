@@ -40,7 +40,15 @@ import {
 } from '@app/core-runtime/modules/active-application-composition';
 import { ActiveApplicationCompositionSource } from '@app/core-runtime/testing/application-composition-source';
 import { staffAuthenticationNamespaceRegistryLayer } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { NodeCrypto, NodeHttpServer, NodeRuntime, NodeServices, NodeSink, NodeStream } from '@effect/platform-node';
+import {
+  NodeCrypto,
+  NodeFileSystem,
+  NodeHttpServer,
+  NodeRuntime,
+  NodeServices,
+  NodeSink,
+  NodeStream,
+} from '@effect/platform-node';
 import { Socket } from 'node:net';
 import { HttpApi, HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/effect-edge';
 import {
@@ -663,7 +671,7 @@ const serveCatalog = Effect.fn('WholeCandidateCatalog.serve')(function* serveCat
           {
             concurrency: 1,
           },
-        ).pipe(Effect.provideContext(runtimeContext), Effect.provide(population));
+        ).pipe(Effect.provideContext(runtimeContext));
   const [p, q] = products;
   yield* demand(p !== undefined && q !== undefined, 'product-sequence');
   if (p === undefined || q === undefined) {
@@ -906,7 +914,7 @@ const services = NodeServices.layer.pipe(
 if (process.argv.includes('--describe-whole-candidate')) {
   NodeRuntime.runMain(
     Effect.gen(function* describeActualCatalogReceiver() {
-      const filesystem = yield* FileSystem.FileSystem;
+      const filesystem = Context.get(yield* Layer.build(NodeFileSystem.layer), FileSystem.FileSystem);
       const contractDocument = yield* filesystem.readFileString(
         new URL('../../dist/public/.well-known/ontos-module-manifest.json', import.meta.url).pathname,
       );
@@ -929,18 +937,25 @@ if (process.argv.includes('--describe-whole-candidate')) {
       });
     }).pipe(
       Effect.flatMap((line) => Effect.sync(() => process.stdout.write(`${line}\n`))),
-      Effect.provide(services),
+      Effect.scoped,
     ),
   );
 }
 if (process.argv.includes('--serve-whole-candidate')) {
   NodeRuntime.runMain(
-    childProgram.pipe(
-      Effect.mapError((cause) =>
-        unavailable(Schema.is(WholeCandidateCatalogFixtureUnavailable)(cause) ? cause.stage : 'owned-catalog-child'),
-      ),
-      Effect.scoped,
-      Effect.provide(services),
+    Effect.scoped(
+      Effect.gen(function* serveWholeCandidate() {
+        const context = yield* Layer.build(services);
+        return yield* childProgram.pipe(
+          Effect.mapError((cause) =>
+            unavailable(
+              Schema.is(WholeCandidateCatalogFixtureUnavailable)(cause) ? cause.stage : 'owned-catalog-child',
+            ),
+          ),
+          Effect.scoped,
+          Effect.provideContext(context),
+        );
+      }),
     ),
   );
 }

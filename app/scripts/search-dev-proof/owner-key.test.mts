@@ -5,7 +5,7 @@ import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import { ShellAuthenticationApi } from '../../apps/shell-super-app/shared/browser-api.ts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import { publishAssortment, withOwnerApiKey } from './storefront.mts';
 
 const runId = '95cd8479-ca6c-4054-8791-0b448f3c1f3a';
@@ -50,19 +50,19 @@ const exercise = (scenario: typeof Scenario.Type) =>
     const keys: Redacted.Redacted[] = [];
     const bodies: Schema.JsonObject[] = [];
     const http = HttpClient.make((request, url) =>
-      Effect.suspend(() => {
+      Effect.gen(function* serveRequest() {
         calls.push(url.pathname);
         if (
           (url.pathname === issue && scenario === issueTimeout) ||
           (url.pathname === revoke && scenario === revokeTimeout)
         ) {
-          return Effect.never;
+          return yield* Effect.never;
         }
         if (Predicate.isTagged(request.body, 'Uint8Array')) {
           bodies.push(
-            Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(
+            yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.JsonObject))(
               new TextDecoder().decode(request.body.body),
-            ),
+            ).pipe(Effect.orDie),
           );
         }
         const lifecycle = {
@@ -75,22 +75,20 @@ const exercise = (scenario: typeof Scenario.Type) =>
           start: null,
         };
         if (url.pathname === revoke) {
-          return Effect.succeed(
-            HttpClientResponse.fromWeb(
-              request,
-              Response.json({
-                ...lifecycle,
-                cleanupPending: scenario === 'pending' || scenario === 'both',
-                enabled: false,
-              }),
-            ),
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              ...lifecycle,
+              cleanupPending: scenario === 'pending' || scenario === 'both',
+              enabled: false,
+            }),
           );
         }
         const response =
           scenario === lostReply
             ? new Response(null, { status: 503 })
             : Response.json({ ...lifecycle, secret: 'offline-only' });
-        return Effect.succeed(HttpClientResponse.fromWeb(request, response));
+        return HttpClientResponse.fromWeb(request, response);
       }),
     );
     const client = yield* HttpApiClient.make(ShellAuthenticationApi, { baseUrl: shellOrigin }).pipe(
@@ -140,7 +138,7 @@ const exercise = (scenario: typeof Scenario.Type) =>
     const exit = yield* Fiber.await(operation);
     const checks = yield* (yield* ProofRecorder).checks;
     return { bodies, calls, checks, exit, keys };
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 it.effect('revokes the issued binding and wipes the key on a publication defect', () =>
   Effect.gen(function* revokeAfterDefect() {
@@ -173,7 +171,7 @@ it.effect('retains the complete publication cause even if recording the defect f
       Effect.exit,
     );
     expect(exit).toEqual(Exit.failCause(original));
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('preserves typed publication failures without recording a defect', () =>

@@ -388,13 +388,8 @@ const basicCredentials = Buffer.from(`${principalId}:secret`).toString('base64')
 
 /** One token request, of which only the throttle, the key check and the Principal lookup are reached. */
 const tokenRequest = (verify: ApiKeyServiceContract['verify']) =>
-  issueStorefrontClientToken({
-    authorization: Redacted.make(`Basic ${basicCredentials}`),
-    limits: oneFailedAttempt,
-    payload: { grant_type: 'client_credentials' },
-    source: 'source-a',
-  }).pipe(
-    Effect.provide(
+  Effect.flatMap(
+    Layer.build(
       Layer.mergeAll(
         Layer.succeed(ApiKeyService, makeApiKeyServiceDouble({ verify })),
         Layer.succeed(
@@ -409,6 +404,16 @@ const tokenRequest = (verify: ApiKeyServiceContract['verify']) =>
         enrolledModuleCredentials([]),
       ),
     ),
+    (fixtureServices) =>
+      Effect.provideContext(
+        issueStorefrontClientToken({
+          authorization: Redacted.make(`Basic ${basicCredentials}`),
+          limits: oneFailedAttempt,
+          payload: { grant_type: 'client_credentials' },
+          source: 'source-a',
+        }),
+        fixtureServices,
+      ),
   );
 
 it.effect('gives the failed-attempt slot back when a token request is interrupted before its outcome', () =>

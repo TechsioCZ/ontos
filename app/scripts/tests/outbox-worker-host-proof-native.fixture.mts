@@ -4,7 +4,7 @@ import {
   resolveUltramodernReleaseIdentity,
   resolveUltramodernSourceRevision,
 } from '@modern-js/app-tools-extensions/release-identity';
-import { Array as EffectArray, Console, Effect, FileSystem, Order, Ref, Schema } from 'effect';
+import { Array as EffectArray, Console, Context, Effect, FileSystem, Layer, Order, Ref, Schema } from 'effect';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import { Command, Flag } from 'effect/cli';
 import { buildApplicationCompositionCatalog } from '../../packages/core-runtime/src/modules/application-composition-catalog.ts';
@@ -69,7 +69,7 @@ const nativeHostAdmissionControl = Effect.gen(function* nativeHostAdmissionContr
   });
   const documents = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
   const origin = yield* serveHostProofSource(documents);
-  const client = yield* HttpClient.HttpClient;
+  const client = Context.get(yield* Layer.build(FetchHttpClient.layer), HttpClient.HttpClient);
   assert.equal((yield* client.get(`${origin}/active`)).status, 503);
   const { artifacts, snapshot } = yield* deriveHostProofSnapshot({ artifact, origin, workspaceRoot });
   assert.equal(snapshot.composition.modules.length, topology.verticals.length);
@@ -142,7 +142,7 @@ const nativeHostAdmissionControl = Effect.gen(function* nativeHostAdmissionContr
     assert.equal(yield* contractResponse.text, module.contractDocument);
   }
   yield* Console.log('complete native host admission controls passed');
-}).pipe(Effect.scoped, Effect.provide(NodeServices.layer), Effect.provide(FetchHttpClient.layer));
+}).pipe(Effect.scoped);
 
 const signalControl = (failFinalizer: boolean) =>
   Effect.gen(function* scopedSignalControl() {

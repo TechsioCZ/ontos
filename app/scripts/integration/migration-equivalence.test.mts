@@ -4,7 +4,7 @@ import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { sql } from 'drizzle-orm';
 import { migrate } from 'drizzle-orm/pg-core/effect/session';
-import { Config, ConfigProvider, Effect, Layer, Redacted, Schema } from 'effect';
+import { Config, ConfigProvider, Context, Effect, Layer, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -172,14 +172,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServ
                 yield* admin.unsafe(`alter role current_user in database "${database}" set lock_timeout = '15s'`);
                 yield* Effect.scoped(
                   Effect.gen(function* inheritedMigrationBudgets() {
-                    const migrationClient = yield* PgClient.PgClient;
+                    const migration = yield* Layer.build(
+                      migrationDatabaseLayer('core').pipe(Layer.provide(Reactivity.layer)),
+                    );
+                    const migrationClient = Context.get(migration, PgClient.PgClient);
                     const budgets = yield* migrationClient.unsafe<{ lock_timeout: string; statement_timeout: string }>(
                       "select current_setting('lock_timeout') as lock_timeout, current_setting('statement_timeout') as statement_timeout",
                     );
                     expect(budgets).toEqual([{ lock_timeout: '15s', statement_timeout: '45s' }]);
                   }).pipe(
-                    Effect.provide(migrationDatabaseLayer('core').pipe(Layer.provide(Reactivity.layer))),
-                    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATABASE_ADMIN_URL: url.href }))),
+                    Effect.provideService(
+                      ConfigProvider.ConfigProvider,
+                      ConfigProvider.fromUnknown({ DATABASE_ADMIN_URL: url.href }),
+                    ),
                   ),
                 );
                 // Exercise the exact production CLI, including its native snapshot checks.

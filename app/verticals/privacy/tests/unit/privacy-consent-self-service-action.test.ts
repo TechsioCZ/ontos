@@ -265,7 +265,7 @@ const preparedFixture = Effect.fn('ConsentSelfServiceUnit.preparedFixture')(func
   const context = contextFor({ authority: owner }, recorded);
   const purposeServices = makeConsentDecisionServices(recorded);
   const at = DateTime.formatIso(yield* DateTime.now);
-  const subject = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
+  const subject = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)({
     createdAt: at,
     subject: {
       kind: 'DATA_SUBJECT',
@@ -313,7 +313,7 @@ describe('Consent self-service governed Action', () => {
     'uses an exclusive thirty-second deadline for profile and support facts, including a persistence wait',
     () =>
       Effect.gen(function* preparedCurrentnessDeadline() {
-        const supportRequest = Schema.decodeUnknownSync(ConsentSelfServicePayloadSchema)({
+        const supportRequest = yield* Schema.decodeUnknownEffect(ConsentSelfServicePayloadSchema)({
           ...portalRequest,
           path: {
             kind: 'SUPPORT_ASSISTED',
@@ -592,7 +592,7 @@ describe('Consent self-service governed Action', () => {
     Effect.gen(function* preparedPartyExpiry() {
       const at = '2026-09-15T10:00:00.000Z';
       yield* TestClock.setTime(Date.parse(at));
-      const party = Schema.decodeUnknownSync(PrivacySubjectOwnerEvidenceSchema)({
+      const party = yield* Schema.decodeUnknownEffect(PrivacySubjectOwnerEvidenceSchema)({
         observedAt: at,
         ownerRevision: 1,
         partyRef: {
@@ -630,7 +630,7 @@ describe('Consent self-service governed Action', () => {
       yield* TestClock.setTime(new Date('2026-10-23T12:00:00.000Z').getTime());
       const recorded: ConsentDecision[] = [];
       const acknowledgedAt = DateTime.formatIso(yield* DateTime.now);
-      const grant = Schema.decodeUnknownSync(ConsentSelfServicePayloadSchema)({
+      const grant = yield* Schema.decodeUnknownEffect(ConsentSelfServicePayloadSchema)({
         ...operationRequest,
         decision: 'GRANTED',
         path: { ...operationPath, operation: 'CONSENT_WRITE', operationRef: 'grant:A', requestRef: 'grant:A' },
@@ -668,7 +668,7 @@ describe('Consent self-service governed Action', () => {
       expect(retried.decision.effectiveAt).toBe(acknowledgedAt);
       expect(recorded[0]?.effectiveAt).toBe(withdrawnAt);
       expect(retried.decision.recordedAt).toBe(DateTime.formatIso(yield* DateTime.now));
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect(
@@ -774,11 +774,11 @@ describe('Consent self-service governed Action', () => {
   it.effect('runs portal authority resolution through the public Action handler', () =>
     Effect.gen(function* runsPortalAction() {
       const result = yield* handleConsentSelfService(
-        Schema.decodeUnknownSync(ConsentSelfServicePayloadSchema)(portalRequest),
+        yield* Schema.decodeUnknownEffect(ConsentSelfServicePayloadSchema)(portalRequest),
         contextFor({ authority: authority(portsFor({ portal: portalFact })) }),
       );
 
-      expect(Schema.encodeUnknownSync(ConsentSelfServiceResultSchema)(result).decision).toMatchObject({
+      expect((yield* Schema.encodeUnknownEffect(ConsentSelfServiceResultSchema)(result)).decision).toMatchObject({
         decision: 'WITHDRAWN',
         flowEvidenceTrust: 'TRUSTED_OPERATION_CONTEXT',
         noticeEvidenceRefs: ['notice:action-test'],
@@ -789,7 +789,7 @@ describe('Consent self-service governed Action', () => {
   it.effect('runs non-account operation proof resolution through the public Action handler', () =>
     Effect.gen(function* runsOperationAction() {
       const result = yield* handleConsentSelfService(
-        Schema.decodeUnknownSync(ConsentSelfServicePayloadSchema)(operationRequest),
+        yield* Schema.decodeUnknownEffect(ConsentSelfServicePayloadSchema)(operationRequest),
         contextFor({ authority: authority(portsFor({ operation: operationFact })) }),
       );
 
@@ -802,7 +802,7 @@ describe('Consent self-service governed Action', () => {
     Effect.gen(function* recordsConsent() {
       const recorded: ConsentDecision[] = [];
       const result = yield* handleConsentSelfService(
-        Schema.decodeUnknownSync(ConsentSelfServicePayloadSchema)(operationRequest),
+        yield* Schema.decodeUnknownEffect(ConsentSelfServicePayloadSchema)(operationRequest),
         contextFor({ authority: authority(portsFor({ operation: operationFact })) }, recorded),
       );
 
@@ -817,7 +817,7 @@ describe('Consent self-service governed Action', () => {
       const recorded: ConsentDecision[] = [];
       const error = yield* Effect.flip(
         handleConsentSelfService(
-          Schema.decodeUnknownSync(ConsentSelfServicePayloadSchema)(portalRequest),
+          yield* Schema.decodeUnknownEffect(ConsentSelfServicePayloadSchema)(portalRequest),
           contextFor(
             {
               authority: authority(portsFor({ portal: { ...portalFact, permissions: [] } })),
@@ -836,7 +836,7 @@ describe('Consent self-service governed Action', () => {
     Effect.gen(function* rejectsUnavailableAuthority() {
       const error = yield* Effect.flip(
         handleConsentSelfService(
-          Schema.decodeUnknownSync(ConsentSelfServicePayloadSchema)(portalRequest),
+          yield* Schema.decodeUnknownEffect(ConsentSelfServicePayloadSchema)(portalRequest),
           contextFor({ authority: consentSelfServiceAuthorityUnavailable }),
         ),
       );
@@ -848,7 +848,7 @@ describe('Consent self-service governed Action', () => {
 
   it.effect('rejects a self-service Purpose reference from another tenant', () =>
     Effect.gen(function* rejectsCrossTenantPurpose() {
-      const request = Schema.decodeUnknownSync(ConsentSelfServicePayloadSchema)({
+      const request = yield* Schema.decodeUnknownEffect(ConsentSelfServicePayloadSchema)({
         ...operationRequest,
         scope: {
           ...operationRequest.scope,
@@ -873,7 +873,7 @@ describe('Consent self-service governed Action', () => {
     Effect.gen(function* rejectsOmittedRequiredDimension() {
       const error = yield* Effect.flip(
         handleConsentSelfService(
-          Schema.decodeUnknownSync(ConsentSelfServicePayloadSchema)(operationRequest),
+          yield* Schema.decodeUnknownEffect(ConsentSelfServicePayloadSchema)(operationRequest),
           contextFor({ authority: authority(portsFor({ operation: operationFact })) }, [], ['COMMUNICATION_CHANNEL']),
         ),
       );

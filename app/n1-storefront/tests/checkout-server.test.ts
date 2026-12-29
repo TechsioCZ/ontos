@@ -1,6 +1,6 @@
-import { describe, expect } from "@rstest/core";
+import { expect } from "@rstest/core";
 import { it } from "effect-rstest";
-import { Effect, Fiber, Result, Schema } from "effect";
+import { Layer, Effect, Fiber, Result, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import type { OrderSchema } from "@app/merchandise-storefront-contracts/merchandise-model";
@@ -276,194 +276,187 @@ const customerOrder = {
   partyId: customerAccount.partyId,
 };
 
-describe("checkout derives customer ownership from fresh native Portal admission", () => {
-  it.effect("ends at the edge's refusal of the Portal relay before any Action", () =>
-    Effect.gen(function* refusedPortalGate() {
-      const owner = backend({ portalGatewayStatus: 403 });
-      const input = yield* decode();
-      const result = yield* submitCheckoutWithConfiguration(config, input, customerContext()).pipe(
-        Effect.result,
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-      );
-      expect(Result.isFailure(result)).toBe(true);
-      if (Result.isFailure(result)) {
-        // The Storefront API answers the refusal of the storefront itself; the customer is never inferred.
-        expect(result.failure.state).toBe("unavailable");
-      }
-      expect(
-        owner.calls.filter((call) => call.url.endsWith("/place-storefront-order")),
-      ).toHaveLength(0);
-    }),
-  );
-  for (const mode of ["quote", "place"] as const) {
-    it.effect(`binds ${mode} to the admitted account and Party, never the contact email`, () =>
-      Effect.gen(function* customerCheckout() {
-        const owner = backend();
-        const input = yield* decode({ ...draft, mode });
+it.layer(FetchHttpClient.layer)(
+  "checkout derives customer ownership from fresh native Portal admission",
+  (suite) => {
+    suite.effect("ends at the edge's refusal of the Portal relay before any Action", () =>
+      Effect.gen(function* refusedPortalGate() {
+        const owner = backend({ portalGatewayStatus: 403 });
+        const input = yield* decode();
         const result = yield* submitCheckoutWithConfiguration(
           config,
           input,
           customerContext(),
-        ).pipe(
-          Effect.provide(FetchHttpClient.layer),
-          Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-        );
-        expect(result.outcome).toBe(mode === "quote" ? "VALID" : "PLACED");
-        // N1 admits the shopper and the edge proves the same account again before placing.
-        const admission = owner.calls.filter((call) => call.url.endsWith("/customer-account"));
-        expect(admission).toHaveLength(2);
-        expect(admission[0]?.headers.get("cookie")).toContain("commerce-portal.session");
-        expect(admission[0]?.headers.get("cookie")).not.toContain("staff.session");
-        const actions = owner.calls.filter((call) => call.url.endsWith("/place-storefront-order"));
-        expect(actions).toHaveLength(1);
-        const payload = yield* Effect.promise(() => actions[0]?.json());
-        expect(payload.command).toMatchObject({
-          contact: { email: draft.contact.email },
-          customerAccountId: customerAccount.id,
-          dryRun: mode === "quote",
-          partyId: customerAccount.partyId,
-        });
-        expect(JSON.stringify(result)).not.toContain(customerAccount.id);
-        expect(JSON.stringify(result)).not.toContain(customerAccount.partyId);
+        ).pipe(Effect.result, Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
+        expect(Result.isFailure(result)).toBe(true);
+        if (Result.isFailure(result)) {
+          // The Storefront API answers the refusal of the storefront itself; the customer is never inferred.
+          expect(result.failure.state).toBe("unavailable");
+        }
+        expect(
+          owner.calls.filter((call) => call.url.endsWith("/place-storefront-order")),
+        ).toHaveLength(0);
       }),
     );
-  }
-
-  for (const options of [
-    { portalAnonymous: true },
-    { portalStatus: 403 },
-    { portalStatus: 503 },
-    { portalAccount: { ...customerAccount, tenantId: config.legalEntityId } },
-  ] satisfies BackendOptions[]) {
-    it.effect(
-      `never silently places as guest when Portal cookies cannot admit: ${JSON.stringify(options)}`,
-      () =>
-        Effect.gen(function* noGuestDowngrade() {
-          const owner = backend(options);
-          const input = yield* decode();
-          const outcome = yield* submitCheckoutWithConfiguration(
+    for (const mode of ["quote", "place"] as const) {
+      suite.effect(`binds ${mode} to the admitted account and Party, never the contact email`, () =>
+        Effect.gen(function* customerCheckout() {
+          const owner = backend();
+          const input = yield* decode({ ...draft, mode });
+          const result = yield* submitCheckoutWithConfiguration(
             config,
             input,
             customerContext(),
-          ).pipe(
-            Effect.result,
-            Effect.provide(FetchHttpClient.layer),
-            Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
+          ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
+          expect(result.outcome).toBe(mode === "quote" ? "VALID" : "PLACED");
+          // N1 admits the shopper and the edge proves the same account again before placing.
+          const admission = owner.calls.filter((call) => call.url.endsWith("/customer-account"));
+          expect(admission).toHaveLength(2);
+          expect(admission[0]?.headers.get("cookie")).toContain("commerce-portal.session");
+          expect(admission[0]?.headers.get("cookie")).not.toContain("staff.session");
+          const actions = owner.calls.filter((call) =>
+            call.url.endsWith("/place-storefront-order"),
           );
-          expect(Result.isFailure(outcome)).toBe(true);
-          expect(
-            owner.calls.filter((call) => call.url.endsWith("/place-storefront-order")),
-          ).toHaveLength(0);
+          expect(actions).toHaveLength(1);
+          const payload = yield* Effect.promise(() => actions[0]?.json());
+          expect(payload.command).toMatchObject({
+            contact: { email: draft.contact.email },
+            customerAccountId: customerAccount.id,
+            dryRun: mode === "quote",
+            partyId: customerAccount.partyId,
+          });
+          expect(JSON.stringify(result)).not.toContain(customerAccount.id);
+          expect(JSON.stringify(result)).not.toContain(customerAccount.partyId);
         }),
-    );
-  }
-
-  it.effect("recovers the customer's canonical receipt without another Action", () =>
-    Effect.gen(function* ownedReceipt() {
-      const owner = backend({ existingOrder: customerOrder });
-      const result = yield* recoverCheckoutWithConfiguration(
-        config,
-        { clientRequestId, locale: "cs", scope },
-        customerContext(),
-      ).pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
-      expect(result).toMatchObject({
-        result: { orderId: order.id, receipt: { contact: order.contact } },
-        state: "confirmed",
-      });
-      expect(
-        owner.calls.filter((call) => call.url.endsWith("/place-storefront-order")),
-      ).toHaveLength(0);
-      expect(JSON.stringify(result)).not.toContain(customerAccount.id);
-    }),
-  );
+    }
 
-  for (const portalAccount of [
-    { ...customerAccount, id: "71000000-0000-4000-8000-000000000090" },
-    { ...customerAccount, partyId: "71000000-0000-4000-8000-000000000090" },
-  ]) {
-    it.effect(
-      `denies a customer receipt unless BOTH subject fields match: ${portalAccount.id}/${portalAccount.partyId}`,
+    for (const options of [
+      { portalAnonymous: true },
+      { portalStatus: 403 },
+      { portalStatus: 503 },
+      { portalAccount: { ...customerAccount, tenantId: config.legalEntityId } },
+    ] satisfies BackendOptions[]) {
+      suite.effect(
+        `never silently places as guest when Portal cookies cannot admit: ${JSON.stringify(options)}`,
+        () =>
+          Effect.gen(function* noGuestDowngrade() {
+            const owner = backend(options);
+            const input = yield* decode();
+            const outcome = yield* submitCheckoutWithConfiguration(
+              config,
+              input,
+              customerContext(),
+            ).pipe(Effect.result, Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
+            expect(Result.isFailure(outcome)).toBe(true);
+            expect(
+              owner.calls.filter((call) => call.url.endsWith("/place-storefront-order")),
+            ).toHaveLength(0);
+          }),
+      );
+    }
+
+    suite.effect("recovers the customer's canonical receipt without another Action", () =>
+      Effect.gen(function* ownedReceipt() {
+        const owner = backend({ existingOrder: customerOrder });
+        const result = yield* recoverCheckoutWithConfiguration(
+          config,
+          { clientRequestId, locale: "cs", scope },
+          customerContext(),
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
+        expect(result).toMatchObject({
+          result: { orderId: order.id, receipt: { contact: order.contact } },
+          state: "confirmed",
+        });
+        expect(
+          owner.calls.filter((call) => call.url.endsWith("/place-storefront-order")),
+        ).toHaveLength(0);
+        expect(JSON.stringify(result)).not.toContain(customerAccount.id);
+      }),
+    );
+
+    for (const portalAccount of [
+      { ...customerAccount, id: "71000000-0000-4000-8000-000000000090" },
+      { ...customerAccount, partyId: "71000000-0000-4000-8000-000000000090" },
+    ]) {
+      suite.effect(
+        `denies a customer receipt unless BOTH subject fields match: ${portalAccount.id}/${portalAccount.partyId}`,
+        () =>
+          Effect.gen(function* noForeignReceipt() {
+            const owner = backend({ existingOrder: customerOrder, portalAccount });
+            const result = yield* recoverCheckoutWithConfiguration(
+              config,
+              { clientRequestId, locale: "cs", scope },
+              customerContext(),
+            ).pipe(Effect.result, Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
+            expect(Result.isFailure(result)).toBe(true);
+            expect(JSON.stringify(result)).not.toContain(order.contact.email);
+            expect(
+              owner.calls.filter((call) => call.url.endsWith("/place-storefront-order")),
+            ).toHaveLength(0);
+          }),
+      );
+    }
+
+    suite.effect("keeps a historical guest nonce guest after the browser later logs in", () =>
+      Effect.gen(function* guestRemainsGuest() {
+        const owner = backend({ existingOrder: order });
+        const input = yield* decode();
+        const result = yield* submitCheckoutWithConfiguration(
+          config,
+          input,
+          customerContext(),
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
+        expect(result).toMatchObject({ orderId: order.id, outcome: "REPLAYED" });
+        expect(
+          owner.calls.filter((call) => call.url.endsWith("/place-storefront-order")),
+        ).toHaveLength(0);
+      }),
+    );
+    suite.effect(
+      "reauthenticates placement instead of reusing the identity from a prior quote",
       () =>
-        Effect.gen(function* noForeignReceipt() {
-          const owner = backend({ existingOrder: customerOrder, portalAccount });
-          const result = yield* recoverCheckoutWithConfiguration(
-            config,
-            { clientRequestId, locale: "cs", scope },
-            customerContext(),
-          ).pipe(
-            Effect.result,
-            Effect.provide(FetchHttpClient.layer),
-            Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
+        Effect.gen(function* freshPlacementIdentity() {
+          const quotedOwner = backend();
+          const quoted = yield* decode({ ...draft, mode: "quote" });
+          yield* submitCheckoutWithConfiguration(config, quoted, customerContext()).pipe(
+            Effect.provideService(FetchHttpClient.Fetch, quotedOwner.fetch),
           );
-          expect(Result.isFailure(result)).toBe(true);
-          expect(JSON.stringify(result)).not.toContain(order.contact.email);
-          expect(
-            owner.calls.filter((call) => call.url.endsWith("/place-storefront-order")),
-          ).toHaveLength(0);
+          const changedAccount = {
+            ...customerAccount,
+            id: "71000000-0000-4000-8000-000000000089",
+            partyId: "71000000-0000-4000-8000-000000000088",
+          };
+          const placedOwner = backend({ portalAccount: changedAccount });
+          const input = yield* decode();
+          yield* submitCheckoutWithConfiguration(config, input, customerContext()).pipe(
+            Effect.provideService(FetchHttpClient.Fetch, placedOwner.fetch),
+          );
+          const action = placedOwner.calls.find((call) =>
+            call.url.endsWith("/place-storefront-order"),
+          );
+          expect(action).toBeDefined();
+          if (action === undefined) {
+            return;
+          }
+          const payload = yield* Effect.promise(() => action.json());
+          expect(payload.command).toMatchObject({
+            customerAccountId: changedAccount.id,
+            partyId: changedAccount.partyId,
+          });
         }),
     );
-  }
+  },
+);
 
-  it.effect("keeps a historical guest nonce guest after the browser later logs in", () =>
-    Effect.gen(function* guestRemainsGuest() {
-      const owner = backend({ existingOrder: order });
-      const input = yield* decode();
-      const result = yield* submitCheckoutWithConfiguration(config, input, customerContext()).pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-      );
-      expect(result).toMatchObject({ orderId: order.id, outcome: "REPLAYED" });
-      expect(
-        owner.calls.filter((call) => call.url.endsWith("/place-storefront-order")),
-      ).toHaveLength(0);
-    }),
-  );
-  it.effect("reauthenticates placement instead of reusing the identity from a prior quote", () =>
-    Effect.gen(function* freshPlacementIdentity() {
-      const quotedOwner = backend();
-      const quoted = yield* decode({ ...draft, mode: "quote" });
-      yield* submitCheckoutWithConfiguration(config, quoted, customerContext()).pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, quotedOwner.fetch),
-      );
-      const changedAccount = {
-        ...customerAccount,
-        id: "71000000-0000-4000-8000-000000000089",
-        partyId: "71000000-0000-4000-8000-000000000088",
-      };
-      const placedOwner = backend({ portalAccount: changedAccount });
-      const input = yield* decode();
-      yield* submitCheckoutWithConfiguration(config, input, customerContext()).pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, placedOwner.fetch),
-      );
-      const action = placedOwner.calls.find((call) => call.url.endsWith("/place-storefront-order"));
-      expect(action).toBeDefined();
-      if (action === undefined) {
-        return;
-      }
-      const payload = yield* Effect.promise(() => action.json());
-      expect(payload.command).toMatchObject({
-        customerAccountId: changedAccount.id,
-        partyId: changedAccount.partyId,
-      });
-    }),
-  );
-});
-
-describe("owner-backed guest checkout", () => {
+it.layer(FetchHttpClient.layer)("owner-backed guest checkout", (suite) => {
   for (const mode of ["quote", "place"] as const) {
-    it.effect(`never treats a parked ${mode} proposal as a committed owner result`, () =>
+    suite.effect(`never treats a parked ${mode} proposal as a committed owner result`, () =>
       Effect.gen(function* parkedCheckout() {
         const owner = backend({ proposal: true });
         const input = yield* decode({ ...draft, mode });
         const result = yield* submitCheckoutWithConfiguration(config, input).pipe(
           Effect.result,
-          Effect.provide(FetchHttpClient.layer),
           Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
         );
         expect(Result.isFailure(result)).toBe(true);
@@ -509,11 +502,10 @@ describe("owner-backed guest checkout", () => {
       false,
     );
   });
-  it.effect("uses explicit COUNTRY jurisdiction rather than the UI language", () =>
+  suite.effect("uses explicit COUNTRY jurisdiction rather than the UI language", () =>
     Effect.gen(function* ownerCountry() {
       const owner = backend({ locale: "en" });
       const context = yield* readCheckoutContext(config, "en").pipe(
-        Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(context.countryCodes).toEqual(["CZ"]);
@@ -527,7 +519,7 @@ describe("owner-backed guest checkout", () => {
       });
     }),
   );
-  it.effect("refuses a foreign tenant before any network call", () =>
+  suite.effect("refuses a foreign tenant before any network call", () =>
     Effect.gen(function* noForeignScope() {
       const owner = backend();
       const input = yield* decode({
@@ -536,7 +528,6 @@ describe("owner-backed guest checkout", () => {
       });
       const result = yield* submitCheckoutWithConfiguration(config, input).pipe(
         Effect.result,
-        Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(Result.isFailure(result)).toBe(true);
@@ -550,13 +541,12 @@ describe("owner-backed guest checkout", () => {
     { shippingMethod: "ZASILKOVNA" } satisfies Pick<CheckoutRequest, "shippingMethod">,
     { expectedShippingPriceMinor: 0 },
   ]) {
-    it.effect(`does not send unsupported or stale shipping ${JSON.stringify(changes)}`, () =>
+    suite.effect(`does not send unsupported or stale shipping ${JSON.stringify(changes)}`, () =>
       Effect.gen(function* rejectShipping() {
         const owner = backend();
         const input = yield* decode({ ...draft, ...changes });
         const result = yield* submitCheckoutWithConfiguration(config, input).pipe(
           Effect.result,
-          Effect.provide(FetchHttpClient.layer),
           Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
         );
         expect(Result.isFailure(result)).toBe(true);
@@ -569,12 +559,11 @@ describe("owner-backed guest checkout", () => {
       }),
     );
   }
-  it.effect("quotes shipping-inclusive owner amounts without placing an order", () =>
+  suite.effect("quotes shipping-inclusive owner amounts without placing an order", () =>
     Effect.gen(function* nativeQuote() {
       const owner = backend();
       const input = yield* decode({ ...draft, mode: "quote" });
       const result = yield* submitCheckoutWithConfiguration(config, input).pipe(
-        Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(result).toMatchObject({
@@ -600,12 +589,11 @@ describe("owner-backed guest checkout", () => {
       expect(payload.command.clientRequestId).not.toBe(clientRequestId);
     }),
   );
-  it.effect("places once with a stable native key and preserves only supported guest data", () =>
+  suite.effect("places once with a stable native key and preserves only supported guest data", () =>
     Effect.gen(function* nativePlacement() {
       const owner = backend();
       const input = yield* decode();
       const result = yield* submitCheckoutWithConfiguration(config, input).pipe(
-        Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(result).toMatchObject({
@@ -633,13 +621,12 @@ describe("owner-backed guest checkout", () => {
     }),
   );
   for (const options of [{ actionStatus: 503 }, { badPlacedProof: true }]) {
-    it.effect(`keeps an uncertain placement after ${JSON.stringify(options)}`, () =>
+    suite.effect(`keeps an uncertain placement after ${JSON.stringify(options)}`, () =>
       Effect.gen(function* uncertainPlacement() {
         const owner = backend(options);
         const input = yield* decode();
         const result = yield* submitCheckoutWithConfiguration(config, input).pipe(
           Effect.result,
-          Effect.provide(FetchHttpClient.layer),
           Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
         );
         expect(Result.isFailure(result)).toBe(true);
@@ -654,12 +641,11 @@ describe("owner-backed guest checkout", () => {
       }),
     );
   }
-  it.effect("returns native commit evidence without another HTTP request", () =>
+  suite.effect("returns native commit evidence without another HTTP request", () =>
     Effect.gen(function* placedWithoutReceiptDelay() {
       const owner = backend({ noReceipt: true });
       const input = yield* decode();
       const result = yield* submitCheckoutWithConfiguration(config, input).pipe(
-        Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(result).toMatchObject({ orderId: "order-1", outcome: "PLACED", receipt: null });
@@ -669,17 +655,14 @@ describe("owner-backed guest checkout", () => {
       );
     }),
   );
-  it.effect("recovers the canonical guest receipt without another Action", () =>
+  suite.effect("recovers the canonical guest receipt without another Action", () =>
     Effect.gen(function* readonlyRecovery() {
       const owner = backend({ existingOrder: order });
       const result = yield* recoverCheckoutWithConfiguration(config, {
         clientRequestId,
         locale: "cs",
         scope: draft.scope,
-      }).pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-      );
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
       expect(result).toMatchObject({
         result: {
           lines: [{ lineTotalMinor: null }],
@@ -735,7 +718,7 @@ describe("owner-backed guest checkout", () => {
       });
     }),
   );
-  it.effect("enriches fifty exact products in three bounded card reads", () =>
+  suite.effect("enriches fifty exact products in three bounded card reads", () =>
     Effect.gen(function* boundedReceiptMedia() {
       const lines = Array.from({ length: 50 }).map((_, index) => savedLine(index));
       const owner = backend({ existingOrder: { ...order, lines } });
@@ -743,10 +726,7 @@ describe("owner-backed guest checkout", () => {
         clientRequestId,
         locale: "cs",
         scope,
-      }).pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-      );
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
       expect(recovery.state).toBe("confirmed");
       if (recovery.state === "confirmed") {
         expect(recovery.result.productPresentation).toHaveLength(50);
@@ -780,7 +760,7 @@ describe("owner-backed guest checkout", () => {
       expect(owner.calls).toHaveLength(6);
     }),
   );
-  it.effect("deduplicates product reads while preserving separate saved variants", () =>
+  suite.effect("deduplicates product reads while preserving separate saved variants", () =>
     Effect.gen(function* sharedProductMedia() {
       const lines = ["small", "large"].map(
         (variantId): (typeof OrderSchema.Encoded)["lines"][number] => ({
@@ -799,10 +779,7 @@ describe("owner-backed guest checkout", () => {
         clientRequestId,
         locale: "cs",
         scope,
-      }).pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-      );
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
       expect(recovery).toMatchObject({
         result: {
           lines: [{ variantName: "Saved small" }, { variantName: "Saved large" }],
@@ -826,7 +803,7 @@ describe("owner-backed guest checkout", () => {
     { market: catalogMarket, products: [{ id: "product-1" }] },
     { market: catalogMarket, products: [{ ...catalogProduct, slug: "" }] },
   ]) {
-    it.effect(
+    suite.effect(
       `keeps confirmed order when optional catalog data is invalid ${JSON.stringify(catalogBody)}`,
       () =>
         Effect.gen(function* optionalMediaCannotLoseOrder() {
@@ -835,10 +812,7 @@ describe("owner-backed guest checkout", () => {
             clientRequestId,
             locale: "cs",
             scope,
-          }).pipe(
-            Effect.provide(FetchHttpClient.layer),
-            Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-          );
+          }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
           expect(recovery).toMatchObject({
             result: {
               lines: [{ name: "Triko", quantity: 2, unitPriceMinor: 1210 }],
@@ -856,7 +830,7 @@ describe("owner-backed guest checkout", () => {
         }),
     );
   }
-  it.effect(
+  suite.effect(
     "keeps confirmation after optional media denial and skips more than fifty product IDs",
     () =>
       Effect.gen(function* optionalMediaBounds() {
@@ -875,10 +849,7 @@ describe("owner-backed guest checkout", () => {
             clientRequestId,
             locale: "cs",
             scope,
-          }).pipe(
-            Effect.provide(FetchHttpClient.layer),
-            Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-          );
+          }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
           expect(recovery.state).toBe("confirmed");
           if (recovery.state === "confirmed") {
             expect(recovery.result).not.toHaveProperty("productPresentation");
@@ -892,7 +863,7 @@ describe("owner-backed guest checkout", () => {
       const owner = backend({ catalogStall: true, existingOrder: order });
       const fiber = yield* Effect.forkChild(
         recoverCheckoutWithConfiguration(config, { clientRequestId, locale: "cs", scope }).pipe(
-          Effect.provide(FetchHttpClient.layer),
+          Effect.provideContext(yield* Layer.build(FetchHttpClient.layer)),
           Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
         ),
       );
@@ -912,7 +883,7 @@ describe("owner-backed guest checkout", () => {
     { ...order, clientRequestId: "different-nonce" },
     { ...order, market: { ...order.market, marketId: "71000000-0000-4000-8000-000000000095" } },
   ]) {
-    it.effect(
+    suite.effect(
       `rejects a foreign recovery record ${foreign.clientRequestId}/${foreign.market.marketId}`,
       () =>
         Effect.gen(function* protectRecovery() {
@@ -921,11 +892,7 @@ describe("owner-backed guest checkout", () => {
             clientRequestId,
             locale: "cs",
             scope: draft.scope,
-          }).pipe(
-            Effect.result,
-            Effect.provide(FetchHttpClient.layer),
-            Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-          );
+          }).pipe(Effect.result, Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
           expect(Result.isFailure(result)).toBe(true);
           if (Result.isFailure(result)) {
             expect(result.failure.state).toBe("unavailable");
@@ -933,17 +900,14 @@ describe("owner-backed guest checkout", () => {
         }),
     );
   }
-  it.effect("does not treat a missing receipt as permission to submit a new order", () =>
+  suite.effect("does not treat a missing receipt as permission to submit a new order", () =>
     Effect.gen(function* notFoundIsUnconfirmed() {
       const owner = backend();
       const result = yield* recoverCheckoutWithConfiguration(config, {
         clientRequestId,
         locale: "cs",
         scope: draft.scope,
-      }).pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-      );
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
       expect(result).toEqual({ state: "unconfirmed" });
       expect(owner.calls).toHaveLength(3);
     }),

@@ -220,6 +220,7 @@ afterEach(unmountAll);
 
 it.live('reordering and removing change only the draft; Uložit sends the gallery once, naming its version', () =>
   Effect.gen(function* reorderThenSave() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount();
     expect(buttons(labels.save)).toHaveLength(1);
@@ -239,11 +240,12 @@ it.live('reordering and removing change only the draft; Uložit sends the galler
     ]);
     // The settings did not change, so only the gallery was sent.
     expect(settingsRequests).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an uploaded picture is stored at once but reaches the e-shop only with Uložit', () =>
   Effect.gen(function* uploadThenSave() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const stagedDone = yield* Deferred.make<true>();
     yield* mountWith({
@@ -268,11 +270,12 @@ it.live('an uploaded picture is stored at once but reaches the e-shop only with 
     expect(gallerySaves()).toEqual([
       { change: { _tag: 'Set', images: [first, second, staged] }, named: '2026-10-20T09:00:00.000Z' },
     ]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a save over someone else’s newer change is refused as a conflict and keeps the draft', () =>
   Effect.gen(function* staleSave() {
+    yield* Layer.build(network);
     galleryAnswer = Effect.fail(conflict);
     yield* pinTestDocument;
     yield* mount();
@@ -284,11 +287,12 @@ it.live('a save over someone else’s newer change is refused as a conflict and 
     expect(gallerySaves()).toHaveLength(1);
     expect(committed).toEqual([]);
     expect(tiles()).toBe(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an untouched gallery leaves without asking', () =>
   Effect.gen(function* untouched() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const view = yield* mount();
     yield* Effect.promise(() =>
@@ -299,13 +303,14 @@ it.live('an untouched gallery leaves without asking', () =>
     yield* networkIdle;
     expect(view.router.state.location.pathname).toBe('/cs/other');
     expect(buttons(labels.stay)).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live(
   'settings saved before a refused gallery stay saved; the gallery reason shows and Uložit retries it alone',
   () =>
     Effect.gen(function* partlySaved() {
+      yield* Layer.build(network);
       galleryAnswer = Effect.fail(ineligible);
       yield* pinTestDocument;
       yield* mountWith({ canWrite: true });
@@ -330,11 +335,12 @@ it.live(
         { change: { _tag: 'Set', images: [second] }, named: '2026-10-20T09:00:01.000Z' },
         { change: { _tag: 'Set', images: [second] }, named: '2026-10-20T09:00:01.000Z' },
       ]);
-    }).pipe(Effect.provide(network)),
+    }),
 );
 
 it.live('a name the ERP owns is read-only with one line why; the languages it does not send stay editable', () =>
   Effect.gen(function* sourceOwnedNames() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountWith({
       canWrite: true,
@@ -347,5 +353,5 @@ it.live('a name the ERP owns is read-only with one line why; the languages it do
     });
     expect([field('eshop-name-en').disabled, field('eshop-slug-en').disabled]).toEqual([true, true]);
     expect([field('eshop-name-sk').disabled, field('eshop-slug-sk').disabled]).toEqual([false, false]);
-  }).pipe(Effect.provide(network)),
+  }),
 );

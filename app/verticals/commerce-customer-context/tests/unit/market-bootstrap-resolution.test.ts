@@ -46,7 +46,7 @@ import { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalo
 import { CallForbiddenSchema, CallUnavailableSchema, RequestExecutionSchema } from '@app/core-runtime/sdk';
 import type { CallOutcome } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { DateTime, Deferred, Effect, Option, Schema } from 'effect';
+import { Layer, DateTime, Deferred, Effect, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -448,7 +448,7 @@ describe('Governed Market bootstrap resolution', () => {
       });
       const explicitOutcomes: readonly ResolveCommerceMarketResponse[] = [
         resolved(firstTuple, 'EXPLICIT'),
-        Schema.decodeUnknownSync(ResolveCommerceMarketResponseSchema)({
+        yield* Schema.decodeUnknownEffect(ResolveCommerceMarketResponseSchema)({
           outcome: 'MARKET_NOT_ALLOWED_FOR_STOREFRONT',
           reason: 'The explicitly selected Market is not eligible for this Storefront',
         }),
@@ -1138,113 +1138,116 @@ const discoveryComposition = Effect.gen(function* discoveryComposition() {
   return { deployment: consumer.deployment, host, snapshot };
 });
 
+const guestCompositionScenario = Effect.gen(function* guestComposition() {
+  const { deployment, host, snapshot } = yield* discoveryComposition;
+  const { revision } = snapshot.composition;
+  const principal = storefrontScopeForGuest(revision);
+  const marketTuple = { ...firstTuple, channel: 'B2C' as const, supportedLocales: ['cs-CZ'] };
+  const callContext = { ...principal, correlationId: scope.correlationId };
+  const harness = yield* makeReadTestHarness({
+    access: 'allowed',
+    applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+    compositionRevision: revision,
+    executeOwnerQuery: () => Effect.die('Explicit Guest discovery has no local business query'),
+    expectedDeployment: deployment,
+    moduleCallRoute: {
+      send: ({ encodedInput, operation }) =>
+        Effect.gen(function* send() {
+          const provider = operation.provider.entrypointKey;
+          if (provider === guestStorefrontDiscoveryContextCalls.currentStorefront.operation.provider.entrypointKey) {
+            const request = yield* Schema.decodeUnknownEffect(
+              guestStorefrontDiscoveryContextCalls.currentStorefront.operation.request,
+            )(encodedInput).pipe(Effect.orDie);
+            return {
+              _tag: 'Answered' as const,
+              encoded: {
+                ...request,
+                allowedChannels: ['B2C'],
+                allowedOrigins: [],
+                effectiveInterval: { effectiveFrom: request.effectiveAt },
+                lifecycle: 'ACTIVE',
+                observedAt: request.effectiveAt,
+                outcome: 'CURRENT',
+                ownerRevision: 'registry:1',
+                storefrontApplicationId,
+              },
+            };
+          }
+          if (provider === guestStorefrontDiscoveryContextCalls.eligibleTuples.operation.provider.entrypointKey) {
+            const request = yield* Schema.decodeUnknownEffect(
+              guestStorefrontDiscoveryContextCalls.eligibleTuples.operation.request,
+            )(encodedInput).pipe(Effect.orDie);
+            const at = request.effectiveAt;
+            const answer = eligible([marketTuple]);
+            return {
+              _tag: 'Answered' as const,
+              encoded: yield* Schema.encodeEffect(EligibleMarketTuplesResponseSchema)({
+                ...answer,
+                ...guestMarketProof(request, { ...answer.completenessEvidence, observedAt: at }),
+                effectiveAt: at,
+                evaluatedAt: at,
+              }).pipe(Effect.orDie),
+            };
+          }
+          const request = yield* Schema.decodeUnknownEffect(
+            guestStorefrontDiscoveryContextCalls.resolveMarket.operation.request,
+          )(encodedInput).pipe(Effect.orDie);
+          const at = request.effectiveAt;
+          const answer = resolved(marketTuple, 'EXPLICIT');
+          return {
+            _tag: 'Answered' as const,
+            encoded: yield* Schema.encodeEffect(ResolveCommerceMarketResponseSchema)({
+              ...answer,
+              ...guestMarketProof(request, { ...answer.completenessEvidence, observedAt: at }),
+              effectiveAt: at,
+              evaluatedAt: at,
+            }).pipe(Effect.orDie),
+          };
+        }),
+    },
+    operationTime: yield* DateTime.nowAsDate,
+    ownerAuthorizationDecision: 'allowed',
+    ownerRegistration: host,
+    permissionDecision: 'denied',
+    scope: callContext,
+    scopeAccess: 'allowed',
+    selectedWorkloads: ['commerce.storefront-client'],
+  });
+  const result = yield* harness.runtime.runRead({
+    audience: 'commerce-customer-context',
+    input: guestRequest,
+    principal,
+    registration: guestStorefrontDiscoveryContextRead,
+    transport: { correlationId: scope.correlationId },
+  });
+  expect(result).toMatchObject({
+    context: {
+      channel: 'B2C',
+      languageTag: 'cs-CZ',
+      marketId: firstTuple.marketRef.resourceId,
+      sellingLegalEntityId: sellerOneId,
+      storefrontAppId: storefrontId,
+      subject: { kind: 'GUEST' },
+      tenantId,
+    },
+    outcome: 'ADMITTED',
+  });
+  expect(harness.snapshot().routedCalls).toHaveLength(4);
+  for (const call of harness.snapshot().routedCalls) {
+    expect(call.execution.callerSource.principal).toMatchObject({
+      authMethod: 'api_key',
+      legalEntityId: sellerOneId,
+      principalId: principal.principalId,
+      trustedStorefrontId: storefrontId,
+    });
+  }
+});
+
 it.layer(NodeCrypto.layer)('Guest discovery through Core admission and declared owner routes', (suite) => {
   suite.effect('admits through the production read without a human or shopper permission', () =>
-    Effect.gen(function* guestComposition() {
-      const { deployment, host, snapshot } = yield* discoveryComposition;
-      const { revision } = snapshot.composition;
-      const principal = storefrontScopeForGuest(revision);
-      const marketTuple = { ...firstTuple, channel: 'B2C' as const, supportedLocales: ['cs-CZ'] };
-      const callContext = { ...principal, correlationId: scope.correlationId };
-      const harness = yield* makeReadTestHarness({
-        access: 'allowed',
-        applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-        compositionRevision: revision,
-        executeOwnerQuery: () => Effect.die('Explicit Guest discovery has no local business query'),
-        expectedDeployment: deployment,
-        moduleCallRoute: {
-          send: ({ encodedInput, operation }) =>
-            Effect.sync(() => {
-              const provider = operation.provider.entrypointKey;
-              if (
-                provider === guestStorefrontDiscoveryContextCalls.currentStorefront.operation.provider.entrypointKey
-              ) {
-                const request = Schema.decodeUnknownSync(
-                  guestStorefrontDiscoveryContextCalls.currentStorefront.operation.request,
-                )(encodedInput);
-                return {
-                  _tag: 'Answered',
-                  encoded: {
-                    ...request,
-                    allowedChannels: ['B2C'],
-                    allowedOrigins: [],
-                    effectiveInterval: { effectiveFrom: request.effectiveAt },
-                    lifecycle: 'ACTIVE',
-                    observedAt: request.effectiveAt,
-                    outcome: 'CURRENT',
-                    ownerRevision: 'registry:1',
-                    storefrontApplicationId,
-                  },
-                };
-              }
-              if (provider === guestStorefrontDiscoveryContextCalls.eligibleTuples.operation.provider.entrypointKey) {
-                const request = Schema.decodeUnknownSync(
-                  guestStorefrontDiscoveryContextCalls.eligibleTuples.operation.request,
-                )(encodedInput);
-                const at = request.effectiveAt;
-                const answer = eligible([marketTuple]);
-                return {
-                  _tag: 'Answered',
-                  encoded: Schema.encodeSync(EligibleMarketTuplesResponseSchema)({
-                    ...answer,
-                    ...guestMarketProof(request, { ...answer.completenessEvidence, observedAt: at }),
-                    effectiveAt: at,
-                    evaluatedAt: at,
-                  }),
-                };
-              }
-              const request = Schema.decodeUnknownSync(
-                guestStorefrontDiscoveryContextCalls.resolveMarket.operation.request,
-              )(encodedInput);
-              const at = request.effectiveAt;
-              const answer = resolved(marketTuple, 'EXPLICIT');
-              return {
-                _tag: 'Answered',
-                encoded: Schema.encodeSync(ResolveCommerceMarketResponseSchema)({
-                  ...answer,
-                  ...guestMarketProof(request, { ...answer.completenessEvidence, observedAt: at }),
-                  effectiveAt: at,
-                  evaluatedAt: at,
-                }),
-              };
-            }),
-        },
-        operationTime: yield* DateTime.nowAsDate,
-        ownerAuthorizationDecision: 'allowed',
-        ownerRegistration: host,
-        permissionDecision: 'denied',
-        scope: callContext,
-        scopeAccess: 'allowed',
-        selectedWorkloads: ['commerce.storefront-client'],
-      });
-      const result = yield* harness.runtime.runRead({
-        audience: 'commerce-customer-context',
-        input: guestRequest,
-        principal,
-        registration: guestStorefrontDiscoveryContextRead,
-        transport: { correlationId: scope.correlationId },
-      });
-      expect(result).toMatchObject({
-        context: {
-          channel: 'B2C',
-          languageTag: 'cs-CZ',
-          marketId: firstTuple.marketRef.resourceId,
-          sellingLegalEntityId: sellerOneId,
-          storefrontAppId: storefrontId,
-          subject: { kind: 'GUEST' },
-          tenantId,
-        },
-        outcome: 'ADMITTED',
-      });
-      expect(harness.snapshot().routedCalls).toHaveLength(4);
-      for (const call of harness.snapshot().routedCalls) {
-        expect(call.execution.callerSource.principal).toMatchObject({
-          authMethod: 'api_key',
-          legalEntityId: sellerOneId,
-          principalId: principal.principalId,
-          trustedStorefrontId: storefrontId,
-        });
-      }
-    }).pipe(Effect.provide(staffAuthenticationNamespaceRegistryLayer(['commerce-customer-context']))),
+    Effect.flatMap(
+      Layer.build(staffAuthenticationNamespaceRegistryLayer(['commerce-customer-context'])),
+      (testServices) => guestCompositionScenario.pipe(Effect.provideContext(testServices)),
+    ),
   );
 });

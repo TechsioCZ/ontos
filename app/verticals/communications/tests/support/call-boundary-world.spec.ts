@@ -1,19 +1,14 @@
 import { loadDatabaseConnectionPair, DATABASE_POOLS } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import type { CallRefusal } from '@app/communications-contracts/message-handoff';
-import { NodeCrypto } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { Deferred, Effect, Layer, Schema } from 'effect';
+import { Deferred, Effect, Schema } from 'effect';
 
 import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
 import { deliveryAttemptBindings, deliveryAttemptCalls } from '../../src/database/schema.ts';
 import { attemptIdOf } from '../../src/domain/intake/identity.ts';
-import {
-  HandoffStoreUnavailable,
-  processIntentHandoff,
-  requireRedeliveryWhenRetryDue,
-} from '../../src/handoff/process-intent-handoff.ts';
-import type { ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
+import { HandoffStoreUnavailable, requireRedeliveryWhenRetryDue } from '../../src/handoff/process-intent-handoff.ts';
+import type { ScopedRunner, processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
 import {
   workerAuthorizeCallRoutine,
   workerBeginAttemptRoutine,
@@ -21,7 +16,7 @@ import {
   workerCloseUnansweredAttemptRoutine,
   workerFinishAttemptRoutine,
 } from '../../src/persistence/communications-routines.ts';
-import { decideOne, scopedIn } from './history-world.ts';
+import { stepOver, decideOne, scopedIn } from './history-world.ts';
 import type { World } from './history-world.ts';
 import type { handoffDouble } from './intake-fixtures.ts';
 import { intakeWorld } from './intake-world.ts';
@@ -59,11 +54,7 @@ export const stepOf = (
   handoff: Handoff,
   intentId: Intent,
   options?: { readonly callLeaseMs?: number | undefined; readonly scoped?: ScopedRunner | undefined },
-) =>
-  processIntentHandoff(
-    { callLeaseMs: options?.callLeaseMs, intentId, tenantId: world.tenantId },
-    options?.scoped ?? scopedIn(world),
-  ).pipe(Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff.layer, NodeCrypto.layer)));
+) => stepOver(world, handoff.layer, intentId, options?.scoped, world.types, options?.callLeaseMs);
 
 /** What Core is told after a step: the tag of the failure that keeps the delivery, or `done`. */
 export const deliveryAfter = (processing: Processing) =>
@@ -139,7 +130,7 @@ export const statesOf = (world: World, intentId: string) =>
 /** An attempt begun through the routines alone, with no binding yet. */
 export const begunAttempt = Effect.fnUntraced(function* begun(world: World, occurrence = 'fixture-occurrence-1') {
   const { intentId, requestId } = yield* decideOne(world, 'customer-1', occurrence);
-  const attemptId = yield* attemptIdOf(intentId, 1).pipe(Effect.provide(NodeCrypto.layer));
+  const attemptId = yield* attemptIdOf(intentId, 1);
   yield* world.database.inTenant(world.tenantId, (invoker) =>
     invoker.invoke(workerBeginAttemptRoutine, [intentId, attemptId, 1]),
   );

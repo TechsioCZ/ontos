@@ -10,13 +10,13 @@ import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api
 import { SymmyEffectIdSchema } from '@app/shared-contracts/symmy';
 import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
 import { SymmyRouteExecutionConfigurationSchema } from '@app/symmy-integration/symmy-internal-contracts';
-import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
+
 import { PgClient } from '@effect/sql-pg';
 import { assert, expect } from 'effect-rstest';
-import { Config, DateTime, Duration, Effect, Layer, Option, Redacted, Schema } from 'effect';
-import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
+import { Config, DateTime, Duration, Effect, Option, Redacted, Schema } from 'effect';
+import { HttpBody, HttpClient } from 'effect/http';
 import type { HttpClientResponse } from 'effect/http';
-import { Reactivity } from 'effect/reactivity';
+
 import {
   collectFixtureDiagnostics,
   describeFixtureDiagnostics,
@@ -46,12 +46,6 @@ import {
 } from './symmy-c14-product-runtime.mts';
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../database/identity-enrollment.ts';
 
-export const customerFixtureServices = NodeChildProcessSpawner.layer.pipe(
-  Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
-  Layer.provideMerge(Reactivity.layer),
-  Layer.provideMerge(FetchHttpClient.layer),
-);
 const receiptSchema = Schema.Struct({
   jobId: SymmyJobStatusResponseSchema.members[0].fields.jobId,
   status: Schema.Literal('queued'),

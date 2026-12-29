@@ -180,7 +180,7 @@ const contentGroup = Effect.fnUntraced(function* contentGroup(
     readAsPage: Effect.flip(
       memory.structuredStore.queryPage(
         coreSearchStructuredGroupPageRequest(
-          Schema.decodeUnknownSync(CoreSearchStructuredGroupPageRequestSchema)(groupRequest),
+          yield* Schema.decodeUnknownEffect(CoreSearchStructuredGroupPageRequestSchema)(groupRequest),
         ),
         scope,
       ),

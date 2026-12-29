@@ -102,6 +102,7 @@ it.effect('starts from the preselected agent, follows each choice and sends the 
     rstest.spyOn(window.location, 'assign').mockImplementation(navigation.resolve);
     window.history.replaceState(null, '', connectUrl);
     yield* Effect.gen(function* chooseAndContinue() {
+      yield* Layer.build(origin.browser);
       yield* renderShellRoute(
         makeShellRouter({ page: { component: ConnectPage, path: 'pripojit' }, url: connectUrl }),
         czech,
@@ -126,7 +127,7 @@ it.effect('starts from the preselected agent, follows each choice and sends the 
       yield* click(screen.getAllByRole('button').find((button) => button.matches('[type=submit]')));
       expect(yield* Effect.promise(() => navigation.promise)).toBe('https://claude.ai/callback');
       yield* networkIdle;
-    }).pipe(Effect.provide(origin.browser));
+    }).pipe(Effect.scoped);
     expect(origin.drafts).toHaveLength(1);
     expect(origin.drafts[0]?.modules).toEqual([
       { access: 'write', moduleId: 'crm' },

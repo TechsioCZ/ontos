@@ -109,8 +109,8 @@ const provided = <A, E>(
   effect: Effect.Effect<A, E, ContentSelectionPort | OfferTextPort | SitemapContentReadPort>,
   authority: typeof OwnerReadAuthority.Service = forDelivery,
 ) =>
-  effect.pipe(
-    Effect.provide(contentOwnerPortsWith(contentAskWith(owners.acquire))),
+  Layer.build(contentOwnerPortsWith(contentAskWith(owners.acquire))).pipe(
+    Effect.flatMap((ports) => Effect.provideContext(effect, ports)),
     Effect.provideService(OwnerReadAuthority, authority),
     Effect.provideService(FetchHttpClient.Fetch, owners.fetch),
   );
@@ -284,8 +284,8 @@ describe('Content ports over the governed Reads (#1722, #2230)', () => {
       const page = publishedUse(1);
       const matchedTarget = { channel, kind: 'STOREFRONT' as const, storefrontAppId: application.storefrontAppId };
       const exact = { ...page, matchedTarget };
-      const decode = Schema.decodeUnknownSync(PublishedContentResponseSchema);
-      const control = world({ body: published(decode(exact)) });
+      const decode = Schema.decodeUnknownEffect(PublishedContentResponseSchema);
+      const control = world({ body: published(yield* decode(exact)) });
       expectTagged(yield* provided(control, read), 'Usable', { value: 'READABLE' });
       const foreign = contentId(901);
       const other = { ...matchedTarget, storefrontAppId: otherApplication.storefrontAppId };
@@ -304,7 +304,7 @@ describe('Content ports over the governed Reads (#1722, #2230)', () => {
         { ...unpublishedUse('SELECTED_WITHDRAWN'), contentRef: { ...page.contentRef, tenantId: foreign } },
         unpublishedUse('SELECTED_NOT_PUBLISHED'),
       ]) {
-        const owners = world({ body: published(decode(response)) });
+        const owners = world({ body: published(yield* decode(response)) });
         expectTagged(yield* provided(owners, read), 'Unverifiable', { reason: 'OWNER_CONFLICT' });
         expect(owners.asked).toEqual(control.asked);
       }
@@ -414,17 +414,22 @@ const describedIn = (
   selection = selectionOf(),
   language = 'cs',
 ) =>
-  readDescriptiveFacts(
-    { scope: sellingScopeOf(feedContext({ application: storefrontApplication })), selection },
-    LanguageTagSchema.make(language),
-    { descriptionRequired: true, imageRequired: false },
+  Layer.build(
+    Layer.mergeAll(
+      feedWorld([offer(selection, { description: CATALOG })]),
+      // The production ports come last, so they replace the test text of the feed world.
+      contentOwnerPortsWith(contentAskWith(owners.acquire)),
+      digestLayer,
+    ),
   ).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        feedWorld([offer(selection, { description: CATALOG })]),
-        // The production ports come last, so they replace the test text of the feed world.
-        contentOwnerPortsWith(contentAskWith(owners.acquire)),
-        digestLayer,
+    Effect.flatMap((ports) =>
+      Effect.provideContext(
+        readDescriptiveFacts(
+          { scope: sellingScopeOf(feedContext({ application: storefrontApplication })), selection },
+          LanguageTagSchema.make(language),
+          { descriptionRequired: true, imageRequired: false },
+        ),
+        ports,
       ),
     ),
     Effect.provideService(OwnerReadAuthority, forDelivery),
@@ -532,7 +537,7 @@ describe('One Variant in the feeds of two applications (#2368)', () => {
     Effect.gen(function* conflict() {
       const product = { ...variantReference, resourceType: 'commerce.catalog.product' };
       const foreign = contentId(901);
-      const decode = Schema.decodeUnknownSync(PublishedContentResponseSchema);
+      const decode = Schema.decodeUnknownEffect(PublishedContentResponseSchema);
       for (const response of [
         second,
         { ...first, matchedTarget: second.matchedTarget },
@@ -555,7 +560,7 @@ describe('One Variant in the feeds of two applications (#2368)', () => {
         { ...first, variantRef: { ...first.variantRef, tenantId: foreign } },
         unpublishedUse('CONFIGURATION_CONFLICT'),
       ]) {
-        const owners = world({ body: published(decode(response)) });
+        const owners = world({ body: published(yield* decode(response)) });
         expectTagged(yield* provided(owners, feedText), 'Unverifiable', { reason: 'OWNER_CONFLICT' });
         expect(outcomeLabel(yield* describedIn(owners, application))).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
         expect(owners.asked).toEqual([askedOf(application), askedOf(application)]);

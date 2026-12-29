@@ -7,7 +7,7 @@ import {
   ChannelAdmissionRejected,
   admitChannelBodyLength,
   admitChannelRequestHeaders,
-  channelBodyLimitLayer,
+  channelBodyLimit,
 } from '../../api/ingress/channel-admission.ts';
 import { ChannelRequestIdentity } from '../../api/ingress/request-identity-seam.ts';
 import { sanitizeChannelDefect } from '../../api/ingress/http-error-seam.ts';
@@ -259,7 +259,7 @@ const limited = <Value, Failure>(
 ) =>
   read.pipe(
     sanitizeChannelDefect('me.read'),
-    Effect.provide(channelBodyLimitLayer(8)),
+    Effect.provideContext(channelBodyLimit(8)),
     Effect.provideService(HttpServerRequest.HttpServerRequest, request),
     Effect.provideService(ChannelRequestIdentity, { correlationId: 'support-42' }),
   );

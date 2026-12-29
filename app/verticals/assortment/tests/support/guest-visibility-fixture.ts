@@ -175,18 +175,19 @@ export const assortmentRequestTransactions = (databases: GuestVisibilityDatabase
     }
     yield* seedCoreIdentity;
     const tenantGrant = { audience: gatewayAudience, principalId, tenantId };
+    const cryptoContext = yield* Layer.build(NodeCrypto.layer);
     const registered = yield* registerTestGatewayScopeGrant(
       databases.gateway.issuer,
       legalEntityId === undefined ? tenantGrant : { ...tenantGrant, legalEntityId },
       enrollment,
-    ).pipe(Effect.provide(NodeCrypto.layer));
+    ).pipe(Effect.provideContext(cryptoContext));
     const trusted = trustVerifiedGatewayPrincipalContext(scope, 'c'.repeat(64), {
       assertion: registered.assertion,
       audience: gatewayAudience,
     });
     yield* Ref.set(grant, Option.some({ expiresAtMillis: registered.expiresAtEpochSeconds * 1000, scope: trusted }));
     return trusted;
-  }).pipe(Effect.orDie);
+  }).pipe(Effect.scoped, Effect.orDie);
   return <Value, Failure, Requirements>(operation: ScopedOperation<Value, Failure, Requirements>) =>
     sealedScope.pipe(Effect.flatMap((trusted) => transactionsOf(databases.runtime, trusted)(operation)));
 };
@@ -303,8 +304,8 @@ export const guestVisibilityFixture = (
 
   /** A Rule with its first Revision and one Current SHARED Binding. */
   const bind = Effect.fn('GuestVisibilityFixture.bind')(function* bind(binding: GuestRuleBinding) {
-    const selector = Schema.decodeUnknownSync(AssortmentCatalogSelectorSchema)(selectorOf(binding.selector));
-    const decodedRule = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+    const selector = yield* Schema.decodeUnknownEffect(AssortmentCatalogSelectorSchema)(selectorOf(binding.selector));
+    const decodedRule = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
       effect: binding.effect,
       provenanceRef: 'guest-visibility:rule',
       purpose: binding.purpose ?? 'VISIBILITY',
@@ -331,7 +332,7 @@ export const guestVisibilityFixture = (
       binding.storefront === undefined
         ? marketScope
         : { ...marketScope, storefrontRef: storefrontRef(binding.storefront) };
-    const decodedInput = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+    const decodedInput = yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)({
       audience:
         binding.counterpartyId === undefined
           ? { kind: 'SHARED' }
@@ -353,7 +354,7 @@ export const guestVisibilityFixture = (
       binding.legacy === true
         ? {
             ...decodedInput,
-            commercialScope: Schema.decodeUnknownSync(AssortmentCommercialScopeSchema)(commercialScope),
+            commercialScope: yield* Schema.decodeUnknownEffect(AssortmentCommercialScopeSchema)(commercialScope),
           }
         : decodedInput;
     const bound = yield* asRuntime((transaction) =>
@@ -371,9 +372,9 @@ export const guestVisibilityFixture = (
     return {
       bindingId: bound.bindingId,
       /** Ends the Binding in the past, through the owner's own End command. */
-      end: () => {
+      end: Effect.fnUntraced(function* endBinding() {
         const endedAt = '2020-02-01T00:00:00.000Z';
-        const end = Schema.decodeUnknownSync(EndApplicabilityBindingPayloadSchema)({
+        const end = yield* Schema.decodeUnknownEffect(EndApplicabilityBindingPayloadSchema)({
           applicabilityBindingRef: bindingRef(tenantId, bound.bindingId),
           effectiveAt: endedAt,
           expectedBasisFingerprint: assortmentMeaningFingerprint({
@@ -390,7 +391,7 @@ export const guestVisibilityFixture = (
           provenanceRef: 'guest-visibility:end',
           reason: fixtureReason,
         });
-        return asRuntime((transaction) =>
+        return yield* asRuntime((transaction) =>
           assortmentPolicyPersistenceForScope(transaction, scope).endBinding({
             ...end,
             actionInvocationId: randomUUID(),
@@ -399,7 +400,7 @@ export const guestVisibilityFixture = (
             tenantId,
           }),
         );
-      },
+      }),
     };
   });
 

@@ -100,15 +100,17 @@ describe('category edit draft', () => {
 describe('category save', () => {
   it.live('sends nothing for an unchanged draft', () =>
     Effect.gen(function* unchanged() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const result = yield* saveCategoryEdit(saved, category, 7);
       expect(result).toBe('saved');
       expect(commands).toHaveLength(0);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('sends one update for the whole changed draft, against the revision the draft is based on', () =>
     Effect.gen(function* changed() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const result = yield* saveCategoryEdit({ ...saved, name: 'Káva a čaj', positionText: '20' }, category, 7);
       expect(result).toBe(8);
@@ -117,6 +119,6 @@ describe('category save', () => {
         command: { _tag: 'UpdateCategory', id: 'kava', patch: { name: 'Káva a čaj', position: 20 } },
         expectedRevision: 7,
       });
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

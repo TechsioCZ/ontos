@@ -8,7 +8,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import { PipelineDetailPanel } from '../../src/routes/[lang]/prodej/prilezitosti/pipeline-detail-panel.tsx';
@@ -82,6 +82,7 @@ it.live(
   'the page header choice opens a real opportunity as a non-blocking quick view and remembers the choice',
   () =>
     Effect.gen(function* quickView() {
+      yield* Layer.build(network);
       const { router } = yield* mount;
       expect(button(czech('sales-pipeline.detailView.page')).getAttribute('aria-pressed')).toBe('true');
       yield* acted(() => button(czech('sales-pipeline.detailView.panel')).click());
@@ -107,20 +108,21 @@ it.live(
       expect(document.activeElement).toBe(search);
       expect(document.querySelector('[role="dialog"]')).not.toBeNull();
       expect(opportunityRow()?.closest('[aria-hidden="true"]')).toBeNull();
-    }).pipe(Effect.provide(network)),
+    }),
   // The file's first mount of the real opportunities page, the same cold load that took 5.17 s on a loaded runner.
   { timeout: 20_000 },
 );
 
 it.live('the default detail choice navigates to the selected opportunity full page', () =>
   Effect.gen(function* fullPage() {
+    yield* Layer.build(network);
     const { router } = yield* mount;
     yield* openRecord();
     yield* waitUntil(() => router.state.location.href.includes(`opportunityId=${id}`));
     expect(router.state.location.href).toContain(`opportunityId=${id}`);
     yield* waitUntil(() => [...document.querySelectorAll('h1')].some((heading) => heading.textContent === title));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a pending opportunity quick view also leaves the list usable and stays open on outside presses', () =>

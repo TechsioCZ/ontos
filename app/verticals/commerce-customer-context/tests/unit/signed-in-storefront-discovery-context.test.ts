@@ -12,7 +12,7 @@ import {
   SignedInStorefrontDiscoveryContextRequestSchema,
   SignedInStorefrontDiscoveryContextResponseSchema,
 } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import { DateTime, Deferred, Effect, Fiber, Option, Redacted, Schema } from 'effect';
+import { Layer, DateTime, Deferred, Effect, Fiber, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -152,7 +152,7 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(regis
   const calls: string[] = [];
   const transaction: ProfileScopedRoutineInvoker = {
     invoke: (routine, values) =>
-      Effect.sync(() => {
+      Effect.gen(function* invoke() {
         const profileId = retailProfileId;
         if (routine.name === 'resolve_retail_principal') {
           expect(values).toEqual([profileId, customer]);
@@ -214,7 +214,7 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(regis
           },
         };
         const row = Object.entries(rows).find(([name]) => name === routine.name)?.[1];
-        return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))([row]);
+        return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([row]).pipe(Effect.orDie);
       }),
   };
   const owner = {
@@ -222,7 +222,7 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(regis
     ...counterpartyDiscoveryServices(transaction, { legalEntityId, tenantId }),
   };
   const cipher = yield* makeDiscoveryCipher(Redacted.make('offline unit cipher material only')).pipe(
-    Effect.provide(SecureRandom.layerWebCrypto),
+    Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
   );
   const auth = StorefrontDiscoveryAuth.of({
     ...cipher,
@@ -230,7 +230,7 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(regis
       readDiscoveryBinding(
         {
           readPrincipalBinding: (payload) =>
-            Effect.sync(() => {
+            Effect.gen(function* readPrincipalBinding() {
               state.coreReads += 1;
               expect(payload).toEqual({
                 authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
@@ -238,7 +238,7 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(regis
                 providerSubjectId: 'owner-subject',
                 subjectType: 'user',
               });
-              return Schema.decodeUnknownSync(ReadPrincipalBindingResultSchema)({
+              return yield* Schema.decodeUnknownEffect(ReadPrincipalBindingResultSchema)({
                 authBindingId,
                 authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
                 bindingRevision: 1,
@@ -248,7 +248,7 @@ const fixture = Effect.fn('SignedInDiscoveryTest.setup')(function* fixture(regis
                 principalId: state.coreSubject,
                 principalStatus: 'active',
                 tenantStatus: 'active',
-              });
+              }).pipe(Effect.orDie);
             }),
         },
         {

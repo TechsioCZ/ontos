@@ -1,4 +1,4 @@
-import { ConfigProvider, Effect, Exit, Fiber, Layer, Match, Option, Schema } from 'effect';
+import { ConfigProvider, Context, Effect, Exit, Fiber, Layer, Match, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from 'effect/http';
@@ -19,31 +19,34 @@ const PROCESS_REQUEST = `GET /api/rest/public${STOP_PROCESS_PATH}`;
 const READ_REQUEST = 'GET /api/rest/public/service-stack/worker-service';
 const BEFORE_READ_RETRY = '2999 millis';
 
+const gatewayContext = (client: HttpClient.HttpClient) =>
+  Layer.build(ZeropsPublicApiLive).pipe(
+    Effect.provideService(HttpClient.HttpClient, client),
+    Effect.map(Context.add(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({ ZEROPS_TOKEN: TEST_TOKEN }))),
+  );
+
 /** The HttpClient seam: records each request URL and answers with a project env file. */
-const zeropsGateway = (envFile: string) => {
+const zeropsGateway = Effect.fnUntraced(function* zeropsGateway(envFile: string) {
   const urls: URL[] = [];
   const client = HttpClient.make((request, url) => {
     urls.push(url);
     return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ envFile })));
   });
   // The token is read per request, so the provider must cover each call, not only construction.
-  const layer = Layer.merge(
-    ZeropsPublicApiLive.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
-    ConfigProvider.layer(ConfigProvider.fromUnknown({ ZEROPS_TOKEN: TEST_TOKEN })),
-  );
-  return { layer, urls };
-};
+  const context = yield* gatewayContext(client);
+  return { context, urls };
+});
 
 const workerState = (status: string) =>
   Response.json({ id: 'worker-service', name: 'worker', status, subdomainAccess: false });
 
 /** Keeps the one stop mutation and finished process separate from independently controlled service reads. */
-const stopGateway = (
+const stopGateway = Effect.fnUntraced(function* stopGateway(
   readService: (
     request: HttpClientRequest.HttpClientRequest,
     read: number,
   ) => Effect.Effect<Response, HttpClientError.HttpClientError>,
-) => {
+) {
   const requests: string[] = [];
   let reads = 0;
   const client = HttpClient.make((request, url) => {
@@ -59,16 +62,12 @@ const stopGateway = (
     }
     return answer.pipe(Effect.map((response) => HttpClientResponse.fromWeb(request, response)));
   });
-  const layer = Layer.merge(
-    ZeropsPublicApiLive.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
-    ConfigProvider.layer(ConfigProvider.fromUnknown({ ZEROPS_TOKEN: TEST_TOKEN })),
+  const context = yield* gatewayContext(client);
+  const stop = ZeropsPublicApi.pipe(
+    Effect.flatMap((api) => api.stopService('worker-service')),
+    Effect.provideContext(context),
   );
-  return { layer, requests };
-};
-
-const stopWorker = Effect.gen(function* stopWorkerThroughPublicApi() {
-  const api = yield* ZeropsPublicApi;
-  yield* api.stopService('worker-service');
+  return { requests, stop };
 });
 
 const transportFailure = (request: HttpClientRequest.HttpClientRequest) =>
@@ -80,11 +79,11 @@ const transportFailure = (request: HttpClientRequest.HttpClientRequest) =>
 
 it.effect('reads the project env file without the project env isolation, so service variables are visible', () =>
   Effect.gen(function* readsServiceVariables() {
-    const { layer, urls } = zeropsGateway('catalog_zeropsSubdomain=https://catalog.example\n');
+    const { context, urls } = yield* zeropsGateway('catalog_zeropsSubdomain=https://catalog.example\n');
     const environment = yield* Effect.gen(function* readEnvFile() {
       const api = yield* ZeropsPublicApi;
       return yield* api.projectEnvFile('project-id');
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(context));
 
     expect(environment.get('catalog_zeropsSubdomain')).toBe('https://catalog.example');
     expect(urls.map((url) => `${url.pathname}${url.search}`)).toEqual([
@@ -95,8 +94,8 @@ it.effect('reads the project env file without the project env isolation, so serv
 
 it.effect('stops a service once, waits for the process, and independently verifies STOPPED', () =>
   Effect.gen(function* stopsService() {
-    const { layer, requests } = stopGateway(() => Effect.succeed(workerState('STOPPED')));
-    yield* stopWorker.pipe(Effect.provide(layer));
+    const { requests, stop } = yield* stopGateway(() => Effect.succeed(workerState('STOPPED')));
+    yield* stop;
 
     expect(requests).toEqual([STOP_REQUEST, PROCESS_REQUEST, READ_REQUEST]);
   }),
@@ -105,11 +104,10 @@ it.effect('stops a service once, waits for the process, and independently verifi
 it.effect('does not accept FINISHED while the service remains ACTIVE and rechecks after three seconds', () =>
   Effect.gen(function* waitsForStoppedLifecycle() {
     let confirmedStopped = false;
-    const { layer, requests } = stopGateway((_request, read) =>
+    const { requests, stop } = yield* stopGateway((_request, read) =>
       Effect.succeed(workerState(read === 0 ? 'ACTIVE' : 'STOPPED')),
     );
-    const fiber = yield* stopWorker.pipe(
-      Effect.provide(layer),
+    const fiber = yield* stop.pipe(
       Effect.tap(() =>
         Effect.sync(() => {
           confirmedStopped = true;
@@ -131,13 +129,13 @@ it.effect('does not accept FINISHED while the service remains ACTIVE and recheck
 
 it.effect('retries 429, 503, and transport failures through reads without issuing another stop', () =>
   Effect.gen(function* retriesTransientStopReadback() {
-    const { layer, requests } = stopGateway((request, read) => {
+    const { requests, stop } = yield* stopGateway((request, read) => {
       if (read === 0 || read === 1) {
         return Effect.succeed(Response.json({ error: { message: TEST_TOKEN } }, { status: read === 0 ? 429 : 503 }));
       }
       return read === 2 ? transportFailure(request) : Effect.succeed(workerState('STOPPED'));
     });
-    const fiber = yield* stopWorker.pipe(Effect.provide(layer), Effect.forkChild);
+    const fiber = yield* stop.pipe(Effect.forkChild);
     yield* TestClock.adjust('0 seconds');
     expect(requests).toHaveLength(3);
     for (const expectedRequests of [4, 5, 6]) {
@@ -152,10 +150,10 @@ it.effect('retries 429, 503, and transport failures through reads without issuin
 
 it.effect('bounds a stalled service request and retries the read after the timeout', () =>
   Effect.gen(function* retriesTimedOutStopReadback() {
-    const { layer, requests } = stopGateway((_request, read) =>
+    const { requests, stop } = yield* stopGateway((_request, read) =>
       read === 0 ? Effect.never : Effect.succeed(workerState('STOPPED')),
     );
-    const fiber = yield* stopWorker.pipe(Effect.provide(layer), Effect.forkChild);
+    const fiber = yield* stop.pipe(Effect.forkChild);
     yield* TestClock.adjust('30 seconds');
     expect(requests).toHaveLength(3);
     yield* TestClock.adjust(BEFORE_READ_RETRY);
@@ -174,10 +172,10 @@ it.effect('bounds a stalled transient response body and releases it before retry
         cancelled = true;
       },
     });
-    const { layer, requests } = stopGateway((_request, read) =>
+    const { requests, stop } = yield* stopGateway((_request, read) =>
       Effect.succeed(read === 0 ? new Response(stream, { status: 503 }) : workerState('STOPPED')),
     );
-    const fiber = yield* stopWorker.pipe(Effect.provide(layer), Effect.forkChild);
+    const fiber = yield* stop.pipe(Effect.forkChild);
     yield* TestClock.adjust('30 seconds');
     expect(cancelled).toBe(true);
     expect(requests).toHaveLength(3);
@@ -210,8 +208,8 @@ it.effect(
         },
       ];
       for (const scenario of cases) {
-        const { layer, requests } = stopGateway(() => Effect.succeed(scenario.response()));
-        const error = yield* stopWorker.pipe(Effect.provide(layer), Effect.flip);
+        const { requests, stop } = yield* stopGateway(() => Effect.succeed(scenario.response()));
+        const error = yield* stop.pipe(Effect.flip);
         expect(Schema.is(ZeropsApiError)(error)).toBe(true);
 
         expect(JSON.stringify(error)).not.toContain(TEST_TOKEN);
@@ -235,8 +233,8 @@ it.effect('bounds non-STOPPED readback to sixty seconds and reports only the las
       { answer: () => Effect.never },
     ];
     for (const scenario of scenarios) {
-      const { layer, requests } = stopGateway(scenario.answer);
-      const fiber = yield* stopWorker.pipe(Effect.provide(layer), Effect.flip, Effect.forkChild);
+      const { requests, stop } = yield* stopGateway(scenario.answer);
+      const fiber = yield* stop.pipe(Effect.flip, Effect.forkChild);
       yield* TestClock.adjust('60 seconds');
       const error = yield* Fiber.join(fiber);
       expect(Schema.is(ZeropsApiError)(error)).toBe(true);
@@ -262,14 +260,11 @@ it.effect('creates a sensitive service secret and waits for its process to finis
         HttpClientResponse.fromWeb(request, Response.json({ id: 'secret-process', status: 'FINISHED' })),
       );
     });
-    const layer = Layer.merge(
-      ZeropsPublicApiLive.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
-      ConfigProvider.layer(ConfigProvider.fromUnknown({ ZEROPS_TOKEN: TEST_TOKEN })),
-    );
+    const context = yield* gatewayContext(client);
     yield* Effect.gen(function* storeSecret() {
       const api = yield* ZeropsPublicApi;
       yield* api.createServiceSecret('spicedb-service', 'SPICEDB_GRPC_TLS_KEY', 'pem');
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(context));
 
     expect(requests).toEqual([
       'POST /api/rest/public/service-stack/spicedb-service/user-data {"content":"pem","key":"SPICEDB_GRPC_TLS_KEY","sensitive":true}',
@@ -297,14 +292,11 @@ it.effect('deletes only the named service secret and waits for each deletion', (
       );
       return Effect.succeed(HttpClientResponse.fromWeb(request, answer));
     });
-    const layer = Layer.merge(
-      ZeropsPublicApiLive.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
-      ConfigProvider.layer(ConfigProvider.fromUnknown({ ZEROPS_TOKEN: TEST_TOKEN })),
-    );
+    const context = yield* gatewayContext(client);
     yield* Effect.gen(function* removeSecret() {
       const api = yield* ZeropsPublicApi;
       yield* api.deleteServiceSecret('recovery-host', 'RETIRED');
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(context));
 
     expect(requests).toEqual([
       'GET /api/rest/public/service-stack/recovery-host/user-data?limit=100&offset=0',
@@ -331,10 +323,7 @@ it.effect('reads a deleted service as absent and any other failed read as an err
       );
       return Effect.succeed(HttpClientResponse.fromWeb(request, answer));
     });
-    const layer = Layer.merge(
-      ZeropsPublicApiLive.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
-      ConfigProvider.layer(ConfigProvider.fromUnknown({ ZEROPS_TOKEN: TEST_TOKEN })),
-    );
+    const context = yield* gatewayContext(client);
     const [live, deleted, forbidden] = yield* Effect.gen(function* findAll() {
       const api = yield* ZeropsPublicApi;
       return yield* Effect.all([
@@ -342,7 +331,7 @@ it.effect('reads a deleted service as absent and any other failed read as an err
         api.findServiceStack('deleted'),
         api.findServiceStack('forbidden').pipe(Effect.flip),
       ]);
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(context));
 
     expect(live.pipe(Option.map(({ status }) => status))).toStrictEqual(Option.some('STOPPED'));
     expect(Option.isNone(deleted)).toBe(true);
@@ -358,14 +347,11 @@ it.effect('does not accept a service-not-found payload on authentication or serv
           HttpClientResponse.fromWeb(request, Response.json({ error: { code: 'serviceStackNotFound' } }, { status })),
         ),
       );
-      const layer = Layer.merge(
-        ZeropsPublicApiLive.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
-        ConfigProvider.layer(ConfigProvider.fromUnknown({ ZEROPS_TOKEN: TEST_TOKEN })),
-      );
+      const context = yield* gatewayContext(client);
       const error = yield* Effect.gen(function* readOldService() {
         const api = yield* ZeropsPublicApi;
         return yield* api.findServiceStack('deleted');
-      }).pipe(Effect.provide(layer), Effect.flip);
+      }).pipe(Effect.provideContext(context), Effect.flip);
       expect(error).toBeInstanceOf(ZeropsApiError);
     }
   }),
@@ -375,7 +361,10 @@ const SIGNED_UPLOAD = 'https://storage.example.test/upload?signature=signed-neve
 const HOST_SERVICE = 'host-service';
 
 /** Answers the application version calls; the storage endpoint answers `uploadStatus`. */
-const appVersionGateway = (uploadStatus: number, createdOn = HOST_SERVICE) => {
+const appVersionGateway = Effect.fnUntraced(function* appVersionGateway(
+  uploadStatus: number,
+  createdOn: string = HOST_SERVICE,
+) {
   const requests: string[] = [];
   const uploads: { body: unknown; headers: Readonly<Record<string, string>> }[] = [];
   // The signed upload bypasses the Zerops client: the storage endpoint answers through the upload client.
@@ -403,19 +392,21 @@ const appVersionGateway = (uploadStatus: number, createdOn = HOST_SERVICE) => {
     }
     return Effect.succeed(HttpClientResponse.fromWeb(request, response));
   });
-  const layer = Layer.mergeAll(
-    ZeropsPublicApiWithUploadClient.pipe(
-      Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
-      Layer.provide(Layer.succeed(ZeropsPackageUploadClient, storage)),
+  const context = yield* Layer.build(
+    Layer.mergeAll(
+      ZeropsPublicApiWithUploadClient.pipe(
+        Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+        Layer.provide(Layer.succeed(ZeropsPackageUploadClient, storage)),
+      ),
+      ConfigProvider.layer(ConfigProvider.fromUnknown({ ZEROPS_TOKEN: TEST_TOKEN })),
     ),
-    ConfigProvider.layer(ConfigProvider.fromUnknown({ ZEROPS_TOKEN: TEST_TOKEN })),
   );
-  return { layer, requests, uploads };
-};
+  return { context, requests, uploads };
+});
 
 it.effect('stages, deploys and deletes an application version without sending the token to its signed URL', () =>
   Effect.gen(function* stagesApplicationVersion() {
-    const { layer, requests, uploads } = appVersionGateway(200);
+    const { context, requests, uploads } = yield* appVersionGateway(200);
     yield* Effect.gen(function* stageAndDeploy() {
       const api = yield* ZeropsPublicApi;
       const created = yield* api.createAppVersion(HOST_SERVICE, 'revision');
@@ -424,7 +415,7 @@ it.effect('stages, deploys and deletes an application version without sending th
       yield* api.uploadAppVersionPackage(created.uploadUrl, new Uint8Array([1, 2, 3]));
       yield* api.deployAppVersion(created.id, 'zerops: []\n', 'outbox-worker-host');
       yield* api.deleteAppVersion(created.id);
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provideContext(context));
     // Only the package and its length: Zerops identifies the gzip tar from its bytes, the signed URL authorizes it.
     expect(uploads.map(({ body }) => body)).toEqual([new Uint8Array([1, 2, 3])]);
     expect(
@@ -442,18 +433,18 @@ it.effect('stages, deploys and deletes an application version without sending th
 
 it.effect('fails a refused upload or a version created on another service without rendering the signed URL', () =>
   Effect.gen(function* refusesStaging() {
-    const refused = appVersionGateway(403);
+    const refused = yield* appVersionGateway(403);
     const upload = yield* Effect.gen(function* uploadRefused() {
       const api = yield* ZeropsPublicApi;
       const created = yield* api.createAppVersion(HOST_SERVICE, 'revision');
       return yield* api.uploadAppVersionPackage(created.uploadUrl, new Uint8Array([1]));
-    }).pipe(Effect.provide(refused.layer), Effect.flip);
+    }).pipe(Effect.provideContext(refused.context), Effect.flip);
     expect(upload).toBeInstanceOf(ZeropsApiError);
-    const elsewhere = appVersionGateway(200, 'other-service');
+    const elsewhere = yield* appVersionGateway(200, 'other-service');
     const created = yield* Effect.gen(function* createdElsewhere() {
       const api = yield* ZeropsPublicApi;
       return yield* api.createAppVersion(HOST_SERVICE, 'revision');
-    }).pipe(Effect.provide(elsewhere.layer), Effect.flip);
+    }).pipe(Effect.provideContext(elsewhere.context), Effect.flip);
     expect(created).toBeInstanceOf(ZeropsApiError);
     for (const failure of [upload, created]) {
       expect(JSON.stringify(failure)).not.toContain('signed-never-rendered');
@@ -471,13 +462,9 @@ it.effect("uploads packages on Node's HTTP/1.1 client, never on fetch, whose HTT
     };
     // Nothing listens on port 1: Node's client fails to connect, where fetch would have answered 200.
     const exit = yield* Effect.gen(function* uploadThroughLiveClient() {
-      const upload = yield* ZeropsPackageUploadClient;
+      const upload = Context.get(yield* Layer.build(ZeropsPackageUploadClientLive), ZeropsPackageUploadClient);
       return yield* upload.execute(HttpClientRequest.put('http://127.0.0.1:1/upload'));
-    }).pipe(
-      Effect.provide(ZeropsPackageUploadClientLive),
-      Effect.provideService(FetchHttpClient.Fetch, fetchSpy),
-      Effect.exit,
-    );
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetchSpy), Effect.exit);
     expect(Exit.isFailure(exit)).toBe(true);
     expect(fetched).toBe(0);
   }),

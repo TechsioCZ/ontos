@@ -1,4 +1,4 @@
-import { Effect, Result, Schema } from 'effect';
+import { Layer, Effect, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -141,7 +141,10 @@ const exercise = (changeAt = -1, patch: Readonly<Record<string, Schema.Json>> = 
         }),
       );
       return { customers, keys, reads, result, writes };
-    }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, send));
+    }).pipe(
+      Effect.provideContext(yield* Layer.build(FetchHttpClient.layer)),
+      Effect.provideService(FetchHttpClient.Fetch, send),
+    );
   });
 it.effect('binds two independent new CUSTOMER relationships and profiles to the selected seller', () =>
   Effect.gen(function* pair() {

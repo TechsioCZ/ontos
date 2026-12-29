@@ -140,7 +140,9 @@ for (const control of [
 ] as const) {
   it.effect(`settles the actual claim driver result without laundering refusal: ${control}`, () =>
     Effect.gen(function* settleClaimDriver() {
-      const pendingFailureCode = Schema.decodeSync(EnrollmentKeySchema)(OWNER_RECONCILIATION_REQUIRED_FAILURE_CODE);
+      const pendingFailureCode = yield* Schema.decodeEffect(EnrollmentKeySchema)(
+        OWNER_RECONCILIATION_REQUIRED_FAILURE_CODE,
+      );
       const operationOverrides: OperationOverrides = {
         ownerModuleKey: 'commerce.customer-context',
         status: {

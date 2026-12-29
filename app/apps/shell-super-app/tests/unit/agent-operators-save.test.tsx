@@ -13,7 +13,7 @@ import { browserNetwork, networkIdle } from '@app/shared-contracts/testing/http-
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
 import { Outlet } from '@modern-js/plugin-tanstack/runtime';
 import { cleanup, fireEvent, screen, within } from '@testing-library/react';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import { useSyncExternalStore } from 'react';
 import type { ReactElement } from 'react';
@@ -146,6 +146,7 @@ const saveButton = () => screen.getByRole('button', { name: labels.save });
 it.live('ticking sends nothing; Uložit sends the selection once with the revision it was read from', () => {
   const fixture = operatorsEndpoint();
   return Effect.gen(function* typeSaveOnce() {
+    yield* Layer.build(fixture.network);
     const { router } = yield* mountOperators(block([], () => {}, 3));
     yield* expectCleanNavigation(router);
     yield* acted(() => {
@@ -167,7 +168,7 @@ it.live('ticking sends nothing; Uložit sends the selection once with the revisi
       },
     ]);
     yield* expectCleanNavigation(router);
-  }).pipe(Effect.provide(fixture.network));
+  });
 });
 
 it.live('a dirty selection survives a server refresh', () =>
@@ -186,6 +187,7 @@ it.live('a dirty selection survives a server refresh', () =>
 it.live('a refused stale save shows a conflict and reloads the latest version', () => {
   const fixture = operatorsEndpoint('conflict');
   return Effect.gen(function* conflictReload() {
+    yield* Layer.build(fixture.network);
     let refreshed = 0;
     const refreshedLatest = yield* Deferred.make<boolean>();
     const onChanged = () => {
@@ -210,12 +212,13 @@ it.live('a refused stale save shows a conflict and reloads the latest version', 
     expect(checkbox(jana).getAttribute('aria-checked')).toBe('false');
     yield* networkIdle;
     expect(fixture.requests).toHaveLength(1);
-  }).pipe(Effect.provide(fixture.network));
+  });
 });
 
 it.live('leaving with an unsaved selection asks, and Zahodit změny leaves', () => {
   const fixture = operatorsEndpoint();
   return Effect.gen(function* leaveDiscard() {
+    yield* Layer.build(fixture.network);
     const view = yield* mountOperators(block([]));
     const departures: string[] = [];
     const unsubscribe = view.router.subscribe('onResolved', ({ toLocation }) => {
@@ -240,12 +243,13 @@ it.live('leaving with an unsaved selection asks, and Zahodit změny leaves', () 
     yield* expectCleanNavigation(view.router);
     expect(checkbox(jana).getAttribute('aria-checked')).toBe('false');
     unsubscribe();
-  }).pipe(Effect.provide(fixture.network));
+  });
 });
 
 it.live('Uložit in the leave question saves once and leaves', () => {
   const fixture = operatorsEndpoint();
   return Effect.gen(function* leaveSave() {
+    yield* Layer.build(fixture.network);
     const view = yield* mountOperators(block([]));
     const departures: string[] = [];
     const unsubscribe = view.router.subscribe('onResolved', ({ toLocation }) => {
@@ -269,5 +273,5 @@ it.live('Uložit in the leave question saves once and leaves', () => {
     yield* networkIdle;
     expect(fixture.requests).toHaveLength(1);
     unsubscribe();
-  }).pipe(Effect.provide(fixture.network));
+  });
 });

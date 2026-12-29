@@ -139,6 +139,7 @@ const mountMeterInDocumentLanguage = (language: 'cs' | 'en') =>
 describe('new meter', () => {
   it.live('types, saves once with the create command, and goes on to the new meter', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountMeter();
       expect(saveButton().disabled).toBe(true);
@@ -148,32 +149,36 @@ describe('new meter', () => {
       expect(Predicate.isTagged(sent[0], 'MeterCreate')).toBe(true);
       expect(sent[0]).toMatchObject({ serialNumber: 'EL-77' });
       expect(calls).toEqual(['saved:created-1']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('associates the serial label with the required meter input', () =>
-    Effect.gen(function* requiredSerialLabel() {
-      yield* pinTestDocument;
-      yield* mountMeterInDocumentLanguage('cs');
-      const label = document.querySelector<HTMLLabelElement>('label[for="meter-serial"]');
-      const input = Option.getOrThrow(
-        Option.fromNullOr(document.querySelector<HTMLInputElement>('input#meter-serial')),
-      );
-      expect(label?.control).toBe(input);
-      expect(input.required).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(network)),
+    Effect.andThen(
+      Layer.build(network),
+      Effect.gen(function* requiredSerialLabel() {
+        yield* pinTestDocument;
+        yield* mountMeterInDocumentLanguage('cs');
+        const label = document.querySelector<HTMLLabelElement>('label[for="meter-serial"]');
+        const input = Option.getOrThrow(
+          Option.fromNullOr(document.querySelector<HTMLInputElement>('input#meter-serial')),
+        );
+        expect(label?.control).toBe(input);
+        expect(input.required).toBe(true);
+      }).pipe(Effect.scoped),
+    ),
   );
 });
 
 describe('meter reading', () => {
   it.live('types a value, saves once with the reading command, and leaves', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountReading();
       yield* typeInto('#reading-value', '12,5');
       yield* saveSent(1);
       expect(sent).toEqual([expect.objectContaining({ _tag: 'MeterReadingRecord', meterId: meter.id, value: 12.5 })]);
       expect(calls).toEqual([`saved:${meter.id}`]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

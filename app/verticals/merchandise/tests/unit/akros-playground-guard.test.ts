@@ -4,7 +4,7 @@ import { merchandiseRegistration } from '../../vertical.registration.ts';
 import { ReadPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { NodeCrypto } from '@effect/platform-node';
-import { ConfigProvider, Effect, Schema } from 'effect';
+import { Layer, ConfigProvider, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -59,7 +59,7 @@ it.layer(NodeCrypto.layer)('New AKROS storefront governed read boundary', (suite
   for (const legalEntityId of [AKROS_LEGAL_ENTITY_ID, AKROS_PLAYGROUND_LEGAL_ENTITY_ID]) {
     suite.effect(`rejects staff and order reads before accessing owner data (${legalEntityId})`, () =>
       Effect.gen(function* newTenantReadGuard() {
-        const principal = Schema.decodeSync(TrustedPrincipalContextSchema)({
+        const principal = yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
           authBindingId: '11111111-1111-4111-8111-111111111111',
           authContextRef: 'better-auth-api-key:playground-test',
           authMethod: 'api_key',
@@ -78,6 +78,9 @@ it.layer(NodeCrypto.layer)('New AKROS storefront governed read boundary', (suite
           permissionDecision: 'allowed',
           scope: { ...principal, correlationId: 'playground-read-guard' },
         });
+        const readServices = yield* Layer.build(harness.layer).pipe(
+          Effect.provideService(AccessDecisionGate, gate.accessDecision),
+        );
         for (const view of [{ storefront: false }, { orderClientRequestId: 'another-order', storefront: true }]) {
           const failure = yield* harness.runtime
             .runRead({
@@ -86,11 +89,7 @@ it.layer(NodeCrypto.layer)('New AKROS storefront governed read boundary', (suite
               registration: recordsRead,
               transport: { correlationId: 'playground-read-guard' },
             })
-            .pipe(
-              Effect.provide(harness.layer),
-              Effect.provideService(AccessDecisionGate, gate.accessDecision),
-              Effect.flip,
-            );
+            .pipe(Effect.provideContext(readServices), Effect.flip);
           expect(Schema.is(ReadPermissionDenied)(failure)).toBe(true);
         }
         expect(harness.snapshot().ownerQueries).toEqual([]);

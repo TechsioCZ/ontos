@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
@@ -57,8 +57,11 @@ it.effect('reuses the injected native client and decodes real infrastructure hea
         status: 'full_search_unavailable',
       });
     }).pipe(
-      Effect.provide(CommerceSearchInfrastructureClientLive),
-      Effect.provideService(HttpClient.HttpClient, httpClient),
+      Effect.provideContext(
+        yield* Layer.build(CommerceSearchInfrastructureClientLive).pipe(
+          Effect.provideService(HttpClient.HttpClient, httpClient),
+        ),
+      ),
     );
 
     expect(requests.map(({ method, url }) => ({ method, url }))).toEqual([

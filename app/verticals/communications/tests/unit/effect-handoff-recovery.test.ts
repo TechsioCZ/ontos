@@ -193,8 +193,11 @@ const scopedInvoker = <Output>(
 /** One intent, one tenant. This test double models only this scenario's storage contract, not PostgreSQL or RLS. */
 const world = Effect.fnUntraced(function* world(pauseProvider = false) {
   const type = fixtureType({ recovery: fixtureRecovery(3) });
+  const crypto = yield* Layer.build(NodeCrypto.layer);
   const templates = makeInMemoryTemplatePort();
-  yield* seedLanguages(templates.port, ['cs', 'en'], { ...baseIdentity, messageType: type.typeId });
+  yield* seedLanguages(templates.port, ['cs', 'en'], { ...baseIdentity, messageType: type.typeId }).pipe(
+    Effect.provideContext(crypto),
+  );
   const request = communicationRequest({
     bindings: [originalRecipient('customer-1')],
     purpose: type.purpose,
@@ -208,21 +211,25 @@ const world = Effect.fnUntraced(function* world(pauseProvider = false) {
       Effect.as({ kind: 'ACCEPTED', providerKey: 'fixture-provider', providerRef: `fixture-ref-${attemptId}` }),
     ),
   );
-  const owners = Layer.mergeAll(
-    catalogOf(type),
-    recipientLanguageDouble().layer,
-    sourceAuthorityDouble().layer,
-    scopeDeclarationDouble().layer,
-    recipientOwnerDouble({ 'contact-customer-1': usable() }).layer,
-    privacyOwnerDouble({ 'customer-1': privacyAllowed }).layer,
-    releaseDouble().layer,
-    documentOwnerDouble().layer,
+  const owners = yield* Layer.build(
+    Layer.mergeAll(
+      Layer.succeedContext(crypto),
+      handoff.layer,
+      catalogOf(type),
+      recipientLanguageDouble().layer,
+      sourceAuthorityDouble().layer,
+      scopeDeclarationDouble().layer,
+      recipientOwnerDouble({ 'contact-customer-1': usable() }).layer,
+      privacyOwnerDouble({ 'customer-1': privacyAllowed }).layer,
+      releaseDouble().layer,
+      Layer.succeedContext(documentOwnerDouble().context),
+    ),
   );
   const plan = yield* decideRequest(request, {
     policies: makeInMemoryLanguagePolicyPort().port,
     resend: makeInMemoryResendPort({}).port,
     templates: templates.port,
-  }).pipe(Effect.provide(owners));
+  }).pipe(Effect.provideContext(owners));
   const [intent] = plan.intents;
   if (intent?.status !== 'PENDING_HANDOFF') {
     return yield* Effect.die(new Error('Intake must produce a sendable intent'));
@@ -312,7 +319,7 @@ const world = Effect.fnUntraced(function* world(pauseProvider = false) {
   const deliver = processIntentHandoff(
     { callLeaseMs: lease, intentId: intent.intentId, tenantId: FIXTURE_TENANT_ID },
     scoped,
-  ).pipe(Effect.flatMap(requireRedeliveryWhenRetryDue), Effect.provide(Layer.mergeAll(owners, handoff.layer)));
+  ).pipe(Effect.flatMap(requireRedeliveryWhenRetryDue), Effect.provideContext(owners));
   return { attempts: () => rowsForRead(rows), calls: handoff.calls, deliver, providerEntered, providerUnblocked };
 });
 
@@ -359,7 +366,7 @@ const checkScenario = (before: number, after: number) =>
     expect(subject.calls).toHaveLength(1);
     expect(subject.attempts()).toMatchObject([{ state: 'NOT_ATTEMPTED' }, { state: 'ACCEPTED' }]);
     expect(subject.calls[0]?.attemptId).toBe(subject.attempts()[1]?.attemptId);
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  });
 
 it.effect('recovers the lost begin acknowledgement at the exact expiry without a native database', () =>
   checkScenario(lease - 1, 0),
@@ -400,7 +407,7 @@ it.effect('a contender sees the committed permit while the provider is paused an
     expect(competing).toBe(startAt + 2 * lease);
     expect(subject.calls).toHaveLength(1);
     expect(subject.attempts()).toMatchObject([{ state: 'NOT_ATTEMPTED' }, { state: 'ACCEPTED' }]);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  }),
 );
 
 // Reproducible, fixed-seed fuzzing of both sides of the production lease duration. Each case has a fresh world.

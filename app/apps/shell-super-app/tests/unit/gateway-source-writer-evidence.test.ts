@@ -114,7 +114,7 @@ const run = Effect.fn('SourceWriterEvidenceTest.run')(function* run(input: {
     },
   ]);
   const catalog = yield* buildApplicationCompositionCatalog(snapshot.composition);
-  const binding = Schema.decodeUnknownSync(GatewayModuleBindingSchema)({
+  const binding = yield* Schema.decodeUnknownEffect(GatewayModuleBindingSchema)({
     compositionRevision: snapshot.composition.revision,
     providerKeyId: 'symmy-test-key',
     registeredWorkloads: [
@@ -146,7 +146,7 @@ const run = Effect.fn('SourceWriterEvidenceTest.run')(function* run(input: {
   if (input.expectedPrincipalId !== undefined) {
     Object.assign(subjectInput, { expectedPrincipalId: input.expectedPrincipalId });
   }
-  const subject = Schema.decodeUnknownSync(GatewayRegisteredWorkloadSubjectSchema)(subjectInput);
+  const subject = yield* Schema.decodeUnknownEffect(GatewayRegisteredWorkloadSubjectSchema)(subjectInput);
   const principalId = internalWorkloadPrincipalId({ legalEntityId, tenantId, workloadKey: input.workloadKey });
   const queries: { kind: 'original' | 'service' | 'system'; params: readonly unknown[] }[] = [];
   const database = Layer.effect(CoreDatabase, testCoreDatabase.pipe(Effect.map((executor) => ({ executor })))).pipe(
@@ -242,7 +242,7 @@ const run = Effect.fn('SourceWriterEvidenceTest.run')(function* run(input: {
     });
   });
   const result = yield* admit.pipe(
-    Effect.provide(GatewayNativeEvidenceLive.pipe(Layer.provide(database))),
+    Effect.provideContext(yield* Layer.build(GatewayNativeEvidenceLive.pipe(Layer.provide(database)))),
     Effect.result,
   );
   return { principalId, queries, result };

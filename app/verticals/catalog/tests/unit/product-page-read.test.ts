@@ -218,175 +218,177 @@ describe('Catalog product page admission and SQL', () => {
     expect(productDetailRead.descriptor.accessWorkload).toBeUndefined();
   });
 
-  it.effect('admits the bound storefront workload to ACTIVE Products in one tenant-scoped page', () =>
-    Effect.gen(function* boundStorefront() {
-      for (const locale of ['cs-CZ', 'cs-cz']) {
-        const { exit, ownerQueries } = yield* runPage(request({ locale }), {
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('admits the bound storefront workload to ACTIVE Products in one tenant-scoped page', () =>
+      Effect.gen(function* boundStorefront() {
+        for (const locale of ['cs-CZ', 'cs-cz']) {
+          const { exit, ownerQueries } = yield* runPage(request({ locale }), {
+            gate: workloadGate('service', [storefrontWorkload]),
+            method: 'api_key',
+          });
+          expect(exit).toEqual(Exit.succeed({ count: 0, items: [] }));
+          expect(ownerQueries.map(({ params, sql }) => ({ params, sql }))).toEqual([
+            {
+              params: [locale, tenantId, 'ACTIVE'],
+              sql: `select count(*) ${localizedJoin} where (${tenantAndLifecycle})`,
+            },
+            {
+              params: [locale, tenantId, 'ACTIVE', 5, 10],
+              sql: `select "catalog"."products"."product_id" ${localizedJoin} where (${tenantAndLifecycle}) ${pageOrder} limit $4 offset $5`,
+            },
+          ]);
+        }
+      }),
+    );
+
+    // Demo-line rule: imported Products are DRAFTs, so the storefront pages DRAFT and ACTIVE; RETIRED stays reserved.
+    suite.effect('admits the storefront workload to DRAFT and ACTIVE Products in one tenant-scoped page', () =>
+      Effect.gen(function* storefrontDrafts() {
+        const { exit, ownerQueries } = yield* runPage(request({ lifecycles: ['DRAFT', 'ACTIVE'] }), {
           gate: workloadGate('service', [storefrontWorkload]),
           method: 'api_key',
         });
         expect(exit).toEqual(Exit.succeed({ count: 0, items: [] }));
-        expect(ownerQueries.map(({ params, sql }) => ({ params, sql }))).toEqual([
-          {
-            params: [locale, tenantId, 'ACTIVE'],
-            sql: `select count(*) ${localizedJoin} where (${tenantAndLifecycle})`,
-          },
-          {
-            params: [locale, tenantId, 'ACTIVE', 5, 10],
-            sql: `select "catalog"."products"."product_id" ${localizedJoin} where (${tenantAndLifecycle}) ${pageOrder} limit $4 offset $5`,
-          },
+        expect(ownerQueries.map(({ params }) => params)).toEqual([
+          ['cs-CZ', tenantId, 'DRAFT', 'ACTIVE'],
+          ['cs-CZ', tenantId, 'DRAFT', 'ACTIVE', 5, 10],
         ]);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+      }),
+    );
 
-  // Demo-line rule: imported Products are DRAFTs, so the storefront pages DRAFT and ACTIVE; RETIRED stays reserved.
-  it.effect('admits the storefront workload to DRAFT and ACTIVE Products in one tenant-scoped page', () =>
-    Effect.gen(function* storefrontDrafts() {
-      const { exit, ownerQueries } = yield* runPage(request({ lifecycles: ['DRAFT', 'ACTIVE'] }), {
-        gate: workloadGate('service', [storefrontWorkload]),
-        method: 'api_key',
-      });
-      expect(exit).toEqual(Exit.succeed({ count: 0, items: [] }));
-      expect(ownerQueries.map(({ params }) => params)).toEqual([
-        ['cs-CZ', tenantId, 'DRAFT', 'ACTIVE'],
-        ['cs-CZ', tenantId, 'DRAFT', 'ACTIVE', 5, 10],
-      ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('admits only exact ACTIVE ids when the Storefront API relays that same workload', () =>
+      Effect.gen(function* relay() {
+        const caller = { gate: workloadGate('service', [storefrontWorkload]), method: 'api_key', relay: true } as const;
+        const exact = { productIds: [activeProductId] } as const;
+        const admitted = yield* runPage(request(exact), caller);
+        expect(admitted.exit).toEqual(Exit.succeed({ branches: [], count: 0, items: [] }));
+        for (const input of [
+          request(),
+          request({ ...exact, lifecycles: ['DRAFT', 'ACTIVE'] }),
+          request({ ...exact, includeCategories: true }),
+        ]) {
+          const denied = yield* runPage(input, caller);
+          expect(deniedReason(denied.exit)).toBe('The Storefront API may request exact ACTIVE Products only');
+          expect(denied.ownerQueries).toEqual([]);
+        }
+      }),
+    );
 
-  it.effect('admits only exact ACTIVE ids when the Storefront API relays that same workload', () =>
-    Effect.gen(function* relay() {
-      const caller = { gate: workloadGate('service', [storefrontWorkload]), method: 'api_key', relay: true } as const;
-      const exact = { productIds: [activeProductId] } as const;
-      const admitted = yield* runPage(request(exact), caller);
-      expect(admitted.exit).toEqual(Exit.succeed({ branches: [], count: 0, items: [] }));
-      for (const input of [
-        request(),
-        request({ ...exact, lifecycles: ['DRAFT', 'ACTIVE'] }),
-        request({ ...exact, includeCategories: true }),
-      ]) {
-        const denied = yield* runPage(input, caller);
-        expect(deniedReason(denied.exit)).toBe('The Storefront API may request exact ACTIVE Products only');
-        expect(denied.ownerQueries).toEqual([]);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect(
+      'selects the exact variant parent for staff only, within the same tenant and lifecycle in both queries',
+      () =>
+        Effect.gen(function* exactVariantParent() {
+          const variantId = 'c0000000-0000-4000-8000-000000000001';
+          const input = request({ variantId });
+          const { exit, ownerQueries } = yield* runPage(input, {
+            access: { [pageCapability]: 'allowed' },
+            method: 'session',
+          });
+          expect(exit).toEqual(Exit.succeed({ count: 0, items: [] }));
+          expect(ownerQueries).toHaveLength(2);
+          for (const query of ownerQueries) {
+            expect(query.sql).toContain(tenantAndLifecycle);
+            expect(query.sql).toContain('"product_variants"."tenant_id" = "catalog"."products"."tenant_id"');
+            expect(query.sql).toContain('"product_variants"."product_id" = "catalog"."products"."product_id"');
+            expect(query.sql).toContain('"product_variants"."variant_id" = $4');
+            expect(query.params.slice(0, 4)).toEqual(['cs-CZ', tenantId, 'ACTIVE', variantId]);
+          }
+          const denied = yield* runPage(request({ productIds: [activeProductId], variantId }), {
+            gate: workloadGate('service', [storefrontWorkload]),
+            method: 'api_key',
+            relay: true,
+          });
+          expect(deniedReason(denied.exit)).toBe('Only staff may select a Product by Variant');
+          expect(denied.ownerQueries).toEqual([]);
+        }),
+    );
 
-  it.effect(
-    'selects the exact variant parent for staff only, within the same tenant and lifecycle in both queries',
-    () =>
-      Effect.gen(function* exactVariantParent() {
-        const variantId = 'c0000000-0000-4000-8000-000000000001';
-        const input = request({ variantId });
-        const { exit, ownerQueries } = yield* runPage(input, {
-          access: { [pageCapability]: 'allowed' },
-          method: 'session',
+    suite.effect('intersects exact ids with the tenant and ACTIVE lifecycle for both the page and its count', () =>
+      Effect.gen(function* exactProducts() {
+        const { exit, ownerQueries } = yield* runPage(request({ productIds: [activeProductId, draftProductId] }), {
+          gate: workloadGate('service', [storefrontWorkload]),
+          method: 'api_key',
         });
-        expect(exit).toEqual(Exit.succeed({ count: 0, items: [] }));
+        expect(exit).toEqual(Exit.succeed({ branches: [], count: 0, items: [] }));
         expect(ownerQueries).toHaveLength(2);
         for (const query of ownerQueries) {
-          expect(query.sql).toContain(tenantAndLifecycle);
-          expect(query.sql).toContain('"product_variants"."tenant_id" = "catalog"."products"."tenant_id"');
-          expect(query.sql).toContain('"product_variants"."product_id" = "catalog"."products"."product_id"');
-          expect(query.sql).toContain('"product_variants"."variant_id" = $4');
-          expect(query.params.slice(0, 4)).toEqual(['cs-CZ', tenantId, 'ACTIVE', variantId]);
+          expect(query.sql).toContain(`${tenantAndLifecycle} and ("catalog"."products"."product_id" in ($4, $5))`);
+          expect(query.params.slice(0, 5)).toEqual(['cs-CZ', tenantId, 'ACTIVE', activeProductId, draftProductId]);
         }
-        const denied = yield* runPage(request({ productIds: [activeProductId], variantId }), {
+      }),
+    );
+
+    suite.effect('refuses the storefront workload RETIRED Products before it reads a row', () =>
+      Effect.gen(function* storefrontRetired() {
+        const { exit, ownerQueries } = yield* runPage(request({ lifecycles: ['ACTIVE', 'RETIRED'] }), {
           gate: workloadGate('service', [storefrontWorkload]),
           method: 'api_key',
-          relay: true,
         });
-        expect(deniedReason(denied.exit)).toBe('Only staff may select a Product by Variant');
-        expect(denied.ownerQueries).toEqual([]);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('intersects exact ids with the tenant and ACTIVE lifecycle for both the page and its count', () =>
-    Effect.gen(function* exactProducts() {
-      const { exit, ownerQueries } = yield* runPage(request({ productIds: [activeProductId, draftProductId] }), {
-        gate: workloadGate('service', [storefrontWorkload]),
-        method: 'api_key',
-      });
-      expect(exit).toEqual(Exit.succeed({ branches: [], count: 0, items: [] }));
-      expect(ownerQueries).toHaveLength(2);
-      for (const query of ownerQueries) {
-        expect(query.sql).toContain(`${tenantAndLifecycle} and ("catalog"."products"."product_id" in ($4, $5))`);
-        expect(query.params.slice(0, 5)).toEqual(['cs-CZ', tenantId, 'ACTIVE', activeProductId, draftProductId]);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('refuses the storefront workload RETIRED Products before it reads a row', () =>
-    Effect.gen(function* storefrontRetired() {
-      const { exit, ownerQueries } = yield* runPage(request({ lifecycles: ['ACTIVE', 'RETIRED'] }), {
-        gate: workloadGate('service', [storefrontWorkload]),
-        method: 'api_key',
-      });
-      expect(deniedReason(exit)).toBe(retiredReason);
-      expect(ownerQueries).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('refuses an unbound service principal and one bound to another workload', () =>
-    Effect.gen(function* unboundService() {
-      for (const bound of [[], ['demo.storefront-client']]) {
-        const { exit, ownerQueries } = yield* runPage(request(), {
-          gate: workloadGate('service', bound),
-          method: 'api_key',
-        });
-        // Refused by the gate itself (deny.workload_unbound), not by the page's lifecycle rule.
-        expect(deniedReason(exit)).toEqual(expect.any(String));
-        expect(deniedReason(exit)).not.toBe(retiredReason);
+        expect(deniedReason(exit)).toBe(retiredReason);
         expect(ownerQueries).toEqual([]);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+      }),
+    );
 
-  it.effect('lets staff who may read any Product detail page drafts, searched literally and by Category', () =>
-    Effect.gen(function* staffDrafts() {
-      const categoryRef = {
-        moduleId: 'commerce.catalog',
-        resourceId: categoryId,
-        resourceType: 'commerce.catalog.product-category',
-        tenantId,
-      } as const;
-      const { exit, ownerQueries } = yield* runPage(
-        request({ categoryRef, lifecycles: ['DRAFT'], search: `100%_x\\` }),
-        { access: { [detailCapability]: 'allowed', [pageCapability]: 'allowed' }, method: 'session' },
-      );
-      expect(exit).toEqual(Exit.succeed({ count: 0, items: [] }));
-      const filters = `(${tenantAndLifecycle} and ("catalog"."product_localized_facts"."name" ilike $4) and (exists (select "category_id" from "catalog"."product_category_assignments" where (("catalog"."product_category_assignments"."tenant_id" = "catalog"."products"."tenant_id") and ("catalog"."product_category_assignments"."product_id" = "catalog"."products"."product_id") and ("catalog"."product_category_assignments"."category_id" = $5)))))`;
-      expect(ownerQueries.map(({ params, sql }) => ({ params, sql }))).toEqual([
-        {
-          params: ['cs-CZ', tenantId, 'DRAFT', String.raw`%100\%\_x\\%`, categoryId],
-          sql: `select count(*) ${localizedJoin} where ${filters}`,
-        },
-        {
-          params: ['cs-CZ', tenantId, 'DRAFT', String.raw`%100\%\_x\\%`, categoryId, 5, 10],
-          sql: `select "catalog"."products"."product_id" ${localizedJoin} where ${filters} ${pageOrder} limit $6 offset $7`,
-        },
-      ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('refuses an unbound service principal and one bound to another workload', () =>
+      Effect.gen(function* unboundService() {
+        for (const bound of [[], ['demo.storefront-client']]) {
+          const { exit, ownerQueries } = yield* runPage(request(), {
+            gate: workloadGate('service', bound),
+            method: 'api_key',
+          });
+          // Refused by the gate itself (deny.workload_unbound), not by the page's lifecycle rule.
+          expect(deniedReason(exit)).toEqual(expect.any(String));
+          expect(deniedReason(exit)).not.toBe(retiredReason);
+          expect(ownerQueries).toEqual([]);
+        }
+      }),
+    );
 
-  it.effect(
-    'pages DRAFT and ACTIVE but not RETIRED for staff without Product detail, nothing without the capability',
-    () =>
-      Effect.gen(function* staffWithoutDetail() {
-        const pageOnly = { access: { [pageCapability]: 'allowed' as const }, method: 'session' as const };
-        const active = yield* runPage(request(), pageOnly);
-        expect(active.exit).toEqual(Exit.succeed({ count: 0, items: [] }));
-        const drafts = yield* runPage(request({ lifecycles: ['DRAFT'] }), pageOnly);
-        expect(drafts.exit).toEqual(Exit.succeed({ count: 0, items: [] }));
-        const retired = yield* runPage(request({ lifecycles: ['RETIRED'] }), pageOnly);
-        expect(deniedReason(retired.exit)).toBe(retiredReason);
-        expect(retired.ownerQueries).toEqual([]);
-        const refused = yield* runPage(request(), { access: { [detailCapability]: 'allowed' }, method: 'session' });
-        expect(deniedReason(refused.exit)).toEqual(expect.any(String));
-        expect(refused.ownerQueries).toEqual([]);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('lets staff who may read any Product detail page drafts, searched literally and by Category', () =>
+      Effect.gen(function* staffDrafts() {
+        const categoryRef = {
+          moduleId: 'commerce.catalog',
+          resourceId: categoryId,
+          resourceType: 'commerce.catalog.product-category',
+          tenantId,
+        } as const;
+        const { exit, ownerQueries } = yield* runPage(
+          request({ categoryRef, lifecycles: ['DRAFT'], search: `100%_x\\` }),
+          { access: { [detailCapability]: 'allowed', [pageCapability]: 'allowed' }, method: 'session' },
+        );
+        expect(exit).toEqual(Exit.succeed({ count: 0, items: [] }));
+        const filters = `(${tenantAndLifecycle} and ("catalog"."product_localized_facts"."name" ilike $4) and (exists (select "category_id" from "catalog"."product_category_assignments" where (("catalog"."product_category_assignments"."tenant_id" = "catalog"."products"."tenant_id") and ("catalog"."product_category_assignments"."product_id" = "catalog"."products"."product_id") and ("catalog"."product_category_assignments"."category_id" = $5)))))`;
+        expect(ownerQueries.map(({ params, sql }) => ({ params, sql }))).toEqual([
+          {
+            params: ['cs-CZ', tenantId, 'DRAFT', String.raw`%100\%\_x\\%`, categoryId],
+            sql: `select count(*) ${localizedJoin} where ${filters}`,
+          },
+          {
+            params: ['cs-CZ', tenantId, 'DRAFT', String.raw`%100\%\_x\\%`, categoryId, 5, 10],
+            sql: `select "catalog"."products"."product_id" ${localizedJoin} where ${filters} ${pageOrder} limit $6 offset $7`,
+          },
+        ]);
+      }),
+    );
+
+    suite.effect(
+      'pages DRAFT and ACTIVE but not RETIRED for staff without Product detail, nothing without the capability',
+      () =>
+        Effect.gen(function* staffWithoutDetail() {
+          const pageOnly = { access: { [pageCapability]: 'allowed' as const }, method: 'session' as const };
+          const active = yield* runPage(request(), pageOnly);
+          expect(active.exit).toEqual(Exit.succeed({ count: 0, items: [] }));
+          const drafts = yield* runPage(request({ lifecycles: ['DRAFT'] }), pageOnly);
+          expect(drafts.exit).toEqual(Exit.succeed({ count: 0, items: [] }));
+          const retired = yield* runPage(request({ lifecycles: ['RETIRED'] }), pageOnly);
+          expect(deniedReason(retired.exit)).toBe(retiredReason);
+          expect(retired.ownerQueries).toEqual([]);
+          const refused = yield* runPage(request(), { access: { [detailCapability]: 'allowed' }, method: 'session' });
+          expect(deniedReason(refused.exit)).toEqual(expect.any(String));
+          expect(refused.ownerQueries).toEqual([]);
+        }),
+    );
+  });
 });
 
 const productRef = (resourceId: string) =>
@@ -584,8 +586,8 @@ const services = (): ProductPageServices => {
   };
 };
 
-describe('Catalog product page items', () => {
-  it.effect('an exact page states readiness and only assigned paths, not the staff tree', () =>
+it.layer(NodeCrypto.layer)('Catalog product page items', (suite) => {
+  suite.effect('an exact page states readiness and only assigned paths, not the staff tree', () =>
     Effect.gen(function* exactBranches() {
       const page = yield* readProductPage(
         request({ lifecycles: ['ACTIVE', 'DRAFT'], productIds: [activeProductId, draftProductId] }),
@@ -600,10 +602,10 @@ describe('Catalog product page items', () => {
         { categoryId, name: 'Kladiva', parentId: ancestorId },
         { categoryId: ancestorId, name: 'Nářadí' },
       ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('an exact page can release a granted SKU but never an orphan of a withheld ancestor', () =>
+  suite.effect('an exact page can release a granted SKU but never an orphan of a withheld ancestor', () =>
     Effect.gen(function* grantedFields() {
       const owner = services();
       const page = yield* readProductPage(request({ productIds: [activeProductId] }), tenantId, 'denied', {
@@ -618,93 +620,95 @@ describe('Catalog product page items', () => {
       });
       expect(page.items[0]?.variants[0]?.displaySku).toBe('KL-500');
       expect(page.branches).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('answers only Catalog facts: text as the detail read does, direct Categories, media, SKU and options', () =>
-    Effect.gen(function* pageItems() {
-      const page = yield* readProductPage(
-        request({ lifecycles: ['ACTIVE', 'DRAFT'] }),
-        tenantId,
-        'allowed',
-        services(),
-      );
-      // The storefront, which may not read any Product detail, gets the same page with the imported-like DRAFT.
-      expect(
-        yield* readProductPage(request({ lifecycles: ['ACTIVE', 'DRAFT'] }), tenantId, 'denied', services()),
-      ).toEqual(page);
-      expect(page.count).toBe(2);
-      expect(page.items).toEqual([
-        {
-          categories: [
-            {
-              categoryRef: categoryRefOf(categoryId, tenantId),
-              name: 'Kladiva',
-            },
-          ],
-          lifecycle: 'ACTIVE',
-          localized: { kind: 'PRESENT', locale: 'cs-CZ', name: 'Kladivo' },
-          localizedRevision: 1,
-          media: [{ assignment: mediaAssignment, ownerAvailability: 'UNVERIFIED' }],
-          productRef: productRef(activeProductId),
-          revision: 2,
-          variants: [
-            {
-              lifecycle: 'ACTIVE',
-              localized: { kind: 'MISSING_TRANSLATION', requestedLocale: 'cs-CZ' },
-              localizedRevision: 0,
-              options: [
-                {
-                  attributeDefinitionRef: {
-                    moduleId: 'commerce.catalog',
-                    resourceId: axisId,
-                    resourceType: 'commerce.catalog.attribute-definition',
-                    tenantId,
+  suite.effect(
+    'answers only Catalog facts: text as the detail read does, direct Categories, media, SKU and options',
+    () =>
+      Effect.gen(function* pageItems() {
+        const page = yield* readProductPage(
+          request({ lifecycles: ['ACTIVE', 'DRAFT'] }),
+          tenantId,
+          'allowed',
+          services(),
+        );
+        // The storefront, which may not read any Product detail, gets the same page with the imported-like DRAFT.
+        expect(
+          yield* readProductPage(request({ lifecycles: ['ACTIVE', 'DRAFT'] }), tenantId, 'denied', services()),
+        ).toEqual(page);
+        expect(page.count).toBe(2);
+        expect(page.items).toEqual([
+          {
+            categories: [
+              {
+                categoryRef: categoryRefOf(categoryId, tenantId),
+                name: 'Kladiva',
+              },
+            ],
+            lifecycle: 'ACTIVE',
+            localized: { kind: 'PRESENT', locale: 'cs-CZ', name: 'Kladivo' },
+            localizedRevision: 1,
+            media: [{ assignment: mediaAssignment, ownerAvailability: 'UNVERIFIED' }],
+            productRef: productRef(activeProductId),
+            revision: 2,
+            variants: [
+              {
+                lifecycle: 'ACTIVE',
+                localized: { kind: 'MISSING_TRANSLATION', requestedLocale: 'cs-CZ' },
+                localizedRevision: 0,
+                options: [
+                  {
+                    attributeDefinitionRef: {
+                      moduleId: 'commerce.catalog',
+                      resourceId: axisId,
+                      resourceType: 'commerce.catalog.attribute-definition',
+                      tenantId,
+                    },
+                    definitionRevision: 3,
+                    values: [{ kind: 'TEXT', text: 'Červená' }],
                   },
-                  definitionRevision: 3,
-                  values: [{ kind: 'TEXT', text: 'Červená' }],
-                },
-              ],
-              revision: 1,
-              sku: 'KL-500',
-              skuRevision: 1,
-              variantRef: variantRef(activeVariantId),
-            },
-            {
-              lifecycle: 'WORK_IN_PROGRESS',
-              localized: { kind: 'MISSING_TRANSLATION', requestedLocale: 'cs-CZ' },
-              localizedRevision: 0,
-              options: [],
-              revision: 1,
-              variantRef: variantRef(workVariantId),
-            },
-          ],
-        },
-        {
-          categories: [],
-          lifecycle: 'DRAFT',
-          localized: { kind: 'MISSING_TRANSLATION', requestedLocale: 'cs-CZ' },
-          localizedRevision: 1,
-          media: [],
-          name: 'KLADIVO 500G',
-          productRef: productRef(draftProductId),
-          revision: 2,
-          variants: [
-            {
-              lifecycle: 'WORK_IN_PROGRESS',
-              localized: { description: 'Ocelové kladivo', kind: 'PRESENT', locale: 'cs-CZ', name: 'Kladivo 500 g' },
-              localizedRevision: 1,
-              options: [],
-              revision: 1,
-              variantRef: variantRef(importedVariantId),
-            },
-          ],
-        },
-      ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+                ],
+                revision: 1,
+                sku: 'KL-500',
+                skuRevision: 1,
+                variantRef: variantRef(activeVariantId),
+              },
+              {
+                lifecycle: 'WORK_IN_PROGRESS',
+                localized: { kind: 'MISSING_TRANSLATION', requestedLocale: 'cs-CZ' },
+                localizedRevision: 0,
+                options: [],
+                revision: 1,
+                variantRef: variantRef(workVariantId),
+              },
+            ],
+          },
+          {
+            categories: [],
+            lifecycle: 'DRAFT',
+            localized: { kind: 'MISSING_TRANSLATION', requestedLocale: 'cs-CZ' },
+            localizedRevision: 1,
+            media: [],
+            name: 'KLADIVO 500G',
+            productRef: productRef(draftProductId),
+            revision: 2,
+            variants: [
+              {
+                lifecycle: 'WORK_IN_PROGRESS',
+                localized: { description: 'Ocelové kladivo', kind: 'PRESENT', locale: 'cs-CZ', name: 'Kladivo 500 g' },
+                localizedRevision: 1,
+                options: [],
+                revision: 1,
+                variantRef: variantRef(importedVariantId),
+              },
+            ],
+          },
+        ]);
+      }),
   );
 
-  it.effect(
+  suite.effect(
     'lists every ACTIVE Category with its products and subcategories only to a caller who may read any detail',
     () =>
       Effect.gen(function* categoryList() {
@@ -726,10 +730,10 @@ describe('Catalog product page items', () => {
           readProductPage(request({ includeCategories: true }), tenantId, 'denied', services()),
         );
         expect(Schema.is(ReadPermissionDenied)(storefront)).toBe(true);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('refuses a Category of another Tenant and fails closed on an unanswerable lifecycle question', () =>
+  suite.effect('refuses a Category of another Tenant and fails closed on an unanswerable lifecycle question', () =>
     Effect.gen(function* refusals() {
       const foreign = yield* Effect.flip(
         readProductPage(
@@ -757,6 +761,6 @@ describe('Catalog product page items', () => {
         }),
       );
       expect(Schema.is(ReadHandlerUnavailable)(gone)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

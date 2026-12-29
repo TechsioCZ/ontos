@@ -250,7 +250,7 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
     Effect.gen(function* test() {
       const h = harness();
       yield* h.apply(
-        Schema.decodeUnknownSync(SymmyStockRowsSchema)([
+        yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)([
           row('new-A'),
           { ...row('new-A'), revision: '2' },
           row('new-B'),
@@ -270,7 +270,7 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
   it.effect('replay omits facts and makes no Inventory read even when the current source policy is absent', () =>
     Effect.gen(function* test() {
       const { inventorySource: _policy, ...withoutPolicy } = route;
-      const replayRoute = Schema.decodeUnknownSync(SymmyRouteContextResponseSchema)({
+      const replayRoute = yield* Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({
         ...withoutPolicy,
         allowedOwnerOperations: [],
         replayIdempotencyDigest: 'c'.repeat(64),
@@ -288,7 +288,7 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
       const divergent = harness({ admissionConflict: true, ownerStatus: 503, route: replayRoute });
       expect(
         yield* divergent
-          .apply(Schema.decodeUnknownSync(SymmyStockRowsSchema)([{ ...row('new-A'), revision: 'changed' }]))
+          .apply(yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)([{ ...row('new-A'), revision: 'changed' }]))
           .pipe(Effect.flip),
       ).toMatchObject({ status: 409 });
       expect(divergent.acquisitions).toEqual([]);
@@ -299,7 +299,7 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
   it.effect('a configured saved key recovers without rereading revoked correlations or an unavailable owner', () =>
     Effect.gen(function* test() {
       const original = yield* harness().apply();
-      const retained = Schema.decodeUnknownSync(SymmyRouteContextResponseSchema)({
+      const retained = yield* Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)({
         ...route,
         allowedOwnerOperations: [],
         replayIdempotencyDigest: 'c'.repeat(64),
@@ -317,7 +317,7 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
       expect(
         yield* changed
           .apply(
-            Schema.decodeUnknownSync(SymmyStockRowsSchema)([
+            yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)([
               {
                 ...row('new-A'),
                 quantity: { amount: '999', unitRef },
@@ -381,15 +381,15 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
       const answer = resolved('new-A');
 
       const responses: readonly SourceStockPositionResolutionResponse[] = [
-        Schema.decodeUnknownSync(SourceStockPositionResolutionResponseSchema)({
+        yield* Schema.decodeUnknownEffect(SourceStockPositionResolutionResponseSchema)({
           ...answer,
           policyRef: { ...answer.policyRef, resourceId: '44444444-4444-4444-8444-444444444445' },
         }),
-        Schema.decodeUnknownSync(SourceStockPositionResolutionResponseSchema)({
+        yield* Schema.decodeUnknownEffect(SourceStockPositionResolutionResponseSchema)({
           ...answer,
           positionRef: { ...answer.positionRef, tenantId: legalEntityId },
         }),
-        Schema.decodeUnknownSync(SourceStockPositionResolutionResponseSchema)({
+        yield* Schema.decodeUnknownEffect(SourceStockPositionResolutionResponseSchema)({
           ...answer,
           stockLocationRef: { ...answer.stockLocationRef, resourceId: '55555555-5555-4555-8555-555555555556' },
         }),
@@ -423,7 +423,9 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
         deniedRoutes,
         (deniedRoute) =>
           Effect.gen(function* refuse() {
-            const h = harness({ route: Schema.decodeUnknownSync(SymmyRouteContextResponseSchema)(deniedRoute) });
+            const h = harness({
+              route: yield* Schema.decodeUnknownEffect(SymmyRouteContextResponseSchema)(deniedRoute),
+            });
             const failure = yield* h.apply().pipe(Effect.flip);
             expect([403, 503]).toContain(failure.status);
             expect(h.requests).toHaveLength(0);
@@ -450,7 +452,9 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
         ({ reason, row: invalid }) =>
           Effect.gen(function* refuse() {
             const h = harness();
-            const failure = yield* h.apply(Schema.decodeUnknownSync(SymmyStockRowsSchema)([invalid])).pipe(Effect.flip);
+            const failure = yield* h
+              .apply(yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)([invalid]))
+              .pipe(Effect.flip);
             expect(Schema.is(SymmyStockInputProblemSchema)(failure)).toBe(true);
             expect(failure).toMatchObject({
               itemKey: invalid.itemKey,
@@ -478,7 +482,9 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
         STOCK_ITEM_RETIRED: 'denied',
       } as const;
       for (const [reason, status] of Object.entries(statuses)) {
-        const h = harness({ response: Schema.decodeUnknownSync(unresolvedResponse)({ _tag: 'UNRESOLVED', reason }) });
+        const h = harness({
+          response: yield* Schema.decodeUnknownEffect(unresolvedResponse)({ _tag: 'UNRESOLVED', reason }),
+        });
         const [first] = yield* h.apply();
         expect(first.effects).toEqual([{ owner: 'integration.symmy', reason, status }]);
       }
@@ -500,7 +506,7 @@ describe('public Symmy stock fresh-admission facts and replay', () => {
       expect(
         yield* foreignTenant
           .apply(
-            Schema.decodeUnknownSync(SymmyStockRowsSchema)([
+            yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)([
               {
                 ...row('new-A'),
                 quantity: { amount: '1', unitRef: { ...unitRef, tenantId: legalEntityId } },

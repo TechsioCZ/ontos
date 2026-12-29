@@ -56,32 +56,34 @@ const RAW_TARGETS = [
   '/static/js/%2e%2e%2f%2e%2e%2f%2e%2e%2fpackage.json',
 ];
 
-for (const unit of ['apps/shell-super-app', 'verticals/crm']) {
-  it.effect(`${unit}: raw targets never reach a file outside the unit's root`, () =>
-    Effect.gen(function* rawTargets() {
-      const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.makeTempDirectoryScoped();
-      yield* fs.makeDirectory(`${root}/dist/static/js`, { recursive: true });
-      yield* fs.writeFileString(`${root}/dist/static/js/ok.js`, 'served');
-      yield* fs.writeFileString(`${root}/package.json`, 'SECRET-PACKAGE');
-      yield* fs.writeFileString(`${root}/zerops.yaml`, 'SECRET-ZEROPS');
-      yield* fs.writeFileString(`${root}/dist/package.json`, 'SECRET-DIST-PACKAGE');
-      const result = yield* collectToolingProcess(
-        ChildProcess.make(process.execPath, [
-          '-e',
-          PROBE,
-          `${workspaceRoot}/${unit}`,
-          root,
-          '/static/js/ok.js',
-          ...RAW_TARGETS,
-        ]),
-      );
-      expect(result.stderr).toBe('');
-      const [served, ...refused] = yield* Schema.decodeEffect(AnswersSchema)(result.stdout);
-      expect(served).toEqual({ body: 'served', status: 200, target: '/static/js/ok.js' });
-      expect(refused.map(({ body, status, target }) => ({ secret: body.includes('SECRET'), status, target }))).toEqual(
-        RAW_TARGETS.map((target) => ({ secret: false, status: 404, target })),
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+it.layer(NodeServices.layer)((suite) => {
+  for (const unit of ['apps/shell-super-app', 'verticals/crm']) {
+    suite.effect(`${unit}: raw targets never reach a file outside the unit's root`, () =>
+      Effect.gen(function* rawTargets() {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped();
+        yield* fs.makeDirectory(`${root}/dist/static/js`, { recursive: true });
+        yield* fs.writeFileString(`${root}/dist/static/js/ok.js`, 'served');
+        yield* fs.writeFileString(`${root}/package.json`, 'SECRET-PACKAGE');
+        yield* fs.writeFileString(`${root}/zerops.yaml`, 'SECRET-ZEROPS');
+        yield* fs.writeFileString(`${root}/dist/package.json`, 'SECRET-DIST-PACKAGE');
+        const result = yield* collectToolingProcess(
+          ChildProcess.make(process.execPath, [
+            '-e',
+            PROBE,
+            `${workspaceRoot}/${unit}`,
+            root,
+            '/static/js/ok.js',
+            ...RAW_TARGETS,
+          ]),
+        );
+        expect(result.stderr).toBe('');
+        const [served, ...refused] = yield* Schema.decodeEffect(AnswersSchema)(result.stdout);
+        expect(served).toEqual({ body: 'served', status: 200, target: '/static/js/ok.js' });
+        expect(
+          refused.map(({ body, status, target }) => ({ secret: body.includes('SECRET'), status, target })),
+        ).toEqual(RAW_TARGETS.map((target) => ({ secret: false, status: 404, target })));
+      }),
+    );
+  }
+});

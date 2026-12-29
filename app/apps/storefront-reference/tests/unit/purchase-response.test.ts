@@ -1,13 +1,11 @@
 import { Effect, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
-import { TestClock } from 'effect/testing';
 
 import { asksForPurchase, purchaseResponseOf } from '../../src/bff/purchase-response.ts';
 import { PURCHASE_MEDIA_TYPE } from '../../src/storefront/purchase-media-type.ts';
 import { productView } from '../support/page-fixtures.ts';
 
-const textOf = (response: Response) =>
-  Effect.promise(() => response.text()).pipe(Effect.timeout('5 seconds'), Effect.provide(TestClock.layer()));
+const textOf = (response: Response) => Effect.promise(() => response.text()).pipe(Effect.timeout('5 seconds'));
 
 it('tells a request for purchase facts from a request for the page', () => {
   expect(asksForPurchase(PURCHASE_MEDIA_TYPE)).toBe(true);
@@ -16,7 +14,7 @@ it('tells a request for purchase facts from a request for the page', () => {
   expect(asksForPurchase(null)).toBe(false);
 });
 
-it.effect('answers the facts the gate released with the page, as they are, and never cacheably', () =>
+it.live('answers the facts the gate released with the page, as they are, and never cacheably', () =>
   Effect.gen(function* released() {
     const response = purchaseResponseOf(Option.some(productView()));
     expect(response.status).toBe(200);
@@ -27,7 +25,7 @@ it.effect('answers the facts the gate released with the page, as they are, and n
   }),
 );
 
-it.effect('answers 404 and nothing more when the gate released no page, or a page that has no facts', () =>
+it.live('answers 404 and nothing more when the gate released no page, or a page that has no facts', () =>
   Effect.gen(function* none() {
     const nothing = purchaseResponseOf(Option.none());
     expect(nothing.status).toBe(404);

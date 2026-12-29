@@ -1,6 +1,5 @@
-import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Fiber, Layer } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
   CallNotAuthorizedRetryDue,
@@ -27,7 +26,7 @@ import type { Intent } from '../support/call-boundary-world.spec.ts';
 import { decideOne, ingest, scopedIn, targetOf } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
-import { nativeServices } from '../support/persistence.fixture.ts';
+import { nativePlatform } from '../support/persistence.fixture.ts';
 import { attemptsOf, kindOf, recoveriesOf } from '../support/recovery-world.ts';
 import { step22Double } from '../support/step22-observation-double.ts';
 
@@ -42,9 +41,14 @@ const OBSERVED_AT = DateTime.makeUnsafe(Date.UTC(2026, 10, 30, 12, 0));
 type Handoff = ReturnType<typeof handoffDouble>;
 
 const reconcileOf = (world: World, handoff: Handoff, intentId: Intent) =>
-  reconcileAndEvaluate({ evidence: [], intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
-    Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff.layer, NodeCrypto.layer)),
-    Effect.map(({ processing }) => processing),
+  Effect.scoped(
+    Effect.gen(function* reconcile() {
+      const ports = yield* Layer.build(Layer.merge(world.portsFor(world.types), handoff.layer));
+      return yield* reconcileAndEvaluate({ evidence: [], intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
+        Effect.provideContext(ports),
+        Effect.map(({ processing }) => processing),
+      );
+    }),
   );
 
 /** An attempt begun by a worker that never got the answer of its begin, so it holds no permit. */
@@ -62,143 +66,156 @@ const unpermitted = Effect.fnUntraced(function* begun(types?: Parameters<typeof 
   return { handoff, intentId, proveNonAcceptance, target, world };
 });
 
-describe('a permitted attempt whose answer was never saved (#1656 H1)', () => {
-  it.live('is never done and never called again: deferred inside the window, then failed typed', () =>
-    Effect.gen(function* lostAnswer() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      yield* Effect.exit(stepOf(world, handoff, intentId, { scoped: diesBefore(world, ANSWER) }));
-      expect(yield* permitsOf(world, intentId)).toHaveLength(1);
-      const [attempt] = yield* attemptsOf(world, intentId);
-      for (const delivery of [stepOf(world, handoff, intentId), reconcileOf(world, handoff, intentId)]) {
-        const early = yield* delivery;
-        expect(early).toEqual({
-          intentId,
-          kind: 'PREPARED_CALL_UNRESOLVED',
-          windowEndsAtMs: (attempt?.preparedAt.getTime() ?? 0) + 30_000,
-        });
-        expect(yield* deliveryAfter(early)).toBe('OutboxWorkerDeferred');
-      }
-      const late = yield* stepOf(world, handoff, intentId, { callLeaseMs: 0 });
-      expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(late))).toEqual(new PreparedCallUnresolved({ intentId }));
-      expect(handoff.calls).toHaveLength(1);
-      expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'a permitted attempt whose answer was never saved (#1656 H1)',
+  (suite) => {
+    suite.effect('is never done and never called again: deferred inside the window, then failed typed', () =>
+      Effect.gen(function* lostAnswer() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        const { intentId } = yield* decideOne(world);
+        yield* Effect.exit(stepOf(world, handoff, intentId, { scoped: diesBefore(world, ANSWER) }));
+        expect(yield* permitsOf(world, intentId)).toHaveLength(1);
+        const [attempt] = yield* attemptsOf(world, intentId);
+        for (const delivery of [stepOf(world, handoff, intentId), reconcileOf(world, handoff, intentId)]) {
+          const early = yield* delivery;
+          expect(early).toEqual({
+            intentId,
+            kind: 'PREPARED_CALL_UNRESOLVED',
+            windowEndsAtMs: (attempt?.preparedAt.getTime() ?? 0) + 30_000,
+          });
+          expect(yield* deliveryAfter(early)).toBe('OutboxWorkerDeferred');
+        }
+        const late = yield* stepOf(world, handoff, intentId, { callLeaseMs: 0 });
+        expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(late))).toEqual(
+          new PreparedCallUnresolved({ intentId }),
+        );
+        expect(handoff.calls).toHaveLength(1);
+        expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
+      }),
+    );
+  },
+);
 
-describe('stops and halts over a PREPARED attempt never complete a delivery (#1656 L1)', () => {
-  it.live('a halted recovery (no approved rule) is recorded and the delivery still waits for the attempt', () =>
-    Effect.gen(function* halted() {
-      const { handoff, intentId, proveNonAcceptance, world } = yield* unpermitted([fixtureType()]);
-      yield* proveNonAcceptance;
-      for (const delivery of [reconcileOf(world, handoff, intentId), stepOf(world, handoff, intentId)]) {
-        const processing = yield* delivery;
-        expect(processing.kind).toBe('PREPARED_WITHOUT_PERMIT');
-        expect(yield* deliveryAfter(processing)).toBe('OutboxWorkerDeferred');
-      }
-      expect((yield* recoveriesOf(world, intentId)).map(({ code, outcome }) => [outcome, code])).toEqual([
-        ['HALTED', 'NO_RECOVERY_RULE'],
-      ]);
-      expect(handoff.calls).toEqual([]);
-      expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'stops and halts over a PREPARED attempt never complete a delivery (#1656 L1)',
+  (suite) => {
+    suite.effect('a halted recovery (no approved rule) is recorded and the delivery still waits for the attempt', () =>
+      Effect.gen(function* halted() {
+        const { handoff, intentId, proveNonAcceptance, world } = yield* unpermitted([fixtureType()]);
+        yield* proveNonAcceptance;
+        for (const delivery of [reconcileOf(world, handoff, intentId), stepOf(world, handoff, intentId)]) {
+          const processing = yield* delivery;
+          expect(processing.kind).toBe('PREPARED_WITHOUT_PERMIT');
+          expect(yield* deliveryAfter(processing)).toBe('OutboxWorkerDeferred');
+        }
+        expect((yield* recoveriesOf(world, intentId)).map(({ code, outcome }) => [outcome, code])).toEqual([
+          ['HALTED', 'NO_RECOVERY_RULE'],
+        ]);
+        expect(handoff.calls).toEqual([]);
+        expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
+      }),
+    );
 
-  it.live('a proven recovery stop, when it is recorded and when it is met again, leaves the delivery open', () =>
-    Effect.gen(function* stopped() {
-      const { handoff, intentId, proveNonAcceptance, world } = yield* unpermitted();
-      yield* proveNonAcceptance;
-      world.source.state.state = 'closed';
-      // the first run records the proven stop, the second meets it
-      for (let delivery = 0; delivery < 2; delivery += 1) {
+    suite.effect('a proven recovery stop, when it is recorded and when it is met again, leaves the delivery open', () =>
+      Effect.gen(function* stopped() {
+        const { handoff, intentId, proveNonAcceptance, world } = yield* unpermitted();
+        yield* proveNonAcceptance;
+        world.source.state.state = 'closed';
+        // the first run records the proven stop, the second meets it
+        for (let delivery = 0; delivery < 2; delivery += 1) {
+          const processing = yield* stepOf(world, handoff, intentId);
+          expect(processing.kind).toBe('PREPARED_WITHOUT_PERMIT');
+          expect(yield* deliveryAfter(processing)).toBe('OutboxWorkerDeferred');
+        }
+        expect((yield* recoveriesOf(world, intentId)).map(({ outcome, proven }) => [outcome, proven])).toEqual([
+          ['STOPPED', true],
+        ]);
+        // after its window the permit table proves the attempt was never called: it is closed as not attempted, never sent
+        const late = yield* stepOf(world, handoff, intentId, { callLeaseMs: 0 });
+        expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(late))).toEqual(
+          new CallNotAuthorizedRetryDue({ intentId }),
+        );
+        expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
+        // and the proven stop stays final
+        const after = yield* stepOf(world, handoff, intentId);
+        expect(kindOf(after)).toBe('SKIPPED:ALREADY_STOPPED');
+        expect(yield* deliveryAfter(after)).toBe('done');
+        expect(handoff.calls).toEqual([]);
+      }),
+    );
+
+    suite.effect('evidence that the provider had the submission completes the delivery of an unpermitted attempt', () =>
+      Effect.gen(function* presence() {
+        const { handoff, intentId, target, world } = yield* unpermitted();
+        yield* ingest(world, step22Double.acceptanceProven(target, { key: 'present', observedAt: OBSERVED_AT }));
         const processing = yield* stepOf(world, handoff, intentId);
-        expect(processing.kind).toBe('PREPARED_WITHOUT_PERMIT');
-        expect(yield* deliveryAfter(processing)).toBe('OutboxWorkerDeferred');
-      }
-      expect((yield* recoveriesOf(world, intentId)).map(({ outcome, proven }) => [outcome, proven])).toEqual([
-        ['STOPPED', true],
-      ]);
-      // after its window the permit table proves the attempt was never called: it is closed as not attempted, never sent
-      const late = yield* stepOf(world, handoff, intentId, { callLeaseMs: 0 });
-      expect(yield* Effect.flip(requireRedeliveryWhenRetryDue(late))).toEqual(
-        new CallNotAuthorizedRetryDue({ intentId }),
-      );
-      expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
-      // and the proven stop stays final
-      const after = yield* stepOf(world, handoff, intentId);
-      expect(kindOf(after)).toBe('SKIPPED:ALREADY_STOPPED');
-      expect(yield* deliveryAfter(after)).toBe('done');
-      expect(handoff.calls).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+        expect(kindOf(processing)).toBe('SKIPPED:ALREADY_FINISHED');
+        expect(yield* deliveryAfter(processing)).toBe('done');
+        expect(handoff.calls).toEqual([]);
+      }),
+    );
+  },
+);
 
-  it.live('evidence that the provider had the submission completes the delivery of an unpermitted attempt', () =>
-    Effect.gen(function* presence() {
-      const { handoff, intentId, target, world } = yield* unpermitted();
-      yield* ingest(world, step22Double.acceptanceProven(target, { key: 'present', observedAt: OBSERVED_AT }));
-      const processing = yield* stepOf(world, handoff, intentId);
-      expect(kindOf(processing)).toBe('SKIPPED:ALREADY_FINISHED');
-      expect(yield* deliveryAfter(processing)).toBe('done');
-      expect(handoff.calls).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
-
-describe('the attempts change while a delivery is deciding to complete (#1656 H1)', () => {
-  it.live('the holder records that it never called after this delivery read PREPARED: redelivered, not done', () =>
-    Effect.gen(function* movedAfterRead() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      const stall = yield* makeStall();
-      const holder = yield* Effect.forkChild(
-        stepOf(world, handoff, intentId, {
-          scoped: around(world, PERMIT, (transaction) => stall.here.pipe(Effect.andThen(transaction))),
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'the attempts change while a delivery is deciding to complete (#1656 H1)',
+  (suite) => {
+    suite.effect(
+      'the holder records that it never called after this delivery read PREPARED: redelivered, not done',
+      () =>
+        Effect.gen(function* movedAfterRead() {
+          const world = yield* setup();
+          const handoff = handoffDouble();
+          const { intentId } = yield* decideOne(world);
+          const stall = yield* makeStall();
+          const holder = yield* Effect.forkChild(
+            stepOf(world, handoff, intentId, {
+              scoped: around(world, PERMIT, (transaction) => stall.here.pipe(Effect.andThen(transaction))),
+            }),
+          );
+          yield* stall.arrived;
+          // transaction 1 reads the PREPARED attempt, transaction 2 looks once more before the delivery would complete
+          const other = yield* stepOf(world, handoff, intentId, {
+            scoped: around(world, 2, (transaction) => Fiber.interrupt(holder).pipe(Effect.andThen(transaction))),
+          });
+          expect(other).toEqual({ intentId, kind: 'HISTORY_MOVED' });
+          expect(yield* deliveryAfter(other)).toBe('HandoffHistoryMoved');
+          expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
+          expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('HANDED_OFF');
+          expect(handoff.calls).toHaveLength(1);
         }),
-      );
-      yield* stall.arrived;
-      // transaction 1 reads the PREPARED attempt, transaction 2 looks once more before the delivery would complete
-      const other = yield* stepOf(world, handoff, intentId, {
-        scoped: around(world, 2, (transaction) => Fiber.interrupt(holder).pipe(Effect.andThen(transaction))),
-      });
-      expect(other).toEqual({ intentId, kind: 'HISTORY_MOVED' });
-      expect(yield* deliveryAfter(other)).toBe('HandoffHistoryMoved');
-      expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
-      expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('HANDED_OFF');
-      expect(handoff.calls).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+    );
 
-  it.live('an attempt begun and refused between this delivery’s read and its begin: redelivered, not done', () =>
-    Effect.gen(function* movedBeforeBegin() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      // the other delivery runs whole, with a window that is already closed, right before this one begins
-      const refused = stepOf(world, handoff, intentId, { callLeaseMs: 0 });
-      const processing = yield* stepOf(world, handoff, intentId, {
-        scoped: around(world, BEGIN, (transaction) => refused.pipe(Effect.orDie, Effect.andThen(transaction))),
-      });
-      expect(processing).toEqual({ intentId, kind: 'HISTORY_MOVED' });
-      expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
-      expect(handoff.calls).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+    suite.effect('an attempt begun and refused between this delivery’s read and its begin: redelivered, not done', () =>
+      Effect.gen(function* movedBeforeBegin() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        const { intentId } = yield* decideOne(world);
+        // the other delivery runs whole, with a window that is already closed, right before this one begins
+        const refused = stepOf(world, handoff, intentId, { callLeaseMs: 0 });
+        const processing = yield* stepOf(world, handoff, intentId, {
+          scoped: around(world, BEGIN, (transaction) => refused.pipe(Effect.orDie, Effect.andThen(transaction))),
+        });
+        expect(processing).toEqual({ intentId, kind: 'HISTORY_MOVED' });
+        expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
+        expect(handoff.calls).toEqual([]);
+      }),
+    );
 
-  it.live('control: an attempt another delivery finished as accepted completes this one', () =>
-    Effect.gen(function* movedToAccepted() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      const accepted = stepOf(world, handoff, intentId);
-      const processing = yield* stepOf(world, handoff, intentId, {
-        scoped: around(world, BEGIN, (transaction) => accepted.pipe(Effect.orDie, Effect.andThen(transaction))),
-      });
-      expect(kindOf(processing)).toBe('SKIPPED:ALREADY_FINISHED');
-      expect(yield* deliveryAfter(processing)).toBe('done');
-      expect(handoff.calls).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
+    suite.effect('control: an attempt another delivery finished as accepted completes this one', () =>
+      Effect.gen(function* movedToAccepted() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        const { intentId } = yield* decideOne(world);
+        const accepted = stepOf(world, handoff, intentId);
+        const processing = yield* stepOf(world, handoff, intentId, {
+          scoped: around(world, BEGIN, (transaction) => accepted.pipe(Effect.orDie, Effect.andThen(transaction))),
+        });
+        expect(kindOf(processing)).toBe('SKIPPED:ALREADY_FINISHED');
+        expect(yield* deliveryAfter(processing)).toBe('done');
+        expect(handoff.calls).toHaveLength(1);
+      }),
+    );
+  },
+);

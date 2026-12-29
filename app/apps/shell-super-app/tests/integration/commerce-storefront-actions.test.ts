@@ -334,7 +334,7 @@ const repeatsEveryAction = Effect.fn(function* repeatsEveryAction(world: World, 
     status: 201,
   };
   const added = yield* commitsOnce(world, shopper, add);
-  const { addressId, revision } = Schema.decodeUnknownSync(AddedSchema)(added.text).address;
+  const { addressId, revision } = (yield* Schema.decodeUnknownEffect(AddedSchema)(added.text)).address;
   expect(added.headers.get('location')).toBe(
     `/commerce-storefront-api-api/storefront/v1/retail-profiles/${shopper.profile.profileId}/addresses/${addressId}`,
   );
@@ -445,7 +445,7 @@ const validatesAndAudits = Effect.fn(function* validatesAndAudits(world: World, 
   const key = 'act01-add';
   const added = yield* shopper.change('addresses', addition('Auditní 7', ['DELIVERY']), key);
   yield* expectStatus(world, added, 201);
-  const { addressId } = Schema.decodeUnknownSync(AddedSchema)(added.text).address;
+  const { addressId } = (yield* Schema.decodeUnknownEffect(AddedSchema)(added.text)).address;
   const read = yield* shopper.read(`/addresses/${addressId}`);
   yield* expectStatus(world, read, 200);
   expect(read.text).toContain('Auditní 7');
@@ -592,7 +592,7 @@ const survivesALostReply = Effect.fn(function* survivesALostReply(world: World, 
   const replayed = yield* shopper.change('addresses', body, key);
   yield* expectStatus(world, replayed, 201);
   expect(replayed.headers.get('idempotent-replayed')).toBe('true');
-  expect(Schema.decodeUnknownSync(AddedSchema)(replayed.text).outcome).toBe('ADDED');
+  expect((yield* Schema.decodeUnknownEffect(AddedSchema)(replayed.text)).outcome).toBe('ADDED');
   yield* hidesEveryOtherChange(world, shopper, body, key);
   expect(yield* effectsOf(world, shopper)).toStrictEqual(committed);
   expect((yield* shopper.read('/addresses')).text).toContain('Ztracená 5');
@@ -630,7 +630,7 @@ const survivesALostCommit = Effect.fn(function* survivesALostCommit(
   const replayed = yield* shopper.change('addresses', body, key);
   yield* expectStatus(world, replayed, 201);
   expect(replayed.headers.get('idempotent-replayed')).toBe('true');
-  expect(Schema.decodeUnknownSync(AddedSchema)(replayed.text).outcome).toBe('ADDED');
+  expect((yield* Schema.decodeUnknownEffect(AddedSchema)(replayed.text)).outcome).toBe('ADDED');
   yield* expectCatalogued(world, yield* shopper.change('addresses', addition('Nejistá 8'), key), {
     code: 'ACTION_IDEMPOTENCY_CONFLICT',
     status: 422,
@@ -657,7 +657,7 @@ const holding =
 const survivesElapsedDeadlines = Effect.fn(function* survivesElapsedDeadlines(world: World, shopper: Shopper) {
   const added = yield* shopper.change('addresses', addition('Pomalá 9'), 'act05-slow-add');
   yield* expectStatus(world, added, 201);
-  const { addressId } = Schema.decodeUnknownSync(AddedSchema)(added.text).address;
+  const { addressId } = (yield* Schema.decodeUnknownEffect(AddedSchema)(added.text)).address;
   const choose = shopper.change('default-addresses/delivery', { addressId }, 'act05-slow-after', 'PUT', entityTag(0));
 
   const forwarded: number[] = [];
@@ -823,7 +823,7 @@ const refusesWithoutTheEngine = Effect.fn(function* refusesWithoutTheEngine(
 ) {
   const updated = yield* shopper.change('addresses', addition('Poslední 10'), 'act-engine-add');
   yield* expectStatus(world, updated, 201);
-  const { addressId } = Schema.decodeUnknownSync(AddedSchema)(updated.text).address;
+  const { addressId } = (yield* Schema.decodeUnknownEffect(AddedSchema)(updated.text)).address;
   const renamed = yield* shopper.change(
     `addresses/${addressId}`,
     { label: 'Přejmenovaná' },
@@ -832,7 +832,7 @@ const refusesWithoutTheEngine = Effect.fn(function* refusesWithoutTheEngine(
     entityTag(1),
   );
   yield* expectStatus(world, renamed, 200);
-  expect(Schema.decodeUnknownSync(UpdatedSchema)(renamed.text).address.revision).toBe(2);
+  expect((yield* Schema.decodeUnknownEffect(UpdatedSchema)(renamed.text)).address.revision).toBe(2);
   expect(renamed.headers.get('etag')).toBe(entityTag(2));
   const effects = yield* effectsOf(world, shopper);
   engine.setDown(true);
@@ -890,52 +890,52 @@ const faultableEnvironment =
     };
   };
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'customer changes on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'commits one effect per intent, audits and validates it, and never claims an unconfirmed outcome',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* storefrontActions() {
-              const database = portOf(accessCase.databases.runtime.connectionString);
-              const [relayPort = 0, enginePort = 0] = yield* nativePortList(2);
-              const relay = yield* startCommitLossRelay(relayPort, database);
-              const [engineHost = '', targetPort = ''] = (yield* loadSpiceDbConfig()).endpoint.split(':');
-              const engine = yield* startTcpFaultProxy(enginePort, { host: engineHost, port: Number(targetPort) });
-              const unitEnvironment = faultableEnvironment({ engine: `${engineHost}:${enginePort}`, relayPort });
-              const world = yield* makeWorld(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
-                },
-                { routeDeadlineMillis: 90_000, unitEnvironment },
-              );
-              const first = yield* seedShopper(world);
-              yield* repeatsEveryAction(world, first);
-              yield* repeatsAtOnce(world, first);
-              yield* validatesAndAudits(world, yield* seedShopper(world));
-              const uncertain = yield* seedShopper(world);
-              yield* survivesALostReply(world, uncertain);
-              yield* repeatsOnlyAnOpenChange(world, yield* seedShopper(world));
-              yield* survivesALostCommit(world, uncertain, relay);
-              yield* survivesElapsedDeadlines(world, yield* seedShopper(world));
-              yield* answersCommittedIntentsLater(world);
-              yield* asksForAnApproval(world);
-              yield* answersAnOwnersInternalProblem(world, yield* seedShopper(world));
-              // Last: Customer Context's engine connection is cut.
-              yield* refusesWithoutTheEngine(world, yield* seedShopper(world), engine);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('customer changes on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'commits one effect per intent, audits and validates it, and never claims an unconfirmed outcome',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* storefrontActions() {
+            const database = portOf(accessCase.databases.runtime.connectionString);
+            const [relayPort = 0, enginePort = 0] = yield* nativePortList(2);
+            const relay = yield* startCommitLossRelay(relayPort, database);
+            const [engineHost = '', targetPort = ''] = (yield* loadSpiceDbConfig()).endpoint.split(':');
+            const engine = yield* startTcpFaultProxy(enginePort, { host: engineHost, port: Number(targetPort) });
+            const unitEnvironment = faultableEnvironment({ engine: `${engineHost}:${enginePort}`, relayPort });
+            const world = yield* makeWorld(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              { routeDeadlineMillis: 90_000, unitEnvironment },
+            );
+            const first = yield* seedShopper(world);
+            yield* repeatsEveryAction(world, first);
+            yield* repeatsAtOnce(world, first);
+            yield* validatesAndAudits(world, yield* seedShopper(world));
+            const uncertain = yield* seedShopper(world);
+            yield* survivesALostReply(world, uncertain);
+            yield* repeatsOnlyAnOpenChange(world, yield* seedShopper(world));
+            yield* survivesALostCommit(world, uncertain, relay);
+            yield* survivesElapsedDeadlines(world, yield* seedShopper(world));
+            yield* answersCommittedIntentsLater(world);
+            yield* asksForAnApproval(world);
+            yield* answersAnOwnersInternalProblem(world, yield* seedShopper(world));
+            // Last: Customer Context's engine connection is cut.
+            yield* refusesWithoutTheEngine(world, yield* seedShopper(world), engine);
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});

@@ -173,10 +173,12 @@ describe('fixed Set Stock Item binding', () => {
       ).resolve(demandAt(1));
       const failure = yield* resolveFixedSetStockRequirement({
         ...resolved,
-        exactSelectionMeaning: Schema.decodeUnknownSync(CatalogStockDemandSchema.fields.exactSelectionMeaning)({
-          id: 'catalog-owner:plain-variant',
-          kind: 'PRODUCT_VARIANT',
-        }),
+        exactSelectionMeaning: yield* Schema.decodeUnknownEffect(CatalogStockDemandSchema.fields.exactSelectionMeaning)(
+          {
+            id: 'catalog-owner:plain-variant',
+            kind: 'PRODUCT_VARIANT',
+          },
+        ),
       }).pipe(Effect.flip);
 
       expect(failure).toBeInstanceOf(FixedSetStockItemBindingRejected);
@@ -194,7 +196,7 @@ describe('fixed Set Stock Item binding', () => {
       ).resolve(demandAt(1));
       const failure = yield* resolveFixedSetStockRequirement({
         ...resolved,
-        catalogSelection: Schema.decodeUnknownSync(CatalogSelectionSchema)({
+        catalogSelection: yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
           productRef: resolved.catalogSelection.productRef,
           variantRef: resolved.catalogSelection.variantRef,
         }),

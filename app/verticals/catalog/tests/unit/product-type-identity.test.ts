@@ -39,12 +39,12 @@ describe('Catalog Product Type identity', () => {
         resourceId: '44444444-4444-4444-8444-444444444444',
       } as const;
       const first = yield* selectCurrentProductType(
-        Schema.decodeUnknownSync(ProductTypeAssignmentSchema)({ productRef }).productRef,
-        [Schema.decodeUnknownSync(ProductTypeRefSchema)(productTypeRef)],
+        (yield* Schema.decodeUnknownEffect(ProductTypeAssignmentSchema)({ productRef })).productRef,
+        [yield* Schema.decodeUnknownEffect(ProductTypeRefSchema)(productTypeRef)],
       );
       const second = yield* selectCurrentProductType(
-        Schema.decodeUnknownSync(ProductTypeAssignmentSchema)({ productRef: secondProductRef }).productRef,
-        [Schema.decodeUnknownSync(ProductTypeRefSchema)(productTypeRef)],
+        (yield* Schema.decodeUnknownEffect(ProductTypeAssignmentSchema)({ productRef: secondProductRef })).productRef,
+        [yield* Schema.decodeUnknownEffect(ProductTypeRefSchema)(productTypeRef)],
       );
 
       expect(first.currentProductTypeRef).toEqual(second.currentProductTypeRef);
@@ -72,24 +72,24 @@ describe('Catalog Product Type identity', () => {
         ...shelfMaterial,
         resourceId: '88888888-8888-4888-8888-888888888888',
       } as const;
-      const decodeRules = Schema.decodeUnknownSync(ProductTypeRulesRevisionSchema);
-      const shelfRules = decodeRules({
+      const decodeRules = Schema.decodeUnknownEffect(ProductTypeRulesRevisionSchema);
+      const shelfRules = yield* decodeRules({
         productTypeRef,
         revision: 1,
         rules: [{ attributeDefinitionRef: shelfMaterial, level: 'PRODUCT', required: true }],
       });
-      const serviceRules = decodeRules({
+      const serviceRules = yield* decodeRules({
         productTypeRef: serviceTypeRef,
         revision: 1,
         rules: [{ attributeDefinitionRef: installationScope, level: 'PRODUCT', required: true }],
       });
       const shelfAssignment = yield* selectCurrentProductType(
-        Schema.decodeUnknownSync(ProductTypeAssignmentSchema)({ productRef }).productRef,
-        [Schema.decodeUnknownSync(ProductTypeRefSchema)(productTypeRef)],
+        (yield* Schema.decodeUnknownEffect(ProductTypeAssignmentSchema)({ productRef })).productRef,
+        [yield* Schema.decodeUnknownEffect(ProductTypeRefSchema)(productTypeRef)],
       );
       const serviceAssignment = yield* selectCurrentProductType(
-        Schema.decodeUnknownSync(ProductTypeAssignmentSchema)({ productRef: serviceProductRef }).productRef,
-        [Schema.decodeUnknownSync(ProductTypeRefSchema)(serviceTypeRef)],
+        (yield* Schema.decodeUnknownEffect(ProductTypeAssignmentSchema)({ productRef: serviceProductRef })).productRef,
+        [yield* Schema.decodeUnknownEffect(ProductTypeRefSchema)(serviceTypeRef)],
       );
 
       expect(shelfRules.rules[0]?.attributeDefinitionRef).toEqual(shelfMaterial);
@@ -103,8 +103,9 @@ describe('Catalog Product Type identity', () => {
 
   it.effect('rejects two simultaneous current types even when they have the same identity', () =>
     Effect.gen(function* multipleCurrentTypes() {
-      const decodedProductRef = Schema.decodeUnknownSync(ProductTypeAssignmentSchema)({ productRef }).productRef;
-      const decodedTypeRef = Schema.decodeUnknownSync(ProductTypeRefSchema)(productTypeRef);
+      const decodedProductRef = (yield* Schema.decodeUnknownEffect(ProductTypeAssignmentSchema)({ productRef }))
+        .productRef;
+      const decodedTypeRef = yield* Schema.decodeUnknownEffect(ProductTypeRefSchema)(productTypeRef);
       const error = yield* selectCurrentProductType(decodedProductRef, [decodedTypeRef, decodedTypeRef]).pipe(
         Effect.flip,
       );
@@ -116,10 +117,11 @@ describe('Catalog Product Type identity', () => {
 
   it.effect('allows an untyped draft without claiming any type, and rejects cross-tenant assignment', () =>
     Effect.gen(function* untypedAndCrossTenant() {
-      const decodedProductRef = Schema.decodeUnknownSync(ProductTypeAssignmentSchema)({ productRef }).productRef;
+      const decodedProductRef = (yield* Schema.decodeUnknownEffect(ProductTypeAssignmentSchema)({ productRef }))
+        .productRef;
       expect(yield* selectCurrentProductType(decodedProductRef, [])).toEqual({ productRef: decodedProductRef });
 
-      const otherTenantType = Schema.decodeUnknownSync(ProductTypeRefSchema)({
+      const otherTenantType = yield* Schema.decodeUnknownEffect(ProductTypeRefSchema)({
         ...productTypeRef,
         tenantId: '99999999-9999-4999-8999-999999999999',
       });

@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
 import { createUltramodernReleaseBuildMarker } from '@modern-js/app-tools-extensions/release-identity';
-import { Effect, Exit, FileSystem, Layer, PlatformError, Schema } from 'effect';
+import { Effect, Exit, FileSystem, PlatformError, Schema } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { expect, it } from 'effect-rstest';
 
@@ -121,79 +121,84 @@ const fixture = Effect.gen(function* keptUnitFixture() {
     );
   return { build, fs, git, head, refusal, repository, resolve, workspaceRoot, write };
 });
-const run = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer));
-const live = (name: string, body: () => Effect.Effect<unknown, unknown>) => it.effect(name, body, 30_000);
 
-live('without built output, and for a build of the checkout itself, runs as the checkout', () =>
-  run(
-    Effect.gen(function* checkoutIdentity() {
-      const context = yield* fixture;
-      const checkout = { buildMarker: markerAt(context.head), sourceRevision: context.head };
-      expect(yield* context.resolve()).toEqual(checkout);
-      yield* context.build(context.head, { proof: false, withReceipt: false });
-      expect(yield* context.resolve()).toEqual(checkout);
-    }),
-  ),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'without built output, and for a build of the checkout itself, runs as the checkout',
+    () =>
+      Effect.gen(function* checkoutIdentity() {
+        const context = yield* fixture;
+        const checkout = { buildMarker: markerAt(context.head), sourceRevision: context.head };
+        expect(yield* context.resolve()).toEqual(checkout);
+        yield* context.build(context.head, { proof: false, withReceipt: false });
+        expect(yield* context.resolve()).toEqual(checkout);
+      }),
+    30_000,
+  );
 
-live('in a dirty checkout runs as the workspace whatever the outputs, as before', () =>
-  run(
-    Effect.gen(function* dirtyCheckout() {
-      const context = yield* fixture;
-      yield* context.build(OLD_REVISION, { proof: false, withReceipt: false });
-      yield* context.write(`app/${SHELL}/src/index.ts`, 'export const shell = 2;\n');
-      expect((yield* context.resolve()).sourceRevision).toBe('workspace');
-    }),
-  ),
-);
+  suite.effect(
+    'in a dirty checkout runs as the workspace whatever the outputs, as before',
+    () =>
+      Effect.gen(function* dirtyCheckout() {
+        const context = yield* fixture;
+        yield* context.build(OLD_REVISION, { proof: false, withReceipt: false });
+        yield* context.write(`app/${SHELL}/src/index.ts`, 'export const shell = 2;\n');
+        expect((yield* context.resolve()).sourceRevision).toBe('workspace');
+      }),
+    30_000,
+  );
 
-live('runs a kept unit as the release it was built at once its receipt and keep proof prove the same sources', () =>
-  run(
-    Effect.gen(function* keptIdentity() {
-      const context = yield* fixture;
-      yield* context.build(OLD_REVISION);
-      expect(yield* context.resolve()).toEqual({ buildMarker: markerAt(OLD_REVISION), sourceRevision: OLD_REVISION });
-    }),
-  ),
-);
+  suite.effect(
+    'runs a kept unit as the release it was built at once its receipt and keep proof prove the same sources',
+    () =>
+      Effect.gen(function* keptIdentity() {
+        const context = yield* fixture;
+        yield* context.build(OLD_REVISION);
+        expect(yield* context.resolve()).toEqual({ buildMarker: markerAt(OLD_REVISION), sourceRevision: OLD_REVISION });
+      }),
+    30_000,
+  );
 
-live('rejects a stale local build without a receipt or keep proof', () =>
-  run(
-    Effect.gen(function* staleLocalBuild() {
-      const context = yield* fixture;
-      yield* context.build(OLD_REVISION, { proof: false, withReceipt: false });
-      const reason = yield* context.refusal();
-      expect(reason).toBeInstanceOf(KeptUnitIdentityError);
-    }),
-  ),
-);
+  suite.effect(
+    'rejects a stale local build without a receipt or keep proof',
+    () =>
+      Effect.gen(function* staleLocalBuild() {
+        const context = yield* fixture;
+        yield* context.build(OLD_REVISION, { proof: false, withReceipt: false });
+        const reason = yield* context.refusal();
+        expect(reason).toBeInstanceOf(KeptUnitIdentityError);
+      }),
+    30_000,
+  );
 
-live('never takes the revision from the environment alone', () =>
-  run(
-    Effect.gen(function* environmentRevision() {
-      const context = yield* fixture;
-      yield* context.build(OLD_REVISION);
-      // UltraModern refuses a configured revision that is not the clean HEAD.
-      expect(yield* context.refusal({ ULTRAMODERN_SOURCE_REVISION: OLD_REVISION })).toBeInstanceOf(
-        KeptUnitIdentityError,
-      );
-      // Without Git the configured revision is all UltraModern has; the kept identity still needs a Git HEAD.
-      const exported = yield* context.fs.makeTempDirectoryScoped();
-      yield* context.fs.copy(path.join(context.workspaceRoot, SHELL), path.join(exported, SHELL));
-      expect(yield* context.refusal({ ULTRAMODERN_SOURCE_REVISION: OLD_REVISION }, exported)).toBeInstanceOf(
-        KeptUnitIdentityError,
-      );
-      // A configured value UltraModern cannot accept at all: the framework call itself fails.
-      expect(yield* context.refusal({ ULTRAMODERN_SOURCE_REVISION: 'not-a-revision' }, exported)).toBeInstanceOf(
-        KeptUnitIdentityError,
-      );
-    }),
-  ),
-);
+  suite.effect(
+    'never takes the revision from the environment alone',
+    () =>
+      Effect.gen(function* environmentRevision() {
+        const context = yield* fixture;
+        yield* context.build(OLD_REVISION);
+        // UltraModern refuses a configured revision that is not the clean HEAD.
+        expect(yield* context.refusal({ ULTRAMODERN_SOURCE_REVISION: OLD_REVISION })).toBeInstanceOf(
+          KeptUnitIdentityError,
+        );
+        // Without Git the configured revision is all UltraModern has; the kept identity still needs a Git HEAD.
+        const exported = yield* context.fs.makeTempDirectoryScoped();
+        yield* context.fs.copy(path.join(context.workspaceRoot, SHELL), path.join(exported, SHELL));
+        expect(yield* context.refusal({ ULTRAMODERN_SOURCE_REVISION: OLD_REVISION }, exported)).toBeInstanceOf(
+          KeptUnitIdentityError,
+        );
+        // A configured value UltraModern cannot accept at all: the framework call itself fails.
+        expect(yield* context.refusal({ ULTRAMODERN_SOURCE_REVISION: 'not-a-revision' }, exported)).toBeInstanceOf(
+          KeptUnitIdentityError,
+        );
+      }),
+    30_000,
+  );
+});
 
 const refusals: readonly {
   readonly change: string;
-  readonly setup: (context: Effect.Success<typeof fixture>) => Effect.Effect<unknown, unknown, FileSystem.FileSystem>;
+  readonly setup: (context: Effect.Success<typeof fixture>) => Effect.Effect<void, PlatformError.PlatformError>;
 }[] = [
   {
     change: 'undecodable build metadata',
@@ -269,92 +274,100 @@ const refusals: readonly {
     setup: (context) => context.build(OLD_REVISION, { proof: { unit: 'crm' } }),
   },
 ];
-for (const { change, setup } of refusals) {
-  live(`refuses a kept unit with ${change}`, () =>
-    run(
-      Effect.gen(function* refused() {
+it.layer(NodeServices.layer)((suite) => {
+  for (const { change, setup } of refusals) {
+    suite.effect(
+      `refuses a kept unit with ${change}`,
+      () =>
+        Effect.gen(function* refused() {
+          const context = yield* fixture;
+          yield* context.build(OLD_REVISION);
+          yield* setup(context);
+          expect(yield* context.refusal()).toBeInstanceOf(KeptUnitIdentityError);
+        }),
+      30_000,
+    );
+  }
+
+  suite.effect(
+    'reads a built document only as the bytes its receipt inventoried',
+    () =>
+      Effect.gen(function* builtDocument() {
         const context = yield* fixture;
+        const read = () =>
+          readBuiltDocument({ document: CONTRACT, unitDirectory: SHELL, workspaceRoot: context.workspaceRoot });
+        yield* context.build(OLD_REVISION, { proof: false, withReceipt: false });
+        // A local build has no receipt: the document is read as it is.
+        expect(JSON.parse(yield* read())).toEqual({ deployment: { appId: APP_ID } });
         yield* context.build(OLD_REVISION);
-        yield* setup(context);
-        expect(yield* context.refusal()).toBeInstanceOf(KeptUnitIdentityError);
+        expect(JSON.parse(yield* read())).toEqual({ deployment: { appId: APP_ID } });
+        // A document rewritten after the shard verified the unit is refused.
+        yield* context.write(`app/${SHELL}/${CONTRACT}`, '{"deployment":{"appId":"rewritten"}}');
+        expect(Exit.isFailure(yield* Effect.exit(read()))).toBe(true);
       }),
-    ),
+    30_000,
   );
-}
 
-live('reads a built document only as the bytes its receipt inventoried', () =>
-  run(
-    Effect.gen(function* builtDocument() {
-      const context = yield* fixture;
-      const read = () =>
-        readBuiltDocument({ document: CONTRACT, unitDirectory: SHELL, workspaceRoot: context.workspaceRoot });
-      yield* context.build(OLD_REVISION, { proof: false, withReceipt: false });
-      // A local build has no receipt: the document is read as it is.
-      expect(JSON.parse(yield* read())).toEqual({ deployment: { appId: APP_ID } });
-      yield* context.build(OLD_REVISION);
-      expect(JSON.parse(yield* read())).toEqual({ deployment: { appId: APP_ID } });
-      // A document rewritten after the shard verified the unit is refused.
-      yield* context.write(`app/${SHELL}/${CONTRACT}`, '{"deployment":{"appId":"rewritten"}}');
-      expect(Exit.isFailure(yield* Effect.exit(read()))).toBe(true);
-    }),
-  ),
-);
-
-live('the keep proof schema accepts only what the gates plan writes', () =>
-  run(
-    Effect.gen(function* proofSchema() {
-      const decode = Schema.decodeUnknownExit(KeepProofSchema);
-      expect(Exit.isSuccess(decode({ inputs: INPUTS, revision: OLD_REVISION, schemaVersion: 1, unit: APP_ID }))).toBe(
-        true,
-      );
-      expect(Exit.isFailure(decode({ inputs: 'short', revision: OLD_REVISION, schemaVersion: 1, unit: APP_ID }))).toBe(
-        true,
-      );
-      expect(Exit.isFailure(Schema.decodeUnknownExit(CacheReceiptSchema)({ schemaVersion: 1 }))).toBe(true);
-      return yield* Effect.void;
-    }),
-  ),
-);
+  suite.effect(
+    'the keep proof schema accepts only what the gates plan writes',
+    () =>
+      Effect.gen(function* proofSchema() {
+        const decode = Schema.decodeUnknownExit(KeepProofSchema);
+        expect(Exit.isSuccess(decode({ inputs: INPUTS, revision: OLD_REVISION, schemaVersion: 1, unit: APP_ID }))).toBe(
+          true,
+        );
+        expect(
+          Exit.isFailure(decode({ inputs: 'short', revision: OLD_REVISION, schemaVersion: 1, unit: APP_ID })),
+        ).toBe(true);
+        expect(Exit.isFailure(Schema.decodeUnknownExit(CacheReceiptSchema)({ schemaVersion: 1 }))).toBe(true);
+        return yield* Effect.void;
+      }),
+    30_000,
+  );
+});
 
 /** A spawner that cannot start anything: Git is not installed. */
-const noGit = Layer.succeed(
-  ChildProcessSpawner.ChildProcessSpawner,
-  ChildProcessSpawner.make(() =>
-    Effect.fail(PlatformError.systemError({ _tag: 'NotFound', method: 'spawn', module: 'ChildProcess' })),
-  ),
+const noGit = ChildProcessSpawner.make(() =>
+  Effect.fail(PlatformError.systemError({ _tag: 'NotFound', method: 'spawn', module: 'ChildProcess' })),
 );
 
-live('refuses a built unit when Git cannot be run', () =>
-  run(
-    Effect.gen(function* gitUnavailable() {
-      const context = yield* fixture;
-      yield* context.build(OLD_REVISION);
-      const reason = yield* context.refusal().pipe(Effect.provide(noGit));
-      expect(reason).toBeInstanceOf(KeptUnitIdentityError);
-    }),
-  ),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'refuses a built unit when Git cannot be run',
+    () =>
+      Effect.gen(function* gitUnavailable() {
+        const context = yield* fixture;
+        yield* context.build(OLD_REVISION);
+        const reason = yield* context
+          .refusal()
+          .pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noGit));
+        expect(reason).toBeInstanceOf(KeptUnitIdentityError);
+      }),
+    30_000,
+  );
 
-live('refuses a built document that cannot be read, has no readable receipt, or is not in its inventory', () =>
-  run(
-    Effect.gen(function* builtDocumentRefusals() {
-      const context = yield* fixture;
-      const read = (document = CONTRACT) =>
-        readBuiltDocument({ document, unitDirectory: SHELL, workspaceRoot: context.workspaceRoot }).pipe(
-          Effect.match({ onFailure: (error) => error, onSuccess: () => 'accepted' }),
+  suite.effect(
+    'refuses a built document that cannot be read, has no readable receipt, or is not in its inventory',
+    () =>
+      Effect.gen(function* builtDocumentRefusals() {
+        const context = yield* fixture;
+        const read = (document = CONTRACT) =>
+          readBuiltDocument({ document, unitDirectory: SHELL, workspaceRoot: context.workspaceRoot }).pipe(
+            Effect.match({ onFailure: (error) => error, onSuccess: () => 'accepted' }),
+          );
+        yield* context.build(OLD_REVISION);
+        expect(yield* read('dist/public/missing.json')).toBeInstanceOf(KeptUnitIdentityError);
+        // A document on disk that the receipt never inventoried, as opposed to one with other bytes.
+        yield* context.write(`app/${SHELL}/dist/public/extra.json`, '{}');
+        expect(yield* read('dist/public/extra.json')).toBeInstanceOf(KeptUnitIdentityError);
+        yield* context.write(`app/${SHELL}/${RECEIPT}`, 'not json');
+        expect(yield* read()).toBeInstanceOf(KeptUnitIdentityError);
+        yield* context.write(
+          `app/${SHELL}/${RECEIPT}`,
+          JSON.stringify({ digest: 'd'.repeat(64), files: [], identity: {}, schemaVersion: 1, unit: APP_ID }),
         );
-      yield* context.build(OLD_REVISION);
-      expect(yield* read('dist/public/missing.json')).toBeInstanceOf(KeptUnitIdentityError);
-      // A document on disk that the receipt never inventoried, as opposed to one with other bytes.
-      yield* context.write(`app/${SHELL}/dist/public/extra.json`, '{}');
-      expect(yield* read('dist/public/extra.json')).toBeInstanceOf(KeptUnitIdentityError);
-      yield* context.write(`app/${SHELL}/${RECEIPT}`, 'not json');
-      expect(yield* read()).toBeInstanceOf(KeptUnitIdentityError);
-      yield* context.write(
-        `app/${SHELL}/${RECEIPT}`,
-        JSON.stringify({ digest: 'd'.repeat(64), files: [], identity: {}, schemaVersion: 1, unit: APP_ID }),
-      );
-      expect(yield* read()).toBeInstanceOf(KeptUnitIdentityError);
-    }),
-  ),
-);
+        expect(yield* read()).toBeInstanceOf(KeptUnitIdentityError);
+      }),
+    30_000,
+  );
+});

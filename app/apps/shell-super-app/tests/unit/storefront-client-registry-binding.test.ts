@@ -4,7 +4,7 @@ import {
   makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
-import { Effect, Layer, Logger, Option, Schema } from 'effect';
+import { Context, Effect, Layer, Logger, Option, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -77,17 +77,10 @@ const registryRead = (
     });
     return answer(observed);
   };
-  const services = Effect.gen(function* services() {
+  const run = Effect.gen(function* readBinding() {
     const snapshot = yield* registrySnapshot;
     const catalog = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
-    return Layer.mergeAll(
-      Layer.succeed(
-        PrincipalResolver,
-        makePrincipalResolverDouble({
-          resolveServicePrincipalApiKeys: () => keyLookup(options.keys),
-        }),
-      ),
-      Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
+    const services = (yield* Layer.build(
       Layer.mock(GatewayIssuer, {
         issue: (input) => {
           observed.assertionPrincipals.push({ audience: input.audience, principal: input.principal });
@@ -99,15 +92,19 @@ const registryRead = (
           });
         },
       }),
-      Layer.succeed(FetchHttpClient.Fetch, fetch),
+    )).pipe(
+      Context.add(
+        PrincipalResolver,
+        makePrincipalResolverDouble({
+          resolveServicePrincipalApiKeys: () => keyLookup(options.keys),
+        }),
+      ),
+      Context.add(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
+      Context.add(FetchHttpClient.Fetch, fetch),
     );
+    return yield* readRegistryBinding({ principalId, tenantId }).pipe(Effect.provideContext(services));
   });
-  return {
-    observed,
-    run: services.pipe(
-      Effect.flatMap((layer) => readRegistryBinding({ principalId, tenantId }).pipe(Effect.provide(layer))),
-    ),
-  };
+  return { observed, run };
 };
 
 const json = (body: Schema.Json) => Response.json(body);
@@ -197,7 +194,7 @@ const classified = (
   >,
 ) => {
   const logs: ReturnType<typeof Logger.formatStructured.log>[] = [];
-  const logger = Logger.layer([
+  const logger = new Set([
     Logger.make((log) => {
       logs.push(Logger.formatStructured.log(log));
     }),
@@ -206,7 +203,7 @@ const classified = (
     read: () => read,
     workload: () => Effect.succeed(workload),
   });
-  return { logs, run: binding({ principalId, tenantId }).pipe(Effect.provide(logger)) };
+  return { logs, run: binding({ principalId, tenantId }).pipe(Effect.provideService(Logger.CurrentLoggers, logger)) };
 };
 
 it.effect('reports a refusal for a Principal that holds the storefront workload as a misconfiguration', () =>

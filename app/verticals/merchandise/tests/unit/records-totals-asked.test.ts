@@ -8,7 +8,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { beforeEach, expect, it } from 'effect-rstest';
 import { OrderSchema, ProductRecordSchema, RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { RecordsResponse, RecordsView } from '../../shared/apis/records.ts';
@@ -126,60 +126,66 @@ beforeEach(() => {
 
 it.live('the order list and the full order page ask for the order totals only', () =>
   Effect.gen(function* orderList() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const page = yield* ordersPageData.read({ legalEntityId, query: firstOrdersPage(1) });
     expect(asked).toEqual([['companyOrders', 'matchingOrders']]);
     expect(page.totalOrders).toBe(4);
     expect(page.indicators).toEqual(orderTotals.indicators);
     expect(erpReportingOf(page)).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('the product list asks for the order and the product totals', () =>
   Effect.gen(function* productList() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const page = yield* productListData.read({ legalEntityId, query: firstProductPage(25) });
     expect(asked).toEqual([['companyOrders', 'companyProducts', 'matchingProducts']]);
     expect(page.totalProducts).toBe(6);
     expect(page.indicators).toEqual({ ...orderTotals.indicators, ...productTotals.indicators });
     expect(page.symmyProductCount).toBe(2);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('the counts of cancelled and shipped orders ask only for the number of matching orders', () =>
   Effect.gen(function* orderCounts() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     expect(yield* orderCountsData.read(legalEntityId)).toEqual({ cancelled: 4, shipped: 4 });
     expect(asked).toEqual([['matchingOrders'], ['matchingOrders']]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('opening an order or a product and the category filter ask for no totals', () =>
   Effect.gen(function* detailReads() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* orderDetailData.read({ orderId: order.id, scope: 'scope-1' });
     yield* productDetailData.read({ legalEntityId, productId: product.id });
     yield* categoryChoicesData.read(legalEntityId);
     expect(asked.length).toBeGreaterThanOrEqual(5);
     expect(asked.every((groups) => groups?.length === 0)).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an answer without the totals a screen asked for fails instead of reading as zero', () =>
   Effect.gen(function* missingTotals() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     owner.totalsOf = () => ({ indicators: { openOrderValueMinor: 0, orderCount: 8 }, totalOrders: 8 });
     const failure = yield* executeOrderListRecords({ view: { limit: 0 } }, 'missing').pipe(Effect.flip);
     expect(Schema.isSchemaError(failure)).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a screen that reads without totals cannot show one', () =>
   Effect.gen(function* forgottenTotals() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const answer = yield* executeRecords({ view: { limit: 0 } }, 'forgotten');
     // @ts-expect-error The answer of a read that asked for no totals is not an answer with order totals.
     expect(erpReportingOf(answer)).toBe(false);
     expect(answer).not.toHaveProperty('erpReportedOrderCount');
-  }).pipe(Effect.provide(network)),
+  }),
 );

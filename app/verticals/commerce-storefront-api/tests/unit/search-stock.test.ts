@@ -14,7 +14,7 @@ import type {
   StorefrontSearchResults,
 } from '@app/commerce-storefront-api-contracts/search';
 import { StorefrontPurchasingContextViewSchema } from '@app/commerce-customer-context-contracts/purchasing-context';
-import { ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
+import { ConfigProvider, Effect, Redacted, Result, Schema, Unify } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -323,38 +323,35 @@ const exchange = (route: 'search.list' | 'search.full', payload: SearchPayload, 
       return json(404, {});
     };
     const channel = directChannel(audiences, scenario.customer === true ? { customer: true } : {});
-    const run = Effect.gen(function* performSearch() {
-      if (route === 'search.list') {
-        return yield* answerSearchList(
-          { payload: Schema.decodeUnknownSync(StorefrontProductSearchRequestSchema)(payload) },
-          channel,
-        );
-      }
-      return yield* answerSearchFull(
-        { payload: Schema.decodeUnknownSync(StorefrontSearchRequestSchema)(payload) },
-        channel,
-      );
-    });
-    const outcome = yield* run.pipe(
+    const run =
+      route === 'search.list'
+        ? answerSearchList(
+            { payload: yield* Schema.decodeUnknownEffect(StorefrontProductSearchRequestSchema)(payload) },
+            channel,
+          )
+        : answerSearchFull(
+            { payload: yield* Schema.decodeUnknownEffect(StorefrontSearchRequestSchema)(payload) },
+            channel,
+          );
+    const outcome = yield* Unify.unify(run).pipe(
       Effect.provideContext(channelOutboundTransport),
-      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
       Effect.provideService(AdmittedRouteDeadline, {
         deadlineMillis: 10_000,
         maxOwnerAttempts: scenario.attempts ?? channelRouteOwnerAttempts(route),
         routeKey: route,
       }),
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown({
-            ONTOS_STOREFRONT_ROUTE_LIMITS: JSON.stringify({
-              [route]: {
-                deadlineMillis: 10_000,
-                maxBodyBytes: 1024,
-                maxOwnerAttempts: channelRouteOwnerAttempts(route),
-              },
-            }),
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({
+          ONTOS_STOREFRONT_ROUTE_LIMITS: JSON.stringify({
+            [route]: {
+              deadlineMillis: 10_000,
+              maxBodyBytes: 1024,
+              maxOwnerAttempts: channelRouteOwnerAttempts(route),
+            },
           }),
-        ),
+        }),
       ),
       Effect.result,
     );

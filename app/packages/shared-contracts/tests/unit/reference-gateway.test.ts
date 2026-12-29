@@ -1,7 +1,7 @@
 // @rstest-environment happy-dom
 // @rstest-environment-options {"url":"https://shell.example.test/cs"}
 import { inProcessFetch, serveApi } from '@app/shared-contracts/testing/http-double';
-import { Effect, Inspectable, Redacted, Result, Schema } from 'effect';
+import { Effect, Layer, Inspectable, Redacted, Result, Schema } from 'effect';
 import { HttpServerRequest } from 'effect/http';
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from 'effect/http-api';
 import { expect, it } from 'effect-rstest';
@@ -40,9 +40,9 @@ it.effect('acquires a fresh browser assertion for every provider attempt and red
         .handle('issueApiKeyGatewayContext', () => Effect.die('Unexpected API-key context request'))
         .handle('issueDelegatedGatewayContext', () => Effect.die('Unexpected delegated context request')),
     );
-    const network = inProcessFetch(serveApi(api, handlers));
+    const transport = yield* Layer.build(inProcessFetch(serveApi(api, handlers)));
     const acquisition = makeReferenceGatewayCredentials(['party-registry', 'party-registry', 'billing']).pipe(
-      Effect.provide(network),
+      Effect.provideContext(transport),
     );
     const bundle = yield* acquisition;
     expect(Redacted.isRedacted(bundle)).toBe(true);
@@ -112,7 +112,7 @@ it.effect(
           }),
         ),
       );
-      const network = inProcessFetch(serveApi(api, handlers));
+      const transport = yield* Layer.build(inProcessFetch(serveApi(api, handlers)));
       const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(ReferenceGatewayCredentialsSchema))([
         { audience: 'party-registry', authorization: Redacted.make('Bearer fresh-provider-assertion') },
       ]);
@@ -126,11 +126,11 @@ it.effect(
       const payload = { command: 'ConfirmInvoice', expectedRevision: 0 } as const;
       yield* makeGovernedEffectBffClient(config, { referenceCredentials: Redacted.make(encoded) }).pipe(
         Effect.flatMap((client) => client.commands.apply({ payload })),
-        Effect.provide(network),
+        Effect.provideContext(transport),
       );
       yield* makeGovernedEffectBffClient(config, {}).pipe(
         Effect.flatMap((client) => client.commands.apply({ payload })),
-        Effect.provide(network),
+        Effect.provideContext(transport),
       );
       expect(requests[0]?.headers[REFERENCE_GATEWAY_CREDENTIALS_HEADER]).toBe(encoded);
       expect(requests[1] && Object.hasOwn(requests[1].headers, REFERENCE_GATEWAY_CREDENTIALS_HEADER)).toBe(false);

@@ -4,7 +4,7 @@ import {
   CLIENT_INFO_META_KEY,
   PROTOCOL_VERSION_META_KEY,
 } from '@modelcontextprotocol/client';
-import { Context, Effect, Layer, Logger, Option, Tracer } from 'effect';
+import { Context, Effect, Logger, Option, Tracer } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { serveMcp } from '../../../api/mcp/http.ts';
@@ -72,21 +72,18 @@ const deps: McpEndpointDeps = {
 
 const captureTracing = () => {
   const spans: { readonly parentStatus: string | undefined; readonly span: Tracer.Span }[] = [];
-  const layer = Layer.succeed(
-    Tracer.Tracer,
-    Tracer.make({
-      span: (options) => {
-        const span = new Tracer.NativeSpan(options);
-        const parent = Option.getOrUndefined(span.parent);
-        spans.push({
-          parentStatus: parent !== undefined && 'status' in parent ? parent.status._tag : undefined,
-          span,
-        });
-        return span;
-      },
-    }),
-  );
-  return { layer, spans };
+  const tracer = Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      const parent = Option.getOrUndefined(span.parent);
+      spans.push({
+        parentStatus: parent !== undefined && 'status' in parent ? parent.status._tag : undefined,
+        span,
+      });
+      return span;
+    },
+  });
+  return { spans, tracer };
 };
 
 it.effect('runs each real-SDK tool under its own live Mcp.serve span and request services', () =>
@@ -97,7 +94,7 @@ it.effect('runs each real-SDK tool under its own live Mcp.serve span and request
       const start = tracing.spans.length;
       const response = yield* serve(request()).pipe(
         Effect.provideService(RequestLabel, label),
-        Effect.provide(tracing.layer),
+        Effect.provideService(Tracer.Tracer, tracing.tracer),
       );
       expect(response.status).toBe(200);
       expect(yield* Effect.promise(() => response.json())).toMatchObject({
@@ -122,7 +119,7 @@ it.effect('logs a real SDK protocol error with the live request span and request
       readonly parent: Tracer.AnySpan | undefined;
       readonly parentStatus: string | undefined;
     }>();
-    const logger = Logger.layer([
+    const logger = new Set([
       Logger.make((options) => {
         if (options.logLevel !== 'Error') {
           return;
@@ -139,7 +136,8 @@ it.effect('logs a real SDK protocol error with the live request span and request
     invalid.headers.delete('mcp-method');
     const response = yield* serveMcp(deps)(invalid).pipe(
       Effect.provideService(RequestLabel, 'request-42'),
-      Effect.provide(Layer.merge(tracing.layer, logger)),
+      Effect.provideService(Tracer.Tracer, tracing.tracer),
+      Effect.provideService(Logger.CurrentLoggers, logger),
     );
     expect(response.status).toBe(400);
     expect(yield* Effect.promise(() => response.json())).toMatchObject({ error: { code: -32_020 } });

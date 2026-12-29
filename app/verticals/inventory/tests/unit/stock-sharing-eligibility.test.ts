@@ -125,8 +125,8 @@ describe('Inventory Stock Sharing Eligibility domain', () => {
   });
 
   it.effect('does not need a Principal, Permission, Assortment, or Reservation to evaluate the subject', () =>
-    Effect.sync(() => {
-      const relation = Schema.decodeUnknownSync(StockSharingEligibilitySchema)(base);
+    Effect.gen(function* checkRelation() {
+      const relation = yield* Schema.decodeUnknownEffect(StockSharingEligibilitySchema)(base);
       expect(commerceScopeMatchesRelation(relation.subject, context)).toBe(true);
       expect(relation).not.toHaveProperty('principal');
       expect(relation).not.toHaveProperty('permission');

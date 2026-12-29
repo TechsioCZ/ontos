@@ -1,4 +1,4 @@
-import { Duration, Effect, Option, Schema } from 'effect';
+import { Layer, Duration, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -22,7 +22,7 @@ import type { LexiconOwner, SaveLexiconCandidate } from './lexicon.mts';
 import type { GuestRead } from './outcomes.mts';
 import { SYNONYM_STEP, ladderQuery } from './relevance.mts';
 import { answerOf, currentSku, productHit } from './product-answers.fixture.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The synonym lifecycle against a scripted Commerce Search owner that keeps drafts, validations and activations the way
@@ -324,10 +324,13 @@ const lifecycle = (scenario: ScenarioName, runPhase = runStorefrontLifecycle) =>
       tenantId,
       timeout: Duration.seconds(1),
       token,
-    }).pipe(Effect.provideService(HttpClient.HttpClient, noHttp), Effect.provide(SecureRandom.layerWebCrypto));
+    }).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
+    );
     const checks = yield* (yield* ProofRecorder).checks;
     return { ...search, before, checks, steps: checks.map(({ step, verdict }) => [step, verdict]) };
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 /** The draft head is active again, with the original fingerprint and effective options, and serves no synonym. */
 const leftAsFound = (
@@ -466,10 +469,13 @@ const aroundDrill = (scenario: ScenarioName, loseSynonym = false) =>
             search.state.served = search.firstRevision;
           }
         }),
-    ).pipe(Effect.provideService(HttpClient.HttpClient, noHttp), Effect.provide(SecureRandom.layerWebCrypto));
+    ).pipe(
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
+    );
     const checks = yield* (yield* ProofRecorder).checks;
     return { ...search, before, given, steps: checks.map(({ step, verdict }) => [step, verdict]) };
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 it.live('hands the drill the active run synonym, requires it after the drill and leaves the configuration', () =>
   Effect.gen(function* wellBehaved() {

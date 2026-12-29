@@ -153,7 +153,9 @@ it.effect('binds private Portal Auth creation to the claimed Attempt and emits a
 
 it.effect('keeps a mismatched post-effect Attempt result recoverable', () =>
   Effect.gen(function* keepsMismatchedResultIndeterminate() {
-    const otherAttemptId = Schema.decodeSync(EnrollmentAttemptIdSchema)('70000000-0000-4000-8000-000000000001');
+    const otherAttemptId = yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(
+      '70000000-0000-4000-8000-000000000001',
+    );
     const owner = makeCommerceEnrollmentPortalAuthOwnerEffect({
       accountCreation: accountCreation(Effect.succeed(accountResult({ enrollmentAttemptId: otherAttemptId }))),
       makeAccountInput: () => Effect.succeed(accountInput),
@@ -268,10 +270,10 @@ it.effect('fails closed on malformed or self-referential provider reconciliation
       .pipe(Effect.flip);
     expect(malformed).toBeInstanceOf(CommerceEnrollmentOwnerEffectIndeterminate);
 
-    const selfReference = Schema.decodeSync(EnrollmentEvidenceReferenceSchema)(ownerInvocationId);
+    const selfReference = yield* Schema.decodeEffect(EnrollmentEvidenceReferenceSchema)(ownerInvocationId);
     const selfReferentialOwner = makeOwner(
       accountCreation(),
-      Schema.decodeUnknownSync(CommerceEnrollmentProviderOwnerReconciliationObservationSchema)({
+      yield* Schema.decodeUnknownEffect(CommerceEnrollmentProviderOwnerReconciliationObservationSchema)({
         evidenceRef: selfReference,
         outcome: 'NOT_FOUND',
       }),

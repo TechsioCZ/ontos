@@ -43,10 +43,11 @@ import {
   recordedGatewayAdapters,
   respond,
 } from '../support/psp-conformance-provider.fixture.ts';
-import type { CredentialDocument, RouteScript } from '../support/psp-conformance-provider.fixture.ts';
+import type { RouteScript } from '../support/psp-conformance-provider.fixture.ts';
 import {
   capturedStripeNotification,
   deliverExecution,
+  notificationStores,
   dispatchRecordOf,
   dispatchStateOf,
   evidenceOf,
@@ -180,14 +181,14 @@ const nativeHarness = Effect.gen(function* nativeHarnessEffect() {
   return nativeHarnessOf(database, runtimeClient, yield* makeTestScope);
 });
 
-const adaptersOver = (routes: RouteScript, credentials: CredentialDocument) =>
-  recordedGatewayAdapters(routes).pipe(Effect.provide(credentialConfig(credentials)));
+const adaptersOver = (routes: RouteScript, credentials: ReturnType<typeof credentialConfig>) =>
+  recordedGatewayAdapters(routes).pipe(Effect.provideContext(credentials));
 
 /** One Stripe Checkout create of `collect`, answered with an open session; the sent form and the dispatch binding. */
 const stripeCollection = Effect.fn('PspGatewayChainTest.stripeCollection')(function* stripeCollection(
   harness: NativeHarness,
   collect: OutboxPayload,
-  credentials: CredentialDocument,
+  credentials: ReturnType<typeof credentialConfig>,
 ) {
   const step = yield* adaptersOver(
     {
@@ -207,9 +208,7 @@ const stripeCollection = Effect.fn('PspGatewayChainTest.stripeCollection')(funct
     },
     credentials,
   );
-  const exit = yield* deliverExecution(harness, collect, step.adapters).pipe(
-    Effect.provide(credentialConfig(credentials)),
-  );
+  const exit = yield* deliverExecution(harness, collect, step.adapters).pipe(Effect.provideContext(credentials));
   const dispatched = yield* inScope(
     harness.runtimeClient,
     harness.scope,
@@ -227,231 +226,6 @@ const stripeCollection = Effect.fn('PspGatewayChainTest.stripeCollection')(funct
   };
 });
 
-it.live(
-  '#1157 #1158 #1159 L3-8 boundary executor+processor+ledger routines: lost Stripe create, then a notification, then a refund on the notified PaymentIntent',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* lostCreateNotificationRefund() {
-        const credentials = { [STRIPE_SECRET_REF]: stripeEntry };
-        const harness = yield* nativeHarness;
-        const binding = yield* nativeBindingFor(harness, 'STRIPE', STRIPE_SECRET_REF);
-        const collect = yield* nativeCollectionFor(harness, binding, STRIPE_AMOUNT);
-        const { orderReference } = deriveProviderCorrelation(collect.operationId);
-
-        // 1. The create reaches Stripe, but the connection drops after the write: the outcome is unknown.
-        const createStep = yield* adaptersOver({ [STRIPE_CREATE]: [dropAfterWrite] }, credentials);
-        const created = yield* deliverExecution(harness, collect, createStep.adapters).pipe(
-          Effect.provide(credentialConfig(credentials)),
-        );
-        expect(Exit.isSuccess(created)).toBe(false);
-        expect(yield* dispatchStateOf(harness, collect.operationId)).toEqual(
-          Option.some(['OUTCOME_UNKNOWN', null, null]),
-        );
-        expect(createStep.callsTo(STRIPE_CREATE)).toHaveLength(1);
-        const [sentCreate] = createStep.callsTo(STRIPE_CREATE);
-        expect(sentCreate?.headers['idempotency-key']).toBe(
-          deriveProviderCorrelation(collect.operationId).idempotencyKey,
-        );
-
-        // 2. Stripe's signed payment_intent.succeeded is captured (row as the capture Action writes it) and processed:
-        //    the order reference correlates it to the unknown dispatch, and the PaymentIntent is re-read by lookup.
-        const notificationId = yield* capturedStripeNotification(harness, binding, {
-          body: JSON.stringify(
-            stripeEventEnvelope({
-              id: 'evt_c17_native_lost_create',
-              object: stripePaymentIntentObject({ orderReference, status: 'succeeded' }),
-              type: 'payment_intent.succeeded',
-            }),
-          ),
-          eventId: 'evt_c17_native_lost_create',
-          receivedAt: RECEIVED_AT,
-          refs: [intentRef],
-        });
-        const lookupStep = yield* adaptersOver(
-          {
-            [STRIPE_INTENT]: [
-              respond(200, JSON.stringify(stripePaymentIntentObject({ orderReference, status: 'succeeded' }))),
-            ],
-          },
-          credentials,
-        );
-        const processed = yield* processNotification(harness, notificationId, lookupStep.adapters).pipe(
-          Effect.provide(credentialConfig(credentials)),
-        );
-        expect(processed.result).toBe(`SETTLED ${collect.operationId} SUBMITTED [ACCEPTED]`);
-        expect(processed.statements.map(({ factKind, operationId }) => [operationId, factKind])).toEqual([
-          [collect.operationId, 'COLLECTION_CONFIRMED'],
-        ]);
-        // Only the lookup read reached Stripe; the notification never caused a mutation.
-        expect(lookupStep.sent.map(({ route }) => route)).toEqual([STRIPE_INTENT]);
-        expect(yield* dispatchStateOf(harness, collect.operationId)).toEqual(
-          Option.some(['ACKNOWLEDGED', null, `STRIPE_PAYMENT_INTENT:${STRIPE_FIXTURE_PAYMENT_INTENT_ID}`]),
-        );
-
-        // 3. A later REFUND of the collection names the PaymentIntent the notification proved, with the exact amount.
-        const refund = yield* nativeRefundFor(harness, binding, collect, 50_000);
-        const refundStep = yield* adaptersOver(
-          {
-            [STRIPE_REFUNDS]: [
-              respond(
-                200,
-                JSON.stringify(
-                  stripeRefundObject({
-                    orderReference: deriveProviderCorrelation(refund.operationId).orderReference,
-                    status: 'pending',
-                  }),
-                ),
-              ),
-            ],
-          },
-          credentials,
-        );
-        const refunded = yield* deliverExecution(harness, refund, refundStep.adapters).pipe(
-          Effect.provide(credentialConfig(credentials)),
-        );
-        expect(Exit.isSuccess(refunded)).toBe(true);
-        expect(refundStep.sent.map(({ route }) => route)).toEqual([STRIPE_REFUNDS]);
-        const form = new URLSearchParams(refundStep.sent[0]?.body ?? '');
-        expect([form.get('payment_intent'), form.get('amount')]).toEqual([STRIPE_FIXTURE_PAYMENT_INTENT_ID, '50000']);
-        expect((yield* dispatchStateOf(harness, refund.operationId)).pipe(Option.map(([state]) => state))).toEqual(
-          Option.some('ACKNOWLEDGED'),
-        );
-        // Exactly one collection mutation was ever sent: no blind resend and no competing new collection.
-        expect(createStep.callsTo(STRIPE_CREATE)).toHaveLength(1);
-        expect(refundStep.callsTo(STRIPE_CREATE)).toEqual([]);
-      }),
-    ),
-);
-
-it.live(
-  '#1154 #1158 #1159 L3-11 boundary executor+ledger routines+live credential store: a broken GoPay credential leaves Stripe and a non-gateway Payment working',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* brokenGopayCredential() {
-        // The GoPay entry has no client secret; the Stripe entry is valid.
-        const credentials = {
-          [GOPAY_SECRET_REF]: { clientId: 'gopay-client-native', family: 'GOPAY' },
-          [STRIPE_SECRET_REF]: stripeEntry,
-        };
-        const harness = yield* nativeHarness;
-        const gopayBinding = yield* nativeBindingFor(harness, 'GOPAY', GOPAY_SECRET_REF);
-        const stripeBinding = yield* nativeBindingFor(harness, 'STRIPE', STRIPE_SECRET_REF);
-        const gopay = yield* nativeCollectionFor(harness, gopayBinding, 10_000);
-        const stripe = yield* nativeCollectionFor(harness, stripeBinding, STRIPE_AMOUNT);
-        const provider = yield* adaptersOver(
-          {
-            [STRIPE_CREATE]: [
-              respond(
-                200,
-                JSON.stringify(
-                  stripeCheckoutSessionObject({
-                    orderReference: deriveProviderCorrelation(stripe.operationId).orderReference,
-                    paymentIntent: null,
-                    paymentStatus: 'unpaid',
-                    status: 'open',
-                  }),
-                ),
-              ),
-            ],
-          },
-          credentials,
-        );
-
-        const gopayExit = yield* deliverExecution(harness, gopay, provider.adapters).pipe(
-          Effect.provide(credentialConfig(credentials)),
-        );
-        const stripeExit = yield* deliverExecution(harness, stripe, provider.adapters).pipe(
-          Effect.provide(credentialConfig(credentials)),
-        );
-
-        // GoPay: the credential never resolves, so nothing reaches GoPay and no provider effect is claimed.
-        expect(provider.sent.filter(({ route }) => route.includes('gopay.com'))).toEqual([]);
-        expect(Exit.isSuccess(gopayExit)).toBe(true);
-        expect((yield* dispatchStateOf(harness, gopay.operationId)).pipe(Option.map(([state]) => state))).toEqual(
-          Option.some('REJECTED_BEFORE_EFFECT'),
-        );
-        expect((yield* evidenceOf(harness, gopay.paymentId)).map(([, factKind]) => factKind)).not.toContain(
-          'COLLECTION_CONFIRMED',
-        );
-        // Stripe: its own binding and credential suffice; GoPay is not a dependency and nothing is rerouted.
-        expect(Exit.isSuccess(stripeExit)).toBe(true);
-        expect((yield* dispatchStateOf(harness, stripe.operationId)).pipe(Option.map(([state]) => state))).toEqual(
-          Option.some('ACKNOWLEDGED'),
-        );
-        expect(provider.sent.map(({ route }) => route)).toEqual([STRIPE_CREATE]);
-
-        // A non-gateway (bank transfer) Payment in the same scope is created and collected without any provider.
-        const bankInput = yield* newPaymentInput(harness.scope, 25_000);
-        const bank = yield* withPersistence(harness.database, harness.scope, (persistence) =>
-          persistence.insertPayment({
-            ...bankInput,
-            executionBinding: { _tag: 'BANK_ACCOUNTING_RECEIPT' },
-            method: 'BANK_TRANSFER_ADVANCE',
-          }),
-        );
-        const bankCollect = yield* collectInput(
-          harness.scope,
-          { amountMinor: 25_000, paymentId: bank.record.paymentId },
-          'collect-1',
-        );
-        const bankOperation = yield* withPersistence(harness.database, harness.scope, (persistence) =>
-          persistence.insertOperation({ ...bankCollect, binding: { _tag: 'BANK_ACCOUNTING_RECEIPT' } }),
-        );
-        expect(bankOperation.record.outcome).toBe('PENDING');
-        expect(yield* dispatchStateOf(harness, bankOperation.record.operationId)).toEqual(Option.none());
-        expect(provider.sent).toHaveLength(1);
-      }),
-    ),
-);
-
-it.live(
-  "#1155 #1159 L3-12 boundary executor+resolver routine+production Stripe adapter: an existing Payment collects under its original binding with that binding's return URL after disablement and after account replacement",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* originalBindingReturnUrl() {
-        const credentials = { [STRIPE_SECRET_REF]: stripeEntry };
-        const harness = yield* nativeHarness;
-        const original: NativeBinding = yield* nativeBindingFor(harness, 'STRIPE', STRIPE_SECRET_REF);
-        // Another Customer Configuration of the same scope enables the same binding with its own return URL.
-        yield* nativeConfigureEnablement(harness, original, {
-          customerConfigurationId: 'customer-configuration-2',
-          enabled: true,
-          returnUrl: 'https://other-shop.example.test/return',
-        });
-        const afterDisablement = yield* nativeCollectionFor(harness, original, STRIPE_AMOUNT);
-        const afterReplacement = yield* nativeCollectionFor(harness, original, STRIPE_AMOUNT);
-
-        // (a) Disablement: the Customer Configuration no longer offers the binding to new intents.
-        yield* nativeConfigureEnablement(harness, original, {
-          enabled: false,
-          expectedRevision: 1,
-          returnUrl: NATIVE_RETURN_URL,
-        });
-        const disabled = yield* stripeCollection(harness, afterDisablement, credentials);
-        expect(Exit.isSuccess(disabled.exit)).toBe(true);
-        expect(disabled.routes).toEqual([STRIPE_CREATE]);
-        expect(disabled.returnUrls).toEqual([NATIVE_RETURN_URL, NATIVE_RETURN_URL]);
-        expect(disabled.dispatch).toEqual([[original.bindingId, 'ACKNOWLEDGED']]);
-
-        // (b) Account replacement: the original binding is retired and the enablement now names another account
-        //     with another return URL. The existing Payment still collects under the original binding with the
-        //     return URL that binding had for its own Customer Configuration.
-        yield* nativeRetireBinding(harness, original);
-        const replacement = yield* nativeAccountFor(harness, 'STRIPE', STRIPE_SECRET_REF);
-        yield* nativeConfigureEnablement(harness, replacement, {
-          enabled: true,
-          expectedRevision: 2,
-          returnUrl: 'https://shop.example.test/replacement-return',
-        });
-        const replaced = yield* stripeCollection(harness, afterReplacement, credentials);
-        expect(Exit.isSuccess(replaced.exit)).toBe(true);
-        expect(replaced.routes).toEqual([STRIPE_CREATE]);
-        expect(replaced.returnUrls).toEqual([NATIVE_RETURN_URL, NATIVE_RETURN_URL]);
-        expect(replaced.dispatch).toEqual([[original.bindingId, 'ACKNOWLEDGED']]);
-      }),
-    ),
-);
-
 /** The ledger's evidence rows of `operationId` as [fact kind, submission state]. */
 const evidenceFor = (harness: NativeHarness, paymentId: string, operationId: string) =>
   evidenceOf(harness, paymentId).pipe(
@@ -463,290 +237,517 @@ const collectThrough = Effect.fn('PspGatewayChainTest.collectThrough')(function*
   harness: NativeHarness,
   collect: OutboxPayload,
   routes: RouteScript,
-  credentials: CredentialDocument,
+  credentials: ReturnType<typeof credentialConfig>,
 ) {
   const step = yield* adaptersOver(routes, credentials);
-  const exit = yield* deliverExecution(harness, collect, step.adapters).pipe(
-    Effect.provide(credentialConfig(credentials)),
-  );
+  const exit = yield* deliverExecution(harness, collect, step.adapters).pipe(Effect.provideContext(credentials));
   expect(Exit.isSuccess(exit)).toBe(true);
   return step;
 });
 
-it.live(
-  '#1156 #1158 #1159 boundary executor+ledger routines+production Stripe adapter: a body-less Checkout Session expire is prepared with its replay record, sent once and confirmed',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* stripeCancel() {
-        const credentials = { [STRIPE_SECRET_REF]: stripeEntry };
-        const harness = yield* nativeHarness;
-        const binding = yield* nativeBindingFor(harness, 'STRIPE', STRIPE_SECRET_REF);
-        const collect = yield* nativeCollectionFor(harness, binding, STRIPE_AMOUNT);
-        const collected = yield* stripeCollection(harness, collect, credentials);
-        expect(collected.dispatch).toEqual([[binding.bindingId, 'ACKNOWLEDGED']]);
+it.layer(notificationStores, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1157 #1158 #1159 L3-8 boundary executor+processor+ledger routines: lost Stripe create, then a notification, then a refund on the notified PaymentIntent',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* lostCreateNotificationRefund() {
+          const credentials = credentialConfig({ [STRIPE_SECRET_REF]: stripeEntry });
+          const harness = yield* nativeHarness;
+          const binding = yield* nativeBindingFor(harness, 'STRIPE', STRIPE_SECRET_REF);
+          const collect = yield* nativeCollectionFor(harness, binding, STRIPE_AMOUNT);
+          const { orderReference } = deriveProviderCorrelation(collect.operationId);
 
-        const cancel = yield* nativeCancellationFor(harness, binding, collect);
-        const cancelStep = yield* adaptersOver(
-          {
-            [STRIPE_EXPIRE]: [
-              respond(
-                200,
-                JSON.stringify(
-                  stripeCheckoutSessionObject({
-                    orderReference: deriveProviderCorrelation(collect.operationId).orderReference,
-                    paymentIntent: null,
-                    paymentStatus: 'unpaid',
-                    status: 'expired',
+          // 1. The create reaches Stripe, but the connection drops after the write: the outcome is unknown.
+          const createStep = yield* adaptersOver({ [STRIPE_CREATE]: [dropAfterWrite] }, credentials);
+          const created = yield* deliverExecution(harness, collect, createStep.adapters).pipe(
+            Effect.provideContext(credentials),
+          );
+          expect(Exit.isSuccess(created)).toBe(false);
+          expect(yield* dispatchStateOf(harness, collect.operationId)).toEqual(
+            Option.some(['OUTCOME_UNKNOWN', null, null]),
+          );
+          expect(createStep.callsTo(STRIPE_CREATE)).toHaveLength(1);
+          const [sentCreate] = createStep.callsTo(STRIPE_CREATE);
+          expect(sentCreate?.headers['idempotency-key']).toBe(
+            deriveProviderCorrelation(collect.operationId).idempotencyKey,
+          );
+
+          // 2. Stripe's signed payment_intent.succeeded is captured (row as the capture Action writes it) and processed:
+          //    the order reference correlates it to the unknown dispatch, and the PaymentIntent is re-read by lookup.
+          const notificationId = yield* capturedStripeNotification(harness, binding, {
+            body: JSON.stringify(
+              stripeEventEnvelope({
+                id: 'evt_c17_native_lost_create',
+                object: stripePaymentIntentObject({ orderReference, status: 'succeeded' }),
+                type: 'payment_intent.succeeded',
+              }),
+            ),
+            eventId: 'evt_c17_native_lost_create',
+            receivedAt: RECEIVED_AT,
+            refs: [intentRef],
+          });
+          const lookupStep = yield* adaptersOver(
+            {
+              [STRIPE_INTENT]: [
+                respond(200, JSON.stringify(stripePaymentIntentObject({ orderReference, status: 'succeeded' }))),
+              ],
+            },
+            credentials,
+          );
+          const processed = yield* processNotification(harness, notificationId, lookupStep.adapters).pipe(
+            Effect.provideContext(credentials),
+          );
+          expect(processed.result).toBe(`SETTLED ${collect.operationId} SUBMITTED [ACCEPTED]`);
+          expect(processed.statements.map(({ factKind, operationId }) => [operationId, factKind])).toEqual([
+            [collect.operationId, 'COLLECTION_CONFIRMED'],
+          ]);
+          // Only the lookup read reached Stripe; the notification never caused a mutation.
+          expect(lookupStep.sent.map(({ route }) => route)).toEqual([STRIPE_INTENT]);
+          expect(yield* dispatchStateOf(harness, collect.operationId)).toEqual(
+            Option.some(['ACKNOWLEDGED', null, `STRIPE_PAYMENT_INTENT:${STRIPE_FIXTURE_PAYMENT_INTENT_ID}`]),
+          );
+
+          // 3. A later REFUND of the collection names the PaymentIntent the notification proved, with the exact amount.
+          const refund = yield* nativeRefundFor(harness, binding, collect, 50_000);
+          const refundStep = yield* adaptersOver(
+            {
+              [STRIPE_REFUNDS]: [
+                respond(
+                  200,
+                  JSON.stringify(
+                    stripeRefundObject({
+                      orderReference: deriveProviderCorrelation(refund.operationId).orderReference,
+                      status: 'pending',
+                    }),
+                  ),
+                ),
+              ],
+            },
+            credentials,
+          );
+          const refunded = yield* deliverExecution(harness, refund, refundStep.adapters).pipe(
+            Effect.provideContext(credentials),
+          );
+          expect(Exit.isSuccess(refunded)).toBe(true);
+          expect(refundStep.sent.map(({ route }) => route)).toEqual([STRIPE_REFUNDS]);
+          const form = new URLSearchParams(refundStep.sent[0]?.body ?? '');
+          expect([form.get('payment_intent'), form.get('amount')]).toEqual([STRIPE_FIXTURE_PAYMENT_INTENT_ID, '50000']);
+          expect((yield* dispatchStateOf(harness, refund.operationId)).pipe(Option.map(([state]) => state))).toEqual(
+            Option.some('ACKNOWLEDGED'),
+          );
+          // Exactly one collection mutation was ever sent: no blind resend and no competing new collection.
+          expect(createStep.callsTo(STRIPE_CREATE)).toHaveLength(1);
+          expect(refundStep.callsTo(STRIPE_CREATE)).toEqual([]);
+        }),
+      ),
+  );
+
+  suite.effect(
+    '#1154 #1158 #1159 L3-11 boundary executor+ledger routines+live credential store: a broken GoPay credential leaves Stripe and a non-gateway Payment working',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* brokenGopayCredential() {
+          // The GoPay entry has no client secret; the Stripe entry is valid.
+          const credentials = credentialConfig({
+            [GOPAY_SECRET_REF]: { clientId: 'gopay-client-native', family: 'GOPAY' },
+            [STRIPE_SECRET_REF]: stripeEntry,
+          });
+          const harness = yield* nativeHarness;
+          const gopayBinding = yield* nativeBindingFor(harness, 'GOPAY', GOPAY_SECRET_REF);
+          const stripeBinding = yield* nativeBindingFor(harness, 'STRIPE', STRIPE_SECRET_REF);
+          const gopay = yield* nativeCollectionFor(harness, gopayBinding, 10_000);
+          const stripe = yield* nativeCollectionFor(harness, stripeBinding, STRIPE_AMOUNT);
+          const provider = yield* adaptersOver(
+            {
+              [STRIPE_CREATE]: [
+                respond(
+                  200,
+                  JSON.stringify(
+                    stripeCheckoutSessionObject({
+                      orderReference: deriveProviderCorrelation(stripe.operationId).orderReference,
+                      paymentIntent: null,
+                      paymentStatus: 'unpaid',
+                      status: 'open',
+                    }),
+                  ),
+                ),
+              ],
+            },
+            credentials,
+          );
+
+          const gopayExit = yield* deliverExecution(harness, gopay, provider.adapters).pipe(
+            Effect.provideContext(credentials),
+          );
+          const stripeExit = yield* deliverExecution(harness, stripe, provider.adapters).pipe(
+            Effect.provideContext(credentials),
+          );
+
+          // GoPay: the credential never resolves, so nothing reaches GoPay and no provider effect is claimed.
+          expect(provider.sent.filter(({ route }) => route.includes('gopay.com'))).toEqual([]);
+          expect(Exit.isSuccess(gopayExit)).toBe(true);
+          expect((yield* dispatchStateOf(harness, gopay.operationId)).pipe(Option.map(([state]) => state))).toEqual(
+            Option.some('REJECTED_BEFORE_EFFECT'),
+          );
+          expect((yield* evidenceOf(harness, gopay.paymentId)).map(([, factKind]) => factKind)).not.toContain(
+            'COLLECTION_CONFIRMED',
+          );
+          // Stripe: its own binding and credential suffice; GoPay is not a dependency and nothing is rerouted.
+          expect(Exit.isSuccess(stripeExit)).toBe(true);
+          expect((yield* dispatchStateOf(harness, stripe.operationId)).pipe(Option.map(([state]) => state))).toEqual(
+            Option.some('ACKNOWLEDGED'),
+          );
+          expect(provider.sent.map(({ route }) => route)).toEqual([STRIPE_CREATE]);
+
+          // A non-gateway (bank transfer) Payment in the same scope is created and collected without any provider.
+          const bankInput = yield* newPaymentInput(harness.scope, 25_000);
+          const bank = yield* withPersistence(harness.database, harness.scope, (persistence) =>
+            persistence.insertPayment({
+              ...bankInput,
+              executionBinding: { _tag: 'BANK_ACCOUNTING_RECEIPT' },
+              method: 'BANK_TRANSFER_ADVANCE',
+            }),
+          );
+          const bankCollect = yield* collectInput(
+            harness.scope,
+            { amountMinor: 25_000, paymentId: bank.record.paymentId },
+            'collect-1',
+          );
+          const bankOperation = yield* withPersistence(harness.database, harness.scope, (persistence) =>
+            persistence.insertOperation({ ...bankCollect, binding: { _tag: 'BANK_ACCOUNTING_RECEIPT' } }),
+          );
+          expect(bankOperation.record.outcome).toBe('PENDING');
+          expect(yield* dispatchStateOf(harness, bankOperation.record.operationId)).toEqual(Option.none());
+          expect(provider.sent).toHaveLength(1);
+        }),
+      ),
+  );
+
+  suite.effect(
+    "#1155 #1159 L3-12 boundary executor+resolver routine+production Stripe adapter: an existing Payment collects under its original binding with that binding's return URL after disablement and after account replacement",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* originalBindingReturnUrl() {
+          const credentials = credentialConfig({ [STRIPE_SECRET_REF]: stripeEntry });
+          const harness = yield* nativeHarness;
+          const original: NativeBinding = yield* nativeBindingFor(harness, 'STRIPE', STRIPE_SECRET_REF);
+          // Another Customer Configuration of the same scope enables the same binding with its own return URL.
+          yield* nativeConfigureEnablement(harness, original, {
+            customerConfigurationId: 'customer-configuration-2',
+            enabled: true,
+            returnUrl: 'https://other-shop.example.test/return',
+          });
+          const afterDisablement = yield* nativeCollectionFor(harness, original, STRIPE_AMOUNT);
+          const afterReplacement = yield* nativeCollectionFor(harness, original, STRIPE_AMOUNT);
+
+          // (a) Disablement: the Customer Configuration no longer offers the binding to new intents.
+          yield* nativeConfigureEnablement(harness, original, {
+            enabled: false,
+            expectedRevision: 1,
+            returnUrl: NATIVE_RETURN_URL,
+          });
+          const disabled = yield* stripeCollection(harness, afterDisablement, credentials);
+          expect(Exit.isSuccess(disabled.exit)).toBe(true);
+          expect(disabled.routes).toEqual([STRIPE_CREATE]);
+          expect(disabled.returnUrls).toEqual([NATIVE_RETURN_URL, NATIVE_RETURN_URL]);
+          expect(disabled.dispatch).toEqual([[original.bindingId, 'ACKNOWLEDGED']]);
+
+          // (b) Account replacement: the original binding is retired and the enablement now names another account
+          //     with another return URL. The existing Payment still collects under the original binding with the
+          //     return URL that binding had for its own Customer Configuration.
+          yield* nativeRetireBinding(harness, original);
+          const replacement = yield* nativeAccountFor(harness, 'STRIPE', STRIPE_SECRET_REF);
+          yield* nativeConfigureEnablement(harness, replacement, {
+            enabled: true,
+            expectedRevision: 2,
+            returnUrl: 'https://shop.example.test/replacement-return',
+          });
+          const replaced = yield* stripeCollection(harness, afterReplacement, credentials);
+          expect(Exit.isSuccess(replaced.exit)).toBe(true);
+          expect(replaced.routes).toEqual([STRIPE_CREATE]);
+          expect(replaced.returnUrls).toEqual([NATIVE_RETURN_URL, NATIVE_RETURN_URL]);
+          expect(replaced.dispatch).toEqual([[original.bindingId, 'ACKNOWLEDGED']]);
+        }),
+      ),
+  );
+
+  suite.effect(
+    '#1156 #1158 #1159 boundary executor+ledger routines+production Stripe adapter: a body-less Checkout Session expire is prepared with its replay record, sent once and confirmed',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* stripeCancel() {
+          const credentials = credentialConfig({ [STRIPE_SECRET_REF]: stripeEntry });
+          const harness = yield* nativeHarness;
+          const binding = yield* nativeBindingFor(harness, 'STRIPE', STRIPE_SECRET_REF);
+          const collect = yield* nativeCollectionFor(harness, binding, STRIPE_AMOUNT);
+          const collected = yield* stripeCollection(harness, collect, credentials);
+          expect(collected.dispatch).toEqual([[binding.bindingId, 'ACKNOWLEDGED']]);
+
+          const cancel = yield* nativeCancellationFor(harness, binding, collect);
+          const cancelStep = yield* adaptersOver(
+            {
+              [STRIPE_EXPIRE]: [
+                respond(
+                  200,
+                  JSON.stringify(
+                    stripeCheckoutSessionObject({
+                      orderReference: deriveProviderCorrelation(collect.operationId).orderReference,
+                      paymentIntent: null,
+                      paymentStatus: 'unpaid',
+                      status: 'expired',
+                    }),
+                  ),
+                ),
+              ],
+            },
+            credentials,
+          );
+          const cancelled = yield* deliverExecution(harness, cancel, cancelStep.adapters).pipe(
+            Effect.provideContext(credentials),
+          );
+          expect(Exit.isSuccess(cancelled)).toBe(true);
+
+          // The expire request has no body; it carries the cancel's own idempotency key.
+          expect(cancelStep.sent.map(({ route }) => route)).toEqual([STRIPE_EXPIRE]);
+          expect(cancelStep.sent[0]?.body).toBe('');
+          expect(cancelStep.sent[0]?.headers['idempotency-key']).toBe(
+            deriveProviderCorrelation(cancel.operationId).idempotencyKey,
+          );
+          expect((yield* dispatchStateOf(harness, cancel.operationId)).pipe(Option.map(([state]) => state))).toEqual(
+            Option.some('ACKNOWLEDGED'),
+          );
+          expect(yield* evidenceFor(harness, cancel.paymentId, cancel.operationId)).toEqual([
+            ['CANCEL_CONFIRMED', 'PENDING_SUBMISSION'],
+          ]);
+          // The same expire answer proved that the collection was never effected (#1156 target finding).
+          expect(yield* evidenceFor(harness, cancel.paymentId, collect.operationId)).toEqual([
+            ['COLLECTION_NOT_EFFECTED', 'PENDING_SUBMISSION'],
+          ]);
+
+          // The exact replay record: the empty body, the non-secret headers, the key hash and the 24 h window.
+          const record = yield* dispatchRecordOf(harness, cancel.operationId).pipe(Effect.flatMap(Effect.fromOption));
+          expect(record.requestBody).toEqual(new Uint8Array());
+          expect(record.requestHeaders).toEqual([{ name: 'content-type', value: 'application/x-www-form-urlencoded' }]);
+          expect(record.idempotencyKeyHash).toMatch(/^[a-f0-9]{64}$/u);
+          expect(
+            Option.all([
+              Option.fromUndefinedOr(record.replayStartsAt),
+              Option.fromUndefinedOr(record.replayExpiresAt),
+            ]).pipe(
+              Option.map(([starts, expires]) => DateTime.toEpochMillis(expires) - DateTime.toEpochMillis(starts)),
+            ),
+          ).toEqual(Option.some(86_400_000));
+
+          // The same request again is the existing row; a changed request under the same operation is a conflict.
+          const storedHash = yield* Effect.fromOption(Option.fromUndefinedOr(record.requestHash));
+          expect(yield* reprepareDispatch(harness, record, storedHash)).toBe('EXISTING');
+          expect(yield* reprepareDispatch(harness, record, 'f'.repeat(64))).toBe('CONFLICT request_mismatch');
+
+          // A redelivery of the answered cancel sends nothing.
+          const again = yield* adaptersOver({}, credentials);
+          const redelivered = yield* deliverExecution(harness, cancel, again.adapters).pipe(
+            Effect.provideContext(credentials),
+          );
+          expect(Exit.isSuccess(redelivered)).toBe(true);
+          expect(again.sent).toEqual([]);
+        }),
+      ),
+  );
+
+  suite.effect(
+    '#1156 #1158 #1159 boundary executor+ledger routines+production Comgate adapter: a transaction-id DELETE cancel is prepared, sent once and confirmed by the status lookup',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* comgateCancel() {
+          const credentials = credentialConfig({ [COMGATE_SECRET_REF]: comgateEntry });
+          const harness = yield* nativeHarness;
+          const binding = yield* nativeBindingFor(harness, 'COMGATE', COMGATE_SECRET_REF);
+          const collect = yield* contactedCollectionFor(harness, binding, COMGATE_AMOUNT);
+          const created = yield* collectThrough(
+            harness,
+            collect,
+            { [COMGATE_CREATE]: [respond(200, comgateFixture('create-success.json'))] },
+            credentials,
+          );
+          // The caller's contact reached the Comgate create, read from the stored row, not from the Outbox payload.
+          const createBody = yield* Schema.decodeUnknownEffect(
+            Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+          )(created.callsTo(COMGATE_CREATE)[0]?.body ?? '');
+          expect([createBody['fullName'], createBody['email']]).toEqual(['Test Payer', 'payer@example.test']);
+          expect(collect).not.toHaveProperty('payerContact');
+          expect(yield* dispatchStateOf(harness, collect.operationId)).toEqual(
+            Option.some(['ACKNOWLEDGED', null, `COMGATE_TRANSACTION:${COMGATE_TRANS_ID}`]),
+          );
+
+          const cancel = yield* nativeCancellationFor(harness, binding, collect);
+          const cancelStep = yield* adaptersOver(
+            {
+              [COMGATE_CANCEL]: [respond(200, comgateFixture('result-ok.json'))],
+              [COMGATE_STATUS]: [
+                comgateStatus(deriveProviderCorrelation(collect.operationId).orderReference, 'CANCELLED'),
+              ],
+            },
+            credentials,
+          );
+          const cancelled = yield* deliverExecution(harness, cancel, cancelStep.adapters).pipe(
+            Effect.provideContext(credentials),
+          );
+          expect(Exit.isSuccess(cancelled)).toBe(true);
+          expect(cancelStep.sent.map(({ route }) => route)).toEqual([COMGATE_CANCEL, COMGATE_STATUS]);
+          expect((yield* dispatchStateOf(harness, cancel.operationId)).pipe(Option.map(([state]) => state))).toEqual(
+            Option.some('ACKNOWLEDGED'),
+          );
+          expect(yield* evidenceFor(harness, cancel.paymentId, cancel.operationId)).toEqual([
+            ['CANCEL_CONFIRMED', 'PENDING_SUBMISSION'],
+          ]);
+          // Comgate never replays: no stored request bytes and no replay window.
+          const record = yield* dispatchRecordOf(harness, cancel.operationId).pipe(Effect.flatMap(Effect.fromOption));
+          expect([record.requestBody, record.replayStartsAt, record.idempotencyKeyHash]).toEqual([
+            undefined,
+            undefined,
+            undefined,
+          ]);
+          expect(yield* reprepareDispatch(harness, record, 'f'.repeat(64))).toBe('CONFLICT request_mismatch');
+        }),
+      ),
+  );
+
+  suite.effect(
+    '#1156 #1159 L3-14 boundary executor+ledger routines+production GoPay adapter: a GoPay cancel ends UNSUPPORTED with CANCEL_NOT_EFFECTED and reaches no provider',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* gopayCancel() {
+          const credentials = credentialConfig({ [GOPAY_SECRET_REF]: gopayEntry });
+          const harness = yield* nativeHarness;
+          const binding = yield* nativeBindingFor(harness, 'GOPAY', GOPAY_SECRET_REF);
+          const collect = yield* nativeCollectionFor(harness, binding, GOPAY_AMOUNT);
+          const { orderReference } = deriveProviderCorrelation(collect.operationId);
+          yield* collectThrough(
+            harness,
+            collect,
+            { [GOPAY_CREATE]: [respond(200, gopayCreateResponseBody(orderReference))], [GOPAY_TOKEN]: [gopayToken] },
+            credentials,
+          );
+          expect((yield* dispatchStateOf(harness, collect.operationId)).pipe(Option.map(([state]) => state))).toEqual(
+            Option.some('ACKNOWLEDGED'),
+          );
+
+          const cancel = yield* nativeCancellationFor(harness, binding, collect);
+          const cancelStep = yield* adaptersOver({}, credentials);
+          const cancelled = yield* deliverExecution(harness, cancel, cancelStep.adapters).pipe(
+            Effect.provideContext(credentials),
+          );
+          expect(Exit.isSuccess(cancelled)).toBe(true);
+          expect(cancelStep.sent).toEqual([]);
+          expect(yield* dispatchStateOf(harness, cancel.operationId)).toEqual(Option.some(['UNSUPPORTED', null, null]));
+          expect(yield* evidenceFor(harness, cancel.paymentId, cancel.operationId)).toEqual([
+            ['CANCEL_NOT_EFFECTED', 'PENDING_SUBMISSION'],
+          ]);
+          // No fallback: the collection is untouched and no refund was created or sent.
+          expect((yield* dispatchStateOf(harness, collect.operationId)).pipe(Option.map(([state]) => state))).toEqual(
+            Option.some('ACKNOWLEDGED'),
+          );
+        }),
+      ),
+  );
+
+  suite.effect(
+    '#1156 #1158 #1159 boundary executor+ledger routines+production GoPay and Comgate adapters: a refund is prepared, sent once and recorded as pending',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* gopayComgateRefund() {
+          const credentials = credentialConfig({ [COMGATE_SECRET_REF]: comgateEntry, [GOPAY_SECRET_REF]: gopayEntry });
+          const harness = yield* nativeHarness;
+
+          // GoPay: the payment's refund history is read first (one earlier refund made outside OntOS) and committed with
+          // the prepared request, then the refund of 40 CZK is sent once and the history read again: the one new row
+          // (captured v3 row shape) is still REQUESTED, so the refund stays pending.
+          const gopayBinding = yield* nativeBindingFor(harness, 'GOPAY', GOPAY_SECRET_REF);
+          const gopayCollect = yield* nativeCollectionFor(harness, gopayBinding, GOPAY_AMOUNT);
+          const gopayOrder = deriveProviderCorrelation(gopayCollect.operationId).orderReference;
+          yield* collectThrough(
+            harness,
+            gopayCollect,
+            { [GOPAY_CREATE]: [respond(200, gopayCreateResponseBody(gopayOrder))], [GOPAY_TOKEN]: [gopayToken] },
+            credentials,
+          );
+          const gopayRefund = yield* nativeRefundFor(harness, gopayBinding, gopayCollect, 4000);
+          const gopayStep = yield* collectThrough(
+            harness,
+            gopayRefund,
+            {
+              [GOPAY_PAYMENT]: [
+                respond(
+                  200,
+                  gopayInquiryResponseBody({
+                    amount: GOPAY_AMOUNT,
+                    goid: '8123456789',
+                    orderNumber: gopayOrder,
+                    state: 'PARTIALLY_REFUNDED',
                   }),
                 ),
-              ),
-            ],
-          },
-          credentials,
-        );
-        const cancelled = yield* deliverExecution(harness, cancel, cancelStep.adapters).pipe(
-          Effect.provide(credentialConfig(credentials)),
-        );
-        expect(Exit.isSuccess(cancelled)).toBe(true);
+              ],
+              [GOPAY_REFUND]: [respond(200, gopayRefundResponseBody(GOPAY_FIXTURE_PAYMENT_ID, 'ACCEPTED'))],
+              [GOPAY_REFUND_HISTORY]: [
+                respond(200, gopayRefundHistoryBody([GOPAY_EARLIER_REFUND_ROW])),
+                respond(
+                  200,
+                  gopayRefundHistoryBody([
+                    GOPAY_EARLIER_REFUND_ROW,
+                    { amount: 4000, id: '4493293900', state: 'REQUESTED' },
+                  ]),
+                ),
+              ],
+              [GOPAY_TOKEN]: [gopayToken],
+            },
+            credentials,
+          );
+          expect(gopayStep.callsTo(GOPAY_REFUND)).toHaveLength(1);
+          expect(gopayStep.callsTo(GOPAY_REFUND)[0]?.body).toContain('amount=4000');
+          expect(gopayStep.sent.map(({ route }) => route)).toEqual([
+            GOPAY_TOKEN,
+            GOPAY_REFUND_HISTORY,
+            GOPAY_REFUND,
+            GOPAY_PAYMENT,
+            GOPAY_REFUND_HISTORY,
+          ]);
+          // The baseline is a column of the dispatch row the prepare committed before the send (#1158).
+          expect(
+            (yield* dispatchRecordOf(harness, gopayRefund.operationId)).pipe(
+              Option.map(({ providerRefundBaseline }) => providerRefundBaseline),
+            ),
+          ).toEqual(Option.some([GOPAY_EARLIER_REFUND_ROW.id]));
+          expect(
+            (yield* dispatchStateOf(harness, gopayRefund.operationId)).pipe(Option.map(([state]) => state)),
+          ).toEqual(Option.some('ACKNOWLEDGED'));
+          expect(yield* evidenceFor(harness, gopayRefund.paymentId, gopayRefund.operationId)).toEqual([
+            ['REFUND_PENDING', 'PENDING_SUBMISSION'],
+          ]);
 
-        // The expire request has no body; it carries the cancel's own idempotency key.
-        expect(cancelStep.sent.map(({ route }) => route)).toEqual([STRIPE_EXPIRE]);
-        expect(cancelStep.sent[0]?.body).toBe('');
-        expect(cancelStep.sent[0]?.headers['idempotency-key']).toBe(
-          deriveProviderCorrelation(cancel.operationId).idempotencyKey,
-        );
-        expect((yield* dispatchStateOf(harness, cancel.operationId)).pipe(Option.map(([state]) => state))).toEqual(
-          Option.some('ACKNOWLEDGED'),
-        );
-        expect(yield* evidenceFor(harness, cancel.paymentId, cancel.operationId)).toEqual([
-          ['CANCEL_CONFIRMED', 'PENDING_SUBMISSION'],
-        ]);
-        // The same expire answer proved that the collection was never effected (#1156 target finding).
-        expect(yield* evidenceFor(harness, cancel.paymentId, collect.operationId)).toEqual([
-          ['COLLECTION_NOT_EFFECTED', 'PENDING_SUBMISSION'],
-        ]);
-
-        // The exact replay record: the empty body, the non-secret headers, the key hash and the 24 h window.
-        const record = yield* dispatchRecordOf(harness, cancel.operationId).pipe(Effect.flatMap(Effect.fromOption));
-        expect(record.requestBody).toEqual(new Uint8Array());
-        expect(record.requestHeaders).toEqual([{ name: 'content-type', value: 'application/x-www-form-urlencoded' }]);
-        expect(record.idempotencyKeyHash).toMatch(/^[a-f0-9]{64}$/u);
-        expect(
-          Option.all([
-            Option.fromUndefinedOr(record.replayStartsAt),
-            Option.fromUndefinedOr(record.replayExpiresAt),
-          ]).pipe(Option.map(([starts, expires]) => DateTime.toEpochMillis(expires) - DateTime.toEpochMillis(starts))),
-        ).toEqual(Option.some(86_400_000));
-
-        // The same request again is the existing row; a changed request under the same operation is a conflict.
-        const storedHash = yield* Effect.fromOption(Option.fromUndefinedOr(record.requestHash));
-        expect(yield* reprepareDispatch(harness, record, storedHash)).toBe('EXISTING');
-        expect(yield* reprepareDispatch(harness, record, 'f'.repeat(64))).toBe('CONFLICT request_mismatch');
-
-        // A redelivery of the answered cancel sends nothing.
-        const again = yield* adaptersOver({}, credentials);
-        const redelivered = yield* deliverExecution(harness, cancel, again.adapters).pipe(
-          Effect.provide(credentialConfig(credentials)),
-        );
-        expect(Exit.isSuccess(redelivered)).toBe(true);
-        expect(again.sent).toEqual([]);
-      }),
-    ),
-);
-
-it.live(
-  '#1156 #1158 #1159 boundary executor+ledger routines+production Comgate adapter: a transaction-id DELETE cancel is prepared, sent once and confirmed by the status lookup',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* comgateCancel() {
-        const credentials = { [COMGATE_SECRET_REF]: comgateEntry };
-        const harness = yield* nativeHarness;
-        const binding = yield* nativeBindingFor(harness, 'COMGATE', COMGATE_SECRET_REF);
-        const collect = yield* contactedCollectionFor(harness, binding, COMGATE_AMOUNT);
-        const created = yield* collectThrough(
-          harness,
-          collect,
-          { [COMGATE_CREATE]: [respond(200, comgateFixture('create-success.json'))] },
-          credentials,
-        );
-        // The caller's contact reached the Comgate create, read from the stored row, not from the Outbox payload.
-        const createBody = Schema.decodeUnknownSync(
-          Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
-        )(created.callsTo(COMGATE_CREATE)[0]?.body ?? '');
-        expect([createBody['fullName'], createBody['email']]).toEqual(['Test Payer', 'payer@example.test']);
-        expect(collect).not.toHaveProperty('payerContact');
-        expect(yield* dispatchStateOf(harness, collect.operationId)).toEqual(
-          Option.some(['ACKNOWLEDGED', null, `COMGATE_TRANSACTION:${COMGATE_TRANS_ID}`]),
-        );
-
-        const cancel = yield* nativeCancellationFor(harness, binding, collect);
-        const cancelStep = yield* adaptersOver(
-          {
-            [COMGATE_CANCEL]: [respond(200, comgateFixture('result-ok.json'))],
-            [COMGATE_STATUS]: [
-              comgateStatus(deriveProviderCorrelation(collect.operationId).orderReference, 'CANCELLED'),
-            ],
-          },
-          credentials,
-        );
-        const cancelled = yield* deliverExecution(harness, cancel, cancelStep.adapters).pipe(
-          Effect.provide(credentialConfig(credentials)),
-        );
-        expect(Exit.isSuccess(cancelled)).toBe(true);
-        expect(cancelStep.sent.map(({ route }) => route)).toEqual([COMGATE_CANCEL, COMGATE_STATUS]);
-        expect((yield* dispatchStateOf(harness, cancel.operationId)).pipe(Option.map(([state]) => state))).toEqual(
-          Option.some('ACKNOWLEDGED'),
-        );
-        expect(yield* evidenceFor(harness, cancel.paymentId, cancel.operationId)).toEqual([
-          ['CANCEL_CONFIRMED', 'PENDING_SUBMISSION'],
-        ]);
-        // Comgate never replays: no stored request bytes and no replay window.
-        const record = yield* dispatchRecordOf(harness, cancel.operationId).pipe(Effect.flatMap(Effect.fromOption));
-        expect([record.requestBody, record.replayStartsAt, record.idempotencyKeyHash]).toEqual([
-          undefined,
-          undefined,
-          undefined,
-        ]);
-        expect(yield* reprepareDispatch(harness, record, 'f'.repeat(64))).toBe('CONFLICT request_mismatch');
-      }),
-    ),
-);
-
-it.live(
-  '#1156 #1159 L3-14 boundary executor+ledger routines+production GoPay adapter: a GoPay cancel ends UNSUPPORTED with CANCEL_NOT_EFFECTED and reaches no provider',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* gopayCancel() {
-        const credentials = { [GOPAY_SECRET_REF]: gopayEntry };
-        const harness = yield* nativeHarness;
-        const binding = yield* nativeBindingFor(harness, 'GOPAY', GOPAY_SECRET_REF);
-        const collect = yield* nativeCollectionFor(harness, binding, GOPAY_AMOUNT);
-        const { orderReference } = deriveProviderCorrelation(collect.operationId);
-        yield* collectThrough(
-          harness,
-          collect,
-          { [GOPAY_CREATE]: [respond(200, gopayCreateResponseBody(orderReference))], [GOPAY_TOKEN]: [gopayToken] },
-          credentials,
-        );
-        expect((yield* dispatchStateOf(harness, collect.operationId)).pipe(Option.map(([state]) => state))).toEqual(
-          Option.some('ACKNOWLEDGED'),
-        );
-
-        const cancel = yield* nativeCancellationFor(harness, binding, collect);
-        const cancelStep = yield* adaptersOver({}, credentials);
-        const cancelled = yield* deliverExecution(harness, cancel, cancelStep.adapters).pipe(
-          Effect.provide(credentialConfig(credentials)),
-        );
-        expect(Exit.isSuccess(cancelled)).toBe(true);
-        expect(cancelStep.sent).toEqual([]);
-        expect(yield* dispatchStateOf(harness, cancel.operationId)).toEqual(Option.some(['UNSUPPORTED', null, null]));
-        expect(yield* evidenceFor(harness, cancel.paymentId, cancel.operationId)).toEqual([
-          ['CANCEL_NOT_EFFECTED', 'PENDING_SUBMISSION'],
-        ]);
-        // No fallback: the collection is untouched and no refund was created or sent.
-        expect((yield* dispatchStateOf(harness, collect.operationId)).pipe(Option.map(([state]) => state))).toEqual(
-          Option.some('ACKNOWLEDGED'),
-        );
-      }),
-    ),
-);
-
-it.live(
-  '#1156 #1158 #1159 boundary executor+ledger routines+production GoPay and Comgate adapters: a refund is prepared, sent once and recorded as pending',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* gopayComgateRefund() {
-        const credentials = { [COMGATE_SECRET_REF]: comgateEntry, [GOPAY_SECRET_REF]: gopayEntry };
-        const harness = yield* nativeHarness;
-
-        // GoPay: the payment's refund history is read first (one earlier refund made outside OntOS) and committed with
-        // the prepared request, then the refund of 40 CZK is sent once and the history read again: the one new row
-        // (captured v3 row shape) is still REQUESTED, so the refund stays pending.
-        const gopayBinding = yield* nativeBindingFor(harness, 'GOPAY', GOPAY_SECRET_REF);
-        const gopayCollect = yield* nativeCollectionFor(harness, gopayBinding, GOPAY_AMOUNT);
-        const gopayOrder = deriveProviderCorrelation(gopayCollect.operationId).orderReference;
-        yield* collectThrough(
-          harness,
-          gopayCollect,
-          { [GOPAY_CREATE]: [respond(200, gopayCreateResponseBody(gopayOrder))], [GOPAY_TOKEN]: [gopayToken] },
-          credentials,
-        );
-        const gopayRefund = yield* nativeRefundFor(harness, gopayBinding, gopayCollect, 4000);
-        const gopayStep = yield* collectThrough(
-          harness,
-          gopayRefund,
-          {
-            [GOPAY_PAYMENT]: [
-              respond(
-                200,
-                gopayInquiryResponseBody({
-                  amount: GOPAY_AMOUNT,
-                  goid: '8123456789',
-                  orderNumber: gopayOrder,
-                  state: 'PARTIALLY_REFUNDED',
-                }),
-              ),
-            ],
-            [GOPAY_REFUND]: [respond(200, gopayRefundResponseBody(GOPAY_FIXTURE_PAYMENT_ID, 'ACCEPTED'))],
-            [GOPAY_REFUND_HISTORY]: [
-              respond(200, gopayRefundHistoryBody([GOPAY_EARLIER_REFUND_ROW])),
-              respond(
-                200,
-                gopayRefundHistoryBody([
-                  GOPAY_EARLIER_REFUND_ROW,
-                  { amount: 4000, id: '4493293900', state: 'REQUESTED' },
-                ]),
-              ),
-            ],
-            [GOPAY_TOKEN]: [gopayToken],
-          },
-          credentials,
-        );
-        expect(gopayStep.callsTo(GOPAY_REFUND)).toHaveLength(1);
-        expect(gopayStep.callsTo(GOPAY_REFUND)[0]?.body).toContain('amount=4000');
-        expect(gopayStep.sent.map(({ route }) => route)).toEqual([
-          GOPAY_TOKEN,
-          GOPAY_REFUND_HISTORY,
-          GOPAY_REFUND,
-          GOPAY_PAYMENT,
-          GOPAY_REFUND_HISTORY,
-        ]);
-        // The baseline is a column of the dispatch row the prepare committed before the send (#1158).
-        expect(
-          (yield* dispatchRecordOf(harness, gopayRefund.operationId)).pipe(
-            Option.map(({ providerRefundBaseline }) => providerRefundBaseline),
-          ),
-        ).toEqual(Option.some([GOPAY_EARLIER_REFUND_ROW.id]));
-        expect((yield* dispatchStateOf(harness, gopayRefund.operationId)).pipe(Option.map(([state]) => state))).toEqual(
-          Option.some('ACKNOWLEDGED'),
-        );
-        expect(yield* evidenceFor(harness, gopayRefund.paymentId, gopayRefund.operationId)).toEqual([
-          ['REFUND_PENDING', 'PENDING_SUBMISSION'],
-        ]);
-
-        // Comgate: refund of 40 CZK on the acknowledged transaction; Comgate documents no completion (N10).
-        const comgateBinding = yield* nativeBindingFor(harness, 'COMGATE', COMGATE_SECRET_REF);
-        const comgateCollect = yield* contactedCollectionFor(harness, comgateBinding, COMGATE_AMOUNT);
-        yield* collectThrough(
-          harness,
-          comgateCollect,
-          { [COMGATE_CREATE]: [respond(200, comgateFixture('create-success.json'))] },
-          credentials,
-        );
-        const comgateRefund = yield* nativeRefundFor(harness, comgateBinding, comgateCollect, 4000);
-        const comgateStep = yield* collectThrough(
-          harness,
-          comgateRefund,
-          { [COMGATE_REFUND]: [respond(200, comgateFixture('result-ok.json'))] },
-          credentials,
-        );
-        expect(comgateStep.sent.map(({ route }) => route)).toEqual([COMGATE_REFUND]);
-        expect(
-          (yield* dispatchStateOf(harness, comgateRefund.operationId)).pipe(Option.map(([state]) => state)),
-        ).toEqual(Option.some('ACKNOWLEDGED'));
-        expect(yield* evidenceFor(harness, comgateRefund.paymentId, comgateRefund.operationId)).toEqual([
-          ['REFUND_PENDING', 'PENDING_SUBMISSION'],
-        ]);
-      }),
-    ),
-);
+          // Comgate: refund of 40 CZK on the acknowledged transaction; Comgate documents no completion (N10).
+          const comgateBinding = yield* nativeBindingFor(harness, 'COMGATE', COMGATE_SECRET_REF);
+          const comgateCollect = yield* contactedCollectionFor(harness, comgateBinding, COMGATE_AMOUNT);
+          yield* collectThrough(
+            harness,
+            comgateCollect,
+            { [COMGATE_CREATE]: [respond(200, comgateFixture('create-success.json'))] },
+            credentials,
+          );
+          const comgateRefund = yield* nativeRefundFor(harness, comgateBinding, comgateCollect, 4000);
+          const comgateStep = yield* collectThrough(
+            harness,
+            comgateRefund,
+            { [COMGATE_REFUND]: [respond(200, comgateFixture('result-ok.json'))] },
+            credentials,
+          );
+          expect(comgateStep.sent.map(({ route }) => route)).toEqual([COMGATE_REFUND]);
+          expect(
+            (yield* dispatchStateOf(harness, comgateRefund.operationId)).pipe(Option.map(([state]) => state)),
+          ).toEqual(Option.some('ACKNOWLEDGED'));
+          expect(yield* evidenceFor(harness, comgateRefund.paymentId, comgateRefund.operationId)).toEqual([
+            ['REFUND_PENDING', 'PENDING_SUBMISSION'],
+          ]);
+        }),
+      ),
+  );
+});

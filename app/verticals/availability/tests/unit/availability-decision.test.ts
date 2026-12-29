@@ -134,7 +134,7 @@ describe('exact owner-qualified Availability decision', () => {
           },
         },
       }));
-      const stock = Schema.decodeUnknownSync(Schema.toType(AvailabilityStockInputSchema))({
+      const stock = yield* Schema.decodeUnknownEffect(Schema.toType(AvailabilityStockInputSchema))({
         ...input.stockInput,
         positions,
       });
@@ -318,7 +318,7 @@ describe('exact owner-qualified Availability decision', () => {
             sourceEvidence: { ...entry.sourceEvidence, _tag: 'OWNER_MANAGED' as const, onHand },
           };
         });
-        const stock = Schema.decodeUnknownSync(Schema.toType(AvailabilityStockInputSchema))({
+        const stock = yield* Schema.decodeUnknownEffect(Schema.toType(AvailabilityStockInputSchema))({
           ...input.stockInput,
           positions,
         });

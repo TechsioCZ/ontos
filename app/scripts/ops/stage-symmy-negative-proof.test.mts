@@ -194,8 +194,9 @@ await test('requires explicit run/origin/file arguments and refuses N1, storefro
         let reads = 0;
         yield* expectFailure(
           loadSymmyNegativeProofConfig({ keyFile, origin }).pipe(
-            Effect.provide(
-              FileSystem.layerNoop({
+            Effect.provideService(
+              FileSystem.FileSystem,
+              FileSystem.makeNoop({
                 readFileString: () =>
                   Effect.sync(() => {
                     reads += 1;
@@ -215,8 +216,9 @@ await test('reads a key only when explicitly loading configuration and sanitizes
     Effect.gen(function* proofTest() {
       let reads = 0;
       const loaded = yield* loadSymmyNegativeProofConfig({ keyFile, origin: config.origin }).pipe(
-        Effect.provide(
-          FileSystem.layerNoop({
+        Effect.provideService(
+          FileSystem.FileSystem,
+          FileSystem.makeNoop({
             readFileString: () =>
               Effect.sync(() => {
                 reads += 1;
@@ -230,21 +232,28 @@ await test('reads a key only when explicitly loading configuration and sanitizes
       for (const key of ['', 'white space', 'a\0b', 'a\u007Fb', 'a'.repeat(4097)]) {
         const invalid = yield* expectFailure(
           loadSymmyNegativeProofConfig({ keyFile, origin: config.origin }).pipe(
-            Effect.provide(FileSystem.layerNoop({ readFileString: () => Effect.succeed(key) })),
+            Effect.provideService(
+              FileSystem.FileSystem,
+              FileSystem.makeNoop({ readFileString: () => Effect.succeed(key) }),
+            ),
           ),
         );
         assert.equal(symmyNegativeProofFailureLine(invalid), 'FAIL configuration status=none reason=invalid_key');
       }
       for (const key of ['a'.repeat(4096), 'unicode-😀-\u0080']) {
         const valid = yield* loadSymmyNegativeProofConfig({ keyFile, origin: config.origin }).pipe(
-          Effect.provide(FileSystem.layerNoop({ readFileString: () => Effect.succeed(key) })),
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.makeNoop({ readFileString: () => Effect.succeed(key) }),
+          ),
         );
         assert.equal(Redacted.value(valid.apiKey), key);
       }
       const failure = yield* expectFailure(
         loadSymmyNegativeProofConfig({ keyFile: `/private/${secret}`, origin: config.origin }).pipe(
-          Effect.provide(
-            FileSystem.layerNoop({
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.makeNoop({
               readFileString: () =>
                 Effect.fail(
                   PlatformError.systemError({

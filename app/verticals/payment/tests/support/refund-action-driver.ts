@@ -1,4 +1,4 @@
-import { Effect, Layer, Option } from 'effect';
+import { Context, Effect, Option } from 'effect';
 
 import type { AcceptPaymentObservationPayloadSchema } from '../../shared/actions/accept-payment-observation.ts';
 import type { RecordPaymentReconciliationDecisionPayloadSchema } from '../../shared/actions/record-payment-reconciliation-decision.ts';
@@ -80,15 +80,15 @@ export const refundOwners = (refundCase: RefundCase, fixtures: RefundOwnerFixtur
   const scope = { legalEntityId: refundCase.scope.legalEntityId, tenantId: refundCase.scope.tenantId };
   const { purchaseCorrelationId } = refundCase.payment;
   const items = Option.match(Option.fromNullishOr(fixtures.items), {
-    onNone: () => Layer.succeed(RefundableItemsPort, unavailableRefundableItems),
+    onNone: () => Context.make(RefundableItemsPort, unavailableRefundableItems),
     onSome: (authoritative) =>
       refundableItemsPublicContractFixture({ items: authoritative, purchaseCorrelationId, scope }),
   });
   const commitment = Option.match(Option.fromNullishOr(fixtures.commitment), {
-    onNone: () => Layer.succeed(CommitmentOutcomePort, unavailableCommitmentOutcome),
+    onNone: () => Context.make(CommitmentOutcomePort, unavailableCommitmentOutcome),
     onSome: (answer) => commitmentOutcomePublicContractFixture({ ...answer, purchaseCorrelationId, scope }),
   });
-  return Layer.merge(items, commitment);
+  return Context.merge(items, commitment);
 };
 
 /** One new authorized invocation (fresh Core idempotency key unless the caller replays one). */
@@ -106,7 +106,7 @@ export const requestRefund = Effect.fn('RefundActionDriver.requestRefund')(funct
       registration: requestPaymentRefundAction,
       transport: { correlationId: 'payment-refund-postgres', idempotencyKey: key },
     })
-    .pipe(Effect.provide(refundOwners(refundCase, fixtures)));
+    .pipe(Effect.provideContext(refundOwners(refundCase, fixtures)));
 });
 
 export const requestCancellation = Effect.fn('RefundActionDriver.requestCancellation')(function* requestCancellation(

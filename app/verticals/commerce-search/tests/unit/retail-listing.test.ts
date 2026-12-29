@@ -1430,7 +1430,7 @@ it.effect(
 it.effect('refuses listing terms without scope facts and names ScopeFactsMissing on the Guest timing record', () =>
   Effect.gen(function* missingScopeFacts() {
     const unsupportedLanguage = 'de';
-    const deScope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+    const deScope = yield* Schema.decodeUnknownEffect(ConfigurationScopeSchema)({
       languageTag: unsupportedLanguage,
       storefrontAppId,
       tenantId,
@@ -1488,7 +1488,7 @@ it.effect('refuses listing terms without scope facts and names ScopeFactsMissing
     const observed = yield* observeGuestRefusal(
       storefrontListingQueryOptions(listing)
         .resolveTerms(discovery, configuration)
-        .pipe(Effect.provide(CommerceSearchCapabilitiesLive)),
+        .pipe(Effect.provideContext(yield* Layer.build(CommerceSearchCapabilitiesLive))),
     );
     expect(observed.refusal).toBe('ScopeFactsMissing');
     expect(Schema.is(QueryUnavailable)(observed.failure)).toBe(true);
@@ -1718,12 +1718,12 @@ it.effect('a Pin and Boost reorder a priced page but change no facet hypothesis 
         { key: { kind: 'category' }, state: 'evaluated', values: [{ products: [{}, {}], value: category }] },
       ],
     });
-    const decodeHypotheses = Schema.decodeUnknownSync(
+    const decodeHypotheses = Schema.decodeUnknownEffect(
       Schema.Struct({ metricFacets: Schema.Array(StorefrontMetricFacetSchema) }),
       { onExcessProperty: 'ignore' },
     );
-    expect(hypothesisProducts(decodeHypotheses(promoted).metricFacets)).toStrictEqual(
-      hypothesisProducts(decodeHypotheses(plain).metricFacets),
+    expect(hypothesisProducts((yield* decodeHypotheses(promoted)).metricFacets)).toStrictEqual(
+      hypothesisProducts((yield* decodeHypotheses(plain)).metricFacets),
     );
     expect(promoted).toMatchObject({ metricScope: 'MATCHING_SELECTIONS', products: { total: { value: 2 } } });
   }),

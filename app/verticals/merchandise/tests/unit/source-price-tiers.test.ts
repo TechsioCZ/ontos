@@ -263,7 +263,7 @@ it.effect('each variant of a product with several keeps its own ERP tiers throug
       {
         _tag: 'UpdateProduct',
         id: productId,
-        patch: { variants: Schema.encodeSync(Schema.Array(ProductVariantSchema))(variants) },
+        patch: { variants: yield* Schema.encodeEffect(Schema.Array(ProductVariantSchema))(variants) },
       },
       'staff-variants',
       later,
@@ -315,7 +315,7 @@ it.effect(
         };
         const result = yield* evolveMerchandiseState(
           imported.state,
-          Schema.decodeUnknownSync(MerchandiseCommandSchema)(command),
+          yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)(command),
           { actor, akrosStorefront: true, now, resourceId: 'akros-quantity-order', tax: TEST_TAX },
         );
         expect(result.storefrontOrder).toMatchObject({ outcome: 'PLACED', totalMinor: gross });
@@ -347,7 +347,7 @@ it.effect('applies one eligible percentage after an AKROS break or an explicitly
       };
       const result = yield* evolveMerchandiseState(
         imported.state,
-        Schema.decodeUnknownSync(MerchandiseCommandSchema)(request),
+        yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)(request),
         { actor, akrosStorefront: true, now, resourceId: 'akros-customer-price', tax: TEST_TAX },
       );
       expect(result.storefrontOrder).toMatchObject({ outcome: 'PLACED', totalMinor: gross });
@@ -385,7 +385,7 @@ it.effect(
           };
           const result = yield* evolveMerchandiseState(
             imported.state,
-            Schema.decodeUnknownSync(MerchandiseCommandSchema)(request),
+            yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)(request),
             {
               actor,
               akrosStorefront: true,

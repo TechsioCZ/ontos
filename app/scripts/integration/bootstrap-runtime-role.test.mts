@@ -70,56 +70,58 @@ const rolledBackGrantProbe = <Value, Failure>(body: (session: PgClient.PgClient)
     return yield* body(session).pipe(Effect.ensuring(session.unsafe('rollback').pipe(Effect.orDie)));
   }).pipe(Effect.scoped);
 
-it.live('only retires Finance writes after the move and never reopens them on a later bootstrap', () =>
-  Effect.scoped(
-    Effect.gen(function* financeRecoveryGrants() {
-      const connections = yield* loadDatabaseIdentityConnections({
-        enrollment: APP_DATABASE_IDENTITY_ENROLLMENT,
-        envPath: '/dev/null',
-      });
-      const crypto = yield* SecureRandom.SecureRandom;
-      const database = `finance_grants_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-      const server = yield* makeTestPgSession(connections.admin.connectionString);
-      yield* Effect.acquireRelease(server.unsafe(`create database ${database}`), () =>
-        server.unsafe(`drop database ${database} with (force)`).pipe(Effect.orDie),
-      );
-      const url = new URL(connections.admin.connectionString);
-      url.pathname = `/${database}`;
-      const session = yield* makeTestPgSession(url.href);
-      const grant = Effect.forEach(legacySharedEntries, (entry) => grantSharedRuntimeRole(session, entry), {
-        discard: true,
-      });
-      yield* grant;
-      yield* session.unsafe('create schema finance_billing');
-      yield* session.unsafe('create table finance_billing.finance_states (state jsonb)');
-      yield* grant;
-      const privileges = session.unsafe(`select rolname,
+it.layer(NodeCrypto.layerSecureRandom, { excludeTestServices: true })((suite) => {
+  suite.effect('only retires Finance writes after the move and never reopens them on a later bootstrap', () =>
+    Effect.scoped(
+      Effect.gen(function* financeRecoveryGrants() {
+        const connections = yield* loadDatabaseIdentityConnections({
+          enrollment: APP_DATABASE_IDENTITY_ENROLLMENT,
+          envPath: '/dev/null',
+        });
+        const crypto = yield* SecureRandom.SecureRandom;
+        const database = `finance_grants_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
+        const server = yield* makeTestPgSession(connections.admin.connectionString);
+        yield* Effect.acquireRelease(server.unsafe(`create database ${database}`), () =>
+          server.unsafe(`drop database ${database} with (force)`).pipe(Effect.orDie),
+        );
+        const url = new URL(connections.admin.connectionString);
+        url.pathname = `/${database}`;
+        const session = yield* makeTestPgSession(url.href);
+        const grant = Effect.forEach(legacySharedEntries, (entry) => grantSharedRuntimeRole(session, entry), {
+          discard: true,
+        });
+        yield* grant;
+        yield* session.unsafe('create schema finance_billing');
+        yield* session.unsafe('create table finance_billing.finance_states (state jsonb)');
+        yield* grant;
+        const privileges = session.unsafe(`select rolname,
       has_table_privilege(oid, 'finance_billing.finance_states', 'SELECT') as readable,
       has_any_column_privilege(oid, 'finance_billing.finance_states', 'INSERT,UPDATE') or
       has_table_privilege(oid, 'finance_billing.finance_states', 'DELETE,TRUNCATE') as writable
       from pg_roles where rolname in ('ontos_runtime','assortment_worker') order by rolname`);
-      expect(yield* privileges).toEqual([
-        { readable: false, rolname: 'assortment_worker', writable: false },
-        { readable: true, rolname: 'ontos_runtime', writable: true },
-      ]);
-      yield* session.unsafe('create table finance_billing.ledger_revisions (revision integer)');
-      yield* session.unsafe('grant usage on schema finance_billing to assortment_worker');
-      yield* session.unsafe('grant all on finance_billing.finance_states to assortment_worker, ontos_runtime');
-      for (const pass of [1, 2]) {
-        yield* grant;
-        expect(yield* privileges, `pass ${pass}`).toEqual([
-          { readable: true, rolname: 'assortment_worker', writable: false },
-          { readable: true, rolname: 'ontos_runtime', writable: false },
+        expect(yield* privileges).toEqual([
+          { readable: false, rolname: 'assortment_worker', writable: false },
+          { readable: true, rolname: 'ontos_runtime', writable: true },
         ]);
-        expect(
-          yield* session.unsafe(
-            `select has_table_privilege('ontos_runtime','finance_billing.ledger_revisions','UPDATE') as writable`,
-          ),
-        ).toEqual([{ writable: true }]);
-      }
-    }),
-  ).pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
-);
+        yield* session.unsafe('create table finance_billing.ledger_revisions (revision integer)');
+        yield* session.unsafe('grant usage on schema finance_billing to assortment_worker');
+        yield* session.unsafe('grant all on finance_billing.finance_states to assortment_worker, ontos_runtime');
+        for (const pass of [1, 2]) {
+          yield* grant;
+          expect(yield* privileges, `pass ${pass}`).toEqual([
+            { readable: true, rolname: 'assortment_worker', writable: false },
+            { readable: true, rolname: 'ontos_runtime', writable: false },
+          ]);
+          expect(
+            yield* session.unsafe(
+              `select has_table_privilege('ontos_runtime','finance_billing.ledger_revisions','UPDATE') as writable`,
+            ),
+          ).toEqual([{ writable: true }]);
+        }
+      }),
+    ),
+  );
+});
 
 for (const columns of [
   undefined,

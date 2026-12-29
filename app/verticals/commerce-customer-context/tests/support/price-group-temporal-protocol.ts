@@ -8,7 +8,7 @@ import {
 } from '../../shared/domain/profile-contracts.ts';
 import type { RetailCustomerProfileRefSchema } from '../../shared/resources/retail-customer-profile.ts';
 import { createRequire } from 'node:module';
-import { NodeHttpServer, NodeServices, NodeSocketServer } from '@effect/platform-node';
+import { NodeChildProcessSpawner, NodeHttpServer, NodeSocketServer } from '@effect/platform-node';
 import { ChildProcess } from 'effect/process';
 import {
   TrustedPrincipalContextSchema,
@@ -765,6 +765,7 @@ export const describePriceGroupTemporalOwner = Effect.fn('TemporalNative.describ
     const credentialStore = yield* fs.realPath(
       path.resolve(directory, '../../packages/core-runtime/src/auth/hosted-module-credential-store.ts'),
     );
+    const spawner = yield* Layer.build(NodeChildProcessSpawner.layer);
     const bundle = yield* ChildProcess.make(
       '../../node_modules/esbuild/bin/esbuild',
       [
@@ -789,7 +790,7 @@ export const describePriceGroupTemporalOwner = Effect.fn('TemporalNative.describ
         stdin: 'ignore',
         stdout: 'pipe',
       },
-    ).pipe(Effect.provide(NodeServices.layer, { local: true }));
+    ).pipe(Effect.provideContext(spawner));
     const [bundleCode] = yield* Effect.all(
       [bundle.exitCode, Stream.runDrain(bundle.stderr), Stream.runDrain(bundle.stdout)],
       { concurrency: 3 },
@@ -809,7 +810,7 @@ export const describePriceGroupTemporalOwner = Effect.fn('TemporalNative.describ
         stdin: 'ignore',
         stdout: 'pipe',
       },
-    ).pipe(Effect.provide(NodeServices.layer, { local: true }));
+    ).pipe(Effect.provideContext(spawner));
     const [lines, code] = yield* Effect.all(
       [
         child.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runCollect),
@@ -1001,7 +1002,7 @@ export const preparePriceGroupTemporalRetailAccess = Effect.fn('PriceGroupTempor
     }
     const crypto = yield* SecureRandom.SecureRandom;
     const invocationId = yield* crypto.uuidV4();
-    const namespace = staffAuthenticationNamespaceRegistryLayer([commerceAppId]);
+    const namespace = yield* Layer.build(staffAuthenticationNamespaceRegistryLayer([commerceAppId]));
     const bindArguments = [
       profileRef.resourceId,
       fixture.manager.principalId,
@@ -1018,7 +1019,7 @@ export const preparePriceGroupTemporalRetailAccess = Effect.fn('PriceGroupTempor
     if (input.mode === 'current') {
       const [created] = yield* fixture
         .prepareOwner((transaction) => transaction.invoke(bindProfile, bindArguments), 'required')
-        .pipe(Effect.provide(namespace));
+        .pipe(Effect.provideContext(namespace));
       return yield* requireCondition(
         created?.payload.authorizationOperation === 'grant' && created.payload.authorizationState === 'ACTIVE',
         'retail-binding-not-active',
@@ -1026,7 +1027,7 @@ export const preparePriceGroupTemporalRetailAccess = Effect.fn('PriceGroupTempor
     }
     const [staged] = yield* fixture
       .prepareOwner((transaction) => transaction.invoke(stagedBindProfile, bindArguments), 'required')
-      .pipe(Effect.provide(namespace));
+      .pipe(Effect.provideContext(namespace));
     if (staged === undefined) {
       return yield* failure('retail-binding-not-staged');
     }
@@ -1060,7 +1061,7 @@ export const preparePriceGroupTemporalRetailAccess = Effect.fn('PriceGroupTempor
             }),
           'required',
         )
-        .pipe(Effect.provide(namespace));
+        .pipe(Effect.provideContext(namespace));
     }
     const authority = yield* fixture
       .prepareOwner(
@@ -1080,7 +1081,7 @@ export const preparePriceGroupTemporalRetailAccess = Effect.fn('PriceGroupTempor
           }),
         'required',
       )
-      .pipe(Effect.provide(namespace));
+      .pipe(Effect.provideContext(namespace));
     return yield* requireCondition(
       authority !== undefined &&
         authority.payload.pendingCount === 0 &&
@@ -1088,4 +1089,5 @@ export const preparePriceGroupTemporalRetailAccess = Effect.fn('PriceGroupTempor
       'retail-binding-authority-active',
     );
   },
+  Effect.scoped,
 );

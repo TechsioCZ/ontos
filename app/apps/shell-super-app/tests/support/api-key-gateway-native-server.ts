@@ -337,10 +337,13 @@ const serve = Effect.scoped(
             accessGate,
           ],
     );
-    const runtime = yield* ShellAuthenticationApiRuntime.pipe(
-      Effect.provide(ShellAuthenticationApiRuntimeLive),
-      Effect.provideService(ShellAuthenticationApiRuntimeConfiguration, runtimeConfiguration),
+    const runtime = Context.get(
+      yield* Layer.build(ShellAuthenticationApiRuntimeLive).pipe(
+        Effect.provideService(ShellAuthenticationApiRuntimeConfiguration, runtimeConfiguration),
+      ),
+      ShellAuthenticationApiRuntime,
     );
+    const gatewayClient = yield* Layer.build(FetchHttpClient.layer);
     const observedRuntime = productionGate
       ? {
           api: runtime.api,
@@ -570,7 +573,7 @@ const serve = Effect.scoped(
       const gateway = yield* issueGatewayContext(request, {
         baseUrl: `${baseUrl}${shellAuthenticationApiContract.apiPrefix}`,
         cookie,
-      }).pipe(Effect.provide(FetchHttpClient.layer));
+      }).pipe(Effect.provideContext(gatewayClient));
       return yield* sendPrivate(writer, { _tag: 'session-gateway', gateway });
     });
     // The signed-in human runs Core's system workload enrollment Action through the Shell's own HTTP endpoint.
@@ -686,7 +689,7 @@ const serve = Effect.scoped(
         apiKey: key.secret,
         baseUrl: new URL(`${baseUrl}${shellAuthenticationApiContract.apiPrefix}`),
         requestCorrelation: 'native-human-tenant-setup',
-      }).pipe(Effect.provide(FetchHttpClient.layer));
+      }).pipe(Effect.provideContext(gatewayClient));
       return yield* sendPrivate(writer, { _tag: 'setup-gateway', gateway });
     });
     const issueOriginalKey = Effect.fn('ShellNativeChild.issueOriginalKey')(function* issueOriginalKey(

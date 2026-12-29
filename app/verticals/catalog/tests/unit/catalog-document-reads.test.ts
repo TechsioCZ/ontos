@@ -160,7 +160,7 @@ describe('Catalog private document reads', () => {
         resourceType: document.ownerResourceType,
         tenantId,
       } as const;
-      const current = Schema.decodeUnknownSync(CatalogDocumentOwnerRevisionSchema)({
+      const current = yield* Schema.decodeUnknownEffect(CatalogDocumentOwnerRevisionSchema)({
         resourceRef,
         revision: 2,
         revisionId: '00000000-0000-4000-8000-000000000040',

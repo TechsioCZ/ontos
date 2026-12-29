@@ -1,8 +1,9 @@
+import { ScopedRoutineInvocationError } from '@app/core-runtime';
 import { readFileSync } from 'node:fs';
 
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
-import { DateTime, Effect, Exit, Layer, Option, Predicate, Schema } from 'effect';
+import { Context, DateTime, Effect, Exit, Option, Predicate, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -38,6 +39,7 @@ import { GatewayProviderAdapters } from '../../src/integrations/psp/psp-adapter.
 import { deriveProviderCorrelation } from '../../src/integrations/psp/psp-correlation.ts';
 import {
   GatewayEvidenceConflict,
+  GatewayLedgerUnavailable,
   GatewayProviderOutcomeUnknown,
   GatewayProviderResponseInvalid,
   GatewayProviderUnavailable,
@@ -360,14 +362,24 @@ const recoverWith = (script: Script, message: RecoveryRequested) => {
   let sequence = 0;
   const routineInvoker: ScopedRoutineInvoker = {
     invoke: (routine, args) =>
-      Effect.sync(() =>
-        Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(
-          script.operations.filter((row) => row.operationId === args[0]).map((row) => ({ result: row })),
+      Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(
+        script.operations.filter((row) => row.operationId === args[0]).map((row) => ({ result: row })),
+      ).pipe(
+        Effect.mapError(
+          () =>
+            new ScopedRoutineInvocationError({
+              code: 'scoped_routine_invocation_failed',
+              constraint: Option.none(),
+              ownerModuleKey: routine.ownerModuleKey,
+              postgresCode: Option.none(),
+              reason: 'Invalid scripted routine data',
+              routineKey: routine.routineKey,
+            }),
         ),
       ),
   };
   const recordOf = () => Option.getOrThrow(script.record);
-  const ledger = Layer.succeed(ProviderDispatchLedger, {
+  const ledger = Context.make(ProviderDispatchLedger, {
     correlateUnknown: (input) =>
       Effect.sync(() => {
         calls.ledger.push(`correlateUnknown:${input.providerRef._tag}`);
@@ -403,7 +415,11 @@ const recoverWith = (script: Script, message: RecoveryRequested) => {
     refundSerialization: unused,
     registerCancel: unused,
   });
-  const store = Layer.succeed(ProviderEvidenceStore, {
+  const appendRow = (row: StoredProviderEvidence) =>
+    Effect.sync(() => {
+      rows.push(row);
+    });
+  const store = Context.make(ProviderEvidenceStore, {
     append: (input) =>
       Effect.suspend(
         (): Effect.Effect<StoredProviderEvidence, GatewayEvidenceConflictError | GatewayLedgerUnavailableError> => {
@@ -414,7 +430,7 @@ const recoverWith = (script: Script, message: RecoveryRequested) => {
             );
           }
           sequence += 1;
-          const stored = Schema.decodeUnknownSync(StoredProviderEvidenceSchema)({
+          return Schema.decodeUnknownEffect(StoredProviderEvidenceSchema)({
             bindingId: input.bindingId,
             evidence: input.evidence,
             evidenceId: `99999999-9999-4999-8999-${String(sequence).padStart(12, '0')}`,
@@ -426,9 +442,16 @@ const recoverWith = (script: Script, message: RecoveryRequested) => {
             recordedAt: input.evidence.observedAt,
             submissionState: 'PENDING_SUBMISSION',
             verifiedAt: input.evidence.observedAt,
-          });
-          rows.push(stored);
-          return Effect.succeed(stored);
+          }).pipe(
+            Effect.mapError(
+              () =>
+                new GatewayLedgerUnavailable({
+                  code: 'gateway_ledger_unavailable',
+                  reason: 'Invalid stored provider evidence',
+                }),
+            ),
+            Effect.tap(appendRow),
+          );
         },
       ),
     listPending: (input) =>
@@ -445,7 +468,7 @@ const recoverWith = (script: Script, message: RecoveryRequested) => {
       }),
     pinSubmissionExecutor: () => Effect.die('The recovery fixture submits through a scripted submitter'),
   });
-  const submitter = Layer.succeed(ProviderEvidenceSubmitter, {
+  const submitter = Context.make(ProviderEvidenceSubmitter, {
     submit: (submission) =>
       Effect.suspend(() => {
         calls.submitted.push(submission.evidence.evidenceId);
@@ -455,7 +478,7 @@ const recoverWith = (script: Script, message: RecoveryRequested) => {
           : Effect.succeed({ observationId: Option.none(), outcome: answer });
       }),
   });
-  const resolver = Layer.succeed(GatewayBindingResolver, {
+  const resolver = Context.make(GatewayBindingResolver, {
     resolveExecutionTarget: (query) =>
       Effect.suspend(() => {
         calls.resolved.push(query);
@@ -463,7 +486,7 @@ const recoverWith = (script: Script, message: RecoveryRequested) => {
       }),
     resolveForNotification: unused,
   });
-  const adapters = Layer.succeed(
+  const adapters = Context.make(
     GatewayProviderAdapters,
     script.adapters ?? {
       forFamily: (family) =>
@@ -492,7 +515,7 @@ const recoverWith = (script: Script, message: RecoveryRequested) => {
     },
   );
   return recoverGatewayOperationInScope(message, { ...scope, routineInvoker }, workerContext).pipe(
-    Effect.provide(Layer.mergeAll(ledger, store, submitter, resolver, adapters)),
+    Effect.provideContext(Context.mergeAll(ledger, store, submitter, resolver, adapters)),
     Effect.exit,
     Effect.map((exit) => ({ calls, exit, rows })),
   );
@@ -967,7 +990,7 @@ describe('#1158 gateway operation recovery', () => {
         };
         const transactionRef = { _tag: 'COMGATE_TRANSACTION', transId: 'AB12-CD34-EF56' } as const;
         const refundReference = deriveProviderCorrelation(
-          Schema.decodeUnknownSync(ProviderDispatchRecordSchema.fields.operationId)(operationId),
+          yield* Schema.decodeUnknownEffect(ProviderDispatchRecordSchema.fields.operationId)(operationId),
         ).orderReference;
         const statementReads = (orderReference: string) => ({
           [`GET ${COMGATE_STATEMENT_API}/singleTransfer/transferId/7654321.json`]: [
@@ -994,15 +1017,15 @@ describe('#1158 gateway operation recovery', () => {
                 adapters: provider.adapters,
                 operations: [{ ...operationRow({ family: 'COMGATE', kind: 'REFUND' }), binding }],
                 record: Option.some(
-                  Schema.decodeUnknownSync(ProviderDispatchRecordSchema)({
-                    ...Schema.encodeSync(ProviderDispatchRecordSchema)(
+                  yield* Schema.decodeUnknownEffect(ProviderDispatchRecordSchema)({
+                    ...(yield* Schema.encodeEffect(ProviderDispatchRecordSchema)(
                       dispatchRecord({
                         family: 'COMGATE',
                         kind: 'REFUND',
                         paymentRef: Option.some(transactionRef),
                         state: 'ACKNOWLEDGED',
                       }),
-                    ),
+                    )),
                     environment,
                   }),
                 ),
@@ -1023,7 +1046,7 @@ describe('#1158 gateway operation recovery', () => {
               },
             );
             return { ...run, sent: provider.sent.map(({ route }) => route) };
-          }).pipe(Effect.provide(credentialConfig(credentials)));
+          }).pipe(Effect.provideContext(credentialConfig(credentials)));
 
         // LIVE: the debit row with the refund's own refId, merchant, currency and amount is the completion proof.
         const confirmed = yield* recovered('LIVE', statementReads(refundReference));

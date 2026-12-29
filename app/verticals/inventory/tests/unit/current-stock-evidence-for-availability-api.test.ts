@@ -149,7 +149,7 @@ it.effect(
   () =>
     Effect.gen(function* rejectPerPosition() {
       const [own] = input.positionRefs;
-      const foreign = Schema.decodeSync(CurrentStockEvidenceForAvailabilityRequestSchema)({
+      const foreign = yield* Schema.decodeEffect(CurrentStockEvidenceForAvailabilityRequestSchema)({
         positionRefs: input.positionRefs.map((ref) => ({ ...ref, tenantId: '99999999-9999-4999-8999-999999999999' })),
       });
       const read: string[] = [];

@@ -85,78 +85,80 @@ const admitted = (scope: OperationalScope, storefrontClientAdmitted = true) =>
     storefrontClientAdmitted,
   }).pipe(Effect.match({ onFailure: ({ _tag }) => _tag, onSuccess: () => 'admitted' as const }));
 
-it.effect('admits a person, Availability’s relay and Channel Publication’s enrolled owner-reads worker only', () =>
-  Effect.gen(function* publicationAdmission() {
-    expect(yield* admitted({ ...systemScope, authMethod: 'session' })).toBe('admitted');
-    expect(yield* admitted(workloadScope())).toBe('admitted');
-    // Availability relays the builder's question: the Shell keeps its workload and names the relaying app as source.
-    expect(yield* admitted(workloadScope({ sourceAppId: 'availability' }))).toBe('admitted');
-    expect(yield* admitted(relayed('availability'))).toBe('admitted');
-    // a relayed key Core did not select as an enrolled storefront client is no storefront client
-    expect(yield* admitted(relayed('availability'), false)).toBe('ReadPermissionDenied');
-    for (const refused of [
-      relayed('commerce-search'),
-      systemScope,
-      { ...systemScope, authMethod: 'api_key' as const },
-      workloadScope({ workloadKey: 'commerce.search.catalog-projection' }),
-      workloadScope({ sourceAppId: 'commerce-search' }),
-    ]) {
-      expect(yield* admitted(refused)).toBe('ReadPermissionDenied');
-    }
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('admits a person, Availability’s relay and Channel Publication’s enrolled owner-reads worker only', () =>
+    Effect.gen(function* publicationAdmission() {
+      expect(yield* admitted({ ...systemScope, authMethod: 'session' })).toBe('admitted');
+      expect(yield* admitted(workloadScope())).toBe('admitted');
+      // Availability relays the builder's question: the Shell keeps its workload and names the relaying app as source.
+      expect(yield* admitted(workloadScope({ sourceAppId: 'availability' }))).toBe('admitted');
+      expect(yield* admitted(relayed('availability'))).toBe('admitted');
+      // a relayed key Core did not select as an enrolled storefront client is no storefront client
+      expect(yield* admitted(relayed('availability'), false)).toBe('ReadPermissionDenied');
+      for (const refused of [
+        relayed('commerce-search'),
+        systemScope,
+        { ...systemScope, authMethod: 'api_key' as const },
+        workloadScope({ workloadKey: 'commerce.search.catalog-projection' }),
+        workloadScope({ sourceAppId: 'commerce-search' }),
+      ]) {
+        expect(yield* admitted(refused)).toBe('ReadPermissionDenied');
+      }
+    }),
+  );
 
-it.effect('asks Core Media what is published for the Storefront Application the publisher names (#1730)', () =>
-  Effect.gen(function* applicationNamed() {
-    const resource = {
-      moduleId: 'core.media' as const,
-      resourceId: uuid('c1000000'),
-      resourceType: 'core.media.asset' as const,
-      tenantId,
-    };
-    const storefrontApplicationId = uuid('c2000000');
-    const media: CatalogPublicationSourceResponse = {
-      basis: { discoveryEpoch: '1', discoveryIncarnation: uuid('b8000000'), publicationEpoch: '1', tenantId },
-      kind: 'media',
-      media: { representation: 'EXACT_VARIANT', resources: [resource] },
-      observedAt: '2026-12-13T00:00:00.000000Z',
-    };
-    const standIn = makeExecutionStandIn(catalogPublicationSourceCalls, {
-      answers: {
-        publicUse: () =>
-          Effect.succeed(
-            callOkSchema(coreOperations.assetPublicUse.response).make({
-              value: Schema.decodeUnknownSync(coreOperations.assetPublicUse.response)({
-                entries: [{ publicId: uuid('c3000000'), resourceRef: resource }],
-              }),
-            }),
-          ),
-      },
-      operationAt: DateTime.makeUnsafe('2026-12-13T00:00:00Z'),
-      services: () => ({ read: () => Effect.succeed(media), storefrontClientAdmitted: false }),
-    });
-    yield* runCatalogPublicationSource(
-      {
+  suite.effect('asks Core Media what is published for the Storefront Application the publisher names (#1730)', () =>
+    Effect.gen(function* applicationNamed() {
+      const resource = {
+        moduleId: 'core.media' as const,
+        resourceId: uuid('c1000000'),
+        resourceType: 'core.media.asset' as const,
+        tenantId,
+      };
+      const storefrontApplicationId = uuid('c2000000');
+      const media: CatalogPublicationSourceResponse = {
+        basis: { discoveryEpoch: '1', discoveryIncarnation: uuid('b8000000'), publicationEpoch: '1', tenantId },
         kind: 'media',
-        selection: { productId: uuid('c4000000'), variantId: uuid('c5000000') },
-        storefrontApplicationId,
-      },
-      {
-        access: {},
-        call: standIn.call,
-        execution: {
-          compositionRevision: 'composition-revision-1',
-          identity: RequestExecutionSchema.make({ via: 'person' }),
-          operationKey: 'commerce.catalog.api.catalog-publication-source',
-          owningModuleKey: 'commerce.catalog',
+        media: { representation: 'EXACT_VARIANT', resources: [resource] },
+        observedAt: '2026-12-13T00:00:00.000000Z',
+      };
+      const standIn = makeExecutionStandIn(catalogPublicationSourceCalls, {
+        answers: {
+          publicUse: () =>
+            Effect.succeed(
+              callOkSchema(coreOperations.assetPublicUse.response).make({
+                value: Schema.decodeUnknownSync(coreOperations.assetPublicUse.response)({
+                  entries: [{ publicId: uuid('c3000000'), resourceRef: resource }],
+                }),
+              }),
+            ),
         },
-        readKey: 'commerce.catalog.api.catalog-publication-source',
-        scope: { ...systemScope, authMethod: 'session' },
-        transaction: standIn.transaction,
-      },
-    );
-    expect(standIn.steps.flatMap((step) => (step.kind === 'call' ? [step.input] : []))).toEqual([
-      { mediaAssetRefs: [resource], storefrontApplicationId },
-    ]);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+        operationAt: DateTime.makeUnsafe('2026-12-13T00:00:00Z'),
+        services: () => ({ read: () => Effect.succeed(media), storefrontClientAdmitted: false }),
+      });
+      yield* runCatalogPublicationSource(
+        {
+          kind: 'media',
+          selection: { productId: uuid('c4000000'), variantId: uuid('c5000000') },
+          storefrontApplicationId,
+        },
+        {
+          access: {},
+          call: standIn.call,
+          execution: {
+            compositionRevision: 'composition-revision-1',
+            identity: RequestExecutionSchema.make({ via: 'person' }),
+            operationKey: 'commerce.catalog.api.catalog-publication-source',
+            owningModuleKey: 'commerce.catalog',
+          },
+          readKey: 'commerce.catalog.api.catalog-publication-source',
+          scope: { ...systemScope, authMethod: 'session' },
+          transaction: standIn.transaction,
+        },
+      );
+      expect(standIn.steps.flatMap((step) => (step.kind === 'call' ? [step.input] : []))).toEqual([
+        { mediaAssetRefs: [resource], storefrontApplicationId },
+      ]);
+    }),
+  );
+});

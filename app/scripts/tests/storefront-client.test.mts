@@ -114,12 +114,12 @@ const gatewayContext = (tenant: string) =>
   });
 
 /** The Shell and the Registry release as the command meets them, and a Core that only records what it is asked. */
-const world = (options: {
+const world = Effect.fnUntraced(function* world(options: {
   readonly environment?: Readonly<Record<string, string>>;
   readonly operatorTenant?: string;
   readonly preview?: Effect.Effect<readonly string[], StorefrontClientCommandError>;
   readonly registry?: Response;
-}) => {
+}) {
   const observed: Observed = { core: [], requests: [] };
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
@@ -148,8 +148,7 @@ const world = (options: {
           }));
   };
   const layer = Layer.mergeAll(
-    FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch))),
-    Layer.succeed(FetchHttpClient.Fetch, fetch),
+    FetchHttpClient.layer.pipe(Layer.provideMerge(Layer.succeed(FetchHttpClient.Fetch, fetch))),
     Layer.succeed(StorefrontClientCore, {
       activeCompositionRevision: Effect.sync(() => {
         observed.core.push('revision');
@@ -171,17 +170,17 @@ const world = (options: {
     ),
     NodeCrypto.layer,
   );
-  return { layer, observed };
-};
+  return { context: yield* Layer.build(layer), observed };
+});
 
 const decoded = Effect.all({ registered: decodeRegisterArguments(register), revoked: decodeRevokeArguments(revoke) });
 
 describe('storefront client operator commands', () => {
   it.effect('register as the authenticated operator and bind Core from what Registry recorded', () =>
     Effect.gen(function* registersAsOperator() {
-      const { layer, observed } = world({});
+      const { context, observed } = yield* world({});
       const { registered } = yield* decoded;
-      yield* registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provide(layer));
+      yield* registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provideContext(context));
       // Core's refusals come before anything is recorded; the Registry record before the Core write.
       expect(observed.core).toEqual(['preview', 'revision', `register:${operatorId}`]);
       const [gateway, action] = observed.requests;
@@ -210,15 +209,17 @@ describe('storefront client operator commands', () => {
   it.effect('records nothing when Core would refuse the Principal, or when the key belongs to another Tenant', () =>
     Effect.gen(function* refusesBeforeRecording() {
       const { registered } = yield* decoded;
-      const refused = world({ preview: Effect.fail(new StorefrontClientCommandError({ reason: 'not a service' })) });
+      const refused = yield* world({
+        preview: Effect.fail(new StorefrontClientCommandError({ reason: 'not a service' })),
+      });
       yield* Effect.flip(
-        registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provide(refused.layer)),
+        registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provideContext(refused.context)),
       );
       expect(refused.observed.requests).toEqual([]);
 
-      const foreign = world({ operatorTenant: '7e6d5c4b-3a29-4180-9f7e-6d5c4b3a2918' });
+      const foreign = yield* world({ operatorTenant: '7e6d5c4b-3a29-4180-9f7e-6d5c4b3a2918' });
       const error = yield* Effect.flip(
-        registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provide(foreign.layer)),
+        registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provideContext(foreign.context)),
       );
       expect(Schema.is(StorefrontClientCommandError)(error)).toBe(true);
       expect(foreign.observed.requests).toHaveLength(1);
@@ -229,7 +230,7 @@ describe('storefront client operator commands', () => {
   it.effect('leave Core unchanged when Registry refuses, and need the operator key', () =>
     Effect.gen(function* registryRefuses() {
       const { registered } = yield* decoded;
-      const stale = world({
+      const stale = yield* world({
         registry: Response.json(
           {
             _tag: 'RegisterStorefrontClientBindingActionConflictProblem',
@@ -243,14 +244,14 @@ describe('storefront client operator commands', () => {
         ),
       });
       const error = yield* Effect.flip(
-        registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provide(stale.layer)),
+        registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provideContext(stale.context)),
       );
       expect(Schema.is(StorefrontClientCommandError)(error)).toBe(true);
       expect(stale.observed.core).toEqual(['preview', 'revision']);
 
-      const keyless = world({ environment: {} });
+      const keyless = yield* world({ environment: {} });
       const missing = yield* Effect.flip(
-        registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provide(keyless.layer)),
+        registerStorefrontClient(registered, { identityProvider: false }).pipe(Effect.provideContext(keyless.context)),
       );
       expect(Schema.is(StorefrontClientCommandError)(missing)).toBe(true);
       expect(keyless.observed.requests).toEqual([]);
@@ -259,7 +260,7 @@ describe('storefront client operator commands', () => {
 
   it.effect('revoke in Registry first, fenced on the revision, then end the Core workloads', () =>
     Effect.gen(function* revokesInRegistryFirst() {
-      const { layer, observed } = world({
+      const { context, observed } = yield* world({
         registry: Response.json({
           actingPrincipalId: operatorId,
           changed: true,
@@ -275,7 +276,7 @@ describe('storefront client operator commands', () => {
         }),
       });
       const { revoked } = yield* decoded;
-      yield* revokeStorefrontClient(revoked).pipe(Effect.provide(layer));
+      yield* revokeStorefrontClient(revoked).pipe(Effect.provideContext(context));
       expect(observed.core).toEqual(['revision', `revoke:${operatorId}`]);
       expect(observed.requests[1]?.url).toBe(
         `${shellOrigin}${releaseBase}/storefront-registry/actions/revoke-storefront-client-binding`,
@@ -293,7 +294,7 @@ describe('dedicated workload operator command', () => {
   it.effect('binds the dedicated workload as the Principal of the operator key, and writes nothing without one', () =>
     Effect.gen(function* workloadAsOperator() {
       const commands: string[] = [];
-      const enrollments = Layer.succeed(DedicatedWorkloadCore, {
+      const enrollments = DedicatedWorkloadCore.of({
         change: (command) =>
           Effect.sync(() => {
             commands.push(`${command.action}:${command.operator}:${command.principalId}`);
@@ -306,12 +307,16 @@ describe('dedicated workload operator command', () => {
         shellOrigin,
         tenantId,
       });
-      const { layer } = world({});
-      yield* changeDedicatedWorkload(input, { action: 'revoke' }).pipe(Effect.provide(Layer.merge(layer, enrollments)));
+      const { context } = yield* world({});
+      yield* changeDedicatedWorkload(input, { action: 'revoke' }).pipe(
+        Effect.provideContext(context),
+        Effect.provideService(DedicatedWorkloadCore, enrollments),
+      );
       expect(commands).toEqual([`revoke:${operatorId}:${principalId}`]);
-      const keyless = world({ environment: {} });
+      const keyless = yield* world({ environment: {} });
       const refused = yield* changeDedicatedWorkload(input, { action: 'register', rebindRevoked: false }).pipe(
-        Effect.provide(Layer.merge(keyless.layer, enrollments)),
+        Effect.provideContext(keyless.context),
+        Effect.provideService(DedicatedWorkloadCore, enrollments),
         Effect.flip,
       );
       expect(Schema.is(StorefrontClientCommandError)(refused)).toBe(true);

@@ -57,7 +57,6 @@ const staffWriters = makeCoreSearchStaffWriters({
 const services = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer, FetchHttpClient.layer);
 /** The seed day: the plan's dates are relative to it. */
 const SEED_DAY = DateTime.makeUnsafe('2026-12-12T09:00:00.000Z');
-const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 /** The company's CRM lead: the whole company, write and assignment, as the seed's signed-in person holds it. */
 const LEAD_GRANTS: CrmGrants = { assign: true, readSelector: 'all', write: true };
 
@@ -97,6 +96,8 @@ const crmDemoSeed = Effect.fn('CrmDemoSeedPostgres.run')(function* crmDemoSeed()
   const connections = yield* loadDatabaseConnectionPair();
   const runtime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
   const owner = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
+  const crypto = yield* SecureRandom.SecureRandom;
+  const nextId = crypto.uuidV4();
   const [tenantId, legalEntityId, otherCompanyId] = yield* Effect.all([nextId, nextId, nextId], { concurrency: 1 });
   const slug = ['crm-demo-seed', tenantId].join('-');
   yield* owner.executor.execute(
@@ -193,7 +194,7 @@ const crmDemoSeed = Effect.fn('CrmDemoSeedPostgres.run')(function* crmDemoSeed()
         writes += 1;
         const encoded = yield* Schema.encodeEffect(ApplyCommandResultSchema)(result);
         return yield* Schema.decodeUnknownEffect(resultSchema)(encoded);
-      }).pipe(Effect.mapError(refused('CRM apply-command')), Effect.provide(services)),
+      }).pipe(Effect.mapError(refused('CRM apply-command'))),
     read: (audience, schema) =>
       Effect.gen(function* crmRead() {
         expect(audience).toBe('crm');

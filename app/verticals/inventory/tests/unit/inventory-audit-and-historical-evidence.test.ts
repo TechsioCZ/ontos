@@ -376,7 +376,7 @@ describe('Inventory audit and historical evidence', () => {
         issuedAt,
         revision: 2,
       });
-      const recovered = Schema.decodeUnknownSync(ReservationConfirmationSchema)({
+      const recovered = yield* Schema.decodeUnknownEffect(ReservationConfirmationSchema)({
         ...atRisk,
         health: {
           observation: {
@@ -438,7 +438,7 @@ describe('Inventory audit and historical evidence', () => {
         issuedAt,
         revision: 2,
       });
-      const forgedRecovery = Schema.decodeUnknownSync(ReservationConfirmationSchema)({
+      const forgedRecovery = yield* Schema.decodeUnknownEffect(ReservationConfirmationSchema)({
         ...atRisk,
         authorityEvidence: {
           ...atRisk.authorityEvidence,
@@ -485,7 +485,7 @@ describe('Inventory audit and historical evidence', () => {
         ...catalogSelection,
         variantRef: { ...catalogSelection.variantRef, resourceId: 'abababab-abab-4bab-8bab-abababababab' },
       };
-      const changedAcceptedBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const changedAcceptedBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         ...requirement.acceptedBinding,
         catalogSelection: changedSelection,
       });
@@ -493,7 +493,7 @@ describe('Inventory audit and historical evidence', () => {
         ...input,
         requirementEvidence: [{ ...requirement, acceptedBinding: changedAcceptedBinding }],
       }).pipe(Effect.flip);
-      const changedCurrentBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const changedCurrentBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         ...correctedBinding,
         catalogSelection: changedSelection,
       });
@@ -562,7 +562,7 @@ describe('Inventory audit and historical evidence', () => {
 
   it.effect('accepts UNVERIFIABLE recovery without changing identity or issuance rank', () =>
     Effect.gen(function* preserveUnverifiableRecovery() {
-      const unverifiable = Schema.decodeUnknownSync(ReservationConfirmationSchema)({
+      const unverifiable = yield* Schema.decodeUnknownEffect(ReservationConfirmationSchema)({
         ...firstConfirmation,
         health: {
           observation: {
@@ -574,7 +574,7 @@ describe('Inventory audit and historical evidence', () => {
         },
         revision: 2,
       });
-      const recovered = Schema.decodeUnknownSync(ReservationConfirmationSchema)({
+      const recovered = yield* Schema.decodeUnknownEffect(ReservationConfirmationSchema)({
         ...unverifiable,
         health: {
           observation: {
@@ -651,7 +651,7 @@ describe('Inventory audit and historical evidence', () => {
 
   it.effect('preserves runtime and imported committed-obligation lineage without fabricating an Attempt', () =>
     Effect.gen(function* preserveCommittedLineage() {
-      const runtime = Schema.decodeUnknownSync(RuntimeCommittedInventoryObligationSchema)({
+      const runtime = yield* Schema.decodeUnknownEffect(RuntimeCommittedInventoryObligationSchema)({
         authority: externalAuthority,
         confirmationTerminationReleasesStock: false,
         establishedAt: issuedAt,
@@ -674,7 +674,7 @@ describe('Inventory audit and historical evidence', () => {
         remainingQuantityConstraint: 'OWNER_GOVERNED_TRANSITION_REQUIRED',
         requirements: subjectReservation.requirements,
       });
-      const imported = Schema.decodeUnknownSync(ImportedCommittedObligationSchema)({
+      const imported = yield* Schema.decodeUnknownEffect(ImportedCommittedObligationSchema)({
         authority: externalAuthority,
         importedAt: '2026-09-25T10:30:00.000Z',
         lifecycleMeaning: 'COMMITTED_OBLIGATION',
@@ -717,7 +717,7 @@ describe('Inventory audit and historical evidence', () => {
         expect(importedSourceOrderId).toBe('source-order-1');
       }
 
-      const mismatchedImported = Schema.decodeUnknownSync(ImportedCommittedObligationSchema)({
+      const mismatchedImported = yield* Schema.decodeUnknownEffect(ImportedCommittedObligationSchema)({
         ...imported,
         orderProof: { ...imported.orderProof, sourceOrderId: 'different-source-order' },
       });
@@ -749,12 +749,12 @@ describe('Inventory audit and historical evidence', () => {
         stockItemRef: itemXRef,
         stockLocationRef,
       };
-      const physical = Schema.decodeUnknownSync(PhysicalStockEffectRecordSchema)({
+      const physical = yield* Schema.decodeUnknownEffect(PhysicalStockEffectRecordSchema)({
         _tag: 'INDETERMINATE',
         reason: 'BACKEND_OUTCOME_UNKNOWN',
         request: fullRequest,
       });
-      const ledger = Schema.decodeUnknownSync(InventoryEffectLedgerRecordSchema)({
+      const ledger = yield* Schema.decodeUnknownEffect(InventoryEffectLedgerRecordSchema)({
         currentState: 'INDETERMINATE',
         effectId,
         intent: {
@@ -776,7 +776,7 @@ describe('Inventory audit and historical evidence', () => {
         reservationRef: subjectReservation.ref,
       } as const;
       const packet = yield* compileInventoryHistoricalEvidence(
-        Schema.decodeUnknownSync(CompileInventoryHistoricalEvidenceInputSchema)({
+        yield* Schema.decodeUnknownEffect(CompileInventoryHistoricalEvidenceInputSchema)({
           ...validInput(),
           reconciliationIntervals: [
             {
@@ -800,7 +800,7 @@ describe('Inventory audit and historical evidence', () => {
         possiblePartialEffectIds: [effectId],
       });
 
-      const appliedPhysical = Schema.decodeUnknownSync(PhysicalStockEffectRecordSchema)({
+      const appliedPhysical = yield* Schema.decodeUnknownEffect(PhysicalStockEffectRecordSchema)({
         _tag: 'APPLIED',
         evidence: {
           appliedAt: '2026-09-25T10:40:00.000Z',
@@ -816,7 +816,7 @@ describe('Inventory audit and historical evidence', () => {
         },
         request: fullRequest,
       });
-      const resolvedLedger = Schema.decodeUnknownSync(InventoryEffectLedgerRecordSchema)({
+      const resolvedLedger = yield* Schema.decodeUnknownEffect(InventoryEffectLedgerRecordSchema)({
         ...ledger,
         currentState: 'SUCCEEDED',
         resolution: { _tag: 'PHYSICAL_ISSUE', effect: appliedPhysical },
@@ -824,7 +824,7 @@ describe('Inventory audit and historical evidence', () => {
         updatedAt: '2026-09-25T10:40:00.000Z',
       });
       const resolvedPacket = yield* compileInventoryHistoricalEvidence(
-        Schema.decodeUnknownSync(CompileInventoryHistoricalEvidenceInputSchema)({
+        yield* Schema.decodeUnknownEffect(CompileInventoryHistoricalEvidenceInputSchema)({
           ...validInput(),
           reconciliationIntervals: [
             {
@@ -846,7 +846,7 @@ describe('Inventory audit and historical evidence', () => {
       expect(resolvedPacket.reconciliationIntervals[0]?.finalResolution).toMatchObject({ state: 'SUCCEEDED' });
 
       const unboundPartialFailure = yield* compileInventoryHistoricalEvidence(
-        Schema.decodeUnknownSync(CompileInventoryHistoricalEvidenceInputSchema)({
+        yield* Schema.decodeUnknownEffect(CompileInventoryHistoricalEvidenceInputSchema)({
           ...validInput(),
           reconciliationIntervals: [
             {
@@ -867,7 +867,7 @@ describe('Inventory audit and historical evidence', () => {
   it.effect('rejects related evidence correlated to the wrong allocation and Position pair', () =>
     Effect.gen(function* rejectWrongEvidenceCorrelation() {
       const effectId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
-      const physical = Schema.decodeUnknownSync(PhysicalStockEffectRecordSchema)({
+      const physical = yield* Schema.decodeUnknownEffect(PhysicalStockEffectRecordSchema)({
         _tag: 'REQUESTED',
         request: {
           actionInvocationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
@@ -887,7 +887,7 @@ describe('Inventory audit and historical evidence', () => {
         },
       });
       const failure = yield* compileInventoryHistoricalEvidence(
-        Schema.decodeUnknownSync(CompileInventoryHistoricalEvidenceInputSchema)({
+        yield* Schema.decodeUnknownEffect(CompileInventoryHistoricalEvidenceInputSchema)({
           ...validInput(),
           relatedEvidence: [
             {
@@ -908,12 +908,12 @@ describe('Inventory audit and historical evidence', () => {
 
       expect(failure.reason).toBe('RELATED_EVIDENCE_SCOPE_MISMATCH');
 
-      const mismatchedEffect = Schema.decodeUnknownSync(PhysicalStockEffectRecordSchema)({
+      const mismatchedEffect = yield* Schema.decodeUnknownEffect(PhysicalStockEffectRecordSchema)({
         ...physical,
         request: { ...physical.request, effectId: 'accccccc-cccc-4ccc-8ccc-cccccccccccc' },
       });
       const mismatchedEffectFailure = yield* compileInventoryHistoricalEvidence(
-        Schema.decodeUnknownSync(CompileInventoryHistoricalEvidenceInputSchema)({
+        yield* Schema.decodeUnknownEffect(CompileInventoryHistoricalEvidenceInputSchema)({
           ...validInput(),
           relatedEvidence: [
             {
@@ -932,7 +932,7 @@ describe('Inventory audit and historical evidence', () => {
         }),
       ).pipe(Effect.flip);
       const supersetFailure = yield* compileInventoryHistoricalEvidence(
-        Schema.decodeUnknownSync(CompileInventoryHistoricalEvidenceInputSchema)({
+        yield* Schema.decodeUnknownEffect(CompileInventoryHistoricalEvidenceInputSchema)({
           ...validInput(),
           relatedEvidence: [
             {
@@ -950,12 +950,12 @@ describe('Inventory audit and historical evidence', () => {
           ],
         }),
       ).pipe(Effect.flip);
-      const quantitySuperset = Schema.decodeUnknownSync(PhysicalStockEffectRecordSchema)({
+      const quantitySuperset = yield* Schema.decodeUnknownEffect(PhysicalStockEffectRecordSchema)({
         ...physical,
         request: { ...physical.request, quantity: { amount: '10', unitRef } },
       });
       const subsetFailure = yield* compileInventoryHistoricalEvidence(
-        Schema.decodeUnknownSync(CompileInventoryHistoricalEvidenceInputSchema)({
+        yield* Schema.decodeUnknownEffect(CompileInventoryHistoricalEvidenceInputSchema)({
           ...validInput(),
           relatedEvidence: [
             {
@@ -1001,7 +1001,7 @@ describe('Inventory audit and historical evidence', () => {
         reservationRef: subjectReservation.ref,
       } as const;
       const ledgerEffectMismatch = yield* compileInventoryHistoricalEvidence(
-        Schema.decodeUnknownSync(CompileInventoryHistoricalEvidenceInputSchema)({
+        yield* Schema.decodeUnknownEffect(CompileInventoryHistoricalEvidenceInputSchema)({
           ...validInput(),
           relatedEvidence: [
             {
@@ -1013,7 +1013,7 @@ describe('Inventory audit and historical evidence', () => {
         }),
       ).pipe(Effect.flip);
       const ledgerSubsetFailure = yield* compileInventoryHistoricalEvidence(
-        Schema.decodeUnknownSync(CompileInventoryHistoricalEvidenceInputSchema)({
+        yield* Schema.decodeUnknownEffect(CompileInventoryHistoricalEvidenceInputSchema)({
           ...validInput(),
           relatedEvidence: [
             {

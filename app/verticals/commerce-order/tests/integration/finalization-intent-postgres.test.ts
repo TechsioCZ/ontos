@@ -252,9 +252,9 @@ const proofQuotationExpiry = (quotationRef = 'quotation', validity: Schema.Json 
 });
 
 it.layer(databaseLayer, { excludeTestServices: true, timeout: 120_000 })((suite) => {
-  const nativeTest = (
+  const nativeTest = <E>(
     name: string,
-    body: (test: NativeFixture) => Effect.Effect<void, unknown, ChildProcessSpawner.ChildProcessSpawner | Scope.Scope>,
+    body: (test: NativeFixture) => Effect.Effect<void, E, ChildProcessSpawner.ChildProcessSpawner | Scope.Scope>,
   ) => suite.effect(name, () => openIntentScope.pipe(Effect.flatMap(body), Effect.scoped));
 
   nativeTest(

@@ -101,68 +101,70 @@ const drizzleBinPath = fileURLToPath(
 );
 const appRoot = fileURLToPath(new URL('../..', import.meta.url));
 
-for (const { enrollment, name } of enrollments) {
-  const fixtureSource = [
-    `import { makeCoreMigrationSchema } from ${encodeSourceLiteral(migrationFactoryPath)};`,
-    `import { defineDatabaseIdentityEnrollment } from ${encodeSourceLiteral(enrollmentFactoryPath)};`,
-    `const enrollment = defineDatabaseIdentityEnrollment(${encodeSourceLiteral(enrollment.owners)});`,
-    'export = makeCoreMigrationSchema(enrollment);',
-  ].join('\n');
-  it.live(`the installed Drizzle collector exports every ${name} policy through the native .cts module`, () =>
-    Effect.gen(function* verifyDrizzlePolicyCollection() {
-      const fs = yield* FileSystem.FileSystem;
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const temporaryRoot = yield* Config.String('OWNED_TEMP_DIR').pipe(Config.withDefault(tmpdir()));
-      const directory = yield* fs.makeTempDirectoryScoped({ directory: temporaryRoot });
-      const fixturePath = `${directory}/core-schema.cts`;
-      yield* fs.writeFileString(fixturePath, fixtureSource);
-      const sourcePath = name === 'application' ? applicationSchemaPath : fixturePath;
-      const outputPath = `${directory}/drizzle-export.json`;
-      // Drizzle exits before piped stdout drains; a regular file preserves the complete native export.
-      // Positional arguments avoid shell interpolation, and explicit flags bypass DB/config discovery.
-      const exitCode = yield* spawner.exitCode(
-        ChildProcess.make(
-          '/bin/sh',
-          [
-            '-c',
-            'output=$1; shift; exec "$@" > "$output"',
-            'drizzle-export',
-            outputPath,
-            process.execPath,
-            drizzleBinPath,
-            'export',
-            '--dialect',
-            'postgresql',
-            '--schema',
-            sourcePath,
-            '--output',
-            'json',
-          ],
-          {
-            cwd: appRoot,
-            env: { APP_ENV_PATH: '/dev/null', DOTENV_CONFIG_PATH: '/dev/null', JITI_FS_CACHE: 'false' },
-            stderr: 'inherit',
-          },
-        ),
-      );
-      expect(exitCode).toBe(0);
-      const output = yield* fs.readFileString(outputPath);
-      const dump = yield* Schema.decodeUnknownEffect(DrizzleExportSchema)(output);
-      const exportedPolicyNames = dump.statements.flatMap((statement) =>
-        Object.values(/^CREATE POLICY "(?<policyName>[^"]+)"/u.exec(statement)?.groups ?? {}),
-      );
-      for (const { policy } of coreIdentityPolicyDescriptors(enrollment)) {
-        expect(exportedPolicyNames.filter((candidate) => candidate === policy.name)).toEqual([policy.name]);
-      }
-      const expectedPolicies = [
-        ...coreIdentityPolicyDescriptors(enrollment).map(({ policy }) => policy.name),
-        ...Object.values(makeCoreMigrationSchema(enrollment))
-          .filter((value) => is(value, PgTable))
-          .flatMap((table) => getTableConfig(table).policies.map((policy) => policy.name)),
-      ];
-      expect(EffectArray.sort(exportedPolicyNames, Order.String)).toEqual(
-        EffectArray.sort(expectedPolicies, Order.String),
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  for (const { enrollment, name } of enrollments) {
+    const fixtureSource = [
+      `import { makeCoreMigrationSchema } from ${encodeSourceLiteral(migrationFactoryPath)};`,
+      `import { defineDatabaseIdentityEnrollment } from ${encodeSourceLiteral(enrollmentFactoryPath)};`,
+      `const enrollment = defineDatabaseIdentityEnrollment(${encodeSourceLiteral(enrollment.owners)});`,
+      'export = makeCoreMigrationSchema(enrollment);',
+    ].join('\n');
+    suite.effect(`the installed Drizzle collector exports every ${name} policy through the native .cts module`, () =>
+      Effect.gen(function* verifyDrizzlePolicyCollection() {
+        const fs = yield* FileSystem.FileSystem;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const temporaryRoot = yield* Config.String('OWNED_TEMP_DIR').pipe(Config.withDefault(tmpdir()));
+        const directory = yield* fs.makeTempDirectoryScoped({ directory: temporaryRoot });
+        const fixturePath = `${directory}/core-schema.cts`;
+        yield* fs.writeFileString(fixturePath, fixtureSource);
+        const sourcePath = name === 'application' ? applicationSchemaPath : fixturePath;
+        const outputPath = `${directory}/drizzle-export.json`;
+        // Drizzle exits before piped stdout drains; a regular file preserves the complete native export.
+        // Positional arguments avoid shell interpolation, and explicit flags bypass DB/config discovery.
+        const exitCode = yield* spawner.exitCode(
+          ChildProcess.make(
+            '/bin/sh',
+            [
+              '-c',
+              'output=$1; shift; exec "$@" > "$output"',
+              'drizzle-export',
+              outputPath,
+              process.execPath,
+              drizzleBinPath,
+              'export',
+              '--dialect',
+              'postgresql',
+              '--schema',
+              sourcePath,
+              '--output',
+              'json',
+            ],
+            {
+              cwd: appRoot,
+              env: { APP_ENV_PATH: '/dev/null', DOTENV_CONFIG_PATH: '/dev/null', JITI_FS_CACHE: 'false' },
+              stderr: 'inherit',
+            },
+          ),
+        );
+        expect(exitCode).toBe(0);
+        const output = yield* fs.readFileString(outputPath);
+        const dump = yield* Schema.decodeUnknownEffect(DrizzleExportSchema)(output);
+        const exportedPolicyNames = dump.statements.flatMap((statement) =>
+          Object.values(/^CREATE POLICY "(?<policyName>[^"]+)"/u.exec(statement)?.groups ?? {}),
+        );
+        for (const { policy } of coreIdentityPolicyDescriptors(enrollment)) {
+          expect(exportedPolicyNames.filter((candidate) => candidate === policy.name)).toEqual([policy.name]);
+        }
+        const expectedPolicies = [
+          ...coreIdentityPolicyDescriptors(enrollment).map(({ policy }) => policy.name),
+          ...Object.values(makeCoreMigrationSchema(enrollment))
+            .filter((value) => is(value, PgTable))
+            .flatMap((table) => getTableConfig(table).policies.map((policy) => policy.name)),
+        ];
+        expect(EffectArray.sort(exportedPolicyNames, Order.String)).toEqual(
+          EffectArray.sort(expectedPolicies, Order.String),
+        );
+      }),
+    );
+  }
+});

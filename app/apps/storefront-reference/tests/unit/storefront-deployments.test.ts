@@ -1,5 +1,5 @@
 import { referenceClientId } from '@app/storefront-foundation/testing';
-import { Effect, Redacted } from 'effect';
+import { Layer, Effect, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { decideStorefrontRequest } from '../../src/bff/storefront-guard.ts';
@@ -31,8 +31,8 @@ it.effect('serves two deployments side by side, each with its own credentials, T
       clientId: 'second-client',
       clientSecret: Redacted.make('second-secret'),
     });
-    const one = yield* decideStorefrontRequest(request).pipe(Effect.provide(first.layer));
-    const two = yield* decideStorefrontRequest(request).pipe(Effect.provide(second.layer));
+    const one = yield* decideStorefrontRequest(request).pipe(Effect.provideContext(yield* Layer.build(first.layer)));
+    const two = yield* decideStorefrontRequest(request).pipe(Effect.provideContext(yield* Layer.build(second.layer)));
     expect(one.kind).toBe('RENDER');
     expect(two.kind).toBe('RENDER');
     expect(first.network.seen.filter(isToken).map((seen) => seen.headers['authorization'])).toEqual([
@@ -50,8 +50,12 @@ it.effect('keeps one deployment serving while the other one’s credential is re
   Effect.gen(function* oneRevoked() {
     const revoked = storefrontWorld({}, [[isToken, Response.json({ error: 'invalid_client' }, { status: 401 })]]);
     const healthy = storefrontWorld();
-    const refused = yield* decideStorefrontRequest(request).pipe(Effect.provide(revoked.layer));
-    const served = yield* decideStorefrontRequest(request).pipe(Effect.provide(healthy.layer));
+    const refused = yield* decideStorefrontRequest(request).pipe(
+      Effect.provideContext(yield* Layer.build(revoked.layer)),
+    );
+    const served = yield* decideStorefrontRequest(request).pipe(
+      Effect.provideContext(yield* Layer.build(healthy.layer)),
+    );
     expect(refused).toMatchObject({ kind: 'ANSWER', response: { status: 503 } });
     expect(served.kind).toBe('RENDER');
   }),

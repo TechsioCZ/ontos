@@ -3,9 +3,9 @@ import { inspect } from 'node:util';
 
 import type { ProviderObservationInput } from '@app/communications-contracts/message-handoff';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Result } from 'effect';
+import { Context, Effect, Result } from 'effect';
 import type { Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
   ProviderEvidenceIngest,
@@ -47,13 +47,13 @@ interface Handover {
 /** TEST DOUBLE of the ingest: records every handover and answers as the case says. */
 const ingestDouble = (answer: ProviderEvidenceIngestService['ingest']) => {
   const handovers: Handover[] = [];
-  const layer = Layer.succeed(ProviderEvidenceIngest, {
+  const context = Context.make(ProviderEvidenceIngest, {
     ingest: (observation, call) => {
       handovers.push({ call, observation });
       return answer(observation, call);
     },
   });
-  return { handovers, layer };
+  return { context, handovers };
 };
 const recording = () => ingestDouble(() => Effect.succeed({ kind: 'INGESTED', outcome: 'RECORDED' } as const));
 
@@ -63,7 +63,7 @@ const receive = (
   ingest: ReturnType<typeof ingestDouble>,
 ) =>
   receiveResendCallback(request).pipe(
-    Effect.provide(Layer.mergeAll(ingest.layer, NodeCrypto.layer)),
+    Effect.provideContext(ingest.context),
     configuredWith(webhookVariables(...routes)),
   );
 
@@ -83,8 +83,8 @@ const answerOf = (
     ),
   );
 
-describe('the route is the only source of account, Tenant and secret (#1651, #1652)', () => {
-  it.effect('a verified event is handed over once under the route account and Tenant', () =>
+it.layer(NodeCrypto.layer)('the route is the only source of account, Tenant and secret (#1651, #1652)', (suite) => {
+  suite.effect('a verified event is handed over once under the route account and Tenant', () =>
     Effect.gen(function* handedOver() {
       const route = routeOf(TENANT_A);
       const ingest = recording();
@@ -104,27 +104,31 @@ describe('the route is the only source of account, Tenant and secret (#1651, #16
   const route = routeOf(TENANT_A);
   const other = routeOf(TENANT_B, { accountRef: 'account-y', routeKey: 'route-y' });
 
-  it.effect('a webhook variable that is an unresolved deployment reference gives no route and is no broken list', () =>
-    Effect.gen(function* unsetReference() {
-      const ingest = recording();
-      const request = yield* deliveryTo(route, delivered);
-      const sink = diagnostics();
-      const answer = yield* sink.capture(
-        receiveResendCallback(request).pipe(
-          Effect.flip,
-          Effect.map(({ _tag }) => _tag),
-          Effect.provide(Layer.mergeAll(ingest.layer, NodeCrypto.layer)),
-          configuredWith({
-            ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS: ['$', '{migrator_ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS}'].join(''),
-          }),
-        ),
-      );
-      expect(answer).toBe('ResendWebhookRouteUnknown');
-      expect(sink.logs.join('\n')).not.toContain('PROVIDER_WEBHOOKS_UNREADABLE');
-    }),
+  suite.effect(
+    'a webhook variable that is an unresolved deployment reference gives no route and is no broken list',
+    () =>
+      Effect.gen(function* unsetReference() {
+        const ingest = recording();
+        const request = yield* deliveryTo(route, delivered);
+        const sink = diagnostics();
+        const answer = yield* sink.capture(
+          receiveResendCallback(request).pipe(
+            Effect.flip,
+            Effect.map(({ _tag }) => _tag),
+            Effect.provideContext(ingest.context),
+            configuredWith({
+              ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS: ['$', '{migrator_ONTOS_COMMUNICATIONS_PROVIDER_WEBHOOKS}'].join(
+                '',
+              ),
+            }),
+          ),
+        );
+        expect(answer).toBe('ResendWebhookRouteUnknown');
+        expect(sink.logs.join('\n')).not.toContain('PROVIDER_WEBHOOKS_UNREADABLE');
+      }),
   );
 
-  it.effect.each([
+  suite.effect.each([
     ['no webhook variable', [], 'ResendWebhookRouteUnknown'],
     ['another route key', [routeOf(TENANT_A, { routeKey: 'route-z' })], 'ResendWebhookRouteUnknown'],
     ['an entry without a secret', [{ ...route, signingSecrets: [] }], 'ResendWebhookRouteUnknown'],
@@ -151,7 +155,7 @@ describe('the route is the only source of account, Tenant and secret (#1651, #16
     }),
   );
 
-  it.effect('one broken entry does not disable another route', () =>
+  suite.effect('one broken entry does not disable another route', () =>
     Effect.gen(function* isolated() {
       const ingest = recording();
       const request = yield* deliveryTo(route, delivered);
@@ -160,7 +164,7 @@ describe('the route is the only source of account, Tenant and secret (#1651, #16
     }),
   );
 
-  it.effect('both secrets of a rotation are accepted by the one route', () =>
+  suite.effect('both secrets of a rotation are accepted by the one route', () =>
     Effect.gen(function* rotated() {
       const previous = routeOf(TENANT_A);
       const rotating = { ...previous, signingSecrets: [freshSigningSecret(), ...previous.signingSecrets] };
@@ -170,7 +174,7 @@ describe('the route is the only source of account, Tenant and secret (#1651, #16
     }),
   );
 
-  it.effect.each([
+  suite.effect.each([
     ['another Tenant in the tags', { ...delivered, tags: { ...tags, ontos_tenant: TENANT_B } }, 'FOREIGN_TENANT'],
     ['no tags', { ...delivered, tags: {} }, 'UNCORRELATED'],
     ['an event that proves nothing', { ...delivered, type: 'email.opened' }, 'UNSUPPORTED_EVENT'],
@@ -184,82 +188,88 @@ describe('the route is the only source of account, Tenant and secret (#1651, #16
   );
 });
 
-describe('authentic evidence no outcome can say, and authentic events that cannot be read (T3-26, T3-28)', () => {
+it.layer(NodeCrypto.layer)(
+  'authentic evidence no outcome can say, and authentic events that cannot be read (T3-26, T3-28)',
+  (suite) => {
+    const route = routeOf(TENANT_A);
+
+    suite.effect.each([
+      ['a delayed delivery', { ...delivered, type: 'email.delivery_delayed' }, 'DELIVERY_DELAYED'],
+      [
+        'a failure of an unproven reason',
+        { ...delivered, data: { failed: { reason: 'something_new' } }, type: 'email.failed' },
+        'FAILURE_REASON_UNPROVEN',
+      ],
+    ] as const)(
+      '%s is acknowledged, said as unqualified evidence of its attempt and never handed over',
+      ([, event, reason]) =>
+        Effect.gen(function* unqualified() {
+          const ingest = recording();
+          const request = yield* deliveryTo(route, event);
+          const sink = diagnostics();
+          expect(yield* sink.capture(answerOf([route], request, ingest))).toMatchObject({
+            kind: 'UNQUALIFIED',
+            reason,
+          });
+          expect(ingest.handovers).toHaveLength(0);
+          const line = sink.logs.find((logged) => logged.includes('PROVIDER_EVIDENCE_UNQUALIFIED'));
+          expect(line).toContain(tags.ontos_attempt);
+          expect(line).toContain(event.type);
+          expect(line).toContain(reason);
+        }),
+    );
+
+    suite.effect('a failure whose reason proves a drop after acceptance is handed over as that drop', () =>
+      Effect.gen(function* drop() {
+        const ingest = recording();
+        const event = { ...delivered, data: { failed: { reason: 'reached_daily_quota' } }, type: 'email.failed' };
+        yield* receive([route], yield* deliveryTo(route, event), ingest);
+        expect(ingest.handovers.map(({ observation }) => observation.evidence)).toStrictEqual([
+          { basis: 'PROVIDER_EVENT', failureClass: 'DROPPED_BY_PROVIDER', kind: 'DELIVERY_FAILED' },
+        ]);
+      }),
+    );
+
+    suite.effect.each([
+      ['not JSON', '{"to":"delivered@resend.dev"', undefined],
+      [
+        'a known type without its event time',
+        '{"type":"email.delivered","data":{"to":"delivered@resend.dev"}}',
+        'email.delivered',
+      ],
+    ] as const)(
+      'an authentic event that is %s is acknowledged with a payload-free record, so it is never redelivered',
+      ([, body, eventType]) =>
+        Effect.gen(function* poison() {
+          const ingest = recording();
+          const request = yield* deliveryTo(route, delivered, body);
+          const sink = diagnostics();
+          expect(yield* sink.capture(answerOf([route], request, ingest))).toMatchObject({ kind: 'UNREADABLE' });
+          expect(ingest.handovers).toHaveLength(0);
+          const line = sink.logs.find((logged) => logged.includes('PROVIDER_CALLBACK_UNREADABLE')) ?? '';
+          expect(line).toContain(route.routeKey);
+          expect(line).toContain('recordedAt');
+          if (eventType !== undefined) {
+            expect(line).toContain(eventType);
+          }
+          expect(leaksIn(['delivered@resend.dev'], sink.logs)).toStrictEqual([]);
+        }),
+    );
+
+    suite.effect('an unsigned or forged request is still refused', () =>
+      Effect.gen(function* forged() {
+        const ingest = recording();
+        const request = yield* deliveryTo({ ...route, signingSecrets: [freshSigningSecret()] }, delivered, '{"to":"x"');
+        expect(yield* answerOf([route], request, ingest)).toBe('ResendCallbackRejected:SIGNATURE_INVALID');
+      }),
+    );
+  },
+);
+
+it.layer(NodeCrypto.layer)('one handover identity per content, and a truthful answer (#1655)', (suite) => {
   const route = routeOf(TENANT_A);
 
-  it.effect.each([
-    ['a delayed delivery', { ...delivered, type: 'email.delivery_delayed' }, 'DELIVERY_DELAYED'],
-    [
-      'a failure of an unproven reason',
-      { ...delivered, data: { failed: { reason: 'something_new' } }, type: 'email.failed' },
-      'FAILURE_REASON_UNPROVEN',
-    ],
-  ] as const)(
-    '%s is acknowledged, said as unqualified evidence of its attempt and never handed over',
-    ([, event, reason]) =>
-      Effect.gen(function* unqualified() {
-        const ingest = recording();
-        const request = yield* deliveryTo(route, event);
-        const sink = diagnostics();
-        expect(yield* sink.capture(answerOf([route], request, ingest))).toMatchObject({ kind: 'UNQUALIFIED', reason });
-        expect(ingest.handovers).toHaveLength(0);
-        const line = sink.logs.find((logged) => logged.includes('PROVIDER_EVIDENCE_UNQUALIFIED'));
-        expect(line).toContain(tags.ontos_attempt);
-        expect(line).toContain(event.type);
-        expect(line).toContain(reason);
-      }),
-  );
-
-  it.effect('a failure whose reason proves a drop after acceptance is handed over as that drop', () =>
-    Effect.gen(function* drop() {
-      const ingest = recording();
-      const event = { ...delivered, data: { failed: { reason: 'reached_daily_quota' } }, type: 'email.failed' };
-      yield* receive([route], yield* deliveryTo(route, event), ingest);
-      expect(ingest.handovers.map(({ observation }) => observation.evidence)).toStrictEqual([
-        { basis: 'PROVIDER_EVENT', failureClass: 'DROPPED_BY_PROVIDER', kind: 'DELIVERY_FAILED' },
-      ]);
-    }),
-  );
-
-  it.effect.each([
-    ['not JSON', '{"to":"delivered@resend.dev"', undefined],
-    [
-      'a known type without its event time',
-      '{"type":"email.delivered","data":{"to":"delivered@resend.dev"}}',
-      'email.delivered',
-    ],
-  ] as const)(
-    'an authentic event that is %s is acknowledged with a payload-free record, so it is never redelivered',
-    ([, body, eventType]) =>
-      Effect.gen(function* poison() {
-        const ingest = recording();
-        const request = yield* deliveryTo(route, delivered, body);
-        const sink = diagnostics();
-        expect(yield* sink.capture(answerOf([route], request, ingest))).toMatchObject({ kind: 'UNREADABLE' });
-        expect(ingest.handovers).toHaveLength(0);
-        const line = sink.logs.find((logged) => logged.includes('PROVIDER_CALLBACK_UNREADABLE')) ?? '';
-        expect(line).toContain(route.routeKey);
-        expect(line).toContain('recordedAt');
-        if (eventType !== undefined) {
-          expect(line).toContain(eventType);
-        }
-        expect(leaksIn(['delivered@resend.dev'], sink.logs)).toStrictEqual([]);
-      }),
-  );
-
-  it.effect('an unsigned or forged request is still refused', () =>
-    Effect.gen(function* forged() {
-      const ingest = recording();
-      const request = yield* deliveryTo({ ...route, signingSecrets: [freshSigningSecret()] }, delivered, '{"to":"x"');
-      expect(yield* answerOf([route], request, ingest)).toBe('ResendCallbackRejected:SIGNATURE_INVALID');
-    }),
-  );
-});
-
-describe('one handover identity per content, and a truthful answer (#1655)', () => {
-  const route = routeOf(TENANT_A);
-
-  it.effect('the same evidence repeats its identity; other content of the same event gets its own', () =>
+  suite.effect('the same evidence repeats its identity; other content of the same event gets its own', () =>
     Effect.gen(function* identities() {
       const ingest = recording();
       const send = (event: CallbackCase) =>
@@ -280,7 +290,7 @@ describe('one handover identity per content, and a truthful answer (#1655)', () 
     }),
   );
 
-  it.effect.each(['CONFLICT', 'DUPLICATE', 'NOT_SUBMITTED', 'PROVIDER_MISMATCH', 'RECORDED', 'UNBOUND'] as const)(
+  suite.effect.each(['CONFLICT', 'DUPLICATE', 'NOT_SUBMITTED', 'PROVIDER_MISMATCH', 'RECORDED', 'UNBOUND'] as const)(
     'a committed %s is acknowledged',
     (outcome) =>
       Effect.gen(function* committed() {
@@ -295,7 +305,7 @@ describe('one handover identity per content, and a truthful answer (#1655)', () 
       }),
   );
 
-  it.effect('an invocation committed before is acknowledged', () =>
+  suite.effect('an invocation committed before is acknowledged', () =>
     Effect.gen(function* alreadyCommitted() {
       const ingest = ingestDouble(() => Effect.succeed({ kind: 'ALREADY_COMMITTED' }));
       const request = yield* deliveryTo(route, delivered);
@@ -303,7 +313,7 @@ describe('one handover identity per content, and a truthful answer (#1655)', () 
     }),
   );
 
-  it.effect.each([
+  suite.effect.each([
     ['an unavailable owner', ingestDouble(() => Effect.fail(new ProviderEvidenceNotTakenOver({ step: 'INGEST' })))],
     ['a defect', ingestDouble(() => Effect.die(new Error('secret detail')))],
   ] as const)('%s is not acknowledged', ([_case, ingest]) =>
@@ -313,21 +323,23 @@ describe('one handover identity per content, and a truthful answer (#1655)', () 
     }),
   );
 
-  it.effect('a refusal Core keeps for the principal is not acknowledged and is said apart from a retryable one', () =>
-    Effect.gen(function* refusedForPrincipal() {
-      const ingest = ingestDouble(() =>
-        Effect.fail(new ProviderEvidenceNotTakenOver({ refusedForPrincipal: true, step: 'INGEST' })),
-      );
-      const request = yield* deliveryTo(route, delivered);
-      const sink = diagnostics();
-      expect(yield* sink.capture(answerOf([route], request, ingest))).toBe('ProviderEvidenceNotTakenOver');
-      const logged = sink.logs.join('\n');
-      expect(logged).toContain('PROVIDER_EVIDENCE_REFUSED_FOR_PRINCIPAL');
-      expect(logged).toContain(ingest.handovers[0]?.observation.observationKey);
-    }),
+  suite.effect(
+    'a refusal Core keeps for the principal is not acknowledged and is said apart from a retryable one',
+    () =>
+      Effect.gen(function* refusedForPrincipal() {
+        const ingest = ingestDouble(() =>
+          Effect.fail(new ProviderEvidenceNotTakenOver({ refusedForPrincipal: true, step: 'INGEST' })),
+        );
+        const request = yield* deliveryTo(route, delivered);
+        const sink = diagnostics();
+        expect(yield* sink.capture(answerOf([route], request, ingest))).toBe('ProviderEvidenceNotTakenOver');
+        const logged = sink.logs.join('\n');
+        expect(logged).toContain('PROVIDER_EVIDENCE_REFUSED_FOR_PRINCIPAL');
+        expect(logged).toContain(ingest.handovers[0]?.observation.observationKey);
+      }),
   );
 
-  it.effect('no log, span or failure shows a secret, a key, a signature, an address or the body', () =>
+  suite.effect('no log, span or failure shows a secret, a key, a signature, an address or the body', () =>
     Effect.gen(function* redacted() {
       const ingest = ingestDouble(() => Effect.die(new Error('boom delivered@resend.dev')));
       const request = yield* deliveryTo(route, delivered);

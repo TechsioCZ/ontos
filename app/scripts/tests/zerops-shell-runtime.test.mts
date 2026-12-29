@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 import { NodeServices } from '@effect/platform-node';
-import { ConfigProvider, Effect, Exit, Layer, Match } from 'effect';
+import { ConfigProvider, Context, Effect, Exit, Layer, Match } from 'effect';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { systemError } from 'effect/PlatformError';
 import { expect, it } from 'effect-rstest';
@@ -22,17 +22,25 @@ it.effect('defaults to Node and lets the live override win over the validated de
       [{ ONTOS_SHELL_RUNTIME: 'bun', ONTOS_SHELL_RUNTIME_DEFAULT: 'node' }, 'bun'],
     ] as const) {
       expect(
-        yield* shellRuntime.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment)))),
+        yield* shellRuntime.pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
+        ),
       ).toBe(expected);
     }
     for (const value of ['Bun', 'aot', 'other']) {
       const exit = yield* shellRuntime.pipe(
-        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_SHELL_RUNTIME: value }))),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({ ONTOS_SHELL_RUNTIME: value }),
+        ),
         Effect.exit,
       );
       expect(Exit.isFailure(exit)).toBe(true);
       const invalidDefault = yield* shellRuntime.pipe(
-        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_SHELL_RUNTIME_DEFAULT: value }))),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({ ONTOS_SHELL_RUNTIME_DEFAULT: value }),
+        ),
         Effect.exit,
       );
       expect(Exit.isFailure(invalidDefault)).toBe(true);
@@ -52,6 +60,7 @@ it('keeps both runtime settings under supervisor control rather than owner secre
 
 it.live('spawns only the isolated Shell with Bun, preserving arguments, environment and scoped exit handling', () =>
   Effect.gen(function* unitSpawning() {
+    const native = Context.get(yield* Layer.build(NodeServices.layer), ChildProcessSpawner.ChildProcessSpawner);
     const memoryBytes = 4 * 1024 * 1024 * 1024;
     const OWNERS = [...OWNERS_YOUNG_GENERATION_ARGUMENTS, '--max-old-space-size=1536'];
     for (const [ids, runtime, expectedCommand, heap] of [
@@ -64,36 +73,31 @@ it.live('spawns only the isolated Shell with Bun, preserving arguments, environm
       [[SHELL_ID, 'crm'], 'bun', process.execPath, OWNERS],
     ] as const) {
       let spawned = false;
-      const spawnerLayer = Layer.effect(
-        ChildProcessSpawner.ChildProcessSpawner,
-        Effect.gen(function* nativeFixtureSpawner() {
-          const native = yield* ChildProcessSpawner.ChildProcessSpawner;
-          return ChildProcessSpawner.make((command) =>
-            Match.value(command).pipe(
-              Match.tag('StandardCommand', (standard) => {
-                spawned = true;
-                expect(standard.command).toBe(expectedCommand);
-                expect(standard.args).toEqual([
-                  ...heap,
-                  path.join(workspaceRoot, 'scripts/zerops/serve-units.mts'),
-                  ...ids,
-                ]);
-                expect(standard.options).toMatchObject({
-                  cwd: workspaceRoot,
-                  env: { NODE_ENV: 'production' },
-                  extendEnv: true,
-                  stderr: 'inherit',
-                  stdout: 'inherit',
-                });
-                // A stopped child must fail the supervisor, even for an otherwise successful exit.
-                return native.spawn(ChildProcess.make(process.execPath, ['--eval', '']));
-              }),
-              Match.tag('PipedCommand', () => Effect.die('unexpected piped unit command')),
-              Match.exhaustive,
-            ),
-          );
-        }),
-      ).pipe(Layer.provide(NodeServices.layer));
+      const spawner = ChildProcessSpawner.make((command) =>
+        Match.value(command).pipe(
+          Match.tag('StandardCommand', (standard) => {
+            spawned = true;
+            expect(standard.command).toBe(expectedCommand);
+            expect(standard.args).toEqual([
+              ...heap,
+              path.join(workspaceRoot, 'scripts/zerops/serve-units.mts'),
+              ...ids,
+            ]);
+            expect(standard.options).toMatchObject({
+              cwd: workspaceRoot,
+              env: { NODE_ENV: 'production' },
+              extendEnv: true,
+              stderr: 'inherit',
+              stdout: 'inherit',
+            });
+            // A stopped child must fail the supervisor, even for an otherwise successful exit.
+            return native.spawn(ChildProcess.make(process.execPath, ['--eval', '']));
+          }),
+          Match.tag('PipedCommand', () => Effect.die('unexpected piped unit command')),
+          Match.exhaustive,
+        ),
+      );
+
       const exit = yield* startUnitProcess(
         ids,
         runtime,
@@ -101,7 +105,12 @@ it.live('spawns only the isolated Shell with Bun, preserving arguments, environm
           NODE_ENV: 'production',
         },
         memoryBytes,
-      ).pipe(Effect.flatten, Effect.scoped, Effect.provide(spawnerLayer), Effect.exit);
+      ).pipe(
+        Effect.flatten,
+        Effect.scoped,
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.exit,
+      );
       expect(spawned).toBe(true);
       expect(Exit.isFailure(exit)).toBe(true);
     }

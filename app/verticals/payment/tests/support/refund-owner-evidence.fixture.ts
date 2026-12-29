@@ -1,4 +1,4 @@
-import { Effect, Layer } from 'effect';
+import { Context, Effect } from 'effect';
 
 import type { PaymentRefundableItem } from '../../shared/domain/payment-refund-basis.ts';
 import { CommitmentOutcomePort } from '../../src/ports/commitment-outcome-port.ts';
@@ -41,7 +41,7 @@ const verdictFor = (
 
 /** Public-contract fixture of `RefundableItemsPort`: one verdict per requested item, in request order. */
 export const refundableItemsPublicContractFixture = (fixture: RefundableItemsContractFixture) =>
-  Layer.succeed(RefundableItemsPort, {
+  Context.make(RefundableItemsPort, {
     verifyRefundableItems: (request) =>
       Effect.succeed(request.itemRefs.map((itemRef) => verdictFor(fixture, request, itemRef))),
   });
@@ -97,7 +97,7 @@ const commitmentOutcomeFor = (
  * (lost or late response): the port fails as unavailable evidence, never as a negative fact.
  */
 export const commitmentOutcomePublicContractFixture = (fixture: CommitmentOutcomeContractFixture) =>
-  Layer.succeed(CommitmentOutcomePort, {
+  Context.make(CommitmentOutcomePort, {
     verifyTerminalNonCommit: (request) =>
       fixture.answer === 'TIMEOUT'
         ? Effect.fail(ownerEvidenceUnavailable('COMMITMENT_OUTCOME', 'The commitment owner did not answer in time'))

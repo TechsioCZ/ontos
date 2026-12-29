@@ -1,4 +1,4 @@
-import { DateTime, Effect, Layer, Schema } from 'effect';
+import { Context, DateTime, Effect, Schema } from 'effect';
 import { Hex } from 'effect/encoding';
 
 import {
@@ -188,14 +188,14 @@ export const privacyHanging: PrivacyAnswer = () => Effect.never;
  */
 export const privacyGateDouble = (answers: Readonly<Record<string, PrivacyAnswer>>) => {
   const queries: ProcessingEligibilityQuery[] = [];
-  const layer = Layer.succeed(ProcessingEligibilityGate, {
+  const context = Context.make(ProcessingEligibilityGate, {
     check: (query): OwnerReply => {
       queries.push(query);
       return (answers[query.recipient.recipientRef.resourceId] ?? privacyUnavailable('OWNER_UNAVAILABLE'))(query);
     },
     checkTimeout: TEST_GATE_CHECK_TIMEOUT,
   });
-  return { layer, queries };
+  return { context, queries };
 };
 
 /** A message to decide again, exactly as its first decision pinned it. */

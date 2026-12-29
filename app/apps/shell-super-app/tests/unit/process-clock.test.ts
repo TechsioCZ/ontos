@@ -26,17 +26,21 @@ const childClock = (environment: Readonly<Record<string, string>>) =>
     Effect.orDie,
   );
 
-it.live('a controlled process clock follows the offset the test sets and leaves other processes alone', () =>
-  Effect.gen(function* controlledClock() {
-    const clock = yield* makeProcessClock();
-    const environment = clock.environmentOf('probe', {});
-    const [unshifted] = yield* childClock({});
-    expect(Math.abs((unshifted ?? 0) - (yield* Effect.clockWith((now) => now.currentTimeMillis)))).toBeLessThan(MINUTE);
-    const [behindNow, behindDate] = yield* clock.whileBehind(['probe'], Duration.hours(1), childClock(environment));
-    const real = yield* Effect.clockWith((now) => now.currentTimeMillis);
-    expect(Math.abs((behindNow ?? 0) - (real - 60 * MINUTE))).toBeLessThan(MINUTE);
-    expect(Math.abs((behindDate ?? 0) - (real - 60 * MINUTE))).toBeLessThan(MINUTE);
-    const [back] = yield* childClock(environment);
-    expect(Math.abs((back ?? 0) - real)).toBeLessThan(MINUTE);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('a controlled process clock follows the offset the test sets and leaves other processes alone', () =>
+    Effect.gen(function* controlledClock() {
+      const clock = yield* makeProcessClock();
+      const environment = clock.environmentOf('probe', {});
+      const [unshifted] = yield* childClock({});
+      expect(Math.abs((unshifted ?? 0) - (yield* Effect.clockWith((now) => now.currentTimeMillis)))).toBeLessThan(
+        MINUTE,
+      );
+      const [behindNow, behindDate] = yield* clock.whileBehind(['probe'], Duration.hours(1), childClock(environment));
+      const real = yield* Effect.clockWith((now) => now.currentTimeMillis);
+      expect(Math.abs((behindNow ?? 0) - (real - 60 * MINUTE))).toBeLessThan(MINUTE);
+      expect(Math.abs((behindDate ?? 0) - (real - 60 * MINUTE))).toBeLessThan(MINUTE);
+      const [back] = yield* childClock(environment);
+      expect(Math.abs((back ?? 0) - real)).toBeLessThan(MINUTE);
+    }).pipe(Effect.scoped),
+  );
+});

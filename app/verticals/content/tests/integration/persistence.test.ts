@@ -2,7 +2,7 @@ import { CONTENT_DOCUMENT_FORMAT_VERSION } from '@app/content-contracts/document
 import { eq, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { Effect, Result } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { contentRevisions, contentVariants, contents, useSelections } from '../../src/database/schema.ts';
 import {
@@ -40,8 +40,47 @@ const table = (name: string) => sql`${sql.identifier('content')}.${sql.identifie
 const refusalOf = <Value, Failure, Requirements>(program: Effect.Effect<Value, Failure, Requirements>) =>
   program.pipe(Effect.result, Effect.map(Result.match({ onFailure: sqlStateOf, onSuccess: () => 'accepted' })));
 
-describe('Content persistence on native PostgreSQL', () => {
-  it.live('shows and accepts rows only inside their own Tenant scope', () =>
+const uniquenessScenario = Effect.gen(function* uniqueness() {
+  const database = yield* makeContentDatabase();
+  const own = yield* seedTenant(database);
+  const variant = (scope: {
+    readonly channel?: string;
+    readonly scopeKind: string;
+    readonly storefrontAppId?: string;
+  }) =>
+    database.inTenant(own.tenantId, (transaction) =>
+      nextId.pipe(
+        Effect.flatMap((id) =>
+          transaction
+            .insert(contentVariants)
+            .values({ contentId: own.contentId, id, language: 'de', tenantId: own.tenantId, ...scope }),
+        ),
+      ),
+    );
+  yield* variant({ scopeKind: 'TENANT' });
+  yield* variant({ channel: 'B2C', scopeKind: 'CHANNEL' });
+  yield* variant({ channel: 'B2B', scopeKind: 'CHANNEL' });
+  yield* variant({ channel: 'B2C', scopeKind: 'STOREFRONT', storefrontAppId: 'main-shop' });
+  yield* variant({ channel: 'B2C', scopeKind: 'STOREFRONT', storefrontAppId: 'outlet' });
+  expect(yield* refusalOf(variant({ scopeKind: 'TENANT' }))).toBe('23505');
+  expect(yield* refusalOf(variant({ channel: 'B2C', scopeKind: 'CHANNEL' }))).toBe('23505');
+  expect(yield* refusalOf(variant({ channel: 'B2C', scopeKind: 'STOREFRONT', storefrontAppId: 'main-shop' }))).toBe(
+    '23505',
+  );
+  const secondDetermination = database.inTenant(own.tenantId, (transaction) =>
+    transaction.insert(useSelections).values({
+      choice: 'NONE',
+      language: 'cs',
+      targetKind: 'TENANT',
+      tenantId: own.tenantId,
+      useKey: 'about-us',
+    }),
+  );
+  expect(yield* refusalOf(secondDetermination)).toBe('23505');
+});
+
+it.layer(nativeServices, { excludeTestServices: true })('Content persistence on native PostgreSQL', (suite) => {
+  suite.effect('shows and accepts rows only inside their own Tenant scope', () =>
     Effect.gen(function* isolation() {
       const database = yield* makeContentDatabase();
       const own = yield* seedTenant(database);
@@ -67,10 +106,10 @@ describe('Content persistence on native PostgreSQL', () => {
           sql`update ${table('content')} set internal_name = 'taken over' where id = ${own.contentId} returning id`,
         ),
       ).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('keeps revisions and history append-only, for the runtime role and for the table owner', () =>
+  suite.effect('keeps revisions and history append-only, for the runtime role and for the table owner', () =>
     Effect.gen(function* appendOnly() {
       const database = yield* makeContentDatabase();
       const own = yield* seedTenant(database);
@@ -91,10 +130,10 @@ describe('Content persistence on native PostgreSQL', () => {
       );
       // emptying a parent reaches the history below it
       expect(yield* refusalOf(database.ownerAttempt(sql`truncate ${table('content')} cascade`))).toBe('55000');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('grants the runtime role no delete or truncate and no rewrite of an identity column', () =>
+  suite.effect('grants the runtime role no delete or truncate and no rewrite of an identity column', () =>
     Effect.gen(function* leastPrivilege() {
       const database = yield* makeContentDatabase();
       const own = yield* seedTenant(database);
@@ -126,51 +165,15 @@ describe('Content persistence on native PostgreSQL', () => {
           }),
         { concurrency: 1, discard: true },
       );
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('treats absent scope parts as equal, so one scope holds one variant and one determination', () =>
-    Effect.gen(function* uniqueness() {
-      const database = yield* makeContentDatabase();
-      const own = yield* seedTenant(database);
-      const variant = (scope: {
-        readonly channel?: string;
-        readonly scopeKind: string;
-        readonly storefrontAppId?: string;
-      }) =>
-        database.inTenant(own.tenantId, (transaction) =>
-          nextId.pipe(
-            Effect.flatMap((id) =>
-              transaction
-                .insert(contentVariants)
-                .values({ contentId: own.contentId, id, language: 'de', tenantId: own.tenantId, ...scope }),
-            ),
-          ),
-        );
-      yield* variant({ scopeKind: 'TENANT' });
-      yield* variant({ channel: 'B2C', scopeKind: 'CHANNEL' });
-      yield* variant({ channel: 'B2B', scopeKind: 'CHANNEL' });
-      yield* variant({ channel: 'B2C', scopeKind: 'STOREFRONT', storefrontAppId: 'main-shop' });
-      yield* variant({ channel: 'B2C', scopeKind: 'STOREFRONT', storefrontAppId: 'outlet' });
-      expect(yield* refusalOf(variant({ scopeKind: 'TENANT' }))).toBe('23505');
-      expect(yield* refusalOf(variant({ channel: 'B2C', scopeKind: 'CHANNEL' }))).toBe('23505');
-      expect(yield* refusalOf(variant({ channel: 'B2C', scopeKind: 'STOREFRONT', storefrontAppId: 'main-shop' }))).toBe(
-        '23505',
-      );
-      const secondDetermination = database.inTenant(own.tenantId, (transaction) =>
-        transaction.insert(useSelections).values({
-          choice: 'NONE',
-          language: 'cs',
-          targetKind: 'TENANT',
-          tenantId: own.tenantId,
-          useKey: 'about-us',
-        }),
-      );
-      expect(yield* refusalOf(secondDetermination)).toBe('23505');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+  suite.effect(
+    'treats absent scope parts as equal, so one scope holds one variant and one determination',
+    () => uniquenessScenario,
   );
 
-  it.live('binds head and published pointers to a revision of the same variant', () =>
+  suite.effect('binds head and published pointers to a revision of the same variant', () =>
     Effect.gen(function* pointers() {
       const database = yield* makeContentDatabase();
       const own = yield* seedTenant(database);
@@ -188,10 +191,10 @@ describe('Content persistence on native PostgreSQL', () => {
       expect(yield* refusalOf(point('head_revision_id', foreign.revisionId))).toBe('23503');
       yield* point('head_revision_id', own.revisionId);
       yield* point('published_revision_id', own.revisionId);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('never lets a change position go back or disappear, whoever asks', () =>
+  suite.effect('never lets a change position go back or disappear, whoever asks', () =>
     Effect.gen(function* counter() {
       const database = yield* makeContentDatabase();
       const own = yield* seedTenant(database);
@@ -203,10 +206,10 @@ describe('Content persistence on native PostgreSQL', () => {
       expect(yield* refusalOf(database.ownerAttempt(sql`delete from ${positions} ${ofTenant}`))).toBe('55000');
       expect(yield* refusalOf(database.ownerAttempt(sql`truncate ${positions}`))).toBe('55000');
       yield* database.runtimeStatement(own.tenantId, sql`update ${positions} set position = position + 1 ${ofTenant}`);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('never lets a published variant become unpublished history or its publication version go back', () =>
+  suite.effect('never lets a published variant become unpublished history or its publication version go back', () =>
     Effect.gen(function* publication() {
       const database = yield* makeContentDatabase();
       const own = yield* seedTenant(database);
@@ -232,10 +235,10 @@ describe('Content persistence on native PostgreSQL', () => {
       yield* asRuntime(
         sql`publication_state = 'PUBLISHED', publication_version = 4, published_revision_id = ${own.revisionId}`,
       );
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('records the format of a revision document, by default the current one', () =>
+  suite.effect('records the format of a revision document, by default the current one', () =>
     Effect.gen(function* formatVersion() {
       const database = yield* makeContentDatabase();
       const own = yield* seedTenant(database);
@@ -246,10 +249,10 @@ describe('Content persistence on native PostgreSQL', () => {
           .where(eq(contentRevisions.id, own.revisionId)),
       );
       expect(stored).toEqual([{ documentFormatVersion: CONTENT_DOCUMENT_FORMAT_VERSION }]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('refuses row shapes the model does not allow', () =>
+  suite.effect('refuses row shapes the model does not allow', () =>
     Effect.gen(function* refusedRows() {
       const database = yield* makeContentDatabase();
       const own = yield* seedTenant(database);
@@ -298,6 +301,6 @@ describe('Content persistence on native PostgreSQL', () => {
         refusalOf(determination({ useKey: 'Not A Slug' })),
       ];
       expect(yield* Effect.all(refused, { concurrency: 1 })).toEqual(refused.map(() => '23514'));
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });

@@ -1,5 +1,5 @@
 import { ReadHandlerUnavailable } from '@app/core-runtime';
-import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -70,14 +70,12 @@ const probe: IssuanceLedgerProbe = (entry) =>
 const withHandoff = Effect.suspend(() => {
   offered.unreadable = false;
   offered.value = probing('CURRENT');
-  return Effect.gen(function* handoff() {
-    return yield* CommercePortalAuthProtectedHandoff;
-  }).pipe(
-    Effect.provide(
+  return Effect.scoped(
+    Layer.build(
       protectedHandoffLayer(probe).pipe(
         Layer.provide(communicationStoreLayers(makeCommunicationStoreDouble().service)),
       ),
-    ),
+    ).pipe(Effect.map(Context.get(CommercePortalAuthProtectedHandoff))),
   );
 });
 
@@ -140,7 +138,7 @@ describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03, #1632)
           latestRevision: 1,
           verdict: current,
         });
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect("reports each Auth lifecycle end as Auth's own verdict reason with no Current endpoint", () =>
@@ -164,7 +162,7 @@ describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03, #1632)
       expect(yield* answer(handoff, 'pa-l', 'subject-1')).toStrictEqual(
         facts('pa-l', stopped('SOURCE_REVOKED'), notCurrent),
       );
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('reports an issuance past its expiry as expired, and one Auth holds no record of as no facts', () =>
@@ -178,7 +176,7 @@ describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03, #1632)
       );
       expect(yield* answer(handoff, 'pa-unknown', 'subject-1')).toStrictEqual({ kind: 'NO_FACTS' });
       expect(yield* answer(handoff, 'pa-unknown')).toStrictEqual({ kind: 'NO_FACTS' });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect(
@@ -189,7 +187,7 @@ describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03, #1632)
         yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
         yield* holding(handoff, held('reset-password', 'pa-o', 'subject-1'));
         expect(yield* answer(handoff, 'pa-o', 'subject-2')).toStrictEqual({ kind: 'FOREIGN_RECIPIENT' });
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect('an owner that cannot state the lifecycle is a typed unavailable failure, never a verdict', () =>
@@ -205,7 +203,7 @@ describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03, #1632)
         portalAuthIssuanceSourceAnswer({ issuanceRef: ref('pa-u') }, { handoff: Option.none() }),
       );
       expect(Schema.is(Schema.instanceOf(ReadHandlerUnavailable))(none)).toBe(true);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('no answer can carry the address, the secret, the ledger token or a Redacted value', () =>
@@ -214,7 +212,7 @@ describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03, #1632)
       yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
       yield* holding(handoff, held('verify-email', 'pa-s'));
       const reported = yield* answer(handoff, 'pa-s', 'subject-1');
-      const text = JSON.stringify(Schema.encodeUnknownSync(PortalAuthIssuanceSourceResponseSchema)(reported));
+      const text = JSON.stringify(yield* Schema.encodeUnknownEffect(PortalAuthIssuanceSourceResponseSchema)(reported));
       for (const secret of [ADDRESS, SECRET, LEDGER_TOKEN, 'fictional-token']) {
         expect(text).not.toContain(secret);
       }
@@ -234,7 +232,7 @@ describe('The Portal Auth issuance source Read (#1394 BR-05, #1395 BR-03, #1632)
           }),
         ),
       ).toBe(true);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it('advertises version 2 to both the read runtime and SDK callers', () => {

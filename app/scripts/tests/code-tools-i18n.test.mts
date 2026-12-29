@@ -38,85 +38,87 @@ const cases = [
   },
 ];
 
-for (const format of ['cjs', 'esm', 'esm-node']) {
-  for (const fixture of cases) {
-    const testEffect = Effect.gen(function* verifyI18nAdapter() {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({
-        prefix: 'ontos-code-tools-i18n-',
-      });
-      const extension = format === 'cjs' ? 'cjs' : 'js';
-      const dist = path.join(root, 'dist', format);
-      yield* fs.makeDirectory(path.join(root, 'dist'), { recursive: true });
-      yield* fs.copy(path.join(packageRoot, 'dist', format), dist);
-      yield* fs.writeFileString(
-        path.join(root, 'package.json'),
-        encodeJson({ name: codeToolsPackage, type: 'module' }),
-      );
-      // Reuse the published package's pnpm dependency directory for every copied format.
-      yield* fs.symlink(path.join(packageRoot, '../..'), path.join(root, 'node_modules'));
-      yield* fs.makeDirectory(path.join(root, 'src'));
-      yield* fs.writeFileString(path.join(root, 'src', 'fixture.tsx'), fixture.source);
-      if (fixture.name === malformedPluginCase) {
-        // A deliberately broken, isolated plugin exercises Oxlint's actual crash reporter.
-        const plugin =
-          '{ meta: { name: "ultramodern" }, rules: { "no-manual-locale-copy-branching": { meta: { schema: [] }, create() { return { Program() { throw new Error("deliberate-i18n-plugin-failure"); } }; } } } }';
-        yield* fs.writeFileString(path.join(root, 'src', 'oxlint-plugin.ts'), `export default ${plugin};`);
-      } else if (format === 'cjs') {
-        // Oxlint expects the plugin value, not the CJS module's named-export namespace.
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  for (const format of ['cjs', 'esm', 'esm-node']) {
+    for (const fixture of cases) {
+      const testEffect = Effect.gen(function* verifyI18nAdapter() {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: 'ontos-code-tools-i18n-',
+        });
+        const extension = format === 'cjs' ? 'cjs' : 'js';
+        const dist = path.join(root, 'dist', format);
+        yield* fs.makeDirectory(path.join(root, 'dist'), { recursive: true });
+        yield* fs.copy(path.join(packageRoot, 'dist', format), dist);
         yield* fs.writeFileString(
-          path.join(root, 'src', 'oxlint-plugin.ts'),
-          'import plugin from "../dist/cjs/oxlint-plugin.cjs"; export default plugin.default;',
+          path.join(root, 'package.json'),
+          encodeJson({ name: codeToolsPackage, type: 'module' }),
         );
-      }
-      const adapter = pathToFileURL(path.join(dist, 'cli', `oxlint.${extension}`)).href;
-      const rules =
-        fixture.name === malformedPluginCase
-          ? { 'ultramodern/no-manual-locale-copy-branching': 'error' }
-          : {
-              'ultramodern/no-literal-visible-jsx-attributes': 'error',
-              'ultramodern/no-manual-locale-copy-branching': 'error',
-            };
-      const script = `import { runOxlintRules, printOxlintOutput } from ${encodeJson(adapter)};
+        // Reuse the published package's pnpm dependency directory for every copied format.
+        yield* fs.symlink(path.join(packageRoot, '../..'), path.join(root, 'node_modules'));
+        yield* fs.makeDirectory(path.join(root, 'src'));
+        yield* fs.writeFileString(path.join(root, 'src', 'fixture.tsx'), fixture.source);
+        if (fixture.name === malformedPluginCase) {
+          // A deliberately broken, isolated plugin exercises Oxlint's actual crash reporter.
+          const plugin =
+            '{ meta: { name: "ultramodern" }, rules: { "no-manual-locale-copy-branching": { meta: { schema: [] }, create() { return { Program() { throw new Error("deliberate-i18n-plugin-failure"); } }; } } } }';
+          yield* fs.writeFileString(path.join(root, 'src', 'oxlint-plugin.ts'), `export default ${plugin};`);
+        } else if (format === 'cjs') {
+          // Oxlint expects the plugin value, not the CJS module's named-export namespace.
+          yield* fs.writeFileString(
+            path.join(root, 'src', 'oxlint-plugin.ts'),
+            'import plugin from "../dist/cjs/oxlint-plugin.cjs"; export default plugin.default;',
+          );
+        }
+        const adapter = pathToFileURL(path.join(dist, 'cli', `oxlint.${extension}`)).href;
+        const rules =
+          fixture.name === malformedPluginCase
+            ? { 'ultramodern/no-manual-locale-copy-branching': 'error' }
+            : {
+                'ultramodern/no-literal-visible-jsx-attributes': 'error',
+                'ultramodern/no-manual-locale-copy-branching': 'error',
+              };
+        const script = `import { runOxlintRules, printOxlintOutput } from ${encodeJson(adapter)};
 const result = runOxlintRules({ cwd: ${encodeJson(root)}, targets: ['src'], rules: ${encodeJson(rules)} });
 printOxlintOutput(result); process.exitCode = result.exitCode;`;
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const child = yield* spawner.spawn(
-        ChildProcess.make(process.execPath, ['--input-type=module', '--eval', script], {
-          cwd: root,
-          env: { TMPDIR: root },
-          extendEnv: true,
-          stderr: 'pipe',
-          stdin: 'ignore',
-          stdout: 'pipe',
-        }),
-      );
-      const result = yield* Effect.all(
-        {
-          status: child.exitCode.pipe(Effect.map(Number)),
-          stderr: child.stderr.pipe(Stream.decodeText(), Stream.mkString),
-          stdout: child.stdout.pipe(Stream.decodeText(), Stream.mkString),
-        },
-        { concurrency: 'unbounded' },
-      );
-      const output = stripVTControlCharacters(result.stdout + result.stderr);
-      if (fixture.diagnostic === null) {
-        expect(result.status, output).toBe(0);
-        expect(output).not.toMatch(/fixture\.tsx|Error running JS plugin|\b[1-9]\d* (?:warnings?|errors?)\b/u);
-      } else {
-        expect(result.status, output).toBe(1);
-        expect(output).toMatch(fixture.diagnostic);
-        expect(output).toMatch(/fixture\.tsx/u);
-        if (fixture.name === malformedPluginCase) {
-          expect(output).toMatch(/Error running JS plugin/u);
-          expect(output).not.toMatch(/:0:0: {2}\[Warning\]/u);
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const child = yield* spawner.spawn(
+          ChildProcess.make(process.execPath, ['--input-type=module', '--eval', script], {
+            cwd: root,
+            env: { TMPDIR: root },
+            extendEnv: true,
+            stderr: 'pipe',
+            stdin: 'ignore',
+            stdout: 'pipe',
+          }),
+        );
+        const result = yield* Effect.all(
+          {
+            status: child.exitCode.pipe(Effect.map(Number)),
+            stderr: child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+            stdout: child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+          },
+          { concurrency: 'unbounded' },
+        );
+        const output = stripVTControlCharacters(result.stdout + result.stderr);
+        if (fixture.diagnostic === null) {
+          expect(result.status, output).toBe(0);
+          expect(output).not.toMatch(/fixture\.tsx|Error running JS plugin|\b[1-9]\d* (?:warnings?|errors?)\b/u);
         } else {
-          expect(output).toMatch(/fixture\.tsx:1:\d+/u);
-          expect(output).not.toMatch(/Error running JS plugin/u);
+          expect(result.status, output).toBe(1);
+          expect(output).toMatch(fixture.diagnostic);
+          expect(output).toMatch(/fixture\.tsx/u);
+          if (fixture.name === malformedPluginCase) {
+            expect(output).toMatch(/Error running JS plugin/u);
+            expect(output).not.toMatch(/:0:0: {2}\[Warning\]/u);
+          } else {
+            expect(output).toMatch(/fixture\.tsx:1:\d+/u);
+            expect(output).not.toMatch(/Error running JS plugin/u);
+          }
         }
-      }
-    });
-    it.live(`code-tools ${format}: ${fixture.name}`, () => testEffect.pipe(Effect.provide(NodeServices.layer)));
+      });
+      suite.effect(`code-tools ${format}: ${fixture.name}`, () => testEffect);
+    }
   }
-}
+});

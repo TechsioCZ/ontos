@@ -2,7 +2,7 @@ import type { OperationalScope } from '@app/core-runtime';
 import type { ContactPointCounterpartyLinkRequest } from '@app/party-registry/apis/contact-point-counterparty-link';
 import type { ContactPointOriginalEmailRequest } from '@app/party-registry/apis/contact-point-original-email';
 import { NodeCrypto } from '@effect/platform-node';
-import { Cause, ConfigProvider, Effect, Exit, Layer, Option, Redacted } from 'effect';
+import { Context, Cause, ConfigProvider, Effect, Exit, Layer, Option, Redacted } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CounterpartyAccessUnavailable } from '../../shared/domain/counterparty-access-unavailable.ts';
@@ -59,10 +59,11 @@ const operation: OperationalScope = {
 };
 
 const factsUnder = (environment: Record<string, string>) =>
-  CounterpartyInvitationMessageFacts.pipe(
-    Effect.provide(counterpartyInvitationMessageFactsLive.pipe(Layer.provide(NodeCrypto.layer))),
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
-  );
+  Effect.scoped(
+    Layer.build(counterpartyInvitationMessageFactsLive.pipe(Layer.provide(NodeCrypto.layer))).pipe(
+      Effect.map(Context.get(CounterpartyInvitationMessageFacts)),
+    ),
+  ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)));
 
 const ourScope = { ...scope, storefrontResourceId: null };
 /** A deployment reference nothing resolved, as Zerops leaves it. */

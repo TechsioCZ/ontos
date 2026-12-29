@@ -177,7 +177,7 @@ it.effect(
 
 it.effect('resolves a recorded subject through the exact provider directory lookup', () =>
   Effect.gen(function* readsTheProviderDirectory() {
-    const accountSubject = Schema.decodeSync(CommercePortalAccountSubjectSchema)({
+    const accountSubject = yield* Schema.decodeEffect(CommercePortalAccountSubjectSchema)({
       authenticationNamespaceId: 'ontos.commerce.portal.better-auth.v1',
       providerSubjectId: 'provider-user-a1',
       subjectType: 'user',
@@ -358,10 +358,11 @@ for (const scenario of [
         attempt = Struct.omit(attempt, ['accountSubject']);
       }
       if (scenario === 'wrong-operation-attempt') {
-        operation.portalEnrollmentAttemptId = Schema.decodeSync(EnrollmentAttemptIdSchema)(sellingLegalEntityId);
+        operation.portalEnrollmentAttemptId =
+          yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(sellingLegalEntityId);
       }
       if (scenario === 'wrong-operation-tenant') {
-        operation.tenantId = Schema.decodeSync(EnrollmentTenantIdSchema)(sellingLegalEntityId);
+        operation.tenantId = yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(sellingLegalEntityId);
       }
       if (scenario === 'unfinished-operation') {
         operation.status = 'IN_PROGRESS';

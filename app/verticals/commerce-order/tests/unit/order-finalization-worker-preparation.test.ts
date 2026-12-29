@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { attestOutboxWorkerHandlerContext } from '../../../../packages/core-runtime/src/outbox/definition.ts';
@@ -51,8 +51,7 @@ const transportFor = (...observations: readonly OwnerReply[]) => {
   transport.reply(completeOrderPreparationPath, failedPreparationProgressAnswer);
   return transport;
 };
-const overHttp = (transport: ReturnType<typeof makeOrderOwnerTransport>) =>
-  ownerTransportLayer(async (input, init) => transport.answer(input, init));
+
 const expectCompletion = (request: Request | undefined, correlationId: string, invocationId: string) => {
   expect(request === undefined ? undefined : new URL(request.url).origin).toBe('https://order.unit.invalid');
   expect(request?.headers.get('authorization')).toBe('Bearer unit-token');
@@ -64,12 +63,17 @@ const expectCompletion = (request: Request | undefined, correlationId: string, i
 };
 const execute = OrderFinalizationWorker.pipe(Effect.flatMap((worker) => worker.execute(payload, context)));
 const expired = orderPreparationWorkerLayer(() => Effect.succeed(expiredOrderQuotation));
+const preparationOverHttp = (transport: ReturnType<typeof makeOrderOwnerTransport>, worker = expired) =>
+  Layer.provideMerge(
+    worker,
+    ownerTransportLayer(async (input, init) => transport.answer(input, init)),
+  );
 
 describe('Order preparation worker with an expired Quotation', () => {
   it.effect('acknowledges owner-proven expiry through the original completion instead of leaving work pending', () =>
     Effect.gen(function* settleExpiredPreparation() {
       const transport = transportFor(pendingOrderPreparationAnswer, failedOrderPreparationAnswer);
-      yield* execute.pipe(Effect.provide(expired), Effect.provide(overHttp(transport)));
+      yield* execute.pipe(Effect.provideContext(yield* Layer.build(preparationOverHttp(transport))));
       expect(transport.sentTo(completeOrderPreparationPath)).toHaveLength(1);
       expectCompletion(
         transport.sentTo(completeOrderPreparationPath)[0],
@@ -88,7 +92,8 @@ describe('Order preparation worker with an expired Quotation', () => {
         pendingOrderPreparationAnswer,
         failedOrderPreparationAnswer,
       );
-      yield* execute.pipe(Effect.provide(expired), Effect.provide(overHttp(transport)));
+      const services = yield* Layer.build(preparationOverHttp(transport));
+      yield* execute.pipe(Effect.provideContext(services));
       const otherInvocationId = '80000000-0000-4000-8000-0000000000a3';
       const other = attestOutboxWorkerHandlerContext({
         ...deliveredContext,
@@ -96,8 +101,7 @@ describe('Order preparation worker with an expired Quotation', () => {
       });
       yield* OrderFinalizationWorker.pipe(
         Effect.flatMap((worker) => worker.execute(payload, other)),
-        Effect.provide(expired),
-        Effect.provide(overHttp(transport)),
+        Effect.provideContext(services),
       );
       const completions = transport.sentTo(completeOrderPreparationPath);
       expect(completions).toHaveLength(2);
@@ -111,7 +115,7 @@ describe('Order preparation worker with an expired Quotation', () => {
   it.effect('requests the Shell delegation as the delivering invocation, never as the worker', () =>
     Effect.gen(function* delegateAsOriginator() {
       const transport = transportFor(pendingOrderPreparationAnswer, failedOrderPreparationAnswer);
-      yield* execute.pipe(Effect.provide(expired), Effect.provide(overHttp(transport)));
+      yield* execute.pipe(Effect.provideContext(yield* Layer.build(preparationOverHttp(transport))));
       const delegations = yield* transport.delegations();
       expect(delegations.length).toBeGreaterThan(0);
       for (const delegation of delegations) {
@@ -129,8 +133,7 @@ describe('Order preparation worker with an expired Quotation', () => {
       const unoriginated = attestOutboxWorkerHandlerContext({ ...deliveredContext });
       const failure = yield* OrderFinalizationWorker.pipe(
         Effect.flatMap((worker) => worker.execute(payload, unoriginated)),
-        Effect.provide(expired),
-        Effect.provide(overHttp(transport)),
+        Effect.provideContext(yield* Layer.build(preparationOverHttp(transport))),
         Effect.flip,
       );
       expect(failure.code).toBe('order_commitment_conflict');
@@ -141,7 +144,7 @@ describe('Order preparation worker with an expired Quotation', () => {
     Effect.gen(function* recoverLostTerminalResponse() {
       const transport = transportFor(pendingOrderPreparationAnswer, failedOrderPreparationAnswer);
       transport.reply(completeOrderPreparationPath, lostOwnerResponse);
-      yield* execute.pipe(Effect.provide(expired), Effect.provide(overHttp(transport)));
+      yield* execute.pipe(Effect.provideContext(yield* Layer.build(preparationOverHttp(transport))));
       expect(transport.sentTo(completeOrderPreparationPath)).toHaveLength(1);
       expect(transport.sentTo(orderWorkPath)).toHaveLength(2);
     }),
@@ -150,7 +153,10 @@ describe('Order preparation worker with an expired Quotation', () => {
     Effect.gen(function* unresolvedCompletion() {
       const transport = transportFor(pendingOrderPreparationAnswer);
       transport.reply(completeOrderPreparationPath, lostOwnerResponse);
-      const failure = yield* execute.pipe(Effect.provide(expired), Effect.provide(overHttp(transport)), Effect.flip);
+      const failure = yield* execute.pipe(
+        Effect.provideContext(yield* Layer.build(preparationOverHttp(transport))),
+        Effect.flip,
+      );
       expect(failure.code).toBe('order_commitment_unavailable');
     }),
   );
@@ -158,8 +164,14 @@ describe('Order preparation worker with an expired Quotation', () => {
     Effect.gen(function* transportFailure() {
       const transport = transportFor(pendingOrderPreparationAnswer);
       const failure = yield* execute.pipe(
-        Effect.provide(orderPreparationWorkerLayer(() => Effect.fail(pricingTransportFailure()))),
-        Effect.provide(overHttp(transport)),
+        Effect.provideContext(
+          yield* Layer.build(
+            preparationOverHttp(
+              transport,
+              orderPreparationWorkerLayer(() => Effect.fail(pricingTransportFailure())),
+            ),
+          ),
+        ),
         Effect.flip,
       );
       expect(failure.code).toBe('order_commitment_unavailable');

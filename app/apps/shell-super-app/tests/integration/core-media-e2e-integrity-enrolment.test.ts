@@ -1,5 +1,5 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Deferred, Effect, Exit, Fiber, FileSystem, Predicate } from 'effect';
+import { Layer, Deferred, Effect, Exit, Fiber, FileSystem, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { observeOutcome, observeOutcomes } from '../../../../scripts/integration/support/core-media-observations.mts';
@@ -135,26 +135,22 @@ const bindingsOf = (world: MediaE2eWorld) =>
     )
     .pipe(Effect.orDie);
 /** Run the operator's actual read-only check, including the distinction between eligible and dedicated. */
-const holdersOf = Effect.fn('CoreMediaE2e.holders')(
-  function* holdersOf(world: MediaE2eWorld) {
-    const fs = yield* FileSystem.FileSystem;
-    const guide = yield* fs.readFileString(
-      new URL('../../../../docs/architecture/CORE_MEDIA.md', import.meta.url).pathname,
-    );
-    const query = yield* needed(
-      /```sql\n(?<query>with eligible as [\s\S]*?)```/u.exec(guide)?.groups?.['query'],
-      'integrity enrolment query',
-    );
-    const [counts] = yield* world.admin.unsafe<{
-      readonly dedicated: number;
-      readonly eligible: number;
-      readonly principal_id: string | null;
-    }>(query, [world.tenantId]);
-    return yield* needed(counts, 'enrolment counts');
-  },
-  Effect.provide(NodeServices.layer),
-  Effect.orDie,
-);
+const holdersOf = Effect.fn('CoreMediaE2e.holders')(function* holdersOf(world: MediaE2eWorld) {
+  const fs = yield* FileSystem.FileSystem;
+  const guide = yield* fs.readFileString(
+    new URL('../../../../docs/architecture/CORE_MEDIA.md', import.meta.url).pathname,
+  );
+  const query = yield* needed(
+    /```sql\n(?<query>with eligible as [\s\S]*?)```/u.exec(guide)?.groups?.['query'],
+    'integrity enrolment query',
+  );
+  const [counts] = yield* world.admin.unsafe<{
+    readonly dedicated: number;
+    readonly eligible: number;
+    readonly principal_id: string | null;
+  }>(query, [world.tenantId]);
+  return yield* needed(counts, 'enrolment counts');
+}, Effect.orDie);
 
 const rowStateOf = (world: MediaE2eWorld, mediaAssetId: string) =>
   rowOf(world, mediaAssetId).pipe(Effect.map((row) => row?.processing_status ?? 'MISSING'));
@@ -283,10 +279,7 @@ const enrolAs = (
         savedReply: 'answer',
         transport: { correlationId: `e2e-enrol-${idempotencyKey}`, idempotencyKey },
       })
-      .pipe(
-        Effect.provideService(InstalledModuleCatalogService, emptyInstalledCatalog),
-        Effect.provide(NodeCrypto.layer),
-      );
+      .pipe(Effect.provideService(InstalledModuleCatalogService, emptyInstalledCatalog));
   });
 
 /** The row facts a verified read needs, read by the harness's privileged connection (an observation, never a request). */
@@ -351,451 +344,446 @@ const foreignObservation = (world: MediaE2eWorld, tenantId: string, mediaAssetId
 
 const unrecordedOf = (entries: readonly string[]) => entries.filter((entry) => entry.includes(UNRECORDED));
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'Core Media end to end: the enrolment of the integrity workload principal (#1428)',
-  (suite) => {
-    suite.effect(
-      'the operator check excludes another job and a suspended tenant, and counts only other active bindings',
-      (ctx) =>
-        withMediaE2eWorld(ctx, platform, (world) =>
-          Effect.gen(function* checkEnrolment() {
-            yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId, {
-              systemWorkloadKey: 'core.media.fixture-other-job',
-            });
-            observeHolders(ctx, 'wrong job', 0, yield* holdersOf(world));
-            const { principalId } = yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId);
-            yield* world.admin.unsafe(
-              `insert into core.access_workload_bindings (binding_id, tenant_id, principal_id, workload_key, incarnation, status)
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeServices.layer, NodeCrypto.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('Core Media end to end: the enrolment of the integrity workload principal (#1428)', (suite) => {
+  suite.effect(
+    'the operator check excludes another job and a suspended tenant, and counts only other active bindings',
+    (ctx) =>
+      withMediaE2eWorld(ctx, platform, (world) =>
+        Effect.gen(function* checkEnrolment() {
+          yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId, {
+            systemWorkloadKey: 'core.media.fixture-other-job',
+          });
+          observeHolders(ctx, 'wrong job', 0, yield* holdersOf(world));
+          const { principalId } = yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId);
+          yield* world.admin.unsafe(
+            `insert into core.access_workload_bindings (binding_id, tenant_id, principal_id, workload_key, incarnation, status)
            values (gen_random_uuid(), $1, $2, 'core.media.module-ingest', gen_random_uuid(), 'active')`,
-              [world.tenantId, principalId],
-            );
-            expect(yield* holdersOf(world)).toEqual({ dedicated: 0, eligible: 1, principal_id: principalId });
-            yield* world.admin.unsafe(
-              `update core.access_workload_bindings set status = 'revoked', revoked_at = now()
+            [world.tenantId, principalId],
+          );
+          expect(yield* holdersOf(world)).toEqual({ dedicated: 0, eligible: 1, principal_id: principalId });
+          yield* world.admin.unsafe(
+            `update core.access_workload_bindings set status = 'revoked', revoked_at = now()
             where tenant_id = $1 and principal_id = $2 and workload_key = 'core.media.module-ingest'`,
-              [world.tenantId, principalId],
-            );
-            observeHolders(ctx, 'revoked history', 1, yield* holdersOf(world));
-            yield* world.admin.unsafe("update core.tenants set status = 'suspended' where tenant_id = $1", [
-              world.tenantId,
-            ]);
-            observeHolders(ctx, 'suspended tenant', 0, yield* holdersOf(world));
-          }),
-        ),
-    );
+            [world.tenantId, principalId],
+          );
+          observeHolders(ctx, 'revoked history', 1, yield* holdersOf(world));
+          yield* world.admin.unsafe("update core.tenants set status = 'suspended' where tenant_id = $1", [
+            world.tenantId,
+          ]);
+          observeHolders(ctx, 'suspended tenant', 0, yield* holdersOf(world));
+        }),
+      ),
+  );
 
-    suite.effect(
-      'one active system principal bound to this key alone records proven corruption as failed, and nothing is logged as unrecorded',
-      (ctx) =>
-        withMediaE2eWorld(ctx, platform, (world) =>
-          Effect.scoped(
-            Effect.gen(function* exactEnrolmentRecords() {
-              const logs: string[] = [];
-              yield* world.grant(person(world, 'uploader'), uploaderCapabilities);
-              yield* world.grant(person(world, 'downloader'), readerCapabilities);
-              const { principalId } = yield* world.bindSystemWorkload(WORKLOAD_KEY);
-              // What the operator verifies: exactly one holder, a system principal, active, bound to this key only.
-              const holder = yield* holdersOf(world);
-              observeHolders(ctx, 'enrolled', 1, holder);
-              expect(holder.principal_id).toBe(principalId);
-              expect(principalId).toMatch(/^[0-9a-f-]{36}$/u);
-              const edge = yield* world.shellWithLogs((entry) => {
-                logs.push(entry);
-              });
-              const id = yield* corruptReadyAsset(world, edge);
-
-              observeOutcome(
-                ctx,
-                'corrupt download aborted',
-                true,
-                Exit.isFailure(yield* downloadCorrupt(edge, person(world, 'downloader'), id)),
-              );
-              observeOutcome(ctx, 'row with the exact enrolment', 'failed', yield* rowStateOf(world, id));
-              expect(yield* recordingOf(world, principalId)).toMatchObject(committedFinding(principalId));
-              observeOutcome(ctx, 'unrecorded log lines', 0, unrecordedOf(logs).length);
-            }),
-          ),
-        ),
-    );
-
-    suite.effect(
-      'a missing, service, disabled or revoked enrolment records nothing and is logged as unrecorded; the exact enrolment then records the same corruption',
-      (ctx) =>
-        withMediaE2eWorld(ctx, platform, (world) =>
-          Effect.scoped(
-            Effect.gen(function* lookAlikesRecordNothing() {
-              const logs: string[] = [];
-              const reader = person(world, 'downloader');
-              yield* world.grant(person(world, 'uploader'), uploaderCapabilities);
-              yield* world.grant(reader, readerCapabilities);
-              const edge = yield* world.shellWithLogs((entry) => {
-                logs.push(entry);
-              });
-              const id = yield* corruptReadyAsset(world, edge);
-
-              const expectUnrecorded = Effect.fn('CoreMediaE2e.expectUnrecorded')(function* expectUnrecorded(
-                enrolment: string,
-                expectedLogLines: number,
-              ) {
-                const aborted = Exit.isFailure(yield* downloadCorrupt(edge, reader, id));
-                observeOutcome(ctx, `${enrolment}, corrupt download aborted`, true, aborted);
-                // The client still saw the abort; the asset is untouched and the operator can read why.
-                observeOutcome(ctx, `${enrolment}, row`, 'ready', yield* rowStateOf(world, id));
-                const lines = unrecordedOf(logs);
-                observeOutcome(ctx, `${enrolment}, unrecorded log lines`, expectedLogLines, lines.length);
-                observeOutcome(
-                  ctx,
-                  `${enrolment}, log line names the refusal`,
-                  true,
-                  lines.at(-1)?.includes(DENIED) ?? false,
-                );
-              });
-
-              // 1. Nothing enrolled.
-              yield* expectUnrecorded('nothing enrolled', 1);
-              // 2. A principal that is not of kind `system`. A stage accounts file `workloads` entry binds an account (a person),
-              //    which the resolver refuses the same way; a service principal stands for that non-system kind here.
-              yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId, { kind: 'service' });
-              yield* expectUnrecorded('service principal enrolled', 2);
-              // 3. A system principal that is not active.
-              const disabled = yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId, { status: 'disabled' });
-              yield* expectUnrecorded('disabled principal enrolled', 3);
-              // A tenant holds one live enrolment of a workload, so each look-alike is archived before the next.
-              const archive = (principalId: string) =>
-                world.admin
-                  .unsafe(`update core.principals set status = 'archived' where tenant_id = $1 and principal_id = $2`, [
-                    world.tenantId,
-                    principalId,
-                  ])
-                  .pipe(Effect.orDie);
-              yield* archive(disabled.principalId);
-              // 4. A system principal whose binding was revoked.
-              const revoked = yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId);
-              yield* world.admin
-                .unsafe(
-                  `update core.access_workload_bindings set status = 'revoked', revoked_at = now()
-                    where tenant_id = $1 and principal_id = $2`,
-                  [world.tenantId, revoked.principalId],
-                )
-                .pipe(Effect.orDie);
-              yield* expectUnrecorded('revoked binding', 4);
-              yield* archive(revoked.principalId);
-
-              // The exact enrolment: the next download of the same asset records the same corruption.
-              yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId);
-              const recordedAbort = Exit.isFailure(yield* downloadCorrupt(edge, reader, id));
-              observeOutcome(ctx, 'exact enrolment afterwards, corrupt download aborted', true, recordedAbort);
-              observeOutcome(ctx, 'exact enrolment afterwards, row', 'failed', yield* rowStateOf(world, id));
-              observeOutcome(ctx, 'exact enrolment afterwards, unrecorded log lines', 4, unrecordedOf(logs).length);
-            }),
-          ),
-        ),
-    );
-
-    suite.effect('two admitted downloads of the same corrupt object abort with one finding and a prior commit', (ctx) =>
+  suite.effect(
+    'one active system principal bound to this key alone records proven corruption as failed, and nothing is logged as unrecorded',
+    (ctx) =>
       withMediaE2eWorld(ctx, platform, (world) =>
         Effect.scoped(
-          Effect.gen(function* concurrentReads() {
-            const { faults } = yield* requireFaultInjection(ctx, world);
+          Effect.gen(function* exactEnrolmentRecords() {
             const logs: string[] = [];
-            const reader = person(world, 'downloader');
             yield* world.grant(person(world, 'uploader'), uploaderCapabilities);
-            yield* world.grant(reader, readerCapabilities);
+            yield* world.grant(person(world, 'downloader'), readerCapabilities);
             const { principalId } = yield* world.bindSystemWorkload(WORKLOAD_KEY);
+            // What the operator verifies: exactly one holder, a system principal, active, bound to this key only.
+            const holder = yield* holdersOf(world);
+            observeHolders(ctx, 'enrolled', 1, holder);
+            expect(holder.principal_id).toBe(principalId);
+            expect(principalId).toMatch(/^[0-9a-f-]{36}$/u);
             const edge = yield* world.shellWithLogs((entry) => {
               logs.push(entry);
             });
             const id = yield* corruptReadyAsset(world, edge);
-            const { storageKey } = yield* verifiableRowOf(world, id);
-            const first = yield* holdDownload(faults, edge, reader, id, storageKey);
-            const second = yield* holdDownload(faults, edge, reader, id, storageKey);
-            expect(yield* rowStateOf(world, id)).toBe('ready');
-            observeOutcome(ctx, 'first download aborted', true, Exit.isFailure(yield* first.finish));
-            observeOutcome(ctx, 'row after first download', 'failed', yield* rowStateOf(world, id));
-            observeOutcome(ctx, 'second download aborted', true, Exit.isFailure(yield* second.finish));
+
+            observeOutcome(
+              ctx,
+              'corrupt download aborted',
+              true,
+              Exit.isFailure(yield* downloadCorrupt(edge, person(world, 'downloader'), id)),
+            );
+            observeOutcome(ctx, 'row with the exact enrolment', 'failed', yield* rowStateOf(world, id));
             expect(yield* recordingOf(world, principalId)).toMatchObject(committedFinding(principalId));
             observeOutcome(ctx, 'unrecorded log lines', 0, unrecordedOf(logs).length);
-            const commits = logs.filter(
-              (line) => line.includes('already_committed') && line.includes(mediaRecoveryRef(storageKey)),
-            );
-            observeOutcome(ctx, 'prior commit log lines', 1, commits.length);
-            observeOutcome(ctx, 'fresh download after both aborts', 409, (yield* downloadOf(edge, reader, id)).status);
           }),
         ),
       ),
-    );
+  );
 
-    suite.effect(
-      'a refused write of the verdict aborts the transfer, leaves the asset ready and logs one safe unrecorded line; the next download records the same corruption (CONTROLLED FAULT INJECTION: a trigger refuses the failed write)',
-      (ctx) =>
-        withMediaE2eWorld(ctx, platform, (world) =>
-          Effect.scoped(
-            Effect.gen(function* refusedVerdictWrite() {
-              const logs: string[] = [];
-              const reader = person(world, 'downloader');
-              const asker = person(world, 'currentOnly');
-              yield* world.grant(person(world, 'uploader'), uploaderCapabilities);
-              yield* world.grant(reader, readerCapabilities);
-              yield* world.grant(asker, [MEDIA_CAPABILITIES.current]);
-              // The enrolment is the exact one, so only the write itself can fail.
-              const { principalId } = yield* world.bindSystemWorkload(WORKLOAD_KEY);
-              observeHolders(ctx, 'refused write', 1, yield* holdersOf(world));
-              const edge = yield* world.shellWithLogs((entry) => {
-                logs.push(entry);
-              });
-              const id = yield* corruptReadyAsset(world, edge);
-              const sealed = yield* verifiableRowOf(world, id);
+  suite.effect(
+    'a missing, service, disabled or revoked enrolment records nothing and is logged as unrecorded; the exact enrolment then records the same corruption',
+    (ctx) =>
+      withMediaE2eWorld(ctx, platform, (world) =>
+        Effect.scoped(
+          Effect.gen(function* lookAlikesRecordNothing() {
+            const logs: string[] = [];
+            const reader = person(world, 'downloader');
+            yield* world.grant(person(world, 'uploader'), uploaderCapabilities);
+            yield* world.grant(reader, readerCapabilities);
+            const edge = yield* world.shellWithLogs((entry) => {
+              logs.push(entry);
+            });
+            const id = yield* corruptReadyAsset(world, edge);
 
-              const finding = yield* findingOf(world, id);
-              const failedRead = yield* refusedDownload(world, edge, reader, id);
-              const refused = Exit.isFailure(failedRead);
-              expect(yield* verifiableRowOf(world, id)).toEqual(sealed);
-              const pending = yield* recordingOf(world, principalId);
-              expect(pending).toMatchObject({ audit_actor: null, finding: null, status: 'received' });
-
-              observeOutcome(ctx, 'refused write, corrupt download aborted', true, refused);
-              observeOutcome(ctx, 'refused write, row', 'ready', yield* rowStateOf(world, id));
+            const expectUnrecorded = Effect.fn('CoreMediaE2e.expectUnrecorded')(function* expectUnrecorded(
+              enrolment: string,
+              expectedLogLines: number,
+            ) {
+              const aborted = Exit.isFailure(yield* downloadCorrupt(edge, reader, id));
+              observeOutcome(ctx, `${enrolment}, corrupt download aborted`, true, aborted);
+              // The client still saw the abort; the asset is untouched and the operator can read why.
+              observeOutcome(ctx, `${enrolment}, row`, 'ready', yield* rowStateOf(world, id));
               const lines = unrecordedOf(logs);
-              observeOutcome(ctx, 'refused write, unrecorded log lines', 1, lines.length);
-              const [line = ''] = lines;
-              expect(line).toContain(mediaRecoveryRef(sealed.storageKey));
-              observeOutcome(ctx, 'refused write, log line names a denied enrolment', false, line.includes(DENIED));
+              observeOutcome(ctx, `${enrolment}, unrecorded log lines`, expectedLogLines, lines.length);
               observeOutcome(
                 ctx,
-                'refused write, log line names the failure',
+                `${enrolment}, log line names the refusal`,
                 true,
-                line.includes('failure') && line.includes('MediaUnavailable'),
+                lines.at(-1)?.includes(DENIED) ?? false,
               );
-              const events = logs.filter(
-                (entry) => entry.includes('core.media.recovery') && entry.includes('unresolved'),
-              );
-              expect(events).toHaveLength(1);
-              const [event = ''] = events;
-              expect(event).toContain('integrity');
-              expect(event).toContain(mediaRecoveryRef(sealed.storageKey));
-              expect(event).toContain('MediaUnavailable');
-              const pin = yield* needed(sealed.storageObjectVersionRef ?? undefined, 'confirmed pin');
-              const secrets = [
-                sealed.storageKey,
-                sealed.contentSha256,
-                finding.observed.contentSha256,
-                pin,
-                id,
-                'D20_REFUSED_UPDATE',
-              ];
-              observeOutcome(
-                ctx,
-                'refused write, warning or recovery event leaks details',
-                false,
-                secrets.some((secret) => (event + line).includes(secret)),
-              );
+            });
 
-              // The database accepts the write again: the same request records the same corruption, with no other writer.
-              const recorded = Exit.isFailure(yield* downloadCorrupt(edge, reader, id));
-              observeOutcome(ctx, 'write accepted again, corrupt download aborted', true, recorded);
-              observeOutcome(ctx, 'write accepted again, row', 'failed', yield* rowStateOf(world, id));
-              observeOutcome(ctx, 'write accepted again, unrecorded log lines', 1, unrecordedOf(logs).length);
-              expect(yield* recordingOf(world, principalId)).toEqual({ ...pending, ...committedFinding(principalId) });
-              expect(yield* verifiableRowOf(world, id)).toEqual({ ...sealed, processingStatus: 'failed' });
-              expect((yield* downloadOf(edge, reader, id)).status).toBe(409);
-              const current = yield* currentOf(world, asker, [refOf(world.tenantId, id)]);
-              observeOutcomes(
-                ctx,
-                'write accepted again, Current',
-                ['CURRENT_UNVERIFIED'],
-                current.entries.map(({ kind }) => kind),
-              );
-            }),
-          ),
-        ),
-    );
-
-    suite.effect(
-      'a tenant administrator enrolls the integrity principal through the real ENROLL Action, with no module state and no installed contract, and the Shell then records proven corruption as failed',
-      (ctx) =>
-        withMediaE2eWorld(ctx, platform, (world) =>
-          Effect.scoped(
-            Effect.gen(function* enrolledThroughTheAction() {
-              const logs: string[] = [];
-              const owner = person(world, 'owner');
-              const reader = person(world, 'downloader');
-              yield* world.grant(person(world, 'uploader'), uploaderCapabilities);
-              yield* world.grant(reader, readerCapabilities);
-              yield* world.grant(person(world, 'currentOnly'), [MEDIA_CAPABILITIES.current]);
-
-              // Nothing is installed for core.media: an empty installed catalog and, below, no module state of the tenant.
-              const moduleStates = (moduleKey: string) =>
-                world.admin
-                  .unsafe<{ readonly state: string }>(
-                    'select state from core.tenant_module_states where tenant_id = $1 and module_key = $2',
-                    [world.tenantId, moduleKey],
-                  )
-                  .pipe(Effect.orDie);
-              // The stage install derives an active module state for every Core module; the enrollment must not need it, so
-              // the privileged identity removes it, as a tenant that never had one would be.
-              const installed = yield* moduleStates('core.media');
-              observeOutcomes(
-                ctx,
-                'module state before removal',
-                ['active'],
-                installed.map(({ state }) => state),
-              );
-              yield* world.admin
-                .unsafe('delete from core.tenant_module_states where tenant_id = $1 and module_key = $2', [
+            // 1. Nothing enrolled.
+            yield* expectUnrecorded('nothing enrolled', 1);
+            // 2. A principal that is not of kind `system`. A stage accounts file `workloads` entry binds an account (a person),
+            //    which the resolver refuses the same way; a service principal stands for that non-system kind here.
+            yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId, { kind: 'service' });
+            yield* expectUnrecorded('service principal enrolled', 2);
+            // 3. A system principal that is not active.
+            const disabled = yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId, { status: 'disabled' });
+            yield* expectUnrecorded('disabled principal enrolled', 3);
+            // A tenant holds one live enrolment of a workload, so each look-alike is archived before the next.
+            const archive = (principalId: string) =>
+              world.admin
+                .unsafe(`update core.principals set status = 'archived' where tenant_id = $1 and principal_id = $2`, [
                   world.tenantId,
-                  'core.media',
+                  principalId,
                 ])
                 .pipe(Effect.orDie);
-              observeOutcome(ctx, 'module states after removal', 0, (yield* moduleStates('core.media')).length);
-              observeHolders(ctx, 'before enrolment', 0, yield* holdersOf(world));
-              // A person who is not an administrator holds no enrollment capability and cannot enrol.
-              const asUploader = yield* Effect.flip(
-                enrolAs(
-                  world,
-                  person(world, 'uploader'),
-                  { _tag: 'ENROLL', workloadKey: WORKLOAD_KEY },
-                  'enrol-denied',
-                ),
-              );
-              observeOutcome(
-                ctx,
-                'ENROLL by a person who is not an administrator',
-                true,
-                Predicate.isTagged(asUploader, 'ActionPermissionDenied'),
-              );
-              observeHolders(ctx, 'after the refused ENROLL', 0, yield* holdersOf(world));
+            yield* archive(disabled.principalId);
+            // 4. A system principal whose binding was revoked.
+            const revoked = yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId);
+            yield* world.admin
+              .unsafe(
+                `update core.access_workload_bindings set status = 'revoked', revoked_at = now()
+                    where tenant_id = $1 and principal_id = $2`,
+                [world.tenantId, revoked.principalId],
+              )
+              .pipe(Effect.orDie);
+            yield* expectUnrecorded('revoked binding', 4);
+            yield* archive(revoked.principalId);
 
-              // The administrator enrols: one system principal, bound to this key alone, and still no module state.
-              const answer = yield* enrolAs(world, owner, { _tag: 'ENROLL', workloadKey: WORKLOAD_KEY }, 'enrol-1');
-              const holders = yield* holdersOf(world);
-              const enrolled = yield* needed((yield* bindingsOf(world))[0], 'enrolled binding');
-              observeOutcome(ctx, 'ENROLL by a tenant administrator', true, Predicate.isTagged(answer, 'ENROLLED'));
-              observeOutcome(
-                ctx,
-                'ENROLL answer names the module, key and persisted binding',
-                true,
-                Predicate.isTagged(answer, 'ENROLLED') &&
-                  answer.moduleKey === 'core.media' &&
-                  answer.workloadKey === WORKLOAD_KEY &&
-                  answer.principalId === enrolled.principal_id &&
-                  answer.bindingIncarnation === enrolled.binding_incarnation,
-              );
-              expect(answer).toMatchObject({
-                bindingIncarnation: enrolled.binding_incarnation,
-                moduleKey: 'core.media',
-                principalId: enrolled.principal_id,
-                workloadKey: WORKLOAD_KEY,
-              });
-              observeHolders(ctx, 'after ENROLL', 1, holders);
-              observeOutcome(ctx, 'module states after ENROLL', 0, (yield* moduleStates('core.media')).length);
-              // A key under core.media that Core does not declare is refused.
-              const undeclared = yield* Effect.flip(
-                enrolAs(world, owner, { _tag: 'ENROLL', workloadKey: 'core.media.other' }, 'enrol-other'),
-              );
-              observeOutcome(
-                ctx,
-                'ENROLL of an undeclared key',
-                true,
-                Predicate.isTagged(undeclared, 'IdentityTargetInvalidError'),
-              );
-
-              // The Shell then records proven corruption through that principal.
-              const edge = yield* world.shellWithLogs((entry) => {
-                logs.push(entry);
-              });
-              const id = yield* corruptReadyAsset(world, edge);
-              const aborted = Exit.isFailure(yield* downloadCorrupt(edge, reader, id));
-              observeOutcome(ctx, 'corrupt download aborted', true, aborted);
-              observeOutcome(ctx, 'row with the enrolled principal', 'failed', yield* rowStateOf(world, id));
-              const actor = yield* needed(enrolled.principal_id ?? undefined, 'dedicated principal');
-              expect(yield* recordingOf(world, actor)).toMatchObject(committedFinding(actor));
-              observeOutcome(ctx, 'unrecorded log lines', 0, unrecordedOf(logs).length);
-              // Current no longer vouches for the closed asset.
-              const current = yield* currentOf(world, person(world, 'currentOnly'), [refOf(world.tenantId, id)]);
-              observeOutcomes(
-                ctx,
-                'Current of the closed asset',
-                ['CURRENT_UNVERIFIED'],
-                current.entries.map(({ kind }) => kind),
-              );
-            }),
-          ),
+            // The exact enrolment: the next download of the same asset records the same corruption.
+            yield* world.enrolSystemWorkload(WORKLOAD_KEY, world.tenantId);
+            const recordedAbort = Exit.isFailure(yield* downloadCorrupt(edge, reader, id));
+            observeOutcome(ctx, 'exact enrolment afterwards, corrupt download aborted', true, recordedAbort);
+            observeOutcome(ctx, 'exact enrolment afterwards, row', 'failed', yield* rowStateOf(world, id));
+            observeOutcome(ctx, 'exact enrolment afterwards, unrecorded log lines', 4, unrecordedOf(logs).length);
+          }),
         ),
-    );
+      ),
+  );
 
-    suite.effect(
-      'the enrolled integrity principal of one tenant is refused the asset of another tenant, even with a genuine finding: nothing is recorded in either tenant, and the same principal still records its own',
-      (ctx) =>
-        withMediaE2eWorld(ctx, platform, (world) =>
-          Effect.scoped(
-            Effect.gen(function* enrolmentStaysInItsTenant() {
-              const uploader = person(world, 'uploader');
-              const foreignOwner = yield* needed(world.foreign.get('owner'), 'foreign owner');
-              yield* world.grant(uploader, uploaderCapabilities);
-              const { principal } = yield* world.bindSystemWorkload(WORKLOAD_KEY);
-              const edge = yield* world.shell;
+  suite.effect('two admitted downloads of the same corrupt object abort with one finding and a prior commit', (ctx) =>
+    withMediaE2eWorld(ctx, platform, (world) =>
+      Effect.scoped(
+        Effect.gen(function* concurrentReads() {
+          const { faults } = yield* requireFaultInjection(ctx, world);
+          const logs: string[] = [];
+          const reader = person(world, 'downloader');
+          yield* world.grant(person(world, 'uploader'), uploaderCapabilities);
+          yield* world.grant(reader, readerCapabilities);
+          const { principalId } = yield* world.bindSystemWorkload(WORKLOAD_KEY);
+          const edge = yield* world.shellWithLogs((entry) => {
+            logs.push(entry);
+          });
+          const id = yield* corruptReadyAsset(world, edge);
+          const { storageKey } = yield* verifiableRowOf(world, id);
+          const first = yield* holdDownload(faults, edge, reader, id, storageKey);
+          const second = yield* holdDownload(faults, edge, reader, id, storageKey);
+          expect(yield* rowStateOf(world, id)).toBe('ready');
+          observeOutcome(ctx, 'first download aborted', true, Exit.isFailure(yield* first.finish));
+          observeOutcome(ctx, 'row after first download', 'failed', yield* rowStateOf(world, id));
+          observeOutcome(ctx, 'second download aborted', true, Exit.isFailure(yield* second.finish));
+          expect(yield* recordingOf(world, principalId)).toMatchObject(committedFinding(principalId));
+          observeOutcome(ctx, 'unrecorded log lines', 0, unrecordedOf(logs).length);
+          const commits = logs.filter(
+            (line) => line.includes('already_committed') && line.includes(mediaRecoveryRef(storageKey)),
+          );
+          observeOutcome(ctx, 'prior commit log lines', 1, commits.length);
+          observeOutcome(ctx, 'fresh download after both aborts', 409, (yield* downloadOf(edge, reader, id)).status);
+        }),
+      ),
+    ),
+  );
 
-              // This tenant's asset is corrupt, and the verified read produces the one finding the Action accepts.
-              const ownId = yield* corruptReadyAsset(world, edge);
-              const finding = yield* findingOf(world, ownId);
+  suite.effect(
+    'a refused write of the verdict aborts the transfer, leaves the asset ready and logs one safe unrecorded line; the next download records the same corruption (CONTROLLED FAULT INJECTION: a trigger refuses the failed write)',
+    (ctx) =>
+      withMediaE2eWorld(ctx, platform, (world) =>
+        Effect.scoped(
+          Effect.gen(function* refusedVerdictWrite() {
+            const logs: string[] = [];
+            const reader = person(world, 'downloader');
+            const asker = person(world, 'currentOnly');
+            yield* world.grant(person(world, 'uploader'), uploaderCapabilities);
+            yield* world.grant(reader, readerCapabilities);
+            yield* world.grant(asker, [MEDIA_CAPABILITIES.current]);
+            // The enrolment is the exact one, so only the write itself can fail.
+            const { principalId } = yield* world.bindSystemWorkload(WORKLOAD_KEY);
+            observeHolders(ctx, 'refused write', 1, yield* holdersOf(world));
+            const edge = yield* world.shellWithLogs((entry) => {
+              logs.push(entry);
+            });
+            const id = yield* corruptReadyAsset(world, edge);
+            const sealed = yield* verifiableRowOf(world, id);
 
-              // Another tenant's asset, uploaded by that tenant's own owner through the real routes: ready, untouched.
-              const foreignBytes = patternBytes(4099);
-              const foreignId = (yield* reserve(world, foreignOwner, foreignBytes, { idempotencyKey: 'foreign-1' }))
-                .mediaAssetRef.resourceId;
-              observeOutcome(
-                ctx,
-                'other tenant byte upload',
-                200,
-                (yield* putBytes(edge, foreignOwner, foreignId, foreignBytes)).status,
-              );
-              const observeForeign = Effect.fn('CoreMediaE2e.observeForeign')(function* observeForeign(label: string) {
-                const found = yield* foreignObservation(world, foreignOwner.tenantId, foreignId);
-                observeOutcome(ctx, `${label}, other tenant row`, 'ready', found.status ?? 'MISSING');
-                observeOutcome(ctx, `${label}, integrity Action runs there`, 0, found.invocations);
-              });
-              yield* observeForeign('before any finding');
+            const finding = yield* findingOf(world, id);
+            const failedRead = yield* refusedDownload(world, edge, reader, id);
+            const refused = Exit.isFailure(failedRead);
+            expect(yield* verifiableRowOf(world, id)).toEqual(sealed);
+            const pending = yield* recordingOf(world, principalId);
+            expect(pending).toMatchObject({ audit_actor: null, finding: null, status: 'received' });
 
-              const recordFor = (mediaAssetRef: ReturnType<typeof refOf>, key: string) =>
-                failureTagOf(
-                  world.actions
-                    .runAction({
-                      payload: { mediaAssetRef },
-                      principal,
-                      registration: recordAssetIntegrityFailureAction,
-                      transport: { correlationId: `e2e-integrity-${key}`, idempotencyKey: key },
-                    })
-                    .pipe(Effect.provideService(ProvenMediaIntegrityFinding, finding)),
-                );
+            observeOutcome(ctx, 'refused write, corrupt download aborted', true, refused);
+            observeOutcome(ctx, 'refused write, row', 'ready', yield* rowStateOf(world, id));
+            const lines = unrecordedOf(logs);
+            observeOutcome(ctx, 'refused write, unrecorded log lines', 1, lines.length);
+            const [line = ''] = lines;
+            expect(line).toContain(mediaRecoveryRef(sealed.storageKey));
+            observeOutcome(ctx, 'refused write, log line names a denied enrolment', false, line.includes(DENIED));
+            observeOutcome(
+              ctx,
+              'refused write, log line names the failure',
+              true,
+              line.includes('failure') && line.includes('MediaUnavailable'),
+            );
+            const events = logs.filter(
+              (entry) => entry.includes('core.media.recovery') && entry.includes('unresolved'),
+            );
+            expect(events).toHaveLength(1);
+            const [event = ''] = events;
+            expect(event).toContain('integrity');
+            expect(event).toContain(mediaRecoveryRef(sealed.storageKey));
+            expect(event).toContain('MediaUnavailable');
+            const pin = yield* needed(sealed.storageObjectVersionRef ?? undefined, 'confirmed pin');
+            const secrets = [
+              sealed.storageKey,
+              sealed.contentSha256,
+              finding.observed.contentSha256,
+              pin,
+              id,
+              'D20_REFUSED_UPDATE',
+            ];
+            observeOutcome(
+              ctx,
+              'refused write, warning or recovery event leaks details',
+              false,
+              secrets.some((secret) => (event + line).includes(secret)),
+            );
 
-              // Naming the other tenant in the reference, or its asset id under this tenant: both are "not found".
-              observeOutcome(
-                ctx,
-                'finding for a foreign tenant reference',
-                'MediaAssetNotFound',
-                yield* recordFor(refOf(foreignOwner.tenantId, foreignId), 'foreign-ref'),
-              );
-              observeOutcome(
-                ctx,
-                'finding for a foreign asset id under this tenant',
-                'MediaAssetNotFound',
-                yield* recordFor(refOf(world.tenantId, foreignId), 'foreign-id-own-tenant'),
-              );
-              yield* observeForeign('after the refusals');
-              observeOutcome(ctx, 'own row after the refusals', 'ready', yield* rowStateOf(world, ownId));
-
-              // The refusal is the tenant bound, not a broken principal: the same call for its own asset records it.
-              observeOutcome(
-                ctx,
-                'failure tag of the finding for its own asset',
-                'none',
-                yield* recordFor(refOf(world.tenantId, ownId), 'own-asset'),
-              );
-              observeOutcome(ctx, 'own row after its finding', 'failed', yield* rowStateOf(world, ownId));
-              yield* observeForeign('after the own finding');
-            }),
-          ),
+            // The database accepts the write again: the same request records the same corruption, with no other writer.
+            const recorded = Exit.isFailure(yield* downloadCorrupt(edge, reader, id));
+            observeOutcome(ctx, 'write accepted again, corrupt download aborted', true, recorded);
+            observeOutcome(ctx, 'write accepted again, row', 'failed', yield* rowStateOf(world, id));
+            observeOutcome(ctx, 'write accepted again, unrecorded log lines', 1, unrecordedOf(logs).length);
+            expect(yield* recordingOf(world, principalId)).toEqual({ ...pending, ...committedFinding(principalId) });
+            expect(yield* verifiableRowOf(world, id)).toEqual({ ...sealed, processingStatus: 'failed' });
+            expect((yield* downloadOf(edge, reader, id)).status).toBe(409);
+            const current = yield* currentOf(world, asker, [refOf(world.tenantId, id)]);
+            observeOutcomes(
+              ctx,
+              'write accepted again, Current',
+              ['CURRENT_UNVERIFIED'],
+              current.entries.map(({ kind }) => kind),
+            );
+          }),
         ),
-    );
-  },
-);
+      ),
+  );
+
+  suite.effect(
+    'a tenant administrator enrolls the integrity principal through the real ENROLL Action, with no module state and no installed contract, and the Shell then records proven corruption as failed',
+    (ctx) =>
+      withMediaE2eWorld(ctx, platform, (world) =>
+        Effect.scoped(
+          Effect.gen(function* enrolledThroughTheAction() {
+            const logs: string[] = [];
+            const owner = person(world, 'owner');
+            const reader = person(world, 'downloader');
+            yield* world.grant(person(world, 'uploader'), uploaderCapabilities);
+            yield* world.grant(reader, readerCapabilities);
+            yield* world.grant(person(world, 'currentOnly'), [MEDIA_CAPABILITIES.current]);
+
+            // Nothing is installed for core.media: an empty installed catalog and, below, no module state of the tenant.
+            const moduleStates = (moduleKey: string) =>
+              world.admin
+                .unsafe<{ readonly state: string }>(
+                  'select state from core.tenant_module_states where tenant_id = $1 and module_key = $2',
+                  [world.tenantId, moduleKey],
+                )
+                .pipe(Effect.orDie);
+            // The stage install derives an active module state for every Core module; the enrollment must not need it, so
+            // the privileged identity removes it, as a tenant that never had one would be.
+            const installed = yield* moduleStates('core.media');
+            observeOutcomes(
+              ctx,
+              'module state before removal',
+              ['active'],
+              installed.map(({ state }) => state),
+            );
+            yield* world.admin
+              .unsafe('delete from core.tenant_module_states where tenant_id = $1 and module_key = $2', [
+                world.tenantId,
+                'core.media',
+              ])
+              .pipe(Effect.orDie);
+            observeOutcome(ctx, 'module states after removal', 0, (yield* moduleStates('core.media')).length);
+            observeHolders(ctx, 'before enrolment', 0, yield* holdersOf(world));
+            // A person who is not an administrator holds no enrollment capability and cannot enrol.
+            const asUploader = yield* Effect.flip(
+              enrolAs(world, person(world, 'uploader'), { _tag: 'ENROLL', workloadKey: WORKLOAD_KEY }, 'enrol-denied'),
+            );
+            observeOutcome(
+              ctx,
+              'ENROLL by a person who is not an administrator',
+              true,
+              Predicate.isTagged(asUploader, 'ActionPermissionDenied'),
+            );
+            observeHolders(ctx, 'after the refused ENROLL', 0, yield* holdersOf(world));
+
+            // The administrator enrols: one system principal, bound to this key alone, and still no module state.
+            const answer = yield* enrolAs(world, owner, { _tag: 'ENROLL', workloadKey: WORKLOAD_KEY }, 'enrol-1');
+            const holders = yield* holdersOf(world);
+            const enrolled = yield* needed((yield* bindingsOf(world))[0], 'enrolled binding');
+            observeOutcome(ctx, 'ENROLL by a tenant administrator', true, Predicate.isTagged(answer, 'ENROLLED'));
+            observeOutcome(
+              ctx,
+              'ENROLL answer names the module, key and persisted binding',
+              true,
+              Predicate.isTagged(answer, 'ENROLLED') &&
+                answer.moduleKey === 'core.media' &&
+                answer.workloadKey === WORKLOAD_KEY &&
+                answer.principalId === enrolled.principal_id &&
+                answer.bindingIncarnation === enrolled.binding_incarnation,
+            );
+            expect(answer).toMatchObject({
+              bindingIncarnation: enrolled.binding_incarnation,
+              moduleKey: 'core.media',
+              principalId: enrolled.principal_id,
+              workloadKey: WORKLOAD_KEY,
+            });
+            observeHolders(ctx, 'after ENROLL', 1, holders);
+            observeOutcome(ctx, 'module states after ENROLL', 0, (yield* moduleStates('core.media')).length);
+            // A key under core.media that Core does not declare is refused.
+            const undeclared = yield* Effect.flip(
+              enrolAs(world, owner, { _tag: 'ENROLL', workloadKey: 'core.media.other' }, 'enrol-other'),
+            );
+            observeOutcome(
+              ctx,
+              'ENROLL of an undeclared key',
+              true,
+              Predicate.isTagged(undeclared, 'IdentityTargetInvalidError'),
+            );
+
+            // The Shell then records proven corruption through that principal.
+            const edge = yield* world.shellWithLogs((entry) => {
+              logs.push(entry);
+            });
+            const id = yield* corruptReadyAsset(world, edge);
+            const aborted = Exit.isFailure(yield* downloadCorrupt(edge, reader, id));
+            observeOutcome(ctx, 'corrupt download aborted', true, aborted);
+            observeOutcome(ctx, 'row with the enrolled principal', 'failed', yield* rowStateOf(world, id));
+            const actor = yield* needed(enrolled.principal_id ?? undefined, 'dedicated principal');
+            expect(yield* recordingOf(world, actor)).toMatchObject(committedFinding(actor));
+            observeOutcome(ctx, 'unrecorded log lines', 0, unrecordedOf(logs).length);
+            // Current no longer vouches for the closed asset.
+            const current = yield* currentOf(world, person(world, 'currentOnly'), [refOf(world.tenantId, id)]);
+            observeOutcomes(
+              ctx,
+              'Current of the closed asset',
+              ['CURRENT_UNVERIFIED'],
+              current.entries.map(({ kind }) => kind),
+            );
+          }),
+        ),
+      ),
+  );
+
+  suite.effect(
+    'the enrolled integrity principal of one tenant is refused the asset of another tenant, even with a genuine finding: nothing is recorded in either tenant, and the same principal still records its own',
+    (ctx) =>
+      withMediaE2eWorld(ctx, platform, (world) =>
+        Effect.scoped(
+          Effect.gen(function* enrolmentStaysInItsTenant() {
+            const uploader = person(world, 'uploader');
+            const foreignOwner = yield* needed(world.foreign.get('owner'), 'foreign owner');
+            yield* world.grant(uploader, uploaderCapabilities);
+            const { principal } = yield* world.bindSystemWorkload(WORKLOAD_KEY);
+            const edge = yield* world.shell;
+
+            // This tenant's asset is corrupt, and the verified read produces the one finding the Action accepts.
+            const ownId = yield* corruptReadyAsset(world, edge);
+            const finding = yield* findingOf(world, ownId);
+
+            // Another tenant's asset, uploaded by that tenant's own owner through the real routes: ready, untouched.
+            const foreignBytes = patternBytes(4099);
+            const foreignId = (yield* reserve(world, foreignOwner, foreignBytes, { idempotencyKey: 'foreign-1' }))
+              .mediaAssetRef.resourceId;
+            observeOutcome(
+              ctx,
+              'other tenant byte upload',
+              200,
+              (yield* putBytes(edge, foreignOwner, foreignId, foreignBytes)).status,
+            );
+            const observeForeign = Effect.fn('CoreMediaE2e.observeForeign')(function* observeForeign(label: string) {
+              const found = yield* foreignObservation(world, foreignOwner.tenantId, foreignId);
+              observeOutcome(ctx, `${label}, other tenant row`, 'ready', found.status ?? 'MISSING');
+              observeOutcome(ctx, `${label}, integrity Action runs there`, 0, found.invocations);
+            });
+            yield* observeForeign('before any finding');
+
+            const recordFor = (mediaAssetRef: ReturnType<typeof refOf>, key: string) =>
+              failureTagOf(
+                world.actions
+                  .runAction({
+                    payload: { mediaAssetRef },
+                    principal,
+                    registration: recordAssetIntegrityFailureAction,
+                    transport: { correlationId: `e2e-integrity-${key}`, idempotencyKey: key },
+                  })
+                  .pipe(Effect.provideService(ProvenMediaIntegrityFinding, finding)),
+              );
+
+            // Naming the other tenant in the reference, or its asset id under this tenant: both are "not found".
+            observeOutcome(
+              ctx,
+              'finding for a foreign tenant reference',
+              'MediaAssetNotFound',
+              yield* recordFor(refOf(foreignOwner.tenantId, foreignId), 'foreign-ref'),
+            );
+            observeOutcome(
+              ctx,
+              'finding for a foreign asset id under this tenant',
+              'MediaAssetNotFound',
+              yield* recordFor(refOf(world.tenantId, foreignId), 'foreign-id-own-tenant'),
+            );
+            yield* observeForeign('after the refusals');
+            observeOutcome(ctx, 'own row after the refusals', 'ready', yield* rowStateOf(world, ownId));
+
+            // The refusal is the tenant bound, not a broken principal: the same call for its own asset records it.
+            observeOutcome(
+              ctx,
+              'failure tag of the finding for its own asset',
+              'none',
+              yield* recordFor(refOf(world.tenantId, ownId), 'own-asset'),
+            );
+            observeOutcome(ctx, 'own row after its finding', 'failed', yield* rowStateOf(world, ownId));
+            yield* observeForeign('after the own finding');
+          }),
+        ),
+      ),
+  );
+});

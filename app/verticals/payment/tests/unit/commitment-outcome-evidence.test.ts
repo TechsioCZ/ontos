@@ -3,9 +3,9 @@ import type { OperationalScope } from '@app/core-runtime';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { NodeCrypto } from '@effect/platform-node';
-import { ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
+import { Context, ConfigProvider, Effect, Layer, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { withModuleOperationExecution } from '../../../../packages/core-runtime/src/modules/module-operation-execution.ts';
 import { makeInstalledCatalogFixture } from '../../../../packages/core-runtime/tests/support/installed-catalog.ts';
@@ -86,7 +86,8 @@ const execution = {
   scope: verified,
 } as const;
 const governed = governedCommitmentOutcomeLive.pipe(Layer.provide(NodeCrypto.layer));
-const configuration = ConfigProvider.layer(
+const configuration = Context.make(
+  ConfigProvider.ConfigProvider,
   ConfigProvider.fromUnknown({
     ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.unit.invalid/shell-super-app-api',
   }),
@@ -155,11 +156,11 @@ const ask = (
       });
     }
     return result;
-  }).pipe(Effect.provide(Layer.merge(governed, configuration)));
+  }).pipe(Effect.provideContext(configuration));
 const unavailablePort = (failure: PaymentOwnerEvidenceUnavailable) =>
   Schema.is(PaymentOwnerEvidenceUnavailable)(failure) && failure.port === 'COMMITMENT_OUTCOME';
-describe('#2188 Payment asks Order for terminal non-commit', () => {
-  it.effect('never asks Order without the trusted operation scope of the same tenant and Legal Entity', () =>
+it.layer(governed)('#2188 Payment asks Order for terminal non-commit', (suite) => {
+  suite.effect('never asks Order without the trusted operation scope of the same tenant and Legal Entity', () =>
     Effect.gen(function* missingScope() {
       const port = yield* CommitmentOutcomePort;
       const missing = yield* port.verifyTerminalNonCommit(question).pipe(Effect.flip);
@@ -171,19 +172,19 @@ describe('#2188 Payment asks Order for terminal non-commit', () => {
         .pipe(Effect.flip);
       expect(unavailablePort(missing)).toBe(true);
       expect(unavailablePort(foreign)).toBe(true);
-    }).pipe(Effect.provide(governed)),
+    }),
   );
 
-  it.effect('stays unavailable without the Current Order dependency of the executing operation', () =>
+  suite.effect('stays unavailable without the Current Order dependency of the executing operation', () =>
     Effect.gen(function* withoutDependency() {
       const port = yield* CommitmentOutcomePort;
       const failure = yield* port.verifyTerminalNonCommit({ ...question, operationScope: verified }).pipe(Effect.flip);
       expect(failure.reason).toBe('The Current Order closure operation is unavailable');
       expect(unavailablePort(failure)).toBe(true);
-    }).pipe(Effect.provide(governed)),
+    }),
   );
 
-  it.effect('admits only the exact closure returned through the refund lease and delegated Order client', () =>
+  suite.effect('admits only the exact closure returned through the refund lease and delegated Order client', () =>
     Effect.gen(function* exact() {
       const outcome = yield* Effect.fromResult(yield* ask(closed));
       expect(Result.isSuccess(verifyCompensationEvidence(basis, outcome))).toBe(true);
@@ -193,7 +194,7 @@ describe('#2188 Payment asks Order for terminal non-commit', () => {
       expect(Result.isFailure(verifyCompensationEvidence(basis, other))).toBe(true);
     }),
   );
-  it.effect('denies open, foreign and malformed answers through the same adapter', () =>
+  suite.effect('denies open, foreign and malformed answers through the same adapter', () =>
     Effect.gen(function* denied() {
       const open = yield* Effect.fromResult(
         yield* ask({

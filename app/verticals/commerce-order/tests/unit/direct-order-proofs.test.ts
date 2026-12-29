@@ -128,7 +128,7 @@ describe('direct Order proof coverage', () => {
       // The shared Reservation must cover each occurrence in its exact Quantity and Unit.
       expect(accepts(commit, bundle, stock(proofs, { quantity: '0.5' }, 1), use)).toBe(false);
       expect(accepts(commit, bundle, stock(proofs, { unit: 'cm' }, 0), use)).toBe(false);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('never lets a guarantee for another Attempt cover the same goods at the same price', () =>
@@ -148,7 +148,7 @@ describe('direct Order proof coverage', () => {
       ]) {
         expect(accepts(commit, bundle, foreign, use)).toBe(false);
       }
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('admits a Set only with its own proof for the Set and each required component', () =>
@@ -180,7 +180,7 @@ describe('direct Order proof coverage', () => {
       for (const changed of refused) {
         expect(accepts(commit, bundle, changed, use)).toBe(false);
       }
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('judges every guarantee at its actual use, with an exclusive end and nothing issued before T', () =>
@@ -210,7 +210,7 @@ describe('direct Order proof coverage', () => {
       ]) {
         expect(accepts(commit, bundle, early, use)).toBe(false);
       }
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('keeps a Protection established in time after its Confirmation expires, never one established late', () =>
@@ -234,10 +234,10 @@ describe('direct Order proof coverage', () => {
       // Proof sets recorded before the Confirmation window was retained stay readable but never commit.
       const legacy = Struct.omit(inventory, ['confirmationExpiresAt', 'confirmationIssuedAt']);
       const retained = items(proofs, (item) => ({ ...item, inventory: legacy }));
-      const encoded = Schema.encodeSync(Schema.toCodecJson(DirectProofsSchema))(retained);
-      expect(Schema.decodeUnknownSync(Schema.toCodecJson(DirectProofsSchema))(encoded)).toEqual(retained);
+      const encoded = yield* Schema.encodeEffect(Schema.toCodecJson(DirectProofsSchema))(retained);
+      expect(yield* Schema.decodeUnknownEffect(Schema.toCodecJson(DirectProofsSchema))(encoded)).toEqual(retained);
       expect(accepts(commit, bundle, retained, use)).toBe(false);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('applies each owner lifetime and accepts only a renewed proof for the same Attempt and Bundle', () =>
@@ -272,6 +272,6 @@ describe('direct Order proof coverage', () => {
       expect(accepts(commit, bundle, sale(lapsed, 0, renewal), later)).toBe(true);
       const changed = (yield* purchase('changed')).commit.binding.bundleHash;
       expect(accepts(commit, bundle, sale(lapsed, 0, { ...renewal, bundleHash: changed }), later)).toBe(false);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 });

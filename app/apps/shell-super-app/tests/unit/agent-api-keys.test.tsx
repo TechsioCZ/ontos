@@ -259,16 +259,18 @@ it.live(
   'loads when shown with exact company-agent principal scope, never tenant-wide or prefix-derived ownership',
   () =>
     Effect.gen(function* loadScopedKeys() {
+      yield* Layer.build(network);
       yield* mountKeys(<AgentApiKeys agent={agent} />);
       yield* networkIdle;
       expect(screen.queryByRole('button', { name: copy('retry') })).toBeNull();
       expect(yield* shown(() => screen.queryByText('Automation'))).toBeTruthy();
       expect(lists).toEqual([{ limit: 100, offset: 0, principalId, scope: 'company-agent' }]);
-    }).pipe(Effect.provide(network)),
+    }),
 );
 
 it.live('issues only after explicit confirmation, displays the secret once and never persists it', () =>
   Effect.gen(function* issueOneTimeSecret() {
+    yield* Layer.build(network);
     const storedBefore = stored();
     const view = yield* mountKeys(<AgentApiKeys agent={agent} />);
     yield* waitUntil(() => screen.queryByText('Automation') !== null);
@@ -303,11 +305,12 @@ it.live('issues only after explicit confirmation, displays the secret once and n
     expect(screen.queryByText(testSecret)).toBeNull();
     expect(issues).toHaveLength(1);
     expect(stored()).toEqual(storedBefore);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('rotates the exact binding with a reason and reports pending cleanup without claiming revocation', () =>
   Effect.gen(function* rotateExactBinding() {
+    yield* Layer.build(network);
     yield* mountKeys(<AgentApiKeys agent={agent} />);
     yield* click((yield* shown(() => screen.queryByRole('button', { name: copy('rotate') }))) ?? document.body);
     expect(isDisabled(labels.save)).toBe(true);
@@ -325,11 +328,12 @@ it.live('rotates the exact binding with a reason and reports pending cleanup wit
         scope: 'company-agent',
       },
     ]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('uses the actual binding status to revoke a disabled key, not its provider enabled flag', () =>
   Effect.gen(function* revokeDisabledBinding() {
+    yield* Layer.build(network);
     listAnswer = () => listOf([withKey({ bindingStatus: 'disabled' })]);
     yield* mountKeys(<AgentApiKeys agent={agent} />);
     expect(yield* shown(() => screen.queryByRole('button', { name: copy('enable') }))).toBeTruthy();
@@ -348,11 +352,12 @@ it.live('uses the actual binding status to revoke a disabled key, not its provid
         scope: 'company-agent',
       },
     ]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('does not retry an ambiguous issuance and requires a fresh list before any further command', () =>
   Effect.gen(function* requireRereadAfterAmbiguousIssuance() {
+    yield* Layer.build(network);
     issueAnswer = Effect.fail(ambiguous);
     yield* mountKeys(<AgentApiKeys agent={agent} />);
     yield* waitUntil(() => screen.queryByText('Automation') !== null);
@@ -376,22 +381,24 @@ it.live('does not retry an ambiguous issuance and requires a fresh list before a
     yield* waitUntil(() => !isDisabled(copy('issue')));
     yield* networkIdle;
     expect(issues).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('rejects an out-of-scope server response without revealing or filtering unrelated key metadata', () =>
   Effect.gen(function* rejectOutOfScopeMetadata() {
+    yield* Layer.build(network);
     listAnswer = () => listOf([withKey({ name: 'Other secret metadata' }, { principalId: otherPrincipal })]);
     yield* mountKeys(<AgentApiKeys agent={agent} />);
     yield* waitUntil(() => screen.queryByRole('button', { name: copy('retry') }) !== null);
     yield* networkIdle;
     expect(screen.queryByText('Other secret metadata')).toBeNull();
     expect(isDisabled(copy('issue'))).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('does not load or offer key issuance for an unaudited or inactive agent', () =>
   Effect.gen(function* withoutProfile() {
+    yield* Layer.build(network);
     const view = yield* mountKeys(<AgentApiKeys agent={{ ...agent, hasProfile: false }} />);
 
     expect(screen.queryByRole('button', { name: copy('issue') })).toBeNull();
@@ -399,11 +406,12 @@ it.live('does not load or offer key issuance for an unaudited or inactive agent'
     expect(screen.queryByRole('button', { name: copy('issue') })).toBeNull();
     yield* networkIdle;
     expect(lists).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('interrupts an owned in-flight read when the agent detail closes', () =>
   Effect.gen(function* interruptOwnedRead() {
+    yield* Layer.build(network);
     const received = yield* Deferred.make<boolean>();
     const interrupted = yield* Deferred.make<boolean>();
     listAnswer = () =>
@@ -417,11 +425,12 @@ it.live('interrupts an owned in-flight read when the agent detail closes', () =>
     expect(lists).toHaveLength(1);
     view.unmount();
     expect(yield* Deferred.await(interrupted)).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('disables and re-enables only the exact binding with its current expected status', () =>
   Effect.gen(function* changeExactBindingStatus() {
+    yield* Layer.build(network);
     yield* mountKeys(<AgentApiKeys agent={agent} />);
     yield* click((yield* shown(() => screen.queryByRole('button', { name: copy('disable') }))) ?? document.body);
     yield* type(copy('reason'), 'Pause automation');
@@ -453,11 +462,12 @@ it.live('disables and re-enables only the exact binding with its current expecte
     ]);
     expect(statuses[0]?.idempotencyKey).toEqual(expect.any(String));
     expect(statuses[0]?.idempotencyKey).not.toBe(statuses[1]?.idempotencyKey);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('keeps principal scope on later pages instead of truncating the key list', () =>
   Effect.gen(function* loadScopedLaterPage() {
+    yield* Layer.build(network);
     listAnswer = ({ offset }) =>
       offset === 0 ? listOf([row], 100) : listOf([withKey({ authBindingId: secondBindingId, name: 'Second key' })]);
     yield* mountKeys(<AgentApiKeys agent={agent} />);
@@ -465,11 +475,12 @@ it.live('keeps principal scope on later pages instead of truncating the key list
     expect(yield* shown(() => screen.queryByText('Second key'))).toBeTruthy();
     expect(screen.getByText('Automation')).toBeTruthy();
     expect(lists[1]).toEqual({ limit: 100, offset: 100, principalId, scope: 'company-agent' });
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('keeps a committed key change pending until the reread confirms the actual binding projection', () =>
   Effect.gen(function* awaitActualBindingProjection() {
+    yield* Layer.build(network);
     yield* mountKeys(<AgentApiKeys agent={agent} />);
     yield* click((yield* shown(() => screen.queryByRole('button', { name: copy('disable') }))) ?? document.body);
     yield* type(copy('reason'), 'Pause automation');
@@ -493,7 +504,7 @@ it.live('keeps a committed key change pending until the reread confirms the actu
 
     yield* networkIdle;
     expect(statuses).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 const integrationCopy = (copyKey: string) => {
@@ -504,7 +515,8 @@ const heldValue = 'SymmyHeldKeyValue0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH
 
 it.live('registers a key value an integration already holds, sends it once and never displays it', () =>
   Effect.gen(function* registerHeldValue() {
-    const integration = Schema.decodeUnknownSync(ManagedApiKeyListItemSchema.fields.principalId)(principalId);
+    yield* Layer.build(network);
+    const integration = yield* Schema.decodeUnknownEffect(ManagedApiKeyListItemSchema.fields.principalId)(principalId);
     // The tenant-managed list is the Tenant's: the detail shows only this integration's keys.
     listAnswer = ({ offset }) =>
       listOf(
@@ -553,5 +565,5 @@ it.live('registers a key value an integration already holds, sends it once and n
     expect(screen.queryByText(testSecret)).toBeNull();
     expect(screen.queryByDisplayValue(heldValue)).toBeNull();
     expect(screen.queryByText(heldValue)).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );

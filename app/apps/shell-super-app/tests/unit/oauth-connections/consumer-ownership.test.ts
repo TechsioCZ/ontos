@@ -105,8 +105,13 @@ const scriptedDatabase = scriptedPgClientLayer(
           }
           if (sql.startsWith('update')) {
             if (sql.includes('"last_used_at" = now()')) {
-              controls.touchCalls.push(Schema.decodeUnknownSync(Schema.String)(params[0]));
-              return Effect.succeed(grantRows((controls.touchUpdates.shift() ?? true) ? controls.grant : undefined));
+              return Schema.decodeUnknownEffect(Schema.String)(params[0]).pipe(
+                Effect.orDie,
+                Effect.map((id) => {
+                  controls.touchCalls.push(id);
+                  return grantRows((controls.touchUpdates.shift() ?? true) ? controls.grant : undefined);
+                }),
+              );
             }
             if (params.includes('superseded')) {
               return Effect.succeed([]);
@@ -158,31 +163,33 @@ const coreDatabase = Layer.effect(
   CoreDatabase,
   makeWithDefaults({ relations: coreRelations }).pipe(Effect.map((executor) => ({ executor }))),
 ).pipe(Layer.provide(scriptedDatabase));
-const collaborators = Layer.mergeAll(
-  agentConnectionStoreDouble().layer,
-  unusedPeopleCommandsLayer,
-  Layer.unwrap(
-    pageCarrierCatalog(['work.tasks']).pipe(
-      Effect.map(({ snapshot }) =>
-        Layer.merge(
-          subjectInspectionFixture({
-            capabilities: [{ key: 'work.tasks.page.open', modes: ['run'] }],
-            snapshot,
-            subjects: [{ legalEntityId: session.activeLegalEntityId ?? '', principalId, tenantId: session.tenantId }],
-          }).layer,
-          makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
+const collaborators = Layer.build(
+  Layer.mergeAll(
+    agentConnectionStoreDouble().layer,
+    unusedPeopleCommandsLayer,
+    Layer.unwrap(
+      pageCarrierCatalog(['work.tasks']).pipe(
+        Effect.map(({ snapshot }) =>
+          Layer.merge(
+            subjectInspectionFixture({
+              capabilities: [{ key: 'work.tasks.page.open', modes: ['run'] }],
+              snapshot,
+              subjects: [{ legalEntityId: session.activeLegalEntityId ?? '', principalId, tenantId: session.tenantId }],
+            }).layer,
+            makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
+          ),
         ),
       ),
     ),
-  ),
-  Layer.mock(ActionAuthority, {}),
-  authDatabase,
-  OAuthCredentialsLive.pipe(Layer.provide(authDatabase)),
-  OAuthGrantRegistryLive.pipe(Layer.provide(coreDatabase)),
-  Layer.mock(ContextAccess, {}),
-  Layer.mock(OAuthConnectionCompanies, {}),
-  Layer.mock(OAuthFlow, {}),
-).pipe(Layer.provide(NodeCrypto.layer));
+    Layer.mock(ActionAuthority, {}),
+    authDatabase,
+    OAuthCredentialsLive.pipe(Layer.provide(authDatabase)),
+    OAuthGrantRegistryLive.pipe(Layer.provide(coreDatabase)),
+    Layer.mock(ContextAccess, {}),
+    Layer.mock(OAuthConnectionCompanies, {}),
+    Layer.mock(OAuthFlow, {}),
+  ).pipe(Layer.provide(NodeCrypto.layer)),
+);
 
 const grant = (): GrantRow => ({
   actingKind: 'human',
@@ -232,241 +239,270 @@ const unavailable = new OAuthAuthenticationAuditUnavailable({
 });
 
 it.effect('records fixed creation and denial observations through the Core observer', () =>
-  Effect.gen(function* connectionObservations() {
-    const draft = { ...grant(), createdAt: yield* DateTime.nowAsDate };
-    const active = { ...draft, authBindingId: session.authBindingId ?? null, status: 'active' as const };
-    controls.grant = draft;
-    controls.active = active;
-    controls.denied = { ...draft, status: 'denied' };
-    const observations: OAuthAuthenticationObservation[] = [];
-    const audit = {
-      record: (observation: OAuthAuthenticationObservation) =>
-        Effect.sync(() => {
-          observations.push(observation);
-        }),
-    };
-    const approved = yield* approve(
-      session,
-      yield* Schema.decodeEffect(ConnectApproveRequestSchema)({ grantId: draft.grantId, oauthQuery: 'signed-query' }),
-    ).pipe(Effect.provideService(OAuthAuthenticationAudit, audit));
-    expect(approved.status).toBe('active');
-    const denied = yield* deny(
-      session,
-      yield* Schema.decodeEffect(ConnectDenyRequestSchema)({ grantId: draft.grantId, oauthQuery: 'signed-query' }),
-    ).pipe(Effect.provideService(OAuthAuthenticationAudit, audit));
-    expect(denied.redirectTo).toContain('state=original-state');
-    expect(observations).toEqual([
-      {
-        authBindingId: session.authBindingId,
-        authMethod: 'session',
-        eventType: 'oauth.connection.created',
-        evidence: {
-          actingPrincipalId: principalId,
-          clientKind: draft.clientKind,
-          delegatedByPrincipalId: null,
-          legalEntityId: draft.legalEntityId,
-          modules: '"all"',
-          writePolicy: draft.writePolicy,
-        },
-        grant: active,
-        outcome: 'succeeded',
-        outcomeCode: 'connection_created',
-        principalId,
-      },
-      {
-        authBindingId: session.authBindingId,
-        authMethod: 'session',
-        eventType: 'oauth.connection.denied',
-        evidence: { actingPrincipalId: principalId, clientKind: draft.clientKind },
-        grant: { ...draft, status: 'denied' },
-        outcome: 'denied',
-        outcomeCode: 'access_denied',
-        principalId,
-      },
-    ]);
-  }).pipe(Effect.provideService(OAuthFlow, flow), Effect.provide(collaborators)),
+  collaborators.pipe(
+    Effect.flatMap((fixtureServices) =>
+      Effect.gen(function* connectionObservations() {
+        const draft = { ...grant(), createdAt: yield* DateTime.nowAsDate };
+        const active = { ...draft, authBindingId: session.authBindingId ?? null, status: 'active' as const };
+        controls.grant = draft;
+        controls.active = active;
+        controls.denied = { ...draft, status: 'denied' };
+        const observations: OAuthAuthenticationObservation[] = [];
+        const audit = {
+          record: (observation: OAuthAuthenticationObservation) =>
+            Effect.sync(() => {
+              observations.push(observation);
+            }),
+        };
+        const approved = yield* approve(
+          session,
+          yield* Schema.decodeEffect(ConnectApproveRequestSchema)({
+            grantId: draft.grantId,
+            oauthQuery: 'signed-query',
+          }),
+        ).pipe(Effect.provideService(OAuthAuthenticationAudit, audit));
+        expect(approved.status).toBe('active');
+        const denied = yield* deny(
+          session,
+          yield* Schema.decodeEffect(ConnectDenyRequestSchema)({ grantId: draft.grantId, oauthQuery: 'signed-query' }),
+        ).pipe(Effect.provideService(OAuthAuthenticationAudit, audit));
+        expect(denied.redirectTo).toContain('state=original-state');
+        expect(observations).toEqual([
+          {
+            authBindingId: session.authBindingId,
+            authMethod: 'session',
+            eventType: 'oauth.connection.created',
+            evidence: {
+              actingPrincipalId: principalId,
+              clientKind: draft.clientKind,
+              delegatedByPrincipalId: null,
+              legalEntityId: draft.legalEntityId,
+              modules: '"all"',
+              writePolicy: draft.writePolicy,
+            },
+            grant: active,
+            outcome: 'succeeded',
+            outcomeCode: 'connection_created',
+            principalId,
+          },
+          {
+            authBindingId: session.authBindingId,
+            authMethod: 'session',
+            eventType: 'oauth.connection.denied',
+            evidence: { actingPrincipalId: principalId, clientKind: draft.clientKind },
+            grant: { ...draft, status: 'denied' },
+            outcome: 'denied',
+            outcomeCode: 'access_denied',
+            principalId,
+          },
+        ]);
+      }).pipe(Effect.provideService(OAuthFlow, flow), Effect.provideContext(fixtureServices)),
+    ),
+  ),
 );
 
 it.effect('fails approval and denial with ConnectionUnavailable retaining the observer cause', () =>
-  Effect.gen(function* unavailableConnectionObservations() {
-    const draft = { ...grant(), createdAt: yield* DateTime.nowAsDate };
-    controls.grant = draft;
-    controls.active = { ...draft, status: 'active' };
-    controls.denied = { ...draft, status: 'denied' };
-    const request = { grantId: draft.grantId, oauthQuery: 'signed-query' };
-    const results = yield* Effect.all([
-      approve(session, yield* Schema.decodeEffect(ConnectApproveRequestSchema)(request)).pipe(
-        Effect.asVoid,
-        Effect.result,
+  collaborators.pipe(
+    Effect.flatMap((fixtureServices) =>
+      Effect.gen(function* unavailableConnectionObservations() {
+        const draft = { ...grant(), createdAt: yield* DateTime.nowAsDate };
+        controls.grant = draft;
+        controls.active = { ...draft, status: 'active' };
+        controls.denied = { ...draft, status: 'denied' };
+        const request = { grantId: draft.grantId, oauthQuery: 'signed-query' };
+        const results = yield* Effect.all([
+          approve(session, yield* Schema.decodeEffect(ConnectApproveRequestSchema)(request)).pipe(
+            Effect.asVoid,
+            Effect.result,
+          ),
+          deny(session, yield* Schema.decodeEffect(ConnectDenyRequestSchema)(request)).pipe(
+            Effect.asVoid,
+            Effect.result,
+          ),
+        ]);
+        for (const result of results) {
+          expect(Result.isFailure(result)).toBe(true);
+          if (Result.isFailure(result)) {
+            expect(result.failure).toBeInstanceOf(ConnectionUnavailable);
+            expect(result.failure).toMatchObject({ cause: unavailable });
+          }
+        }
+      }).pipe(
+        Effect.provideService(OAuthFlow, flow),
+        Effect.provideService(OAuthAuthenticationAudit, { record: () => Effect.fail(unavailable) }),
+        Effect.provideContext(fixtureServices),
       ),
-      deny(session, yield* Schema.decodeEffect(ConnectDenyRequestSchema)(request)).pipe(Effect.asVoid, Effect.result),
-    ]);
-    for (const result of results) {
-      expect(Result.isFailure(result)).toBe(true);
-      if (Result.isFailure(result)) {
-        expect(result.failure).toBeInstanceOf(ConnectionUnavailable);
-        expect(result.failure).toMatchObject({ cause: unavailable });
-      }
-    }
-  }).pipe(
-    Effect.provideService(OAuthFlow, flow),
-    Effect.provideService(OAuthAuthenticationAudit, { record: () => Effect.fail(unavailable) }),
-    Effect.provide(collaborators),
+    ),
   ),
 );
 
 it.effect('loads draft company names from Core and preserves company lookup failures', () =>
-  Effect.gen(function* draftCompanyOwnership() {
-    const draft = { ...grant(), createdAt: yield* DateTime.nowAsDate };
-    controls.grant = draft;
-    const summary = yield* draftSummary(session, { oauthQuery: 'signed-query' }).pipe(
-      Effect.provideService(OAuthConnectionCompanies, {
-        names: (tenantId, ids) => {
-          expect(tenantId).toBe(session.tenantId);
-          expect(ids).toEqual([draft.legalEntityId]);
-          return Effect.succeed(new Map([[draft.legalEntityId, 'Core company name']]));
-        },
-      }),
-    );
-    expect(summary.legalName).toBe('Core company name');
-    const failed = yield* draftSummary(session, { oauthQuery: 'signed-query' }).pipe(
-      Effect.provideService(OAuthConnectionCompanies, { names: () => Effect.fail(unavailable) }),
-      Effect.result,
-    );
-    expect(Result.isFailure(failed)).toBe(true);
-    if (Result.isFailure(failed)) {
-      expect(failed.failure).toBeInstanceOf(ConnectionUnavailable);
-      expect(failed.failure).toMatchObject({ cause: unavailable });
-    }
-  }).pipe(Effect.provideService(OAuthFlow, flow), Effect.provide(collaborators)),
+  collaborators.pipe(
+    Effect.flatMap((fixtureServices) =>
+      Effect.gen(function* draftCompanyOwnership() {
+        const draft = { ...grant(), createdAt: yield* DateTime.nowAsDate };
+        controls.grant = draft;
+        const summary = yield* draftSummary(session, { oauthQuery: 'signed-query' }).pipe(
+          Effect.provideService(OAuthConnectionCompanies, {
+            names: (tenantId, ids) => {
+              expect(tenantId).toBe(session.tenantId);
+              expect(ids).toEqual([draft.legalEntityId]);
+              return Effect.succeed(new Map([[draft.legalEntityId, 'Core company name']]));
+            },
+          }),
+        );
+        expect(summary.legalName).toBe('Core company name');
+        const failed = yield* draftSummary(session, { oauthQuery: 'signed-query' }).pipe(
+          Effect.provideService(OAuthConnectionCompanies, { names: () => Effect.fail(unavailable) }),
+          Effect.result,
+        );
+        expect(Result.isFailure(failed)).toBe(true);
+        if (Result.isFailure(failed)) {
+          expect(failed.failure).toBeInstanceOf(ConnectionUnavailable);
+          expect(failed.failure).toMatchObject({ cause: unavailable });
+        }
+      }).pipe(Effect.provideService(OAuthFlow, flow), Effect.provideContext(fixtureServices)),
+    ),
+  ),
 );
 
 it.effect('rejects a foreign retained draft before reading its company label or projecting requester authority', () =>
-  Effect.gen(function* foreignRetainedDraft() {
-    controls.grant = { ...grant(), tenantId: '10000000-0000-4000-8000-000000000099' };
-    const failure = yield* draftSummary(session, { oauthQuery: 'signed-query' }).pipe(
-      Effect.provideService(OAuthConnectionCompanies, {
-        names: () => Effect.die('A foreign retained draft must not read a company label'),
-      }),
-      Effect.flip,
-    );
-    expect(failure).toBeInstanceOf(ConnectionUnavailable);
-    expect(failure).toMatchObject({ cause: 'Retained connection scope differs from original requester' });
-  }).pipe(Effect.provideService(OAuthFlow, flow), Effect.provide(collaborators)),
+  collaborators.pipe(
+    Effect.flatMap((fixtureServices) =>
+      Effect.gen(function* foreignRetainedDraft() {
+        controls.grant = { ...grant(), tenantId: '10000000-0000-4000-8000-000000000099' };
+        const failure = yield* draftSummary(session, { oauthQuery: 'signed-query' }).pipe(
+          Effect.provideService(OAuthConnectionCompanies, {
+            names: () => Effect.die('A foreign retained draft must not read a company label'),
+          }),
+          Effect.flip,
+        );
+        expect(failure).toBeInstanceOf(ConnectionUnavailable);
+        expect(failure).toMatchObject({ cause: 'Retained connection scope differs from original requester' });
+      }).pipe(Effect.provideService(OAuthFlow, flow), Effect.provideContext(fixtureServices)),
+    ),
+  ),
 );
 
 it.effect('audits MCP use only when last-used is updated and preserves observer failures', () =>
-  Effect.gen(function* throttledMcpObservation() {
-    const active = { ...grant(), authBindingId: session.authBindingId ?? null, status: 'active' as const };
-    const { privateKey, publicKey } = yield* Effect.promise(() => generateKeyPair('EdDSA'));
-    const key = yield* Effect.promise(() => exportJWK(publicKey));
-    const issuer = 'http://localhost:3020/shell-super-app-api/oauth';
-    const token = yield* Effect.promise(() =>
-      new SignJWT({ [OAUTH_GRANT_CLAIM]: active.grantId, scope: 'ontos' })
-        .setProtectedHeader({ alg: 'EdDSA' })
-        .setIssuer(issuer)
-        .setAudience('http://localhost:3020/mcp')
-        .setSubject(session.userId)
-        .setExpirationTime('5m')
-        .sign(privateKey),
-    );
-    controls.grant = active;
-    controls.touchCalls = [];
-    controls.touchUpdates = [false, true];
-    const observations: OAuthAuthenticationObservation[] = [];
-    let signingKeyLoads = 0;
-    let signingKeys = [key];
-    const tokenContext = yield* Layer.build(
-      OAuthAccessTokensLive.pipe(
-        Layer.provideMerge(
-          Layer.succeed(AuthenticationService, {
-            availableTenants: unexpectedAuthentication,
-            createFixtureUser: unexpectedAuthentication,
-            currentSession: unexpectedAuthentication,
-            oauth: {
-              handler: () =>
-                Effect.sync(() => {
-                  signingKeyLoads += 1;
-                  return Response.json({ keys: signingKeys });
-                }),
-              issuer,
-            },
-            readShellSession: unexpectedAuthentication,
-            resolveDocumentContext: unexpectedAuthentication,
-            resolveShellContext: unexpectedAuthentication,
-            resolveTenantContext: unexpectedAuthentication,
-            signIn: unexpectedAuthentication,
-            signOut: unexpectedAuthentication,
-            switchLegalEntity: unexpectedAuthentication,
-            switchTenant: unexpectedAuthentication,
-            switchToTenantContext: unexpectedAuthentication,
-          }),
-        ),
-      ),
-    );
-    expect(signingKeyLoads).toBe(0);
-    const authenticate = authenticateMcpRequest(token).pipe(Effect.provide(tokenContext));
-    const audit = {
-      record: (observation: OAuthAuthenticationObservation) =>
-        Effect.sync(() => {
-          observations.push(observation);
-        }),
-    };
-    yield* authenticate.pipe(Effect.provideService(OAuthAuthenticationAudit, audit));
-    expect(observations).toHaveLength(0);
-    yield* authenticate.pipe(Effect.provideService(OAuthAuthenticationAudit, audit));
-    expect(observations).toEqual([
-      {
-        authBindingId: active.authBindingId,
-        authMethod: 'oauth_connection',
-        eventType: 'authn.connector_exchange',
-        evidence: { operation: 'mcp' },
-        grant: active,
-        outcome: 'succeeded',
-        outcomeCode: 'connector_exchange',
-        principalId: active.actingPrincipalId,
-      },
-    ]);
-    const failed = yield* authenticate.pipe(
-      Effect.provideService(OAuthAuthenticationAudit, { record: () => Effect.fail(unavailable) }),
-      Effect.result,
-    );
-    expect(Result.isFailure(failed)).toBe(true);
-    if (Result.isFailure(failed)) {
-      expect(failed.failure).toBeInstanceOf(ConnectionUnavailable);
-      expect(failed.failure).toMatchObject({ cause: unavailable });
-    }
-    expect(controls.touchCalls).toEqual([active.grantId, active.grantId, active.grantId]);
-    expect(signingKeyLoads).toBe(3);
+  collaborators.pipe(
+    Effect.flatMap((fixtureServices) =>
+      Effect.gen(function* throttledMcpObservation() {
+        const active = { ...grant(), authBindingId: session.authBindingId ?? null, status: 'active' as const };
+        const { privateKey, publicKey } = yield* Effect.promise(() => generateKeyPair('EdDSA'));
+        const key = yield* Effect.promise(() => exportJWK(publicKey));
+        const issuer = 'http://localhost:3020/shell-super-app-api/oauth';
+        const token = yield* Effect.promise(() =>
+          new SignJWT({ [OAUTH_GRANT_CLAIM]: active.grantId, scope: 'ontos' })
+            .setProtectedHeader({ alg: 'EdDSA' })
+            .setIssuer(issuer)
+            .setAudience('http://localhost:3020/mcp')
+            .setSubject(session.userId)
+            .setExpirationTime('5m')
+            .sign(privateKey),
+        );
+        controls.grant = active;
+        controls.touchCalls = [];
+        controls.touchUpdates = [false, true];
+        const observations: OAuthAuthenticationObservation[] = [];
+        let signingKeyLoads = 0;
+        let signingKeys = [key];
+        const tokenContext = yield* Layer.build(
+          OAuthAccessTokensLive.pipe(
+            Layer.provideMerge(
+              Layer.succeed(AuthenticationService, {
+                availableTenants: unexpectedAuthentication,
+                createFixtureUser: unexpectedAuthentication,
+                currentSession: unexpectedAuthentication,
+                oauth: {
+                  handler: () =>
+                    Effect.sync(() => {
+                      signingKeyLoads += 1;
+                      return Response.json({ keys: signingKeys });
+                    }),
+                  issuer,
+                },
+                readShellSession: unexpectedAuthentication,
+                resolveDocumentContext: unexpectedAuthentication,
+                resolveShellContext: unexpectedAuthentication,
+                resolveTenantContext: unexpectedAuthentication,
+                signIn: unexpectedAuthentication,
+                signOut: unexpectedAuthentication,
+                switchLegalEntity: unexpectedAuthentication,
+                switchTenant: unexpectedAuthentication,
+                switchToTenantContext: unexpectedAuthentication,
+              }),
+            ),
+          ),
+        );
+        expect(signingKeyLoads).toBe(0);
+        const authenticate = authenticateMcpRequest(token).pipe(Effect.provideContext(tokenContext));
+        const audit = {
+          record: (observation: OAuthAuthenticationObservation) =>
+            Effect.sync(() => {
+              observations.push(observation);
+            }),
+        };
+        yield* authenticate.pipe(Effect.provideService(OAuthAuthenticationAudit, audit));
+        expect(observations).toHaveLength(0);
+        yield* authenticate.pipe(Effect.provideService(OAuthAuthenticationAudit, audit));
+        expect(observations).toEqual([
+          {
+            authBindingId: active.authBindingId,
+            authMethod: 'oauth_connection',
+            eventType: 'authn.connector_exchange',
+            evidence: { operation: 'mcp' },
+            grant: active,
+            outcome: 'succeeded',
+            outcomeCode: 'connector_exchange',
+            principalId: active.actingPrincipalId,
+          },
+        ]);
+        const failed = yield* authenticate.pipe(
+          Effect.provideService(OAuthAuthenticationAudit, { record: () => Effect.fail(unavailable) }),
+          Effect.result,
+        );
+        expect(Result.isFailure(failed)).toBe(true);
+        if (Result.isFailure(failed)) {
+          expect(failed.failure).toBeInstanceOf(ConnectionUnavailable);
+          expect(failed.failure).toMatchObject({ cause: unavailable });
+        }
+        expect(controls.touchCalls).toEqual([active.grantId, active.grantId, active.grantId]);
+        expect(signingKeyLoads).toBe(3);
 
-    const malformedToken = yield* Effect.promise(() =>
-      new SignJWT({ [OAUTH_GRANT_CLAIM]: 17, scope: 'ontos' })
-        .setProtectedHeader({ alg: 'EdDSA' })
-        .setIssuer(issuer)
-        .setAudience('http://localhost:3020/mcp')
-        .setSubject(session.userId)
-        .setExpirationTime('5m')
-        .sign(privateKey),
-    );
-    const malformed = yield* authenticateMcpRequest(malformedToken).pipe(
-      Effect.provide(tokenContext),
-      Effect.provideService(OAuthAuthenticationAudit, audit),
-      Effect.result,
-    );
-    expect(Result.isFailure(malformed)).toBe(true);
-    if (Result.isFailure(malformed)) {
-      expect(malformed.failure).toBeInstanceOf(ConnectionUnauthorized);
-      expect(malformed.failure.cause).toBeDefined();
-    }
+        const malformedToken = yield* Effect.promise(() =>
+          new SignJWT({ [OAUTH_GRANT_CLAIM]: 17, scope: 'ontos' })
+            .setProtectedHeader({ alg: 'EdDSA' })
+            .setIssuer(issuer)
+            .setAudience('http://localhost:3020/mcp')
+            .setSubject(session.userId)
+            .setExpirationTime('5m')
+            .sign(privateKey),
+        );
+        const malformed = yield* authenticateMcpRequest(malformedToken).pipe(
+          Effect.provideContext(tokenContext),
+          Effect.provideService(OAuthAuthenticationAudit, audit),
+          Effect.result,
+        );
+        expect(Result.isFailure(malformed)).toBe(true);
+        if (Result.isFailure(malformed)) {
+          expect(malformed.failure).toBeInstanceOf(ConnectionUnauthorized);
+          expect(malformed.failure.cause).toBeDefined();
+        }
 
-    // The same runtime must see removal immediately rather than verify against cached stale JWKS.
-    signingKeys = [];
-    const removedKey = yield* authenticate.pipe(Effect.provideService(OAuthAuthenticationAudit, audit), Effect.result);
-    expect(Result.isFailure(removedKey)).toBe(true);
-    if (Result.isFailure(removedKey)) {
-      expect(removedKey.failure).toBeInstanceOf(ConnectionUnauthorized);
-    }
-    expect(controls.touchCalls).toEqual([active.grantId, active.grantId, active.grantId]);
-    expect(signingKeyLoads).toBe(5);
-  }).pipe(Effect.scoped, Effect.provide(collaborators)),
+        // The same runtime must see removal immediately rather than verify against cached stale JWKS.
+        signingKeys = [];
+        const removedKey = yield* authenticate.pipe(
+          Effect.provideService(OAuthAuthenticationAudit, audit),
+          Effect.result,
+        );
+        expect(Result.isFailure(removedKey)).toBe(true);
+        if (Result.isFailure(removedKey)) {
+          expect(removedKey.failure).toBeInstanceOf(ConnectionUnauthorized);
+        }
+        expect(controls.touchCalls).toEqual([active.grantId, active.grantId, active.grantId]);
+        expect(signingKeyLoads).toBe(5);
+      }).pipe(Effect.scoped, Effect.provideContext(fixtureServices)),
+    ),
+  ),
 );

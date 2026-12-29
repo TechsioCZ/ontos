@@ -1,7 +1,7 @@
 import { afterEach, rs } from "@rstest/core";
 import { Context, Effect, Logger, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { describe, expect, it } from "effect-rstest";
+import { expect, it } from "effect-rstest";
 import { cartQuoteHandler, cartQuoteWeb } from "../src/ontos/cart-quote-http";
 import { quoteCart } from "../src/ontos/cart-quote-server";
 import { CartQuoteRequestSchema } from "../src/ontos/cart-quote";
@@ -220,21 +220,18 @@ const request = (body: string, requestOrigin = origin) =>
     method: "POST",
   });
 
-describe("governed cart quote transport", () => {
-  it.effect(
+it.layer(FetchHttpClient.layer)("governed cart quote transport", (suite) => {
+  suite.effect(
     "quotes selected delivery before contact entry with native shipping and tax totals",
     () =>
       Effect.gen(function* shippingPreview() {
         const owner = backend({ shippingPriceMinor: 12_900 });
         const result = yield* quoteCart(
-          Schema.decodeUnknownSync(CartQuoteRequestSchema)({
+          yield* Schema.decodeUnknownEffect(CartQuoteRequestSchema)({
             ...input,
             shipping: { expectedPriceMinor: 12_900, method: "PPL" },
           }),
-        ).pipe(
-          Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-          Effect.provide(FetchHttpClient.layer),
-        );
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
         expect(result).toMatchObject({
           outcome: "VALID",
           shippingPriceMinor: 12_900,
@@ -257,25 +254,21 @@ describe("governed cart quote transport", () => {
         expect(owner.calls).toHaveLength(3);
       }),
   );
-  it.effect("refuses an obsolete delivery price before dispatching a preview command", () =>
+  suite.effect("refuses an obsolete delivery price before dispatching a preview command", () =>
     Effect.gen(function* changedDeliveryPrice() {
       const owner = backend();
       const error = yield* quoteCart(
-        Schema.decodeUnknownSync(CartQuoteRequestSchema)({
+        yield* Schema.decodeUnknownEffect(CartQuoteRequestSchema)({
           ...input,
           shipping: { expectedPriceMinor: 1, method: "PPL" },
         }),
-      ).pipe(
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-        Effect.provide(FetchHttpClient.layer),
-        Effect.flip,
-      );
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch), Effect.flip);
       expect(error).toMatchObject({ state: "invalid" });
       expect(owner.calls.every((upstream) => upstream.url.includes("/reads/"))).toBe(true);
     }),
   );
 
-  it.effect("returns fresh per-variant stock without substituting the group total", () =>
+  suite.effect("returns fresh per-variant stock without substituting the group total", () =>
     Effect.gen(function* variantStockHints() {
       const owner = backend({
         stockCatalog: {
@@ -327,7 +320,6 @@ describe("governed cart quote transport", () => {
         ],
       });
       const quote = yield* quoteCart(payload).pipe(
-        Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(quote).toMatchObject({ outcome: "VALID", totalMinor: 2420 });
@@ -354,7 +346,7 @@ describe("governed cart quote transport", () => {
       });
     }),
   );
-  it.effect("leaves duplicate active variant stock unknown instead of choosing one record", () =>
+  suite.effect("leaves duplicate active variant stock unknown instead of choosing one record", () =>
     Effect.gen(function* ambiguousVariantStock() {
       const owner = backend({
         stockCatalog: {
@@ -387,7 +379,6 @@ describe("governed cart quote transport", () => {
         lines: [{ ...input.lines[0], variantId: "size-m" }],
       });
       const quote = yield* quoteCart(payload).pipe(
-        Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(quote).toMatchObject({ outcome: "VALID", totalMinor: 2420 });
@@ -397,7 +388,7 @@ describe("governed cart quote transport", () => {
     }),
   );
   for (const stockReadStatus of [403, 503]) {
-    it.effect(`keeps the native quote when optional stock read returns ${stockReadStatus}`, () =>
+    suite.effect(`keeps the native quote when optional stock read returns ${stockReadStatus}`, () =>
       Effect.gen(function* optionalStockFailure() {
         const owner = backend({ stockReadStatus });
         const response = yield* Effect.promise(() =>
@@ -419,7 +410,7 @@ describe("governed cart quote transport", () => {
     "foreign-product",
     "duplicate-product",
   ] as const) {
-    it.effect(`ignores stock hints from a ${mismatch} mismatch`, () =>
+    suite.effect(`ignores stock hints from a ${mismatch} mismatch`, () =>
       Effect.gen(function* scopedStockHints() {
         const product = {
           availability: "IN_STOCK",
@@ -447,7 +438,6 @@ describe("governed cart quote transport", () => {
         });
         const payload = yield* Schema.decodeUnknownEffect(CartQuoteRequestSchema)(input);
         const quote = yield* quoteCart(payload).pipe(
-          Effect.provide(FetchHttpClient.layer),
           Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
         );
         expect(quote).toMatchObject({ outcome: "VALID", totalMinor: 2420 });
@@ -455,7 +445,7 @@ describe("governed cart quote transport", () => {
       }),
     );
   }
-  it.effect("preserves known zero and leaves absent or untracked stock unknown", () =>
+  suite.effect("preserves known zero and leaves absent or untracked stock unknown", () =>
     Effect.gen(function* missingStockHints() {
       const owner = backend({
         stockCatalog: {
@@ -488,7 +478,6 @@ describe("governed cart quote transport", () => {
         })),
       });
       const quote = yield* quoteCart(payload).pipe(
-        Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(quote.stocks).toEqual([
@@ -498,7 +487,7 @@ describe("governed cart quote transport", () => {
       ]);
     }),
   );
-  it.effect("keeps owner rejection and current simple-product stock as separate evidence", () =>
+  suite.effect("keeps owner rejection and current simple-product stock as separate evidence", () =>
     Effect.gen(function* rejectedStockHints() {
       const owner = backend({
         outcome: "REJECTED",
@@ -519,7 +508,6 @@ describe("governed cart quote transport", () => {
       });
       const payload = yield* Schema.decodeUnknownEffect(CartQuoteRequestSchema)(input);
       const quote = yield* quoteCart(payload).pipe(
-        Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(quote).toMatchObject({
@@ -529,7 +517,7 @@ describe("governed cart quote transport", () => {
       });
     }),
   );
-  it.effect("reads only the fifty requested product identities in bounded chunks", () =>
+  suite.effect("reads only the fifty requested product identities in bounded chunks", () =>
     Effect.gen(function* boundedStockReads() {
       const owner = backend();
       const productIds = Array.from({ length: 50 }, (_, index) => `product-${index}`);
@@ -538,7 +526,6 @@ describe("governed cart quote transport", () => {
         lines: productIds.map((productId) => ({ ...input.lines[0], productId })),
       });
       const quote = yield* quoteCart(payload).pipe(
-        Effect.provide(FetchHttpClient.layer),
         Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
       );
       expect(quote.stocks).toHaveLength(50);
@@ -556,7 +543,7 @@ describe("governed cart quote transport", () => {
       }
     }),
   );
-  it.effect("never reports a parked native proposal as a confirmed quote", () =>
+  suite.effect("never reports a parked native proposal as a confirmed quote", () =>
     Effect.gen(function* parkedQuote() {
       const owner = backend({ proposal: true });
       const response = yield* Effect.promise(() =>
@@ -575,7 +562,7 @@ describe("governed cart quote transport", () => {
       ).toHaveLength(1);
     }),
   );
-  it.effect(
+  suite.effect(
     "uses fresh N1 identity, revision and assertion for an explicitly non-saving quote",
     () =>
       Effect.gen(function* realGeneratedQuoteClient() {
@@ -628,7 +615,7 @@ describe("governed cart quote transport", () => {
         });
       }),
   );
-  it.effect("keeps owner REJECTED distinct from channel failures", () =>
+  suite.effect("keeps owner REJECTED distinct from channel failures", () =>
     Effect.gen(function* preservesOwnerRejection() {
       const owner = backend({ outcome: "REJECTED" });
       const response = yield* Effect.promise(
@@ -645,7 +632,7 @@ describe("governed cart quote transport", () => {
       });
     }),
   );
-  it.effect("rejects a foreign tenant before any HTTP", () =>
+  suite.effect("rejects a foreign tenant before any HTTP", () =>
     Effect.gen(function* protectsScope() {
       const owner = backend();
       const response = yield* Effect.promise(
@@ -662,7 +649,7 @@ describe("governed cart quote transport", () => {
       expect(owner.calls).toHaveLength(0);
     }),
   );
-  it.effect("does not quote a market with no configured offer", () =>
+  suite.effect("does not quote a market with no configured offer", () =>
     Effect.gen(function* missingOffer() {
       const owner = backend({ marketConfigured: false });
       const response = yield* Effect.promise(
@@ -677,7 +664,7 @@ describe("governed cart quote transport", () => {
     }),
   );
   for (const responseCurrency of ["EUR"] as const) {
-    it.effect("rejects an owner verdict in another currency", () =>
+    suite.effect("rejects an owner verdict in another currency", () =>
       Effect.gen(function* protectsVerdictCurrency() {
         const owner = backend({ responseCurrency });
         const response = yield* Effect.promise(
@@ -691,7 +678,7 @@ describe("governed cart quote transport", () => {
       }),
     );
   }
-  it.effect("never retries an indeterminate command response", () =>
+  suite.effect("never retries an indeterminate command response", () =>
     Effect.gen(function* noUnknownRetry() {
       const owner = backend({ actionStatus: 503 });
       const response = yield* Effect.promise(
@@ -711,7 +698,7 @@ describe("governed cart quote transport", () => {
     }),
   );
   for (const quantity of [0.0001, 1_000_001]) {
-    it.effect(`rejects owner-invalid quantity ${quantity} before HTTP`, () =>
+    suite.effect(`rejects owner-invalid quantity ${quantity} before HTTP`, () =>
       Effect.gen(function* ownerQuantityGuard() {
         const owner = backend();
         const response = yield* Effect.promise(
@@ -729,7 +716,7 @@ describe("governed cart quote transport", () => {
       }),
     );
   }
-  it.effect("rejects duplicate lines before any HTTP", () =>
+  suite.effect("rejects duplicate lines before any HTTP", () =>
     Effect.gen(function* duplicatePairs() {
       const owner = backend();
       const response = yield* Effect.promise(
@@ -743,7 +730,7 @@ describe("governed cart quote transport", () => {
       expect(owner.calls).toHaveLength(0);
     }),
   );
-  it.effect("enforces origin and streamed body limits before owner calls", () =>
+  suite.effect("enforces origin and streamed body limits before owner calls", () =>
     Effect.gen(function* inboundGuards() {
       const owner = backend();
       const foreign = yield* Effect.promise(
@@ -771,7 +758,7 @@ describe("governed cart quote transport", () => {
       expect(owner.calls).toHaveLength(0);
     }),
   );
-  it.effect("normalizes the actual Host authority at the Next edge", () =>
+  suite.effect("normalizes the actual Host authority at the Next edge", () =>
     Effect.gen(function* nextRequestOrigin() {
       const response = yield* Effect.promise(
         async () =>
@@ -934,7 +921,7 @@ it.effect("keeps a matching-market owner rejection when the offer becomes unavai
 
 type CapturedQuoteLog = ReturnType<typeof Logger.formatStructured.log>;
 const collectQuoteLogs = (logs: CapturedQuoteLog[]) =>
-  Logger.layer([
+  new Set([
     Logger.make((options) => {
       logs.push(Logger.formatStructured.log(options));
     }),
@@ -999,96 +986,96 @@ it.effect("correlates a public 503 to the server and native Action logs with gen
   }),
 );
 
-for (const nativeCode of [
-  "action_permission_check_failed",
-  "merchandise_reference_unavailable",
-] as const) {
-  it.effect(`logs only the edge's declared problem for a native ${nativeCode}`, () =>
-    Effect.gen(function* boundedNativeQuoteLog() {
-      const owner = backend({
-        nativeUnavailableCode: nativeCode,
-        secretMarker: JSON.stringify(privateQuoteValues),
-      });
-      const logs: CapturedQuoteLog[] = [];
-      const payload = yield* Schema.decodeUnknownEffect(CartQuoteRequestSchema)(input);
-      const failure = yield* quoteCart(payload).pipe(
-        Effect.flip,
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-        Effect.provide(collectQuoteLogs(logs)),
-      );
-      expect(failure).toMatchObject({
-        diagnostic: "native-action-unavailable",
-        state: "unavailable",
-      });
-      const diagnostics = quoteDiagnostics(logs);
-      expect(diagnostics).toHaveLength(1);
-      expect(diagnostics[0]?.annotations).toEqual({
-        correlationId: expect.stringMatching(/^[\da-f-]{36}$/u),
-        nativeCode: "ACTION_COMMIT_UNCONFIRMED",
-        nativeTag: "StorefrontRouteRefusal",
-        operation: "cart-quote",
-        upstreamStatus: 503,
-      });
-      expect(diagnostics[0]?.cause).toBeUndefined();
-      const text = JSON.stringify(logs);
-      for (const value of [
-        ...privateQuoteValues,
-        storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
-        TEST_ACCESS_TOKEN,
-        tenantId,
-        legalEntityId,
-        marketId,
-      ]) {
-        expect(text).not.toContain(value);
-      }
-      expect(owner.calls.filter((call) => call.url.includes("/actions/"))).toHaveLength(1);
-    }),
-  );
-}
-for (const scenario of ["unknown-code", "malformed-body", "transport"] as const) {
-  it.effect(`does not log any private native detail from ${scenario}`, () =>
-    Effect.gen(function* unknownNativeQuoteLogRedaction() {
-      const privateText = JSON.stringify(privateQuoteValues);
-      const options = {
-        "malformed-body": { actionStatus: 503 },
-        transport: { actionTransportFailure: true },
-        "unknown-code": { nativeUnavailableCode: privateText },
-      };
-      const owner = backend({ ...options[scenario], secretMarker: privateText });
-      const logs: CapturedQuoteLog[] = [];
-      const payload = yield* Schema.decodeUnknownEffect(CartQuoteRequestSchema)(input);
-      const failure = yield* quoteCart(payload).pipe(
-        Effect.flip,
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-        Effect.provide(collectQuoteLogs(logs)),
-      );
-      expect(failure).toMatchObject({
-        diagnostic: "native-action-unavailable",
-        state: "unavailable",
-      });
-      const diagnostics = quoteDiagnostics(logs);
-      expect(diagnostics).toHaveLength(1);
-      // An owner the edge cannot reach is the edge's own 503 refusal, as an owner outage is.
-      expect(["ACTION_COMMIT_UNCONFIRMED", "AUTHORIZATION_UNAVAILABLE"]).toContain(
-        diagnostics[0]?.annotations.nativeCode,
-      );
-      expect(diagnostics[0]?.annotations.upstreamStatus).toBe(503);
-      expect(diagnostics[0]?.annotations.nativeTag).toBe("StorefrontRouteRefusal");
-      expect(diagnostics[0]?.cause).toBeUndefined();
-      const text = JSON.stringify(logs);
-      for (const value of [
-        ...privateQuoteValues,
-        storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
-        TEST_ACCESS_TOKEN,
-        tenantId,
-        legalEntityId,
-        marketId,
-      ]) {
-        expect(text).not.toContain(value);
-      }
-      expect(owner.calls.filter((call) => call.url.includes("/actions/"))).toHaveLength(1);
-    }),
-  );
-}
+it.layer(FetchHttpClient.layer)((suite) => {
+  for (const nativeCode of [
+    "action_permission_check_failed",
+    "merchandise_reference_unavailable",
+  ] as const) {
+    suite.effect(`logs only the edge's declared problem for a native ${nativeCode}`, () =>
+      Effect.gen(function* boundedNativeQuoteLog() {
+        const owner = backend({
+          nativeUnavailableCode: nativeCode,
+          secretMarker: JSON.stringify(privateQuoteValues),
+        });
+        const logs: CapturedQuoteLog[] = [];
+        const payload = yield* Schema.decodeUnknownEffect(CartQuoteRequestSchema)(input);
+        const failure = yield* quoteCart(payload).pipe(
+          Effect.flip,
+          Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
+          Effect.provideService(Logger.CurrentLoggers, collectQuoteLogs(logs)),
+        );
+        expect(failure).toMatchObject({
+          diagnostic: "native-action-unavailable",
+          state: "unavailable",
+        });
+        const diagnostics = quoteDiagnostics(logs);
+        expect(diagnostics).toHaveLength(1);
+        expect(diagnostics[0]?.annotations).toEqual({
+          correlationId: expect.stringMatching(/^[\da-f-]{36}$/u),
+          nativeCode: "ACTION_COMMIT_UNCONFIRMED",
+          nativeTag: "StorefrontRouteRefusal",
+          operation: "cart-quote",
+          upstreamStatus: 503,
+        });
+        expect(diagnostics[0]?.cause).toBeUndefined();
+        const text = JSON.stringify(logs);
+        for (const value of [
+          ...privateQuoteValues,
+          storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+          TEST_ACCESS_TOKEN,
+          tenantId,
+          legalEntityId,
+          marketId,
+        ]) {
+          expect(text).not.toContain(value);
+        }
+        expect(owner.calls.filter((call) => call.url.includes("/actions/"))).toHaveLength(1);
+      }),
+    );
+  }
+  for (const scenario of ["unknown-code", "malformed-body", "transport"] as const) {
+    suite.effect(`does not log any private native detail from ${scenario}`, () =>
+      Effect.gen(function* unknownNativeQuoteLogRedaction() {
+        const privateText = JSON.stringify(privateQuoteValues);
+        const options = {
+          "malformed-body": { actionStatus: 503 },
+          transport: { actionTransportFailure: true },
+          "unknown-code": { nativeUnavailableCode: privateText },
+        };
+        const owner = backend({ ...options[scenario], secretMarker: privateText });
+        const logs: CapturedQuoteLog[] = [];
+        const payload = yield* Schema.decodeUnknownEffect(CartQuoteRequestSchema)(input);
+        const failure = yield* quoteCart(payload).pipe(
+          Effect.flip,
+          Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
+          Effect.provideService(Logger.CurrentLoggers, collectQuoteLogs(logs)),
+        );
+        expect(failure).toMatchObject({
+          diagnostic: "native-action-unavailable",
+          state: "unavailable",
+        });
+        const diagnostics = quoteDiagnostics(logs);
+        expect(diagnostics).toHaveLength(1);
+        // An owner the edge cannot reach is the edge's own 503 refusal, as an owner outage is.
+        expect(["ACTION_COMMIT_UNCONFIRMED", "AUTHORIZATION_UNAVAILABLE"]).toContain(
+          diagnostics[0]?.annotations.nativeCode,
+        );
+        expect(diagnostics[0]?.annotations.upstreamStatus).toBe(503);
+        expect(diagnostics[0]?.annotations.nativeTag).toBe("StorefrontRouteRefusal");
+        expect(diagnostics[0]?.cause).toBeUndefined();
+        const text = JSON.stringify(logs);
+        for (const value of [
+          ...privateQuoteValues,
+          storefrontClientEnvironment.ONTOS_STOREFRONT_CLIENT_SECRET,
+          TEST_ACCESS_TOKEN,
+          tenantId,
+          legalEntityId,
+          marketId,
+        ]) {
+          expect(text).not.toContain(value);
+        }
+        expect(owner.calls.filter((call) => call.url.includes("/actions/"))).toHaveLength(1);
+      }),
+    );
+  }
+});

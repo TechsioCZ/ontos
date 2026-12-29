@@ -402,7 +402,9 @@ it.live(
         );
 
         expect(response.status).toBe(200);
-        const started = Schema.decodeUnknownSync(StartedEnrollmentResponseSchema)(yield* responseBody(response));
+        const started = yield* Schema.decodeUnknownEffect(StartedEnrollmentResponseSchema)(
+          yield* responseBody(response),
+        );
         expect(started.outcome).toBe('CREATED');
 
         // The claimability gate having let this through, a real Attempt and provider account exist.

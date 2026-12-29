@@ -1,4 +1,3 @@
-// @effect-diagnostics strictEffectProvide:off -- Integration test entrypoint composes its layers once; expires: 2027-03-31.
 /*
  * Rollback, third part: the new release deploys again on the database the release before classifications rewrote
  * (`tests/vat-reverse.old-release.mts` wrote what it then charged and how the window trigger classified and held each
@@ -34,10 +33,10 @@ it.live('the new release deployed again sells everything at what the old release
     if (Option.isNone(reportPath)) {
       return yield* Effect.logWarning('Not run: the VAT deploy rehearsal sets ONTOS_VAT_REVERSE_REPORT');
     }
-    const report = Schema.decodeUnknownSync(Schema.fromJsonString(ReportSchema))(
+    const report = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReportSchema))(
       readFileSync(reportPath.value, 'utf-8'),
     );
-    const rollback = Schema.decodeUnknownSync(Schema.fromJsonString(RollbackSchema))(
+    const rollback = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(RollbackSchema))(
       readFileSync(`${reportPath.value}.rollback.json`, 'utf-8'),
     );
     // The window trigger classified every product the old release rewrote from the rate it wrote.

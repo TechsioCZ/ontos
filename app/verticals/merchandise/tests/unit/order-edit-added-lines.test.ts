@@ -25,7 +25,7 @@ type CommandInput = typeof MerchandiseCommandSchema.Encoded;
 const apply = (state: MerchandiseState, command: CommandInput, resourceId: string) =>
   evolveMerchandiseState(state, decodeCommand(command), { actor, now: t0, resourceId, tax: TEST_TAX });
 
-const conflictReason = (outcome: Effect.Effect<unknown, unknown>) =>
+const conflictReason = <A, E>(outcome: Effect.Effect<A, E>) =>
   outcome.pipe(
     Effect.flip,
     // The refusal carries its own code, so the editor knows the price changed (and not something else).
@@ -287,7 +287,7 @@ it.effect('a price typed over and restored to the offered one is sent and stored
       name: 'Hrnek',
       offeredPriceText: '123,97',
       priceText: '140,00',
-      productId: Schema.decodeSync(ProductIdSchema)('p2'),
+      productId: yield* Schema.decodeEffect(ProductIdSchema)('p2'),
       quantityText: '1',
       sku: 'MUG',
       taxClassificationCode: 'cz.vat.standard',
@@ -319,11 +319,11 @@ it.effect('a line removed and added again in one edit is priced as a new line, a
       name: 'Etiopie',
       offeredPriceText: '258,04',
       priceText: '258,04',
-      productId: Schema.decodeSync(ProductIdSchema)('p1'),
+      productId: yield* Schema.decodeEffect(ProductIdSchema)('p1'),
       quantityText: '2',
       sku: 'ETH-250',
       taxClassificationCode: 'cz.vat.reduced',
-      variantId: Schema.decodeSync(VariantIdSchema)('u1-v1'),
+      variantId: yield* Schema.decodeEffect(VariantIdSchema)('u1-v1'),
       variantName: '250 g',
       vatRate: 12,
     } as const;

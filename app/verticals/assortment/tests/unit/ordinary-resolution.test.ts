@@ -602,7 +602,7 @@ it.effect('consumes native Membership adapter proof without translating its dige
       },
       selector: { kind: 'PRODUCT', productRef },
     });
-    const request = Schema.decodeUnknownSync(AssortmentCustomerGroupMembershipRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(AssortmentCustomerGroupMembershipRequestSchema)({
       asOf: operationTime,
       profileRef: nativeProfileRef,
       tenantId,
@@ -651,7 +651,7 @@ it.effect('consumes native Membership adapter proof without translating its dige
         ),
       ).toMatchObject({ kind: 'RESOLVED', outcome: expectedOutcome });
       const current = yield* port.verifySetCompleteness(
-        Schema.decodeUnknownSync(AssortmentSetCompletenessRequestSchema)({
+        yield* Schema.decodeUnknownEffect(AssortmentSetCompletenessRequestSchema)({
           asOf: operationTime,
           predicate: observed.completeness.predicate,
           scope: observed.completeness.scope,
@@ -661,9 +661,9 @@ it.effect('consumes native Membership adapter proof without translating its dige
       );
       expect(current.evidence).toEqual(observed.completeness);
       expect(observed.completeness.proof.evidenceRef).toEqual(nativeProfileRef);
-      const token = Schema.decodeUnknownSync(Schema.fromJsonString(AssortmentCommerceMembershipScopeTokenSchema))(
-        observed.completeness.scope,
-      );
+      const token = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(AssortmentCommerceMembershipScopeTokenSchema),
+      )(observed.completeness.scope);
       expect(token.proof.membershipSetSha256).toBe(digest);
       const invalidScopes = [
         '{}',
@@ -733,7 +733,7 @@ it.effect('consumes native Membership adapter proof without translating its dige
 );
 
 it.effect('applies a Package Option’s public PURCHASE rule to that pack and never to the Variant sold on its own', () =>
-  Effect.sync(() => {
+  Effect.gen(function* packagePurchaseRule() {
     const packageOptionRef = ref('catalog.owner', 'catalog.package-definition', 'pack-12');
     const variantRef = ref('catalog.owner', 'catalog.variant', 'variant-1');
     const refusedPack = [
@@ -749,7 +749,7 @@ it.effect('applies a Package Option’s public PURCHASE rule to that pack and ne
       }),
     ];
     const context = input(refusedPack).trustedContext;
-    const product = Schema.decodeUnknownSync(CatalogProductRefSchema)(productRef);
+    const product = yield* Schema.decodeUnknownEffect(CatalogProductRefSchema)(productRef);
     const decide = (asked?: typeof packageOptionRef) =>
       resolveAssortmentSharedVariantPurchase({
         candidates: refusedPack,

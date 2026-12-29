@@ -221,39 +221,45 @@ const runCliFixture = (outcome: number | 'signal') =>
     );
   });
 
-it.live('keeps the module inert when imported outside its executable edge', () =>
-  Effect.gen(function* inertImport() {
-    const url = new URL('../fonts/subset-fonts.mjs', import.meta.url).href;
-    const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.String));
-    const result = yield* runChild(
-      ChildProcess.make(process.execPath, ['--input-type=module', '--eval', `await import(${encodeJson(url)});`], {
-        env: { PATH: '' },
-        extendEnv: true,
-      }),
-    );
-    expect(result).toEqual({ code: 0, stderr: '', stdout: '' });
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('keeps the module inert when imported outside its executable edge', () =>
+    Effect.gen(function* inertImport() {
+      const url = new URL('../fonts/subset-fonts.mjs', import.meta.url).href;
+      const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.String));
+      const result = yield* runChild(
+        ChildProcess.make(
+          process.execPath,
+          ['--input-type=module', '--eval', `await import(${yield* encodeJson(url)});`],
+          {
+            env: { PATH: '' },
+            extendEnv: true,
+          },
+        ),
+      );
+      expect(result).toEqual({ code: 0, stderr: '', stdout: '' });
+    }),
+  );
 
-it.live('preserves CLI stdout, stderr, success and nonzero exits with a synthetic uv executable', () =>
-  Effect.gen(function* syntheticCliExits() {
-    for (const code of [0, 7]) {
-      const result = yield* runCliFixture(code);
-      expect(result).toEqual({
-        code,
+  suite.effect('preserves CLI stdout, stderr, success and nonzero exits with a synthetic uv executable', () =>
+    Effect.gen(function* syntheticCliExits() {
+      for (const code of [0, 7]) {
+        const result = yield* runCliFixture(code);
+        expect(result).toEqual({
+          code,
+          stderr: 'synthetic generation stderr\n',
+          stdout: 'synthetic generation stdout\n',
+        });
+      }
+    }),
+  );
+
+  suite.effect('preserves the CLI signal fallback without an extra error report', () =>
+    Effect.gen(function* syntheticCliSignal() {
+      expect(yield* runCliFixture('signal')).toEqual({
+        code: 1,
         stderr: 'synthetic generation stderr\n',
         stdout: 'synthetic generation stdout\n',
       });
-    }
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.live('preserves the CLI signal fallback without an extra error report', () =>
-  Effect.gen(function* syntheticCliSignal() {
-    expect(yield* runCliFixture('signal')).toEqual({
-      code: 1,
-      stderr: 'synthetic generation stderr\n',
-      stdout: 'synthetic generation stdout\n',
-    });
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+    }),
+  );
+});

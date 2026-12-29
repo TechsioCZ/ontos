@@ -210,13 +210,13 @@ it.effect('never treats an unfinished import as empty and never inserts over it'
 it.effect('lets search consult the index for a company without a head, but not for an unfinished import', () =>
   Effect.gen(function* searchPublication() {
     const scope: OperationalScope = {
-      ...Schema.decodeSync(TrustedPrincipalContextSchema)({
+      ...(yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
         authBindingId: randomUUID(),
         authContextRef: 'session:absent-head-search',
         authMethod: 'session',
         ...store,
         principalId: randomUUID(),
-      }),
+      })),
       correlationId: 'absent-head-search',
     };
     const absent = yield* harness();
@@ -242,13 +242,13 @@ const writeOnHead = (
   db.transaction((tx) =>
     Effect.gen(function* ownerWrite() {
       const scope: OperationalScope = {
-        ...Schema.decodeSync(TrustedPrincipalContextSchema)({
+        ...(yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
           authBindingId: randomUUID(),
           authContextRef: 'session:absent-head-write',
           authMethod: 'session',
           ...company,
           principalId: randomUUID(),
-        }),
+        })),
         correlationId: 'absent-head-write',
       };
       const scoped = yield* installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
@@ -290,18 +290,18 @@ const uploadOnHead = (
   db.transaction((tx) =>
     Effect.gen(function* uploadWrite() {
       const scope: OperationalScope = {
-        ...Schema.decodeSync(TrustedPrincipalContextSchema)({
+        ...(yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
           authBindingId: randomUUID(),
           authContextRef: `${authMethod}:source-gallery-revision`,
           authMethod,
           ...store,
           principalId: randomUUID(),
-        }),
+        })),
         correlationId: 'source-gallery-revision',
       };
       const scoped = yield* installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([]));
       const resourceId = randomUUID();
-      const payload = Schema.decodeSync(MerchandiseCommandPayloadSchema)({
+      const payload = yield* Schema.decodeEffect(MerchandiseCommandPayloadSchema)({
         command: {
           _tag: 'ChangeProductImages',
           change: {

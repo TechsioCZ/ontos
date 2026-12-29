@@ -43,8 +43,8 @@ const project = (input: typeof FulfillmentSnapshotSchema.Encoded) =>
     Effect.flatMap((body) => projectFulfillment(body, marketId)),
   );
 
-describe("governed fulfillment read", () => {
-  it.effect(
+it.layer(FetchHttpClient.layer)("governed fulfillment read", (suite) => {
+  suite.effect(
     "resolves the locale market and requests no products while preserving owner currency",
     () =>
       Effect.gen(function* scopedRead() {
@@ -89,7 +89,6 @@ describe("governed fulfillment read", () => {
           requests,
         );
         const info = yield* readFulfillment(config, "en").pipe(
-          Effect.provide(FetchHttpClient.layer),
           Effect.provideService(FetchHttpClient.Fetch, fetch),
         );
         expect(info.currency).toBe("EUR");

@@ -673,7 +673,7 @@ describe('derivedEnvironment', () => {
       const variables = Schema.optional(
         Schema.Struct({ envVariables: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)) }),
       );
-      const { zerops } = Schema.decodeUnknownSync(
+      const { zerops } = yield* Schema.decodeUnknownEffect(
         Schema.Struct({
           zerops: Schema.Array(Schema.Struct({ build: variables, run: variables, setup: Schema.String })),
         }),
@@ -798,11 +798,8 @@ describe('ownerEntrySource', () => {
       const rejectListen = (server: EventEmitter) => {
         Object.assign(server, { listen: () => server.emit('error', failure) });
       };
-      const rejected = yield* Effect.tryPromise({
-        catch: (error) => error,
-        try: () => entry.start(4102, rejectListen),
-      }).pipe(Effect.flip);
-      expect(rejected).toBe(failure);
+      const rejected = yield* Effect.tryPromise(() => entry.start(4102, rejectListen)).pipe(Effect.flip);
+      expect(rejected.cause).toBe(failure);
     }),
   );
 

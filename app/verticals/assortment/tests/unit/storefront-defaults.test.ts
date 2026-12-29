@@ -73,7 +73,7 @@ it.effect('refuses another tenant or seller before inspecting its rules', () =>
       { ...input, sellerId: id(9) },
     ]) {
       const error = yield* Effect.flip(
-        readStorefrontDefaults(Schema.decodeUnknownSync(StorefrontDefaultsRequestSchema)(other), {
+        readStorefrontDefaults(yield* Schema.decodeUnknownEffect(StorefrontDefaultsRequestSchema)(other), {
           readKey: storefrontDefaultsRead.descriptor.readKey,
           scope,
           services: { inspect: () => Effect.die('unexpected read') },

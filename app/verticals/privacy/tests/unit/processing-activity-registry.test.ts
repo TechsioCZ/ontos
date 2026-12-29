@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { Array as EffectArray, Effect, Exit, Option, Schema } from 'effect';
 import { resolvePurposeVersionTimeline } from '../../shared/domain/processing-purpose.ts';
 
@@ -521,7 +521,7 @@ const controllerArrangement = (controllers: readonly ControllerRef[]) => {
   };
 };
 
-describe('Processing Activity registry', () => {
+it.layer(NodeCrypto.layer)('Processing Activity registry', (suite) => {
   it('preserves complete Party Controller identity and the pure LE and mixed arrangements', () => {
     for (const controllers of [[partyController], [legalEntityController], [partyController, legalEntityController]]) {
       const arrangement = controllerArrangement(controllers);
@@ -595,7 +595,7 @@ describe('Processing Activity registry', () => {
     }
   });
 
-  it.effect('does not activate historical V1 processing at or after its successor-derived exclusive end', () =>
+  suite.effect('does not activate historical V1 processing at or after its successor-derived exclusive end', () =>
     Effect.gen(function* derivedPurposeActivityPeriod() {
       const first = Option.getOrThrow(Option.fromUndefinedOr(purpose.versions[0]));
       const versions = yield* resolvePurposeVersionTimeline([
@@ -633,10 +633,10 @@ describe('Processing Activity registry', () => {
         expect(Exit.isSuccess(result)).toBe(at === '2026-02-01T00:00:00Z');
       }
       expect(first.effectiveTo).toBeNull();
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('keeps a proposed activity distinct until complete approved inputs activate it', () =>
+  suite.effect('keeps a proposed activity distinct until complete approved inputs activate it', () =>
     Effect.gen(function* rejectsIncompleteActivation() {
       const registry = yield* makeInMemoryProcessingActivityRegistry();
       const created = yield* registry.create(tenantId, purpose.legalEntityId, actor, createInvocationId, {
@@ -658,10 +658,10 @@ describe('Processing Activity registry', () => {
         ),
       );
       expect(Exit.isFailure(transition)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects a Processing Purpose reference from another tenant before persistence', () =>
+  suite.effect('rejects a Processing Purpose reference from another tenant before persistence', () =>
     Effect.gen(function* rejectsCrossTenantPurpose() {
       const registry = yield* makeInMemoryProcessingActivityRegistry();
       const result = yield* Effect.exit(
@@ -674,21 +674,21 @@ describe('Processing Activity registry', () => {
         }),
       );
       expect(Exit.isFailure(result)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects Legal Basis and Retention Rule references from another tenant before persistence', () =>
+  suite.effect('rejects Legal Basis and Retention Rule references from another tenant before persistence', () =>
     Effect.gen(function* rejectsCrossTenantPrerequisites() {
       const registry = yield* makeInMemoryProcessingActivityRegistry();
       const foreignTenantId = '00000000-0000-4000-8000-000000000099';
-      const foreignLegalBasisInput = Schema.decodeUnknownSync(CreateProcessingActivityInputSchema)({
+      const foreignLegalBasisInput = yield* Schema.decodeUnknownEffect(CreateProcessingActivityInputSchema)({
         ...input,
         legalBasisAssignmentRefs: input.legalBasisAssignmentRefs?.map((reference) => ({
           ...reference,
           tenantId: foreignTenantId,
         })),
       });
-      const foreignRetentionInput = Schema.decodeUnknownSync(CreateProcessingActivityInputSchema)({
+      const foreignRetentionInput = yield* Schema.decodeUnknownEffect(CreateProcessingActivityInputSchema)({
         ...input,
         retentionRuleRefs: input.retentionRuleRefs?.map((reference) => ({
           ...reference,
@@ -703,10 +703,10 @@ describe('Processing Activity registry', () => {
       );
       expect(Exit.isFailure(legalBasisResult)).toBe(true);
       expect(Exit.isFailure(retentionResult)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('requires bijective full typed coverage references and owner bindings', () =>
+  suite.effect('requires bijective full typed coverage references and owner bindings', () =>
     Effect.gen(function* rejectsNonExactCoverage() {
       const registry = yield* makeInMemoryProcessingActivityRegistry();
       const activity = yield* registry.create(tenantId, purpose.legalEntityId, actor, createInvocationId, input);
@@ -772,7 +772,7 @@ describe('Processing Activity registry', () => {
       expect(
         processingActivityAuthoritativeCoverageIsReady(
           activity,
-          Schema.decodeUnknownSync(ProcessingActivityAuthoritativeCoverageSchema)({
+          yield* Schema.decodeUnknownEffect(ProcessingActivityAuthoritativeCoverageSchema)({
             ...coverage,
             retentionCoverage: [
               { ...EffectArray.getUnsafe(coverage.retentionCoverage, 0), ruleVersionId: 'retention-version-foreign' },
@@ -802,27 +802,27 @@ describe('Processing Activity registry', () => {
         ),
       ).toBe(false);
 
-      const wrongModule = Schema.decodeUnknownSync(ProcessingActivityAuthoritativeCoverageSchema)({
+      const wrongModule = yield* Schema.decodeUnknownEffect(ProcessingActivityAuthoritativeCoverageSchema)({
         ...coverage,
         dataCategoryRefs: [{ ...coverage.dataCategoryRefs[0], moduleId: 'other.owner' }],
       });
-      const wrongType = Schema.decodeUnknownSync(ProcessingActivityAuthoritativeCoverageSchema)({
+      const wrongType = yield* Schema.decodeUnknownEffect(ProcessingActivityAuthoritativeCoverageSchema)({
         ...coverage,
         dataCategoryRefs: [{ ...coverage.dataCategoryRefs[0], resourceType: 'other.owner.data-category' }],
       });
-      const wrongTenant = Schema.decodeUnknownSync(ProcessingActivityAuthoritativeCoverageSchema)({
+      const wrongTenant = yield* Schema.decodeUnknownEffect(ProcessingActivityAuthoritativeCoverageSchema)({
         ...coverage,
         dataCategoryRefs: [{ ...coverage.dataCategoryRefs[0], tenantId: '00000000-0000-4000-8000-000000000099' }],
       });
-      const wrongOwner = Schema.decodeUnknownSync(ProcessingActivityAuthoritativeCoverageSchema)({
+      const wrongOwner = yield* Schema.decodeUnknownEffect(ProcessingActivityAuthoritativeCoverageSchema)({
         ...coverage,
         ownerCapabilityBindings: [{ ...coverage.ownerCapabilityBindings[0], ownerModuleId: 'other.owner' }],
       });
-      const wrongRecipient = Schema.decodeUnknownSync(ProcessingActivityAuthoritativeCoverageSchema)({
+      const wrongRecipient = yield* Schema.decodeUnknownEffect(ProcessingActivityAuthoritativeCoverageSchema)({
         ...coverage,
         recipientRefs: [{ ...coverage.recipientRefs[0], resourceType: 'other.owner.recipient' }],
       });
-      const wrongTransfer = Schema.decodeUnknownSync(ProcessingActivityAuthoritativeCoverageSchema)({
+      const wrongTransfer = yield* Schema.decodeUnknownEffect(ProcessingActivityAuthoritativeCoverageSchema)({
         ...coverage,
         recipientTransfers: [
           {
@@ -836,7 +836,9 @@ describe('Processing Activity registry', () => {
           },
         ],
       });
-      const duplicateTransferReference = Schema.decodeUnknownSync(ProcessingActivityAuthoritativeCoverageSchema)({
+      const duplicateTransferReference = yield* Schema.decodeUnknownEffect(
+        ProcessingActivityAuthoritativeCoverageSchema,
+      )({
         ...coverage,
         recipientTransfers: [
           {
@@ -867,10 +869,10 @@ describe('Processing Activity registry', () => {
           ),
         ).toBe(false);
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect(
+  suite.effect(
     'rejects applicability authority for another controller, purpose, version, tenant, legal entity, or time',
     () =>
       Effect.gen(function* rejectsForeignApplicabilityAuthority() {
@@ -916,7 +918,7 @@ describe('Processing Activity registry', () => {
         ];
 
         for (const undecodedForeignDecision of decisions) {
-          const foreignDecision = Schema.decodeUnknownSync(PrivacyApplicabilityDecisionSchema)(
+          const foreignDecision = yield* Schema.decodeUnknownEffect(PrivacyApplicabilityDecisionSchema)(
             undecodedForeignDecision,
           );
           const foreignPrerequisites = {
@@ -948,10 +950,10 @@ describe('Processing Activity registry', () => {
           );
           expect(Exit.isFailure(transition)).toBe(true);
         }
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('does not resurrect an older APPLICABLE decision after a newer exact-scope UNRESOLVED decision', () =>
+  suite.effect('does not resurrect an older APPLICABLE decision after a newer exact-scope UNRESOLVED decision', () =>
     Effect.gen(function* rejectsStaleApplicableDecision() {
       const registry = yield* makeInMemoryProcessingActivityRegistry({
         resolvePrerequisites: (activity) => {
@@ -984,7 +986,7 @@ describe('Processing Activity registry', () => {
         ),
       );
       expect(Exit.isFailure(transition)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
   it('rejects foreign module and resource-type aliases in prerequisite references', () => {
@@ -1012,7 +1014,7 @@ describe('Processing Activity registry', () => {
     ).toThrow();
   });
 
-  it.effect('requires explicit applicability and prevents resurrection after ending', () =>
+  suite.effect('requires explicit applicability and prevents resurrection after ending', () =>
     Effect.gen(function* preventsResurrection() {
       const registry = yield* makeInMemoryProcessingActivityRegistry({
         resolvePrerequisites: (activity) => Effect.succeed(resolvedPrerequisites(activity)),
@@ -1052,10 +1054,10 @@ describe('Processing Activity registry', () => {
         ),
       );
       expect(Exit.isFailure(resurrection)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects lifecycle jumps outside the governed transition matrix', () =>
+  suite.effect('rejects lifecycle jumps outside the governed transition matrix', () =>
     Effect.gen(function* rejectsInvalidLifecycleJump() {
       const registry = yield* makeInMemoryProcessingActivityRegistry();
       const created = yield* registry.create(tenantId, purpose.legalEntityId, actor, createInvocationId, input);
@@ -1072,6 +1074,6 @@ describe('Processing Activity registry', () => {
         ),
       );
       expect(Exit.isFailure(rejected)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

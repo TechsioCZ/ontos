@@ -141,70 +141,75 @@ it('lets a Checkout step run only in a selected company, like every customer cha
   expect(cartOwnerAuthorityPlan(planInput(tenantOnly))).toStrictEqual({ kind: 'denied' });
 });
 
-it.effect('replays a saved review only to a caller who may still prepare it, never on the read right alone', () =>
-  Effect.gen(function* readRightAlone() {
-    const prepare = yield* freshReceipt({ catalog: [], checkoutAuthority: 'PREPARE', disclosure: 'CONTENT' });
-    const readOnly = yield* freshReceipt({ catalog: [], checkoutAuthority: 'READ', disclosure: 'CONTENT' });
-    const acknowledgement = yield* freshReceipt({
-      catalog: [],
-      checkoutAuthority: 'SUBMIT',
-      disclosure: 'ACKNOWLEDGEMENT_ONLY',
-    });
-    expect(yield* replay(payloadOf(reviewIntent, prepare))).toBe('verified');
-    expect(yield* replay(payloadOf(reviewIntent, readOnly))).toBe('denied');
-    // a saved READ reply may hold the stored choices too: the read right alone never releases it
-    expect(yield* replay(payloadOf({ kind: 'READ' }, readOnly))).toBe('denied');
-    expect(yield* replay(payloadOf(reviewIntent, acknowledgement))).toBe('denied');
-  }).pipe(Effect.provide(receiptKeyLive)),
-);
+it.layer(receiptKeyLive)((suite) => {
+  suite.effect('replays a saved review only to a caller who may still prepare it, never on the read right alone', () =>
+    Effect.gen(function* readRightAlone() {
+      const prepare = yield* freshReceipt({ catalog: [], checkoutAuthority: 'PREPARE', disclosure: 'CONTENT' });
+      const readOnly = yield* freshReceipt({ catalog: [], checkoutAuthority: 'READ', disclosure: 'CONTENT' });
+      const acknowledgement = yield* freshReceipt({
+        catalog: [],
+        checkoutAuthority: 'SUBMIT',
+        disclosure: 'ACKNOWLEDGEMENT_ONLY',
+      });
+      expect(yield* replay(payloadOf(reviewIntent, prepare))).toBe('verified');
+      expect(yield* replay(payloadOf(reviewIntent, readOnly))).toBe('denied');
+      // a saved READ reply may hold the stored choices too: the read right alone never releases it
+      expect(yield* replay(payloadOf({ kind: 'READ' }, readOnly))).toBe('denied');
+      expect(yield* replay(payloadOf(reviewIntent, acknowledgement))).toBe('denied');
+    }),
+  );
 
-it.effect('releases the result of a submission only while the submit right still holds', () =>
-  Effect.gen(function* submitRight() {
-    const submit = yield* freshReceipt({ catalog: [], checkoutAuthority: 'SUBMIT', disclosure: 'CONTENT' });
-    const prepare = yield* freshReceipt({ catalog: [], checkoutAuthority: 'PREPARE', disclosure: 'CONTENT' });
-    expect(yield* replay(payloadOf({ kind: 'SUBMIT', reviewId }, submit))).toBe('verified');
-    expect(yield* replay(payloadOf({ kind: 'RECOVER', reviewId }, submit))).toBe('verified');
-    expect(yield* replay(payloadOf({ kind: 'SUBMIT', reviewId }, prepare))).toBe('denied');
-    expect(yield* replay(payloadOf({ kind: 'RECOVER', reviewId }, prepare))).toBe('denied');
-  }).pipe(Effect.provide(receiptKeyLive)),
-);
+  suite.effect('releases the result of a submission only while the submit right still holds', () =>
+    Effect.gen(function* submitRight() {
+      const submit = yield* freshReceipt({ catalog: [], checkoutAuthority: 'SUBMIT', disclosure: 'CONTENT' });
+      const prepare = yield* freshReceipt({ catalog: [], checkoutAuthority: 'PREPARE', disclosure: 'CONTENT' });
+      expect(yield* replay(payloadOf({ kind: 'SUBMIT', reviewId }, submit))).toBe('verified');
+      expect(yield* replay(payloadOf({ kind: 'RECOVER', reviewId }, submit))).toBe('verified');
+      expect(yield* replay(payloadOf({ kind: 'SUBMIT', reviewId }, prepare))).toBe('denied');
+      expect(yield* replay(payloadOf({ kind: 'RECOVER', reviewId }, prepare))).toBe('denied');
+    }),
+  );
 
-it.effect('binds the replay to the very Cart and holder the step named, whether OPEN or CLOSED', () =>
-  Effect.gen(function* holderBinding() {
-    const submit = yield* freshReceipt({ catalog: [], checkoutAuthority: 'SUBMIT', disclosure: 'CONTENT' });
-    const payload = payloadOf({ kind: 'SUBMIT', reviewId }, submit);
-    const verdict = yield* verifyCheckoutReplay(replayInput(payload));
-    expect(verdict).toMatchObject({ kind: 'verified', payload: { cartId } });
-    const { holder } = payload.scope;
-    expect(recordedForHolder(holder, ownCart)).toBe(true);
-    expect(recordedForHolder(holder, [])).toBe(false);
-    expect(recordedForHolder(holder, [...ownCart, ...ownCart])).toBe(false);
-    expect(
-      recordedForHolder(holder, [
-        { creatorPrincipalId: '20000000-0000-4000-8000-0000000000b2', guestSessionRef: null },
-      ]),
-    ).toBe(false);
-    expect(recordedForHolder(holder, [{ creatorPrincipalId: null, guestSessionRef: 'session' }])).toBe(false);
-    const guest = { continuity: { guestEvidenceRef: 'evidence', guestSessionRef: 'session' }, kind: 'GUEST' } as const;
-    expect(recordedForHolder(guest, [{ creatorPrincipalId: null, guestSessionRef: 'session' }])).toBe(true);
-    expect(recordedForHolder(guest, [{ creatorPrincipalId: null, guestSessionRef: 'another-session' }])).toBe(false);
-    // another Storefront or another Principal is refused before any owner is asked
-    expect(
-      yield* replay(payload, { ...operational, trustedStorefrontId: '70000000-0000-4000-8000-000000000002' }),
-    ).toBe('denied');
-    expect(yield* replay(payload, { ...operational, principalId: '20000000-0000-4000-8000-0000000000b2' })).toBe(
-      'denied',
-    );
-  }).pipe(Effect.provide(receiptKeyLive)),
-);
+  suite.effect('binds the replay to the very Cart and holder the step named, whether OPEN or CLOSED', () =>
+    Effect.gen(function* holderBinding() {
+      const submit = yield* freshReceipt({ catalog: [], checkoutAuthority: 'SUBMIT', disclosure: 'CONTENT' });
+      const payload = payloadOf({ kind: 'SUBMIT', reviewId }, submit);
+      const verdict = yield* verifyCheckoutReplay(replayInput(payload));
+      expect(verdict).toMatchObject({ kind: 'verified', payload: { cartId } });
+      const { holder } = payload.scope;
+      expect(recordedForHolder(holder, ownCart)).toBe(true);
+      expect(recordedForHolder(holder, [])).toBe(false);
+      expect(recordedForHolder(holder, [...ownCart, ...ownCart])).toBe(false);
+      expect(
+        recordedForHolder(holder, [
+          { creatorPrincipalId: '20000000-0000-4000-8000-0000000000b2', guestSessionRef: null },
+        ]),
+      ).toBe(false);
+      expect(recordedForHolder(holder, [{ creatorPrincipalId: null, guestSessionRef: 'session' }])).toBe(false);
+      const guest = {
+        continuity: { guestEvidenceRef: 'evidence', guestSessionRef: 'session' },
+        kind: 'GUEST',
+      } as const;
+      expect(recordedForHolder(guest, [{ creatorPrincipalId: null, guestSessionRef: 'session' }])).toBe(true);
+      expect(recordedForHolder(guest, [{ creatorPrincipalId: null, guestSessionRef: 'another-session' }])).toBe(false);
+      // another Storefront or another Principal is refused before any owner is asked
+      expect(
+        yield* replay(payload, { ...operational, trustedStorefrontId: '70000000-0000-4000-8000-000000000002' }),
+      ).toBe('denied');
+      expect(yield* replay(payload, { ...operational, principalId: '20000000-0000-4000-8000-0000000000b2' })).toBe(
+        'denied',
+      );
+    }),
+  );
 
-it.effect('answers unavailable, never a reply, when the fresh proof cannot be opened', () =>
-  Effect.gen(function* unopenable() {
-    const forged = `cart:candidate-receipt:${'A'.repeat(8)}.${'B'.repeat(43)}`;
-    expect(yield* replay(payloadOf({ kind: 'SUBMIT', reviewId }, forged))).toBe('unavailable');
-    expect(yield* replay(payloadOf({ kind: 'SUBMIT', reviewId }))).toBe('unavailable');
-  }).pipe(Effect.provide(receiptKeyLive)),
-);
+  suite.effect('answers unavailable, never a reply, when the fresh proof cannot be opened', () =>
+    Effect.gen(function* unopenable() {
+      const forged = `cart:candidate-receipt:${'A'.repeat(8)}.${'B'.repeat(43)}`;
+      expect(yield* replay(payloadOf({ kind: 'SUBMIT', reviewId }, forged))).toBe('unavailable');
+      expect(yield* replay(payloadOf({ kind: 'SUBMIT', reviewId }))).toBe('unavailable');
+    }),
+  );
+});
 
 it.effect('refuses a replay whose owner facts are missing or altered', () =>
   Effect.gen(function* missingFacts() {

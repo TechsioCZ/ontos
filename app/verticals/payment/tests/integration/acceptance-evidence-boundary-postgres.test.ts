@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -61,9 +61,6 @@ import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
  * the foundation aggregate primitives (their creating Actions are other lanes' acceptance).
  * Permission and context access are opened: their matrix is the #1153 acceptance suites' subject.
  */
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 /** The exact GoPay account binding of `GATEWAY_BINDING` as the provider presents itself. */
 const GOPAY_SOURCE = {
@@ -178,7 +175,7 @@ const boundaryScenario = Effect.fn('AcceptanceEvidenceBoundary.scenario')(functi
           transport: { correlationId: 'payment-boundary-issue', idempotencyKey: randomUUID() },
         }),
       ),
-      Effect.provide(owners.layer),
+      Effect.provideContext(owners.context),
     );
 
   const validateProof = (authorizationId: string, binding: PaymentAuthorizationBinding) =>
@@ -191,7 +188,7 @@ const boundaryScenario = Effect.fn('AcceptanceEvidenceBoundary.scenario')(functi
           transport: { correlationId: 'payment-boundary-validate' },
         }),
       ),
-      Effect.provide(owners.layer),
+      Effect.provideContext(owners.context),
     );
 
   const outcomeChanges = evidence
@@ -261,10 +258,10 @@ const provenCollection = Effect.fn('AcceptanceEvidenceBoundary.provenCollection'
   return { ...confirmed, authorizationId: issued.proof.authorizationId, binding };
 });
 
-it.live(
-  '#1151 the accept Action refuses a gateway statement whose exact source binding has no configured authority',
-  () =>
-    native(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1151 the accept Action refuses a gateway statement whose exact source binding has no configured authority',
+    () =>
       Effect.gen(function* unconfiguredBindingRefused() {
         const scenario = yield* boundaryScenario();
         const payment = yield* scenario.evidence.createPayment();
@@ -293,13 +290,11 @@ it.live(
         ]);
         expect(yield* scenario.outcomeChanges).toEqual([]);
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1151 Duplicate and corroborating observations through the accept Action describe one effect and count once',
-  () =>
-    native(
+  suite.effect(
+    '#1151 Duplicate and corroborating observations through the accept Action describe one effect and count once',
+    () =>
       Effect.gen(function* duplicateAndCorroborating() {
         const scenario = yield* boundaryScenario();
         const { callback, collect, payment, receipt } = yield* confirmedCollection(scenario);
@@ -329,13 +324,11 @@ it.live(
           corroboration.observationId,
         ]);
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1151 Late refund through the accept Action keeps the collection and the validation Read refuses the stale proof',
-  () =>
-    native(
+  suite.effect(
+    '#1151 Late refund through the accept Action keeps the collection and the validation Read refuses the stale proof',
+    () =>
       Effect.gen(function* lateRefund() {
         const scenario = yield* boundaryScenario();
         const { authorizationId, binding, collect, payment } = yield* provenCollection(scenario);
@@ -387,13 +380,11 @@ it.live(
         expect(validation.outcome).toBe('NOT_VALID');
         expect(validation.reasons).toContain('COVERAGE_REVISION_CHANGED');
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1151 A source corrects a statement through the accept Action: the collection reopens to CONFLICT, history keeps the original, the proof dies',
-  () =>
-    native(
+  suite.effect(
+    '#1151 A source corrects a statement through the accept Action: the collection reopens to CONFLICT, history keeps the original, the proof dies',
+    () =>
       Effect.gen(function* sourceCorrection() {
         const scenario = yield* boundaryScenario();
         const { authorizationId, binding, collect, payment, receipt } = yield* provenCollection(scenario);
@@ -442,13 +433,11 @@ it.live(
         const debt = yield* scenario.evidence.debt({ paymentId: payment.paymentId });
         expect(debt.openCases.map((open) => open.caseId)).toEqual([correction.reconciliationCaseId]);
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1151 a partial source correction through the accept Action reduces Current coverage without a refund operation',
-  () =>
-    native(
+  suite.effect(
+    '#1151 a partial source correction through the accept Action reduces Current coverage without a refund operation',
+    () =>
       Effect.gen(function* partialCorrection() {
         const scenario = yield* boundaryScenario();
         const { authorizationId, binding, collect, payment, receipt } = yield* provenCollection(scenario);
@@ -475,13 +464,11 @@ it.live(
         expect(validation.outcome).toBe('NOT_VALID');
         expect(validation.reasons).toContain('COVERAGE_REVISION_CHANGED');
       }),
-    ),
-);
+  );
 
-it.live(
-  '#1151 Late gateway callback through the accept Action under R2 resolves the original R1 operation and records R2 separately',
-  () =>
-    native(
+  suite.effect(
+    '#1151 Late gateway callback through the accept Action under R2 resolves the original R1 operation and records R2 separately',
+    () =>
       Effect.gen(function* lateCallbackUnderR2() {
         // The unknown effect arises under the compatible R2, so R2 is the release that tracks it.
         yield* installPaymentTestCompositionAuthority(COMPOSITION_R2);
@@ -558,5 +545,5 @@ it.live(
           toOutcome: 'EFFECT_CONFIRMED',
         });
       }),
-    ),
-);
+  );
+});

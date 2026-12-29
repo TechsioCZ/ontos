@@ -1,5 +1,4 @@
 import { verifyCounterpartyDiscoveryCoverageOperation } from '@app/assortment-contracts/verify-counterparty-discovery-coverage';
-import { verifyGuestDiscoveryCoverageOperation } from '@app/assortment-contracts/verify-guest-discovery-coverage';
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { formatDiscoveryClassificationBasis } from '@app/catalog-selection-contracts/discovery-classifications-contract';
 import type { ProductRef } from '@app/catalog-selection-contracts/resources/product';
@@ -605,6 +604,9 @@ const fixture = Effect.fnUntraced(function* fixture({
   const memo = Context.get(services, StorefrontFastPathMemo);
   /** The storefront address lookup of this attempt's page, when the scenario says a deployment has one. */
   let lookup: StorefrontAddressesLookupServiceContract | undefined;
+  const deniedAdmission = yield* Schema.decodeUnknownEffect(signedInStorefrontDiscoveryContextOperation.response)({
+    outcome: 'DENIED',
+  });
   const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     lookup === undefined
       ? effect.pipe(Effect.provideService(DiscoveryReadStores, stores), Effect.provide(services))
@@ -728,11 +730,7 @@ const fixture = Effect.fnUntraced(function* fixture({
           const at = yield* DateTime.now;
           return {
             _tag: 'Ok',
-            value: Schema.decodeUnknownSync(verifyGuestDiscoveryCoverageOperation.response)({
-              status: 'CURRENT',
-              validFrom: DateTime.formatIso(at),
-              validUntil: DateTime.formatIso(DateTime.add(at, { minutes: 1 })),
-            }),
+            value: { status: 'CURRENT', validFrom: at, validUntil: DateTime.add(at, { minutes: 1 }) },
           } as const;
         }),
       guest: () =>
@@ -758,9 +756,7 @@ const fixture = Effect.fnUntraced(function* fixture({
           }
           return {
             _tag: 'Ok',
-            value: Schema.decodeUnknownSync(signedInStorefrontDiscoveryContextOperation.response)({
-              outcome: 'DENIED',
-            }),
+            value: deniedAdmission,
           } as const;
         }),
     };
@@ -1142,7 +1138,8 @@ it.effect("ends a business buyer's read at its caller's deadline while an owner 
   Effect.gen(function* silentOwners() {
     const attempts = yield* fixture();
     type Attempt = ReturnType<typeof attempts>;
-    const reads: readonly ((attempt: Attempt) => Effect.Effect<unknown, unknown>)[] = [
+    type Read = ReturnType<Attempt['listing' | 'search' | 'suggest']>;
+    const reads: readonly ((attempt: Attempt) => Effect.Effect<Effect.Success<Read>, Effect.Error<Read>>)[] = [
       (attempt) => attempt.listing({ ...listingRequest, ...buyer('A') }),
       (attempt) => attempt.search({ ...searchRequest, ...buyer('A') }),
       (attempt) => attempt.suggest({ ...searchRequest, ...buyer('A') }),

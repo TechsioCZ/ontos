@@ -8,7 +8,7 @@ import { exchange } from './http.mts';
 import type { Exchange, JsonBody, JsonValue } from './http.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
 import { OTHER_WHITESPACE, QUERY_MAXIMUM, boundCases, runQuestionBoundChecks, wordsOfLength } from './questions.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The bound questions of every Guest route judged from answers DEV could give (#1642, #1630): a question cut down to
@@ -169,7 +169,7 @@ it.effect('passes each bound question only with its own outcome and an answer th
     expect(asked[0]).toEqual({ body: { limit: 24, locale: 'cs', query: OTHER_WHITESPACE }, route: 'listing' });
     expect(asked[14]?.body).toEqual({ locale: 'cs', query: wordsOfLength(token, QUERY_MAXIMUM) });
     expect(checks[4]?.fields).toMatchObject({ characters: 200, disclosed: 'none', outcome: NO_RESULTS, total: 0 });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails a cut question, a refused legal one and a problem with results, and waits out a declared 503', () =>
@@ -216,7 +216,7 @@ it.effect('fails a cut question, a refused legal one and a problem with results,
       [null, null, 'PASS'],
     ]);
     expect(checks[15]?.fields).toEqual({ catchingUp: 0, lost: 0, unavailable: 1, undeclared: 0 });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('reports a longest legal question still unavailable at the bound as unavailable, never no results', () =>
@@ -230,5 +230,5 @@ it.effect('reports a longest legal question still unavailable at the bound as un
     const checks = yield* (yield* ProofRecorder).checks;
     expect(checks[4]).toMatchObject({ fields: { outcome: 'unavailable' }, httpStatus: 503, verdict: 'FAIL' });
     expect(checks[15]).toMatchObject({ fields: { unavailable: 5 }, verdict: 'PASS' });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );

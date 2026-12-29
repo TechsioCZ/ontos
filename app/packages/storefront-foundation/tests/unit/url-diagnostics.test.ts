@@ -33,7 +33,10 @@ const capturing = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
   });
   return {
     entries,
-    run: effect.pipe(Effect.provide(Logger.layer([logger])), Effect.provideService(References.MinimumLogLevel, 'Info')),
+    run: effect.pipe(
+      Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
+      Effect.provideService(References.MinimumLogLevel, 'Info'),
+    ),
   };
 };
 
@@ -146,7 +149,7 @@ it.effect('writes the cause of a defect through the redacting logger without a c
     const answered = yield* served
       .resolve({ rawPath: productPath, rawQuery: `variant=${uuid(20)}` })
       .pipe(
-        Effect.provide(Logger.layer([redactingLogger([Redacted.make(secret)])])),
+        Effect.provideService(Logger.CurrentLoggers, new Set([redactingLogger([Redacted.make(secret)])])),
         Effect.provideService(Console.Console, lineConsole),
         Effect.provideService(References.MinimumLogLevel, 'Info'),
       );

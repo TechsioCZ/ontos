@@ -134,23 +134,26 @@ beforeEach(() => {
 
 it.live('a cold company-qualified link opens the real person detail and its existing administration actions', () =>
   Effect.gen(function* qualifiedColdLink() {
+    yield* Layer.build(network);
     yield* mountPeople(`person=${companyId}.${principalId}`);
     yield* Effect.promise(() => screen.findByRole('dialog', { name: 'Jana Nováková' }));
     expect(screen.getByRole('dialog').querySelectorAll('button.w-full')).toHaveLength(2);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a link qualified with another company is refused instead of selecting the same principal locally', () =>
   Effect.gen(function* foreignCompany() {
+    yield* Layer.build(network);
     yield* mountPeople(`person=${otherCompanyId}.${principalId}`);
     yield* Effect.promise(() => screen.findByRole('alert'));
     yield* networkIdle;
     expect(screen.queryByRole('dialog')).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a malformed person link is refused while a valid agent link keeps its own tab', () =>
   Effect.gen(function* malformedPerson() {
+    yield* Layer.build(network);
     yield* mountPeople('agent=00000000-0000-4000-8000-000000000099&person=broken-person');
     // The directory read the page started has been answered, so a person it wrongly selected would be open by now.
     yield* networkIdle;
@@ -161,31 +164,34 @@ it.live('a malformed person link is refused while a valid agent link keeps its o
         ?.getAttribute('aria-pressed'),
     ).toBe('true');
     expect(screen.queryByRole('dialog')).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a qualified person absent from the governed directory stays a truthful missing state', () =>
   Effect.gen(function* missingPerson() {
+    yield* Layer.build(network);
     yield* mountPeople(`person=${companyId}.${missingPrincipalId}`);
     yield* Effect.promise(() => screen.findByRole('alert'));
     yield* networkIdle;
     expect(screen.queryByRole('dialog')).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a forbidden governed directory read shows its denial and never claims or opens a person', () =>
   Effect.gen(function* forbiddenRead() {
+    yield* Layer.build(network);
     directoryAnswer = Effect.fail(forbidden);
     yield* mountPeople(`person=${companyId}.${principalId}`);
     yield* Effect.promise(() => screen.findByRole('alert'));
     yield* networkIdle;
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByRole('table')).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a refused reread removes a previously opened person and administration actions', () =>
   Effect.gen(function* refusedReread() {
+    yield* Layer.build(network);
     yield* mountPeople(`person=${companyId}.${principalId}`);
     yield* Effect.promise(() => screen.findByRole('dialog', { name: 'Jana Nováková' }));
     directoryAnswer = Effect.fail(forbidden);
@@ -198,13 +204,14 @@ it.live('a refused reread removes a previously opened person and administration 
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.queryByText(person.displayName)).toBeNull();
     expect(screen.queryByRole('menuitem')).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a row with the same principal but another company membership is not the linked person', () =>
   Effect.gen(function* foreignMembership() {
+    yield* Layer.build(network);
     directoryAnswer = Effect.succeed(
-      Schema.decodeUnknownSync(PeopleListResponseSchema)({
+      yield* Schema.decodeUnknownEffect(PeopleListResponseSchema)({
         ...list,
         items: [{ ...person, selectedCompanyMembership: { ...membership, legalEntityId: otherCompanyId } }],
       }),
@@ -213,13 +220,14 @@ it.live('a row with the same principal but another company membership is not the
     yield* Effect.promise(() => screen.findByRole('alert'));
     yield* networkIdle;
     expect(screen.queryByRole('dialog')).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a row from another tenant is not the linked person', () =>
   Effect.gen(function* foreignTenant() {
+    yield* Layer.build(network);
     directoryAnswer = Effect.succeed(
-      Schema.decodeUnknownSync(PeopleListResponseSchema)({
+      yield* Schema.decodeUnknownEffect(PeopleListResponseSchema)({
         ...list,
         items: [{ ...person, principalRef: { ...principalRef, tenantId: otherTenantId } }],
       }),
@@ -228,22 +236,24 @@ it.live('a row from another tenant is not the linked person', () =>
     yield* Effect.promise(() => screen.findByRole('alert'));
     yield* networkIdle;
     expect(screen.queryByRole('dialog')).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('the existing people page still lists people without a deep link', () =>
   Effect.gen(function* existingPage() {
+    yield* Layer.build(network);
     yield* mountPeople();
     yield* Effect.promise(() => screen.findByRole('table'));
     expect(screen.getByText('Jana Nováková')).toBeDefined();
     yield* networkIdle;
     expect(screen.queryByRole('dialog')).toBeNull();
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('the existing unqualified person bookmark keeps working', () =>
   Effect.gen(function* legacyBookmark() {
+    yield* Layer.build(network);
     yield* mountPeople(`person=${principalId}`);
     yield* Effect.promise(() => screen.findByRole('dialog', { name: 'Jana Nováková' }));
-  }).pipe(Effect.provide(network)),
+  }),
 );

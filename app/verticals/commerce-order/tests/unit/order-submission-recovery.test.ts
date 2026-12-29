@@ -52,7 +52,7 @@ it.effect('checks caller and holder before Cart, and never opens an Order transa
     const run = (subject: typeof scope, input = request) => runCommitmentState(input, { ...owner, scope: subject });
     const payment = verifiedScope({ trustedStorefrontId: storefrontId }, { actor: moduleActor('payment') });
     expect(yield* run(payment).pipe(Effect.flip)).toMatchObject({ code: 'read_handler_not_found' });
-    const other = Schema.decodeUnknownSync(OrderRecoveryRequestSchema)({
+    const other = yield* Schema.decodeUnknownEffect(OrderRecoveryRequestSchema)({
       recovery: {
         ...request.recovery,
         scope: {
@@ -198,7 +198,7 @@ it.effect('admits only own recovery for a first-hop Commerce session and denies 
     const ownPurchase = forBuyer(customer.principalId);
     const owner = acceptedPurchase(ownPurchase);
     const runtime = { ...owner, scope: customer };
-    const terminal = Schema.decodeUnknownSync(OrderTerminalNonCommitRequestSchema)({
+    const terminal = yield* Schema.decodeUnknownEffect(OrderTerminalNonCommitRequestSchema)({
       terminalNonCommit: { attemptId: 'attempt', purchaseCorrelationId: reference },
     });
     expect(yield* runCommitmentState(terminal, runtime).pipe(Effect.flip)).toMatchObject({

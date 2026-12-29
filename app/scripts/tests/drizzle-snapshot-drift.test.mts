@@ -77,27 +77,26 @@ const driftOf = Effect.fn('DrizzleSnapshotDrift.driftOf')(function* driftOf(owne
     : Option.some(`${owner}: newest snapshots under ${out} differ from the declared schema (${generated.join(', ')})`);
 });
 
-it.live(
-  'every owner newest migration snapshot describes its declared schema',
-  () =>
-    Effect.gen(function* everyOwnerSnapshot() {
-      const fs = yield* FileSystem.FileSystem;
-      const groups = yield* Effect.forEach(
-        OWNER_GROUPS,
-        (group) =>
-          fs.readDirectory(`${appRoot}${group}`).pipe(Effect.map((names) => names.map((name) => `${group}/${name}`))),
-        { concurrency: OWNER_GROUPS.length },
-      );
-      const candidates = groups.flat().toSorted();
-      const configured = yield* Effect.forEach(
-        candidates,
-        (owner) => fs.exists(`${appRoot}${owner}/drizzle.config.ts`),
-        { concurrency: 8 },
-      );
-      const owners = candidates.filter((_owner, index) => configured[index] === true);
-      expect(owners.length).toBeGreaterThan(30);
-      const drift = yield* Effect.forEach(owners, (owner) => Effect.scoped(driftOf(owner)), { concurrency: 4 });
-      expect(drift.flatMap((finding) => Option.toArray(finding))).toEqual([]);
-    }).pipe(Effect.provide(NodeServices.layer)),
-  { timeout: 600_000 },
-);
+const everyOwnerSnapshotCase = Effect.gen(function* everyOwnerSnapshot() {
+  const fs = yield* FileSystem.FileSystem;
+  const groups = yield* Effect.forEach(
+    OWNER_GROUPS,
+    (group) =>
+      fs.readDirectory(`${appRoot}${group}`).pipe(Effect.map((names) => names.map((name) => `${group}/${name}`))),
+    { concurrency: OWNER_GROUPS.length },
+  );
+  const candidates = groups.flat().toSorted();
+  const configured = yield* Effect.forEach(candidates, (owner) => fs.exists(`${appRoot}${owner}/drizzle.config.ts`), {
+    concurrency: 8,
+  });
+  const owners = candidates.filter((_owner, index) => configured[index] === true);
+  expect(owners.length).toBeGreaterThan(30);
+  const drift = yield* Effect.forEach(owners, (owner) => Effect.scoped(driftOf(owner)), { concurrency: 4 });
+  expect(drift.flatMap((finding) => Option.toArray(finding))).toEqual([]);
+});
+
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('every owner newest migration snapshot describes its declared schema', () => everyOwnerSnapshotCase, {
+    timeout: 600_000,
+  });
+});

@@ -113,15 +113,19 @@ it.live('rejects a correctly signed wrong-audience assertion without redeeming i
           keys: [{ ...publicKey.export({ format: 'jwk' }), alg: 'EdDSA', kid: 'privacy-test', use: 'sig' }],
         }),
       };
-      const verification = (bearer: string) =>
-        verifyActionPrincipal(Redacted.make(`Bearer ${bearer}`), { environment, redemption }).pipe(
-          Effect.provide(GatewayPrincipalVerifierLive),
-          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
-          Effect.provideService(
-            ActiveApplicationCompositionService,
-            makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-          ),
-        );
+      const verification = Effect.fn('PrivacyGatewayTest.verify')(
+        function* verify(bearer: string) {
+          const verifier = yield* Layer.build(GatewayPrincipalVerifierLive);
+          return yield* verifyActionPrincipal(Redacted.make(`Bearer ${bearer}`), { environment, redemption }).pipe(
+            Effect.provideContext(verifier),
+          );
+        },
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
+        Effect.provideService(
+          ActiveApplicationCompositionService,
+          makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+        ),
+      );
       const failure = yield* verification(token).pipe(Effect.flip);
       expect(Schema.is(ActionPrincipalScopeErrorSchema)(failure)).toBe(true);
       expect(

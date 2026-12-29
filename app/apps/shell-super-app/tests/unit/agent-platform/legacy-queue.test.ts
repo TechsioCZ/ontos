@@ -9,7 +9,7 @@ import {
 import { makeModuleContractFixture } from '@app/core-runtime/testing/module-contract';
 import { GatewayContextClaimsSchema } from '@app/shared-contracts';
 import { NodeHttpServer } from '@effect/platform-node';
-import { DateTime, Effect, Layer, Match, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Match, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
@@ -134,11 +134,9 @@ const legacyOwner = Effect.gen(function* serveLegacyOwner() {
   }).pipe(Layer.provide(scopeGrantRegistrarLayer()));
   return {
     commands,
-    layer: Layer.mergeAll(
-      Layer.succeed(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(load)),
-      Layer.succeed(AgentReadRequestIdentity, { correlationId: 'legacy-command' }),
-      makeInstalledModuleCatalogLayer(load),
-      issuer,
+    context: (yield* Layer.build(Layer.mergeAll(makeInstalledModuleCatalogLayer(load), issuer))).pipe(
+      Context.add(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(load)),
+      Context.add(AgentReadRequestIdentity, { correlationId: 'legacy-command' }),
     ),
     requests,
   };
@@ -155,8 +153,8 @@ it.live('generates native command keys lazily and runs decisions on the Action o
     const decide = decideLegacy(principal, 'crm', ['change-a'], 'approve', '  Reviewed  ');
     const revert = revertLegacy(principal, 'crm', 'batch-a', '  Restore  ');
     expect(uuidCalls).toBe(0);
-    yield* decide.pipe(Effect.provideService(SecureRandom.SecureRandom, random), Effect.provide(owner.layer));
-    yield* revert.pipe(Effect.provideService(SecureRandom.SecureRandom, random), Effect.provide(owner.layer));
+    yield* decide.pipe(Effect.provideService(SecureRandom.SecureRandom, random), Effect.provideContext(owner.context));
+    yield* revert.pipe(Effect.provideService(SecureRandom.SecureRandom, random), Effect.provideContext(owner.context));
     expect(uuidCalls).toBe(2);
     expect(owner.commands).toEqual([
       {
@@ -184,11 +182,11 @@ it.live('keeps blank decision notes and short revert notes out of the command', 
     const owner = yield* legacyOwner;
     yield* decideLegacy(principal, 'crm', ['change-a'], 'reject', ' ').pipe(
       Effect.provideService(SecureRandom.SecureRandom, fixedRandom),
-      Effect.provide(owner.layer),
+      Effect.provideContext(owner.context),
     );
     yield* revertLegacy(principal, 'crm', 'batch-a', ' x ').pipe(
       Effect.provideService(SecureRandom.SecureRandom, fixedRandom),
-      Effect.provide(owner.layer),
+      Effect.provideContext(owner.context),
     );
     expect(owner.commands).toHaveLength(2);
     for (const { command } of owner.commands) {

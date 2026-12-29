@@ -11,7 +11,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { Context, DateTime, Effect, Layer, Option, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
-import { TestClock } from 'effect/testing';
+
 import { expect, it } from 'effect-rstest';
 
 import { PartyDetailApi } from '@app/party-registry/api';
@@ -160,12 +160,14 @@ it.effect('fails closed when the owner operation is unavailable or the request s
   }),
 );
 
-it.effect('installs the owner adapter as a production-injectable factory', () =>
-  Effect.gen(function* verifyLayer() {
-    const factory = yield* PartyRegistryRetailPartyResolverFactory;
-    expect(Predicate.isFunction(factory.make)).toBe(true);
-  }).pipe(Effect.provide(partyRegistryRetailPartyResolverFactoryLive)),
-);
+it.layer(partyRegistryRetailPartyResolverFactoryLive)((suite) => {
+  suite.effect('installs the owner adapter as a production-injectable factory', () =>
+    Effect.gen(function* verifyLayer() {
+      const factory = yield* PartyRegistryRetailPartyResolverFactory;
+      expect(Predicate.isFunction(factory.make)).toBe(true);
+    }),
+  );
+});
 
 interface OwnerHttpRequest {
   readonly body: string;
@@ -210,12 +212,12 @@ const serveNativePartyContract = (compositionRevision: string) =>
     };
     const executor = makeRetailPartyDetailExecutor(
       acquire,
-      yield* SecureRandom.SecureRandom.pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
+      yield* SecureRandom.SecureRandom.pipe(Effect.provideContext(yield* Layer.build(NodeCrypto.layerSecureRandom))),
     );
     return {
       delegations,
       executor,
-      layer: Layer.succeed(FetchHttpClient.Fetch, nativeFetch),
+      nativeFetch,
       requests,
     };
   });
@@ -224,13 +226,19 @@ const prepareResolution = (
   snapshot: Effect.Success<ReturnType<typeof makeApplicationCompositionSnapshotFixture>>,
   executor: typeof RetailPartyDetailExecutor.Service,
 ) =>
-  preparedRetailPartyResolution.pipe(
-    Effect.provideService(
-      ActiveApplicationCompositionService,
-      makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+  Effect.scoped(
+    Effect.flatMap(Layer.build(partyRegistryRetailPartyResolverFactoryLive), (context) =>
+      Effect.provideContext(
+        preparedRetailPartyResolution.pipe(
+          Effect.provideService(
+            ActiveApplicationCompositionService,
+            makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+          ),
+          Effect.provideService(RetailPartyDetailExecutor, executor),
+        ),
+        context,
+      ),
     ),
-    Effect.provideService(RetailPartyDetailExecutor, executor),
-    Effect.provide(partyRegistryRetailPartyResolverFactoryLive),
   );
 
 const nativePreflight = {
@@ -276,7 +284,9 @@ it.effect('prepares real server Party HTTP for the Action actor in Node, then co
     const snapshot = yield* makeApplicationCompositionSnapshotFixture();
     const server = yield* serveNativePartyContract(snapshot.composition.revision);
     const execution = yield* prepareResolution(snapshot, server.executor);
-    const ready = yield* execution.preflight.prepare(nativePreflight).pipe(Effect.provide(server.layer));
+    const ready = yield* execution.preflight
+      .prepare(nativePreflight)
+      .pipe(Effect.provideService(FetchHttpClient.Fetch, server.nativeFetch));
     expect(ready).toEqual({ outcome: 'not_applicable' });
     // Commerce's module credential asks the Shell to act for the Action's own verified actor.
     expect(server.delegations).toEqual([
@@ -305,7 +315,7 @@ it.effect('prepares real server Party HTTP for the Action actor in Node, then co
     });
     expect(Schema.is(ProfilePersistenceDependencyFailure)(yield* Effect.flip(resolve(exactRequest)))).toBe(true);
     expect(server.requests).toHaveLength(1);
-  }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect('binds prepared owner evidence to invocation, revision, Party, Tenant, company and principal', () =>
@@ -323,7 +333,9 @@ it.effect('binds prepared owner evidence to invocation, revision, Party, Tenant,
       { request: exactRequest, scope: { ...scope, requestCorrelation: 'another-request' } },
     ]) {
       const execution = yield* prepareResolution(snapshot, server.executor);
-      yield* execution.preflight.prepare(nativePreflight).pipe(Effect.provide(server.layer));
+      yield* execution.preflight
+        .prepare(nativePreflight)
+        .pipe(Effect.provideService(FetchHttpClient.Fetch, server.nativeFetch));
       expect(
         Schema.is(ProfilePersistenceDependencyFailure)(
           yield* Effect.flip(execution.factory.make(mismatch.scope)(mismatch.request)),
@@ -336,7 +348,7 @@ it.effect('binds prepared owner evidence to invocation, revision, Party, Tenant,
     const ownerRequests = server.requests.filter(({ path }) => path === '/party-owner/reads/party-detail');
     expect(ownerRequests).toHaveLength(7);
     expect(new Set(ownerRequests.map(({ headers }) => headers.get('authorization'))).size).toBe(7);
-  }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect('does no owner I/O for unrelated, malformed or forged preflight input', () =>
@@ -359,7 +371,7 @@ it.effect('does no owner I/O for unrelated, malformed or forged preflight input'
     expect(Schema.is(ActionPermissionCheckError)(malformed)).toBe(true);
     expect(server.delegations).toHaveLength(0);
     expect(server.requests).toHaveLength(0);
-  }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect(
@@ -392,7 +404,11 @@ it.effect(
           },
         },
       };
-      expect(yield* execution.preflight.prepare(sourcePreflight).pipe(Effect.provide(server.layer))).toEqual({
+      expect(
+        yield* execution.preflight
+          .prepare(sourcePreflight)
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, server.nativeFetch)),
+      ).toEqual({
         outcome: 'not_applicable',
       });
       // The same scope fences still deny a forged source invocation before any owner I/O.
@@ -412,7 +428,7 @@ it.effect(
           ),
         ),
       ).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+    }),
 );
 
 it.effect('fails closed without an actor-bound Party transport instead of reading as a workload', () =>
@@ -423,11 +439,11 @@ it.effect('fails closed without an actor-bound Party transport instead of readin
         ActiveApplicationCompositionService,
         makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
       ),
-      Effect.provide(partyRegistryRetailPartyResolverFactoryLive),
+      Effect.provideContext(yield* Layer.build(partyRegistryRetailPartyResolverFactoryLive)),
     );
     const failure = yield* Effect.flip(execution.preflight.prepare(nativePreflight));
     expect(Schema.is(ActionPermissionCheckError)(failure)).toBe(true);
-  }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect('clears unconsumed prepared evidence when the owning invocation scope closes', () =>
@@ -437,7 +453,9 @@ it.effect('clears unconsumed prepared evidence when the owning invocation scope 
     const execution = yield* Effect.scoped(
       Effect.gen(function* completedInvocation() {
         const prepared = yield* prepareResolution(snapshot, server.executor);
-        yield* prepared.preflight.prepare(nativePreflight).pipe(Effect.provide(server.layer));
+        yield* prepared.preflight
+          .prepare(nativePreflight)
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, server.nativeFetch));
         return prepared;
       }),
     );
@@ -446,16 +464,18 @@ it.effect('clears unconsumed prepared evidence when the owning invocation scope 
     );
     expect(Schema.is(ProfilePersistenceDependencyFailure)(failure)).toBe(true);
     expect(server.requests).toHaveLength(1);
-  }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  }),
 );
 
-it.effect('production fallback never performs owner HTTP inside persistence without prepared evidence', () =>
-  Effect.gen(function* failClosedWithoutPreflight() {
-    const factory = yield* PartyRegistryRetailPartyResolverFactory;
-    const failure = yield* Effect.flip(factory.make(scope)(request));
-    expect(failure.reason).toEqual(expect.any(String));
-  }).pipe(Effect.provide(partyRegistryRetailPartyResolverFactoryLive)),
-);
+it.layer(partyRegistryRetailPartyResolverFactoryLive)((suite) => {
+  suite.effect('production fallback never performs owner HTTP inside persistence without prepared evidence', () =>
+    Effect.gen(function* failClosedWithoutPreflight() {
+      const factory = yield* PartyRegistryRetailPartyResolverFactory;
+      const failure = yield* Effect.flip(factory.make(scope)(request));
+      expect(failure.reason).toEqual(expect.any(String));
+    }),
+  );
+});
 
 it.effect('prepares the exact Retail Party before SQL and rejects a changed selector', () =>
   Effect.gen(function* retailActionPreflight() {
@@ -521,7 +541,7 @@ it.effect('prepares the exact Retail Party before SQL and rejects a changed sele
     };
     yield* prepareRetailProfileServices(payload, context).pipe(
       Effect.provideService(RetailPartyDetailExecutor, executor),
-      Effect.provide(partyRegistryRetailPartyResolverFactoryLive),
+      Effect.provideContext(yield* Layer.build(partyRegistryRetailPartyResolverFactoryLive)),
     );
     expect(reads).toBe(1);
     // With prepared evidence and a transport it still reads nothing more.
@@ -532,7 +552,9 @@ it.effect('prepares the exact Retail Party before SQL and rejects a changed sele
     expect(reads).toBe(1);
     // Neither prepared evidence nor a transport: it fails closed.
     const unprepared = yield* Effect.flip(
-      prepareRetailProfileServices(payload, context).pipe(Effect.provide(partyRegistryRetailPartyResolverFactoryLive)),
+      prepareRetailProfileServices(payload, context).pipe(
+        Effect.provideContext(yield* Layer.build(partyRegistryRetailPartyResolverFactoryLive)),
+      ),
     );
     expect(unprepared.code).toBe('DEPENDENCY_UNAVAILABLE');
     expect(calls).toBe(2);

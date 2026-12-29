@@ -153,21 +153,23 @@ it('loads remotes from approved composition and waits for verticals on their ove
 
 // Demo co-hosts the Shell, owners and Outbox behind one public port. Only browser units use
 // their overlay ports on loopback; the host assigns server-only ports separately.
-it.effect('keeps hosted browser ports aligned with the overlay and all unit ports off the public listener', () =>
-  Effect.gen(function* hostedPorts() {
-    const { zerops } = Schema.decodeUnknownSync(ZeropsYamlSchema)(parse(readZeropsDeploymentYaml()));
-    const host = zerops.find(({ setup }) => setup === 'app');
-    const publicPort = Number(host?.run.envVariables.PORT);
-    expect(host?.run.ports).toEqual([{ port: publicPort }]);
-    const units = yield* readHostedUnits;
-    expect(new Set([publicPort, ...units.map(({ port }) => port)]).size).toBe(units.length + 1);
-    for (const { browser, id, port } of units) {
-      if (browser) {
-        expect(port, id).toBe(portOf(id));
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('keeps hosted browser ports aligned with the overlay and all unit ports off the public listener', () =>
+    Effect.gen(function* hostedPorts() {
+      const { zerops } = yield* Schema.decodeUnknownEffect(ZeropsYamlSchema)(parse(readZeropsDeploymentYaml()));
+      const host = zerops.find(({ setup }) => setup === 'app');
+      const publicPort = Number(host?.run.envVariables.PORT);
+      expect(host?.run.ports).toEqual([{ port: publicPort }]);
+      const units = yield* readHostedUnits;
+      expect(new Set([publicPort, ...units.map(({ port }) => port)]).size).toBe(units.length + 1);
+      for (const { browser, id, port } of units) {
+        if (browser) {
+          expect(port, id).toBe(portOf(id));
+        }
       }
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+    }),
+  );
+});
 
 it('serves each vertical development module contract the Shell discovers', () => {
   const PackageScriptsSchema = Schema.Struct({ scripts: Schema.Record(Schema.String, Schema.String) });

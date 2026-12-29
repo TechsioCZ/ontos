@@ -185,9 +185,9 @@ describe('Symmy customer group plan from the public groups', () => {
     Effect.gen(function* factsOnce() {
       const codes = Array.from({ length: 128 }, (_, index) => `group-${index}`);
       let read = 0;
-      const facts = Schema.decodeUnknownSync(SymmyCustomerGroupDefinitionFactsSchema)(
+      const facts = (yield* Schema.decodeUnknownEffect(SymmyCustomerGroupDefinitionFactsSchema)(
         codes.map((code, index) => ({ ...factFor(code), sourceOrder: index + 1 })),
-      ).map((fact) => ({
+      )).map((fact) => ({
         ...fact,
         get code() {
           read += 1;
@@ -200,7 +200,7 @@ describe('Symmy customer group plan from the public groups', () => {
           digest,
           facts,
           idempotencyKey: 'group-key-1',
-          rows: Schema.decodeUnknownSync(SymmyCustomerGroupRowsSchema)(codes.map((code) => group(code))),
+          rows: yield* Schema.decodeUnknownEffect(SymmyCustomerGroupRowsSchema)(codes.map((code) => group(code))),
           template: templateWith(create, update),
         }),
       );
@@ -224,7 +224,7 @@ describe('Symmy customer group plan from the public groups', () => {
   it.effect('plans nothing for a new admission without what the owner holds for its codes', () =>
     Effect.gen(function* withoutFacts() {
       // The admission of a saved key's replay carries no facts; it must never plan a new admission.
-      const admission = Schema.decodeUnknownSync(AdmitSymmySyncPayloadSchema)({
+      const admission = yield* Schema.decodeUnknownEffect(AdmitSymmySyncPayloadSchema)({
         customerGroups: [group('a')],
         idempotencyKey: 'group-key-1',
         routeKey: 'customerGroupsBatch',

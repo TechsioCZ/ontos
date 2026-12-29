@@ -90,14 +90,16 @@ const populationOf = (entries: readonly (typeof OpenSelectionPopulationEntrySche
 const bytesOf = (entries: readonly (typeof OpenSelectionPopulationEntrySchema.Type)[]) =>
   new TextEncoder().encode(materialOf(entries)).length;
 
-it.effect('verifies a population of Principal-held entries and releases every selection', () =>
-  Effect.gen(function* principalPopulation() {
-    const entries = [decodeEntry(principalEntry(1)), decodeEntry(principalEntry(2))];
-    const evidence = yield* verifyCartPopulation(populationOf(entries), tenantId);
-    expect(evidence.selections).toHaveLength(2);
-    expect(evidence.complete).toBe(true);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('verifies a population of Principal-held entries and releases every selection', () =>
+    Effect.gen(function* principalPopulation() {
+      const entries = [decodeEntry(principalEntry(1)), decodeEntry(principalEntry(2))];
+      const evidence = yield* verifyCartPopulation(populationOf(entries), tenantId);
+      expect(evidence.selections).toHaveLength(2);
+      expect(evidence.complete).toBe(true);
+    }),
+  );
+});
 
 it('refuses a Guest-held entry and a Principal entry without its Principal identities', () => {
   const guest = { ...entryBase(1, []), guestHolder: { guestSessionRef: 'guest-session-1' } };
@@ -121,44 +123,46 @@ it('accepts exactly 1,000 entries and refuses 1,001 at the contract', () => {
   expect(() => populationOf(extra)).toThrow();
 });
 
-it.effect('verifies material of exactly 2 MiB and refuses one byte more, with far fewer than 1,000 entries', () =>
-  Effect.gen(function* materialLimit() {
-    const full = Array.from({ length: 20 }, (_, index) => choice(index, 300));
-    const bulk = (index: number) => decodeEntry(principalEntry(index, full));
-    const perEntry = bytesOf([bulk(1)]) - 2;
-    const entries = Array.from({ length: Math.floor((MAX_BYTES - 12_000) / (perEntry + 1)) }, (_, index) =>
-      bulk(index + 1),
-    );
-    // Tune one further entry so the canonical material is exactly the declared limit.
-    const tuned = (count: number, last: number) => [
-      ...Array.from({ length: count }, (_, index) => choice(index, 250)),
-      choice(count, last),
-    ];
-    const withProbe = [...entries, decodeEntry(principalEntry(900, tuned(0, 1)))];
-    const gap = MAX_BYTES - bytesOf(withProbe);
-    expect(gap).toBeGreaterThan(0);
-    const cost = JSON.stringify(choice(0, 250)).length + 1;
-    const count = Math.floor(gap / cost);
-    const exact = [...entries, decodeEntry(principalEntry(900, tuned(count, 1 + (gap - count * cost))))];
-    expect(bytesOf(exact)).toBe(MAX_BYTES);
-    expect(exact.length).toBeLessThan(1000);
-    expect((yield* verifyCartPopulation(populationOf(exact), tenantId)).selections).toHaveLength(exact.length);
-    const over = [...entries, decodeEntry(principalEntry(900, tuned(count, 2 + (gap - count * cost))))];
-    expect(bytesOf(over)).toBe(MAX_BYTES + 1);
-    const refused = yield* Effect.flip(verifyCartPopulation(populationOf(over), tenantId));
-    expect(refused).toMatchObject({
-      code: 'cart_open_selection_population_unavailable',
-      reason: 'The Cart population exceeds its declared V1 material limit',
-    });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('verifies material of exactly 2 MiB and refuses one byte more, with far fewer than 1,000 entries', () =>
+    Effect.gen(function* materialLimit() {
+      const full = Array.from({ length: 20 }, (_, index) => choice(index, 300));
+      const bulk = (index: number) => decodeEntry(principalEntry(index, full));
+      const perEntry = bytesOf([bulk(1)]) - 2;
+      const entries = Array.from({ length: Math.floor((MAX_BYTES - 12_000) / (perEntry + 1)) }, (_, index) =>
+        bulk(index + 1),
+      );
+      // Tune one further entry so the canonical material is exactly the declared limit.
+      const tuned = (count: number, last: number) => [
+        ...Array.from({ length: count }, (_, index) => choice(index, 250)),
+        choice(count, last),
+      ];
+      const withProbe = [...entries, decodeEntry(principalEntry(900, tuned(0, 1)))];
+      const gap = MAX_BYTES - bytesOf(withProbe);
+      expect(gap).toBeGreaterThan(0);
+      const cost = JSON.stringify(choice(0, 250)).length + 1;
+      const count = Math.floor(gap / cost);
+      const exact = [...entries, decodeEntry(principalEntry(900, tuned(count, 1 + (gap - count * cost))))];
+      expect(bytesOf(exact)).toBe(MAX_BYTES);
+      expect(exact.length).toBeLessThan(1000);
+      expect((yield* verifyCartPopulation(populationOf(exact), tenantId)).selections).toHaveLength(exact.length);
+      const over = [...entries, decodeEntry(principalEntry(900, tuned(count, 2 + (gap - count * cost))))];
+      expect(bytesOf(over)).toBe(MAX_BYTES + 1);
+      const refused = yield* Effect.flip(verifyCartPopulation(populationOf(over), tenantId));
+      expect(refused).toMatchObject({
+        code: 'cart_open_selection_population_unavailable',
+        reason: 'The Cart population exceeds its declared V1 material limit',
+      });
+    }),
+  );
 
-it.effect('refuses a population whose token or digest does not bind its complete material', () =>
-  Effect.gen(function* alteredMaterial() {
-    const entries = [decodeEntry(principalEntry(1)), decodeEntry(principalEntry(2))];
-    const population = populationOf(entries);
-    const narrowed = { ...population, entries: population.entries.slice(1), selectionCount: 1 };
-    const refused = yield* Effect.flip(verifyCartPopulation(narrowed, tenantId));
-    expect(refused.reason).toBe('The Cart population token does not bind its complete owner material');
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('refuses a population whose token or digest does not bind its complete material', () =>
+    Effect.gen(function* alteredMaterial() {
+      const entries = [decodeEntry(principalEntry(1)), decodeEntry(principalEntry(2))];
+      const population = populationOf(entries);
+      const narrowed = { ...population, entries: population.entries.slice(1), selectionCount: 1 };
+      const refused = yield* Effect.flip(verifyCartPopulation(narrowed, tenantId));
+      expect(refused.reason).toBe('The Cart population token does not bind its complete owner material');
+    }),
+  );
+});

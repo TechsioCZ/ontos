@@ -719,7 +719,7 @@ const countingChangePort = (tally: Tally) =>
   Layer.effect(
     SitemapChangePort,
     Effect.gen(function* counting() {
-      const quiet = yield* SitemapChangePort.pipe(Effect.provide(sitemapChangePort()));
+      const quiet = Context.get(yield* Layer.build(sitemapChangePort()), SitemapChangePort);
       return {
         lastSignificantChange: (...args: Parameters<typeof quiet.lastSignificantChange>) =>
           Effect.suspend(() => {
@@ -744,12 +744,10 @@ const feedEntries: readonly ConfigurationEntryRow[] = [
 ];
 
 /** What the operator states: the Tenant's record Controller and where the public media is served. */
-const statedConfiguration = ConfigProvider.layer(
-  ConfigProvider.fromUnknown({
-    ONTOS_CORE_MEDIA_PUBLIC_BASE_URL: 'https://obchod.cz/api',
-    [RECORD_CONTROLLERS_VARIABLE]: JSON.stringify([{ legalEntityId: seller, tenantId }]),
-  }),
-);
+const statedConfiguration = ConfigProvider.fromUnknown({
+  ONTOS_CORE_MEDIA_PUBLIC_BASE_URL: 'https://obchod.cz/api',
+  [RECORD_CONTROLLERS_VARIABLE]: JSON.stringify([{ legalEntityId: seller, tenantId }]),
+});
 
 /** Every input of both builders, over the real owner adapters and the counting doubles. */
 const builderInputs = (owners: Owners, size: WorldSize) =>
@@ -778,7 +776,7 @@ const builderInputs = (owners: Owners, size: WorldSize) =>
         }),
       );
     }),
-  ).pipe(Layer.provide(statedConfiguration));
+  ).pipe(Layer.provide(ConfigProvider.layer(statedConfiguration)));
 
 export const FEED_COMMERCIAL = { currency: 'CZK', marketId, sellingLegalEntityId: seller } as const;
 
@@ -816,7 +814,7 @@ export const measureBuild = (size: WorldSize, context: FeedContext | SitemapCont
     yield* TestClock.setTime(Date.parse(NOW));
     const owners = countingOwners(size);
     const services = yield* Layer.build(builderInputs(owners, size));
-    const retention = yield* Effect.service(RetentionRulesPort).pipe(Effect.provideContext(services));
+    const retention = Context.get(services, RetentionRulesPort);
     const worker = yield* Layer.build(
       RetentionEvaluatedBuildersLive.pipe(
         Layer.provide(
@@ -832,7 +830,7 @@ export const measureBuild = (size: WorldSize, context: FeedContext | SitemapCont
       .build({ ...buildRequestFor(context), tenantId: PublicationTenantIdSchema.make(delivery.tenantId) })
       .pipe(
         Effect.provideService(OwnerReadAuthority, Option.some({ _tag: 'Delivery' as const, context: delivery })),
-        Effect.provide(statedConfiguration),
+        Effect.provideService(ConfigProvider.ConfigProvider, statedConfiguration),
         Effect.provideService(FetchHttpClient.Fetch, owners.fetch),
       );
     return { outcome, tally: owners.tally } satisfies Measured;
@@ -842,12 +840,10 @@ export const measureBuild = (size: WorldSize, context: FeedContext | SitemapCont
  * What the owners are asked to confirm the declared context once, as the worker does before and after a build. `confirm`
  * is the one verification the worker runs, so the count is the worker's.
  */
-export const measureVerification = (
+export const measureVerification = <E>(
   size: WorldSize,
   context: FeedContext | SitemapContext,
-  confirm: (
-    context: FeedContext | SitemapContext,
-  ) => Effect.Effect<unknown, unknown, StorefrontContextPort | SiteScopesPort>,
+  confirm: (context: FeedContext | SitemapContext) => Effect.Effect<unknown, E, StorefrontContextPort | SiteScopesPort>,
   times = 2,
 ) =>
   Effect.gen(function* verify() {

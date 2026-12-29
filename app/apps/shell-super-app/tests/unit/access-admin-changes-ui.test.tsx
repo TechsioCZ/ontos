@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Deferred, Effect, Latch, Option, Result, Schema } from 'effect';
+import { Deferred, Effect, Layer, Latch, Option, Result, Schema } from 'effect';
 import { afterEach, expect, it, rstest } from 'effect-rstest';
 import { createInstance } from 'i18next';
 import type { ReactNode } from 'react';
@@ -172,7 +172,7 @@ it.effect(
           }),
         ),
     });
-    return Effect.gen(function* bindTenantTarget() {
+    const scenario = Effect.gen(function* bindTenantTarget() {
       const item = {
         ...routine,
         catalogSnapshotId: '10000000-0000-4000-8000-000000000001',
@@ -186,7 +186,8 @@ it.effect(
       const refused = yield* Effect.result(liveChangesClient.decide(preview, 'tenant-command'));
       expect(Result.isFailure(refused)).toBe(true);
       expect(bff.requests.map((received) => received.endpoint)).not.toContain('decideAccessChanges');
-    }).pipe(Effect.provide(bff.layer));
+    });
+    return Layer.build(bff.layer).pipe(Effect.flatMap((transport) => Effect.provideContext(scenario, transport)));
   },
 );
 
@@ -203,7 +204,7 @@ it.effect('binds adopt, decline and undo commands to null and retains their rece
         }),
       ),
   });
-  return Effect.gen(function* bindDecisionTargets() {
+  const scenario = Effect.gen(function* bindDecisionTargets() {
     const item = { ...routine, catalogSnapshotId, id: '10000000-0000-4000-8000-000000000002' };
     for (const decision of ['adopt', 'decline', 'undo'] as const) {
       const receipt = yield* liveChangesClient.decide(
@@ -218,7 +219,8 @@ it.effect('binds adopt, decline and undo commands to null and retains their rece
       });
     }
     expect(bff.requests).toHaveLength(3);
-  }).pipe(Effect.provide(bff.layer));
+  });
+  return Layer.build(bff.layer).pipe(Effect.flatMap((transport) => Effect.provideContext(scenario, transport)));
 });
 
 it('declares a private, non-indexable tenant system page with its own protected capability', () => {
@@ -665,7 +667,7 @@ it.effect('does not query protected data for anonymous sessions and distinguishe
 it.effect('chooses a role, mode and record scope without a suggestion and reconsiders a tenant decline', () =>
   Effect.gen(function* reconsider() {
     const user = userEvent.setup();
-    const after = Schema.decodeUnknownSync(AccessDeclarationFactsSchema)({
+    const after = yield* Schema.decodeUnknownEffect(AccessDeclarationFactsSchema)({
       capabilityKey: routine.capabilityKey,
       kind: 'read',
       modes: ['run', 'propose'],
@@ -818,7 +820,7 @@ it.effect('previews a prior release item against the current head and echoes the
         }),
       ),
   });
-  return Effect.gen(function* exactReconsideration() {
+  const scenario = Effect.gen(function* exactReconsideration() {
     const preview = yield* liveChangesClient.preview([item], 'adopt', choices);
     expect(previewMatchesSelection(preview, [item], 'adopt')).toBe(true);
     yield* liveChangesClient.decide(preview, 'intent-key');
@@ -831,7 +833,8 @@ it.effect('previews a prior release item against the current head and echoes the
         roleChoices: choices,
       });
     }
-  }).pipe(Effect.provide(bff.layer));
+  });
+  return Layer.build(bff.layer).pipe(Effect.flatMap((transport) => Effect.provideContext(scenario, transport)));
 });
 
 it.effect('reads back only the recorded role effects after a lost response and never retries automatically', () =>
@@ -896,7 +899,7 @@ it.effect('binds an undo with no adoption item views to the selected adopted ite
         }),
       ),
   });
-  return Effect.gen(function* confirmUndo() {
+  const scenario = Effect.gen(function* confirmUndo() {
     const preview = yield* liveChangesClient.preview([adopted], 'undo');
     expect(previewMatchesSelection(preview, [adopted], 'undo')).toBe(true);
     expect(canConfirmPreview(preview, [])).toBe(false);
@@ -908,7 +911,8 @@ it.effect('binds an undo with no adoption item views to the selected adopted ite
       itemIds: [id],
       previewToken: 'undo-token',
     });
-  }).pipe(Effect.provide(bff.layer));
+  });
+  return Layer.build(bff.layer).pipe(Effect.flatMap((transport) => Effect.provideContext(scenario, transport)));
 });
 
 const WIRE = {
@@ -983,19 +987,18 @@ it.effect('keeps an unconfirmed decision and resends the identical request until
           committed = true;
           return Effect.fail(accessAdminUnavailableProblem());
         }
-        return Effect.succeed(
-          Schema.decodeUnknownSync(DecideAccessChangesResponseSchema)({
-            catalogSnapshotId: WIRE.catalog,
-            decisionIds: [WIRE.decision],
-            legalEntityId: null,
-            skipped: [],
-          }),
-        );
+
+        return Schema.decodeUnknownEffect(DecideAccessChangesResponseSchema)({
+          catalogSnapshotId: WIRE.catalog,
+          decisionIds: [WIRE.decision],
+          legalEntityId: null,
+          skipped: [],
+        }).pipe(Effect.orDie);
       }),
     listAccessChanges: () => Effect.sync(() => wireList(committed)),
     previewAccessChanges: () =>
-      Effect.sync(() =>
-        Schema.decodeUnknownSync(PreviewAccessChangesResponseSchema)({
+      Effect.suspend(() =>
+        Schema.decodeUnknownEffect(PreviewAccessChangesResponseSchema)({
           affectedAgentCount: 0,
           affectedHumanCount: 1,
           individualItemIds: [WIRE.item],
@@ -1005,11 +1008,12 @@ it.effect('keeps an unconfirmed decision and resends the identical request until
           requiresNamedEffect: true,
           roleChanges: [],
           skipped: [],
-        }),
+        }).pipe(Effect.orDie),
       ),
   });
   const decisions = () => bff.requests.filter(({ endpoint }) => endpoint === 'decideAccessChanges');
   return Effect.gen(function* recoverDroppedReply() {
+    yield* Layer.build(bff.browser);
     const user = userEvent.setup();
     const initial = wireList(false);
     show(
@@ -1034,7 +1038,7 @@ it.effect('keeps an unconfirmed decision and resends the identical request until
     expect(decisions()[1]?.idempotencyKey).toBe(decisions()[0]?.idempotencyKey);
     expect(decisions()[0]?.idempotencyKey).toBeTruthy();
     expect(document.querySelector(changeControls.resendDecision)).toBeNull();
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 const changedViews = (
@@ -1372,6 +1376,7 @@ it.effect('sends the reviewed release with a decline and says why a stale one wa
     listAccessChanges: () => Effect.sync(() => wireList(false)),
   });
   return Effect.gen(function* refuseStaleDecline() {
+    yield* Layer.build(bff.browser);
     const user = userEvent.setup();
     const initial = wireList(false);
     show(
@@ -1384,7 +1389,7 @@ it.effect('sends the reviewed release with a decline and says why a stale one wa
     expect(bff.requests.at(-1)?.body).toMatchObject({ catalogSnapshotId: WIRE.catalog, decision: 'decline' });
     // A refused first attempt wrote nothing, so there is nothing to send again.
     expect(document.querySelector(changeControls.resendDecision)).toBeNull();
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.effect('keeps an unconfirmed decision through a refused resend until the administrator discards it', () =>
@@ -1555,6 +1560,7 @@ it.effect('restores an unconfirmed decision after a reload and sends the identic
   const bff = droppedReply();
   const decisions = () => bff.requests.filter(({ endpoint }) => endpoint === 'decideAccessChanges');
   return Effect.gen(function* recoverAfterReload() {
+    yield* Layer.build(bff.browser);
     show(wireItems(), liveChangesClient);
     yield* sendAdoption();
     yield* Effect.promise(() => screen.findByText(key('unconfirmed')));
@@ -1574,13 +1580,14 @@ it.effect('restores an unconfirmed decision after a reload and sends the identic
     expect(decisions()[1]?.idempotencyKey).toBe(decisions()[0]?.idempotencyKey);
     expect(resendButton()).toBeNull();
     expect(globalThis.sessionStorage).toHaveLength(0);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.effect('replays a decline, which carries no preview token, unchanged after a reload', () => {
   const bff = droppedReply();
   const decisions = () => bff.requests.filter(({ endpoint }) => endpoint === 'decideAccessChanges');
   return Effect.gen(function* recoverDecline() {
+    yield* Layer.build(bff.browser);
     show(wireItems(), liveChangesClient);
     yield* press('previewDecline');
     yield* press('decline');
@@ -1592,7 +1599,7 @@ it.effect('replays a decline, which carries no preview token, unchanged after a 
     yield* Effect.promise(() => screen.findByText(WIRE.decision));
     expect(decisions()[1]?.body).toEqual(decisions()[0]?.body);
     expect(decisions()[1]?.idempotencyKey).toBe(decisions()[0]?.idempotencyKey);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it('keeps every chosen Role effect of a kept adoption', () => {
@@ -1627,6 +1634,7 @@ it('keeps every chosen Role effect of a kept adoption', () => {
 it.effect('keeps a decision that was still in flight when the page was left', () => {
   const bff = droppedReply();
   return Effect.gen(function* leaveInFlight() {
+    yield* Layer.build(bff.browser);
     const sending = yield* Latch.make();
     show(wireItems(), { ...liveChangesClient, decide: () => sending.open.pipe(Effect.andThen(Effect.never)) });
     yield* sendAdoption();
@@ -1635,12 +1643,13 @@ it.effect('keeps a decision that was still in flight when the page was left', ()
     show(wireItems(), liveChangesClient);
     yield* Effect.promise(() => screen.findByText(keptAdoption));
     expect(resendButton()).toBeTruthy();
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.effect('never shows a kept decision to another tenant or principal', () => {
   const bff = droppedReply();
   return Effect.gen(function* isolateScopes() {
+    yield* Layer.build(bff.browser);
     show(wireItems(), liveChangesClient);
     yield* sendAdoption();
     yield* Effect.promise(() => waitFor(() => changeAction('resendDecision')));
@@ -1655,7 +1664,7 @@ it.effect('never shows a kept decision to another tenant or principal', () => {
     }
     show(wireItems(), liveChangesClient);
     yield* Effect.promise(() => waitFor(() => changeAction('resendDecision')));
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.effect('ignores kept content that is malformed or belongs to another scope', () => {
@@ -1666,6 +1675,7 @@ it.effect('ignores kept content that is malformed or belongs to another scope', 
   });
   const other = scopeOf({ ...owner, principalId: '20000000-0000-4000-8000-000000000004' });
   return Effect.gen(function* distrustStoredContent() {
+    yield* Layer.build(bff.browser);
     const keptUnder = Effect.fnUntraced(function* keepOne(scope: ChangesScope) {
       show(wireItems(), liveChangesClient, true, scope);
       yield* sendAdoption();
@@ -1692,12 +1702,13 @@ it.effect('ignores kept content that is malformed or belongs to another scope', 
       expect(changeAction('previewAdopt').hasAttribute('disabled')).toBe(false);
       cleanup();
     }
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.effect('forgets a kept decision once it is discarded or refused outright', () => {
   const bff = droppedReply();
   return Effect.gen(function* forgetSettled() {
+    yield* Layer.build(bff.browser);
     show(wireItems(), liveChangesClient);
     yield* sendAdoption();
     yield* Effect.promise(() => waitFor(() => changeAction('resendDecision')));
@@ -1710,24 +1721,27 @@ it.effect('forgets a kept decision once it is discarded or refused outright', ()
     yield* Effect.promise(() => screen.findByText('shell.accessAdmin.common.stalePreview'));
     expect(decide).toHaveBeenCalledTimes(1);
     expect(globalThis.sessionStorage).toHaveLength(0);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.effect('keeps recovery working in the page, and says so, when the browser offers no storage', () => {
   const bff = droppedReply();
-  return Effect.acquireUseRelease(
-    Effect.sync(() => rstest.spyOn(globalThis, 'sessionStorage', 'get').mockImplementation(denyStorage)),
-    () =>
-      Effect.gen(function* recoverWithoutStorage() {
-        show(wireItems(), liveChangesClient);
-        yield* sendAdoption();
-        yield* Effect.promise(() => screen.findByText(key('unconfirmedNotKept')));
-        yield* press('resendDecision');
-        yield* Effect.promise(() => screen.findByText(WIRE.decision));
-        expect(resendButton()).toBeNull();
-      }),
-    (spy) => Effect.sync(() => spy.mockRestore()),
-  ).pipe(Effect.provide(bff.browser));
+  return Effect.andThen(
+    Layer.build(bff.browser),
+    Effect.acquireUseRelease(
+      Effect.sync(() => rstest.spyOn(globalThis, 'sessionStorage', 'get').mockImplementation(denyStorage)),
+      () =>
+        Effect.gen(function* recoverWithoutStorage() {
+          show(wireItems(), liveChangesClient);
+          yield* sendAdoption();
+          yield* Effect.promise(() => screen.findByText(key('unconfirmedNotKept')));
+          yield* press('resendDecision');
+          yield* Effect.promise(() => screen.findByText(WIRE.decision));
+          expect(resendButton()).toBeNull();
+        }),
+      (spy) => Effect.sync(() => spy.mockRestore()),
+    ),
+  );
 });
 
 it.effect('reports a recorded decision as saved when only the list reload fails', () =>
@@ -1766,6 +1780,7 @@ it('tells a declined, superseded offer apart from one that can still be declined
 it.effect('keeps facts withheld after a refused read until an authorized read succeeds', () => {
   const bff = droppedReply();
   return Effect.gen(function* withholdUntilAuthorized() {
+    yield* Layer.build(bff.browser);
     const user = userEvent.setup();
     const later = yield* Deferred.make<ChangesListView, ChangesClientFailure>();
     const authorized: ChangesListView = {
@@ -1801,14 +1816,15 @@ it.effect('keeps facts withheld after a refused read until an authorized read su
     yield* Effect.promise(() => waitFor(() => expect(screen.queryByText(key('resendAfterRefresh'))).toBeNull()));
     expect(suggestedRoleFacts()).not.toEqual([]);
     expect(resendButton()?.hasAttribute('disabled')).toBe(false);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.effect('names the Roles of a kept adoption that sent no Role choice', () => {
   const [item] = wireItems();
   const [roleId] = item?.suggestedRoleIds ?? [];
   return Effect.gen(function* keptSelection() {
-    const request = Schema.decodeUnknownSync(
+    yield* Layer.build(droppedReply().browser);
+    const request = yield* Schema.decodeUnknownEffect(
       Schema.Struct({ itemId: AccessChangeItemIdSchema, roleId: AccessRoleIdSchema }),
     )({ itemId: item?.id, roleId });
     keepUnconfirmed(owner, {
@@ -1826,14 +1842,15 @@ it.effect('names the Roles of a kept adoption that sent no Role choice', () => {
     });
     show(wireItems(), liveChangesClient);
     expect(yield* Effect.promise(() => screen.findByText(`${key('selectedRoles')}Readers`))).toBeTruthy();
-  }).pipe(Effect.provide(droppedReply().browser));
+  });
 });
 
 it.effect('shows what a kept request would grant before it is sent again', () => {
   const [item] = wireItems();
   const [roleId] = item?.suggestedRoleIds ?? [];
   return Effect.gen(function* keptChoices() {
-    const request = Schema.decodeUnknownSync(
+    yield* Layer.build(droppedReply().browser);
+    const request = yield* Schema.decodeUnknownEffect(
       Schema.Struct({ itemId: AccessChangeItemIdSchema, roleId: AccessRoleIdSchema }),
     )({ itemId: item?.id, roleId });
     keepUnconfirmed(owner, {
@@ -1853,5 +1870,5 @@ it.effect('shows what a kept request would grant before it is sent again', () =>
     expect(screen.getByText(`${key('selectedRoles')}Readers`)).toBeTruthy();
     expect(screen.getByText(`${key('declaration.modes')}: shell.accessAdmin.mode.run`)).toBeTruthy();
     expect(screen.getByText(`${key('declaration.selectors')}: shell.accessAdmin.role.scopeAssigned`)).toBeTruthy();
-  }).pipe(Effect.provide(droppedReply().browser));
+  });
 });

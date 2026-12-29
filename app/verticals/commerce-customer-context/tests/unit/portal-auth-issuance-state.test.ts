@@ -128,18 +128,18 @@ describe('Portal Auth issuance states and the one-time code state (#1406)', () =
   it.effect('a handoff over a store that never recorded the issuance is NOT_RESUMABLE and reveals nothing', () =>
     Effect.gen(function* restarted() {
       yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
-      const live = yield* Effect.provide(
+      const live = yield* Effect.provideContext(
         Effect.gen(function* hold() {
           const handoff = yield* CommercePortalAuthProtectedHandoff;
           yield* holdWithRequest(handoff, heldOf('otp', 'pa-otp-3', OTP_CHALLENGE), true);
           return yield* handoff.currentness(PA_OTP_3);
         }),
-        handoffOverDouble(() => Effect.succeed('CURRENT')),
+        yield* Layer.build(handoffOverDouble(() => Effect.succeed('CURRENT'))),
       );
       expect(live).toBe('CURRENT');
       // another store (a deployment that never recorded the issuance) answers nothing; one process restarting over the SAME
       // store resumes it, which `portal-auth-protected-handoff.test.ts` and the PostgreSQL suite prove
-      const [state, stop] = yield* Effect.provide(
+      const [state, stop] = yield* Effect.provideContext(
         Effect.gen(function* afterRestart() {
           const handoff = yield* CommercePortalAuthProtectedHandoff;
           return [
@@ -154,12 +154,12 @@ describe('Portal Auth issuance states and the one-time code state (#1406)', () =
             ),
           ] as const;
         }),
-        handoffOverDouble(() => Effect.succeed('CURRENT')),
+        yield* Layer.build(handoffOverDouble(() => Effect.succeed('CURRENT'))),
       );
       expect(state).toBe('NOT_RESUMABLE');
       expect(stop).toMatchObject({ reason: 'NOT_RESUMABLE' });
       expect(JSON.stringify(stop)).not.toContain('fictional-secret');
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect(
@@ -182,29 +182,31 @@ describe('Portal Auth issuance states and the one-time code state (#1406)', () =
           ),
         ),
       );
-      return Effect.gen(function* concurrent() {
-        yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
-        const replay = yield* CommercePortalAuthVerificationReplay;
-        const store = yield* CommercePortalAuthProtectedHandoff;
-        const begin = replay.begin({
-          emailVerified: false,
-          ownerInvocationId: INVOCATION,
-          pinnedRoute: Option.some('COMMUNICATIONS'),
-          providerSubjectId: 'subject-1',
-          replay: true,
-        });
-        const first = yield* begin;
-        // the first creation held its issuance and submitted; the replays now race while the answer is lost
-        const ref = Option.getOrThrow(yield* store.takeReservation('verify-email', 'subject-1')).issuanceRef;
-        yield* holdWithRequest(store, heldOf('verify-email', ref), true);
-        const results = yield* Effect.all(
-          Array.from({ length: 8 }, () => begin),
-          { concurrency: 'unbounded' },
-        );
-        expect(first).toBe('ISSUE');
-        expect(results.every((decision) => decision === 'NO_NEW_ISSUANCE')).toBe(true);
-        expect(Option.isNone(yield* store.takeReservation('verify-email', 'subject-1'))).toBe(true);
-      }).pipe(Effect.provide(world), Effect.provide(TestClock.layer()));
+      return Effect.flatMap(Layer.build(world), (context) =>
+        Effect.gen(function* concurrent() {
+          yield* TestClock.setTime(ISSUED_AT.epochMilliseconds);
+          const replay = yield* CommercePortalAuthVerificationReplay;
+          const store = yield* CommercePortalAuthProtectedHandoff;
+          const begin = replay.begin({
+            emailVerified: false,
+            ownerInvocationId: INVOCATION,
+            pinnedRoute: Option.some('COMMUNICATIONS'),
+            providerSubjectId: 'subject-1',
+            replay: true,
+          });
+          const first = yield* begin;
+          // the first creation held its issuance and submitted; the replays now race while the answer is lost
+          const ref = Option.getOrThrow(yield* store.takeReservation('verify-email', 'subject-1')).issuanceRef;
+          yield* holdWithRequest(store, heldOf('verify-email', ref), true);
+          const results = yield* Effect.all(
+            Array.from({ length: 8 }, () => begin),
+            { concurrency: 'unbounded' },
+          );
+          expect(first).toBe('ISSUE');
+          expect(results.every((decision) => decision === 'NO_NEW_ISSUANCE')).toBe(true);
+          expect(Option.isNone(yield* store.takeReservation('verify-email', 'subject-1'))).toBe(true);
+        }).pipe(Effect.provideContext(context)),
+      );
     },
   );
 });

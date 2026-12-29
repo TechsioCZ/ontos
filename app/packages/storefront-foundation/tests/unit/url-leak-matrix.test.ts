@@ -1,6 +1,6 @@
 import { releaseGate } from '@app/storefront-foundation/bff';
 import { OwnerUnavailableError } from '@app/storefront-foundation/resolution';
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { detail, disclosed, open, productTarget } from './support/routing-fixtures.ts';
@@ -31,7 +31,7 @@ const receive = (served: World, method: 'GET' | 'HEAD', rawPath: string, host = 
       profile,
       reads: () => Effect.succeed('VIEW'),
       request: { headers: new Headers({ host }), method, rawPath, rawQuery: '' },
-    }).pipe(Effect.provide(served.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(served.layer)));
     if (decision.kind !== 'ANSWER') {
       return { body: null, headers: [], kind: decision.kind, status: null } as const;
     }

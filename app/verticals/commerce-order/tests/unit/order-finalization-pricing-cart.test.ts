@@ -200,14 +200,16 @@ const overPricing = Effect.fn('test.overPricing')(function* overPricing(routes: 
   }
   return transport;
 });
-const overHttp = (transport: ReturnType<typeof makeOrderOwnerTransport>) =>
-  ownerTransportLayer(async (input, init) => transport.answer(input, init));
+const pricingOverHttp = (transport: ReturnType<typeof makeOrderOwnerTransport>) =>
+  Layer.provideMerge(
+    testLayer,
+    ownerTransportLayer(async (input, init) => transport.answer(input, init)),
+  );
 const verify = Effect.fn('test.verifyQuotation')(function* verifyOwnerQuotation(reply: OwnerReply) {
   const transport = yield* overPricing({ [quotationVerificationPath]: reply });
   const outcome = yield* OrderFinalizationPricingCart.pipe(
     Effect.flatMap((service) => service.verifyQuotation({ candidate: pricedCandidate, quotationRef }, candidateScope)),
-    Effect.provide(testLayer),
-    Effect.provide(overHttp(transport)),
+    Effect.provideContext(yield* Layer.build(pricingOverHttp(transport))),
     Effect.result,
   );
   return { outcome, transport };
@@ -238,7 +240,7 @@ it.effect('refuses a parked proposal instead of advancing confirmation verificat
     const transport = yield* overPricing({
       [manageCommitmentConfirmationPath]: ownerWire(
         ActionProposalAcceptedSchema,
-        Schema.decodeUnknownSync(ActionProposalAcceptedSchema)({
+        yield* Schema.decodeUnknownEffect(ActionProposalAcceptedSchema)({
           _tag: 'ActionProposalAccepted',
           expiresAt: pricedQuotationValidUntil,
           proposalId: '99999999-9999-4999-8999-999999999999',
@@ -253,8 +255,7 @@ it.effect('refuses a parked proposal instead of advancing confirmation verificat
           candidateScope,
         ),
       ),
-      Effect.provide(testLayer),
-      Effect.provide(overHttp(transport)),
+      Effect.provideContext(yield* Layer.build(pricingOverHttp(transport))),
       Effect.flip,
     );
     expect(failure.code).toBe('order_commitment_unavailable');

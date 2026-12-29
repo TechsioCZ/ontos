@@ -1,9 +1,8 @@
 import { CommunicationRecipientPrivacySchema } from '@app/communications-contracts/communication-request';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Layer, Option, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { intentDocumentPins } from '../../src/database/schema.ts';
 import { sourceDeclaredProcessingScopeLayer } from '../../src/domain/intake/scope-declaration.ts';
@@ -17,7 +16,7 @@ import { intentIdAt, scopedIn } from '../support/history-world.ts';
 import { communicationRequest, originalRecipient } from '../support/intake-fixtures.ts';
 import { intakeRunnerOver } from '../support/intake-runner.ts';
 import { decided } from '../support/intake-world.ts';
-import { nativeServices } from '../support/persistence.fixture.ts';
+import { nativePlatform } from '../support/persistence.fixture.ts';
 import { attemptsOf } from '../support/recovery-world.ts';
 import { providerAnswering, resendAdapter, senderOf, variablesOf } from '../support/resend-adapter-world.ts';
 import { FIXTURE_INTENDED_USE, sourceProcessingWireAnswer } from '../unit/support/privacy-fixtures.ts';
@@ -65,14 +64,14 @@ const setup = Effect.fnUntraced(function* decide() {
   world.documents.assign('doc-2', assetRef('asset-2'));
   const privacy = privacyOwner();
   const operation = actionOwnerCall({
-    ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
       authBindingId: '30000000-0000-4000-8000-000000000004',
       authContextRef: 'fixture:document-privacy',
       authenticationNamespaceId: 'core.staff',
       authMethod: 'session',
       principalId: '30000000-0000-4000-8000-000000000003',
       tenantId: world.tenantId,
-    }),
+    })),
     correlationId: 'fixture:document-privacy',
   });
   // the last layer wins: the production declaration and Privacy adapter replace the world's two Privacy doubles
@@ -88,7 +87,7 @@ const setup = Effect.fnUntraced(function* decide() {
     tenantId: world.tenantId,
   });
   const [recipient] = request.originalRecipients;
-  const published = Schema.decodeSync(CommunicationRecipientPrivacySchema)({
+  const published = yield* Schema.decodeEffect(CommunicationRecipientPrivacySchema)({
     intendedUse: FIXTURE_INTENDED_USE,
     subject: { kind: 'PARTY_TARGET', operation: OPERATION, partyRef: recipient.recipientRef },
   });
@@ -101,7 +100,9 @@ const setup = Effect.fnUntraced(function* decide() {
   const adapter = resendAdapter(providerAnswering(200, { id: 'provider-message-documents' }));
   const askedAtIntake = privacy.asked.length;
   const handOff = processIntentHandoff({ intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
-    Effect.provide(Layer.mergeAll(ports, adapter.deployed(variablesOf(senderOf(world.tenantId))), NodeCrypto.layer)),
+    Effect.provideContext(
+      yield* Layer.build(Layer.merge(ports, adapter.deployed(variablesOf(senderOf(world.tenantId))))),
+    ),
   );
   const pins = world.read((tx) =>
     tx
@@ -115,67 +116,70 @@ const setup = Effect.fnUntraced(function* decide() {
 const stopsOfProcessing = (processing: Effect.Success<ReturnType<typeof processIntentHandoff>>) =>
   processing.kind === 'STOPPED' ? [...new Set(processing.reasons.map(({ category }) => category))] : [];
 
-describe('documents under the intended-use Privacy flow (#1752 AC5)', () => {
-  it.live('asks Privacy about the declared intended use and each document its own permission and pin', () =>
-    Effect.gen(function* allowed() {
-      const { adapter, askedAtIntake, handOff, pins, privacy, world } = yield* setup();
-      expect((yield* handOff).kind).toBe('HANDED_OFF');
-      expect(adapter.requests).toHaveLength(1);
-      // one reading before the documents, one after them and the final one before the permit, each about the declared use
-      expect(
-        privacy.asked
-          .slice(askedAtIntake)
-          .map(({ intendedUse, operation, target }) => [intendedUse, operation, target?.resourceId]),
-      ).toStrictEqual([
-        [FIXTURE_INTENDED_USE, OPERATION, 'customer-1'],
-        [FIXTURE_INTENDED_USE, OPERATION, 'customer-1'],
-        [FIXTURE_INTENDED_USE, OPERATION, 'customer-1'],
-      ]);
-      expect(world.documents.asked.map(({ subject }) => subject)).toEqual([
-        'LINK:doc-1',
-        'LINK:doc-2',
-        'LINK:doc-1',
-        'LINK:doc-2',
-        'LINK:doc-1',
-        'LINK:doc-2',
-      ]);
-      expect((yield* pins).map(({ assetId }) => assetId).toSorted()).toEqual(['asset-1', 'asset-2']);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'documents under the intended-use Privacy flow (#1752 AC5)',
+  (suite) => {
+    suite.effect('asks Privacy about the declared intended use and each document its own permission and pin', () =>
+      Effect.gen(function* allowed() {
+        const { adapter, askedAtIntake, handOff, pins, privacy, world } = yield* setup();
+        expect((yield* handOff).kind).toBe('HANDED_OFF');
+        expect(adapter.requests).toHaveLength(1);
+        // one reading before the documents, one after them and the final one before the permit, each about the declared use
+        expect(
+          privacy.asked
+            .slice(askedAtIntake)
+            .map(({ intendedUse, operation, target }) => [intendedUse, operation, target?.resourceId]),
+        ).toStrictEqual([
+          [FIXTURE_INTENDED_USE, OPERATION, 'customer-1'],
+          [FIXTURE_INTENDED_USE, OPERATION, 'customer-1'],
+          [FIXTURE_INTENDED_USE, OPERATION, 'customer-1'],
+        ]);
+        expect(world.documents.asked.map(({ subject }) => subject)).toEqual([
+          'LINK:doc-1',
+          'LINK:doc-2',
+          'LINK:doc-1',
+          'LINK:doc-2',
+          'LINK:doc-1',
+          'LINK:doc-2',
+        ]);
+        expect((yield* pins).map(({ assetId }) => assetId).toSorted()).toEqual(['asset-1', 'asset-2']);
+      }),
+    );
 
-  it.live('a message-level ALLOWED gives no access to a document its owner forbids', () =>
-    Effect.gen(function* forbidden() {
-      const { adapter, handOff, intentId, pins, privacy, world } = yield* setup();
-      world.documents.assign('doc-2', assetRef('asset-2'), { disclosure: 'FORBIDDEN' });
-      expect(stopsOfProcessing(yield* handOff)).toEqual(['DOCUMENT_OWNER_FORBIDDEN']);
-      expect(privacy.state.outcome).toBe('ALLOWED');
-      expect(adapter.requests).toHaveLength(0);
-      expect(yield* attemptsOf(world, intentId)).toEqual([]);
-      expect(yield* pins).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+    suite.effect('a message-level ALLOWED gives no access to a document its owner forbids', () =>
+      Effect.gen(function* forbidden() {
+        const { adapter, handOff, intentId, pins, privacy, world } = yield* setup();
+        world.documents.assign('doc-2', assetRef('asset-2'), { disclosure: 'FORBIDDEN' });
+        expect(stopsOfProcessing(yield* handOff)).toEqual(['DOCUMENT_OWNER_FORBIDDEN']);
+        expect(privacy.state.outcome).toBe('ALLOWED');
+        expect(adapter.requests).toHaveLength(0);
+        expect(yield* attemptsOf(world, intentId)).toEqual([]);
+        expect(yield* pins).toEqual([]);
+      }),
+    );
 
-  it.live('a prohibition of the intended use stops before any document owner is asked', () =>
-    Effect.gen(function* prohibited() {
-      const { adapter, handOff, privacy, world } = yield* setup();
-      privacy.state.outcome = 'NOT_ALLOWED';
-      expect(stopsOfProcessing(yield* handOff)).toEqual(['PRIVACY_NOT_ALLOWED']);
-      expect([adapter.requests.length, world.documents.asked.length]).toEqual([0, 0]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+    suite.effect('a prohibition of the intended use stops before any document owner is asked', () =>
+      Effect.gen(function* prohibited() {
+        const { adapter, handOff, privacy, world } = yield* setup();
+        privacy.state.outcome = 'NOT_ALLOWED';
+        expect(stopsOfProcessing(yield* handOff)).toEqual(['PRIVACY_NOT_ALLOWED']);
+        expect([adapter.requests.length, world.documents.asked.length]).toEqual([0, 0]);
+      }),
+    );
 
-  it.live('a withdrawal while the documents are resolved stops the message before the transport', () =>
-    Effect.gen(function* withdrawn() {
-      const { adapter, handOff, intentId, pins, privacy, world } = yield* setup();
-      world.documents.afterNextResolve(
-        Effect.sync(() => {
-          privacy.state.outcome = 'NOT_ALLOWED';
-        }),
-      );
-      expect(stopsOfProcessing(yield* handOff)).toEqual(['PRIVACY_NOT_ALLOWED']);
-      expect(adapter.requests).toHaveLength(0);
-      expect(yield* attemptsOf(world, intentId)).toEqual([]);
-      expect(yield* pins).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
+    suite.effect('a withdrawal while the documents are resolved stops the message before the transport', () =>
+      Effect.gen(function* withdrawn() {
+        const { adapter, handOff, intentId, pins, privacy, world } = yield* setup();
+        world.documents.afterNextResolve(
+          Effect.sync(() => {
+            privacy.state.outcome = 'NOT_ALLOWED';
+          }),
+        );
+        expect(stopsOfProcessing(yield* handOff)).toEqual(['PRIVACY_NOT_ALLOWED']);
+        expect(adapter.requests).toHaveLength(0);
+        expect(yield* attemptsOf(world, intentId)).toEqual([]);
+        expect(yield* pins).toEqual([]);
+      }),
+    );
+  },
+);

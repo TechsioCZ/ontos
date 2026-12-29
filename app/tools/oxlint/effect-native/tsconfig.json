@@ -8,8 +8,33 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": [
+      "node"
+    ],
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnostics": true,
+        "ignoreEffectErrorsInTscExitCode": false,
+        "diagnosticSeverity": {
+          "anyUnknownInErrorContext": "error",
+          "schemaSyncInEffect": "error",
+          "strictEffectProvide": "error",
+          "unstableApiUsage": "suggestion"
+        },
+        "overrides": []
+      }
+    ]
   },
-  "include": ["*.ts", "*.mts", "rules/**/*.ts", "shared/**/*.ts", "tests/*.mts", "tests/*.ts"],
-  "exclude": ["tests/fixtures"]
+  "include": [
+    "*.ts",
+    "*.mts",
+    "rules/**/*.ts",
+    "shared/**/*.ts",
+    "tests/*.mts",
+    "tests/*.ts"
+  ],
+  "exclude": [
+    "tests/fixtures"
+  ]
 }

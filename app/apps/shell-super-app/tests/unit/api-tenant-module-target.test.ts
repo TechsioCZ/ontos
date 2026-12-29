@@ -20,9 +20,9 @@ import {
   STAFF_AUTHENTICATION_NAMESPACE_ID,
   staffAuthenticationNamespaceRegistryLayer,
 } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { Effect, Exit, Layer, Schema } from 'effect';
+import { Context, Effect, Exit, Layer, Schema } from 'effect';
 import { FetchHttpClient, HttpServerRequest } from 'effect/http';
-import { describe, expect, it, rs } from 'effect-rstest';
+import { expect, it, rs } from 'effect-rstest';
 
 import { ShellCryptoLive } from '../../api/auth/gateway-issuer.ts';
 import { AuthenticationService } from '../../api/auth/service.ts';
@@ -235,7 +235,7 @@ const fixture = Effect.fn('TenantModuleTarget.fixture')(function* fixture(contro
     scope: { ...tenantPrincipal, correlationId },
   });
   const calls: Calls = { companyModules: [], contextPermissions: [], legalEntities: [], tenantAccess: [] };
-  const nativeAccess = yield* ContextAccess.pipe(Effect.provide(harness.layer));
+  const nativeAccess = Context.get(yield* Layer.build(harness.layer), ContextAccess);
   const access: ContextAccessService = {
     ...nativeAccess,
     contextPermissions: ({ targets }) => {
@@ -292,7 +292,7 @@ const fixture = Effect.fn('TenantModuleTarget.fixture')(function* fixture(contro
       ),
     ),
   );
-  const registrations = yield* ShellGovernedReadDefinitions.pipe(Effect.provide(definitionsLayer));
+  const registrations = Context.get(yield* Layer.build(definitionsLayer), ShellGovernedReadDefinitions);
   harness = yield* makeReadTestHarness({
     access: 'allowed',
     applicationComposition: makeActiveApplicationCompositionService(makeCompositionSnapshot(catalog.contracts)),
@@ -307,9 +307,11 @@ const fixture = Effect.fn('TenantModuleTarget.fixture')(function* fixture(contro
   const layer = createShellGovernedReadsLayer(registrations)
     .pipe(Layer.provide(UnsearchedOntosSearchLive))
     .pipe(Layer.provide(Layer.succeed(ReadRuntime, harness.runtime)));
-  const reads = yield* ShellGovernedReads.pipe(Effect.provide(layer));
+  const reads = Context.get(yield* Layer.build(layer), ShellGovernedReads);
   // The real Core scope resolver revalidates the staff namespace, exactly as the deployed runtime does.
-  const registry = staffAuthenticationNamespaceRegistryLayer([catalog.composition.shell.deployment.appId]);
+  const registry = yield* Layer.build(
+    staffAuthenticationNamespaceRegistryLayer([catalog.composition.shell.deployment.appId]),
+  );
   const runTenant = (selector: TargetSelectorInput) =>
     reads
       .tenantModuleTarget({
@@ -318,7 +320,7 @@ const fixture = Effect.fn('TenantModuleTarget.fixture')(function* fixture(contro
         principal: tenantPrincipal,
         ...targetPayload(selector),
       })
-      .pipe(Effect.provideService(CapturedShellCompositionCatalog, catalog), Effect.provide(registry));
+      .pipe(Effect.provideService(CapturedShellCompositionCatalog, catalog), Effect.provideContext(registry));
   const runCompany = (selector: TargetSelectorInput) =>
     reads
       .moduleTarget({
@@ -327,31 +329,33 @@ const fixture = Effect.fn('TenantModuleTarget.fixture')(function* fixture(contro
         principal: companyPrincipal,
         ...targetPayload(selector),
       })
-      .pipe(Effect.provideService(CapturedShellCompositionCatalog, catalog), Effect.provide(registry));
+      .pipe(Effect.provideService(CapturedShellCompositionCatalog, catalog), Effect.provideContext(registry));
   return { calls, catalog, controls, gate, harness, reads, runCompany, runTenant };
 });
 
-describe('tenant-only module target admission', () => {
-  it.effect('a verified tenant session with an allowed tenant module permission resolves only the opted-in page', () =>
-    Effect.gen(function* optedInAllowed() {
-      const f = yield* fixture({ modulePermission: 'allowed', states: [{ moduleKey: moduleId, state: 'active' }] });
-      const result = yield* f.runTenant({ moduleId });
-      expect(result.state).toBe('resolved');
-      const target = result.state === 'resolved' ? result.target : undefined;
-      expect(target?.moduleId).toBe(moduleId);
-      expect(target?.entrypointKey).toBe(optedInPageKey);
-      expect(target?.compositionRevision).toBe(f.catalog.composition.revision);
-      // The target module is gated by a genuine tenant context permission, never by a company module decision.
-      expect(f.calls.contextPermissions).toEqual([]);
-      expect(f.gate.askedDecisions.map(({ carrier }) => carrier.accessDeclaration?.key)).toEqual([
-        `${optedInPageKey}.read`,
-      ]);
-      expect(f.calls.companyModules).toEqual([]);
-      expect(f.calls.legalEntities).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(ShellCryptoLive)),
+it.layer(ShellCryptoLive)('tenant-only module target admission', (suite) => {
+  suite.effect(
+    'a verified tenant session with an allowed tenant module permission resolves only the opted-in page',
+    () =>
+      Effect.gen(function* optedInAllowed() {
+        const f = yield* fixture({ modulePermission: 'allowed', states: [{ moduleKey: moduleId, state: 'active' }] });
+        const result = yield* f.runTenant({ moduleId });
+        expect(result.state).toBe('resolved');
+        const target = result.state === 'resolved' ? result.target : undefined;
+        expect(target?.moduleId).toBe(moduleId);
+        expect(target?.entrypointKey).toBe(optedInPageKey);
+        expect(target?.compositionRevision).toBe(f.catalog.composition.revision);
+        // The target module is gated by a genuine tenant context permission, never by a company module decision.
+        expect(f.calls.contextPermissions).toEqual([]);
+        expect(f.gate.askedDecisions.map(({ carrier }) => carrier.accessDeclaration?.key)).toEqual([
+          `${optedInPageKey}.read`,
+        ]);
+        expect(f.calls.companyModules).toEqual([]);
+        expect(f.calls.legalEntities).toEqual([]);
+      }).pipe(Effect.scoped),
   );
 
-  it.effect('a denied or indeterminate tenant module permission fails closed without reaching an owner', () =>
+  suite.effect('a denied or indeterminate tenant module permission fails closed without reaching an owner', () =>
     Effect.gen(function* optedInDenied() {
       for (const modulePermission of ['denied', 'unavailable'] as const) {
         const f = yield* fixture({ modulePermission, states: [{ moduleKey: moduleId, state: 'active' }] });
@@ -364,10 +368,10 @@ describe('tenant-only module target admission', () => {
           `${optedInPageKey}.read`,
         ]);
       }
-    }).pipe(Effect.scoped, Effect.provide(ShellCryptoLive)),
+    }).pipe(Effect.scoped),
   );
 
-  it.effect(
+  suite.effect(
     'tenant membership is checked before any module permission, so a denied membership never asks a module',
     () =>
       Effect.gen(function* membershipDenied() {
@@ -381,7 +385,7 @@ describe('tenant-only module target admission', () => {
           scope: { ...tenantPrincipal, correlationId },
         });
         const calls: Calls = { companyModules: [], contextPermissions: [], legalEntities: [], tenantAccess: [] };
-        const nativeAccess = yield* ContextAccess.pipe(Effect.provide(harness.layer));
+        const nativeAccess = Context.get(yield* Layer.build(harness.layer), ContextAccess);
         const access: ContextAccessService = {
           ...nativeAccess,
           contextPermissions: ({ targets }) => {
@@ -413,7 +417,6 @@ describe('tenant-only module target admission', () => {
               Layer.succeed(ReadRuntime, harness.runtime),
               Layer.succeed(AccessDecisionGate, makeTestAccessDecision()),
               FetchHttpClient.layer,
-              FetchHttpClient.layer,
               Layer.succeed(ContextAccess, access),
               Layer.succeed(TenantModuleStateService, moduleStates),
               Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
@@ -423,7 +426,7 @@ describe('tenant-only module target admission', () => {
             ),
           ),
         );
-        const registrations = yield* ShellGovernedReadDefinitions.pipe(Effect.provide(definitionsLayer));
+        const registrations = Context.get(yield* Layer.build(definitionsLayer), ShellGovernedReadDefinitions);
         harness = yield* makeReadTestHarness({
           access: 'allowed',
           applicationComposition: makeActiveApplicationCompositionService(makeCompositionSnapshot(catalog.contracts)),
@@ -439,7 +442,7 @@ describe('tenant-only module target admission', () => {
         const layer = createShellGovernedReadsLayer(registrations)
           .pipe(Layer.provide(UnsearchedOntosSearchLive))
           .pipe(Layer.provide(Layer.succeed(ReadRuntime, harness.runtime)));
-        const reads = yield* ShellGovernedReads.pipe(Effect.provide(layer));
+        const reads = Context.get(yield* Layer.build(layer), ShellGovernedReads);
         const exit = yield* reads
           .tenantModuleTarget({
             compositionRevision: catalog.composition.revision,
@@ -449,7 +452,11 @@ describe('tenant-only module target admission', () => {
           })
           .pipe(
             Effect.provideService(CapturedShellCompositionCatalog, catalog),
-            Effect.provide(staffAuthenticationNamespaceRegistryLayer([catalog.composition.shell.deployment.appId])),
+            Effect.provideContext(
+              yield* Layer.build(
+                staffAuthenticationNamespaceRegistryLayer([catalog.composition.shell.deployment.appId]),
+              ),
+            ),
             Effect.exit,
           );
         expect(Exit.isFailure(exit)).toBe(true);
@@ -457,10 +464,10 @@ describe('tenant-only module target admission', () => {
         expect(calls.contextPermissions).toEqual([]);
         expect(calls.companyModules).toEqual([]);
         expect(calls.legalEntities).toEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(ShellCryptoLive)),
+      }).pipe(Effect.scoped),
   );
 
-  it.effect('a page without the opt-in stays company-required and never asks a tenant module permission', () =>
+  suite.effect('a page without the opt-in stays company-required and never asks a tenant module permission', () =>
     Effect.gen(function* requiredPage() {
       const f = yield* fixture({ modulePermission: 'allowed', states: [{ moduleKey: moduleId, state: 'active' }] });
       expect(yield* f.runTenant({ entrypointKey: requiredPageKey, moduleId })).toEqual({
@@ -469,10 +476,10 @@ describe('tenant-only module target admission', () => {
       expect(yield* f.runTenant({ canonicalPath: '/property-required' })).toEqual({ state: 'selection_required' });
       expect(f.calls.contextPermissions).toEqual([]);
       expect(f.calls.companyModules).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(ShellCryptoLive)),
+    }).pipe(Effect.scoped),
   );
 
-  it.effect('unknown targets and inactive module lifecycle fail closed without a tenant module permission', () =>
+  suite.effect('unknown targets and inactive module lifecycle fail closed without a tenant module permission', () =>
     Effect.gen(function* unknownAndInactive() {
       const unknown = yield* fixture({
         modulePermission: 'allowed',
@@ -490,29 +497,31 @@ describe('tenant-only module target admission', () => {
       });
       const failure = yield* inactive.runTenant({ moduleId }).pipe(Effect.flip);
       expect(failure).toBeInstanceOf(ReadHandlerNotFound);
-    }).pipe(Effect.scoped, Effect.provide(ShellCryptoLive)),
+    }).pipe(Effect.scoped),
   );
 
-  it.effect('a company session on an opted-in page keeps the company Read and module gate and never falls back', () =>
-    Effect.gen(function* companyGate() {
-      const f = yield* fixture({ modulePermission: 'allowed', states: [{ moduleKey: moduleId, state: 'active' }] });
-      const target = yield* f.runCompany({ moduleId });
-      expect(target.moduleId).toBe(moduleId);
-      // The company path checks the company module permission for the target and the Shell entrypoint module
-      // (`core.shell` prefetch), and never the tenant context permission. Exact, order-independent module set.
-      expect(f.calls.companyModules).toEqual([]);
-      expect(f.gate.askedDecisions.at(-1)?.scope.legalEntityId).toBe(legalEntityId);
-      expect(f.calls.contextPermissions).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(ShellCryptoLive)),
+  suite.effect(
+    'a company session on an opted-in page keeps the company Read and module gate and never falls back',
+    () =>
+      Effect.gen(function* companyGate() {
+        const f = yield* fixture({ modulePermission: 'allowed', states: [{ moduleKey: moduleId, state: 'active' }] });
+        const target = yield* f.runCompany({ moduleId });
+        expect(target.moduleId).toBe(moduleId);
+        // The company path checks the company module permission for the target and the Shell entrypoint module
+        // (`core.shell` prefetch), and never the tenant context permission. Exact, order-independent module set.
+        expect(f.calls.companyModules).toEqual([]);
+        expect(f.gate.askedDecisions.at(-1)?.scope.legalEntityId).toBe(legalEntityId);
+        expect(f.calls.contextPermissions).toEqual([]);
+      }).pipe(Effect.scoped),
   );
 
-  it.effect('a company session with a denied company module permission fails closed and never falls back', () =>
+  suite.effect('a company session with a denied company module permission fails closed and never falls back', () =>
     Effect.gen(function* companyDenied() {
       const f = yield* fixture({ modulePermission: 'denied', states: [{ moduleKey: moduleId, state: 'active' }] });
       const failure = yield* f.runCompany({ moduleId }).pipe(Effect.flip);
       expect(failure).toBeInstanceOf(ReadPermissionDenied);
       expect(f.calls.contextPermissions).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(ShellCryptoLive)),
+    }).pipe(Effect.scoped),
   );
 });
 
@@ -528,23 +537,25 @@ const dispatch = Effect.fn('TenantModuleTarget.dispatch')(function* dispatch(
   const tenantModuleTarget = rs.fn(readTenantModuleTarget);
   const resolveShellContext = rs.fn(() => Effect.succeed(session));
   const exit = yield* resolveModuleTargetHandler(request, targetPayload(selector ?? { moduleId })).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        Layer.succeed(AuthenticationService, makeAuthenticationServiceDouble({ resolveShellContext })),
-        Layer.succeed(AccessDecisionGate, makeTestAccessDecision()),
-        FetchHttpClient.layer,
-        Layer.succeed(ContextAccess, makeContextAccessDouble('allowed')),
-        Layer.mock(LegalEntityContext, {}),
-        Layer.succeed(
-          HttpServerRequest.HttpServerRequest,
-          HttpServerRequest.fromWeb(new Request('https://shell.test/shell/module-target', { method: 'POST' })),
+    Effect.provideService(AuthenticationService, makeAuthenticationServiceDouble({ resolveShellContext })),
+    Effect.provideService(AccessDecisionGate, makeTestAccessDecision()),
+    Effect.provideService(ContextAccess, makeContextAccessDouble('allowed')),
+    Effect.provideService(
+      HttpServerRequest.HttpServerRequest,
+      HttpServerRequest.fromWeb(new Request('https://shell.test/shell/module-target', { method: 'POST' })),
+    ),
+    Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
+    Effect.provideContext(
+      yield* Layer.build(
+        Layer.mergeAll(
+          FetchHttpClient.layer,
+          Layer.mock(LegalEntityContext, {}),
+          Layer.mock(ShellGovernedReads, {
+            moduleTarget,
+            tenantModuleTarget,
+            tenantModuleTargetCarrier: tenantModuleTargetTestCarrier,
+          }),
         ),
-        Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
-        Layer.mock(ShellGovernedReads, {
-          moduleTarget,
-          tenantModuleTarget,
-          tenantModuleTargetCarrier: tenantModuleTargetTestCarrier,
-        }),
       ),
     ),
     Effect.exit,
@@ -560,8 +571,8 @@ const requestPage = (key: string) =>
     { documentLanguage: 'cs', moduleId },
   );
 
-describe('resolveModuleTarget dispatch', () => {
-  it.effect('an admitted browser page needs no owner document, but still requires the exact published target', () =>
+it.layer(ShellCryptoLive)('resolveModuleTarget dispatch', (suite) => {
+  suite.effect('an admitted browser page needs no owner document, but still requires the exact published target', () =>
     Effect.gen(function* browserPage() {
       const { exit, moduleTarget } = yield* requestPage(optedInPageKey);
       expect(moduleTarget).toHaveBeenCalledTimes(1);
@@ -571,10 +582,10 @@ describe('resolveModuleTarget dispatch', () => {
       }
       const mismatch = yield* requestPage(requiredPageKey);
       expect(Exit.isFailure(mismatch.exit)).toBe(true);
-    }).pipe(Effect.provide(ShellCryptoLive)),
+    }),
   );
 
-  it.effect('routes a tenant session to the tenant-only read and never to the company read', () =>
+  suite.effect('routes a tenant session to the tenant-only read and never to the company read', () =>
     Effect.gen(function* tenantDispatch() {
       const { exit, moduleTarget, tenantModuleTarget } = yield* dispatch(tenantSession, neverCalled, (input) =>
         Effect.succeed({
@@ -585,10 +596,10 @@ describe('resolveModuleTarget dispatch', () => {
       expect(Exit.isSuccess(exit)).toBe(true);
       expect(tenantModuleTarget).toHaveBeenCalledTimes(1);
       expect(moduleTarget).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(ShellCryptoLive)),
+    }),
   );
 
-  it.effect('answers 409 selection_required for a tenant session the tenant read refuses', () =>
+  suite.effect('answers 409 selection_required for a tenant session the tenant read refuses', () =>
     Effect.gen(function* tenantSelectionRequired() {
       const { exit, moduleTarget } = yield* dispatch(tenantSession, neverCalled, () =>
         Effect.succeed({ state: 'selection_required' }),
@@ -596,10 +607,10 @@ describe('resolveModuleTarget dispatch', () => {
       expect(Exit.isFailure(exit)).toBe(true);
       expect(JSON.stringify(exit)).toContain('ShellSelectionRequiredProblem');
       expect(moduleTarget).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(ShellCryptoLive)),
+    }),
   );
 
-  it.effect('routes a company session to the company read even for an opted-in page', () =>
+  suite.effect('routes a company session to the company read even for an opted-in page', () =>
     Effect.gen(function* companyDispatch() {
       const { exit, moduleTarget, tenantModuleTarget } = yield* dispatch(
         companySession,
@@ -610,10 +621,10 @@ describe('resolveModuleTarget dispatch', () => {
       expect(Exit.isSuccess(exit)).toBe(true);
       expect(moduleTarget).toHaveBeenCalledTimes(1);
       expect(tenantModuleTarget).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(ShellCryptoLive)),
+    }),
   );
 
-  it.effect('a stale pinned revision fails the whole request before any read', () =>
+  suite.effect('a stale pinned revision fails the whole request before any read', () =>
     Effect.gen(function* stalePinned() {
       const catalog = yield* makeInstalledModuleCatalogLoader(makeCompositionSnapshot([contract()]));
       const moduleTarget = rs.fn(neverCalled);
@@ -622,27 +633,28 @@ describe('resolveModuleTarget dispatch', () => {
         request,
         targetPayload({ compositionRevision: 'f'.repeat(64), moduleId }),
       ).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            Layer.succeed(
-              AuthenticationService,
-              makeAuthenticationServiceDouble({ resolveShellContext: () => Effect.succeed(tenantSession) }),
+        Effect.provideService(
+          AuthenticationService,
+          makeAuthenticationServiceDouble({ resolveShellContext: () => Effect.succeed(tenantSession) }),
+        ),
+        Effect.provideService(AccessDecisionGate, makeTestAccessDecision()),
+        Effect.provideService(ContextAccess, makeContextAccessDouble('allowed')),
+        Effect.provideService(
+          HttpServerRequest.HttpServerRequest,
+          HttpServerRequest.fromWeb(new Request('https://shell.test/shell/module-target', { method: 'POST' })),
+        ),
+        Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
+        Effect.provideContext(
+          yield* Layer.build(
+            Layer.mergeAll(
+              FetchHttpClient.layer,
+              Layer.mock(LegalEntityContext, {}),
+              Layer.mock(ShellGovernedReads, {
+                moduleTarget,
+                tenantModuleTarget,
+                tenantModuleTargetCarrier: tenantModuleTargetTestCarrier,
+              }),
             ),
-            Layer.succeed(AccessDecisionGate, makeTestAccessDecision()),
-            FetchHttpClient.layer,
-            FetchHttpClient.layer,
-            Layer.succeed(ContextAccess, makeContextAccessDouble('allowed')),
-            Layer.mock(LegalEntityContext, {}),
-            Layer.succeed(
-              HttpServerRequest.HttpServerRequest,
-              HttpServerRequest.fromWeb(new Request('https://shell.test/shell/module-target', { method: 'POST' })),
-            ),
-            Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
-            Layer.mock(ShellGovernedReads, {
-              moduleTarget,
-              tenantModuleTarget,
-              tenantModuleTargetCarrier: tenantModuleTargetTestCarrier,
-            }),
           ),
         ),
         Effect.exit,
@@ -651,10 +663,10 @@ describe('resolveModuleTarget dispatch', () => {
       expect(JSON.stringify(exit)).toContain('ShellReloadRequiredProblem');
       expect(moduleTarget).not.toHaveBeenCalled();
       expect(tenantModuleTarget).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(ShellCryptoLive)),
+    }),
   );
 
-  it.effect('a selection-required session is refused 409 before any read', () =>
+  suite.effect('a selection-required session is refused 409 before any read', () =>
     Effect.gen(function* selectionRequiredDispatch() {
       const { exit, moduleTarget, tenantModuleTarget } = yield* dispatch(
         {
@@ -671,10 +683,10 @@ describe('resolveModuleTarget dispatch', () => {
       expect(JSON.stringify(exit)).toContain('ShellSelectionRequiredProblem');
       expect(moduleTarget).not.toHaveBeenCalled();
       expect(tenantModuleTarget).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(ShellCryptoLive)),
+    }),
   );
 
-  it.effect('an anonymous session is refused 401 before any read', () =>
+  suite.effect('an anonymous session is refused 401 before any read', () =>
     Effect.gen(function* anonymousDispatch() {
       const { exit, moduleTarget, tenantModuleTarget } = yield* dispatch(
         { setCookieHeaders: [], state: 'anonymous' },
@@ -685,6 +697,6 @@ describe('resolveModuleTarget dispatch', () => {
       expect(JSON.stringify(exit)).toContain('ShellAuthenticationRequiredProblem');
       expect(moduleTarget).not.toHaveBeenCalled();
       expect(tenantModuleTarget).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(ShellCryptoLive)),
+    }),
   );
 });

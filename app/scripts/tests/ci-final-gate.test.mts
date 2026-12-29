@@ -21,7 +21,7 @@ it.effect('rejects failed or cancelled prerequisites before preparing the final 
       new URL('../../../.github/workflows/ultramodern-workspace-gates.yml', import.meta.url),
       'utf-8',
     );
-    const gate = Schema.decodeUnknownSync(WorkflowSchema)(parse(source)).jobs['workspace-gates'];
+    const gate = (yield* Schema.decodeUnknownEffect(WorkflowSchema)(parse(source))).jobs['workspace-gates'];
     const command = gate.steps[0]?.run ?? 'exit 99';
     for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
       const child = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', command], {

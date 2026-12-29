@@ -130,12 +130,14 @@ it.effect('rejects owner Party references from another Tenant before CCC mutatio
   ),
 );
 
-it.effect('installs the live factory as the production-injectable owner seam', () =>
-  Effect.gen(function* verifyLayer() {
-    const factory = yield* PartyRegistryGuestResolverFactory;
-    expect(Predicate.isFunction(factory.make)).toBe(true);
-  }).pipe(Effect.provide(partyRegistryGuestResolverFactoryLive)),
-);
+it.layer(partyRegistryGuestResolverFactoryLive)((suite) => {
+  suite.effect('installs the live factory as the production-injectable owner seam', () =>
+    Effect.gen(function* verifyLayer() {
+      const factory = yield* PartyRegistryGuestResolverFactory;
+      expect(Predicate.isFunction(factory.make)).toBe(true);
+    }),
+  );
+});
 
 it.effect('preserves insufficient Guest identity evidence without synthesizing Party attribution', () =>
   resolveWith({
@@ -185,97 +187,99 @@ it.effect('binds a prepared Party outcome to every Guest evidence selector field
   }),
 );
 
-it.effect('runs the original registered Guest preparation with the exact selector before owner execution', () =>
-  Effect.gen(function* guestPreflight() {
-    const payload = {
-      correlationRoot: request.correlationRoot,
-      guestEvidenceRef: request.guestEvidenceRef,
-      requestedAt: request.requestedAt,
-      sellingLegalEntityRef: {
-        moduleId: 'core.identity' as const,
-        resourceId: legalEntityId,
-        resourceType: 'core.identity.legal-entity' as const,
-        tenantId,
-      },
-    };
-    const principal = {
-      authBindingId: '50000000-0000-4000-8000-000000000005',
-      authContextRef: 'better-auth-session:guest-preparation-unit',
-      authMethod: 'session' as const,
-      legalEntityId,
-      principalId: '60000000-0000-4000-8000-000000000006',
+const guestPreflightScenario = Effect.gen(function* guestPreflight() {
+  const payload = {
+    correlationRoot: request.correlationRoot,
+    guestEvidenceRef: request.guestEvidenceRef,
+    requestedAt: request.requestedAt,
+    sellingLegalEntityRef: {
+      moduleId: 'core.identity' as const,
+      resourceId: legalEntityId,
+      resourceType: 'core.identity.legal-entity' as const,
       tenantId,
-    };
-    let calls = 0;
-    let executions = 0;
-    const probe = makeActionPreparationProbe(attributeGuestRetailCustomerAction);
-    const harness = yield* makeActionTestHarness({
-      access: 'allowed',
-      ownerRegistration: commerceCustomerContextRegistration,
-      services: [
-        bindActionTestServices(attributeGuestRetailCustomerAction, {
-          attribute: () =>
-            Effect.sync(() => {
-              executions += 1;
-              expect(calls).toBe(1);
-              return { outcome: 'PARTY_INVALID' as const };
-            }),
-        }),
-      ],
-    });
-    const crypto = yield* SecureRandom.SecureRandom;
-    const resolver: PartyRegistryGuestResolverFactoryService = {
-      make: (input) => {
-        expect(input.crypto).toBe(crypto);
-        expect(input.scope).toEqual({ ...principal, correlationId: scope.requestCorrelation });
-        expect('evaluatePolicy' in input).toBe(false);
-        return (selector) =>
+    },
+  };
+  const principal = {
+    authBindingId: '50000000-0000-4000-8000-000000000005',
+    authContextRef: 'better-auth-session:guest-preparation-unit',
+    authMethod: 'session' as const,
+    legalEntityId,
+    principalId: '60000000-0000-4000-8000-000000000006',
+    tenantId,
+  };
+  let calls = 0;
+  let executions = 0;
+  const probe = makeActionPreparationProbe(attributeGuestRetailCustomerAction);
+  const harness = yield* makeActionTestHarness({
+    access: 'allowed',
+    ownerRegistration: commerceCustomerContextRegistration,
+    services: [
+      bindActionTestServices(attributeGuestRetailCustomerAction, {
+        attribute: () =>
           Effect.sync(() => {
-            expect(executions).toBe(0);
-            expect(harness.snapshot().transactionCount).toBe(0);
-            expect(selector).toEqual(request);
-            calls += 1;
-            return { outcome: 'INVALID_OR_INSUFFICIENT_EVIDENCE' as const, reason: 'not established' };
-          });
-      },
-    };
-    const run = (candidate: typeof payload, idempotencyKey: string) =>
-      harness.runtime.runAction(
-        probe.input({
-          payload: candidate,
-          principal,
-          transport: { correlationId: scope.requestCorrelation, idempotencyKey },
-        }),
-      );
-    expect(Option.isNone(probe.snapshot())).toBe(true);
-    expect(
-      yield* run(payload, 'original-guest-preparation').pipe(
-        Effect.provideService(PartyRegistryGuestResolverFactory, resolver),
-        Effect.provideService(SecureRandom.SecureRandom, crypto),
-      ),
-    ).toEqual({ outcome: 'PARTY_INVALID' });
-    expect(Option.isSome(probe.snapshot())).toBe(true);
-    expect(calls).toBe(1);
-    expect(executions).toBe(1);
-    expect(harness.snapshot().preparationQueries).toEqual([]);
-    expect(harness.snapshot().committed).toHaveLength(1);
-    const failure = yield* run(
-      { ...payload, sellingLegalEntityRef: { ...payload.sellingLegalEntityRef, tenantId: otherTenantId } },
-      'foreign-guest-preparation',
-    ).pipe(Effect.provideService(PartyRegistryGuestResolverFactory, resolver), Effect.flip);
-    expect(failure).toMatchObject({ code: 'CURRENT_STATE_CONFLICT' });
-    expect(calls).toBe(1);
-    expect(executions).toBe(1);
-    const cause = new ProfilePersistenceDependencyFailure({ reason: 'Party unavailable' });
-    const unavailable = yield* run(payload, 'unavailable-guest-preparation').pipe(
-      Effect.provideService(PartyRegistryGuestResolverFactory, { make: () => () => Effect.fail(cause) }),
-      Effect.flip,
+            executions += 1;
+            expect(calls).toBe(1);
+            return { outcome: 'PARTY_INVALID' as const };
+          }),
+      }),
+    ],
+  });
+  const crypto = yield* SecureRandom.SecureRandom;
+  const resolver: PartyRegistryGuestResolverFactoryService = {
+    make: (input) => {
+      expect(input.crypto).toBe(crypto);
+      expect(input.scope).toEqual({ ...principal, correlationId: scope.requestCorrelation });
+      expect('evaluatePolicy' in input).toBe(false);
+      return (selector) =>
+        Effect.sync(() => {
+          expect(executions).toBe(0);
+          expect(harness.snapshot().transactionCount).toBe(0);
+          expect(selector).toEqual(request);
+          calls += 1;
+          return { outcome: 'INVALID_OR_INSUFFICIENT_EVIDENCE' as const, reason: 'not established' };
+        });
+    },
+  };
+  const run = (candidate: typeof payload, idempotencyKey: string) =>
+    harness.runtime.runAction(
+      probe.input({
+        payload: candidate,
+        principal,
+        transport: { correlationId: scope.requestCorrelation, idempotencyKey },
+      }),
     );
-    expect(unavailable).toMatchObject({ cause, code: 'PARTY_REGISTRY_UNAVAILABLE', retryable: true });
-    expect(executions).toBe(1);
-    expect(harness.snapshot().committed).toHaveLength(1);
-  }).pipe(
-    Effect.provide(
+  expect(Option.isNone(probe.snapshot())).toBe(true);
+  expect(
+    yield* run(payload, 'original-guest-preparation').pipe(
+      Effect.provideService(PartyRegistryGuestResolverFactory, resolver),
+      Effect.provideService(SecureRandom.SecureRandom, crypto),
+    ),
+  ).toEqual({ outcome: 'PARTY_INVALID' });
+  expect(Option.isSome(probe.snapshot())).toBe(true);
+  expect(calls).toBe(1);
+  expect(executions).toBe(1);
+  expect(harness.snapshot().preparationQueries).toEqual([]);
+  expect(harness.snapshot().committed).toHaveLength(1);
+  const failure = yield* run(
+    { ...payload, sellingLegalEntityRef: { ...payload.sellingLegalEntityRef, tenantId: otherTenantId } },
+    'foreign-guest-preparation',
+  ).pipe(Effect.provideService(PartyRegistryGuestResolverFactory, resolver), Effect.flip);
+  expect(failure).toMatchObject({ code: 'CURRENT_STATE_CONFLICT' });
+  expect(calls).toBe(1);
+  expect(executions).toBe(1);
+  const cause = new ProfilePersistenceDependencyFailure({ reason: 'Party unavailable' });
+  const unavailable = yield* run(payload, 'unavailable-guest-preparation').pipe(
+    Effect.provideService(PartyRegistryGuestResolverFactory, { make: () => () => Effect.fail(cause) }),
+    Effect.flip,
+  );
+  expect(unavailable).toMatchObject({ cause, code: 'PARTY_REGISTRY_UNAVAILABLE', retryable: true });
+  expect(executions).toBe(1);
+  expect(harness.snapshot().committed).toHaveLength(1);
+});
+
+it.effect('runs the original registered Guest preparation with the exact selector before owner execution', () =>
+  Effect.flatMap(
+    Layer.build(
       Layer.mergeAll(
         NodeCrypto.layer,
         Layer.succeed(PartyRegistryRetailPartyResolverFactory, {
@@ -290,5 +294,6 @@ it.effect('runs the original registered Guest preparation with the exact selecto
         }),
       ),
     ),
+    (cryptoServices) => guestPreflightScenario.pipe(Effect.provideContext(cryptoServices)),
   ),
 );

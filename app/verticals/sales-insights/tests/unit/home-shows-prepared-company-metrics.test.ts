@@ -20,7 +20,7 @@ import { FederatedI18nBoundary } from '@modern-js/i18n-integration/federation';
 import { I18nNavigationProvider } from '@modern-js/plugin-i18n/runtime';
 import { ModernI18nProvider } from '@modern-js/plugin-i18n/runtime/consumer';
 import { RuntimeComponentResolverContext } from '@modern-js/runtime/context';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import { createElement } from 'react';
 import Dashboard, { preloadPage } from '../../src/components/crm-dashboard.tsx';
@@ -141,6 +141,7 @@ afterEach(unmountAll);
 
 it.live('Home prepares the selected company and renders real links to each metric owner', () =>
   Effect.gen(function* preparedCompanyDashboard() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const props = {
       context: {
@@ -173,11 +174,12 @@ it.live('Home prepares the selected company and renders real links to each metri
       '/cs/ukoly',
       '/cs/ukoly',
     ]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an owner that answers with a list instead of totals is unavailable, never a zero', () =>
   Effect.gen(function* listInsteadOfTotals() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     taskAnswer = taskList;
     const values = yield* loadDashboard;
@@ -191,6 +193,5 @@ it.live('an owner that answers with a list instead of totals is unavailable, nev
         taskAnswer = taskTotals;
       }),
     ),
-    Effect.provide(network),
   ),
 );

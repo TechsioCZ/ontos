@@ -556,148 +556,154 @@ const pageOf = Effect.fn('CatalogEquivalence.page')(function* pageOf(
   );
 });
 
-it.live(
-  'assesses varied stored facts as the one-row-at-a-time assessment did',
-  () =>
-    Effect.gen(function* catalogSelectionEquivalence() {
-      const composition = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const isolated = yield* makeIsolatedNativeDatabaseFixture({
-        compositionSnapshot: composition,
-        mode: 'schema-only',
-        purpose: 'stabilization-1252-retired-sibling',
-      });
-      const fixture = yield* Effect.acquireRelease(
-        makeLiveOperationFixture({
-          access: 'allowed',
-          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
-          allowedAudiences: ['catalog'],
-          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-          compositionRevision: composition.composition.revision,
-          moduleKeys: ['commerce.catalog'],
-          ownerRegistration: catalogRegistration,
-          runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
-        }),
-        (value) => value.close().pipe(Effect.orDie),
-      );
-      const accessContext = yield* Layer.build(fixture.layer.pipe(Layer.provide(createCatalogDeniedAccess().layer)));
-      const effectiveAt = DateTime.toDateUtc(composition.observedAt);
-      const produced = yield* fixture
-        .prepareOwner((transaction, scope) =>
-          Effect.forEach(
-            cases,
-            () =>
-              produceCatalogSelection(transaction, scope, fixture.manager.principalId, effectiveAt, undefined, false),
-            { concurrency: 1 },
-          ),
-        )
-        .pipe(Effect.provideContext(accessContext));
+it.layer(retiredSiblingTestServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'assesses varied stored facts as the one-row-at-a-time assessment did',
+    () =>
+      Effect.gen(function* catalogSelectionEquivalence() {
+        const composition = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const isolated = yield* makeIsolatedNativeDatabaseFixture({
+          compositionSnapshot: composition,
+          mode: 'schema-only',
+          purpose: 'stabilization-1252-retired-sibling',
+        });
+        const fixture = yield* Effect.acquireRelease(
+          makeLiveOperationFixture({
+            access: 'allowed',
+            adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+            allowedAudiences: ['catalog'],
+            authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+            compositionRevision: composition.composition.revision,
+            moduleKeys: ['commerce.catalog'],
+            ownerRegistration: catalogRegistration,
+            runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+          }),
+          (value) => value.close().pipe(Effect.orDie),
+        );
+        const accessContext = yield* Layer.build(fixture.layer.pipe(Layer.provide(createCatalogDeniedAccess().layer)));
+        const effectiveAt = DateTime.toDateUtc(composition.observedAt);
+        const produced = yield* fixture
+          .prepareOwner((transaction, scope) =>
+            Effect.forEach(
+              cases,
+              () =>
+                produceCatalogSelection(transaction, scope, fixture.manager.principalId, effectiveAt, undefined, false),
+              { concurrency: 1 },
+            ),
+          )
+          .pipe(Effect.provideContext(accessContext));
 
-      const admin = Context.get(
-        yield* Layer.build(
-          PgClient.layer({ url: Redacted.make(isolated.connections.admin.connectionString) }).pipe(
-            Layer.provide(Reactivity.layer),
+        const admin = Context.get(
+          yield* Layer.build(
+            PgClient.layer({ url: Redacted.make(isolated.connections.admin.connectionString) }).pipe(
+              Layer.provide(Reactivity.layer),
+            ),
           ),
-        ),
-        PgClient.PgClient,
-      );
-      // Triggers and foreign keys are off, so a case can hold facts no owner command would leave behind.
-      yield* admin.withTransaction(
-        Effect.gen(function* changeStoredFacts() {
-          yield* admin.unsafe(`set local session_replication_role = replica`);
-          for (const [index, { change }] of cases.entries()) {
-            const item = produced[index];
-            if (change !== undefined && item !== undefined) {
-              const target = {
-                productId: item.selected.productRef.resourceId,
-                tenantId: item.selected.productRef.tenantId,
-                unitId: item.unitRef.resourceId,
-                variantId: item.selected.variantRef.resourceId,
-              };
-              for (const statement of change(target)) {
-                yield* admin.unsafe(statement);
+          PgClient.PgClient,
+        );
+        // Triggers and foreign keys are off, so a case can hold facts no owner command would leave behind.
+        yield* admin.withTransaction(
+          Effect.gen(function* changeStoredFacts() {
+            yield* admin.unsafe(`set local session_replication_role = replica`);
+            for (const [index, { change }] of cases.entries()) {
+              const item = produced[index];
+              if (change !== undefined && item !== undefined) {
+                const target = {
+                  productId: item.selected.productRef.resourceId,
+                  tenantId: item.selected.productRef.tenantId,
+                  unitId: item.unitRef.resourceId,
+                  variantId: item.selected.variantRef.resourceId,
+                };
+                for (const statement of change(target)) {
+                  yield* admin.unsafe(statement);
+                }
               }
             }
-          }
-        }),
-      );
+          }),
+        );
 
-      const observed = yield* fixture
-        .prepareOwner((transaction, scope) => observe(transaction, scope, produced))
-        .pipe(Effect.provideContext(accessContext));
-      const allNames = new Map(
-        cases.map(({ name }, index) => [
-          CustomerProductIdSchema.make(produced[index]?.selected.productRef.resourceId ?? absent),
-          name,
-        ]),
-      );
-      const readableNames = new Map([...allNames].filter(([, name]) => name !== brokenLocalizedFact));
-      const pages: Record<string, readonly string[]> = {};
-      // Each page has its own transaction, as each request does.
-      for (const [label, names, locale] of [
-        ['every case in en', allNames, 'en'],
-        ['readable cases in en', readableNames, 'en'],
-        ['every case in cs', allNames, 'cs'],
-      ] as const) {
-        pages[label] = yield* fixture
-          .prepareOwner((transaction, scope) => pageOf(transaction, scope, names, locale))
+        const observed = yield* fixture
+          .prepareOwner((transaction, scope) => observe(transaction, scope, produced))
           .pipe(Effect.provideContext(accessContext));
-      }
-      expect({ ...observed, pages }).toStrictEqual(recorded);
-
-      const answers = new Map(Object.entries(recorded.assessments));
-      const valid = cases.flatMap(({ name }, index) => {
-        const selected = produced[index]?.selected;
-        return selected !== undefined && answers.get(name)?.startsWith('VALID') === true ? [selected] : [];
-      });
-      // One with a Product Type and one without need every query; the others need no further ones.
-      const untypedAt = cases.findIndex(({ name }) => name === 'confirmed untyped');
-      const both = [produced[0]?.selected, produced[untypedAt]?.selected].flatMap((selected) =>
-        selected === undefined ? [] : [selected],
-      );
-      expect(valid.length).toBeGreaterThan(both.length + 3);
-      const queries = yield* Effect.forEach(
-        [both, valid],
-        (selections) =>
-          fixture
-            .prepareOwner((transaction, scope) => queriesToAssess(transaction, scope, selections))
-            .pipe(Effect.provideContext(accessContext)),
-        { concurrency: 1 },
-      );
-      // Further Products add only the locking read of their own Variants, once for each of the two reads.
-      expect((queries[1] ?? 0) - (queries[0] ?? 0)).toBe(2 * (valid.length - both.length));
-
-      // Loading in sets leaves the same rows locked as reading one row at a time, whether the assessment passes the
-      // target checks or ends before or after the Variant locks.
-      const lockCases = [
-        'ready',
-        'draft Product',
-        'value differs from its recorded revision',
-        'missing applicability',
-        'no Variant with Unit divisibility',
-        'missing Product Type revision',
-        'no Category',
-        'confirmed untyped',
-        'owns an unselected Set',
-      ];
-      for (const name of lockCases) {
-        const selected = produced[cases.findIndex((entry) => entry.name === name)]?.selected;
-        for (const purpose of ['PURCHASE_ACCEPTANCE', 'PRICING'] as const) {
-          const locksOf = (loadedInSets: boolean) =>
-            fixture
-              .prepareOwner((transaction, scope) =>
-                locksAfterAssessing(admin, transaction, scope, selected, purpose, loadedInSets),
-              )
-              .pipe(Effect.provideContext(accessContext));
-          const oneRowAtATime = yield* locksOf(false);
-          expect(oneRowAtATime.includes('product'), name).toBe(
-            name !== 'draft Product' && name !== 'owns an unselected Set',
-          );
-          expect({ locks: yield* locksOf(true), name, purpose }).toStrictEqual({ locks: oneRowAtATime, name, purpose });
+        const allNames = new Map(
+          cases.map(({ name }, index) => [
+            CustomerProductIdSchema.make(produced[index]?.selected.productRef.resourceId ?? absent),
+            name,
+          ]),
+        );
+        const readableNames = new Map([...allNames].filter(([, name]) => name !== brokenLocalizedFact));
+        const pages: Record<string, readonly string[]> = {};
+        // Each page has its own transaction, as each request does.
+        for (const [label, names, locale] of [
+          ['every case in en', allNames, 'en'],
+          ['readable cases in en', readableNames, 'en'],
+          ['every case in cs', allNames, 'cs'],
+        ] as const) {
+          pages[label] = yield* fixture
+            .prepareOwner((transaction, scope) => pageOf(transaction, scope, names, locale))
+            .pipe(Effect.provideContext(accessContext));
         }
-      }
-    }).pipe(Effect.scoped, Effect.provide(retiredSiblingTestServices)),
-  240_000,
-);
+        expect({ ...observed, pages }).toStrictEqual(recorded);
+
+        const answers = new Map(Object.entries(recorded.assessments));
+        const valid = cases.flatMap(({ name }, index) => {
+          const selected = produced[index]?.selected;
+          return selected !== undefined && answers.get(name)?.startsWith('VALID') === true ? [selected] : [];
+        });
+        // One with a Product Type and one without need every query; the others need no further ones.
+        const untypedAt = cases.findIndex(({ name }) => name === 'confirmed untyped');
+        const both = [produced[0]?.selected, produced[untypedAt]?.selected].flatMap((selected) =>
+          selected === undefined ? [] : [selected],
+        );
+        expect(valid.length).toBeGreaterThan(both.length + 3);
+        const queries = yield* Effect.forEach(
+          [both, valid],
+          (selections) =>
+            fixture
+              .prepareOwner((transaction, scope) => queriesToAssess(transaction, scope, selections))
+              .pipe(Effect.provideContext(accessContext)),
+          { concurrency: 1 },
+        );
+        // Further Products add only the locking read of their own Variants, once for each of the two reads.
+        expect((queries[1] ?? 0) - (queries[0] ?? 0)).toBe(2 * (valid.length - both.length));
+
+        // Loading in sets leaves the same rows locked as reading one row at a time, whether the assessment passes the
+        // target checks or ends before or after the Variant locks.
+        const lockCases = [
+          'ready',
+          'draft Product',
+          'value differs from its recorded revision',
+          'missing applicability',
+          'no Variant with Unit divisibility',
+          'missing Product Type revision',
+          'no Category',
+          'confirmed untyped',
+          'owns an unselected Set',
+        ];
+        for (const name of lockCases) {
+          const selected = produced[cases.findIndex((entry) => entry.name === name)]?.selected;
+          for (const purpose of ['PURCHASE_ACCEPTANCE', 'PRICING'] as const) {
+            const locksOf = (loadedInSets: boolean) =>
+              fixture
+                .prepareOwner((transaction, scope) =>
+                  locksAfterAssessing(admin, transaction, scope, selected, purpose, loadedInSets),
+                )
+                .pipe(Effect.provideContext(accessContext));
+            const oneRowAtATime = yield* locksOf(false);
+            expect(oneRowAtATime.includes('product'), name).toBe(
+              name !== 'draft Product' && name !== 'owns an unselected Set',
+            );
+            expect({ locks: yield* locksOf(true), name, purpose }).toStrictEqual({
+              locks: oneRowAtATime,
+              name,
+              purpose,
+            });
+          }
+        }
+      }),
+    240_000,
+  );
+});

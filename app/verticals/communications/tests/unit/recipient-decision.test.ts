@@ -1,4 +1,4 @@
-import { DateTime, Effect, Fiber, Logger, Result, Schema } from 'effect';
+import { Layer, DateTime, Effect, Fiber, Logger, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -52,7 +52,7 @@ const assess = (input: RecipientEvaluationInput, answers: Readonly<Record<string
   const gate = gateDouble(answers);
   return {
     gate,
-    run: assessRecipients(input).pipe(Effect.provide(gate.layer)),
+    run: assessRecipients(input).pipe(Effect.provideContext(gate.context)),
   };
 };
 
@@ -384,7 +384,9 @@ describe('#1395 Rule: nothing is handed off on error, unavailable authority or a
     Effect.gen(function* productionFailsClosed() {
       const input = evaluationInput(single, [binding(FIXTURE_ORIGINAL_ROLE, 'recipient-a', 'contact-original')]);
       const evaluated = yield* assessRecipients(input).pipe(
-        Effect.provide(unavailableRecipientCurrentGateLayer({ checkTimeout: TEST_GATE_CHECK_TIMEOUT })),
+        Effect.provideContext(
+          yield* Layer.build(unavailableRecipientCurrentGateLayer({ checkTimeout: TEST_GATE_CHECK_TIMEOUT })),
+        ),
       );
 
       expect(evaluated.map(({ assessment }) => assessmentSummary(assessment))).toEqual([
@@ -529,7 +531,7 @@ describe('#1395 Rule: one failing owner check never takes the other recipients d
         'contact-a': usable('a@example.test'),
         'contact-b': leaking,
         'contact-c': usable('c@example.test'),
-      }).run.pipe(Effect.provide(Logger.layer([capture])));
+      }).run.pipe(Effect.provideService(Logger.CurrentLoggers, new Set([capture])));
 
       expect(summaries(evaluated)).toEqual(othersStillEvaluated);
       const text = logged.join('\n');
@@ -712,9 +714,9 @@ describe('#1395 Rule: recipient evidence is minimal, safe and immutable (BR-10, 
             identity: intentIdentity(input, original, 'primary'),
             pin: handoffPinOf(single, rebuilt),
           },
-        ]).pipe(Effect.provide(gate.layer));
+        ]).pipe(Effect.provideContext(gate.context));
         const keptVerdicts = yield* recheckBeforeHandoff(input, [handoffCandidate(input, original, 'primary')]).pipe(
-          Effect.provide(gate.layer),
+          Effect.provideContext(gate.context),
         );
 
         expect(verdictSummaries([...stoppedVerdicts, ...keptVerdicts])).toMatchObject([

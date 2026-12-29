@@ -193,109 +193,119 @@ const transferWithReceipt = (h: Harness, actor: string, payload: CartTransferPay
     )
     .pipe(Effect.provideService(ConfigProvider.ConfigProvider, withKey));
 
-it.live('moves the Guest Cart on the receipt of the real verification, with the occurrence the owners named', () =>
-  Effect.gen(function* transferOnReceipt() {
-    const h = yield* harness();
-    const { guest, guestAck, guestCart, retail } = yield* setUp(h);
-    const guestBase = baseOf(guestAck);
-    const { ids, verified } = yield* verifyOnce(h, { guest, guestBase, guestCart, retail });
-    expect(verified.status).toBe('VERIFIED');
-    if (verified.status !== 'VERIFIED') {
-      return;
-    }
-    const sides = sidesOf(guest, guestBase, retail, noCart);
-    const invocation = randomUUID();
-    const payload = payloadOf(sides, verified.candidateReceipt);
-    const result = yield* transferWithReceipt(h, principalA, payload, invocation);
-    expect(result).toMatchObject({ closedSource: { revision: 2 }, outcome: 'TRANSFERRED', target: { revision: 1 } });
-    if (result.outcome !== 'TRANSFERRED') {
-      return;
-    }
-    // The Cart wrote the occurrence the owners were asked about, not a random one.
-    const targetRows = yield* h.revisionRows(result.target.cartRef.resourceId);
-    expect(targetRows[0]?.encoded_cart.entries[0]?.selectionId).toBe(ids[0]);
-    // A retry with the same key and a fresh receipt for what it now reads is the same effect, nothing written again.
-    const afterBase = baseOf(result.target);
-    const retailCart = Option.getOrThrow(
-      yield* h.inLifecycle(principalA, (lifecycle) => lifecycle.readUnexpired(retail)),
-    );
-    const retryVerified = yield* verifyOnce(h, {
-      guest,
-      guestBase: noCart,
-      retail,
-      retailBase: afterBase,
-      retailCart,
-    });
-    expect(retryVerified.verified.status).toBe('VERIFIED');
-    if (retryVerified.verified.status !== 'VERIFIED') {
-      return;
-    }
-    const retried = yield* transferWithReceipt(
-      h,
-      principalA,
-      payloadOf(sidesOf(guest, noCart, retail, afterBase), retryVerified.verified.candidateReceipt),
-      invocation,
-    );
-    expect(retried).toEqual(result);
-    expect(yield* h.revisionRows(result.target.cartRef.resourceId)).toHaveLength(1);
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'moves the Guest Cart on the receipt of the real verification, with the occurrence the owners named',
+    () =>
+      Effect.gen(function* transferOnReceipt() {
+        const h = yield* harness();
+        const { guest, guestAck, guestCart, retail } = yield* setUp(h);
+        const guestBase = baseOf(guestAck);
+        const { ids, verified } = yield* verifyOnce(h, { guest, guestBase, guestCart, retail });
+        expect(verified.status).toBe('VERIFIED');
+        if (verified.status !== 'VERIFIED') {
+          return;
+        }
+        const sides = sidesOf(guest, guestBase, retail, noCart);
+        const invocation = randomUUID();
+        const payload = payloadOf(sides, verified.candidateReceipt);
+        const result = yield* transferWithReceipt(h, principalA, payload, invocation);
+        expect(result).toMatchObject({
+          closedSource: { revision: 2 },
+          outcome: 'TRANSFERRED',
+          target: { revision: 1 },
+        });
+        if (result.outcome !== 'TRANSFERRED') {
+          return;
+        }
+        // The Cart wrote the occurrence the owners were asked about, not a random one.
+        const targetRows = yield* h.revisionRows(result.target.cartRef.resourceId);
+        expect(targetRows[0]?.encoded_cart.entries[0]?.selectionId).toBe(ids[0]);
+        // A retry with the same key and a fresh receipt for what it now reads is the same effect, nothing written again.
+        const afterBase = baseOf(result.target);
+        const retailCart = Option.getOrThrow(
+          yield* h.inLifecycle(principalA, (lifecycle) => lifecycle.readUnexpired(retail)),
+        );
+        const retryVerified = yield* verifyOnce(h, {
+          guest,
+          guestBase: noCart,
+          retail,
+          retailBase: afterBase,
+          retailCart,
+        });
+        expect(retryVerified.verified.status).toBe('VERIFIED');
+        if (retryVerified.verified.status !== 'VERIFIED') {
+          return;
+        }
+        const retried = yield* transferWithReceipt(
+          h,
+          principalA,
+          payloadOf(sidesOf(guest, noCart, retail, afterBase), retryVerified.verified.candidateReceipt),
+          invocation,
+        );
+        expect(retried).toEqual(result);
+        expect(yield* h.revisionRows(result.target.cartRef.resourceId)).toHaveLength(1);
+      }),
+  );
 
-it.live('writes and closes nothing on no receipt, another transfer, another source context or another holder', () =>
-  Effect.gen(function* transferRefused() {
-    const h = yield* harness();
-    const { guest, guestAck, guestCart, retail } = yield* setUp(h);
-    const guestBase = baseOf(guestAck);
-    const { verified } = yield* verifyOnce(h, { guest, guestBase, guestCart, retail });
-    const receipt =
-      verified.status === 'VERIFIED'
-        ? verified.candidateReceipt
-        : yield* Effect.die('The scripted owners must verify the transfer');
-    const sides = sidesOf(guest, guestBase, retail, noCart);
-    const attempt = (payload: CartTransferPayload, actor = principalA) =>
-      Effect.flip(transferWithReceipt(h, actor, payload, randomUUID()));
-    expect(yield* attempt(payloadOf(sides, null))).toMatchObject({ code: 'cart_authority_unavailable' });
-    // The receipt belongs to the source context it was sealed with: another one opens nothing.
-    expect(yield* attempt(payloadOf(sides, receipt, 'ccc:purchase:0123456789abcdefghijklmnop'))).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    // A receipt of another transfer (the customer chose to keep the Retail Cart) is not this transfer's.
-    const otherChoice = payloadOf(sides, receipt);
-    expect(yield* attempt({ ...otherChoice, choice: 'USE_GUEST' })).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    // Another holder's Action never uses it.
-    expect(yield* attempt(payloadOf(sides, receipt), principalB)).toMatchObject({
-      code: 'cart_authority_denied',
-    });
-    expect(yield* h.counts).toEqual({ carts: 1 });
-    const guestRows = yield* h.revisionRows(guestAck.cartRef.resourceId);
-    expect(guestRows.map(({ status }) => status)).toEqual(['OPEN']);
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+  suite.effect(
+    'writes and closes nothing on no receipt, another transfer, another source context or another holder',
+    () =>
+      Effect.gen(function* transferRefused() {
+        const h = yield* harness();
+        const { guest, guestAck, guestCart, retail } = yield* setUp(h);
+        const guestBase = baseOf(guestAck);
+        const { verified } = yield* verifyOnce(h, { guest, guestBase, guestCart, retail });
+        const receipt =
+          verified.status === 'VERIFIED'
+            ? verified.candidateReceipt
+            : yield* Effect.die('The scripted owners must verify the transfer');
+        const sides = sidesOf(guest, guestBase, retail, noCart);
+        const attempt = (payload: CartTransferPayload, actor = principalA) =>
+          Effect.flip(transferWithReceipt(h, actor, payload, randomUUID()));
+        expect(yield* attempt(payloadOf(sides, null))).toMatchObject({ code: 'cart_authority_unavailable' });
+        // The receipt belongs to the source context it was sealed with: another one opens nothing.
+        expect(yield* attempt(payloadOf(sides, receipt, 'ccc:purchase:0123456789abcdefghijklmnop'))).toMatchObject({
+          code: 'cart_authority_unavailable',
+        });
+        // A receipt of another transfer (the customer chose to keep the Retail Cart) is not this transfer's.
+        const otherChoice = payloadOf(sides, receipt);
+        expect(yield* attempt({ ...otherChoice, choice: 'USE_GUEST' })).toMatchObject({
+          code: 'cart_authority_unavailable',
+        });
+        // Another holder's Action never uses it.
+        expect(yield* attempt(payloadOf(sides, receipt), principalB)).toMatchObject({
+          code: 'cart_authority_denied',
+        });
+        expect(yield* h.counts).toEqual({ carts: 1 });
+        const guestRows = yield* h.revisionRows(guestAck.cartRef.resourceId);
+        expect(guestRows.map(({ status }) => status)).toEqual(['OPEN']);
+      }),
+  );
 
-it.live('issues no receipt when an owner is not current or either context is not verified', () =>
-  Effect.gen(function* noReceipt() {
-    const h = yield* harness();
-    const { guest, guestAck, guestCart, retail } = yield* setUp(h);
-    const guestBase = baseOf(guestAck);
-    const cases = [
-      ['assortment', 'STALE', { owner: 'ASSORTMENT', status: 'UNVERIFIABLE' }],
-      ['assortment', 'REFUSED', { owner: 'ASSORTMENT', status: 'REJECTED' }],
-      ['availability', 'UNAVAILABLE', { owner: 'AVAILABILITY', status: 'UNVERIFIABLE' }],
-      // Terms Pricing issued to another holder are a known refusal, as every other owner's wrong holder is.
-      ['pricing', 'WRONG_HOLDER', { owner: 'PRICING', status: 'REJECTED' }],
-      ['context', 'UNAVAILABLE', { owner: 'PURCHASING_CONTEXT', status: 'UNVERIFIABLE' }],
-    ] as const;
-    for (const [owner, mode, expected] of cases) {
-      const { verified } = yield* verifyOnce(h, { guest, guestBase, guestCart, modes: { [owner]: mode }, retail });
-      expect({ case: `${owner}:${mode}`, verified }).toEqual({ case: `${owner}:${mode}`, verified: expected });
-    }
-    // A Cart that moved since the customer saw it is a conflict, not a receipt.
-    const moved = { ...guestBase, revision: guestAck.revision + 1 };
-    expect((yield* verifyOnce(h, { guest, guestBase: moved, guestCart, retail })).verified).toEqual({
-      status: 'CONFLICT',
-    });
-    expect(yield* h.counts).toEqual({ carts: 1 });
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+  suite.effect('issues no receipt when an owner is not current or either context is not verified', () =>
+    Effect.gen(function* noReceipt() {
+      const h = yield* harness();
+      const { guest, guestAck, guestCart, retail } = yield* setUp(h);
+      const guestBase = baseOf(guestAck);
+      const cases = [
+        ['assortment', 'STALE', { owner: 'ASSORTMENT', status: 'UNVERIFIABLE' }],
+        ['assortment', 'REFUSED', { owner: 'ASSORTMENT', status: 'REJECTED' }],
+        ['availability', 'UNAVAILABLE', { owner: 'AVAILABILITY', status: 'UNVERIFIABLE' }],
+        // Terms Pricing issued to another holder are a known refusal, as every other owner's wrong holder is.
+        ['pricing', 'WRONG_HOLDER', { owner: 'PRICING', status: 'REJECTED' }],
+        ['context', 'UNAVAILABLE', { owner: 'PURCHASING_CONTEXT', status: 'UNVERIFIABLE' }],
+      ] as const;
+      for (const [owner, mode, expected] of cases) {
+        const { verified } = yield* verifyOnce(h, { guest, guestBase, guestCart, modes: { [owner]: mode }, retail });
+        expect({ case: `${owner}:${mode}`, verified }).toEqual({ case: `${owner}:${mode}`, verified: expected });
+      }
+      // A Cart that moved since the customer saw it is a conflict, not a receipt.
+      const moved = { ...guestBase, revision: guestAck.revision + 1 };
+      expect((yield* verifyOnce(h, { guest, guestBase: moved, guestCart, retail })).verified).toEqual({
+        status: 'CONFLICT',
+      });
+      expect(yield* h.counts).toEqual({ carts: 1 });
+    }),
+  );
+});

@@ -117,7 +117,7 @@ const world = (databases: GuestVisibilityDatabases, identities?: { legalEntityId
       | { readonly kind: 'ALL' }
       | { readonly kind: 'VARIANT'; readonly variantRef: ReturnType<typeof variant> };
   }) {
-    const rule = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+    const rule = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
       effect: input.effect,
       provenanceRef: 'purchase-proofs:rule',
       purpose: 'PURCHASE',
@@ -136,7 +136,7 @@ const world = (databases: GuestVisibilityDatabases, identities?: { legalEntityId
     if (!('initialRuleRevisionId' in created)) {
       return yield* Effect.die(new Error('Expected a new Rule'));
     }
-    const binding = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+    const binding = yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)({
       audience: input.audience ?? { kind: 'SHARED' },
       commercialScope: { channelRef, sellingLegalEntityRef },
       effectiveFrom: bindingStart,

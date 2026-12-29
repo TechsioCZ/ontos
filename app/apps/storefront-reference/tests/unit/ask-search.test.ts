@@ -1,5 +1,5 @@
 import { fakeNetwork, json } from '@app/storefront-foundation/testing';
-import { Effect, Option } from 'effect';
+import { Layer, Effect, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { askSearch } from '../../src/search/ask-search.ts';
 import { SEARCH_MEDIA_TYPE } from '../../src/search/search-wire.ts';
@@ -12,7 +12,7 @@ const headers = { 'content-type': `${SEARCH_MEDIA_TYPE}; charset=utf-8` };
 it.effect('posts the question to the BFF and decodes its echoed identity', () =>
   Effect.gen(function* check() {
     const network = fakeNetwork([[() => true, json(200, answer, headers)]]);
-    expect(yield* askSearch(address, question).pipe(Effect.provide(network.layer))).toEqual(
+    expect(yield* askSearch(address, question).pipe(Effect.provideContext(yield* Layer.build(network.layer)))).toEqual(
       Option.some({
         ...answer,
         identity: { audience: { company: Option.none(), market: Option.none(), signedIn: false }, question },
@@ -35,7 +35,9 @@ for (const [name, response] of [
   it.effect(`returns none for ${name}`, () =>
     Effect.gen(function* check() {
       const network = fakeNetwork([[() => true, response]]);
-      expect(yield* askSearch(address, question).pipe(Effect.provide(network.layer))).toEqual(Option.none());
+      expect(
+        yield* askSearch(address, question).pipe(Effect.provideContext(yield* Layer.build(network.layer))),
+      ).toEqual(Option.none());
     }),
   );
 }

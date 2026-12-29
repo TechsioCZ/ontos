@@ -89,7 +89,9 @@ const check = Effect.fnUntraced(function* check(
   yield* TestClock.setTime(Date.parse('2026-09-22T10:00:00.000Z'));
   const connection = testSqlConnection(() => Effect.die('The live decision issues no SQL outside its routines'));
   const database = yield* makeWithDefaults().pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+    Effect.provideContext(
+      yield* Layer.build(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+    ),
   );
   const answer = (name: string) => {
     if (name === 'lock_decision_set_fence') {

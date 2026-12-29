@@ -1,4 +1,4 @@
-import { Effect, Option, Result, Schema } from 'effect';
+import { Layer, Context, Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
@@ -54,8 +54,8 @@ const original = recipient(FIXTURE_ORIGINAL_ROLE, 'contact-original');
 /** The evaluator built by the same approved-list builder the production layer uses. */
 const evaluatorOver = (types: Parameters<typeof approvedTypesDecisionLayer>[0]) =>
   Effect.gen(function* evaluatorFromService() {
-    return yield* CommunicationDecisionService;
-  }).pipe(Effect.provide(approvedTypesDecisionLayer(types)));
+    return Context.get(yield* Layer.build(approvedTypesDecisionLayer(types)), CommunicationDecisionService);
+  });
 
 const decideAll = (registry: Parameters<typeof decideOrThrow>[0], purposes: readonly string[]) =>
   purposes.map((purpose) => decideOrThrow(registry, fixtureRequest({ purpose }), fixtureContext([original])));

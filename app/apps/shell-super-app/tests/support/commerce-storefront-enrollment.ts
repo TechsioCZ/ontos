@@ -91,7 +91,7 @@ const completeEnrollment = Effect.fn('Enrollment.complete')(function* completeEn
     const read = yield* world.storefrontCall({ bearer, cookie, origin: PORTAL_TRUSTED_ORIGIN, path });
     expect(read.status).toBe(200);
     calls.push(`GET customer-enrollments/{attemptId} -> ${String(read.status)}`);
-    const enrollment = Schema.decodeUnknownSync(EnrollmentSchema)(JSON.parse(read.text));
+    const enrollment = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(EnrollmentSchema))(read.text);
     expect(enrollment.attemptId).toBe(attemptId);
     ({ state } = enrollment);
     if ((state === 'VERIFICATION_REQUIRED' || state === 'IN_PROGRESS') && !resumed.has(state)) {
@@ -167,7 +167,7 @@ export const enrollRetailCustomer = Effect.fn('Enrollment.enrollRetailCustomer')
   const diagnostic = started.status === 201 ? undefined : yield* startDiagnostic(world);
   expect(started.status, diagnostic).toBe(201);
   const calls = [`POST customer-enrollments -> ${String(started.status)}`];
-  const { attemptId } = Schema.decodeUnknownSync(EnrollmentSchema)(JSON.parse(started.text));
+  const { attemptId } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(EnrollmentSchema))(started.text);
 
   // The shopper follows the link of the mail the realm sent.
   const sent = mail.mails().find((candidate) => candidate.to === email);

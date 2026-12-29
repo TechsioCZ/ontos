@@ -1,6 +1,6 @@
 import { NodeHttpServer, NodeRuntime } from '@effect/platform-node';
 import { dispatchEffectBffRequest } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
 import assembly from '../../api/index.ts';
@@ -36,4 +36,11 @@ const serve = Effect.scoped(
   }),
 );
 
-NodeRuntime.runMain(serve.pipe(Effect.provide(NodeHttpServer.layerTest)));
+NodeRuntime.runMain(
+  Effect.scoped(
+    Effect.gen(function* runReceiver() {
+      const server = yield* Layer.build(NodeHttpServer.layerTest);
+      return yield* serve.pipe(Effect.provideContext(server));
+    }),
+  ),
+);

@@ -138,7 +138,7 @@ it.effect(
         {
           _tag: 'UpdateProduct',
           id: productId,
-          patch: { variants: Schema.encodeSync(Schema.Array(ProductVariantSchema))(variants) },
+          patch: { variants: yield* Schema.encodeEffect(Schema.Array(ProductVariantSchema))(variants) },
         },
         'staff-variants',
         later,

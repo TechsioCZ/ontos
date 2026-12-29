@@ -99,7 +99,7 @@ const worldOf = (world: World) =>
         ? Layer.empty
         : Layer.succeed(RetailPriceReads, { read: () => counted(retailPrice, retailReply) }),
     );
-    return { layer, publicAvailability, publicPrice, retailPrice };
+    return { publicAvailability, publicPrice, retailPrice, services: yield* Layer.build(layer) };
   });
 
 const ask = (over: Partial<PurchaseRead> = {}): PurchaseRead => ({
@@ -114,7 +114,7 @@ const ask = (over: Partial<PurchaseRead> = {}): PurchaseRead => ({
 const read = (world: World, purchase: PurchaseRead = ask()) =>
   Effect.gen(function* run() {
     const owners = yield* worldOf(world);
-    const facts = yield* readPurchaseFacts(purchase).pipe(Effect.provide(owners.layer));
+    const facts = yield* readPurchaseFacts(purchase).pipe(Effect.provideContext(owners.services));
     const counts = {
       publicAvailability: yield* Ref.get(owners.publicAvailability),
       publicPrice: yield* Ref.get(owners.publicPrice),
@@ -126,7 +126,9 @@ const read = (world: World, purchase: PurchaseRead = ask()) =>
 const session = Redacted.make('session-reference-1');
 
 const scopeOf = (visitor: Parameters<typeof purchaseScopeOf>[0]) =>
-  purchaseScopeOf(visitor).pipe(Effect.provide(Digest.layerWebCrypto));
+  Effect.flatMap(Layer.build(Digest.layerWebCrypto), (crypto) =>
+    Effect.provideContext(purchaseScopeOf(visitor), crypto),
+  );
 
 // P6: only PRICED has an amount, and it is the total of the quantity asked, as the owner wrote it
 it.effect('keeps a priced answer as the total of the quantity asked, before tax, with nothing computed', () =>
@@ -241,7 +243,7 @@ it.effect('asks nothing for a quantity that is no exact decimal', () =>
   Effect.gen(function* bad() {
     const owners = yield* worldOf({});
     for (const quantity of ['', '0', '-1', '1e3', '1,5', ' 1', '1.0000000001', '1234567890123456789']) {
-      const answer = yield* readPurchaseFacts(ask({ quantity })).pipe(Effect.provide(owners.layer));
+      const answer = yield* readPurchaseFacts(ask({ quantity })).pipe(Effect.provideContext(owners.services));
       expect(Option.isNone(answer), quantity).toBe(true);
     }
     expect(yield* Ref.get(owners.publicPrice)).toBe(0);
@@ -306,7 +308,9 @@ it.effect('shows no price and reads no public one when the Retail read is refuse
 it.effect('reads nothing and states no facts for a signed-in visitor whose Retail profile is not named', () =>
   Effect.gen(function* none() {
     const owners = yield* worldOf({ retail: Effect.succeed({ outcome: 'NOT_DISCLOSED' }) });
-    const facts = yield* readPurchaseFacts(ask({ customerSession: session })).pipe(Effect.provide(owners.layer));
+    const facts = yield* readPurchaseFacts(ask({ customerSession: session })).pipe(
+      Effect.provideContext(owners.services),
+    );
     expect(Option.isNone(facts)).toBe(true);
     expect(yield* Ref.get(owners.retailPrice)).toBe(0);
     expect(yield* Ref.get(owners.publicPrice)).toBe(0);

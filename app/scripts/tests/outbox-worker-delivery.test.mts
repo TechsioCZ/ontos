@@ -909,31 +909,34 @@ for (const placement of ['root', 'owner', 'different versions']) {
   );
 }
 
-for (const worker of [false, true]) {
-  it.live(`delegates ${worker ? 'prepared Outbox' : 'HTTP'} runtime materialization to the published command`, () =>
-    Effect.gen(function* publishedMaterializationBoundary() {
-      const root = worker ? yield* makeReleaseMarkerFixture() : yield* makeFixture();
-      const materializeArgs = worker ? HOST_MATERIALIZE_ARGS : LEDGER_MATERIALIZE_ARGS;
-      const bin = path.join(root, 'bin');
-      const evidencePath = path.join(root, 'finalization.json');
-      const rebuildEvidencePath = path.join(root, 'rebuild.json');
-      const runtimeDir = worker ? HOST_RUNTIME_DIR : '.zerops/runtime/ledger';
-      const httpEntry = 'console.log("normal HTTP build fixture");\n';
-      const sealed = worker
-        ? undefined
-        : yield* makeSealedNodeBuildFixture({
-            appId: 'ledger',
-            entry: httpEntry,
-            packageDir: LEDGER_PATH,
-            packageName: LEDGER_PACKAGE,
-            workspaceRoot: root,
-          }).pipe(Effect.provide(NodeServices.layer));
-      yield* Effect.tryPromise(() => mkdir(bin));
-      const pnpm = path.join(bin, 'pnpm');
-      yield* Effect.tryPromise(() =>
-        writeFile(
-          pnpm,
-          `#!${process.execPath}
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  for (const worker of [false, true]) {
+    suite.effect(
+      `delegates ${worker ? 'prepared Outbox' : 'HTTP'} runtime materialization to the published command`,
+      () =>
+        Effect.gen(function* publishedMaterializationBoundary() {
+          const root = worker ? yield* makeReleaseMarkerFixture() : yield* makeFixture();
+          const materializeArgs = worker ? HOST_MATERIALIZE_ARGS : LEDGER_MATERIALIZE_ARGS;
+          const bin = path.join(root, 'bin');
+          const evidencePath = path.join(root, 'finalization.json');
+          const rebuildEvidencePath = path.join(root, 'rebuild.json');
+          const runtimeDir = worker ? HOST_RUNTIME_DIR : '.zerops/runtime/ledger';
+          const httpEntry = 'console.log("normal HTTP build fixture");\n';
+          const sealed = worker
+            ? undefined
+            : yield* makeSealedNodeBuildFixture({
+                appId: 'ledger',
+                entry: httpEntry,
+                packageDir: LEDGER_PATH,
+                packageName: LEDGER_PACKAGE,
+                workspaceRoot: root,
+              });
+          yield* Effect.tryPromise(() => mkdir(bin));
+          const pnpm = path.join(bin, 'pnpm');
+          yield* Effect.tryPromise(() =>
+            writeFile(
+              pnpm,
+              `#!${process.execPath}
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 const manifest = ${JSON.stringify(`${runtimeDir}/package.json`)};
 const artifact = ${JSON.stringify(`${runtimeDir}/${WORKER_ARTIFACT}`)};
@@ -946,98 +949,99 @@ writeFileSync(${JSON.stringify(evidencePath)}, JSON.stringify({
   manifest: existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf-8')) : null,
 }));
 `,
-        ),
-      );
-      yield* Effect.tryPromise(() => chmod(pnpm, 0o755));
-      const npm = path.join(bin, 'npm');
-      yield* Effect.tryPromise(() =>
-        writeFile(
-          npm,
-          `#!${process.execPath}
+            ),
+          );
+          yield* Effect.tryPromise(() => chmod(pnpm, 0o755));
+          const npm = path.join(bin, 'npm');
+          yield* Effect.tryPromise(() =>
+            writeFile(
+              npm,
+              `#!${process.execPath}
 import { existsSync, writeFileSync } from 'node:fs';
 if (!existsSync(${JSON.stringify(evidencePath)})) process.exit(17);
 writeFileSync(${JSON.stringify(rebuildEvidencePath)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd() }));
 `,
-        ),
-      );
-      yield* Effect.tryPromise(() => chmod(npm, 0o700));
-      const child = yield* scopedChild(() =>
-        spawn(
-          ENV_COMMAND,
-          [
-            `PATH=${bin}`,
-            `ULTRAMODERN_WORKSPACE_ROOT=${root}`,
-            ...(sealed === undefined ? [] : [`ULTRAMODERN_SOURCE_REVISION=${sealed.sourceRevision}`]),
-            process.execPath,
-            new URL('../materialize-ontos-zerops-runtime.mjs', import.meta.url).pathname,
-            ...materializeArgs,
-            ...(worker ? ['--worker'] : []),
-          ],
-          {
-            cwd: root,
-            stdio: ['ignore', 'pipe', 'pipe'],
-          },
-        ),
-      );
-      let diagnostics = '';
-      child.stderr.on('data', (data) => {
-        diagnostics += String(data);
-      });
-      yield* Effect.tryPromise((signal) => once(child, 'exit', { signal }));
-      expect(child.exitCode, diagnostics).toBe(0);
-      if (!worker) {
-        yield* Effect.tryPromise(() =>
-          verifyNodeReleaseEnvelopeStaging({ outputDirectory: path.join(root, runtimeDir) }),
-        );
-      }
-      const evidence = yield* Effect.tryPromise(() => readFile(evidencePath, 'utf-8')).pipe(
-        Effect.flatMap(
-          Schema.decodeUnknownEffect(
-            Schema.fromJsonString(
-              Schema.Struct({
-                args: Schema.Array(Schema.String),
-                artifact: Schema.Boolean,
-                cwd: Schema.String,
-                entry: Schema.Boolean,
-                manifest: Schema.Union([
-                  Schema.Null,
-                  Schema.Struct({ scripts: Schema.Struct({ serve: Schema.String }) }),
-                ]),
-              }),
             ),
-          ),
-        ),
-      );
-      expect(evidence.args).toEqual([
-        'exec',
-        'ultramodern-create',
-        'ultramodern',
-        'zerops-materialize',
-        ...materializeArgs,
-        '--finalize-only',
-        '--runtime-dir',
-        runtimeDir,
-      ]);
-      expect(evidence.cwd).toBe(root);
-      expect(evidence.entry).toBe(true);
-      expect(evidence.artifact).toBe(worker);
-      expect(evidence.manifest?.scripts.serve ?? null).toBe(worker ? `node ${WORKER_BUNDLE}` : 'node index.js');
-      if (!worker) {
-        expect(yield* Effect.tryPromise(() => readFile(path.join(root, runtimeDir, 'index.js'), 'utf-8'))).toBe(
-          httpEntry,
-        );
-      }
-      const rebuild = yield* Effect.tryPromise(() => readFile(rebuildEvidencePath, 'utf-8')).pipe(
-        Effect.flatMap(
-          Schema.decodeUnknownEffect(
-            Schema.fromJsonString(Schema.Struct({ args: Schema.Array(Schema.String), cwd: Schema.String })),
-          ),
-        ),
-      );
-      expect(rebuild).toEqual({ args: ['rebuild'], cwd: path.join(root, runtimeDir) });
-    }),
-  );
-}
+          );
+          yield* Effect.tryPromise(() => chmod(npm, 0o700));
+          const child = yield* scopedChild(() =>
+            spawn(
+              ENV_COMMAND,
+              [
+                `PATH=${bin}`,
+                `ULTRAMODERN_WORKSPACE_ROOT=${root}`,
+                ...(sealed === undefined ? [] : [`ULTRAMODERN_SOURCE_REVISION=${sealed.sourceRevision}`]),
+                process.execPath,
+                new URL('../materialize-ontos-zerops-runtime.mjs', import.meta.url).pathname,
+                ...materializeArgs,
+                ...(worker ? ['--worker'] : []),
+              ],
+              {
+                cwd: root,
+                stdio: ['ignore', 'pipe', 'pipe'],
+              },
+            ),
+          );
+          let diagnostics = '';
+          child.stderr.on('data', (data) => {
+            diagnostics += String(data);
+          });
+          yield* Effect.tryPromise((signal) => once(child, 'exit', { signal }));
+          expect(child.exitCode, diagnostics).toBe(0);
+          if (!worker) {
+            yield* Effect.tryPromise(() =>
+              verifyNodeReleaseEnvelopeStaging({ outputDirectory: path.join(root, runtimeDir) }),
+            );
+          }
+          const evidence = yield* Effect.tryPromise(() => readFile(evidencePath, 'utf-8')).pipe(
+            Effect.flatMap(
+              Schema.decodeUnknownEffect(
+                Schema.fromJsonString(
+                  Schema.Struct({
+                    args: Schema.Array(Schema.String),
+                    artifact: Schema.Boolean,
+                    cwd: Schema.String,
+                    entry: Schema.Boolean,
+                    manifest: Schema.Union([
+                      Schema.Null,
+                      Schema.Struct({ scripts: Schema.Struct({ serve: Schema.String }) }),
+                    ]),
+                  }),
+                ),
+              ),
+            ),
+          );
+          expect(evidence.args).toEqual([
+            'exec',
+            'ultramodern-create',
+            'ultramodern',
+            'zerops-materialize',
+            ...materializeArgs,
+            '--finalize-only',
+            '--runtime-dir',
+            runtimeDir,
+          ]);
+          expect(evidence.cwd).toBe(root);
+          expect(evidence.entry).toBe(true);
+          expect(evidence.artifact).toBe(worker);
+          expect(evidence.manifest?.scripts.serve ?? null).toBe(worker ? `node ${WORKER_BUNDLE}` : 'node index.js');
+          if (!worker) {
+            expect(yield* Effect.tryPromise(() => readFile(path.join(root, runtimeDir, 'index.js'), 'utf-8'))).toBe(
+              httpEntry,
+            );
+          }
+          const rebuild = yield* Effect.tryPromise(() => readFile(rebuildEvidencePath, 'utf-8')).pipe(
+            Effect.flatMap(
+              Schema.decodeUnknownEffect(
+                Schema.fromJsonString(Schema.Struct({ args: Schema.Array(Schema.String), cwd: Schema.String })),
+              ),
+            ),
+          );
+          expect(rebuild).toEqual({ args: ['rebuild'], cwd: path.join(root, runtimeDir) });
+        }),
+    );
+  }
+});
 
 // A worker bundle can reach a module manifest's browser component, whose UI kit the workspace pins in its default catalog.
 it.live('pins a default-catalog production dependency to the catalog version in the worker runtime', () =>
@@ -1084,9 +1088,9 @@ it.live('finalizes production dependencies through the published tool and runs t
       }),
     );
     expect(
-      Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ valid: Schema.Boolean })))(
+      (yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ valid: Schema.Boolean })))(
         yield* readWorkerOutput(runtime),
-      ).valid,
+      )).valid,
     ).toBe(true);
   }),
 );

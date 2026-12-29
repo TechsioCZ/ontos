@@ -5,7 +5,7 @@ import { BindPreVerificationSubjectResultSchema } from '@app/privacy/actions/bin
 import { OutboxWorkerDeferred } from '@app/core-runtime/outbox/worker';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { getActionHandler } from '@app/core-runtime/testing/actions';
-import { Clock, Effect, Layer, Logger, Option, Result, Schema } from 'effect';
+import { Context, Clock, Effect, Logger, Option, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -141,13 +141,13 @@ const relayDouble = (
   answer: () => Effect.Effect<void, InvitationCommunicationRelayUnavailable> = () => Effect.void,
 ) => {
   const relayed: ProofDeliveryReference[] = [];
-  const layer = Layer.succeed(InvitationCommunicationRelay, {
+  const context = Context.make(InvitationCommunicationRelay, {
     relay: (delivery) => {
       relayed.push(delivery);
       return answer();
     },
   });
-  return { layer, relayed };
+  return { context, relayed };
 };
 
 const decided = {
@@ -168,26 +168,26 @@ type PrivacyAnswer = ReturnType<(typeof PortalAuthPreVerificationPrivacyGateway.
 /** Privacy binds nothing unless a test says otherwise: no policy is the default of a deployment. */
 const privacyDouble = (answer: () => PrivacyAnswer = () => Effect.succeedNone) => {
   const asked: CommunicationRequestEncoded[] = [];
-  const layer = Layer.succeed(PortalAuthPreVerificationPrivacyGateway, {
+  const context = Context.make(PortalAuthPreVerificationPrivacyGateway, {
     bind: (request) => {
       asked.push(request);
       return answer();
     },
   });
-  return { asked, layer };
+  return { asked, context };
 };
 const gatewayDouble = (
   answer: () => GatewayAnswer = () => Effect.succeed(decided),
   privacy: ReturnType<typeof privacyDouble> = privacyDouble(),
 ) => {
   const submitted: CommunicationRequestEncoded[] = [];
-  const gateway = Layer.succeed(PortalAuthCommunicationSourceGateway, {
+  const gateway = Context.make(PortalAuthCommunicationSourceGateway, {
     submit: (request) => {
       submitted.push(request);
       return answer();
     },
   });
-  return { layer: Layer.merge(gateway, privacy.layer), submitted };
+  return { context: Context.merge(gateway, privacy.context), submitted };
 };
 const outage = () =>
   Effect.fail(
@@ -343,7 +343,7 @@ describe('The invitation relay worker (#1405)', () => {
     Effect.gen(function* relays() {
       const relay = relayDouble();
       yield* handleRequestCounterpartyInvitationCommunication(reference, relayDelivery()).pipe(
-        Effect.provide(relay.layer),
+        Effect.provideContext(relay.context),
       );
       expect(relay.relayed).toStrictEqual([reference]);
       for (const foreign of [
@@ -352,7 +352,7 @@ describe('The invitation relay worker (#1405)', () => {
         relayDelivery({ workerKey: SUBMIT_WORKER }),
       ]) {
         const failure = yield* handleRequestCounterpartyInvitationCommunication(reference, foreign).pipe(
-          Effect.provide(relay.layer),
+          Effect.provideContext(relay.context),
           Effect.flip,
         );
         expect(failure).toMatchObject({ code: 'WORKER_CONTEXT_INVALID' });
@@ -377,14 +377,14 @@ describe('The invitation relay worker (#1405)', () => {
           );
           const waits = yield* waitsUntilDone(() =>
             handleRequestCounterpartyInvitationCommunication(reference, relayDelivery()).pipe(
-              Effect.provide(relay.layer),
+              Effect.provideContext(relay.context),
             ),
           );
           expect(waits).toStrictEqual([HOP_STEP_MS, HOP_STEP_MS, HOP_STEP_MS, HOP_STEP_MS, HOP_STEP_MS]);
           expect(relay.relayed).toStrictEqual(Array.from({ length: 6 }, () => reference));
         }
         expect(requestCounterpartyInvitationCommunicationWorker.descriptor.maxDeferralMs).toBe(HOP_STEP_MS);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect('stops relaying at the invitation’s expiry when the outage outlasts it (T3-31)', () =>
@@ -396,12 +396,14 @@ describe('The invitation relay worker (#1405)', () => {
         ),
       );
       const waits = yield* waitsUntilDone(() =>
-        handleRequestCounterpartyInvitationCommunication(reference, relayDelivery()).pipe(Effect.provide(relay.layer)),
+        handleRequestCounterpartyInvitationCommunication(reference, relayDelivery()).pipe(
+          Effect.provideContext(relay.context),
+        ),
       );
       // one last wait while still valid, then the delivery ends without a relay and without failing
       expect(waits).toStrictEqual([HOP_STEP_MS]);
       expect(relay.relayed).toHaveLength(2);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 });
 
@@ -412,7 +414,7 @@ describe('The invitation source worker (#1405, #1664)', () => {
       const run = handleSubmitCounterpartyInvitationCommunicationRequest(
         { delivery: reference },
         submitDelivery(),
-      ).pipe(Effect.provide(gateway.layer));
+      ).pipe(Effect.provideContext(gateway.context));
       yield* run;
       yield* run;
       const expected = yield* counterpartyInvitationCommunicationRequest(reference);
@@ -430,7 +432,7 @@ describe('The invitation source worker (#1405, #1664)', () => {
       );
       const waits = yield* waitsUntilDone(() =>
         handleSubmitCounterpartyInvitationCommunicationRequest({ delivery: reference }, submitDelivery()).pipe(
-          Effect.provide(gateway.layer),
+          Effect.provideContext(gateway.context),
         ),
       );
       // three minutes of Privacy outage, then three of Communications, then the same request is decided
@@ -439,7 +441,7 @@ describe('The invitation source worker (#1405, #1664)', () => {
       expect(gateway.submitted).toHaveLength(4);
       expect(new Set(gateway.submitted.map(({ idempotency }) => idempotency.key)).size).toBe(1);
       expect(submitCounterpartyInvitationCommunicationRequestWorker.descriptor.maxDeferralMs).toBe(HOP_STEP_MS);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('stops submitting at the invitation’s expiry when the outage outlasts it (T3-31)', () =>
@@ -448,12 +450,12 @@ describe('The invitation source worker (#1405, #1664)', () => {
       const gateway = gatewayDouble(communicationsDown);
       const waits = yield* waitsUntilDone(() =>
         handleSubmitCounterpartyInvitationCommunicationRequest({ delivery: reference }, submitDelivery()).pipe(
-          Effect.provide(gateway.layer),
+          Effect.provideContext(gateway.context),
         ),
       );
       expect(waits).toStrictEqual([HOP_STEP_MS]);
       expect(gateway.submitted).toHaveLength(2);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('waits out no final refusal of the Shell or Communications: it fails the delivery at once', () =>
@@ -468,9 +470,9 @@ describe('The invitation source worker (#1405, #1664)', () => {
       const failure = yield* handleSubmitCounterpartyInvitationCommunicationRequest(
         { delivery: reference },
         submitDelivery(),
-      ).pipe(Effect.provide(gateway.layer), Effect.flip);
+      ).pipe(Effect.provideContext(gateway.context), Effect.flip);
       expect(failure).toStrictEqual(final);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('warns about every final answer under which nothing is sent, and only about those', () =>
@@ -499,8 +501,8 @@ describe('The invitation source worker (#1405, #1664)', () => {
       for (const [level, answer] of answers) {
         const levels: string[] = [];
         yield* handleSubmitCounterpartyInvitationCommunicationRequest({ delivery: reference }, submitDelivery()).pipe(
-          Effect.provide(gatewayDouble(answer).layer),
-          Effect.provide(Logger.layer([Logger.make(({ logLevel }) => levels.push(logLevel))])),
+          Effect.provideContext(gatewayDouble(answer).context),
+          Effect.provideService(Logger.CurrentLoggers, new Set([Logger.make(({ logLevel }) => levels.push(logLevel))])),
         );
         expect(levels).toStrictEqual([level]);
       }
@@ -519,7 +521,7 @@ describe('The invitation source worker (#1405, #1664)', () => {
         const result = yield* handleSubmitCounterpartyInvitationCommunicationRequest(
           { delivery: reference },
           submitDelivery({ attemptNumber: 5 }),
-        ).pipe(Effect.provide(gateway.layer), Effect.result);
+        ).pipe(Effect.provideContext(gateway.context), Effect.result);
         expect(Result.isSuccess(result)).toBe(true);
         expect(gateway.submitted).toHaveLength(1);
       }
@@ -567,7 +569,7 @@ describe('The invitation source worker (#1405, #1664)', () => {
       );
       const gateway = gatewayDouble(undefined, privacy);
       yield* handleSubmitCounterpartyInvitationCommunicationRequest({ delivery: reference }, submitDelivery()).pipe(
-        Effect.provide(gateway.layer),
+        Effect.provideContext(gateway.context),
       );
       expect(privacy.asked).toStrictEqual([request]);
       expect(gateway.submitted[0]?.originalRecipients[0]?.privacy).toStrictEqual({
@@ -585,14 +587,14 @@ describe('The invitation source worker (#1405, #1664)', () => {
       const failure = yield* handleSubmitCounterpartyInvitationCommunicationRequest(
         { delivery: reference },
         submitDelivery(),
-      ).pipe(Effect.provide(gateway.layer), Effect.flip);
+      ).pipe(Effect.provideContext(gateway.context), Effect.flip);
       // the invitation is valid, so the delivery waits for Privacy
       expect(Schema.is(OutboxWorkerDeferred)(failure)).toBe(true);
       expect(gateway.submitted).toHaveLength(0);
 
       const unbound = gatewayDouble();
       yield* handleSubmitCounterpartyInvitationCommunicationRequest({ delivery: reference }, submitDelivery()).pipe(
-        Effect.provide(unbound.layer),
+        Effect.provideContext(unbound.context),
       );
       expect(unbound.submitted[0]?.originalRecipients[0]?.privacy).toBeUndefined();
     }),
@@ -604,7 +606,7 @@ describe('The invitation source worker (#1405, #1664)', () => {
       const failure = yield* handleSubmitCounterpartyInvitationCommunicationRequest(
         { delivery: reference },
         submitDelivery({ tenantId: OTHER_TENANT }),
-      ).pipe(Effect.provide(gateway.layer), Effect.flip);
+      ).pipe(Effect.provideContext(gateway.context), Effect.flip);
       expect(failure).toMatchObject({ code: 'WORKER_CONTEXT_INVALID', retryable: false });
       expect(gateway.submitted).toHaveLength(0);
     }),

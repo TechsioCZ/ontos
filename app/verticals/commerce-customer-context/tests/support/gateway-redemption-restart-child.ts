@@ -4,7 +4,8 @@ import type { Writable } from 'node:stream';
 import { GatewayAssertionRedemptionService } from '@app/core-runtime';
 import {
   ActiveApplicationCompositionSnapshotSchema,
-  makeActiveApplicationCompositionLayer,
+  ActiveApplicationCompositionService,
+  makeActiveApplicationCompositionService,
 } from '@app/core-runtime/modules/active-application-composition';
 import {
   ActionPrincipalInvalidErrorSchema,
@@ -157,6 +158,7 @@ const redeemInThisProcess = Effect.gen(function* redeemInThisProcessEffect() {
     ),
   );
   const store = Context.get(storeContext, GatewayAssertionRedemptionService);
+  const composition = makeActiveApplicationCompositionService(Effect.succeed(command.compositionSnapshot));
   const verifier = bindGatewayPrincipalVerifier('commerce-customer-context', ultramodernApiMarker);
   const replaySeen = yield* Ref.make(false);
   const storeReached = yield* Ref.make(false);
@@ -177,10 +179,7 @@ const redeemInThisProcess = Effect.gen(function* redeemInThisProcessEffect() {
           environment: { ONTOS_GATEWAY_ISSUER: command.issuer, ONTOS_GATEWAY_PUBLIC_JWKS: command.publicJwks },
           redemption: observedStore,
         })
-        .pipe(
-          Effect.provide(makeActiveApplicationCompositionLayer(Effect.succeed(command.compositionSnapshot))),
-          Effect.result,
-        ),
+        .pipe(Effect.provideService(ActiveApplicationCompositionService, composition), Effect.result),
     );
     if (Result.isSuccess(result)) {
       return 'accepted' as const;
@@ -263,9 +262,12 @@ const childProgram = Effect.scoped(
 // Static schema imports are inert. Only the explicit child entry runs native work.
 if (process.argv.includes('--gateway-redemption-restart-child')) {
   NodeRuntime.runMain(
-    childProgram.pipe(
-      Effect.provide(Reactivity.layer),
-      Effect.provide(Logger.layer([])),
+    Effect.scoped(
+      Effect.gen(function* restartChild() {
+        const services = yield* Layer.build(Layer.merge(Reactivity.layer, Logger.layer([])));
+        return yield* childProgram.pipe(Effect.provideContext(services));
+      }),
+    ).pipe(
       Effect.catchCause(() =>
         Effect.sync(() => {
           process.exitCode = 1;

@@ -130,7 +130,7 @@ it.effect('absent, ambiguous, stale or non-effective Activity coverage is unavai
       [{ ...activity, updatedAt: '2030-01-01T00:00:00.000Z' }],
       [{ ...activity, lifecycle: activity.lifecycle.map((event) => ({ ...event, to: 'ENDED' })) }],
     ]) {
-      const decoded = Schema.decodeUnknownSync(Schema.Array(ProcessingActivitySchema))(records);
+      const decoded = yield* Schema.decodeUnknownEffect(Schema.Array(ProcessingActivitySchema))(records);
       expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(resolve(decoded)))).toBe(true);
     }
   }),
@@ -138,7 +138,7 @@ it.effect('absent, ambiguous, stale or non-effective Activity coverage is unavai
 it.effect('does not let an Activity approved under expired assignment A borrow replacement B for the same use', () =>
   Effect.gen(function* exactAssignment() {
     const replacementId = '10000000-0000-4000-8000-000000000041';
-    const replacementEvidence = Schema.decodeUnknownSync(PrivacyEligibilityEvidenceSchema)({
+    const replacementEvidence = yield* Schema.decodeUnknownEffect(PrivacyEligibilityEvidenceSchema)({
       ...evidence,
       authoritativeReferences: [
         { kind: 'PRIVACY_LEGAL_BASIS_ASSIGNMENT', reference: replacementId, revision: 'synthetic-basis:2' },
@@ -159,7 +159,7 @@ it.effect('does not let an Activity approved under expired assignment A borrow r
 );
 it.effect('cannot reuse the same assignment reference under a different evidenced controller', () =>
   Effect.gen(function* exactController() {
-    const foreignControllerEvidence = Schema.decodeUnknownSync(PrivacyEligibilityEvidenceSchema)({
+    const foreignControllerEvidence = yield* Schema.decodeUnknownEffect(PrivacyEligibilityEvidenceSchema)({
       ...evidence,
       evaluatedScope: { ...evidence.evaluatedScope, controllerRef: 'another-controller' },
     });
@@ -223,7 +223,7 @@ it.effect('bounds disclosure at the earliest exclusive end of the facts actually
     const earlier = '2026-11-07T12:00:00.001Z';
     const approval = { decision: fixture.decision, policies: [fixture.policy], purposeVersionEnd: fixture.until };
     const facts = { activity, approval, context, controller: fixture.controller, evidence };
-    const ends = Schema.decodeUnknownSync(ProcessingActivitySchema)({
+    const ends = yield* Schema.decodeUnknownEffect(ProcessingActivitySchema)({
       ...activity,
       lifecycle: [
         ...activity.lifecycle,
@@ -291,10 +291,10 @@ it.effect('rejects missing, duplicate, stale, future, expired and wrong-owner as
       { ...evidence, currentnessConditions: [{ ...condition, validUntil: fixture.evaluatedAt }] },
     ];
     for (const alternative of alternatives) {
-      const decoded = Schema.decodeUnknownSync(PrivacyEligibilityEvidenceSchema)(alternative);
+      const decoded = yield* Schema.decodeUnknownEffect(PrivacyEligibilityEvidenceSchema)(alternative);
       expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(resolve([activity], decoded)))).toBe(true);
     }
-    const foreignAssignment = Schema.decodeUnknownSync(ProcessingActivitySchema)({
+    const foreignAssignment = yield* Schema.decodeUnknownEffect(ProcessingActivitySchema)({
       ...activity,
       legalBasisAssignmentRefs: activity.legalBasisAssignmentRefs.map((ref) => ({
         ...ref,
@@ -349,7 +349,7 @@ it.effect(
         },
       ];
       for (const alternative of alternatives) {
-        const decoded = Schema.decodeUnknownSync(ProcessingActivitySchema)(alternative);
+        const decoded = yield* Schema.decodeUnknownEffect(ProcessingActivitySchema)(alternative);
         expect(Schema.is(ReadHandlerUnavailable)(yield* Effect.flip(resolve([decoded])))).toBe(true);
       }
     }),

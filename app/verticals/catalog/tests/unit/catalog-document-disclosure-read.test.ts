@@ -6,7 +6,7 @@ import {
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { ConfigProvider, DateTime, Effect, Option, Redacted, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 
 import { runCatalogDocumentDisclosure } from '../../src/api/catalog-document-disclosure.read.ts';
@@ -143,8 +143,6 @@ const ask = (options: {
         : Effect.succeed(options.asset !== 'unavailable');
     }),
     Effect.map(({ result }) => ({ asked, result })),
-    // the production check would use this client; the check above is a stand-in, so nothing is ever sent
-    Effect.provide(FetchHttpClient.layer),
     Effect.provideService(
       ConfigProvider.ConfigProvider,
       ConfigProvider.fromUnknown(base === undefined ? {} : { ONTOS_DOCUMENT_LINK_BASE_URL: base }),
@@ -152,8 +150,8 @@ const ask = (options: {
   );
 };
 
-describe('Catalog decides the disclosure of its own document (#1791)', () => {
-  it.effect('approves its active document with the exact asset and the link of that asset', () =>
+it.layer(FetchHttpClient.layer)('Catalog decides the disclosure of its own document (#1791)', (suite) => {
+  suite.effect('approves its active document with the exact asset and the link of that asset', () =>
     Effect.gen(function* approved() {
       const checked: (readonly [string, string])[] = [];
       expect((yield* ask({ checked })).result).toEqual({
@@ -169,7 +167,7 @@ describe('Catalog decides the disclosure of its own document (#1791)', () => {
     }),
   );
 
-  it.effect('refuses an unknown, removed or media assignment alike, and another tenant without a query', () =>
+  suite.effect('refuses an unknown, removed or media assignment alike, and another tenant without a query', () =>
     Effect.gen(function* refused() {
       for (const other of [undefined, { ...assignment, state: 'REMOVED' }, { ...assignment, resourceKind: 'MEDIA' }]) {
         expect((yield* ask({ assignment: other })).result).toEqual({ status: 'FORBIDDEN' });
@@ -181,14 +179,14 @@ describe('Catalog decides the disclosure of its own document (#1791)', () => {
     }),
   );
 
-  it.effect('answers that the media is unavailable when the document is no Core Media asset', () =>
+  suite.effect('answers that the media is unavailable when the document is no Core Media asset', () =>
     Effect.gen(function* external() {
       const other = { ...assignment, ownerModuleId: 'fixture.files', ownerResourceType: 'fixture.files.file' };
       expect((yield* ask({ assignment: other })).result).toEqual({ status: 'MEDIA_UNAVAILABLE' });
     }),
   );
 
-  it.effect('approves nothing Core Media would not hand it now, and decides nothing without its answer', () =>
+  suite.effect('approves nothing Core Media would not hand it now, and decides nothing without its answer', () =>
     Effect.gen(function* asset() {
       expect((yield* ask({ asset: 'unavailable' })).result).toEqual({ status: 'MEDIA_UNAVAILABLE' });
       expect(yield* Effect.flip(ask({ asset: 'silent' }))).toBeInstanceOf(ReadHandlerUnavailable);
@@ -197,7 +195,7 @@ describe('Catalog decides the disclosure of its own document (#1791)', () => {
     }),
   );
 
-  it.effect('refuses every caller but the Communications handoff worker before it reads anything', () =>
+  suite.effect('refuses every caller but the Communications handoff worker before it reads anything', () =>
     Effect.gen(function* callers() {
       for (const workload of [
         undefined,
@@ -211,7 +209,7 @@ describe('Catalog decides the disclosure of its own document (#1791)', () => {
     }),
   );
 
-  it.effect('decides nothing without a plain https link base', () =>
+  suite.effect('decides nothing without a plain https link base', () =>
     Effect.gen(function* base() {
       for (const link of [undefined, 'http://shell.example.test', 'https://user@shell.example.test']) {
         expect(yield* Effect.flip(ask({ base: link }))).toBeInstanceOf(ReadHandlerUnavailable);

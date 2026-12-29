@@ -16,7 +16,18 @@ import { SymmyRouteContextRequestSchema } from '@app/symmy-integration/api/symmy
 import { SymmyGroupCustomerRowsSchema, SymmyStockRowsSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { SourceStockPositionResolutionRequestSchema } from '@app/inventory/api/source-stock-position-resolution';
 import { NodeCrypto } from '@effect/platform-node';
-import { Array as EffectArray, Clock, ConfigProvider, Deferred, Effect, Fiber, Layer, Match, Schema } from 'effect';
+import {
+  Context,
+  Array as EffectArray,
+  Clock,
+  ConfigProvider,
+  Deferred,
+  Effect,
+  Fiber,
+  Layer,
+  Match,
+  Schema,
+} from 'effect';
 import { FetchHttpClient, HttpServerRequest } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
@@ -447,11 +458,16 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
     waiting += 1;
     return waiting >= state.identityReadsAtOnce ? Deferred.succeed(together, true) : Deferred.await(together);
   });
-  const layer = Layer.mergeAll(
-    GatewayNativeEvidenceLive.pipe(Layer.provide(database)),
-    Layer.succeed(GatewayNativeRoutePolicy, symmyNativeRoutePolicy),
-    issuer,
-    Layer.succeed(LegalEntityContext, {
+  const services = (yield* Layer.build(
+    Layer.mergeAll(
+      GatewayNativeEvidenceLive.pipe(Layer.provide(database)),
+      issuer,
+      NodeCrypto.layer,
+      enrolledModuleCredentials([]),
+    ),
+  )).pipe(
+    Context.add(GatewayNativeRoutePolicy, symmyNativeRoutePolicy),
+    Context.add(LegalEntityContext, {
       listActiveForTenant: () => Effect.succeed([{ legalEntityId, legalName: 'Unit company' }]),
       validateSelection: () =>
         Effect.sync(() => {
@@ -459,17 +475,16 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
           return { legalEntityId, legalName: 'Unit company' };
         }),
     }),
-    Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-    NodeCrypto.layer,
-    Layer.succeed(FetchHttpClient.Fetch, ownerFetch),
-    Layer.succeed(AccessDecisionGate, makeShellTestAccessGate()),
-    Layer.succeed(
+    Context.add(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
+    Context.add(FetchHttpClient.Fetch, ownerFetch),
+    Context.add(AccessDecisionGate, makeShellTestAccessGate()),
+    Context.add(
       StorefrontClientAdmission,
       makeStorefrontClientAdmissionDouble({
         isStorefrontClient: () => identityRead.pipe(Effect.map(() => state.storefrontClient)),
       }),
     ),
-    Layer.succeed(OperationalScopeResolver, {
+    Context.add(OperationalScopeResolver, {
       resolve: (input) =>
         identityRead.pipe(
           Effect.andThen(
@@ -481,9 +496,8 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
           ),
         ),
     }),
-    enrolledModuleCredentials([]),
-    Layer.succeed(PlatformWorkloadKeyAdmission, { admit: () => Effect.asVoid(identityRead) }),
-    Layer.succeed(
+    Context.add(PlatformWorkloadKeyAdmission, { admit: () => Effect.asVoid(identityRead) }),
+    Context.add(
       ApiKeyService,
       makeApiKeyServiceDouble({
         verify: () =>
@@ -501,7 +515,7 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
           ),
       }),
     ),
-    Layer.succeed(
+    Context.add(
       PrincipalResolver,
       makePrincipalResolverDouble({
         resolveBetterAuthApiKey: () =>
@@ -536,6 +550,7 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
       ),
     calls,
     /** What the units cost since the caller was admitted. */
+    context: services,
     cost: () => ({
       companyChecks: counted.companyChecks,
       httpRequests: calls.length,
@@ -543,7 +558,6 @@ const makeWorld = Effect.fn('SymmyUnitCostTest.world')(function* makeWorld() {
       mints: grants.inputs.length,
       nativeTransactions: counted.nativeTransactions,
     }),
-    layer,
     releaseRouteContexts: () => {
       routesReleased.resolve(true);
     },
@@ -571,7 +585,7 @@ const productsUnit = Effect.fn('SymmyUnitCostTest.products')(function* productsU
 ) {
   const prices = codes.map((priceGroupCode) => ({ amount: '10', currencyCode: 'CZK', priceGroupCode }));
   const products = yield* mapSymmyProductsBatchRequest(
-    Schema.decodeUnknownSync(SymmyProductsBatchRequestSchema)({
+    yield* Schema.decodeUnknownEffect(SymmyProductsBatchRequestSchema)({
       products: [
         {
           identifier: { type: 'erpId', value: `product-${index}` },
@@ -658,7 +672,7 @@ const submitAll = (world: World, requests: readonly Submitted[]) =>
       concurrency: UNIT_ADMISSION_CONCURRENCY,
     });
     return world.cost();
-  }).pipe(Effect.provide(world.layer));
+  }).pipe(Effect.provideContext(world.context));
 const applyAll = (world: World, requests: readonly Applied[]) =>
   Effect.gen(function* applyUnits() {
     const admission = yield* world.admit('inventoryStockBatch');
@@ -666,7 +680,7 @@ const applyAll = (world: World, requests: readonly Applied[]) =>
       concurrency: UNIT_ADMISSION_CONCURRENCY,
     });
     return world.cost();
-  }).pipe(Effect.provide(world.layer));
+  }).pipe(Effect.provideContext(world.context));
 
 const indexes = EffectArray.makeBy(UNITS, (index) => index);
 const productUnits = (codes: readonly string[]) =>
@@ -828,7 +842,7 @@ it.effect('verifies the key and its workload for every unit, however recently th
       expect(yield* dispatch.submit({ admission, request: customersUnit(2) }).pipe(Effect.flip)).toMatchObject({
         status: 401,
       });
-    }).pipe(Effect.provide(world.layer));
+    }).pipe(Effect.provideContext(world.context));
     expect(world.calls.map(({ operation: name }) => name)).toEqual(['symmy-route-context', 'admit-symmy-job']);
   }),
 );
@@ -868,7 +882,7 @@ it.effect('proves a route again after the budget of its request, and for every c
         yield* run;
         expect(proofs()).toBe(before + 3);
       }
-    }).pipe(Effect.provide(world.layer));
+    }).pipe(Effect.provideContext(world.context));
   }),
 );
 
@@ -888,7 +902,7 @@ it.effect(
       const run = (world: World) =>
         copyIn(world).pipe(
           Effect.provideService(SymmyCopyProcess, makeSymmyCopyProcess()),
-          Effect.provide(world.layer),
+          Effect.provideContext(world.context),
         );
       const proofAndWrite = ['productsBatch', 'import-source-catalog'];
       const enrolled = yield* run(yield* makeWorld());
@@ -929,7 +943,7 @@ it.effect('proves the price list read route once per price unit, so a retired on
       expect(yield* dispatch.submit({ admission, request: pricesUnit(1, revise) }).pipe(Effect.flip)).toMatchObject({
         status: 403,
       });
-    }).pipe(Effect.provide(world.layer));
+    }).pipe(Effect.provideContext(world.context));
     expect(world.calls.filter(({ operation: name }) => name === 'price-schedule')).toHaveLength(1);
   }),
 );
@@ -969,7 +983,7 @@ it.effect('mints nothing for a key that ended while its unit waited, and verifie
         world.state.retiredRoutes.add('customersBatch');
         world.state.savedKeys.add(unitKey(0)).add(unitKey(1));
       }
-      const results = yield* submitAcross(world, wait).pipe(Effect.provide(world.layer));
+      const results = yield* submitAcross(world, wait).pipe(Effect.provideContext(world.context));
       expect(world.calls.map(({ operation: name }) => name)).toEqual(calls);
       expect(world.cost().keyVerifications).toBe(2);
       if (wait >= KEY_ENDS_AT) {
@@ -984,13 +998,13 @@ it.effect('reads what a verified key may do at once and still refuses for the fi
     const world = yield* makeWorld();
     // Each read waits for the other two: one after another they would never answer.
     world.state.identityReadsAtOnce = 3;
-    yield* world.admit('productsBatch').pipe(Effect.provide(world.layer));
+    yield* world.admit('productsBatch').pipe(Effect.provideContext(world.context));
     Object.assign(world.state, { scopeUnavailable: true, storefrontClient: true });
-    expect(yield* world.admit('productsBatch').pipe(Effect.provide(world.layer), Effect.flip)).toMatchObject({
+    expect(yield* world.admit('productsBatch').pipe(Effect.provideContext(world.context), Effect.flip)).toMatchObject({
       status: 403,
     });
     world.state.storefrontClient = false;
-    expect(yield* world.admit('productsBatch').pipe(Effect.provide(world.layer), Effect.flip)).toMatchObject({
+    expect(yield* world.admit('productsBatch').pipe(Effect.provideContext(world.context), Effect.flip)).toMatchObject({
       status: 503,
     });
   }),

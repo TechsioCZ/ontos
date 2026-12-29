@@ -163,7 +163,7 @@ it.effect('rejects cross-tenant, incomplete, and indeterminate evidence', () =>
       'binding-cross-tenant',
       otherTenantId,
     );
-    const crossTenantCandidate = Schema.decodeUnknownSync(AssortmentCandidateSchema)({
+    const crossTenantCandidate = yield* Schema.decodeUnknownEffect(AssortmentCandidateSchema)({
       ...candidate(crossTenantBinding),
       decisionPurpose: 'VISIBILITY',
       selector: { kind: 'PRODUCT', productRef: atomicSelection },
@@ -199,7 +199,7 @@ it.effect('rejects cross-tenant, incomplete, and indeterminate evidence', () =>
 
 it.effect('requires the exact pinned Set composition and preserves only evaluated constituents', () =>
   Effect.gen(function* validatesSetEvidence() {
-    const topLevelSelection = Schema.decodeUnknownSync(AssortmentCatalogSelectionSchema)({
+    const topLevelSelection = yield* Schema.decodeUnknownEffect(AssortmentCatalogSelectionSchema)({
       configuration: { kind: 'NONE' as const },
       productRef,
       setCompositionRevision: ownerRevision(ref('catalog.owner', 'catalog.set-composition-revision', 'composition-1')),
@@ -209,13 +209,13 @@ it.effect('requires the exact pinned Set composition and preserves only evaluate
     if (topLevelSelection.variantKind !== 'SET') {
       return;
     }
-    const componentSelection = Schema.decodeUnknownSync(AssortmentCatalogSelectionSchema)({
+    const componentSelection = yield* Schema.decodeUnknownEffect(AssortmentCatalogSelectionSchema)({
       configuration: { kind: 'NONE' as const },
       productRef: ref('catalog.owner', 'catalog.product', 'component-1'),
       variantKind: 'ATOMIC' as const,
       variantRef: ref('catalog.owner', 'catalog.variant', 'component-variant-1'),
     });
-    const setComposition = Schema.decodeUnknownSync(AssortmentSetPurchaseCompositionSchema)({
+    const setComposition = yield* Schema.decodeUnknownEffect(AssortmentSetPurchaseCompositionSchema)({
       requiredComponents: [{ catalogSelection: componentSelection, role: 'REQUIRED_COMPONENT' }],
       setCompositionRevision: topLevelSelection.setCompositionRevision,
     });
@@ -223,7 +223,7 @@ it.effect('requires the exact pinned Set composition and preserves only evaluate
     if (component === undefined) {
       return;
     }
-    const request = Schema.decodeUnknownSync(AssortmentPurchaseRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(AssortmentPurchaseRequestSchema)({
       constituent: { catalogSelection: topLevelSelection, role: 'TOP_LEVEL' },
       decisionPurpose: 'PURCHASE',
       setComposition,
@@ -255,7 +255,7 @@ it.effect('requires the exact pinned Set composition and preserves only evaluate
       ),
       outcome: 'ELIGIBLE' as const,
     };
-    const compositionSource = Schema.decodeUnknownSync(AssortmentSetCompositionResolutionSchema)({
+    const compositionSource = yield* Schema.decodeUnknownEffect(AssortmentSetCompositionResolutionSchema)({
       composition: setComposition,
       source: {
         evidenceRef: ref('catalog.owner', 'catalog.set-composition-evidence', 'composition-proof'),
@@ -274,7 +274,7 @@ it.effect('requires the exact pinned Set composition and preserves only evaluate
       },
       kind: 'ELIGIBLE' as const,
     };
-    const valid = Schema.decodeUnknownSync(Schema.toType(AssortmentSuccessfulAttemptDecisionEvidenceSchema))({
+    const valid = yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentSuccessfulAttemptDecisionEvidenceSchema))({
       decision: topDecision,
       request,
       setResolution,
@@ -285,7 +285,7 @@ it.effect('requires the exact pinned Set composition and preserves only evaluate
       acceptedResolution !== undefined && 'evidence' in acceptedResolution ? acceptedResolution.evidence.evaluated : [],
     ).toHaveLength(2);
 
-    const unknownRoot = Schema.decodeUnknownSync(AssortmentGovernedDecisionSchema)({
+    const unknownRoot = yield* Schema.decodeUnknownEffect(AssortmentGovernedDecisionSchema)({
       failure: {
         _tag: 'AssortmentDependencyFailureError',
         code: 'DEPENDENCY_FAILURE',
@@ -301,7 +301,7 @@ it.effect('requires the exact pinned Set composition and preserves only evaluate
       outcome: 'INELIGIBLE' as const,
     };
     const summary = {
-      evidence: Schema.decodeUnknownSync(Schema.toType(AssortmentDecisionEvidenceSchema))({
+      evidence: yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentDecisionEvidenceSchema))({
         factCurrentness: [],
         operationTime: request.trustedContext.operationTime,
         setCompleteness: [],

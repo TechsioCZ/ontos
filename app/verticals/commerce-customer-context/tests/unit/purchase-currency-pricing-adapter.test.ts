@@ -6,7 +6,7 @@ import {
 import type { GatewayDelegationRequest } from '@app/shared-contracts/gateway-context-server';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { Effect, Redacted, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { PurchaseCurrencyDependencyUnavailable } from '../../shared/domain/purchase-currency-dependency.ts';
 import { purchaseCurrencyPricingPortFromEnvironment } from '../../src/integrations/purchase-currency-pricing.ts';
@@ -83,8 +83,8 @@ const currentResponse = Schema.decodeSync(CurrentSupportedCurrenciesSuccessSchem
 
 const { outcome: _ownerOutcome, ...currentSupportEvidence } = currentResponse;
 
-describe('Purchase Currency Pricing production adapter', () => {
-  it.effect('sends only Tenant and effective time and preserves the complete owner proof', () =>
+it.layer(nodeCryptoLayer)('Purchase Currency Pricing production adapter', (suite) => {
+  suite.effect('sends only Tenant and effective time and preserves the complete owner proof', () =>
     Effect.gen(function* exactOwnerRequest() {
       const acquisitions: GatewayDelegationRequest[] = [];
       const calls: unknown[] = [];
@@ -122,10 +122,10 @@ describe('Purchase Currency Pricing production adapter', () => {
         },
       ]);
       expect(result).toEqual(currentSupportEvidence);
-    }).pipe(Effect.provide(nodeCryptoLayer)),
+    }),
   );
 
-  it.effect('maps every non-current owner outcome to the typed Pricing dependency failure', () =>
+  suite.effect('maps every non-current owner outcome to the typed Pricing dependency failure', () =>
     Effect.gen(function* typedOwnerFailures() {
       for (const [outcome, code] of [
         ['SUPPORTED_CURRENCIES_INVALID', 'pricing_currency_support_invalid'],
@@ -133,7 +133,7 @@ describe('Purchase Currency Pricing production adapter', () => {
         ['SUPPORTED_CURRENCIES_UNAVAILABLE', 'pricing_currency_support_unavailable'],
         ['SUPPORTED_CURRENCIES_UNVERIFIABLE', 'pricing_currency_support_unverifiable'],
       ] as const) {
-        const response = Schema.decodeUnknownSync(CurrentSupportedCurrenciesResponseSchema)(
+        const response = yield* Schema.decodeUnknownEffect(CurrentSupportedCurrenciesResponseSchema)(
           outcome === 'SUPPORTED_CURRENCIES_STALE'
             ? {
                 code: 'pricing-stale',
@@ -167,10 +167,10 @@ describe('Purchase Currency Pricing production adapter', () => {
         expect(Schema.is(PurchaseCurrencyDependencyUnavailable)(failure)).toBe(true);
         expect(failure).toMatchObject({ code, retryable: true });
       }
-    }).pipe(Effect.provide(nodeCryptoLayer)),
+    }),
   );
 
-  it.effect('fails typed when a malformed Current response claims an empty support set', () =>
+  suite.effect('fails typed when a malformed Current response claims an empty support set', () =>
     Effect.gen(function* malformedCurrentSupport() {
       const port = yield* purchaseCurrencyPricingPortFromEnvironment(
         {
@@ -184,10 +184,10 @@ describe('Purchase Currency Pricing production adapter', () => {
 
       expect(Schema.is(PurchaseCurrencyDependencyUnavailable)(failure)).toBe(true);
       expect(failure).toMatchObject({ code: 'pricing_currency_support_unverifiable', retryable: true });
-    }).pipe(Effect.provide(nodeCryptoLayer)),
+    }),
   );
 
-  it.effect('fails closed when the read-only v2 compatibility success lacks canonical owner evidence', () => {
+  suite.effect('fails closed when the read-only v2 compatibility success lacks canonical owner evidence', () => {
     const compatibilityResponse = Schema.decodeUnknownSync(CurrentSupportedCurrenciesV2CompatibilitySuccessSchema)({
       completenessEvidence: {
         ...currentResponse.completenessEvidence,
@@ -213,6 +213,6 @@ describe('Purchase Currency Pricing production adapter', () => {
 
       expect(Schema.is(PurchaseCurrencyDependencyUnavailable)(failure)).toBe(true);
       expect(failure).toMatchObject({ code: 'pricing_currency_support_unverifiable', retryable: true });
-    }).pipe(Effect.provide(nodeCryptoLayer));
+    });
   });
 });

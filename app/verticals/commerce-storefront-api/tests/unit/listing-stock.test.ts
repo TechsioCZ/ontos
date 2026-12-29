@@ -202,7 +202,7 @@ describe('Listing stock from one Availability set read (#1696, #874)', () => {
   it.effect('asks nothing for a roster without Variants', () =>
     Effect.gen(function* empty() {
       const emptyProducts = namedRoster(
-        Schema.decodeUnknownSync(StorefrontStockRosterSchema)({
+        yield* Schema.decodeUnknownEffect(StorefrontStockRosterSchema)({
           products: [
             { productRef: catalogRef('product', productA), variants: [] },
             { productRef: catalogRef('product', productB), variants: [] },

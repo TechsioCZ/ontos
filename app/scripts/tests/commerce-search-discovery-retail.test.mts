@@ -86,7 +86,9 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
         const { events, guest, run } = journey();
         const before = yield* guest;
         expect(before.title.status).toBe(200);
-        expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))(before.exactSku.body)).toMatchObject({
+        expect(
+          yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.JsonObject))(before.exactSku.body),
+        ).toMatchObject({
           items: [{ exactTarget: { kind: 'variant', variantId: catalog.permittedVariant } }],
         });
         const proof = yield* run(revision);
@@ -448,7 +450,7 @@ describe('D24 signed-in Retail discovery over the Portal and the public Storefro
         { call, scope },
       ).pipe(
         Effect.flip,
-        Effect.provide(Logger.layer(redactingRuntimeLoggers)),
+        Effect.provideService(Logger.CurrentLoggers, new Set(redactingRuntimeLoggers)),
         Effect.provideService(Console.Console, output),
       );
       expect(failed).toMatchObject({ code: 'commerce_search_unavailable', retryable: true });

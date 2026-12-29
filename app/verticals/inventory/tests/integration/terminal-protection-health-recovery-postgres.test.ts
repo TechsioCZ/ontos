@@ -225,8 +225,10 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
       Layer.provideMerge(Reactivity.layer),
     ),
   );
-  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(databaseServices));
-  const admin = yield* makeWithDefaults({ relations: inventoryRelations }).pipe(Effect.provide(databaseServices));
+  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provideContext(databaseServices));
+  const admin = yield* makeWithDefaults({ relations: inventoryRelations }).pipe(
+    Effect.provideContext(databaseServices),
+  );
   const filesystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const temporary = yield* filesystem.makeTempDirectoryScoped({ prefix: 'ontos-terminal-protection-health-' });
@@ -438,7 +440,7 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
         }),
       'required',
     )
-    .pipe(Effect.provide(fixture.layer));
+    .pipe(Effect.provideContext(yield* Layer.build(fixture.layer)));
   const payload = {
     confirmationRef: confirmation.ref,
     effectId: ReservationAuthorityEffectIdSchema.make('protection:native-retry'),
@@ -487,7 +489,7 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
     },
   });
   const recoveryCalls = yield* Ref.make(0);
-  const recoveryAuthority = Layer.succeed(InventoryEffectRecoveryAuthorityPort, {
+  const recoveryAuthority: typeof InventoryEffectRecoveryAuthorityPort.Service = {
     recoverOriginal: (record) =>
       Ref.update(recoveryCalls, incrementCall).pipe(
         Effect.as({
@@ -499,8 +501,8 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
           reason: 'OWNER_UNAVAILABLE' as const,
         }),
       ),
-  });
-  const layer = fixture.layer.pipe(Layer.provide(ownerAuthorization));
+  };
+  const runtime = yield* Layer.build(fixture.layer.pipe(Layer.provide(ownerAuthorization)));
   const principal = { ...fixture.manager, legalEntityId: fixture.legalEntityId };
   yield* fixture.grantResourceAccess(protection.ref, fixture.manager.principalId, 'writer');
   yield* fixture.grantResourceAccess(binding.bindingRef, fixture.manager.principalId, 'writer');
@@ -512,7 +514,7 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
       principal,
       registration: establishCommitmentProtectionAction,
       transport: { correlationId: `protection-${key}`, idempotencyKey: key },
-    }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, clock));
+    }).pipe(Effect.provideContext(runtime), Effect.provideService(Clock.Clock, clock));
   const observe = () =>
     fixture
       .prepareOwner(
@@ -534,7 +536,7 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
           ),
         'required',
       )
-      .pipe(Effect.provide(layer));
+      .pipe(Effect.provideContext(runtime));
   const originalRequest = () =>
     observe().pipe(
       Effect.map(({ ledger }) => {
@@ -586,7 +588,7 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
         });
         return executePrepared(execution, ownerIdentity, request);
       }, 'required')
-      .pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, clock));
+      .pipe(Effect.provideContext(runtime), Effect.provideService(Clock.Clock, clock));
   const recover = (key: string, actor = principal) =>
     runAction({
       payload: {
@@ -597,7 +599,11 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
       principal: actor,
       registration: recoverInventoryEffectAction,
       transport: { correlationId: `recovery-${key}`, idempotencyKey: `recovery-${key}` },
-    }).pipe(Effect.provide(layer), Effect.provide(recoveryAuthority), Effect.provideService(Clock.Clock, clock));
+    }).pipe(
+      Effect.provideContext(runtime),
+      Effect.provideService(InventoryEffectRecoveryAuthorityPort, recoveryAuthority),
+      Effect.provideService(Clock.Clock, clock),
+    );
   const correct = (
     options: {
       readonly actor?: typeof fixture.manager & { readonly legalEntityId?: typeof fixture.legalEntityId };
@@ -630,7 +636,7 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
           correlationId: 'supported-binding-correction',
           idempotencyKey: options.key ?? 'supported-binding-correction',
         },
-      }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, clock));
+      }).pipe(Effect.provideContext(runtime), Effect.provideService(Clock.Clock, clock));
     });
   const impair = (at: string) =>
     clock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(at))).pipe(
@@ -650,7 +656,7 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
               }),
             'required',
           )
-          .pipe(Effect.provide(layer)),
+          .pipe(Effect.provideContext(runtime)),
       ),
     );
   return {
@@ -665,20 +671,20 @@ const makeScenario = Effect.fn('TerminalProtectionHealth.makeScenario')(function
     impair,
     invoke,
     item,
-    layer,
     observe,
     originalRequest,
     payload,
     principal,
     recover,
     recoveryCalls,
+    runtime,
   };
 });
 
-it.live(
-  'governed terminal Recovery preserves historical success after real Binding Correction and later health revisions',
-  () =>
-    Effect.scoped(
+it.layer(Layer.merge(nativeServices, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'governed terminal Recovery preserves historical success after real Binding Correction and later health revisions',
+    () =>
       Effect.gen(function* terminalHealthRecovery() {
         const scenario = yield* makeScenario();
         yield* scenario.invoke('establish-original');
@@ -741,7 +747,7 @@ it.live(
                 .where(eq(inventoryCommitmentProtections.protectionId, current.protectionId)),
             'required',
           )
-          .pipe(Effect.provide(scenario.layer), Effect.exit);
+          .pipe(Effect.provideContext(scenario.runtime), Effect.exit);
         assert(Exit.isFailure(invalidRevision));
         expect(Option.isSome(findPostgresFailure(invalidRevision.cause, ({ code }) => code === '23514'))).toBe(true);
         expect(yield* scenario.observe()).toEqual(affected);
@@ -772,11 +778,9 @@ it.live(
         expect(yield* Ref.get(scenario.recoveryCalls)).toBe(0);
         expect(yield* Ref.get(scenario.calls)).toBe(1);
       }),
-    ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
-);
+  );
 
-it.live('denies Recovery before owner work for both refused principals in the selected company', () =>
-  Effect.scoped(
+  suite.effect('denies Recovery before owner work for both refused principals in the selected company', () =>
     Effect.gen(function* deniedRecovery() {
       // v2: the one access gate decides the Recovery capability in the selected company's scope
       // (O67-Q2), so a principal it does not admit is refused before any owner work. The retired
@@ -797,11 +801,9 @@ it.live('denies Recovery before owner work for both refused principals in the se
       expect(yield* refused.observe()).toEqual(before);
       expect(yield* Ref.get(refused.recoveryCalls)).toBe(0);
     }),
-  ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
-);
+  );
 
-it.live('nonterminal Recovery still queries the original authority and preserves uncertainty', () =>
-  Effect.scoped(
+  suite.effect('nonterminal Recovery still queries the original authority and preserves uncertainty', () =>
     Effect.gen(function* nonterminalRecovery() {
       const scenario = yield* makeScenario();
       yield* scenario.invoke('establish-pending');
@@ -818,13 +820,11 @@ it.live('nonterminal Recovery still queries the original authority and preserves
         ),
       ).toHaveLength(1);
     }),
-  ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
-);
+  );
 
-it.live(
-  'rolls back replacement when actual Protection impacts reject and preserves source/scope/permission guards',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'rolls back replacement when actual Protection impacts reject and preserves source/scope/permission guards',
+    () =>
       Effect.gen(function* atomicReplacementRollback() {
         const scenario = yield* makeScenario();
         yield* scenario.invoke('rollback-establishment');
@@ -838,7 +838,7 @@ it.live(
               makeDrizzleStockItemRepository(transaction).retire(scenario.item, '2026-09-25T10:12:00.000Z'),
             'required',
           )
-          .pipe(Effect.provide(scenario.layer), Effect.exit);
+          .pipe(Effect.provideContext(scenario.runtime), Effect.exit);
         assert(Exit.isFailure(boundRetirement));
         expect(
           Option.isSome(
@@ -922,63 +922,61 @@ it.live(
         expect(Predicate.isTagged(replay, 'ActionAlreadyCommitted')).toBe(true);
         expect(yield* scenario.observe()).toEqual(after);
       }),
-    ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
-);
+  );
 
-it.live('serializes concurrent same-source replacements into one Correction and one immutable history revision', () =>
-  Effect.scoped(
-    Effect.gen(function* concurrentReplacement() {
-      const scenario = yield* makeScenario();
-      yield* scenario.invoke('concurrent-replacement-establishment');
-      const request = yield* scenario.originalRequest();
-      yield* scenario.execute(request);
-      yield* scenario.execute(request);
-      const original = yield* scenario.observe();
-      expect(original.ledger.map((record) => record.currentState)).toEqual(['SUCCEEDED']);
-      expect(original.protections.map((record) => record.currentHealthState)).toEqual(['PROTECTED']);
-      expect(original.protectionHistory.map((record) => record.revision)).toEqual([1]);
-      const results = yield* Effect.all(
-        [
-          scenario.correct({ key: 'replace-a' }).pipe(Effect.exit),
-          scenario.correct({ key: 'replace-b' }).pipe(Effect.exit),
-        ],
-        { concurrency: 2 },
-      );
-      expect(results.filter(Exit.isSuccess)).toHaveLength(1);
-      const failures = results.filter(Exit.isFailure);
-      expect(failures).toHaveLength(1);
-      const [loser] = failures;
-      assert(loser !== undefined);
-      const rejected = Option.getOrUndefined(Cause.findErrorOption(loser.cause));
-      assert(Schema.is(CatalogToStockBindingRejected)(rejected));
-      expect(rejected.code).toBe('catalog_to_stock_binding_rejected');
-      expect(rejected.reason).toBe('REVISION_CONFLICT');
-      const observed = yield* scenario.observe();
-      expect(observed.bindings).toHaveLength(1);
-      expect(observed.bindings[0]?.bindingId).toBe(scenario.binding.bindingRef.resourceId);
-      expect(observed.bindings[0]?.currentRevision).toBe(2);
-      expect(observed.bindingHistory).toHaveLength(1);
-      expect(observed.bindingHistory[0]?.transition).toBe('CORRECTED');
-      expect(observed.stockItems.filter((row) => row.lifecycleState === 'CURRENT')).toHaveLength(1);
-      expect(observed.stockItems.filter((row) => row.lifecycleState === 'RETIRED')).toHaveLength(1);
-      expect(observed.protectionHistory.map((record) => record.revision)).toEqual([1, 2]);
-      expect(observed.protections.map((record) => record.currentRevision)).toEqual([2]);
-      expect(observed.protections.map((record) => record.currentHealthState)).toEqual(['AT_RISK']);
-      expect(observed.ledger).toEqual(original.ledger);
-      expect(observed.history).toEqual(original.history);
-      expect(observed.obligations).toEqual(original.obligations);
-      expect(observed.requirements).toEqual(original.requirements);
-      expect(observed.allocations).toEqual(original.allocations);
-      expect(yield* Ref.get(scenario.calls)).toBe(1);
-      expect(yield* Ref.get(scenario.recoveryCalls)).toBe(0);
-    }),
-  ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
-);
+  suite.effect(
+    'serializes concurrent same-source replacements into one Correction and one immutable history revision',
+    () =>
+      Effect.gen(function* concurrentReplacement() {
+        const scenario = yield* makeScenario();
+        yield* scenario.invoke('concurrent-replacement-establishment');
+        const request = yield* scenario.originalRequest();
+        yield* scenario.execute(request);
+        yield* scenario.execute(request);
+        const original = yield* scenario.observe();
+        expect(original.ledger.map((record) => record.currentState)).toEqual(['SUCCEEDED']);
+        expect(original.protections.map((record) => record.currentHealthState)).toEqual(['PROTECTED']);
+        expect(original.protectionHistory.map((record) => record.revision)).toEqual([1]);
+        const results = yield* Effect.all(
+          [
+            scenario.correct({ key: 'replace-a' }).pipe(Effect.exit),
+            scenario.correct({ key: 'replace-b' }).pipe(Effect.exit),
+          ],
+          { concurrency: 2 },
+        );
+        expect(results.filter(Exit.isSuccess)).toHaveLength(1);
+        const failures = results.filter(Exit.isFailure);
+        expect(failures).toHaveLength(1);
+        const [loser] = failures;
+        assert(loser !== undefined);
+        const rejected = Option.getOrUndefined(Cause.findErrorOption(loser.cause));
+        assert(Schema.is(CatalogToStockBindingRejected)(rejected));
+        expect(rejected.code).toBe('catalog_to_stock_binding_rejected');
+        expect(rejected.reason).toBe('REVISION_CONFLICT');
+        const observed = yield* scenario.observe();
+        expect(observed.bindings).toHaveLength(1);
+        expect(observed.bindings[0]?.bindingId).toBe(scenario.binding.bindingRef.resourceId);
+        expect(observed.bindings[0]?.currentRevision).toBe(2);
+        expect(observed.bindingHistory).toHaveLength(1);
+        expect(observed.bindingHistory[0]?.transition).toBe('CORRECTED');
+        expect(observed.stockItems.filter((row) => row.lifecycleState === 'CURRENT')).toHaveLength(1);
+        expect(observed.stockItems.filter((row) => row.lifecycleState === 'RETIRED')).toHaveLength(1);
+        expect(observed.protectionHistory.map((record) => record.revision)).toEqual([1, 2]);
+        expect(observed.protections.map((record) => record.currentRevision)).toEqual([2]);
+        expect(observed.protections.map((record) => record.currentHealthState)).toEqual(['AT_RISK']);
+        expect(observed.ledger).toEqual(original.ledger);
+        expect(observed.history).toEqual(original.history);
+        expect(observed.obligations).toEqual(original.obligations);
+        expect(observed.requirements).toEqual(original.requirements);
+        expect(observed.allocations).toEqual(original.allocations);
+        expect(yield* Ref.get(scenario.calls)).toBe(1);
+        expect(yield* Ref.get(scenario.recoveryCalls)).toBe(0);
+      }),
+  );
 
-it.live(
-  'keeps concurrent readers on a valid committed binding while atomic replacement has removed its Current tuple',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'keeps concurrent readers on a valid committed binding while atomic replacement has removed its Current tuple',
+    () =>
       Effect.gen(function* atomicReplacementReaders() {
         const scenario = yield* makeScenario();
         const locked = yield* Deferred.make<null>();
@@ -1029,5 +1027,5 @@ it.live(
         expect(after.stockItems.filter((row) => row.lifecycleState === 'CURRENT')).toHaveLength(1);
         expect(after.bindingHistory).toHaveLength(1);
       }),
-    ).pipe(Effect.provide([nativeServices, UnrecordedStaffWritersLive])),
-);
+  );
+});

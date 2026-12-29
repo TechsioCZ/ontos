@@ -60,21 +60,23 @@ const run = Effect.fn('test.moduleTargets')(function* run(
   const resolveShellContext = rs.fn(() => Effect.succeed(authenticated));
   const readTarget = rs.fn(moduleTarget);
   const exit = yield* moduleTargetsHandler(request, payload(revision)).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        Layer.succeed(AuthenticationService, makeAuthenticationServiceDouble({ resolveShellContext })),
-        Layer.succeed(AccessDecisionGate, makeTestAccessDecision()),
-        Layer.succeed(ContextAccess, makeContextAccessDouble('allowed')),
-        Layer.succeed(
-          HttpServerRequest.HttpServerRequest,
-          HttpServerRequest.fromWeb(new Request('https://shell.test/shell/module-targets')),
+    Effect.provideService(AuthenticationService, makeAuthenticationServiceDouble({ resolveShellContext })),
+    Effect.provideService(AccessDecisionGate, makeTestAccessDecision()),
+    Effect.provideService(ContextAccess, makeContextAccessDouble('allowed')),
+    Effect.provideService(
+      HttpServerRequest.HttpServerRequest,
+      HttpServerRequest.fromWeb(new Request('https://shell.test/shell/module-targets')),
+    ),
+    Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
+    Effect.provideContext(
+      yield* Layer.build(
+        Layer.mergeAll(
+          Layer.mock(LegalEntityContext, {}),
+          Layer.mock(ShellGovernedReads, {
+            moduleTarget: readTarget,
+            tenantModuleTargetCarrier: tenantModuleTargetTestCarrier,
+          }),
         ),
-        Layer.mock(LegalEntityContext, {}),
-        Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
-        Layer.mock(ShellGovernedReads, {
-          moduleTarget: readTarget,
-          tenantModuleTargetCarrier: tenantModuleTargetTestCarrier,
-        }),
       ),
     ),
     Effect.exit,
@@ -129,7 +131,7 @@ it.effect('resolves every target as its own governed read under one session and 
       'party.registry',
     ]);
     expect(Exit.isSuccess(exit)).toBe(true);
-    const response = Schema.decodeUnknownSync(ResolvedModuleTargetsSchema)(
+    const response = yield* Schema.decodeUnknownEffect(ResolvedModuleTargetsSchema)(
       Exit.match(exit, { onFailure: () => null, onSuccess: (value) => value }),
     );
     expect(response.outcomes.map((outcome) => outcome.state)).toEqual(['resolved', 'failed', 'resolved']);

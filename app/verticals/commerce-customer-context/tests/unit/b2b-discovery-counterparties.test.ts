@@ -91,14 +91,16 @@ const store = (initial: readonly Enrolled[]) => {
       .digest('hex')}`;
   const services: B2bDiscoveryEnrolmentServices = {
     readEnrolmentPage: (storefront, after, take) =>
-      Effect.sync(() => {
+      Effect.gen(function* readEnrolmentPage() {
         reads.push([storefront, after, take]);
         const ordered = enrolled.toSorted((left, right) => (left.counterpartyId < right.counterpartyId ? -1 : 1));
         return {
           counterparties: ordered
             .filter(({ counterpartyId }) => after === undefined || counterpartyId > after)
             .slice(0, take),
-          generation: Schema.decodeUnknownSync(B2bDiscoveryEnrolmentGenerationSchema)(generationOf(ordered)),
+          generation: yield* Schema.decodeUnknownEffect(B2bDiscoveryEnrolmentGenerationSchema)(
+            generationOf(ordered),
+          ).pipe(Effect.orDie),
         };
       }),
   };

@@ -46,7 +46,7 @@ const answer = Effect.fn('PublicMediaRouteTest.answer')(function* answer(
   chunks: readonly Uint8Array[] = [bytes],
 ) {
   const storage = yield* makeInMemoryObjectStorage();
-  const storageKey = deriveMediaStorageKey(Schema.decodeUnknownSync(Schema.Any)({ mediaAssetId, tenantId }));
+  const storageKey = deriveMediaStorageKey(yield* Schema.decodeUnknownEffect(Schema.Any)({ mediaAssetId, tenantId }));
   yield* storage.service.put({ body: Stream.fromIterable(chunks), contentType: 'image/png', key: storageKey });
   // The double hands an object over whole; a provider sends it in parts.
   const provider: ObjectStorageService = {

@@ -19,7 +19,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { symmyIntegrationApi } from '@app/symmy-integration/api';
-import { Effect, Option, Schema } from 'effect';
+import { Effect, Layer, Option, Schema } from 'effect';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { afterEach, expect, it } from 'effect-rstest';
 import { RecordsApi, RecordsRequestSchema } from '../../shared/apis/records.ts';
@@ -183,10 +183,12 @@ const exactPrice = ({ priceGroupRef }: CatalogPagePricesRequest): CatalogPagePri
     }
   }
 };
-const owners = () => {
+const owners = (count = 6) => {
+  const associations = Schema.decodeSync(PriceGroupSourceAssociationsResponseSchema.fields.associations)(
+    Array.from({ length: count }, (_, index) => association(10 + index)),
+  );
   const state = {
     configuration: 'akros',
-    count: 6,
     denied: false,
     foreign: false,
     multipleScopes: false,
@@ -225,16 +227,12 @@ const owners = () => {
           return HttpServerResponse.jsonUnsafe(forbidden, { status: 403 });
         }
         const { limit, offset } = payload;
-        const associations = Array.from({ length: Math.min(limit, state.count - offset) }, (_, index) =>
-          association(10 + offset + index),
-        );
-        const page = Schema.decodeSync(PriceGroupSourceAssociationsResponseSchema)({
-          associations,
-          count: state.count,
+        return HttpServerResponse.jsonUnsafe({
+          associations: associations.slice(offset, offset + limit),
+          count,
           limit,
           offset,
         });
-        return HttpServerResponse.jsonUnsafe(page);
       }),
     ),
     HttpRouter.add(scopes.method, scopes.path, () =>
@@ -295,6 +293,7 @@ it.live(
   () => {
     const { listRequests, network, priceRequests, selections, state } = owners();
     return Effect.gen(function* comparison() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountInRoute(<PriceLists product={product} />, { url: '/cs/test' });
       yield* loaded('Cena není nastavena');
@@ -329,14 +328,14 @@ it.live(
       expect(tableRows()).toHaveLength(0);
       expect(text()).not.toContain('Velkoobchod');
       expect(priceRequests).toHaveLength(5);
-    }).pipe(Effect.provide(network));
+    });
   },
 );
 
 it.live('browses only the requested pages without selecting a product or requesting any price', () => {
-  const { listRequests, network, priceRequests, selections, state } = owners();
-  state.count = 11;
+  const { listRequests, network, priceRequests, selections } = owners(11);
   return Effect.gen(function* browse() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountInRoute(<PriceLists />, { url: '/cs/test' });
     yield* loaded('Velkoobchod 19');
@@ -350,13 +349,14 @@ it.live('browses only the requested pages without selecting a product or request
     expect(listRequests.map(({ offset }) => offset)).toEqual([0, 10, 0]);
     expect(selections).toHaveLength(0);
     expect(priceRequests).toHaveLength(0);
-  }).pipe(Effect.provide(network));
+  });
 });
 
 it.live('never guesses another company, variant, tenant or pricing scope', () => {
   const { listRequests, network, priceRequests, state } = owners();
   state.configuration = 'other';
   return Effect.gen(function* boundaries() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountInRoute(<PriceLists product={product} />, { url: '/cs/test' });
     yield* loaded('nelze určit zdroj ceníků');
@@ -374,7 +374,7 @@ it.live('never guesses another company, variant, tenant or pricing scope', () =>
     yield* click('Obnovit ceníky');
     yield* loaded('nelze jednoznačně určit trh');
     expect(priceRequests).toHaveLength(0);
-  }).pipe(Effect.provide(network));
+  });
 });
 
 it('matches grouped variants by saved identity, not display order, duplicate SKU or the parent default', () => {
@@ -452,6 +452,7 @@ const pick = (sku: string) =>
 it.live('searches only imported products, loads the saved selection without orders, and clears the comparison', () => {
   const { network, priceRequests, views } = owners();
   return Effect.gen(function* search() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountInRoute(<PriceLists />, { url: '/cs/test' });
     yield* loaded('Velkoobchod 10');
@@ -465,7 +466,7 @@ it.live('searches only imported products, loads the saved selection without orde
     yield* loaded('Velkoobchod 10');
     expect(text()).not.toContain('Cena bez DPH');
     expect(priceRequests).toHaveLength(5);
-  }).pipe(Effect.provide(network));
+  });
 });
 
 it.live('requires an explicit choice and can compare a grouped SKU even before it has a local price', () => {
@@ -476,6 +477,7 @@ it.live('requires an explicit choice and can compare a grouped SKU even before i
     variants: [withBase, withoutBase],
   });
   return Effect.gen(function* choose() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountInRoute(<PriceLists product={grouped} />, { url: '/cs/test' });
     yield* loaded('Velkoobchod 10');
@@ -485,5 +487,5 @@ it.live('requires an explicit choice and can compare a grouped SKU even before i
     expect(text()).toContain('SKU-M8');
     expect(selections.map(({ variantId }) => variantId)).toEqual([id(3)]);
     expect(priceRequests).toHaveLength(5);
-  }).pipe(Effect.provide(network));
+  });
 });

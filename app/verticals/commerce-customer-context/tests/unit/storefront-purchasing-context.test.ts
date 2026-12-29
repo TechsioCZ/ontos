@@ -2,7 +2,7 @@ import { ReadHandlerUnavailable, ScopedRoutineInvocationError, TrustedPrincipalC
 import type { OperationalScope } from '@app/core-runtime';
 import { MarketSubjectRestrictionsCurrentResponseSchema } from '@app/customer-market-retirement-contracts/market-subject-restrictions-current';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { ConfigProvider, DateTime, Duration, Effect, Layer, Option, Schema } from 'effect';
+import { Context, ConfigProvider, DateTime, Duration, Effect, Layer, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { Base64 } from 'effect/encoding';
 import { describe, expect, it } from 'effect-rstest';
@@ -61,12 +61,11 @@ const marketId = '44444444-4444-4444-8444-444444444444';
 const profileId = '55555555-5555-4555-8555-555555555555';
 
 const configuration = (byte: number) =>
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => byte)),
-    }),
-  );
-const configured = Layer.mergeAll(configuration(7), nodeCryptoLayer, TestClock.layer());
+  ConfigProvider.fromUnknown({
+    ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => byte)),
+  });
+const configured = Layer.mergeAll(ConfigProvider.layer(configuration(7)), nodeCryptoLayer);
+const setup = Layer.build(configured);
 const binding = { sellingLegalEntityId: legalEntityId, storefrontAppId, tenantId };
 
 const factsAt = (
@@ -236,303 +235,349 @@ const verify = (
 
 describe('storefront purchasing context (ADR-0036)', () => {
   it.effect('opens a reference only for the scope it was sealed for and only unaltered', () =>
-    Effect.gen(function* opensOwnReference() {
-      const { contextRef, facts, key } = yield* issue('RETAIL', { profileId });
-      expect(contextRef.length).toBeLessThanOrEqual(300);
-      expect(yield* openPurchasingContextReference(key, binding, contextRef)).toEqual(Option.some(facts));
-      for (const other of [
-        { ...binding, tenantId: legalEntityId },
-        { ...binding, sellingLegalEntityId: tenantId },
-        { ...binding, storefrontAppId: 'shop-two' },
-      ]) {
-        expect(yield* openPurchasingContextReference(key, other, contextRef)).toEqual(Option.none());
-      }
-      const altered = contextRef.replace('.CZK.', '.EUR.');
-      expect(yield* openPurchasingContextReference(key, binding, altered)).toEqual(Option.none());
-      const otherKey = yield* purchasingContextKey.pipe(Effect.provide(configuration(8)));
-      expect(yield* openPurchasingContextReference(otherKey, binding, contextRef)).toEqual(Option.none());
-    }).pipe(Effect.provide(configured)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* opensOwnReference() {
+          const { contextRef, facts, key } = yield* issue('RETAIL', { profileId });
+          expect(contextRef.length).toBeLessThanOrEqual(300);
+          expect(yield* openPurchasingContextReference(key, binding, contextRef)).toEqual(Option.some(facts));
+          for (const other of [
+            { ...binding, tenantId: legalEntityId },
+            { ...binding, sellingLegalEntityId: tenantId },
+            { ...binding, storefrontAppId: 'shop-two' },
+          ]) {
+            expect(yield* openPurchasingContextReference(key, other, contextRef)).toEqual(Option.none());
+          }
+          const altered = contextRef.replace('.CZK.', '.EUR.');
+          expect(yield* openPurchasingContextReference(key, binding, altered)).toEqual(Option.none());
+          const otherKey = yield* purchasingContextKey.pipe(
+            Effect.provideService(ConfigProvider.ConfigProvider, configuration(8)),
+          );
+          expect(yield* openPurchasingContextReference(otherKey, binding, contextRef)).toEqual(Option.none());
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('verifies a Guest context for the storefront it was issued to, until it expires', () =>
-    Effect.gen(function* verifiesGuest() {
-      const { contextRef, request } = yield* issue('GUEST');
-      const verified = yield* verify(rights(), scope(), request);
-      expect(verified.outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
-      expect((yield* verify(rights(), scope({ trustedStorefrontId: 'shop-two' }), request)).outcome).toBe(
-        'PURCHASE_CONTEXT_MISMATCH',
-      );
-      expect((yield* verify(rights(), scope({ principalId: profileId }), request)).outcome).toBe(
-        'PURCHASE_CONTEXT_MISMATCH',
-      );
-      const resolved = yield* storefrontPurchasingContextAuthority(rights(), scope()).resolve({ contextRef });
-      expect(resolved.pipe(Option.map(({ request: rebuilt }) => rebuilt.subject))).toEqual(
-        Option.some(request.subject),
-      );
-    }).pipe(Effect.provide(configured)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* verifiesGuest() {
+          const { contextRef, request } = yield* issue('GUEST');
+          const verified = yield* verify(rights(), scope(), request);
+          expect(verified.outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+          expect((yield* verify(rights(), scope({ trustedStorefrontId: 'shop-two' }), request)).outcome).toBe(
+            'PURCHASE_CONTEXT_MISMATCH',
+          );
+          expect((yield* verify(rights(), scope({ principalId: profileId }), request)).outcome).toBe(
+            'PURCHASE_CONTEXT_MISMATCH',
+          );
+          const resolved = yield* storefrontPurchasingContextAuthority(rights(), scope()).resolve({ contextRef });
+          expect(resolved.pipe(Option.map(({ request: rebuilt }) => rebuilt.subject))).toEqual(
+            Option.some(request.subject),
+          );
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('names an anonymous display context as display-only, never as a Guest session or owner proof', () =>
-    Effect.gen(function* namesWhatItIs() {
-      const { contextRef, facts, request } = yield* issue('GUEST');
-      const issued = issuedPurchasingContext(facts, contextRef, tenantId);
-      const refs = JSON.stringify(issued).match(/"ccc:[^"]*"/gu) ?? [];
-      expect(refs.length).toBeGreaterThan(0);
-      for (const ref of refs.filter((candidate) => candidate !== `"${contextRef}"`)) {
-        expect(ref).toContain('ccc:display-only:');
-      }
-      expect(JSON.stringify(issued)).not.toMatch(/ccc:storefront:(?:session|evidence)/u);
-      const verified = yield* verify(rights(), scope(), request);
-      expect(JSON.stringify(verified)).not.toMatch(/ccc:storefront:(?:session|evidence)/u);
-      expect(verified).toMatchObject({
-        evidence: {
-          subjectAuthority: {
-            guestEvidenceAuthorityRef: expect.stringContaining('self-issued-no-owner-authority'),
-            guestSessionAuthorityRef: expect.stringContaining('self-issued-no-owner-authority'),
-            kind: 'GUEST',
-          },
-          verificationRef: expect.stringContaining('ccc:display-only:'),
-        },
-        outcome: 'PURCHASE_CONTEXT_VERIFIED',
-      });
-    }).pipe(Effect.provide(configured)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* namesWhatItIs() {
+          const { contextRef, facts, request } = yield* issue('GUEST');
+          const issued = issuedPurchasingContext(facts, contextRef, tenantId);
+          const refs = JSON.stringify(issued).match(/"ccc:[^"]*"/gu) ?? [];
+          expect(refs.length).toBeGreaterThan(0);
+          for (const ref of refs.filter((candidate) => candidate !== `"${contextRef}"`)) {
+            expect(ref).toContain('ccc:display-only:');
+          }
+          expect(JSON.stringify(issued)).not.toMatch(/ccc:storefront:(?:session|evidence)/u);
+          const verified = yield* verify(rights(), scope(), request);
+          expect(JSON.stringify(verified)).not.toMatch(/ccc:storefront:(?:session|evidence)/u);
+          expect(verified).toMatchObject({
+            evidence: {
+              subjectAuthority: {
+                guestEvidenceAuthorityRef: expect.stringContaining('self-issued-no-owner-authority'),
+                guestSessionAuthorityRef: expect.stringContaining('self-issued-no-owner-authority'),
+                kind: 'GUEST',
+              },
+              verificationRef: expect.stringContaining('ccc:display-only:'),
+            },
+            outcome: 'PURCHASE_CONTEXT_VERIFIED',
+          });
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('refuses a context presented for another Market, channel, company or Tenant, and accepts a fresh one', () =>
-    Effect.gen(function* refusesForeignScope() {
-      const { request } = yield* issue('GUEST');
-      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
-      const presented = (change: Partial<typeof request.purchasingContext>) => ({
-        ...request,
-        purchasingContext: { ...request.purchasingContext, ...change },
-      });
-      for (const foreign of [
-        presented({ marketId: profileId }),
-        presented({ channelId: 'B2B' }),
-        presented({ sellingLegalEntityId: tenantId }),
-        Schema.decodeUnknownSync(PricingPurchaseContextVerificationRequestSchema)({
-          ...request,
-          tenantId: legalEntityId,
-        }),
-      ]) {
-        expect((yield* verify(rights(), scope(), foreign)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
-      }
-    }).pipe(Effect.provide(configured)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* refusesForeignScope() {
+          const { request } = yield* issue('GUEST');
+          expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+          const presented = (change: Partial<typeof request.purchasingContext>) => ({
+            ...request,
+            purchasingContext: { ...request.purchasingContext, ...change },
+          });
+          for (const foreign of [
+            presented({ marketId: profileId }),
+            presented({ channelId: 'B2B' }),
+            presented({ sellingLegalEntityId: tenantId }),
+            yield* Schema.decodeUnknownEffect(PricingPurchaseContextVerificationRequestSchema)({
+              ...request,
+              tenantId: legalEntityId,
+            }),
+          ]) {
+            expect((yield* verify(rights(), scope(), foreign)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+          }
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('verifies a Guest session context from the owner record, and refuses one that is not Current', () =>
-    Effect.gen(function* verifiesGuestSession() {
-      const guestSessionId = '99999999-9999-4999-8999-999999999999';
-      const { contextRef, request } = yield* issue('GUEST', { guestSessionId });
-      const now = DateTime.toEpochMillis(yield* DateTime.now);
-      const current = { expiresAt: now + 3_600_000, issuedAt: now - 1000, revision: 1, revoked: false };
-      const recorded = (record: Option.Option<typeof current>): PurchasingContextRightsServices => ({
-        ...rights(),
-        guestSessions: {
-          read: (input) => {
-            expect(input).toEqual({ guestSessionId, storefrontAppId });
-            return Effect.succeed(record);
-          },
-        },
-      });
-      const verified = yield* verify(recorded(Option.some(current)), scope(), request);
-      expect(verified).toMatchObject({
-        evidence: {
-          subjectAuthority: {
-            guestEvidenceAuthorityRef: `ccc:guest-evidence:${guestSessionId}`,
-            guestSessionAuthorityRef: `ccc:guest-session:${guestSessionId}`,
-            kind: 'GUEST',
-            subjectAuthorityRevisionRef: '1',
-          },
-        },
-        outcome: 'PURCHASE_CONTEXT_VERIFIED',
-      });
-      expect(JSON.stringify(request.subject)).not.toContain('display-only');
-      for (const record of [
-        Option.none(),
-        Option.some({ ...current, revision: 2, revoked: true }),
-        Option.some({ ...current, expiresAt: now }),
-      ]) {
-        expect(yield* verify(recorded(record), scope(), request)).toMatchObject({
-          outcome: 'PURCHASE_CONTEXT_MISMATCH',
-          reason: 'GUEST_NOT_AUTHORIZED',
-        });
-        expect(yield* storefrontPurchasingContextAuthority(recorded(record), scope()).resolve({ contextRef })).toEqual(
-          Option.none(),
-        );
-      }
-      const unreadable: PurchasingContextRightsServices = {
-        ...rights(),
-        guestSessions: {
-          read: () =>
-            Effect.fail(
-              new ScopedRoutineInvocationError({
-                code: 'scoped_routine_invocation_failed',
-                constraint: Option.none(),
-                ownerModuleKey: 'commerce.customer-context',
-                postgresCode: Option.none(),
-                reason: 'The Guest session record cannot be read',
-                routineKey: 'guest-session.read',
-              }),
-            ),
-        },
-      };
-      expect(yield* verify(unreadable, scope(), request)).toMatchObject({
-        outcome: 'PURCHASE_CONTEXT_UNAVAILABLE',
-        retryable: true,
-      });
-    }).pipe(Effect.provide(configured)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* verifiesGuestSession() {
+          const guestSessionId = '99999999-9999-4999-8999-999999999999';
+          const { contextRef, request } = yield* issue('GUEST', { guestSessionId });
+          const now = DateTime.toEpochMillis(yield* DateTime.now);
+          const current = { expiresAt: now + 3_600_000, issuedAt: now - 1000, revision: 1, revoked: false };
+          const recorded = (record: Option.Option<typeof current>): PurchasingContextRightsServices => ({
+            ...rights(),
+            guestSessions: {
+              read: (input) => {
+                expect(input).toEqual({ guestSessionId, storefrontAppId });
+                return Effect.succeed(record);
+              },
+            },
+          });
+          const verified = yield* verify(recorded(Option.some(current)), scope(), request);
+          expect(verified).toMatchObject({
+            evidence: {
+              subjectAuthority: {
+                guestEvidenceAuthorityRef: `ccc:guest-evidence:${guestSessionId}`,
+                guestSessionAuthorityRef: `ccc:guest-session:${guestSessionId}`,
+                kind: 'GUEST',
+                subjectAuthorityRevisionRef: '1',
+              },
+            },
+            outcome: 'PURCHASE_CONTEXT_VERIFIED',
+          });
+          expect(JSON.stringify(request.subject)).not.toContain('display-only');
+          for (const record of [
+            Option.none(),
+            Option.some({ ...current, revision: 2, revoked: true }),
+            Option.some({ ...current, expiresAt: now }),
+          ]) {
+            expect(yield* verify(recorded(record), scope(), request)).toMatchObject({
+              outcome: 'PURCHASE_CONTEXT_MISMATCH',
+              reason: 'GUEST_NOT_AUTHORIZED',
+            });
+            expect(
+              yield* storefrontPurchasingContextAuthority(recorded(record), scope()).resolve({ contextRef }),
+            ).toEqual(Option.none());
+          }
+          const unreadable: PurchasingContextRightsServices = {
+            ...rights(),
+            guestSessions: {
+              read: () =>
+                Effect.fail(
+                  new ScopedRoutineInvocationError({
+                    code: 'scoped_routine_invocation_failed',
+                    constraint: Option.none(),
+                    ownerModuleKey: 'commerce.customer-context',
+                    postgresCode: Option.none(),
+                    reason: 'The Guest session record cannot be read',
+                    routineKey: 'guest-session.read',
+                  }),
+                ),
+            },
+          };
+          expect(yield* verify(unreadable, scope(), request)).toMatchObject({
+            outcome: 'PURCHASE_CONTEXT_UNAVAILABLE',
+            retryable: true,
+          });
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('refuses a tampered or expired context', () =>
-    Effect.gen(function* refusesTamperedAndExpired() {
-      const { contextRef, request } = yield* issue('GUEST');
-      for (const tampered of [
-        contextRef.replace('.CZK.', '.EUR.'),
-        contextRef.replace(marketId, profileId),
-        contextRef.replace(':GUEST.', ':RETAIL.'),
-      ]) {
-        expect(tampered).not.toBe(contextRef);
-        const presented = { ...request, purchasingContext: { ...request.purchasingContext, contextRef: tampered } };
-        expect((yield* verify(rights(), scope(), presented)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
-      }
-      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
-      yield* TestClock.adjust(Duration.minutes(5));
-      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
-      const fresh = yield* issue('GUEST');
-      expect((yield* verify(rights(), scope(), fresh.request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
-    }).pipe(Effect.provide(configured)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* refusesTamperedAndExpired() {
+          const { contextRef, request } = yield* issue('GUEST');
+          for (const tampered of [
+            contextRef.replace('.CZK.', '.EUR.'),
+            contextRef.replace(marketId, profileId),
+            contextRef.replace(':GUEST.', ':RETAIL.'),
+          ]) {
+            expect(tampered).not.toBe(contextRef);
+            const presented = { ...request, purchasingContext: { ...request.purchasingContext, contextRef: tampered } };
+            expect((yield* verify(rights(), scope(), presented)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+          }
+          expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+          yield* TestClock.adjust(Duration.minutes(5));
+          expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+          const fresh = yield* issue('GUEST');
+          expect((yield* verify(rights(), scope(), fresh.request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect(
     'keeps the owner-backed Guest reader BLOCKED while the display context answers the display price only',
     () =>
-      Effect.gen(function* displayIsNotTheOwnerBackedReader() {
-        const { request } = yield* issue('GUEST');
-        const ownerBacked = yield* PricingPurchaseContextVerification.pipe(
-          Effect.provide(
-            pricingPurchaseContextVerificationLive.pipe(
-              Layer.provide(commerceCustomerContextProductionPricingAuthorityLive),
-            ),
-          ),
-        );
-        const routed = displayContextVerificationRouter(
-          makePricingPurchaseContextVerificationServices(storefrontPurchasingContextAuthority(rights(), scope())),
-          ownerBacked,
-        );
-        expect((yield* routed.verify(request, verifiedScope)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
-        const otherGuest = {
-          ...request,
-          purchasingContext: { ...request.purchasingContext, contextRef: 'ccc:owner:guest-session:1' },
-        };
-        expect(yield* routed.verify(otherGuest, verifiedScope)).toMatchObject({
-          outcome: 'PURCHASE_CONTEXT_UNAVAILABLE',
-          retryable: true,
-        });
-        expect(
-          yield* pricingPurchaseContextProductionPreflight(otherGuest).pipe(
-            Effect.provide(commerceCustomerContextProductionPricingAuthorityLive),
-          ),
-        ).toEqual({ displayOnlyContext: 'DISPLAY_PRICE_ONLY', ownerBackedGuestReader: 'BLOCKED' });
-      }).pipe(Effect.provide(configured)),
+      setup.pipe(
+        Effect.flatMap((services) =>
+          Effect.gen(function* displayIsNotTheOwnerBackedReader() {
+            const { request } = yield* issue('GUEST');
+            const ownerBacked = yield* Layer.build(
+              pricingPurchaseContextVerificationLive.pipe(
+                Layer.provide(commerceCustomerContextProductionPricingAuthorityLive),
+              ),
+            ).pipe(Effect.map(Context.get(PricingPurchaseContextVerification)));
+            const routed = displayContextVerificationRouter(
+              makePricingPurchaseContextVerificationServices(storefrontPurchasingContextAuthority(rights(), scope())),
+              ownerBacked,
+            );
+            expect((yield* routed.verify(request, verifiedScope)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+            const otherGuest = {
+              ...request,
+              purchasingContext: { ...request.purchasingContext, contextRef: 'ccc:owner:guest-session:1' },
+            };
+            expect(yield* routed.verify(otherGuest, verifiedScope)).toMatchObject({
+              outcome: 'PURCHASE_CONTEXT_UNAVAILABLE',
+              retryable: true,
+            });
+            expect(
+              yield* pricingPurchaseContextProductionPreflight(otherGuest).pipe(
+                Effect.provideContext(yield* Layer.build(commerceCustomerContextProductionPricingAuthorityLive)),
+              ),
+            ).toEqual({ displayOnlyContext: 'DISPLAY_PRICE_ONLY', ownerBackedGuestReader: 'BLOCKED' });
+          }).pipe(Effect.provideContext(services)),
+        ),
+      ),
   );
 
   it.effect("reads a customer's rights again at every verification", () =>
-    Effect.gen(function* rereadsRights() {
-      const { request } = yield* issue('RETAIL', { profileId });
-      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
-      expect((yield* verify(rights('SUSPENDED'), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
-    }).pipe(Effect.provide(configured)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* rereadsRights() {
+          const { request } = yield* issue('RETAIL', { profileId });
+          expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+          expect((yield* verify(rights('SUSPENDED'), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect(
     'never verifies a context whose Pricing support was not validated, for Pricing or anyone who prices (#2002)',
     () =>
-      Effect.gen(function* refusesUnvalidatedSupport() {
-        for (const audience of ['RETAIL', 'GUEST'] as const) {
-          const extra = audience === 'RETAIL' ? { profileId } : {};
-          const validated = yield* issue(audience, extra);
-          expect((yield* verify(rights(), scope(), validated.request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
-          const unvalidated = yield* issue(audience, { ...extra, supportUnvalidated: '1' });
-          expect((yield* verify(rights(), scope(), unvalidated.request)).outcome).not.toBe('PURCHASE_CONTEXT_VERIFIED');
-          expect(
-            yield* storefrontPurchasingContextAuthority(rights(), scope()).resolve({
-              contextRef: unvalidated.contextRef,
-            }),
-          ).toEqual(Option.none());
-        }
-      }).pipe(Effect.provide(configured)),
+      setup.pipe(
+        Effect.flatMap((services) =>
+          Effect.gen(function* refusesUnvalidatedSupport() {
+            for (const audience of ['RETAIL', 'GUEST'] as const) {
+              const extra = audience === 'RETAIL' ? { profileId } : {};
+              const validated = yield* issue(audience, extra);
+              expect((yield* verify(rights(), scope(), validated.request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+              const unvalidated = yield* issue(audience, { ...extra, supportUnvalidated: '1' });
+              expect((yield* verify(rights(), scope(), unvalidated.request)).outcome).not.toBe(
+                'PURCHASE_CONTEXT_VERIFIED',
+              );
+              expect(
+                yield* storefrontPurchasingContextAuthority(rights(), scope()).resolve({
+                  contextRef: unvalidated.contextRef,
+                }),
+              ).toEqual(Option.none());
+            }
+          }).pipe(Effect.provideContext(services)),
+        ),
+      ),
   );
 
   it.effect("states a signed-in customer's Party and revisions from the Current profile record", () =>
-    Effect.gen(function* statesProfileRecord() {
-      const { request } = yield* issue('RETAIL', { profileId });
-      expect(yield* verify(rights(), scope(), request)).toMatchObject({
-        evidence: {
-          subjectAuthority: {
-            partyAuthorityRef: partyId,
-            partyAuthorityRevisionRef: '4',
-            subjectAuthorityRef: profileId,
-            subjectAuthorityRevisionRef: '4',
-          },
-        },
-        outcome: 'PURCHASE_CONTEXT_VERIFIED',
-      });
-      const recorded = (read: PurchasingContextRightsServices['profiles']['readProfile']) =>
-        verify({ ...rights(), profiles: { readProfile: read } }, scope(), request);
-      // A profile the record no longer shows as ACTIVE is refused; one that cannot be read is unavailable.
-      expect((yield* recorded(() => retailProfileRead('SUSPENDED'))).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
-      expect(
-        (yield* recorded(() =>
-          Effect.fail(new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'down' })),
-        )).outcome,
-      ).toBe('PURCHASE_CONTEXT_UNAVAILABLE');
-    }).pipe(Effect.provide(configured)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* statesProfileRecord() {
+          const { request } = yield* issue('RETAIL', { profileId });
+          expect(yield* verify(rights(), scope(), request)).toMatchObject({
+            evidence: {
+              subjectAuthority: {
+                partyAuthorityRef: partyId,
+                partyAuthorityRevisionRef: '4',
+                subjectAuthorityRef: profileId,
+                subjectAuthorityRevisionRef: '4',
+              },
+            },
+            outcome: 'PURCHASE_CONTEXT_VERIFIED',
+          });
+          const recorded = (read: PurchasingContextRightsServices['profiles']['readProfile']) =>
+            verify({ ...rights(), profiles: { readProfile: read } }, scope(), request);
+          // A profile the record no longer shows as ACTIVE is refused; one that cannot be read is unavailable.
+          expect((yield* recorded(() => retailProfileRead('SUSPENDED'))).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+          expect(
+            (yield* recorded(() =>
+              Effect.fail(new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'down' })),
+            )).outcome,
+          ).toBe('PURCHASE_CONTEXT_UNAVAILABLE');
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect("states a representative's subject from the profile of the named Counterparty alone", () =>
-    Effect.gen(function* statesCounterpartyRecord() {
-      const counterpartyId = '88888888-8888-4888-8888-888888888888';
-      const { request } = yield* issue('COUNTERPARTY', { channel: 'B2B', counterpartyId, profileId });
-      const subjects = yield* Schema.decodeUnknownEffect(PortalCounterpartySubjectsResponseSchema)({
-        _tag: 'COUNTERPARTY_SUBJECTS_AVAILABLE',
-        counterparties: [
-          {
-            counterpartyRef: {
-              moduleId: 'party.registry',
-              resourceId: counterpartyId,
-              resourceType: 'party.registry.counterparty',
-              tenantId,
-            },
-            permissions: ['counterparty.profile.read'],
-            profileRef: {
-              moduleId: 'commerce.customer-context',
-              resourceId: profileId,
-              resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
-              tenantId,
-            },
-            state: 'ACTIVE',
-          },
-        ],
-      }).pipe(Effect.orDie);
-      const representative = (recordedCounterpartyId: string): PurchasingContextRightsServices => ({
-        ...rights(),
-        counterparty: { readSubjects: () => Effect.succeed(subjects) },
-        profiles: { readProfile: () => counterpartyProfileRead(recordedCounterpartyId) },
-      });
-      expect(yield* verify(representative(counterpartyId), scope(), request)).toMatchObject({
-        evidence: { subjectAuthority: { partyAuthorityRef: counterpartyId, subjectAuthorityRevisionRef: '2' } },
-        outcome: 'PURCHASE_CONTEXT_VERIFIED',
-      });
-      expect((yield* verify(representative(partyId), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
-    }).pipe(Effect.provide(configured)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* statesCounterpartyRecord() {
+          const counterpartyId = '88888888-8888-4888-8888-888888888888';
+          const { request } = yield* issue('COUNTERPARTY', { channel: 'B2B', counterpartyId, profileId });
+          const subjects = yield* Schema.decodeUnknownEffect(PortalCounterpartySubjectsResponseSchema)({
+            _tag: 'COUNTERPARTY_SUBJECTS_AVAILABLE',
+            counterparties: [
+              {
+                counterpartyRef: {
+                  moduleId: 'party.registry',
+                  resourceId: counterpartyId,
+                  resourceType: 'party.registry.counterparty',
+                  tenantId,
+                },
+                permissions: ['counterparty.profile.read'],
+                profileRef: {
+                  moduleId: 'commerce.customer-context',
+                  resourceId: profileId,
+                  resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
+                  tenantId,
+                },
+                state: 'ACTIVE',
+              },
+            ],
+          }).pipe(Effect.orDie);
+          const representative = (recordedCounterpartyId: string): PurchasingContextRightsServices => ({
+            ...rights(),
+            counterparty: { readSubjects: () => Effect.succeed(subjects) },
+            profiles: { readProfile: () => counterpartyProfileRead(recordedCounterpartyId) },
+          });
+          expect(yield* verify(representative(counterpartyId), scope(), request)).toMatchObject({
+            evidence: { subjectAuthority: { partyAuthorityRef: counterpartyId, subjectAuthorityRevisionRef: '2' } },
+            outcome: 'PURCHASE_CONTEXT_VERIFIED',
+          });
+          expect((yield* verify(representative(partyId), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_MISMATCH');
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('is unavailable, never verified, without a configured key', () =>
     Effect.gen(function* requiresKey() {
-      const { request } = yield* issue('GUEST').pipe(Effect.provide(configured));
+      const { request } = yield* issue('GUEST').pipe(Effect.provideContext(yield* Layer.build(configured)));
       const response = yield* verify(rights(), scope(), request).pipe(
-        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
       );
       expect(response.outcome).toBe('PURCHASE_CONTEXT_UNAVAILABLE');
     }),
@@ -633,16 +678,20 @@ describe('storefront purchasing context (ADR-0036)', () => {
   );
 
   it.effect('never treats a Market reference as a purchasing context', () =>
-    Effect.gen(function* marketReferenceIsNoContext() {
-      const now = DateTime.toEpochMillis(yield* DateTime.now);
-      const contextRef = yield* sealPurchasingContextReference(
-        yield* purchasingContextKey,
-        binding,
-        factsAt(now, 'MARKET'),
-      );
-      const resolved = yield* storefrontPurchasingContextAuthority(rights(), scope()).resolve({ contextRef });
-      expect(resolved).toEqual(Option.none());
-    }).pipe(Effect.provide(configured)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* marketReferenceIsNoContext() {
+          const now = DateTime.toEpochMillis(yield* DateTime.now);
+          const contextRef = yield* sealPurchasingContextReference(
+            yield* purchasingContextKey,
+            binding,
+            factsAt(now, 'MARKET'),
+          );
+          const resolved = yield* storefrontPurchasingContextAuthority(rights(), scope()).resolve({ contextRef });
+          expect(resolved).toEqual(Option.none());
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 });
 
@@ -703,62 +752,66 @@ const policyFor = (subject: PurchaseCurrencySubject) =>
   subject.kind === 'GUEST' ? policyOf(['CZK', 'EUR'], 'CZK') : policyOf(['CZK', 'EUR'], 'EUR');
 
 it.effect('keeps each Market’s configured default through Guest issuance and refuses an unsupported default', () =>
-  Effect.gen(function* marketCurrencies() {
-    const markets = [
-      { currencyCode: 'CHF', id: marketId },
-      { currencyCode: 'GBP', id: '77777777-7777-4777-8777-777777777777' },
-    ];
-    const supportedCurrencies = markets.map(({ currencyCode }) => currencyCode);
-    const seller = { sellingLegalEntityId: legalEntityId };
-    const current = Schema.decodeUnknownSync(CurrentPurchaseCurrencyPolicySetSchema)({
-      candidates: markets.flatMap(({ currencyCode, id }, index) => {
-        const period = { effectiveFrom: '2026-01-01T00:00:00.000Z', effectiveTo: null };
-        return [
-          {
-            ...period,
-            policyRevisionId: `10000000-0000-4000-8000-00000000001${index}`,
-            scope: { ...seller, kind: 'SELLER' },
-            value: { currencyCode, kind: 'ALLOWED_CURRENCY_CONSTRAINT' },
-          },
-          {
-            ...period,
-            policyRevisionId: `10000000-0000-4000-8000-00000000002${index}`,
-            scope: { ...seller, channelId: 'B2C', commerceMarketId: id, kind: 'MARKET_CHANNEL_SELLER' },
-            value: { currencyCode, kind: 'DEFAULT_CURRENCY' },
-          },
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* marketCurrencies() {
+        const markets = [
+          { currencyCode: 'CHF', id: marketId },
+          { currencyCode: 'GBP', id: '77777777-7777-4777-8777-777777777777' },
         ];
-      }),
-      completeness: currencyCompleteness,
-    });
-    for (const { currencyCode, id } of markets) {
-      const policy = yield* composeCurrentPurchaseCurrencyPolicy(
-        current,
-        { ...seller, channelId: 'B2C', marketId: id, storefrontId: storefrontAppId, tenantId },
-        current.completeness.observedAt,
-      );
-      const selected = yield* Schema.decodeUnknownEffect(PurchaseCurrencySelectedSchema)(
-        selectPurchaseCurrency({ policy, pricing: { supportedCurrencies } }),
-      );
-      expect(selected).toMatchObject({ currencyCode, source: 'POLICY_DEFAULT' });
-      const { contextRef, key, request } = yield* issue('GUEST', {
-        currencyCode: selected.currencyCode,
-        marketId: id,
-        supportedCurrencies: supportedCurrencies.join(','),
-      });
-      expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
-      const source = Option.getOrThrow(yield* openPurchasingContextReference(key, binding, contextRef));
-      expect(source).toMatchObject({ currencyCode, marketId: id });
-      expect(reselectDisplayCurrency({ policy, source })).toMatchObject({ currencyCode, source: 'POLICY_DEFAULT' });
-      expect(
-        Schema.is(NoUsablePurchaseCurrency)(
-          selectPurchaseCurrency({
-            policy,
-            pricing: { supportedCurrencies: supportedCurrencies.filter((code) => code !== currencyCode) },
+        const supportedCurrencies = markets.map(({ currencyCode }) => currencyCode);
+        const seller = { sellingLegalEntityId: legalEntityId };
+        const current = yield* Schema.decodeUnknownEffect(CurrentPurchaseCurrencyPolicySetSchema)({
+          candidates: markets.flatMap(({ currencyCode, id }, index) => {
+            const period = { effectiveFrom: '2026-01-01T00:00:00.000Z', effectiveTo: null };
+            return [
+              {
+                ...period,
+                policyRevisionId: `10000000-0000-4000-8000-00000000001${index}`,
+                scope: { ...seller, kind: 'SELLER' },
+                value: { currencyCode, kind: 'ALLOWED_CURRENCY_CONSTRAINT' },
+              },
+              {
+                ...period,
+                policyRevisionId: `10000000-0000-4000-8000-00000000002${index}`,
+                scope: { ...seller, channelId: 'B2C', commerceMarketId: id, kind: 'MARKET_CHANNEL_SELLER' },
+                value: { currencyCode, kind: 'DEFAULT_CURRENCY' },
+              },
+            ];
           }),
-        ),
-      ).toBe(true);
-    }
-  }).pipe(Effect.provide(configured)),
+          completeness: currencyCompleteness,
+        });
+        for (const { currencyCode, id } of markets) {
+          const policy = yield* composeCurrentPurchaseCurrencyPolicy(
+            current,
+            { ...seller, channelId: 'B2C', marketId: id, storefrontId: storefrontAppId, tenantId },
+            current.completeness.observedAt,
+          );
+          const selected = yield* Schema.decodeUnknownEffect(PurchaseCurrencySelectedSchema)(
+            selectPurchaseCurrency({ policy, pricing: { supportedCurrencies } }),
+          );
+          expect(selected).toMatchObject({ currencyCode, source: 'POLICY_DEFAULT' });
+          const { contextRef, key, request } = yield* issue('GUEST', {
+            currencyCode: selected.currencyCode,
+            marketId: id,
+            supportedCurrencies: supportedCurrencies.join(','),
+          });
+          expect((yield* verify(rights(), scope(), request)).outcome).toBe('PURCHASE_CONTEXT_VERIFIED');
+          const source = Option.getOrThrow(yield* openPurchasingContextReference(key, binding, contextRef));
+          expect(source).toMatchObject({ currencyCode, marketId: id });
+          expect(reselectDisplayCurrency({ policy, source })).toMatchObject({ currencyCode, source: 'POLICY_DEFAULT' });
+          expect(
+            Schema.is(NoUsablePurchaseCurrency)(
+              selectPurchaseCurrency({
+                policy,
+                pricing: { supportedCurrencies: supportedCurrencies.filter((code) => code !== currencyCode) },
+              }),
+            ),
+          ).toBe(true);
+        }
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 describe('Purchase Currency of a signed-in customer’s display context (#1419 CTX-05)', () => {
@@ -794,18 +847,22 @@ describe('Purchase Currency of a signed-in customer’s display context (#1419 C
   });
 
   it.effect('seals how the currency was decided and what Pricing supported without a longer reference to Pricing', () =>
-    Effect.gen(function* sealsCurrencyFacts() {
-      const now = DateTime.toEpochMillis(yield* DateTime.now);
-      const key = yield* purchasingContextKey;
-      const facts = factsAt(now, 'GUEST', {
-        explicitCurrency: '1',
-        supportedCurrencies: 'AAA,BBB,CCC,DDD,EEE,FFF,GGG,HHH',
-      });
-      const contextRef = yield* sealPurchasingContextReference(key, binding, facts);
-      expect(yield* openPurchasingContextReference(key, binding, contextRef)).toEqual(Option.some(facts));
-      // A Retail customer's reference, the longest Pricing is composed to accept, is 237 characters.
-      expect(contextRef.length).toBeLessThanOrEqual(237);
-    }).pipe(Effect.provide(configured)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* sealsCurrencyFacts() {
+          const now = DateTime.toEpochMillis(yield* DateTime.now);
+          const key = yield* purchasingContextKey;
+          const facts = factsAt(now, 'GUEST', {
+            explicitCurrency: '1',
+            supportedCurrencies: 'AAA,BBB,CCC,DDD,EEE,FFF,GGG,HHH',
+          });
+          const contextRef = yield* sealPurchasingContextReference(key, binding, facts);
+          expect(yield* openPurchasingContextReference(key, binding, contextRef)).toEqual(Option.some(facts));
+          // A Retail customer's reference, the longest Pricing is composed to accept, is 237 characters.
+          expect(contextRef.length).toBeLessThanOrEqual(237);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 });
 

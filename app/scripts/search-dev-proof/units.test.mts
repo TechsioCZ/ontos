@@ -7,7 +7,7 @@ import type { AxisSeed } from './axis-seed.mts';
 import { PEER_NEED } from './config.mts';
 import type { Exchange, JsonBody, JsonValue } from './http.mts';
 import type { GuestRead } from './outcomes.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import { CART_BASIS_READ_NEED } from './axis-seed.mts';
 import { blockUnits, exerciseAxes, judgeMeasurementBucket, labels, rangeQuestion, sameAmount } from './units.mts';
 import type { PeerReaders, PolicyObservation } from './units.mts';
@@ -169,7 +169,10 @@ const exercise = (scenario: Scenario = {}) =>
       timeout: Duration.zero,
     });
     return yield* (yield* ProofRecorder).checks;
-  }).pipe(Effect.provideService(HttpClient.HttpClient, noHttp), Effect.provide(ProofRecorderLive));
+  }).pipe(
+    Effect.provideService(HttpClient.HttpClient, noHttp),
+    Effect.provideServiceEffect(ProofRecorder, proofRecorder),
+  );
 const verdictOf = (checks: readonly { readonly step: string; readonly verdict: string }[], label: string) =>
   checks.find((c) => c.step === `units: ${label}`)?.verdict;
 
@@ -296,5 +299,5 @@ it.effect('reports every axis and unit check BLOCKED, and the DEV need once, wit
     expect(checks).toHaveLength(Object.keys(labels).length);
     expect(checks.every((c) => c.verdict === 'BLOCKED' && c.expected === CART_BASIS_READ_NEED)).toBe(true);
     expect(yield* recorder.needsOnDev).toEqual([CART_BASIS_READ_NEED]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );

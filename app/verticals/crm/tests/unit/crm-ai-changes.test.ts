@@ -383,13 +383,13 @@ describe('AI level C governed pending batches', () => {
     Effect.gen(function* effectGenerator10() {
       const pending = (yield* proposal(base, { _tag: 'UpdateClient', id: 'c1', patch: { phone: '+420 777 888 999' } }))
         .state;
-      const persisted = Schema.decodeUnknownSync(CrmStateSchema)({
-        ...Schema.encodeSync(CrmStateSchema)(pending),
+      const persisted = yield* Schema.decodeUnknownEffect(CrmStateSchema)({
+        ...(yield* Schema.encodeEffect(CrmStateSchema)(pending)),
         aiChanges: jsonbAiChanges(pending.aiChanges),
       });
       const applied = (yield* approve(persisted)).state;
-      const loaded = Schema.decodeUnknownSync(CrmStateSchema)({
-        ...Schema.encodeSync(CrmStateSchema)(applied),
+      const loaded = yield* Schema.decodeUnknownEffect(CrmStateSchema)({
+        ...(yield* Schema.encodeEffect(CrmStateSchema)(applied)),
         aiChanges: jsonbAiChanges(applied.aiChanges),
       });
       expect((yield* revert(loaded)).state.clients.items).toEqual(base.clients.items);

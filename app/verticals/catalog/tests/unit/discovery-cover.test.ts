@@ -234,11 +234,12 @@ const scoped = <A>(
   run: (executor: ScopedTransactionExecutor) => Effect.Effect<A>,
 ) =>
   Effect.gen(function* transact() {
-    const db = yield* makeWithDefaults();
+    const databaseContext = yield* Layer.build(script.layer);
+    const db = yield* makeWithDefaults().pipe(Effect.provideContext(databaseContext));
     return yield* db.transaction((transaction) =>
       installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(Effect.flatMap(run)),
     );
-  }).pipe(Effect.provide(script.layer));
+  }).pipe(Effect.scoped);
 
 const ref = (resourceId: string) =>
   ({ moduleId: 'commerce.catalog', resourceId, resourceType: 'commerce.catalog.product', tenantId }) as const;

@@ -2412,15 +2412,17 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
       ),
     );
     const evidenceDatabase = yield* testCoreDatabase.pipe(Effect.provideContext(evidenceServices));
-    const databaseIdentity = yield* Effect.gen(function* observeCreatorDatabase() {
-      const sql = yield* PgClient.PgClient;
-      const [identity] = yield* sql.unsafe(
-        `select d.oid::integer as oid, pg_get_userbyid(d.datdba) as owner, current_user as role, current_database() as database from pg_catalog.pg_database d where d.datname=current_database()`,
-      );
-      return yield* Schema.decodeUnknownEffect(
-        Schema.Struct({ database: Schema.String, oid: Schema.Int, owner: Schema.String, role: Schema.String }),
-      )(identity);
-    }).pipe(Effect.provide(nativeDatabase));
+    const databaseIdentity = yield* Effect.scoped(
+      Effect.gen(function* observeCreatorDatabase() {
+        const sql = Context.get(yield* Layer.build(nativeDatabase), PgClient.PgClient);
+        const [identity] = yield* sql.unsafe(
+          `select d.oid::integer as oid, pg_get_userbyid(d.datdba) as owner, current_user as role, current_database() as database from pg_catalog.pg_database d where d.datname=current_database()`,
+        );
+        return yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ database: Schema.String, oid: Schema.Int, owner: Schema.String, role: Schema.String }),
+        )(identity);
+      }),
+    );
     yield* requireProtocol(
       databaseIdentity.database === owned.connections.runtime.database &&
         databaseIdentity.owner === owned.connections.admin.user &&
@@ -2932,7 +2934,8 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
     );
 
     const overlay = commerceCustomerContextOwnerAuthorizationOverlayLive.pipe(Layer.provide(ContextAccessLive));
-    const ownerConfiguration = ConfigProvider.layer(ConfigProvider.fromUnknown(environment));
+    const ownerProvider = ConfigProvider.fromUnknown(environment);
+    const ownerConfiguration = ConfigProvider.layer(ownerProvider);
     const ownIdentity = yield* resolveOwnerIdentity('verticals/commerce-customer-context');
     const ownDeployment = { appId: contextAudience, buildMarker: ownIdentity.buildMarker };
     const database = Layer.succeed(
@@ -3246,7 +3249,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
     );
     yield* core.grantResourceAccess(market.marketRef, core.manager.principalId, 'writer');
     yield* Effect.gen(function* verifyIndependentStorefrontReadAuthority() {
-      const contextAccess = yield* ContextAccess;
+      const contextAccess = Context.get(runtimeContext, ContextAccess);
       const target = {
         legalEntityId: core.legalEntityId,
         moduleIds: [registryModule],
@@ -3261,10 +3264,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
           workload[0].decision === 'denied',
         'original-actor-independent-storefront-read',
       );
-    }).pipe(
-      Effect.provide(ContextAccessLive),
-      Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
-    );
+    });
     const association = yield* invokeOwnerConfiguration(
       marketAudience,
       'ASSOCIATE_STOREFRONT',
@@ -3291,7 +3291,7 @@ export const makeRegisteredPreproposalNativeFixture = Effect.fn('PreproposalNati
     const catalog = ownerFor(catalogAudience);
     // Catalog reads authorize through named context permissions; seed exactly the three the producer exercises.
     const contextPermissions = yield* makeContextPermissionRelationshipMutationLive().pipe(
-      Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+      Effect.provideService(ConfigProvider.ConfigProvider, ownerProvider),
     );
     const catalogReads = [
       { legalEntity: false, permission: 'commerce.catalog.read.variant-history' },

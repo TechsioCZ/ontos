@@ -2,7 +2,7 @@
 import { moduleWriteEvent } from '@app/shared-contracts/page-data';
 import { browserNetwork, networkIdle } from '@app/shared-contracts/testing/http-double';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { beforeAll, beforeEach, expect, it } from 'effect-rstest';
 
 import { clearBrowserRequestCache, installBrowserRequestCache } from '../../../src/routes/browser-request-cache.ts';
@@ -41,6 +41,7 @@ beforeEach(() => {
 
 it.live('never caches or joins identical module search requests', () =>
   Effect.gen(function* freshModuleSearch() {
+    yield* Layer.build(network);
     yield* clearBrowserRequestCache;
     const first = yield* readSequence(searchUrl, request);
     const second = yield* readSequence(searchUrl, request);
@@ -54,11 +55,12 @@ it.live('never caches or joins identical module search requests', () =>
     );
     yield* networkIdle;
     expect(received).toHaveLength(2);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an explicit no-store owner target read bypasses stored answers without purging ordinary reads', () =>
   Effect.gen(function* freshOwnerTargetRead() {
+    yield* Layer.build(network);
     yield* clearBrowserRequestCache;
     const first = yield* readSequence(readUrl, request);
     const retained = yield* readSequence(readUrl, request);
@@ -74,11 +76,12 @@ it.live('an explicit no-store owner target read bypasses stored answers without 
     expect(yield* readSequence(readUrl, request)).toEqual(first);
     yield* networkIdle;
     expect(received).toHaveLength(3);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('the public no-store transport header bypasses cached exact-target reads', () =>
   Effect.gen(function* freshOwnerHeader() {
+    yield* Layer.build(network);
     yield* clearBrowserRequestCache;
     expect(yield* readSequence(readUrl, request)).toEqual({ sequence: 1 });
     expect(yield* readSequence(readUrl, { ...request, headers: { 'cache-control': 'no-store' } })).toEqual({
@@ -90,11 +93,12 @@ it.live('the public no-store transport header bypasses cached exact-target reads
     expect(yield* readSequence(readUrl, request)).toEqual({ sequence: 1 });
     yield* networkIdle;
     expect(received).toHaveLength(3);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a no-store action still performs ordinary write invalidation', () =>
   Effect.gen(function* noStoreDoesNotHideWrites() {
+    yield* Layer.build(network);
     yield* clearBrowserRequestCache;
     expect(yield* readSequence(readUrl, request)).toEqual({ sequence: 1 });
     yield* Effect.promise(() =>
@@ -106,11 +110,12 @@ it.live('a no-store action still performs ordinary write invalidation', () =>
     expect(yield* readSequence(readUrl, request)).toEqual({ sequence: 3 });
     yield* networkIdle;
     expect(received).toHaveLength(3);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('search reads never become writes or invalidate unrelated cached owner data', () =>
   Effect.gen(function* noSearchMutation() {
+    yield* Layer.build(network);
     yield* clearBrowserRequestCache;
     let writes = 0;
     const onWrite = () => {
@@ -127,5 +132,5 @@ it.live('search reads never become writes or invalidate unrelated cached owner d
     } finally {
       globalThis.removeEventListener(moduleWriteEvent, onWrite);
     }
-  }).pipe(Effect.provide(network)),
+  }),
 );

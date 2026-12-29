@@ -1,7 +1,7 @@
 import { makeActionTestHarness, bindActionTestServices } from '@app/core-runtime/testing/actions';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { prepareTemplateRevisionAction } from '../../src/actions/prepare-template-revision.action.ts';
 import { approvedMessageTypes } from '../../src/domain/catalog/approved-registry.ts';
@@ -68,7 +68,7 @@ const prepareDraftThroughAction = Effect.gen(function* prepareDraft() {
   return { memory, payloads, results };
 });
 
-describe('The approved default Portal Auth e-mail copy (#1398, #1406)', () => {
+it.layer(NodeCrypto.layer)('The approved default Portal Auth e-mail copy (#1398, #1406)', (suite) => {
   it('is marked pending the approver, versioned, and holds exactly one Czech and one English text per Auth flow', () => {
     expect(PORTAL_AUTH_DEFAULT_COPY_APPROVAL).toBe('PENDING-APPROVER');
     expect(PORTAL_AUTH_DEFAULT_COPY_VERSION).toBe(1);
@@ -77,7 +77,7 @@ describe('The approved default Portal Auth e-mail copy (#1398, #1406)', () => {
     );
   });
 
-  it.effect('binds each content digest to its template and owner-rendered slot', () =>
+  suite.effect('binds each content digest to its template and owner-rendered slot', () =>
     Effect.gen(function* reviewed() {
       for (const copy of portalAuthDefaultCopy) {
         // the digest the catalog keeps is the computed digest of exactly this text and its placeholder declarations
@@ -90,7 +90,7 @@ describe('The approved default Portal Auth e-mail copy (#1398, #1406)', () => {
           }),
         );
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
   it("belongs to the approved Portal Auth message type of its flow and carries exactly that flow's one owner-rendered slot", () => {
@@ -107,7 +107,7 @@ describe('The approved default Portal Auth e-mail copy (#1398, #1406)', () => {
     }
   });
 
-  it.effect(
+  suite.effect(
     'builds the prepare payloads only from an explicit scope and reason: no default, and no Tenant or principal field',
     () =>
       Effect.gen(function* payloads() {
@@ -137,7 +137,7 @@ describe('The approved default Portal Auth e-mail copy (#1398, #1406)', () => {
       }),
   );
 
-  it.effect(
+  suite.effect(
     'prepared by a Tenant through the governed Action it is only an own draft: nothing is in force until an administrator activates it',
     () =>
       Effect.gen(function* preparedOnly() {
@@ -176,6 +176,6 @@ describe('The approved default Portal Auth e-mail copy (#1398, #1406)', () => {
           });
           expect(yield* decide({ kind: 'trusted', language: 'en' })).toMatchObject({ outcome: 'not-sent' });
         }
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 });

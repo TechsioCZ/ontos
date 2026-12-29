@@ -206,34 +206,32 @@ const services = NodeChildProcessSpawner.layer.pipe(
   Layer.merge(NodeCrypto.layer),
 );
 
-it.live('bootstraps AKROS twice under a prebuilt admin database and preserves native grants and route epochs', () =>
-  Effect.gen(function* bootstraps() {
-    const { connections } = yield* makeIsolatedNativeDatabaseFixture({
-      databaseIdentities: APP_DATABASE_IDENTITY_ENROLLMENT,
-      mode: 'schema-only',
-      purpose: 'demo-symmy-authority-bootstrap',
-    });
-    const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
-    yield* seedScope(admin);
-    yield* seedRoutes(admin);
+const bootstrapsScenario = Effect.gen(function* bootstraps() {
+  const { connections } = yield* makeIsolatedNativeDatabaseFixture({
+    databaseIdentities: APP_DATABASE_IDENTITY_ENROLLMENT,
+    mode: 'schema-only',
+    purpose: 'demo-symmy-authority-bootstrap',
+  });
+  const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
+  yield* seedScope(admin);
+  yield* seedRoutes(admin);
+  yield* Effect.gen(function* withHostAdmin() {
+    const host = yield* Layer.build(hostAdmin);
     yield* Effect.gen(function* runStageAuthority() {
       const adminDatabase = yield* CoreDatabase;
       expect(yield* sessionRole(adminDatabase)).toEqual([{ role: connections.admin.user }]);
-      // App Host discovers the customer environment before migrations and owners start: it only reads.
-      const discover = readSymmyDemoCustomerEnvironment.pipe(Effect.provide(SymmyDemoCustomerDiscoveryLive));
+      // Run their entry-point effects in host order, sharing the memo map to exercise the collision case.
+      const inventory = yield* Layer.build(SymmyDemoInventoryAuthorityLive);
       const inventoryBoot = Effect.gen(function* inventoryBoot() {
         expect(yield* sessionRole(yield* CoreDatabase)).toEqual([{ role: connections.runtime.user }]);
         return yield* bootstrapSymmyDemoInventoryAuthority;
-      }).pipe(Effect.provide(SymmyDemoInventoryAuthorityLive));
+      }).pipe(Effect.provideContext(inventory));
+      const firstInventory = yield* inventoryBoot;
+      const customer = yield* Layer.build(SymmyDemoCustomerAuthorityLive);
       const customerBoot = Effect.gen(function* customerBoot() {
         expect(yield* sessionRole(yield* CoreDatabase)).toEqual([{ role: connections.runtime.user }]);
         return yield* bootstrapSymmyDemoCustomerAuthority('apply');
-      }).pipe(Effect.provide(SymmyDemoCustomerAuthorityLive));
-      const exchangeBoot = bootstrapSymmyDemoExchangeAuthority('apply').pipe(
-        Effect.provide(SymmyDemoExchangeAuthorityLive),
-      );
-      // Run their entry-point effects in host order, sharing the memo map to exercise the collision case.
-      const firstInventory = yield* inventoryBoot;
+      }).pipe(Effect.provideContext(customer));
       const firstCustomer = yield* customerBoot;
       const activePrivacy = yield* admin`select binding_id as "bindingId"
         from core.access_workload_bindings
@@ -249,9 +247,13 @@ it.live('bootstraps AKROS twice under a prebuilt admin database and preserves na
         where tenant_id=${tenantId} and binding_id=${stalePrivacy.bindingId}`;
       expect(staleBinding?.['status']).toBe('revoked');
       // The next boot discovers the writers this boot's post-migration enrollment registered.
+      const discovery = yield* Layer.build(SymmyDemoCustomerDiscoveryLive);
+      const discover = readSymmyDemoCustomerEnvironment.pipe(Effect.provideContext(discovery));
       const firstDiscovery = yield* discover;
       expect(firstDiscovery.identities.integrationPrincipalId).toBe(principalId);
       // The enclosing reader cannot see the first exchange grants until the exchange transaction commits.
+      const exchange = yield* Layer.build(SymmyDemoExchangeAuthorityLive);
+      const exchangeBoot = bootstrapSymmyDemoExchangeAuthority('apply').pipe(Effect.provideContext(exchange));
       const firstExchange = yield* exchangeBoot;
       const firstState = yield* stableAuthority(admin);
       expect(firstInventory.outcome).toBe('ENROLLED');
@@ -272,7 +274,11 @@ it.live('bootstraps AKROS twice under a prebuilt admin database and preserves na
         from symmy_integration.job_routes where tenant_id=${tenantId} and route_id=${SYMMY_DEMO_CUSTOMERS_ROUTE}`;
       expect(customersRoute?.['effects']).toContainEqual({
         effectKey: 'operation-7',
-        operation: { entrypointKey: 'party.registry.update-party', moduleId: 'party.registry', schemaVersion: '1' },
+        operation: {
+          entrypointKey: 'party.registry.update-party',
+          moduleId: 'party.registry',
+          schemaVersion: '1',
+        },
       });
       expect(customersRoute?.['effects']).toContainEqual({
         effectKey: 'operation-8',
@@ -323,21 +329,26 @@ it.live('bootstraps AKROS twice under a prebuilt admin database and preserves na
       const secondExchange = yield* exchangeBoot;
       expect(secondExchange.grants).toEqual(firstExchange.grants);
       expect(secondExchange.routes.map(({ outcome }) => outcome)).toEqual(['verified', 'verified']);
-      yield* bootstrapSymmyDemoExchangeAuthority('verify').pipe(Effect.provide(SymmyDemoExchangeAuthorityLive));
+      yield* bootstrapSymmyDemoExchangeAuthority('verify').pipe(Effect.provideContext(exchange));
       expect(yield* stableAuthority(admin)).toEqual(firstState);
       return yield* Effect.void;
-    }).pipe(
-      Effect.provide(hostAdmin),
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown({
-            DATABASE_ADMIN_URL: connections.admin.connectionString,
-            DATABASE_URL: connections.runtime.connectionString,
-            ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
-          }),
-        ),
-      ),
-    );
-    return yield* Effect.void;
-  }).pipe(Effect.provide(services), Effect.provide(Reactivity.layer), Effect.scoped),
-);
+    }).pipe(Effect.provideContext(host));
+  }).pipe(
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown({
+        DATABASE_ADMIN_URL: connections.admin.connectionString,
+        DATABASE_URL: connections.runtime.connectionString,
+        ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
+      }),
+    ),
+  );
+  return yield* Effect.void;
+});
+
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'bootstraps AKROS twice under a prebuilt admin database and preserves native grants and route epochs',
+    () => bootstrapsScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make), Effect.scoped),
+  );
+});

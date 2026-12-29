@@ -103,7 +103,7 @@ const importWorkload = Effect.fnUntraced(function* importWorkload() {
       subjectType: 'api_key',
       tenantId,
     });
-    return Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    return yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
       authBindingId,
       authContextRef: `better-auth-api-key:${enrolledId}`,
       authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
@@ -207,320 +207,108 @@ const importStateReader = (
   return { readState, variantStateOf };
 };
 
-it.live('takes a held draft to ACTIVE and brings retired records back with the revisions Catalog returns', () =>
-  Effect.scoped(
-    Effect.gen(function* sourceImport() {
-      const workload = yield* importWorkload();
-      const { admin, run, tenantId } = workload;
-      const { product } = yield* run(createProductAction, { description: 'Old description', name: 'Chair' });
-      const productRef = yield* Schema.decodeUnknownEffect(ProductRefSchema)(product.productRef);
-      const { readState, variantStateOf } = importStateReader(workload, productRef);
-      const created = yield* readState;
-      const initialRef = yield* Effect.fromNullishOr(created.variants[0]?.variantRef);
-      const furtherRef = yield* Schema.decodeUnknownEffect(VariantRefSchema)({
-        ...initialRef,
-        resourceId: randomUUID(),
-      });
-      yield* run(createVariantAction, {
-        classification: {
-          affectsOpenSelection: true,
-          evidenceRefs,
-          kind: 'NEW_REALIZATION',
-          newVariantRef: furtherRef,
-          productRef,
-          reason,
-        },
-        evidenceRefs,
-        expectedProductRevision: created.revision,
-        productRef,
-        reason,
-        variantRef: furtherRef,
-      });
-
-      // The readiness of a held draft, each step fenced on what the import state returns right before it.
-      let state = yield* readState;
-      yield* run(governVariantAxesAction, {
-        axes: [],
-        classification: { evidenceRefs, kind: 'AXIS_INITIALIZATION', reason },
-        expectedAxisRevision: state.axisRevision,
-        productRef,
-        reason,
-      });
-      const confirm = (variantRef: typeof furtherRef) =>
-        Effect.gen(function* confirmVariant() {
-          const current = yield* readState;
-          const variant = yield* variantStateOf(variantRef.resourceId);
-          return yield* run(confirmVariantCombinationAction, {
-            evidenceRefs,
-            expectedAxisRevision: current.axisRevision,
-            expectedVariantRevision: variant.revision,
-            productRef,
-            reason,
-            variantRef,
-          });
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('takes a held draft to ACTIVE and brings retired records back with the revisions Catalog returns', () =>
+    Effect.scoped(
+      Effect.gen(function* sourceImport() {
+        const workload = yield* importWorkload();
+        const { admin, run, tenantId } = workload;
+        const { product } = yield* run(createProductAction, { description: 'Old description', name: 'Chair' });
+        const productRef = yield* Schema.decodeUnknownEffect(ProductRefSchema)(product.productRef);
+        const { readState, variantStateOf } = importStateReader(workload, productRef);
+        const created = yield* readState;
+        const initialRef = yield* Effect.fromNullishOr(created.variants[0]?.variantRef);
+        const furtherRef = yield* Schema.decodeUnknownEffect(VariantRefSchema)({
+          ...initialRef,
+          resourceId: randomUUID(),
         });
-      yield* confirm(yield* Schema.decodeUnknownEffect(VariantRefSchema)(initialRef));
-      // Without variant axes two variants have the same combination, so Catalog keeps only one of them ACTIVE.
-      expect(yield* refused(confirm(furtherRef))).toBe(true);
-      expect((yield* variantStateOf(furtherRef.resourceId)).lifecycle).toBe('WORK_IN_PROGRESS');
-      yield* run(setProductLocalizedFactsAction, {
-        evidenceRefs,
-        expectedRevision: 0,
-        facts: { description: 'Old description', name: 'Židle' },
-        locale: 'cs-CZ',
-        productRef,
-        reason,
-      });
-      yield* run(updateProductAction, {
-        expectedRevision: (yield* readState).revision,
-        productRef,
-        reason,
-        targetLifecycle: 'ACTIVE',
-      });
-      const unitRef = {
-        moduleId: 'commerce.catalog',
-        resourceId: randomUUID(),
-        resourceType: 'commerce.catalog.product-unit',
-        tenantId,
-      };
-      yield* run(createProductUnitAction, {
-        code: 'ks',
-        evidenceRefs,
-        label: 'ks',
-        reason,
-        rule: { rounding: 'HALF_UP', step: '1' },
-        unitRef,
-      });
-      state = yield* readState;
-      yield* run(setProductUnitTargetDivisibilityAction, {
-        divisible: false,
-        evidenceRefs,
-        expectedSources: {
-          product: { resourceRef: productRef, revision: state.revision },
-          variant: { resourceRef: initialRef, revision: (yield* variantStateOf(initialRef.resourceId)).revision },
-        },
-        reason,
-        target: {
-          targetId: initialRef.resourceId,
-          targetType: 'commerce.catalog.variant',
-          tenantId,
-          unit: unitRef,
-        },
-      });
-      state = yield* readState;
-      yield* run(decideProductTypeUnnecessaryAction, {
-        decisionState: 'CONFIRMED',
-        evidenceRefs,
-        expectedAxisRevision: state.axisRevision,
-        expectedDecisionRevision: state.untypedDecision.revision,
-        expectedProductRevision: state.revision,
-        expectedValueRevisionTokens: state.untypedDecision.expectedValueRevisionTokens,
-        expectedVariantRevisionTokens: state.untypedDecision.expectedVariantRevisionTokens,
-        productRef,
-        reason,
-        structuredAttributesRequired: false,
-        variantAxesRequired: false,
-      });
-      state = yield* readState;
-      expect([state.lifecycle, state.untypedDecision.state]).toEqual(['ACTIVE', 'CONFIRMED']);
-      expect((yield* variantStateOf(initialRef.resourceId)).unit?.unitRef.resourceId).toBe(unitRef.resourceId);
-
-      // A variant text the ERP no longer sends is removed, and its revision stays to fence the next write.
-      const initial = yield* Schema.decodeUnknownEffect(VariantRefSchema)(initialRef);
-      yield* run(setVariantLocalizedFactsAction, {
-        evidenceRefs,
-        expectedRevision: 0,
-        facts: { name: 'Červená' },
-        locale: 'cs-CZ',
-        productRef,
-        reason,
-        variantRef: initial,
-      });
-      yield* run(removeVariantLocalizedFactsAction, {
-        evidenceRefs,
-        expectedRevision: 1,
-        locale: 'cs-CZ',
-        productRef,
-        reason,
-        variantRef: initial,
-      });
-      expect((yield* variantStateOf(initialRef.resourceId)).localized).toEqual([{ locale: 'cs-CZ', revision: 2 }]);
-
-      // A retired variant, then the whole product retired: both come back from the revisions the state returns.
-      yield* run(retireVariantAction, {
-        expectedVariantRevision: (yield* variantStateOf(furtherRef.resourceId)).revision,
-        reason,
-        variantRef: furtherRef,
-      });
-      yield* run(retireProductAction, { expectedRevision: (yield* readState).revision, productRef, reason });
-      const reactivate = (extra: { readonly untypedEvidenceRefs?: typeof evidenceRefs }) =>
-        readState.pipe(
-          Effect.flatMap(({ revision }) =>
-            run(reactivateProductAction, { ...extra, expectedRevision: revision, productRef, reason }),
-          ),
-        );
-      // The confirmed "needs no Product Type" decision is bound to the revision the reactivation moves.
-      expect(yield* refused(reactivate({}))).toBe(true);
-      yield* reactivate({ untypedEvidenceRefs: evidenceRefs });
-      expect((yield* readState).lifecycle).toBe('ACTIVE');
-      yield* run(retireVariantAction, {
-        expectedVariantRevision: (yield* variantStateOf(initialRef.resourceId)).revision,
-        reason,
-        variantRef: initial,
-      });
-      yield* run(reactivateVariantAction, {
-        evidenceRefs,
-        expectedVariantRevision: (yield* variantStateOf(initialRef.resourceId)).revision,
-        reason,
-        variantRef: initial,
-      });
-      expect((yield* variantStateOf(initialRef.resourceId)).lifecycle).toBe('ACTIVE');
-
-      yield* run(correctProductAction, {
-        classification: {
-          affectsOpenSelection: true,
-          evidenceRefs,
-          kind: 'COSMETIC_CORRECTION',
-          productRef,
-          reason,
-        },
-        clearDescription: true,
-        expectedRevision: (yield* readState).revision,
-        productRef,
-        reason,
-      });
-      const [row] = yield* admin
-        .select({ description: products.description })
-        .from(products)
-        .where(eq(products.productId, productRef.resourceId));
-      expect(row?.description).toBeNull();
-
-      const createCategory = (name: string) =>
-        run(createProductCategoryAction, { name, reason }).pipe(
-          Effect.flatMap(({ category }) => Schema.decodeUnknownEffect(ProductCategoryRefSchema)(category.categoryRef)),
-        );
-      const first = yield* createCategory('First');
-      const second = yield* createCategory('Second');
-      const assign = (categoryRefs: readonly (typeof first)[]) =>
-        run(setProductCategoryAssignmentsAction, { categoryRefs, productRef, reason });
-      expect((yield* assign([first])).changed).toBe(true);
-      const swapped = yield* assign([second]);
-      expect([swapped.added, swapped.removed]).toEqual([[second], [first]]);
-      expect((yield* assign([second])).changed).toBe(false);
-      expect((yield* assign([])).removed).toEqual([second]);
-
-      // A rename planned on an outdated revision is refused and writes nothing.
-      const rename = (expectedRevision: number, name: string) =>
-        run(renameProductCategoryAction, { categoryRef: first, expectedRevision, name, reason });
-      yield* rename(1, 'Renamed');
-      expect(yield* refused(rename(1, 'Lost'))).toBe(true);
-      const heldCategory = admin
-        .select({
-          lifecycle: productCategories.lifecycleState,
-          name: productCategories.name,
-          revision: productCategories.currentRevision,
-        })
-        .from(productCategories)
-        .where(eq(productCategories.categoryId, first.resourceId));
-      expect(yield* heldCategory).toEqual([{ lifecycle: 'ACTIVE', name: 'Renamed', revision: 2 }]);
-
-      yield* run(retireProductCategoryAction, { categoryRef: first, expectedRevision: 2, reason });
-      expect(yield* refused(assign([first]))).toBe(true);
-      const reactivateCategory = (expectedRevision: number) =>
-        run(reactivateProductCategoryAction, { categoryRef: first, expectedRevision, reason });
-      expect(yield* refused(reactivateCategory(2))).toBe(true);
-      expect((yield* reactivateCategory(3)).changed).toBe(true);
-      expect((yield* reactivateCategory(4)).changed).toBe(false);
-      expect(yield* heldCategory).toEqual([{ lifecycle: 'ACTIVE', name: 'Renamed', revision: 4 }]);
-      expect((yield* assign([first])).changed).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  ),
-);
-
-/*
- * Every stock card of the ERP is sold on its own: the source record a Variant was created from distinguishes it, so all
- * Variants of an untyped Product are ACTIVE together, and the cards the ERP stops sending are retired.
- */
-it.live('makes all three Variants of a source Product ACTIVE, then retires one and the Product', () =>
-  Effect.scoped(
-    Effect.gen(function* everyVariant() {
-      const workload = yield* importWorkload();
-      const { run, tenantId } = workload;
-      const source = {
-        issuerId: 'erp-issuer',
-        mappingRevision: 'mapping-v1',
-        recordNamespace: 'erp-namespace',
-        routeScope: randomUUID(),
-      };
-      const initialId = randomUUID();
-      const { product } = yield* run(createProductAction, {
-        name: 'Shirt',
-        sourceCorrelation: { ...source, initialVariantRecordId: 'variant:sku:S', recordId: 'product:sku:SHIRT' },
-        variantId: initialId,
-      });
-      const productRef = yield* Schema.decodeUnknownEffect(ProductRefSchema)(product.productRef);
-      const { readState, variantStateOf } = importStateReader(workload, productRef);
-      const variantRefOf = (resourceId: string) =>
-        Schema.decodeUnknownEffect(VariantRefSchema)({
-          moduleId: 'commerce.catalog',
-          resourceId,
-          resourceType: 'commerce.catalog.variant',
-          tenantId,
-        });
-      const variantRefs = [yield* variantRefOf(initialId)];
-      for (const card of ['M', 'L']) {
-        const variantRef = yield* variantRefOf(randomUUID());
-        variantRefs.push(variantRef);
         yield* run(createVariantAction, {
           classification: {
             affectsOpenSelection: true,
             evidenceRefs,
             kind: 'NEW_REALIZATION',
-            newVariantRef: variantRef,
+            newVariantRef: furtherRef,
             productRef,
             reason,
           },
           evidenceRefs,
-          expectedProductRevision: 1,
+          expectedProductRevision: created.revision,
           productRef,
           reason,
-          sourceCorrelation: { ...source, recordId: `variant:sku:${card}` },
-          variantRef,
+          variantRef: furtherRef,
         });
-      }
-      yield* run(governVariantAxesAction, {
-        axes: [],
-        classification: { evidenceRefs, kind: 'AXIS_INITIALIZATION', reason },
-        expectedAxisRevision: 0,
-        productRef,
-        reason,
-      });
-      for (const variantRef of variantRefs) {
-        yield* run(confirmVariantCombinationAction, {
+
+        // The readiness of a held draft, each step fenced on what the import state returns right before it.
+        let state = yield* readState;
+        yield* run(governVariantAxesAction, {
+          axes: [],
+          classification: { evidenceRefs, kind: 'AXIS_INITIALIZATION', reason },
+          expectedAxisRevision: state.axisRevision,
+          productRef,
+          reason,
+        });
+        const confirm = (variantRef: typeof furtherRef) =>
+          Effect.gen(function* confirmVariant() {
+            const current = yield* readState;
+            const variant = yield* variantStateOf(variantRef.resourceId);
+            return yield* run(confirmVariantCombinationAction, {
+              evidenceRefs,
+              expectedAxisRevision: current.axisRevision,
+              expectedVariantRevision: variant.revision,
+              productRef,
+              reason,
+              variantRef,
+            });
+          });
+        yield* confirm(yield* Schema.decodeUnknownEffect(VariantRefSchema)(initialRef));
+        // Without variant axes two variants have the same combination, so Catalog keeps only one of them ACTIVE.
+        expect(yield* refused(confirm(furtherRef))).toBe(true);
+        expect((yield* variantStateOf(furtherRef.resourceId)).lifecycle).toBe('WORK_IN_PROGRESS');
+        yield* run(setProductLocalizedFactsAction, {
           evidenceRefs,
-          expectedAxisRevision: 1,
-          expectedVariantRevision: (yield* variantStateOf(variantRef.resourceId)).revision,
+          expectedRevision: 0,
+          facts: { description: 'Old description', name: 'Židle' },
+          locale: 'cs-CZ',
           productRef,
           reason,
-          variantRef,
         });
-      }
-      yield* run(setProductLocalizedFactsAction, {
-        evidenceRefs,
-        expectedRevision: 0,
-        facts: { name: 'Košile' },
-        locale: 'cs-CZ',
-        productRef,
-        reason,
-      });
-      yield* run(updateProductAction, {
-        expectedRevision: (yield* readState).revision,
-        productRef,
-        reason,
-        targetLifecycle: 'ACTIVE',
-      });
-      const decide = Effect.gen(function* decideUntyped() {
-        const state = yield* readState;
+        yield* run(updateProductAction, {
+          expectedRevision: (yield* readState).revision,
+          productRef,
+          reason,
+          targetLifecycle: 'ACTIVE',
+        });
+        const unitRef = {
+          moduleId: 'commerce.catalog',
+          resourceId: randomUUID(),
+          resourceType: 'commerce.catalog.product-unit',
+          tenantId,
+        };
+        yield* run(createProductUnitAction, {
+          code: 'ks',
+          evidenceRefs,
+          label: 'ks',
+          reason,
+          rule: { rounding: 'HALF_UP', step: '1' },
+          unitRef,
+        });
+        state = yield* readState;
+        yield* run(setProductUnitTargetDivisibilityAction, {
+          divisible: false,
+          evidenceRefs,
+          expectedSources: {
+            product: { resourceRef: productRef, revision: state.revision },
+            variant: { resourceRef: initialRef, revision: (yield* variantStateOf(initialRef.resourceId)).revision },
+          },
+          reason,
+          target: {
+            targetId: initialRef.resourceId,
+            targetType: 'commerce.catalog.variant',
+            tenantId,
+            unit: unitRef,
+          },
+        });
+        state = yield* readState;
         yield* run(decideProductTypeUnnecessaryAction, {
           decisionState: 'CONFIRMED',
           evidenceRefs,
@@ -534,196 +322,414 @@ it.live('makes all three Variants of a source Product ACTIVE, then retires one a
           structuredAttributesRequired: false,
           variantAxesRequired: false,
         });
-      });
-      yield* decide;
-      const lifecycles = readState.pipe(Effect.map(({ variants }) => variants.map(({ lifecycle }) => lifecycle)));
-      expect(yield* lifecycles).toEqual(['ACTIVE', 'ACTIVE', 'ACTIVE']);
+        state = yield* readState;
+        expect([state.lifecycle, state.untypedDecision.state]).toEqual(['ACTIVE', 'CONFIRMED']);
+        expect((yield* variantStateOf(initialRef.resourceId)).unit?.unitRef.resourceId).toBe(unitRef.resourceId);
 
-      // A code confirmed as new again is refused with the Variant that holds it, whichever Variant asks.
-      const confirmGtin = (variantId: string) =>
-        run(confirmGtinAction, {
-          attributionEvidenceRef: 'fixture:erp',
-          code: '4006381333931',
-          effectiveAt: '2026-01-01T00:00:00.000Z',
+        // A variant text the ERP no longer sends is removed, and its revision stays to fence the next write.
+        const initial = yield* Schema.decodeUnknownEffect(VariantRefSchema)(initialRef);
+        yield* run(setVariantLocalizedFactsAction, {
+          evidenceRefs,
           expectedRevision: 0,
+          facts: { name: 'Červená' },
+          locale: 'cs-CZ',
+          productRef,
           reason,
-          target: { kind: 'VARIANT', tenantId: workload.tenantId, variantId },
+          variantRef: initial,
         });
-      expect(yield* confirmGtin(initialId)).toEqual({ revision: 1 });
-      for (const variantRef of variantRefs) {
-        expect(yield* confirmGtin(variantRef.resourceId).pipe(Effect.flip)).toMatchObject({
-          code: 'gtin_action_stale',
-          holder: { state: 'CONFIRMED', target: { kind: 'VARIANT', variantId: initialId }, targetEligible: true },
+        yield* run(removeVariantLocalizedFactsAction, {
+          evidenceRefs,
+          expectedRevision: 1,
+          locale: 'cs-CZ',
+          productRef,
+          reason,
+          variantRef: initial,
         });
-      }
+        expect((yield* variantStateOf(initialRef.resourceId)).localized).toEqual([{ locale: 'cs-CZ', revision: 2 }]);
 
-      // A card the ERP stops sending is retired, and the decision is stated again for what is left.
-      const omitted = yield* Effect.fromNullishOr(variantRefs[1]);
-      yield* run(retireVariantAction, {
-        expectedVariantRevision: (yield* variantStateOf(omitted.resourceId)).revision,
-        reason,
-        variantRef: omitted,
-      });
-      yield* decide;
-      expect((yield* variantStateOf(omitted.resourceId)).lifecycle).toBe('RETIRED');
-      yield* run(retireProductAction, { expectedRevision: (yield* readState).revision, productRef, reason });
-      expect((yield* readState).lifecycle).toBe('RETIRED');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  ),
-);
-
-const productTextOf = Effect.fnUntraced(function* textOf(
-  { admin, tenantId }: Pick<Effect.Success<ReturnType<typeof importWorkload>>, 'admin' | 'tenantId'>,
-  productId: string,
-) {
-  const [row] = yield* admin
-    .select({ name: productLocalizedFacts.name, revision: productLocalizedFacts.currentRevision })
-    .from(productLocalizedFacts)
-    .where(and(eq(productLocalizedFacts.tenantId, tenantId), eq(productLocalizedFacts.productId, productId)));
-  return row;
-});
-
-it.live(
-  'takes what a source states as current unless somebody else changed the fact or a later import came first',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* sourceCurrent() {
-        const workload = yield* importWorkload();
-        const { admin, enroll, run, tenantId } = workload;
-        const staff = yield* enroll('Staff', randomUUID());
-        const foreign = yield* enroll('Another integration', randomUUID());
-        const source = {
-          issuerId: 'fixture-erp',
-          mappingRevision: 'fixture-mapping',
-          recordId: 'card-1',
-          recordNamespace: 'cards',
-          routeScope: 'fixture-route',
-        };
-        const variantSource = { ...source, recordId: 'card-1-variant' };
-        const { product, variantId } = yield* run(createProductAction, {
-          name: 'Hammer',
-          sourceCorrelation: { ...source, initialVariantRecordId: variantSource.recordId },
+        // A retired variant, then the whole product retired: both come back from the revisions the state returns.
+        yield* run(retireVariantAction, {
+          expectedVariantRevision: (yield* variantStateOf(furtherRef.resourceId)).revision,
+          reason,
+          variantRef: furtherRef,
         });
-        const productRef = yield* Schema.decodeUnknownEffect(ProductRefSchema)(product.productRef);
-        const current = (order: number, record = source) => ({
-          kind: 'CURRENT_OF_SOURCE',
-          order: String(order),
-          source: record,
-        });
-        const text = (name: string, expectedRevision: typeof Schema.Json.Type, actor?: typeof staff) =>
-          run(
-            setProductLocalizedFactsAction,
-            { evidenceRefs, expectedRevision, facts: { name }, locale: 'cs-CZ', productRef, reason },
-            actor,
-          );
-        const held = productTextOf(workload, productRef.resourceId);
-
-        // The first text and a changed one need no read, and an unchanged one writes nothing.
-        expect(yield* text('A', current(10))).toEqual({ changed: true, revision: 1 });
-        expect(yield* text('B', current(30))).toEqual({ changed: true, revision: 2 });
-        expect(yield* text('B', current(40))).toEqual({ changed: false, revision: 2 });
-        // The import admitted before the one that confirmed B runs late: its older value is not written.
-        expect(yield* text('C', current(35))).toEqual({ changed: false, revision: 2 });
-        expect(yield* held).toEqual({ name: 'B', revision: 2 });
-
-        // A staff edit stays: the unchanged source value says nothing new, a changed one is the conflict of a stale one.
-        yield* text('Staff', 2, staff);
-        expect(yield* text('B', current(50))).toEqual({ changed: false, revision: 3 });
-        expect(yield* refused(text('D', current(60)))).toBe(true);
-        expect(yield* held).toEqual({ name: 'Staff', revision: 3 });
-        // Once the source states the staff value itself, it has seen the edit and may change it again.
-        expect(yield* text('Staff', current(70))).toEqual({ changed: false, revision: 3 });
-        expect(yield* text('D', current(80))).toEqual({ changed: true, revision: 4 });
-
-        // Only the caller that bound the record may claim it, and only for the Product it is bound to.
-        expect(yield* refused(text('E', current(90), foreign))).toBe(true);
-        expect(yield* refused(text('E', current(90, { ...source, recordId: 'card-2' })))).toBe(true);
-        expect(yield* refused(text('E', current(90, { ...source, mappingRevision: 'other' })))).toBe(true);
-        const other = yield* run(createProductAction, { name: 'Other' });
-        expect(
-          yield* refused(
-            run(setProductLocalizedFactsAction, {
-              evidenceRefs,
-              expectedRevision: current(90),
-              facts: { name: 'E' },
-              locale: 'cs-CZ',
-              productRef: other.product.productRef,
-              reason,
-            }),
-          ),
-        ).toBe(true);
-        expect(yield* held).toEqual({ name: 'D', revision: 4 });
-
-        // Text written by the source before its statements were ordered has no head: the source goes on from it.
-        const forgetHeads = admin.transaction((transaction) =>
-          transaction
-            .execute(sql`set local session_replication_role = replica`)
-            .pipe(
-              Effect.andThen(
-                transaction.delete(catalogSourceFactHeads).where(eq(catalogSourceFactHeads.tenantId, tenantId)),
-              ),
+        yield* run(retireProductAction, { expectedRevision: (yield* readState).revision, productRef, reason });
+        const reactivate = (extra: { readonly untypedEvidenceRefs?: typeof evidenceRefs }) =>
+          readState.pipe(
+            Effect.flatMap(({ revision }) =>
+              run(reactivateProductAction, { ...extra, expectedRevision: revision, productRef, reason }),
             ),
-        );
-        yield* forgetHeads;
-        expect(yield* text('E', current(5))).toEqual({ changed: true, revision: 5 });
-        yield* text('Staff again', 5, staff);
-        yield* forgetHeads;
-        expect(yield* refused(text('F', current(6)))).toBe(true);
-        expect(yield* text('E', current(6))).toEqual({ changed: false, revision: 6 });
-
-        const variantRef = { ...productRef, resourceId: variantId, resourceType: 'commerce.catalog.variant' };
-        const variantText = (name: string, expectedRevision: typeof Schema.Json.Type, actor?: typeof staff) =>
-          run(
-            setVariantLocalizedFactsAction,
-            { evidenceRefs, expectedRevision, facts: { name }, locale: 'cs-CZ', productRef, reason, variantRef },
-            actor,
           );
-        expect(yield* variantText('Red', current(10, variantSource))).toEqual({ changed: true, revision: 1 });
-        expect(yield* variantText('Blue', current(20, variantSource))).toEqual({ changed: true, revision: 2 });
-        expect(yield* variantText('Red', current(15, variantSource))).toEqual({ changed: false, revision: 2 });
-        yield* variantText('Staff red', 2, staff);
-        expect(yield* refused(variantText('Green', current(30, variantSource)))).toBe(true);
-        // The Product's own record is not the Variant's.
-        expect(yield* refused(variantText('Green', current(30)))).toBe(true);
+        // The confirmed "needs no Product Type" decision is bound to the revision the reactivation moves.
+        expect(yield* refused(reactivate({}))).toBe(true);
+        yield* reactivate({ untypedEvidenceRefs: evidenceRefs });
+        expect((yield* readState).lifecycle).toBe('ACTIVE');
+        yield* run(retireVariantAction, {
+          expectedVariantRevision: (yield* variantStateOf(initialRef.resourceId)).revision,
+          reason,
+          variantRef: initial,
+        });
+        yield* run(reactivateVariantAction, {
+          evidenceRefs,
+          expectedVariantRevision: (yield* variantStateOf(initialRef.resourceId)).revision,
+          reason,
+          variantRef: initial,
+        });
+        expect((yield* variantStateOf(initialRef.resourceId)).lifecycle).toBe('ACTIVE');
 
-        const lifecycle = (targetLifecycle: 'ACTIVE' | 'RETIRED', order: number, actor?: typeof staff) =>
-          run(
-            updateProductAction,
-            { expectedRevision: current(order), productRef, reason, targetLifecycle },
-            actor,
-          ).pipe(Effect.map(({ changed, product: { lifecycle: state, revision } }) => ({ changed, revision, state })));
-        // A staff correction of another field is not a change of the lifecycle.
-        yield* run(
-          correctProductAction,
-          {
-            classification: {
-              affectsOpenSelection: true,
-              evidenceRefs,
-              kind: 'COSMETIC_CORRECTION',
-              productRef,
-              reason,
-            },
-            description: 'Staff description',
-            expectedRevision: 1,
+        yield* run(correctProductAction, {
+          classification: {
+            affectsOpenSelection: true,
+            evidenceRefs,
+            kind: 'COSMETIC_CORRECTION',
             productRef,
             reason,
           },
-          staff,
-        );
-        expect(yield* refused(lifecycle('RETIRED', 20, foreign))).toBe(true);
-        expect(yield* lifecycle('RETIRED', 20)).toEqual({ changed: true, revision: 3, state: 'RETIRED' });
-        expect(yield* lifecycle('RETIRED', 30)).toEqual({ changed: false, revision: 3, state: 'RETIRED' });
-        expect(yield* refused(lifecycle('ACTIVE', 40))).toBe(true);
-        const heads = yield* admin
-          .select({ fact: catalogSourceFactHeads.fact, order: catalogSourceFactHeads.sourceOrder })
-          .from(catalogSourceFactHeads)
-          .where(eq(catalogSourceFactHeads.tenantId, tenantId))
-          .orderBy(catalogSourceFactHeads.fact, catalogSourceFactHeads.entityKind);
-        expect(heads).toEqual([
-          { fact: 'LIFECYCLE', order: 30n },
-          { fact: 'TEXT:cs-CZ', order: 6n },
-          { fact: 'TEXT:cs-CZ', order: 20n },
-        ]);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+          clearDescription: true,
+          expectedRevision: (yield* readState).revision,
+          productRef,
+          reason,
+        });
+        const [row] = yield* admin
+          .select({ description: products.description })
+          .from(products)
+          .where(eq(products.productId, productRef.resourceId));
+        expect(row?.description).toBeNull();
+
+        const createCategory = (name: string) =>
+          run(createProductCategoryAction, { name, reason }).pipe(
+            Effect.flatMap(({ category }) =>
+              Schema.decodeUnknownEffect(ProductCategoryRefSchema)(category.categoryRef),
+            ),
+          );
+        const first = yield* createCategory('First');
+        const second = yield* createCategory('Second');
+        const assign = (categoryRefs: readonly (typeof first)[]) =>
+          run(setProductCategoryAssignmentsAction, { categoryRefs, productRef, reason });
+        expect((yield* assign([first])).changed).toBe(true);
+        const swapped = yield* assign([second]);
+        expect([swapped.added, swapped.removed]).toEqual([[second], [first]]);
+        expect((yield* assign([second])).changed).toBe(false);
+        expect((yield* assign([])).removed).toEqual([second]);
+
+        // A rename planned on an outdated revision is refused and writes nothing.
+        const rename = (expectedRevision: number, name: string) =>
+          run(renameProductCategoryAction, { categoryRef: first, expectedRevision, name, reason });
+        yield* rename(1, 'Renamed');
+        expect(yield* refused(rename(1, 'Lost'))).toBe(true);
+        const heldCategory = admin
+          .select({
+            lifecycle: productCategories.lifecycleState,
+            name: productCategories.name,
+            revision: productCategories.currentRevision,
+          })
+          .from(productCategories)
+          .where(eq(productCategories.categoryId, first.resourceId));
+        expect(yield* heldCategory).toEqual([{ lifecycle: 'ACTIVE', name: 'Renamed', revision: 2 }]);
+
+        yield* run(retireProductCategoryAction, { categoryRef: first, expectedRevision: 2, reason });
+        expect(yield* refused(assign([first]))).toBe(true);
+        const reactivateCategory = (expectedRevision: number) =>
+          run(reactivateProductCategoryAction, { categoryRef: first, expectedRevision, reason });
+        expect(yield* refused(reactivateCategory(2))).toBe(true);
+        expect((yield* reactivateCategory(3)).changed).toBe(true);
+        expect((yield* reactivateCategory(4)).changed).toBe(false);
+        expect(yield* heldCategory).toEqual([{ lifecycle: 'ACTIVE', name: 'Renamed', revision: 4 }]);
+        expect((yield* assign([first])).changed).toBe(true);
+      }),
     ),
-);
+  );
+
+  /*
+   * Every stock card of the ERP is sold on its own: the source record a Variant was created from distinguishes it, so all
+   * Variants of an untyped Product are ACTIVE together, and the cards the ERP stops sending are retired.
+   */
+  suite.effect('makes all three Variants of a source Product ACTIVE, then retires one and the Product', () =>
+    Effect.scoped(
+      Effect.gen(function* everyVariant() {
+        const workload = yield* importWorkload();
+        const { run, tenantId } = workload;
+        const source = {
+          issuerId: 'erp-issuer',
+          mappingRevision: 'mapping-v1',
+          recordNamespace: 'erp-namespace',
+          routeScope: randomUUID(),
+        };
+        const initialId = randomUUID();
+        const { product } = yield* run(createProductAction, {
+          name: 'Shirt',
+          sourceCorrelation: { ...source, initialVariantRecordId: 'variant:sku:S', recordId: 'product:sku:SHIRT' },
+          variantId: initialId,
+        });
+        const productRef = yield* Schema.decodeUnknownEffect(ProductRefSchema)(product.productRef);
+        const { readState, variantStateOf } = importStateReader(workload, productRef);
+        const variantRefOf = (resourceId: string) =>
+          Schema.decodeUnknownEffect(VariantRefSchema)({
+            moduleId: 'commerce.catalog',
+            resourceId,
+            resourceType: 'commerce.catalog.variant',
+            tenantId,
+          });
+        const variantRefs = [yield* variantRefOf(initialId)];
+        for (const card of ['M', 'L']) {
+          const variantRef = yield* variantRefOf(randomUUID());
+          variantRefs.push(variantRef);
+          yield* run(createVariantAction, {
+            classification: {
+              affectsOpenSelection: true,
+              evidenceRefs,
+              kind: 'NEW_REALIZATION',
+              newVariantRef: variantRef,
+              productRef,
+              reason,
+            },
+            evidenceRefs,
+            expectedProductRevision: 1,
+            productRef,
+            reason,
+            sourceCorrelation: { ...source, recordId: `variant:sku:${card}` },
+            variantRef,
+          });
+        }
+        yield* run(governVariantAxesAction, {
+          axes: [],
+          classification: { evidenceRefs, kind: 'AXIS_INITIALIZATION', reason },
+          expectedAxisRevision: 0,
+          productRef,
+          reason,
+        });
+        for (const variantRef of variantRefs) {
+          yield* run(confirmVariantCombinationAction, {
+            evidenceRefs,
+            expectedAxisRevision: 1,
+            expectedVariantRevision: (yield* variantStateOf(variantRef.resourceId)).revision,
+            productRef,
+            reason,
+            variantRef,
+          });
+        }
+        yield* run(setProductLocalizedFactsAction, {
+          evidenceRefs,
+          expectedRevision: 0,
+          facts: { name: 'Košile' },
+          locale: 'cs-CZ',
+          productRef,
+          reason,
+        });
+        yield* run(updateProductAction, {
+          expectedRevision: (yield* readState).revision,
+          productRef,
+          reason,
+          targetLifecycle: 'ACTIVE',
+        });
+        const decide = Effect.gen(function* decideUntyped() {
+          const state = yield* readState;
+          yield* run(decideProductTypeUnnecessaryAction, {
+            decisionState: 'CONFIRMED',
+            evidenceRefs,
+            expectedAxisRevision: state.axisRevision,
+            expectedDecisionRevision: state.untypedDecision.revision,
+            expectedProductRevision: state.revision,
+            expectedValueRevisionTokens: state.untypedDecision.expectedValueRevisionTokens,
+            expectedVariantRevisionTokens: state.untypedDecision.expectedVariantRevisionTokens,
+            productRef,
+            reason,
+            structuredAttributesRequired: false,
+            variantAxesRequired: false,
+          });
+        });
+        yield* decide;
+        const lifecycles = readState.pipe(Effect.map(({ variants }) => variants.map(({ lifecycle }) => lifecycle)));
+        expect(yield* lifecycles).toEqual(['ACTIVE', 'ACTIVE', 'ACTIVE']);
+
+        // A code confirmed as new again is refused with the Variant that holds it, whichever Variant asks.
+        const confirmGtin = (variantId: string) =>
+          run(confirmGtinAction, {
+            attributionEvidenceRef: 'fixture:erp',
+            code: '4006381333931',
+            effectiveAt: '2026-01-01T00:00:00.000Z',
+            expectedRevision: 0,
+            reason,
+            target: { kind: 'VARIANT', tenantId: workload.tenantId, variantId },
+          });
+        expect(yield* confirmGtin(initialId)).toEqual({ revision: 1 });
+        for (const variantRef of variantRefs) {
+          expect(yield* confirmGtin(variantRef.resourceId).pipe(Effect.flip)).toMatchObject({
+            code: 'gtin_action_stale',
+            holder: { state: 'CONFIRMED', target: { kind: 'VARIANT', variantId: initialId }, targetEligible: true },
+          });
+        }
+
+        // A card the ERP stops sending is retired, and the decision is stated again for what is left.
+        const omitted = yield* Effect.fromNullishOr(variantRefs[1]);
+        yield* run(retireVariantAction, {
+          expectedVariantRevision: (yield* variantStateOf(omitted.resourceId)).revision,
+          reason,
+          variantRef: omitted,
+        });
+        yield* decide;
+        expect((yield* variantStateOf(omitted.resourceId)).lifecycle).toBe('RETIRED');
+        yield* run(retireProductAction, { expectedRevision: (yield* readState).revision, productRef, reason });
+        expect((yield* readState).lifecycle).toBe('RETIRED');
+      }),
+    ),
+  );
+
+  const productTextOf = Effect.fnUntraced(function* textOf(
+    { admin, tenantId }: Pick<Effect.Success<ReturnType<typeof importWorkload>>, 'admin' | 'tenantId'>,
+    productId: string,
+  ) {
+    const [row] = yield* admin
+      .select({ name: productLocalizedFacts.name, revision: productLocalizedFacts.currentRevision })
+      .from(productLocalizedFacts)
+      .where(and(eq(productLocalizedFacts.tenantId, tenantId), eq(productLocalizedFacts.productId, productId)));
+    return row;
+  });
+
+  suite.effect(
+    'takes what a source states as current unless somebody else changed the fact or a later import came first',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* sourceCurrent() {
+          const workload = yield* importWorkload();
+          const { admin, enroll, run, tenantId } = workload;
+          const staff = yield* enroll('Staff', randomUUID());
+          const foreign = yield* enroll('Another integration', randomUUID());
+          const source = {
+            issuerId: 'fixture-erp',
+            mappingRevision: 'fixture-mapping',
+            recordId: 'card-1',
+            recordNamespace: 'cards',
+            routeScope: 'fixture-route',
+          };
+          const variantSource = { ...source, recordId: 'card-1-variant' };
+          const { product, variantId } = yield* run(createProductAction, {
+            name: 'Hammer',
+            sourceCorrelation: { ...source, initialVariantRecordId: variantSource.recordId },
+          });
+          const productRef = yield* Schema.decodeUnknownEffect(ProductRefSchema)(product.productRef);
+          const current = (order: number, record = source) => ({
+            kind: 'CURRENT_OF_SOURCE',
+            order: String(order),
+            source: record,
+          });
+          const text = (name: string, expectedRevision: typeof Schema.Json.Type, actor?: typeof staff) =>
+            run(
+              setProductLocalizedFactsAction,
+              { evidenceRefs, expectedRevision, facts: { name }, locale: 'cs-CZ', productRef, reason },
+              actor,
+            );
+          const held = productTextOf(workload, productRef.resourceId);
+
+          // The first text and a changed one need no read, and an unchanged one writes nothing.
+          expect(yield* text('A', current(10))).toEqual({ changed: true, revision: 1 });
+          expect(yield* text('B', current(30))).toEqual({ changed: true, revision: 2 });
+          expect(yield* text('B', current(40))).toEqual({ changed: false, revision: 2 });
+          // The import admitted before the one that confirmed B runs late: its older value is not written.
+          expect(yield* text('C', current(35))).toEqual({ changed: false, revision: 2 });
+          expect(yield* held).toEqual({ name: 'B', revision: 2 });
+
+          // A staff edit stays: the unchanged source value says nothing new, a changed one is the conflict of a stale one.
+          yield* text('Staff', 2, staff);
+          expect(yield* text('B', current(50))).toEqual({ changed: false, revision: 3 });
+          expect(yield* refused(text('D', current(60)))).toBe(true);
+          expect(yield* held).toEqual({ name: 'Staff', revision: 3 });
+          // Once the source states the staff value itself, it has seen the edit and may change it again.
+          expect(yield* text('Staff', current(70))).toEqual({ changed: false, revision: 3 });
+          expect(yield* text('D', current(80))).toEqual({ changed: true, revision: 4 });
+
+          // Only the caller that bound the record may claim it, and only for the Product it is bound to.
+          expect(yield* refused(text('E', current(90), foreign))).toBe(true);
+          expect(yield* refused(text('E', current(90, { ...source, recordId: 'card-2' })))).toBe(true);
+          expect(yield* refused(text('E', current(90, { ...source, mappingRevision: 'other' })))).toBe(true);
+          const other = yield* run(createProductAction, { name: 'Other' });
+          expect(
+            yield* refused(
+              run(setProductLocalizedFactsAction, {
+                evidenceRefs,
+                expectedRevision: current(90),
+                facts: { name: 'E' },
+                locale: 'cs-CZ',
+                productRef: other.product.productRef,
+                reason,
+              }),
+            ),
+          ).toBe(true);
+          expect(yield* held).toEqual({ name: 'D', revision: 4 });
+
+          // Text written by the source before its statements were ordered has no head: the source goes on from it.
+          const forgetHeads = admin.transaction((transaction) =>
+            transaction
+              .execute(sql`set local session_replication_role = replica`)
+              .pipe(
+                Effect.andThen(
+                  transaction.delete(catalogSourceFactHeads).where(eq(catalogSourceFactHeads.tenantId, tenantId)),
+                ),
+              ),
+          );
+          yield* forgetHeads;
+          expect(yield* text('E', current(5))).toEqual({ changed: true, revision: 5 });
+          yield* text('Staff again', 5, staff);
+          yield* forgetHeads;
+          expect(yield* refused(text('F', current(6)))).toBe(true);
+          expect(yield* text('E', current(6))).toEqual({ changed: false, revision: 6 });
+
+          const variantRef = { ...productRef, resourceId: variantId, resourceType: 'commerce.catalog.variant' };
+          const variantText = (name: string, expectedRevision: typeof Schema.Json.Type, actor?: typeof staff) =>
+            run(
+              setVariantLocalizedFactsAction,
+              { evidenceRefs, expectedRevision, facts: { name }, locale: 'cs-CZ', productRef, reason, variantRef },
+              actor,
+            );
+          expect(yield* variantText('Red', current(10, variantSource))).toEqual({ changed: true, revision: 1 });
+          expect(yield* variantText('Blue', current(20, variantSource))).toEqual({ changed: true, revision: 2 });
+          expect(yield* variantText('Red', current(15, variantSource))).toEqual({ changed: false, revision: 2 });
+          yield* variantText('Staff red', 2, staff);
+          expect(yield* refused(variantText('Green', current(30, variantSource)))).toBe(true);
+          // The Product's own record is not the Variant's.
+          expect(yield* refused(variantText('Green', current(30)))).toBe(true);
+
+          const lifecycle = (targetLifecycle: 'ACTIVE' | 'RETIRED', order: number, actor?: typeof staff) =>
+            run(
+              updateProductAction,
+              { expectedRevision: current(order), productRef, reason, targetLifecycle },
+              actor,
+            ).pipe(
+              Effect.map(({ changed, product: { lifecycle: state, revision } }) => ({ changed, revision, state })),
+            );
+          // A staff correction of another field is not a change of the lifecycle.
+          yield* run(
+            correctProductAction,
+            {
+              classification: {
+                affectsOpenSelection: true,
+                evidenceRefs,
+                kind: 'COSMETIC_CORRECTION',
+                productRef,
+                reason,
+              },
+              description: 'Staff description',
+              expectedRevision: 1,
+              productRef,
+              reason,
+            },
+            staff,
+          );
+          expect(yield* refused(lifecycle('RETIRED', 20, foreign))).toBe(true);
+          expect(yield* lifecycle('RETIRED', 20)).toEqual({ changed: true, revision: 3, state: 'RETIRED' });
+          expect(yield* lifecycle('RETIRED', 30)).toEqual({ changed: false, revision: 3, state: 'RETIRED' });
+          expect(yield* refused(lifecycle('ACTIVE', 40))).toBe(true);
+          const heads = yield* admin
+            .select({ fact: catalogSourceFactHeads.fact, order: catalogSourceFactHeads.sourceOrder })
+            .from(catalogSourceFactHeads)
+            .where(eq(catalogSourceFactHeads.tenantId, tenantId))
+            .orderBy(catalogSourceFactHeads.fact, catalogSourceFactHeads.entityKind);
+          expect(heads).toEqual([
+            { fact: 'LIFECYCLE', order: 30n },
+            { fact: 'TEXT:cs-CZ', order: 6n },
+            { fact: 'TEXT:cs-CZ', order: 20n },
+          ]);
+        }),
+      ),
+  );
+});

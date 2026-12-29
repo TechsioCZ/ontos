@@ -329,7 +329,7 @@ describe('the invitation outcome observer', () => {
       expect(fanout.recorded).toStrictEqual([
         { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'FAILED', 'NO_RECOVERY_RULE'] },
       ]);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('records a provider-accepted request as SENT and keeps observing it, for it may still bounce', () =>
@@ -344,7 +344,7 @@ describe('the invitation outcome observer', () => {
       expect(fanout.recorded).toStrictEqual([
         { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'SENT', 'PROVIDER_ACCEPTED'] },
       ]);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('records a delivered request as SENT and ends the delivery', () =>
@@ -358,7 +358,7 @@ describe('the invitation outcome observer', () => {
       expect(fanout.recorded).toStrictEqual([
         { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'SENT', 'DELIVERED'] },
       ]);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('asks every prompt step in the first 15 minutes and every late step after them', () =>
@@ -379,7 +379,7 @@ describe('the invitation outcome observer', () => {
       yield* TestClock.setTime(PROMPT_END_MS);
       const late = yield* observe(gateway, fanout).pipe(Effect.flip);
       expect(deferredWakeOf(late)).toBe(PROMPT_END_MS + LATE_STEP_MS);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('reaches the owner with a bounce that comes days after the provider accepted the request', () =>
@@ -408,7 +408,7 @@ describe('the invitation outcome observer', () => {
         values: [INVITATION, PROOF, 'FAILED', 'FAILED'],
       });
       expect(gateway.asked).toHaveLength(3);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('never asks past one grace after the invitation expired', () =>
@@ -419,7 +419,7 @@ describe('the invitation outcome observer', () => {
         fanoutDouble(),
       ).pipe(Effect.flip);
       expect(deferredWakeOf(failure)).toBe(STOP_MS);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('stops at the hard stop, keeping the last reading, even while the request is only accepted', () =>
@@ -444,7 +444,7 @@ describe('the invitation outcome observer', () => {
         fanout,
       );
       expect(fanout.recorded).toStrictEqual([]);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect(
@@ -462,7 +462,7 @@ describe('the invitation outcome observer', () => {
           { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'NOT_SUBMITTED', null] },
           { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'NOT_SUBMITTED', 'NOT_SUBMITTED_BY_EXPIRY'] },
         ]);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect('ends a short-lived invitation one grace after its expiry, never waking at a time already past', () =>
@@ -484,7 +484,7 @@ describe('the invitation outcome observer', () => {
       const fanout = fanoutDouble();
       yield* observe(gatewayDouble(), fanout, outcomeDelivery(), shortLived);
       expect(fanout.recorded).toHaveLength(1);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect(
@@ -533,7 +533,7 @@ describe('the invitation outcome observer', () => {
           { legalEntityId: LEGAL_ENTITY, values: [INVITATION, PROOF, 'FAILED', 'FAILED'] },
         ]);
         expect(visit).toBeGreaterThan(OUTBOX_WORKER_GENERATED_DEFAULTS.retryPolicy.maxAttempts);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect('ends at the hard stop even while the store is failing, keeping the last reading', () =>
@@ -547,7 +547,7 @@ describe('the invitation outcome observer', () => {
         );
         expect(fanout.recorded).toStrictEqual([]);
       }
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('refuses a Core scope it cannot verify, and an invitation company it never visits', () =>
@@ -566,7 +566,7 @@ describe('the invitation outcome observer', () => {
       const unvisited = yield* observe(answer, elsewhere).pipe(Effect.flip);
       expect(unvisited).toMatchObject({ code: 'INVITATION_COMPANY_NOT_IN_SCOPE', retryable: false });
       expect(elsewhere.recorded).toStrictEqual([]);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('records nothing while Communications is unavailable and asks again within the window', () =>
@@ -581,7 +581,7 @@ describe('the invitation outcome observer', () => {
         expect(deferredWakeOf(failure)).toBe(ISSUED_MS + PROMPT_STEP_MS);
       }
       expect(fanout.recorded).toStrictEqual([]);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('gives up a feed Read that never answers well within the lease, and asks again on the cadence', () =>
@@ -604,7 +604,7 @@ describe('the invitation outcome observer', () => {
       expect(INVITATION_OUTCOME_ASK_TIMEOUT_MS).toBeLessThanOrEqual(
         observeCounterpartyInvitationCommunicationOutcomeWorker.descriptor.leaseDurationMs / 3,
       );
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('refuses a delivery that is not its own, before asking anybody', () =>
@@ -629,7 +629,7 @@ describe('the invitation outcome observer', () => {
       }
       expect(gateway.asked).toStrictEqual([]);
       expect(fanout.recorded).toStrictEqual([]);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('treats a proof its company does not hold as a warning, not a failure', () =>
@@ -641,7 +641,7 @@ describe('the invitation outcome observer', () => {
         fanout,
       );
       expect(fanout.recorded).toHaveLength(1);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it('spreads invitations issued together, each wake 60 s to 1 h ahead and at most 60 s past the hard stop', () => {

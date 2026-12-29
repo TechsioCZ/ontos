@@ -616,273 +616,269 @@ const serveRoots = <E>(
     ({ merchandise, tax }) => Effect.promise(() => Promise.all([merchandise.dispose(), tax.dispose()])),
   );
 
-it.live(
-  'Merchandise sells at Tax rates through both roots, refuses what Tax cannot price and keeps each line rate',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* merchandiseTaxRoots() {
-        // Merchandise's own module key, handed over as the host hands it (never a setting).
-        yield* holdTestModuleCredentials({ merchandise: MODULE_KEY });
-        const snapshot = yield* compositionSnapshot;
-        const { revision } = snapshot.composition;
-        const admin = yield* adminClient;
-        yield* installCompositionAuthority(admin, revision);
-        const seller = yield* seedCompany(admin, true, snapshot);
-        const taxless = yield* seedCompany(admin, false, snapshot);
-        const gateway = yield* makeGateway(admin);
-        const merchandiseModule = { appId: merchandiseMarker.appId, buildMarker: merchandiseMarker.buildMarker };
-        const merchandiseService = yield* uuid;
-        const delegate = delegationHandler({
-          admin,
-          gateway,
-          merchandise: { ...merchandiseModule, principalId: merchandiseService },
+const merchandiseTaxRootsScenario = Effect.scoped(
+  Effect.gen(function* merchandiseTaxRoots() {
+    // Merchandise's own module key, handed over as the host hands it (never a setting).
+    yield* holdTestModuleCredentials({ merchandise: MODULE_KEY });
+    const snapshot = yield* compositionSnapshot;
+    const { revision } = snapshot.composition;
+    const admin = yield* adminClient;
+    yield* installCompositionAuthority(admin, revision);
+    const seller = yield* seedCompany(admin, true, snapshot);
+    const taxless = yield* seedCompany(admin, false, snapshot);
+    const gateway = yield* makeGateway(admin);
+    const merchandiseModule = { appId: merchandiseMarker.appId, buildMarker: merchandiseMarker.buildMarker };
+    const merchandiseService = yield* uuid;
+    const delegate = delegationHandler({
+      admin,
+      gateway,
+      merchandise: { ...merchandiseModule, principalId: merchandiseService },
+      revision,
+    });
+    // The stand-in Shell answers from inside the scenario, with its crypto service for assertion identities.
+    const roots = yield* serveRoots(snapshot, delegate);
+    const through = <A, E, R>(call: Effect.Effect<A, E, R>) =>
+      call.pipe(Effect.provideService(FetchHttpClient.Fetch, (input, init) => roots.route(new Request(input, init))));
+    const assertion = (member: Person, company: Company, audience: 'merchandise' | 'tax') =>
+      gateway
+        .sign({
+          audience,
+          principal: principalOf(member, company),
           revision,
-        });
-        // The stand-in Shell answers from inside the scenario, with its crypto service for assertion identities.
-        const roots = yield* serveRoots(snapshot, delegate);
-        const through = <A, E, R>(call: Effect.Effect<A, E, R>) =>
-          call.pipe(
-            Effect.provideService(FetchHttpClient.Fetch, (input, init) => roots.route(new Request(input, init))),
-          );
-        const assertion = (member: Person, company: Company, audience: 'merchandise' | 'tax') =>
-          gateway
-            .sign({
-              audience,
-              principal: principalOf(member, company),
-              revision,
-              targetBuildMarker: audience === 'tax' ? taxMarker.buildMarker : merchandiseMarker.buildMarker,
-            })
-            .pipe(Effect.map(({ token }) => `Bearer ${token}`));
-        const correlation = uuid.pipe(Effect.map((id) => `merchandise-tax-${id}`));
-        const merchandiseOptions = { baseUrl: MERCHANDISE_ORIGIN, compositionRevision: revision };
-        const writeOptions = uuid.pipe(Effect.map((idempotencyKey) => ({ ...merchandiseOptions, idempotencyKey })));
-        const taxWrite = uuid.pipe(
-          Effect.map((idempotencyKey) => ({ baseUrl: TAX_ORIGIN, compositionRevision: revision, idempotencyKey })),
-        );
-        const effectiveFrom = DateTime.makeUnsafe(EFFECTIVE_FROM);
+          targetBuildMarker: audience === 'tax' ? taxMarker.buildMarker : merchandiseMarker.buildMarker,
+        })
+        .pipe(Effect.map(({ token }) => `Bearer ${token}`));
+    const correlation = uuid.pipe(Effect.map((id) => `merchandise-tax-${id}`));
+    const merchandiseOptions = { baseUrl: MERCHANDISE_ORIGIN, compositionRevision: revision };
+    const writeOptions = uuid.pipe(Effect.map((idempotencyKey) => ({ ...merchandiseOptions, idempotencyKey })));
+    const taxWrite = uuid.pipe(
+      Effect.map((idempotencyKey) => ({ baseUrl: TAX_ORIGIN, compositionRevision: revision, idempotencyKey })),
+    );
+    const effectiveFrom = DateTime.makeUnsafe(EFFECTIVE_FROM);
 
-        const createRule = Effect.fn('MerchandiseTaxRoots.createRule')(function* createRule(
-          code: 'cz.vat.reduced' | 'cz.vat.standard',
-          ratePercent: string,
-        ) {
-          return yield* through(
-            executeCreateTaxRuleWithAuthorization(
-              {
-                initialRevision: {
-                  compositionKind: 'EXCLUSIVE',
-                  effectiveFrom,
-                  jurisdiction: 'CZ_DOMESTIC',
-                  ratePercent,
-                  taxClassificationCode: code,
-                  treatmentCategory: 'TAXABLE',
-                },
-                meaningKind: 'VAT_RATE',
-                provenanceRef: 'zakon-235-2004',
-                reason: 'Czech VAT rate for the selling company',
-                stableCode: code,
-              },
-              yield* assertion(seller.author, seller, 'tax'),
-              yield* correlation,
-              yield* taxWrite,
-            ),
-          );
-        });
-        // Tax: the standard rule and the payer regime; the reduced rule is added later.
-        const standard = yield* createRule('cz.vat.standard', '21');
-        yield* through(
-          executeDeclareSellerVatRegimeWithAuthorization(
-            { effectiveFrom, expectedCurrentRevision: 0, reason: 'Plátce DPH od založení', regime: 'VAT_PAYER' },
-            yield* assertion(seller.author, seller, 'tax'),
-            yield* correlation,
-            yield* taxWrite,
-          ),
-        );
-
-        const records = Effect.fn('MerchandiseTaxRoots.records')(function* records(
-          company: Company,
-          view: Parameters<typeof executeRecordsWithAuthorization>[0]['view'],
-        ) {
-          return yield* through(
-            executeRecordsWithAuthorization(
-              view === undefined ? {} : { view },
-              yield* assertion(company.staff, company, 'merchandise'),
-              yield* correlation,
-              merchandiseOptions,
-            ),
-          );
-        });
-        const createProduct = Effect.fn('MerchandiseTaxRoots.createProduct')(function* createProduct(
-          company: Company,
-          sku: string,
-          taxClassificationCode: 'cz.vat.reduced' | 'cz.vat.standard',
-          priceMinor: number,
-        ) {
-          const before = yield* records(company, { limit: 0, ordersLimit: 0, summary: true });
-          const created = yield* through(
-            executeApplyCommandWithAuthorization(
-              {
-                command: {
-                  _tag: 'CreateProduct',
-                  active: true,
-                  category: 'Káva',
-                  lowStockThreshold: 0,
-                  name: `Produkt ${sku}`,
-                  priceMinor,
-                  sku,
-                  taxClassificationCode,
-                  unit: 'ks',
-                },
-                expectedRevision: before.revision,
-              },
-              yield* assertion(company.staff, company, 'merchandise'),
-              yield* correlation,
-              yield* writeOptions,
-            ),
-          );
-          const [entityId] = 'proposalId' in created ? [] : created.entityIds;
-          if (entityId === undefined || 'proposalId' in created) {
-            return yield* Effect.die('CreateProduct returned no product');
-          }
-          const productId = Schema.decodeUnknownSync(ProductIdSchema)(entityId);
-          yield* through(
-            executeRecordStockMovementWithAuthorization(
-              {
-                command: { _tag: 'RecordStockMovement', delta: 10, productId, reason: 'RECEIPT' },
-                expectedRevision: created.revision,
-              },
-              yield* assertion(company.staff, company, 'merchandise'),
-              yield* correlation,
-              yield* writeOptions,
-            ),
-          );
-          return productId;
-        });
-
-        // Staff create one standard and one reduced product; the reduced one has no rule in Tax yet.
-        const coffee = yield* createProduct(seller, 'KAVA', 'cz.vat.standard', 10_000);
-        const tea = yield* createProduct(seller, 'CAJ', 'cz.vat.reduced', 5000);
-
-        const staffView = yield* records(seller, { ordersLimit: 0, summary: true });
-        expect(staffView.sellerVatRegime).toEqual(Option.some('VAT_PAYER'));
-        expect(staffView.taxRates?.map((rate) => [rate.code, rate.ratePercent])).toEqual([['cz.vat.standard', 21]]);
-        const staffCoffee = staffView.products.find((product) => product.id === coffee);
-        expect(staffCoffee).toMatchObject({ grossPriceMinor: 12_100, taxClassificationCode: 'cz.vat.standard' });
-        expect(staffView.products.find((product) => product.id === tea)?.grossPriceMinor).toBeUndefined();
-
-        const storefrontCards = () =>
-          records(seller, { storefront: true, storefrontCatalog: { fields: 'card' } }).pipe(
-            Effect.map((response) =>
-              response.products.map((product) => [product.id, product.vatRate, product.grossPriceMinor]),
-            ),
-          );
-        expect(yield* storefrontCards()).toEqual([[coffee, 21, 12_100]]);
-
-        const place = Effect.fn('MerchandiseTaxRoots.place')(function* place(
-          company: Company,
-          lines: readonly {
-            readonly expectedUnitPriceMinor: number;
-            readonly productId: string;
-            readonly quantity: number;
-          }[],
-        ) {
-          const payload = Schema.decodeUnknownSync(PlaceStorefrontOrderPayloadSchema)({
-            command: {
-              _tag: 'PlaceStorefrontOrder',
-              clientRequestId: yield* uuid,
-              contact: { email: 'zakaznik@example.cz', name: 'Zákazník' },
-              deliveryAddress: { city: 'Praha', postalCode: '11000', street: 'Václavské náměstí 1' },
-              lines,
-              shippingMethod: 'PPL',
+    const createRule = Effect.fn('MerchandiseTaxRoots.createRule')(function* createRule(
+      code: 'cz.vat.reduced' | 'cz.vat.standard',
+      ratePercent: string,
+    ) {
+      return yield* through(
+        executeCreateTaxRuleWithAuthorization(
+          {
+            initialRevision: {
+              compositionKind: 'EXCLUSIVE',
+              effectiveFrom,
+              jurisdiction: 'CZ_DOMESTIC',
+              ratePercent,
+              taxClassificationCode: code,
+              treatmentCategory: 'TAXABLE',
             },
-            expectedRevision: 0,
-          });
-          const result = yield* through(
-            executePlaceStorefrontOrderWithAuthorization(
-              payload,
-              yield* assertion(company.storefront, company, 'merchandise'),
-              yield* correlation,
-              yield* writeOptions,
-            ),
-          );
-          if ('proposalId' in result || result.storefrontOrder === undefined) {
-            return yield* Effect.die('PlaceStorefrontOrder answered no storefront order');
-          }
-          return result.storefrontOrder;
-        });
+            meaningKind: 'VAT_RATE',
+            provenanceRef: 'zakon-235-2004',
+            reason: 'Czech VAT rate for the selling company',
+            stableCode: code,
+          },
+          yield* assertion(seller.author, seller, 'tax'),
+          yield* correlation,
+          yield* taxWrite,
+        ),
+      );
+    });
+    // Tax: the standard rule and the payer regime; the reduced rule is added later.
+    const standard = yield* createRule('cz.vat.standard', '21');
+    yield* through(
+      executeDeclareSellerVatRegimeWithAuthorization(
+        { effectiveFrom, expectedCurrentRevision: 0, reason: 'Plátce DPH od založení', regime: 'VAT_PAYER' },
+        yield* assertion(seller.author, seller, 'tax'),
+        yield* correlation,
+        yield* taxWrite,
+      ),
+    );
 
-        // The reduced product cannot be sold: no rule in Tax. The storefront gets a readable issue, nothing is saved.
-        const refused = yield* place(seller, [{ expectedUnitPriceMinor: 5000, productId: tea, quantity: 1 }]);
-        expect(refused.outcome).toBe('REJECTED');
-        expect(refused.issues).toEqual([
-          expect.objectContaining({
-            code: 'PRICE_UNAVAILABLE',
-            message: expect.stringContaining('není v daních firmy platné pravidlo'),
-            productId: tea,
-          }),
-        ]);
+    const records = Effect.fn('MerchandiseTaxRoots.records')(function* records(
+      company: Company,
+      view: Parameters<typeof executeRecordsWithAuthorization>[0]['view'],
+    ) {
+      return yield* through(
+        executeRecordsWithAuthorization(
+          view === undefined ? {} : { view },
+          yield* assertion(company.staff, company, 'merchandise'),
+          yield* correlation,
+          merchandiseOptions,
+        ),
+      );
+    });
+    const createProduct = Effect.fn('MerchandiseTaxRoots.createProduct')(function* createProduct(
+      company: Company,
+      sku: string,
+      taxClassificationCode: 'cz.vat.reduced' | 'cz.vat.standard',
+      priceMinor: number,
+    ) {
+      const before = yield* records(company, { limit: 0, ordersLimit: 0, summary: true });
+      const created = yield* through(
+        executeApplyCommandWithAuthorization(
+          {
+            command: {
+              _tag: 'CreateProduct',
+              active: true,
+              category: 'Káva',
+              lowStockThreshold: 0,
+              name: `Produkt ${sku}`,
+              priceMinor,
+              sku,
+              taxClassificationCode,
+              unit: 'ks',
+            },
+            expectedRevision: before.revision,
+          },
+          yield* assertion(company.staff, company, 'merchandise'),
+          yield* correlation,
+          yield* writeOptions,
+        ),
+      );
+      const [entityId] = 'proposalId' in created ? [] : created.entityIds;
+      if (entityId === undefined || 'proposalId' in created) {
+        return yield* Effect.die('CreateProduct returned no product');
+      }
+      const productId = yield* Schema.decodeUnknownEffect(ProductIdSchema)(entityId);
+      yield* through(
+        executeRecordStockMovementWithAuthorization(
+          {
+            command: { _tag: 'RecordStockMovement', delta: 10, productId, reason: 'RECEIPT' },
+            expectedRevision: created.revision,
+          },
+          yield* assertion(company.staff, company, 'merchandise'),
+          yield* correlation,
+          yield* writeOptions,
+        ),
+      );
+      return productId;
+    });
 
-        // Tax gets the reduced rule; after a resync the reduced product (no gross stored yet) sells at net plus 12 %.
-        const reduced = yield* createRule('cz.vat.reduced', '12');
-        const beforeSync = yield* records(seller, { limit: 0, ordersLimit: 0, summary: true });
-        const synced = yield* through(
-          executeManageCatalogWithAuthorization(
-            { command: { _tag: 'SyncTaxRates' }, expectedRevision: beforeSync.revision },
-            yield* assertion(seller.staff, seller, 'merchandise'),
-            yield* correlation,
-            yield* writeOptions,
-          ),
-        );
-        expect('proposalId' in synced ? undefined : synced.revision).toBe(beforeSync.revision + 1);
-        expect(Arr.sort(yield* storefrontCards(), byProduct)).toEqual(
-          Arr.sort(
-            [
-              [coffee, 21, 12_100],
-              [tea, 12, 5600],
-            ],
-            byProduct,
-          ),
-        );
+    // Staff create one standard and one reduced product; the reduced one has no rule in Tax yet.
+    const coffee = yield* createProduct(seller, 'KAVA', 'cz.vat.standard', 10_000);
+    const tea = yield* createProduct(seller, 'CAJ', 'cz.vat.reduced', 5000);
 
-        // The Storefront client places both; each line keeps its rate, classification and Tax rule revision.
-        const placed = yield* place(seller, [
-          { expectedUnitPriceMinor: 10_000, productId: coffee, quantity: 1 },
-          { expectedUnitPriceMinor: 5000, productId: tea, quantity: 2 },
-        ]);
-        expect(placed.outcome).toBe('PLACED');
-        const orderId = yield* Effect.fromNullishOr(placed.orderId);
-        const orders = yield* records(seller, { orderId, summary: true });
-        const [order] = orders.orders;
-        expect(
-          order?.lines.map((line) => [
-            line.productId,
-            line.vatRate,
-            line.taxClassificationCode,
-            line.taxRuleRevisionId,
-          ]),
-        ).toEqual([
-          [coffee, 21, 'cz.vat.standard', standard.initialRevisionRef.resourceId],
-          [tea, 12, 'cz.vat.reduced', reduced.initialRevisionRef.resourceId],
-        ]);
-        expect(order?.shipping?.vatRate).toBe(21);
-        // Net first: 100 Kč + 21 % and 2 × 50 Kč + 12 % (121 + 112 Kč), plus PPL's fixed 129 Kč.
-        expect(order?.totalMinor).toBe(12_100 + 2 * 5600 + 12_900);
+    const staffView = yield* records(seller, { ordersLimit: 0, summary: true });
+    expect(staffView.sellerVatRegime).toEqual(Option.some('VAT_PAYER'));
+    expect(staffView.taxRates?.map((rate) => [rate.code, rate.ratePercent])).toEqual([['cz.vat.standard', 21]]);
+    const staffCoffee = staffView.products.find((product) => product.id === coffee);
+    expect(staffCoffee).toMatchObject({ grossPriceMinor: 12_100, taxClassificationCode: 'cz.vat.standard' });
+    expect(staffView.products.find((product) => product.id === tea)?.grossPriceMinor).toBeUndefined();
 
-        // Without Tax installed nothing can be sold: products save, the order is refused with a clear reason.
-        const loose = yield* createProduct(taxless, 'BEZ-DANI', 'cz.vat.standard', 10_000);
-        const taxlessView = yield* records(taxless, { ordersLimit: 0, summary: true });
-        expect(taxlessView.taxRates).toEqual([]);
-        expect(taxlessView.products.find((product) => product.id === loose)?.grossPriceMinor).toBeUndefined();
-        const notInstalled = yield* place(taxless, [{ expectedUnitPriceMinor: 10_000, productId: loose, quantity: 1 }]);
-        expect(notInstalled.outcome).toBe('REJECTED');
-        expect(notInstalled.issues).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              code: 'PRICE_UNAVAILABLE',
-              message: expect.stringContaining('daně firmy nejsou dostupné'),
-            }),
-          ]),
-        );
+    const storefrontCards = () =>
+      records(seller, { storefront: true, storefrontCatalog: { fields: 'card' } }).pipe(
+        Effect.map((response) =>
+          response.products.map((product) => [product.id, product.vatRate, product.grossPriceMinor]),
+        ),
+      );
+    expect(yield* storefrontCards()).toEqual([[coffee, 21, 12_100]]);
+
+    const place = Effect.fn('MerchandiseTaxRoots.place')(function* place(
+      company: Company,
+      lines: readonly {
+        readonly expectedUnitPriceMinor: number;
+        readonly productId: string;
+        readonly quantity: number;
+      }[],
+    ) {
+      const payload = yield* Schema.decodeUnknownEffect(PlaceStorefrontOrderPayloadSchema)({
+        command: {
+          _tag: 'PlaceStorefrontOrder',
+          clientRequestId: yield* uuid,
+          contact: { email: 'zakaznik@example.cz', name: 'Zákazník' },
+          deliveryAddress: { city: 'Praha', postalCode: '11000', street: 'Václavské náměstí 1' },
+          lines,
+          shippingMethod: 'PPL',
+        },
+        expectedRevision: 0,
+      });
+      const result = yield* through(
+        executePlaceStorefrontOrderWithAuthorization(
+          payload,
+          yield* assertion(company.storefront, company, 'merchandise'),
+          yield* correlation,
+          yield* writeOptions,
+        ),
+      );
+      if ('proposalId' in result || result.storefrontOrder === undefined) {
+        return yield* Effect.die('PlaceStorefrontOrder answered no storefront order');
+      }
+      return result.storefrontOrder;
+    });
+
+    // The reduced product cannot be sold: no rule in Tax. The storefront gets a readable issue, nothing is saved.
+    const refused = yield* place(seller, [{ expectedUnitPriceMinor: 5000, productId: tea, quantity: 1 }]);
+    expect(refused.outcome).toBe('REJECTED');
+    expect(refused.issues).toEqual([
+      expect.objectContaining({
+        code: 'PRICE_UNAVAILABLE',
+        message: expect.stringContaining('není v daních firmy platné pravidlo'),
+        productId: tea,
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-  180_000,
+    ]);
+
+    // Tax gets the reduced rule; after a resync the reduced product (no gross stored yet) sells at net plus 12 %.
+    const reduced = yield* createRule('cz.vat.reduced', '12');
+    const beforeSync = yield* records(seller, { limit: 0, ordersLimit: 0, summary: true });
+    const synced = yield* through(
+      executeManageCatalogWithAuthorization(
+        { command: { _tag: 'SyncTaxRates' }, expectedRevision: beforeSync.revision },
+        yield* assertion(seller.staff, seller, 'merchandise'),
+        yield* correlation,
+        yield* writeOptions,
+      ),
+    );
+    expect('proposalId' in synced ? undefined : synced.revision).toBe(beforeSync.revision + 1);
+    expect(Arr.sort(yield* storefrontCards(), byProduct)).toEqual(
+      Arr.sort(
+        [
+          [coffee, 21, 12_100],
+          [tea, 12, 5600],
+        ],
+        byProduct,
+      ),
+    );
+
+    // The Storefront client places both; each line keeps its rate, classification and Tax rule revision.
+    const placed = yield* place(seller, [
+      { expectedUnitPriceMinor: 10_000, productId: coffee, quantity: 1 },
+      { expectedUnitPriceMinor: 5000, productId: tea, quantity: 2 },
+    ]);
+    expect(placed.outcome).toBe('PLACED');
+    const orderId = yield* Effect.fromNullishOr(placed.orderId);
+    const orders = yield* records(seller, { orderId, summary: true });
+    const [order] = orders.orders;
+    expect(
+      order?.lines.map((line) => [line.productId, line.vatRate, line.taxClassificationCode, line.taxRuleRevisionId]),
+    ).toEqual([
+      [coffee, 21, 'cz.vat.standard', standard.initialRevisionRef.resourceId],
+      [tea, 12, 'cz.vat.reduced', reduced.initialRevisionRef.resourceId],
+    ]);
+    expect(order?.shipping?.vatRate).toBe(21);
+    // Net first: 100 Kč + 21 % and 2 × 50 Kč + 12 % (121 + 112 Kč), plus PPL's fixed 129 Kč.
+    expect(order?.totalMinor).toBe(12_100 + 2 * 5600 + 12_900);
+
+    // Without Tax installed nothing can be sold: products save, the order is refused with a clear reason.
+    const loose = yield* createProduct(taxless, 'BEZ-DANI', 'cz.vat.standard', 10_000);
+    const taxlessView = yield* records(taxless, { ordersLimit: 0, summary: true });
+    expect(taxlessView.taxRates).toEqual([]);
+    expect(taxlessView.products.find((product) => product.id === loose)?.grossPriceMinor).toBeUndefined();
+    const notInstalled = yield* place(taxless, [{ expectedUnitPriceMinor: 10_000, productId: loose, quantity: 1 }]);
+    expect(notInstalled.outcome).toBe('REJECTED');
+    expect(notInstalled.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'PRICE_UNAVAILABLE',
+          message: expect.stringContaining('daně firmy nejsou dostupné'),
+        }),
+      ]),
+    );
+  }),
 );
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'Merchandise sells at Tax rates through both roots, refuses what Tax cannot price and keeps each line rate',
+    () => merchandiseTaxRootsScenario,
+    180_000,
+  );
+});

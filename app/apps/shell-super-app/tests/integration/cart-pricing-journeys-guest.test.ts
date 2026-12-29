@@ -57,7 +57,6 @@ const composed = {
   makeInstalledModuleCatalogLoader,
   makeShellAuthenticationApiRuntime,
 };
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
 
 const selectionJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
   Effect.scoped(
@@ -96,7 +95,7 @@ const selectionJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
       const variantRead = yield* variant.read;
       expect(variantRead.lines.map(({ variantId }) => variantId)).toEqual([other.variantId]);
       expect(variantRead.priced.map(({ amount }) => amount)).toEqual(['120']);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -157,7 +156,7 @@ const twoLinesJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
         priced: ['180'],
         total: '180',
       });
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -250,29 +249,29 @@ const tierJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
       expect(
         Object.keys(decodeAmountsKeys(whole.text).amounts).filter((key) => /ship|deliver|freight/iu.test(key)),
       ).toEqual([]);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '900 seconds' })(
-  'the composed pricing journeys, Guest',
-  (suite) => {
-    describe('Guest', () => {
-      suite.effect(
-        'sums one selection against its stock, refuses three and three of five, and prices another Variant on its own',
-        () => selectionJourney,
-        1_800_000,
-      );
-      suite.effect(
-        'prices two lines of one Cart on their own, sums them, confirms them once and removes one',
-        () => twoLinesJourney,
-        1_800_000,
-      );
-      suite.effect(
-        'moves a Quantity Tier with the sum of one selection and needs the exact terms confirmed for it, up and down',
-        () => tierJourney,
-        1_800_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '900 seconds',
+})('the composed pricing journeys, Guest', (suite) => {
+  describe('Guest', () => {
+    suite.effect(
+      'sums one selection against its stock, refuses three and three of five, and prices another Variant on its own',
+      () => selectionJourney,
+      1_800_000,
+    );
+    suite.effect(
+      'prices two lines of one Cart on their own, sums them, confirms them once and removes one',
+      () => twoLinesJourney,
+      1_800_000,
+    );
+    suite.effect(
+      'moves a Quantity Tier with the sum of one selection and needs the exact terms confirmed for it, up and down',
+      () => tierJourney,
+      1_800_000,
+    );
+  });
+});

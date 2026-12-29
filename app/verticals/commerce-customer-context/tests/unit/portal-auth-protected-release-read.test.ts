@@ -3,7 +3,7 @@ import {
   PortalAuthProtectedReleaseRequestSchema,
   PortalAuthProtectedReleaseResponseSchema,
 } from '@app/portal-auth-contracts/portal-auth-protected-release';
-import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -85,9 +85,11 @@ const withHandoff = Effect.suspend(() => {
   offered.unreadable = false;
   offered.value = probing('CURRENT');
   current.store = makeCommunicationStoreDouble().service;
-  return Effect.gen(function* handoff() {
-    return yield* CommercePortalAuthProtectedHandoff;
-  }).pipe(Effect.provide(protectedHandoffLayer(probe).pipe(Layer.provide(communicationStoreLayers(current.store)))));
+  return Effect.scoped(
+    Layer.build(protectedHandoffLayer(probe).pipe(Layer.provide(communicationStoreLayers(current.store)))).pipe(
+      Effect.map(Context.get(CommercePortalAuthProtectedHandoff)),
+    ),
+  );
 });
 
 /** Holds the issuance with its request, without any decision of Communications recorded yet. */
@@ -154,7 +156,7 @@ describe('The Portal Auth protected release Read (#1632, #1633)', () => {
           expect(printed).not.toContain(ADDRESS);
           expect(printed).not.toContain(secret);
         }
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect("refuses another flow's slot and another flow's issuance (#1633 'completion requests another slot')", () =>
@@ -178,7 +180,7 @@ describe('The Portal Auth protected release Read (#1632, #1633)', () => {
           slot: 'api_key',
         }),
       ).toThrow();
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('checks the lifecycle again at release and refuses every ended issuance with its own reason', () =>
@@ -207,7 +209,7 @@ describe('The Portal Auth protected release Read (#1632, #1633)', () => {
         refused('SOURCE_SUPERSEDED'),
       );
       expect(yield* releaseOf(handoff, { issuanceRef: 'pa-unknown' })).toStrictEqual(refused('SOURCE_NOT_RESUMABLE'));
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect(
@@ -242,7 +244,7 @@ describe('The Portal Auth protected release Read (#1632, #1633)', () => {
             issuanceRef: 'pa-b',
           }),
         ).toStrictEqual(ineligible);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect(
@@ -259,7 +261,7 @@ describe('The Portal Auth protected release Read (#1632, #1633)', () => {
         expect(yield* releaseOf(handoff, { flow: 'reset-password', issuanceRef: 'pa-n' })).toStrictEqual(
           refused('SOURCE_STATE_INELIGIBLE'),
         );
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect(
@@ -282,7 +284,7 @@ describe('The Portal Auth protected release Read (#1632, #1633)', () => {
         // each intent still keeps its own first content
         expect(yield* ofIntent('intent-A', 'digest-B')).toStrictEqual(refused('SOURCE_STATE_INELIGIBLE'));
         expect(yield* ofIntent('intent-B', 'digest-A')).toStrictEqual(refused('SOURCE_STATE_INELIGIBLE'));
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect(
@@ -303,12 +305,14 @@ describe('The Portal Auth protected release Read (#1632, #1633)', () => {
           retryMillis: 1000,
           tenantId: TENANT,
         }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              communicationStoreLayers(current.store),
-              Layer.succeed(CommercePortalAuthCommunicationRequestSubmitter, {
-                submit: () => Effect.succeed({ outcome: 'RELAYED' as const }),
-              }),
+          Effect.provideContext(
+            yield* Layer.build(
+              Layer.mergeAll(
+                communicationStoreLayers(current.store),
+                Layer.succeed(CommercePortalAuthCommunicationRequestSubmitter, {
+                  submit: () => Effect.succeed({ outcome: 'RELAYED' as const }),
+                }),
+              ),
             ),
           ),
         );
@@ -316,11 +320,9 @@ describe('The Portal Auth protected release Read (#1632, #1633)', () => {
         const failure = yield* Effect.flip(releaseOf(handoff, { issuanceRef: 'pa-r' }));
         expect(Schema.is(Schema.instanceOf(ReadHandlerUnavailable))(failure)).toBe(true);
         // the source worker reports Communications' decision: the same release is now served
-        const reporter = yield* CommercePortalAuthCommunicationDecisionReporter.pipe(
-          Effect.provide(
-            communicationDecisionReporterLayer.pipe(Layer.provide(communicationStoreLayers(current.store))),
-          ),
-        );
+        const reporter = yield* Layer.build(
+          communicationDecisionReporterLayer.pipe(Layer.provide(communicationStoreLayers(current.store))),
+        ).pipe(Effect.map(Context.get(CommercePortalAuthCommunicationDecisionReporter)));
         yield* reporter.decided(request, {
           decision: {
             intents: [{ intentId: BINDING.intentId, status: 'PENDING_HANDOFF' }],
@@ -335,7 +337,7 @@ describe('The Portal Auth protected release Read (#1632, #1633)', () => {
           binding: BINDING,
           kind: 'RELEASED',
         });
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect('an Auth that cannot answer is unavailable, never a refusal, and releases nothing', () =>
@@ -359,6 +361,6 @@ describe('The Portal Auth protected release Read (#1632, #1633)', () => {
         ),
       );
       expect(Schema.is(Schema.instanceOf(ReadHandlerUnavailable))(none)).toBe(true);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 });

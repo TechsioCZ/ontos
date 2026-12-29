@@ -5,7 +5,7 @@ import { contentSecurityPolicy, inlineScriptHashSources } from '@app/storefront-
 import { MediaDelivery } from '@app/storefront-foundation/render';
 
 import { referenceDeployment } from '@app/storefront-foundation/testing';
-import { ConfigProvider, Effect, Exit, FiberSet, Option, Redacted, Result } from 'effect';
+import { Layer, Context, ConfigProvider, Effect, Exit, FiberSet, Option, Redacted, Result } from 'effect';
 import { Digest } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { Hono } from 'hono';
@@ -66,7 +66,9 @@ const serve = (
 ) => {
   const world = storefrontWorld({}, undefined, undefined, scriptHashes);
   return Effect.gen(function* serveOnce() {
-    const run = yield* FiberSet.makeRuntimePromise<GuardServices>();
+    const run = yield* FiberSet.makeRuntimePromise<GuardServices>().pipe(
+      Effect.provideContext(yield* Layer.build(world.layer)),
+    );
     const seen: Request[] = [];
     const app = new Hono();
     configure(app);
@@ -80,7 +82,7 @@ const serve = (
         await app.request(`https://shop.example.test${path}`, { headers: { host: 'shop.example.test' }, ...init }),
     );
     return { network: world.network, response, seen };
-  }).pipe(Effect.provide(world.layer));
+  });
 };
 
 const page = (): Response =>
@@ -145,7 +147,9 @@ it.effect(
     }),
 );
 
-const templateHashes = inlineScriptHashSources(TEMPLATE_SCRIPTS.join('')).pipe(Effect.provide(Digest.layerWebCrypto));
+const templateHashes = Effect.flatMap(Layer.build(Digest.layerWebCrypto), (crypto) =>
+  Effect.provideContext(inlineScriptHashSources(TEMPLATE_SCRIPTS.join('')), crypto),
+);
 
 it.effect(
   'renders under the nonce of the response and states it in the policy, so the framework writes it itself',
@@ -280,7 +284,7 @@ it.effect('answers 503 when the framework rejects, and the rejection is not a de
     const world = storefrontWorld();
     const { context, state } = fakeContext();
     const answer = yield* guardStorefrontRequest(context, () => Promise.reject(new Error('render exploded'))).pipe(
-      Effect.provide(world.layer),
+      Effect.provideContext(yield* Layer.build(world.layer)),
       Effect.exit,
     );
     expect(Exit.isSuccess(answer) && Option.isNone(answer.value)).toBe(true);
@@ -299,7 +303,9 @@ it.effect('redacts what the framework logs about a request before its logger see
     const monitors: GuardMonitors = { debug: level, error: level, info: level, trace: level, warn: level };
     const world = storefrontWorld();
     const { context } = fakeContext(monitors);
-    yield* guardStorefrontRequest(context, () => Promise.resolve()).pipe(Effect.provide(world.layer));
+    yield* guardStorefrontRequest(context, () => Promise.resolve()).pipe(
+      Effect.provideContext(yield* Layer.build(world.layer)),
+    );
     monitors.error(
       'Server Error - EINTER, error = %s, req.url = %s, req.headers = %o',
       'boom with Bearer sekret-token',
@@ -329,10 +335,9 @@ const homepageUsesOf = (count: number) =>
   Array.from({ length: count }, (_, index) => ({ scope: { kind: 'TENANT' } as const, useKey: `use-${index}` }));
 
 const startupWith = (count: number) =>
-  checkStorefrontStartup.pipe(
-    Effect.provide(referenceDeployment({ homepageUses: homepageUsesOf(count) })),
-    Effect.result,
-  );
+  Effect.flatMap(Layer.build(referenceDeployment({ homepageUses: homepageUsesOf(count) })), (services) =>
+    Effect.provideContext(checkStorefrontStartup, services),
+  ).pipe(Effect.result);
 
 it.effect('refuses to start a deployment whose fullest page cannot be read inside a page’s call budget', () =>
   Effect.gen(function* budget() {
@@ -380,7 +385,7 @@ it.effect(
       const rendered = fixture('modern-ssr-homepage');
       const policy = contentSecurityPolicy({
         scriptHashes: yield* inlineScriptHashSources(fixture('modern-template-homepage')).pipe(
-          Effect.provide(Digest.layerWebCrypto),
+          Effect.provideContext(yield* Layer.build(Digest.layerWebCrypto)),
         ),
         scriptNonce: 'NONCE',
       });
@@ -400,17 +405,15 @@ it.effect(
 const mediaDeployment = (base?: string) => {
   const env: Record<string, string> = base === undefined ? {} : { [CORE_MEDIA_PUBLIC_BASE_URL_ENV]: base };
   return Effect.gen(function* started() {
-    const security = yield* StorefrontSecurity;
-    const delivery = yield* MediaDelivery;
+    const services = yield* Layer.build(Layer.merge(StorefrontSecurity.layer, storefrontMediaDelivery));
+    const security = Context.get(services, StorefrontSecurity);
+    const delivery = Context.get(services, MediaDelivery);
     const state = yield* delivery.stateOf({
       assetId: '00000000-0000-4000-8000-000000000070',
       publicId: '00000000-0000-4000-8000-000000000080',
     });
     return { policy: contentSecurityPolicy(security), state };
-  }).pipe(
-    Effect.provide([StorefrontSecurity.layer, storefrontMediaDelivery]),
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
-  );
+  }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })));
 };
 
 it.effect('allows images of the stated Media base and of no other origin, and delivers below it', () =>

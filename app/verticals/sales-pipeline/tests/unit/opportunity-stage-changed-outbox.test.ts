@@ -9,7 +9,7 @@ import {
   LegalEntityCandidates,
 } from '@app/core-runtime/access/enforcement';
 import { bindActionTestServices, makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 import {
   OutboxPayloadSchema,
   opportunityStageChangedIdempotencyKey,
@@ -152,7 +152,7 @@ const runCommand = Effect.fn('runCommand')(function* runCommand(state: SalesPipe
   };
   const result = yield* harness.runtime
     .runAction(input)
-    .pipe(Effect.provideContext(gate.context), Effect.provide(UnrecordedStaffWritersLive));
+    .pipe(Effect.provideContext(gate.context), Effect.provideContext(unrecordedStaffContext));
   // The original preparation asks for LIST/read and write separately. These commands require
   // only this Action's write capability; the fixture grants neither all reads nor unrelated writes.
   expect(gate.accessDecision.askedLists).toHaveLength(1);
@@ -169,7 +169,7 @@ const runCommand = Effect.fn('runCommand')(function* runCommand(state: SalesPipe
   ).toBe(true);
   const replay = yield* harness.runtime
     .runAction(input)
-    .pipe(Effect.provideContext(gate.context), Effect.provide(UnrecordedStaffWritersLive), Effect.flip);
+    .pipe(Effect.provideContext(gate.context), Effect.provideContext(unrecordedStaffContext), Effect.flip);
   expect(Schema.is(ActionAlreadyCommitted)(replay)).toBe(true);
   expect(harness.snapshot().committed).toHaveLength(1);
   expect(harness.snapshot().transactionCount).toBe(1);
@@ -329,7 +329,7 @@ it.effect('missing or unavailable write authority and denied entrusted fields ca
           registration: applyCommandAction,
           transport: { correlationId: 'outbox-denied', idempotencyKey: `outbox-denied-${outcome}` },
         })
-        .pipe(Effect.provideContext(gate.context), Effect.provide(UnrecordedStaffWritersLive), Effect.flip);
+        .pipe(Effect.provideContext(gate.context), Effect.provideContext(unrecordedStaffContext), Effect.flip);
       expect(
         Predicate.isTagged(
           failure,

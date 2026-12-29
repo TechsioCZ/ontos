@@ -1,5 +1,5 @@
 import { NodeServices } from '@effect/platform-node';
-import { Effect, Option, Result } from 'effect';
+import { Layer, Effect, Option, Result } from 'effect';
 import { Command } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
@@ -156,134 +156,137 @@ const run = (flags: Parameters<typeof configureDemoGroups>[1], ...replies: objec
         },
         flags,
       ),
-    );
+    ).pipe(Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)));
     expect(replies).toHaveLength(0);
     if (Result.isFailure(result)) {
       expect(result.failure).toBeInstanceOf(ConfigurationRefused);
     }
     return { actions, result };
-  }).pipe(
-    Effect.provide(FetchHttpClient.layer),
-    Effect.provideService(FetchHttpClient.Fetch, fetch),
-    Effect.provide(SecureRandom.layerWebCrypto),
-  );
+  }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
 };
 
-it.live(
-  'no arguments and --inspect select read-only mode; combining --inspect and --apply never runs the handler',
-  () =>
-    Effect.gen(function* parseFlags() {
-      const writes: boolean[] = [];
-      const command = Command.withHandler(storefrontConfigurationCommand, (flags) =>
-        Effect.sync(() => {
-          writes.push(flags.apply);
-        }),
-      );
-      const parse = Command.runWith(command, { version: '1.0.0' });
-      yield* parse([]);
-      yield* parse(['--inspect']);
-      yield* parse(['--apply']);
-      expect(yield* Effect.flip(parse(['--inspect', '--apply']))).toBeInstanceOf(ConfigurationRefused);
-      expect(writes).toEqual([false, false, true]);
-    }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'no arguments and --inspect select read-only mode; combining --inspect and --apply never runs the handler',
+    () =>
+      Effect.gen(function* parseFlags() {
+        const writes: boolean[] = [];
+        const command = Command.withHandler(storefrontConfigurationCommand, (flags) =>
+          Effect.sync(() => {
+            writes.push(flags.apply);
+          }),
+        );
+        const parse = Command.runWith(command, { version: '1.0.0' });
+        yield* parse([]);
+        yield* parse(['--inspect']);
+        yield* parse(['--apply']);
+        expect(yield* Effect.flip(parse(['--inspect', '--apply']))).toBeInstanceOf(ConfigurationRefused);
+        expect(writes).toEqual([false, false, true]);
+      }),
+  );
+});
 
-it.live(
-  're-activates the provisioned Demo patch without pinning inherited defaults or accepting a different saved patch',
-  () =>
-    Effect.gen(function* provisioned() {
-      const { after, before, history, updated } = yield* fixture('deployed');
-      const { actions, result } = yield* run(
-        apply,
-        before,
-        { items: [], next: 'older' },
-        history,
-        saved,
-        updated,
-        ready,
-        activated,
-        after,
-      );
-      expect(Result.getOrThrow(result).revisionId).toBe(revisionId);
-      expect(actions[0]).toEqual({
-        path: 'save-storefront-search-configuration-draft',
-        payload: { expectedDraftVersion: 7, options: [{ ...target, options: reactivated }], target },
-      });
-      const different = yield* fixture('custom');
-      const refused = yield* run(apply, before, history, saved, different.updated);
-      expect(Result.isFailure(refused.result)).toBe(true);
-      expect(refused.actions).toEqual([actions[0]]);
-    }),
-);
-
-it.live(
-  'only changes the four group leaves, validates and activates the exact saved revision, and verifies readback',
-  () =>
-    Effect.gen(function* activate() {
-      const { after, before, history, updated } = yield* fixture();
-      const { actions, result } = yield* run(apply, before, history, saved, updated, ready, activated, after);
-      expect(Result.getOrThrow(result)).toEqual({ generation: 5, revisionId, state: 'activated and verified' });
-      expect(actions).toEqual([
-        {
+it.layer(FetchHttpClient.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    're-activates the provisioned Demo patch without pinning inherited defaults or accepting a different saved patch',
+    () =>
+      Effect.gen(function* provisioned() {
+        const { after, before, history, updated } = yield* fixture('deployed');
+        const { actions, result } = yield* run(
+          apply,
+          before,
+          { items: [], next: 'older' },
+          history,
+          saved,
+          updated,
+          ready,
+          activated,
+          after,
+        );
+        expect(Result.getOrThrow(result).revisionId).toBe(revisionId);
+        expect(actions[0]).toEqual({
           path: 'save-storefront-search-configuration-draft',
-          payload: { expectedDraftVersion: 7, options: [{ ...target, options: enabled }], target },
-        },
-        { path: 'validate-storefront-search-configuration', payload: { expectedGeneration: 4, revisionId, target } },
-        {
-          path: 'activate-storefront-search-configuration',
-          payload: {
-            expectedGeneration: 4,
-            operation: { kind: 'ACTIVATE', revisionId, validationId },
-            storefrontAppId: target.storefrontAppId,
-          },
-        },
-      ]);
-      const changed = { ...after, options: { ...after.options, defaultSort: 'TITLE_ASC' } };
-      const mismatch = yield* run(apply, before, history, saved, updated, ready, activated, changed);
-      expect(Result.isFailure(mismatch.result)).toBe(true);
-    }),
-);
-
-it.live(
-  'inspection and already-enabled retries are read-only; refuses newer drafts and unseen locale layers before save',
-  () =>
-    Effect.gen(function* preflight() {
-      const { after, before, history, pending, updated } = yield* fixture();
-      const hidden = yield* fixture('hidden-locale');
-      const plan = yield* run({ ...apply, apply: false }, before, history);
-      const done = yield* run(apply, after, updated);
-      expect(Result.getOrThrow(plan.result).state).toBe('would enable categories and content');
-      expect(Result.getOrThrow(done.result).state).toBe('already enabled');
-      expect([...plan.actions, ...done.actions]).toEqual([]);
-      for (const refused of [
-        yield* run(apply, pending, updated),
-        yield* run(apply, hidden.before, hidden.history),
-        yield* run({ ...resume, resumeRevision: Option.some(activeId) }, pending, updated, updated),
-      ]) {
+          payload: { expectedDraftVersion: 7, options: [{ ...target, options: reactivated }], target },
+        });
+        const different = yield* fixture('custom');
+        const refused = yield* run(apply, before, history, saved, different.updated);
         expect(Result.isFailure(refused.result)).toBe(true);
-        expect(refused.actions).toEqual([]);
-      }
-    }),
-);
+        expect(refused.actions).toEqual([actions[0]]);
+      }),
+  );
 
-it.live(
-  'resumes only the exact pending edit without resaving; blocked, foreign or stale validation never activates',
-  () =>
-    Effect.gen(function* revalidate() {
-      const { after, pending, updated } = yield* fixture();
-      for (const verdict of [
-        { ...ready, outcome: 'BLOCKED', problems: ['PROFILE_GENERATION_REQUIRED'] },
-        { ...ready, revisionId: activeId },
-        { ...ready, observedGeneration: 5 },
-      ]) {
-        const { actions, result } = yield* run(resume, pending, updated, updated, verdict);
-        expect(Result.isFailure(result)).toBe(true);
+  suite.effect(
+    'only changes the four group leaves, validates and activates the exact saved revision, and verifies readback',
+    () =>
+      Effect.gen(function* activate() {
+        const { after, before, history, updated } = yield* fixture();
+        const { actions, result } = yield* run(apply, before, history, saved, updated, ready, activated, after);
+        expect(Result.getOrThrow(result)).toEqual({ generation: 5, revisionId, state: 'activated and verified' });
         expect(actions).toEqual([
+          {
+            path: 'save-storefront-search-configuration-draft',
+            payload: { expectedDraftVersion: 7, options: [{ ...target, options: enabled }], target },
+          },
           { path: 'validate-storefront-search-configuration', payload: { expectedGeneration: 4, revisionId, target } },
+          {
+            path: 'activate-storefront-search-configuration',
+            payload: {
+              expectedGeneration: 4,
+              operation: { kind: 'ACTIVATE', revisionId, validationId },
+              storefrontAppId: target.storefrontAppId,
+            },
+          },
         ]);
-      }
-      const success = yield* run(resume, pending, updated, updated, ready, activated, after);
-      expect(Result.getOrThrow(success.result).revisionId).toBe(revisionId);
-      expect(success.actions).toHaveLength(2);
-    }),
-);
+        const changed = { ...after, options: { ...after.options, defaultSort: 'TITLE_ASC' } };
+        const mismatch = yield* run(apply, before, history, saved, updated, ready, activated, changed);
+        expect(Result.isFailure(mismatch.result)).toBe(true);
+      }),
+  );
+
+  suite.effect(
+    'inspection and already-enabled retries are read-only; refuses newer drafts and unseen locale layers before save',
+    () =>
+      Effect.gen(function* preflight() {
+        const { after, before, history, pending, updated } = yield* fixture();
+        const hidden = yield* fixture('hidden-locale');
+        const plan = yield* run({ ...apply, apply: false }, before, history);
+        const done = yield* run(apply, after, updated);
+        expect(Result.getOrThrow(plan.result).state).toBe('would enable categories and content');
+        expect(Result.getOrThrow(done.result).state).toBe('already enabled');
+        expect([...plan.actions, ...done.actions]).toEqual([]);
+        for (const refused of [
+          yield* run(apply, pending, updated),
+          yield* run(apply, hidden.before, hidden.history),
+          yield* run({ ...resume, resumeRevision: Option.some(activeId) }, pending, updated, updated),
+        ]) {
+          expect(Result.isFailure(refused.result)).toBe(true);
+          expect(refused.actions).toEqual([]);
+        }
+      }),
+  );
+
+  suite.effect(
+    'resumes only the exact pending edit without resaving; blocked, foreign or stale validation never activates',
+    () =>
+      Effect.gen(function* revalidate() {
+        const { after, pending, updated } = yield* fixture();
+        for (const verdict of [
+          { ...ready, outcome: 'BLOCKED', problems: ['PROFILE_GENERATION_REQUIRED'] },
+          { ...ready, revisionId: activeId },
+          { ...ready, observedGeneration: 5 },
+        ]) {
+          const { actions, result } = yield* run(resume, pending, updated, updated, verdict);
+          expect(Result.isFailure(result)).toBe(true);
+          expect(actions).toEqual([
+            {
+              path: 'validate-storefront-search-configuration',
+              payload: { expectedGeneration: 4, revisionId, target },
+            },
+          ]);
+        }
+        const success = yield* run(resume, pending, updated, updated, ready, activated, after);
+        expect(Result.getOrThrow(success.result).revisionId).toBe(revisionId);
+        expect(success.actions).toHaveLength(2);
+      }),
+  );
+});

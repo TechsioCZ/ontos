@@ -56,7 +56,7 @@ const answersContext = Effect.fn(function* answersContext(world: World) {
   expect(answer.headers.get('cache-control')).toBe('no-store');
   expect(answer.headers.get('x-correlation-id')).toBe('d24-composed');
   const choice = { channel: 'B2C', marketId: world.marketId, sellingLegalEntityId: world.companyA };
-  expect(Schema.decodeUnknownSync(ContextSchema)(answer.text)).toStrictEqual({
+  expect(yield* Schema.decodeUnknownEffect(ContextSchema)(answer.text)).toStrictEqual({
     channel: 'B2C',
     choices: [choice],
     market: { marketId: world.marketId, selectionSource: 'SOLE_ELIGIBLE', sellingLegalEntityId: world.companyA },
@@ -67,7 +67,7 @@ const answersContext = Effect.fn(function* answersContext(world: World) {
     query: `?marketId=${world.marketId}&sellingLegalEntityId=${world.companyA}`,
   });
   expect(selected.status, selected.text).toBe(200);
-  expect(Schema.decodeUnknownSync(ContextSchema)(selected.text).market?.selectionSource).toBe('EXPLICIT');
+  expect((yield* Schema.decodeUnknownEffect(ContextSchema)(selected.text)).market?.selectionSource).toBe('EXPLICIT');
 
   yield* expectProblem(
     world,
@@ -173,7 +173,7 @@ const expectJson = Effect.fn(function* expectJson(world: World, answer: Answer, 
   const log = answer.status === status ? '' : yield* diagnostics(world);
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status });
   expect(answer.headers.get('cache-control')).toBe('no-store');
-  expect(Schema.decodeUnknownSync(JsonSchema)(answer.text)).toStrictEqual(body);
+  expect(yield* Schema.decodeUnknownEffect(JsonSchema)(answer.text)).toStrictEqual(body);
 });
 
 interface CustomerRequests {
@@ -308,7 +308,7 @@ const servesSignedInCustomer = Effect.fn(function* servesSignedInCustomer(world:
   const added = yield* change('addresses', add, 'composed-add');
   const log = added.status === 201 ? '' : yield* diagnostics(world);
   expect({ status: added.status, text: added.text }, log).toMatchObject({ status: 201 });
-  const { address, outcome } = Schema.decodeUnknownSync(AddedSchema)(added.text);
+  const { address, outcome } = yield* Schema.decodeUnknownEffect(AddedSchema)(added.text);
   expect(outcome).toBe('ADDED');
   expect(address).toMatchObject({ label: 'Doma', postalAddress, revision: 1, source: 'COMMERCE' });
   const { addressId } = address;
@@ -348,7 +348,7 @@ const changesTheAddressBook = Effect.fn(function* changesTheAddressBook(
   const answered = Effect.fn(function* answered(answer: Answer, expected: Schema.JsonObject) {
     const log = answer.status === 200 ? '' : yield* diagnostics(world);
     expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
-    expect(Schema.decodeUnknownSync(JsonSchema)(answer.text)).toMatchObject(expected);
+    expect(yield* Schema.decodeUnknownEffect(JsonSchema)(answer.text)).toMatchObject(expected);
   });
   /** A removal answers `204` with no body; what it removed is read afterwards. */
   const removed = Effect.fn(function* removed(answer: Answer) {
@@ -831,7 +831,7 @@ const browsesProductsAnonymously = Effect.fn(function* browsesProductsAnonymousl
   expect(detailWithGuestSession.status, detailWithGuestSession.text).toBe(200);
   expect(detailWithGuestSession.headers.get('set-cookie')).toBeNull();
   expect(detailWithGuestSession.text).toBe(detail.text);
-  const product = Schema.decodeUnknownSync(ProductDetailSchema)(detail.text);
+  const product = yield* Schema.decodeUnknownEffect(ProductDetailSchema)(detail.text);
   expect(product).toMatchObject({
     channel: 'B2C',
     locale: 'en',
@@ -844,7 +844,7 @@ const browsesProductsAnonymously = Effect.fn(function* browsesProductsAnonymousl
   expect(product.variants.map(({ variantId }) => variantId)).toStrictEqual(variantIds);
   expect(product.variants.filter(({ unitId }) => unitId === undefined)).toStrictEqual([]);
   const untranslated = yield* products.detail(shown, 'locale=cs-CZ');
-  expect(Schema.decodeUnknownSync(ProductDetailSchema)(untranslated.text)).toMatchObject({
+  expect(yield* Schema.decodeUnknownEffect(ProductDetailSchema)(untranslated.text)).toMatchObject({
     notices: [{ code: 'PRODUCT_TRANSLATION_MISSING' }],
     productId: shown,
   });
@@ -1058,44 +1058,44 @@ const failsClosed = Effect.fn(function* failsClosed(world: World) {
   }
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'token -> edge -> owners: Market context, anonymous Products, a signed-in customer; refusals fail closed',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* composedStorefrontContext() {
-              const world = yield* makeWorld(accessCase, {
-                makeAuthDatabase,
-                makeAuthenticationServiceDouble,
-                makeCompositionSnapshot,
-                makeExternalIdentityProviderDeployment,
-                makeGatewayIssuerLayer,
-                makeInstalledModuleCatalogLoader,
-                makeShellAuthenticationApiRuntime,
-              });
-              yield* answersContext(world);
-              yield* namesTheCustomersProfiles(world);
-              const session = yield* servesSignedInCustomer(world);
-              yield* changesTheAddressBook(world, session);
-              yield* refusesTheCustomerElsewhere(world, session);
-              yield* deniesRevokedPermissions(world, session);
-              yield* refusesOtherCredentials(world);
-              yield* refusesOtherContexts(world);
-              const window = yield* seedShopWindow(world);
-              yield* browsesProductsAnonymously(world, window);
-              yield* answersAsIfOnlyTheVisibleExisted(world, window);
-              yield* boundsOneRequestsScan(world, window);
-              yield* refusesOtherProductRequests(world, window);
-              // The last two stop owner processes for good.
-              yield* refusesProductsWithoutAssortment(world, window);
-              yield* failsClosed(world);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'token -> edge -> owners: Market context, anonymous Products, a signed-in customer; refusals fail closed',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* composedStorefrontContext() {
+            const world = yield* makeWorld(accessCase, {
+              makeAuthDatabase,
+              makeAuthenticationServiceDouble,
+              makeCompositionSnapshot,
+              makeExternalIdentityProviderDeployment,
+              makeGatewayIssuerLayer,
+              makeInstalledModuleCatalogLoader,
+              makeShellAuthenticationApiRuntime,
+            });
+            yield* answersContext(world);
+            yield* namesTheCustomersProfiles(world);
+            const session = yield* servesSignedInCustomer(world);
+            yield* changesTheAddressBook(world, session);
+            yield* refusesTheCustomerElsewhere(world, session);
+            yield* deniesRevokedPermissions(world, session);
+            yield* refusesOtherCredentials(world);
+            yield* refusesOtherContexts(world);
+            const window = yield* seedShopWindow(world);
+            yield* browsesProductsAnonymously(world, window);
+            yield* answersAsIfOnlyTheVisibleExisted(world, window);
+            yield* boundsOneRequestsScan(world, window);
+            yield* refusesOtherProductRequests(world, window);
+            // The last two stop owner processes for good.
+            yield* refusesProductsWithoutAssortment(world, window);
+            yield* failsClosed(world);
+          }).pipe(Effect.orDie),
         ),
-      600_000,
-    );
-  },
-);
+      ),
+    600_000,
+  );
+});

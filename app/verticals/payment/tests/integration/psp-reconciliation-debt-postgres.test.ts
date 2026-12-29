@@ -146,7 +146,7 @@ const inWorker = <Value, Failure>(
         ),
       ),
     );
-  }).pipe(Effect.provide(storesLayer));
+  });
 
 /** One Core-scoped Read transaction. */
 const inTransaction = <Value, Failure>(
@@ -413,229 +413,237 @@ const readDebt = (
     }),
   );
 
-it.live('#1158 Lost create response appears as reconciliation debt', () =>
-  Effect.scoped(
-    Effect.gen(function* lostCreateIsDebt() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const lost = yield* debtFixture(runtime, runtimeClient, scope, 'COMGATE');
-      const prepared = yield* prepareThroughLedger(runtime, lost);
-      expect(Predicate.isTagged(prepared, 'PREPARED')).toBe(true);
+it.layer(storesLayer, { excludeTestServices: true })((suite) => {
+  suite.effect('#1158 Lost create response appears as reconciliation debt', () =>
+    Effect.scoped(
+      Effect.gen(function* lostCreateIsDebt() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const lost = yield* debtFixture(runtime, runtimeClient, scope, 'COMGATE');
+        const prepared = yield* prepareThroughLedger(runtime, lost);
+        expect(Predicate.isTagged(prepared, 'PREPARED')).toBe(true);
 
-      // The create response was lost: the ledger records OUTCOME_UNKNOWN for the operation.
-      yield* inWorker(runtime, scope, ({ ledger, scope: worker, workerContext }) =>
-        ledger.recordOutcomeUnknown({
-          at: RESPONDED_AT,
-          operationId: lost.collect.operationId,
-          scope: worker,
-          workerContext,
-        }),
-      );
-
-      const page = yield* readDebt(runtime, scope, { limit: 50 });
-      expect(
-        page.rows.map((row) => ({
-          ledgerState: row.ledgerState,
-          operationId: row.operationId,
-          operationKind: row.operationKind,
-          paymentId: row.paymentId,
-          pendingEvidenceCount: row.pendingEvidenceCount,
-          recommendedTrigger: row.recommendedTrigger,
-        })),
-      ).toEqual([
-        {
-          ledgerState: 'OUTCOME_UNKNOWN',
-          operationId: lost.collect.operationId,
-          operationKind: 'COLLECT',
-          paymentId: lost.paymentId,
-          pendingEvidenceCount: 0,
-          recommendedTrigger: 'EXECUTION_OUTCOME_UNKNOWN',
-        },
-      ]);
-      expect(Option.isNone(page.nextAfterOperationId)).toBe(true);
-    }),
-  ),
-);
-
-it.live('#1158 Pending NOT_EFFECTED evidence appears as debt', () =>
-  Effect.scoped(
-    Effect.gen(function* pendingEvidenceIsDebt() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const fixture = yield* debtFixture(runtime, runtimeClient, scope, 'GOPAY');
-      yield* prepareThroughLedger(runtime, fixture);
-      yield* acknowledge(runtime, fixture, { _tag: 'GOPAY_PAYMENT', id: 'gp_pending_debt' });
-      const stored = yield* appendPendingNotEffected(runtimeClient, runtime, fixture, 'gopay:evt:pending-debt');
-      expect(stored.submissionState).toBe('PENDING_SUBMISSION');
-
-      const page = yield* readDebt(runtime, scope, { limit: 50 });
-      expect(page.rows.map((row) => [row.operationId, row.ledgerState, row.pendingEvidenceCount])).toEqual([
-        [fixture.collect.operationId, 'ACKNOWLEDGED', 1],
-      ]);
-      const [row] = page.rows;
-      // Acknowledged dispatches are not unknown: the evidence is overdue reconciliation, not an unknown outcome.
-      expect(row?.recommendedTrigger).toBe('OUTCOME_OVERDUE');
-      expect(row !== undefined && DateTime.isDateTime(row.oldestPendingAt)).toBe(true);
-    }),
-  ),
-);
-
-it.live('#1158 Evidence still pending on a resolved operation is listed without a recovery trigger', () =>
-  Effect.scoped(
-    Effect.gen(function* resolvedPendingNeedsAPerson() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const fixture = yield* debtFixture(runtime, runtimeClient, scope, 'GOPAY');
-      yield* prepareThroughLedger(runtime, fixture);
-      yield* acknowledge(runtime, fixture, { _tag: 'GOPAY_PAYMENT', id: 'gp_resolved_pending' });
-      yield* appendPendingNotEffected(runtimeClient, runtime, fixture, 'gopay:evt:resolved-pending');
-
-      // Another statement confirmed the collection; the row the governed path refused is still pending.
-      const provenance = yield* provenanceFor(scope);
-      yield* withPersistence(runtime, scope, (persistence) =>
-        persistence.transitionOperationOutcome({
-          causedBy: { kind: 'OBSERVATION', sourceId: 'observation:confirmed' },
-          expectedOutcomeRevision: 1,
-          operationId: fixture.collect.operationId,
-          paymentId: fixture.paymentId,
-          provenance,
-          to: 'EFFECT_CONFIRMED',
-        }),
-      );
-
-      const page = yield* readDebt(runtime, scope, { limit: 50 });
-      expect(page.rows.map((row) => [row.operationId, row.pendingEvidenceCount])).toEqual([
-        [fixture.collect.operationId, 1],
-      ]);
-      // Recovery refuses a resolved operation (payment_recovery_operation_already_resolved): no trigger applies.
-      expect(page.rows.map((row) => Object.hasOwn(row, 'recommendedTrigger'))).toEqual([false]);
-    }),
-  ),
-);
-
-it.live('#1158 An acknowledged collection without a provider outcome becomes overdue debt', () =>
-  Effect.scoped(
-    Effect.gen(function* acknowledgedOverdueIsDebt() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const fixture = yield* debtFixture(runtime, runtimeClient, scope, 'GOPAY');
-      yield* prepareThroughLedger(runtime, fixture);
-      yield* acknowledge(runtime, fixture, { _tag: 'GOPAY_PAYMENT', id: 'gp_callback_lost' });
-
-      // The customer may still pay: inside the gateway wait budget the collection is no debt.
-      expect((yield* readDebt(runtime, scope, { limit: 50 })).rows).toEqual([]);
-
-      // The callback never arrives and no evidence is queued; after the budget the driver must look it up.
-      const overdueAt = DateTime.toEpochMillis(fixture.requestedAt) + 86_400_000 + 1000;
-      const page = yield* TestClock.setTime(overdueAt).pipe(
-        Effect.andThen(readDebt(runtime, scope, { limit: 50 })),
-        Effect.provide(TestClock.layer()),
-      );
-      expect(
-        page.rows.map((row) => ({
-          hasPendingEvidence: Object.hasOwn(row, 'oldestPendingAt'),
-          ledgerState: row.ledgerState,
-          operationId: row.operationId,
-          pendingEvidenceCount: row.pendingEvidenceCount,
-          recommendedTrigger: row.recommendedTrigger,
-        })),
-      ).toEqual([
-        {
-          hasPendingEvidence: false,
-          ledgerState: 'ACKNOWLEDGED',
-          operationId: fixture.collect.operationId,
-          pendingEvidenceCount: 0,
-          recommendedTrigger: 'OUTCOME_OVERDUE',
-        },
-      ]);
-    }),
-  ),
-);
-
-it.live('#1158 Gateway reconciliation debt is isolated per Selling Legal Entity', () =>
-  Effect.scoped(
-    Effect.gen(function* debtIsolation() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const [scope, otherScope] = yield* Effect.all([makeTestScope, makeTestScope], { concurrency: 1 });
-      const own = yield* debtFixture(runtime, runtimeClient, scope, 'COMGATE');
-      const foreign = yield* debtFixture(runtime, runtimeClient, otherScope, 'COMGATE');
-      yield* prepareThroughLedger(runtime, own);
-      yield* prepareThroughLedger(runtime, foreign);
-      for (const fixture of [own, foreign]) {
-        yield* inWorker(runtime, fixture.scope, ({ ledger, scope: worker, workerContext }) =>
+        // The create response was lost: the ledger records OUTCOME_UNKNOWN for the operation.
+        yield* inWorker(runtime, scope, ({ ledger, scope: worker, workerContext }) =>
           ledger.recordOutcomeUnknown({
             at: RESPONDED_AT,
-            operationId: fixture.collect.operationId,
+            operationId: lost.collect.operationId,
             scope: worker,
             workerContext,
           }),
         );
-      }
 
-      const ownPage = yield* readDebt(runtime, scope, { limit: 50 });
-      expect(ownPage.rows.map((row) => row.operationId)).toEqual([own.collect.operationId]);
-      const foreignPage = yield* readDebt(runtime, otherScope, { limit: 50 });
-      expect(foreignPage.rows.map((row) => row.operationId)).toEqual([foreign.collect.operationId]);
-    }),
-  ),
-);
+        const page = yield* readDebt(runtime, scope, { limit: 50 });
+        expect(
+          page.rows.map((row) => ({
+            ledgerState: row.ledgerState,
+            operationId: row.operationId,
+            operationKind: row.operationKind,
+            paymentId: row.paymentId,
+            pendingEvidenceCount: row.pendingEvidenceCount,
+            recommendedTrigger: row.recommendedTrigger,
+          })),
+        ).toEqual([
+          {
+            ledgerState: 'OUTCOME_UNKNOWN',
+            operationId: lost.collect.operationId,
+            operationKind: 'COLLECT',
+            paymentId: lost.paymentId,
+            pendingEvidenceCount: 0,
+            recommendedTrigger: 'EXECUTION_OUTCOME_UNKNOWN',
+          },
+        ]);
+        expect(Option.isNone(page.nextAfterOperationId)).toBe(true);
+      }),
+    ),
+  );
 
-it.live('#1158 A resolved operation disappears from reconciliation debt', () =>
-  Effect.scoped(
-    Effect.gen(function* resolvedDisappears() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const first = yield* debtFixture(runtime, runtimeClient, scope, 'COMGATE');
-      const second = yield* debtFixture(runtime, runtimeClient, scope, 'GOPAY');
-      yield* prepareThroughLedger(runtime, first);
-      yield* prepareThroughLedger(runtime, second);
-      for (const fixture of [first, second]) {
-        yield* inWorker(runtime, fixture.scope, ({ ledger, scope: worker, workerContext }) =>
-          ledger.recordOutcomeUnknown({
-            at: RESPONDED_AT,
+  suite.effect('#1158 Pending NOT_EFFECTED evidence appears as debt', () =>
+    Effect.scoped(
+      Effect.gen(function* pendingEvidenceIsDebt() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const fixture = yield* debtFixture(runtime, runtimeClient, scope, 'GOPAY');
+        yield* prepareThroughLedger(runtime, fixture);
+        yield* acknowledge(runtime, fixture, { _tag: 'GOPAY_PAYMENT', id: 'gp_pending_debt' });
+        const stored = yield* appendPendingNotEffected(runtimeClient, runtime, fixture, 'gopay:evt:pending-debt');
+        expect(stored.submissionState).toBe('PENDING_SUBMISSION');
+
+        const page = yield* readDebt(runtime, scope, { limit: 50 });
+        expect(page.rows.map((row) => [row.operationId, row.ledgerState, row.pendingEvidenceCount])).toEqual([
+          [fixture.collect.operationId, 'ACKNOWLEDGED', 1],
+        ]);
+        const [row] = page.rows;
+        // Acknowledged dispatches are not unknown: the evidence is overdue reconciliation, not an unknown outcome.
+        expect(row?.recommendedTrigger).toBe('OUTCOME_OVERDUE');
+        expect(row !== undefined && DateTime.isDateTime(row.oldestPendingAt)).toBe(true);
+      }),
+    ),
+  );
+
+  suite.effect('#1158 Evidence still pending on a resolved operation is listed without a recovery trigger', () =>
+    Effect.scoped(
+      Effect.gen(function* resolvedPendingNeedsAPerson() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const fixture = yield* debtFixture(runtime, runtimeClient, scope, 'GOPAY');
+        yield* prepareThroughLedger(runtime, fixture);
+        yield* acknowledge(runtime, fixture, { _tag: 'GOPAY_PAYMENT', id: 'gp_resolved_pending' });
+        yield* appendPendingNotEffected(runtimeClient, runtime, fixture, 'gopay:evt:resolved-pending');
+
+        // Another statement confirmed the collection; the row the governed path refused is still pending.
+        const provenance = yield* provenanceFor(scope);
+        yield* withPersistence(runtime, scope, (persistence) =>
+          persistence.transitionOperationOutcome({
+            causedBy: { kind: 'OBSERVATION', sourceId: 'observation:confirmed' },
+            expectedOutcomeRevision: 1,
             operationId: fixture.collect.operationId,
+            paymentId: fixture.paymentId,
+            provenance,
+            to: 'EFFECT_CONFIRMED',
+          }),
+        );
+
+        const page = yield* readDebt(runtime, scope, { limit: 50 });
+        expect(page.rows.map((row) => [row.operationId, row.pendingEvidenceCount])).toEqual([
+          [fixture.collect.operationId, 1],
+        ]);
+        // Recovery refuses a resolved operation (payment_recovery_operation_already_resolved): no trigger applies.
+        expect(page.rows.map((row) => Object.hasOwn(row, 'recommendedTrigger'))).toEqual([false]);
+      }),
+    ),
+  );
+
+  suite.effect('#1158 An acknowledged collection without a provider outcome becomes overdue debt', () =>
+    Effect.scoped(
+      Effect.gen(function* acknowledgedOverdueIsDebt() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const fixture = yield* debtFixture(runtime, runtimeClient, scope, 'GOPAY');
+        yield* prepareThroughLedger(runtime, fixture);
+        yield* acknowledge(runtime, fixture, { _tag: 'GOPAY_PAYMENT', id: 'gp_callback_lost' });
+
+        // The customer may still pay: inside the gateway wait budget the collection is no debt.
+        expect((yield* readDebt(runtime, scope, { limit: 50 })).rows).toEqual([]);
+
+        // The callback never arrives and no evidence is queued; after the budget the driver must look it up.
+        const overdueAt = DateTime.toEpochMillis(fixture.requestedAt) + 86_400_000 + 1000;
+        const page = yield* Effect.scoped(
+          Layer.build(TestClock.layer()).pipe(
+            Effect.flatMap((clock) =>
+              Effect.provideContext(
+                TestClock.setTime(overdueAt).pipe(Effect.andThen(readDebt(runtime, scope, { limit: 50 }))),
+                clock,
+              ),
+            ),
+          ),
+        );
+        expect(
+          page.rows.map((row) => ({
+            hasPendingEvidence: Object.hasOwn(row, 'oldestPendingAt'),
+            ledgerState: row.ledgerState,
+            operationId: row.operationId,
+            pendingEvidenceCount: row.pendingEvidenceCount,
+            recommendedTrigger: row.recommendedTrigger,
+          })),
+        ).toEqual([
+          {
+            hasPendingEvidence: false,
+            ledgerState: 'ACKNOWLEDGED',
+            operationId: fixture.collect.operationId,
+            pendingEvidenceCount: 0,
+            recommendedTrigger: 'OUTCOME_OVERDUE',
+          },
+        ]);
+      }),
+    ),
+  );
+
+  suite.effect('#1158 Gateway reconciliation debt is isolated per Selling Legal Entity', () =>
+    Effect.scoped(
+      Effect.gen(function* debtIsolation() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const [scope, otherScope] = yield* Effect.all([makeTestScope, makeTestScope], { concurrency: 1 });
+        const own = yield* debtFixture(runtime, runtimeClient, scope, 'COMGATE');
+        const foreign = yield* debtFixture(runtime, runtimeClient, otherScope, 'COMGATE');
+        yield* prepareThroughLedger(runtime, own);
+        yield* prepareThroughLedger(runtime, foreign);
+        for (const fixture of [own, foreign]) {
+          yield* inWorker(runtime, fixture.scope, ({ ledger, scope: worker, workerContext }) =>
+            ledger.recordOutcomeUnknown({
+              at: RESPONDED_AT,
+              operationId: fixture.collect.operationId,
+              scope: worker,
+              workerContext,
+            }),
+          );
+        }
+
+        const ownPage = yield* readDebt(runtime, scope, { limit: 50 });
+        expect(ownPage.rows.map((row) => row.operationId)).toEqual([own.collect.operationId]);
+        const foreignPage = yield* readDebt(runtime, otherScope, { limit: 50 });
+        expect(foreignPage.rows.map((row) => row.operationId)).toEqual([foreign.collect.operationId]);
+      }),
+    ),
+  );
+
+  suite.effect('#1158 A resolved operation disappears from reconciliation debt', () =>
+    Effect.scoped(
+      Effect.gen(function* resolvedDisappears() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const first = yield* debtFixture(runtime, runtimeClient, scope, 'COMGATE');
+        const second = yield* debtFixture(runtime, runtimeClient, scope, 'GOPAY');
+        yield* prepareThroughLedger(runtime, first);
+        yield* prepareThroughLedger(runtime, second);
+        for (const fixture of [first, second]) {
+          yield* inWorker(runtime, fixture.scope, ({ ledger, scope: worker, workerContext }) =>
+            ledger.recordOutcomeUnknown({
+              at: RESPONDED_AT,
+              operationId: fixture.collect.operationId,
+              scope: worker,
+              workerContext,
+            }),
+          );
+        }
+
+        // Paginated: the first page holds one operation and points at the next.
+        const firstPage = yield* readDebt(runtime, scope, { limit: 1 });
+        expect(firstPage.rows).toHaveLength(1);
+        expect(Option.isSome(firstPage.nextAfterOperationId)).toBe(true);
+        const cursor = Option.getOrThrow(firstPage.nextAfterOperationId);
+        const lastPage = yield* readDebt(runtime, scope, { afterOperationId: cursor, limit: 1 });
+        expect(lastPage.rows).toHaveLength(1);
+        expect(Option.isNone(lastPage.nextAfterOperationId)).toBe(true);
+        const listed = [...firstPage.rows, ...lastPage.rows].map((row) => row.operationId);
+        expect(listed).toHaveLength(2);
+        expect(listed).toContain(first.collect.operationId);
+        expect(listed).toContain(second.collect.operationId);
+
+        expect((yield* readDebt(runtime, scope, { limit: 50 })).rows).toHaveLength(2);
+
+        // The provider answers the first create after all: the ledger leaves OUTCOME_UNKNOWN and the debt clears.
+        const answered = yield* providerRef({ _tag: 'COMGATE_TRANSACTION', transId: 'ct_resolved' });
+        yield* inWorker(runtime, scope, ({ ledger, scope: worker, workerContext }) =>
+          ledger.recordAcknowledged({
+            customerRedirectUrl: Option.none(),
+            operationId: first.collect.operationId,
+            providerPaymentRef: Option.some(answered),
+            providerRefundRef: Option.none(),
+            respondedAt: RESPONDED_AT,
             scope: worker,
             workerContext,
           }),
         );
-      }
-
-      // Paginated: the first page holds one operation and points at the next.
-      const firstPage = yield* readDebt(runtime, scope, { limit: 1 });
-      expect(firstPage.rows).toHaveLength(1);
-      expect(Option.isSome(firstPage.nextAfterOperationId)).toBe(true);
-      const cursor = Option.getOrThrow(firstPage.nextAfterOperationId);
-      const lastPage = yield* readDebt(runtime, scope, { afterOperationId: cursor, limit: 1 });
-      expect(lastPage.rows).toHaveLength(1);
-      expect(Option.isNone(lastPage.nextAfterOperationId)).toBe(true);
-      const listed = [...firstPage.rows, ...lastPage.rows].map((row) => row.operationId);
-      expect(listed).toHaveLength(2);
-      expect(listed).toContain(first.collect.operationId);
-      expect(listed).toContain(second.collect.operationId);
-
-      expect((yield* readDebt(runtime, scope, { limit: 50 })).rows).toHaveLength(2);
-
-      // The provider answers the first create after all: the ledger leaves OUTCOME_UNKNOWN and the debt clears.
-      const answered = yield* providerRef({ _tag: 'COMGATE_TRANSACTION', transId: 'ct_resolved' });
-      yield* inWorker(runtime, scope, ({ ledger, scope: worker, workerContext }) =>
-        ledger.recordAcknowledged({
-          customerRedirectUrl: Option.none(),
-          operationId: first.collect.operationId,
-          providerPaymentRef: Option.some(answered),
-          providerRefundRef: Option.none(),
-          respondedAt: RESPONDED_AT,
-          scope: worker,
-          workerContext,
-        }),
-      );
-      const afterResolve = yield* readDebt(runtime, scope, { limit: 50 });
-      expect(afterResolve.rows.map((row) => row.operationId)).toEqual([second.collect.operationId]);
-    }),
-  ),
-);
+        const afterResolve = yield* readDebt(runtime, scope, { limit: 50 });
+        expect(afterResolve.rows.map((row) => row.operationId)).toEqual([second.collect.operationId]);
+      }),
+    ),
+  );
+});

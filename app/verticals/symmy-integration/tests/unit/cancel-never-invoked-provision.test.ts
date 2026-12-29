@@ -127,9 +127,9 @@ const fixture = (
   const layer = scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer));
   const cancel = (value = input) =>
     Effect.gen(function* nativeCancellation() {
-      const database = yield* testCoreDatabase;
+      const database = yield* testCoreDatabase.pipe(Effect.provideContext(yield* Layer.build(layer)));
       return yield* database.transaction((transaction) => cancelNeverInvokedSymmyProvision(transaction, value));
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped);
   return { cancel, state: () => state };
 };
 

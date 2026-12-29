@@ -5,7 +5,7 @@ import type { SQL } from 'drizzle-orm';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { Array as EffectArray, Effect, Option, Order, Result } from 'effect';
 import type { Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
   CONTENT_TABLES,
@@ -232,8 +232,8 @@ const foreignKeyViolations = (rows: ReturnType<typeof rowsOf>, own: SeededTenant
   use_selection_variant_fk: rows.selection({ choice: 'VARIANT', variantId: rows.unknownId }),
 });
 
-describe('Content constraints on native PostgreSQL', () => {
-  it.live('refuses, by that constraint, a row breaking each check and each foreign key', () =>
+it.layer(nativeServices, { excludeTestServices: true })('Content constraints on native PostgreSQL', (suite) => {
+  suite.effect('refuses, by that constraint, a row breaking each check and each foreign key', () =>
     Effect.gen(function* constraints() {
       const database = yield* makeContentDatabase();
       const own = yield* seedTenant(database);
@@ -260,6 +260,6 @@ describe('Content constraints on native PostgreSQL', () => {
         { concurrency: 1 },
       );
       expect(outcomes).toEqual(cases.map(({ expected }) => expected));
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });

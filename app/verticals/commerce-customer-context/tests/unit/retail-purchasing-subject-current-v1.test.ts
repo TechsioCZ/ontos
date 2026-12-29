@@ -110,7 +110,7 @@ describe('Retail purchasing subject Current proof v1', () => {
         sellingLegalEntityRef: { resourceId: legalEntityId, tenantId },
       });
 
-      const verifyRequest = Schema.decodeUnknownSync(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
+      const verifyRequest = yield* Schema.decodeUnknownEffect(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
         observedProof: proof,
         profileRef,
       });
@@ -130,7 +130,7 @@ describe('Retail purchasing subject Current proof v1', () => {
       const observed = yield* readRetailPurchasingSubjectCurrentV1(request, scope, servicesFor());
       const proof = proofFrom(observed);
       assert.isNotNull(proof);
-      const verifyRequest = Schema.decodeUnknownSync(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
+      const verifyRequest = yield* Schema.decodeUnknownEffect(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
         observedProof: {
           ...proof,
           principal: { ...proof.principal, principalId: '44444444-4444-4444-8444-444444444444' },
@@ -147,7 +147,7 @@ describe('Retail purchasing subject Current proof v1', () => {
       const observed = yield* readRetailPurchasingSubjectCurrentV1(request, scope, servicesFor());
       const proof = proofFrom(observed);
       assert.isNotNull(proof);
-      const verifyRequest = Schema.decodeUnknownSync(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
+      const verifyRequest = yield* Schema.decodeUnknownEffect(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
         observedProof: proof,
         profileRef,
       });
@@ -172,7 +172,7 @@ describe('Retail purchasing subject Current proof v1', () => {
       const observed = yield* readRetailPurchasingSubjectCurrentV1(request, scope, servicesFor());
       const proof = proofFrom(observed);
       assert.isNotNull(proof);
-      const verifyRequest = Schema.decodeUnknownSync(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
+      const verifyRequest = yield* Schema.decodeUnknownEffect(VerifyRetailPurchasingSubjectCurrentV1RequestSchema)({
         observedProof: proof,
         profileRef,
       });

@@ -298,7 +298,7 @@ export type Observed = Record<string, Schema.Json>;
 /** Runs the sections of one proof: a failed assertion is recorded under the section's name and the next section still runs. */
 export const makeSections = () => {
   const problems: string[] = [];
-  const section = <Requirements>(name: string, body: Effect.Effect<void, unknown, Requirements>) =>
+  const section = <Failure, Requirements>(name: string, body: Effect.Effect<void, Failure, Requirements>) =>
     Effect.exit(body).pipe(
       Effect.flatMap((exit) =>
         Exit.isFailure(exit)

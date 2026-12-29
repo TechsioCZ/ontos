@@ -186,7 +186,7 @@ it.effect('an imported edit keeps the siblings of an edited variant, and a later
     yield* TestClock.adjust('1 second');
     const priced = yield* evolveMerchandiseState(
       edited.state,
-      Schema.decodeSync(MerchandiseCommandSchema)({
+      yield* Schema.decodeEffect(MerchandiseCommandSchema)({
         _tag: 'UpsertSourceProduct',
         catalogProductId: 'catalog-product',
         erpCode: 'ERP-V1',

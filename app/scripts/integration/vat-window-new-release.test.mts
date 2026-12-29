@@ -1,4 +1,3 @@
-// @effect-diagnostics strictEffectProvide:off -- Integration test entrypoint composes its layers once; expires: 2027-03-31.
 /*
  * After the old release kept serving on the migrated database (`tests/vat-window.old-release.mts`, run by the
  * deploy rehearsal in a trunk checkout), the new release reads every row the old one wrote through its own store:
@@ -207,7 +206,7 @@ const checkOrder = Effect.fn('VatWindow.order')(function* checkOrder(report: Rep
       where tenant_id = $1 and legal_entity_id = $2 and id = $3`,
     [report.tenantId, report.companyId, report.orderId],
   );
-  const order = Schema.decodeUnknownSync(OrderSchema)(row?.document);
+  const order = yield* Schema.decodeUnknownEffect(OrderSchema)(row?.document);
   expect(order.status).toBe('CONFIRMED');
   expect(order.lines.map((line) => [line.productId, line.vatRate, line.taxClassificationCode])).toEqual([
     ['book-it', 10, undefined],
@@ -224,7 +223,7 @@ const checkOrder = Effect.fn('VatWindow.order')(function* checkOrder(report: Rep
   );
   expect(longRun.length).toBe(report.longRun.days);
   for (const stored of longRun) {
-    const decoded = Schema.decodeUnknownSync(OrderSchema)(stored.document);
+    const decoded = yield* Schema.decodeUnknownEffect(OrderSchema)(stored.document);
     expect([decoded.status, decoded.totalMinor]).toEqual(['CONFIRMED', stored.total]);
     expect(decoded.lines.map((line) => line.taxClassificationCode)).toEqual(
       decoded.lines.map((line) => lineClassification(line.vatRate)),
@@ -272,7 +271,7 @@ const checkLedger = Effect.fn('VatWindow.ledger')(function* checkLedger(report: 
        from finance_billing.read_records($1,$2)`,
     [report.tenantId, report.companyId],
   );
-  const { revision, state } = yield* decodeFinanceState(Schema.decodeUnknownSync(RowSchema)(row));
+  const { revision, state } = yield* decodeFinanceState(yield* Schema.decodeUnknownEffect(RowSchema)(row));
   expect(revision).toBe(report.financeRevision);
   const expectedLines = report.invoiceLines.map((line) => [line.vatRate, lineClassification(line.vatRate)]);
   const invoiceOf = (id: string | undefined) => state.invoices.find((invoice) => invoice.ref.resourceId === id);
@@ -306,7 +305,7 @@ it.live('the new release reads every row the old release wrote in the window, co
       if (Option.isNone(reportPath)) {
         return yield* Effect.logWarning('Not run: the VAT deploy rehearsal sets ONTOS_VAT_WINDOW_REPORT');
       }
-      const report = Schema.decodeUnknownSync(Schema.fromJsonString(ReportSchema))(
+      const report = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(ReportSchema))(
         readFileSync(reportPath.value, 'utf-8'),
       );
       const connections = yield* loadDatabaseConnectionPair();

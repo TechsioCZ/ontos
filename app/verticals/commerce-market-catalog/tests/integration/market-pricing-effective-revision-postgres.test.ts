@@ -859,89 +859,93 @@ const makeScenario = Effect.fn('MarketRevisionNative.makeScenario')(
   (effect, database) => effect.pipe(Effect.provide(database.databaseServices)),
 );
 
-it.live('selects the effective immutable revision from supported cosmetic public R1 then R2 in all owner reads', () =>
-  Effect.scoped(
-    Effect.gen(function* effectiveRevision() {
-      const scenario = yield* makeScenario(yield* makeScenarioDatabase(true));
-      const r1 = yield* scenario.create();
-      yield* scenario.associate(r1);
-      const original = yield* scenario.pricing(scenario.after);
-      assert(original.outcome === 'PRICING_MARKET_SOURCE_PRESENT');
-      const r2 = yield* scenario.revise(r1);
-      expect(r2.revision).toBe(2);
-      expect((yield* scenario.history()).definitions).toHaveLength(2);
-      expect((yield* scenario.current(scenario.revisedAt)).markets[0]?.definitionRevisionRef).toEqual(
-        r2.definitionRevisionRef,
-      );
-      const before = yield* scenario.pricing(scenario.before);
-      const at = yield* scenario.pricing(scenario.revisedAt);
-      const after = yield* scenario.pricing(scenario.after);
-      expect(before.outcome).toBe('PRICING_MARKET_SOURCE_PRESENT');
-      assert(before.outcome === 'PRICING_MARKET_SOURCE_PRESENT');
-      expect(before.market.definitionRevisionRef).toEqual(r1.definitionRevisionRef);
-      expect(at.outcome).toBe('PRICING_MARKET_SOURCE_PRESENT');
-      expect(after.outcome).toBe('PRICING_MARKET_SOURCE_PRESENT');
-      assert(at.outcome === 'PRICING_MARKET_SOURCE_PRESENT' && after.outcome === 'PRICING_MARKET_SOURCE_PRESENT');
-      expect(at.market.definitionRevisionRef).toEqual(r2.definitionRevisionRef);
-      expect(after.market.definitionRevisionRef).toEqual(r2.definitionRevisionRef);
-      expect((yield* scenario.current(scenario.before)).markets[0]?.definitionRevisionRef).toEqual(
-        r1.definitionRevisionRef,
-      );
-      expect((yield* scenario.current(scenario.revisedAt)).markets[0]?.definitionRevisionRef).toEqual(
-        r2.definitionRevisionRef,
-      );
-      for (const [time, revision] of [
-        [scenario.before, r1],
-        [scenario.revisedAt, r2],
-        [scenario.after, r2],
-      ] as const) {
-        expect((yield* scenario.eligibility(time)).facts[0]?.tuple.marketDefinitionRevisionRef).toEqual(
-          revision.definitionRevisionRef,
-        );
-        expect((yield* scenario.current(time)).markets[0]?.definitionRevisionRef).toEqual(
-          revision.definitionRevisionRef,
-        );
-      }
-      expect(DateTime.toEpochMillis(after.receipt.authority.observedAt)).toBeGreaterThanOrEqual(
-        DateTime.toEpochMillis(scenario.after),
-      );
-      expect(after.receipt.currentFacts[0]?.factRevisionRef).toContain(r2.definitionRevisionRef.resourceId);
-      expect((yield* scenario.pricing(scenario.after, 'B2C', false, original.receipt)).outcome).toBe(
-        'PRICING_MARKET_SOURCE_CHANGED',
-      );
-      const retained = yield* scenario.history();
-      expect(retained.definitions.map((definition) => definition.revision)).toEqual([1, 2]);
-      expect(retained.definitions[0]?.effectivePeriod.endsAt).toBeUndefined();
-      expect(retained.definitions[1]?.previousDefinitionRevisionRef).toEqual(r1.definitionRevisionRef);
-      expect((yield* scenario.observe()).definitions).toHaveLength(2);
-      expect(
-        (yield* scenario.fixture.evidence(scenario.coreEvidenceExecutor)).outbox.filter(
-          (message) => message.producerModuleKey === moduleKey,
-        ),
-      ).toHaveLength(3);
-    }),
-  ).pipe(Effect.provide(nativeServices)),
-);
+it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'selects the effective immutable revision from supported cosmetic public R1 then R2 in all owner reads',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* effectiveRevision() {
+          const scenario = yield* makeScenario(yield* makeScenarioDatabase(true));
+          const r1 = yield* scenario.create();
+          yield* scenario.associate(r1);
+          const original = yield* scenario.pricing(scenario.after);
+          assert(original.outcome === 'PRICING_MARKET_SOURCE_PRESENT');
+          const r2 = yield* scenario.revise(r1);
+          expect(r2.revision).toBe(2);
+          expect((yield* scenario.history()).definitions).toHaveLength(2);
+          expect((yield* scenario.current(scenario.revisedAt)).markets[0]?.definitionRevisionRef).toEqual(
+            r2.definitionRevisionRef,
+          );
+          const before = yield* scenario.pricing(scenario.before);
+          const at = yield* scenario.pricing(scenario.revisedAt);
+          const after = yield* scenario.pricing(scenario.after);
+          expect(before.outcome).toBe('PRICING_MARKET_SOURCE_PRESENT');
+          assert(before.outcome === 'PRICING_MARKET_SOURCE_PRESENT');
+          expect(before.market.definitionRevisionRef).toEqual(r1.definitionRevisionRef);
+          expect(at.outcome).toBe('PRICING_MARKET_SOURCE_PRESENT');
+          expect(after.outcome).toBe('PRICING_MARKET_SOURCE_PRESENT');
+          assert(at.outcome === 'PRICING_MARKET_SOURCE_PRESENT' && after.outcome === 'PRICING_MARKET_SOURCE_PRESENT');
+          expect(at.market.definitionRevisionRef).toEqual(r2.definitionRevisionRef);
+          expect(after.market.definitionRevisionRef).toEqual(r2.definitionRevisionRef);
+          expect((yield* scenario.current(scenario.before)).markets[0]?.definitionRevisionRef).toEqual(
+            r1.definitionRevisionRef,
+          );
+          expect((yield* scenario.current(scenario.revisedAt)).markets[0]?.definitionRevisionRef).toEqual(
+            r2.definitionRevisionRef,
+          );
+          for (const [time, revision] of [
+            [scenario.before, r1],
+            [scenario.revisedAt, r2],
+            [scenario.after, r2],
+          ] as const) {
+            expect((yield* scenario.eligibility(time)).facts[0]?.tuple.marketDefinitionRevisionRef).toEqual(
+              revision.definitionRevisionRef,
+            );
+            expect((yield* scenario.current(time)).markets[0]?.definitionRevisionRef).toEqual(
+              revision.definitionRevisionRef,
+            );
+          }
+          expect(DateTime.toEpochMillis(after.receipt.authority.observedAt)).toBeGreaterThanOrEqual(
+            DateTime.toEpochMillis(scenario.after),
+          );
+          expect(after.receipt.currentFacts[0]?.factRevisionRef).toContain(r2.definitionRevisionRef.resourceId);
+          expect((yield* scenario.pricing(scenario.after, 'B2C', false, original.receipt)).outcome).toBe(
+            'PRICING_MARKET_SOURCE_CHANGED',
+          );
+          const retained = yield* scenario.history();
+          expect(retained.definitions.map((definition) => definition.revision)).toEqual([1, 2]);
+          expect(retained.definitions[0]?.effectivePeriod.endsAt).toBeUndefined();
+          expect(retained.definitions[1]?.previousDefinitionRevisionRef).toEqual(r1.definitionRevisionRef);
+          expect((yield* scenario.observe()).definitions).toHaveLength(2);
+          expect(
+            (yield* scenario.fixture.evidence(scenario.coreEvidenceExecutor)).outbox.filter(
+              (message) => message.producerModuleKey === moduleKey,
+            ),
+          ).toHaveLength(3);
+        }),
+      ),
+  );
 
-it.live('does not resurrect an open predecessor after the latest started revision expires', () =>
-  Effect.scoped(
-    Effect.gen(function* expiredSuccessor() {
-      const scenario = yield* makeScenario(yield* makeScenarioDatabase(true));
-      const r1 = yield* scenario.create();
-      yield* scenario.associate(r1);
-      const end = shift(scenario.now, -600_000);
-      const r2 = yield* scenario.revise(r1, scenario.revisedAt, end);
-      const before = yield* scenario.pricing(shift(end, -1));
-      assert(before.outcome === 'PRICING_MARKET_SOURCE_PRESENT');
-      expect(before.market.definitionRevisionRef).toEqual(r2.definitionRevisionRef);
-      expect((yield* scenario.pricing(end)).outcome).toBe('PRICING_MARKET_SOURCE_MISSING');
-      const ordinary = yield* scenario.current(end).pipe(Effect.flip);
-      expect(Predicate.isTagged(ordinary, 'ReadHandlerUnavailable')).toBe(true);
-      expect((yield* scenario.eligibility(end)).facts).toEqual([]);
-      expect((yield* scenario.history()).definitions).toHaveLength(2);
-    }),
-  ).pipe(Effect.provide(nativeServices)),
-);
+  suite.effect('does not resurrect an open predecessor after the latest started revision expires', () =>
+    Effect.scoped(
+      Effect.gen(function* expiredSuccessor() {
+        const scenario = yield* makeScenario(yield* makeScenarioDatabase(true));
+        const r1 = yield* scenario.create();
+        yield* scenario.associate(r1);
+        const end = shift(scenario.now, -600_000);
+        const r2 = yield* scenario.revise(r1, scenario.revisedAt, end);
+        const before = yield* scenario.pricing(shift(end, -1));
+        assert(before.outcome === 'PRICING_MARKET_SOURCE_PRESENT');
+        expect(before.market.definitionRevisionRef).toEqual(r2.definitionRevisionRef);
+        expect((yield* scenario.pricing(end)).outcome).toBe('PRICING_MARKET_SOURCE_MISSING');
+        const ordinary = yield* scenario.current(end).pipe(Effect.flip);
+        expect(Predicate.isTagged(ordinary, 'ReadHandlerUnavailable')).toBe(true);
+        expect((yield* scenario.eligibility(end)).facts).toEqual([]);
+        expect((yield* scenario.history()).definitions).toHaveLength(2);
+      }),
+    ),
+  );
+});
 
 class OwnerScenarioDatabase extends Context.Service<OwnerScenarioDatabase, ScenarioDatabase>()(
   '@app/commerce-market-catalog/tests/integration/OwnerScenarioDatabase',

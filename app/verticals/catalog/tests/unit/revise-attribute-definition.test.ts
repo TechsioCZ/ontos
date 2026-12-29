@@ -85,25 +85,27 @@ describe('revise Attribute Definition Action', () => {
     ).toBe(false);
   });
 
-  it.effect('hands only rule fields and same-meaning evidence to the owner', () =>
-    Effect.gen(function* handoff() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const context = contextWith(compositionSnapshot.composition.revision, (input) =>
-        Effect.sync(() => {
-          expect(input.attributeDefinitionRef).toEqual(definitionRef);
-          expect(input.expectedRevision).toBe(2);
-          expect(input.proposed).toEqual(payload.proposed);
-          expect(input.evidenceRefs).toEqual([payload.evidence]);
-          expect(input.sameMeaning).toBe(true);
-          return { attributeDefinitionRef: definitionRef, changed: false, revision: 2 };
-        }),
-      );
-      expect(yield* handleReviseAttributeDefinition(payload, context)).toMatchObject({ changed: false, revision: 2 });
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+  it.layer(UnrecordedStaffWritersLive)((suite) => {
+    suite.effect('hands only rule fields and same-meaning evidence to the owner', () =>
+      Effect.gen(function* handoff() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const context = contextWith(compositionSnapshot.composition.revision, (input) =>
+          Effect.sync(() => {
+            expect(input.attributeDefinitionRef).toEqual(definitionRef);
+            expect(input.expectedRevision).toBe(2);
+            expect(input.proposed).toEqual(payload.proposed);
+            expect(input.evidenceRefs).toEqual([payload.evidence]);
+            expect(input.sameMeaning).toBe(true);
+            return { attributeDefinitionRef: definitionRef, changed: false, revision: 2 };
+          }),
+        );
+        expect(yield* handleReviseAttributeDefinition(payload, context)).toMatchObject({ changed: false, revision: 2 });
+      }),
+    );
+  });
 
   it('requires exact permission and idempotency and declares typed failure', () => {
     expect(reviseAttributeDefinitionAction.descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });

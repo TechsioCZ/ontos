@@ -20,7 +20,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { pageDataPending, pageDataScopeKey } from '@app/shared-contracts/page-data';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { createElement, useEffect, useState, useSyncExternalStore } from 'react';
 import {
@@ -200,6 +200,7 @@ afterEach(() => {
 
 it.live('a failed reload keeps the order and its edit draft on screen and reports it; a retry clears it', () =>
   Effect.gen(function* failedReload() {
+    yield* Layer.build(network);
     serve('před změnou', 7);
     yield* open;
     yield* waitUntil(() => shown.at(-1) === 'ready:před změnou:current');
@@ -227,11 +228,12 @@ it.live('a failed reload keeps the order and its edit draft on screen and report
     yield* networkIdle;
     expect(mounts).toBe(1);
     expect(text()).toBe('rozepsaná poznámka');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a denied reload drops the shown order at once', () =>
   Effect.gen(function* deniedReload() {
+    yield* Layer.build(network);
     serve('před změnou', 7);
     yield* open;
     yield* waitUntil(() => shown.at(-1) === 'ready:před změnou:current');
@@ -240,5 +242,5 @@ it.live('a denied reload drops the shown order at once', () =>
     yield* waitUntil(() => shown.at(-1) === 'error');
     yield* networkIdle;
     expect(text()).toBe('');
-  }).pipe(Effect.provide(network)),
+  }),
 );

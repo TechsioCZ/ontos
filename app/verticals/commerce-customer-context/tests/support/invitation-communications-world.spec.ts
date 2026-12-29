@@ -294,7 +294,9 @@ export const makeInvitationOwnerWorld = Effect.fn('InvitationCommunicationsWorld
     addresses.set(deliveryReference, address);
     const capture = makeCapturingCounterpartyInvitationProofSealer(owner.sealSecret);
     const inviting = yield* counterpartyAccessOwnerRun(realm);
-    const expiresAt = Schema.decodeUnknownSync(AccessInstantSchema)(yield* inviting.expiryInOneDay);
+    const expiresAt = yield* Schema.decodeUnknownEffect(AccessInstantSchema)(yield* inviting.expiryInOneDay).pipe(
+      Effect.orDie,
+    );
     const actionInvocationId = randomUUID();
     const staged = yield* Deferred.make<InvitationDeliveryReference>();
     const verdict = yield* Deferred.make<'COMMIT' | 'ROLLBACK'>();

@@ -1,8 +1,8 @@
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
 import type { ContentScope } from '@app/content-contracts/scope';
 import { asc, eq } from 'drizzle-orm';
-import { Effect, Layer, Predicate, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Effect, Context, Predicate, Result, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
 import type { SecureRandom } from 'effect/crypto';
 import { inspect } from 'node:util';
 
@@ -31,7 +31,7 @@ const shopCz: ContentScope = {
 const channel: ContentScope = { channel: 'B2C', kind: 'CHANNEL' };
 
 /** A verifier no test path may reach. */
-const unreachableVerifier = Layer.succeed(StorefrontContextVerifier, {
+const unreachableVerifier = Context.make(StorefrontContextVerifier, {
   confirm: () => Effect.die('The Storefront verifier must not be asked'),
   verify: () => Effect.die('The Storefront verifier must not be asked'),
 });
@@ -51,8 +51,8 @@ const feed = Effect.fn('SelectionChangeTest.feed')(function* selectionFeed(model
   );
 });
 
-describe('selection change on native PostgreSQL', () => {
-  it.live('determines a variant, none or nothing, each with its version, history, feed entry and signal', () =>
+it.layer(nativeServices, { excludeTestServices: true })('selection change on native PostgreSQL', (suite) => {
+  suite.effect('determines a variant, none or nothing, each with its version, history, feed entry and signal', () =>
     Effect.gen(function* lifecycle() {
       const model = yield* newContentModel();
       const first = yield* model.variantOf();
@@ -160,10 +160,10 @@ describe('selection change on native PostgreSQL', () => {
       ]);
       expect(events).toHaveLength(4);
       expect(inspect([audits, events, outbox], { depth: 20 })).not.toContain('PAGE cs');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('accepts a change only over the stated version and records nothing for what already holds', () =>
+  suite.effect('accepts a change only over the stated version and records nothing for what already holds', () =>
     Effect.gen(function* versions() {
       const model = yield* newContentModel();
       const first = yield* model.variantOf();
@@ -195,10 +195,10 @@ describe('selection change on native PostgreSQL', () => {
           (outcome) => auditsWithOutcome(selectionAudits, outcome).length,
         ),
       ).toEqual([1, 2, 2]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('1450-S10 never lets two competing determinations of one key both stand', () =>
+  suite.effect('1450-S10 never lets two competing determinations of one key both stand', () =>
     Effect.gen(function* race() {
       const model = yield* newContentModel();
       const first = yield* model.variantOf();
@@ -211,10 +211,10 @@ describe('selection change on native PostgreSQL', () => {
       expect(outcomes.filter(Result.isFailure).map(({ failure }) => Schema.is(StaleVersion)(failure))).toEqual([true]);
       expect(yield* model.selectionsOf).toHaveLength(1);
       expect(yield* model.historyOf).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('1459-R3 lets one of a switch and a removal over one state win and keeps another Storefront apart', () =>
+  suite.effect('1459-R3 lets one of a switch and a removal over one state win and keeps another Storefront apart', () =>
     Effect.gen(function* switchAgainstClear() {
       const model = yield* newContentModel();
       const first = yield* model.publishedVariant();
@@ -258,10 +258,10 @@ describe('selection change on native PostgreSQL', () => {
       const changes = yield* feed(model);
       expect(changes.filter(({ kind }) => kind === 'PUBLICATION_CHANGED')).toHaveLength(2);
       expect(changes.filter(({ kind }) => kind === 'SELECTION_CHANGED')).toHaveLength(3);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('keeps every use, language and exact target apart, and one common variant may serve several', () =>
+  suite.effect('keeps every use, language and exact target apart, and one common variant may serve several', () =>
     Effect.gen(function* keys() {
       const model = yield* newContentModel();
       const common = yield* model.variantOf();
@@ -276,10 +276,10 @@ describe('selection change on native PostgreSQL', () => {
 
       expect(yield* model.selectionsOf).toHaveLength(5);
       expect((yield* model.selectionsOf).every(({ version }) => version === 1)).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('selects only a variant of the language, subject and scope asked, and answers any other like none', () =>
+  suite.effect('selects only a variant of the language, subject and scope asked, and answers any other like none', () =>
     Effect.gen(function* rules() {
       const model = yield* newContentModel();
       const foreignModel = yield* newContentModel();
@@ -305,7 +305,7 @@ describe('selection change on native PostgreSQL', () => {
             use: { subject: subject(tenantId), useKey: 'product-marketing' },
             variantId: page.variantId,
           })
-          .pipe(Effect.provide(unreachableVerifier));
+          .pipe(Effect.provideContext(unreachableVerifier));
       const choose = (variantId: string) => model.select({ choice: 'VARIANT', variantId });
 
       expect(Schema.is(ForeignTenantReference)(yield* Effect.flip(withSubject(foreignModel.tenantId)))).toBe(true);
@@ -321,10 +321,10 @@ describe('selection change on native PostgreSQL', () => {
       expect(refused).toEqual(refused.map(() => missing));
       expect(yield* model.selectionsOf).toEqual([]);
       expect(yield* feed(model)).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('selects marketing copy only for the use of its own subject', () =>
+  suite.effect('selects marketing copy only for the use of its own subject', () =>
     Effect.gen(function* marketing() {
       const model = yield* newContentModel();
       const subject = {
@@ -350,17 +350,17 @@ describe('selection change on native PostgreSQL', () => {
             use,
             variantId: copy.variantId,
           })
-          .pipe(Effect.provide(unreachableVerifier));
+          .pipe(Effect.provideContext(unreachableVerifier));
       const without = yield* Effect.flip(determine({ useKey: 'product-marketing' }));
       expect(Schema.is(ContentRecordNotFound)(without)).toBe(true);
       expect(yield* determine({ subject, useKey: 'product-marketing' })).toEqual({ changePosition: 1, version: 1 });
       expect(yield* model.selectionsOf).toEqual([
         expect.objectContaining({ subjectKey: `commerce.catalog.product|${subject.resourceId}` }),
       ]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('refuses to determine a Storefront target while its owner cannot be asked', () =>
+  suite.effect('refuses to determine a Storefront target while its owner cannot be asked', () =>
     Effect.gen(function* blocked() {
       const model = yield* newContentModel();
       const common = yield* model.variantOf();
@@ -375,15 +375,15 @@ describe('selection change on native PostgreSQL', () => {
       expect(yield* model.selectionsOf).toEqual([]);
       expect(yield* feed(model)).toEqual([]);
       expect((yield* model.actions.evidence).outbox).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('asks the Storefront owner before determining, and never before removing', () =>
+  suite.effect('asks the Storefront owner before determining, and never before removing', () =>
     Effect.gen(function* verified() {
       const model = yield* newContentModel();
       const common = yield* model.variantOf();
       const asked: unknown[] = [];
-      const recording = Layer.succeed(StorefrontContextVerifier, {
+      const recording = Context.make(StorefrontContextVerifier, {
         confirm: () => Effect.die('An Action asks through no read'),
         verify: (context, { scope }) =>
           Effect.sync(() => {
@@ -444,10 +444,10 @@ describe('selection change on native PostgreSQL', () => {
           version: 2,
         }),
       ]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('holds no determination locked while the owner is asked, and sees what changed meanwhile', () =>
+  suite.effect('holds no determination locked while the owner is asked, and sees what changed meanwhile', () =>
     Effect.gen(function* recheck() {
       const model = yield* newContentModel();
       const common = yield* model.variantOf();
@@ -461,8 +461,8 @@ describe('selection change on native PostgreSQL', () => {
       const services = yield* Effect.context<SecureRandom.SecureRandom>();
       const removal = model
         .select({ choice: 'UNSET', expectedVersion: 1, target: shopCz, verifier: unreachableVerifier })
-        .pipe(Effect.provide(services));
-      const interrupted = Layer.succeed(StorefrontContextVerifier, {
+        .pipe(Effect.provideContext(services));
+      const interrupted = Context.make(StorefrontContextVerifier, {
         confirm: () => Effect.die('An Action asks through no read'),
         verify: () =>
           removal.pipe(
@@ -477,6 +477,6 @@ describe('selection change on native PostgreSQL', () => {
 
       expect(Schema.is(StaleVersion)(late)).toBe(true);
       expect(yield* model.selectionsOf).toEqual([expect.objectContaining({ choice: 'UNSET', version: 2 })]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });

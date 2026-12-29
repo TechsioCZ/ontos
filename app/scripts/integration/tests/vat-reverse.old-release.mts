@@ -1,4 +1,3 @@
-// @effect-diagnostics strictEffectProvide:off -- Integration test entrypoint composes its layers once; expires: 2027-03-31.
 /*
  * Rollback, second half: the release before classifications takes over the database the new release wrote on. This
  * file is written against that release's code: the deploy rehearsal (`vat-deploy-rehearsal.sh`) copies it into a
@@ -10,6 +9,7 @@
  * It sells every product and variant at the price the new release sold it at, written after Tax priced the company
  * included (N1's jacket at 10 623,80 per variant); only a variant priced at 12 % beside one stored at 10 % sells lower.
  */
+import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 import {
@@ -26,7 +26,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Config, Crypto, Effect, Layer, Redacted, Schema } from 'effect';
+import { Config, Effect, Layer, Redacted, Schema } from 'effect';
 import { HttpServerRequest } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -55,11 +55,13 @@ const financeBoundary = Layer.mergeAll(
   ),
   Layer.succeed(ReadRuntime, { runRead: unused }),
 );
-const uuid = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const uuid = Effect.sync(() => randomUUID());
 
-it.live(
-  'the release before classifications reads and rewrites everything the new release wrote, every amount kept',
-  () =>
+const rollbackCase =
+  'the release before classifications reads and rewrites everything the new release wrote, every amount kept';
+
+it.layer(Layer.merge(NodeCrypto.layer, financeBoundary), { excludeTestServices: true })((suite) => {
+  suite.effect(rollbackCase, () =>
     Effect.gen(function* oldReleaseAfterRollback() {
       const report = JSON.parse(readFileSync(yield* Config.String('ONTOS_VAT_REVERSE_REPORT'), 'utf-8'));
       const { companyId, tenantId } = report;
@@ -129,7 +131,7 @@ it.live(
       const apply = Effect.fn('VatReverse.oldApply')(function* apply(command: Schema.Json) {
         const correlationId = yield* uuid;
         const scope = scopeOf(correlationId);
-        const payload = Schema.decodeUnknownSync(MerchandiseCommandPayloadSchema)({
+        const payload = yield* Schema.decodeUnknownEffect(MerchandiseCommandPayloadSchema)({
           command,
           expectedRevision: yield* revisionNow,
         });
@@ -298,5 +300,6 @@ it.live(
       expect(ledger.recurringTemplates?.length).toBe(1);
       expect(ledger.priceList?.length).toBe(2);
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, financeBoundary))),
-);
+    }),
+  );
+});

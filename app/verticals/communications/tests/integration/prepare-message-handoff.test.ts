@@ -1,16 +1,11 @@
 import type { PreparedSubmission } from '@app/communications-contracts/prepared-submission';
-import { findPostgresFailure, loadDatabaseConnectionPair } from '@app/core-runtime';
-import { NodeCrypto } from '@effect/platform-node';
-import { PgClient } from '@effect/sql-pg';
+import { findPostgresFailure } from '@app/core-runtime';
+
 import { sql } from 'drizzle-orm';
 import { DateTime, Effect, Exit, Layer, Match, Option, Redacted, Ref } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
-import {
-  HandoffStoreUnavailable,
-  processIntentHandoff,
-  requireRedeliveryWhenRetryDue,
-} from '../../src/handoff/process-intent-handoff.ts';
+import { HandoffStoreUnavailable, requireRedeliveryWhenRetryDue } from '../../src/handoff/process-intent-handoff.ts';
 import type { HandoffProcessing, ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
 import {
   communicationDecisions,
@@ -39,7 +34,7 @@ import { projectMessageHistoryItem } from '../../src/history/message-history-pro
 import { FIXTURE_SECONDARY_ROLE, fixtureSlot, fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { privacyAllowed, privacyIndeterminate, privacyNotAllowed } from '../unit/support/privacy-fixtures.ts';
 import { ORIGINAL_ADDRESS, unusable } from '../unit/support/recipient-fixtures.ts';
-import { historyOf } from '../support/history-world.ts';
+import { step, historyOf } from '../support/history-world.ts';
 import { companyA, domainFor, fictionalDraft, fixtureTemplateTypes } from '../support/template-fixtures.ts';
 import {
   communicationRequest,
@@ -51,7 +46,7 @@ import {
 } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld, requestFor, templateBase } from '../support/intake-world.ts';
 import { FIXTURE_SOURCE_MODULE_KEY } from '../support/intake-runner.ts';
-import { actorWith, makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
+import { adminClient, actorWith, makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 
 /**
  * The pre-handoff step of a Message Intent on native PostgreSQL as the runtime role, through the REAL scoped routines the
@@ -91,20 +86,6 @@ const runnerFailingAt = (world: World, failingProgram: number): ScopedRunner => 
     });
 };
 
-const workerLayers = (world: World, handoff: ReturnType<typeof handoffDouble>, types = world.types) =>
-  Layer.mergeAll(world.portsFor(types), handoff.layer, NodeCrypto.layer);
-
-const step = (
-  world: World,
-  handoff: ReturnType<typeof handoffDouble>,
-  intentId: typeof MessageIntentIdSchema.Type,
-  scoped: ScopedRunner = scopedIn(world),
-  types = world.types,
-) =>
-  processIntentHandoff({ intentId, tenantId: world.tenantId }, scoped).pipe(
-    Effect.provide(workerLayers(world, handoff, types)),
-  );
-
 /** The one decided intent of a request submitted by an operation that runs in this Legal Entity. */
 const decidedIntentIn = Effect.fn('PrepareHandoffTest.decidedIntentIn')(function* decideIn(
   world: World,
@@ -140,11 +121,11 @@ const decidedIntent = Effect.fn('PrepareHandoffTest.decidedIntent')(function* de
   return intent.intentId;
 });
 
-const rowsOf = <Row>(
+const rowsOf = <Row, Failure, Requirements>(
   world: World,
   select: (
     transaction: Parameters<Parameters<World['database']['inTenant']>[1]>[0],
-  ) => Effect.Effect<readonly Row[], unknown>,
+  ) => Effect.Effect<readonly Row[], Failure, Requirements>,
 ) => world.database.inTenant(world.tenantId, select);
 
 const textOrder = (left: string, right: string) => left.localeCompare(right);
@@ -156,8 +137,79 @@ const sqlStateOf = (failure: Error) =>
 const kindOf = (processing: HandoffProcessing) =>
   processing.kind === 'SKIPPED' ? `${processing.kind}:${processing.reason}` : processing.kind;
 
-describe('Pre-handoff step of a Message Intent (#1401)', () => {
-  it.live(
+const beginGuardsScenario = Effect.gen(function* beginGuards() {
+  const world = yield* setup();
+  world.privacy.answers.set('customer-1', privacyNotAllowed());
+  const { decision } = decided(yield* world.runner.submit(world.tenantId, requestFor(world.tenantId)));
+  const [suppressed] = decision.kind === 'MESSAGE_INTENTS' ? decision.intents : [];
+  const begin = (intentId: string, attemptNumber: number) =>
+    Effect.gen(function* callBegin() {
+      const attemptId = yield* attemptIdOf(MessageIntentIdSchema.make(intentId), attemptNumber);
+      const rows = yield* world.database.inTenant(world.tenantId, (tx) =>
+        tx.invoke(workerBeginAttemptRoutine, [intentId, attemptId, attemptNumber]),
+      );
+      return rows[0]?.result;
+    });
+  // a SUPPRESSED intent is refused by the routine itself, not only by the worker
+  expect(yield* begin(suppressed?.intentId ?? '', 1)).toEqual({ outcome: 'NOT_PENDING' });
+  expect(yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts))).toEqual([]);
+  // a pending intent: a number that is not the next one is stale and writes nothing
+  const pending = yield* setup();
+  const pendingId = yield* decidedIntent(pending);
+  const beginPending = (attemptNumber: number) =>
+    Effect.gen(function* callBegin() {
+      const attemptId = yield* attemptIdOf(pendingId, attemptNumber);
+      const rows = yield* pending.database.inTenant(pending.tenantId, (tx) =>
+        tx.invoke(workerBeginAttemptRoutine, [pendingId, attemptId, attemptNumber]),
+      );
+      return rows[0]?.result;
+    });
+  expect(yield* beginPending(2)).toEqual({ outcome: 'STALE' });
+  expect(yield* rowsOf(pending, (tx) => tx.select().from(deliveryAttempts))).toEqual([]);
+  expect(yield* beginPending(1)).toEqual({ outcome: 'BEGUN' });
+  // a PREPARED attempt, which may have left, blocks every further one
+  expect(yield* beginPending(1)).toEqual({ outcome: 'EXISTS', state: 'PREPARED' });
+  expect(yield* beginPending(2)).toEqual({ outcome: 'EXISTS', state: 'PREPARED' });
+  expect(yield* rowsOf(pending, (tx) => tx.select().from(deliveryAttempts))).toHaveLength(1);
+});
+
+const mixedUpScenario = Effect.gen(function* mixedUp() {
+  const world = yield* setup();
+  const calls: PreparedSubmission[] = [];
+  const wrongAttempt = {
+    bound: calls,
+    calls,
+    layer: Layer.succeed(MessageHandoff, {
+      bind: (message) =>
+        Effect.succeed({
+          binding: providerBindingOf(message),
+          callTimeoutMs: DOUBLE_CALL_TIMEOUT_MS,
+          kind: 'BOUND',
+          submit: () =>
+            Effect.sync(() => {
+              calls.push(message);
+              return handoffResultOf(
+                { ...message, attemptId: DeliveryAttemptIdSchema.make('00000000-0000-4000-8000-0000000000ff') },
+                { kind: 'ACCEPTED', providerKey: 'fixture-provider', providerRef: 'r-x' },
+              );
+            }),
+        }),
+    }),
+  };
+  const intentId = yield* decidedIntent(world);
+  const outcome = yield* step(world, wrongAttempt, intentId);
+  expect(outcome).toMatchObject({
+    evidence: { outcome: { kind: 'INDETERMINATE', reason: 'response_invalid' } },
+    kind: 'HANDED_OFF',
+  });
+  const [attempt] = yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts));
+  expect(attempt).toMatchObject({ state: 'INDETERMINATE' });
+  expect(kindOf(yield* step(world, wrongAttempt, intentId))).toBe('SKIPPED:RECONCILIATION_REQUIRED');
+  expect(calls).toHaveLength(1);
+});
+
+it.layer(nativePlatform, { excludeTestServices: true })('Pre-handoff step of a Message Intent (#1401)', (suite) => {
+  suite.effect(
     '[AC-01 AC-05] hands the pinned intent off once: ORIGINAL endpoint, pinned revision, evidence bound to the attempt',
     () =>
       Effect.gen(function* happyPath() {
@@ -190,10 +242,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
           'contact-customer-1',
           'contact-customer-1',
         ]);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live(
+  suite.effect(
     '[AC-02 S09] a duplicate delivery after the handoff finds the finished attempt and never calls out again',
     () =>
       Effect.gen(function* duplicateDelivery() {
@@ -205,10 +257,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         expect(kindOf(again)).toBe('SKIPPED:ALREADY_FINISHED');
         expect(handoff.calls).toHaveLength(1);
         expect(yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts))).toHaveLength(1);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live('[AC-02 S10] two workers on one intent make at most one external attempt', () =>
+  suite.effect('[AC-02 S10] two workers on one intent make at most one external attempt', () =>
     Effect.gen(function* parallelWorkers() {
       const world = yield* setup();
       const handoff = handoffDouble(() =>
@@ -227,10 +279,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         outcomes.find(({ kind }) => kind !== 'HANDED_OFF')?.kind,
       );
       expect(yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts))).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live(
+  suite.effect(
     '[AC-02 S12] a crash after the provider call but before the evidence leaves the attempt unresolved: no blind resend',
     () =>
       Effect.gen(function* crashAfterCall() {
@@ -248,10 +300,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         expect(kindOf(redelivered)).toBe('PREPARED_CALL_UNRESOLVED');
         expect(handoff.calls).toHaveLength(1);
         expect(yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts))).toHaveLength(1);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live(
+  suite.effect(
     '[AC-02 S12] an unknown provider result is recorded as INDETERMINATE and a retry makes no new external attempt',
     () =>
       Effect.gen(function* unknownResult() {
@@ -269,71 +321,41 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         expect(handoff.calls).toHaveLength(1);
         const [attempt] = yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts));
         expect(attempt).toMatchObject({ state: 'INDETERMINATE' });
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live(
+  suite.effect(
     '[AC-02] a provider answer bound to another attempt is never trusted: it is INDETERMINATE and reconciled, not resent',
+    () => mixedUpScenario,
+  );
+
+  suite.effect(
+    '[AC-08 S08] an ended original endpoint stops the handoff once; no Current contact is ever substituted',
     () =>
-      Effect.gen(function* mixedUp() {
+      Effect.gen(function* endpointEnded() {
         const world = yield* setup();
-        const calls: PreparedSubmission[] = [];
-        const wrongAttempt = {
-          bound: calls,
-          calls,
-          layer: Layer.succeed(MessageHandoff, {
-            bind: (message) =>
-              Effect.succeed({
-                binding: providerBindingOf(message),
-                callTimeoutMs: DOUBLE_CALL_TIMEOUT_MS,
-                kind: 'BOUND',
-                submit: () =>
-                  Effect.sync(() => {
-                    calls.push(message);
-                    return handoffResultOf(
-                      { ...message, attemptId: DeliveryAttemptIdSchema.make('00000000-0000-4000-8000-0000000000ff') },
-                      { kind: 'ACCEPTED', providerKey: 'fixture-provider', providerRef: 'r-x' },
-                    );
-                  }),
-              }),
-          }),
-        };
+        const handoff = handoffDouble();
         const intentId = yield* decidedIntent(world);
-        const outcome = yield* step(world, wrongAttempt, intentId);
+        world.recipientAuthority.answers.set('contact-customer-1', unusable('ORIGINAL_ENDPOINT_UNUSABLE'));
+        const outcome = yield* step(world, handoff, intentId);
         expect(outcome).toMatchObject({
-          evidence: { outcome: { kind: 'INDETERMINATE', reason: 'response_invalid' } },
-          kind: 'HANDED_OFF',
+          kind: 'STOPPED',
+          reasons: [{ category: 'CHANNEL_UNUSABLE', cause: 'ORIGINAL_ENDPOINT_UNUSABLE', proven: true }],
         });
-        const [attempt] = yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts));
-        expect(attempt).toMatchObject({ state: 'INDETERMINATE' });
-        expect(kindOf(yield* step(world, wrongAttempt, intentId))).toBe('SKIPPED:RECONCILIATION_REQUIRED');
-        expect(calls).toHaveLength(1);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+        expect(handoff.calls).toEqual([]);
+        expect(
+          world.recipientAuthority.queries.every(
+            (query) => query.contact.contactRef.resourceId === 'contact-customer-1',
+          ),
+        ).toBe(true);
+        expect(yield* rowsOf(world, (tx) => tx.select().from(intentHandoffStops))).toHaveLength(1);
+        expect(yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts))).toEqual([]);
+        // a redelivery does not ask again and does not hand anything off
+        expect(kindOf(yield* step(world, handoff, intentId))).toBe('SKIPPED:ALREADY_STOPPED');
+      }),
   );
 
-  it.live('[AC-08 S08] an ended original endpoint stops the handoff once; no Current contact is ever substituted', () =>
-    Effect.gen(function* endpointEnded() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const intentId = yield* decidedIntent(world);
-      world.recipientAuthority.answers.set('contact-customer-1', unusable('ORIGINAL_ENDPOINT_UNUSABLE'));
-      const outcome = yield* step(world, handoff, intentId);
-      expect(outcome).toMatchObject({
-        kind: 'STOPPED',
-        reasons: [{ category: 'CHANNEL_UNUSABLE', cause: 'ORIGINAL_ENDPOINT_UNUSABLE', proven: true }],
-      });
-      expect(handoff.calls).toEqual([]);
-      expect(
-        world.recipientAuthority.queries.every((query) => query.contact.contactRef.resourceId === 'contact-customer-1'),
-      ).toBe(true);
-      expect(yield* rowsOf(world, (tx) => tx.select().from(intentHandoffStops))).toHaveLength(1);
-      expect(yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts))).toEqual([]);
-      // a redelivery does not ask again and does not hand anything off
-      expect(kindOf(yield* step(world, handoff, intentId))).toBe('SKIPPED:ALREADY_STOPPED');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live(
+  suite.effect(
     '[AC-08 I-10] Current Privacy is asked again: NOT_ALLOWED and INDETERMINATE both stop, with distinct reasons',
     () =>
       Effect.gen(function* privacyRechecked() {
@@ -355,10 +377,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         expect(handoff.calls).toEqual([]);
         // an earlier ALLOWED was never reused: Privacy was asked at the decision AND again at the handoff
         expect(world.privacy.queries.length).toBeGreaterThanOrEqual(2);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live(
+  suite.effect(
     '[AC-05 L-13] tightening the Tenant mode from A to B stops a pinned English message without a usable Czech revision',
     () =>
       Effect.gen(function* tightening() {
@@ -396,10 +418,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         // the stored pin is untouched by the stop
         const [after] = yield* rowsOf(world, (tx) => tx.select().from(messageIntents));
         expect(after).toEqual(stored);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live(
+  suite.effect(
     '[AC-05 S06] a template revision invalidated as unsafe after the decision blocks the handoff; nothing is upgraded',
     () =>
       Effect.gen(function* revisionInvalidated() {
@@ -421,10 +443,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
           reasons: [{ category: 'TEMPLATE_PIN', cause: 'pinned_template_revision_invalidated_unsafe' }],
         });
         expect(handoff.calls).toEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live(
+  suite.effect(
     '[#1399 AC-06 R-D1] a revision that needs a value nobody published stops the handoff with its own cause; nothing leaves',
     () =>
       Effect.gen(function* missingValue() {
@@ -460,10 +482,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         });
         expect(handoff.calls).toEqual([]);
         expect(yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts))).toEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live(
+  suite.effect(
     '[R-D7] a Legal Entity request without an own text is handed off with the Tenant-wide revision and records that scope',
     () =>
       Effect.gen(function* legalEntityFallback() {
@@ -481,10 +503,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
           legalEntityId: companyA,
           template: { revisionId: stored?.templateRevisionId },
         });
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live('[AC-08] a type that is no longer approved stops; a moved-on source is stale', () =>
+  suite.effect('[AC-08] a type that is no longer approved stops; a moved-on source is stale', () =>
     Effect.gen(function* catalogAndSource() {
       const world = yield* setup();
       const handoff = handoffDouble();
@@ -508,10 +530,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         reasons: [{ category: 'SOURCE_AUTHORITY_UNAVAILABLE', proven: false }],
       });
       expect(handoff.calls).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live(
+  suite.effect(
     '[R-D15 T3-03] a new revision of the type keeps a pending message valid; only a change of its recipient rule stops it, and never as a recipient fact',
     () =>
       Effect.gen(function* catalogRevision() {
@@ -539,10 +561,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
           reasons: [{ category: 'TYPE_RULE_CHANGED', cause: 'RECIPIENT_RULE_CHANGED', proven: true }],
         });
         expect(stopped.calls).toEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live(
+  suite.effect(
     '[AC-09 ADR-0013] a suppressed or not-sent intent is never processed by the worker; only a pending one is',
     () =>
       Effect.gen(function* onlyPending() {
@@ -557,50 +579,15 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         world.privacy.answers.set('customer-1', privacyAllowed);
         expect(kindOf(yield* step(world, handoff, intentId))).toBe('SKIPPED:NOT_PENDING');
         expect(handoff.calls).toEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live(
+  suite.effect(
     '[review a] worker_begin_attempt itself refuses a non-pending intent and a stale number, and never begins twice',
-    () =>
-      Effect.gen(function* beginGuards() {
-        const world = yield* setup();
-        world.privacy.answers.set('customer-1', privacyNotAllowed());
-        const { decision } = decided(yield* world.runner.submit(world.tenantId, requestFor(world.tenantId)));
-        const [suppressed] = decision.kind === 'MESSAGE_INTENTS' ? decision.intents : [];
-        const begin = (intentId: string, attemptNumber: number) =>
-          Effect.gen(function* callBegin() {
-            const attemptId = yield* attemptIdOf(MessageIntentIdSchema.make(intentId), attemptNumber);
-            const rows = yield* world.database.inTenant(world.tenantId, (tx) =>
-              tx.invoke(workerBeginAttemptRoutine, [intentId, attemptId, attemptNumber]),
-            );
-            return rows[0]?.result;
-          });
-        // a SUPPRESSED intent is refused by the routine itself, not only by the worker
-        expect(yield* begin(suppressed?.intentId ?? '', 1)).toEqual({ outcome: 'NOT_PENDING' });
-        expect(yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts))).toEqual([]);
-        // a pending intent: a number that is not the next one is stale and writes nothing
-        const pending = yield* setup();
-        const pendingId = yield* decidedIntent(pending);
-        const beginPending = (attemptNumber: number) =>
-          Effect.gen(function* callBegin() {
-            const attemptId = yield* attemptIdOf(pendingId, attemptNumber);
-            const rows = yield* pending.database.inTenant(pending.tenantId, (tx) =>
-              tx.invoke(workerBeginAttemptRoutine, [pendingId, attemptId, attemptNumber]),
-            );
-            return rows[0]?.result;
-          });
-        expect(yield* beginPending(2)).toEqual({ outcome: 'STALE' });
-        expect(yield* rowsOf(pending, (tx) => tx.select().from(deliveryAttempts))).toEqual([]);
-        expect(yield* beginPending(1)).toEqual({ outcome: 'BEGUN' });
-        // a PREPARED attempt, which may have left, blocks every further one
-        expect(yield* beginPending(1)).toEqual({ outcome: 'EXISTS', state: 'PREPARED' });
-        expect(yield* beginPending(2)).toEqual({ outcome: 'EXISTS', state: 'PREPARED' });
-        expect(yield* rowsOf(pending, (tx) => tx.select().from(deliveryAttempts))).toHaveLength(1);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    () => beginGuardsScenario,
   );
 
-  it.live(
+  suite.effect(
     '[review b] NOT_ATTEMPTED (no adapter) is its own state and does not burn the intent; a real provider UNAVAILABLE does',
     () =>
       Effect.gen(function* noAdapter() {
@@ -645,10 +632,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
         yield* step(stopped, none, stoppedId);
         stopped.privacy.answers.set('customer-1', privacyNotAllowed());
         expect(yield* step(stopped, handoffDouble(), stoppedId)).toMatchObject({ kind: 'STOPPED' });
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live(
+  suite.effect(
     '[review F3] a stop is recorded per evaluation, as proven or unproven, and a later Current evaluation is representable',
     () =>
       Effect.gen(function* stopEvaluations() {
@@ -686,11 +673,7 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
           ),
         );
         expect(Exit.isFailure(runtimeInsert)).toBe(true);
-        const admin = yield* loadDatabaseConnectionPair().pipe(
-          Effect.flatMap(({ admin: connection }) =>
-            PgClient.makeClient({ url: Redacted.make(connection.connectionString) }),
-          ),
-        );
+        const admin = yield* adminClient;
         const append = (evaluationSeq: number, proven: boolean) =>
           admin.withTransaction(
             Effect.gen(function* appendEvaluation() {
@@ -725,10 +708,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
           const refused = yield* Effect.flip(admin.withTransaction(admin.unsafe(mutation)));
           expect(sqlStateOf(refused)).toBe('55000');
         }
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 
-  it.live('[review f] every scoped routine refuses a Tenant other than the installed one with 42501', () =>
+  suite.effect('[review f] every scoped routine refuses a Tenant other than the installed one with 42501', () =>
     Effect.gen(function* tenantGuard() {
       const world = yield* setup();
       const intentId = yield* decidedIntent(world);
@@ -757,10 +740,10 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
       expect(own).toHaveLength(1);
       expect(yield* rowsOf(world, (tx) => tx.select().from(deliveryAttempts))).toEqual([]);
       expect(yield* rowsOf(world, (tx) => tx.select().from(intentHandoffStops))).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live(
+  suite.effect(
     '[AC-11 persistence] after a full run no table of the owner holds an address, a secret or a raw proof, only references and a mask',
     () =>
       Effect.gen(function* noSecretsAtRest() {
@@ -790,11 +773,7 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
           expect(everything).not.toMatch(/otp|password|secret|token|bearer/iu);
         }
         // and the schema itself has no column for one
-        const admin = yield* loadDatabaseConnectionPair().pipe(
-          Effect.flatMap(({ admin: connection }) =>
-            PgClient.makeClient({ url: Redacted.make(connection.connectionString) }),
-          ),
-        );
+        const admin = yield* adminClient;
         const columns = yield* admin.unsafe<{ readonly column_name: string }>(
           `select column_name::text from information_schema.columns where table_schema = 'communications' and table_name = any($1::text[])`,
           [
@@ -814,7 +793,7 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
             .map(({ column_name: name }) => name)
             .filter((name) => /address|secret|token|otp|password/u.test(name)),
         ).toEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
   );
 });
 
@@ -823,154 +802,161 @@ describe('Pre-handoff step of a Message Intent (#1401)', () => {
  * history, the Read and the source outcome feed show THAT cause: a source that must decide pausing, recovery or only recording
  * can tell an expired proof from a consumed or a revoked one at the pre-handoff gate, before any attempt exists.
  */
-describe('A source lifecycle stop is visible under its own reason in the history and the feed (#1406)', () => {
-  const LIFECYCLE_STATES = SourceStopReasonSchema.literals.map((reason) => ({
-    reason,
-    state: `fixture.state.${reason.toLowerCase().replaceAll('_', '-')}`,
-  }));
-  const lifecycleType = () => fixtureType({ ineligibleSourceStates: LIFECYCLE_STATES });
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'A source lifecycle stop is visible under its own reason in the history and the feed (#1406)',
+  (suite) => {
+    const LIFECYCLE_STATES = SourceStopReasonSchema.literals.map((reason) => ({
+      reason,
+      state: `fixture.state.${reason.toLowerCase().replaceAll('_', '-')}`,
+    }));
+    const lifecycleType = () => fixtureType({ ineligibleSourceStates: LIFECYCLE_STATES });
 
-  /** Decides one request of the world through the public intake and returns its single intent. */
-  const decideRequest = Effect.fn('PrepareHandoffTest.decideRequest')(function* decideOne(
-    world: World,
-    request: Parameters<World['runner']['submit']>[1],
-  ) {
-    const result = decided(yield* world.runner.submit(world.tenantId, request));
-    const [intent] = result.decision.kind === 'MESSAGE_INTENTS' ? result.decision.intents : [];
-    if (intent === undefined) {
-      return yield* Effect.die('the fixture request must decide one intent');
+    /** Decides one request of the world through the public intake and returns its single intent. */
+    const decideRequest = Effect.fn('PrepareHandoffTest.decideRequest')(function* decideOne(
+      world: World,
+      request: Parameters<World['runner']['submit']>[1],
+    ) {
+      const result = decided(yield* world.runner.submit(world.tenantId, request));
+      const [intent] = result.decision.kind === 'MESSAGE_INTENTS' ? result.decision.intents : [];
+      if (intent === undefined) {
+        return yield* Effect.die('the fixture request must decide one intent');
+      }
+      return { intentId: intent.intentId, requestId: CommunicationRequestIdSchema.make(result.requestId) };
+    });
+
+    const stopSeenBySource = Effect.fn('PrepareHandoffTest.stopSeenBySource')(function* seen(
+      world: World,
+      requestId: typeof CommunicationRequestIdSchema.Type,
+    ) {
+      const history = yield* historyOf(world, requestId);
+      const [intent] = history.intents;
+      if (intent === undefined) {
+        return yield* Effect.die('the request decided one intent');
+      }
+      const item = yield* projectMessageHistoryItem(history, intent, { includeEndpointMask: false });
+      return {
+        entries: intent.history.entries.flatMap(({ reasonCodes }) => reasonCodes),
+        feed: history.feed.messages[0],
+        item,
+      };
+    });
+
+    for (const { reason, state } of LIFECYCLE_STATES) {
+      suite.effect(
+        `${reason}: the specific reason, never only SOURCE_STALE, in the history, the Read and the feed`,
+        () =>
+          Effect.gen(function* lifecycleStop() {
+            const world = yield* setup({ types: [lifecycleType()] });
+            const handoff = handoffDouble();
+            const { intentId, requestId } = yield* decideRequest(world, requestFor(world.tenantId));
+            world.source.state.state = state;
+            expect(yield* step(world, handoff, intentId)).toMatchObject({
+              kind: 'STOPPED',
+              reasons: [{ category: 'SOURCE_STALE', cause: reason, proven: true }],
+            });
+            expect(handoff.calls).toEqual([]);
+            const seen = yield* stopSeenBySource(world, requestId);
+            expect(seen.entries).toContain(reason);
+            expect(seen.entries).not.toContain('SOURCE_STALE');
+            expect(seen.item.headline.reasonCodes).toEqual([reason]);
+            expect(seen.feed).toMatchObject({ attention: 'FAILURE', reason, status: 'SUPPRESSED' });
+            expect(seen.item.headline.attention).toBe(seen.feed?.attention);
+          }),
+      );
     }
-    return { intentId: intent.intentId, requestId: CommunicationRequestIdSchema.make(result.requestId) };
-  });
 
-  const stopSeenBySource = Effect.fn('PrepareHandoffTest.stopSeenBySource')(function* seen(
-    world: World,
-    requestId: typeof CommunicationRequestIdSchema.Type,
-  ) {
-    const history = yield* historyOf(world, requestId);
-    const [intent] = history.intents;
-    if (intent === undefined) {
-      return yield* Effect.die('the request decided one intent');
-    }
-    const item = yield* projectMessageHistoryItem(history, intent, { includeEndpointMask: false });
-    return {
-      entries: intent.history.entries.flatMap(({ reasonCodes }) => reasonCodes),
-      feed: history.feed.messages[0],
-      item,
-    };
-  });
-
-  for (const { reason, state } of LIFECYCLE_STATES) {
-    it.live(`${reason}: the specific reason, never only SOURCE_STALE, in the history, the Read and the feed`, () =>
-      Effect.gen(function* lifecycleStop() {
-        const world = yield* setup({ types: [lifecycleType()] });
-        const handoff = handoffDouble();
-        const { intentId, requestId } = yield* decideRequest(world, requestFor(world.tenantId));
-        world.source.state.state = state;
-        expect(yield* step(world, handoff, intentId)).toMatchObject({
-          kind: 'STOPPED',
-          reasons: [{ category: 'SOURCE_STALE', cause: reason, proven: true }],
-        });
-        expect(handoff.calls).toEqual([]);
-        const seen = yield* stopSeenBySource(world, requestId);
-        expect(seen.entries).toContain(reason);
-        expect(seen.entries).not.toContain('SOURCE_STALE');
-        expect(seen.item.headline.reasonCodes).toEqual([reason]);
-        expect(seen.feed).toMatchObject({ attention: 'FAILURE', reason, status: 'SUPPRESSED' });
-        expect(seen.item.headline.attention).toBe(seen.feed?.attention);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    suite.effect(
+      'an occurrence its owner no longer holds stops for good: not redelivered, never sent (#1632, #1633)',
+      () =>
+        Effect.gen(function* lostOccurrence() {
+          const world = yield* setup();
+          const handoff = handoffDouble();
+          const { intentId, requestId } = yield* decideRequest(world, requestFor(world.tenantId));
+          world.source.state.known = false;
+          const stopped = yield* step(world, handoff, intentId);
+          expect(stopped).toMatchObject({
+            kind: 'STOPPED',
+            reasons: [{ category: 'SOURCE_OCCURRENCE_UNKNOWN', cause: 'OCCURRENCE_UNKNOWN', proven: true }],
+          });
+          // the delivery completes: nothing asks Core to deliver it again until it is dead
+          yield* requireRedeliveryWhenRetryDue(stopped);
+          expect((yield* stopSeenBySource(world, requestId)).item.headline.reasonCodes).toEqual([
+            'SOURCE_OCCURRENCE_UNKNOWN',
+          ]);
+          world.source.state.known = true;
+          expect(kindOf(yield* step(world, handoff, intentId))).toBe('SKIPPED:ALREADY_STOPPED');
+          expect(world.release.requests).toEqual([]);
+          expect(handoff.calls).toEqual([]);
+        }),
     );
-  }
 
-  it.live('an occurrence its owner no longer holds stops for good: not redelivered, never sent (#1632, #1633)', () =>
-    Effect.gen(function* lostOccurrence() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId, requestId } = yield* decideRequest(world, requestFor(world.tenantId));
-      world.source.state.known = false;
-      const stopped = yield* step(world, handoff, intentId);
-      expect(stopped).toMatchObject({
-        kind: 'STOPPED',
-        reasons: [{ category: 'SOURCE_OCCURRENCE_UNKNOWN', cause: 'OCCURRENCE_UNKNOWN', proven: true }],
-      });
-      // the delivery completes: nothing asks Core to deliver it again until it is dead
-      yield* requireRedeliveryWhenRetryDue(stopped);
-      expect((yield* stopSeenBySource(world, requestId)).item.headline.reasonCodes).toEqual([
-        'SOURCE_OCCURRENCE_UNKNOWN',
-      ]);
-      world.source.state.known = true;
-      expect(kindOf(yield* step(world, handoff, intentId))).toBe('SKIPPED:ALREADY_STOPPED');
-      expect(world.release.requests).toEqual([]);
-      expect(handoff.calls).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+    suite.effect('an undeclared ineligible state and a moved-on revision keep their own closed reasons', () =>
+      Effect.gen(function* undeclared() {
+        const handoff = handoffDouble();
+        const generic = yield* setup({ types: [lifecycleType()] });
+        const first = yield* decideRequest(generic, requestFor(generic.tenantId));
+        generic.source.state.state = 'fixture.state.undeclared';
+        yield* step(generic, handoff, first.intentId);
+        expect((yield* stopSeenBySource(generic, first.requestId)).feed).toMatchObject({
+          reason: 'SOURCE_STATE_INELIGIBLE',
+        });
+        const moved = yield* setup({ types: [lifecycleType()] });
+        const second = yield* decideRequest(moved, requestFor(moved.tenantId));
+        moved.source.state.latestRevision = 2;
+        yield* step(moved, handoff, second.intentId);
+        expect((yield* stopSeenBySource(moved, second.requestId)).feed).toMatchObject({
+          reason: 'SOURCE_REVISION_NOT_CURRENT',
+        });
+      }),
+    );
 
-  it.live('an undeclared ineligible state and a moved-on revision keep their own closed reasons', () =>
-    Effect.gen(function* undeclared() {
-      const handoff = handoffDouble();
-      const generic = yield* setup({ types: [lifecycleType()] });
-      const first = yield* decideRequest(generic, requestFor(generic.tenantId));
-      generic.source.state.state = 'fixture.state.undeclared';
-      yield* step(generic, handoff, first.intentId);
-      expect((yield* stopSeenBySource(generic, first.requestId)).feed).toMatchObject({
-        reason: 'SOURCE_STATE_INELIGIBLE',
-      });
-      const moved = yield* setup({ types: [lifecycleType()] });
-      const second = yield* decideRequest(moved, requestFor(moved.tenantId));
-      moved.source.state.latestRevision = 2;
-      yield* step(moved, handoff, second.intentId);
-      expect((yield* stopSeenBySource(moved, second.requestId)).feed).toMatchObject({
-        reason: 'SOURCE_REVISION_NOT_CURRENT',
-      });
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+    suite.effect(
+      'a request whose validUntil is already past at intake is decided, then stopped with SOURCE_NO_LONGER_VALID',
+      () =>
+        Effect.gen(function* pastAtIntake() {
+          const world = yield* setup();
+          const handoff = handoffDouble();
+          const { intentId, requestId } = yield* decideRequest(
+            world,
+            communicationRequest({
+              bindings: [originalRecipient('customer-1')],
+              tenantId: world.tenantId,
+              validUntil: DateTime.makeUnsafe('2020-01-01T00:00:00.000Z'),
+            }),
+          );
+          expect(yield* step(world, handoff, intentId)).toMatchObject({
+            kind: 'STOPPED',
+            reasons: [{ category: 'SOURCE_STALE', cause: 'SOURCE_NO_LONGER_VALID', proven: true }],
+          });
+          // the proof is never handed off, and the source is told the concrete reason, not a generic category
+          expect(handoff.calls).toEqual([]);
+          const seen = yield* stopSeenBySource(world, requestId);
+          expect(seen.feed).toMatchObject({
+            attention: 'FAILURE',
+            reason: 'SOURCE_NO_LONGER_VALID',
+            status: 'SUPPRESSED',
+          });
+          expect(seen.item.headline.reasonCodes).toEqual(['SOURCE_NO_LONGER_VALID']);
+          expect(seen.entries).toContain('SOURCE_NO_LONGER_VALID');
+          // final: a proven stop is never reopened by a later delivery
+          expect(kindOf(yield* step(world, handoff, intentId))).toBe('SKIPPED:ALREADY_STOPPED');
+        }),
+    );
 
-  it.live(
-    'a request whose validUntil is already past at intake is decided, then stopped with SOURCE_NO_LONGER_VALID',
-    () =>
-      Effect.gen(function* pastAtIntake() {
+    suite.effect('a validUntil in the future does not stop the message', () =>
+      Effect.gen(function* futureValidUntil() {
         const world = yield* setup();
         const handoff = handoffDouble();
-        const { intentId, requestId } = yield* decideRequest(
+        const { intentId } = yield* decideRequest(
           world,
           communicationRequest({
             bindings: [originalRecipient('customer-1')],
             tenantId: world.tenantId,
-            validUntil: DateTime.makeUnsafe('2020-01-01T00:00:00.000Z'),
+            validUntil: DateTime.makeUnsafe('2999-01-01T00:00:00.000Z'),
           }),
         );
-        expect(yield* step(world, handoff, intentId)).toMatchObject({
-          kind: 'STOPPED',
-          reasons: [{ category: 'SOURCE_STALE', cause: 'SOURCE_NO_LONGER_VALID', proven: true }],
-        });
-        // the proof is never handed off, and the source is told the concrete reason, not a generic category
-        expect(handoff.calls).toEqual([]);
-        const seen = yield* stopSeenBySource(world, requestId);
-        expect(seen.feed).toMatchObject({
-          attention: 'FAILURE',
-          reason: 'SOURCE_NO_LONGER_VALID',
-          status: 'SUPPRESSED',
-        });
-        expect(seen.item.headline.reasonCodes).toEqual(['SOURCE_NO_LONGER_VALID']);
-        expect(seen.entries).toContain('SOURCE_NO_LONGER_VALID');
-        // final: a proven stop is never reopened by a later delivery
-        expect(kindOf(yield* step(world, handoff, intentId))).toBe('SKIPPED:ALREADY_STOPPED');
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live('a validUntil in the future does not stop the message', () =>
-    Effect.gen(function* futureValidUntil() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideRequest(
-        world,
-        communicationRequest({
-          bindings: [originalRecipient('customer-1')],
-          tenantId: world.tenantId,
-          validUntil: DateTime.makeUnsafe('2999-01-01T00:00:00.000Z'),
-        }),
-      );
-      expect(kindOf(yield* step(world, handoff, intentId))).toBe('HANDED_OFF');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
+        expect(kindOf(yield* step(world, handoff, intentId))).toBe('HANDED_OFF');
+      }),
+    );
+  },
+);

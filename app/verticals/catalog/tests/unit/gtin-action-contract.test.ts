@@ -43,12 +43,12 @@ describe('governed GTIN Action contracts', () => {
   it.effect('captures each decoded GTIN success under its exact Action identity', () =>
     Effect.gen(function* capturesGtinResults() {
       const scope = {
-        ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
           authContextRef: 'job:gtin-snapshot-test:run:1',
           authMethod: 'system',
           principalId: '00000000-0000-4000-8000-000000000002',
           tenantId,
-        }),
+        })),
         correlationId: 'gtin-snapshot-test',
       };
       const rows: (typeof catalogResultSnapshots.$inferInsert)[] = [];
@@ -97,12 +97,12 @@ describe('governed GTIN Action contracts', () => {
   it.effect('fails decoded GTIN success when snapshot persistence fails', () =>
     Effect.gen(function* rejectsFailedCapture() {
       const scope = {
-        ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
           authContextRef: 'job:gtin-snapshot-test:run:2',
           authMethod: 'system',
           principalId: '00000000-0000-4000-8000-000000000002',
           tenantId,
-        }),
+        })),
         correlationId: 'gtin-snapshot-failure',
       };
       const transaction = {

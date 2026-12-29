@@ -156,7 +156,7 @@ const printedBy = Effect.fnUntraced(function* printedBy(loggers: readonly Logger
     readKey: 'commerce.catalog.search-source',
   }).pipe(
     Effect.annotateLogs({ correlationId: '00000000-0000-4000-8000-000000000000', process: 'owners' }),
-    Effect.provide(Logger.layer(loggers)),
+    Effect.provideService(Logger.CurrentLoggers, new Set(loggers)),
     Effect.provideService(Console.Console, output),
   );
   return format(...(yield* output.logLines));

@@ -194,7 +194,7 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
         ),
       );
       ok(Exit.isFailure(yield* Effect.exit(symmyDemoCatalogReadinessConfiguration(withLocale('sk'), inventorySource))));
-      const request = Schema.decodeUnknownSync(SymmyRouteEnrollmentRequestSchema)({
+      const request = yield* Schema.decodeUnknownEffect(SymmyRouteEnrollmentRequestSchema)({
         configuration: ready,
         legalEntityId: symmyDemoPolicyScope.legalEntityId,
         lifecyclePolicy: { policyId: 'products', revision: 'v1' },
@@ -213,7 +213,7 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
         priceGroups: [],
         receivedAt: DateTime.makeUnsafe('2026-11-23T00:00:00.000Z'),
         route: { mappingVersion: 'v1', routeId: request.routeId },
-        rows: Schema.decodeUnknownSync(SymmyProductRowsSchema)([
+        rows: yield* Schema.decodeUnknownEffect(SymmyProductRowsSchema)([
           {
             identifier: { type: 'erpId', value: 'new-demo-product' },
             lifecycle: 'ACTIVE',
@@ -253,7 +253,7 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
       // NAME fills only a missing name. The explicit cs effect must settle first.
       const explicit = yield* buildSymmyProductPlan({
         ...planInput,
-        rows: Schema.decodeUnknownSync(SymmyProductRowsSchema)(
+        rows: yield* Schema.decodeUnknownEffect(SymmyProductRowsSchema)(
           planInput.rows.map((row) => ({ ...row, localized: [{ locale: 'cs', name: 'Výslovný název' }] })),
         ),
       });
@@ -273,7 +273,7 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
         );
       }
       ok(!effects.some(({ effectKey }) => effectKey === 'product-update'));
-      const foreign = Schema.decodeUnknownSync(SymmyInventorySourceSchema)({
+      const foreign = yield* Schema.decodeUnknownEffect(SymmyInventorySourceSchema)({
         ...inventorySource,
         locations: inventorySource.locations.map((location) => ({
           ...location,
@@ -315,7 +315,7 @@ await test('enrolls native axis-free readiness idempotently and plans all six na
 await test('creates source-wide base and group policies without overlapping mappings or SKU identities', () =>
   runtime.runPromise(
     Effect.gen(function* sourcePolicyTest() {
-      const groupSource = Schema.decodeUnknownSync(SymmyPriceSourceSchema)({
+      const groupSource = yield* Schema.decodeUnknownEffect(SymmyPriceSourceSchema)({
         ...source,
         mapping: { mappingContractRef: 'symmy-price-lists', mappingContractVersion: '1' },
       });
@@ -405,7 +405,7 @@ await test('the actual enrollment owner accepts source-scoped stock with its req
         inventorySource,
         false,
       );
-      const request = Schema.decodeUnknownSync(SymmyRouteEnrollmentRequestSchema)({
+      const request = yield* Schema.decodeUnknownEffect(SymmyRouteEnrollmentRequestSchema)({
         configuration,
         lifecyclePolicy: { policyId: 'akros-symmy-stock-source-v1', revision: 'v1' },
         mappingVersion: 'v1',
@@ -511,7 +511,10 @@ await test('source → exchange → source replay preserves approved demo author
           { routeId: unitResourceId },
         ],
         Effect.fnUntraced(function* checkScopeRefusal(change) {
-          const altered = Schema.decodeUnknownSync(SymmyRouteEnrollmentRequestSchema)({ ...request, ...change });
+          const altered = yield* Schema.decodeUnknownEffect(SymmyRouteEnrollmentRequestSchema)({
+            ...request,
+            ...change,
+          });
           ok(Exit.isFailure(yield* Effect.exit(validateSymmyDemoSourceEnrollment(altered))));
         }),
         { concurrency: 1, discard: true },

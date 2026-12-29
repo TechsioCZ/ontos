@@ -1188,10 +1188,7 @@ describe('Commerce Search routes: the question as Search reads it', () => {
         refusalOf(answerSearchList({ payload }, channel)),
         refusalOf(answerSearchFull({ payload }, channel)),
         refusalOf(answerSearchSuggestions({ payload }, channel)),
-      ]).pipe(
-        Effect.provideContext(channelOutboundTransport),
-        Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
-      );
+      ]).pipe(Effect.provideContext(channelOutboundTransport), Effect.provideService(FetchHttpClient.Fetch, fetch));
       expect(refusals).toEqual(['REQUEST_INVALID', 'REQUEST_INVALID', 'REQUEST_INVALID']);
       expect(audiences).toEqual([]);
       expect(calls).toEqual([]);
@@ -2707,7 +2704,7 @@ describe('Retail priced listing: reads that run side by side', () => {
         };
         const denied = failedRead({
           body: decodeJsonObject(
-            Schema.encodeUnknownSync(StorefrontProductSearchDomainPolicyProblemSchema)({
+            yield* Schema.encodeUnknownEffect(StorefrontProductSearchDomainPolicyProblemSchema)({
               _tag: 'StorefrontProductSearchDomainPolicyProblem',
               detail: 'Refused by Commerce Search',
               reasonCode: 'SIGNED_IN_SELECTION_DENIED',
@@ -4244,7 +4241,7 @@ describe('Commerce Search routes: the Guest preview', () => {
         const edge = yield* makeEdge();
         edge.owners.answers.search = {
           body: decodeJsonObject(
-            Schema.encodeUnknownSync(GuestPreviewForbiddenProblemSchema)({
+            yield* Schema.encodeUnknownEffect(GuestPreviewForbiddenProblemSchema)({
               _tag: 'GuestPreviewForbiddenProblem',
               detail: 'Refused by Commerce Search',
               status: 403,

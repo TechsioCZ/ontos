@@ -12,7 +12,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { Cause, ConfigProvider, DateTime, Effect, Exit, Layer, Option, Predicate, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
-import { expect, it } from 'effect-rstest';
+import { describe, expect, it } from 'effect-rstest';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import type { ActionOwnerTransaction } from '../../../../packages/core-runtime/src/actions/context.ts';
@@ -333,6 +333,7 @@ const ownerPhase = Effect.fn('PriceGroupPreparationTest.ownerPhase')(function* o
       },
       effect,
     );
+  const gateway = yield* Layer.build(Layer.merge(NodeCrypto.layer, gatewayConfiguration));
   const preflight = getActionServicePreflight(assignCustomerPriceGroupAction);
   const prepared =
     preflight === undefined
@@ -345,11 +346,7 @@ const ownerPhase = Effect.fn('PriceGroupPreparationTest.ownerPhase')(function* o
             scope: gatewayScope,
             transaction,
           }),
-        ).pipe(
-          Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
-          Effect.provide(gatewayConfiguration),
-          Effect.exit,
-        );
+        ).pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provideContext(gateway), Effect.exit);
   if (Exit.isFailure(prepared)) {
     return { cause: causeOf(prepared), events, failure: failureOf(prepared), shellBodies, writes };
   }
@@ -383,15 +380,15 @@ const ownerPhase = Effect.fn('PriceGroupPreparationTest.ownerPhase')(function* o
     ),
   ).pipe(
     Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
-    Effect.provide(gatewayConfiguration),
+    Effect.provideContext(gateway),
     Effect.ensuring(Effect.sync(commit.close)),
     Effect.exit,
   );
   return { cause: causeOf(outcome), events, failure: failureOf(outcome), shellBodies, writes };
 });
 
-it.layer(Layer.mergeAll(NodeCrypto.layer, TestClock.layer()))('Price Group Action owner phase', (suite) => {
-  suite.effect('reads the Catalog between released owner snapshots and commits on prepared evidence only', () =>
+describe('Price Group Action owner phase', () => {
+  it.effect('reads the Catalog between released owner snapshots and commits on prepared evidence only', () =>
     Effect.gen(function* releasedCatalogRead() {
       const { cause, events, failure, shellBodies } = yield* ownerPhase();
       // No outbound call ran inside either transaction, so the guard raised nothing.
@@ -417,7 +414,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, TestClock.layer()))('Price Group Actio
     }),
   );
 
-  suite.effect('pins immediate writes to the handler clock but refuses explicit starts that elapsed before SQL', () =>
+  it.effect('pins immediate writes to the handler clock but refuses explicit starts that elapsed before SQL', () =>
     Effect.gen(function* immediateAssignment() {
       const recordedAt = DateTime.formatIso(ownerPhaseNow);
       const immediate = yield* ownerPhase({ start: 'immediate' });
@@ -429,7 +426,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, TestClock.layer()))('Price Group Actio
     }),
   );
 
-  suite.effect('keeps a missing Catalog operation unavailable, without any delegated call, until the handler', () =>
+  it.effect('keeps a missing Catalog operation unavailable, without any delegated call, until the handler', () =>
     Effect.gen(function* missingProvider() {
       const { events, failure } = yield* ownerPhase({ providerInstalled: false });
       // The requirement refusal is reported in SQL, after the runtime's owner decision, as main reported it.
@@ -443,7 +440,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, TestClock.layer()))('Price Group Actio
     }),
   );
 
-  suite.effect('keeps a Catalog rejection a rejection inside the transaction', () =>
+  it.effect('keeps a Catalog rejection a rejection inside the transaction', () =>
     Effect.gen(function* rejectedCatalog() {
       const { events, failure } = yield* ownerPhase({ decision: 'MISSING' });
       expect(Predicate.isTagged(failure, 'CustomerPriceGroupCatalogRejected')).toBe(true);
@@ -452,7 +449,7 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, TestClock.layer()))('Price Group Actio
     }),
   );
 
-  suite.effect('refuses to commit when the profile changed after preparation', () =>
+  it.effect('refuses to commit when the profile changed after preparation', () =>
     Effect.gen(function* staleSnapshot() {
       const { events, failure } = yield* ownerPhase({ profileRevisionAtCommit: 3 });
       expect(Predicate.isTagged(failure, 'OperationContextUnavailable')).toBe(true);

@@ -27,20 +27,18 @@ it.layer(
   NodeChildProcessSpawner.layer.pipe(Layer.provideMerge(NodeServices.layer), Layer.provideMerge(NodeCrypto.layer)),
 )('Price Group private Unix transport #1248', (suite) => {
   suite.effect('reassembles the public composition and rejects altered bytes', () =>
-    Effect.scoped(
-      Effect.gen(function* compositionTransfer() {
-        const fs = yield* FileSystem.FileSystem;
-        const { socketPath } = yield* openPriceGroupTemporalChannel(responseSchema);
-        const snapshot = yield* makeApplicationCompositionSnapshotFixture(['price-group-catalog']);
-        const reference = yield* writePrivateFixtureComposition(socketPath, snapshot);
-        expect(yield* readPrivateFixtureComposition(socketPath, reference)).toEqual(snapshot);
+    Effect.gen(function* compositionTransfer() {
+      const fs = yield* FileSystem.FileSystem;
+      const { socketPath } = yield* openPriceGroupTemporalChannel(responseSchema);
+      const snapshot = yield* makeApplicationCompositionSnapshotFixture(['price-group-catalog']);
+      const reference = yield* writePrivateFixtureComposition(socketPath, snapshot);
+      expect(yield* readPrivateFixtureComposition(socketPath, reference)).toEqual(snapshot);
 
-        const path = `${socketPath}.composition.json`;
-        yield* fs.writeFileString(path, '\n', { flag: 'a' });
-        const failure = yield* readPrivateFixtureComposition(socketPath, reference).pipe(Effect.flip);
-        assert(Schema.is(PrivateFixtureCompositionUnavailable)(failure));
-      }),
-    ),
+      const path = `${socketPath}.composition.json`;
+      yield* fs.writeFileString(path, '\n', { flag: 'a' });
+      const failure = yield* readPrivateFixtureComposition(socketPath, reference).pipe(Effect.flip);
+      assert(Schema.is(PrivateFixtureCompositionUnavailable)(failure));
+    }),
   );
   suite.effect('retains the real reader through STOP/STOPPED and removes its private directory', () =>
     Effect.gen(function* roundtrip() {
@@ -84,119 +82,111 @@ it.layer(
     }),
   );
   suite.effect('fails typed when the actual peer closes after STOP without acknowledgement', () =>
-    Effect.scoped(
-      Effect.gen(function* earlyEof() {
-        const channel = yield* openPriceGroupTemporalChannel(responseSchema);
-        const peer = yield* Effect.scoped(
-          Effect.gen(function* closeWithoutAcknowledgement() {
-            const socket = yield* NodeSocket.makeNet({ openTimeout: '2 seconds', path: channel.socketPath });
-            const pull = yield* Socket.readerBytes(socket);
-            yield* priceGroupTemporalLines(pull).pipe(Stream.runHead);
-          }),
-        ).pipe(Effect.forkChild);
-        yield* channel.beginClose;
-        yield* channel.send('{"type":"STOP"}');
-        const failure = yield* channel.next.pipe(Effect.flip);
-        expect(Schema.is(TemporalFixtureUnavailable)(failure)).toBe(true);
-        expect(failure.stage).toBe('private-channel-ended');
-        yield* Fiber.join(peer);
-      }),
-    ),
-  );
-  suite.effect('preserves a declared owner failure and still completes the real STOP exchange', () =>
-    Effect.scoped(
-      Effect.gen(function* failureThenStop() {
-        const channel = yield* openPriceGroupTemporalChannel(PriceGroupTemporalResponseSchema);
-        const peer = yield* Effect.gen(function* declaredFailurePeer() {
+    Effect.gen(function* earlyEof() {
+      const channel = yield* openPriceGroupTemporalChannel(responseSchema);
+      const peer = yield* Effect.scoped(
+        Effect.gen(function* closeWithoutAcknowledgement() {
           const socket = yield* NodeSocket.makeNet({ openTimeout: '2 seconds', path: channel.socketPath });
           const pull = yield* Socket.readerBytes(socket);
-          const writer = yield* socket.writer;
-          const encodedFailure = yield* Schema.encodeEffect(Schema.fromJsonString(PriceGroupTemporalResponseSchema))({
-            code: 'action_permission_check_failed',
-            stage: 'CREATE_UNAVAILABLE',
-            type: 'FAILED',
-            version: priceGroupTemporalProtocol,
-          });
-          yield* writer.write(`${encodedFailure}\n`);
-          const line = yield* priceGroupTemporalLines(pull).pipe(Stream.runHead);
-          const command = yield* Schema.decodeUnknownEffect(
-            Schema.fromJsonString(Schema.Struct({ type: Schema.Literal('STOP') })),
-          )(Option.getOrThrow(line));
-          expect(command.type).toBe('STOP');
-          const encodedStop = yield* Schema.encodeEffect(Schema.fromJsonString(PriceGroupTemporalResponseSchema))({
-            type: 'STOPPED',
-            version: priceGroupTemporalProtocol,
-          });
-          yield* writer.write(`${encodedStop}\n`);
-        }).pipe(Effect.forkChild);
-        expect(yield* channel.next).toEqual({
+          yield* priceGroupTemporalLines(pull).pipe(Stream.runHead);
+        }),
+      ).pipe(Effect.forkChild);
+      yield* channel.beginClose;
+      yield* channel.send('{"type":"STOP"}');
+      const failure = yield* channel.next.pipe(Effect.flip);
+      expect(Schema.is(TemporalFixtureUnavailable)(failure)).toBe(true);
+      expect(failure.stage).toBe('private-channel-ended');
+      yield* Fiber.join(peer);
+    }),
+  );
+  suite.effect('preserves a declared owner failure and still completes the real STOP exchange', () =>
+    Effect.gen(function* failureThenStop() {
+      const channel = yield* openPriceGroupTemporalChannel(PriceGroupTemporalResponseSchema);
+      const peer = yield* Effect.gen(function* declaredFailurePeer() {
+        const socket = yield* NodeSocket.makeNet({ openTimeout: '2 seconds', path: channel.socketPath });
+        const pull = yield* Socket.readerBytes(socket);
+        const writer = yield* socket.writer;
+        const encodedFailure = yield* Schema.encodeEffect(Schema.fromJsonString(PriceGroupTemporalResponseSchema))({
           code: 'action_permission_check_failed',
           stage: 'CREATE_UNAVAILABLE',
           type: 'FAILED',
           version: priceGroupTemporalProtocol,
         });
-        yield* channel.beginClose;
-        yield* channel.send('{"type":"STOP"}');
-        expect(yield* channel.next).toEqual({ type: 'STOPPED', version: priceGroupTemporalProtocol });
-        yield* Fiber.join(peer);
-      }),
-    ),
+        yield* writer.write(`${encodedFailure}\n`);
+        const line = yield* priceGroupTemporalLines(pull).pipe(Stream.runHead);
+        const command = yield* Schema.decodeUnknownEffect(
+          Schema.fromJsonString(Schema.Struct({ type: Schema.Literal('STOP') })),
+        )(Option.getOrThrow(line));
+        expect(command.type).toBe('STOP');
+        const encodedStop = yield* Schema.encodeEffect(Schema.fromJsonString(PriceGroupTemporalResponseSchema))({
+          type: 'STOPPED',
+          version: priceGroupTemporalProtocol,
+        });
+        yield* writer.write(`${encodedStop}\n`);
+      }).pipe(Effect.forkChild);
+      expect(yield* channel.next).toEqual({
+        code: 'action_permission_check_failed',
+        stage: 'CREATE_UNAVAILABLE',
+        type: 'FAILED',
+        version: priceGroupTemporalProtocol,
+      });
+      yield* channel.beginClose;
+      yield* channel.send('{"type":"STOP"}');
+      expect(yield* channel.next).toEqual({ type: 'STOPPED', version: priceGroupTemporalProtocol });
+      yield* Fiber.join(peer);
+    }),
   );
   suite.effect('fails typed with private-response-decode when the peer sends an undecodable frame', () =>
-    Effect.scoped(
-      Effect.gen(function* undecodableFrame() {
-        const channel = yield* openPriceGroupTemporalChannel(responseSchema);
-        const peer = yield* Effect.scoped(
-          Effect.gen(function* undecodablePeer() {
-            const socket = yield* NodeSocket.makeNet({ openTimeout: '2 seconds', path: channel.socketPath });
-            yield* Effect.asVoid(Socket.readerBytes(socket));
-            const writer = yield* socket.writer;
-            yield* writer.write('{"type":"UNKNOWN"}\n');
-          }),
-        ).pipe(Effect.forkChild);
-        const failure = yield* channel.next.pipe(Effect.flip);
-        assert(Schema.is(TemporalFixtureUnavailable)(failure));
-        expect(failure.stage).toBe('private-response-decode');
-        yield* Fiber.join(peer);
-      }),
-    ),
+    Effect.gen(function* undecodableFrame() {
+      const channel = yield* openPriceGroupTemporalChannel(responseSchema);
+      const peer = yield* Effect.scoped(
+        Effect.gen(function* undecodablePeer() {
+          const socket = yield* NodeSocket.makeNet({ openTimeout: '2 seconds', path: channel.socketPath });
+          yield* Effect.asVoid(Socket.readerBytes(socket));
+          const writer = yield* socket.writer;
+          yield* writer.write('{"type":"UNKNOWN"}\n');
+        }),
+      ).pipe(Effect.forkChild);
+      const failure = yield* channel.next.pipe(Effect.flip);
+      assert(Schema.is(TemporalFixtureUnavailable)(failure));
+      expect(failure.stage).toBe('private-response-decode');
+      yield* Fiber.join(peer);
+    }),
   );
   suite.effect('relays a declared catalog mutation failure with its owner code', () =>
-    Effect.scoped(
-      Effect.gen(function* mutationFailureThenStop() {
-        const declared = {
-          code: 'price_group_retirement_effective_time_conflict',
-          stage: 'MUTATION_CONFLICT',
-          type: 'FAILED',
+    Effect.gen(function* mutationFailureThenStop() {
+      const declared = {
+        code: 'price_group_retirement_effective_time_conflict',
+        stage: 'MUTATION_CONFLICT',
+        type: 'FAILED',
+        version: priceGroupTemporalProtocol,
+      } as const;
+      const channel = yield* openPriceGroupTemporalChannel(PriceGroupTemporalResponseSchema);
+      const peer = yield* Effect.gen(function* mutationFailurePeer() {
+        const socket = yield* NodeSocket.makeNet({ openTimeout: '2 seconds', path: channel.socketPath });
+        const pull = yield* Socket.readerBytes(socket);
+        const writer = yield* socket.writer;
+        const encodedFailure = yield* Schema.encodeEffect(Schema.fromJsonString(PriceGroupTemporalResponseSchema))(
+          declared,
+        );
+        yield* writer.write(`${encodedFailure}\n`);
+        const line = yield* priceGroupTemporalLines(pull).pipe(Stream.runHead);
+        const command = yield* Schema.decodeUnknownEffect(
+          Schema.fromJsonString(Schema.Struct({ type: Schema.Literal('STOP') })),
+        )(Option.getOrThrow(line));
+        expect(command.type).toBe('STOP');
+        const encodedStop = yield* Schema.encodeEffect(Schema.fromJsonString(PriceGroupTemporalResponseSchema))({
+          type: 'STOPPED',
           version: priceGroupTemporalProtocol,
-        } as const;
-        const channel = yield* openPriceGroupTemporalChannel(PriceGroupTemporalResponseSchema);
-        const peer = yield* Effect.gen(function* mutationFailurePeer() {
-          const socket = yield* NodeSocket.makeNet({ openTimeout: '2 seconds', path: channel.socketPath });
-          const pull = yield* Socket.readerBytes(socket);
-          const writer = yield* socket.writer;
-          const encodedFailure = yield* Schema.encodeEffect(Schema.fromJsonString(PriceGroupTemporalResponseSchema))(
-            declared,
-          );
-          yield* writer.write(`${encodedFailure}\n`);
-          const line = yield* priceGroupTemporalLines(pull).pipe(Stream.runHead);
-          const command = yield* Schema.decodeUnknownEffect(
-            Schema.fromJsonString(Schema.Struct({ type: Schema.Literal('STOP') })),
-          )(Option.getOrThrow(line));
-          expect(command.type).toBe('STOP');
-          const encodedStop = yield* Schema.encodeEffect(Schema.fromJsonString(PriceGroupTemporalResponseSchema))({
-            type: 'STOPPED',
-            version: priceGroupTemporalProtocol,
-          });
-          yield* writer.write(`${encodedStop}\n`);
-        }).pipe(Effect.forkChild);
-        expect(yield* channel.next).toEqual(declared);
-        yield* channel.beginClose;
-        yield* channel.send('{"type":"STOP"}');
-        expect(yield* channel.next).toEqual({ type: 'STOPPED', version: priceGroupTemporalProtocol });
-        yield* Fiber.join(peer);
-      }),
-    ),
+        });
+        yield* writer.write(`${encodedStop}\n`);
+      }).pipe(Effect.forkChild);
+      expect(yield* channel.next).toEqual(declared);
+      yield* channel.beginClose;
+      yield* channel.send('{"type":"STOP"}');
+      expect(yield* channel.next).toEqual({ type: 'STOPPED', version: priceGroupTemporalProtocol });
+      yield* Fiber.join(peer);
+    }),
   );
   for (const owner of ['commerce-customer-context', 'party-registry', 'price-group-catalog'] as const) {
     suite.effect(
@@ -227,14 +217,16 @@ it.layer(
             snapshot.composition.shell.runtimeContract,
             snapshot.composition.shell.federationManifest,
           ]) {
-            const response = yield* HttpClient.get(artifact.url).pipe(Effect.provide(FetchHttpClient.layer));
+            const response = yield* HttpClient.get(artifact.url).pipe(
+              Effect.provideContext(yield* Layer.build(FetchHttpClient.layer)),
+            );
             expect(response.status).toBe(200);
             const bytes = new Uint8Array(yield* response.arrayBuffer);
             expect(Buffer.from(yield* crypto.digest(Digest.sha256, bytes)).toString('hex')).toBe(artifact.sha256);
           }
           if (module?.federation.execution === 'browser') {
             const response = yield* HttpClient.get(module.federation.manifest.url).pipe(
-              Effect.provide(FetchHttpClient.layer),
+              Effect.provideContext(yield* Layer.build(FetchHttpClient.layer)),
             );
             const body = yield* response.text;
             expect(response.status).toBe(200);

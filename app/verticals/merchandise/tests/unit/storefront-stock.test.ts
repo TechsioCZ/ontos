@@ -193,7 +193,7 @@ for (const status of ['SHIPPED', 'DELIVERED'] as const) {
             {
               _tag: 'ChangeOrderStatus',
               id,
-              status: Schema.decodeUnknownSync(OrderStatusSchema)(next),
+              status: yield* Schema.decodeUnknownEffect(OrderStatusSchema)(next),
             },
             `step-${next}`,
           )).state;
@@ -407,7 +407,7 @@ it.effect('dry-run and submission refuse a cart whose variant debit would narrow
     const product = EffectArray.getUnsafe(state.products, 0);
     const [variant] = requireFixture(requireFixture(product).variants);
     const { packageQuantity: _package, ...sellable } = requireFixture(variant);
-    const seeded = Schema.decodeUnknownSync(MerchandiseStateSchema)({
+    const seeded = yield* Schema.decodeUnknownEffect(MerchandiseStateSchema)({
       ...state,
       movements: [
         { at, delta: 8_589_934_592, id: 'parent-opening', productId: 'product-1', reason: 'ADJUSTMENT' },
@@ -540,7 +540,7 @@ it.effect(
       } as const;
       const current = {
         ...state,
-        products: [{ ...product, variants: [Schema.decodeUnknownSync(ProductVariantSchema)(offer)] }],
+        products: [{ ...product, variants: [yield* Schema.decodeUnknownEffect(ProductVariantSchema)(offer)] }],
       };
       for (const [quantity, unitNet, valid] of [
         [30, 250, false],

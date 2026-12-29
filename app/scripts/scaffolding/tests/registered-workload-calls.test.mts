@@ -207,33 +207,35 @@ it('admits each registered workload only from its reviewed callers', () => {
   );
 });
 
-it.effect('reviews the calls of every topology vertical whose manifest declares registered-workload calls', () =>
-  Effect.gen(function* everyDeclaringCaller() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const topology = yield* Schema.decodeUnknownEffect(TopologySchema)(
-      yield* fileSystem.readFileString(path.join(workspaceRoot, 'topology/reference-topology.json')),
-    );
-    const manifests = yield* Effect.all(
-      topology.verticals.map(({ id, path: verticalPath }) =>
-        Effect.gen(function* declaringOwnerSources() {
-          const manifest = yield* fileSystem.readFileString(
-            path.join(workspaceRoot, verticalPath, 'vertical.manifest.ts'),
-          );
-          if (!manifest.includes('./vertical.runtime-declaration.ts')) {
-            return { id, sources: [manifest] };
-          }
-          // Validate shared-owner provenance without applying scaffold eligibility checks to direct manifests.
-          const owner = yield* discoverOntosModuleEffect(workspaceRoot, id);
-          return { id, sources: [owner.manifestContent, owner.runtimeDeclaration?.content ?? ''] };
-        }),
-      ),
-    );
-    const callers = manifests
-      .filter(({ sources }) => sources.some((content) => /^[\t ]*registeredWorkloadCalls\b/mu.test(content)))
-      .map(({ id }) => id);
-    expect(callers.toSorted()).toEqual(Object.keys(REVIEWED_REGISTERED_WORKLOAD_CALLS).toSorted());
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('reviews the calls of every topology vertical whose manifest declares registered-workload calls', () =>
+    Effect.gen(function* everyDeclaringCaller() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const topology = yield* Schema.decodeUnknownEffect(TopologySchema)(
+        yield* fileSystem.readFileString(path.join(workspaceRoot, 'topology/reference-topology.json')),
+      );
+      const manifests = yield* Effect.all(
+        topology.verticals.map(({ id, path: verticalPath }) =>
+          Effect.gen(function* declaringOwnerSources() {
+            const manifest = yield* fileSystem.readFileString(
+              path.join(workspaceRoot, verticalPath, 'vertical.manifest.ts'),
+            );
+            if (!manifest.includes('./vertical.runtime-declaration.ts')) {
+              return { id, sources: [manifest] };
+            }
+            // Validate shared-owner provenance without applying scaffold eligibility checks to direct manifests.
+            const owner = yield* discoverOntosModuleEffect(workspaceRoot, id);
+            return { id, sources: [owner.manifestContent, owner.runtimeDeclaration?.content ?? ''] };
+          }),
+        ),
+      );
+      const callers = manifests
+        .filter(({ sources }) => sources.some((content) => /^[\t ]*registeredWorkloadCalls\b/mu.test(content)))
+        .map(({ id }) => id);
+      expect(callers.toSorted()).toEqual(Object.keys(REVIEWED_REGISTERED_WORKLOAD_CALLS).toSorted());
+    }),
+  );
+});
 
 it('reports a reviewed declaration a caller lost and a declaration nobody reviewed, by every field', () => {
   const read = {
@@ -287,87 +289,91 @@ it('refuses at generation a call to a deployment the topology does not have', ()
   );
 });
 
-it.live(
-  'records each calling module calls in its built contract, and the workspace check refuses any undeclared call',
-  () =>
-    Effect.gen(function* builtCalls() {
-      const built = yield* Effect.forEach(
-        [...Object.keys(REVIEWED_REGISTERED_WORKLOAD_CALLS), ...receivers],
-        (vertical) => deriveOntosModuleDeploymentContract({ vertical, workspaceRoot }),
-        { concurrency: 2 },
-      ).pipe(Effect.provide(NodeServices.layer));
-      const contracts: readonly Contract[] = built;
-      expect(verdict(registeredWorkloadCallInventoryIssues(built))).toBe('accepted');
-      for (const appId of receivers) {
-        const contract = contracts.find((candidate) => candidate.deployment.appId === appId);
-        expect(contract?.manifest.registeredWorkloadCalls).toBeUndefined();
-      }
-      expect(refusal(contracts)).toBe('accepted');
-      expect(callerRefusal(contracts)).toBe('accepted');
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'records each calling module calls in its built contract, and the workspace check refuses any undeclared call',
+    () =>
+      Effect.gen(function* builtCalls() {
+        const built = yield* Effect.forEach(
+          [...Object.keys(REVIEWED_REGISTERED_WORKLOAD_CALLS), ...receivers],
+          (vertical) => deriveOntosModuleDeploymentContract({ vertical, workspaceRoot }),
+          { concurrency: 2 },
+        );
+        const contracts: readonly Contract[] = built;
+        expect(verdict(registeredWorkloadCallInventoryIssues(built))).toBe('accepted');
+        for (const appId of receivers) {
+          const contract = contracts.find((candidate) => candidate.deployment.appId === appId);
+          expect(contract?.manifest.registeredWorkloadCalls).toBeUndefined();
+        }
+        expect(refusal(contracts)).toBe('accepted');
+        expect(callerRefusal(contracts)).toBe('accepted');
 
-      const first = contracts.find(({ deployment }) => deployment.appId === 'pricing')?.manifest
-        .registeredWorkloadCalls?.[0];
-      expect(first).toBeDefined();
-      if (first === undefined) {
-        return;
-      }
-      const pricingCalls =
-        contracts.find(({ deployment }) => deployment.appId === 'pricing')?.manifest.registeredWorkloadCalls ?? [];
-      const inventoryRefusal = (calls: readonly Call[]) =>
-        verdict(registeredWorkloadCallInventoryIssues(replacingPricingCalls(built, calls)));
-      // Only the authority selector changes: the receiver and the caller table still take the call.
-      const otherSelector = { ...first, sourceWorkloadKey: 'commerce.pricing.source-read' };
-      const selectorOnly = replacingPricingCalls(built, [otherSelector, ...pricingCalls.slice(1)]);
-      expect(refusal(selectorOnly)).toBe('accepted');
-      expect(callerRefusal(selectorOnly)).toBe('accepted');
-      expect(verdict(registeredWorkloadCallInventoryIssues(selectorOnly))).toMatch(
-        /pricing declares a registered-workload call the reviewed inventory does not: .*"sourceWorkloadKey":"commerce\.pricing\.source-read"/u,
-      );
-      expect(verdict(registeredWorkloadCallInventoryIssues(selectorOnly))).toMatch(
-        /pricing lacks a reviewed registered-workload call: .*"sourceWorkloadKey":"commerce\.pricing\.source-write"/u,
-      );
-      // An added, a removed and a changed call.
-      expect(inventoryRefusal([...pricingCalls, otherSelector])).toMatch(
-        /pricing declares a registered-workload call/u,
-      );
-      expect(inventoryRefusal(pricingCalls.slice(1))).toMatch(/pricing lacks a reviewed registered-workload call/u);
-      expect(inventoryRefusal([{ ...first, legalEntityScope: 'optional' }, ...pricingCalls.slice(1)])).toMatch(
-        /pricing declares a registered-workload call .*"legalEntityScope":"optional"/u,
-      );
-      expect(refusal(replacingPricingCalls(contracts, [{ ...first, audience: 'unknown-receiver' }]))).toMatch(
-        /receiver is not installed/u,
-      );
-      expect(
-        refusal(replacingPricingCalls(contracts, [{ ...first, workloadKey: 'commerce.catalog.other-read' }])),
-      ).toMatch(/does not declare/u);
-      expect(
-        refusal(
-          replacingPricingCalls(contracts, [{ ...first, declarationKey: 'commerce.catalog.selection-evidence.write' }]),
-        ),
-      ).toMatch(/does not declare/u);
-      expect(refusal(replacingPricingCalls(contracts, [{ ...first, schemaVersion: '9' }]))).toMatch(
-        /no such operation version/u,
-      );
+        const first = contracts.find(({ deployment }) => deployment.appId === 'pricing')?.manifest
+          .registeredWorkloadCalls?.[0];
+        expect(first).toBeDefined();
+        if (first === undefined) {
+          return;
+        }
+        const pricingCalls =
+          contracts.find(({ deployment }) => deployment.appId === 'pricing')?.manifest.registeredWorkloadCalls ?? [];
+        const inventoryRefusal = (calls: readonly Call[]) =>
+          verdict(registeredWorkloadCallInventoryIssues(replacingPricingCalls(built, calls)));
+        // Only the authority selector changes: the receiver and the caller table still take the call.
+        const otherSelector = { ...first, sourceWorkloadKey: 'commerce.pricing.source-read' };
+        const selectorOnly = replacingPricingCalls(built, [otherSelector, ...pricingCalls.slice(1)]);
+        expect(refusal(selectorOnly)).toBe('accepted');
+        expect(callerRefusal(selectorOnly)).toBe('accepted');
+        expect(verdict(registeredWorkloadCallInventoryIssues(selectorOnly))).toMatch(
+          /pricing declares a registered-workload call the reviewed inventory does not: .*"sourceWorkloadKey":"commerce\.pricing\.source-read"/u,
+        );
+        expect(verdict(registeredWorkloadCallInventoryIssues(selectorOnly))).toMatch(
+          /pricing lacks a reviewed registered-workload call: .*"sourceWorkloadKey":"commerce\.pricing\.source-write"/u,
+        );
+        // An added, a removed and a changed call.
+        expect(inventoryRefusal([...pricingCalls, otherSelector])).toMatch(
+          /pricing declares a registered-workload call/u,
+        );
+        expect(inventoryRefusal(pricingCalls.slice(1))).toMatch(/pricing lacks a reviewed registered-workload call/u);
+        expect(inventoryRefusal([{ ...first, legalEntityScope: 'optional' }, ...pricingCalls.slice(1)])).toMatch(
+          /pricing declares a registered-workload call .*"legalEntityScope":"optional"/u,
+        );
+        expect(refusal(replacingPricingCalls(contracts, [{ ...first, audience: 'unknown-receiver' }]))).toMatch(
+          /receiver is not installed/u,
+        );
+        expect(
+          refusal(replacingPricingCalls(contracts, [{ ...first, workloadKey: 'commerce.catalog.other-read' }])),
+        ).toMatch(/does not declare/u);
+        expect(
+          refusal(
+            replacingPricingCalls(contracts, [
+              { ...first, declarationKey: 'commerce.catalog.selection-evidence.write' },
+            ]),
+          ),
+        ).toMatch(/does not declare/u);
+        expect(refusal(replacingPricingCalls(contracts, [{ ...first, schemaVersion: '9' }]))).toMatch(
+          /no such operation version/u,
+        );
 
-      const symmyCalls =
-        contracts.find(({ deployment }) => deployment.appId === symmyIntegration)?.manifest.registeredWorkloadCalls ??
-        [];
-      const createParty = symmyCalls.find(({ declarationKey }) => declarationKey === 'party.registry.party.create');
-      expect(createParty?.legalEntityScope).toBe('optional');
-      if (createParty === undefined) {
-        return;
-      }
-      expect(
-        refusal(
-          replacingCalls(contracts, symmyIntegration, [
-            ...symmyCalls.filter((call) => call !== createParty),
-            { ...createParty, legalEntityScope: 'required' },
-          ]),
-        ),
-      ).toMatch(/symmy-integration .*party\.registry\.party\.create with scope optional, not required/u);
+        const symmyCalls =
+          contracts.find(({ deployment }) => deployment.appId === symmyIntegration)?.manifest.registeredWorkloadCalls ??
+          [];
+        const createParty = symmyCalls.find(({ declarationKey }) => declarationKey === 'party.registry.party.create');
+        expect(createParty?.legalEntityScope).toBe('optional');
+        if (createParty === undefined) {
+          return;
+        }
+        expect(
+          refusal(
+            replacingCalls(contracts, symmyIntegration, [
+              ...symmyCalls.filter((call) => call !== createParty),
+              { ...createParty, legalEntityScope: 'required' },
+            ]),
+          ),
+        ).toMatch(/symmy-integration .*party\.registry\.party\.create with scope optional, not required/u);
 
-      expectOneRecoveryPerLostWrite(built);
-      expectOptionalContactLifecycle(contracts);
-    }),
-  { timeout: 600_000 },
-);
+        expectOneRecoveryPerLostWrite(built);
+        expectOptionalContactLifecycle(contracts);
+      }),
+    { timeout: 600_000 },
+  );
+});

@@ -227,6 +227,7 @@ afterEach(unmountAll);
 describe('e-shop offer switches of the price list', () => {
   it.live('toggling writes nothing; Save sends the changed offer once', () =>
     Effect.gen(function* toggleSendsNothing() {
+      yield* Layer.build(network);
       yield* mount;
       yield* toggle('SKU-1');
       // Longer than any delay the switch ever saved after; a write it started has reached the owner by idle.
@@ -242,11 +243,12 @@ describe('e-shop offer switches of the price list', () => {
       yield* settle;
       expect(commands()).toBe(1);
       expect(commandTags()).toEqual(['SetProductMarketOffer']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('Save sends each of two changed offers exactly once', () =>
     Effect.gen(function* twoOffers() {
+      yield* Layer.build(network);
       yield* mount;
       yield* toggle('SKU-1');
       yield* toggle('SKU-2');
@@ -259,11 +261,12 @@ describe('e-shop offer switches of the price list', () => {
       yield* settle;
       expect(commands()).toBe(2);
       expect(commandTags()).toEqual(['SetProductMarketOffer', 'SetProductMarketOffer']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a refused offer names the reason on the save bar', () =>
     Effect.gen(function* refusedOffer() {
+      yield* Layer.build(network);
       manage = () => Effect.fail(forbidden);
       yield* mount;
       yield* toggle('SKU-1');
@@ -275,11 +278,12 @@ describe('e-shop offer switches of the price list', () => {
       expect(commands()).toBe(1);
       expect(document.body.textContent).toContain(refusal);
       expect(document.body.textContent).not.toContain('Uložení se nezdařilo');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('an offer read before someone else changed it is refused on Save and offers the latest version', () =>
     Effect.gen(function* staleRead() {
+      yield* Layer.build(network);
       // The server: someone withdrew SKU-1 after the page showed it as offered.
       const server = new Map(Object.entries({ 'p-1': false, 'p-2': true }));
       manage = ({ command }) => {
@@ -305,11 +309,12 @@ describe('e-shop offer switches of the price list', () => {
       expect(buttons(labels.reloadLatest)).toHaveLength(1);
       // The draft is kept: the switch still shows the unsaved change.
       expect(switchFor('SKU-1').checked).toBe(false);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('after a conflict, Načíst aktuální verzi shows the other change and the next switch saves over it', () =>
     Effect.gen(function* reloadAfterConflict() {
+      yield* Layer.build(network);
       // The server: someone withdrew SKU-1 after the page showed it as offered.
       const server = new Map(Object.entries({ 'p-1': false, 'p-2': true }));
       manage = ({ command }) => {
@@ -351,7 +356,7 @@ describe('e-shop offer switches of the price list', () => {
       yield* networkIdle;
       yield* settle;
       expect(sentCommands().at(-1)).toEqual(
-        Schema.decodeUnknownSync(ManageMarketsPayloadSchema.fields.command)({
+        yield* Schema.decodeUnknownEffect(ManageMarketsPayloadSchema.fields.command)({
           _tag: 'SetProductMarketOffer',
           expectedOffered: false,
           marketId,
@@ -361,11 +366,12 @@ describe('e-shop offer switches of the price list', () => {
       );
       expect(server.get('p-1')).toBe(true);
       expect(document.body.textContent).not.toContain(labels.conflict);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('withdrawing a search hit that is already withdrawn saves, and claims no offer it did not read', () =>
     Effect.gen(function* searchHitAlreadyException() {
+      yield* Layer.build(network);
       // The server: SKU-3 is already withdrawn from this whole-catalogue market, and it is not on the shown page.
       const server = new Map(Object.entries({ 'p-3': false }));
       manage = ({ command }) => {
@@ -410,11 +416,12 @@ describe('e-shop offer switches of the price list', () => {
       yield* settle;
       expect(sentCommands()).toEqual([{ _tag: 'SetProductMarketOffer', marketId, offered: false, productId: 'p-3' }]);
       expect(document.body.textContent).not.toContain(labels.conflict);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('leaving with unsaved offers asks first', () =>
     Effect.gen(function* offersLeaveAsks() {
+      yield* Layer.build(network);
       const { router } = yield* mount;
       yield* toggle('SKU-1');
       yield* settle;
@@ -426,6 +433,6 @@ describe('e-shop offer switches of the price list', () => {
       expect(buttons('Zahodit změny').length).toBeGreaterThan(0);
       yield* networkIdle;
       expect(commands()).toBe(0);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

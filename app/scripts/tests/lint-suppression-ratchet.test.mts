@@ -72,52 +72,54 @@ const runMonitor = Effect.fn('runSuppressionMonitorFixture')(function* runMonito
   };
 });
 
-it.live('reports matching counts and a total without a warning', () =>
-  Effect.gen(function* matchingBaseline() {
-    const result = yield* runMonitor(baseline, source);
-    expect(result.status).toBe(0);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.live('reports an increase, warns in Actions, appends a summary and exits zero', () =>
-  Effect.gen(function* addedSuppression() {
-    const added = `// oxlint-disable-next-line effect-native/no-ambient-date -- new reason\n${source}`;
-    const result = yield* runMonitor(baseline, added);
-    expect(result.status).toBe(0);
-
-    expect(result.summary.length).toBeGreaterThan(initialSummary.length);
-    expect(result.baseline).toBe(baseline);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.live('reports a decrease without requiring a baseline update and exits zero', () =>
-  Effect.gen(function* removedSuppression() {
-    const result = yield* runMonitor(baseline, source.replace('/* oxlint-disable */', ''));
-    expect(result.status).toBe(0);
-
-    expect(result.baseline).toBe(baseline);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-for (const malformed of ['not json', '{"rules":{"rule":-1}}', '{"rules":[]}']) {
-  it.live(`fails on a malformed baseline: ${malformed}`, () =>
-    Effect.gen(function* malformedBaseline() {
-      const result = yield* runMonitor(malformed, source);
-      expect(result.status).toBe(1);
-
-      expect(result.summary).toBe(initialSummary);
-    }).pipe(Effect.provide(NodeServices.layer)),
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('reports matching counts and a total without a warning', () =>
+    Effect.gen(function* matchingBaseline() {
+      const result = yield* runMonitor(baseline, source);
+      expect(result.status).toBe(0);
+    }),
   );
-}
 
-it.live('refreshes the baseline only with --update', () =>
-  Effect.gen(function* updateBaseline() {
-    const result = yield* runMonitor('{"rules":{}}', source, ['--update']);
-    expect(result.status).toBe(0);
+  suite.effect('reports an increase, warns in Actions, appends a summary and exits zero', () =>
+    Effect.gen(function* addedSuppression() {
+      const added = `// oxlint-disable-next-line effect-native/no-ambient-date -- new reason\n${source}`;
+      const result = yield* runMonitor(baseline, added);
+      expect(result.status).toBe(0);
 
-    expect(JSON.parse(result.baseline)).toEqual(JSON.parse(baseline));
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+      expect(result.summary.length).toBeGreaterThan(initialSummary.length);
+      expect(result.baseline).toBe(baseline);
+    }),
+  );
+
+  suite.effect('reports a decrease without requiring a baseline update and exits zero', () =>
+    Effect.gen(function* removedSuppression() {
+      const result = yield* runMonitor(baseline, source.replace('/* oxlint-disable */', ''));
+      expect(result.status).toBe(0);
+
+      expect(result.baseline).toBe(baseline);
+    }),
+  );
+
+  for (const malformed of ['not json', '{"rules":{"rule":-1}}', '{"rules":[]}']) {
+    suite.effect(`fails on a malformed baseline: ${malformed}`, () =>
+      Effect.gen(function* malformedBaseline() {
+        const result = yield* runMonitor(malformed, source);
+        expect(result.status).toBe(1);
+
+        expect(result.summary).toBe(initialSummary);
+      }),
+    );
+  }
+
+  suite.effect('refreshes the baseline only with --update', () =>
+    Effect.gen(function* updateBaseline() {
+      const result = yield* runMonitor('{"rules":{}}', source, ['--update']);
+      expect(result.status).toBe(0);
+
+      expect(JSON.parse(result.baseline)).toEqual(JSON.parse(baseline));
+    }),
+  );
+});
 
 it('tracks actual line-scoped Effect exemptions by rule and file, not comments in strings or positive diagnostic settings', () => {
   const directive = [

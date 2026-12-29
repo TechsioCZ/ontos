@@ -1,6 +1,6 @@
 import { createMemoryHistory, createRouter, isNotFound, isRedirect } from '@modern-js/plugin-tanstack/runtime';
 import type { AnyRedirect } from '@modern-js/plugin-tanstack/runtime';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -84,6 +84,7 @@ it.each([
 it.live('resolves a newly admitted canonical page without a generated Shell connector', () => {
   const bff = canonicalBff();
   return Effect.gen(function* resolvesNewCanonicalPage() {
+    yield* Layer.build(bff.browser);
     const model = yield* Effect.tryPromise({
       catch: isNotFound,
       try: () =>
@@ -94,19 +95,20 @@ it.live('resolves a newly admitted canonical page without a generated Shell conn
       { canonicalPath: '/future/orders/order%2042', compositionRevision: shellCompositionRevision },
     ]);
     expect(model).toMatchObject({ routeParams: { orderId: 'order 42' }, state: 'resolved', target });
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('retains denial and never exposes a remote target for a canonical path', () => {
   const bff = canonicalBff({ resolveModuleTarget: () => Effect.fail(targetForbidden) });
   return Effect.gen(function* retainsDeniedCanonicalPage() {
+    yield* Layer.build(bff.browser);
     const model = yield* Effect.tryPromise({
       catch: isNotFound,
       try: () => loader({ params: { lang: 'en' }, request: requestFor('/en/future/orders/private') }),
     });
     expect(model).toMatchObject({ state: 'forbidden' });
     expect(model).not.toHaveProperty('target');
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live.each(['/cs/previously-unknown/page', '/cs/sprava/lide'])(
@@ -114,13 +116,14 @@ it.live.each(['/cs/previously-unknown/page', '/cs/sprava/lide'])(
   (pathname) => {
     const bff = canonicalBff({ resolveModuleTarget: () => Effect.fail(targetNotFound) });
     return Effect.gen(function* reportsShellNotFound() {
+      yield* Layer.build(bff.browser);
       const model = yield* Effect.promise(() => loader({ params: { lang: 'cs' }, request: requestFor(pathname) }));
       expect(model).toMatchObject({ shell: { state: 'authenticated' }, state: 'not_found' });
       expect(model).not.toHaveProperty('target');
       expect(targetRequests(bff)).toEqual([
         { canonicalPath: pathname.slice(3), compositionRevision: shellCompositionRevision },
       ]);
-    }).pipe(Effect.provide(bff.browser));
+    });
   },
 );
 
@@ -134,6 +137,7 @@ it.live.each([
   ([pathname, language]) => {
     const bff = canonicalBff();
     return Effect.gen(function* rejectsUntrustedLocalePrefix() {
+      yield* Layer.build(bff.browser);
       expect(
         yield* Effect.flip(
           Effect.tryPromise({
@@ -144,13 +148,14 @@ it.live.each([
       ).toBe(true);
       // Neither the session behind the Shell model nor a target was read.
       expect(bff.requests).toEqual([]);
-    }).pipe(Effect.provide(bff.browser));
+    });
   },
 );
 
 it.live('the generated catchall renders shell recovery for an unknown target', () => {
   const bff = canonicalBff({ resolveModuleTarget: () => Effect.fail(targetNotFound) });
   return Effect.gen(function* reportsGeneratedRouteNotFound() {
+    yield* Layer.build(bff.browser);
     const pathname = '/cs/previously-unknown/page';
     const router = createRouter({
       context: { request: requestFor(pathname) },
@@ -164,7 +169,7 @@ it.live('the generated catchall renders shell recovery for an unknown target', (
       { canonicalPath: '/previously-unknown/page', compositionRevision: shellCompositionRevision },
     ]);
     expect(router._serverResult).toMatchObject({ status: 200, type: 'render' });
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live.each([
@@ -187,12 +192,10 @@ it.live.each([
 ] as const)('redirects the legacy path %s to %s and keeps the query string', ([legacyPath, domainPath]) => {
   const bff = canonicalBff();
   return Effect.gen(function* redirectsLegacyPath() {
+    yield* Layer.build(bff.browser);
     const request = requestFor(`/cs${legacyPath}/?resourceId=abc%20123&tab=detail`);
-    const thrown = yield* Effect.flip(
-      Effect.tryPromise({
-        catch: (cause) => cause,
-        try: () => loader({ params: { lang: 'cs' }, request }),
-      }),
+    const thrown = yield* Effect.flip(Effect.tryPromise(() => loader({ params: { lang: 'cs' }, request }))).pipe(
+      Effect.map((failure) => failure.cause),
     );
     expect(isRedirect(thrown)).toBe(true);
     if (!isRedirect(thrown)) {
@@ -202,7 +205,7 @@ it.live.each([
     expect(response.status).toBe(307);
     expect(response.headers.get('Location')).toBe(`/cs${domainPath}?resourceId=abc%20123&tab=detail`);
     expect(bff.requests).toEqual([]);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it('maps every legacy path exactly once', () => {
@@ -214,12 +217,10 @@ it('maps every legacy path exactly once', () => {
 it.live('redirects a legacy path without a query string to the bare domain path', () => {
   const bff = canonicalBff();
   return Effect.gen(function* redirectsBareLegacyPath() {
+    yield* Layer.build(bff.browser);
     const request = requestFor('/en/siampark/finance');
-    const thrown = yield* Effect.flip(
-      Effect.tryPromise({
-        catch: (cause) => cause,
-        try: () => loader({ params: { lang: 'en' }, request }),
-      }),
+    const thrown = yield* Effect.flip(Effect.tryPromise(() => loader({ params: { lang: 'en' }, request }))).pipe(
+      Effect.map((failure) => failure.cause),
     );
     if (!isRedirect(thrown)) {
       expect.unreachable('Expected the canonical loader to throw a native redirect Response');
@@ -228,5 +229,5 @@ it.live('redirects a legacy path without a query string to the bare domain path'
     expect(response.status).toBe(307);
     expect(response.headers.get('Location')).toBe('/en/finance');
     expect(bff.requests).toEqual([]);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });

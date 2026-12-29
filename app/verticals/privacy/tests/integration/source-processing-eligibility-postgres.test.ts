@@ -7,7 +7,7 @@ import {
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeNativeReadTestContext } from '@app/core-runtime/testing/native-reads';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
-import { Clock, ConfigProvider, DateTime, Effect, Option, Redacted, Result, Schema } from 'effect';
+import { Layer, Clock, ConfigProvider, DateTime, Effect, Option, Redacted, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -33,145 +33,146 @@ import { processingPurposeRepositoryForScope } from '../../src/persistence/proce
 import { privacySubjectsPartyProviderComposition } from '../support/party-provider-composition.fixture.ts';
 import { makeSourceProcessingFixture } from '../support/source-processing-fixture.ts';
 
-it.live('checks exact current source processing through governed Read and native Privacy ledgers', () =>
-  Effect.gen(function* nativeSourceProcessing() {
-    // PostgreSQL checks the delegated Read's composition expiry against its own clock.
-    yield* TestClock.setTime(yield* Clock.Clock.defaultValue().currentTimeMillis);
-    const { applicationComposition, expectedDeployment, ownerRegistration, snapshot } =
-      yield* privacySubjectsPartyProviderComposition;
-    const { connections } = yield* makeIsolatedNativeDatabaseFixture({
-      compositionSnapshot: snapshot,
-      mode: 'schema-only',
-      purpose: 'implementation-1752-privacy-admission',
-    });
-    const native = yield* makeNativeReadTestContext(
-      {
-        access: 'allowed',
-        connections: {
-          admin: { connectionString: Redacted.make(connections.admin.connectionString) },
-          runtime: { connectionString: Redacted.make(connections.runtime.connectionString) },
-        },
-        contextPermissions: ['privacy.core.source-processing-eligibility.read'],
-        expectedDeployment,
-        moduleId: 'privacy.core',
-        ownerFixtureRetention: 'retain-complete-context',
+const nativeSourceProcessingScenario = Effect.gen(function* nativeSourceProcessing() {
+  // PostgreSQL checks the delegated Read's composition expiry against its own clock.
+  yield* TestClock.setTime(yield* Clock.Clock.defaultValue().currentTimeMillis);
+  const { applicationComposition, expectedDeployment, ownerRegistration, snapshot } =
+    yield* privacySubjectsPartyProviderComposition;
+  const { connections } = yield* makeIsolatedNativeDatabaseFixture({
+    compositionSnapshot: snapshot,
+    mode: 'schema-only',
+    purpose: 'implementation-1752-privacy-admission',
+  });
+  const native = yield* makeNativeReadTestContext(
+    {
+      access: 'allowed',
+      connections: {
+        admin: { connectionString: Redacted.make(connections.admin.connectionString) },
+        runtime: { connectionString: Redacted.make(connections.runtime.connectionString) },
       },
-      ownerRegistration,
-    ).pipe(
-      Effect.provideService(ActiveApplicationCompositionService, applicationComposition),
-      Effect.provideService(OwnerAuthorizationOverlay, failClosedOwnerAuthorizationOverlay),
-    );
+      contextPermissions: ['privacy.core.source-processing-eligibility.read'],
+      expectedDeployment,
+      moduleId: 'privacy.core',
+      ownerFixtureRetention: 'retain-complete-context',
+    },
+    ownerRegistration,
+  ).pipe(
+    Effect.provideService(ActiveApplicationCompositionService, applicationComposition),
+    Effect.provideService(OwnerAuthorizationOverlay, failClosedOwnerAuthorizationOverlay),
+  );
+  return yield* Effect.gen(function* governedOperations() {
     const crypto = yield* SecureRandom.SecureRandom;
     const nextId = () => crypto.uuidV4();
     const { tenantId } = native.principal;
     const { principalId } = native.principal;
     const legalEntityId = Option.getOrThrow(Option.fromUndefinedOr(native.principal.legalEntityId));
-    const fixture = yield* native
-      .prepareOwner((transaction, scope) =>
-        Effect.gen(function* setupPrivacyFacts() {
-          const purposes = yield* processingPurposeRepositoryForScope(transaction, scope);
-          const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
-          const purpose = yield* purposes.create(tenantId, legalEntityId, yield* nextId(), {
-            businessCode: 'SOURCE_PROCESSING_NATIVE',
-            effectiveFrom: '2026-11-01T00:00:00.000Z',
-            governanceOwnerId: principalId,
-            meaning: 'Explicit internal source ingestion fixture without synthetic consent',
-          });
-          const firstVersion = Option.getOrThrow(Option.fromUndefinedOr(purpose.versions.at(0)));
-          const facts = makeSourceProcessingFixture({
-            authMethod: native.principal.authMethod,
-            evaluatedAt: DateTime.formatIso(yield* DateTime.now),
-            legalEntityId,
-            principalId,
-            purposeId: purpose.purposeRef.resourceId,
-            subjectId: yield* nextId(),
-            tenantId,
-            versionId: firstVersion.versionId,
-          });
-          yield* repository.createSubject(
+    const fixture = yield* native.prepareOwner((transaction, scope) =>
+      Effect.gen(function* setupPrivacyFacts() {
+        const purposes = yield* processingPurposeRepositoryForScope(transaction, scope);
+        const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+        const purpose = yield* purposes.create(tenantId, legalEntityId, yield* nextId(), {
+          businessCode: 'SOURCE_PROCESSING_NATIVE',
+          effectiveFrom: '2026-11-01T00:00:00.000Z',
+          governanceOwnerId: principalId,
+          meaning: 'Explicit internal source ingestion fixture without synthetic consent',
+        });
+        const firstVersion = Option.getOrThrow(Option.fromUndefinedOr(purpose.versions.at(0)));
+        const facts = makeSourceProcessingFixture({
+          authMethod: native.principal.authMethod,
+          evaluatedAt: DateTime.formatIso(yield* DateTime.now),
+          legalEntityId,
+          principalId,
+          purposeId: purpose.purposeRef.resourceId,
+          subjectId: yield* nextId(),
+          tenantId,
+          versionId: firstVersion.versionId,
+        });
+        yield* repository.createSubject(
+          { legalEntityId, tenantId },
+          {
+            actionInvocationId: yield* nextId(),
+            subject: {
+              createdAt: facts.from,
+              subject: { kind: 'SOURCE_ASSERTED', source: facts.request.source },
+              subjectRef: facts.context.intendedScope.subjectRef,
+              updatedAt: facts.from,
+            },
+          },
+        );
+        const collided = yield* Effect.flip(
+          repository.createSubject(
             { legalEntityId, tenantId },
             {
               actionInvocationId: yield* nextId(),
               subject: {
                 createdAt: facts.from,
                 subject: { kind: 'SOURCE_ASSERTED', source: facts.request.source },
+                subjectRef: { ...facts.context.intendedScope.subjectRef, resourceId: yield* nextId() },
+                updatedAt: facts.from,
+              },
+            },
+          ),
+        );
+        expect(collided.code).toBe('privacy_operation_conflict');
+        const substituted = yield* Effect.flip(
+          repository.createSubject(
+            { legalEntityId, tenantId },
+            {
+              actionInvocationId: yield* nextId(),
+              subject: {
+                createdAt: facts.from,
+                subject: {
+                  kind: 'SOURCE_ASSERTED',
+                  source: { ...facts.request.source, issuer: 'foreign:issuer' },
+                },
                 subjectRef: facts.context.intendedScope.subjectRef,
                 updatedAt: facts.from,
               },
             },
-          );
-          const collided = yield* Effect.flip(
-            repository.createSubject(
-              { legalEntityId, tenantId },
-              {
-                actionInvocationId: yield* nextId(),
-                subject: {
-                  createdAt: facts.from,
-                  subject: { kind: 'SOURCE_ASSERTED', source: facts.request.source },
-                  subjectRef: { ...facts.context.intendedScope.subjectRef, resourceId: yield* nextId() },
-                  updatedAt: facts.from,
-                },
-              },
-            ),
-          );
-          expect(collided.code).toBe('privacy_operation_conflict');
-          const substituted = yield* Effect.flip(
-            repository.createSubject(
-              { legalEntityId, tenantId },
-              {
-                actionInvocationId: yield* nextId(),
-                subject: {
-                  createdAt: facts.from,
-                  subject: { kind: 'SOURCE_ASSERTED', source: { ...facts.request.source, issuer: 'foreign:issuer' } },
-                  subjectRef: facts.context.intendedScope.subjectRef,
-                  updatedAt: facts.from,
-                },
-              },
-            ),
-          );
-          expect(substituted.code).toBe('privacy_operation_conflict');
-          yield* repository.recordApplicabilityPolicy(tenantId, legalEntityId, yield* nextId(), facts.policy);
-          yield* repository.recordApplicability(
+          ),
+        );
+        expect(substituted.code).toBe('privacy_operation_conflict');
+        yield* repository.recordApplicabilityPolicy(tenantId, legalEntityId, yield* nextId(), facts.policy);
+        yield* repository.recordApplicability(
+          tenantId,
+          legalEntityId,
+          yield* nextId(),
+          facts.context.applicabilityAuthority.decisionRef,
+          facts.decision,
+        );
+        const assignment = yield* Schema.decodeUnknownEffect(PrivacyLegalBasisAssignmentSchema)({
+          actor: { principalId, tenantId },
+          applicabilityDecision: facts.decision,
+          assignmentRef: {
+            moduleId: 'privacy.core',
+            resourceId: yield* nextId(),
+            resourceType: 'privacy.core.legal-basis-assignment',
             tenantId,
-            legalEntityId,
-            yield* nextId(),
-            facts.context.applicabilityAuthority.decisionRef,
-            facts.decision,
-          );
-          const assignment = Schema.decodeUnknownSync(PrivacyLegalBasisAssignmentSchema)({
-            actor: { principalId, tenantId },
-            applicabilityDecision: facts.decision,
-            assignmentRef: {
-              moduleId: 'privacy.core',
-              resourceId: yield* nextId(),
-              resourceType: 'privacy.core.legal-basis-assignment',
-              tenantId,
-            },
-            basis: 'CONTRACT',
-            basisVersion: 'internal-explicit-contract-fixture:1',
-            decision: 'APPROVED',
-            effectiveFrom: facts.from,
-            effectiveTo: facts.until,
-            provenance: {
-              decisionEvidenceRefs: ['internal-fixture:governance-decision'],
-              policyRef: facts.policy.policyKey,
-              policyVersion: facts.policy.policyVersion,
-              reason: 'Explicit native internal contract fixture; no production assertion',
-              recordedAt: facts.from,
-            },
-            scope: {
-              controllerRef: facts.context.intendedScope.controllerRef,
-              operation: facts.request.operation,
-              processingScopeRef: facts.context.intendedScope.processingScopeRef,
-              purposeRef: purpose.purposeRef,
-              purposeVersionId: firstVersion.versionId,
-            },
-          });
-          yield* repository.assignLegalBasis(tenantId, legalEntityId, yield* nextId(), assignment);
-          return { ...facts, assignment };
-        }),
-      )
-      .pipe(Effect.provide(native.layer));
+          },
+          basis: 'CONTRACT',
+          basisVersion: 'internal-explicit-contract-fixture:1',
+          decision: 'APPROVED',
+          effectiveFrom: facts.from,
+          effectiveTo: facts.until,
+          provenance: {
+            decisionEvidenceRefs: ['internal-fixture:governance-decision'],
+            policyRef: facts.policy.policyKey,
+            policyVersion: facts.policy.policyVersion,
+            reason: 'Explicit native internal contract fixture; no production assertion',
+            recordedAt: facts.from,
+          },
+          scope: {
+            controllerRef: facts.context.intendedScope.controllerRef,
+            operation: facts.request.operation,
+            processingScopeRef: facts.context.intendedScope.processingScopeRef,
+            purposeRef: purpose.purposeRef,
+            purposeVersionId: firstVersion.versionId,
+          },
+        });
+        yield* repository.assignLegalBasis(tenantId, legalEntityId, yield* nextId(), assignment);
+        return { ...facts, assignment };
+      }),
+    );
     const party = Option.getOrThrow(
       Option.fromUndefinedOr(snapshot.composition.modules.find((module) => module.moduleId === 'party.registry')),
     );
@@ -193,7 +194,6 @@ it.live('checks exact current source processing through governed Read and native
           transport: { correlationId: `source-processing:${input.source?.occurrenceId ?? 'native-owner'}` },
         })
         .pipe(
-          Effect.provide(native.layer),
           Effect.provideService(
             ConfigProvider.ConfigProvider,
             ConfigProvider.fromUnknown(
@@ -212,9 +212,15 @@ it.live('checks exact current source processing through governed Read and native
       reason: 'AUTHORITY_NOT_CURRENT',
     });
     expect((yield* read()).outcome).toBe('ALLOWED');
-    const foreignRequest = { ...fixture.request, source: { ...fixture.request.source, issuer: 'foreign:issuer' } };
+    const foreignRequest = {
+      ...fixture.request,
+      source: { ...fixture.request.source, issuer: 'foreign:issuer' },
+    };
     expect((yield* read([{ ...fixture.context, request: foreignRequest }], foreignRequest)).outcome).toBe('DENIED');
-    const partyRequest = { ...fixture.request, target: { kind: 'PARTY' as const, resourceId: 'fixture:party-target' } };
+    const partyRequest = {
+      ...fixture.request,
+      target: { kind: 'PARTY' as const, resourceId: 'fixture:party-target' },
+    };
     expect(
       (yield* read(
         [{ ...fixture.context, request: partyRequest, resourceRefs: ['fixture:party-target'] }],
@@ -222,38 +228,36 @@ it.live('checks exact current source processing through governed Read and native
       )).outcome,
     ).toBe('DENIED');
 
-    const readContext = yield* native
-      .prepareOwner((transaction, scope) =>
-        Effect.gen(function* readRequiresItsOwnLegalBasis() {
-          const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
-          const policy = Schema.decodeUnknownSync(PrivacyApplicabilityPolicySchema)({
-            ...fixture.policy,
-            policyKey: `${fixture.policy.policyKey}:read`,
-            scopeKey: fixture.policy.scopeKey.replace(/:CREATE$/u, ':READ'),
-          });
-          const authority = fixture.context.applicabilityAuthority;
-          const applicabilityScope = { ...authority.scope, operation: 'READ' };
-          const decision = resolvePrivacyApplicability({
-            authority: authority.authority,
-            authorityEvidenceRefs: authority.evidenceRefs,
-            authorityReceiptRef: authority.receiptRef,
-            evaluatedAt: fixture.from,
-            policies: [policy],
-            proposedActivity: true,
-            scope: applicabilityScope,
-          });
-          const decisionRef = `fixture:read-applicability:${tenantId}`;
-          yield* repository.recordApplicabilityPolicy(tenantId, legalEntityId, yield* nextId(), policy);
-          yield* repository.recordApplicability(tenantId, legalEntityId, yield* nextId(), decisionRef, decision);
-          return Schema.decodeUnknownSync(SourceProcessingContextSchema)({
-            ...fixture.context,
-            applicabilityAuthority: { ...authority, decisionRef, scope: applicabilityScope },
-            intendedScope: { ...fixture.context.intendedScope, operation: 'READ' },
-            request: { ...fixture.request, operation: 'READ' },
-          });
-        }),
-      )
-      .pipe(Effect.provide(native.layer));
+    const readContext = yield* native.prepareOwner((transaction, scope) =>
+      Effect.gen(function* readRequiresItsOwnLegalBasis() {
+        const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+        const policy = yield* Schema.decodeUnknownEffect(PrivacyApplicabilityPolicySchema)({
+          ...fixture.policy,
+          policyKey: `${fixture.policy.policyKey}:read`,
+          scopeKey: fixture.policy.scopeKey.replace(/:CREATE$/u, ':READ'),
+        });
+        const authority = fixture.context.applicabilityAuthority;
+        const applicabilityScope = { ...authority.scope, operation: 'READ' };
+        const decision = resolvePrivacyApplicability({
+          authority: authority.authority,
+          authorityEvidenceRefs: authority.evidenceRefs,
+          authorityReceiptRef: authority.receiptRef,
+          evaluatedAt: fixture.from,
+          policies: [policy],
+          proposedActivity: true,
+          scope: applicabilityScope,
+        });
+        const decisionRef = `fixture:read-applicability:${tenantId}`;
+        yield* repository.recordApplicabilityPolicy(tenantId, legalEntityId, yield* nextId(), policy);
+        yield* repository.recordApplicability(tenantId, legalEntityId, yield* nextId(), decisionRef, decision);
+        return yield* Schema.decodeUnknownEffect(SourceProcessingContextSchema)({
+          ...fixture.context,
+          applicabilityAuthority: { ...authority, decisionRef, scope: applicabilityScope },
+          intendedScope: { ...fixture.context.intendedScope, operation: 'READ' },
+          request: { ...fixture.request, operation: 'READ' },
+        });
+      }),
+    );
     expect(yield* read([readContext], { ...fixture.request, operation: 'READ' })).toMatchObject({
       outcome: 'DENIED',
       reason: 'PROCESSING_NOT_ALLOWED',
@@ -289,84 +293,78 @@ it.live('checks exact current source processing through governed Read and native
         source: { ...fixture.request.source, issuer: 'foreign:issuer' },
       })).outcome,
     ).toBe('DENIED');
-    yield* native
-      .prepareOwner((transaction, scope) =>
-        Effect.gen(function* restrictCurrentProcessing() {
-          const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
-          const actionInvocationId = yield* nextId();
-          yield* repository.recordProcessingIntervention(tenantId, legalEntityId, actionInvocationId, {
-            actionInvocationId,
-            asOf: fixture.from,
-            authorityRef: 'fixture:current-restriction-authority',
-            evidenceRefs: ['fixture:restriction-decision'],
-            intervention: {
-              currentness: {
-                authoritative: true,
-                observedAt: fixture.from,
-                revision: 'restriction:1',
-                sourceRef: 'fixture:current-restriction-authority',
-              },
-              interventionRef: `fixture:restriction:${tenantId}`,
-              kind: 'RESTRICTION',
-              scope: fixture.context.intendedScope,
-              status: 'ACTIVE',
+    yield* native.prepareOwner((transaction, scope) =>
+      Effect.gen(function* restrictCurrentProcessing() {
+        const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+        const actionInvocationId = yield* nextId();
+        yield* repository.recordProcessingIntervention(tenantId, legalEntityId, actionInvocationId, {
+          actionInvocationId,
+          asOf: fixture.from,
+          authorityRef: 'fixture:current-restriction-authority',
+          evidenceRefs: ['fixture:restriction-decision'],
+          intervention: {
+            currentness: {
+              authoritative: true,
+              observedAt: fixture.from,
+              revision: 'restriction:1',
+              sourceRef: 'fixture:current-restriction-authority',
             },
-            legalEntityId,
-            receiptRef: 'fixture:restriction-receipt',
-            tenantId,
-          });
-        }),
-      )
-      .pipe(Effect.provide(native.layer));
+            interventionRef: `fixture:restriction:${tenantId}`,
+            kind: 'RESTRICTION',
+            scope: fixture.context.intendedScope,
+            status: 'ACTIVE',
+          },
+          legalEntityId,
+          receiptRef: 'fixture:restriction-receipt',
+          tenantId,
+        });
+      }),
+    );
     expect(yield* read()).toMatchObject({ outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' });
-    yield* native
-      .prepareOwner((transaction, scope) =>
-        Effect.gen(function* resolveRestrictionAndRejectBasis() {
-          const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
-          const actionInvocationId = yield* nextId();
-          const observedAt = '2026-11-02T00:00:00.000Z';
-          yield* repository.recordProcessingIntervention(tenantId, legalEntityId, actionInvocationId, {
-            actionInvocationId,
-            asOf: observedAt,
-            authorityRef: 'fixture:restriction-resolved',
-            evidenceRefs: ['fixture:restriction-resolution'],
-            intervention: {
-              currentness: {
-                authoritative: true,
-                observedAt,
-                revision: 'restriction:2',
-                sourceRef: 'fixture:restriction-resolved',
-              },
-              interventionRef: `fixture:restriction-resolved:${tenantId}`,
-              kind: 'RESTRICTION',
-              scope: fixture.context.intendedScope,
-              status: 'RESOLVED',
+    yield* native.prepareOwner((transaction, scope) =>
+      Effect.gen(function* resolveRestrictionAndRejectBasis() {
+        const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+        const actionInvocationId = yield* nextId();
+        const observedAt = '2026-11-02T00:00:00.000Z';
+        yield* repository.recordProcessingIntervention(tenantId, legalEntityId, actionInvocationId, {
+          actionInvocationId,
+          asOf: observedAt,
+          authorityRef: 'fixture:restriction-resolved',
+          evidenceRefs: ['fixture:restriction-resolution'],
+          intervention: {
+            currentness: {
+              authoritative: true,
+              observedAt,
+              revision: 'restriction:2',
+              sourceRef: 'fixture:restriction-resolved',
             },
-            legalEntityId,
-            receiptRef: 'fixture:restriction-resolution-receipt',
-            tenantId,
-          });
-        }),
-      )
-      .pipe(Effect.provide(native.layer));
+            interventionRef: `fixture:restriction-resolved:${tenantId}`,
+            kind: 'RESTRICTION',
+            scope: fixture.context.intendedScope,
+            status: 'RESOLVED',
+          },
+          legalEntityId,
+          receiptRef: 'fixture:restriction-resolution-receipt',
+          tenantId,
+        });
+      }),
+    );
     expect((yield* read()).outcome).toBe('ALLOWED');
-    yield* native
-      .prepareOwner((transaction, scope) =>
-        Effect.gen(function* rejectCurrentBasis() {
-          const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
-          yield* repository.assignLegalBasis(
-            tenantId,
-            legalEntityId,
-            yield* nextId(),
-            Schema.decodeUnknownSync(PrivacyLegalBasisAssignmentSchema)({
-              ...fixture.assignment,
-              assignmentRef: { ...fixture.assignment.assignmentRef, resourceId: yield* nextId() },
-              decision: 'REJECTED',
-            }),
-          );
-        }),
-      )
-      .pipe(Effect.provide(native.layer));
+    yield* native.prepareOwner((transaction, scope) =>
+      Effect.gen(function* rejectCurrentBasis() {
+        const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+        yield* repository.assignLegalBasis(
+          tenantId,
+          legalEntityId,
+          yield* nextId(),
+          yield* Schema.decodeUnknownEffect(PrivacyLegalBasisAssignmentSchema)({
+            ...fixture.assignment,
+            assignmentRef: { ...fixture.assignment.assignmentRef, resourceId: yield* nextId() },
+            decision: 'REJECTED',
+          }),
+        );
+      }),
+    );
     expect(yield* read()).toMatchObject({ outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' });
 
     // Valid owner-enforcement receipt fixture persisted only inside this owner's native setup.
@@ -435,19 +433,17 @@ it.live('checks exact current source processing through governed Read and native
       protectedAt: fixture.from,
       protectionId: `fixture:protection:${tenantId}`,
     });
-    yield* native
-      .prepareOwner((transaction) =>
-        transaction.insert(antiResurrectionProtections).values({
-          legalEntityId,
-          measure: protection.measure,
-          protectedAt: new Date(protection.protectedAt),
-          protectionId: protection.protectionId,
-          protectionRecord: Schema.encodeSync(AntiResurrectionProtectionSchema)(protection),
-          subjectRef: protection.subjectRef,
-          tenantId,
-        }),
-      )
-      .pipe(Effect.provide(native.layer));
+    yield* native.prepareOwner((transaction) =>
+      transaction.insert(antiResurrectionProtections).values({
+        legalEntityId,
+        measure: protection.measure,
+        protectedAt: new Date(protection.protectedAt),
+        protectionId: protection.protectionId,
+        protectionRecord: Schema.encodeSync(AntiResurrectionProtectionSchema)(protection),
+        subjectRef: protection.subjectRef,
+        tenantId,
+      }),
+    );
     expect(yield* read()).toMatchObject({ outcome: 'DENIED', reason: 'PROTECTED_MATERIAL' });
     expect(yield* read([{ ...fixture.context, resourceRefs: ['newly-configured:source-resource'] }])).toMatchObject({
       outcome: 'DENIED',
@@ -467,74 +463,72 @@ it.live('checks exact current source processing through governed Read and native
     });
     // Storage-level negative: a retained DATA_SUBJECT link must preserve its original source
     // tombstone even if a new request names a different source. This does not assert admission.
-    const sourceBridge = yield* native
-      .prepareOwner((transaction, scope) =>
-        Effect.gen(function* originalSourceProtectionBridge() {
-          const dataSubjectId = yield* nextId();
-          const partyId = yield* nextId();
-          const retained = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
-            createdAt: fixture.from,
-            subject: {
-              kind: 'DATA_SUBJECT',
-              partyRef: {
-                moduleId: 'party.registry',
-                resourceId: partyId,
-                resourceType: 'party.registry.party',
-                tenantId,
-              },
-              sourceAdmission: {
-                occurrenceId: fixture.request.source.occurrenceId,
-                sourceSubjectRef: fixture.context.intendedScope.subjectRef,
-              },
+    const sourceBridge = yield* native.prepareOwner((transaction, scope) =>
+      Effect.gen(function* originalSourceProtectionBridge() {
+        const dataSubjectId = yield* nextId();
+        const partyId = yield* nextId();
+        const retained = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)({
+          createdAt: fixture.from,
+          subject: {
+            kind: 'DATA_SUBJECT',
+            partyRef: {
+              moduleId: 'party.registry',
+              resourceId: partyId,
+              resourceType: 'party.registry.party',
+              tenantId,
             },
-            subjectRef: { ...fixture.context.intendedScope.subjectRef, resourceId: dataSubjectId },
-            updatedAt: fixture.from,
-          });
-          yield* transaction.insert(privacySubjects).values({
-            createdAt: new Date(fixture.from),
-            legalEntityId,
-            privacySubjectId: dataSubjectId,
-            sourceIdentityKey: null,
-            subjectKind: 'DATA_SUBJECT',
-            subjectRecord: Schema.encodeSync(PrivacySubjectRecordSchema)(retained),
-            tenantId,
-            updatedAt: new Date(fixture.from),
-          });
-          const admittedProtection = Schema.decodeUnknownSync(AntiResurrectionProtectionSchema)({
-            ...protection,
-            enforcementReceipt: { ...protection.enforcementReceipt, subjectRef: dataSubjectId },
-            protectionId: `fixture:admitted-protection:${tenantId}`,
-            subjectRef: dataSubjectId,
-          });
-          yield* transaction.insert(antiResurrectionProtections).values({
-            legalEntityId,
-            measure: admittedProtection.measure,
-            protectedAt: new Date(admittedProtection.protectedAt),
-            protectionId: admittedProtection.protectionId,
-            protectionRecord: Schema.encodeSync(AntiResurrectionProtectionSchema)(admittedProtection),
-            subjectRef: admittedProtection.subjectRef,
-            tenantId,
-          });
-          const preTarget = yield* readSourceProtections(
-            transaction,
-            scope,
-            fixture.context.intendedScope.subjectRef.resourceId,
-            fixture.request,
-          );
-          const incoming = {
-            ...fixture.request,
-            source: { ...fixture.request.source, recordId: 'alias:new-source-record' },
-            target: { kind: 'PARTY' as const, resourceId: partyId },
-          };
-          const alias = yield* readSourceProtections(transaction, scope, dataSubjectId, incoming);
-          const nativeOwner = yield* readSourceProtections(transaction, scope, dataSubjectId, {
-            ...incoming,
-            source: null,
-          });
-          return { admittedProtection, alias, dataSubjectId, nativeOwner, preTarget };
-        }),
-      )
-      .pipe(Effect.provide(native.layer));
+            sourceAdmission: {
+              occurrenceId: fixture.request.source.occurrenceId,
+              sourceSubjectRef: fixture.context.intendedScope.subjectRef,
+            },
+          },
+          subjectRef: { ...fixture.context.intendedScope.subjectRef, resourceId: dataSubjectId },
+          updatedAt: fixture.from,
+        });
+        yield* transaction.insert(privacySubjects).values({
+          createdAt: new Date(fixture.from),
+          legalEntityId,
+          privacySubjectId: dataSubjectId,
+          sourceIdentityKey: null,
+          subjectKind: 'DATA_SUBJECT',
+          subjectRecord: yield* Schema.encodeEffect(PrivacySubjectRecordSchema)(retained),
+          tenantId,
+          updatedAt: new Date(fixture.from),
+        });
+        const admittedProtection = yield* Schema.decodeUnknownEffect(AntiResurrectionProtectionSchema)({
+          ...protection,
+          enforcementReceipt: { ...protection.enforcementReceipt, subjectRef: dataSubjectId },
+          protectionId: `fixture:admitted-protection:${tenantId}`,
+          subjectRef: dataSubjectId,
+        });
+        yield* transaction.insert(antiResurrectionProtections).values({
+          legalEntityId,
+          measure: admittedProtection.measure,
+          protectedAt: new Date(admittedProtection.protectedAt),
+          protectionId: admittedProtection.protectionId,
+          protectionRecord: yield* Schema.encodeEffect(AntiResurrectionProtectionSchema)(admittedProtection),
+          subjectRef: admittedProtection.subjectRef,
+          tenantId,
+        });
+        const preTarget = yield* readSourceProtections(
+          transaction,
+          scope,
+          fixture.context.intendedScope.subjectRef.resourceId,
+          fixture.request,
+        );
+        const incoming = {
+          ...fixture.request,
+          source: { ...fixture.request.source, recordId: 'alias:new-source-record' },
+          target: { kind: 'PARTY' as const, resourceId: partyId },
+        };
+        const alias = yield* readSourceProtections(transaction, scope, dataSubjectId, incoming);
+        const nativeOwner = yield* readSourceProtections(transaction, scope, dataSubjectId, {
+          ...incoming,
+          source: null,
+        });
+        return { admittedProtection, alias, dataSubjectId, nativeOwner, preTarget };
+      }),
+    );
     for (const lookup of [sourceBridge.alias, sourceBridge.nativeOwner]) {
       expect(lookup.sourceSubjectRefs).toContain(fixture.context.intendedScope.subjectRef.resourceId);
       expect(lookup.items.map((item) => item.protectionId)).toContain(protection.protectionId);
@@ -543,10 +537,14 @@ it.live('checks exact current source processing through governed Read and native
     expect(sourceBridge.preTarget.items.map((item) => item.protectionId)).toContain(
       sourceBridge.admittedProtection.protectionId,
     );
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(NodeServices.layer),
-    Effect.provide(NodeCrypto.layer),
-    Effect.provide(TestClock.layer()),
-  ),
+  }).pipe(Effect.provideContext(yield* Layer.build(native.layer)));
+});
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, TestClock.layer()), { excludeTestServices: true })(
+  (suite) => {
+    suite.effect(
+      'checks exact current source processing through governed Read and native Privacy ledgers',
+      () => nativeSourceProcessingScenario,
+    );
+  },
 );

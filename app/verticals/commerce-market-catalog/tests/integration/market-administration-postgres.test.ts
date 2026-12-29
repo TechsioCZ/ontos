@@ -166,7 +166,7 @@ it.live('enforces CAS, idempotency, temporal associations, terminal retirement, 
         ),
       );
       expectOutcome(create, 'created', { changed: true, generation: 1, revision: 1 });
-      const definitionRevisionId = Schema.decodeUnknownSync(Schema.String)(create['definitionRevisionId']);
+      const definitionRevisionId = yield* Schema.decodeUnknownEffect(Schema.String)(create['definitionRevisionId']);
 
       const replay = oneOutcome(
         yield* scoped(runtime, (transaction) =>
@@ -236,7 +236,7 @@ it.live('enforces CAS, idempotency, temporal associations, terminal retirement, 
         ),
       );
       expectOutcome(revisedDefinition, 'revised', { changed: true, generation: 2, revision: 2 });
-      const currentDefinitionRevisionId = Schema.decodeUnknownSync(Schema.String)(
+      const currentDefinitionRevisionId = yield* Schema.decodeUnknownEffect(Schema.String)(
         revisedDefinition['definitionRevisionId'],
       );
       const replayAfterRevision = oneOutcome(

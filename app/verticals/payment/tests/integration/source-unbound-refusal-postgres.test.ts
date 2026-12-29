@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -39,9 +39,6 @@ import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
  * Entity. The refusals for a configured and an unconfigured binding are identical (tag, code, reason).
  */
 
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
-
 const configuredBank = {
   accountRef: 'CZ6508000000192000145399',
   environment: 'production',
@@ -52,8 +49,8 @@ const unconfiguredBank = { ...configuredBank, accountRef: 'CZ0000000000000000000
 
 const isSourceRejected = Schema.is(PaymentSourceRejected);
 
-it.live('#1153 an unbound principal cannot probe which source bindings are configured', () =>
-  native(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('#1153 an unbound principal cannot probe which source bindings are configured', () =>
     Effect.gen(function* probe() {
       const { admin, runtime } = yield* testDatabaseClients;
       const database: EvidenceNativeDatabase = {
@@ -148,5 +145,5 @@ it.live('#1153 an unbound principal cannot probe which source bindings are confi
       });
       expect(unconfigured).toEqual(configured);
     }),
-  ),
-);
+  );
+});

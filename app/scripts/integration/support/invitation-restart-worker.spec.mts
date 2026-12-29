@@ -9,10 +9,10 @@ import {
   approvedMessageTypes,
   makeRuntimeDatabase,
   makeSourceOwnerWorld,
-  nativeServices,
+  nativePlatform,
 } from '@app/communications/testing/source-owner-world';
 import { Config, Effect, FileSystem, Layer, Option, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../database/identity-enrollment.ts';
@@ -85,7 +85,8 @@ const work = Effect.fn('InvitationRestartWorker.work')(function* restartedWorker
   for (const { intentId, provider } of input.steps) {
     const accept = providerAnswering(200, { id: 'provider-message-restarted' });
     const side: ProviderSide = (request) =>
-      Effect.sync(() => Schema.decodeUnknownSync(SentSchema)(sentText(request))).pipe(
+      Schema.decodeUnknownEffect(SentSchema)(sentText(request)).pipe(
+        Effect.orDie,
         Effect.flatMap(({ text, to }) =>
           observe({
             event: 'provider-request',
@@ -121,14 +122,10 @@ const work = Effect.fn('InvitationRestartWorker.work')(function* restartedWorker
   return { asked: input.steps.length };
 });
 
-describe('one restarted invitation handoff worker', () => {
-  it.live('runs the steps it was given', () =>
-    work().pipe(
-      Effect.tap(({ asked }) => Effect.sync(() => expect(asked).toBeGreaterThan(0))),
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(nativeServices, makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)),
-      ),
-    ),
+it.layer(Layer.merge(nativePlatform, makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT)), {
+  excludeTestServices: true,
+})('one restarted invitation handoff worker', (suite) => {
+  suite.effect('runs the steps it was given', () =>
+    work().pipe(Effect.tap(({ asked }) => Effect.sync(() => expect(asked).toBeGreaterThan(0)))),
   );
 });

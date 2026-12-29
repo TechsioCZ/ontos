@@ -42,15 +42,7 @@ const payload = Schema.decodeUnknownSync(ApplyCommandPayloadSchema)({
 const unusedRemoteBoundary = () =>
   Effect.die('No Party credential or remote request belongs to assignment preparation');
 const ownerAccess = Layer.mergeAll(
-  makeTestAccessGateLayers({
-    spec: {
-      answers: {
-        [crmApplyCommandDeclaration.key]: { outcome: 'ALLOWED' },
-        [crmClientOwnerAssignGroup.key]: { outcome: 'ALLOWED' },
-        [crmRecordsReadDeclaration.key]: { outcome: 'ALLOWED', predicate: { groups: [] } },
-      },
-    },
-  }),
+  UnrecordedStaffWritersLive,
   Layer.succeed(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(unusedRemoteBoundary())),
   Layer.succeed(GatewayPrincipalVerifierConfiguration, { configuration: unusedRemoteBoundary() }),
   Layer.succeed(
@@ -82,7 +74,7 @@ const registeredAssignment = (scenario: Scenario) =>
       let eligibilityChecks = 0;
       let ownerWrites = 0;
       const stored = {
-        ...Schema.encodeSync(CrmStateSchema)(state),
+        ...(yield* Schema.encodeEffect(CrmStateSchema)(state)),
         salespeople: [
           scenario === 'unbound-owner'
             ? { active: true, id: 'target', name: 'Unbound historical salesperson' }
@@ -136,9 +128,10 @@ const registeredAssignment = (scenario: Scenario) =>
         }
         return Effect.die(`Unexpected assignment preparation SQL: ${sql}`);
       });
-      const executor = yield* testCoreDatabase.pipe(
-        Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+      const pg = yield* Layer.build(
+        scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
       );
+      const executor = yield* testCoreDatabase.pipe(Effect.provideContext(pg));
       const inert = inertAccessEnforcementPorts();
       const eligibility = makeAssignablePrincipals({
         ...inert,
@@ -166,6 +159,17 @@ const registeredAssignment = (scenario: Scenario) =>
           }),
         ],
       });
+      const access = yield* Layer.build(
+        makeTestAccessGateLayers({
+          spec: {
+            answers: {
+              [crmApplyCommandDeclaration.key]: { outcome: 'ALLOWED' },
+              [crmClientOwnerAssignGroup.key]: { outcome: 'ALLOWED' },
+              [crmRecordsReadDeclaration.key]: { outcome: 'ALLOWED', predicate: { groups: [] } },
+            },
+          },
+        }),
+      );
       const invoke = harness.runtime
         .runAction({
           payload,
@@ -174,7 +178,7 @@ const registeredAssignment = (scenario: Scenario) =>
           transport: { correlationId: scope.correlationId, idempotencyKey: `assignment-${scenario}` },
         })
         .pipe(
-          Effect.provide(ownerAccess),
+          Effect.provideContext(access),
           Effect.provideService(CoreDatabase, { executor }),
           Effect.provideService(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([])),
           Effect.provideService(AssignablePrincipals, eligibility),
@@ -213,8 +217,10 @@ const registeredAssignment = (scenario: Scenario) =>
     }),
   );
 
-for (const scenario of scenarios) {
-  it.effect(`actual CRM preparation preserves assignment policy and ordering: ${scenario}`, () =>
-    registeredAssignment(scenario).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
-}
+it.layer(ownerAccess)((suite) => {
+  for (const scenario of scenarios) {
+    suite.effect(`actual CRM preparation preserves assignment policy and ordering: ${scenario}`, () =>
+      registeredAssignment(scenario),
+    );
+  }
+});

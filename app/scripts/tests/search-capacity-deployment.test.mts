@@ -53,94 +53,96 @@ const fixture = Effect.fn(function* fixture() {
   return { entry, fs, metadata, reject, release, run, stamp };
 });
 
-it.effect('emits only deployment and storefront identity for fresh and reused builds', () =>
-  Effect.gen(function* validIdentity() {
-    const { fs, metadata, run, stamp } = yield* fixture();
-    for (const sourceRevision of [deploymentSha, reused]) {
-      yield* fs.writeFileString(stamp, sourceRevision === reused ? `${deploymentSha}\n` : deploymentSha);
-      yield* fs.writeFileString(metadata, JSON.stringify(artifact(sourceRevision)));
-      const { status, stderr, stdout } = yield* run();
-      expect(status).toBe(0);
-      expect(stderr).toBe('');
-      expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(stdout)).toEqual({
-        buildMarker,
-        deploymentSha,
-        releaseDigest,
-        sourceRevision,
-      });
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('emits only deployment and storefront identity for fresh and reused builds', () =>
+    Effect.gen(function* validIdentity() {
+      const { fs, metadata, run, stamp } = yield* fixture();
+      for (const sourceRevision of [deploymentSha, reused]) {
+        yield* fs.writeFileString(stamp, sourceRevision === reused ? `${deploymentSha}\n` : deploymentSha);
+        yield* fs.writeFileString(metadata, JSON.stringify(artifact(sourceRevision)));
+        const { status, stderr, stdout } = yield* run();
+        expect(status).toBe(0);
+        expect(stderr).toBe('');
+        expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(stdout)).toEqual({
+          buildMarker,
+          deploymentSha,
+          releaseDigest,
+          sourceRevision,
+        });
+      }
+    }),
+  );
 
-it.effect('rejects missing, dirty or linked deployment files silently', () =>
-  Effect.gen(function* rejectInvalidFiles() {
-    const { entry, fs, metadata, reject, release, stamp } = yield* fixture();
-    yield* reject();
-    for (const value of [
-      deploymentSha.toUpperCase(),
-      `${deploymentSha}\n\n`,
-      `${deploymentSha}\r\n`,
-      ` ${deploymentSha}`,
-      `${deploymentSha}private-token`,
-    ]) {
-      yield* fs.writeFileString(stamp, value);
+  suite.effect('rejects missing, dirty or linked deployment files silently', () =>
+    Effect.gen(function* rejectInvalidFiles() {
+      const { entry, fs, metadata, reject, release, stamp } = yield* fixture();
       yield* reject();
-    }
-    yield* fs.writeFileString(stamp, deploymentSha);
-    for (const value of [pack.toUpperCase(), pack.slice(0, 65), pack.trim(), `${pack}extra`, `${pack}\n`]) {
-      yield* fs.writeFileString(release, value);
-      yield* reject();
-    }
-    yield* fs.writeFileString(release, pack);
-    for (const file of [stamp, metadata, entry, release]) {
-      const target = `${file}.private`;
-      yield* fs.rename(file, target);
-      yield* reject();
-      yield* fs.symlink(target, file);
-      yield* reject();
-      yield* fs.remove(file);
-      yield* fs.rename(target, file);
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+      for (const value of [
+        deploymentSha.toUpperCase(),
+        `${deploymentSha}\n\n`,
+        `${deploymentSha}\r\n`,
+        ` ${deploymentSha}`,
+        `${deploymentSha}private-token`,
+      ]) {
+        yield* fs.writeFileString(stamp, value);
+        yield* reject();
+      }
+      yield* fs.writeFileString(stamp, deploymentSha);
+      for (const value of [pack.toUpperCase(), pack.slice(0, 65), pack.trim(), `${pack}extra`, `${pack}\n`]) {
+        yield* fs.writeFileString(release, value);
+        yield* reject();
+      }
+      yield* fs.writeFileString(release, pack);
+      for (const file of [stamp, metadata, entry, release]) {
+        const target = `${file}.private`;
+        yield* fs.rename(file, target);
+        yield* reject();
+        yield* fs.symlink(target, file);
+        yield* reject();
+        yield* fs.remove(file);
+        yield* fs.rename(target, file);
+      }
+    }),
+  );
 
-it.effect('rejects malformed or contradictory storefront metadata silently', () =>
-  Effect.gen(function* rejectInvalidMetadata() {
-    const { fs, metadata, reject, stamp } = yield* fixture();
-    yield* fs.writeFileString(stamp, deploymentSha);
-    const {
-      deliveryUnit,
-      surfaces: { api },
-    } = artifact(reused);
-    const invalid = [
-      artifact('workspace'),
-      artifact(reused.toUpperCase()),
-      artifact(reused, 'private/token'),
-      artifact(reused, 'a'.repeat(16)),
-      artifact(reused, 'x'.repeat(129)),
-      { deliveryUnit },
-      { surfaces: { api } },
-      { deliveryUnit, surfaces: { api: { ...api, surface: 'web' } } },
-    ];
-    for (const mismatch of [
-      { appId: 'other' },
-      { unitId: 'app/other' },
-      { packageName: '@app/other' },
-      { sourceRevision: deploymentSha },
-      { build: 'other', buildMarker: 'other' },
-      { build: 'other' },
-    ]) {
-      invalid.push(
-        { deliveryUnit: { ...deliveryUnit, ...mismatch }, surfaces: { api } },
-        { deliveryUnit, surfaces: { api: { ...api, ...mismatch } } },
-      );
-    }
-    for (const text of ['{private-token', ...invalid.map((value) => JSON.stringify(value))]) {
-      yield* fs.writeFileString(metadata, text);
-      yield* reject();
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  suite.effect('rejects malformed or contradictory storefront metadata silently', () =>
+    Effect.gen(function* rejectInvalidMetadata() {
+      const { fs, metadata, reject, stamp } = yield* fixture();
+      yield* fs.writeFileString(stamp, deploymentSha);
+      const {
+        deliveryUnit,
+        surfaces: { api },
+      } = artifact(reused);
+      const invalid = [
+        artifact('workspace'),
+        artifact(reused.toUpperCase()),
+        artifact(reused, 'private/token'),
+        artifact(reused, 'a'.repeat(16)),
+        artifact(reused, 'x'.repeat(129)),
+        { deliveryUnit },
+        { surfaces: { api } },
+        { deliveryUnit, surfaces: { api: { ...api, surface: 'web' } } },
+      ];
+      for (const mismatch of [
+        { appId: 'other' },
+        { unitId: 'app/other' },
+        { packageName: '@app/other' },
+        { sourceRevision: deploymentSha },
+        { build: 'other', buildMarker: 'other' },
+        { build: 'other' },
+      ]) {
+        invalid.push(
+          { deliveryUnit: { ...deliveryUnit, ...mismatch }, surfaces: { api } },
+          { deliveryUnit, surfaces: { api: { ...api, ...mismatch } } },
+        );
+      }
+      for (const text of ['{private-token', ...invalid.map((value) => JSON.stringify(value))]) {
+        yield* fs.writeFileString(metadata, text);
+        yield* reject();
+      }
+    }),
+  );
+});
 
 const installation = { buildMarker, deploymentSha, releaseDigest, sourceRevision: reused };
 const validOutput = JSON.stringify(installation);
@@ -153,29 +155,46 @@ const installationCommand = (stdout: string, status = 0) =>
     String(status),
   ]);
 
-it.effect('accepts a pinned deployment that reused an older storefront build', () =>
-  Effect.gen(function* readReusedBuild() {
-    expect(yield* readInstallation(installationCommand(validOutput), deploymentSha)).toEqual(installation);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-for (const [label, stdout, expectedSha, status] of [
-  ['source revision instead of deployment SHA', validOutput, reused, 0],
-  ['failed command with valid output', validOutput, deploymentSha, 1],
-  ['invalid JSON', '{private-token', deploymentSha, 0],
-  ['missing deployment SHA', JSON.stringify({ buildMarker, releaseDigest, sourceRevision: reused }), deploymentSha, 0],
-  ['missing source revision', JSON.stringify({ buildMarker, deploymentSha, releaseDigest }), deploymentSha, 0],
-  ['missing build marker', JSON.stringify({ deploymentSha, releaseDigest, sourceRevision: reused }), deploymentSha, 0],
-  ['missing release digest', JSON.stringify({ buildMarker, deploymentSha, sourceRevision: reused }), deploymentSha, 0],
-  ['invalid digest', JSON.stringify({ ...installation, releaseDigest: 'x'.repeat(64) }), deploymentSha, 0],
-  ['unsafe marker', JSON.stringify({ ...installation, buildMarker: 'private/token' }), deploymentSha, 0],
-  ['extra private field', JSON.stringify({ ...installation, token: privateToken }), deploymentSha, 0],
-] as const) {
-  it.effect(`rejects installation with ${label} without exposing command data`, () =>
-    Effect.gen(function* rejectInvalidResponse() {
-      const error = yield* Effect.flip(readInstallation(installationCommand(stdout, status), expectedSha));
-      expect(error).toBeInstanceOf(CapacityTargetError);
-      expect(error.reason).not.toContain('private');
-    }).pipe(Effect.provide(NodeServices.layer)),
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('accepts a pinned deployment that reused an older storefront build', () =>
+    Effect.gen(function* readReusedBuild() {
+      expect(yield* readInstallation(installationCommand(validOutput), deploymentSha)).toEqual(installation);
+    }),
   );
-}
+
+  for (const [label, stdout, expectedSha, status] of [
+    ['source revision instead of deployment SHA', validOutput, reused, 0],
+    ['failed command with valid output', validOutput, deploymentSha, 1],
+    ['invalid JSON', '{private-token', deploymentSha, 0],
+    [
+      'missing deployment SHA',
+      JSON.stringify({ buildMarker, releaseDigest, sourceRevision: reused }),
+      deploymentSha,
+      0,
+    ],
+    ['missing source revision', JSON.stringify({ buildMarker, deploymentSha, releaseDigest }), deploymentSha, 0],
+    [
+      'missing build marker',
+      JSON.stringify({ deploymentSha, releaseDigest, sourceRevision: reused }),
+      deploymentSha,
+      0,
+    ],
+    [
+      'missing release digest',
+      JSON.stringify({ buildMarker, deploymentSha, sourceRevision: reused }),
+      deploymentSha,
+      0,
+    ],
+    ['invalid digest', JSON.stringify({ ...installation, releaseDigest: 'x'.repeat(64) }), deploymentSha, 0],
+    ['unsafe marker', JSON.stringify({ ...installation, buildMarker: 'private/token' }), deploymentSha, 0],
+    ['extra private field', JSON.stringify({ ...installation, token: privateToken }), deploymentSha, 0],
+  ] as const) {
+    suite.effect(`rejects installation with ${label} without exposing command data`, () =>
+      Effect.gen(function* rejectInvalidResponse() {
+        const error = yield* Effect.flip(readInstallation(installationCommand(stdout, status), expectedSha));
+        expect(error).toBeInstanceOf(CapacityTargetError);
+        expect(error.reason).not.toContain('private');
+      }),
+    );
+  }
+});

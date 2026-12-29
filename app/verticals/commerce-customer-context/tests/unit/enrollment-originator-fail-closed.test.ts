@@ -138,7 +138,7 @@ it.effect('refuses to resolve a party owner effect for an Attempt with no record
     const failure = yield* CommerceEnrollmentOwnerEffectRegistry.pipe(
       Effect.flatMap((registry) => registry.resolve(partyCandidateTransition, context)),
       Effect.flip,
-      Effect.provide(registryLive),
+      Effect.provideContext(yield* Layer.build(registryLive)),
     );
 
     // Resolution never returns a dispatchable effect, so no owner call and no gateway acquisition run.

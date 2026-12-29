@@ -347,305 +347,411 @@ const commitPayload = (reservation: ReserveMarketRetirementResult): ReserveMarke
   tenantId: reservation.tenantId,
 });
 
-it.live(
-  'serves production HTTP assessment and persists a retained-history-safe reservation through commit',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* productionHttpReservation() {
-        const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-        const { admin: adminClient } = yield* testDatabaseClients;
-        const database = yield* makeTestDatabaseFromClient(adminClient, commerceCustomerContextRelations);
-        const coreDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
-        const clock = yield* readAcceptanceClock(database);
-        const snapshot = yield* compositionSnapshot(clock);
-        yield* coreDatabase.transaction((transaction) =>
-          Effect.gen(function* publishMarketComposition() {
-            yield* lockApplicationCompositionPublication(transaction);
-            const [predecessor] = yield* transaction
-              .select({ revision: applicationCompositionAuthority.revision })
-              .from(applicationCompositionAuthority)
-              .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
-            if (predecessor !== undefined && predecessor.revision !== snapshot.composition.revision) {
-              yield* closeApplicationCompositionDurableAdmission(transaction, predecessor.revision);
-              yield* drainApplicationCompositionAuthority(transaction, predecessor.revision);
-            }
-            yield* publishApplicationCompositionAuthority(transaction, snapshot);
-          }),
-        );
-        const fixture = yield* makeLiveOperationFixture({
-          access: 'allowed',
-          actionKeys: [ACTION_KEY],
-          authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-          compositionRevision: snapshot.composition.revision,
-          databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-          runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
-        });
-        yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
-        yield* Effect.addFinalizer(() =>
-          coreDatabase.delete(outboxMessages).where(eq(outboxMessages.tenantId, fixture.tenantId)).pipe(Effect.orDie),
-        );
-        const cleanup = cleanupOwnerRows(database, fixture.tenantId);
-        yield* Effect.addFinalizer(() => cleanup().pipe(Effect.orDie));
-        yield* cleanup();
-        yield* activateCustomerContext(database, fixture.tenantId);
-        const spiceDb = yield* installAssessmentPermission({
-          legalEntityId: fixture.legalEntityId,
-          principalId: fixture.manager.principalId,
-          tenantId: fixture.tenantId,
-        });
-        const marketId = randomUUID();
-        yield* seedBootstrapReference(database, {
-          evaluatedAt: clock.evaluated_at,
-          legalEntityId: fixture.legalEntityId,
-          lifecycle: 'RETIRED',
-          marketId,
-          principalId: fixture.manager.principalId,
-          tenantId: fixture.tenantId,
-        });
-        const gateway = yield* makeAcceptanceGatewayIssuer(ISSUER, KEY_ID);
-        const runtime = yield* configuredRuntime(
-          gateway,
-          {
+it.layer(Layer.mergeAll(NodeServices.layer, commercePortalAuthPlatformCryptoLive), { excludeTestServices: true })(
+  (suite) => {
+    suite.effect(
+      'serves production HTTP assessment and persists a retained-history-safe reservation through commit',
+      () =>
+        Effect.gen(function* productionHttpReservation() {
+          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+          const { admin: adminClient } = yield* testDatabaseClients;
+          const database = yield* makeTestDatabaseFromClient(adminClient, commerceCustomerContextRelations);
+          const coreDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
+          const clock = yield* readAcceptanceClock(database);
+          const snapshot = yield* compositionSnapshot(clock);
+          yield* coreDatabase.transaction((transaction) =>
+            Effect.gen(function* publishMarketComposition() {
+              yield* lockApplicationCompositionPublication(transaction);
+              const [predecessor] = yield* transaction
+                .select({ revision: applicationCompositionAuthority.revision })
+                .from(applicationCompositionAuthority)
+                .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+              if (predecessor !== undefined && predecessor.revision !== snapshot.composition.revision) {
+                yield* closeApplicationCompositionDurableAdmission(transaction, predecessor.revision);
+                yield* drainApplicationCompositionAuthority(transaction, predecessor.revision);
+              }
+              yield* publishApplicationCompositionAuthority(transaction, snapshot);
+            }),
+          );
+          const fixture = yield* makeLiveOperationFixture({
+            access: 'allowed',
+            actionKeys: [ACTION_KEY],
+            authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+            compositionRevision: snapshot.composition.revision,
+            databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+            runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+          });
+          yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+          yield* Effect.addFinalizer(() =>
+            coreDatabase.delete(outboxMessages).where(eq(outboxMessages.tenantId, fixture.tenantId)).pipe(Effect.orDie),
+          );
+          const cleanup = cleanupOwnerRows(database, fixture.tenantId);
+          yield* Effect.addFinalizer(() => cleanup().pipe(Effect.orDie));
+          yield* cleanup();
+          yield* activateCustomerContext(database, fixture.tenantId);
+          const spiceDb = yield* installAssessmentPermission({
+            legalEntityId: fixture.legalEntityId,
+            principalId: fixture.manager.principalId,
+            tenantId: fixture.tenantId,
+          });
+          const marketId = randomUUID();
+          yield* seedBootstrapReference(database, {
+            evaluatedAt: clock.evaluated_at,
+            legalEntityId: fixture.legalEntityId,
+            lifecycle: 'RETIRED',
+            marketId,
+            principalId: fixture.manager.principalId,
+            tenantId: fixture.tenantId,
+          });
+          const gateway = yield* makeAcceptanceGatewayIssuer(ISSUER, KEY_ID);
+          const runtime = yield* configuredRuntime(
+            gateway,
+            {
+              DATABASE_URL: connections.runtime.connectionString,
+              SPICEDB_CA_CERT: spiceDb.caCertificate,
+              SPICEDB_ENDPOINT: spiceDb.endpoint,
+              SPICEDB_PRESHARED_KEY: spiceDb.preSharedKey,
+            },
+            yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(snapshot),
+          );
+          const principal = {
+            authBindingId: fixture.manager.authBindingId,
+            legalEntityId: fixture.legalEntityId,
+            principalId: fixture.manager.principalId,
+            tenantId: fixture.tenantId,
+          };
+          const marketRef = {
+            moduleId: 'commerce.market-catalog',
+            resourceId: marketId,
+            resourceType: 'commerce.market-catalog.market',
+            tenantId: fixture.tenantId,
+          } as const;
+          yield* fixture.grantResourceAccess(marketRef, fixture.manager.principalId, 'reader');
+          const assessmentResponse = yield* send(
+            runtime,
+            yield* authorizedRequest(
+              database,
+              gateway,
+              snapshot.composition.revision,
+              principal,
+              '/reads/market-affected-use-assessment',
+              {
+                evaluatedAt: clock.evaluated_at,
+                marketRef,
+                marketRevision: 7,
+                tenantId: fixture.tenantId,
+              },
+            ),
+          );
+          const assessmentBody = yield* jsonBody(assessmentResponse);
+          expect(assessmentResponse.status, JSON.stringify(assessmentBody)).toBe(200);
+          const assessment = yield* Schema.decodeUnknownEffect(MarketAffectedUseAssessmentResponseSchema)(
+            assessmentBody,
+          );
+          expect(assessment.outcome).toBe('VERIFIED');
+          const verified = yield* assessment.outcome === 'VERIFIED'
+            ? Effect.succeed(assessment)
+            : Effect.die(`Expected VERIFIED assessment, received ${assessment.outcome}`);
+          expect(verified.liveBlockingReferences).toEqual({ bootstrapDefaults: [], currentProposals: [] });
+          expect(verified.retainedHistoryReferences).toHaveLength(1);
+          expect(
+            EffectArray.sort(
+              verified.sourceEvidence.map(({ sourceId }) => sourceId),
+              Order.String,
+            ),
+          ).toEqual([
+            'application-composition:commerce.cart:UNIMPLEMENTED',
+            'application-composition:commerce.order:UNIMPLEMENTED',
+            'commerce.customer-context.market-bootstrap-policy',
+            'commerce.customer-context.purchase-proposals',
+          ]);
+
+          const reserveResponse = yield* send(
+            runtime,
+            yield* authorizedRequest(
+              database,
+              gateway,
+              snapshot.composition.revision,
+              principal,
+              '/commerce-customer-context/actions/reserve-market-retirement',
+              reservePayload(verified),
+              randomUUID(),
+            ),
+          );
+          expect(reserveResponse.status).toBe(200);
+          const reservation = yield* jsonBody(reserveResponse).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(ReserveMarketRetirementResultSchema)),
+          );
+          expect(reservation.lifecycle).toBe('RESERVED');
+          expect(reservation.reservationVersion).toBe(1);
+
+          const commitResponse = yield* send(
+            runtime,
+            yield* authorizedRequest(
+              database,
+              gateway,
+              snapshot.composition.revision,
+              principal,
+              '/commerce-customer-context/actions/reserve-market-retirement',
+              commitPayload(reservation),
+              randomUUID(),
+            ),
+          );
+          expect(commitResponse.status).toBe(200);
+          const committed = yield* jsonBody(commitResponse).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(ReserveMarketRetirementResultSchema)),
+          );
+          expect(committed).toMatchObject({ lifecycle: 'COMMITTED', reservationVersion: 2 });
+
+          const rows = yield* database.transaction((transaction) =>
+            transaction.execute<ReservationRow>(
+              sql`select assessment_digest, lifecycle, reservation_version, source_evidence
+                  from commerce_customer_context.market_retirement_reservations
+                 where tenant_id = ${fixture.tenantId}::uuid
+                   and market_resource_id = ${marketId}`,
+              'objects',
+            ),
+          );
+          const row = one(rows, 'Market retirement reservation row');
+          expect(row).toMatchObject({
+            assessment_digest: verified.assessmentDigest,
+            lifecycle: 'COMMITTED',
+            reservation_version: 2,
+          });
+          expect(
+            EffectArray.sort(
+              row.source_evidence.map(({ sourceId }) => sourceId),
+              Order.String,
+            ),
+          ).toEqual(
+            EffectArray.sort(
+              verified.sourceEvidence.map(({ sourceId }) => sourceId),
+              Order.String,
+            ),
+          );
+        }),
+      30_000,
+    );
+
+    suite.effect(
+      'fails production composition closed for missing, invalid, installed-owner, and expired global evidence',
+      () =>
+        Effect.gen(function* failClosedComposition() {
+          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+          const { admin: adminClient } = yield* testDatabaseClients;
+          const database = yield* makeTestDatabaseFromClient(adminClient, commerceCustomerContextRelations);
+          const coreDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
+          const clock = yield* readAcceptanceClock(database);
+          const snapshot = yield* compositionSnapshot(clock);
+          yield* coreDatabase.transaction((transaction) =>
+            Effect.gen(function* publishMarketComposition() {
+              yield* lockApplicationCompositionPublication(transaction);
+              const [predecessor] = yield* transaction
+                .select({ revision: applicationCompositionAuthority.revision })
+                .from(applicationCompositionAuthority)
+                .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+              if (predecessor !== undefined && predecessor.revision !== snapshot.composition.revision) {
+                yield* closeApplicationCompositionDurableAdmission(transaction, predecessor.revision);
+                yield* drainApplicationCompositionAuthority(transaction, predecessor.revision);
+              }
+              yield* publishApplicationCompositionAuthority(transaction, snapshot);
+            }),
+          );
+          const fixture = yield* makeLiveOperationFixture({
+            access: 'allowed',
+            actionKeys: [ACTION_KEY],
+            authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+            compositionRevision: snapshot.composition.revision,
+            databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+            runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+          });
+          yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+          yield* Effect.addFinalizer(() =>
+            coreDatabase.delete(outboxMessages).where(eq(outboxMessages.tenantId, fixture.tenantId)).pipe(Effect.orDie),
+          );
+          const cleanup = cleanupOwnerRows(database, fixture.tenantId);
+          yield* Effect.addFinalizer(() => cleanup().pipe(Effect.orDie));
+          yield* cleanup();
+          yield* activateCustomerContext(database, fixture.tenantId);
+          const spiceDb = yield* installAssessmentPermission({
+            legalEntityId: fixture.legalEntityId,
+            principalId: fixture.manager.principalId,
+            tenantId: fixture.tenantId,
+          });
+          const gateway = yield* makeAcceptanceGatewayIssuer(ISSUER, `${KEY_ID}-fail-closed`);
+          const principal = {
+            authBindingId: fixture.manager.authBindingId,
+            legalEntityId: fixture.legalEntityId,
+            principalId: fixture.manager.principalId,
+            tenantId: fixture.tenantId,
+          };
+          const commonEnvironment = {
             DATABASE_URL: connections.runtime.connectionString,
             SPICEDB_CA_CERT: spiceDb.caCertificate,
             SPICEDB_ENDPOINT: spiceDb.endpoint,
             SPICEDB_PRESHARED_KEY: spiceDb.preSharedKey,
-          },
-          yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(snapshot),
-        );
-        const principal = {
-          authBindingId: fixture.manager.authBindingId,
-          legalEntityId: fixture.legalEntityId,
-          principalId: fixture.manager.principalId,
-          tenantId: fixture.tenantId,
-        };
-        const marketRef = {
-          moduleId: 'commerce.market-catalog',
-          resourceId: marketId,
-          resourceType: 'commerce.market-catalog.market',
-          tenantId: fixture.tenantId,
-        } as const;
-        yield* fixture.grantResourceAccess(marketRef, fixture.manager.principalId, 'reader');
-        const assessmentResponse = yield* send(
-          runtime,
-          yield* authorizedRequest(
-            database,
-            gateway,
-            snapshot.composition.revision,
-            principal,
-            '/reads/market-affected-use-assessment',
+          };
+          const installedSnapshot = yield* compositionSnapshot(clock, { installedOwner: true });
+          expect(
+            installedSnapshot.composition.modules.find(({ deployment }) => deployment.appId === 'commerce-cart')
+              ?.moduleId,
+          ).toBe('commerce.cart');
+          const expiredSnapshot = yield* compositionSnapshot(clock, { expired: true });
+          const snapshotJson = Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema);
+          const cases = [
             {
-              evaluatedAt: clock.evaluated_at,
-              marketRef,
-              marketRevision: 7,
-              tenantId: fixture.tenantId,
+              authority: snapshot,
+              label: 'missing',
+              snapshotDocument: null,
+              status: 503,
             },
-          ),
-        );
-        const assessmentBody = yield* jsonBody(assessmentResponse);
-        expect(assessmentResponse.status, JSON.stringify(assessmentBody)).toBe(200);
-        const assessment = yield* Schema.decodeUnknownEffect(MarketAffectedUseAssessmentResponseSchema)(assessmentBody);
-        expect(assessment.outcome).toBe('VERIFIED');
-        const verified = yield* assessment.outcome === 'VERIFIED'
-          ? Effect.succeed(assessment)
-          : Effect.die(`Expected VERIFIED assessment, received ${assessment.outcome}`);
-        expect(verified.liveBlockingReferences).toEqual({ bootstrapDefaults: [], currentProposals: [] });
-        expect(verified.retainedHistoryReferences).toHaveLength(1);
-        expect(
-          EffectArray.sort(
-            verified.sourceEvidence.map(({ sourceId }) => sourceId),
-            Order.String,
-          ),
-        ).toEqual([
-          'application-composition:commerce.cart:UNIMPLEMENTED',
-          'application-composition:commerce.order:UNIMPLEMENTED',
-          'commerce.customer-context.market-bootstrap-policy',
-          'commerce.customer-context.purchase-proposals',
-        ]);
-
-        const reserveResponse = yield* send(
-          runtime,
-          yield* authorizedRequest(
-            database,
-            gateway,
-            snapshot.composition.revision,
-            principal,
-            '/commerce-customer-context/actions/reserve-market-retirement',
-            reservePayload(verified),
-            randomUUID(),
-          ),
-        );
-        expect(reserveResponse.status).toBe(200);
-        const reservation = yield* jsonBody(reserveResponse).pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(ReserveMarketRetirementResultSchema)),
-        );
-        expect(reservation.lifecycle).toBe('RESERVED');
-        expect(reservation.reservationVersion).toBe(1);
-
-        const commitResponse = yield* send(
-          runtime,
-          yield* authorizedRequest(
-            database,
-            gateway,
-            snapshot.composition.revision,
-            principal,
-            '/commerce-customer-context/actions/reserve-market-retirement',
-            commitPayload(reservation),
-            randomUUID(),
-          ),
-        );
-        expect(commitResponse.status).toBe(200);
-        const committed = yield* jsonBody(commitResponse).pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(ReserveMarketRetirementResultSchema)),
-        );
-        expect(committed).toMatchObject({ lifecycle: 'COMMITTED', reservationVersion: 2 });
-
-        const rows = yield* database.transaction((transaction) =>
-          transaction.execute<ReservationRow>(
-            sql`select assessment_digest, lifecycle, reservation_version, source_evidence
-                  from commerce_customer_context.market_retirement_reservations
-                 where tenant_id = ${fixture.tenantId}::uuid
-                   and market_resource_id = ${marketId}`,
-            'objects',
-          ),
-        );
-        const row = one(rows, 'Market retirement reservation row');
-        expect(row).toMatchObject({
-          assessment_digest: verified.assessmentDigest,
-          lifecycle: 'COMMITTED',
-          reservation_version: 2,
-        });
-        expect(
-          EffectArray.sort(
-            row.source_evidence.map(({ sourceId }) => sourceId),
-            Order.String,
-          ),
-        ).toEqual(
-          EffectArray.sort(
-            verified.sourceEvidence.map(({ sourceId }) => sourceId),
-            Order.String,
-          ),
-        );
-      }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, commercePortalAuthPlatformCryptoLive))),
-  30_000,
-);
-
-it.live(
-  'fails production composition closed for missing, invalid, installed-owner, and expired global evidence',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* failClosedComposition() {
-        const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-        const { admin: adminClient } = yield* testDatabaseClients;
-        const database = yield* makeTestDatabaseFromClient(adminClient, commerceCustomerContextRelations);
-        const coreDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
-        const clock = yield* readAcceptanceClock(database);
-        const snapshot = yield* compositionSnapshot(clock);
-        yield* coreDatabase.transaction((transaction) =>
-          Effect.gen(function* publishMarketComposition() {
-            yield* lockApplicationCompositionPublication(transaction);
-            const [predecessor] = yield* transaction
-              .select({ revision: applicationCompositionAuthority.revision })
-              .from(applicationCompositionAuthority)
-              .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
-            if (predecessor !== undefined && predecessor.revision !== snapshot.composition.revision) {
-              yield* closeApplicationCompositionDurableAdmission(transaction, predecessor.revision);
-              yield* drainApplicationCompositionAuthority(transaction, predecessor.revision);
+            {
+              authority: snapshot,
+              label: 'invalid',
+              snapshotDocument: '{"not":"a composition"}',
+              status: 503,
+            },
+            {
+              authority: installedSnapshot,
+              label: 'installed owner',
+              snapshotDocument: yield* Schema.encodeEffect(snapshotJson)(installedSnapshot),
+              status: 503,
+            },
+            {
+              authority: snapshot,
+              label: 'expired global composition',
+              snapshotDocument: yield* Schema.encodeEffect(snapshotJson)(expiredSnapshot),
+              status: 503,
+            },
+          ] as const;
+          let admittedRevision = snapshot.composition.revision;
+          for (const scenario of cases) {
+            if (admittedRevision !== scenario.authority.composition.revision) {
+              const expectedRevision = admittedRevision;
+              yield* coreDatabase.transaction((transaction) =>
+                Effect.gen(function* publishCapturedOwnerCatalog() {
+                  yield* closeApplicationCompositionDurableAdmission(transaction, expectedRevision);
+                  yield* drainApplicationCompositionAuthority(transaction, expectedRevision);
+                  yield* publishApplicationCompositionAuthority(transaction, scenario.authority);
+                }),
+              );
+              admittedRevision = scenario.authority.composition.revision;
             }
-            yield* publishApplicationCompositionAuthority(transaction, snapshot);
-          }),
-        );
-        const fixture = yield* makeLiveOperationFixture({
-          access: 'allowed',
-          actionKeys: [ACTION_KEY],
-          authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-          compositionRevision: snapshot.composition.revision,
-          databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-          runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
-        });
-        yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
-        yield* Effect.addFinalizer(() =>
-          coreDatabase.delete(outboxMessages).where(eq(outboxMessages.tenantId, fixture.tenantId)).pipe(Effect.orDie),
-        );
-        const cleanup = cleanupOwnerRows(database, fixture.tenantId);
-        yield* Effect.addFinalizer(() => cleanup().pipe(Effect.orDie));
-        yield* cleanup();
-        yield* activateCustomerContext(database, fixture.tenantId);
-        const spiceDb = yield* installAssessmentPermission({
-          legalEntityId: fixture.legalEntityId,
-          principalId: fixture.manager.principalId,
-          tenantId: fixture.tenantId,
-        });
-        const gateway = yield* makeAcceptanceGatewayIssuer(ISSUER, `${KEY_ID}-fail-closed`);
-        const principal = {
-          authBindingId: fixture.manager.authBindingId,
-          legalEntityId: fixture.legalEntityId,
-          principalId: fixture.manager.principalId,
-          tenantId: fixture.tenantId,
-        };
-        const commonEnvironment = {
-          DATABASE_URL: connections.runtime.connectionString,
-          SPICEDB_CA_CERT: spiceDb.caCertificate,
-          SPICEDB_ENDPOINT: spiceDb.endpoint,
-          SPICEDB_PRESHARED_KEY: spiceDb.preSharedKey,
-        };
-        const installedSnapshot = yield* compositionSnapshot(clock, { installedOwner: true });
-        expect(
-          installedSnapshot.composition.modules.find(({ deployment }) => deployment.appId === 'commerce-cart')
-            ?.moduleId,
-        ).toBe('commerce.cart');
-        const expiredSnapshot = yield* compositionSnapshot(clock, { expired: true });
-        const snapshotJson = Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema);
-        const cases = [
-          {
-            authority: snapshot,
-            label: 'missing',
-            snapshotDocument: null,
-            status: 503,
-          },
-          {
-            authority: snapshot,
-            label: 'invalid',
-            snapshotDocument: '{"not":"a composition"}',
-            status: 503,
-          },
-          {
-            authority: installedSnapshot,
-            label: 'installed owner',
-            snapshotDocument: yield* Schema.encodeEffect(snapshotJson)(installedSnapshot),
-            status: 503,
-          },
-          {
-            authority: snapshot,
-            label: 'expired global composition',
-            snapshotDocument: yield* Schema.encodeEffect(snapshotJson)(expiredSnapshot),
-            status: 503,
-          },
-        ] as const;
-        let admittedRevision = snapshot.composition.revision;
-        for (const scenario of cases) {
-          if (admittedRevision !== scenario.authority.composition.revision) {
-            const expectedRevision = admittedRevision;
-            yield* coreDatabase.transaction((transaction) =>
-              Effect.gen(function* publishCapturedOwnerCatalog() {
-                yield* closeApplicationCompositionDurableAdmission(transaction, expectedRevision);
-                yield* drainApplicationCompositionAuthority(transaction, expectedRevision);
-                yield* publishApplicationCompositionAuthority(transaction, scenario.authority);
-              }),
+            const authorityRows = yield* coreDatabase.execute<{ readonly phase: string; readonly revision: string }>(
+              sql`select phase, revision from core.application_composition_authority where authority_key = 'active'`,
+              'objects',
             );
-            admittedRevision = scenario.authority.composition.revision;
+            expect(one(authorityRows, 'published composition authority'), scenario.label).toMatchObject({
+              phase: 'active',
+              revision: scenario.authority.composition.revision,
+            });
+            const runtime = yield* configuredRuntime(gateway, commonEnvironment, scenario.snapshotDocument);
+            const marketId = randomUUID();
+            const marketRef = {
+              moduleId: 'commerce.market-catalog',
+              resourceId: marketId,
+              resourceType: 'commerce.market-catalog.market',
+              tenantId: fixture.tenantId,
+            } as const;
+            yield* fixture.grantResourceAccess(marketRef, fixture.manager.principalId, 'reader');
+            const response = yield* send(
+              runtime,
+              yield* authorizedRequest(
+                database,
+                gateway,
+                scenario.authority.composition.revision,
+                principal,
+                '/reads/market-affected-use-assessment',
+                {
+                  evaluatedAt: clock.evaluated_at,
+                  marketRef,
+                  marketRevision: 1,
+                  tenantId: fixture.tenantId,
+                },
+              ),
+            );
+            expect(response.status, scenario.label).toBe(scenario.status);
+            expect(yield* Effect.promise(() => response.clone().json())).toMatchObject({
+              retryable: true,
+              status: 503,
+              type: 'https://ontos.dev/problems/read-unavailable',
+            });
+            const reservations = yield* database.execute<{ readonly count: string }>(
+              sql`select count(*)::text as count from commerce_customer_context.market_retirement_reservations
+                where tenant_id = ${fixture.tenantId}::uuid`,
+              'objects',
+            );
+            expect(one(reservations, 'native reservation count').count, scenario.label).toBe('0');
           }
-          const authorityRows = yield* coreDatabase.execute<{ readonly phase: string; readonly revision: string }>(
-            sql`select phase, revision from core.application_composition_authority where authority_key = 'active'`,
-            'objects',
+        }),
+      30_000,
+    );
+
+    suite.effect(
+      'rejects a live bootstrap reference through the production HTTP reservation',
+      () =>
+        Effect.gen(function* liveReferenceRejection() {
+          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+          const { admin: adminClient } = yield* testDatabaseClients;
+          const database = yield* makeTestDatabaseFromClient(adminClient, commerceCustomerContextRelations);
+          const coreDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
+          const clock = yield* readAcceptanceClock(database);
+          const snapshot = yield* compositionSnapshot(clock);
+          yield* coreDatabase.transaction((transaction) =>
+            Effect.gen(function* publishMarketComposition() {
+              yield* lockApplicationCompositionPublication(transaction);
+              const [predecessor] = yield* transaction
+                .select({ revision: applicationCompositionAuthority.revision })
+                .from(applicationCompositionAuthority)
+                .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+              if (predecessor !== undefined && predecessor.revision !== snapshot.composition.revision) {
+                yield* closeApplicationCompositionDurableAdmission(transaction, predecessor.revision);
+                yield* drainApplicationCompositionAuthority(transaction, predecessor.revision);
+              }
+              yield* publishApplicationCompositionAuthority(transaction, snapshot);
+            }),
           );
-          expect(one(authorityRows, 'published composition authority'), scenario.label).toMatchObject({
-            phase: 'active',
-            revision: scenario.authority.composition.revision,
+          const fixture = yield* makeLiveOperationFixture({
+            access: 'allowed',
+            actionKeys: [ACTION_KEY],
+            authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+            compositionRevision: snapshot.composition.revision,
+            databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+            runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
           });
-          const runtime = yield* configuredRuntime(gateway, commonEnvironment, scenario.snapshotDocument);
+          yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+          yield* Effect.addFinalizer(() =>
+            coreDatabase.delete(outboxMessages).where(eq(outboxMessages.tenantId, fixture.tenantId)).pipe(Effect.orDie),
+          );
+          const cleanup = cleanupOwnerRows(database, fixture.tenantId);
+          yield* Effect.addFinalizer(() => cleanup().pipe(Effect.orDie));
+          yield* cleanup();
+          yield* activateCustomerContext(database, fixture.tenantId);
+          const spiceDb = yield* installAssessmentPermission({
+            legalEntityId: fixture.legalEntityId,
+            principalId: fixture.manager.principalId,
+            tenantId: fixture.tenantId,
+          });
           const marketId = randomUUID();
+          yield* seedBootstrapReference(database, {
+            evaluatedAt: clock.evaluated_at,
+            legalEntityId: fixture.legalEntityId,
+            lifecycle: 'ACTIVE',
+            marketId,
+            principalId: fixture.manager.principalId,
+            tenantId: fixture.tenantId,
+          });
+          const gateway = yield* makeAcceptanceGatewayIssuer(ISSUER, `${KEY_ID}-live-reference`);
+          const runtime = yield* configuredRuntime(
+            gateway,
+            {
+              DATABASE_URL: connections.runtime.connectionString,
+              SPICEDB_CA_CERT: spiceDb.caCertificate,
+              SPICEDB_ENDPOINT: spiceDb.endpoint,
+              SPICEDB_PRESHARED_KEY: spiceDb.preSharedKey,
+            },
+            yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(snapshot),
+          );
           const marketRef = {
             moduleId: 'commerce.market-catalog',
             resourceId: marketId,
@@ -658,8 +764,13 @@ it.live(
             yield* authorizedRequest(
               database,
               gateway,
-              scenario.authority.composition.revision,
-              principal,
+              snapshot.composition.revision,
+              {
+                authBindingId: fixture.manager.authBindingId,
+                legalEntityId: fixture.legalEntityId,
+                principalId: fixture.manager.principalId,
+                tenantId: fixture.tenantId,
+              },
               '/reads/market-affected-use-assessment',
               {
                 evaluatedAt: clock.evaluated_at,
@@ -669,151 +780,40 @@ it.live(
               },
             ),
           );
-          expect(response.status, scenario.label).toBe(scenario.status);
-          expect(yield* Effect.promise(() => response.clone().json())).toMatchObject({
-            retryable: true,
-            status: 503,
-            type: 'https://ontos.dev/problems/read-unavailable',
-          });
-          const reservations = yield* database.execute<{ readonly count: string }>(
-            sql`select count(*)::text as count from commerce_customer_context.market_retirement_reservations
-                where tenant_id = ${fixture.tenantId}::uuid`,
-            'objects',
+          expect(response.status).toBe(200);
+          const assessment = yield* jsonBody(response).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(MarketAffectedUseAssessmentResponseSchema)),
           );
-          expect(one(reservations, 'native reservation count').count, scenario.label).toBe('0');
-        }
-      }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, commercePortalAuthPlatformCryptoLive))),
-  30_000,
-);
-
-it.live(
-  'rejects a live bootstrap reference through the production HTTP reservation',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* liveReferenceRejection() {
-        const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-        const { admin: adminClient } = yield* testDatabaseClients;
-        const database = yield* makeTestDatabaseFromClient(adminClient, commerceCustomerContextRelations);
-        const coreDatabase = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
-        const clock = yield* readAcceptanceClock(database);
-        const snapshot = yield* compositionSnapshot(clock);
-        yield* coreDatabase.transaction((transaction) =>
-          Effect.gen(function* publishMarketComposition() {
-            yield* lockApplicationCompositionPublication(transaction);
-            const [predecessor] = yield* transaction
-              .select({ revision: applicationCompositionAuthority.revision })
-              .from(applicationCompositionAuthority)
-              .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
-            if (predecessor !== undefined && predecessor.revision !== snapshot.composition.revision) {
-              yield* closeApplicationCompositionDurableAdmission(transaction, predecessor.revision);
-              yield* drainApplicationCompositionAuthority(transaction, predecessor.revision);
-            }
-            yield* publishApplicationCompositionAuthority(transaction, snapshot);
-          }),
-        );
-        const fixture = yield* makeLiveOperationFixture({
-          access: 'allowed',
-          actionKeys: [ACTION_KEY],
-          authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-          compositionRevision: snapshot.composition.revision,
-          databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-          runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
-        });
-        yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
-        yield* Effect.addFinalizer(() =>
-          coreDatabase.delete(outboxMessages).where(eq(outboxMessages.tenantId, fixture.tenantId)).pipe(Effect.orDie),
-        );
-        const cleanup = cleanupOwnerRows(database, fixture.tenantId);
-        yield* Effect.addFinalizer(() => cleanup().pipe(Effect.orDie));
-        yield* cleanup();
-        yield* activateCustomerContext(database, fixture.tenantId);
-        const spiceDb = yield* installAssessmentPermission({
-          legalEntityId: fixture.legalEntityId,
-          principalId: fixture.manager.principalId,
-          tenantId: fixture.tenantId,
-        });
-        const marketId = randomUUID();
-        yield* seedBootstrapReference(database, {
-          evaluatedAt: clock.evaluated_at,
-          legalEntityId: fixture.legalEntityId,
-          lifecycle: 'ACTIVE',
-          marketId,
-          principalId: fixture.manager.principalId,
-          tenantId: fixture.tenantId,
-        });
-        const gateway = yield* makeAcceptanceGatewayIssuer(ISSUER, `${KEY_ID}-live-reference`);
-        const runtime = yield* configuredRuntime(
-          gateway,
-          {
-            DATABASE_URL: connections.runtime.connectionString,
-            SPICEDB_CA_CERT: spiceDb.caCertificate,
-            SPICEDB_ENDPOINT: spiceDb.endpoint,
-            SPICEDB_PRESHARED_KEY: spiceDb.preSharedKey,
-          },
-          yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(snapshot),
-        );
-        const marketRef = {
-          moduleId: 'commerce.market-catalog',
-          resourceId: marketId,
-          resourceType: 'commerce.market-catalog.market',
-          tenantId: fixture.tenantId,
-        } as const;
-        yield* fixture.grantResourceAccess(marketRef, fixture.manager.principalId, 'reader');
-        const response = yield* send(
-          runtime,
-          yield* authorizedRequest(
-            database,
-            gateway,
-            snapshot.composition.revision,
-            {
-              authBindingId: fixture.manager.authBindingId,
-              legalEntityId: fixture.legalEntityId,
-              principalId: fixture.manager.principalId,
-              tenantId: fixture.tenantId,
-            },
-            '/reads/market-affected-use-assessment',
-            {
-              evaluatedAt: clock.evaluated_at,
-              marketRef,
-              marketRevision: 1,
-              tenantId: fixture.tenantId,
-            },
-          ),
-        );
-        expect(response.status).toBe(200);
-        const assessment = yield* jsonBody(response).pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(MarketAffectedUseAssessmentResponseSchema)),
-        );
-        expect(assessment.outcome, JSON.stringify(assessment)).toBe('VERIFIED');
-        const verified = yield* assessment.outcome === 'VERIFIED'
-          ? Effect.succeed(assessment)
-          : Effect.die(`Expected VERIFIED assessment, received ${assessment.outcome}`);
-        expect(verified.liveBlockingReferences.bootstrapDefaults).toHaveLength(1);
-        const reserveResponse = yield* send(
-          runtime,
-          yield* authorizedRequest(
-            database,
-            gateway,
-            snapshot.composition.revision,
-            {
-              authBindingId: fixture.manager.authBindingId,
-              legalEntityId: fixture.legalEntityId,
-              principalId: fixture.manager.principalId,
-              tenantId: fixture.tenantId,
-            },
-            '/commerce-customer-context/actions/reserve-market-retirement',
-            reservePayload(verified),
-            randomUUID(),
-          ),
-        );
-        expect(reserveResponse.status).toBe(409);
-        expect(
-          yield* jsonBody(reserveResponse).pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(ReserveMarketRetirementConflictProblemSchema)),
-          ),
-        ).toMatchObject({ code: 'LIVE_REFERENCE_CONFLICT', status: 409 });
-      }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, commercePortalAuthPlatformCryptoLive))),
-  30_000,
+          expect(assessment.outcome, JSON.stringify(assessment)).toBe('VERIFIED');
+          const verified = yield* assessment.outcome === 'VERIFIED'
+            ? Effect.succeed(assessment)
+            : Effect.die(`Expected VERIFIED assessment, received ${assessment.outcome}`);
+          expect(verified.liveBlockingReferences.bootstrapDefaults).toHaveLength(1);
+          const reserveResponse = yield* send(
+            runtime,
+            yield* authorizedRequest(
+              database,
+              gateway,
+              snapshot.composition.revision,
+              {
+                authBindingId: fixture.manager.authBindingId,
+                legalEntityId: fixture.legalEntityId,
+                principalId: fixture.manager.principalId,
+                tenantId: fixture.tenantId,
+              },
+              '/commerce-customer-context/actions/reserve-market-retirement',
+              reservePayload(verified),
+              randomUUID(),
+            ),
+          );
+          expect(reserveResponse.status).toBe(409);
+          expect(
+            yield* jsonBody(reserveResponse).pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(ReserveMarketRetirementConflictProblemSchema)),
+            ),
+          ).toMatchObject({ code: 'LIVE_REFERENCE_CONFLICT', status: 409 });
+        }),
+      30_000,
+    );
+  },
 );

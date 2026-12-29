@@ -609,7 +609,7 @@ export const serve = Effect.scoped(
           const coreDatabase = Context.get(yield* Layer.build(persistence), CoreDatabase);
           // Attested for the release this composition serves, read exactly as the Shell reads it.
           const installed = yield* installedModuleCatalog.pipe(
-            Effect.provide(ShellInstalledModuleCatalogLive.pipe(Layer.provide(composition))),
+            Effect.provideContext(yield* Layer.build(ShellInstalledModuleCatalogLive.pipe(Layer.provide(composition)))),
           );
           const provisioned = yield* provisionModuleCredentials({
             appIds,
@@ -666,7 +666,11 @@ if (process.argv.includes('--describe-preproposal-basis')) {
         (name) => Config.Redacted(name).pipe(Config.withDefault(Redacted.make(''))),
       );
       return yield* serve.pipe(
-        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer, Logger.layer([]))),
+        Effect.provideContext(
+          yield* Layer.build(
+            Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer, Logger.layer([])),
+          ),
+        ),
         Effect.tapCause((cause) =>
           Effect.sync(() => {
             // Preserve the original cause, including typed fields omitted from Error.stack.
@@ -696,7 +700,7 @@ if (process.argv.includes('--describe-preproposal-basis')) {
           }),
         ),
       );
-    }),
+    }).pipe(Effect.scoped),
     { disableErrorReporting: true },
   );
 }

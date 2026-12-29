@@ -3,7 +3,7 @@ import type {
   StorefrontChangeChannelContext,
   StorefrontCustomerChannelContext,
 } from '@app/commerce-storefront-api-contracts/channel-request';
-import { Effect, Layer, Redacted, Schema } from 'effect';
+import { Effect, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -159,7 +159,7 @@ const run = <Answer, Failure, Requirements>(
     const result = yield* request(channelOf(marks)).pipe(
       Effect.match({ onFailure: (problem) => ({ problem }), onSuccess: (answer) => ({ answer }) }),
       Effect.provideContext(channelOutboundTransport),
-      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
     );
     return { calls, marks, result };
   });

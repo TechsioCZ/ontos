@@ -98,8 +98,8 @@ const output = (
     }),
   );
 
-describe('the provisioning channel', () => {
-  it.live('reads a child pass from its file descriptor 3 while stray logs go to its standard output', () =>
+it.layer(NodeServices.layer, { excludeTestServices: true })('the provisioning channel', (suite) => {
+  suite.effect('reads a child pass from its file descriptor 3 while stray logs go to its standard output', () =>
     Effect.acquireUseRelease(
       Effect.sync(() => mkdtempSync(path.join(tmpdir(), 'module-credential-channel-'))),
       (directory) =>
@@ -128,14 +128,14 @@ describe('the provisioning channel', () => {
           expect(providerKeyIdsOf(decoded)).toEqual(['order-provider-key']);
         }),
       (directory) => Effect.sync(() => rmSync(directory, { force: true, recursive: true })),
-    ).pipe(Effect.provide(NodeServices.layer)),
+    ),
   );
 
-  it.live('fails a child that exits without success, whatever it wrote', () =>
+  suite.effect('fails a child that exits without success, whatever it wrote', () =>
     Effect.gen(function* failedChild() {
       const exit = yield* Effect.exit(captureChannel('failing-probe', ['--eval', 'process.exit(3)'], {}));
       expect(Exit.isFailure(exit)).toBe(true);
-    }).pipe(Effect.provide(NodeServices.layer)),
+    }),
   );
 });
 
@@ -196,7 +196,7 @@ describe('a process receiving handovers on its channel', () => {
         );
         expect(yield* readWorkload(COMPANY)).toBe(WORKLOAD_KEY_TWO);
         const stranger = yield* receiver.accept(
-          Schema.decodeUnknownSync(HostedModuleCredentialsSchema)({
+          yield* Schema.decodeUnknownEffect(HostedModuleCredentialsSchema)({
             credentials: {},
             schemaVersion: 1,
             workloads: { [PRICING_WORKLOAD_ENTRY]: PRICING_WORKLOAD_KEY },
@@ -628,8 +628,8 @@ const BOOTS_FILE = 'boots.json';
 
 const boot = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 
-describe("a container's record of its host boots", () => {
-  it.live('names only the ended boots this container recorded, never another container’s', () =>
+it.layer(NodeServices.layer, { excludeTestServices: true })("a container's record of its host boots", (suite) => {
+  suite.effect('names only the ended boots this container recorded, never another container’s', () =>
     Effect.acquireUseRelease(
       Effect.sync(() => mkdtempSync(path.join(tmpdir(), BOOTS_PREFIX))),
       (directory) =>
@@ -651,10 +651,10 @@ describe("a container's record of its host boots", () => {
           expect(yield* recordHostBoot(file, boot(32))).toEqual([]);
         }),
       (directory) => Effect.sync(() => rmSync(directory, { force: true, recursive: true })),
-    ).pipe(Effect.provide(NodeServices.layer)),
+    ),
   );
 
-  it.live('a boot it cannot write is reported and the host goes on, naming the boots it could read', () =>
+  suite.effect('a boot it cannot write is reported and the host goes on, naming the boots it could read', () =>
     Effect.acquireUseRelease(
       Effect.sync(() => mkdtempSync(path.join(tmpdir(), BOOTS_PREFIX))),
       (directory) =>
@@ -675,7 +675,7 @@ describe("a container's record of its host boots", () => {
           chmodSync(path.join(directory, 'state'), 0o700);
           rmSync(directory, { force: true, recursive: true });
         }),
-    ).pipe(Effect.provide(NodeServices.layer)),
+    ),
   );
 
   it("ships the record's directory in the app's runtime tree, so the running container never creates it", () => {

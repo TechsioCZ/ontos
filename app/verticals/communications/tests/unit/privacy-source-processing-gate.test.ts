@@ -1,5 +1,5 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import { Layer, Context, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { MessageTypeIdSchema, RecipientRoleSchema } from '../../src/domain/catalog/vocabulary.ts';
@@ -84,9 +84,9 @@ const gateOver = (transport: PrivacyOwnerTransport) =>
 
 const checkWith = (transport: PrivacyOwnerTransport, scope: ProcessingEligibilityQuery['scope']) =>
   Effect.gen(function* check() {
-    const gate = yield* ProcessingEligibilityGate;
+    const gate = Context.get(yield* Layer.build(gateOver(transport)), ProcessingEligibilityGate);
     return yield* gate.check(queryOf(scope));
-  }).pipe(underOwnerCall(ownerCall), Effect.provide(gateOver(transport)));
+  }).pipe(underOwnerCall(ownerCall));
 
 describe('T2-5 the question asked for a source record and a Party target', () => {
   it.effect('asks the source-processing Read by the source record, its activity and the intended use', () =>
@@ -139,7 +139,7 @@ describe('T2-5 each source-processing subject kind can be ALLOWED and DENIED', (
         });
         const assessed = yield* assessPrivacyEligibility(queryOf(scope)).pipe(
           underOwnerCall(ownerCall),
-          Effect.provide(gateOver(privacy.transport)),
+          Effect.provideContext(yield* Layer.build(gateOver(privacy.transport))),
         );
         expect(PrivacyAssessment.$is('Allowed')(assessed)).toBe(true);
       }),
@@ -151,7 +151,7 @@ describe('T2-5 each source-processing subject kind can be ALLOWED and DENIED', (
         expect(ProcessingEligibilityVerdict.$is('NotAllowed')(verdict) && verdict.basis).toBe('EVALUATED_PROHIBITION');
         const assessed = yield* assessPrivacyEligibility(queryOf(scope)).pipe(
           underOwnerCall(ownerCall),
-          Effect.provide(gateOver(owner('NOT_ALLOWED').transport)),
+          Effect.provideContext(yield* Layer.build(gateOver(owner('NOT_ALLOWED').transport))),
         );
         expect(PrivacyAssessment.$is('NotAllowed')(assessed)).toBe(true);
       }),
@@ -161,7 +161,7 @@ describe('T2-5 each source-processing subject kind can be ALLOWED and DENIED', (
       Effect.gen(function* foreignActivity() {
         const assessed = yield* assessPrivacyEligibility(queryOf(scope)).pipe(
           underOwnerCall(ownerCall),
-          Effect.provide(gateOver(owner('ALLOWED', 'FIXTURE_OTHER_ACTIVITY').transport)),
+          Effect.provideContext(yield* Layer.build(gateOver(owner('ALLOWED', 'FIXTURE_OTHER_ACTIVITY').transport))),
         );
         expect(PrivacyAssessment.$is('Indeterminate')(assessed) && assessed.cause).toBe('EVIDENCE_SCOPE_MISMATCH');
       }),
@@ -214,13 +214,14 @@ describe('T2-5 the source-processing Read that cannot be answered is never a Pri
     Effect.gen(function* withoutAuthority() {
       const asked: unknown[] = [];
       for (const scope of [sourceScope, partyScope]) {
-        const gate = yield* ProcessingEligibilityGate.pipe(
-          Effect.provide(
+        const gate = Context.get(
+          yield* Layer.build(
             gateOver((question) => {
               asked.push(question);
               return Effect.succeed({});
             }),
           ),
+          ProcessingEligibilityGate,
         );
         const refused = yield* Effect.flip(gate.check(queryOf(scope)));
         expect(refused.reason).toBe('AUTHORIZATION_DENIED');

@@ -138,16 +138,11 @@ export const testNotificationRouteOf = (
   };
 };
 
-const issuerOver = (configuration: Readonly<Record<string, string>>) =>
-  Layer.merge(
-    Layer.provide(PaymentNotificationRoutesLive, NodeCrypto.layer),
-    ConfigProvider.layer(ConfigProvider.fromUnknown(configuration)),
-  );
-
-/** The production route issuer over Node's cryptographic random source, with the fixture origin configured. */
-export const testNotificationRoutesLive = issuerOver({
-  [PAYMENT_NOTIFICATION_BASE_URL_VARIABLE]: TEST_NOTIFICATION_ORIGIN,
-});
-
-/** The same issuer in a deployment that configures no public notification origin. */
-export const unconfiguredNotificationRoutesLive = issuerOver({});
+export const testNotificationRoutesLive = Layer.merge(
+  Layer.provide(PaymentNotificationRoutesLive, NodeCrypto.layer),
+  ConfigProvider.layer(
+    ConfigProvider.fromUnknown({
+      [PAYMENT_NOTIFICATION_BASE_URL_VARIABLE]: TEST_NOTIFICATION_ORIGIN,
+    }),
+  ),
+);

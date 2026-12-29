@@ -1,7 +1,19 @@
 import { createHook } from 'node:async_hooks';
 
 import { inProcessFetch, networkIdle, networkQuietExcept } from '@app/shared-contracts/testing/http-double';
-import { ConfigProvider, Console, Deferred, Duration, Effect, Exit, Fiber, Schema, Scope } from 'effect';
+import {
+  ConfigProvider,
+  Console,
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Schema,
+  Scope,
+} from 'effect';
 import { FetchHttpClient, HttpRouter, HttpServerResponse } from 'effect/http';
 import { expect, it, rstest } from 'effect-rstest';
 import { TestClock, TestConsole } from 'effect/testing';
@@ -55,7 +67,7 @@ const dispatchTransport = (answer = Effect.succeed(HttpServerResponse.empty({ st
         return yield* answer;
       }),
     );
-    const fetch = yield* FetchHttpClient.Fetch.pipe(Effect.provide(inProcessFetch(application)));
+    const fetch = Context.get(yield* Layer.build(inProcessFetch(application)), FetchHttpClient.Fetch);
     const recordedFetch: typeof globalThis.fetch = async (url, init) => {
       requests.push({ init, url });
       const response = await fetch(url, init);
@@ -178,7 +190,7 @@ it.live('the native dispatch delay unrefs its timer and releases it on interrupt
     expect(created.resource.hasRef()).toBe(false);
     yield* Fiber.interrupt(cancelled);
     // Cleared by the interruption itself: the host has already destroyed the timer, so it never fires.
-    expect(Schema.decodeUnknownSync(nativeTimerSchema)(created.resource)._destroyed).toBe(true);
+    expect((yield* Schema.decodeUnknownEffect(nativeTimerSchema)(created.resource))._destroyed).toBe(true);
 
     // Completion runs on fake timers: ten seconds pass at once, and no timer of the delay is left behind.
     yield* Effect.acquireRelease(
@@ -213,8 +225,8 @@ it.effect('retries a transport failure at the next scheduled window', () =>
   Effect.gen(function* sanitizedTransportFailure() {
     const diagnostics = yield* capturedConsole;
     const second = yield* unitNotification;
-    const fetch = yield* FetchHttpClient.Fetch.pipe(
-      Effect.provide(
+    const fetch = Context.get(
+      yield* Layer.build(
         inProcessFetch(
           HttpRouter.add(
             'POST',
@@ -223,6 +235,7 @@ it.effect('retries a transport failure at the next scheduled window', () =>
           ),
         ),
       ),
+      FetchHttpClient.Fetch,
     );
     const requests: (RequestInfo | URL)[] = [];
     // A rejected transport is injected through the script's explicit Fetch service, never the global.

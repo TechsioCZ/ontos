@@ -5,7 +5,7 @@ import {
   OAuthGrantRegistryLive,
 } from '@app/core-runtime';
 import { AgentConnectionStoreLive } from '@app/core-runtime/access/intent/agent-connections';
-import { Effect, Layer } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 
 import { AuthenticationService, AuthenticationServiceLive } from '../../api/auth/service.ts';
 
@@ -47,11 +47,10 @@ export const shellAuthenticationFrameworkLive = (options: { readonly allowFixtur
  */
 export const shellTestAuthentication = (options: { readonly allowFixtureSignUp?: boolean } = {}) =>
   Effect.gen(function* yieldShellTestAuthentication() {
-    return yield* AuthenticationService;
-  }).pipe(
-    Effect.provide(
+    const services = yield* Layer.build(
       AuthenticationServiceLive.pipe(
         Layer.provide(shellAuthenticationFrameworkLive({ allowFixtureSignUp: options.allowFixtureSignUp === true })),
       ),
-    ),
-  );
+    );
+    return Context.get(services, AuthenticationService);
+  });

@@ -74,106 +74,108 @@ const replannedReader = (
   };
 };
 
-it.live(
-  'releases an unchanged basis when the revalidation read is planned differently from the first read',
-  () =>
-    Effect.gen(function* revalidationRowOrder() {
-      const composition = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const isolated = yield* makeIsolatedNativeDatabaseFixture({
-        compositionSnapshot: composition,
-        mode: 'schema-only',
-        purpose: 'stabilization-1252-retired-sibling',
-      });
-      const fixture = yield* Effect.acquireRelease(
-        makeLiveOperationFixture({
-          access: 'allowed',
-          adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
-          allowedAudiences: ['catalog'],
-          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-          compositionRevision: composition.composition.revision,
-          moduleKeys: ['commerce.catalog'],
-          ownerRegistration: catalogRegistration,
-          runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
-        }),
-        (value) => value.close().pipe(Effect.orDie),
-      );
-      const accessContext = yield* Layer.build(fixture.layer.pipe(Layer.provide(createCatalogDeniedAccess().layer)));
-      const { selected } = yield* fixture
-        .prepareOwner((transaction, scope) =>
-          produceCatalogSelection(
-            transaction,
-            scope,
-            fixture.manager.principalId,
-            DateTime.toDateUtc(composition.observedAt),
-            undefined,
-            false,
-          ),
-        )
-        .pipe(Effect.provideContext(accessContext));
-      const { resourceId: productId, tenantId } = selected.productRef;
-      const indexOrder = yield* fixture
-        .prepareOwner((transaction) => setsInPlan(transaction, tenantId, productId, false))
-        .pipe(Effect.provideContext(accessContext));
-      // Sets of several Attribute Definitions decide the basis, so their order can differ between two reads.
-      expect(indexOrder.length).toBeGreaterThan(1);
-
-      // Store the same sets again in the reverse of the index's order (by Attribute Definition), so reading the table
-      // in its stored order and reading it through the index answer the same rows in different orders. No fact changes.
-      const admin = Context.get(
-        yield* Layer.build(
-          PgClient.layer({ url: Redacted.make(isolated.connections.admin.connectionString) }).pipe(
-            Layer.provide(Reactivity.layer),
-          ),
-        ),
-        PgClient.PgClient,
-      );
-      const own = `tenant_id = '${tenantId}' and product_id = '${productId}'`;
-      yield* admin.withTransaction(
-        Effect.gen(function* restoreInReverse() {
-          yield* admin.unsafe(`set local session_replication_role = replica`);
-          yield* admin.unsafe(
-            `create temporary table stored_sets on commit drop as select * from catalog.attribute_value_sets where ${own}`,
-          );
-          yield* admin.unsafe(`delete from catalog.attribute_value_sets where ${own}`);
-          for (const setId of indexOrder.toReversed()) {
-            yield* admin.unsafe(
-              `insert into catalog.attribute_value_sets select * from stored_sets where attribute_value_set_id = '${setId}'`,
-            );
-          }
-        }),
-      );
-
-      const request = { purpose: 'PURCHASE_ACCEPTANCE' as const, selection: selected };
-      const readOrders: (readonly string[])[] = [];
-      const { inSets, oneRowAtATime } = yield* fixture
-        .prepareOwner((transaction, scope) =>
-          Effect.all({
-            inSets: catalogSelectionEvidenceForScope(transaction, scope).assess(request),
-            // The first read runs in the stored order, its revalidation through the index.
-            oneRowAtATime: catalogSelectionEvidenceFromCurrentReader(
-              replannedReader(transaction, scope, { productId, tenantId }, readOrders),
-            ).assess(request),
+it.layer(retiredSiblingTestServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'releases an unchanged basis when the revalidation read is planned differently from the first read',
+    () =>
+      Effect.gen(function* revalidationRowOrder() {
+        const composition = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const isolated = yield* makeIsolatedNativeDatabaseFixture({
+          compositionSnapshot: composition,
+          mode: 'schema-only',
+          purpose: 'stabilization-1252-retired-sibling',
+        });
+        const fixture = yield* Effect.acquireRelease(
+          makeLiveOperationFixture({
+            access: 'allowed',
+            adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+            allowedAudiences: ['catalog'],
+            authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+            compositionRevision: composition.composition.revision,
+            moduleKeys: ['commerce.catalog'],
+            ownerRegistration: catalogRegistration,
+            runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
           }),
-        )
-        .pipe(Effect.provideContext(accessContext));
+          (value) => value.close().pipe(Effect.orDie),
+        );
+        const accessContext = yield* Layer.build(fixture.layer.pipe(Layer.provide(createCatalogDeniedAccess().layer)));
+        const { selected } = yield* fixture
+          .prepareOwner((transaction, scope) =>
+            produceCatalogSelection(
+              transaction,
+              scope,
+              fixture.manager.principalId,
+              DateTime.toDateUtc(composition.observedAt),
+              undefined,
+              false,
+            ),
+          )
+          .pipe(Effect.provideContext(accessContext));
+        const { resourceId: productId, tenantId } = selected.productRef;
+        const indexOrder = yield* fixture
+          .prepareOwner((transaction) => setsInPlan(transaction, tenantId, productId, false))
+          .pipe(Effect.provideContext(accessContext));
+        // Sets of several Attribute Definitions decide the basis, so their order can differ between two reads.
+        expect(indexOrder.length).toBeGreaterThan(1);
 
-      // The two reads did see the same rows in different orders.
-      const [firstRead = [], revalidation = []] = readOrders;
-      expect(readOrders).toHaveLength(2);
-      expect(firstRead).toStrictEqual(indexOrder.toReversed());
-      expect(revalidation).not.toStrictEqual(firstRead);
-      expect(revalidation.toSorted()).toStrictEqual(firstRead.toSorted());
-      expect(oneRowAtATime.sourceChanged).toBeUndefined();
-      expect('status' in oneRowAtATime.evidence ? oneRowAtATime.evidence.status : oneRowAtATime.evidence.kind).toBe(
-        'VALID',
-      );
-      // Both ways of reading name one basis in one order.
-      expect('basis' in oneRowAtATime.evidence ? oneRowAtATime.evidence.basis : []).toStrictEqual(
-        'basis' in inSets.evidence ? inSets.evidence.basis : [],
-      );
-    }).pipe(Effect.scoped, Effect.provide(retiredSiblingTestServices)),
-  120_000,
-);
+        // Store the same sets again in the reverse of the index's order (by Attribute Definition), so reading the table
+        // in its stored order and reading it through the index answer the same rows in different orders. No fact changes.
+        const admin = Context.get(
+          yield* Layer.build(
+            PgClient.layer({ url: Redacted.make(isolated.connections.admin.connectionString) }).pipe(
+              Layer.provide(Reactivity.layer),
+            ),
+          ),
+          PgClient.PgClient,
+        );
+        const own = `tenant_id = '${tenantId}' and product_id = '${productId}'`;
+        yield* admin.withTransaction(
+          Effect.gen(function* restoreInReverse() {
+            yield* admin.unsafe(`set local session_replication_role = replica`);
+            yield* admin.unsafe(
+              `create temporary table stored_sets on commit drop as select * from catalog.attribute_value_sets where ${own}`,
+            );
+            yield* admin.unsafe(`delete from catalog.attribute_value_sets where ${own}`);
+            for (const setId of indexOrder.toReversed()) {
+              yield* admin.unsafe(
+                `insert into catalog.attribute_value_sets select * from stored_sets where attribute_value_set_id = '${setId}'`,
+              );
+            }
+          }),
+        );
+
+        const request = { purpose: 'PURCHASE_ACCEPTANCE' as const, selection: selected };
+        const readOrders: (readonly string[])[] = [];
+        const { inSets, oneRowAtATime } = yield* fixture
+          .prepareOwner((transaction, scope) =>
+            Effect.all({
+              inSets: catalogSelectionEvidenceForScope(transaction, scope).assess(request),
+              // The first read runs in the stored order, its revalidation through the index.
+              oneRowAtATime: catalogSelectionEvidenceFromCurrentReader(
+                replannedReader(transaction, scope, { productId, tenantId }, readOrders),
+              ).assess(request),
+            }),
+          )
+          .pipe(Effect.provideContext(accessContext));
+
+        // The two reads did see the same rows in different orders.
+        const [firstRead = [], revalidation = []] = readOrders;
+        expect(readOrders).toHaveLength(2);
+        expect(firstRead).toStrictEqual(indexOrder.toReversed());
+        expect(revalidation).not.toStrictEqual(firstRead);
+        expect(revalidation.toSorted()).toStrictEqual(firstRead.toSorted());
+        expect(oneRowAtATime.sourceChanged).toBeUndefined();
+        expect('status' in oneRowAtATime.evidence ? oneRowAtATime.evidence.status : oneRowAtATime.evidence.kind).toBe(
+          'VALID',
+        );
+        // Both ways of reading name one basis in one order.
+        expect('basis' in oneRowAtATime.evidence ? oneRowAtATime.evidence.basis : []).toStrictEqual(
+          'basis' in inSets.evidence ? inSets.evidence.basis : [],
+        );
+      }),
+    120_000,
+  );
+});

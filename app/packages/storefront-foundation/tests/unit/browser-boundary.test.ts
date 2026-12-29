@@ -57,8 +57,8 @@ const serverModules = {
 for (const [name, load] of Object.entries(serverModules)) {
   it.effect(`refuses browser evaluation of ${name}`, () =>
     Effect.gen(function* refused() {
-      const failure = yield* Effect.flip(
-        Effect.tryPromise({ catch: (error) => error, try: () => load().then(() => true) }),
+      const failure = yield* Effect.flip(Effect.tryPromise(() => load().then(() => true))).pipe(
+        Effect.map(({ cause }) => cause),
       );
       expect(Schema.is(browserRefusal)(failure)).toBe(true);
     }),

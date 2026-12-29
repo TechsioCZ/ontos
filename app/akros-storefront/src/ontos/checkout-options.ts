@@ -2,7 +2,7 @@ import {
   AkrosParcelSettingsSchema,
   AkrosPickupLocationsSchema,
 } from "@app/merchandise-storefront-contracts/akros-shipping";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 import type { OperationOptions } from "@ontos/storefront-runtime";
 import { createOperation } from "@ontos/storefront-runtime";
 import "server-only";
@@ -105,44 +105,38 @@ export const readCheckoutOptions = async (
       )
     : base;
   try {
-    return await storefrontRuntime.runPromise(
+    const result = await storefrontRuntime.runPromise(
       operation.run(
-        Effect.tryPromise({
-          catch: (cause) => cause,
-          try: async () => {
-            const { currency, marketId } = await getActiveMarket(
-              marketReads ?? marketReadsFor(operation),
-            );
-            const storefront = { storefront: true, storefrontCheckout: true };
-            // Without a market (none exists yet) the owner answers in CZK and carries no `market`.
-            const view =
-              marketId === undefined
-                ? storefront
-                : {
-                    ...storefront,
-                    storefrontCatalog: { includeCategories: false, marketId, mode: "categories" },
-                  };
-            const body = Option.getOrUndefined(
-              decodeCheckoutOptions(
-                await storefrontRead(
-                  "/currency-aware/merchandise/records",
-                  { view },
-                  { operation },
-                ),
-              ),
-            );
-            if (body === undefined || body.market?.marketId !== marketId) {
-              throw new Error("OntOS checkout options response is malformed");
-            }
-            const gateway = onlinePaymentGateway();
-            return withOnlineOffer(
-              body.checkout,
-              gateway === "comgate" && !isComgateCurrency(currency) ? null : gateway,
-            );
-          },
-        }),
+        Effect.tryPromise(async () => {
+          const { currency, marketId } = await getActiveMarket(
+            marketReads ?? marketReadsFor(operation),
+          );
+          const storefront = { storefront: true, storefrontCheckout: true };
+          // Without a market (none exists yet) the owner answers in CZK and carries no `market`.
+          const view =
+            marketId === undefined
+              ? storefront
+              : {
+                  ...storefront,
+                  storefrontCatalog: { includeCategories: false, marketId, mode: "categories" },
+                };
+          const body = Option.getOrUndefined(
+            decodeCheckoutOptions(
+              await storefrontRead("/currency-aware/merchandise/records", { view }, { operation }),
+            ),
+          );
+          if (body === undefined || body.market?.marketId !== marketId) {
+            throw new Error("OntOS checkout options response is malformed");
+          }
+          const gateway = onlinePaymentGateway();
+          return withOnlineOffer(
+            body.checkout,
+            gateway === "comgate" && !isComgateCurrency(currency) ? null : gateway,
+          );
+        }).pipe(Effect.result),
       ),
     );
+    return Result.getOrThrowWith(result, (failure) => failure.cause);
   } finally {
     if (operation !== base) {
       operation.dispose();

@@ -194,9 +194,10 @@ const scenario = ({
     }).pipe(Effect.orDie);
   const scoped = Effect.gen(function* scopedTransaction() {
     const connection = testSqlConnection(() => Effect.die('A purchase decision issues no SQL outside its routines'));
-    const database = yield* makeWithDefaults().pipe(
-      Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+    const pg = yield* Layer.build(
+      scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
     );
+    const database = yield* Effect.provideContext(makeWithDefaults(), pg);
     return yield* installOperationalScopeFromTransactionService(scope).pipe(
       Effect.provideService(OperationalScopeTransaction, {
         delete: database.delete.bind(database),
@@ -210,7 +211,7 @@ const scenario = ({
     );
   }).pipe(Effect.orDie);
   const fixture: StorefrontOwnerFixture = {
-    asRuntime: (operation) => scoped.pipe(Effect.flatMap(operation)),
+    asRuntime: (operation) => scoped.pipe(Effect.scoped, Effect.flatMap(operation)),
     legalEntityId,
     marketId,
     scope,

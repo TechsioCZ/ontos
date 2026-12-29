@@ -39,12 +39,12 @@ const ownerScope = {
 it.effect('fingerprints a Communications handoff exactly as its owner does, owner scope included', () =>
   Effect.gen(function* fingerprintContract() {
     const fixture = makeMeasureExecutionFixture('75000000-0000-4000-8000-000000000001');
-    const handoff = Schema.decodeUnknownSync(PrivacyMeasureHandoffSchema)({
+    const handoff = yield* Schema.decodeUnknownEffect(PrivacyMeasureHandoffSchema)({
       ...fixture.handoff,
       ownerScope,
       owningCapability: 'communications.core',
     });
-    const reordered = Schema.decodeUnknownSync(PrivacyMeasureHandoffSchema)({
+    const reordered = yield* Schema.decodeUnknownEffect(PrivacyMeasureHandoffSchema)({
       ...handoff,
       ownerScope: {
         ...ownerScope,
@@ -54,7 +54,7 @@ it.effect('fingerprints a Communications handoff exactly as its owner does, owne
     const first = yield* fingerprintCommunicationsOwnerHandoff(handoff);
     // reference sets carry no order, and another owner scope is another handoff
     expect(yield* fingerprintCommunicationsOwnerHandoff(reordered)).toBe(first);
-    const rescoped = Schema.decodeUnknownSync(PrivacyMeasureHandoffSchema)({
+    const rescoped = yield* Schema.decodeUnknownEffect(PrivacyMeasureHandoffSchema)({
       ...handoff,
       ownerScope: { ...ownerScope, controllerRef: 'another-controller' },
     });
@@ -69,7 +69,7 @@ it.effect('independently reads the exact Communications outcome and rejects forg
     const legalEntityId = '75000000-0000-4000-8000-000000000002';
     const principalId = '75000000-0000-4000-8000-000000000003';
     const fixture = makeMeasureExecutionFixture(tenantId);
-    const handoff = Schema.decodeUnknownSync(PrivacyMeasureHandoffSchema)({
+    const handoff = yield* Schema.decodeUnknownEffect(PrivacyMeasureHandoffSchema)({
       ...fixture.handoff,
       ownerScope,
       owningCapability: 'communications.core',
@@ -93,7 +93,7 @@ it.effect('independently reads the exact Communications outcome and rejects forg
       tenantId,
     };
     const request = { attempt: 1, measureId: handoff.measureId, taskId: handoff.taskId };
-    const outcome = Schema.decodeUnknownSync(OwnerExecutionOutcomeSchema)({
+    const outcome = yield* Schema.decodeUnknownEffect(OwnerExecutionOutcomeSchema)({
       attempt: 1,
       evidenceRefs: ['communications.core.privacy-measure-handoff:fixture'],
       idempotencyKey: handoff.idempotencyKey,
@@ -140,7 +140,7 @@ it.effect('independently reads the exact Communications outcome and rejects forg
       webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
       webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
     ]) {
-      const fiber = yield* read().pipe(Effect.provide(WebCrypto.layer(host)), Effect.flip, Effect.forkChild);
+      const fiber = yield* read().pipe(Effect.provideService(WebCrypto.WebCrypto, host), Effect.flip, Effect.forkChild);
       yield* TestClock.adjust('5 seconds');
       const failure = yield* Fiber.join(fiber);
       expect(failure.code).toBe('privacy_operation_persistence_unavailable');
@@ -178,7 +178,7 @@ it.effect(
   'computes the same fingerprint as the Communications owner for the same handoff (cross-owner contract literal)',
   () =>
     Effect.gen(function* crossOwnerFingerprint() {
-      const handoff = Schema.decodeUnknownSync(PrivacyMeasureHandoffSchema)({
+      const handoff = yield* Schema.decodeUnknownEffect(PrivacyMeasureHandoffSchema)({
         contentScopeRefs: ['communications.core.history'],
         controllerObligationRef: null,
         dispositionDecision: 'DELETE',

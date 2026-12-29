@@ -123,7 +123,7 @@ it.layer(nativeServices, { excludeTestServices: true })(
               [company.tenantId, company.legalEntityId],
             )
             .pipe(Effect.map(([row]) => row));
-        const view = Schema.decodeUnknownSync(RecordsViewSchema)({ limit: 10, ordersLimit: 0 });
+        const view = yield* Schema.decodeUnknownEffect(RecordsViewSchema)({ limit: 10, ordersLimit: 0 });
         const reads = (company: typeof held) =>
           Effect.all(
             [

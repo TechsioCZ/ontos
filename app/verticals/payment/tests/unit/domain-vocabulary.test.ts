@@ -75,8 +75,8 @@ describe('#1145 canonical Payment vocabulary', () => {
   });
 });
 
-describe('H1094-01=A owner ports fail closed by default', () => {
-  it.effect('every production-default port is explicitly unavailable, never absence', () =>
+it.layer(paymentUnavailableOwnerPortsLive)('H1094-01=A owner ports fail closed by default', (suite) => {
+  suite.effect('every production-default port is explicitly unavailable, never absence', () =>
     Effect.gen(function* unavailablePorts() {
       const termEvidence = yield* PaymentTermEvidencePort;
       const delivery = yield* DeliveryCapabilityPort;
@@ -133,6 +133,6 @@ describe('H1094-01=A owner ports fail closed by default', () => {
         'COMMITMENT_OUTCOME',
         'REFUNDABLE_ITEMS',
       ]);
-    }).pipe(Effect.provide(paymentUnavailableOwnerPortsLive)),
+    }),
   );
 });

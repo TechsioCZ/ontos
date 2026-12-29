@@ -57,7 +57,7 @@ const answered = Effect.fn(function* answered<Decoded>(
 ) {
   const log = answer.status === 200 ? '' : yield* diagnostics(world);
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
-  return Schema.decodeUnknownSync(schema)(answer.text);
+  return yield* Schema.decodeUnknownEffect(schema)(answer.text);
 });
 
 const stop = Effect.fn(function* stop(world: World, unit: typeof availability | typeof pricing) {
@@ -185,17 +185,17 @@ const optionalComponents = withAccessAdminCase((accessCase) =>
       expect(unpriced.notices.map(({ code }) => code)).toStrictEqual(['PRICE_TEMPORARILY_UNAVAILABLE']);
       expect((yield* stock('2')).availability).toMatchObject({ outcome: 'INDETERMINATE' });
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
-  'optional components of the Product detail on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'answers the Product and its Variant routes with each optional owner down, and states a negative without proof as unverified',
-      () => optionalComponents,
-      1_200_000,
-    );
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '300 seconds',
+})('optional components of the Product detail on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'answers the Product and its Variant routes with each optional owner down, and states a negative without proof as unverified',
+    () => optionalComponents,
+    1_200_000,
+  );
+});

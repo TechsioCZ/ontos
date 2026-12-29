@@ -1,5 +1,4 @@
 import { Config, DateTime, Effect, Option, Redacted, Result } from 'effect';
-import type { Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -78,7 +77,7 @@ const auditRowsForSubject = (fixture: StepUpStoreFixture) =>
 
 const makeFixture = Effect.fn('CommercePortalAuthStepUpIntegration.makeFixture')(function* makeFixtureEffect(
   caseName: string,
-): Effect.fn.Return<StepUpStoreFixture, unknown, Scope.Scope> {
+) {
   const connectionString = yield* DATABASE_URL;
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(connectionString),

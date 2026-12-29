@@ -13,10 +13,10 @@ import { NodeChildProcessSpawner, NodeCrypto, NodeHttpServer, NodeServices } fro
 import { and, eq, sql } from 'drizzle-orm';
 import { Clock, ConfigProvider, Context, DateTime, Effect, Layer, Option, Ref, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Duration, Scope } from 'effect';
+import type { Duration } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
-import type { ChildProcessSpawner } from 'effect/process';
+
 import { expect, it } from 'effect-rstest';
 
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
@@ -102,9 +102,6 @@ const services = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
 );
-const native = <A, E>(
-  effect: Effect.Effect<A, E, ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope>,
-) => Effect.scoped(effect).pipe(Effect.provide(services));
 
 /** One request the loopback Shell/Communications peer received. */
 interface Received {
@@ -428,7 +425,7 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
   const issuance: PortalAuthIssuance = {
     expiresAt: DateTime.add(issuedAt, { minutes: input.validForMinutes }),
     flow: 'reset-password',
-    issuanceRef: Schema.decodeSync(PortalAuthIssuanceRefSchema)(`pa-delivery-${tenantId.slice(0, 8)}`),
+    issuanceRef: yield* Schema.decodeEffect(PortalAuthIssuanceRefSchema)(`pa-delivery-${tenantId.slice(0, 8)}`),
     issuedAt,
     providerSubjectId: 'FICTIONAL-subject-delivery',
   };
@@ -533,10 +530,11 @@ const scenario = Effect.fn('PortalAuthCommunicationDeliveryTest.scenario')(funct
   };
   /** One Core delivery cycle at `now`, with the worker's clock frozen at the same instant. */
   const deliverAt = (now: Date) =>
-    (workerKey === INVITATION_WORKER_KEY ? invitationCycle(now) : portalCycle(now)).pipe(
-      Effect.provide(gateway),
-      Effect.provideService(Clock.Clock, frozenClock(realClock, now)),
-    );
+    Effect.scoped(
+      Effect.flatMap(Layer.build(gateway), (context) =>
+        Effect.provideContext(workerKey === INVITATION_WORKER_KEY ? invitationCycle(now) : portalCycle(now), context),
+      ),
+    ).pipe(Effect.provideService(Clock.Clock, frozenClock(realClock, now)));
   const delivery = coreAdmin
     .select({
       attemptsCount: outboxDeliveries.attemptsCount,
@@ -621,10 +619,10 @@ const settleDelivery = Effect.fn('PortalAuthCommunicationDeliveryTest.settle')(f
   return yield* Effect.die(`The delivery did not settle: ${seen.join(', ')}`);
 });
 
-it.live(
-  'A1/A3: a delivery that outlives its retry budget during an outage is deferred, never dead-lettered, and submits the same request once Communications answers',
-  () =>
-    native(
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'A1/A3: a delivery that outlives its retry budget during an outage is deferred, never dead-lettered, and submits the same request once Communications answers',
+    () =>
       Effect.gen(function* recovers() {
         // seven unavailable answers: four ordinary retries spend the budget of five, then three deferrals, then the answer
         const world = yield* scenario({ outageCalls: 7, validForMinutes: 30 });
@@ -725,14 +723,12 @@ it.live(
         expect(new Set(claims.map(Option.getOrUndefined)).size).toBe(8);
         expect(claims.every(Option.isSome)).toBe(true);
       }),
-    ),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
 
-it.live(
-  '#2379: each relay opens the execution fence of its admission, without which no owner Action of the source worker commits',
-  () =>
-    native(
+  suite.effect(
+    '#2379: each relay opens the execution fence of its admission, without which no owner Action of the source worker commits',
+    () =>
       Effect.gen(function* fences() {
         const world = yield* scenario({ outageCalls: 0, validForMinutes: 30 });
         yield* world.relayAs(world.unboundPrincipalId);
@@ -744,14 +740,12 @@ it.live(
           { actionKey: relayPortalAuthCommunicationRequestAction.descriptor.actionKey, status: 'succeeded' },
         ]);
       }),
-    ),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
 
-it.live(
-  'A1: past the issuance expiry an exhausted delivery is no longer deferred and ends dead, nothing is sent',
-  () =>
-    native(
+  suite.effect(
+    'A1: past the issuance expiry an exhausted delivery is no longer deferred and ends dead, nothing is sent',
+    () =>
       Effect.gen(function* expires() {
         // the issuance is usable for one minute only and Communications never answers
         const world = yield* scenario({ outageCalls: 1000, validForMinutes: 1 });
@@ -761,14 +755,12 @@ it.live(
         const received = yield* Ref.get(world.peers.received);
         expect(received.filter(({ path }) => path.endsWith(SUBMIT_PATH)).length).toBeGreaterThanOrEqual(5);
       }),
-    ),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
 
-it.live(
-  'D5: a request Communications refuses for good is ended by the worker on its first delivery, never retried or dead-lettered',
-  () =>
-    native(
+  suite.effect(
+    'D5: a request Communications refuses for good is ended by the worker on its first delivery, never retried or dead-lettered',
+    () =>
       Effect.gen(function* refused() {
         const world = yield* scenario({ outageCalls: 0, refusal: 'refused', validForMinutes: 30 });
         yield* world.relayAs(world.relayPrincipalId);
@@ -781,14 +773,12 @@ it.live(
         // the terminal outcome went back to Auth with Communications' closed code only
         expect(yield* Ref.get(world.reported)).toStrictEqual([{ refused: 'communication_request_source_mismatch' }]);
       }),
-    ),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
 
-it.live(
-  '#1752: a request Communications already holds under this key is acknowledged and nothing is reported or erased',
-  () =>
-    native(
+  suite.effect(
+    '#1752: a request Communications already holds under this key is acknowledged and nothing is reported or erased',
+    () =>
       Effect.gen(function* alreadySubmitted() {
         const world = yield* scenario({ outageCalls: 0, refusal: 'key-conflict', validForMinutes: 30 });
         yield* world.relayAs(world.relayPrincipalId);
@@ -799,14 +789,12 @@ it.live(
         // a report would erase the protected value of a message the first committed request may still send
         expect(yield* Ref.get(world.reported)).toStrictEqual([]);
       }),
-    ),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
 
-it.live(
-  '#1752: a committed Privacy bind whose reply is withheld never submits the request without references or erases its value',
-  () =>
-    native(
+  suite.effect(
+    '#1752: a committed Privacy bind whose reply is withheld never submits the request without references or erases its value',
+    () =>
       Effect.gen(function* withheld() {
         // the bind commits, the first submission is lost to an outage, and every later bind withholds its saved reply
         const world = yield* scenario({ bindReplyWithheld: true, outageCalls: 1, validForMinutes: 1 });
@@ -825,14 +813,12 @@ it.live(
         // the delivery was asked again while the issuance was usable and ended, as Core decides, past its expiry
         expect(settled.status).toBe('dead');
       }),
-    ),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
 
-it.live(
-  '#1405/#1664 (T3-31): an invitation reference unanswered past Core’s retry budget waits while valid, then submits the same request for its own company',
-  () =>
-    native(
+  suite.effect(
+    '#1405/#1664 (T3-31): an invitation reference unanswered past Core’s retry budget waits while valid, then submits the same request for its own company',
+    () =>
       Effect.gen(function* invitation() {
         const world = yield* scenario({ outageCalls: 6, validForMinutes: 30, workerKey: INVITATION_WORKER_KEY });
         // neither a principal without the relay workload nor another module's relay workload queues anything
@@ -917,14 +903,12 @@ it.live(
           });
         }
       }),
-    ),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
 
-it.live(
-  '#1664 (T3-31): an invitation reference unanswered until its expiry ends without a submission and never goes dead',
-  () =>
-    native(
+  suite.effect(
+    '#1664 (T3-31): an invitation reference unanswered until its expiry ends without a submission and never goes dead',
+    () =>
       Effect.gen(function* expires() {
         // the invitation is valid for three minutes and Communications never answers
         const world = yield* scenario({ outageCalls: 1000, validForMinutes: 3, workerKey: INVITATION_WORKER_KEY });
@@ -936,6 +920,6 @@ it.live(
         // one attempt at issue, then one a minute while valid: a few, all unanswered
         expect(received.filter(({ path }) => path.endsWith(SUBMIT_PATH)).length).toBeGreaterThanOrEqual(3);
       }),
-    ),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
+});

@@ -1,4 +1,4 @@
-import { Effect, Layer, Redacted, Schema } from 'effect';
+import { Context, Effect, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationResourceRefSchema, RecipientRoleSchema } from '../../src/domain/catalog/vocabulary.ts';
@@ -86,7 +86,7 @@ describe('the document step asks the owner only for named documents and never re
         owner.assign('doc-2', assetRef('asset-2'));
         const verdict = yield* discloseDocuments(
           stepInput({ documents: [reference('doc-1'), reference('doc-2')] }),
-        ).pipe(Effect.provide(owner.layer));
+        ).pipe(Effect.provideContext(owner.context));
         const filled = verdict.kind === 'CLEARED' ? verdict.slotValues : [];
         expect(filled?.map(({ slot, value }) => [slot, Redacted.value(value)])).toEqual([
           [
@@ -105,7 +105,7 @@ describe('the document step asks the owner only for named documents and never re
         // an attachment that was approved carries no link at all
         const attachment = yield* discloseDocuments(
           stepInput({ documents: [attachmentReference('doc-1')], policy: withAttachment }),
-        ).pipe(Effect.provide(owner.layer));
+        ).pipe(Effect.provideContext(owner.context));
         expect(attachment).toMatchObject({ kind: 'CLEARED', slotValues: [], toPin: [{ form: 'ATTACHMENT' }] });
       }),
   );
@@ -115,7 +115,7 @@ describe('the document step asks the owner only for named documents and never re
       const owner = documentOwnerDouble();
       const verdictFor = (preparedFor: NonNullable<Parameters<typeof owner.assign>[2]>['preparedFor']) => {
         owner.assign('doc-1', assetRef('asset-1'), { preparedFor });
-        return discloseDocuments(stepInput()).pipe(Effect.provide(owner.layer));
+        return discloseDocuments(stepInput()).pipe(Effect.provideContext(owner.context));
       };
       const otherRecipient = yield* verdictFor({ recipientRef: documentRef('another-recipient') });
       const otherAttempt = yield* verdictFor({ attemptId: 'fixture-attempt-2' });
@@ -136,10 +136,10 @@ describe('the document step asks the owner only for named documents and never re
   it.effect('a defect of the document owner holds the document and keeps its text out of logs and spans (#1636)', () =>
     Effect.gen(function* ownerDefect() {
       const seen = diagnostics();
-      const dying = Layer.succeed(DocumentLinkOwner, {
+      const dying = Context.make(DocumentLinkOwner, {
         resolve: () => Effect.die(new Error('LEAK-DOCUMENT-LINK')),
       });
-      const verdict = yield* seen.capture(discloseDocuments(stepInput()).pipe(Effect.provide(dying)));
+      const verdict = yield* seen.capture(discloseDocuments(stepInput()).pipe(Effect.provideContext(dying)));
       expect(verdict).toEqual({
         kind: 'STOPPED',
         reasons: [{ category: 'DOCUMENT_OWNER_UNAVAILABLE', cause: 'DOCUMENT_OWNER_UNAVAILABLE', proven: false }],
@@ -153,7 +153,7 @@ describe('the document step asks the owner only for named documents and never re
   it.effect('a message that names no document never asks the owner', () =>
     Effect.gen(function* none() {
       const owner = documentOwnerDouble();
-      const verdict = yield* discloseDocuments(stepInput({ documents: [] })).pipe(Effect.provide(owner.layer));
+      const verdict = yield* discloseDocuments(stepInput({ documents: [] })).pipe(Effect.provideContext(owner.context));
       expect(verdict).toEqual({ existing: [], kind: 'CLEARED', slotValues: [], toPin: [] });
       expect(owner.asked).toEqual([]);
     }),
@@ -165,14 +165,14 @@ describe('the document step asks the owner only for named documents and never re
       Effect.gen(function* pins() {
         const owner = documentOwnerDouble();
         owner.assign('doc-1', assetRef('asset-1'));
-        const first = yield* discloseDocuments(stepInput()).pipe(Effect.provide(owner.layer));
+        const first = yield* discloseDocuments(stepInput()).pipe(Effect.provideContext(owner.context));
         expect(first).toMatchObject({
           existing: [],
           kind: 'CLEARED',
           toPin: [{ assetRef: assetRef('asset-1'), position: 0 }],
         });
         const again = yield* discloseDocuments(stepInput({ pinned: [pinOf('asset-1')] })).pipe(
-          Effect.provide(owner.layer),
+          Effect.provideContext(owner.context),
         );
         expect(again).toMatchObject({ existing: [pinOf('asset-1')], kind: 'CLEARED', toPin: [] });
       }),
@@ -183,7 +183,7 @@ describe('the document step asks the owner only for named documents and never re
       const owner = documentOwnerDouble();
       owner.assign('doc-1', assetRef('asset-2'));
       const verdict = yield* discloseDocuments(stepInput({ pinned: [pinOf('asset-1')] })).pipe(
-        Effect.provide(owner.layer),
+        Effect.provideContext(owner.context),
       );
       expect(verdict).toEqual({
         kind: 'STOPPED',
@@ -198,7 +198,7 @@ describe('the document step asks the owner only for named documents and never re
       owner.assign('doc-1', assetRef('asset-1'), { media: 'UNAVAILABLE' });
       owner.assign('doc-2', assetRef('asset-2'), { disclosure: 'FORBIDDEN' });
       const verdict = yield* discloseDocuments(stepInput({ documents: [reference('doc-1'), reference('doc-2')] })).pipe(
-        Effect.provide(owner.layer),
+        Effect.provideContext(owner.context),
       );
       expect(verdict).toMatchObject({
         kind: 'STOPPED',
@@ -237,53 +237,57 @@ describe('the document step asks the owner only for named documents and never re
       owner.assign('doc-1', assetRef('asset-1'));
       const verdict = yield* discloseDocuments(
         stepInput({ pinned: [{ ...pinOf('asset-1'), document: documentRef('doc-9') }] }),
-      ).pipe(Effect.provide(owner.layer));
+      ).pipe(Effect.provideContext(owner.context));
       expect(verdict).toMatchObject({ kind: 'STOPPED', reasons: [{ category: 'DOCUMENT_PIN_NOT_CURRENT' }] });
     }),
   );
 });
 
-describe('the request carries documents as safe references and keeps its meaning without them', () => {
-  const bindings = [originalRecipient('customer-1')];
-  const named = (documents: NonNullable<Parameters<typeof communicationRequest>[0]['documents']>) =>
-    communicationRequest({ bindings, documents, tenantId: FIXTURE_TENANT_ID });
+it.layer(NodeCrypto.layer)(
+  'the request carries documents as safe references and keeps its meaning without them',
+  (suite) => {
+    const bindings = [originalRecipient('customer-1')];
+    const named = (documents: NonNullable<Parameters<typeof communicationRequest>[0]['documents']>) =>
+      communicationRequest({ bindings, documents, tenantId: FIXTURE_TENANT_ID });
 
-  it.effect('maps the references into the intake in a canonical order and none for a request without documents', () =>
-    Effect.gen(function* mapping() {
-      const input = yield* decodeIntakeInput(
-        named([{ documentId: 'doc-b' }, { documentId: 'doc-a', form: 'ATTACHMENT' }]),
-      );
-      expect(input.documents.map(({ document }) => document.resourceId)).toEqual(['doc-a', 'doc-b']);
-      expect(input.documents[0]).toMatchObject({
-        classification: 'fixture.classification.customer',
-        form: 'ATTACHMENT',
-      });
-      expect((yield* decodeIntakeInput(named([]))).documents).toEqual([]);
-      expect(orderedReferences([reference('b'), reference('a')]).map(({ document }) => document.resourceId)).toEqual([
-        'a',
-        'b',
-      ]);
-      // a persisted position never depends on a locale: code-unit order, so an upper-case id sorts before a lower-case one and
-      // punctuation sorts by its code (`-` < `.` < `:` < `_`), the same on every runtime, ICU version and collation
-      expect(
-        orderedReferences(['b', 'a_1', 'a:1', 'B', 'a', 'a.1', 'A', 'a-1'].map(reference)).map(
-          ({ document }) => document.resourceId,
-        ),
-      ).toEqual(['A', 'B', 'a', 'a-1', 'a.1', 'a:1', 'a_1', 'b']);
-      expect(Schema.is(CommunicationResourceRefSchema)(input.documents[0]?.document)).toBe(true);
-    }),
-  );
+    suite.effect(
+      'maps the references into the intake in a canonical order and none for a request without documents',
+      () =>
+        Effect.gen(function* mapping() {
+          const input = yield* decodeIntakeInput(
+            named([{ documentId: 'doc-b' }, { documentId: 'doc-a', form: 'ATTACHMENT' }]),
+          );
+          expect(input.documents.map(({ document }) => document.resourceId)).toEqual(['doc-a', 'doc-b']);
+          expect(input.documents[0]).toMatchObject({
+            classification: 'fixture.classification.customer',
+            form: 'ATTACHMENT',
+          });
+          expect((yield* decodeIntakeInput(named([]))).documents).toEqual([]);
+          expect(
+            orderedReferences([reference('b'), reference('a')]).map(({ document }) => document.resourceId),
+          ).toEqual(['a', 'b']);
+          // a persisted position never depends on a locale: code-unit order, so an upper-case id sorts before a lower-case one and
+          // punctuation sorts by its code (`-` < `.` < `:` < `_`), the same on every runtime, ICU version and collation
+          expect(
+            orderedReferences(['b', 'a_1', 'a:1', 'B', 'a', 'a.1', 'A', 'a-1'].map(reference)).map(
+              ({ document }) => document.resourceId,
+            ),
+          ).toEqual(['A', 'B', 'a', 'a-1', 'a.1', 'a:1', 'a_1', 'b']);
+          expect(Schema.is(CommunicationResourceRefSchema)(input.documents[0]?.document)).toBe(true);
+        }),
+    );
 
-  it.effect(
-    'a request without documents keeps its fingerprint; named documents are part of its meaning, in any order',
-    () =>
-      Effect.gen(function* fingerprints() {
-        const plain = yield* requestFingerprintOf(named([]));
-        const one = yield* requestFingerprintOf(named([{ documentId: 'doc-a' }]));
-        const two = yield* requestFingerprintOf(named([{ documentId: 'doc-a' }, { documentId: 'doc-b' }]));
-        const swapped = yield* requestFingerprintOf(named([{ documentId: 'doc-b' }, { documentId: 'doc-a' }]));
-        expect(new Set([plain, one, two]).size).toBe(3);
-        expect(swapped).toBe(two);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-});
+    suite.effect(
+      'a request without documents keeps its fingerprint; named documents are part of its meaning, in any order',
+      () =>
+        Effect.gen(function* fingerprints() {
+          const plain = yield* requestFingerprintOf(named([]));
+          const one = yield* requestFingerprintOf(named([{ documentId: 'doc-a' }]));
+          const two = yield* requestFingerprintOf(named([{ documentId: 'doc-a' }, { documentId: 'doc-b' }]));
+          const swapped = yield* requestFingerprintOf(named([{ documentId: 'doc-b' }, { documentId: 'doc-a' }]));
+          expect(new Set([plain, one, two]).size).toBe(3);
+          expect(swapped).toBe(two);
+        }),
+    );
+  },
+);

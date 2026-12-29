@@ -236,18 +236,20 @@ NodeRuntime.runMain(
       if (process.argv.includes('--describe')) {
         return yield* describe;
       }
-      const services = yield* Layer.build(marketRevisionNativeServices).pipe(observeStartupFailure('services'));
-      return yield* serve.pipe(
-        // Market Actions write their staff search entries in their own transactions, as the Market host binds them.
-        Effect.provide(
-          CoreSearchStaffWritersLive({
-            registrations: commerceMarketCatalogStaffSearchDeployment,
-            writerModuleKey: marketStaffIndexUnit.writerModuleKey,
-          }),
-        ),
-        Effect.provideContext(services),
+      const platform = yield* Layer.build(NodeServices.layer);
+      const services = yield* Layer.build(marketRevisionNativeServices).pipe(
+        observeStartupFailure('services'),
+        Effect.provideContext(platform),
       );
+      // Market Actions write their staff search entries in their own transactions, as the Market host binds them.
+      const writers = yield* Layer.build(
+        CoreSearchStaffWritersLive({
+          registrations: commerceMarketCatalogStaffSearchDeployment,
+          writerModuleKey: marketStaffIndexUnit.writerModuleKey,
+        }),
+      ).pipe(Effect.provideContext(services));
+      return yield* serve.pipe(Effect.provideContext(writers), Effect.provideContext(services));
     }),
-  ).pipe(Effect.provide(NodeServices.layer)),
+  ),
   { disableErrorReporting: true },
 );

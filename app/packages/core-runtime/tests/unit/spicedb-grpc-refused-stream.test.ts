@@ -1,6 +1,6 @@
 import { v1 } from '@authzed/authzed-node';
 import { NodeServices } from '@effect/platform-node';
-import { Duration, Effect, Exit, Layer, Option, Predicate, Ref } from 'effect';
+import { Duration, Effect, Exit, Option, Predicate, Ref } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { openSpiceDbGrpcRpc } from '../../src/permissions/spicedb-grpc-rpc.ts';
@@ -11,13 +11,6 @@ import type { RecordedSpiceDbMethod } from '../support/native-spicedb-grpc.ts';
 const PRE_SHARED_KEY = 'refused-stream-key';
 const GRPC_UNAVAILABLE = 14;
 const REFUSED_STREAM = 'Write error: Stream closed with error code NGHTTP2_REFUSED_STREAM';
-
-/** Node's services for one test, built and released with it. */
-const onNode = <A, E, R>(body: Effect.Effect<A, E, R>) =>
-  Layer.build(NodeServices.layer).pipe(
-    Effect.flatMap((nodeServices) => body.pipe(Effect.provide(nodeServices))),
-    Effect.scoped,
-  );
 
 const answered = () => Effect.void;
 const unavailable = () => Effect.fail(new ScriptedSpiceDbUnavailable({ details: 'scripted unavailable' }));
@@ -71,67 +64,70 @@ const callWhileConnectionRecycles = (
   call: Effect.Effect<void, SpiceDbRpcError>,
 ) => recycleConnections.pipe(Effect.andThen(Effect.yieldNow), Effect.andThen(Effect.exit(call)));
 
-it.live(
-  'answers a read that SpiceDB connection recycling refused on the next connection, and never resends a write',
-  () =>
-    Effect.gen(function* refusedStreams() {
-      const spiceDb = yield* serveRecordingSpiceDb(PRE_SHARED_KEY, answered);
-      const rpc = yield* openRpc(spiceDb, 2000);
-      for (const [method, call] of calls(rpc)) {
-        yield* call;
-        spiceDb.received.length = 0;
-        const exit = yield* callWhileConnectionRecycles(spiceDb.recycleConnections, call);
-        // A read reaches SpiceDB once, on the new connection. A refused write is reported unavailable and left to
-        // its caller: the client cannot tell this write error from a write SpiceDB applied.
-        expect({ method, received: spiceDb.received, status: statusOf(exit) }).toEqual(
-          isRead(method)
-            ? { method, received: [method], status: { code: 0, details: null } }
-            : { method, received: [], status: { code: GRPC_UNAVAILABLE, details: REFUSED_STREAM } },
-        );
-      }
-      const denial = yield* rpc.checkPermission(v1.CheckPermissionRequest.create({}));
-      expect(denial.permissionship).toBe(v1.CheckPermissionResponse_Permissionship.NO_PERMISSION);
-    }).pipe(onNode),
-  { timeout: 10_000 },
-);
+const refusedStreams = Effect.gen(function* refusedStreamsEffect() {
+  const spiceDb = yield* serveRecordingSpiceDb(PRE_SHARED_KEY, answered);
+  const rpc = yield* openRpc(spiceDb, 2000);
+  for (const [method, call] of calls(rpc)) {
+    yield* call;
+    spiceDb.received.length = 0;
+    const exit = yield* callWhileConnectionRecycles(spiceDb.recycleConnections, call);
+    // A read reaches SpiceDB once, on the new connection. A refused write is reported unavailable and left to
+    // its caller: the client cannot tell this write error from a write SpiceDB applied.
+    expect({ method, received: spiceDb.received, status: statusOf(exit) }).toEqual(
+      isRead(method)
+        ? { method, received: [method], status: { code: 0, details: null } }
+        : { method, received: [], status: { code: GRPC_UNAVAILABLE, details: REFUSED_STREAM } },
+    );
+  }
+  const denial = yield* rpc.checkPermission(v1.CheckPermissionRequest.create({}));
+  expect(denial.permissionship).toBe(v1.CheckPermissionResponse_Permissionship.NO_PERMISSION);
+}).pipe(Effect.scoped);
 
-it.live(
-  'sends a write SpiceDB answered unavailable exactly once, and fails a read SpiceDB keeps refusing closed',
-  () =>
-    Effect.gen(function* unavailableAnswers() {
-      const spiceDb = yield* serveRecordingSpiceDb(PRE_SHARED_KEY, unavailable);
-      const rpc = yield* openRpc(spiceDb, 2000);
-      for (const [method, call] of calls(rpc)) {
-        spiceDb.received.length = 0;
-        const exit = yield* Effect.exit(call);
-        expect({ method, received: spiceDb.received, status: statusOf(exit) }).toEqual({
-          method,
-          received: isRead(method) ? [method, method, method] : [method],
-          status: { code: GRPC_UNAVAILABLE, details: 'scripted unavailable' },
-        });
-      }
-    }).pipe(onNode),
-  { timeout: 10_000 },
-);
+const unavailableAnswers = Effect.gen(function* unavailableAnswersEffect() {
+  const spiceDb = yield* serveRecordingSpiceDb(PRE_SHARED_KEY, unavailable);
+  const rpc = yield* openRpc(spiceDb, 2000);
+  for (const [method, call] of calls(rpc)) {
+    spiceDb.received.length = 0;
+    const exit = yield* Effect.exit(call);
+    expect({ method, received: spiceDb.received, status: statusOf(exit) }).toEqual({
+      method,
+      received: isRead(method) ? [method, method, method] : [method],
+      status: { code: GRPC_UNAVAILABLE, details: 'scripted unavailable' },
+    });
+  }
+}).pipe(Effect.scoped);
 
-it.live(
-  'ends a retried read at the call deadline: a retry gets what is left of it, not a new one',
-  () =>
-    Effect.gen(function* boundedByDeadline() {
-      const answers = yield* Ref.make(0);
-      // The first attempt is refused at once; the retry is never answered.
-      const spiceDb = yield* serveRecordingSpiceDb(PRE_SHARED_KEY, () =>
-        Ref.getAndUpdate(answers, (count) => count + 1).pipe(
-          Effect.flatMap((count) => (count === 0 ? unavailable() : Effect.never)),
-        ),
-      );
-      const rpc = yield* openRpc(spiceDb, 200);
-      const [elapsed, exit] = yield* rpc
-        .checkPermission(v1.CheckPermissionRequest.create({}))
-        .pipe(Effect.exit, Effect.timed);
-      expect(Exit.isFailure(exit)).toBe(true);
-      expect(Duration.toMillis(elapsed)).toBeLessThan(400);
-      expect(spiceDb.received).toEqual(['CheckPermission', 'CheckPermission']);
-    }).pipe(onNode),
-  { timeout: 10_000 },
-);
+const boundedByDeadline = Effect.gen(function* boundedByDeadlineEffect() {
+  const answers = yield* Ref.make(0);
+  // The first attempt is refused at once; the retry is never answered.
+  const spiceDb = yield* serveRecordingSpiceDb(PRE_SHARED_KEY, () =>
+    Ref.getAndUpdate(answers, (count) => count + 1).pipe(
+      Effect.flatMap((count) => (count === 0 ? unavailable() : Effect.never)),
+    ),
+  );
+  const rpc = yield* openRpc(spiceDb, 200);
+  const [elapsed, exit] = yield* rpc
+    .checkPermission(v1.CheckPermissionRequest.create({}))
+    .pipe(Effect.exit, Effect.timed);
+  expect(Exit.isFailure(exit)).toBe(true);
+  expect(Duration.toMillis(elapsed)).toBeLessThan(400);
+  expect(spiceDb.received).toEqual(['CheckPermission', 'CheckPermission']);
+}).pipe(Effect.scoped);
+
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'answers a read that SpiceDB connection recycling refused on the next connection, and never resends a write',
+    () => refusedStreams,
+    { timeout: 10_000 },
+  );
+  suite.effect(
+    'sends a write SpiceDB answered unavailable exactly once, and fails a read SpiceDB keeps refusing closed',
+    () => unavailableAnswers,
+    { timeout: 10_000 },
+  );
+  suite.effect(
+    'ends a retried read at the call deadline: a retry gets what is left of it, not a new one',
+    () => boundedByDeadline,
+    { timeout: 10_000 },
+  );
+});

@@ -2,7 +2,8 @@
 import { PgClient } from '@effect/sql-pg';
 import { and, eq } from 'drizzle-orm';
 import { EffectLogger } from 'drizzle-orm/effect-core';
-import { DefaultServices, make } from 'drizzle-orm/effect-postgres';
+import { EffectCache } from 'drizzle-orm/cache/core/cache-effect';
+import { make } from 'drizzle-orm/effect-postgres';
 import { DateTime, Deferred, Effect, Fiber, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
@@ -77,7 +78,7 @@ const observedDatabase = (
   make({ relations: merchandiseRelations }).pipe(
     Effect.provideService(PgClient.PgClient, fixture.db.$client),
     Effect.provideService(EffectLogger, { logQuery }),
-    Effect.provide(DefaultServices),
+    Effect.provideServiceEffect(EffectCache, EffectCache.make),
   );
 
 it.live('a committed import cannot split a search page from its matched leaf and prices', () =>

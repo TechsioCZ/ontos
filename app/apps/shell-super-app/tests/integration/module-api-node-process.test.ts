@@ -530,7 +530,7 @@ it.live('fails with a typed unavailable response when the approved Node owner or
     const authorization = yield* fixture.authorize();
     yield* closeOwner(fixture.owner.child);
     const error = yield* dispatchModuleApiRequest(fixture.request('records', authorization)).pipe(
-      Effect.provide(fixture.layer),
+      Effect.provideContext(yield* Layer.build(fixture.layer)),
       Effect.flip,
     );
     expect(Predicate.isTagged(error, 'ModuleReleaseTransportError')).toBe(true);
@@ -593,7 +593,7 @@ it.live('rejects an expired authority before transport selection', () =>
     const error = yield* Effect.gen(function* expireAuthorityObservation() {
       yield* TestClock.setTime(DateTime.toEpochMillis(fixture.snapshot.validUntil) + 1);
       return yield* dispatchModuleApiRequest(fixture.request('records', authorization)).pipe(Effect.flip);
-    }).pipe(Effect.provide(TestClock.layer()), Effect.provide(fixture.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(TestClock.layer().pipe(Layer.provideMerge(fixture.layer)))));
     expect(Predicate.isTagged(error, 'ActiveApplicationCompositionUnavailableError')).toBe(true);
     expect(fixture.owner.events.filter((event) => event.event === 'received')).toEqual([]);
   }).pipe(Effect.scoped),
@@ -635,6 +635,7 @@ it.live('relays each concurrent server trace through its own client span on the 
       }),
     };
     const authority = makeActiveApplicationCompositionLayer(Effect.succeed(snapshot));
+    const authorityContext = yield* Layer.build(authority);
     const spans: Tracer.Span[] = [];
     const tracer = Tracer.make({
       span(...args) {
@@ -707,7 +708,7 @@ it.live('relays each concurrent server trace through its own client span on the 
       const response = yield* dispatchModuleApiRequest(request(incoming)).pipe(
         Effect.withSpan('disabled-server', { kind: 'server' }),
         Effect.withTracerEnabled(false),
-        Effect.provide(authority),
+        Effect.provideContext(authorityContext),
       );
       const body: unknown = yield* Effect.promise(() => response.json());
       expect(body).toEqual({

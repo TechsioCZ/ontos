@@ -204,7 +204,7 @@ describe('Guest Product classification', () => {
 
   it.effect('rejects unsealed actors, unsigned sellers or storefronts and foreign bases before any statement', () =>
     Effect.gen(function* rejectsUnsealedScope() {
-      const foreignBasis = Schema.decodeUnknownSync(GuestProductClassificationRequestSchema)({
+      const foreignBasis = yield* Schema.decodeUnknownEffect(GuestProductClassificationRequestSchema)({
         channel: 'B2C',
         request: { expectedBasis: { ...expectedBasis, tenantId: foreignTenantId }, operation: 'OBSERVE_FENCE' },
         storefrontAppId: request.storefrontAppId,

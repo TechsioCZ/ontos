@@ -1,8 +1,8 @@
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { ConfigProvider, Effect, Layer, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { ConfigProvider, Effect, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
 import { RelayMessageHandoffPayloadSchema } from '../../shared/message-handoff-relay.ts';
@@ -85,12 +85,7 @@ const relay = (environment: Readonly<Record<string, string>>, action: () => Resp
       }),
     );
   }).pipe(
-    Effect.provide(
-      messageHandoffRequesterLive.pipe(
-        Layer.provide(FetchHttpClient.layer),
-        Layer.provideMerge(Layer.succeed(FetchHttpClient.Fetch, wire)),
-      ),
-    ),
+    Effect.provideService(FetchHttpClient.Fetch, wire),
     Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
   );
   return { run, sent };
@@ -100,8 +95,8 @@ const requested = () => Response.json({ outcome: 'REQUESTED' });
 const unresolved = { apiKey: ['$', '{migrator_RELAY_KEY}'].join(''), tenantId: TENANT };
 const ownKey = [{ apiKey: 'fictional-relay-key', tenantId: TENANT }];
 
-describe('the handoff relay transport (#1618)', () => {
-  it.effect("asks under the Tenant's own key, with an idempotency key of this claim", () =>
+it.layer(messageHandoffRequesterLive)('the handoff relay transport (#1618)', (suite) => {
+  suite.effect("asks under the Tenant's own key, with an idempotency key of this claim", () =>
     Effect.gen(function* ask() {
       const { run, sent } = relay(
         configured([
@@ -130,7 +125,7 @@ describe('the handoff relay transport (#1618)', () => {
     }),
   );
 
-  it.effect.each([
+  suite.effect.each([
     ['no credential variable', { ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test' }],
     ['an unreadable list', { ...configured([]), ONTOS_COMMUNICATIONS_HANDOFF_CREDENTIALS: 'not json' }],
     ['no key of the Tenant', configured([{ apiKey: 'fictional-other-key', tenantId: OTHER_TENANT }])],
@@ -146,7 +141,7 @@ describe('the handoff relay transport (#1618)', () => {
     }),
   );
 
-  it.effect.each([
+  suite.effect.each([
     [
       'the intent was already evaluated',
       () => problem('RelayMessageHandoffActionIneligibleProblem', 422, 'handoff_not_first'),

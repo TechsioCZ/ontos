@@ -442,11 +442,11 @@ it.effect('requires a Czech lane attested for the planner morphology identity', 
   Effect.gen(function* checksMorphology() {
     const input = yield* fixture();
     const english = withVerified(input, (yield* assessConfigurationReadiness(input)).laneRequests);
-    const { languageTag } = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+    const { languageTag } = yield* Schema.decodeUnknownEffect(ConfigurationScopeSchema)({
       ...scope,
       languageTag: 'cs-CZ',
     });
-    const identity = Schema.decodeUnknownSync(MorphologyIdentitySchema)({
+    const identity = yield* Schema.decodeUnknownEffect(MorphologyIdentitySchema)({
       analyzerId: 'czech-inflection',
       analyzerVersion: '1',
       dictionaryId: 'cs-fixture',
@@ -527,7 +527,10 @@ it.effect('validates pins within each storefront’s effective rule set', () =>
     const input = yield* fixture();
     const first = pin('pin-a', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
     const second = pin('pin-b', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc');
-    const otherScope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({ ...scope, storefrontAppId: 'other-shop' });
+    const otherScope = yield* Schema.decodeUnknownEffect(ConfigurationScopeSchema)({
+      ...scope,
+      storefrontAppId: 'other-shop',
+    });
     const units = yield* defaultGroupUnits();
     const scoped = {
       ...input,
@@ -779,7 +782,7 @@ it.effect('blocks enrolled scopes without an active slice and storefronts withou
     expect(inactive.outcome).toBe('BLOCKED');
     expect(inactive.problems).toEqual(['NO_ACTIVE_SLICE']);
     expect(inactive.laneRequests).toEqual([]);
-    const { storefrontAppId } = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+    const { storefrontAppId } = yield* Schema.decodeUnknownEffect(ConfigurationScopeSchema)({
       ...scope,
       storefrontAppId: 'unenrolled',
     });

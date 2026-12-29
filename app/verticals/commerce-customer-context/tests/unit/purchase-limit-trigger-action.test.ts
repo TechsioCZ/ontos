@@ -2,7 +2,7 @@ import { unusedApprovalPreparationLayer } from '../support/unused-approval-prepa
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { expect, it } from 'effect-rstest';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import {
   getActionOwnerFactsResolver,
   getActionHandler,
@@ -222,7 +222,7 @@ it.effect('collects audit/read evidence and publishes the owner-returned approva
       Effect.provideService(PurchaseLimitEvaluationSourceFactory, {
         make: () => Effect.die('Factory requirements are not used by the extracted handler'),
       }),
-      Effect.provide(unusedApprovalPreparationLayer),
+      Effect.provideContext(yield* Layer.build(unusedApprovalPreparationLayer)),
     );
 
     expect(Schema.is(TriggerPurchaseApprovalResultSchema)(result)).toBe(true);
@@ -275,7 +275,7 @@ it.effect('fails closed when a source changes between evaluation and final evide
       Effect.provideService(PurchaseLimitEvaluationSourceFactory, {
         make: () => Effect.die('Factory requirements are not used by the extracted handler'),
       }),
-      Effect.provide(unusedApprovalPreparationLayer),
+      Effect.provideContext(yield* Layer.build(unusedApprovalPreparationLayer)),
     );
 
     expect(Schema.is(Schema.Struct({ _tag: Schema.Literal('APPROVAL_PRECONDITION_FAILED') }))(result)).toBe(true);

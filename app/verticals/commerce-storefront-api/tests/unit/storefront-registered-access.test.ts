@@ -132,7 +132,7 @@ describe('Storefront access allowlisted by registration (ADR-0039)', () => {
       });
       expect([
         answer.status,
-        Schema.decodeUnknownSync(Schema.Struct({ code: Schema.String }))(decodeJson(answer.text)),
+        yield* Schema.decodeUnknownEffect(Schema.Struct({ code: Schema.String }))(decodeJson(answer.text)),
       ]).toStrictEqual([403, { code: 'ORIGIN_NOT_ALLOWED' }]);
       expect(answer.headers['access-control-allow-origin']).toBeUndefined();
       expect(wire.calls).toStrictEqual([]);
@@ -174,8 +174,9 @@ describe('Storefront access allowlisted by registration (ADR-0039)', () => {
           expect(answer.status).toBe(200);
           expect(currency.map(({ body }) => body)).toStrictEqual(ids.map((marketId) => ({ channel: 'B2C', marketId })));
           expect(
-            Schema.decodeUnknownSync(Schema.Struct({ markets: Schema.Array(Schema.Json) }))(decodeJson(answer.text))
-              .markets,
+            (yield* Schema.decodeUnknownEffect(Schema.Struct({ markets: Schema.Array(Schema.Json) }))(
+              decodeJson(answer.text),
+            )).markets,
           ).toHaveLength(size);
         }
       }
@@ -304,7 +305,7 @@ describe('Storefront access allowlisted by registration (ADR-0039)', () => {
       });
       expect([
         answer.status,
-        Schema.decodeUnknownSync(Schema.Struct({ code: Schema.String }))(decodeJson(answer.text)),
+        yield* Schema.decodeUnknownEffect(Schema.Struct({ code: Schema.String }))(decodeJson(answer.text)),
       ]).toStrictEqual([401, { code: 'CUSTOMER_SESSION_INVALID' }]);
     }),
   );
@@ -325,7 +326,7 @@ describe('Storefront access allowlisted by registration (ADR-0039)', () => {
         });
         expect([
           answer.status,
-          Schema.decodeUnknownSync(Schema.Struct({ code: Schema.String }))(decodeJson(answer.text)),
+          yield* Schema.decodeUnknownEffect(Schema.Struct({ code: Schema.String }))(decodeJson(answer.text)),
         ]).toStrictEqual([422, { code: 'ACTION_IDEMPOTENCY_CONFLICT' }]);
       }),
   );

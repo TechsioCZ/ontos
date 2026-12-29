@@ -1,4 +1,4 @@
-import { Duration, Effect, Fiber, Option, Schema } from 'effect';
+import { Layer, Duration, Effect, Fiber, Option, Schema } from 'effect';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -20,7 +20,7 @@ import type { CodeCase } from './exact-codes.mts';
 import type { Exchange, JsonBody, JsonValue } from './http.mts';
 import { unknownRunCode, unpublishedCodes } from './leak.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The exact-code checks judged from answers DEV could give: only one hit of the run Product that keeps exactly the
@@ -233,7 +233,7 @@ it.effect('asks each code on every route, records one check each and hands on th
         variantId,
       })),
     );
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails a code the listing never serves as required at the bound and blocks its other routes', () =>
@@ -272,7 +272,7 @@ it.effect('fails a code the listing never serves as required at the bound and bl
     ]);
     expect(checks[3]?.fields).toMatchObject({ attempts: 6, exactTarget: `variant:${variantId}` });
     expect(asked.filter(({ body }) => body['query'] === codes.historicalSku)).toHaveLength(6);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const other = '10000000-0000-4000-8000-000000000003';
@@ -359,7 +359,7 @@ it.effect('requires a current SKU but never the ungranted identity, including in
           .map(({ verdict }) => verdict),
       ).toEqual(['PASS', 'FAIL', 'FAIL', 'FAIL', 'BLOCKED', 'FAIL']);
     }
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const emptyCode = (route: GuestRoute): Exchange => {
@@ -415,7 +415,7 @@ it.effect('checks GTIN edits, internal SKU punctuation and normalization indepen
         ]);
       }
     }
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('compares both unpublished codes including headers only after a visible control', () =>
@@ -454,7 +454,7 @@ it.effect('compares both unpublished codes including headers only after a visibl
         ).toEqual(['PASS', 'PASS', 'FAIL', 'FAIL', 'BLOCKED', 'BLOCKED']);
       }
     }
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('names what the axis stage lacks for every dependent check', () =>
@@ -463,7 +463,7 @@ it.effect('names what the axis stage lacks for every dependent check', () =>
     const checks = yield* (yield* ProofRecorder).checks;
     expect(checks).toHaveLength(4);
     expect(checks.every((c) => c.verdict === 'BLOCKED' && c.expected?.includes('axis stage') === true)).toBe(true);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const crossWords = 'alfazkabcdefghijbd blue red';
@@ -520,10 +520,13 @@ const siblings = (fault?: SiblingFault) =>
         sku: 'TESTHX',
       },
       Duration.zero,
-    ).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, send));
+    ).pipe(
+      Effect.provideContext(yield* Layer.build(FetchHttpClient.layer)),
+      Effect.provideService(FetchHttpClient.Fetch, send),
+    );
     expect(retired).toBe(fault !== 'unprepared');
     return (yield* (yield* ProofRecorder).checks).map(({ step, verdict }) => [step, verdict]);
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 it.effect('reopens the stored link anonymously after retiring the second Variant', () =>
   Effect.gen(function* valid() {
     expect(yield* siblings()).toEqual([

@@ -41,10 +41,10 @@ const platform = NodeChildProcessSpawner.layer.pipe(
 );
 
 /** Own-owner scope/lifecycle proof. The combined organization fixture proves the real Party receiver. */
-it.live(
-  'rejects organization IČO facts outside the exact active unreconciled home profile',
-  () =>
-    Effect.scoped(
+it.layer(platform, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'rejects organization IČO facts outside the exact active unreconciled home profile',
+    () =>
       Effect.gen(function* organizationProfileGuards() {
         const snapshot = yield* makeEnrollmentApplicationCompositionSnapshot(ultramodernApiMarker.buildMarker, [
           'party-registry',
@@ -179,6 +179,6 @@ it.live(
         }>`select has_table_privilege('ontos_runtime','commerce_customer_context.counterparty_purchasing_profiles','SELECT') raw`;
         expect(permissions).toEqual({ raw: false });
       }),
-    ).pipe(Effect.provide(platform)),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
+});

@@ -75,23 +75,16 @@ import { executeRecordPrivacyApplicabilityWithAuthorization } from '@app/privacy
 import type { CustomerGroupRefSchema } from '@app/commerce-customer-context/resources/customer-group';
 import { observeCustomerGroupSourceNativeFixture } from '@app/commerce-customer-context/testing/customer-group-source-observation';
 import { PriceGroupRefSchema } from '@app/price-group-catalog/resources/price-group';
-import { DateTime, Duration, Effect, Layer, Match, Option, Redacted, Schedule, Schema } from 'effect';
+import { DateTime, Duration, Effect, Match, Option, Redacted, Schedule, Schema } from 'effect';
 import { PartyRefSchema } from '@app/party-registry/resources/party';
 import { CounterpartyRefSchema } from '@app/party-registry-contracts/resources/counterparty';
 import { CounterpartyPurchasingProfileRefSchema } from '@app/commerce-customer-context/resources/counterparty-purchasing-profile';
-import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
-import { FetchHttpClient } from 'effect/http';
+
 import { Reactivity } from 'effect/reactivity';
 import { assert, expect } from 'effect-rstest';
 import { makeOrganizationSourceCustomerOwnerFixture } from './organization-source-customer-owner-fixture.mts';
 import { customerWorkerKey } from './symmy-c14-customer-rules.mts';
 
-const services = NodeChildProcessSpawner.layer.pipe(
-  Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
-  Layer.provideMerge(Reactivity.layer),
-  Layer.provideMerge(FetchHttpClient.layer),
-);
 const partyReceipt = Schema.Struct({ _tag: Schema.Literal('PartyCreated'), partyRef: PartyRefSchema });
 const onboardReceipt = Schema.Struct({
   _tag: Schema.Literal('CounterpartyCustomerOnboarded'),
@@ -1421,5 +1414,5 @@ export const runOrganizationConformance = Effect.fn('runOrganizationConformance'
   },
   Effect.scoped,
   Effect.tap(() => Effect.logInfo({ phase: 'organization-teardown-complete' })),
-  Effect.provide(services),
+  Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
 );

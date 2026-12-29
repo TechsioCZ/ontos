@@ -14,14 +14,14 @@ import type { CoreSearchStaffAuthorization } from '@app/core-runtime/search/foun
 import { ontosSearchCorpusDeployment } from '@app/core-runtime/search/foundation/staff-corpus';
 import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
 import { makePostgresCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/live';
-import { CoreSearchStaffWritersLive } from '@app/core-runtime/search/structured/persistence-write';
+import { makeCoreSearchStaffWriters } from '@app/core-runtime/search/structured/persistence-write';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
 import { Effect, Layer, Schema, Struct } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it } from 'effect-rstest';
+
+import { expect, it } from 'effect-rstest';
 
 import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
 import { ApplyCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
@@ -41,11 +41,11 @@ import { workTasksManifest } from '../../vertical.manifest.ts';
 
 const ENROLLMENT = defineDatabaseIdentityEnrollment([]);
 const registrations = projectOntosStaffSearchRegistrations(workTasksManifest) ?? [];
-const staffWritersLive = CoreSearchStaffWritersLive({
+const staffWriters = makeCoreSearchStaffWriters({
   registrations,
   writerModuleKey: taskStaffIndexUnit.writerModuleKey,
 });
-const services = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
+
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 class RolledBack extends Schema.TaggedError<RolledBack>()('RolledBack', {}) {}
@@ -100,15 +100,16 @@ const makeWorkDatabase = Effect.fn('TaskStaffSearchPostgres.database')(function*
     provisionOntosSearchStaffCorpus(transaction, { moduleKey: taskStaffIndexUnit.moduleId, registrations, tenantId }),
   );
   const tenant: OperationalScope = {
-    ...Schema.decodeSync(TrustedPrincipalContextSchema)({
+    ...(yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
       authContextRef: 'job:task-staff-search-postgres:run:1',
       authMethod: 'system',
       principalId,
       tenantId,
-    }),
+    })),
     correlationId: 'task-staff-search-postgres',
   };
   const company: OperationalScope = { ...tenant, legalEntityId };
+  const writers = yield* staffWriters;
   /** One runtime-role transaction in `scope`; it commits when `work` succeeds and rolls back otherwise. */
   const inScope = <Value, Failure>(
     scope: OperationalScope,
@@ -118,7 +119,7 @@ const makeWorkDatabase = Effect.fn('TaskStaffSearchPostgres.database')(function*
       .transaction((raw: RawTransaction) =>
         installOperationalScope(raw, scope, ENROLLMENT).pipe(Effect.orDie, Effect.flatMap(work)),
       )
-      .pipe(Effect.provide(staffWritersLive));
+      .pipe(Effect.provideService(CoreSearchStaffWriters, writers));
   const deployment = yield* ontosSearchCorpusDeployment(tenantId);
   const corpus = makePostgresCoreSearchStaffCorpus(runtime, { ...deployment, enrollment: ENROLLMENT });
   const profileFingerprint = deployment.binding.fingerprint;
@@ -180,104 +181,109 @@ const makeWorkDatabase = Effect.fn('TaskStaffSearchPostgres.database')(function*
   return { authorized, company, inScope, otherLegalEntityId, principalId, search, tenant };
 });
 
-describe('Task staff search on native PostgreSQL', () => {
-  it.live('finds a Task in the commit that files it, only by staff its read admits, and loses it when hidden', () =>
-    Effect.gen(function* taskStaffSearch() {
-      const database = yield* makeWorkDatabase();
-      const { company } = database;
+it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })(
+  'Task staff search on native PostgreSQL',
+  (suite) => {
+    suite.effect(
+      'finds a Task in the commit that files it, only by staff its read admits, and loses it when hidden',
+      () =>
+        Effect.gen(function* taskStaffSearch() {
+          const database = yield* makeWorkDatabase();
+          const { company } = database;
 
-      // The unit serves before any Task: the first build of an empty Tenant.
-      yield* database.inScope(database.tenant, (transaction) =>
-        Effect.gen(function* firstBuild() {
-          const writer = yield* (yield* CoreSearchStaffWriters).forTransaction(transaction);
-          const { buildingEpoch } = yield* writer.changeEpoch(
-            { kind: 'begin-first', unit: taskStaffIndexUnit },
-            database.tenant,
+          // The unit serves before any Task: the first build of an empty Tenant.
+          yield* database.inScope(database.tenant, (transaction) =>
+            Effect.gen(function* firstBuild() {
+              const writer = yield* (yield* CoreSearchStaffWriters).forTransaction(transaction);
+              const { buildingEpoch } = yield* writer.changeEpoch(
+                { kind: 'begin-first', unit: taskStaffIndexUnit },
+                database.tenant,
+              );
+              yield* writer.changeEpoch(
+                {
+                  expectedEpoch: CORE_SEARCH_STAFF_NO_EPOCH,
+                  kind: 'flip',
+                  nextEpoch: buildingEpoch ?? '',
+                  unit: taskStaffIndexUnit,
+                },
+                database.tenant,
+              );
+            }),
           );
-          yield* writer.changeEpoch(
-            {
-              expectedEpoch: CORE_SEARCH_STAFF_NO_EPOCH,
-              kind: 'flip',
-              nextEpoch: buildingEpoch ?? '',
-              unit: taskStaffIndexUnit,
-            },
-            database.tenant,
+
+          // A storefront inquiry files the Task and its entry in one commit.
+          const taskId = yield* nextId;
+          const filed = yield* inquiry(yield* nextId, 'Šroubovák Kryptonit');
+          yield* database.inScope(company, (transaction) =>
+            persistenceService(transaction, { scope: company }).pipe(
+              Effect.flatMap((work) => work.submitStorefrontInquiry(filed, taskId)),
+            ),
           );
+          // A filing that rolls back leaves no Task and nothing to find.
+          const lostId = yield* nextId;
+          const lost = yield* inquiry(yield* nextId, 'Kladivo Ztracené');
+          yield* Effect.flip(
+            database.inScope(company, (transaction) =>
+              persistenceService(transaction, { scope: company }).pipe(
+                Effect.flatMap((work) => work.submitStorefrontInquiry(lost, lostId)),
+                Effect.andThen(Effect.fail(new RolledBack())),
+              ),
+            ),
+          );
+
+          const everyTask = database.authorized(allInScope);
+          const found = { ids: [taskId], total: 1 };
+          const nothing = { ids: [], total: 0 };
+          expect(yield* database.search('Kryptonit', everyTask)).toEqual(found);
+          expect(yield* database.search('Kryptoni', everyTask, { kind: 'prefix' })).toEqual(found);
+          expect(yield* database.search(taskId, everyTask, { kind: 'code' })).toEqual(found);
+          expect(yield* database.search('Nováková', everyTask)).toEqual(found);
+          expect(yield* database.search('Ztracené', everyTask)).toEqual(nothing);
+
+          // Without the Task read, with a read of only the Tasks assigned to someone else, or in another company:
+          // nothing is found and the total stays zero.
+          const assignedElsewhere = database.authorized(
+            only({ _tag: 'AssignedTo', holder: { _tag: 'Principal', principalId: yield* nextId } }),
+          );
+          for (const [text, kind] of [
+            ['Kryptonit', 'word'],
+            ['Kryptoni', 'prefix'],
+            [taskId, 'code'],
+            ['Nováková', 'word'],
+          ] as const) {
+            expect(yield* database.search(text, database.authorized(), { kind })).toEqual(nothing);
+            expect(yield* database.search(text, assignedElsewhere, { kind })).toEqual(nothing);
+            expect(
+              yield* database.search(text, everyTask, { kind, legalEntityId: database.otherLegalEntityId }),
+            ).toEqual(nothing);
+          }
+
+          // Cancelling and hiding the Task tombstones its entry in the commit that hides it.
+          const taskRef = {
+            moduleId: 'work.tasks',
+            resourceId: taskId,
+            resourceType: 'work.tasks.task',
+            tenantId: company.tenantId,
+          };
+          for (const [index, command] of [
+            { _tag: 'ChangeTaskState', state: 'CANCELLED', taskRef },
+            { _tag: 'SetTaskArchived', archived: true, taskRef },
+          ].entries()) {
+            const payload = yield* Schema.decodeUnknownEffect(ApplyCommandPayloadSchema)({
+              command,
+              expectedRevision: index + 1,
+            });
+            yield* database.inScope(company, (transaction) =>
+              persistenceService(transaction, { prepared: payload, scope: company }).pipe(
+                Effect.flatMap((work) => work.apply(payload.command, payload.expectedRevision, `${taskId}-${index}`)),
+              ),
+            );
+            if (index === 0) {
+              expect(yield* database.search('Zrušený', everyTask)).toEqual(found);
+            }
+          }
+          expect(yield* database.search('Kryptonit', everyTask)).toEqual(nothing);
         }),
-      );
-
-      // A storefront inquiry files the Task and its entry in one commit.
-      const taskId = yield* nextId;
-      const filed = yield* inquiry(yield* nextId, 'Šroubovák Kryptonit');
-      yield* database.inScope(company, (transaction) =>
-        persistenceService(transaction, { scope: company }).pipe(
-          Effect.flatMap((work) => work.submitStorefrontInquiry(filed, taskId)),
-        ),
-      );
-      // A filing that rolls back leaves no Task and nothing to find.
-      const lostId = yield* nextId;
-      const lost = yield* inquiry(yield* nextId, 'Kladivo Ztracené');
-      yield* Effect.flip(
-        database.inScope(company, (transaction) =>
-          persistenceService(transaction, { scope: company }).pipe(
-            Effect.flatMap((work) => work.submitStorefrontInquiry(lost, lostId)),
-            Effect.andThen(Effect.fail(new RolledBack())),
-          ),
-        ),
-      );
-
-      const everyTask = database.authorized(allInScope);
-      const found = { ids: [taskId], total: 1 };
-      const nothing = { ids: [], total: 0 };
-      expect(yield* database.search('Kryptonit', everyTask)).toEqual(found);
-      expect(yield* database.search('Kryptoni', everyTask, { kind: 'prefix' })).toEqual(found);
-      expect(yield* database.search(taskId, everyTask, { kind: 'code' })).toEqual(found);
-      expect(yield* database.search('Nováková', everyTask)).toEqual(found);
-      expect(yield* database.search('Ztracené', everyTask)).toEqual(nothing);
-
-      // Without the Task read, with a read of only the Tasks assigned to someone else, or in another company:
-      // nothing is found and the total stays zero.
-      const assignedElsewhere = database.authorized(
-        only({ _tag: 'AssignedTo', holder: { _tag: 'Principal', principalId: yield* nextId } }),
-      );
-      for (const [text, kind] of [
-        ['Kryptonit', 'word'],
-        ['Kryptoni', 'prefix'],
-        [taskId, 'code'],
-        ['Nováková', 'word'],
-      ] as const) {
-        expect(yield* database.search(text, database.authorized(), { kind })).toEqual(nothing);
-        expect(yield* database.search(text, assignedElsewhere, { kind })).toEqual(nothing);
-        expect(yield* database.search(text, everyTask, { kind, legalEntityId: database.otherLegalEntityId })).toEqual(
-          nothing,
-        );
-      }
-
-      // Cancelling and hiding the Task tombstones its entry in the commit that hides it.
-      const taskRef = {
-        moduleId: 'work.tasks',
-        resourceId: taskId,
-        resourceType: 'work.tasks.task',
-        tenantId: company.tenantId,
-      };
-      for (const [index, command] of [
-        { _tag: 'ChangeTaskState', state: 'CANCELLED', taskRef },
-        { _tag: 'SetTaskArchived', archived: true, taskRef },
-      ].entries()) {
-        const payload = yield* Schema.decodeUnknownEffect(ApplyCommandPayloadSchema)({
-          command,
-          expectedRevision: index + 1,
-        });
-        yield* database.inScope(company, (transaction) =>
-          persistenceService(transaction, { prepared: payload, scope: company }).pipe(
-            Effect.flatMap((work) => work.apply(payload.command, payload.expectedRevision, `${taskId}-${index}`)),
-          ),
-        );
-        if (index === 0) {
-          expect(yield* database.search('Zrušený', everyTask)).toEqual(found);
-        }
-      }
-      expect(yield* database.search('Kryptonit', everyTask)).toEqual(nothing);
-    }).pipe(Effect.scoped, Effect.provide(services)),
-  );
-});
+    );
+  },
+);

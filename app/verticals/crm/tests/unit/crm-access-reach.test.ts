@@ -23,7 +23,7 @@ import { makeTestAccessGateLayers, makeTestBoundAccessGate } from '@app/core-run
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import type { ListAccessPredicate } from '@app/core-runtime/access/decision/list-access';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Option, Result, Schema } from 'effect';
+import { Effect, Layer, Option, Result, Schema } from 'effect';
 import { crmRecordsGrants, finishCrmRecords } from '../../src/services/persistence.service.ts';
 import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 import { agentReviewRead } from '../../src/api/agent-review.read.ts';
@@ -91,7 +91,7 @@ for (const tag of ['AssignedTo', 'EntrustedTo'] as const) {
         yield* Effect.die('Missing CRM fixture client');
         return;
       }
-      const current = Schema.decodeUnknownSync(Schema.toType(CrmStateSchema))({
+      const current = yield* Schema.decodeUnknownEffect(Schema.toType(CrmStateSchema))({
         ...state,
         clients: {
           ...state.clients,
@@ -277,69 +277,71 @@ const ownRows: ListAccessPredicate = {
   ],
 };
 
-for (const viewer of [
-  { answer: { outcome: 'ALLOWED', predicate: everyRow }, name: 'every client', rows: ['client-1', 'foreign-client'] },
-  { answer: { outcome: 'ALLOWED', predicate: ownRows }, name: 'their own clients', rows: ['client-1'] },
-  { answer: { outcome: 'DENIED' }, name: 'no client', rows: 'ReadPermissionDenied' },
-] as const) {
-  it.effect(`a reader of ${viewer.name} is answered from the one row decision of the request`, () =>
-    Effect.gen(function* oneRowDecision() {
-      const [original] = state.clients.items;
-      const encoded = yield* Schema.encodeEffect(CrmStateSchema)(
-        Schema.decodeUnknownSync(Schema.toType(CrmStateSchema))({
-          ...state,
-          clients: {
-            ...state.clients,
-            items: [
-              { ...original, ownerSalespersonId: 'own-rep' },
-              { ...original, id: 'foreign-client', ownerSalespersonId: 'other-rep' },
-            ],
-          },
-          salespeople: [{ active: true, id: 'own-rep', name: 'Own rep', principalId: scope.principalId }],
-        }),
-      );
-      const principalScope = {
-        ...scope,
-        authBindingId: '40000000-0000-4000-8000-000000000001',
-        authContextRef: 'session:crm-reach',
-        authMethod: 'session' as const,
-      };
-      // One gate for Core's own decision and for the owner's questions, as a deployment binds it.
-      const gate = makeTestBoundAccessGate({ answers: { [crmRecordsReadDeclaration.key]: viewer.answer } });
-      const harness = yield* makeReadTestHarness({
-        accessDecision: gate.bound,
-        executeOwnerQuery: ({ sql }) =>
-          Effect.succeed(sql.includes('"crm_states"') ? [{ revision: 3, state: encoded }] : []),
-        operationTime: new Date('2026-11-07T00:00:00Z'),
-        ownerAuthorizationDecision: 'allowed',
-        ownerRegistration: crmRegistration,
-        scope: principalScope,
-      });
-      const outcome = yield* harness.runtime
-        .runRead({
-          input: {},
-          principal: principalScope,
-          registration: recordsRead,
-          transport: { correlationId: scope.correlationId },
-        })
-        .pipe(
-          Effect.provideService(AccessDecisionGate, gate.accessDecision),
-          // The colleague directory asks for the enforcement ports; it is empty here, so none is read.
-          Effect.provide(makeTestAccessGateLayers()),
-          Effect.result,
+it.layer(NodeCrypto.layer)((suite) => {
+  for (const viewer of [
+    { answer: { outcome: 'ALLOWED', predicate: everyRow }, name: 'every client', rows: ['client-1', 'foreign-client'] },
+    { answer: { outcome: 'ALLOWED', predicate: ownRows }, name: 'their own clients', rows: ['client-1'] },
+    { answer: { outcome: 'DENIED' }, name: 'no client', rows: 'ReadPermissionDenied' },
+  ] as const) {
+    suite.effect(`a reader of ${viewer.name} is answered from the one row decision of the request`, () =>
+      Effect.gen(function* oneRowDecision() {
+        const [original] = state.clients.items;
+        const encoded = yield* Schema.encodeEffect(CrmStateSchema)(
+          yield* Schema.decodeUnknownEffect(Schema.toType(CrmStateSchema))({
+            ...state,
+            clients: {
+              ...state.clients,
+              items: [
+                { ...original, ownerSalespersonId: 'own-rep' },
+                { ...original, id: 'foreign-client', ownerSalespersonId: 'other-rep' },
+              ],
+            },
+            salespeople: [{ active: true, id: 'own-rep', name: 'Own rep', principalId: scope.principalId }],
+          }),
         );
-      expect(
-        Result.match(outcome, {
-          onFailure: (failure) => failure._tag,
-          onSuccess: (records) => records.state.clients.items.map((item) => item.id),
-        }),
-      ).toEqual(viewer.rows);
-      expect(gate.accessDecision.askedLists.map((question) => question.carrier.accessDeclaration?.key)).toEqual([
-        crmRecordsReadDeclaration.key,
-      ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-}
+        const principalScope = {
+          ...scope,
+          authBindingId: '40000000-0000-4000-8000-000000000001',
+          authContextRef: 'session:crm-reach',
+          authMethod: 'session' as const,
+        };
+        // One gate for Core's own decision and for the owner's questions, as a deployment binds it.
+        const gate = makeTestBoundAccessGate({ answers: { [crmRecordsReadDeclaration.key]: viewer.answer } });
+        const harness = yield* makeReadTestHarness({
+          accessDecision: gate.bound,
+          executeOwnerQuery: ({ sql }) =>
+            Effect.succeed(sql.includes('"crm_states"') ? [{ revision: 3, state: encoded }] : []),
+          operationTime: new Date('2026-11-07T00:00:00Z'),
+          ownerAuthorizationDecision: 'allowed',
+          ownerRegistration: crmRegistration,
+          scope: principalScope,
+        });
+        const outcome = yield* harness.runtime
+          .runRead({
+            input: {},
+            principal: principalScope,
+            registration: recordsRead,
+            transport: { correlationId: scope.correlationId },
+          })
+          .pipe(
+            Effect.provideService(AccessDecisionGate, gate.accessDecision),
+            // The colleague directory asks for the enforcement ports; it is empty here, so none is read.
+            Effect.provideContext(yield* Layer.build(makeTestAccessGateLayers())),
+            Effect.result,
+          );
+        expect(
+          Result.match(outcome, {
+            onFailure: (failure) => failure._tag,
+            onSuccess: (records) => records.state.clients.items.map((item) => item.id),
+          }),
+        ).toEqual(viewer.rows);
+        expect(gate.accessDecision.askedLists.map((question) => question.carrier.accessDeclaration?.key)).toEqual([
+          crmRecordsReadDeclaration.key,
+        ]);
+      }),
+    );
+  }
+});
 
 it.effect('reuses only the records read’s own row filter, never one decided for another read', () =>
   Effect.gen(function* otherRead() {

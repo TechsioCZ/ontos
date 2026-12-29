@@ -138,17 +138,17 @@ const journeyRun = withAccessAdminCase((accessCase) =>
         withBuyer.relay.calls().some(({ request }) => request.path.includes('/b2b-products/')),
         'D24 was asked the B2B Product read',
       ).toBe(true);
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '1800 seconds' })(
-  'the composed Cart browser journey of the Counterparty Buyer',
-  (suite) => {
-    suite.effect(
-      'drives the B2B deployment of the reference Storefront as a Buyer over the real D24',
-      () => journeyRun,
-      1_800_000,
-    );
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '1800 seconds',
+})('the composed Cart browser journey of the Counterparty Buyer', (suite) => {
+  suite.effect(
+    'drives the B2B deployment of the reference Storefront as a Buyer over the real D24',
+    () => journeyRun,
+    1_800_000,
+  );
+});

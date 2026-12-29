@@ -90,7 +90,7 @@ import { runDiscoveryOwnerAction } from './commerce-search-discovery-owner-facts
 interface DiscoveryCatalogAccess {
   readonly compositionRevision: string;
   readonly ownerBaseUrl: (appId: 'catalog') => string | URL;
-  readonly signBuyer: (audience: 'catalog', legalEntity: false) => Effect.Effect<Redacted.Redacted, unknown>;
+  readonly signBuyer: (audience: 'catalog', legalEntity: false) => Effect.Effect<Redacted.Redacted, Error>;
   readonly tenantId: string;
 }
 
@@ -118,7 +118,7 @@ const unexpected = (action: string) => Effect.fail(new Error(`Discovery fixture 
 
 export const catalogActions =
   (access: DiscoveryCatalogAccess) =>
-  <A, I>(
+  <A, I, E>(
     action: Parameters<typeof runDiscoveryOwnerAction>[0],
     schema: Schema.Codec<A, I>,
     invoke: (
@@ -129,7 +129,7 @@ export const catalogActions =
         readonly compositionRevision: string;
         readonly idempotencyKey: string;
       },
-    ) => Effect.Effect<unknown, unknown>,
+    ) => Effect.Effect<unknown, E>,
   ) =>
     Effect.gen(function* runCatalogAction() {
       const authorization = yield* access

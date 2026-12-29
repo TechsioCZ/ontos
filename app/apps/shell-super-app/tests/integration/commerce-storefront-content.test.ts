@@ -407,7 +407,7 @@ const readsPublishedContent = withAccessAdminCase((accessCase) =>
         expect(down.text).not.toContain('Péče');
       }
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -696,22 +696,22 @@ const readsScopedContent = withAccessAdminCase((accessCase) =>
         'STOREFRONT_AUTHENTICATION_FAILED',
       );
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
-  'Content on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'reads published Content and withholds what names a Product the storefront does not show',
-      () => readsPublishedContent,
-      1_200_000,
-    );
-    suite.effect(
-      'reads Content of the Tenant, the Channel and each Storefront as their own, and falls back to none',
-      () => readsScopedContent,
-      1_200_000,
-    );
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '300 seconds',
+})('Content on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'reads published Content and withholds what names a Product the storefront does not show',
+    () => readsPublishedContent,
+    1_200_000,
+  );
+  suite.effect(
+    'reads Content of the Tenant, the Channel and each Storefront as their own, and falls back to none',
+    () => readsScopedContent,
+    1_200_000,
+  );
+});

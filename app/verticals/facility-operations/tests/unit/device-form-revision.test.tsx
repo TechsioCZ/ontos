@@ -147,6 +147,7 @@ describe('device card save against the revision of its draft', () => {
   it.live('a dirty draft keeps its revision through a refresh, so the save is refused as a conflict', () => {
     const agenda = agendaAt(3);
     return Effect.gen(function* scenario() {
+      yield* Layer.build(agenda.network);
       yield* pinTestDocument;
       const panel = yield* mountPanel(panelOf(opened, 3));
       yield* typeInto(supplier, 'Alarm servis');
@@ -162,12 +163,13 @@ describe('device card save against the revision of its draft', () => {
       yield* save(agenda, 2);
       expect(sentRevisions(agenda)).toEqual([3, 4]);
       expect(agenda.currentRevision()).toBe(5);
-    }).pipe(Effect.provide(agenda.network));
+    });
   });
 
   it.live('a clean draft takes the refresh, with its revision', () => {
     const agenda = agendaAt(3);
     return Effect.gen(function* scenario() {
+      yield* Layer.build(agenda.network);
       yield* pinTestDocument;
       const panel = yield* mountPanel(panelOf(opened, 3));
       agenda.changeElsewhere();
@@ -177,12 +179,13 @@ describe('device card save against the revision of its draft', () => {
       yield* save(agenda, 1);
       expect(sentRevisions(agenda)).toEqual([4]);
       expect(agenda.currentRevision()).toBe(5);
-    }).pipe(Effect.provide(agenda.network));
+    });
   });
 
   it.live('its own save advances the base, so the next save is not refused', () => {
     const agenda = agendaAt(3);
     return Effect.gen(function* scenario() {
+      yield* Layer.build(agenda.network);
       yield* pinTestDocument;
       const panel = yield* mountPanel(panelOf(opened, 3));
       yield* typeInto(supplier, 'Alarm servis');
@@ -195,6 +198,6 @@ describe('device card save against the revision of its draft', () => {
       yield* save(agenda, 2);
       expect(sentRevisions(agenda)).toEqual([3, 4]);
       expect(agenda.currentRevision()).toBe(5);
-    }).pipe(Effect.provide(agenda.network));
+    });
   });
 });

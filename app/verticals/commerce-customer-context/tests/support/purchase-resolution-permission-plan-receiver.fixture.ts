@@ -1,4 +1,4 @@
-import { NodeHttpServer, NodeRuntime, NodeServices } from '@effect/platform-node';
+import { NodeHttpServer, NodeRuntime } from '@effect/platform-node';
 import { defineRead } from '@app/core-runtime';
 import { PrincipalIdSchema, TenantIdSchema } from '@app/core-runtime/auth/external-identity-contracts';
 import { makeGovernedReadHttpHandler } from '@app/core-runtime/http/governed-read';
@@ -190,44 +190,45 @@ const invoiceFixtureRuntime = (scope: typeof InvoiceOwnerFixtureScopeSchema.Type
 
 const describe = Effect.sync(() => process.stdout.write(`${JSON.stringify(ultramodernApiMarker)}\n`));
 const serve = Effect.scoped(
-  Effect.gen(function* serveDefaultPurchaseReceiver() {
-    const [fixtureArgument] = process.argv.slice(2);
-    const assembly =
-      fixtureArgument === undefined
-        ? apiRuntime
-        : invoiceFixtureRuntime(
-            yield* Schema.decodeUnknownEffect(Schema.fromJsonString(InvoiceOwnerFixtureScopeSchema))(fixtureArgument),
-          );
-    const runtime = yield* Effect.acquireRelease(
-      Effect.sync(() => assembly.createHandler()),
-      (handler) => Effect.promise(async () => await handler.dispose()),
-    );
-    const server = yield* HttpServer.HttpServer;
-    yield* server.serve(
-      Effect.gen(function* defaultPurchaseReceiverRequest() {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const webRequest = yield* HttpServerRequest.toWeb(request);
-        const response = yield* Effect.tryPromise({
-          catch: () => new PurchaseReceiverFixtureError({ reason: 'The default purchase HTTP adapter failed' }),
-          try: async () => await runtime.handler(webRequest),
+  Effect.gen(function* runReceiver() {
+    const serverContext = yield* Layer.build(NodeHttpServer.layerTest);
+    return yield* Effect.gen(function* serveDefaultPurchaseReceiver() {
+      const [fixtureArgument] = process.argv.slice(2);
+      const assembly =
+        fixtureArgument === undefined
+          ? apiRuntime
+          : invoiceFixtureRuntime(
+              yield* Schema.decodeUnknownEffect(Schema.fromJsonString(InvoiceOwnerFixtureScopeSchema))(fixtureArgument),
+            );
+      const runtime = yield* Effect.acquireRelease(
+        Effect.sync(() => assembly.createHandler()),
+        (handler) => Effect.promise(async () => await handler.dispose()),
+      );
+      const server = yield* HttpServer.HttpServer;
+      yield* server.serve(
+        Effect.gen(function* defaultPurchaseReceiverRequest() {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const webRequest = yield* HttpServerRequest.toWeb(request);
+          const response = yield* Effect.tryPromise({
+            catch: () => new PurchaseReceiverFixtureError({ reason: 'The default purchase HTTP adapter failed' }),
+            try: async () => await runtime.handler(webRequest),
+          });
+          return HttpServerResponse.fromWeb(response);
+        }),
+      );
+      const { address } = server;
+      if (!Schema.is(Schema.Struct({ port: Schema.Number }))(address)) {
+        return yield* new PurchaseReceiverFixtureError({
+          reason: 'The purchase receiver requires a loopback TCP address',
         });
-        return HttpServerResponse.fromWeb(response);
-      }),
-    );
-    const { address } = server;
-    if (!Schema.is(Schema.Struct({ port: Schema.Number }))(address)) {
-      return yield* new PurchaseReceiverFixtureError({
-        reason: 'The purchase receiver requires a loopback TCP address',
-      });
-    }
-    yield* Effect.sync(() =>
-      process.stdout.write(`${JSON.stringify({ marker: ultramodernApiMarker, port: address.port, type: 'ready' })}\n`),
-    );
-    return yield* Effect.never;
+      }
+      yield* Effect.sync(() =>
+        process.stdout.write(
+          `${JSON.stringify({ marker: ultramodernApiMarker, port: address.port, type: 'ready' })}\n`,
+        ),
+      );
+      return yield* Effect.never;
+    }).pipe(Effect.provideContext(serverContext));
   }),
 );
-NodeRuntime.runMain(
-  process.argv.includes('--describe')
-    ? describe.pipe(Effect.provide(NodeServices.layer))
-    : serve.pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
+NodeRuntime.runMain(process.argv.includes('--describe') ? describe : serve);

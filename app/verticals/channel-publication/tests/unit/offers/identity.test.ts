@@ -1,5 +1,4 @@
 import { Effect, Result, Schema } from 'effect';
-import type { Digest } from 'effect/crypto';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -31,18 +30,16 @@ import { otherTarget, target } from '../domain/fixtures.ts';
  * (`tests/support/feed-world.fixture.ts`); they are not an integrated PASS.
  */
 
-const provide = <A>(effect: Effect.Effect<A, never, Digest.Digest>) => effect.pipe(Effect.provide(digestLayer));
-
 const idsOf = (xml: string, tag: string): readonly string[] =>
   childrenNamed(parseXml(xml), tag === 'g:id' ? 'channel' : 'SHOPITEM').flatMap((node) =>
     tag === 'g:id' ? childrenNamed(node, 'item').map((item) => textOf(item, 'g:id') ?? '') : [textOf(node, tag) ?? ''],
   );
 
-describe('External offer id (#1729)', () => {
-  it.effect('is the pinned one-way function of the identity key and of nothing else', () =>
+it.layer(digestLayer)('External offer id (#1729)', (suite) => {
+  suite.effect('is the pinned one-way function of the identity key and of nothing else', () =>
     Effect.gen(function* pinned() {
       const selection = selectionOf();
-      const first = yield* provide(identityOf(selection));
+      const first = yield* identityOf(selection);
       // sha256 of "ontos-offer-external-id-v1|<percent-encoded key>", first 32 hex digits, computed outside this code base.
       expect(first.externalId).toBe('5b22608dd1c97cd9901f61f254930416');
       expect(first.identityKey).toBe(offerIdentityKey(selection));
@@ -50,10 +47,10 @@ describe('External offer id (#1729)', () => {
     }),
   );
 
-  it.effect('changes with any part of the identity key and with no other input', () =>
+  suite.effect('changes with any part of the identity key and with no other input', () =>
     Effect.gen(function* inputs() {
-      const base = yield* provide(identityOf(selectionOf()));
-      const same = yield* provide(identityOf({ ...selectionOf(), quantity: { amount: '1', unit: 'piece' } }));
+      const base = yield* identityOf(selectionOf());
+      const same = yield* identityOf({ ...selectionOf(), quantity: { amount: '1', unit: 'piece' } });
       expect(same.externalId).toBe(base.externalId);
       const changed = yield* Effect.forEach(
         [
@@ -62,14 +59,14 @@ describe('External offer id (#1729)', () => {
           selectionOf({ quantity: { amount: '1', unit: 'pieces' } }),
           selectionOf({ quantity: { amount: '2', unit: 'piece' } }),
         ],
-        (selection) => provide(identityOf(selection)),
+        identityOf,
       );
       expect(changed.map(({ externalId }) => externalId)).not.toContain(base.externalId);
       expect(new Set(changed.map(({ externalId }) => externalId)).size).toBe(changed.length);
     }),
   );
 
-  it.effect('gives two Variants of one Product, and a pack versus loose pieces, different ids', () =>
+  suite.effect('gives two Variants of one Product, and a pack versus loose pieces, different ids', () =>
     Effect.gen(function* distinct() {
       const base = selectionOf();
       const ids = yield* Effect.forEach(
@@ -81,15 +78,15 @@ describe('External offer id (#1729)', () => {
           selectionOf({ setCompositionRevisionId: uuid(31) }),
           selectionOf(configurationOf(41)),
         ],
-        (selection) => provide(identityOf(selection)),
+        identityOf,
       );
       expect(new Set(ids.map(({ externalId }) => externalId)).size).toBe(ids.length);
     }),
   );
 
-  it.effect('fits the id alphabet and length of every recipient', () =>
+  suite.effect('fits the id alphabet and length of every recipient', () =>
     Effect.gen(function* fits() {
-      const { externalId } = yield* provide(identityOf(selectionOf()));
+      const { externalId } = yield* identityOf(selectionOf());
       // Heureka ITEM_ID allows 36 characters, the Google id 50.
       expect(externalId.length).toBeLessThanOrEqual(36);
       expect(externalId.length).toBeLessThanOrEqual(50);
@@ -206,8 +203,8 @@ describe('Configuration identity: what the choices mean, not which definition va
   });
 });
 
-describe('Export coverage and its limits (#1729)', () => {
-  it.effect('exports two eligible Variants as two offers with their own ids', () =>
+it.layer(digestLayer)('Export coverage and its limits (#1729)', (suite) => {
+  suite.effect('exports two eligible Variants as two offers with their own ids', () =>
     Effect.gen(function* twoVariants() {
       const result = yield* runFeed(contextOf('GOOGLE_MERCHANT'), [
         offer(selectionOf({ variantId: uuid(11) })),
@@ -217,15 +214,17 @@ describe('Export coverage and its limits (#1729)', () => {
     }),
   );
 
-  it.effect('invents no Package Option for a quantity shorthand and enumerates nothing the Catalog did not list', () =>
-    Effect.gen(function* shorthand() {
-      // The Catalog lists the Variant with its quantity basis; a carton of 10 is only a way to type 10 pieces.
-      const result = yield* runFeed(contextOf('GOOGLE_MERCHANT'), [offer(selectionOf())]);
-      expect(builtOf(result).outcome.itemCount).toBe(1);
-    }),
+  suite.effect(
+    'invents no Package Option for a quantity shorthand and enumerates nothing the Catalog did not list',
+    () =>
+      Effect.gen(function* shorthand() {
+        // The Catalog lists the Variant with its quantity basis; a carton of 10 is only a way to type 10 pieces.
+        const result = yield* runFeed(contextOf('GOOGLE_MERCHANT'), [offer(selectionOf())]);
+        expect(builtOf(result).outcome.itemCount).toBe(1);
+      }),
   );
 
-  it.effect('exports an owner-valid configuration only when the Tenant selected it, and enumerates no other', () =>
+  suite.effect('exports an owner-valid configuration only when the Tenant selected it, and enumerates no other', () =>
     Effect.gen(function* explicit() {
       const configured = selectionOf(configurationOf(41));
       const identityKey = offerIdentityKey(configured);
@@ -244,7 +243,7 @@ describe('Export coverage and its limits (#1729)', () => {
     }),
   );
 
-  it.effect('lists neither of two offers the owner gives one address, and says why', () =>
+  suite.effect('lists neither of two offers the owner gives one address, and says why', () =>
     Effect.gen(function* oneAddress() {
       const address = 'https://obchod.cz/p/shared';
       const result = yield* runFeed(contextOf('ZBOZI'), [
@@ -260,7 +259,7 @@ describe('Export coverage and its limits (#1729)', () => {
     }),
   );
 
-  it.effect('does not fabricate a link: an offer without an exact public address is withheld with its reason', () =>
+  suite.effect('does not fabricate a link: an offer without an exact public address is withheld with its reason', () =>
     Effect.gen(function* noLink() {
       const result = yield* runFeed(contextOf('ZBOZI'), [
         offer(selectionOf(), { address: ABSENT }),
@@ -273,7 +272,7 @@ describe('Export coverage and its limits (#1729)', () => {
     }),
   );
 
-  it.effect('retains the identity of an excluded offer without issuing it, and never gives its id to another', () =>
+  suite.effect('retains the identity of an excluded offer without issuing it, and never gives its id to another', () =>
     Effect.gen(function* excluded() {
       const gone = selectionOf();
       const kept = selectionOf({ variantId: uuid(12) });
@@ -281,7 +280,7 @@ describe('Export coverage and its limits (#1729)', () => {
         { kind: 'EXCLUSION', subjectKey: selectionPartOfKey(offerIdentityKey(gone)), value: {} },
       ] as const;
       const result = yield* runFeed(contextOf('HEUREKA'), [offer(gone), offer(kept)], { entries });
-      const goneIdentity = yield* provide(identityOf(gone));
+      const goneIdentity = yield* identityOf(gone);
       const [withheld] = builtOf(result).report.withheld;
       expect(withheld?.identity.externalId).toBe(goneIdentity.externalId);
       expect(withheld === undefined ? '' : exclusionLabel(withheld.exclusion)).toBe('TENANT_EXCLUDED');
@@ -289,7 +288,7 @@ describe('Export coverage and its limits (#1729)', () => {
     }),
   );
 
-  it.effect('keeps one Google id for one offer in two language targets, each built from its own answers', () =>
+  suite.effect('keeps one Google id for one offer in two language targets, each built from its own answers', () =>
     Effect.gen(function* languages() {
       const selection = selectionOf();
       const czech = yield* runFeed(contextOf('GOOGLE_MERCHANT', { language: 'cs' }), [offer(selection)]);

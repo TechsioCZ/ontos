@@ -266,7 +266,7 @@ describe('Inventory Source Assertion quantity and Source Coverage Evidence', () 
   it.effect('keeps late pre-cutover issuer evidence historical and never re-qualifies it as Current', () =>
     Effect.gen(function* retainActualIssuer() {
       const { persistence } = yield* makePersistence();
-      const replacementConfiguration = Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)({
+      const replacementConfiguration = yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationSchema)({
         ...configuration,
         configurationId: 'abababab-abab-4bab-8bab-abababababab',
         selection: { ...configuration.selection, backendId: 'erp-b' },
@@ -287,7 +287,7 @@ describe('Inventory Source Assertion quantity and Source Coverage Evidence', () 
   it.effect('keeps same-issuer evidence before backend selection historical by business time', () =>
     Effect.gen(function* preSelectionEvidence() {
       const { persistence } = yield* makePersistence();
-      const laterSelection = Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)({
+      const laterSelection = yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationSchema)({
         ...configuration,
         selectedAt: '2026-09-24T11:00:00.000Z',
       });

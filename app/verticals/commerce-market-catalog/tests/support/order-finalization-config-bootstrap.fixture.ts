@@ -236,6 +236,14 @@ const main = Effect.scoped(
   ),
   Effect.mapError(unavailable),
 );
-NodeRuntime.runMain(main.pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Logger.layer([])))), {
-  disableErrorReporting: true,
-});
+NodeRuntime.runMain(
+  Effect.scoped(
+    Effect.gen(function* runProducer() {
+      const platform = yield* Layer.build(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Logger.layer([])));
+      return yield* main.pipe(Effect.provideContext(platform));
+    }),
+  ),
+  {
+    disableErrorReporting: true,
+  },
+);

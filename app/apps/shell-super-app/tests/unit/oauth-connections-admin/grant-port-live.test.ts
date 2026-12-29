@@ -18,7 +18,7 @@ import {
   ConnectionSummarySchema as AdminConnectionSummarySchema,
 } from '@app/shared-contracts/agent-access';
 import type { AgentModuleGrant } from '@app/shared-contracts/agent-access';
-import { Deferred, Effect, Layer, Option, Predicate, Schema } from 'effect';
+import { Context, Deferred, Effect, Layer, Option, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeModuleContractFixture } from '../../../../../packages/core-runtime/src/testing/module-contract.ts';
@@ -236,10 +236,19 @@ const fixture = (options: FixtureOptions = {}) =>
           }).pipe(Effect.andThen(options.auditFails === true ? Effect.fail(auditDenied) : Effect.void)),
       }),
     );
-    const grants = yield* GrantAdmin.pipe(
-      Effect.provide(GrantAdminLive(options.request ?? request).pipe(Layer.provide(dependencies))),
+    const context = yield* Layer.build(
+      GrantAdminLive(options.request ?? request).pipe(Layer.provideMerge(dependencies)),
     );
-    return { authorityReads, dependencies, events, grants, maxReads: () => maxReads, noteRequests, selections };
+    const grants = Context.get(context, GrantAdmin);
+    return {
+      authorityReads,
+      dependencies: context,
+      events,
+      grants,
+      maxReads: () => maxReads,
+      noteRequests,
+      selections,
+    };
   });
 
 it.effect(
@@ -257,11 +266,11 @@ it.effect(
             grantRegistryFixture({ loadPrincipals: () => Effect.succeed(new Map()) }),
           ),
           Effect.provideService(ReadRuntime, { runRead: () => Effect.die('Must use the captured Read producer') }),
-          Effect.provide(test.dependencies),
+          Effect.provideContext(test.dependencies),
         );
       expect(result).toHaveLength(1);
       expect(
-        result[0] === undefined ? result[0] : Schema.encodeSync(AdminConnectionSummarySchema)(result[0]),
+        result[0] === undefined ? result[0] : yield* Schema.encodeEffect(AdminConnectionSummarySchema)(result[0]),
       ).toMatchObject({
         client: { logoUri: null },
         createdAt: '2026-10-25T10:00:00.000Z',
@@ -487,7 +496,7 @@ it.effect('retains native authority, catalog, credentials and mutation owners fr
   Effect.gen(function* retainedMethodDependencies() {
     const first = yield* fixture({ readableModules: ['work.tasks'] });
     const second = yield* fixture({ auditFails: true });
-    const found = yield* first.grants.get(retainedGrant.grantId).pipe(Effect.provide(second.dependencies));
+    const found = yield* first.grants.get(retainedGrant.grantId).pipe(Effect.provideContext(second.dependencies));
     expect(Option.isSome(found) && found.value.modules.map((module) => module.moduleId)).toEqual(['work.tasks']);
     yield* first.grants
       .update({
@@ -496,7 +505,7 @@ it.effect('retains native authority, catalog, credentials and mutation owners fr
         modules: [{ access: 'read', moduleId: AgentModuleKeySchema.make('work.tasks') }],
         writePolicy: 'read_only',
       })
-      .pipe(Effect.provide(second.dependencies));
+      .pipe(Effect.provideContext(second.dependencies));
     yield* first.grants
       .revoke({
         actorPrincipalId: principal.principalId,
@@ -504,7 +513,7 @@ it.effect('retains native authority, catalog, credentials and mutation owners fr
         reasonCode: 'admin',
         reasonText: 'Removed by administrator',
       })
-      .pipe(Effect.provide(second.dependencies));
+      .pipe(Effect.provideContext(second.dependencies));
     expect(first.events).toEqual([
       'access-updated',
       'audit',

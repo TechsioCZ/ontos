@@ -30,8 +30,10 @@ const BASE = 'https://obchod.cz';
 const home = (language = 'cs', url = `${BASE}/`) => ({ language, route: homepage, url });
 const BOTH = [{ host: 'obchod.cz', languages: ['cs', 'de'], pathPrefix: '/' }] as const;
 
-const select = (world: SitemapWorld, context = sitemapContext()) =>
-  selectCandidates(context).pipe(Effect.provide(sitemapWorldPorts(world)));
+const select = Effect.fnUntraced(function* select(world: SitemapWorld, context = sitemapContext()) {
+  const inputs = yield* Layer.build(sitemapWorldPorts(world));
+  return yield* selectCandidates(context).pipe(Effect.provideContext(inputs));
+});
 
 const urlsOf = (selection: { readonly resolved: readonly { readonly url: string }[] }) =>
   selection.resolved.map(({ url }) => url);
@@ -595,12 +597,14 @@ describe('Another application, another owner (#1726)', () => {
   it.effect('reads nothing and stops when no owner contract is admitted (the production composition)', () =>
     Effect.gen(function* unavailable() {
       const stopped = yield* selectCandidates(sitemapContext()).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            SiteScopesPortUnavailable,
-            ContentSelectionPortUnavailable,
-            DisclosurePortUnavailable,
-            SitemapContentReadPortUnavailable,
+        Effect.provideContext(
+          yield* Layer.build(
+            Layer.mergeAll(
+              SiteScopesPortUnavailable,
+              ContentSelectionPortUnavailable,
+              DisclosurePortUnavailable,
+              SitemapContentReadPortUnavailable,
+            ),
           ),
         ),
         Effect.flip,
@@ -730,7 +734,9 @@ describe('The published read of a Content page (#1726 rule 12)', () => {
   it.effect('leaves every Content page unproven while no Read is admitted (the production composition)', () =>
     Effect.gen(function* unavailable() {
       const selection = yield* selectCandidates(sitemapContext()).pipe(
-        Effect.provide(Layer.merge(sitemapWorldPorts(world()), SitemapContentReadPortUnavailable)),
+        Effect.provideContext(
+          yield* Layer.build(Layer.merge(sitemapWorldPorts(world()), SitemapContentReadPortUnavailable)),
+        ),
       );
       expect(selection.missing.map(({ reason }) => reason)).toEqual(['CAPABILITY_MISSING']);
       expect(Option.isNone(selection.completeness)).toBe(true);

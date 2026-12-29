@@ -6,7 +6,8 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core-runtime';
 import { trustResolvedSystemPrincipalContext } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { Clock, DateTime, Deferred, Duration, Effect, Fiber, Layer, Option, Ref, Result, Schema } from 'effect';
+import { Layer, Clock, DateTime, Deferred, Duration, Effect, Fiber, Option, Ref, Result, Schema } from 'effect';
+import type { Context } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { SymmyEffectOutcomeSchema } from '@app/shared-contracts/symmy';
@@ -729,29 +730,33 @@ const harness = () => {
       ),
     );
   };
+  const workerPlatform = Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer);
+  const workerFor = (
+    platform: Context.Context<Layer.Success<typeof workerPlatform>>,
+    adapters: readonly SymmyEffectAdapter[],
+  ) => ({
+    execute: (payload: { readonly jobId: string }, workerContext: OutboxWorkerHandlerContext) =>
+      makeSymmyJobWorker.pipe(
+        Effect.flatMap((worker) => worker.execute(payload, workerContext)),
+        Effect.provideService(SymmyEffectAdapters, { adapters }),
+        Effect.provideService(SymmyWorkerIdentity, identity),
+        Effect.provideService(SymmyJobExecutionPersistence, {
+          refreshStaffFor: (_transaction: ScopedRoutineInvoker, _tenantId: string, refreshJobId: string) =>
+            refreshStaff(refreshJobId),
+          storeFor: () => store,
+        }),
+        Effect.provideService(OutboxWorkerTenantScope, tenantScope),
+        Effect.provideService(SymmyJobNotification, { deliver: deliverNotification }),
+        Effect.provideService(SymmyJobNotificationStore, {
+          claim: () => Effect.die('Unexpected native notification store'),
+          settle: () => Effect.die('Unexpected native notification store'),
+        }),
+        Effect.provideContext(platform),
+        Effect.provideService(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' }),
+      ),
+  });
   const makeWorker = (adapters: readonly SymmyEffectAdapter[] = [adapter, { ...adapter, operation: priceOperation }]) =>
-    Effect.succeed({
-      execute: (payload: { readonly jobId: string }, workerContext: OutboxWorkerHandlerContext) =>
-        makeSymmyJobWorker.pipe(
-          Effect.flatMap((worker) => worker.execute(payload, workerContext)),
-          Effect.provideService(SymmyEffectAdapters, { adapters }),
-          Effect.provideService(SymmyWorkerIdentity, identity),
-          Effect.provideService(SymmyJobExecutionPersistence, {
-            refreshStaffFor: (_transaction: ScopedRoutineInvoker, _tenantId: string, refreshJobId: string) =>
-              refreshStaff(refreshJobId),
-            storeFor: () => store,
-          }),
-          Effect.provideService(OutboxWorkerTenantScope, tenantScope),
-          Effect.provideService(SymmyJobNotification, { deliver: deliverNotification }),
-          Effect.provideService(SymmyJobNotificationStore, {
-            claim: () => Effect.die('Unexpected native notification store'),
-            settle: () => Effect.die('Unexpected native notification store'),
-          }),
-          Effect.provide(FetchHttpClient.layer),
-          Effect.provide(Layer.succeed(FetchHttpClient.RequestInit, { cache: 'no-store', redirect: 'manual' })),
-          Effect.provide(NodeCrypto.layer),
-        ),
-    });
+    Layer.build(workerPlatform).pipe(Effect.map((platform) => workerFor(platform, adapters)));
   return {
     adapter,
     atomic: (value: boolean) => {
@@ -888,7 +893,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       const price = priceEffect();
       fixture.replaceJob(
         parseJob({
-          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
           effects: [{ effect: price, outcome: null, state: 'planned', version: 0 }],
           plan: { items: [{ effects: [price], itemId, itemKey: 'item' }] },
         }),
@@ -942,7 +947,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
         const price = { ...base, dependsOn: ['parent'], intent };
         fixture.replaceJob(
           parseJob({
-            ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+            ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
             effects: [
               { effect: price, outcome: null, state: 'planned', version: 0 },
               { effect: parent, outcome: null, state: 'planned', version: 0 },
@@ -1001,7 +1006,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
           const price = { ...base, dependsOn: ['parent'], intent };
           fixture.replaceJob(
             parseJob({
-              ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+              ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
               effects: [
                 { effect: price, outcome: null, state: 'planned', version: 0 },
                 { effect: parent, outcome: null, state: 'planned', version: 0 },
@@ -1044,7 +1049,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       const fixture = harness();
       fixture.replaceJob(
         parseJob({
-          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
           effects: [later, earlier].map((effect) => ({ effect, outcome: null, state: 'planned', version: 0 })),
           plan: { items: [{ effects: [later, earlier], itemId, itemKey: 'item' }] },
         }),
@@ -1057,7 +1062,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
         const sibling = pinned(siblingId, 'sibling');
         mixed.replaceJob(
           parseJob({
-            ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+            ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
             effects: [
               { effect: later, outcome: null, state: 'planned', version: 0 },
               { effect: sibling, outcome: null, state: 'planned', version: 0 },
@@ -1089,7 +1094,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
         const price = priceEffect();
         fixture.replaceJob(
           parseJob({
-            ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+            ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
             effects: [{ effect: price, outcome: null, state, version: 1 }],
             plan: { items: [{ effects: [price], itemId, itemKey: 'item' }] },
           }),
@@ -1101,7 +1106,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       const pinnedPrice = priceEffect();
       pinnedFixture.replaceJob(
         parseJob({
-          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
           effects: [
             { effect: pinnedPrice, outcome: null, ownerExecutorPrincipalId: systemId, state: 'planned', version: 0 },
           ],
@@ -1115,7 +1120,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       const price = { ...priceEffect(), dependsOn: ['parent'] };
       fixture.replaceJob(
         parseJob({
-          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
           effects: [
             { effect: price, outcome: null, state: 'planned', version: 0 },
             {
@@ -2142,7 +2147,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       const effects = [child, leaf, parent];
       fixture.replaceJob(
         parseJob({
-          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
           effects: effects.map((effect) => ({ effect, outcome: null, state: 'planned', version: 0 })),
           plan: { items: [{ effects, itemId, itemKey: 'item' }] },
         }),
@@ -2349,7 +2354,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       const fixture = harness();
       fixture.replaceJob({
         ...initialJob,
-        lifecyclePolicy: Schema.decodeUnknownSync(SymmyExecutionJobSchema.fields.lifecyclePolicy)({
+        lifecyclePolicy: yield* Schema.decodeUnknownEffect(SymmyExecutionJobSchema.fields.lifecyclePolicy)({
           policyId: 'retention-policy',
           revision: '1',
         }),
@@ -2364,7 +2369,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       const fixture = harness();
       fixture.replaceJob({
         ...initialJob,
-        lifecyclePolicy: Schema.decodeUnknownSync(SymmyExecutionJobSchema.fields.lifecyclePolicy)({
+        lifecyclePolicy: yield* Schema.decodeUnknownEffect(SymmyExecutionJobSchema.fields.lifecyclePolicy)({
           notificationRequested: true,
           policyId: 'retention-policy',
           revision: '1',
@@ -2395,7 +2400,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       () =>
         Effect.gen(function* definitiveInvalid() {
           const fixture = harness();
-          const raw = Schema.encodeSync(SymmyExecutionJobSchema)(initialJob);
+          const raw = yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob);
           const effect = {
             ...pinned(effectId, 'effect'),
             intent: {
@@ -2586,7 +2591,7 @@ describe('Symmy durable execution and original-effect recovery', () => {
       const currentEffect = undeclaredAxes;
       current.replaceJob(
         parseJob({
-          ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+          ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
           effects: [
             {
               effect: currentEffect,
@@ -2649,7 +2654,7 @@ const requestedCustomerJobs = Effect.fnUntraced(function* requestedJobs(
   count: number,
 ) {
   const names = kind === 'PERSON' ? { firstName: 'Ada', lastName: 'Lovelace' } : { businessName: 'Acme' };
-  const rows = Schema.decodeUnknownSync(SymmyCustomerRowsSchema)(
+  const rows = yield* Schema.decodeUnknownEffect(SymmyCustomerRowsSchema)(
     Array.from({ length: count }, (_, index) => ({
       ...names,
       addresses: [],
@@ -2659,7 +2664,7 @@ const requestedCustomerJobs = Effect.fnUntraced(function* requestedJobs(
       officialIdentifiers: [],
     })),
   );
-  const template = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+  const template = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
     items: [
       {
         effects: symmyCustomerPlannedOperations(rows).map((planned, index) => ({
@@ -2711,7 +2716,7 @@ const requestedCustomerJobs = Effect.fnUntraced(function* requestedJobs(
         };
       });
       return parseJob({
-        ...Schema.encodeSync(SymmyExecutionJobSchema)(initialJob),
+        ...(yield* Schema.encodeEffect(SymmyExecutionJobSchema)(initialJob)),
         effects: items.flatMap(({ effects }) =>
           effects.map((effect) => ({ effect, outcome: null, state: 'planned', version: 0 })),
         ),
@@ -3119,8 +3124,8 @@ describe('Symmy bulk owner calls', () => {
       const job = customersJob(group(3));
       const [sentAlone] = job.effects;
       assert.isDefined(sentAlone);
-      const before = Schema.decodeUnknownSync(SymmyExecutionEffectStateSchema)({
-        ...Schema.encodeSync(SymmyExecutionEffectStateSchema)(sentAlone),
+      const before = yield* Schema.decodeUnknownEffect(SymmyExecutionEffectStateSchema)({
+        ...(yield* Schema.encodeEffect(SymmyExecutionEffectStateSchema)(sentAlone)),
         ownerAuthContextRef: 'fixture-owner-authorization',
         ownerExecutorPrincipalId: systemId,
         ownerRequestHash: 'a'.repeat(64),

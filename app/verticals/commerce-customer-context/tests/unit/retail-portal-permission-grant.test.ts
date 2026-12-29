@@ -64,9 +64,11 @@ const transactionWith = (answers: Readonly<Record<string, readonly object[]>>) =
   const calls: { readonly name: string; readonly values: readonly unknown[] }[] = [];
   const transaction: ProfileScopedRoutineInvoker = {
     invoke: (routine, values) =>
-      Effect.sync(() => {
+      Effect.gen(function* invoke() {
         calls.push({ name: routine.name, values: [...values] });
-        return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(answers[routine.name] ?? []);
+        return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(answers[routine.name] ?? []).pipe(
+          Effect.orDie,
+        );
       }),
   };
   return { calls, transaction };
@@ -171,7 +173,7 @@ describe('Retail Portal Permission projection', () => {
   it.effect('reads exactly the granted codes of an Active binding', () =>
     Effect.gen(function* readsGrants() {
       const read = yield* readsOf(['retail.claim.create']).retailPortalProfileBindingRead.readBinding(
-        Schema.decodeUnknownSync(RetailPortalProfileBindingReadRequestSchema)({ bindingRef, profileRef }),
+        yield* Schema.decodeUnknownEffect(RetailPortalProfileBindingReadRequestSchema)({ bindingRef, profileRef }),
         customer,
         tenantId,
       );
@@ -218,7 +220,8 @@ describe('Retail Portal Permission states read', () => {
         ],
       });
       const { permissions } = yield* retailPortalPermissionStatesService(transaction, scope).readStates({
-        bindingRef: Schema.decodeUnknownSync(RetailPortalPermissionStatesRequestSchema)({ bindingRef }).bindingRef,
+        bindingRef: (yield* Schema.decodeUnknownEffect(RetailPortalPermissionStatesRequestSchema)({ bindingRef }))
+          .bindingRef,
       });
 
       expect(permissions.map(({ meaning, permissionCode }) => [permissionCode, meaning])).toStrictEqual(

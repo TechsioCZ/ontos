@@ -4,7 +4,7 @@ import { pinDocumentCompositionRevision } from '@app/shared-contracts';
 import { waitUntil } from '@app/admin-ui/testing/module-ui';
 import { networkIdle, networkQuietExcept } from '@app/shared-contracts/testing/http-double';
 import { HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
-import { Clock, Deferred, Effect, Exit, Fiber, Option, Schema } from 'effect';
+import { Clock, Deferred, Effect, Layer, Exit, Fiber, Option, Schema } from 'effect';
 import { afterEach, beforeAll, expect, it, rstest } from 'effect-rstest';
 
 import { ResolvedModuleTargetSchema } from '../../../shared/browser-api.ts';
@@ -28,17 +28,19 @@ const manifestKey = 'ontos.page-reads.v1:/en/home';
 const BodyJson = Schema.fromJsonString(Schema.Struct({ context: Schema.String, refreshToken: Schema.String }));
 
 const read = (name: string, refreshToken = '', context = 'company-a', signal?: AbortSignal) =>
-  Effect.promise((effectSignal) =>
-    globalThis.fetch(`${base}/reads/${name}`, {
-      body: Schema.encodeSync(BodyJson)({ context, refreshToken }),
-      headers: {
-        authorization: `Bearer ${fixture.token}`,
-        'content-type': 'application/json',
-        'x-ontos-composition-revision': revision,
-      },
-      method: 'POST',
-      signal: signal ?? effectSignal,
-    }),
+  Effect.flatMap(Schema.encodeEffect(BodyJson)({ context, refreshToken }), (body) =>
+    Effect.promise((effectSignal) =>
+      globalThis.fetch(`${base}/reads/${name}`, {
+        body,
+        headers: {
+          authorization: `Bearer ${fixture.token}`,
+          'content-type': 'application/json',
+          'x-ontos-composition-revision': revision,
+        },
+        method: 'POST',
+        signal: signal ?? effectSignal,
+      }),
+    ),
   );
 const prepareRead = (name: string) => withoutRecordedPageReads(() => browserRuntime.runPromise(read(name)));
 beforeAll(() => {
@@ -51,10 +53,10 @@ afterEach(() => {
 for (const firstToSettle of ['owner', 'dataset'] as const) {
   it.live(`keeps the single background slot until owner and detached dataset settle (${firstToSettle} first)`, () =>
     Effect.gen(function* retainedPreparationSlot() {
+      yield* Layer.build(fixture.network);
       yield* fixture.reset(true);
       const ownerRelease = yield* Deferred.make<boolean>();
       const datasetRelease = yield* Deferred.make<boolean>();
-      const ownerStarted = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
       let revalidating = false;
       const data = definePageData({
         key: (key: string) => key,
@@ -68,6 +70,8 @@ for (const firstToSettle of ['owner', 'dataset'] as const) {
         () => browserRuntime.runPromise(data.preload('prepared').pipe(Effect.andThen(Deferred.await(ownerRelease)))),
         '/en/prepared',
       );
+      const ownerStarted =
+        yield* Deferred.make<Fiber.Fiber<Effect.Success<typeof ownerWork>, Effect.Error<typeof ownerWork>>>();
       yield* staffRoutePreloads.invalidate;
       yield* staffRoutePreloads.resume;
       yield* Effect.gen(function* checkDetachedDatasetSlot() {
@@ -121,12 +125,13 @@ for (const firstToSettle of ['owner', 'dataset'] as const) {
           }),
         ),
       );
-    }).pipe(Effect.provide(fixture.network)),
+    }),
   );
 }
 
 it.live('excludes several concurrent destinations without polluting the current visit replay', () =>
   Effect.gen(function* concurrentRecorderIsolation() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     yield* read('current-page');
     const before = globalThis.localStorage.getItem(manifestKey);
@@ -166,11 +171,12 @@ it.live('excludes several concurrent destinations without polluting the current 
     }
     yield* read('foreground-after-settlement');
     expect(globalThis.localStorage.getItem(manifestKey)).toContain('/reads/foreground-after-settlement');
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('joins complete-body IO while foreground callers retain independent abort signals', () =>
   Effect.gen(function* foregroundJoin() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     const pending = yield* fixture.hold('/reads/joined');
     const preparing = yield* prepareRead('joined').pipe(Effect.forkChild);
@@ -186,11 +192,12 @@ it.live('joins complete-body IO while foreground callers retain independent abor
     yield* networkIdle;
     expect(fixture.requests).toHaveLength(1);
     expect(fixture.requests[0]?.signal.aborted).toBe(false);
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('does not merge refresh tokens or company bodies into the cache key', () =>
   Effect.gen(function* completeBodyKeys() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     yield* withoutRecordedPageReads(() => browserRuntime.runPromise(read('keys', 'refresh-a', 'company-a')));
     yield* read('keys', 'refresh-a', 'company-a');
@@ -200,11 +207,12 @@ it.live('does not merge refresh tokens or company bodies into the cache key', ()
     yield* read('keys', 'refresh-a', 'company-b');
     yield* networkIdle;
     expect(fixture.count).toBe(3);
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('the primary-read gate ignores speculative requests issued after its snapshot', () =>
   Effect.gen(function* primarySnapshot() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     const primary = yield* fixture.hold('/reads/primary');
     const speculative = yield* fixture.hold('/reads/later-speculation');
@@ -220,11 +228,12 @@ it.live('the primary-read gate ignores speculative requests issued after its sna
     yield* Deferred.succeed(speculative.release, HttpServerResponse.jsonUnsafe({ value: 'destination' }));
     yield* Fiber.join(current);
     yield* Fiber.join(other);
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('a timed-out declared owner cannot pollute replay or quarantine another preparation', () =>
   Effect.gen(function* independentOwnerLifetimes() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     yield* read('before-owner');
     const before = globalThis.localStorage.getItem(manifestKey);
@@ -240,7 +249,7 @@ it.live('a timed-out declared owner cannot pollute replay or quarantine another 
           Effect.asVoid,
         ),
       );
-    const target = Schema.decodeUnknownSync(ResolvedModuleTargetSchema)({
+    const target = yield* Schema.decodeUnknownEffect(ResolvedModuleTargetSchema)({
       appId: 'contacts',
       componentKey: 'contacts.core.page-customers',
       compositionRevision: revision,
@@ -274,11 +283,12 @@ it.live('a timed-out declared owner cannot pollute replay or quarantine another 
     yield* Deferred.await(finished);
     yield* Effect.yieldNow;
     expect(globalThis.localStorage.getItem(manifestKey)).toBe(before);
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('a mutation restarts prepared reads that were still in flight, never returning the old answer as fresh', () =>
   Effect.gen(function* writeInvalidation() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     yield* pinDocumentCompositionRevision(revision);
     const pending = yield* fixture.hold('/reads/mutated');
@@ -297,11 +307,12 @@ it.live('a mutation restarts prepared reads that were still in flight, never ret
     // Reads during write quiet time are joinable but are not retained as fresh settled data.
     yield* networkIdle;
     expect(fixture.count).toBe(5);
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('clears prepared data on company/context changes and rejects pending old-context answers', () =>
   Effect.gen(function* contextInvalidation() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     const pending = yield* fixture.hold('/reads/context');
     const preparing = yield* prepareRead('context').pipe(Effect.exit, Effect.forkChild);
@@ -312,11 +323,12 @@ it.live('clears prepared data on company/context changes and rejects pending old
     yield* read('context');
     yield* networkIdle;
     expect(fixture.count).toBe(2);
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('the native sign-out cleanup drops memory reads, gateway assertions and every persisted visit', () =>
   Effect.gen(function* signOutInvalidation() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     yield* read('signed-in');
     yield* read('signed-in');
@@ -329,11 +341,12 @@ it.live('the native sign-out cleanup drops memory reads, gateway assertions and 
     yield* Effect.promise(fixture.gatewayRequest);
     yield* networkIdle;
     expect(fixture.count).toBe(3);
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('does not wait for an already-started speculative destination when opening another page', () =>
   Effect.gen(function* noSpeculativeGate() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     const pending = yield* fixture.hold('/reads/slow-destination');
     const preparing = yield* prepareRead('slow-destination').pipe(Effect.forkChild);
@@ -341,11 +354,12 @@ it.live('does not wait for an already-started speculative destination when openi
     expect(yield* awaitPrimaryModuleReads).toBe(true);
     yield* Deferred.succeed(pending.release, HttpServerResponse.jsonUnsafe({ value: 'fresh' }));
     yield* Fiber.join(preparing);
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('buffers the complete response body before either a preload or its foreground join receives data', () =>
   Effect.gen(function* completeBody() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     const pending = yield* fixture.stream('/reads/body', JSON.stringify({ value: 'fresh' }));
     const preparing = yield* prepareRead('body').pipe(Effect.forkChild);
@@ -361,11 +375,12 @@ it.live('buffers the complete response body before either a preload or its foreg
     expect(yield* Effect.promise(() => foregroundResponse.json())).toEqual({ value: 'fresh' });
     yield* networkIdle;
     expect(fixture.count).toBe(1);
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('waits for fresh data after expiry instead of labeling an old prepared answer fresh', () =>
   Effect.gen(function* expiry() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     const clock = browserRuntime.runSync(Clock.Clock);
     const now = rstest.spyOn(clock, 'currentTimeMillisUnsafe').mockReturnValue(100_000);
@@ -378,11 +393,12 @@ it.live('waits for fresh data after expiry instead of labeling an old prepared a
     yield* Deferred.succeed(pending.release, HttpServerResponse.jsonUnsafe({ value: 'new' }));
     const response = yield* Fiber.join(foreground);
     expect(yield* Effect.promise(() => response.json())).toEqual({ value: 'new' });
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('shares a still-pending compatible request even after the freshness window has elapsed', () =>
   Effect.gen(function* slowJoin() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     const clock = browserRuntime.runSync(Clock.Clock);
     const now = rstest.spyOn(clock, 'currentTimeMillisUnsafe').mockReturnValue(100_000);
@@ -398,7 +414,7 @@ it.live('shares a still-pending compatible request even after the freshness wind
     yield* Fiber.join(foreground);
     yield* networkIdle;
     expect(fixture.count).toBe(1);
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 const datasetTarget = Schema.decodeUnknownSync(ResolvedModuleTargetSchema)({
@@ -418,6 +434,7 @@ const datasetTarget = Schema.decodeUnknownSync(ResolvedModuleTargetSchema)({
 
 it.live('restarts the entire declared dataset across a write', () =>
   Effect.gen(function* datasetWriteReproducer() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     const firstRead = yield* Deferred.make<boolean>();
     const releaseSecond = yield* Deferred.make<boolean>();
@@ -456,11 +473,12 @@ it.live('restarts the entire declared dataset across a write', () =>
       state: 'ready',
       value: { first: { value: 'fresh' }, second: { value: 'fresh' } },
     });
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('excludes detached stale revalidation after declared preload returns', () =>
   Effect.gen(function* detachedRecorderReproducer() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     const renewal = yield* Deferred.make<boolean>();
     const refreshed = yield* Deferred.make<boolean>();
@@ -493,11 +511,12 @@ it.live('excludes detached stale revalidation after declared preload returns', (
     yield* Deferred.succeed(renewal, true);
     yield* Deferred.await(refreshed);
     expect(globalThis.localStorage.getItem(manifestKey)).toBe(before);
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('releases detached-work exclusion on settlement without delaying stale-ready preload', () =>
   Effect.gen(function* detachedExclusionRelease() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     const renewal = yield* Deferred.make<boolean>();
     let runs = 0;
@@ -530,11 +549,12 @@ it.live('releases detached-work exclusion on settlement without delaying stale-r
     expect(globalThis.localStorage.getItem(manifestKey)).toBe(before);
     yield* read('foreground-after-detached');
     expect(globalThis.localStorage.getItem(manifestKey)).toContain('/reads/foreground-after-detached');
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live('a synchronous dataset factory defect cannot leak recorder exclusion into later visits', () =>
   Effect.gen(function* factoryExclusionRecovery() {
+    yield* Layer.build(fixture.network);
     yield* fixture.reset(true);
     const release = yield* Deferred.make<boolean>();
     let runs = 0;
@@ -561,13 +581,14 @@ it.live('a synchronous dataset factory defect cannot leak recorder exclusion int
     expect(data.snapshot('destination')).toEqual({ refreshing: false, state: 'ready', value: 2 });
     yield* read('foreground-after-factory-defect');
     expect(globalThis.localStorage.getItem(manifestKey)).toContain('/reads/foreground-after-factory-defect');
-  }).pipe(Effect.provide(fixture.network)),
+  }),
 );
 
 it.live(
   'obsolete datasets neither retry overtaken reads nor issue later reads, while their transport stays excluded',
   () =>
     Effect.gen(function* obsoleteDatasetTransport() {
+      yield* Layer.build(fixture.network);
       yield* fixture.reset(true);
       yield* read('before-obsolete-transport');
       const before = globalThis.localStorage.getItem(manifestKey);
@@ -614,5 +635,5 @@ it.live(
       yield* networkIdle;
       expect(fixture.count - beforeRequests).toBe(6);
       expect(globalThis.localStorage.getItem(manifestKey)).toContain('/reads/foreground-after-obsolete-body');
-    }).pipe(Effect.provide(fixture.network)),
+    }),
 );

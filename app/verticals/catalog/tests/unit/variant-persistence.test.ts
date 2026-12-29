@@ -373,25 +373,29 @@ describe('Variant persistence', () => {
     }).pipe(withUnrecordedStaffWrites),
   );
 
-  it.effect('refuses reactivation without authoritative effective axes and Current proof', () =>
-    Effect.gen(function* rejectUnverifiedReactivate() {
-      const transaction = {
-        select: () => ({
-          from: (table: typeof products | typeof productVariants) =>
-            lockedRow(
-              table === productVariants ? { ...row, lifecycleState: 'RETIRED' } : { ...row, lifecycleState: 'ACTIVE' },
-            ),
-        }),
-        update: () => {
-          throw new Error('reactivation must not write without Current basis');
-        },
-      };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = variantPersistenceForScope(transaction, scope);
-      const result = yield* service.reactivate({ ...evidence, expectedRevision: 1, variantRef }).pipe(Effect.flip);
-      expect(Schema.is(VariantCurrentBasisUnavailable)(result)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('refuses reactivation without authoritative effective axes and Current proof', () =>
+      Effect.gen(function* rejectUnverifiedReactivate() {
+        const transaction = {
+          select: () => ({
+            from: (table: typeof products | typeof productVariants) =>
+              lockedRow(
+                table === productVariants
+                  ? { ...row, lifecycleState: 'RETIRED' }
+                  : { ...row, lifecycleState: 'ACTIVE' },
+              ),
+          }),
+          update: () => {
+            throw new Error('reactivation must not write without Current basis');
+          },
+        };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = variantPersistenceForScope(transaction, scope);
+        const result = yield* service.reactivate({ ...evidence, expectedRevision: 1, variantRef }).pipe(Effect.flip);
+        expect(Schema.is(VariantCurrentBasisUnavailable)(result)).toBe(true);
+      }).pipe(withUnrecordedStaffWrites),
+    );
+  });
 
   const combinationKey = 'a'.repeat(64);
   const provenAssessment = {
@@ -403,134 +407,136 @@ describe('Variant persistence', () => {
       }),
   };
 
-  it.effect('reactivates a documented collision-free Variant once the #441 assessment proves it clear', () =>
-    Effect.gen(function* reactivateVariant() {
-      const { revisions, transaction } = reactivationTransaction();
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = variantPersistenceForScope(transaction, scope, provenAssessment);
-      const outcome = yield* service.reactivate({ ...evidence, expectedRevision: 2, variantRef });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('changed', ({ variant }) => variant.lifecycle),
-          Match.orElse(() => 'FAILED'),
-        ),
-      ).toBe('ACTIVE');
-      expect(revisions).toEqual([
-        expect.objectContaining({
-          changeKind: 'LIFECYCLE',
-          lifecycleState: 'ACTIVE',
-          productId,
-          revision: 3,
-          variantId,
-        }),
-      ]);
-    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
-  );
-
-  it.effect('writes the proven Current combination identity when reactivating', () =>
-    Effect.gen(function* reactivateCombination() {
-      let written: Partial<typeof productVariants.$inferInsert> | undefined;
-      const { transaction } = reactivationTransaction({
-        onSet: (values) => {
-          written = values;
-        },
-      });
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = variantPersistenceForScope(transaction, scope, provenAssessment);
-      yield* service.reactivate({ ...evidence, expectedRevision: 2, variantRef });
-      expect(written).toMatchObject({ combinationAxisRevision: 1, combinationKey, lifecycleState: 'ACTIVE' });
-    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
-  );
-
-  it.effect('maps a partial-unique-index violation during reactivation to identity_conflict', () =>
-    Effect.gen(function* reactivateRace() {
-      const { transaction } = reactivationTransaction({ rejectCombination: true });
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = variantPersistenceForScope(transaction, scope, provenAssessment);
-      const outcome = yield* service.reactivate({ ...evidence, expectedRevision: 2, variantRef });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('identity_conflict', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
-  );
-
-  it.effect('maps a reactivation allowed-value violation to invalid_change without writing', () =>
-    Effect.gen(function* reactivateInvalidValue() {
-      const transaction = {
-        insert: () => {
-          throw new Error('an out-of-allowance reactivation must not append a revision');
-        },
-        select: () => ({
-          from: (table: typeof products | typeof productVariants) =>
-            lockedRow(
-              table === productVariants
-                ? { ...row, currentRevision: 2, lifecycleState: 'RETIRED' }
-                : { ...row, lifecycleState: 'ACTIVE' },
-            ),
-        }),
-        update: () => {
-          throw new Error('an out-of-allowance reactivation must not write');
-        },
-      };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = variantPersistenceForScope(transaction, scope, {
-        assessReactivation: () =>
-          Effect.fail(
-            new VariantUseChangeConflict({
-              code: 'variant_use_change_conflict',
-              conflict: 'INVALID_VALUE',
-              reason: 'Value retired from the Current allowed set',
-            }),
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('reactivates a documented collision-free Variant once the #441 assessment proves it clear', () =>
+      Effect.gen(function* reactivateVariant() {
+        const { revisions, transaction } = reactivationTransaction();
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = variantPersistenceForScope(transaction, scope, provenAssessment);
+        const outcome = yield* service.reactivate({ ...evidence, expectedRevision: 2, variantRef });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('changed', ({ variant }) => variant.lifecycle),
+            Match.orElse(() => 'FAILED'),
           ),
-      });
-      const outcome = yield* service.reactivate({ ...evidence, expectedRevision: 2, variantRef });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('invalid_change', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
-  );
+        ).toBe('ACTIVE');
+        expect(revisions).toEqual([
+          expect.objectContaining({
+            changeKind: 'LIFECYCLE',
+            lifecycleState: 'ACTIVE',
+            productId,
+            revision: 3,
+            variantId,
+          }),
+        ]);
+      }).pipe(withUnrecordedStaffWrites),
+    );
 
-  it.effect('maps an open-selection revalidation conflict to its own typed outcome', () =>
-    Effect.gen(function* reactivateSelection() {
-      const transaction = {
-        select: () => ({
-          from: (table: typeof products | typeof productVariants) =>
-            lockedRow(
-              table === productVariants
-                ? { ...row, currentRevision: 2, lifecycleState: 'RETIRED' }
-                : { ...row, lifecycleState: 'ACTIVE' },
-            ),
-        }),
-        update: () => {
-          throw new Error('selection revalidation must not write');
-        },
-      };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = variantPersistenceForScope(transaction, scope, {
-        assessReactivation: () =>
-          Effect.fail(
-            new VariantUseChangeConflict({
-              code: 'variant_use_change_conflict',
-              conflict: 'OPEN_SELECTION_REVALIDATION_REQUIRED',
-              reason: 'Open selections',
-            }),
+    suite.effect('writes the proven Current combination identity when reactivating', () =>
+      Effect.gen(function* reactivateCombination() {
+        let written: Partial<typeof productVariants.$inferInsert> | undefined;
+        const { transaction } = reactivationTransaction({
+          onSet: (values) => {
+            written = values;
+          },
+        });
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = variantPersistenceForScope(transaction, scope, provenAssessment);
+        yield* service.reactivate({ ...evidence, expectedRevision: 2, variantRef });
+        expect(written).toMatchObject({ combinationAxisRevision: 1, combinationKey, lifecycleState: 'ACTIVE' });
+      }).pipe(withUnrecordedStaffWrites),
+    );
+
+    suite.effect('maps a partial-unique-index violation during reactivation to identity_conflict', () =>
+      Effect.gen(function* reactivateRace() {
+        const { transaction } = reactivationTransaction({ rejectCombination: true });
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = variantPersistenceForScope(transaction, scope, provenAssessment);
+        const outcome = yield* service.reactivate({ ...evidence, expectedRevision: 2, variantRef });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('identity_conflict', () => true),
+            Match.orElse(() => false),
           ),
-      });
-      const outcome = yield* service.reactivate({ ...evidence, expectedRevision: 2, variantRef });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('selection_revalidation_required', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer), withUnrecordedStaffWrites),
-  );
+        ).toBe(true);
+      }).pipe(withUnrecordedStaffWrites),
+    );
+
+    suite.effect('maps a reactivation allowed-value violation to invalid_change without writing', () =>
+      Effect.gen(function* reactivateInvalidValue() {
+        const transaction = {
+          insert: () => {
+            throw new Error('an out-of-allowance reactivation must not append a revision');
+          },
+          select: () => ({
+            from: (table: typeof products | typeof productVariants) =>
+              lockedRow(
+                table === productVariants
+                  ? { ...row, currentRevision: 2, lifecycleState: 'RETIRED' }
+                  : { ...row, lifecycleState: 'ACTIVE' },
+              ),
+          }),
+          update: () => {
+            throw new Error('an out-of-allowance reactivation must not write');
+          },
+        };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = variantPersistenceForScope(transaction, scope, {
+          assessReactivation: () =>
+            Effect.fail(
+              new VariantUseChangeConflict({
+                code: 'variant_use_change_conflict',
+                conflict: 'INVALID_VALUE',
+                reason: 'Value retired from the Current allowed set',
+              }),
+            ),
+        });
+        const outcome = yield* service.reactivate({ ...evidence, expectedRevision: 2, variantRef });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('invalid_change', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }).pipe(withUnrecordedStaffWrites),
+    );
+
+    suite.effect('maps an open-selection revalidation conflict to its own typed outcome', () =>
+      Effect.gen(function* reactivateSelection() {
+        const transaction = {
+          select: () => ({
+            from: (table: typeof products | typeof productVariants) =>
+              lockedRow(
+                table === productVariants
+                  ? { ...row, currentRevision: 2, lifecycleState: 'RETIRED' }
+                  : { ...row, lifecycleState: 'ACTIVE' },
+              ),
+          }),
+          update: () => {
+            throw new Error('selection revalidation must not write');
+          },
+        };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = variantPersistenceForScope(transaction, scope, {
+          assessReactivation: () =>
+            Effect.fail(
+              new VariantUseChangeConflict({
+                code: 'variant_use_change_conflict',
+                conflict: 'OPEN_SELECTION_REVALIDATION_REQUIRED',
+                reason: 'Open selections',
+              }),
+            ),
+        });
+        const outcome = yield* service.reactivate({ ...evidence, expectedRevision: 2, variantRef });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('selection_revalidation_required', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }).pipe(withUnrecordedStaffWrites),
+    );
+  });
 
   it.effect('retires the targeted Variant and appends its lifecycle revision', () =>
     Effect.gen(function* retireVariant() {

@@ -280,7 +280,7 @@ const realScopeResolver = (registeredCompanies: readonly string[], companies: re
           }),
       },
     }),
-  ).pipe(Effect.provide(NodeCrypto.layer));
+  );
 
 /** The scripted resolver, or Core's own one when the case registers the Storefront client for companies. */
 const scopeResolverFor = (input: DelegationCase, resolvedScopes: ResolvedScopeRequest[]) =>
@@ -501,7 +501,7 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
     compiler: PgClient.makeCompiler(),
     driver: 'controlled-delegation-unit',
     spanAttributes: [],
-  }).pipe(Effect.provide(Reactivity.layer));
+  }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
   const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(
     Effect.provideService(PgClient.PgClient, controlledPgClient(sql)),
   );
@@ -529,7 +529,8 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
   let signingAttempts = 0;
   const reservedSourceKeys: string[] = [];
   const resolvedScopes: ResolvedScopeRequest[] = [];
-  const scopeResolver = yield* scopeResolverFor(input, resolvedScopes);
+  const cryptoServices = yield* Layer.build(NodeCrypto.layer);
+  const scopeResolver = yield* scopeResolverFor(input, resolvedScopes).pipe(Effect.provideContext(cryptoServices));
   const registrar = capturingScopeGrantRegistrar();
   const installed = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
   const catalogEnrolment = {
@@ -573,107 +574,105 @@ const delegationCase = Effect.fn('DelegationIssuerTest.case')(function* delegati
     contracts: installed.contracts,
   });
   const result = yield* Effect.exit(
-    issueDelegatedGatewayContextAssertion({
-      payload,
-      requestCorrelation: 'unit-correlation',
-      verifiedProviderKeyId: callerKeyId,
-    }).pipe(
-      Effect.provide(signer),
-      Effect.provide(NodeCrypto.layer),
-      Effect.provide(
-        Layer.mock(LegalEntityContext, {
-          validateSelection: () => Effect.die('Legacy delegation unexpectedly requested route company authority'),
-        }),
-      ),
-      Effect.provide(GatewayNativeEvidenceLive.pipe(Layer.provide(coreDatabase))),
-      Effect.provideService(GatewayNativeRoutePolicy, symmyNativeRoutePolicy),
-      Effect.provide(
-        Layer.mock(AccessDecisionGate, {
-          decide: () => Effect.die('Legacy delegation unexpectedly requested Privacy dispatch authority'),
-        }),
-      ),
-      // The Shell verifies its own assertion with its own signing configuration; it holds no separate public key set.
-      Effect.provide(
-        makeGatewayDelegationVerificationLayer(
-          input.verificationUnavailable === true ? parseGatewayIssuerConfig({}) : Effect.succeed(configuration),
-        ),
-      ),
-      // The platform enrolled the catalog module's credential; its binding is derived from the installed release.
-      Effect.provideService(ModuleCredentialEnrolmentSource, {
-        load: Effect.succeed([catalogEnrolment]),
-        loadAttested: Effect.succeed([attestedCatalog]),
-        loadAttestedOf: (providerKeyId: string) =>
-          Effect.sync(() => {
-            enrolmentReads.push(providerKeyId);
-            return attestedCatalog.providerKeyId === providerKeyId ? [attestedCatalog] : [];
+    Effect.gen(function* issueDelegation() {
+      const delegationServices = yield* Layer.build(
+        Layer.mergeAll(
+          signer,
+          Layer.mock(LegalEntityContext, {
+            validateSelection: () => Effect.die('Legacy delegation unexpectedly requested route company authority'),
           }),
-      }),
-      Effect.provideService(ShellInstalledModuleCatalog, {
-        load:
-          input.catalogUnavailable === true
-            ? Effect.fail(
-                new InstalledModuleCatalogUnavailableError({ reason: 'Controlled current catalog unavailable' }),
-              )
-            : Effect.succeed(selectedCatalog),
-      }),
-      Effect.provideService(AuthDatabase, { adapter, executor }),
-      Effect.provideService(
-        PrincipalResolver,
-        makePrincipalResolverDouble({
-          resolveBetterAuthApiKey: (keyId) => {
-            if (input.resolverOutage === (keyId === callerKeyId ? 'caller' : 'subject')) {
-              return Effect.fail(new PrincipalResolverUnavailableError({ reason: 'Controlled resolver outage' }));
-            }
-            if (keyId === callerKeyId) {
-              return Effect.succeed({ ...callerIdentity, principalKind: callerKind });
-            }
-            return input.originalBindingRevoked === true
-              ? Effect.fail(new PrincipalBindingMissingError())
-              : Effect.succeed(delegationUnitIdentity);
-          },
+          GatewayNativeEvidenceLive.pipe(Layer.provide(coreDatabase)),
+          Layer.mock(AccessDecisionGate, {
+            decide: () => Effect.die('Legacy delegation unexpectedly requested Privacy dispatch authority'),
+          }),
+          makeGatewayDelegationVerificationLayer(
+            input.verificationUnavailable === true ? parseGatewayIssuerConfig({}) : Effect.succeed(configuration),
+          ),
+          Layer.mock(TenantModuleStateService, {
+            getTenantModuleStates: () => {
+              if (input.moduleState === 'unavailable') {
+                return Effect.fail(
+                  new TenantModuleStateReadUnavailableError({
+                    code: 'tenant_module_state_read_unavailable',
+                    reason: 'Controlled unavailable module state',
+                  }),
+                );
+              }
+              return Effect.succeed(statesHeld(input.moduleState, moduleStates));
+            },
+          }),
+        ),
+      );
+      return yield* issueDelegatedGatewayContextAssertion({
+        payload,
+        requestCorrelation: 'unit-correlation',
+        verifiedProviderKeyId: callerKeyId,
+      }).pipe(
+        Effect.provideContext(delegationServices),
+        Effect.provideContext(cryptoServices),
+        Effect.provideService(GatewayNativeRoutePolicy, symmyNativeRoutePolicy),
+        // The platform enrolled the catalog module's credential; its binding is derived from the installed release.
+        Effect.provideService(ModuleCredentialEnrolmentSource, {
+          load: Effect.succeed([catalogEnrolment]),
+          loadAttested: Effect.succeed([attestedCatalog]),
+          loadAttestedOf: (providerKeyId: string) =>
+            Effect.sync(() => {
+              enrolmentReads.push(providerKeyId);
+              return attestedCatalog.providerKeyId === providerKeyId ? [attestedCatalog] : [];
+            }),
         }),
-      ),
-      Effect.provideService(
-        GatewayOriginatorEvidence,
-        originatorEvidenceDouble(input.originator ?? 'ok', input.messageCompanyRecorded),
-      ),
-      Effect.provideService(OperationalScopeResolver, scopeResolver),
-      Effect.provideService(AuthenticationNamespaceRegistry, staffNamespace),
-      Effect.provide(
-        Layer.mock(TenantModuleStateService, {
-          getTenantModuleStates: () => {
-            if (input.moduleState === 'unavailable') {
+        Effect.provideService(ShellInstalledModuleCatalog, {
+          load:
+            input.catalogUnavailable === true
+              ? Effect.fail(
+                  new InstalledModuleCatalogUnavailableError({ reason: 'Controlled current catalog unavailable' }),
+                )
+              : Effect.succeed(selectedCatalog),
+        }),
+        Effect.provideService(AuthDatabase, { adapter, executor }),
+        Effect.provideService(
+          PrincipalResolver,
+          makePrincipalResolverDouble({
+            resolveBetterAuthApiKey: (keyId) => {
+              if (input.resolverOutage === (keyId === callerKeyId ? 'caller' : 'subject')) {
+                return Effect.fail(new PrincipalResolverUnavailableError({ reason: 'Controlled resolver outage' }));
+              }
+              if (keyId === callerKeyId) {
+                return Effect.succeed({ ...callerIdentity, principalKind: callerKind });
+              }
+              return input.originalBindingRevoked === true
+                ? Effect.fail(new PrincipalBindingMissingError())
+                : Effect.succeed(delegationUnitIdentity);
+            },
+          }),
+        ),
+        Effect.provideService(
+          GatewayOriginatorEvidence,
+          originatorEvidenceDouble(input.originator ?? 'ok', input.messageCompanyRecorded),
+        ),
+        Effect.provideService(OperationalScopeResolver, scopeResolver),
+        Effect.provideService(AuthenticationNamespaceRegistry, staffNamespace),
+        Effect.provideService(GatewayDelegationExchangeLedger, {
+          reserve: (reservation) => {
+            ledgerAttempts += 1;
+            if (input.ledgerFailure === 'replay') {
+              return Effect.fail(new GatewayDelegationExchangeReplay({ reason: 'Controlled replay' }));
+            }
+            if (input.ledgerFailure === 'unavailable') {
               return Effect.fail(
-                new TenantModuleStateReadUnavailableError({
-                  code: 'tenant_module_state_read_unavailable',
-                  reason: 'Controlled unavailable module state',
+                new GatewayDelegationExchangeUnavailable({
+                  cause: 'Controlled connection failure',
+                  reason: 'Controlled unavailable ledger',
                 }),
               );
             }
-            return Effect.succeed(statesHeld(input.moduleState, moduleStates));
+            ledgerClaims += 1;
+            reservedSourceKeys.push(reservation.sourceJti);
+            return Effect.void;
           },
         }),
-      ),
-      Effect.provideService(GatewayDelegationExchangeLedger, {
-        reserve: (reservation) => {
-          ledgerAttempts += 1;
-          if (input.ledgerFailure === 'replay') {
-            return Effect.fail(new GatewayDelegationExchangeReplay({ reason: 'Controlled replay' }));
-          }
-          if (input.ledgerFailure === 'unavailable') {
-            return Effect.fail(
-              new GatewayDelegationExchangeUnavailable({
-                cause: 'Controlled connection failure',
-                reason: 'Controlled unavailable ledger',
-              }),
-            );
-          }
-          ledgerClaims += 1;
-          reservedSourceKeys.push(reservation.sourceJti);
-          return Effect.void;
-        },
-      }),
-    ),
+      );
+    }),
   );
   return {
     coreQueries,
@@ -1308,12 +1307,14 @@ for (const [label, input, reason] of refusalReasons) {
 it.effect('writes one warning per refusal with its reason, the calling module and the tenant, and no secret', () =>
   Effect.gen(function* refusalWarning() {
     const entries: string[] = [];
-    const logger = Logger.layer([
+    const logger = new Set([
       Logger.make((options) => {
         entries.push(JSON.stringify(Logger.formatStructured.log(options)));
       }),
     ]);
-    const { result } = yield* delegationCase({ contextFailure: 'unavailable' }).pipe(Effect.provide(logger));
+    const { result } = yield* delegationCase({ contextFailure: 'unavailable' }).pipe(
+      Effect.provideService(Logger.CurrentLoggers, logger),
+    );
     expect(Exit.isFailure(result)).toBe(true);
     const warnings = entries.filter((entry) => entry.includes('gateway delegation refused'));
     expect(warnings).toHaveLength(1);

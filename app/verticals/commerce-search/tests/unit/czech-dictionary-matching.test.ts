@@ -83,10 +83,10 @@ const fixture = Effect.gen(function* loadFixture() {
     return yield* Effect.die('Expected a ready Czech morphology dictionary');
   }
   return {
-    identity: Schema.decodeUnknownSync(MorphologyIdentitySchema)(port.readiness.identity),
+    identity: yield* Schema.decodeUnknownEffect(MorphologyIdentitySchema)(port.readiness.identity),
     port,
   };
-}).pipe(Effect.provide(NodeServices.layer));
+});
 
 const search = <SourceRequirements, SourceError>(
   query: string,
@@ -126,8 +126,8 @@ const matched = (outcome: LexicalMatchOutcome) =>
     return outcome;
   });
 
-describe('Czech dictionary matching', () => {
-  it.effect('matches an inflected query through a dictionary form in the title', () =>
+it.layer(NodeServices.layer)('Czech dictionary matching', (suite) => {
+  suite.effect('matches an inflected query through a dictionary form in the title', () =>
     Effect.gen(function* matchesInflection() {
       const { identity, outcome } = yield* search('lampami', cfg, 'Stolní lampa', fixture);
       const { paths } = yield* matched(outcome);
@@ -146,7 +146,7 @@ describe('Czech dictionary matching', () => {
     }),
   );
 
-  it.effect('does not match the inflected query when morphology is disabled', () =>
+  suite.effect('does not match the inflected query when morphology is disabled', () =>
     Effect.gen(function* disablesMorphology() {
       const { outcome } = yield* search(
         'lampami',
@@ -158,7 +158,7 @@ describe('Czech dictionary matching', () => {
     }),
   );
 
-  it.effect('matches a lemma that only the Wiktionary supplement supplies', () =>
+  suite.effect('matches a lemma that only the Wiktionary supplement supplies', () =>
     Effect.gen(function* matchesSupplementLemma() {
       const { identity, outcome } = yield* search('pohovky', cfg, 'Rozkládací pohovka', fixture);
       const { paths } = yield* matched(outcome);
@@ -177,7 +177,7 @@ describe('Czech dictionary matching', () => {
     }),
   );
 
-  it.effect('keeps the hand-written seed lexeme when the converted Majka rows hold the same lemma', () =>
+  suite.effect('keeps the hand-written seed lexeme when the converted Majka rows hold the same lemma', () =>
     Effect.gen(function* matchesSeedForm() {
       const { identity, outcome } = yield* search('zidlemi', cfg, 'Jídelní židle', fixture);
       const { paths } = yield* matched(outcome);
@@ -196,7 +196,7 @@ describe('Czech dictionary matching', () => {
     }),
   );
 
-  it.effect('matches an unknown word through an EQUIVALENT lexicon rule', () =>
+  suite.effect('matches an unknown word through an EQUIVALENT lexicon rule', () =>
     Effect.gen(function* matchesEquivalentRule() {
       const sofa = rule({
         kind: 'EQUIVALENT',
@@ -211,14 +211,14 @@ describe('Czech dictionary matching', () => {
     }),
   );
 
-  it.effect('does not match an unknown word through an EQUIVALENT rule when no rules are configured', () =>
+  suite.effect('does not match an unknown word through an EQUIVALENT rule when no rules are configured', () =>
     Effect.gen(function* ignoresEquivalentRuleWithoutRules() {
       const { outcome } = yield* search('gauč', { ...cfg, lexicon: [] }, 'Rozkládací pohovky', fixture);
       expect(outcome).toEqual({ kind: 'no_match' });
     }),
   );
 
-  it.effect('lets a staff Lexicon rule override the Czech dictionary', () =>
+  suite.effect('lets a staff Lexicon rule override the Czech dictionary', () =>
     Effect.gen(function* staffRulesOverrideDictionary() {
       const television = {
         from: 'TV',
@@ -287,7 +287,7 @@ describe('Czech dictionary matching on the shipped dictionary', () => {
         return yield* Effect.die('Expected a ready Czech morphology dictionary');
       }
       return {
-        identity: Schema.decodeUnknownSync(MorphologyIdentitySchema)(port.readiness.identity),
+        identity: yield* Schema.decodeUnknownEffect(MorphologyIdentitySchema)(port.readiness.identity),
         port,
       };
     });

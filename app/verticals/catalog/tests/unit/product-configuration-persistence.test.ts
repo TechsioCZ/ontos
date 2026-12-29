@@ -386,8 +386,8 @@ const fixture = (writes: object[]) => ({
   select: () => ({ from: (table: Table) => ({ where: () => filtered(table) }) }),
 });
 
-describe('Product Configuration private publication', () => {
-  it.effect('publishes the first exact snapshot only with an owner impact proof', () =>
+it.layer(NodeCrypto.layer)('Product Configuration private publication', (suite) => {
+  suite.effect('publishes the first exact snapshot only with an owner impact proof', () =>
     Effect.gen(function* publishFirst() {
       const writes: object[] = [];
       // @ts-expect-error Mock covers this scoped Drizzle chain.
@@ -420,7 +420,7 @@ describe('Product Configuration private publication', () => {
         productConfigurationMeasuredRules,
         productConfigurationCompatibilityRules,
       ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 
@@ -488,8 +488,8 @@ const statefulFixture = () => {
   };
 };
 
-describe('Product Configuration effectiveness timeline', () => {
-  it.effect('keeps a future publication non-Current until inclusive effectiveFrom and replays exactly', () =>
+it.layer(NodeCrypto.layer)('Product Configuration effectiveness timeline', (suite) => {
+  suite.effect('keeps a future publication non-Current until inclusive effectiveFrom and replays exactly', () =>
     Effect.gen(function* futureAndReplay() {
       const state = statefulFixture();
       const service = productConfigurationPersistenceForScope(
@@ -526,10 +526,10 @@ describe('Product Configuration effectiveness timeline', () => {
         choices: [{ ...input.choices[0], label: 'New label' }, input.choices[1]],
       });
       expect('reason' in conflict ? conflict.reason : null).toContain('different Configuration rule snapshot');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('supersedes at the next effective instant while preserving earlier replay', () =>
+  suite.effect('supersedes at the next effective instant while preserving earlier replay', () =>
     Effect.gen(function* supersession() {
       const state = statefulFixture();
       const service = productConfigurationPersistenceForScope(
@@ -576,10 +576,10 @@ describe('Product Configuration effectiveness timeline', () => {
       });
       expect('actualRevision' in losingPublisher ? losingPublisher.actualRevision : null).toBe(2);
       expect(state.rows.get(productConfigurationDefinitionRevisions)).toHaveLength(2);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails closed on mismatched activation evidence and missing impact proof', () =>
+  suite.effect('fails closed on mismatched activation evidence and missing impact proof', () =>
     Effect.gen(function* corruptedHistory() {
       const state = statefulFixture();
       const service = productConfigurationPersistenceForScope(
@@ -622,10 +622,10 @@ describe('Product Configuration effectiveness timeline', () => {
       );
       expect(Exit.isFailure(result)).toBe(true);
       expect(state.rows.get(productConfigurationDefinitionRevisions)).toHaveLength(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('refuses to read or extend a timeline with damaged non-Current revision evidence', () =>
+  suite.effect('refuses to read or extend a timeline with damaged non-Current revision evidence', () =>
     Effect.gen(function* damagedHistory() {
       const state = statefulFixture();
       const service = productConfigurationPersistenceForScope(
@@ -668,10 +668,10 @@ describe('Product Configuration effectiveness timeline', () => {
       );
       expect(Exit.isFailure(third)).toBe(true);
       expect(state.rows.get(productConfigurationDefinitionRevisions)).toHaveLength(2);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('does not issue Current choice evidence from a retired Definition revision', () =>
+  suite.effect('does not issue Current choice evidence from a retired Definition revision', () =>
     Effect.gen(function* retiredRevision() {
       const state = statefulFixture();
       const service = productConfigurationPersistenceForScope(
@@ -694,10 +694,10 @@ describe('Product Configuration effectiveness timeline', () => {
         service.readCurrent({ at: input.effectiveFrom, definitionId: input.definitionId, productId: input.productId }),
       );
       expect(Exit.isFailure(result)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('pins the published Unit revision and fails closed after its Current meaning changes', () =>
+  suite.effect('pins the published Unit revision and fails closed after its Current meaning changes', () =>
     Effect.gen(function* pinnedUnit() {
       const state = statefulFixture();
       const service = productConfigurationPersistenceForScope(
@@ -740,10 +740,10 @@ describe('Product Configuration effectiveness timeline', () => {
           ),
         ),
       ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('does not publish against a retired Configuration Unit', () =>
+  suite.effect('does not publish against a retired Configuration Unit', () =>
     Effect.gen(function* retiredUnit() {
       const writes: object[] = [];
       const service = productConfigurationPersistenceForScope(
@@ -757,6 +757,6 @@ describe('Product Configuration effectiveness timeline', () => {
       );
       expect(Exit.isFailure(yield* Effect.exit(service.publish(input)))).toBe(true);
       expect(writes).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

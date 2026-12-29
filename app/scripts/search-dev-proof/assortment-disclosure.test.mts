@@ -7,7 +7,7 @@ import { judgeFullProducts, runDisclosureChecks } from './assortment-disclosure.
 import type { Exchange, JsonValue } from './http.mts';
 import { newTally } from './outcomes.mts';
 import type { GuestRead } from './outcomes.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * Safe disclosure under an Assortment rule (#1693), judged from the answers DEV could give: the Product is first
@@ -114,7 +114,7 @@ it.effect('passes Guest answers that count only the visible Products after the r
     expect(hides).toBe(1);
     expect(verdicts).toEqual(['PASS', 'PASS', 'PASS', 'PASS']);
     expect(needs).toEqual([]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails a total or bucket that still counts the hidden Product once its hit is gone', () =>
@@ -126,7 +126,7 @@ it.effect('fails a total or bucket that still counts the hidden Product once its
       ...Array.from({ length: 3 }, () => full(visible, 3)),
     ]);
     expect(verdicts).toEqual(['PASS', 'FAIL', 'FAIL', 'FAIL']);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails a header or a hit name that leaks the hidden Product after the rule hides it', () =>
@@ -149,7 +149,7 @@ it.effect('fails a header or a hit name that leaks the hidden Product after the 
       ...Array.from({ length: 3 }, () => fullBodyLeak),
     ]);
     expect(verdicts).toEqual(['PASS', 'FAIL', 'PASS', 'FAIL']);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('never hides a Product the storefront did not serve first, nor judges answers without the rule', () =>
@@ -159,7 +159,7 @@ it.effect('never hides a Product the storefront did not serve first, nor judges 
     expect(neverServed.verdicts).toEqual(['FAIL', 'BLOCKED']);
     const refused = yield* runScripted([listing([...visible, hidden], 3, 2)], false);
     expect(refused.verdicts.slice(2)).toEqual(['PASS', 'BLOCKED']);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('judges Full Search Products only from a complete group with an explicit total', () =>

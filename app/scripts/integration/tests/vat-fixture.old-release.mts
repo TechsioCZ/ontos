@@ -1,4 +1,3 @@
-// @effect-diagnostics strictEffectProvide:off -- Integration test entrypoint composes its layers once; expires: 2027-03-31.
 /*
  * Records the VAT transition fixture with the release before classifications. This file is written against that
  * release's code: copy it into a checkout of the trunk the deploy replaces as `scripts/integration/vat-fixture-record.test.mts`
@@ -11,6 +10,7 @@
  * detail with its variant picker and a search for it included), places the fixture's order and one for a jacket
  * variant, records the answers after both, and writes rows, answers and orders.
  */
+import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 import { defineDatabaseIdentityEnrollment, loadDatabaseConnectionPair } from '@app/core-runtime';
@@ -20,7 +20,7 @@ import { makeTestBoundAccessGate } from '@app/core-runtime/testing/access-gate';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NativeReadTestOwnerRegistration, makeNativeReadTestContext } from '@app/core-runtime/testing/native-reads';
 import { NodeCrypto } from '@effect/platform-node';
-import { Config, Crypto, Effect, Predicate, Redacted, Schema, Scope } from 'effect';
+import { Config, Effect, Layer, Predicate, Redacted, Schema, Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeTestDatabaseFromClient, makeTestPgClient } from '../../packages/core-runtime/tests/support/database.ts';
@@ -70,17 +70,19 @@ const views = {
   searchJacket: { view: { ...STOREFRONT, storefrontCatalog: { fields: 'card', q: 'spyder' } } },
 };
 
-const encodeResponse = Schema.encodeSync(RecordsResponseSchema);
-const comparable = (response) => {
-  const { actorPrincipalRef: _actor, revision: _revision, ...rest } = encodeResponse(response);
+const encodeResponse = Schema.encodeEffect(RecordsResponseSchema);
+const comparable = Effect.fn('VatFixture.comparable')(function* comparable(
+  response: typeof RecordsResponseSchema.Type,
+) {
+  const { actorPrincipalRef: _actor, revision: _revision, ...rest } = yield* encodeResponse(response);
   void _actor;
   void _revision;
   return rest;
-};
-const uuid = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+});
+const uuid = Effect.sync(() => randomUUID());
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-it.live('records the VAT transition fixture with the release before classifications', () =>
+const recordVatFixture = () =>
   Effect.gen(function* recordFixture() {
     const fixture = JSON.parse(readFileSync(yield* Config.String('ONTOS_VAT_FIXTURE_IN'), 'utf-8'));
     const out = yield* Config.String('ONTOS_VAT_FIXTURE_OUT');
@@ -126,7 +128,7 @@ it.live('records the VAT transition fixture with the release before classificati
     const apply = Effect.fn('VatFixture.apply')(function* apply(command, id) {
       const correlationId = id ?? (yield* uuid);
       const scope: OperationalScope = { ...native.principal, correlationId };
-      const payload = Schema.decodeUnknownSync(MerchandiseCommandPayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(MerchandiseCommandPayloadSchema)({
         command,
         expectedRevision: yield* revisionNow,
       });
@@ -221,6 +223,7 @@ it.live('records the VAT transition fixture with the release before classificati
         ),
       ).map((entry) => entry.row);
     }
+    const readContext = yield* Layer.build(native.layer);
     const read = (input) =>
       native.runtime
         .runRead({
@@ -229,10 +232,14 @@ it.live('records the VAT transition fixture with the release before classificati
           registration: recordsRead,
           transport: { correlationId: 'vat-fixture' },
         })
-        .pipe(Effect.provide(native.layer), Effect.provideService(AccessDecisionGate, allowAll.accessDecision));
+        .pipe(Effect.provideContext(readContext), Effect.provideService(AccessDecisionGate, allowAll.accessDecision));
     const storefront = Effect.forEach(
       Object.entries(views),
-      ([name, view]) => read(view).pipe(Effect.map((response) => [name, plain(comparable(response))])),
+      ([name, view]) =>
+        read(view).pipe(
+          Effect.flatMap(comparable),
+          Effect.map((response) => [name, plain(response)]),
+        ),
       { concurrency: 1 },
     ).pipe(Effect.map(Object.fromEntries));
 
@@ -281,5 +288,8 @@ it.live('records the VAT transition fixture with the release before classificati
       )}\n`,
     );
     return yield* Effect.void;
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  });
+
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('records the VAT transition fixture with the release before classifications', recordVatFixture);
+});

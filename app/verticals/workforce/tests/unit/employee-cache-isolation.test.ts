@@ -8,7 +8,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Result, Schema } from 'effect';
+import { Effect, Layer, Result, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import { createElement } from 'react';
 import { RecordsApi, RecordsForbiddenProblemSchema, RecordsResponseSchema } from '../../shared/apis/records.ts';
@@ -84,6 +84,7 @@ afterEach(unmountAll);
 
 it.live('a denied revalidation clears the rows the allowed read left on the same company', () =>
   Effect.gen(function* deniedRevalidation() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     answer = Effect.succeed(allowed);
     yield* employeesData.read(company);
@@ -102,5 +103,5 @@ it.live('a denied revalidation clears the rows the allowed read left on the same
     expect(employeesData.snapshot(company)).toEqual({ error: 'forbidden', refreshing: false, state: 'failed' });
     yield* settle;
     expect(document.querySelector('output')?.outerHTML).toBe('<output>failed</output>');
-  }).pipe(Effect.provide(network)),
+  }),
 );

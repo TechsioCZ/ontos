@@ -75,53 +75,55 @@ const acquire = fakeDelegatedAcquire(issued);
 const subject = originatorSubject('a'.repeat(64), '20000000-0000-4000-8000-000000000001');
 
 describe('issue #786 Tenant Currency Support evidence propagation', () => {
-  it.effect('preserves requested, evaluated, and observed time plus owner proof through Commerce', () =>
-    Effect.gen(function* losslessCurrencyProof() {
-      const ownerCalls: unknown[] = [];
-      const port = yield* purchaseCurrencyPricingPortFromEnvironment(
-        {
-          requestCorrelation: 'issue-786-currency-proof',
-          subject,
-        },
-        (payload) => {
-          ownerCalls.push(payload);
-          return Effect.succeed(ownerResponse);
-        },
-        acquire,
-      );
+  it.layer(nodeCryptoLayer)((suite) => {
+    suite.effect('preserves requested, evaluated, and observed time plus owner proof through Commerce', () =>
+      Effect.gen(function* losslessCurrencyProof() {
+        const ownerCalls: unknown[] = [];
+        const port = yield* purchaseCurrencyPricingPortFromEnvironment(
+          {
+            requestCorrelation: 'issue-786-currency-proof',
+            subject,
+          },
+          (payload) => {
+            ownerCalls.push(payload);
+            return Effect.succeed(ownerResponse);
+          },
+          acquire,
+        );
 
-      const result = yield* port.resolveCurrent({ effectiveAt, tenantId });
-      const { outcome: _outcome, ...expectedEvidence } = ownerResponse;
+        const result = yield* port.resolveCurrent({ effectiveAt, tenantId });
+        const { outcome: _outcome, ...expectedEvidence } = ownerResponse;
 
-      expect(ownerCalls).toEqual([{ effectiveAt, tenantId }]);
-      expect(result).toEqual(expectedEvidence);
-      expect(result).toMatchObject({
-        completenessEvidence: {
-          nextApplicabilityBoundary,
+        expect(ownerCalls).toEqual([{ effectiveAt, tenantId }]);
+        expect(result).toEqual(expectedEvidence);
+        expect(result).toMatchObject({
+          completenessEvidence: {
+            nextApplicabilityBoundary,
+            observedAt,
+            ownerRevision: supportRevisionId,
+          },
+          currentnessEvidence: {
+            evaluatedAt,
+            evaluationMode: 'CURRENT_WITH_REVALIDATION',
+            observedAt,
+            revalidatedAt: observedAt,
+            supportRevisionRef,
+            supportRootRef,
+          },
+          effectiveAt,
           observedAt,
-          ownerRevision: supportRevisionId,
-        },
-        currentnessEvidence: {
-          evaluatedAt,
-          evaluationMode: 'CURRENT_WITH_REVALIDATION',
-          observedAt,
-          revalidatedAt: observedAt,
+          supportedCurrencies: ['CZK'],
           supportRevisionRef,
           supportRootRef,
-        },
-        effectiveAt,
-        observedAt,
-        supportedCurrencies: ['CZK'],
-        supportRevisionRef,
-        supportRootRef,
-        tenantId,
-      });
-      expect(effectiveAt).not.toBe(evaluatedAt);
-      expect(evaluatedAt).not.toBe(observedAt);
-      expect(JSON.stringify(result)).not.toContain('EUR');
-      expect(JSON.stringify(result).toLowerCase()).not.toContain('fx');
-    }).pipe(Effect.provide(nodeCryptoLayer)),
-  );
+          tenantId,
+        });
+        expect(effectiveAt).not.toBe(evaluatedAt);
+        expect(evaluatedAt).not.toBe(observedAt);
+        expect(JSON.stringify(result)).not.toContain('EUR');
+        expect(JSON.stringify(result).toLowerCase()).not.toContain('fx');
+      }),
+    );
+  });
 
   it('rejects timestamp rewriting and a future owner observation presented as earlier proof', () => {
     expect(() =>

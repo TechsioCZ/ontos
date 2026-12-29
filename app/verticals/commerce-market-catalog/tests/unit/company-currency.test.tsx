@@ -15,7 +15,7 @@ import {
   CurrentMarketCatalogResponseSchema,
 } from '../../shared/apis/current-market-catalog.ts';
 import { MarketAdministrationApi } from '../../shared/apis/market-administration.ts';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { HttpRouter, HttpServerResponse } from 'effect/http';
 import { afterEach, expect, it } from 'effect-rstest';
 import { useState } from 'react';
@@ -119,6 +119,7 @@ it.live('discards late currency choices and requires fresh consent after switchi
       ),
     );
     yield* Effect.gen(function* exercise() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountInRoute(<CompanySwitcher />, { url: '/cs/eshopy/test' });
       yield* waitUntil(() => buttons('Nový trh').length > 0);
@@ -146,6 +147,6 @@ it.live('discards late currency choices and requires fresh consent after switchi
       yield* open;
       yield* waitUntil(() => requests === 3 && consent() !== null);
       expect(consent()?.checked).toBe(false);
-    }).pipe(Effect.provide(network));
+    }).pipe(Effect.scoped);
   }),
 );

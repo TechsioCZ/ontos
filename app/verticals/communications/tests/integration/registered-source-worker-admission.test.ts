@@ -3,14 +3,14 @@ import type { OperationalScope } from '@app/core-runtime';
 import { makeAccessDecisionService } from '@app/core-runtime/access/enforcement';
 import type { AccessDecisionPorts } from '@app/core-runtime/access/enforcement';
 import { Effect, Option, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { CommunicationRequestSourceMismatch } from '../../shared/communication-intake-errors.ts';
 import { communicationRequests } from '../../src/database/schema.ts';
 import { submitCommunicationRequestAction } from '../../src/actions/submit-communication-request.action.ts';
 import { communicationRequest, originalRecipient } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld } from '../support/intake-world.ts';
-import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
+import { makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 import { fixtureType } from '../unit/support/catalog-fixtures.ts';
 import { asSourceWorker } from '../support/source-worker-principal.ts';
 import type { SourceWorkerOverrides } from '../support/source-worker-principal.ts';
@@ -87,85 +87,92 @@ const gateWith = (registry: Readonly<Record<string, readonly string[]>>) => {
     });
 };
 
-describe('The Portal Auth source worker -> Communications admission (#1406 D1)', () => {
-  it.effect(
-    'admits the worker of commerce.customer-context registered as the request-source workload in its Tenant',
-    () =>
-      Effect.gen(function* admitted() {
-        const decision = yield* gateWith({ [TENANT]: [REQUEST_SOURCE] })(workerIn(TENANT));
-        expect(decision.outcome).toBe('ALLOWED');
-        expect(decision.reasons.map(({ code }) => code)).toEqual(['allow.workload']);
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'The Portal Auth source worker -> Communications admission (#1406 D1)',
+  (suite) => {
+    it.effect(
+      'admits the worker of commerce.customer-context registered as the request-source workload in its Tenant',
+      () =>
+        Effect.gen(function* admitted() {
+          const decision = yield* gateWith({ [TENANT]: [REQUEST_SOURCE] })(workerIn(TENANT));
+          expect(decision.outcome).toBe('ALLOWED');
+          expect(decision.reasons.map(({ code }) => code)).toEqual(['allow.workload']);
+        }),
+    );
+
+    it.effect('refuses the worker in a Tenant that registered no request-source workload for it', () =>
+      Effect.gen(function* otherTenant() {
+        // registered in one Tenant only: a delivery of another Tenant is never admitted by that registration
+        const decision = yield* gateWith({ [TENANT]: [REQUEST_SOURCE] })(workerIn(OTHER_TENANT));
+        expect(decision.outcome).toBe('DENIED');
+        expect(decision.reasons.map(({ code }) => code)).toEqual(['deny.workload_unbound']);
       }),
-  );
+    );
 
-  it.effect('refuses the worker in a Tenant that registered no request-source workload for it', () =>
-    Effect.gen(function* otherTenant() {
-      // registered in one Tenant only: a delivery of another Tenant is never admitted by that registration
-      const decision = yield* gateWith({ [TENANT]: [REQUEST_SOURCE] })(workerIn(OTHER_TENANT));
-      expect(decision.outcome).toBe('DENIED');
-      expect(decision.reasons.map(({ code }) => code)).toEqual(['deny.workload_unbound']);
-    }),
-  );
+    it.effect('refuses a principal registered only as another workload', () =>
+      Effect.gen(function* otherRegistration() {
+        const decision = yield* gateWith({ [TENANT]: ['payment.source-ingress'] })(workerIn(TENANT));
+        expect(decision.outcome).toBe('DENIED');
+      }),
+    );
 
-  it.effect('refuses a principal registered only as another workload', () =>
-    Effect.gen(function* otherRegistration() {
-      const decision = yield* gateWith({ [TENANT]: ['payment.source-ingress'] })(workerIn(TENANT));
-      expect(decision.outcome).toBe('DENIED');
-    }),
-  );
+    it.effect(
+      'refuses an assertion naming another workload or another declaration, however the registry is bound',
+      () =>
+        Effect.gen(function* otherAssertion() {
+          const gate = gateWith({ [TENANT]: [REQUEST_SOURCE, 'payment.source-ingress'] });
+          const otherWorkload = yield* gate(workerIn(TENANT, { workloadKey: 'payment.source-ingress' }));
+          expect(otherWorkload).toMatchObject({ outcome: 'DENIED', reasons: [{ code: 'deny.workload_unbound' }] });
+          // the pre-admission spelling of the call (an Action key, not a declaration) is not this Action's declaration
+          const otherDeclaration = yield* gate(
+            workerIn(TENANT, { declarationKey: 'communications.core.submit-communication-request' }),
+          );
+          expect(otherDeclaration).toMatchObject({ outcome: 'DENIED', reasons: [{ code: 'deny.workload_unbound' }] });
+        }),
+    );
 
-  it.effect('refuses an assertion naming another workload or another declaration, however the registry is bound', () =>
-    Effect.gen(function* otherAssertion() {
-      const gate = gateWith({ [TENANT]: [REQUEST_SOURCE, 'payment.source-ingress'] });
-      const otherWorkload = yield* gate(workerIn(TENANT, { workloadKey: 'payment.source-ingress' }));
-      expect(otherWorkload).toMatchObject({ outcome: 'DENIED', reasons: [{ code: 'deny.workload_unbound' }] });
-      // the pre-admission spelling of the call (an Action key, not a declaration) is not this Action's declaration
-      const otherDeclaration = yield* gate(
-        workerIn(TENANT, { declarationKey: 'communications.core.submit-communication-request' }),
-      );
-      expect(otherDeclaration).toMatchObject({ outcome: 'DENIED', reasons: [{ code: 'deny.workload_unbound' }] });
-    }),
-  );
-
-  it.live('the handler decides the request of the sealed calling module and refuses any other source module', () =>
-    Effect.gen(function* handler() {
-      // a FICTIONAL approved type whose source owner is the calling module
-      const world = yield* intakeWorld(yield* makeRuntimeDatabase(), {
-        types: [fixtureType({ sourceOwner: SOURCE_MODULE })],
-      });
-      const request = communicationRequest({
-        bindings: [originalRecipient('customer-1')],
-        occurrenceId: 'portal-auth-issuance-1',
-        sourceModule: SOURCE_MODULE,
-        tenantId: world.tenantId,
-      });
-      const accepted = decided(
-        yield* world.runner.submit(world.tenantId, request, '00000000-0000-4000-8000-0000000000d1', SOURCE_MODULE),
-      );
-      expect(accepted.decision.kind).toBe('MESSAGE_INTENTS');
-      // the same request delivered by a worker of another module: its claimed source is not the verified caller
-      const failure = yield* Effect.flip(
-        world.runner.submit(world.tenantId, request, '00000000-0000-4000-8000-0000000000d2', 'payment.core'),
-      );
-      expect(Schema.is(CommunicationRequestSourceMismatch)(failure)).toBe(true);
-      // a NEW request claimed by another module is refused before anything is stored: only the first request exists
-      const foreign = communicationRequest({
-        bindings: [originalRecipient('customer-1')],
-        occurrenceId: 'portal-auth-issuance-2',
-        sourceModule: SOURCE_MODULE,
-        tenantId: world.tenantId,
-      });
-      expect(
-        Schema.is(CommunicationRequestSourceMismatch)(
-          yield* Effect.flip(
-            world.runner.submit(world.tenantId, foreign, '00000000-0000-4000-8000-0000000000d3', 'payment.core'),
-          ),
-        ),
-      ).toBe(true);
-      const stored = yield* world.read((transaction) =>
-        transaction.select({ requestId: communicationRequests.requestId }).from(communicationRequests),
-      );
-      expect(stored).toEqual([{ requestId: accepted.requestId }]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
+    suite.effect(
+      'the handler decides the request of the sealed calling module and refuses any other source module',
+      () =>
+        Effect.gen(function* handler() {
+          // a FICTIONAL approved type whose source owner is the calling module
+          const world = yield* intakeWorld(yield* makeRuntimeDatabase(), {
+            types: [fixtureType({ sourceOwner: SOURCE_MODULE })],
+          });
+          const request = communicationRequest({
+            bindings: [originalRecipient('customer-1')],
+            occurrenceId: 'portal-auth-issuance-1',
+            sourceModule: SOURCE_MODULE,
+            tenantId: world.tenantId,
+          });
+          const accepted = decided(
+            yield* world.runner.submit(world.tenantId, request, '00000000-0000-4000-8000-0000000000d1', SOURCE_MODULE),
+          );
+          expect(accepted.decision.kind).toBe('MESSAGE_INTENTS');
+          // the same request delivered by a worker of another module: its claimed source is not the verified caller
+          const failure = yield* Effect.flip(
+            world.runner.submit(world.tenantId, request, '00000000-0000-4000-8000-0000000000d2', 'payment.core'),
+          );
+          expect(Schema.is(CommunicationRequestSourceMismatch)(failure)).toBe(true);
+          // a NEW request claimed by another module is refused before anything is stored: only the first request exists
+          const foreign = communicationRequest({
+            bindings: [originalRecipient('customer-1')],
+            occurrenceId: 'portal-auth-issuance-2',
+            sourceModule: SOURCE_MODULE,
+            tenantId: world.tenantId,
+          });
+          expect(
+            Schema.is(CommunicationRequestSourceMismatch)(
+              yield* Effect.flip(
+                world.runner.submit(world.tenantId, foreign, '00000000-0000-4000-8000-0000000000d3', 'payment.core'),
+              ),
+            ),
+          ).toBe(true);
+          const stored = yield* world.read((transaction) =>
+            transaction.select({ requestId: communicationRequests.requestId }).from(communicationRequests),
+          );
+          expect(stored).toEqual([{ requestId: accepted.requestId }]);
+        }),
+    );
+  },
+);

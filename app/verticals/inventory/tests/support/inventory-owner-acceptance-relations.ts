@@ -146,7 +146,7 @@ export const runStockSharingLifecycleAcceptance = Effect.gen(function* runStockS
     resourceType: 'core.identity.legal-entity',
     tenantId,
   } as const;
-  const input = Schema.decodeUnknownSync(EstablishStockSharingEligibilityInputSchema)({
+  const input = yield* Schema.decodeUnknownEffect(EstablishStockSharingEligibilityInputSchema)({
     effectiveFrom: firstInstant,
     scope: {
       customerConfigurationId,
@@ -165,7 +165,7 @@ export const runStockSharingLifecycleAcceptance = Effect.gen(function* runStockS
       storefrontRef: { appId: 'acceptance-storefront', tenantId },
     },
   });
-  const context = Schema.decodeUnknownSync(TrustedCurrentCommercePurchasingContextSchema)({
+  const context = yield* Schema.decodeUnknownEffect(TrustedCurrentCommercePurchasingContextSchema)({
     ...input.subject,
     commerceMarketRef: input.subject.commerceMarketRef,
     customerConfigurationId,
@@ -259,7 +259,7 @@ const makeBindingPersistence = (initial: CatalogToStockBinding) =>
 
 /** Corrects only the relation target while retaining both Stock Items' intrinsic meanings. */
 export const runBindingCorrectionMeaningAcceptance = Effect.gen(function* runBindingCorrectionMeaningAcceptance() {
-  const originalItem = Schema.decodeUnknownSync(StockItemSchema)({
+  const originalItem = yield* Schema.decodeUnknownEffect(StockItemSchema)({
     createdAt: firstInstant,
     exactSelectionMeaning,
     lifecycle: 'CURRENT',
@@ -273,11 +273,11 @@ export const runBindingCorrectionMeaningAcceptance = Effect.gen(function* runBin
     },
     unitRef,
   });
-  const replacementItem = Schema.decodeUnknownSync(StockItemSchema)({
+  const replacementItem = yield* Schema.decodeUnknownEffect(StockItemSchema)({
     ...originalItem,
     stockItemRef: { ...originalItem.stockItemRef, resourceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2' },
   });
-  const originalBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+  const originalBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
     bindingRef: {
       moduleId: inventoryModuleId,
       resourceId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',
@@ -296,7 +296,7 @@ export const runBindingCorrectionMeaningAcceptance = Effect.gen(function* runBin
     makeBindingId: () => originalBinding.bindingRef.resourceId,
     now: Effect.succeed(secondInstant),
   });
-  const candidate = Schema.decodeUnknownSync(CatalogToStockBindingCandidateSchema)({
+  const candidate = yield* Schema.decodeUnknownEffect(CatalogToStockBindingCandidateSchema)({
     catalogSelection: selection,
     exactSelectionMeaning,
     stockItem: replacementItem,
@@ -305,7 +305,7 @@ export const runBindingCorrectionMeaningAcceptance = Effect.gen(function* runBin
   const replacementMeaning = { ...replacementItem.exactSelectionMeaning };
 
   const correctedBinding = yield* lifecycle.correct(
-    Schema.decodeUnknownSync(CatalogToStockBindingCorrectionInputSchema)({
+    yield* Schema.decodeUnknownEffect(CatalogToStockBindingCorrectionInputSchema)({
       candidate,
       evidence: { authority: 'INVENTORY_BINDING_OWNER', ownerEvidenceRef: 'binding-correction:acceptance' },
     }),
@@ -335,7 +335,7 @@ const sameExternalKey = (left: ExternalStockKey, right: ExternalStockKey) =>
 
 /** Proves delayed backend-A evidence remains historical after backend B owns Current truth. */
 export const runExternalIssuerCutoverAcceptance = Effect.gen(function* runExternalIssuerCutoverAcceptance() {
-  const selectedConfiguration = Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)({
+  const selectedConfiguration = yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationSchema)({
     configurationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
     customerConfigurationId,
     revision: 1,
@@ -406,7 +406,7 @@ export const runExternalIssuerCutoverAcceptance = Effect.gen(function* runExtern
         ),
       ),
   });
-  const position = Schema.decodeUnknownSync(StockPositionSchema)({
+  const position = yield* Schema.decodeUnknownEffect(StockPositionSchema)({
     createdAt: firstInstant,
     endedAt: null,
     lifecycle: 'CURRENT',
@@ -420,7 +420,7 @@ export const runExternalIssuerCutoverAcceptance = Effect.gen(function* runExtern
     revision: 1,
     scope: { customerConfigurationId, stockItemRef: itemRef, stockLocationRef: locationRef, unitRef },
   });
-  const proposal = Schema.decodeUnknownSync(InventorySourceAssertionProposalSchema)({
+  const proposal = yield* Schema.decodeUnknownEffect(InventorySourceAssertionProposalSchema)({
     assertionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb7',
     businessObservedAt: firstInstant,
     coverage: [],

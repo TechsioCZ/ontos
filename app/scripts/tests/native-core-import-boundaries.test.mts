@@ -183,77 +183,81 @@ const fixture = Effect.fn(function* nativeCoreImportFixture(source: string, decl
 
 const check = (root: string) =>
   checkModuleEntrypointBoundaries(root).pipe(
-    Effect.provide(NodeServices.layer),
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ ULTRAMODERN_SOURCE_REVISION: 'working-tree' }))),
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown({ ULTRAMODERN_SOURCE_REVISION: 'working-tree' }),
+    ),
   );
 
 // Owners enrol worker hosts through the published `@app/core-runtime/outbox/worker` entry and never import a
 // `db/` subpath of a workspace library, published or not (main's cross-vertical private-import rule).
-for (const [name, source] of [
-  [
-    'the published Core Outbox worker enrolment subpath',
-    "import type { WorkerEnrollment as Enrollment } from '@app/core-runtime/outbox/worker';\nexport type OwnerEnrollment = Enrollment;\n",
-  ],
-  [
-    'a published non-owner workspace subpath without a Core-name exemption',
-    "export type { Contract as RuntimeContract } from '@app/runtime-support/contract';\n",
-  ],
-] as const) {
-  it.live(`accepts ${name}`, () =>
-    Effect.gen(function* acceptsPublishedLibrary() {
-      const root = yield* fixture(source, true);
-      yield* check(root);
-    }),
-  );
-}
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  for (const [name, source] of [
+    [
+      'the published Core Outbox worker enrolment subpath',
+      "import type { WorkerEnrollment as Enrollment } from '@app/core-runtime/outbox/worker';\nexport type OwnerEnrollment = Enrollment;\n",
+    ],
+    [
+      'a published non-owner workspace subpath without a Core-name exemption',
+      "export type { Contract as RuntimeContract } from '@app/runtime-support/contract';\n",
+    ],
+  ] as const) {
+    suite.effect(`accepts ${name}`, () =>
+      Effect.gen(function* acceptsPublishedLibrary() {
+        const root = yield* fixture(source, true);
+        yield* check(root);
+      }),
+    );
+  }
 
-for (const [name, source, declaredOwner] of [
-  [
-    'the published Core identity-manifest db subpath',
-    "import type { DatabaseRoleGrants as Grants } from '@app/core-runtime/db/database-identity-manifest';\nexport type OwnerGrants = Grants;\n",
-    true,
-  ],
-  [
-    'a published non-owner workspace db subpath',
-    "export type { Contract as DatabaseContract } from '@app/runtime-support/db/contract';\n",
-    true,
-  ],
-  [
-    'an unpublished Core subpath even when its file exists',
-    "import { secret } from '@app/core-runtime/db/unpublished';\n",
-    true,
-  ],
-  [
-    'an unknown private package instead of assuming it is a library',
-    "import value from '@app/billing/src/handlers/private.ts';\n",
-    true,
-  ],
-  [
-    'a direct sibling owner implementation with a local binding alias',
-    "import { executePrivate as run } from '../../tax/src/handlers/private.ts';\n",
-    true,
-  ],
-  ['a relative foreign reexport', "export { executePrivate as run } from '../../tax/shared/contracts.ts';\n", true],
-  [
-    'a renamed owner package barrel with a local binding alias',
-    "import { executePrivate as run } from '@contracts/renamed-tax/contracts';\n",
-    true,
-  ],
-  [
-    'an arbitrary published owner export',
-    "import { arbitrary as run } from '@contracts/renamed-tax/arbitrary';\n",
-    true,
-  ],
-  [
-    'an undeclared owner export through a renamed package',
-    "export { arbitrary as run } from '@contracts/renamed-tax/arbitrary';\n",
-    false,
-  ],
-] as const) {
-  it.live(`rejects ${name}`, () =>
-    Effect.gen(function* rejectsPrivateOrUnprovenSource() {
-      const root = yield* fixture(source, declaredOwner);
-      expect(Predicate.isTagged(yield* Effect.flip(check(root)), 'ModuleEntrypointBoundaryError')).toBe(true);
-    }),
-  );
-}
+  for (const [name, source, declaredOwner] of [
+    [
+      'the published Core identity-manifest db subpath',
+      "import type { DatabaseRoleGrants as Grants } from '@app/core-runtime/db/database-identity-manifest';\nexport type OwnerGrants = Grants;\n",
+      true,
+    ],
+    [
+      'a published non-owner workspace db subpath',
+      "export type { Contract as DatabaseContract } from '@app/runtime-support/db/contract';\n",
+      true,
+    ],
+    [
+      'an unpublished Core subpath even when its file exists',
+      "import { secret } from '@app/core-runtime/db/unpublished';\n",
+      true,
+    ],
+    [
+      'an unknown private package instead of assuming it is a library',
+      "import value from '@app/billing/src/handlers/private.ts';\n",
+      true,
+    ],
+    [
+      'a direct sibling owner implementation with a local binding alias',
+      "import { executePrivate as run } from '../../tax/src/handlers/private.ts';\n",
+      true,
+    ],
+    ['a relative foreign reexport', "export { executePrivate as run } from '../../tax/shared/contracts.ts';\n", true],
+    [
+      'a renamed owner package barrel with a local binding alias',
+      "import { executePrivate as run } from '@contracts/renamed-tax/contracts';\n",
+      true,
+    ],
+    [
+      'an arbitrary published owner export',
+      "import { arbitrary as run } from '@contracts/renamed-tax/arbitrary';\n",
+      true,
+    ],
+    [
+      'an undeclared owner export through a renamed package',
+      "export { arbitrary as run } from '@contracts/renamed-tax/arbitrary';\n",
+      false,
+    ],
+  ] as const) {
+    suite.effect(`rejects ${name}`, () =>
+      Effect.gen(function* rejectsPrivateOrUnprovenSource() {
+        const root = yield* fixture(source, declaredOwner);
+        expect(Predicate.isTagged(yield* Effect.flip(check(root)), 'ModuleEntrypointBoundaryError')).toBe(true);
+      }),
+    );
+  }
+});

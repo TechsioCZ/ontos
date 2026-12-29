@@ -548,7 +548,7 @@ describe('owner reads that answer a whole unit per request', () => {
         {
           admission: owner.admission,
           routeScope: route,
-          rows: Schema.decodeUnknownSync(SymmyStockRowsSchema)(
+          rows: yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)(
             unit.map((index) => ({
               businessObservedAt: at,
               itemKey: String(index),
@@ -586,7 +586,7 @@ describe('owner reads that answer a whole unit per request', () => {
         {
           admission: owner.admission,
           routeScope: route,
-          rows: Schema.decodeUnknownSync(SymmyStockRowsSchema)(
+          rows: yield* Schema.decodeUnknownEffect(SymmyStockRowsSchema)(
             ['1', '2'].map((itemKey) => ({
               businessObservedAt: at,
               itemKey,
@@ -640,7 +640,7 @@ describe('owner reads that answer a whole unit per request', () => {
 
   it.effect('tells a first code of another route from a route that may not read, in at most two more reads', () =>
     Effect.gen(function* forbiddenGroups() {
-      const groups = Schema.decodeUnknownSync(SymmyCustomerGroupRowsSchema)(unit.map(groupRow));
+      const groups = yield* Schema.decodeUnknownEffect(SymmyCustomerGroupRowsSchema)(unit.map(groupRow));
       const factsFrom = (owner: ReturnType<typeof owners>) =>
         readSymmyCustomerGroupDefinitionFacts(
           { admission: owner.admission, groups, routeScope: route },
@@ -683,7 +683,7 @@ describe('owner reads that answer a whole unit per request', () => {
         {
           admission: owner.admission,
           membershipRoute: route,
-          rows: Schema.decodeUnknownSync(SymmyGroupCustomerRowsSchema)(
+          rows: yield* Schema.decodeUnknownEffect(SymmyGroupCustomerRowsSchema)(
             unit.map((index) => ({ customerId: `customer-${index}` })),
           ),
         },

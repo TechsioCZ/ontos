@@ -135,118 +135,120 @@ describe('governed Product historical lookup', () => {
     );
   });
 
-  it.effect('preserves an old locale through public history query decode, Read, and response encoding', () =>
-    Effect.gen(function* exactStoredLocaleBoundary() {
-      const request = Schema.decodeUnknownSync(ProductHistoryRequestSchema)({ locale: 'cs-cz', productRef });
-      const response = yield* readProductHistory(request, tenantId, historyServices);
-      const encoded = Schema.encodeSync(ProductHistoryResponseSchema)(response);
-      const decoded = Schema.decodeUnknownSync(ProductHistoryResponseSchema)(encoded);
-      expect(decoded.localizedRevisions?.map(({ locale }) => locale)).toEqual(['cs-cz', 'cs-cz']);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('preserves an old locale through public history query decode, Read, and response encoding', () =>
+      Effect.gen(function* exactStoredLocaleBoundary() {
+        const request = yield* Schema.decodeUnknownEffect(ProductHistoryRequestSchema)({ locale: 'cs-cz', productRef });
+        const response = yield* readProductHistory(request, tenantId, historyServices);
+        const encoded = yield* Schema.encodeEffect(ProductHistoryResponseSchema)(response);
+        const decoded = yield* Schema.decodeUnknownEffect(ProductHistoryResponseSchema)(encoded);
+        expect(decoded.localizedRevisions?.map(({ locale }) => locale)).toEqual(['cs-cz', 'cs-cz']);
+      }),
+    );
 
-  it.effect('returns the exact retained revision, not a Current replacement', () =>
-    Effect.gen(function* foundRevision() {
-      const response = yield* readProductHistory(
-        {
-          productRef,
-          revisionReference: firstReference,
-        },
-        tenantId,
-        historyServices,
-      );
-      expect(response.lookup?.kind).toBe('FOUND');
-      if (response.lookup?.kind === 'FOUND') {
-        expect(response.lookup.evidence.retained).toMatchObject({
-          description: 'Original description',
-          historical: true,
-          kind: 'PRODUCT',
-          lifecycle: 'DRAFT',
-          name: 'Original name',
-        });
-        expect(response.lookup.evidence.reference).toEqual(firstReference);
-        expect(response.lookup.evidence.evidenceRefs).toEqual(['evidence:original']);
-        expect(response.lookup.evidence.retained).not.toHaveProperty('catalogReady');
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('returns MISSING for an absent exact revision and rejects a foreign Tenant', () =>
-    Effect.gen(function* missingRevision() {
-      const response = yield* readProductHistory(
-        {
-          productRef,
-          revisionReference: Schema.decodeUnknownSync(ProductRevisionReferenceSchema)({
-            resourceRef: productRef,
-            revision: 2,
-            revisionId: '55555555-5555-4555-8555-555555555555',
-          }),
-        },
-        tenantId,
-        historyServices,
-      );
-      expect(response.lookup?.kind).toBe('MISSING');
-      const foreign = yield* readProductHistory(
-        {
-          productRef: { ...productRef, tenantId: '99999999-9999-4999-8999-999999999999' },
-        },
-        tenantId,
-        historyServices,
-      ).pipe(Effect.catchTag('ReadHandlerNotFound', (error) => Effect.succeed(error)));
-      expect(Schema.is(ReadHandlerNotFound)(foreign)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('returns exact locale-qualified rename revisions without substituting Current text', () =>
-    Effect.gen(function* localizedRename() {
-      const response = yield* readProductHistory(
-        { locale: 'cs-CZ', productRef, revisionReference: firstReference },
-        tenantId,
-        historyServices,
-      );
-      expect(response.history.revisions.map(({ description, name }) => ({ description, name }))).toEqual([
-        { description: 'Original description', name: 'Original name' },
-        { description: 'Current description', name: 'Current name' },
-      ]);
-      expect(response.localizedRevisions?.map(({ name, revision }) => ({ name, revision }))).toEqual([
-        { name: 'Starý název', revision: 1 },
-        { name: 'Nový název', revision: 2 },
-      ]);
-      expect(response.lookup?.kind).toBe('FOUND');
-      if (response.lookup?.kind === 'FOUND') {
-        expect(response.lookup.evidence.retained).toMatchObject({
-          description: 'Original description',
-          name: 'Original name',
-        });
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('keeps the old Product reference historical after retirement', () =>
-    Effect.gen(function* retiredProduct() {
-      const retiredHistory = Schema.decodeUnknownSync(ProductHistorySchema)({
-        ...history,
-        lifecycle: [
+    suite.effect('returns the exact retained revision, not a Current replacement', () =>
+      Effect.gen(function* foundRevision() {
+        const response = yield* readProductHistory(
           {
-            actionInvocationId,
-            effectiveAt: '2026-09-18T12:00:00.000Z',
-            event: 'RETIRED',
             productRef,
-            reason: 'Discontinued',
-            recordedAt: '2026-09-18T12:00:00.000Z',
+            revisionReference: firstReference,
           },
-        ],
-      });
-      const response = yield* readProductHistory(
-        { locale: 'cs-CZ', productRef, revisionReference: firstReference },
-        tenantId,
-        { ...historyServices, getHistory: () => Effect.succeed(Option.some(retiredHistory)) },
-      );
-      expect(response.history.lifecycle[0]?.event).toBe('RETIRED');
-      expect(response.lookup?.kind).toBe('FOUND');
-      if (response.lookup?.kind === 'FOUND') {
-        expect(response.lookup.evidence.retained.lifecycle).toBe('DRAFT');
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+          tenantId,
+          historyServices,
+        );
+        expect(response.lookup?.kind).toBe('FOUND');
+        if (response.lookup?.kind === 'FOUND') {
+          expect(response.lookup.evidence.retained).toMatchObject({
+            description: 'Original description',
+            historical: true,
+            kind: 'PRODUCT',
+            lifecycle: 'DRAFT',
+            name: 'Original name',
+          });
+          expect(response.lookup.evidence.reference).toEqual(firstReference);
+          expect(response.lookup.evidence.evidenceRefs).toEqual(['evidence:original']);
+          expect(response.lookup.evidence.retained).not.toHaveProperty('catalogReady');
+        }
+      }),
+    );
+
+    suite.effect('returns MISSING for an absent exact revision and rejects a foreign Tenant', () =>
+      Effect.gen(function* missingRevision() {
+        const response = yield* readProductHistory(
+          {
+            productRef,
+            revisionReference: yield* Schema.decodeUnknownEffect(ProductRevisionReferenceSchema)({
+              resourceRef: productRef,
+              revision: 2,
+              revisionId: '55555555-5555-4555-8555-555555555555',
+            }),
+          },
+          tenantId,
+          historyServices,
+        );
+        expect(response.lookup?.kind).toBe('MISSING');
+        const foreign = yield* readProductHistory(
+          {
+            productRef: { ...productRef, tenantId: '99999999-9999-4999-8999-999999999999' },
+          },
+          tenantId,
+          historyServices,
+        ).pipe(Effect.catchTag('ReadHandlerNotFound', (error) => Effect.succeed(error)));
+        expect(Schema.is(ReadHandlerNotFound)(foreign)).toBe(true);
+      }),
+    );
+
+    suite.effect('returns exact locale-qualified rename revisions without substituting Current text', () =>
+      Effect.gen(function* localizedRename() {
+        const response = yield* readProductHistory(
+          { locale: 'cs-CZ', productRef, revisionReference: firstReference },
+          tenantId,
+          historyServices,
+        );
+        expect(response.history.revisions.map(({ description, name }) => ({ description, name }))).toEqual([
+          { description: 'Original description', name: 'Original name' },
+          { description: 'Current description', name: 'Current name' },
+        ]);
+        expect(response.localizedRevisions?.map(({ name, revision }) => ({ name, revision }))).toEqual([
+          { name: 'Starý název', revision: 1 },
+          { name: 'Nový název', revision: 2 },
+        ]);
+        expect(response.lookup?.kind).toBe('FOUND');
+        if (response.lookup?.kind === 'FOUND') {
+          expect(response.lookup.evidence.retained).toMatchObject({
+            description: 'Original description',
+            name: 'Original name',
+          });
+        }
+      }),
+    );
+
+    suite.effect('keeps the old Product reference historical after retirement', () =>
+      Effect.gen(function* retiredProduct() {
+        const retiredHistory = yield* Schema.decodeUnknownEffect(ProductHistorySchema)({
+          ...history,
+          lifecycle: [
+            {
+              actionInvocationId,
+              effectiveAt: '2026-09-18T12:00:00.000Z',
+              event: 'RETIRED',
+              productRef,
+              reason: 'Discontinued',
+              recordedAt: '2026-09-18T12:00:00.000Z',
+            },
+          ],
+        });
+        const response = yield* readProductHistory(
+          { locale: 'cs-CZ', productRef, revisionReference: firstReference },
+          tenantId,
+          { ...historyServices, getHistory: () => Effect.succeed(Option.some(retiredHistory)) },
+        );
+        expect(response.history.lifecycle[0]?.event).toBe('RETIRED');
+        expect(response.lookup?.kind).toBe('FOUND');
+        if (response.lookup?.kind === 'FOUND') {
+          expect(response.lookup.evidence.retained.lifecycle).toBe('DRAFT');
+        }
+      }),
+    );
+  });
 });

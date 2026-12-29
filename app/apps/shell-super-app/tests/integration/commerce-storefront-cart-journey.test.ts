@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makeExternalIdentityProviderDeployment } from '../../api/auth/external-identity-provider-deployment.ts';
@@ -110,7 +110,7 @@ const guestJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
 
       // 3. Read back, retry, conflict, change, remove.
       yield* exerciseCart(world, { added, firstSend: { bearer }, idempotencyKey, market, reply: add.text });
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -172,11 +172,11 @@ const retailJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
         market: `marketId=${world.marketId}`,
         reply: add.text,
       });
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
+it.layer(Layer.merge(accessAdminTemplateLayer, platform), { excludeTestServices: true, timeout: '300 seconds' })(
   'the composed Cart journeys',
   (suite) => {
     describe('Guest', () => {

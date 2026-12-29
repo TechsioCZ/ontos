@@ -16,8 +16,8 @@ import { sql } from 'drizzle-orm';
 import { ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { NetAddress } from 'effect/net';
-import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it } from 'effect-rstest';
+
+import { expect, it } from 'effect-rstest';
 
 import { makePromotionApiRuntime } from '../../api/index.ts';
 import { PromotionEvaluationRequestSchema } from '../../shared/apis/preview-promotions.ts';
@@ -60,7 +60,7 @@ const CAPABILITIES = [
   'commerce.promotion.verify-promotion-proof.read',
 ];
 const wallClock = DateTime.nowAsDate.pipe(Effect.map(DateTime.fromDateUnsafe));
-const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer);
+
 const serveComposition = Effect.fnUntraced(function* serveComposition(compositionDocument: string) {
   const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
   yield* server.serve(
@@ -423,489 +423,498 @@ const currentSet = <E, R>(answer: Effect.Effect<VerifyPromotionProofResponse, E,
     ),
   );
 
-describe('Promotion proof issue and verify for Pricing, through the production assembly', () => {
-  it.live(
-    'answers typed unavailable for an installed Promotion without a fact owner and stores no proof',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* ownerless() {
-          const world = yield* setup();
-          const fetcher = yield* world.mount(unownedBasisPartyFacts);
-          const call = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-            effect.pipe(Effect.provideService(FetchHttpClient.Fetch, fetcher));
-          const issue = Effect.fnUntraced(function* issue(channelId: 'B2B' | 'B2C') {
-            const request = yield* purchaseFor(world, channelId, { product: [] }, [randomUUID()]);
-            return yield* problemOf(
-              call(
-                executeIssuePromotionProofWithAuthorization(
-                  {
-                    pricingBasis: yield* basisFor(request, ['100']),
-                    reason: 'Ownerless facts',
-                    request,
-                    stage: 'MERCHANDISE',
-                  },
-                  world.credential({ caller: 'pricing' }),
-                  randomUUID(),
-                  world.options(),
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })(
+  'Promotion proof issue and verify for Pricing, through the production assembly',
+  (suite) => {
+    suite.effect(
+      'answers typed unavailable for an installed Promotion without a fact owner and stores no proof',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* ownerless() {
+            const world = yield* setup();
+            const fetcher = yield* world.mount(unownedBasisPartyFacts);
+            const call = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              effect.pipe(Effect.provideService(FetchHttpClient.Fetch, fetcher));
+            const issue = Effect.fnUntraced(function* issue(channelId: 'B2B' | 'B2C') {
+              const request = yield* purchaseFor(world, channelId, { product: [] }, [randomUUID()]);
+              return yield* problemOf(
+                call(
+                  executeIssuePromotionProofWithAuthorization(
+                    {
+                      pricingBasis: yield* basisFor(request, ['100']),
+                      reason: 'Ownerless facts',
+                      request,
+                      stage: 'MERCHANDISE',
+                    },
+                    world.credential({ caller: 'pricing' }),
+                    randomUUID(),
+                    world.options(),
+                  ),
                 ),
-              ),
-            );
-          });
-          // B2C resolves to GROSS, which nobody publishes; B2B has no agreement or buyer VAT owner.
-          expect(yield* issue('B2C')).toMatchObject({ code: 'UNAVAILABLE', status: 503 });
-          expect(yield* issue('B2B')).toMatchObject({ code: 'UNAVAILABLE', status: 503 });
-          expect(yield* world.proofCount).toBe(0);
-        }),
-      ).pipe(Effect.provide(services)),
-    90_000,
-  );
+              );
+            });
+            // B2C resolves to GROSS, which nobody publishes; B2B has no agreement or buyer VAT owner.
+            expect(yield* issue('B2C')).toMatchObject({ code: 'UNAVAILABLE', status: 503 });
+            expect(yield* issue('B2B')).toMatchObject({ code: 'UNAVAILABLE', status: 503 });
+            expect(yield* world.proofCount).toBe(0);
+          }),
+        ),
+      90_000,
+    );
 
-  it.live(
-    'answers a price question without a handle and stores nothing',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* priceQuestion() {
-          const world = yield* setup();
-          const ownerless = yield* world.mount(unownedBasisPartyFacts);
-          const owned = yield* world.mount(agreementSource().port);
-          const ask = Effect.fnUntraced(function* ask(
-            fetcher: typeof fetch,
-            request: PromotionEvaluationRequest,
-            pricingBasis?: PricingPromotionSourceBasis,
-          ) {
-            return yield* executeVerifyPromotionProofWithAuthorization(
-              pricingBasis === undefined ? { request } : { pricingBasis, request },
-              world.credential({ caller: 'pricing' }),
-              randomUUID(),
-              world.options(),
-            ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetcher));
-          });
-          const retail = yield* purchaseFor(world, 'B2C', { product: [] }, [randomUUID()]);
-          const business = yield* purchaseFor(world, 'B2B', { product: [] }, [randomUUID()]);
-          const absent = { claim: 'NO_APPLICABLE_OFFER', ownerModuleId: 'commerce.promotion' };
-          // No offer exists: neither channel needs a basis fact nobody owns.
-          expect(yield* ask(ownerless, retail)).toMatchObject(absent);
-          expect(yield* ask(ownerless, business)).toMatchObject(absent);
-          yield* publishOffers(world, ownerless);
-          // The offers are scoped to B2B, so the retail purchase is still reached by none.
-          expect(yield* ask(ownerless, retail)).toMatchObject(absent);
-          // A reachable offer needs the basis; without its owner there is no answer, never absence.
-          expect(yield* problemOf(ask(ownerless, business))).toMatchObject({
-            reasonCode: 'BASIS_MISSING',
-            status: 503,
-          });
-
-          const basis = yield* basisFor(business, ['1000']);
-          const first = yield* currentSet(ask(owned, business, basis));
-          const again = yield* currentSet(ask(owned, business, basis));
-          expect(first.applicationSet.applications.map(({ appliedBenefit }) => appliedBenefit)).toEqual(['400']);
-          expect(again.proofId).toBe(first.proofId);
-          expect(again.applicationSet).toEqual(first.applicationSet);
-          expect(yield* world.proofCount).toBe(0);
-        }),
-      ).pipe(Effect.provide(services)),
-    120_000,
-  );
-
-  it.live(
-    'answers a known Voucher rejection as a 422 with its code and a changed or re-ordered choice as another answer',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* voucherChoicesThroughTheOwner() {
-          const world = yield* setup();
-          const owned = yield* world.mount(agreementSource().port);
-          const offers = yield* publishOffers(world, owned);
-          const occurrenceIds = [randomUUID(), randomUUID()].toSorted();
-          const [a, b] = occurrenceIds;
-          const [voucherA, voucherB] = offers.vouchers;
-          const ask = Effect.fnUntraced(function* ask(request: PromotionEvaluationRequest, amounts: readonly string[]) {
-            return yield* executeVerifyPromotionProofWithAuthorization(
-              { pricingBasis: yield* basisFor(request, amounts), request },
-              world.credential({ caller: 'pricing' }),
-              randomUUID(),
-              world.options(),
-            ).pipe(Effect.provideService(FetchHttpClient.Fetch, owned));
-          });
-          const choiceOf = (first: string | undefined, second: string | undefined) => ({
-            product: [
-              { occurrenceId: a ?? '', voucherId: first ?? '' },
-              { occurrenceId: b ?? '', voucherId: second ?? '' },
-            ],
-          });
-          const amounts = ['500', '2000'];
-          const percentOnA = yield* currentSet(
-            ask(yield* purchaseFor(world, 'B2B', choiceOf(voucherA, voucherB), occurrenceIds), amounts),
-          );
-          // Voucher A is a percentage, Voucher B a fixed amount: swapping them changes what each line receives.
-          const swapped = yield* currentSet(
-            ask(yield* purchaseFor(world, 'B2B', choiceOf(voucherB, voucherA), occurrenceIds), amounts),
-          );
-          const benefits = (answer: typeof percentOnA) =>
-            answer.applicationSet.applications
-              .filter(({ layer }) => layer === 'PRODUCT')
-              .map(({ appliedBenefit, occurrenceId }) => `${occurrenceId}:${appliedBenefit}`);
-          expect(benefits(percentOnA)).not.toEqual(benefits(swapped));
-          // A Voucher this Tenant does not know: the code Pricing classifies on is on the problem the owner answers.
-          const unknown = yield* problemOf(
-            ask(yield* purchaseFor(world, 'B2B', choiceOf(randomUUID(), voucherB), occurrenceIds), amounts),
-          );
-          expect(unknown).toMatchObject({ reasonCode: 'UNKNOWN_CODE', status: 422 });
-        }),
-      ).pipe(Effect.provide(services)),
-    120_000,
-  );
-
-  it.live(
-    'issues one attributable application set from Pricing’s basis, replays it and refuses changed material',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* handoff() {
-          const world = yield* setup();
-          const facts = agreementSource();
-          const fetcher = yield* world.mount(facts.port);
-          const call = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-            effect.pipe(Effect.provideService(FetchHttpClient.Fetch, fetcher));
-          const offers = yield* publishOffers(world, fetcher);
-          const occurrenceIds = [randomUUID(), randomUUID(), randomUUID()].toSorted();
-          const [a, b, c] = occurrenceIds;
-          const [voucherA, voucherB, voucherC] = offers.vouchers;
-          const request = yield* purchaseFor(
-            world,
-            'B2B',
-            {
-              product: [
-                { occurrenceId: a ?? '', voucherId: voucherA ?? '' },
-                { occurrenceId: b ?? '', voucherId: voucherB ?? '' },
-                { occurrenceId: c ?? '', voucherId: voucherC ?? '' },
-              ],
-            },
-            occurrenceIds,
-          );
-          const amounts = ['1.05', '1000', '-100'];
-          const basis = yield* basisFor(request, amounts);
-          const issue = (
-            pricingBasis: PricingPromotionSourceBasis | undefined,
-            caller?: 'pricing' | 'promotion',
-            options = world.options(),
-          ) => {
-            const payload = { reason: 'Handoff issue', request, stage: 'MERCHANDISE' as const };
-            return call(
-              executeIssuePromotionProofWithAuthorization(
-                pricingBasis === undefined ? payload : { ...payload, pricingBasis },
-                world.credential(caller === undefined ? {} : { caller }),
+    suite.effect(
+      'answers a price question without a handle and stores nothing',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* priceQuestion() {
+            const world = yield* setup();
+            const ownerless = yield* world.mount(unownedBasisPartyFacts);
+            const owned = yield* world.mount(agreementSource().port);
+            const ask = Effect.fnUntraced(function* ask(
+              fetcher: typeof fetch,
+              request: PromotionEvaluationRequest,
+              pricingBasis?: PricingPromotionSourceBasis,
+            ) {
+              return yield* executeVerifyPromotionProofWithAuthorization(
+                pricingBasis === undefined ? { request } : { pricingBasis, request },
+                world.credential({ caller: 'pricing' }),
                 randomUUID(),
-                options,
-              ),
-            );
-          };
-          // Only the Pricing module may state Pricing's values, and only Pricing may call for a delegate.
-          expect(yield* problemOf(issue(basis))).toMatchObject({ code: 'INVALID_CONTEXT', status: 422 });
-          expect(yield* problemOf(issue(basis, 'promotion'))).toMatchObject({ status: 403 });
-          expect(yield* problemOf(issue(undefined, 'pricing'))).toMatchObject({ code: 'UNAVAILABLE', status: 503 });
-          expect(yield* world.proofCount).toBe(0);
+                world.options(),
+              ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetcher));
+            });
+            const retail = yield* purchaseFor(world, 'B2C', { product: [] }, [randomUUID()]);
+            const business = yield* purchaseFor(world, 'B2B', { product: [] }, [randomUUID()]);
+            const absent = { claim: 'NO_APPLICABLE_OFFER', ownerModuleId: 'commerce.promotion' };
+            // No offer exists: neither channel needs a basis fact nobody owns.
+            expect(yield* ask(ownerless, retail)).toMatchObject(absent);
+            expect(yield* ask(ownerless, business)).toMatchObject(absent);
+            yield* publishOffers(world, ownerless);
+            // The offers are scoped to B2B, so the retail purchase is still reached by none.
+            expect(yield* ask(ownerless, retail)).toMatchObject(absent);
+            // A reachable offer needs the basis; without its owner there is no answer, never absence.
+            expect(yield* problemOf(ask(ownerless, business))).toMatchObject({
+              reasonCode: 'BASIS_MISSING',
+              status: 503,
+            });
 
-          const transport = world.options();
-          const handle = yield* issue(basis, 'pricing', transport);
-          // A retry under the same key answers the original handle and issues nothing new.
-          expect(yield* issue(basis, 'pricing', transport)).toEqual(handle);
-          expect(yield* world.proofCount).toBe(1);
-          if (!('proofId' in handle)) {
-            return yield* Effect.die('Issue must answer a handle');
-          }
+            const basis = yield* basisFor(business, ['1000']);
+            const first = yield* currentSet(ask(owned, business, basis));
+            const again = yield* currentSet(ask(owned, business, basis));
+            expect(first.applicationSet.applications.map(({ appliedBenefit }) => appliedBenefit)).toEqual(['400']);
+            expect(again.proofId).toBe(first.proofId);
+            expect(again.applicationSet).toEqual(first.applicationSet);
+            expect(yield* world.proofCount).toBe(0);
+          }),
+        ),
+      120_000,
+    );
 
-          const verify = (input: {
-            readonly basis?: PricingPromotionSourceBasis;
-            readonly caller?: 'pricing' | 'promotion';
-            readonly credential?: string;
-            readonly proofId?: string;
-            readonly request?: PromotionEvaluationRequest;
-            readonly tenantId?: string;
-          }) => {
-            const payload = {
-              handle: { proofId: input.proofId ?? handle.proofId, tenantId: input.tenantId ?? world.fixture.tenantId },
-              request: input.request ?? request,
-            };
-            return currentSet(
-              call(
-                executeVerifyPromotionProofWithAuthorization(
-                  input.basis === undefined ? payload : { ...payload, pricingBasis: input.basis },
-                  input.credential ?? world.credential(input.caller === undefined ? {} : { caller: input.caller }),
-                  randomUUID(),
-                  world.options(),
-                ),
-              ),
-            );
-          };
-          const unchangedLater = yield* basisFor(request, amounts);
-          const verified = yield* verify({ basis: unchangedLater, caller: 'pricing' });
-          const set = verified.applicationSet;
-          expect(verified.proofId).toBe(handle.proofId);
-          expect(set.basisMode).toBe('NET_TAX_EXCLUSIVE');
-          // Why NET, and why this cart offer won.
-          expect(set.basisSource).toEqual({ kind: 'SPECIFIC_AGREEMENT', reference: 'test-agreement', revision: '1' });
-          expect(set.cartRanking).toEqual({
-            orderedPromotionIds: [offers.winner, offers.runnerUp],
-            policyRevision: 1,
-          });
-          expect(set.completeness).toBe('COMPLETE_MERCHANDISE_MONETARY');
-          expect(set.shipping).toBe('UNRESOLVED');
-          expect(set.applications.map(({ layer }) => layer)).toEqual(['PRODUCT', 'PRODUCT', 'CART']);
-          const [productA, productB, cart] = set.applications;
-          expect(productA).toMatchObject({ appliedBenefit: '0.105', occurrenceId: a });
-          expect(productA?.voucherRef?.resourceId).toBe(voucherA);
-          expect(productB).toMatchObject({ appliedBenefit: '100', occurrenceId: b });
-          expect(cart?.promotionRef.resourceId).toBe(offers.winner);
-          expect(cart?.appliedBenefit).toBe('400');
-          // The negative line keeps its value and receives nothing; its own voucher is a proven non-benefit.
-          expect(cart?.allocations.map(({ occurrenceId }) => occurrenceId).toSorted()).toEqual([a, b]);
-          expect(set.lines.find(({ occurrenceId }) => occurrenceId === c)).toMatchObject({
-            exactRemainingAmount: '-100',
-            inputAmount: '-100',
-          });
-          expect(set.notApplicable).toEqual([
-            expect.objectContaining({ layer: 'PRODUCT', occurrenceId: c, reason: 'NO_POSITIVE_ELIGIBLE_BASIS' }),
-          ]);
-
-          const again = yield* verify({ basis: unchangedLater, caller: 'pricing' });
-          expect(again.proofId).toBe(handle.proofId);
-          expect(again.applicationSet).toEqual(set);
-          expect(yield* world.proofCount).toBe(1);
-
-          const stale = { reasonCode: 'STALE', status: 409 };
-          expect(
-            yield* problemOf(verify({ basis: yield* basisFor(request, ['1.05', '999', '-100']), caller: 'pricing' })),
-          ).toMatchObject(stale);
-          expect(
-            yield* problemOf(verify({ basis: yield* basisFor(request, amounts, '2'), caller: 'pricing' })),
-          ).toMatchObject(stale);
-          // A replay that states no basis stays an unavailability; the issue question's BASIS_MISSING is asserted below.
-          expect(yield* problemOf(verify({ caller: 'pricing' }))).toMatchObject({
-            reasonCode: 'UNAVAILABLE',
-            status: 503,
-          });
-          expect(yield* problemOf(verify({ basis }))).toMatchObject({ reasonCode: 'INVALID_CONTEXT', status: 422 });
-          expect(yield* problemOf(verify({ basis, caller: 'promotion' }))).toMatchObject({ status: 403 });
-          const missingOccurrence = { ...basis, lines: basis.lines.slice(0, 2) };
-          expect(yield* problemOf(verify({ basis: missingOccurrence, caller: 'pricing' }))).toMatchObject({
-            reasonCode: 'UNVERIFIABLE',
-            status: 503,
-          });
-          const otherContext = {
-            ...request,
-            purchase: {
-              ...request.purchase,
-              purchasingContext: { ...request.purchase.purchasingContext, contextRevision: '2' },
-            },
-          };
-          expect(yield* problemOf(verify({ basis, caller: 'pricing', request: otherContext }))).toMatchObject({
-            reasonCode: 'MISMATCH',
-            status: 422,
-          });
-          // The Voucher choices are part of the purchase the proof answers for: a changed slot is another candidate.
-          const swappedChoice = {
-            ...request,
-            voucherChoices: {
+    suite.effect(
+      'answers a known Voucher rejection as a 422 with its code and a changed or re-ordered choice as another answer',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* voucherChoicesThroughTheOwner() {
+            const world = yield* setup();
+            const owned = yield* world.mount(agreementSource().port);
+            const offers = yield* publishOffers(world, owned);
+            const occurrenceIds = [randomUUID(), randomUUID()].toSorted();
+            const [a, b] = occurrenceIds;
+            const [voucherA, voucherB] = offers.vouchers;
+            const ask = Effect.fnUntraced(function* ask(
+              request: PromotionEvaluationRequest,
+              amounts: readonly string[],
+            ) {
+              return yield* executeVerifyPromotionProofWithAuthorization(
+                { pricingBasis: yield* basisFor(request, amounts), request },
+                world.credential({ caller: 'pricing' }),
+                randomUUID(),
+                world.options(),
+              ).pipe(Effect.provideService(FetchHttpClient.Fetch, owned));
+            });
+            const choiceOf = (first: string | undefined, second: string | undefined) => ({
               product: [
-                { occurrenceId: a ?? '', voucherId: voucherB ?? '' },
-                { occurrenceId: b ?? '', voucherId: voucherA ?? '' },
-                { occurrenceId: c ?? '', voucherId: voucherC ?? '' },
+                { occurrenceId: a ?? '', voucherId: first ?? '' },
+                { occurrenceId: b ?? '', voucherId: second ?? '' },
               ],
-            },
-          };
-          expect(yield* problemOf(verify({ basis, caller: 'pricing', request: swappedChoice }))).toMatchObject({
-            reasonCode: 'MISMATCH',
-            status: 422,
-          });
-          const droppedChoice = {
-            ...request,
-            voucherChoices: { product: request.voucherChoices.product.slice(0, 2) },
-          };
-          expect(yield* problemOf(verify({ basis, caller: 'pricing', request: droppedChoice }))).toMatchObject({
-            reasonCode: 'MISMATCH',
-            status: 422,
-          });
-          expect(yield* problemOf(verify({ basis, caller: 'pricing', proofId: randomUUID() }))).toMatchObject({
-            reasonCode: 'FORGED',
-            status: 422,
-          });
-          facts.controls.evidenceRef = 'test-agreement-set:2';
-          expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
-          facts.controls.evidenceRef = 'test-agreement-set:1';
-          facts.controls.available = false;
-          expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject({
-            reasonCode: 'UNAVAILABLE',
-            status: 503,
-          });
-          facts.controls.available = true;
-
-          // The same evidence reference does not vouch for changed or expired party facts.
-          facts.controls.mode = 'GROSS_TAX_INCLUSIVE';
-          expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
-          facts.controls.mode = 'NET_TAX_EXCLUSIVE';
-          facts.controls.buyerVatStatus = 'REGISTERED';
-          expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
-          facts.controls.buyerVatStatus = 'UNKNOWN';
-          facts.controls.validForMinutes = 5;
-          expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
-          facts.controls.validForMinutes = -1;
-          expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject({
-            reasonCode: 'UNVERIFIABLE',
-            status: 503,
-          });
-          facts.controls.validForMinutes = 60;
-          expect((yield* verify({ basis: unchangedLater, caller: 'pricing' })).proofId).toBe(handle.proofId);
-
-          // A person holding the capability cannot re-verify: they may not state Pricing's basis.
-          expect(yield* problemOf(verify({}))).toMatchObject({ reasonCode: 'UNAVAILABLE', status: 503 });
-
-          const mismatch = { reasonCode: 'MISMATCH', status: 422 };
-          const otherLegalEntity = world.credential({
-            caller: 'pricing',
-            legalEntityId: world.fixture.secondaryLegalEntityId,
-          });
-          expect(yield* problemOf(verify({ basis, credential: otherLegalEntity }))).toMatchObject(mismatch);
-          // Another Tenant's caller, even naming its own Selling Legal Entity in the foreign purchase.
-          const foreign = yield* world.newTenant();
-          const foreignScope = {
-            ...request,
-            purchase: {
-              ...request.purchase,
-              commercialScope: { ...request.purchase.commercialScope, sellingLegalEntityId: foreign.legalEntityId },
-            },
-          };
-          const foreignCredential = () => world.credential({ caller: 'pricing', tenant: foreign });
-          expect(
-            yield* problemOf(verify({ basis, credential: foreignCredential(), request: foreignScope })),
-          ).toMatchObject(mismatch);
-          // A self-consistent foreign request learns nothing: the victim's proof answers like no proof at all.
-          const foreignRequest = yield* purchaseFor(
-            { ...world, fixture: foreign },
-            'B2B',
-            { product: [] },
-            occurrenceIds,
-          );
-          const foreignBasis = yield* basisFor(foreignRequest, amounts);
-          const asForeignTenant = (proofId: string) =>
-            problemOf(
-              verify({
-                basis: foreignBasis,
-                credential: foreignCredential(),
-                proofId,
-                request: foreignRequest,
-                tenantId: foreign.tenantId,
-              }),
+            });
+            const amounts = ['500', '2000'];
+            const percentOnA = yield* currentSet(
+              ask(yield* purchaseFor(world, 'B2B', choiceOf(voucherA, voucherB), occurrenceIds), amounts),
             );
-          const unknownProof = yield* asForeignTenant(randomUUID());
-          expect(unknownProof).toMatchObject({ reasonCode: 'FORGED', status: 422 });
-          expect(yield* asForeignTenant(handle.proofId)).toEqual(unknownProof);
+            // Voucher A is a percentage, Voucher B a fixed amount: swapping them changes what each line receives.
+            const swapped = yield* currentSet(
+              ask(yield* purchaseFor(world, 'B2B', choiceOf(voucherB, voucherA), occurrenceIds), amounts),
+            );
+            const benefits = (answer: typeof percentOnA) =>
+              answer.applicationSet.applications
+                .filter(({ layer }) => layer === 'PRODUCT')
+                .map(({ appliedBenefit, occurrenceId }) => `${occurrenceId}:${appliedBenefit}`);
+            expect(benefits(percentOnA)).not.toEqual(benefits(swapped));
+            // A Voucher this Tenant does not know: the code Pricing classifies on is on the problem the owner answers.
+            const unknown = yield* problemOf(
+              ask(yield* purchaseFor(world, 'B2B', choiceOf(randomUUID(), voucherB), occurrenceIds), amounts),
+            );
+            expect(unknown).toMatchObject({ reasonCode: 'UNKNOWN_CODE', status: 422 });
+          }),
+        ),
+      120_000,
+    );
 
-          // A GROSS agreement has no basis publisher, and Shipping has no Delivery owner.
-          facts.controls.mode = 'GROSS_TAX_INCLUSIVE';
-          expect(yield* problemOf(issue(basis, 'pricing'))).toMatchObject({ code: 'UNAVAILABLE', status: 503 });
-          facts.controls.mode = 'NET_TAX_EXCLUSIVE';
-          const shipping = call(
-            executeIssuePromotionProofWithAuthorization(
+    suite.effect(
+      'issues one attributable application set from Pricing’s basis, replays it and refuses changed material',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* handoff() {
+            const world = yield* setup();
+            const facts = agreementSource();
+            const fetcher = yield* world.mount(facts.port);
+            const call = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              effect.pipe(Effect.provideService(FetchHttpClient.Fetch, fetcher));
+            const offers = yield* publishOffers(world, fetcher);
+            const occurrenceIds = [randomUUID(), randomUUID(), randomUUID()].toSorted();
+            const [a, b, c] = occurrenceIds;
+            const [voucherA, voucherB, voucherC] = offers.vouchers;
+            const request = yield* purchaseFor(
+              world,
+              'B2B',
               {
-                merchandiseProofId: handle.proofId,
-                pricingBasis: basis,
-                reason: 'Handoff shipping',
-                request,
-                selectedOffer: {
-                  moduleId: 'delivery.offer',
-                  resourceId: 'handoff-offer',
-                  resourceType: 'delivery.offer',
-                  tenantId: world.fixture.tenantId,
-                },
-                stage: 'SHIPPING',
+                product: [
+                  { occurrenceId: a ?? '', voucherId: voucherA ?? '' },
+                  { occurrenceId: b ?? '', voucherId: voucherB ?? '' },
+                  { occurrenceId: c ?? '', voucherId: voucherC ?? '' },
+                ],
               },
-              world.credential({ caller: 'pricing' }),
-              randomUUID(),
-              world.options(),
-            ),
-          );
-          expect(yield* problemOf(shipping)).toMatchObject({ code: 'UNAVAILABLE', status: 503 });
-          expect(yield* world.proofCount).toBe(1);
-
-          // The merchant changes cart priority after issue: the old proof is not Current any more.
-          yield* offers.rank([offers.runnerUp, offers.winner], 1);
-          expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
-          return yield* Effect.void;
-        }),
-      ).pipe(Effect.provide(services)),
-    120_000,
-  );
-
-  it.live(
-    'publishes proven absence as an empty Current set and invalidates it once an offer is published',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* provenAbsence() {
-          const world = yield* setup();
-          const facts = agreementSource();
-          facts.controls.specificAgreement = false;
-          facts.controls.buyerVatStatus = 'REGISTERED';
-          const fetcher = yield* world.mount(facts.port);
-          const call = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-            effect.pipe(Effect.provideService(FetchHttpClient.Fetch, fetcher));
-          const rules = yield* Schema.decodeUnknownEffect(SetBasisPolicyPayloadSchema)({
-            expectedVersion: 0,
-            reason: 'Handoff tenant basis rule',
-            rules: [
-              {
-                buyerVatStatus: 'REGISTERED',
-                effectivePeriod: { from: DateTime.formatIso(DateTime.subtract(yield* wallClock, { minutes: 5 })) },
-                mode: 'NET_TAX_EXCLUSIVE',
-                revision: 'r1',
-                ruleId: 'handoff-rule',
-                sellerVatStatus: 'REGISTERED',
-              },
-            ],
-          });
-          yield* call(
-            executeSetBasisPolicyWithAuthorization(
-              rules,
-              world.credential({ tenantScope: true }),
-              randomUUID(),
-              world.options(),
-            ),
-          );
-          const request = yield* purchaseFor(world, 'B2B', { product: [] }, [randomUUID()]);
-          const pricingBasis = yield* basisFor(request, ['100']);
-          const handle = yield* call(
-            executeIssuePromotionProofWithAuthorization(
-              { pricingBasis, reason: 'Proven absence', request, stage: 'MERCHANDISE' },
-              world.credential({ caller: 'pricing' }),
-              randomUUID(),
-              world.options(),
-            ),
-          );
-          if (!('proofId' in handle)) {
-            return yield* Effect.die('Issue must answer a handle');
-          }
-          // Every call carries a fresh one-use assertion.
-          const verify = () =>
-            currentSet(
-              call(
-                executeVerifyPromotionProofWithAuthorization(
-                  { handle, pricingBasis, request },
-                  world.credential({ caller: 'pricing' }),
+              occurrenceIds,
+            );
+            const amounts = ['1.05', '1000', '-100'];
+            const basis = yield* basisFor(request, amounts);
+            const issue = (
+              pricingBasis: PricingPromotionSourceBasis | undefined,
+              caller?: 'pricing' | 'promotion',
+              options = world.options(),
+            ) => {
+              const payload = { reason: 'Handoff issue', request, stage: 'MERCHANDISE' as const };
+              return call(
+                executeIssuePromotionProofWithAuthorization(
+                  pricingBasis === undefined ? payload : { ...payload, pricingBasis },
+                  world.credential(caller === undefined ? {} : { caller }),
                   randomUUID(),
-                  world.options(),
+                  options,
                 ),
+              );
+            };
+            // Only the Pricing module may state Pricing's values, and only Pricing may call for a delegate.
+            expect(yield* problemOf(issue(basis))).toMatchObject({ code: 'INVALID_CONTEXT', status: 422 });
+            expect(yield* problemOf(issue(basis, 'promotion'))).toMatchObject({ status: 403 });
+            expect(yield* problemOf(issue(undefined, 'pricing'))).toMatchObject({ code: 'UNAVAILABLE', status: 503 });
+            expect(yield* world.proofCount).toBe(0);
+
+            const transport = world.options();
+            const handle = yield* issue(basis, 'pricing', transport);
+            // A retry under the same key answers the original handle and issues nothing new.
+            expect(yield* issue(basis, 'pricing', transport)).toEqual(handle);
+            expect(yield* world.proofCount).toBe(1);
+            if (!('proofId' in handle)) {
+              return yield* Effect.die('Issue must answer a handle');
+            }
+
+            const verify = (input: {
+              readonly basis?: PricingPromotionSourceBasis;
+              readonly caller?: 'pricing' | 'promotion';
+              readonly credential?: string;
+              readonly proofId?: string;
+              readonly request?: PromotionEvaluationRequest;
+              readonly tenantId?: string;
+            }) => {
+              const payload = {
+                handle: {
+                  proofId: input.proofId ?? handle.proofId,
+                  tenantId: input.tenantId ?? world.fixture.tenantId,
+                },
+                request: input.request ?? request,
+              };
+              return currentSet(
+                call(
+                  executeVerifyPromotionProofWithAuthorization(
+                    input.basis === undefined ? payload : { ...payload, pricingBasis: input.basis },
+                    input.credential ?? world.credential(input.caller === undefined ? {} : { caller: input.caller }),
+                    randomUUID(),
+                    world.options(),
+                  ),
+                ),
+              );
+            };
+            const unchangedLater = yield* basisFor(request, amounts);
+            const verified = yield* verify({ basis: unchangedLater, caller: 'pricing' });
+            const set = verified.applicationSet;
+            expect(verified.proofId).toBe(handle.proofId);
+            expect(set.basisMode).toBe('NET_TAX_EXCLUSIVE');
+            // Why NET, and why this cart offer won.
+            expect(set.basisSource).toEqual({ kind: 'SPECIFIC_AGREEMENT', reference: 'test-agreement', revision: '1' });
+            expect(set.cartRanking).toEqual({
+              orderedPromotionIds: [offers.winner, offers.runnerUp],
+              policyRevision: 1,
+            });
+            expect(set.completeness).toBe('COMPLETE_MERCHANDISE_MONETARY');
+            expect(set.shipping).toBe('UNRESOLVED');
+            expect(set.applications.map(({ layer }) => layer)).toEqual(['PRODUCT', 'PRODUCT', 'CART']);
+            const [productA, productB, cart] = set.applications;
+            expect(productA).toMatchObject({ appliedBenefit: '0.105', occurrenceId: a });
+            expect(productA?.voucherRef?.resourceId).toBe(voucherA);
+            expect(productB).toMatchObject({ appliedBenefit: '100', occurrenceId: b });
+            expect(cart?.promotionRef.resourceId).toBe(offers.winner);
+            expect(cart?.appliedBenefit).toBe('400');
+            // The negative line keeps its value and receives nothing; its own voucher is a proven non-benefit.
+            expect(cart?.allocations.map(({ occurrenceId }) => occurrenceId).toSorted()).toEqual([a, b]);
+            expect(set.lines.find(({ occurrenceId }) => occurrenceId === c)).toMatchObject({
+              exactRemainingAmount: '-100',
+              inputAmount: '-100',
+            });
+            expect(set.notApplicable).toEqual([
+              expect.objectContaining({ layer: 'PRODUCT', occurrenceId: c, reason: 'NO_POSITIVE_ELIGIBLE_BASIS' }),
+            ]);
+
+            const again = yield* verify({ basis: unchangedLater, caller: 'pricing' });
+            expect(again.proofId).toBe(handle.proofId);
+            expect(again.applicationSet).toEqual(set);
+            expect(yield* world.proofCount).toBe(1);
+
+            const stale = { reasonCode: 'STALE', status: 409 };
+            expect(
+              yield* problemOf(verify({ basis: yield* basisFor(request, ['1.05', '999', '-100']), caller: 'pricing' })),
+            ).toMatchObject(stale);
+            expect(
+              yield* problemOf(verify({ basis: yield* basisFor(request, amounts, '2'), caller: 'pricing' })),
+            ).toMatchObject(stale);
+            // A replay that states no basis stays an unavailability; the issue question's BASIS_MISSING is asserted below.
+            expect(yield* problemOf(verify({ caller: 'pricing' }))).toMatchObject({
+              reasonCode: 'UNAVAILABLE',
+              status: 503,
+            });
+            expect(yield* problemOf(verify({ basis }))).toMatchObject({ reasonCode: 'INVALID_CONTEXT', status: 422 });
+            expect(yield* problemOf(verify({ basis, caller: 'promotion' }))).toMatchObject({ status: 403 });
+            const missingOccurrence = { ...basis, lines: basis.lines.slice(0, 2) };
+            expect(yield* problemOf(verify({ basis: missingOccurrence, caller: 'pricing' }))).toMatchObject({
+              reasonCode: 'UNVERIFIABLE',
+              status: 503,
+            });
+            const otherContext = {
+              ...request,
+              purchase: {
+                ...request.purchase,
+                purchasingContext: { ...request.purchase.purchasingContext, contextRevision: '2' },
+              },
+            };
+            expect(yield* problemOf(verify({ basis, caller: 'pricing', request: otherContext }))).toMatchObject({
+              reasonCode: 'MISMATCH',
+              status: 422,
+            });
+            // The Voucher choices are part of the purchase the proof answers for: a changed slot is another candidate.
+            const swappedChoice = {
+              ...request,
+              voucherChoices: {
+                product: [
+                  { occurrenceId: a ?? '', voucherId: voucherB ?? '' },
+                  { occurrenceId: b ?? '', voucherId: voucherA ?? '' },
+                  { occurrenceId: c ?? '', voucherId: voucherC ?? '' },
+                ],
+              },
+            };
+            expect(yield* problemOf(verify({ basis, caller: 'pricing', request: swappedChoice }))).toMatchObject({
+              reasonCode: 'MISMATCH',
+              status: 422,
+            });
+            const droppedChoice = {
+              ...request,
+              voucherChoices: { product: request.voucherChoices.product.slice(0, 2) },
+            };
+            expect(yield* problemOf(verify({ basis, caller: 'pricing', request: droppedChoice }))).toMatchObject({
+              reasonCode: 'MISMATCH',
+              status: 422,
+            });
+            expect(yield* problemOf(verify({ basis, caller: 'pricing', proofId: randomUUID() }))).toMatchObject({
+              reasonCode: 'FORGED',
+              status: 422,
+            });
+            facts.controls.evidenceRef = 'test-agreement-set:2';
+            expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
+            facts.controls.evidenceRef = 'test-agreement-set:1';
+            facts.controls.available = false;
+            expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject({
+              reasonCode: 'UNAVAILABLE',
+              status: 503,
+            });
+            facts.controls.available = true;
+
+            // The same evidence reference does not vouch for changed or expired party facts.
+            facts.controls.mode = 'GROSS_TAX_INCLUSIVE';
+            expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
+            facts.controls.mode = 'NET_TAX_EXCLUSIVE';
+            facts.controls.buyerVatStatus = 'REGISTERED';
+            expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
+            facts.controls.buyerVatStatus = 'UNKNOWN';
+            facts.controls.validForMinutes = 5;
+            expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
+            facts.controls.validForMinutes = -1;
+            expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject({
+              reasonCode: 'UNVERIFIABLE',
+              status: 503,
+            });
+            facts.controls.validForMinutes = 60;
+            expect((yield* verify({ basis: unchangedLater, caller: 'pricing' })).proofId).toBe(handle.proofId);
+
+            // A person holding the capability cannot re-verify: they may not state Pricing's basis.
+            expect(yield* problemOf(verify({}))).toMatchObject({ reasonCode: 'UNAVAILABLE', status: 503 });
+
+            const mismatch = { reasonCode: 'MISMATCH', status: 422 };
+            const otherLegalEntity = world.credential({
+              caller: 'pricing',
+              legalEntityId: world.fixture.secondaryLegalEntityId,
+            });
+            expect(yield* problemOf(verify({ basis, credential: otherLegalEntity }))).toMatchObject(mismatch);
+            // Another Tenant's caller, even naming its own Selling Legal Entity in the foreign purchase.
+            const foreign = yield* world.newTenant();
+            const foreignScope = {
+              ...request,
+              purchase: {
+                ...request.purchase,
+                commercialScope: { ...request.purchase.commercialScope, sellingLegalEntityId: foreign.legalEntityId },
+              },
+            };
+            const foreignCredential = () => world.credential({ caller: 'pricing', tenant: foreign });
+            expect(
+              yield* problemOf(verify({ basis, credential: foreignCredential(), request: foreignScope })),
+            ).toMatchObject(mismatch);
+            // A self-consistent foreign request learns nothing: the victim's proof answers like no proof at all.
+            const foreignRequest = yield* purchaseFor(
+              { ...world, fixture: foreign },
+              'B2B',
+              { product: [] },
+              occurrenceIds,
+            );
+            const foreignBasis = yield* basisFor(foreignRequest, amounts);
+            const asForeignTenant = (proofId: string) =>
+              problemOf(
+                verify({
+                  basis: foreignBasis,
+                  credential: foreignCredential(),
+                  proofId,
+                  request: foreignRequest,
+                  tenantId: foreign.tenantId,
+                }),
+              );
+            const unknownProof = yield* asForeignTenant(randomUUID());
+            expect(unknownProof).toMatchObject({ reasonCode: 'FORGED', status: 422 });
+            expect(yield* asForeignTenant(handle.proofId)).toEqual(unknownProof);
+
+            // A GROSS agreement has no basis publisher, and Shipping has no Delivery owner.
+            facts.controls.mode = 'GROSS_TAX_INCLUSIVE';
+            expect(yield* problemOf(issue(basis, 'pricing'))).toMatchObject({ code: 'UNAVAILABLE', status: 503 });
+            facts.controls.mode = 'NET_TAX_EXCLUSIVE';
+            const shipping = call(
+              executeIssuePromotionProofWithAuthorization(
+                {
+                  merchandiseProofId: handle.proofId,
+                  pricingBasis: basis,
+                  reason: 'Handoff shipping',
+                  request,
+                  selectedOffer: {
+                    moduleId: 'delivery.offer',
+                    resourceId: 'handoff-offer',
+                    resourceType: 'delivery.offer',
+                    tenantId: world.fixture.tenantId,
+                  },
+                  stage: 'SHIPPING',
+                },
+                world.credential({ caller: 'pricing' }),
+                randomUUID(),
+                world.options(),
               ),
             );
-          const verified = yield* verify();
-          expect(verified.applicationSet).toMatchObject({
-            applications: [],
-            basisSource: { kind: 'TENANT_RULE', reference: 'handoff-rule', revision: 'r1' },
-            cartRanking: { orderedPromotionIds: [], policyRevision: 0 },
-            outcome: 'PROVEN_NONE',
-          });
-          yield* publishOffers(world, fetcher);
-          expect(yield* problemOf(verify())).toMatchObject({ reasonCode: 'STALE', status: 409 });
-          return yield* Effect.void;
-        }),
-      ).pipe(Effect.provide(services)),
-    120_000,
-  );
-});
+            expect(yield* problemOf(shipping)).toMatchObject({ code: 'UNAVAILABLE', status: 503 });
+            expect(yield* world.proofCount).toBe(1);
+
+            // The merchant changes cart priority after issue: the old proof is not Current any more.
+            yield* offers.rank([offers.runnerUp, offers.winner], 1);
+            expect(yield* problemOf(verify({ basis, caller: 'pricing' }))).toMatchObject(stale);
+            return yield* Effect.void;
+          }),
+        ),
+      120_000,
+    );
+
+    suite.effect(
+      'publishes proven absence as an empty Current set and invalidates it once an offer is published',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* provenAbsence() {
+            const world = yield* setup();
+            const facts = agreementSource();
+            facts.controls.specificAgreement = false;
+            facts.controls.buyerVatStatus = 'REGISTERED';
+            const fetcher = yield* world.mount(facts.port);
+            const call = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              effect.pipe(Effect.provideService(FetchHttpClient.Fetch, fetcher));
+            const rules = yield* Schema.decodeUnknownEffect(SetBasisPolicyPayloadSchema)({
+              expectedVersion: 0,
+              reason: 'Handoff tenant basis rule',
+              rules: [
+                {
+                  buyerVatStatus: 'REGISTERED',
+                  effectivePeriod: { from: DateTime.formatIso(DateTime.subtract(yield* wallClock, { minutes: 5 })) },
+                  mode: 'NET_TAX_EXCLUSIVE',
+                  revision: 'r1',
+                  ruleId: 'handoff-rule',
+                  sellerVatStatus: 'REGISTERED',
+                },
+              ],
+            });
+            yield* call(
+              executeSetBasisPolicyWithAuthorization(
+                rules,
+                world.credential({ tenantScope: true }),
+                randomUUID(),
+                world.options(),
+              ),
+            );
+            const request = yield* purchaseFor(world, 'B2B', { product: [] }, [randomUUID()]);
+            const pricingBasis = yield* basisFor(request, ['100']);
+            const handle = yield* call(
+              executeIssuePromotionProofWithAuthorization(
+                { pricingBasis, reason: 'Proven absence', request, stage: 'MERCHANDISE' },
+                world.credential({ caller: 'pricing' }),
+                randomUUID(),
+                world.options(),
+              ),
+            );
+            if (!('proofId' in handle)) {
+              return yield* Effect.die('Issue must answer a handle');
+            }
+            // Every call carries a fresh one-use assertion.
+            const verify = () =>
+              currentSet(
+                call(
+                  executeVerifyPromotionProofWithAuthorization(
+                    { handle, pricingBasis, request },
+                    world.credential({ caller: 'pricing' }),
+                    randomUUID(),
+                    world.options(),
+                  ),
+                ),
+              );
+            const verified = yield* verify();
+            expect(verified.applicationSet).toMatchObject({
+              applications: [],
+              basisSource: { kind: 'TENANT_RULE', reference: 'handoff-rule', revision: 'r1' },
+              cartRanking: { orderedPromotionIds: [], policyRevision: 0 },
+              outcome: 'PROVEN_NONE',
+            });
+            yield* publishOffers(world, fetcher);
+            expect(yield* problemOf(verify())).toMatchObject({ reasonCode: 'STALE', status: 409 });
+            return yield* Effect.void;
+          }),
+        ),
+      120_000,
+    );
+  },
+);

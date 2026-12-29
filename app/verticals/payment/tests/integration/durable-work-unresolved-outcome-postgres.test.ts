@@ -5,7 +5,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Option } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -40,9 +40,6 @@ import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
  * INDETERMINATE for another unresolved outcome (a qualified contradiction or a weak PENDING
  * observation) leaves the drain fence in place until the effect is resolved.
  */
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const GOPAY_SOURCE = {
   accountRef: 'gopay-account-1',
@@ -154,10 +151,10 @@ const unknownCollect = Effect.fn('DurableWorkUnresolvedOutcome.unknownCollect')(
   return { collect, evidence, gopayReport, outcome, payment, recover, trackedWork };
 });
 
-it.live(
-  '#1151 A CONFLICT classification of an unknown effect keeps its durable work until proven evidence resolves it',
-  () =>
-    native(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1151 A CONFLICT classification of an unknown effect keeps its durable work until proven evidence resolves it',
+    () =>
       Effect.gen(function* conflictKeepsDurableWork() {
         const { evidence, gopayReport, outcome, payment, recover, trackedWork } = yield* unknownCollect();
         yield* recover('LOOKUP_AUTHORITY_UNAVAILABLE');
@@ -198,21 +195,21 @@ it.live(
         expect(yield* outcome).toBe('EFFECT_CONFIRMED');
         expect(yield* trackedWork).toEqual([]);
       }),
-    ),
-);
+  );
 
-it.live('#1151 A weak PENDING observation of an unknown effect keeps its durable work until a definitive outcome', () =>
-  native(
-    Effect.gen(function* pendingKeepsDurableWork() {
-      const { gopayReport, outcome, trackedWork } = yield* unknownCollect();
-      yield* gopayReport('COLLECTION_PENDING');
-      expect(yield* outcome).toBe('PENDING');
-      // Business waiting reported by the provider is no proof of the original effect: R1 still holds it.
-      expect(yield* trackedWork).toEqual([COMPOSITION_R1]);
+  suite.effect(
+    '#1151 A weak PENDING observation of an unknown effect keeps its durable work until a definitive outcome',
+    () =>
+      Effect.gen(function* pendingKeepsDurableWork() {
+        const { gopayReport, outcome, trackedWork } = yield* unknownCollect();
+        yield* gopayReport('COLLECTION_PENDING');
+        expect(yield* outcome).toBe('PENDING');
+        // Business waiting reported by the provider is no proof of the original effect: R1 still holds it.
+        expect(yield* trackedWork).toEqual([COMPOSITION_R1]);
 
-      yield* gopayReport('COLLECTION_CONFIRMED');
-      expect(yield* outcome).toBe('EFFECT_CONFIRMED');
-      expect(yield* trackedWork).toEqual([]);
-    }),
-  ),
-);
+        yield* gopayReport('COLLECTION_CONFIRMED');
+        expect(yield* outcome).toBe('EFFECT_CONFIRMED');
+        expect(yield* trackedWork).toEqual([]);
+      }),
+  );
+});

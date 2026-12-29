@@ -316,9 +316,9 @@ const refusesWhenTheGrantorLostAuthority = Effect.fn(function* refusesWhenTheGra
   const access = `counterparties/${chain.company.counterpartyId}/access-grants`;
   const listed = yield* revokerSession.call(access);
   yield* expectStatus(world, listed, 200);
-  const manage = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontCounterpartyAccessListResponseSchema))(
-    listed.text,
-  ).grants.find(
+  const manage = (yield* Schema.decodeUnknownEffect(
+    Schema.fromJsonString(StorefrontCounterpartyAccessListResponseSchema),
+  )(listed.text)).grants.find(
     ({ permission, principalId }) => permission === 'counterparty.access.manage' && principalId === grantor.principalId,
   );
   expect(manage).toBeDefined();
@@ -340,57 +340,57 @@ const refusesWhenTheGrantorLostAuthority = Effect.fn(function* refusesWhenTheGra
   expect(proof?.lifecycle).not.toBe('CONSUMED');
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'Counterparty invitation chain on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'create, release, accept and grant through the real owners; expiry, revocation, rotation, lost authority and an unverified address refuse',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* invitationChain() {
-              const chain = yield* startInvitationChain(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
-                },
-                makeWorld,
-              );
-              const { ledger, scope } = chain;
-              const invitee = yield* seedPortalCustomer(accessCase, scope);
-              const other = yield* seedPortalCustomer(accessCase, scope);
-              const expiring = yield* seedPortalCustomer(accessCase, scope);
-              const revoked = yield* seedPortalCustomer(accessCase, scope);
-              const rotated = yield* seedPortalCustomer(accessCase, scope);
-              const unverified = yield* seedPortalCustomer(accessCase, scope);
-              const abandoned = yield* seedPortalCustomer(accessCase, scope);
-              const newcomer = yield* seedPortalIdentity(accessCase, scope);
-              for (const person of [invitee, other, expiring, revoked, rotated, unverified, abandoned, newcomer]) {
-                remember(ledger, 'personal value', person.email);
-              }
-              for (const administrator of chain.administrators) {
-                remember(ledger, 'personal value', administrator.email);
-              }
-              yield* named('the chain', completesTheChain(chain, invitee, other));
-              yield* named('newcomer', aNewcomerAcceptsTheChain(chain, newcomer));
-              yield* named('revoked', refusesARevokedInvitation(chain, revoked));
-              yield* named('rotation', rotatesTheProofOnResend(chain, rotated));
-              yield* named('unverified', refusesAnUnverifiedAddress(chain, unverified));
-              yield* named('expired', refusesAnExpiredInvitation(chain, expiring));
-              // last: the grantor's authority is gone for good
-              yield* named('grantor', refusesWhenTheGrantorLostAuthority(chain, abandoned));
-              const logs = yield* logsOf(chain.world, chain.shellLog);
-              keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, partyRegistry, 'shell']);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('Counterparty invitation chain on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'create, release, accept and grant through the real owners; expiry, revocation, rotation, lost authority and an unverified address refuse',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* invitationChain() {
+            const chain = yield* startInvitationChain(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              makeWorld,
+            );
+            const { ledger, scope } = chain;
+            const invitee = yield* seedPortalCustomer(accessCase, scope);
+            const other = yield* seedPortalCustomer(accessCase, scope);
+            const expiring = yield* seedPortalCustomer(accessCase, scope);
+            const revoked = yield* seedPortalCustomer(accessCase, scope);
+            const rotated = yield* seedPortalCustomer(accessCase, scope);
+            const unverified = yield* seedPortalCustomer(accessCase, scope);
+            const abandoned = yield* seedPortalCustomer(accessCase, scope);
+            const newcomer = yield* seedPortalIdentity(accessCase, scope);
+            for (const person of [invitee, other, expiring, revoked, rotated, unverified, abandoned, newcomer]) {
+              remember(ledger, 'personal value', person.email);
+            }
+            for (const administrator of chain.administrators) {
+              remember(ledger, 'personal value', administrator.email);
+            }
+            yield* named('the chain', completesTheChain(chain, invitee, other));
+            yield* named('newcomer', aNewcomerAcceptsTheChain(chain, newcomer));
+            yield* named('revoked', refusesARevokedInvitation(chain, revoked));
+            yield* named('rotation', rotatesTheProofOnResend(chain, rotated));
+            yield* named('unverified', refusesAnUnverifiedAddress(chain, unverified));
+            yield* named('expired', refusesAnExpiredInvitation(chain, expiring));
+            // last: the grantor's authority is gone for good
+            yield* named('grantor', refusesWhenTheGrantorLostAuthority(chain, abandoned));
+            const logs = yield* logsOf(chain.world, chain.shellLog);
+            keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, partyRegistry, 'shell']);
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});

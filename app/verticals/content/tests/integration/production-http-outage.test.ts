@@ -1,7 +1,7 @@
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { Config, Effect, Layer, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it, rs } from 'effect-rstest';
+import { expect, it, rs } from 'effect-rstest';
 
 import { cuttableRelay } from '../support/cuttable-relay.fixture.ts';
 import type { ContentResponse } from '../support/production-http.fixture.ts';
@@ -16,7 +16,6 @@ import type { ContentResponse } from '../support/production-http.fixture.ts';
  */
 
 const TITLE = 'Vybraná stránka';
-const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer);
 
 /** Reroutes PostgreSQL and SpiceDB of this process through relays, for the lifetime of the scope. */
 const relayedEnvironment = Effect.gen(function* relayedEnvironment() {
@@ -40,66 +39,69 @@ const said = ({ status, text }: ContentResponse) => `${status} ${text.replace(/"
 
 const asked = (useKey: string) => ({ context: {}, language: 'cs', use: { useKey } });
 
-describe('the published reads while a dependency is down', () => {
-  it.live(
-    '1449-S11/1450-S11/1460-S10 report a cut PostgreSQL or SpiceDB as retryably unavailable, never as an empty selection',
-    () =>
-      Effect.gen(function* outage() {
-        const { database, spiceDb } = yield* relayedEnvironment;
-        const [{ makeContentApiRuntime }, { publishedTenant }] = yield* Effect.promise(
-          async () =>
-            await Promise.all([import('../../api/index.ts'), import('../support/published.fixture.ts')] as const),
-        );
-        const content = yield* publishedTenant(makeContentApiRuntime);
-        const { askChanges, askPublished, askSet, editor, publishedVariant, select, storefront } = content;
-        // The relays are up again before anything the test mounted is closed.
-        yield* Effect.addFinalizer(() => Effect.andThen(database.restore, spiceDb.restore));
-        const page = yield* publishedVariant('PAGE', {
-          blocks: [{ blockId: 'p', spans: [{ text: TITLE, type: 'text' }], type: 'paragraph' }],
-          title: TITLE,
-        });
-        yield* select(page);
-        /** A use with a text, a use with none, the set and the change feed. */
-        const everyRead = (principal: typeof storefront) =>
-          Effect.all(
-            [
-              askPublished(asked('about-us'), principal),
-              askPublished(asked('nothing-chosen'), principal),
-              askSet({ context: {} }, principal),
-              askChanges({ after: 0, context: {} }, principal),
-            ],
-            { concurrency: 1 },
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })(
+  'the published reads while a dependency is down',
+  (suite) => {
+    suite.effect(
+      '1449-S11/1450-S11/1460-S10 report a cut PostgreSQL or SpiceDB as retryably unavailable, never as an empty selection',
+      () =>
+        Effect.gen(function* outage() {
+          const { database, spiceDb } = yield* relayedEnvironment;
+          const [{ makeContentApiRuntime }, { publishedTenant }] = yield* Effect.promise(
+            async () =>
+              await Promise.all([import('../../api/index.ts'), import('../support/published.fixture.ts')] as const),
           );
-        const expectUnavailable = (responses: readonly ContentResponse[]) => {
-          for (const { body, status, text } of responses) {
-            expect(status, text).toBe(503);
-            expect(body).toMatchObject({ retryable: true });
-            expect(text).not.toContain('NO_SELECTION');
-            expect(text).not.toContain(TITLE);
-          }
-        };
+          const content = yield* publishedTenant(makeContentApiRuntime);
+          const { askChanges, askPublished, askSet, editor, publishedVariant, select, storefront } = content;
+          // The relays are up again before anything the test mounted is closed.
+          yield* Effect.addFinalizer(() => Effect.andThen(database.restore, spiceDb.restore));
+          const page = yield* publishedVariant('PAGE', {
+            blocks: [{ blockId: 'p', spans: [{ text: TITLE, type: 'text' }], type: 'paragraph' }],
+            title: TITLE,
+          });
+          yield* select(page);
+          /** A use with a text, a use with none, the set and the change feed. */
+          const everyRead = (principal: typeof storefront) =>
+            Effect.all(
+              [
+                askPublished(asked('about-us'), principal),
+                askPublished(asked('nothing-chosen'), principal),
+                askSet({ context: {} }, principal),
+                askChanges({ after: 0, context: {} }, principal),
+              ],
+              { concurrency: 1 },
+            );
+          const expectUnavailable = (responses: readonly ContentResponse[]) => {
+            for (const { body, status, text } of responses) {
+              expect(status, text).toBe(503);
+              expect(body).toMatchObject({ retryable: true });
+              expect(text).not.toContain('NO_SELECTION');
+              expect(text).not.toContain(TITLE);
+            }
+          };
 
-        const storefrontBefore = yield* everyRead(storefront);
-        const staffBefore = yield* everyRead(editor);
-        const outcomes = [...storefrontBefore, ...staffBefore].map(({ status }) => status);
-        expect(new Set(outcomes)).toEqual(new Set([200]));
-        // While Content can answer, the use nobody chose a text for is the one reported absence.
-        expect(storefrontBefore[0]?.text).toContain(TITLE);
-        expect(storefrontBefore[1]?.body).toMatchObject({ outcome: 'NO_SELECTION' });
-        expect(database.relayed()).toBeGreaterThan(0);
-        expect(spiceDb.relayed()).toBeGreaterThan(0);
+          const storefrontBefore = yield* everyRead(storefront);
+          const staffBefore = yield* everyRead(editor);
+          const outcomes = [...storefrontBefore, ...staffBefore].map(({ status }) => status);
+          expect(new Set(outcomes)).toEqual(new Set([200]));
+          // While Content can answer, the use nobody chose a text for is the one reported absence.
+          expect(storefrontBefore[0]?.text).toContain(TITLE);
+          expect(storefrontBefore[1]?.body).toMatchObject({ outcome: 'NO_SELECTION' });
+          expect(database.relayed()).toBeGreaterThan(0);
+          expect(spiceDb.relayed()).toBeGreaterThan(0);
 
-        yield* database.cut;
-        expectUnavailable(yield* everyRead(storefront));
-        expectUnavailable(yield* everyRead(editor));
-        yield* database.restore;
-        expect((yield* everyRead(storefront)).map(said)).toEqual(storefrontBefore.map(said));
+          yield* database.cut;
+          expectUnavailable(yield* everyRead(storefront));
+          expectUnavailable(yield* everyRead(editor));
+          yield* database.restore;
+          expect((yield* everyRead(storefront)).map(said)).toEqual(storefrontBefore.map(said));
 
-        yield* spiceDb.cut;
-        expectUnavailable(yield* everyRead(editor));
-        // The storefront client is admitted by its Core workload binding, so this outage changes none of its answers.
-        expect((yield* everyRead(storefront)).map(said)).toEqual(storefrontBefore.map(said));
-      }).pipe(Effect.scoped, Effect.provide(services)),
-    180_000,
-  );
-});
+          yield* spiceDb.cut;
+          expectUnavailable(yield* everyRead(editor));
+          // The storefront client is admitted by its Core workload binding, so this outage changes none of its answers.
+          expect((yield* everyRead(storefront)).map(said)).toEqual(storefrontBefore.map(said));
+        }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+      180_000,
+    );
+  },
+);

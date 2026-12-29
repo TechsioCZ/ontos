@@ -325,25 +325,25 @@ describe('Inventory closed Attempt and replacement lineage', () => {
     Effect.gen(function* rejectIdentityReuse() {
       const failures = yield* Effect.all([
         evaluate({
-          replacement: Schema.decodeUnknownSync(InventoryReplacementAttemptSchema)({
+          replacement: yield* Schema.decodeUnknownEffect(InventoryReplacementAttemptSchema)({
             ...replacement,
             attemptId: request.reservation.origin.attemptId,
           }),
         }).pipe(Effect.flip),
         evaluate({
-          replacement: Schema.decodeUnknownSync(InventoryReplacementAttemptSchema)({
+          replacement: yield* Schema.decodeUnknownEffect(InventoryReplacementAttemptSchema)({
             ...replacement,
             reservationRef: predecessorReservationRef,
           }),
         }).pipe(Effect.flip),
         evaluate({
-          replacement: Schema.decodeUnknownSync(InventoryReplacementAttemptSchema)({
+          replacement: yield* Schema.decodeUnknownEffect(InventoryReplacementAttemptSchema)({
             ...replacement,
             createEffectId: request.effectId,
           }),
         }).pipe(Effect.flip),
         evaluate({
-          replacement: Schema.decodeUnknownSync(InventoryReplacementAttemptSchema)({
+          replacement: yield* Schema.decodeUnknownEffect(InventoryReplacementAttemptSchema)({
             ...replacement,
             authority: {
               ...authority,
@@ -365,7 +365,7 @@ describe('Inventory closed Attempt and replacement lineage', () => {
 
   it.effect('rejects release evidence that is not scoped to the exact predecessor Reservation and closure proof', () =>
     Effect.gen(function* rejectForeignRelease() {
-      const foreignRelease = Schema.decodeUnknownSync(ReleasedReservationEffectSchema)({
+      const foreignRelease = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)({
         ...released(),
         request: {
           ...released().request,
@@ -387,7 +387,7 @@ describe('Inventory closed Attempt and replacement lineage', () => {
       const { reservation } = established();
       const [requirement] = reservation.requirements;
       assert(requirement !== undefined, 'expected predecessor requirement');
-      const mutatedRequirementRelease = Schema.decodeUnknownSync(ReleasedReservationEffectSchema)({
+      const mutatedRequirementRelease = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)({
         ...original,
         request: {
           ...original.request,
@@ -397,7 +397,7 @@ describe('Inventory closed Attempt and replacement lineage', () => {
           },
         },
       });
-      const mutatedAllocationRelease = Schema.decodeUnknownSync(ReleasedReservationEffectSchema)({
+      const mutatedAllocationRelease = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)({
         ...original,
         request: {
           ...original.request,
@@ -429,14 +429,14 @@ describe('Inventory closed Attempt and replacement lineage', () => {
   it.effect('rejects release evidence from another legal entity or Reservation Authority issuer', () =>
     Effect.gen(function* rejectForeignReleaseAuthority() {
       const original = released();
-      const wrongLegalEntityRelease = Schema.decodeUnknownSync(ReleasedReservationEffectSchema)({
+      const wrongLegalEntityRelease = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)({
         ...original,
         request: {
           ...original.request,
           legalEntityId: '12121212-1212-4121-8121-121212121212',
         },
       });
-      const wrongIssuerRelease = Schema.decodeUnknownSync(ReleasedReservationEffectSchema)({
+      const wrongIssuerRelease = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)({
         ...original,
         authorityIssuer: { ...original.authorityIssuer, backendId: 'erp-foreign' },
       });
@@ -453,8 +453,8 @@ describe('Inventory closed Attempt and replacement lineage', () => {
 
   it.effect('attributes late work to the predecessor without reopening it or evidencing the replacement', () =>
     Effect.gen(function* preserveLateEffectLineage() {
-      const eligible = Schema.decodeUnknownSync(InventoryAttemptReplacementEligibleSchema)(yield* evaluate());
-      const lateEffect = Schema.decodeUnknownSync(InventoryLatePredecessorEffectSchema)({
+      const eligible = yield* Schema.decodeUnknownEffect(InventoryAttemptReplacementEligibleSchema)(yield* evaluate());
+      const lateEffect = yield* Schema.decodeUnknownEffect(InventoryLatePredecessorEffectSchema)({
         attemptId: eligible.lineage.predecessor.attemptId,
         effectId: 'late-provider-effect',
         observedAt: timestamp,

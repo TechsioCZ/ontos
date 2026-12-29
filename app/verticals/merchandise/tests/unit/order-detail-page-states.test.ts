@@ -20,7 +20,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApi, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { createElement } from 'react';
 import {
@@ -166,6 +166,7 @@ afterEach(() => {
 
 it.live('a stalled order shows loading and asks the server for that one order only', () =>
   Effect.gen(function* loading() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     stalled = true;
     yield* mountInRoute(createElement(OpenOrderPage), { url: '/cs/prodej/objednavky?orderId=order-1' });
@@ -173,21 +174,23 @@ it.live('a stalled order shows loading and asks the server for that one order on
     expect(orderIdReads()).toBe(1);
     // The page's own list read takes one row (its permissions); nothing reads the whole orders list.
     expect(reads.filter((read) => (read.view?.ordersLimit ?? 0) > 1)).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a loaded order shows its number, with no loading text', () =>
   Effect.gen(function* loaded() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountInRoute(createElement(OpenOrderPage), { url: '/cs/prodej/objednavky?orderId=order-1' });
     yield* waitUntil(() => text().includes(titleText));
     expect(text()).not.toContain(loadingText);
     expect(text()).not.toContain(failedText);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a refused order shows the error with its retry, and the retry loads the order', () =>
   Effect.gen(function* refusedThenRetry() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     refusing = true;
     yield* mountInRoute(createElement(OpenOrderPage), { url: '/cs/prodej/objednavky?orderId=order-1' });
@@ -198,11 +201,12 @@ it.live('a refused order shows the error with its retry, and the retry loads the
     yield* acted(() => buttons(retryLabel)[0]?.click());
     yield* waitUntil(() => text().includes(titleText));
     expect(text()).not.toContain(failedText);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a read stalled past the limit shows the error with its retry, and the retry loads the order', () =>
   Effect.gen(function* stalledThenRetry() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     refusing = true;
     yield* mountInRoute(createElement(OpenOrderPage), { url: '/cs/prodej/objednavky?orderId=order-1' });
@@ -223,5 +227,5 @@ it.live('a read stalled past the limit shows the error with its retry, and the r
     yield* acted(() => buttons(retryLabel)[0]?.click());
     yield* waitUntil(() => text().includes(titleText));
     expect(text()).not.toContain(failedText);
-  }).pipe(Effect.provide(network)),
+  }),
 );

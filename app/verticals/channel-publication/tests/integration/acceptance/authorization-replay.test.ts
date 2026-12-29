@@ -36,6 +36,7 @@ const activatedFeed = Effect.fnUntraced(function* activatedFeed(mounted: Mounted
       }),
     ),
   );
+  const owners = yield* Layer.build(operatorOwners);
   return yield* mounted.inTenant(tenantId, (transaction) =>
     Effect.gen(function* seed() {
       const operations = yield* targetOperationsService(transaction);
@@ -51,7 +52,7 @@ const activatedFeed = Effect.fnUntraced(function* activatedFeed(mounted: Mounted
         principalId,
       );
       return targetId;
-    }).pipe(Effect.provide(operatorOwners)),
+    }).pipe(Effect.provideContext(owners)),
   );
 });
 
@@ -76,62 +77,60 @@ it.layer(services, { excludeTestServices: true })(
     suite.effect(
       'a replay after the permission is removed changes nothing, shows nothing and does not deny what happened',
       () =>
-        Effect.scoped(
-          Effect.gen(function* replayAfterRemoval() {
-            const mounted = yield* mountChannelPublication(makeChannelPublicationApiRuntime);
-            const tenant = yield* mounted.newTenant;
-            const other = yield* mounted.newTenant;
-            const targetId = yield* activatedFeed(mounted, tenant.manager);
-            const key = yield* uuid;
-            const body = { expectedActivationEpoch: 1, output: 'HEUREKA', targetId };
-            const withdraw = () => mounted.post(tenant.manager, 'deactivate-feed', body, key);
+        Effect.gen(function* replayAfterRemoval() {
+          const mounted = yield* mountChannelPublication(makeChannelPublicationApiRuntime);
+          const tenant = yield* mounted.newTenant;
+          const other = yield* mounted.newTenant;
+          const targetId = yield* activatedFeed(mounted, tenant.manager);
+          const key = yield* uuid;
+          const body = { expectedActivationEpoch: 1, output: 'HEUREKA', targetId };
+          const withdraw = () => mounted.post(tenant.manager, 'deactivate-feed', body, key);
 
-            // Another Tenant's operator cannot reach the target and is told nothing about it.
-            const foreign = yield* mounted.post(other.manager, 'deactivate-feed', body);
-            expect(foreign.status).not.toBe(200);
-            expect(foreign.text).not.toContain(targetId);
-            expect(yield* storedState(mounted, targetId)).toEqual([
-              { activation_epoch: 1, intent_state: 'ACTIVE', withdrawals: 0 },
-            ]);
+          // Another Tenant's operator cannot reach the target and is told nothing about it.
+          const foreign = yield* mounted.post(other.manager, 'deactivate-feed', body);
+          expect(foreign.status).not.toBe(200);
+          expect(foreign.text).not.toContain(targetId);
+          expect(yield* storedState(mounted, targetId)).toEqual([
+            { activation_epoch: 1, intent_state: 'ACTIVE', withdrawals: 0 },
+          ]);
 
-            const original = yield* withdraw();
-            expect(original.status, original.text).toBe(200);
-            const after = yield* storedState(mounted, targetId);
-            expect(after[0]?.withdrawals).toBe(1);
-            // The answer is lost: while the permission holds, the replay gives the same answer and no second effect.
-            const replayed = yield* withdraw();
-            expect([replayed.status, replayed.body]).toEqual([original.status, original.body]);
-            expect(yield* storedState(mounted, targetId)).toEqual(after);
+          const original = yield* withdraw();
+          expect(original.status, original.text).toBe(200);
+          const after = yield* storedState(mounted, targetId);
+          expect(after[0]?.withdrawals).toBe(1);
+          // The answer is lost: while the permission holds, the replay gives the same answer and no second effect.
+          const replayed = yield* withdraw();
+          expect([replayed.status, replayed.body]).toEqual([original.status, original.body]);
+          expect(yield* storedState(mounted, targetId)).toEqual(after);
 
-            const access = yield* environmentTestAccessTarget;
-            const roles = yield* makeTestTenantRoleAccess({
-              ...access,
-              legalEntityIds: [tenant.legalEntityId],
-              principalId: tenant.manager.principalId,
-              tenantId: tenant.tenantId,
-            });
-            yield* roles.endHeldRoles();
+          const access = yield* environmentTestAccessTarget;
+          const roles = yield* makeTestTenantRoleAccess({
+            ...access,
+            legalEntityIds: [tenant.legalEntityId],
+            principalId: tenant.manager.principalId,
+            tenantId: tenant.tenantId,
+          });
+          yield* roles.endHeldRoles();
 
-            // Core answers that the request is committed and no more: no result, no target, and never that nothing
-            // happened. A new request of the same person is refused.
-            const again = yield* withdraw();
-            expect(again.status, again.text).toBe(409);
-            expect(again.text).toContain('action_already_committed');
-            expect(again.text).not.toContain(targetId);
-            expect(again.text).not.toMatch(/WITHDRAWN|withdrawalId/u);
-            const anew = yield* mounted.post(tenant.manager, 'deactivate-feed', body);
-            expect(anew.status, anew.text).toBe(403);
-            expect(anew.text).not.toContain(targetId);
-            const outcome = yield* mounted.read(tenant.manager, 'status-summary', { targetId });
-            expect(outcome.status).toBe(403);
-            expect(outcome.text).not.toContain(targetId);
-            expect(yield* storedState(mounted, targetId)).toEqual(after);
-            // Who may still read sees that it happened.
-            const seen = yield* mounted.read(tenant.reader, 'status-summary', { targetId });
-            expect(seen.status, seen.text).toBe(200);
-            expect(seen.text).toContain('WITHDRAWN');
-          }),
-        ),
+          // Core answers that the request is committed and no more: no result, no target, and never that nothing
+          // happened. A new request of the same person is refused.
+          const again = yield* withdraw();
+          expect(again.status, again.text).toBe(409);
+          expect(again.text).toContain('action_already_committed');
+          expect(again.text).not.toContain(targetId);
+          expect(again.text).not.toMatch(/WITHDRAWN|withdrawalId/u);
+          const anew = yield* mounted.post(tenant.manager, 'deactivate-feed', body);
+          expect(anew.status, anew.text).toBe(403);
+          expect(anew.text).not.toContain(targetId);
+          const outcome = yield* mounted.read(tenant.manager, 'status-summary', { targetId });
+          expect(outcome.status).toBe(403);
+          expect(outcome.text).not.toContain(targetId);
+          expect(yield* storedState(mounted, targetId)).toEqual(after);
+          // Who may still read sees that it happened.
+          const seen = yield* mounted.read(tenant.reader, 'status-summary', { targetId });
+          expect(seen.status, seen.text).toBe(200);
+          expect(seen.text).toContain('WITHDRAWN');
+        }),
       { timeout: 180_000 },
     );
   },

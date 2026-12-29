@@ -25,7 +25,7 @@ import type {
 } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchStaffCorpus } from '@app/core-runtime/search/structured/in-memory';
 import { SymmyEffectIdSchema } from '@app/shared-contracts/symmy';
-import { Effect, Option, Schema } from 'effect';
+import { Layer, Context, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { SymmySyncAdmissionStaffRecordSchema } from '../../shared/domain/symmy-staff-records.ts';
@@ -170,7 +170,7 @@ const admissionEntry = symmySyncAdmissionStaffIndexEntry({
 const staffSearch = Effect.gen(function* staffSearch() {
   const corpus = yield* makeInMemoryCoreSearchStaffCorpus({
     binding,
-    corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusUnit),
+    corpus: yield* Schema.decodeEffect(CoreSearchProjectionUnitSchema)(corpusUnit),
     units: registrations,
   });
   const writer = corpus.writer(importJobStaffIndexUnit.writerModuleKey);
@@ -244,13 +244,15 @@ describe('Symmy staff search', () => {
   it.effect('writes the staff entry from narrow facts once per delivery without loading the full execution', () =>
     Effect.gen(function* narrowStaffFacts() {
       const { search, writer } = yield* staffSearch;
-      const persistence = yield* SymmyJobExecutionPersistence.pipe(
-        Effect.provide(SymmyJobExecutionPersistenceLive),
-        Effect.provideService(CoreSearchStaffWriters, { forTransaction: () => Effect.succeed(writer) }),
+      const persistence = Context.get(
+        yield* Layer.build(SymmyJobExecutionPersistenceLive).pipe(
+          Effect.provideService(CoreSearchStaffWriters, { forTransaction: () => Effect.succeed(writer) }),
+        ),
+        SymmyJobExecutionPersistence,
       );
       const routeId = '70000000-0000-4000-8000-000000000001';
       const itemId = '70000000-0000-4000-8000-000000000002';
-      const effectId = Schema.decodeSync(SymmyEffectIdSchema)('70000000-0000-4000-8000-000000000003');
+      const effectId = yield* Schema.decodeEffect(SymmyEffectIdSchema)('70000000-0000-4000-8000-000000000003');
       const effect = {
         effectKey: 'effect',
         itemId,

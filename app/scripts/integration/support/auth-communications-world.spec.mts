@@ -13,7 +13,7 @@ import {
   makeRuntimeDatabase,
   makeSourceOwnerWorld,
   messagingAdapterDouble,
-  nativeServices,
+  nativePlatform,
 } from '@app/communications/testing/source-owner-world';
 import type {
   CommunicationRequestEncoded,
@@ -51,7 +51,9 @@ import {
   preVerificationPrivacyDatabaseLive,
 } from '@app/privacy/testing/pre-verification-binding-native';
 import type { PreVerificationPrivacyNative } from '@app/privacy/testing/pre-verification-binding-native';
-import { Struct, Deferred, Effect, Layer, Option, Predicate, Redacted, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
+import { DateTime, Struct, Deferred, Effect, Layer, Option, Predicate, Redacted, Schema } from 'effect';
+import type { Duration } from 'effect';
 import { randomUUID } from 'node:crypto';
 
 /**
@@ -132,8 +134,8 @@ export interface AuthWorldOptions {
   readonly withPrivacyPolicies?: boolean;
 }
 
-/** The services every world needs: the runtime-role Communications database and Privacy's own native ledger. */
-export const worldServices = Layer.mergeAll(nativeServices, preVerificationPrivacyDatabaseLive);
+/** Each world opens its own Communications database. Only the platform and Privacy's runtime pool are shared. */
+export const worldServices = Layer.mergeAll(nativePlatform, preVerificationPrivacyDatabaseLive);
 
 /** A FICTIONAL Privacy owner policy for one Auth flow in one Tenant, with no Legal Entity: test data, never a product value. */
 const fictionalPolicy = (tenantId: string, flow: PortalAuthEmailFlow, legalBasis: 'CONSENT' | 'CONTRACT') =>
@@ -472,6 +474,20 @@ export const pendingIntentsOf = (world: AuthWorld) =>
 /** One delivery of the pre-handoff step of an intent, with the given Messaging Adapter double (the REAL worker step). */
 export const step = (world: AuthWorld, handoff: MessagingAdapterDouble, intentId: string) =>
   world.step(handoff, intentId);
+
+/** Only this delivery sees the later instant. Owner reads before and after it use the live clock. */
+export const stepAfter = Effect.fn('AuthWorld.stepAfter')(function* stepAfter(
+  world: AuthWorld,
+  intentId: string,
+  elapsed: Duration.Input,
+) {
+  const instant = DateTime.addDuration(yield* DateTime.now, elapsed);
+  const clock = yield* Layer.build(TestClock.layer());
+  return yield* TestClock.setTime(instant.epochMilliseconds).pipe(
+    Effect.andThen(() => step(world, world.messageHandoff, intentId)),
+    Effect.provideContext(clock),
+  );
+}, Effect.scoped);
 
 /** The safe history record of a request of the world's Tenant, as an owner-internal read; never a public Read. */
 export const historyOfRequest = (world: AuthWorld, requestId: string) => world.historyOfRequest(requestId);

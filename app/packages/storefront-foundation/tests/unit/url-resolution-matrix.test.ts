@@ -145,7 +145,7 @@ it.effect('keeps the owner evidence out of everything a visitor is told and out 
     });
     const answered = yield* w
       .resolve({ rawPath: productPath, rawQuery: `variant=${uuid(20)}` })
-      .pipe(Effect.provide(Logger.layer([logger])));
+      .pipe(Effect.provideService(Logger.CurrentLoggers, new Set([logger])));
     expect(answered.diagnostic).toEqual({
       correlationId: 'corr-1',
       ownerCode: 'ASSORTMENT_DOWN',

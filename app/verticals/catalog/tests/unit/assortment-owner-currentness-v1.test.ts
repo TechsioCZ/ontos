@@ -128,8 +128,8 @@ it.effect('proves an exact Set component revision and returns STALE after compos
     });
     expect(() => Schema.encodeSync(AssortmentSetCompositionV1ResponseSchema)(observed)).not.toThrow();
     // The view the Storefront API edge decodes (E29 D2) states the same wire answer the Read does.
-    const view = Schema.decodeUnknownSync(AssortmentSetCompositionViewResponseSchema)(
-      Schema.encodeSync(AssortmentSetCompositionV1ResponseSchema)(observed),
+    const view = yield* Schema.decodeUnknownEffect(AssortmentSetCompositionViewResponseSchema)(
+      yield* Schema.encodeEffect(AssortmentSetCompositionV1ResponseSchema)(observed),
     );
     expect(view.observation.composition.components.map(({ componentId }) => componentId)).toStrictEqual(
       observed.operation === 'OBSERVE'

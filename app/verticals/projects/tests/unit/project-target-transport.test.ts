@@ -7,7 +7,7 @@ import {
   testCompositionRevision,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder, HttpServerRequest } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ReadProjectApi } from '../../shared/apis/read-project.ts';
@@ -20,7 +20,7 @@ it.live(
   () =>
     Effect.gen(function* targetReadTransport() {
       yield* pinTestDocument;
-      const projectId = Schema.decodeUnknownSync(ProjectUuidSchema)('30000000-0000-4000-8000-000000000001');
+      const projectId = yield* Schema.decodeUnknownEffect(ProjectUuidSchema)('30000000-0000-4000-8000-000000000001');
       const response = {
         createdAt: '2026-09-03T12:00:00.000Z',
         createdByPrincipalId: '20000000-0000-4000-8000-000000000002',
@@ -33,7 +33,7 @@ it.live(
         shortText: 'Original',
         tenantId: '10000000-0000-4000-8000-000000000001',
       };
-      const decoded = Schema.decodeUnknownSync(ProjectSchema)(response);
+      const decoded = yield* Schema.decodeUnknownEffect(ProjectSchema)(response);
       expect(decoded.projectId).toBe(projectId);
       const requests: { readonly body: unknown; readonly headers: Headers; readonly url: string }[] = [];
       const issuer = shellGatewayIssuer({ projects: '/projects-api' });
@@ -51,10 +51,11 @@ it.live(
           ),
         ),
       );
+      const transport = yield* Layer.build(inProcessFetch(issuer.application, owner));
       yield* Effect.gen(function* readProjectThroughGateway() {
         yield* executeReadProject({ projectId }, 'ordinary-project');
         yield* executeFreshReadProject({ projectId }, 'current-target');
-      }).pipe(Effect.provide(inProcessFetch(issuer.application, owner)));
+      }).pipe(Effect.provideContext(transport));
       expect(requests.map(({ headers }) => headers.get('cache-control'))).toEqual([null, 'no-store']);
       expect(requests.map(({ headers }) => headers.get('authorization'))).toEqual([
         'Bearer projects-assertion-1',

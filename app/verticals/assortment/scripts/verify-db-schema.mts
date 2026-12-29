@@ -1,4 +1,4 @@
-// @effect-diagnostics globalConsole:off strictEffectProvide:off -- Operator verifier boundary; expires: 2027-03-31.
+// @effect-diagnostics globalConsole:off -- Operator verifier boundary; expires: 2027-03-31.
 import { DATABASE_POOLS, DatabaseConfig, OwnerDatabasePool, loadDatabaseConnectionPair } from '@app/core-runtime';
 import { sql } from 'drizzle-orm';
 import { Array as EffectArray, Console, Effect, Layer, Order, Schema } from 'effect';

@@ -1,4 +1,4 @@
-import { DateTime, Effect, Fiber, Logger, Result, Schema } from 'effect';
+import { Layer, DateTime, Effect, Fiber, Logger, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -89,7 +89,7 @@ const queryFor = (recipientId: string, scope = processingScope(recipientId)): Pr
 
 const assess = (answers: Readonly<Record<string, PrivacyAnswer>>, query = queryFor('recipient-a')) => {
   const double = privacyGateDouble(answers);
-  return { ...double, run: assessPrivacyEligibility(query).pipe(Effect.provide(double.layer)) };
+  return { ...double, run: assessPrivacyEligibility(query).pipe(Effect.provideContext(double.context)) };
 };
 
 const marketingScope = (scope: ReturnType<typeof processingScope>) => ({
@@ -148,7 +148,9 @@ describe('#1396 Rule: Privacy ALLOWED, NOT_ALLOWED and INDETERMINATE are three d
           'recipient-a': () =>
             Effect.succeed(ProcessingEligibilityVerdict.NotAllowed({ basis: 'EVALUATED_PROHIBITION' })),
         });
-        const assessment = yield* assessPrivacyEligibility(queryFor('recipient-a')).pipe(Effect.provide(double.layer));
+        const assessment = yield* assessPrivacyEligibility(queryFor('recipient-a')).pipe(
+          Effect.provideContext(double.context),
+        );
 
         expect(assessmentSummary(assessment)).toEqual({ cause: 'EVIDENCE_MISSING', kind: 'Indeterminate' });
       }),
@@ -206,7 +208,9 @@ describe('#1396 Rule: no decision is not a Privacy decision (authorization, outa
   it.effect('Scenario: the production default before the real client is wired allows nothing', () =>
     Effect.gen(function* unwiredProduction() {
       const assessment = yield* assessPrivacyEligibility(queryFor('recipient-a')).pipe(
-        Effect.provide(unavailableProcessingEligibilityGateLayer({ checkTimeout: TEST_GATE_CHECK_TIMEOUT })),
+        Effect.provideContext(
+          yield* Layer.build(unavailableProcessingEligibilityGateLayer({ checkTimeout: TEST_GATE_CHECK_TIMEOUT })),
+        ),
       );
 
       expect(assessmentSummary(assessment)).toEqual({ kind: 'Unavailable', reason: 'OWNER_UNAVAILABLE' });
@@ -235,7 +239,7 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
       const secret = 'customer-secret-9@example.test Bearer-token-xyz';
       const assessment = yield* assess({
         'recipient-a': () => Effect.die(Object.assign(new Error(secret), { name: 'LeakyAdapterError' })),
-      }).run.pipe(Effect.provide(Logger.layer([capture])));
+      }).run.pipe(Effect.provideService(Logger.CurrentLoggers, new Set([capture])));
 
       expect(assessmentSummary(assessment)).toEqual({ kind: 'Unavailable', reason: 'OWNER_UNAVAILABLE' });
       const text = logged.join('\n');
@@ -281,9 +285,11 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
     () =>
       Effect.gen(function* noReuse() {
         const double = privacyGateDouble({ 'recipient-a': privacyAllowed });
-        const first = yield* assessPrivacyEligibility(queryFor('recipient-a')).pipe(Effect.provide(double.layer));
+        const first = yield* assessPrivacyEligibility(queryFor('recipient-a')).pipe(
+          Effect.provideContext(double.context),
+        );
         yield* TestClock.adjust('30 days');
-        yield* assessPrivacyEligibility(queryFor('recipient-a')).pipe(Effect.provide(double.layer));
+        yield* assessPrivacyEligibility(queryFor('recipient-a')).pipe(Effect.provideContext(double.context));
 
         expect(double.queries).toHaveLength(2);
         expect(assessmentCoversScope(first, processingScope('recipient-a'))).toBe(true);
@@ -346,14 +352,14 @@ describe('#1396 Rule: an ALLOWED is never reused across purpose, controller, cha
       Effect.gen(function* partyTargetSubject() {
         const scope = processingScope('recipient-a', { subject: partyTarget('party-one') });
         const allowed = yield* assessPrivacyEligibility(queryFor('recipient-a', scope)).pipe(
-          Effect.provide(privacyGateDouble({ 'recipient-a': privacyAllowed }).layer),
+          Effect.provideContext(privacyGateDouble({ 'recipient-a': privacyAllowed }).context),
         );
         expect(assessmentSummary(allowed).kind).toBe('Allowed');
 
         // the fictional owner resolves FIXTURE_SEND_MESSAGE: an ALLOWED about it never covers another declared activity
         const otherActivity = processingScope('recipient-a', { subject: partyTarget('party-one', 'FIXTURE_OTHER') });
         const mismatch = yield* assessPrivacyEligibility(queryFor('recipient-a', otherActivity)).pipe(
-          Effect.provide(privacyGateDouble({ 'recipient-a': privacyAllowed }).layer),
+          Effect.provideContext(privacyGateDouble({ 'recipient-a': privacyAllowed }).context),
         );
         expect(assessmentSummary(mismatch)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
       }),
@@ -385,7 +391,7 @@ describe('#1396 Rule: an Auth occurrence has a Privacy scope without any usable 
           dataCategoryRefs: [`fixture:auth-${purpose}`],
         });
         const assessment = yield* assessPrivacyEligibility(queryFor(`auth-${purpose}`, scope)).pipe(
-          Effect.provide(privacyGateDouble({ [`auth-${purpose}`]: privacyAllowed }).layer),
+          Effect.provideContext(privacyGateDouble({ [`auth-${purpose}`]: privacyAllowed }).context),
         );
 
         expect(assessmentSummary(assessment)).toEqual({ kind: 'Allowed' });
@@ -594,7 +600,9 @@ describe('#1396 Rule: the Privacy owner public response maps to the three outcom
           outcome: 'ALLOWED',
         });
         const double = privacyGateDouble({ 'recipient-a': () => Effect.succeed(verdictOf(foreign)) });
-        const assessment = yield* assessPrivacyEligibility(queryFor('recipient-a')).pipe(Effect.provide(double.layer));
+        const assessment = yield* assessPrivacyEligibility(queryFor('recipient-a')).pipe(
+          Effect.provideContext(double.context),
+        );
 
         expect(assessmentSummary(assessment)).toEqual({ cause: 'EVIDENCE_SCOPE_MISMATCH', kind: 'Indeterminate' });
       }),
@@ -610,7 +618,7 @@ describe('#1396 Rule: two Auth identities with one address stay two subjects (pr
         'identity-two': privacyAllowed,
       });
       const run = (recipientId: string) =>
-        assessPrivacyEligibility(queryFor(recipientId)).pipe(Effect.provide(double.layer));
+        assessPrivacyEligibility(queryFor(recipientId)).pipe(Effect.provideContext(double.context));
 
       expect(assessmentSummary(yield* run('identity-one'))).toEqual({
         cause: 'CONTEXT_NOT_SUPPORTED',
@@ -629,9 +637,11 @@ const candidateStatus = ({ recipient }: MessageIntentCandidate) =>
 const decisionWith = (answers: Readonly<Record<string, PrivacyAnswer>>) =>
   Effect.gen(function* decisionWithPrivacy() {
     const input = evaluationInput(type, [binding(FIXTURE_ORIGINAL_ROLE, 'recipient-a', 'contact-a')]);
-    const evaluated = yield* assessRecipients(input).pipe(Effect.provide(gateDouble({ 'contact-a': usable() }).layer));
+    const evaluated = yield* assessRecipients(input).pipe(
+      Effect.provideContext(gateDouble({ 'contact-a': usable() }).context),
+    );
     const assessment = yield* assessPrivacyEligibility(queryFor('recipient-a')).pipe(
-      Effect.provide(privacyGateDouble(answers).layer),
+      Effect.provideContext(privacyGateDouble(answers).context),
     );
     const decision = decideOrThrow(
       fixtureRegistry(type),

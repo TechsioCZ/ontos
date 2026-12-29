@@ -141,9 +141,18 @@ const serve = Effect.gen(function* independentOwner() {
 });
 
 NodeRuntime.runMain(
-  Effect.scoped(serve).pipe(
-    Effect.onExit(() => Effect.sync(() => process.stderr.write('OwnerApprovalNative scoped resources released\n'))),
-    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Logger.layer([diagnosticLogger]))),
+  Effect.scoped(
+    Layer.build(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Logger.layer([diagnosticLogger]))).pipe(
+      Effect.flatMap((platform) =>
+        Effect.scoped(serve).pipe(
+          Effect.provideContext(platform),
+          Effect.onExit(() =>
+            Effect.sync(() => process.stderr.write('OwnerApprovalNative scoped resources released\n')),
+          ),
+        ),
+      ),
+    ),
+  ).pipe(
     Effect.tapCause((cause) => Effect.sync(() => process.stderr.write(`${safeDiagnostic(Cause.pretty(cause))}\n`))),
   ),
   { disableErrorReporting: true },

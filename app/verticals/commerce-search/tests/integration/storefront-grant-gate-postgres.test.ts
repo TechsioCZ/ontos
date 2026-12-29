@@ -435,212 +435,218 @@ const searchNodeLayer = Layer.merge(NodeChildProcessSpawner.layer, CommerceSearc
   Layer.provideMerge(NodeCrypto.layerSecureRandom),
 );
 
-it.live(
-  'a tenant-context Storefront grant passes the gate only for its Storefront and refuses a foreign and a missing one alike',
-  () =>
+it.layer(searchNodeLayer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'a tenant-context Storefront grant passes the gate only for its Storefront and refuses a foreign and a missing one alike',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* storefrontGrantGate() {
+          const restrictedId = yield* randomUuid;
+          const scenario = yield* searchGateScenario([restrictedId]);
+          yield* scenario.grant(restrictedId, [storefrontKey], {
+            _tag: 'targets',
+            recordKeys: [RecordKeySchema.make('shop-a')],
+          });
+          yield* scenario.reconcile;
+
+          const before = (yield* scenario.decisionsOf(restrictedId)).length;
+          const foreign = yield* scenario.saveStorefront(restrictedId, 'shop-b', 0);
+          const afterForeign = (yield* scenario.decisionsOf(restrictedId)).length;
+          const missing = yield* scenario.saveStorefront(restrictedId, 'shop-missing', 0);
+          const afterMissing = (yield* scenario.decisionsOf(restrictedId)).length;
+
+          assert(Result.isFailure(foreign) && Result.isFailure(missing));
+          expect(Schema.is(ActionPermissionDenied)(foreign.failure)).toBe(true);
+          expect(missing.failure).toEqual(foreign.failure);
+          expect(afterForeign - before).toBeGreaterThan(0);
+          expect(afterMissing - afterForeign).toBe(afterForeign - before);
+          expect(yield* scenario.decisionsOf(restrictedId)).toEqual(
+            expect.arrayContaining([
+              { capabilityKey: storefrontKey, outcome: 'DENIED', target: 'shop-b' },
+              { capabilityKey: storefrontKey, outcome: 'DENIED', target: 'shop-missing' },
+            ]),
+          );
+          expect(yield* scenario.revisionCount).toBe(0);
+
+          const tenantLayer = yield* scenario.saveTenant(restrictedId, 0);
+          assert(Result.isFailure(tenantLayer));
+          expect(Schema.is(ActionPermissionDenied)(tenantLayer.failure)).toBe(true);
+          expect(yield* scenario.revisionCount).toBe(0);
+
+          const granted = yield* scenario.saveStorefront(restrictedId, 'shop-a', 0);
+          // The save is risk 'routine', and Core records no row for a routine allow (packages/core-runtime/src/access/enforcement/decision-log.ts:76-84), so the allow shows as a success and a stored revision while the log keeps only the three refusals.
+          assert(Result.isSuccess(granted));
+          expect(yield* scenario.revisionCount).toBe(1);
+          const decisions = yield* scenario.decisionsOf(restrictedId);
+          expect(decisions).toHaveLength(3);
+          expect(decisions).toEqual(
+            expect.arrayContaining([
+              { capabilityKey: storefrontKey, outcome: 'DENIED', target: 'shop-b' },
+              { capabilityKey: storefrontKey, outcome: 'DENIED', target: 'shop-missing' },
+              { capabilityKey: tenantKey, outcome: 'DENIED', target: null },
+            ]),
+          );
+          // Core's audit model (ACTIONS.md, Events and Transactions): each refused attempt is one `action.rejected` Audit
+          // Event and writes nothing; the allowed per-shop save is one `action.executed` Audit Event naming its Storefront
+          // and the revision it wrote, with no previous revision for the Tenant's first draft.
+          const [savedRevisionId] = yield* scenario.revisionIds;
+          const refused = {
+            eventType: 'action.rejected',
+            outcome: 'denied',
+            outcomeCode: 'spicedb_permission_denied',
+            outcomeStage: 'authz',
+          };
+          const audit = yield* scenario.auditOf(restrictedId);
+          expect(audit).toHaveLength(4);
+          expect(audit).toEqual(
+            expect.arrayContaining([
+              { ...refused, evidence: deniedEvidence(storefrontActionKey), target: 'shop-b' },
+              { ...refused, evidence: deniedEvidence(storefrontActionKey), target: 'shop-missing' },
+              { ...refused, evidence: deniedEvidence(tenantActionKey), target: null },
+              {
+                eventType: 'action.executed',
+                evidence: {
+                  actionKey: storefrontActionKey,
+                  operation: 'OPTIONS',
+                  resultHash: expect.any(String),
+                  revisionId: savedRevisionId,
+                  target: { kind: 'STOREFRONT', storefrontAppId: 'shop-a' },
+                },
+                outcome: 'succeeded',
+                outcomeCode: 'action_executed',
+                outcomeStage: 'execution',
+                target: 'shop-a',
+              },
+            ]),
+          );
+        }),
+      ).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, searchEnrollment)),
+  );
+
+  suite.effect('a scope-wide Search grant still reaches every Storefront and the Tenant layer', () =>
     Effect.scoped(
-      Effect.gen(function* storefrontGrantGate() {
-        const restrictedId = yield* randomUuid;
-        const scenario = yield* searchGateScenario([restrictedId]);
+      Effect.gen(function* scopeWideSearchGrant() {
+        const [broadId, restrictedId] = yield* Effect.all([randomUuid, randomUuid], { concurrency: 1 });
+        const scenario = yield* searchGateScenario([broadId, restrictedId]);
+        yield* scenario.grant(broadId, [storefrontKey, tenantKey], { _tag: 'all' });
         yield* scenario.grant(restrictedId, [storefrontKey], {
           _tag: 'targets',
           recordKeys: [RecordKeySchema.make('shop-a')],
         });
         yield* scenario.reconcile;
 
-        const before = (yield* scenario.decisionsOf(restrictedId)).length;
-        const foreign = yield* scenario.saveStorefront(restrictedId, 'shop-b', 0);
-        const afterForeign = (yield* scenario.decisionsOf(restrictedId)).length;
-        const missing = yield* scenario.saveStorefront(restrictedId, 'shop-missing', 0);
-        const afterMissing = (yield* scenario.decisionsOf(restrictedId)).length;
+        const tenantLayer = yield* scenario.saveTenant(broadId, 0);
+        expect(Result.isSuccess(tenantLayer)).toBe(true);
+        const shopB = yield* scenario.saveStorefront(broadId, 'shop-b', 1);
+        expect(Result.isSuccess(shopB)).toBe(true);
+        const stored = yield* scenario.revisionCount;
+        expect(stored).toBeGreaterThan(0);
 
+        const before = (yield* scenario.decisionsOf(restrictedId)).length;
+        const foreign = yield* scenario.saveStorefront(restrictedId, 'shop-b', 2);
+        const afterForeign = (yield* scenario.decisionsOf(restrictedId)).length;
+        const missing = yield* scenario.saveStorefront(restrictedId, 'shop-missing', 2);
+        const afterMissing = (yield* scenario.decisionsOf(restrictedId)).length;
         assert(Result.isFailure(foreign) && Result.isFailure(missing));
         expect(Schema.is(ActionPermissionDenied)(foreign.failure)).toBe(true);
         expect(missing.failure).toEqual(foreign.failure);
         expect(afterForeign - before).toBeGreaterThan(0);
         expect(afterMissing - afterForeign).toBe(afterForeign - before);
-        expect(yield* scenario.decisionsOf(restrictedId)).toEqual(
-          expect.arrayContaining([
-            { capabilityKey: storefrontKey, outcome: 'DENIED', target: 'shop-b' },
-            { capabilityKey: storefrontKey, outcome: 'DENIED', target: 'shop-missing' },
-          ]),
-        );
-        expect(yield* scenario.revisionCount).toBe(0);
+        expect(yield* scenario.revisionCount).toBe(stored);
 
-        const tenantLayer = yield* scenario.saveTenant(restrictedId, 0);
-        assert(Result.isFailure(tenantLayer));
-        expect(Schema.is(ActionPermissionDenied)(tenantLayer.failure)).toBe(true);
-        expect(yield* scenario.revisionCount).toBe(0);
-
-        const granted = yield* scenario.saveStorefront(restrictedId, 'shop-a', 0);
-        // The save is risk 'routine', and Core records no row for a routine allow (packages/core-runtime/src/access/enforcement/decision-log.ts:76-84), so the allow shows as a success and a stored revision while the log keeps only the three refusals.
-        assert(Result.isSuccess(granted));
-        expect(yield* scenario.revisionCount).toBe(1);
-        const decisions = yield* scenario.decisionsOf(restrictedId);
-        expect(decisions).toHaveLength(3);
-        expect(decisions).toEqual(
-          expect.arrayContaining([
-            { capabilityKey: storefrontKey, outcome: 'DENIED', target: 'shop-b' },
-            { capabilityKey: storefrontKey, outcome: 'DENIED', target: 'shop-missing' },
-            { capabilityKey: tenantKey, outcome: 'DENIED', target: null },
-          ]),
-        );
-        // Core's audit model (ACTIONS.md, Events and Transactions): each refused attempt is one `action.rejected` Audit
-        // Event and writes nothing; the allowed per-shop save is one `action.executed` Audit Event naming its Storefront
-        // and the revision it wrote, with no previous revision for the Tenant's first draft.
-        const [savedRevisionId] = yield* scenario.revisionIds;
-        const refused = {
-          eventType: 'action.rejected',
-          outcome: 'denied',
-          outcomeCode: 'spicedb_permission_denied',
-          outcomeStage: 'authz',
-        };
-        const audit = yield* scenario.auditOf(restrictedId);
-        expect(audit).toHaveLength(4);
-        expect(audit).toEqual(
-          expect.arrayContaining([
-            { ...refused, evidence: deniedEvidence(storefrontActionKey), target: 'shop-b' },
-            { ...refused, evidence: deniedEvidence(storefrontActionKey), target: 'shop-missing' },
-            { ...refused, evidence: deniedEvidence(tenantActionKey), target: null },
+        const shopMissing = yield* scenario.saveStorefront(broadId, 'shop-missing', 2);
+        expect(Result.isSuccess(shopMissing)).toBe(true);
+        // The save is risk 'routine', and Core records no row for a routine allow (packages/core-runtime/src/access/enforcement/decision-log.ts:76-84), so the allow shows as a success and a stored revision while the log stays empty.
+        expect(yield* scenario.revisionCount).toBe(stored + 1);
+        expect(yield* scenario.decisionsOf(broadId)).toEqual([]);
+        // Every allowed save leaves one `action.executed` Audit Event naming the draft head it was based on and the
+        // revision it wrote: the Tenant layer first, then shop-b on it, then shop-missing on shop-b's revision.
+        const [tenantRevisionId, shopBRevisionId, missingRevisionId] = yield* scenario.revisionIds;
+        expect(yield* scenario.auditOf(broadId)).toEqual([
+          executed({ actionKey: tenantActionKey, revisionId: tenantRevisionId, target: { kind: 'TENANT' } }, null),
+          executed(
             {
-              eventType: 'action.executed',
-              evidence: {
-                actionKey: storefrontActionKey,
-                operation: 'OPTIONS',
-                resultHash: expect.any(String),
-                revisionId: savedRevisionId,
-                target: { kind: 'STOREFRONT', storefrontAppId: 'shop-a' },
-              },
-              outcome: 'succeeded',
-              outcomeCode: 'action_executed',
-              outcomeStage: 'execution',
-              target: 'shop-a',
+              actionKey: storefrontActionKey,
+              previousRevisionId: tenantRevisionId,
+              revisionId: shopBRevisionId,
+              target: { kind: 'STOREFRONT', storefrontAppId: 'shop-b' },
             },
-          ]),
-        );
+            'shop-b',
+          ),
+          executed(
+            {
+              actionKey: storefrontActionKey,
+              previousRevisionId: shopBRevisionId,
+              revisionId: missingRevisionId,
+              target: { kind: 'STOREFRONT', storefrontAppId: 'shop-missing' },
+            },
+            'shop-missing',
+          ),
+        ]);
       }),
-    ).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, searchEnrollment), Effect.provide(searchNodeLayer)),
-);
+    ).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, searchEnrollment)),
+  );
 
-it.live('a scope-wide Search grant still reaches every Storefront and the Tenant layer', () =>
-  Effect.scoped(
-    Effect.gen(function* scopeWideSearchGrant() {
-      const [broadId, restrictedId] = yield* Effect.all([randomUuid, randomUuid], { concurrency: 1 });
-      const scenario = yield* searchGateScenario([broadId, restrictedId]);
-      yield* scenario.grant(broadId, [storefrontKey, tenantKey], { _tag: 'all' });
-      yield* scenario.grant(restrictedId, [storefrontKey], {
-        _tag: 'targets',
-        recordKeys: [RecordKeySchema.make('shop-a')],
-      });
-      yield* scenario.reconcile;
+  suite.effect(
+    'revoking the shop grant after READY prevents activation and leaves the active generation unchanged',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* revokeBeforeActivation() {
+          const [principalId, controlId] = yield* Effect.all([randomUuid, randomUuid], { concurrency: 1 });
+          const scenario = yield* searchGateScenario([principalId, controlId]);
+          const shop = 'shop-a';
+          const shopGrant = { _tag: 'targets', recordKeys: [RecordKeySchema.make(shop)] } as const;
+          const shopKeys = [storefrontKey, validateKey, activateKey];
+          const { revoke } = yield* scenario.grant(principalId, shopKeys, shopGrant);
+          // The positive control: the same shop grant for another person, never revoked.
+          yield* scenario.grant(controlId, shopKeys, shopGrant);
+          yield* scenario.reconcile;
+          yield* scenario.seedServingShop(shop);
+          const saved = yield* scenario.saveStorefront(principalId, shop, 0);
+          assert(Result.isSuccess(saved));
+          const validation = yield* scenario.validate(principalId, shop, saved.success.revisionId);
+          expect(validation.outcome).toBe('READY');
+          const before = yield* scenario.activeGeneration();
+          expect(before).toEqual([{ activeGeneration: 0 }]);
+          yield* revoke;
+          yield* scenario.reconcile;
+          const denied = yield* scenario.activate(principalId, shop, validation);
+          assert(Result.isFailure(denied));
+          expect(Schema.is(ActionPermissionDenied)(denied.failure)).toBe(true);
+          expect(yield* scenario.decisionsOf(principalId)).toContainEqual({
+            capabilityKey: activateKey,
+            outcome: 'DENIED',
+            target: shop,
+          });
+          expect(yield* scenario.activeGeneration()).toEqual(before);
+          // The same READY validation activates for a person whose shop grant stands: only the revocation refused it.
+          const activated = yield* scenario.activate(controlId, shop, validation);
+          assert(Result.isSuccess(activated));
+          expect(activated.success).toMatchObject({ generation: 1, revisionId: validation.revisionId });
+          expect(yield* scenario.activeGeneration()).toEqual([{ activeGeneration: 1 }]);
+        }),
+      ).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, searchEnrollment)),
+  );
 
-      const tenantLayer = yield* scenario.saveTenant(broadId, 0);
-      expect(Result.isSuccess(tenantLayer)).toBe(true);
-      const shopB = yield* scenario.saveStorefront(broadId, 'shop-b', 1);
-      expect(Result.isSuccess(shopB)).toBe(true);
-      const stored = yield* scenario.revisionCount;
-      expect(stored).toBeGreaterThan(0);
-
-      const before = (yield* scenario.decisionsOf(restrictedId)).length;
-      const foreign = yield* scenario.saveStorefront(restrictedId, 'shop-b', 2);
-      const afterForeign = (yield* scenario.decisionsOf(restrictedId)).length;
-      const missing = yield* scenario.saveStorefront(restrictedId, 'shop-missing', 2);
-      const afterMissing = (yield* scenario.decisionsOf(restrictedId)).length;
-      assert(Result.isFailure(foreign) && Result.isFailure(missing));
-      expect(Schema.is(ActionPermissionDenied)(foreign.failure)).toBe(true);
-      expect(missing.failure).toEqual(foreign.failure);
-      expect(afterForeign - before).toBeGreaterThan(0);
-      expect(afterMissing - afterForeign).toBe(afterForeign - before);
-      expect(yield* scenario.revisionCount).toBe(stored);
-
-      const shopMissing = yield* scenario.saveStorefront(broadId, 'shop-missing', 2);
-      expect(Result.isSuccess(shopMissing)).toBe(true);
-      // The save is risk 'routine', and Core records no row for a routine allow (packages/core-runtime/src/access/enforcement/decision-log.ts:76-84), so the allow shows as a success and a stored revision while the log stays empty.
-      expect(yield* scenario.revisionCount).toBe(stored + 1);
-      expect(yield* scenario.decisionsOf(broadId)).toEqual([]);
-      // Every allowed save leaves one `action.executed` Audit Event naming the draft head it was based on and the
-      // revision it wrote: the Tenant layer first, then shop-b on it, then shop-missing on shop-b's revision.
-      const [tenantRevisionId, shopBRevisionId, missingRevisionId] = yield* scenario.revisionIds;
-      expect(yield* scenario.auditOf(broadId)).toEqual([
-        executed({ actionKey: tenantActionKey, revisionId: tenantRevisionId, target: { kind: 'TENANT' } }, null),
-        executed(
-          {
-            actionKey: storefrontActionKey,
-            previousRevisionId: tenantRevisionId,
-            revisionId: shopBRevisionId,
-            target: { kind: 'STOREFRONT', storefrontAppId: 'shop-b' },
-          },
-          'shop-b',
-        ),
-        executed(
-          {
-            actionKey: storefrontActionKey,
-            previousRevisionId: shopBRevisionId,
-            revisionId: missingRevisionId,
-            target: { kind: 'STOREFRONT', storefrontAppId: 'shop-missing' },
-          },
-          'shop-missing',
-        ),
-      ]);
-    }),
-  ).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, searchEnrollment), Effect.provide(searchNodeLayer)),
-);
-
-it.live('revoking the shop grant after READY prevents activation and leaves the active generation unchanged', () =>
-  Effect.scoped(
-    Effect.gen(function* revokeBeforeActivation() {
-      const [principalId, controlId] = yield* Effect.all([randomUuid, randomUuid], { concurrency: 1 });
-      const scenario = yield* searchGateScenario([principalId, controlId]);
-      const shop = 'shop-a';
-      const shopGrant = { _tag: 'targets', recordKeys: [RecordKeySchema.make(shop)] } as const;
-      const shopKeys = [storefrontKey, validateKey, activateKey];
-      const { revoke } = yield* scenario.grant(principalId, shopKeys, shopGrant);
-      // The positive control: the same shop grant for another person, never revoked.
-      yield* scenario.grant(controlId, shopKeys, shopGrant);
-      yield* scenario.reconcile;
-      yield* scenario.seedServingShop(shop);
-      const saved = yield* scenario.saveStorefront(principalId, shop, 0);
-      assert(Result.isSuccess(saved));
-      const validation = yield* scenario.validate(principalId, shop, saved.success.revisionId);
-      expect(validation.outcome).toBe('READY');
-      const before = yield* scenario.activeGeneration();
-      expect(before).toEqual([{ activeGeneration: 0 }]);
-      yield* revoke;
-      yield* scenario.reconcile;
-      const denied = yield* scenario.activate(principalId, shop, validation);
-      assert(Result.isFailure(denied));
-      expect(Schema.is(ActionPermissionDenied)(denied.failure)).toBe(true);
-      expect(yield* scenario.decisionsOf(principalId)).toContainEqual({
-        capabilityKey: activateKey,
-        outcome: 'DENIED',
-        target: shop,
-      });
-      expect(yield* scenario.activeGeneration()).toEqual(before);
-      // The same READY validation activates for a person whose shop grant stands: only the revocation refused it.
-      const activated = yield* scenario.activate(controlId, shop, validation);
-      assert(Result.isSuccess(activated));
-      expect(activated.success).toMatchObject({ generation: 1, revisionId: validation.revisionId });
-      expect(yield* scenario.activeGeneration()).toEqual([{ activeGeneration: 1 }]);
-    }),
-  ).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, searchEnrollment), Effect.provide(searchNodeLayer)),
-);
-
-it.live('publication needs its own shop grant in the selected seller; bootstrap owner has the release cells', () =>
-  Effect.scoped(
-    Effect.gen(function* publication() {
-      const publisher = yield* randomUuid;
-      const activator = yield* randomUuid;
-      const scenario = yield* searchGateScenario([publisher, activator]);
-      const { legalEntityId, otherSeller, ownerId, publicationDecision } = scenario;
-      const shopGrant = { _tag: 'targets', recordKeys: [RecordKeySchema.make('shop-a')] } as const;
-      yield* scenario.grant(publisher, ['commerce.search.storefront-search.publish'], shopGrant, legalEntityId);
-      yield* scenario.grant(activator, [activateKey], shopGrant, legalEntityId);
-      yield* scenario.reconcile;
-      expect(yield* publicationDecision(ownerId, legalEntityId, 'shop-a')).toBe('ALLOWED');
-      expect(yield* publicationDecision(publisher, legalEntityId, 'shop-a')).toBe('ALLOWED');
-      expect(yield* publicationDecision(publisher, legalEntityId, 'shop-b')).toBe('DENIED');
-      expect(yield* publicationDecision(publisher, otherSeller, 'shop-a')).toBe('DENIED');
-      expect(yield* publicationDecision(activator, legalEntityId, 'shop-a')).toBe('DENIED');
-    }),
-  ).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, searchEnrollment), Effect.provide(searchNodeLayer)),
-);
+  suite.effect(
+    'publication needs its own shop grant in the selected seller; bootstrap owner has the release cells',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* publication() {
+          const publisher = yield* randomUuid;
+          const activator = yield* randomUuid;
+          const scenario = yield* searchGateScenario([publisher, activator]);
+          const { legalEntityId, otherSeller, ownerId, publicationDecision } = scenario;
+          const shopGrant = { _tag: 'targets', recordKeys: [RecordKeySchema.make('shop-a')] } as const;
+          yield* scenario.grant(publisher, ['commerce.search.storefront-search.publish'], shopGrant, legalEntityId);
+          yield* scenario.grant(activator, [activateKey], shopGrant, legalEntityId);
+          yield* scenario.reconcile;
+          expect(yield* publicationDecision(ownerId, legalEntityId, 'shop-a')).toBe('ALLOWED');
+          expect(yield* publicationDecision(publisher, legalEntityId, 'shop-a')).toBe('ALLOWED');
+          expect(yield* publicationDecision(publisher, legalEntityId, 'shop-b')).toBe('DENIED');
+          expect(yield* publicationDecision(publisher, otherSeller, 'shop-a')).toBe('DENIED');
+          expect(yield* publicationDecision(activator, legalEntityId, 'shop-a')).toBe('DENIED');
+        }),
+      ).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, searchEnrollment)),
+  );
+});

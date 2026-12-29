@@ -83,11 +83,12 @@ type ValueOnlyRevision = Extract<LegacyRevisePricePersistenceCommand, { readonly
 type TestPricePersistence = ExactPriceLookupPersistence &
   PriceActionResultLookupPersistence &
   Omit<PricePersistence, 'revise'> & {
-    readonly revise: ReturnType<PricePersistence['revise']> extends Effect.Effect<infer Success, unknown, unknown>
-      ? (
-          command: LegacyRevisePricePersistenceCommand | RevisePricePersistenceCommand,
-        ) => Effect.Effect<Success, EffectDrizzleQueryError | PricePersistenceUnavailable>
-      : never;
+    readonly revise: (
+      command: LegacyRevisePricePersistenceCommand | RevisePricePersistenceCommand,
+    ) => Effect.Effect<
+      Effect.Success<ReturnType<PricePersistence['revise']>>,
+      EffectDrizzleQueryError | PricePersistenceUnavailable
+    >;
   };
 
 const priceRef = (resourceId: string): PriceRef => ({

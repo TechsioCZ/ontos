@@ -65,21 +65,23 @@ const relayed = (appId: string) =>
     principalId,
   });
 
-it.effect('admits a person, Assortment’s relay and the builder’s delivery, and no key on its own', () =>
-  Effect.gen(function* classificationAdmission() {
-    expect(admitsAssortmentClassification({ ...systemScope, authMethod: 'session' })).toBe(true);
-    // the storefront client, relayed by Assortment
-    expect(admitsAssortmentClassification(relayed('assortment'))).toBe(true);
-    expect(admitsAssortmentClassification(workloadScope())).toBe(true);
-    for (const refused of [
-      // the publication integration's key with no delivery
-      keyScope,
-      relayed('commerce-search'),
-      workloadScope({ workloadKey: 'commerce.search.catalog-projection' }),
-      workloadScope({ sourceAppId: 'commerce-search' }),
-    ]) {
-      expect(admitsAssortmentClassification(refused)).toBe(false);
-    }
-    yield* Effect.void;
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('admits a person, Assortment’s relay and the builder’s delivery, and no key on its own', () =>
+    Effect.gen(function* classificationAdmission() {
+      expect(admitsAssortmentClassification({ ...systemScope, authMethod: 'session' })).toBe(true);
+      // the storefront client, relayed by Assortment
+      expect(admitsAssortmentClassification(relayed('assortment'))).toBe(true);
+      expect(admitsAssortmentClassification(workloadScope())).toBe(true);
+      for (const refused of [
+        // the publication integration's key with no delivery
+        keyScope,
+        relayed('commerce-search'),
+        workloadScope({ workloadKey: 'commerce.search.catalog-projection' }),
+        workloadScope({ sourceAppId: 'commerce-search' }),
+      ]) {
+        expect(admitsAssortmentClassification(refused)).toBe(false);
+      }
+      yield* Effect.void;
+    }),
+  );
+});

@@ -303,8 +303,11 @@ if (import.meta.main) {
   const result = await Effect.runPromiseExit(
     Command.run(command, { version: '1.0.0' }).pipe(
       Effect.tapError(() => Console.error('AKROS currency provisioning failed; credentials withheld')),
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provide(NodeServices.layer),
+      Layer.effectDiscard,
+      Layer.provide(FetchHttpClient.layer),
+      Layer.provide(NodeServices.layer),
+      Layer.build,
+      Effect.scoped,
     ),
   );
   if (Exit.isFailure(result)) {

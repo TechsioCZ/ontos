@@ -1,5 +1,5 @@
 import { StageContextBootstrapError } from '@app/core-runtime/install/stage-context-bootstrap';
-import { Effect, Redacted, Ref, Schema, Stdio } from 'effect';
+import { Layer, Effect, Redacted, Ref, Schema, Stdio } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -259,7 +259,7 @@ const runsSelectedBy = (argv: readonly string[]) =>
     const outcome = yield* makeStageAccountsCommand((execution) =>
       Ref.update(selected, (runs) => [...runs, execution]),
     ).pipe(
-      Effect.provide(Stdio.layerTest({ args: Effect.succeed(argv) })),
+      Effect.provideContext(yield* Layer.build(Stdio.layerTest({ args: Effect.succeed(argv) }))),
       Effect.match({
         onFailure: ({ code }) => ({ refused: { code } }),
         onSuccess: () => ({ refused: false as const }),

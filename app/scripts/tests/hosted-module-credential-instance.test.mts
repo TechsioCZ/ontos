@@ -51,10 +51,10 @@ console.log(JSON.stringify({
 }));
 `;
 
-it.live(
-  'from source, host and owner code share one module-private credential store, reachable by no package export',
-  () =>
-    Effect.scoped(
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'from source, host and owner code share one module-private credential store, reachable by no package export',
+    () =>
       Effect.gen(function* oneStorePerProcess() {
         const handle = yield* ChildProcess.make(process.execPath, ['--input-type=module', '--eval', PROBE, workspace], {
           cwd: workspace,
@@ -84,5 +84,5 @@ it.live(
           storeExported: false,
         });
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
-);
+  );
+});

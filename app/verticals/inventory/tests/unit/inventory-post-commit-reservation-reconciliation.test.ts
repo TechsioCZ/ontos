@@ -351,7 +351,7 @@ describe('Inventory post-commit Reservation reconciliation', () => {
       });
 
       const result = yield* service.recoverObligationReduction(
-        Schema.decodeUnknownSync(InventoryPostCommitReductionRequestSchema)({
+        yield* Schema.decodeUnknownEffect(InventoryPostCommitReductionRequestSchema)({
           allocationId: requirement.allocations[0]?.allocationId,
           issueEffectId: appliedIssue.request.effectId,
           obligationRef: reservation.ref,
@@ -370,7 +370,7 @@ describe('Inventory post-commit Reservation reconciliation', () => {
 
   it.effect('fails closed when the proven Issue is not exact-bound to the historical allocation', () =>
     Effect.gen(function* rejectMismatchedIssue() {
-      const mismatchedIssue = Schema.decodeUnknownSync(AppliedPhysicalStockEffectSchema)({
+      const mismatchedIssue = yield* Schema.decodeUnknownEffect(AppliedPhysicalStockEffectSchema)({
         ...appliedIssue,
         evidence: { ...appliedIssue.evidence, positionRef: { ...positionRef, resourceId: replacementItemId } },
       });
@@ -392,7 +392,7 @@ describe('Inventory post-commit Reservation reconciliation', () => {
 
       const failure = yield* service
         .recoverObligationReduction(
-          Schema.decodeUnknownSync(InventoryPostCommitReductionRequestSchema)({
+          yield* Schema.decodeUnknownEffect(InventoryPostCommitReductionRequestSchema)({
             allocationId: requirement.allocations[0]?.allocationId,
             issueEffectId: appliedIssue.request.effectId,
             obligationRef: reservation.ref,
@@ -408,7 +408,7 @@ describe('Inventory post-commit Reservation reconciliation', () => {
 
   it.effect('rejects an applied non-fulfillment Issue before invoking obligation reduction', () =>
     Effect.gen(function* rejectNonFulfillmentIssue() {
-      const correctionIssue = Schema.decodeUnknownSync(AppliedPhysicalStockEffectSchema)({
+      const correctionIssue = yield* Schema.decodeUnknownEffect(AppliedPhysicalStockEffectSchema)({
         ...appliedIssue,
         evidence: {
           ...appliedIssue.evidence,
@@ -439,7 +439,7 @@ describe('Inventory post-commit Reservation reconciliation', () => {
 
       const failure = yield* service
         .recoverObligationReduction(
-          Schema.decodeUnknownSync(InventoryPostCommitReductionRequestSchema)({
+          yield* Schema.decodeUnknownEffect(InventoryPostCommitReductionRequestSchema)({
             allocationId: requirement.allocations[0]?.allocationId,
             issueEffectId: correctionIssue.request.effectId,
             obligationRef: reservation.ref,
@@ -469,7 +469,7 @@ describe('Inventory post-commit Reservation reconciliation', () => {
       });
 
       const result = yield* service.recoverObligationReduction(
-        Schema.decodeUnknownSync(InventoryPostCommitReductionRequestSchema)({
+        yield* Schema.decodeUnknownEffect(InventoryPostCommitReductionRequestSchema)({
           allocationId: requirement.allocations[0]?.allocationId,
           issueEffectId: importedIssue.request.effectId,
           obligationRef: importedObligation.ref,
@@ -488,7 +488,7 @@ describe('Inventory post-commit Reservation reconciliation', () => {
 
   it.effect('preserves historical Stock Item X and records a post-commit exception when Current resolves to Y', () =>
     Effect.gen(function* preserveHistoricalBinding() {
-      const currentBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const currentBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         bindingRef,
         catalogSelection: selection,
         effectiveFrom: '2026-09-24T12:00:00.000Z',
@@ -540,7 +540,7 @@ describe('Inventory post-commit Reservation reconciliation', () => {
 
       const failure = yield* service
         .recoverCommitTransition(
-          Schema.decodeUnknownSync(RuntimeOrderCommitProofObservationSchema)({
+          yield* Schema.decodeUnknownEffect(RuntimeOrderCommitProofObservationSchema)({
             ...proofObservation,
             acceptedOrderId: 'accepted-order-2',
           }),
@@ -566,14 +566,14 @@ describe('Inventory post-commit Reservation reconciliation', () => {
         physicalEffectReader: { read: () => Effect.succeed(Option.none()) },
         reductionWriter: { reduceAfterAppliedIssue: () => Effect.die('not exercised') },
       });
-      const foreignRef = Schema.decodeUnknownSync(InventoryReservationRefSchema)({
+      const foreignRef = yield* Schema.decodeUnknownEffect(InventoryReservationRefSchema)({
         ...reservation.ref,
         tenantId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
       });
 
       const failure = yield* service
         .recoverCommitTransition(
-          Schema.decodeUnknownSync(RuntimeOrderCommitProofObservationSchema)({
+          yield* Schema.decodeUnknownEffect(RuntimeOrderCommitProofObservationSchema)({
             ...proofObservation,
             reservationRef: foreignRef,
           }),

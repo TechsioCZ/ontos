@@ -17,7 +17,7 @@ import path from 'node:path';
 import { applicationCompositionContentRevision, DATABASE_POOLS, defineTenantModuleEntrypoint } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq, inArray, sql } from 'drizzle-orm';
-import { Clock, DateTime, Deferred, Duration, Effect, Fiber, Layer, Option, Schedule, Schema } from 'effect';
+import { Context, Clock, DateTime, Deferred, Duration, Effect, Fiber, Layer, Option, Schedule, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -230,7 +230,7 @@ const fixture = Effect.fn('stableCarryOverFixture')(function* stableCarryOverFix
     transactionId: yield* Schema.decodeUnknownEffect(LegacyCompletionTransactionIdSchema)('native-stable-carry-over'),
   };
   // The legacy owner gate is not under test here; one artificial owner attests absence.
-  const owners = Layer.succeed(LegacyCompletionPublication, {
+  const owners = Context.make(LegacyCompletionPublication, {
     owners: [
       {
         producerModuleKey: 'fixture.owner',
@@ -349,9 +349,9 @@ const fixture = Effect.fn('stableCarryOverFixture')(function* stableCarryOverFix
   );
   return {
     admin,
+    context: Context.add(owners, CoreDatabase, admin),
     deliveries,
     durableWork,
-    layer: Layer.merge(owners, Layer.succeed(CoreDatabase, admin)),
     messageIds,
     retiring,
     runtime,
@@ -400,7 +400,7 @@ const contendedDemoFence = (kind: 'replacement' | 'restart' | 'renewal') =>
           ? renewApplicationCompositionAuthoritySnapshot(snapshot, journal)
           : publishApplicationCompositionAuthoritySnapshot(snapshot, journal, verifyCutover, 'demo'),
       ),
-      Effect.provide(f.layer),
+      Effect.provideContext(f.context),
     );
     const lateReader = Deferred.await(queued).pipe(
       Effect.andThen(
@@ -580,7 +580,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
         'objects',
       );
       yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
       );
       const [counts] = yield* f.admin.executor.execute<{ readonly moved: number; readonly untouched: number }>(
         sql`
@@ -626,7 +626,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
         Effect.fail('refused'),
         Effect.void,
         'demo',
-      ).pipe(Effect.provide(f.layer), Effect.flip);
+      ).pipe(Effect.provideContext(f.context), Effect.flip);
       expect(refusal).toBe('refused');
       expect((yield* f.deliveries).find((row) => row.status === 'processing')?.claimedBy).toBe(owned.claimId);
       const [held] = yield* f.admin.executor
@@ -634,7 +634,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
         .from(outboxDeliveries)
         .where(eq(outboxDeliveries.outboxDeliveryId, owned.deliveryId));
       yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void, 'demo').pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
       );
       expect((yield* f.deliveries).find((row) => row.attemptRows === 1)).toMatchObject({
         attemptsCount: 1,
@@ -705,7 +705,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
         const job = yield* Deferred.await(started);
 
         yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void, 'demo').pipe(
-          Effect.provide(f.layer),
+          Effect.provideContext(f.context),
           Effect.timeout('15 seconds'),
         );
         // The queue crossed instead of being worked off first.
@@ -789,7 +789,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
         }
       });
       yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, claimLate, 'demo').pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         Effect.timeout('15 seconds'),
       );
       expect(claims).toBe(1);
@@ -819,7 +819,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
                 now + closesInMs,
               ),
             ),
-            Effect.provide(f.layer),
+            Effect.provideContext(f.context),
           );
         // Already too late, and too late only once the takeover is about to commit.
         for (const [journal, closesInMs] of [
@@ -896,7 +896,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
         }
       });
       yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, finishProjection, 'demo').pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         Effect.timeout('10 seconds'),
       );
       expect(completed).toBe(true);
@@ -938,7 +938,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
       );
       const publish = Deferred.await(admitted).pipe(
         Effect.andThen(publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void)),
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
       );
       yield* Effect.all([worker, publish], { concurrency: 2 }).pipe(Effect.timeout('10 seconds'));
       expect(
@@ -978,7 +978,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
         expect(Option.isNone(yield* claim)).toBe(true);
       });
       yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, verify).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
       );
       expect(phases).toEqual(['active', 'draining']);
       const rows = yield* f.deliveries;
@@ -1004,7 +1004,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
         next.snapshot,
         Effect.fail('provider refused'),
         Effect.void,
-      ).pipe(Effect.provide(f.layer), Effect.flip);
+      ).pipe(Effect.provideContext(f.context), Effect.flip);
       expect(failure).toBe('provider refused');
       const [row] = yield* f.admin.executor.select().from(applicationCompositionAuthority);
       expect(row).toMatchObject({
@@ -1026,7 +1026,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
       const worker = symmyWorker(Effect.void);
       const next = yield* symmyRelease(`${FIXTURE_NAME}-due`, worker, 7200);
       yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
       );
       const rows = yield* f.deliveries;
       expect(rows).toHaveLength(f.messageIds.length);
@@ -1056,7 +1056,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
 
         // The app host's own publication entry, as it runs at boot.
         yield* publishApplicationCompositionAuthoritySnapshot(next.snapshot, Effect.void, Effect.void).pipe(
-          Effect.provide(f.layer),
+          Effect.provideContext(f.context),
         );
         const [authority] = yield* f.admin.executor.select().from(applicationCompositionAuthority);
         expect(authority).toMatchObject({
@@ -1115,7 +1115,7 @@ it.layer(services, { excludeTestServices: true })('the STABLE Symmy release dead
         next.snapshot,
         Effect.void,
         Effect.void,
-      ).pipe(Effect.provide(f.layer), Effect.flip);
+      ).pipe(Effect.provideContext(f.context), Effect.flip);
       const reason = Schema.is(ApplicationCompositionAuthorityError)(failure) ? failure.reason : '';
       expect(reason).toContain('drain was not started: durable admission is unchanged');
       expect(reason).toContain(`--worker-key ${SYMMY_JOB_WORKER}`);

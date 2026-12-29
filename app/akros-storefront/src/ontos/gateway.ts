@@ -16,6 +16,7 @@ import {
 import type { Operation, OperationOptions, OperationError } from "@ontos/storefront-runtime";
 import { getConfig } from "./config";
 import { shellFetch } from "./shell-fetch";
+import { InvalidOwnerJsonError } from "./invalid-owner-json-error";
 import { storefrontRuntime } from "./runtime";
 import { catch as catchEffect } from "effect/Effect";
 
@@ -97,7 +98,7 @@ const parseJson = (bytes: Uint8Array) =>
     {},
   ).pipe(
     Effect.map(Option.getOrThrow),
-    Effect.mapError(() => new SyntaxError("Invalid JSON response")),
+    Effect.mapError(() => new InvalidOwnerJsonError("Invalid JSON response")),
   );
 
 /** The native owner transport runs one scoped admission/permit chain, including body consumption. */
@@ -142,10 +143,10 @@ const reach = (
 ) =>
   operation.run(
     Effect.tryPromise({
-      catch: (error) => error,
+      catch: nativeFetchCode,
       try: async () => await shellFetch(url, { ...init, signal: operation.signal }),
     }).pipe(
-      catchEffect((cause) =>
+      catchEffect((code) =>
         Effect.logWarning("AKROS gateway fetch failed").pipe(
           Effect.annotateLogs({
             abortKind: Option.match(
@@ -153,7 +154,7 @@ const reach = (
               { onNone: () => "unavailable", onSome: (reason) => reason.kind },
             ),
             gatewayPhase: phase,
-            nativeCauseCode: nativeFetchCode(cause),
+            nativeCauseCode: code,
             signalAborted: operation.signal.aborted,
           }),
           Effect.andThen(

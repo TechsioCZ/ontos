@@ -805,72 +805,77 @@ describe('Variant Axis governed write', () => {
     reason: 'Distinguishes the physical forms',
   } satisfies GovernVariantAxesInput;
 
-  it.effect('skips Cart only for initialization and refuses a basis that appeared before the product lock', () =>
-    Effect.gen(function* preflightAxes() {
-      const prepare = yield* Effect.fromNullishOr(getActionServicePreflight(governVariantAxesAction));
-      const context = {
-        actionInvocationId: input.actionInvocationId,
-        compositionRevision: 'a'.repeat(64),
-        evaluatePolicy: () => Effect.die('No policy needed'),
-        scope,
-        transaction: () => Effect.die('No transaction during preparation'),
-      };
-      const reads: string[] = [];
-      const prepareChange = (kind: 'AXIS_INITIALIZATION' | 'AXIS_ADDITION' | 'AXIS_REMOVAL') =>
-        prepare(
-          Schema.decodeUnknownSync(GovernVariantAxesPayloadSchema)({
-            axes: [],
-            classification: { ...input.change, kind },
-            expectedAxisRevision: 0,
-            productRef,
-            reason: input.reason,
-          }),
-          context,
-        ).pipe(
-          Effect.provideService(CartOpenSelectionPopulationService, {
-            read: () =>
-              Effect.sync(() => {
-                reads.push(kind);
-                return {
-                  complete: true,
-                  observedAt: '2026-10-31T00:00:00.000Z',
-                  revisionToken: 'cart:1',
-                  selections: [],
-                  tenantId,
-                };
-              }),
-          }),
-        );
-      const factory = yield* prepareChange('AXIS_INITIALIZATION');
-      const writes: object[] = [];
-      const services = yield* factory(
-        // @ts-expect-error Focused Drizzle transaction mock: another writer committed revision 1.
-        transactionWith(
-          new Map<AxisTable, readonly object[]>([[products, [{ lifecycleState: 'DRAFT', productId }]]]),
-          writes,
-        ),
-        scope,
-        context.compositionRevision,
-      );
-      const failure = yield* services
-        .govern({
-          ...input,
+  const axisPreflight = Effect.gen(function* preflightAxes() {
+    const prepare = yield* Effect.fromNullishOr(getActionServicePreflight(governVariantAxesAction));
+    const context = {
+      actionInvocationId: input.actionInvocationId,
+      compositionRevision: 'a'.repeat(64),
+      evaluatePolicy: () => Effect.die('No policy needed'),
+      scope,
+      transaction: () => Effect.die('No transaction during preparation'),
+    };
+    const reads: string[] = [];
+    const prepareChange = (kind: 'AXIS_INITIALIZATION' | 'AXIS_ADDITION' | 'AXIS_REMOVAL') =>
+      prepare(
+        Schema.decodeUnknownSync(GovernVariantAxesPayloadSchema)({
           axes: [],
-          change: { ...input.change, kind: 'AXIS_INITIALIZATION' },
+          classification: { ...input.change, kind },
           expectedAxisRevision: 0,
-        })
-        .pipe(Effect.flip);
-      expect(failure).toMatchObject({ conflict: 'REVISION' });
-      expect(writes).toEqual([]);
-      yield* prepareChange('AXIS_ADDITION');
-      yield* prepareChange('AXIS_REMOVAL');
-      expect(reads).toEqual(['AXIS_ADDITION', 'AXIS_REMOVAL']);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+          productRef,
+          reason: input.reason,
+        }),
+        context,
+      ).pipe(
+        Effect.provideService(CartOpenSelectionPopulationService, {
+          read: () =>
+            Effect.sync(() => {
+              reads.push(kind);
+              return {
+                complete: true,
+                observedAt: '2026-10-31T00:00:00.000Z',
+                revisionToken: 'cart:1',
+                selections: [],
+                tenantId,
+              };
+            }),
+        }),
+      );
+    const factory = yield* prepareChange('AXIS_INITIALIZATION');
+    const writes: object[] = [];
+    const services = yield* factory(
+      // @ts-expect-error Focused Drizzle transaction mock: another writer committed revision 1.
+      transactionWith(
+        new Map<AxisTable, readonly object[]>([[products, [{ lifecycleState: 'DRAFT', productId }]]]),
+        writes,
+      ),
+      scope,
+      context.compositionRevision,
+    );
+    const failure = yield* services
+      .govern({
+        ...input,
+        axes: [],
+        change: { ...input.change, kind: 'AXIS_INITIALIZATION' },
+        expectedAxisRevision: 0,
+      })
+      .pipe(Effect.flip);
+    expect(failure).toMatchObject({ conflict: 'REVISION' });
+    expect(writes).toEqual([]);
+    yield* prepareChange('AXIS_ADDITION');
+    yield* prepareChange('AXIS_REMOVAL');
+    expect(reads).toEqual(['AXIS_ADDITION', 'AXIS_REMOVAL']);
+  });
+
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect(
+      'skips Cart only for initialization and refuses a basis that appeared before the product lock',
+      () => axisPreflight,
+    );
+  });
 
   it.effect('records an explicitly initialized empty axis basis for a DRAFT or RETIRED Product', () =>
     Effect.gen(function* initializesEmptyBasis() {
-      const payload = Schema.decodeUnknownSync(GovernVariantAxesPayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(GovernVariantAxesPayloadSchema)({
         axes: [],
         classification: {
           evidenceRefs: ['catalog:source-axis-free'],
@@ -983,7 +988,7 @@ describe('Variant Axis governed write', () => {
 
   it.effect('refuses axis initialization on an existing basis or with proposed axes', () =>
     Effect.gen(function* rejectsInvalidInitialization() {
-      const decoded = Schema.decodeUnknownSync(GovernVariantAxesPayloadSchema)({
+      const decoded = yield* Schema.decodeUnknownEffect(GovernVariantAxesPayloadSchema)({
         axes: [],
         classification: {
           evidenceRefs: ['catalog:source-axis-free'],

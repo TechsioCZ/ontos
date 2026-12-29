@@ -64,7 +64,7 @@ const mixedType = fixtureTypeNamed('mixed', {
 
 const decisionFor = (input: RecipientEvaluationInput, answers: Readonly<Record<string, OwnerAnswer>>) =>
   Effect.gen(function* decisionFromAssessments() {
-    const evaluated = yield* assessRecipients(input).pipe(Effect.provide(gateDouble(answers).layer));
+    const evaluated = yield* assessRecipients(input).pipe(Effect.provideContext(gateDouble(answers).context));
     return decideOrThrow(
       fixtureRegistry(input.type),
       input.request,
@@ -172,7 +172,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
         const input = evaluationInput(single, [forA]);
         const gate = gateFor({ 'contact-a': usable(ORIGINAL_ADDRESS), 'contact-new': usable(NEW_ADDRESS) });
         const verdicts = yield* recheckBeforeHandoff(input, candidatesOf(input, [[forA, 'primary']])).pipe(
-          Effect.provide(gate.layer),
+          Effect.provideContext(gate.context),
         );
 
         expect(verdictSummaries(verdicts)).toEqual([{ contact: 'contact-a', kind: 'Proceed' }]);
@@ -190,7 +190,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
           'contact-new': usable(NEW_ADDRESS),
         });
         const verdicts = yield* recheckBeforeHandoff(input, candidatesOf(input, [[forA, 'primary']])).pipe(
-          Effect.provide(gate.layer),
+          Effect.provideContext(gate.context),
         );
 
         expect(kinds(verdicts)).toEqual(['Stopped']);
@@ -203,7 +203,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
     Effect.gen(function* unavailableAtHandoff() {
       const input = evaluationInput(single, [forA]);
       const verdicts = yield* recheckBeforeHandoff(input, candidatesOf(input, [[forA, 'primary']])).pipe(
-        Effect.provide(gateFor({ 'contact-a': unavailable('SOURCE_OWNER') }).layer),
+        Effect.provideContext(gateFor({ 'contact-a': unavailable('SOURCE_OWNER') }).context),
       );
 
       expect(verdictSummaries(verdicts)).toEqual([
@@ -228,7 +228,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
             identity: intentIdentity(input, forA, 'primary'),
             pin: handoffPinOf(input.type, swapped),
           },
-        ]).pipe(Effect.provide(gateFor({ 'contact-new': usable(NEW_ADDRESS) }).layer));
+        ]).pipe(Effect.provideContext(gateFor({ 'contact-new': usable(NEW_ADDRESS) }).context));
 
         expect(verdictSummaries(verdicts)).toEqual([
           {
@@ -251,7 +251,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
       const gate = gateFor({ 'contact-a': usable() });
       const verdicts = yield* recheckBeforeHandoff(input, [
         { ...handoffCandidate(input, forA, 'primary'), identity: intentIdentity(other, forA, 'primary') },
-      ]).pipe(Effect.provide(gate.layer));
+      ]).pipe(Effect.provideContext(gate.context));
 
       expect(verdicts[0]).toMatchObject({
         assessment: { reason: 'RECIPIENT_IDENTITY_CHANGED' },
@@ -265,7 +265,7 @@ describe('#1395 Rule: the original recipient is re-checked before the last stopp
       const input = evaluationInput(single, [forA]);
       const gate = gateFor({ 'contact-a': usable() });
       const verdicts = yield* recheckBeforeHandoff(input, candidatesOf(input, [[forA, 'removed-slot']])).pipe(
-        Effect.provide(gate.layer),
+        Effect.provideContext(gate.context),
       );
 
       expect(kinds(verdicts)).toEqual(['Stopped']);
@@ -285,7 +285,11 @@ describe('#1395 Rule: an indivisible group at handoff holds together and never u
           [forA, 'primary'],
           [forB, 'secondary'],
         ]),
-      ).pipe(Effect.provide(gateFor({ 'contact-a': usable(), 'contact-b': unusable('OWNER_BINDING_INVALID') }).layer));
+      ).pipe(
+        Effect.provideContext(
+          gateFor({ 'contact-a': usable(), 'contact-b': unusable('OWNER_BINDING_INVALID') }).context,
+        ),
+      );
 
       expect(kinds(verdicts)).toEqual(['GroupStopped', 'Stopped']);
       expect(verdicts[0]).toMatchObject({
@@ -303,7 +307,7 @@ describe('#1395 Rule: an indivisible group at handoff holds together and never u
           [forA, 'primary', 'PROVEN_HANDED_OFF'],
           [forB, 'secondary'],
         ]),
-      ).pipe(Effect.provide(gate.layer));
+      ).pipe(Effect.provideContext(gate.context));
 
       expect(verdictSummaries(verdicts)[0]).toEqual({ kind: 'AlreadyHandedOff', reconciliationRequired: true });
       expect(kinds(verdicts)).toEqual(['AlreadyHandedOff', 'Stopped']);
@@ -320,7 +324,7 @@ describe('#1395 Rule: an indivisible group at handoff holds together and never u
           [forA, 'primary', 'PROVEN_HANDED_OFF'],
           [forB, 'secondary'],
         ]),
-      ).pipe(Effect.provide(gateFor({ 'contact-b': usable('b@example.test') }).layer));
+      ).pipe(Effect.provideContext(gateFor({ 'contact-b': usable('b@example.test') }).context));
 
       expect(verdictSummaries(verdicts)).toEqual([
         { kind: 'AlreadyHandedOff', reconciliationRequired: false },
@@ -338,7 +342,9 @@ describe('#1395 Rule: an indivisible group at handoff holds together and never u
           [forA, 'primary'],
           [forB, 'secondary'],
         ]),
-      ).pipe(Effect.provide(gateFor({ 'contact-a': usable(), 'contact-b': unusable('PERMISSION_ABSENT') }).layer));
+      ).pipe(
+        Effect.provideContext(gateFor({ 'contact-a': usable(), 'contact-b': unusable('PERMISSION_ABSENT') }).context),
+      );
 
       expect(kinds(verdicts)).toEqual(['Proceed', 'Stopped']);
     }),
@@ -374,12 +380,12 @@ describe('#1395 Rule: only the members of an incomplete group are held back by i
   it.effect('recheck: the non-member third slot still proceeds while the group members are stopped', () =>
     Effect.gen(function* mixedRecheck() {
       const verdicts = yield* recheckBeforeHandoff(mixedInput, candidatesOf(mixedInput, mixedMembers)).pipe(
-        Effect.provide(
+        Effect.provideContext(
           gateFor({
             'contact-a': usable(),
             'contact-b': unusable('PERMISSION_ABSENT'),
             'contact-c': usable('c@example.test'),
-          }).layer,
+          }).context,
         ),
       );
 
@@ -390,12 +396,12 @@ describe('#1395 Rule: only the members of an incomplete group are held back by i
   it.effect('recheck: a non-member that is stopped on its own never holds the complete group back', () =>
     Effect.gen(function* nonMemberStopped() {
       const verdicts = yield* recheckBeforeHandoff(mixedInput, candidatesOf(mixedInput, mixedMembers)).pipe(
-        Effect.provide(
+        Effect.provideContext(
           gateFor({
             'contact-a': usable(),
             'contact-b': usable('b@example.test'),
             'contact-c': unusable('PERMISSION_ABSENT'),
-          }).layer,
+          }).context,
         ),
       );
 
@@ -412,7 +418,7 @@ describe('#1395 Rule: only the members of an incomplete group are held back by i
           [forB, 'secondary'],
           [forC, 'third', 'PROVEN_HANDED_OFF'],
         ]),
-      ).pipe(Effect.provide(gateFor({ 'contact-b': unusable('PERMISSION_ABSENT') }).layer));
+      ).pipe(Effect.provideContext(gateFor({ 'contact-b': unusable('PERMISSION_ABSENT') }).context));
 
       expect(verdictSummaries(verdicts)).toMatchObject([
         { kind: 'AlreadyHandedOff', reconciliationRequired: true },
@@ -456,7 +462,7 @@ describe('#1395 Rule: a handoff candidate is judged against the original binding
             identity: intentIdentity(input, forA, 'primary'),
             pin: handoffPinOf(input.type, swapped),
           },
-        ]).pipe(Effect.provide(gate.layer));
+        ]).pipe(Effect.provideContext(gate.context));
 
         expect(verdictSummaries(verdicts)).toEqual([
           {
@@ -481,7 +487,7 @@ describe('#1395 Rule: a handoff candidate is judged against the original binding
         const gate = gateFor({ 'contact-a': usable() });
         const verdicts = yield* recheckBeforeHandoff(input, [
           { ...handoffCandidate(input, forA, 'primary'), pin: handoffPinOf(input.type, swapped) },
-        ]).pipe(Effect.provide(gate.layer));
+        ]).pipe(Effect.provideContext(gate.context));
 
         expect(kinds(verdicts)).toEqual(['Stopped']);
         expect(gate.queries).toEqual([]);
@@ -493,7 +499,7 @@ describe('#1395 Rule: a handoff candidate is judged against the original binding
       const ambiguous = evaluationInput(single, [forA, binding(FIXTURE_ORIGINAL_ROLE, 'recipient-a', 'contact-other')]);
       const gate = gateFor({ 'contact-a': usable() });
       const verdicts = yield* recheckBeforeHandoff(ambiguous, candidatesOf(ambiguous, [[forA, 'primary']])).pipe(
-        Effect.provide(gate.layer),
+        Effect.provideContext(gate.context),
       );
 
       expect(verdictSummaries(verdicts)).toMatchObject([
@@ -507,7 +513,7 @@ describe('#1395 Rule: a handoff candidate is judged against the original binding
     Effect.gen(function* unknownRecipient() {
       const stranger = binding(FIXTURE_ORIGINAL_ROLE, 'recipient-z', 'contact-z');
       const verdicts = yield* recheckBeforeHandoff(input, candidatesOf(input, [[stranger, 'primary']])).pipe(
-        Effect.provide(gateFor({ 'contact-z': usable() }).layer),
+        Effect.provideContext(gateFor({ 'contact-z': usable() }).context),
       );
 
       expect(verdictSummaries(verdicts)).toMatchObject([
@@ -525,7 +531,7 @@ describe('#1395 Rule: a handoff candidate is judged against the original binding
           [forA, 'primary'],
           [forA, 'primary'],
         ]),
-      ).pipe(Effect.provide(gate.layer));
+      ).pipe(Effect.provideContext(gate.context));
 
       expect(verdictSummaries(verdicts)).toMatchObject([
         { assessment: { reason: 'DUPLICATE_CANDIDATE' }, kind: 'Stopped' },
@@ -552,7 +558,7 @@ describe('#1395 Rule: a change of the audience rule between decision and handoff
             [forA, 'primary'],
             [forB, 'secondary'],
           ]),
-        ).pipe(Effect.provide(gate.layer));
+        ).pipe(Effect.provideContext(gate.context));
 
         // not a recipient fact: its own verdict, so it is never reported as an invalid recipient
         expect(verdictSummaries(verdicts)).toEqual([{ kind: 'RuleChanged' }, { kind: 'RuleChanged' }]);
@@ -568,7 +574,7 @@ describe('#1395 Rule: a change of the audience rule between decision and handoff
           [forA, 'primary'],
           [forB, 'secondary'],
         ]),
-      ).pipe(Effect.provide(gateFor({ 'contact-a': usable(), 'contact-b': usable('b@example.test') }).layer));
+      ).pipe(Effect.provideContext(gateFor({ 'contact-a': usable(), 'contact-b': usable('b@example.test') }).context));
 
       expect(kinds(verdicts)).toEqual(['Proceed', 'Proceed']);
     }),

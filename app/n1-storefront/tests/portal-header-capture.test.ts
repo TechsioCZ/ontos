@@ -1,7 +1,7 @@
 import { afterEach, rs } from "@rstest/core";
 import { Context, Effect, Fiber } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { describe, expect, it } from "effect-rstest";
+import { expect, it } from "effect-rstest";
 import { createOperation, RESPONSE_BYTES } from "@ontos/storefront-runtime";
 import { storefrontHttpClientLayer, withOwnerOperation } from "../src/ontos/owner-operation";
 import { portalRequestContext, readPortalOwnProfile } from "../src/ontos/portal-server";
@@ -12,7 +12,7 @@ afterEach(() => {
   rs.unstubAllEnvs();
 });
 
-describe("Portal cookies at native header receipt", () => {
+it.layer(storefrontHttpClientLayer)("Portal cookies at native header receipt", (suite) => {
   it("applies captured cookies to the browser response even when native body bounds fail", async () => {
     for (const [name, value] of Object.entries(storefrontClientEnvironment)) {
       rs.stubEnv(name, value);
@@ -42,7 +42,7 @@ describe("Portal cookies at native header receipt", () => {
   });
 
   for (const bodyKind of ["stalled", "oversized"] as const) {
-    it.effect(`retains allowed rotations and revocations when the body is ${bodyKind}`, () => {
+    suite.effect(`retains allowed rotations and revocations when the body is ${bodyKind}`, () => {
       const context = portalRequestContext(
         "https://n1.example",
         "staff.session=private; commerce-portal.session_token=old; commerce-portal.two_factor=old",
@@ -104,11 +104,7 @@ describe("Portal cookies at native header receipt", () => {
         expect(context.setCookies.join(";")).not.toContain("forbidden");
         expect(context.cookie).toBe("commerce-portal.session_token=new");
         yield* Effect.promise(() => closed.promise);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(storefrontHttpClientLayer),
-        Effect.provideService(FetchHttpClient.Fetch, fetch),
-      );
+      }).pipe(Effect.scoped, Effect.provideService(FetchHttpClient.Fetch, fetch));
     });
   }
 });

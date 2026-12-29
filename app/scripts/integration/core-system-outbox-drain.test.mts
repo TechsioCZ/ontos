@@ -13,7 +13,7 @@
 import { applicationCompositionContentRevision } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
-import { Clock, DateTime, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Ref, Schema } from 'effect';
+import { Context, Clock, DateTime, Deferred, Duration, Effect, Exit, Fiber, Layer, Option, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -147,7 +147,7 @@ const fixture = Effect.fn('coreSystemDrainFixture')(function* coreSystemDrainFix
     transactionId: yield* Schema.decodeUnknownEffect(LegacyCompletionTransactionIdSchema)('native-core-system-drain'),
   };
   // The legacy owner gate is not under test here; one artificial owner attests absence.
-  const owners = Layer.succeed(LegacyCompletionPublication, {
+  const owners = Context.make(LegacyCompletionPublication, {
     owners: [
       {
         producerModuleKey: 'fixture.owner',
@@ -208,7 +208,7 @@ const fixture = Effect.fn('coreSystemDrainFixture')(function* coreSystemDrainFix
   yield* repository.matchUnmatched(old.composition.revision, yield* DateTime.nowAsDate);
   return {
     admin,
-    layer: Layer.merge(owners, Layer.succeed(CoreDatabase, admin)),
+    context: Context.add(owners, CoreDatabase, admin),
     messageId,
     old,
     repository,
@@ -395,7 +395,7 @@ const publishChangingWorkMidDrain = <MidFailure, MidRequirements>(
   Effect.gen(function* publishChangingWorkMidDrainEffect() {
     const next = yield* snapshotFor(`${FIXTURE_NAME}-new`, 7200);
     const publication = yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, Effect.void).pipe(
-      Effect.provide(f.layer),
+      Effect.provideContext(f.context),
       expectRefused,
       Effect.forkChild,
     );
@@ -486,7 +486,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       ).pipe(Effect.forkChild);
 
       yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, Effect.void).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
       );
       yield* Fiber.interrupt(sampler);
 
@@ -545,7 +545,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       const next = yield* snapshotFor(`${FIXTURE_NAME}-new`, 7200);
 
       const failure = yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, Effect.void).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         expectRefused,
       );
       expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
@@ -585,7 +585,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       const next = yield* snapshotFor(`${FIXTURE_NAME}-new`, 7200);
 
       const failure = yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, Effect.void).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         expectRefused,
       );
       expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
@@ -756,7 +756,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         .set({ validUntil: sql`clock_timestamp() + interval '85 seconds'` });
       const next = yield* snapshotFor(`${FIXTURE_NAME}-new`, 7200);
       const failure = yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, Effect.void).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         expectRefused,
       );
       const reason = Schema.is(ApplicationCompositionAuthorityError)(failure) ? failure.reason : '';
@@ -800,7 +800,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         });
 
         yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, claimBeforePromote).pipe(
-          Effect.provide(f.layer),
+          Effect.provideContext(f.context),
         );
         // The claim happened where it was aimed, and the promotion still landed on the new revision.
         expect(yield* Ref.get(claims)).toBeGreaterThanOrEqual(2);
@@ -920,7 +920,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       ).pipe(Effect.forkChild);
 
       const failure = yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, Effect.void).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         expectRefused,
       );
       const failedAt = yield* Clock.currentTimeMillis;
@@ -1169,7 +1169,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       yield* f.admin.executor.execute(sql`drop table core.outbox_delivery_resolutions cascade`, 'objects');
       const next = yield* snapshotFor(`${FIXTURE_NAME}-new`, 7200);
       const failure = yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, Effect.void).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         expectRefused,
       );
       // An unreadable pre-flight is no evidence the drain is safe: nothing moved, and the old release serves.
@@ -1207,7 +1207,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
           next,
           Effect.void,
           arriveAfterPreflight,
-        ).pipe(Effect.provide(f.layer), expectRefused);
+        ).pipe(Effect.provideContext(f.context), expectRefused);
         const reason = Schema.is(ApplicationCompositionAuthorityError)(failure) ? failure.reason : '';
         expect(reason).toContain('drain was not started');
         expect(reason).toContain(`--worker-key ${ABSENT_WORKER_KEY}`);
@@ -1239,7 +1239,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       });
       const next = yield* snapshotFor(`${FIXTURE_NAME}-new`, 7200);
       const failure = yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, claimAndHold).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         expectRefused,
       );
       const reason = Schema.is(ApplicationCompositionAuthorityError)(failure) ? failure.reason : '';
@@ -1269,13 +1269,13 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         ),
         Effect.void,
         CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-      ).pipe(Effect.provide(f.layer), expectRefused);
+      ).pipe(Effect.provideContext(f.context), expectRefused);
       expect(reasonOf(failure)).toContain('the schema migration failed');
       // Sealed stays sealed: no abandonment was recorded and none can be.
       expect(yield* authorityRow(f.runtime)).toMatchObject({ phase: 'sealed', revision: f.old.composition.revision });
       expect(yield* f.admin.executor.select().from(applicationCompositionDrainAbandonments)).toEqual([]);
       const refused = yield* abandonDrainAsOperator(operatorFlags(f.old.composition.revision)).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         expectRefused,
       );
       expect(reasonOf(refused)).toContain('never returned to active');
@@ -1308,19 +1308,19 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       expect(Exit.isFailure(handWritten)).toBe(true);
       // A different revision and malformed input are refused before anything changes.
       const otherRevision = yield* abandonDrainAsOperator(operatorFlags('f'.repeat(64))).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         expectRefused,
       );
       expect(reasonOf(otherRevision)).toContain('Only the revision that holds');
       const malformed = yield* abandonDrainAsOperator({
         ...operatorFlags(f.old.composition.revision),
         revision: 'x',
-      }).pipe(Effect.provide(f.layer), expectRefused);
+      }).pipe(Effect.provideContext(f.context), expectRefused);
       expect(Schema.is(CompositionAbandonDrainCommandError)(malformed)).toBe(true);
       expect(yield* authorityRow(f.runtime)).toMatchObject({ phase: 'draining' });
 
       const recorded = yield* abandonDrainAsOperator(operatorFlags(f.old.composition.revision)).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
       );
       expect(yield* authorityRow(f.runtime)).toMatchObject({
         durableWorkAdmission: 'open',
@@ -1342,7 +1342,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       expect(row?.leaseValidUntil.getTime()).toBe(authority?.validUntil.getTime());
       // Nothing left to abandon: a second run is refused.
       const again = yield* abandonDrainAsOperator(operatorFlags(f.old.composition.revision)).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         expectRefused,
       );
       expect(reasonOf(again)).toContain('not draining');
@@ -1359,7 +1359,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         validUntil: sql`clock_timestamp() - interval '1 second'`,
       });
       const expired = yield* abandonDrainAsOperator(operatorFlags(f.old.composition.revision)).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         expectRefused,
       );
       expect(reasonOf(expired)).toContain('lease has expired');
@@ -1373,10 +1373,10 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       const release = yield* Deferred.make<boolean>();
       const publisher = yield* withApplicationCompositionPublicationLock(
         Deferred.succeed(holding, true).pipe(Effect.andThen(Deferred.await(release))),
-      ).pipe(Effect.provide(f.layer), Effect.forkChild);
+      ).pipe(Effect.provideContext(f.context), Effect.forkChild);
       yield* Deferred.await(holding);
       const whilePublishing = yield* abandonDrainAsOperator(operatorFlags(f.old.composition.revision)).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         expectRefused,
       );
       expect(reasonOf(whilePublishing)).toContain('A publisher is alive');
@@ -1384,7 +1384,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       yield* Deferred.succeed(release, true);
       yield* Fiber.join(publisher);
       // Once no publisher is alive, the same command goes through.
-      yield* abandonDrainAsOperator(operatorFlags(f.old.composition.revision)).pipe(Effect.provide(f.layer));
+      yield* abandonDrainAsOperator(operatorFlags(f.old.composition.revision)).pipe(Effect.provideContext(f.context));
       expect(yield* authorityRow(f.runtime)).toMatchObject({ phase: 'active' });
       return yield* Effect.void;
     }),
@@ -1397,7 +1397,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       yield* holdLifecycleDelivery(f);
       const next = yield* snapshotFor(`${FIXTURE_NAME}-new`, 7200);
       const publication = yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, Effect.void).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
         Effect.forkChild,
       );
       yield* untilPhase(f, 'draining');
@@ -1437,7 +1437,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
         next,
         Effect.void,
         refuseAfterDraining,
-      ).pipe(Effect.provide(f.layer), expectRefused);
+      ).pipe(Effect.provideContext(f.context), expectRefused);
       expect(reasonOf(failure)).toContain('a retired executable is still running');
       expect(reasonOf(failure)).toContain(RETURNED_TO_ACTIVE);
       expect(yield* authorityRow(f.runtime)).toMatchObject({
@@ -1473,7 +1473,7 @@ it.layer(services, { excludeTestServices: true })('core-system Outbox claim, car
       );
       const next = yield* snapshotFor(`${FIXTURE_NAME}-new`, 7200);
       yield* publishApplicationCompositionAuthoritySnapshot(next, Effect.void, trafficBeforeFence).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
       );
       expect(yield* Ref.get(calls)).toBeGreaterThanOrEqual(3);
       expect(yield* authorityRow(f.runtime)).toMatchObject({

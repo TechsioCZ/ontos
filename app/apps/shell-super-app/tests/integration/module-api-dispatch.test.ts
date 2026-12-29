@@ -1,7 +1,8 @@
 import {
   ApplicationCompositionBackendSchema,
   ApplicationCompositionModuleSchema,
-  makeActiveApplicationCompositionLayer,
+  ActiveApplicationCompositionService,
+  makeActiveApplicationCompositionService,
   validateActiveApplicationCompositionSnapshot,
 } from '@app/core-runtime';
 import {
@@ -217,7 +218,10 @@ it.effect('requires fresh complete authority and never dispatches from an expire
     const snapshot = yield* makeCompositionSnapshot([contract]);
     yield* TestClock.setTime(DateTime.toEpochMillis(snapshot.validUntil) + 1);
     const error = yield* dispatchModuleApiRequest(requestFor(snapshot.composition.revision)).pipe(
-      Effect.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))),
+      Effect.provideService(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+      ),
       Effect.flip,
     );
     expect(Predicate.isTagged(error, 'ActiveApplicationCompositionUnavailableError')).toBe(true);

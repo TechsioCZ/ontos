@@ -110,7 +110,7 @@ const saveTariffs = Effect.gen(function* saveTariffs() {
   yield* networkIdle;
   yield* waitUntil(() => commands.length > count && saved());
   const command = commands.at(-1)?.command;
-  return Schema.decodeUnknownSync(AkrosParcelSettingsSchema)(
+  return yield* Schema.decodeUnknownEffect(AkrosParcelSettingsSchema)(
     Predicate.isTagged(command, 'ConfigureStorefrontCatalog') ? command.parcelTariffs : undefined,
   );
 });
@@ -132,6 +132,7 @@ afterEach(() => {
 
 it.live('lists only main products by default on AKROS and SroubShop and on no other e-shop', () =>
   Effect.gen(function* defaults() {
+    yield* Layer.build(network);
     for (const [appId, checked] of [
       ['akros-storefront', true],
       ['sroubshop-storefront', true],
@@ -145,11 +146,12 @@ it.live('lists only main products by default on AKROS and SroubShop and on no ot
       expect(text().includes(copy('eshops.warehouses.label'))).toBe(appId !== 'n1-storefront');
       unmountAll();
     }
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('sends the changed checkbox only after Save', () =>
   Effect.gen(function* explicitSave() {
+    yield* Layer.build(network);
     yield* mount();
     expect(input().checked).toBe(true);
     expect(save().disabled).toBe(true);
@@ -173,12 +175,13 @@ it.live('sends the changed checkbox only after Save', () =>
     ]);
     expect(input().checked).toBe(false);
     expect(save().disabled).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 for (const warehouseDisplay of ['quantity', 'hidden']) {
   it.live(`saves ${warehouseDisplay} without changing the listing`, () =>
     Effect.gen(function* saveWarehouses() {
+      yield* Layer.build(network);
       yield* mount();
       yield* acted(() => document.querySelector<HTMLInputElement>(`input[value="${warehouseDisplay}"]`)?.click());
       yield* settle;
@@ -189,12 +192,13 @@ for (const warehouseDisplay of ['quantity', 'hidden']) {
       expect(commands).toMatchObject([
         { command: { mainSourceProductsOnly: true, warehouseDisplay }, expectedRevision: 17 },
       ]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 }
 
 it.live('reports an approval proposal without claiming the preference was saved', () =>
   Effect.gen(function* proposedSave() {
+    yield* Layer.build(network);
     answer = Effect.succeed(proposal);
     yield* mount();
     yield* toggle();
@@ -204,11 +208,12 @@ it.live('reports an approval proposal without claiming the preference was saved'
     expect(saved()).toBe(false);
     expect(input().checked).toBe(false);
     expect(commands).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('offers no Save action without catalog management permission', () =>
   Effect.gen(function* readOnlySetting() {
+    yield* Layer.build(network);
     yield* mount(false);
     expect(input().checked).toBe(true);
     expect(input().readOnly).toBe(true);
@@ -222,13 +227,14 @@ it.live('offers no Save action without catalog management permission', () =>
     yield* networkIdle;
     expect(input().checked).toBe(true);
     expect(commands).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('keeps a conflicting draft and lets the person reload the saved version', () =>
   Effect.gen(function* conflictingSave() {
+    yield* Layer.build(network);
     answer = Effect.fail(
-      Schema.decodeUnknownSync(ManageCatalogActionConflictProblemSchema)({
+      yield* Schema.decodeUnknownEffect(ManageCatalogActionConflictProblemSchema)({
         _tag: 'ManageCatalogActionConflictProblem',
         code: 'merchandise_revision_conflict',
         detail: 'The catalog changed',
@@ -250,11 +256,12 @@ it.live('keeps a conflicting draft and lets the person reload the saved version'
     expect(input().checked).toBe(true);
     expect(text()).not.toContain(copy('failures.conflict'));
     expect(commands).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('saves exact AKROS tariffs without changing listing or warehouse preferences', () =>
   Effect.gen(function* saveParcels() {
+    yield* Layer.build(network);
     yield* mount();
     expect(tariff('PPL-maxLengthCm')?.value).toBe('120');
     expect(tariff('DPD-maxWeightGrams')?.value).toBe('');
@@ -289,11 +296,12 @@ it.live('saves exact AKROS tariffs without changing listing or warehouse prefere
       },
     ]);
     expect(save().disabled).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('applies the inclusive weight limit from each saved tariff, including a change from 20 to 21 kg', () =>
   Effect.gen(function* weightBoundary() {
+    yield* Layer.build(network);
     yield* mount();
     yield* editTariff('PPL-maxWeightGrams', '20');
     const first = yield* saveTariffs;
@@ -305,11 +313,12 @@ it.live('applies the inclusive weight limit from each saved tariff, including a 
     const second = yield* saveTariffs;
     expect(quoteAkrosShipping({ ...second.PPL, method: 'PPL' }, shipment(20_100))?.requiresReview).toBe(false);
     expect(second.DPD).toEqual(first.DPD);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('saves separate shipment and parcel limits and requires complete packing evidence for a parcel quote', () =>
   Effect.gen(function* weightScope() {
+    yield* Layer.build(network);
     yield* mount();
     yield* editTariff('PPL-maxWeightGrams', '20');
     yield* editTariff('DPD-maxWeightGrams', '20');
@@ -333,7 +342,7 @@ it.live('saves separate shipment and parcel limits and requires complete packing
     expect(quote('DPD', [{ ...first, lengthCm: 121 }])?.requiresReview).toBe(false);
 
     unmountAll();
-    const catalog = Schema.decodeUnknownSync(StorefrontCatalogSettingsSchema)({
+    const catalog = yield* Schema.decodeUnknownEffect(StorefrontCatalogSettingsSchema)({
       'akros-storefront': { mainSourceProductsOnly: true, parcelTariffs: tariffs },
     });
     yield* mount(true, 'akros-storefront', catalog);
@@ -353,11 +362,12 @@ it.live('saves separate shipment and parcel limits and requires complete packing
     expect(
       Schema.is(AkrosParcelSettingsSchema)({ ...changed, PPL: { ...changed.PPL, weightLimitScope: 'line' } }),
     ).toBe(false);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('saves a Comgate change only for the selected AKROS service and never enables Toptrans', () =>
   Effect.gen(function* cardSetting() {
+    yield* Layer.build(network);
     yield* mount();
     expect(tariff('comgate-PPL')?.checked).toBe(true);
     expect(tariff('comgate-DPD')?.checked).toBe(true);
@@ -381,11 +391,12 @@ it.live('saves a Comgate change only for the selected AKROS service and never en
         expectedRevision: 17,
       },
     ]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('blocks invalid tariffs even when another setting changed', () =>
   Effect.gen(function* invalidParcels() {
+    yield* Layer.build(network);
     yield* mount();
     yield* toggle();
     for (const [name, invalid, valid] of [
@@ -402,5 +413,5 @@ it.live('blocks invalid tariffs even when another setting changed', () =>
       expect(save().disabled).toBe(false);
     }
     expect(commands).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );

@@ -52,39 +52,41 @@ const context = (compositionRevision: string, activate: PackageActivationPersist
   }) satisfies ActionHandlerContext<Readonly<Record<string, never>>, PackageActivationPersistence>;
 
 describe('Activate Package Definition Action', () => {
-  it.effect('uses the trusted invocation and issues the new exact content revision', () =>
-    Effect.gen(function* activate() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const result = yield* handleActivatePackageDefinition(
-        payload,
-        context(compositionSnapshot.composition.revision, (input) => {
-          expect(input.actionInvocationId).toBe('44444444-4444-4444-8444-444444444444');
-          expect(input.principalId).toBe(principalId);
-          expect(input.expectedRevision).toBe(1);
-          return Effect.succeed({ _tag: 'activated', revision: 2 });
-        }),
-      );
-      expect(result.contentRevision.revision).toBe(2);
-      expect(result.definitionRef.resourceId).toBe(packageDefinitionId);
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('uses the trusted invocation and issues the new exact content revision', () =>
+      Effect.gen(function* activate() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const result = yield* handleActivatePackageDefinition(
+          payload,
+          context(compositionSnapshot.composition.revision, (input) => {
+            expect(input.actionInvocationId).toBe('44444444-4444-4444-8444-444444444444');
+            expect(input.principalId).toBe(principalId);
+            expect(input.expectedRevision).toBe(1);
+            return Effect.succeed({ _tag: 'activated', revision: 2 });
+          }),
+        );
+        expect(result.contentRevision.revision).toBe(2);
+        expect(result.definitionRef.resourceId).toBe(packageDefinitionId);
+      }).pipe(withUnrecordedStaffWrites),
+    );
 
-  it.effect('maps stale and unavailable persistence without claiming activation', () =>
-    Effect.gen(function* fails() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const stale = yield* handleActivatePackageDefinition(
-        payload,
-        context(compositionSnapshot.composition.revision, () => Effect.succeed({ _tag: 'stale', actualRevision: 2 })),
-      ).pipe(Effect.flip);
-      expect(stale.code).toBe('package_definition_stale');
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('maps stale and unavailable persistence without claiming activation', () =>
+      Effect.gen(function* fails() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const stale = yield* handleActivatePackageDefinition(
+          payload,
+          context(compositionSnapshot.composition.revision, () => Effect.succeed({ _tag: 'stale', actualRevision: 2 })),
+        ).pipe(Effect.flip);
+        expect(stale.code).toBe('package_definition_stale');
+      }).pipe(withUnrecordedStaffWrites),
+    );
+  });
 
   it('declares a governed tenant write, explicit authorization, and idempotency', () => {
     expect(activatePackageDefinitionAction.descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });

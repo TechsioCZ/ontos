@@ -1,7 +1,7 @@
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { migrate } from 'drizzle-orm/effect-postgres/migrator';
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, FileSystem, Layer, Path, Schema } from 'effect';
+import { Context, DateTime, Effect, FileSystem, Layer, Path, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CoreDatabase, makeCoreDatabase, DATABASE_POOLS } from '../../packages/core-runtime/src/db/client.ts';
@@ -102,7 +102,7 @@ const fixture = Effect.gen(function* baseCoreFixture() {
     runtimeUser: runtimeTarget.user,
     transactionId: yield* Schema.decodeUnknownEffect(LegacyCompletionTransactionIdSchema)('native-test-owner'),
   };
-  const owners = Layer.succeed(LegacyCompletionPublication, {
+  const owners = Context.make(LegacyCompletionPublication, {
     owners: [
       {
         producerModuleKey: 'fixture.owner',
@@ -128,7 +128,7 @@ const fixture = Effect.gen(function* baseCoreFixture() {
     runtimeTarget,
     runtimeUser: runtimeTarget.user,
   });
-  return { database, isolated, layer: Layer.merge(owners, Layer.succeed(CoreDatabase, database)), observations };
+  return { context: Context.add(owners, CoreDatabase, database), database, isolated, observations };
 });
 
 it.layer(services, { excludeTestServices: true })('legacy completion publication upgrade', (suite) => {
@@ -157,7 +157,7 @@ it.layer(services, { excludeTestServices: true })('legacy completion publication
           }),
           Effect.void,
           CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-        ).pipe(Effect.provide(f.layer));
+        ).pipe(Effect.provideContext(f.context));
         expect((yield* f.database.executor.select().from(applicationCompositionAuthority))[0]?.phase).toBe('migrated');
         expect(f.observations).toHaveLength(2);
         const journal = yield* f.database.executor.execute<{ readonly count: number; readonly name: string }>(
@@ -192,7 +192,7 @@ it.layer(services, { excludeTestServices: true })('legacy completion publication
         'objects',
       );
       yield* runApplicationCompositionMigration(Effect.void, Effect.void, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS).pipe(
-        Effect.provide(f.layer),
+        Effect.provideContext(f.context),
       );
       expect(f.observations).toHaveLength(2);
       for (const observation of f.observations) {

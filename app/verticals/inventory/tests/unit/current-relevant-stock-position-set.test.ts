@@ -101,7 +101,7 @@ describe('Inventory owner Position-set completeness', () => {
   );
   it.effect('issues a safe broader candidate proof without client Commerce evidence', () =>
     Effect.gen(function* positionSetScenario4() {
-      const broad = Schema.decodeUnknownSync(RelevantStockPositionSetRequestSchema)({
+      const broad = yield* Schema.decodeUnknownEffect(RelevantStockPositionSetRequestSchema)({
         mode: 'POTENTIALLY_RELEVANT_POSITIONS',
         scope: request.scope,
       });
@@ -158,11 +158,11 @@ describe('Inventory owner Position-set completeness', () => {
         }
       }
       for (const resourceId of ['99999999-9999-4999-8999-999999999999']) {
-        const wrongUnit = Schema.decodeUnknownSync(RelevantStockPositionSetRequestSchema)({
+        const wrongUnit = yield* Schema.decodeUnknownEffect(RelevantStockPositionSetRequestSchema)({
           ...request,
           scope: { ...request.scope, unitRef: { ...request.scope.unitRef, resourceId } },
         });
-        const wrongBackend = Schema.decodeUnknownSync(RelevantStockPositionSetRequestSchema)({
+        const wrongBackend = yield* Schema.decodeUnknownEffect(RelevantStockPositionSetRequestSchema)({
           ...request,
           scope: { ...request.scope, ownerConfigurationRef: { ...request.scope.ownerConfigurationRef, resourceId } },
         });
@@ -173,7 +173,7 @@ describe('Inventory owner Position-set completeness', () => {
   );
   it.effect('never converts database failure into complete empty', () =>
     Effect.gen(function* positionSetScenario7() {
-      const broad = Schema.decodeUnknownSync(RelevantStockPositionSetRequestSchema)({
+      const broad = yield* Schema.decodeUnknownEffect(RelevantStockPositionSetRequestSchema)({
         mode: 'POTENTIALLY_RELEVANT_POSITIONS',
         scope: request.scope,
       });

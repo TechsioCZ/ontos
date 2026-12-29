@@ -251,12 +251,12 @@ describe('Symmy internal CZ region projection', () => {
       expect(result.regions[0]).not.toHaveProperty('name');
       expect(result.regions[0]).not.toHaveProperty('tax_rate');
       const first = yield* Effect.fromNullishOr(current.requests[0]).pipe(Effect.orDie);
-      const marketPayload = Schema.decodeUnknownSync(CurrentMarketCatalogRequestSchema)(
+      const marketPayload = yield* Schema.decodeUnknownEffect(CurrentMarketCatalogRequestSchema)(
         yield* Effect.promise(() => first.clone().json()),
       );
       expect(DateTime.formatIso(marketPayload.at)).toBe('1970-01-01T00:00:00.000Z');
       const second = yield* Effect.fromNullishOr(current.requests[1]).pipe(Effect.orDie);
-      const currencyPayload = Schema.decodeUnknownSync(CurrentSupportedCurrenciesRequestSchema)(
+      const currencyPayload = yield* Schema.decodeUnknownEffect(CurrentSupportedCurrenciesRequestSchema)(
         yield* Effect.promise(() => second.clone().json()),
       );
       expect(currencyPayload).toEqual({ effectiveAt: '1970-01-01T00:00:00.000Z', tenantId });
@@ -293,7 +293,10 @@ describe('Symmy internal CZ region projection', () => {
       const secondary = yield* runProjection(
         fixture(),
         configuration,
-        Schema.decodeUnknownSync(SymmyRegionsProjectionScopeSchema)({ ...scope, issuerId: 'internal-source-b' }),
+        yield* Schema.decodeUnknownEffect(SymmyRegionsProjectionScopeSchema)({
+          ...scope,
+          issuerId: 'internal-source-b',
+        }),
       );
       expect(primary.regions[0]?.id).toBe(repeated.regions[0]?.id);
       expect(primary.regions[0]?.id).not.toBe(secondary.regions[0]?.id);
@@ -357,7 +360,7 @@ describe('Symmy internal CZ region projection', () => {
     Effect.gen(function* routeConfigurationProof() {
       const current = fixture();
       const configured = yield* Effect.fromNullishOr(configuration.routes[0]).pipe(Effect.orDie);
-      const foreign = Schema.decodeUnknownSync(SymmyRegionsProjectionConfigurationSchema)({
+      const foreign = yield* Schema.decodeUnknownEffect(SymmyRegionsProjectionConfigurationSchema)({
         routes: [{ ...configured, issuerId: 'internal-source-b' }],
         schemaVersion: 1,
       });

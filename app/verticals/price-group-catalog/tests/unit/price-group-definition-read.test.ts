@@ -124,11 +124,11 @@ describe('Price Group Definition governed Read', () => {
 
   it.effect('reads one exact historical revision without Current evidence', () =>
     Effect.gen(function* readsHistoricalDefinition() {
-      const historical = Schema.decodeUnknownSync(PriceGroupDefinitionRevisionSchema)({
+      const historical = yield* Schema.decodeUnknownEffect(PriceGroupDefinitionRevisionSchema)({
         ...definition,
         definitionRevisionId: historicalRevisionId,
       });
-      const retiredIdentity = Schema.decodeUnknownSync(PriceGroupIdentitySchema)({
+      const retiredIdentity = yield* Schema.decodeUnknownEffect(PriceGroupIdentitySchema)({
         ...identity,
         lifecycle: {
           activeFrom: identity.lifecycle.activeFrom,
@@ -138,7 +138,7 @@ describe('Price Group Definition governed Read', () => {
       });
       let requestedRevisionId: string | undefined;
       const result = yield* readPriceGroupDefinition(
-        Schema.decodeUnknownSync(PriceGroupDefinitionRequestSchema)({
+        yield* Schema.decodeUnknownEffect(PriceGroupDefinitionRequestSchema)({
           definitionRevisionId: historicalRevisionId,
           priceGroupRef,
           trustedOperationAt,
@@ -169,7 +169,7 @@ describe('Price Group Definition governed Read', () => {
     Effect.gen(function* preservesScheduledRetirement() {
       const retiredAt = '2026-09-25T00:00:00.000Z';
       const immediatelyBeforeRetirement = '2026-09-24T23:59:59.999Z';
-      const finalPreRetirementDefinition = Schema.decodeUnknownSync(PriceGroupDefinitionRevisionSchema)({
+      const finalPreRetirementDefinition = yield* Schema.decodeUnknownEffect(PriceGroupDefinitionRevisionSchema)({
         ...definition,
         acceptedCatalogRevision: 12,
         definitionRevisionId: historicalRevisionId,
@@ -195,7 +195,7 @@ describe('Price Group Definition governed Read', () => {
         trustedOperationAt: definition.created.trustedAt,
         verifiedAt: '2026-09-01T00:00:01.000Z',
       } as const;
-      const retiredIdentity = Schema.decodeUnknownSync(PriceGroupIdentitySchema)({
+      const retiredIdentity = yield* Schema.decodeUnknownEffect(PriceGroupIdentitySchema)({
         ...identity,
         lifecycle: {
           activeFrom: identity.lifecycle.activeFrom,
@@ -216,7 +216,7 @@ describe('Price Group Definition governed Read', () => {
         },
       });
       const beforeRetirement = yield* readPriceGroupDefinition(
-        Schema.decodeUnknownSync(PriceGroupDefinitionRequestSchema)({
+        yield* Schema.decodeUnknownEffect(PriceGroupDefinitionRequestSchema)({
           priceGroupRef,
           trustedOperationAt: immediatelyBeforeRetirement,
         }),
@@ -224,7 +224,7 @@ describe('Price Group Definition governed Read', () => {
         services,
       );
       const atRetirement = yield* readPriceGroupDefinition(
-        Schema.decodeUnknownSync(PriceGroupDefinitionRequestSchema)({
+        yield* Schema.decodeUnknownEffect(PriceGroupDefinitionRequestSchema)({
           priceGroupRef,
           trustedOperationAt: retiredAt,
         }),
@@ -264,11 +264,11 @@ describe('Price Group Definition governed Read', () => {
   it.effect('projects exact historical lifecycle before and at a scheduled retirement boundary', () =>
     Effect.gen(function* projectsHistoricalScheduledRetirement() {
       const retiredAt = '2026-09-25T00:00:00.000Z';
-      const historical = Schema.decodeUnknownSync(PriceGroupDefinitionRevisionSchema)({
+      const historical = yield* Schema.decodeUnknownEffect(PriceGroupDefinitionRevisionSchema)({
         ...definition,
         definitionRevisionId: historicalRevisionId,
       });
-      const retiredIdentity = Schema.decodeUnknownSync(PriceGroupIdentitySchema)({
+      const retiredIdentity = yield* Schema.decodeUnknownEffect(PriceGroupIdentitySchema)({
         ...identity,
         lifecycle: {
           activeFrom: identity.lifecycle.activeFrom,
@@ -331,7 +331,7 @@ describe('Price Group Definition governed Read', () => {
   it.effect('rejects a retired Current snapshot whose selected definition does not end at retiredAt', () =>
     Effect.gen(function* rejectsMismatchedTerminalDefinition() {
       const retiredAt = '2026-09-25T00:00:00.000Z';
-      const retiredIdentity = Schema.decodeUnknownSync(PriceGroupIdentitySchema)({
+      const retiredIdentity = yield* Schema.decodeUnknownEffect(PriceGroupIdentitySchema)({
         ...identity,
         lifecycle: {
           activeFrom: identity.lifecycle.activeFrom,
@@ -341,7 +341,10 @@ describe('Price Group Definition governed Read', () => {
       });
       const failure = yield* Effect.flip(
         readPriceGroupDefinition(
-          Schema.decodeUnknownSync(PriceGroupDefinitionRequestSchema)({ priceGroupRef, trustedOperationAt: retiredAt }),
+          yield* Schema.decodeUnknownEffect(PriceGroupDefinitionRequestSchema)({
+            priceGroupRef,
+            trustedOperationAt: retiredAt,
+          }),
           tenantId,
           makeServices({
             readCurrentDefinition: () => Effect.succeed({ ...currentSnapshot, identity: retiredIdentity }),
@@ -384,7 +387,7 @@ describe('Price Group Definition governed Read', () => {
       let persistenceCalls = 0;
       const failure = yield* Effect.flip(
         readPriceGroupDefinition(
-          Schema.decodeUnknownSync(PriceGroupDefinitionRequestSchema)({
+          yield* Schema.decodeUnknownEffect(PriceGroupDefinitionRequestSchema)({
             priceGroupRef: { ...priceGroupRef, tenantId: otherTenantId },
             trustedOperationAt,
           }),
@@ -405,7 +408,7 @@ describe('Price Group Definition governed Read', () => {
 
   it.effect('fails Current selection when owner data does not contain the trusted instant', () =>
     Effect.gen(function* rejectsUnverifiableCurrent() {
-      const outsidePeriod = Schema.decodeUnknownSync(PriceGroupDefinitionRevisionSchema)({
+      const outsidePeriod = yield* Schema.decodeUnknownEffect(PriceGroupDefinitionRevisionSchema)({
         ...definition,
         effectivePeriod: {
           effectiveFrom: '2026-08-01T00:00:00.000Z',
@@ -431,7 +434,7 @@ describe('Price Group Definition governed Read', () => {
 
   it.effect('fails closed when the authoritative identity does not match the selected definition', () =>
     Effect.gen(function* rejectsMismatchedIdentity() {
-      const mismatchedIdentity = Schema.decodeUnknownSync(PriceGroupIdentitySchema)({
+      const mismatchedIdentity = yield* Schema.decodeUnknownEffect(PriceGroupIdentitySchema)({
         ...identity,
         meaningFingerprint: 'b'.repeat(64),
       });

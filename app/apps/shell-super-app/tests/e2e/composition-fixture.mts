@@ -387,10 +387,10 @@ const browserCompositionFixture = Effect.gen(function* serveBrowserComposition()
 
 if (import.meta.main) {
   NodeRuntime.runMain(
-    browserCompositionFixture.pipe(
-      Effect.scoped,
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provide(NodeServices.layer),
+    Effect.scoped(
+      Layer.build(Layer.merge(FetchHttpClient.layer, NodeServices.layer)).pipe(
+        Effect.flatMap((platform) => browserCompositionFixture.pipe(Effect.provideContext(platform))),
+      ),
     ),
   );
 }

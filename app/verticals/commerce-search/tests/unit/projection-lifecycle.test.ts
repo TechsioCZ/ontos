@@ -309,7 +309,7 @@ const setup = Effect.fnUntraced(function* setup(initialMode: Inventory) {
     sealRevision: '0',
     sellingLegalEntityId: seller,
     shouldDefer: Effect.succeed(false),
-    slice: Schema.decodeUnknownSync(
+    slice: yield* Schema.decodeUnknownEffect(
       GuestCoverageSliceSchema,
       parse,
     )({ channel: 'B2C', languageTag: basis.locale, marketId: 'market-eu', storefrontAppId: storefrontId }),
@@ -803,11 +803,11 @@ it.effect('an unavailable second Catalog page preserves the serving index until 
 const verifyMultipartRebuild = (mode: 'valid' | 'restart' | 'foreign-basis' | 'altered-text') =>
   Effect.gen(function* verify() {
     const { browse, commands, offered, pages, ports, promotions, publications, run } = yield* setup('positive');
-    const decoded = Schema.decodeUnknownSync(CatalogSearchCandidateSchema, parse)(candidate);
+    const decoded = yield* Schema.decodeUnknownEffect(CatalogSearchCandidateSchema, parse)(candidate);
     const input = Result.getOrThrow(catalogSearchDocumentDigestInput(decoded));
     const docDigest = Hex.encode(yield* sha256Bytes(globalThis.crypto, new TextEncoder().encode(input), '5 seconds'));
-    const encode = Schema.encodeSync(Schema.fromJsonString(Schema.toCodecJson(CatalogSearchCandidateSchema)));
-    const text = encode({ ...decoded, docDigest });
+    const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.toCodecJson(CatalogSearchCandidateSchema)));
+    const text = yield* encode({ ...decoded, docDigest });
     const titleStart = text.indexOf(candidate.title.text);
     expect(titleStart).toBeGreaterThan(1);
     const split = Math.floor(titleStart / 2);

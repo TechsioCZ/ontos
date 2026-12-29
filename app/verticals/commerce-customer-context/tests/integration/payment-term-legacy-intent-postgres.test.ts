@@ -177,10 +177,10 @@ const migrateOwner = Effect.fn('FiniteEntitlement.migrateOwner')(function* migra
   expect(Number(status)).toBe(0);
 });
 
-it.live(
-  'denies unrecorded legacy provenance, forged schedules and private proof execution',
-  () =>
-    Effect.scoped(
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'denies unrecorded legacy provenance, forged schedules and private proof execution',
+    () =>
       Effect.gen(function* missingRetainedIntent() {
         const snapshot = yield* enrollmentApplicationCompositionSnapshot;
         const isolated = yield* makeIsolatedNativeDatabaseFixture({
@@ -319,6 +319,6 @@ it.live(
         expectSqlRejection(privateDenied, '42501');
         return true;
       }),
-    ).pipe(Effect.provide(services)),
-  60_000,
-);
+    60_000,
+  );
+});

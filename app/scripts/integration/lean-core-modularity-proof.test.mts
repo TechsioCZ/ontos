@@ -565,375 +565,385 @@ const leanCoreServices = Layer.mergeAll(
   makeDatabaseIdentityEnrollmentLive(APP_DATABASE_IDENTITY_ENROLLMENT),
 );
 
-it.live(
-  'proves the default Shell runtime starts and serves staff authentication without Commerce',
-  Effect.fnUntraced(function* leanCoreModularityProof() {
-    const composition = yield* acquireLeanCoreComposition();
-    const configuration = yield* loadAuthConfig();
-    const coreClient = yield* makeTestPgClient(configuration.connectionString);
-    const coreDatabase = yield* makeTestDatabaseFromClient(coreClient, coreRelations);
-    const authPersistence = yield* makeAuthDatabase(
-      yield* parseDatabaseConfig({ DATABASE_URL: configuration.connectionString }),
-    );
-    const authDatabase = authPersistence.executor;
-    const resolver = makePrincipalResolver(
-      { executor: coreDatabase },
-      { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID },
-    );
-    const authentication = yield* makeAuthenticationService().pipe(
-      Effect.provide(shellAuthenticationFrameworkLive({ allowFixtureSignUp: true })),
-      Effect.provideService(AuthConfig, configuration),
-      Effect.provideService(AuthDatabase, authPersistence),
-      Effect.provideService(CoreDatabase, { executor: coreDatabase }),
-      Effect.provideService(PrincipalResolver, resolver),
-    );
-
-    const tenantId = randomUUID();
-    const principalId = randomUUID();
-    const legalEntityId = randomUUID();
-    const authBindingId = randomUUID();
-    const email = `lean-core-modularity-${randomUUID()}@example.test`;
-    const password = randomUUID();
-    // T27: a second staff principal used to exercise support/impersonation recovery.
-    const supportTargetPrincipalId = randomUUID();
-    const supportTargetAuthBindingId = randomUUID();
-    const supportTargetEmail = `lean-core-support-target-${randomUUID()}@example.test`;
-
-    const cleanup = Effect.fnUntraced(function* cleanupLeanCoreModularityFixture() {
-      yield* purgeFixtureAccessIntent(composition.adminDatabase, tenantId);
-      yield* purgeFixtureRows([
-        authDatabase.delete(supportImpersonationRecovery).where(eq(supportImpersonationRecovery.tenantId, tenantId)),
-        coreDatabase.delete(dataAccessEvents).where(eq(dataAccessEvents.tenantId, tenantId)),
-        coreDatabase.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId)),
-        coreDatabase.delete(actionInvocations).where(eq(actionInvocations.tenantId, tenantId)),
-        coreDatabase.delete(principalAuthBindings).where(eq(principalAuthBindings.tenantId, tenantId)),
-        coreDatabase.delete(principals).where(eq(principals.tenantId, tenantId)),
-        coreDatabase.delete(legalEntities).where(eq(legalEntities.legalEntityId, legalEntityId)),
-        coreDatabase.delete(tenants).where(eq(tenants.tenantId, tenantId)),
-      ]);
-      const users = yield* authDatabase
-        .select({ id: user.id })
-        .from(user)
-        .where(inArray(user.email, [email, supportTargetEmail]));
-      yield* Effect.forEach(
-        users,
-        ({ id }) =>
-          purgeFixtureRows([
-            authDatabase.delete(apikey).where(eq(apikey.referenceId, id)),
-            authDatabase.delete(session).where(eq(session.userId, id)),
-            authDatabase.delete(account).where(eq(account.userId, id)),
-            authDatabase.delete(user).where(eq(user.id, id)),
-          ]),
-        { concurrency: 1, discard: true },
+it.layer(leanCoreServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'proves the default Shell runtime starts and serves staff authentication without Commerce',
+    Effect.fnUntraced(function* leanCoreModularityProof() {
+      const composition = yield* acquireLeanCoreComposition();
+      const configuration = yield* loadAuthConfig();
+      const coreClient = yield* makeTestPgClient(configuration.connectionString);
+      const coreDatabase = yield* makeTestDatabaseFromClient(coreClient, coreRelations);
+      const authPersistence = yield* makeAuthDatabase(
+        yield* parseDatabaseConfig({ DATABASE_URL: configuration.connectionString }),
       );
-    });
-    yield* Effect.acquireRelease(Effect.void, () => cleanup().pipe(Effect.orDie));
-
-    const betterAuthUserId = yield* authentication.createFixtureUser(email, 'Lean Core Modularity', password);
-    yield* coreDatabase.insert(tenants).values({
-      defaultLocale: 'en',
-      name: 'Lean Core Modularity Tenant',
-      slug: `lean-core-modularity-${tenantId}`,
-      status: 'active',
-      tenantId,
-    });
-    yield* coreDatabase.insert(principals).values({
-      displayName: 'Lean Core Modularity User',
-      kind: 'human',
-      principalId,
-      status: 'active',
-      tenantId,
-    });
-    yield* coreDatabase.insert(legalEntities).values({
-      legalEntityId,
-      legalName: 'Lean Core Modularity Legal Entity',
-      registrationCountry: 'CZ',
-      registrationNumber: `LCM-${tenantId}`,
-      status: 'active',
-      tenantId,
-    });
-    yield* coreDatabase.insert(principalAuthBindings).values({
-      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-      principalAuthBindingId: authBindingId,
-      principalId,
-      provider: 'better_auth',
-      providerSubjectId: betterAuthUserId,
-      status: 'active',
-      subjectType: 'user',
-      tenantId,
-    });
-    yield* coreDatabase.insert(tenantModuleStates).values({ moduleKey: 'core.identity', state: 'active', tenantId });
-    yield* bootstrapFixtureTenantAccess({
-      adminUrl: composition.adminUrl,
-      legalEntityId,
-      runtimeUrl: composition.runtimeUrl,
-      scope: {
-        ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
-          authBindingId,
-          authContextRef: `session:lean-core-modularity:${principalId}`,
-          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-          authMethod: 'session',
-          principalId,
-          tenantId,
-        })),
-        correlationId: 'lean-core-modularity-access-bootstrap',
-      },
-    });
-
-    const shellApi = yield* Effect.tryPromise(() => import('../../apps/shell-super-app/api/index.ts'));
-    const configuredShellApi = defineEffectBff({
-      ...shellApi.default,
-      layer: shellApi.default.layer.pipe(Layer.provide(ConfigProvider.layer(composition.configuration))),
-    });
-    const handler = yield* Effect.acquireRelease(
-      Effect.sync(() => configuredShellApi.createHandler()),
-      (createdHandler) => Effect.tryPromise(() => createdHandler.dispose()).pipe(Effect.orDie),
-    );
-
-    const signInResponse = yield* Effect.tryPromise(() =>
-      handler.handler(
-        requestFor(configuration.baseUrl, '/auth/sign-in', {
-          body: { email, password },
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(signInResponse.status).toBe(200);
-    const signIn = Schema.decodeUnknownSync(isolatedSignInResponseSchema)(
-      yield* Effect.tryPromise(() => signInResponse.json()),
-    );
-    expect(signIn.identity.email).toBe(email);
-    expect(signIn.identity.principalId).toBe(principalId);
-    expect(signIn.identity.tenantId).toBe(tenantId);
-    let cookies = cookieHeader(signInResponse.headers.getSetCookie());
-    expect(cookies.length > 0).toBe(true);
-
-    const sessionResponse = yield* Effect.tryPromise(() =>
-      handler.handler(
-        requestFor(configuration.baseUrl, '/auth/session', {
-          headers: { cookie: cookies },
-          method: 'GET',
-        }),
-      ),
-    );
-    expect(sessionResponse.status).toBe(200);
-    cookies = mergeResponseCookies(cookies, sessionResponse);
-    const currentSession = Schema.decodeUnknownSync(authenticatedSessionResponseSchema)(
-      yield* Effect.tryPromise(() => sessionResponse.json()),
-    );
-    expect(currentSession.identity.principalId).toBe(principalId);
-    expect(currentSession.identity.tenantId).toBe(tenantId);
-    expect(currentSession.identity.legalEntityId).toBe(legalEntityId);
-
-    // T27: the staff binding created for sign-in carries the staff authentication namespace.
-    const [staffBindingRow] = yield* coreDatabase
-      .select({ authenticationNamespaceId: principalAuthBindings.authenticationNamespaceId })
-      .from(principalAuthBindings)
-      .where(eq(principalAuthBindings.principalAuthBindingId, authBindingId));
-    expect(STAFF_AUTHENTICATION_NAMESPACE_ID).toBe('ontos.staff.better-auth.v1');
-    expect(staffBindingRow?.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
-
-    const apiKeyResponse = yield* Effect.tryPromise(() =>
-      handler.handler(
-        requestFor(configuration.baseUrl, '/auth/identity/api-keys/self', {
-          body: { name: 'lean-core-key' },
-          headers: {
-            cookie: cookies,
-            'idempotency-key': randomUUID(),
-          },
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(apiKeyResponse.status).toBe(200);
-    const issuedApiKey = Schema.decodeUnknownSync(apiKeyIssueResponseSchema)(
-      yield* Effect.tryPromise(() => apiKeyResponse.json()),
-    );
-    expect(issuedApiKey.enabled).toBe(true);
-    expect(issuedApiKey.cleanupPending).toBe(false);
-    // T27: the issued self API key binds to a fresh binding id, distinct from the session binding.
-    expect(issuedApiKey.authBindingId).not.toBe(authBindingId);
-
-    const gatewayResponse = yield* Effect.tryPromise(() =>
-      handler.handler(
-        requestFor(configuration.baseUrl, '/auth/api-key/gateway-context', {
-          body: { audience: gatewayAudience, compositionRevision: composition.revision },
-          headers: { 'x-api-key': issuedApiKey.secret },
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(gatewayResponse.status).toBe(200);
-    const gateway = Schema.decodeUnknownSync(GatewayContextResponseSchema)(
-      yield* Effect.tryPromise(() => gatewayResponse.json()),
-    );
-    const gatewayClaims = Schema.decodeUnknownSync(GatewayContextV2ClaimsSchema)(decodeJwt(gateway.token));
-    // T27: the API-key gateway context (v2) resolves for the freshly issued self API key.
-    expect(gateway.compositionRevision).toBe(composition.revision);
-    expect(gatewayClaims.compositionRevision).toBe(composition.revision);
-    expect(gatewayClaims.targetBuildMarker).toBe(composition.targetBuildMarker);
-    expect(gatewayClaims.aud).toBe(gatewayAudience);
-    expect(gatewayClaims.principal.authMethod).toBe('api_key');
-    expect(gatewayClaims.principal.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
-    expect(gatewayClaims.principal.principalId).toBe(principalId);
-    expect(gatewayClaims.principal.tenantId).toBe(tenantId);
-    expect(gatewayClaims.principal.authBindingId).toBe(issuedApiKey.authBindingId);
-
-    const absentExternalIdentityResponse = yield* Effect.tryPromise(() =>
-      handler.handler(
-        requestFor(configuration.baseUrl, '/auth/identity/external/resolve', {
-          body: {
-            authenticationNamespaceId: 'unknown.absent.better-auth.v1',
-            authenticationRef: `lean-core-absent-${randomUUID()}`,
-            compositionRevision: composition.revision,
-            providerSubjectId: `absent-provider-subject-${randomUUID()}`,
-            subjectType: 'user',
-          },
-          headers: { 'x-api-key': issuedApiKey.secret },
-          method: 'POST',
-        }),
-      ),
-    );
-    expect(absentExternalIdentityResponse.status).toBe(403);
-    expect(
-      Schema.decodeUnknownSync(externalIdentityForbiddenProblemSchema)(
-        yield* Effect.tryPromise(() => absentExternalIdentityResponse.json()),
-      ).status,
-    ).toBe(403);
-
-    const sessionAfterAbsentCapability = yield* Effect.tryPromise(() =>
-      handler.handler(
-        requestFor(configuration.baseUrl, '/auth/session', {
-          headers: { cookie: cookies },
-          method: 'GET',
-        }),
-      ),
-    );
-    expect(sessionAfterAbsentCapability.status).toBe(200);
-
-    // T27: staff support recovery (the support/impersonation contract exercised in
-    // identity-modes-runtime.test.ts) still works for a Shell runtime composed without Commerce.
-    const supportTargetUserId = yield* authentication.createFixtureUser(
-      supportTargetEmail,
-      'Lean Core Support Target',
-      randomUUID(),
-    );
-    yield* coreDatabase.insert(principals).values({
-      displayName: 'Lean Core Support Target',
-      kind: 'human',
-      principalId: supportTargetPrincipalId,
-      status: 'active',
-      tenantId,
-    });
-    yield* coreDatabase.insert(principalAuthBindings).values({
-      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-      principalAuthBindingId: supportTargetAuthBindingId,
-      principalId: supportTargetPrincipalId,
-      provider: 'better_auth',
-      providerSubjectId: supportTargetUserId,
-      status: 'active',
-      subjectType: 'user',
-      tenantId,
-    });
-
-    const authenticationNamespaceRegistry = makeAuthenticationNamespaceRegistry([
-      Schema.decodeUnknownSync(AuthenticationNamespaceRegistrationSchema)({
-        allowedAudiences: [gatewayAudience],
-        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-        provider: 'better-auth',
-        requiresOperationAdmission: false,
-        reservationPrincipalKind: 'human',
-        subjectTypes: ['user', 'api_key'],
-        trustedAttesterPrincipalIds: [],
-      }),
-    ]);
-    const provideAuthenticationNamespaceRegistry = <Success, Failure, Requirements>(
-      effect: Effect.Effect<Success, Failure, Requirements>,
-    ) => effect.pipe(Effect.provideService(AuthenticationNamespaceRegistry, authenticationNamespaceRegistry));
-    const principalManagementRepository = principalManagementRepositoryFromTransaction(
-      coreDatabase,
-      STAFF_AUTHENTICATION_NAMESPACE_ID,
-    );
-    const providePrincipalManagementRepository = <Success, Failure, Requirements>(
-      effect: Effect.Effect<Success, Failure, Requirements>,
-    ) =>
-      provideAuthenticationNamespaceRegistry(
-        effect.pipe(Effect.provideService(PrincipalManagementRepository, principalManagementRepository)),
+      const authDatabase = authPersistence.executor;
+      const resolver = makePrincipalResolver(
+        { executor: coreDatabase },
+        { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID },
       );
-    // Support recovery is the contract under proof, so every protected entrypoint it reaches is admitted.
-    const accessGate = makeShellTestAccessGate({ defaultAnswer: 'allowed' });
-    const provideAccessGate = <Success, Failure, Requirements>(effect: Effect.Effect<Success, Failure, Requirements>) =>
-      provideAuthenticationNamespaceRegistry(effect.pipe(Effect.provideService(AccessDecisionGate, accessGate)));
-    const operationalScope = yield* makeOperationalScopeResolver(
-      makeOperationalScopeRepository({ executor: coreDatabase }, APP_DATABASE_IDENTITY_ENROLLMENT),
-      accessGate,
-    );
-    const supportActionRuntime = makeActionRuntime(
-      { executor: coreDatabase },
-      makeActionRepository(yield* SecureRandom.SecureRandom),
-      { checkActionPermission: () => Effect.succeed('allowed' as const) },
-      operationalScope,
-      { ...openActionRuntimeOptions, accessDecision: accessGate.bound },
-    );
-    const supportRecoveryPrincipal = makeSupportRecoveryPrincipalContextResolver(
-      { executor: coreDatabase },
-      { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID },
-    );
-    const supportConfiguration = { ...configuration, supportUserIds: [betterAuthUserId] };
-    const supportAuthentication = yield* makeAuthenticationService().pipe(
-      Effect.provide(shellAuthenticationFrameworkLive({ allowFixtureSignUp: false })),
-      Effect.provideService(AuthConfig, supportConfiguration),
-      Effect.provideService(AuthDatabase, authPersistence),
-      Effect.provideService(CoreDatabase, { executor: coreDatabase }),
-      Effect.provideService(PrincipalResolver, resolver),
-    );
-    const support = makeSupportImpersonationService(
-      Context.empty().pipe(
-        Context.add(ActionRuntime, supportActionRuntime),
-        Context.add(AuthenticationService, supportAuthentication),
-        Context.add(AuthConfig, supportConfiguration),
+      const authDependencies = Context.make(AuthDatabase, authPersistence).pipe(
+        Context.add(CoreDatabase, { executor: coreDatabase }),
         Context.add(PrincipalResolver, resolver),
-        Context.add(SupportRecoveryPrincipalContextResolver, supportRecoveryPrincipal),
-        Context.add(SupportAuthProviderService, makeSupportAuthProvider(supportConfiguration, authPersistence.adapter)),
-        Context.add(SupportImpersonationStoreService, makeSupportImpersonationStore(authDatabase)),
-      ),
-    );
-    const started = yield* provideAccessGate(
-      providePrincipalManagementRepository(
-        support
-          .start({
-            idempotencyKey: randomUUID(),
-            reason: 'T27 lean-core staff support recovery proof',
-            requestHeaders: new Headers({ cookie: cookies, origin: configuration.baseUrl }),
-            targetPrincipalId: supportTargetPrincipalId,
-          })
-          .pipe(Effect.provideService(SupportImpersonationCorrelationId, randomUUID())),
-      ),
-    );
-    expect(started.active).toBe(true);
-    const impersonatedHeaders = new Headers({
-      cookie: cookieHeader(started.setCookieHeaders),
-      origin: configuration.baseUrl,
-    });
-    const impersonated = yield* provideAccessGate(supportAuthentication.resolveTenantContext(impersonatedHeaders));
-    expect(impersonated.state).toBe('authenticated');
-    if (impersonated.state === 'authenticated') {
-      expect(impersonated.principal.authMethod).toBe('support_impersonation');
-      expect(impersonated.principal.principalId).toBe(supportTargetPrincipalId);
-      expect(impersonated.principal.impersonatedByPrincipalId).toBe(principalId);
-    }
-    const stopped = yield* provideAccessGate(
-      providePrincipalManagementRepository(
-        support
-          .stop({
-            idempotencyKey: randomUUID(),
-            requestHeaders: impersonatedHeaders,
-          })
-          .pipe(Effect.provideService(SupportImpersonationCorrelationId, randomUUID())),
-      ),
-    );
-    expect(stopped.checkpointPending).toBe(false);
+      );
+      const authenticationInputs = Context.add(authDependencies, AuthConfig, configuration);
+      const authenticationFramework = yield* Layer.build(
+        shellAuthenticationFrameworkLive({ allowFixtureSignUp: true }),
+      ).pipe(Effect.provide(authenticationInputs));
+      const authentication = yield* makeAuthenticationService().pipe(
+        Effect.provide(Context.merge(authenticationInputs, authenticationFramework)),
+      );
 
-    return yield* Effect.void;
-  }, Effect.provide(leanCoreServices)),
-);
+      const tenantId = randomUUID();
+      const principalId = randomUUID();
+      const legalEntityId = randomUUID();
+      const authBindingId = randomUUID();
+      const email = `lean-core-modularity-${randomUUID()}@example.test`;
+      const password = randomUUID();
+      // T27: a second staff principal used to exercise support/impersonation recovery.
+      const supportTargetPrincipalId = randomUUID();
+      const supportTargetAuthBindingId = randomUUID();
+      const supportTargetEmail = `lean-core-support-target-${randomUUID()}@example.test`;
+
+      const cleanup = Effect.fnUntraced(function* cleanupLeanCoreModularityFixture() {
+        yield* purgeFixtureAccessIntent(composition.adminDatabase, tenantId);
+        yield* purgeFixtureRows([
+          authDatabase.delete(supportImpersonationRecovery).where(eq(supportImpersonationRecovery.tenantId, tenantId)),
+          coreDatabase.delete(dataAccessEvents).where(eq(dataAccessEvents.tenantId, tenantId)),
+          coreDatabase.delete(auditEvents).where(eq(auditEvents.tenantId, tenantId)),
+          coreDatabase.delete(actionInvocations).where(eq(actionInvocations.tenantId, tenantId)),
+          coreDatabase.delete(principalAuthBindings).where(eq(principalAuthBindings.tenantId, tenantId)),
+          coreDatabase.delete(principals).where(eq(principals.tenantId, tenantId)),
+          coreDatabase.delete(legalEntities).where(eq(legalEntities.legalEntityId, legalEntityId)),
+          coreDatabase.delete(tenants).where(eq(tenants.tenantId, tenantId)),
+        ]);
+        const users = yield* authDatabase
+          .select({ id: user.id })
+          .from(user)
+          .where(inArray(user.email, [email, supportTargetEmail]));
+        yield* Effect.forEach(
+          users,
+          ({ id }) =>
+            purgeFixtureRows([
+              authDatabase.delete(apikey).where(eq(apikey.referenceId, id)),
+              authDatabase.delete(session).where(eq(session.userId, id)),
+              authDatabase.delete(account).where(eq(account.userId, id)),
+              authDatabase.delete(user).where(eq(user.id, id)),
+            ]),
+          { concurrency: 1, discard: true },
+        );
+      });
+      yield* Effect.acquireRelease(Effect.void, () => cleanup().pipe(Effect.orDie));
+
+      const betterAuthUserId = yield* authentication.createFixtureUser(email, 'Lean Core Modularity', password);
+      yield* coreDatabase.insert(tenants).values({
+        defaultLocale: 'en',
+        name: 'Lean Core Modularity Tenant',
+        slug: `lean-core-modularity-${tenantId}`,
+        status: 'active',
+        tenantId,
+      });
+      yield* coreDatabase.insert(principals).values({
+        displayName: 'Lean Core Modularity User',
+        kind: 'human',
+        principalId,
+        status: 'active',
+        tenantId,
+      });
+      yield* coreDatabase.insert(legalEntities).values({
+        legalEntityId,
+        legalName: 'Lean Core Modularity Legal Entity',
+        registrationCountry: 'CZ',
+        registrationNumber: `LCM-${tenantId}`,
+        status: 'active',
+        tenantId,
+      });
+      yield* coreDatabase.insert(principalAuthBindings).values({
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        principalAuthBindingId: authBindingId,
+        principalId,
+        provider: 'better_auth',
+        providerSubjectId: betterAuthUserId,
+        status: 'active',
+        subjectType: 'user',
+        tenantId,
+      });
+      yield* coreDatabase.insert(tenantModuleStates).values({ moduleKey: 'core.identity', state: 'active', tenantId });
+      yield* bootstrapFixtureTenantAccess({
+        adminUrl: composition.adminUrl,
+        legalEntityId,
+        runtimeUrl: composition.runtimeUrl,
+        scope: {
+          ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+            authBindingId,
+            authContextRef: `session:lean-core-modularity:${principalId}`,
+            authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+            authMethod: 'session',
+            principalId,
+            tenantId,
+          })),
+          correlationId: 'lean-core-modularity-access-bootstrap',
+        },
+      });
+
+      const shellApi = yield* Effect.tryPromise(() => import('../../apps/shell-super-app/api/index.ts'));
+      const configuredShellApi = defineEffectBff({
+        ...shellApi.default,
+        layer: shellApi.default.layer.pipe(Layer.provide(ConfigProvider.layer(composition.configuration))),
+      });
+      const handler = yield* Effect.acquireRelease(
+        Effect.sync(() => configuredShellApi.createHandler()),
+        (createdHandler) => Effect.tryPromise(() => createdHandler.dispose()).pipe(Effect.orDie),
+      );
+
+      const signInResponse = yield* Effect.tryPromise(() =>
+        handler.handler(
+          requestFor(configuration.baseUrl, '/auth/sign-in', {
+            body: { email, password },
+            method: 'POST',
+          }),
+        ),
+      );
+      expect(signInResponse.status).toBe(200);
+      const signIn = yield* Schema.decodeUnknownEffect(isolatedSignInResponseSchema)(
+        yield* Effect.tryPromise(() => signInResponse.json()),
+      );
+      expect(signIn.identity.email).toBe(email);
+      expect(signIn.identity.principalId).toBe(principalId);
+      expect(signIn.identity.tenantId).toBe(tenantId);
+      let cookies = cookieHeader(signInResponse.headers.getSetCookie());
+      expect(cookies.length > 0).toBe(true);
+
+      const sessionResponse = yield* Effect.tryPromise(() =>
+        handler.handler(
+          requestFor(configuration.baseUrl, '/auth/session', {
+            headers: { cookie: cookies },
+            method: 'GET',
+          }),
+        ),
+      );
+      expect(sessionResponse.status).toBe(200);
+      cookies = mergeResponseCookies(cookies, sessionResponse);
+      const currentSession = yield* Schema.decodeUnknownEffect(authenticatedSessionResponseSchema)(
+        yield* Effect.tryPromise(() => sessionResponse.json()),
+      );
+      expect(currentSession.identity.principalId).toBe(principalId);
+      expect(currentSession.identity.tenantId).toBe(tenantId);
+      expect(currentSession.identity.legalEntityId).toBe(legalEntityId);
+
+      // T27: the staff binding created for sign-in carries the staff authentication namespace.
+      const [staffBindingRow] = yield* coreDatabase
+        .select({ authenticationNamespaceId: principalAuthBindings.authenticationNamespaceId })
+        .from(principalAuthBindings)
+        .where(eq(principalAuthBindings.principalAuthBindingId, authBindingId));
+      expect(STAFF_AUTHENTICATION_NAMESPACE_ID).toBe('ontos.staff.better-auth.v1');
+      expect(staffBindingRow?.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
+
+      const apiKeyResponse = yield* Effect.tryPromise(() =>
+        handler.handler(
+          requestFor(configuration.baseUrl, '/auth/identity/api-keys/self', {
+            body: { name: 'lean-core-key' },
+            headers: {
+              cookie: cookies,
+              'idempotency-key': randomUUID(),
+            },
+            method: 'POST',
+          }),
+        ),
+      );
+      expect(apiKeyResponse.status).toBe(200);
+      const issuedApiKey = yield* Schema.decodeUnknownEffect(apiKeyIssueResponseSchema)(
+        yield* Effect.tryPromise(() => apiKeyResponse.json()),
+      );
+      expect(issuedApiKey.enabled).toBe(true);
+      expect(issuedApiKey.cleanupPending).toBe(false);
+      // T27: the issued self API key binds to a fresh binding id, distinct from the session binding.
+      expect(issuedApiKey.authBindingId).not.toBe(authBindingId);
+
+      const gatewayResponse = yield* Effect.tryPromise(() =>
+        handler.handler(
+          requestFor(configuration.baseUrl, '/auth/api-key/gateway-context', {
+            body: { audience: gatewayAudience, compositionRevision: composition.revision },
+            headers: { 'x-api-key': issuedApiKey.secret },
+            method: 'POST',
+          }),
+        ),
+      );
+      expect(gatewayResponse.status).toBe(200);
+      const gateway = yield* Schema.decodeUnknownEffect(GatewayContextResponseSchema)(
+        yield* Effect.tryPromise(() => gatewayResponse.json()),
+      );
+      const gatewayClaims = yield* Schema.decodeUnknownEffect(GatewayContextV2ClaimsSchema)(decodeJwt(gateway.token));
+      // T27: the API-key gateway context (v2) resolves for the freshly issued self API key.
+      expect(gateway.compositionRevision).toBe(composition.revision);
+      expect(gatewayClaims.compositionRevision).toBe(composition.revision);
+      expect(gatewayClaims.targetBuildMarker).toBe(composition.targetBuildMarker);
+      expect(gatewayClaims.aud).toBe(gatewayAudience);
+      expect(gatewayClaims.principal.authMethod).toBe('api_key');
+      expect(gatewayClaims.principal.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
+      expect(gatewayClaims.principal.principalId).toBe(principalId);
+      expect(gatewayClaims.principal.tenantId).toBe(tenantId);
+      expect(gatewayClaims.principal.authBindingId).toBe(issuedApiKey.authBindingId);
+
+      const absentExternalIdentityResponse = yield* Effect.tryPromise(() =>
+        handler.handler(
+          requestFor(configuration.baseUrl, '/auth/identity/external/resolve', {
+            body: {
+              authenticationNamespaceId: 'unknown.absent.better-auth.v1',
+              authenticationRef: `lean-core-absent-${randomUUID()}`,
+              compositionRevision: composition.revision,
+              providerSubjectId: `absent-provider-subject-${randomUUID()}`,
+              subjectType: 'user',
+            },
+            headers: { 'x-api-key': issuedApiKey.secret },
+            method: 'POST',
+          }),
+        ),
+      );
+      expect(absentExternalIdentityResponse.status).toBe(403);
+      expect(
+        (yield* Schema.decodeUnknownEffect(externalIdentityForbiddenProblemSchema)(
+          yield* Effect.tryPromise(() => absentExternalIdentityResponse.json()),
+        )).status,
+      ).toBe(403);
+
+      const sessionAfterAbsentCapability = yield* Effect.tryPromise(() =>
+        handler.handler(
+          requestFor(configuration.baseUrl, '/auth/session', {
+            headers: { cookie: cookies },
+            method: 'GET',
+          }),
+        ),
+      );
+      expect(sessionAfterAbsentCapability.status).toBe(200);
+
+      // T27: staff support recovery (the support/impersonation contract exercised in
+      // identity-modes-runtime.test.ts) still works for a Shell runtime composed without Commerce.
+      const supportTargetUserId = yield* authentication.createFixtureUser(
+        supportTargetEmail,
+        'Lean Core Support Target',
+        randomUUID(),
+      );
+      yield* coreDatabase.insert(principals).values({
+        displayName: 'Lean Core Support Target',
+        kind: 'human',
+        principalId: supportTargetPrincipalId,
+        status: 'active',
+        tenantId,
+      });
+      yield* coreDatabase.insert(principalAuthBindings).values({
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        principalAuthBindingId: supportTargetAuthBindingId,
+        principalId: supportTargetPrincipalId,
+        provider: 'better_auth',
+        providerSubjectId: supportTargetUserId,
+        status: 'active',
+        subjectType: 'user',
+        tenantId,
+      });
+
+      const authenticationNamespaceRegistry = makeAuthenticationNamespaceRegistry([
+        yield* Schema.decodeUnknownEffect(AuthenticationNamespaceRegistrationSchema)({
+          allowedAudiences: [gatewayAudience],
+          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+          provider: 'better-auth',
+          requiresOperationAdmission: false,
+          reservationPrincipalKind: 'human',
+          subjectTypes: ['user', 'api_key'],
+          trustedAttesterPrincipalIds: [],
+        }),
+      ]);
+      const provideAuthenticationNamespaceRegistry = <Success, Failure, Requirements>(
+        effect: Effect.Effect<Success, Failure, Requirements>,
+      ) => effect.pipe(Effect.provideService(AuthenticationNamespaceRegistry, authenticationNamespaceRegistry));
+      const principalManagementRepository = principalManagementRepositoryFromTransaction(
+        coreDatabase,
+        STAFF_AUTHENTICATION_NAMESPACE_ID,
+      );
+      const providePrincipalManagementRepository = <Success, Failure, Requirements>(
+        effect: Effect.Effect<Success, Failure, Requirements>,
+      ) =>
+        provideAuthenticationNamespaceRegistry(
+          effect.pipe(Effect.provideService(PrincipalManagementRepository, principalManagementRepository)),
+        );
+      // Support recovery is the contract under proof, so every protected entrypoint it reaches is admitted.
+      const accessGate = makeShellTestAccessGate({ defaultAnswer: 'allowed' });
+      const provideAccessGate = <Success, Failure, Requirements>(
+        effect: Effect.Effect<Success, Failure, Requirements>,
+      ) => provideAuthenticationNamespaceRegistry(effect.pipe(Effect.provideService(AccessDecisionGate, accessGate)));
+      const operationalScope = yield* makeOperationalScopeResolver(
+        makeOperationalScopeRepository({ executor: coreDatabase }, APP_DATABASE_IDENTITY_ENROLLMENT),
+        accessGate,
+      );
+      const supportActionRuntime = makeActionRuntime(
+        { executor: coreDatabase },
+        makeActionRepository(yield* SecureRandom.SecureRandom),
+        { checkActionPermission: () => Effect.succeed('allowed' as const) },
+        operationalScope,
+        { ...openActionRuntimeOptions, accessDecision: accessGate.bound },
+      );
+      const supportRecoveryPrincipal = makeSupportRecoveryPrincipalContextResolver(
+        { executor: coreDatabase },
+        { authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID },
+      );
+      const supportConfiguration = { ...configuration, supportUserIds: [betterAuthUserId] };
+      const supportAuthenticationInputs = Context.add(authDependencies, AuthConfig, supportConfiguration);
+      const supportAuthenticationFramework = yield* Layer.build(
+        shellAuthenticationFrameworkLive({ allowFixtureSignUp: false }),
+      ).pipe(Effect.provide(supportAuthenticationInputs));
+      const supportAuthentication = yield* makeAuthenticationService().pipe(
+        Effect.provide(Context.merge(supportAuthenticationInputs, supportAuthenticationFramework)),
+      );
+      const support = makeSupportImpersonationService(
+        Context.empty().pipe(
+          Context.add(ActionRuntime, supportActionRuntime),
+          Context.add(AuthenticationService, supportAuthentication),
+          Context.add(AuthConfig, supportConfiguration),
+          Context.add(PrincipalResolver, resolver),
+          Context.add(SupportRecoveryPrincipalContextResolver, supportRecoveryPrincipal),
+          Context.add(
+            SupportAuthProviderService,
+            makeSupportAuthProvider(supportConfiguration, authPersistence.adapter),
+          ),
+          Context.add(SupportImpersonationStoreService, makeSupportImpersonationStore(authDatabase)),
+        ),
+      );
+      const started = yield* provideAccessGate(
+        providePrincipalManagementRepository(
+          support
+            .start({
+              idempotencyKey: randomUUID(),
+              reason: 'T27 lean-core staff support recovery proof',
+              requestHeaders: new Headers({ cookie: cookies, origin: configuration.baseUrl }),
+              targetPrincipalId: supportTargetPrincipalId,
+            })
+            .pipe(Effect.provideService(SupportImpersonationCorrelationId, randomUUID())),
+        ),
+      );
+      expect(started.active).toBe(true);
+      const impersonatedHeaders = new Headers({
+        cookie: cookieHeader(started.setCookieHeaders),
+        origin: configuration.baseUrl,
+      });
+      const impersonated = yield* provideAccessGate(supportAuthentication.resolveTenantContext(impersonatedHeaders));
+      expect(impersonated.state).toBe('authenticated');
+      if (impersonated.state === 'authenticated') {
+        expect(impersonated.principal.authMethod).toBe('support_impersonation');
+        expect(impersonated.principal.principalId).toBe(supportTargetPrincipalId);
+        expect(impersonated.principal.impersonatedByPrincipalId).toBe(principalId);
+      }
+      const stopped = yield* provideAccessGate(
+        providePrincipalManagementRepository(
+          support
+            .stop({
+              idempotencyKey: randomUUID(),
+              requestHeaders: impersonatedHeaders,
+            })
+            .pipe(Effect.provideService(SupportImpersonationCorrelationId, randomUUID())),
+        ),
+      );
+      expect(stopped.checkpointPending).toBe(false);
+
+      return yield* Effect.void;
+    }),
+  );
+});

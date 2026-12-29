@@ -52,9 +52,9 @@ const network = browserNetwork(
     OwnerActionApi,
     HttpApiBuilder.group(OwnerActionApi, 'applyCommandAction', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.suspend(() => {
-          received.push(Schema.decodeUnknownSync(OpsCommandSchema)(payload.command));
-          return answer;
+        Effect.gen(function* recordCommand() {
+          received.push(yield* Schema.decodeUnknownEffect(OpsCommandSchema)(payload.command).pipe(Effect.orDie));
+          return yield* answer;
         }),
       ),
     ).pipe(Layer.provide(applyCommandActionSchemaErrorLive)),
@@ -185,6 +185,7 @@ afterEach(() => {
 describe('new device card', () => {
   it.live('types a name, saves once with the create command, toasts and goes on', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const runner = recordingRunner();
       yield* mountCreate(runner);
@@ -195,13 +196,14 @@ describe('new device card', () => {
       expect(calls).toEqual(['saved']);
       yield* waitUntil(() => toastTitles().length === 1);
       expect(toastTitles()).toHaveLength(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });
 
 describe('fault report', () => {
   it.live('types a title, saves once with the report command and leaves', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       // No created id comes back, so no follow-up task is created here.
       yield* pinTestDocument;
       const runner = recordingRunner([]);
@@ -212,13 +214,14 @@ describe('fault report', () => {
         expect.objectContaining({ _tag: 'SecurityIncidentReport', deviceId: device.id, title: 'Nefunguje záznam' }),
       ]);
       expect(calls).toEqual(['saved']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });
 
 describe('inspection and resolution', () => {
   it.live('refuses an inspection note that cannot be retained and keeps the full typed text for correction', () =>
     Effect.gen(function* refuseLongInspectionNote() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const runner = recordingRunner();
       yield* mountInspection(runner);
@@ -231,10 +234,11 @@ describe('inspection and resolution', () => {
       expect(document.querySelector<HTMLTextAreaElement>(selector)?.value).toBe(longNote);
       yield* networkIdle;
       expect(calls).toEqual([]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
   it.live('the inspection opens filled in: Uložit records it at once, with the same command', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const runner = recordingRunner();
       yield* mountInspection(runner);
@@ -244,11 +248,12 @@ describe('inspection and resolution', () => {
         expect.objectContaining({ _tag: 'SecurityDeviceRecordInspection', deviceId: device.id }),
       ]);
       expect(calls).toEqual(['saved']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('resolves the fault with the typed note on Uložit', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const runner = recordingRunner();
       yield* mountResolve(runner);
@@ -263,6 +268,6 @@ describe('inspection and resolution', () => {
         },
       ]);
       expect(calls).toEqual(['saved']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

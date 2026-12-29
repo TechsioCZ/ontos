@@ -13,8 +13,8 @@ import {
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Layer, Option, Schema } from 'effect';
 import { afterEach, beforeEach, describe, expect, it } from 'effect-rstest';
-import { assignTagActionSchemaErrorLive } from '../../api/assign-tag-action-problems.ts';
-import { unassignTagActionSchemaErrorLive } from '../../api/unassign-tag-action-problems.ts';
+import { assignTagActionProblem, assignTagActionSchemaErrorLive } from '../../api/assign-tag-action-problems.ts';
+import { unassignTagActionProblem, unassignTagActionSchemaErrorLive } from '../../api/unassign-tag-action-problems.ts';
 import { ApplyCommandResultSchema } from '../../shared/actions/apply-command.ts';
 import { AssignTagActionApi } from '../../shared/apis/assign-tag-action.ts';
 import {
@@ -80,14 +80,14 @@ const network = browserNetwork(
     OwnerAssignApi,
     HttpApiBuilder.group(OwnerAssignApi, 'assignTagAction', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.sync(() => {
+        Effect.gen(function* assignTag() {
           writes.push({
             mode: 'add',
-            subjects: Schema.decodeSync(Schema.Array(SubjectSchema))(payload.command.subjects),
-            tagId: Schema.decodeSync(TagSchema.fields.id)(payload.command.tagId),
+            subjects: yield* Schema.decodeEffect(Schema.Array(SubjectSchema))(payload.command.subjects),
+            tagId: yield* Schema.decodeEffect(TagSchema.fields.id)(payload.command.tagId),
           });
           return applied;
-        }),
+        }).pipe(Effect.mapError(assignTagActionProblem.invalid)),
       ),
     ).pipe(Layer.provide(assignTagActionSchemaErrorLive)),
   ),
@@ -95,14 +95,14 @@ const network = browserNetwork(
     OwnerUnassignApi,
     HttpApiBuilder.group(OwnerUnassignApi, 'unassignTagAction', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.sync(() => {
+        Effect.gen(function* unassignTag() {
           writes.push({
             mode: 'remove',
-            subjects: Schema.decodeSync(Schema.Array(SubjectSchema))(payload.command.subjects),
-            tagId: Schema.decodeSync(TagSchema.fields.id)(payload.command.tagId),
+            subjects: yield* Schema.decodeEffect(Schema.Array(SubjectSchema))(payload.command.subjects),
+            tagId: yield* Schema.decodeEffect(TagSchema.fields.id)(payload.command.tagId),
           });
           return applied;
-        }),
+        }).pipe(Effect.mapError(unassignTagActionProblem.invalid)),
       ),
     ).pipe(Layer.provide(unassignTagActionSchemaErrorLive)),
   ),
@@ -152,6 +152,7 @@ afterEach(unmountAll);
 describe('bulk tag panel with the shared Uložit', () => {
   it.live('picking sends nothing; one click on Uložit tags every selected subject once and closes', () =>
     Effect.gen(function* applyOnce() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const view = yield* mount();
       expect(buttons(labels.save)).toHaveLength(1);
@@ -173,6 +174,6 @@ describe('bulk tag panel with the shared Uložit', () => {
         },
       ]);
       expect(view.events).toEqual(['done', 'closed']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

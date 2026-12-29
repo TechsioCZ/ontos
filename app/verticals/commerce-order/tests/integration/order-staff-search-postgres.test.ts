@@ -12,8 +12,8 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { and, eq, sql } from 'drizzle-orm';
 import { Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it } from 'effect-rstest';
+
+import { expect, it } from 'effect-rstest';
 
 import { provisionOntosSearchStaffCorpus } from '../../../../packages/core-runtime/src/search/foundation/staff-provisioning.ts';
 import { commitmentAttempts, committedOrders, consumptionObligations } from '../../src/db/schema.ts';
@@ -38,7 +38,7 @@ const staffWritersLive = CoreSearchStaffWritersLive({
   registrations,
   writerModuleKey: orderStaffIndexUnit.writerModuleKey,
 });
-const services = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
+
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 /** The tenant-wide scope of a unit's epoch change (a first build). */
@@ -100,14 +100,12 @@ const makeOrderDatabase = Effect.fn('OrderStaffSearchPostgres.database')(functio
       raw: RawTransaction,
     ) => Effect.Effect<Value, Failure, CoreSearchStaffWriters>,
   ) =>
-    runtime.executor
-      .transaction((raw: RawTransaction) =>
-        installOperationalScope(raw, scope, ENROLLMENT).pipe(
-          Effect.orDie,
-          Effect.flatMap((transaction) => work(transaction, raw)),
-        ),
-      )
-      .pipe(Effect.provide(staffWritersLive));
+    runtime.executor.transaction((raw: RawTransaction) =>
+      installOperationalScope(raw, scope, ENROLLMENT).pipe(
+        Effect.orDie,
+        Effect.flatMap((transaction) => work(transaction, raw)),
+      ),
+    );
   const tenant = tenantScopeOf(tenantId, principalId);
   const company: OperationalScope = { ...tenant, legalEntityId };
   const served = (orderId: string) =>
@@ -179,169 +177,175 @@ const bundleSnapshot = (tenantId: string) => ({
   storefrontId: 'akros-b2b',
 });
 
-describe('Order staff search entries on native PostgreSQL', () => {
-  it.live('serves a committed Order in its commit, never a rolled-back one, and follows its completion', () =>
-    Effect.gen(function* orderStaffSearch() {
-      const database = yield* makeOrderDatabase();
-      const { company, legalEntityId, principalId, tenantId } = database;
-      const ownerScope = { legalEntityId, tenantId };
+const orderStaffSearchScenario = Effect.gen(function* orderStaffSearch() {
+  const database = yield* makeOrderDatabase();
+  const { company, legalEntityId, principalId, tenantId } = database;
+  const ownerScope = { legalEntityId, tenantId };
 
-      const committedAt = '2026-12-11T10:05:00.000Z';
-      const orderRef = (kind: string, resourceId: string) => ({
-        moduleId: 'commerce.order',
-        resourceId,
-        resourceType: `commerce.order.${kind}`,
-        tenantId,
-      });
+  const committedAt = '2026-12-11T10:05:00.000Z';
+  const orderRef = (kind: string, resourceId: string) => ({
+    moduleId: 'commerce.order',
+    resourceId,
+    resourceType: `commerce.order.${kind}`,
+    tenantId,
+  });
 
-      // The unit serves before any Order: the first build of an empty company.
-      yield* database.inScope(database.tenant, (transaction) =>
-        Effect.gen(function* firstBuild() {
-          const writer = yield* (yield* CoreSearchStaffWriters).forTransaction(transaction);
-          const { buildingEpoch } = yield* writer.changeEpoch(
-            { kind: 'begin-first', unit: orderStaffIndexUnit },
-            database.tenant,
-          );
-          yield* writer.changeEpoch(
-            {
-              expectedEpoch: CORE_SEARCH_STAFF_NO_EPOCH,
-              kind: 'flip',
-              nextEpoch: buildingEpoch ?? '',
-              unit: orderStaffIndexUnit,
-            },
-            database.tenant,
-          );
-        }),
+  // The unit serves before any Order: the first build of an empty company.
+  yield* database.inScope(database.tenant, (transaction) =>
+    Effect.gen(function* firstBuild() {
+      const writer = yield* (yield* CoreSearchStaffWriters).forTransaction(transaction);
+      const { buildingEpoch } = yield* writer.changeEpoch(
+        { kind: 'begin-first', unit: orderStaffIndexUnit },
+        database.tenant,
       );
+      yield* writer.changeEpoch(
+        {
+          expectedEpoch: CORE_SEARCH_STAFF_NO_EPOCH,
+          kind: 'flip',
+          nextEpoch: buildingEpoch ?? '',
+          unit: orderStaffIndexUnit,
+        },
+        database.tenant,
+      );
+    }),
+  );
 
-      /** A prepared attempt of `attemptId`, committed by the preparation before the Order commit. */
-      const prepare = (attemptId: string) =>
-        database.inScope(company, (transaction, raw) =>
-          Effect.gen(function* prepareAttempt() {
-            const bundleId = `bundle-${attemptId}`;
-            const requestId = `request-${attemptId}`;
-            const approvalRequestRef = {
-              moduleId: 'commerce.customer-context',
-              resourceId: requestId,
-              resourceType: 'commerce.customer-context.purchase-approval-request',
-              tenantId,
-            };
-            const bundleRef = orderRef('acceptance-bundle', bundleId);
-            const identity = {
-              ...bundleSnapshot(tenantId),
-              approvalRequestRef,
-              bundleRef,
-              buyerPrincipalId: principalId,
-              legalEntityId,
-              orderCommitmentTime: committedAt,
-            };
-            const bundleHash = yield* hashOrderIdentity(identity);
-            yield* raw.execute(
-              sql`insert into commerce_order.acceptance_bundles
+  /** A prepared attempt of `attemptId`, committed by the preparation before the Order commit. */
+  const prepare = (attemptId: string) =>
+    database.inScope(company, (transaction, raw) =>
+      Effect.gen(function* prepareAttempt() {
+        const bundleId = `bundle-${attemptId}`;
+        const requestId = `request-${attemptId}`;
+        const approvalRequestRef = {
+          moduleId: 'commerce.customer-context',
+          resourceId: requestId,
+          resourceType: 'commerce.customer-context.purchase-approval-request',
+          tenantId,
+        };
+        const bundleRef = orderRef('acceptance-bundle', bundleId);
+        const identity = {
+          ...bundleSnapshot(tenantId),
+          approvalRequestRef,
+          bundleRef,
+          buyerPrincipalId: principalId,
+          legalEntityId,
+          orderCommitmentTime: committedAt,
+        };
+        const bundleHash = yield* hashOrderIdentity(identity);
+        yield* raw.execute(
+          sql`insert into commerce_order.acceptance_bundles
                     (tenant_id, legal_entity_id, bundle_id, buyer_principal_id, approval_request_id, bundle_hash, snapshot)
                   values (${tenantId}::uuid, ${legalEntityId}::uuid, ${bundleId}, ${principalId}::uuid,
                           ${requestId}, ${bundleHash}, ${JSON.stringify({ ...identity, bundleHash })}::jsonb)`,
-            );
-            yield* transaction.insert(commitmentAttempts).values({
-              ...ownerScope,
-              attemptId,
-              bundleHash,
-              bundleId,
-              buyerPrincipalId: principalId,
-              commitmentCorrelationId: `correlation-${attemptId}`,
-              createdAt: new Date('2026-12-11T10:00:00Z'),
-              revision: 1,
-              status: 'READY',
-              updatedAt: new Date('2026-12-11T10:00:00Z'),
-            });
-            return {
-              approvalRequestRef,
-              binding: {
-                attemptRef: orderRef('commitment-attempt', attemptId),
-                bundleHash,
-                bundleRef,
-                bundleVersion: identity.bundleVersion,
-              },
-            };
-          }),
         );
-      expect(
-        yield* Effect.isFailure(
-          database.inScope(company, (transaction) => writeOrderStaffEntry(transaction, company, 'missing-order')),
-        ),
-      ).toBe(true);
-      /** The Order commit's rows and its staff entry in one transaction; `fail` rolls the whole commit back. */
-      const commit = (
-        prepared: Effect.Success<ReturnType<typeof prepare>>,
-        orderId: string,
-        orderNumber: string,
-        fail = false,
-      ) =>
-        database.inScope(company, (transaction) =>
-          Effect.gen(function* commitOrder() {
-            const attemptId = prepared.binding.attemptRef.resourceId;
-            yield* transaction.insert(committedOrders).values({
-              ...ownerScope,
-              approvalRequestId: `request-${attemptId}`,
-              attemptId,
-              committedAt: new Date(committedAt),
-              orderId,
-              orderNumber,
-              snapshot: {
-                ...prepared,
-                ...storedApprovalEvidence(
-                  principalId,
-                  `correlation-${attemptId}`,
-                  prepared.approvalRequestRef,
-                  prepared.binding,
-                ),
-                acceptedAt: committedAt,
-                committedAt,
-                consumptionIntent: `consume:${attemptId}`,
-                orderRef: orderRef('order', orderId),
-              },
-            });
-            yield* transaction
-              .insert(consumptionObligations)
-              .values({ ...ownerScope, consumptionIntent: `consume:${attemptId}`, orderId });
-            yield* transaction
-              .update(commitmentAttempts)
-              .set({ orderId, revision: 2, status: 'COMMITTED', updatedAt: new Date('2026-12-11T10:05:00Z') })
-              .where(and(eq(commitmentAttempts.attemptId, attemptId), eq(commitmentAttempts.revision, 1)));
-            yield* writeOrderStaffEntry(transaction, company, orderId);
-            yield* fail ? Effect.fail(new RolledBack()) : Effect.void;
-          }),
-        );
+        yield* transaction.insert(commitmentAttempts).values({
+          ...ownerScope,
+          attemptId,
+          bundleHash,
+          bundleId,
+          buyerPrincipalId: principalId,
+          commitmentCorrelationId: `correlation-${attemptId}`,
+          createdAt: new Date('2026-12-11T10:00:00Z'),
+          revision: 1,
+          status: 'READY',
+          updatedAt: new Date('2026-12-11T10:00:00Z'),
+        });
+        return {
+          approvalRequestRef,
+          binding: {
+            attemptRef: orderRef('commitment-attempt', attemptId),
+            bundleHash,
+            bundleRef,
+            bundleVersion: identity.bundleVersion,
+          },
+        };
+      }),
+    );
+  expect(
+    yield* Effect.isFailure(
+      database.inScope(company, (transaction) => writeOrderStaffEntry(transaction, company, 'missing-order')),
+    ),
+  ).toBe(true);
+  /** The Order commit's rows and its staff entry in one transaction; `fail` rolls the whole commit back. */
+  const commit = (
+    prepared: Effect.Success<ReturnType<typeof prepare>>,
+    orderId: string,
+    orderNumber: string,
+    fail = false,
+  ) =>
+    database.inScope(company, (transaction) =>
+      Effect.gen(function* commitOrder() {
+        const attemptId = prepared.binding.attemptRef.resourceId;
+        yield* transaction.insert(committedOrders).values({
+          ...ownerScope,
+          approvalRequestId: `request-${attemptId}`,
+          attemptId,
+          committedAt: new Date(committedAt),
+          orderId,
+          orderNumber,
+          snapshot: {
+            ...prepared,
+            ...storedApprovalEvidence(
+              principalId,
+              `correlation-${attemptId}`,
+              prepared.approvalRequestRef,
+              prepared.binding,
+            ),
+            acceptedAt: committedAt,
+            committedAt,
+            consumptionIntent: `consume:${attemptId}`,
+            orderRef: orderRef('order', orderId),
+          },
+        });
+        yield* transaction
+          .insert(consumptionObligations)
+          .values({ ...ownerScope, consumptionIntent: `consume:${attemptId}`, orderId });
+        yield* transaction
+          .update(commitmentAttempts)
+          .set({ orderId, revision: 2, status: 'COMMITTED', updatedAt: new Date('2026-12-11T10:05:00Z') })
+          .where(and(eq(commitmentAttempts.attemptId, attemptId), eq(commitmentAttempts.revision, 1)));
+        yield* writeOrderStaffEntry(transaction, company, orderId);
+        yield* fail ? Effect.fail(new RolledBack()) : Effect.void;
+      }),
+    );
 
-      const number = yield* nextId;
-      const orderId = `order:${number}`;
-      const codes = ['0000000001', orderId].toSorted().join(',');
-      const prepared1 = yield* prepare('attempt-1');
-      expect(yield* database.served(orderId)).toEqual([]);
-      yield* commit(prepared1, orderId, '0000000001');
-      // Served in the commit that stored the Order: in its company, keyed by the Order, found by its number.
-      expect(yield* database.served(orderId)).toEqual([
-        { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '3' },
-      ]);
+  const number = yield* nextId;
+  const orderId = `order:${number}`;
+  const codes = ['0000000001', orderId].toSorted().join(',');
+  const prepared1 = yield* prepare('attempt-1');
+  expect(yield* database.served(orderId)).toEqual([]);
+  yield* commit(prepared1, orderId, '0000000001');
+  // Served in the commit that stored the Order: in its company, keyed by the Order, found by its number.
+  expect(yield* database.served(orderId)).toEqual([
+    { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '3' },
+  ]);
 
-      // A commit that rolls back leaves neither the Order nor its entry.
-      const lostNumber = yield* nextId;
-      const lost = `order:${lostNumber}`;
-      const prepared2 = yield* prepare('attempt-2');
-      yield* Effect.flip(commit(prepared2, lost, '0000000002', true));
-      expect(yield* database.served(lost)).toEqual([]);
+  // A commit that rolls back leaves neither the Order nor its entry.
+  const lostNumber = yield* nextId;
+  const lost = `order:${lostNumber}`;
+  const prepared2 = yield* prepare('attempt-2');
+  yield* Effect.flip(commit(prepared2, lost, '0000000002', true));
+  expect(yield* database.served(lost)).toEqual([]);
 
-      // Completing the approval consumption moves the entry to its next version in that commit.
-      yield* database.inScope(company, (transaction) =>
-        transaction
-          .update(consumptionObligations)
-          .set({ completedAt: new Date('2026-12-11T10:10:00Z') })
-          .where(eq(consumptionObligations.orderId, orderId))
-          .pipe(Effect.andThen(writeOrderStaffEntry(transaction, company, orderId))),
-      );
-      expect(yield* database.served(orderId)).toEqual([
-        { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '4' },
-      ]);
-    }).pipe(Effect.scoped, Effect.provide(services)),
+  // Completing the approval consumption moves the entry to its next version in that commit.
+  yield* database.inScope(company, (transaction) =>
+    transaction
+      .update(consumptionObligations)
+      .set({ completedAt: new Date('2026-12-11T10:10:00Z') })
+      .where(eq(consumptionObligations.orderId, orderId))
+      .pipe(Effect.andThen(writeOrderStaffEntry(transaction, company, orderId))),
   );
+  expect(yield* database.served(orderId)).toEqual([
+    { codes, inCompany: 'true', keyedByOrder: 'true', live: 'true', version: '4' },
+  ]);
 });
+
+it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, staffWritersLive), { excludeTestServices: true })(
+  'Order staff search entries on native PostgreSQL',
+  (suite) => {
+    suite.effect(
+      'serves a committed Order in its commit, never a rolled-back one, and follows its completion',
+      () => orderStaffSearchScenario,
+    );
+  },
+);

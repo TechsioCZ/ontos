@@ -664,24 +664,35 @@ describe('canonical company customer export', () => {
             for (const partyType of ['PERSON', 'ORGANIZATION'] as const) {
               yield* TestClock.setTime(start);
               const calls: string[] = [];
-              const read = pageEligibleCustomers(scenario.query, scope, ['a', 'b', 'c'].map(candidate), (request) =>
-                Effect.gen(function* laterInspection() {
+              const profiles = new Map<string, typeof CustomerProfileExportAvailableSchema.Type>();
+              for (const id of ['a', 'b', 'c']) {
+                const response = available(id, id === scenario.expiredId ? deadline : undefined);
+                const firstName = id === 'a' ? 'Private' : 'Matches';
+                const result =
+                  partyType === 'PERSON'
+                    ? { ...response, firstName }
+                    : yield* Schema.decodeUnknownEffect(CustomerProfileExportAvailableSchema)({
+                        businessName: `${firstName} Organization ${id}`,
+                        contacts: response.contacts,
+                        outcome: response.outcome,
+                        partyRef: response.partyRef,
+                        partyType,
+                        profileExportValidUntil: response.profileExportValidUntil,
+                        revision: response.revision,
+                      });
+                profiles.set(id, result);
+              }
+              const read = pageEligibleCustomers(
+                scenario.query,
+                scope,
+                ['a', 'b', 'c'].map(candidate),
+                Effect.fnUntraced(function* laterInspection(request: CustomerProfileExportRowRequest) {
                   const id = request.profileRef.resourceId.slice('profile-'.length);
                   calls.push(id);
-                  const response = available(id, id === scenario.expiredId ? deadline : undefined);
-                  const firstName = id === 'a' ? 'Private' : 'Matches';
-                  const result =
-                    partyType === 'PERSON'
-                      ? { ...response, firstName }
-                      : Schema.decodeUnknownSync(CustomerProfileExportAvailableSchema)({
-                          businessName: `${firstName} Organization ${id}`,
-                          contacts: response.contacts,
-                          outcome: response.outcome,
-                          partyRef: response.partyRef,
-                          partyType,
-                          profileExportValidUntil: response.profileExportValidUntil,
-                          revision: response.revision,
-                        });
+                  const result = profiles.get(id);
+                  if (result === undefined) {
+                    return yield* Effect.die(`Unexpected profile: ${id}`);
+                  }
                   if (id === 'b') {
                     yield* TestClock.adjust(elapsed);
                   }
@@ -737,7 +748,7 @@ describe('canonical company customer export', () => {
           pageEligibleCustomers(
             { limit: 1, offset: 0 },
             scope,
-            [Schema.decodeUnknownSync(CustomerExportCandidateSchema)(foreign)],
+            [yield* Schema.decodeUnknownEffect(CustomerExportCandidateSchema)(foreign)],
             inspectRequest(),
           ),
         );

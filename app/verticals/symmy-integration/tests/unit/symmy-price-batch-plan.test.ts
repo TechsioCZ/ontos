@@ -333,7 +333,7 @@ describe('Symmy price batch plan from the public body', () => {
         Option.getOrThrow(yield* build(batchOf(define('7')), { idempotencyKey: 'price-key-2' })),
       ];
       expect(second.items[0]?.source).toEqual(first.items[0]?.source);
-      const otherGroup = Schema.decodeUnknownSync(SymmyPriceBatchSchema)({
+      const otherGroup = yield* Schema.decodeUnknownEffect(SymmyPriceBatchSchema)({
         priceGroupRef: { ...priceGroupRef, resourceId: '33333333-3333-4333-8333-000000000010' },
         prices: [define('7')],
       });

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { CatalogSearchBasisSchema } from '@app/catalog-selection-contracts/catalog-search-basis';
 import { PgClient } from '@effect/sql-pg';
-import { Effect, Redacted, Schema, Stream } from 'effect';
+import { Effect, Layer, Redacted, Schema, Stream } from 'effect';
 import { FetchHttpClient, HttpClient } from 'effect/http';
 import { Statement } from 'effect/sql';
 import { expect } from 'effect-rstest';
@@ -27,7 +27,7 @@ export const runHidden = Effect.fnUntraced(function* runHidden(
     tenants: { first },
   } = input;
   const { tenantId } = first;
-  const expectedCatalogBasis = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
+  const expectedCatalogBasis = yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)({
     incarnation: randomUUID(),
     inventoryEpoch: '7',
     locale: 'cs-CZ',
@@ -182,7 +182,7 @@ export const runHidden = Effect.fnUntraced(function* runHidden(
     ranking: input,
     signBuyer: () => Effect.succeed(Redacted.make('Bearer offline-catalog')),
   }).pipe(
-    Effect.provide(discoveryOwnerActionLayer),
+    Effect.provideContext(yield* Layer.build(discoveryOwnerActionLayer)),
     Effect.provideService(FetchHttpClient.Fetch, send),
     Effect.provideService(
       HttpClient.HttpClient,

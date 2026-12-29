@@ -1,7 +1,7 @@
 import { ConfigProvider, Effect, Exit, Layer } from 'effect';
 import { Digest, Mac, SecureRandom } from 'effect/crypto';
 import { Base64, Hex } from 'effect/encoding';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { publicVariantAxisValueKey, variantAxisValueKeyring } from '../../api/ingress/variant-axis-key.ts';
 
@@ -13,11 +13,9 @@ const catalogKey = 'a'.repeat(64);
 const value = { axisId, catalogKey, productId, tenantId };
 
 const configured = (fill: number) =>
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({ ONTOS_STOREFRONT_CURSOR_KEY: Base64.encode(new Uint8Array(32).fill(fill)) }),
-  );
+  ConfigProvider.fromUnknown({ ONTOS_STOREFRONT_CURSOR_KEY: Base64.encode(new Uint8Array(32).fill(fill)) });
 const mac = Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto));
-const keyed = (fill: number) => Layer.mergeAll(mac, Digest.layerWebCrypto, configured(fill));
+const keyed = Layer.mergeAll(mac, Digest.layerWebCrypto, ConfigProvider.layer(configured(7)));
 
 const publicKeyOf = (input: typeof value) =>
   Effect.gen(function* publicKey() {
@@ -25,8 +23,8 @@ const publicKeyOf = (input: typeof value) =>
     return yield* publicVariantAxisValueKey(key, input);
   });
 
-describe('Public Variant Axis value key', () => {
-  it.effect('is stable for the same value and differs for another Tenant, Product, axis or value', () =>
+it.layer(keyed)('Public Variant Axis value key', (suite) => {
+  suite.effect('is stable for the same value and differs for another Tenant, Product, axis or value', () =>
     Effect.gen(function* stableAndScoped() {
       const key = yield* publicKeyOf(value);
       expect(key).toMatch(/^[0-9a-f]{64}$/u);
@@ -39,27 +37,29 @@ describe('Public Variant Axis value key', () => {
       ]) {
         expect(yield* publicKeyOf({ ...value, ...other })).not.toBe(key);
       }
-    }).pipe(Effect.provide(keyed(7))),
+    }),
   );
 
-  it.effect('reveals no Catalog key and cannot be recomputed without the deployment key', () =>
+  suite.effect('reveals no Catalog key and cannot be recomputed without the deployment key', () =>
     Effect.gen(function* unguessable() {
-      const key = yield* publicKeyOf(value).pipe(Effect.provide(keyed(7)));
+      const key = yield* publicKeyOf(value);
       expect(key).not.toBe(catalogKey);
       // What a caller knows (the Tenant, the Product, the axis and Catalog's digest) does not recompute it.
       const digest = yield* Digest.Digest;
       const known = new TextEncoder().encode(JSON.stringify([tenantId, productId, axisId, catalogKey]));
       expect(Hex.encode(yield* digest.digest(Digest.sha256, known))).not.toBe(key);
       // Another deployment key gives another public key for the very same value.
-      expect(yield* publicKeyOf(value).pipe(Effect.provide(keyed(8)))).not.toBe(key);
-    }).pipe(Effect.provide(Digest.layerWebCrypto)),
+      expect(
+        yield* publicKeyOf(value).pipe(Effect.provideService(ConfigProvider.ConfigProvider, configured(8))),
+      ).not.toBe(key);
+    }),
   );
 
-  it.effect('has no key without a usable deployment key', () =>
+  suite.effect('has no key without a usable deployment key', () =>
     Effect.gen(function* noKey() {
       const missing = yield* Effect.exit(
         variantAxisValueKeyring.pipe(
-          Effect.provide(Layer.merge(mac, ConfigProvider.layer(ConfigProvider.fromUnknown({})))),
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
         ),
       );
       expect(Exit.isFailure(missing)).toBe(true);

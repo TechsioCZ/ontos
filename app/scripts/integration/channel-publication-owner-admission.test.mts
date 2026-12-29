@@ -7,6 +7,7 @@ import { defineOutboxWorkerEntry, extractOutboxWorkerSubscriptions } from '@app/
 import type { GatewayTrustedPrincipalContext } from '@app/shared-contracts';
 import {
   ConfigProvider,
+  Context,
   DateTime,
   Deferred,
   Effect,
@@ -19,7 +20,7 @@ import {
   Schema,
 } from 'effect';
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServerResponse } from 'effect/http';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { issueGatewayContextAssertion } from '../../apps/shell-super-app/api/auth/gateway-issuer.ts';
 import { PUBLICATION_INTEGRATION_ADDRESS_WORKLOAD } from '../../packages/core-runtime/src/access/workloads/storefront-client-enrollment.ts';
@@ -72,7 +73,7 @@ import {
 } from '../../verticals/channel-publication/src/lifecycle/evidence.ts';
 import { OutputBuilders } from '../../verticals/channel-publication/src/ports/output-builder.ts';
 import type { BuildOutcome } from '../../verticals/channel-publication/src/ports/output-builder.ts';
-import { RetentionEvaluatedBuildersLive } from '../../verticals/channel-publication/src/refresh/retention-evaluation.ts';
+import { makeRetentionEvaluatedBuilders } from '../../verticals/channel-publication/src/refresh/retention-evaluation.ts';
 import { retentionRulesPortWith } from '../../verticals/channel-publication/src/owners/privacy/retention-rules.ts';
 import { RetentionRulesPort } from '../../verticals/channel-publication/src/ports/retention-rules.ts';
 import { AvailabilityPort } from '../../verticals/channel-publication/src/ports/availability.ts';
@@ -249,8 +250,9 @@ const publicationQuestions = ({
       quantityBasis: { divisible: false, step: '1', unitId: randomUUID(), unitRuleRevision: 1 },
       selection,
     }).pipe(Effect.orDie);
-    const minimum = yield* MinimumQuantityPort.pipe(
-      Effect.provide(minimumQuantityPortWith(() => Effect.succeed(unitFacts))),
+    const minimum = Context.get(
+      yield* Layer.build(minimumQuantityPortWith(() => Effect.succeed(unitFacts))),
+      MinimumQuantityPort,
     );
     const offeredSelection = yield* Schema.decodeUnknownEffect(OfferSelectionSchema)({
       productId: offered.productId,
@@ -262,8 +264,11 @@ const publicationQuestions = ({
       quantityBasis: { divisible: false, step: '1', unitId: offered.unitId, unitRuleRevision: 1 },
       selection: offeredSelection,
     }).pipe(Effect.orDie);
-    const price = yield* PublicPricePort.pipe(Effect.provide(publicPricePortWith(() => Effect.succeed(offeredFacts))));
-    const retention = yield* RetentionRulesPort.pipe(Effect.provide(retentionRulesPortWith()));
+    const price = Context.get(
+      yield* Layer.build(publicPricePortWith(() => Effect.succeed(offeredFacts))),
+      PublicPricePort,
+    );
+    const retention = Context.get(yield* Layer.build(retentionRulesPortWith()), RetentionRulesPort);
     if (!Predicate.isTagged(sitemap, 'SitemapContext') || !Predicate.isTagged(feed, 'FeedContext')) {
       return yield* Effect.die('The declared contexts decode to their own kinds');
     }
@@ -318,13 +323,9 @@ const sitemapRetention = Effect.fn('E2E.sitemapRetention')(function* sitemapRete
     channel: 'B2C',
     siteArea: { host: 'obchod.cz', pathPrefix: '/' },
   }).pipe(Effect.orDie);
-  const stubbed = Layer.merge(
-    Layer.succeed(OutputBuilders, { build: () => Effect.succeed(BUILT_SITEMAP) }),
-    retentionRulesPortWith(),
-  );
-  // local: the worker already built this layer over the production builders, which would otherwise be reused
-  const builders = yield* OutputBuilders.pipe(
-    Effect.provide(RetentionEvaluatedBuildersLive.pipe(Layer.provide(stubbed)), { local: true }),
+  const builders = yield* makeRetentionEvaluatedBuilders.pipe(
+    Effect.provideService(OutputBuilders, { build: () => Effect.succeed(BUILT_SITEMAP) }),
+    Effect.provideContext(yield* Layer.build(retentionRulesPortWith())),
   );
   const id = randomUUID();
   return yield* builders.build({
@@ -353,7 +354,7 @@ const sitemapRetentionWhenAsked = Effect.fnUntraced(function* sitemapRetentionWh
 /** The availability port, asked about the stocked Variant once the seller sells it to anyone. */
 const availabilityQuestions = (w: World, answers: Ref.Ref<readonly string[]>) =>
   Effect.gen(function* availabilityPorts() {
-    const availability = yield* AvailabilityPort.pipe(Effect.provide(availabilityPortWith()));
+    const availability = Context.get(yield* Layer.build(availabilityPortWith()), AvailabilityPort);
     const feed = yield* validatePublicationContext({
       _tag: 'FeedContext',
       application: { storefrontAppId: STOREFRONT_APP_ID, storefrontApplicationId: w.applicationId },
@@ -422,6 +423,7 @@ const recordAnswer = (
 const addressRoute =
   (
     w: World,
+    namespaces: Context.Context<Layer.Success<ReturnType<typeof staffAuthenticationNamespaceRegistryLayer>>>,
     open: Ref.Ref<boolean>,
     answers: Ref.Ref<readonly AddressEvent[]>,
   ): NonNullable<Parameters<typeof servePeers>[2]> =>
@@ -442,8 +444,7 @@ const addressRoute =
             transport: { correlationId: randomUUID(), targetModuleKey: 'commerce.storefront-registry' },
           }),
         ),
-        Effect.provide(w.registryReads),
-        Effect.provide(staffAuthenticationNamespaceRegistryLayer([REGISTRY_APP])),
+        Effect.provide(Context.merge(namespaces, w.registryReads)),
         Effect.tap(({ _tag }) => recordAnswer(answers, principal, _tag)),
         Effect.flatMap(Schema.encodeEffect(StorefrontAddressesResponseSchema)),
         Effect.flatMap((body) => HttpServerResponse.json(body)),
@@ -511,7 +512,7 @@ const addressAccess = Effect.fn('E2E.addressAccess')(function* addressAccess(
   answers: Ref.Ref<readonly AddressEvent[]>,
   states: Ref.Ref<readonly AddressState[]>,
 ) {
-  const port = yield* SiteScopesPort.pipe(Effect.provide(registrySiteScopesPortWith()));
+  const port = Context.get(yield* Layer.build(registrySiteScopesPortWith()), SiteScopesPort);
   const application = yield* applicationOf(STOREFRONT_APP_ID, w.applicationId);
   const registered = yield* registryWrite(w, 'register_storefront_application', {
     allowedChannels: [w.channel],
@@ -557,9 +558,11 @@ const addressAccess = Effect.fn('E2E.addressAccess')(function* addressAccess(
   yield* Ref.set(open, false);
 });
 
+type SigningWorld = World & { readonly signing: Context.Context<Layer.Success<World['signer']>> };
+
 /** A person of the Tenant who holds the address Read reads the same application under their own right. */
 const personReadsAddresses = Effect.fn('E2E.personReadsAddresses')(function* personReadsAddresses(
-  w: World,
+  w: SigningWorld,
   origin: string,
   open: Ref.Ref<boolean>,
   principal: GatewayTrustedPrincipalContext,
@@ -568,7 +571,7 @@ const personReadsAddresses = Effect.fn('E2E.personReadsAddresses')(function* per
     audience: REGISTRY_APP,
     compositionRevision: w.revision,
     principal,
-  }).pipe(Effect.provide(w.signer));
+  }).pipe(Effect.provide(w.signing));
   const request = yield* Schema.decodeUnknownEffect(StorefrontAddressesRequestSchema)({
     application: {
       storefrontAppId: STOREFRONT_APP_ID,
@@ -580,7 +583,7 @@ const personReadsAddresses = Effect.fn('E2E.personReadsAddresses')(function* per
   yield* Ref.set(open, true);
   const answer = yield* executeStorefrontAddressesWithAuthorization(request, `Bearer ${issued.token}`, randomUUID(), {
     baseUrl: `${origin}/${REGISTRY_APP}-api`,
-  }).pipe(Effect.provide(FetchHttpClient.layer));
+  });
   yield* Ref.set(open, false);
   return Predicate.isTagged(answer, 'PROFILE');
 });
@@ -597,7 +600,7 @@ const DECLARING_CAPABILITIES = [
  * test with a deployment of its own would not be heard.
  */
 const operatorDeclaresFeed = Effect.fn('E2E.operatorDeclaresFeed')(function* operatorDeclaresFeed(
-  w: World,
+  w: SigningWorld,
   origin: string,
   asked: Ref.Ref<readonly Asked[]>,
 ) {
@@ -617,12 +620,12 @@ const operatorDeclaresFeed = Effect.fn('E2E.operatorDeclaresFeed')(function* ope
       audience: PUBLICATION_APP,
       compositionRevision: w.revision,
       principal,
-    }).pipe(Effect.provide(w.signer));
+    }).pipe(Effect.provide(w.signing));
     return yield* executeCreateTargetWithAuthorization({ context }, `Bearer ${issued.token}`, randomUUID(), {
       baseUrl: `${origin}${PUBLICATION_API_PREFIX}`,
       compositionRevision: w.revision,
       idempotencyKey: `e2e.operator:${principal.principalId}`,
-    }).pipe(Effect.exit, Effect.provide(FetchHttpClient.layer));
+    }).pipe(Effect.exit);
   });
 
   // a person who may declare a feed but may not resolve Markets gets no answer from the Market: the module's own
@@ -651,369 +654,369 @@ const operatorDeclaresFeed = Effect.fn('E2E.operatorDeclaresFeed')(function* ope
   expect(owners.filter(({ caller }) => caller !== undefined)).toEqual([]);
 });
 
-describe('The owner admission of Channel Publication (#1722)', () => {
-  it.live(
-    'builds what the integration admitted, and asks the Storefront Registry, Market Catalog, Catalog and Content as that builder',
-    () =>
-      Effect.gen(function* ownerAdmission() {
-        const w = yield* world;
-        const { admin, target, tenantId } = w;
-        const asked = yield* Ref.make<readonly Asked[]>([]);
-        const confirmations = yield* Ref.make<readonly (readonly [string, string])[]>([]);
-        const contentAnswers = yield* Ref.make<readonly (readonly [string, string])[]>([]);
-        const pageRoute = yield* Schema.decodeUnknownEffect(RouteTargetSchema.members[3])({
-          _tag: 'ContentRoute',
-          contentId: randomUUID(),
-          pageUse: 'about-us',
-          scope: { _tag: 'TenantContentScope' },
-        });
-        const changesTenant = yield* Schema.decodeUnknownEffect(PublicationTenantIdSchema)(tenantId);
-        const publicationAnswers = yield* Ref.make<readonly (readonly [string, string])[]>([]);
-        const availabilityAnswers = yield* Ref.make<readonly string[]>([]);
-        const publicationPrices = yield* Ref.make<readonly unknown[]>([]);
-        const sitemapAsked = yield* Ref.make(false);
-        const sitemapBuilds = yield* Ref.make<readonly BuildOutcome[]>([]);
+const ownerAdmissionScenario = Effect.gen(function* ownerAdmission() {
+  const deployment = yield* world;
+  const w = { ...deployment, signing: yield* Layer.build(deployment.signer) };
+  const { admin, target, tenantId } = w;
+  const asked = yield* Ref.make<readonly Asked[]>([]);
+  const confirmations = yield* Ref.make<readonly (readonly [string, string])[]>([]);
+  const contentAnswers = yield* Ref.make<readonly (readonly [string, string])[]>([]);
+  const pageRoute = yield* Schema.decodeUnknownEffect(RouteTargetSchema.members[3])({
+    _tag: 'ContentRoute',
+    contentId: randomUUID(),
+    pageUse: 'about-us',
+    scope: { _tag: 'TenantContentScope' },
+  });
+  const changesTenant = yield* Schema.decodeUnknownEffect(PublicationTenantIdSchema)(tenantId);
+  const publicationAnswers = yield* Ref.make<readonly (readonly [string, string])[]>([]);
+  const availabilityAnswers = yield* Ref.make<readonly string[]>([]);
+  const publicationPrices = yield* Ref.make<readonly unknown[]>([]);
+  const sitemapAsked = yield* Ref.make(false);
+  const sitemapBuilds = yield* Ref.make<readonly BuildOutcome[]>([]);
 
-        // the environment of the deployment, as its processes read it
-        const addressesOpen = yield* Ref.make(false);
-        const addressAnswers = yield* Ref.make<readonly AddressEvent[]>([]);
-        const addressStates = yield* Ref.make<readonly AddressState[]>([]);
-        const origin = yield* servePeers(
-          w,
-          asked,
-          addressRoute(w, addressesOpen, addressAnswers),
-          ({ audience, subject }) =>
-            audience === REGISTRY_APP &&
-            Predicate.isTagged(subject, 'RegisteredWorkload') &&
-            subject.declarationKey === ADDRESS_READ
-              ? Ref.update(addressAnswers, (all) => [...all, DELEGATION_FORBIDDEN] as const)
-              : Effect.void,
-        );
-        yield* stubDeploymentEnvironment(w, origin);
-        const environment = ConfigProvider.fromEnv();
-        // before the machine holds a grant, a person of its Tenant already reads the same addresses by their own Role
-        const addressPerson = yield* signedInOperator(w, [ADDRESS_READ]);
-        expect(yield* personReadsAddresses(w, origin, addressesOpen, addressPerson)).toBe(true);
+  // the environment of the deployment, as its processes read it
+  const addressesOpen = yield* Ref.make(false);
+  const addressAnswers = yield* Ref.make<readonly AddressEvent[]>([]);
+  const addressStates = yield* Ref.make<readonly AddressState[]>([]);
+  const namespaces = yield* Layer.build(staffAuthenticationNamespaceRegistryLayer([REGISTRY_APP]));
+  const origin = yield* servePeers(
+    w,
+    asked,
+    addressRoute(w, namespaces, addressesOpen, addressAnswers),
+    ({ audience, subject }) =>
+      audience === REGISTRY_APP &&
+      Predicate.isTagged(subject, 'RegisteredWorkload') &&
+      subject.declarationKey === ADDRESS_READ
+        ? Ref.update(addressAnswers, (all) => [...all, DELEGATION_FORBIDDEN] as const)
+        : Effect.void,
+  );
+  yield* stubDeploymentEnvironment(w, origin);
+  const environment = ConfigProvider.fromEnv();
+  // before the machine holds a grant, a person of its Tenant already reads the same addresses by their own Role
+  const addressPerson = yield* signedInOperator(w, [ADDRESS_READ]);
+  expect(yield* personReadsAddresses(w, origin, addressesOpen, addressPerson)).toBe(true);
 
-        // the production worker layer; the storefront port is observed and the Catalog port asked beside it
-        const systemActions = yield* Deferred.make<(typeof RefreshSystemActions)['Service']>();
-        const observed = recordedIn(confirmations);
-        const registryAsks = Ref.get(asked).pipe(
-          Effect.map(
-            (owners) =>
-              owners.filter(({ caller, owner }) => owner === REGISTRY_APP && caller === PUBLICATION_APP).length,
-          ),
-        );
-        const revocation = yield* Ref.make<{ readonly asked: number; readonly outcome: string }[]>([]);
-        const observedWithoutBinding = <A extends { readonly _tag: string }, E, R>(
-          method: string,
-          answer: Effect.Effect<A, E, R>,
-        ) =>
-          Effect.gen(function* withoutBinding() {
-            const before = yield* registryAsks;
-            yield* w.enrolIntegration({ action: 'revoke' });
-            // A new confirmation must acquire admission again rather than reuse this build's Registry fact.
-            const { _tag } = yield* withReadScope(answer).pipe(
-              Effect.ensuring(w.enrolIntegration({ action: 'register', rebindRevoked: true })),
-            );
-            const reached = (yield* registryAsks) - before;
-            yield* Ref.update(revocation, (all) => [...all, { asked: reached, outcome: `${method}:${_tag}` }]);
-          });
-        const sitemapProbe = sitemapRetentionWhenAsked(w, sitemapAsked, sitemapBuilds);
-        const observingLayer = Layer.merge(
-          Layer.effect(
-            StorefrontContextPort,
-            Effect.map(
-              Effect.all([
-                StorefrontContextPort,
-                CatalogCategoryConfirmationPort,
-                contentQuestions({ answers: contentAnswers, pageRoute, tenantId: changesTenant }),
-                availabilityQuestions(w, availabilityAnswers),
-                publicationQuestions({
-                  answers: publicationAnswers,
-                  applicationId: w.applicationId,
-                  marketId: w.marketId,
-                  offered: w.offered,
-                  prices: publicationPrices,
-                  sellerId: w.sellerId,
-                  tenantId: changesTenant,
-                }),
-              ]),
-              ([port, categories, askContent, askAvailability, askPublication]) => ({
-                confirmApplication: (application) =>
-                  observed('confirmApplication', port.confirmApplication(application)).pipe(Effect.tap(sitemapProbe)),
-                confirmAudience: (application, channel) =>
-                  observed('confirmAudience', port.confirmAudience(application, channel)),
-                confirmChannel: (application, channel) =>
-                  observed('confirmChannel', port.confirmChannel(application, channel)),
-                confirmCommercialScope: (application, channel, commercial) =>
-                  observed('confirmCategory', categories.confirmCategory(randomUUID())).pipe(
-                    Effect.andThen(askContent(application, channel)),
-                    Effect.andThen(
-                      observed('confirmCommercialScope', port.confirmCommercialScope(application, channel, commercial)),
-                    ),
-                    Effect.tap(() => askPublication),
-                    Effect.tap(() => askAvailability),
-                    Effect.tap(addressAccess(w, addressesOpen, addressAnswers, addressStates)),
-                    // the same delivery, still claimed, once the integration has lost the binding it admitted the work with
-                    Effect.tap(observedWithoutBinding('confirmChannel', port.confirmChannel(application, channel))),
-                  ),
-              }),
+  // the production worker layer; the storefront port is observed and the Catalog port asked beside it
+  const systemActions = yield* Deferred.make<(typeof RefreshSystemActions)['Service']>();
+  const observed = recordedIn(confirmations);
+  const registryAsks = Ref.get(asked).pipe(
+    Effect.map(
+      (owners) => owners.filter(({ caller, owner }) => owner === REGISTRY_APP && caller === PUBLICATION_APP).length,
+    ),
+  );
+  const revocation = yield* Ref.make<{ readonly asked: number; readonly outcome: string }[]>([]);
+  const observedWithoutBinding = <A extends { readonly _tag: string }, E, R>(
+    method: string,
+    answer: Effect.Effect<A, E, R>,
+  ) =>
+    Effect.gen(function* withoutBinding() {
+      const before = yield* registryAsks;
+      yield* w.enrolIntegration({ action: 'revoke' });
+      // A new confirmation must acquire admission again rather than reuse this build's Registry fact.
+      const { _tag } = yield* withReadScope(answer).pipe(
+        Effect.ensuring(w.enrolIntegration({ action: 'register', rebindRevoked: true })),
+      );
+      const reached = (yield* registryAsks) - before;
+      yield* Ref.update(revocation, (all) => [...all, { asked: reached, outcome: `${method}:${_tag}` }]);
+    });
+  const sitemapProbe = Effect.scoped(sitemapRetentionWhenAsked(w, sitemapAsked, sitemapBuilds));
+  const observingLayer = Layer.merge(
+    Layer.effect(
+      StorefrontContextPort,
+      Effect.map(
+        Effect.all([
+          StorefrontContextPort,
+          CatalogCategoryConfirmationPort,
+          contentQuestions({ answers: contentAnswers, pageRoute, tenantId: changesTenant }),
+          availabilityQuestions(w, availabilityAnswers),
+          publicationQuestions({
+            answers: publicationAnswers,
+            applicationId: w.applicationId,
+            marketId: w.marketId,
+            offered: w.offered,
+            prices: publicationPrices,
+            sellerId: w.sellerId,
+            tenantId: changesTenant,
+          }),
+        ]),
+        ([port, categories, askContent, askAvailability, askPublication]) => ({
+          confirmApplication: (application) =>
+            observed('confirmApplication', port.confirmApplication(application)).pipe(Effect.tap(sitemapProbe)),
+          confirmAudience: (application, channel) =>
+            observed('confirmAudience', port.confirmAudience(application, channel)),
+          confirmChannel: (application, channel) =>
+            observed('confirmChannel', port.confirmChannel(application, channel)),
+          confirmCommercialScope: (application, channel, commercial) =>
+            observed('confirmCategory', categories.confirmCategory(randomUUID())).pipe(
+              Effect.andThen(askContent(application, channel)),
+              Effect.andThen(
+                observed('confirmCommercialScope', port.confirmCommercialScope(application, channel, commercial)),
+              ),
+              Effect.tap(() => askPublication),
+              Effect.tap(() => askAvailability),
+              Effect.tap(Effect.scoped(addressAccess(w, addressesOpen, addressAnswers, addressStates))),
+              // the same delivery, still claimed, once the integration has lost the binding it admitted the work with
+              Effect.tap(observedWithoutBinding('confirmChannel', port.confirmChannel(application, channel))),
             ),
-          ),
-          Layer.effectDiscard(
-            RefreshSystemActions.pipe(Effect.flatMap((actions) => Deferred.succeed(systemActions, actions))),
-          ),
-        ).pipe(Layer.provideMerge(channelPublicationWorkerLayer), Layer.provide(ConfigProvider.layer(environment)));
-        const entry = defineOutboxWorkerEntry({
-          claimOwnerPrefix: 'e2e.channel-publication',
-          expectedDeployment: ultramodernApiMarker,
-          layer: observingLayer,
-          ownerRegistration: channelPublicationRegistration,
-          registrations: outboxWorkers,
-          subscriptions: extractOutboxWorkerSubscriptions(outboxWorkers),
-        });
-        yield* forkDeliveries(
-          w,
-          entry
-            .runLoop({ config: { claimOwner: 'e2e.channel-publication', maxDeliveries: 1, pollIntervalMs: 100 } })
-            .pipe(Effect.provideService(ConfigProvider.ConfigProvider, environment)),
-        );
+        }),
+      ),
+    ),
+    Layer.effectDiscard(
+      RefreshSystemActions.pipe(Effect.flatMap((actions) => Deferred.succeed(systemActions, actions))),
+    ),
+  ).pipe(Layer.provideMerge(channelPublicationWorkerLayer), Layer.provide(ConfigProvider.layer(environment)));
+  const entry = defineOutboxWorkerEntry({
+    claimOwnerPrefix: 'e2e.channel-publication',
+    expectedDeployment: ultramodernApiMarker,
+    layer: observingLayer,
+    ownerRegistration: channelPublicationRegistration,
+    registrations: outboxWorkers,
+    subscriptions: extractOutboxWorkerSubscriptions(outboxWorkers),
+  });
+  yield* forkDeliveries(
+    w,
+    entry
+      .runLoop({ config: { claimOwner: 'e2e.channel-publication', maxDeliveries: 1, pollIntervalMs: 100 } })
+      .pipe(Effect.provideService(ConfigProvider.ConfigProvider, environment)),
+  );
 
-        const rows = (statement: string) =>
-          admin.unsafe(statement, [tenantId]).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Rows)), Effect.orDie);
-        const until = (statement: string, count: number) =>
-          rows(statement).pipe(
-            Effect.filterOrFail((found) => found.length >= count),
-            Effect.retry(Schedule.spaced('500 millis')),
-            Effect.timeout('90 seconds'),
-          );
+  const rows = (statement: string) =>
+    admin.unsafe(statement, [tenantId]).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Rows)), Effect.orDie);
+  const until = (statement: string, count: number) =>
+    rows(statement).pipe(
+      Effect.filterOrFail((found) => found.length >= count),
+      Effect.retry(Schedule.spaced('500 millis')),
+      Effect.timeout('90 seconds'),
+    );
 
-        // a request the module's own system Principal announced is not built: its worker has the integration admit it at
-        // once, without waiting for the scheduler's tick, and only that delivery is delegated to the owners
-        const actions = yield* Deferred.await(systemActions).pipe(Effect.timeout('60 seconds'));
-        yield* actions.admitScheduledRefresh(
-          { idempotencyKey: `e2e.system:${target.targetId}`, tenantId },
-          { targetId: yield* Schema.decodeUnknownEffect(PublicationTargetIdSchema)(target.targetId) },
-        );
-        const attempts = yield* until(
-          `select state, failure_reason, failure_detail from channel_publication.generation_attempt
+  // a request the module's own system Principal announced is not built: its worker has the integration admit it at
+  // once, without waiting for the scheduler's tick, and only that delivery is delegated to the owners
+  const actions = yield* Deferred.await(systemActions).pipe(Effect.timeout('60 seconds'));
+  yield* actions.admitScheduledRefresh(
+    { idempotencyKey: `e2e.system:${target.targetId}`, tenantId },
+    { targetId: yield* Schema.decodeUnknownEffect(PublicationTargetIdSchema)(target.targetId) },
+  );
+  const attempts = yield* until(
+    `select state, failure_reason, failure_detail from channel_publication.generation_attempt
             where tenant_id = $1 and finished_at is not null`,
-          1,
-        );
-        expect(
-          yield* rows(`select principal_id::text, legal_entity_id::text, status from core.action_invocations
+    1,
+  );
+  expect(
+    yield* rows(`select principal_id::text, legal_entity_id::text, status from core.action_invocations
             where tenant_id = $1 and action_key = 'commerce.channel-publication.admit-owner-refresh'
               and idempotency_key like 'channel-publication.requested:%'`),
-        ).toEqual([{ legal_entity_id: w.sellerId, principal_id: w.integration, status: 'succeeded' }]);
-        // Availability, asked by the builder, answers from its real owners: three pieces are there and a fourth is not
-        expect(yield* Ref.get(availabilityAnswers)).toEqual([
-          '3: AVAILABLE commerce.availability.api.publication-availability:AVAILABLE:STOCK_COVERS_QUANTITY',
-          '4: UNAVAILABLE commerce.availability.api.publication-availability:UNAVAILABLE:STOCK_INSUFFICIENT',
-        ]);
-        // what Availability relayed in the builder's name is not what the builder asked itself
-        const owners = (yield* Ref.get(asked)).filter(({ caller }) => caller !== AVAILABILITY_APP);
-        const registry = owners.find(({ caller, owner }) => owner === REGISTRY_APP && caller === PUBLICATION_APP);
-        const market = owners.find(({ owner }) => owner === MARKET_APP);
-        expect(registry).toMatchObject({
-          answer: { outcome: 'CURRENT', publicPublicationChannels: ['B2C'] },
-          caller: PUBLICATION_APP,
-          principalId: w.builder,
-        });
-        expect(registry?.legalEntityId).toBeUndefined();
-        expect(market).toMatchObject({
-          answer: { outcome: 'MARKET_RESOLVED' },
-          caller: PUBLICATION_APP,
-          legalEntityId: w.sellerId,
-          principalId: w.builder,
-        });
-        // the Catalog is the Tenant's, so it is asked in no company
-        const catalog = owners.find(
-          ({ answer, owner }) => owner === CATALOG_APP && 'kind' in answer && answer.kind === 'not_found',
-        );
-        expect(catalog).toMatchObject({ caller: PUBLICATION_APP, principalId: w.builder });
-        expect(catalog?.legalEntityId).toBeUndefined();
-        // Content admits the builder for that publication, after asking the Storefront Registry about it as the builder
-        expect(yield* Ref.get(contentAnswers)).toEqual([
-          // one page per exact scope: Tenant, Channel, Storefront
-          ['publishedContent', 'MorePages'],
-          ['publishedContent', 'MorePages'],
-          ['publishedContent', 'FinalPage'],
-          ['changesSince TENANT', 'Usable'],
-          ['changesSince STOREFRONT', 'Usable'],
-          // Content holds no such page, which it does not tell apart from one it no longer confirms
-          ['publishedRead', 'Unverifiable'],
-        ]);
-        // the integration also admitted a signal check, whose delivery takes in what Content and the Catalog changed
-        yield* until(
-          `select distinct owner from channel_publication.owner_position
-            where tenant_id = $1 and owner in ('CONTENT', 'CATALOG')`,
-          2,
-        );
-        expect(owners).toContainEqual(
-          expect.objectContaining({ caller: CONTENT_APP, owner: REGISTRY_APP, principalId: w.builder }),
-        );
-        // Assortment and Customer Context admit the builder through the Shell: for the Tenant, and within the seller
-        yield* Effect.logInfo('The publication owners answered').pipe(
-          Effect.annotateLogs({ answers: json(yield* Ref.get(publicationAnswers)) }),
-        );
-        // this Tenant has written no rule, so Assortment can prove nothing about one and no quantity is permitted
-        expect(yield* Ref.get(publicationAnswers)).toEqual([
-          ['discloseRoute', 'Unverifiable'],
-          ['discloseSelection', 'Unverifiable'],
-          ['changesSince ASSORTMENT', 'Unverifiable'],
-          ['minimumQuantity', 'Absent'],
-          ['publicPrice', 'Usable'],
-          ['retentionRules', 'Answered'],
-        ]);
-        // Privacy admits the builder under its own workload, within the seller, and no Controller has approved a rule
-        expect(owners.filter(({ owner }) => owner === PRIVACY_APP)).toMatchObject([
-          {
-            answer: {
-              outcome: 'ANSWERED',
-              scopes: RECORD_CATEGORIES.map((category) => ({
-                contentScopeRef: contentScopeOfCategory(category),
-                status: 'NO_APPROVED_RULE',
-              })),
-            },
-            caller: PUBLICATION_APP,
-            legalEntityId: w.sellerId,
-            principalId: w.builder,
-          },
-        ]);
-        // Pricing's amount for three units before Tax is 30.02, and Tax adds the seller's standard rate to it
-        expect(yield* Ref.get(publicationPrices)).toMatchObject([
-          { value: { fact: { currency: 'CZK', grossAmount: '36.32', vatRatePercent: '21' } } },
-        ]);
-        expect(
-          owners
-            .filter(({ owner }) => owner === PRICING_APP || owner === TAX_APP)
-            .map(({ answer, legalEntityId, owner, principalId }) => ({ answer, legalEntityId, owner, principalId })),
-        ).toMatchObject([
-          {
-            answer: { items: [{ netAmount: '30.02', outcome: 'PRICED' }] },
-            legalEntityId: w.sellerId,
-            owner: PRICING_APP,
-            principalId: w.builder,
-          },
-          {
-            answer: { items: [{ outcome: 'GROSS' }] },
-            legalEntityId: w.sellerId,
-            owner: TAX_APP,
-            principalId: w.builder,
-          },
-        ]);
-        const disclosures = owners.filter(({ owner }) => owner === ASSORTMENT_APP);
-        expect(disclosures.length).toBeGreaterThanOrEqual(3);
-        for (const disclosure of disclosures) {
-          expect(disclosure).toMatchObject({
-            answer: { kind: 'indeterminate' },
-            caller: PUBLICATION_APP,
-            principalId: w.builder,
-          });
-          expect(disclosure.legalEntityId).toBeUndefined();
-        }
-        expect(owners.filter(({ owner }) => owner === CUSTOMER_APP)).toMatchObject([
-          {
-            answer: { outcome: 'NOT_PERMITTED', reason: 'NO_QUANTITY_POLICY' },
-            caller: PUBLICATION_APP,
-            legalEntityId: w.sellerId,
-            principalId: w.builder,
-          },
-        ]);
-        const outcomes = yield* Ref.get(confirmations);
-        expect(outcomes).toContainEqual(['confirmCategory', 'Absent']);
-        for (const method of ['confirmApplication', 'confirmAudience', 'confirmChannel', 'confirmCommercialScope']) {
-          expect(outcomes).toContainEqual([method, 'Usable']);
-        }
-        expect(outcomes.filter(([method, outcome]) => method !== 'confirmCategory' && outcome !== 'Usable')).toEqual(
-          [],
-        );
-        // a binding revoked during the work refuses the next call before the owner is reached
-        expect(yield* Ref.get(revocation)).toContainEqual({ asked: 0, outcome: 'confirmChannel:Unverifiable' });
-        // #2388: the Registry answers the builder only with both its bindings and the application's own grant. The
-        // person's Role above stood in for neither, and a missing binding never reaches the Registry at all.
-        const asBuilder = (answer: string): AddressAnswer => ({
-          answer,
-          caller: PUBLICATION_APP,
-          principalId: w.builder,
-        });
-        const refusedByRegistry = ['arrived', asBuilder('ReadPermissionDenied')];
-        const answeredByRegistry = ['arrived', asBuilder('PROFILE')];
-        expect(yield* Ref.get(addressStates)).toEqual([
-          ['binding, no grant', 'Unverifiable', refusedByRegistry],
-          ['binding and grant', 'Usable', answeredByRegistry],
-          ['another application', 'Unverifiable', refusedByRegistry],
-          ['grant, builder binding ended', 'Unverifiable', [DELEGATION_FORBIDDEN]],
-          ['builder binding renewed', 'Usable', answeredByRegistry],
-          ['grant, integration binding ended', 'Unverifiable', [DELEGATION_FORBIDDEN]],
-          ['bindings renewed', 'Usable', answeredByRegistry],
-          ['grant revoked', 'Unverifiable', refusedByRegistry],
-        ]);
-        // the Publication Context still has a dimension no owner answers, so nothing was built inside it
-        expect(attempts).toHaveLength(1);
-        yield* Effect.logInfo('The build attempt').pipe(Effect.annotateLogs({ attempt: json(attempts[0]) }));
-        expect(yield* rows(`select 1 from channel_publication.published_revision where tenant_id = $1`)).toEqual([]);
-
-        // a sitemap names no company: its refresh is admitted in the stated record Controller, whose approved rules
-        // Privacy then states to that delivery, so the sitemap is covered and can be built
-        yield* approveTestRules(w);
-        const sitemapTarget = yield* w.seedSitemap;
-        yield* Ref.set(sitemapAsked, true);
-        yield* actions.admitScheduledRefresh(
-          { idempotencyKey: `e2e.system:${sitemapTarget.targetId}`, tenantId },
-          { targetId: yield* Schema.decodeUnknownEffect(PublicationTargetIdSchema)(sitemapTarget.targetId) },
-        );
-        const [covered] = yield* Ref.get(sitemapBuilds).pipe(
-          Effect.map((builds) => builds.filter(Predicate.isTagged('Built'))),
-          Effect.filterOrFail((found) => found.length > 0),
-          Effect.retry(Schedule.spaced('500 millis')),
-          Effect.timeout('60 seconds'),
-        );
-        expect(covered?.report?.retention?.covered).toEqual(
-          PERSONAL_CATEGORIES.map((category) => ({
-            category,
-            dispositionOutcome: 'RETAIN',
-            effectiveFrom: DateTime.makeUnsafe(STARTS_AT),
-            ruleRef: `e2e-test-rule:${category}`,
-            ruleVersion: 1,
-          })),
-        );
-        expect(
-          yield* rows(`select distinct legal_entity_id::text, status from core.action_invocations
-            where tenant_id = $1 and action_key = 'commerce.channel-publication.admit-owner-refresh'`),
-        ).toContainEqual({ legal_entity_id: w.controllerId, status: 'succeeded' });
-        expect(yield* Ref.get(asked)).toContainEqual(
-          expect.objectContaining({ legalEntityId: w.controllerId, owner: PRIVACY_APP, principalId: w.builder }),
-        );
-
-        // the operator ends the integration: its key is named no company any more, so nothing more is admitted
-        const companyContext = HttpClient.execute(
-          HttpClientRequest.post(`${origin}/shell-super-app-api/auth/api-key/gateway-context`).pipe(
-            HttpClientRequest.setHeader('x-api-key', INTEGRATION_API_KEY),
-            HttpClientRequest.bodyJsonUnsafe({
-              audience: PUBLICATION_APP,
-              compositionRevision: w.revision,
-              legalEntityId: w.sellerId,
-            }),
-          ),
-        ).pipe(
-          Effect.map(({ status }) => status),
-          Effect.provide(FetchHttpClient.layer),
-        );
-        expect(yield* companyContext).toBe(200);
-        yield* w.enrolIntegration({ action: 'revoke' });
-        expect(yield* companyContext).toBe(403);
-        // then what a person, not the integration, is asked under
-        yield* operatorDeclaresFeed(w, origin, asked);
-        expect(
-          yield* rows(`select distinct event_type from core.audit_events
-            where tenant_id = $1 and event_type like 'core.identity.channel-publication-integration%' order by 1`),
-        ).toEqual([
-          { event_type: 'core.identity.channel-publication-integration-workloads.registered' },
-          { event_type: 'core.identity.channel-publication-integration-workloads.revoked' },
-        ]);
-      }).pipe(Effect.scoped, Effect.provide(platform)),
-    180_000,
+  ).toEqual([{ legal_entity_id: w.sellerId, principal_id: w.integration, status: 'succeeded' }]);
+  // Availability, asked by the builder, answers from its real owners: three pieces are there and a fourth is not
+  expect(yield* Ref.get(availabilityAnswers)).toEqual([
+    '3: AVAILABLE commerce.availability.api.publication-availability:AVAILABLE:STOCK_COVERS_QUANTITY',
+    '4: UNAVAILABLE commerce.availability.api.publication-availability:UNAVAILABLE:STOCK_INSUFFICIENT',
+  ]);
+  // what Availability relayed in the builder's name is not what the builder asked itself
+  const owners = (yield* Ref.get(asked)).filter(({ caller }) => caller !== AVAILABILITY_APP);
+  const registry = owners.find(({ caller, owner }) => owner === REGISTRY_APP && caller === PUBLICATION_APP);
+  const market = owners.find(({ owner }) => owner === MARKET_APP);
+  expect(registry).toMatchObject({
+    answer: { outcome: 'CURRENT', publicPublicationChannels: ['B2C'] },
+    caller: PUBLICATION_APP,
+    principalId: w.builder,
+  });
+  expect(registry?.legalEntityId).toBeUndefined();
+  expect(market).toMatchObject({
+    answer: { outcome: 'MARKET_RESOLVED' },
+    caller: PUBLICATION_APP,
+    legalEntityId: w.sellerId,
+    principalId: w.builder,
+  });
+  // the Catalog is the Tenant's, so it is asked in no company
+  const catalog = owners.find(
+    ({ answer, owner }) => owner === CATALOG_APP && 'kind' in answer && answer.kind === 'not_found',
   );
+  expect(catalog).toMatchObject({ caller: PUBLICATION_APP, principalId: w.builder });
+  expect(catalog?.legalEntityId).toBeUndefined();
+  // Content admits the builder for that publication, after asking the Storefront Registry about it as the builder
+  expect(yield* Ref.get(contentAnswers)).toEqual([
+    // one page per exact scope: Tenant, Channel, Storefront
+    ['publishedContent', 'MorePages'],
+    ['publishedContent', 'MorePages'],
+    ['publishedContent', 'FinalPage'],
+    ['changesSince TENANT', 'Usable'],
+    ['changesSince STOREFRONT', 'Usable'],
+    // Content holds no such page, which it does not tell apart from one it no longer confirms
+    ['publishedRead', 'Unverifiable'],
+  ]);
+  // the integration also admitted a signal check, whose delivery takes in what Content and the Catalog changed
+  yield* until(
+    `select distinct owner from channel_publication.owner_position
+            where tenant_id = $1 and owner in ('CONTENT', 'CATALOG')`,
+    2,
+  );
+  expect(owners).toContainEqual(
+    expect.objectContaining({ caller: CONTENT_APP, owner: REGISTRY_APP, principalId: w.builder }),
+  );
+  // Assortment and Customer Context admit the builder through the Shell: for the Tenant, and within the seller
+  yield* Effect.logInfo('The publication owners answered').pipe(
+    Effect.annotateLogs({ answers: json(yield* Ref.get(publicationAnswers)) }),
+  );
+  // this Tenant has written no rule, so Assortment can prove nothing about one and no quantity is permitted
+  expect(yield* Ref.get(publicationAnswers)).toEqual([
+    ['discloseRoute', 'Unverifiable'],
+    ['discloseSelection', 'Unverifiable'],
+    ['changesSince ASSORTMENT', 'Unverifiable'],
+    ['minimumQuantity', 'Absent'],
+    ['publicPrice', 'Usable'],
+    ['retentionRules', 'Answered'],
+  ]);
+  // Privacy admits the builder under its own workload, within the seller, and no Controller has approved a rule
+  expect(owners.filter(({ owner }) => owner === PRIVACY_APP)).toMatchObject([
+    {
+      answer: {
+        outcome: 'ANSWERED',
+        scopes: RECORD_CATEGORIES.map((category) => ({
+          contentScopeRef: contentScopeOfCategory(category),
+          status: 'NO_APPROVED_RULE',
+        })),
+      },
+      caller: PUBLICATION_APP,
+      legalEntityId: w.sellerId,
+      principalId: w.builder,
+    },
+  ]);
+  // Pricing's amount for three units before Tax is 30.02, and Tax adds the seller's standard rate to it
+  expect(yield* Ref.get(publicationPrices)).toMatchObject([
+    { value: { fact: { currency: 'CZK', grossAmount: '36.32', vatRatePercent: '21' } } },
+  ]);
+  expect(
+    owners
+      .filter(({ owner }) => owner === PRICING_APP || owner === TAX_APP)
+      .map(({ answer, legalEntityId, owner, principalId }) => ({ answer, legalEntityId, owner, principalId })),
+  ).toMatchObject([
+    {
+      answer: { items: [{ netAmount: '30.02', outcome: 'PRICED' }] },
+      legalEntityId: w.sellerId,
+      owner: PRICING_APP,
+      principalId: w.builder,
+    },
+    {
+      answer: { items: [{ outcome: 'GROSS' }] },
+      legalEntityId: w.sellerId,
+      owner: TAX_APP,
+      principalId: w.builder,
+    },
+  ]);
+  const disclosures = owners.filter(({ owner }) => owner === ASSORTMENT_APP);
+  expect(disclosures.length).toBeGreaterThanOrEqual(3);
+  for (const disclosure of disclosures) {
+    expect(disclosure).toMatchObject({
+      answer: { kind: 'indeterminate' },
+      caller: PUBLICATION_APP,
+      principalId: w.builder,
+    });
+    expect(disclosure.legalEntityId).toBeUndefined();
+  }
+  expect(owners.filter(({ owner }) => owner === CUSTOMER_APP)).toMatchObject([
+    {
+      answer: { outcome: 'NOT_PERMITTED', reason: 'NO_QUANTITY_POLICY' },
+      caller: PUBLICATION_APP,
+      legalEntityId: w.sellerId,
+      principalId: w.builder,
+    },
+  ]);
+  const outcomes = yield* Ref.get(confirmations);
+  expect(outcomes).toContainEqual(['confirmCategory', 'Absent']);
+  for (const method of ['confirmApplication', 'confirmAudience', 'confirmChannel', 'confirmCommercialScope']) {
+    expect(outcomes).toContainEqual([method, 'Usable']);
+  }
+  expect(outcomes.filter(([method, outcome]) => method !== 'confirmCategory' && outcome !== 'Usable')).toEqual([]);
+  // a binding revoked during the work refuses the next call before the owner is reached
+  expect(yield* Ref.get(revocation)).toContainEqual({ asked: 0, outcome: 'confirmChannel:Unverifiable' });
+  // #2388: the Registry answers the builder only with both its bindings and the application's own grant. The
+  // person's Role above stood in for neither, and a missing binding never reaches the Registry at all.
+  const asBuilder = (answer: string): AddressAnswer => ({
+    answer,
+    caller: PUBLICATION_APP,
+    principalId: w.builder,
+  });
+  const refusedByRegistry = ['arrived', asBuilder('ReadPermissionDenied')];
+  const answeredByRegistry = ['arrived', asBuilder('PROFILE')];
+  expect(yield* Ref.get(addressStates)).toEqual([
+    ['binding, no grant', 'Unverifiable', refusedByRegistry],
+    ['binding and grant', 'Usable', answeredByRegistry],
+    ['another application', 'Unverifiable', refusedByRegistry],
+    ['grant, builder binding ended', 'Unverifiable', [DELEGATION_FORBIDDEN]],
+    ['builder binding renewed', 'Usable', answeredByRegistry],
+    ['grant, integration binding ended', 'Unverifiable', [DELEGATION_FORBIDDEN]],
+    ['bindings renewed', 'Usable', answeredByRegistry],
+    ['grant revoked', 'Unverifiable', refusedByRegistry],
+  ]);
+  // the Publication Context still has a dimension no owner answers, so nothing was built inside it
+  expect(attempts).toHaveLength(1);
+  yield* Effect.logInfo('The build attempt').pipe(Effect.annotateLogs({ attempt: json(attempts[0]) }));
+  expect(yield* rows(`select 1 from channel_publication.published_revision where tenant_id = $1`)).toEqual([]);
+
+  // a sitemap names no company: its refresh is admitted in the stated record Controller, whose approved rules
+  // Privacy then states to that delivery, so the sitemap is covered and can be built
+  yield* approveTestRules(w);
+  const sitemapTarget = yield* w.seedSitemap;
+  yield* Ref.set(sitemapAsked, true);
+  yield* actions.admitScheduledRefresh(
+    { idempotencyKey: `e2e.system:${sitemapTarget.targetId}`, tenantId },
+    { targetId: yield* Schema.decodeUnknownEffect(PublicationTargetIdSchema)(sitemapTarget.targetId) },
+  );
+  const [covered] = yield* Ref.get(sitemapBuilds).pipe(
+    Effect.map((builds) => builds.filter(Predicate.isTagged('Built'))),
+    Effect.filterOrFail((found) => found.length > 0),
+    Effect.retry(Schedule.spaced('500 millis')),
+    Effect.timeout('60 seconds'),
+  );
+  expect(covered?.report?.retention?.covered).toEqual(
+    PERSONAL_CATEGORIES.map((category) => ({
+      category,
+      dispositionOutcome: 'RETAIN',
+      effectiveFrom: DateTime.makeUnsafe(STARTS_AT),
+      ruleRef: `e2e-test-rule:${category}`,
+      ruleVersion: 1,
+    })),
+  );
+  expect(
+    yield* rows(`select distinct legal_entity_id::text, status from core.action_invocations
+            where tenant_id = $1 and action_key = 'commerce.channel-publication.admit-owner-refresh'`),
+  ).toContainEqual({ legal_entity_id: w.controllerId, status: 'succeeded' });
+  expect(yield* Ref.get(asked)).toContainEqual(
+    expect.objectContaining({ legalEntityId: w.controllerId, owner: PRIVACY_APP, principalId: w.builder }),
+  );
+
+  // the operator ends the integration: its key is named no company any more, so nothing more is admitted
+  const companyContext = HttpClient.execute(
+    HttpClientRequest.post(`${origin}/shell-super-app-api/auth/api-key/gateway-context`).pipe(
+      HttpClientRequest.setHeader('x-api-key', INTEGRATION_API_KEY),
+      HttpClientRequest.bodyJsonUnsafe({
+        audience: PUBLICATION_APP,
+        compositionRevision: w.revision,
+        legalEntityId: w.sellerId,
+      }),
+    ),
+  ).pipe(Effect.map(({ status }) => status));
+  expect(yield* companyContext).toBe(200);
+  yield* w.enrolIntegration({ action: 'revoke' });
+  expect(yield* companyContext).toBe(403);
+  // then what a person, not the integration, is asked under
+  yield* operatorDeclaresFeed(w, origin, asked);
+  expect(
+    yield* rows(`select distinct event_type from core.audit_events
+            where tenant_id = $1 and event_type like 'core.identity.channel-publication-integration%' order by 1`),
+  ).toEqual([
+    { event_type: 'core.identity.channel-publication-integration-workloads.registered' },
+    { event_type: 'core.identity.channel-publication-integration-workloads.revoked' },
+  ]);
 });
+
+it.layer(Layer.merge(platform, FetchHttpClient.layer), { excludeTestServices: true })(
+  'The owner admission of Channel Publication (#1722)',
+  (suite) => {
+    suite.effect(
+      'builds what the integration admitted, and asks the Storefront Registry, Market Catalog, Catalog and Content as that builder',
+      () => ownerAdmissionScenario.pipe(Effect.scoped),
+      180_000,
+    );
+  },
+);

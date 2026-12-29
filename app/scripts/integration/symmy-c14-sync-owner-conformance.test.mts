@@ -1,3 +1,4 @@
+import { nativeHttpScenario } from './support/native-http-platform.mts';
 import { executeSourceStockPositionResolutionWithAuthorization } from '@app/inventory/api/client';
 import {
   SourceStockPositionResolutionRequestSchema,
@@ -14,7 +15,7 @@ import { cancelOwnedSyncAdmissionFenceNative } from '@app/core-runtime/testing/s
 import { makeOwnedSystemWriterWorkloadControlNative } from '@app/core-runtime/testing/workload-binding-native';
 import { SymmyJobStatusResponseSchema } from '@app/symmy-integration/api/symmy-job-status';
 import { SymmyEffectOutcomeSchema, SymmyItemOutcomeSchema } from '@app/shared-contracts/symmy';
-import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
+
 import { assert, expect, it } from 'effect-rstest';
 import {
   Cause,
@@ -24,7 +25,6 @@ import {
   Effect,
   Fiber,
   FileSystem,
-  Layer,
   Option,
   Queue,
   Redacted,
@@ -33,8 +33,7 @@ import {
   Stream,
 } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
-import { Reactivity } from 'effect/reactivity';
+import { HttpBody, HttpClient } from 'effect/http';
 
 import { nameGroupDefinitionRouteReader } from './support/symmy-c14-group-definition-reader.mts';
 import { prepareInternalSyncAuthority } from './support/symmy-c14-sync-authority.mts';
@@ -75,12 +74,6 @@ import {
 } from './support/symmy-c14-product-runtime.mts';
 import { recordSymmyRetentionPolicies } from './support/symmy-route-data-fixture.mts';
 
-const services = NodeChildProcessSpawner.layer.pipe(
-  Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
-  Layer.provideMerge(Reactivity.layer),
-  Layer.provideMerge(FetchHttpClient.layer),
-);
 const responseSchema = Schema.Struct({
   items: Schema.NonEmptyArray(
     Schema.Struct({
@@ -1822,7 +1815,7 @@ const syncConformance = Effect.fn('InternalC14Sync.ownerConformance')(function* 
   return yield* Effect.void;
 });
 
-it.layer(services, { excludeTestServices: true })((suite) =>
+it.layer(nativeHttpScenario, { excludeTestServices: true })((suite) =>
   suite.effect(
     'INTERNAL_C14 unseen SKUs receive stock and source prices with or without Categories; only source-selected Categories are assigned',
     () => Effect.scoped(syncConformance()),

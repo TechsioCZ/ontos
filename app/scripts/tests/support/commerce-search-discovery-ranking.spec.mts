@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Match, Schema } from 'effect';
+import { Effect, Layer, Match, Schema } from 'effect';
 import { FetchHttpClient, HttpClient, HttpClientResponse } from 'effect/http';
 import { expect } from 'effect-rstest';
 
@@ -162,7 +162,7 @@ export const runRanking = Effect.fnUntraced(function* runRanking(
     ...input,
     bearer: groupFixture.bearer,
     d24BaseUrl: groupFixture.d24BaseUrl,
-  }).pipe(provide, Effect.provide(discoveryOwnerActionLayer), provideFetch);
+  }).pipe(provide, Effect.provideContext(yield* Layer.build(discoveryOwnerActionLayer)), provideFetch);
   expect(seen.size).toBe(questions.length);
   return proof;
 });

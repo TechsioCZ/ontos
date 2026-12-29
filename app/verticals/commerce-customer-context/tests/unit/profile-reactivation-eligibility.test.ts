@@ -1,6 +1,6 @@
 import { ScopedRoutineInvocationError, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import type { ScopedRoutineDefinition, ScopedRoutineParameter } from '@app/core-runtime';
-import { Effect, Option, Result, Schema } from 'effect';
+import { Layer, Effect, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -370,20 +370,19 @@ it.effect('maps missing, mismatched, and unavailable durable profile facts to ty
 );
 
 it.effect('fails closed when its factory has no reviewed reconfirmation policy', () =>
-  Effect.gen(function* contextualReactivationFactory() {
-    const factory = yield* ProfileReactivationEligibilityEvaluatorFactory;
-    const evaluate = factory.make({
-      resolveCounterpartyRole: roleResolver({ outcome: 'INDETERMINATE' }),
-      scope,
-      transaction: transactionReturning([retailProfileRow()]),
-    });
+  Effect.flatMap(Layer.build(profileReactivationEligibilityEvaluatorFactoryLive), (context) =>
+    Effect.gen(function* contextualReactivationFactory() {
+      const factory = yield* ProfileReactivationEligibilityEvaluatorFactory;
+      const evaluate = factory.make({
+        resolveCounterpartyRole: roleResolver({ outcome: 'INDETERMINATE' }),
+        scope,
+        transaction: transactionReturning([retailProfileRow()]),
+      });
 
-    const failure = yield* Effect.flip(evaluate({ ...lifecyclePayload, profileRef: retailProfileRef }));
-    expect(Schema.is(ProfilePersistenceDependencyFailure)(failure)).toBe(true);
-  }).pipe(
-    Effect.provide(profileReactivationEligibilityEvaluatorFactoryLive),
-    Effect.provideService(ProfileReconfirmationPolicy, profileReconfirmationPolicyUnavailable),
-  ),
+      const failure = yield* Effect.flip(evaluate({ ...lifecyclePayload, profileRef: retailProfileRef }));
+      expect(Schema.is(ProfilePersistenceDependencyFailure)(failure)).toBe(true);
+    }).pipe(Effect.provideContext(context)),
+  ).pipe(Effect.provideService(ProfileReconfirmationPolicy, profileReconfirmationPolicyUnavailable)),
 );
 
 for (const reconfirmationSatisfied of [true, false]) {

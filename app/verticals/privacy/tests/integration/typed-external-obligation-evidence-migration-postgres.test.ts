@@ -6,7 +6,7 @@ import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
 import { Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { ExternalObligationSchema } from '../../shared/domain/external-obligations.ts';
 import { externalObligations, privacyMeasureDispatches } from '../../src/database/schema.ts';
@@ -55,7 +55,7 @@ const recorded = Effect.fn('TypedEvidenceMigrationTest.recorded')(function* reco
   const obligationId = `fictional-obligation-${yield* crypto.uuidV4()}`;
   const measureId = `fictional-measure:${obligationId}`;
   const legalEntityId = scope.legalEntityId ?? '';
-  const obligation = Schema.decodeUnknownSync(ExternalObligationSchema)({
+  const obligation = yield* Schema.decodeUnknownEffect(ExternalObligationSchema)({
     affectedScopeRefs: ['fictional-scope-a'],
     createdAt: '2026-11-01T10:00:00.000Z',
     evidence:
@@ -119,63 +119,66 @@ const recorded = Effect.fn('TypedEvidenceMigrationTest.recorded')(function* reco
   return { obligationId, stored };
 });
 
-describe('typed External Obligation evidence migration (20261208203228)', () => {
-  it.live("turns a legacy ACHIEVED row and a legacy PENDING row into records today's schema decodes", () =>
-    Effect.gen(function* migrated() {
-      const achieved = yield* recorded('ACHIEVED');
-      const pending = yield* recorded('PENDING');
-      // the earlier release stored untyped references and no responsible owner
-      const legacy = (obligationId: string, refs: readonly string[]) =>
-        sql`UPDATE ${OBLIGATIONS}
+it.layer(layer, { excludeTestServices: true })(
+  'typed External Obligation evidence migration (20261208203228)',
+  (suite) => {
+    suite.effect("turns a legacy ACHIEVED row and a legacy PENDING row into records today's schema decodes", () =>
+      Effect.gen(function* migrated() {
+        const achieved = yield* recorded('ACHIEVED');
+        const pending = yield* recorded('PENDING');
+        // the earlier release stored untyped references and no responsible owner
+        const legacy = (obligationId: string, refs: readonly string[]) =>
+          sql`UPDATE ${OBLIGATIONS}
             SET "obligation_record" = ("obligation_record" - 'evidence' - 'responsibleOwnerRef')
               || jsonb_build_object('evidenceRefs', ${JSON.stringify(refs)}::jsonb)
             WHERE "obligation_id" = ${obligationId}`;
-      const migration = yield* statementsOf(MIGRATION);
-      yield* asOwner([
-        sql`ALTER TABLE ${OBLIGATIONS} NO FORCE ROW LEVEL SECURITY`,
-        legacy(achieved.obligationId, ['fictional-provider-ack']),
-        legacy(pending.obligationId, ['fictional-request-ack', 'fictional-second-ack']),
-        sql`ALTER TABLE ${OBLIGATIONS} FORCE ROW LEVEL SECURITY`,
-      ]);
-      // the shipped statements run with row level security forced, as in production: they lift it themselves and restore it
-      yield* asOwner(migration.map((statement) => sql.raw(statement)));
+        const migration = yield* statementsOf(MIGRATION);
+        yield* asOwner([
+          sql`ALTER TABLE ${OBLIGATIONS} NO FORCE ROW LEVEL SECURITY`,
+          legacy(achieved.obligationId, ['fictional-provider-ack']),
+          legacy(pending.obligationId, ['fictional-request-ack', 'fictional-second-ack']),
+          sql`ALTER TABLE ${OBLIGATIONS} FORCE ROW LEVEL SECURITY`,
+        ]);
+        // the shipped statements run with row level security forced, as in production: they lift it themselves and restore it
+        yield* asOwner(migration.map((statement) => sql.raw(statement)));
 
-      const decode = Schema.decodeUnknownSync(ExternalObligationSchema, { onExcessProperty: 'error' });
-      const [achievedRow] = yield* achieved.stored;
-      const [pendingRow] = yield* pending.stored;
-      const achievedRecord = decode(achievedRow?.record);
-      const pendingRecord = decode(pendingRow?.record);
+        const decode = Schema.decodeUnknownEffect(ExternalObligationSchema, { onExcessProperty: 'error' });
+        const [achievedRow] = yield* achieved.stored;
+        const [pendingRow] = yield* pending.stored;
+        const achievedRecord = yield* decode(achievedRow?.record);
+        const pendingRecord = yield* decode(pendingRow?.record);
 
-      // an untyped reference proves no effect: the ACHIEVED row moves, as one visible revision, to INDETERMINATE
-      expect(achievedRecord).toMatchObject({
-        evidence: [
-          {
-            issuerRef: null,
-            kind: 'ACKNOWLEDGEMENT',
-            observedAt: null,
-            ref: 'fictional-provider-ack',
-            targetRef: null,
-          },
-        ],
-        executionStatus: 'INDETERMINATE',
-        responsibleOwnerRef: null,
-        revision: 2,
-      });
-      expect(achievedRecord.reason).toContain('Was ACHIEVED');
-      expect([achievedRow?.revision, achievedRow?.status]).toEqual([2, 'INDETERMINATE']);
-      // a PENDING row keeps its status and revision, with its references typed as acknowledgements in their order
-      expect(pendingRecord).toMatchObject({
-        evidence: [
-          { kind: 'ACKNOWLEDGEMENT', ref: 'fictional-request-ack' },
-          { kind: 'ACKNOWLEDGEMENT', ref: 'fictional-second-ack' },
-        ],
-        executionStatus: 'PENDING',
-        responsibleOwnerRef: null,
-        revision: 1,
-      });
-      expect([pendingRow?.revision, pendingRow?.status]).toEqual([1, 'PENDING']);
-      expect(achievedRow?.record).not.toHaveProperty('evidenceRefs');
-      expect(pendingRow?.record).not.toHaveProperty('evidenceRefs');
-    }).pipe(Effect.provide(layer)),
-  );
-});
+        // an untyped reference proves no effect: the ACHIEVED row moves, as one visible revision, to INDETERMINATE
+        expect(achievedRecord).toMatchObject({
+          evidence: [
+            {
+              issuerRef: null,
+              kind: 'ACKNOWLEDGEMENT',
+              observedAt: null,
+              ref: 'fictional-provider-ack',
+              targetRef: null,
+            },
+          ],
+          executionStatus: 'INDETERMINATE',
+          responsibleOwnerRef: null,
+          revision: 2,
+        });
+        expect(achievedRecord.reason).toContain('Was ACHIEVED');
+        expect([achievedRow?.revision, achievedRow?.status]).toEqual([2, 'INDETERMINATE']);
+        // a PENDING row keeps its status and revision, with its references typed as acknowledgements in their order
+        expect(pendingRecord).toMatchObject({
+          evidence: [
+            { kind: 'ACKNOWLEDGEMENT', ref: 'fictional-request-ack' },
+            { kind: 'ACKNOWLEDGEMENT', ref: 'fictional-second-ack' },
+          ],
+          executionStatus: 'PENDING',
+          responsibleOwnerRef: null,
+          revision: 1,
+        });
+        expect([pendingRow?.revision, pendingRow?.status]).toEqual([1, 'PENDING']);
+        expect(achievedRow?.record).not.toHaveProperty('evidenceRefs');
+        expect(pendingRow?.record).not.toHaveProperty('evidenceRefs');
+      }),
+    );
+  },
+);

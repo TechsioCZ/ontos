@@ -141,7 +141,6 @@ const unusedAccessDependencies = Layer.mergeAll(
   testCryptoLayer,
   commerceAuthSha256Live,
 );
-const provideUnusedAccessPort = Effect.provide(unusedAccessDependencies);
 
 const unavailableFailure = () =>
   new CounterpartyAccessUnavailable({
@@ -161,410 +160,414 @@ const violationFailure = () =>
     reason: 'private contract detail',
   });
 
-it.effect('returns exact allowed and denied decisions and maps unavailable checks closed', () =>
-  Effect.gen(function* checkReadOutcomes() {
-    const input = {
-      counterpartyRef,
-      permission: 'counterparty.purchase.prepare' as const,
-      scope,
-    };
-    for (const decision of ['ALLOWED', 'DENIED'] as const) {
-      expect(
-        yield* checkCounterpartyCommerceAccessFromServices(input, principalId, tenantId, {
-          check: () => Effect.succeed(decision),
+it.layer(unusedAccessDependencies)((suite) => {
+  suite.effect('returns exact allowed and denied decisions and maps unavailable checks closed', () =>
+    Effect.gen(function* checkReadOutcomes() {
+      const input = {
+        counterpartyRef,
+        permission: 'counterparty.purchase.prepare' as const,
+        scope,
+      };
+      for (const decision of ['ALLOWED', 'DENIED'] as const) {
+        expect(
+          yield* checkCounterpartyCommerceAccessFromServices(input, principalId, tenantId, {
+            check: () => Effect.succeed(decision),
+          }),
+        ).toEqual({ decision });
+      }
+
+      const failure = yield* Effect.flip(
+        checkCounterpartyCommerceAccessFromServices(input, principalId, tenantId, {
+          check: () => Effect.fail(unavailableFailure()),
         }),
-      ).toEqual({ decision });
-    }
+      );
+      expect(Predicate.isTagged(failure, 'ReadHandlerUnavailable')).toBe(true);
+    }),
+  );
 
-    const failure = yield* Effect.flip(
-      checkCounterpartyCommerceAccessFromServices(input, principalId, tenantId, {
-        check: () => Effect.fail(unavailableFailure()),
-      }),
-    );
-    expect(Predicate.isTagged(failure, 'ReadHandlerUnavailable')).toBe(true);
-  }).pipe(provideUnusedAccessPort),
-);
-
-it.effect('rejects cross-tenant checks before consulting the access adapter', () =>
-  Effect.gen(function* checkTenantIsolation() {
-    let called = false;
-    const failure = yield* Effect.flip(
-      checkCounterpartyCommerceAccessFromServices(
-        {
-          counterpartyRef: { ...counterpartyRef, tenantId: otherTenantId },
-          permission: 'counterparty.purchase.prepare',
-          scope,
-        },
-        principalId,
-        tenantId,
-        {
-          check: () => {
-            called = true;
-            return Effect.succeed('ALLOWED');
+  suite.effect('rejects cross-tenant checks before consulting the access adapter', () =>
+    Effect.gen(function* checkTenantIsolation() {
+      let called = false;
+      const failure = yield* Effect.flip(
+        checkCounterpartyCommerceAccessFromServices(
+          {
+            counterpartyRef: { ...counterpartyRef, tenantId: otherTenantId },
+            permission: 'counterparty.purchase.prepare',
+            scope,
           },
+          principalId,
+          tenantId,
+          {
+            check: () => {
+              called = true;
+              return Effect.succeed('ALLOWED');
+            },
+          },
+        ),
+      );
+      expect(Predicate.isTagged(failure, 'ReadHandlerNotFound')).toBe(true);
+      expect(called).toBe(false);
+    }),
+  );
+
+  suite.effect('filters list results to the requested counterparty, recipient, and storefront scope', () =>
+    Effect.gen(function* listIsolation() {
+      const storefrontGrant = {
+        ...grant,
+        grantRef: { ...grantRef, resourceId: 'grant-storefront' },
+        scope: storefrontScope,
+      };
+      const grants = [
+        grant,
+        storefrontGrant,
+        {
+          ...grant,
+          grantRef: { ...grantRef, resourceId: 'grant-other-storefront' },
+          scope: { kind: 'storefront' as const, storefrontKey: 'storefront-2' },
         },
-      ),
-    );
-    expect(Predicate.isTagged(failure, 'ReadHandlerNotFound')).toBe(true);
-    expect(called).toBe(false);
-  }).pipe(provideUnusedAccessPort),
-);
-
-it.effect('filters list results to the requested counterparty, recipient, and storefront scope', () =>
-  Effect.gen(function* listIsolation() {
-    const storefrontGrant = {
-      ...grant,
-      grantRef: { ...grantRef, resourceId: 'grant-storefront' },
-      scope: storefrontScope,
-    };
-    const grants = [
-      grant,
-      storefrontGrant,
-      {
-        ...grant,
-        grantRef: { ...grantRef, resourceId: 'grant-other-storefront' },
-        scope: { kind: 'storefront' as const, storefrontKey: 'storefront-2' },
-      },
-      {
-        ...grant,
-        counterpartyRef: { ...counterpartyRef, resourceId: 'counterparty-2' },
-        grantRef: { ...grantRef, resourceId: 'grant-other-counterparty' },
-      },
-      {
-        ...grant,
-        grantRef: { ...grantRef, resourceId: 'grant-other-recipient' },
-        recipient: { ...recipient, principalId: '40000000-0000-4000-8000-000000000099' },
-      },
-    ] as const;
-    const result = yield* listCounterpartyCommerceAccessFromServices(
-      { counterpartyRef, recipient, scope: storefrontScope },
-      principalId,
-      legalEntityId,
-      tenantId,
-      { list: () => Effect.succeed(grants) },
-    );
-    expect(result.grants.map(({ grantRef: ref }) => ref.resourceId)).toEqual(['grant-1', 'grant-storefront']);
-
-    const failure = yield* Effect.flip(
-      listCounterpartyCommerceAccessFromServices(
-        { counterpartyRef, recipient: { ...recipient, tenantId: otherTenantId }, scope },
+        {
+          ...grant,
+          counterpartyRef: { ...counterpartyRef, resourceId: 'counterparty-2' },
+          grantRef: { ...grantRef, resourceId: 'grant-other-counterparty' },
+        },
+        {
+          ...grant,
+          grantRef: { ...grantRef, resourceId: 'grant-other-recipient' },
+          recipient: { ...recipient, principalId: '40000000-0000-4000-8000-000000000099' },
+        },
+      ] as const;
+      const result = yield* listCounterpartyCommerceAccessFromServices(
+        { counterpartyRef, recipient, scope: storefrontScope },
         principalId,
         legalEntityId,
         tenantId,
         { list: () => Effect.succeed(grants) },
-      ),
-    );
-    expect(Predicate.isTagged(failure, 'ReadHandlerNotFound')).toBe(true);
-  }),
-);
+      );
+      expect(result.grants.map(({ grantRef: ref }) => ref.resourceId)).toEqual(['grant-1', 'grant-storefront']);
 
-it.effect('maps list adapter violations and unavailability to a closed unavailable result', () =>
-  Effect.gen(function* listFailures() {
-    for (const adapterFailure of [violationFailure(), unavailableFailure()]) {
       const failure = yield* Effect.flip(
-        listCounterpartyCommerceAccessFromServices({ counterpartyRef, scope }, principalId, legalEntityId, tenantId, {
-          list: () => Effect.fail(adapterFailure),
-        }),
+        listCounterpartyCommerceAccessFromServices(
+          { counterpartyRef, recipient: { ...recipient, tenantId: otherTenantId }, scope },
+          principalId,
+          legalEntityId,
+          tenantId,
+          { list: () => Effect.succeed(grants) },
+        ),
+      );
+      expect(Predicate.isTagged(failure, 'ReadHandlerNotFound')).toBe(true);
+    }),
+  );
+
+  suite.effect('maps list adapter violations and unavailability to a closed unavailable result', () =>
+    Effect.gen(function* listFailures() {
+      for (const adapterFailure of [violationFailure(), unavailableFailure()]) {
+        const failure = yield* Effect.flip(
+          listCounterpartyCommerceAccessFromServices({ counterpartyRef, scope }, principalId, legalEntityId, tenantId, {
+            list: () => Effect.fail(adapterFailure),
+          }),
+        );
+        expect(Predicate.isTagged(failure, 'ReadHandlerUnavailable')).toBe(true);
+      }
+    }),
+  );
+
+  suite.effect('returns grant detail only when tenant, counterparty, grant, and scope all match', () =>
+    Effect.gen(function* detailIsolation() {
+      expect(
+        yield* readCounterpartyCommerceAccessDetailFromServices(
+          { counterpartyRef, grantRef, scope },
+          principalId,
+          legalEntityId,
+          tenantId,
+          { list: () => Effect.succeed([grant]) },
+        ),
+      ).toEqual({ grant });
+      expect(
+        yield* readCounterpartyCommerceAccessDetailFromServices(
+          { counterpartyRef, grantRef, scope: storefrontScope },
+          principalId,
+          legalEntityId,
+          tenantId,
+          { list: () => Effect.succeed([grant]) },
+        ),
+      ).toEqual({ grant });
+
+      const leakingInputs = [
+        { counterpartyRef: { ...counterpartyRef, tenantId: otherTenantId }, grantRef, scope },
+        { counterpartyRef, grantRef: { ...grantRef, tenantId: otherTenantId }, scope },
+        { counterpartyRef: { ...counterpartyRef, resourceId: 'counterparty-2' }, grantRef, scope },
+      ] as const;
+      for (const input of leakingInputs) {
+        const failure = yield* Effect.flip(
+          readCounterpartyCommerceAccessDetailFromServices(input, principalId, legalEntityId, tenantId, {
+            list: () => Effect.succeed([grant]),
+          }),
+        );
+        expect(Predicate.isTagged(failure, 'ReadHandlerNotFound')).toBe(true);
+      }
+      const storefrontGrant = { ...grant, scope: storefrontScope } as const;
+      const scopeMismatch = yield* Effect.flip(
+        readCounterpartyCommerceAccessDetailFromServices(
+          { counterpartyRef, grantRef, scope },
+          principalId,
+          legalEntityId,
+          tenantId,
+          { list: () => Effect.succeed([storefrontGrant]) },
+        ),
+      );
+      expect(Predicate.isTagged(scopeMismatch, 'ReadHandlerNotFound')).toBe(true);
+    }),
+  );
+
+  suite.effect('maps grant-detail adapter failures to unavailable', () =>
+    Effect.gen(function* detailFailure() {
+      const failure = yield* Effect.flip(
+        readCounterpartyCommerceAccessDetailFromServices(
+          { counterpartyRef, grantRef, scope },
+          principalId,
+          legalEntityId,
+          tenantId,
+          { list: () => Effect.fail(unavailableFailure()) },
+        ),
       );
       expect(Predicate.isTagged(failure, 'ReadHandlerUnavailable')).toBe(true);
-    }
-  }).pipe(provideUnusedAccessPort),
-);
+    }),
+  );
 
-it.effect('returns grant detail only when tenant, counterparty, grant, and scope all match', () =>
-  Effect.gen(function* detailIsolation() {
-    expect(
-      yield* readCounterpartyCommerceAccessDetailFromServices(
-        { counterpartyRef, grantRef, scope },
-        principalId,
-        legalEntityId,
-        tenantId,
-        { list: () => Effect.succeed([grant]) },
-      ),
-    ).toEqual({ grant });
-    expect(
-      yield* readCounterpartyCommerceAccessDetailFromServices(
-        { counterpartyRef, grantRef, scope: storefrontScope },
-        principalId,
-        legalEntityId,
-        tenantId,
-        { list: () => Effect.succeed([grant]) },
-      ),
-    ).toEqual({ grant });
+  suite.effect('returns invitations only inside the trusted tenant, counterparty, and scope', () =>
+    Effect.gen(function* invitationIsolation() {
+      expect(
+        yield* readCounterpartyAccessInvitationFromServices(
+          { counterpartyRef, invitationRef, scope },
+          principalId,
+          legalEntityId,
+          tenantId,
+          { getDelivery: () => Effect.succeed(delivery), getInvitation: () => Effect.succeed(invitation) },
+        ),
+      ).toEqual({ delivery, invitation });
+      expect(
+        yield* readCounterpartyAccessInvitationFromServices(
+          { counterpartyRef, invitationRef, scope: storefrontScope },
+          principalId,
+          legalEntityId,
+          tenantId,
+          { getDelivery: () => Effect.succeed(delivery), getInvitation: () => Effect.succeed(invitation) },
+        ),
+      ).toEqual({ delivery, invitation });
 
-    const leakingInputs = [
-      { counterpartyRef: { ...counterpartyRef, tenantId: otherTenantId }, grantRef, scope },
-      { counterpartyRef, grantRef: { ...grantRef, tenantId: otherTenantId }, scope },
-      { counterpartyRef: { ...counterpartyRef, resourceId: 'counterparty-2' }, grantRef, scope },
-    ] as const;
-    for (const input of leakingInputs) {
-      const failure = yield* Effect.flip(
-        readCounterpartyCommerceAccessDetailFromServices(input, principalId, legalEntityId, tenantId, {
-          list: () => Effect.succeed([grant]),
-        }),
-      );
-      expect(Predicate.isTagged(failure, 'ReadHandlerNotFound')).toBe(true);
-    }
-    const storefrontGrant = { ...grant, scope: storefrontScope } as const;
-    const scopeMismatch = yield* Effect.flip(
-      readCounterpartyCommerceAccessDetailFromServices(
-        { counterpartyRef, grantRef, scope },
-        principalId,
-        legalEntityId,
-        tenantId,
-        { list: () => Effect.succeed([storefrontGrant]) },
-      ),
-    );
-    expect(Predicate.isTagged(scopeMismatch, 'ReadHandlerNotFound')).toBe(true);
-  }),
-);
-
-it.effect('maps grant-detail adapter failures to unavailable', () =>
-  Effect.gen(function* detailFailure() {
-    const failure = yield* Effect.flip(
-      readCounterpartyCommerceAccessDetailFromServices(
-        { counterpartyRef, grantRef, scope },
-        principalId,
-        legalEntityId,
-        tenantId,
-        { list: () => Effect.fail(unavailableFailure()) },
-      ),
-    );
-    expect(Predicate.isTagged(failure, 'ReadHandlerUnavailable')).toBe(true);
-  }),
-);
-
-it.effect('returns invitations only inside the trusted tenant, counterparty, and scope', () =>
-  Effect.gen(function* invitationIsolation() {
-    expect(
-      yield* readCounterpartyAccessInvitationFromServices(
-        { counterpartyRef, invitationRef, scope },
-        principalId,
-        legalEntityId,
-        tenantId,
-        { getDelivery: () => Effect.succeed(delivery), getInvitation: () => Effect.succeed(invitation) },
-      ),
-    ).toEqual({ delivery, invitation });
-    expect(
-      yield* readCounterpartyAccessInvitationFromServices(
-        { counterpartyRef, invitationRef, scope: storefrontScope },
-        principalId,
-        legalEntityId,
-        tenantId,
-        { getDelivery: () => Effect.succeed(delivery), getInvitation: () => Effect.succeed(invitation) },
-      ),
-    ).toEqual({ delivery, invitation });
-
-    const leakingInputs = [
-      { counterpartyRef: { ...counterpartyRef, tenantId: otherTenantId }, invitationRef, scope },
-      { counterpartyRef, invitationRef: { ...invitationRef, tenantId: otherTenantId }, scope },
-      {
-        counterpartyRef: { ...counterpartyRef, resourceId: 'counterparty-2' },
-        invitationRef,
-        scope,
-      },
-    ] as const;
-    for (const input of leakingInputs) {
-      const failure = yield* Effect.flip(
-        readCounterpartyAccessInvitationFromServices(input, principalId, legalEntityId, tenantId, {
-          getDelivery: () => Effect.succeed(delivery),
-          getInvitation: () => Effect.succeed(invitation),
-        }),
-      );
-      expect(Predicate.isTagged(failure, 'ReadHandlerNotFound')).toBe(true);
-    }
-    const storefrontInvitation = { ...invitation, scope: storefrontScope } as const;
-    const scopeMismatch = yield* Effect.flip(
-      readCounterpartyAccessInvitationFromServices(
-        { counterpartyRef, invitationRef, scope },
-        principalId,
-        legalEntityId,
-        tenantId,
-        { getDelivery: () => Effect.succeed(delivery), getInvitation: () => Effect.succeed(storefrontInvitation) },
-      ),
-    );
-    expect(Predicate.isTagged(scopeMismatch, 'ReadHandlerNotFound')).toBe(true);
-
-    const failure = yield* Effect.flip(
-      readCounterpartyAccessInvitationFromServices(
-        { counterpartyRef, invitationRef, scope },
-        principalId,
-        legalEntityId,
-        tenantId,
-        { getDelivery: () => Effect.succeed(delivery), getInvitation: () => Effect.fail(violationFailure()) },
-      ),
-    );
-    expect(Predicate.isTagged(failure, 'ReadHandlerUnavailable')).toBe(true);
-  }),
-);
-
-const deliveryFacts = {
-  counterpartyResourceId: counterpartyRef.resourceId,
-  invitationId: invitationRef.resourceId,
-} as const;
-
-it.effect('answers the delivery the owner recorded for the invitation, whatever state it states', () =>
-  Effect.gen(function* deliveryStates() {
-    const states = [
-      { state: 'NOT_OBSERVED' },
-      { observedAt: '2026-12-09T08:00:00.000Z', state: 'NOT_SUBMITTED' },
-      { observedAt: '2026-12-09T08:01:00.000Z', state: 'PENDING' },
-      { observedAt: '2026-12-09T08:02:00.000Z', state: 'PROVIDER_ACCEPTED' },
-      { observedAt: '2026-12-09T08:03:00.000Z', state: 'NOT_SENT' },
-      { observedAt: '2026-12-09T08:04:00.000Z', state: 'FAILED' },
-      { observedAt: '2026-12-09T08:05:00.000Z', state: 'UNCERTAIN' },
-    ] as const;
-    for (const recorded of states) {
-      const asked: unknown[] = [];
-      const answer = yield* readCounterpartyAccessInvitationFromServices(
-        { counterpartyRef, invitationRef, scope },
-        principalId,
-        legalEntityId,
-        tenantId,
+      const leakingInputs = [
+        { counterpartyRef: { ...counterpartyRef, tenantId: otherTenantId }, invitationRef, scope },
+        { counterpartyRef, invitationRef: { ...invitationRef, tenantId: otherTenantId }, scope },
         {
-          getDelivery: (facts) => {
-            asked.push(facts);
-            return Effect.succeed(recorded);
-          },
-          getInvitation: () => Effect.succeed(invitation),
+          counterpartyRef: { ...counterpartyRef, resourceId: 'counterparty-2' },
+          invitationRef,
+          scope,
         },
+      ] as const;
+      for (const input of leakingInputs) {
+        const failure = yield* Effect.flip(
+          readCounterpartyAccessInvitationFromServices(input, principalId, legalEntityId, tenantId, {
+            getDelivery: () => Effect.succeed(delivery),
+            getInvitation: () => Effect.succeed(invitation),
+          }),
+        );
+        expect(Predicate.isTagged(failure, 'ReadHandlerNotFound')).toBe(true);
+      }
+      const storefrontInvitation = { ...invitation, scope: storefrontScope } as const;
+      const scopeMismatch = yield* Effect.flip(
+        readCounterpartyAccessInvitationFromServices(
+          { counterpartyRef, invitationRef, scope },
+          principalId,
+          legalEntityId,
+          tenantId,
+          { getDelivery: () => Effect.succeed(delivery), getInvitation: () => Effect.succeed(storefrontInvitation) },
+        ),
       );
-      expect(answer.delivery).toStrictEqual(recorded);
-      // the owner is asked about exactly the invitation it answered, and nothing else
-      expect(asked).toStrictEqual([deliveryFacts]);
-      expect(Schema.is(CounterpartyAccessInvitationReadResponseSchema)(answer)).toBe(true);
-    }
-  }),
-);
+      expect(Predicate.isTagged(scopeMismatch, 'ReadHandlerNotFound')).toBe(true);
 
-it.effect('reads the delivery only of an invitation the caller may see and fails closed when it cannot be read', () =>
-  Effect.gen(function* deliveryBarrier() {
-    let asked = 0;
-    const getDelivery = () => {
-      asked += 1;
-      return Effect.succeed(delivery);
-    };
-    const hidden = yield* Effect.flip(
-      readCounterpartyAccessInvitationFromServices(
-        { counterpartyRef, invitationRef, scope },
-        principalId,
-        legalEntityId,
-        tenantId,
-        { getDelivery, getInvitation: () => Effect.succeed({ ...invitation, scope: storefrontScope }) },
-      ),
-    );
-    expect(Predicate.isTagged(hidden, 'ReadHandlerNotFound')).toBe(true);
-    const refused = yield* Effect.flip(
-      readCounterpartyAccessInvitationFromServices(
-        { counterpartyRef, invitationRef, scope },
-        principalId,
-        legalEntityId,
-        tenantId,
-        { getDelivery, getInvitation: () => Effect.fail(violationFailure()) },
-      ),
-    );
-    expect(Predicate.isTagged(refused, 'ReadHandlerUnavailable')).toBe(true);
-    expect(asked).toBe(0);
-    // an absent invitation, or one outside the caller's scope, is absent and says nothing else
-    const absent = yield* Effect.flip(
-      readCounterpartyAccessInvitationFromServices(
-        { counterpartyRef, invitationRef, scope },
-        principalId,
-        legalEntityId,
-        tenantId,
-        { getDelivery, getInvitation: () => Effect.fail(invitationAbsentFailure()) },
-      ),
-    );
-    expect(Predicate.isTagged(absent, 'ReadHandlerNotFound')).toBe(true);
-    expect(asked).toBe(0);
+      const failure = yield* Effect.flip(
+        readCounterpartyAccessInvitationFromServices(
+          { counterpartyRef, invitationRef, scope },
+          principalId,
+          legalEntityId,
+          tenantId,
+          { getDelivery: () => Effect.succeed(delivery), getInvitation: () => Effect.fail(violationFailure()) },
+        ),
+      );
+      expect(Predicate.isTagged(failure, 'ReadHandlerUnavailable')).toBe(true);
+    }),
+  );
 
-    // an unreadable delivery never answers the invitation without it, and never says why
-    const unreadable = yield* Effect.flip(
-      readCounterpartyAccessInvitationFromServices(
-        { counterpartyRef, invitationRef, scope },
-        principalId,
-        legalEntityId,
-        tenantId,
-        { getDelivery: () => Effect.fail(unavailableFailure()), getInvitation: () => Effect.succeed(invitation) },
-      ),
-    );
-    expect(Predicate.isTagged(unreadable, 'ReadHandlerUnavailable')).toBe(true);
-  }),
-);
+  const deliveryFacts = {
+    counterpartyResourceId: counterpartyRef.resourceId,
+    invitationId: invitationRef.resourceId,
+  } as const;
 
-it.effect('declares no delivery fact beyond a state and the instant it was observed', () =>
-  Effect.sync(() => {
-    const fields = Object.keys(CounterpartyAccessInvitationDeliverySchema.fields).toSorted();
-    expect(fields).toStrictEqual(['observedAt', 'state']);
-    expect(CounterpartyAccessInvitationDeliveryStateSchema.literals).not.toContain('DELIVERED');
-    expect(Schema.is(CounterpartyAccessInvitationDeliverySchema)({ state: 'DELIVERED' })).toBe(false);
-  }),
-);
+  suite.effect('answers the delivery the owner recorded for the invitation, whatever state it states', () =>
+    Effect.gen(function* deliveryStates() {
+      const states = [
+        { state: 'NOT_OBSERVED' },
+        { observedAt: '2026-12-09T08:00:00.000Z', state: 'NOT_SUBMITTED' },
+        { observedAt: '2026-12-09T08:01:00.000Z', state: 'PENDING' },
+        { observedAt: '2026-12-09T08:02:00.000Z', state: 'PROVIDER_ACCEPTED' },
+        { observedAt: '2026-12-09T08:03:00.000Z', state: 'NOT_SENT' },
+        { observedAt: '2026-12-09T08:04:00.000Z', state: 'FAILED' },
+        { observedAt: '2026-12-09T08:05:00.000Z', state: 'UNCERTAIN' },
+      ] as const;
+      for (const recorded of states) {
+        const asked: unknown[] = [];
+        const answer = yield* readCounterpartyAccessInvitationFromServices(
+          { counterpartyRef, invitationRef, scope },
+          principalId,
+          legalEntityId,
+          tenantId,
+          {
+            getDelivery: (facts) => {
+              asked.push(facts);
+              return Effect.succeed(recorded);
+            },
+            getInvitation: () => Effect.succeed(invitation),
+          },
+        );
+        expect(answer.delivery).toStrictEqual(recorded);
+        // the owner is asked about exactly the invitation it answered, and nothing else
+        expect(asked).toStrictEqual([deliveryFacts]);
+        expect(Schema.is(CounterpartyAccessInvitationReadResponseSchema)(answer)).toBe(true);
+      }
+    }),
+  );
 
-const scopeWithoutLegalEntity = {
-  authMethod: operationalScope.authMethod,
-  correlationId: operationalScope.correlationId,
-  principalId: operationalScope.principalId,
-  tenantId: operationalScope.tenantId,
-};
+  suite.effect(
+    'reads the delivery only of an invitation the caller may see and fails closed when it cannot be read',
+    () =>
+      Effect.gen(function* deliveryBarrier() {
+        let asked = 0;
+        const getDelivery = () => {
+          asked += 1;
+          return Effect.succeed(delivery);
+        };
+        const hidden = yield* Effect.flip(
+          readCounterpartyAccessInvitationFromServices(
+            { counterpartyRef, invitationRef, scope },
+            principalId,
+            legalEntityId,
+            tenantId,
+            { getDelivery, getInvitation: () => Effect.succeed({ ...invitation, scope: storefrontScope }) },
+          ),
+        );
+        expect(Predicate.isTagged(hidden, 'ReadHandlerNotFound')).toBe(true);
+        const refused = yield* Effect.flip(
+          readCounterpartyAccessInvitationFromServices(
+            { counterpartyRef, invitationRef, scope },
+            principalId,
+            legalEntityId,
+            tenantId,
+            { getDelivery, getInvitation: () => Effect.fail(violationFailure()) },
+          ),
+        );
+        expect(Predicate.isTagged(refused, 'ReadHandlerUnavailable')).toBe(true);
+        expect(asked).toBe(0);
+        // an absent invitation, or one outside the caller's scope, is absent and says nothing else
+        const absent = yield* Effect.flip(
+          readCounterpartyAccessInvitationFromServices(
+            { counterpartyRef, invitationRef, scope },
+            principalId,
+            legalEntityId,
+            tenantId,
+            { getDelivery, getInvitation: () => Effect.fail(invitationAbsentFailure()) },
+          ),
+        );
+        expect(Predicate.isTagged(absent, 'ReadHandlerNotFound')).toBe(true);
+        expect(asked).toBe(0);
 
-it.effect('fails closed when the access-list handler lacks Legal Entity context', () =>
-  Effect.gen(function* missingListLegalEntity() {
-    const unavailable = yield* runReadOwnerSteps(
-      counterpartyCommerceAccessListRead,
-      { counterpartyRef, scope },
-      {
-        readKey: counterpartyCommerceAccessListRead.descriptor.readKey,
-        scope: scopeWithoutLegalEntity,
-        services: { list: () => Effect.succeed([grant]) },
-      },
-    ).pipe(
-      Effect.match({
-        onFailure: (failure) => Predicate.isTagged(failure, 'ReadHandlerUnavailable'),
-        onSuccess: () => false,
+        // an unreadable delivery never answers the invitation without it, and never says why
+        const unreadable = yield* Effect.flip(
+          readCounterpartyAccessInvitationFromServices(
+            { counterpartyRef, invitationRef, scope },
+            principalId,
+            legalEntityId,
+            tenantId,
+            { getDelivery: () => Effect.fail(unavailableFailure()), getInvitation: () => Effect.succeed(invitation) },
+          ),
+        );
+        expect(Predicate.isTagged(unreadable, 'ReadHandlerUnavailable')).toBe(true);
       }),
-    );
-    expect(unavailable).toBe(true);
-  }).pipe(provideUnusedAccessPort),
-);
+  );
 
-it.effect('fails closed when the access-detail handler lacks Legal Entity context', () =>
-  Effect.gen(function* missingDetailLegalEntity() {
-    const unavailable = yield* runReadOwnerSteps(
-      counterpartyCommerceAccessDetailRead,
-      { counterpartyRef, grantRef, scope },
-      {
-        readKey: counterpartyCommerceAccessDetailRead.descriptor.readKey,
-        scope: scopeWithoutLegalEntity,
-        services: { list: () => Effect.succeed([grant]) },
-      },
-    ).pipe(
-      Effect.match({
-        onFailure: (failure) => Predicate.isTagged(failure, 'ReadHandlerUnavailable'),
-        onSuccess: () => false,
-      }),
-    );
-    expect(unavailable).toBe(true);
-  }).pipe(provideUnusedAccessPort),
-);
+  suite.effect('declares no delivery fact beyond a state and the instant it was observed', () =>
+    Effect.sync(() => {
+      const fields = Object.keys(CounterpartyAccessInvitationDeliverySchema.fields).toSorted();
+      expect(fields).toStrictEqual(['observedAt', 'state']);
+      expect(CounterpartyAccessInvitationDeliveryStateSchema.literals).not.toContain('DELIVERED');
+      expect(Schema.is(CounterpartyAccessInvitationDeliverySchema)({ state: 'DELIVERED' })).toBe(false);
+    }),
+  );
 
-it.effect('fails closed when the invitation handler lacks Legal Entity context', () =>
-  Effect.gen(function* missingInvitationLegalEntity() {
-    const unavailable = yield* runReadOwnerSteps(
-      counterpartyAccessInvitationReadRead,
-      { counterpartyRef, invitationRef, scope },
-      {
-        readKey: counterpartyAccessInvitationReadRead.descriptor.readKey,
-        scope: scopeWithoutLegalEntity,
-        services: { getDelivery: () => Effect.succeed(delivery), getInvitation: () => Effect.succeed(invitation) },
-      },
-    ).pipe(
-      Effect.match({
-        onFailure: (failure) => Predicate.isTagged(failure, 'ReadHandlerUnavailable'),
-        onSuccess: () => false,
-      }),
-    );
-    expect(unavailable).toBe(true);
-    expect(counterpartyCommerceAccessCheckRead.descriptor.legalEntityScope).toBe('required');
-  }).pipe(provideUnusedAccessPort),
-);
+  const scopeWithoutLegalEntity = {
+    authMethod: operationalScope.authMethod,
+    correlationId: operationalScope.correlationId,
+    principalId: operationalScope.principalId,
+    tenantId: operationalScope.tenantId,
+  };
+
+  suite.effect('fails closed when the access-list handler lacks Legal Entity context', () =>
+    Effect.gen(function* missingListLegalEntity() {
+      const unavailable = yield* runReadOwnerSteps(
+        counterpartyCommerceAccessListRead,
+        { counterpartyRef, scope },
+        {
+          readKey: counterpartyCommerceAccessListRead.descriptor.readKey,
+          scope: scopeWithoutLegalEntity,
+          services: { list: () => Effect.succeed([grant]) },
+        },
+      ).pipe(
+        Effect.match({
+          onFailure: (failure) => Predicate.isTagged(failure, 'ReadHandlerUnavailable'),
+          onSuccess: () => false,
+        }),
+      );
+      expect(unavailable).toBe(true);
+    }),
+  );
+
+  suite.effect('fails closed when the access-detail handler lacks Legal Entity context', () =>
+    Effect.gen(function* missingDetailLegalEntity() {
+      const unavailable = yield* runReadOwnerSteps(
+        counterpartyCommerceAccessDetailRead,
+        { counterpartyRef, grantRef, scope },
+        {
+          readKey: counterpartyCommerceAccessDetailRead.descriptor.readKey,
+          scope: scopeWithoutLegalEntity,
+          services: { list: () => Effect.succeed([grant]) },
+        },
+      ).pipe(
+        Effect.match({
+          onFailure: (failure) => Predicate.isTagged(failure, 'ReadHandlerUnavailable'),
+          onSuccess: () => false,
+        }),
+      );
+      expect(unavailable).toBe(true);
+    }),
+  );
+
+  suite.effect('fails closed when the invitation handler lacks Legal Entity context', () =>
+    Effect.gen(function* missingInvitationLegalEntity() {
+      const unavailable = yield* runReadOwnerSteps(
+        counterpartyAccessInvitationReadRead,
+        { counterpartyRef, invitationRef, scope },
+        {
+          readKey: counterpartyAccessInvitationReadRead.descriptor.readKey,
+          scope: scopeWithoutLegalEntity,
+          services: { getDelivery: () => Effect.succeed(delivery), getInvitation: () => Effect.succeed(invitation) },
+        },
+      ).pipe(
+        Effect.match({
+          onFailure: (failure) => Predicate.isTagged(failure, 'ReadHandlerUnavailable'),
+          onSuccess: () => false,
+        }),
+      );
+      expect(unavailable).toBe(true);
+      expect(counterpartyCommerceAccessCheckRead.descriptor.legalEntityScope).toBe('required');
+    }),
+  );
+});

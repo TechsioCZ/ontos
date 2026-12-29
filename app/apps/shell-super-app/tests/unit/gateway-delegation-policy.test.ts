@@ -1,7 +1,7 @@
 import { ModuleAppIdSchema } from '@app/core-runtime/auth/hosted-module-credentials';
 import { OntosRegisteredWorkloadCallSchema } from '@app/core-runtime';
 import type { RegisteredWorkloadCallReceiver } from '@app/core-runtime';
-import { Cause, ConfigProvider, Effect, Exit, Layer, Option, Schema } from 'effect';
+import { Cause, ConfigProvider, Effect, Exit, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { GatewayDelegationError } from '../../api/auth/gateway-delegation-errors.ts';
 import {
@@ -294,7 +294,7 @@ it.effect('carries no call for a key whose attestation does not match the instal
 );
 
 const unreadable = Effect.fail(new GatewayDelegationPolicyUnavailable({ cause: 'unreadable' }));
-const unavailableEnrolment = Layer.succeed(ModuleCredentialEnrolmentSource, {
+const unavailableEnrolment = ModuleCredentialEnrolmentSource.of({
   load: unreadable,
   loadAttested: unreadable,
   loadAttestedOf: () => unreadable,
@@ -307,7 +307,7 @@ const orderEnrolment = {
   providerKeyId: 'order-module-key',
 };
 const attestedOrder = { ...orderEnrolment, attestation: orderCredential.attestation };
-const enrolledOrder = Layer.succeed(ModuleCredentialEnrolmentSource, {
+const enrolledOrder = ModuleCredentialEnrolmentSource.of({
   load: Effect.succeed([orderEnrolment]),
   loadAttested: Effect.succeed([attestedOrder]),
   loadAttestedOf: (providerKeyId: string) =>
@@ -320,9 +320,8 @@ it.effect('derives the bindings of the live release from the enrolment and the i
     const catalog = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
     // The empty fixture release installs no calling module, so the enrolled credential binds nothing in it.
     const bindings = yield* loadGatewayModuleBindings.pipe(
-      Effect.provide(
-        Layer.mergeAll(enrolledOrder, Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) })),
-      ),
+      Effect.provideService(ModuleCredentialEnrolmentSource, enrolledOrder),
+      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
     );
     expect(bindings).toEqual([]);
   }),
@@ -334,32 +333,26 @@ it.effect('fails the bindings when the enrolment or the installed release cannot
     const catalog = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
     const withoutEnrolment = yield* Effect.exit(
       loadGatewayModuleBindings.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            unavailableEnrolment,
-            Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
-          ),
-        ),
+        Effect.provideService(ModuleCredentialEnrolmentSource, unavailableEnrolment),
+        Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
       ),
     );
     expect(Exit.isFailure(withoutEnrolment)).toBe(true);
     const withoutRelease = yield* Effect.exit(
       loadGatewayModuleBindings.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            enrolledOrder,
-            Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.die('the release is unreadable') }),
-          ),
-        ),
+        Effect.provideService(ModuleCredentialEnrolmentSource, enrolledOrder),
+        Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.die('the release is unreadable') }),
       ),
     );
     expect(Exit.isFailure(withoutRelease)).toBe(true);
   }),
 );
 
-const guardCodeOf = (enrolment: Layer.Layer<ModuleCredentialEnrolmentSource>, providerKeyId: string) =>
+const guardCodeOf = (enrolment: typeof ModuleCredentialEnrolmentSource.Service, providerKeyId: string) =>
   Effect.gen(function* guardCode() {
-    const exit = yield* Effect.exit(admitIntegrationCredential(providerKeyId).pipe(Effect.provide(enrolment)));
+    const exit = yield* Effect.exit(
+      admitIntegrationCredential(providerKeyId).pipe(Effect.provideService(ModuleCredentialEnrolmentSource, enrolment)),
+    );
     if (!Exit.isFailure(exit)) {
       return 'admitted';
     }
@@ -396,9 +389,8 @@ it.effect('takes no rule from configuration: the old bindings variable has no ef
       ]),
     });
     const bindings = yield* loadGatewayModuleBindings.pipe(
-      Effect.provide(
-        Layer.mergeAll(enrolledOrder, Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) })),
-      ),
+      Effect.provideService(ModuleCredentialEnrolmentSource, enrolledOrder),
+      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
       Effect.provideService(ConfigProvider.ConfigProvider, configured),
     );
     expect(bindings).toEqual([]);

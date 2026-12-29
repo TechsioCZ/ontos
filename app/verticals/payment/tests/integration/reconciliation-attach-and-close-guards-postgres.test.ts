@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Exit, Option, Predicate, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -53,9 +53,6 @@ import type { RefundNativeRuntime } from '../support/refund-native-runtime.ts';
 // Regression tests for the governed reconciliation guards (#1150 refunds/cancellation, #1151 evidence):
 // attachments that overturn or complete a standing outcome, closing cases whose monetary obligation is
 // accounted for, and held prior returns that the funds reader already counts.
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* evidenceNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -204,181 +201,6 @@ const confirmedReceipt = Effect.fn('ReconciliationGuards.confirmedReceipt')(func
   return { collect, payment, receipt };
 });
 
-it.live('#1151 a NOT_EFFECTED attachment never overturns an uncorrected standing receipt of the same COLLECT', () =>
-  native(
-    Effect.gen(function* notEffectedNeverOverturnsReceipt() {
-      const ctx = yield* scenario();
-      const { collect, payment } = yield* confirmedReceipt(ctx.evidence);
-      const contradicting = yield* ctx.evidence.accept(
-        gopayStatement({
-          amount: czk(100_000),
-          economicEffectKey: 'gopay:charge:1:not-effected',
-          factKind: 'COLLECTION_NOT_EFFECTED',
-          operationId: collect.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(contradicting.acceptanceOutcome).not.toBe('ACCEPTED_OBSERVATION');
-      const attach = yield* attachOutcome(
-        ctx.evidence,
-        contradicting.reconciliationCaseId ?? '',
-        contradicting.observationId,
-        collect.operationId,
-      );
-      expect(attach).toBe('refused:payment_reconciliation_evidence_not_qualified');
-      expect(yield* outcomesOf(ctx.evidence, payment.paymentId)).not.toContain('NOT_EFFECTED_CONFIRMED');
-      // Receipt 1 still stands, so a second COLLECT of the Payment stays refused.
-      const retry = yield* Effect.exit(
-        ctx.evidence.startOperation({ amountMinor: 100_000, operationKey: 'collect-2', paymentId: payment.paymentId }),
-      );
-      expect(Exit.isFailure(retry)).toBe(true);
-    }),
-  ),
-);
-
-it.live('#1151 an EFFECT attachment never overturns an uncorrected standing not-effected statement', () =>
-  native(
-    Effect.gen(function* effectNeverOverturnsNotEffected() {
-      const ctx = yield* scenario();
-      const { evidence } = ctx;
-      const payment = yield* evidence.createPayment();
-      const collect = yield* evidence.startOperation({
-        amountMinor: 100_000,
-        operationKey: 'collect-1',
-        paymentId: payment.paymentId,
-      });
-      yield* configureGopay(evidence);
-      const notEffected = yield* evidence.accept(
-        gopayStatement({
-          amount: czk(100_000),
-          economicEffectKey: 'gopay:charge:n1',
-          factKind: 'COLLECTION_NOT_EFFECTED',
-          operationId: collect.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(notEffected.acceptanceOutcome).toBe('ACCEPTED_OBSERVATION');
-      const held = yield* evidence.accept(
-        gopayStatement({
-          amount: czk(100_000),
-          economicEffectKey: 'gopay:charge:n2',
-          factKind: 'COLLECTION_CONFIRMED',
-          operationId: collect.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(held.acceptanceOutcome).not.toBe('ACCEPTED_OBSERVATION');
-      const attach = yield* attachOutcome(
-        evidence,
-        held.reconciliationCaseId ?? '',
-        held.observationId,
-        collect.operationId,
-      );
-      expect(attach).toBe('refused:payment_reconciliation_evidence_not_qualified');
-      expect(yield* outcomesOf(evidence, payment.paymentId)).not.toContain('EFFECT_CONFIRMED');
-    }),
-  ),
-);
-
-it.live('#1151 a receipt whose COLLECT no longer holds the attached outcome does not count as accounted', () =>
-  native(
-    Effect.gen(function* staleAttachmentNotAccounted() {
-      const ctx = yield* scenario();
-      const { evidence } = ctx;
-      yield* configureGopay(evidence);
-      const payment = yield* evidence.createPayment();
-      // The receipt arrives before any COLLECT exists, so it is held as debt of this Payment.
-      const held = yield* evidence.accept(
-        gopayStatement({
-          amount: czk(100_000),
-          economicEffectKey: 'gopay:payment:stale-1',
-          factKind: 'COLLECTION_CONFIRMED',
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(held).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED', paymentId: payment.paymentId });
-      const collect = yield* evidence.startOperation({
-        amountMinor: 100_000,
-        operationKey: 'collect-1',
-        paymentId: payment.paymentId,
-      });
-      yield* evidence.decide({
-        caseId: held.reconciliationCaseId ?? '',
-        decision: { _tag: 'ATTACH_EVIDENCE', observationId: held.observationId, operationId: collect.operationId },
-        reason: 'Bank statement proves the collection',
-      });
-      expect(yield* outcomesOf(evidence, payment.paymentId)).toEqual(['EFFECT_CONFIRMED']);
-      // The COLLECT is put in CONFLICT: the attached outcome no longer stands, so the receipt is unaccounted.
-      yield* evidence.accept(
-        gopayStatement({
-          factKind: 'COLLECTION_NOT_EFFECTED',
-          operationId: collect.operationId,
-          paymentId: payment.paymentId,
-        }),
-      );
-      expect(yield* outcomesOf(evidence, payment.paymentId)).toEqual(['CONFLICT']);
-      const closed = yield* refusalOrAccepted(
-        evidence.decide({
-          caseId: held.reconciliationCaseId ?? '',
-          decision: { _tag: 'CLOSE_CASE', evidenceRef: 'operator-note' },
-          reason: 'Close the held receipt',
-        }),
-      );
-      expect(closed).toBe('payment_reconciliation_obligation_unresolved');
-    }),
-  ),
-);
-
-it.live(
-  '#1151 a misfiled correction of a statement of another Payment has a governed exit and leaves that statement intact',
-  () =>
-    native(
-      Effect.gen(function* misfiledCorrectionCloses() {
-        const ctx = yield* scenario();
-        const { evidence } = ctx;
-        yield* configureGopay(evidence);
-        const payment = yield* evidence.createPayment();
-        const held = yield* evidence.accept(
-          gopayStatement({
-            amount: czk(100_000),
-            economicEffectKey: 'gopay:payment:misfiled-1',
-            factKind: 'COLLECTION_CONFIRMED',
-            paymentId: payment.paymentId,
-          }),
-        );
-        const collect = yield* evidence.startOperation({
-          amountMinor: 100_000,
-          operationKey: 'collect-1',
-          paymentId: payment.paymentId,
-        });
-        yield* evidence.decide({
-          caseId: held.reconciliationCaseId ?? '',
-          decision: { _tag: 'ATTACH_EVIDENCE', observationId: held.observationId, operationId: collect.operationId },
-          reason: 'Bank statement proves the collection',
-        });
-        const other = yield* evidence.createPayment();
-        expect(other.paymentId).not.toBe(payment.paymentId);
-        const misfiled = yield* evidence.accept(
-          gopayStatement({
-            correctsObservationId: held.observationId,
-            factKind: 'SOURCE_CORRECTION',
-            paymentId: other.paymentId,
-          }),
-        );
-        expect(misfiled.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-        const closed = yield* refusalOrAccepted(
-          evidence.decide({
-            caseId: misfiled.reconciliationCaseId ?? '',
-            decision: { _tag: 'CLOSE_CASE', evidenceRef: 'misfiled-correction' },
-            reason: 'Close the misfiled correction',
-          }),
-        );
-        expect(closed).toBe('ACCEPTED');
-        expect(yield* outcomesOf(evidence, payment.paymentId)).toEqual(['EFFECT_CONFIRMED']);
-      }),
-    ),
-);
-
 // --- #1150 cancellation against collection: a confirmed cancellation and a confirmed collection of one
 // COLLECT contradict each other and the governed attach never completes that pair.
 
@@ -412,106 +234,6 @@ const cancelledCollect = Effect.fn('ReconciliationGuards.cancelledCollect')(func
   const cancel = yield* requestCancel(ctx, payment.paymentId, collect.operationId, 'cancel-1');
   return { cancel, collect, paymentId: payment.paymentId };
 });
-
-it.live('#1150 attaching a held cancellation confirmation never re-confirms it beside its confirmed collection', () =>
-  native(
-    Effect.gen(function* attachCancelBesideConfirmedCollection() {
-      const ctx = yield* scenario();
-      const { evidence } = ctx;
-      const { cancel, collect, paymentId } = yield* cancelledCollect(ctx);
-      yield* evidence.accept(
-        gopayStatement({
-          amount: czk(100_000),
-          economicEffectKey: 'gopay:payment:f1-collect',
-          factKind: 'COLLECTION_CONFIRMED',
-          operationId: collect.operationId,
-          paymentId,
-        }),
-      );
-      const cancelled = yield* evidence.accept(
-        gopayStatement({ factKind: 'CANCEL_CONFIRMED', operationId: cancel.operationId, paymentId }),
-      );
-      expect(cancelled).toMatchObject({ acceptanceOutcome: 'CONFLICT', interpretation: 'CONFLICT' });
-      const outcome = yield* attachOutcome(
-        evidence,
-        cancelled.reconciliationCaseId ?? '',
-        cancelled.observationId,
-        cancel.operationId,
-      );
-      expect(outcome).toMatch(/^refused:/u);
-      expect(yield* evidence.coverage(paymentId)).toMatch(/^Held/u);
-    }),
-  ),
-);
-
-it.live('#1150 attaching a held collection confirmation never re-confirms it beside its confirmed cancellation', () =>
-  native(
-    Effect.gen(function* attachCollectBesideConfirmedCancel() {
-      const ctx = yield* scenario();
-      const { evidence } = ctx;
-      const { cancel, collect, paymentId } = yield* cancelledCollect(ctx);
-      yield* evidence.accept(
-        gopayStatement({ factKind: 'CANCEL_CONFIRMED', operationId: cancel.operationId, paymentId }),
-      );
-      const late = yield* evidence.accept(
-        gopayStatement({
-          amount: czk(100_000),
-          economicEffectKey: 'gopay:payment:f2-late',
-          factKind: 'COLLECTION_CONFIRMED',
-          operationId: collect.operationId,
-          paymentId,
-        }),
-      );
-      expect(late).toMatchObject({ acceptanceOutcome: 'CONFLICT', interpretation: 'CONFLICT' });
-      const outcome = yield* attachOutcome(
-        evidence,
-        late.reconciliationCaseId ?? '',
-        late.observationId,
-        collect.operationId,
-      );
-      expect(outcome).toMatch(/^refused:/u);
-      expect(yield* evidence.coverage(paymentId)).toMatch(/^Held/u);
-    }),
-  ),
-);
-
-it.live('#1150 a contradictory cancellation pair never closes into Held coverage with no open case', () =>
-  native(
-    Effect.gen(function* attachThenCloseLeavesNoExit() {
-      const ctx = yield* scenario();
-      const { evidence } = ctx;
-      const { cancel, collect, paymentId } = yield* cancelledCollect(ctx);
-      yield* evidence.accept(
-        gopayStatement({
-          amount: czk(100_000),
-          economicEffectKey: 'gopay:payment:f1b-collect',
-          factKind: 'COLLECTION_CONFIRMED',
-          operationId: collect.operationId,
-          paymentId,
-        }),
-      );
-      const cancelled = yield* evidence.accept(
-        gopayStatement({ factKind: 'CANCEL_CONFIRMED', operationId: cancel.operationId, paymentId }),
-      );
-      const caseId = cancelled.reconciliationCaseId ?? '';
-      const attach = yield* attachOutcome(evidence, caseId, cancelled.observationId, cancel.operationId);
-      const closed = yield* refusalOrAccepted(
-        evidence.decide({
-          caseId,
-          decision: { _tag: 'CLOSE_CASE', evidenceRef: 'operator-note' },
-          reason: 'Operator closes the case after attaching',
-        }),
-      );
-      const debt = yield* evidence.debt({ paymentId });
-      const coverage = yield* evidence.coverage(paymentId);
-      const heldWithoutCase = coverage.startsWith('Held') && debt.openCases.length === 0;
-      expect(attach).toMatch(/^refused:/u);
-      // The cancellation stays CONFLICT, so its case cannot close and Held coverage keeps its open case.
-      expect(closed).toBe('payment_reconciliation_obligation_unresolved');
-      expect(heldWithoutCase).toBe(false);
-    }),
-  ),
-);
 
 // --- #1150 held prior return on a COLLECT: the funds reader already counts it once, so its case closes.
 
@@ -557,9 +279,13 @@ const refundOutcomeOf = <A, E extends { readonly code?: unknown }, R>(effect: Ef
   );
 
 const refundA = refundItem('A', 30_000);
+
 const refundB = refundItem('B', 30_000);
+
 const refundC = refundItem('C', 40_000);
+
 const refundP = refundItem('P', 70_000);
+
 const refundOwners = { items: [refundA, refundB, refundC, refundP] } as const;
 
 /** A qualified REFUND_CONFIRMED of 40 000 CZK naming the 100 000 CZK collection, with no REFUND operation. */
@@ -615,30 +341,6 @@ const expectGovernedExit = (
     ).toBe('committed');
   });
 
-it.live('#1150 an unattributed prior return held on the collection has a governed exit that counts it once', () =>
-  native(
-    Effect.gen(function* priorReturnExitRefundExecution() {
-      yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
-      const refundCase = yield* newRefundCase({ amountMinor: 100_000, collected: true });
-      const held = yield* priorReturnOnCollection(refundCase, 'REFUND_EXECUTION', 'gopay:refund:9');
-      expect(held.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      yield* expectGovernedExit(refundCase, held);
-    }),
-  ),
-);
-
-it.live('#1150 the same held prior return on the GATEWAY_OUTCOME family has a governed exit too', () =>
-  native(
-    Effect.gen(function* priorReturnExitGatewayOutcome() {
-      yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
-      const refundCase = yield* newRefundCase({ amountMinor: 100_000, collected: true });
-      const held = yield* priorReturnOnCollection(refundCase, 'GATEWAY_OUTCOME', 'gopay:refund:gw-40');
-      expect(held.acceptanceOutcome).toBe('HELD_UNRESOLVED');
-      yield* expectGovernedExit(refundCase, held);
-    }),
-  ),
-);
-
 /** Tries to close the held return's case and reports the refusal code. */
 const closeHeldReturn = (
   refundCase: RefundCase,
@@ -652,8 +354,301 @@ const closeHeldReturn = (
     }),
   );
 
-it.live('#1150 a held return against a collection that is not proven collected cannot be closed', () =>
-  native(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1151 a NOT_EFFECTED attachment never overturns an uncorrected standing receipt of the same COLLECT',
+    () =>
+      Effect.gen(function* notEffectedNeverOverturnsReceipt() {
+        const ctx = yield* scenario();
+        const { collect, payment } = yield* confirmedReceipt(ctx.evidence);
+        const contradicting = yield* ctx.evidence.accept(
+          gopayStatement({
+            amount: czk(100_000),
+            economicEffectKey: 'gopay:charge:1:not-effected',
+            factKind: 'COLLECTION_NOT_EFFECTED',
+            operationId: collect.operationId,
+            paymentId: payment.paymentId,
+          }),
+        );
+        expect(contradicting.acceptanceOutcome).not.toBe('ACCEPTED_OBSERVATION');
+        const attach = yield* attachOutcome(
+          ctx.evidence,
+          contradicting.reconciliationCaseId ?? '',
+          contradicting.observationId,
+          collect.operationId,
+        );
+        expect(attach).toBe('refused:payment_reconciliation_evidence_not_qualified');
+        expect(yield* outcomesOf(ctx.evidence, payment.paymentId)).not.toContain('NOT_EFFECTED_CONFIRMED');
+        // Receipt 1 still stands, so a second COLLECT of the Payment stays refused.
+        const retry = yield* Effect.exit(
+          ctx.evidence.startOperation({
+            amountMinor: 100_000,
+            operationKey: 'collect-2',
+            paymentId: payment.paymentId,
+          }),
+        );
+        expect(Exit.isFailure(retry)).toBe(true);
+      }),
+  );
+
+  suite.effect('#1151 an EFFECT attachment never overturns an uncorrected standing not-effected statement', () =>
+    Effect.gen(function* effectNeverOverturnsNotEffected() {
+      const ctx = yield* scenario();
+      const { evidence } = ctx;
+      const payment = yield* evidence.createPayment();
+      const collect = yield* evidence.startOperation({
+        amountMinor: 100_000,
+        operationKey: 'collect-1',
+        paymentId: payment.paymentId,
+      });
+      yield* configureGopay(evidence);
+      const notEffected = yield* evidence.accept(
+        gopayStatement({
+          amount: czk(100_000),
+          economicEffectKey: 'gopay:charge:n1',
+          factKind: 'COLLECTION_NOT_EFFECTED',
+          operationId: collect.operationId,
+          paymentId: payment.paymentId,
+        }),
+      );
+      expect(notEffected.acceptanceOutcome).toBe('ACCEPTED_OBSERVATION');
+      const held = yield* evidence.accept(
+        gopayStatement({
+          amount: czk(100_000),
+          economicEffectKey: 'gopay:charge:n2',
+          factKind: 'COLLECTION_CONFIRMED',
+          operationId: collect.operationId,
+          paymentId: payment.paymentId,
+        }),
+      );
+      expect(held.acceptanceOutcome).not.toBe('ACCEPTED_OBSERVATION');
+      const attach = yield* attachOutcome(
+        evidence,
+        held.reconciliationCaseId ?? '',
+        held.observationId,
+        collect.operationId,
+      );
+      expect(attach).toBe('refused:payment_reconciliation_evidence_not_qualified');
+      expect(yield* outcomesOf(evidence, payment.paymentId)).not.toContain('EFFECT_CONFIRMED');
+    }),
+  );
+
+  suite.effect('#1151 a receipt whose COLLECT no longer holds the attached outcome does not count as accounted', () =>
+    Effect.gen(function* staleAttachmentNotAccounted() {
+      const ctx = yield* scenario();
+      const { evidence } = ctx;
+      yield* configureGopay(evidence);
+      const payment = yield* evidence.createPayment();
+      // The receipt arrives before any COLLECT exists, so it is held as debt of this Payment.
+      const held = yield* evidence.accept(
+        gopayStatement({
+          amount: czk(100_000),
+          economicEffectKey: 'gopay:payment:stale-1',
+          factKind: 'COLLECTION_CONFIRMED',
+          paymentId: payment.paymentId,
+        }),
+      );
+      expect(held).toMatchObject({ acceptanceOutcome: 'HELD_UNRESOLVED', paymentId: payment.paymentId });
+      const collect = yield* evidence.startOperation({
+        amountMinor: 100_000,
+        operationKey: 'collect-1',
+        paymentId: payment.paymentId,
+      });
+      yield* evidence.decide({
+        caseId: held.reconciliationCaseId ?? '',
+        decision: { _tag: 'ATTACH_EVIDENCE', observationId: held.observationId, operationId: collect.operationId },
+        reason: 'Bank statement proves the collection',
+      });
+      expect(yield* outcomesOf(evidence, payment.paymentId)).toEqual(['EFFECT_CONFIRMED']);
+      // The COLLECT is put in CONFLICT: the attached outcome no longer stands, so the receipt is unaccounted.
+      yield* evidence.accept(
+        gopayStatement({
+          factKind: 'COLLECTION_NOT_EFFECTED',
+          operationId: collect.operationId,
+          paymentId: payment.paymentId,
+        }),
+      );
+      expect(yield* outcomesOf(evidence, payment.paymentId)).toEqual(['CONFLICT']);
+      const closed = yield* refusalOrAccepted(
+        evidence.decide({
+          caseId: held.reconciliationCaseId ?? '',
+          decision: { _tag: 'CLOSE_CASE', evidenceRef: 'operator-note' },
+          reason: 'Close the held receipt',
+        }),
+      );
+      expect(closed).toBe('payment_reconciliation_obligation_unresolved');
+    }),
+  );
+
+  suite.effect(
+    '#1151 a misfiled correction of a statement of another Payment has a governed exit and leaves that statement intact',
+    () =>
+      Effect.gen(function* misfiledCorrectionCloses() {
+        const ctx = yield* scenario();
+        const { evidence } = ctx;
+        yield* configureGopay(evidence);
+        const payment = yield* evidence.createPayment();
+        const held = yield* evidence.accept(
+          gopayStatement({
+            amount: czk(100_000),
+            economicEffectKey: 'gopay:payment:misfiled-1',
+            factKind: 'COLLECTION_CONFIRMED',
+            paymentId: payment.paymentId,
+          }),
+        );
+        const collect = yield* evidence.startOperation({
+          amountMinor: 100_000,
+          operationKey: 'collect-1',
+          paymentId: payment.paymentId,
+        });
+        yield* evidence.decide({
+          caseId: held.reconciliationCaseId ?? '',
+          decision: { _tag: 'ATTACH_EVIDENCE', observationId: held.observationId, operationId: collect.operationId },
+          reason: 'Bank statement proves the collection',
+        });
+        const other = yield* evidence.createPayment();
+        expect(other.paymentId).not.toBe(payment.paymentId);
+        const misfiled = yield* evidence.accept(
+          gopayStatement({
+            correctsObservationId: held.observationId,
+            factKind: 'SOURCE_CORRECTION',
+            paymentId: other.paymentId,
+          }),
+        );
+        expect(misfiled.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        const closed = yield* refusalOrAccepted(
+          evidence.decide({
+            caseId: misfiled.reconciliationCaseId ?? '',
+            decision: { _tag: 'CLOSE_CASE', evidenceRef: 'misfiled-correction' },
+            reason: 'Close the misfiled correction',
+          }),
+        );
+        expect(closed).toBe('ACCEPTED');
+        expect(yield* outcomesOf(evidence, payment.paymentId)).toEqual(['EFFECT_CONFIRMED']);
+      }),
+  );
+
+  suite.effect(
+    '#1150 attaching a held cancellation confirmation never re-confirms it beside its confirmed collection',
+    () =>
+      Effect.gen(function* attachCancelBesideConfirmedCollection() {
+        const ctx = yield* scenario();
+        const { evidence } = ctx;
+        const { cancel, collect, paymentId } = yield* cancelledCollect(ctx);
+        yield* evidence.accept(
+          gopayStatement({
+            amount: czk(100_000),
+            economicEffectKey: 'gopay:payment:f1-collect',
+            factKind: 'COLLECTION_CONFIRMED',
+            operationId: collect.operationId,
+            paymentId,
+          }),
+        );
+        const cancelled = yield* evidence.accept(
+          gopayStatement({ factKind: 'CANCEL_CONFIRMED', operationId: cancel.operationId, paymentId }),
+        );
+        expect(cancelled).toMatchObject({ acceptanceOutcome: 'CONFLICT', interpretation: 'CONFLICT' });
+        const outcome = yield* attachOutcome(
+          evidence,
+          cancelled.reconciliationCaseId ?? '',
+          cancelled.observationId,
+          cancel.operationId,
+        );
+        expect(outcome).toMatch(/^refused:/u);
+        expect(yield* evidence.coverage(paymentId)).toMatch(/^Held/u);
+      }),
+  );
+
+  suite.effect(
+    '#1150 attaching a held collection confirmation never re-confirms it beside its confirmed cancellation',
+    () =>
+      Effect.gen(function* attachCollectBesideConfirmedCancel() {
+        const ctx = yield* scenario();
+        const { evidence } = ctx;
+        const { cancel, collect, paymentId } = yield* cancelledCollect(ctx);
+        yield* evidence.accept(
+          gopayStatement({ factKind: 'CANCEL_CONFIRMED', operationId: cancel.operationId, paymentId }),
+        );
+        const late = yield* evidence.accept(
+          gopayStatement({
+            amount: czk(100_000),
+            economicEffectKey: 'gopay:payment:f2-late',
+            factKind: 'COLLECTION_CONFIRMED',
+            operationId: collect.operationId,
+            paymentId,
+          }),
+        );
+        expect(late).toMatchObject({ acceptanceOutcome: 'CONFLICT', interpretation: 'CONFLICT' });
+        const outcome = yield* attachOutcome(
+          evidence,
+          late.reconciliationCaseId ?? '',
+          late.observationId,
+          collect.operationId,
+        );
+        expect(outcome).toMatch(/^refused:/u);
+        expect(yield* evidence.coverage(paymentId)).toMatch(/^Held/u);
+      }),
+  );
+
+  suite.effect('#1150 a contradictory cancellation pair never closes into Held coverage with no open case', () =>
+    Effect.gen(function* attachThenCloseLeavesNoExit() {
+      const ctx = yield* scenario();
+      const { evidence } = ctx;
+      const { cancel, collect, paymentId } = yield* cancelledCollect(ctx);
+      yield* evidence.accept(
+        gopayStatement({
+          amount: czk(100_000),
+          economicEffectKey: 'gopay:payment:f1b-collect',
+          factKind: 'COLLECTION_CONFIRMED',
+          operationId: collect.operationId,
+          paymentId,
+        }),
+      );
+      const cancelled = yield* evidence.accept(
+        gopayStatement({ factKind: 'CANCEL_CONFIRMED', operationId: cancel.operationId, paymentId }),
+      );
+      const caseId = cancelled.reconciliationCaseId ?? '';
+      const attach = yield* attachOutcome(evidence, caseId, cancelled.observationId, cancel.operationId);
+      const closed = yield* refusalOrAccepted(
+        evidence.decide({
+          caseId,
+          decision: { _tag: 'CLOSE_CASE', evidenceRef: 'operator-note' },
+          reason: 'Operator closes the case after attaching',
+        }),
+      );
+      const debt = yield* evidence.debt({ paymentId });
+      const coverage = yield* evidence.coverage(paymentId);
+      const heldWithoutCase = coverage.startsWith('Held') && debt.openCases.length === 0;
+      expect(attach).toMatch(/^refused:/u);
+      // The cancellation stays CONFLICT, so its case cannot close and Held coverage keeps its open case.
+      expect(closed).toBe('payment_reconciliation_obligation_unresolved');
+      expect(heldWithoutCase).toBe(false);
+    }),
+  );
+
+  suite.effect(
+    '#1150 an unattributed prior return held on the collection has a governed exit that counts it once',
+    () =>
+      Effect.gen(function* priorReturnExitRefundExecution() {
+        yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
+        const refundCase = yield* newRefundCase({ amountMinor: 100_000, collected: true });
+        const held = yield* priorReturnOnCollection(refundCase, 'REFUND_EXECUTION', 'gopay:refund:9');
+        expect(held.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+        yield* expectGovernedExit(refundCase, held);
+      }),
+  );
+
+  suite.effect('#1150 the same held prior return on the GATEWAY_OUTCOME family has a governed exit too', () =>
+    Effect.gen(function* priorReturnExitGatewayOutcome() {
+      yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
+      const refundCase = yield* newRefundCase({ amountMinor: 100_000, collected: true });
+      const held = yield* priorReturnOnCollection(refundCase, 'GATEWAY_OUTCOME', 'gopay:refund:gw-40');
+      expect(held.acceptanceOutcome).toBe('HELD_UNRESOLVED');
+      yield* expectGovernedExit(refundCase, held);
+    }),
+  );
+
+  suite.effect('#1150 a held return against a collection that is not proven collected cannot be closed', () =>
     Effect.gen(function* returnWithoutEstablishedCollection() {
       const refundCase = yield* newRefundCase({ amountMinor: 100_000, collected: false });
       const held = yield* priorReturnOnCollection(refundCase, 'GATEWAY_OUTCOME', 'gopay:refund:no-collection');
@@ -661,11 +656,9 @@ it.live('#1150 a held return against a collection that is not proven collected c
       // No established collection accounts for returned money: the debt stays open.
       expect(yield* closeHeldReturn(refundCase, held)).toBe('payment_reconciliation_obligation_unresolved');
     }),
-  ),
-);
+  );
 
-it.live('#1150 held returns that together exceed the collection cannot be closed', () =>
-  native(
+  suite.effect('#1150 held returns that together exceed the collection cannot be closed', () =>
     Effect.gen(function* returnsExceedCollection() {
       const refundCase = yield* newRefundCase({ amountMinor: 100_000, collected: true });
       const first = yield* priorReturnOnCollection(refundCase, 'GATEWAY_OUTCOME', 'gopay:refund:over-1');
@@ -686,5 +679,5 @@ it.live('#1150 held returns that together exceed the collection cannot be closed
         expect(yield* closeHeldReturn(refundCase, held)).toBe('payment_reconciliation_obligation_unresolved');
       }
     }),
-  ),
-);
+  );
+});

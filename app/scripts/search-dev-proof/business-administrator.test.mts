@@ -1,11 +1,11 @@
-import { Effect, Option, Redacted, Result, Schema } from 'effect';
+import { Layer, Effect, Option, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 import { openShellClient } from '../search-local/session.mts';
 import { bootstrapBusinessAdministrator } from './business-administrator.mts';
 import { PortalPersonSchema } from './customers.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 const id = (n: number) => `b0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -217,8 +217,8 @@ const exercise = (mode = 'ok') =>
       const checks = yield* (yield* ProofRecorder).checks;
       return { checks, installed: receipts.size, keys, paths, replay, requests, result };
     }).pipe(
-      Effect.provide(ProofRecorderLive),
-      Effect.provide(FetchHttpClient.layer),
+      Effect.provideServiceEffect(ProofRecorder, proofRecorder),
+      Effect.provideContext(yield* Layer.build(FetchHttpClient.layer)),
       Effect.provideService(FetchHttpClient.Fetch, send),
     );
   });

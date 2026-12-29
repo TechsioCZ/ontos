@@ -1,4 +1,4 @@
-import { Effect, Fiber, Layer, Option, Stream } from 'effect';
+import { Context, Effect, Fiber, Layer, Option, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -42,7 +42,7 @@ it('filters a change by tenant, legal entity and the module APIs the session may
 });
 
 /** A hub over a tail that records its sink, so tests publish exactly as the database listener would. */
-const recordingHub = () => {
+const recordingHub = Effect.gen(function* recordingHub() {
   const sinks: LiveChangeSink[] = [];
   const starts = { count: 0 };
   const layer = LiveChangeHubLive.pipe(
@@ -57,21 +57,18 @@ const recordingHub = () => {
     ),
   );
   const sink = () => sinks.at(0) ?? { publish: () => Effect.void, resetAll: Effect.void };
-  return { layer, sink, starts };
-};
-
-const open = (connectionScope: LiveScope, lastEventId: Option.Option<string> = Option.none()) =>
-  LiveChangeHub.pipe(
-    Effect.flatMap((hub) => hub.subscribe(connectionScope, lastEventId)),
-    Effect.map(Option.getOrElse(() => Stream.empty)),
-  );
+  const hub = Context.get(yield* Layer.build(layer), LiveChangeHub);
+  const open = (connectionScope: LiveScope, lastEventId: Option.Option<string> = Option.none()) =>
+    hub.subscribe(connectionScope, lastEventId).pipe(Effect.map(Option.getOrElse(() => Stream.empty)));
+  return { hub, open, sink, starts };
+});
 
 /** Lets forked readers register their timers before the clock moves. */
 const advance = (millis: number) => TestClock.adjust('1 millis').pipe(Effect.andThen(TestClock.adjust(millis)));
 
-it.effect('coalesces changes per connection into one frame without data', () => {
-  const { layer, sink, starts } = recordingHub();
-  return Effect.gen(function* coalesce() {
+it.effect('coalesces changes per connection into one frame without data', () =>
+  Effect.gen(function* coalesce() {
+    const { open, sink, starts } = yield* recordingHub;
     const frames = yield* open(scope());
     const collected = yield* frames.pipe(Stream.take(2), Stream.runCollect, Effect.forkChild);
     yield* TestClock.adjust('1 millis');
@@ -83,12 +80,12 @@ it.effect('coalesces changes per connection into one frame without data', () => 
     const output = [...(yield* Fiber.join(collected))];
     expect(output[0]).toMatch(/^retry: \d+\n(?:id: [0-9a-z]+\.0\n)?: connected\n\n$/u);
     expect(output[1]).toMatch(/^id: [0-9a-z]+\.3\nevent: change\ndata: crm,sales-pipeline\n\n$/u);
-  }).pipe(Effect.provide(layer));
-});
+  }),
+);
 
-it.effect('sends one reset after missed notifications and a heartbeat while idle', () => {
-  const { layer, sink } = recordingHub();
-  return Effect.gen(function* reset() {
+it.effect('sends one reset after missed notifications and a heartbeat while idle', () =>
+  Effect.gen(function* reset() {
+    const { open, sink } = yield* recordingHub;
     const frames = yield* open(scope());
     const collected = yield* frames.pipe(Stream.take(3), Stream.runCollect, Effect.forkChild);
     yield* TestClock.adjust('1 millis');
@@ -101,12 +98,12 @@ it.effect('sends one reset after missed notifications and a heartbeat while idle
       'id: 2\nevent: reset\ndata: all\n\n',
       'id: 2\n: ping\n\n',
     ]);
-  }).pipe(Effect.provide(layer));
-});
+  }),
+);
 
-it.effect('resumes a cut stream from its Last-Event-ID, and resets one it cannot account for', () => {
-  const { layer, sink } = recordingHub();
-  return Effect.gen(function* resume() {
+it.effect('resumes a cut stream from its Last-Event-ID, and resets one it cannot account for', () =>
+  Effect.gen(function* resume() {
+    const { open, sink } = yield* recordingHub;
     const first = yield* open(scope()).pipe(
       Effect.flatMap((frames) => frames.pipe(Stream.take(1), Stream.runCollect, Effect.forkChild)),
     );
@@ -130,19 +127,19 @@ it.effect('resumes a cut stream from its Last-Event-ID, and resets one it cannot
     yield* advance(1);
     yield* advance(300);
     expect([...(yield* Fiber.join(foreign))].at(1)).toMatch(/event: reset\ndata: all/u);
-  }).pipe(Effect.provide(layer));
-});
+  }),
+);
 
-it.effect('shares one change tail and evicts the oldest connection beyond 32 per principal', () => {
-  const { layer, starts } = recordingHub();
-  return Effect.gen(function* limits() {
+it.effect('shares one change tail and evicts the oldest connection beyond 32 per principal', () =>
+  Effect.gen(function* limits() {
+    const { hub, open, starts } = yield* recordingHub;
     const connections = yield* Effect.forEach(
       Array.from({ length: 33 }, (_, index) => index),
       () => open(scope()).pipe(Effect.flatMap((frames) => Stream.runDrain(frames).pipe(Effect.forkChild))),
       { concurrency: 1 },
     );
     yield* advance(1);
-    const hub = yield* LiveChangeHub;
+
     expect(starts.count).toBe(1);
     expect(yield* hub.connections).toBe(32);
     expect(connections.at(0)?.pollUnsafe()).toBeDefined();
@@ -153,16 +150,16 @@ it.effect('shares one change tail and evicts the oldest connection beyond 32 per
     );
     yield* advance(1);
     expect(yield* hub.connections).toBe(33);
-  }).pipe(Effect.provide(layer));
-});
+  }),
+);
 
-it.effect('ends a connection after its maximum age so the browser reconnects with a fresh scope', () => {
-  const { layer } = recordingHub();
-  return Effect.gen(function* maxAge() {
+it.effect('ends a connection after its maximum age so the browser reconnects with a fresh scope', () =>
+  Effect.gen(function* maxAge() {
+    const { hub, open } = yield* recordingHub;
     const frames = yield* open(scope());
     const drained = yield* Stream.runDrain(frames).pipe(Effect.forkChild);
     yield* advance(600_000);
     yield* Fiber.join(drained);
-    expect(yield* LiveChangeHub.pipe(Effect.flatMap((hub) => hub.connections))).toBe(0);
-  }).pipe(Effect.provide(layer));
-});
+    expect(yield* hub.connections).toBe(0);
+  }),
+);

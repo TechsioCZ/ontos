@@ -1,6 +1,5 @@
 import { Config, DateTime, Effect, Redacted, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -53,7 +52,7 @@ const cleanupAuditRows = (fixture: AuditFixture) =>
 
 const makeFixture = Effect.fn('CommercePortalAuthAuditIntegration.makeFixture')(function* makeFixtureEffect(
   caseName: string,
-): Effect.fn.Return<AuditFixture, unknown, Scope.Scope> {
+) {
   const connectionString = yield* DATABASE_URL;
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(connectionString),
@@ -104,58 +103,54 @@ const rowsForProviderSubject = (fixture: AuditFixture) =>
     .where(eq(portalAuthAuditEvent.providerSubjectId, fixture.providerSubjectId));
 
 it.live('leaves exactly one durable row for a refused sign-in, without the attempted address', () =>
-  Effect.scoped(
-    Effect.gen(function* signInFailureProof() {
-      const fixture = yield* makeFixture('sign-in');
-      yield* fixture.recorder.record(
-        commercePortalAuthSignInAuditEvent({
-          occurredAt: fixture.now,
-          outcome: 'AUTHENTICATION_FAILED',
-          subjectDigest: fixture.subjectDigest,
-        }),
-      );
+  Effect.gen(function* signInFailureProof() {
+    const fixture = yield* makeFixture('sign-in');
+    yield* fixture.recorder.record(
+      commercePortalAuthSignInAuditEvent({
+        occurredAt: fixture.now,
+        outcome: 'AUTHENTICATION_FAILED',
+        subjectDigest: fixture.subjectDigest,
+      }),
+    );
 
-      const rows = yield* rowsForSubjectDigest(fixture);
-      expect(rows).toStrictEqual([
-        {
-          eventType: 'commerce.portal-auth.session-sign-in-failed.v1',
-          operation: 'sign-in',
-          outcome: 'authentication_failed',
-          providerSubjectId: null,
-          schemaVersion: COMMERCE_PORTAL_AUTH_AUDIT_SCHEMA_VERSION,
-          sessionRef: null,
-          subjectDigest: fixture.subjectDigest,
-        },
-      ]);
-    }),
-  ),
+    const rows = yield* rowsForSubjectDigest(fixture);
+    expect(rows).toStrictEqual([
+      {
+        eventType: 'commerce.portal-auth.session-sign-in-failed.v1',
+        operation: 'sign-in',
+        outcome: 'authentication_failed',
+        providerSubjectId: null,
+        schemaVersion: COMMERCE_PORTAL_AUTH_AUDIT_SCHEMA_VERSION,
+        sessionRef: null,
+        subjectDigest: fixture.subjectDigest,
+      },
+    ]);
+  }),
 );
 
 it.live('leaves exactly one durable row for a completed recovery, keyed by the provider subject', () =>
-  Effect.scoped(
-    Effect.gen(function* recoveryCompletionProof() {
-      const fixture = yield* makeFixture('recovery');
-      yield* fixture.recorder.record({
+  Effect.gen(function* recoveryCompletionProof() {
+    const fixture = yield* makeFixture('recovery');
+    yield* fixture.recorder.record({
+      eventType: 'commerce.portal-auth.recovery-completed.v1',
+      occurredAt: fixture.now,
+      operation: 'reset-password',
+      outcome: 'success',
+      providerSubjectId: fixture.providerSubjectId,
+    });
+
+    const rows = yield* rowsForProviderSubject(fixture);
+    expect(rows).toStrictEqual([
+      {
         eventType: 'commerce.portal-auth.recovery-completed.v1',
-        occurredAt: fixture.now,
         operation: 'reset-password',
         outcome: 'success',
         providerSubjectId: fixture.providerSubjectId,
-      });
-
-      const rows = yield* rowsForProviderSubject(fixture);
-      expect(rows).toStrictEqual([
-        {
-          eventType: 'commerce.portal-auth.recovery-completed.v1',
-          operation: 'reset-password',
-          outcome: 'success',
-          providerSubjectId: fixture.providerSubjectId,
-          schemaVersion: COMMERCE_PORTAL_AUTH_AUDIT_SCHEMA_VERSION,
-          subjectDigest: null,
-        },
-      ]);
-    }),
-  ),
+        schemaVersion: COMMERCE_PORTAL_AUTH_AUDIT_SCHEMA_VERSION,
+        subjectDigest: null,
+      },
+    ]);
+  }),
 );
 
 /**
@@ -196,11 +191,7 @@ const revocationEvent = (
 };
 
 const makeSessionAuditFixture = Effect.fn('CommercePortalAuthAuditIntegration.makeSessionFixture')(
-  function* makeSessionAuditFixtureEffect(): Effect.fn.Return<
-    SessionAuditFixture,
-    unknown,
-    Scope.Scope | SecureRandom.SecureRandom
-  > {
+  function* makeSessionAuditFixtureEffect() {
     const connectionString = yield* DATABASE_URL;
     const configuration = yield* parseCommercePortalAuthConfig({
       COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(connectionString),
@@ -251,12 +242,12 @@ const makeSessionAuditFixture = Effect.fn('CommercePortalAuthAuditIntegration.ma
       sessionRows: () =>
         database.executor.select({ id: session.id }).from(session).where(eq(session.id, sessionId)).pipe(Effect.orDie),
       store: makeCommercePortalAuthSessionStore(database.executor, yield* SecureRandom.SecureRandom),
-    };
+    } satisfies SessionAuditFixture;
   },
 );
 
-it.live('rolls a revocation back when PostgreSQL refuses its audit row', () =>
-  Effect.scoped(
+it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
+  suite.effect('rolls a revocation back when PostgreSQL refuses its audit row', () =>
     Effect.gen(function* revocationRollsBackWithoutEvidence() {
       const fixture = yield* makeSessionAuditFixture();
 
@@ -275,11 +266,9 @@ it.live('rolls a revocation back when PostgreSQL refuses its audit row', () =>
       expect(yield* fixture.sessionRows()).toStrictEqual([{ id: fixture.sessionId }]);
       expect(yield* fixture.auditRows()).toStrictEqual([]);
     }),
-  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+  );
 
-it.live('commits a revocation and exactly one audit row together', () =>
-  Effect.scoped(
+  suite.effect('commits a revocation and exactly one audit row together', () =>
     Effect.gen(function* revocationCommitsWithEvidence() {
       const fixture = yield* makeSessionAuditFixture();
 
@@ -294,5 +283,5 @@ it.live('commits a revocation and exactly one audit row together', () =>
         { eventType: 'commerce.portal-auth.session-revoked.v1', operation: 'revoke' },
       ]);
     }),
-  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+  );
+});

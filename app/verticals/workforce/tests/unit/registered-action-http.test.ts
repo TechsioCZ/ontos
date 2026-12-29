@@ -69,7 +69,7 @@ it.effect(
         const command = { _tag: 'UpdateEmployee', id, patch: { department: 'Pending' } } as const;
         const statuses: number[] = [];
         const receipt = yield* executeUpdateEmployeeWithAuthorization(
-          Schema.decodeUnknownSync(UpdateEmployeePayloadSchema)({ command, expectedRevision: 1 }),
+          yield* Schema.decodeUnknownEffect(UpdateEmployeePayloadSchema)({ command, expectedRevision: 1 }),
           yield* authorization,
           'pending-update',
           {

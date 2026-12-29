@@ -1,9 +1,7 @@
-// @effect-diagnostics strictEffectProvide:off -- Test-owned scripted database entrypoint; expires: 2026-12-31.
 import { PgClient } from '@effect/sql-pg';
 import type { AnyRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Layer, Redacted, Scope } from 'effect';
-import type { Context } from 'effect';
+import { Context, Effect, Layer, Redacted, Scope } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import type { SqlError } from 'effect/sql/SqlError';
 
@@ -25,38 +23,29 @@ export interface ScriptedDatabaseRoleOptions {
   readonly currentRole?: string | null;
 }
 
+/** The caller owns the client and keeps its scope open until its tests finish. */
+export const makeTestDatabaseFromClient = <Relations extends AnyRelations>(
+  client: PgClient.PgClient,
+  relations: Relations,
+) => makeWithDefaults({ relations }).pipe(Effect.provideService(PgClient.PgClient, client));
+
 /** Scripted SQL connection fixture; Drizzle and Effect own query and transaction execution. */
 /** Behind the same pool guard as the production Core database. */
 export const makeTestDatabase = (
   execute: (sql: string, params: readonly unknown[]) => Effect.Effect<readonly object[], SqlError>,
   options: ScriptedDatabaseRoleOptions = {},
 ) =>
-  PgClient.PgClient.pipe(
-    Effect.service,
-    Effect.flatMap((client) =>
-      makeWithDefaults({ relations: coreRelations }).pipe(
-        Effect.provideService(PgClient.PgClient, guardPoolAcquisition(client)),
+  Effect.gen(function* scriptedDatabase() {
+    const services = yield* Effect.succeed(
+      testSqlConnection((statement, params) =>
+        statement === 'select current_user::text as role' && options.currentRole !== null
+          ? Effect.succeed([{ role: options.currentRole ?? 'ontos_runtime' }])
+          : execute(statement, params),
       ),
-    ),
-    Effect.provide(
-      scriptedPgClientLayer(
-        Effect.succeed(
-          testSqlConnection((statement, params) =>
-            statement === 'select current_user::text as role' && options.currentRole !== null
-              ? Effect.succeed([{ role: options.currentRole ?? 'ontos_runtime' }])
-              : execute(statement, params),
-          ),
-        ),
-      ).pipe(Layer.provideMerge(Reactivity.layer)),
-    ),
-    Effect.scoped,
-  );
-
-/** The caller owns the client and keeps its scope open until its tests finish. */
-export const makeTestDatabaseFromClient = <Relations extends AnyRelations>(
-  client: PgClient.PgClient,
-  relations: Relations,
-) => makeWithDefaults({ relations }).pipe(Effect.provideService(PgClient.PgClient, client));
+    ).pipe(scriptedPgClientLayer, Layer.provideMerge(Reactivity.layer), Layer.build);
+    const client = guardPoolAcquisition(Context.get(services, PgClient.PgClient));
+    return yield* makeTestDatabaseFromClient(client, coreRelations).pipe(Effect.provideContext(services));
+  }).pipe(Effect.scoped);
 
 export type TestDatabaseFromClient<Relations extends AnyRelations> = Effect.Success<
   ReturnType<typeof makeTestDatabaseFromClient<Relations>>

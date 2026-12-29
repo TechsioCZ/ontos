@@ -21,57 +21,60 @@ const inquiry = {
   requestId: "71000000-0000-4000-8000-000000000099",
 };
 const tenantId = "71000000-0000-4000-8000-000000000098";
-const inquiryOwner = () => {
-  let mints = 0;
-  const writes: (typeof SubmitStorefrontInquiryPayloadSchema.Type)[] = [];
-  const mint = HttpRouter.add(
-    "POST",
-    TOKEN_PATH,
-    Effect.sync(() => {
-      mints += 1;
-      return HttpServerResponse.jsonUnsafe({ access_token: TEST_ACCESS_TOKEN, expires_in: 3600 });
-    }),
-  );
-  const Routed = Schema.Struct({
-    description: Schema.optionalKey(Schema.String),
-    inquiry: Schema.Unknown,
-    title: Schema.String,
+const inquiryOwner = () =>
+  Effect.gen(function* startOwner() {
+    let mints = 0;
+    const writes: (typeof SubmitStorefrontInquiryPayloadSchema.Type)[] = [];
+    const mint = HttpRouter.add(
+      "POST",
+      TOKEN_PATH,
+      Effect.sync(() => {
+        mints += 1;
+        return HttpServerResponse.jsonUnsafe({ access_token: TEST_ACCESS_TOKEN, expires_in: 3600 });
+      }),
+    );
+    const Routed = Schema.Struct({
+      description: Schema.optionalKey(Schema.String),
+      inquiry: Schema.Unknown,
+      title: Schema.String,
+    });
+    const action = HttpRouter.add(
+      "POST",
+      `${STOREFRONT_API_PATH}/inquiries`,
+      Effect.gen(function* submitGovernedInquiry() {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const { inquiry: storefrontInquiry, ...task } = yield* Schema.decodeUnknownEffect(Routed)(
+          yield* request.json,
+        );
+        const payload = yield* Schema.decodeUnknownEffect(SubmitStorefrontInquiryPayloadSchema)({
+          ...task,
+          storefrontInquiry,
+        });
+        writes.push(payload);
+        expect(request.headers.authorization).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
+        expect(request.headers["idempotency-key"]).toBe(`n1-inquiry-${inquiry.requestId}`);
+        return HttpServerResponse.jsonUnsafe(
+          { requestId: payload.storefrontInquiry.requestId, taskId: "saved-task" },
+          { status: 201 },
+        );
+      }).pipe(Effect.orDie),
+    );
+    yield* Layer.build(
+      ownerServer(
+        Layer.merge(mint, action),
+        {
+          ...storefrontClientEnvironment,
+          ONTOS_STOREFRONT_LEGAL_ENTITY_ID: "71000000-0000-4000-8000-000000000099",
+          ONTOS_STOREFRONT_TENANT_ID: tenantId,
+        },
+        { governed: false },
+      ),
+    );
+    return {
+      mints: () => mints,
+      writes,
+    };
   });
-  const action = HttpRouter.add(
-    "POST",
-    `${STOREFRONT_API_PATH}/inquiries`,
-    Effect.gen(function* submitGovernedInquiry() {
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const { inquiry: storefrontInquiry, ...task } = yield* Schema.decodeUnknownEffect(Routed)(
-        yield* request.json,
-      );
-      const payload = yield* Schema.decodeUnknownEffect(SubmitStorefrontInquiryPayloadSchema)({
-        ...task,
-        storefrontInquiry,
-      });
-      writes.push(payload);
-      expect(request.headers.authorization).toBe(`Bearer ${TEST_ACCESS_TOKEN}`);
-      expect(request.headers["idempotency-key"]).toBe(`n1-inquiry-${inquiry.requestId}`);
-      return HttpServerResponse.jsonUnsafe(
-        { requestId: payload.storefrontInquiry.requestId, taskId: "saved-task" },
-        { status: 201 },
-      );
-    }).pipe(Effect.orDie),
-  );
-  return {
-    layer: ownerServer(
-      Layer.merge(mint, action),
-      {
-        ...storefrontClientEnvironment,
-        ONTOS_STOREFRONT_LEGAL_ENTITY_ID: "71000000-0000-4000-8000-000000000099",
-        ONTOS_STOREFRONT_TENANT_ID: tenantId,
-      },
-      { governed: false },
-    ),
-    mints: () => mints,
-    writes,
-  };
-};
 
 const chunkedRequest = (bytes: Uint8Array) => {
   let offset = 0;
@@ -111,9 +114,9 @@ const chunkedRequest = (bytes: Uint8Array) => {
 
 it.live(
   "rejects chunked UTF-8 ingress overflow before native owner admission or Action dispatch",
-  () => {
-    const owner = inquiryOwner();
-    return Effect.gen(function* rejectChunkedOverflow() {
+  () =>
+    Effect.gen(function* rejectChunkedOverflow() {
+      const owner = yield* inquiryOwner();
       const base = JSON.stringify({ ...inquiry, name: "ž" });
       const body = base.replace("ž", `${" ".repeat(INGRESS_BYTES - base.length)}ž`);
       const bytes = new TextEncoder().encode(body);
@@ -126,13 +129,12 @@ it.live(
       expect(incoming.cancelled()).toBe(true);
       expect(owner.mints()).toBe(0);
       expect(owner.writes).toEqual([]);
-    }).pipe(Effect.provide(owner.layer));
-  },
+    }),
 );
 
-it.live("accepts exactly the ingress byte limit and confirms the one native inquiry Action", () => {
-  const owner = inquiryOwner();
-  return Effect.gen(function* exactChunkedLimit() {
+it.live("accepts exactly the ingress byte limit and confirms the one native inquiry Action", () =>
+  Effect.gen(function* exactChunkedLimit() {
+    const owner = yield* inquiryOwner();
     const base = JSON.stringify(inquiry);
     const incoming = chunkedRequest(
       new TextEncoder().encode(`${base}${" ".repeat(INGRESS_BYTES - base.length)}`),
@@ -155,5 +157,5 @@ it.live("accepts exactly the ingress byte limit and confirms the one native inqu
         title: expect.stringMatching(/\S/u),
       },
     ]);
-  }).pipe(Effect.provide(owner.layer));
-});
+  }),
+);

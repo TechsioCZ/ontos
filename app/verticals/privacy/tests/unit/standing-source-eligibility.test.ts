@@ -17,7 +17,7 @@ import {
   originalAdmissionCustodyFromClaims,
 } from '@app/shared-contracts';
 import { NodeCrypto } from '@effect/platform-node';
-import { ConfigProvider, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
+import { Context, ConfigProvider, Effect, Layer, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
@@ -406,7 +406,7 @@ const checkPreparedSubject = Effect.fn('Privacy.testPreparedSubject')(function* 
     invocationId: '10000000-0000-4000-8000-000000000022',
     preparationId: '10000000-0000-4000-8000-000000000023',
   };
-  const request = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+  const request = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
     ...intake,
     preparation,
     source: { ...membership, occurrenceId: 'occurrence:membership' },
@@ -439,20 +439,25 @@ const checkPreparedSubject = Effect.fn('Privacy.testPreparedSubject')(function* 
     }
     return Effect.succeed([]);
   });
-  const layer = scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer));
+  const database = yield* Layer.build(
+    scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
+  );
   const lookup = (caller: OperationalScope, candidate = preparation) =>
     withStandingScope(caller, (scoped) =>
       sourceProcessingAuthorizationRepositoryForScope(scoped, caller).pipe(
         Effect.flatMap((repo) => repo.preparedSubject(membership, candidate)),
       ),
-    ).pipe(Effect.provide(layer));
+    ).pipe(Effect.provideContext(database));
   const native = nativeIntakeScope(request);
   const required = yield* withStandingScope(native, (scoped) =>
     sourceProcessingEligibilityServices(scoped, native).pipe(
       Effect.flatMap((current) => current.resolveSubject(request, intakeAuthorization.grants[0]?.targetAdmission)),
       Effect.catchTag('StandingProofRequired', ({ question }) => Effect.succeed(question)),
     ),
-  ).pipe(Effect.provide(layer), Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))));
+  ).pipe(
+    Effect.provideContext(database),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+  );
   expect(required).toEqual({ kind: 'membership', target: request.target });
   expect(yield* lookup(native)).toEqual(Option.some(assertedId));
   expect(yield* lookup(native, { ...preparation, bindingCommitment: 'a'.repeat(64) })).toEqual(Option.none());
@@ -469,7 +474,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
     Effect.gen(function* onwardProofs() {
       const source = { ...customerSource, recordId: oneSource.recordId };
       const target = { kind: 'RETAIL_CUSTOMER_PROFILE' as const, resourceId: receiverId };
-      const membership = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+      const membership = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
         ...intake,
         source: { ...intake.source, recordType: 'CUSTOMER_GROUP_MEMBERSHIP' },
         target,
@@ -527,13 +532,13 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
       expect(Predicate.isTagged(copy.subject, 'Assertion')).toBe(true);
       const registered = yield* profileSubjectDelegation(worker('commerce-customer-context'), target, requirement);
       expect(Predicate.isTagged(registered.subject, 'RegisteredAssertion')).toBe(true);
-      const organization = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+      const organization = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
         ...intake,
         organizationBusinessUse: 'GROUP_MEMBERSHIP',
         target: { kind: 'COUNTERPARTY_PURCHASING_PROFILE', resourceId: receiverId },
       });
       const caller = nativeIntakeScope(organization);
-      const profile = Schema.decodeUnknownSync(CustomerProfileOrganizationIcoFactsRequestSchema)({
+      const profile = yield* Schema.decodeUnknownEffect(CustomerProfileOrganizationIcoFactsRequestSchema)({
         profileRef: {
           moduleId: 'commerce.customer-context',
           resourceId: receiverId,
@@ -541,7 +546,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           tenantId: ids.tenantId,
         },
       });
-      const party = Schema.decodeUnknownSync(OrganizationRecordFactsRequestSchema)({
+      const party = yield* Schema.decodeUnknownEffect(OrganizationRecordFactsRequestSchema)({
         partyRef: {
           moduleId: 'party.registry',
           resourceId: ids.principalId,
@@ -573,7 +578,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
       const contactPointId = receiverId;
       const admittedRecord = { recordId: oneSource.recordId, source: customerSource };
       const native = nativeIntakeScope(
-        Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+        yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
           ...intake,
           describedSubjectSource: { ...customerSource, recordId: oneSource.recordId },
           source: { ...intake.source, recordId: 'contact:one' },
@@ -594,8 +599,9 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           });
         },
       });
-      const owner = yield* PrivacySubjectPartyOwner.pipe(
-        Effect.provide(PrivacySubjectPartyOwnerLive.pipe(Layer.provide(credentials))),
+      const owner = Context.get(
+        yield* Layer.build(PrivacySubjectPartyOwnerLive.pipe(Layer.provide(credentials))),
+        PrivacySubjectPartyOwner,
       );
       let calls = 0;
       const fakeFetch: typeof globalThis.fetch = async (input, init) => {
@@ -702,9 +708,9 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
         ],
       };
       const page = { routeKey: 'adminCustomers' };
-      const decode = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema);
-      const first = decode(evidence);
-      const second = decode({ ...evidence, source: { ...source, occurrenceId: 'another-occurrence' } });
+      const decode = Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema);
+      const first = yield* decode(evidence);
+      const second = yield* decode({ ...evidence, source: { ...source, occurrenceId: 'another-occurrence' } });
       const checkPage = (authority: OperationalScope, requests: readonly SourceProcessingEligibilityRequest[]) =>
         getReadHandler(sourceProcessingEligibilitySetRead)(
           { requests },
@@ -720,7 +726,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
       expect(yield* checkPage(batch, [first, second])).toEqual(['ALLOWED', 'ALLOWED']);
       expect(yield* checkPage(batch, [second, first])).toEqual(['DENIED', 'DENIED']);
       expect(yield* checkPage(batch, [first])).toEqual(['DENIED']);
-      const mixed = [first, decode({ ...evidence, source: { ...source, routeRef: receiverId } })];
+      const mixed = [first, yield* decode({ ...evidence, source: { ...source, routeRef: receiverId } })];
       expect(yield* checkPage(nativeIntakeScope({ requests: mixed }, page, 'party-registry'), mixed)).toEqual([
         'ALLOWED',
         'DENIED',
@@ -732,7 +738,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
         [{ ...evidence, operation: 'PROFILE_EXPORT', target: party }, 'party-registry'],
         [profile, 'commerce-customer-context'],
       ] as const) {
-        const request = decode(body);
+        const request = yield* decode(body);
         const caller = nativeIntakeScope(request, page, actor);
         const check = (authority: OperationalScope, current = grant, input = request) =>
           runSourceProcessingEligibility(input, { scope: authority, services: services([current]) }).pipe(
@@ -749,7 +755,8 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           'DENIED',
         );
         expect(
-          (yield* check(caller, grant, decode({ ...body, source: { ...source, recordId: 'client:two' } }))).outcome,
+          (yield* check(caller, grant, yield* decode({ ...body, source: { ...source, recordId: 'client:two' } })))
+            .outcome,
         ).toBe('DENIED');
         for (const wrong of [
           { ...page, routeCode: 'group' },
@@ -759,7 +766,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           expect((yield* check(nativeIntakeScope(request, wrong, actor))).outcome).toBe('DENIED');
         }
       }
-      const other = decode({
+      const other = yield* decode({
         ...profile,
         partySourceReference: { ...profile.partySourceReference, recordId: 'client:two' },
       });
@@ -878,19 +885,19 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
             nativeIntakeScope(intake, { routeKey: selectedGroup.routeKey }),
           )).outcome,
         ).toBe('DENIED');
-        const decode = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema);
-        const membership = decode({
+        const decode = Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema);
+        const membership = yield* decode({
           ...intake,
           source: { ...intake.source, recordType: 'CUSTOMER_GROUP_MEMBERSHIP' },
           target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'profile:one' },
         });
-        const contact = decode({
+        const contact = yield* decode({
           ...intake,
           describedSubjectSource: { ...customerSource, recordId: 'client:one' },
           source: { ...intake.source, recordId: 'contact:one' },
           target: { kind: 'PARTY_CONTACT_POINT', resourceId: 'contact-point:one' },
         });
-        const address = decode({
+        const address = yield* decode({
           ...contact,
           source: { ...intake.source, recordId: 'address:one' },
           target: { kind: 'RETAIL_CUSTOMER_PROFILE', resourceId: 'profile:one' },
@@ -913,7 +920,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
             resolveSubject: () =>
               Effect.succeed(Option.some({ admittedAs: 'CHILD' as const, otherSubjectIds: [], subjectId: assertedId })),
           };
-          const prepared = decode({ ...child, preparation });
+          const prepared = yield* decode({ ...child, preparation });
           expect(subjectOf(yield* check(child, current))).toBe(assertedId);
           expect(subjectOf(yield* check(prepared, current))).toBe(assertedId);
           expect(
@@ -938,13 +945,13 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           ).toBe('DENIED');
         }
         for (const wrong of [
-          decode({ ...membership, target: null }),
-          decode({ ...membership, describedSubjectSource: contact.describedSubjectSource }),
-          decode({
+          yield* decode({ ...membership, target: null }),
+          yield* decode({ ...membership, describedSubjectSource: contact.describedSubjectSource }),
+          yield* decode({
             ...contact,
             describedSubjectSource: { ...contact.describedSubjectSource, recordType: 'CUSTOMER_GROUP' },
           }),
-          decode({ ...intake, source: { ...intake.source, recordType: 'PRICE_GROUP' } }),
+          yield* decode({ ...intake, source: { ...intake.source, recordType: 'PRICE_GROUP' } }),
         ]) {
           expect(
             (yield* check(wrong, { ...services(), authorizations: () => Effect.die('invalid carrier reached policy') }))
@@ -978,7 +985,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
           ),
           operation: intake.operation,
         };
-        const policy = Schema.decodeUnknownSync(PrivacyApplicabilityPolicySchema)({
+        const policy = yield* Schema.decodeUnknownEffect(PrivacyApplicabilityPolicySchema)({
           ...company.policy,
           scopeKey: company.policy.scopeKey.replace(/:CREATE$/u, `:${intake.operation}`),
         });
@@ -1002,7 +1009,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
             kind: organizationBusinessUse === 'COMPANY_NAME' ? 'PARTY' : 'COUNTERPARTY_PURCHASING_PROFILE',
             resourceId: 'target:one',
           };
-          const request = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+          const request = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
             ...intake,
             organizationBusinessUse,
             target,
@@ -1240,7 +1247,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
         recordId: 'client:one',
         source: fixture.route,
       };
-      const grant = Schema.decodeUnknownSync(SourceProcessingGrantSchema)({
+      const grant = yield* Schema.decodeUnknownEffect(SourceProcessingGrantSchema)({
         allowTargetless: false,
         consumerModuleId: 'commerce.customer-context',
         operation: 'PROFILE_CREATE',
@@ -1366,7 +1373,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
     'keeps source subjects truthful and exact without Party identity or anonymous-session substitution',
     () =>
       Effect.gen(function* test() {
-        const record = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
+        const record = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)({
           createdAt: fixture.from,
           subject: { kind: 'SOURCE_ASSERTED', source: fixture.request.source },
           subjectRef: subjectRefOne,
@@ -1388,7 +1395,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
         const wire = { subject: record.subject, subjectRef: record.subjectRef };
         const decoded = yield* Schema.decodeUnknownEffect(CreatePrivacySubjectPayloadSchema)(wire);
         expect(yield* Schema.encodeEffect(CreatePrivacySubjectPayloadSchema)(decoded)).toEqual(wire);
-        const anonymous = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
+        const anonymous = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)({
           ...record,
           subject: {
             anonymousContext: {
@@ -1579,7 +1586,7 @@ it.layer(NodeCrypto.layerSecureRandom)('standing source processing authorization
 
   suite.effect('keeps a canonical organization business intent on its exact context, whatever the route grants', () =>
     Effect.gen(function* organizationIntent() {
-      const company = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+      const company = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
         consumerModuleId: 'integration.symmy',
         operation: 'CUSTOMER_SOURCE_INTAKE',
         organizationBusinessUse: 'COMPANY_NAME',

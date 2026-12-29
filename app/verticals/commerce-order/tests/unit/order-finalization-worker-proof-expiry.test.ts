@@ -1,4 +1,4 @@
-import { Effect, Option } from 'effect';
+import { Layer, Effect, Option } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it, rs } from 'effect-rstest';
 
@@ -62,8 +62,14 @@ const deliverAt = Effect.fn('test.deliverProofAt')(function* deliverProofAt(at: 
   transport.reply(recordOrderProofSetPath, answers.failedProgress);
   return transport;
 });
-const overHttp = (transport: ReturnType<typeof makeOrderOwnerTransport>) =>
-  ownerTransportLayer(async (input, init) => transport.answer(input, init));
+const proofOverHttp = (
+  transport: ReturnType<typeof makeOrderOwnerTransport>,
+  ...proof: Parameters<typeof orderProofWorkerLayer>
+) =>
+  Layer.provideMerge(
+    orderProofWorkerLayer(...proof),
+    ownerTransportLayer(async (input, init) => transport.answer(input, init)),
+  );
 const execute = OrderFinalizationWorker.pipe(Effect.flatMap((worker) => worker.execute(payload, context)));
 const revalidateUnavailable = () => rs.fn(() => Effect.fail(pricingTransportFailure()));
 const provenExpired = () => Effect.succeed(Option.some(expiredOrderQuotation));
@@ -74,8 +80,7 @@ describe('Order proof worker with an expired Quotation and no Confirmation', () 
       const transport = yield* deliverAt(afterExpiry, true);
       const revalidate = revalidateUnavailable();
       yield* execute.pipe(
-        Effect.provide(orderProofWorkerLayer(provenExpired, revalidate)),
-        Effect.provide(overHttp(transport)),
+        Effect.provideContext(yield* Layer.build(proofOverHttp(transport, provenExpired, revalidate))),
       );
       expect(revalidate).not.toHaveBeenCalled();
       const [completion, ...others] = transport.sentTo(recordOrderProofSetPath);
@@ -101,8 +106,7 @@ describe('Order proof worker with an expired Quotation and no Confirmation', () 
       const transport = yield* deliverAt(afterExpiry, true);
       transport.reply(recordOrderProofSetPath, lostOwnerResponse);
       yield* execute.pipe(
-        Effect.provide(orderProofWorkerLayer(provenExpired, revalidateUnavailable())),
-        Effect.provide(overHttp(transport)),
+        Effect.provideContext(yield* Layer.build(proofOverHttp(transport, provenExpired, revalidateUnavailable()))),
       );
       expect(transport.sentTo(recordOrderProofSetPath)).toHaveLength(1);
       expect(transport.sentTo(orderWorkPath)).toHaveLength(2);
@@ -113,8 +117,9 @@ describe('Order proof worker with an expired Quotation and no Confirmation', () 
       const transport = yield* deliverAt(afterExpiry, false);
       const revalidate = revalidateUnavailable();
       const failure = yield* execute.pipe(
-        Effect.provide(orderProofWorkerLayer(() => Effect.fail(pricingTransportFailure()), revalidate)),
-        Effect.provide(overHttp(transport)),
+        Effect.provideContext(
+          yield* Layer.build(proofOverHttp(transport, () => Effect.fail(pricingTransportFailure()), revalidate)),
+        ),
         Effect.flip,
       );
       expect(failure.code).toBe('order_commitment_unavailable');
@@ -127,8 +132,9 @@ describe('Order proof worker with an expired Quotation and no Confirmation', () 
       const transport = yield* deliverAt(afterExpiry, false);
       const revalidate = revalidateUnavailable();
       const failure = yield* execute.pipe(
-        Effect.provide(orderProofWorkerLayer(() => Effect.succeed(Option.none()), revalidate)),
-        Effect.provide(overHttp(transport)),
+        Effect.provideContext(
+          yield* Layer.build(proofOverHttp(transport, () => Effect.succeed(Option.none()), revalidate)),
+        ),
         Effect.flip,
       );
       expect(failure.code).toBe('order_commitment_unavailable');
@@ -142,8 +148,7 @@ describe('Order proof worker with an expired Quotation and no Confirmation', () 
       const read = rs.fn(provenExpired);
       const revalidate = revalidateUnavailable();
       yield* execute.pipe(
-        Effect.provide(orderProofWorkerLayer(read, revalidate)),
-        Effect.provide(overHttp(transport)),
+        Effect.provideContext(yield* Layer.build(proofOverHttp(transport, read, revalidate))),
         Effect.flip,
       );
       expect(read).not.toHaveBeenCalled();

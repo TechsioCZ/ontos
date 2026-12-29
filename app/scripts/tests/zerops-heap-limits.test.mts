@@ -56,13 +56,15 @@ it('never caps below the floor on a small container nor above the ceiling on a l
   expect(heapLimitArguments('outbox', 4 * GIB)).toEqual(['--max-old-space-size=1024']);
 });
 
-it.effect('reads a positive limit on this machine', () =>
-  Effect.gen(function* readsMachineLimit() {
-    const bytes = yield* readContainerMemoryBytes;
-    expect(Number.isSafeInteger(bytes)).toBe(true);
-    expect(bytes).toBeGreaterThan(0);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('reads a positive limit on this machine', () =>
+    Effect.gen(function* readsMachineLimit() {
+      const bytes = yield* readContainerMemoryBytes;
+      expect(Number.isSafeInteger(bytes)).toBe(true);
+      expect(bytes).toBeGreaterThan(0);
+    }),
+  );
+});
 
 it('gives the owners a 64 MiB semi-space and 1536 MiB of old space, whatever the container', () => {
   expect(OWNERS_YOUNG_GENERATION_ARGUMENTS).toEqual(['--max-semi-space-size=64']);

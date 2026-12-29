@@ -269,6 +269,7 @@ afterEach(() => {
 describe('mounted product detail draft while its product reloads', () => {
   it.live('taking a just-saved field back is sent, so the reload does not bring the saved value back', () =>
     Effect.gen(function* revert() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const view = yield* mount(productOf({}), 1);
       yield* type({ name: 'Etiopie B' });
@@ -287,11 +288,12 @@ describe('mounted product detail draft while its product reloads', () => {
       // The reload lands with what the register now has, and the field keeps what the user chose.
       yield* view.reload(productOf({ version: 2 }), 3);
       expect(edit().draft.name).toBe('Etiopie');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('an edit after a save sends only what changed since that save', () =>
     Effect.gen(function* resend() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount(productOf({}), 1);
       yield* type({ name: 'Etiopie B' });
@@ -301,11 +303,12 @@ describe('mounted product detail draft while its product reloads', () => {
       yield* saveNow;
       expect(sent()[1]).toEqual({ named: 1, patch: { lowStockThreshold: 5 }, tag: 'UpdateProduct' });
       expect(edit().record.status).toBe('saved');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a save after stock movements, orders and edits of other products moved the catalogue is saved', () =>
     Effect.gen(function* afterOtherWrites() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount(productOf({}), 1);
       // Other writes of the company took the catalogue from revision 1 to 9; none of them changed this product.
@@ -315,11 +318,12 @@ describe('mounted product detail draft while its product reloads', () => {
       yield* saveNow;
       expect(sent()).toEqual([{ named: 0, patch: { name: 'Etiopie B' }, tag: 'UpdateProduct' }]);
       expect(edit().record.status).toBe('saved');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a save over a change someone else made to this product is refused', () =>
     Effect.gen(function* afterProductWrite() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount(productOf({}), 1);
       register.revision = 2;
@@ -329,11 +333,12 @@ describe('mounted product detail draft while its product reloads', () => {
       yield* saveNow;
       expect(sent()).toEqual([{ named: 0, patch: { name: 'Etiopie B' }, tag: 'UpdateProduct' }]);
       expect(edit().record.status).toBe('conflict');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('after a save whose price change failed, taking the written name back is sent with the price', () =>
     Effect.gen(function* partialThenRevert() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const view = yield* mount(productOf({}), 1);
       register.priceChangesFail = true;
@@ -364,11 +369,12 @@ describe('mounted product detail draft while its product reloads', () => {
       yield* view.reload(productOf({ priceMinor: 30_000, version: 3 }), 4);
       expect(edit().draft.name).toBe('Etiopie');
       expect(edit().record.status).toBe('saved');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('after a save whose price change failed, taking both changes back still restores the name', () =>
     Effect.gen(function* partialThenRevertAll() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const view = yield* mount(productOf({}), 1);
       register.priceChangesFail = true;
@@ -384,11 +390,12 @@ describe('mounted product detail draft while its product reloads', () => {
         { named: 1, patch: { name: 'Etiopie' }, tag: 'UpdateProduct' },
       ]);
       expect(edit().record.status).toBe('saved');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('retrying a save whose price change failed sends only the price, naming the version the name left', () =>
     Effect.gen(function* partialThenRetry() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount(productOf({}), 1);
       register.priceChangesFail = true;
@@ -401,11 +408,12 @@ describe('mounted product detail draft while its product reloads', () => {
       yield* saveNow;
       yield* waitUntil(() => edit().record.status === 'saved');
       expect(sent().slice(1 + refusedPriceKeys.length)).toEqual([{ named: 1, priceMinor: 30_000, tag: 'ChangePrice' }]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a price change that failed on its own leaves the confirmed version where it was', () =>
     Effect.gen(function* priceOnly() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount(productOf({}), 1);
       register.priceChangesFail = true;
@@ -419,14 +427,15 @@ describe('mounted product detail draft while its product reloads', () => {
       yield* saveNow;
       expect(sent()).toHaveLength(7);
       expect(edit().record.status).toBe('idle');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a save parked for approval is held: Save does not send it again, a further edit is sent', () =>
     Effect.gen(function* approval() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount(productOf({}), 1);
-      const receipt = Schema.decodeUnknownSync(ActionProposalAcceptedSchema)({
+      const receipt = yield* Schema.decodeUnknownEffect(ActionProposalAcceptedSchema)({
         _tag: 'ActionProposalAccepted',
         expiresAt: '2026-11-10T12:00:00.000Z',
         proposalId: '60000000-0000-4000-8000-000000000001',
@@ -446,10 +455,11 @@ describe('mounted product detail draft while its product reloads', () => {
       yield* saveNow;
       expect(sent()).toHaveLength(2);
       expect(edit().record.status).toBe('saved');
-    }).pipe(Effect.provide(network)),
+    }),
   );
   it.live('a save refused over another field someone else saved is rebased on the fresh read and saved again', () =>
     Effect.gen(function* rebaseAndSave() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const view = yield* mount(productOf({}), 1);
       // Another session saved the description: the register has version 1, this page still shows version 0.
@@ -469,11 +479,12 @@ describe('mounted product detail draft while its product reloads', () => {
       ]);
       expect(edit().draft.name).toBe('Etiopie C');
       expect(edit().draft.description).toBe('Nový popis');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a save refused over the same field keeps the typed value; "Načíst aktuální verzi" makes it savable', () =>
     Effect.gen(function* overlapThenReload() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const view = yield* mount(productOf({}), 1);
       register.revision = 2;
@@ -494,6 +505,6 @@ describe('mounted product detail draft while its product reloads', () => {
       yield* saveNow;
       expect(sent()[1]).toEqual({ named: 1, patch: { name: 'Etiopie B' }, tag: 'UpdateProduct' });
       expect(edit().record.status).toBe('saved');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

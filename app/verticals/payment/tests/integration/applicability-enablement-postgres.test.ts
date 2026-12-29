@@ -528,516 +528,525 @@ const readHarness = (
     ownerRegistration: paymentRegistration,
     scope: operationalScopeOf(scope),
     ...composition,
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  });
 
-describe('#1147 R1 payment-method-applicability through the Core Read runtime', () => {
-  it.live('#1147 qualifies exact member and Guest terms through the governed Payment adapter', () =>
-    Effect.scoped(
-      Effect.gen(function* governedTermResolution() {
-        const { runtime, runtimeClient } = yield* nativeDatabase;
-        const scope = yield* makeTestScope;
-        const buyerId = yield* randomUuid;
-        const storefrontId = 'storefront-term-owner';
-        const customerConfigurationId = 'cc-governed-bank';
-        const paymentTermRef = termRefFor(scope.tenantId, yield* randomUuid);
-        for (const method of ['BANK_TRANSFER_ADVANCE', 'DEFERRED_INVOICE'] as const) {
-          const enablement = yield* configureInput(scope, {
-            customerConfigurationId,
-            enabled: true,
-            expectedRevision: Option.none(),
-            method,
-            reason: `Enable ${method}`,
-          });
-          yield* withApplicability(runtime, scope, (persistence) => persistence.configureEnablement(enablement));
-        }
-
-        const composition = yield* makePaymentTermOwnerComposition();
-        const compositionRevision = composition.composition.revision;
-        const harness = yield* readHarness(runtimeClient, scope, {
-          applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(composition)),
-          compositionRevision,
-          expectedDeployment: paymentTermFixtureDeployment,
-        });
-        const base = purchasingContextFor(scope.tenantId, buyerId);
-        const counterparty = {
-          counterpartyRef: {
-            moduleId: 'party.registry',
-            resourceId: yield* randomUuid,
-            resourceType: 'party.registry.counterparty',
-            tenantId: scope.tenantId,
-          },
-          kind: 'COUNTERPARTY',
-        } as const;
-        const retail = {
-          ...base,
-          subject: {
-            kind: 'PROFILE',
-            profileRef: {
-              moduleId: 'commerce.customer-context',
-              resourceId: buyerId,
-              resourceType: 'commerce.customer-context.retail-customer-profile',
-              tenantId: scope.tenantId,
-            },
-          },
-        } as const;
-        const guest = {
-          ...base,
-          subject: { guestEvidenceRef: 'guest-owner-fact', guestSessionRef: 'guest-session', kind: 'GUEST' },
-        } as const;
-        const amount = { amountMinor: 25_000, currency: 'CZK' } as const;
-        // Authentication itself is outside this fixture. Core must still preserve its verified provenance.
-        const principal = trustVerifiedGatewayPrincipalContext(
-          { ...principalOf(scope), trustedStorefrontId: storefrontId },
-          compositionRevision,
-        );
-        const read = (
-          purchasingContext: PaymentMethodApplicabilityRequest['purchasingContext'],
-          payable: number = amount.amountMinor,
-          method: 'BANK_TRANSFER_ADVANCE' | 'DEFERRED_INVOICE' = 'BANK_TRANSFER_ADVANCE',
-          paymentTermOrigin?: PaymentTermOrigin,
-        ) => {
-          const v1Input: PaymentMethodApplicabilityRequest = {
-            amount: { ...amount, amountMinor: payable },
-            branches: [{ method }],
-            customerConfigurationId,
-            paymentTermRef,
-            purchasingContext,
-          };
-          return harness.runtime.runRead({
-            input: paymentTermOrigin === undefined ? v1Input : { ...v1Input, paymentTermOrigin },
-            principal,
-            registration: paymentMethodApplicabilityRead,
-            transport: { correlationId: 'payment-applicability-governed-terms' },
-          });
-        };
-        const production = paymentProductionOwnerPortsLive.pipe(Layer.provide(NodeCrypto.layer));
-        const absent = yield* read(retail).pipe(Effect.provide(production));
-        expect(absent.branches[0]?.outcome).toBe('UNAVAILABLE_TO_VERIFY');
-
-        const resolved = {
-          _tag: 'EXPLICIT_CHOICE',
-          definition: immediateSnapshot(paymentTermRef),
-          policyRevision: 'policy-1',
-          policySource: 'storefront',
-          purchasingContextRevision: base.contextRevision,
-          resolvedAt: '2026-11-09T00:00:00.000Z',
-        } as const;
-        const calls: string[] = [];
-        const transport = Layer.succeed(PaymentTermOwnerTransport, {
-          acquire: ({ audience, subject }) => {
-            expect(audience).toBe('commerce-customer-context');
-            const delegatedScope = Match.value(subject).pipe(
-              Match.tag('Assertion', ({ scope: original }) => original),
-              Match.orElse(() => null),
-            );
-            expect(delegatedScope).toMatchObject(principal);
-            expect(readVerifiedGatewayCompositionRevision(delegatedScope)).toBe(compositionRevision);
-            return Effect.succeed({
-              apiBaseUrl: 'https://gateway.test/commerce-customer-context/',
-              authorization: 'Bearer fixture-ccc',
-              compositionRevision,
-              expiresAt: 1_800_000_000,
-            });
-          },
-          executeGuest: (request) => {
-            expect(request).toMatchObject({ purchasingContext: { storefrontId } });
-            if (request.explicitChoice === undefined) {
-              // No choice was stated: the Guest policy default is what the owner resolves.
-              calls.push('guest-default');
-              return Effect.succeed({ ...resolved, _tag: 'POLICY_FALLBACK', customerPaymentTermsRevision: null });
-            }
-            calls.push('guest');
-            expect(request.explicitChoice).toEqual(paymentTermRef);
-            return Effect.succeed({ ...resolved, customerPaymentTermsRevision: null });
-          },
-          executeProfile: (request) => {
-            if (request.authorizationSubject.kind === 'COUNTERPARTY') {
-              calls.push('counterparty');
-              expect(request.authorizationSubject).toEqual(counterparty);
-              return Effect.succeed({
-                ...resolved,
-                customerPaymentTermsRevision: 1,
-                definition: netDaysSnapshot(paymentTermRef, 14),
-              });
-            }
-            if (request.explicitChoice === undefined) {
-              calls.push('retail-preference');
-              return Effect.succeed({
-                ...resolved,
-                _tag: 'PREFERRED_ENTITLEMENT',
-                customerPaymentTermsRevision: 3,
-                sourceEntitlementRef: {
-                  moduleId: 'commerce.customer-context',
-                  resourceId: '77777777-7777-4777-8777-777777777777',
-                  resourceType: 'commerce.customer-context.customer-payment-term-entitlement',
-                  tenantId: scope.tenantId,
-                },
-                sourcePreferenceEffectiveFrom: '2026-11-01T00:00:00.000Z',
-              });
-            }
-            calls.push('retail');
-            expect(request).toMatchObject({
-              authorizationSubject: { kind: 'RETAIL' },
-              explicitChoice: paymentTermRef,
-              profileRef: retail.subject.profileRef,
-              purchasingContext: { storefrontId },
-            });
-            return Effect.succeed({ ...resolved, customerPaymentTermsRevision: 1 });
-          },
-        });
-        const withPurchase = (
-          purchasingContext: PaymentPurchaseEvidence['purchasingContext'],
-          paymentTermOrigin: PaymentTermOrigin = 'EXPLICIT_CHOICE',
-          authorizationSubject?: PaymentPurchaseEvidence['authorizationSubject'],
-        ) => {
-          const purchase: PaymentPurchaseEvidence = {
-            ...scope,
-            customerConfigurationId,
-            evidenceRef: 'fixture-current-purchase',
-            payableAmount: amount,
-            paymentTermOrigin,
-            paymentTermRef,
-            purchaseCorrelationId: 'fixture-correlation',
-            purchasingContext,
-            storefrontId,
-          };
-          const verified = authorizationSubject === undefined ? purchase : { ...purchase, authorizationSubject };
-          return production.pipe(
-            Layer.provide(transport),
-            Layer.provide(Layer.succeed(PaymentPurchaseEvidencePort, { readCurrent: () => Effect.succeed(verified) })),
-          );
-        };
-        const retailOwners = withPurchase(retail, 'EXPLICIT_CHOICE', { kind: 'RETAIL' });
-        const forged = yield* read(retail, amount.amountMinor + 1).pipe(Effect.provide(retailOwners));
-        expect(forged.branches[0]?.outcome).toBe('UNAVAILABLE_TO_VERIFY');
-        expect(calls).toEqual([]);
-        const exact = yield* read(retail).pipe(Effect.provide(retailOwners));
-        expect(exact.branches[0]?.outcome).toBe('AVAILABLE');
-        const guestResult = yield* read(guest).pipe(Effect.provide(withPurchase(guest)));
-        expect(guestResult.branches[0]?.outcome).toBe('AVAILABLE');
-        const retailDeferred = yield* read(retail, amount.amountMinor, 'DEFERRED_INVOICE').pipe(
-          Effect.provide(retailOwners),
-        );
-        expect(retailDeferred.branches[0]?.outcome).toBe('INCOMPATIBLE_TERM');
-        const counterpartyDeferred = yield* read(base, amount.amountMinor, 'DEFERRED_INVOICE').pipe(
-          Effect.provide(withPurchase(base, 'EXPLICIT_CHOICE', counterparty)),
-        );
-        expect(counterpartyDeferred.branches[0]?.outcome).toBe('AVAILABLE');
-        expect(calls).toEqual(['retail', 'guest', 'counterparty']);
-
-        // #2128: a Guest policy default and a retail entitled preference keep their actual origin end to end.
-        const termOriginOf = (result: typeof exact) =>
-          Match.value(result.branches[0]).pipe(
-            Match.when({ outcome: 'AVAILABLE' }, ({ term }) => term.origin),
-            Match.orElse((branch) => branch?.outcome),
-          );
-        const guestDefaultOwners = withPurchase(guest, 'POLICY_FALLBACK');
-        // A v1 request (no origin) for a defaulted purchase would restate the default as a choice: refused unasked.
-        const relabelled = yield* read(guest).pipe(Effect.provide(guestDefaultOwners));
-        expect(termOriginOf(relabelled)).toBe('UNAVAILABLE_TO_VERIFY');
-        // A Guest has no entitled preference, whatever the caller and purchase owner state.
-        const guestPreference = yield* read(
-          guest,
-          amount.amountMinor,
-          'BANK_TRANSFER_ADVANCE',
-          'PREFERRED_ENTITLEMENT',
-        ).pipe(Effect.provide(withPurchase(guest, 'PREFERRED_ENTITLEMENT')));
-        expect(termOriginOf(guestPreference)).toBe('UNAVAILABLE_TO_VERIFY');
-        expect(calls).toEqual(['retail', 'guest', 'counterparty']);
-        const guestDefault = yield* read(guest, amount.amountMinor, 'BANK_TRANSFER_ADVANCE', 'POLICY_FALLBACK').pipe(
-          Effect.provide(guestDefaultOwners),
-        );
-        expect(termOriginOf(guestDefault)).toBe('POLICY_FALLBACK');
-        const retailPreference = yield* read(
-          retail,
-          amount.amountMinor,
-          'BANK_TRANSFER_ADVANCE',
-          'PREFERRED_ENTITLEMENT',
-        ).pipe(Effect.provide(withPurchase(retail, 'PREFERRED_ENTITLEMENT', { kind: 'RETAIL' })));
-        expect(termOriginOf(retailPreference)).toBe('PREFERRED_ENTITLEMENT');
-        // The owner resolving the preference where the purchase evidences a policy default is never a substitute.
-        const retailFallbackClaim = yield* read(
-          retail,
-          amount.amountMinor,
-          'BANK_TRANSFER_ADVANCE',
-          'POLICY_FALLBACK',
-        ).pipe(Effect.provide(withPurchase(retail, 'POLICY_FALLBACK', { kind: 'RETAIL' })));
-        expect(termOriginOf(retailFallbackClaim)).toBe('UNAVAILABLE_TO_VERIFY');
-        expect(calls).toEqual([
-          'retail',
-          'guest',
-          'counterparty',
-          'guest-default',
-          'retail-preference',
-          'retail-preference',
-        ]);
-        // Explicit-choice evidence keeps its v1 audit reference; a default's reference is distinct.
-        const evidenceRefOf = (result: typeof exact) =>
-          Match.value(result.branches[0]).pipe(
-            Match.when({ outcome: 'AVAILABLE' }, ({ term }) => term.entitlementEvidenceRef),
-            Match.orElse((branch) => branch?.outcome),
-          );
-        const v1Material = yield* computePaymentMaterialHash({
-          customerPaymentTermsRevision: null,
-          entitlementRef: null,
-          policyRevision: resolved.policyRevision,
-          policySource: resolved.policySource,
-          purchaseEvidenceRef: 'fixture-current-purchase',
-          purchasingContextRevision: base.contextRevision,
-          semanticRevisionId: resolved.definition.semanticRevisionId,
-        });
-        expect(evidenceRefOf(guestResult)).toBe(`ccc:${v1Material}`);
-        expect(evidenceRefOf(guestDefault)).toMatch(/^ccc:[0-9a-f]{64}$/u);
-        expect(evidenceRefOf(guestDefault)).not.toBe(evidenceRefOf(guestResult));
-      }),
-    ),
-  );
-  it.live(
-    '#1147 R1 evaluates native Current enablement per branch (COD outage, bank AVAILABLE) and writes nothing',
-    () =>
+it.layer(NodeCrypto.layer, { excludeTestServices: true })(
+  '#1147 R1 payment-method-applicability through the Core Read runtime',
+  (suite) => {
+    suite.effect('#1147 qualifies exact member and Guest terms through the governed Payment adapter', () =>
       Effect.scoped(
-        Effect.gen(function* readThroughCore() {
+        Effect.gen(function* governedTermResolution() {
           const { runtime, runtimeClient } = yield* nativeDatabase;
           const scope = yield* makeTestScope;
-          const termRef = termRefFor(scope.tenantId, yield* randomUuid);
-          for (const method of ['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY', 'ONLINE_GATEWAY'] as const) {
-            const input = yield* configureInput(scope, {
-              customerConfigurationId: 'cc-read',
+          const buyerId = yield* randomUuid;
+          const storefrontId = 'storefront-term-owner';
+          const customerConfigurationId = 'cc-governed-bank';
+          const paymentTermRef = termRefFor(scope.tenantId, yield* randomUuid);
+          for (const method of ['BANK_TRANSFER_ADVANCE', 'DEFERRED_INVOICE'] as const) {
+            const enablement = yield* configureInput(scope, {
+              customerConfigurationId,
               enabled: true,
               expectedRevision: Option.none(),
               method,
               reason: `Enable ${method}`,
             });
-            yield* withApplicability(runtime, scope, (p) => p.configureEnablement(input));
+            yield* withApplicability(runtime, scope, (persistence) => persistence.configureEnablement(enablement));
           }
+
+          const composition = yield* makePaymentTermOwnerComposition();
+          const compositionRevision = composition.composition.revision;
+          const harness = yield* readHarness(runtimeClient, scope, {
+            applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(composition)),
+            compositionRevision,
+            expectedDeployment: paymentTermFixtureDeployment,
+          });
+          const base = purchasingContextFor(scope.tenantId, buyerId);
+          const counterparty = {
+            counterpartyRef: {
+              moduleId: 'party.registry',
+              resourceId: yield* randomUuid,
+              resourceType: 'party.registry.counterparty',
+              tenantId: scope.tenantId,
+            },
+            kind: 'COUNTERPARTY',
+          } as const;
+          const retail = {
+            ...base,
+            subject: {
+              kind: 'PROFILE',
+              profileRef: {
+                moduleId: 'commerce.customer-context',
+                resourceId: buyerId,
+                resourceType: 'commerce.customer-context.retail-customer-profile',
+                tenantId: scope.tenantId,
+              },
+            },
+          } as const;
+          const guest = {
+            ...base,
+            subject: { guestEvidenceRef: 'guest-owner-fact', guestSessionRef: 'guest-session', kind: 'GUEST' },
+          } as const;
+          const amount = { amountMinor: 25_000, currency: 'CZK' } as const;
+          // Authentication itself is outside this fixture. Core must still preserve its verified provenance.
+          const principal = trustVerifiedGatewayPrincipalContext(
+            { ...principalOf(scope), trustedStorefrontId: storefrontId },
+            compositionRevision,
+          );
+          const read = (
+            purchasingContext: PaymentMethodApplicabilityRequest['purchasingContext'],
+            payable: number = amount.amountMinor,
+            method: 'BANK_TRANSFER_ADVANCE' | 'DEFERRED_INVOICE' = 'BANK_TRANSFER_ADVANCE',
+            paymentTermOrigin?: PaymentTermOrigin,
+          ) => {
+            const v1Input: PaymentMethodApplicabilityRequest = {
+              amount: { ...amount, amountMinor: payable },
+              branches: [{ method }],
+              customerConfigurationId,
+              paymentTermRef,
+              purchasingContext,
+            };
+            return harness.runtime.runRead({
+              input: paymentTermOrigin === undefined ? v1Input : { ...v1Input, paymentTermOrigin },
+              principal,
+              registration: paymentMethodApplicabilityRead,
+              transport: { correlationId: 'payment-applicability-governed-terms' },
+            });
+          };
+
+          const absent = yield* read(retail).pipe(
+            Effect.provideContext(yield* Layer.build(paymentProductionOwnerPortsLive)),
+          );
+          expect(absent.branches[0]?.outcome).toBe('UNAVAILABLE_TO_VERIFY');
+
+          const resolved = {
+            _tag: 'EXPLICIT_CHOICE',
+            definition: immediateSnapshot(paymentTermRef),
+            policyRevision: 'policy-1',
+            policySource: 'storefront',
+            purchasingContextRevision: base.contextRevision,
+            resolvedAt: '2026-11-09T00:00:00.000Z',
+          } as const;
+          const calls: string[] = [];
+          const transport = Layer.succeed(PaymentTermOwnerTransport, {
+            acquire: ({ audience, subject }) => {
+              expect(audience).toBe('commerce-customer-context');
+              const delegatedScope = Match.value(subject).pipe(
+                Match.tag('Assertion', ({ scope: original }) => original),
+                Match.orElse(() => null),
+              );
+              expect(delegatedScope).toMatchObject(principal);
+              expect(readVerifiedGatewayCompositionRevision(delegatedScope)).toBe(compositionRevision);
+              return Effect.succeed({
+                apiBaseUrl: 'https://gateway.test/commerce-customer-context/',
+                authorization: 'Bearer fixture-ccc',
+                compositionRevision,
+                expiresAt: 1_800_000_000,
+              });
+            },
+            executeGuest: (request) => {
+              expect(request).toMatchObject({ purchasingContext: { storefrontId } });
+              if (request.explicitChoice === undefined) {
+                // No choice was stated: the Guest policy default is what the owner resolves.
+                calls.push('guest-default');
+                return Effect.succeed({ ...resolved, _tag: 'POLICY_FALLBACK', customerPaymentTermsRevision: null });
+              }
+              calls.push('guest');
+              expect(request.explicitChoice).toEqual(paymentTermRef);
+              return Effect.succeed({ ...resolved, customerPaymentTermsRevision: null });
+            },
+            executeProfile: (request) => {
+              if (request.authorizationSubject.kind === 'COUNTERPARTY') {
+                calls.push('counterparty');
+                expect(request.authorizationSubject).toEqual(counterparty);
+                return Effect.succeed({
+                  ...resolved,
+                  customerPaymentTermsRevision: 1,
+                  definition: netDaysSnapshot(paymentTermRef, 14),
+                });
+              }
+              if (request.explicitChoice === undefined) {
+                calls.push('retail-preference');
+                return Effect.succeed({
+                  ...resolved,
+                  _tag: 'PREFERRED_ENTITLEMENT',
+                  customerPaymentTermsRevision: 3,
+                  sourceEntitlementRef: {
+                    moduleId: 'commerce.customer-context',
+                    resourceId: '77777777-7777-4777-8777-777777777777',
+                    resourceType: 'commerce.customer-context.customer-payment-term-entitlement',
+                    tenantId: scope.tenantId,
+                  },
+                  sourcePreferenceEffectiveFrom: '2026-11-01T00:00:00.000Z',
+                });
+              }
+              calls.push('retail');
+              expect(request).toMatchObject({
+                authorizationSubject: { kind: 'RETAIL' },
+                explicitChoice: paymentTermRef,
+                profileRef: retail.subject.profileRef,
+                purchasingContext: { storefrontId },
+              });
+              return Effect.succeed({ ...resolved, customerPaymentTermsRevision: 1 });
+            },
+          });
+          const withPurchase = (
+            purchasingContext: PaymentPurchaseEvidence['purchasingContext'],
+            paymentTermOrigin: PaymentTermOrigin = 'EXPLICIT_CHOICE',
+            authorizationSubject?: PaymentPurchaseEvidence['authorizationSubject'],
+          ) => {
+            const purchase: PaymentPurchaseEvidence = {
+              ...scope,
+              customerConfigurationId,
+              evidenceRef: 'fixture-current-purchase',
+              payableAmount: amount,
+              paymentTermOrigin,
+              paymentTermRef,
+              purchaseCorrelationId: 'fixture-correlation',
+              purchasingContext,
+              storefrontId,
+            };
+            const verified = authorizationSubject === undefined ? purchase : { ...purchase, authorizationSubject };
+            return Layer.build(
+              paymentProductionOwnerPortsLive.pipe(
+                Layer.provide(transport),
+                Layer.provide(
+                  Layer.succeed(PaymentPurchaseEvidencePort, { readCurrent: () => Effect.succeed(verified) }),
+                ),
+              ),
+            );
+          };
+          const retailOwners = yield* withPurchase(retail, 'EXPLICIT_CHOICE', { kind: 'RETAIL' });
+          const forged = yield* read(retail, amount.amountMinor + 1).pipe(Effect.provideContext(retailOwners));
+          expect(forged.branches[0]?.outcome).toBe('UNAVAILABLE_TO_VERIFY');
+          expect(calls).toEqual([]);
+          const exact = yield* read(retail).pipe(Effect.provideContext(retailOwners));
+          expect(exact.branches[0]?.outcome).toBe('AVAILABLE');
+          const guestResult = yield* read(guest).pipe(Effect.provideContext(yield* withPurchase(guest)));
+          expect(guestResult.branches[0]?.outcome).toBe('AVAILABLE');
+          const retailDeferred = yield* read(retail, amount.amountMinor, 'DEFERRED_INVOICE').pipe(
+            Effect.provideContext(retailOwners),
+          );
+          expect(retailDeferred.branches[0]?.outcome).toBe('INCOMPATIBLE_TERM');
+          const counterpartyDeferred = yield* read(base, amount.amountMinor, 'DEFERRED_INVOICE').pipe(
+            Effect.provideContext(yield* withPurchase(base, 'EXPLICIT_CHOICE', counterparty)),
+          );
+          expect(counterpartyDeferred.branches[0]?.outcome).toBe('AVAILABLE');
+          expect(calls).toEqual(['retail', 'guest', 'counterparty']);
+
+          // #2128: a Guest policy default and a retail entitled preference keep their actual origin end to end.
+          const termOriginOf = (result: typeof exact) =>
+            Match.value(result.branches[0]).pipe(
+              Match.when({ outcome: 'AVAILABLE' }, ({ term }) => term.origin),
+              Match.orElse((branch) => branch?.outcome),
+            );
+          const guestDefaultOwners = yield* withPurchase(guest, 'POLICY_FALLBACK');
+          // A v1 request (no origin) for a defaulted purchase would restate the default as a choice: refused unasked.
+          const relabelled = yield* read(guest).pipe(Effect.provideContext(guestDefaultOwners));
+          expect(termOriginOf(relabelled)).toBe('UNAVAILABLE_TO_VERIFY');
+          // A Guest has no entitled preference, whatever the caller and purchase owner state.
+          const guestPreference = yield* read(
+            guest,
+            amount.amountMinor,
+            'BANK_TRANSFER_ADVANCE',
+            'PREFERRED_ENTITLEMENT',
+          ).pipe(Effect.provideContext(yield* withPurchase(guest, 'PREFERRED_ENTITLEMENT')));
+          expect(termOriginOf(guestPreference)).toBe('UNAVAILABLE_TO_VERIFY');
+          expect(calls).toEqual(['retail', 'guest', 'counterparty']);
+          const guestDefault = yield* read(guest, amount.amountMinor, 'BANK_TRANSFER_ADVANCE', 'POLICY_FALLBACK').pipe(
+            Effect.provideContext(guestDefaultOwners),
+          );
+          expect(termOriginOf(guestDefault)).toBe('POLICY_FALLBACK');
+          const retailPreference = yield* read(
+            retail,
+            amount.amountMinor,
+            'BANK_TRANSFER_ADVANCE',
+            'PREFERRED_ENTITLEMENT',
+          ).pipe(Effect.provideContext(yield* withPurchase(retail, 'PREFERRED_ENTITLEMENT', { kind: 'RETAIL' })));
+          expect(termOriginOf(retailPreference)).toBe('PREFERRED_ENTITLEMENT');
+          // The owner resolving the preference where the purchase evidences a policy default is never a substitute.
+          const retailFallbackClaim = yield* read(
+            retail,
+            amount.amountMinor,
+            'BANK_TRANSFER_ADVANCE',
+            'POLICY_FALLBACK',
+          ).pipe(Effect.provideContext(yield* withPurchase(retail, 'POLICY_FALLBACK', { kind: 'RETAIL' })));
+          expect(termOriginOf(retailFallbackClaim)).toBe('UNAVAILABLE_TO_VERIFY');
+          expect(calls).toEqual([
+            'retail',
+            'guest',
+            'counterparty',
+            'guest-default',
+            'retail-preference',
+            'retail-preference',
+          ]);
+          // Explicit-choice evidence keeps its v1 audit reference; a default's reference is distinct.
+          const evidenceRefOf = (result: typeof exact) =>
+            Match.value(result.branches[0]).pipe(
+              Match.when({ outcome: 'AVAILABLE' }, ({ term }) => term.entitlementEvidenceRef),
+              Match.orElse((branch) => branch?.outcome),
+            );
+          const v1Material = yield* computePaymentMaterialHash({
+            customerPaymentTermsRevision: null,
+            entitlementRef: null,
+            policyRevision: resolved.policyRevision,
+            policySource: resolved.policySource,
+            purchaseEvidenceRef: 'fixture-current-purchase',
+            purchasingContextRevision: base.contextRevision,
+            semanticRevisionId: resolved.definition.semanticRevisionId,
+          });
+          expect(evidenceRefOf(guestResult)).toBe(`ccc:${v1Material}`);
+          expect(evidenceRefOf(guestDefault)).toMatch(/^ccc:[0-9a-f]{64}$/u);
+          expect(evidenceRefOf(guestDefault)).not.toBe(evidenceRefOf(guestResult));
+        }),
+      ),
+    );
+    suite.effect(
+      '#1147 R1 evaluates native Current enablement per branch (COD outage, bank AVAILABLE) and writes nothing',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* readThroughCore() {
+            const { runtime, runtimeClient } = yield* nativeDatabase;
+            const scope = yield* makeTestScope;
+            const termRef = termRefFor(scope.tenantId, yield* randomUuid);
+            for (const method of ['BANK_TRANSFER_ADVANCE', 'CASH_ON_DELIVERY', 'ONLINE_GATEWAY'] as const) {
+              const input = yield* configureInput(scope, {
+                customerConfigurationId: 'cc-read',
+                enabled: true,
+                expectedRevision: Option.none(),
+                method,
+                reason: `Enable ${method}`,
+              });
+              yield* withApplicability(runtime, scope, (p) => p.configureEnablement(input));
+            }
+            const owners = applicabilityOwnerEvidenceFixture({
+              codCapability: () => OWNER_EVIDENCE_UNAVAILABLE,
+              enabledGatewayBindings: [GOPAY_PRODUCTION],
+              pickupCapability: pickupSupported,
+              termUse: () => usableTerm(netDaysSnapshot(termRef, 14), 'entitlement-A'),
+            });
+            const harness = yield* readHarness(runtimeClient, scope);
+            const read = (branches: PaymentMethodApplicabilityRequest['branches']) =>
+              harness.runtime
+                .runRead({
+                  input: {
+                    amount: { amountMinor: 250_000, currency: 'CZK' },
+                    branches,
+                    customerConfigurationId: 'cc-read',
+                    paymentTermRef: termRef,
+                    purchasingContext: purchasingContextFor(scope.tenantId, 'buyer-read'),
+                  },
+                  principal: principalOf(scope),
+                  registration: paymentMethodApplicabilityRead,
+                  transport: { correlationId: 'payment-applicability-r1' },
+                })
+                .pipe(Effect.provideContext(owners.context));
+
+            const first = yield* read([
+              { deliveryOfferRef: 'offer-ppl-parcel', method: 'CASH_ON_DELIVERY' },
+              { method: 'BANK_TRANSFER_ADVANCE' },
+              { method: 'ONLINE_GATEWAY', selectedBinding: GOPAY_PRODUCTION },
+              { method: 'DEFERRED_INVOICE' },
+            ]);
+            expect(first.branches.map(({ method, outcome }) => `${method}:${outcome}`)).toEqual([
+              'CASH_ON_DELIVERY:UNAVAILABLE_TO_VERIFY',
+              'BANK_TRANSFER_ADVANCE:AVAILABLE',
+              'ONLINE_GATEWAY:AVAILABLE',
+              'DEFERRED_INVOICE:NOT_ENABLED',
+            ]);
+            expect(first.paymentTermRef).toEqual(termRef);
+            expect(harness.snapshot().ownerQueries.length).toBeGreaterThan(0);
+
+            // A1 disables bank transfer; the next Current read reflects it, nothing else changes.
+            const disable = yield* configureInput(scope, {
+              customerConfigurationId: 'cc-read',
+              enabled: false,
+              expectedRevision: Option.some(1),
+              method: 'BANK_TRANSFER_ADVANCE',
+              reason: 'Pause bank transfer',
+            });
+            yield* withApplicability(runtime, scope, (p) => p.configureEnablement(disable));
+            const second = yield* read([{ method: 'BANK_TRANSFER_ADVANCE' }]);
+            expect(second.branches).toEqual([
+              {
+                findings: [{ check: 'METHOD_ENABLEMENT', outcome: 'NOT_ENABLED', reason: 'DISABLED' }],
+                method: 'BANK_TRANSFER_ADVANCE',
+                outcome: 'NOT_ENABLED',
+              },
+            ]);
+
+            // Pure Current read: no Payment intent, operation or collection is recorded.
+            expect(yield* countRows(runtimeClient, scope, 'payment.payments')).toBe(0);
+            expect(yield* countRows(runtimeClient, scope, 'payment.payment_operations')).toBe(0);
+            expect(yield* countRows(runtimeClient, scope, 'payment.observations')).toBe(0);
+            expect(paymentMethodApplicabilityRead.descriptor.entrypoint.access).toBe('read');
+          }),
+        ),
+    );
+
+    suite.effect('#1147 R1 another Tenant or Legal Entity never sees this enablement', () =>
+      Effect.scoped(
+        Effect.gen(function* readScopeIsolation() {
+          const { runtime, runtimeClient } = yield* nativeDatabase;
+          const scope = yield* makeTestScope;
+          const foreign = { ...scope, legalEntityId: yield* randomUuid };
+          const input = yield* configureInput(scope, {
+            customerConfigurationId: 'cc-isolated',
+            enabled: true,
+            expectedRevision: Option.none(),
+            method: 'BANK_TRANSFER_ADVANCE',
+            reason: 'Enable',
+          });
+          yield* withApplicability(runtime, scope, (p) => p.configureEnablement(input));
+          const termRef = termRefFor(foreign.tenantId, yield* randomUuid);
           const owners = applicabilityOwnerEvidenceFixture({
-            codCapability: () => OWNER_EVIDENCE_UNAVAILABLE,
-            enabledGatewayBindings: [GOPAY_PRODUCTION],
+            codCapability: codSupported,
+            enabledGatewayBindings: [],
             pickupCapability: pickupSupported,
             termUse: () => usableTerm(netDaysSnapshot(termRef, 14), 'entitlement-A'),
           });
-          const harness = yield* readHarness(runtimeClient, scope);
-          const read = (branches: PaymentMethodApplicabilityRequest['branches']) =>
-            harness.runtime
-              .runRead({
-                input: {
-                  amount: { amountMinor: 250_000, currency: 'CZK' },
-                  branches,
-                  customerConfigurationId: 'cc-read',
-                  paymentTermRef: termRef,
-                  purchasingContext: purchasingContextFor(scope.tenantId, 'buyer-read'),
-                },
-                principal: principalOf(scope),
-                registration: paymentMethodApplicabilityRead,
-                transport: { correlationId: 'payment-applicability-r1' },
-              })
-              .pipe(Effect.provide(owners.layer));
-
-          const first = yield* read([
-            { deliveryOfferRef: 'offer-ppl-parcel', method: 'CASH_ON_DELIVERY' },
-            { method: 'BANK_TRANSFER_ADVANCE' },
-            { method: 'ONLINE_GATEWAY', selectedBinding: GOPAY_PRODUCTION },
-            { method: 'DEFERRED_INVOICE' },
-          ]);
-          expect(first.branches.map(({ method, outcome }) => `${method}:${outcome}`)).toEqual([
-            'CASH_ON_DELIVERY:UNAVAILABLE_TO_VERIFY',
-            'BANK_TRANSFER_ADVANCE:AVAILABLE',
-            'ONLINE_GATEWAY:AVAILABLE',
-            'DEFERRED_INVOICE:NOT_ENABLED',
-          ]);
-          expect(first.paymentTermRef).toEqual(termRef);
-          expect(harness.snapshot().ownerQueries.length).toBeGreaterThan(0);
-
-          // A1 disables bank transfer; the next Current read reflects it, nothing else changes.
-          const disable = yield* configureInput(scope, {
-            customerConfigurationId: 'cc-read',
-            enabled: false,
-            expectedRevision: Option.some(1),
-            method: 'BANK_TRANSFER_ADVANCE',
-            reason: 'Pause bank transfer',
-          });
-          yield* withApplicability(runtime, scope, (p) => p.configureEnablement(disable));
-          const second = yield* read([{ method: 'BANK_TRANSFER_ADVANCE' }]);
-          expect(second.branches).toEqual([
-            {
-              findings: [{ check: 'METHOD_ENABLEMENT', outcome: 'NOT_ENABLED', reason: 'DISABLED' }],
-              method: 'BANK_TRANSFER_ADVANCE',
-              outcome: 'NOT_ENABLED',
-            },
-          ]);
-
-          // Pure Current read: no Payment intent, operation or collection is recorded.
-          expect(yield* countRows(runtimeClient, scope, 'payment.payments')).toBe(0);
-          expect(yield* countRows(runtimeClient, scope, 'payment.payment_operations')).toBe(0);
-          expect(yield* countRows(runtimeClient, scope, 'payment.observations')).toBe(0);
-          expect(paymentMethodApplicabilityRead.descriptor.entrypoint.access).toBe('read');
+          const harness = yield* readHarness(runtimeClient, foreign);
+          const result = yield* harness.runtime
+            .runRead({
+              input: {
+                amount: { amountMinor: 250_000, currency: 'CZK' },
+                branches: [{ method: 'BANK_TRANSFER_ADVANCE' }],
+                customerConfigurationId: 'cc-isolated',
+                paymentTermRef: termRef,
+                purchasingContext: purchasingContextFor(foreign.tenantId, 'buyer-isolated'),
+              },
+              principal: principalOf(foreign),
+              registration: paymentMethodApplicabilityRead,
+              transport: { correlationId: 'payment-applicability-r1-foreign' },
+            })
+            .pipe(Effect.provideContext(owners.context));
+          expect(result.branches.map(({ outcome }) => outcome)).toEqual(['NOT_ENABLED']);
+          expect(owners.calls.termMethods).toEqual([]);
         }),
       ),
-  );
+    );
 
-  it.live('#1147 R1 another Tenant or Legal Entity never sees this enablement', () =>
-    Effect.scoped(
-      Effect.gen(function* readScopeIsolation() {
-        const { runtime, runtimeClient } = yield* nativeDatabase;
-        const scope = yield* makeTestScope;
-        const foreign = { ...scope, legalEntityId: yield* randomUuid };
-        const input = yield* configureInput(scope, {
-          customerConfigurationId: 'cc-isolated',
-          enabled: true,
-          expectedRevision: Option.none(),
-          method: 'BANK_TRANSFER_ADVANCE',
-          reason: 'Enable',
-        });
-        yield* withApplicability(runtime, scope, (p) => p.configureEnablement(input));
-        const termRef = termRefFor(foreign.tenantId, yield* randomUuid);
-        const owners = applicabilityOwnerEvidenceFixture({
-          codCapability: codSupported,
-          enabledGatewayBindings: [],
-          pickupCapability: pickupSupported,
-          termUse: () => usableTerm(netDaysSnapshot(termRef, 14), 'entitlement-A'),
-        });
-        const harness = yield* readHarness(runtimeClient, foreign);
-        const result = yield* harness.runtime
-          .runRead({
-            input: {
-              amount: { amountMinor: 250_000, currency: 'CZK' },
-              branches: [{ method: 'BANK_TRANSFER_ADVANCE' }],
-              customerConfigurationId: 'cc-isolated',
-              paymentTermRef: termRef,
-              purchasingContext: purchasingContextFor(foreign.tenantId, 'buyer-isolated'),
-            },
-            principal: principalOf(foreign),
-            registration: paymentMethodApplicabilityRead,
-            transport: { correlationId: 'payment-applicability-r1-foreign' },
-          })
-          .pipe(Effect.provide(owners.layer));
-        expect(result.branches.map(({ outcome }) => outcome)).toEqual(['NOT_ENABLED']);
-        expect(owners.calls.termMethods).toEqual([]);
-      }),
-    ),
-  );
+    suite.effect(
+      '#1147 R1 asks the term owner about the exact buyer, Channel and Commerce Market, so two buyers of one configuration get their own Current entitlement',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* buyerScopedEntitlement() {
+            const { runtime, runtimeClient } = yield* nativeDatabase;
+            const scope = yield* makeTestScope;
+            const termRef = termRefFor(scope.tenantId, yield* randomUuid);
+            const enable = yield* configureInput(scope, {
+              customerConfigurationId: 'cc-buyers',
+              enabled: true,
+              expectedRevision: Option.none(),
+              method: 'DEFERRED_INVOICE',
+              reason: 'Enable deferred invoice',
+            });
+            yield* withApplicability(runtime, scope, (p) => p.configureEnablement(enable));
+            // Customer Context: buyer A holds a Current NET_DAYS entitlement, buyer B's entitlement is not Current.
+            const owners = applicabilityOwnerEvidenceFixture({
+              codCapability: codSupported,
+              enabledGatewayBindings: [],
+              pickupCapability: pickupSupported,
+              termUse: (_method, purchase) =>
+                Match.value(purchase).pipe(
+                  Match.tag('PURCHASING_CONTEXT', ({ purchasingContext: { subject } }) =>
+                    subject.kind === 'PROFILE' && subject.profileRef.resourceId === 'buyer-a'
+                      ? usableTerm(netDaysSnapshot(termRef, 14), 'entitlement-buyer-a')
+                      : notUsableTerm(termRef, 'ENTITLEMENT_NOT_CURRENT'),
+                  ),
+                  Match.orElse(() => notUsableTerm(termRef, 'ENTITLEMENT_NOT_CURRENT')),
+                ),
+            });
+            const harness = yield* readHarness(runtimeClient, scope);
+            const read = (buyerProfileId: string) =>
+              harness.runtime
+                .runRead({
+                  input: {
+                    amount: { amountMinor: 250_000, currency: 'CZK' },
+                    branches: [{ method: 'DEFERRED_INVOICE' }],
+                    customerConfigurationId: 'cc-buyers',
+                    paymentTermRef: termRef,
+                    purchasingContext: purchasingContextFor(scope.tenantId, buyerProfileId, {
+                      channelId: 'channel-b2b',
+                      marketId: 'market-cz',
+                    }),
+                  },
+                  principal: principalOf(scope),
+                  registration: paymentMethodApplicabilityRead,
+                  transport: { correlationId: `payment-applicability-r1-${buyerProfileId}` },
+                })
+                .pipe(Effect.provideContext(owners.context));
 
-  it.live(
-    '#1147 R1 asks the term owner about the exact buyer, Channel and Commerce Market, so two buyers of one configuration get their own Current entitlement',
-    () =>
+            const buyerA = yield* read('buyer-a');
+            const buyerB = yield* read('buyer-b');
+            expect(buyerA.branches.map(({ outcome }) => outcome)).toEqual(['AVAILABLE']);
+            expect(buyerB.branches).toEqual([
+              {
+                findings: [{ check: 'PAYMENT_TERM', outcome: 'INCOMPATIBLE_TERM', reason: 'ENTITLEMENT_NOT_CURRENT' }],
+                method: 'DEFERRED_INVOICE',
+                outcome: 'INCOMPATIBLE_TERM',
+              },
+            ]);
+            expect(buyerA.purchasingContext).toEqual(purchasingContextFor(scope.tenantId, 'buyer-a'));
+            expect(owners.calls.termPurchases).toEqual([
+              { _tag: 'PURCHASING_CONTEXT', purchasingContext: purchasingContextFor(scope.tenantId, 'buyer-a') },
+              { _tag: 'PURCHASING_CONTEXT', purchasingContext: purchasingContextFor(scope.tenantId, 'buyer-b') },
+            ]);
+          }),
+        ),
+    );
+
+    suite.effect('#1147 R1 a USABLE term answer whose C15 snapshot is already retired is not AVAILABLE', () =>
       Effect.scoped(
-        Effect.gen(function* buyerScopedEntitlement() {
+        Effect.gen(function* retiredSnapshotIsNotCurrent() {
           const { runtime, runtimeClient } = yield* nativeDatabase;
           const scope = yield* makeTestScope;
           const termRef = termRefFor(scope.tenantId, yield* randomUuid);
           const enable = yield* configureInput(scope, {
-            customerConfigurationId: 'cc-buyers',
+            customerConfigurationId: 'cc-retired',
             enabled: true,
             expectedRevision: Option.none(),
             method: 'DEFERRED_INVOICE',
             reason: 'Enable deferred invoice',
           });
           yield* withApplicability(runtime, scope, (p) => p.configureEnablement(enable));
-          // Customer Context: buyer A holds a Current NET_DAYS entitlement, buyer B's entitlement is not Current.
+          const retired = yield* Schema.decodeUnknownEffect(PaymentTermDefinitionSnapshotSchema)({
+            ...netDaysSnapshot(termRef, 14),
+            lifecycle: {
+              effectiveFrom: '2026-01-01T00:00:00.000Z',
+              effectiveTo: '2026-02-01T00:00:00.000Z',
+              state: 'RETIRED',
+            },
+          });
           const owners = applicabilityOwnerEvidenceFixture({
             codCapability: codSupported,
             enabledGatewayBindings: [],
             pickupCapability: pickupSupported,
-            termUse: (_method, purchase) =>
-              Match.value(purchase).pipe(
-                Match.tag('PURCHASING_CONTEXT', ({ purchasingContext: { subject } }) =>
-                  subject.kind === 'PROFILE' && subject.profileRef.resourceId === 'buyer-a'
-                    ? usableTerm(netDaysSnapshot(termRef, 14), 'entitlement-buyer-a')
-                    : notUsableTerm(termRef, 'ENTITLEMENT_NOT_CURRENT'),
-                ),
-                Match.orElse(() => notUsableTerm(termRef, 'ENTITLEMENT_NOT_CURRENT')),
-              ),
+            termUse: () => usableTerm(retired, 'entitlement-A'),
           });
           const harness = yield* readHarness(runtimeClient, scope);
-          const read = (buyerProfileId: string) =>
-            harness.runtime
-              .runRead({
-                input: {
-                  amount: { amountMinor: 250_000, currency: 'CZK' },
-                  branches: [{ method: 'DEFERRED_INVOICE' }],
-                  customerConfigurationId: 'cc-buyers',
-                  paymentTermRef: termRef,
-                  purchasingContext: purchasingContextFor(scope.tenantId, buyerProfileId, {
-                    channelId: 'channel-b2b',
-                    marketId: 'market-cz',
-                  }),
-                },
-                principal: principalOf(scope),
-                registration: paymentMethodApplicabilityRead,
-                transport: { correlationId: `payment-applicability-r1-${buyerProfileId}` },
-              })
-              .pipe(Effect.provide(owners.layer));
-
-          const buyerA = yield* read('buyer-a');
-          const buyerB = yield* read('buyer-b');
-          expect(buyerA.branches.map(({ outcome }) => outcome)).toEqual(['AVAILABLE']);
-          expect(buyerB.branches).toEqual([
+          const result = yield* harness.runtime
+            .runRead({
+              input: {
+                amount: { amountMinor: 250_000, currency: 'CZK' },
+                branches: [{ method: 'DEFERRED_INVOICE' }],
+                customerConfigurationId: 'cc-retired',
+                paymentTermRef: termRef,
+                purchasingContext: purchasingContextFor(scope.tenantId, 'buyer-a'),
+              },
+              principal: principalOf(scope),
+              registration: paymentMethodApplicabilityRead,
+              transport: { correlationId: 'payment-applicability-r1-retired' },
+            })
+            .pipe(Effect.provideContext(owners.context));
+          expect(result.branches).toEqual([
             {
-              findings: [{ check: 'PAYMENT_TERM', outcome: 'INCOMPATIBLE_TERM', reason: 'ENTITLEMENT_NOT_CURRENT' }],
+              findings: [{ check: 'PAYMENT_TERM', outcome: 'CONFLICTING_CONFIGURATION', reason: 'TERM_RETIRED' }],
               method: 'DEFERRED_INVOICE',
-              outcome: 'INCOMPATIBLE_TERM',
+              outcome: 'CONFLICTING_CONFIGURATION',
             },
-          ]);
-          expect(buyerA.purchasingContext).toEqual(purchasingContextFor(scope.tenantId, 'buyer-a'));
-          expect(owners.calls.termPurchases).toEqual([
-            { _tag: 'PURCHASING_CONTEXT', purchasingContext: purchasingContextFor(scope.tenantId, 'buyer-a') },
-            { _tag: 'PURCHASING_CONTEXT', purchasingContext: purchasingContextFor(scope.tenantId, 'buyer-b') },
           ]);
         }),
       ),
-  );
-
-  it.live('#1147 R1 a USABLE term answer whose C15 snapshot is already retired is not AVAILABLE', () =>
-    Effect.scoped(
-      Effect.gen(function* retiredSnapshotIsNotCurrent() {
-        const { runtime, runtimeClient } = yield* nativeDatabase;
-        const scope = yield* makeTestScope;
-        const termRef = termRefFor(scope.tenantId, yield* randomUuid);
-        const enable = yield* configureInput(scope, {
-          customerConfigurationId: 'cc-retired',
-          enabled: true,
-          expectedRevision: Option.none(),
-          method: 'DEFERRED_INVOICE',
-          reason: 'Enable deferred invoice',
-        });
-        yield* withApplicability(runtime, scope, (p) => p.configureEnablement(enable));
-        const retired = Schema.decodeUnknownSync(PaymentTermDefinitionSnapshotSchema)({
-          ...netDaysSnapshot(termRef, 14),
-          lifecycle: {
-            effectiveFrom: '2026-01-01T00:00:00.000Z',
-            effectiveTo: '2026-02-01T00:00:00.000Z',
-            state: 'RETIRED',
-          },
-        });
-        const owners = applicabilityOwnerEvidenceFixture({
-          codCapability: codSupported,
-          enabledGatewayBindings: [],
-          pickupCapability: pickupSupported,
-          termUse: () => usableTerm(retired, 'entitlement-A'),
-        });
-        const harness = yield* readHarness(runtimeClient, scope);
-        const result = yield* harness.runtime
-          .runRead({
-            input: {
-              amount: { amountMinor: 250_000, currency: 'CZK' },
-              branches: [{ method: 'DEFERRED_INVOICE' }],
-              customerConfigurationId: 'cc-retired',
-              paymentTermRef: termRef,
-              purchasingContext: purchasingContextFor(scope.tenantId, 'buyer-a'),
-            },
-            principal: principalOf(scope),
-            registration: paymentMethodApplicabilityRead,
-            transport: { correlationId: 'payment-applicability-r1-retired' },
-          })
-          .pipe(Effect.provide(owners.layer));
-        expect(result.branches).toEqual([
-          {
-            findings: [{ check: 'PAYMENT_TERM', outcome: 'CONFLICTING_CONFIGURATION', reason: 'TERM_RETIRED' }],
-            method: 'DEFERRED_INVOICE',
-            outcome: 'CONFLICTING_CONFIGURATION',
-          },
-        ]);
-      }),
-    ),
-  );
-});
+    );
+  },
+);

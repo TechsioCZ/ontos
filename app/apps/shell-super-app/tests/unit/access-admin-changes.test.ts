@@ -309,7 +309,7 @@ const decidePayload = (overrides: Partial<DecideAccessChangesPayload> = {}): Dec
 });
 
 /** The problem an effect refused with; a test asserts on it instead of on a thrown value. */
-const problemOf = (effect: Effect.Effect<unknown, AccessAdminProblem>) => Effect.flip(effect);
+const problemOf = <A>(effect: Effect.Effect<A, AccessAdminProblem>) => Effect.flip(effect);
 
 it.effect('decides every Novinky operation by its own declared admin capability in tenant context', () =>
   Effect.gen(function* decidesByOwnCapability() {
@@ -437,11 +437,11 @@ it.effect('refuses a company target while Core cannot narrow the trusted scope t
     const bff = bffOf({ commands: commands.service });
     // The company has to be validated by Core's scope resolution before a company decision may be
     // gated at all: gating it in tenant context is exactly what O88 forbids, so it is refused instead.
-    for (const effect of [
-      bff.preview(headers(), { ...previewPayload, legalEntityId: COMPANY }),
-      bff.decide(headers(IDEMPOTENCY_KEY), decidePayload({ legalEntityId: COMPANY })),
+    for (const problem of [
+      problemOf(bff.preview(headers(), { ...previewPayload, legalEntityId: COMPANY })),
+      problemOf(bff.decide(headers(IDEMPOTENCY_KEY), decidePayload({ legalEntityId: COMPANY }))),
     ]) {
-      const failure = yield* problemOf(effect);
+      const failure = yield* problem;
       expect(failure.status).toBe(503);
     }
     expect(commands.calls.read).toHaveLength(0);
@@ -766,12 +766,12 @@ it.effect('forwards the exact scoped adoption and prior tenant decline to Core',
 
 it.effect('lists actual role effects by historical revision independent of the current role head', () =>
   Effect.gen(function* listHistory() {
-    const prior = decode(RoleRevisionIdSchema)('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc');
+    const prior = yield* Schema.decodeUnknownEffect(RoleRevisionIdSchema)('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc');
     const commands = scriptedCommands({
       read: view({
         decisions: [
           {
-            batchId: decode(AccessChangeBatchIdSchema)(DECISION),
+            batchId: yield* Schema.decodeUnknownEffect(AccessChangeBatchIdSchema)(DECISION),
             decidedAt: instant(4, 9),
             decidedBy: HUMAN,
             decision: 'adopt',
@@ -802,7 +802,7 @@ it.effect('answers the selected Roles, the recovery limits and a superseded offe
       read: view({
         decisions: [
           {
-            batchId: decode(AccessChangeBatchIdSchema)(DECISION),
+            batchId: yield* Schema.decodeUnknownEffect(AccessChangeBatchIdSchema)(DECISION),
             decidedAt: instant(4, 9),
             decidedBy: HUMAN,
             decision: 'adopt',
@@ -836,7 +836,7 @@ it.effect('passes the recorded admin-surface admission of a declaration to the b
       key: CAPABILITY,
       kind: 'admin',
       modes: ['run'],
-      moduleKey: decode(ModuleKeySchema)('party-registry'),
+      moduleKey: yield* Schema.decodeUnknownEffect(ModuleKeySchema)('party-registry'),
       placement: { group: 'party', level: 'manage' },
       risk: 'sensitive',
       selectors: [],

@@ -762,5 +762,13 @@ const describe = Effect.sync(() =>
 );
 const runnable = process.argv.includes('--describe')
   ? describe
-  : Effect.scoped(program).pipe(Effect.mapError(() => fail('fixture-unavailable')));
-NodeRuntime.runMain(runnable.pipe(Effect.provide(services)));
+  : Effect.scoped(
+      Effect.gen(function* servePriceGroup() {
+        const context = yield* Layer.build(services);
+        return yield* Effect.scoped(program).pipe(
+          Effect.mapError(() => fail('fixture-unavailable')),
+          Effect.provideContext(context),
+        );
+      }),
+    );
+NodeRuntime.runMain(runnable);

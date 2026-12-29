@@ -16,7 +16,7 @@ import type { ModulePageContext } from '@app/shared-contracts/page-data';
 import { moduleChangeEvent } from '@app/shared-contracts/page-data';
 import { DataTable } from '@techsio/ui-kit/organisms/data-table';
 import type { ColumnDef, TanstackTable } from '@techsio/ui-kit/organisms/data-table';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { act, createElement, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -184,6 +184,7 @@ afterEach(() => {
 
 it.live('an idle products list reloads its page and choices every 20 s and warms its rows once', () =>
   Effect.gen(function* idleList() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(ProductsList);
     yield* idle(5);
@@ -196,33 +197,36 @@ it.live('an idle products list reloads its page and choices every 20 s and warms
     expect(count('list')).toBeGreaterThanOrEqual(2);
     expect(reads.length).toBeLessThanOrEqual(6);
     expect(count('detail')).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an opened products list warms its rows only once the browser is idle', () =>
   Effect.gen(function* warmWhenIdle() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(ProductsList);
     yield* networkIdle;
     expect([count('list'), count('detail')]).toEqual([1, 0]);
     yield* idle(1);
     expect(count('detail')).toBe(LIST_WARM_ROWS);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a products list unmounted before the browser is idle sends no detail read', () =>
   Effect.gen(function* leaveBeforeIdle() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(ProductsList);
     unmount?.();
     unmount = null;
     yield* idle(5);
     expect(count('detail')).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('live changes reload the page on screen, not the details of its unchanged rows', () =>
   Effect.gen(function* liveList() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(ProductsList);
     yield* idle(5);
@@ -234,11 +238,12 @@ it.live('live changes reload the page on screen, not the details of its unchange
     }
     expect(count('list')).toBe(5);
     expect(count('detail')).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a write that moves the revision reloads the page and warms its rows again', () =>
   Effect.gen(function* afterWrite() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(ProductsList);
     yield* idle(5);
@@ -252,11 +257,12 @@ it.live('a write that moves the revision reloads the page and warms its rows aga
     });
     yield* idle(5);
     expect([count('choices'), count('list'), count('detail')]).toEqual([1, 1, LIST_WARM_ROWS]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an idle product detail reloads its record on each expiry of the freshness window only', () =>
   Effect.gen(function* idleDetail() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(ProductDetail);
     yield* idle(5);
@@ -266,7 +272,7 @@ it.live('an idle product detail reloads its record on each expiry of the freshne
     yield* idle(60);
     expect(reads.length).toBeGreaterThanOrEqual(2);
     expect(reads.length).toBeLessThanOrEqual(3);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 /** Another module commits every 2 s for a minute, as on a busy stage tenant, and the page stays idle. */
@@ -294,15 +300,17 @@ const detailReadsPerBusyMinute = (scoped: boolean) =>
 
 it.live('an idle product detail ignores other modules committing every 2 s', () =>
   Effect.gen(function* otherModulesBusy() {
+    yield* Layer.build(network);
     const perMinute = yield* detailReadsPerBusyMinute(true);
     // The freshness window alone: one read every 20 s.
     expect(perMinute).toBe(3);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a change event without an app list still reloads the product detail every time (as before scoping)', () =>
   Effect.gen(function* unscopedBusy() {
+    yield* Layer.build(network);
     const perMinute = yield* detailReadsPerBusyMinute(false);
     expect(perMinute).toBe(30);
-  }).pipe(Effect.provide(network)),
+  }),
 );

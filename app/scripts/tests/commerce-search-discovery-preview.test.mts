@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { SecureRandom } from 'effect/crypto';
 import type { Schema } from 'effect';
-import { Deferred, Effect, Result } from 'effect';
+import { Deferred, Effect, Layer, Result } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
@@ -35,22 +35,25 @@ const exercise = (
   explanations?: NonNullable<Parameters<typeof previewFixture>[1]>['explanations'],
 ) => {
   const { calls, preview, respond } = previewFixture(input, { answer, explanations, mode, visibility });
-  const run = runDiscoveryPreview({ ...input, ...preview }).pipe(
-    Effect.provide(SecureRandom.layerWebCrypto),
-    Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
-      const request = new Request(url, init);
-      const reply = respond(request, await request.text());
-      if (pause !== undefined && calls.length === 5) {
-        const adjusted = Promise.withResolvers<null>();
-        Deferred.doneUnsafe(
-          pause,
-          Effect.succeed(() => adjusted.resolve(null)),
-        );
-        await adjusted.promise;
-      }
-      return reply;
-    }),
-  );
+  const run = Effect.gen(function* previewRequest() {
+    const services = yield* Layer.build(SecureRandom.layerWebCrypto);
+    return yield* runDiscoveryPreview({ ...input, ...preview }).pipe(
+      Effect.provideContext(services),
+      Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
+        const request = new Request(url, init);
+        const reply = respond(request, await request.text());
+        if (pause !== undefined && calls.length === 5) {
+          const adjusted = Promise.withResolvers<null>();
+          Deferred.doneUnsafe(
+            pause,
+            Effect.succeed(() => adjusted.resolve(null)),
+          );
+          await adjusted.promise;
+        }
+        return reply;
+      }),
+    );
+  });
   return { calls, run };
 };
 describe('private discovery draft preview', () => {
@@ -225,7 +228,7 @@ describe('private discovery draft preview', () => {
           ...input,
           ...previewFixture(input).preview,
           signPreviewStaff: () => Effect.die(new Error('secret assertion')),
-        }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
+        }).pipe(Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto))),
       );
       expect(Result.isFailure(result)).toBe(true);
     }),

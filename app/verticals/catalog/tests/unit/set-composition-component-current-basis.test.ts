@@ -627,20 +627,24 @@ describe('Set composition component Current basis', () => {
     }),
   );
 
-  it.effect('connects the Action basis to every exact component and fails closed on invalid or unavailable reads', () =>
-    Effect.gen(function* actionBasis() {
-      // @ts-expect-error Only the exercised owner-local Drizzle query chains are mocked.
-      const valid = setCompositionBasisForScope(transactionFor(), scope);
-      expect(yield* valid.verify({ at, revision })).toBe(true);
-      // @ts-expect-error Only the exercised owner-local Drizzle query chains are mocked.
-      const invalid = setCompositionBasisForScope(transactionFor({ absentVariant: true }), scope);
-      expect(yield* invalid.verify({ at, revision })).toBe(false);
-      // @ts-expect-error Only the exercised owner-local Drizzle query chains are mocked.
-      const unavailable = setCompositionBasisForScope(transactionFor({ unavailableProduct: true }), scope);
-      const error = yield* unavailable.verify({ at, revision }).pipe(Effect.flip);
-      expect(Schema.is(SetCompositionPersistenceUnavailable)(error)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect(
+      'connects the Action basis to every exact component and fails closed on invalid or unavailable reads',
+      () =>
+        Effect.gen(function* actionBasis() {
+          // @ts-expect-error Only the exercised owner-local Drizzle query chains are mocked.
+          const valid = setCompositionBasisForScope(transactionFor(), scope);
+          expect(yield* valid.verify({ at, revision })).toBe(true);
+          // @ts-expect-error Only the exercised owner-local Drizzle query chains are mocked.
+          const invalid = setCompositionBasisForScope(transactionFor({ absentVariant: true }), scope);
+          expect(yield* invalid.verify({ at, revision })).toBe(false);
+          // @ts-expect-error Only the exercised owner-local Drizzle query chains are mocked.
+          const unavailable = setCompositionBasisForScope(transactionFor({ unavailableProduct: true }), scope);
+          const error = yield* unavailable.verify({ at, revision }).pipe(Effect.flip);
+          expect(Schema.is(SetCompositionPersistenceUnavailable)(error)).toBe(true);
+        }),
+    );
+  });
   it('preserves exact configured Definition and measurement Unit revisions', () => {
     const definitionId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
     const configurationUnitId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
@@ -758,185 +762,187 @@ describe('Set composition component Current basis', () => {
       }),
     ).toMatchObject({ code: 'CONFIGURATION_UNIT_UNPROVEN', status: 'INDETERMINATE' });
   });
-  it.effect('does not certify a component whose Product Type authority is unavailable', () =>
-    Effect.gen(function* missingTypeAuthority() {
-      // A failed Type owner read cannot be replaced by healthy lifecycle/Unit facts.
-      const result = yield* read({ unavailableType: true });
-      expect(result.status).toBe('INDETERMINATE');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('does not certify a component whose Product Type authority is unavailable', () =>
+      Effect.gen(function* missingTypeAuthority() {
+        // A failed Type owner read cannot be replaced by healthy lifecycle/Unit facts.
+        const result = yield* read({ unavailableType: true });
+        expect(result.status).toBe('INDETERMINATE');
+      }),
+    );
 
-  it.effect('issues exact component and dependency revisions without claiming selection Current', () =>
-    Effect.gen(function* validComponents() {
-      const result = yield* read();
-      expect(result.status).toBe('VALID');
-      if (result.status === 'VALID') {
-        expect(result.proofs.map((proof) => proof.componentId)).toEqual(
-          revision.components.map((item) => item.componentId),
-        );
-        expect(result.dependencies).toHaveLength(12);
-        expect(result.dependencies.map((item) => item.fact.source.revision)).toEqual([
-          3, 4, 6, 5, 1, 1, 3, 4, 6, 5, 1, 1,
-        ]);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('issues exact component and dependency revisions without claiming selection Current', () =>
+      Effect.gen(function* validComponents() {
+        const result = yield* read();
+        expect(result.status).toBe('VALID');
+        if (result.status === 'VALID') {
+          expect(result.proofs.map((proof) => proof.componentId)).toEqual(
+            revision.components.map((item) => item.componentId),
+          );
+          expect(result.dependencies).toHaveLength(12);
+          expect(result.dependencies.map((item) => item.fact.source.revision)).toEqual([
+            3, 4, 6, 5, 1, 1, 3, 4, 6, 5, 1, 1,
+          ]);
+        }
+      }),
+    );
 
-  it.effect('carries actual component untyped decision provenance and refuses a missing decision', () =>
-    Effect.gen(function* untypedComponents() {
-      const result = yield* read({ untyped: true });
-      expect(result.status).toBe('VALID');
-      if (result.status === 'VALID') {
-        expect(result.dependencies.filter(({ fact }) => fact.role === 'PRODUCT_TYPE_UNTYPED_DECISION')).toEqual(
-          revision.components.map(({ componentId, selection }) => ({
-            componentId,
-            fact: {
-              provenance: 'CATALOG_OWNER_CONFIRMED_UNTYPED_DECISION',
-              role: 'PRODUCT_TYPE_UNTYPED_DECISION',
-              source: { resourceRef: selection.productRef, revision: 7 },
-            },
-          })),
-        );
-      }
-      expect(yield* read({ missingUntypedDecision: true, untyped: true })).toMatchObject({ status: 'INDETERMINATE' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('carries actual component untyped decision provenance and refuses a missing decision', () =>
+      Effect.gen(function* untypedComponents() {
+        const result = yield* read({ untyped: true });
+        expect(result.status).toBe('VALID');
+        if (result.status === 'VALID') {
+          expect(result.dependencies.filter(({ fact }) => fact.role === 'PRODUCT_TYPE_UNTYPED_DECISION')).toEqual(
+            revision.components.map(({ componentId, selection }) => ({
+              componentId,
+              fact: {
+                provenance: 'CATALOG_OWNER_CONFIRMED_UNTYPED_DECISION',
+                role: 'PRODUCT_TYPE_UNTYPED_DECISION',
+                source: { resourceRef: selection.productRef, revision: 7 },
+              },
+            })),
+          );
+        }
+        expect(yield* read({ missingUntypedDecision: true, untyped: true })).toMatchObject({ status: 'INDETERMINATE' });
+      }),
+    );
 
-  it.effect('retains Type revision identity and rejects a confirmed missing required value', () =>
-    Effect.gen(function* typeClosure() {
-      const before = yield* read();
-      expect(before.status).toBe('VALID');
-      if (before.status === 'VALID') {
-        expect(before.dependencies.filter(({ fact }) => fact.role === 'PRODUCT_TYPE')).toEqual(
-          revision.components.map(({ componentId }) => ({
-            componentId,
-            fact: {
-              role: 'PRODUCT_TYPE',
-              source: { resourceRef: ref('product-type', typeId), revision: 1, revisionId: typeRevisionId },
-            },
-          })),
-        );
-      }
-      expect(yield* read({ missingRequiredValue: true })).toMatchObject({
-        code: 'COMPONENT_TYPE_VALUE_AXIS_UNVERIFIABLE',
-        status: 'INVALID',
-      });
-      const changed = yield* read({ typeRevision: 2 });
-      expect(changed.status).toBe('VALID');
-      if (changed.status === 'VALID') {
-        expect(
-          changed.dependencies
-            .filter(({ fact }) => fact.role === 'PRODUCT_TYPE')
-            .every(({ fact }) => fact.source.revision === 2),
-        ).toBe(true);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('retains Type revision identity and rejects a confirmed missing required value', () =>
+      Effect.gen(function* typeClosure() {
+        const before = yield* read();
+        expect(before.status).toBe('VALID');
+        if (before.status === 'VALID') {
+          expect(before.dependencies.filter(({ fact }) => fact.role === 'PRODUCT_TYPE')).toEqual(
+            revision.components.map(({ componentId }) => ({
+              componentId,
+              fact: {
+                role: 'PRODUCT_TYPE',
+                source: { resourceRef: ref('product-type', typeId), revision: 1, revisionId: typeRevisionId },
+              },
+            })),
+          );
+        }
+        expect(yield* read({ missingRequiredValue: true })).toMatchObject({
+          code: 'COMPONENT_TYPE_VALUE_AXIS_UNVERIFIABLE',
+          status: 'INVALID',
+        });
+        const changed = yield* read({ typeRevision: 2 });
+        expect(changed.status).toBe('VALID');
+        if (changed.status === 'VALID') {
+          expect(
+            changed.dependencies
+              .filter(({ fact }) => fact.role === 'PRODUCT_TYPE')
+              .every(({ fact }) => fact.source.revision === 2),
+          ).toBe(true);
+        }
+      }),
+    );
 
-  it.effect('rejects nested and retired components without dropping a need', () =>
-    Effect.gen(function* invalidComponents() {
-      expect(yield* read({ nested: true })).toMatchObject({ code: 'NESTED_SET', status: 'INVALID' });
-      expect(yield* read({ retired: true })).toMatchObject({ status: 'INVALID' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('rejects nested and retired components without dropping a need', () =>
+      Effect.gen(function* invalidComponents() {
+        expect(yield* read({ nested: true })).toMatchObject({ code: 'NESTED_SET', status: 'INVALID' });
+        expect(yield* read({ retired: true })).toMatchObject({ status: 'INVALID' });
+      }),
+    );
 
-  it.effect('fails closed when an omitted component Configuration has an owner definition', () =>
-    Effect.gen(function* omittedRequiredConfiguration() {
-      expect(yield* read({ configurationDefinitionIds: ['eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'] })).toMatchObject({
-        status: 'INDETERMINATE',
-      });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('fails closed when an omitted component Configuration has an owner definition', () =>
+      Effect.gen(function* omittedRequiredConfiguration() {
+        expect(yield* read({ configurationDefinitionIds: ['eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'] })).toMatchObject({
+          status: 'INDETERMINATE',
+        });
+      }),
+    );
 
-  it.effect('rejects a Set Product even when the component selection hides it behind a Package Option', () =>
-    Effect.gen(function* nestedPackage() {
-      const candidate = Schema.decodeUnknownSync(SetCompositionRevisionSchema)({
-        ...revision,
-        components: [
-          {
-            ...revision.components[0],
-            selection: {
-              ...revision.components[0]?.selection,
-              packageOption: {
-                contentRevision: {
-                  resourceRef: ref('package-definition', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
-                  revision: 1,
+    suite.effect('rejects a Set Product even when the component selection hides it behind a Package Option', () =>
+      Effect.gen(function* nestedPackage() {
+        const candidate = yield* Schema.decodeUnknownEffect(SetCompositionRevisionSchema)({
+          ...revision,
+          components: [
+            {
+              ...revision.components[0],
+              selection: {
+                ...revision.components[0]?.selection,
+                packageOption: {
+                  contentRevision: {
+                    resourceRef: ref('package-definition', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+                    revision: 1,
+                  },
+                  optionRef: ref('package-definition', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
                 },
-                optionRef: ref('package-definition', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
               },
             },
-          },
-          revision.components[1],
-        ],
-      });
-      expect(yield* read({ nested: true }, candidate)).toMatchObject({ code: 'NESTED_SET', status: 'INVALID' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+            revision.components[1],
+          ],
+        });
+        expect(yield* read({ nested: true }, candidate)).toMatchObject({ code: 'NESTED_SET', status: 'INVALID' });
+      }),
+    );
 
-  it.effect('distinguishes confirmed missing Product or Variant from an unavailable owner read', () =>
-    Effect.gen(function* missingOrUnavailable() {
-      expect(yield* read({ absentProduct: true })).toMatchObject({
-        code: 'COMPONENT_PRODUCT_MISSING',
-        status: 'INVALID',
-      });
-      expect(yield* read({ absentVariant: true })).toMatchObject({
-        code: 'COMPONENT_VARIANT_MISSING',
-        status: 'INVALID',
-      });
-      const error = yield* read({ unavailableProduct: true }).pipe(Effect.flip);
-      expect(Schema.is(SetCompositionPersistenceUnavailable)(error)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('distinguishes confirmed missing Product or Variant from an unavailable owner read', () =>
+      Effect.gen(function* missingOrUnavailable() {
+        expect(yield* read({ absentProduct: true })).toMatchObject({
+          code: 'COMPONENT_PRODUCT_MISSING',
+          status: 'INVALID',
+        });
+        expect(yield* read({ absentVariant: true })).toMatchObject({
+          code: 'COMPONENT_VARIANT_MISSING',
+          status: 'INVALID',
+        });
+        const error = yield* read({ unavailableProduct: true }).pipe(Effect.flip);
+        expect(Schema.is(SetCompositionPersistenceUnavailable)(error)).toBe(true);
+      }),
+    );
 
-  it.effect('rejects an exact Unit mismatch instead of treating a stale target basis as Current', () =>
-    Effect.gen(function* staleUnit() {
-      expect(yield* read({ unitId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' })).toMatchObject({
-        code: 'COMPONENT_UNIT_MISMATCH',
-        status: 'INVALID',
-      });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('rejects an exact Unit mismatch instead of treating a stale target basis as Current', () =>
+      Effect.gen(function* staleUnit() {
+        expect(yield* read({ unitId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' })).toMatchObject({
+          code: 'COMPONENT_UNIT_MISMATCH',
+          status: 'INVALID',
+        });
+      }),
+    );
 
-  it.effect('rejects a stale selected Package Content revision', () =>
-    Effect.gen(function* stalePackage() {
-      const candidate = Schema.decodeUnknownSync(SetCompositionRevisionSchema)({
-        ...revision,
-        components: [
-          {
-            ...revision.components[0],
-            selection: {
-              ...revision.components[0]?.selection,
-              packageOption: {
-                contentRevision: {
-                  resourceRef: ref('package-definition', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
-                  revision: 1,
+    suite.effect('rejects a stale selected Package Content revision', () =>
+      Effect.gen(function* stalePackage() {
+        const candidate = yield* Schema.decodeUnknownEffect(SetCompositionRevisionSchema)({
+          ...revision,
+          components: [
+            {
+              ...revision.components[0],
+              selection: {
+                ...revision.components[0]?.selection,
+                packageOption: {
+                  contentRevision: {
+                    resourceRef: ref('package-definition', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+                    revision: 1,
+                  },
+                  optionRef: ref('package-definition', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
                 },
-                optionRef: ref('package-definition', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
               },
             },
-          },
-          revision.components[1],
-        ],
-      });
-      expect(yield* read({}, candidate)).toMatchObject({ status: 'INVALID' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+            revision.components[1],
+          ],
+        });
+        expect(yield* read({}, candidate)).toMatchObject({ status: 'INVALID' });
+      }),
+    );
 
-  it.effect('issues fresh component-bound proofs when stable needs are re-keyed', () =>
-    Effect.gen(function* rekeyedComponent() {
-      const candidate = Schema.decodeUnknownSync(SetCompositionRevisionSchema)({
-        ...revision,
-        components: [
-          { ...revision.components[0], componentId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' },
-          revision.components[1],
-        ],
-      });
-      const result = yield* read({}, candidate);
-      expect(result.status).toBe('VALID');
-      if (result.status === 'VALID') {
-        expect(result.proofs[0]?.componentId).toBe('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
-        expect(result.dependencies[0]?.componentId).toBe('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('issues fresh component-bound proofs when stable needs are re-keyed', () =>
+      Effect.gen(function* rekeyedComponent() {
+        const candidate = yield* Schema.decodeUnknownEffect(SetCompositionRevisionSchema)({
+          ...revision,
+          components: [
+            { ...revision.components[0], componentId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' },
+            revision.components[1],
+          ],
+        });
+        const result = yield* read({}, candidate);
+        expect(result.status).toBe('VALID');
+        if (result.status === 'VALID') {
+          expect(result.proofs[0]?.componentId).toBe('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
+          expect(result.dependencies[0]?.componentId).toBe('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
+        }
+      }),
+    );
+  });
 });

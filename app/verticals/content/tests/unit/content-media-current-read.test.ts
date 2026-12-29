@@ -14,7 +14,7 @@ import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-regi
 import type { CurrentStorefrontApplicationRequest } from '@app/storefront-registry-contracts/current-storefront-application';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { DateTime, Effect, Layer, Option, Predicate, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { paragraph, words } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
 import { contentMediaCurrentCalls, runContentMediaCurrent } from '../../src/api/content-media-current.read.ts';
@@ -198,7 +198,6 @@ const harness = (input: {
           transaction: standIn.transaction,
         }),
       ),
-      Effect.provide(StorefrontContextVerifierLive.pipe(Layer.provide(nodeCryptoLayer))),
     );
   return {
     run,
@@ -229,8 +228,8 @@ const expectRefusal = <Success, Failure, Services>(
     expect(Predicate.hasProperty(failure, 'httpStatus') ? failure.httpStatus : undefined).toBe(httpStatus);
   });
 
-describe('Content media Current read', () => {
-  it.effect(
+it.layer(StorefrontContextVerifierLive.pipe(Layer.provide(nodeCryptoLayer)))('Content media Current read', (suite) => {
+  suite.effect(
     'states every placement of the published page and its placed block, in place, asking Core with no transaction open',
     () =>
       Effect.gen(function* placements() {
@@ -257,7 +256,7 @@ describe('Content media Current read', () => {
       }),
   );
 
-  it.effect('says forbidden per placement when the requester may not ask Core', () =>
+  suite.effect('says forbidden per placement when the requester may not ask Core', () =>
     Effect.gen(function* forbidden() {
       const read = harness({ core: () => CallForbiddenSchema.make({ reason: 'denied' }), stored: [current] });
       expect((yield* read.run()).result.placements.map(({ state }) => state)).toEqual([
@@ -268,7 +267,7 @@ describe('Content media Current read', () => {
     }),
   );
 
-  it.effect('is unavailable, never empty, when Core gives no answer', () =>
+  suite.effect('is unavailable, never empty, when Core gives no answer', () =>
     Effect.gen(function* down() {
       const read = harness({
         core: () => CallUnavailableSchema.make({ reason: 'down', retryable: true }),
@@ -278,14 +277,14 @@ describe('Content media Current read', () => {
     }),
   );
 
-  it.effect('reads its placements again when a change lands while they are read', () =>
+  suite.effect('reads its placements again when a change lands while they are read', () =>
     Effect.gen(function* settles() {
       const read = harness({ stored: [{ ...current, positions: [1, 2, 2] }, current] });
       expect((yield* read.run()).result.placements).toHaveLength(3);
     }),
   );
 
-  it.effect('is unavailable, asking Core about nothing, while changes keep landing', () =>
+  suite.effect('is unavailable, asking Core about nothing, while changes keep landing', () =>
     Effect.gen(function* restless() {
       const read = harness({ stored: [{ ...current, positions: [1, 2, 3, 4] }] });
       yield* expectRefusal(read.run(), 'ReadHandlerUnavailable');
@@ -293,7 +292,7 @@ describe('Content media Current read', () => {
     }),
   );
 
-  it.effect('is unavailable when the page or a placed block publishes another revision while Core answered', () =>
+  suite.effect('is unavailable when the page or a placed block publishes another revision while Core answered', () =>
     Effect.gen(function* moved() {
       const changes: readonly Stored[] = [
         { page: published(secondRevision) },
@@ -307,14 +306,14 @@ describe('Content media Current read', () => {
     }),
   );
 
-  it.effect('states no placement of a block that publishes nothing', () =>
+  suite.effect('states no placement of a block that publishes nothing', () =>
     Effect.gen(function* emptySlot() {
       const read = harness({ stored: [{ ...current, block: { state: 'NEVER_PUBLISHED' } }] });
       expect((yield* read.run()).result.placements.map(({ blockId }) => blockId)).toEqual(['top', 'bottom']);
     }),
   );
 
-  it.effect('answers a published page without media with no placement and without asking Core', () =>
+  suite.effect('answers a published page without media with no placement and without asking Core', () =>
     Effect.gen(function* noMedia() {
       const read = harness({ stored: [{ ...current, pageDocument: textOnly }] });
       expect((yield* read.run()).result.placements).toEqual([]);
@@ -322,7 +321,7 @@ describe('Content media Current read', () => {
     }),
   );
 
-  it.effect(
+  suite.effect(
     'refuses a page that publishes nothing, a missing record and another scope, asking Core about nothing',
     () =>
       Effect.gen(function* refused() {
@@ -343,7 +342,7 @@ describe('Content media Current read', () => {
       }),
   );
 
-  it.effect('answers a Storefront context only while its owner confirms it', () =>
+  suite.effect('answers a Storefront context only while its owner confirms it', () =>
     Effect.gen(function* storefront() {
       const context = { channel: 'B2C', storefrontAppId: 'shop-cz' };
       for (const [answer, expected] of [

@@ -7,7 +7,7 @@ import {
 } from '@app/storefront-foundation/resolution';
 import { StorefrontApplicationIdentitySchema } from '@app/storefront-url-contracts';
 import type { LogLevel } from 'effect';
-import { Duration, Effect, Fiber, Logger, References, Schema } from 'effect';
+import { Layer, Duration, Effect, Fiber, Logger, References, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -30,9 +30,10 @@ const answering = (reads: Effect.Effect<string, MandatoryReadFailure>, outcome =
   const logger = Logger.make(({ logLevel, message }) => {
     logged.push({ level: logLevel, record: message });
   });
-  const run = releaseGate({ profile, reads: () => reads, request }).pipe(
-    Effect.provide(recordingResolution(outcome).layer),
-    Effect.provide(Logger.layer([logger])),
+  const run = Effect.flatMap(Layer.build(recordingResolution(outcome).layer), (resolution) =>
+    Effect.provideContext(releaseGate({ profile, reads: () => reads, request }), resolution),
+  ).pipe(
+    Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
     Effect.provideService(References.MinimumLogLevel, 'Info'),
   );
   return { logged, run };
@@ -100,7 +101,7 @@ it.effect('records a page that no context of this application can be built for, 
     const other = answering(
       Effect.succeed('VIEW'),
       okOutcome(
-        Schema.decodeUnknownSync(StorefrontApplicationIdentitySchema)({
+        yield* Schema.decodeUnknownEffect(StorefrontApplicationIdentitySchema)({
           ...application,
           storefrontAppId: 'another-shop',
         }),
@@ -119,7 +120,10 @@ it.effect('records a page that no context of this application can be built for, 
       profile,
       reads: () => Effect.succeed('VIEW'),
       request: getRequest({ headers: { host: 'evil.example' } }),
-    }).pipe(Effect.provide(recordingResolution(okOutcome()).layer), Effect.provide(Logger.layer([logger])));
+    }).pipe(
+      Effect.provideContext(yield* Layer.build(recordingResolution(okOutcome()).layer)),
+      Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
+    );
     expect(logged[0]).toContainEqual(expect.objectContaining({ failure: 'HOST_NOT_APPROVED' }));
   }),
 );

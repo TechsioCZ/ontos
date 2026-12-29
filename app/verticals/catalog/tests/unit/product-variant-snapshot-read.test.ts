@@ -1,7 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { ReadHandlerNotFound, ReadHandlerUnavailable } from '@app/core-runtime';
 import { Effect, Option, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { ProductVariantSnapshotResponseSchema } from '../../shared/apis/product-variant-snapshot.ts';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
@@ -92,8 +92,8 @@ const services = (value: ProductVariantSnapshotSourceValue): ProductVariantSnaps
   source: source(value),
 });
 
-describe('Product Variant target snapshot read (#757)', () => {
-  it.effect('issues one explicit Variant target with exact PRICING evidence and completeness', () =>
+it.layer(NodeCrypto.layer)('Product Variant target snapshot read (#757)', (suite) => {
+  suite.effect('issues one explicit Variant target with exact PRICING evidence and completeness', () =>
     Effect.gen(function* singleVariant() {
       const result = yield* readProductVariantSnapshot(
         { productRef },
@@ -119,10 +119,10 @@ describe('Product Variant target snapshot read (#757)', () => {
         },
       });
       expect(result.snapshotId).toMatch(/^[0-9a-f]{64}$/u);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('keeps a captured target set fixed and changes its identity for a later Variant', () =>
+  suite.effect('keeps a captured target set fixed and changes its identity for a later Variant', () =>
     Effect.gen(function* fixedSnapshot() {
       const original = yield* readProductVariantSnapshot(
         { productRef },
@@ -151,10 +151,10 @@ describe('Product Variant target snapshot read (#757)', () => {
       expect(original.targets.map(({ targetId }) => targetId)).toEqual([variantId]);
       expect(later.snapshotId).not.toBe(original.snapshotId);
       expect(later.targets.map(({ targetId }) => targetId)).toEqual([variantId, secondVariantId]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects foreign Products and empty target sets without estimating a Variant', () =>
+  suite.effect('rejects foreign Products and empty target sets without estimating a Variant', () =>
     Effect.gen(function* failClosed() {
       let reads = 0;
       const foreign = yield* readProductVariantSnapshot(
@@ -179,10 +179,10 @@ describe('Product Variant target snapshot read (#757)', () => {
         services({ capturedAt, productRevision: 7, variants: [] }),
       ).pipe(Effect.flip);
       expect(Schema.is(ReadHandlerNotFound)(empty)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails the complete snapshot when one exact target is not VALID', () =>
+  suite.effect('fails the complete snapshot when one exact target is not VALID', () =>
     Effect.gen(function* invalidTarget() {
       const failure = yield* readProductVariantSnapshot({ productRef }, tenantId, {
         assess: ({ selection }) =>
@@ -200,10 +200,10 @@ describe('Product Variant target snapshot read (#757)', () => {
         source: source({ capturedAt, productRevision: 7, variants: [{ variantId, variantRevision: 3 }] }),
       }).pipe(Effect.flip);
       expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails closed when exact evidence revisions do not bind the source cut', () =>
+  suite.effect('fails closed when exact evidence revisions do not bind the source cut', () =>
     Effect.gen(function* mismatchedEvidenceRevision() {
       const failure = yield* readProductVariantSnapshot({ productRef }, tenantId, {
         assess: ({ selection }) =>
@@ -215,10 +215,10 @@ describe('Product Variant target snapshot read (#757)', () => {
       }).pipe(Effect.flip);
 
       expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails closed when the target set drifts during evidence preparation', () =>
+  suite.effect('fails closed when the target set drifts during evidence preparation', () =>
     Effect.gen(function* changedTargetSet() {
       let reads = 0;
       const initial = {
@@ -247,6 +247,6 @@ describe('Product Variant target snapshot read (#757)', () => {
 
       expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
       expect(reads).toBe(2);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

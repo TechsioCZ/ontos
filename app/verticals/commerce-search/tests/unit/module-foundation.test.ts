@@ -34,6 +34,7 @@ import { ACTION_GATEWAY_AUDIENCE } from '../../api/auth/action-principal.ts';
 import { makeCommerceSearchApiRuntime } from '../../api/index.ts';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 import { ConfigProvider, DateTime, Duration, Effect, Layer, Logger, Option, Schema } from 'effect';
+import type { Scope } from 'effect';
 import { SignedInSelectionDenied } from '../../shared/domain/signed-in-selection-denied.ts';
 import { DiscoveryReadStores } from '../../src/query/lane-store.ts';
 import { STOREFRONT_LINK_LOOKUP_NOT_CONFIGURED } from '../../src/integrations/storefront-addresses/link-lookup-diagnostic.ts';
@@ -815,103 +816,109 @@ const validateTenantPayload = (expectedGeneration: number) =>
     target: tenantTarget,
   });
 
-it.effect('activates only the authorized lane scopes and replays without current facts', () =>
-  Effect.gen(function* verifyBindings() {
-    const harness = yield* bindingsHarness();
-    const validateId = identifier(0);
-    const storefrontId = identifier(1);
-    const validateAllId = identifier(2);
-    const tenantActivationId = identifier(3);
-    const target = { kind: 'STOREFRONT', storefrontAppId } as const;
-    const scoped = yield* getActionHandler(validateStorefrontAction)(
-      validateStorefrontPayload(0, target),
-      harness.context(validateId),
-    ).pipe(Effect.provide(harness.registry));
-    expect(scoped).toMatchObject({ outcome: 'READY', validationId: validateId });
-    const payload = { expectedGeneration: 0, operation: operation(validateId), storefrontAppId };
-    const runStorefront = getActionHandler(storefrontAction)(
-      Schema.decodeUnknownSync(storefrontAction.descriptor.payloadSchema)(payload),
-      harness.context(storefrontId),
-    ).pipe(Effect.provide(harness.registry));
-    const activated = yield* runStorefront;
-    expect(activated).toEqual({ activationId: storefrontId, generation: 1, revisionId });
-    expect(harness.calls).toEqual([storefrontAppId]);
-    const all = yield* getActionHandler(validateTenantAction)(
-      validateTenantPayload(1),
-      harness.context(validateAllId),
-    ).pipe(Effect.provide(harness.registry));
-    expect(all).toMatchObject({ outcome: 'READY', validationId: validateAllId });
-    const tenant = yield* getActionHandler(tenantAction)(
-      Schema.decodeUnknownSync(tenantAction.descriptor.payloadSchema)({
-        expectedGeneration: 1,
-        operation: operation(validateAllId),
-      }),
-      harness.context(tenantActivationId),
-    ).pipe(Effect.provide(harness.registry));
-    expect(tenant).toEqual({ activationId: tenantActivationId, generation: 2, revisionId });
-    expect(harness.calls).toEqual([storefrontAppId, otherStorefront]);
-    harness.omitNonTarget();
-    expect(yield* runStorefront).toEqual(activated);
-    expect(
-      Schema.decodeUnknownOption(storefrontAction.descriptor.payloadSchema, { onExcessProperty: 'error' })({
-        ...payload,
-        target: tenantTarget,
-      }),
-    ).toEqual(Option.none());
-  }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
-);
+it.layer(SecureRandom.layerWebCrypto)((suite) => {
+  suite.effect('activates only the authorized lane scopes and replays without current facts', () =>
+    Effect.gen(function* verifyBindings() {
+      const harness = yield* bindingsHarness();
+      const registry = yield* Layer.build(harness.registry);
+      const validateId = identifier(0);
+      const storefrontId = identifier(1);
+      const validateAllId = identifier(2);
+      const tenantActivationId = identifier(3);
+      const target = { kind: 'STOREFRONT', storefrontAppId } as const;
+      const scoped = yield* getActionHandler(validateStorefrontAction)(
+        validateStorefrontPayload(0, target),
+        harness.context(validateId),
+      ).pipe(Effect.provideContext(registry));
+      expect(scoped).toMatchObject({ outcome: 'READY', validationId: validateId });
+      const payload = { expectedGeneration: 0, operation: operation(validateId), storefrontAppId };
+      const runStorefront = getActionHandler(storefrontAction)(
+        yield* Schema.decodeUnknownEffect(storefrontAction.descriptor.payloadSchema)(payload),
+        harness.context(storefrontId),
+      ).pipe(Effect.provideContext(registry));
+      const activated = yield* runStorefront;
+      expect(activated).toEqual({ activationId: storefrontId, generation: 1, revisionId });
+      expect(harness.calls).toEqual([storefrontAppId]);
+      const all = yield* getActionHandler(validateTenantAction)(
+        validateTenantPayload(1),
+        harness.context(validateAllId),
+      ).pipe(Effect.provideContext(registry));
+      expect(all).toMatchObject({ outcome: 'READY', validationId: validateAllId });
+      const tenant = yield* getActionHandler(tenantAction)(
+        yield* Schema.decodeUnknownEffect(tenantAction.descriptor.payloadSchema)({
+          expectedGeneration: 1,
+          operation: operation(validateAllId),
+        }),
+        harness.context(tenantActivationId),
+      ).pipe(Effect.provideContext(registry));
+      expect(tenant).toEqual({ activationId: tenantActivationId, generation: 2, revisionId });
+      expect(harness.calls).toEqual([storefrontAppId, otherStorefront]);
+      harness.omitNonTarget();
+      expect(yield* runStorefront).toEqual(activated);
+      expect(
+        Schema.decodeUnknownOption(storefrontAction.descriptor.payloadSchema, { onExcessProperty: 'error' })({
+          ...payload,
+          target: tenantTarget,
+        }),
+      ).toEqual(Option.none());
+    }),
+  );
 
-it.effect('distinguishes missing non-target scope facts from missing Catalog attestation', () =>
-  Effect.gen(function* verifyUnavailableEvidence() {
-    const harness = yield* bindingsHarness();
-    const payload = validateStorefrontPayload(0, { kind: 'STOREFRONT', storefrontAppId });
-    const validate = (id: string) => getActionHandler(validateStorefrontAction)(payload, harness.context(id));
-    const blocked = yield* validate(identifier(4)).pipe(Effect.provide(harness.registryWithoutCatalog));
-    expect(blocked).toMatchObject({
-      outcome: 'BLOCKED',
-      problems: expect.arrayContaining(['CATALOG_USE_NOT_GRANTED']),
-    });
-    const ready = yield* validate(identifier(5)).pipe(Effect.provide(harness.registry));
-    expect(ready).toMatchObject({ outcome: 'READY', validationId: identifier(5) });
-    const before = harness.snapshot();
-    harness.omitNonTarget();
-    expect(yield* Effect.flip(validate(identifier(6)).pipe(Effect.provide(harness.registry)))).toBeInstanceOf(
-      ConfigurationPersistenceUnavailable,
-    );
-    expect(harness.snapshot()).toEqual(before);
-    const activate = getActionHandler(storefrontAction)(
-      Schema.decodeUnknownSync(storefrontAction.descriptor.payloadSchema)({
-        expectedGeneration: 0,
-        operation: operation(identifier(5)),
-        storefrontAppId,
-      }),
-      harness.context(identifier(7)),
-    );
-    expect(yield* Effect.flip(activate.pipe(Effect.provide(harness.registry)))).toBeInstanceOf(
-      ConfigurationPersistenceUnavailable,
-    );
-    expect(harness.snapshot()).toEqual(before);
-    expect(harness.snapshot().laneWrites).toEqual([]);
-  }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
-);
+  suite.effect('distinguishes missing non-target scope facts from missing Catalog attestation', () =>
+    Effect.gen(function* verifyUnavailableEvidence() {
+      const harness = yield* bindingsHarness();
+      const registry = yield* Layer.build(harness.registry);
+      const payload = validateStorefrontPayload(0, { kind: 'STOREFRONT', storefrontAppId });
+      const validate = (id: string) => getActionHandler(validateStorefrontAction)(payload, harness.context(id));
+      const blocked = yield* validate(identifier(4)).pipe(
+        Effect.provideContext(yield* Layer.build(harness.registryWithoutCatalog)),
+      );
+      expect(blocked).toMatchObject({
+        outcome: 'BLOCKED',
+        problems: expect.arrayContaining(['CATALOG_USE_NOT_GRANTED']),
+      });
+      const ready = yield* validate(identifier(5)).pipe(Effect.provideContext(registry));
+      expect(ready).toMatchObject({ outcome: 'READY', validationId: identifier(5) });
+      const before = harness.snapshot();
+      harness.omitNonTarget();
+      expect(yield* Effect.flip(validate(identifier(6)).pipe(Effect.provideContext(registry)))).toBeInstanceOf(
+        ConfigurationPersistenceUnavailable,
+      );
+      expect(harness.snapshot()).toEqual(before);
+      const activate = getActionHandler(storefrontAction)(
+        yield* Schema.decodeUnknownEffect(storefrontAction.descriptor.payloadSchema)({
+          expectedGeneration: 0,
+          operation: operation(identifier(5)),
+          storefrontAppId,
+        }),
+        harness.context(identifier(7)),
+      );
+      expect(yield* Effect.flip(activate.pipe(Effect.provideContext(registry)))).toBeInstanceOf(
+        ConfigurationPersistenceUnavailable,
+      );
+      expect(harness.snapshot()).toEqual(before);
+      expect(harness.snapshot().laneWrites).toEqual([]);
+    }),
+  );
 
-it.effect('rejects malformed persisted layout on a non-target slice before recording validation', () =>
-  Effect.gen(function* verifyInvalidLayout() {
-    const harness = yield* bindingsHarness();
-    const payload = validateStorefrontPayload(0, { kind: 'STOREFRONT', storefrontAppId });
-    const validate = (id: string) =>
-      getActionHandler(validateStorefrontAction)(payload, harness.context(id)).pipe(Effect.provide(harness.registry));
-    yield* validate(identifier(4));
-    const before = harness.validation();
-    const lanes = harness.lanes();
-    harness.corruptNonTargetLayout();
-    expect(yield* Effect.flip(validate(identifier(5)))).toBeInstanceOf(ConfigurationPersistenceUnavailable);
-    expect(harness.validation()).toBe(before);
-    expect(harness.lanes()).toEqual(lanes);
-    expect(harness.calls).toEqual([]);
-  }).pipe(Effect.provide(SecureRandom.layerWebCrypto)),
-);
-
+  suite.effect('rejects malformed persisted layout on a non-target slice before recording validation', () =>
+    Effect.gen(function* verifyInvalidLayout() {
+      const harness = yield* bindingsHarness();
+      const registry = yield* Layer.build(harness.registry);
+      const payload = validateStorefrontPayload(0, { kind: 'STOREFRONT', storefrontAppId });
+      const validate = (id: string) =>
+        getActionHandler(validateStorefrontAction)(payload, harness.context(id)).pipe(Effect.provideContext(registry));
+      yield* validate(identifier(4));
+      const before = harness.validation();
+      const lanes = harness.lanes();
+      harness.corruptNonTargetLayout();
+      expect(yield* Effect.flip(validate(identifier(5)))).toBeInstanceOf(ConfigurationPersistenceUnavailable);
+      expect(harness.validation()).toBe(before);
+      expect(harness.lanes()).toEqual(lanes);
+      expect(harness.calls).toEqual([]);
+    }),
+  );
+});
 const jsonBody = Schema.fromJsonString(Schema.Json);
 const httpIssuer = 'https://shell.configuration.test';
 const httpKeyId = 'configuration-http';
@@ -1057,62 +1064,65 @@ it.live('says once from the assembled host that no storefront address lookup is 
   }),
 );
 
-it.live('supplies assessment evidence on the assembled HTTP router for all configuration commands', () =>
-  Effect.gen(function* verifyConfigurationHttp() {
-    const validateSlug = 'validate-storefront-search-configuration';
-    const validateTenantSlug = 'validate-tenant-search-configuration';
-    const target = { kind: 'STOREFRONT', storefrontAppId } as const;
-    const candidate = { expectedGeneration: 0, revisionId, target };
-    const production = yield* bindingsHarness();
-    const sendProduction = yield* mountConfigurationHttp(production, false);
-    const decodeValidation = Schema.decodeUnknownEffect(validateStorefrontAction.descriptor.resultSchema);
-    // The shipped capability registry validates the shipped defaults, listing prices included (I1, #1696).
-    const shipped = yield* decodeValidation(yield* sendProduction(validateSlug, 11, candidate));
-    expect(shipped.outcome).toBe('READY');
-    expect(production.snapshot().validations).toMatchObject([{ outcome: 'READY', validationId: shipped.validationId }]);
-    expect(production.snapshot().laneWrites).toEqual([]);
+it.layer(SecureRandom.layerWebCrypto, { excludeTestServices: true })((suite) => {
+  suite.effect('supplies assessment evidence on the assembled HTTP router for all configuration commands', () =>
+    Effect.gen(function* verifyConfigurationHttp() {
+      const validateSlug = 'validate-storefront-search-configuration';
+      const validateTenantSlug = 'validate-tenant-search-configuration';
+      const target = { kind: 'STOREFRONT', storefrontAppId } as const;
+      const candidate = { expectedGeneration: 0, revisionId, target };
+      const production = yield* bindingsHarness();
+      const sendProduction = yield* mountConfigurationHttp(production, false);
+      const decodeValidation = Schema.decodeUnknownEffect(validateStorefrontAction.descriptor.resultSchema);
+      // The shipped capability registry validates the shipped defaults, listing prices included (I1, #1696).
+      const shipped = yield* decodeValidation(yield* sendProduction(validateSlug, 11, candidate));
+      expect(shipped.outcome).toBe('READY');
+      expect(production.snapshot().validations).toMatchObject([
+        { outcome: 'READY', validationId: shipped.validationId },
+      ]);
+      expect(production.snapshot().laneWrites).toEqual([]);
 
-    const attested = yield* bindingsHarness();
-    const send = yield* mountConfigurationHttp(attested, true);
-    const scoped = yield* decodeValidation(yield* send(validateSlug, 12, candidate));
-    expect(scoped.outcome).toBe('READY');
-    const storefront = yield* Schema.decodeUnknownEffect(storefrontAction.descriptor.resultSchema)(
-      yield* send('activate-storefront-search-configuration', 13, {
-        expectedGeneration: 0,
-        operation: operation(scoped.validationId),
-        storefrontAppId,
-      }),
-    );
-    expect(storefront).toMatchObject({ generation: 1, revisionId });
-    expect(attested.lanes()).toEqual([identifier(2), null]);
-    const all = yield* decodeValidation(
-      yield* send(validateTenantSlug, 14, {
-        expectedGeneration: 1,
-        revisionId,
-        target: tenantTarget,
-      }),
-    );
-    expect(all.outcome).toBe('READY');
-    const tenant = yield* Schema.decodeUnknownEffect(tenantAction.descriptor.resultSchema)(
-      yield* send('activate-tenant-search-configuration', 15, {
-        expectedGeneration: 1,
-        operation: operation(all.validationId),
-      }),
-    );
-    expect(tenant).toMatchObject({ generation: 2, revisionId });
-    expect(attested.snapshot()).toMatchObject({
-      activations: [{ activationId: storefront.activationId }, { activationId: tenant.activationId }],
-      activationWrites: [
-        { actionInvocationId: storefront.activationId, retirementIds: [] },
-        { actionInvocationId: tenant.activationId, retirementIds: [] },
-      ],
-      active: { activationId: tenant.activationId, generation: 2 },
-      servingPointers: [identifier(2), identifier(3)],
-      validations: [{ validationId: scoped.validationId }, { validationId: all.validationId }],
-    });
-  }).pipe(Effect.scoped, Effect.provide(SecureRandom.layerWebCrypto)),
-);
-
+      const attested = yield* bindingsHarness();
+      const send = yield* mountConfigurationHttp(attested, true);
+      const scoped = yield* decodeValidation(yield* send(validateSlug, 12, candidate));
+      expect(scoped.outcome).toBe('READY');
+      const storefront = yield* Schema.decodeUnknownEffect(storefrontAction.descriptor.resultSchema)(
+        yield* send('activate-storefront-search-configuration', 13, {
+          expectedGeneration: 0,
+          operation: operation(scoped.validationId),
+          storefrontAppId,
+        }),
+      );
+      expect(storefront).toMatchObject({ generation: 1, revisionId });
+      expect(attested.lanes()).toEqual([identifier(2), null]);
+      const all = yield* decodeValidation(
+        yield* send(validateTenantSlug, 14, {
+          expectedGeneration: 1,
+          revisionId,
+          target: tenantTarget,
+        }),
+      );
+      expect(all.outcome).toBe('READY');
+      const tenant = yield* Schema.decodeUnknownEffect(tenantAction.descriptor.resultSchema)(
+        yield* send('activate-tenant-search-configuration', 15, {
+          expectedGeneration: 1,
+          operation: operation(all.validationId),
+        }),
+      );
+      expect(tenant).toMatchObject({ generation: 2, revisionId });
+      expect(attested.snapshot()).toMatchObject({
+        activations: [{ activationId: storefront.activationId }, { activationId: tenant.activationId }],
+        activationWrites: [
+          { actionInvocationId: storefront.activationId, retirementIds: [] },
+          { actionInvocationId: tenant.activationId, retirementIds: [] },
+        ],
+        active: { activationId: tenant.activationId, generation: 2 },
+        servingPointers: [identifier(2), identifier(3)],
+        validations: [{ validationId: scoped.validationId }, { validationId: all.validationId }],
+      });
+    }).pipe(Effect.scoped),
+  );
+});
 const pipelineId = (digit: string) =>
   `${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`;
 const pipelineTenant = pipelineId('a');
@@ -1314,7 +1324,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   const releaseSteps: (readonly [string, readonly unknown[]])[] = [];
   let contentPublished = true;
   const groupRequests: CoreSearchStructuredGroupPageRequestInput[] = [];
-  const guest = Schema.decodeUnknownSync(
+  const guest = yield* Schema.decodeUnknownEffect(
     GuestStorefrontDiscoveryContextSchema,
     pipelineParse,
   )({
@@ -1344,7 +1354,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     nextApplicabilityBoundary: DateTime.formatIso(until),
     subject: { kind: 'GUEST', subjectRef: pipelineBasisKey },
   });
-  const lexicalScope = Schema.decodeUnknownSync(
+  const lexicalScope = yield* Schema.decodeUnknownEffect(
     LexicalScopeSchema,
     pipelineParse,
   )({
@@ -1425,7 +1435,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     { ...generation, ...fence, kind: 'begin', rebuildVersion: '1' },
     worker,
   );
-  const buildId = Schema.decodeUnknownSync(GuestCoverageBuildIdSchema)(pipelineLane);
+  const buildId = yield* Schema.decodeUnknownEffect(GuestCoverageBuildIdSchema)(pipelineLane);
   // An unreleased Product (Assortment did not include it) is built like the others but never becomes a document.
   const [firstCategory = catalogRef('product-category', '2'), ...otherCategories] = pipelineCategories;
   const facetUses = ['DISPLAY', 'MATCH', 'FACET'];
@@ -1490,7 +1500,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
           coverage: {
             buildId,
             pageOrdinal: 0,
-            receipt: Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)({
+            receipt: yield* Schema.decodeUnknownEffect(GuestCoverageBuildResponseSchema)({
               buildId,
               includedProductRefs: isReleased ? [productRef] : [],
               outcome: 'STAGED',
@@ -1594,7 +1604,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   );
   const publication = yield* memory.projectionStore.readGeneration(unit, pipelineScope);
   const configurationGeneration = Number(patch !== undefined);
-  const catalogBasis = Schema.decodeUnknownSync(
+  const catalogBasis = yield* Schema.decodeUnknownEffect(
     CatalogSearchBasisSchema,
     pipelineParse,
   )({
@@ -1703,6 +1713,7 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
   );
   // The production host's capabilities: Catalog's search source attests every storefront scope.
   const capabilities = commerceSearchCapabilitiesLayer(states, [], catalogSearchSourceAttestation);
+  const searchCapabilities = yield* Layer.build(capabilities);
   return {
     calls: () => standIn.steps.flatMap((step) => (step.kind === 'call' ? [step.name] : [])),
     context: { call: standIn.call, scope: pipelineScope, transaction: standIn.transaction },
@@ -1712,15 +1723,21 @@ const storefrontPipeline = Effect.fnUntraced(function* storefrontPipeline(
     inputs: (name: string) =>
       standIn.steps.flatMap((step) => (step.kind === 'call' && step.name === name ? [step.input] : [])),
     provide: <A, E, R>(read: Effect.Effect<A, E, R>) =>
-      read.pipe(
-        Effect.provideService(CoreSearchProjectionStore, memory.projectionStore),
-        Effect.provideService(
-          DiscoveryReadStores,
-          DiscoveryReadStores.of({
-            forLane: () => Effect.succeed(withGroupPages(memory.structuredStore, pipelineGroupPages, groupRequests)),
-          }),
-        ),
-        Effect.provide([capabilities, EffectiveConfigurationCacheLive]),
+      Effect.scopedWith(
+        Effect.fnUntraced(function* readWithFreshCache(cacheScope: Scope.Scope) {
+          return yield* read.pipe(
+            Effect.provideService(CoreSearchProjectionStore, memory.projectionStore),
+            Effect.provideService(
+              DiscoveryReadStores,
+              DiscoveryReadStores.of({
+                forLane: () =>
+                  Effect.succeed(withGroupPages(memory.structuredStore, pipelineGroupPages, groupRequests)),
+              }),
+            ),
+            Effect.provideContext(searchCapabilities),
+            Effect.provideContext(yield* Layer.buildWithScope(EffectiveConfigurationCacheLive, cacheScope)),
+          );
+        }),
       ),
     releaseReads: () => releaseSteps.map(([name]) => name),
     withdrawContent: Effect.sync(() => {
@@ -2622,7 +2639,7 @@ interface AskedLinks {
 /** The application, scripted: it records what it was asked and answers every target with an address of its own. */
 const scriptedApplication = () => {
   const asked: AskedLinks[] = [];
-  const layer = Layer.succeed(StorefrontAddressesLookupService, {
+  const lookup = StorefrontAddressesLookupService.of({
     confirm: (request) =>
       StorefrontLinkCorrelation.pipe(
         Effect.map((correlation) => {
@@ -2639,7 +2656,7 @@ const scriptedApplication = () => {
         }),
       ),
   });
-  return { asked, layer };
+  return { asked, lookup };
 };
 
 type ReadPipeline = Effect.Success<ReturnType<typeof storefrontPipeline>>;
@@ -2693,7 +2710,10 @@ describe('storefront reads and the confirmed address of their hits', () => {
         const application = scriptedApplication();
         const pipeline = yield* storefrontPipeline(entrypointKey);
         const timing = captureGuestTiming();
-        const result = yield* run(pipeline).pipe(Effect.provide(application.layer), timing.record);
+        const result = yield* run(pipeline).pipe(
+          Effect.provideService(StorefrontAddressesLookupService, application.lookup),
+          timing.record,
+        );
         expect(timing.entries).toEqual([
           {
             correlationId: pipelineSubject.correlationId,
@@ -2778,7 +2798,7 @@ describe('storefront reads and the confirmed address of their hits', () => {
         const application = scriptedApplication();
         const pipeline = yield* storefrontPipeline(entrypointKey);
         const result = yield* run({ ...pipeline, context: { ...pipeline.context, scope: relayScope() } }).pipe(
-          Effect.provide(application.layer),
+          Effect.provideService(StorefrontAddressesLookupService, application.lookup),
         );
         expect(application.asked).toHaveLength(0);
         expect(result).toContain('TEMPORARILY_UNAVAILABLE');
@@ -2792,7 +2812,7 @@ describe('storefront reads and the confirmed address of their hits', () => {
         const application = scriptedApplication();
         const pipeline = yield* storefrontPipeline(entrypointKey);
         const result = yield* run({ ...pipeline, context: { ...pipeline.context, scope: relayScope() } }).pipe(
-          Effect.provide(application.layer),
+          Effect.provideService(StorefrontAddressesLookupService, application.lookup),
           Effect.flip,
         );
         expect(application.asked).toHaveLength(0);
@@ -2830,7 +2850,9 @@ describe('storefront reads and the confirmed address of their hits', () => {
         foreign,
         pipelineLanguage,
         Duration.millis(250),
-      )(() => Effect.succeed({ state: 'empty_query' } as const)).pipe(Effect.provide(application.layer));
+      )(() => Effect.succeed({ state: 'empty_query' } as const)).pipe(
+        Effect.provideService(StorefrontAddressesLookupService, application.lookup),
+      );
       expect(answer).toStrictEqual({ state: 'empty_query' });
       expect(application.asked).toHaveLength(0);
     }),

@@ -140,124 +140,126 @@ const validFixture = Effect.gen(function* publicFixture() {
   };
 });
 
-it.effect('emits only two exact public Privacy responses and ends its own session', () =>
-  Effect.gen(function* exactNativeReads() {
-    const data = yield* validFixture;
-    const { calls, client } = makeClient(data.purposes, data.notices);
-    const result = yield* withNewsletterEvidenceClient(Effect.succeed(client), target, PURPOSE, NOTICE);
-    expect(calls).toEqual([PURPOSE_READ, NOTICE_READ, 'signOut']);
-    expect(result.notices).toContain(VERSION);
-    expect(result.notices).toContain(notice.wording);
-    expect(result.purposes).toContain(PURPOSE_VERSION);
-    expect(result.notices).not.toMatch(/authorization|cookie|password|bearer/iu);
-    expect(result.purposes).not.toMatch(/authorization|cookie|password|bearer/iu);
-  }).pipe(Effect.provide(noNetwork)),
-);
-for (const wrong of [
-  { ...target, shellUrl: 'http://localhost:3020' },
-  { ...target, shellUrl: 'https://ontos-stage-akros.web-revolution.cz' },
-  { ...target, tenantId: PURPOSE },
-  { ...target, legalEntityId: PURPOSE },
-]) {
-  it.effect(`refuses non-demo/stage scope ${wrong.shellUrl}/${wrong.tenantId}/${wrong.legalEntityId}`, () =>
-    Effect.gen(function* fixedScopeOnly() {
+it.layer(noNetwork)((suite) => {
+  suite.effect('emits only two exact public Privacy responses and ends its own session', () =>
+    Effect.gen(function* exactNativeReads() {
       const data = yield* validFixture;
       const { calls, client } = makeClient(data.purposes, data.notices);
-      const result = yield* withNewsletterEvidenceClient(Effect.succeed(client), wrong, PURPOSE, NOTICE).pipe(
-        Effect.exit,
-      );
-      expect(Exit.isFailure(result)).toBe(true);
-      expect(calls).toEqual([]);
-    }).pipe(Effect.provide(noNetwork)),
+      const result = yield* withNewsletterEvidenceClient(Effect.succeed(client), target, PURPOSE, NOTICE);
+      expect(calls).toEqual([PURPOSE_READ, NOTICE_READ, 'signOut']);
+      expect(result.notices).toContain(VERSION);
+      expect(result.notices).toContain(notice.wording);
+      expect(result.purposes).toContain(PURPOSE_VERSION);
+      expect(result.notices).not.toMatch(/authorization|cookie|password|bearer/iu);
+      expect(result.purposes).not.toMatch(/authorization|cookie|password|bearer/iu);
+    }),
   );
-}
-it.effect('does not use absent/fake resource IDs or an empty-ref broad query', () =>
-  Effect.gen(function* rejectInventedIds() {
-    const data = yield* validFixture;
-    for (const [purposeId, noticeId] of [
-      ['', NOTICE],
-      [PURPOSE, 'demo-newsletter.cs.v1'],
-    ] as const) {
-      const { calls, client } = makeClient(data.purposes, data.notices);
-      const result = yield* readNewsletterEvidence(client, target, purposeId, noticeId).pipe(Effect.exit);
-      expect(Exit.isFailure(result)).toBe(true);
-      expect(calls).toEqual([]);
-    }
-  }).pipe(Effect.provide(noNetwork)),
-);
-it.effect('rejects stale, missing, duplicate or cross-controller native data and always signs out', () =>
-  Effect.gen(function* rejectWrongCatalog() {
-    const data = yield* validFixture;
-    const [first] = data.purposes.items;
-    expect(first).toBeDefined();
-    if (first === undefined) {
-      return;
-    }
-    const wrongPurposes = [
-      { ...data.purposes, items: [] },
-      { ...data.purposes, items: [first, first] },
-      { ...data.purposes, items: [{ ...first, effectiveVersion: null }] },
-      { ...data.purposes, items: [{ ...first, purpose: { ...first.purpose, legalEntityId: PURPOSE } }] },
-    ];
-    for (const response of wrongPurposes) {
-      const { calls, client } = makeClient(response, data.notices);
+  for (const wrong of [
+    { ...target, shellUrl: 'http://localhost:3020' },
+    { ...target, shellUrl: 'https://ontos-stage-akros.web-revolution.cz' },
+    { ...target, tenantId: PURPOSE },
+    { ...target, legalEntityId: PURPOSE },
+  ]) {
+    suite.effect(`refuses non-demo/stage scope ${wrong.shellUrl}/${wrong.tenantId}/${wrong.legalEntityId}`, () =>
+      Effect.gen(function* fixedScopeOnly() {
+        const data = yield* validFixture;
+        const { calls, client } = makeClient(data.purposes, data.notices);
+        const result = yield* withNewsletterEvidenceClient(Effect.succeed(client), wrong, PURPOSE, NOTICE).pipe(
+          Effect.exit,
+        );
+        expect(Exit.isFailure(result)).toBe(true);
+        expect(calls).toEqual([]);
+      }),
+    );
+  }
+  suite.effect('does not use absent/fake resource IDs or an empty-ref broad query', () =>
+    Effect.gen(function* rejectInventedIds() {
+      const data = yield* validFixture;
+      for (const [purposeId, noticeId] of [
+        ['', NOTICE],
+        [PURPOSE, 'demo-newsletter.cs.v1'],
+      ] as const) {
+        const { calls, client } = makeClient(data.purposes, data.notices);
+        const result = yield* readNewsletterEvidence(client, target, purposeId, noticeId).pipe(Effect.exit);
+        expect(Exit.isFailure(result)).toBe(true);
+        expect(calls).toEqual([]);
+      }
+    }),
+  );
+  suite.effect('rejects stale, missing, duplicate or cross-controller native data and always signs out', () =>
+    Effect.gen(function* rejectWrongCatalog() {
+      const data = yield* validFixture;
+      const [first] = data.purposes.items;
+      expect(first).toBeDefined();
+      if (first === undefined) {
+        return;
+      }
+      const wrongPurposes = [
+        { ...data.purposes, items: [] },
+        { ...data.purposes, items: [first, first] },
+        { ...data.purposes, items: [{ ...first, effectiveVersion: null }] },
+        { ...data.purposes, items: [{ ...first, purpose: { ...first.purpose, legalEntityId: PURPOSE } }] },
+      ];
+      for (const response of wrongPurposes) {
+        const { calls, client } = makeClient(response, data.notices);
+        const result = yield* withNewsletterEvidenceClient(Effect.succeed(client), target, PURPOSE, NOTICE).pipe(
+          Effect.exit,
+        );
+        expect(Exit.isFailure(result)).toBe(true);
+        expect(calls).toEqual([PURPOSE_READ, 'signOut']);
+      }
+      const wrongNotices = [
+        { ...data.notices, items: [] },
+        { ...data.notices, items: [notice, notice] },
+        { ...data.notices, items: [{ ...notice, noticeRef: { ...notice.noticeRef, tenantId: PURPOSE } }] },
+        { ...data.notices, items: [{ ...notice, contentIdentity: 'commerce.email-marketing.cs.v1' }] },
+        { ...data.notices, items: [{ ...notice, applicableScope: { ...notice.applicableScope, facts: [] } }] },
+      ];
+      for (const response of wrongNotices) {
+        const native = yield* Schema.decodeUnknownEffect(NoticeVersionsResponseSchema)(response);
+        const { calls, client } = makeClient(data.purposes, native);
+        const result = yield* withNewsletterEvidenceClient(Effect.succeed(client), target, PURPOSE, NOTICE).pipe(
+          Effect.exit,
+        );
+        expect(Exit.isFailure(result)).toBe(true);
+        expect(calls.at(-1)).toBe('signOut');
+      }
+    }),
+  );
+  suite.effect('ends the API session after a governed read failure', () =>
+    Effect.gen(function* failureCleanup() {
+      const calls: string[] = [];
+      const client: Pick<SeedClient, 'call' | 'signOut'> = {
+        call: () => Effect.fail(new DemoSeedError({ reason: 'read denied' })),
+        signOut: Effect.sync(() => {
+          calls.push('signOut');
+        }),
+      };
       const result = yield* withNewsletterEvidenceClient(Effect.succeed(client), target, PURPOSE, NOTICE).pipe(
         Effect.exit,
       );
       expect(Exit.isFailure(result)).toBe(true);
-      expect(calls).toEqual([PURPOSE_READ, 'signOut']);
-    }
-    const wrongNotices = [
-      { ...data.notices, items: [] },
-      { ...data.notices, items: [notice, notice] },
-      { ...data.notices, items: [{ ...notice, noticeRef: { ...notice.noticeRef, tenantId: PURPOSE } }] },
-      { ...data.notices, items: [{ ...notice, contentIdentity: 'commerce.email-marketing.cs.v1' }] },
-      { ...data.notices, items: [{ ...notice, applicableScope: { ...notice.applicableScope, facts: [] } }] },
-    ];
-    for (const response of wrongNotices) {
-      const native = yield* Schema.decodeUnknownEffect(NoticeVersionsResponseSchema)(response);
-      const { calls, client } = makeClient(data.purposes, native);
-      const result = yield* withNewsletterEvidenceClient(Effect.succeed(client), target, PURPOSE, NOTICE).pipe(
-        Effect.exit,
+      expect(calls).toEqual(['signOut']);
+    }),
+  );
+  suite.effect('ends the API session on interruption without retrying the read', () =>
+    Effect.gen(function* interruptionCleanup() {
+      const calls: string[] = [];
+      const client: Pick<SeedClient, 'call' | 'signOut'> = {
+        call: () =>
+          Effect.sync(() => {
+            calls.push('read');
+          }).pipe(Effect.andThen(Effect.never)),
+        signOut: Effect.sync(() => {
+          calls.push('signOut');
+        }),
+      };
+      const fiber = yield* withNewsletterEvidenceClient(Effect.succeed(client), target, PURPOSE, NOTICE).pipe(
+        Effect.forkChild,
       );
-      expect(Exit.isFailure(result)).toBe(true);
-      expect(calls.at(-1)).toBe('signOut');
-    }
-  }).pipe(Effect.provide(noNetwork)),
-);
-it.effect('ends the API session after a governed read failure', () =>
-  Effect.gen(function* failureCleanup() {
-    const calls: string[] = [];
-    const client: Pick<SeedClient, 'call' | 'signOut'> = {
-      call: () => Effect.fail(new DemoSeedError({ reason: 'read denied' })),
-      signOut: Effect.sync(() => {
-        calls.push('signOut');
-      }),
-    };
-    const result = yield* withNewsletterEvidenceClient(Effect.succeed(client), target, PURPOSE, NOTICE).pipe(
-      Effect.exit,
-    );
-    expect(Exit.isFailure(result)).toBe(true);
-    expect(calls).toEqual(['signOut']);
-  }).pipe(Effect.provide(noNetwork)),
-);
-it.effect('ends the API session on interruption without retrying the read', () =>
-  Effect.gen(function* interruptionCleanup() {
-    const calls: string[] = [];
-    const client: Pick<SeedClient, 'call' | 'signOut'> = {
-      call: () =>
-        Effect.sync(() => {
-          calls.push('read');
-        }).pipe(Effect.andThen(Effect.never)),
-      signOut: Effect.sync(() => {
-        calls.push('signOut');
-      }),
-    };
-    const fiber = yield* withNewsletterEvidenceClient(Effect.succeed(client), target, PURPOSE, NOTICE).pipe(
-      Effect.forkChild,
-    );
-    yield* Effect.yieldNow;
-    yield* Fiber.interrupt(fiber);
-    expect(calls).toEqual(['read', 'signOut']);
-  }).pipe(Effect.provide(noNetwork)),
-);
+      yield* Effect.yieldNow;
+      yield* Fiber.interrupt(fiber);
+      expect(calls).toEqual(['read', 'signOut']);
+    }),
+  );
+});

@@ -153,74 +153,76 @@ const sessionResponse = (pathname: string, tenantId = target.tenantId) => {
 };
 const connect = () => connectSeedClient(target, 'operator@example.test', Redacted.make('fixture-password'));
 
-it.effect('resumes customer onboarding after an owner failure without creating a second Party', () =>
-  Effect.gen(function* interruptedOnboarding() {
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'rental-seed-test-' });
-    const checkpointPath = `${directory}/customer.json`;
-    const partyRef = {
-      moduleId: partyModule,
-      resourceId: target.legalEntityId,
-      resourceType: partyResource,
-      tenantId: target.tenantId,
-    };
-    const counterpartyRef = { ...partyRef, resourceType: counterpartyResource };
-    let creates = 0;
-    let onboards = 0;
-    const http = HttpClient.make((request, url) => {
-      let response: Response;
-      if (url.pathname === gatewayPath) {
-        response = Response.json({
-          apiBaseUrl: ownerApi,
-          compositionRevision: revisionFixture,
-          token: 'fixture-assertion',
-        });
-      } else if (url.pathname.endsWith('/reads/customer-list')) {
-        response = Response.json({ items: [] });
-      } else if (url.pathname.endsWith('/actions/create-party')) {
-        creates += 1;
-        response = Response.json({
-          decisionRef: { ...partyRef, resourceType: 'party.registry.party-match-decision' },
-          outcome: 'CREATED',
-          partyRef,
-        });
-      } else if (url.pathname.endsWith('/actions/counterparty-customer-onboard')) {
-        onboards += 1;
-        response =
-          onboards === 1
-            ? Response.json({}, { status: 503 })
-            : Response.json({
-                counterpartyCreated: true,
-                counterpartyRef,
-                legalEntityRef: {
-                  moduleId: 'core.identity',
-                  resourceId: target.legalEntityId,
-                  resourceType: 'core.identity.legal-entity',
-                  tenantId: target.tenantId,
-                },
-                partyRef,
-                rolePeriodCreated: true,
-                rolePeriodRef: { ...partyRef, resourceType: 'party.registry.counterparty-role-period' },
-                roleType: 'CUSTOMER',
-                validFrom: '2026-10-05T00:00:00.000Z',
-                validTo: null,
-              });
-      } else {
-        response = sessionResponse(url.pathname);
-      }
-      return Effect.succeed(HttpClientResponse.fromWeb(request, response));
-    });
-    yield* Effect.gen(function* retryRemainingStep() {
-      const client = yield* connect();
-      const failure = yield* ensureSeedCustomer(client, target, checkpointPath).pipe(Effect.flip);
-      expect(Schema.is(DemoSeedError)(failure)).toBe(true);
-      expect(yield* fs.exists(checkpointPath)).toBe(true);
-      expect((yield* ensureSeedCustomer(client, target, checkpointPath)).partyRef).toEqual(partyRef);
-    }).pipe(Effect.provideService(HttpClient.HttpClient, http));
-    expect(creates).toBe(1);
-    expect(onboards).toBe(2);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('resumes customer onboarding after an owner failure without creating a second Party', () =>
+    Effect.gen(function* interruptedOnboarding() {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'rental-seed-test-' });
+      const checkpointPath = `${directory}/customer.json`;
+      const partyRef = {
+        moduleId: partyModule,
+        resourceId: target.legalEntityId,
+        resourceType: partyResource,
+        tenantId: target.tenantId,
+      };
+      const counterpartyRef = { ...partyRef, resourceType: counterpartyResource };
+      let creates = 0;
+      let onboards = 0;
+      const http = HttpClient.make((request, url) => {
+        let response: Response;
+        if (url.pathname === gatewayPath) {
+          response = Response.json({
+            apiBaseUrl: ownerApi,
+            compositionRevision: revisionFixture,
+            token: 'fixture-assertion',
+          });
+        } else if (url.pathname.endsWith('/reads/customer-list')) {
+          response = Response.json({ items: [] });
+        } else if (url.pathname.endsWith('/actions/create-party')) {
+          creates += 1;
+          response = Response.json({
+            decisionRef: { ...partyRef, resourceType: 'party.registry.party-match-decision' },
+            outcome: 'CREATED',
+            partyRef,
+          });
+        } else if (url.pathname.endsWith('/actions/counterparty-customer-onboard')) {
+          onboards += 1;
+          response =
+            onboards === 1
+              ? Response.json({}, { status: 503 })
+              : Response.json({
+                  counterpartyCreated: true,
+                  counterpartyRef,
+                  legalEntityRef: {
+                    moduleId: 'core.identity',
+                    resourceId: target.legalEntityId,
+                    resourceType: 'core.identity.legal-entity',
+                    tenantId: target.tenantId,
+                  },
+                  partyRef,
+                  rolePeriodCreated: true,
+                  rolePeriodRef: { ...partyRef, resourceType: 'party.registry.counterparty-role-period' },
+                  roleType: 'CUSTOMER',
+                  validFrom: '2026-10-05T00:00:00.000Z',
+                  validTo: null,
+                });
+        } else {
+          response = sessionResponse(url.pathname);
+        }
+        return Effect.succeed(HttpClientResponse.fromWeb(request, response));
+      });
+      yield* Effect.gen(function* retryRemainingStep() {
+        const client = yield* connect();
+        const failure = yield* ensureSeedCustomer(client, target, checkpointPath).pipe(Effect.flip);
+        expect(Schema.is(DemoSeedError)(failure)).toBe(true);
+        expect(yield* fs.exists(checkpointPath)).toBe(true);
+        expect((yield* ensureSeedCustomer(client, target, checkpointPath)).partyRef).toEqual(partyRef);
+      }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+      expect(creates).toBe(1);
+      expect(onboards).toBe(2);
+    }),
+  );
+});
 
 it.effect('verifies the authenticated target before issuing any owner assertion', () =>
   Effect.gen(function* wrongTenant() {
@@ -485,79 +487,87 @@ const caseFixture = (options: { readonly failOnboardingOnce?: boolean; readonly 
   return { customers, http, items, parties };
 };
 
-it.effect('a clean CRM-only bootstrap creates all four native customers before cases and keeps the person kind', () =>
-  Effect.gen(function* seedsCompleteCaseDataset() {
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'siampark-case-seed-' });
-    const fixture = caseFixture();
-    yield* Effect.gen(function* nativeCases() {
-      const client = yield* connect();
-      const first = yield* seedSiamparkCaseRecords(client, target, caseOwners, directory);
-      expect(first.items).toHaveLength(4);
-      expect(first.items.filter(({ ownerEmployeeId }) => ownerEmployeeId === caseOwners.external)).toHaveLength(3);
-      const entrusted = first.items.filter(({ entrustedPrincipalRef }) => entrustedPrincipalRef !== undefined);
-      expect(entrusted).toHaveLength(3);
-      expect(
-        entrusted.every(
-          ({ entrustedPrincipalRef }) =>
-            entrustedPrincipalRef?.tenantId === target.tenantId &&
-            entrustedPrincipalRef.principalId === siamparkCaseEntrustedPrincipalRef.principalId,
-        ),
-      ).toBe(true);
-      expect(
-        entrusted.some(({ entrustedPrincipalRef }) => entrustedPrincipalRef?.principalId === caseOwners.external),
-      ).toBe(false);
-      expect((yield* seedSiamparkCaseRecords(client, target, caseOwners, directory)).items).toEqual(first.items);
-    }).pipe(Effect.provideService(HttpClient.HttpClient, fixture.http));
-    expect(fixture.customers).toHaveLength(4);
-    expect(fixture.parties).toHaveLength(4);
-    expect(fixture.items).toHaveLength(4);
-    expect(fixture.parties.map(({ candidate }) => candidate.partyType)).toEqual([
-      'ORGANIZATION',
-      'ORGANIZATION',
-      'PERSON',
-      'ORGANIZATION',
-    ]);
-    expect(
-      fixture.parties.every(({ candidate }) => candidate.subjectEvidence[0]?.observedSubject === candidate.partyType),
-    ).toBe(true);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'a clean CRM-only bootstrap creates all four native customers before cases and keeps the person kind',
+    () =>
+      Effect.gen(function* seedsCompleteCaseDataset() {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'siampark-case-seed-' });
+        const fixture = caseFixture();
+        yield* Effect.gen(function* nativeCases() {
+          const client = yield* connect();
+          const first = yield* seedSiamparkCaseRecords(client, target, caseOwners, directory);
+          expect(first.items).toHaveLength(4);
+          expect(first.items.filter(({ ownerEmployeeId }) => ownerEmployeeId === caseOwners.external)).toHaveLength(3);
+          const entrusted = first.items.filter(({ entrustedPrincipalRef }) => entrustedPrincipalRef !== undefined);
+          expect(entrusted).toHaveLength(3);
+          expect(
+            entrusted.every(
+              ({ entrustedPrincipalRef }) =>
+                entrustedPrincipalRef?.tenantId === target.tenantId &&
+                entrustedPrincipalRef.principalId === siamparkCaseEntrustedPrincipalRef.principalId,
+            ),
+          ).toBe(true);
+          expect(
+            entrusted.some(({ entrustedPrincipalRef }) => entrustedPrincipalRef?.principalId === caseOwners.external),
+          ).toBe(false);
+          expect((yield* seedSiamparkCaseRecords(client, target, caseOwners, directory)).items).toEqual(first.items);
+        }).pipe(Effect.provideService(HttpClient.HttpClient, fixture.http));
+        expect(fixture.customers).toHaveLength(4);
+        expect(fixture.parties).toHaveLength(4);
+        expect(fixture.items).toHaveLength(4);
+        expect(fixture.parties.map(({ candidate }) => candidate.partyType)).toEqual([
+          'ORGANIZATION',
+          'ORGANIZATION',
+          'PERSON',
+          'ORGANIZATION',
+        ]);
+        expect(
+          fixture.parties.every(
+            ({ candidate }) => candidate.subjectEvidence[0]?.observedSubject === candidate.partyType,
+          ),
+        ).toBe(true);
+      }),
+  );
 
-it.effect('an interrupted case customer onboarding fails and resumes its native Party instead of duplicating it', () =>
-  Effect.gen(function* resumesCaseCustomer() {
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'siampark-case-retry-' });
-    const fixture = caseFixture({ failOnboardingOnce: true });
-    yield* Effect.gen(function* nativeRetry() {
-      const client = yield* connect();
-      expect(
-        Schema.is(DemoSeedError)(
-          yield* seedSiamparkCaseRecords(client, target, caseOwners, directory).pipe(Effect.flip),
-        ),
-      ).toBe(true);
+  suite.effect(
+    'an interrupted case customer onboarding fails and resumes its native Party instead of duplicating it',
+    () =>
+      Effect.gen(function* resumesCaseCustomer() {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'siampark-case-retry-' });
+        const fixture = caseFixture({ failOnboardingOnce: true });
+        yield* Effect.gen(function* nativeRetry() {
+          const client = yield* connect();
+          expect(
+            Schema.is(DemoSeedError)(
+              yield* seedSiamparkCaseRecords(client, target, caseOwners, directory).pipe(Effect.flip),
+            ),
+          ).toBe(true);
+          expect(fixture.items).toHaveLength(0);
+          expect((yield* seedSiamparkCaseRecords(client, target, caseOwners, directory)).items).toHaveLength(4);
+        }).pipe(Effect.provideService(HttpClient.HttpClient, fixture.http));
+        expect(fixture.parties).toHaveLength(4);
+        expect(fixture.customers).toHaveLength(4);
+      }),
+  );
+
+  suite.effect('missing CRM fixture data fails the case seed rather than silently reporting a partial success', () =>
+    Effect.gen(function* rejectsIncompleteCrm() {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'siampark-case-missing-' });
+      const fixture = caseFixture({ missingClient: true });
+      yield* Effect.gen(function* noPartialCases() {
+        const client = yield* connect();
+        const failure = yield* seedSiamparkCaseRecords(client, target, caseOwners, directory).pipe(Effect.flip);
+        expect(Schema.is(DemoSeedError)(failure)).toBe(true);
+      }).pipe(Effect.provideService(HttpClient.HttpClient, fixture.http));
+      expect(fixture.parties).toHaveLength(0);
       expect(fixture.items).toHaveLength(0);
-      expect((yield* seedSiamparkCaseRecords(client, target, caseOwners, directory)).items).toHaveLength(4);
-    }).pipe(Effect.provideService(HttpClient.HttpClient, fixture.http));
-    expect(fixture.parties).toHaveLength(4);
-    expect(fixture.customers).toHaveLength(4);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.effect('missing CRM fixture data fails the case seed rather than silently reporting a partial success', () =>
-  Effect.gen(function* rejectsIncompleteCrm() {
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'siampark-case-missing-' });
-    const fixture = caseFixture({ missingClient: true });
-    yield* Effect.gen(function* noPartialCases() {
-      const client = yield* connect();
-      const failure = yield* seedSiamparkCaseRecords(client, target, caseOwners, directory).pipe(Effect.flip);
-      expect(Schema.is(DemoSeedError)(failure)).toBe(true);
-    }).pipe(Effect.provideService(HttpClient.HttpClient, fixture.http));
-    expect(fixture.parties).toHaveLength(0);
-    expect(fixture.items).toHaveLength(0);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+    }),
+  );
+});
 
 it('keeps invoices and CRM orders in four rolling months, including at year rollover', () => {
   const asOf = DateTime.toDateUtc(DateTime.makeUnsafe('2027-01-02T12:00:00Z'));
@@ -581,28 +591,30 @@ it('keeps invoices and CRM orders in four rolling months, including at year roll
   expect(rentalCrmOrderPlan(asOf)).toEqual(orders);
 });
 
-it.effect('persists a write identity before dispatch and reuses it across client recreation', () =>
-  Effect.gen(function* durableWriteIdentity() {
-    const fs = yield* FileSystem.FileSystem;
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: 'seed-write-checkpoint-' });
-    const directory = seedCheckpointDirectory(target, root);
-    const checkpoint = seedWriteCheckpoint(fs, directory);
-    const audience = 'finance-billing';
-    const route = '/apply';
-    const payload = '{"expectedRevision":1}';
-    const key = yield* checkpoint(audience, route, payload);
-    expect(yield* seedWriteCheckpoint(fs, directory)(audience, route, payload)).toBe(key);
-    expect(yield* checkpoint(audience, route, '{"expectedRevision":2}')).not.toBe(key);
-    expect(seedCheckpointDirectory({ ...target, legalEntityId: demoId('test', 'other-company') }, root)).not.toBe(
-      directory,
-    );
-    const files = yield* fs.readDirectory(`${directory}/writes`);
-    for (const file of files) {
-      yield* fs.writeFileString(`${directory}/writes/${file}`, '{}');
-    }
-    expect(Schema.is(DemoSeedError)(yield* checkpoint(audience, route, payload).pipe(Effect.flip))).toBe(true);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('persists a write identity before dispatch and reuses it across client recreation', () =>
+    Effect.gen(function* durableWriteIdentity() {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: 'seed-write-checkpoint-' });
+      const directory = seedCheckpointDirectory(target, root);
+      const checkpoint = seedWriteCheckpoint(fs, directory);
+      const audience = 'finance-billing';
+      const route = '/apply';
+      const payload = '{"expectedRevision":1}';
+      const key = yield* checkpoint(audience, route, payload);
+      expect(yield* seedWriteCheckpoint(fs, directory)(audience, route, payload)).toBe(key);
+      expect(yield* checkpoint(audience, route, '{"expectedRevision":2}')).not.toBe(key);
+      expect(seedCheckpointDirectory({ ...target, legalEntityId: demoId('test', 'other-company') }, root)).not.toBe(
+        directory,
+      );
+      const files = yield* fs.readDirectory(`${directory}/writes`);
+      for (const file of files) {
+        yield* fs.writeFileString(`${directory}/writes/${file}`, '{}');
+      }
+      expect(Schema.is(DemoSeedError)(yield* checkpoint(audience, route, payload).pipe(Effect.flip))).toBe(true);
+    }),
+  );
+});
 
 it.effect(
   'resumes a native confirmed invoice after a lost payment response without a second invoice, payment or budget',
@@ -623,7 +635,10 @@ it.effect(
           }
           if (url.pathname.endsWith(recordsPath)) {
             const records = { ...projectFinanceRecords(state, revision, {}, seedTestDate), canWrite: true };
-            return HttpClientResponse.fromWeb(request, Response.json(Schema.encodeSync(FinanceRecords)(records)));
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json(yield* Schema.encodeEffect(FinanceRecords)(records)),
+            );
           }
           if (url.pathname.endsWith(applyCommandPath)) {
             const body = Match.value(request.body).pipe(
@@ -740,7 +755,7 @@ it.effect('imports current-month orders through the native CRM reducer and creat
   Effect.gen(function* nativeCrmOrders() {
     const now = seedTestInstant;
     const asOf = DateTime.toDateUtc(DateTime.makeUnsafe(now));
-    const viewer = Schema.decodeUnknownSync(CrmViewerSchema)({
+    const viewer = yield* Schema.decodeUnknownEffect(CrmViewerSchema)({
       assign: true,
       principalId: 'seed-test',
       readAll: true,
@@ -748,7 +763,7 @@ it.effect('imports current-month orders through the native CRM reducer and creat
       writeAll: true,
       writeAssigned: false,
     });
-    let state = Schema.decodeUnknownSync(CrmStateSchema)({
+    let state = yield* Schema.decodeUnknownEffect(CrmStateSchema)({
       ...initialCrmState,
       clients: {
         ...initialCrmState.clients,
@@ -775,7 +790,7 @@ it.effect('imports current-month orders through the native CRM reducer and creat
         if (url.pathname.endsWith(recordsPath)) {
           return HttpClientResponse.fromWeb(
             request,
-            Response.json({ revision, state: Schema.encodeSync(CrmStateSchema)(state) }),
+            Response.json({ revision, state: yield* Schema.encodeEffect(CrmStateSchema)(state) }),
           );
         }
         if (url.pathname.endsWith(applyCommandPath)) {
@@ -818,7 +833,7 @@ it.effect('imports current-month orders through the native CRM reducer and creat
 
 it.effect('links four Hanák organizational employees through native workforce commands, without any Core write', () =>
   Effect.gen(function* nativeEmployeeSeed() {
-    let state = Schema.decodeUnknownSync(WorkforceStateSchema)({ employees: [] });
+    let state = yield* Schema.decodeUnknownEffect(WorkforceStateSchema)({ employees: [] });
     let revision = 0;
     const now = DateTime.makeUnsafe(seedTestInstant);
     const http = HttpClient.make((request, url) =>
@@ -837,7 +852,7 @@ it.effect('links four Hanák organizational employees through native workforce c
         if (url.pathname.endsWith(recordsPath)) {
           return HttpClientResponse.fromWeb(
             request,
-            Response.json({ items: Schema.encodeSync(WorkforceStateSchema)(state).employees, revision }),
+            Response.json({ items: (yield* Schema.encodeEffect(WorkforceStateSchema)(state)).employees, revision }),
           );
         }
         if (url.pathname.endsWith(applyCommandPath)) {
@@ -877,7 +892,7 @@ it.effect('repairs every stock page through native updates and reruns without mo
     const baseline = yield* buildAkrosEncoded();
     const products = baseline.products.slice(0, 260).map((product) => ({ ...product, lowStockThreshold: 5 }));
     const ids = new Set(products.map((product) => product.id));
-    let state = Schema.decodeUnknownSync(MerchandiseStateSchema)({
+    let state = yield* Schema.decodeUnknownEffect(MerchandiseStateSchema)({
       ...baseline,
       movements: baseline.movements.filter((movement) => ids.has(movement.productId)),
       orders: [],
@@ -946,7 +961,7 @@ it.effect('repairs every stock page through native updates and reruns without mo
 it.effect('cancels only the exact QA order through native staff status change, without adding a demo flag', () =>
   Effect.gen(function* nativeQaCancellation() {
     const actor = { principalId: demoId('test', 'qa-cancel-owner'), tenantId: target.tenantId };
-    let state = Schema.decodeUnknownSync(MerchandiseStateSchema)({
+    let state = yield* Schema.decodeUnknownEffect(MerchandiseStateSchema)({
       movements: [],
       orders: [
         {
@@ -980,7 +995,7 @@ it.effect('cancels only the exact QA order through native staff status change, w
           return HttpClientResponse.fromWeb(
             request,
             Response.json({
-              ...Schema.encodeSync(MerchandiseStateSchema)(state),
+              ...(yield* Schema.encodeEffect(MerchandiseStateSchema)(state)),
               actorPrincipalRef: actor,
               canWrite: true,
               indicators: {
@@ -1038,44 +1053,46 @@ it('does not fabricate signatures or signed-document evidence for rental contrac
   }
 });
 
-it.effect('refuses a foreign case entrustment tenant before any owner reads or writes', () =>
-  Effect.gen(function* foreignCaseTarget() {
-    const fixture = caseFixture();
-    const client = yield* connect().pipe(Effect.provideService(HttpClient.HttpClient, fixture.http));
-    const failure = yield* seedSiamparkCaseRecords(
-      client,
-      { ...target, tenantId: '70000000-0000-4000-8000-000000000099' },
-      caseOwners,
-      'unused-checkpoint',
-    ).pipe(Effect.flip, Effect.provideService(HttpClient.HttpClient, fixture.http));
-    expect(Schema.is(DemoSeedError)(failure)).toBe(true);
-    expect(fixture.items).toEqual([]);
-    expect(fixture.parties).toEqual([]);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('refuses a foreign case entrustment tenant before any owner reads or writes', () =>
+    Effect.gen(function* foreignCaseTarget() {
+      const fixture = caseFixture();
+      const client = yield* connect().pipe(Effect.provideService(HttpClient.HttpClient, fixture.http));
+      const failure = yield* seedSiamparkCaseRecords(
+        client,
+        { ...target, tenantId: '70000000-0000-4000-8000-000000000099' },
+        caseOwners,
+        'unused-checkpoint',
+      ).pipe(Effect.flip, Effect.provideService(HttpClient.HttpClient, fixture.http));
+      expect(Schema.is(DemoSeedError)(failure)).toBe(true);
+      expect(fixture.items).toEqual([]);
+      expect(fixture.parties).toEqual([]);
+    }),
+  );
 
-it.effect('repairs a pre-cutover case through the native Update field gate without duplicating it', () =>
-  Effect.gen(function* nativeEntrustmentRepair() {
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'siampark-case-entrust-' });
-    const fixture = caseFixture();
-    yield* Effect.gen(function* repairCase() {
-      const client = yield* connect();
-      yield* seedSiamparkCaseRecords(client, target, caseOwners, directory);
-      const [first] = fixture.items;
-      if (first === undefined) {
-        yield* Effect.die('Expected the reviewed external opportunity fixture');
-        return;
-      }
-      fixture.items[0] = {
-        id: first.id,
-        ownerEmployeeId: first.ownerEmployeeId,
-        partyId: first.partyId,
-        title: first.title,
-      };
-      const repaired = yield* seedSiamparkCaseRecords(client, target, caseOwners, directory);
-      expect(repaired.items).toHaveLength(4);
-      expect(repaired.items[0]?.entrustedPrincipalRef).toEqual(siamparkCaseEntrustedPrincipalRef);
-    }).pipe(Effect.provideService(HttpClient.HttpClient, fixture.http));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect('repairs a pre-cutover case through the native Update field gate without duplicating it', () =>
+    Effect.gen(function* nativeEntrustmentRepair() {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'siampark-case-entrust-' });
+      const fixture = caseFixture();
+      yield* Effect.gen(function* repairCase() {
+        const client = yield* connect();
+        yield* seedSiamparkCaseRecords(client, target, caseOwners, directory);
+        const [first] = fixture.items;
+        if (first === undefined) {
+          return yield* Effect.die('Expected the reviewed external opportunity fixture');
+        }
+        fixture.items[0] = {
+          id: first.id,
+          ownerEmployeeId: first.ownerEmployeeId,
+          partyId: first.partyId,
+          title: first.title,
+        };
+        const repaired = yield* seedSiamparkCaseRecords(client, target, caseOwners, directory);
+        expect(repaired.items).toHaveLength(4);
+        expect(repaired.items[0]?.entrustedPrincipalRef).toEqual(siamparkCaseEntrustedPrincipalRef);
+        return yield* Effect.void;
+      }).pipe(Effect.provideService(HttpClient.HttpClient, fixture.http));
+    }),
+  );
+});

@@ -49,7 +49,7 @@ export const changeUserBindingStatusAction = defineAction(
 );
 `;
 
-const createFixture = (): Effect.Effect<string, unknown> =>
+const createFixture = () =>
   Effect.gen(function* createOutboxFixture() {
     const root = yield* Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-core-outbox-')));
     yield* write(root, 'package.json', json({ name: 'fixture', private: true }));
@@ -69,7 +69,7 @@ const createFixture = (): Effect.Effect<string, unknown> =>
 const withFixture = withCreatedFixture(createFixture());
 
 const runCoreOutbox = (root: string, argumentsList: readonly string[]) =>
-  runScaffoldEffect(OUTBOX_COMMAND, argumentsList, { workspaceRoot: root }).pipe(Effect.provide(NodeServices.layer));
+  runScaffoldEffect(OUTBOX_COMMAND, argumentsList, { workspaceRoot: root });
 
 const scaffoldCoreOutbox = (root: string) =>
   runCoreOutbox(root, ['--scope', 'core', '--module', CORE_MODULE, '--action', CORE_ACTION, '--topic', CORE_TOPIC]);
@@ -88,77 +88,80 @@ const expectFailure = <A, E, R>(self: Effect.Effect<A, E, R>, check: (cause: unk
     onSuccess: () => Effect.fail(new Error('Expected operation to fail')),
   });
 
-it.live('documents Core ownership and generates a deterministic schema-only Outbox contract', () =>
-  withFixture(
-    Effect.fn(function* generatesCoreOutbox(root) {
-      expect(getHelpText('outbox-message')).toMatch(/scaffold:outbox-message -- --scope core --module <core\.module>/u);
-      yield* scaffoldCoreOutbox(root);
-      const first = yield* readCoreOutput(root);
-      yield* scaffoldCoreOutbox(root);
-      expect(yield* readCoreOutput(root)).toEqual(first);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('documents Core ownership and generates a deterministic schema-only Outbox contract', () =>
+    withFixture(
+      Effect.fn(function* generatesCoreOutbox(root) {
+        expect(getHelpText('outbox-message')).toMatch(
+          /scaffold:outbox-message -- --scope core --module <core\.module>/u,
+        );
+        yield* scaffoldCoreOutbox(root);
+        const first = yield* readCoreOutput(root);
+        yield* scaffoldCoreOutbox(root);
+        expect(yield* readCoreOutput(root)).toEqual(first);
 
-      expect(first.action).toMatch(/entrypoint: defineSystemModuleEntrypoint\(\{/u);
-      expect(first.action).toMatch(/<generated-outbox-message-exports>/u);
-      expect(first.action).toMatch(new RegExp(CORE_ACTION_BASE, 'u'));
-      expect(first.message).toMatch(new RegExp(`@ontos-outbox-action ${CORE_MODULE}\\.${CORE_ACTION}`, 'u'));
-      expect(first.message).toMatch(/import type \{ OutboxMessage \} from '\.\.\/\.\.\/actions\/events\.ts';/u);
-      expect(first.message).toMatch(new RegExp(`create${CORE_ACTION_BASE}Message`, 'u'));
-      expect(first.contract).toMatch(new RegExp(`@ontos-outbox-producer ${CORE_MODULE}`, 'u'));
-      expect(first.contract).toMatch(new RegExp(`outboxTopic = '${CORE_TOPIC}'`, 'u'));
-      expect(first.contract).toMatch(new RegExp(`outboxProducerModuleKey = '${CORE_MODULE}'`, 'u'));
-      const generatedPackage = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(CorePackageSchema))(
-        first.package,
-      );
-      expect(generatedPackage.exports[`./outbox/${CORE_TOPIC_SLUG}`]).toBe(`./src/outbox/${CORE_TOPIC_SLUG}.ts`);
-      expect(first.contract).not.toMatch(/handler|repository|transport/u);
-    }),
-  ),
-);
+        expect(first.action).toMatch(/entrypoint: defineSystemModuleEntrypoint\(\{/u);
+        expect(first.action).toMatch(/<generated-outbox-message-exports>/u);
+        expect(first.action).toMatch(new RegExp(CORE_ACTION_BASE, 'u'));
+        expect(first.message).toMatch(new RegExp(`@ontos-outbox-action ${CORE_MODULE}\\.${CORE_ACTION}`, 'u'));
+        expect(first.message).toMatch(/import type \{ OutboxMessage \} from '\.\.\/\.\.\/actions\/events\.ts';/u);
+        expect(first.message).toMatch(new RegExp(`create${CORE_ACTION_BASE}Message`, 'u'));
+        expect(first.contract).toMatch(new RegExp(`@ontos-outbox-producer ${CORE_MODULE}`, 'u'));
+        expect(first.contract).toMatch(new RegExp(`outboxTopic = '${CORE_TOPIC}'`, 'u'));
+        expect(first.contract).toMatch(new RegExp(`outboxProducerModuleKey = '${CORE_MODULE}'`, 'u'));
+        const generatedPackage = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(CorePackageSchema))(
+          first.package,
+        );
+        expect(generatedPackage.exports[`./outbox/${CORE_TOPIC_SLUG}`]).toBe(`./src/outbox/${CORE_TOPIC_SLUG}.ts`);
+        expect(first.contract).not.toMatch(/handler|repository|transport/u);
+      }),
+    ),
+  );
 
-it.live('refuses Core owner or contract drift before any Outbox mutation', () =>
-  withFixture(
-    Effect.fn(function* refusesCoreOutboxDrift(root) {
-      yield* write(root, CORE_CONTRACT_FILE, 'export const handwritten = true;\n');
-      const before = yield* snapshotTree(root);
-      yield* expectFailure(scaffoldCoreOutbox(root), (error) =>
-        expect(String(error)).toMatch(/refusing to overwrite existing business file/u),
-      );
-      expect(yield* snapshotTree(root)).toEqual(before);
+  suite.effect('refuses Core owner or contract drift before any Outbox mutation', () =>
+    withFixture(
+      Effect.fn(function* refusesCoreOutboxDrift(root) {
+        yield* write(root, CORE_CONTRACT_FILE, 'export const handwritten = true;\n');
+        const before = yield* snapshotTree(root);
+        yield* expectFailure(scaffoldCoreOutbox(root), (error) =>
+          expect(String(error)).toMatch(/refusing to overwrite existing business file/u),
+        );
+        expect(yield* snapshotTree(root)).toEqual(before);
 
-      const wrongOwnerAction = generatedCoreAction.replaceAll(CORE_MODULE, 'core.other');
-      yield* write(root, CORE_ACTION_FILE, wrongOwnerAction);
-      const beforeOwnerRefusal = yield* snapshotTree(root);
-      yield* expectFailure(scaffoldCoreOutbox(root), (error) =>
-        expect(String(error)).toMatch(/matching generated Core Action with its governed write entrypoint/u),
-      );
-      expect(yield* snapshotTree(root)).toEqual(beforeOwnerRefusal);
-
-      for (const driftedAction of [
-        generatedCoreAction.replaceAll('defineSystemModuleEntrypoint', 'defineTenantModuleEntrypoint'),
-        generatedCoreAction.replace("access: 'write'", "access: 'read'"),
-        generatedCoreAction.replace(
-          `entrypointKey: '${CORE_MODULE}.${CORE_ACTION}'`,
-          `entrypointKey: '${CORE_MODULE}.different-action'`,
-        ),
-      ] as const) {
-        yield* write(root, CORE_ACTION_FILE, driftedAction);
-        const beforeEntrypointRefusal = yield* snapshotTree(root);
+        const wrongOwnerAction = generatedCoreAction.replaceAll(CORE_MODULE, 'core.other');
+        yield* write(root, CORE_ACTION_FILE, wrongOwnerAction);
+        const beforeOwnerRefusal = yield* snapshotTree(root);
         yield* expectFailure(scaffoldCoreOutbox(root), (error) =>
           expect(String(error)).toMatch(/matching generated Core Action with its governed write entrypoint/u),
         );
-        expect(yield* snapshotTree(root)).toEqual(beforeEntrypointRefusal);
-      }
-    }),
-  ),
-);
+        expect(yield* snapshotTree(root)).toEqual(beforeOwnerRefusal);
 
-it.live('rejects Core schema drift, package export collisions, and mixed ownership atomically', () =>
-  withFixture(
-    Effect.fn(function* refusesCoreOutboxDrift(root) {
-      yield* write(
-        root,
-        CORE_CONTRACT_FILE,
-        `// @generated by OntOS Codesmith Outbox Message Contract v1
+        for (const driftedAction of [
+          generatedCoreAction.replaceAll('defineSystemModuleEntrypoint', 'defineTenantModuleEntrypoint'),
+          generatedCoreAction.replace("access: 'write'", "access: 'read'"),
+          generatedCoreAction.replace(
+            `entrypointKey: '${CORE_MODULE}.${CORE_ACTION}'`,
+            `entrypointKey: '${CORE_MODULE}.different-action'`,
+          ),
+        ] as const) {
+          yield* write(root, CORE_ACTION_FILE, driftedAction);
+          const beforeEntrypointRefusal = yield* snapshotTree(root);
+          yield* expectFailure(scaffoldCoreOutbox(root), (error) =>
+            expect(String(error)).toMatch(/matching generated Core Action with its governed write entrypoint/u),
+          );
+          expect(yield* snapshotTree(root)).toEqual(beforeEntrypointRefusal);
+        }
+      }),
+    ),
+  );
+
+  suite.effect('rejects Core schema drift, package export collisions, and mixed ownership atomically', () =>
+    withFixture(
+      Effect.fn(function* refusesCoreOutboxDrift(root) {
+        yield* write(
+          root,
+          CORE_CONTRACT_FILE,
+          `// @generated by OntOS Codesmith Outbox Message Contract v1
 // @ontos-outbox-producer ${CORE_MODULE}
 // @ontos-outbox-topic ${CORE_TOPIC}
 import { Schema } from 'effect';
@@ -173,17 +176,17 @@ export const outboxProducerModuleKey = '${CORE_MODULE}' as const;
 
 export const handler = () => undefined;
 `,
-      );
-      const beforeSchemaDrift = yield* snapshotTree(root);
-      yield* expectFailure(scaffoldCoreOutbox(root), (error) =>
-        expect(String(error)).toMatch(/refusing to overwrite existing business file/u),
-      );
-      expect(yield* snapshotTree(root)).toEqual(beforeSchemaDrift);
+        );
+        const beforeSchemaDrift = yield* snapshotTree(root);
+        yield* expectFailure(scaffoldCoreOutbox(root), (error) =>
+          expect(String(error)).toMatch(/refusing to overwrite existing business file/u),
+        );
+        expect(yield* snapshotTree(root)).toEqual(beforeSchemaDrift);
 
-      yield* write(
-        root,
-        CORE_CONTRACT_FILE,
-        `// @generated by OntOS Codesmith Outbox Message Contract v1
+        yield* write(
+          root,
+          CORE_CONTRACT_FILE,
+          `// @generated by OntOS Codesmith Outbox Message Contract v1
 // @ontos-outbox-producer ${CORE_MODULE}
 // @ontos-outbox-topic ${CORE_TOPIC}
 import { Schema } from 'effect';
@@ -196,33 +199,89 @@ export type OutboxPayload = Schema.Schema.Type<typeof OutboxPayloadSchema>;
 export const outboxTopic = '${CORE_TOPIC}' as const;
 export const outboxProducerModuleKey = '${CORE_MODULE}' as const;
 `,
-      );
-      const conflictingPackage = `${JSON.stringify(
-        {
-          exports: {
-            '.': './src/index.ts',
-            [`./outbox/${CORE_TOPIC_SLUG}`]: './src/other-contract.ts',
+        );
+        const conflictingPackage = `${JSON.stringify(
+          {
+            exports: {
+              '.': './src/index.ts',
+              [`./outbox/${CORE_TOPIC_SLUG}`]: './src/other-contract.ts',
+            },
+            name: '@app/core-runtime',
+            private: true,
           },
-          name: '@app/core-runtime',
-          private: true,
-        },
-        null,
-        2,
-      )}\n`;
-      yield* write(root, CORE_PACKAGE, conflictingPackage);
-      const beforePackageConflict = yield* snapshotTree(root);
-      yield* expectFailure(scaffoldCoreOutbox(root), (error) =>
-        expect(String(error)).toMatch(/Outbox contract export .* already exists/u),
-      );
-      expect(yield* snapshotTree(root)).toEqual(beforePackageConflict);
+          null,
+          2,
+        )}\n`;
+        yield* write(root, CORE_PACKAGE, conflictingPackage);
+        const beforePackageConflict = yield* snapshotTree(root);
+        yield* expectFailure(scaffoldCoreOutbox(root), (error) =>
+          expect(String(error)).toMatch(/Outbox contract export .* already exists/u),
+        );
+        expect(yield* snapshotTree(root)).toEqual(beforePackageConflict);
 
-      const beforeMixedOwnership = yield* snapshotTree(root);
-      yield* expectFailure(
-        runScaffoldEffect(
-          OUTBOX_COMMAND,
-          [
-            '--vertical',
-            'inventory-stock',
+        const beforeMixedOwnership = yield* snapshotTree(root);
+        yield* expectFailure(
+          runScaffoldEffect(
+            OUTBOX_COMMAND,
+            [
+              '--vertical',
+              'inventory-stock',
+              '--scope',
+              'core',
+              '--module',
+              CORE_MODULE,
+              '--action',
+              CORE_ACTION,
+              '--topic',
+              CORE_TOPIC,
+            ],
+            { workspaceRoot: root },
+          ),
+          (error) => expect(String(error)).toMatch(/mutually exclusive/u),
+        );
+        expect(yield* snapshotTree(root)).toEqual(beforeMixedOwnership);
+      }),
+    ),
+  );
+
+  suite.effect('rejects invalid Core owners and names before planning mutations', () =>
+    withFixture(
+      Effect.fn(function* refusesInvalidCoreInput(root) {
+        const beforeInvalidModule = yield* snapshotTree(root);
+        yield* expectFailure(
+          runCoreOutbox(root, [
+            '--scope',
+            'core',
+            '--module',
+            'identity',
+            '--action',
+            CORE_ACTION,
+            '--topic',
+            CORE_TOPIC,
+          ]),
+          (error) => expect(String(error)).toMatch(/stable lowercase core/u),
+        );
+        expect(yield* snapshotTree(root)).toEqual(beforeInvalidModule);
+
+        const beforeInvalidAction = yield* snapshotTree(root);
+        yield* expectFailure(
+          runCoreOutbox(root, [
+            '--scope',
+            'core',
+            '--module',
+            CORE_MODULE,
+            '--action',
+            'not valid',
+            '--topic',
+            CORE_TOPIC,
+          ]),
+          (error) => expect(String(error)).toMatch(/action must be canonical lower-kebab-case/u),
+        );
+        expect(yield* snapshotTree(root)).toEqual(beforeInvalidAction);
+
+        const beforeInvalidTopic = yield* snapshotTree(root);
+        yield* expectFailure(
+          runCoreOutbox(root, [
             '--scope',
             'core',
             '--module',
@@ -230,82 +289,27 @@ export const outboxProducerModuleKey = '${CORE_MODULE}' as const;
             '--action',
             CORE_ACTION,
             '--topic',
-            CORE_TOPIC,
-          ],
-          { workspaceRoot: root },
-        ).pipe(Effect.provide(NodeServices.layer)),
-        (error) => expect(String(error)).toMatch(/mutually exclusive/u),
-      );
-      expect(yield* snapshotTree(root)).toEqual(beforeMixedOwnership);
-    }),
-  ),
-);
+            'not-a-topic',
+          ]),
+          (error) => expect(String(error)).toMatch(/topic must be a lowercase dot-separated/u),
+        );
+        expect(yield* snapshotTree(root)).toEqual(beforeInvalidTopic);
+      }),
+    ),
+  );
 
-it.live('rejects invalid Core owners and names before planning mutations', () =>
-  withFixture(
-    Effect.fn(function* refusesInvalidCoreInput(root) {
-      const beforeInvalidModule = yield* snapshotTree(root);
-      yield* expectFailure(
-        runCoreOutbox(root, [
-          '--scope',
-          'core',
-          '--module',
-          'identity',
-          '--action',
-          CORE_ACTION,
-          '--topic',
-          CORE_TOPIC,
-        ]),
-        (error) => expect(String(error)).toMatch(/stable lowercase core/u),
-      );
-      expect(yield* snapshotTree(root)).toEqual(beforeInvalidModule);
-
-      const beforeInvalidAction = yield* snapshotTree(root);
-      yield* expectFailure(
-        runCoreOutbox(root, [
-          '--scope',
-          'core',
-          '--module',
-          CORE_MODULE,
-          '--action',
-          'not valid',
-          '--topic',
-          CORE_TOPIC,
-        ]),
-        (error) => expect(String(error)).toMatch(/action must be canonical lower-kebab-case/u),
-      );
-      expect(yield* snapshotTree(root)).toEqual(beforeInvalidAction);
-
-      const beforeInvalidTopic = yield* snapshotTree(root);
-      yield* expectFailure(
-        runCoreOutbox(root, [
-          '--scope',
-          'core',
-          '--module',
-          CORE_MODULE,
-          '--action',
-          CORE_ACTION,
-          '--topic',
-          'not-a-topic',
-        ]),
-        (error) => expect(String(error)).toMatch(/topic must be a lowercase dot-separated/u),
-      );
-      expect(yield* snapshotTree(root)).toEqual(beforeInvalidTopic);
-    }),
-  ),
-);
-
-it.live('refuses Core factory drift before mutating generated owners', () =>
-  withFixture(
-    Effect.fn(function* refusesCoreFactoryDrift(root) {
-      yield* scaffoldCoreOutbox(root);
-      const generatedMessage = yield* Effect.promise(() => readFile(path.join(root, CORE_MESSAGE_FILE), 'utf-8'));
-      yield* write(root, CORE_MESSAGE_FILE, `${generatedMessage}\nexport const handler = () => undefined;\n`);
-      const before = yield* snapshotTree(root);
-      yield* expectFailure(scaffoldCoreOutbox(root), (error) =>
-        expect(String(error)).toMatch(/refusing to overwrite existing business file/u),
-      );
-      expect(yield* snapshotTree(root)).toEqual(before);
-    }),
-  ),
-);
+  suite.effect('refuses Core factory drift before mutating generated owners', () =>
+    withFixture(
+      Effect.fn(function* refusesCoreFactoryDrift(root) {
+        yield* scaffoldCoreOutbox(root);
+        const generatedMessage = yield* Effect.promise(() => readFile(path.join(root, CORE_MESSAGE_FILE), 'utf-8'));
+        yield* write(root, CORE_MESSAGE_FILE, `${generatedMessage}\nexport const handler = () => undefined;\n`);
+        const before = yield* snapshotTree(root);
+        yield* expectFailure(scaffoldCoreOutbox(root), (error) =>
+          expect(String(error)).toMatch(/refusing to overwrite existing business file/u),
+        );
+        expect(yield* snapshotTree(root)).toEqual(before);
+      }),
+    ),
+  );
+});

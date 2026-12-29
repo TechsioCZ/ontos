@@ -1,6 +1,6 @@
 import { RetentionClassificationResponseSchema } from '@app/privacy-contracts/retention-classification';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
-import { Effect, Option, Schema } from 'effect';
+import { Context, Layer, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -57,9 +57,9 @@ const ask = (answer: Schema.Json) => {
       return Response.json(answer);
     });
   };
-  const outcome = RetentionRulesPort.pipe(
+  const outcome = Layer.build(retentionRulesPortWith(acquire)).pipe(
+    Effect.map(Context.get(RetentionRulesPort)),
     Effect.flatMap((port) => port.statuses(legalEntity, [scopeRef])),
-    Effect.provide(retentionRulesPortWith(acquire)),
     Effect.provideService(OwnerReadAuthority, Option.some({ _tag: 'Delivery' as const, context: delivery })),
     Effect.provideService(FetchHttpClient.Fetch, fetch),
   );

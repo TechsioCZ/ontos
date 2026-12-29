@@ -108,7 +108,7 @@ describe('Availability Launch promise policy', () => {
     Effect.gen(function* excludePolicyKnobs() {
       const policy = yield* availabilityPromisePolicyService.resolveCurrent({ subject, useBoundary });
       expect(Object.keys(policy)).toEqual(['kind', 'owner', 'revisionRef', 'subject', 'useBoundary']);
-      const decode = Schema.decodeUnknownSync(AvailabilityLaunchPromisePolicySchema, { onExcessProperty: 'error' });
+      const decode = Schema.decodeUnknownEffect(AvailabilityLaunchPromisePolicySchema, { onExcessProperty: 'error' });
       for (const knob of [
         'safetyBuffer',
         'partialQuantity',
@@ -119,7 +119,7 @@ describe('Availability Launch promise policy', () => {
         'alternateBackend',
         'reservedLikeQuantity',
       ]) {
-        expect(() => decode({ ...policy, [knob]: true })).toThrow();
+        expect(Schema.isSchemaError(yield* Effect.flip(decode({ ...policy, [knob]: true })))).toBe(true);
       }
     }),
   );

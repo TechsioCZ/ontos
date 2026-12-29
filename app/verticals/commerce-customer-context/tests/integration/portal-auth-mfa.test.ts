@@ -8,7 +8,7 @@ import { HttpApiBuilder, HttpRouter, HttpServer } from '@modern-js/bff-effect/ef
 import { eq } from 'drizzle-orm';
 import { Config, Context, DateTime, Effect, Layer, Option, Redacted, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { SchemaAST, Scope } from 'effect';
+import type { SchemaAST } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import type { OTPOptions } from 'better-auth/plugins/two-factor';
@@ -608,97 +608,95 @@ const makeMfaTransport = (
   );
 
 it.effect('drives the published MFA group over HTTP and forwards provider cookies on success and failure', () =>
-  Effect.scoped(
-    Effect.gen(function* mfaTransportFlow() {
-      const { auth } = makeSkipVerificationFixture();
-      const signUp = yield* request(auth, '/sign-up/email', {
-        email: 'mfa-transport@example.test',
-        name: 'MFA Transport User',
-        password: PASSWORD,
-      });
-      expect(signUp.status).toBe(200);
-      const enabled = yield* request(
-        auth,
-        '/two-factor/enable',
-        { method: 'totp', password: PASSWORD },
-        browserHeadersFrom(signUp).get('cookie') ?? undefined,
+  Effect.gen(function* mfaTransportFlow() {
+    const { auth } = makeSkipVerificationFixture();
+    const signUp = yield* request(auth, '/sign-up/email', {
+      email: 'mfa-transport@example.test',
+      name: 'MFA Transport User',
+      password: PASSWORD,
+    });
+    expect(signUp.status).toBe(200);
+    const enabled = yield* request(
+      auth,
+      '/two-factor/enable',
+      { method: 'totp', password: PASSWORD },
+      browserHeadersFrom(signUp).get('cookie') ?? undefined,
+    );
+    expect(enabled.status).toBe(200);
+    yield* Effect.promise(() => auth.api.signOut({ headers: browserHeadersFrom(enabled) }));
+
+    const signIn = yield* Effect.promise(() =>
+      auth.api.signInEmail({
+        body: { email: 'mfa-transport@example.test', password: PASSWORD },
+        headers: requestHeaders(),
+        returnHeaders: true,
+      }),
+    );
+    expect(signIn.response).toStrictEqual({ twoFactorMethods: ['totp', 'otp'], twoFactorRedirect: true });
+    const challengeCookie = splitSetCookieHeader(signIn.headers.get('set-cookie') ?? '')
+      .map((header) => header.split(';')[0] ?? '')
+      .filter((pair) => pair.length > 0)
+      .join('; ');
+    expect(challengeCookie).toContain('two_factor=');
+
+    const service = yield* makeCommercePortalAuthMfaService(
+      unauditedCommercePortalAuthRecorder,
+      unusedMfaRollback,
+    ).pipe(Effect.provideService(CommercePortalAuthMfaProviderService, makeCommercePortalAuthMfaProvider(auth.api)));
+    const recorded = makeRecordingMfaBudget();
+    const app = yield* makeMfaTransport(auth, service, recorded.budget);
+    const send = (route: string, body: Schema.Json, origin?: string) =>
+      Effect.promise(() =>
+        app.handler(
+          new Request(`${ORIGIN}${BASE_PATH}${route}`, {
+            body: JSON.stringify(body),
+            headers:
+              origin === undefined
+                ? { 'content-type': 'application/json', cookie: challengeCookie }
+                : { 'content-type': 'application/json', cookie: challengeCookie, origin },
+            method: 'POST',
+          }),
+          mfaRequestContext,
+        ),
       );
-      expect(enabled.status).toBe(200);
-      yield* Effect.promise(() => auth.api.signOut({ headers: browserHeadersFrom(enabled) }));
 
-      const signIn = yield* Effect.promise(() =>
-        auth.api.signInEmail({
-          body: { email: 'mfa-transport@example.test', password: PASSWORD },
-          headers: requestHeaders(),
-          returnHeaders: true,
-        }),
-      );
-      expect(signIn.response).toStrictEqual({ twoFactorMethods: ['totp', 'otp'], twoFactorRedirect: true });
-      const challengeCookie = splitSetCookieHeader(signIn.headers.get('set-cookie') ?? '')
-        .map((header) => header.split(';')[0] ?? '')
-        .filter((pair) => pair.length > 0)
-        .join('; ');
-      expect(challengeCookie).toContain('two_factor=');
+    // Every state-changing route runs the owner CSRF guard before the provider is touched — and
+    // before the durable budget is spent. A third-party page can drive a visitor's browser here,
+    // so a request the guard refuses must leave the visitor's own challenge budget untouched.
+    const missingOrigin = yield* send('/two-factor/send-otp', { trustDevice: false });
+    expect(missingOrigin.status).toBe(403);
+    const crossOrigin = yield* send('/two-factor/send-otp', { trustDevice: false }, 'https://attacker.example.test');
+    expect(crossOrigin.status).toBe(403);
+    expect(recorded.keys()).toStrictEqual([]);
 
-      const service = yield* makeCommercePortalAuthMfaService(
-        unauditedCommercePortalAuthRecorder,
-        unusedMfaRollback,
-      ).pipe(Effect.provideService(CommercePortalAuthMfaProviderService, makeCommercePortalAuthMfaProvider(auth.api)));
-      const recorded = makeRecordingMfaBudget();
-      const app = yield* makeMfaTransport(auth, service, recorded.budget);
-      const send = (route: string, body: Schema.Json, origin?: string) =>
-        Effect.promise(() =>
-          app.handler(
-            new Request(`${ORIGIN}${BASE_PATH}${route}`, {
-              body: JSON.stringify(body),
-              headers:
-                origin === undefined
-                  ? { 'content-type': 'application/json', cookie: challengeCookie }
-                  : { 'content-type': 'application/json', cookie: challengeCookie, origin },
-              method: 'POST',
-            }),
-            mfaRequestContext,
-          ),
-        );
+    // A trusted-device request is refused by the published payload contract, not by the provider.
+    const trusted = yield* send('/two-factor/verify-totp', { code: '000000', trustDevice: true }, ORIGIN);
+    expect(trusted.status).toBe(400);
+    expect(yield* Effect.promise(() => trusted.json())).toMatchObject({
+      code: 'trust_device_not_allowed',
+      status: 400,
+    });
 
-      // Every state-changing route runs the owner CSRF guard before the provider is touched — and
-      // before the durable budget is spent. A third-party page can drive a visitor's browser here,
-      // so a request the guard refuses must leave the visitor's own challenge budget untouched.
-      const missingOrigin = yield* send('/two-factor/send-otp', { trustDevice: false });
-      expect(missingOrigin.status).toBe(403);
-      const crossOrigin = yield* send('/two-factor/send-otp', { trustDevice: false }, 'https://attacker.example.test');
-      expect(crossOrigin.status).toBe(403);
-      expect(recorded.keys()).toStrictEqual([]);
+    // An undeclared route is the router's 404; the group publishes only its four endpoints.
+    const undeclared = yield* send('/two-factor/verify-anything', { code: '000000' }, ORIGIN);
+    expect(undeclared.status).toBe(404);
 
-      // A trusted-device request is refused by the published payload contract, not by the provider.
-      const trusted = yield* send('/two-factor/verify-totp', { code: '000000', trustDevice: true }, ORIGIN);
-      expect(trusted.status).toBe(400);
-      expect(yield* Effect.promise(() => trusted.json())).toMatchObject({
-        code: 'trust_device_not_allowed',
-        status: 400,
-      });
+    const sent = yield* send('/two-factor/send-otp', { trustDevice: false }, ORIGIN);
+    expect(sent.status).toBe(200);
+    expect(yield* Effect.promise(() => sent.json())).toStrictEqual({ status: true });
+    expect(sent.headers.get('cache-control')).toBe('no-store');
 
-      // An undeclared route is the router's 404; the group publishes only its four endpoints.
-      const undeclared = yield* send('/two-factor/verify-anything', { code: '000000' }, ORIGIN);
-      expect(undeclared.status).toBe(404);
+    // A rejected verification still carries the provider's cookies: the challenge cookie the
+    // provider rotates on a failed attempt must reach the browser with the 401 problem.
+    const rejected = yield* send('/two-factor/verify-totp', { code: '000000', trustDevice: false }, ORIGIN);
+    expect(rejected.status).toBe(401);
+    expect(yield* Effect.promise(() => rejected.json())).toMatchObject({ code: 'mfa_rejected', status: 401 });
+    expect(rejected.headers.get('content-type')).toContain('application/problem+json');
 
-      const sent = yield* send('/two-factor/send-otp', { trustDevice: false }, ORIGIN);
-      expect(sent.status).toBe(200);
-      expect(yield* Effect.promise(() => sent.json())).toStrictEqual({ status: true });
-      expect(sent.headers.get('cache-control')).toBe('no-store');
-
-      // A rejected verification still carries the provider's cookies: the challenge cookie the
-      // provider rotates on a failed attempt must reach the browser with the 401 problem.
-      const rejected = yield* send('/two-factor/verify-totp', { code: '000000', trustDevice: false }, ORIGIN);
-      expect(rejected.status).toBe(401);
-      expect(yield* Effect.promise(() => rejected.json())).toMatchObject({ code: 'mfa_rejected', status: 401 });
-      expect(rejected.headers.get('content-type')).toContain('application/problem+json');
-
-      // Everything this challenge spent went to one key, and that key names the challenge — not a
-      // constant every caller in the deployment would share.
-      expect(recorded.keys()).toStrictEqual([mfaBudgetKey(challengeCookie)]);
-    }),
-  ),
+    // Everything this challenge spent went to one key, and that key names the challenge — not a
+    // constant every caller in the deployment would share.
+    expect(recorded.keys()).toStrictEqual([mfaBudgetKey(challengeCookie)]);
+  }),
 );
 
 /**
@@ -707,97 +705,93 @@ it.effect('drives the published MFA group over HTTP and forwards provider cookie
  * refuses it as an expired challenge rather than letting it spend a budget it cannot attribute.
  */
 it.effect('refuses an MFA request that names no challenge without spending any budget', () =>
-  Effect.scoped(
-    Effect.gen(function* mfaUnattributableRequest() {
-      const { auth } = makeSkipVerificationFixture();
-      const service = yield* makeCommercePortalAuthMfaService(
-        unauditedCommercePortalAuthRecorder,
-        unusedMfaRollback,
-      ).pipe(Effect.provideService(CommercePortalAuthMfaProviderService, makeCommercePortalAuthMfaProvider(auth.api)));
-      const recorded = makeRecordingMfaBudget();
-      const app = yield* makeMfaTransport(auth, service, recorded.budget);
-      const response = yield* Effect.promise(() =>
+  Effect.gen(function* mfaUnattributableRequest() {
+    const { auth } = makeSkipVerificationFixture();
+    const service = yield* makeCommercePortalAuthMfaService(
+      unauditedCommercePortalAuthRecorder,
+      unusedMfaRollback,
+    ).pipe(Effect.provideService(CommercePortalAuthMfaProviderService, makeCommercePortalAuthMfaProvider(auth.api)));
+    const recorded = makeRecordingMfaBudget();
+    const app = yield* makeMfaTransport(auth, service, recorded.budget);
+    const response = yield* Effect.promise(() =>
+      app.handler(
+        new Request(`${ORIGIN}${BASE_PATH}/two-factor/send-otp`, {
+          body: JSON.stringify({ trustDevice: false }),
+          headers: { 'content-type': 'application/json', origin: ORIGIN },
+          method: 'POST',
+        }),
+        mfaRequestContext,
+      ),
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('content-type')).toContain('application/problem+json');
+    expect(yield* Effect.promise(() => response.json())).toMatchObject({
+      code: 'mfa_challenge_expired',
+      status: 401,
+    });
+    expect(recorded.keys()).toStrictEqual([]);
+  }),
+);
+
+it.effect('bounds MFA routes on the owner budget and keeps every refusal problem+json', () =>
+  Effect.gen(function* mfaBudgetAndContentTypeAssertions() {
+    const { auth } = makeSkipVerificationFixture();
+    const challengeCookie = yield* makeChallengeCookie(auth, 'mfa-budget-owner@example.test');
+    const service = yield* makeCommercePortalAuthMfaService(
+      unauditedCommercePortalAuthRecorder,
+      unusedMfaRollback,
+    ).pipe(Effect.provideService(CommercePortalAuthMfaProviderService, makeCommercePortalAuthMfaProvider(auth.api)));
+    const recorded = makeRecordingMfaBudget();
+    const app = yield* makeMfaTransport(auth, service, recorded.budget);
+    const send = (contentType: string, cookie: string = challengeCookie) =>
+      Effect.promise(() =>
         app.handler(
           new Request(`${ORIGIN}${BASE_PATH}/two-factor/send-otp`, {
             body: JSON.stringify({ trustDevice: false }),
-            headers: { 'content-type': 'application/json', origin: ORIGIN },
+            headers: { 'content-type': contentType, cookie, origin: ORIGIN },
             method: 'POST',
           }),
           mfaRequestContext,
         ),
       );
-      expect(response.status).toBe(401);
-      expect(response.headers.get('content-type')).toContain('application/problem+json');
-      expect(yield* Effect.promise(() => response.json())).toMatchObject({
-        code: 'mfa_challenge_expired',
-        status: 401,
-      });
-      expect(recorded.keys()).toStrictEqual([]);
-    }),
-  ),
-);
 
-it.effect('bounds MFA routes on the owner budget and keeps every refusal problem+json', () =>
-  Effect.scoped(
-    Effect.gen(function* mfaBudgetAndContentTypeAssertions() {
-      const { auth } = makeSkipVerificationFixture();
-      const challengeCookie = yield* makeChallengeCookie(auth, 'mfa-budget-owner@example.test');
-      const service = yield* makeCommercePortalAuthMfaService(
-        unauditedCommercePortalAuthRecorder,
-        unusedMfaRollback,
-      ).pipe(Effect.provideService(CommercePortalAuthMfaProviderService, makeCommercePortalAuthMfaProvider(auth.api)));
-      const recorded = makeRecordingMfaBudget();
-      const app = yield* makeMfaTransport(auth, service, recorded.budget);
-      const send = (contentType: string, cookie: string = challengeCookie) =>
-        Effect.promise(() =>
-          app.handler(
-            new Request(`${ORIGIN}${BASE_PATH}/two-factor/send-otp`, {
-              body: JSON.stringify({ trustDevice: false }),
-              headers: { 'content-type': contentType, cookie, origin: ORIGIN },
-              method: 'POST',
-            }),
-            mfaRequestContext,
-          ),
-        );
+    // `HttpApiBuilder`'s payload decoder answers a raw 415 as a *success* value, so without the
+    // group's own rewrite this would escape as text/plain and break the published contract.
+    const unsupported = yield* send('text/plain');
+    expect(unsupported.status).toBe(400);
+    expect(unsupported.headers.get('content-type')).toContain('application/problem+json');
+    expect(yield* Effect.promise(() => unsupported.json())).toMatchObject({
+      code: 'invalid_request',
+      status: 400,
+    });
+    expect(recorded.keys()).toStrictEqual([]);
 
-      // `HttpApiBuilder`'s payload decoder answers a raw 415 as a *success* value, so without the
-      // group's own rewrite this would escape as text/plain and break the published contract.
-      const unsupported = yield* send('text/plain');
-      expect(unsupported.status).toBe(400);
-      expect(unsupported.headers.get('content-type')).toContain('application/problem+json');
-      expect(yield* Effect.promise(() => unsupported.json())).toMatchObject({
-        code: 'invalid_request',
-        status: 400,
-      });
-      expect(recorded.keys()).toStrictEqual([]);
+    // Better Auth's `/two-factor/*` rule lives in a router this transport never mounts, so OTP
+    // mail would otherwise be unthrottled. A rejected payload never reaches the handler, so the
+    // 415 above spent nothing: the whole budget is still available here.
+    const budget = COMMERCE_PORTAL_AUTH_POLICY.rateLimit.mfa.max;
+    const statuses = yield* Effect.forEach(
+      Array.from({ length: budget }, (_unused, attempt) => attempt),
+      () => send('application/json').pipe(Effect.map((response) => response.status)),
+      { concurrency: 1 },
+    );
+    expect(statuses.some((status) => status === 429)).toBe(false);
+    const exhausted = yield* send('application/json');
+    expect(exhausted.status).toBe(429);
+    expect(exhausted.headers.get('content-type')).toContain('application/problem+json');
 
-      // Better Auth's `/two-factor/*` rule lives in a router this transport never mounts, so OTP
-      // mail would otherwise be unthrottled. A rejected payload never reaches the handler, so the
-      // 415 above spent nothing: the whole budget is still available here.
-      const budget = COMMERCE_PORTAL_AUTH_POLICY.rateLimit.mfa.max;
-      const statuses = yield* Effect.forEach(
-        Array.from({ length: budget }, (_unused, attempt) => attempt),
-        () => send('application/json').pipe(Effect.map((response) => response.status)),
-        { concurrency: 1 },
-      );
-      expect(statuses.some((status) => status === 429)).toBe(false);
-      const exhausted = yield* send('application/json');
-      expect(exhausted.status).toBe(429);
-      expect(exhausted.headers.get('content-type')).toContain('application/problem+json');
+    // The whole window was spent against one key, and that key is the caller's own challenge.
+    // A key of `${UNRESOLVED_PORTAL_AUTH_CLIENT_KEY}|/two-factor` would be one counter for the
+    // deployment, and the exhaustion above would have denied MFA to every other customer.
+    expect(recorded.keys()).toStrictEqual([mfaBudgetKey(challengeCookie)]);
+    expect(recorded.keys()).not.toContain(`${UNRESOLVED_PORTAL_AUTH_CLIENT_KEY}|/two-factor`);
 
-      // The whole window was spent against one key, and that key is the caller's own challenge.
-      // A key of `${UNRESOLVED_PORTAL_AUTH_CLIENT_KEY}|/two-factor` would be one counter for the
-      // deployment, and the exhaustion above would have denied MFA to every other customer.
-      expect(recorded.keys()).toStrictEqual([mfaBudgetKey(challengeCookie)]);
-      expect(recorded.keys()).not.toContain(`${UNRESOLVED_PORTAL_AUTH_CLIENT_KEY}|/two-factor`);
-
-      // Another customer, mid-sign-in in the same window, still completes their own 2FA.
-      const bystanderCookie = yield* makeChallengeCookie(auth, 'mfa-budget-bystander@example.test');
-      const bystander = yield* send('application/json', bystanderCookie);
-      expect(bystander.status).not.toBe(429);
-      expect(recorded.keys()).toStrictEqual([mfaBudgetKey(challengeCookie), mfaBudgetKey(bystanderCookie)]);
-    }),
-  ),
+    // Another customer, mid-sign-in in the same window, still completes their own 2FA.
+    const bystanderCookie = yield* makeChallengeCookie(auth, 'mfa-budget-bystander@example.test');
+    const bystander = yield* send('application/json', bystanderCookie);
+    expect(bystander.status).not.toBe(429);
+    expect(recorded.keys()).toStrictEqual([mfaBudgetKey(challengeCookie), mfaBudgetKey(bystanderCookie)]);
+  }),
 );
 
 /**
@@ -823,11 +817,7 @@ interface FreshnessFixture {
 }
 
 const makeFreshnessFixture = Effect.fn('CommercePortalAuthMfaFreshnessIntegration.makeFixture')(
-  function* makeFreshnessFixtureEffect(): Effect.fn.Return<
-    FreshnessFixture,
-    unknown,
-    Scope.Scope | SecureRandom.SecureRandom
-  > {
+  function* makeFreshnessFixtureEffect() {
     const connectionString = yield* PORTAL_AUTH_DATABASE_URL;
     const configuration = yield* parseCommercePortalAuthConfig({
       COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(connectionString),
@@ -964,12 +954,12 @@ const makeFreshnessFixture = Effect.fn('CommercePortalAuthMfaFreshnessIntegratio
       enableCallCount: () => enableCalls,
       lifecycle,
       providerSubjectId,
-    };
+    } satisfies FreshnessFixture;
   },
 );
 
-it.live('gates MFA enrollment on the persisted authentication stamp, not on the session row age', () =>
-  Effect.scoped(
+it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
+  suite.effect('gates MFA enrollment on the persisted authentication stamp, not on the session row age', () =>
     Effect.gen(function* mfaFreshnessOverPostgres() {
       const fixture = yield* makeFreshnessFixture();
 
@@ -1013,8 +1003,8 @@ it.live('gates MFA enrollment on the persisted authentication stamp, not on the 
         { eventType: 'commerce.portal-auth.session-refreshed.v1', operation: 'rotate-identifier' },
       ]);
     }),
-  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+  );
+});
 
 it.effect('proves the Commerce realm stages a TOTP factor at /enable and activates it only at confirm', () =>
   Effect.gen(function* stagedTotpEnable() {

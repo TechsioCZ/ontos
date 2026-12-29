@@ -213,6 +213,12 @@ const run = (scenario: Scenario = {}) =>
       });
     const selectedScope = scenario.scope ?? scope;
     const selectedRequest = scenario.request ?? request;
+    const services = yield* Layer.build(
+      CommerceCustomerContextNoticeSubjectAuthorityServiceLive(acquire).pipe(
+        Layer.provide(PrivacySubjectPartyOwnerLive.pipe(Layer.provide(partyCredentialsLayer))),
+        Layer.provideMerge(FetchHttpClient.layer),
+      ),
+    ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
     const result = yield* Effect.gen(function* useProfileService() {
       const service = yield* CommerceCustomerContextNoticeSubjectAuthorityService;
       const ports = service.forScope({
@@ -222,15 +228,7 @@ const run = (scenario: Scenario = {}) =>
         },
       });
       return yield* ports.resolve(selectedRequest).pipe(Effect.result);
-    }).pipe(
-      Effect.provide(
-        CommerceCustomerContextNoticeSubjectAuthorityServiceLive(acquire).pipe(
-          Layer.provide(PrivacySubjectPartyOwnerLive.pipe(Layer.provide(partyCredentialsLayer))),
-        ),
-      ),
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provideService(FetchHttpClient.Fetch, fetch),
-    );
+    }).pipe(Effect.provideContext(services), Effect.provideService(FetchHttpClient.Fetch, fetch));
     return { calls, cccCredentials, issued, partyCredentials, result };
   });
 
@@ -329,10 +327,10 @@ it.effect('binds prepared Notice authority to the exact Subject, Principal and l
   Effect.gen(function* preparedNoticeAuthority() {
     const observedAt = DateTime.formatIso(yield* DateTime.now);
     const validTo = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(observedAt), { seconds: 30 }));
-    const partyEvidence = Schema.decodeSync(PrivacySubjectOwnerEvidenceSchema)({
+    const partyEvidence = yield* Schema.decodeEffect(PrivacySubjectOwnerEvidenceSchema)({
       observedAt,
       ownerRevision: 1,
-      partyRef: Schema.decodeSync(PrivacyPartyRefSchema)(partyRef),
+      partyRef: yield* Schema.decodeEffect(PrivacyPartyRefSchema)(partyRef),
       typeAssertions: [{ assertionId: 'prepared:person:assertion', validFrom: observedAt, validTo }],
     });
     let calls = 0;

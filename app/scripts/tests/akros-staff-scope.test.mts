@@ -1,4 +1,4 @@
-import { Effect, Exit, Layer, Match, Option, Redacted, Schema } from 'effect';
+import { Effect, Exit, Match, Option, Redacted, Schema } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import type { HttpClientRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -498,7 +498,7 @@ const fakeShell = (settings: ShellSettings = {}) => {
     }
     return route({ login, me: login.tenants.get(session.tenantId) ?? '', path, request, session, state, text, token });
   });
-  return { layer: Layer.succeed(HttpClient.HttpClient, http), ...state };
+  return { http, ...state };
 };
 
 const chosen: RoleChoice = {
@@ -521,7 +521,7 @@ const options = (apply: boolean, overrides: Partial<RunOptions> = {}): RunOption
   ...overrides,
 });
 const runWith = (shell: ReturnType<typeof fakeShell>, apply: boolean, overrides: Partial<RunOptions> = {}) =>
-  runAkrosStaffScope(options(apply, overrides)).pipe(Effect.provide(shell.layer));
+  runAkrosStaffScope(options(apply, overrides)).pipe(Effect.provideService(HttpClient.HttpClient, shell.http));
 const failureOf = (shell: ReturnType<typeof fakeShell>, apply: boolean, overrides: Partial<RunOptions> = {}) =>
   runWith(shell, apply, overrides).pipe(Effect.flip);
 

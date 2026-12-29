@@ -84,7 +84,7 @@ describe('Commerce Customer Group complete-set evidence', () => {
         sourceNamespace: 'groups',
         tenantId,
       };
-      const raw = Schema.decodeUnknownSync(CommerceCustomerGroupMembershipSchema)({
+      const raw = yield* Schema.decodeUnknownEffect(CommerceCustomerGroupMembershipSchema)({
         ...membership,
         effectiveTo: '2026-09-29T12:00:00.000Z',
         management: { kind: 'EXTERNAL_SOURCE', manager, source },
@@ -105,7 +105,7 @@ describe('Commerce Customer Group complete-set evidence', () => {
 
       const fields = { ...set([]), memberships: [projected] };
       const proof = yield* computeEffectiveCustomerGroupMembershipSetProof(fields);
-      const decode = Schema.decodeUnknownSync(EffectiveCustomerGroupMembershipSetV1ResponseSchema, {
+      const decode = Schema.decodeUnknownEffect(EffectiveCustomerGroupMembershipSetV1ResponseSchema, {
         onExcessProperty: 'error',
       });
       const wire = {
@@ -113,13 +113,16 @@ describe('Commerce Customer Group complete-set evidence', () => {
         predicateRef: 'commerce.customer-context.customer-group-memberships.effective.v1',
         proof,
       };
-      expect(decode(wire).memberships).toEqual([projected]);
-      expect(() => decode({ ...wire, memberships: [raw] })).toThrow();
-      const decodeHistoryMemberships = Schema.decodeUnknownSync(CustomerGroupHistoryResponseSchema.fields.memberships, {
-        onExcessProperty: 'error',
-      });
-      expect(decodeHistoryMemberships([projected])).toEqual([projected]);
-      expect(() => decodeHistoryMemberships([raw])).toThrow();
+      expect((yield* decode(wire)).memberships).toEqual([projected]);
+      expect(Schema.isSchemaError(yield* Effect.flip(decode({ ...wire, memberships: [raw] })))).toBe(true);
+      const decodeHistoryMemberships = Schema.decodeUnknownEffect(
+        CustomerGroupHistoryResponseSchema.fields.memberships,
+        {
+          onExcessProperty: 'error',
+        },
+      );
+      expect(yield* decodeHistoryMemberships([projected])).toEqual([projected]);
+      expect(Schema.isSchemaError(yield* Effect.flip(decodeHistoryMemberships([raw])))).toBe(true);
       expect(yield* effectiveCustomerGroupMembershipSetMatchesProof(fields, proof)).toBe(true);
     }),
   );

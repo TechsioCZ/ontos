@@ -4,9 +4,9 @@ import {
   executeActivateStorefrontSearchConfigurationWithAuthorization,
   executeRequestSearchProjectionWorkWithAuthorization,
 } from '@app/commerce-search/api/client';
-import { Effect, Schema } from 'effect';
+import { Effect, Schema, Unify } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { ActivateStorefrontSearchConfigurationPayloadSchema } from '../../verticals/commerce-search/shared/actions/activate-storefront-search-configuration.ts';
 import { RequestSearchProjectionWorkResultSchema } from '../../verticals/commerce-search/shared/actions/request-search-projection-work.ts';
@@ -56,8 +56,8 @@ const stale = {
   type: problemType,
 };
 
-describe('Discovery fixture governed Action receipts', () => {
-  it.effect('requires a single failed activation with the exact stale validation wire conflict', () =>
+it.layer(discoveryOwnerActionLayer)('Discovery fixture governed Action receipts', (suite) => {
+  suite.effect('requires a single failed activation with the exact stale validation wire conflict', () =>
     Effect.gen(function* blocked() {
       yield* expectDiscoveryBlockedActivation(activation());
       for (const invocation of [
@@ -65,15 +65,12 @@ describe('Discovery fixture governed Action receipts', () => {
         activation().pipe(Effect.ignore),
         activation().pipe(Effect.ignore, Effect.andThen(activation())),
       ]) {
-        const error = yield* expectDiscoveryBlockedActivation(invocation).pipe(Effect.flip);
+        const error = yield* expectDiscoveryBlockedActivation(Unify.unify(invocation)).pipe(Effect.flip);
         expect(error).toBeInstanceOf(Error);
       }
-    }).pipe(
-      Effect.provide(discoveryOwnerActionLayer),
-      Effect.provideService(FetchHttpClient.Fetch, async () => Response.json(stale, { status: 409 })),
-    ),
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, async () => Response.json(stale, { status: 409 }))),
   );
-  it.effect(
+  suite.effect(
     'rejects redirects, other refusals, malformed problems and successful activation without leaking details',
     () =>
       Effect.gen(function* refused() {
@@ -98,10 +95,10 @@ describe('Discovery fixture governed Action receipts', () => {
           );
           expect(error).toBeInstanceOf(Error);
         }
-      }).pipe(Effect.provide(discoveryOwnerActionLayer)),
+      }),
   );
 
-  it.effect('isolates concurrent invocations of the same Action and requires an actual reply', () =>
+  suite.effect('isolates concurrent invocations of the same Action and requires an actual reply', () =>
     Effect.gen(function* isolate() {
       const receipts = [{ requestId: randomUUID() }, { requestId: randomUUID() }];
       const actual = yield* Effect.forEach(
@@ -116,9 +113,9 @@ describe('Discovery fixture governed Action receipts', () => {
         Effect.succeed(receipts[0]),
       ).pipe(Effect.flip);
       expect(noWire).toBeInstanceOf(Error);
-    }).pipe(Effect.provide(discoveryOwnerActionLayer)),
+    }),
   );
-  it.effect('refuses duplicate receipts, successful HTTP with excess fields, and failed generated calls', () =>
+  suite.effect('refuses duplicate receipts, successful HTTP with excess fields, and failed generated calls', () =>
     Effect.gen(function* reject() {
       const reply = { requestId: randomUUID() };
       const duplicate = yield* observe(projection().pipe(Effect.andThen(projection()))).pipe(Effect.flip);
@@ -134,9 +131,6 @@ describe('Discovery fixture governed Action receipts', () => {
         projection().pipe(Effect.andThen(Effect.fail(new Error('private cause')))),
       ).pipe(Effect.flip);
       expect(failed).toBeInstanceOf(Error);
-    }).pipe(
-      Effect.provide(discoveryOwnerActionLayer),
-      Effect.provideService(FetchHttpClient.Fetch, async () => Response.json({ requestId: randomUUID() })),
-    ),
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, async () => Response.json({ requestId: randomUUID() }))),
   );
 });

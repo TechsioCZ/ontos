@@ -16,7 +16,7 @@ import {
   runInvalidation,
   runPagingChecks,
 } from './paging.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The DEV paging check judged from answers DEV could give (#1685, #1629): a lane catching up is waited out, two routes
@@ -133,7 +133,7 @@ it.effect('passes two consistent pages, a declared restart and the same Products
     expect(asked[6]?.body).toMatchObject({ cursor: 'list-1', filters: { categoryIds: [categoryId] }, query });
     expect(asked[7]?.body).toEqual({ facets: true, limit: 1, locale: 'en', query });
     expect(asked[8]?.body).toEqual({ cursor: 'list-1', facets: true, limit: 1, locale: 'en', query });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('waits out a lane catching up and asks a pair again once when the routes disagree on the total', () =>
@@ -158,7 +158,7 @@ it.effect('waits out a lane catching up and asks a pair again once when the rout
       filtered,
     ]);
     expect(verdicts.map(([, verdict]) => verdict)).toEqual(['PASS', 'PASS', 'PASS', 'PASS', 'PASS', 'PASS']);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails routes that still disagree after asking again and blocks the pages that would follow', () =>
@@ -171,7 +171,7 @@ it.effect('fails routes that still disagree after asking again and blocks the pa
       [filterStep, 'BLOCKED'],
       [languageStep, 'BLOCKED'],
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('judges each page, the second page and the restart without trusting a fast or partial answer', () =>
@@ -235,7 +235,7 @@ for (const served of [true, false]) {
         [filterStep, 'FAIL'],
         [languageStep, served ? 'FAIL' : 'BLOCKED'],
       ]);
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 const brokenControl = 'broken control';
@@ -286,7 +286,7 @@ for (const mode of ['restart', 'exhausted', 'leak', 'stale total', brokenControl
         expect(asked[4]).toEqual(asked[1]);
         expect(asked[2]).toEqual(asked[1]);
       }
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 
@@ -299,7 +299,7 @@ it.effect('does not credit a changed cursor refusal if the unchanged cursor alre
       [filterStep, 'BLOCKED'],
       [languageStep, 'BLOCKED'],
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('blocks the changed-cursor judges when the unchanged cursor no longer pages', () =>
@@ -319,5 +319,5 @@ it.effect('blocks the changed-cursor judges when the unchanged cursor no longer 
       [filterStep, 'BLOCKED'],
       [languageStep, 'BLOCKED'],
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );

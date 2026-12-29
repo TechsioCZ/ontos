@@ -6,7 +6,7 @@ import { getActionHandler } from '../../../../packages/core-runtime/src/actions/
 import { manageMarketRetirementAdmissionAction } from '../../src/actions/manage-market-retirement-admission.action.ts';
 import { MarketRetirementImpactAuthorityLive } from '../../src/integrations/market-retirement-impact.ts';
 import { Effect, Exit, Layer, Option, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import { marketRetirementAdmissions } from '../../src/database/schema.ts';
 import {
@@ -113,9 +113,9 @@ const managementFixtureLayers = Layer.mergeAll(
   NodeCrypto.layer,
   MarketRetirementImpactAuthorityLive.pipe(Layer.provide(NodeCrypto.layer)),
 );
-describe('Market retirement admission fence contracts', () => {
+it.layer(managementFixtureLayers)('Market retirement admission fence contracts', (suite) => {
   for (const scenario of ['new-basis', 'cached-basis', 'abort', 'rejected-basis'] as const) {
-    it.effect(`records truthful metadata-only ${scenario} contribution without abort proof leakage`, () =>
+    suite.effect(`records truthful metadata-only ${scenario} contribution without abort proof leakage`, () =>
       Effect.gen(function* managementEvidence() {
         const collector = createActionCollector(
           manageMarketRetirementAdmissionAction.descriptor.domainEvents,
@@ -180,11 +180,11 @@ describe('Market retirement admission fence contracts', () => {
         expect(evidence.domainEvents).toHaveLength(0);
         expect(evidence.outboxMessages).toHaveLength(0);
         expect(JSON.stringify(evidence)).not.toContain(proof);
-      }).pipe(Effect.provide(managementFixtureLayers)),
+      }),
     );
   }
 
-  it.effect('consumes a prepared parent capability only once even across concurrent takers', () =>
+  suite.effect('consumes a prepared parent capability only once even across concurrent takers', () =>
     Effect.gen(function* singleConsumption() {
       let reads = 0;
       const capability = makePreparedMarketRetirementImpact(
@@ -203,7 +203,7 @@ describe('Market retirement admission fence contracts', () => {
   );
 
   for (const status of ['PENDING', 'COMMITTED'] as const) {
-    it.effect(`never projects the private abort proof from ${status}, including recovery`, () =>
+    suite.effect(`never projects the private abort proof from ${status}, including recovery`, () =>
       Effect.gen(function* hiddenProof() {
         const projected = yield* projectMarketRetirementAdmission(row(status), true);
         expect(projected).not.toHaveProperty('abortProof');
@@ -214,7 +214,7 @@ describe('Market retirement admission fence contracts', () => {
       }),
     );
   }
-  it.effect('reveals proof only for explicitly requested irrevocably ABORTED recovery', () =>
+  suite.effect('reveals proof only for explicitly requested irrevocably ABORTED recovery', () =>
     Effect.gen(function* abortedRecovery() {
       const ordinary = yield* projectMarketRetirementAdmission(row('ABORTED'));
       expect(ordinary).not.toHaveProperty('abortProof');
@@ -222,7 +222,7 @@ describe('Market retirement admission fence contracts', () => {
       expect(recovered).toMatchObject({ abortProof: proof, outcome: 'ABORTED', sourceActionInvocationId });
     }),
   );
-  it.effect('rejects a COMMITTED receipt whose required original reservation evidence is missing', () =>
+  suite.effect('rejects a COMMITTED receipt whose required original reservation evidence is missing', () =>
     Effect.gen(function* incompleteReceipt() {
       const incomplete = { ...row('COMMITTED'), retirementAssessment: null };
       const failure = yield* projectMarketRetirementAdmission(incomplete).pipe(Effect.flip);

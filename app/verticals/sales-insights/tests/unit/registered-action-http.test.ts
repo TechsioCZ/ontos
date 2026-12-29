@@ -65,7 +65,7 @@ it.effect(
         const [, { command }] = cases;
         const statuses: number[] = [];
         const receipt = yield* executeUpdateMetricWithAuthorization(
-          Schema.decodeUnknownSync(UpdateMetricPayloadSchema)({ command, expectedRevision: 1 }),
+          yield* Schema.decodeUnknownEffect(UpdateMetricPayloadSchema)({ command, expectedRevision: 1 }),
           yield* authorization,
           'pending-update',
           {

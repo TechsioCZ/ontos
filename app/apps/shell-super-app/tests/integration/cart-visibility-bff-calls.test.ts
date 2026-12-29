@@ -49,7 +49,7 @@ const composed = {
 };
 
 const appRoot = new URL('../../../../', import.meta.url).pathname;
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
+
 const GUEST_COOKIE = '__Host-ontos-guest';
 const CSRF_COOKIE = '__Host-ontos-csrf';
 const LOG_RECORD_START = /^(?=\[\d{2}:\d{2}:\d{2}\.\d{3}\] )/mu;
@@ -247,19 +247,19 @@ const bffCalls = withAccessAdminCase((accessCase: AccessAdminCase) =>
         `${appRoot}.cache/cart-visibility/bff-calls.json`,
         JSON.stringify(observed, undefined, 2),
       );
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '900 seconds' })(
-  'the composed Cart calls per intent',
-  (suite) => {
-    describe('BFF to D24', () => {
-      suite.effect(
-        'sends one public D24 request per intent and D24 asks only the owners its composition declares',
-        () => bffCalls,
-        2_400_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '900 seconds',
+})('the composed Cart calls per intent', (suite) => {
+  describe('BFF to D24', () => {
+    suite.effect(
+      'sends one public D24 request per intent and D24 asks only the owners its composition declares',
+      () => bffCalls,
+      2_400_000,
+    );
+  });
+});

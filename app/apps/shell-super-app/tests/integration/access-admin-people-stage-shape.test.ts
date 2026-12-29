@@ -1,6 +1,6 @@
 import { NodeServices, NodeSocket, NodeSocketServer } from '@effect/platform-node';
 import { parseDatabaseConnectionPair } from '@app/core-runtime';
-import { Config, Duration, Effect, FileSystem, Option, Schema } from 'effect';
+import { Layer, Config, Duration, Effect, FileSystem, Option, Schema } from 'effect';
 import { NetAddress } from 'effect/net';
 import { Socket } from 'effect/socket';
 import { expect, it } from 'effect-rstest';
@@ -215,7 +215,7 @@ const writeReport = (name: string, report: RequestReport) =>
     const fileSystem = yield* FileSystem.FileSystem;
     const text = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(report);
     yield* fileSystem.writeFileString(`${path.value}.${name}.json`, text);
-  }).pipe(Effect.provide(NodeServices.layer));
+  });
 
 /** One request of a person through the Shell, with its round trips and the evidence rows it left. */
 const measuredRequest = Effect.fn('test.measuredPeopleRequest')(function* measuredRequest(input: {
@@ -321,13 +321,13 @@ const ownerOfFiveCompanies = (accessCase: AccessAdminCase) =>
     expect(refused.counts.decisionRows).toBeGreaterThan(0);
   });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '180 seconds' })(
-  'Lidé in the stage shape',
-  (suite) => {
-    suite.effect(
-      "an owner's people list and options of a tenant with five companies stay within their round-trip bounds",
-      () => withAccessAdminCase((accessCase) => Effect.scoped(ownerOfFiveCompanies(accessCase)), { extraCompanies: 3 }),
-      CASE_TIMEOUT,
-    );
-  },
-);
+it.layer(Layer.merge(accessAdminTemplateLayer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '180 seconds',
+})('Lidé in the stage shape', (suite) => {
+  suite.effect(
+    "an owner's people list and options of a tenant with five companies stay within their round-trip bounds",
+    () => withAccessAdminCase((accessCase) => Effect.scoped(ownerOfFiveCompanies(accessCase)), { extraCompanies: 3 }),
+    CASE_TIMEOUT,
+  );
+});

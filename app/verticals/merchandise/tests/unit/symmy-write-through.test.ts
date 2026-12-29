@@ -18,7 +18,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { symmyIntegrationApi } from '@app/symmy-integration/api';
-import { Effect, Latch, Option, Predicate, Schema } from 'effect';
+import { Effect, Layer, Latch, Option, Predicate, Schema } from 'effect';
 import { constFalse, constTrue, constVoid } from 'effect/Function';
 import { act, createElement } from 'react';
 import { claimKeptDraft, observeKeptDraft, persistKeptDraft, reloadKeepingDrafts } from '@app/shared-contracts';
@@ -525,6 +525,7 @@ it.live(
   () => {
     const { network, state, writes } = owners();
     return Effect.gen(function* exerciseOwners() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const result = yield* writeThroughSymmyVariant({ ...input, priceNet: '7,330', stockDelta: 2.5, stockSave: {} });
       expect(result).toEqual({ stock: { after: 13.5, before: 11 } });
@@ -549,7 +550,7 @@ it.live(
       expect(first?.authorization).toMatch(/^Bearer pricing-assertion-/u);
       expect(retry?.authorization).toMatch(/^Bearer pricing-assertion-/u);
       expect(retry?.authorization).not.toBe(first?.authorization);
-      const change = Schema.decodeUnknownSync(RevisePricePayloadSchema)(retry?.body);
+      const change = yield* Schema.decodeUnknownEffect(RevisePricePayloadSchema)(retry?.body);
       if (change.intent !== 'VALUE_ONLY_CURRENT') {
         return yield* Effect.die('Expected a revision of the current price');
       }
@@ -589,7 +590,7 @@ it.live(
         positionRef,
         reason,
       });
-      const assertion = Schema.decodeUnknownSync(ImportSourceAssertionPayloadSchema)(imported?.body);
+      const assertion = yield* Schema.decodeUnknownEffect(ImportSourceAssertionPayloadSchema)(imported?.body);
       const [item] = assertion.items;
       if (item === undefined) {
         return yield* Effect.die('Expected an inventory assertion');
@@ -659,13 +660,14 @@ it.live(
       }
       expect(new Set(keys).size).toBe(writes.length - 1);
       return yield* Effect.void;
-    }).pipe(Effect.provide(network));
+    });
   },
 );
 
 it.live('projects accepted post-effect ERP stock without changing the original assertion or staff delta', () => {
   const { network, state, writes } = owners();
   return Effect.gen(function* acceptedPostEffectStock() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     state.amount = '10';
     state.acceptedOnHand = '15';
@@ -673,7 +675,7 @@ it.live('projects accepted post-effect ERP stock without changing the original a
       stock: { after: 15, before: 12 },
     });
     expect(writes.at(-1)?.body).toMatchObject({ items: [{ quantity: { amount: '13' } }] });
-  }).pipe(Effect.provide(network));
+  });
 });
 
 it.live(
@@ -685,6 +687,7 @@ it.live(
     const before = 10_000_000_000.00001;
     const baseline = { ...input, merchandiseOnHand: before, merchandiseTotalOnHand: before };
     return Effect.gen(function* exactLargeStock() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       for (const wms of [false, true]) {
         state.wms = wms;
@@ -706,7 +709,7 @@ it.live(
         ).toContain('šest desetinných míst');
         expect(writes).toHaveLength(sent);
       }
-    }).pipe(Effect.provide(network));
+    });
   },
 );
 
@@ -716,6 +719,7 @@ it.live('refuses stock arithmetic that cannot preserve the exact six-place owner
   state.park = false;
   state.terminal = 'APPLIED';
   return Effect.gen(function* unrepresentableStock() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     for (const wms of [true, false]) {
       state.wms = wms;
@@ -738,12 +742,13 @@ it.live('refuses stock arithmetic that cannot preserve the exact six-place owner
         expect(state.amount).toBe(amount);
       }
     }
-  }).pipe(Effect.provide(network));
+  });
 });
 
 it.live('refuses a known unprojectable stock gap before granting authority or revising a combined price', () => {
   const { network, state, writes } = owners();
   return Effect.gen(function* combinedPriceAndStock() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     for (const wms of [false, true]) {
       state.wms = wms;
@@ -771,7 +776,7 @@ it.live('refuses a known unprojectable stock gap before granting authority or re
         expect(writes).toEqual([]);
       }
     }
-  }).pipe(Effect.provide(network));
+  });
 });
 
 it.live('preserves a four-place WMS issue and rejects excess precision before writing stock or price', () => {
@@ -780,6 +785,7 @@ it.live('preserves a four-place WMS issue and rejects excess precision before wr
   state.park = false;
   state.terminal = 'APPLIED';
   return Effect.gen(function* fractionalIssue() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     for (const change of [{ stockDelta: -0.0000001 }, { stockOnHand: '11.0000001' }]) {
       expect(
@@ -797,12 +803,13 @@ it.live('preserves a four-place WMS issue and rejects excess precision before wr
       { body: { quantity: { amount: '0.0001' } }, path: issue.path },
       { body: { quantity: { amount: '10.9999' } }, path: issue.path },
     ]);
-  }).pipe(Effect.provide(network));
+  });
 });
 
 it.live('does not send a grant, assertion or WMS movement without its durable checkpoint', () => {
   const { network, state, writes } = owners();
   return Effect.gen(function* blockedCheckpoint() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     for (const wms of [false, true]) {
       state.wms = wms;
@@ -818,13 +825,14 @@ it.live('does not send a grant, assertion or WMS movement without its durable ch
       yield* Effect.flip(writeThroughSymmyVariant({ ...input, persistStock, stockDelta: 3, stockSave: save })),
     ).toBeTruthy();
     expect(writes.map(({ path }) => path)).toEqual([grantStock.path]);
-  }).pipe(Effect.provide(network));
+  });
 });
 
 it.live('refuses two positions before grant and recomputes from 20 after a concurrent replacement of 11', () => {
   const { network, state, writes } = owners();
   const edit = { ...input, stockDelta: 2.5, stockSave: {} };
   return Effect.gen(function* exerciseRace() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     state.multiple = true;
     expect(yield* Effect.flip(writeThroughSymmyVariant({ ...edit, priceNet: '7.33' }))).toBeTruthy();
@@ -838,12 +846,13 @@ it.live('refuses two positions before grant and recomputes from 20 after a concu
       expectedCurrentAssertionId: id(83),
       items: [{ quantity: { amount: '22.5' } }],
     });
-  }).pipe(Effect.provide(network));
+  });
 });
 
 it.live('checks the exact requested effect on retry, accepting only applied and surfacing the worker rejection', () => {
   const { lookups, network, state, writes } = owners();
   return Effect.gen(function* exerciseEffect() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     state.wms = true;
     state.park = false;
@@ -868,7 +877,7 @@ it.live('checks the exact requested effect on retry, accepting only applied and 
       expect(lookups.slice(-2)).toEqual([effectId, effectId]);
     }
     expect(writes.map(({ path }) => path)).toEqual([receipt.path, issue.path]);
-  }).pipe(Effect.provide(network));
+  });
 });
 
 /** The native Action commits once per key and replays its receipt only for the exact same payload, revision included. */
@@ -1087,6 +1096,7 @@ it.live(
         symmyTarget: () => input,
       });
     return Effect.gen(function* retryOwner() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const view = yield* mountInRoute(element(1), { url: '/cs/test' });
       yield* acted(() => typeField('#movement-note', reason));
@@ -1132,7 +1142,7 @@ it.live(
       expect(fresh).not.toBe(key);
       expect(lookups).toEqual([key, key, key, fresh]);
       expect(writes[1]?.body).toEqual({
-        ...Schema.decodeUnknownSync(Schema.JsonObject)(writes[0]?.body),
+        ...(yield* Schema.decodeUnknownEffect(Schema.JsonObject)(writes[0]?.body)),
         effectId: fresh,
       });
       expect(ledger.attempts).toMatchObject([
@@ -1141,7 +1151,7 @@ it.live(
       expect(ledger.state.balance).toBe(4);
       expect(state.amount).toBe('4');
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           unmountAll();
@@ -1166,6 +1176,7 @@ it.live(
     const mount = stockFormMount('product', ledger, messages);
     const submit = acted(() => submitStockForm('product'));
     return Effect.gen(function* fractionalHandoff() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const reading = yield* Latch.make();
       const release = yield* Latch.make();
@@ -1205,7 +1216,7 @@ it.live(
         Reflect.deleteProperty(globalThis, Symbol.for('ontos.kept-drafts.leaving'));
       }
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           unmountAll();
@@ -1225,6 +1236,7 @@ it.live('a local revision rejection waits for a newer Merchandise revision befor
   const mount = stockFormMount('product', ledger, messages, true);
   const submit = acted(() => submitStockForm('product'));
   return Effect.gen(function* rebaseLocal() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount();
     yield* acted(() => typeField('#movement-quantity', '3'));
@@ -1251,7 +1263,7 @@ it.live('a local revision rejection waits for a newer Merchandise revision befor
     expect(writes).toEqual([]);
     expect(durableDraft(key)).toBeUndefined();
   }).pipe(
-    Effect.provide(network),
+    Effect.scoped,
     Effect.ensuring(
       Effect.sync(() => {
         unmountAll();
@@ -1273,6 +1285,7 @@ for (const form of ['product', 'variant'] as const) {
     state.terminal = 'APPLIED';
     const messages: string[] = [];
     return Effect.gen(function* parentReceipt() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* stockFormMount(form, ledger, messages, false, true)();
       yield* acted(() => typeField(form === 'product' ? '#movement-quantity' : '#variant-stock-quantity', '0,000010'));
@@ -1289,7 +1302,7 @@ for (const form of ['product', 'variant'] as const) {
       expect(messages).toHaveLength(1);
       expect(durableDraft(formKey(form))).toBeUndefined();
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           unmountAll();
@@ -1310,6 +1323,7 @@ for (const form of ['product', 'variant'] as const) {
     state.terminal = 'APPLIED';
     const messages: string[] = [];
     return Effect.gen(function* precisionPostingOrder() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* stockFormMount(form, ledger, messages, false, true)();
       yield* acted(() => typeField(form === 'product' ? '#movement-quantity' : '#variant-stock-quantity', '0,000001'));
@@ -1327,7 +1341,7 @@ for (const form of ['product', 'variant'] as const) {
       expect(messages).toHaveLength(1);
       expect(durableDraft(formKey(form))).toBeUndefined();
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           unmountAll();
@@ -1352,6 +1366,7 @@ for (const form of ['product', 'variant'] as const) {
         const quantity = form === 'product' ? '#movement-quantity' : '#variant-stock-quantity';
         const messages: string[] = [];
         return Effect.gen(function* refuseParent() {
+          yield* Layer.build(network);
           yield* pinTestDocument;
           yield* stockFormMount(form, ledger, messages, local, true)();
           yield* acted(() => typeField(quantity, '0,000002'));
@@ -1374,7 +1389,7 @@ for (const form of ['product', 'variant'] as const) {
           expect(ledger.state.balance).toBe(10_000_000_001.00001);
           expect(messages).toHaveLength(1);
         }).pipe(
-          Effect.provide(network),
+          Effect.scoped,
           Effect.ensuring(
             Effect.sync(() => {
               unmountAll();
@@ -1394,6 +1409,7 @@ for (const form of ['product', 'variant'] as const) {
     state.park = false;
     const messages: string[] = [];
     return Effect.gen(function* persistMicroReceipt() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* stockFormMount(form, ledger, messages)();
       yield* acted(() => typeField(form === 'product' ? '#movement-quantity' : '#variant-stock-quantity', '0,000010'));
@@ -1407,7 +1423,7 @@ for (const form of ['product', 'variant'] as const) {
       expect(messages).toHaveLength(1);
       expect(durableDraft(formKey(form))).toBeUndefined();
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           unmountAll();
@@ -1425,6 +1441,7 @@ it.live('an issue known to overdraw a local variant can be edited from three to 
   const messages: string[] = [];
   const key = formKey('variant');
   return Effect.gen(function* correctKnownOverdraw() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* stockFormMount('variant', ledger, messages, true)();
     yield* acted(() => selectMovementReason('ISSUE', 'stockReason'));
@@ -1442,7 +1459,7 @@ it.live('an issue known to overdraw a local variant can be edited from three to 
     expect(messages).toHaveLength(1);
     expect(writes).toEqual([]);
   }).pipe(
-    Effect.provide(network),
+    Effect.scoped,
     Effect.ensuring(
       Effect.sync(() => {
         unmountAll();
@@ -1462,6 +1479,7 @@ it.live('aligns exactly ten micro-units before a fractional WMS issue at the 2^3
   state.amount = '4294967296';
   const messages: string[] = [];
   return Effect.gen(function* exactIssue() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* stockFormMount('product', ledger, messages)();
     yield* acted(() => selectMovementReason('ISSUE'));
@@ -1478,7 +1496,7 @@ it.live('aligns exactly ten micro-units before a fractional WMS issue at the 2^3
     expect(messages).toHaveLength(1);
     expect(durableDraft(formKey('product'))).toBeUndefined();
   }).pipe(
-    Effect.provide(network),
+    Effect.scoped,
     Effect.ensuring(
       Effect.sync(() => {
         unmountAll();
@@ -1495,6 +1513,7 @@ it.live(
     const ledger = merchandiseLedger(before, 'RECEIPT');
     const { network } = owners(ledger.route);
     return Effect.gen(function* exactProjection() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       for (const [onHand, aggregate, delta, after] of [
         [before, 10_000_000_001, 1, 10_000_000_001.000051],
@@ -1511,7 +1530,7 @@ it.live(
           {
             _tag: 'RecordStockMovement',
             delta,
-            productId: Schema.decodeSync(ProductRecordSchema.fields.id)('product-1'),
+            productId: yield* Schema.decodeEffect(ProductRecordSchema.fields.id)('product-1'),
             reason: 'RECEIPT',
           },
           4,
@@ -1526,7 +1545,7 @@ it.live(
         expect(save).toEqual({});
       }
       expect(ledger.state.requests).toBe(0);
-    }).pipe(Effect.provide(network));
+    });
   },
 );
 
@@ -1548,6 +1567,7 @@ it.live(
     const mount = stockFormMount('product', ledger, messages);
     const submit = acted(() => submitStockForm('product'));
     return Effect.gen(function* reconcileAppliedReceipt() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount();
       yield* submit;
@@ -1586,7 +1606,7 @@ it.live(
       expect(messages).toHaveLength(1);
       expect(durableDraft(key)).toBeUndefined();
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           unmountAll();
@@ -1613,6 +1633,7 @@ for (const form of stockForms.literals) {
       const messages: string[] = [];
       const submit = acted(() => submitStockForm(form));
       return Effect.gen(function* alignmentBoundary() {
+        yield* Layer.build(network);
         yield* pinTestDocument;
         yield* stockFormMount(form, ledger, messages)();
         yield* acted(() => typeField(quantity, '1'));
@@ -1639,7 +1660,7 @@ for (const form of stockForms.literals) {
         expect(messages).toHaveLength(1);
         expect(durableDraft(key)).toBeUndefined();
       }).pipe(
-        Effect.provide(network),
+        Effect.scoped,
         Effect.ensuring(
           Effect.sync(() => {
             unmountAll();
@@ -1659,6 +1680,7 @@ for (const form of stockForms.literals) {
     const messages: string[] = [];
     const submit = acted(() => submitStockForm(form));
     return Effect.gen(function* correctLocalIssue() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* stockFormMount(form, ledger, messages, true)();
       yield* acted(() => selectMovementReason('ISSUE', form === 'product' ? 'movementType' : 'stockReason'));
@@ -1708,7 +1730,7 @@ for (const form of stockForms.literals) {
       expect(messages).toHaveLength(1);
       expect(durableDraft(key)).toBeUndefined();
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           unmountAll();
@@ -1732,6 +1754,7 @@ for (const form of stockForms.literals) {
     const quantity = form === 'product' ? '#movement-quantity' : '#variant-stock-quantity';
     const submit = acted(() => submitStockForm(form));
     return Effect.gen(function* retainOwnerIssue() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* stockFormMount(form, ledger, messages)();
       yield* acted(() => selectMovementReason('ISSUE', form === 'product' ? 'movementType' : 'stockReason'));
@@ -1770,7 +1793,7 @@ for (const form of stockForms.literals) {
       expect(messages).toHaveLength(1);
       expect(durableDraft(key)).toBeUndefined();
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           unmountAll();
@@ -1789,6 +1812,7 @@ for (const form of stockForms.literals) {
     const mount = stockFormMount(form, ledger, messages, true);
     const submit = acted(() => submitStockForm(form));
     return Effect.gen(function* retryLocalReceipt() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount();
       yield* acted(() => typeField(quantity, '3'));
@@ -1866,7 +1890,7 @@ for (const form of stockForms.literals) {
         sessionStorage.removeItem(stored);
       }
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           rstest.useRealTimers();
@@ -1891,6 +1915,7 @@ for (const form of stockForms.literals) {
     const submit = () => acted(() => submitStockForm(form));
     const quantity = form === 'product' ? '#movement-quantity' : '#variant-stock-quantity';
     return Effect.gen(function* staleMount() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const reading = yield* Latch.make();
       const release = yield* Latch.make();
@@ -1949,7 +1974,7 @@ for (const form of stockForms.literals) {
       expect(document.querySelector<HTMLInputElement>(quantity)?.value).toBe(form === 'product' ? '1' : '10');
       expect(durableDraft(key)).toBeUndefined();
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           unmountAll();
@@ -1972,6 +1997,7 @@ for (const form of stockForms.literals) {
     const mount = stockFormMount(form, ledger, messages);
     const submit = acted(() => submitStockForm(form));
     return Effect.gen(function* reloadBeforeReply() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const waiting = yield* Latch.make();
       const release = yield* Latch.make();
@@ -1994,9 +2020,9 @@ for (const form of stockForms.literals) {
       try {
         yield* acted(reloadKeepingDrafts);
         expect(reload).toHaveBeenCalledTimes(1);
-        const snapshot = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ drafts: Schema.JsonObject })))(
-          sessionStorage.getItem(stored),
-        );
+        const snapshot = yield* Schema.decodeUnknownEffect(
+          Schema.fromJsonString(Schema.Struct({ drafts: Schema.JsonObject })),
+        )(sessionStorage.getItem(stored));
         expect(snapshot.drafts[key]).toEqual(pending);
         // Navigation is delayed: the original form is still mounted when its successful WMS reply arrives.
         yield* release.open;
@@ -2032,7 +2058,7 @@ for (const form of stockForms.literals) {
         sessionStorage.removeItem(stored);
       }
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           unmountAll();
@@ -2057,6 +2083,7 @@ for (const form of stockForms.literals) {
       const mount = stockFormMount(form, ledger, messages);
       const submit = acted(() => submitStockForm(form));
       return Effect.gen(function* staleReceipt() {
+        yield* Layer.build(network);
         yield* pinTestDocument;
         yield* mount();
         yield* acted(() => typeField(quantity, '3'));
@@ -2129,7 +2156,7 @@ for (const form of stockForms.literals) {
         expect(ledger.receipts.size).toBe(1);
         expect(durableDraft(key)).toBeUndefined();
       }).pipe(
-        Effect.provide(network),
+        Effect.scoped,
         Effect.ensuring(
           Effect.sync(() => {
             unmountAll();
@@ -2155,6 +2182,7 @@ for (const form of stockForms.literals) {
       acted(() => typeField(form === 'product' ? '#movement-quantity' : '#variant-stock-quantity', quantity));
     const key = formKey(form);
     return Effect.gen(function* supersedeOriginalSave() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const replyA = yield* Latch.make();
       ledger.state.firstReply = replyA.await;
@@ -2211,7 +2239,7 @@ for (const form of stockForms.literals) {
       expect(messages).toHaveLength(2);
       expect(durableDraft(key)).toBeUndefined();
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           unmountAll();
@@ -2232,6 +2260,7 @@ it.live('a late external grant reply cannot change the mounted variant form’s 
   const submit = acted(() => submitStockForm('variant'));
   const key = formKey('variant');
   return Effect.gen(function* replayWhileGrantHeld() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const release = yield* Latch.make();
     // Both A and B must restore a grant-only checkpoint, not share a newly created form submission.
@@ -2286,7 +2315,7 @@ it.live('a late external grant reply cannot change the mounted variant form’s 
     expect(messages).toHaveLength(1);
     expect(durableDraft(key)).toBeUndefined();
   }).pipe(
-    Effect.provide(network),
+    Effect.scoped,
     Effect.ensuring(
       Effect.sync(() => {
         unmountAll();
@@ -2326,6 +2355,7 @@ for (const [form, remaining] of [
         };
       }
       return Effect.gen(function* consumedReceipt() {
+        yield* Layer.build(network);
         yield* pinTestDocument;
         yield* mount();
         yield* acted(() => typeField(form === 'product' ? '#movement-quantity' : '#variant-stock-quantity', '3'));
@@ -2391,7 +2421,7 @@ for (const [form, remaining] of [
         expect(messages).toHaveLength(1);
         expect(durableDraft(key)).toBeUndefined();
       }).pipe(
-        Effect.provide(network),
+        Effect.scoped,
         Effect.ensuring(
           Effect.sync(() => {
             rstest.useRealTimers();
@@ -2414,6 +2444,7 @@ it.live(
     };
     const save: SymmyStockSave = {};
     return Effect.gen(function* recoverCurrentPosition() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const failure = yield* Effect.flip(
         writeThroughSymmyVariant({ ...input, merchandiseOnHand: 10, stockDelta: 3, stockSave: save }),
@@ -2438,7 +2469,7 @@ it.live(
       ]);
       expect(state.amount).toBe('14');
       expect(state.assertionId).toBe(id(95));
-    }).pipe(Effect.provide(network));
+    });
   },
 );
 
@@ -2457,6 +2488,7 @@ for (const first of ['product', 'variant'] as const) {
     const mountFirst = stockFormMount(first, ledger, messages, false, true);
     const mountSecond = stockFormMount(second, ledger, messages, false, true);
     return Effect.gen(function* replayAfterAnotherReceipt() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountFirst();
       yield* acted(() => typeField(first === 'product' ? '#movement-quantity' : '#variant-stock-quantity', '3'));
@@ -2504,7 +2536,7 @@ for (const first of ['product', 'variant'] as const) {
       expect(durableDraft(firstKey)).toBeUndefined();
       expect(durableDraft(secondKey)).toBeUndefined();
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           rstest.useRealTimers();
@@ -2572,6 +2604,7 @@ for (const [form, initial, lose, fault] of [
     }
     const mount = stockFormMount(form, ledger, messages);
     return Effect.gen(function* retryForm() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount();
       if (lose === 'ISSUE') {
@@ -2701,7 +2734,7 @@ for (const [form, initial, lose, fault] of [
       expect(ledger.receipts.size).toBe(initial === 9 ? 2 : 1);
       expect(writes.map(({ path }) => path)).toEqual([lose === 'ISSUE' ? issue.path : receipt.path]);
     }).pipe(
-      Effect.provide(network),
+      Effect.scoped,
       Effect.ensuring(
         Effect.sync(() => {
           rstest.useRealTimers();

@@ -311,7 +311,7 @@ describe('Inventory pre-commit compensation', () => {
       const harness = yield* makeHarness(establishedEffect());
       const failure = yield* harness.service
         .compensate(
-          Schema.decodeUnknownSync(CompensateInventoryPreCommitPayloadSchema)({
+          yield* Schema.decodeUnknownEffect(CompensateInventoryPreCommitPayloadSchema)({
             ...payload,
             authorizationTargetRef: {
               ...payload.authorizationTargetRef,
@@ -435,7 +435,7 @@ describe('Inventory pre-commit compensation', () => {
 
   it.effect('accepts authoritative cleanup of an exact partial hold discovered from an indeterminate create', () =>
     Effect.gen(function* cleanDiscoveredPartial() {
-      const exactPartial = Schema.decodeUnknownSync(ReservationCreateAllocationSchema)({
+      const exactPartial = yield* Schema.decodeUnknownEffect(ReservationCreateAllocationSchema)({
         ...allocation,
         quantity: { ...allocation.quantity, amount: '3' },
       });

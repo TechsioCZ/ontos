@@ -54,7 +54,7 @@ interface DiscoveryScopeInput {
   readonly compositionRevision: string;
   readonly legalEntityId: string;
   readonly ownerBaseUrl: (appId: PolicyOwner) => string | URL;
-  readonly signBuyer: (audience: PolicyOwner, legalEntity: boolean) => Effect.Effect<Redacted.Redacted, unknown>;
+  readonly signBuyer: (audience: PolicyOwner, legalEntity: boolean) => Effect.Effect<Redacted.Redacted, Error>;
   readonly storefrontAppId: string;
   readonly storefrontRegistrationId: string;
   readonly tenantId: string;

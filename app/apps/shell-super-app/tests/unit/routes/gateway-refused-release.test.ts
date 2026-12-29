@@ -1,7 +1,7 @@
 // @rstest-environment happy-dom
 import { browserNetwork, networkIdle } from '@app/shared-contracts/testing/http-double';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Option } from 'effect';
+import { Effect, Layer, Option } from 'effect';
 import { beforeAll, beforeEach, expect, it } from 'effect-rstest';
 
 import { clearBrowserRequestCache, installBrowserRequestCache } from '../../../src/routes/browser-request-cache.ts';
@@ -50,6 +50,7 @@ beforeEach(() => {
 
 it.live('a tab told "reload required" asks the Shell for no further gateway context until it reloads', () =>
   Effect.gen(function* refusedRelease() {
+    yield* Layer.build(network);
     yield* clearBrowserRequestCache;
     const first = yield* ask('party-registry');
     expect(first.status).toBe(409);
@@ -65,5 +66,5 @@ it.live('a tab told "reload required" asks the Shell for no further gateway cont
     expect(Option.isNone(yield* documentGatewayAssertion('crm', staleRevision))).toBe(true);
     yield* networkIdle;
     expect(requests).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { makeExternalIdentityProviderDeployment } from '../../api/auth/external-identity-provider-deployment.ts';
@@ -114,7 +114,7 @@ const transferJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
       expect(final.text, 'nothing was merged').not.toContain('"resultingAmount":"9"');
       // The target context was judged again for the customer: the owners were asked for the customer, not the Guest.
       expect(traced.calls.some(({ path }) => path.endsWith('admit-purchase-candidate'))).toBe(true);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -165,11 +165,11 @@ const mergeJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
         path: `carts/current/lines/${heldLineId}?${market}`,
       });
       expect(removed.status).toBe(204);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
+it.layer(Layer.merge(accessAdminTemplateLayer, platform), { excludeTestServices: true, timeout: '300 seconds' })(
   'the composed Retail Cart journeys',
   (suite) => {
     describe('Retail customer', () => {

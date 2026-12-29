@@ -13,7 +13,7 @@ const strictResult = Schema.decodeUnknownResult(EnrollmentCommandRecoveryResultS
 it.effect('publishes the native committed verdict only after checking its exact requested Action key', () =>
   Effect.gen(function* committedResult() {
     for (const actionKey of [ensureAction, bindAction] as const) {
-      const native = Schema.decodeUnknownSync(ActionExecutionResolutionSchema)({
+      const native = yield* Schema.decodeUnknownEffect(ActionExecutionResolutionSchema)({
         actionKey,
         invocationId,
         retryCommand: false,
@@ -31,7 +31,7 @@ it.effect('publishes the native committed verdict only after checking its exact 
 
 it.effect('rejects a committed verdict naming another Action rather than discarding that mismatch', () =>
   Effect.gen(function* foreignCommittedResult() {
-    const native = Schema.decodeUnknownSync(ActionExecutionResolutionSchema)({
+    const native = yield* Schema.decodeUnknownEffect(ActionExecutionResolutionSchema)({
       actionKey: bindAction,
       invocationId,
       retryCommand: false,
@@ -51,7 +51,7 @@ it.effect('preserves every non-committed native verdict without manufacturing co
       { invocationId, retryCommand: false, state: 'REJECTED' },
     ] as const;
     for (const candidate of candidates) {
-      const native = Schema.decodeUnknownSync(ActionExecutionResolutionSchema)(candidate);
+      const native = yield* Schema.decodeUnknownEffect(ActionExecutionResolutionSchema)(candidate);
       expect(yield* enrollmentCommandRecoveryResult(ensureAction, native)).toStrictEqual(candidate);
     }
   }),
@@ -59,7 +59,7 @@ it.effect('preserves every non-committed native verdict without manufacturing co
 
 it.effect('retains strict rejection of excess data on non-committed native verdicts', () =>
   Effect.gen(function* excessNativeResult() {
-    const native = Schema.decodeUnknownSync(ActionExecutionResolutionSchema)({
+    const native = yield* Schema.decodeUnknownEffect(ActionExecutionResolutionSchema)({
       invocationId,
       retryCommand: false,
       state: 'RUNNING',

@@ -34,8 +34,8 @@ describe('Current Product visibility (D25 D2-F10)', () => {
       expect(asked('/reads/storefront-application-hosts')).toBe(1);
       disclosed = false;
       const hidden = yield* read();
-      const decodeCode = Schema.decodeUnknownSync(Schema.Struct({ code: Schema.String }));
-      expect([hidden.status, decodeCode(decodeJson(hidden.text)).code]).toStrictEqual([
+      const decodeCode = Schema.decodeUnknownEffect(Schema.Struct({ code: Schema.String }));
+      expect([hidden.status, (yield* decodeCode(decodeJson(hidden.text))).code]).toStrictEqual([
         404,
         'PRODUCT_NOT_FOUND_OR_VISIBLE',
       ]);

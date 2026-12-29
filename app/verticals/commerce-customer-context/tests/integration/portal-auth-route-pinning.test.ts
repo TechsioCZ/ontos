@@ -31,7 +31,7 @@ const enrollmentOf = (email: string) => ({
   verificationOrigin: new URL('https://storefront.example.test'),
 });
 
-const refusalOf = <Value>(create: Effect.Effect<Value, unknown>) =>
+const refusalOf = <Value, E>(create: Effect.Effect<Value, E>) =>
   Effect.flip(create).pipe(
     Effect.map((failure) =>
       Schema.is(CommercePortalAuthAccountCreationUnavailable)(failure) ? failure.reason : 'another failure',

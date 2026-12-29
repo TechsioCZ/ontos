@@ -948,7 +948,7 @@ describe('Symmy source-qualified public owner read projections', () => {
         partySourceReference: { ...partySourceReference, recordId: `party-${index}` },
         source: { ...customer.source, recordId: `customer-${index}` },
       }));
-      const page = Schema.decodeUnknownSync(CustomerProfileSourceResponseSchema)({
+      const page = yield* Schema.decodeUnknownEffect(CustomerProfileSourceResponseSchema)({
         _tag: 'PAGE',
         items,
         nextCursor: null,
@@ -1042,13 +1042,13 @@ describe('Symmy source-qualified public owner read projections', () => {
   );
   it.effect('keeps a Counterparty Person on the ordinary ICO API when the protected owner classifies PERSONAL', () =>
     Effect.gen(function* personalCounterpartyIco() {
-      const person = Schema.decodeUnknownSync(CustomerProfileSourceItemSchema)({
+      const person = yield* Schema.decodeUnknownEffect(CustomerProfileSourceItemSchema)({
         ...company,
         icoAuthority: 'PERSONAL',
       });
       const reply = Response.json(
-        Schema.encodeSync(CustomerProfileIcoResponseSchema)(
-          Schema.decodeUnknownSync(CustomerProfileIcoResponseSchema)({
+        yield* Schema.encodeEffect(CustomerProfileIcoResponseSchema)(
+          yield* Schema.decodeUnknownEffect(CustomerProfileIcoResponseSchema)({
             _tag: 'ABSENT',
             current: null,
             history: [],
@@ -1088,7 +1088,10 @@ describe('Symmy source-qualified public owner read projections', () => {
             },
           ],
           [
-            Schema.decodeUnknownSync(CustomerProfileSourceItemSchema)({ ...company, icoAuthority: 'PERSONAL' }),
+            yield* Schema.decodeUnknownEffect(CustomerProfileSourceItemSchema)({
+              ...company,
+              icoAuthority: 'PERSONAL',
+            }),
             {
               ...companyScope,
               allowedOwnerOperations: companyScope.allowedOwnerOperations.filter(
@@ -1113,8 +1116,11 @@ describe('Symmy source-qualified public owner read projections', () => {
   it.effect('rejects mismatched profile kinds and Retail organization authority before ICO or Party access', () =>
     Effect.gen(function* invalidProfileAuthority() {
       for (const item of [
-        Schema.decodeUnknownSync(CustomerProfileSourceItemSchema)({ ...customer, icoAuthority: 'ORGANIZATION' }),
-        Schema.decodeUnknownSync(CustomerProfileSourceItemSchema)({
+        yield* Schema.decodeUnknownEffect(CustomerProfileSourceItemSchema)({
+          ...customer,
+          icoAuthority: 'ORGANIZATION',
+        }),
+        yield* Schema.decodeUnknownEffect(CustomerProfileSourceItemSchema)({
           ...company,
           profile: { ...company.profile, subject: customer.profile.subject },
         }),
@@ -1144,8 +1150,8 @@ describe('Symmy source-qualified public owner read projections', () => {
         },
       ]) {
         const reply = Response.json(
-          Schema.encodeSync(OrganizationCustomerProfileIcoResponseSchema)(
-            Schema.decodeUnknownSync(OrganizationCustomerProfileIcoResponseSchema)(response),
+          yield* Schema.encodeEffect(OrganizationCustomerProfileIcoResponseSchema)(
+            yield* Schema.decodeUnknownEffect(OrganizationCustomerProfileIcoResponseSchema)(response),
           ),
         );
         const current = fixture('current', sourceCorrelation.recordKey, companyPage(), reply);
@@ -1260,7 +1266,7 @@ describe('Symmy source-qualified public owner read projections', () => {
   );
   it.effect('preserves genuine missing BUSINESS_NAME without person slots or display-name fallback', () =>
     Effect.gen(function* missingBusinessName() {
-      const response = Schema.decodeUnknownSync(OrganizationBusinessNameExportResponseSchema)({
+      const response = yield* Schema.decodeUnknownEffect(OrganizationBusinessNameExportResponseSchema)({
         ...organizationNameCurrent,
         businessName: { outcome: 'UNAVAILABLE', reason: 'NO_CURRENT_BUSINESS_NAME' },
       });
@@ -1327,7 +1333,7 @@ describe('Symmy source-qualified public owner read projections', () => {
   );
   it.effect('retains explicit PERSONAL Counterparty names on the personal export despite company name permission', () =>
     Effect.gen(function* counterpartyPersonalName() {
-      const person = Schema.decodeUnknownSync(CustomerProfileSourceItemSchema)({
+      const person = yield* Schema.decodeUnknownEffect(CustomerProfileSourceItemSchema)({
         ...company,
         icoAuthority: 'PERSONAL',
       });
@@ -1357,7 +1363,7 @@ describe('Symmy source-qualified public owner read projections', () => {
     () =>
       Effect.gen(function* badCompanyNameBinding() {
         const otherTenant = '10000000-0000-4000-8000-000000000099';
-        const valid = Schema.decodeUnknownSync(OrganizationBusinessNameExportResponseSchema.members[1])(
+        const valid = yield* Schema.decodeUnknownEffect(OrganizationBusinessNameExportResponseSchema.members[1])(
           organizationNameCurrent,
         );
         const responses = [
@@ -1603,7 +1609,7 @@ describe('Symmy source-qualified public owner read projections', () => {
         short.newRequestIdentifier,
       ).pipe(Effect.flip, Effect.provideService(FetchHttpClient.Fetch, short.fakeFetch));
       expect(Schema.is(SymmyUnavailableProblemSchema)(shortError)).toBe(true);
-      const two = Schema.decodeUnknownSync(CustomerProfileSourceResponseSchema)({
+      const two = yield* Schema.decodeUnknownEffect(CustomerProfileSourceResponseSchema)({
         _tag: 'PAGE',
         items: [customer, { ...customer, source: { ...customer.source, recordId: 'customer-two' } }],
         nextCursor: null,
@@ -1789,7 +1795,7 @@ describe('Symmy source-qualified public owner read projections', () => {
   );
   it.effect('reads only the owners of the selected customer parts', () =>
     Effect.gen(function* customerFieldSelection() {
-      const personal = Schema.decodeUnknownSync(CustomerProfileSourceResponseSchema)({
+      const personal = yield* Schema.decodeUnknownEffect(CustomerProfileSourceResponseSchema)({
         _tag: 'PAGE',
         items: [customer],
         nextCursor: null,
@@ -1836,11 +1842,11 @@ describe('Symmy source-qualified public owner read projections', () => {
     () =>
       Effect.gen(function* sourceSyncCustomerParts() {
         const { icoAuthority: _classification, ...unclassified } = company;
-        const sourceSync = Schema.decodeUnknownSync(CustomerProfileSourceItemSchema)({
+        const sourceSync = yield* Schema.decodeUnknownEffect(CustomerProfileSourceItemSchema)({
           ...unclassified,
           sourceProcessingMode: 'SOURCE_SYNC',
         });
-        const organization = Schema.decodeUnknownSync(SourceProfileExportResponseSchema.members[1])({
+        const organization = yield* Schema.decodeUnknownEffect(SourceProfileExportResponseSchema.members[1])({
           ...partyExport,
           businessName: 'Synced Organization',
           firstName: null,
@@ -1908,7 +1914,7 @@ describe('Symmy source-qualified public owner read projections', () => {
           },
         },
       ];
-      const item = Schema.decodeUnknownSync(CustomerProfileSourceItemSchema)({
+      const item = yield* Schema.decodeUnknownEffect(CustomerProfileSourceItemSchema)({
         ...unclassified,
         sourceAddresses: addresses,
         sourceProcessingMode: 'SOURCE_SYNC',
@@ -1927,7 +1933,7 @@ describe('Symmy source-qualified public owner read projections', () => {
       expect(yield* bodyOf(current.requests[0])).toMatchObject({ includeSourceAddresses: true });
       const unselected = yield* projectCustomerParts(undefined, scope, companyPage(item));
       expect(unselected.customer).not.toHaveProperty('addresses');
-      const ordinary = Schema.decodeUnknownSync(CustomerProfileSourceItemSchema)({
+      const ordinary = yield* Schema.decodeUnknownEffect(CustomerProfileSourceItemSchema)({
         ...company,
         sourceAddresses: addresses,
       });
@@ -1988,7 +1994,7 @@ describe('Symmy source-qualified public owner read projections', () => {
   it.effect('rejects an unconfigured Price source before a requested Price page can look empty', () =>
     Effect.gen(function* unsupportedPricePage() {
       const current = fixture();
-      const requested = Schema.decodeUnknownSync(SymmyInternalReadQuerySchema)({ priceLimit: '1' });
+      const requested = yield* Schema.decodeUnknownEffect(SymmyInternalReadQuerySchema)({ priceLimit: '1' });
       const unsupported = yield* projectSymmySourcePriceLists(
         scope,
         requested,
@@ -2002,7 +2008,7 @@ describe('Symmy source-qualified public owner read projections', () => {
   it.effect('rejects a Price Group from another source code before reading its native definition', () =>
     Effect.gen(function* mismatchedGroupSource() {
       const current = fixture();
-      const selected = Schema.decodeUnknownSync(SymmyInternalReadQuerySchema)({
+      const selected = yield* Schema.decodeUnknownEffect(SymmyInternalReadQuerySchema)({
         code: 'another-source-code',
         limit: '1',
       });

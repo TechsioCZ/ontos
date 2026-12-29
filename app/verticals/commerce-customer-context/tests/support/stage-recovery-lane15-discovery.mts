@@ -6,7 +6,7 @@ import {
   CoreDatabasePool,
 } from '@app/core-runtime';
 import { NodeRuntime } from '@effect/platform-node';
-import { Config, Console, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Config, Console, Context, Effect, Layer, Option, Redacted, Schema } from 'effect';
 
 import { ClaimEnrollmentTransitionInputSchema, EnrollmentAttemptIdSchema } from '../../shared/enrollment-contracts.ts';
 import {
@@ -50,7 +50,7 @@ const runner = CommerceEnrollmentOwnerTransactionRunnerLive.pipe(
 );
 const nativeChild = Effect.gen(function* lane15NativeChild() {
   const input = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(InputSchema))(process.argv[2]);
-  const transactions = yield* CommerceEnrollmentOwnerTransactionRunner;
+  const transactions = Context.get(yield* Layer.build(runner), CommerceEnrollmentOwnerTransactionRunner);
   const { transition } = input;
   let attemptIds: readonly (typeof EnrollmentAttemptIdSchema.Type)[];
   if (input.mode === 'claim') {
@@ -94,7 +94,7 @@ const nativeChild = Effect.gen(function* lane15NativeChild() {
     // The parent kills this exact PID only after observing the post-commit receipt.
     yield* Effect.never;
   }
-}).pipe(Effect.scoped, Effect.provide(runner));
+}).pipe(Effect.scoped);
 
 // Do not export this executable entrypoint through a product package.
 NodeRuntime.runMain(nativeChild);

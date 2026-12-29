@@ -214,7 +214,9 @@ const read = Effect.fnUntraced(function* read(
     return Effect.succeed(rows.map(fields));
   });
   const db = yield* makeWithDefaults({ relations }).pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+    Effect.provideContext(
+      yield* Layer.build(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+    ),
   );
   return yield* makeReleasedPopulationReader({ scope: installed, select: db.select.bind(db) }).read(input);
 });

@@ -1,6 +1,6 @@
 // @rstest-environment happy-dom
 import { networkIdle, pinTestDocument, testCompositionRevision } from '@app/shared-contracts/testing/http-double';
-import { ConfigProvider, Effect, Schema } from 'effect';
+import { ConfigProvider, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -94,6 +94,7 @@ it.live('resolves the menu targets in one request, so each destination loader fi
       }),
   });
   return Effect.gen(function* batchesTargets() {
+    yield* Layer.build(bff.browser);
     yield* pinTestDocument;
     yield* resetSessionScope;
     yield* prepare(['/batch-open', '/batch-closed']);
@@ -119,7 +120,7 @@ it.live('resolves the menu targets in one request, so each destination loader fi
     yield* prepare(['/batch-open']);
     yield* networkIdle;
     expect(batches(bff)).toHaveLength(1);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('keeps prepared targets to the company they were resolved for', () => {
@@ -130,10 +131,11 @@ it.live('keeps prepared targets to the company they were resolved for', () => {
     resolveModuleTargets: () => Effect.succeed({ outcomes: [{ state: 'resolved', target: target('company') }] }),
   });
   return Effect.gen(function* separatesContexts() {
+    yield* Layer.build(bff.browser);
     yield* pinTestDocument;
     yield* resetSessionScope;
     yield* prepare(['/company-only']);
-    session = Schema.decodeUnknownSync(AuthenticatedSessionSchema)({
+    session = yield* Schema.decodeUnknownEffect(AuthenticatedSessionSchema)({
       ...adaSignedIn,
       identity: { ...adaSignedIn.identity, legalEntityId: '20000000-0000-4000-8000-000000000002' },
     });
@@ -144,7 +146,7 @@ it.live('keeps prepared targets to the company they were resolved for', () => {
     });
     yield* networkIdle;
     expect(singles(bff)).toHaveLength(1);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('leaves every target to its own loader when the batch fails', () => {
@@ -159,22 +161,24 @@ it.live('leaves every target to its own loader when the batch fails', () => {
     resolveModuleTargets: () => Effect.fail(unavailable),
   });
   return Effect.gen(function* failedBatch() {
+    yield* Layer.build(bff.browser);
     yield* pinTestDocument;
     yield* resetSessionScope;
     expect(yield* Effect.flip(prepare(['/failed-batch']))).toEqual(unavailable);
     expect(yield* browserModel('/failed-batch')).toMatchObject({ state: 'resolved' });
     yield* networkIdle;
     expect(singles(bff)).toHaveLength(1);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('does not ask before the company and its release are known', () => {
   const bff = batchBff({ currentSession: () => Effect.succeed({ state: 'anonymous' }) });
   return Effect.gen(function* anonymous() {
+    yield* Layer.build(bff.browser);
     yield* pinTestDocument;
     yield* resetSessionScope;
     yield* prepare(['/anonymous']);
     yield* networkIdle;
     expect(batches(bff)).toHaveLength(0);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });

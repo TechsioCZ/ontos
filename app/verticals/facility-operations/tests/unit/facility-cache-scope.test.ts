@@ -9,7 +9,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { afterAll, afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -115,6 +115,7 @@ beforeEach(() => {
 
 it.live('preload and mounted readers canonicalize agenda sets while different agendas stay separate', () =>
   Effect.gen(function* agendaKeyComposition() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     revision = 3;
     yield* Effect.promise(() => preloadAgendaRecords(['meters', 'assets', 'meters'])(moduleProps));
@@ -139,11 +140,12 @@ it.live('preload and mounted readers canonicalize agenda sets while different ag
       state: 'ready',
       value: { agendas: { assets: { revision: 3 }, meters: { revision: 3 } } },
     });
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a forced document reset drops the ready entry and the fresh document reads again', () =>
   Effect.gen(function* documentReset() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     revision = 3;
     yield* Effect.promise(() => preloadAgendaRecords(['meters'])(moduleProps));
@@ -175,7 +177,7 @@ it.live('a forced document reset drops the ready entry and the fresh document re
       yield* networkIdle;
       expect(markupOf(freshMounted)).toEqual(['<output>ready:4</output>']);
     }).pipe(Effect.ensuring(Effect.promise(() => freshRuntime.browserRuntime.dispose())));
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 /** Everything a storage object holds, by key. */
@@ -189,6 +191,7 @@ const contentsOf = (storage: Storage) =>
 
 it.live('the agenda store keeps nothing outside the document', () =>
   Effect.gen(function* noDurableStorage() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     // What another part of the page already keeps in both real storages; the agenda store must leave it as it is.
     localStorage.setItem('facility-cache-scope.local', 'kept');
@@ -214,5 +217,5 @@ it.live('the agenda store keeps nothing outside the document', () =>
     expect({ local: contentsOf(localStorage), session: contentsOf(sessionStorage) }).toEqual(before);
     localStorage.removeItem('facility-cache-scope.local');
     sessionStorage.removeItem('facility-cache-scope.session');
-  }).pipe(Effect.provide(network)),
+  }),
 );

@@ -514,11 +514,12 @@ const scoped = <A, E>(
   run: (executor: ScopedTransactionExecutor) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* transact() {
-    const db = yield* makeWithDefaults();
+    const databaseContext = yield* Layer.build(layer);
+    const db = yield* makeWithDefaults().pipe(Effect.provideContext(databaseContext));
     return yield* db.transaction((transaction) =>
       installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(Effect.flatMap(run)),
     );
-  }).pipe(Effect.provide(layer));
+  }).pipe(Effect.scoped);
 
 const read = (input: ReturnType<typeof request>, script: ReturnType<typeof sourceFixture>) =>
   scoped(script.layer, (executor) => readCatalogSearchSource(executor, input));

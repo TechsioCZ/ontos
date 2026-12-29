@@ -6,7 +6,7 @@ import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Effect, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
@@ -72,7 +72,7 @@ const makeFixture = Effect.fn('RequestPartsFixture.make')(function* makeFixture(
         Effect.orDie,
       ),
   );
-  const fixturePlan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({ items });
+  const fixturePlan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({ items });
   yield* admin.insert(symmyJobRoutes).values(
     [scope, other].map(({ principalId }) => ({
       active: true,
@@ -112,201 +112,213 @@ const makeFixture = Effect.fn('RequestPartsFixture.make')(function* makeFixture(
   return { admin, admit, other, run, tenantId };
 });
 
-it.effect('answers a request cut into jobs from the job of its first part, and its key names no other request', () =>
-  Effect.gen(function* verifyRequestParts() {
-    const { admin, admit, other, run, tenantId } = yield* makeFixture([planItem('customer-0'), planItem('customer-1')]);
-    const poll = (jobId: string, caller?: OperationalScope) =>
-      run((store) => store.poll(jobId), caller).pipe(Effect.map(Option.getOrUndefined));
-
-    const [last, first] = yield* Effect.all([admit('request-a', 2, 3), admit('request-a', 0, 3)], { concurrency: 2 });
-    expect(yield* poll(first.jobId)).toEqual({ items: [], jobId: first.jobId, phase: 'admitted' });
-    const middle = yield* admit('request-a', 1, 3);
-    expect(yield* admit('request-a', 1, 3)).toMatchObject({ inserted: false, jobId: middle.jobId });
-
-    const jobs = yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId));
-    expect(new Set(jobs.map(({ requestDigest }) => requestDigest)).size).toBe(1);
-    const itemsInOrder = [first, middle, last].flatMap(
-      ({ jobId }) => jobs.find((job) => job.jobId === jobId)?.executionPlan?.items.map(({ itemId }) => itemId) ?? [],
-    );
-    expect(itemsInOrder).toHaveLength(6);
-    // An open request answers its phase alone.
-    expect(yield* poll(first.jobId)).toEqual({ items: [], jobId: first.jobId, phase: 'admitted' });
-    const alone = yield* poll(middle.jobId);
-    expect(alone?.items.map(({ itemId }) => itemId)).toEqual(itemsInOrder.slice(2, 4));
-
-    const settle = (jobId: string) =>
-      admin
-        .update(symmyJobEffects)
-        .set({
-          outcome: sql`jsonb_build_object('effectId', effect_id, 'owner', 'integration.symmy', 'status', 'accepted_change')`,
-          state: 'settled',
-        })
-        .where(eq(symmyJobEffects.jobId, jobId));
-    yield* settle(middle.jobId);
-    expect(yield* poll(first.jobId)).toMatchObject({ phase: 'running' });
-    expect(yield* poll(middle.jobId)).toMatchObject({ phase: 'completed_all' });
-
-    // The same key of another principal is another request, and neither reads the other's jobs.
-    const foreign = yield* admit('request-a', 0, 3, other);
-    expect(yield* poll(foreign.jobId, other)).toEqual({ items: [], jobId: foreign.jobId, phase: 'admitted' });
-    expect(yield* poll(first.jobId, other)).toBeUndefined();
-    expect(yield* poll(first.jobId)).toEqual({ items: [], jobId: first.jobId, phase: 'running' });
-
-    // Finished, it answers the items of every part in request order.
-    yield* settle(last.jobId);
-    yield* settle(first.jobId);
-    const finished = yield* poll(first.jobId);
-    expect(finished).toMatchObject({ jobId: first.jobId, phase: 'completed_all' });
-    expect(finished?.items.map(({ itemId }) => itemId)).toEqual(itemsInOrder);
-
-    // A key names one request: neither another cut of it nor one job under the bare key is a second one.
-    const whole1 = yield* admit('request-b', 0, 1);
-    expect(whole1.inserted).toBe(true);
-    for (const reused of [admit('request-a', 0, 2), admit('request-a', 0, 1), admit('request-b', 1, 2)]) {
-      expect(yield* reused.pipe(Effect.flip)).toMatchObject({ code: 'idempotency_conflict' });
-    }
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
-);
-
 const outcomeSql = (status: string) =>
   sql`jsonb_build_object('effectId', effect_id, 'owner', 'integration.symmy', 'status', ${status}::text)`;
 
-it.effect('reads a finished request page by page, each item once and in order, for its own caller only', () =>
-  Effect.gen(function* verifyPages() {
-    const { admin, admit, other, run, tenantId } = yield* makeFixture([planItem('customer-0'), planItem('customer-1')]);
-    const count = 2 * SYMMY_REQUEST_PAGE_PARTS + 3;
-    const admitAll = (requestKey: string, caller?: OperationalScope) =>
-      Effect.forEach(Array.from({ length: count }).keys(), (index) => admit(requestKey, index, count, caller), {
-        concurrency: 1,
-      }).pipe(Effect.map((parts) => parts.map(({ jobId }) => jobId)));
-    const own = yield* admitAll('request-pages');
-    const [second = ''] = yield* admitAll('request-other');
-    const [foreign = ''] = yield* admitAll('request-pages', other);
-    const [handle = ''] = own;
-    const poll = (jobId: string, cursor?: SymmyJobCursor, caller?: OperationalScope) =>
-      run((store) => store.poll(jobId, cursor), caller).pipe(Effect.map(Option.getOrUndefined));
-    yield* admin
-      .update(symmyJobEffects)
-      .set({ outcome: outcomeSql('accepted_change'), state: 'settled' })
-      .where(eq(symmyJobEffects.tenantId, tenantId));
+const verifyPagesScenario = Effect.gen(function* verifyPages() {
+  const { admin, admit, other, run, tenantId } = yield* makeFixture([planItem('customer-0'), planItem('customer-1')]);
+  const count = 2 * SYMMY_REQUEST_PAGE_PARTS + 3;
+  const admitAll = (requestKey: string, caller?: OperationalScope) =>
+    Effect.forEach(Array.from({ length: count }).keys(), (index) => admit(requestKey, index, count, caller), {
+      concurrency: 1,
+    }).pipe(Effect.map((parts) => parts.map(({ jobId }) => jobId)));
+  const own = yield* admitAll('request-pages');
+  const [second = ''] = yield* admitAll('request-other');
+  const [foreign = ''] = yield* admitAll('request-pages', other);
+  const [handle = ''] = own;
+  const poll = (jobId: string, cursor?: SymmyJobCursor, caller?: OperationalScope) =>
+    run((store) => store.poll(jobId, cursor), caller).pipe(Effect.map(Option.getOrUndefined));
+  yield* admin
+    .update(symmyJobEffects)
+    .set({ outcome: outcomeSql('accepted_change'), state: 'settled' })
+    .where(eq(symmyJobEffects.tenantId, tenantId));
 
-    const jobs = yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId));
-    const inOrder = own.flatMap(
-      (jobId) => jobs.find((job) => job.jobId === jobId)?.executionPlan?.items.map(({ itemId }) => itemId) ?? [],
-    );
-    const pages = [yield* poll(handle)];
-    for (let cursor = pages[0]?.nextCursor; cursor !== undefined; cursor = pages.at(-1)?.nextCursor) {
-      pages.push(yield* poll(handle, cursor));
-    }
-    expect(pages.map((page) => page?.items.length)).toEqual([32, 32, 6]);
-    expect(new Set(pages.map((page) => page?.phase))).toEqual(new Set(['completed_all']));
-    expect(pages.flatMap((page) => page?.items.map(({ itemId }) => itemId) ?? [])).toEqual(inOrder);
+  const jobs = yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId));
+  const inOrder = own.flatMap(
+    (jobId) => jobs.find((job) => job.jobId === jobId)?.executionPlan?.items.map(({ itemId }) => itemId) ?? [],
+  );
+  const pages = [yield* poll(handle)];
+  for (let cursor = pages[0]?.nextCursor; cursor !== undefined; cursor = pages.at(-1)?.nextCursor) {
+    pages.push(yield* poll(handle, cursor));
+  }
+  expect(pages.map((page) => page?.items.length)).toEqual([32, 32, 6]);
+  expect(new Set(pages.map((page) => page?.phase))).toEqual(new Set(['completed_all']));
+  expect(pages.flatMap((page) => page?.items.map(({ itemId }) => itemId) ?? [])).toEqual(inOrder);
 
-    const cursor = pages[0]?.nextCursor;
-    expect(cursor).toBeDefined();
-    for (const refused of [poll(second, cursor), poll(foreign, cursor, other), poll(own[1] ?? '', cursor)]) {
-      expect(yield* refused.pipe(Effect.flip)).toBeInstanceOf(SymmyJobCursorRefused);
-    }
-    expect(yield* poll(handle, cursor, other)).toBeUndefined();
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
-);
+  const cursor = pages[0]?.nextCursor;
+  expect(cursor).toBeDefined();
+  for (const refused of [poll(second, cursor), poll(foreign, cursor, other), poll(own[1] ?? '', cursor)]) {
+    expect(yield* refused.pipe(Effect.flip)).toBeInstanceOf(SymmyJobCursorRefused);
+  }
+  expect(yield* poll(handle, cursor, other)).toBeUndefined();
+});
 
-it.effect('finds the status of a request above one page as its parts projected one by one have it', () =>
-  Effect.gen(function* verifyStatus() {
-    const { admin, admit, run, tenantId } = yield* makeFixture([planItem('customer-0', 2)]);
-    const count = SYMMY_REQUEST_PAGE_PARTS + 1;
-    const parts = yield* Effect.forEach(
-      Array.from({ length: count }).keys(),
-      (index) => admit('request-status', index, count).pipe(Effect.map(({ jobId }) => jobId)),
-      { concurrency: 1 },
-    );
-    const [handle = ''] = parts;
-    const last = parts.at(-1) ?? '';
-    const poll = (jobId: string) => run((store) => store.poll(jobId)).pipe(Effect.map(Option.getOrThrow));
-    const ofTenant = eq(symmyJobEffects.tenantId, tenantId);
-    const ofLast = eq(symmyJobEffects.jobId, last);
-    const firstOfLast = sql`${ofLast} and effect_key = 'write-0'`;
-    const settled = (status: string) => ({
-      claimToken: null,
-      leaseUntil: null,
-      outcome: outcomeSql(status),
-      state: 'settled' as const,
-    });
-    const accepted = admin.update(symmyJobEffects).set(settled('accepted_no_change')).where(ofTenant);
-    const cases = [
-      ['completed_all', accepted],
-      ['completed_partial', admin.update(symmyJobEffects).set(settled('unavailable')).where(ofLast)],
-      ['completed_partial', admin.update(symmyJobEffects).set(settled('denied')).where(firstOfLast)],
-      ['completed_none', admin.update(symmyJobEffects).set(settled('denied')).where(ofTenant)],
-      [
-        'blocked',
-        admin
-          .update(symmyJobEffects)
-          .set({ outcome: outcomeSql('denied'), state: 'blocked' })
-          .where(firstOfLast),
-      ],
-      [
-        'indeterminate',
-        admin.update(symmyJobEffects).set({ outcome: null, state: 'indeterminate' }).where(firstOfLast),
-      ],
-      [
-        'indeterminate',
-        admin
-          .update(symmyJobEffects)
-          .set({
-            claimToken: crypto.randomUUID(),
-            leaseUntil: sql`clock_timestamp() - interval '1 minute'`,
-            outcome: null,
-            state: 'attempting',
-          })
-          .where(firstOfLast),
-      ],
-      [
-        'running',
-        admin
-          .update(symmyJobEffects)
-          .set({ outcome: outcomeSql('unavailable'), state: 'indeterminate' })
-          .where(firstOfLast),
-      ],
-      [
-        'completed_partial',
-        admin
-          .update(symmyImportJobs)
-          .set({
-            executionPlan: sql`jsonb_set(execution_plan, '{items,0,unsupportedBranches}', jsonb_build_array(jsonb_build_object(
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'answers a request cut into jobs from the job of its first part, and its key names no other request',
+    () =>
+      Effect.gen(function* verifyRequestParts() {
+        const { admin, admit, other, run, tenantId } = yield* makeFixture([
+          planItem('customer-0'),
+          planItem('customer-1'),
+        ]);
+        const poll = (jobId: string, caller?: OperationalScope) =>
+          run((store) => store.poll(jobId), caller).pipe(Effect.map(Option.getOrUndefined));
+
+        const [last, first] = yield* Effect.all([admit('request-a', 2, 3), admit('request-a', 0, 3)], {
+          concurrency: 2,
+        });
+        expect(yield* poll(first.jobId)).toEqual({ items: [], jobId: first.jobId, phase: 'admitted' });
+        const middle = yield* admit('request-a', 1, 3);
+        expect(yield* admit('request-a', 1, 3)).toMatchObject({ inserted: false, jobId: middle.jobId });
+
+        const jobs = yield* admin.select().from(symmyImportJobs).where(eq(symmyImportJobs.tenantId, tenantId));
+        expect(new Set(jobs.map(({ requestDigest }) => requestDigest)).size).toBe(1);
+        const itemsInOrder = [first, middle, last].flatMap(
+          ({ jobId }) =>
+            jobs.find((job) => job.jobId === jobId)?.executionPlan?.items.map(({ itemId }) => itemId) ?? [],
+        );
+        expect(itemsInOrder).toHaveLength(6);
+        // An open request answers its phase alone.
+        expect(yield* poll(first.jobId)).toEqual({ items: [], jobId: first.jobId, phase: 'admitted' });
+        const alone = yield* poll(middle.jobId);
+        expect(alone?.items.map(({ itemId }) => itemId)).toEqual(itemsInOrder.slice(2, 4));
+
+        const settle = (jobId: string) =>
+          admin
+            .update(symmyJobEffects)
+            .set({
+              outcome: sql`jsonb_build_object('effectId', effect_id, 'owner', 'integration.symmy', 'status', 'accepted_change')`,
+              state: 'settled',
+            })
+            .where(eq(symmyJobEffects.jobId, jobId));
+        yield* settle(middle.jobId);
+        expect(yield* poll(first.jobId)).toMatchObject({ phase: 'running' });
+        expect(yield* poll(middle.jobId)).toMatchObject({ phase: 'completed_all' });
+
+        // The same key of another principal is another request, and neither reads the other's jobs.
+        const foreign = yield* admit('request-a', 0, 3, other);
+        expect(yield* poll(foreign.jobId, other)).toEqual({ items: [], jobId: foreign.jobId, phase: 'admitted' });
+        expect(yield* poll(first.jobId, other)).toBeUndefined();
+        expect(yield* poll(first.jobId)).toEqual({ items: [], jobId: first.jobId, phase: 'running' });
+
+        // Finished, it answers the items of every part in request order.
+        yield* settle(last.jobId);
+        yield* settle(first.jobId);
+        const finished = yield* poll(first.jobId);
+        expect(finished).toMatchObject({ jobId: first.jobId, phase: 'completed_all' });
+        expect(finished?.items.map(({ itemId }) => itemId)).toEqual(itemsInOrder);
+
+        // A key names one request: neither another cut of it nor one job under the bare key is a second one.
+        const whole1 = yield* admit('request-b', 0, 1);
+        expect(whole1.inserted).toBe(true);
+        for (const reused of [admit('request-a', 0, 2), admit('request-a', 0, 1), admit('request-b', 1, 2)]) {
+          expect(yield* reused.pipe(Effect.flip)).toMatchObject({ code: 'idempotency_conflict' });
+        }
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect('reads a finished request page by page, each item once and in order, for its own caller only', () =>
+    verifyPagesScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect('finds the status of a request above one page as its parts projected one by one have it', () =>
+    Effect.gen(function* verifyStatus() {
+      const { admin, admit, run, tenantId } = yield* makeFixture([planItem('customer-0', 2)]);
+      const count = SYMMY_REQUEST_PAGE_PARTS + 1;
+      const parts = yield* Effect.forEach(
+        Array.from({ length: count }).keys(),
+        (index) => admit('request-status', index, count).pipe(Effect.map(({ jobId }) => jobId)),
+        { concurrency: 1 },
+      );
+      const [handle = ''] = parts;
+      const last = parts.at(-1) ?? '';
+      const poll = (jobId: string) => run((store) => store.poll(jobId)).pipe(Effect.map(Option.getOrThrow));
+      const ofTenant = eq(symmyJobEffects.tenantId, tenantId);
+      const ofLast = eq(symmyJobEffects.jobId, last);
+      const firstOfLast = sql`${ofLast} and effect_key = 'write-0'`;
+      const settled = (status: string) => ({
+        claimToken: null,
+        leaseUntil: null,
+        outcome: outcomeSql(status),
+        state: 'settled' as const,
+      });
+      const accepted = admin.update(symmyJobEffects).set(settled('accepted_no_change')).where(ofTenant);
+      const cases = [
+        ['completed_all', accepted],
+        ['completed_partial', admin.update(symmyJobEffects).set(settled('unavailable')).where(ofLast)],
+        ['completed_partial', admin.update(symmyJobEffects).set(settled('denied')).where(firstOfLast)],
+        ['completed_none', admin.update(symmyJobEffects).set(settled('denied')).where(ofTenant)],
+        [
+          'blocked',
+          admin
+            .update(symmyJobEffects)
+            .set({ outcome: outcomeSql('denied'), state: 'blocked' })
+            .where(firstOfLast),
+        ],
+        [
+          'indeterminate',
+          admin.update(symmyJobEffects).set({ outcome: null, state: 'indeterminate' }).where(firstOfLast),
+        ],
+        [
+          'indeterminate',
+          admin
+            .update(symmyJobEffects)
+            .set({
+              claimToken: crypto.randomUUID(),
+              leaseUntil: sql`clock_timestamp() - interval '1 minute'`,
+              outcome: null,
+              state: 'attempting',
+            })
+            .where(firstOfLast),
+        ],
+        [
+          'running',
+          admin
+            .update(symmyJobEffects)
+            .set({ outcome: outcomeSql('unavailable'), state: 'indeterminate' })
+            .where(firstOfLast),
+        ],
+        [
+          'completed_partial',
+          admin
+            .update(symmyImportJobs)
+            .set({
+              executionPlan: sql`jsonb_set(execution_plan, '{items,0,unsupportedBranches}', jsonb_build_array(jsonb_build_object(
               'branchId', gen_random_uuid(), 'branchKey', 'media', 'kind', 'MediaHint')))`,
-          })
-          .where(eq(symmyImportJobs.jobId, last)),
-      ],
-    ] as const;
-    for (const [expected, change] of cases) {
-      yield* accepted;
-      yield* change;
-      // Every part but the handle, which answers for the whole request, is projected from its own effects.
-      const alone = yield* Effect.forEach(parts.slice(1), poll, { concurrency: 1 });
-      expect(
-        symmyRequestPhase(
-          alone.map(({ phase }) => phase),
-          count - 1,
-        ),
-        expected,
-      ).toBe(expected);
-      expect((yield* poll(handle)).phase, expected).toBe(expected);
-    }
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
-);
+            })
+            .where(eq(symmyImportJobs.jobId, last)),
+        ],
+      ] as const;
+      for (const [expected, change] of cases) {
+        yield* accepted;
+        yield* change;
+        // Every part but the handle, which answers for the whole request, is projected from its own effects.
+        const alone = yield* Effect.forEach(parts.slice(1), poll, { concurrency: 1 });
+        expect(
+          symmyRequestPhase(
+            alone.map(({ phase }) => phase),
+            count - 1,
+          ),
+          expected,
+        ).toBe(expected);
+        expect((yield* poll(handle)).phase, expected).toBe(expected);
+      }
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
 
-it.effect('admits one job of any size: past 500 items, 32 effects of an item and one insert statement', () =>
-  Effect.gen(function* verifyLargePlan() {
-    const items = [
-      planItem('product-0', 8300),
-      ...Array.from({ length: 600 }, (_, index) => planItem(`product-${index + 1}`)),
-    ];
-    const { admin, admit, run } = yield* makeFixture(items);
-    const admitted = yield* admit('large-request', 0, 1);
-    expect(yield* admin.$count(symmyJobEffects, eq(symmyJobEffects.jobId, admitted.jobId))).toBe(8900);
-    const answer = Option.getOrThrow(yield* run((store) => store.poll(admitted.jobId)));
-    expect(answer.items).toHaveLength(601);
-    expect(answer.items[0]?.effects).toHaveLength(8300);
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
-);
+  suite.effect('admits one job of any size: past 500 items, 32 effects of an item and one insert statement', () =>
+    Effect.gen(function* verifyLargePlan() {
+      const items = [
+        planItem('product-0', 8300),
+        ...Array.from({ length: 600 }, (_, index) => planItem(`product-${index + 1}`)),
+      ];
+      const { admin, admit, run } = yield* makeFixture(items);
+      const admitted = yield* admit('large-request', 0, 1);
+      expect(yield* admin.$count(symmyJobEffects, eq(symmyJobEffects.jobId, admitted.jobId))).toBe(8900);
+      const answer = Option.getOrThrow(yield* run((store) => store.poll(admitted.jobId)));
+      expect(answer.items).toHaveLength(601);
+      expect(answer.items[0]?.effects).toHaveLength(8300);
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+});

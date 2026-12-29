@@ -203,222 +203,226 @@ describe('Variant Action handlers', () => {
     }).pipe(withUnrecordedStaffWrites),
   );
 
-  it.effect('passes semantic classification through to owner-local persistence', () =>
-    Effect.gen(function* variantClassificationTest() {
-      const compositionRevision = yield* catalogCompositionRevision;
-      const run = context(compositionRevision, {
-        change: (input) =>
-          Effect.sync(() => {
-            expect(input.classification).toBe('EVIDENCED_CORRECTION');
-            return { _tag: 'invalid_change' } as const;
-          }),
-      });
-      const error = yield* handleChangeVariant(
-        {
-          classification: 'EVIDENCED_RECORD_CORRECTION',
-          currentProductRef: productRef,
-          evidenceRefs: ['drawing'],
-          expectedVariantRevision: 1,
-          originalDataErrorEvidenceRef: 'drawing',
-          reason: 'Wrong record',
-          variantRef,
-        },
-        run.value,
-      ).pipe(Effect.flip);
-      expect(error).toMatchObject({ code: 'variant_action_conflict', conflict: 'INVALID_CHANGE' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('decodes legacy change input but fails closed before persistence without Current Product evidence', () =>
-    Effect.gen(function* legacyVariantChangeTest() {
-      const compositionRevision = yield* catalogCompositionRevision;
-      const run = context(compositionRevision, {});
-      const error = yield* handleChangeVariant(
-        {
-          classification: 'EVIDENCED_RECORD_CORRECTION',
-          evidenceRefs: ['drawing'],
-          expectedVariantRevision: 1,
-          originalDataErrorEvidenceRef: 'drawing',
-          reason: 'Wrong record',
-          variantRef,
-        },
-        run.value,
-      ).pipe(Effect.flip);
-      expect(Schema.is(VariantCurrentBasisUnavailable)(error)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('returns the exact correction decision for durable result capture', () =>
-    Effect.gen(function* variantDecisionCaptureTest() {
-      const compositionRevision = yield* catalogCompositionRevision;
-      const run = context(compositionRevision, {
-        change: () => Effect.succeed({ _tag: 'changed', revision: 2, variant }),
-      });
-      const result = yield* handleChangeVariant(
-        {
-          classification: 'EVIDENCED_RECORD_CORRECTION',
-          currentProductRef: productRef,
-          evidenceRefs: ['drawing'],
-          expectedVariantRevision: 1,
-          originalDataErrorEvidenceRef: 'drawing',
-          reason: 'Wrong record',
-          variantRef,
-        },
-        run.value,
-      );
-      expect(result.decision).toEqual({
-        classification: 'EVIDENCED_RECORD_CORRECTION',
-        evidenceRefs: ['drawing'],
-        reason: 'Wrong record',
-        variantRef,
-      });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('rejects a record correction without evidence naming the original data error', () =>
-    Effect.gen(function* variantCorrectionEvidenceTest() {
-      const compositionRevision = yield* catalogCompositionRevision;
-      const run = context(compositionRevision, {});
-      const error = yield* handleChangeVariant(
-        {
-          classification: 'EVIDENCED_RECORD_CORRECTION',
-          currentProductRef: productRef,
-          evidenceRefs: ['drawing'],
-          expectedVariantRevision: 1,
-          originalDataErrorEvidenceRef: 'different-record',
-          reason: 'Wrong record',
-          variantRef,
-        },
-        run.value,
-      ).pipe(Effect.flip);
-      expect(Schema.is(VariantActionConflict)(error)).toBe(true);
-      expect(error).toMatchObject({ conflict: 'INVALID_CHANGE' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('fails closed when Cart cannot prove the complete open-selection impact', () =>
-    Effect.gen(function* variantCorrectionSelectionTest() {
-      const compositionRevision = yield* catalogCompositionRevision;
-      const run = context(compositionRevision, {
-        assessOpenSelectionImpact: () =>
-          Effect.fail(
-            new CatalogOpenSelectionImpactUnavailable({
-              code: 'catalog_open_selection_impact_unavailable',
-              reason: 'Cart population unavailable',
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('passes semantic classification through to owner-local persistence', () =>
+      Effect.gen(function* variantClassificationTest() {
+        const compositionRevision = yield* catalogCompositionRevision;
+        const run = context(compositionRevision, {
+          change: (input) =>
+            Effect.sync(() => {
+              expect(input.classification).toBe('EVIDENCED_CORRECTION');
+              return { _tag: 'invalid_change' } as const;
             }),
-          ),
-      });
-      const error = yield* handleChangeVariant(
-        {
+        });
+        const error = yield* handleChangeVariant(
+          {
+            classification: 'EVIDENCED_RECORD_CORRECTION',
+            currentProductRef: productRef,
+            evidenceRefs: ['drawing'],
+            expectedVariantRevision: 1,
+            originalDataErrorEvidenceRef: 'drawing',
+            reason: 'Wrong record',
+            variantRef,
+          },
+          run.value,
+        ).pipe(Effect.flip);
+        expect(error).toMatchObject({ code: 'variant_action_conflict', conflict: 'INVALID_CHANGE' });
+      }),
+    );
+
+    suite.effect(
+      'decodes legacy change input but fails closed before persistence without Current Product evidence',
+      () =>
+        Effect.gen(function* legacyVariantChangeTest() {
+          const compositionRevision = yield* catalogCompositionRevision;
+          const run = context(compositionRevision, {});
+          const error = yield* handleChangeVariant(
+            {
+              classification: 'EVIDENCED_RECORD_CORRECTION',
+              evidenceRefs: ['drawing'],
+              expectedVariantRevision: 1,
+              originalDataErrorEvidenceRef: 'drawing',
+              reason: 'Wrong record',
+              variantRef,
+            },
+            run.value,
+          ).pipe(Effect.flip);
+          expect(Schema.is(VariantCurrentBasisUnavailable)(error)).toBe(true);
+        }),
+    );
+
+    suite.effect('returns the exact correction decision for durable result capture', () =>
+      Effect.gen(function* variantDecisionCaptureTest() {
+        const compositionRevision = yield* catalogCompositionRevision;
+        const run = context(compositionRevision, {
+          change: () => Effect.succeed({ _tag: 'changed', revision: 2, variant }),
+        });
+        const result = yield* handleChangeVariant(
+          {
+            classification: 'EVIDENCED_RECORD_CORRECTION',
+            currentProductRef: productRef,
+            evidenceRefs: ['drawing'],
+            expectedVariantRevision: 1,
+            originalDataErrorEvidenceRef: 'drawing',
+            reason: 'Wrong record',
+            variantRef,
+          },
+          run.value,
+        );
+        expect(result.decision).toEqual({
           classification: 'EVIDENCED_RECORD_CORRECTION',
-          currentProductRef: productRef,
           evidenceRefs: ['drawing'],
-          expectedVariantRevision: 1,
-          originalDataErrorEvidenceRef: 'drawing',
           reason: 'Wrong record',
           variantRef,
-        },
-        run.value,
-      ).pipe(Effect.flip);
-      expect(Schema.is(VariantCurrentBasisUnavailable)(error)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        });
+      }),
+    );
 
-  it.effect('preserves parent-correction intent and fails closed when current basis is unavailable', () =>
-    Effect.gen(function* variantParentCorrectionTest() {
-      const compositionRevision = yield* catalogCompositionRevision;
-      const targetProductRef = { ...productRef, resourceId: '77777777-7777-4777-8777-777777777777' };
-      const run = context(compositionRevision, {
-        change: (input) => {
-          expect(input.classification).toBe('EVIDENCED_PARENT_CORRECTION');
-          expect(input.targetProductRef).toEqual(targetProductRef);
-          return Effect.fail(
-            new VariantCurrentBasisUnavailable({
-              code: 'variant_current_basis_unavailable',
-              reason: 'Current basis unavailable',
-            }),
-          );
-        },
-      });
-      const error = yield* handleChangeVariant(
-        {
-          classification: 'EVIDENCED_PARENT_CORRECTION',
-          currentProductRef: productRef,
-          evidenceRefs: ['original record'],
-          expectedVariantRevision: 1,
-          reason: 'Correct mistaken parent',
-          targetProductRef,
-          variantRef,
-        },
-        run.value,
-      ).pipe(Effect.flip);
-      expect(error.code).toBe('variant_current_basis_unavailable');
-      expect(run.reads).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('rejects a record correction without evidence naming the original data error', () =>
+      Effect.gen(function* variantCorrectionEvidenceTest() {
+        const compositionRevision = yield* catalogCompositionRevision;
+        const run = context(compositionRevision, {});
+        const error = yield* handleChangeVariant(
+          {
+            classification: 'EVIDENCED_RECORD_CORRECTION',
+            currentProductRef: productRef,
+            evidenceRefs: ['drawing'],
+            expectedVariantRevision: 1,
+            originalDataErrorEvidenceRef: 'different-record',
+            reason: 'Wrong record',
+            variantRef,
+          },
+          run.value,
+        ).pipe(Effect.flip);
+        expect(Schema.is(VariantActionConflict)(error)).toBe(true);
+        expect(error).toMatchObject({ conflict: 'INVALID_CHANGE' });
+      }),
+    );
 
-  it.effect('rejects cross-tenant parent correction before persistence', () =>
-    Effect.gen(function* variantCrossTenantCorrectionTest() {
-      const compositionRevision = yield* catalogCompositionRevision;
-      const run = context(compositionRevision, {});
-      const error = yield* handleChangeVariant(
-        {
-          classification: 'EVIDENCED_PARENT_CORRECTION',
-          currentProductRef: productRef,
-          evidenceRefs: ['original record'],
-          expectedVariantRevision: 1,
-          reason: 'Wrong tenant',
-          targetProductRef: { ...productRef, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
-          variantRef,
-        },
-        run.value,
-      ).pipe(Effect.flip);
-      expect(error.code).toBe('variant_action_not_found');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('fails closed when Cart cannot prove the complete open-selection impact', () =>
+      Effect.gen(function* variantCorrectionSelectionTest() {
+        const compositionRevision = yield* catalogCompositionRevision;
+        const run = context(compositionRevision, {
+          assessOpenSelectionImpact: () =>
+            Effect.fail(
+              new CatalogOpenSelectionImpactUnavailable({
+                code: 'catalog_open_selection_impact_unavailable',
+                reason: 'Cart population unavailable',
+              }),
+            ),
+        });
+        const error = yield* handleChangeVariant(
+          {
+            classification: 'EVIDENCED_RECORD_CORRECTION',
+            currentProductRef: productRef,
+            evidenceRefs: ['drawing'],
+            expectedVariantRevision: 1,
+            originalDataErrorEvidenceRef: 'drawing',
+            reason: 'Wrong record',
+            variantRef,
+          },
+          run.value,
+        ).pipe(Effect.flip);
+        expect(Schema.is(VariantCurrentBasisUnavailable)(error)).toBe(true);
+      }),
+    );
 
-  it.effect('keeps retired and colliding reactivation outcomes typed', () =>
-    Effect.gen(function* variantReactivationTest() {
-      const compositionRevision = yield* catalogCompositionRevision;
-      const retired = context(compositionRevision, {
-        change: () => Effect.succeed({ _tag: 'lifecycle_conflict' }),
-      });
-      const changeError = yield* handleChangeVariant(
-        {
-          classification: 'SAME_MEANING_RENAME',
-          currentProductRef: productRef,
-          evidenceRefs: ['record'],
-          expectedVariantRevision: 2,
-          reason: 'Rename retired variant',
-          variantRef,
-        },
-        retired.value,
-      ).pipe(Effect.flip);
-      expect(changeError).toMatchObject({ code: 'variant_action_conflict', conflict: 'LIFECYCLE' });
+    suite.effect('preserves parent-correction intent and fails closed when current basis is unavailable', () =>
+      Effect.gen(function* variantParentCorrectionTest() {
+        const compositionRevision = yield* catalogCompositionRevision;
+        const targetProductRef = { ...productRef, resourceId: '77777777-7777-4777-8777-777777777777' };
+        const run = context(compositionRevision, {
+          change: (input) => {
+            expect(input.classification).toBe('EVIDENCED_PARENT_CORRECTION');
+            expect(input.targetProductRef).toEqual(targetProductRef);
+            return Effect.fail(
+              new VariantCurrentBasisUnavailable({
+                code: 'variant_current_basis_unavailable',
+                reason: 'Current basis unavailable',
+              }),
+            );
+          },
+        });
+        const error = yield* handleChangeVariant(
+          {
+            classification: 'EVIDENCED_PARENT_CORRECTION',
+            currentProductRef: productRef,
+            evidenceRefs: ['original record'],
+            expectedVariantRevision: 1,
+            reason: 'Correct mistaken parent',
+            targetProductRef,
+            variantRef,
+          },
+          run.value,
+        ).pipe(Effect.flip);
+        expect(error.code).toBe('variant_current_basis_unavailable');
+        expect(run.reads).toEqual([]);
+      }),
+    );
 
-      const collision = context(compositionRevision, {
-        reactivate: () => Effect.succeed({ _tag: 'identity_conflict' }),
-      });
-      const reactivateError = yield* handleReactivateVariant(
-        { evidenceRefs: ['record'], expectedVariantRevision: 2, reason: 'Restore', variantRef },
-        collision.value,
-      ).pipe(Effect.flip);
-      expect(reactivateError).toMatchObject({ code: 'variant_action_conflict', conflict: 'IDENTITY' });
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('rejects cross-tenant parent correction before persistence', () =>
+      Effect.gen(function* variantCrossTenantCorrectionTest() {
+        const compositionRevision = yield* catalogCompositionRevision;
+        const run = context(compositionRevision, {});
+        const error = yield* handleChangeVariant(
+          {
+            classification: 'EVIDENCED_PARENT_CORRECTION',
+            currentProductRef: productRef,
+            evidenceRefs: ['original record'],
+            expectedVariantRevision: 1,
+            reason: 'Wrong tenant',
+            targetProductRef: { ...productRef, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+            variantRef,
+          },
+          run.value,
+        ).pipe(Effect.flip);
+        expect(error.code).toBe('variant_action_not_found');
+      }),
+    );
 
-  it.effect('keeps an open-selection revalidation requirement distinct from a lifecycle conflict', () =>
-    Effect.gen(function* variantSelectionRevalidationTest() {
-      const compositionRevision = yield* catalogCompositionRevision;
-      const run = context(compositionRevision, {
-        reactivate: () => Effect.succeed({ _tag: 'selection_revalidation_required' }),
-      });
-      const error = yield* handleReactivateVariant(
-        { evidenceRefs: ['record'], expectedVariantRevision: 2, reason: 'Restore', variantRef },
-        run.value,
-      ).pipe(Effect.flip);
-      expect(error).toMatchObject({ code: 'variant_action_conflict', conflict: 'SELECTION_REVALIDATION' });
-      expect(Schema.is(VariantActionConflict)(error) && error.conflict).not.toBe('LIFECYCLE');
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('keeps retired and colliding reactivation outcomes typed', () =>
+      Effect.gen(function* variantReactivationTest() {
+        const compositionRevision = yield* catalogCompositionRevision;
+        const retired = context(compositionRevision, {
+          change: () => Effect.succeed({ _tag: 'lifecycle_conflict' }),
+        });
+        const changeError = yield* handleChangeVariant(
+          {
+            classification: 'SAME_MEANING_RENAME',
+            currentProductRef: productRef,
+            evidenceRefs: ['record'],
+            expectedVariantRevision: 2,
+            reason: 'Rename retired variant',
+            variantRef,
+          },
+          retired.value,
+        ).pipe(Effect.flip);
+        expect(changeError).toMatchObject({ code: 'variant_action_conflict', conflict: 'LIFECYCLE' });
+
+        const collision = context(compositionRevision, {
+          reactivate: () => Effect.succeed({ _tag: 'identity_conflict' }),
+        });
+        const reactivateError = yield* handleReactivateVariant(
+          { evidenceRefs: ['record'], expectedVariantRevision: 2, reason: 'Restore', variantRef },
+          collision.value,
+        ).pipe(Effect.flip);
+        expect(reactivateError).toMatchObject({ code: 'variant_action_conflict', conflict: 'IDENTITY' });
+      }).pipe(withUnrecordedStaffWrites),
+    );
+
+    suite.effect('keeps an open-selection revalidation requirement distinct from a lifecycle conflict', () =>
+      Effect.gen(function* variantSelectionRevalidationTest() {
+        const compositionRevision = yield* catalogCompositionRevision;
+        const run = context(compositionRevision, {
+          reactivate: () => Effect.succeed({ _tag: 'selection_revalidation_required' }),
+        });
+        const error = yield* handleReactivateVariant(
+          { evidenceRefs: ['record'], expectedVariantRevision: 2, reason: 'Restore', variantRef },
+          run.value,
+        ).pipe(Effect.flip);
+        expect(error).toMatchObject({ code: 'variant_action_conflict', conflict: 'SELECTION_REVALIDATION' });
+        expect(Schema.is(VariantActionConflict)(error) && error.conflict).not.toBe('LIFECYCLE');
+      }).pipe(withUnrecordedStaffWrites),
+    );
+  });
 });

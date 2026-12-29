@@ -41,19 +41,16 @@ const makeInputs = Effect.fn('Test.makeSnapshotInputs')(function* makeSnapshotIn
   return { receipt, root, settings };
 });
 
-const config = (settings: Readonly<Record<string, string>>) =>
-  ConfigProvider.layer(ConfigProvider.fromUnknown(settings));
-
 const covered = (root: string, settings: Readonly<Record<string, string>>) =>
   matchesCoreSnapshotReceipt(root).pipe(
-    Effect.provide(config(settings)),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(settings)),
     Effect.orElseSucceed(() => false),
   );
 
-it.live(
-  'uses a successful check only for identical checkout, job, attempt and revision',
-  Effect.fn(
-    function* proofIdentity() {
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'uses a successful check only for identical checkout, job, attempt and revision',
+    Effect.fn(function* proofIdentity() {
       const { receipt, root, settings } = yield* makeInputs();
       const fs = yield* FileSystem.FileSystem;
       expect(yield* covered(root, settings)).toBe(false);
@@ -63,7 +60,7 @@ it.live(
         Effect.sync(() => {
           nativeChecks += 1;
         }),
-      ).pipe(Effect.provide(config(settings)));
+      ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(settings)));
       expect(nativeChecks).toBe(1);
       expect(yield* covered(root, settings)).toBe(true);
       for (const changed of [
@@ -98,20 +95,16 @@ it.live(
       yield* fs.writeFileString(kit, 'changed checker');
       expect(yield* covered(root, settings)).toBe(false);
       expect(nativeChecks).toBe(1);
-    },
-    Effect.scoped,
-    Effect.provide(NodeServices.layer),
-  ),
-);
+    }),
+  );
 
-it.live(
-  'failed validation and checkout mutation during validation produce no success receipt',
-  Effect.fn(
-    function* failedProof() {
+  suite.effect(
+    'failed validation and checkout mutation during validation produce no success receipt',
+    Effect.fn(function* failedProof() {
       const { receipt, root, settings } = yield* makeInputs();
       const fs = yield* FileSystem.FileSystem;
       const failed = yield* writeCoreSnapshotReceipt(root, Effect.fail('native validation failed')).pipe(
-        Effect.provide(config(settings)),
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(settings)),
         Effect.exit,
       );
       expect(Exit.isFailure(failed)).toBe(true);
@@ -119,19 +112,20 @@ it.live(
       const mutating = yield* writeCoreSnapshotReceipt(
         root,
         fs.writeFileString(path.join(root, 'pnpm-lock.yaml'), 'changed during native validation'),
-      ).pipe(Effect.provide(config(settings)), Effect.exit);
+      ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(settings)), Effect.exit);
       expect(Exit.isFailure(mutating)).toBe(true);
       expect(yield* fs.exists(receipt)).toBe(false);
       expect(yield* covered(root, settings)).toBe(false);
-    },
-    Effect.scoped,
-    Effect.provide(NodeServices.layer),
-  ),
-);
+    }),
+  );
+});
 
 const check = (admin: string, runtime: string) =>
   requireOwnedLocalCoreFixture.pipe(
-    Effect.provide(config({ DATABASE_ADMIN_URL: admin, DATABASE_URL: runtime })),
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown({ DATABASE_ADMIN_URL: admin, DATABASE_URL: runtime }),
+    ),
     Effect.exit,
   );
 

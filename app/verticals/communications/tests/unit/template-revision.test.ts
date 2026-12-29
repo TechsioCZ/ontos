@@ -307,7 +307,7 @@ describe('Template revisions: identity, activation, single administrator (#1398)
           optionalPlaceholders: _optional,
           requiredPlaceholders: _required,
           ...rest
-        } = Schema.encodeSync(TemplateUseAuditSchema)(view);
+        } = yield* Schema.encodeEffect(TemplateUseAuditSchema)(view);
         const serialized = JSON.stringify(rest);
         expect(serialized).not.toContain('FICTIONAL TEST COPY');
         expect(serialized).not.toContain('one_time_code');

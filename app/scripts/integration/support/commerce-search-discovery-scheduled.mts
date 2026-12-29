@@ -54,7 +54,7 @@ interface Input {
   readonly marketId: string;
   readonly ownerBaseUrl: (owner: typeof assortment) => string | URL;
   readonly rankingProductIds: readonly string[];
-  readonly signBuyer: (owner: typeof assortment, legalEntity: boolean) => Effect.Effect<Redacted.Redacted, unknown>;
+  readonly signBuyer: (owner: typeof assortment, legalEntity: boolean) => Effect.Effect<Redacted.Redacted, Error>;
   readonly storefrontAppId: string;
   readonly storefrontRegistrationId: string;
   readonly tenantId: string;

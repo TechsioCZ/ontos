@@ -527,21 +527,21 @@ it.effect('a disabled lookup never reads or replaces an active panel', () =>
 
 it.effect('only a current-tenant exact record is ready; forbidden, missing and unavailable are truthful', () =>
   Effect.gen(function* truthfulFailures() {
-    const forbidden = Schema.decodeUnknownSync(ReadProjectForbiddenProblemSchema)({
+    const forbidden = yield* Schema.decodeUnknownEffect(ReadProjectForbiddenProblemSchema)({
       _tag: 'ReadProjectForbiddenProblem',
       detail: 'Denied',
       status: 403,
       title: 'Forbidden',
       type: 'about:blank',
     });
-    const notFound = Schema.decodeUnknownSync(ReadProjectNotFoundProblemSchema)({
+    const notFound = yield* Schema.decodeUnknownEffect(ReadProjectNotFoundProblemSchema)({
       _tag: 'ReadProjectNotFoundProblem',
       detail: 'Not found',
       status: 404,
       title: 'Not found',
       type: 'about:blank',
     });
-    const unavailable = Schema.decodeUnknownSync(ReadProjectUnavailableProblemSchema)({
+    const unavailable = yield* Schema.decodeUnknownEffect(ReadProjectUnavailableProblemSchema)({
       _tag: 'ReadProjectUnavailableProblem',
       detail: 'Unavailable',
       retryable: true,

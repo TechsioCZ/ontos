@@ -262,7 +262,7 @@ describe('Validate Price Group Compatibility governed Read', () => {
       ] as const;
 
       for (const [operationAt, decision] of cases) {
-        const boundaryInput = Schema.decodeUnknownSync(ValidatePriceGroupCompatibilityRequestSchema)({
+        const boundaryInput = yield* Schema.decodeUnknownEffect(ValidatePriceGroupCompatibilityRequestSchema)({
           ...inputWithExpected,
           trustedOperationAt: operationAt,
         });
@@ -289,7 +289,7 @@ describe('Validate Price Group Compatibility governed Read', () => {
         if (instant === null) {
           continue;
         }
-        const boundaryInput = Schema.decodeUnknownSync(ValidatePriceGroupCompatibilityRequestSchema)({
+        const boundaryInput = yield* Schema.decodeUnknownEffect(ValidatePriceGroupCompatibilityRequestSchema)({
           ...inputWithExpected,
           trustedOperationAt: instant,
         });

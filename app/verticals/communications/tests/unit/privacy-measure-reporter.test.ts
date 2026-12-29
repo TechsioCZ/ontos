@@ -52,81 +52,81 @@ const fields: OutboxWorkerHandlerContext = {
   topic: 'privacy.measure.dispatched',
   workerKey: 'communications.core.receive-privacy-measure',
 };
-const transport = Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer);
+const transport = Layer.merge(NodeCrypto.layer, FetchHttpClient.layer);
 const report = (context: OutboxWorkerHandlerContext) =>
-  privacyMeasureReporterService().pipe(
-    Effect.flatMap((service) => service.report(handoff, 1, context)),
-    Effect.provide(transport),
+  privacyMeasureReporterService().pipe(Effect.flatMap((service) => service.report(handoff, 1, context)));
+
+it.layer(transport)((suite) => {
+  suite.effect(
+    'refuses, without any call, a caller-built context and a delivery with no original dispatch invocation',
+    () =>
+      Effect.gen(function* refused() {
+        const callerBuilt = yield* Effect.flip(report(fields));
+        expect(callerBuilt).toMatchObject({ code: 'privacy_measure_context_invalid', retryable: false });
+        const { originatorInvocationId: _originator, ...withoutOriginator } = fields;
+        const orphan = yield* Effect.flip(report(attestOutboxWorkerHandlerContext(withoutOriginator)));
+        expect(orphan).toMatchObject({ code: 'privacy_measure_context_invalid', retryable: false });
+      }),
   );
 
-it.effect('refuses, without any call, a caller-built context and a delivery with no original dispatch invocation', () =>
-  Effect.gen(function* refused() {
-    const callerBuilt = yield* Effect.flip(report(fields));
-    expect(callerBuilt).toMatchObject({ code: 'privacy_measure_context_invalid', retryable: false });
-    const { originatorInvocationId: _originator, ...withoutOriginator } = fields;
-    const orphan = yield* Effect.flip(report(attestOutboxWorkerHandlerContext(withoutOriginator)));
-    expect(orphan).toMatchObject({ code: 'privacy_measure_context_invalid', retryable: false });
-  }),
-);
-
-it.effect('fails retryably, never silently, when the Composition does not provide the report operation', () =>
-  Effect.gen(function* unprovided() {
-    // outside Core's execution lease the requirement cannot resolve: the delivery must fail and be retried, not complete
-    const failed = yield* Effect.flip(report(attestOutboxWorkerHandlerContext(fields)));
-    expect(failed).toMatchObject({ code: 'privacy_measure_report_unavailable', retryable: true });
-  }),
-);
-
-const continuationFields: OutboxWorkerHandlerContext = {
-  ...fields,
-  claimId: 'continuation-claim-1',
-  deliveryId: 'continuation-delivery-1',
-  producerModuleKey: 'communications.core',
-  topic: 'communications.core.owner-execution-evidence-recorded.v1',
-  workerKey: 'communications.core.report-privacy-owner-outcome',
-};
-const continuationPayload = Schema.decodeUnknownSync(PrivacyDispatchContinuationPayloadSchema)({
-  attempt: 2,
-  dispatchInvocationId: '00000000-0000-4000-8000-0000000000b1',
-  measureId: handoff.measureId,
-  taskId: handoff.taskId,
-});
-const reportRecorded = (context: OutboxWorkerHandlerContext) =>
-  privacyMeasureReporterService().pipe(
-    Effect.flatMap((service) => service.reportRecorded(continuationPayload, context)),
-    Effect.provide(transport),
+  suite.effect('fails retryably, never silently, when the Composition does not provide the report operation', () =>
+    Effect.gen(function* unprovided() {
+      // outside Core's execution lease the requirement cannot resolve: the delivery must fail and be retried, not complete
+      const failed = yield* Effect.flip(report(attestOutboxWorkerHandlerContext(fields)));
+      expect(failed).toMatchObject({ code: 'privacy_measure_report_unavailable', retryable: true });
+    }),
   );
 
-it.effect('reports a later human-recorded confirmation only from a native claimed continuation delivery', () =>
-  Effect.gen(function* continuationReport() {
-    // a caller-built context never reaches the gateway
-    expect(yield* Effect.flip(reportRecorded(continuationFields))).toMatchObject({
-      code: 'privacy_measure_context_invalid',
-      retryable: false,
-    });
-    // outside Core's execution lease the continuation requirement cannot resolve: retried, never dropped or completed
-    expect(yield* Effect.flip(reportRecorded(attestOutboxWorkerHandlerContext(continuationFields)))).toMatchObject({
-      code: 'privacy_measure_report_unavailable',
+  const continuationFields: OutboxWorkerHandlerContext = {
+    ...fields,
+    claimId: 'continuation-claim-1',
+    deliveryId: 'continuation-delivery-1',
+    producerModuleKey: 'communications.core',
+    topic: 'communications.core.owner-execution-evidence-recorded.v1',
+    workerKey: 'communications.core.report-privacy-owner-outcome',
+  };
+  const continuationPayload = Schema.decodeUnknownSync(PrivacyDispatchContinuationPayloadSchema)({
+    attempt: 2,
+    dispatchInvocationId: '00000000-0000-4000-8000-0000000000b1',
+    measureId: handoff.measureId,
+    taskId: handoff.taskId,
+  });
+  const reportRecorded = (context: OutboxWorkerHandlerContext) =>
+    privacyMeasureReporterService().pipe(
+      Effect.flatMap((service) => service.reportRecorded(continuationPayload, context)),
+    );
+
+  suite.effect('reports a later human-recorded confirmation only from a native claimed continuation delivery', () =>
+    Effect.gen(function* continuationReport() {
+      // a caller-built context never reaches the gateway
+      expect(yield* Effect.flip(reportRecorded(continuationFields))).toMatchObject({
+        code: 'privacy_measure_context_invalid',
+        retryable: false,
+      });
+      // outside Core's execution lease the continuation requirement cannot resolve: retried, never dropped or completed
+      expect(yield* Effect.flip(reportRecorded(attestOutboxWorkerHandlerContext(continuationFields)))).toMatchObject({
+        code: 'privacy_measure_report_unavailable',
+        retryable: true,
+      });
+    }),
+  );
+
+  it('R1: a Privacy conflict for the reported attempt is a non-retryable, honest failure; an outage stays retryable', () => {
+    // Privacy's published answer for a state that contradicts the report (another receipt already held for the attempt)
+    const conflict = gatewayFailure({
+      _tag: 'RecordOwnerExecutionOutcomeActionUnavailableProblem',
+      code: 'privacy_operation_conflict',
       retryable: true,
+      status: 503,
     });
-  }),
-);
-
-it('R1: a Privacy conflict for the reported attempt is a non-retryable, honest failure; an outage stays retryable', () => {
-  // Privacy's published answer for a state that contradicts the report (another receipt already held for the attempt)
-  const conflict = gatewayFailure({
-    _tag: 'RecordOwnerExecutionOutcomeActionUnavailableProblem',
-    code: 'privacy_operation_conflict',
-    retryable: true,
-    status: 503,
+    expect(conflict).toMatchObject({ code: 'privacy_measure_report_conflict', retryable: false });
+    const outage = gatewayFailure({
+      _tag: 'RecordOwnerExecutionOutcomeActionUnavailableProblem',
+      code: 'privacy_operation_persistence_unavailable',
+      retryable: true,
+      status: 503,
+    });
+    expect(outage).toMatchObject({ code: 'privacy_measure_report_unavailable', retryable: true });
+    expect(gatewayFailure(new Error('fictional transport failure'))).toMatchObject({ retryable: true });
   });
-  expect(conflict).toMatchObject({ code: 'privacy_measure_report_conflict', retryable: false });
-  const outage = gatewayFailure({
-    _tag: 'RecordOwnerExecutionOutcomeActionUnavailableProblem',
-    code: 'privacy_operation_persistence_unavailable',
-    retryable: true,
-    status: 503,
-  });
-  expect(outage).toMatchObject({ code: 'privacy_measure_report_unavailable', retryable: true });
-  expect(gatewayFailure(new Error('fictional transport failure'))).toMatchObject({ retryable: true });
 });

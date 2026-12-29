@@ -23,7 +23,9 @@ const serveSequence = (
   requests: readonly (readonly [string, RequestInit])[],
 ) =>
   Effect.gen(function* sequence() {
-    const run = yield* FiberSet.makeRuntimePromise<GuardServices>();
+    const run = yield* FiberSet.makeRuntimePromise<GuardServices>().pipe(
+      Effect.provideContext(yield* Layer.build(world.layer)),
+    );
     const rendered: string[] = [];
     const app = new Hono();
     app.use('*', async (context, next) => Option.getOrUndefined(await run(guardStorefrontRequest(context, next))));
@@ -69,7 +71,7 @@ const serveSequence = (
       answers.push({ body: yield* Effect.promise(() => response.text()), response });
     }
     return { answers, rendered };
-  }).pipe(Effect.provide(world.layer));
+  });
 
 /** The Content owner answers the first read as published and every later read as `later`. */
 const ownerThat = (later: () => Response) => {
@@ -227,9 +229,10 @@ const expectStockRestated = (
 it.effect('states a new name and price at the same canonical address, with no redirect', () => {
   const world = productWorld({ languages: ['cs'], uses: [] });
   return Effect.gen(function* restated() {
-    const before = yield* shownPage(world);
+    const services = yield* Layer.build(world.layer);
+    const before = yield* shownPage(world).pipe(Effect.provideContext(services));
     world.restate({ amount: '999.00', name: 'Aku šroubovák', stock: 'UNAVAILABLE' });
-    const after = yield* shownPage(world);
+    const after = yield* shownPage(world).pipe(Effect.provideContext(services));
     expect(after?.product?.name).toBe('Aku šroubovák cs');
     expect(after?.product?.purchase?.price).toMatchObject({ amount: '999.00' });
     expectStockRestated(before, after);
@@ -242,19 +245,20 @@ it.effect('states a new name and price at the same canonical address, with no re
     expect(productEntryOf(after)).toMatchObject({ name: 'Aku šroubovák cs', url: after?.head.canonical });
     expect(JSON.stringify(after?.head)).not.toContain('Vrtačka cs');
     expect(JSON.stringify(after?.head)).not.toContain('Offer');
-  }).pipe(Effect.provide(world.layer));
+  });
 });
 
 // D2-F22: after a move, canonical, Open Graph, structured data and alternates all name the new address only
 it.effect('states a moved Product address in Open Graph and structured data as in the canonical', () => {
   const world = productWorld({ languages: ['cs', 'en'], movedTo: 'aku-sroubovak', uses: [] });
   return Effect.gen(function* moved() {
-    const page = yield* shownPage(world);
+    const services = yield* Layer.build(world.layer);
+    const page = yield* shownPage(world).pipe(Effect.provideContext(services));
     const canonical = `https://shop.example.test${world.productPath}`;
     expect(page?.head.canonical).toBe(canonical);
     expect(page?.head.openGraph?.url).toBe(canonical);
     expect(productEntryOf(page)).toMatchObject({ url: canonical });
     expect(page?.head.alternates.map(({ href }) => href)).toContain(canonical);
     expect(JSON.stringify(page?.head)).not.toContain('aku-vrtacka');
-  }).pipe(Effect.provide(world.layer));
+  });
 });

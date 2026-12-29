@@ -30,7 +30,6 @@ import { feedItemsOf, textOf } from '../../support/xml-wellformed.ts';
 
 const sel = (n: number, patch: Partial<Parameters<typeof selectionOf>[0]> = {}) =>
   selectionOf({ variantId: uuid(200 + n), ...patch });
-const identity = (selection: ReturnType<typeof sel>) => identityOf(selection).pipe(Effect.provide(digestLayer));
 const held = (id: OfferIdentity, targetId: string = target) => ({
   externalId: id.externalId,
   identityKey: id.identityKey,
@@ -54,10 +53,10 @@ describe('Receiver semantics are recorded as documented or not (#1733)', () => {
   });
 });
 
-describe('Which offers a new document adds, keeps and ends (#1733)', () => {
-  it.effect('keeps the id of an offer whose price, name or stock changed and ends nothing', () =>
+it.layer(digestLayer)('Which offers a new document adds, keeps and ends (#1733)', (suite) => {
+  suite.effect('keeps the id of an offer whose price, name or stock changed and ends nothing', () =>
     Effect.gen(function* update() {
-      const before = yield* identity(sel(1));
+      const before = yield* identityOf(sel(1));
       const first = yield* runFeed(heureka, [offer(sel(1))]);
       const updated = yield* runFeed(heureka, [offer(sel(1), { price: '199.00' })], { held: [held(before)] });
       expect(ids(documentOf(updated))).toEqual(ids(documentOf(first)));
@@ -66,21 +65,23 @@ describe('Which offers a new document adds, keeps and ends (#1733)', () => {
     }),
   );
 
-  it.effect('ends an offer that is gone from a proven-complete inventory, with its cause, and lists it no more', () =>
-    Effect.gen(function* removal() {
-      const gone = yield* identity(sel(1));
-      const stays = yield* identity(sel(2));
-      const result = yield* runFeed(heureka, [offer(sel(2))], { held: [held(gone), held(stays)] });
-      expect(builtOf(result).report.changes.ended).toEqual([
-        { cause: 'NOT_IN_COMPLETE_INVENTORY', externalId: gone.externalId, identityKey: gone.identityKey },
-      ]);
-      expect(ids(documentOf(result))).toEqual([stays.externalId]);
-    }),
+  suite.effect(
+    'ends an offer that is gone from a proven-complete inventory, with its cause, and lists it no more',
+    () =>
+      Effect.gen(function* removal() {
+        const gone = yield* identityOf(sel(1));
+        const stays = yield* identityOf(sel(2));
+        const result = yield* runFeed(heureka, [offer(sel(2))], { held: [held(gone), held(stays)] });
+        expect(builtOf(result).report.changes.ended).toEqual([
+          { cause: 'NOT_IN_COMPLETE_INVENTORY', externalId: gone.externalId, identityKey: gone.identityKey },
+        ]);
+        expect(ids(documentOf(result))).toEqual([stays.externalId]);
+      }),
   );
 
-  it.effect('gives the cause when an owner or the Tenant ends an offer, and when the format cannot carry it', () =>
+  suite.effect('gives the cause when an owner or the Tenant ends an offer, and when the format cannot carry it', () =>
     Effect.gen(function* causes() {
-      const [owner, tenant, format] = yield* Effect.all([identity(sel(1)), identity(sel(2)), identity(sel(3))], {
+      const [owner, tenant, format] = yield* Effect.all([identityOf(sel(1)), identityOf(sel(2)), identityOf(sel(3))], {
         concurrency: 3,
       });
       const result = yield* runFeed(
@@ -106,10 +107,10 @@ describe('Which offers a new document adds, keeps and ends (#1733)', () => {
     }),
   );
 
-  it.effect('treats a pack that changed from 10 to 8 as a new offer, ends the old one and names its successor', () =>
+  suite.effect('treats a pack that changed from 10 to 8 as a new offer, ends the old one and names its successor', () =>
     Effect.gen(function* material() {
-      const old = yield* identity(pack(10));
-      const next = yield* identity(pack(8));
+      const old = yield* identityOf(pack(10));
+      const next = yield* identityOf(pack(8));
       expect(next.externalId).not.toBe(old.externalId);
       const result = yield* runFeed(heureka, [offer(pack(8))], { held: [held(old)] });
       expect(builtOf(result).report.changes).toEqual({
@@ -129,19 +130,19 @@ describe('Which offers a new document adds, keeps and ends (#1733)', () => {
     }),
   );
 
-  it.effect("does not end an offer of another target and keeps a target out of another target's changes", () =>
+  suite.effect("does not end an offer of another target and keeps a target out of another target's changes", () =>
     Effect.gen(function* targets() {
-      const mine = yield* identity(sel(1));
-      const theirs = yield* identity(sel(2));
+      const mine = yield* identityOf(sel(1));
+      const theirs = yield* identityOf(sel(2));
       const result = yield* runFeed(heureka, [offer(sel(1))], { held: [held(mine), held(theirs, otherTarget)] });
       expect(builtOf(result).report.changes.ended).toEqual([]);
       expect(builtOf(result).report.changes.retained).toEqual([mine.identityKey]);
     }),
   );
 
-  it.effect('excludes an offer from one target only: another target of the Tenant keeps listing it', () =>
+  suite.effect('excludes an offer from one target only: another target of the Tenant keeps listing it', () =>
     Effect.gen(function* oneTarget() {
-      const excluded = yield* identity(sel(1));
+      const excluded = yield* identityOf(sel(1));
       const offers = [offer(sel(1)), offer(sel(2))];
       const withExclusion = yield* runFeed(heureka, offers, {
         entries: [{ kind: 'EXCLUSION', subjectKey: selectionPartOfKey(excluded.identityKey), value: {} }],
@@ -155,8 +156,8 @@ describe('Which offers a new document adds, keeps and ends (#1733)', () => {
   );
 });
 
-describe('No document means no change (#1733)', () => {
-  it.effect('ends nothing when the inventory dropped from 100 to 30 because the traversal was incomplete', () =>
+it.layer(digestLayer)('No document means no change (#1733)', (suite) => {
+  suite.effect('ends nothing when the inventory dropped from 100 to 30 because the traversal was incomplete', () =>
     Effect.gen(function* incomplete() {
       const many = Array.from({ length: 30 }, (_unused, index) => offer(sel(index)));
       for (const world of [
@@ -170,9 +171,9 @@ describe('No document means no change (#1733)', () => {
     }),
   );
 
-  it.effect('never issues an empty full document, so no recipient can read one as "remove everything"', () =>
+  suite.effect('never issues an empty full document, so no recipient can read one as "remove everything"', () =>
     Effect.gen(function* empty() {
-      const previous = yield* identity(sel(1));
+      const previous = yield* identityOf(sel(1));
       const result = yield* runFeed(heureka, [], { held: [held(previous)] });
       const stopped = stoppedOf(result);
       expect(stopped.reason).toBe('NO_ELIGIBLE_ITEMS');

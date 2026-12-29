@@ -1,7 +1,7 @@
 import { getReadServiceFactory } from '@app/core-runtime/testing/reads';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { SourceSyncProcessingPolicySchema } from '@app/privacy-contracts/domain/source-sync-processing-policy';
 import { sourceProcessingEligibilityRead } from '../../src/api/source-processing-eligibility.read.ts';
@@ -44,19 +44,22 @@ it.effect(
   () => {
     const { layer, statements } = makeSourceSyncProcessingFixture(scope, at, policy);
     return Effect.gen(function* registeredFactory() {
-      const executor = yield* testCoreDatabase;
-      const actual = yield* executor.transaction((transaction) =>
-        Effect.gen(function* nativeScopedFactory() {
-          const { scoped } = yield* installOperationalScopeAt(transaction, scope, APP_DATABASE_IDENTITY_ENROLLMENT);
-          expect('execute' in scoped).toBe(false);
-          return yield* getReadServiceFactory(sourceProcessingEligibilityRead)(scoped, scope, 'offline-composition');
-        }),
-      );
+      const database = yield* Layer.build(layer);
+      const executor = yield* testCoreDatabase.pipe(Effect.provideContext(database));
+      const actual = yield* executor
+        .transaction((transaction) =>
+          Effect.gen(function* nativeScopedFactory() {
+            const { scoped } = yield* installOperationalScopeAt(transaction, scope, APP_DATABASE_IDENTITY_ENROLLMENT);
+            expect('execute' in scoped).toBe(false);
+            return yield* getReadServiceFactory(sourceProcessingEligibilityRead)(scoped, scope, 'offline-composition');
+          }),
+        )
+        .pipe(Effect.provideContext(database));
       expect(actual.sourceSync?.policy).toEqual(policy);
       const query = statements.find(({ parameters }) => parameters.includes('akros-symmy-source-sync-v3'));
       expect(query?.parameters).toContain(scope.tenantId);
       expect(query?.parameters).toContain(scope.legalEntityId);
       expect(query?.parameters).toContain('akros-symmy-source-sync-v3');
-    }).pipe(Effect.provide(layer));
+    });
   },
 );

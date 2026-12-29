@@ -252,9 +252,9 @@ describe('Inventory physical effect Actions and workers', () => {
           }),
       };
       const fanout = {
-        forEachScope: (
+        forEachScope: <E, R>(
           _context: OutboxWorkerHandlerContext,
-          observe: (scope: OutboxWorkerLegalEntityScope) => Effect.Effect<void, unknown, unknown>,
+          observe: (scope: OutboxWorkerLegalEntityScope) => Effect.Effect<void, E, R>,
         ) => observe(workerScope),
       };
       yield* handleExecuteStockIssue({ request: requestFor('ISSUE') }, workerContext('ISSUE')).pipe(
@@ -291,9 +291,9 @@ describe('Inventory physical effect Actions and workers', () => {
         };
         const services = { execute: () => Effect.succeed(appliedFor(kind)) };
         const fanout = {
-          forEachScope: (
+          forEachScope: <E, R>(
             _context: OutboxWorkerHandlerContext,
-            observe: (scope: OutboxWorkerLegalEntityScope) => Effect.Effect<void, unknown, unknown>,
+            observe: (scope: OutboxWorkerLegalEntityScope) => Effect.Effect<void, E, R>,
           ) => observe(publishingScope),
         };
         const worker = handle({ request: requestFor(kind) }, workerContext(kind)).pipe(

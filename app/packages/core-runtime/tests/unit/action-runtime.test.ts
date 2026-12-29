@@ -1423,7 +1423,7 @@ it.effect(
 );
 
 const capturedLogs = (entries: string[]) =>
-  Logger.layer([
+  new Set([
     Logger.make((options) => {
       entries.push(JSON.stringify(Logger.formatStructured.log(options)));
     }),
@@ -1486,8 +1486,7 @@ it.effect('a synchronous throw inside the owner overlay is unavailable with one 
         registration: registration(),
         transport: transport('owner-sync-throw'),
       }),
-      // @effect-diagnostics-next-line strictEffectProvide:off -- Test-owned diagnostic logger capture.
-    ).pipe(Effect.provide(capturedLogs(entries)));
+    ).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLogs(entries)));
     expect(Schema.is(ActionPermissionCheckError)(failure)).toBe(true);
     expect(failure).toMatchObject({ code: 'action_permission_check_failed' });
     expect(harness.gateCounts().handlerResolutionCount).toBe(0);
@@ -1512,8 +1511,7 @@ it.effect('an owner answer outside the contract is unavailable with one warning 
         registration: registration(),
         transport: transport('owner-odd-warning'),
       }),
-      // @effect-diagnostics-next-line strictEffectProvide:off -- Test-owned diagnostic logger capture.
-    ).pipe(Effect.provide(capturedLogs(entries)));
+    ).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLogs(entries)));
     const warning = entries.find((entry) => entry.includes('Owner authorization answer outside the contract'));
     expect(warning).toContain('"answerKind":"object"');
     expect(warning).toContain('"capabilityKey":');
@@ -1567,8 +1565,7 @@ it.effect('writes one refusal warning with the refusing check and no payload val
         registration: registration(),
         transport: transport('refusal-warning'),
       }),
-      // @effect-diagnostics-next-line strictEffectProvide:off -- Test-owned diagnostic logger capture.
-    ).pipe(Effect.provide(capturedLogs(entries)));
+    ).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLogs(entries)));
     const warnings = entries.filter((entry) => entry.includes('Action refused'));
     expect(warnings).toHaveLength(1);
     const [warning] = warnings;
@@ -1633,8 +1630,7 @@ it.effect('a propose request to a result-only endpoint is refused without naming
         registration: registration(),
         transport: { ...transport('propose-result-only'), intent: 'propose' as const },
       }),
-      // @effect-diagnostics-next-line strictEffectProvide:off -- Test-owned diagnostic logger capture.
-    ).pipe(Effect.provide(capturedLogs(entries)));
+    ).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLogs(entries)));
     expect(Schema.is(ActionPermissionDenied)(failure)).toBe(true);
     expect(failure).toMatchObject({ code: 'action_permission_denied' });
     const warning = entries.find((entry) => entry.includes('Action refused'));

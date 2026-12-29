@@ -1,4 +1,3 @@
-// @effect-diagnostics strictEffectProvide:off -- Test-owned logger capture entrypoint; expires: 2026-12-31.
 import { Effect, Logger, Redacted, Schema } from 'effect';
 import { FetchHttpClient, Headers, HttpServerResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -199,7 +198,7 @@ it.effect(
         { _tag: 'AuthenticationProblem' as const, status: 401 as const },
         { _tag: 'UnavailableProblem' as const, status: 503 as const },
       ];
-      const capture = Logger.layer([
+      const capture = new Set([
         Logger.make((options) => {
           logEntries.push(JSON.stringify(Logger.formatStructured.log(options)));
         }),
@@ -227,7 +226,7 @@ it.effect(
                 runtimeCalls += 1;
               }),
             ),
-            Effect.provide(capture),
+            Effect.provideService(Logger.CurrentLoggers, capture),
           ),
         ),
         { concurrency: 1 },

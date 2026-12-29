@@ -1,7 +1,7 @@
 import { PaymentTermDefinitionSnapshotSchema } from '@app/payment-term-catalog-contracts/payment-term';
 import type { PaymentTermDefinitionSnapshot } from '@app/payment-term-catalog-contracts/payment-term';
 import type { PaymentTermRef } from '@app/payment-term-catalog-contracts/resources/payment-term';
-import { Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Schema } from 'effect';
 
 import type { PaymentPurchasingContext } from '../../shared/domain/applicability-purchasing-context.ts';
 import type { PaymentCodCarrier, PaymentGatewayAccountBinding } from '../../shared/domain/payment-execution-binding.ts';
@@ -228,13 +228,13 @@ export const applicabilityOwnerEvidenceFixture = (script: ApplicabilityOwnerEvid
         : Effect.succeed(answer);
     },
   };
-  const layer = Layer.mergeAll(
-    Layer.succeed(PaymentTermEvidencePort, termEvidence),
-    Layer.succeed(GatewayBindingPort, () => gateway),
-    Layer.succeed(DeliveryCapabilityPort, delivery),
-    Layer.succeed(PickupCapabilityPort, pickup),
+  const context = Context.mergeAll(
+    Context.make(PaymentTermEvidencePort, termEvidence),
+    Context.make(GatewayBindingPort, () => gateway),
+    Context.make(DeliveryCapabilityPort, delivery),
+    Context.make(PickupCapabilityPort, pickup),
   );
-  return { calls, gateway, layer };
+  return { calls, context, gateway };
 };
 
 export const GOPAY_PRODUCTION: PaymentGatewayAccountBinding = {

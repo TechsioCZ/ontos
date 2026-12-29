@@ -1,4 +1,4 @@
-import { Effect, Ref, Schema } from 'effect';
+import { Layer, Effect, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -8,7 +8,7 @@ import type { AxisFixture } from './axis-fixture.mts';
 import { cleanAxisRun, emptyPopulation, newLedger } from './axis-seed.mts';
 import type { AxisRun } from './axis-seed.mts';
 import { StorefrontClientFileSchema } from './config.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The axis run's cleanup against a scripted Catalog: every guest grant it recorded is revoked at revision 2, every
@@ -116,8 +116,9 @@ const clean = (refuseVariant: boolean) => {
     return Response.json({ revision: retired.expectedRevision + 1, unit: retired.unitRef });
   };
   return Effect.gen(function* exercise() {
+    const services = yield* Layer.build(Layer.merge(FetchHttpClient.layer, SecureRandom.layerWebCrypto));
     const session = {
-      client: yield* openShellClient(shellOrigin),
+      client: yield* openShellClient(shellOrigin).pipe(Effect.provideContext(services)),
       compositionRevision,
       email: 'owner@example.invalid',
       principalId: 'owner',
@@ -135,7 +136,7 @@ const clean = (refuseVariant: boolean) => {
       { revision: yield* Ref.make(1), unitRef: unitRef(31) },
     ]);
     const state: AxisRun = {
-      client: Schema.decodeUnknownSync(StorefrontClientFileSchema)({
+      client: yield* Schema.decodeUnknownEffect(StorefrontClientFileSchema)({
         clientId: id(43),
         marketId: id(40),
         secret: 'unused',
@@ -148,14 +149,12 @@ const clean = (refuseVariant: boolean) => {
       run: { runId: id(50), session },
       token: 'zkabcdefghij',
     };
-    yield* cleanAxisRun(state);
+    yield* cleanAxisRun(state).pipe(Effect.provideContext(services));
     const checks = yield* (yield* ProofRecorder).checks;
     return { bodies, checks: checks.map(({ phase, step, verdict }) => [phase, step, verdict]) };
   }).pipe(
-    Effect.provide(FetchHttpClient.layer),
     Effect.provideService(FetchHttpClient.Fetch, send),
-    Effect.provide(ProofRecorderLive),
-    Effect.provide(SecureRandom.layerWebCrypto),
+    Effect.provideServiceEffect(ProofRecorder, proofRecorder),
   );
 };
 
@@ -171,7 +170,9 @@ it.effect(
         ['cleanup', `axis: retire Unit ${id(31)}`, 'PASS'],
       ]);
       const [revoke] = bodies.get('govern-discovery-authority') ?? [];
-      const { changes } = Schema.decodeUnknownSync(Revoked)(Schema.decodeUnknownSync(Body)(revoke ?? ''));
+      const { changes } = yield* Schema.decodeUnknownEffect(Revoked)(
+        yield* Schema.decodeUnknownEffect(Body)(revoke ?? ''),
+      );
       expect(
         changes.map(({ decision, expectedRevision }) => [
           decision.grantId,
@@ -185,7 +186,8 @@ it.effect(
       ]);
       const [variant] = bodies.get('retire-variant') ?? [];
       expect(
-        Schema.decodeUnknownSync(Retired)(Schema.decodeUnknownSync(Body)(variant ?? '')).expectedVariantRevision,
+        (yield* Schema.decodeUnknownEffect(Retired)(yield* Schema.decodeUnknownEffect(Body)(variant ?? '')))
+          .expectedVariantRevision,
       ).toBe(4);
       expect(
         (bodies.get('retire-configuration-unit') ?? []).map(

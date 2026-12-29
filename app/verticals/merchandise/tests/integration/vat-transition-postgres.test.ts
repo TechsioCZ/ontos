@@ -156,7 +156,7 @@ const changePrice = Effect.fn('VatTransition.changePrice')(function* changePrice
   },
   expectedRevision: number,
 ) {
-  const payload = Schema.decodeUnknownSync(MerchandiseCommandPayloadSchema)({
+  const payload = yield* Schema.decodeUnknownEffect(MerchandiseCommandPayloadSchema)({
     command: { _tag: 'ChangePrice', id: 'p1', priceMinor: 1100 },
     expectedRevision,
   });
@@ -183,20 +183,20 @@ const placeOrder = Effect.fn('VatTransition.placeOrder')(function* placeOrder(
   clientRequestId: string,
   expectedRevision: number,
 ) {
-  const { command } = Schema.decodeUnknownSync(Schema.Struct({ command: Schema.Record(Schema.String, Schema.Json) }))(
-    entry.command,
-  );
+  const { command } = yield* Schema.decodeUnknownEffect(
+    Schema.Struct({ command: Schema.Record(Schema.String, Schema.Json) }),
+  )(entry.command);
   // Net first: each line now states the net contained in the gross unit price it was placed at before.
-  const lines = Schema.decodeUnknownSync(Schema.Array(Schema.Record(Schema.String, Schema.Json)))(command['lines']).map(
-    (line, index) => ({
-      ...line,
-      expectedUnitPriceMinor: netOfGrossMinor(
-        Schema.decodeUnknownSync(Schema.Number)(line['expectedUnitPriceMinor']),
-        entry.document.lines[index]?.vatRate ?? 0,
-      ),
-    }),
-  );
-  const payload = Schema.decodeUnknownSync(MerchandiseCommandPayloadSchema)({
+  const lines = (yield* Schema.decodeUnknownEffect(Schema.Array(Schema.Record(Schema.String, Schema.Json)))(
+    command['lines'],
+  )).map((line, index) => ({
+    ...line,
+    expectedUnitPriceMinor: netOfGrossMinor(
+      Schema.decodeUnknownSync(Schema.Number)(line['expectedUnitPriceMinor']),
+      entry.document.lines[index]?.vatRate ?? 0,
+    ),
+  }));
+  const payload = yield* Schema.decodeUnknownEffect(MerchandiseCommandPayloadSchema)({
     command: { ...command, clientRequestId, lines },
     expectedRevision,
   });
@@ -213,7 +213,9 @@ const placeOrder = Effect.fn('VatTransition.placeOrder')(function* placeOrder(
   const order = Predicate.hasProperty(result, 'storefrontOrder') ? result.storefrontOrder : undefined;
   return order === undefined
     ? undefined
-    : Schema.encodeSync(StorefrontOrderResultSchema)(Schema.decodeUnknownSync(StorefrontOrderResultSchema)(order));
+    : yield* Schema.encodeEffect(StorefrontOrderResultSchema)(
+        yield* Schema.decodeUnknownEffect(StorefrontOrderResultSchema)(order),
+      );
 });
 
 /** How far {@link laterClock} runs ahead of the real clock. */
@@ -273,6 +275,7 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
           moduleId: 'demo.merchandise',
           ownerFixtureRetention: 'retain-complete-context',
         }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, merchandiseRegistration));
+        const readServices = yield* Layer.build(native.layer);
         const company = { legalEntityId: native.principal.legalEntityId ?? '', tenantId: native.principal.tenantId };
         // The company's rows exactly as the code before classifications stored them, moved to this company.
         yield* Effect.forEach(
@@ -314,7 +317,7 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
               transport: { correlationId: 'vat-transition' },
             })
             .pipe(
-              Effect.provide(native.layer),
+              Effect.provideContext(readServices),
               Effect.provideService(AccessDecisionGate, gate.accessDecision),
               Effect.provideService(TaxRateSource, source),
             );
@@ -374,7 +377,7 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
         });
         const placed = yield* placeSameOrder(fixture.order, 'vat-transition-order-1');
         expect(placed?.orderNumber).toEqual(
-          Schema.decodeUnknownSync(JsonRecordSchema)(fixture.order.storefrontOrder)['orderNumber'],
+          (yield* Schema.decodeUnknownEffect(JsonRecordSchema)(fixture.order.storefrontOrder))['orderNumber'],
         );
         // A jacket variant sells at 10 623,80 as before; the product with informational variants at its own price.
         const jacket = yield* placeSameOrder(fixture.jacketOrder, 'vat-transition-order-jacket');
@@ -405,7 +408,7 @@ it.layer(nativeServices, { excludeTestServices: true })('VAT classification depl
           'select tax_rates as "taxRates" from demo_merchandise.catalog_heads where tenant_id = $1 and legal_entity_id = $2',
           [company.tenantId, company.legalEntityId],
         );
-        const state = Schema.decodeUnknownSync(CompanyTaxRatesSchema)(synced?.taxRates);
+        const state = yield* Schema.decodeUnknownEffect(CompanyTaxRatesSchema)(synced?.taxRates);
         expect([state.book.fingerprint, state.source, 'heldProductRates' in state]).toEqual([
           'tax:baseline-2024',
           'TAX',

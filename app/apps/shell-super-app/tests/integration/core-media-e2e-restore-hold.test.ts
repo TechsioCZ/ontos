@@ -59,7 +59,7 @@ const reservedOver = Effect.fn('CoreMediaE2e.reservedForHold')(function* reserve
 ) {
   const answer = yield* reserveOverHttp(edge, actor, bytes, { idempotencyKey });
   expect(answer.status).toBe(200);
-  return Schema.decodeUnknownSync(ReservationAnswerSchema)(answer.json).mediaAssetRef.resourceId;
+  return (yield* Schema.decodeUnknownEffect(ReservationAnswerSchema)(answer.json)).mediaAssetRef.resourceId;
 });
 
 const headOf = (edge: ShellEdge, actor: E2eActor, mediaAssetId: string) =>

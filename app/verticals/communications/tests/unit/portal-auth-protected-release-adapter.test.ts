@@ -206,7 +206,7 @@ describe("Communications' adapter of Auth's protected release (#1632, #1633)", (
       const fiber = yield* Effect.forkChild(Effect.flip(release(slow.transport)));
       yield* TestClock.adjust(Duration.seconds(6));
       expect(Predicate.isTagged('ProtectedReleaseUnavailable')(yield* Fiber.join(fiber))).toBe(true);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.live(
@@ -266,24 +266,24 @@ describe("Communications' adapter of Auth's protected release (#1632, #1633)", (
       expect(Predicate.isTagged('ProtectedReleaseUnavailable')(yield* Effect.flip(withoutCall))).toBe(true);
       // the intake Action declares no release requirement (the reconcile worker has no owner call at all, T4-7)
       const intake = actionOwnerCall({
-        ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
           authBindingId: '30000000-0000-4000-8000-000000000004',
           authContextRef: 'fixture:portal-auth-release',
           authenticationNamespaceId: 'core.staff',
           authMethod: 'session',
           principalId: '30000000-0000-4000-8000-000000000003',
           tenantId: FIXTURE_TENANT_ID,
-        }),
+        })),
         correlationId: 'fixture:portal-auth-release',
       });
       const refusedIntake = yield* Effect.flip(release(transport, releaseRequest(), intake));
       expect(Predicate.isTagged('ProtectedReleaseUnavailable')(refusedIntake)).toBe(true);
-      const otherSource = Schema.decodeUnknownSync(CommunicationDecisionRequestSchema)({
+      const otherSource = (yield* Schema.decodeUnknownEffect(CommunicationDecisionRequestSchema)({
         occurrence: { occurrenceId: 'pa-1', revision: 1 },
         purpose: `${AUTH}.portal-auth.reset-password`,
         source: { moduleKey: 'fixture.source' },
         tenantId: FIXTURE_TENANT_ID,
-      }).source.moduleKey;
+      })).source.moduleKey;
       for (const request of [
         releaseRequest('reset-password', { sourceModule: otherSource }),
         releaseRequest('reset-password', { ownerSlots: [] }),

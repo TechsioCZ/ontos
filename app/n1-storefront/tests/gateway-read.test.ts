@@ -1,7 +1,7 @@
 import { createOperation } from "@ontos/storefront-runtime";
 import type { Operation } from "@ontos/storefront-runtime";
 import { describe, expect } from "@rstest/core";
-import { Effect, Fiber, Logger, Schema } from "effect";
+import { Layer, Effect, Fiber, Logger, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { it } from "effect-rstest";
@@ -65,16 +65,18 @@ const scenario = (
       },
     );
   }, calls);
-  const program = readStorefront(
-    config,
-    "/catalog-reads/market-catalog",
-    { at: "2026-11-03T00:00:00Z" },
-    Schema.Struct({ message: Schema.String }),
-    { operation },
-  ).pipe(
-    Effect.provide(FetchHttpClient.layer),
-    Effect.provideService(FetchHttpClient.Fetch, fetch),
-  );
+  const program = Effect.flatMap(Layer.build(FetchHttpClient.layer), (client) =>
+    Effect.provideContext(
+      readStorefront(
+        config,
+        "/catalog-reads/market-catalog",
+        { at: "2026-11-03T00:00:00Z" },
+        Schema.Struct({ message: Schema.String }),
+        { operation },
+      ),
+      client,
+    ),
+  ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
   return { calls, program };
 };
 
@@ -194,7 +196,7 @@ const stalled = async () => await Promise.withResolvers<Response>().promise;
 
 type CapturedReadLog = ReturnType<typeof Logger.formatStructured.log>;
 const collectReadLogs = (logs: CapturedReadLog[]) =>
-  Logger.layer([
+  new Set([
     Logger.make((options) => {
       logs.push(Logger.formatStructured.log(options));
     }),
@@ -208,7 +210,7 @@ describe("governed read timing log", () => {
         const owner = scenario([503, 200]);
         const logs: CapturedReadLog[] = [];
         const fiber = yield* Effect.forkChild(
-          owner.program.pipe(Effect.provide(collectReadLogs(logs))),
+          owner.program.pipe(Effect.provideService(Logger.CurrentLoggers, collectReadLogs(logs))),
         );
         yield* TestClock.adjust("1 second");
         yield* Fiber.join(fiber);
@@ -250,12 +252,12 @@ describe("governed read timing log", () => {
           { operation },
         ).pipe(
           Effect.flip,
-          Effect.provide(FetchHttpClient.layer),
+          Effect.provideContext(yield* Layer.build(FetchHttpClient.layer)),
           Effect.provideService(FetchHttpClient.Fetch, () => {
             started.resolve(null);
             return stalled();
           }),
-          Effect.provide(collectReadLogs(logs)),
+          Effect.provideService(Logger.CurrentLoggers, collectReadLogs(logs)),
           Effect.ensuring(Effect.sync(() => operation.dispose())),
         ),
       );

@@ -164,7 +164,7 @@ const dead = () => Effect.die('reached');
 
 it.effect('refuses the portal session on the workload first hop before any owner or context is asked', () =>
   Effect.gen(function* firstHop() {
-    const claim = Schema.decodeUnknownSync(PurchasePurposeContextRequestSchema)({
+    const claim = yield* Schema.decodeUnknownEffect(PurchasePurposeContextRequestSchema)({
       candidateDigest: 'a'.repeat(64),
       operation: 'PREPARE',
       purpose: 'PURCHASE',
@@ -181,7 +181,7 @@ it.effect('refuses the portal session on the workload first hop before any owner
         tenantId: base.tenantId,
       },
     });
-    const selection = Schema.decodeUnknownSync(AssortmentCatalogSelectionSchema)({
+    const selection = yield* Schema.decodeUnknownEffect(AssortmentCatalogSelectionSchema)({
       configuration: { kind: 'NONE' },
       productRef: ref('commerce.catalog.product'),
       variantKind: 'ATOMIC',
@@ -190,7 +190,9 @@ it.effect('refuses the portal session on the workload first hop before any owner
     const answer = yield* issuePurchaseEligibility(
       {
         claim,
-        contextRef: Schema.decodeUnknownSync(PurchasePurposeContextRefSchema)(`ccc:purchase:${'x'.repeat(40)}`),
+        contextRef: yield* Schema.decodeUnknownEffect(PurchasePurposeContextRefSchema)(
+          `ccc:purchase:${'x'.repeat(40)}`,
+        ),
         selection,
       },
       {

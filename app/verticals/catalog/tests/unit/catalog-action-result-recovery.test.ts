@@ -9,7 +9,7 @@ import {
   TrustedPrincipalContextSchema,
 } from '@app/core-runtime';
 import type { ActionRuntimeService } from '@app/core-runtime';
-import { Effect, Match, Schema } from 'effect';
+import { Effect, Match, Schema, Unify } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { catalogResultSnapshots } from '../../src/database/schema.ts';
@@ -356,14 +356,7 @@ const unitRef = {
   resourceType: 'commerce.catalog.product-unit',
 };
 type RecoveryTransaction = Parameters<typeof recoverCatalogActionResult>[0];
-interface ReceiptCase {
-  readonly actionKey: string;
-  readonly current: Schema.ConstraintDecoder<unknown>;
-  readonly original: object;
-  readonly recover: (tx: RecoveryTransaction) => Effect.Effect<unknown, unknown, ActionRuntime>;
-  readonly response: Schema.ConstraintCodec<unknown, unknown>;
-}
-const receiptCases: readonly ReceiptCase[] = [
+const receiptCases = [
   {
     actionKey: 'commerce.catalog.confirm-variant-combination',
     current: ConfirmVariantCombinationResultSchema,
@@ -406,12 +399,12 @@ for (const receiptCase of receiptCases) {
     service = runtime(() => Effect.fail(committed)),
   ) => {
     const tx = transaction(row);
-    return receiptCase
-      .recover(
+    return Unify.unify(
+      receiptCase.recover(
         // @ts-expect-error The focused transaction only reads immutable owner snapshots.
         tx.tx,
-      )
-      .pipe(Effect.provideService(ActionRuntime, service));
+      ),
+    ).pipe(Effect.provideService(ActionRuntime, service));
   };
   const row = (encodedResult: object) => snapshot({ actionKey: receiptCase.actionKey, encodedResult });
 
@@ -422,8 +415,12 @@ for (const receiptCase of receiptCases) {
         const before = JSON.stringify(stored);
         const expected = { _tag: 'HistoricalReceipt', executionProof: 'NOT_RECORDED', original: receiptCase.original };
         expect(yield* recoverReceipt(stored)).toEqual({ result: expected, status: 'committed' });
-        expect(isDeepStrictEqual(Schema.decodeUnknownSync(receiptCase.response)(expected), expected)).toBe(true);
-        expect(isDeepStrictEqual(Schema.encodeUnknownSync(receiptCase.response)(expected), expected)).toBe(true);
+        expect(isDeepStrictEqual(yield* Schema.decodeUnknownEffect(receiptCase.response)(expected), expected)).toBe(
+          true,
+        );
+        expect(isDeepStrictEqual(yield* Schema.encodeUnknownEffect(receiptCase.response)(expected), expected)).toBe(
+          true,
+        );
         expect(Object.hasOwn(expected.original, 'changed')).toBe(false);
         expect(Object.hasOwn(expected.original, 'variantRevision')).toBe(false);
         expect(JSON.stringify(stored)).toBe(before);
@@ -444,7 +441,9 @@ for (const receiptCase of receiptCases) {
           const result = { ...receiptCase.original, changed };
           const expected = { _tag: 'CurrentReceipt', result };
           expect(yield* recoverReceipt(row(result))).toEqual({ result: expected, status: 'committed' });
-          expect(isDeepStrictEqual(Schema.decodeUnknownSync(receiptCase.response)(expected), expected)).toBe(true);
+          expect(isDeepStrictEqual(yield* Schema.decodeUnknownEffect(receiptCase.response)(expected), expected)).toBe(
+            true,
+          );
           expect(() =>
             Schema.decodeUnknownSync(receiptCase.response)({
               _tag: 'HistoricalReceipt',

@@ -1,5 +1,5 @@
 import { getDocumentCompositionRevision, pinDocumentCompositionRevision } from '@app/shared-contracts';
-import { ConfigProvider, Deferred, Effect, Schema } from 'effect';
+import { Layer, ConfigProvider, Deferred, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -123,9 +123,11 @@ type Bff = ReturnType<typeof makeShellBff>;
 
 /** The next loader of the same document: it may reuse what earlier loaders read. */
 const loadAgain = (bff: Bff, input: Request = request(), configuration = {}) =>
-  loadHomePageModel(input).pipe(
-    Effect.provide(bff.layer),
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(configuration)),
+  Effect.flatMap(Layer.build(bff.layer), (fixtureServices) =>
+    loadHomePageModel(input).pipe(
+      Effect.provideContext(fixtureServices),
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(configuration)),
+    ),
   );
 /** One browser loader against the BFF, without the session and Shell reads an earlier loader kept. */
 const loadModel = (bff: Bff, input: Request = request(), configuration = {}) =>
@@ -324,7 +326,7 @@ it.effect('requires a document reload despite speculative company reads for a st
   Effect.gen(function* staleCompositionStopsOwnerReads() {
     const bff = yield* compositionRefusalAfterCompanyReads(
       Effect.fail(
-        Schema.decodeUnknownSync(ShellReloadRequiredProblemSchema)({
+        yield* Schema.decodeUnknownEffect(ShellReloadRequiredProblemSchema)({
           ...problem,
           _tag: 'ShellReloadRequiredProblem',
           status: 409,
@@ -465,7 +467,7 @@ it.effect('shares one composition, tenant and legal-entity read across concurren
       availableTenants: inTurn<ReturnType<NonNullable<ShellBffScript['availableTenants']>>>(
         Effect.succeed(tenants),
         Effect.fail(
-          Schema.decodeUnknownSync(TenantInternalProblemSchema)({
+          yield* Schema.decodeUnknownEffect(TenantInternalProblemSchema)({
             ...problem,
             _tag: 'TenantInternalProblem',
             status: 500,

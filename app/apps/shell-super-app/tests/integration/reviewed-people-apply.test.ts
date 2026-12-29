@@ -155,7 +155,7 @@ const reviewedRole = Effect.gen(function* reviewedWarehouseRole() {
   const entries = yield* Effect.fromResult(policyReleaseEntries(modules, demoModuleIds));
   const desired = yield* Effect.fromResult(desiredState(entries));
   return yield* Effect.fromOption(Option.fromUndefinedOr(desired.roles.find(({ key }) => key === ROLE_KEY)));
-}).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
+}).pipe(Effect.orDie);
 
 type WireCell = (typeof AccessRoleSchema.Type)['cells'][number];
 /** Core's slot key of a cell as the Shell answers it. */
@@ -176,88 +176,88 @@ const saveStepOf = (role: DesiredRole, roleId: (typeof AccessRoleSchema.Type)['i
     roleKey: role.key,
   });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
-  'the reviewed people apply through the Shell API',
-  (suite) => {
-    suite.effect(
-      'saves a reviewed role only with every confirmation the script computes, as the preview names them',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* reviewedRoleSave() {
-              const handler = yield* shellHandlerFor(accessCase);
-              const role = yield* reviewedRole;
-              const reviewed: ReadonlySet<string> = new Set(REVIEWED_ROLE_CELLS.warehouse);
-              expect(role.cells.length).toBeGreaterThan(0);
-              expect(role.cells.map(slotOf).filter((slot) => !reviewed.has(slot))).toEqual([]);
-              expect(role.confirmations.length).toBeGreaterThan(0);
-              const [companyA] = accessCase.companies;
-              const legalEntityId = AccessCompanyIdSchema.make(companyA ?? '');
+it.layer(Layer.merge(accessAdminTemplateLayer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '300 seconds',
+})('the reviewed people apply through the Shell API', (suite) => {
+  suite.effect(
+    'saves a reviewed role only with every confirmation the script computes, as the preview names them',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* reviewedRoleSave() {
+            const handler = yield* shellHandlerFor(accessCase);
+            const role = yield* reviewedRole;
+            const reviewed: ReadonlySet<string> = new Set(REVIEWED_ROLE_CELLS.warehouse);
+            expect(role.cells.length).toBeGreaterThan(0);
+            expect(role.cells.map(slotOf).filter((slot) => !reviewed.has(slot))).toEqual([]);
+            expect(role.confirmations.length).toBeGreaterThan(0);
+            const [companyA] = accessCase.companies;
+            const legalEntityId = AccessCompanyIdSchema.make(companyA ?? '');
 
-              const release = yield* decodeOk(
-                ListAccessRoleTemplatesResponseSchema,
-                yield* post(handler, { path: '/shell/access/roles/templates', payload: { limit: 100 } }),
-              );
-              const created = yield* decodeOk(
-                AccessRoleSchema,
-                yield* post(handler, {
-                  idempotencyKey: role.createKey,
-                  path: '/shell/access/roles/create',
-                  payload: {
-                    catalogSnapshotId: release.catalogSnapshotId,
-                    cells: [],
-                    name: role.name,
-                    scope: { kind: 'company', legalEntityId },
-                    templateKey: 'blank',
-                  },
-                }),
-              );
-              // The script finds its roles again by this rule, so a different id would make it create twice.
-              expect(created.id).toBe(
-                stableUuid(['ontos.shell.access-roles.role', accessCase.tenantId, role.createKey].join(':')),
-              );
+            const release = yield* decodeOk(
+              ListAccessRoleTemplatesResponseSchema,
+              yield* post(handler, { path: '/shell/access/roles/templates', payload: { limit: 100 } }),
+            );
+            const created = yield* decodeOk(
+              AccessRoleSchema,
+              yield* post(handler, {
+                idempotencyKey: role.createKey,
+                path: '/shell/access/roles/create',
+                payload: {
+                  catalogSnapshotId: release.catalogSnapshotId,
+                  cells: [],
+                  name: role.name,
+                  scope: { kind: 'company', legalEntityId },
+                  templateKey: 'blank',
+                },
+              }),
+            );
+            // The script finds its roles again by this rule, so a different id would make it create twice.
+            expect(created.id).toBe(
+              stableUuid(['ontos.shell.access-roles.role', accessCase.tenantId, role.createKey].join(':')),
+            );
 
-              const step = saveStepOf(role, created.id, created.catalogSnapshotId);
-              const preview = yield* decodeOk(
-                PreviewAccessRoleEditResponseSchema,
-                yield* post(handler, {
-                  path: '/shell/access/roles/preview',
-                  payload: previewBody(step, created.revisionId),
-                }),
-              );
-              expect(
-                previewIssue(step, {
-                  added: toObserved(preview.added),
-                  affectedHolders: [],
-                  cells: toObserved(preview.cells),
-                  dangerous: preview.dangerous.map(({ effect, slot }) => ({ effect, slot })),
-                  removed: toObserved(preview.removed),
-                }),
-              ).toBeUndefined();
+            const step = saveStepOf(role, created.id, created.catalogSnapshotId);
+            const preview = yield* decodeOk(
+              PreviewAccessRoleEditResponseSchema,
+              yield* post(handler, {
+                path: '/shell/access/roles/preview',
+                payload: previewBody(step, created.revisionId),
+              }),
+            );
+            expect(
+              previewIssue(step, {
+                added: toObserved(preview.added),
+                affectedHolders: [],
+                cells: toObserved(preview.cells),
+                dangerous: preview.dangerous.map(({ effect, slot }) => ({ effect, slot })),
+                removed: toObserved(preview.removed),
+              }),
+            ).toBeUndefined();
 
-              const [, ...allButOne] = role.confirmations;
-              const missing = yield* post(handler, {
-                idempotencyKey: `${role.saveKey}:missing-one`,
+            const [, ...allButOne] = role.confirmations;
+            const missing = yield* post(handler, {
+              idempotencyKey: `${role.saveKey}:missing-one`,
+              path: '/shell/access/roles/save',
+              payload: { ...saveBody(step, created.revisionId, preview.previewToken), confirmedEffects: allButOne },
+            });
+            expect(missing.status).toBe(422);
+            expect(missing.text).toContain('access_changes_sensitive_requires_individual_decision');
+
+            const saved = yield* decodeOk(
+              SaveAccessRoleEditResponseSchema,
+              yield* post(handler, {
+                idempotencyKey: role.saveKey,
                 path: '/shell/access/roles/save',
-                payload: { ...saveBody(step, created.revisionId, preview.previewToken), confirmedEffects: allButOne },
-              });
-              expect(missing.status).toBe(422);
-              expect(missing.text).toContain('access_changes_sensitive_requires_individual_decision');
-
-              const saved = yield* decodeOk(
-                SaveAccessRoleEditResponseSchema,
-                yield* post(handler, {
-                  idempotencyKey: role.saveKey,
-                  path: '/shell/access/roles/save',
-                  payload: saveBody(step, created.revisionId, preview.previewToken),
-                }),
-              );
-              expect(saved.role.cells.map(wireSlot).toSorted()).toEqual(
-                role.cells.map((cell) => observedCellOf(cell).slot).toSorted(),
-              );
-            }),
-          ),
+                payload: saveBody(step, created.revisionId, preview.previewToken),
+              }),
+            );
+            expect(saved.role.cells.map(wireSlot).toSorted()).toEqual(
+              role.cells.map((cell) => observedCellOf(cell).slot).toSorted(),
+            );
+          }),
         ),
-    );
-  },
-);
+      ),
+  );
+});

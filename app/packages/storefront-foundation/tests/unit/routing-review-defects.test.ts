@@ -17,7 +17,7 @@ import {
   StorefrontPublicOutcomeSchema,
 } from '@app/storefront-url-contracts';
 import type { StorefrontRouteTarget } from '@app/storefront-url-contracts';
-import { Effect, Option, Redacted, Schema } from 'effect';
+import { Layer, Effect, Option, Redacted, Schema } from 'effect';
 
 import {
   application,
@@ -59,7 +59,9 @@ const session = (customerSession?: Redacted.Redacted) => (customerSession === un
 type NotProduct = Exclude<StorefrontRouteTarget, { readonly kind: 'PRODUCT' }>;
 
 const run = (owners: RecordedOwners, target: NotProduct) =>
-  resolveRouteTarget({ context, target }).pipe(Effect.provide(owners.layer));
+  Effect.flatMap(Layer.build(owners.layer), (facts) =>
+    Effect.provideContext(resolveRouteTarget({ context, target }), facts),
+  );
 
 const runProduct = (
   owners: RecordedOwners,
@@ -67,11 +69,16 @@ const runProduct = (
   target: ProductTarget = productTarget(10),
   customerSession?: Redacted.Redacted,
 ) =>
-  resolveRouteTarget(
-    navigation === undefined
-      ? { context, ...session(customerSession), target }
-      : { context, navigation, ...session(customerSession), target },
-  ).pipe(Effect.provide(owners.layer));
+  Effect.flatMap(Layer.build(owners.layer), (facts) =>
+    Effect.provideContext(
+      resolveRouteTarget(
+        navigation === undefined
+          ? { context, ...session(customerSession), target }
+          : { context, navigation, ...session(customerSession), target },
+      ),
+      facts,
+    ),
+  );
 
 /** The one Product spelled with upper-case hex digits. */
 const upperProduct = (n: number) => ({

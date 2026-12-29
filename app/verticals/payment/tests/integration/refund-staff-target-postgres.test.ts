@@ -157,155 +157,155 @@ const realStaffAuthorization = Effect.fn('RefundStaffTarget.realAuthorization')(
   };
 });
 
-it.live('#1153 staff REFUND authorizes the exact Payment in a same-entity target set', () =>
-  Effect.scoped(
-    Effect.gen(function* exactStaffRefund() {
-      const { admin, coreAdmin, database } = yield* staffDatabase;
-      const { legalEntityId, principalId: ownerId, tenantId: tenant } = yield* makeTestScope;
-      const [restrictedId, broadId] = yield* Effect.all([randomUuid, randomUuid], { concurrency: 1 });
-      const tenantId = TenantIdSchema.make(tenant);
-      yield* seedTenantRows(admin, {
-        legalEntityIds: [legalEntityId],
-        moduleKeys: [moduleKey],
-        principals: [ownerId, restrictedId, broadId].map((principalId) => ({ kind: 'human', principalId })),
-        tenantId,
-      });
-      const owner = yield* scopeOf({ principalId: ownerId, tenantId });
-      const { accessDecision, bootstrap, writer } = yield* realStaffAuthorization(database);
-      const { catalogSnapshotId } = yield* bootstrap.bootstrapTenantAccess({
-        legalEntityIds: [LegalEntityIdSchema.make(legalEntityId)],
-        modules: [{ descriptors: [refundDescriptor], moduleId: moduleKey }],
-        scope: owner,
-      });
-      const scopeId = yield* legalEntityScopeIdOf(admin, tenantId, legalEntityId);
-      const tenantScopeId = yield* tenantScopeIdOf(admin, tenantId);
-      const ownerScope = { legalEntityId, principalId: ownerId, tenantId };
-      const paymentA = yield* seedPayment(database, ownerScope, { amountMinor: 100_000, collected: true });
-      const paymentB = yield* seedPayment(database, ownerScope, { amountMinor: 100_000, collected: true });
-      yield* seedGatewayRefundRoute(database, ownerScope);
+it.layer(
+  NodeChildProcessSpawner.layer.pipe(
+    Layer.provideMerge(NodeServices.layer),
+    Layer.provideMerge(NodeCrypto.layerSecureRandom),
+  ),
+  { excludeTestServices: true },
+)((suite) => {
+  suite.effect('#1153 staff REFUND authorizes the exact Payment in a same-entity target set', () =>
+    Effect.scoped(
+      Effect.gen(function* exactStaffRefund() {
+        const { admin, coreAdmin, database } = yield* staffDatabase;
+        const { legalEntityId, principalId: ownerId, tenantId: tenant } = yield* makeTestScope;
+        const [restrictedId, broadId] = yield* Effect.all([randomUuid, randomUuid], { concurrency: 1 });
+        const tenantId = TenantIdSchema.make(tenant);
+        yield* seedTenantRows(admin, {
+          legalEntityIds: [legalEntityId],
+          moduleKeys: [moduleKey],
+          principals: [ownerId, restrictedId, broadId].map((principalId) => ({ kind: 'human', principalId })),
+          tenantId,
+        });
+        const owner = yield* scopeOf({ principalId: ownerId, tenantId });
+        const { accessDecision, bootstrap, writer } = yield* realStaffAuthorization(database);
+        const { catalogSnapshotId } = yield* bootstrap.bootstrapTenantAccess({
+          legalEntityIds: [LegalEntityIdSchema.make(legalEntityId)],
+          modules: [{ descriptors: [refundDescriptor], moduleId: moduleKey }],
+          scope: owner,
+        });
+        const scopeId = yield* legalEntityScopeIdOf(admin, tenantId, legalEntityId);
+        const tenantScopeId = yield* tenantScopeIdOf(admin, tenantId);
+        const ownerScope = { legalEntityId, principalId: ownerId, tenantId };
+        const paymentA = yield* seedPayment(database, ownerScope, { amountMinor: 100_000, collected: true });
+        const paymentB = yield* seedPayment(database, ownerScope, { amountMinor: 100_000, collected: true });
+        yield* seedGatewayRefundRoute(database, ownerScope);
 
-      const grant = Effect.fn('RefundStaffTarget.grant')(function* grant(
-        principalId: string,
-        selector: NonNullable<Parameters<typeof insertRoleWithCells>[2]['selector']>,
-      ) {
-        const [roleId, roleRevisionId, incarnationId] = yield* Effect.all([randomUuid, randomUuid, randomUuid], {
-          concurrency: 1,
+        const grant = Effect.fn('RefundStaffTarget.grant')(function* grant(
+          principalId: string,
+          selector: NonNullable<Parameters<typeof insertRoleWithCells>[2]['selector']>,
+        ) {
+          const [roleId, roleRevisionId, incarnationId] = yield* Effect.all([randomUuid, randomUuid, randomUuid], {
+            concurrency: 1,
+          });
+          yield* insertMembership(admin, tenantId, {
+            kind: 'member',
+            principalId,
+            recordedBy: ownerId,
+            scopeId: tenantScopeId,
+          });
+          yield* insertMembership(admin, tenantId, { kind: 'member', principalId, recordedBy: ownerId, scopeId });
+          yield* insertRoleWithCells(admin, tenantId, {
+            capabilityKeys: [refundCapability],
+            catalogSnapshotId,
+            createdBy: ownerId,
+            legalEntityId,
+            roleId,
+            roleRevisionId,
+            scopeId,
+            selector,
+          });
+          yield* insertAssignment(admin, tenantId, {
+            assignedBy: ownerId,
+            incarnationId,
+            principalId,
+            roleId,
+            roleRevisionId,
+            scopeId,
+          });
         });
-        yield* insertMembership(admin, tenantId, {
-          kind: 'member',
-          principalId,
-          recordedBy: ownerId,
-          scopeId: tenantScopeId,
-        });
-        yield* insertMembership(admin, tenantId, { kind: 'member', principalId, recordedBy: ownerId, scopeId });
-        yield* insertRoleWithCells(admin, tenantId, {
-          capabilityKeys: [refundCapability],
-          catalogSnapshotId,
-          createdBy: ownerId,
-          legalEntityId,
-          roleId,
-          roleRevisionId,
-          scopeId,
-          selector,
-        });
-        yield* insertAssignment(admin, tenantId, {
-          assignedBy: ownerId,
-          incarnationId,
-          principalId,
-          roleId,
-          roleRevisionId,
-          scopeId,
-        });
-      });
-      yield* grant(restrictedId, { _tag: 'targets', recordKeys: [RecordKeySchema.make(paymentA.paymentId)] });
-      yield* grant(broadId, { _tag: 'all' });
-      yield* writer.reconcileTenant({ scope: owner });
+        yield* grant(restrictedId, { _tag: 'targets', recordKeys: [RecordKeySchema.make(paymentA.paymentId)] });
+        yield* grant(broadId, { _tag: 'all' });
+        yield* writer.reconcileTenant({ scope: owner });
 
-      const moduleStateGate = makeModuleStateGate(makeTenantModuleStateService({ executor: coreAdmin }));
-      const actionRuntime = makeActionRuntime(
-        { executor: database },
-        makeActionRepository(yield* SecureRandom.SecureRandom),
-        { checkActionPermission: () => Effect.die('Staff REFUND must use the real Core access gate') },
-        testOperationalScopeResolver,
-        {
-          ...openActionRuntimeOptions,
-          accessDecision,
-          moduleEntrypointGateway: makeModuleEntrypointGateway(moduleStateGate),
-          moduleStateGate,
-          ownerRegistration: paymentRegistration,
-          resolveCompositionRevision: () => Effect.succeed(COMPOSITION_REVISION),
-        },
-      );
-      const refund = Effect.fn('RefundStaffTarget.request')(function* refund(
-        payment: Effect.Success<ReturnType<typeof seedPayment>>,
-        principalId: string,
-        operationKey: string,
-      ) {
-        const item = refundItem('one-complete-item', 40_000);
-        const principal = yield* scopeOf({ legalEntityId, principalId, tenantId });
-        return yield* actionRuntime
-          .runAction({
-            payload: {
-              amount: { amountMinor: item.amountMinor, currency: item.currency },
-              basis: { _tag: 'REFUNDABLE_ITEMS', items: [item] },
-              operationKey,
-              paymentId: payment.paymentId,
-              reason: 'Customer returned a complete item',
-            },
-            principal,
-            registration: requestPaymentRefundAction,
-            transport: { correlationId: operationKey, idempotencyKey: yield* randomUuid },
-          })
-          .pipe(
-            Effect.provide(
-              Layer.merge(
-                refundableItemsPublicContractFixture({
-                  items: [item],
-                  purchaseCorrelationId: payment.purchaseCorrelationId,
-                  scope: { legalEntityId, tenantId },
-                }),
-                Layer.succeed(CommitmentOutcomePort, unavailableCommitmentOutcome),
+        const moduleStateGate = makeModuleStateGate(makeTenantModuleStateService({ executor: coreAdmin }));
+        const actionRuntime = makeActionRuntime(
+          { executor: database },
+          makeActionRepository(yield* SecureRandom.SecureRandom),
+          { checkActionPermission: () => Effect.die('Staff REFUND must use the real Core access gate') },
+          testOperationalScopeResolver,
+          {
+            ...openActionRuntimeOptions,
+            accessDecision,
+            moduleEntrypointGateway: makeModuleEntrypointGateway(moduleStateGate),
+            moduleStateGate,
+            ownerRegistration: paymentRegistration,
+            resolveCompositionRevision: () => Effect.succeed(COMPOSITION_REVISION),
+          },
+        );
+        const refund = Effect.fn('RefundStaffTarget.request')(function* refund(
+          payment: Effect.Success<ReturnType<typeof seedPayment>>,
+          principalId: string,
+          operationKey: string,
+        ) {
+          const item = refundItem('one-complete-item', 40_000);
+          const principal = yield* scopeOf({ legalEntityId, principalId, tenantId });
+          return yield* actionRuntime
+            .runAction({
+              payload: {
+                amount: { amountMinor: item.amountMinor, currency: item.currency },
+                basis: { _tag: 'REFUNDABLE_ITEMS', items: [item] },
+                operationKey,
+                paymentId: payment.paymentId,
+                reason: 'Customer returned a complete item',
+              },
+              principal,
+              registration: requestPaymentRefundAction,
+              transport: { correlationId: operationKey, idempotencyKey: yield* randomUuid },
+            })
+            .pipe(
+              Effect.provideContext(
+                Context.merge(
+                  refundableItemsPublicContractFixture({
+                    items: [item],
+                    purchaseCorrelationId: payment.purchaseCorrelationId,
+                    scope: { legalEntityId, tenantId },
+                  }),
+                  Context.make(CommitmentOutcomePort, unavailableCommitmentOutcome),
+                ),
               ),
+            );
+        });
+
+        const denied = yield* Effect.result(refund(paymentB, restrictedId, 'refund-denied-b'));
+        expect(Result.isFailure(denied) && Schema.is(ActionPermissionDenied)(denied.failure)).toBe(true);
+        expect((yield* loadPaymentAggregate(database, ownerScope, paymentB.paymentId)).operations).toHaveLength(1);
+        expect(yield* coreAdmin.select().from(domainEvents).where(eq(domainEvents.tenantId, tenantId))).toHaveLength(0);
+        expect(
+          yield* coreAdmin.select().from(outboxMessages).where(eq(outboxMessages.tenantId, tenantId)),
+        ).toHaveLength(0);
+
+        const exact = yield* refund(paymentA, restrictedId, 'refund-exact-a');
+        const broad = yield* refund(paymentB, broadId, 'refund-broad-b');
+        expect(exact.operation).toMatchObject({ kind: 'REFUND', outcome: 'PENDING' });
+        expect(broad.operation).toMatchObject({ kind: 'REFUND', outcome: 'PENDING' });
+        const staffDecisions = yield* coreAdmin
+          .select({ outcome: accessDecisionLogs.outcome, target: accessDecisionLogs.scopeTarget })
+          .from(accessDecisionLogs)
+          .where(
+            and(
+              eq(accessDecisionLogs.tenantId, tenantId),
+              eq(accessDecisionLogs.actorPrincipalId, restrictedId),
+              eq(accessDecisionLogs.capabilityKey, refundCapability),
             ),
           );
-      });
-
-      const denied = yield* Effect.result(refund(paymentB, restrictedId, 'refund-denied-b'));
-      expect(Result.isFailure(denied) && Schema.is(ActionPermissionDenied)(denied.failure)).toBe(true);
-      expect((yield* loadPaymentAggregate(database, ownerScope, paymentB.paymentId)).operations).toHaveLength(1);
-      expect(yield* coreAdmin.select().from(domainEvents).where(eq(domainEvents.tenantId, tenantId))).toHaveLength(0);
-      expect(yield* coreAdmin.select().from(outboxMessages).where(eq(outboxMessages.tenantId, tenantId))).toHaveLength(
-        0,
-      );
-
-      const exact = yield* refund(paymentA, restrictedId, 'refund-exact-a');
-      const broad = yield* refund(paymentB, broadId, 'refund-broad-b');
-      expect(exact.operation).toMatchObject({ kind: 'REFUND', outcome: 'PENDING' });
-      expect(broad.operation).toMatchObject({ kind: 'REFUND', outcome: 'PENDING' });
-      const staffDecisions = yield* coreAdmin
-        .select({ outcome: accessDecisionLogs.outcome, target: accessDecisionLogs.scopeTarget })
-        .from(accessDecisionLogs)
-        .where(
-          and(
-            eq(accessDecisionLogs.tenantId, tenantId),
-            eq(accessDecisionLogs.actorPrincipalId, restrictedId),
-            eq(accessDecisionLogs.capabilityKey, refundCapability),
-          ),
+        expect(staffDecisions).toEqual(
+          expect.arrayContaining([
+            { outcome: 'ALLOWED', target: paymentA.paymentId },
+            { outcome: 'DENIED', target: paymentB.paymentId },
+          ]),
         );
-      expect(staffDecisions).toEqual(
-        expect.arrayContaining([
-          { outcome: 'ALLOWED', target: paymentA.paymentId },
-          { outcome: 'DENIED', target: paymentB.paymentId },
-        ]),
-      );
-    }),
-  ).pipe(
-    Effect.provideService(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([])),
-    Effect.provide(
-      NodeChildProcessSpawner.layer.pipe(
-        Layer.provideMerge(NodeServices.layer),
-        Layer.provideMerge(NodeCrypto.layerSecureRandom),
-      ),
-    ),
-  ),
-);
+      }),
+    ).pipe(Effect.provideService(DatabaseIdentityEnrollmentContext, defineDatabaseIdentityEnrollment([]))),
+  );
+});

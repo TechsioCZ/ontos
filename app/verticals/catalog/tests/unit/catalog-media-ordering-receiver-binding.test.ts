@@ -164,54 +164,56 @@ const bundleReceiver = (entry: string) =>
     return { artifact, directory };
   });
 
-/**
- * The media-ordering receiver must also describe the owner's own registration through the external
- * Core — a second inlined Core instance could not read it. No database is involved.
- */
-it.effect(
-  'bundles the media-ordering receiver with one canonical Core instance and its own registration',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* nativeReceiverBundle() {
-        const { artifact, directory } = yield* bundleReceiver(
-          'tests/support/catalog-media-ordering-receiver.fixture.ts',
-        );
-        const describe = yield* ChildProcess.make(process.execPath, [artifact, '--describe-media-ordering'], {
-          cwd: directory,
-          env: { APP_ENV_PATH: '/dev/null' },
-          extendEnv: false,
-          stderr: 'pipe',
-          stdin: 'ignore',
-          stdout: 'pipe',
-        });
-        const [describeExit, describeOutput, describeStderr] = yield* Effect.all(
-          [
-            describe.exitCode,
-            describe.stdout.pipe(Stream.decodeText, Stream.mkString),
-            describe.stderr.pipe(Stream.decodeText, Stream.mkString),
-          ],
-          { concurrency: 3 },
-        );
-        expect(describeExit, `receiver describe exited with ${describeExit}\nstderr:\n${describeStderr}`).toBe(0);
-        const described = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(descriptionSchema))(describeOutput);
-        const owner = extractVerticalRuntimeSafeDescriptors(catalogRegistration);
-        expect(described.deployment.appId).toBe('catalog');
-        expect(described.moduleId).toBe(owner.moduleId);
-        expect(described.requirements).toEqual(owner.requirements);
-        expect(described.operationContracts).toEqual(owner.operationContracts);
-      }),
-    ).pipe(Effect.provide(nativeServices)),
-  { timeout: 120_000 },
-);
+it.layer(nativeServices)((suite) => {
+  /**
+   * The media-ordering receiver must also describe the owner's own registration through the external
+   * Core — a second inlined Core instance could not read it. No database is involved.
+   */
+  suite.effect(
+    'bundles the media-ordering receiver with one canonical Core instance and its own registration',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* nativeReceiverBundle() {
+          const { artifact, directory } = yield* bundleReceiver(
+            'tests/support/catalog-media-ordering-receiver.fixture.ts',
+          );
+          const describe = yield* ChildProcess.make(process.execPath, [artifact, '--describe-media-ordering'], {
+            cwd: directory,
+            env: { APP_ENV_PATH: '/dev/null' },
+            extendEnv: false,
+            stderr: 'pipe',
+            stdin: 'ignore',
+            stdout: 'pipe',
+          });
+          const [describeExit, describeOutput, describeStderr] = yield* Effect.all(
+            [
+              describe.exitCode,
+              describe.stdout.pipe(Stream.decodeText, Stream.mkString),
+              describe.stderr.pipe(Stream.decodeText, Stream.mkString),
+            ],
+            { concurrency: 3 },
+          );
+          expect(describeExit, `receiver describe exited with ${describeExit}\nstderr:\n${describeStderr}`).toBe(0);
+          const described = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(descriptionSchema))(describeOutput);
+          const owner = extractVerticalRuntimeSafeDescriptors(catalogRegistration);
+          expect(described.deployment.appId).toBe('catalog');
+          expect(described.moduleId).toBe(owner.moduleId);
+          expect(described.requirements).toEqual(owner.requirements);
+          expect(described.operationContracts).toEqual(owner.operationContracts);
+        }),
+      ),
+    { timeout: 120_000 },
+  );
 
-/** The whole-candidate receiver binds the same seam and must keep the same single Core instance. */
-it.effect(
-  'bundles the whole-candidate receiver with one canonical Core instance',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* nativeWholeCandidateReceiverBundle() {
-        yield* bundleReceiver('tests/support/whole-candidate-catalog-receiver.fixture.ts');
-      }),
-    ).pipe(Effect.provide(nativeServices)),
-  { timeout: 120_000 },
-);
+  /** The whole-candidate receiver binds the same seam and must keep the same single Core instance. */
+  suite.effect(
+    'bundles the whole-candidate receiver with one canonical Core instance',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* nativeWholeCandidateReceiverBundle() {
+          yield* bundleReceiver('tests/support/whole-candidate-catalog-receiver.fixture.ts');
+        }),
+      ),
+    { timeout: 120_000 },
+  );
+});

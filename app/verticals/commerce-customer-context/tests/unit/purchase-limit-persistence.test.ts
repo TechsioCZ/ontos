@@ -429,7 +429,7 @@ it.effect('returns stale input when the persisted counterparty policy advanced',
         },
       },
     );
-    const query = Schema.decodeUnknownSync(PurchaseLimitEvaluationQuerySchema)({
+    const query = yield* Schema.decodeUnknownEffect(PurchaseLimitEvaluationQuerySchema)({
       counterpartyRef,
       expectedSourceRevisions: [
         { revision: 'counterparty-policy:1', source: 'counterparty-policy' },
@@ -497,7 +497,7 @@ it.effect('fails closed with a typed dependency outcome for cross-currency Launc
           ),
       },
     );
-    const query = Schema.decodeUnknownSync(PurchaseLimitEvaluationQuerySchema)({
+    const query = yield* Schema.decodeUnknownEffect(PurchaseLimitEvaluationQuerySchema)({
       counterpartyRef,
       expectedSourceRevisions: [
         { revision: 'counterparty-policy:1', source: 'counterparty-policy' },
@@ -549,7 +549,7 @@ it.effect('re-reads exact profile and proposal evidence for the approval trigger
       resourceType: 'commerce.customer-context.counterparty-purchasing-profile',
       tenantId,
     } as const;
-    const payload = Schema.decodeUnknownSync(TriggerPurchaseApprovalPayloadSchema)({
+    const payload = yield* Schema.decodeUnknownEffect(TriggerPurchaseApprovalPayloadSchema)({
       counterpartyRef,
       expectedSourceRevisions: [
         {
@@ -567,7 +567,7 @@ it.effect('re-reads exact profile and proposal evidence for the approval trigger
       purchaseValue: proposalValue,
       storefrontId: evaluationScope.trustedStorefrontId,
     });
-    const trustedContext = Schema.decodeUnknownSync(PurchaseLimitEvaluationContextSchema)({
+    const trustedContext = yield* Schema.decodeUnknownEffect(PurchaseLimitEvaluationContextSchema)({
       counterpartyRef,
       principalId: evaluationScope.principalId,
       sellingLegalEntityId: evaluationScope.legalEntityId,
@@ -708,7 +708,7 @@ it.effect('rejects approval evidence when the profile revision is not owner-curr
       { revision: 'stale-profile-revision', source: 'purchasing-profile' },
       { revision: 'storefront-context:5', source: 'storefront-context' },
     ] as const;
-    const payload = Schema.decodeUnknownSync(TriggerPurchaseApprovalPayloadSchema)({
+    const payload = yield* Schema.decodeUnknownEffect(TriggerPurchaseApprovalPayloadSchema)({
       counterpartyRef,
       expectedSourceRevisions,
       profileRef,
@@ -716,7 +716,7 @@ it.effect('rejects approval evidence when the profile revision is not owner-curr
       purchaseValue: proposalValue,
       storefrontId: evaluationScope.trustedStorefrontId,
     });
-    const trustedContext = Schema.decodeUnknownSync(PurchaseLimitEvaluationContextSchema)({
+    const trustedContext = yield* Schema.decodeUnknownEffect(PurchaseLimitEvaluationContextSchema)({
       counterpartyRef,
       principalId: evaluationScope.principalId,
       sellingLegalEntityId: evaluationScope.legalEntityId,
@@ -809,7 +809,7 @@ it.effect('rejects an external Currentness provider claiming owner-local revisio
           }),
         ),
     });
-    const query = Schema.decodeUnknownSync(PurchaseLimitEvaluationQuerySchema)({
+    const query = yield* Schema.decodeUnknownEffect(PurchaseLimitEvaluationQuerySchema)({
       counterpartyRef,
       expectedSourceRevisions: [
         {

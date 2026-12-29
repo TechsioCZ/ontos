@@ -1,4 +1,3 @@
-// @effect-diagnostics strictEffectProvide:off -- Test-owned transport layers are the entrypoint for this client proof; expires: 2026-12-31.
 import {
   ActivatePrincipalBindingRequestSchema,
   ChangePrincipalBindingStatusRequestSchema,
@@ -185,6 +184,8 @@ it.live('uses the real neutral HTTP fixture for all six typed operations', () =>
       requestCorrelation,
     };
     const readOptions = { apiKey, baseUrl, requestCorrelation };
+    const mutation = yield* Layer.build(externalIdentityTransportLayer(mutationOptions));
+    const read = yield* Layer.build(externalIdentityTransportLayer(readOptions));
 
     expect(
       yield* reservePrincipalBinding(reserveRequest, mutationOptions).pipe(
@@ -194,31 +195,31 @@ it.live('uses the real neutral HTTP fixture for all six typed operations', () =>
     expect(
       yield* activatePrincipalBinding(activateRequest, mutationOptions).pipe(
         Effect.provideService(FetchHttpClient.Fetch, fetch),
-        Effect.provide(externalIdentityTransportLayer(mutationOptions)),
+        Effect.provideContext(mutation),
       ),
     ).toEqual(activateResult);
     expect(
       yield* changePrincipalBindingStatus(statusRequest, mutationOptions).pipe(
         Effect.provideService(FetchHttpClient.Fetch, fetch),
-        Effect.provide(externalIdentityTransportLayer(mutationOptions)),
+        Effect.provideContext(mutation),
       ),
     ).toEqual(statusResult);
     expect(
       yield* readPrincipalBinding(readRequest, readOptions).pipe(
         Effect.provideService(FetchHttpClient.Fetch, fetch),
-        Effect.provide(externalIdentityTransportLayer(readOptions)),
+        Effect.provideContext(read),
       ),
     ).toEqual(readResult);
     expect(
       yield* resolveExternalSubject(resolveRequest, readOptions).pipe(
         Effect.provideService(FetchHttpClient.Fetch, fetch),
-        Effect.provide(externalIdentityTransportLayer(readOptions)),
+        Effect.provideContext(read),
       ),
     ).toEqual(resolveResult);
     expect(
       yield* issueExternalGatewayContext(gatewayRequest, readOptions).pipe(
         Effect.provideService(FetchHttpClient.Fetch, fetch),
-        Effect.provide(externalIdentityTransportLayer(readOptions)),
+        Effect.provideContext(read),
       ),
     ).toEqual(gatewayResult);
 
@@ -301,7 +302,7 @@ it.live('isolates explicit per-call transport options from missing or conflictin
     expect(
       yield* resolveExternalSubject(resolveRequest, explicitOptions).pipe(
         Effect.provideService(FetchHttpClient.Fetch, fetch),
-        Effect.provide(externalIdentityTransportLayer(conflictingAmbientOptions)),
+        Effect.provideContext(yield* Layer.build(externalIdentityTransportLayer(conflictingAmbientOptions))),
       ),
     ).toEqual(resolveResult);
 
@@ -401,12 +402,8 @@ it.live('re-runs the service-authenticated operation for a bounded retry and kee
         }),
       ),
       Effect.provideService(FetchHttpClient.Fetch, fetch),
-      Effect.provide(
-        externalIdentityTransportLayer({
-          apiKey,
-          baseUrl,
-          requestCorrelation,
-        }),
+      Effect.provideContext(
+        yield* Layer.build(externalIdentityTransportLayer({ apiKey, baseUrl, requestCorrelation })),
       ),
     );
 
@@ -461,12 +458,8 @@ it.live('decodes a declared typed failure and sends only the trusted service cre
         requestCorrelation,
       }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
     ).pipe(
-      Effect.provide(
-        externalIdentityTransportLayer({
-          apiKey,
-          baseUrl,
-          requestCorrelation,
-        }),
+      Effect.provideContext(
+        yield* Layer.build(externalIdentityTransportLayer({ apiKey, baseUrl, requestCorrelation })),
       ),
     );
 

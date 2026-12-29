@@ -26,12 +26,14 @@ const secret = Redacted.make('unit-test-only-staff-authentication-secret');
 const makeTestAuthentication = Effect.fn('StaffSignInTest.makeAuthentication')(function* makeTestAuthenticationEffect(
   connection: ReturnType<typeof testSqlConnection>,
 ) {
-  const driver = scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer));
-  const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(Effect.provide(driver));
-  const core = yield* makeWithDefaults({ relations: coreRelations }).pipe(Effect.provide(driver));
+  const databaseServices = yield* Layer.build(
+    scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
+  );
+  const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(Effect.provideContext(databaseServices));
+  const core = yield* makeWithDefaults({ relations: coreRelations }).pipe(Effect.provideContext(databaseServices));
   const adapter = yield* makeEffectDrizzleAuthAdapter(executor, authDatabaseSchema);
   return yield* shellTestAuthentication({}).pipe(
-    Effect.provide(Layer.mergeAll(SecureRandom.layerWebCrypto, Digest.layerWebCrypto)),
+    Effect.provideContext(yield* Layer.build(Layer.mergeAll(SecureRandom.layerWebCrypto, Digest.layerWebCrypto))),
     Effect.provideService(CoreDatabase, { executor: core }),
     Effect.provideService(AuthConfig, {
       baseUrl: origin,

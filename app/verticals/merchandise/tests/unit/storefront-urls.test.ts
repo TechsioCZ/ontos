@@ -17,7 +17,7 @@ const load = Effect.fn('test.storefrontUrls')(function* loadStorefrontUrls(defin
   const compiled = [...lexicalDefinitions, stripTypeScriptTypes(source)].join('\n');
   const url = `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`;
   const loaded: unknown = yield* Effect.promise(() => import(url));
-  return Schema.decodeUnknownSync(StorefrontUrls)(loaded);
+  return yield* Schema.decodeUnknownEffect(StorefrontUrls)(loaded);
 });
 
 it.effect('preserves both configured storefront origins byte for byte with lexical build values', () =>

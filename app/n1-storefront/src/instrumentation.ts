@@ -57,7 +57,10 @@ export const register = async () => {
       ]);
     Effect.runFork(
       startStorefrontObservability("n1-storefront", process.env.ONTOS_SOURCE_REVISION).pipe(
-        Effect.provide(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layerSecureRandom)),
+        Layer.effectDiscard,
+        Layer.provide(Layer.mergeAll(NodeFileSystem.layer, NodeCrypto.layerSecureRandom)),
+        Layer.build,
+        Effect.scoped,
         Effect.tapCause((cause) => Effect.logError("Storefront observability stopped", cause)),
       ),
     );

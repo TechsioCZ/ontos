@@ -15,8 +15,8 @@ interface CyclicDefect {
   cause?: CyclicDefect;
 }
 
-const capturedLoggerLayer = (entries: string[]) =>
-  Logger.layer([
+const capturedLoggers = (entries: string[]) =>
+  new Set([
     Logger.make((options) => {
       entries.push(JSON.stringify(Logger.formatStructured.log(options)));
     }),
@@ -40,7 +40,9 @@ describe('Shell request service initialization diagnostics', () => {
     Effect.gen(function* requestServicesFailure() {
       const entries: string[] = [];
       const services = Layer.effect(RequestServicesFixture, Effect.fail(failure)).pipe(
-        Layer.tapCause((cause) => logRequestServicesFailure(cause).pipe(Effect.provide(capturedLoggerLayer(entries)))),
+        Layer.tapCause((cause) =>
+          logRequestServicesFailure(cause).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLoggers(entries))),
+        ),
         Layer.orDie,
       );
       const runtime = yield* Effect.acquireRelease(
@@ -91,7 +93,9 @@ describe('Shell request service initialization diagnostics', () => {
           Layer.build(
             Layer.effectDiscard(Effect.failCause(original)).pipe(
               Layer.tapCause((cause) =>
-                logRequestServicesFailure(cause).pipe(Effect.provide(capturedLoggerLayer(entries))),
+                logRequestServicesFailure(cause).pipe(
+                  Effect.provideService(Logger.CurrentLoggers, capturedLoggers(entries)),
+                ),
               ),
             ),
           ),
@@ -116,7 +120,9 @@ describe('Shell request service initialization diagnostics', () => {
         Layer.build(
           Layer.empty.pipe(
             Layer.tapCause((cause) =>
-              logRequestServicesFailure(cause).pipe(Effect.provide(capturedLoggerLayer(entries))),
+              logRequestServicesFailure(cause).pipe(
+                Effect.provideService(Logger.CurrentLoggers, capturedLoggers(entries)),
+              ),
             ),
           ),
         ),

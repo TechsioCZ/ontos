@@ -243,8 +243,9 @@ export const makePortalAuthSource = Effect.fn('PortalAuthCommunicationsSource.ma
       Layer.succeed(CommercePortalAuthCommunicationStore, store),
       protectedValueSealerLayer(configuration.secret).pipe(Layer.provide(NodeCrypto.layer)),
     );
-    const handoff = yield* CommercePortalAuthProtectedHandoff.pipe(
-      Effect.provide(protectedHandoffLayer((held) => ledgerProbe.current(held)).pipe(Layer.provide(storeLayers))),
+    const handoff = Context.get(
+      yield* Layer.build(protectedHandoffLayer((held) => ledgerProbe.current(held)).pipe(Layer.provide(storeLayers))),
+      CommercePortalAuthProtectedHandoff,
     );
     return { authDatabase, handoff, store };
   });
@@ -282,7 +283,10 @@ export const makePortalAuthSource = Effect.fn('PortalAuthCommunicationsSource.ma
     ),
     Effect.asVoid,
   );
-  const binding = yield* CommercePortalAuthPreVerificationPrivacyBinding.pipe(Effect.provide(bindingLayerOf(options)));
+  const binding = Context.get(
+    yield* Layer.build(bindingLayerOf(options)),
+    CommercePortalAuthPreVerificationPrivacyBinding,
+  );
 
   /** The realm's real recovery store, set once its realm exists: the delivery reads Auth's stored expiry and one-time code challenge from it. */
   const recoveryStore = yield* Ref.make(Option.none<CommercePortalAuthRecoveryStore>());
@@ -299,8 +303,8 @@ export const makePortalAuthSource = Effect.fn('PortalAuthCommunicationsSource.ma
     peekEmailVerificationLedger: (input) => throughRealmStore((store) => store.peekEmailVerificationLedger(input)),
     peekPasswordResetLedger: (input) => throughRealmStore((store) => store.peekPasswordResetLedger(input)),
   } satisfies IssuedFactsService;
-  const rawDelivery = yield* CommercePortalAuthRawEmailDeliveryService.pipe(
-    Effect.provide(
+  const rawDelivery = Context.get(
+    yield* Layer.build(
       CommercePortalAuthCommunicationsEmailLive.pipe(
         Layer.provide(
           Layer.mergeAll(
@@ -313,6 +317,7 @@ export const makePortalAuthSource = Effect.fn('PortalAuthCommunicationsSource.ma
         ),
       ),
     ),
+    CommercePortalAuthRawEmailDeliveryService,
   );
 
   return {
@@ -335,12 +340,8 @@ export const makePortalAuthSource = Effect.fn('PortalAuthCommunicationsSource.ma
     relayThrough: (submitter: CommunicationRequestSubmitterService) =>
       Effect.suspend(() =>
         relayCommunicationRequests({ ...RELAY, tenantId }).pipe(
-          Effect.provide(
-            Layer.merge(
-              Layer.succeed(CommercePortalAuthCommunicationStore, auth.process.store),
-              Layer.succeed(CommercePortalAuthCommunicationRequestSubmitter, submitter),
-            ),
-          ),
+          Effect.provideService(CommercePortalAuthCommunicationStore, auth.process.store),
+          Effect.provideService(CommercePortalAuthCommunicationRequestSubmitter, submitter),
         ),
       ),
     restart,
@@ -501,7 +502,7 @@ export const makeGatewayOverReplay = Effect.fn('PortalAuthCommunicationsRealm.ga
         ),
       ),
     );
-    return yield* CommercePortalAuthAccountCreationGatewayService.pipe(Effect.provide(gatewayLive));
+    return Context.get(yield* Layer.build(gatewayLive), CommercePortalAuthAccountCreationGatewayService);
   },
 );
 

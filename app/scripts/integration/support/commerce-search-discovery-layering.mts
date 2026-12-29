@@ -74,11 +74,11 @@ interface Input {
   readonly synonymProductId: string;
   readonly withdraw: Effect.Effect<void, Error>;
 }
-interface Controls<R> {
-  readonly activateSecond: Effect.Effect<DiscoveryActivation, unknown, HttpClient.HttpClient>;
-  readonly activateTenant: Effect.Effect<DiscoveryActivation, unknown, HttpClient.HttpClient>;
+interface Controls<SecondError, TenantError, PrepareError, RebuildError, ResealError, RollbackError, R> {
+  readonly activateSecond: Effect.Effect<DiscoveryActivation, SecondError, HttpClient.HttpClient>;
+  readonly activateTenant: Effect.Effect<DiscoveryActivation, TenantError, HttpClient.HttpClient>;
   /** A historical storefront activation of B, validated again when B rolls back to it after the race. */
-  readonly prepareSecond: Effect.Effect<DiscoveryActivation, unknown, HttpClient.HttpClient>;
+  readonly prepareSecond: Effect.Effect<DiscoveryActivation, PrepareError, HttpClient.HttpClient>;
   /**
    * Rebuild A's Czech lane and run `during` while the staged replacement waits, before it is activated. Then fail that
    * switch so that it rolls back and run `rolledBack` while A's previous generation serves on, before the retry goes live.
@@ -86,12 +86,12 @@ interface Controls<R> {
   readonly rebuildFirst: (
     during: Effect.Effect<void, Error, HttpClient.HttpClient>,
     rolledBack: Effect.Effect<void, Error, HttpClient.HttpClient>,
-  ) => Effect.Effect<string, unknown, R>;
+  ) => Effect.Effect<string, RebuildError, R>;
   /** Reseal A's and B's Czech and English lanes at the current Assortment policy. */
-  readonly reseal: Effect.Effect<unknown, unknown, R>;
+  readonly reseal: Effect.Effect<unknown, ResealError, R>;
   readonly rollbackSecond: (
     source: DiscoveryActivation,
-  ) => Effect.Effect<DiscoveryActivation, unknown, HttpClient.HttpClient>;
+  ) => Effect.Effect<DiscoveryActivation, RollbackError, HttpClient.HttpClient>;
 }
 
 const sortOf = (answers: readonly string[], index = 0) => discoveryListing(answers[index] ?? '')?.sort;
@@ -128,7 +128,18 @@ const separated = (input: Input, first: readonly string[], second: readonly stri
 };
 
 /** I1: B inherits the Tenant change, A keeps its override, and A's own configuration stays out of B. */
-const verifyLayering = Effect.fnUntraced(function* verifyLayering<R>(input: Input, controls: Controls<R>) {
+const verifyLayering = Effect.fnUntraced(function* verifyLayering<
+  SecondError,
+  TenantError,
+  PrepareError,
+  RebuildError,
+  ResealError,
+  RollbackError,
+  R,
+>(
+  input: Input,
+  controls: Controls<SecondError, TenantError, PrepareError, RebuildError, ResealError, RollbackError, R>,
+) {
   yield* Effect.logInfo('D26 scenario I1/I8: Tenant layering');
   const firstBefore = yield* observeDiscovery(input.first, firstQuestions);
   const secondBefore = yield* observeDiscovery(input.second, secondQuestions);
@@ -230,9 +241,17 @@ const withoutProbe = (before: readonly string[], after: readonly string[], probe
     );
   });
 
-export const runDiscoveryLayering = Effect.fnUntraced(function* runDiscoveryLayering<R>(
+export const runDiscoveryLayering = Effect.fnUntraced(function* runDiscoveryLayering<
+  SecondError,
+  TenantError,
+  PrepareError,
+  RebuildError,
+  ResealError,
+  RollbackError,
+  R,
+>(
   input: Input,
-  controls: Controls<R>,
+  controls: Controls<SecondError, TenantError, PrepareError, RebuildError, ResealError, RollbackError, R>,
 ) {
   const { firstBefore: original, secondAfter: secondOld, secondBefore } = yield* verifyLayering(input, controls);
   // A historical storefront activation of B gives the later rollback a validated source of the same target.

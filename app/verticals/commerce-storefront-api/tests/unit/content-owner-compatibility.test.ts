@@ -10,10 +10,10 @@ import { ContentChangesResponseSchema } from '@app/content-contracts/content-cha
 import { PublishedContentResponseSchema } from '@app/content-contracts/published-content';
 import { PublishedContentSetResponseSchema } from '@app/content-contracts/published-content-set';
 import { PublishedContentSchema } from '@app/content-contracts/published-projection';
-import { ConfigProvider, Context, Effect, Layer, Redacted, Ref, Schema, Struct } from 'effect';
+import { ConfigProvider, Context, Effect, Layer, Redacted, Ref, Result, Schema, Struct } from 'effect';
 import { Aead, Mac, SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { ChannelRequestState, channelOutboundTransport } from '../../api/ingress/channel-gateway.ts';
 import { channelRouteOwnerAttempts, channelRoutes } from '../../api/ingress/channel-routes.ts';
@@ -431,12 +431,8 @@ const answered = <Answer, Failure, Requirements>(
     return yield* route(context).pipe(
       Effect.provideContext(Context.make(ChannelRequestState, state)),
       Effect.provideContext(channelOutboundTransport),
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, scriptedFetch(owners))),
-      Effect.provide(ConfigProvider.layer(config)),
-      Effect.provide(
-        Layer.mergeAll(Aead.layerWebCrypto, Mac.layerWebCrypto).pipe(Layer.provideMerge(SecureRandom.layerWebCrypto)),
-      ),
+      Effect.provideService(FetchHttpClient.Fetch, scriptedFetch(owners)),
+      Effect.provideService(ConfigProvider.ConfigProvider, config),
     );
   });
 
@@ -449,7 +445,11 @@ const disclosed = () =>
     outcome: 'EVALUATED',
   });
 
-describe('Content owner compatibility', () => {
+it.layer(
+  Layer.mergeAll(FetchHttpClient.layer, Aead.layerWebCrypto, Mac.layerWebCrypto).pipe(
+    Layer.provideMerge(SecureRandom.layerWebCrypto),
+  ),
+)('Content owner compatibility', (suite) => {
   it('has samples that Content owner schemas accept and encode back unchanged', () => {
     expect(roundTrips(PublishedContentResponseSchema, toJson(ownerPublished))).toStrictEqual(ownerPublished);
     expect(roundTrips(PublishedContentSetResponseSchema, toJson(ownerSet))).toStrictEqual(ownerSet);
@@ -480,7 +480,7 @@ describe('Content owner compatibility', () => {
     }
   });
 
-  it.effect("answers a published text with the owner's units unchanged", () =>
+  suite.effect("answers a published text with the owner's units unchanged", () =>
     Effect.gen(function* publishedText() {
       const text = yield* answered(
         (context) =>
@@ -506,32 +506,34 @@ describe('Content owner compatibility', () => {
           [listing]: disclosed,
         },
       );
-      expect(Schema.encodeUnknownSync(StorefrontContentSchema)(text)).toStrictEqual(publicText);
+      expect(yield* Schema.encodeUnknownEffect(StorefrontContentSchema)(text)).toStrictEqual(publicText);
     }),
   );
 
-  it.effect('asks for media as the application the Registry confirmed and relays that Core Media gave no answer', () =>
-    Effect.gen(function* registeredApplication() {
-      const asked: string[] = [];
-      const text = yield* answered(
-        (context) => answerRead({ params: { useKey: 'about-us' }, query }, context),
-        {
-          '/content-api/reads/published-content': (body) => {
-            asked.push(body);
-            return Response.json({ ...ownerPlain, blocks: [], mediaPublicUse: 'UNAVAILABLE' });
+  suite.effect(
+    'asks for media as the application the Registry confirmed and relays that Core Media gave no answer',
+    () =>
+      Effect.gen(function* registeredApplication() {
+        const asked: string[] = [];
+        const text = yield* answered(
+          (context) => answerRead({ params: { useKey: 'about-us' }, query }, context),
+          {
+            '/content-api/reads/published-content': (body) => {
+              asked.push(body);
+              return Response.json({ ...ownerPlain, blocks: [], mediaPublicUse: 'UNAVAILABLE' });
+            },
+            [listing]: disclosed,
           },
-          [listing]: disclosed,
-        },
-        { ...channel, storefrontApplicationId: uuid(50) },
-      );
-      expect(asked.map((body) => toJson(JSON.parse(body)))).toMatchObject([
-        { mediaPublicUse: { storefrontApplicationId: uuid(50) } },
-      ]);
-      expect(text.mediaPublicUse).toBe('UNAVAILABLE');
-    }),
+          { ...channel, storefrontApplicationId: uuid(50) },
+        );
+        expect(asked.map((body) => toJson(JSON.parse(body)))).toMatchObject([
+          { mediaPublicUse: { storefrontApplicationId: uuid(50) } },
+        ]);
+        expect(text.mediaPublicUse).toBe('UNAVAILABLE');
+      }),
   );
 
-  it.effect('leaves no public id of a placement bound to a withheld data block in the answer', () =>
+  suite.effect('leaves no public id of a placement bound to a withheld data block in the answer', () =>
     Effect.gen(function* withheldMedia() {
       const text = yield* answered((context) => answerRead({ params: { useKey: 'about-us' }, query }, context), {
         '/content-api/reads/published-content': () =>
@@ -548,14 +550,14 @@ describe('Content owner compatibility', () => {
         [listing]: () =>
           Response.json({ channel: 'B2C', disclosableProductIds: [], marketId: tenantId, outcome: 'EVALUATED' }),
       });
-      const encoded = JSON.stringify(Schema.encodeUnknownSync(StorefrontContentSchema)(text));
+      const encoded = JSON.stringify(yield* Schema.encodeUnknownEffect(StorefrontContentSchema)(text));
       expect(text.blocks.map(({ blockId }) => blockId)).toStrictEqual(['free']);
       expect(encoded).toContain(uuid(43));
       expect(encoded).not.toContain(uuid(41));
     }),
   );
 
-  it.effect("answers a page of uses with the owner's entries under the public names", () =>
+  suite.effect("answers a page of uses with the owner's entries under the public names", () =>
     Effect.gen(function* page() {
       const entries = yield* answered((context) => answerList({ query: {} }, context), {
         '/content-api/reads/published-content-set': () =>
@@ -571,7 +573,7 @@ describe('Content owner compatibility', () => {
           }),
         [listing]: disclosed,
       });
-      const encoded = Schema.encodeUnknownSync(StorefrontContentPageSchema)(entries);
+      const encoded = yield* Schema.encodeUnknownEffect(StorefrontContentPageSchema)(entries);
       expect(encoded).toStrictEqual({
         changePosition: 42,
         complete: false,
@@ -581,7 +583,7 @@ describe('Content owner compatibility', () => {
     }),
   );
 
-  it.effect('keeps a shown entry subject when linked targets name more Products than the budget holds', () =>
+  suite.effect('keeps a shown entry subject when linked targets name more Products than the budget holds', () =>
     Effect.gen(function* beyondBudget() {
       const manyTargets = Array.from({ length: 100 }, (_, index) => ({
         contentId: uuid(11),
@@ -589,7 +591,8 @@ describe('Content owner compatibility', () => {
         useKey: 'product-description',
       }));
       const [published] = ownerSetEntries;
-      const asked = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontProductListingRequestSchema));
+      const invalidRequests: Schema.SchemaError[] = [];
+      const asked = Schema.decodeUnknownResult(Schema.fromJsonString(StorefrontProductListingRequestSchema));
       const page = yield* answered((context) => answerList({ query: {} }, context), {
         '/content-api/reads/published-content-set': () =>
           Response.json({
@@ -603,25 +606,32 @@ describe('Content owner compatibility', () => {
               published,
             ],
           }),
-        [listing]: (body) =>
-          Response.json({
+        [listing]: (body) => {
+          const request = asked(body);
+          if (Result.isFailure(request)) {
+            invalidRequests.push(request.failure);
+            return new Response(null, { status: 400 });
+          }
+          return Response.json({
             channel: 'B2C',
-            disclosableProductIds: asked(body).productIds,
+            disclosableProductIds: request.success.productIds,
             marketId: tenantId,
             outcome: 'EVALUATED',
-          }),
+          });
+        },
       });
+      expect(invalidRequests).toEqual([]);
       expect(page.entries.map(({ useKey }) => useKey)).toStrictEqual(['about-us', 'product-description']);
     }),
   );
 
-  it.effect("answers the change feed with the owner's changes under the public names", () =>
+  suite.effect("answers the change feed with the owner's changes under the public names", () =>
     Effect.gen(function* feed() {
       const changes = yield* answered((context) => answerChanges({ query: { after: 41 } }, context), {
         '/content-api/reads/content-changes': () => Response.json(ownerChanges),
         [listing]: disclosed,
       });
-      expect(Schema.encodeUnknownSync(StorefrontContentChangesPageSchema)(changes)).toStrictEqual({
+      expect(yield* Schema.encodeUnknownEffect(StorefrontContentChangesPageSchema)(changes)).toStrictEqual({
         changes: publicChanges,
         complete: true,
         nextPosition: 46,

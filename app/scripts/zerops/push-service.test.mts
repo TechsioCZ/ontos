@@ -216,7 +216,7 @@ const runPush = (
         return HttpServerResponse.empty({ status: 404 });
       }),
     ).pipe(Layer.provideMerge(NodeHttpServer.layerTest));
-    return yield* Effect.gen(function* pushOnce() {
+    const pushOnce = Effect.gen(function* pushOnce() {
       const origin = yield* localOrigin;
       const searchPath = yield* Config.String('PATH');
       const directory = yield* fs.makeTempDirectoryScoped();
@@ -332,8 +332,11 @@ const runPush = (
       const restored = path.join(directory, 'restored');
       const built = (yield* fs.exists(restored)) ? (yield* fs.readFileString(restored)).trim().split('\n') : [];
       return { ...result, built, calls, curlArguments, packageFiles, polls, revision };
-    }).pipe(Effect.provide(api));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+    });
+    return yield* Effect.scopedWith((scope) =>
+      Layer.buildWithScope(api, scope).pipe(Effect.flatMap((context) => Effect.provideContext(pushOnce, context))),
+    );
+  }).pipe(Effect.scoped);
 
 const writes = (calls: readonly string[]) => calls.filter((call) => !call.startsWith('GET '));
 const ONE_EACH = [
@@ -350,507 +353,526 @@ const pushNative = (wrongRevision: boolean) =>
     { native: true, omitUnits: true, wrongRevision },
   );
 
-it.live('STABLE uploads only the native assembly inputs and refuses a different release before any write', () =>
-  Effect.gen(function* nativeRelease() {
-    const result = yield* pushNative(false);
-    expect(result.status, result.stderr).toBe(0);
-    expect(writes(result.calls)).toEqual(ONE_EACH);
-    expect(result.curlArguments).not.toContain('SECRET');
-    expect(result.packageFiles).toEqual([
-      'assemble.sh',
-      STORE_GRANT,
-      'dependencies.sha256',
-      NATIVE_GRANT,
-      'expected-revision',
-      'expected-units',
-      'native.sha256',
-      'zerops.yaml',
-    ]);
-    const refused = yield* pushNative(true);
-    expect(refused.status).not.toBe(0);
-    expect(refused.calls).toEqual([]);
-  }),
-);
-
-it.live('a deploy poll that meets two 502s asks again and reports the deploy', () =>
-  Effect.gen(function* transientGateway() {
-    const result = yield* runPush((call) => (call <= 2 ? badGateway : processState('FINISHED')));
-    expect(result.status).toBe(0);
-    expect(result.polls).toBe(3);
-    // The app version and the build-and-deploy request are never repeated.
-    expect(writes(result.calls)).toEqual(ONE_EACH);
-  }),
-);
-
-/** The curl calls that uploaded the package. */
 const uploads = (curlArguments: string) => curlArguments.split('\n').filter((call) => call.includes(' -T '));
 
-it.live('the upload rate limit is an experiment: off by default, passed to curl when set, refused when malformed', () =>
-  Effect.gen(function* rateLimit() {
-    const plain = yield* runPush(() => processState('FINISHED'));
-    expect(uploads(plain.curlArguments)).toHaveLength(1);
-    expect(plain.curlArguments).not.toContain('--limit-rate');
-    const limited = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_LIMIT_RATE: '8M' });
-    expect(limited.status).toBe(0);
-    expect(uploads(limited.curlArguments).map((call) => call.includes('--limit-rate 8M'))).toEqual([true]);
-    const malformed = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_LIMIT_RATE: '8M; rm -rf /' });
-    expect(malformed.status).toBe(1);
-    expect(malformed.calls).toEqual([]);
-  }),
-);
-
-/**
- * The warm-up requests, one entry per invocation that carried one. The warm-up shares its curl invocation with the
- * upload it warms, so the invocation is the only one with -I and the warm-up's own arguments are the slice before
- * `--next` — the upload's signed URL sits after it and belongs to the upload.
- */
 const warmups = (curlArguments: string) =>
   curlArguments
     .split('\n')
     .filter((call) => call.includes(' -I '))
     .map((call) => call.split(' --next ')[0] ?? '');
 
-it.live("the upload warm-up is off by default and shares the first upload's own curl invocation when on", () =>
-  Effect.gen(function* uploadWarmup() {
-    const plain = yield* runPush(() => processState('FINISHED'));
-    expect(warmups(plain.curlArguments)).toHaveLength(0);
-    expect(writes(plain.calls)).toEqual(ONE_EACH);
-    // Spelling the switch out as false changes nothing either.
-    const explicit = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_WARMUP: 'false' });
-    expect(explicit.calls).toEqual(plain.calls);
-
-    const warm = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_WARMUP: 'true' });
-    expect(warm.status).toBe(0);
-    // One warm-up, once, before the first upload, and the deploy's command sequence is otherwise unchanged.
-    expect(warm.calls.filter((call) => call === 'HEAD /')).toHaveLength(1);
-    expect(warm.calls.indexOf('HEAD /')).toBeLessThan(warm.calls.indexOf(UPLOAD_ROUTE));
-    expect(writes(warm.calls).filter((call) => call !== 'HEAD /')).toEqual(ONE_EACH);
-    expect(warmups(warm.curlArguments)).toHaveLength(1);
-    expect(uploads(warm.curlArguments)).toHaveLength(1);
-    // The point of the warm-up: one invocation, so curl keeps the connection and the PUT skips TCP slow start. A
-    // second process could not, which is what made the earlier separate HEAD buy nothing.
-    const shared = warm.curlArguments.split('\n').filter((call) => call.includes(' -I ') && call.includes(' -T '));
-    expect(shared).toHaveLength(1);
-    expect(shared[0]?.indexOf(' -I ')).toBeLessThan(shared[0]?.indexOf(' --next ') ?? -1);
-    expect(warm.curlArguments.split('\n')[1]).toContain(' -I ');
-  }),
-);
-
-it.live('the warm-up runs only before the first upload: a retried upload is not warmed again', () =>
-  Effect.gen(function* uploadWarmupRetry() {
-    const result = yield* runPush(
-      () => processState('FINISHED'),
-      { ONTOS_PUSH_UPLOAD_WARMUP: 'true', UPLOAD_LIMIT_SECONDS: '1' },
-      { delayFirstUploadMs: 3000 },
-    );
-    expect(result.status).toBe(0);
-    expect(uploads(result.curlArguments)).toHaveLength(2);
-    expect(warmups(result.curlArguments)).toHaveLength(1);
-    expect(result.calls.filter((call) => call === 'HEAD /')).toHaveLength(1);
-  }),
-);
-
-it.live('a warm-up that cannot connect is logged and the deploy carries on unchanged', () =>
-  Effect.gen(function* uploadWarmupError() {
-    const result = yield* runPush(() => processState('FINISHED'), {
-      FAKE_CURL_HEAD_FAIL: '7',
-      ONTOS_PUSH_UPLOAD_WARMUP: 'true',
-    });
-    expect(result.status).toBe(0);
-    expect(warmups(result.curlArguments)).toHaveLength(1);
-    expect(uploads(result.curlArguments)).toHaveLength(1);
-  }),
-);
-
-it.live('a warm-up that times out inside its 15 s cap is logged and the deploy carries on unchanged', () =>
-  Effect.gen(function* uploadWarmupTimeout() {
-    const result = yield* runPush(() => processState('FINISHED'), {
-      FAKE_CURL_HEAD_FAIL: '28',
-      ONTOS_PUSH_UPLOAD_WARMUP: 'true',
-    });
-    expect(result.status).toBe(0);
-    expect(warmups(result.curlArguments)[0]).toContain('--max-time 15');
-    expect(uploads(result.curlArguments)).toHaveLength(1);
-  }),
-);
-
-it.live('a slow warm-up is not charged to the upload: the attempt keeps its budget and its own duration', () =>
-  Effect.gen(function* uploadWarmupNotCharged() {
-    const delaySeconds = 3;
-    const result = yield* runPush(() => processState('FINISHED'), {
-      FAKE_CURL_HEAD_DELAY: `${delaySeconds}`,
-      ONTOS_PUSH_UPLOAD_WARMUP: 'true',
-      UPLOAD_LIMIT_SECONDS: '2',
-    });
-    expect(result.status).toBe(0);
-    // The warm-up ate the whole limit, but the real upload is fast, so the package goes up once and is never redone.
-    expect(warmups(result.curlArguments)).toHaveLength(1);
-    expect(uploads(result.curlArguments)).toHaveLength(1);
-  }),
-);
-
-it.live('the warm-up carries no credential: no token, no user info, no signed path or query', () =>
-  Effect.gen(function* uploadWarmupSecrets() {
-    const result = yield* runPush(
-      () => processState('FINISHED'),
-      { ONTOS_PUSH_UPLOAD_WARMUP: 'true' },
-      {
-        origin: (origin) => origin.replace('//', '//uploader:SECRET-PASSWORD@'),
-        target: '/upload/SECRET-PATH?X-Amz-Signature=SECRET-SIGNATURE&token=SECRET-TOKEN',
-      },
-    );
-    expect(result.status).toBe(0);
-    const head = warmups(result.curlArguments)[0] ?? '';
-    expect(head).toContain(' -I ');
-    expect(head).toContain('http://127.0.0.1:');
-    expect(head).not.toContain('SECRET');
-  }),
-);
-
-it.live('the warm-up switch refuses a value that is neither true nor false, before any remote mutation', () =>
-  Effect.gen(function* uploadWarmupSwitch() {
-    const result = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_WARMUP: 'maybe' });
-    expect(result.status).toBe(1);
-    expect(result.calls).toEqual([]);
-  }),
-);
-
-it.live('a deploy poll that only ever meets 502s fails once its retry budget is spent', () =>
-  Effect.gen(function* persistentGateway() {
-    const result = yield* runPush(() => badGateway);
-    expect(result.status).not.toBe(0);
-    // The first request and its six retries.
-    expect(result.polls).toBe(7);
-    expect(writes(result.calls)).toEqual(ONE_EACH);
-  }),
-);
-
-it.live('a FAILED deploy fails at the first poll', () =>
-  Effect.gen(function* failedDeploy() {
-    const result = yield* runPush(() => processState('FAILED'));
-    expect(result.status).toBe(1);
-    expect(result.polls).toBe(1);
-  }),
-);
-
-it.live('terminal app-version failures fail the waiter even while its native process still says RUNNING', () =>
-  Effect.gen(function* failedCandidate() {
-    for (const status of [
-      'DEPLOY_FAILED',
-      'BUILD_FAILED',
-      'PREPARING_RUNTIME_FAILED',
-      'BUILD_VALIDATION_FAILED',
-      'CANCELLED',
-    ]) {
-      const result = yield* runPush(
-        () => ({
-          body: JSON.stringify({
-            appVersion: { id: 'version-1', status },
-            id: 'process-1',
-            status: 'RUNNING',
-          }),
-          status: 200,
-        }),
-        { DEPLOY_LIMIT_SECONDS: '0' },
-      );
-      expect(result.status).toBe(1);
-      expect(result.polls).toBe(1);
-      expect(writes(result.calls)).toEqual(ONE_EACH);
-    }
-  }),
-);
-
-it.live('native build and deploy queue states remain pending without any supersession mutation', () =>
-  Effect.gen(function* nativeQueue() {
-    const phases = ['WAITING_TO_BUILD', 'BUILDING', 'PREPARING_RUNTIME', 'WAITING_TO_DEPLOY', 'DEPLOYING', 'ACTIVE'];
-    const result = yield* runPush(
-      (call) => ({
-        body: JSON.stringify({
-          appVersion: { id: 'version-1', status: phases[call - 1] },
-          id: 'process-1',
-          status: call === phases.length ? 'FINISHED' : 'RUNNING',
-        }),
-        status: 200,
-      }),
-      { DEPLOY_POLL_SECONDS: '0' },
-    );
-    expect(result.status).toBe(0);
-    expect(result.polls).toBe(phases.length);
-    expect(writes(result.calls)).toEqual(ONE_EACH);
-  }),
-);
-
-it.live('another app version failing never classifies this candidate as failed', () =>
-  Effect.gen(function* foreignCandidate() {
-    const result = yield* runPush(
-      (call) => ({
-        body: JSON.stringify({
-          appVersion: { id: 'other-version', status: 'DEPLOY_FAILED' },
-          id: 'process-1',
-          status: call === 1 ? 'RUNNING' : 'FINISHED',
-        }),
-        status: 200,
-      }),
-      { DEPLOY_POLL_SECONDS: '0' },
-    );
-    expect(result.status).toBe(0);
-    expect(result.polls).toBe(2);
-    expect(writes(result.calls)).toEqual(ONE_EACH);
-  }),
-);
-
-/** The process Zerops reports: this app version in `versionStatus`, the process in `status`. */
 const versionState = (versionStatus: string, status: string) => ({
   body: JSON.stringify({ appVersion: { id: 'version-1', status: versionStatus }, id: 'process-1', status }),
   status: 200,
 });
+
 /** A held boot: the app version stays DEPLOYING until the waiter cancels the process, which Zerops then reports. */
 const heldBoot: ProcessAnswer = (_call, cancelled) =>
   cancelled ? versionState('CANCELLED', 'CANCELED') : versionState('DEPLOYING', 'RUNNING');
-const HELD_LIMITS = { DEPLOY_POLL_SECONDS: '0', DEPLOYING_LIMIT_SECONDS: '0' };
 
-it.live(
-  'an app version still DEPLOYING past its limit: the waiter cancels the process, confirms it and holds the release',
-  () =>
-    Effect.gen(function* refusedBoot() {
-      const result = yield* runPush(heldBoot, HELD_LIMITS);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('STABLE uploads only the native assembly inputs and refuses a different release before any write', () =>
+    Effect.gen(function* nativeRelease() {
+      const result = yield* pushNative(false);
+      expect(result.status, result.stderr).toBe(0);
+      expect(writes(result.calls)).toEqual(ONE_EACH);
+      expect(result.curlArguments).not.toContain('SECRET');
+      expect(result.packageFiles).toEqual([
+        'assemble.sh',
+        STORE_GRANT,
+        'dependencies.sha256',
+        NATIVE_GRANT,
+        'expected-revision',
+        'expected-units',
+        'native.sha256',
+        'zerops.yaml',
+      ]);
+      const refused = yield* pushNative(true);
+      expect(refused.status).not.toBe(0);
+      expect(refused.calls).toEqual([]);
+    }),
+  );
+
+  suite.effect('a deploy poll that meets two 502s asks again and reports the deploy', () =>
+    Effect.gen(function* transientGateway() {
+      const result = yield* runPush((call) => (call <= 2 ? badGateway : processState('FINISHED')));
+      expect(result.status).toBe(0);
+      expect(result.polls).toBe(3);
+      // The app version and the build-and-deploy request are never repeated.
+      expect(writes(result.calls)).toEqual(ONE_EACH);
+    }),
+  );
+
+  /** The curl calls that uploaded the package. */
+
+  suite.effect(
+    'the upload rate limit is an experiment: off by default, passed to curl when set, refused when malformed',
+    () =>
+      Effect.gen(function* rateLimit() {
+        const plain = yield* runPush(() => processState('FINISHED'));
+        expect(uploads(plain.curlArguments)).toHaveLength(1);
+        expect(plain.curlArguments).not.toContain('--limit-rate');
+        const limited = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_LIMIT_RATE: '8M' });
+        expect(limited.status).toBe(0);
+        expect(uploads(limited.curlArguments).map((call) => call.includes('--limit-rate 8M'))).toEqual([true]);
+        const malformed = yield* runPush(() => processState('FINISHED'), {
+          ONTOS_PUSH_UPLOAD_LIMIT_RATE: '8M; rm -rf /',
+        });
+        expect(malformed.status).toBe(1);
+        expect(malformed.calls).toEqual([]);
+      }),
+  );
+
+  /**
+   * The warm-up requests, one entry per invocation that carried one. The warm-up shares its curl invocation with the
+   * upload it warms, so the invocation is the only one with -I and the warm-up's own arguments are the slice before
+   * `--next` — the upload's signed URL sits after it and belongs to the upload.
+   */
+
+  suite.effect("the upload warm-up is off by default and shares the first upload's own curl invocation when on", () =>
+    Effect.gen(function* uploadWarmup() {
+      const plain = yield* runPush(() => processState('FINISHED'));
+      expect(warmups(plain.curlArguments)).toHaveLength(0);
+      expect(writes(plain.calls)).toEqual(ONE_EACH);
+      // Spelling the switch out as false changes nothing either.
+      const explicit = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_WARMUP: 'false' });
+      expect(explicit.calls).toEqual(plain.calls);
+
+      const warm = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_WARMUP: 'true' });
+      expect(warm.status).toBe(0);
+      // One warm-up, once, before the first upload, and the deploy's command sequence is otherwise unchanged.
+      expect(warm.calls.filter((call) => call === 'HEAD /')).toHaveLength(1);
+      expect(warm.calls.indexOf('HEAD /')).toBeLessThan(warm.calls.indexOf(UPLOAD_ROUTE));
+      expect(writes(warm.calls).filter((call) => call !== 'HEAD /')).toEqual(ONE_EACH);
+      expect(warmups(warm.curlArguments)).toHaveLength(1);
+      expect(uploads(warm.curlArguments)).toHaveLength(1);
+      // The point of the warm-up: one invocation, so curl keeps the connection and the PUT skips TCP slow start. A
+      // second process could not, which is what made the earlier separate HEAD buy nothing.
+      const shared = warm.curlArguments.split('\n').filter((call) => call.includes(' -I ') && call.includes(' -T '));
+      expect(shared).toHaveLength(1);
+      expect(shared[0]?.indexOf(' -I ')).toBeLessThan(shared[0]?.indexOf(' --next ') ?? -1);
+      expect(warm.curlArguments.split('\n')[1]).toContain(' -I ');
+    }),
+  );
+
+  suite.effect('the warm-up runs only before the first upload: a retried upload is not warmed again', () =>
+    Effect.gen(function* uploadWarmupRetry() {
+      const result = yield* runPush(
+        () => processState('FINISHED'),
+        { ONTOS_PUSH_UPLOAD_WARMUP: 'true', UPLOAD_LIMIT_SECONDS: '1' },
+        { delayFirstUploadMs: 3000 },
+      );
+      expect(result.status).toBe(0);
+      expect(uploads(result.curlArguments)).toHaveLength(2);
+      expect(warmups(result.curlArguments)).toHaveLength(1);
+      expect(result.calls.filter((call) => call === 'HEAD /')).toHaveLength(1);
+    }),
+  );
+
+  suite.effect('a warm-up that cannot connect is logged and the deploy carries on unchanged', () =>
+    Effect.gen(function* uploadWarmupError() {
+      const result = yield* runPush(() => processState('FINISHED'), {
+        FAKE_CURL_HEAD_FAIL: '7',
+        ONTOS_PUSH_UPLOAD_WARMUP: 'true',
+      });
+      expect(result.status).toBe(0);
+      expect(warmups(result.curlArguments)).toHaveLength(1);
+      expect(uploads(result.curlArguments)).toHaveLength(1);
+    }),
+  );
+
+  suite.effect('a warm-up that times out inside its 15 s cap is logged and the deploy carries on unchanged', () =>
+    Effect.gen(function* uploadWarmupTimeout() {
+      const result = yield* runPush(() => processState('FINISHED'), {
+        FAKE_CURL_HEAD_FAIL: '28',
+        ONTOS_PUSH_UPLOAD_WARMUP: 'true',
+      });
+      expect(result.status).toBe(0);
+      expect(warmups(result.curlArguments)[0]).toContain('--max-time 15');
+      expect(uploads(result.curlArguments)).toHaveLength(1);
+    }),
+  );
+
+  suite.effect('a slow warm-up is not charged to the upload: the attempt keeps its budget and its own duration', () =>
+    Effect.gen(function* uploadWarmupNotCharged() {
+      const delaySeconds = 3;
+      const result = yield* runPush(() => processState('FINISHED'), {
+        FAKE_CURL_HEAD_DELAY: `${delaySeconds}`,
+        ONTOS_PUSH_UPLOAD_WARMUP: 'true',
+        UPLOAD_LIMIT_SECONDS: '2',
+      });
+      expect(result.status).toBe(0);
+      // The warm-up ate the whole limit, but the real upload is fast, so the package goes up once and is never redone.
+      expect(warmups(result.curlArguments)).toHaveLength(1);
+      expect(uploads(result.curlArguments)).toHaveLength(1);
+    }),
+  );
+
+  suite.effect('the warm-up carries no credential: no token, no user info, no signed path or query', () =>
+    Effect.gen(function* uploadWarmupSecrets() {
+      const result = yield* runPush(
+        () => processState('FINISHED'),
+        { ONTOS_PUSH_UPLOAD_WARMUP: 'true' },
+        {
+          origin: (origin) => origin.replace('//', '//uploader:SECRET-PASSWORD@'),
+          target: '/upload/SECRET-PATH?X-Amz-Signature=SECRET-SIGNATURE&token=SECRET-TOKEN',
+        },
+      );
+      expect(result.status).toBe(0);
+      const head = warmups(result.curlArguments)[0] ?? '';
+      expect(head).toContain(' -I ');
+      expect(head).toContain('http://127.0.0.1:');
+      expect(head).not.toContain('SECRET');
+    }),
+  );
+
+  suite.effect('the warm-up switch refuses a value that is neither true nor false, before any remote mutation', () =>
+    Effect.gen(function* uploadWarmupSwitch() {
+      const result = yield* runPush(() => processState('FINISHED'), { ONTOS_PUSH_UPLOAD_WARMUP: 'maybe' });
+      expect(result.status).toBe(1);
+      expect(result.calls).toEqual([]);
+    }),
+  );
+
+  suite.effect('a deploy poll that only ever meets 502s fails once its retry budget is spent', () =>
+    Effect.gen(function* persistentGateway() {
+      const result = yield* runPush(() => badGateway);
+      expect(result.status).not.toBe(0);
+      // The first request and its six retries.
+      expect(result.polls).toBe(7);
+      expect(writes(result.calls)).toEqual(ONE_EACH);
+    }),
+  );
+
+  suite.effect('a FAILED deploy fails at the first poll', () =>
+    Effect.gen(function* failedDeploy() {
+      const result = yield* runPush(() => processState('FAILED'));
+      expect(result.status).toBe(1);
+      expect(result.polls).toBe(1);
+    }),
+  );
+
+  suite.effect('terminal app-version failures fail the waiter even while its native process still says RUNNING', () =>
+    Effect.gen(function* failedCandidate() {
+      for (const status of [
+        'DEPLOY_FAILED',
+        'BUILD_FAILED',
+        'PREPARING_RUNTIME_FAILED',
+        'BUILD_VALIDATION_FAILED',
+        'CANCELLED',
+      ]) {
+        const result = yield* runPush(
+          () => ({
+            body: JSON.stringify({
+              appVersion: { id: 'version-1', status },
+              id: 'process-1',
+              status: 'RUNNING',
+            }),
+            status: 200,
+          }),
+          { DEPLOY_LIMIT_SECONDS: '0' },
+        );
+        expect(result.status).toBe(1);
+        expect(result.polls).toBe(1);
+        expect(writes(result.calls)).toEqual(ONE_EACH);
+      }
+    }),
+  );
+
+  suite.effect('native build and deploy queue states remain pending without any supersession mutation', () =>
+    Effect.gen(function* nativeQueue() {
+      const phases = ['WAITING_TO_BUILD', 'BUILDING', 'PREPARING_RUNTIME', 'WAITING_TO_DEPLOY', 'DEPLOYING', 'ACTIVE'];
+      const result = yield* runPush(
+        (call) => ({
+          body: JSON.stringify({
+            appVersion: { id: 'version-1', status: phases[call - 1] },
+            id: 'process-1',
+            status: call === phases.length ? 'FINISHED' : 'RUNNING',
+          }),
+          status: 200,
+        }),
+        { DEPLOY_POLL_SECONDS: '0' },
+      );
+      expect(result.status).toBe(0);
+      expect(result.polls).toBe(phases.length);
+      expect(writes(result.calls)).toEqual(ONE_EACH);
+    }),
+  );
+
+  suite.effect('another app version failing never classifies this candidate as failed', () =>
+    Effect.gen(function* foreignCandidate() {
+      const result = yield* runPush(
+        (call) => ({
+          body: JSON.stringify({
+            appVersion: { id: 'other-version', status: 'DEPLOY_FAILED' },
+            id: 'process-1',
+            status: call === 1 ? 'RUNNING' : 'FINISHED',
+          }),
+          status: 200,
+        }),
+        { DEPLOY_POLL_SECONDS: '0' },
+      );
+      expect(result.status).toBe(0);
+      expect(result.polls).toBe(2);
+      expect(writes(result.calls)).toEqual(ONE_EACH);
+    }),
+  );
+
+  /** The process Zerops reports: this app version in `versionStatus`, the process in `status`. */
+
+  const HELD_LIMITS = { DEPLOY_POLL_SECONDS: '0', DEPLOYING_LIMIT_SECONDS: '0' };
+
+  suite.effect(
+    'an app version still DEPLOYING past its limit: the waiter cancels the process, confirms it and holds the release',
+    () =>
+      Effect.gen(function* refusedBoot() {
+        const result = yield* runPush(heldBoot, HELD_LIMITS);
+        expect(result.status).toBe(1);
+        expect(result.calls.slice(result.calls.indexOf(CANCEL_ROUTE) + 1)).toContain(PROCESS_ROUTE);
+        expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
+      }),
+  );
+
+  suite.effect('a refused cancellation fails the push without another mutation', () =>
+    Effect.gen(function* refusedCancel() {
+      const result = yield* runPush(heldBoot, HELD_LIMITS, { cancelStatus: 409 });
+      expect(result.status).toBe(1);
+      expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
+    }),
+  );
+
+  suite.effect('an unconfirmed cancellation fails the push after checking the process', () =>
+    Effect.gen(function* unconfirmedCancel() {
+      const result = yield* runPush(() => versionState('DEPLOYING', 'RUNNING'), {
+        ...HELD_LIMITS,
+        CANCEL_CONFIRM_SECONDS: '0',
+      });
       expect(result.status).toBe(1);
       expect(result.calls.slice(result.calls.indexOf(CANCEL_ROUTE) + 1)).toContain(PROCESS_ROUTE);
       expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
     }),
-);
+  );
 
-it.live('a refused cancellation fails the push without another mutation', () =>
-  Effect.gen(function* refusedCancel() {
-    const result = yield* runPush(heldBoot, HELD_LIMITS, { cancelStatus: 409 });
-    expect(result.status).toBe(1);
-    expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
-  }),
-);
+  suite.effect('a process finishing during cancellation does not turn a timed-out push into success', () =>
+    Effect.gen(function* lateCancel() {
+      const result = yield* runPush(
+        (_call, cancelled) => (cancelled ? versionState('ACTIVE', 'FINISHED') : versionState('DEPLOYING', 'RUNNING')),
+        HELD_LIMITS,
+      );
+      expect(result.status).toBe(1);
+      expect(result.calls.slice(result.calls.indexOf(CANCEL_ROUTE) + 1)).toContain(PROCESS_ROUTE);
+      expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
+    }),
+  );
 
-it.live('an unconfirmed cancellation fails the push after checking the process', () =>
-  Effect.gen(function* unconfirmedCancel() {
-    const result = yield* runPush(() => versionState('DEPLOYING', 'RUNNING'), {
-      ...HELD_LIMITS,
-      CANCEL_CONFIRM_SECONDS: '0',
-    });
-    expect(result.status).toBe(1);
-    expect(result.calls.slice(result.calls.indexOf(CANCEL_ROUTE) + 1)).toContain(PROCESS_ROUTE);
-    expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
-  }),
-);
+  suite.effect('a deploy still running at its deadline is cancelled', () =>
+    Effect.gen(function* deadline() {
+      const result = yield* runPush((_call, cancelled) => processState(cancelled ? 'CANCELED' : 'BUILDING'), {
+        DEPLOY_LIMIT_SECONDS: '0',
+        DEPLOY_POLL_SECONDS: '0',
+      });
+      expect(result.status).toBe(1);
+      expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
+    }),
+  );
 
-it.live('a process finishing during cancellation does not turn a timed-out push into success', () =>
-  Effect.gen(function* lateCancel() {
-    const result = yield* runPush(
-      (_call, cancelled) => (cancelled ? versionState('ACTIVE', 'FINISHED') : versionState('DEPLOYING', 'RUNNING')),
-      HELD_LIMITS,
-    );
-    expect(result.status).toBe(1);
-    expect(result.calls.slice(result.calls.indexOf(CANCEL_ROUTE) + 1)).toContain(PROCESS_ROUTE);
-    expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
-  }),
-);
+  suite.effect('a wait limit that is not a whole number of seconds fails before any Zerops call', () =>
+    Effect.gen(function* invalidLimit() {
+      const result = yield* runPush(() => processState('FINISHED'), { DEPLOYING_LIMIT_SECONDS: '20m' });
+      expect(result.status).toBe(1);
+      expect(result.calls).toEqual([]);
+    }),
+  );
 
-it.live('a deploy still running at its deadline is cancelled', () =>
-  Effect.gen(function* deadline() {
-    const result = yield* runPush((_call, cancelled) => processState(cancelled ? 'CANCELED' : 'BUILDING'), {
-      DEPLOY_LIMIT_SECONDS: '0',
-      DEPLOY_POLL_SECONDS: '0',
-    });
-    expect(result.status).toBe(1);
-    expect(writes(result.calls)).toEqual([...ONE_EACH, CANCEL_ROUTE]);
-  }),
-);
+  /** The runner's storefront build, as scripts/zerops/build-storefront.sh stages it under app/. */
+  const STOREFRONT_ARCHIVE = {
+    'app/.zerops-storefront.json': '{"setup":"storefront"}\n',
+    'app/.zerops-storefront.tar.gz': 'archive',
+  };
 
-it.live('a wait limit that is not a whole number of seconds fails before any Zerops call', () =>
-  Effect.gen(function* invalidLimit() {
-    const result = yield* runPush(() => processState('FINISHED'), { DEPLOYING_LIMIT_SECONDS: '20m' });
-    expect(result.status).toBe(1);
-    expect(result.calls).toEqual([]);
-  }),
-);
+  suite.effect(
+    'deploys each storefront archive with its manifest directly, without a build or YAML in the web root',
+    () =>
+      Effect.gen(function* storefrontPackage() {
+        for (const setup of ['storefront', 'shop', 'n1']) {
+          const result = yield* runPush(
+            () => processState('FINISHED'),
+            {},
+            {},
+            {
+              files: {
+                ...STOREFRONT_ARCHIVE,
+                'app/.zerops-prebuilt.tar.zst': 'app units',
+                'app/akros-storefront/src/app/page.tsx': 'source',
+                'app/n1-storefront/src/app/page.tsx': 'source',
+                'app/package.json': '{}',
+              },
+              setup,
+            },
+          );
+          expect(result.status, result.stderr).toBe(0);
+          expect(writes(result.calls)).toEqual([ONE_EACH[0], UPLOAD_ROUTE, DEPLOY_ONLY]);
+          expect(result.packageFiles).toEqual(['app/.zerops-storefront.json', 'app/.zerops-storefront.tar.gz']);
+        }
+      }),
+  );
 
-/** The runner's storefront build, as scripts/zerops/build-storefront.sh stages it under app/. */
-const STOREFRONT_ARCHIVE = {
-  'app/.zerops-storefront.json': '{"setup":"storefront"}\n',
-  'app/.zerops-storefront.tar.gz': 'archive',
-};
+  suite.effect('a storefront push without the runner-built archive fails before any Zerops call', () =>
+    Effect.gen(function* missingArchive() {
+      const result = yield* runPush(() => processState('FINISHED'), {}, {}, { setup: 'n1' });
+      expect(result.status).toBe(1);
+      expect(result.calls).toEqual([]);
+    }),
+  );
 
-it.live('deploys each storefront archive with its manifest directly, without a build or YAML in the web root', () =>
-  Effect.gen(function* storefrontPackage() {
-    for (const setup of ['storefront', 'shop', 'n1']) {
+  suite.effect('ships one committed snapshot and restores only build inputs, including the operator catalog', () =>
+    Effect.gen(function* restoredBuild() {
+      const catalog = 'app/akros-storefront/src/catalog-import/generated/catalog.generated.json';
       const result = yield* runPush(
         () => processState('FINISHED'),
         {},
         {},
         {
           files: {
-            ...STOREFRONT_ARCHIVE,
-            'app/.zerops-prebuilt.tar.zst': 'app units',
-            'app/akros-storefront/src/app/page.tsx': 'source',
-            'app/n1-storefront/src/app/page.tsx': 'source',
-            'app/package.json': '{}',
+            'app/akros-storefront/src/app/page.tsx': 'unneeded',
+            'app/scripts/zerops/app-host.mts': 'host',
+            'app/verticals/merchandise/tests/unneeded.ts': 'unneeded',
+            [catalog]: '{}',
           },
-          setup,
         },
       );
       expect(result.status, result.stderr).toBe(0);
-      expect(writes(result.calls)).toEqual([ONE_EACH[0], UPLOAD_ROUTE, DEPLOY_ONLY]);
-      expect(result.packageFiles).toEqual(['app/.zerops-storefront.json', 'app/.zerops-storefront.tar.gz']);
-    }
-  }),
-);
+      expect(result.packageFiles).toEqual([
+        PREBUILT_UNITS,
+        'app/.zerops-source.tar.zst',
+        'app/scripts/install-zerops-bun.sh',
+        SETUP_PATH,
+      ]);
+      expect(result.built).toEqual([
+        result.revision,
+        'materialized setup',
+        'pinned installer',
+        PREBUILT_UNITS,
+        catalog,
+        'app/scripts/install-zerops-bun.sh',
+        'app/scripts/zerops/app-host.mts',
+        SETUP_PATH,
+      ]);
+      const wrong = yield* runPush(() => processState('FINISHED'), {}, {}, { wrongRevision: true });
+      expect(wrong.status).toBe(1);
+      expect(wrong.calls).toEqual([]);
+    }),
+  );
 
-it.live('a storefront push without the runner-built archive fails before any Zerops call', () =>
-  Effect.gen(function* missingArchive() {
-    const result = yield* runPush(() => processState('FINISHED'), {}, {}, { setup: 'n1' });
-    expect(result.status).toBe(1);
-    expect(result.calls).toEqual([]);
-  }),
-);
+  suite.effect('an app push without the packed unit builds fails before any Zerops call', () =>
+    Effect.gen(function* missingUnits() {
+      for (const body of [undefined, '']) {
+        const result = yield* runPush(
+          () => processState('FINISHED'),
+          {},
+          {},
+          body === undefined ? { omitUnits: true, setup: 'app' } : { files: { [PREBUILT_UNITS]: body }, setup: 'app' },
+        );
+        expect(result.status).toBe(1);
+        expect(result.calls).toEqual([]);
+      }
+    }),
+  );
 
-it.live('ships one committed snapshot and restores only build inputs, including the operator catalog', () =>
-  Effect.gen(function* restoredBuild() {
-    const catalog = 'app/akros-storefront/src/catalog-import/generated/catalog.generated.json';
-    const result = yield* runPush(
-      () => processState('FINISHED'),
-      {},
-      {},
-      {
-        files: {
-          'app/akros-storefront/src/app/page.tsx': 'unneeded',
-          'app/scripts/zerops/app-host.mts': 'host',
-          'app/verticals/merchandise/tests/unneeded.ts': 'unneeded',
-          [catalog]: '{}',
-        },
-      },
-    );
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.packageFiles).toEqual([
-      PREBUILT_UNITS,
-      'app/.zerops-source.tar.zst',
-      'app/scripts/install-zerops-bun.sh',
-      SETUP_PATH,
-    ]);
-    expect(result.built).toEqual([
-      result.revision,
-      'materialized setup',
-      'pinned installer',
-      PREBUILT_UNITS,
-      catalog,
-      'app/scripts/install-zerops-bun.sh',
-      'app/scripts/zerops/app-host.mts',
-      SETUP_PATH,
-    ]);
-    const wrong = yield* runPush(() => processState('FINISHED'), {}, {}, { wrongRevision: true });
-    expect(wrong.status).toBe(1);
-    expect(wrong.calls).toEqual([]);
-  }),
-);
+  suite.effect('an unknown setup fails before any Zerops call', () =>
+    Effect.gen(function* unknownSetup() {
+      const result = yield* runPush(() => processState('FINISHED'), {}, {}, { setup: 'unsupported-setup' });
+      expect(result.status).toBe(1);
+      expect(result.calls).toEqual([]);
+    }),
+  );
 
-it.live('an app push without the packed unit builds fails before any Zerops call', () =>
-  Effect.gen(function* missingUnits() {
-    for (const body of [undefined, '']) {
+  /** Zerops's answer to a zerops.yaml it refuses (stage, 2026-11-15): the reason is the only way to know what to fix. */
+  const REFUSED_YAML = JSON.stringify({
+    error: {
+      code: 'validation',
+      message: 'invalid retryPeriod <10s, 1h0m0s>',
+      meta: [{ parameterName: 'retryPeriod' }],
+    },
+  });
+
+  suite.effect('a refused build-and-deploy request stops before polling', () =>
+    Effect.gen(function* refusedRequest() {
       const result = yield* runPush(
         () => processState('FINISHED'),
         {},
-        {},
-        body === undefined ? { omitUnits: true, setup: 'app' } : { files: { [PREBUILT_UNITS]: body }, setup: 'app' },
+        { buildAndDeploy: { body: REFUSED_YAML, status: 400 } },
       );
       expect(result.status).toBe(1);
-      expect(result.calls).toEqual([]);
-    }
-  }),
-);
+      // Nothing is polled for a process Zerops never started.
+      expect(result.calls).not.toContain(PROCESS_ROUTE);
+    }),
+  );
 
-it.live('an unknown setup fails before any Zerops call', () =>
-  Effect.gen(function* unknownSetup() {
-    const result = yield* runPush(() => processState('FINISHED'), {}, {}, { setup: 'unsupported-setup' });
-    expect(result.status).toBe(1);
-    expect(result.calls).toEqual([]);
-  }),
-);
-
-/** Zerops's answer to a zerops.yaml it refuses (stage, 2026-11-15): the reason is the only way to know what to fix. */
-const REFUSED_YAML = JSON.stringify({
-  error: { code: 'validation', message: 'invalid retryPeriod <10s, 1h0m0s>', meta: [{ parameterName: 'retryPeriod' }] },
-});
-
-it.live('a refused build-and-deploy request stops before polling', () =>
-  Effect.gen(function* refusedRequest() {
-    const result = yield* runPush(
-      () => processState('FINISHED'),
-      {},
-      { buildAndDeploy: { body: REFUSED_YAML, status: 400 } },
+  for (const bytes of [13_072_776, 230_621_080]) {
+    suite.effect(`keeps a 24 s upload of ${bytes} bytes without another app version`, () =>
+      Effect.gen(function* fastUpload() {
+        const result = yield* runPush(() => processState('FINISHED'), {
+          FAKE_PACKAGE_BYTES: String(bytes),
+          FAKE_UPLOAD_SECONDS: '24',
+        });
+        expect(result.status).toBe(0);
+        expect(uploads(result.curlArguments)).toHaveLength(1);
+        expect(writes(result.calls)).toEqual(ONE_EACH);
+      }),
     );
-    expect(result.status).toBe(1);
-    // Nothing is polled for a process Zerops never started.
-    expect(result.calls).not.toContain(PROCESS_ROUTE);
-  }),
-);
 
-for (const bytes of [13_072_776, 230_621_080]) {
-  it.live(`keeps a 24 s upload of ${bytes} bytes without another app version`, () =>
-    Effect.gen(function* fastUpload() {
-      const result = yield* runPush(() => processState('FINISHED'), {
-        FAKE_PACKAGE_BYTES: String(bytes),
-        FAKE_UPLOAD_SECONDS: '24',
-      });
-      expect(result.status).toBe(0);
-      expect(uploads(result.curlArguments)).toHaveLength(1);
-      expect(writes(result.calls)).toEqual(ONE_EACH);
-    }),
-  );
+    suite.effect(
+      `redoes a 26 s upload of ${bytes} bytes to a fresh app version despite HTTP 200 and all bytes sent`,
+      () =>
+        Effect.gen(function* retrySlowUpload() {
+          const result = yield* runPush(() => processState('FINISHED'), {
+            FAKE_FIRST_UPLOAD_SECONDS: '26',
+            FAKE_PACKAGE_BYTES: String(bytes),
+            FAKE_UPLOAD_SECONDS: '24',
+          });
+          expect(result.status).toBe(0);
+          expect(uploads(result.curlArguments)).toHaveLength(2);
+          expect(writes(result.calls)).toEqual([ONE_EACH[0], UPLOAD_ROUTE, ...ONE_EACH]);
+        }),
+    );
 
-  it.live(`redoes a 26 s upload of ${bytes} bytes to a fresh app version despite HTTP 200 and all bytes sent`, () =>
-    Effect.gen(function* retrySlowUpload() {
-      const result = yield* runPush(() => processState('FINISHED'), {
-        FAKE_FIRST_UPLOAD_SECONDS: '26',
-        FAKE_PACKAGE_BYTES: String(bytes),
-        FAKE_UPLOAD_SECONDS: '24',
-      });
+    suite.effect(`refuses to deploy ${bytes} bytes after three 26 s uploads`, () =>
+      Effect.gen(function* rejectSlowUploads() {
+        const result = yield* runPush(() => processState('FINISHED'), {
+          FAKE_PACKAGE_BYTES: String(bytes),
+          FAKE_UPLOAD_SECONDS: '26',
+        });
+        expect(result.status).toBe(1);
+        expect(uploads(result.curlArguments)).toHaveLength(3);
+        expect(result.calls).not.toContain(ONE_EACH[2]);
+      }),
+    );
+  }
+
+  suite.effect('a reset after 100 Continue abandons the partial upload and builds only after a fresh upload', () =>
+    Effect.gen(function* interruptedUpload() {
+      const result = yield* runPush(() => processState('FINISHED'), { FAKE_UPLOAD_RESETS: '1' });
       expect(result.status).toBe(0);
+      expect(writes(result.calls)).toEqual([ONE_EACH[0], ...ONE_EACH]);
       expect(uploads(result.curlArguments)).toHaveLength(2);
-      expect(writes(result.calls)).toEqual([ONE_EACH[0], UPLOAD_ROUTE, ...ONE_EACH]);
     }),
   );
 
-  it.live(`refuses to deploy ${bytes} bytes after three 26 s uploads`, () =>
-    Effect.gen(function* rejectSlowUploads() {
-      const result = yield* runPush(() => processState('FINISHED'), {
-        FAKE_PACKAGE_BYTES: String(bytes),
-        FAKE_UPLOAD_SECONDS: '26',
-      });
+  suite.effect('three resets after 100 Continue exhaust the upload budget without starting a build', () =>
+    Effect.gen(function* interruptedUploads() {
+      const result = yield* runPush(() => processState('FINISHED'), { FAKE_UPLOAD_RESETS: '3' });
       expect(result.status).toBe(1);
-      expect(uploads(result.curlArguments)).toHaveLength(3);
+      expect(writes(result.calls)).toEqual([ONE_EACH[0], ONE_EACH[0], ONE_EACH[0]]);
+    }),
+  );
+
+  suite.effect('an upload refused by HTTP status never starts a build even when curl sent every byte', () =>
+    Effect.gen(function* refusedUpload() {
+      const result = yield* runPush(() => processState('FINISHED'), {}, { status: 403 });
+      expect(result.status).toBe(1);
+      expect(uploads(result.curlArguments)).toHaveLength(1);
       expect(result.calls).not.toContain(ONE_EACH[2]);
     }),
   );
-}
-
-it.live('a reset after 100 Continue abandons the partial upload and builds only after a fresh upload', () =>
-  Effect.gen(function* interruptedUpload() {
-    const result = yield* runPush(() => processState('FINISHED'), { FAKE_UPLOAD_RESETS: '1' });
-    expect(result.status).toBe(0);
-    expect(writes(result.calls)).toEqual([ONE_EACH[0], ...ONE_EACH]);
-    expect(uploads(result.curlArguments)).toHaveLength(2);
-  }),
-);
-
-it.live('three resets after 100 Continue exhaust the upload budget without starting a build', () =>
-  Effect.gen(function* interruptedUploads() {
-    const result = yield* runPush(() => processState('FINISHED'), { FAKE_UPLOAD_RESETS: '3' });
-    expect(result.status).toBe(1);
-    expect(writes(result.calls)).toEqual([ONE_EACH[0], ONE_EACH[0], ONE_EACH[0]]);
-  }),
-);
-
-it.live('an upload refused by HTTP status never starts a build even when curl sent every byte', () =>
-  Effect.gen(function* refusedUpload() {
-    const result = yield* runPush(() => processState('FINISHED'), {}, { status: 403 });
-    expect(result.status).toBe(1);
-    expect(uploads(result.curlArguments)).toHaveLength(1);
-    expect(result.calls).not.toContain(ONE_EACH[2]);
-  }),
-);
+});

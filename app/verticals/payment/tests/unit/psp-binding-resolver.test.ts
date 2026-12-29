@@ -71,7 +71,19 @@ const scriptedScope = (
                 routineKey: routine.routineKey,
               }),
             )
-          : Effect.succeed(Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(rows));
+          : Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rows).pipe(
+              Effect.mapError(
+                () =>
+                  new ScopedRoutineInvocationError({
+                    code: 'scoped_routine_invocation_failed',
+                    constraint: Option.none(),
+                    ownerModuleKey: routine.ownerModuleKey,
+                    postgresCode: Option.none(),
+                    reason: 'Invalid scripted routine data',
+                    routineKey: routine.routineKey,
+                  }),
+              ),
+            );
       }),
   };
   return {
@@ -82,45 +94,43 @@ const scriptedScope = (
   };
 };
 
-const resolver = Effect.gen(function* liveResolver() {
-  return yield* GatewayBindingResolver;
-}).pipe(Effect.provide(GatewayBindingResolverLive));
-
-describe('#1155 GatewayBindingResolver over the scoped routines', () => {
-  it.effect('#1155 resolves the exact binding with its current ACTIVE credential and the enablement return URL', () =>
-    Effect.gen(function* resolvesExactBinding() {
-      const calls: RoutineCall[] = [];
-      const scope = scriptedScope(
-        () => [targetRow({ returnUrl: 'https://shop.example.test/return', status: 'RETIRED_FOR_NEW_INTENTS' })],
-        calls,
-      );
-      const service = yield* resolver;
-      const target = yield* service.resolveExecutionTarget({
-        customerConfigurationId: Option.some(Schema.decodeUnknownSync(Schema.String)('cc-1')),
-        environment: 'SANDBOX',
-        providerAccountRef: accountRef,
-        providerFamily: 'GOPAY',
-        scope,
-      });
-      // A retired binding is still resolved for its historical operations; nothing else is substituted.
-      expect(target.bindingId).toBe(bindingId);
-      expect([target.binding.environment, target.binding.providerAccountRef, target.binding.providerFamily]).toEqual([
-        'SANDBOX',
-        accountRef,
-        'GOPAY',
-      ]);
-      expect(target.credentialRevision).toBe(2);
-      expect(target.credentialSecretRef).toBe('gopay-sandbox-2');
-      expect([target.tenantId, target.legalEntityId]).toEqual([tenantId, legalEntityId]);
-      expect(Option.getOrNull(target.returnUrl)).toBe('https://shop.example.test/return');
-      expect(calls).toEqual([{ args: [accountRef, 'SANDBOX', 'cc-1'], name: 'psp_resolve_execution_target' }]);
-    }),
+it.layer(GatewayBindingResolverLive)('#1155 GatewayBindingResolver over the scoped routines', (suite) => {
+  suite.effect(
+    '#1155 resolves the exact binding with its current ACTIVE credential and the enablement return URL',
+    () =>
+      Effect.gen(function* resolvesExactBinding() {
+        const calls: RoutineCall[] = [];
+        const scope = scriptedScope(
+          () => [targetRow({ returnUrl: 'https://shop.example.test/return', status: 'RETIRED_FOR_NEW_INTENTS' })],
+          calls,
+        );
+        const service = yield* GatewayBindingResolver;
+        const target = yield* service.resolveExecutionTarget({
+          customerConfigurationId: Option.some(yield* Schema.decodeUnknownEffect(Schema.String)('cc-1')),
+          environment: 'SANDBOX',
+          providerAccountRef: accountRef,
+          providerFamily: 'GOPAY',
+          scope,
+        });
+        // A retired binding is still resolved for its historical operations; nothing else is substituted.
+        expect(target.bindingId).toBe(bindingId);
+        expect([target.binding.environment, target.binding.providerAccountRef, target.binding.providerFamily]).toEqual([
+          'SANDBOX',
+          accountRef,
+          'GOPAY',
+        ]);
+        expect(target.credentialRevision).toBe(2);
+        expect(target.credentialSecretRef).toBe('gopay-sandbox-2');
+        expect([target.tenantId, target.legalEntityId]).toEqual([tenantId, legalEntityId]);
+        expect(Option.getOrNull(target.returnUrl)).toBe('https://shop.example.test/return');
+        expect(calls).toEqual([{ args: [accountRef, 'SANDBOX', 'cc-1'], name: 'psp_resolve_execution_target' }]);
+      }),
   );
 
-  it.effect('#1155 notification resolution never carries a return URL', () =>
+  suite.effect('#1155 notification resolution never carries a return URL', () =>
     Effect.gen(function* notificationWithoutReturn() {
       const calls: RoutineCall[] = [];
-      const service = yield* resolver;
+      const service = yield* GatewayBindingResolver;
       const target = yield* service.resolveForNotification({
         environment: 'SANDBOX',
         providerAccountRef: accountRef,
@@ -132,11 +142,11 @@ describe('#1155 GatewayBindingResolver over the scoped routines', () => {
     }),
   );
 
-  it.effect('#1155 PSP environment is not interchangeable: a SANDBOX ref asked for LIVE is UNAVAILABLE', () =>
+  suite.effect('#1155 PSP environment is not interchangeable: a SANDBOX ref asked for LIVE is UNAVAILABLE', () =>
     Effect.gen(function* environmentMismatch() {
       const calls: RoutineCall[] = [];
       const scope = scriptedScope((_name, args) => (args[1] === 'SANDBOX' ? [targetRow()] : []), calls);
-      const service = yield* resolver;
+      const service = yield* GatewayBindingResolver;
       const failure = yield* service
         .resolveExecutionTarget({
           customerConfigurationId: Option.none(),
@@ -156,9 +166,9 @@ describe('#1155 GatewayBindingResolver over the scoped routines', () => {
     }),
   );
 
-  it.effect('#1155 a non-ACTIVE credential revision never authenticates', () =>
+  suite.effect('#1155 a non-ACTIVE credential revision never authenticates', () =>
     Effect.gen(function* inactiveCredential() {
-      const service = yield* resolver;
+      const service = yield* GatewayBindingResolver;
       const failure = yield* service
         .resolveForNotification({
           environment: 'SANDBOX',
@@ -171,9 +181,9 @@ describe('#1155 GatewayBindingResolver over the scoped routines', () => {
     }),
   );
 
-  it.effect('#1155 an unknown ref, a binding of another family and an unreadable routine are UNAVAILABLE', () =>
+  suite.effect('#1155 an unknown ref, a binding of another family and an unreadable routine are UNAVAILABLE', () =>
     Effect.gen(function* unresolvable() {
-      const service = yield* resolver;
+      const service = yield* GatewayBindingResolver;
       const unknown = yield* service
         .resolveForNotification({
           environment: 'SANDBOX',

@@ -120,39 +120,41 @@ describe('Product Type impact scan basis', () => {
     }
   });
 
-  it.effect('fails closed when no owner-confirmed #479 open-selection evidence is injected', () =>
-    Effect.gen(function* missingOpenSelectionEvidence() {
-      const scope = { tenantId: catalogTenantId };
-      // @ts-expect-error The mock provides only the queried scoped transaction methods.
-      const scan = productTypeImpactScanForScope(emptyPopulationTransaction, scope);
-      const failure = yield* Effect.flip(
-        scan.scan({ candidateRules: [], expectedCurrentRevision: 1, productTypeId: 'type-1' }),
-      );
-      expect(failure).toBeInstanceOf(ProductTypeImpactScanIncomplete);
-      expect(failure.code).toBe('product_type_impact_scan_incomplete');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('fails closed when no owner-confirmed #479 open-selection evidence is injected', () =>
+      Effect.gen(function* missingOpenSelectionEvidence() {
+        const scope = { tenantId: catalogTenantId };
+        // @ts-expect-error The mock provides only the queried scoped transaction methods.
+        const scan = productTypeImpactScanForScope(emptyPopulationTransaction, scope);
+        const failure = yield* Effect.flip(
+          scan.scan({ candidateRules: [], expectedCurrentRevision: 1, productTypeId: 'type-1' }),
+        );
+        expect(failure).toBeInstanceOf(ProductTypeImpactScanIncomplete);
+        expect(failure.code).toBe('product_type_impact_scan_incomplete');
+      }),
+    );
 
-  it.effect('fails closed when a Variant may inherit a changed Product-level requirement', () =>
-    Effect.gen(function* unprovenInheritance() {
-      const scope = { tenantId: catalogTenantId };
-      // @ts-expect-error The mock provides only the queried scoped transaction methods.
-      const scan = productTypeImpactScanForScope(emptyPopulationTransaction, scope, {
-        openSelections: emptyOpenSelectionPort,
-      });
-      const failure = yield* Effect.flip(
-        scan.scan({
-          candidateRules: [
-            { attributeDefinitionId: 'capacity', level: 'PRODUCT', required: true },
-            { attributeDefinitionId: 'capacity', level: 'VARIANT', required: true },
-          ],
-          expectedCurrentRevision: 1,
-          productTypeId: 'type-1',
-        }),
-      );
-      expect(failure).toBeInstanceOf(ProductTypeImpactScanIncomplete);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('fails closed when a Variant may inherit a changed Product-level requirement', () =>
+      Effect.gen(function* unprovenInheritance() {
+        const scope = { tenantId: catalogTenantId };
+        // @ts-expect-error The mock provides only the queried scoped transaction methods.
+        const scan = productTypeImpactScanForScope(emptyPopulationTransaction, scope, {
+          openSelections: emptyOpenSelectionPort,
+        });
+        const failure = yield* Effect.flip(
+          scan.scan({
+            candidateRules: [
+              { attributeDefinitionId: 'capacity', level: 'PRODUCT', required: true },
+              { attributeDefinitionId: 'capacity', level: 'VARIANT', required: true },
+            ],
+            expectedCurrentRevision: 1,
+            productTypeId: 'type-1',
+          }),
+        );
+        expect(failure).toBeInstanceOf(ProductTypeImpactScanIncomplete);
+      }),
+    );
+  });
 
   it('accepts only a complete exact owner value-set basis', () => {
     const set = {
@@ -188,37 +190,39 @@ describe('Product Type impact scan basis', () => {
     ).toBeNull();
   });
 
-  it.effect('obtains an empty complete value inventory from the owner reader in the same transaction', () =>
-    Effect.gen(function* emptyPopulation() {
-      const scope = { tenantId: catalogTenantId };
-      // @ts-expect-error The mock provides only the queried scoped transaction methods.
-      const scan = productTypeImpactScanForScope(emptyPopulationTransaction, scope, {
-        openSelections: emptyOpenSelectionPort,
-      });
-      const result = yield* scan.scan({ candidateRules: [], expectedCurrentRevision: 1, productTypeId: 'type-1' });
-      expect(result.preview).toEqual({ affectedProductIds: [], requiresExplicitRemediation: false, subjects: [] });
-      expect(result.token).toMatch(/^[0-9a-f]{64}$/u);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('obtains an empty complete value inventory from the owner reader in the same transaction', () =>
+      Effect.gen(function* emptyPopulation() {
+        const scope = { tenantId: catalogTenantId };
+        // @ts-expect-error The mock provides only the queried scoped transaction methods.
+        const scan = productTypeImpactScanForScope(emptyPopulationTransaction, scope, {
+          openSelections: emptyOpenSelectionPort,
+        });
+        const result = yield* scan.scan({ candidateRules: [], expectedCurrentRevision: 1, productTypeId: 'type-1' });
+        expect(result.preview).toEqual({ affectedProductIds: [], requiresExplicitRemediation: false, subjects: [] });
+        expect(result.token).toMatch(/^[0-9a-f]{64}$/u);
+      }),
+    );
 
-  it.effect('ignores tenant Cart selections for Products outside the revised Product Type population', () =>
-    Effect.gen(function* unrelatedCartSelection() {
-      const scope = { tenantId: catalogTenantId };
-      const openSelections = {
-        read: () =>
-          Effect.succeed({
-            complete: true as const,
-            observedAt: '2026-09-18T12:00:00.000Z',
-            revisionToken: 'selection-with-unrelated-product',
-            selections: [{ selection: unrelatedSelection, selectionId: 'unrelated-selection' }],
-            tenantId: catalogTenantId,
-          }),
-      };
-      // @ts-expect-error The mock provides only the queried scoped transaction methods.
-      const scan = productTypeImpactScanForScope(emptyPopulationTransaction, scope, { openSelections });
-      const result = yield* scan.scan({ candidateRules: [], expectedCurrentRevision: 1, productTypeId: 'type-1' });
-      expect(result.openSelectionRefs).toEqual([]);
-      expect(result.token).toMatch(/^[0-9a-f]{64}$/u);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('ignores tenant Cart selections for Products outside the revised Product Type population', () =>
+      Effect.gen(function* unrelatedCartSelection() {
+        const scope = { tenantId: catalogTenantId };
+        const openSelections = {
+          read: () =>
+            Effect.succeed({
+              complete: true as const,
+              observedAt: '2026-09-18T12:00:00.000Z',
+              revisionToken: 'selection-with-unrelated-product',
+              selections: [{ selection: unrelatedSelection, selectionId: 'unrelated-selection' }],
+              tenantId: catalogTenantId,
+            }),
+        };
+        // @ts-expect-error The mock provides only the queried scoped transaction methods.
+        const scan = productTypeImpactScanForScope(emptyPopulationTransaction, scope, { openSelections });
+        const result = yield* scan.scan({ candidateRules: [], expectedCurrentRevision: 1, productTypeId: 'type-1' });
+        expect(result.openSelectionRefs).toEqual([]);
+        expect(result.token).toMatch(/^[0-9a-f]{64}$/u);
+      }),
+    );
+  });
 });

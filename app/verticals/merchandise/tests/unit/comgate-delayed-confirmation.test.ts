@@ -80,8 +80,8 @@ it.effect('a delayed Comgate success settles the frozen order after a retry, not
       totalMinor: order.totalMinor,
     });
     const second = yield* record(retry.state, 'CG-2', 'PENDING');
-    const stored = Schema.decodeUnknownSync(StoredOrderSchema)(
-      Schema.encodeSync(StoredOrderSchema)(EffectArray.getUnsafe(second.state.orders, 0)),
+    const stored = yield* Schema.decodeUnknownEffect(StoredOrderSchema)(
+      yield* Schema.encodeEffect(StoredOrderSchema)(EffectArray.getUnsafe(second.state.orders, 0)),
     );
     expect(notificationPayment(stored, 'CG-1')).toMatchObject({ providerRef: 'CG-1', status: 'FAILED' });
     expect(notificationPayment(stored, 'CG-2')).toMatchObject({ providerRef: 'CG-2', status: 'PENDING' });
@@ -147,8 +147,8 @@ it.effect('a verified payment after cancellation is recorded for accounting once
       outcome: 'PAYMENT_RECORDED',
       status: 'CANCELLED',
     });
-    const stored = Schema.decodeUnknownSync(StoredOrderSchema)(
-      Schema.encodeSync(StoredOrderSchema)(EffectArray.getUnsafe(late.state.orders, 0)),
+    const stored = yield* Schema.decodeUnknownEffect(StoredOrderSchema)(
+      yield* Schema.encodeEffect(StoredOrderSchema)(EffectArray.getUnsafe(late.state.orders, 0)),
     );
     expect(stored.status).toBe('CANCELLED');
     expect(stored.payment).toEqual(original.payment);
@@ -267,8 +267,8 @@ it.effect('PLT-05 changes only the proven open order after a registered failure 
       expect(denied.storefrontOrder?.outcome).toBe('REJECTED');
       expect(denied.state).toBe(failed);
     }
-    const account = Schema.decodeUnknownSync(StoredOrderSchema)({
-      ...Schema.encodeSync(StoredOrderSchema)(order),
+    const account = yield* Schema.decodeUnknownEffect(StoredOrderSchema)({
+      ...(yield* Schema.encodeEffect(StoredOrderSchema)(order)),
       customerAccountId: 'customer-1',
     });
     const owned = { ...failed, orders: [account] };
@@ -371,7 +371,9 @@ it.effect('PLT-11/14 retains collected COD and only the original card receipt fo
         status: held.status,
       });
       const actual = EffectArray.getUnsafe(late.state.orders, 0);
-      const stored = Schema.decodeUnknownSync(StoredOrderSchema)(Schema.encodeSync(StoredOrderSchema)(actual));
+      const stored = yield* Schema.decodeUnknownEffect(StoredOrderSchema)(
+        yield* Schema.encodeEffect(StoredOrderSchema)(actual),
+      );
       expect(stored).toMatchObject({
         history: held.history,
         payment: order.payment,

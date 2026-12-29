@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
-import { Context, Effect, Match } from 'effect';
+import { Context, Effect, Layer, Match } from 'effect';
 
 import { loadDatabaseConnectionPair } from '../../../../packages/core-runtime/src/db/config.ts';
 import { bootstrapScopesOf } from '../../../../packages/core-runtime/src/access/bootstrap/persistence.ts';
@@ -77,8 +77,9 @@ export const seedCommercePortalCoreRealm = Effect.fnUntraced(function* seedComme
 ) {
   const connections = yield* loadDatabaseConnectionPair();
   const adminClient = yield* acquireFixturePgClient(connections.admin.connectionString, 2);
-  const admin = yield* CoreRealmDatabase.pipe(
-    Effect.provide(layerTestDatabaseFromClient(CoreRealmDatabase, adminClient, coreRelations)),
+  const admin = Context.get(
+    yield* Layer.build(layerTestDatabaseFromClient(CoreRealmDatabase, adminClient, coreRelations)),
+    CoreRealmDatabase,
   );
   // A message with a declared completion consumer is immutable evidence to Core, and its debt is tracked beside it: only
   // this fixture's own TEST rows are removed, with the triggers off for this one transaction.

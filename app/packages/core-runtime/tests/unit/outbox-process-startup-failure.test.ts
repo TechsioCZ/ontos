@@ -1,5 +1,5 @@
 import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Layer, Stream } from 'effect';
+import { Effect, FileSystem, Stream } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { ChildProcess } from 'effect/process';
 
@@ -54,12 +54,10 @@ const failedStartup = Effect.gen(function* failedStartupEffect() {
   expect(errors).toContain('Defect');
 });
 
-it.live(
-  'a Worker whose runtime cannot start exits 1 and names the failure on stderr without its message',
-  () =>
-    Layer.build(NodeServices.layer).pipe(
-      Effect.flatMap((nodeServices) => failedStartup.pipe(Effect.provide(nodeServices))),
-      Effect.scoped,
-    ),
-  5000,
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'a Worker whose runtime cannot start exits 1 and names the failure on stderr without its message',
+    () => failedStartup.pipe(Effect.scoped),
+    5000,
+  );
+});

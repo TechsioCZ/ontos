@@ -71,7 +71,11 @@ const changePriceOnce = Effect.fn('TaxClassificationMigration.changePriceOnce')(
   actor: typeof PrincipalRefSchema.Type,
   priceMinor: number,
 ) {
-  const command = Schema.decodeUnknownSync(MerchandiseCommandSchema)({ _tag: 'ChangePrice', id: 'p1', priceMinor });
+  const command = yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)({
+    _tag: 'ChangePrice',
+    id: 'p1',
+    priceMinor,
+  });
   const head = yield* loadHead(tx, company, { lock: true });
   if (head === undefined || !Predicate.isTagged(command, 'ChangePrice')) {
     return yield* Effect.die('missing head');
@@ -244,7 +248,9 @@ it.layer(nativeServices, { excludeTestServices: true })('tax classification migr
           [tenantId],
         );
         // It decodes as the state a sync writes.
-        expect(Schema.decodeUnknownSync(CompanyTaxRatesSchema)(stored[0]?.taxRates).source).toBe('MIGRATION');
+        expect((yield* Schema.decodeUnknownEffect(CompanyTaxRatesSchema)(stored[0]?.taxRates)).source).toBe(
+          'MIGRATION',
+        );
 
         // Until the new release publishes, the old one keeps serving and writes in its own shape. Each row it writes is
         // complete for the new release exactly as a migrated row is, and no stored amount moves.
@@ -577,7 +583,7 @@ it.layer(nativeServices, { excludeTestServices: true })('tax classification migr
           );
         const crypto = yield* SecureRandom.SecureRandom;
         const company = { legalEntityId: yield* crypto.uuidV4(), tenantId: yield* crypto.uuidV4() };
-        const actor = Schema.decodeUnknownSync(PrincipalRefSchema)({
+        const actor = yield* Schema.decodeUnknownEffect(PrincipalRefSchema)({
           principalId: yield* crypto.uuidV4(),
           tenantId: company.tenantId,
         });

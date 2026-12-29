@@ -50,6 +50,7 @@ afterEach(unmountAll);
 
 it.live('keeps a changed email preference local until Save and sends the complete preference once', () =>
   Effect.gen(function* explicitPreferenceSave() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountInRoute(
       <SettingsPanel
@@ -93,5 +94,5 @@ it.live('keeps a changed email preference local until Save and sends the complet
         expectedRevision: 1,
       }),
     ]);
-  }).pipe(Effect.ensuring(Effect.sync(unmountAll)), Effect.provide(network)),
+  }).pipe(Effect.ensuring(Effect.sync(unmountAll))),
 );

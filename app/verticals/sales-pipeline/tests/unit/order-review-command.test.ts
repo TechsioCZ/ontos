@@ -99,6 +99,7 @@ beforeEach(() => {
 
 it.live('sends the human decision to the published narrow client with fresh revision and one native key', () =>
   Effect.gen(function* committedReview() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* sendOrderReview(command);
     yield* networkIdle;
@@ -111,11 +112,12 @@ it.live('sends the human decision to the published narrow client with fresh revi
       correlation: `${received?.correlation}:revision`,
       payload: { view: { limit: 0, ordersLimit: 0, totals: [] } },
     });
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('retains a parked proposal as pending, never a committed decision and never an automatic retry', () =>
   Effect.gen(function* parkedReview() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const proposal = yield* Schema.decodeUnknownEffect(ActionProposalAcceptedSchema)({
       _tag: 'ActionProposalAccepted',
@@ -135,11 +137,12 @@ it.live('retains a parked proposal as pending, never a committed decision and ne
     yield* networkIdle;
     expect(review).toHaveLength(1);
     expect(records).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.effect('re-reads once on revision conflict but never starts a new command for an indeterminate commit', () =>
   Effect.gen(function* boundedReviewRetry() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     reviewAnswer = Effect.suspend(() =>
       review.length === 1
@@ -195,5 +198,5 @@ it.effect('re-reads once on revision conflict but never starts a new command for
       payload: { command, expectedRevision: 7 },
     });
     expect(review).toEqual(Array.from({ length: 7 }, () => review[0]));
-  }).pipe(Effect.provide(network)),
+  }),
 );

@@ -20,9 +20,13 @@ const { application } = sitemapContext();
 
 const dated = (world: SitemapWorld, changes: ReadonlyMap<string, WorldChange> | 'down' | 'refused') =>
   Effect.gen(function* dating() {
-    const selection = yield* selectCandidates(sitemapContext());
-    return yield* withLastmod(application, selection.resolved);
-  }).pipe(Effect.provide(Layer.merge(sitemapWorldPorts(world), sitemapChangePort(changes))));
+    const selection = yield* selectCandidates(sitemapContext()).pipe(
+      Effect.provideContext(yield* Layer.build(sitemapWorldPorts(world))),
+    );
+    return yield* withLastmod(application, selection.resolved).pipe(
+      Effect.provideContext(yield* Layer.build(sitemapChangePort(changes))),
+    );
+  });
 
 const world = (): SitemapWorld => ({
   disclosed: new Set([keyOf(product(1), 'cs'), keyOf(product(1), 'de')]),
@@ -42,10 +46,12 @@ describe('Language of a representation (#1727)', () => {
   it.effect('takes the language the owner states for an address and never reads it from the address', () =>
     Effect.gen(function* stated() {
       const selection = yield* selectCandidates(sitemapContext()).pipe(
-        Effect.provide(
-          sitemapWorldPorts({
-            inventory: [{ language: 'cs', route: homepage, url: `${BASE}/de/` }],
-          }),
+        Effect.provideContext(
+          yield* Layer.build(
+            sitemapWorldPorts({
+              inventory: [{ language: 'cs', route: homepage, url: `${BASE}/de/` }],
+            }),
+          ),
         ),
       );
       expect(selection.resolved.map(({ language }) => language)).toEqual(['cs']);
@@ -228,9 +234,11 @@ describe('lastmod (#1727)', () => {
 
   it.effect('lists every URL without a date when no change owner is admitted (the production composition)', () =>
     Effect.gen(function* unavailable() {
-      const selection = yield* selectCandidates(sitemapContext()).pipe(Effect.provide(sitemapWorldPorts(world())));
+      const selection = yield* selectCandidates(sitemapContext()).pipe(
+        Effect.provideContext(yield* Layer.build(sitemapWorldPorts(world()))),
+      );
       const items = yield* withLastmod(application, selection.resolved).pipe(
-        Effect.provide(SitemapChangePortUnavailable),
+        Effect.provideContext(yield* Layer.build(SitemapChangePortUnavailable)),
       );
       expect(items).toHaveLength(4);
       expect(items.every(({ lastmod }) => Option.isNone(lastmod))).toBe(true);

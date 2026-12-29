@@ -196,13 +196,13 @@ it.effect(
   () =>
     Effect.gen(function* test() {
       const scope = {
-        ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
           authBindingId: identities.partyReaderId,
           authContextRef: 'bootstrap-runtime-regression',
           authMethod: 'session',
           principalId: identities.integrationPrincipalId,
           tenantId: SYMMY_DEMO_CUSTOMER_TENANT,
-        }),
+        })),
         correlationId: 'bootstrap-runtime-regression',
       };
       for (const role of ['ontos_runtime', 'postgres']) {
@@ -492,14 +492,16 @@ it.effect('the bootstrap customers route plans a company, a person and a name-on
     if (route === undefined) {
       return yield* Effect.die('The bootstrap enrolls no customers route');
     }
-    const template = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)(route.configuration);
+    const template = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)(route.configuration);
     const enrolled = new Set(
       template.items.flatMap(({ effects }) => effects.map(({ operation }) => operation.entrypointKey)),
     );
     const planned: Record<string, boolean> = {};
     const unenrolled: string[] = [];
     for (const [customer, body] of Object.entries(symmyCustomerBodies)) {
-      const rows = mapSymmyCustomersBatchRequest(Schema.decodeUnknownSync(SymmyCustomersBatchRequestSchema)(body));
+      const rows = mapSymmyCustomersBatchRequest(
+        yield* Schema.decodeUnknownEffect(SymmyCustomersBatchRequestSchema)(body),
+      );
       const plan = yield* buildSymmyCustomerPlan({
         authority: {
           mappingRevision: route.configuration.sourceMappingVersion ?? route.mappingVersion,
@@ -729,12 +731,11 @@ const previousReleaseDatabase = (statements: string[]) => {
 it.effect('discovers the AKROS customer writers before migrations by reading the previous schema only', () =>
   Effect.gen(function* test() {
     const statements: string[] = [];
+    const database = yield* Layer.build(
+      scriptedPgClientLayer(Effect.succeed(previousReleaseDatabase(statements))),
+    ).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
     const discovered = yield* readSymmyDemoCustomerEnvironment.pipe(
-      Effect.provide(
-        scriptedPgClientLayer(Effect.succeed(previousReleaseDatabase(statements))).pipe(
-          Layer.provide(Reactivity.layer),
-        ),
-      ),
+      Effect.provideContext(database),
       Effect.provideService(
         ConfigProvider.ConfigProvider,
         ConfigProvider.fromUnknown({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage' }),

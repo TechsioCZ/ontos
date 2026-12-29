@@ -266,7 +266,7 @@ describe('Assortment staff search', () => {
           },
         },
       } as const;
-      const ruleRequest = Schema.decodeUnknownSync(StableRuleDetailRequestSchema)({
+      const ruleRequest = yield* Schema.decodeUnknownEffect(StableRuleDetailRequestSchema)({
         ref: retired.configuration.value.stableRuleRef,
       });
       const opened = yield* readAssortmentStaffRecord(ruleRequest.ref, {
@@ -290,7 +290,7 @@ describe('Assortment staff search', () => {
         new Set(sqlFunction === BINDING_FUNCTION ? [BINDING_ID] : [BOUNDARY_ID]);
       const corpus = yield* makeInMemoryCoreSearchStaffCorpus({
         binding,
-        corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusUnit),
+        corpus: yield* Schema.decodeEffect(CoreSearchProjectionUnitSchema)(corpusUnit),
         ownerVisible,
         units: registrations,
       });
@@ -371,7 +371,7 @@ describe('Assortment staff search', () => {
     Effect.gen(function* boundarySearch() {
       const corpus = yield* makeInMemoryCoreSearchStaffCorpus({
         binding,
-        corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusUnit),
+        corpus: yield* Schema.decodeEffect(CoreSearchProjectionUnitSchema)(corpusUnit),
         ownerVisible: (sqlFunction) => new Set(sqlFunction === BOUNDARY_FUNCTION ? [BOUNDARY_ID] : []),
         units: registrations,
       });
@@ -436,12 +436,12 @@ describe('Assortment staff entries follow the write', () => {
         resourceType: stableRuleStaffIndexUnit.resourceType,
         tenantId: TENANT_ID,
       };
-      yield* policy.createRule(Schema.decodeUnknownSync(Schema.Any)({}));
-      yield* policy.createRuleRevision(Schema.decodeUnknownSync(Schema.Any)({}));
-      yield* policy.createBinding(Schema.decodeUnknownSync(Schema.Any)({}));
-      yield* policy.retireRule(Schema.decodeUnknownSync(Schema.Any)({ stableRuleRef: ruleRef }));
+      yield* policy.createRule(yield* Schema.decodeUnknownEffect(Schema.Any)({}));
+      yield* policy.createRuleRevision(yield* Schema.decodeUnknownEffect(Schema.Any)({}));
+      yield* policy.createBinding(yield* Schema.decodeUnknownEffect(Schema.Any)({}));
+      yield* policy.retireRule(yield* Schema.decodeUnknownEffect(Schema.Any)({ stableRuleRef: ruleRef }));
       yield* boundaries.end(
-        Schema.decodeUnknownSync(Schema.Any)({ boundaryRef: { ...ruleRef, resourceId: BOUNDARY_ID } }),
+        yield* Schema.decodeUnknownEffect(Schema.Any)({ boundaryRef: { ...ruleRef, resourceId: BOUNDARY_ID } }),
       );
       // A conflicting write writes nothing; every other write names exactly the records it stored.
       expect(written).toEqual([

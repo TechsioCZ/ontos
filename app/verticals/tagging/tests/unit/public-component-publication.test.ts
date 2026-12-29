@@ -36,7 +36,7 @@ it.effect('the registered loader and federation expose bind the published artifa
     const config = yield* Effect.promise(() =>
       getMFConfig({ configPath: fileURLToPath(new URL('../../module-federation.config.ts', import.meta.url)) }),
     );
-    const exposes = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String))(config.exposes);
+    const exposes = yield* Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.String))(config.exposes);
     expect(exposes['./TagControls']).toBe('./src/components/tag-controls.tsx');
   }),
 );

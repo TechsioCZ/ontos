@@ -15,12 +15,13 @@ export const makePersistenceFixture = Effect.fn('PromotionTest.persistenceFixtur
     moduleId: 'commerce.promotion',
     ownerFixtureRetention: 'retain-complete-context',
   });
+  const context = yield* Layer.build(fixture.layer);
   const prepareOwner = <Value, Failure, Requirements>(
     producer: (
       transaction: ScopedTransactionExecutor,
       scope: OperationalScope,
     ) => Effect.Effect<Value, Failure, Requirements>,
-  ) => fixture.prepareOwner(producer).pipe(Effect.provide(fixture.layer));
+  ) => fixture.prepareOwner(producer).pipe(Effect.provideContext(context));
   return { ...fixture, prepareOwner };
 });
 export type PersistenceFixture = Effect.Success<ReturnType<typeof makePersistenceFixture>>;

@@ -47,7 +47,9 @@ const world = () =>
 
 const serve = (scripted: ReturnType<typeof storefrontWorld>, path: string, init: RequestInit) =>
   Effect.gen(function* serveOnce() {
-    const run = yield* FiberSet.makeRuntimePromise<GuardServices>();
+    const run = yield* FiberSet.makeRuntimePromise<GuardServices>().pipe(
+      Effect.provideContext(yield* Layer.build(scripted.layer)),
+    );
     const rendered: string[] = [];
     const app = new Hono();
     app.use('*', async (context, next) => Option.getOrUndefined(await run(guardStorefrontRequest(context, next))));
@@ -58,7 +60,7 @@ const serve = (scripted: ReturnType<typeof storefrontWorld>, path: string, init:
     const response = yield* Effect.promise(async () => await app.request(`${ORIGIN}${path}`, init));
     const body = yield* Effect.promise(() => response.text());
     return { body, rendered, response };
-  }).pipe(Effect.provide(scripted.layer));
+  });
 
 const get = (scripted: ReturnType<typeof storefrontWorld>, path = PRODUCT) =>
   serve(scripted, path, { headers: { host: 'shop.example.test' } });

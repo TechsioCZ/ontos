@@ -34,11 +34,11 @@ import { evolveEmployeeState } from '../../src/services/persistence.service.ts';
 import { workforceRegistration } from '../../vertical.registration.ts';
 import { recordsCarrier } from '../../shared/access-declarations.ts';
 import { employee, employeeId, otherEmployeeId, scope } from './fixtures.ts';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 
 /** One scoped owner run; its employee saves write staff entries nowhere (this suite proves access, not search). */
 const scopedOwnerRun = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
-  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive));
+  Effect.scoped(effect).pipe(Effect.provideContext(unrecordedStaffContext));
 
 const thirdId = '50000000-0000-4000-8000-000000000003';
 const payload = Schema.decodeUnknownSync(UpdateEmployeePayloadSchema)({

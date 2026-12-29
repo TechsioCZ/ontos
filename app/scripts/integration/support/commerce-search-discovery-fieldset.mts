@@ -28,8 +28,8 @@ interface Basis {
   readonly tenants: DiscoveryTenantPair;
 }
 type Page = Parameters<typeof isDiscoveryContentDetail>[1];
-interface Input extends Basis {
-  readonly activate: Effect.Effect<DiscoveryContentFieldActivation, unknown>;
+interface Input<E> extends Basis {
+  readonly activate: Effect.Effect<DiscoveryContentFieldActivation, E>;
   readonly bearer: Redacted.Redacted;
   readonly d24BaseUrl: string;
   readonly page: Page;
@@ -71,7 +71,7 @@ const useKey = 'discovery-mug-guide';
 const language = 'cs-CZ';
 const query = 'průvodce';
 
-export const verifyDiscoveryFieldset = Effect.fn('Discovery.verifyFieldset')(function* verify(input: Input) {
+export const verifyDiscoveryFieldset = Effect.fn('Discovery.verifyFieldset')(function* verify<E>(input: Input<E>) {
   const { activate, catalog, d24BaseUrl, englishProjectionRevision, groupsProof, projectionRevision } = input;
   const snapshot = structuredClone(catalog);
   const composition = { revision: input.composition.revision };

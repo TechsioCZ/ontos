@@ -1,7 +1,7 @@
 import type { CurrentPaymentTermsRequest } from '@app/payment-term-catalog-contracts/current-payment-terms';
 import type { executeCurrentPaymentTerms } from '@app/payment-term-catalog-contracts/current-payment-terms/client';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { Effect, Redacted, Schema } from 'effect';
+import { Layer, Effect, Redacted, Schema } from 'effect';
 import { HttpClientError, HttpClientRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -255,7 +255,7 @@ it.effect('admits every production catalog call through the delegated Shell cont
         admissions.push(request);
         return Effect.succeed(issuedDelegatedContext({ compositionRevision: 'a'.repeat(64), token: 'server-issued' }));
       },
-    ).pipe(Effect.provide(nodeCryptoLayer));
+    ).pipe(Effect.provideContext(yield* Layer.build(nodeCryptoLayer)));
     yield* port.resolveDefinitions([
       {
         at: '2026-09-09T10:00:00.000Z',
@@ -373,7 +373,7 @@ it.effect('refuses a delegated Catalog credential from another composition befor
         return Effect.die('The mismatched credential must not reach the Catalog');
       },
       () => Effect.succeed(issuedDelegatedContext({ compositionRevision: 'b'.repeat(64), token: 'wrong-revision' })),
-    ).pipe(Effect.provide(nodeCryptoLayer));
+    ).pipe(Effect.provideContext(yield* Layer.build(nodeCryptoLayer)));
     const failure = yield* port
       .resolveDefinitions([{ at: '2026-09-09T10:00:00.000Z', paymentTermRef: firstPaymentTermRef }])
       .pipe(Effect.flip);
@@ -382,59 +382,61 @@ it.effect('refuses a delegated Catalog credential from another composition befor
   }),
 );
 
-it.effect(
-  'requires real scoped preparation for both published Payment Terms Actions before any SQL or Catalog call',
-  () =>
-    Effect.gen(function* requiredPreparationScope() {
-      const customer = getActionServicePreflight(changeCustomerPaymentTermsAction);
-      const retail = getActionServicePreflight(changeRetailPaymentTermPreferenceAction);
-      if (customer === undefined || retail === undefined) {
-        return yield* Effect.die('The production Actions must prepare Catalog evidence');
-      }
-      const context = {
-        actionInvocationId: '30000000-0000-4000-8000-000000000001',
-        compositionRevision: 'a'.repeat(64),
-        evaluatePolicy: () => Effect.die('Payment Terms preparation does not evaluate execution Policies'),
-        scope: {
-          authMethod: 'session' as const,
-          correlationId: 'payment-prepare-no-company',
-          principalId: '40000000-0000-4000-8000-000000000001',
+it.layer(nodeCryptoLayer)((suite) => {
+  suite.effect(
+    'requires real scoped preparation for both published Payment Terms Actions before any SQL or Catalog call',
+    () =>
+      Effect.gen(function* requiredPreparationScope() {
+        const customer = getActionServicePreflight(changeCustomerPaymentTermsAction);
+        const retail = getActionServicePreflight(changeRetailPaymentTermPreferenceAction);
+        if (customer === undefined || retail === undefined) {
+          return yield* Effect.die('The production Actions must prepare Catalog evidence');
+        }
+        const context = {
+          actionInvocationId: '30000000-0000-4000-8000-000000000001',
+          compositionRevision: 'a'.repeat(64),
+          evaluatePolicy: () => Effect.die('Payment Terms preparation does not evaluate execution Policies'),
+          scope: {
+            authMethod: 'session' as const,
+            correlationId: 'payment-prepare-no-company',
+            principalId: '40000000-0000-4000-8000-000000000001',
+            tenantId,
+          },
+          transaction: () => Effect.die('No owner transaction is valid without the scoped company'),
+        } satisfies Parameters<typeof customer>[1] & Parameters<typeof retail>[1];
+        const profileRef = {
+          moduleId: 'commerce.customer-context' as const,
+          resourceId: '70000000-0000-4000-8000-000000000001',
+          resourceType: 'commerce.customer-context.counterparty-purchasing-profile' as const,
           tenantId,
-        },
-        transaction: () => Effect.die('No owner transaction is valid without the scoped company'),
-      } satisfies Parameters<typeof customer>[1] & Parameters<typeof retail>[1];
-      const profileRef = {
-        moduleId: 'commerce.customer-context' as const,
-        resourceId: '70000000-0000-4000-8000-000000000001',
-        resourceType: 'commerce.customer-context.counterparty-purchasing-profile' as const,
-        tenantId,
-      };
-      const counterpartyRef = {
-        moduleId: 'party.registry' as const,
-        resourceId: '80000000-0000-4000-8000-000000000001',
-        resourceType: 'party.registry.counterparty' as const,
-        tenantId,
-      };
-      const customerFailure = yield* customer(
-        {
-          changes: [{ _tag: 'CLEAR_PREFERENCE', effectiveAt: '2026-09-09T10:00:00.000Z' }],
-          counterpartyRef,
-          expectedRevision: 1,
-          profileRef,
-          reason: 'Clear preference',
-        },
-        context,
-      ).pipe(Effect.flip);
-      expect(Schema.is(OperationContextUnavailable)(customerFailure)).toBe(true);
-      const retailFailure = yield* retail(
-        {
-          change: { _tag: 'CLEAR_PREFERENCE', effectiveAt: '2026-09-09T10:00:00.000Z' },
-          expectedRevision: 1,
-          profileRef: { ...profileRef, resourceType: 'commerce.customer-context.retail-customer-profile' },
-        },
-        context,
-      ).pipe(Effect.flip);
-      expect(Schema.is(OperationContextUnavailable)(retailFailure)).toBe(true);
-      return yield* Effect.void;
-    }).pipe(Effect.provide(nodeCryptoLayer)),
-);
+        };
+        const counterpartyRef = {
+          moduleId: 'party.registry' as const,
+          resourceId: '80000000-0000-4000-8000-000000000001',
+          resourceType: 'party.registry.counterparty' as const,
+          tenantId,
+        };
+        const customerFailure = yield* customer(
+          {
+            changes: [{ _tag: 'CLEAR_PREFERENCE', effectiveAt: '2026-09-09T10:00:00.000Z' }],
+            counterpartyRef,
+            expectedRevision: 1,
+            profileRef,
+            reason: 'Clear preference',
+          },
+          context,
+        ).pipe(Effect.flip);
+        expect(Schema.is(OperationContextUnavailable)(customerFailure)).toBe(true);
+        const retailFailure = yield* retail(
+          {
+            change: { _tag: 'CLEAR_PREFERENCE', effectiveAt: '2026-09-09T10:00:00.000Z' },
+            expectedRevision: 1,
+            profileRef: { ...profileRef, resourceType: 'commerce.customer-context.retail-customer-profile' },
+          },
+          context,
+        ).pipe(Effect.flip);
+        expect(Schema.is(OperationContextUnavailable)(retailFailure)).toBe(true);
+        return yield* Effect.void;
+      }),
+  );
+});

@@ -61,10 +61,10 @@ const transport = () => ({
 });
 const [allowedAuthority] = OrganizationProfileIcoApplicabilityResponseSchema.members;
 
-it.live(
-  'writes company ICO in the existing ledger with safe thirteen-field history and immutable original recovery',
-  () =>
-    Effect.scoped(
+it.layer(platform, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'writes company ICO in the existing ledger with safe thirteen-field history and immutable original recovery',
+    () =>
       Effect.gen(function* organizationProfileIcoOwnerOnly() {
         const snapshot = yield* makeEnrollmentApplicationCompositionSnapshot(ultramodernApiMarker.buildMarker, [
           'privacy',
@@ -394,7 +394,9 @@ it.live(
         if (foreign === undefined) {
           return yield* Effect.die('Missing actual granted second Legal Entity fixture');
         }
-        expect(yield* Effect.flip(read(request, foreign.manager))).toMatchObject({ code: 'read_handler_unavailable' });
+        expect(yield* Effect.flip(read(request, foreign.manager))).toMatchObject({
+          code: 'read_handler_unavailable',
+        });
         const rows = yield* admin.select().from(customerProfileIcoAssertions);
         expect(rows).toHaveLength(3);
         expect(rows.filter((row) => row.isCurrent)).toHaveLength(0);
@@ -415,6 +417,6 @@ it.live(
         expect(seenOperations).toContain('customer-profile-ico.write');
         return yield* Effect.void;
       }),
-    ).pipe(Effect.provide(platform)),
-  180_000,
-);
+    180_000,
+  );
+});

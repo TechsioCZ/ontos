@@ -180,8 +180,8 @@ it.effect('adds only current opening movements, not source audit actors, history
     const state = yield* bootstrapStateForBatch(batch, 4, 'bootstrap-invocation', at);
     expect(state.orders).toEqual([]);
     expect(state.products).toEqual([
-      Schema.decodeUnknownSync(ProductSchema)(simple),
-      Schema.decodeUnknownSync(ProductSchema)(variantProduct),
+      yield* Schema.decodeUnknownEffect(ProductSchema)(simple),
+      yield* Schema.decodeUnknownEffect(ProductSchema)(variantProduct),
     ]);
     expect(state.categories).toEqual(
       batch.categories.map((category) => Schema.decodeUnknownSync(CatalogCategorySchema)(category)),
@@ -289,7 +289,7 @@ it.effect('materializes the exact folded micro-receipt at different product and 
     expect(total.toFixed(6)).toBe('4294967296.000020');
     expect(variant).toBe(1.00001);
     for (const raw of [simple, variantProduct]) {
-      const product = Schema.decodeUnknownSync(ProductSchema)(raw);
+      const product = yield* Schema.decodeUnknownEffect(ProductSchema)(raw);
       const projected = yield* productRowsOf(
         scope,
         product,
@@ -320,7 +320,7 @@ it.effect('stock alignment checks each ordered movement against the parent, not 
 
 it.effect('normalizes native product and variant stock columns with the same precision as the ledger', () =>
   Effect.gen(function* nativeStockPrecision() {
-    const product = Schema.decodeUnknownSync(ProductSchema)(variantProduct);
+    const product = yield* Schema.decodeUnknownEffect(ProductSchema)(variantProduct);
     const projected = yield* productRowsOf(
       scope,
       product,

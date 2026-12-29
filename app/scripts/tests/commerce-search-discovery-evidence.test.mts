@@ -6,11 +6,11 @@ import {
   makeModuleContractFixture,
   makePublishedApplicationCompositionSnapshotFixture,
 } from '@app/core-runtime/testing/module-contract';
-import { ConfigProvider, Effect, FileSystem, Path, Redacted, Ref } from 'effect';
+import { ConfigProvider, Console, Effect, FileSystem, Layer, Path, Redacted, Ref } from 'effect';
 import { HttpClient } from 'effect/http';
 import { ChildProcessSpawner } from 'effect/process';
 import { TestConsole } from 'effect/testing';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
   attributedGtinScenarioKey,
@@ -220,7 +220,7 @@ const admit = (
     proof: true,
     scenario,
   }).pipe(
-    Effect.provide([Path.layer, TestConsole.layer]),
+    Effect.provideServiceEffect(Console.Console, TestConsole.make),
     Effect.provideService(
       FileSystem.FileSystem,
       FileSystem.makeNoop({
@@ -307,15 +307,130 @@ const maximumObservation = Effect.fnUntraced(function* maximumObservation(
     repeatQuestions: (activation) =>
       stale === undefined ? questionObservations(host.projectionRevision, host, activation) : Effect.succeed(stale),
   }).pipe(
-    Effect.provide(discoveryOwnerActionLayer),
     maximumFetch(),
     Effect.provideService(HttpClient.HttpClient, client),
     Effect.map(({ maximumPolicyProof }) => maximumPolicyProof),
   );
 });
 
-describe('H1–H6 native D24 scenario evidence', () => {
-  it.effect('admits only this inventory row, with the two verified cases and no payload or owner-issued IDs', () =>
+const publishedCase = Effect.gen(function* published() {
+  const basis = yield* input();
+  const observed = { ...basis, ...(yield* observations(basis)) };
+  const questionsProof = yield* questionObservations(basis.projectionRevision, observed);
+  const host = {
+    ...observed,
+    gtinProof: yield* journey().packaging(basis.projectionRevision),
+    maximumPolicyProof: yield* maximumObservation(observed, questionsProof),
+    questionsProof,
+    retailProof: yield* journey().run(basis.projectionRevision),
+  };
+  const writes = new Map<string, string>();
+  const directory = '/run/discovery';
+  const { modules, shell } = host.composition;
+  const receipts = new Map([shell, ...modules].map(({ deployment: owner }) => [owner.appId, owner.buildMarker]));
+  const settings = {
+    D26_DISCOVERY_EVIDENCE_DIR: directory,
+    GITHUB_RUN_ATTEMPT: '2',
+    GITHUB_RUN_ID: '99',
+    GITHUB_SHA: buildSha,
+  };
+  const execute = (stale: 'commit' | 'marker' | 'none') =>
+    verifyDiscoveryJourney(host).pipe(
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(settings)),
+      Effect.provideService(
+        FileSystem.FileSystem,
+        FileSystem.makeNoop({
+          makeDirectory: () => Effect.void,
+          readFileString: (name) =>
+            Effect.sync(() => {
+              const owner = name.split('/').at(-3) ?? '';
+              const buildMarker =
+                stale === 'marker' && owner === 'commerce-storefront-api' ? 'mismatch' : receipts.get(owner);
+              const sourceRevision = stale === 'commit' && owner === 'shell-super-app' ? 'other' : buildSha;
+              return JSON.stringify({ deliveryUnit: { buildMarker, sourceRevision } });
+            }),
+          writeFileString: (name, value) =>
+            Effect.sync(() => {
+              writes.set(name, value);
+            }),
+        }),
+      ),
+    );
+  yield* Effect.flip(execute('commit'));
+  yield* Effect.flip(execute('marker'));
+  expect(writes.size).toBe(0);
+  yield* execute('none');
+  const expected = new Map<string, string>();
+  for (const [scenario, file, artifactRef] of [
+    [{ scenario: 'guest' }, 'guest-manifest.json', 'h1-01.jsonl'],
+    [{ scenario: 'retail' }, 'retail-manifest.json', 'h1-02-retail.jsonl'],
+    [{ scenario: 'sku' }, 'manifest.json', 'h1-03.jsonl'],
+    [{ scenario: 'packaging' }, 'gtin-manifest.json', 'h1-04.jsonl'],
+    [{ scenario: 'groups' }, 'groups-manifest.json', 'h1-05.jsonl'],
+    [{ scenario: 'defaultGroups' }, 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
+    [{ scenario: 'productsOnly' }, 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
+    [{ scenario: 'detail' }, 'detail-manifest.json', 'h1-07.jsonl'],
+    [{ scenario: 'foreignContext' }, 'foreign-context-manifest.json', 'h1-08.jsonl'],
+    [{ scenario: 'tenantA' }, 'tenant-a-manifest.json', 'h2-01-tenant-a.jsonl'],
+    [{ scenario: 'tenantB' }, 'tenant-b-manifest.json', 'h2-01-tenant-b.jsonl'],
+    [{ scenario: 'guestA' }, 'guest-a-manifest.json', 'h2-02-guest-a.jsonl'],
+    [{ scenario: 'guestB' }, 'guest-b-manifest.json', 'h2-02-guest-b.jsonl'],
+    [{ scenario: 'hidden' }, 'hidden-manifest.json', 'h2-03.jsonl'],
+    [{ scenario: 'revoked' }, 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
+    [{ scenario: 'localeChanged' }, 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
+    [{ scenario: 'privateFacts' }, 'private-facts-manifest.json', 'h2-06.jsonl'],
+    [{ scenario: 'staffRefusal' }, 'staff-refusal-manifest.json', 'h2-07.jsonl'],
+    [{ scenario: 'policyIsolation' }, 'policy-isolation-manifest.json', 'h2-08.jsonl'],
+    [{ scenario: 'preview' }, 'preview-manifest.json', 'h2-09.jsonl'],
+    [{ scenario: 'cursor' }, 'cursor-manifest.json', cursorArtifactRef],
+    [{ scenario: 'normalizedSku' }, 'normalized-sku-manifest.json', 'h3-01.jsonl'],
+    [{ scenario: 'attributedGtin' }, 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
+    [{ scenario: 'historicalSku' }, 'historical-sku-manifest.json', 'h3-03.jsonl'],
+    [{ scenario: 'dualMatch' }, 'dual-match-manifest.json', 'h3-04.jsonl'],
+    [{ scenario: 'facets' }, 'facets-manifest.json', 'h3-05.jsonl'],
+    [{ scenario: 'subtree' }, 'subtree-manifest.json', 'h3-06.jsonl'],
+    [{ scenario: 'publication' }, 'publication-manifest.json', 'h3-07.jsonl'],
+    [{ scenario: 'compatibility' }, 'compatibility-manifest.json', compatibilityArtifactRef],
+    [{ scenario: 'fieldset' }, 'fieldset-manifest.json', fieldsetArtifactRef],
+    [{ scenario: 'czechSlots' }, 'h3-lexical-cs-manifest.json', 'h3-lexical-cs.jsonl'],
+    [{ scenario: 'englishSlots' }, 'h3-lexical-en-manifest.json', 'h3-lexical-en.jsonl'],
+    [{ scenario: 'blank' }, 'blank-manifest.json', 'h4-01.jsonl'],
+    [{ scenario: 'invalid' }, 'invalid-manifest.json', 'h4-02.jsonl'],
+    [{ scenario: 'empty' }, 'empty-manifest.json', 'h4-03.jsonl'],
+    [{ scenario: 'partialOmission' }, 'partial-omission-manifest.json', 'h4-04.jsonl'],
+    [{ scenario: 'allOmitted' }, 'all-omitted-manifest.json', 'h4-05.jsonl'],
+    [{ scenario: 'unavailable' }, 'unavailable-manifest.json', 'h4-06.jsonl'],
+    [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
+    [{ scenario: 'inventory' }, 'inventory-manifest.json', 'h4-10.jsonl'],
+    [{ scenario: 'interruption' }, 'interruption-manifest.json', 'h4-11.jsonl'],
+    [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
+    [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
+    [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],
+    [{ scenario: 'czechLexical' }, 'czech-lexical-manifest.json', czechLexicalArtifactRef],
+    [{ scenario: 'englishLexical' }, 'english-lexical-manifest.json', 'h5-r04.jsonl'],
+    [{ scenario: 'safeRelevance' }, 'safe-relevance-manifest.json', 'h5-r05.jsonl'],
+    [{ scenario: 'facetRelevance' }, 'facet-relevance-manifest.json', 'h5-r06.jsonl'],
+    [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
+    [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
+    [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
+    [{ scenario: 'maximum' }, 'maximum-manifest.json', 'h5-f05.jsonl'],
+    [{ scenario: 'readAudit' }, 'read-audit-manifest.json', 'h6-01.jsonl'],
+    [{ scenario: 'diagnostics' }, 'diagnostics-manifest.json', 'h6-04.jsonl'],
+    [{ scenario: 'rebuild' }, 'rebuild-manifest.json', 'h6-05.jsonl'],
+    [{ scenario: 'recoveryA' }, 'recovery-a-manifest.json', 'h6-06-a.jsonl'],
+    [{ scenario: 'recoveryB' }, 'recovery-b-manifest.json', 'h6-06-b.jsonl'],
+    [{ scenario: 'restriction' }, 'restriction-manifest.json', 'h6-07.jsonl'],
+  ] as const) {
+    const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', ...scenario });
+    expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
+    expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
+  }
+  expect(writes.size).toBe(116);
+  expect([...writes]).toEqual([...expected]);
+});
+
+it.layer(Layer.merge(Path.layer, discoveryOwnerActionLayer))('H1–H6 native D24 scenario evidence', (suite) => {
+  suite.effect('admits only this inventory row, with the two verified cases and no payload or owner-issued IDs', () =>
     Effect.gen(function* admitted() {
       const host = yield* input();
       const { manifest, row } = yield* produceDiscoveryEvidence(host);
@@ -356,7 +471,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect(
+  suite.effect(
     'refuses stale build, composition, projection, owner and fixture claims against the original manifest',
     () =>
       Effect.gen(function* stale() {
@@ -376,7 +491,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
       }),
   );
 
-  it.effect('requires a new machine token and both verified listings before admitting Guest', () =>
+  suite.effect('requires a new machine token and both verified listings before admitting Guest', () =>
     Effect.gen(function* machineEvidence() {
       const host = yield* input();
       const { events, machineGuest } = journey();
@@ -405,7 +520,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('rejects invalid OAuth, a session cookie, or an incorrect or incomplete public answer', () =>
+  suite.effect('rejects invalid OAuth, a session cookie, or an incorrect or incomplete public answer', () =>
     Effect.gen(function* refusedGuest() {
       for (const [target, patch] of [
         ['oauth', { status: 403 }],
@@ -429,7 +544,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits only Retail for the complete signed journey, without exposing customer or Catalog data', () =>
+  suite.effect('admits only Retail for the complete signed journey, without exposing customer or Catalog data', () =>
     Effect.gen(function* signed() {
       const host = yield* input();
       const retailProof = yield* journey().run(host.projectionRevision);
@@ -471,7 +586,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits H1-04 only for a Guest listing bracketed by the same serving package attribution', () =>
+  suite.effect('admits H1-04 only for a Guest listing bracketed by the same serving package attribution', () =>
     Effect.gen(function* packagingEvidence() {
       const host = yield* input();
       const { events, packaging } = journey();
@@ -509,55 +624,59 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('keeps Czech Current hits and the products-only setting separate and proves both on this publication', () =>
-    Effect.gen(function* groupEvidence() {
-      const basis = yield* input();
-      const host = { ...basis, ...(yield* observations(basis)) };
-      const enabled = { ...host, artifactRef: 'h1-05.jsonl', scenario: 'groups' as const };
-      const defaults = { ...host, artifactRef: 'h1-06-default-groups.jsonl', scenario: 'defaultGroups' as const };
-      const configured = { ...host, artifactRef: 'h1-06-products-only.jsonl', scenario: 'productsOnly' as const };
-      for (const [request, key, count] of [
-        [enabled, groupsScenarioKey, 7],
-        [defaults, defaultGroupsScenarioKey, 6],
-        [configured, productsOnlyScenarioKey, 12],
-      ] as const) {
-        const { manifest, row } = yield* produceDiscoveryEvidence(request);
-        const result = yield* admit(manifest, JSON.stringify(row), key);
-        expect(result.exitCode).toBe(0);
-        expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toStrictEqual([key]);
-        expect(row.caseCount).toBe(count);
-        expect(row.configRevision === host.composition.revision).toBe(request.scenario !== 'productsOnly');
-        expect(row.observedSafeFields.total).toBeUndefined();
-        for (const value of [
-          groupFixture.permittedCategory,
-          groupFixture.hiddenCategory,
-          groupFixture.content.page.revisionId,
-          groupFixture.content.article.contentId,
-          ...groupFixture.limitProductIds,
-          ...groupFixture.limitCategoryIds,
-          ...groupFixture.content.limits.flatMap(({ contentId, useKey }) => [contentId, useKey]),
-          'Kameninová',
-          'Porcelánové',
-        ]) {
-          expect(JSON.stringify({ manifest, row })).not.toContain(value);
+  suite.effect(
+    'keeps Czech Current hits and the products-only setting separate and proves both on this publication',
+    () =>
+      Effect.gen(function* groupEvidence() {
+        const basis = yield* input();
+        const host = { ...basis, ...(yield* observations(basis)) };
+        const enabled = { ...host, artifactRef: 'h1-05.jsonl', scenario: 'groups' as const };
+        const defaults = { ...host, artifactRef: 'h1-06-default-groups.jsonl', scenario: 'defaultGroups' as const };
+        const configured = { ...host, artifactRef: 'h1-06-products-only.jsonl', scenario: 'productsOnly' as const };
+        for (const [request, key, count] of [
+          [enabled, groupsScenarioKey, 7],
+          [defaults, defaultGroupsScenarioKey, 6],
+          [configured, productsOnlyScenarioKey, 12],
+        ] as const) {
+          const { manifest, row } = yield* produceDiscoveryEvidence(request);
+          const result = yield* admit(manifest, JSON.stringify(row), key);
+          expect(result.exitCode).toBe(0);
+          expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toStrictEqual([key]);
+          expect(row.caseCount).toBe(count);
+          expect(row.configRevision === host.composition.revision).toBe(request.scenario !== 'productsOnly');
+          expect(row.observedSafeFields.total).toBeUndefined();
+          for (const value of [
+            groupFixture.permittedCategory,
+            groupFixture.hiddenCategory,
+            groupFixture.content.page.revisionId,
+            groupFixture.content.article.contentId,
+            ...groupFixture.limitProductIds,
+            ...groupFixture.limitCategoryIds,
+            ...groupFixture.content.limits.flatMap(({ contentId, useKey }) => [contentId, useKey]),
+            'Kameninová',
+            'Porcelánové',
+          ]) {
+            expect(JSON.stringify({ manifest, row })).not.toContain(value);
+          }
+          yield* Effect.flip(produceDiscoveryEvidence({ ...request, groupsProof: { ...host.groupsProof } }));
+          yield* Effect.flip(produceDiscoveryEvidence({ ...request, projectionRevision: `${randomUUID()}:2:4:0` }));
         }
-        yield* Effect.flip(produceDiscoveryEvidence({ ...request, groupsProof: { ...host.groupsProof } }));
-        yield* Effect.flip(produceDiscoveryEvidence({ ...request, projectionRevision: `${randomUUID()}:2:4:0` }));
-      }
-      yield* Effect.flip(
-        produceDiscoveryEvidence({ ...configured, configurationProof: { ...host.configurationProof } }),
-      );
-      yield* Effect.flip(produceDiscoveryEvidence({ ...configured, productsOnlyProof: { ...host.productsOnlyProof } }));
-      yield* Effect.flip(
-        produceDiscoveryEvidence({
-          ...configured,
-          configurationProof: (yield* observations(basis)).configurationProof,
-        }),
-      );
-    }),
+        yield* Effect.flip(
+          produceDiscoveryEvidence({ ...configured, configurationProof: { ...host.configurationProof } }),
+        );
+        yield* Effect.flip(
+          produceDiscoveryEvidence({ ...configured, productsOnlyProof: { ...host.productsOnlyProof } }),
+        );
+        yield* Effect.flip(
+          produceDiscoveryEvidence({
+            ...configured,
+            configurationProof: (yield* observations(basis)).configurationProof,
+          }),
+        );
+      }),
   );
 
-  it.effect('requires a recovered Guest and an actual enabled-to-disabled transition for H4-06', () =>
+  suite.effect('requires a recovered Guest and an actual enabled-to-disabled transition for H4-06', () =>
     Effect.gen(function* unavailable() {
       const basis = yield* input();
       const host = {
@@ -596,7 +715,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('accepts a former hit denied at detail only for the actual revoked owner journey', () =>
+  suite.effect('accepts a former hit denied at detail only for the actual revoked owner journey', () =>
     Effect.gen(function* revokedDetail() {
       const host = yield* input();
       const detailProof = yield* detailJourney(host.projectionRevision).run;
@@ -630,7 +749,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('requires split SKU witnesses and coherent two-axis facets on both sides of the same activation', () =>
+  suite.effect('requires split SKU witnesses and coherent two-axis facets on both sides of the same activation', () =>
     Effect.gen(function* compatibility() {
       const basis = yield* input();
       const host = {
@@ -694,7 +813,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     ['facets', facetsScenarioKey, 'commerce/#1706/H3-05/d24/NATIVE_COMPOSITION', 'h3-05.jsonl', 20],
     ['facetRelevance', facetRelevanceScenarioKey, 'commerce/#1708/H5-R06/d24/NATIVE_COMPOSITION', 'h5-r06.jsonl', 23],
   ] as const) {
-    it.effect(`admits ${scenario} only with matching measured facets, activation and policy`, () =>
+    suite.effect(`admits ${scenario} only with matching measured facets, activation and policy`, () =>
       Effect.gen(function* facetEvidence() {
         const basis = yield* input();
         const host = {
@@ -797,7 +916,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     );
   }
 
-  it.effect('requires the live Content lifecycle and both locale publications, not just group hits', () =>
+  suite.effect('requires the live Content lifecycle and both locale publications, not just group hits', () =>
     Effect.gen(function* publication() {
       const basis = yield* input();
       const host = {
@@ -846,7 +965,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('requires same-session Retail, recovered Guest and both policy and locale retries together', () =>
+  suite.effect('requires same-session Retail, recovered Guest and both policy and locale retries together', () =>
     Effect.gen(function* retry() {
       const basis = yield* input();
       const host = {
@@ -900,7 +1019,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('pins the second fieldset activation and admits only the scoped Guest A record references', () =>
+  suite.effect('pins the second fieldset activation and admits only the scoped Guest A record references', () =>
     Effect.gen(function* fieldset() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
@@ -1014,7 +1133,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('binds foreign context, tenant and guest rows to one activation and four scoped lanes', () =>
+  suite.effect('binds foreign context, tenant and guest rows to one activation and four scoped lanes', () =>
     Effect.gen(function* tenantIsolation() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
@@ -1168,7 +1287,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits only the English locale change bound to the activated Czech cursor and both projections', () =>
+  suite.effect('admits only the English locale change bound to the activated Czech cursor and both projections', () =>
     Effect.gen(function* localeChange() {
       const basis = yield* input();
       const host = {
@@ -1230,7 +1349,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('binds the hidden draft to the observed groups, scope and unchanged serving seal', () =>
+  suite.effect('binds the hidden draft to the observed groups, scope and unchanged serving seal', () =>
     Effect.gen(function* hidden() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)), scenario: 'hidden' as const };
@@ -1251,7 +1370,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits each disclosure control only with matching positive controls and publication pins', () =>
+  suite.effect('admits each disclosure control only with matching positive controls and publication pins', () =>
     Effect.gen(function* isolation() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
@@ -1323,7 +1442,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('binds stale ordered-page evidence to both the live traversal and that same denial', () =>
+  suite.effect('binds stale ordered-page evidence to both the live traversal and that same denial', () =>
     Effect.gen(function* order() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)), scenario: 'order' as const };
@@ -1359,7 +1478,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits partial and complete omissions only for the same verified order chain', () =>
+  suite.effect('admits partial and complete omissions only for the same verified order chain', () =>
     Effect.gen(function* omissions() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
@@ -1389,7 +1508,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits exact-code and outcome rows only on the tested publication and with matching controls', () =>
+  suite.effect('admits exact-code and outcome rows only on the tested publication and with matching controls', () =>
     Effect.gen(function* questionEvidence() {
       const basis = yield* input();
       const host = {
@@ -1461,7 +1580,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits default relevance only for both exact variants and the three observed products', () =>
+  suite.effect('admits default relevance only for both exact variants and the three observed products', () =>
     Effect.gen(function* relevance() {
       const basis = yield* input();
       const host = {
@@ -1520,7 +1639,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits H5-R05 only for the same two tenants, Retail override, codes and publication lifecycle', () =>
+  suite.effect('admits H5-R05 only for the same two tenants, Retail override, codes and publication lifecycle', () =>
     Effect.gen(function* safeRelevance() {
       const basis = yield* input();
       const host = {
@@ -1611,47 +1730,49 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits the private preview only for its activated draft, scope and both visible and denied products', () =>
-    Effect.gen(function* preview() {
-      const basis = yield* input();
-      const host = { ...basis, ...(yield* observations(basis)) };
-      const request = { ...host, artifactRef: 'h2-09.jsonl', scenario: 'preview' as const };
-      const { manifest, row } = yield* produceDiscoveryEvidence(request);
-      expect(row.caseCount).toBe(7);
-      const result = yield* admit(manifest, JSON.stringify(row), previewScenarioKey);
-      expect(result.exitCode).toBe(0);
-      expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
-        previewScenarioKey,
-      ]);
-      const { first } = host.tenants;
-      for (const patch of [
-        { configurationProof: { ...host.configurationProof } },
-        { groupsProof: { ...host.groupsProof } },
-        { rankingProductIds: host.rankingProductIds.toReversed() },
-        { tenants: { ...host.tenants, first: { ...first, tenantId: randomUUID() } } },
-        { projectionRevision: `${randomUUID()}:3:6:0` },
-        { catalog: { ...host.catalog, permitted: randomUUID() } },
-        { catalog: { ...host.catalog, hidden: randomUUID() } },
-      ]) {
-        yield* Effect.flip(produceDiscoveryEvidence({ ...request, ...patch }));
-      }
-      const serialized = JSON.stringify({ manifest, row });
-      for (const value of [
-        ...host.rankingProductIds,
-        first.tenantId,
-        host.catalog.hidden,
-        host.catalog.permitted,
-        'Bearer staff',
-        'Bearer guest-',
-        'executionNonce',
-        'previewProof',
-      ]) {
-        expect(serialized).not.toContain(value);
-      }
-    }),
+  suite.effect(
+    'admits the private preview only for its activated draft, scope and both visible and denied products',
+    () =>
+      Effect.gen(function* preview() {
+        const basis = yield* input();
+        const host = { ...basis, ...(yield* observations(basis)) };
+        const request = { ...host, artifactRef: 'h2-09.jsonl', scenario: 'preview' as const };
+        const { manifest, row } = yield* produceDiscoveryEvidence(request);
+        expect(row.caseCount).toBe(7);
+        const result = yield* admit(manifest, JSON.stringify(row), previewScenarioKey);
+        expect(result.exitCode).toBe(0);
+        expect(result.rows.filter(({ status }) => status === 'PASS').map(searchEvidenceRowKey)).toEqual([
+          previewScenarioKey,
+        ]);
+        const { first } = host.tenants;
+        for (const patch of [
+          { configurationProof: { ...host.configurationProof } },
+          { groupsProof: { ...host.groupsProof } },
+          { rankingProductIds: host.rankingProductIds.toReversed() },
+          { tenants: { ...host.tenants, first: { ...first, tenantId: randomUUID() } } },
+          { projectionRevision: `${randomUUID()}:3:6:0` },
+          { catalog: { ...host.catalog, permitted: randomUUID() } },
+          { catalog: { ...host.catalog, hidden: randomUUID() } },
+        ]) {
+          yield* Effect.flip(produceDiscoveryEvidence({ ...request, ...patch }));
+        }
+        const serialized = JSON.stringify({ manifest, row });
+        for (const value of [
+          ...host.rankingProductIds,
+          first.tenantId,
+          host.catalog.hidden,
+          host.catalog.permitted,
+          'Bearer staff',
+          'Bearer guest-',
+          'executionNonce',
+          'previewProof',
+        ]) {
+          expect(serialized).not.toContain(value);
+        }
+      }),
   );
 
-  it.effect('admits H5-R02 only for the activated ranking rule and six products on the Czech projection', () =>
+  suite.effect('admits H5-R02 only for the activated ranking rule and six products on the Czech projection', () =>
     Effect.gen(function* ranking() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
@@ -1708,7 +1829,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect(
+  suite.effect(
     'pins both H5 membership rows to the same corpus and actual activation without swapping their policies',
     () =>
       Effect.gen(function* membership() {
@@ -1750,7 +1871,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
       }),
   );
 
-  it.effect('admits each lexical row only for its locale, activated rules and both verified projections', () =>
+  suite.effect('admits each lexical row only for its locale, activated rules and both verified projections', () =>
     Effect.gen(function* lexical() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
@@ -1831,7 +1952,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits only the pinned inventory recovery, separately from later lookup loss', () =>
+  suite.effect('admits only the pinned inventory recovery, separately from later lookup loss', () =>
     Effect.gen(function* inventory() {
       const basis = yield* input();
       const host = {
@@ -1898,7 +2019,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits only the pinned interrupted replacement and automatic retry', () =>
+  suite.effect('admits only the pinned interrupted replacement and automatic retry', () =>
     Effect.gen(function* interruption() {
       const basis = yield* input();
       const host = {
@@ -1965,7 +2086,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits loss only for the verified A to B transition and Guest on B', () =>
+  suite.effect('admits loss only for the verified A to B transition and Guest on B', () =>
     Effect.gen(function* loss() {
       const basis = yield* input();
       const host = {
@@ -2028,7 +2149,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits only the two audited guest reads for scope A without exposing queries or sink data', () =>
+  suite.effect('admits only the two audited guest reads for scope A without exposing queries or sink data', () =>
     Effect.gen(function* readAudit() {
       const basis = yield* input();
       const host = {
@@ -2103,7 +2224,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect(
+  suite.effect(
     'admits only scoped operator diagnostics for the two verified locale lanes without exposing sink data',
     () =>
       Effect.gen(function* diagnostics() {
@@ -2185,7 +2306,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
       }),
   );
 
-  it.effect('admits only the operator rebuild bound to scope A and the verified loss transition', () =>
+  suite.effect('admits only the operator rebuild bound to scope A and the verified loss transition', () =>
     Effect.gen(function* rebuild() {
       const basis = yield* input();
       const loss = yield* lossAfterInventory(basis.projectionRevision);
@@ -2266,7 +2387,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits recovered operator lanes only for A while B remains unverified', () =>
+  suite.effect('admits recovered operator lanes only for A while B remains unverified', () =>
     Effect.gen(function* recovery() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
@@ -2370,7 +2491,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('admits H5-F05 only for fresh maximum and restored probes on the same Guest publication', () =>
+  suite.effect('admits H5-F05 only for fresh maximum and restored probes on the same Guest publication', () =>
     Effect.gen(function* maximum() {
       const basis = yield* input();
       const host = { ...basis, ...(yield* observations(basis)) };
@@ -2431,125 +2552,12 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('publishes 116 proof inputs only after checking this run’s compiled Shell and thirteen owners', () =>
-    Effect.gen(function* published() {
-      const basis = yield* input();
-      const observed = { ...basis, ...(yield* observations(basis)) };
-      const questionsProof = yield* questionObservations(basis.projectionRevision, observed);
-      const host = {
-        ...observed,
-        gtinProof: yield* journey().packaging(basis.projectionRevision),
-        maximumPolicyProof: yield* maximumObservation(observed, questionsProof),
-        questionsProof,
-        retailProof: yield* journey().run(basis.projectionRevision),
-      };
-      const writes = new Map<string, string>();
-      const directory = '/run/discovery';
-      const { modules, shell } = host.composition;
-      const receipts = new Map([shell, ...modules].map(({ deployment: owner }) => [owner.appId, owner.buildMarker]));
-      const settings = {
-        D26_DISCOVERY_EVIDENCE_DIR: directory,
-        GITHUB_RUN_ATTEMPT: '2',
-        GITHUB_RUN_ID: '99',
-        GITHUB_SHA: buildSha,
-      };
-      const execute = (stale: 'commit' | 'marker' | 'none') =>
-        verifyDiscoveryJourney(host).pipe(
-          Effect.provide([Path.layer, ConfigProvider.layer(ConfigProvider.fromUnknown(settings))]),
-          Effect.provideService(
-            FileSystem.FileSystem,
-            FileSystem.makeNoop({
-              makeDirectory: () => Effect.void,
-              readFileString: (name) =>
-                Effect.sync(() => {
-                  const owner = name.split('/').at(-3) ?? '';
-                  const buildMarker =
-                    stale === 'marker' && owner === 'commerce-storefront-api' ? 'mismatch' : receipts.get(owner);
-                  const sourceRevision = stale === 'commit' && owner === 'shell-super-app' ? 'other' : buildSha;
-                  return JSON.stringify({ deliveryUnit: { buildMarker, sourceRevision } });
-                }),
-              writeFileString: (name, value) =>
-                Effect.sync(() => {
-                  writes.set(name, value);
-                }),
-            }),
-          ),
-        );
-      yield* Effect.flip(execute('commit'));
-      yield* Effect.flip(execute('marker'));
-      expect(writes.size).toBe(0);
-      yield* execute('none');
-      const expected = new Map<string, string>();
-      for (const [scenario, file, artifactRef] of [
-        [{ scenario: 'guest' }, 'guest-manifest.json', 'h1-01.jsonl'],
-        [{ scenario: 'retail' }, 'retail-manifest.json', 'h1-02-retail.jsonl'],
-        [{ scenario: 'sku' }, 'manifest.json', 'h1-03.jsonl'],
-        [{ scenario: 'packaging' }, 'gtin-manifest.json', 'h1-04.jsonl'],
-        [{ scenario: 'groups' }, 'groups-manifest.json', 'h1-05.jsonl'],
-        [{ scenario: 'defaultGroups' }, 'default-groups-manifest.json', 'h1-06-default-groups.jsonl'],
-        [{ scenario: 'productsOnly' }, 'products-only-manifest.json', 'h1-06-products-only.jsonl'],
-        [{ scenario: 'detail' }, 'detail-manifest.json', 'h1-07.jsonl'],
-        [{ scenario: 'foreignContext' }, 'foreign-context-manifest.json', 'h1-08.jsonl'],
-        [{ scenario: 'tenantA' }, 'tenant-a-manifest.json', 'h2-01-tenant-a.jsonl'],
-        [{ scenario: 'tenantB' }, 'tenant-b-manifest.json', 'h2-01-tenant-b.jsonl'],
-        [{ scenario: 'guestA' }, 'guest-a-manifest.json', 'h2-02-guest-a.jsonl'],
-        [{ scenario: 'guestB' }, 'guest-b-manifest.json', 'h2-02-guest-b.jsonl'],
-        [{ scenario: 'hidden' }, 'hidden-manifest.json', 'h2-03.jsonl'],
-        [{ scenario: 'revoked' }, 'revoked-manifest.json', 'h2-05-revoked.jsonl'],
-        [{ scenario: 'localeChanged' }, 'locale-changed-manifest.json', 'h2-05-locale-changed.jsonl'],
-        [{ scenario: 'privateFacts' }, 'private-facts-manifest.json', 'h2-06.jsonl'],
-        [{ scenario: 'staffRefusal' }, 'staff-refusal-manifest.json', 'h2-07.jsonl'],
-        [{ scenario: 'policyIsolation' }, 'policy-isolation-manifest.json', 'h2-08.jsonl'],
-        [{ scenario: 'preview' }, 'preview-manifest.json', 'h2-09.jsonl'],
-        [{ scenario: 'cursor' }, 'cursor-manifest.json', cursorArtifactRef],
-        [{ scenario: 'normalizedSku' }, 'normalized-sku-manifest.json', 'h3-01.jsonl'],
-        [{ scenario: 'attributedGtin' }, 'attributed-gtin-manifest.json', 'h3-02.jsonl'],
-        [{ scenario: 'historicalSku' }, 'historical-sku-manifest.json', 'h3-03.jsonl'],
-        [{ scenario: 'dualMatch' }, 'dual-match-manifest.json', 'h3-04.jsonl'],
-        [{ scenario: 'facets' }, 'facets-manifest.json', 'h3-05.jsonl'],
-        [{ scenario: 'subtree' }, 'subtree-manifest.json', 'h3-06.jsonl'],
-        [{ scenario: 'publication' }, 'publication-manifest.json', 'h3-07.jsonl'],
-        [{ scenario: 'compatibility' }, 'compatibility-manifest.json', compatibilityArtifactRef],
-        [{ scenario: 'fieldset' }, 'fieldset-manifest.json', fieldsetArtifactRef],
-        [{ scenario: 'czechSlots' }, 'h3-lexical-cs-manifest.json', 'h3-lexical-cs.jsonl'],
-        [{ scenario: 'englishSlots' }, 'h3-lexical-en-manifest.json', 'h3-lexical-en.jsonl'],
-        [{ scenario: 'blank' }, 'blank-manifest.json', 'h4-01.jsonl'],
-        [{ scenario: 'invalid' }, 'invalid-manifest.json', 'h4-02.jsonl'],
-        [{ scenario: 'empty' }, 'empty-manifest.json', 'h4-03.jsonl'],
-        [{ scenario: 'partialOmission' }, 'partial-omission-manifest.json', 'h4-04.jsonl'],
-        [{ scenario: 'allOmitted' }, 'all-omitted-manifest.json', 'h4-05.jsonl'],
-        [{ scenario: 'unavailable' }, 'unavailable-manifest.json', 'h4-06.jsonl'],
-        [{ scenario: 'order' }, 'order-manifest.json', 'h4-09.jsonl'],
-        [{ scenario: 'inventory' }, 'inventory-manifest.json', 'h4-10.jsonl'],
-        [{ scenario: 'interruption' }, 'interruption-manifest.json', 'h4-11.jsonl'],
-        [{ scenario: 'retry' }, 'retry-manifest.json', 'h4-13.jsonl'],
-        [{ scenario: 'relevance' }, 'relevance-manifest.json', 'h5-r01.jsonl'],
-        [{ scenario: 'ranking' }, 'ranking-manifest.json', 'h5-r02.jsonl'],
-        [{ scenario: 'czechLexical' }, 'czech-lexical-manifest.json', czechLexicalArtifactRef],
-        [{ scenario: 'englishLexical' }, 'english-lexical-manifest.json', 'h5-r04.jsonl'],
-        [{ scenario: 'safeRelevance' }, 'safe-relevance-manifest.json', 'h5-r05.jsonl'],
-        [{ scenario: 'facetRelevance' }, 'facet-relevance-manifest.json', 'h5-r06.jsonl'],
-        [{ scenario: 'defaultMembership' }, 'default-membership-manifest.json', 'h5-r08-default-groups.jsonl'],
-        [{ scenario: 'configuredMembership' }, 'configured-membership-manifest.json', 'h5-r08-products-only.jsonl'],
-        [{ scenario: 'loss' }, 'loss-manifest.json', 'h5-r09.jsonl'],
-        [{ scenario: 'maximum' }, 'maximum-manifest.json', 'h5-f05.jsonl'],
-        [{ scenario: 'readAudit' }, 'read-audit-manifest.json', 'h6-01.jsonl'],
-        [{ scenario: 'diagnostics' }, 'diagnostics-manifest.json', 'h6-04.jsonl'],
-        [{ scenario: 'rebuild' }, 'rebuild-manifest.json', 'h6-05.jsonl'],
-        [{ scenario: 'recoveryA' }, 'recovery-a-manifest.json', 'h6-06-a.jsonl'],
-        [{ scenario: 'recoveryB' }, 'recovery-b-manifest.json', 'h6-06-b.jsonl'],
-        [{ scenario: 'restriction' }, 'restriction-manifest.json', 'h6-07.jsonl'],
-      ] as const) {
-        const { manifest, row } = yield* produceDiscoveryEvidence({ ...host, artifactRef, runId: '99:2', ...scenario });
-        expected.set(`${directory}/${file}`, `${JSON.stringify(manifest)}\n`);
-        expected.set(`${directory}/${artifactRef}`, `${JSON.stringify(row)}\n`);
-      }
-      expect(writes.size).toBe(116);
-      expect([...writes]).toEqual([...expected]);
-    }),
+  suite.effect(
+    'publishes 116 proof inputs only after checking this run’s compiled Shell and thirteen owners',
+    () => publishedCase,
   );
 
-  it.effect('without an artifact destination still checks the real answers and writes nothing', () =>
+  suite.effect('without an artifact destination still checks the real answers and writes nothing', () =>
     Effect.gen(function* localRun() {
       const host = yield* input();
       const proof = yield* journey().run(host.projectionRevision);
@@ -2574,7 +2582,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
           questionsProof,
           retailProof,
         }).pipe(
-          Effect.provide([Path.layer, ConfigProvider.layer(ConfigProvider.fromUnknown({}))]),
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
           Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
         );
       yield* check();
@@ -2585,7 +2593,7 @@ describe('H1–H6 native D24 scenario evidence', () => {
     }),
   );
 
-  it.effect('rejects missing execution pins and a changed owner contract before returning evidence', () =>
+  suite.effect('rejects missing execution pins and a changed owner contract before returning evidence', () =>
     Effect.gen(function* rejectedBasis() {
       const host = yield* input();
       const { composition } = host;

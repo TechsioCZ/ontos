@@ -1,5 +1,5 @@
 import { createActionCollector } from '@app/core-runtime/testing/actions';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 
 import { CreateTargetPayloadSchema } from '../../shared/operator-contracts.ts';
 import { activateFeedAction } from '../../src/actions/activate-feed.action.ts';
@@ -28,6 +28,7 @@ export const seedTargets = Effect.fnUntraced(function* seedTargets(mounted: Moun
       }),
     ),
   );
+  const owners = yield* Layer.build(operatorOwners);
   return yield* mounted.inTenant(tenantId, (transaction) =>
     Effect.gen(function* seed() {
       const operations = yield* targetOperationsService(transaction);
@@ -48,7 +49,7 @@ export const seedTargets = Effect.fnUntraced(function* seedTargets(mounted: Moun
         principalId,
       );
       return { feed: createdFeed.targetId, sitemap: createdSitemap.targetId };
-    }).pipe(Effect.provide(operatorOwners)),
+    }).pipe(Effect.provideContext(owners)),
   );
 });
 

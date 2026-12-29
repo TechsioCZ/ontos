@@ -1,5 +1,5 @@
 // @rstest-environment happy-dom
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { expect, it, test } from 'effect-rstest';
 
 import {
@@ -116,6 +116,7 @@ const load = (url: string) =>
 it.live('a query is searched once and the answer is shown with its next-page link', () => {
   const bff = searchBff(() => Effect.succeed(answered([hit('demo.crm', 'c-1', 'Morava a.s.')], 'opaque_2')));
   return Effect.gen(function* browserSearch() {
+    yield* Layer.build(bff.browser);
     const model = yield* load('https://ontos.test/en/search?q=%20Morava%20');
     expect(bff.payloads).toEqual([{ compositionRevision: shellCompositionRevision, query: 'Morava' }]);
     expect(model).toMatchObject({
@@ -124,24 +125,26 @@ it.live('a query is searched once and the answer is shown with its next-page lin
       state: 'ready',
     });
     expect(model.state === 'ready' ? model.response.results.map(({ title }) => title) : []).toEqual(['Morava a.s.']);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('the continuation of the URL is sent with the same query', () => {
   const bff = searchBff(() => Effect.succeed(answered([])));
   return Effect.gen(function* continuedSearch() {
+    yield* Layer.build(bff.browser);
     const model = yield* load('https://ontos.test/en/search?q=Morava&cursor=opaque_2');
     expect(bff.payloads).toEqual([
       { compositionRevision: shellCompositionRevision, cursor: 'opaque_2', query: 'Morava' },
     ]);
     expect(model).toMatchObject({ query: 'Morava', state: 'ready' });
     expect(model).not.toHaveProperty('nextPageHref');
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('a page without a query asks nothing and is ready with an empty answer', () => {
   const bff = searchBff(() => Effect.die('a blank query must not search'));
   return Effect.gen(function* blankSearch() {
+    yield* Layer.build(bff.browser);
     const model = yield* load('https://ontos.test/en/search?q=%20%20');
     expect(bff.payloads).toEqual([]);
     expect(model).toMatchObject({
@@ -149,7 +152,7 @@ it.live('a page without a query asks nothing and is ready with an empty answer',
       response: { partial: false, reports: [], results: [], total: 0 },
       state: 'ready',
     });
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('a stale release asks for a reload and a refused search is unavailable, never an empty answer', () => {
@@ -170,8 +173,9 @@ it.live('a stale release asks for a reload and a refused search is unavailable, 
   const failures = [reload, forbidden];
   const bff = searchBff(() => Effect.fail(failures.shift() ?? forbidden));
   return Effect.gen(function* refusedSearch() {
+    yield* Layer.build(bff.browser);
     expect(yield* load('https://ontos.test/en/search?q=Morava')).toMatchObject({ state: 'reload_required' });
     expect(yield* load('https://ontos.test/en/search?q=Morava')).toMatchObject({ state: 'unavailable' });
     expect(bff.payloads).toHaveLength(2);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });

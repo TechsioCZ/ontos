@@ -51,7 +51,7 @@ const caseOf = <A, E>(
     yield* TestClock.setTime(CONFORMANCE_CLOCK_MS);
     const harness = yield* recordedGatewayAdapters(routes);
     return yield* body(harness);
-  }).pipe(Effect.provide(credentialConfig(conformance.credentials)));
+  }).pipe(Effect.provideContext(credentialConfig(conformance.credentials)));
 
 const adapterOf = (
   conformance: FamilyConformance,

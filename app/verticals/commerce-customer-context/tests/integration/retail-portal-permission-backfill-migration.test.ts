@@ -131,59 +131,55 @@ const bindProfile = Effect.fn('RetailPortalPermissionBackfill.bindProfile')(func
   return { bindingId, revoke: transition('REVOKE', revokeId) };
 });
 
-it.live(
-  'backfills Active bindings only, under a migrator that row level security applies to',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* retailPortalPermissionBackfill() {
-        const crypto = yield* SecureRandom.SecureRandom;
-        const fs = yield* FileSystem.FileSystem;
-        const source = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-        const cluster = yield* database(source.admin.connectionString);
-        const migrator = `ontos_test_migrator_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
-        // Acquired first, so it is dropped after the database that holds everything it owns.
-        yield* Effect.acquireRelease(
-          cluster.execute(sql`create role ${sql.identifier(migrator)} nologin nosuperuser nobypassrls`),
-          () => cluster.execute(sql`drop role ${sql.identifier(migrator)}`).pipe(Effect.orDie),
-        );
-        const isolated = yield* makeIsolatedNativeDatabaseFixture({
-          mode: 'empty',
-          purpose: 'github-325-portal-permission-backfill',
-        });
-        yield* isolated.migrateCoreSchema();
-        const admin = yield* database(isolated.connections.admin.connectionString);
+const retailPortalPermissionBackfillScenario = Effect.gen(function* retailPortalPermissionBackfill() {
+  const crypto = yield* SecureRandom.SecureRandom;
+  const fs = yield* FileSystem.FileSystem;
+  const source = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+  const cluster = yield* database(source.admin.connectionString);
+  const migrator = `ontos_test_migrator_${(yield* crypto.uuidV4()).replaceAll('-', '')}`;
+  // Acquired first, so it is dropped after the database that holds everything it owns.
+  yield* Effect.acquireRelease(
+    cluster.execute(sql`create role ${sql.identifier(migrator)} nologin nosuperuser nobypassrls`),
+    () => cluster.execute(sql`drop role ${sql.identifier(migrator)}`).pipe(Effect.orDie),
+  );
+  const isolated = yield* makeIsolatedNativeDatabaseFixture({
+    mode: 'empty',
+    purpose: 'github-325-portal-permission-backfill',
+  });
+  yield* isolated.migrateCoreSchema();
+  const admin = yield* database(isolated.connections.admin.connectionString);
 
-        const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'ontos-ccc-permission-backfill-' });
-        const migrations = readMigrations(ownerDirectory);
-        const folders = migrations.map(({ name }) => name);
-        // Custom migrations carry no snapshot, so each folder is copied with exactly the files it has.
-        yield* Effect.forEach(
-          folders.filter((folder) => folder < FIRST_PERMISSION_MIGRATION),
-          (folder) => fs.copy(`${ownerDirectory}${folder}`, `${directory}/${folder}`),
-          { discard: true },
-        );
-        yield* migrateOwnerFrom(directory, {
-          admin: isolated.connections.admin.connectionString,
-          runtime: isolated.connections.runtime.connectionString,
-        });
+  const directory = yield* fs.makeTempDirectoryScoped({ prefix: 'ontos-ccc-permission-backfill-' });
+  const migrations = readMigrations(ownerDirectory);
+  const folders = migrations.map(({ name }) => name);
+  // Custom migrations carry no snapshot, so each folder is copied with exactly the files it has.
+  yield* Effect.forEach(
+    folders.filter((folder) => folder < FIRST_PERMISSION_MIGRATION),
+    (folder) => fs.copy(`${ownerDirectory}${folder}`, `${directory}/${folder}`),
+    { discard: true },
+  );
+  yield* migrateOwnerFrom(directory, {
+    admin: isolated.connections.admin.connectionString,
+    runtime: isolated.connections.runtime.connectionString,
+  });
 
-        const tenantId = yield* crypto.uuidV4();
-        const scope = {
-          actorId: yield* crypto.uuidV4(),
-          legalEntityId: yield* crypto.uuidV4(),
-          tenantId,
-        };
-        const active = yield* bindProfile(admin, scope);
-        const revoked = yield* bindProfile(admin, scope);
-        yield* revoked.revoke;
+  const tenantId = yield* crypto.uuidV4();
+  const scope = {
+    actorId: yield* crypto.uuidV4(),
+    legalEntityId: yield* crypto.uuidV4(),
+    tenantId,
+  };
+  const active = yield* bindProfile(admin, scope);
+  const revoked = yield* bindProfile(admin, scope);
+  yield* revoked.revoke;
 
-        const statements = migrations
-          .filter(({ name }) => name >= FIRST_PERMISSION_MIGRATION && name <= LAST_RLS_OWNER_MIGRATION)
-          .flatMap((migration) => migration.statements);
-        yield* admin.transaction((transaction) =>
-          Effect.gen(function* upgradeAsTheOwner() {
-            yield* transaction.execute(
-              sql.raw(`do $owner$
+  const statements = migrations
+    .filter(({ name }) => name >= FIRST_PERMISSION_MIGRATION && name <= LAST_RLS_OWNER_MIGRATION)
+    .flatMap((migration) => migration.statements);
+  yield* admin.transaction((transaction) =>
+    Effect.gen(function* upgradeAsTheOwner() {
+      yield* transaction.execute(
+        sql.raw(`do $owner$
                 declare item record;
                 begin
                   alter schema ${SCHEMA} owner to ${migrator};
@@ -197,46 +193,51 @@ it.live(
                   end loop;
                 end
               $owner$`),
-            );
-            yield* transaction.execute(sql`set local role ${sql.identifier(migrator)}`);
-            yield* Effect.forEach(statements, (statement) => transaction.execute(sql.raw(statement)), {
-              discard: true,
-            });
-          }),
-        );
+      );
+      yield* transaction.execute(sql`set local role ${sql.identifier(migrator)}`);
+      yield* Effect.forEach(statements, (statement) => transaction.execute(sql.raw(statement)), {
+        discard: true,
+      });
+    }),
+  );
 
-        const grants = yield* admin.execute<{
-          readonly authority: string;
-          readonly binding_id: string;
-          readonly permission_code: string;
-          readonly transition: string;
-        }>(
-          sql`select retail_portal_profile_binding_id::text as binding_id, permission_code, transition, authority
+  const grants = yield* admin.execute<{
+    readonly authority: string;
+    readonly binding_id: string;
+    readonly permission_code: string;
+    readonly transition: string;
+  }>(
+    sql`select retail_portal_profile_binding_id::text as binding_id, permission_code, transition, authority
               from commerce_customer_context.retail_portal_permission_grant_transitions
               where tenant_id = ${tenantId}::uuid`,
-          'objects',
-        );
-        expect(grants.filter(({ binding_id }) => binding_id === revoked.bindingId)).toStrictEqual([]);
-        expect(grants.every((row) => row.authority === 'MIGRATED_BASELINE' && row.transition === 'GRANTED')).toBe(true);
-        expect(
-          EffectArray.sort(
-            grants.filter(({ binding_id }) => binding_id === active.bindingId).map((row) => row.permission_code),
-            Order.String,
-          ),
-        ).toStrictEqual(EffectArray.sort(RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1, Order.String));
+    'objects',
+  );
+  expect(grants.filter(({ binding_id }) => binding_id === revoked.bindingId)).toStrictEqual([]);
+  expect(grants.every((row) => row.authority === 'MIGRATED_BASELINE' && row.transition === 'GRANTED')).toBe(true);
+  expect(
+    EffectArray.sort(
+      grants.filter(({ binding_id }) => binding_id === active.bindingId).map((row) => row.permission_code),
+      Order.String,
+    ),
+  ).toStrictEqual(EffectArray.sort(RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1, Order.String));
 
-        const forced = yield* admin.execute<{ readonly forced: boolean; readonly name: string }>(
-          sql`select relname as name, relforcerowsecurity as forced from pg_class
+  const forced = yield* admin.execute<{ readonly forced: boolean; readonly name: string }>(
+    sql`select relname as name, relforcerowsecurity as forced from pg_class
               where relnamespace = 'commerce_customer_context'::regnamespace
                 and relname in ('retail_portal_permission_grant_transitions', 'retail_portal_profile_bindings')
               order by relname`,
-          'objects',
-        );
-        expect(forced).toStrictEqual([
-          { forced: true, name: 'retail_portal_permission_grant_transitions' },
-          { forced: true, name: 'retail_portal_profile_bindings' },
-        ]);
-      }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-  300_000,
-);
+    'objects',
+  );
+  expect(forced).toStrictEqual([
+    { forced: true, name: 'retail_portal_permission_grant_transitions' },
+    { forced: true, name: 'retail_portal_profile_bindings' },
+  ]);
+});
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'backfills Active bindings only, under a migrator that row level security applies to',
+    () => retailPortalPermissionBackfillScenario,
+    300_000,
+  );
+});

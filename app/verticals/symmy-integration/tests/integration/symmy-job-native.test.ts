@@ -296,244 +296,246 @@ const makeTestIssuer = (admin: PgClient.PgClient, compositionRevision: string) =
   return { fresh, jwks };
 };
 
-it.live(
-  'authorizes durable Symmy admission and polling independently across a native receiver restart',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* nativeSymmyJob() {
-        const snapshot = yield* makeComposition();
-        const isolated = yield* makeIsolatedNativeDatabaseFixture({
-          mode: 'empty',
-          purpose: 'implementation-1118-symmy-job-admission',
-        });
-        yield* isolated.migrateCoreSchema();
-        yield* migrateOwner(isolated.connections.admin.connectionString);
-        yield* isolated.publishInitialComposition(snapshot);
-        const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) }).pipe(
-          Effect.provide(Reactivity.layer),
-        );
-        const fixture = yield* Effect.acquireRelease(
-          makeLiveOperationFixture({
-            access: {
-              'core.identity.managed-api-key.bind': 'allowed',
-              'core.identity.managed-api-key.change-status': 'allowed',
-            },
-            actionKeys: [
-              bindManagedApiKeyAction.descriptor.actionKey,
-              setManagedApiKeyBindingStatusAction.descriptor.actionKey,
-            ],
-            adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
-            allowedAudiences: [audience],
-            applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-            authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-            authenticationSubjectTypes: ['user', 'api_key'],
-            compositionRevision: snapshot.composition.revision,
-            expectedDeployment: ultramodernApiMarker,
-            managerIdentityAdmin: true,
-            moduleKeys: ['integration.symmy'],
-            ownerRegistration: symmyIntegrationRegistration,
-            runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
-          }),
-          (resource) => resource.close().pipe(Effect.orDie),
-        );
-        const submitter = yield* seedApiKeyPrincipal(admin, fixture.tenantId);
-        const other = yield* seedApiKeyPrincipal(admin, fixture.tenantId);
-        const service = yield* seedApiKeyPrincipal(admin, fixture.tenantId, 'service');
-        yield* bindWorkload(admin, submitter, admitWorkload);
-        yield* bindWorkload(admin, service, admitWorkload);
-        yield* bindWorkload(admin, service, pollWorkload);
-        yield* bindWorkload(admin, other, pollWorkload);
-        yield* admin`insert into symmy_integration.job_routes
+it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'authorizes durable Symmy admission and polling independently across a native receiver restart',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* nativeSymmyJob() {
+          const snapshot = yield* makeComposition();
+          const isolated = yield* makeIsolatedNativeDatabaseFixture({
+            mode: 'empty',
+            purpose: 'implementation-1118-symmy-job-admission',
+          });
+          yield* isolated.migrateCoreSchema();
+          yield* migrateOwner(isolated.connections.admin.connectionString);
+          yield* isolated.publishInitialComposition(snapshot);
+          const admin = yield* PgClient.make({ url: Redacted.make(isolated.connections.admin.connectionString) }).pipe(
+            Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
+          );
+          const fixture = yield* Effect.acquireRelease(
+            makeLiveOperationFixture({
+              access: {
+                'core.identity.managed-api-key.bind': 'allowed',
+                'core.identity.managed-api-key.change-status': 'allowed',
+              },
+              actionKeys: [
+                bindManagedApiKeyAction.descriptor.actionKey,
+                setManagedApiKeyBindingStatusAction.descriptor.actionKey,
+              ],
+              adminConnectionString: Redacted.make(isolated.connections.admin.connectionString),
+              allowedAudiences: [audience],
+              applicationComposition: makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+              authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+              authenticationSubjectTypes: ['user', 'api_key'],
+              compositionRevision: snapshot.composition.revision,
+              expectedDeployment: ultramodernApiMarker,
+              managerIdentityAdmin: true,
+              moduleKeys: ['integration.symmy'],
+              ownerRegistration: symmyIntegrationRegistration,
+              runtimeConnectionString: Redacted.make(isolated.connections.runtime.connectionString),
+            }),
+            (resource) => resource.close().pipe(Effect.orDie),
+          );
+          const submitter = yield* seedApiKeyPrincipal(admin, fixture.tenantId);
+          const other = yield* seedApiKeyPrincipal(admin, fixture.tenantId);
+          const service = yield* seedApiKeyPrincipal(admin, fixture.tenantId, 'service');
+          yield* bindWorkload(admin, submitter, admitWorkload);
+          yield* bindWorkload(admin, service, admitWorkload);
+          yield* bindWorkload(admin, service, pollWorkload);
+          yield* bindWorkload(admin, other, pollWorkload);
+          yield* admin`insert into symmy_integration.job_routes
       (tenant_id, principal_id, active, fixture_ids, mapping_version, route_key, route_revision)
       values
             (${fixture.tenantId}, ${submitter.principalId}, true, array['native-products','native-alternate'], '1', 'customersBatch', '1'),
             (${fixture.tenantId}, ${service.principalId}, true, array['native-products'], '1', 'customersBatch', '1')`;
 
-        const artifact = yield* prepareArtifact();
-        const testIssuer = makeTestIssuer(admin, snapshot.composition.revision);
-        const document = yield* Schema.encodeEffect(Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema))(
-          snapshot,
-        );
-        const source = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
-        yield* source.serve(Effect.succeed(HttpServerResponse.text(document, { contentType: 'application/json' })));
-        assert.isOk(Schema.is(Schema.Struct({ port: Schema.Number }))(source.address));
-        const compositionUrl = `http://127.0.0.1:${source.address.port}/active-composition`;
-        const start = () =>
-          startReceiver(artifact, isolated.connections.runtime.connectionString, compositionUrl, testIssuer.jwks);
-        const options = (baseUrl: string) => ({ baseUrl, compositionRevision: snapshot.composition.revision });
-        const payload = {
-          fixtureId: 'native-products',
-          idempotencyKey: 'native-client-key',
-          routeKey: 'customersBatch',
-        } as const;
-        const submit = (
-          baseUrl: string,
-          credential: string,
-          command: typeof AdmitSymmyJobPayloadSchema.Encoded = payload,
-        ) =>
-          executeAdmitSymmyJobWithAuthorization(
-            Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(command),
-            credential,
-            randomUUID(),
-            {
-              ...options(baseUrl),
-              idempotencyKey: randomUUID(),
-            },
-          );
-        const poll = (baseUrl: string, credential: string, jobId: string) =>
-          executeSymmyJobStatusWithAuthorization(
-            { jobId: SymmyJobIdSchema.make(jobId) },
-            credential,
-            randomUUID(),
-            options(baseUrl),
-          );
+          const artifact = yield* prepareArtifact();
+          const testIssuer = makeTestIssuer(admin, snapshot.composition.revision);
+          const document = yield* Schema.encodeEffect(
+            Schema.fromJsonString(ActiveApplicationCompositionSnapshotSchema),
+          )(snapshot);
+          const source = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
+          yield* source.serve(Effect.succeed(HttpServerResponse.text(document, { contentType: 'application/json' })));
+          assert.isOk(Schema.is(Schema.Struct({ port: Schema.Number }))(source.address));
+          const compositionUrl = `http://127.0.0.1:${source.address.port}/active-composition`;
+          const start = () =>
+            startReceiver(artifact, isolated.connections.runtime.connectionString, compositionUrl, testIssuer.jwks);
+          const options = (baseUrl: string) => ({ baseUrl, compositionRevision: snapshot.composition.revision });
+          const payload = {
+            fixtureId: 'native-products',
+            idempotencyKey: 'native-client-key',
+            routeKey: 'customersBatch',
+          } as const;
+          const submit = (
+            baseUrl: string,
+            credential: string,
+            command: typeof AdmitSymmyJobPayloadSchema.Encoded = payload,
+          ) =>
+            executeAdmitSymmyJobWithAuthorization(
+              Schema.decodeUnknownSync(AdmitSymmyJobPayloadSchema)(command),
+              credential,
+              randomUUID(),
+              {
+                ...options(baseUrl),
+                idempotencyKey: randomUUID(),
+              },
+            );
+          const poll = (baseUrl: string, credential: string, jobId: string) =>
+            executeSymmyJobStatusWithAuthorization(
+              { jobId: SymmyJobIdSchema.make(jobId) },
+              credential,
+              randomUUID(),
+              options(baseUrl),
+            );
 
-        const { receipt: accepted, redeemedCredential } = yield* Effect.scoped(
-          Effect.gen(function* firstReceiver() {
-            const baseUrl = yield* start();
-            const wrongAudience = yield* Effect.flip(
-              submit(baseUrl, yield* testIssuer.fresh(submitter, { audience: 'another-owner' })),
-            );
-            expect(Schema.is(AdmitSymmyJobActionAuthenticationProblemSchema)(wrongAudience)).toBe(true);
-            const expired = yield* Effect.flip(
-              submit(baseUrl, yield* testIssuer.fresh(submitter, { validity: 'expired' })),
-            );
-            expect(Schema.is(AdmitSymmyJobActionAuthenticationProblemSchema)(expired)).toBe(true);
-            const forbidden = yield* Effect.flip(submit(baseUrl, yield* testIssuer.fresh(other)));
-            expect(Schema.is(AdmitSymmyJobActionForbiddenProblemSchema)(forbidden)).toBe(true);
-            const nonIntegration = yield* Effect.flip(submit(baseUrl, yield* testIssuer.fresh(service)));
-            expect(Schema.is(AdmitSymmyJobBusinessProblemSchema)(nonIntegration)).toBe(true);
-            expect(nonIntegration).toMatchObject({ code: 'symmy_job_route_denied', status: 403 });
-            const unconfigured = yield* Effect.flip(
-              submit(baseUrl, yield* testIssuer.fresh(submitter), { ...payload, routeKey: 'customersBatch' }),
-            );
-            expect(Schema.is(AdmitSymmyJobBusinessProblemSchema)(unconfigured)).toBe(true);
-            expect(unconfigured).toMatchObject({ code: 'symmy_job_route_denied', status: 403 });
-            const noPlan = yield* Effect.flip(
-              submit(baseUrl, yield* testIssuer.fresh(submitter), {
-                ...payload,
-                idempotencyKey: 'no-runnable-plan',
-              }),
-            );
-            expect(noPlan).toMatchObject({ code: 'symmy_job_route_denied', status: 403 });
-            const runnable = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
-              items: [
-                {
-                  effects: [{ effectKey: 'fixture-check', operation: fixtureOperation }],
-                  itemKey: 'native-product-item',
-                  source: {
-                    entityKind: 'internal-fixture',
-                    issuerId: 'native-fixture-issuer',
-                    sourceNamespace: 'native-test',
-                    sourceRecordId: 'native-test-product',
+          const { receipt: accepted, redeemedCredential } = yield* Effect.scoped(
+            Effect.gen(function* firstReceiver() {
+              const baseUrl = yield* start();
+              const wrongAudience = yield* Effect.flip(
+                submit(baseUrl, yield* testIssuer.fresh(submitter, { audience: 'another-owner' })),
+              );
+              expect(Schema.is(AdmitSymmyJobActionAuthenticationProblemSchema)(wrongAudience)).toBe(true);
+              const expired = yield* Effect.flip(
+                submit(baseUrl, yield* testIssuer.fresh(submitter, { validity: 'expired' })),
+              );
+              expect(Schema.is(AdmitSymmyJobActionAuthenticationProblemSchema)(expired)).toBe(true);
+              const forbidden = yield* Effect.flip(submit(baseUrl, yield* testIssuer.fresh(other)));
+              expect(Schema.is(AdmitSymmyJobActionForbiddenProblemSchema)(forbidden)).toBe(true);
+              const nonIntegration = yield* Effect.flip(submit(baseUrl, yield* testIssuer.fresh(service)));
+              expect(Schema.is(AdmitSymmyJobBusinessProblemSchema)(nonIntegration)).toBe(true);
+              expect(nonIntegration).toMatchObject({ code: 'symmy_job_route_denied', status: 403 });
+              const unconfigured = yield* Effect.flip(
+                submit(baseUrl, yield* testIssuer.fresh(submitter), { ...payload, routeKey: 'customersBatch' }),
+              );
+              expect(Schema.is(AdmitSymmyJobBusinessProblemSchema)(unconfigured)).toBe(true);
+              expect(unconfigured).toMatchObject({ code: 'symmy_job_route_denied', status: 403 });
+              const noPlan = yield* Effect.flip(
+                submit(baseUrl, yield* testIssuer.fresh(submitter), {
+                  ...payload,
+                  idempotencyKey: 'no-runnable-plan',
+                }),
+              );
+              expect(noPlan).toMatchObject({ code: 'symmy_job_route_denied', status: 403 });
+              const runnable = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+                items: [
+                  {
+                    effects: [{ effectKey: 'fixture-check', operation: fixtureOperation }],
+                    itemKey: 'native-product-item',
+                    source: {
+                      entityKind: 'internal-fixture',
+                      issuerId: 'native-fixture-issuer',
+                      sourceNamespace: 'native-test',
+                      sourceRecordId: 'native-test-product',
+                    },
                   },
-                },
-              ],
-            });
-            yield* admin`update symmy_integration.job_routes set fixture_plan = ${JSON.stringify(runnable)}::jsonb
+                ],
+              });
+              yield* admin`update symmy_integration.job_routes set fixture_plan = ${JSON.stringify(runnable)}::jsonb
               where tenant_id = ${submitter.tenantId} and principal_id = ${submitter.principalId}
                 and route_key = 'customersBatch'`;
-            const credential = yield* testIssuer.fresh(submitter);
-            const receipt = yield* submit(baseUrl, credential);
-            expect(receipt).toStrictEqual({ jobId: receipt.jobId, phase: 'admitted' });
-            const reused = yield* Effect.flip(submit(baseUrl, credential));
-            expect(Schema.is(AdmitSymmyJobActionAuthenticationProblemSchema)(reused)).toBe(true);
-            const missingPollBinding = yield* Effect.flip(
-              poll(baseUrl, yield* testIssuer.fresh(submitter), receipt.jobId),
-            );
-            expect(Schema.is(SymmyJobStatusForbiddenProblemSchema)(missingPollBinding)).toBe(true);
-            const servicePoll = yield* Effect.flip(poll(baseUrl, yield* testIssuer.fresh(service), receipt.jobId));
-            expect(Schema.is(SymmyJobStatusForbiddenProblemSchema)(servicePoll)).toBe(true);
-            const foreignJob = yield* Effect.flip(poll(baseUrl, yield* testIssuer.fresh(other), receipt.jobId));
-            expect(Schema.is(SymmyJobStatusNotFoundProblemSchema)(foreignJob)).toBe(true);
-            return { receipt, redeemedCredential: credential };
-          }),
-        );
-        yield* bindWorkload(admin, submitter, pollWorkload);
-        yield* Effect.scoped(
-          Effect.gen(function* restartedReceiver() {
-            const baseUrl = yield* start();
-            const reused = yield* Effect.flip(submit(baseUrl, redeemedCredential));
-            expect(Schema.is(AdmitSymmyJobActionAuthenticationProblemSchema)(reused)).toBe(true);
-            expect(yield* submit(baseUrl, yield* testIssuer.fresh(submitter))).toStrictEqual(accepted);
-            const changed = yield* Effect.flip(
-              submit(baseUrl, yield* testIssuer.fresh(submitter), { ...payload, fixtureId: 'native-alternate' }),
-            );
-            expect(Schema.is(AdmitSymmyJobBusinessProblemSchema)(changed)).toBe(true);
-            expect(changed).toMatchObject({ code: 'symmy_job_intent_conflict', status: 409 });
-            yield* admin`update symmy_integration.job_routes set active = false
+              const credential = yield* testIssuer.fresh(submitter);
+              const receipt = yield* submit(baseUrl, credential);
+              expect(receipt).toStrictEqual({ jobId: receipt.jobId, phase: 'admitted' });
+              const reused = yield* Effect.flip(submit(baseUrl, credential));
+              expect(Schema.is(AdmitSymmyJobActionAuthenticationProblemSchema)(reused)).toBe(true);
+              const missingPollBinding = yield* Effect.flip(
+                poll(baseUrl, yield* testIssuer.fresh(submitter), receipt.jobId),
+              );
+              expect(Schema.is(SymmyJobStatusForbiddenProblemSchema)(missingPollBinding)).toBe(true);
+              const servicePoll = yield* Effect.flip(poll(baseUrl, yield* testIssuer.fresh(service), receipt.jobId));
+              expect(Schema.is(SymmyJobStatusForbiddenProblemSchema)(servicePoll)).toBe(true);
+              const foreignJob = yield* Effect.flip(poll(baseUrl, yield* testIssuer.fresh(other), receipt.jobId));
+              expect(Schema.is(SymmyJobStatusNotFoundProblemSchema)(foreignJob)).toBe(true);
+              return { receipt, redeemedCredential: credential };
+            }),
+          );
+          yield* bindWorkload(admin, submitter, pollWorkload);
+          yield* Effect.scoped(
+            Effect.gen(function* restartedReceiver() {
+              const baseUrl = yield* start();
+              const reused = yield* Effect.flip(submit(baseUrl, redeemedCredential));
+              expect(Schema.is(AdmitSymmyJobActionAuthenticationProblemSchema)(reused)).toBe(true);
+              expect(yield* submit(baseUrl, yield* testIssuer.fresh(submitter))).toStrictEqual(accepted);
+              const changed = yield* Effect.flip(
+                submit(baseUrl, yield* testIssuer.fresh(submitter), { ...payload, fixtureId: 'native-alternate' }),
+              );
+              expect(Schema.is(AdmitSymmyJobBusinessProblemSchema)(changed)).toBe(true);
+              expect(changed).toMatchObject({ code: 'symmy_job_intent_conflict', status: 409 });
+              yield* admin`update symmy_integration.job_routes set active = false
               where tenant_id = ${submitter.tenantId} and principal_id = ${submitter.principalId}
                 and route_key = 'customersBatch'`;
-            const revoked = yield* Effect.flip(
-              submit(baseUrl, yield* testIssuer.fresh(submitter), {
-                ...payload,
-                idempotencyKey: 'after-route-revocation',
-              }),
-            );
-            expect(Schema.is(AdmitSymmyJobBusinessProblemSchema)(revoked)).toBe(true);
-            expect(revoked).toMatchObject({ code: 'symmy_job_route_denied', status: 403 });
-            expect(yield* poll(baseUrl, yield* testIssuer.fresh(submitter), accepted.jobId)).toMatchObject(accepted);
-            yield* admin`update symmy_integration.job_routes set active = true
+              const revoked = yield* Effect.flip(
+                submit(baseUrl, yield* testIssuer.fresh(submitter), {
+                  ...payload,
+                  idempotencyKey: 'after-route-revocation',
+                }),
+              );
+              expect(Schema.is(AdmitSymmyJobBusinessProblemSchema)(revoked)).toBe(true);
+              expect(revoked).toMatchObject({ code: 'symmy_job_route_denied', status: 403 });
+              expect(yield* poll(baseUrl, yield* testIssuer.fresh(submitter), accepted.jobId)).toMatchObject(accepted);
+              yield* admin`update symmy_integration.job_routes set active = true
               where tenant_id = ${submitter.tenantId} and principal_id = ${submitter.principalId}
                 and route_key = 'customersBatch'`;
-            yield* admin`update core.access_workload_bindings set status = 'revoked', revoked_at = clock_timestamp()
+              yield* admin`update core.access_workload_bindings set status = 'revoked', revoked_at = clock_timestamp()
               where tenant_id = ${submitter.tenantId} and principal_id = ${submitter.principalId}
                 and workload_key = ${admitWorkload}`;
-            const revokedWorkload = yield* Effect.flip(
-              submit(baseUrl, yield* testIssuer.fresh(submitter), {
-                ...payload,
-                idempotencyKey: 'after-workload-revocation',
-              }),
-            );
-            expect(Schema.is(AdmitSymmyJobActionForbiddenProblemSchema)(revokedWorkload)).toBe(true);
-            expect(yield* poll(baseUrl, yield* testIssuer.fresh(submitter), accepted.jobId)).toMatchObject(accepted);
+              const revokedWorkload = yield* Effect.flip(
+                submit(baseUrl, yield* testIssuer.fresh(submitter), {
+                  ...payload,
+                  idempotencyKey: 'after-workload-revocation',
+                }),
+              );
+              expect(Schema.is(AdmitSymmyJobActionForbiddenProblemSchema)(revokedWorkload)).toBe(true);
+              expect(yield* poll(baseUrl, yield* testIssuer.fresh(submitter), accepted.jobId)).toMatchObject(accepted);
 
-            const oldBindingCredential = yield* testIssuer.fresh(submitter);
-            const coreContext = yield* Layer.build(fixture.layer);
-            const revocation = yield* runAction({
-              payload: yield* Schema.decodeEffect(setManagedApiKeyBindingStatusAction.descriptor.payloadSchema)({
-                authBindingId: submitter.authBindingId,
-                expectedStatus: 'active',
-                newStatus: 'revoked',
-                principalId: submitter.principalId,
-                reason: 'Rotate the native Symmy fixture binding',
-                scope: 'tenant-managed',
-              }),
-              principal: fixture.manager,
-              registration: setManagedApiKeyBindingStatusAction,
-              transport: identityActionTransport(),
-            }).pipe(Effect.provideContext(coreContext));
-            expect(revocation).toStrictEqual({ previousStatus: 'active', status: 'revoked' });
-            const providerSubjectId = randomUUID();
-            const replacement = yield* runAction({
-              payload: yield* Schema.decodeEffect(bindManagedApiKeyAction.descriptor.payloadSchema)({
-                principalId: submitter.principalId,
-                providerSubjectId,
-                scope: 'tenant-managed',
-              }),
-              principal: fixture.manager,
-              registration: bindManagedApiKeyAction,
-              transport: identityActionTransport(),
-            }).pipe(Effect.provideContext(coreContext));
-            const oldBindingPoll = yield* Effect.flip(poll(baseUrl, oldBindingCredential, accepted.jobId));
-            expect(Schema.is(SymmyJobStatusAuthenticationProblemSchema)(oldBindingPoll)).toBe(true);
-            expect(oldBindingPoll).toMatchObject({
-              status: 401,
-              type: 'https://ontos.dev/problems/operation-authentication-required',
-            });
-            const replacementCredential = yield* testIssuer.fresh({
-              ...submitter,
-              authBindingId: replacement.authBindingId,
-              authContextRef: `better-auth-api-key:${providerSubjectId}`,
-            });
-            expect(yield* poll(baseUrl, replacementCredential, accepted.jobId)).toMatchObject(accepted);
-          }),
-        );
-        const [count] = yield* admin<{
-          count: number;
-        }>`select count(*)::integer as count from symmy_integration.import_jobs`;
-        expect(count?.count).toBe(1);
-      }),
-    ).pipe(Effect.provide(nativeServices)),
-  120_000,
-);
+              const oldBindingCredential = yield* testIssuer.fresh(submitter);
+              const coreContext = yield* Layer.build(fixture.layer);
+              const revocation = yield* runAction({
+                payload: yield* Schema.decodeEffect(setManagedApiKeyBindingStatusAction.descriptor.payloadSchema)({
+                  authBindingId: submitter.authBindingId,
+                  expectedStatus: 'active',
+                  newStatus: 'revoked',
+                  principalId: submitter.principalId,
+                  reason: 'Rotate the native Symmy fixture binding',
+                  scope: 'tenant-managed',
+                }),
+                principal: fixture.manager,
+                registration: setManagedApiKeyBindingStatusAction,
+                transport: identityActionTransport(),
+              }).pipe(Effect.provideContext(coreContext));
+              expect(revocation).toStrictEqual({ previousStatus: 'active', status: 'revoked' });
+              const providerSubjectId = randomUUID();
+              const replacement = yield* runAction({
+                payload: yield* Schema.decodeEffect(bindManagedApiKeyAction.descriptor.payloadSchema)({
+                  principalId: submitter.principalId,
+                  providerSubjectId,
+                  scope: 'tenant-managed',
+                }),
+                principal: fixture.manager,
+                registration: bindManagedApiKeyAction,
+                transport: identityActionTransport(),
+              }).pipe(Effect.provideContext(coreContext));
+              const oldBindingPoll = yield* Effect.flip(poll(baseUrl, oldBindingCredential, accepted.jobId));
+              expect(Schema.is(SymmyJobStatusAuthenticationProblemSchema)(oldBindingPoll)).toBe(true);
+              expect(oldBindingPoll).toMatchObject({
+                status: 401,
+                type: 'https://ontos.dev/problems/operation-authentication-required',
+              });
+              const replacementCredential = yield* testIssuer.fresh({
+                ...submitter,
+                authBindingId: replacement.authBindingId,
+                authContextRef: `better-auth-api-key:${providerSubjectId}`,
+              });
+              expect(yield* poll(baseUrl, replacementCredential, accepted.jobId)).toMatchObject(accepted);
+            }),
+          );
+          const [count] = yield* admin<{
+            count: number;
+          }>`select count(*)::integer as count from symmy_integration.import_jobs`;
+          expect(count?.count).toBe(1);
+        }),
+      ),
+    120_000,
+  );
+});

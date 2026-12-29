@@ -15,7 +15,7 @@ import {
   makeOwnerApplicationCompositionFixture,
 } from '@app/core-runtime/testing/module-contract';
 import { NodeCrypto } from '@effect/platform-node';
-import { Cause, ConfigProvider, DateTime, Effect, Exit, Layer, Match, Option, Redacted, Schema } from 'effect';
+import { Clock, Cause, ConfigProvider, DateTime, Effect, Exit, Layer, Match, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -133,6 +133,7 @@ const detail = {
 };
 const tied = { current: true, outcome: 'TIED', revision: 2, state: 'ACTIVE', type: 'EMAIL' };
 const dependencies = Layer.mergeAll(
+  Layer.effectDiscard(TestClock.setTime(millis(now))),
   NodeCrypto.layer,
   commerceAuthSha256Live,
   Layer.succeed(PrincipalEligibility, unavailablePrincipalEligibility()),
@@ -143,9 +144,6 @@ const dependencies = Layer.mergeAll(
   }),
   ConfigProvider.layer(
     ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/shell-super-app-api' }),
-  ),
-  Layer.effectDiscard(
-    holdTestModuleCredentials({ 'commerce-customer-context': 'test-only-customer-context-module-key' }),
   ),
 );
 // Only the two public Party Read contracts participate; the caller's requirements come from its real registration.
@@ -335,7 +333,6 @@ const scenario = Effect.fn('InvitationTest.scenario')(function* scenario(
 const delegate = '/shell-super-app-api/auth/delegated/gateway-context';
 const read = '/party-registry-api/reads/party-contact-point-detail';
 const link = '/party-registry-api/reads/contact-point-counterparty-link';
-const provide = Effect.provide(dependencies);
 
 const runResend = Effect.fn('InvitationTest.runResend')(function* runResend(
   test: Effect.Success<ReturnType<typeof scenario>>,
@@ -359,221 +356,234 @@ const runResend = Effect.fn('InvitationTest.runResend')(function* runResend(
   return { material: collector.snapshot(), result };
 });
 
-it.effect('prepares the staff Read between transactions and stages only its exact Create proof under the guard', () =>
-  Effect.gen(function* staffCreate() {
-    yield* TestClock.setTime(millis(now));
-    const test = yield* scenario(create);
-    const factory = yield* test.create;
-    expect(test.calls).toEqual(['list_access_grants', delegate, read]);
-    expect(test.questions).toEqual([{ contactPointRef }]);
-    const collector = createActionCollector(
-      create.descriptor.domainEvents,
-      'commerce.customer-context',
-      create.descriptor.accessEvidencePolicy,
-      create.descriptor.auditEvidenceSchema,
-      test.context.compositionRevision,
-    );
-    const result = yield* test.context.transaction((tx) =>
-      Effect.gen(function* commit() {
-        const services = yield* factory(tx, test.verified, test.context.compositionRevision);
-        return yield* getActionHandler(create)(createPayload, { ...test.context, ...collector, services });
-      }),
-    );
-    expect(result).toMatchObject({ outcome: 'CREATED' });
-    expect(test.rules).toEqual(['PARTY_READ']);
-    expect(test.calls.slice(3)).toEqual([
-      'list_access_grants',
-      'create_access_invitation',
-      'register_invitation_claim_proof',
-      'stage_invitation_claim_proof_delivery',
-    ]);
-    expect(collector.snapshot().outboxMessages).toHaveLength(2);
-  }).pipe(provide),
-);
+const prepareInvitationTest = holdTestModuleCredentials({
+  'commerce-customer-context': 'test-only-customer-context-module-key',
+});
 
-it.effect(
-  'uses the stored binding and the resending portal actor, checks it again under SQL and rotates only once',
-  () =>
-    Effect.gen(function* portalResend() {
-      yield* TestClock.setTime(millis(now));
-      const test = yield* scenario(resend, 'portal');
-      test.state.row.invited_by = '20000000-0000-4000-8000-000000000010';
-      const { material, result } = yield* runResend(test);
-      expect(test.calls.slice(0, 4)).toEqual(['list_access_grants', 'read_access_invitation', delegate, link]);
-      expect(test.questions).toEqual([{ contactPointRef, counterpartyRef }]);
-      expect(result).toMatchObject({ invitation: { revision: 2 }, outcome: 'RESENT' });
-      expect(test.rules).toEqual(['COMPANY_TIE']);
-      expect(test.calls.slice(4)).toEqual([
+it.layer(dependencies)((suite) => {
+  suite.effect(
+    'prepares the staff Read between transactions and stages only its exact Create proof under the guard',
+    () =>
+      Effect.gen(function* staffCreate() {
+        yield* prepareInvitationTest;
+        const test = yield* scenario(create);
+        const factory = yield* test.create;
+        expect(test.calls).toEqual(['list_access_grants', delegate, read]);
+        expect(test.questions).toEqual([{ contactPointRef }]);
+        const collector = createActionCollector(
+          create.descriptor.domainEvents,
+          'commerce.customer-context',
+          create.descriptor.accessEvidencePolicy,
+          create.descriptor.auditEvidenceSchema,
+          test.context.compositionRevision,
+        );
+        const result = yield* test.context.transaction((tx) =>
+          Effect.gen(function* commit() {
+            const services = yield* factory(tx, test.verified, test.context.compositionRevision);
+            return yield* getActionHandler(create)(createPayload, { ...test.context, ...collector, services });
+          }),
+        );
+        expect(result).toMatchObject({ outcome: 'CREATED' });
+        expect(test.rules).toEqual(['PARTY_READ']);
+        expect(test.calls.slice(3)).toEqual([
+          'list_access_grants',
+          'create_access_invitation',
+          'register_invitation_claim_proof',
+          'stage_invitation_claim_proof_delivery',
+        ]);
+        expect(collector.snapshot().outboxMessages).toHaveLength(2);
+      }),
+  );
+
+  suite.effect(
+    'uses the stored binding and the resending portal actor, checks it again under SQL and rotates only once',
+    () =>
+      Effect.gen(function* portalResend() {
+        yield* prepareInvitationTest;
+        const test = yield* scenario(resend, 'portal');
+        test.state.row.invited_by = '20000000-0000-4000-8000-000000000010';
+        const { material, result } = yield* runResend(test);
+        expect(test.calls.slice(0, 4)).toEqual(['list_access_grants', 'read_access_invitation', delegate, link]);
+        expect(test.questions).toEqual([{ contactPointRef, counterpartyRef }]);
+        expect(result).toMatchObject({ invitation: { revision: 2 }, outcome: 'RESENT' });
+        expect(test.rules).toEqual(['COMPANY_TIE']);
+        expect(test.calls.slice(4)).toEqual([
+          'list_access_grants',
+          'read_access_invitation',
+          'mutate_access_invitation',
+          'register_invitation_claim_proof',
+          'stage_invitation_claim_proof_delivery',
+          'read_invitation_claim_redemptions',
+        ]);
+        expect(material.outboxMessages).toHaveLength(2);
+      }),
+  );
+
+  suite.effect('the same delegated call still dies if preparation is moved under the transaction guard', () =>
+    Effect.gen(function* guarded() {
+      yield* prepareInvitationTest;
+      const test = yield* scenario(create);
+      const exit = yield* test.guarded.pipe(Effect.exit);
+      expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).toContain('IoInsideDatabaseTransaction');
+      expect(test.calls).toEqual(['list_access_grants']);
+    }),
+  );
+
+  suite.effect(
+    'never asks Party or reads a binding without the scoped owner grant; no factory fallback bypasses preparation',
+    () =>
+      Effect.gen(function* noAuthority() {
+        yield* prepareInvitationTest;
+        const test = yield* scenario(resend);
+        test.state.allowed = false;
+        const denied = yield* test.resend;
+        test.state.allowed = true;
+        for (const factory of [denied, getActionServiceFactory(resend)]) {
+          const failure = yield* test.context
+            .transaction((tx) => factory(tx, test.verified, test.context.compositionRevision))
+            .pipe(Effect.flip);
+          expect(failure).toMatchObject({ code: 'operation_context_unavailable' });
+        }
+        expect(test.calls).toEqual(['list_access_grants']);
+        const otherStore = yield* scenario(create);
+        expect(
+          yield* otherStore
+            .createWith({ ...createPayload, scope: { kind: 'storefront', storefrontKey: 'not-trusted' } })
+            .pipe(Effect.flip),
+        ).toMatchObject({ code: 'counterparty_scope_mismatch' });
+        expect(otherStore.calls).toEqual([]);
+      }),
+  );
+
+  suite.effect('a changed Party revision or the other Action’s operation lease cannot authorize issuance', () =>
+    Effect.gen(function* refused() {
+      yield* prepareInvitationTest;
+      const portal = yield* scenario(create, 'portal');
+      portal.state.answer = { ...tied, revision: 3 };
+      expect(yield* portal.create.pipe(Effect.flip)).toMatchObject({ code: 'invitation_invalid' });
+      expect(portal.calls).toEqual(['list_access_grants', delegate, link]);
+      const wrongAction = yield* scenario(create);
+      expect(yield* wrongAction.resend.pipe(Effect.flip)).toMatchObject({ code: 'counterparty_access_unavailable' });
+      expect(wrongAction.calls).toEqual(['list_access_grants', 'read_access_invitation']);
+    }),
+  );
+
+  suite.effect('rejects a changed company, composition, or grant revision before binding a write', () =>
+    Effect.gen(function* rebound() {
+      yield* prepareInvitationTest;
+      const test = yield* scenario(create);
+      const factory = yield* test.create;
+      const { verified } = test;
+      yield* test.context.transaction((tx) =>
+        Effect.gen(function* bind() {
+          for (const attempt of [
+            factory(tx, { ...verified, legalEntityId: actionInvocationId }, test.context.compositionRevision),
+            factory(tx, verified, 'd'.repeat(64)),
+            factory(
+              { ...tx, scope: { legalEntityId: actionInvocationId, tenantId } },
+              verified,
+              test.context.compositionRevision,
+            ),
+          ]) {
+            expect(yield* Effect.flip(attempt)).toMatchObject({ code: 'operation_context_unavailable' });
+          }
+          test.state.grantRevision += 1;
+          expect(yield* Effect.flip(factory(tx, verified, test.context.compositionRevision))).toMatchObject({
+            code: 'operation_context_unavailable',
+          });
+        }),
+      );
+      expect(test.calls).toEqual(['list_access_grants', delegate, read, 'list_access_grants']);
+    }),
+  );
+
+  suite.effect('binds the whole Create command and refuses a contact that ended while waiting for the owner lock', () =>
+    Effect.gen(function* staleCommand() {
+      yield* prepareInvitationTest;
+      const test = yield* scenario(create);
+      const factory = yield* test.create;
+      const afterExpiry = yield* TestClock.make();
+      yield* afterExpiry.setTime(millis(end));
+      const command = {
+        ...createPayload,
+        actionInvocationId,
+        actor: { principalId, tenantId },
+        contactRule: 'PARTY_READ',
+        legalEntityId,
+      } as const;
+      yield* test.context.transaction((tx) =>
+        Effect.gen(function* changed() {
+          const services = yield* factory(tx, test.verified, test.context.compositionRevision);
+          for (const candidate of [
+            { ...command, actionInvocationId: principalId },
+            { ...command, actor: { principalId: actionInvocationId, tenantId } },
+            { ...command, contactRule: 'COMPANY_TIE' },
+            { ...command, intendedPermissions: ['counterparty.access.manage'] },
+            { ...command, deliveryReference: 'not-messageable' },
+            { ...command, reason: 'Different purpose' },
+          ] as const) {
+            expect(yield* services.create(candidate).pipe(Effect.flip)).toMatchObject({
+              code: 'counterparty_access_unavailable',
+            });
+          }
+          expect(
+            yield* services.create(command).pipe(Effect.provideService(Clock.Clock, afterExpiry), Effect.flip),
+          ).toMatchObject({ code: 'invitation_invalid' });
+        }),
+      );
+      expect(test.calls).not.toContain('create_access_invitation');
+    }),
+  );
+
+  suite.effect('refuses a changed stored contact even at the same invitation revision, before rotation', () =>
+    Effect.gen(function* changedContact() {
+      yield* prepareInvitationTest;
+      const test = yield* scenario(resend);
+      const failure = yield* runResend(test, () => {
+        test.state.row.delivery_reference = `${contactPointId}:3`;
+      }).pipe(Effect.flip);
+      expect(failure).toMatchObject({ code: 'invitation_revision_conflict' });
+      expect(test.calls).toEqual([
         'list_access_grants',
         'read_access_invitation',
-        'mutate_access_invitation',
-        'register_invitation_claim_proof',
-        'stage_invitation_claim_proof_delivery',
-        'read_invitation_claim_redemptions',
+        delegate,
+        read,
+        'list_access_grants',
+        'read_access_invitation',
       ]);
-      expect(material.outboxMessages).toHaveLength(2);
-    }).pipe(provide),
-);
+    }),
+  );
 
-it.effect('the same delegated call still dies if preparation is moved under the transaction guard', () =>
-  Effect.gen(function* guarded() {
-    yield* TestClock.setTime(millis(now));
-    const test = yield* scenario(create);
-    const exit = yield* test.guarded.pipe(Effect.exit);
-    expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).toContain('IoInsideDatabaseTransaction');
-    expect(test.calls).toEqual(['list_access_grants']);
-  }).pipe(provide),
-);
+  suite.effect(
+    'leaves stale revisions to the SQL replay/CAS decision without asking Party or staging another proof',
+    () =>
+      Effect.gen(function* replay() {
+        yield* prepareInvitationTest;
+        const test = yield* scenario(resend);
+        test.state.row.revision = 2;
+        test.state.outcome = 'ALREADY_SENT';
+        const replayed = yield* runResend(test);
+        expect(replayed.result).toMatchObject({ outcome: 'ALREADY_SENT' });
+        expect(replayed.material.outboxMessages).toHaveLength(0);
+        test.state.outcome = 'REVISION_CONFLICT';
+        expect(yield* runResend(test).pipe(Effect.flip)).toMatchObject({ code: 'invitation_revision_conflict' });
+        expect(test.calls).not.toContain(delegate);
+        expect(test.rules).toEqual([]);
+      }),
+  );
 
-it.effect(
-  'never asks Party or reads a binding without the scoped owner grant; no factory fallback bypasses preparation',
-  () =>
-    Effect.gen(function* noAuthority() {
-      yield* TestClock.setTime(millis(now));
+  suite.effect('a non-messageable stored binding rotates but records only the message stop', () =>
+    Effect.gen(function* noMessage() {
+      yield* prepareInvitationTest;
       const test = yield* scenario(resend);
-      test.state.allowed = false;
-      const denied = yield* test.resend;
-      test.state.allowed = true;
-      for (const factory of [denied, getActionServiceFactory(resend)]) {
-        const failure = yield* test.context
-          .transaction((tx) => factory(tx, test.verified, test.context.compositionRevision))
-          .pipe(Effect.flip);
-        expect(failure).toMatchObject({ code: 'operation_context_unavailable' });
-      }
-      expect(test.calls).toEqual(['list_access_grants']);
-      const otherStore = yield* scenario(create);
-      expect(
-        yield* otherStore
-          .createWith({ ...createPayload, scope: { kind: 'storefront', storefrontKey: 'not-trusted' } })
-          .pipe(Effect.flip),
-      ).toMatchObject({ code: 'counterparty_scope_mismatch' });
-      expect(otherStore.calls).toEqual([]);
-    }).pipe(provide),
-);
-
-it.effect('a changed Party revision or the other Action’s operation lease cannot authorize issuance', () =>
-  Effect.gen(function* refused() {
-    yield* TestClock.setTime(millis(now));
-    const portal = yield* scenario(create, 'portal');
-    portal.state.answer = { ...tied, revision: 3 };
-    expect(yield* portal.create.pipe(Effect.flip)).toMatchObject({ code: 'invitation_invalid' });
-    expect(portal.calls).toEqual(['list_access_grants', delegate, link]);
-    const wrongAction = yield* scenario(create);
-    expect(yield* wrongAction.resend.pipe(Effect.flip)).toMatchObject({ code: 'counterparty_access_unavailable' });
-    expect(wrongAction.calls).toEqual(['list_access_grants', 'read_access_invitation']);
-  }).pipe(provide),
-);
-
-it.effect('rejects a changed company, composition, or grant revision before binding a write', () =>
-  Effect.gen(function* rebound() {
-    yield* TestClock.setTime(millis(now));
-    const test = yield* scenario(create);
-    const factory = yield* test.create;
-    const { verified } = test;
-    yield* test.context.transaction((tx) =>
-      Effect.gen(function* bind() {
-        for (const attempt of [
-          factory(tx, { ...verified, legalEntityId: actionInvocationId }, test.context.compositionRevision),
-          factory(tx, verified, 'd'.repeat(64)),
-          factory(
-            { ...tx, scope: { legalEntityId: actionInvocationId, tenantId } },
-            verified,
-            test.context.compositionRevision,
-          ),
-        ]) {
-          expect(yield* Effect.flip(attempt)).toMatchObject({ code: 'operation_context_unavailable' });
-        }
-        test.state.grantRevision += 1;
-        expect(yield* Effect.flip(factory(tx, verified, test.context.compositionRevision))).toMatchObject({
-          code: 'operation_context_unavailable',
-        });
-      }),
-    );
-    expect(test.calls).toEqual(['list_access_grants', delegate, read, 'list_access_grants']);
-  }).pipe(provide),
-);
-
-it.effect('binds the whole Create command and refuses a contact that ended while waiting for the owner lock', () =>
-  Effect.gen(function* staleCommand() {
-    yield* TestClock.setTime(millis(now));
-    const test = yield* scenario(create);
-    const factory = yield* test.create;
-    const command = {
-      ...createPayload,
-      actionInvocationId,
-      actor: { principalId, tenantId },
-      contactRule: 'PARTY_READ',
-      legalEntityId,
-    } as const;
-    yield* test.context.transaction((tx) =>
-      Effect.gen(function* changed() {
-        const services = yield* factory(tx, test.verified, test.context.compositionRevision);
-        for (const candidate of [
-          { ...command, actionInvocationId: principalId },
-          { ...command, actor: { principalId: actionInvocationId, tenantId } },
-          { ...command, contactRule: 'COMPANY_TIE' },
-          { ...command, intendedPermissions: ['counterparty.access.manage'] },
-          { ...command, deliveryReference: 'not-messageable' },
-          { ...command, reason: 'Different purpose' },
-        ] as const) {
-          expect(yield* services.create(candidate).pipe(Effect.flip)).toMatchObject({
-            code: 'counterparty_access_unavailable',
-          });
-        }
-        yield* TestClock.setTime(millis(end));
-        expect(yield* services.create(command).pipe(Effect.flip)).toMatchObject({ code: 'invitation_invalid' });
-      }),
-    );
-    expect(test.calls).not.toContain('create_access_invitation');
-  }).pipe(provide),
-);
-
-it.effect('refuses a changed stored contact even at the same invitation revision, before rotation', () =>
-  Effect.gen(function* changedContact() {
-    yield* TestClock.setTime(millis(now));
-    const test = yield* scenario(resend);
-    const failure = yield* runResend(test, () => {
-      test.state.row.delivery_reference = `${contactPointId}:3`;
-    }).pipe(Effect.flip);
-    expect(failure).toMatchObject({ code: 'invitation_revision_conflict' });
-    expect(test.calls).toEqual([
-      'list_access_grants',
-      'read_access_invitation',
-      delegate,
-      read,
-      'list_access_grants',
-      'read_access_invitation',
-    ]);
-  }).pipe(provide),
-);
-
-it.effect('leaves stale revisions to the SQL replay/CAS decision without asking Party or staging another proof', () =>
-  Effect.gen(function* replay() {
-    yield* TestClock.setTime(millis(now));
-    const test = yield* scenario(resend);
-    test.state.row.revision = 2;
-    test.state.outcome = 'ALREADY_SENT';
-    const replayed = yield* runResend(test);
-    expect(replayed.result).toMatchObject({ outcome: 'ALREADY_SENT' });
-    expect(replayed.material.outboxMessages).toHaveLength(0);
-    test.state.outcome = 'REVISION_CONFLICT';
-    expect(yield* runResend(test).pipe(Effect.flip)).toMatchObject({ code: 'invitation_revision_conflict' });
-    expect(test.calls).not.toContain(delegate);
-    expect(test.rules).toEqual([]);
-  }).pipe(provide),
-);
-
-it.effect('a non-messageable stored binding rotates but records only the message stop', () =>
-  Effect.gen(function* noMessage() {
-    yield* TestClock.setTime(millis(now));
-    const test = yield* scenario(resend);
-    test.state.row.delivery_reference = 'legacy-binding';
-    const resent = yield* runResend(test);
-    expect(resent.result).toMatchObject({ outcome: 'RESENT' });
-    expect(test.calls).not.toContain(delegate);
-    expect(test.calls.at(-1)).toBe('record_invitation_communication_outcome');
-    expect(resent.material.outboxMessages.map(({ message }) => message.topic)).toEqual([
-      'commerce.customer-context.counterparty-access-invitation-resent.v1',
-    ]);
-  }).pipe(provide),
-);
+      test.state.row.delivery_reference = 'legacy-binding';
+      const resent = yield* runResend(test);
+      expect(resent.result).toMatchObject({ outcome: 'RESENT' });
+      expect(test.calls).not.toContain(delegate);
+      expect(test.calls.at(-1)).toBe('record_invitation_communication_outcome');
+      expect(resent.material.outboxMessages.map(({ message }) => message.topic)).toEqual([
+        'commerce.customer-context.counterparty-access-invitation-resent.v1',
+      ]);
+    }),
+  );
+});

@@ -204,12 +204,12 @@ it('does not attach illegal generic result filtering to business-permission Read
   expect(getReadResultPermissionTargetResolver(counterpartyAllCustomerArchiveRead)).toBeUndefined();
 });
 
-it.effect('runs the handler only after the gate allows and fails closed when it denies', () =>
-  Effect.scoped(
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('runs the handler only after the gate allows and fails closed when it denies', () =>
     Effect.gen(function* runtimeAuthorization() {
       const compositionRevision = 'a'.repeat(64);
       const verified = trustVerifiedGatewayPrincipalContext(
-        Schema.decodeSync(TrustedPrincipalContextSchema)(principal),
+        yield* Schema.decodeEffect(TrustedPrincipalContextSchema)(principal),
         compositionRevision,
       );
       for (const access of ['allowed', 'denied'] as const) {
@@ -236,5 +236,5 @@ it.effect('runs the handler only after the gate allows and fails closed when it 
         }
       }
     }),
-  ).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  );
+});

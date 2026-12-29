@@ -52,45 +52,47 @@ const payload = Schema.decodeSync(ApplyCommandPayloadSchema)({
 });
 
 const commands = [payload];
-for (const [index, command] of commands.entries()) {
-  for (const access of ['denied', 'unavailable'] as const) {
-    it.effect(`registered crm-activities command ${index} refuses ${access} before owner SQL`, () =>
-      Effect.scoped(
-        Effect.gen(function* refusesBeforeSql() {
-          const harness = yield* makeActionTestHarness({ access, ownerRegistration: crmActivitiesRegistration });
-          const failure = yield* harness.runtime
-            .runAction({
-              payload: Schema.encodeSync(ApplyCommandPayloadSchema)(command),
-              principal,
-              registration: applyCommandAction,
-              transport: {
-                correlationId: 'crm-activities-command',
-                idempotencyKey: `crm-activities-${index}-${access}`,
-              },
-            })
-            .pipe(Effect.flip);
-          expect(Schema.is(access === 'denied' ? ActionPermissionDenied : ActionPermissionCheckError)(failure)).toBe(
-            true,
-          );
-          expect(harness.snapshot().transactionCount).toBe(0);
-          expect(harness.snapshot().committed).toEqual([]);
-        }),
-      ).pipe(Effect.provide(referenceBoundary)),
-    );
-  }
-}
-
-it.effect('owner reference preparation does not re-decide run after Core admits an approval', () =>
-  Effect.gen(function* test() {
-    const { partyRef } = payload.command;
-    if (partyRef === undefined) {
-      return yield* Effect.die('Fixture must identify its Party');
+it.layer(referenceBoundary)((suite) => {
+  for (const [index, command] of commands.entries()) {
+    for (const access of ['denied', 'unavailable'] as const) {
+      suite.effect(`registered crm-activities command ${index} refuses ${access} before owner SQL`, () =>
+        Effect.scoped(
+          Effect.gen(function* refusesBeforeSql() {
+            const harness = yield* makeActionTestHarness({ access, ownerRegistration: crmActivitiesRegistration });
+            const failure = yield* harness.runtime
+              .runAction({
+                payload: yield* Schema.encodeEffect(ApplyCommandPayloadSchema)(command),
+                principal,
+                registration: applyCommandAction,
+                transport: {
+                  correlationId: 'crm-activities-command',
+                  idempotencyKey: `crm-activities-${index}-${access}`,
+                },
+              })
+              .pipe(Effect.flip);
+            expect(Schema.is(access === 'denied' ? ActionPermissionDenied : ActionPermissionCheckError)(failure)).toBe(
+              true,
+            );
+            expect(harness.snapshot().transactionCount).toBe(0);
+            expect(harness.snapshot().committed).toEqual([]);
+          }),
+        ),
+      );
     }
-    const canonical = yield* prepareActivityCommand(payload.command, {
-      ...principal,
-      correlationId: 'approved-activity',
-    }).pipe(Effect.provideService(ActivityReferenceVerifier, { verify: () => Effect.succeed({ partyRef }) }));
-    expect(canonical.partyRef).toEqual(partyRef);
-    return canonical;
-  }).pipe(Effect.provide(referenceBoundary)),
-);
+  }
+
+  suite.effect('owner reference preparation does not re-decide run after Core admits an approval', () =>
+    Effect.gen(function* test() {
+      const { partyRef } = payload.command;
+      if (partyRef === undefined) {
+        return yield* Effect.die('Fixture must identify its Party');
+      }
+      const canonical = yield* prepareActivityCommand(payload.command, {
+        ...principal,
+        correlationId: 'approved-activity',
+      }).pipe(Effect.provideService(ActivityReferenceVerifier, { verify: () => Effect.succeed({ partyRef }) }));
+      expect(canonical.partyRef).toEqual(partyRef);
+      return canonical;
+    }),
+  );
+});

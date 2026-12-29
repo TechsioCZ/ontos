@@ -280,6 +280,6 @@ it.live(
       expect((yield* writeDemoNewsletterChoice(ownScope, withdrawn)).revision).toBe(2);
       const stale = yield* Effect.flip(writeDemoNewsletterChoice(ownScope, input));
       expect(Schema.is(ConsentConflictProblemSchema)(stale)).toBe(true);
-    }).pipe(Effect.provide(productionRunner));
+    }).pipe(Effect.provideContext(yield* Layer.build(productionRunner)));
   }),
 );

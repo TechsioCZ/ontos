@@ -130,12 +130,12 @@ describe('Catalog permission boundaries (#477)', () => {
         retire: unexpected,
       };
       const scope = {
-        ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
           authContextRef: 'job:catalog-permission-boundaries:run:1',
           authMethod: 'system',
           principalId: '55555555-5555-4555-8555-555555555555',
           tenantId,
-        }),
+        })),
         correlationId: 'catalog-permission-boundaries',
       };
       const context: ActionHandlerContext<Readonly<Record<string, never>>, VariantPersistence> = {

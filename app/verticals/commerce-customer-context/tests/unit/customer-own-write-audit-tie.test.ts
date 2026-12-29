@@ -93,6 +93,7 @@ const harnessFor = (services: readonly ActionTestServiceBinding[]) =>
     services,
   });
 
+const portalCrypto = Layer.build(Layer.merge(NodeCrypto.layer, commerceAuthSha256Live));
 const portal =
   (events: CommercePortalAuthAuditEvent[], provider: Provider) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -124,7 +125,6 @@ const portal =
         ),
       ),
       Effect.provideService(CommerceEnrollmentOwnerTransactionRunner, Schema.decodeUnknownSync(Schema.Any)({})),
-      Effect.provide(Layer.mergeAll(NodeCrypto.layer, commerceAuthSha256Live)),
     );
 
 /** Core's one committed row of the invocation, and the portal rows that name it. */
@@ -163,6 +163,7 @@ const preparePassword = Effect.fn('AuditTie.preparePassword')(function* prepareP
     })
     .pipe(
       portal(events, provider),
+      Effect.provideContext(yield* portalCrypto),
       Effect.exit,
       Effect.map((exit) => ({ events, exit, harness })),
     );
@@ -209,7 +210,7 @@ it.effect('password: past the call budget the change may still complete, and its
     // Better Auth answers only when the test releases it, long after the call budget.
     const provider = new EventTarget();
     const service = {
-      api: Schema.decodeUnknownSync(Schema.Any)({
+      api: yield* Schema.decodeUnknownEffect(Schema.Any)({
         changePassword: () => once(provider, 'answer'),
       }),
     };
@@ -245,7 +246,7 @@ it.effect(
       const provider = new EventTarget();
       let calls = 0;
       const service = {
-        api: Schema.decodeUnknownSync(Schema.Any)({
+        api: yield* Schema.decodeUnknownEffect(Schema.Any)({
           changePassword: () => {
             calls += 1;
             return once(provider, 'answer');
@@ -272,7 +273,9 @@ it.effect(
       provider.dispatchEvent(new Event('answer'));
       yield* Effect.yieldNow.pipe(Effect.repeat({ times: 50 }));
       const next = yield* runPassword({
-        service: { api: Schema.decodeUnknownSync(Schema.Any)({ changePassword: () => Promise.resolve(null) }) },
+        service: {
+          api: yield* Schema.decodeUnknownEffect(Schema.Any)({ changePassword: () => Promise.resolve(null) }),
+        },
       });
       expect(Exit.isSuccess(next.exit)).toBe(true);
     }),
@@ -299,7 +302,7 @@ it.effect('profile: the authorized row and the refusal row share one invocation'
         registration: updateOwnCustomerProfileAction,
         transport: { correlationId: 'audit-tie-profile', idempotencyKey: 'audit-tie-profile' },
       })
-      .pipe(portal(events, { verdict: 'changed' }), Effect.exit);
+      .pipe(portal(events, { verdict: 'changed' }), Effect.provideContext(yield* portalCrypto), Effect.exit);
     expect(Exit.isFailure(exit)).toBe(true);
     const tie = tieOf(harness, events);
     expect(tie.evidence).toContain('"authorized":"customer-profile-update"');
@@ -330,7 +333,7 @@ it.effect('consent: the authorized row and the refusal row share one invocation'
         registration: updateOwnCustomerConsentAction,
         transport: { correlationId: 'audit-tie-consent', idempotencyKey: 'audit-tie-consent' },
       })
-      .pipe(portal(events, { verdict: 'changed' }), Effect.exit);
+      .pipe(portal(events, { verdict: 'changed' }), Effect.provideContext(yield* portalCrypto), Effect.exit);
     expect(Exit.isFailure(exit)).toBe(true);
     const tie = tieOf(harness, events);
     expect(tie.evidence).toContain('"authorized":"customer-newsletter-consent"');

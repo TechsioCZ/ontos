@@ -174,6 +174,7 @@ const answeringBatches = () => {
 
 it.live('hands each read of one module its own pooled assertion, and asks a dry pool several in one batch', () =>
   Effect.gen(function* poolPerModule() {
+    yield* Layer.build(network);
     yield* resetDocumentGatewayAssertions;
     const audience = 'orders';
     const batches = answeringBatches();
@@ -197,11 +198,12 @@ it.live('hands each read of one module its own pooled assertion, and asks a dry 
       Math.max(...batches.asked.map((entries) => entries.filter((named) => named === audience).length)),
     ).toBeGreaterThan(1);
     expect(batches.asked.every((entries) => entries.every((named) => named === audience))).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('mints no assertions a slow page never uses: a refill covers the reads waiting and one spare', () =>
   Effect.gen(function* refillStaysSmall() {
+    yield* Layer.build(network);
     yield* resetDocumentGatewayAssertions;
     const audience = 'orders';
     const batches = answeringBatches();
@@ -223,11 +225,12 @@ it.live('mints no assertions a slow page never uses: a refill covers the reads w
     // Six single reads cost at most six assertions plus one spare left over, not eight per read.
     expect(trickle.flat().length).toBeLessThanOrEqual(7);
     expect(gatewayRequests()).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('never hands out a pooled assertion of a context that ended', () =>
   Effect.gen(function* poolEndsWithContext() {
+    yield* Layer.build(network);
     yield* resetDocumentGatewayAssertions;
     const audience = 'orders';
     const held = [
@@ -246,11 +249,12 @@ it.live('never hands out a pooled assertion of a context that ended', () =>
     yield* networkIdle;
     // It came from the single issuer, which decides for the person signed in now.
     expect(gatewayRequests()).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('obtains every audience of a client-side navigation in one batch that concurrent remotes join', () =>
   Effect.gen(function* batched() {
+    yield* Layer.build(network);
     yield* resetDocumentGatewayAssertions;
     const audiences = ['warm-a', 'warm-b', 'warm-c'];
     const release = yield* Deferred.make<boolean>();
@@ -274,11 +278,12 @@ it.live('obtains every audience of a client-side navigation in one batch that co
     yield* askAssertion({ audience: 'warm-a', compositionRevision: revision });
     yield* networkIdle;
     expect(batchRequests).toHaveLength(2);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('gives a pending batch token to only one concurrent consumer of the same audience', () =>
   Effect.gen(function* pendingClaimOnce() {
+    yield* Layer.build(network);
     yield* resetDocumentGatewayAssertions;
     const batchAssertion = assertion('pending-single-use');
     const release = yield* Deferred.make<boolean>();
@@ -304,11 +309,12 @@ it.live('gives a pending batch token to only one concurrent consumer of the same
     const answers = yield* Fiber.join(pending);
     expect(new Set(answers.map(({ body }) => body.token)).size).toBe(3);
     expect(answers.filter(({ body }) => body.token === `${batchAssertion.token}-1`)).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('renews the document assertions in one batch once they near expiry, never handing out an expiring one', () =>
   Effect.gen(function* renewed() {
+    yield* Layer.build(network);
     yield* resetDocumentGatewayAssertions;
     const audiences = ['renew-a', 'renew-b'];
     yield* holdAssertions(audiences.map((audience) => assertion(audience, EXPIRED)));
@@ -327,11 +333,12 @@ it.live('renews the document assertions in one batch once they near expiry, neve
     expect(renewal.most).toBeLessThanOrEqual(2);
     expect(batchRequests[1]?.compositionRevision).toBe(revision);
     expect(gatewayRequests()).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('leaves other companies, other releases and unknown audiences to the single issuer', () =>
   Effect.gen(function* fallsBack() {
+    yield* Layer.build(network);
     yield* resetDocumentGatewayAssertions;
     yield* holdAssertions([assertion('known')]);
     yield* askAssertion({
@@ -354,11 +361,12 @@ it.live('leaves other companies, other releases and unknown audiences to the sin
     expect(renewed.audiences).toEqual(['expiring', 'noted']);
     expect(renewed.most).toBeLessThanOrEqual(2);
     expect(batchRequests.at(-1)?.compositionRevision).toBe(revision);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('lets each remote ask alone when the batch fails', () =>
   Effect.gen(function* batchFails() {
+    yield* Layer.build(network);
     yield* resetDocumentGatewayAssertions;
     batchAnswer = () =>
       Effect.fail(
@@ -375,11 +383,12 @@ it.live('lets each remote ask alone when the batch fails', () =>
     expect(answer).toEqual({ body: withoutAudience(assertion('failing-a')), status: 200 });
     yield* networkIdle;
     expect(gatewayRequests()).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.effect('hands out an assertion only while more than the margin of its lifetime is left', () =>
   Effect.gen(function* margin() {
+    yield* Layer.build(network);
     yield* resetDocumentGatewayAssertions;
     batchAnswer = () => Effect.succeed({ assertions: [] });
     // The test clock starts at 0: 16 s of lifetime, the margin is 15 s.
@@ -399,11 +408,12 @@ it.effect('hands out an assertion only while more than the margin of its lifetim
     expect(marginRenewal.audiences).toEqual([justUsable.audience, atMargin.audience].toSorted());
     expect(marginRenewal.most).toBeLessThanOrEqual(2);
     expect(batchRequests[1]?.compositionRevision).toBe(revision);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('answers no remote with an assertion of a context that ended while its batch was on the way', () =>
   Effect.gen(function* boundaryMidFlight() {
+    yield* Layer.build(network);
     yield* resetDocumentGatewayAssertions;
     const release = yield* Deferred.make<boolean>();
     batchAnswer = () => Deferred.await(release).pipe(Effect.as({ assertions: [assertion('mid-flight')] }));
@@ -418,11 +428,12 @@ it.live('answers no remote with an assertion of a context that ended while its b
     expect(Exit.isFailure(yield* Fiber.await(asking))).toBe(true);
     yield* networkIdle;
     expect(gatewayRequests()).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('asks no further batch for a release the Shell no longer issues for', () =>
   Effect.gen(function* retiredRelease() {
+    yield* Layer.build(network);
     const retired = 'c'.repeat(64);
     batchAnswer = () =>
       Effect.fail(
@@ -459,11 +470,12 @@ it.live('asks no further batch for a release the Shell no longer issues for', ()
     yield* warmDocumentGatewayAssertions(retired, ['retired-c']);
     yield* networkIdle;
     expect(batchRequests).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('announces every settled module write to page-data stores, but not a rejected command', () =>
   Effect.gen(function* announcesModuleWrites() {
+    yield* Layer.build(network);
     let announced = 0;
     const onWrite = () => {
       announced += 1;
@@ -476,7 +488,7 @@ it.live('announces every settled module write to page-data stores, but not a rej
     yield* write(500);
     expect(announced).toBe(2);
     globalThis.removeEventListener(moduleWriteEvent, onWrite);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 /** Every entry a batch asks for is answered with its own token, as the Shell issues them. */
@@ -495,6 +507,7 @@ const readAudience = (audience: string) => askAssertion({ audience, compositionR
 
 it.live('serves the orders list and the warm-up of five order details from batches alone, one token per read', () =>
   Effect.gen(function* ordersList() {
+    yield* Layer.build(network);
     yield* resetDocumentGatewayAssertions;
     answerEveryEntry();
     // The document asks one assertion per audience as it renders.
@@ -539,13 +552,14 @@ it.live('serves the orders list and the warm-up of five order details from batch
     // Fifteen reads cost fifteen assertions plus at most one spare per batch; before, 8 were minted per dry read.
     expect(asked.flat().length).toBeGreaterThanOrEqual(tokens.length);
     expect(asked.flat().length).toBeLessThanOrEqual(tokens.length + asked.length);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 const readLeftOver = askAssertion({ audience: 'left-over', compositionRevision: revision });
 
 it.live('hands no assertion left over from a refill to a read after a context boundary', () =>
   Effect.gen(function* leftoverAtBoundary() {
+    yield* Layer.build(network);
     yield* resetDocumentGatewayAssertions;
     answerEveryEntry();
     yield* holdAssertions([assertion('left-over')]);
@@ -562,5 +576,5 @@ it.live('hands no assertion left over from a refill to a read after a context bo
     expect(new Set(before.map(({ body }) => body.token)).size).toBe(3);
     // The new document's own assertion, not the one the earlier refill left over.
     expect(after.body.token).toBe(assertion('left-over').token);
-  }).pipe(Effect.provide(network)),
+  }),
 );

@@ -97,7 +97,7 @@ import { PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/party-registry-identity-co
 import { claimHostedModuleCredentials } from '../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
 import { NetAddress } from 'effect/net';
 import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair } from 'jose';
 
 import { makeAuthDatabase, AuthDatabase } from '../../apps/shell-super-app/api/auth/db/client.ts';
@@ -618,10 +618,10 @@ const world = Effect.gen(function* admissionWorld() {
   const privateJwk = yield* Effect.promise(async () => await exportJWK(privateKey));
   const publicJwk = yield* Effect.promise(async () => await exportJWK(publicKey));
   const issuer = 'https://l2-shell.example';
-  const json = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+  const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
   const keyEnvironment = {
     ONTOS_GATEWAY_ISSUER: issuer,
-    ONTOS_GATEWAY_PUBLIC_JWKS: json({ keys: [{ ...publicJwk, alg: 'EdDSA', kid: 'l2', use: 'sig' }] }),
+    ONTOS_GATEWAY_PUBLIC_JWKS: yield* json({ keys: [{ ...publicJwk, alg: 'EdDSA', kid: 'l2', use: 'sig' }] }),
   };
   const shellEnvironment = keyEnvironment;
   const configuration = ConfigProvider.fromUnknown({
@@ -632,7 +632,7 @@ const world = Effect.gen(function* admissionWorld() {
   const unsignedConfiguration = ConfigProvider.fromUnknown(shellEnvironment);
   const signing = yield* parseGatewayIssuerConfig({
     ONTOS_GATEWAY_ISSUER: issuer,
-    ONTOS_GATEWAY_PRIVATE_JWK: json({ ...privateJwk, alg: 'EdDSA', kid: 'l2', use: 'sig' }),
+    ONTOS_GATEWAY_PRIVATE_JWK: yield* json({ ...privateJwk, alg: 'EdDSA', kid: 'l2', use: 'sig' }),
   });
   const signer = makeGatewayIssuerLayer({
     currentTimeSeconds: DateTime.now.pipe(Effect.map((now) => Math.floor(DateTime.toEpochMillis(now) / 1000))),
@@ -655,10 +655,8 @@ const world = Effect.gen(function* admissionWorld() {
   const access = AccessDecisionLive.pipe(Layer.provideMerge(accessPorts), Layer.provide(persistence));
   const moduleStateService = TenantModuleStateServiceLive.pipe(Layer.provide(persistence));
   const moduleState = ModuleStateGateLive.pipe(Layer.provide(moduleStateService));
-  const composition = Layer.succeed(
-    ActiveApplicationCompositionService,
-    makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-  );
+  const activeComposition = makeActiveApplicationCompositionService(Effect.succeed(snapshot));
+  const composition = Layer.succeed(ActiveApplicationCompositionService, activeComposition);
   const gate = yield* Layer.build(access);
   const installed = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
   const scopeResolver = yield* makeOperationalScopeResolver(
@@ -690,6 +688,15 @@ const world = Effect.gen(function* admissionWorld() {
     Layer.succeed(OperationalScopeResolver, scopeResolver),
   );
 
+  // The issuer and verifier share signing keys; each request supplies its own Shell configuration.
+  const issuerServices = yield* Layer.build(
+    Layer.merge(GatewayDelegationVerificationLive, GatewayOriginatorEvidenceLive).pipe(
+      Layer.provideMerge(signer),
+      Layer.provideMerge(staffAuthenticationNamespaceRegistryLayer(['shell-super-app', ...Object.keys(APPS)])),
+      Layer.provideMerge(issuance),
+      Layer.provideMerge(NodeCrypto.layer),
+    ),
+  );
   type Subject = (typeof GatewayDelegatedContextRequestSchema.Encoded)['subject'];
   /** What the Shell answers one module credential that asks for a context for `audience`. */
   const issue = (caller: AppId, audience: AppId, subject: Subject, shell = configuration) =>
@@ -706,16 +713,7 @@ const world = Effect.gen(function* admissionWorld() {
         requestCorrelation: 'l2-owner-admission',
         verifiedProviderKeyId: APPS[caller].providerKey,
       });
-    }).pipe(
-      Effect.provide(GatewayDelegationVerificationLive),
-      Effect.provide(signer),
-      // the acting-for evidence of an API key invocation is revalidated for the receiving audience
-      Effect.provide(staffAuthenticationNamespaceRegistryLayer(['shell-super-app', ...Object.keys(APPS)])),
-      Effect.provide(GatewayOriginatorEvidenceLive),
-      Effect.provide(issuance),
-      Effect.provideService(ConfigProvider.ConfigProvider, shell),
-      Effect.provide(NodeCrypto.layer),
-    );
+    }).pipe(Effect.provide(issuerServices), Effect.provideService(ConfigProvider.ConfigProvider, shell));
 
   const workerSubject = (delivery: Delivery, declarationKey: string, requirementKey?: string) => {
     const subject = {
@@ -795,7 +793,7 @@ const world = Effect.gen(function* admissionWorld() {
               .pipe(Effect.asVoid, Effect.orDie),
         },
       })
-      .pipe(Effect.provide(composition));
+      .pipe(Effect.provideService(ActiveApplicationCompositionService, activeComposition));
 
   // Party's dedicated request role needs a redeemed assertion even to identify a refused caller.
   // Issue the relay's own API key without an acting module or a registered workload, freshly for each Read.
@@ -814,7 +812,7 @@ const world = Effect.gen(function* admissionWorld() {
         principalId: handoffRelay,
         tenantId,
       },
-    }).pipe(Effect.provide(signer));
+    }).pipe(Effect.provide(issuerServices));
     const principal = yield* received(PARTY_APP, issued.token);
     expect(readVerifiedGatewayScopeAssertion(principal)?.audience).toBe(PARTY_APP);
     expect(principal.legalEntityId).toBe(scope.legalEntityId);
@@ -923,12 +921,13 @@ const world = Effect.gen(function* admissionWorld() {
 
   // Auth's issuance store double holding one FICTIONAL verification issuance
   const store = makeCommunicationStoreDouble();
-  const handoff = yield* CommercePortalAuthProtectedHandoff.pipe(
-    Effect.provide(
+  const handoff = Context.get(
+    yield* Layer.build(
       protectedHandoffLayer(() => Effect.succeed('CURRENT')).pipe(
         Layer.provide(communicationStoreLayers(store.service)),
       ),
     ),
+    CommercePortalAuthProtectedHandoff,
   );
   const now = yield* DateTime.now;
   const issued = {
@@ -1129,161 +1128,164 @@ const tagOfCause = <E,>(cause: Cause.Cause<E>) => {
 const refusalTagOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.exit(effect).pipe(Effect.map((exit) => (Exit.isSuccess(exit) ? 'answered' : tagOfCause(exit.cause))));
 
-describe('Who the Shell issues an owner call to, and whether the owner receives it (#1618)', () => {
-  // one world: deriving the contracts and cloning the database takes tens of seconds
-  it.live(
-    'issues the source worker hops, the intake asks and the pre-handoff asks, and every owner receives them',
-    () =>
-      Effect.gen(function* ownerAdmission() {
-        const w = yield* world;
-        // the enrolment of each job binds exactly its own receiver keys, so each key has one system holder (rule 3)
-        expect(w.handoffIdentity).toEqual({
-          bindable: [
-            ASSESS_KEY,
-            RELEASE_KEY,
-            INVITATION_ASSESS_KEY,
-            INVITATION_RELEASE_KEY,
-            PARTY_ADDRESS_KEY,
-            PRIVACY_ASK_KEY,
-            PRIVACY_SOURCE_PROCESSING_KEY,
-          ].toSorted(),
-          pending: [],
-        });
-        expect(w.sourceIdentity).toEqual({ bindable: [REQUEST_SOURCE, BIND_SOURCE].toSorted(), pending: [] });
+it.layer(platform, { excludeTestServices: true })(
+  'Who the Shell issues an owner call to, and whether the owner receives it (#1618)',
+  (suite) => {
+    // one world: deriving the contracts and cloning the database takes tens of seconds
+    suite.effect(
+      'issues the source worker hops, the intake asks and the pre-handoff asks, and every owner receives them',
+      () =>
+        Effect.gen(function* ownerAdmission() {
+          const w = yield* world;
+          // the enrolment of each job binds exactly its own receiver keys, so each key has one system holder (rule 3)
+          expect(w.handoffIdentity).toEqual({
+            bindable: [
+              ASSESS_KEY,
+              RELEASE_KEY,
+              INVITATION_ASSESS_KEY,
+              INVITATION_RELEASE_KEY,
+              PARTY_ADDRESS_KEY,
+              PRIVACY_ASK_KEY,
+              PRIVACY_SOURCE_PROCESSING_KEY,
+            ].toSorted(),
+            pending: [],
+          });
+          expect(w.sourceIdentity).toEqual({ bindable: [REQUEST_SOURCE, BIND_SOURCE].toSorted(), pending: [] });
 
-        // the Portal Auth source worker binds the subject, then submits
-        const bindContext = yield* w.issue(
-          CUSTOMER_CONTEXT_APP,
-          PRIVACY_APP,
-          w.workerSubject(
-            w.claimed.source,
-            'privacy.core.pre-verification-subject.bind',
-            PORTAL_AUTH_SOURCE_REQUIREMENTS.BIND_SUBJECT.key,
-          ),
-        );
-        const bound = yield* w.bind(yield* w.received(PRIVACY_APP, bindContext.token));
-        const submitSubject = w.workerSubject(
-          w.claimed.source,
-          'communications.core.communication-request.submit',
-          PORTAL_AUTH_SOURCE_REQUIREMENTS.SUBMIT_REQUEST.key,
-        );
-        const submitContext = yield* w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitSubject);
-        const submitter = yield* w.received(COMMUNICATIONS_APP, submitContext.token);
-        expect(submitter.principalId).toBe(w.sourceSystem);
-        expect(yield* w.submitGate(submitter)).toEqual(ALLOWED_BY_WORKLOAD);
-
-        // intake: Communications asks Auth and Privacy under the very assertion it received
-        const intakeAssessment = yield* w.intakeAsk('assessment', submitContext.token);
-        const intakeAssessor = yield* w.received(CUSTOMER_CONTEXT_APP, intakeAssessment.token);
-        expect(intakeAssessor.principalId).toBe(w.handoffSystem);
-        expect(yield* w.assess(intakeAssessor)).toMatchObject({ kind: 'FACTS' });
-        const intakeEligibility = yield* w.intakeAsk('eligibility', submitContext.token);
-        expect(
-          yield* w.eligibility(yield* w.received(PRIVACY_APP, intakeEligibility.token), bound.bindingRef),
-        ).toMatchObject({ outcome: 'ALLOWED' });
-        // no release at intake
-        expect(yield* issuanceOf(w.intakeAsk('release', submitContext.token))).not.toBe('issued');
-
-        // the pre-handoff delivery the relay started: all three owner calls
-        const assessment = yield* w.handoffAsk('assessment', w.claimed.prepare);
-        expect(yield* w.assess(yield* w.received(CUSTOMER_CONTEXT_APP, assessment.token))).toMatchObject({
-          kind: 'FACTS',
-          verdict: { kind: 'CURRENT' },
-        });
-        const released = yield* w.handoffAsk('release', w.claimed.prepare);
-        expect(yield* w.release(yield* w.received(CUSTOMER_CONTEXT_APP, released.token))).toMatchObject({
-          kind: 'RELEASED',
-          slot: 'verification_link',
-        });
-        const asked = yield* w.handoffAsk('eligibility', w.claimed.prepare);
-        expect(yield* w.eligibility(yield* w.received(PRIVACY_APP, asked.token), bound.bindingRef)).toMatchObject({
-          outcome: 'ALLOWED',
-        });
-
-        // #1790 A1: each ask is a new decision on the owner's policy as it is now, so a change never reuses ALLOWED
-        const askedAfter = Effect.fn('L2.askedAfterPolicyChange')(function* ask(from: string, to: string) {
-          const again = yield* w.handoffAsk('eligibility', w.claimed.prepare);
-          return yield* w.eligibility(
-            yield* w.received(PRIVACY_APP, again.token),
-            bound.bindingRef,
-            w.privacyConfigurationWith(from, to),
-          );
-        });
-        // another processing scope under the same revision: decided in that scope, nothing of the earlier one
-        const moved = JSON.stringify(yield* askedAfter('"fictional-scope"', '"fictional-scope-2"'));
-        expect(moved).toContain('privacy-restriction:absent:fictional-scope-2');
-        expect(moved).not.toContain('privacy-restriction:absent:fictional-scope"');
-        // a new policy revision: the intended use named before it is no longer ALLOWED
-        expect(yield* askedAfter(FICTIONAL_REVISION, `${FICTIONAL_REVISION}-next`)).toMatchObject({
-          eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'INTENDED_USE_NOT_CURRENT' },
-          outcome: 'DENIED',
-        });
-
-        // the relay principal is an originator of the module: what the module credential may then do for it reaches no
-        // owner call of this chain (design 4.4 c). The Shell issues the context; every receiver refuses it.
-        const acting = yield* w.actingForRelay(CUSTOMER_CONTEXT_APP);
-        const asRelay = yield* w.received(CUSTOMER_CONTEXT_APP, acting.token);
-        expect(yield* refusalTagOf(w.assess(asRelay))).toMatch(OWNER_REFUSAL);
-        const releasing = yield* w.actingForRelay(CUSTOMER_CONTEXT_APP);
-        expect(yield* refusalTagOf(w.release(yield* w.received(CUSTOMER_CONTEXT_APP, releasing.token)))).toMatch(
-          OWNER_REFUSAL,
-        );
-        const actingPrivacy = yield* w.actingForRelay(PRIVACY_APP);
-        const privacyAnswer = yield* Effect.exit(
-          w.eligibility(yield* w.received(PRIVACY_APP, actingPrivacy.token), bound.bindingRef),
-        );
-        // Privacy refuses at Core's gate, or answers that this caller holds no Current authority: never an evaluation
-        expect(
-          Exit.isFailure(privacyAnswer)
-            ? OWNER_REFUSAL.test(tagOfCause(privacyAnswer.cause))
-            : privacyAnswer.value.outcome === 'DENIED' && Predicate.hasProperty(privacyAnswer.value, 'reason'),
-        ).toBe(true);
-
-        // the Portal Auth relay principal is an originator of Customer Context: acting for it submits no request
-        const actingSubmit = yield* w.actingForPortalRelay(COMMUNICATIONS_APP);
-        expect(yield* w.submitGate(yield* w.received(COMMUNICATIONS_APP, actingSubmit.token))).toEqual([
-          'DENIED',
-          'deny.actor_forbidden',
-        ]);
-
-        // the invitation relay principal is an originator too (design 4.4 c): the Shell issues, the receiver refuses
-        const actingInvitation = yield* w.actingForInvitationRelay(COMMUNICATIONS_APP);
-        expect(yield* w.submitGate(yield* w.received(COMMUNICATIONS_APP, actingInvitation.token))).toEqual([
-          'DENIED',
-          'deny.actor_forbidden',
-        ]);
-
-        // refusals: the reconcile worker, an unrelayed delivery, a company the originating invocation never had, and a
-        // call that names no declared requirement
-        for (const name of OWNER_CALL_NAMES) {
-          const call = OWNER_CALLS[name];
-          expect([name, 'reconcile', yield* issuanceOf(w.handoffAsk(name, w.claimed.reconcile))]).toEqual([
-            name,
-            'reconcile',
-            'forbidden',
-          ]);
-          expect([name, 'unrelayed', yield* issuanceOf(w.handoffAsk(name, w.claimed.unrelayed))]).toEqual([
-            name,
-            'unrelayed',
-            'forbidden',
-          ]);
-          expect([
-            name,
-            'company',
-            yield* issuanceOf(w.handoffAsk(name, w.claimed.prepare, { legalEntityId: w.legalEntityId })),
-          ]).toEqual([name, 'company', 'forbidden']);
-          expect([
-            name,
-            'no requirement',
-            yield* issuanceOf(
-              w.issue(COMMUNICATIONS_APP, call.audience, w.workerSubject(w.claimed.prepare, call.declarationKey)),
+          // the Portal Auth source worker binds the subject, then submits
+          const bindContext = yield* w.issue(
+            CUSTOMER_CONTEXT_APP,
+            PRIVACY_APP,
+            w.workerSubject(
+              w.claimed.source,
+              'privacy.core.pre-verification-subject.bind',
+              PORTAL_AUTH_SOURCE_REQUIREMENTS.BIND_SUBJECT.key,
             ),
-          ]).toEqual([name, 'no requirement', 'forbidden']);
-        }
-      }).pipe(Effect.scoped, Effect.provide(platform)),
-    600_000,
-  );
-});
+          );
+          const bound = yield* w.bind(yield* w.received(PRIVACY_APP, bindContext.token));
+          const submitSubject = w.workerSubject(
+            w.claimed.source,
+            'communications.core.communication-request.submit',
+            PORTAL_AUTH_SOURCE_REQUIREMENTS.SUBMIT_REQUEST.key,
+          );
+          const submitContext = yield* w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitSubject);
+          const submitter = yield* w.received(COMMUNICATIONS_APP, submitContext.token);
+          expect(submitter.principalId).toBe(w.sourceSystem);
+          expect(yield* w.submitGate(submitter)).toEqual(ALLOWED_BY_WORKLOAD);
+
+          // intake: Communications asks Auth and Privacy under the very assertion it received
+          const intakeAssessment = yield* w.intakeAsk('assessment', submitContext.token);
+          const intakeAssessor = yield* w.received(CUSTOMER_CONTEXT_APP, intakeAssessment.token);
+          expect(intakeAssessor.principalId).toBe(w.handoffSystem);
+          expect(yield* w.assess(intakeAssessor)).toMatchObject({ kind: 'FACTS' });
+          const intakeEligibility = yield* w.intakeAsk('eligibility', submitContext.token);
+          expect(
+            yield* w.eligibility(yield* w.received(PRIVACY_APP, intakeEligibility.token), bound.bindingRef),
+          ).toMatchObject({ outcome: 'ALLOWED' });
+          // no release at intake
+          expect(yield* issuanceOf(w.intakeAsk('release', submitContext.token))).not.toBe('issued');
+
+          // the pre-handoff delivery the relay started: all three owner calls
+          const assessment = yield* w.handoffAsk('assessment', w.claimed.prepare);
+          expect(yield* w.assess(yield* w.received(CUSTOMER_CONTEXT_APP, assessment.token))).toMatchObject({
+            kind: 'FACTS',
+            verdict: { kind: 'CURRENT' },
+          });
+          const released = yield* w.handoffAsk('release', w.claimed.prepare);
+          expect(yield* w.release(yield* w.received(CUSTOMER_CONTEXT_APP, released.token))).toMatchObject({
+            kind: 'RELEASED',
+            slot: 'verification_link',
+          });
+          const asked = yield* w.handoffAsk('eligibility', w.claimed.prepare);
+          expect(yield* w.eligibility(yield* w.received(PRIVACY_APP, asked.token), bound.bindingRef)).toMatchObject({
+            outcome: 'ALLOWED',
+          });
+
+          // #1790 A1: each ask is a new decision on the owner's policy as it is now, so a change never reuses ALLOWED
+          const askedAfter = Effect.fn('L2.askedAfterPolicyChange')(function* ask(from: string, to: string) {
+            const again = yield* w.handoffAsk('eligibility', w.claimed.prepare);
+            return yield* w.eligibility(
+              yield* w.received(PRIVACY_APP, again.token),
+              bound.bindingRef,
+              w.privacyConfigurationWith(from, to),
+            );
+          });
+          // another processing scope under the same revision: decided in that scope, nothing of the earlier one
+          const moved = JSON.stringify(yield* askedAfter('"fictional-scope"', '"fictional-scope-2"'));
+          expect(moved).toContain('privacy-restriction:absent:fictional-scope-2');
+          expect(moved).not.toContain('privacy-restriction:absent:fictional-scope"');
+          // a new policy revision: the intended use named before it is no longer ALLOWED
+          expect(yield* askedAfter(FICTIONAL_REVISION, `${FICTIONAL_REVISION}-next`)).toMatchObject({
+            eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'INTENDED_USE_NOT_CURRENT' },
+            outcome: 'DENIED',
+          });
+
+          // the relay principal is an originator of the module: what the module credential may then do for it reaches no
+          // owner call of this chain (design 4.4 c). The Shell issues the context; every receiver refuses it.
+          const acting = yield* w.actingForRelay(CUSTOMER_CONTEXT_APP);
+          const asRelay = yield* w.received(CUSTOMER_CONTEXT_APP, acting.token);
+          expect(yield* refusalTagOf(w.assess(asRelay))).toMatch(OWNER_REFUSAL);
+          const releasing = yield* w.actingForRelay(CUSTOMER_CONTEXT_APP);
+          expect(yield* refusalTagOf(w.release(yield* w.received(CUSTOMER_CONTEXT_APP, releasing.token)))).toMatch(
+            OWNER_REFUSAL,
+          );
+          const actingPrivacy = yield* w.actingForRelay(PRIVACY_APP);
+          const privacyAnswer = yield* Effect.exit(
+            w.eligibility(yield* w.received(PRIVACY_APP, actingPrivacy.token), bound.bindingRef),
+          );
+          // Privacy refuses at Core's gate, or answers that this caller holds no Current authority: never an evaluation
+          expect(
+            Exit.isFailure(privacyAnswer)
+              ? OWNER_REFUSAL.test(tagOfCause(privacyAnswer.cause))
+              : privacyAnswer.value.outcome === 'DENIED' && Predicate.hasProperty(privacyAnswer.value, 'reason'),
+          ).toBe(true);
+
+          // the Portal Auth relay principal is an originator of Customer Context: acting for it submits no request
+          const actingSubmit = yield* w.actingForPortalRelay(COMMUNICATIONS_APP);
+          expect(yield* w.submitGate(yield* w.received(COMMUNICATIONS_APP, actingSubmit.token))).toEqual([
+            'DENIED',
+            'deny.actor_forbidden',
+          ]);
+
+          // the invitation relay principal is an originator too (design 4.4 c): the Shell issues, the receiver refuses
+          const actingInvitation = yield* w.actingForInvitationRelay(COMMUNICATIONS_APP);
+          expect(yield* w.submitGate(yield* w.received(COMMUNICATIONS_APP, actingInvitation.token))).toEqual([
+            'DENIED',
+            'deny.actor_forbidden',
+          ]);
+
+          // refusals: the reconcile worker, an unrelayed delivery, a company the originating invocation never had, and a
+          // call that names no declared requirement
+          for (const name of OWNER_CALL_NAMES) {
+            const call = OWNER_CALLS[name];
+            expect([name, 'reconcile', yield* issuanceOf(w.handoffAsk(name, w.claimed.reconcile))]).toEqual([
+              name,
+              'reconcile',
+              'forbidden',
+            ]);
+            expect([name, 'unrelayed', yield* issuanceOf(w.handoffAsk(name, w.claimed.unrelayed))]).toEqual([
+              name,
+              'unrelayed',
+              'forbidden',
+            ]);
+            expect([
+              name,
+              'company',
+              yield* issuanceOf(w.handoffAsk(name, w.claimed.prepare, { legalEntityId: w.legalEntityId })),
+            ]).toEqual([name, 'company', 'forbidden']);
+            expect([
+              name,
+              'no requirement',
+              yield* issuanceOf(
+                w.issue(COMMUNICATIONS_APP, call.audience, w.workerSubject(w.claimed.prepare, call.declarationKey)),
+              ),
+            ]).toEqual([name, 'no requirement', 'forbidden']);
+          }
+        }),
+      600_000,
+    );
+  },
+);
 
 /** Every value is FICTIONAL. */
 const INVITEE_ADDRESS = 'invitee.fictional@example.test';
@@ -1402,7 +1404,7 @@ const invitationChain = Effect.gen(function* chain() {
     const issueInvocation = yield* w
       .invocation(w.adminPrincipal, CREATE_INVITATION_ACTION, { company: legalEntityId })
       .pipe(Effect.provide(w.admin));
-    const expiresAt = Schema.decodeUnknownSync(AccessInstantSchema)(yield* inviting.expiryInOneDay);
+    const expiresAt = yield* Schema.decodeUnknownEffect(AccessInstantSchema)(yield* inviting.expiryInOneDay);
     const created = yield* inviting.run((transaction) =>
       withCounterpartyAccessPort(realm, transaction, capture.live, (port) =>
         port.createInvitation({
@@ -1432,7 +1434,7 @@ const invitationChain = Effect.gen(function* chain() {
       resourceId: invitation.invitationRef.resourceId,
       resourceType: INVITATION_RESOURCE_TYPE,
     };
-    const wire = Schema.decodeUnknownSync(Schema.Json)(delivery);
+    const wire = yield* Schema.decodeUnknownEffect(Schema.Json)(delivery);
     yield* w
       .record({ origin: issueInvocation, payload: wire, subject, topic: DELIVERY_REQUESTED_TOPIC })
       .pipe(Effect.provide(w.admin));
@@ -1450,7 +1452,7 @@ const invitationChain = Effect.gen(function* chain() {
         return yield* w.deliver(message, CUSTOMER_CONTEXT_APP, INVITATION_SOURCE_WORKER_KEY);
       }).pipe(Effect.provide(w.admin));
 
-    const assessmentInput = Schema.decodeUnknownSync(CounterpartyInvitationAssessmentRequestSchema)({
+    const assessmentInput = yield* Schema.decodeUnknownEffect(CounterpartyInvitationAssessmentRequestSchema)({
       contactProofReference: sealed.binding.proofReference,
       counterpartyId: sealed.binding.counterpartyResourceId,
       invitationId: sealed.binding.invitationId,
@@ -1462,7 +1464,7 @@ const invitationChain = Effect.gen(function* chain() {
       contactPointId,
       delivery: wire,
       personId: partyId,
-      reference: Schema.decodeUnknownSync(DeliveryReferenceSchema)(wire),
+      reference: yield* Schema.decodeUnknownEffect(DeliveryReferenceSchema)(wire),
       /** The release Communications asks for in the handoff of one of its intents. */
       releaseInputFor: (intentId: string) =>
         Schema.decodeUnknownSync(CounterpartyInvitationReleaseRequestSchema)({
@@ -1479,772 +1481,744 @@ const invitationChain = Effect.gen(function* chain() {
   return { ...(yield* invite(INVITEE_ADDRESS)), capture, invite, otherCompany, w };
 });
 
-describe('The company invitation chain (#1405, owner decision OD-5 option B)', () => {
-  it.live(
-    'issues exactly the reviewed company calls for the company that issued the invitation, and the owners answer them',
-    () =>
-      Effect.gen(function* invitationCompanyChain() {
-        const c = yield* invitationChain;
-        const { w } = c;
-        const company = w.legalEntityId;
-        // everything logged or traced while the chain runs, scanned at the end
-        const logged: string[] = [];
-        const spans: Tracer.NativeSpan[] = [];
-        // Party Registry is the owner of the address: its own Read is traced apart
-        const ownerSpans: Tracer.NativeSpan[] = [];
-        const recording = recordingInto(spans);
-        // the marker proves the capture is attached around each step, whatever the chain itself chooses to log
-        const observed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-          Effect.logInfo(CAPTURE_MARKER).pipe(
-            Effect.andThen(effect),
-            Effect.provide(
-              Logger.layer([
-                Logger.formatStructured.pipe(
-                  Logger.map((entry) => logged.push(Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(entry))),
-                ),
-              ]),
-            ),
-            Effect.provideService(Tracer.Tracer, recording),
-          );
-
-        const sourceAsk = (declarationKey: string, requirementKey: string, extra: Record<string, string> = {}) => ({
-          ...w.workerSubject(c.source, declarationKey, requirementKey),
-          legalEntityId: company,
-          ...extra,
-        });
-        const submitAsk = (extra: Record<string, string> = {}) =>
-          sourceAsk(SUBMIT_DECLARATION, INVITATION_SOURCE_REQUIREMENT.key, extra);
-        const bindAsk = (extra: Record<string, string> = {}) =>
-          sourceAsk(BIND_DECLARATION, INVITATION_BIND_REQUIREMENT.key, extra);
-
-        // the source worker: bind, then submit, in the company of the invitation
-        const request = yield* counterpartyInvitationCommunicationRequest(c.reference);
-        const bindPayload = Option.getOrThrow(preVerificationBindPayloadOfRequest(request));
-        const bindContext = yield* observed(w.issue(CUSTOMER_CONTEXT_APP, PRIVACY_APP, bindAsk()));
-        const binder = yield* w.received(PRIVACY_APP, bindContext.token);
-        // the system principal stays Tenant-local: the company is the Shell's signed workload scope
-        expect(companyOf(binder)).toBe(company);
-        const bind = (payload: typeof bindPayload) =>
-          Effect.gen(function* run() {
-            const actions = yield* ActionRuntime;
-            return yield* actions.runAction({
-              payload: Schema.decodeUnknownSync(bindPreVerificationSubjectAction.descriptor.payloadSchema)(payload),
-              principal: binder,
-              registration: bindPreVerificationSubjectAction,
-              transport: { ...transport(PRIVACY_MODULE), idempotencyKey: randomUUID() },
-            });
-          }).pipe(
-            Effect.provide(w.privacy),
-            Effect.provideService(ConfigProvider.ConfigProvider, w.privacyConfiguration),
-          );
-        const bound = yield* observed(bind(bindPayload));
-        const submitContext = yield* observed(w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitAsk()));
-        const submitter = yield* w.received(COMMUNICATIONS_APP, submitContext.token);
-        expect([companyOf(submitter), submitter.principalId]).toEqual([company, w.sourceSystem]);
-        expect(yield* w.submitGate(submitter)).toEqual(ALLOWED_BY_WORKLOAD);
-
-        // no other company, Tenant, caller or route, from the very delivery that was just admitted
-        yield* refusedByShell(
-          'another company',
-          w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitAsk({ legalEntityId: c.otherCompany })),
-        );
-        yield* refusedByShell(
-          'another company for the bind',
-          w.issue(CUSTOMER_CONTEXT_APP, PRIVACY_APP, bindAsk({ legalEntityId: c.otherCompany })),
-        );
-        yield* refusedByShell(
-          'another Tenant',
-          w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitAsk({ tenantId: randomUUID() })),
-        );
-        yield* refusedByShell('another calling module', w.issue(COMMUNICATIONS_APP, PRIVACY_APP, bindAsk()));
-        yield* refusedByShell(
-          'a call outside the reviewed routes',
-          w.issue(
-            CUSTOMER_CONTEXT_APP,
-            CUSTOMER_CONTEXT_APP,
-            sourceAsk(OWNER_CALLS.invitationAssessment.declarationKey, INVITATION_SOURCE_REQUIREMENT.key),
+const invitationCompanyChainScenario = Effect.gen(function* invitationCompanyChain() {
+  const c = yield* invitationChain;
+  const { w } = c;
+  const company = w.legalEntityId;
+  // everything logged or traced while the chain runs, scanned at the end
+  const logged: string[] = [];
+  const spans: Tracer.NativeSpan[] = [];
+  // Party Registry is the owner of the address: its own Read is traced apart
+  const ownerSpans: Tracer.NativeSpan[] = [];
+  const recording = recordingInto(spans);
+  // the marker proves the capture is attached around each step, whatever the chain itself chooses to log
+  const observed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.logInfo(CAPTURE_MARKER).pipe(
+      Effect.andThen(effect),
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([
+          Logger.formatStructured.pipe(
+            Logger.map((entry) => logged.push(Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(entry))),
           ),
-        );
-        yield* refusedByShell(
-          'the Portal Auth source worker naming a company',
-          w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, {
-            ...w.workerSubject(
-              w.claimed.source,
-              SUBMIT_DECLARATION,
-              PORTAL_AUTH_SOURCE_REQUIREMENTS.SUBMIT_REQUEST.key,
-            ),
-            legalEntityId: company,
-          }),
-        );
-        // a relayed reference is only a claim: the company Core recorded on the issuing Action decides
-        const forged = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(c.delivery);
-        for (const [why, relayed, named] of [
-          [
-            'a relayed reference claiming another company',
-            { ...forged, legalEntityId: c.otherCompany },
-            c.otherCompany,
-          ],
-          ['a relayed reference naming another proof', { ...forged, proofReference: randomUUID() }, company],
-          ['a relayed reference with a later expiry', { ...forged, expiresAt: FAR_FUTURE }, company],
-          ['a relayed reference with another issue instant', { ...forged, issuedAt: FAR_FUTURE }, company],
-          [
-            'a relayed reference naming an unknown issue',
-            { ...forged, issueActionInvocationId: randomUUID() },
-            company,
-          ],
-        ] as const) {
-          const claimed = yield* c.sourceDeliveryOf(relayed);
-          yield* refusedByShell(
-            why,
-            w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, {
-              ...w.workerSubject(claimed, SUBMIT_DECLARATION, INVITATION_SOURCE_REQUIREMENT.key),
-              legalEntityId: named,
-            }),
-          );
-        }
+        ]),
+      ),
+      Effect.provideService(Tracer.Tracer, recording),
+    );
 
-        // the invitation owner's Read with the deployment's own suppliers; the Shell and Party Registry are one loopback
-        // HTTP peer (labelled) that runs the real issuance and the real Party Read
-        const readParty = (principal: TrustedPrincipalContext, input: ContactPointOriginalEmailRequest) =>
-          Effect.gen(function* run() {
-            const reads = yield* ReadRuntime;
-            return yield* reads.runRead({
-              input,
-              principal,
-              registration: contactPointOriginalEmailRead,
-              transport: transport(PARTY_MODULE),
-            });
-          }).pipe(Effect.provide(w.party), Effect.provideService(Tracer.Tracer, recordingInto(ownerSpans)));
-        const readLink = (principal: TrustedPrincipalContext, input: ContactPointCounterpartyLinkRequest) =>
-          Effect.gen(function* run() {
-            const reads = yield* ReadRuntime;
-            return yield* reads.runRead({
-              input,
-              principal,
-              registration: contactPointCounterpartyLinkRead,
-              transport: transport(PARTY_MODULE),
-            });
-          }).pipe(Effect.provide(w.party), Effect.provideService(Tracer.Tracer, recordingInto(ownerSpans)));
-        const partyAsked: TrustedPrincipalContext[] = [];
-        const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
-        yield* server.serve(
-          HttpServerRequest.HttpServerRequest.use((incoming) =>
-            observed(
-              Effect.gen(function* respond() {
-                const { pathname } = new URL(incoming.url, 'http://l2.test');
-                const body = yield* incoming.json;
-                if (pathname === SHELL_ISSUE_PATH) {
-                  // the wire form the production transport sent, which the issuance decodes itself
-                  const payload = yield* Schema.decodeUnknownEffect(
-                    Schema.toEncoded(GatewayDelegatedContextRequestSchema),
-                  )(body);
-                  const issued = yield* w.issue(CUSTOMER_CONTEXT_APP, PARTY_APP, payload.subject);
-                  return yield* HttpServerResponse.json({
-                    // the Shell answers a path, resolved against its own origin by the caller
-                    apiBaseUrl: '/party-registry-api',
-                    compositionRevision: w.snapshotRevision,
-                    expiresAt: 4_070_908_800,
-                    token: issued.token,
-                  });
-                }
-                if (pathname === PARTY_READ_PATH) {
-                  const token = (incoming.headers['authorization'] ?? '').replace(/^Bearer /u, '');
-                  const principal = yield* w.received(PARTY_APP, token);
-                  partyAsked.push(principal);
-                  const input = yield* Schema.decodeUnknownEffect(ContactPointOriginalEmailRequestSchema)(body);
-                  const answer = yield* readParty(principal, input);
-                  return yield* HttpServerResponse.json(
-                    yield* Schema.encodeEffect(ContactPointOriginalEmailResponseSchema)(answer),
-                  );
-                }
-                if (pathname === PARTY_LINK_PATH) {
-                  const token = (incoming.headers['authorization'] ?? '').replace(/^Bearer /u, '');
-                  const principal = yield* w.received(PARTY_APP, token);
-                  partyAsked.push(principal);
-                  const input = yield* Schema.decodeUnknownEffect(ContactPointCounterpartyLinkRequestSchema)(body);
-                  const answer = yield* readLink(principal, input);
-                  return yield* HttpServerResponse.json(
-                    yield* Schema.encodeEffect(ContactPointCounterpartyLinkResponseSchema)(answer),
-                  );
-                }
-                return HttpServerResponse.empty({ status: 404 });
-              }),
-            ).pipe(Effect.orDie),
-          ),
-        );
-        if (!NetAddress.isInetAddress(server.address)) {
-          return yield* Effect.die('The loopback Shell and Party peer must bind one TCP server');
-        }
-        const receiver = yield* claimHostedModuleCredentials([CUSTOMER_CONTEXT_APP]);
-        yield* receiver.accept({
-          credentials: { [CUSTOMER_CONTEXT_APP]: Redacted.make('l2-customer-context-module-api-key') },
-          schemaVersion: 1,
-        });
-        const environment = ConfigProvider.fromUnknown({
-          [INVITATION_CLAIM_LINK_TEMPLATES_VARIABLE]: Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))([
-            {
-              legalEntityId: company,
-              template: `${CLAIM_PAGE}/{invitationId}#reference={proofReference}&proof={proof}`,
-              tenantId: w.tenantId,
-            },
-          ]),
-          [INVITATION_COMPANY_NAMES_VARIABLE]: Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))([
-            { displayName: COMPANY_DISPLAY_NAME, legalEntityId: company, tenantId: w.tenantId },
-          ]),
-          ONTOS_SHELL_GATEWAY_BASE_URL: `http://127.0.0.1:${server.address.port}/shell-super-app-api`,
-        });
-        // the release records the recipient digest with the owner's SHA-256, as the deployment's platform crypto gives it
-        const facts = yield* Layer.build(
-          Layer.merge(counterpartyInvitationMessageFactsLive, commerceAuthSha256Live).pipe(
-            Layer.provide(NodeCrypto.layer),
-          ),
-        );
-        const invitationServices = w.customerContext.pipe(
-          Context.merge(yield* Layer.build(c.capture.live)),
-          Context.merge(facts),
-        );
-        const owned = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-          observed(effect).pipe(
-            Effect.provide(invitationServices),
-            Effect.provideService(ConfigProvider.ConfigProvider, environment),
-          );
-        const assess = (principal: TrustedPrincipalContext) =>
-          owned(
-            Effect.gen(function* run() {
-              const reads = yield* ReadRuntime;
-              return yield* reads.runRead({
-                input: c.assessmentInput,
-                principal,
-                registration: counterpartyInvitationAssessmentRead,
-                transport: transport(CUSTOMER_CONTEXT_MODULE),
-              });
-            }),
-          );
-        const releaseInvitation = (
-          principal: TrustedPrincipalContext,
-          input: typeof CounterpartyInvitationReleaseRequestSchema.Type,
-        ) =>
-          owned(
-            Effect.gen(function* run() {
-              const reads = yield* ReadRuntime;
-              return yield* reads.runRead({
-                input,
-                principal,
-                registration: counterpartyInvitationReleaseRead,
-                transport: transport(CUSTOMER_CONTEXT_MODULE),
-              });
-            }),
-          );
-        const askEligibility = (
-          principal: TrustedPrincipalContext,
-          bindingRef: string,
-          recipient: typeof bindPayload,
-        ) =>
-          Effect.gen(function* run() {
-            const reads = yield* ReadRuntime;
-            return yield* reads.runRead({
-              input: Schema.decodeUnknownSync(preVerificationEligibilityRead.descriptor.inputSchema)({
-                bindingRef,
-                channel: 'email',
-                consumerModuleId: COMMUNICATIONS_MODULE,
-                intendedUse: INVITEE_POLICY,
-                recipientRef: recipient.source,
-                sourcePurposeRef: INVITATION.purpose,
-              }),
-              principal,
-              registration: preVerificationEligibilityRead,
-              transport: transport(PRIVACY_MODULE),
-            });
-          }).pipe(
-            Effect.provide(w.privacy),
-            Effect.provideService(ConfigProvider.ConfigProvider, w.privacyConfiguration),
-          );
+  const sourceAsk = (declarationKey: string, requirementKey: string, extra: Record<string, string> = {}) => ({
+    ...w.workerSubject(c.source, declarationKey, requirementKey),
+    legalEntityId: company,
+    ...extra,
+  });
+  const submitAsk = (extra: Record<string, string> = {}) =>
+    sourceAsk(SUBMIT_DECLARATION, INVITATION_SOURCE_REQUIREMENT.key, extra);
+  const bindAsk = (extra: Record<string, string> = {}) =>
+    sourceAsk(BIND_DECLARATION, INVITATION_BIND_REQUIREMENT.key, extra);
 
-        // intake: the company travels with the assertion of the admitted submit
-        const intakeAssessment = yield* observed(w.intakeAsk('invitationAssessment', submitContext.token));
-        const intakeAssessor = yield* w.received(CUSTOMER_CONTEXT_APP, intakeAssessment.token);
-        expect(companyOf(intakeAssessor)).toBe(company);
-        const assessed = yield* assess(intakeAssessor);
-        expect(assessed).toMatchObject({
-          claimLinkTemplate: 'CONFIGURED',
-          endpointMask: 'i***@example.test',
-          invitingCompanyName: { kind: 'APPROVED', name: COMPANY_DISPLAY_NAME },
-          kind: 'CURRENT',
+  // the source worker: bind, then submit, in the company of the invitation
+  const request = yield* counterpartyInvitationCommunicationRequest(c.reference);
+  const bindPayload = Option.getOrThrow(preVerificationBindPayloadOfRequest(request));
+  const bindContext = yield* observed(w.issue(CUSTOMER_CONTEXT_APP, PRIVACY_APP, bindAsk()));
+  const binder = yield* w.received(PRIVACY_APP, bindContext.token);
+  // the system principal stays Tenant-local: the company is the Shell's signed workload scope
+  expect(companyOf(binder)).toBe(company);
+  const bind = (payload: typeof bindPayload) =>
+    Effect.gen(function* run() {
+      const actions = yield* ActionRuntime;
+      return yield* actions.runAction({
+        payload: yield* Schema.decodeUnknownEffect(bindPreVerificationSubjectAction.descriptor.payloadSchema)(payload),
+        principal: binder,
+        registration: bindPreVerificationSubjectAction,
+        transport: { ...transport(PRIVACY_MODULE), idempotencyKey: randomUUID() },
+      });
+    }).pipe(Effect.provide(w.privacy), Effect.provideService(ConfigProvider.ConfigProvider, w.privacyConfiguration));
+  const bound = yield* observed(bind(bindPayload));
+  const submitContext = yield* observed(w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitAsk()));
+  const submitter = yield* w.received(COMMUNICATIONS_APP, submitContext.token);
+  expect([companyOf(submitter), submitter.principalId]).toEqual([company, w.sourceSystem]);
+  expect(yield* w.submitGate(submitter)).toEqual(ALLOWED_BY_WORKLOAD);
+
+  // no other company, Tenant, caller or route, from the very delivery that was just admitted
+  yield* refusedByShell(
+    'another company',
+    w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitAsk({ legalEntityId: c.otherCompany })),
+  );
+  yield* refusedByShell(
+    'another company for the bind',
+    w.issue(CUSTOMER_CONTEXT_APP, PRIVACY_APP, bindAsk({ legalEntityId: c.otherCompany })),
+  );
+  yield* refusedByShell(
+    'another Tenant',
+    w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, submitAsk({ tenantId: randomUUID() })),
+  );
+  yield* refusedByShell('another calling module', w.issue(COMMUNICATIONS_APP, PRIVACY_APP, bindAsk()));
+  yield* refusedByShell(
+    'a call outside the reviewed routes',
+    w.issue(
+      CUSTOMER_CONTEXT_APP,
+      CUSTOMER_CONTEXT_APP,
+      sourceAsk(OWNER_CALLS.invitationAssessment.declarationKey, INVITATION_SOURCE_REQUIREMENT.key),
+    ),
+  );
+  yield* refusedByShell(
+    'the Portal Auth source worker naming a company',
+    w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, {
+      ...w.workerSubject(w.claimed.source, SUBMIT_DECLARATION, PORTAL_AUTH_SOURCE_REQUIREMENTS.SUBMIT_REQUEST.key),
+      legalEntityId: company,
+    }),
+  );
+  // a relayed reference is only a claim: the company Core recorded on the issuing Action decides
+  const forged = yield* Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Json))(c.delivery);
+  for (const [why, relayed, named] of [
+    ['a relayed reference claiming another company', { ...forged, legalEntityId: c.otherCompany }, c.otherCompany],
+    ['a relayed reference naming another proof', { ...forged, proofReference: randomUUID() }, company],
+    ['a relayed reference with a later expiry', { ...forged, expiresAt: FAR_FUTURE }, company],
+    ['a relayed reference with another issue instant', { ...forged, issuedAt: FAR_FUTURE }, company],
+    ['a relayed reference naming an unknown issue', { ...forged, issueActionInvocationId: randomUUID() }, company],
+  ] as const) {
+    const claimed = yield* c.sourceDeliveryOf(relayed);
+    yield* refusedByShell(
+      why,
+      w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, {
+        ...w.workerSubject(claimed, SUBMIT_DECLARATION, INVITATION_SOURCE_REQUIREMENT.key),
+        legalEntityId: named,
+      }),
+    );
+  }
+
+  // the invitation owner's Read with the deployment's own suppliers; the Shell and Party Registry are one loopback
+  // HTTP peer (labelled) that runs the real issuance and the real Party Read
+  const readParty = (principal: TrustedPrincipalContext, input: ContactPointOriginalEmailRequest) =>
+    Effect.gen(function* run() {
+      const reads = yield* ReadRuntime;
+      return yield* reads.runRead({
+        input,
+        principal,
+        registration: contactPointOriginalEmailRead,
+        transport: transport(PARTY_MODULE),
+      });
+    }).pipe(Effect.provide(w.party), Effect.provideService(Tracer.Tracer, recordingInto(ownerSpans)));
+  const readLink = (principal: TrustedPrincipalContext, input: ContactPointCounterpartyLinkRequest) =>
+    Effect.gen(function* run() {
+      const reads = yield* ReadRuntime;
+      return yield* reads.runRead({
+        input,
+        principal,
+        registration: contactPointCounterpartyLinkRead,
+        transport: transport(PARTY_MODULE),
+      });
+    }).pipe(Effect.provide(w.party), Effect.provideService(Tracer.Tracer, recordingInto(ownerSpans)));
+  const partyAsked: TrustedPrincipalContext[] = [];
+  const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
+  yield* server.serve(
+    HttpServerRequest.HttpServerRequest.use((incoming) =>
+      observed(
+        Effect.gen(function* respond() {
+          const { pathname } = new URL(incoming.url, 'http://l2.test');
+          const body = yield* incoming.json;
+          if (pathname === SHELL_ISSUE_PATH) {
+            // the wire form the production transport sent, which the issuance decodes itself
+            const payload = yield* Schema.decodeUnknownEffect(Schema.toEncoded(GatewayDelegatedContextRequestSchema))(
+              body,
+            );
+            const issued = yield* w.issue(CUSTOMER_CONTEXT_APP, PARTY_APP, payload.subject);
+            return yield* HttpServerResponse.json({
+              // the Shell answers a path, resolved against its own origin by the caller
+              apiBaseUrl: '/party-registry-api',
+              compositionRevision: w.snapshotRevision,
+              expiresAt: 4_070_908_800,
+              token: issued.token,
+            });
+          }
+          if (pathname === PARTY_READ_PATH) {
+            const token = (incoming.headers['authorization'] ?? '').replace(/^Bearer /u, '');
+            const principal = yield* w.received(PARTY_APP, token);
+            partyAsked.push(principal);
+            const input = yield* Schema.decodeUnknownEffect(ContactPointOriginalEmailRequestSchema)(body);
+            const answer = yield* readParty(principal, input);
+            return yield* HttpServerResponse.json(
+              yield* Schema.encodeEffect(ContactPointOriginalEmailResponseSchema)(answer),
+            );
+          }
+          if (pathname === PARTY_LINK_PATH) {
+            const token = (incoming.headers['authorization'] ?? '').replace(/^Bearer /u, '');
+            const principal = yield* w.received(PARTY_APP, token);
+            partyAsked.push(principal);
+            const input = yield* Schema.decodeUnknownEffect(ContactPointCounterpartyLinkRequestSchema)(body);
+            const answer = yield* readLink(principal, input);
+            return yield* HttpServerResponse.json(
+              yield* Schema.encodeEffect(ContactPointCounterpartyLinkResponseSchema)(answer),
+            );
+          }
+          return HttpServerResponse.empty({ status: 404 });
+        }),
+      ).pipe(Effect.orDie),
+    ),
+  );
+  if (!NetAddress.isInetAddress(server.address)) {
+    return yield* Effect.die('The loopback Shell and Party peer must bind one TCP server');
+  }
+  const receiver = yield* claimHostedModuleCredentials([CUSTOMER_CONTEXT_APP]);
+  yield* receiver.accept({
+    credentials: { [CUSTOMER_CONTEXT_APP]: Redacted.make('l2-customer-context-module-api-key') },
+    schemaVersion: 1,
+  });
+  const environment = ConfigProvider.fromUnknown({
+    [INVITATION_CLAIM_LINK_TEMPLATES_VARIABLE]: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
+      {
+        legalEntityId: company,
+        template: `${CLAIM_PAGE}/{invitationId}#reference={proofReference}&proof={proof}`,
+        tenantId: w.tenantId,
+      },
+    ]),
+    [INVITATION_COMPANY_NAMES_VARIABLE]: yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
+      { displayName: COMPANY_DISPLAY_NAME, legalEntityId: company, tenantId: w.tenantId },
+    ]),
+    ONTOS_SHELL_GATEWAY_BASE_URL: `http://127.0.0.1:${server.address.port}/shell-super-app-api`,
+  });
+  // the release records the recipient digest with the owner's SHA-256, as the deployment's platform crypto gives it
+  const facts = yield* Layer.build(
+    Layer.merge(counterpartyInvitationMessageFactsLive, commerceAuthSha256Live).pipe(Layer.provide(NodeCrypto.layer)),
+  );
+  const invitationServices = w.customerContext.pipe(
+    Context.merge(yield* Layer.build(c.capture.live)),
+    Context.merge(facts),
+  );
+  const owned = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    observed(effect).pipe(
+      Effect.provide(invitationServices),
+      Effect.provideService(ConfigProvider.ConfigProvider, environment),
+    );
+  const assess = (principal: TrustedPrincipalContext) =>
+    owned(
+      Effect.gen(function* run() {
+        const reads = yield* ReadRuntime;
+        return yield* reads.runRead({
+          input: c.assessmentInput,
+          principal,
+          registration: counterpartyInvitationAssessmentRead,
+          transport: transport(CUSTOMER_CONTEXT_MODULE),
         });
-        // the disclosure's evidence names the Contact Point, and the workload is admitted all the same (it answered)
-        expect(
-          yield* Effect.gen(function* targets() {
-            const sql = yield* PgClient.PgClient;
-            return yield* sql`select distinct target_module_key, target_resource_id from core.data_access_events
+      }),
+    );
+  const releaseInvitation = (
+    principal: TrustedPrincipalContext,
+    input: typeof CounterpartyInvitationReleaseRequestSchema.Type,
+  ) =>
+    owned(
+      Effect.gen(function* run() {
+        const reads = yield* ReadRuntime;
+        return yield* reads.runRead({
+          input,
+          principal,
+          registration: counterpartyInvitationReleaseRead,
+          transport: transport(CUSTOMER_CONTEXT_MODULE),
+        });
+      }),
+    );
+  const askEligibility = (principal: TrustedPrincipalContext, bindingRef: string, recipient: typeof bindPayload) =>
+    Effect.gen(function* run() {
+      const reads = yield* ReadRuntime;
+      return yield* reads.runRead({
+        input: yield* Schema.decodeUnknownEffect(preVerificationEligibilityRead.descriptor.inputSchema)({
+          bindingRef,
+          channel: 'email',
+          consumerModuleId: COMMUNICATIONS_MODULE,
+          intendedUse: INVITEE_POLICY,
+          recipientRef: recipient.source,
+          sourcePurposeRef: INVITATION.purpose,
+        }),
+        principal,
+        registration: preVerificationEligibilityRead,
+        transport: transport(PRIVACY_MODULE),
+      });
+    }).pipe(Effect.provide(w.privacy), Effect.provideService(ConfigProvider.ConfigProvider, w.privacyConfiguration));
+
+  // intake: the company travels with the assertion of the admitted submit
+  const intakeAssessment = yield* observed(w.intakeAsk('invitationAssessment', submitContext.token));
+  const intakeAssessor = yield* w.received(CUSTOMER_CONTEXT_APP, intakeAssessment.token);
+  expect(companyOf(intakeAssessor)).toBe(company);
+  const assessed = yield* assess(intakeAssessor);
+  expect(assessed).toMatchObject({
+    claimLinkTemplate: 'CONFIGURED',
+    endpointMask: 'i***@example.test',
+    invitingCompanyName: { kind: 'APPROVED', name: COMPANY_DISPLAY_NAME },
+    kind: 'CURRENT',
+  });
+  // the disclosure's evidence names the Contact Point, and the workload is admitted all the same (it answered)
+  expect(
+    yield* Effect.gen(function* targets() {
+      const sql = yield* PgClient.PgClient;
+      return yield* sql`select distinct target_module_key, target_resource_id from core.data_access_events
               where tenant_id = ${w.tenantId}::uuid and serving_module_key = ${PARTY_MODULE}`;
-          }).pipe(Effect.provide(w.admin)),
-        ).toEqual([{ target_module_key: PARTY_MODULE, target_resource_id: c.contactPointId }]);
-        // the address, and whether the contact still belongs to the Counterparty's company: both of the one invitation system
-        expect(partyAsked.map((asked) => [companyOf(asked), asked.principalId])).toEqual([
-          [company, w.handoffSystem],
-          [company, w.handoffSystem],
-        ]);
-        const intakeEligibility = yield* w.intakeAsk('eligibility', submitContext.token);
-        expect(
-          yield* askEligibility(yield* w.received(PRIVACY_APP, intakeEligibility.token), bound.bindingRef, bindPayload),
-        ).toMatchObject({ outcome: 'ALLOWED' });
+    }).pipe(Effect.provide(w.admin)),
+  ).toEqual([{ target_module_key: PARTY_MODULE, target_resource_id: c.contactPointId }]);
+  // the address, and whether the contact still belongs to the Counterparty's company: both of the one invitation system
+  expect(partyAsked.map((asked) => [companyOf(asked), asked.principalId])).toEqual([
+    [company, w.handoffSystem],
+    [company, w.handoffSystem],
+  ]);
+  const intakeEligibility = yield* w.intakeAsk('eligibility', submitContext.token);
+  expect(
+    yield* askEligibility(yield* w.received(PRIVACY_APP, intakeEligibility.token), bound.bindingRef, bindPayload),
+  ).toMatchObject({ outcome: 'ALLOWED' });
 
-        // Communications accepts the intent under the very run the Shell issued, then its relay queues the handoff.
-        // LABELLED: the two invocations and messages are written as Core writes them
-        const handoffOf = (acceptedRun: string, namedCompany: string) =>
-          Effect.gen(function* handoffDelivery() {
-            const intentId = randomUUID();
-            const intent = {
-              moduleKey: COMMUNICATIONS_MODULE,
-              resourceId: intentId,
-              resourceType: 'communications.core.message-intent',
-            };
-            const accepted = yield* w.invocation(w.sourceSystem, SUBMIT_ACTION, {
-              authContextRef: acceptedRun,
-              company,
-            });
-            const requestId = randomUUID();
-            yield* w.record({
-              origin: accepted,
-              payload: { intentId, requestId },
-              subject: intent,
-              topic: INTENT_PREPARED_TOPIC,
-            });
-            const relay = yield* w.invocation(w.handoffRelay, HANDOFF_RELAY_ACTION);
-            const message = yield* w.record({
-              origin: relay,
-              payload: { intentId, legalEntityId: namedCompany, requestId },
-              subject: intent,
-              topic: HANDOFF_REQUESTED_TOPIC,
-            });
-            return {
-              intentId,
-              prepare: yield* w.deliver(message, COMMUNICATIONS_APP, PREPARE_WORKER),
-              reconcile: yield* w.deliver(message, COMMUNICATIONS_APP, RECONCILE_WORKER),
-            };
-          }).pipe(Effect.provide(w.admin));
-        if (submitter.authContextRef === undefined) {
-          return yield* Effect.die('The Shell issued no run reference');
-        }
-        const handoff = yield* handoffOf(submitter.authContextRef, company);
-        const inCompany = { legalEntityId: company };
+  // Communications accepts the intent under the very run the Shell issued, then its relay queues the handoff.
+  // LABELLED: the two invocations and messages are written as Core writes them
+  const handoffOf = (acceptedRun: string, namedCompany: string) =>
+    Effect.gen(function* handoffDelivery() {
+      const intentId = randomUUID();
+      const intent = {
+        moduleKey: COMMUNICATIONS_MODULE,
+        resourceId: intentId,
+        resourceType: 'communications.core.message-intent',
+      };
+      const accepted = yield* w.invocation(w.sourceSystem, SUBMIT_ACTION, {
+        authContextRef: acceptedRun,
+        company,
+      });
+      const requestId = randomUUID();
+      yield* w.record({
+        origin: accepted,
+        payload: { intentId, requestId },
+        subject: intent,
+        topic: INTENT_PREPARED_TOPIC,
+      });
+      const relay = yield* w.invocation(w.handoffRelay, HANDOFF_RELAY_ACTION);
+      const message = yield* w.record({
+        origin: relay,
+        payload: { intentId, legalEntityId: namedCompany, requestId },
+        subject: intent,
+        topic: HANDOFF_REQUESTED_TOPIC,
+      });
+      return {
+        intentId,
+        prepare: yield* w.deliver(message, COMMUNICATIONS_APP, PREPARE_WORKER),
+        reconcile: yield* w.deliver(message, COMMUNICATIONS_APP, RECONCILE_WORKER),
+      };
+    }).pipe(Effect.provide(w.admin));
+  if (submitter.authContextRef === undefined) {
+    return yield* Effect.die('The Shell issued no run reference');
+  }
+  const handoff = yield* handoffOf(submitter.authContextRef, company);
+  const inCompany = { legalEntityId: company };
 
-        const handoffAssessment = yield* observed(w.handoffAsk('invitationAssessment', handoff.prepare, inCompany));
-        expect(yield* assess(yield* w.received(CUSTOMER_CONTEXT_APP, handoffAssessment.token))).toMatchObject({
-          kind: 'CURRENT',
-        });
-        const releaseContext = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
-        const releaser = yield* w.received(CUSTOMER_CONTEXT_APP, releaseContext.token);
-        const released = yield* releaseInvitation(releaser, c.releaseInputFor(handoff.intentId));
-        if (released.kind !== 'RELEASED') {
-          return yield* Effect.die('The Current proof was not released');
-        }
-        expect(Redacted.value(released.endpoint)).toBe(INVITEE_ADDRESS);
-        expect(Redacted.value(released.claimLink)).toBe(
-          `${CLAIM_PAGE}/${c.assessmentInput.invitationId}#reference=${c.assessmentInput.proofReference}&proof=${encodeURIComponent(c.secret)}`,
-        );
-        expect(released.invitingCompanyName).toBe(COMPANY_DISPLAY_NAME);
-        // the release recorded the recipient digest a signed-in customer's acceptance is compared with (8 December 2026)
-        const recorded = yield* Effect.gen(function* storedRecipient() {
-          const sql = yield* PgClient.PgClient;
-          return yield* sql<{ readonly recipient_digest: string | null }>`select recipient_digest
+  const handoffAssessment = yield* observed(w.handoffAsk('invitationAssessment', handoff.prepare, inCompany));
+  expect(yield* assess(yield* w.received(CUSTOMER_CONTEXT_APP, handoffAssessment.token))).toMatchObject({
+    kind: 'CURRENT',
+  });
+  const releaseContext = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
+  const releaser = yield* w.received(CUSTOMER_CONTEXT_APP, releaseContext.token);
+  const released = yield* releaseInvitation(releaser, c.releaseInputFor(handoff.intentId));
+  if (released.kind !== 'RELEASED') {
+    return yield* Effect.die('The Current proof was not released');
+  }
+  expect(Redacted.value(released.endpoint)).toBe(INVITEE_ADDRESS);
+  expect(Redacted.value(released.claimLink)).toBe(
+    `${CLAIM_PAGE}/${c.assessmentInput.invitationId}#reference=${c.assessmentInput.proofReference}&proof=${encodeURIComponent(c.secret)}`,
+  );
+  expect(released.invitingCompanyName).toBe(COMPANY_DISPLAY_NAME);
+  // the release recorded the recipient digest a signed-in customer's acceptance is compared with (8 December 2026)
+  const recorded = yield* Effect.gen(function* storedRecipient() {
+    const sql = yield* PgClient.PgClient;
+    return yield* sql<{ readonly recipient_digest: string | null }>`select recipient_digest
             from commerce_customer_context.counterparty_invitation_claim_proofs
             where invitation_id = ${c.assessmentInput.invitationId}
               and proof_reference = ${c.assessmentInput.proofReference}`;
-        }).pipe(Effect.provide(w.admin));
-        const invitee = yield* CommerceAuthSha256.pipe(
-          Effect.flatMap((digest) =>
-            invitationRecipientDigest(digest, Redacted.make(c.secret), Redacted.make(INVITEE_ADDRESS)),
-          ),
-          Effect.provide(facts),
-        );
-        expect(recorded.map(({ recipient_digest }) => recipient_digest)).toStrictEqual([invitee]);
-        const handoffEligibility = yield* observed(w.handoffAsk('eligibility', handoff.prepare, inCompany));
-        const eligible = yield* w.received(PRIVACY_APP, handoffEligibility.token);
-        expect(yield* askEligibility(eligible, bound.bindingRef, bindPayload)).toMatchObject({ outcome: 'ALLOWED' });
+  }).pipe(Effect.provide(w.admin));
+  const invitee = yield* CommerceAuthSha256.pipe(
+    Effect.flatMap((digest) =>
+      invitationRecipientDigest(digest, Redacted.make(c.secret), Redacted.make(INVITEE_ADDRESS)),
+    ),
+    Effect.provide(facts),
+  );
+  expect(recorded.map(({ recipient_digest }) => recipient_digest)).toStrictEqual([invitee]);
+  const handoffEligibility = yield* observed(w.handoffAsk('eligibility', handoff.prepare, inCompany));
+  const eligible = yield* w.received(PRIVACY_APP, handoffEligibility.token);
+  expect(yield* askEligibility(eligible, bound.bindingRef, bindPayload)).toMatchObject({ outcome: 'ALLOWED' });
 
-        // #2380: a second Current invitation of the same company, to another person
-        const second = yield* c.invite(OTHER_INVITEE_ADDRESS);
-        const secondSubmit = yield* w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, {
-          ...w.workerSubject(second.source, SUBMIT_DECLARATION, INVITATION_SOURCE_REQUIREMENT.key),
-          legalEntityId: company,
-        });
-        const secondRun = (yield* w.received(COMMUNICATIONS_APP, secondSubmit.token)).authContextRef;
-        if (secondRun === undefined) {
-          return yield* Effect.die('The Shell issued no run reference');
-        }
-        const secondHandoff = yield* handoffOf(secondRun, company);
-        const releaseUnder = Effect.fn('L2.releaseUnder')(function* releaseIn(
-          asking: typeof handoff,
-          input: typeof CounterpartyInvitationReleaseRequestSchema.Type,
-          shell?: typeof w.unsignedConfiguration,
-        ) {
-          const signed = yield* observed(w.handoffAsk('invitationRelease', asking.prepare, inCompany, shell));
-          const principal = yield* w.received(CUSTOMER_CONTEXT_APP, signed.token);
-          return { answer: yield* releaseInvitation(principal, input), handoff: handoffOfWorkload(principal) };
-        });
-        const recipientDigestOf = (proofReference: string) =>
-          Effect.gen(function* storedDigest() {
-            const sql = yield* PgClient.PgClient;
-            return yield* sql<{ readonly recipient_digest: string | null }>`select recipient_digest
+  // #2380: a second Current invitation of the same company, to another person
+  const second = yield* c.invite(OTHER_INVITEE_ADDRESS);
+  const secondSubmit = yield* w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, {
+    ...w.workerSubject(second.source, SUBMIT_DECLARATION, INVITATION_SOURCE_REQUIREMENT.key),
+    legalEntityId: company,
+  });
+  const secondRun = (yield* w.received(COMMUNICATIONS_APP, secondSubmit.token)).authContextRef;
+  if (secondRun === undefined) {
+    return yield* Effect.die('The Shell issued no run reference');
+  }
+  const secondHandoff = yield* handoffOf(secondRun, company);
+  const releaseUnder = Effect.fn('L2.releaseUnder')(function* releaseIn(
+    asking: typeof handoff,
+    input: typeof CounterpartyInvitationReleaseRequestSchema.Type,
+    shell?: typeof w.unsignedConfiguration,
+  ) {
+    const signed = yield* observed(w.handoffAsk('invitationRelease', asking.prepare, inCompany, shell));
+    const principal = yield* w.received(CUSTOMER_CONTEXT_APP, signed.token);
+    return { answer: yield* releaseInvitation(principal, input), handoff: handoffOfWorkload(principal) };
+  });
+  const recipientDigestOf = (proofReference: string) =>
+    Effect.gen(function* storedDigest() {
+      const sql = yield* PgClient.PgClient;
+      return yield* sql<{ readonly recipient_digest: string | null }>`select recipient_digest
               from commerce_customer_context.counterparty_invitation_claim_proofs
               where proof_reference = ${proofReference}`;
-          }).pipe(
-            Effect.provide(w.admin),
-            Effect.map((rows) => rows.map(({ recipient_digest }) => recipient_digest)),
-          );
-        const mismatch = { kind: 'REFUSED', reason: 'BINDING_MISMATCH' };
-        const own = c.releaseInputFor(handoff.intentId);
-        const others = second.releaseInputFor(handoff.intentId);
-        // the Shell signs what Core recorded of the handoff; what the caller asks for changes nothing of it
-        expect(handoffOfWorkload(releaser)).toEqual({
-          intentId: handoff.intentId,
-          issueActionInvocationId: c.assessmentInput.issueActionInvocationId,
-          proofReference: c.assessmentInput.proofReference,
-        });
-        for (const [why, asking, input] of [
-          ['the complete other invitation', handoff, others],
-          [
-            'the first invitation from the handoff of the second',
-            secondHandoff,
-            c.releaseInputFor(secondHandoff.intentId),
-          ],
-          [
-            'the other proof',
-            handoff,
-            { ...own, contactProofReference: others.proofReference, proofReference: others.proofReference },
-          ],
-          ['the other issuing operation', handoff, { ...own, issueActionInvocationId: others.issueActionInvocationId }],
-          ['the intent of the other handoff', handoff, c.releaseInputFor(secondHandoff.intentId)],
-        ] as const) {
-          expect([why, (yield* releaseUnder(asking, input)).answer]).toEqual([why, mismatch]);
-        }
-        // nothing was opened for the second invitation: no recipient is recorded until its own handoff releases it
-        expect(yield* recipientDigestOf(second.assessmentInput.proofReference)).toEqual([null]);
-        const secondRelease = yield* releaseUnder(secondHandoff, second.releaseInputFor(secondHandoff.intentId));
-        if (secondRelease.answer.kind !== 'RELEASED') {
-          return yield* Effect.die('The second Current proof was not released');
-        }
-        expect(Redacted.value(secondRelease.answer.endpoint)).toBe(OTHER_INVITEE_ADDRESS);
-        expect(Redacted.value(secondRelease.answer.claimLink)).toContain(encodeURIComponent(second.secret));
-        expect((yield* releaseUnder(handoff, own)).answer.kind).toBe('RELEASED');
-        // only the release carries the trace: not the other handoff asks, and not the owner's follow-up to Party Registry
-        for (const [name, audience] of [
-          ['invitationAssessment', CUSTOMER_CONTEXT_APP],
-          ['eligibility', PRIVACY_APP],
-        ] as const) {
-          const asked = yield* w.handoffAsk(name, handoff.prepare, inCompany);
-          expect([name, handoffOfWorkload(yield* w.received(audience, asked.token))]).toEqual([name, undefined]);
-        }
-        expect(partyAsked.filter((asked) => handoffOfWorkload(asked) !== undefined)).toEqual([]);
-        // rollout: a Shell that does not sign yet states nothing and breaks no release, but closes no swap either
-        const unsigned = yield* releaseUnder(handoff, own, w.unsignedConfiguration);
-        expect([unsigned.answer.kind, unsigned.handoff]).toEqual(['RELEASED', undefined]);
-        expect((yield* releaseUnder(handoff, others, w.unsignedConfiguration)).answer.kind).toBe('RELEASED');
+    }).pipe(
+      Effect.provide(w.admin),
+      Effect.map((rows) => rows.map(({ recipient_digest }) => recipient_digest)),
+    );
+  const mismatch = { kind: 'REFUSED', reason: 'BINDING_MISMATCH' };
+  const own = c.releaseInputFor(handoff.intentId);
+  const others = second.releaseInputFor(handoff.intentId);
+  // the Shell signs what Core recorded of the handoff; what the caller asks for changes nothing of it
+  expect(handoffOfWorkload(releaser)).toEqual({
+    intentId: handoff.intentId,
+    issueActionInvocationId: c.assessmentInput.issueActionInvocationId,
+    proofReference: c.assessmentInput.proofReference,
+  });
+  for (const [why, asking, input] of [
+    ['the complete other invitation', handoff, others],
+    ['the first invitation from the handoff of the second', secondHandoff, c.releaseInputFor(secondHandoff.intentId)],
+    [
+      'the other proof',
+      handoff,
+      { ...own, contactProofReference: others.proofReference, proofReference: others.proofReference },
+    ],
+    ['the other issuing operation', handoff, { ...own, issueActionInvocationId: others.issueActionInvocationId }],
+    ['the intent of the other handoff', handoff, c.releaseInputFor(secondHandoff.intentId)],
+  ] as const) {
+    expect([why, (yield* releaseUnder(asking, input)).answer]).toEqual([why, mismatch]);
+  }
+  // nothing was opened for the second invitation: no recipient is recorded until its own handoff releases it
+  expect(yield* recipientDigestOf(second.assessmentInput.proofReference)).toEqual([null]);
+  const secondRelease = yield* releaseUnder(secondHandoff, second.releaseInputFor(secondHandoff.intentId));
+  if (secondRelease.answer.kind !== 'RELEASED') {
+    return yield* Effect.die('The second Current proof was not released');
+  }
+  expect(Redacted.value(secondRelease.answer.endpoint)).toBe(OTHER_INVITEE_ADDRESS);
+  expect(Redacted.value(secondRelease.answer.claimLink)).toContain(encodeURIComponent(second.secret));
+  expect((yield* releaseUnder(handoff, own)).answer.kind).toBe('RELEASED');
+  // only the release carries the trace: not the other handoff asks, and not the owner's follow-up to Party Registry
+  for (const [name, audience] of [
+    ['invitationAssessment', CUSTOMER_CONTEXT_APP],
+    ['eligibility', PRIVACY_APP],
+  ] as const) {
+    const asked = yield* w.handoffAsk(name, handoff.prepare, inCompany);
+    expect([name, handoffOfWorkload(yield* w.received(audience, asked.token))]).toEqual([name, undefined]);
+  }
+  expect(partyAsked.filter((asked) => handoffOfWorkload(asked) !== undefined)).toEqual([]);
+  // rollout: a Shell that does not sign yet states nothing and breaks no release, but closes no swap either
+  const unsigned = yield* releaseUnder(handoff, own, w.unsignedConfiguration);
+  expect([unsigned.answer.kind, unsigned.handoff]).toEqual(['RELEASED', undefined]);
+  expect((yield* releaseUnder(handoff, others, w.unsignedConfiguration)).answer.kind).toBe('RELEASED');
 
-        // refusals of the handoff hop: another company, Tenant, worker, caller, route, and an intent of another source
-        const names = ['invitationAssessment', 'invitationRelease', 'eligibility'] as const;
-        const unrelatedSource = yield* handoffOf(
-          `job:${PORTAL_AUTH_SOURCE_WORKER_KEY}:run:${w.claimed.source.deliveryId}`,
-          company,
-        );
-        const unprovenRun = yield* handoffOf(`job:${PORTAL_AUTH_SOURCE_WORKER_KEY}:run:${randomUUID()}`, company);
-        const otherNamed = yield* handoffOf(submitter.authContextRef, c.otherCompany);
-        for (const name of names) {
-          yield* refusedByShell(
-            `${name}: another company`,
-            w.handoffAsk(name, handoff.prepare, { legalEntityId: c.otherCompany }),
-          );
-          yield* refusedByShell(
-            `${name}: a relayed message claiming another company`,
-            w.handoffAsk(name, otherNamed.prepare, { legalEntityId: c.otherCompany }),
-          );
-          yield* refusedByShell(
-            `${name}: another Tenant`,
-            w.handoffAsk(name, handoff.prepare, { ...inCompany, tenantId: randomUUID() }),
-          );
-          yield* refusedByShell(`${name}: the reconcile worker`, w.handoffAsk(name, handoff.reconcile, inCompany));
-          yield* refusedByShell(
-            `${name}: an intent another source submitted`,
-            w.handoffAsk(name, unrelatedSource.prepare, inCompany),
-          );
-          yield* refusedByShell(
-            `${name}: an intent no source delivery submitted`,
-            w.handoffAsk(name, unprovenRun.prepare, inCompany),
-          );
-        }
-        yield* refusedByShell(
-          'another calling module',
-          w.issue(CUSTOMER_CONTEXT_APP, CUSTOMER_CONTEXT_APP, {
-            ...w.workerSubject(handoff.prepare, OWNER_CALLS.invitationRelease.declarationKey),
-            legalEntityId: company,
-          }),
-        );
-        yield* refusedByShell(
-          'a Portal Auth release in a company',
-          w.handoffAsk('release', handoff.prepare, inCompany),
-        );
-        yield* refusedByShell(
-          'a Portal Auth assessment in a company',
-          w.handoffAsk('assessment', handoff.prepare, inCompany),
-        );
+  // refusals of the handoff hop: another company, Tenant, worker, caller, route, and an intent of another source
+  const names = ['invitationAssessment', 'invitationRelease', 'eligibility'] as const;
+  const unrelatedSource = yield* handoffOf(
+    `job:${PORTAL_AUTH_SOURCE_WORKER_KEY}:run:${w.claimed.source.deliveryId}`,
+    company,
+  );
+  const unprovenRun = yield* handoffOf(`job:${PORTAL_AUTH_SOURCE_WORKER_KEY}:run:${randomUUID()}`, company);
+  const otherNamed = yield* handoffOf(submitter.authContextRef, c.otherCompany);
+  for (const name of names) {
+    yield* refusedByShell(
+      `${name}: another company`,
+      w.handoffAsk(name, handoff.prepare, { legalEntityId: c.otherCompany }),
+    );
+    yield* refusedByShell(
+      `${name}: a relayed message claiming another company`,
+      w.handoffAsk(name, otherNamed.prepare, { legalEntityId: c.otherCompany }),
+    );
+    yield* refusedByShell(
+      `${name}: another Tenant`,
+      w.handoffAsk(name, handoff.prepare, { ...inCompany, tenantId: randomUUID() }),
+    );
+    yield* refusedByShell(`${name}: the reconcile worker`, w.handoffAsk(name, handoff.reconcile, inCompany));
+    yield* refusedByShell(
+      `${name}: an intent another source submitted`,
+      w.handoffAsk(name, unrelatedSource.prepare, inCompany),
+    );
+    yield* refusedByShell(
+      `${name}: an intent no source delivery submitted`,
+      w.handoffAsk(name, unprovenRun.prepare, inCompany),
+    );
+  }
+  yield* refusedByShell(
+    'another calling module',
+    w.issue(CUSTOMER_CONTEXT_APP, CUSTOMER_CONTEXT_APP, {
+      ...w.workerSubject(handoff.prepare, OWNER_CALLS.invitationRelease.declarationKey),
+      legalEntityId: company,
+    }),
+  );
+  yield* refusedByShell('a Portal Auth release in a company', w.handoffAsk('release', handoff.prepare, inCompany));
+  yield* refusedByShell(
+    'a Portal Auth assessment in a company',
+    w.handoffAsk('assessment', handoff.prepare, inCompany),
+  );
 
-        // Party Registry answers only the invitation owner's registered call
-        const partyInput = Schema.decodeUnknownSync(ContactPointOriginalEmailRequestSchema)({
-          contactPointRef: {
-            moduleId: PARTY_MODULE,
-            resourceId: c.contactPointId,
-            resourceType: 'party.registry.party-contact-point',
-            tenantId: w.tenantId,
-          },
-          revision: 1,
-        });
-        expect(
-          yield* readParty(yield* w.directPartyRelay(), partyInput).pipe(Effect.asVoid, Effect.flip),
-        ).toMatchObject({
-          code: 'read_permission_denied',
-          reason: 'Only the registered invitation owner workload may read an original Contact Point address',
-        });
-        // another Customer Context Read's assertion, asked for a Portal Auth message, carries no original-address call
-        const otherIncoming = yield* w.handoffAsk('assessment', w.claimed.prepare);
-        yield* refusedByShell(
-          'a follow-up Customer Context does not declare for its incoming call',
-          w.issue(CUSTOMER_CONTEXT_APP, PARTY_APP, {
-            _tag: 'RegisteredAssertion',
-            declarationKey: PARTY_DECLARATION,
-            operationRequirementKey: INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS[ASSESSMENT_READ_KEY].key,
-            sourceAssertion: otherIncoming.token,
-          }),
-        );
+  // Party Registry answers only the invitation owner's registered call
+  const partyInput = yield* Schema.decodeUnknownEffect(ContactPointOriginalEmailRequestSchema)({
+    contactPointRef: {
+      moduleId: PARTY_MODULE,
+      resourceId: c.contactPointId,
+      resourceType: 'party.registry.party-contact-point',
+      tenantId: w.tenantId,
+    },
+    revision: 1,
+  });
+  expect(yield* readParty(yield* w.directPartyRelay(), partyInput).pipe(Effect.asVoid, Effect.flip)).toMatchObject({
+    code: 'read_permission_denied',
+    reason: 'Only the registered invitation owner workload may read an original Contact Point address',
+  });
+  // another Customer Context Read's assertion, asked for a Portal Auth message, carries no original-address call
+  const otherIncoming = yield* w.handoffAsk('assessment', w.claimed.prepare);
+  yield* refusedByShell(
+    'a follow-up Customer Context does not declare for its incoming call',
+    w.issue(CUSTOMER_CONTEXT_APP, PARTY_APP, {
+      _tag: 'RegisteredAssertion',
+      declarationKey: PARTY_DECLARATION,
+      operationRequirementKey: INVITATION_ORIGINAL_ADDRESS_REQUIREMENTS[ASSESSMENT_READ_KEY].key,
+      sourceAssertion: otherIncoming.token,
+    }),
+  );
 
-        // N4: the link Read is Customer Context's alone, whatever a principal holds
-        const linkInput = Schema.decodeUnknownSync(ContactPointCounterpartyLinkRequestSchema)({
-          contactPointRef: partyInput.contactPointRef,
-          counterpartyRef: {
-            moduleId: PARTY_MODULE,
-            resourceId: c.assessmentInput.counterpartyId,
-            resourceType: 'party.registry.counterparty',
-            tenantId: w.tenantId,
-          },
-        });
-        // The relay can select this company and holds the key. Only Party's caller check should refuse it.
-        expect(
-          yield* readLink(yield* w.directPartyRelay(inCompany), linkInput).pipe(Effect.asVoid, Effect.flip),
-        ).toMatchObject({
-          code: 'read_permission_denied',
-          reason: 'Only Customer Context may ask whether a Contact Point belongs to a Counterparty',
-        });
+  // N4: the link Read is Customer Context's alone, whatever a principal holds
+  const linkInput = yield* Schema.decodeUnknownEffect(ContactPointCounterpartyLinkRequestSchema)({
+    contactPointRef: partyInput.contactPointRef,
+    counterpartyRef: {
+      moduleId: PARTY_MODULE,
+      resourceId: c.assessmentInput.counterpartyId,
+      resourceType: 'party.registry.counterparty',
+      tenantId: w.tenantId,
+    },
+  });
+  // The relay can select this company and holds the key. Only Party's caller check should refuse it.
+  expect(
+    yield* readLink(yield* w.directPartyRelay(inCompany), linkInput).pipe(Effect.asVoid, Effect.flip),
+  ).toMatchObject({
+    code: 'read_permission_denied',
+    reason: 'Only Customer Context may ask whether a Contact Point belongs to a Counterparty',
+  });
 
-        // N1: the person leaves the company after the invitation was created, and nothing is released
-        const leave = (leaves: boolean) =>
-          Effect.gen(function* contactPersonOf() {
-            const sql = yield* PgClient.PgClient;
-            yield* sql`update party.party_relationships
+  // N1: the person leaves the company after the invitation was created, and nothing is released
+  const leave = (leaves: boolean) =>
+    Effect.gen(function* contactPersonOf() {
+      const sql = yield* PgClient.PgClient;
+      yield* sql`update party.party_relationships
               set valid_to = ${leaves ? sql`now() - interval '1 hour'` : null}
               where tenant_id = ${w.tenantId}::uuid and from_party_id = ${c.personId}::uuid`;
-          }).pipe(Effect.provide(w.admin));
-        yield* leave(true);
-        const untied = { kind: 'REFUSED', reason: 'CONTACT_NOT_TIED' };
-        const untiedRelease = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
-        expect(
-          yield* releaseInvitation(
-            yield* w.received(CUSTOMER_CONTEXT_APP, untiedRelease.token),
-            c.releaseInputFor(handoff.intentId),
-          ),
-        ).toEqual(untied);
-        const untiedAssessment = yield* observed(w.handoffAsk('invitationAssessment', handoff.prepare, inCompany));
-        expect(yield* assess(yield* w.received(CUSTOMER_CONTEXT_APP, untiedAssessment.token))).toEqual(untied);
-        // and still tied, it sends: the relationship back, the same invitation is released again
-        yield* leave(false);
-        const tiedAgain = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
-        expect(
-          yield* releaseInvitation(
-            yield* w.received(CUSTOMER_CONTEXT_APP, tiedAgain.token),
-            c.releaseInputFor(handoff.intentId),
-          ),
-        ).toMatchObject({
-          kind: 'RELEASED',
-        });
+    }).pipe(Effect.provide(w.admin));
+  yield* leave(true);
+  const untied = { kind: 'REFUSED', reason: 'CONTACT_NOT_TIED' };
+  const untiedRelease = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
+  expect(
+    yield* releaseInvitation(
+      yield* w.received(CUSTOMER_CONTEXT_APP, untiedRelease.token),
+      c.releaseInputFor(handoff.intentId),
+    ),
+  ).toEqual(untied);
+  const untiedAssessment = yield* observed(w.handoffAsk('invitationAssessment', handoff.prepare, inCompany));
+  expect(yield* assess(yield* w.received(CUSTOMER_CONTEXT_APP, untiedAssessment.token))).toEqual(untied);
+  // and still tied, it sends: the relationship back, the same invitation is released again
+  yield* leave(false);
+  const tiedAgain = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
+  expect(
+    yield* releaseInvitation(
+      yield* w.received(CUSTOMER_CONTEXT_APP, tiedAgain.token),
+      c.releaseInputFor(handoff.intentId),
+    ),
+  ).toMatchObject({
+    kind: 'RELEASED',
+  });
 
-        // a replaced revision is no longer the original address: refused for good, and no other address stands in
-        yield* Effect.gen(function* replaced() {
-          const sql = yield* PgClient.PgClient;
-          yield* sql`update party.party_contact_points set revision = 2 where contact_point_id = ${c.contactPointId}::uuid`;
-        }).pipe(Effect.provide(w.admin));
-        const again = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
-        const gone = { kind: 'REFUSED', reason: 'CONTACT_NOT_CURRENT' };
-        expect(
-          yield* releaseInvitation(
-            yield* w.received(CUSTOMER_CONTEXT_APP, again.token),
-            c.releaseInputFor(handoff.intentId),
-          ),
-        ).toEqual(gone);
-        const judged = yield* observed(w.handoffAsk('invitationAssessment', handoff.prepare, inCompany));
-        expect(yield* assess(yield* w.received(CUSTOMER_CONTEXT_APP, judged.token))).toEqual(gone);
+  // a replaced revision is no longer the original address: refused for good, and no other address stands in
+  yield* Effect.gen(function* replaced() {
+    const sql = yield* PgClient.PgClient;
+    yield* sql`update party.party_contact_points set revision = 2 where contact_point_id = ${c.contactPointId}::uuid`;
+  }).pipe(Effect.provide(w.admin));
+  const again = yield* observed(w.handoffAsk('invitationRelease', handoff.prepare, inCompany));
+  const gone = { kind: 'REFUSED', reason: 'CONTACT_NOT_CURRENT' };
+  expect(
+    yield* releaseInvitation(yield* w.received(CUSTOMER_CONTEXT_APP, again.token), c.releaseInputFor(handoff.intentId)),
+  ).toEqual(gone);
+  const judged = yield* observed(w.handoffAsk('invitationAssessment', handoff.prepare, inCompany));
+  expect(yield* assess(yield* w.received(CUSTOMER_CONTEXT_APP, judged.token))).toEqual(gone);
 
-        // Privacy's withdrawal is per invitation: the withdrawn one stays refused, a new invitation starts without it
-        // (LABELLED: the withdrawal is written as Privacy's withdraw Action records it)
-        yield* Effect.gen(function* withdrawn() {
-          const sql = yield* PgClient.PgClient;
-          yield* sql`update privacy.pre_verification_bindings set status = 'WITHDRAWN', revision = revision + 1,
+  // Privacy's withdrawal is per invitation: the withdrawn one stays refused, a new invitation starts without it
+  // (LABELLED: the withdrawal is written as Privacy's withdraw Action records it)
+  yield* Effect.gen(function* withdrawn() {
+    const sql = yield* PgClient.PgClient;
+    yield* sql`update privacy.pre_verification_bindings set status = 'WITHDRAWN', revision = revision + 1,
             binding_record = binding_record || jsonb_build_object('status', 'WITHDRAWN', 'revision', (binding_record->>'revision')::int + 1,
               'withdrawal', jsonb_build_object('evidenceRef', 'fictional-objection', 'withdrawnAt', binding_record->>'updatedAt', 'withdrawnBy', ${w.adminPrincipal}::text))
             where binding_id = ${bound.bindingRef}::uuid`;
-        }).pipe(Effect.provide(w.admin));
-        const after = yield* w.handoffAsk('eligibility', handoff.prepare, inCompany);
-        expect(
-          yield* askEligibility(yield* w.received(PRIVACY_APP, after.token), bound.bindingRef, bindPayload),
-        ).toMatchObject({ eligibility: { outcome: 'NOT_ALLOWED' } });
-        const newInvitation = {
-          ...bindPayload,
-          source: { ...bindPayload.source, resourceId: randomUUID() },
-        };
-        const rebound = yield* bind(newInvitation);
-        expect([rebound.status, rebound.bindingRef === bound.bindingRef]).toEqual(['ACTIVE', false]);
+  }).pipe(Effect.provide(w.admin));
+  const after = yield* w.handoffAsk('eligibility', handoff.prepare, inCompany);
+  expect(
+    yield* askEligibility(yield* w.received(PRIVACY_APP, after.token), bound.bindingRef, bindPayload),
+  ).toMatchObject({ eligibility: { outcome: 'NOT_ALLOWED' } });
+  const newInvitation = {
+    ...bindPayload,
+    source: { ...bindPayload.source, resourceId: randomUUID() },
+  };
+  const rebound = yield* bind(newInvitation);
+  expect([rebound.status, rebound.bindingRef === bound.bindingRef]).toEqual(['ACTIVE', false]);
 
-        // the claim secret, the link and the address: in no row of Core, the invitation owner or Privacy, in no log or span
-        const stored = yield* Effect.gen(function* rows() {
-          const sql = yield* PgClient.PgClient;
-          const tables = yield* sql<{ readonly name: string; readonly schema: string }>`
+  // the claim secret, the link and the address: in no row of Core, the invitation owner or Privacy, in no log or span
+  const stored = yield* Effect.gen(function* rows() {
+    const sql = yield* PgClient.PgClient;
+    const tables = yield* sql<{ readonly name: string; readonly schema: string }>`
             select table_schema as schema, table_name as name from information_schema.columns
             where table_schema in ('core', 'commerce_customer_context', 'privacy') and column_name = 'tenant_id'
             order by 1, 2`;
-          const found = yield* Effect.forEach(
-            tables,
-            ({ name, schema }) =>
-              sql.unsafe<{ readonly stored: string }>(
-                `select coalesce(json_agg(row_to_json(t))::text, '') as stored from "${schema}"."${name}" t where t.tenant_id = '${w.tenantId}'`,
-              ),
-            { concurrency: 1 },
-          );
-          return found
-            .flat()
-            .map((row) => row.stored)
-            .join('\n');
-        }).pipe(Effect.provide(w.admin));
-        const traced = spans.map((span) => `${exportedOf(span)}${endOf(span)}`).join('\n');
-        const ownerTraced = ownerSpans.map((span) => exportedOf(span)).join('\n');
-        // the scan reads what the chain really wrote, logged and traced
-        expect(stored).toContain(c.subject.resourceId);
-        expect(stored).toContain('counterparty-invitation-release');
-        expect(stored).toContain('contact-point-original-email');
-        expect(stored).toContain(c.contactPointId);
-        expect(traced).toContain('CounterpartyInvitationOwnerAnswers.release');
-        expect(traced).toContain('CounterpartyInvitationMessageFacts');
-        expect(logged.join('\n')).toContain(CAPTURE_MARKER);
-        expect(ownerTraced).toContain('PartyContactPointPersistenceService.findPartyContactPointRecord');
-        for (const secret of [
-          c.secret,
-          encodeURIComponent(c.secret),
-          second.secret,
-          encodeURIComponent(second.secret),
-          CLAIM_PAGE,
-          INVITEE_ADDRESS,
-          OTHER_INVITEE_ADDRESS,
-        ]) {
-          expect(stored).not.toContain(secret);
-          expect(traced).not.toContain(secret);
-          expect(ownerTraced).not.toContain(secret);
-          expect(logged.join('\n')).not.toContain(secret);
-        }
-        return yield* Effect.void;
-      }).pipe(Effect.scoped, Effect.provide(platform)),
-    600_000,
-  );
+    const found = yield* Effect.forEach(
+      tables,
+      ({ name, schema }) =>
+        sql.unsafe<{ readonly stored: string }>(
+          `select coalesce(json_agg(row_to_json(t))::text, '') as stored from "${schema}"."${name}" t where t.tenant_id = '${w.tenantId}'`,
+        ),
+      { concurrency: 1 },
+    );
+    return found
+      .flat()
+      .map((row) => row.stored)
+      .join('\n');
+  }).pipe(Effect.provide(w.admin));
+  const traced = spans.map((span) => `${exportedOf(span)}${endOf(span)}`).join('\n');
+  const ownerTraced = ownerSpans.map((span) => exportedOf(span)).join('\n');
+  // the scan reads what the chain really wrote, logged and traced
+  expect(stored).toContain(c.subject.resourceId);
+  expect(stored).toContain('counterparty-invitation-release');
+  expect(stored).toContain('contact-point-original-email');
+  expect(stored).toContain(c.contactPointId);
+  expect(traced).toContain('CounterpartyInvitationOwnerAnswers.release');
+  expect(traced).toContain('CounterpartyInvitationMessageFacts');
+  expect(logged.join('\n')).toContain(CAPTURE_MARKER);
+  expect(ownerTraced).toContain('PartyContactPointPersistenceService.findPartyContactPointRecord');
+  for (const secret of [
+    c.secret,
+    encodeURIComponent(c.secret),
+    second.secret,
+    encodeURIComponent(second.secret),
+    CLAIM_PAGE,
+    INVITEE_ADDRESS,
+    OTHER_INVITEE_ADDRESS,
+  ]) {
+    expect(stored).not.toContain(secret);
+    expect(traced).not.toContain(secret);
+    expect(ownerTraced).not.toContain(secret);
+    expect(logged.join('\n')).not.toContain(secret);
+  }
+  return yield* Effect.void;
+});
 
-  it.live(
-    '#1405 INV-COM-12: the outcome observer reads the outcome feed for the invitation company only, in its own observation delivery',
-    () =>
-      Effect.gen(function* outcomeObserver() {
-        const c = yield* invitationChain;
-        const { w } = c;
-        const company = w.legalEntityId;
-        /** The relay Action's debt-free observation message of one reference, claimed by the outcome observer. */
-        const observationOf = (relayed: Schema.Json, topic: string = OBSERVATION_REQUESTED_TOPIC) =>
-          Effect.gen(function* observationDelivery() {
-            const relay = yield* w.invocation(w.invitationRelay, INVITATION_RELAY_ACTION);
-            const message = yield* w.record({
-              origin: relay,
-              payload: { delivery: relayed },
-              subject: c.subject,
-              topic,
-            });
-            return yield* w.deliver(message, CUSTOMER_CONTEXT_APP, INVITATION_OUTCOME_WORKER_KEY);
-          }).pipe(Effect.provide(w.admin));
-        const outcomeAsk = (
-          delivery: Effect.Success<ReturnType<typeof observationOf>>,
-          extra: Record<string, string> = {},
-        ) => ({
-          ...w.workerSubject(delivery, OUTCOME_FEED_DECLARATION, INVITATION_OUTCOME_REQUIREMENT.key),
-          legalEntityId: company,
-          ...extra,
-        });
+it.layer(platform, { excludeTestServices: true })(
+  'The company invitation chain (#1405, owner decision OD-5 option B)',
+  (suite) => {
+    suite.effect(
+      'issues exactly the reviewed company calls for the company that issued the invitation, and the owners answer them',
+      () => invitationCompanyChainScenario,
+      600_000,
+    );
 
-        const observed = yield* observationOf(c.delivery);
-        const asked = yield* w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, outcomeAsk(observed));
-        const asker = yield* w.received(COMMUNICATIONS_APP, asked.token);
-        expect([companyOf(asker), asker.principalId]).toEqual([company, w.sourceSystem]);
-
-        yield* refusedByShell(
-          'another company',
-          w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, outcomeAsk(observed, { legalEntityId: c.otherCompany })),
-        );
-        yield* refusedByShell(
-          'the outcome observer submitting a request',
-          w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, {
-            ...w.workerSubject(observed, SUBMIT_DECLARATION, INVITATION_OUTCOME_REQUIREMENT.key),
+    suite.effect(
+      '#1405 INV-COM-12: the outcome observer reads the outcome feed for the invitation company only, in its own observation delivery',
+      () =>
+        Effect.gen(function* outcomeObserver() {
+          const c = yield* invitationChain;
+          const { w } = c;
+          const company = w.legalEntityId;
+          /** The relay Action's debt-free observation message of one reference, claimed by the outcome observer. */
+          const observationOf = (relayed: Schema.Json, topic: string = OBSERVATION_REQUESTED_TOPIC) =>
+            Effect.gen(function* observationDelivery() {
+              const relay = yield* w.invocation(w.invitationRelay, INVITATION_RELAY_ACTION);
+              const message = yield* w.record({
+                origin: relay,
+                payload: { delivery: relayed },
+                subject: c.subject,
+                topic,
+              });
+              return yield* w.deliver(message, CUSTOMER_CONTEXT_APP, INVITATION_OUTCOME_WORKER_KEY);
+            }).pipe(Effect.provide(w.admin));
+          const outcomeAsk = (
+            delivery: Effect.Success<ReturnType<typeof observationOf>>,
+            extra: Record<string, string> = {},
+          ) => ({
+            ...w.workerSubject(delivery, OUTCOME_FEED_DECLARATION, INVITATION_OUTCOME_REQUIREMENT.key),
             legalEntityId: company,
-          }),
-        );
-        // the request message holds completion debt and belongs to the source worker: a delivery of it to the observer
-        // proves nothing, and neither does the source worker's own delivery
-        yield* refusedByShell(
-          'the request message delivered to the observer',
-          w.issue(
-            CUSTOMER_CONTEXT_APP,
-            COMMUNICATIONS_APP,
-            outcomeAsk(yield* observationOf(c.delivery, COMMUNICATION_REQUESTED_TOPIC)),
-          ),
-        );
-        yield* refusedByShell(
-          'the source worker reading the outcome feed',
-          w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, outcomeAsk(c.source)),
-        );
-        // a relayed reference is only a claim: the company Core recorded on the issuing Action decides
-        const forged = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(c.delivery);
-        for (const [why, relayed, named] of [
-          ['an observation claiming another company', { ...forged, legalEntityId: c.otherCompany }, c.otherCompany],
-          ['an observation naming another proof', { ...forged, proofReference: randomUUID() }, company],
-          ['an observation naming an unknown issue', { ...forged, issueActionInvocationId: randomUUID() }, company],
-        ] as const) {
-          const claimed = yield* observationOf(relayed);
-          yield* refusedByShell(
-            why,
-            w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, outcomeAsk(claimed, { legalEntityId: named })),
-          );
-        }
-        return yield* Effect.void;
-      }).pipe(Effect.scoped, Effect.provide(platform)),
-    600_000,
-  );
-});
+            ...extra,
+          });
 
-describe('The deployed Communications handoff has no Catalog document call', () => {
-  it.live(
-    'the Shell refuses the undeclared Catalog disclosure even for a genuine prepare delivery',
-    () =>
-      Effect.gen(function* disclosure() {
-        const w = yield* world;
-        expect(
-          yield* issuanceOf(
+          const observed = yield* observationOf(c.delivery);
+          const asked = yield* w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, outcomeAsk(observed));
+          const asker = yield* w.received(COMMUNICATIONS_APP, asked.token);
+          expect([companyOf(asker), asker.principalId]).toEqual([company, w.sourceSystem]);
+
+          yield* refusedByShell(
+            'another company',
+            w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, outcomeAsk(observed, { legalEntityId: c.otherCompany })),
+          );
+          yield* refusedByShell(
+            'the outcome observer submitting a request',
+            w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, {
+              ...w.workerSubject(observed, SUBMIT_DECLARATION, INVITATION_OUTCOME_REQUIREMENT.key),
+              legalEntityId: company,
+            }),
+          );
+          // the request message holds completion debt and belongs to the source worker: a delivery of it to the observer
+          // proves nothing, and neither does the source worker's own delivery
+          yield* refusedByShell(
+            'the request message delivered to the observer',
             w.issue(
+              CUSTOMER_CONTEXT_APP,
               COMMUNICATIONS_APP,
-              CATALOG_APP,
-              w.workerSubject(w.claimed.prepare, 'commerce.catalog.catalog-document-disclosure.read'),
+              outcomeAsk(yield* observationOf(c.delivery, COMMUNICATION_REQUESTED_TOPIC)),
             ),
-          ),
-        ).not.toBe('issued');
-      }).pipe(Effect.scoped, Effect.provide(platform)),
-    600_000,
-  );
-});
+          );
+          yield* refusedByShell(
+            'the source worker reading the outcome feed',
+            w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, outcomeAsk(c.source)),
+          );
+          // a relayed reference is only a claim: the company Core recorded on the issuing Action decides
+          const forged = yield* Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Json))(c.delivery);
+          for (const [why, relayed, named] of [
+            ['an observation claiming another company', { ...forged, legalEntityId: c.otherCompany }, c.otherCompany],
+            ['an observation naming another proof', { ...forged, proofReference: randomUUID() }, company],
+            ['an observation naming an unknown issue', { ...forged, issueActionInvocationId: randomUUID() }, company],
+          ] as const) {
+            const claimed = yield* observationOf(relayed);
+            yield* refusedByShell(
+              why,
+              w.issue(CUSTOMER_CONTEXT_APP, COMMUNICATIONS_APP, outcomeAsk(claimed, { legalEntityId: named })),
+            );
+          }
+          return yield* Effect.void;
+        }),
+      600_000,
+    );
+  },
+);
+
+it.layer(platform, { excludeTestServices: true })(
+  'The deployed Communications handoff has no Catalog document call',
+  (suite) => {
+    suite.effect(
+      'the Shell refuses the undeclared Catalog disclosure even for a genuine prepare delivery',
+      () =>
+        Effect.gen(function* disclosure() {
+          const w = yield* world;
+          expect(
+            yield* issuanceOf(
+              w.issue(
+                COMMUNICATIONS_APP,
+                CATALOG_APP,
+                w.workerSubject(w.claimed.prepare, 'commerce.catalog.catalog-document-disclosure.read'),
+              ),
+            ),
+          ).not.toBe('issued');
+        }),
+      600_000,
+    );
+  },
+);

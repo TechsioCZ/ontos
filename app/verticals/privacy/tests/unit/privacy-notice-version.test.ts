@@ -1,5 +1,5 @@
 import { NodeCrypto } from '@effect/platform-node';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { Effect, Option, Schema } from 'effect';
 
 import { makeInMemoryPrivacyNoticeVersionCatalog } from '../../src/domain/privacy-notice-version-catalog.ts';
@@ -26,7 +26,7 @@ const input = {
   wording: 'Informace o zpracování osobních údajů.',
 };
 
-describe('Privacy Notice Version catalog', () => {
+it.layer(NodeCrypto.layer)('Privacy Notice Version catalog', (suite) => {
   it('rejects malformed calendar instants at Notice Create input without relying on an end or previous version', () => {
     for (const invalid of [
       '2026-02-30T10:00:00Z',
@@ -114,7 +114,7 @@ describe('Privacy Notice Version catalog', () => {
     }
   });
 
-  it.effect('creates an addressable immutable version with exact content identity and scope', () =>
+  suite.effect('creates an addressable immutable version with exact content identity and scope', () =>
     Effect.gen(function* createsNoticeVersion() {
       const catalog = yield* makeInMemoryPrivacyNoticeVersionCatalog();
       const version = yield* catalog.create(tenantId, input);
@@ -122,10 +122,10 @@ describe('Privacy Notice Version catalog', () => {
       expect(version.language).toBe('cs-CZ');
       expect(version.contentIdentity).toBe('sha256:notice-v1');
       expect(version.applicableScope).toEqual(scope);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('keeps V1 historical after creating an independent V2 artifact-backed version', () =>
+  suite.effect('keeps V1 historical after creating an independent V2 artifact-backed version', () =>
     Effect.gen(function* preservesHistoricalVersion() {
       const catalog = yield* makeInMemoryPrivacyNoticeVersionCatalog();
       const first = yield* catalog.create(tenantId, input);
@@ -143,14 +143,14 @@ describe('Privacy Notice Version catalog', () => {
         expect(historical.value.wording).toBe(input.wording);
         expect(historical.value.evidenceArtifactRef).toBeNull();
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects a version with neither historical wording nor an artifact reference', () =>
+  suite.effect('rejects a version with neither historical wording nor an artifact reference', () =>
     Effect.gen(function* rejectsMissingContent() {
       const catalog = yield* makeInMemoryPrivacyNoticeVersionCatalog();
       const error = yield* Effect.flip(catalog.create(tenantId, { ...input, wording: null }));
       expect(error).toBeInstanceOf(InvalidPrivacyNoticeContent);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

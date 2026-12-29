@@ -7,7 +7,6 @@ import { SecureRandom } from 'effect/crypto';
 import { CommerceAuthSha256 } from '../../src/portal-auth/sha256.ts';
 import { expect, it } from 'effect-rstest';
 import { decodeJwt } from 'jose';
-import type { Scope } from 'effect';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 
 import { makeCommercePortalAuthDatabase } from '../../src/portal-auth/persistence/portal-auth-database.ts';
@@ -144,7 +143,7 @@ const cleanupRecoveryFixture = (fixture: RecoveryFixture) =>
 
 const makeRecoveryFixture = Effect.fn('CommercePortalAuthRecoveryIntegration.makeFixture')(function* makeFixture(
   caseName: string,
-): Effect.fn.Return<RecoveryFixture, unknown, Scope.Scope> {
+) {
   const connectionString = yield* DATABASE_URL;
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(connectionString),
@@ -186,14 +185,12 @@ const makeRecoveryFixture = Effect.fn('CommercePortalAuthRecoveryIntegration.mak
     emailDelivery,
   });
   const signUpHeaders = { origin: ORIGIN, 'x-forwarded-for': ip };
-  yield* Effect.tryPromise({
-    catch: (cause) => cause,
-    try: () =>
-      auth.api.signUpEmail({
-        body: { email, name: 'Recovery integration fixture', password },
-        headers: signUpHeaders,
-      }),
-  });
+  yield* Effect.tryPromise(() =>
+    auth.api.signUpEmail({
+      body: { email, name: 'Recovery integration fixture', password },
+      headers: signUpHeaders,
+    }),
+  );
   yield* Effect.promise(
     async () => await auth.api.sendVerificationEmail({ body: { email }, headers: signUpHeaders, returnHeaders: true }),
   );
@@ -261,7 +258,7 @@ const transportContext = Context.makeUnsafe<unknown>(new Map());
 const makeRecoveryRuntime = Effect.fn('CommercePortalAuthRecoveryIntegration.makeRuntime')(function* makeRuntime(
   fixture: RecoveryFixture,
   store: CommercePortalAuthRecoveryStore,
-): Effect.fn.Return<ReturnType<typeof HttpRouter.toWebHandler>, unknown, Scope.Scope> {
+) {
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(yield* DATABASE_URL),
     COMMERCE_PORTAL_AUTH_SECRET: SECRET,
@@ -313,12 +310,11 @@ it.effect('keeps a Better Auth reset token bound to the original provider subjec
   const provider = makeCommercePortalAuthRecoveryProvider(auth);
 
   return Effect.gen(function* immutableResetLifecycle() {
-    yield* Effect.tryPromise({
-      catch: (cause) => cause,
-      try: auth.api.signUpEmail.bind(auth.api, {
+    yield* Effect.tryPromise(
+      auth.api.signUpEmail.bind(auth.api, {
         body: { email: EMAIL, name: 'Original recovery user', password: ORIGINAL_PASSWORD },
       }),
-    });
+    );
     const requested = yield* provider.requestPasswordReset({ body: { email: EMAIL } });
     expect(requested.status).toBe(true);
     if (resetToken === null) {
@@ -327,12 +323,11 @@ it.effect('keeps a Better Auth reset token bound to the original provider subjec
 
     database.user.splice(0, 1);
     database.account.splice(0, 1);
-    yield* Effect.tryPromise({
-      catch: (cause) => cause,
-      try: auth.api.signUpEmail.bind(auth.api, {
+    yield* Effect.tryPromise(
+      auth.api.signUpEmail.bind(auth.api, {
         body: { email: EMAIL, name: 'Replacement recovery user', password: REPLACEMENT_PASSWORD },
       }),
-    });
+    );
 
     const reset = yield* Effect.result(
       provider.resetPassword({
@@ -361,14 +356,12 @@ it.live('verifies the generated email link through the typed owner route and the
       expect(link.origin).toBe(ORIGIN);
       expect(link.pathname).toBe(`${COMMERCE_PORTAL_AUTH_PUBLIC_BASE_PATH}/verify-email`);
       const signIn = () =>
-        Effect.tryPromise({
-          catch: (cause) => cause,
-          try: () =>
-            fixture.auth.api.signInEmail({
-              body: { email: fixture.email, password: fixture.password },
-              headers: { origin: ORIGIN },
-            }),
-        });
+        Effect.tryPromise(() =>
+          fixture.auth.api.signInEmail({
+            body: { email: fixture.email, password: fixture.password },
+            headers: { origin: ORIGIN },
+          }),
+        );
       expect(Result.isFailure(yield* Effect.result(signIn()))).toBe(true);
 
       // The storefront forwards the public mail link to the owner's internal typed API path;
@@ -569,14 +562,12 @@ it.live('proves PostgreSQL password recovery revokes the original user sessions'
       yield* registerFixtureVerificationToken(fixture);
       yield* fixture.recovery.verifyEmail({ token: fixture.verificationToken });
 
-      yield* Effect.tryPromise({
-        catch: (cause) => cause,
-        try: () =>
-          fixture.auth.api.signInEmail({
-            body: { email: fixture.email, password: fixture.password },
-            headers: { origin: ORIGIN, 'x-forwarded-for': fixture.ip },
-          }),
-      });
+      yield* Effect.tryPromise(() =>
+        fixture.auth.api.signInEmail({
+          body: { email: fixture.email, password: fixture.password },
+          headers: { origin: ORIGIN, 'x-forwarded-for': fixture.ip },
+        }),
+      );
       const sessionsBefore = yield* fixture.database.executor
         .select({ id: session.id })
         .from(session)
@@ -646,18 +637,16 @@ it.live(
         const fixture = yield* makeRecoveryFixture('subject-reuse');
         yield* registerFixtureVerificationToken(fixture);
         yield* fixture.database.executor.delete(user).where(eq(user.id, fixture.userId));
-        yield* Effect.tryPromise({
-          catch: (cause) => cause,
-          try: () =>
-            fixture.auth.api.signUpEmail({
-              body: {
-                email: fixture.email,
-                name: 'Replacement recovery fixture',
-                password: fixture.password,
-              },
-              headers: { origin: ORIGIN, 'x-forwarded-for': fixture.ip },
-            }),
-        });
+        yield* Effect.tryPromise(() =>
+          fixture.auth.api.signUpEmail({
+            body: {
+              email: fixture.email,
+              name: 'Replacement recovery fixture',
+              password: fixture.password,
+            },
+            headers: { origin: ORIGIN, 'x-forwarded-for': fixture.ip },
+          }),
+        );
         const replacementUsers = yield* fixture.database.executor
           .select({ emailVerified: user.emailVerified, id: user.id })
           .from(user)
@@ -750,14 +739,12 @@ it.live(
           .limit(1);
         expect(usersAfter).toStrictEqual(usersBefore.map((row) => ({ ...row, email: supersededEmail })));
         const signIn = yield* Effect.result(
-          Effect.tryPromise({
-            catch: (cause) => cause,
-            try: () =>
-              fixture.auth.api.signInEmail({
-                body: { email: supersededEmail, password: fixture.password },
-                headers: { origin: ORIGIN, 'x-forwarded-for': fixture.ip },
-              }),
-          }),
+          Effect.tryPromise(() =>
+            fixture.auth.api.signInEmail({
+              body: { email: supersededEmail, password: fixture.password },
+              headers: { origin: ORIGIN, 'x-forwarded-for': fixture.ip },
+            }),
+          ),
         );
         expect(Result.isSuccess(signIn)).toBe(true);
 
@@ -885,10 +872,7 @@ it.live('spends one PostgreSQL recovery budget across two independent HttpApi ru
  * and commits, and only then does the answer fail to come back.
  */
 const makeScriptedRecovery = Effect.fn('CommercePortalAuthRecoveryIntegration.makeScriptedRecovery')(
-  function* makeScripted(
-    provider: RecoveryProvider,
-    store: CommercePortalAuthRecoveryStore,
-  ): Effect.fn.Return<RecoveryService, unknown> {
+  function* makeScripted(provider: RecoveryProvider, store: CommercePortalAuthRecoveryStore) {
     return yield* makeCommercePortalAuthRecoveryService(unauditedCommercePortalAuthRecorder).pipe(
       Effect.provideService(CommercePortalAuthRecoveryProviderService, provider),
       Effect.provideService(CommercePortalAuthRecoveryStoreService, store),
@@ -921,16 +905,7 @@ const losingAnswerProvider = (provider: RecoveryProvider): RecoveryProvider => (
 
 /** Everything one reset-ledger scenario needs on top of the shared fixture. */
 const makeDispatchFixture = Effect.fn('CommercePortalAuthRecoveryIntegration.makeDispatchFixture')(
-  function* makeDispatch(caseName: string): Effect.fn.Return<
-    {
-      readonly fixture: RecoveryFixture;
-      readonly resetToken: string;
-      readonly store: CommercePortalAuthRecoveryStore;
-      readonly tokenDigest: string;
-    },
-    unknown,
-    Scope.Scope
-  > {
+  function* makeDispatch(caseName: string) {
     const fixture = yield* makeRecoveryFixture(caseName);
     // The deployment requires a verified address before sign-in, and the assertions below prove the
     // password by signing in, so the account is verified up front.
@@ -972,14 +947,12 @@ const resetLedgerRow = (fixture: RecoveryFixture, tokenDigest: string) =>
 
 const signInWith = (fixture: RecoveryFixture, password: string) =>
   Effect.result(
-    Effect.tryPromise({
-      catch: (cause) => cause,
-      try: () =>
-        fixture.auth.api.signInEmail({
-          body: { email: fixture.email, password },
-          headers: { origin: ORIGIN, 'x-forwarded-for': fixture.ip },
-        }),
-    }),
+    Effect.tryPromise(() =>
+      fixture.auth.api.signInEmail({
+        body: { email: fixture.email, password },
+        headers: { origin: ORIGIN, 'x-forwarded-for': fixture.ip },
+      }),
+    ),
   );
 
 it.live(

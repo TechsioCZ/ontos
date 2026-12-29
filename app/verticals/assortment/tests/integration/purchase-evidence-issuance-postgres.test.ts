@@ -294,7 +294,7 @@ const flowThrough = () =>
         );
 
       // The shared PURCHASE ALLOW for exactly this Variant.
-      const allowRule = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+      const allowRule = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
         effect: 'ALLOW',
         provenanceRef: 'purchase-evidence-postgres:allow',
         purpose: 'PURCHASE',
@@ -313,7 +313,7 @@ const flowThrough = () =>
       if (!('initialRuleRevisionId' in created)) {
         throw new Error('Expected a new Rule Revision');
       }
-      const bindingInput = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+      const bindingInput = yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)({
         audience: { kind: 'SHARED' },
         commercialScope: { channelRef, sellingLegalEntityRef },
         effectiveFrom: '2020-01-01T00:00:00.000Z',
@@ -373,14 +373,16 @@ const flowThrough = () =>
       });
       expect(contextReads.count).toBe(readsBefore);
       // Another Storefront than the trusted one is refused on issue and on verify.
-      const otherStorefront = Schema.decodeUnknownSync(PurchasePurposeContextRequestSchema)({
+      const otherStorefront = yield* Schema.decodeUnknownEffect(PurchasePurposeContextRequestSchema)({
         ...retailClaim,
         scope: { ...retailClaim.scope, storefrontId: randomUUID() },
       });
       expect(yield* issue(otherStorefront)).toEqual({ reason: 'CONTEXT_MISMATCH', status: 'REJECTED' });
       expect(yield* verify(answered.evidenceRef, otherStorefront)).toEqual({ reason: 'CONTEXT', status: 'MISMATCH' });
       // Another context reference is another context digest: the issued evidence is not that one's.
-      const otherContext = Schema.decodeUnknownSync(PurchasePurposeContextRefSchema)(`ccc:purchase:${'y'.repeat(40)}`);
+      const otherContext = yield* Schema.decodeUnknownEffect(PurchasePurposeContextRefSchema)(
+        `ccc:purchase:${'y'.repeat(40)}`,
+      );
       expect(
         yield* verifyPurchaseEvidence(
           {
@@ -401,7 +403,7 @@ const flowThrough = () =>
         tenantId: foreignTenant,
       } satisfies OperationalScope;
       const foreignInTransaction = inTransactionOf(databases, foreignScope);
-      const otherTenantClaim = Schema.decodeUnknownSync(PurchasePurposeContextRequestSchema)({
+      const otherTenantClaim = yield* Schema.decodeUnknownEffect(PurchasePurposeContextRequestSchema)({
         ...retailClaim,
         scope: { ...retailClaim.scope, sellingLegalEntityId: foreignScope.legalEntityId, tenantId: foreignTenant },
       });
@@ -458,7 +460,7 @@ const flowThrough = () =>
       context.current = 'VERIFIED';
 
       // The claim of another Tenant or company is a mismatch before any owner is asked.
-      const foreignClaim = Schema.decodeUnknownSync(PurchasePurposeContextRequestSchema)({
+      const foreignClaim = yield* Schema.decodeUnknownEffect(PurchasePurposeContextRequestSchema)({
         ...claimOf(retailHolder),
         scope: { ...claimOf(retailHolder).scope, sellingLegalEntityId: randomUUID() },
       });
@@ -489,7 +491,7 @@ const flowThrough = () =>
       });
 
       // A DENY of the same Variant added afterwards ends the earlier evidence: it is STALE, and a new decision refuses.
-      const denyRule = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+      const denyRule = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
         effect: 'DENY',
         provenanceRef: 'purchase-evidence-postgres:deny',
         purpose: 'PURCHASE',
@@ -526,7 +528,7 @@ const flowThrough = () =>
       expect(yield* issue(claimOf(retailHolder, 'd'.repeat(64)))).toEqual({ status: 'INDETERMINATE' });
 
       // A known refusal is recorded and issued as INELIGIBLE, which is not an outage.
-      const otherDeny = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+      const otherDeny = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
         effect: 'DENY',
         provenanceRef: 'purchase-evidence-postgres:deny-other',
         purpose: 'PURCHASE',

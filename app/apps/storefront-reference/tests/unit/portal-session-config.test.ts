@@ -1,12 +1,13 @@
 import { PortalSessionRelay } from '@app/storefront-foundation/d24';
 import { fakeNetwork, json } from '@app/storefront-foundation/testing';
-import { ConfigProvider, Effect, Exit, Layer, Redacted } from 'effect';
+import { Context, ConfigProvider, Effect, Exit, Layer, Redacted } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { PORTAL_AUTH_BASE_URL_ENV, portalAuthEndpointLayer } from '../../src/bff/portal-session-config.ts';
 
 const signedIn = (env: Record<string, string>, network = fakeNetwork([[() => true, json(503, { code: 'x' })]])) =>
-  PortalSessionRelay.pipe(
+  Layer.build(PortalSessionRelay.layer.pipe(Layer.provide(portalAuthEndpointLayer), Layer.provide(network.layer))).pipe(
+    Effect.map(Context.get(PortalSessionRelay)),
     Effect.flatMap((relay) =>
       relay.signIn({
         email: 'jana@example.test',
@@ -14,8 +15,7 @@ const signedIn = (env: Record<string, string>, network = fakeNetwork([[() => tru
         password: Redacted.make('correct horse'),
       }),
     ),
-    Effect.provide(PortalSessionRelay.layer.pipe(Layer.provide(portalAuthEndpointLayer), Layer.provide(network.layer))),
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
   );
 
 it.effect('signs nobody in, and calls nothing, when the deployment states no portal', () => {

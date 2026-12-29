@@ -147,7 +147,7 @@ const seedShopper = Effect.fn(function* seedShopper(world: World, ledger: Ledger
       .pipe(Effect.map((answer) => seen(ledger, answer)));
   const added = yield* change('addresses', { label, postalAddress: postal, purposes: ['DELIVERY'] }, `seed-${marker}`);
   yield* expectStatus(world, added, 201);
-  const { addressId } = Schema.decodeUnknownSync(AddedSchema)(added.text).address;
+  const { addressId } = (yield* Schema.decodeUnknownEffect(AddedSchema)(added.text)).address;
   return { account, addressId, bearer, change, cookie, label, marker, postal, profile, read };
 });
 
@@ -773,98 +773,98 @@ const findsEveryFollowedRequest = Effect.fn(function* findsFollowed(
   expect(yield* invocations(followed.recovered)).toStrictEqual([]);
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'diagnostics and bounds of the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'follows each request to its owner outcome, leaks nothing, serves no stale data and stays within its bounds',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* storefrontDiagnostics() {
-              const shellLog: string[] = [];
-              yield* captureShellLog(shellLog);
-              const ledger = makeLedger();
-              let limits: typeof LimitsSchema.Type = {};
-              const unitEnvironment = (unit: Unit, environment: Readonly<Record<string, string>>) => {
-                rememberEnvironment(ledger, environment);
-                if (unit !== edge) {
-                  return environment;
-                }
-                const provoked = withRouteDeadline(
-                  environment['ONTOS_STOREFRONT_ROUTE_LIMITS'] ?? '',
-                  [DEADLINE_ROUTE],
-                  PROVOKED_DEADLINE_MILLIS,
-                );
-                limits = Schema.decodeUnknownSync(LimitsSchema)(provoked);
-                return {
-                  ...environment,
-                  ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT: String(IN_FLIGHT_LIMIT),
-                  ONTOS_STOREFRONT_ROUTE_LIMITS: provoked,
-                };
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('diagnostics and bounds of the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'follows each request to its owner outcome, leaks nothing, serves no stale data and stays within its bounds',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* storefrontDiagnostics() {
+            const shellLog: string[] = [];
+            yield* captureShellLog(shellLog);
+            const ledger = makeLedger();
+            let limits: typeof LimitsSchema.Type = {};
+            const unitEnvironment = (unit: Unit, environment: Readonly<Record<string, string>>) => {
+              rememberEnvironment(ledger, environment);
+              if (unit !== edge) {
+                return environment;
+              }
+              const provoked = withRouteDeadline(
+                environment['ONTOS_STOREFRONT_ROUTE_LIMITS'] ?? '',
+                [DEADLINE_ROUTE],
+                PROVOKED_DEADLINE_MILLIS,
+              );
+              limits = Schema.decodeUnknownSync(LimitsSchema)(provoked);
+              return {
+                ...environment,
+                ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT: String(IN_FLIGHT_LIMIT),
+                ONTOS_STOREFRONT_ROUTE_LIMITS: provoked,
               };
-              const world = yield* makeWorld(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
-                },
-                { routeDeadlineMillis: 90_000, unitEnvironment },
-              );
-              for (const [name, value] of [
-                ['portal password', PORTAL_PASSWORD],
-                ['edge module key', world.edgeModule.secret],
-                ['customer module key', world.customerModule.secret],
-              ] as const) {
-                remember(ledger, name, value);
-              }
-              const marker = (yield* uuid).slice(0, 8);
-              const shopper = yield* seedShopper(world, ledger, `${marker}a`);
-              const neighbour = yield* seedShopper(world, ledger, `${marker}b`);
+            };
+            const world = yield* makeWorld(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              { routeDeadlineMillis: 90_000, unitEnvironment },
+            );
+            for (const [name, value] of [
+              ['portal password', PORTAL_PASSWORD],
+              ['edge module key', world.edgeModule.secret],
+              ['customer module key', world.customerModule.secret],
+            ] as const) {
+              remember(ledger, name, value);
+            }
+            const marker = (yield* uuid).slice(0, 8);
+            const shopper = yield* seedShopper(world, ledger, `${marker}a`);
+            const neighbour = yield* seedShopper(world, ledger, `${marker}b`);
 
-              const followed = yield* makesFollowedRequests(world, ledger, { neighbour, shopper });
-              yield* keepsCustomerDataToItsOwner(world, ledger, { neighbour, shopper });
-              yield* followsVisibilityOnAnOldCursor(world, ledger);
-              const publicReads = yield* followsPublicReads(world, ledger);
-              yield* boundsEveryRequest(world, ledger, { limits, shopper });
-              const failed = yield* fails(world, ledger, neighbour);
+            const followed = yield* makesFollowedRequests(world, ledger, { neighbour, shopper });
+            yield* keepsCustomerDataToItsOwner(world, ledger, { neighbour, shopper });
+            yield* followsVisibilityOnAnOldCursor(world, ledger);
+            const publicReads = yield* followsPublicReads(world, ledger);
+            yield* boundsEveryRequest(world, ledger, { limits, shopper });
+            const failed = yield* fails(world, ledger, neighbour);
 
-              // The customer's owner is gone: what it served before is not served from anywhere else.
-              yield* world.processes.get(customerContext)?.child.kill().pipe(Effect.orDie) ?? Effect.void;
-              for (const suffix of ['', '/addresses', `/addresses/${shopper.addressId}`]) {
-                const gone = yield* shopper.read(suffix);
-                expect(gone.status, gone.text).toBe(503);
-                expect(gone.text).not.toContain(shopper.marker);
-              }
+            // The customer's owner is gone: what it served before is not served from anywhere else.
+            yield* world.processes.get(customerContext)?.child.kill().pipe(Effect.orDie) ?? Effect.void;
+            for (const suffix of ['', '/addresses', `/addresses/${shopper.addressId}`]) {
+              const gone = yield* shopper.read(suffix);
+              expect(gone.status, gone.text).toBe(503);
+              expect(gone.text).not.toContain(shopper.marker);
+            }
 
-              const logs = yield* logsOf(world, shellLog);
-              const edgeLog = logOf(logs, edge);
-              yield* findsEveryFollowedRequest(world, followed, { shopper, transcript: edgeLog });
-              findsOwnerReads(logs, { ...publicReads, read: followed.read, refused: followed.refused });
-              const ownerLog = logOf(logs, customerContext);
-              yield* findsOwnerOutcomes(world, {
-                failed,
-                rejected: followed.rejected,
-                shopper: neighbour,
-                transcript: ownerLog,
-              });
-              keepsSecretsOutOfLogs(
-                ledger,
-                logs,
-                logs.map(([source]) => source),
-              );
-              // SEC-02: the span and metric surface of this process, and the control that the scan catches a path.
-              keepsSecretsOutOfTelemetry(ledger, JSON.stringify(yield* Metric.snapshot));
-              expectsPathIdentifierToBeCaught(ledger);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+            const logs = yield* logsOf(world, shellLog);
+            const edgeLog = logOf(logs, edge);
+            yield* findsEveryFollowedRequest(world, followed, { shopper, transcript: edgeLog });
+            findsOwnerReads(logs, { ...publicReads, read: followed.read, refused: followed.refused });
+            const ownerLog = logOf(logs, customerContext);
+            yield* findsOwnerOutcomes(world, {
+              failed,
+              rejected: followed.rejected,
+              shopper: neighbour,
+              transcript: ownerLog,
+            });
+            keepsSecretsOutOfLogs(
+              ledger,
+              logs,
+              logs.map(([source]) => source),
+            );
+            // SEC-02: the span and metric surface of this process, and the control that the scan catches a path.
+            keepsSecretsOutOfTelemetry(ledger, JSON.stringify(yield* Metric.snapshot));
+            expectsPathIdentifierToBeCaught(ledger);
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});

@@ -1,14 +1,14 @@
 import { ArticleImageResponseSchema } from '@app/content-contracts/article-image';
 import { Effect } from 'effect';
-import { describe, it, expect } from 'effect-rstest';
+import { it, expect } from 'effect-rstest';
 import { makeContentApiRuntime } from '../../api/index.ts';
 import { UploadArticleImageResultSchema } from '../../shared/action-contracts.ts';
 import { acceptedBody, nativeServices } from '../support/production-http.fixture.ts';
 import { publishedTenant } from '../support/published.fixture.ts';
 
-describe('article image delivery', () => {
+it.layer(nativeServices, { excludeTestServices: true })('article image delivery', (suite) => {
   for (const kind of ['ARTICLE', 'SERVICE_PAGE'] as const) {
-    it.live(
+    suite.effect(
       `serves only linked images of a selected ${kind} publication, never a staged, foreign or withdrawn asset`,
       () =>
         Effect.gen(function* delivery() {
@@ -72,7 +72,7 @@ describe('article image delivery', () => {
           yield* site.publish(variant, revisionId, 2);
           yield* site.withdraw(variant, 3);
           expect((yield* ask()).status).toBe(404);
-        }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+        }),
       300_000,
     );
   }

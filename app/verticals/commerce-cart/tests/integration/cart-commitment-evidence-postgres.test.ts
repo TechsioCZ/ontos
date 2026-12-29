@@ -173,97 +173,98 @@ const holders = [
   },
 ] as const;
 
-for (const holder of holders) {
-  it.live(
-    `releases the Order commitment context for ${holder.name} only on Current, scope-bound producer evidence and creates nothing (#1996)`,
-    () =>
-      Effect.gen(function* commitmentEvidence() {
-        const h = yield* harness();
-        yield* h.initialize;
-        const scope = holder.scopeOf(h);
-        const first = yield* h.submit(principalA, scope, noCart, h.add(variant(1), '1.5'));
-        yield* h.closeCart(principalA, scope, first.cartRef, first.revision);
-        const closingRevision = first.revision + 1;
-        yield* h.recordFinalSubmission({
-          buyer: principalA,
-          cartId: first.cartRef.resourceId,
-          closingRevision,
-          sourceRevision: first.revision,
-          time: TIME,
-        });
-        const before = yield* h.revisionRows(first.cartRef.resourceId);
-        const cartsBefore = yield* h.counts;
-        const target = { cartRef: first.cartRef, revision: first.revision, submissionRef: 'submission-1' };
-        const material = heldReadMaterialOf(scope, target);
-        const digest = yield* candidateDigestOf(material);
+const commitmentEvidenceScenario = Effect.fnUntraced(function* commitmentEvidence(holder: (typeof holders)[number]) {
+  const h = yield* harness();
+  yield* h.initialize;
+  const scope = holder.scopeOf(h);
+  const first = yield* h.submit(principalA, scope, noCart, h.add(variant(1), '1.5'));
+  yield* h.closeCart(principalA, scope, first.cartRef, first.revision);
+  const closingRevision = first.revision + 1;
+  yield* h.recordFinalSubmission({
+    buyer: principalA,
+    cartId: first.cartRef.resourceId,
+    closingRevision,
+    sourceRevision: first.revision,
+    time: TIME,
+  });
+  const before = yield* h.revisionRows(first.cartRef.resourceId);
+  const cartsBefore = yield* h.counts;
+  const target = { cartRef: first.cartRef, revision: first.revision, submissionRef: 'submission-1' };
+  const material = heldReadMaterialOf(scope, target);
+  const digest = yield* candidateDigestOf(material);
 
-        const contextFor = (call?: InventoryQualifiedContextCall, revision = first.revision) =>
-          Effect.gen(function* ask() {
-            // The Read asks the producer before the Cart's transaction opens, then hands the answer to the service.
-            const evidence = yield* commitmentEvidencePortOf(call).issue({
-              ...target,
-              contextRef,
-              revision,
-              scope,
-            });
-            return yield* h.inHandoff(principalA, { ports: { ...unavailableHandoffPorts, ...authorized } }, (service) =>
-              service.commitmentContext(
-                { compositionRevision: 'rev-1', contextRef, scope },
-                { ...target, revision },
-                evidence,
-              ),
-            );
-          });
+  const contextFor = (call?: InventoryQualifiedContextCall, revision = first.revision) =>
+    Effect.gen(function* ask() {
+      // The Read asks the producer before the Cart's transaction opens, then hands the answer to the service.
+      const evidence = yield* commitmentEvidencePortOf(call).issue({
+        ...target,
+        contextRef,
+        revision,
+        scope,
+      });
+      return yield* h.inHandoff(principalA, { ports: { ...unavailableHandoffPorts, ...authorized } }, (service) =>
+        service.commitmentContext(
+          { compositionRevision: 'rev-1', contextRef, scope },
+          { ...target, revision },
+          evidence,
+        ),
+      );
+    });
 
-        // the producer is asked for exactly the READ claim of the submitted revision, with the customer's own context
-        const asked: InventoryQualifiedContextRequest[] = [];
-        const ready = yield* contextFor((request) =>
-          Effect.sync(() => {
-            asked.push(request);
-            return ok(currentFor(scope));
-          }),
-        );
-        expect(asked).toHaveLength(1);
-        expect(asked[0]?.contextRef).toBe(contextRef);
-        expect(asked[0]?.request).toMatchObject({
-          candidateDigest: digest,
-          operation: 'READ',
-          purpose: 'PURCHASE',
-          scope: { holder: { kind: scope.holder.kind }, tenantId: scope.tenantId },
-        });
-        expect(ready).toMatchObject({
-          context: {
-            evidenceRef: 'inventory-evidence-1',
-            kind: 'CONTEXT_READY',
-            orderCommitmentTime: TIME,
-            source: {
-              creates: { approval: 'NONE', commitment: 'NONE', reservation: 'NONE' },
-              revision: first.revision,
-            },
-            submissionRef: 'submission-1',
-          },
-        });
-
-        for (const row of rows(scope)) {
-          const answered = yield* contextFor(() => Effect.succeed(row.answer));
-          expect(answered, row.name).toMatchObject({
-            context: row.released
-              ? { evidenceRef: 'inventory-evidence-1', kind: 'CONTEXT_READY' }
-              : { code: 'COMMITMENT_EVIDENCE_UNAVAILABLE', kind: 'UNAVAILABLE' },
-            kind: 'CONTEXT',
-          });
-        }
-        // no producer call installed: the default stays unavailable
-        expect((yield* contextFor()).kind).toBe('CONTEXT');
-        expect(yield* contextFor()).toMatchObject({ context: { kind: 'UNAVAILABLE' } });
-        // another revision than the frozen one is not found, whatever the producer says
-        expect((yield* contextFor(() => Effect.succeed(ok(currentFor(scope))), closingRevision)).kind).toBe(
-          'NOT_FOUND',
-        );
-
-        // the handoff created no approval, commitment, reservation, revision, Cart or candidate
-        expect(yield* h.revisionRows(first.cartRef.resourceId)).toEqual(before);
-        expect(yield* h.counts).toEqual(cartsBefore);
-      }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
+  // the producer is asked for exactly the READ claim of the submitted revision, with the customer's own context
+  const asked: InventoryQualifiedContextRequest[] = [];
+  const ready = yield* contextFor((request) =>
+    Effect.sync(() => {
+      asked.push(request);
+      return ok(currentFor(scope));
+    }),
   );
-}
+  expect(asked).toHaveLength(1);
+  expect(asked[0]?.contextRef).toBe(contextRef);
+  expect(asked[0]?.request).toMatchObject({
+    candidateDigest: digest,
+    operation: 'READ',
+    purpose: 'PURCHASE',
+    scope: { holder: { kind: scope.holder.kind }, tenantId: scope.tenantId },
+  });
+  expect(ready).toMatchObject({
+    context: {
+      evidenceRef: 'inventory-evidence-1',
+      kind: 'CONTEXT_READY',
+      orderCommitmentTime: TIME,
+      source: {
+        creates: { approval: 'NONE', commitment: 'NONE', reservation: 'NONE' },
+        revision: first.revision,
+      },
+      submissionRef: 'submission-1',
+    },
+  });
+
+  for (const row of rows(scope)) {
+    const answered = yield* contextFor(() => Effect.succeed(row.answer));
+    expect(answered, row.name).toMatchObject({
+      context: row.released
+        ? { evidenceRef: 'inventory-evidence-1', kind: 'CONTEXT_READY' }
+        : { code: 'COMMITMENT_EVIDENCE_UNAVAILABLE', kind: 'UNAVAILABLE' },
+      kind: 'CONTEXT',
+    });
+  }
+  // no producer call installed: the default stays unavailable
+  expect((yield* contextFor()).kind).toBe('CONTEXT');
+  expect(yield* contextFor()).toMatchObject({ context: { kind: 'UNAVAILABLE' } });
+  // another revision than the frozen one is not found, whatever the producer says
+  expect((yield* contextFor(() => Effect.succeed(ok(currentFor(scope))), closingRevision)).kind).toBe('NOT_FOUND');
+
+  // the handoff created no approval, commitment, reservation, revision, Cart or candidate
+  expect(yield* h.revisionRows(first.cartRef.resourceId)).toEqual(before);
+  expect(yield* h.counts).toEqual(cartsBefore);
+});
+
+it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+  for (const holder of holders) {
+    suite.effect(
+      `releases the Order commitment context for ${holder.name} only on Current, scope-bound producer evidence and creates nothing (#1996)`,
+      () => commitmentEvidenceScenario(holder),
+    );
+  }
+});

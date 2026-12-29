@@ -1,4 +1,4 @@
-import { Effect, Layer, Predicate } from 'effect';
+import { Context, Effect, Layer, Predicate } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { PublicationTargetIdSchema } from '../../../src/domain/identifiers.ts';
@@ -64,7 +64,7 @@ const built = (outcome: BuildOutcome) => (Predicate.isTagged(outcome, 'Built') ?
 describe('The composed OutputBuilders (#1728, #1729)', () => {
   it.effect('builds a sitemap and each feed through one OutputBuilders, chosen by the context tag', () =>
     Effect.gen(function* composed() {
-      const builders = yield* OutputBuilders;
+      const builders = Context.get(yield* Layer.build(testComposition), OutputBuilders);
       const sitemap = built(yield* builders.build(buildRequestFor(sitemapContext())));
       expect(sitemap?.artifacts.map(({ kind }) => kind)).toEqual(['SITEMAP_INDEX', 'SITEMAP_PART']);
       expect(sitemap?.report).toMatchObject({ ineligible: [], missing: [] });
@@ -79,7 +79,7 @@ describe('The composed OutputBuilders (#1728, #1729)', () => {
         expect(feed?.report?.receiver?.claim).toBe('OWN_ISSUANCE_ONLY');
         expect(feed?.report?.registrationScopeKey).toBeDefined();
       }
-    }).pipe(Effect.provide(testComposition)),
+    }),
   );
 
   it.effect('answers CONTEXT_NOT_SERVED for a context no builder serves, and never falls back to another builder', () =>
@@ -97,7 +97,7 @@ describe('The composed OutputBuilders (#1728, #1729)', () => {
 
   it.effect('builds nothing with every owner port unavailable, and nothing is published', () =>
     Effect.gen(function* everyOwnerUnavailable() {
-      const builders = yield* OutputBuilders;
+      const builders = Context.get(yield* Layer.build(unavailablePortsLive), OutputBuilders);
       const requests = [buildRequestFor(sitemapContext()), ...OUTPUTS.map((output) => feedRequest(contextOf(output)))];
       const outcomes = yield* Effect.all(requests.map((request) => builders.build(request)));
       // The sitemap is stopped by its unavailable address owner, every feed by its unavailable feed state: the same
@@ -111,6 +111,6 @@ describe('The composed OutputBuilders (#1728, #1729)', () => {
         expect(Predicate.isTagged(outcome, 'NotBuilt') ? outcome.reason : '').not.toBe('NO_ELIGIBLE_ITEMS');
         expect(Predicate.isTagged(outcome, 'NotBuilt') ? outcome.evidence : undefined).toEqual([]);
       }
-    }).pipe(Effect.provide(unavailablePortsLive)),
+    }),
   );
 });

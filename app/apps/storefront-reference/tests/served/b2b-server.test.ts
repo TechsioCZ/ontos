@@ -100,36 +100,38 @@ const get = (port: number, path: string) =>
     return { body: await response.text(), headers: response.headers, status: response.status };
   });
 
-it.effect(
-  'serves the B2B product page of a B2B deployment, never indexed, with no B2C read',
-  () =>
-    Effect.gen(function* b2b() {
-      const port = yield* serving('B2B');
-      const page = yield* get(port, `/b2b/product/${PRODUCT}`);
-      expect(page.status).toBe(200);
-      expect(page.headers.get('content-type')).toContain('text/html');
-      expect(page.headers.get('x-robots-tag')).toBe('noindex');
-      const cart = yield* get(port, '/cart');
-      expect(cart.status).toBe(200);
-      // An address of the B2C page pipeline is the typed "not available" state, not a refused Channel.
-      const homepage = yield* get(port, '/cs');
-      expect(homepage.status).toBe(404);
-      expect(homepage.headers.get('x-storefront-state')).toBe('NOT_AVAILABLE_ON_THIS_STOREFRONT');
-      expect(homepage.body).toContain('Tato stránka není v tomto obchodě dostupná.');
-      expect((yield* get(port, '/b2b/product/not-a-uuid')).status).toBe(404);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  { timeout: 120_000 },
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'serves the B2B product page of a B2B deployment, never indexed, with no B2C read',
+    () =>
+      Effect.gen(function* b2b() {
+        const port = yield* serving('B2B');
+        const page = yield* get(port, `/b2b/product/${PRODUCT}`);
+        expect(page.status).toBe(200);
+        expect(page.headers.get('content-type')).toContain('text/html');
+        expect(page.headers.get('x-robots-tag')).toBe('noindex');
+        const cart = yield* get(port, '/cart');
+        expect(cart.status).toBe(200);
+        // An address of the B2C page pipeline is the typed "not available" state, not a refused Channel.
+        const homepage = yield* get(port, '/cs');
+        expect(homepage.status).toBe(404);
+        expect(homepage.headers.get('x-storefront-state')).toBe('NOT_AVAILABLE_ON_THIS_STOREFRONT');
+        expect(homepage.body).toContain('Tato stránka není v tomto obchodě dostupná.');
+        expect((yield* get(port, '/b2b/product/not-a-uuid')).status).toBe(404);
+      }),
+    { timeout: 120_000 },
+  );
 
-it.effect(
-  'does not serve the B2B product address on a B2C deployment',
-  () =>
-    Effect.gen(function* b2c() {
-      const port = yield* serving('B2C');
-      const page = yield* get(port, `/b2b/product/${PRODUCT}`);
-      expect(page.status).toBe(404);
-      expect(page.headers.get('x-storefront-state')).toBeNull();
-      expect((yield* get(port, `/_bff/b2b/products/${PRODUCT}`)).status).toBe(404);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  { timeout: 120_000 },
-);
+  suite.effect(
+    'does not serve the B2B product address on a B2C deployment',
+    () =>
+      Effect.gen(function* b2c() {
+        const port = yield* serving('B2C');
+        const page = yield* get(port, `/b2b/product/${PRODUCT}`);
+        expect(page.status).toBe(404);
+        expect(page.headers.get('x-storefront-state')).toBeNull();
+        expect((yield* get(port, `/_bff/b2b/products/${PRODUCT}`)).status).toBe(404);
+      }),
+    { timeout: 120_000 },
+  );
+});

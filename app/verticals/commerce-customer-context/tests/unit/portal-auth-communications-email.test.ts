@@ -1,6 +1,6 @@
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
 import { inspect } from 'node:util';
-import { Cause, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Context, Cause, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { withCause } from '../../api/portal-auth/problems-support.ts';
@@ -102,7 +102,7 @@ const fixture = (
   challengeKey: Option.Option<CommercePortalAuthOtpChallengeKey> = SIGN_IN_CHALLENGE,
 ) => {
   const requests: CommunicationRequestEncoded[] = [];
-  const submitter = Layer.succeed(CommercePortalAuthCommunicationRequestSubmitter, {
+  const submitter = Context.make(CommercePortalAuthCommunicationRequestSubmitter, {
     submit: (request) => {
       requests.push(request);
       return answer();
@@ -122,30 +122,30 @@ const fixture = (
   const delivery = CommercePortalAuthCommunicationsEmailLive.pipe(Layer.provide(base));
   /** One relay tick over this world's outbox with the scripted intake. */
   const relay = relayCommunicationRequests(RELAY).pipe(
-    Effect.provide(Layer.merge(Layer.succeed(CommercePortalAuthCommunicationStore, store.service), submitter)),
+    Effect.provideService(CommercePortalAuthCommunicationStore, store.service),
+    Effect.provideContext(submitter),
   );
   return { base, delivery, handoffLayer, relay, requests, store };
 };
 
 const servicesOf = (world: ReturnType<typeof fixture>) =>
-  Effect.gen(function* services() {
-    return {
-      handoff: yield* CommercePortalAuthProtectedHandoff,
-      raw: yield* CommercePortalAuthRawEmailDeliveryService,
-    };
-  }).pipe(Effect.provide(Layer.merge(world.delivery, world.handoffLayer)));
+  Layer.build(Layer.merge(world.delivery, world.handoffLayer)).pipe(
+    Effect.map((services) => ({
+      handoff: Context.get(services, CommercePortalAuthProtectedHandoff),
+      raw: Context.get(services, CommercePortalAuthRawEmailDeliveryService),
+    })),
+  );
 
-const runHook = <Value>(run: () => Promise<Value>) => Effect.tryPromise({ catch: (cause) => cause, try: run });
+const runHook = <Value>(run: () => Promise<Value>) => Effect.tryPromise(run);
 
 describe('The Communications-routed Portal Auth e-mail callbacks (#1406)', () => {
   it.effect(
     'each flow submits ONE secret-free request and holds the secret and the original address in the protected handoff',
     () => {
       const world = fixture();
-      const everything = Layer.merge(world.delivery, world.handoffLayer);
+
       return Effect.gen(function* threeFlows() {
-        const handoff = yield* CommercePortalAuthProtectedHandoff;
-        const raw = yield* CommercePortalAuthRawEmailDeliveryService;
+        const { handoff, raw } = yield* servicesOf(world);
         yield* runHook(
           async () =>
             await raw.sendVerificationEmail({
@@ -190,7 +190,7 @@ describe('The Communications-routed Portal Auth e-mail callbacks (#1406)', () =>
           expect(Redacted.value(released.secret)).toBe(value);
           expect(Redacted.value(released.endpoint)).toBe(USER.email);
         }
-      }).pipe(Effect.provide(everything));
+      });
     },
   );
 
@@ -223,7 +223,9 @@ describe('The Communications-routed Portal Auth e-mail callbacks (#1406)', () =>
       return Effect.gen(function* scan() {
         const { raw } = yield* servicesOf(world);
         const failures = [
-          yield* Effect.flip(runHook(async () => await raw.sendOTP({ otp: SECRET_CODE, user: USER }))),
+          yield* Effect.flip(runHook(async () => await raw.sendOTP({ otp: SECRET_CODE, user: USER }))).pipe(
+            Effect.map((failure) => failure.cause),
+          ),
           yield* Effect.flip(
             runHook(
               async () =>
@@ -233,7 +235,7 @@ describe('The Communications-routed Portal Auth e-mail callbacks (#1406)', () =>
                   user: USER,
                 }),
             ),
-          ),
+          ).pipe(Effect.map((failure) => failure.cause)),
           yield* Effect.flip(
             runHook(
               async () =>
@@ -243,7 +245,7 @@ describe('The Communications-routed Portal Auth e-mail callbacks (#1406)', () =>
                   user: USER,
                 }),
             ),
-          ),
+          ).pipe(Effect.map((failure) => failure.cause)),
         ];
         for (const failure of failures) {
           expect(Schema.is(PortalAuthCommunicationUnavailable)(failure)).toBe(true);
@@ -265,7 +267,9 @@ describe('The Communications-routed Portal Auth e-mail callbacks (#1406)', () =>
     const world = fixture(() => Effect.succeed(pending), storedFacts, Option.none());
     return Effect.gen(function* unnamed() {
       const { raw } = yield* servicesOf(world);
-      const failure = yield* Effect.flip(runHook(async () => await raw.sendOTP({ otp: '555111', user: USER })));
+      const failure = yield* Effect.flip(runHook(async () => await raw.sendOTP({ otp: '555111', user: USER }))).pipe(
+        Effect.map(({ cause }) => cause),
+      );
       expect(Schema.is(PortalAuthCommunicationUnavailable)(failure)).toBe(true);
       expect((yield* Ref.get(world.store.outbox)).size).toBe(0);
       expect(yield* world.relay).toMatchObject({ claimed: 0 });
@@ -370,21 +374,23 @@ describe('The Communications-routed Portal Auth e-mail callbacks (#1406)', () =>
         ),
       ),
     );
-    return Effect.gen(function* failClosed() {
-      const raw = yield* CommercePortalAuthRawEmailDeliveryService;
-      const failure = yield* Effect.flip(
-        runHook(
-          async () =>
-            await raw.sendVerificationEmail({
-              token: 'fictional-token-s',
-              url: 'https://portal.example.test/v/s',
-              user: USER,
-            }),
-        ),
-      );
-      expect(JSON.stringify(failure)).not.toContain('fictional-token-s');
-      expect((yield* Ref.get(world.store.outbox)).size).toBe(0);
-    }).pipe(Effect.provide(unconfigured));
+    return Effect.flatMap(Layer.build(unconfigured), (context) =>
+      Effect.gen(function* failClosed() {
+        const raw = yield* CommercePortalAuthRawEmailDeliveryService;
+        const failure = yield* Effect.flip(
+          runHook(
+            async () =>
+              await raw.sendVerificationEmail({
+                token: 'fictional-token-s',
+                url: 'https://portal.example.test/v/s',
+                user: USER,
+              }),
+          ),
+        ).pipe(Effect.map(({ cause }) => cause));
+        expect(JSON.stringify(failure)).not.toContain('fictional-token-s');
+        expect((yield* Ref.get(world.store.outbox)).size).toBe(0);
+      }).pipe(Effect.provideContext(context)),
+    );
   });
 
   it.effect(

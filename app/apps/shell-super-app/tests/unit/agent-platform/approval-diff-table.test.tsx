@@ -9,7 +9,7 @@ import { browserNetwork, serveApi } from '@app/shared-contracts/testing/http-dou
 import { HttpApi, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { cleanup, screen, within } from '@testing-library/react';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 
 import { ShellAuthenticationApi, shellAuthenticationApiContract } from '../../../shared/browser-api.ts';
@@ -64,6 +64,7 @@ afterEach(cleanup);
 
 it.live('renders the diff as a semantic table whose row label is a row header', () =>
   Effect.gen(function* semanticDiffTable() {
+    yield* Layer.build(network);
     const router = makeShellRouter({
       page: { component: ApprovalsPanel, path: 'agent-platform/approvals' },
       url: '/cs/agent-platform/approvals',
@@ -78,5 +79,5 @@ it.live('renders the diff as a semantic table whose row label is a row header', 
       expect.unreachable('A diff must group its header and values in one row');
     }
     expect(within(row).getAllByRole('cell')).toHaveLength(2);
-  }).pipe(Effect.provide(network)),
+  }),
 );

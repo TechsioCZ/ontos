@@ -340,17 +340,17 @@ const readsPublicMedia = withAccessAdminCase((accessCase) =>
       expect(Object.values(readByB.ids).filter(Predicate.isString)).not.toContain(onlyA);
       expect(readByB.text).not.toContain(onlyA);
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
-  'Content images on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'answers each Storefront Application the public id its grants give it, and none once they are revoked',
-      () => readsPublicMedia,
-      1_200_000,
-    );
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '300 seconds',
+})('Content images on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'answers each Storefront Application the public id its grants give it, and none once they are revoked',
+    () => readsPublicMedia,
+    1_200_000,
+  );
+});

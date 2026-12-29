@@ -4,7 +4,7 @@
 // canonical restricted URLs and the clone admin URL travel only in the setup process environment.
 // No SQL, role selection, passwords, executors or credentials are accepted/returned by the protocol.
 import { NodeServices } from '@effect/platform-node';
-import { Console, Effect, Exit, Redacted, Schema } from 'effect';
+import { Console, Effect, Exit, Layer, Redacted, Schema } from 'effect';
 import { Argument, Command } from 'effect/cli';
 import { Reactivity } from 'effect/reactivity';
 import { pathToFileURL } from 'node:url';
@@ -203,10 +203,11 @@ const cli = Command.make(
 );
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const exit = await Effect.runPromiseExit(
-    Command.run(cli, { version: '1.0.0' }).pipe(
+    Effect.gen(function* runSetup() {
+      const services = yield* Layer.build(Layer.merge(NodeServices.layer, Reactivity.layer));
+      return yield* Command.run(cli, { version: '1.0.0' }).pipe(Effect.provideContext(services));
+    }).pipe(
       Effect.scoped,
-      Effect.provide(Reactivity.layer),
-      Effect.provide(NodeServices.layer),
       Effect.tapCause(() => Console.error('Fixed native identity setup refused')),
     ),
   );

@@ -172,16 +172,16 @@ const ownersFor = (overrides: Partial<Owners> = {}) => {
         }),
       ),
     resolve: () =>
-      Effect.sync(() => {
+      Effect.gen(function* resolveCandidate() {
         calls.push('resolve');
-        return Schema.decodeUnknownSync(ResolveDuplicateCandidateCreateResultSchema)({
+        return yield* Schema.decodeUnknownEffect(ResolveDuplicateCandidateCreateResultSchema)({
           caseRef: ref('party.registry.duplicate-candidate-case', caseId),
           decisionRef: ref('party.registry.party-match-decision', decisionId),
           lifecycleState: 'RESOLVED',
           outcome: 'CREATE_NEW',
           partyRef: customer.partyRef,
         });
-      }),
+      }).pipe(Effect.orDie),
     ...overrides,
   };
   return { calls, owners };
@@ -348,7 +348,11 @@ it('links only a current unarchived native CUSTOMER of the exact tenant and comp
 });
 it.effect('linking preserves financial/stock snapshots and is idempotent after completion', () =>
   Effect.gen(function* linkCustomer() {
-    const state = Schema.decodeUnknownSync(MerchandiseStateSchema)({ movements: [], orders: [], products: [] });
+    const state = yield* Schema.decodeUnknownEffect(MerchandiseStateSchema)({
+      movements: [],
+      orders: [],
+      products: [],
+    });
     const before = { ...state, orders: [order] };
     const input = {
       actor: { principalId: partyId, tenantId },
@@ -390,10 +394,14 @@ it('bootstrap excludes real, unknown, non-storefront and cleaned orders unless e
 });
 it.effect('a stale order link cannot overwrite a changed customer', () =>
   Effect.gen(function* staleLink() {
-    const state = Schema.decodeUnknownSync(MerchandiseStateSchema)({ movements: [], orders: [], products: [] });
+    const state = yield* Schema.decodeUnknownEffect(MerchandiseStateSchema)({
+      movements: [],
+      orders: [],
+      products: [],
+    });
     const error = yield* evolveMerchandiseState(
       { ...state, orders: [order] },
-      { ...link, expectedPartyId: Schema.decodeSync(PartyIdSchema)('different-party') },
+      { ...link, expectedPartyId: yield* Schema.decodeEffect(PartyIdSchema)('different-party') },
       {
         actor: { principalId: partyId, tenantId },
         now: DateTime.makeUnsafe(at),

@@ -501,12 +501,14 @@ const invitationScenario = Effect.fnUntraced(function* invitationScenario(option
   const delivery = yield* Effect.promise(() => request.json());
   expect(delivery).toMatchObject({ subject: 'Verify your OntOS Commerce email address', to: [email] });
   expect(delivery.text).toContain('/verify-email?token=');
-  const started = Schema.decodeUnknownSync(StartedEnrollmentResponseSchema)(yield* responseBody(startResponse));
+  const started = yield* Schema.decodeUnknownEffect(StartedEnrollmentResponseSchema)(
+    yield* responseBody(startResponse),
+  );
   const attemptId = started.attempt.portalEnrollmentAttemptId;
 
   const answers = coreIdentityAnswers(realm.recipientAuthBindingId);
   const harness = yield* makeEnrollmentContinuationHarness(fixture.run, fixture.runWorker, {
-    actorPrincipalId: Schema.decodeSync(EnrollmentPrincipalIdSchema)(realm.storefrontPrincipalId),
+    actorPrincipalId: yield* Schema.decodeEffect(EnrollmentPrincipalIdSchema)(realm.storefrontPrincipalId),
     answers:
       options.advanceBinding === 'ACTIVATED'
         ? answers
@@ -518,8 +520,8 @@ const invitationScenario = Effect.fnUntraced(function* invitationScenario(option
         : [ACTIVATE_PRINCIPAL_BINDING_TRANSITION_KEY, CLAIM_COUNTERPARTY_ACCESS_INVITATION_TRANSITION_KEY],
   });
   yield* harness.continuation.advance({
-    portalEnrollmentAttemptId: Schema.decodeSync(EnrollmentAttemptIdSchema)(attemptId),
-    tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)(tenantId),
+    portalEnrollmentAttemptId: yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(attemptId),
+    tenantId: yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(tenantId),
   });
 
   const session = yield* signInPortalAccount(email);
@@ -639,8 +641,8 @@ const completeAcceptedInvitation = Effect.fn('InvitationTests.completeAcceptedIn
     ).toBe('CLAIMED');
     const continuation = yield* sweepingContinuation(scenario);
     const advanced = yield* continuation.advance({
-      portalEnrollmentAttemptId: Schema.decodeSync(EnrollmentAttemptIdSchema)(scenario.attemptId),
-      tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)(scenario.realm.tenantId),
+      portalEnrollmentAttemptId: yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(scenario.attemptId),
+      tenantId: yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(scenario.realm.tenantId),
     });
     expect(advanced).toMatchObject({ outcome: 'COMPLETE' });
     expect(yield* claimTransitionFor(scenario)).toMatchObject({
@@ -1061,8 +1063,8 @@ it.live(
 
         // Every required transition is now SUCCEEDED, so the journey derives completion.
         const advanced = yield* continuation.advance({
-          portalEnrollmentAttemptId: Schema.decodeSync(EnrollmentAttemptIdSchema)(scenario.attemptId),
-          tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)(scenario.realm.tenantId),
+          portalEnrollmentAttemptId: yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(scenario.attemptId),
+          tenantId: yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(scenario.realm.tenantId),
         });
         expect(advanced.outcome).toBe('COMPLETE');
         expect(yield* readEnrollmentAcceptanceAttempt(scenario.fixture, scenario.attemptId)).toMatchObject({
@@ -1449,8 +1451,8 @@ it.live(
         yield* expireEnrollmentAcceptanceLeases(scenario.fixture, scenario.attemptId);
         const continuation = yield* sweepingContinuation(scenario);
         const advanced = yield* continuation.advance({
-          portalEnrollmentAttemptId: Schema.decodeSync(EnrollmentAttemptIdSchema)(scenario.attemptId),
-          tenantId: Schema.decodeSync(EnrollmentTenantIdSchema)(scenario.realm.tenantId),
+          portalEnrollmentAttemptId: yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(scenario.attemptId),
+          tenantId: yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(scenario.realm.tenantId),
         });
 
         expect(advanced.outcome).toBe('COMPLETE');

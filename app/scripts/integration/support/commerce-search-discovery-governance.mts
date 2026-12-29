@@ -43,7 +43,7 @@ export interface DiscoveryGovernanceAccess {
    */
   readonly current: { readonly languageTag: string; readonly storefrontAppId: string };
   readonly ownerBaseUrl: (appId: 'commerce-search') => string | URL;
-  readonly signBuyer: (audience: 'commerce-search', legalEntity: false) => Effect.Effect<Redacted.Redacted, unknown>;
+  readonly signBuyer: (audience: 'commerce-search', legalEntity: false) => Effect.Effect<Redacted.Redacted, Error>;
 }
 type RecordId = typeof ConfigurationRecordIdSchema.Type;
 export interface DiscoveryActivation {

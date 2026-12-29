@@ -668,14 +668,15 @@ it.effect('installs the real owner overlay through the production read and actio
           Effect.map(Option.getOrElse(() => failClosedOwnerAuthorizationOverlay)),
         ),
       );
-      const omitted = yield* InstalledOwnerRuntime.pipe(Effect.provide(runtime));
+      const omitted = Context.get(yield* Layer.build(runtime), InstalledOwnerRuntime);
       // Without the owner adapter Core's own fail-closed default answers, and the Assortment rule is
       // the only owner-held state this module had: no adapter means no Assortment Current question.
       expect(yield* omitted.authorize(transaction([[stableRule], []]), ownerInput(revisionTarget, { operation }))).toBe(
         'allowed',
       );
-      const installed = yield* InstalledOwnerRuntime.pipe(
-        Effect.provide(withAssortmentOwnerAuthorizationOverlay(runtime)),
+      const installed = Context.get(
+        yield* Layer.build(withAssortmentOwnerAuthorizationOverlay(runtime)),
+        InstalledOwnerRuntime,
       );
       expect(
         yield* installed.authorize(transaction([[stableRule], []]), ownerInput(revisionTarget, { operation })),
@@ -727,7 +728,7 @@ const proposedOwner = Layer.provide(
 it.effect('requires the exact fingerprinted ordinary Product proposal and matching owner Current result', () =>
   Effect.gen(function* exactProductProposal() {
     const { legalEntityId: _, ...tenantScope } = scope;
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(yield* Layer.build(proposedOwner), OwnerAuthorizationOverlay);
     const payload = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
       effect: 'ALLOW',
       provenanceRef: 'source',
@@ -756,7 +757,7 @@ it.effect('requires the exact fingerprinted ordinary Product proposal and matchi
     expect(
       yield* overlay.authorize({ ...scopedTransaction, scope: foreignScope }, { ...request, scope: foreignScope }),
     ).toBe('unavailable');
-  }).pipe(Effect.provide(proposedOwner)),
+  }),
 );
 
 const notActiveOwner = Layer.provide(
@@ -776,7 +777,7 @@ const notActiveOwner = Layer.provide(
 it.effect('refuses a Rule for a Product Catalog does not hold as ACTIVE, with the reason, never as unavailable', () =>
   Effect.gen(function* productNotActive() {
     const { legalEntityId: _, ...tenantScope } = scope;
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(yield* Layer.build(notActiveOwner), OwnerAuthorizationOverlay);
     const payload = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
       effect: 'ALLOW',
       provenanceRef: 'source',
@@ -791,7 +792,7 @@ it.effect('refuses a Rule for a Product Catalog does not hold as ACTIVE, with th
       decision: 'denied',
       reasons: [PRODUCT_NOT_ACTIVE_REASON],
     });
-  }).pipe(Effect.provide(notActiveOwner)),
+  }),
 );
 
 const retailScope = {
@@ -823,7 +824,7 @@ const retailScope = {
 
 it.effect('requires the exact unretired local revision and its stored Current Product before binding', () =>
   Effect.gen(function* exactBindingProposal() {
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(yield* Layer.build(proposedOwner), OwnerAuthorizationOverlay);
     const proposal = yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)({
       audience: { kind: 'SHARED' },
       commercialScope: retailScope,
@@ -852,7 +853,7 @@ it.effect('requires the exact unretired local revision and its stored Current Pr
     expect(yield* overlay.authorize(transaction([[{ ...row, selectorTargetResourceId: 'other' }], []]), request)).toBe(
       'unavailable',
     );
-  }).pipe(Effect.provide(proposedOwner)),
+  }),
 );
 
 const boundaryCounterparty = {
@@ -917,7 +918,7 @@ const boundaryRequest = (overrides: Partial<typeof CreateClosedAssortmentBoundar
 
 it.effect('admits a Boundary whose Counterparty Party Registry proves Current and whose Products are ACTIVE', () =>
   Effect.gen(function* currentBoundary() {
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(yield* Layer.build(boundaryOwner({ status: 'current' })), OwnerAuthorizationOverlay);
     const request = yield* boundaryRequest();
     expect(yield* overlay.authorize(transaction([]), request)).toBe('allowed');
     // Without the fingerprinted proposal there is nothing for the owners to prove.
@@ -927,42 +928,51 @@ it.effect('admits a Boundary whose Counterparty Party Registry proves Current an
         ownerFacts: { ...request.ownerFacts, 'assortment.currentness.proposedFingerprint': 'stale' },
       }),
     ).toBe('unavailable');
-  }).pipe(Effect.provide(boundaryOwner({ status: 'current' }))),
+  }),
 );
 
 it.effect('refuses a Boundary whose Counterparty is not Current with its reason, never as unavailable', () =>
   Effect.gen(function* notCurrentBoundary() {
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(
+      yield* Layer.build(boundaryOwner({ reason: 'PARTY_ARCHIVED', status: 'not_current' })),
+      OwnerAuthorizationOverlay,
+    );
     expect(yield* overlay.authorize(transaction([]), yield* boundaryRequest())).toEqual({
       decision: 'denied',
       reasons: ['deny.owner.boundary_counterparty_party_archived'],
     });
-  }).pipe(Effect.provide(boundaryOwner({ reason: 'PARTY_ARCHIVED', status: 'not_current' }))),
+  }),
 );
 
 it.effect('refuses a Boundary for a Counterparty of another company, which Party Registry answers NOT_FOUND', () =>
   Effect.gen(function* foreignBoundary() {
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(
+      yield* Layer.build(boundaryOwner({ reason: 'NOT_FOUND', status: 'not_current' })),
+      OwnerAuthorizationOverlay,
+    );
     expect(yield* overlay.authorize(transaction([]), yield* boundaryRequest())).toEqual({
       decision: 'denied',
       reasons: ['deny.owner.boundary_counterparty_not_found'],
     });
-  }).pipe(Effect.provide(boundaryOwner({ reason: 'NOT_FOUND', status: 'not_current' }))),
+  }),
 );
 
 it.effect('refuses a Boundary admitting a Product that is not ACTIVE', () =>
   Effect.gen(function* inactiveProductBoundary() {
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(
+      yield* Layer.build(boundaryOwner({ status: 'current' }, false)),
+      OwnerAuthorizationOverlay,
+    );
     expect(yield* overlay.authorize(transaction([]), yield* boundaryRequest())).toEqual({
       decision: 'denied',
       reasons: [PRODUCT_NOT_ACTIVE_REASON],
     });
-  }).pipe(Effect.provide(boundaryOwner({ status: 'current' }, false))),
+  }),
 );
 
 it.effect('keeps a Boundary unavailable while an owner cannot answer or publishes nothing for what it names', () =>
   Effect.gen(function* unprovenBoundary() {
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(yield* Layer.build(boundaryOwner({ status: 'current' })), OwnerAuthorizationOverlay);
     const category = {
       categoryRef: { ...proposedProduct, resourceType: 'commerce.catalog.product-category' },
       kind: 'CATEGORY' as const,
@@ -990,7 +1000,7 @@ it.effect('keeps a Boundary unavailable while an owner cannot answer or publishe
       decision: 'denied',
       reasons: [BOUNDARY_SUBJECT_UNPROVABLE_REASON],
     });
-  }).pipe(Effect.provide(boundaryOwner({ status: 'current' }))),
+  }),
 );
 
 const { legalEntityId: _seller, ...revisionScope } = scope;
@@ -1054,7 +1064,7 @@ const retailBindingRequest = (profileId: string, channel = 'B2C') => {
 
 it.effect('authorizes a retail profile only for a Current B2C visibility DENY on one active Product', () =>
   Effect.gen(function* retailProfileDeny() {
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(yield* Layer.build(proposedOwner), OwnerAuthorizationOverlay);
     const deny = { ...oldProductRevision, effect: 'DENY' };
     const current = retailBindingRequest(currentProfileId);
     expect(yield* overlay.authorize(transaction([[deny], []]), current)).toBe('allowed');
@@ -1072,7 +1082,7 @@ it.effect('authorizes a retail profile only for a Current B2C visibility DENY on
     ]) {
       expect(yield* overlay.authorize(transaction([[deny], []]), other)).not.toBe('allowed');
     }
-  }).pipe(Effect.provide(proposedOwner)),
+  }),
 );
 
 const newProductRevision = {
@@ -1163,7 +1173,7 @@ const publicationOwner = (
 it.effect('proves a tenant Product revision with one Catalog lookup', () =>
   Effect.gen(function* publicationProofs() {
     const calls: string[] = [];
-    const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(publicationOwner(calls)));
+    const overlay = Context.get(yield* Layer.build(publicationOwner(calls)), OwnerAuthorizationOverlay);
     expect(yield* overlay.authorize(revisionTransaction(), productRevisionRequest)).toBe('allowed');
     expect(calls).toEqual(['product']);
   }),
@@ -1172,7 +1182,7 @@ it.effect('proves a tenant Product revision with one Catalog lookup', () =>
 it.effect('reuses one scope and Product proof for both sides of a seller Binding replacement', () =>
   Effect.gen(function* replacementProofs() {
     const calls: string[] = [];
-    const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(publicationOwner(calls)));
+    const overlay = Context.get(yield* Layer.build(publicationOwner(calls)), OwnerAuthorizationOverlay);
     expect(yield* overlay.authorize(replacementTransaction(), replacementRequest)).toBe('allowed');
     expect(calls.toSorted()).toEqual(['product', 'scope']);
   }),
@@ -1180,7 +1190,7 @@ it.effect('reuses one scope and Product proof for both sides of a seller Binding
 
 it.effect('cannot detach a publication proposal from its fingerprint, stable Rule, Binding or proposed Revision', () =>
   Effect.gen(function* publicationIdentity() {
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(yield* Layer.build(proposedOwner), OwnerAuthorizationOverlay);
     for (const [request, tx] of [
       [productRevisionRequest, revisionTransaction],
       [replacementRequest, replacementTransaction],
@@ -1207,22 +1217,22 @@ it.effect('cannot detach a publication proposal from its fingerprint, stable Rul
         },
       }),
     ).toBe('unavailable');
-  }).pipe(Effect.provide(proposedOwner)),
+  }),
 );
 
 it.effect('requires the stable Rule to exist and still be active at the revision operation instant', () =>
   Effect.gen(function* activeStableRule() {
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(yield* Layer.build(proposedOwner), OwnerAuthorizationOverlay);
     expect(yield* overlay.authorize(revisionTransaction([[]]), productRevisionRequest)).toBe('unavailable');
     expect(
       yield* overlay.authorize(revisionTransaction([[stableRule], [{ retiredAt: at }]]), productRevisionRequest),
     ).toBe('denied');
-  }).pipe(Effect.provide(proposedOwner)),
+  }),
 );
 
 it.effect('requires a live Binding in the same scope and unretired revisions selecting the same Product', () =>
   Effect.gen(function* replacementBasis() {
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(yield* Layer.build(proposedOwner), OwnerAuthorizationOverlay);
     expect(yield* overlay.authorize(replacementTransaction({ ends: [{ effectiveTo: at }] }), replacementRequest)).toBe(
       'denied',
     );
@@ -1240,7 +1250,7 @@ it.effect('requires a live Binding in the same scope and unretired revisions sel
     ]) {
       expect(yield* overlay.authorize(tx, replacementRequest)).toBe('unavailable');
     }
-  }).pipe(Effect.provide(proposedOwner)),
+  }),
 );
 
 it.effect('distinguishes inactive Products from unavailable Catalog proof and requires eligible seller scope', () =>
@@ -1249,11 +1259,14 @@ it.effect('distinguishes inactive Products from unavailable Catalog proof and re
       ['not_active', { decision: 'denied', reasons: [PRODUCT_NOT_ACTIVE_REASON] }],
       ['unavailable', 'unavailable'],
     ] as const) {
-      const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(publicationOwner([], status)));
+      const overlay = Context.get(yield* Layer.build(publicationOwner([], status)), OwnerAuthorizationOverlay);
       expect(yield* overlay.authorize(revisionTransaction(), productRevisionRequest)).toEqual(decision);
       expect(yield* overlay.authorize(replacementTransaction(), replacementRequest)).toEqual(decision);
     }
-    const ineligible = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(publicationOwner([], 'current', false)));
+    const ineligible = Context.get(
+      yield* Layer.build(publicationOwner([], 'current', false)),
+      OwnerAuthorizationOverlay,
+    );
     expect(yield* ineligible.authorize(replacementTransaction(), replacementRequest)).toBe('unavailable');
   }),
 );
@@ -1335,7 +1348,7 @@ it.effect(
   () =>
     Effect.gen(function* sharedB2b() {
       const calls: string[] = [];
-      const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(companyOwner(calls)));
+      const overlay = Context.get(yield* Layer.build(companyOwner(calls)), OwnerAuthorizationOverlay);
       expect(
         yield* overlay.authorize(transaction([[companyRevision], []]), b2bBindingRequest({ kind: 'SHARED' })),
       ).toBe('allowed');
@@ -1347,7 +1360,7 @@ it.effect("accepts a company's own ALLOW or DENY Binding on B2B only for a Curre
   Effect.gen(function* companyBinding() {
     for (const effect of ['ALLOW', 'DENY'] as const) {
       const calls: string[] = [];
-      const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(companyOwner(calls)));
+      const overlay = Context.get(yield* Layer.build(companyOwner(calls)), OwnerAuthorizationOverlay);
       expect(
         yield* overlay.authorize(
           transaction([[{ ...companyRevision, effect }], []]),
@@ -1364,8 +1377,9 @@ it.effect('refuses a Binding for a company that does not exist, is archived or m
     // Party Registry answers a Counterparty of another seller or Tenant as NOT_FOUND.
     for (const reason of ['NOT_FOUND', 'COUNTERPARTY_ARCHIVED', 'PARTY_ARCHIVED', 'PARTY_MERGED'] as const) {
       const calls: string[] = [];
-      const overlay = yield* OwnerAuthorizationOverlay.pipe(
-        Effect.provide(companyOwner(calls, { reason, status: 'not_current' })),
+      const overlay = Context.get(
+        yield* Layer.build(companyOwner(calls, { reason, status: 'not_current' })),
+        OwnerAuthorizationOverlay,
       );
       expect(
         yield* overlay.authorize(transaction([[companyRevision], []]), b2bBindingRequest(companyAudience())),
@@ -1378,12 +1392,15 @@ it.effect('refuses a Binding for a company that does not exist, is archived or m
 
 it.effect("keeps a company's Binding unavailable while Party Registry cannot answer or its Rule is unprovable", () =>
   Effect.gen(function* unprovenCompany() {
-    const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(companyOwner([], { status: 'unavailable' })));
+    const overlay = Context.get(
+      yield* Layer.build(companyOwner([], { status: 'unavailable' })),
+      OwnerAuthorizationOverlay,
+    );
     expect(yield* overlay.authorize(transaction([[companyRevision], []]), b2bBindingRequest(companyAudience()))).toBe(
       'unavailable',
     );
     const calls: string[] = [];
-    const current = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(companyOwner(calls)));
+    const current = Context.get(yield* Layer.build(companyOwner(calls)), OwnerAuthorizationOverlay);
     for (const row of [
       { ...companyRevision, selectorKind: 'ALL' },
       { ...companyRevision, purpose: 'PURCHASE' },
@@ -1401,7 +1418,7 @@ it.effect(
   () =>
     Effect.gen(function* unprovable() {
       const calls: string[] = [];
-      const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(companyOwner(calls)));
+      const overlay = Context.get(yield* Layer.build(companyOwner(calls)), OwnerAuthorizationOverlay);
       const retailProfile: BindingPayload['audience'] = {
         kind: 'SUBJECT',
         subject: {
@@ -1482,7 +1499,7 @@ it.effect(
   () =>
     Effect.gen(function* replacements() {
       const calls: string[] = [];
-      const overlay = yield* OwnerAuthorizationOverlay.pipe(Effect.provide(companyOwner(calls)));
+      const overlay = Context.get(yield* Layer.build(companyOwner(calls)), OwnerAuthorizationOverlay);
       expect(
         yield* overlay.authorize(b2bReplacementTransaction(b2bBinding), b2bReplacementRequest({ kind: 'SHARED' })),
       ).toBe('allowed');
@@ -1501,8 +1518,9 @@ it.effect(
           'unavailable',
         );
       }
-      const archived = yield* OwnerAuthorizationOverlay.pipe(
-        Effect.provide(companyOwner([], { reason: 'COUNTERPARTY_ARCHIVED', status: 'not_current' })),
+      const archived = Context.get(
+        yield* Layer.build(companyOwner([], { reason: 'COUNTERPARTY_ARCHIVED', status: 'not_current' })),
+        OwnerAuthorizationOverlay,
       );
       expect(
         yield* archived.authorize(b2bReplacementTransaction(companyBinding), b2bReplacementRequest(companyAudience())),
@@ -1529,7 +1547,7 @@ const defaultBindingRequest = (channel: string) => {
 };
 it.effect('admits fingerprinted ALL rules only through verified shared B2C bindings for each purpose', () =>
   Effect.gen(function* defaults() {
-    const overlay = yield* OwnerAuthorizationOverlay;
+    const overlay = Context.get(yield* Layer.build(proposedOwner), OwnerAuthorizationOverlay);
     const b2c = defaultBindingRequest('B2C');
     for (const purpose of ['VISIBILITY', 'PURCHASE'] as const) {
       const rule = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
@@ -1571,14 +1589,14 @@ it.effect('admits fingerprinted ALL rules only through verified shared B2C bindi
     const exception = { ...oldProductRevision, effect: 'DENY', purpose: 'PURCHASE' };
     expect(yield* overlay.authorize(transaction([[exception], []]), b2c)).toBe('allowed');
     expect(yield* overlay.authorize(transaction([[exception], []]), defaultBindingRequest('B2B'))).toBe('unavailable');
-  }).pipe(Effect.provide(proposedOwner)),
+  }),
 );
 
 it.effect('refuses a shared default when the Market and storefront binding cannot be verified', () =>
   Effect.gen(function* missingBindingScope() {
     const b2c = defaultBindingRequest('B2C');
-    const unverified = yield* OwnerAuthorizationOverlay.pipe(
-      Effect.provide(
+    const unverified = Context.get(
+      yield* Layer.build(
         Layer.provide(
           assortmentOwnerAuthorizationOverlayLive,
           Layer.merge(
@@ -1591,6 +1609,7 @@ it.effect('refuses a shared default when the Market and storefront binding canno
           ),
         ),
       ),
+      OwnerAuthorizationOverlay,
     );
     for (const purpose of ['VISIBILITY', 'PURCHASE'] as const) {
       const row = {

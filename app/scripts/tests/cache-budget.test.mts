@@ -113,32 +113,34 @@ const cacheSteps = Effect.gen(function* readCacheSteps() {
 
 const allowedFor = (key: string) => [...PER_RUN_ALLOWED.keys()].find((prefix) => key.includes(prefix));
 
-it.effect('names no cache by commit, run or workflow file unless its content is that commit or run', () =>
-  Effect.gen(function* perRunKeys() {
-    const steps = yield* cacheSteps;
-    expect(steps.length).toBeGreaterThan(10);
-    const offenders = steps
-      .filter(({ key }) => PER_RUN.test(key) && allowedFor(key) === undefined)
-      .map(({ key, label }) => `${label}: ${key}`);
-    expect(offenders).toEqual([]);
-    // Every allow-list entry still names a real cache, so the list cannot outlive what it excuses.
-    for (const prefix of PER_RUN_ALLOWED.keys()) {
-      expect(
-        steps.some(({ key }) => key.includes(prefix)),
-        prefix,
-      ).toBe(true);
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('names no cache by commit, run or workflow file unless its content is that commit or run', () =>
+    Effect.gen(function* perRunKeys() {
+      const steps = yield* cacheSteps;
+      expect(steps.length).toBeGreaterThan(10);
+      const offenders = steps
+        .filter(({ key }) => PER_RUN.test(key) && allowedFor(key) === undefined)
+        .map(({ key, label }) => `${label}: ${key}`);
+      expect(offenders).toEqual([]);
+      // Every allow-list entry still names a real cache, so the list cannot outlive what it excuses.
+      for (const prefix of PER_RUN_ALLOWED.keys()) {
+        expect(
+          steps.some(({ key }) => key.includes(prefix)),
+          prefix,
+        ).toBe(true);
+      }
+    }),
+  );
 
-it.effect('saves a content-keyed cache only when the run did not restore that exact entry', () =>
-  Effect.gen(function* savesOnlyNew() {
-    const saves = (yield* cacheSteps).filter(({ key, save }) => save && allowedFor(key) === undefined);
-    const always = saves.filter(({ step }) => !/cache-hit != 'true'/u.test(step.if ?? ''));
-    // The trunk-only tsrs save is allow-listed above; every other save skips an exact hit.
-    expect(always.map(({ label }) => label)).toEqual([]);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  suite.effect('saves a content-keyed cache only when the run did not restore that exact entry', () =>
+    Effect.gen(function* savesOnlyNew() {
+      const saves = (yield* cacheSteps).filter(({ key, save }) => save && allowedFor(key) === undefined);
+      const always = saves.filter(({ step }) => !/cache-hit != 'true'/u.test(step.if ?? ''));
+      // The trunk-only tsrs save is allow-listed above; every other save skips an exact hit.
+      expect(always.map(({ label }) => label)).toEqual([]);
+    }),
+  );
+});
 
 /**
  * The only conditions a content-keyed save may have: its exact entry was not restored, and its key was named. Anything
@@ -159,38 +161,40 @@ const CHECKOUT_REQUIRED = "steps.checkout-browser.outputs.required == 'true'";
 const clauses = (step: CacheStep | undefined) => step?.step.if?.split('&&').map((clause) => clause.trim()) ?? [];
 const primaryKeyOf = (id: string) => `\${{ steps.${id}.outputs.cache-primary-key }}`;
 
-it.effect('makes every content-keyed save depend only on its exact entry not being restored', () =>
-  Effect.gen(function* saveClauses() {
-    const steps = yield* cacheSteps;
-    const saves = steps.filter(({ key, save }) => save && allowedFor(key) === undefined);
-    const checkout = steps.filter(({ job }) => job === 'ultramodern-workspace-gates.yml workspace-gate');
-    const restores = checkout.filter(
-      ({ step }) => step.id === 'checkout-chromium-cache' && (step.uses ?? '').startsWith('actions/cache/restore@'),
-    );
-    const writes = checkout.filter(
-      ({ save, step }) => save && step.with?.['key'] === primaryKeyOf('checkout-chromium-cache'),
-    );
-    expect(restores).toHaveLength(1);
-    expect(writes).toHaveLength(1);
-    expect(clauses(restores[0])).toEqual([CHECKOUT_REQUIRED]);
-    expect(
-      clauses(writes[0])
-        .filter((clause) => clause.includes('steps.'))
-        .toSorted(),
-    ).toEqual([CHECKOUT_REQUIRED, "steps.checkout-chromium-cache.outputs.cache-hit != 'true'"]);
-    const store = saves.find(
-      ({ job, step }) => job === 'action.yml install-app' && step.with?.['key'] === primaryKeyOf('restore'),
-    );
-    const offenders = saves.flatMap(({ label, step }) =>
-      (step.if ?? '')
-        .split('&&')
-        .map((clause) => clause.trim())
-        // Which runs may write (an input, the ref) is policy; what a step produced may only be the exact hit and key.
-        .filter((clause) => clause.includes('steps.') && !SAVE_CLAUSE.test(clause))
-        .filter((clause) => !(step === store?.step && clause === STORE_REQUIRED))
-        .filter((clause) => !(step === writes[0]?.step && clause === CHECKOUT_REQUIRED))
-        .map((clause) => `${label}: ${clause}`),
-    );
-    expect(offenders).toEqual([]);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('makes every content-keyed save depend only on its exact entry not being restored', () =>
+    Effect.gen(function* saveClauses() {
+      const steps = yield* cacheSteps;
+      const saves = steps.filter(({ key, save }) => save && allowedFor(key) === undefined);
+      const checkout = steps.filter(({ job }) => job === 'ultramodern-workspace-gates.yml workspace-gate');
+      const restores = checkout.filter(
+        ({ step }) => step.id === 'checkout-chromium-cache' && (step.uses ?? '').startsWith('actions/cache/restore@'),
+      );
+      const writes = checkout.filter(
+        ({ save, step }) => save && step.with?.['key'] === primaryKeyOf('checkout-chromium-cache'),
+      );
+      expect(restores).toHaveLength(1);
+      expect(writes).toHaveLength(1);
+      expect(clauses(restores[0])).toEqual([CHECKOUT_REQUIRED]);
+      expect(
+        clauses(writes[0])
+          .filter((clause) => clause.includes('steps.'))
+          .toSorted(),
+      ).toEqual([CHECKOUT_REQUIRED, "steps.checkout-chromium-cache.outputs.cache-hit != 'true'"]);
+      const store = saves.find(
+        ({ job, step }) => job === 'action.yml install-app' && step.with?.['key'] === primaryKeyOf('restore'),
+      );
+      const offenders = saves.flatMap(({ label, step }) =>
+        (step.if ?? '')
+          .split('&&')
+          .map((clause) => clause.trim())
+          // Which runs may write (an input, the ref) is policy; what a step produced may only be the exact hit and key.
+          .filter((clause) => clause.includes('steps.') && !SAVE_CLAUSE.test(clause))
+          .filter((clause) => !(step === store?.step && clause === STORE_REQUIRED))
+          .filter((clause) => !(step === writes[0]?.step && clause === CHECKOUT_REQUIRED))
+          .map((clause) => `${label}: ${clause}`),
+      );
+      expect(offenders).toEqual([]);
+    }),
+  );
+});

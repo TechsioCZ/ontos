@@ -92,7 +92,7 @@ const fixture = (
     ownerAuthorizationDecision: 'allowed',
     permissionDecision: allowed ? 'allowed' : 'denied',
     scope: { ...caller.principal, correlationId: transport.correlationId },
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  });
 const project = (evidence: AuditFixtureEvidence, eventType = 'action.executed', principalId = actorId) =>
   Effect.gen(function* projectNativeAudit() {
     const harness = yield* fixture(evidence, eventType, principalId);
@@ -107,146 +107,148 @@ const project = (evidence: AuditFixtureEvidence, eventType = 'action.executed', 
     return entries[0]?.details;
   });
 
-it.effect('scopes native audit to the company and action and operator events', () =>
-  Effect.gen(function* nativeAgentAuditPredicate() {
-    const harness = yield* fixture();
-    expect(
-      yield* auditTrail(caller, transport).pipe(
-        Effect.provideService(ReadRuntime, harness.runtime),
-        asAgentAdministrator,
-      ),
-    ).toEqual([]);
-    const [query] = harness.snapshot().ownerQueries;
-    expect(query?.params).toContain(company);
-    expect(query?.params).toContain('action.executed');
-    expect(query?.params).toContain('action.rejected');
-    expect(query?.params).toContain('identity.agent_operators_changed');
-  }),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('scopes native audit to the company and action and operator events', () =>
+    Effect.gen(function* nativeAgentAuditPredicate() {
+      const harness = yield* fixture();
+      expect(
+        yield* auditTrail(caller, transport).pipe(
+          Effect.provideService(ReadRuntime, harness.runtime),
+          asAgentAdministrator,
+        ),
+      ).toEqual([]);
+      const [query] = harness.snapshot().ownerQueries;
+      expect(query?.params).toContain(company);
+      expect(query?.params).toContain('action.executed');
+      expect(query?.params).toContain('action.rejected');
+      expect(query?.params).toContain('identity.agent_operators_changed');
+    }),
+  );
 
-it.effect('projects native operator commands without leaking operator arrays or private result hashes', () =>
-  Effect.gen(function* projectOperators() {
-    expect(
-      yield* project({
-        actionKey: 'core.identity.replace-agent-operators',
+  suite.effect('projects native operator commands without leaking operator arrays or private result hashes', () =>
+    Effect.gen(function* projectOperators() {
+      expect(
+        yield* project({
+          actionKey: 'core.identity.replace-agent-operators',
+          agentPrincipalId: agentId,
+          context: 'operators-edited',
+          desiredOperatorPrincipalIds: [actorId],
+          legalEntityId: company,
+          previousRevision: 1,
+          resultHash: 'private-result-hash',
+          revision: 2,
+          revokedConnections: 3,
+        }),
+      ).toEqual({
         agentPrincipalId: agentId,
         context: 'operators-edited',
-        desiredOperatorPrincipalIds: [actorId],
         legalEntityId: company,
-        previousRevision: 1,
-        resultHash: 'private-result-hash',
-        revision: 2,
-        revokedConnections: 3,
-      }),
-    ).toEqual({
-      agentPrincipalId: agentId,
-      context: 'operators-edited',
-      legalEntityId: company,
-      operation: 'replace-agent-operators',
-      revokedConnections: '3',
-      targetPrincipalId: agentId,
-    });
-  }),
-);
+        operation: 'replace-agent-operators',
+        revokedConnections: '3',
+        targetPrincipalId: agentId,
+      });
+    }),
+  );
 
-it.effect('keeps native display fields and explicit clears without exposing nested profiles', () =>
-  Effect.gen(function* projectProfile() {
-    expect(
-      yield* project({
-        actionKey: 'core.identity.configure-agent',
+  suite.effect('keeps native display fields and explicit clears without exposing nested profiles', () =>
+    Effect.gen(function* projectProfile() {
+      expect(
+        yield* project({
+          actionKey: 'core.identity.configure-agent',
+          description: null,
+          displayName: 'Agent',
+          legalEntityId: company,
+          modules: [{ moduleKey: 'crm', read: true }],
+          operation: 'configure-agent',
+          ownerPrincipalId: null,
+          previousProfile: { displayName: 'Previous agent' },
+          resultHash: 'private-result-hash',
+          revision: 2,
+          targetPrincipalId: agentId,
+          writePolicy: 'approval-required',
+        }),
+      ).toEqual({
         description: null,
         displayName: 'Agent',
         legalEntityId: company,
-        modules: [{ moduleKey: 'crm', read: true }],
         operation: 'configure-agent',
         ownerPrincipalId: null,
-        previousProfile: { displayName: 'Previous agent' },
-        resultHash: 'private-result-hash',
-        revision: 2,
         targetPrincipalId: agentId,
         writePolicy: 'approval-required',
-      }),
-    ).toEqual({
-      description: null,
-      displayName: 'Agent',
-      legalEntityId: company,
-      operation: 'configure-agent',
-      ownerPrincipalId: null,
-      targetPrincipalId: agentId,
-      writePolicy: 'approval-required',
-    });
-  }),
-);
+      });
+    }),
+  );
 
-it.effect('keeps denied status changes with their exact target and reason', () =>
-  Effect.gen(function* projectDeniedStatusChange() {
-    expect(
-      yield* project(
-        {
-          actionKey: 'core.identity.manage-agent-status',
-          displayName: 'Agent',
-          newStatus: 'disabled',
-          operation: 'change-status',
-          previousStatus: 'active',
-          principalKind: 'agent',
-          reason: 'Policy violation',
-          targetPrincipalId: targetId,
-        },
-        'action.rejected',
-      ),
-    ).toEqual({
-      displayName: 'Agent',
-      newStatus: 'disabled',
-      operation: 'change-status',
-      previousStatus: 'active',
-      principalKind: 'agent',
-      reason: 'Policy violation',
-      targetPrincipalId: targetId,
-    });
-  }),
-);
+  suite.effect('keeps denied status changes with their exact target and reason', () =>
+    Effect.gen(function* projectDeniedStatusChange() {
+      expect(
+        yield* project(
+          {
+            actionKey: 'core.identity.manage-agent-status',
+            displayName: 'Agent',
+            newStatus: 'disabled',
+            operation: 'change-status',
+            previousStatus: 'active',
+            principalKind: 'agent',
+            reason: 'Policy violation',
+            targetPrincipalId: targetId,
+          },
+          'action.rejected',
+        ),
+      ).toEqual({
+        displayName: 'Agent',
+        newStatus: 'disabled',
+        operation: 'change-status',
+        previousStatus: 'active',
+        principalKind: 'agent',
+        reason: 'Policy violation',
+        targetPrincipalId: targetId,
+      });
+    }),
+  );
 
-it.effect('preserves persisted operator counts and explicit target precedence', () =>
-  Effect.gen(function* projectPersistedOperators() {
-    expect(
-      yield* project(
-        { agentPrincipalId: agentId, context: 'agent-created', revokedConnections: '0', targetPrincipalId: targetId },
-        'identity.agent_operators_changed',
-      ),
-    ).toEqual({
-      agentPrincipalId: agentId,
-      context: 'agent-created',
-      revokedConnections: '0',
-      targetPrincipalId: targetId,
-    });
-  }),
-);
+  suite.effect('preserves persisted operator counts and explicit target precedence', () =>
+    Effect.gen(function* projectPersistedOperators() {
+      expect(
+        yield* project(
+          { agentPrincipalId: agentId, context: 'agent-created', revokedConnections: '0', targetPrincipalId: targetId },
+          'identity.agent_operators_changed',
+        ),
+      ).toEqual({
+        agentPrincipalId: agentId,
+        context: 'agent-created',
+        revokedConnections: '0',
+        targetPrincipalId: targetId,
+      });
+    }),
+  );
 
-it.effect('fails malformed native display evidence rather than releasing a partial or unsafe audit', () =>
-  Effect.gen(function* rejectMalformedDisplayEvidence() {
-    const harness = yield* fixture({ displayName: { untrusted: 'not a display name' } });
-    const error = yield* auditTrail(caller, transport).pipe(
-      Effect.provideService(ReadRuntime, harness.runtime),
-      asAgentAdministrator,
-      Effect.flip,
-    );
-    expect(Predicate.isTagged(error, 'DemoAccountUnavailable')).toBe(true);
-    expect(harness.snapshot().evidenceWrites).toBe(0);
-  }),
-);
+  suite.effect('fails malformed native display evidence rather than releasing a partial or unsafe audit', () =>
+    Effect.gen(function* rejectMalformedDisplayEvidence() {
+      const harness = yield* fixture({ displayName: { untrusted: 'not a display name' } });
+      const error = yield* auditTrail(caller, transport).pipe(
+        Effect.provideService(ReadRuntime, harness.runtime),
+        asAgentAdministrator,
+        Effect.flip,
+      );
+      expect(Predicate.isTagged(error, 'DemoAccountUnavailable')).toBe(true);
+      expect(harness.snapshot().evidenceWrites).toBe(0);
+    }),
+  );
 
-it.effect('native company admission denial stays forbidden and runs no audit/name/member SQL', () =>
-  Effect.gen(function* deniedAudit() {
-    const harness = yield* fixture(undefined, 'action.executed', actorId, false);
-    const error = yield* auditTrail(caller, transport).pipe(
-      Effect.provideService(ReadRuntime, harness.runtime),
-      asAgentAdministrator,
-      Effect.flip,
-    );
-    expect(Predicate.isTagged(error, 'DemoAccountForbidden')).toBe(true);
-    expect(harness.snapshot().ownerQueries).toEqual([]);
-    // Context denial precedes a verified scope; Core must not forge a read-evidence transaction for it.
-    expect(harness.snapshot().stages).not.toContain('scope_resolved');
-    expect(harness.snapshot().evidenceWrites).toBe(0);
-  }),
-);
+  suite.effect('native company admission denial stays forbidden and runs no audit/name/member SQL', () =>
+    Effect.gen(function* deniedAudit() {
+      const harness = yield* fixture(undefined, 'action.executed', actorId, false);
+      const error = yield* auditTrail(caller, transport).pipe(
+        Effect.provideService(ReadRuntime, harness.runtime),
+        asAgentAdministrator,
+        Effect.flip,
+      );
+      expect(Predicate.isTagged(error, 'DemoAccountForbidden')).toBe(true);
+      expect(harness.snapshot().ownerQueries).toEqual([]);
+      // Context denial precedes a verified scope; Core must not forge a read-evidence transaction for it.
+      expect(harness.snapshot().stages).not.toContain('scope_resolved');
+      expect(harness.snapshot().evidenceWrites).toBe(0);
+    }),
+  );
+});

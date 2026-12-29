@@ -10,7 +10,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { pageDataScopeKey } from '@app/shared-contracts/page-data';
@@ -189,6 +189,7 @@ const ColdOrderDialog = () => {
 
 it.live('a cold table click renders the authorized row while the detail enriches', () =>
   Effect.gen(function* coldClick() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     reads.length = 0;
@@ -218,22 +219,24 @@ it.live('a cold table click renders the authorized row while the detail enriches
     expect(text()).not.toContain(czech('merchandise.pages.orders.actions.cancel'));
     expect(text()).not.toContain('Upravit objednávku');
     expect(text()).not.toContain('Odstranit DEMO objednávku');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a warm detail shows canonical order data instead of the list summary', () =>
   Effect.gen(function* warmDetail() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     yield* preloadOrderDetails(source, base);
     expect(orderDetailData.snapshot(detailInput)).toMatchObject({ state: 'ready' });
 
     expect(renderToStaticMarkup(createElement(DetailStateProbe))).toBe('<output>ready:ORD-1</output>');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a scope change neither reuses the old detail nor summarizes its stale row', () =>
   Effect.gen(function* scopeChange() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* ordersPageData.read(source);
     yield* preloadOrderDetails(source, base);
@@ -244,5 +247,5 @@ it.live('a scope change neither reuses the old detail nor summarizes its stale r
       return createElement('output', null, detailLabel(state));
     };
     expect(renderToStaticMarkup(createElement(ScopeChangeProbe))).toBe('<output>loading:none</output>');
-  }).pipe(Effect.provide(network)),
+  }),
 );

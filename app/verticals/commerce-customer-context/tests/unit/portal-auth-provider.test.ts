@@ -153,10 +153,16 @@ const makeAccountGateway = (
   accountLookup: CommercePortalAuthAccountLookup,
   replay: Layer.Layer<CommercePortalAuthVerificationReplay> = directReplayRuleLayer,
 ) =>
-  makeCommercePortalAuthAccountCreationGateway().pipe(
-    Effect.provideService(CommercePortalAuthAccountCreationProviderService, auth),
-    Effect.provideService(CommercePortalAuthAccountLookupService, accountLookup),
-    Effect.provide(replay),
+  Effect.scoped(
+    Effect.flatMap(Layer.build(replay), (context) =>
+      Effect.provideContext(
+        makeCommercePortalAuthAccountCreationGateway().pipe(
+          Effect.provideService(CommercePortalAuthAccountCreationProviderService, auth),
+          Effect.provideService(CommercePortalAuthAccountLookupService, accountLookup),
+        ),
+        context,
+      ),
+    ),
   );
 
 const runGatewayCreate = (

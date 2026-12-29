@@ -359,14 +359,7 @@ const GatewayPrivateJwkSchema = Schema.Struct({
 
 const makeProductionAssertion = (audience = 'price-group-catalog') =>
   Effect.gen(function* signConfiguredPriceGroupReadAssertion() {
-    const snapshot = yield* ActiveApplicationCompositionService.pipe(
-      Effect.flatMap(loadActiveApplicationComposition),
-      Effect.provide(
-        ActiveApplicationCompositionConfigLive.pipe(
-          Layer.provide(ActiveApplicationCompositionSourceLive.pipe(Layer.provide(FetchHttpClient.layer))),
-        ),
-      ),
-    );
+    const snapshot = yield* ActiveApplicationCompositionService.pipe(Effect.flatMap(loadActiveApplicationComposition));
     const configuredIssuer = yield* Config.String('ONTOS_GATEWAY_ISSUER');
     const encodedPrivateJwk = yield* Config.Redacted('ONTOS_GATEWAY_PRIVATE_JWK');
     const privateJwk = yield* Schema.decodeEffect(Schema.fromJsonString(GatewayPrivateJwkSchema))(
@@ -905,7 +898,17 @@ describe('Price Group governed Read HTTP integration', () => {
           return new Response(snapshotDocument, { headers: { 'content-type': 'application/json' } });
         }),
       );
-      const assertion = yield* makeProductionAssertion().pipe(Effect.provide(sourceConfiguration));
+      const assertion = yield* Effect.scoped(
+        Effect.gen(function* configuredAssertion() {
+          const context = yield* Layer.build(
+            ActiveApplicationCompositionConfigLive.pipe(
+              Layer.provide(ActiveApplicationCompositionSourceLive.pipe(Layer.provide(FetchHttpClient.layer))),
+              Layer.provideMerge(sourceConfiguration),
+            ),
+          );
+          return yield* makeProductionAssertion().pipe(Effect.provideContext(context));
+        }),
+      );
       const harness = makeReadRuntime();
       const readLayer = Layer.succeed(ReadRuntime, harness.readRuntime);
       const ownerApprovals = yield* unusedOwnerApprovals(snapshot);

@@ -46,53 +46,55 @@ const guestClaim = {
   tenantId,
 };
 
-it.effect('asks the Market owner for a Guest only with the active requirement, and never otherwise', () =>
-  Effect.gen(function* guestMarket() {
-    const acquisitions: GatewayDelegationRequest[] = [];
-    const executions: unknown[] = [];
-    const port = yield* purchasePurposeMarketPortFromEnvironment(
-      {
-        requestCorrelation: 'guest-market',
-        requirementKey: 'commerce.customer-context.requirement.commerce-quantity-resolution-purchase-purpose-market',
-        subject: { _tag: 'Assertion', scope },
-      },
-      { legalEntityId: sellingLegalEntityId, storefrontId, tenantId },
-      (payload) => {
-        executions.push(payload);
-        return Effect.die('the Market owner must not be asked without its requirement');
-      },
-      fakeDelegatedAcquire(issued, acquisitions),
-    );
-    // No execution lease of the Read is active here: the requirement cannot be proven, so nothing is acquired or asked.
-    const verdict = yield* port
-      .verify(guestClaim)
-      .pipe(Effect.catchTag('PurchasePurposeOwnerUnavailable', ({ reason }) => Effect.succeed(reason)));
-    expect(verdict).toBe('MARKET_UNVERIFIABLE');
-    expect(acquisitions).toHaveLength(0);
-    expect(executions).toHaveLength(0);
-  }).pipe(Effect.provide(nodeCryptoLayer)),
-);
+it.layer(nodeCryptoLayer)((suite) => {
+  suite.effect('asks the Market owner for a Guest only with the active requirement, and never otherwise', () =>
+    Effect.gen(function* guestMarket() {
+      const acquisitions: GatewayDelegationRequest[] = [];
+      const executions: unknown[] = [];
+      const port = yield* purchasePurposeMarketPortFromEnvironment(
+        {
+          requestCorrelation: 'guest-market',
+          requirementKey: 'commerce.customer-context.requirement.commerce-quantity-resolution-purchase-purpose-market',
+          subject: { _tag: 'Assertion', scope },
+        },
+        { legalEntityId: sellingLegalEntityId, storefrontId, tenantId },
+        (payload) => {
+          executions.push(payload);
+          return Effect.die('the Market owner must not be asked without its requirement');
+        },
+        fakeDelegatedAcquire(issued, acquisitions),
+      );
+      // No execution lease of the Read is active here: the requirement cannot be proven, so nothing is acquired or asked.
+      const verdict = yield* port
+        .verify(guestClaim)
+        .pipe(Effect.catchTag('PurchasePurposeOwnerUnavailable', ({ reason }) => Effect.succeed(reason)));
+      expect(verdict).toBe('MARKET_UNVERIFIABLE');
+      expect(acquisitions).toHaveLength(0);
+      expect(executions).toHaveLength(0);
+    }),
+  );
 
-it.effect('never puts a Guest claim of an unknown Channel to the Market owner', () =>
-  Effect.gen(function* unknownChannel() {
-    const executions: unknown[] = [];
-    const port = yield* purchasePurposeMarketPortFromEnvironment(
-      {
-        requestCorrelation: 'guest-market',
-        requirementKey: 'commerce.customer-context.requirement.purchase-currency-purchase-purpose-market',
-        subject: { _tag: 'Assertion', scope },
-      },
-      { legalEntityId: sellingLegalEntityId, storefrontId, tenantId },
-      (payload) => {
-        executions.push(payload);
-        return Effect.die('not asked');
-      },
-      fakeDelegatedAcquire(issued),
-    );
-    expect(yield* port.verify({ ...guestClaim, channelId: 'WHOLESALE' })).toBe('NOT_ELIGIBLE');
-    expect(executions).toHaveLength(0);
-  }).pipe(Effect.provide(nodeCryptoLayer)),
-);
+  suite.effect('never puts a Guest claim of an unknown Channel to the Market owner', () =>
+    Effect.gen(function* unknownChannel() {
+      const executions: unknown[] = [];
+      const port = yield* purchasePurposeMarketPortFromEnvironment(
+        {
+          requestCorrelation: 'guest-market',
+          requirementKey: 'commerce.customer-context.requirement.purchase-currency-purchase-purpose-market',
+          subject: { _tag: 'Assertion', scope },
+        },
+        { legalEntityId: sellingLegalEntityId, storefrontId, tenantId },
+        (payload) => {
+          executions.push(payload);
+          return Effect.die('not asked');
+        },
+        fakeDelegatedAcquire(issued),
+      );
+      expect(yield* port.verify({ ...guestClaim, channelId: 'WHOLESALE' })).toBe('NOT_ELIGIBLE');
+      expect(executions).toHaveLength(0);
+    }),
+  );
+});
 
 const line = {
   lineId: 'line-1',
@@ -113,31 +115,35 @@ const line = {
   }),
 };
 
-it.effect('asks Catalog for a Guest line only with the active requirement, and never otherwise', () =>
-  Effect.gen(function* guestCatalog() {
-    const acquisitions: GatewayDelegationRequest[] = [];
-    const executions: unknown[] = [];
-    const port = yield* commerceQuantityCatalogPortFromEnvironment(
-      {
-        requestCorrelation: 'guest-catalog',
-        requirementKey: 'commerce.customer-context.requirement.commerce-quantity-resolution-catalog',
-        subject: { _tag: 'Assertion', scope },
-      },
-      (payload) => {
-        executions.push(payload);
-        return Effect.die('Catalog must not be asked without its requirement');
-      },
-      fakeDelegatedAcquire(issued, acquisitions),
-    );
-    const failure = yield* port
-      .resolveCurrentSelections({
-        lines: [line],
-        observedAt: Schema.decodeUnknownSync(CustomerCommercePolicyInstantSchema)('2026-12-21T09:00:00.000Z'),
-        tenantId,
-      })
-      .pipe(Effect.flip);
-    expect(failure.code).toBe('catalog_quantity_normalization_unavailable');
-    expect(acquisitions).toHaveLength(0);
-    expect(executions).toHaveLength(0);
-  }).pipe(Effect.provide(nodeCryptoLayer)),
-);
+it.layer(nodeCryptoLayer)((suite) => {
+  suite.effect('asks Catalog for a Guest line only with the active requirement, and never otherwise', () =>
+    Effect.gen(function* guestCatalog() {
+      const acquisitions: GatewayDelegationRequest[] = [];
+      const executions: unknown[] = [];
+      const port = yield* commerceQuantityCatalogPortFromEnvironment(
+        {
+          requestCorrelation: 'guest-catalog',
+          requirementKey: 'commerce.customer-context.requirement.commerce-quantity-resolution-catalog',
+          subject: { _tag: 'Assertion', scope },
+        },
+        (payload) => {
+          executions.push(payload);
+          return Effect.die('Catalog must not be asked without its requirement');
+        },
+        fakeDelegatedAcquire(issued, acquisitions),
+      );
+      const failure = yield* port
+        .resolveCurrentSelections({
+          lines: [line],
+          observedAt: yield* Schema.decodeUnknownEffect(CustomerCommercePolicyInstantSchema)(
+            '2026-12-21T09:00:00.000Z',
+          ),
+          tenantId,
+        })
+        .pipe(Effect.flip);
+      expect(failure.code).toBe('catalog_quantity_normalization_unavailable');
+      expect(acquisitions).toHaveLength(0);
+      expect(executions).toHaveLength(0);
+    }),
+  );
+});

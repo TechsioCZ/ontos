@@ -288,14 +288,14 @@ it.effect('anonymous sessions never call the people directory', () =>
 
 it.effect('read denial and a retryable outage remain distinct and expose no people', () =>
   Effect.gen(function* readFailures() {
-    const forbidden = Schema.decodeUnknownSync(AccessAdminForbiddenProblemSchema)({
+    const forbidden = yield* Schema.decodeUnknownEffect(AccessAdminForbiddenProblemSchema)({
       _tag: 'AccessAdminForbidden',
       detail: 'Denied',
       status: 403,
       title: 'Forbidden',
       type: 'about:blank',
     });
-    const unavailable = Schema.decodeUnknownSync(AccessAdminUnavailableProblemSchema)({
+    const unavailable = yield* Schema.decodeUnknownEffect(AccessAdminUnavailableProblemSchema)({
       _tag: 'AccessAdminUnavailable',
       detail: 'Retry',
       retryable: true,
@@ -319,7 +319,7 @@ it.effect('read denial and a retryable outage remain distinct and expose no peop
 
 it.effect('mismatched list and choice revisions cannot become an editable snapshot', () =>
   Effect.gen(function* mismatchedRevisions() {
-    const options = Schema.decodeUnknownSync(ListAccessPeopleOptionsResponseSchema)({
+    const options = yield* Schema.decodeUnknownEffect(ListAccessPeopleOptionsResponseSchema)({
       ...fixture().snapshot.options,
       revision: 'changed',
     });
@@ -527,7 +527,7 @@ it.effect('mutation conflicts, denials and outages preserve distinct recoverable
   Effect.gen(function* mutationFailures() {
     const failures = [
       [
-        Schema.decodeUnknownSync(AccessAdminConflictProblemSchema)({
+        yield* Schema.decodeUnknownEffect(AccessAdminConflictProblemSchema)({
           _tag: 'AccessAdminConflict',
           detail: 'Changed',
           status: 409,
@@ -537,7 +537,7 @@ it.effect('mutation conflicts, denials and outages preserve distinct recoverable
         'conflict',
       ],
       [
-        Schema.decodeUnknownSync(AccessAdminForbiddenProblemSchema)({
+        yield* Schema.decodeUnknownEffect(AccessAdminForbiddenProblemSchema)({
           _tag: 'AccessAdminForbidden',
           detail: 'Denied',
           status: 403,
@@ -547,7 +547,7 @@ it.effect('mutation conflicts, denials and outages preserve distinct recoverable
         'forbidden',
       ],
       [
-        Schema.decodeUnknownSync(AccessAdminUnavailableProblemSchema)({
+        yield* Schema.decodeUnknownEffect(AccessAdminUnavailableProblemSchema)({
           _tag: 'AccessAdminUnavailable',
           detail: 'Retry',
           retryable: true,
@@ -1095,7 +1095,7 @@ it.effect('a refresh that withdraws a picked person or role asks for that choice
     const callbacks = { onCommand: rendered.onCommand, onNextPage: rendered.onNextPage, onRefresh: rendered.onRefresh };
     const { choice, submit } = yield* fillDelegation();
     const { options, snapshot } = fixture();
-    const refreshed = Schema.decodeUnknownSync(ListAccessPeopleOptionsResponseSchema)({
+    const refreshed = yield* Schema.decodeUnknownEffect(ListAccessPeopleOptionsResponseSchema)({
       ...snapshot.options,
       people: snapshot.options.people.filter((person) => person.principalId !== personId),
       roles: [],
@@ -1104,7 +1104,10 @@ it.effect('a refresh that withdraws a picked person or role asks for that choice
     rendered.rerender(
       <PeopleView
         feedback="idle"
-        model={model({ ...snapshot, options: Schema.encodeSync(ListAccessPeopleOptionsResponseSchema)(refreshed) })}
+        model={model({
+          ...snapshot,
+          options: yield* Schema.encodeEffect(ListAccessPeopleOptionsResponseSchema)(refreshed),
+        })}
         {...callbacks}
       />,
     );

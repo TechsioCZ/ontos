@@ -13,7 +13,7 @@ import {
 } from '@app/core-runtime/auth/system-principal-context-provenance';
 import type { RegisteredGatewayInvitationHandoff } from '@app/core-runtime/auth/system-principal-context-provenance';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Exit, Layer, Match, Option, Redacted, Result, Schema, Tracer } from 'effect';
+import { Context, Effect, Exit, Layer, Match, Option, Redacted, Result, Schema, Tracer } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -186,8 +186,8 @@ it.effect('answers a contact that is not the occurrence proof as a mismatch with
   Effect.gen(function* crossedReferences() {
     const calls = noCalls();
     const crossed = { ...request, contactProofReference: request.proofReference };
-    const other = Schema.decodeUnknownSync(CounterpartyInvitationReleaseRequestSchema)({
-      ...Schema.encodeSync(CounterpartyInvitationReleaseRequestSchema)(crossed),
+    const other = yield* Schema.decodeUnknownEffect(CounterpartyInvitationReleaseRequestSchema)({
+      ...(yield* Schema.encodeEffect(CounterpartyInvitationReleaseRequestSchema)(crossed)),
       contactProofReference: 'proof-two',
     });
     const mismatch = { kind: 'REFUSED', reason: 'BINDING_MISMATCH' };
@@ -598,8 +598,11 @@ const notTied = () => Response.json({ outcome: 'NOT_TIED' });
  * seam is read when the fact is asked, so it is provided around each ask.
  */
 const deployedTie = (peer: ReturnType<typeof partyRegistryAnswering>) =>
-  CounterpartyInvitationMessageFacts.pipe(
-    Effect.provide(counterpartyInvitationMessageFactsLive.pipe(Layer.provide(NodeCrypto.layer))),
+  Effect.scoped(
+    Layer.build(counterpartyInvitationMessageFactsLive.pipe(Layer.provide(NodeCrypto.layer))).pipe(
+      Effect.map(Context.get(CounterpartyInvitationMessageFacts)),
+    ),
+  ).pipe(
     Effect.map(
       ({ contactTied }): CounterpartyInvitationMessageFactsService['contactTied'] =>
         (binding) =>

@@ -928,20 +928,27 @@ const postalFutureEnd = Effect.fn('PostalFutureEnd.native')(function* postalFutu
   const racingClient = (request: Parameters<typeof client>[0], correlation: string) =>
     client(request, correlation).pipe(
       Effect.tap(() =>
-        add({
-          origin: {
-            kind: 'COMMERCE_ONLY',
-            postalAddress: {
-              addressLine1: 'Concurrent local address',
-              city: 'Prague',
-              countryCode: 'CZ',
-              postalCode: '11000',
-            },
-          },
-          profile,
-          purposes: ['DELIVERY'],
-          reason: 'Concurrent owner change during Party lookup',
-        }).pipe(Effect.orDie, Effect.asVoid, Effect.provide(UnrecordedStaffWritersLive)),
+        Effect.scoped(
+          Effect.flatMap(Layer.build(UnrecordedStaffWritersLive), (writers) =>
+            Effect.provideContext(
+              add({
+                origin: {
+                  kind: 'COMMERCE_ONLY',
+                  postalAddress: {
+                    addressLine1: 'Concurrent local address',
+                    city: 'Prague',
+                    countryCode: 'CZ',
+                    postalCode: '11000',
+                  },
+                },
+                profile,
+                purposes: ['DELIVERY'],
+                reason: 'Concurrent owner change during Party lookup',
+              }).pipe(Effect.orDie, Effect.asVoid),
+              writers,
+            ),
+          ),
+        ),
       ),
     );
   const racedPayload = yield* Schema.encodeEffect(AddSavedAddressPayloadSchema)({
@@ -1074,9 +1081,11 @@ const postalFutureEnd = Effect.fn('PostalFutureEnd.native')(function* postalFutu
 // `makeIsolatedNativeDatabaseFixture`; a `mise exec -- pnpm --filter @app/party-registry exec node`
 // child that resolves the workspace filter and rebuilds the owner schema; then the admin PgClient
 // layer, the physical-identity proof and the per-identity URL retargeting. 30 s + 30 s + 15 s.
-it.layer(postalFixtureLayer, { excludeTestServices: true, timeout: 75_000 })((testIt) => {
-  testIt.effect(
-    'real Party whole future End remains usable through registered native CCC Add and Update until its exclusive end',
-    () => postalFutureEnd().pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
-});
+it.layer(Layer.merge(postalFixtureLayer, UnrecordedStaffWritersLive), { excludeTestServices: true, timeout: 75_000 })(
+  (testIt) => {
+    testIt.effect(
+      'real Party whole future End remains usable through registered native CCC Add and Update until its exclusive end',
+      () => postalFutureEnd(),
+    );
+  },
+);

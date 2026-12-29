@@ -1,5 +1,5 @@
 import type { PageView } from '@app/storefront-foundation/render/view';
-import { Effect, FiberSet, Option } from 'effect';
+import { Layer, Effect, FiberSet, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Hono } from 'hono';
 
@@ -12,7 +12,9 @@ type GuardServices = Effect.Services<ReturnType<typeof guardStorefrontRequest>>;
 /** What the framework's route saw of the gate when it asked for the page, for one request through the guard. */
 const seenByRoute = (path: string, host = 'shop.example.test') =>
   Effect.gen(function* serveOnce() {
-    const run = yield* FiberSet.makeRuntimePromise<GuardServices>();
+    const run = yield* FiberSet.makeRuntimePromise<GuardServices>().pipe(
+      Effect.provideContext(yield* Layer.build(storefrontWorld().layer)),
+    );
     const seen: Option.Option<PageView>[] = [];
     const app = new Hono();
     app.use('*', async (context, next) => Option.getOrUndefined(await run(guardStorefrontRequest(context, next))));
@@ -24,7 +26,7 @@ const seenByRoute = (path: string, host = 'shop.example.test') =>
       async () => await app.request(`https://${host}${path}`, { headers: { host } }),
     );
     return { response, seen };
-  }).pipe(Effect.provide(storefrontWorld().layer));
+  });
 
 it.effect('hands the route the one verified view the gate released, made from the resolver’s own outcome', () =>
   Effect.gen(function* released() {

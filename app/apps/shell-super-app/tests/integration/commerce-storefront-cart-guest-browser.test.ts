@@ -75,17 +75,17 @@ const journeyRun = withAccessAdminCase((accessCase) =>
         failed.map(({ firstFailingStep, id }) => `${id}: ${firstFailingStep ?? ''}`),
         JSON.stringify(failed),
       ).toEqual([]);
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '1800 seconds' })(
-  'the composed Guest Cart browser journeys of #1997',
-  (suite) => {
-    suite.effect(
-      'a Guest reuses an external key, a second session changes nothing of the first Cart, and an add without owner proof is refused after the Product page showed the price',
-      () => journeyRun,
-      1_800_000,
-    );
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '1800 seconds',
+})('the composed Guest Cart browser journeys of #1997', (suite) => {
+  suite.effect(
+    'a Guest reuses an external key, a second session changes nothing of the first Cart, and an add without owner proof is refused after the Product page showed the price',
+    () => journeyRun,
+    1_800_000,
+  );
+});

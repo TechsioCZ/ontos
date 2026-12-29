@@ -339,8 +339,105 @@ const activationCutOf = (target: ConfigurationTarget) => ({
   validation: null,
 });
 
-describe('configuration reads', () => {
-  it.effect('reports the origin of every leaf, including explicit Tenant false and zero', () =>
+const defaultsView = Effect.gen(function* defaultsView() {
+  const { configuration, statements } = yield* harness(defaultsOnly);
+  const view = yield* configuration((reads) => reads.readConfigurationView({ languageTag, target: summerTarget }));
+  expect(view).toMatchObject({
+    businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
+    draftVersion: 0,
+    generation: 0,
+  });
+  expect(view.provenance).toEqual(Object.fromEntries(expectedLeaves.map((leaf) => [leaf, defaultsOrigin])));
+  const before = statements.length;
+  const decode = Schema.decodeUnknownEffect(ConfigurationViewRequestSchema, { onExcessProperty: 'error' });
+  const failures = yield* Effect.forEach(
+    [{ target: tenantTarget }, { languageTag, target: tenantTarget }, { target: summerTarget }],
+    (raw) =>
+      Effect.flip(
+        decode(raw).pipe(Effect.flatMap((request) => configuration((reads) => reads.readConfigurationView(request)))),
+      ),
+  );
+  expect(failures.every(Schema.isSchemaError)).toBe(true);
+  expect(touchesOwner(statements.slice(before))).toBe(false);
+});
+
+const capturedHead = Effect.gen(function* capturedHead() {
+  const original = yield* activeConfiguration(optionsBody);
+  yield* Effect.forEach([undefined, sellerId], (seller) =>
+    Effect.gen(function* promoteAfterCapture() {
+      let readsOfHead = 0;
+      const { configuration, statements } = yield* harness((statement) => {
+        if (statement.sql.includes(table('configuration_heads'))) {
+          readsOfHead += 1;
+          expect(statement.sql).toContain(`left join ${table('configuration_activations')}`);
+          expect(statement.sql).toContain(
+            `${table('configuration_activations')}."generation" = ${table('configuration_heads')}."active_generation"`,
+          );
+          return readsOfHead === 1 ? original(statement) : [headRow(invocation(1), 3, 6, invocation(2))];
+        }
+        if (statement.sql.includes(table('configuration_revisions'))) {
+          expect(statement.params).toContain(activeRevision);
+        }
+        expect(statement.params).not.toContain(invocation(2));
+        return original(statement);
+      }, seller);
+      const view = yield* seller === undefined
+        ? configuration((reads) => reads.readConfigurationView({ languageTag, target: summerTarget }))
+        : configuration((reads) => reads.readCapabilitiesView(capabilityRequest));
+      expect(view).toMatchObject({ activationId: activeActivation, generation: 2, revisionId: activeRevision });
+      if ('draftVersion' in view) {
+        expect(view.draftVersion).toBe(5);
+      }
+      expect(
+        dataStatements(statements).filter(({ sql }) => sql.includes(table('configuration_activations'))),
+      ).toHaveLength(1);
+      expect(readsOfHead).toBe(1);
+    }),
+  );
+});
+
+const foreignActivationStatus = Effect.gen(function* foreignActivationStatus() {
+  const shopA = 'shop-a';
+  const shopB = 'shop-b';
+  const grantedShopA: ListAccessPredicate = {
+    groups: [
+      {
+        clauses: [
+          {
+            conditions: [
+              yield* Schema.decodeUnknownEffect(ListAccessConditionSchema)({
+                _tag: 'RecordKeyIn',
+                recordKeys: [shopA],
+              }),
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const missing = { activation: null, activeGeneration: null, revision: null, validation: null };
+  const statusOf = (respond: Respond) =>
+    Effect.gen(function* readOne() {
+      const { configuration, statements } = yield* harness(respond);
+      const before = dataStatements(statements).length;
+      const status = yield* configuration(
+        (reads) => reads.readActivationStatus({ actionInvocationId: invocation(1) }),
+        grantedShopA,
+      );
+      return { ran: dataStatements(statements).length - before, status };
+    });
+  const missingAnswer = yield* statusOf(() => [missing]);
+  expect(missingAnswer).toEqual({ ran: 1, status: { state: 'UNKNOWN' } });
+  const foreignAnswers = yield* Effect.forEach(
+    [{ kind: 'STOREFRONT', storefrontAppId: shopB } as const, tenantTarget],
+    (target) => statusOf(() => [activationCutOf(Schema.decodeUnknownSync(ConfigurationTargetSchema)(target))]),
+    { concurrency: 1 },
+  );
+  expect(foreignAnswers).toEqual([missingAnswer, missingAnswer]);
+});
+
+it.layer(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))('configuration reads', (suite) => {
+  suite.effect('reports the origin of every leaf, including explicit Tenant false and zero', () =>
     Effect.gen(function* provenancePerLeaf() {
       const { configuration, statements } = yield* harness(yield* activeConfiguration(optionsBody));
       const view = yield* configuration((reads) => reads.readConfigurationView({ languageTag, target: summerTarget }));
@@ -376,33 +473,12 @@ describe('configuration reads', () => {
     }),
   );
 
-  it.effect('reports defaults-only provenance at generation zero and refuses an unaddressed scope', () =>
-    Effect.gen(function* defaultsView() {
-      const { configuration, statements } = yield* harness(defaultsOnly);
-      const view = yield* configuration((reads) => reads.readConfigurationView({ languageTag, target: summerTarget }));
-      expect(view).toMatchObject({
-        businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
-        draftVersion: 0,
-        generation: 0,
-      });
-      expect(view.provenance).toEqual(Object.fromEntries(expectedLeaves.map((leaf) => [leaf, defaultsOrigin])));
-      const before = statements.length;
-      const decode = Schema.decodeUnknownEffect(ConfigurationViewRequestSchema, { onExcessProperty: 'error' });
-      const failures = yield* Effect.forEach(
-        [{ target: tenantTarget }, { languageTag, target: tenantTarget }, { target: summerTarget }],
-        (raw) =>
-          Effect.flip(
-            decode(raw).pipe(
-              Effect.flatMap((request) => configuration((reads) => reads.readConfigurationView(request))),
-            ),
-          ),
-      );
-      expect(failures.every(Schema.isSchemaError)).toBe(true);
-      expect(touchesOwner(statements.slice(before))).toBe(false);
-    }),
+  suite.effect(
+    'reports defaults-only provenance at generation zero and refuses an unaddressed scope',
+    () => defaultsView,
   );
 
-  it.effect('refuses a well-formed but unsupported defaults pin', () =>
+  suite.effect('refuses a well-formed but unsupported defaults pin', () =>
     Effect.gen(function* unsupportedPin() {
       const { configuration } = yield* harness(
         yield* activeConfiguration(optionsBody, 'ontos-commerce-search-defaults-v99'),
@@ -415,46 +491,9 @@ describe('configuration reads', () => {
     }),
   );
 
-  it.effect('pins both effective reads to the activation captured with the head', () =>
-    Effect.gen(function* capturedHead() {
-      const original = yield* activeConfiguration(optionsBody);
-      yield* Effect.forEach([undefined, sellerId], (seller) =>
-        Effect.gen(function* promoteAfterCapture() {
-          let readsOfHead = 0;
-          const { configuration, statements } = yield* harness((statement) => {
-            if (statement.sql.includes(table('configuration_heads'))) {
-              readsOfHead += 1;
-              expect(statement.sql).toContain(`left join ${table('configuration_activations')}`);
-              expect(statement.sql).toContain(
-                `${table('configuration_activations')}."generation" = ${table('configuration_heads')}."active_generation"`,
-              );
-              return readsOfHead === 1 ? original(statement) : [headRow(invocation(1), 3, 6, invocation(2))];
-            }
-            if (statement.sql.includes(table('configuration_revisions'))) {
-              expect(statement.params).toContain(activeRevision);
-            }
-            expect(statement.params).not.toContain(invocation(2));
-            return original(statement);
-          }, seller);
-          const view = yield* seller === undefined
-            ? configuration((reads) => reads.readConfigurationView({ languageTag, target: summerTarget }))
-            : configuration((reads) => reads.readCapabilitiesView(capabilityRequest)).pipe(
-                Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates)),
-              );
-          expect(view).toMatchObject({ activationId: activeActivation, generation: 2, revisionId: activeRevision });
-          if ('draftVersion' in view) {
-            expect(view.draftVersion).toBe(5);
-          }
-          expect(
-            dataStatements(statements).filter(({ sql }) => sql.includes(table('configuration_activations'))),
-          ).toHaveLength(1);
-          expect(readsOfHead).toBe(1);
-        }),
-      );
-    }),
-  );
+  suite.effect('pins both effective reads to the activation captured with the head', () => capturedHead);
 
-  it.effect('fails closed for a dangling active generation', () =>
+  suite.effect('fails closed for a dangling active generation', () =>
     Effect.gen(function* danglingGeneration() {
       const { configuration, statements } = yield* harness(() => [headRow(null, 2, 5, null)]);
       const failure = yield* Effect.flip(
@@ -465,7 +504,7 @@ describe('configuration reads', () => {
     }),
   );
 
-  it.effect('derives activation status from the immutable row of each invocation', () =>
+  suite.effect('derives activation status from the immutable row of each invocation', () =>
     Effect.gen(function* activationStatus() {
       const activations = [
         activationRow({
@@ -531,56 +570,17 @@ describe('configuration reads', () => {
     }),
   );
 
-  it.effect('answers a foreign activation status exactly as a missing invocation, from one statement', () =>
-    Effect.gen(function* foreignActivationStatus() {
-      const shopA = 'shop-a';
-      const shopB = 'shop-b';
-      const grantedShopA: ListAccessPredicate = {
-        groups: [
-          {
-            clauses: [
-              {
-                conditions: [
-                  Schema.decodeUnknownSync(ListAccessConditionSchema)({
-                    _tag: 'RecordKeyIn',
-                    recordKeys: [shopA],
-                  }),
-                ],
-              },
-            ],
-          },
-        ],
-      };
-      const missing = { activation: null, activeGeneration: null, revision: null, validation: null };
-      const statusOf = (respond: Respond) =>
-        Effect.gen(function* readOne() {
-          const { configuration, statements } = yield* harness(respond);
-          const before = dataStatements(statements).length;
-          const status = yield* configuration(
-            (reads) => reads.readActivationStatus({ actionInvocationId: invocation(1) }),
-            grantedShopA,
-          );
-          return { ran: dataStatements(statements).length - before, status };
-        });
-      const missingAnswer = yield* statusOf(() => [missing]);
-      expect(missingAnswer).toEqual({ ran: 1, status: { state: 'UNKNOWN' } });
-      const foreignAnswers = yield* Effect.forEach(
-        [{ kind: 'STOREFRONT', storefrontAppId: shopB } as const, tenantTarget],
-        (target) => statusOf(() => [activationCutOf(Schema.decodeUnknownSync(ConfigurationTargetSchema)(target))]),
-        { concurrency: 1 },
-      );
-      expect(foreignAnswers).toEqual([missingAnswer, missingAnswer]);
-    }),
+  suite.effect(
+    'answers a foreign activation status exactly as a missing invocation, from one statement',
+    () => foreignActivationStatus,
   );
 
-  it.effect('refuses capabilities requests with a missing or malformed market before any statement', () =>
+  suite.effect('refuses capabilities requests with a missing or malformed market before any statement', () =>
     Effect.gen(function* invalidCapabilityMarket() {
       const { configuration, statements } = yield* harness(defaultsOnly, sellerId);
       const decode = Schema.decodeUnknownEffect(CapabilitiesViewRequestSchema, { onExcessProperty: 'error' });
       const read = (request: typeof CapabilitiesViewRequestSchema.Encoded) =>
-        configuration((reads) => reads.readCapabilitiesView(request)).pipe(
-          Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates)),
-        );
+        configuration((reads) => reads.readCapabilitiesView(request));
       const malformed = { ...capabilityRequest, marketId: '' };
       const failures = yield* Effect.forEach([{ languageTag, target: summerTarget }, malformed], (raw) =>
         Effect.flip(decode(raw).pipe(Effect.flatMap(read))),
@@ -591,7 +591,7 @@ describe('configuration reads', () => {
     }),
   );
 
-  it.effect('reports supported values, configured values and current usability separately', () =>
+  suite.effect('reports supported values, configured values and current usability separately', () =>
     Effect.gen(function* capabilities() {
       const catalogInstalled: CommerceSearchCapabilityStates = {
         ...commerceSearchCapabilityStates,
@@ -606,7 +606,9 @@ describe('configuration reads', () => {
       const marketId = 'cz-retail';
       const request = { languageTag, marketId, target: summerTarget };
       const read = (configuration: ConfigurationReads, states: CommerceSearchCapabilityStates) =>
-        configuration.readCapabilitiesView(request).pipe(Effect.provide(commerceSearchCapabilitiesLayer(states)));
+        Effect.flatMap(Layer.build(commerceSearchCapabilitiesLayer(states)), (registry) =>
+          configuration.readCapabilitiesView(request).pipe(Effect.provideContext(registry)),
+        );
       const missingSeller = yield* harness(defaultsOnly);
       const failure = yield* Effect.flip(missingSeller.configuration((reads) => read(reads, catalogInstalled)));
       expect(Schema.is(ConfigurationPersistenceUnavailable)(failure)).toBe(true);
@@ -779,6 +781,11 @@ const itemId = (item: HistoryItem): string => {
 };
 const itemIds = (page: ConfigurationRevisionsPage) => page.items.map(itemId);
 
+const position = (instantKey: string) =>
+  Schema.encodeEffect(Schema.fromJsonString(Schema.Json))({ id: revisionOne, instantKey, kind: 'REVISION' }).pipe(
+    Effect.flatMap((json) => Schema.encodeEffect(Schema.StringFromBase64Url)(json)),
+  );
+
 describe('configuration history', () => {
   it.effect('pages one keyset timeline at microsecond precision and returns recorded verdicts', () =>
     Effect.gen(function* historyPages() {
@@ -864,17 +871,12 @@ describe('configuration history', () => {
   it.effect('refuses a malformed cursor or limit before any statement', () =>
     Effect.gen(function* malformedCursor() {
       const { configuration, statements } = yield* harness(historyCut(historyEntries, 2));
-      const encode = Schema.encodeSync(Schema.StringFromBase64Url);
-      const position = (instantKey: string) =>
-        encode(
-          Schema.encodeSync(Schema.fromJsonString(Schema.Json))({ id: revisionOne, instantKey, kind: 'REVISION' }),
-        );
       const failures = yield* Effect.forEach(
         [
           { cursor: 'not-a-cursor', limit: 2 },
-          { cursor: position('0000-12-04T10:00:00.000000Z'), limit: 2 },
-          { cursor: position('2026-02-30T10:00:00.000000Z'), limit: 2 },
-          { cursor: position('2026-12-04T10:00:00.300Z'), limit: 2 },
+          { cursor: yield* position('0000-12-04T10:00:00.000000Z'), limit: 2 },
+          { cursor: yield* position('2026-02-30T10:00:00.000000Z'), limit: 2 },
+          { cursor: yield* position('2026-12-04T10:00:00.300Z'), limit: 2 },
           { limit: 0 },
           { limit: 101 },
         ],
@@ -882,9 +884,8 @@ describe('configuration history', () => {
       );
       expect(failures.every(Schema.is(ConfigurationReadInvalid))).toBe(true);
       expect(touchesOwner(statements)).toBe(false);
-      const valid = yield* configuration((reads) =>
-        reads.readConfigurationRevisions({ cursor: position('2026-12-04T10:00:00.300200Z'), limit: 2 }),
-      );
+      const cursor = yield* position('2026-12-04T10:00:00.300200Z');
+      const valid = yield* configuration((reads) => reads.readConfigurationRevisions({ cursor, limit: 2 }));
       expect(valid.items).toHaveLength(1);
     }),
   );
@@ -1010,8 +1011,71 @@ const projectionRows: Respond = ({ sql }) => {
 const rankedRunId = (index: number) => `54000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 const instant = (text: string) => DateTime.makeUnsafe(text);
 
-describe('projection status', () => {
-  it.effect(
+const rankedStatusTransition = Effect.gen(function* rankedStatusTransition() {
+  let calls = 0;
+  const tied = '2026-12-04T09:00:00.000000Z';
+  const older = '2026-12-04T08:00:00.000000Z';
+  const { projection, statements } = yield* harness((statement) => {
+    calls += 1;
+    const { params, sql } = statement;
+    const [, positionParameter] = /where "ranked_runs"\."position" <= \$(?<index>\d+) order by/u.exec(sql) ?? [];
+    const cutoff = params[Number(positionParameter) - 1];
+    expect(cutoff).toBe(10);
+    const ranked = [sliceOne, sliceTwo].flatMap((sliceId, sliceIndex) =>
+      Array.from({ length: 11 }, (_, index) => {
+        const startedAt = index === 0 ? older : tied;
+        return {
+          ...runRow(rankedRunId(sliceIndex * 20 + index), 'ACTIVATED', startedAt, verifiedAt),
+          laneId: sliceIndex === 0 ? laneOne : laneTwo,
+          sliceId,
+        };
+      })
+        .toSorted(
+          (left, right) => Order.String(right.startedAt, left.startedAt) || Order.String(right.runId, left.runId),
+        )
+        .slice(0, Number(cutoff)),
+    );
+    const retired = calls > 1;
+    return [
+      {
+        groupUnits: [],
+        lanes: [
+          { ...laneRow(laneOne, sliceOne, retired ? 'RETIRED' : 'SERVING', nextReconcile), current: true },
+          { ...laneRow(laneTwo, sliceTwo, 'SERVING', nextReconcile), current: true },
+        ],
+        runners: [],
+        runs: ranked,
+        slices: [
+          sliceRow(sliceOne, retired ? 'RETIRED' : 'ACTIVE', retired ? null : laneOne),
+          sliceRow(sliceTwo, 'ACTIVE', laneTwo),
+        ],
+      },
+    ];
+  }, sellerId);
+  const before = yield* projection;
+  expect(dataStatements(statements)).toHaveLength(1);
+  expect(before.slices[0]).toMatchObject({
+    freshness: 'READY',
+    lanes: [{ state: 'SERVING' }],
+    servingLaneId: laneOne,
+    state: 'ACTIVE',
+  });
+  expect(before.slices.map(({ runs }) => runs.map((run) => run.runId))).toEqual(
+    [0, 20].map((offset) => Array.from({ length: 10 }, (_, index) => rankedRunId(offset + 10 - index))),
+  );
+  const after = yield* projection;
+  expect(dataStatements(statements)).toHaveLength(2);
+  expect(after.slices[0]).toMatchObject({
+    freshness: 'UNVERIFIED',
+    lanes: [{ state: 'RETIRED' }],
+    state: 'RETIRED',
+  });
+  expect(after.slices[0]).not.toHaveProperty('servingLaneId');
+  expect(after).not.toHaveProperty('runnerHeartbeatAt');
+});
+
+it.layer(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))('projection status', (suite) => {
+  suite.effect(
     'shows slices, lanes, runs, the runner heartbeat and the reconciliation bound from projection tables only',
     () =>
       Effect.gen(function* projectionStatus() {
@@ -1128,7 +1192,7 @@ describe('projection status', () => {
       }),
   );
 
-  it.effect('never reports a serving pointer with missing or non-serving evidence as ready', () =>
+  suite.effect('never reports a serving pointer with missing or non-serving evidence as ready', () =>
     Effect.gen(function* missingServingEvidence() {
       const { projection } = yield* harness(
         () => [
@@ -1154,72 +1218,12 @@ describe('projection status', () => {
     }),
   );
 
-  it.effect('cuts runs per slice before reporting and never mixes retirement with the previous serving lanes', () =>
-    Effect.gen(function* rankedStatusTransition() {
-      let calls = 0;
-      const tied = '2026-12-04T09:00:00.000000Z';
-      const older = '2026-12-04T08:00:00.000000Z';
-      const { projection, statements } = yield* harness((statement) => {
-        calls += 1;
-        const { params, sql } = statement;
-        const [, positionParameter] = /where "ranked_runs"\."position" <= \$(?<index>\d+) order by/u.exec(sql) ?? [];
-        const cutoff = params[Number(positionParameter) - 1];
-        expect(cutoff).toBe(10);
-        const ranked = [sliceOne, sliceTwo].flatMap((sliceId, sliceIndex) =>
-          Array.from({ length: 11 }, (_, index) => {
-            const startedAt = index === 0 ? older : tied;
-            return {
-              ...runRow(rankedRunId(sliceIndex * 20 + index), 'ACTIVATED', startedAt, verifiedAt),
-              laneId: sliceIndex === 0 ? laneOne : laneTwo,
-              sliceId,
-            };
-          })
-            .toSorted(
-              (left, right) => Order.String(right.startedAt, left.startedAt) || Order.String(right.runId, left.runId),
-            )
-            .slice(0, Number(cutoff)),
-        );
-        const retired = calls > 1;
-        return [
-          {
-            groupUnits: [],
-            lanes: [
-              { ...laneRow(laneOne, sliceOne, retired ? 'RETIRED' : 'SERVING', nextReconcile), current: true },
-              { ...laneRow(laneTwo, sliceTwo, 'SERVING', nextReconcile), current: true },
-            ],
-            runners: [],
-            runs: ranked,
-            slices: [
-              sliceRow(sliceOne, retired ? 'RETIRED' : 'ACTIVE', retired ? null : laneOne),
-              sliceRow(sliceTwo, 'ACTIVE', laneTwo),
-            ],
-          },
-        ];
-      }, sellerId);
-      const before = yield* projection;
-      expect(dataStatements(statements)).toHaveLength(1);
-      expect(before.slices[0]).toMatchObject({
-        freshness: 'READY',
-        lanes: [{ state: 'SERVING' }],
-        servingLaneId: laneOne,
-        state: 'ACTIVE',
-      });
-      expect(before.slices.map(({ runs }) => runs.map((run) => run.runId))).toEqual(
-        [0, 20].map((offset) => Array.from({ length: 10 }, (_, index) => rankedRunId(offset + 10 - index))),
-      );
-      const after = yield* projection;
-      expect(dataStatements(statements)).toHaveLength(2);
-      expect(after.slices[0]).toMatchObject({
-        freshness: 'UNVERIFIED',
-        lanes: [{ state: 'RETIRED' }],
-        state: 'RETIRED',
-      });
-      expect(after.slices[0]).not.toHaveProperty('servingLaneId');
-      expect(after).not.toHaveProperty('runnerHeartbeatAt');
-    }),
+  suite.effect(
+    'cuts runs per slice before reporting and never mixes retirement with the previous serving lanes',
+    () => rankedStatusTransition,
   );
 
-  it.effect('reports the reclamation of every retired lane of a retired slice, with its failure and retry', () =>
+  suite.effect('reports the reclamation of every retired lane of a retired slice, with its failure and retry', () =>
     Effect.gen(function* reclamationStatus() {
       const retryAt = '2026-12-04T11:00:00.000000Z';
       const { projection, statements } = yield* harness(
@@ -1271,27 +1275,25 @@ describe('projection status', () => {
     }),
   );
 
-  it.effect('refuses a Tenant-wide projection status and seller-scoped configuration reads before any statement', () =>
-    Effect.gen(function* scopeRefusals() {
-      const tenantWide = yield* harness(projectionRows);
-      expect(Schema.is(ConfigurationPersistenceUnavailable)(yield* Effect.flip(tenantWide.projection))).toBe(true);
-      expect(touchesOwner(tenantWide.statements)).toBe(false);
-      const seller = yield* harness(defaultsOnly, sellerId);
-      const refused = yield* seller.configuration((reads) =>
-        Effect.all([
-          Effect.flip(reads.readConfigurationView({ languageTag, target: summerTarget })),
-          Effect.flip(reads.readConfigurationRevisions({ limit: 10 })),
-          Effect.flip(reads.readActivationStatus({ actionInvocationId: invocation(1) })),
-          Effect.flip(
-            reads
-              .readRevisionReadiness({ revisionId: activeRevision, target: summerTarget })
-              .pipe(Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
-          ),
-        ]),
-      );
-      expect(refused).toHaveLength(4);
-      expect(refused.every(Schema.is(ConfigurationPersistenceUnavailable))).toBe(true);
-      expect(touchesOwner(seller.statements)).toBe(false);
-    }),
+  suite.effect(
+    'refuses a Tenant-wide projection status and seller-scoped configuration reads before any statement',
+    () =>
+      Effect.gen(function* scopeRefusals() {
+        const tenantWide = yield* harness(projectionRows);
+        expect(Schema.is(ConfigurationPersistenceUnavailable)(yield* Effect.flip(tenantWide.projection))).toBe(true);
+        expect(touchesOwner(tenantWide.statements)).toBe(false);
+        const seller = yield* harness(defaultsOnly, sellerId);
+        const refused = yield* seller.configuration((reads) =>
+          Effect.all([
+            Effect.flip(reads.readConfigurationView({ languageTag, target: summerTarget })),
+            Effect.flip(reads.readConfigurationRevisions({ limit: 10 })),
+            Effect.flip(reads.readActivationStatus({ actionInvocationId: invocation(1) })),
+            Effect.flip(reads.readRevisionReadiness({ revisionId: activeRevision, target: summerTarget })),
+          ]),
+        );
+        expect(refused).toHaveLength(4);
+        expect(refused.every(Schema.is(ConfigurationPersistenceUnavailable))).toBe(true);
+        expect(touchesOwner(seller.statements)).toBe(false);
+      }),
   );
 });

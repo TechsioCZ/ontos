@@ -30,7 +30,7 @@ const evidence = {
 describe('Catalog Product change classification', () => {
   it.effect('preserves Product and Variant identity for an evidence-backed cosmetic correction', () =>
     Effect.gen(function* cosmeticCorrection() {
-      const change = Schema.decodeUnknownSync(ProductChangeClassificationSchema)({
+      const change = yield* Schema.decodeUnknownEffect(ProductChangeClassificationSchema)({
         ...evidence,
         kind: 'COSMETIC_CORRECTION',
         productRef,
@@ -51,7 +51,7 @@ describe('Catalog Product change classification', () => {
         { ...evidence, kind: 'NEW_REALIZATION', newVariantRef, productRef },
         { ...evidence, kind: 'SUCCESSOR_REALIZATION', newVariantRef, previousVariantRef: variantRef, productRef },
       ]) {
-        const decoded = Schema.decodeUnknownSync(ProductChangeClassificationSchema)(change);
+        const decoded = yield* Schema.decodeUnknownEffect(ProductChangeClassificationSchema)(change);
         const result = yield* classifyProductChange(decoded);
         if (result.kind !== 'NEW_PRODUCT') {
           expect(result.productRef).toEqual(productRef);
@@ -84,13 +84,13 @@ describe('Catalog Product change classification', () => {
 
   it.effect('allows Product-only corrections and requires a distinct new Product identity', () =>
     Effect.gen(function* distinctProduct() {
-      const correction = Schema.decodeUnknownSync(ProductChangeClassificationSchema)({
+      const correction = yield* Schema.decodeUnknownEffect(ProductChangeClassificationSchema)({
         ...evidence,
         kind: 'COSMETIC_CORRECTION',
         productRef,
       });
       expect((yield* classifyProductChange(correction)).kind).toBe('COSMETIC_CORRECTION');
-      const replacement = Schema.decodeUnknownSync(ProductChangeClassificationSchema)({
+      const replacement = yield* Schema.decodeUnknownEffect(ProductChangeClassificationSchema)({
         ...evidence,
         kind: 'NEW_PRODUCT',
         newProductRef: productRef,
@@ -105,13 +105,13 @@ describe('Catalog Product change classification', () => {
 
   it.effect('rejects cross-Tenant references and reuse of a Variant for a material successor', () =>
     Effect.gen(function* invalidTransitions() {
-      const crossTenant = Schema.decodeUnknownSync(ProductChangeClassificationSchema)({
+      const crossTenant = yield* Schema.decodeUnknownEffect(ProductChangeClassificationSchema)({
         ...evidence,
         kind: 'NEW_REALIZATION',
         newVariantRef: { ...newVariantRef, tenantId: otherTenantId },
         productRef,
       });
-      const reusedVariant = Schema.decodeUnknownSync(ProductChangeClassificationSchema)({
+      const reusedVariant = yield* Schema.decodeUnknownEffect(ProductChangeClassificationSchema)({
         ...evidence,
         kind: 'SUCCESSOR_REALIZATION',
         newVariantRef: variantRef,

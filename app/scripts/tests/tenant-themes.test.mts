@@ -137,31 +137,33 @@ test.each(themes)('the $name theme passes the brand validator of the kit foundat
   expect(validation.ok ? [] : validation.errors).toEqual([]);
 });
 
-it.effect.each(themes)('Core accepts the $name theme as it is', ({ theme }) =>
-  Effect.gen(function* acceptedByCore() {
-    const kit = yield* TenantThemeKit;
-    const definition = yield* Schema.decodeUnknownEffect(TenantThemeDefinitionSchema)(theme);
-    expect(yield* kit.validate(definition)).toEqual(definition);
-  }).pipe(Effect.provide(TenantThemeKitLive)),
-);
+it.layer(TenantThemeKitLive)((suite) => {
+  suite.effect.each(themes)('Core accepts the $name theme as it is', ({ theme }) =>
+    Effect.gen(function* acceptedByCore() {
+      const kit = yield* TenantThemeKit;
+      const definition = yield* Schema.decodeUnknownEffect(TenantThemeDefinitionSchema)(theme);
+      expect(yield* kit.validate(definition)).toEqual(definition);
+    }),
+  );
 
-test('the seeded themes keep the primary colour the stage measured', () => {
-  // getComputedStyle on stage, 2026-11-27: eshop@akros.demo and eshop@sroubarna.demo.
-  expect(oklch(token(akrosTenantTheme, '--color-bg-primary-base'))).toEqual(oklch('oklch(85.1% .163 86.034)'));
-  expect(oklch(token(calmBusinessTheme, '--color-bg-primary-base'))).toEqual(oklch('oklch(52.2% .117 253.551)'));
-});
+  test('the seeded themes keep the primary colour the stage measured', () => {
+    // getComputedStyle on stage, 2026-11-27: eshop@akros.demo and eshop@sroubarna.demo.
+    expect(oklch(token(akrosTenantTheme, '--color-bg-primary-base'))).toEqual(oklch('oklch(85.1% .163 86.034)'));
+    expect(oklch(token(calmBusinessTheme, '--color-bg-primary-base'))).toEqual(oklch('oklch(52.2% .117 253.551)'));
+  });
 
-test.each(themes)('the $name theme resolves every calm admin token as the stylesheet did', ({ base, theme }) => {
-  for (const [name, before] of Object.entries(stylesheetOverrides)) {
-    expect({ name, value: token(theme, name) }).toEqual({ name, value: resolve(base, before) });
-  }
-});
-
-test.each(themes)('the $name theme changes no other token of its kit brand', ({ base, theme }) => {
-  for (const name of Object.keys(base.tokens)) {
-    if (!(name in calmAdminTokens)) {
-      expect({ name, value: theme.tokens[name] }).toEqual({ name, value: base.tokens[name] });
+  test.each(themes)('the $name theme resolves every calm admin token as the stylesheet did', ({ base, theme }) => {
+    for (const [name, before] of Object.entries(stylesheetOverrides)) {
+      expect({ name, value: token(theme, name) }).toEqual({ name, value: resolve(base, before) });
     }
-  }
-  expect(theme.modes).toEqual(base.modes);
+  });
+
+  test.each(themes)('the $name theme changes no other token of its kit brand', ({ base, theme }) => {
+    for (const name of Object.keys(base.tokens)) {
+      if (!(name in calmAdminTokens)) {
+        expect({ name, value: theme.tokens[name] }).toEqual({ name, value: base.tokens[name] });
+      }
+    }
+    expect(theme.modes).toEqual(base.modes);
+  });
 });

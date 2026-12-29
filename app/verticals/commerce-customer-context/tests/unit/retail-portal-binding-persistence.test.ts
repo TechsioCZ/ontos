@@ -215,9 +215,11 @@ const transactionWith = (answers: Readonly<Record<string, readonly object[]>>) =
   const calls: { readonly name: string; readonly values: readonly unknown[] }[] = [];
   const transaction: ProfileScopedRoutineInvoker = {
     invoke: (routine, values) =>
-      Effect.sync(() => {
+      Effect.gen(function* invoke() {
         calls.push({ name: routine.name, values: [...values] });
-        return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(answers[routine.name] ?? []);
+        return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(answers[routine.name] ?? []).pipe(
+          Effect.orDie,
+        );
       }),
   };
   return { calls, transaction };

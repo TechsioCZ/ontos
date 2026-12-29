@@ -327,12 +327,14 @@ await test('a fresh price-list meaning becomes current before readback', () =>
             events.push('wait-list-start');
           }),
         write: (path, body) =>
-          Effect.sync(() => {
+          Effect.gen(function* writeBatch() {
             if (path.endsWith('/inventory/stock/batch')) {
               return result(['commerce.inventory']);
             }
             if (path.endsWith('/price-lists/batch-upsert')) {
-              const request = Schema.decodeUnknownSync(SymmyPriceListsBatchRequestSchema)(body);
+              const request = yield* Schema.decodeUnknownEffect(SymmyPriceListsBatchRequestSchema)(body).pipe(
+                Effect.orDie,
+              );
               const [list] = request.priceLists;
               assert.ok(list !== undefined && list.purpose.includes(prefix));
               return result(['pricing.price-group-catalog']);
@@ -402,7 +404,7 @@ await test('two customer items retain all eleven owner effects and replay identi
         ownerRead: Effect.fn('fakeownerRead')(function* ownerRead() {
           return yield* Effect.die(new Error('Unexpected owner read'));
         }),
-        read: () => Effect.sync(() => Schema.decodeUnknownSync(Schema.Json)(page)),
+        read: () => Schema.decodeUnknownEffect(Schema.Json)(page).pipe(Effect.orDie),
         settle: Effect.fn('fakesettle')(function* settle(response, expectation, boundary) {
           const accepted = yield* Effect.fromResult(assertAcceptedEffects(response.body, expectation, boundary));
           assert.throws(
@@ -539,7 +541,7 @@ await test('address readback uses the authorized source view, not buyer-only sta
           sourceRecordId: customer.customerId,
         })),
       };
-      let current = Schema.decodeUnknownSync(Schema.Json)(page);
+      let current = yield* Schema.decodeUnknownEffect(Schema.Json)(page);
       const client: SymmyProofClient = {
         ownerRead: Effect.fn('fakeownerRead')(function* ownerRead() {
           return yield* Effect.fail(new SymmyProofFailure('address-readback', 'read-permission', 403));
@@ -566,7 +568,7 @@ await test('address readback uses the authorized source view, not buyer-only sta
         { purposes: ['DELIVERY'] },
         { origin: { kind: 'COMMERCE_ONLY', postalAddress: { ...context.address.postalAddress, city: 'Wrong city' } } },
       ]) {
-        current = Schema.decodeUnknownSync(Schema.Json)({
+        current = yield* Schema.decodeUnknownEffect(Schema.Json)({
           ...page,
           customers: page.customers.map((customer) => ({
             ...customer,
@@ -575,7 +577,7 @@ await test('address readback uses the authorized source view, not buyer-only sta
         });
         yield* expectFailure(proveOwnerAddresses(client, context), /address-readback:readback/u);
       }
-      current = Schema.decodeUnknownSync(Schema.Json)({
+      current = yield* Schema.decodeUnknownEffect(Schema.Json)({
         ...page,
         customers: page.customers.map((customer) => ({ ...customer, addresses: [] })),
       });

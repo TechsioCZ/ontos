@@ -171,7 +171,7 @@ const selectTable = (state: FixtureState, table: MediaTable) => {
 };
 const updateTable = (state: FixtureState, table: MediaTable, values: MockRow) => {
   const run = () => updateRows(state, table, values);
-  const updated = () => Effect.try({ catch: (error) => error, try: run });
+  const updated = () => Effect.try(run);
   return { where: () => ({ pipe: updated, returning: updated }) };
 };
 

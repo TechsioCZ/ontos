@@ -41,7 +41,6 @@ import { checkoutRevision } from './storefront-acceptance/repository.ts';
  * times, which run on the real clock.
  */
 
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
 const ENROLLMENT_JOURNEY = 'i2.signin.enrollment';
 
 const appRoot = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -121,7 +120,7 @@ const signInRun = (
           enrolled,
         ).pipe(
           Effect.map((committed) => ({ status: 200, text: JSON.stringify(committed.outcome) })),
-          Effect.provide(platform),
+          Effect.provideContext(yield* Effect.context<Effect.Services<ReturnType<typeof revokeRetailActivation>>>()),
         ),
         roles: assignedPortalRoles(accessCase, enrolled.principalId).pipe(
           Effect.map((roles) => roles.map(({ roleKey }) => roleKey)),
@@ -154,13 +153,16 @@ const signInRun = (
       ).toEqual([]);
       expect(records.length).toBeGreaterThan(0);
       expect(records.map(({ id }) => id)).toEqual(selected);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   );
 
 export const cartSignInSuite = (lane: SignInLane, expected: readonly string[], composed: SignInComposition) => {
   const journeyRun = withAccessAdminCase((accessCase) => signInRun(accessCase, lane, expected, composed));
 
-  it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '3600 seconds' })(
+  it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+    excludeTestServices: true,
+    timeout: '3600 seconds',
+  })(
     `the composed Cart browser journeys of a Retail customer who signs in through the sign-in page: ${lane}`,
     (suite) => {
       suite.effect(

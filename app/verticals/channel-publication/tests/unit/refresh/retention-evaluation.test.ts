@@ -1,4 +1,4 @@
-import { ConfigProvider, DateTime, Effect, Layer, Predicate } from 'effect';
+import { Context, ConfigProvider, DateTime, Effect, Layer, Predicate } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import type { FeedContext, SitemapContext } from '../../../src/domain/context.ts';
@@ -115,10 +115,10 @@ const evaluated = (
   const variables = { [RECORD_CONTROLLERS_VARIABLE]: JSON.stringify(controllers) };
   return {
     asked,
-    result: OutputBuilders.pipe(
+    result: Layer.build(decorated).pipe(
+      Effect.map(Context.get(OutputBuilders)),
       Effect.flatMap((builders) => builders.build(request(context))),
-      Effect.provide(decorated),
-      Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(variables))),
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(variables)),
     ),
   };
 };
@@ -286,9 +286,9 @@ describe('A missing retention rule blocks only the issuing it affects (#2244)', 
           ),
         ),
       );
-      const outcome = yield* OutputBuilders.pipe(
+      const outcome = yield* Layer.build(decorated).pipe(
+        Effect.map(Context.get(OutputBuilders)),
         Effect.flatMap((builders) => builders.build(request(feedContext()))),
-        Effect.provide(decorated),
       );
       isNoOutput(outcome);
       expect(obligationsOf(outcome)).toEqual(new Set(['RULE_SOURCE_UNAVAILABLE']));

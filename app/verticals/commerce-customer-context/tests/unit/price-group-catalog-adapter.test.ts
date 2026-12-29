@@ -8,7 +8,7 @@ import type { ValidatePriceGroupCompatibilityRequest } from '@app/price-group-ca
 import { ValidatePriceGroupCompatibilityRequestSchema } from '@app/price-group-catalog-contracts/validate-price-group-compatibility';
 import { computeCanonicalValueHash } from '@app/core-runtime/actions/canonical-value-hash';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { Effect, Match, Redacted, Schema } from 'effect';
+import { Layer, Effect, Match, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { GatewayDelegationSourceError } from '@app/shared-contracts/gateway-context-server';
@@ -253,7 +253,7 @@ it.effect('rejects successful evidence for another contract or trusted operation
 
 it.effect('rejects stale expected evidence even when the provider returns a successful decision', () =>
   Effect.gen(function* staleExpectedEvidence() {
-    const changed = Schema.decodeSync(PriceGroupCompatibilityEvidenceSchema)({
+    const changed = yield* Schema.decodeEffect(PriceGroupCompatibilityEvidenceSchema)({
       ...compatibility,
       catalogRevision: 8,
       definitionRevisionId: '40000000-0000-4000-8000-000000000002',
@@ -292,7 +292,7 @@ it.effect('obtains a fresh Shell-issued context for every provider attempt', () 
             token: `fresh-price-group-assertion-${issuanceRequests.length}`,
           });
         }),
-    ).pipe(Effect.provide(nodeCryptoLayer));
+    ).pipe(Effect.provideContext(yield* Layer.build(nodeCryptoLayer)));
 
     yield* port.resolveCurrent(priceGroupRef, CUSTOMER_PRICE_GROUP_COMPATIBILITY_CONTRACT, trustedOperationAt);
     yield* port.resolveCurrent(priceGroupRef, CUSTOMER_PRICE_GROUP_COMPATIBILITY_CONTRACT, trustedOperationAt);
@@ -336,7 +336,7 @@ it.effect('fails closed before provider execution when the selected connection c
         issuanceCount += 1;
         return Effect.fail(new GatewayDelegationSourceError({ reason: 'Selected release credential unavailable' }));
       },
-    ).pipe(Effect.provide(nodeCryptoLayer));
+    ).pipe(Effect.provideContext(yield* Layer.build(nodeCryptoLayer)));
 
     const failure = yield* Effect.flip(
       port.resolveCurrent(priceGroupRef, CUSTOMER_PRICE_GROUP_COMPATIBILITY_CONTRACT, trustedOperationAt),
@@ -351,13 +351,13 @@ it.effect('fails closed before provider execution when the selected connection c
 it.effect('explicitly delegates sealed workload compatibility reads and ignores caller-shaped workload metadata', () =>
   Effect.gen(function* registeredCompatibilitySubject() {
     const revision = 'a'.repeat(64);
-    const principal = Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
       authContextRef: 'job:symmy:run:compatibility-unit',
       authMethod: 'system',
       principalId: '60000000-0000-4000-8000-000000000001',
       tenantId,
     });
-    const workload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+    const workload = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
       admissionInvocationId: '50000000-0000-4000-8000-000000000001',
       bindingIncarnation: '50000000-0000-4000-8000-000000000002',
       declarationKey: 'commerce.customer-context.assign-customer-price-group',
@@ -378,7 +378,7 @@ it.effect('explicitly delegates sealed workload compatibility reads and ignores 
     // Core's public provenance constructor is a unit seam here; this does not claim signed HTTP admission.
     const sealed = trustVerifiedGatewayPrincipalContext(principal, revision, undefined, undefined, workload);
     const ordinary = trustVerifiedGatewayPrincipalContext({ ...principal, workload }, revision);
-    const recoveryWorkload = Schema.decodeUnknownSync(RegisteredGatewayWorkloadSchema)({
+    const recoveryWorkload = yield* Schema.decodeUnknownEffect(RegisteredGatewayWorkloadSchema)({
       ...workload,
       recovery: {
         originalActionInvocationId: workload.admissionInvocationId,
@@ -397,7 +397,7 @@ it.effect('explicitly delegates sealed workload compatibility reads and ignores 
       undefined,
       recoveryWorkload,
     );
-    const decodedCompatibilityRead = Schema.decodeUnknownSync(ValidatePriceGroupCompatibilityRequestSchema)({
+    const decodedCompatibilityRead = yield* Schema.decodeUnknownEffect(ValidatePriceGroupCompatibilityRequestSchema)({
       priceGroupRef,
       requiredContract: { contractId: CUSTOMER_PRICE_GROUP_COMPATIBILITY_CONTRACT, version: 1 },
       trustedOperationAt,
@@ -441,7 +441,7 @@ it.effect('explicitly delegates sealed workload compatibility reads and ignores 
             requests.push(request);
             return issuedDelegatedContext({ compositionRevision: revision, token: `attempt-${requests.length}` });
           }),
-      ).pipe(Effect.provide(nodeCryptoLayer));
+      ).pipe(Effect.provideContext(yield* Layer.build(nodeCryptoLayer)));
       yield* port.resolveCurrent(priceGroupRef, CUSTOMER_PRICE_GROUP_COMPATIBILITY_CONTRACT, trustedOperationAt);
       yield* port.resolveCurrent(priceGroupRef, CUSTOMER_PRICE_GROUP_COMPATIBILITY_CONTRACT, trustedOperationAt);
       expect(requests).toEqual(
@@ -464,7 +464,7 @@ it.effect('explicitly delegates sealed workload compatibility reads and ignores 
           missingRequirementAcquisitions += 1;
           return issuedDelegatedContext({ compositionRevision: revision });
         }),
-    ).pipe(Effect.provide(nodeCryptoLayer));
+    ).pipe(Effect.provideContext(yield* Layer.build(nodeCryptoLayer)));
     expect(
       Schema.is(CustomerPriceGroupCatalogUnavailable)(
         yield* Effect.flip(

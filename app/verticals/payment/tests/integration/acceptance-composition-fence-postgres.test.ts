@@ -17,8 +17,7 @@ import { and, count, eq, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { ConfigProvider, DateTime, Effect, Exit, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
-import type { ChildProcessSpawner } from 'effect/process';
+
 import { expect, it } from 'effect-rstest';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
@@ -116,9 +115,6 @@ const nativeServices = NodeChildProcessSpawner.layer.pipe(
   Layer.provideMerge(NodeServices.layer),
   Layer.provideMerge(NodeCrypto.layer),
 );
-const native = <A, E>(
-  effect: Effect.Effect<A, E, ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope>,
-) => Effect.scoped(effect).pipe(Effect.provide(nativeServices));
 
 /**
  * Payment's real registered Outbox workers published as R1's subscriptions, so Core enrolls every
@@ -332,10 +328,10 @@ const mountPaymentTransport = Effect.fn('AcceptanceCompositionFence.mount')(func
   return { post };
 });
 
-it.live(
-  '#1153 Composition phase and expiry fence every Payment write, read and historical read independently of Tenant Module State',
-  () =>
-    native(
+it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1153 Composition phase and expiry fence every Payment write, read and historical read independently of Tenant Module State',
+    () =>
       Effect.gen(function* compositionFence() {
         const payment = yield* isolatedPayment(
           yield* makeApplicationCompositionSnapshotFixture(['payment'], ultramodernApiMarker.buildMarker),
@@ -433,14 +429,12 @@ it.live(
         yield* refusedByComposition;
         expect(yield* payment.authority).toMatchObject({ phase: 'sealed', revision: payment.revision });
       }),
-    ),
-  { timeout: 120_000 },
-);
+    { timeout: 120_000 },
+  );
 
-it.live(
-  '#1153 An unsafe unresolved task still prevents false completion: closing admission and asking for drain keeps the COLLECT debt explicit',
-  () =>
-    native(
+  suite.effect(
+    '#1153 An unsafe unresolved task still prevents false completion: closing admission and asking for drain keeps the COLLECT debt explicit',
+    () =>
       Effect.gen(function* unresolvedTaskHoldsDrain() {
         const payment = yield* isolatedPayment(yield* loadActiveApplicationComposition(registeredWorkers.authority));
         const { evidence } = payment;
@@ -464,7 +458,7 @@ it.live(
             registration: startPaymentCollectionAction,
             transport: { correlationId: 'payment-composition-collect', idempotencyKey: randomUUID() },
           })
-          .pipe(Effect.provide(owners.layer));
+          .pipe(Effect.provideContext(owners.context));
         const recovery = {
           operationId: collect.operationId,
           paymentId: created.paymentId,
@@ -567,14 +561,12 @@ it.live(
           transitions: yield* evidence.rows.transitions(collect.operationId),
         }).toEqual(debtBefore);
       }),
-    ),
-  { timeout: 120_000 },
-);
+    { timeout: 120_000 },
+  );
 
-it.live(
-  '#1153 Drain is blocked while gateway dispatch is unfinished: the executor checkpoint releases R1',
-  () =>
-    native(
+  suite.effect(
+    '#1153 Drain is blocked while gateway dispatch is unfinished: the executor checkpoint releases R1',
+    () =>
       Effect.gen(function* gatewayDispatchHoldsDrain() {
         const payment = yield* isolatedPayment(yield* loadActiveApplicationComposition(registeredWorkers.authority));
         const owners = yield* makeLifecycleOwnerContractFixture({
@@ -596,7 +588,7 @@ it.live(
             registration: startPaymentCollectionAction,
             transport: { correlationId: 'payment-composition-dispatch', idempotencyKey: randomUUID() },
           })
-          .pipe(Effect.provide(owners.layer));
+          .pipe(Effect.provideContext(owners.context));
         // Business waiting (PENDING) is no unknown effect; the admitted gateway dispatch is R1 durable work.
         expect(collect.outcome).toBe('PENDING');
         const [dispatch, ...others] = yield* payment.database.coreAdmin
@@ -661,6 +653,6 @@ it.live(
         expect(yield* durableWorkDrained).toBe(true);
         yield* payment.isolated.composition.drain();
       }),
-    ),
-  { timeout: 120_000 },
-);
+    { timeout: 120_000 },
+  );
+});

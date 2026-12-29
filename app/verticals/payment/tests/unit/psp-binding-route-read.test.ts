@@ -97,8 +97,8 @@ describe('#1157 provider binding route Read handler', () => {
       expect(Result.isSuccess(result)).toBe(true);
       if (Result.isSuccess(result)) {
         expect(result.success.evidence).toEqual({ resultCount: 1 });
-        const answer = Schema.decodeUnknownSync(ProviderBindingRouteResponseSchema)(
-          Schema.encodeSync(ProviderBindingRouteResponseSchema)(result.success.result),
+        const answer = yield* Schema.decodeUnknownEffect(ProviderBindingRouteResponseSchema)(
+          yield* Schema.encodeEffect(ProviderBindingRouteResponseSchema)(result.success.result),
         );
         expect(answer).toEqual({ ...retiredRoute, operations: PROVIDER_BINDING_ROUTE_OPERATIONS });
         // Each workload is named exactly once, with its one operation at schema version 1.

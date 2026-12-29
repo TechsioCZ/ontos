@@ -1,6 +1,5 @@
 import { Effect, Option, Redacted, Ref } from 'effect';
-import type { SecureRandom } from 'effect/crypto';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { CommunicationResourceIdSchema } from '../../src/domain/catalog/vocabulary.ts';
 import { ProtectedReleaseAnswer } from '../../src/domain/handoff/protected-release.ts';
@@ -25,7 +24,7 @@ import type { ForgedAnswer } from '../support/forged-reading.ts';
 import type { World } from '../support/history-world.ts';
 import { faithfulReleaseOf, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
 import { templateBase } from '../support/intake-world.ts';
-import { actorWith, makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
+import { actorWith, makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 import { answers, attemptsOf, intentRowOf, recoveriesOf, stepWith, stopsOf } from '../support/recovery-world.ts';
 import { decideSlotIntent, SLOT, slotType, slotWorld } from '../support/slot-world.ts';
 import { fixtureTemplateTypes } from '../support/template-fixtures.ts';
@@ -106,8 +105,11 @@ const tighteningTheMode = Effect.fn('PreparationStopsTest.tightenMode')(function
 
 interface PreparationStop {
   /** What happens between the decision (or the earlier attempt) and the stopping evaluation. */
-  readonly arrange: (world: World, intentId: string) => Effect.Effect<unknown, unknown, SecureRandom.SecureRandom>;
-  readonly beforeDecision?: (world: World) => Effect.Effect<unknown, unknown, SecureRandom.SecureRandom>;
+  readonly arrange: (
+    world: World,
+    intentId: string,
+  ) => Effect.Effect<void> | ReturnType<typeof unsafeRevision | typeof tighteningTheMode>;
+  readonly beforeDecision?: typeof decidingInEnglish;
   readonly category: string;
   readonly cause: string;
   readonly name: string;
@@ -334,55 +336,60 @@ const readOf = Effect.fn('PreparationStopsTest.read')(function* read(
     : projectMessageHistoryItem(history, intent, { includeEndpointMask: false });
 });
 
-describe('every preparation stop is its own safe reason and never a provider outcome (#1634 AC1 AC2)', () => {
-  it.live.each(STOPS)('before any attempt: $name', (stop) =>
-    Effect.gen(function* firstEvaluation() {
-      const { intentId, requestId, world } = yield* decidedFor(stop);
-      const handoff = handoffDouble();
-      yield* stop.arrange(world, intentId);
-      const processing = yield* stopping(world, handoff, intentId, stop);
-      const reason = { category: stop.category, cause: stop.cause, proven: stop.proven };
-      expect(processing).toEqual({ intentId, kind: 'STOPPED', reasons: [reason] });
-      // the stop is kept as its own fact, with the cause behind the shown code
-      expect((yield* stopsOf(world, intentId)).map(({ reasons }) => reasons)).toEqual([[reason]]);
-      expect([handoff.calls, yield* attemptsOf(world, intentId)]).toEqual([[], []]);
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'every preparation stop is its own safe reason and never a provider outcome (#1634 AC1 AC2)',
+  (suite) => {
+    suite.effect.each(STOPS)('before any attempt: $name', (stop) =>
+      Effect.gen(function* firstEvaluation() {
+        const { intentId, requestId, world } = yield* decidedFor(stop);
+        const handoff = handoffDouble();
+        yield* stop.arrange(world, intentId);
+        const processing = yield* stopping(world, handoff, intentId, stop);
+        const reason = { category: stop.category, cause: stop.cause, proven: stop.proven };
+        expect(processing).toEqual({ intentId, kind: 'STOPPED', reasons: [reason] });
+        // the stop is kept as its own fact, with the cause behind the shown code
+        expect((yield* stopsOf(world, intentId)).map(({ reasons }) => reasons)).toEqual([[reason]]);
+        expect([handoff.calls, yield* attemptsOf(world, intentId)]).toEqual([[], []]);
 
-      const record = yield* intentHistoryOf(world, requestId);
-      expect(record.history.entries.map(({ kind, reasonCodes, technical }) => [kind, reasonCodes, technical])).toEqual([
-        ['INTENT_PREPARED', [], null],
-        ['HANDOFF_STOPPED', [stop.shown], null],
-      ]);
-      expect(record.history.summary).toMatchObject({
-        providerAccepted: false,
-        status: stop.proven ? 'SUPPRESSED' : 'HELD_UNPROVEN',
-        stopReason: stop.shown,
-      });
-      expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({ reason: stop.shown });
-      expect((yield* readOf(world, requestId)).headline.reasonCodes).toEqual([stop.shown]);
-      // only an owner that could not be asked is delivered again; an incomplete release is the owner's answer (T3-7)
-      expect(yield* redeliveryOf(processing)).toEqual(
-        stop.category === 'SOURCE_AUTHORITY_UNAVAILABLE' ? Option.some('OwnerUnavailableRetryDue') : Option.none(),
-      );
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+        const record = yield* intentHistoryOf(world, requestId);
+        expect(
+          record.history.entries.map(({ kind, reasonCodes, technical }) => [kind, reasonCodes, technical]),
+        ).toEqual([
+          ['INTENT_PREPARED', [], null],
+          ['HANDOFF_STOPPED', [stop.shown], null],
+        ]);
+        expect(record.history.summary).toMatchObject({
+          providerAccepted: false,
+          status: stop.proven ? 'SUPPRESSED' : 'HELD_UNPROVEN',
+          stopReason: stop.shown,
+        });
+        expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({ reason: stop.shown });
+        expect((yield* readOf(world, requestId)).headline.reasonCodes).toEqual([stop.shown]);
+        // only an owner that could not be asked is delivered again; an incomplete release is the owner's answer (T3-7)
+        expect(yield* redeliveryOf(processing)).toEqual(
+          stop.category === 'SOURCE_AUTHORITY_UNAVAILABLE' ? Option.some('OwnerUnavailableRetryDue') : Option.none(),
+        );
+      }),
+    );
 
-  it.live.each(STOPS)('on a Technical Retry: $name', (stop) =>
-    Effect.gen(function* retryEvaluation() {
-      const { intentId, requestId, world } = yield* decidedFor(stop);
-      const handoff = handoffDouble(answers.rateLimited);
-      yield* stepWith(world, handoff, intentId);
-      yield* stop.arrange(world, intentId);
-      const processing = yield* stopping(world, handoff, intentId, stop);
-      const reason = { category: stop.category, cause: stop.cause, proven: stop.proven };
-      expect(processing).toEqual({ intentId, kind: 'STOPPED', reasons: [reason] });
-      expect(yield* recoveriesOf(world, intentId)).toMatchObject([
-        { code: stop.shown, outcome: 'STOPPED', proven: stop.proven, reasons: [reason] },
-      ]);
-      // the earlier attempt keeps its own provider answer; the stop adds neither an attempt nor a call
-      expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['REJECTED']);
-      expect(handoff.calls).toHaveLength(1);
-      expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({ reason: stop.shown });
-      expect((yield* readOf(world, requestId)).headline.reasonCodes).toContain(stop.shown);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
+    suite.effect.each(STOPS)('on a Technical Retry: $name', (stop) =>
+      Effect.gen(function* retryEvaluation() {
+        const { intentId, requestId, world } = yield* decidedFor(stop);
+        const handoff = handoffDouble(answers.rateLimited);
+        yield* stepWith(world, handoff, intentId);
+        yield* stop.arrange(world, intentId);
+        const processing = yield* stopping(world, handoff, intentId, stop);
+        const reason = { category: stop.category, cause: stop.cause, proven: stop.proven };
+        expect(processing).toEqual({ intentId, kind: 'STOPPED', reasons: [reason] });
+        expect(yield* recoveriesOf(world, intentId)).toMatchObject([
+          { code: stop.shown, outcome: 'STOPPED', proven: stop.proven, reasons: [reason] },
+        ]);
+        // the earlier attempt keeps its own provider answer; the stop adds neither an attempt nor a call
+        expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toEqual(['REJECTED']);
+        expect(handoff.calls).toHaveLength(1);
+        expect((yield* historyOf(world, requestId)).feed.messages[0]).toMatchObject({ reason: stop.shown });
+        expect((yield* readOf(world, requestId)).headline.reasonCodes).toContain(stop.shown);
+      }),
+    );
+  },
+);

@@ -1375,146 +1375,152 @@ const scenario = Effect.fn('FiniteEntitlement.nativeScenario')(function* nativeS
 });
 
 for (const mode of ['schema-only', 'empty'] as const) {
-  it.live(
-    `preserves finite original schedules and governed cancellation on ${mode} native storage`,
-    () => Effect.scoped(scenario(mode)).pipe(Effect.provide(services)),
-    60_000,
-  );
+  it.layer(services, { excludeTestServices: true })((suite) => {
+    suite.effect(
+      `preserves finite original schedules and governed cancellation on ${mode} native storage`,
+      () => scenario(mode),
+      60_000,
+    );
+  });
 }
 
-it.live(
-  'requires the safe Symmy hook on its exact Commerce table in composed storage',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* verifyComposedHook() {
-        const snapshot = yield* enrollmentApplicationCompositionSnapshot;
-        const isolated = yield* makeIsolatedNativeDatabaseFixture({
-          compositionSnapshot: snapshot,
-          mode: 'schema-only',
-          purpose: 'stabilization-1229-payment-entitlement',
-        });
-        const client = yield* PgClient.makeClient({
-          url: Redacted.make(isolated.connections.admin.connectionString),
-        });
-        const verifyCommerce = Effect.fn('FiniteEntitlement.verifyComposedCommerce')(function* verifyCommerce() {
-          const child = yield* ChildProcess.make(
-            'node',
-            [new URL('../../scripts/verify-db-schema.mts', import.meta.url).pathname],
-            {
-              cwd: new URL('../../../../', import.meta.url).pathname,
-              env: {
-                DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
-                DATABASE_URL: isolated.connections.runtime.connectionString,
-              },
-              extendEnv: true,
-              stderr: 'pipe',
-              stdin: 'ignore',
-              stdout: 'pipe',
-            },
-          );
-          const collectOutput = Stream.runFold(
-            () => '',
-            (text: string, chunk: string) => (text + chunk).slice(0, 16_384),
-          );
-          const [status, stderr, stdout] = yield* Effect.all(
-            [
-              child.exitCode,
-              child.stderr.pipe(Stream.decodeText(), collectOutput),
-              child.stdout.pipe(Stream.decodeText(), collectOutput),
-            ],
-            { concurrency: 3 },
-          );
-          const diagnostics = (stderr + stdout)
-            .replaceAll(isolated.connections.admin.connectionString, '[REDACTED_DATABASE_URL]')
-            .replaceAll(isolated.connections.runtime.connectionString, '[REDACTED_DATABASE_URL]')
-            .replaceAll(/postgres(?:ql)?:\/\/[^\s"'<>]+/giu, '[REDACTED_DATABASE_URL]')
-            .slice(0, 8192);
-          return { diagnostics, status: Number(status) };
-        });
-        yield* verifyDemoMembershipTrigger(client);
-        const initialCommerce = yield* verifyCommerce();
-        expect(initialCommerce.status, initialCommerce.diagnostics).toBe(0);
-        const [installed] = yield* client<{ readonly definition: string }>`
+const verifyComposedHookScenario = Effect.gen(function* verifyComposedHook() {
+  const snapshot = yield* enrollmentApplicationCompositionSnapshot;
+  const isolated = yield* makeIsolatedNativeDatabaseFixture({
+    compositionSnapshot: snapshot,
+    mode: 'schema-only',
+    purpose: 'stabilization-1229-payment-entitlement',
+  });
+  const client = yield* PgClient.makeClient({
+    url: Redacted.make(isolated.connections.admin.connectionString),
+  });
+  const verifyCommerce = Effect.fn('FiniteEntitlement.verifyComposedCommerce')(function* verifyCommerce() {
+    const child = yield* ChildProcess.make(
+      'node',
+      [new URL('../../scripts/verify-db-schema.mts', import.meta.url).pathname],
+      {
+        cwd: new URL('../../../../', import.meta.url).pathname,
+        env: {
+          DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
+          DATABASE_URL: isolated.connections.runtime.connectionString,
+        },
+        extendEnv: true,
+        stderr: 'pipe',
+        stdin: 'ignore',
+        stdout: 'pipe',
+      },
+    );
+    const collectOutput = Stream.runFold(
+      () => '',
+      (text: string, chunk: string) => (text + chunk).slice(0, 16_384),
+    );
+    const [status, stderr, stdout] = yield* Effect.all(
+      [
+        child.exitCode,
+        child.stderr.pipe(Stream.decodeText(), collectOutput),
+        child.stdout.pipe(Stream.decodeText(), collectOutput),
+      ],
+      { concurrency: 3 },
+    );
+    const diagnostics = (stderr + stdout)
+      .replaceAll(isolated.connections.admin.connectionString, '[REDACTED_DATABASE_URL]')
+      .replaceAll(isolated.connections.runtime.connectionString, '[REDACTED_DATABASE_URL]')
+      .replaceAll(/postgres(?:ql)?:\/\/[^\s"'<>]+/giu, '[REDACTED_DATABASE_URL]')
+      .slice(0, 8192);
+    return { diagnostics, status: Number(status) };
+  });
+  yield* verifyDemoMembershipTrigger(client);
+  const initialCommerce = yield* verifyCommerce();
+  expect(initialCommerce.status, initialCommerce.diagnostics).toBe(0);
+  const [installed] = yield* client<{ readonly definition: string }>`
           select pg_catalog.pg_get_triggerdef(t.oid) as definition
           from pg_catalog.pg_trigger t
           where t.tgrelid = 'commerce_customer_context.customer_group_definition_source_bindings'::regclass
             and t.tgname = 'symmy_demo_group_membership_route'
         `;
-        const original = installed ?? (yield* Effect.die('Composed fixture is missing the installed Symmy hook'));
-        for (const [index, alteration] of [
-          [
-            `alter table commerce_customer_context.customer_group_definition_source_bindings
+  const original = installed ?? (yield* Effect.die('Composed fixture is missing the installed Symmy hook'));
+  for (const [index, alteration] of [
+    [
+      `alter table commerce_customer_context.customer_group_definition_source_bindings
             disable trigger symmy_demo_group_membership_route`,
-          ],
-          [
-            `drop trigger symmy_demo_group_membership_route
+    ],
+    [
+      `drop trigger symmy_demo_group_membership_route
             on commerce_customer_context.customer_group_definition_source_bindings`,
-          ],
-          [
-            `drop trigger symmy_demo_group_membership_route
+    ],
+    [
+      `drop trigger symmy_demo_group_membership_route
             on commerce_customer_context.customer_group_definition_source_bindings`,
-            `create trigger symmy_demo_group_membership_route after insert or update
+      `create trigger symmy_demo_group_membership_route after insert or update
             on commerce_customer_context.customer_group_revisions for each row
             execute function symmy_integration.materialize_demo_group_membership_route()`,
-          ],
-          [
-            `drop trigger symmy_demo_group_membership_route
+    ],
+    [
+      `drop trigger symmy_demo_group_membership_route
             on commerce_customer_context.customer_group_definition_source_bindings`,
-            `create trigger symmy_demo_group_membership_route after insert or update
+      `create trigger symmy_demo_group_membership_route after insert or update
             on commerce_customer_context.customer_group_definition_source_bindings for each row
             execute function symmy_integration.materialize_demo_group_membership_route('unexpected')`,
-          ],
-          [
-            `drop trigger symmy_demo_group_membership_route
+    ],
+    [
+      `drop trigger symmy_demo_group_membership_route
             on commerce_customer_context.customer_group_definition_source_bindings`,
-            `create trigger symmy_demo_group_membership_route after insert or update
+      `create trigger symmy_demo_group_membership_route after insert or update
             on commerce_customer_context.customer_group_definition_source_bindings for each row
             when (false)
             execute function symmy_integration.materialize_demo_group_membership_route()`,
-          ],
-          [
-            `drop trigger symmy_demo_group_membership_route
+    ],
+    [
+      `drop trigger symmy_demo_group_membership_route
             on commerce_customer_context.customer_group_definition_source_bindings`,
-            `create trigger symmy_demo_group_membership_route after insert or update of tenant_id
+      `create trigger symmy_demo_group_membership_route after insert or update of tenant_id
             on commerce_customer_context.customer_group_definition_source_bindings for each row
             execute function symmy_integration.materialize_demo_group_membership_route()`,
-          ],
-          [
-            `drop trigger symmy_demo_group_membership_route
+    ],
+    [
+      `drop trigger symmy_demo_group_membership_route
             on commerce_customer_context.customer_group_definition_source_bindings`,
-            `create constraint trigger symmy_demo_group_membership_route after insert or update
+      `create constraint trigger symmy_demo_group_membership_route after insert or update
             on commerce_customer_context.customer_group_definition_source_bindings
             deferrable initially deferred for each row
             execute function symmy_integration.materialize_demo_group_membership_route()`,
-          ],
-        ].entries()) {
-          for (const statement of alteration) {
-            yield* client.unsafe(statement);
-          }
-          const result = yield* verifyDemoMembershipTrigger(client).pipe(Effect.result);
-          expect(Result.isFailure(result)).toBe(true);
-          if (Result.isFailure(result)) {
-            expect(result.failure.reason).toEqual(expect.any(String));
-          }
-          const commerce = yield* verifyCommerce();
-          if (index === 1) {
-            // Commerce-only remains valid; Symmy alone owns the requirement that the hook exists.
-            expect(commerce.status, commerce.diagnostics).toBe(0);
-          } else {
-            expect(commerce.status, commerce.diagnostics).not.toBe(0);
-            expect(commerce.diagnostics).toContain('Commerce Customer Context database infrastructure is unsafe');
-            expect(commerce.diagnostics).toContain('unexpectedTriggers=[symmy_demo_group_membership_route]');
-          }
-          yield* client`drop trigger if exists symmy_demo_group_membership_route
+    ],
+  ].entries()) {
+    for (const statement of alteration) {
+      yield* client.unsafe(statement);
+    }
+    const result = yield* verifyDemoMembershipTrigger(client).pipe(Effect.result);
+    expect(Result.isFailure(result)).toBe(true);
+    if (Result.isFailure(result)) {
+      expect(result.failure.reason).toEqual(expect.any(String));
+    }
+    const commerce = yield* verifyCommerce();
+    if (index === 1) {
+      // Commerce-only remains valid; Symmy alone owns the requirement that the hook exists.
+      expect(commerce.status, commerce.diagnostics).toBe(0);
+    } else {
+      expect(commerce.status, commerce.diagnostics).not.toBe(0);
+      expect(commerce.diagnostics).toContain('Commerce Customer Context database infrastructure is unsafe');
+      expect(commerce.diagnostics).toContain('unexpectedTriggers=[symmy_demo_group_membership_route]');
+    }
+    yield* client`drop trigger if exists symmy_demo_group_membership_route
             on commerce_customer_context.customer_group_definition_source_bindings`;
-          yield* client`drop trigger if exists symmy_demo_group_membership_route
+    yield* client`drop trigger if exists symmy_demo_group_membership_route
             on commerce_customer_context.customer_group_revisions`;
-          yield* client.unsafe(original.definition);
-          yield* verifyDemoMembershipTrigger(client);
-          const restoredCommerce = yield* verifyCommerce();
-          expect(restoredCommerce.status, restoredCommerce.diagnostics).toBe(0);
-        }
-      }),
-    ).pipe(Effect.provide(Reactivity.layer), Effect.provide(services)),
-  60_000,
-);
+    yield* client.unsafe(original.definition);
+    yield* verifyDemoMembershipTrigger(client);
+    const restoredCommerce = yield* verifyCommerce();
+    expect(restoredCommerce.status, restoredCommerce.diagnostics).toBe(0);
+  }
+});
+
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'requires the safe Symmy hook on its exact Commerce table in composed storage',
+    () =>
+      Effect.flatMap(Layer.build(Reactivity.layer), (context) =>
+        Effect.provideContext(Effect.scoped(verifyComposedHookScenario), context),
+      ),
+    60_000,
+  );
+});

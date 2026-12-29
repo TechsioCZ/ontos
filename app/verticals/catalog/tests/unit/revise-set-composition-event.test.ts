@@ -114,51 +114,53 @@ const testContext = (publish: SetCompositionPersistence['publish']) =>
   });
 
 describe('Set composition revision event', () => {
-  it.effect('publishes exact changed Set revision and one linked outbox message after a successful write', () =>
-    Effect.gen(function* published() {
-      const { context, events, messages } = yield* testContext(() =>
-        Effect.succeed({ _tag: 'published', revision: 2 }),
-      );
-      const result = yield* handleReviseSetComposition(payload, context);
-      expect(result).toEqual({ revision: payload.revision.reference });
-      expect(events).toHaveLength(1);
-      expect(events[0]).toMatchObject({
-        eventType: 'commerce.catalog.set-composition-revised.v1',
-        payloadJson: {
-          changeId: actionInvocationId,
-          changeKind: 'MATERIAL_CHANGE',
-          productRef,
-          revision,
-          tenantId,
-          variantRef,
-        },
-        producerModuleKey: 'commerce.catalog',
-        subjectResourceId: compositionRef.resourceId,
-        subjectResourceType: 'commerce.catalog.set-composition',
-      });
-      expect(messages).toEqual([
-        {
-          payloadJson: expect.objectContaining({ changeId: actionInvocationId, revision }),
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('publishes exact changed Set revision and one linked outbox message after a successful write', () =>
+      Effect.gen(function* published() {
+        const { context, events, messages } = yield* testContext(() =>
+          Effect.succeed({ _tag: 'published', revision: 2 }),
+        );
+        const result = yield* handleReviseSetComposition(payload, context);
+        expect(result).toEqual({ revision: payload.revision.reference });
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+          eventType: 'commerce.catalog.set-composition-revised.v1',
+          payloadJson: {
+            changeId: actionInvocationId,
+            changeKind: 'MATERIAL_CHANGE',
+            productRef,
+            revision,
+            tenantId,
+            variantRef,
+          },
           producerModuleKey: 'commerce.catalog',
-          topic: 'commerce.catalog.set-composition-revised.v1',
-        },
-      ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+          subjectResourceId: compositionRef.resourceId,
+          subjectResourceType: 'commerce.catalog.set-composition',
+        });
+        expect(messages).toEqual([
+          {
+            payloadJson: expect.objectContaining({ changeId: actionInvocationId, revision }),
+            producerModuleKey: 'commerce.catalog',
+            topic: 'commerce.catalog.set-composition-revised.v1',
+          },
+        ]);
+      }),
+    );
 
-  it.effect('does not announce stale or invalid Set revisions', () =>
-    Effect.gen(function* rejected() {
-      for (const outcome of [
-        { _tag: 'stale', actualRevision: 3 } as const,
-        { _tag: 'invalid', reason: 'Component Current basis is invalid' } as const,
-      ]) {
-        const { context, events, messages } = yield* testContext(() => Effect.succeed(outcome));
-        yield* handleReviseSetComposition(payload, context).pipe(Effect.flip);
-        expect(events).toHaveLength(0);
-        expect(messages).toHaveLength(0);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('does not announce stale or invalid Set revisions', () =>
+      Effect.gen(function* rejected() {
+        for (const outcome of [
+          { _tag: 'stale', actualRevision: 3 } as const,
+          { _tag: 'invalid', reason: 'Component Current basis is invalid' } as const,
+        ]) {
+          const { context, events, messages } = yield* testContext(() => Effect.succeed(outcome));
+          yield* handleReviseSetComposition(payload, context).pipe(Effect.flip);
+          expect(events).toHaveLength(0);
+          expect(messages).toHaveLength(0);
+        }
+      }),
+    );
+  });
 
   it('rejects cross-Tenant source identity in the published payload contract', () => {
     const valid = {

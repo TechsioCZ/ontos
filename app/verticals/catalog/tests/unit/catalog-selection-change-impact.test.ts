@@ -295,16 +295,16 @@ const absentConfiguration: ProductConfigurationPersistence = {
   publish: () => Effect.die('configuration impact must not publish'),
   readCurrent: () => Effect.succeed(Option.none()),
 };
-describe('Catalog open-selection population impact (#479 wiring)', () => {
-  it.effect('fails closed when the Cart owner population port is absent', () =>
+it.layer(NodeCrypto.layer)('Catalog open-selection population impact (#479 wiring)', (suite) => {
+  suite.effect('fails closed when the Cart owner population port is absent', () =>
     Effect.gen(function* absentPort() {
       const impact = catalogSelectionOpenPopulationImpactForScope(transaction, scope);
       const impacted = yield* impact.assess({ purpose: 'PURCHASE_ACCEPTANCE' });
       expect(impacted).toMatchObject({ kind: 'POPULATION_UNAVAILABLE' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('propagates a failing Cart owner read as a typed owner error', () =>
+  suite.effect('propagates a failing Cart owner read as a typed owner error', () =>
     Effect.gen(function* failingOwnerRead() {
       const failing: CartOpenSelectionPopulationPort = {
         read: () =>
@@ -318,10 +318,10 @@ describe('Catalog open-selection population impact (#479 wiring)', () => {
       const impact = catalogSelectionOpenPopulationImpactForScope(transaction, scope, failing);
       const failure = yield* Effect.flip(impact.assess({ purpose: 'PURCHASE_ACCEPTANCE' }));
       expect(failure).toBeInstanceOf(CartOpenSelectionPopulationUnavailable);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('proves an empty but owner-confirmed population', () =>
+  suite.effect('proves an empty but owner-confirmed population', () =>
     Effect.gen(function* emptyPopulation() {
       const snapshot = yield* assessCatalogOpenSelectionSnapshot({
         assess: assessInvalid,
@@ -335,10 +335,10 @@ describe('Catalog open-selection population impact (#479 wiring)', () => {
         },
       });
       expect(snapshot).toEqual({ evidence: [], kind: 'PROVEN' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('blocks when an affected open selection has no Current-VALID Catalog evidence', () =>
+  suite.effect('blocks when an affected open selection has no Current-VALID Catalog evidence', () =>
     Effect.gen(function* invalidEvidence() {
       const snapshot = yield* assessCatalogOpenSelectionSnapshot({
         assess: assessInvalid,
@@ -352,10 +352,10 @@ describe('Catalog open-selection population impact (#479 wiring)', () => {
         },
       });
       expect(snapshot).toMatchObject({ kind: 'NOT_PROVEN' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('proves a complete population whose affected selections are Current-VALID', () =>
+  suite.effect('proves a complete population whose affected selections are Current-VALID', () =>
     Effect.gen(function* validEvidence() {
       const snapshot = yield* assessCatalogOpenSelectionSnapshot({
         assess: assessValid,
@@ -369,10 +369,10 @@ describe('Catalog open-selection population impact (#479 wiring)', () => {
         },
       });
       expect(snapshot.kind).toBe('PROVEN');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('keeps every Catalog path fail-closed without an injected owner population', () =>
+  suite.effect('keeps every Catalog path fail-closed without an injected owner population', () =>
     Effect.gen(function* absentPopulationAllPaths() {
       const config = productConfigurationSelectionImpactForScope(transaction, scope);
       const configFailure = yield* Effect.flip(config.verify(definitionImpactInput));
@@ -383,10 +383,10 @@ describe('Catalog open-selection population impact (#479 wiring)', () => {
       const setImpact = setCompositionSelectionImpactForScope(transaction, scope);
       const setFailure = yield* Effect.flip(setImpact.verify(setImpactInput));
       expect(setFailure).toBeInstanceOf(SetCompositionPersistenceUnavailable);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('succeeds when the caller supplies a complete owner population and Catalog evidence is VALID', () =>
+  suite.effect('succeeds when the caller supplies a complete owner population and Catalog evidence is VALID', () =>
     Effect.gen(function* provenPopulation() {
       const empty = population([]);
       const packageImpact = packageActivationSelectionImpactForScope(transaction, scope, empty, assessInvalid);
@@ -400,10 +400,10 @@ describe('Catalog open-selection population impact (#479 wiring)', () => {
         assessValid,
       );
       expect(yield* provenPackage.verify(packageImpactInput)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('blocks an affected Package or Set transition when Catalog evidence is not VALID', () =>
+  suite.effect('blocks an affected Package or Set transition when Catalog evidence is not VALID', () =>
     Effect.gen(function* blockedEvidence() {
       const packageImpact = packageActivationSelectionImpactForScope(
         transaction,
@@ -419,7 +419,7 @@ describe('Catalog open-selection population impact (#479 wiring)', () => {
         assessInvalid,
       );
       expect(yield* setImpact.verify(setImpactInput)).toBe(false);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 
@@ -502,47 +502,49 @@ describe('Catalog configuration change impact (#479 wiring)', () => {
     }),
   );
 
-  it.effect('blocks an affected configuration publication when Catalog evidence is not VALID', () =>
-    Effect.gen(function* blockedConfigurationEvidence() {
-      const impact = productConfigurationSelectionImpactForScope(
-        transaction,
-        scope,
-        population([configurationReference]),
-        assessInvalid,
-      );
-      expect(yield* impact.verify(displayOnlyConfigurationChange)).toBe(false);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('blocks an affected configuration publication when Catalog evidence is not VALID', () =>
+      Effect.gen(function* blockedConfigurationEvidence() {
+        const impact = productConfigurationSelectionImpactForScope(
+          transaction,
+          scope,
+          population([configurationReference]),
+          assessInvalid,
+        );
+        expect(yield* impact.verify(displayOnlyConfigurationChange)).toBe(false);
+      }),
+    );
 
-  it.effect('re-reads the complete Cart population and rejects a changed revision token', () =>
-    Effect.gen(function* changingPopulationRevision() {
-      const initial = populationEvidence([], 'cart-population-before');
-      const changed = populationEvidence([], 'cart-population-after');
-      const owner = changingPopulation(initial, changed);
-      const impact = productConfigurationSelectionImpactForScope(transaction, scope, owner.port, assessInvalid);
-      expect(yield* impact.verify(definitionImpactInput)).toBe(false);
-      expect(owner.readCount()).toBe(2);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('re-reads the complete Cart population and rejects a changed revision token', () =>
+      Effect.gen(function* changingPopulationRevision() {
+        const initial = populationEvidence([], 'cart-population-before');
+        const changed = populationEvidence([], 'cart-population-after');
+        const owner = changingPopulation(initial, changed);
+        const impact = productConfigurationSelectionImpactForScope(transaction, scope, owner.port, assessInvalid);
+        expect(yield* impact.verify(definitionImpactInput)).toBe(false);
+        expect(owner.readCount()).toBe(2);
+      }),
+    );
 
-  it.effect('accepts only the same twice-decoded complete Cart population scope', () =>
-    Effect.gen(function* stablePopulationRevision() {
-      const stable = populationEvidence([], 'cart-population-stable');
-      const owner = changingPopulation(stable, stable);
-      const impact = productConfigurationSelectionImpactForScope(transaction, scope, owner.port, assessInvalid);
-      expect(yield* impact.verify(definitionImpactInput)).toBe(true);
-      expect(owner.readCount()).toBe(2);
+    suite.effect('accepts only the same twice-decoded complete Cart population scope', () =>
+      Effect.gen(function* stablePopulationRevision() {
+        const stable = populationEvidence([], 'cart-population-stable');
+        const owner = changingPopulation(stable, stable);
+        const impact = productConfigurationSelectionImpactForScope(transaction, scope, owner.port, assessInvalid);
+        expect(yield* impact.verify(definitionImpactInput)).toBe(true);
+        expect(owner.readCount()).toBe(2);
 
-      const incomplete = changingPopulation(stable, { ...stable, complete: false });
-      const invalidImpact = productConfigurationSelectionImpactForScope(
-        transaction,
-        scope,
-        incomplete.port,
-        assessInvalid,
-      );
-      const failure = yield* Effect.flip(invalidImpact.verify(definitionImpactInput));
-      expect(failure).toBeInstanceOf(ProductConfigurationPersistenceUnavailable);
-      expect(incomplete.readCount()).toBe(2);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        const incomplete = changingPopulation(stable, { ...stable, complete: false });
+        const invalidImpact = productConfigurationSelectionImpactForScope(
+          transaction,
+          scope,
+          incomplete.port,
+          assessInvalid,
+        );
+        const failure = yield* Effect.flip(invalidImpact.verify(definitionImpactInput));
+        expect(failure).toBeInstanceOf(ProductConfigurationPersistenceUnavailable);
+        expect(incomplete.readCount()).toBe(2);
+      }),
+    );
+  });
 });

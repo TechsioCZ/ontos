@@ -91,11 +91,7 @@ const backend = (options: BackendOptions = {}) => {
 const withBackend = <A, E>(
   program: Effect.Effect<A, E, HttpClient.HttpClient>,
   owner: ReturnType<typeof backend>,
-) =>
-  program.pipe(
-    Effect.provide(FetchHttpClient.layer),
-    Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-  );
+) => program.pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
 const configure = () => {
   rs.stubEnv("ONTOS_STOREFRONT_CLIENT_ID", config.clientId);
   rs.stubEnv("ONTOS_STOREFRONT_CLIENT_SECRET", config.clientSecret);
@@ -120,8 +116,8 @@ const post = (
 const call = (request: Request, owner: ReturnType<typeof backend>) =>
   Effect.promise(() => passwordRecoveryWeb.handler(request, owner.context));
 
-describe("native password recovery", () => {
-  it.effect("answers identically for known and unknown email without account lookup", () =>
+it.layer(FetchHttpClient.layer)("native password recovery", (suite) => {
+  suite.effect("answers identically for known and unknown email without account lookup", () =>
     Effect.gen(function* antiEnumeration() {
       for (const email of ["known@example.test", "unknown@example.test"]) {
         const owner = backend();
@@ -138,14 +134,14 @@ describe("native password recovery", () => {
       }
     }),
   );
-  it.effect("keeps a well-formed mail token redacted without asking the realm", () =>
+  suite.effect("keeps a well-formed mail token redacted without asking the realm", () =>
     Effect.gen(function* secretCallback() {
       const result = yield* acceptPasswordRecoveryToken(token);
       expect(Redacted.value(result)).toBe(token);
       expect(JSON.stringify(result)).not.toContain(token);
     }),
   );
-  it.effect("resets once through the native owner and preserves reconciliation", () =>
+  suite.effect("resets once through the native owner and preserves reconciliation", () =>
     Effect.gen(function* nativeReset() {
       for (const reconciliation of [false, true]) {
         const owner = backend({ reconciliation });
@@ -163,7 +159,7 @@ describe("native password recovery", () => {
       }
     }),
   );
-  it.effect("rejects mismatched passwords and missing token without owner I/O", () =>
+  suite.effect("rejects mismatched passwords and missing token without owner I/O", () =>
     Effect.gen(function* inputValidation() {
       const owner = backend();
       const mismatch = yield* withBackend(
@@ -186,25 +182,27 @@ describe("native password recovery", () => {
       expect(hasPasswordRecoveryToken("")).toBe(false);
     }),
   );
-  it.effect("rejects both identical and different duplicate reset cookies before native I/O", () =>
-    Effect.gen(function* ambiguousResetCredential() {
-      for (const second of [token, "different-test-only-token"]) {
-        const owner = backend();
-        const ambiguous = `${cookie}; ${recoveryCookieName}=${second}`;
-        const result = yield* withBackend(
-          resetPasswordRecoveryWithConfiguration(config, reset, ambiguous, origin).pipe(
-            Effect.result,
-          ),
-          owner,
-        );
-        expect(Result.isFailure(result)).toBe(true);
-        if (Result.isFailure(result)) {
-          expect(result.failure.state).toBe("invalid-token");
+  suite.effect(
+    "rejects both identical and different duplicate reset cookies before native I/O",
+    () =>
+      Effect.gen(function* ambiguousResetCredential() {
+        for (const second of [token, "different-test-only-token"]) {
+          const owner = backend();
+          const ambiguous = `${cookie}; ${recoveryCookieName}=${second}`;
+          const result = yield* withBackend(
+            resetPasswordRecoveryWithConfiguration(config, reset, ambiguous, origin).pipe(
+              Effect.result,
+            ),
+            owner,
+          );
+          expect(Result.isFailure(result)).toBe(true);
+          if (Result.isFailure(result)) {
+            expect(result.failure.state).toBe("invalid-token");
+          }
+          expect(hasPasswordRecoveryToken(ambiguous)).toBe(false);
+          expect(owner.calls).toHaveLength(0);
         }
-        expect(hasPasswordRecoveryToken(ambiguous)).toBe(false);
-        expect(owner.calls).toHaveLength(0);
-      }
-    }),
+      }),
   );
   for (const scenario of [
     { state: "invalid-token", status: 400 },
@@ -212,7 +210,7 @@ describe("native password recovery", () => {
     { state: "rate-limited", status: 429 },
     { state: "unconfirmed", status: 503 },
   ] satisfies readonly { state: string; status: BackendOptions["status"] }[]) {
-    it.effect(`maps native status ${scenario.status} without retry or raw details`, () =>
+    suite.effect(`maps native status ${scenario.status} without retry or raw details`, () =>
       Effect.gen(function* nativeFailure() {
         const owner = backend({ status: scenario.status });
         const result = yield* withBackend(
@@ -228,7 +226,7 @@ describe("native password recovery", () => {
       }),
     );
   }
-  it.effect("keeps malformed post-dispatch success unconfirmed and never resends", () =>
+  suite.effect("keeps malformed post-dispatch success unconfirmed and never resends", () =>
     Effect.gen(function* malformedReset() {
       const owner = backend({ malformed: true });
       const result = yield* withBackend(
@@ -242,7 +240,7 @@ describe("native password recovery", () => {
       expect(owner.calls).toHaveLength(1);
     }),
   );
-  it.effect("leaves a reset the edge refused after it was sent unconfirmed, never resent", () =>
+  suite.effect("leaves a reset the edge refused after it was sent unconfirmed, never resent", () =>
     Effect.gen(function* gatewayFailure() {
       const owner = backend({ gatewayRefusal: true });
       const result = yield* withBackend(

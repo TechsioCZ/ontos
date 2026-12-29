@@ -1,5 +1,5 @@
 import { PARTY_REGISTRY_REQUEST_IDENTITY } from '@app/party-registry-identity-contracts';
-// @effect-diagnostics globalConsole:off strictEffectProvide:off -- Existing compatibility boundary; expires: 2026-12-31.
+// @effect-diagnostics globalConsole:off -- Existing compatibility boundary; expires: 2026-12-31.
 import {
   DATABASE_POOLS,
   DatabaseConfig,

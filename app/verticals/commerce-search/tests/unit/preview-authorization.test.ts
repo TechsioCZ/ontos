@@ -10,8 +10,8 @@ import {
 import { NodeCrypto } from '@effect/platform-node';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { DateTime, Effect, Exit, Fiber, HashSet, Redacted, Ref, Schema } from 'effect';
-import { Aead, CryptoError } from 'effect/crypto';
+import { Layer, Context, DateTime, Effect, Exit, Fiber, HashSet, Redacted, Ref, Schema } from 'effect';
+import { Aead, CryptoError, SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import {
@@ -56,6 +56,14 @@ const generate = (length = 256, extractable = false) =>
   );
 const singleUse = (usage: KeyUsage) =>
   Effect.promise(() => globalThis.crypto.subtle.generateKey({ length: 256, name: 'AES-GCM' }, false, [usage]));
+const withAead = Effect.provideServiceEffect(
+  Aead.Aead,
+  Layer.build(NodeCrypto.layerAead).pipe(Effect.map(Context.get(Aead.Aead))),
+);
+const withRandom = Effect.provideServiceEffect(
+  SecureRandom.SecureRandom,
+  Layer.build(NodeCrypto.layerSecureRandom).pipe(Effect.map(Context.get(SecureRandom.SecureRandom))),
+);
 const query = 'private table query';
 const fixture = Effect.fnUntraced(function* fixture() {
   yield* TestClock.setTime(1000);
@@ -114,7 +122,7 @@ describe('Search preview authorization', () => {
         Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
         Effect.provideService(GatewayAssertionRedemptionService, ledger),
       );
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withAead, withRandom),
   );
   it.effect('seals each member of the staff-authorized audience, and a Guest receipt to no audience', () =>
     Effect.gen(function* audienceFields() {
@@ -166,7 +174,7 @@ describe('Search preview authorization', () => {
         Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }),
         Effect.provideService(GatewayAssertionRedemptionService, ledger),
       );
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withAead, withRandom),
   );
   it.effect("admits the receipt under the relay's own correlation id, which authorizes nothing", () =>
     Effect.gen(function* ownCorrelation() {
@@ -184,7 +192,7 @@ describe('Search preview authorization', () => {
         Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
       );
       expect(verified.namesMerchandisingRules).toBe(false);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withAead, withRandom),
   );
   it.effect('hides ledger outages and refuses completion at the exclusive deadline', () =>
     Effect.gen(function* redemptionFailure() {
@@ -205,7 +213,7 @@ describe('Search preview authorization', () => {
         Effect.provideService(GatewayAssertionRedemptionService, { consume: () => TestClock.setTime(31_000) }),
       );
       expect(late.code).toBe('read_permission_denied');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(withAead, withRandom),
   );
   it.effect('keeps the query and staff identity private and expires exclusively across key rotation', () =>
     Effect.gen(function* rotation() {
@@ -246,7 +254,8 @@ describe('Search preview authorization', () => {
         code: 'read_permission_denied',
       });
     }).pipe(
-      Effect.provide(NodeCrypto.layer),
+      withAead,
+      withRandom,
       Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.die('unexpected redemption') }),
     ),
   );
@@ -299,7 +308,8 @@ describe('Search preview authorization', () => {
         { concurrency: 1, discard: true },
       );
     }).pipe(
-      Effect.provide(NodeCrypto.layer),
+      withAead,
+      withRandom,
       Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.die('unexpected redemption') }),
     ),
   );
@@ -318,7 +328,8 @@ describe('Search preview authorization', () => {
       );
       expect(failure.code).toBe('commerce_search_unavailable');
     }).pipe(
-      Effect.provide(NodeCrypto.layer),
+      withAead,
+      withRandom,
       Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.die('unexpected redemption') }),
     ),
   );
@@ -346,7 +357,8 @@ describe('Search preview authorization', () => {
       yield* TestClock.adjust('2 seconds');
       expect((yield* Fiber.join(slow)).code).toBe('commerce_search_unavailable');
     }).pipe(
-      Effect.provide(NodeCrypto.layer),
+      withAead,
+      withRandom,
       Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.die('unexpected redemption') }),
     ),
   );
@@ -388,9 +400,11 @@ describe('Search preview authorization', () => {
         ],
         (attempt) =>
           Effect.gen(function* invalidAttempt() {
-            const failure = yield* Effect.flip<unknown, Effect.Error<typeof attempt>, Effect.Services<typeof attempt>>(
-              attempt,
-            ).pipe(Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }));
+            const failure = yield* Effect.flip<
+              Effect.Success<typeof attempt>,
+              Effect.Error<typeof attempt>,
+              Effect.Services<typeof attempt>
+            >(attempt).pipe(Effect.provideService(PreviewKeys, { open: Effect.succeed(ring) }));
             expect(failure).toMatchObject({ code: 'read_permission_denied' });
             expect(String(failure)).not.toContain(query);
             expect(String(failure)).not.toContain(Redacted.value(proof));
@@ -417,7 +431,8 @@ describe('Search preview authorization', () => {
         code: 'commerce_search_unavailable',
       });
     }).pipe(
-      Effect.provide(NodeCrypto.layer),
+      withAead,
+      withRandom,
       Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.die('unexpected redemption') }),
     ),
   );

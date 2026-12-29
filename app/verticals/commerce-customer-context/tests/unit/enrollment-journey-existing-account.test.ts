@@ -167,7 +167,9 @@ it.effect('builds the Core reserve request from the exact current subject', () =
 
 it.effect('builds the Core activate request from the reserved binding reference', () =>
   Effect.gen(function* buildsActivateRequest() {
-    const authBindingId = Schema.decodeSync(EnrollmentResourceIdSchema)('80000000-0000-4000-8000-000000000009');
+    const authBindingId = yield* Schema.decodeEffect(EnrollmentResourceIdSchema)(
+      '80000000-0000-4000-8000-000000000009',
+    );
     const request = yield* existingAccountCoreIdentityActivateRequest({
       authBindingId,
       authenticationRef: 'existing-account-authentication-ref',
@@ -182,15 +184,15 @@ it.effect('builds the Core activate request from the reserved binding reference'
 
 it.effect('dispatches reserve then activate through the Core identity owner effect for a second Tenant', () =>
   Effect.gen(function* happyPath() {
-    const reservedBindingId = Schema.decodeSync(AuthBindingIdSchema)('80000000-0000-4000-8000-000000000010');
-    const reserved = Schema.decodeSync(ReservePrincipalBindingResultSchema)({
+    const reservedBindingId = yield* Schema.decodeEffect(AuthBindingIdSchema)('80000000-0000-4000-8000-000000000010');
+    const reserved = yield* Schema.decodeEffect(ReservePrincipalBindingResultSchema)({
       authBindingId: reservedBindingId,
       bindingRevision: 1,
       bindingStatus: 'pending',
       outcome: 'RESERVED',
       principalId: '90000000-0000-4000-8000-000000000010',
     });
-    const activated = Schema.decodeSync(ActivatePrincipalBindingResultSchema)({
+    const activated = yield* Schema.decodeEffect(ActivatePrincipalBindingResultSchema)({
       authBindingId: reservedBindingId,
       bindingRevision: 2,
       bindingStatus: 'active',
@@ -251,8 +253,8 @@ it.effect('dispatches reserve then activate through the Core identity owner effe
 
 it.effect('rejects a second-Tenant reserve when Core reports the existing target binding is revoked', () =>
   Effect.gen(function* rejectsRevokedTargetBinding() {
-    const revokedBindingId = Schema.decodeSync(AuthBindingIdSchema)('80000000-0000-4000-8000-000000000011');
-    const existing = Schema.decodeSync(ReservePrincipalBindingResultSchema)({
+    const revokedBindingId = yield* Schema.decodeEffect(AuthBindingIdSchema)('80000000-0000-4000-8000-000000000011');
+    const existing = yield* Schema.decodeEffect(ReservePrincipalBindingResultSchema)({
       authBindingId: revokedBindingId,
       bindingRevision: 4,
       bindingStatus: 'revoked',
@@ -290,7 +292,9 @@ it.effect('rejects a second-Tenant reserve when Core reports the existing target
 
 it.effect('builds the exact-binding Core read used to reconcile an indeterminate reserve/activate result', () =>
   Effect.gen(function* buildsReadRequest() {
-    const authBindingId = Schema.decodeSync(EnrollmentResourceIdSchema)('80000000-0000-4000-8000-000000000012');
+    const authBindingId = yield* Schema.decodeEffect(EnrollmentResourceIdSchema)(
+      '80000000-0000-4000-8000-000000000012',
+    );
     const request: ReadPrincipalBindingRequest = yield* existingAccountCoreIdentityReadByBindingRequest(authBindingId);
     expect(request).toStrictEqual({ authBindingId: '80000000-0000-4000-8000-000000000012', lookup: 'binding' });
   }),

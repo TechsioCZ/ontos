@@ -84,14 +84,12 @@ const consumerOwner = (
   verify: ({ evidence, useBoundary }) => Effect.succeed(ownerProof(evidence, useBoundary)),
 });
 const handoff = (input: AvailabilityEvaluationInput, owner = consumerOwner(input), request = publicRequest(input)) =>
-  availabilityConsumerContractService(request, scope).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        Layer.succeed(AvailabilityConsumerOwner, owner),
-        availabilityConsumerCurrentnessLive.pipe(Layer.provide(Layer.succeed(AvailabilityConsumerOwner, owner))),
-      ),
-    ),
-  );
+  Effect.gen(function* resolveDecision() {
+    const ports = yield* Layer.build(
+      availabilityConsumerCurrentnessLive.pipe(Layer.provideMerge(Layer.succeed(AvailabilityConsumerOwner, owner))),
+    );
+    return yield* availabilityConsumerContractService(request, scope).pipe(Effect.provideContext(ports));
+  });
 const retainedPositive = (input: AvailabilityEvaluationInput) =>
   evaluateCurrent(
     { ...currentRequest(input, undefined, 'INFORMATIONAL'), evaluatedAt: acceptanceObservedAt },

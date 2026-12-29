@@ -3,7 +3,7 @@ import type {
   CatalogPublicationSourceRequest,
   CatalogPublicationSourceResponse,
 } from '@app/catalog-selection-contracts/catalog-publication-source';
-import { ConfigProvider, Effect, Layer, Schema } from 'effect';
+import { Context, ConfigProvider, Effect, Layer, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { OfferSelectionSchema } from '../../../src/domain/items.ts';
@@ -52,9 +52,12 @@ const publicImage = (response: CatalogPublicationSourceResponse, base = BASE) =>
   const ask: CatalogSourceAsk = () => Effect.succeed(response);
   const config = ConfigProvider.fromUnknown({ [CORE_MEDIA_PUBLIC_BASE_URL_VARIABLE]: base });
   return Effect.gen(function* answered() {
-    const port = yield* PublicMediaPort;
+    const port = Context.get(
+      yield* Layer.build(catalogPublicMediaWith(ask).pipe(Layer.provide(ConfigProvider.layer(config)))),
+      PublicMediaPort,
+    );
     return yield* port.publicImage({ scope, selection });
-  }).pipe(Effect.provide(catalogPublicMediaWith(ask).pipe(Layer.provide(ConfigProvider.layer(config)))));
+  });
 };
 
 describe('Public media of an offer (#1722, #1730)', () => {
@@ -65,7 +68,7 @@ describe('Public media of an offer (#1722, #1730)', () => {
         asked.push(request);
         return Effect.succeed(media(resource(4, id(7))));
       };
-      const port = yield* PublicMediaPort.pipe(Effect.provide(catalogPublicMediaWith(ask)));
+      const port = Context.get(yield* Layer.build(catalogPublicMediaWith(ask)), PublicMediaPort);
       yield* port.publicImage({ scope, selection });
       expect(asked).toMatchObject([
         { kind: 'media', storefrontApplicationId: context.application.storefrontApplicationId },

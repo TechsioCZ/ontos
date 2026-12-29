@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import type { PgInsertValue } from 'drizzle-orm/pg-core';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Match, Schema } from 'effect';
+import { Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
 import { assert, expect, it } from 'effect-rstest';
@@ -48,9 +48,11 @@ import { EstablishCommitmentProtectionPayloadSchema } from '../../shared/actions
 import {
   CommitmentProtectionPendingResultSchema,
   establishCommitmentProtection,
+  sameCommitmentProtectionRequest,
 } from '../../shared/domain/commitment-protection.ts';
 import type { ReservationConfirmation } from '../../shared/domain/reservation-confirmation.ts';
 import { InventoryBackendConfigurationSchema } from '../../shared/domain/inventory-backend-configuration.ts';
+import { CommitmentProtectionInventoryEffectLedgerIntentSchema } from '../../shared/domain/inventory-effect-ledger.ts';
 import { AuthoritativeSuccessInventoryEffectRecoveryObservationSchema } from '../../shared/domain/inventory-effect-recovery.ts';
 import {
   EstablishedReservationCreateEffectSchema,
@@ -226,465 +228,462 @@ const cleanupCore = (database: TestDatabaseFromClient<typeof coreRelations>) =>
     }),
   );
 
-it.live(
-  'recovers the exact Protection after an authority success is followed by a PostgreSQL finalizer crash',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* commitmentProtectionCrashRecovery() {
-        const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
-        const admin = yield* makeTestDatabaseFromClient(adminClient, inventoryRelations);
-        const coreAdmin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
-        const runtimeDatabase = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
-        yield* Effect.acquireRelease(
-          coreAdmin.transaction((transaction) =>
-            Effect.gen(function* admitFixtureComposition() {
-              yield* lockApplicationCompositionPublication(transaction);
-              const [previous] = yield* transaction
-                .select()
-                .from(applicationCompositionAuthority)
-                .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
-              const admitted: PgInsertValue<typeof applicationCompositionAuthority> = {
-                authorityKey: 'active',
-                durableWorkAdmission: 'open',
-                phase: 'active',
-                revision: compositionRevision,
-                subscriptionsJson: [],
-                validUntil: sql`clock_timestamp() + interval '1 hour'`,
-              };
-              yield* transaction.insert(applicationCompositionAuthority).values(admitted).onConflictDoUpdate({
-                set: admitted,
-                target: applicationCompositionAuthority.authorityKey,
-              });
-              return previous;
-            }),
-          ),
-          (previous) =>
-            coreAdmin
-              .transaction((transaction) =>
-                Effect.gen(function* restoreFixtureComposition() {
-                  yield* lockApplicationCompositionPublication(transaction);
-                  yield* transaction
-                    .delete(applicationCompositionAuthority)
-                    .where(eq(applicationCompositionAuthority.revision, compositionRevision));
-                  if (previous !== undefined) {
-                    yield* transaction.insert(applicationCompositionAuthority).values(previous);
-                  }
-                }),
-              )
-              .pipe(Effect.orDie),
-        );
-        yield* cleanupInventory(admin);
-        yield* cleanupCore(coreAdmin);
-        yield* Effect.addFinalizer(() =>
-          Effect.all([cleanupInventory(admin), cleanupCore(coreAdmin)]).pipe(Effect.orDie),
-        );
-
-        yield* coreAdmin
-          .insert(tenants)
-          .values({
-            defaultLocale: 'en',
-            name: 'Commitment Protection worker recovery',
-            slug: `commitment-protection-recovery-${tenantId}`,
-            status: 'active',
-            tenantId,
-          })
-          .onConflictDoNothing();
-        yield* coreAdmin
-          .insert(legalEntities)
-          .values({
-            legalEntityId,
-            legalName: 'Commitment Protection test owner',
-            registrationCountry: 'CZ',
-            registrationNumber: 'COMMITMENT-PROTECTION-RECOVERY',
-            status: 'active',
-            tenantId,
-          })
-          .onConflictDoNothing();
-        // The runner re-decides every protected Action under its access scope's shared fence. Seed the
-        // tenant context scope and the company scope with a Ready fence each, as Core bootstrap does.
-        yield* coreAdmin
-          .insert(accessScopes)
-          .values([
-            { scopeId: tenantScopeId, tenantContextId: tenantId, tenantId },
-            { legalEntityId, scopeId: legalEntityScopeId, tenantId },
-          ])
-          .onConflictDoNothing();
-        yield* coreAdmin
-          .insert(accessScopeFences)
-          .values(
-            [tenantScopeId, legalEntityScopeId].map((scopeId) => ({
-              revision: 1,
-              scopeId,
-              state: 'Ready' as const,
-              tenantId,
-            })),
-          )
-          .onConflictDoNothing();
-        yield* coreAdmin.insert(principals).values({
-          displayName: 'Commitment Protection operator',
-          kind: 'human',
-          principalId,
-          status: 'active',
-          tenantId,
-        });
-        yield* coreAdmin.insert(principalAuthBindings).values({
-          authenticationNamespaceId,
-          principalAuthBindingId: authBindingId,
-          principalId,
-          provider: 'better_auth',
-          providerSubjectId: `commitment-protection-${principalId}`,
-          status: 'active',
-          subjectType: 'user',
-          tenantId,
-        });
-
-        const issuedAt = '2025-01-01T00:00:00.000Z';
-        const expiresAt = '2099-01-01T00:00:00.000Z';
-        const recoveryLearnedAt = '2100-01-01T00:00:00.000Z';
-        const lineage = yield* buildInventoryOwnerAcceptanceBindingCorrectionLineage;
-        const replacements = {
-          '11111111-1111-4111-8111-111111111111': tenantId,
-          '2026-09-25T09:00:00.000Z': '2024-12-31T23:00:00.000Z',
-          '2026-09-25T10:00:00.000Z': issuedAt,
-          '2026-09-25T12:00:00.000Z': expiresAt,
-          '77777777-7777-4777-8777-777777777777': configurationId,
-          '99999999-9999-4999-8999-999999999999': reservationId,
-          'cccccccc-cccc-4ccc-8ccc-cccccccccccc': confirmationId,
-        } as const;
-        const confirmation = replaceStrings(ReservationConfirmationSchema, lineage.confirmation, replacements);
-        const backend = replaceStrings(
-          InventoryBackendConfigurationSchema,
-          inventoryOwnerAcceptanceBindingCorrectionFixture.authority,
-          replacements,
-        );
-        const createRequest = Schema.decodeUnknownSync(InventoryReservationCreateRequestSchema)({
-          authority: backend,
-          commerceContext: {
-            channel: 'B2C',
-            commerceMarketRef: {
-              moduleId: 'commerce.market-catalog',
-              resourceId: 'commitment-protection-recovery-market',
-              resourceType: 'commerce.market-catalog.market',
-              tenantId,
-            },
-            customerConfigurationId: backend.customerConfigurationId,
-            evidenceRef: 'commitment-protection-recovery-commerce-context',
-            observedAt: issuedAt,
-            sellingLegalEntityRef: {
-              moduleId: 'core.identity',
-              resourceId: legalEntityId,
-              resourceType: 'core.identity.legal-entity',
-              tenantId,
-            },
-            status: 'CURRENT_OWNER_VERIFIED',
-            storefrontRef: { appId: 'commitment-protection-recovery-storefront', tenantId },
-            tenantId,
-          },
-          effectId: 'commitment-protection-recovery-reservation-create',
-          legalEntityId,
-          mutationId: '99000000-0000-4000-8000-000000000001',
-          requestedAt: issuedAt,
-          reservation: {
-            origin: confirmation.reservation.origin,
-            ref: confirmation.reservation.ref,
-            requirements: confirmation.reservation.requirements,
-          },
-          sourceActionInvocationId: '99100000-0000-4000-8000-000000000001',
-        });
-        const createTerminal = Schema.decodeUnknownSync(EstablishedReservationCreateEffectSchema)({
-          _tag: 'ESTABLISHED',
-          ownerEvidenceRef: 'commitment-protection-recovery-reservation-proof',
-          request: createRequest,
-          reservation: confirmation.reservation,
-        });
-
-        yield* admin.transaction((transaction) =>
-          Effect.gen(function* seedConfirmationLineage() {
-            yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
-            yield* transaction.insert(inventoryBackendConfigurations).values({
-              backendId: backend.selection.backendId,
-              backendKind: backend.selection.backend,
-              configurationId: backend.configurationId,
-              customerConfigurationId: backend.customerConfigurationId,
-              exactReservationCapability: backend.selection.exactReservationCapability,
-              revision: backend.revision,
-              selectedAt: new Date(backend.selectedAt),
-              stockCorrectionCapability: backend.selection.stockCorrectionCapability,
-              tenantId,
-            });
-            const { reservation } = confirmation;
-            yield* transaction.insert(inventoryObligations).values({
-              acceptedOrderId: null,
-              attemptId: reservation.origin.attemptId,
-              authorityBackendId: reservation.authority.selection.backendId,
-              authorityBackendKind: reservation.authority.selection.backend,
-              authorityExactReservationCapability: reservation.authority.selection.exactReservationCapability,
-              authorityRevision: reservation.authority.revision,
-              authoritySelectedAt: new Date(reservation.authority.selectedAt),
-              authorityStockCorrectionCapability: reservation.authority.selection.stockCorrectionCapability,
-              customerConfigurationId: reservation.authority.customerConfigurationId,
-              establishedAt: new Date(reservation.establishedAt),
-              lifecycleMeaning: 'PROVISIONAL_RESERVATION',
-              obligationId: reservation.ref.resourceId,
-              orderEvidenceObservedAt: null,
-              orderEvidenceRef: null,
-              originKind: reservation.origin.kind,
-              ownerConfigurationId: reservation.authority.configurationId,
-              tenantId,
-            });
-            yield* transaction.insert(inventoryReservationCreateEffects).values({
-              attemptId: createRequest.reservation.origin.attemptId,
-              backendConfigurationId: createRequest.authority.configurationId,
-              backendId: createRequest.authority.selection.backendId,
-              customerConfigurationId: createRequest.authority.customerConfigurationId,
-              effectId: createRequest.effectId,
-              legalEntityId,
-              mutationId: createRequest.mutationId,
-              recordJson: createTerminal,
-              requestedAt: new Date(createRequest.requestedAt),
-              requestJson: createRequest,
-              reservationId: createRequest.reservation.ref.resourceId,
-              sourceActionInvocationId: createRequest.sourceActionInvocationId,
-              state: 'ESTABLISHED',
-              tenantId,
-              updatedAt: new Date(createRequest.requestedAt),
-            });
-            yield* transaction.insert(inventoryReservationConfirmations).values(valuesForConfirmation(confirmation));
-            yield* transaction.insert(inventoryReservationConfirmationHistory).values({
-              confirmationId: confirmation.ref.resourceId,
-              healthState: confirmation.health.state,
-              revision: confirmation.revision,
-              snapshot: confirmation,
-              tenantId,
-              transitionedAt: new Date(confirmation.health.observation.effectiveAt),
-            });
-          }),
-        );
-
-        const payload = Schema.decodeUnknownSync(EstablishCommitmentProtectionPayloadSchema)({
-          confirmationRef: confirmation.ref,
-          effectId,
-          protectionRef: Schema.decodeUnknownSync(CommitmentProtectionRefSchema)({
-            moduleId: 'commerce.inventory',
-            resourceId: protectionId,
-            resourceType: 'commerce.inventory.commitment-protection',
-            tenantId,
-          }),
-        });
-        const actionRuntime = makeActionRuntime(
-          { executor: runtimeDatabase },
-          makeActionRepository(yield* SecureRandom.SecureRandom),
-          allowedPermission,
-          testOperationalScopeResolver,
-          {
-            ...openActionRuntimeOptions,
-            accessDecision: makeScriptedBoundAccessGate('allowed').bound,
-            contextAccess,
-            databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-
-            ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
-            ownerRegistration: inventoryRegistration,
-          },
-        );
-        const pending = yield* actionRuntime.runAction({
-          payload,
-          principal,
-          registration: establishCommitmentProtectionAction,
-          transport: {
-            correlationId: 'commitment-protection-postgres-recovery',
-            idempotencyKey: 'commitment-protection-postgres-recovery',
-          },
-        });
-        expect(Schema.is(CommitmentProtectionPendingResultSchema)(pending)).toBe(true);
-
-        const requestedMessages = yield* coreAdmin
+const commitmentProtectionCrashRecoveryScenario = Effect.gen(function* commitmentProtectionCrashRecovery() {
+  const { admin: adminClient, runtime: runtimeClient } = yield* testDatabaseClients;
+  const admin = yield* makeTestDatabaseFromClient(adminClient, inventoryRelations);
+  const coreAdmin = yield* makeTestDatabaseFromClient(adminClient, coreRelations);
+  const runtimeDatabase = yield* makeTestDatabaseFromClient(runtimeClient, coreRelations);
+  yield* Effect.acquireRelease(
+    coreAdmin.transaction((transaction) =>
+      Effect.gen(function* admitFixtureComposition() {
+        yield* lockApplicationCompositionPublication(transaction);
+        const [previous] = yield* transaction
           .select()
-          .from(outboxMessages)
-          .where(and(eq(outboxMessages.tenantId, tenantId), eq(outboxMessages.topic, requestedTopic)));
-        expect(requestedMessages).toHaveLength(1);
-        const [requestedMessage] = requestedMessages;
-        assert.isDefined(requestedMessage, 'Action did not commit its Protection establishment request');
-        const [requestedLedger] = yield* admin
-          .select()
-          .from(inventoryEffectLedger)
-          .where(and(eq(inventoryEffectLedger.tenantId, tenantId), eq(inventoryEffectLedger.effectId, effectId)));
-        assert.isDefined(requestedLedger, 'Action did not commit its Protection effect ledger');
-        const workerPayload = Schema.decodeUnknownSync(OutboxPayloadSchema)(requestedMessage.payloadJson);
-        const authoritySucceededAt = workerPayload.request.requestedAt;
-        expect(workerPayload.request.protectionRef.resourceId).toBe(protectionId);
-
-        const authorityCalls: string[] = [];
-        const authority: CommitmentProtectionAuthority = {
-          establish: (request) =>
-            Effect.sync(() => {
-              authorityCalls.push(request.effectId);
-              return Schema.decodeUnknownSync(ReservationAuthorityObservationSchema)({
-                effectId: request.effectId,
-                evidence: {
-                  allocations: request.reservation.allocations,
-                  attemptId: request.reservation.attemptId,
-                  customerConfigurationId: request.configuration.customerConfigurationId,
-                  ownerEvidenceRef: 'owner-proof:commitment-protection-postgres-recovery',
-                  reservationId: request.reservation.reservationId,
-                  tenantId,
-                  validFrom: authoritySucceededAt,
-                  validUntil: expiresAt,
-                },
-                issuer: {
-                  backend: request.configuration.selection.backend,
-                  backendId: request.configuration.selection.backendId,
-                  origin: 'ONTOS_WMS',
-                },
-                kind: 'CONFIRMED',
-                operation: 'COMMITMENT_PROTECTION',
-              });
-            }),
+          .from(applicationCompositionAuthority)
+          .where(eq(applicationCompositionAuthority.authorityKey, 'active'));
+        const admitted: PgInsertValue<typeof applicationCompositionAuthority> = {
+          authorityKey: 'active',
+          durableWorkAdmission: 'open',
+          phase: 'active',
+          revision: compositionRevision,
+          subscriptionsJson: [],
+          validUntil: sql`clock_timestamp() + interval '1 hour'`,
         };
-        const recoveryAuthority: InventoryEffectRecoveryAuthority = {
-          recoverOriginal: (original) =>
-            Match.value(original.intent).pipe(
-              Match.tag('ESTABLISH_COMMITMENT_PROTECTION', (intent) =>
-                Effect.gen(function* recoverOriginalProtection() {
-                  const { request } = intent;
-                  const evidence = Schema.decodeUnknownSync(AuthoritativeReservationEvidenceSchema)({
-                    effectId: request.effectId,
-                    evidence: {
-                      allocations: authoritativeAllocationsFor(request.confirmation),
-                      attemptId: request.confirmation.reservation.origin.attemptId,
-                      customerConfigurationId: request.confirmation.reservation.authority.customerConfigurationId,
-                      ownerEvidenceRef: 'owner-proof:commitment-protection-postgres-recovery',
-                      reservationId: request.confirmation.reservation.ref.resourceId,
-                      tenantId,
-                      validFrom: authoritySucceededAt,
-                      validUntil: expiresAt,
-                    },
-                    issuer: {
-                      backend: request.confirmation.reservation.authority.selection.backend,
-                      backendId: request.confirmation.reservation.authority.selection.backendId,
-                      origin: 'ONTOS_WMS',
-                    },
-                    kind: 'AUTHORITATIVE_RESERVATION_EVIDENCE',
-                    operation: 'COMMITMENT_PROTECTION',
-                  });
-                  const protection = yield* establishCommitmentProtection({
-                    authorityEvidence: evidence,
-                    confirmation: request.confirmation,
-                    protectionRef: request.protectionRef,
-                  }).pipe(Effect.orDie);
-                  return Schema.decodeUnknownSync(AuthoritativeSuccessInventoryEffectRecoveryObservationSchema)({
-                    _tag: 'AUTHORITATIVE_SUCCESS' as const,
-                    effectId: original.effectId,
-                    intent,
-                    kind: intent._tag,
-                    learnedAt: recoveryLearnedAt,
-                    occurredAt: authoritySucceededAt,
-                    ownerEvidenceRef: evidence.evidence.ownerEvidenceRef,
-                    resolution: commitmentProtectionLedgerResolution({
-                      _tag: 'PROTECTED',
-                      protection,
-                      request,
-                    }),
-                  });
-                }),
-              ),
-              Match.orElse(() => Effect.die('Unexpected recovery intent')),
-            ),
-        };
-        const execution = makeCommitmentProtectionEstablishmentExecutionService({
-          authority,
-          confirmations: reservationConfirmationPersistenceForWorkerScope,
-          finalizer: finalizeCommitmentProtectionForWorker,
-          ledger: (scope) =>
-            makeInventoryEffectLedgerService(
-              inventoryEffectLedgerPersistenceForWorkerScope(scope),
-              Effect.succeed(requestedLedger.requestedAt.toISOString()),
-            ),
-          recoveryAuthority,
+        yield* transaction.insert(applicationCompositionAuthority).values(admitted).onConflictDoUpdate({
+          set: admitted,
+          target: applicationCompositionAuthority.authorityKey,
         });
-        const fanout = makeOutboxWorkerLegalEntityScopeFanout(
-          makePostgresOutboxWorkerLegalEntityScopeBackend({ executor: runtimeDatabase }),
-        );
-        const handlerContext = attestOutboxWorkerHandlerContext({
-          actorPrincipalId: principalId,
-          attemptNumber: 1,
-          claimId: randomUUID(),
-          compositionRevision,
-          consumerModuleKey: 'commerce.inventory',
-          correlationId: 'commitment-protection-postgres-recovery-worker',
-          deliveryId: randomUUID(),
-          domainEventId: requestedMessage.domainEventId,
-          legalEntityScope: 'required',
-          messageId: requestedMessage.outboxMessageId,
-          producerModuleKey: requestedMessage.producerModuleKey,
-          tenantId,
-          tenantSequenceNo: 1n,
-          topic: requestedMessage.topic,
-          workerKey,
-        });
-        const runWorker = handleExecuteCommitmentProtectionEstablishment(workerPayload, handlerContext).pipe(
-          Effect.provideService(CommitmentProtectionEstablishmentExecution, execution),
-          Effect.provideService(OutboxWorkerLegalEntityScopeFanout, fanout),
-        );
-        const failed = yield* Effect.flip(
-          runWorker.pipe(
-            injectStatementFaults((statement) =>
-              statement.includes('"inventory"."finalize_commitment_protection_for_worker"')
-                ? Effect.fail(
-                    new SqlError({
-                      reason: new UnknownError({
-                        cause: new Error('Injected Protection finalizer crash'),
-                        message: 'Injected Protection finalizer crash after authority success',
-                      }),
-                    }),
-                  )
-                : Effect.void,
-            ),
-          ),
-        );
-        expect(failed).toBeDefined();
-        const [indeterminate] = yield* admin
-          .select()
-          .from(inventoryEffectLedger)
-          .where(and(eq(inventoryEffectLedger.tenantId, tenantId), eq(inventoryEffectLedger.effectId, effectId)));
-        const protectionsAfterCrash = yield* admin
-          .select()
-          .from(inventoryCommitmentProtections)
-          .where(eq(inventoryCommitmentProtections.tenantId, tenantId));
-        expect(indeterminate).toMatchObject({ currentRevision: 2, currentState: 'INDETERMINATE' });
-        expect(protectionsAfterCrash).toEqual([]);
-        expect(authorityCalls).toEqual([effectId]);
-        expect(Date.parse(recoveryLearnedAt)).toBeGreaterThan(Date.parse(confirmation.expiresAt));
-
-        yield* runWorker;
-
-        const [terminal] = yield* admin
-          .select()
-          .from(inventoryEffectLedger)
-          .where(and(eq(inventoryEffectLedger.tenantId, tenantId), eq(inventoryEffectLedger.effectId, effectId)));
-        const protections = yield* admin
-          .select()
-          .from(inventoryCommitmentProtections)
-          .where(eq(inventoryCommitmentProtections.tenantId, tenantId));
-        const protectionHistory = yield* admin
-          .select()
-          .from(inventoryCommitmentProtectionHistory)
-          .where(eq(inventoryCommitmentProtectionHistory.tenantId, tenantId));
-        const completions = yield* coreAdmin
-          .select()
-          .from(outboxMessages)
-          .where(and(eq(outboxMessages.tenantId, tenantId), eq(outboxMessages.topic, changedTopic)));
-        expect(terminal).toMatchObject({ currentRevision: 3, currentState: 'SUCCEEDED' });
-        expect(protections).toHaveLength(1);
-        expect(protections[0]).toMatchObject({
-          authorityEffectId: effectId,
-          confirmationId,
-          protectionId,
-          reservationId,
-        });
-        expect(protectionHistory).toHaveLength(1);
-        expect(authorityCalls).toEqual([effectId]);
-        expect(completions).toHaveLength(1);
+        return previous;
       }),
-    ).pipe(Effect.provide(NodeCrypto.layer)),
-  120_000,
-);
+    ),
+    (previous) =>
+      coreAdmin
+        .transaction((transaction) =>
+          Effect.gen(function* restoreFixtureComposition() {
+            yield* lockApplicationCompositionPublication(transaction);
+            yield* transaction
+              .delete(applicationCompositionAuthority)
+              .where(eq(applicationCompositionAuthority.revision, compositionRevision));
+            if (previous !== undefined) {
+              yield* transaction.insert(applicationCompositionAuthority).values(previous);
+            }
+          }),
+        )
+        .pipe(Effect.orDie),
+  );
+  yield* cleanupInventory(admin);
+  yield* cleanupCore(coreAdmin);
+  yield* Effect.addFinalizer(() => Effect.all([cleanupInventory(admin), cleanupCore(coreAdmin)]).pipe(Effect.orDie));
+
+  yield* coreAdmin
+    .insert(tenants)
+    .values({
+      defaultLocale: 'en',
+      name: 'Commitment Protection worker recovery',
+      slug: `commitment-protection-recovery-${tenantId}`,
+      status: 'active',
+      tenantId,
+    })
+    .onConflictDoNothing();
+  yield* coreAdmin
+    .insert(legalEntities)
+    .values({
+      legalEntityId,
+      legalName: 'Commitment Protection test owner',
+      registrationCountry: 'CZ',
+      registrationNumber: 'COMMITMENT-PROTECTION-RECOVERY',
+      status: 'active',
+      tenantId,
+    })
+    .onConflictDoNothing();
+  // The runner re-decides every protected Action under its access scope's shared fence. Seed the
+  // tenant context scope and the company scope with a Ready fence each, as Core bootstrap does.
+  yield* coreAdmin
+    .insert(accessScopes)
+    .values([
+      { scopeId: tenantScopeId, tenantContextId: tenantId, tenantId },
+      { legalEntityId, scopeId: legalEntityScopeId, tenantId },
+    ])
+    .onConflictDoNothing();
+  yield* coreAdmin
+    .insert(accessScopeFences)
+    .values(
+      [tenantScopeId, legalEntityScopeId].map((scopeId) => ({
+        revision: 1,
+        scopeId,
+        state: 'Ready' as const,
+        tenantId,
+      })),
+    )
+    .onConflictDoNothing();
+  yield* coreAdmin.insert(principals).values({
+    displayName: 'Commitment Protection operator',
+    kind: 'human',
+    principalId,
+    status: 'active',
+    tenantId,
+  });
+  yield* coreAdmin.insert(principalAuthBindings).values({
+    authenticationNamespaceId,
+    principalAuthBindingId: authBindingId,
+    principalId,
+    provider: 'better_auth',
+    providerSubjectId: `commitment-protection-${principalId}`,
+    status: 'active',
+    subjectType: 'user',
+    tenantId,
+  });
+
+  const issuedAt = '2025-01-01T00:00:00.000Z';
+  const expiresAt = '2099-01-01T00:00:00.000Z';
+  const recoveryLearnedAt = '2100-01-01T00:00:00.000Z';
+  const lineage = yield* buildInventoryOwnerAcceptanceBindingCorrectionLineage;
+  const replacements = {
+    '11111111-1111-4111-8111-111111111111': tenantId,
+    '2026-09-25T09:00:00.000Z': '2024-12-31T23:00:00.000Z',
+    '2026-09-25T10:00:00.000Z': issuedAt,
+    '2026-09-25T12:00:00.000Z': expiresAt,
+    '77777777-7777-4777-8777-777777777777': configurationId,
+    '99999999-9999-4999-8999-999999999999': reservationId,
+    'cccccccc-cccc-4ccc-8ccc-cccccccccccc': confirmationId,
+  } as const;
+  const confirmation = replaceStrings(ReservationConfirmationSchema, lineage.confirmation, replacements);
+  const backend = replaceStrings(
+    InventoryBackendConfigurationSchema,
+    inventoryOwnerAcceptanceBindingCorrectionFixture.authority,
+    replacements,
+  );
+  const createRequest = yield* Schema.decodeUnknownEffect(InventoryReservationCreateRequestSchema)({
+    authority: backend,
+    commerceContext: {
+      channel: 'B2C',
+      commerceMarketRef: {
+        moduleId: 'commerce.market-catalog',
+        resourceId: 'commitment-protection-recovery-market',
+        resourceType: 'commerce.market-catalog.market',
+        tenantId,
+      },
+      customerConfigurationId: backend.customerConfigurationId,
+      evidenceRef: 'commitment-protection-recovery-commerce-context',
+      observedAt: issuedAt,
+      sellingLegalEntityRef: {
+        moduleId: 'core.identity',
+        resourceId: legalEntityId,
+        resourceType: 'core.identity.legal-entity',
+        tenantId,
+      },
+      status: 'CURRENT_OWNER_VERIFIED',
+      storefrontRef: { appId: 'commitment-protection-recovery-storefront', tenantId },
+      tenantId,
+    },
+    effectId: 'commitment-protection-recovery-reservation-create',
+    legalEntityId,
+    mutationId: '99000000-0000-4000-8000-000000000001',
+    requestedAt: issuedAt,
+    reservation: {
+      origin: confirmation.reservation.origin,
+      ref: confirmation.reservation.ref,
+      requirements: confirmation.reservation.requirements,
+    },
+    sourceActionInvocationId: '99100000-0000-4000-8000-000000000001',
+  });
+  const createTerminal = yield* Schema.decodeUnknownEffect(EstablishedReservationCreateEffectSchema)({
+    _tag: 'ESTABLISHED',
+    ownerEvidenceRef: 'commitment-protection-recovery-reservation-proof',
+    request: createRequest,
+    reservation: confirmation.reservation,
+  });
+
+  yield* admin.transaction((transaction) =>
+    Effect.gen(function* seedConfirmationLineage() {
+      yield* transaction.execute(sql`set local session_replication_role = 'replica'`);
+      yield* transaction.insert(inventoryBackendConfigurations).values({
+        backendId: backend.selection.backendId,
+        backendKind: backend.selection.backend,
+        configurationId: backend.configurationId,
+        customerConfigurationId: backend.customerConfigurationId,
+        exactReservationCapability: backend.selection.exactReservationCapability,
+        revision: backend.revision,
+        selectedAt: new Date(backend.selectedAt),
+        stockCorrectionCapability: backend.selection.stockCorrectionCapability,
+        tenantId,
+      });
+      const { reservation } = confirmation;
+      yield* transaction.insert(inventoryObligations).values({
+        acceptedOrderId: null,
+        attemptId: reservation.origin.attemptId,
+        authorityBackendId: reservation.authority.selection.backendId,
+        authorityBackendKind: reservation.authority.selection.backend,
+        authorityExactReservationCapability: reservation.authority.selection.exactReservationCapability,
+        authorityRevision: reservation.authority.revision,
+        authoritySelectedAt: new Date(reservation.authority.selectedAt),
+        authorityStockCorrectionCapability: reservation.authority.selection.stockCorrectionCapability,
+        customerConfigurationId: reservation.authority.customerConfigurationId,
+        establishedAt: new Date(reservation.establishedAt),
+        lifecycleMeaning: 'PROVISIONAL_RESERVATION',
+        obligationId: reservation.ref.resourceId,
+        orderEvidenceObservedAt: null,
+        orderEvidenceRef: null,
+        originKind: reservation.origin.kind,
+        ownerConfigurationId: reservation.authority.configurationId,
+        tenantId,
+      });
+      yield* transaction.insert(inventoryReservationCreateEffects).values({
+        attemptId: createRequest.reservation.origin.attemptId,
+        backendConfigurationId: createRequest.authority.configurationId,
+        backendId: createRequest.authority.selection.backendId,
+        customerConfigurationId: createRequest.authority.customerConfigurationId,
+        effectId: createRequest.effectId,
+        legalEntityId,
+        mutationId: createRequest.mutationId,
+        recordJson: createTerminal,
+        requestedAt: new Date(createRequest.requestedAt),
+        requestJson: createRequest,
+        reservationId: createRequest.reservation.ref.resourceId,
+        sourceActionInvocationId: createRequest.sourceActionInvocationId,
+        state: 'ESTABLISHED',
+        tenantId,
+        updatedAt: new Date(createRequest.requestedAt),
+      });
+      yield* transaction.insert(inventoryReservationConfirmations).values(valuesForConfirmation(confirmation));
+      yield* transaction.insert(inventoryReservationConfirmationHistory).values({
+        confirmationId: confirmation.ref.resourceId,
+        healthState: confirmation.health.state,
+        revision: confirmation.revision,
+        snapshot: confirmation,
+        tenantId,
+        transitionedAt: new Date(confirmation.health.observation.effectiveAt),
+      });
+    }),
+  );
+
+  const payload = yield* Schema.decodeUnknownEffect(EstablishCommitmentProtectionPayloadSchema)({
+    confirmationRef: confirmation.ref,
+    effectId,
+    protectionRef: yield* Schema.decodeUnknownEffect(CommitmentProtectionRefSchema)({
+      moduleId: 'commerce.inventory',
+      resourceId: protectionId,
+      resourceType: 'commerce.inventory.commitment-protection',
+      tenantId,
+    }),
+  });
+  const actionRuntime = makeActionRuntime(
+    { executor: runtimeDatabase },
+    makeActionRepository(yield* SecureRandom.SecureRandom),
+    allowedPermission,
+    testOperationalScopeResolver,
+    {
+      ...openActionRuntimeOptions,
+      accessDecision: makeScriptedBoundAccessGate('allowed').bound,
+      contextAccess,
+      databaseIdentities: FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+
+      ownerAuthorizationOverlay: allowOwnerAuthorizationOverlay,
+      ownerRegistration: inventoryRegistration,
+    },
+  );
+  const pending = yield* actionRuntime.runAction({
+    payload,
+    principal,
+    registration: establishCommitmentProtectionAction,
+    transport: {
+      correlationId: 'commitment-protection-postgres-recovery',
+      idempotencyKey: 'commitment-protection-postgres-recovery',
+    },
+  });
+  expect(Schema.is(CommitmentProtectionPendingResultSchema)(pending)).toBe(true);
+
+  const requestedMessages = yield* coreAdmin
+    .select()
+    .from(outboxMessages)
+    .where(and(eq(outboxMessages.tenantId, tenantId), eq(outboxMessages.topic, requestedTopic)));
+  expect(requestedMessages).toHaveLength(1);
+  const [requestedMessage] = requestedMessages;
+  assert.isDefined(requestedMessage, 'Action did not commit its Protection establishment request');
+  const [requestedLedger] = yield* admin
+    .select()
+    .from(inventoryEffectLedger)
+    .where(and(eq(inventoryEffectLedger.tenantId, tenantId), eq(inventoryEffectLedger.effectId, effectId)));
+  assert.isDefined(requestedLedger, 'Action did not commit its Protection effect ledger');
+  const workerPayload = yield* Schema.decodeUnknownEffect(OutboxPayloadSchema)(requestedMessage.payloadJson);
+  const authoritySucceededAt = workerPayload.request.requestedAt;
+  expect(workerPayload.request.protectionRef.resourceId).toBe(protectionId);
+
+  const authorityCalls: string[] = [];
+  const authority: CommitmentProtectionAuthority = {
+    establish: (request) =>
+      Effect.gen(function* observeAuthority() {
+        authorityCalls.push(request.effectId);
+        return yield* Schema.decodeUnknownEffect(ReservationAuthorityObservationSchema)({
+          effectId: request.effectId,
+          evidence: {
+            allocations: request.reservation.allocations,
+            attemptId: request.reservation.attemptId,
+            customerConfigurationId: request.configuration.customerConfigurationId,
+            ownerEvidenceRef: 'owner-proof:commitment-protection-postgres-recovery',
+            reservationId: request.reservation.reservationId,
+            tenantId,
+            validFrom: authoritySucceededAt,
+            validUntil: expiresAt,
+          },
+          issuer: {
+            backend: request.configuration.selection.backend,
+            backendId: request.configuration.selection.backendId,
+            origin: 'ONTOS_WMS',
+          },
+          kind: 'CONFIRMED',
+          operation: 'COMMITMENT_PROTECTION',
+        });
+      }).pipe(Effect.orDie),
+  };
+  const recoveryRequest = workerPayload.request;
+  const evidence = yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
+    effectId: recoveryRequest.effectId,
+    evidence: {
+      allocations: authoritativeAllocationsFor(recoveryRequest.confirmation),
+      attemptId: recoveryRequest.confirmation.reservation.origin.attemptId,
+      customerConfigurationId: recoveryRequest.confirmation.reservation.authority.customerConfigurationId,
+      ownerEvidenceRef: 'owner-proof:commitment-protection-postgres-recovery',
+      reservationId: recoveryRequest.confirmation.reservation.ref.resourceId,
+      tenantId,
+      validFrom: authoritySucceededAt,
+      validUntil: expiresAt,
+    },
+    issuer: {
+      backend: recoveryRequest.confirmation.reservation.authority.selection.backend,
+      backendId: recoveryRequest.confirmation.reservation.authority.selection.backendId,
+      origin: 'ONTOS_WMS',
+    },
+    kind: 'AUTHORITATIVE_RESERVATION_EVIDENCE',
+    operation: 'COMMITMENT_PROTECTION',
+  });
+  const protection = yield* establishCommitmentProtection({
+    authorityEvidence: evidence,
+    confirmation: recoveryRequest.confirmation,
+    protectionRef: recoveryRequest.protectionRef,
+  });
+  const recovered = yield* Schema.decodeUnknownEffect(AuthoritativeSuccessInventoryEffectRecoveryObservationSchema)({
+    _tag: 'AUTHORITATIVE_SUCCESS' as const,
+    effectId: recoveryRequest.effectId,
+    intent: { _tag: 'ESTABLISH_COMMITMENT_PROTECTION', request: recoveryRequest },
+    kind: 'ESTABLISH_COMMITMENT_PROTECTION',
+    learnedAt: recoveryLearnedAt,
+    occurredAt: authoritySucceededAt,
+    ownerEvidenceRef: evidence.evidence.ownerEvidenceRef,
+    resolution: commitmentProtectionLedgerResolution({
+      _tag: 'PROTECTED',
+      protection,
+      request: recoveryRequest,
+    }),
+  });
+  const recoveryAuthority: InventoryEffectRecoveryAuthority = {
+    recoverOriginal: (original) =>
+      original.effectId === recovered.effectId &&
+      Schema.is(CommitmentProtectionInventoryEffectLedgerIntentSchema)(original.intent) &&
+      sameCommitmentProtectionRequest(original.intent.request, recoveryRequest)
+        ? Effect.succeed(recovered)
+        : Effect.die('Unexpected recovery intent'),
+  };
+  const execution = makeCommitmentProtectionEstablishmentExecutionService({
+    authority,
+    confirmations: reservationConfirmationPersistenceForWorkerScope,
+    finalizer: finalizeCommitmentProtectionForWorker,
+    ledger: (scope) =>
+      makeInventoryEffectLedgerService(
+        inventoryEffectLedgerPersistenceForWorkerScope(scope),
+        Effect.succeed(requestedLedger.requestedAt.toISOString()),
+      ),
+    recoveryAuthority,
+  });
+  const fanout = makeOutboxWorkerLegalEntityScopeFanout(
+    makePostgresOutboxWorkerLegalEntityScopeBackend({ executor: runtimeDatabase }),
+  );
+  const handlerContext = attestOutboxWorkerHandlerContext({
+    actorPrincipalId: principalId,
+    attemptNumber: 1,
+    claimId: randomUUID(),
+    compositionRevision,
+    consumerModuleKey: 'commerce.inventory',
+    correlationId: 'commitment-protection-postgres-recovery-worker',
+    deliveryId: randomUUID(),
+    domainEventId: requestedMessage.domainEventId,
+    legalEntityScope: 'required',
+    messageId: requestedMessage.outboxMessageId,
+    producerModuleKey: requestedMessage.producerModuleKey,
+    tenantId,
+    tenantSequenceNo: 1n,
+    topic: requestedMessage.topic,
+    workerKey,
+  });
+  const runWorker = handleExecuteCommitmentProtectionEstablishment(workerPayload, handlerContext).pipe(
+    Effect.provideService(CommitmentProtectionEstablishmentExecution, execution),
+    Effect.provideService(OutboxWorkerLegalEntityScopeFanout, fanout),
+  );
+  const failed = yield* Effect.flip(
+    runWorker.pipe(
+      injectStatementFaults((statement) =>
+        statement.includes('"inventory"."finalize_commitment_protection_for_worker"')
+          ? Effect.fail(
+              new SqlError({
+                reason: new UnknownError({
+                  cause: new Error('Injected Protection finalizer crash'),
+                  message: 'Injected Protection finalizer crash after authority success',
+                }),
+              }),
+            )
+          : Effect.void,
+      ),
+    ),
+  );
+  expect(failed).toBeDefined();
+  const [indeterminate] = yield* admin
+    .select()
+    .from(inventoryEffectLedger)
+    .where(and(eq(inventoryEffectLedger.tenantId, tenantId), eq(inventoryEffectLedger.effectId, effectId)));
+  const protectionsAfterCrash = yield* admin
+    .select()
+    .from(inventoryCommitmentProtections)
+    .where(eq(inventoryCommitmentProtections.tenantId, tenantId));
+  expect(indeterminate).toMatchObject({ currentRevision: 2, currentState: 'INDETERMINATE' });
+  expect(protectionsAfterCrash).toEqual([]);
+  expect(authorityCalls).toEqual([effectId]);
+  expect(Date.parse(recoveryLearnedAt)).toBeGreaterThan(Date.parse(confirmation.expiresAt));
+
+  yield* runWorker;
+
+  const [terminal] = yield* admin
+    .select()
+    .from(inventoryEffectLedger)
+    .where(and(eq(inventoryEffectLedger.tenantId, tenantId), eq(inventoryEffectLedger.effectId, effectId)));
+  const protections = yield* admin
+    .select()
+    .from(inventoryCommitmentProtections)
+    .where(eq(inventoryCommitmentProtections.tenantId, tenantId));
+  const protectionHistory = yield* admin
+    .select()
+    .from(inventoryCommitmentProtectionHistory)
+    .where(eq(inventoryCommitmentProtectionHistory.tenantId, tenantId));
+  const completions = yield* coreAdmin
+    .select()
+    .from(outboxMessages)
+    .where(and(eq(outboxMessages.tenantId, tenantId), eq(outboxMessages.topic, changedTopic)));
+  expect(terminal).toMatchObject({ currentRevision: 3, currentState: 'SUCCEEDED' });
+  expect(protections).toHaveLength(1);
+  expect(protections[0]).toMatchObject({
+    authorityEffectId: effectId,
+    confirmationId,
+    protectionId,
+    reservationId,
+  });
+  expect(protectionHistory).toHaveLength(1);
+  expect(authorityCalls).toEqual([effectId]);
+  expect(completions).toHaveLength(1);
+});
+
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'recovers the exact Protection after an authority success is followed by a PostgreSQL finalizer crash',
+    () => commitmentProtectionCrashRecoveryScenario,
+    120_000,
+  );
+});

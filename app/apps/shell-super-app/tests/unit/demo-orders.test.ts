@@ -486,7 +486,11 @@ it.effect('each export filter and their combinations reach the owner request, an
       status: ['NEW', 'CONFIRMED'],
       updatedSince,
     });
-    const payload = Schema.decodeUnknownSync(DemoOrderExportRequestSchema)({ limit: 100, offset: 0, ...combined });
+    const payload = yield* Schema.decodeUnknownEffect(DemoOrderExportRequestSchema)({
+      limit: 100,
+      offset: 0,
+      ...combined,
+    });
     const calls: Request[] = [];
     const fetch: typeof globalThis.fetch = async (input, init) => {
       calls.push(new Request(input, init));
@@ -564,7 +568,7 @@ it.effect('the real owner client sends the exact authenticated page/detail and c
       calls.push(request);
       return Response.json({ count: 1, legalEntityId, orders: [stored], tenantId });
     };
-    const payload = Schema.decodeUnknownSync(DemoOrderExportRequestSchema)({
+    const payload = yield* Schema.decodeUnknownEffect(DemoOrderExportRequestSchema)({
       limit: 1,
       offset: 0,
       orderId: stored.id,

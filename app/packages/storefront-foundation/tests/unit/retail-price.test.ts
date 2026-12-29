@@ -57,7 +57,7 @@ it.effect(
       ]);
       const answer = yield* Effect.flatMap(Effect.service(RetailPriceReads), (reads) =>
         reads.read(query('revoked-session')),
-      ).pipe(Effect.provide(layer(network)));
+      ).pipe(Effect.provideContext(yield* Layer.build(layer(network))));
       expect(answer).toMatchObject({ code: 'CUSTOMER_SESSION_INVALID', outcome: 'SESSION_REFUSED' });
       const sent = network.seen.filter(isRetail);
       expect(sent).toHaveLength(1);
@@ -78,7 +78,7 @@ it.effect('discloses the Retail price only when the answer is for the profile an
     ]);
     const answer = yield* Effect.flatMap(Effect.service(RetailPriceReads), (reads) =>
       reads.read(query('good-session')),
-    ).pipe(Effect.provide(layer(network)));
+    ).pipe(Effect.provideContext(yield* Layer.build(layer(network))));
     expect(answer).toMatchObject({ facts: { amount: '24.90' }, outcome: 'DISCLOSED' });
     const otherProfile = fakeNetwork([
       [isToken, issued],
@@ -86,7 +86,7 @@ it.effect('discloses the Retail price only when the answer is for the profile an
     ]);
     const error = yield* Effect.flatMap(Effect.service(RetailPriceReads), (reads) =>
       reads.read(query('good-session')),
-    ).pipe(Effect.provide(layer(otherProfile)), Effect.flip);
+    ).pipe(Effect.provideContext(yield* Layer.build(layer(otherProfile))), Effect.flip);
     expect(error).toBeInstanceOf(OwnerResponseMismatchError);
     expect(variantId).toBeDefined();
   }),

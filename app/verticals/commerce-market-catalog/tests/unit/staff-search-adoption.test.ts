@@ -77,8 +77,10 @@ describe('Market Catalog OntOS Search adoption', () => {
 
 it.effect('keeps the full Market purpose searchable and projects its scheduled search expiry', () =>
   Effect.gen(function* longMarketPurpose() {
-    const marketId = Schema.decodeSync(ListedMarketIdSchema)('6f9619ff-8b86-4011-b42d-00c04fc964ff');
-    const sellingLegalEntityId = Schema.decodeSync(LegalEntityIdSchema)('7a9619ff-8b86-4011-b42d-00c04fc964ff');
+    const marketId = yield* Schema.decodeEffect(ListedMarketIdSchema)('6f9619ff-8b86-4011-b42d-00c04fc964ff');
+    const sellingLegalEntityId = yield* Schema.decodeEffect(LegalEntityIdSchema)(
+      '7a9619ff-8b86-4011-b42d-00c04fc964ff',
+    );
     const purpose = `${'Market '.repeat(70)}needle`;
     const retirementEffectiveAtEpochMillis = Date.parse('2032-01-01T00:00:00Z');
     const entry = marketStaffIndexEntry({

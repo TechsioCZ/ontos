@@ -71,7 +71,7 @@ it.live('never follows a redirect with a module, workload or gateway key in a he
       );
       const identityRead = yield* Effect.exit(
         readPrincipalBinding(
-          Schema.decodeUnknownSync(ReadPrincipalBindingPayloadSchema)({
+          yield* Schema.decodeUnknownEffect(ReadPrincipalBindingPayloadSchema)({
             authBindingId: '30000000-0000-4000-8000-000000000005',
             lookup: 'binding',
           }),

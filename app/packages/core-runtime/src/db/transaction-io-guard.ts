@@ -1,7 +1,8 @@
+import { isEffect } from 'effect/Effect';
 import type { PgClient } from '@effect/sql-pg';
 import type { SqlError } from 'effect/sql/SqlError';
 import { Context, Data, Effect, Option, Predicate, Schema, flow } from 'effect';
-import type { Borrower } from 'effect/sql/SqlConnection';
+import type { Acquirer, Borrower } from 'effect/sql/SqlConnection';
 import { FetchHttpClient } from 'effect/http';
 
 /**
@@ -189,6 +190,10 @@ export const declaredEvidenceCallInsideTransaction =
       ),
     );
 
+/** Native statements store the scoped SQL checkout on their private acquirer field. */
+const StatementAcquirerSchema = Schema.declare<Acquirer>((value): value is Acquirer => isEffect(value));
+const isStatementAcquirer = Schema.is(StatementAcquirerSchema);
+
 /** A statement that borrows its connection (no scoped lease) when it runs outside a transaction. */
 const BorrowingStatementSchema = Schema.Struct({
   borrower: Schema.declare<Borrower>((value): value is Borrower => Predicate.isFunction(value)),
@@ -211,8 +216,7 @@ export const beforePoolAcquisition = <Client extends PgClient.PgClient>(
     new Proxy(statement, {
       get: (target, key, receiver) => {
         const value: unknown = Reflect.get(target, key, receiver);
-        if (key === 'acquirer' && Effect.isEffect(value)) {
-          // @effect-diagnostics-next-line anyUnknownInErrorContext:off -- Proxy boundary: the statement's own connection checkout passes through unchanged.
+        if (key === 'acquirer' && isStatementAcquirer(value)) {
           return Effect.andThen(acquisition, value);
         }
         if (key === 'borrower' && isBorrowingStatement(target)) {

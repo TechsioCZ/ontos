@@ -215,6 +215,7 @@ afterEach(unmountAll);
 
 it.live('closing with typed input asks the shared leave question; Zůstat keeps it, Zahodit změny closes', () =>
   Effect.gen(function* leave() {
+    yield* Layer.build(network);
     yield* mount;
     yield* typeNote(copy.typed);
     yield* click(button(copy.cancel));
@@ -230,26 +231,29 @@ it.live('closing with typed input asks the shared leave question; Zůstat keeps 
     yield* click(button(copy.cancel));
     yield* click(button(labels.discard));
     expect(openChanges).toEqual([false]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('an untouched receipt closes at once', () =>
   Effect.gen(function* untouched() {
+    yield* Layer.build(network);
     yield* mount;
     yield* click(button(copy.cancel));
     expect(buttons(labels.stay)).toHaveLength(0);
     expect(openChanges).toEqual([false]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('the receipt button stays disabled until a product is picked', () =>
   Effect.gen(function* disabledSubmit() {
+    yield* Layer.build(network);
     yield* mount;
     expect(button(copy.submit).disabled).toBe(true);
     yield* typeNote(copy.typed);
     expect(button(copy.submit).disabled).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('waits for the full product and an explicit variant, then submits that identity and fractional amount', () =>
   Effect.gen(function* receiptVariantIdentity() {
+    yield* Layer.build(network);
     yield* mount;
     yield* pickProduct(receiptProduct);
     expect(button(copy.submit).disabled).toBe(true);
@@ -269,10 +273,11 @@ it.live('waits for the full product and an explicit variant, then submits that i
       reason: 'RECEIPT',
       variantId: 'receipt-v1',
     });
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('does not permit a receipt when the selected product record cannot be loaded', () =>
   Effect.gen(function* receiptReadFailure() {
+    yield* Layer.build(network);
     yield* mount;
     yield* pickProduct(receiptProduct);
     const first = yield* pendingRead(0);
@@ -291,10 +296,11 @@ it.live('does not permit a receipt when the selected product record cannot be lo
     yield* waitUntil(() => variantTrigger() !== null);
     expect(buttons(copy.retry)).toHaveLength(0);
     expect(document.querySelectorAll('[data-scope="select"][data-part="trigger"]')).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('ignores a stale product response and permits a variant-free receipt only after its own read', () =>
   Effect.gen(function* staleReceiptSelection() {
+    yield* Layer.build(network);
     yield* mount;
     yield* pickProduct(receiptProduct);
     yield* pendingRead(0);
@@ -313,5 +319,5 @@ it.live('ignores a stale product response and permits a variant-free receipt onl
     expect(sent).toMatchObject({ delta: 1, productId: plain.id, reason: 'RECEIPT' });
     expect(sent).not.toHaveProperty('variantId');
     return yield* Effect.void;
-  }).pipe(Effect.provide(network)),
+  }),
 );

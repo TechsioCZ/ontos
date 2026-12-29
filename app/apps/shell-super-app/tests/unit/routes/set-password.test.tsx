@@ -94,6 +94,7 @@ it.effect('checks the password and its confirmation before anything is sent', ()
   Effect.gen(function* checksPasswords() {
     const origin = invitationOrigin();
     yield* Effect.gen(function* typeInvalidPasswords() {
+      yield* Layer.build(origin.browser);
       yield* renderShellRoute(setPasswordRouter(), czech);
       yield* typePasswords('short', 'short');
       yield* waitUntil(() => fields()[0]?.getAttribute('aria-invalid') === 'true');
@@ -104,7 +105,7 @@ it.effect('checks the password and its confirmation before anything is sent', ()
       yield* typePasswords('long enough', 'different');
       yield* waitUntil(() => fields()[1]?.getAttribute('aria-invalid') === 'true');
       yield* networkIdle;
-    }).pipe(Effect.provide(origin.browser));
+    }).pipe(Effect.scoped);
     expect(origin.bodies).toEqual([]);
   }),
 );
@@ -114,13 +115,14 @@ it.effect('sets the password once and drops the one-use token from the address',
     const origin = invitationOrigin();
     window.history.replaceState(null, '', invitationUrl);
     yield* Effect.gen(function* submitPasswords() {
+      yield* Layer.build(origin.browser);
       yield* renderShellRoute(setPasswordRouter(), czech);
       yield* typePasswords('long enough', 'long enough');
       const login = yield* Effect.promise(() => screen.findByRole('link'));
       expect(login.getAttribute('href')).toBe('/cs/login');
       expect(fields()).toEqual([]);
       yield* networkIdle;
-    }).pipe(Effect.provide(origin.browser));
+    }).pipe(Effect.scoped);
     expect(origin.bodies).toEqual([{ password: 'long enough', token: 'a'.repeat(43) }]);
     expect(window.location.search).toBe('');
   }),

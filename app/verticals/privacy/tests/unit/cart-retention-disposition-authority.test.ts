@@ -4,8 +4,7 @@ import {
   CART_RECORD_CONTENT_SCOPE_REF_BY_NAME,
   isCartRecordContentScopeRef,
 } from '@app/privacy-contracts/domain/cart-record-content-scopes';
-import { Effect, Schema } from 'effect';
-import type { Layer } from 'effect';
+import { Context, Layer, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -64,9 +63,9 @@ const contextFor = (evaluation: ReturnType<typeof evaluationOf>) => ({
   tenantId,
 });
 const resolveWith = (layer: Layer.Layer<RetentionDispositionAuthority>, evaluation: ReturnType<typeof evaluationOf>) =>
-  RetentionDispositionAuthority.pipe(
+  Layer.build(layer).pipe(
+    Effect.map(Context.get(RetentionDispositionAuthority)),
     Effect.flatMap((authority) => authority.resolve(request, contextFor(evaluation))),
-    Effect.provide(layer),
   );
 const accepted = (
   result: Effect.Success<ReturnType<typeof resolveWith>>,
@@ -162,7 +161,8 @@ describe('Cart Record Content Scope references', () => {
 
 const runAction = (evaluation: ReturnType<typeof evaluationOf>) => {
   const recorded: string[] = [];
-  const action = RetentionDispositionAuthority.pipe(
+  const action = Layer.build(RetentionDispositionAuthorityGovernedLive).pipe(
+    Effect.map(Context.get(RetentionDispositionAuthority)),
     Effect.flatMap((authority) =>
       recordDispositionDecisionFromAuthoritativeEvaluation(
         { request },
@@ -187,7 +187,6 @@ const runAction = (evaluation: ReturnType<typeof evaluationOf>) => {
         },
       ),
     ),
-    Effect.provide(RetentionDispositionAuthorityGovernedLive),
   );
   return { action, recorded };
 };

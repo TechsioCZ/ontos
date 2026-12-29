@@ -302,7 +302,7 @@ describe('Govern Variant allowed values Action surface (#438)', () => {
     Effect.gen(function* foreignTenant() {
       let calls = 0;
       const outcome = decodeAllowedValuesOutcome({ _tag: 'governed', allowanceRevision: 1, changed: true });
-      const foreignPayload = Schema.decodeUnknownSync(GovernVariantAllowedValuesPayloadSchema)({
+      const foreignPayload = yield* Schema.decodeUnknownEffect(GovernVariantAllowedValuesPayloadSchema)({
         ...allowedValuesPayload,
         attributeDefinitionRef: { ...allowedValuesPayload.attributeDefinitionRef, tenantId: foreignTenantId },
         productRef: { ...productRef, tenantId: foreignTenantId },

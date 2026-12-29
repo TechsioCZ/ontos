@@ -87,7 +87,7 @@ const databaseUrl = (connectionString: string, database: string) => {
   return url.href;
 };
 
-const refusedWith = (code: string, operation: Effect.Effect<unknown, SqlError>, constraint?: string) =>
+const refusedWith = <A, R>(code: string, operation: Effect.Effect<A, SqlError, R>, constraint?: string) =>
   operation.pipe(
     Effect.flip,
     Effect.map((failure) =>
@@ -379,158 +379,163 @@ const expectedRead = (
   return { changes: [...publications, selection], detail: choices, set: choices };
 };
 
-it.live(
-  '2365 binds populated Storefront selections to their Tenant registration and keeps unmatched choices hidden',
-  () =>
-    Effect.gen(function* populatedUpgrade() {
-      const { admin, journal, migrations, runtime, upgrade } = yield* previousRelease;
-      const { inTenant, register, told, visibleTenants } = yield* runtimeOf(runtime);
-      const first = yield* seedDeterminations(admin, FIRST_TENANT);
-      const second = yield* seedDeterminations(admin, SECOND_TENANT);
-      const firstShared = yield* register(FIRST_TENANT, shared);
-      const secondShared = yield* register(SECOND_TENANT, shared);
-      const secondOrphaned = yield* register(SECOND_TENANT, orphaned);
-      const registrations = new Map<string, string>([
-        [`${FIRST_TENANT}/${shared.storefrontAppId}`, firstShared],
-        [`${FIRST_TENANT}/${orphaned.storefrontAppId}`, NO_REGISTRATION],
-        [`${SECOND_TENANT}/${shared.storefrontAppId}`, secondShared],
-        [`${SECOND_TENANT}/${orphaned.storefrontAppId}`, secondOrphaned],
-      ]);
-      const before = yield* storedRows(admin);
-      for (const tenantId of [FIRST_TENANT, SECOND_TENANT]) {
-        expect(before.map((rows) => rows.filter((row) => row.tenant_id === tenantId).length)).toEqual([8, 4, 4]);
-      }
-      const expected = before.map((rows) =>
-        rows.map((row) => ({
-          ...row,
-          storefront_application_id:
-            row.storefront_app_id === null ? null : registrations.get(`${row.tenant_id}/${row.storefront_app_id}`),
-        })),
-      );
-
-      // Check the same rows, positive reads and protections after the upgrade and after a replay.
-      const checkUpgrade = Effect.gen(function* checkUpgrade() {
-        expect(yield* storedRows(admin)).toEqual(expected);
-        for (const [tenantId, pageOf, registration] of [
-          [FIRST_TENANT, first, firstShared],
-          [SECOND_TENANT, second, secondShared],
-        ] as const) {
-          expect(yield* told(tenantId, tenantWide)).toEqual(expectedRead(pageOf, tenantWide, pageOf(tenantWide)));
-          expect(yield* told(tenantId, channel)).toEqual(expectedRead(pageOf, channel, pageOf(channel)));
-          expect(yield* told(tenantId, shared, registration)).toEqual(expectedRead(pageOf, shared, pageOf(shared)));
-          expect(yield* told(tenantId, shared, randomUUID())).toEqual(expectedRead(pageOf, shared));
-          expect(yield* told(tenantId, shared)).toEqual(expectedRead(pageOf, shared));
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '2365 binds populated Storefront selections to their Tenant registration and keeps unmatched choices hidden',
+    () =>
+      Effect.gen(function* populatedUpgrade() {
+        const { admin, journal, migrations, runtime, upgrade } = yield* previousRelease;
+        const { inTenant, register, told, visibleTenants } = yield* runtimeOf(runtime);
+        const first = yield* seedDeterminations(admin, FIRST_TENANT);
+        const second = yield* seedDeterminations(admin, SECOND_TENANT);
+        const firstShared = yield* register(FIRST_TENANT, shared);
+        const secondShared = yield* register(SECOND_TENANT, shared);
+        const secondOrphaned = yield* register(SECOND_TENANT, orphaned);
+        const registrations = new Map<string, string>([
+          [`${FIRST_TENANT}/${shared.storefrontAppId}`, firstShared],
+          [`${FIRST_TENANT}/${orphaned.storefrontAppId}`, NO_REGISTRATION],
+          [`${SECOND_TENANT}/${shared.storefrontAppId}`, secondShared],
+          [`${SECOND_TENANT}/${orphaned.storefrontAppId}`, secondOrphaned],
+        ]);
+        const before = yield* storedRows(admin);
+        for (const tenantId of [FIRST_TENANT, SECOND_TENANT]) {
+          expect(before.map((rows) => rows.filter((row) => row.tenant_id === tenantId).length)).toEqual([8, 4, 4]);
         }
-        expect(yield* told(FIRST_TENANT, shared, secondShared)).toEqual(expectedRead(first, shared));
-        expect(yield* told(SECOND_TENANT, orphaned, secondOrphaned)).toEqual(
-          expectedRead(second, orphaned, second(orphaned)),
+        const expected = before.map((rows) =>
+          rows.map((row) => ({
+            ...row,
+            storefront_application_id:
+              row.storefront_app_id === null ? null : registrations.get(`${row.tenant_id}/${row.storefront_app_id}`),
+          })),
         );
-        expect(yield* told(FIRST_TENANT, orphaned, secondOrphaned)).toEqual(expectedRead(first, orphaned));
-        expect(yield* told(FIRST_TENANT, orphaned)).toEqual(expectedRead(first, orphaned));
 
-        // The runtime session can touch its own current choices only, even without a Tenant predicate.
-        const updated = yield* runtime
-          .unsafe(SET_TENANT, [FIRST_TENANT])
-          .pipe(
-            Effect.andThen(runtime.unsafe('update content.use_selection set version = version returning tenant_id')),
-            runtime.withTransaction,
+        // Check the same rows, positive reads and protections after the upgrade and after a replay.
+        const checkUpgrade = Effect.gen(function* checkUpgrade() {
+          expect(yield* storedRows(admin)).toEqual(expected);
+          for (const [tenantId, pageOf, registration] of [
+            [FIRST_TENANT, first, firstShared],
+            [SECOND_TENANT, second, secondShared],
+          ] as const) {
+            expect(yield* told(tenantId, tenantWide)).toEqual(expectedRead(pageOf, tenantWide, pageOf(tenantWide)));
+            expect(yield* told(tenantId, channel)).toEqual(expectedRead(pageOf, channel, pageOf(channel)));
+            expect(yield* told(tenantId, shared, registration)).toEqual(expectedRead(pageOf, shared, pageOf(shared)));
+            expect(yield* told(tenantId, shared, randomUUID())).toEqual(expectedRead(pageOf, shared));
+            expect(yield* told(tenantId, shared)).toEqual(expectedRead(pageOf, shared));
+          }
+          expect(yield* told(FIRST_TENANT, shared, secondShared)).toEqual(expectedRead(first, shared));
+          expect(yield* told(SECOND_TENANT, orphaned, secondOrphaned)).toEqual(
+            expectedRead(second, orphaned, second(orphaned)),
           );
-        expect(updated).toEqual(targets.map(() => ({ tenant_id: FIRST_TENANT })));
+          expect(yield* told(FIRST_TENANT, orphaned, secondOrphaned)).toEqual(expectedRead(first, orphaned));
+          expect(yield* told(FIRST_TENANT, orphaned)).toEqual(expectedRead(first, orphaned));
 
-        for (const table of HISTORY_TABLES) {
-          // A CASCADE may also reach a different table's truncate trigger.
-          const guards = yield* admin.unsafe(
-            `select tgname from pg_trigger where tgrelid = 'content.${table}'::regclass
+          // The runtime session can touch its own current choices only, even without a Tenant predicate.
+          const updated = yield* runtime
+            .unsafe(SET_TENANT, [FIRST_TENANT])
+            .pipe(
+              Effect.andThen(runtime.unsafe('update content.use_selection set version = version returning tenant_id')),
+              runtime.withTransaction,
+            );
+          expect(updated).toEqual(targets.map(() => ({ tenant_id: FIRST_TENANT })));
+
+          for (const table of HISTORY_TABLES) {
+            // A CASCADE may also reach a different table's truncate trigger.
+            const guards = yield* admin.unsafe(
+              `select tgname from pg_trigger where tgrelid = 'content.${table}'::regclass
              and not tgisinternal and tgenabled = 'O' order by tgname`,
-          );
-          expect(guards).toEqual([{ tgname: `${table}_append_only` }, { tgname: `${table}_no_truncate` }]);
-          yield* refusedWith(APPEND_ONLY, admin.unsafe(`update content.${table} set storefront_application_id = null`));
-          yield* refusedWith(APPEND_ONLY, admin.unsafe(`delete from content.${table}`));
-          yield* refusedWith(APPEND_ONLY, admin.unsafe(`truncate content.${table} cascade`));
-        }
-        const security = yield* admin.unsafe(
-          `select oid::regclass::text as name, relrowsecurity as enabled, relforcerowsecurity as forced from pg_class
+            );
+            expect(guards).toEqual([{ tgname: `${table}_append_only` }, { tgname: `${table}_no_truncate` }]);
+            yield* refusedWith(
+              APPEND_ONLY,
+              admin.unsafe(`update content.${table} set storefront_application_id = null`),
+            );
+            yield* refusedWith(APPEND_ONLY, admin.unsafe(`delete from content.${table}`));
+            yield* refusedWith(APPEND_ONLY, admin.unsafe(`truncate content.${table} cascade`));
+          }
+          const security = yield* admin.unsafe(
+            `select oid::regclass::text as name, relrowsecurity as enabled, relforcerowsecurity as forced from pg_class
            where oid = any (array['content.content_change', 'content.selection_event', 'content.use_selection',
              'storefront_registry.storefront_applications']::regclass[]) order by 1`,
-        );
-        expect(security).toEqual(
-          [...BOUND_TABLES.map((table) => `content.${table}`), 'storefront_registry.storefront_applications'].map(
-            (name) => ({ enabled: true, forced: true, name }),
-          ),
-        );
-        for (const table of BOUND_TABLES) {
-          for (const tenantId of [FIRST_TENANT, SECOND_TENANT]) {
-            const count = table === 'content_change' ? 8 : 4;
-            expect(yield* visibleTenants(table, tenantId), table).toEqual(
-              Array.from({ length: count }, () => tenantId),
-            );
-            // No setter on the same connection after the scoped transaction.
-            expect(yield* visibleTenants(table), table).toEqual([]);
-          }
-          yield* refusedWith(
-            CHECK_VIOLATION,
-            admin.unsafe(
-              `insert into content.${table} select (jsonb_populate_record(stored, jsonb_build_object(
+          );
+          expect(security).toEqual(
+            [...BOUND_TABLES.map((table) => `content.${table}`), 'storefront_registry.storefront_applications'].map(
+              (name) => ({ enabled: true, forced: true, name }),
+            ),
+          );
+          for (const table of BOUND_TABLES) {
+            for (const tenantId of [FIRST_TENANT, SECOND_TENANT]) {
+              const count = table === 'content_change' ? 8 : 4;
+              expect(yield* visibleTenants(table, tenantId), table).toEqual(
+                Array.from({ length: count }, () => tenantId),
+              );
+              // No setter on the same connection after the scoped transaction.
+              expect(yield* visibleTenants(table), table).toEqual([]);
+            }
+            yield* refusedWith(
+              CHECK_VIOLATION,
+              admin.unsafe(
+                `insert into content.${table} select (jsonb_populate_record(stored, jsonb_build_object(
                  'storefront_application_id', null, 'id', gen_random_uuid(), 'use_key', 'legacy-writer',
                  'position', 9, 'change_position', 1))).* from content.${table} as stored
                where storefront_app_id is not null limit 1`,
-            ),
-            `${table}_storefront_registration_ck`,
-          );
-        }
-      });
+              ),
+              `${table}_storefront_registration_ck`,
+            );
+          }
+        });
 
-      yield* upgrade;
-      const applied = yield* journal;
-      expect(applied.map(({ hash, name }) => ({ hash, name }))).toEqual(migrations);
-      yield* checkUpgrade;
+        yield* upgrade;
+        const applied = yield* journal;
+        expect(applied.map(({ hash, name }) => ({ hash, name }))).toEqual(migrations);
+        yield* checkUpgrade;
 
-      // A real late registration must not adopt a nil selection, even on replay.
-      const laterOrphaned = yield* register(FIRST_TENANT, orphaned);
-      expect(laterOrphaned).not.toBe(NO_REGISTRATION);
-      expect(yield* told(FIRST_TENANT, orphaned, laterOrphaned)).toEqual(expectedRead(first, orphaned));
-      yield* upgrade;
-      expect(yield* journal).toEqual(applied);
-      yield* checkUpgrade;
-      expect(yield* told(FIRST_TENANT, orphaned, laterOrphaned)).toEqual(expectedRead(first, orphaned));
+        // A real late registration must not adopt a nil selection, even on replay.
+        const laterOrphaned = yield* register(FIRST_TENANT, orphaned);
+        expect(laterOrphaned).not.toBe(NO_REGISTRATION);
+        expect(yield* told(FIRST_TENANT, orphaned, laterOrphaned)).toEqual(expectedRead(first, orphaned));
+        yield* upgrade;
+        expect(yield* journal).toEqual(applied);
+        yield* checkUpgrade;
+        expect(yield* told(FIRST_TENANT, orphaned, laterOrphaned)).toEqual(expectedRead(first, orphaned));
 
-      // Determining the use for the later registration discloses that choice alone and keeps the old history.
-      const { variantId } = first(tenantWide);
-      yield* inTenant(FIRST_TENANT, (transaction) =>
-        Effect.gen(function* determineAgain() {
-          const determination = yield* selectionDeterminationService(transaction);
-          const key = { language: LANGUAGE, subjectKey: NO_SUBJECT, target: orphaned, useKey: USE };
-          const current = yield* determination.lockDetermination(key);
-          const previous = yield* Effect.fromOption(current);
-          expect(previous).toMatchObject({
-            storefrontApplicationId: NO_REGISTRATION,
-            variantId: first(orphaned).variantId,
-            version: 1,
-          });
-          const { contentId } = yield* Effect.fromOption(yield* determination.selectableVariant(variantId));
-          const recorded = yield* determination.recordDetermination({
-            contentId,
-            current,
-            key,
-            next: { choice: 'VARIANT', storefrontApplicationId: laterOrphaned, variantId },
-            previous,
-            principalId,
-          });
-          expect(Option.getOrUndefined(recorded)).toMatchObject({ changePosition: 9, version: 2 });
-        }),
-      );
-      expect(yield* told(FIRST_TENANT, orphaned, laterOrphaned)).toEqual(
-        expectedRead(first, orphaned, first(tenantWide), 9),
-      );
-      const feed = yield* admin.unsafe(
-        `select previous_variant_id as previous, storefront_application_id::text as "applicationId"
+        // Determining the use for the later registration discloses that choice alone and keeps the old history.
+        const { variantId } = first(tenantWide);
+        yield* inTenant(FIRST_TENANT, (transaction) =>
+          Effect.gen(function* determineAgain() {
+            const determination = yield* selectionDeterminationService(transaction);
+            const key = { language: LANGUAGE, subjectKey: NO_SUBJECT, target: orphaned, useKey: USE };
+            const current = yield* determination.lockDetermination(key);
+            const previous = yield* Effect.fromOption(current);
+            expect(previous).toMatchObject({
+              storefrontApplicationId: NO_REGISTRATION,
+              variantId: first(orphaned).variantId,
+              version: 1,
+            });
+            const { contentId } = yield* Effect.fromOption(yield* determination.selectableVariant(variantId));
+            const recorded = yield* determination.recordDetermination({
+              contentId,
+              current,
+              key,
+              next: { choice: 'VARIANT', storefrontApplicationId: laterOrphaned, variantId },
+              previous,
+              principalId,
+            });
+            expect(Option.getOrUndefined(recorded)).toMatchObject({ changePosition: 9, version: 2 });
+          }),
+        );
+        expect(yield* told(FIRST_TENANT, orphaned, laterOrphaned)).toEqual(
+          expectedRead(first, orphaned, first(tenantWide), 9),
+        );
+        const feed = yield* admin.unsafe(
+          `select previous_variant_id as previous, storefront_application_id::text as "applicationId"
          from content.content_change where tenant_id = $1 and storefront_app_id = $2 order by position`,
-        [FIRST_TENANT, orphaned.storefrontAppId],
-      );
-      expect(feed).toEqual([
-        { applicationId: NO_REGISTRATION, previous: null },
-        { applicationId: laterOrphaned, previous: null },
-      ]);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  120_000,
-);
+          [FIRST_TENANT, orphaned.storefrontAppId],
+        );
+        expect(feed).toEqual([
+          { applicationId: NO_REGISTRATION, previous: null },
+          { applicationId: laterOrphaned, previous: null },
+        ]);
+      }),
+    120_000,
+  );
+});

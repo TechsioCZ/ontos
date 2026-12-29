@@ -40,40 +40,42 @@ const requiredOwners = [
   'channel-publication',
 ];
 
-it.effect('the primary migration inventory includes each required application owner', () =>
-  Effect.gen(function* primaryOwners() {
-    const inventory = yield* loadApplicationMigrationInventory();
-    const directories = inventory.filter(({ database }) => database === 'primary').map(({ directory }) => directory);
-    expect(directories).toEqual(expect.arrayContaining(requiredOwners.map((owner) => `verticals/${owner}`)));
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('the primary migration inventory includes each required application owner', () =>
+    Effect.gen(function* primaryOwners() {
+      const inventory = yield* loadApplicationMigrationInventory();
+      const directories = inventory.filter(({ database }) => database === 'primary').map(({ directory }) => directory);
+      expect(directories).toEqual(expect.arrayContaining(requiredOwners.map((owner) => `verticals/${owner}`)));
+    }),
+  );
 
-it.effect('the full release verifier checks the configured portal through its own gateway exactly once', () =>
-  Effect.gen(function* configuredPortal() {
-    const inventory = yield* loadApplicationMigrationInventory();
-    const selected = yield* resolveApplicationVerificationSelection({
-      inventory,
-      ownersOption: Option.none(),
-      requirements: {
-        mode: 'all',
-        owners: [{ migrate: true, ownerId: 'commerce-customer-context-portal-auth', verify: true }],
-      },
-    });
-    expect(
-      selected.streams.filter((owner) => owner.database === 'portal-auth').flatMap((owner) => owner.verifierPaths),
-    ).toEqual(['verticals/commerce-customer-context/scripts/verify-portal-auth-db-schema.mts']);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  suite.effect('the full release verifier checks the configured portal through its own gateway exactly once', () =>
+    Effect.gen(function* configuredPortal() {
+      const inventory = yield* loadApplicationMigrationInventory();
+      const selected = yield* resolveApplicationVerificationSelection({
+        inventory,
+        ownersOption: Option.none(),
+        requirements: {
+          mode: 'all',
+          owners: [{ migrate: true, ownerId: 'commerce-customer-context-portal-auth', verify: true }],
+        },
+      });
+      expect(
+        selected.streams.filter((owner) => owner.database === 'portal-auth').flatMap((owner) => owner.verifierPaths),
+      ).toEqual(['verticals/commerce-customer-context/scripts/verify-portal-auth-db-schema.mts']);
+    }),
+  );
 
-it.effect('the migrator exits unsuccessfully without database configuration', () =>
-  Effect.gen(function* migratorWithoutDatabase() {
-    // No database configuration: the services still build, the first boot stage runs and its failure is reported.
-    const result = yield* collectToolingProcess(
-      ChildProcess.make(process.execPath, [fileURLToPath(new URL('../run-zerops-migrator.mjs', import.meta.url))], {
-        env: { MIGRATOR_ONCE: 'true' },
-        extendEnv: false,
-      }),
-    );
-    expect(result.status).toBe(1);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  suite.effect('the migrator exits unsuccessfully without database configuration', () =>
+    Effect.gen(function* migratorWithoutDatabase() {
+      // No database configuration: the services still build, the first boot stage runs and its failure is reported.
+      const result = yield* collectToolingProcess(
+        ChildProcess.make(process.execPath, [fileURLToPath(new URL('../run-zerops-migrator.mjs', import.meta.url))], {
+          env: { MIGRATOR_ONCE: 'true' },
+          extendEnv: false,
+        }),
+      );
+      expect(result.status).toBe(1);
+    }),
+  );
+});

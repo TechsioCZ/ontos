@@ -39,26 +39,28 @@ const catalog = Effect.gen(function* catalogEntries() {
       modules.map(({ moduleId }) => moduleId),
     ),
   );
-}).pipe(Effect.provide(NodeServices.layer));
+});
 
-it.effect('every preset showing the DPH page can load its data; every Finance reader keeps the VAT choices', () =>
-  Effect.gen(function* dphPageRoles() {
-    const entries = yield* catalog;
-    const keysOf = new Map(presets.map(([name, role]) => [name, new Set(policyRoleKeys(role, entries))]));
-    const showing = presets.filter(([name]) => keysOf.get(name)?.has(NAVIGATION) === true);
-    // Each role that shows the item can open the page and read every Tax datum it loads, or owns the tenant.
-    const unusable = showing
-      .filter(([name, role]) => {
-        const keys = keysOf.get(name) ?? new Set();
-        return role.tenantOwner !== true && !(keys.has(PAGE) && taxAccountantKeys.every((key) => keys.has(key)));
-      })
-      .map(([name]) => name);
-    expect(unusable).toEqual([]);
-    expect(showing.map(([name]) => name).toSorted()).toEqual(['demo.accountant', 'demo.headOfSales']);
-    // The Obchodník keeps only the VAT choices of the three Finance VAT reads.
-    const salesRep = keysOf.get('demo.salesRep') ?? new Set();
-    expect([salesRep.has(NAVIGATION), salesRep.has(PAGE), salesRep.has(VAT_CHOICES)]).toEqual([false, false, true]);
-    const financeReaders = presets.filter(([, role]) => role.modules['finance.billing'] !== undefined);
-    expect(financeReaders.filter(([name]) => keysOf.get(name)?.has(VAT_CHOICES) !== true)).toEqual([]);
-  }),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('every preset showing the DPH page can load its data; every Finance reader keeps the VAT choices', () =>
+    Effect.gen(function* dphPageRoles() {
+      const entries = yield* catalog;
+      const keysOf = new Map(presets.map(([name, role]) => [name, new Set(policyRoleKeys(role, entries))]));
+      const showing = presets.filter(([name]) => keysOf.get(name)?.has(NAVIGATION) === true);
+      // Each role that shows the item can open the page and read every Tax datum it loads, or owns the tenant.
+      const unusable = showing
+        .filter(([name, role]) => {
+          const keys = keysOf.get(name) ?? new Set();
+          return role.tenantOwner !== true && !(keys.has(PAGE) && taxAccountantKeys.every((key) => keys.has(key)));
+        })
+        .map(([name]) => name);
+      expect(unusable).toEqual([]);
+      expect(showing.map(([name]) => name).toSorted()).toEqual(['demo.accountant', 'demo.headOfSales']);
+      // The Obchodník keeps only the VAT choices of the three Finance VAT reads.
+      const salesRep = keysOf.get('demo.salesRep') ?? new Set();
+      expect([salesRep.has(NAVIGATION), salesRep.has(PAGE), salesRep.has(VAT_CHOICES)]).toEqual([false, false, true]);
+      const financeReaders = presets.filter(([, role]) => role.modules['finance.billing'] !== undefined);
+      expect(financeReaders.filter(([name]) => keysOf.get(name)?.has(VAT_CHOICES) !== true)).toEqual([]);
+    }),
+  );
+});

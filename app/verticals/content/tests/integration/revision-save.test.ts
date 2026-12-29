@@ -5,7 +5,7 @@ import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writ
 import type { ContentKind } from '@app/content-contracts/content';
 import type { ContentScope } from '@app/content-contracts/scope';
 import { asc, eq } from 'drizzle-orm';
-import { Effect, Logger, References, Result, Schema } from 'effect';
+import { Layer, Effect, Logger, References, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
@@ -157,253 +157,257 @@ const structured = (tenantId: string, productId: string): Document => {
 };
 
 describe('save revision on native PostgreSQL', () => {
-  it.live('appends each draft over the stated head and keeps every revision and its structure as written', () =>
-    Effect.gen(function* history() {
-      const { actions, feed, revisionsOf, save, tenantId, variantOf, variantRow } = yield* setup();
-      const target = yield* variantOf();
-      const original = structured(tenantId, yield* nextId);
-      const first = yield* actions
-        .run(saveRevisionAction, {
-          ...draftPayload(target, original),
-          editorialNote: 'zkontrolovat s právníkem',
-        })
-        .pipe(Effect.map(savedRevision));
-      expect(first).toEqual({ ...target, revisionId: first.revisionId, sequence: 1 });
-      const second = yield* save(target, documentOf('Montáž 2', paragraph('intro', 'Nový text')), first.revisionId);
-      expect(second.sequence).toBe(2);
+  it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+    suite.effect('appends each draft over the stated head and keeps every revision and its structure as written', () =>
+      Effect.gen(function* history() {
+        const { actions, feed, revisionsOf, save, tenantId, variantOf, variantRow } = yield* setup();
+        const target = yield* variantOf();
+        const original = structured(tenantId, yield* nextId);
+        const first = yield* actions
+          .run(saveRevisionAction, {
+            ...draftPayload(target, original),
+            editorialNote: 'zkontrolovat s právníkem',
+          })
+          .pipe(Effect.map(savedRevision));
+        expect(first).toEqual({ ...target, revisionId: first.revisionId, sequence: 1 });
+        const second = yield* save(target, documentOf('Montáž 2', paragraph('intro', 'Nový text')), first.revisionId);
+        expect(second.sequence).toBe(2);
 
-      const stored = yield* revisionsOf(target.variantId);
-      expect(
-        stored.map(({ baseRevisionId, editorialNote, id, sequence }) => ({
-          baseRevisionId,
-          editorialNote,
-          id,
-          sequence,
-        })),
-      ).toEqual([
-        { baseRevisionId: null, editorialNote: 'zkontrolovat s právníkem', id: first.revisionId, sequence: 1 },
-        { baseRevisionId: first.revisionId, editorialNote: null, id: second.revisionId, sequence: 2 },
-      ]);
-      // Step order, table headers, units, row and Product binding and the heading before each section survive.
-      expect(stored[0]?.document).toEqual(original);
-      // A draft is not a publication: nothing public moves and no signal is recorded.
-      expect(yield* variantRow(target.variantId)).toMatchObject({
-        headRevisionId: second.revisionId,
-        publicationState: 'NEVER_PUBLISHED',
-        publicationVersion: 0,
-        publishedRevisionId: null,
-      });
-      expect(yield* feed).toEqual([]);
-      const evidence = yield* actions.evidence;
-      expect(evidence.events).toEqual([]);
-      expect(evidence.outbox).toEqual([]);
-      const recorded = encodeJson([evidence.audits, evidence.invocations, evidence.accesses]);
-      expect(recorded).toContain(second.revisionId);
-      for (const written of ['Montáž', 'Nový text', 'právníkem']) {
-        expect(recorded).not.toContain(written);
-      }
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live('refuses a draft written over another head and overwrites nothing', () =>
-    Effect.gen(function* stale() {
-      const { actions, revisionsOf, save, variantOf, variantRow } = yield* setup();
-      const target = yield* variantOf();
-      const first = yield* save(target, documentOf('První', paragraph('intro', 'a')));
-      const second = yield* save(target, documentOf('Druhý', paragraph('intro', 'b')), first.revisionId);
-
-      const failures = [
-        yield* Effect.flip(save(target, documentOf('Ztracená úprava'), first.revisionId)),
-        yield* Effect.flip(save(target, documentOf('Ztracená první'))),
-      ];
-
-      expect(failures.map((failure) => Schema.is(StaleRevision)(failure))).toEqual([true, true]);
-      expect(encodeJson(failures)).not.toContain('Ztracená');
-      expect(yield* revisionsOf(target.variantId)).toHaveLength(2);
-      expect((yield* variantRow(target.variantId))?.headRevisionId).toBe(second.revisionId);
-      const { audits } = yield* actions.evidence;
-      expect(auditsWithOutcome(audits, 'STALE')).toHaveLength(2);
-      expect(encodeJson(audits)).not.toContain('Ztracená');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live('lets only one of two concurrent drafts over the same head in', () =>
-    Effect.gen(function* race() {
-      const { revisionsOf, save, variantOf } = yield* setup();
-      const target = yield* variantOf();
-      const outcomes = yield* Effect.all(
-        ['Jedna', 'Druhá'].map((title) => Effect.result(save(target, documentOf(title)))),
-        { concurrency: 2 },
-      );
-      expect(outcomes.filter(Result.isSuccess)).toHaveLength(1);
-      expect(outcomes.filter(Result.isFailure).map(({ failure }) => Schema.is(StaleRevision)(failure))).toEqual([true]);
-      expect(yield* revisionsOf(target.variantId)).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live('replays a retried save instead of appending twice', () =>
-    Effect.gen(function* retry() {
-      const { revisionsOf, save, variantOf } = yield* setup();
-      const target = yield* variantOf();
-      const key = yield* nextId;
-      const document = documentOf('Stránka', paragraph('intro', 'a'));
-      const saved = yield* save(target, document, undefined, key);
-      expect(yield* save(target, document, undefined, key)).toEqual(saved);
-      expect(yield* revisionsOf(target.variantId)).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live('answers a variant outside the named Content exactly like a missing one', () =>
-    Effect.gen(function* binding() {
-      const { revisionsOf, save, variantOf } = yield* setup();
-      const mine = yield* variantOf();
-      const theirs = yield* variantOf();
-      const document = documentOf('Stránka');
-      const crossed = yield* Effect.flip(save({ contentId: mine.contentId, variantId: theirs.variantId }, document));
-      const missing = yield* Effect.flip(save({ contentId: mine.contentId, variantId: yield* nextId }, document));
-      expect(Schema.is(ContentRecordNotFound)(crossed)).toBe(true);
-      expect(crossed).toEqual(missing);
-      expect(yield* revisionsOf(theirs.variantId)).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live('stores only what the Content kind may hold and only references of its own Tenant', () =>
-    Effect.gen(function* kinds() {
-      const { revisionsOf, save, tenantId, variantOf } = yield* setup();
-      const page = yield* variantOf();
-      const legal = yield* variantOf('LEGAL_PAGE');
-      const banner: Block = { blockId: 'banner', headline: 'Sleva', type: 'banner' };
-      const withLegal: Document = { ...documentOf('Podmínky'), legal: { purpose: 'Smlouva' } };
-
-      const wrongBlock = yield* Effect.flip(save(page, documentOf('Stránka', banner)));
-      const wrongLegal = yield* Effect.flip(save(page, withLegal));
-      expect(
-        [wrongBlock, wrongLegal].map((failure) => Schema.is(ContentKindNotAllowed)(failure) && failure.code),
-      ).toEqual(['block_not_allowed_for_kind', 'legal_not_allowed_for_kind']);
-      expect((yield* save(legal, withLegal)).sequence).toBe(1);
-
-      const foreign = structured(tenantId, yield* nextId);
-      const elsewhere = structured(yield* nextId, yield* nextId);
-      const refusal = yield* Effect.flip(save(page, elsewhere));
-      expect(Schema.is(ForeignTenantReference)(refusal)).toBe(true);
-      expect(yield* revisionsOf(page.variantId)).toEqual([]);
-      expect((yield* save(page, foreign)).sequence).toBe(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live(
-    'places only a named block of the same language whose scope covers the page, and keeps the pair traceable',
-    () =>
-      Effect.gen(function* blocks() {
-        const { blockReference, revisionsOf, save, variantOf } = yield* setup();
-        const channel: ContentScope = { channel: 'B2C', kind: 'CHANNEL' };
-        const page = yield* variantOf('PAGE', 'cs', channel);
-        const block = yield* variantOf('NAMED_BLOCK');
-        const channelBlock = yield* variantOf('NAMED_BLOCK', 'cs', channel);
-        const otherLanguage = yield* variantOf('NAMED_BLOCK', 'de');
-        const otherChannel = yield* variantOf('NAMED_BLOCK', 'cs', { channel: 'B2B', kind: 'CHANNEL' });
-        const narrower = yield* variantOf('NAMED_BLOCK', 'cs', {
-          channel: 'B2C',
-          kind: 'STOREFRONT',
-          storefrontAppId: StorefrontApplicationIdSchema.make('shop-cz'),
+        const stored = yield* revisionsOf(target.variantId);
+        expect(
+          stored.map(({ baseRevisionId, editorialNote, id, sequence }) => ({
+            baseRevisionId,
+            editorialNote,
+            id,
+            sequence,
+          })),
+        ).toEqual([
+          { baseRevisionId: null, editorialNote: 'zkontrolovat s právníkem', id: first.revisionId, sequence: 1 },
+          { baseRevisionId: first.revisionId, editorialNote: null, id: second.revisionId, sequence: 2 },
+        ]);
+        // Step order, table headers, units, row and Product binding and the heading before each section survive.
+        expect(stored[0]?.document).toEqual(original);
+        // A draft is not a publication: nothing public moves and no signal is recorded.
+        expect(yield* variantRow(target.variantId)).toMatchObject({
+          headRevisionId: second.revisionId,
+          publicationState: 'NEVER_PUBLISHED',
+          publicationVersion: 0,
+          publishedRevisionId: null,
         });
-        const notABlock = yield* variantOf('PAGE');
+        expect(yield* feed).toEqual([]);
+        const evidence = yield* actions.evidence;
+        expect(evidence.events).toEqual([]);
+        expect(evidence.outbox).toEqual([]);
+        const recorded = encodeJson([evidence.audits, evidence.invocations, evidence.accesses]);
+        expect(recorded).toContain(second.revisionId);
+        for (const written of ['Montáž', 'Nový text', 'právníkem']) {
+          expect(recorded).not.toContain(written);
+        }
+      }),
+    );
 
+    suite.effect('refuses a draft written over another head and overwrites nothing', () =>
+      Effect.gen(function* stale() {
+        const { actions, revisionsOf, save, variantOf, variantRow } = yield* setup();
+        const target = yield* variantOf();
+        const first = yield* save(target, documentOf('První', paragraph('intro', 'a')));
+        const second = yield* save(target, documentOf('Druhý', paragraph('intro', 'b')), first.revisionId);
+
+        const failures = [
+          yield* Effect.flip(save(target, documentOf('Ztracená úprava'), first.revisionId)),
+          yield* Effect.flip(save(target, documentOf('Ztracená první'))),
+        ];
+
+        expect(failures.map((failure) => Schema.is(StaleRevision)(failure))).toEqual([true, true]);
+        expect(encodeJson(failures)).not.toContain('Ztracená');
+        expect(yield* revisionsOf(target.variantId)).toHaveLength(2);
+        expect((yield* variantRow(target.variantId))?.headRevisionId).toBe(second.revisionId);
+        const { audits } = yield* actions.evidence;
+        expect(auditsWithOutcome(audits, 'STALE')).toHaveLength(2);
+        expect(encodeJson(audits)).not.toContain('Ztracená');
+      }),
+    );
+
+    suite.effect('lets only one of two concurrent drafts over the same head in', () =>
+      Effect.gen(function* race() {
+        const { revisionsOf, save, variantOf } = yield* setup();
+        const target = yield* variantOf();
+        const outcomes = yield* Effect.all(
+          ['Jedna', 'Druhá'].map((title) => Effect.result(save(target, documentOf(title)))),
+          { concurrency: 2 },
+        );
+        expect(outcomes.filter(Result.isSuccess)).toHaveLength(1);
+        expect(outcomes.filter(Result.isFailure).map(({ failure }) => Schema.is(StaleRevision)(failure))).toEqual([
+          true,
+        ]);
+        expect(yield* revisionsOf(target.variantId)).toHaveLength(1);
+      }),
+    );
+
+    suite.effect('replays a retried save instead of appending twice', () =>
+      Effect.gen(function* retry() {
+        const { revisionsOf, save, variantOf } = yield* setup();
+        const target = yield* variantOf();
+        const key = yield* nextId;
+        const document = documentOf('Stránka', paragraph('intro', 'a'));
+        const saved = yield* save(target, document, undefined, key);
+        expect(yield* save(target, document, undefined, key)).toEqual(saved);
+        expect(yield* revisionsOf(target.variantId)).toHaveLength(1);
+      }),
+    );
+
+    suite.effect('answers a variant outside the named Content exactly like a missing one', () =>
+      Effect.gen(function* binding() {
+        const { revisionsOf, save, variantOf } = yield* setup();
+        const mine = yield* variantOf();
+        const theirs = yield* variantOf();
+        const document = documentOf('Stránka');
+        const crossed = yield* Effect.flip(save({ contentId: mine.contentId, variantId: theirs.variantId }, document));
+        const missing = yield* Effect.flip(save({ contentId: mine.contentId, variantId: yield* nextId }, document));
+        expect(Schema.is(ContentRecordNotFound)(crossed)).toBe(true);
+        expect(crossed).toEqual(missing);
+        expect(yield* revisionsOf(theirs.variantId)).toEqual([]);
+      }),
+    );
+
+    suite.effect('stores only what the Content kind may hold and only references of its own Tenant', () =>
+      Effect.gen(function* kinds() {
+        const { revisionsOf, save, tenantId, variantOf } = yield* setup();
+        const page = yield* variantOf();
+        const legal = yield* variantOf('LEGAL_PAGE');
+        const banner: Block = { blockId: 'banner', headline: 'Sleva', type: 'banner' };
+        const withLegal: Document = { ...documentOf('Podmínky'), legal: { purpose: 'Smlouva' } };
+
+        const wrongBlock = yield* Effect.flip(save(page, documentOf('Stránka', banner)));
+        const wrongLegal = yield* Effect.flip(save(page, withLegal));
+        expect(
+          [wrongBlock, wrongLegal].map((failure) => Schema.is(ContentKindNotAllowed)(failure) && failure.code),
+        ).toEqual(['block_not_allowed_for_kind', 'legal_not_allowed_for_kind']);
+        expect((yield* save(legal, withLegal)).sequence).toBe(1);
+
+        const foreign = structured(tenantId, yield* nextId);
+        const elsewhere = structured(yield* nextId, yield* nextId);
+        const refusal = yield* Effect.flip(save(page, elsewhere));
+        expect(Schema.is(ForeignTenantReference)(refusal)).toBe(true);
+        expect(yield* revisionsOf(page.variantId)).toEqual([]);
+        expect((yield* save(page, foreign)).sequence).toBe(1);
+      }),
+    );
+
+    suite.effect(
+      'places only a named block of the same language whose scope covers the page, and keeps the pair traceable',
+      () =>
+        Effect.gen(function* blocks() {
+          const { blockReference, revisionsOf, save, variantOf } = yield* setup();
+          const channel: ContentScope = { channel: 'B2C', kind: 'CHANNEL' };
+          const page = yield* variantOf('PAGE', 'cs', channel);
+          const block = yield* variantOf('NAMED_BLOCK');
+          const channelBlock = yield* variantOf('NAMED_BLOCK', 'cs', channel);
+          const otherLanguage = yield* variantOf('NAMED_BLOCK', 'de');
+          const otherChannel = yield* variantOf('NAMED_BLOCK', 'cs', { channel: 'B2B', kind: 'CHANNEL' });
+          const narrower = yield* variantOf('NAMED_BLOCK', 'cs', {
+            channel: 'B2C',
+            kind: 'STOREFRONT',
+            storefrontAppId: StorefrontApplicationIdSchema.make('shop-cz'),
+          });
+          const notABlock = yield* variantOf('PAGE');
+
+          const refused = yield* Effect.forEach(
+            [otherLanguage.variantId, otherChannel.variantId, narrower.variantId, notABlock.variantId, yield* nextId],
+            (variantId) => Effect.flip(save(page, documentOf('Stránka', blockReference('shared', variantId)))),
+          );
+          expect(refused.map((failure) => Schema.is(ContentReferenceRejected)(failure) && failure.code)).toEqual(
+            Array.from({ length: 5 }, () => 'named_block_not_usable'),
+          );
+          expect(yield* revisionsOf(page.variantId)).toEqual([]);
+
+          // The block keeps its own revisions; the page revision names which block variant it places.
+          yield* save(block, documentOf('Doprava', paragraph('terms', 'Doprava zdarma')));
+          const saved = yield* save(
+            page,
+            documentOf(
+              'Stránka',
+              paragraph('own', 'Vlastní text'),
+              blockReference('shared', block.variantId),
+              blockReference('channel', channelBlock.variantId),
+            ),
+          );
+          const [revision] = yield* revisionsOf(page.variantId);
+          expect(revision?.id).toBe(saved.revisionId);
+          expect(revision?.document).toMatchObject({
+            blocks: [
+              { blockId: 'own', type: 'paragraph' },
+              { blockId: 'shared', blockVariantRef: { resourceId: block.variantId }, type: 'blockReference' },
+              { blockId: 'channel', blockVariantRef: { resourceId: channelBlock.variantId }, type: 'blockReference' },
+            ],
+          });
+          expect(encodeJson(revision?.document)).not.toContain('Doprava zdarma');
+        }),
+    );
+
+    suite.effect('1455-R2/R5 links only an existing Content of the Tenant whose kind has a page of its own', () =>
+      Effect.gen(function* links() {
+        const { linkTo, revisionsOf, save, variantOf } = yield* setup();
+        const page = yield* variantOf();
+        // A banner, a collection, a named block and marketing copy are shown inside a page and have none of their own.
+        const withoutPage = yield* Effect.forEach(
+          ['BANNER', 'COLLECTION', 'NAMED_BLOCK', 'MARKETING_COPY'] as const,
+          (kind) => variantOf(kind),
+          { concurrency: 1 },
+        );
         const refused = yield* Effect.forEach(
-          [otherLanguage.variantId, otherChannel.variantId, narrower.variantId, notABlock.variantId, yield* nextId],
-          (variantId) => Effect.flip(save(page, documentOf('Stránka', blockReference('shared', variantId)))),
+          [...withoutPage.map(({ contentId }) => contentId), yield* nextId],
+          (contentId) => Effect.flip(save(page, documentOf('Stránka', linkTo('link', contentId)))),
+          { concurrency: 1 },
         );
         expect(refused.map((failure) => Schema.is(ContentReferenceRejected)(failure) && failure.code)).toEqual(
-          Array.from({ length: 5 }, () => 'named_block_not_usable'),
+          Array.from({ length: 5 }, () => 'content_link_not_usable'),
         );
         expect(yield* revisionsOf(page.variantId)).toEqual([]);
 
-        // The block keeps its own revisions; the page revision names which block variant it places.
-        yield* save(block, documentOf('Doprava', paragraph('terms', 'Doprava zdarma')));
-        const saved = yield* save(
-          page,
-          documentOf(
-            'Stránka',
-            paragraph('own', 'Vlastní text'),
-            blockReference('shared', block.variantId),
-            blockReference('channel', channelBlock.variantId),
-          ),
+        const withPage = yield* Effect.forEach(
+          ['PAGE', 'ARTICLE', 'SERVICE_PAGE', 'LEGAL_PAGE'] as const,
+          (kind) => variantOf(kind),
+          { concurrency: 1 },
         );
-        const [revision] = yield* revisionsOf(page.variantId);
-        expect(revision?.id).toBe(saved.revisionId);
-        expect(revision?.document).toMatchObject({
-          blocks: [
-            { blockId: 'own', type: 'paragraph' },
-            { blockId: 'shared', blockVariantRef: { resourceId: block.variantId }, type: 'blockReference' },
-            { blockId: 'channel', blockVariantRef: { resourceId: channelBlock.variantId }, type: 'blockReference' },
-          ],
+        const linked = withPage.map(({ contentId }, index) => linkTo(`link-${index}`, contentId));
+        expect((yield* save(page, documentOf('Stránka', ...linked))).sequence).toBe(1);
+      }),
+    );
+  });
+
+  it.layer(Layer.mergeAll(nativeServices, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+    suite.effect('lets no text of a failed revision insert reach the error or the log', () =>
+      Effect.gen(function* hygiene() {
+        const { database, save, tenantId, variantOf } = yield* setup();
+        const target = yield* variantOf();
+        const saved = yield* save(target, documentOf('Stránka'));
+        const sentinel = 'sentinel-tajny-text';
+        const logged: unknown[] = [];
+        const capture = Logger.make(({ cause, fiber, message }) => {
+          logged.push({ annotations: fiber.getRef(References.CurrentLogAnnotations), cause, message });
         });
-        expect(encodeJson(revision?.document)).not.toContain('Doprava zdarma');
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live('1455-R2/R5 links only an existing Content of the Tenant whose kind has a page of its own', () =>
-    Effect.gen(function* links() {
-      const { linkTo, revisionsOf, save, variantOf } = yield* setup();
-      const page = yield* variantOf();
-      // A banner, a collection, a named block and marketing copy are shown inside a page and have none of their own.
-      const withoutPage = yield* Effect.forEach(
-        ['BANNER', 'COLLECTION', 'NAMED_BLOCK', 'MARKETING_COPY'] as const,
-        (kind) => variantOf(kind),
-        { concurrency: 1 },
-      );
-      const refused = yield* Effect.forEach(
-        [...withoutPage.map(({ contentId }) => contentId), yield* nextId],
-        (contentId) => Effect.flip(save(page, documentOf('Stránka', linkTo('link', contentId)))),
-        { concurrency: 1 },
-      );
-      expect(refused.map((failure) => Schema.is(ContentReferenceRejected)(failure) && failure.code)).toEqual(
-        Array.from({ length: 5 }, () => 'content_link_not_usable'),
-      );
-      expect(yield* revisionsOf(page.variantId)).toEqual([]);
-
-      const withPage = yield* Effect.forEach(
-        ['PAGE', 'ARTICLE', 'SERVICE_PAGE', 'LEGAL_PAGE'] as const,
-        (kind) => variantOf(kind),
-        { concurrency: 1 },
-      );
-      const linked = withPage.map(({ contentId }, index) => linkTo(`link-${index}`, contentId));
-      expect((yield* save(page, documentOf('Stránka', ...linked))).sequence).toBe(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live('lets no text of a failed revision insert reach the error or the log', () =>
-    Effect.gen(function* hygiene() {
-      const { database, save, tenantId, variantOf } = yield* setup();
-      const target = yield* variantOf();
-      const saved = yield* save(target, documentOf('Stránka'));
-      const sentinel = 'sentinel-tajny-text';
-      const logged: unknown[] = [];
-      const capture = Logger.make(({ cause, fiber, message }) => {
-        logged.push({ annotations: fiber.getRef(References.CurrentLogAnnotations), cause, message });
-      });
-      // The same sequence twice: PostgreSQL refuses it and its error would print the parameters.
-      const failure = yield* Effect.flip(
-        database.inTenant(tenantId, (transaction) =>
-          authoringServicesIn(transaction).pipe(
-            Effect.flatMap((service) =>
-              service.insertRevision({
-                authorPrincipalId: principalId,
-                baseRevisionId: saved.revisionId,
-                document: { blocks: [], title: sentinel },
-                editorialNote: sentinel,
-                sequence: 1,
-                variantId: target.variantId,
-              }),
+        // The same sequence twice: PostgreSQL refuses it and its error would print the parameters.
+        const failure = yield* Effect.flip(
+          database.inTenant(tenantId, (transaction) =>
+            authoringServicesIn(transaction).pipe(
+              Effect.flatMap((service) =>
+                service.insertRevision({
+                  authorPrincipalId: principalId,
+                  baseRevisionId: saved.revisionId,
+                  document: { blocks: [], title: sentinel },
+                  editorialNote: sentinel,
+                  sequence: 1,
+                  variantId: target.variantId,
+                }),
+              ),
             ),
           ),
-        ),
-      ).pipe(Effect.provide(Logger.layer([capture])));
-      expect(Schema.is(ContentUnavailable)(failure)).toBe(true);
-      expect(logged).not.toEqual([]);
-      expect(inspect([failure, logged], { depth: 20 })).not.toContain(sentinel);
-    })
-      .pipe(Effect.scoped, Effect.provide(nativeServices))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+        ).pipe(Effect.provideService(Logger.CurrentLoggers, new Set([capture])));
+        expect(Schema.is(ContentUnavailable)(failure)).toBe(true);
+        expect(logged).not.toEqual([]);
+        expect(inspect([failure, logged], { depth: 20 })).not.toContain(sentinel);
+      }).pipe(Effect.scoped),
+    );
+  });
 });

@@ -10,7 +10,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { pageDataScopeKey } from '@app/shared-contracts/page-data';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { createElement, useState } from 'react';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
@@ -133,6 +133,7 @@ beforeEach(() => {
 afterEach(unmountAll);
 it.live('an open order preserves the same edit input and unsaved draft until revalidation delivers its new note', () =>
   Effect.gen(function* preserveDraft() {
+    yield* Layer.build(network);
     yield* open;
     const original = field();
     expect(original).not.toBeNull();
@@ -157,10 +158,11 @@ it.live('an open order preserves the same edit input and unsaved draft until rev
     expect(text()).toBe('After');
     expect(field()).toBe(original);
     expect(field()?.value).toBe('Unsaved draft');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('closing an order clears the held note so reopening cannot show it while a newer note is pending', () =>
   Effect.gen(function* reopen() {
+    yield* Layer.build(network);
     const view = yield* open;
     yield* view.rerender(createElement(Detail, { id: null }));
     expect(text()).toBe('idle');
@@ -188,5 +190,5 @@ it.live('closing an order clears the held note so reopening cannot show it while
     expect(text()).toBe('After');
     expect(field()?.value).toBe('');
     expect(oldNoteRendered).toBe(false);
-  }).pipe(Effect.provide(network)),
+  }),
 );

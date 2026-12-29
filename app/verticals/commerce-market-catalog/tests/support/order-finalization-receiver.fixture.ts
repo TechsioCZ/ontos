@@ -1,5 +1,5 @@
 import { NodeHttpServer, NodeRuntime } from '@effect/platform-node';
-import { Effect, Redacted, Schema } from 'effect';
+import { Effect, Layer, Redacted, Schema } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
 import apiRuntime from '../../api/index.ts';
@@ -57,4 +57,11 @@ const serve = Effect.scoped(
 );
 
 const main = process.argv.includes('--describe') ? describe : serve;
-NodeRuntime.runMain(main.pipe(Effect.provide(NodeHttpServer.layerTest)));
+NodeRuntime.runMain(
+  Effect.scoped(
+    Effect.gen(function* runReceiver() {
+      const server = yield* Layer.build(NodeHttpServer.layerTest);
+      return yield* main.pipe(Effect.provideContext(server));
+    }),
+  ),
+);

@@ -166,6 +166,7 @@ afterEach(unmountAll);
 describe('bulk opportunity change by customer tag', () => {
   it.live('sends the previewed opportunity IDs, target stage and population revision', () =>
     Effect.gen(function* saveBulk() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const events: string[] = [];
       const done: BulkByTagResult[] = [];
@@ -186,6 +187,6 @@ describe('bulk opportunity change by customer tag', () => {
       ]);
       expect(done).toHaveLength(1);
       expect(done[0]?.changed).toBe(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

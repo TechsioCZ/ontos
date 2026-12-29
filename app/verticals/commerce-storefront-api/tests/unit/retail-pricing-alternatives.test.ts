@@ -19,7 +19,6 @@ import {
   DateTime,
   Effect,
   Exit,
-  Layer,
   Option,
   Order,
   Queue,
@@ -328,7 +327,7 @@ const run = (
       languageTag,
       window,
       customerPriceContext(channel, retail, window),
-    ).pipe(provideListingDeadline, Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)), Effect.result);
+    ).pipe(provideListingDeadline, Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.result);
     const sent = yield* Queue.clear(requests);
     const pricing = sent.find(
       (request) => new URL(request.url).pathname === '/pricing-api/reads/current-pricing-alternatives',
@@ -372,9 +371,9 @@ it.effect('uses one customer context and one customer Pricing grant for the enti
       'customer:pricing',
     ]);
     expect(calls).toStrictEqual(grants);
-    const { purchases } = Schema.decodeUnknownSync(Schema.fromJsonString(CurrentPricingAlternativesRequestSchema))(
-      body,
-    );
+    const { purchases } = yield* Schema.decodeUnknownEffect(
+      Schema.fromJsonString(CurrentPricingAlternativesRequestSchema),
+    )(body);
     expect(purchases.map(({ decision }) => decision.lines)).toStrictEqual(
       alternatives.map(({ handoff, occurrenceId }) => [
         { catalog: handoff, occurrenceId, pricingBasis: { quantity: '1', unitRef } },
@@ -567,9 +566,9 @@ it.effect('uses the customer currency even when the provisional storefront curre
       prices.map((price) => ({ ...price, currencyCode })),
     );
     expect(Result.isSuccess(result)).toBe(true);
-    const { purchases } = Schema.decodeUnknownSync(Schema.fromJsonString(CurrentPricingAlternativesRequestSchema))(
-      body,
-    );
+    const { purchases } = yield* Schema.decodeUnknownEffect(
+      Schema.fromJsonString(CurrentPricingAlternativesRequestSchema),
+    )(body);
     expect(purchases.every(({ decision }) => decision.currencyCode === currencyCode)).toBe(true);
     expect(Result.isFailure((yield* run(view)).result)).toBe(true);
   }),
@@ -954,11 +953,14 @@ const listingFixture = <A, E, R>(
     const contextAndPrices = new Map<string, unknown>([
       [
         '/commerce-customer-context-api/reads/storefront-purchasing-context',
-        Schema.decodeUnknownSync(StorefrontPurchasingContextViewSchema)({ ...scope, marketContextRef: 'market' }),
+        yield* Schema.decodeUnknownEffect(StorefrontPurchasingContextViewSchema)({
+          ...scope,
+          marketContextRef: 'market',
+        }),
       ],
       [
         '/commerce-customer-context-api/reads/customer-purchasing-context',
-        Schema.decodeUnknownSync(CustomerPurchasingContextViewSchema)(issued),
+        yield* Schema.decodeUnknownEffect(CustomerPurchasingContextViewSchema)(issued),
       ],
       ['/pricing-api/reads/current-pricing-alternatives', pricingAnswer(discovery, { absent, expire, rejectedPrices })],
     ]);
@@ -997,7 +999,7 @@ const listingFixture = <A, E, R>(
       Effect.provideService(ChannelRequestState, state),
       Effect.updateService(RequestDeadline, () => Option.some(now + 40_000)),
       provideListingDeadline,
-      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
       Effect.result,
     );
     const sent = yield* Queue.clear(requests);

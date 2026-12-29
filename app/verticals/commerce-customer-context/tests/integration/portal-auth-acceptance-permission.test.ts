@@ -459,10 +459,10 @@ const configuredRuntime = Effect.fn('PermissionAcceptance.configuredRuntime')(fu
   );
 });
 
-it.live(
-  'a legacy authenticated-principal selection without its business Permission is 403 and writes nothing',
-  () =>
-    Effect.scoped(
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'a legacy authenticated-principal selection without its business Permission is 403 and writes nothing',
+    () =>
       Effect.gen(function* profileSelectionWithoutPermission() {
         const database = yield* acquirePermissionDatabase();
         const gateway = yield* makeAcceptanceGatewayIssuer(ISSUER, KEY_ID);
@@ -574,16 +574,14 @@ it.live(
             .orderBy(dataAccessEvents.occurredAt),
         ).toStrictEqual([{ outcomeCode: 'read_permission_denied' }, { outcomeCode: 'read_permission_denied' }]);
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom))),
-  // Building the deployed composition root — every governed route, both runtimes, the Core pools
-  // and the SpiceDB client — costs more than this project's default per-test budget.
-  180_000,
-);
+    // Building the deployed composition root — every governed route, both runtimes, the Core pools
+    // and the SpiceDB client — costs more than this project's default per-test budget.
+    180_000,
+  );
 
-it.live(
-  'a v2-protected read is 403 at the one access gate and writes no business row',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'a v2-protected read is 403 at the one access gate and writes no business row',
+    () =>
       Effect.gen(function* v2ProtectedReadDenied() {
         const database = yield* acquirePermissionDatabase();
         const gateway = yield* makeAcceptanceGatewayIssuer(ISSUER, KEY_ID);
@@ -646,6 +644,6 @@ it.live(
             .where(eq(dataAccessEvents.tenantId, subject.tenantId)),
         ).toStrictEqual([{ outcome: 'denied', outcomeCode: 'access_denied', outcomeStage: 'authz', resultCount: 0 }]);
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom))),
-  180_000,
-);
+    180_000,
+  );
+});

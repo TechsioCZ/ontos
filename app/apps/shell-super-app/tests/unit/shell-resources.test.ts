@@ -865,7 +865,7 @@ it.effect('resource detail returns not found for an unknown module before gate, 
     const baseline = dependencies({ access: 'allowed' });
     let assertionCalls = 0;
     let providerCalls = 0;
-    const requested = Schema.decodeUnknownSync(ResourceRefSchema)({ ...ref, moduleId: 'unknown.registry' });
+    const requested = yield* Schema.decodeUnknownEffect(ResourceRefSchema)({ ...ref, moduleId: 'unknown.registry' });
     const result = yield* makeShellResourceDetail(
       {
         ...baseline,
@@ -917,7 +917,7 @@ it.effect('resource detail preserves not found for admitted modules with missing
         return Effect.succeed({ entries: [], projectionLagging: false });
       },
     };
-    const requested = Schema.decodeUnknownSync(ResourceRefSchema)({
+    const requested = yield* Schema.decodeUnknownEffect(ResourceRefSchema)({
       ...ref,
       resourceType: 'property.registry.missing',
     });
@@ -1345,7 +1345,7 @@ it.effect('a provider past its own deadline is left out, the answer is partial a
     const access = makeShellTestAccessGate({ answers: { [PARTY_SEARCH_KEY]: 'allowed', [SEARCH_KEY]: 'allowed' } });
     const logs: string[] = [];
     let slowInterrupted = false;
-    const logger = Logger.layer([
+    const logger = new Set([
       Logger.make((options) => {
         logs.push(JSON.stringify(Logger.formatStructured.log(options)));
       }),
@@ -1366,7 +1366,7 @@ it.effect('a provider past its own deadline is left out, the answer is partial a
       },
     )
       .search(context, 'unit')
-      .pipe(Effect.provide(logger), Effect.forkChild);
+      .pipe(Effect.provideService(Logger.CurrentLoggers, logger), Effect.forkChild);
     // Let the forked search reach its own waits before the clock moves past the deadline.
     yield* Effect.yieldNow;
     yield* TestClock.adjust(Duration.millis(SHELL_SEARCH_PROVIDER_DEADLINE_MILLIS));

@@ -57,7 +57,6 @@ const staffWriters = makeCoreSearchStaffWriters({
 const services = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer, FetchHttpClient.layer);
 /** The seed day: the planned close dates are relative to it. */
 const SEED_DAY = DateTime.makeUnsafe('2026-12-12T09:00:00.000Z');
-const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 /** The head of sales: every Opportunity of the company, read and written, as the seed's signed-in person holds it. */
 const HEAD_GRANTS: SalesPipelineRecordsGrants = {
   predicate: { groups: [{ clauses: [{ conditions: [{ _tag: 'AllInScope' }] }] }] },
@@ -101,6 +100,8 @@ const pipelineDemoSeed = Effect.fn('PipelineDemoSeedPostgres.run')(function* pip
   const connections = yield* loadDatabaseConnectionPair();
   const runtime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
   const owner = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
+  const crypto = yield* SecureRandom.SecureRandom;
+  const nextId = crypto.uuidV4();
   const [tenantId, legalEntityId, otherCompanyId] = yield* Effect.all([nextId, nextId, nextId], { concurrency: 1 });
   const slug = ['pipeline-demo-seed', tenantId].join('-');
   yield* owner.executor.execute(
@@ -185,7 +186,7 @@ const pipelineDemoSeed = Effect.fn('PipelineDemoSeedPostgres.run')(function* pip
         writes += 1;
         const encoded = yield* Schema.encodeEffect(ApplyCommandResultSchema)(result);
         return yield* Schema.decodeUnknownEffect(resultSchema)(encoded);
-      }).pipe(Effect.mapError(refused('Sales pipeline apply-command')), Effect.provide(services)),
+      }).pipe(Effect.mapError(refused('Sales pipeline apply-command'))),
     read: (audience, schema) =>
       Effect.gen(function* pipelineRead() {
         expect(audience).toBe('sales-pipeline');

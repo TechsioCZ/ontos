@@ -13,7 +13,7 @@ import type { ApplicationComposition } from '@app/core-runtime';
 import { ActiveApplicationCompositionSnapshotSchema } from '@app/core-runtime/modules/active-application-composition';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { eq, sql } from 'drizzle-orm';
-import { Context, Effect, FileSystem, Schema } from 'effect';
+import { Layer, Context, Effect, FileSystem, Schema } from 'effect';
 
 import { applicationCompositionAuthority, coreRelations } from '../../../../packages/core-runtime/src/db/schema.ts';
 import {
@@ -137,8 +137,9 @@ export const compositionSnapshot = Effect.fnUntraced(function* compositionSnapsh
 export const publishComposition = Effect.fnUntraced(function* publishComposition() {
   const snapshot = yield* compositionSnapshot();
   const { admin } = yield* testDatabaseClients;
-  const core = yield* AdministratorCore.pipe(
-    Effect.provide(layerTestDatabaseFromClient(AdministratorCore, admin, coreRelations)),
+  const core = Context.get(
+    yield* Layer.build(layerTestDatabaseFromClient(AdministratorCore, admin, coreRelations)),
+    AdministratorCore,
   );
   yield* core.transaction((transaction) =>
     Effect.gen(function* publish() {

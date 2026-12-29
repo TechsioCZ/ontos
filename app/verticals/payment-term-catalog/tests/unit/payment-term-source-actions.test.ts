@@ -246,7 +246,7 @@ it.effect(
         at: '2026-10-07T10:00:00.000Z',
         reason: 'Create source canonical definition',
       };
-      const definition = Schema.decodeUnknownSync(PaymentTermDefinitionSchema)({
+      const definition = yield* Schema.decodeUnknownEffect(PaymentTermDefinitionSchema)({
         code: 'IMMEDIATE',
         compatibilityId: 'immediate.v2',
         created: provenance,

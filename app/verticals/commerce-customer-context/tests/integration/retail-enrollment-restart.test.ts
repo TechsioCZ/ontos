@@ -318,7 +318,7 @@ const restartCase = (input: {
     const customerPrincipalId = yield* randomId;
     const providerInvocation = yield* randomId;
     const rejectedInvocation = yield* randomId;
-    const subject = Schema.decodeSync(CommercePortalAccountSubjectSchema)({
+    const subject = yield* Schema.decodeEffect(CommercePortalAccountSubjectSchema)({
       authenticationNamespaceId: 'ontos.commerce.portal.better-auth.v1',
       providerSubjectId: `verified-${yield* randomId}`,
       subjectType: 'user',
@@ -532,7 +532,7 @@ const restartCase = (input: {
     expect(yield* persistence().read(sourceIdentity)).toEqual(original);
     expect(yield* persistence().readOperations(sourceIdentity)).toEqual(originalOperations);
     expect(Option.isNone(yield* readCurrentRetailEnrollment(invoker(), yield* randomId, subject))).toBe(true);
-    const otherSubject = Schema.decodeSync(CommercePortalAccountSubjectSchema)({
+    const otherSubject = yield* Schema.decodeEffect(CommercePortalAccountSubjectSchema)({
       ...subject,
       providerSubjectId: 'another-customer',
     });
@@ -619,7 +619,9 @@ const restartAcceptance = () =>
     }),
   );
 
-it.live(
-  'starts new native existing-account Attempts, retains only real predecessor successes, converges and never mutates FAILED history',
-  () => restartAcceptance().pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'starts new native existing-account Attempts, retains only real predecessor successes, converges and never mutates FAILED history',
+    () => restartAcceptance(),
+  );
+});

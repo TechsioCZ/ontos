@@ -129,7 +129,9 @@ const withTransaction = <A, E, R>(
         }),
       );
       const database = yield* testCoreDatabase.pipe(
-        Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+        Effect.provideContext(
+          yield* Layer.build(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+        ),
       );
       const value = yield* database.transaction((transaction) =>
         installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(

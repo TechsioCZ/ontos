@@ -1,4 +1,4 @@
-import { Effect, Option, Predicate, Result, Schema } from 'effect';
+import { Context, Layer, Effect, Option, Predicate, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { requiredDimensions, sellingScopeOf, verifyContext } from '../../../src/domain/context.ts';
@@ -72,8 +72,8 @@ const withSelection = (patch: Partial<typeof OfferSelectionSchema.Encoded>): Off
 const decodeState = (state: string) =>
   Schema.decodeUnknownResult(Schema.Literals(['AVAILABLE', 'UNAVAILABLE', 'INDETERMINATE']))(state);
 
-describe('Owner ports while every owner is unavailable (#1722)', () => {
-  it.effect('answers CAPABILITY_MISSING from every method of every owner input, never a value', () =>
+it.layer(unavailablePortsLive)('Owner ports while every owner is unavailable (#1722)', (suite) => {
+  suite.effect('answers CAPABILITY_MISSING from every method of every owner input, never a value', () =>
     Effect.gen(function* askEveryPort() {
       const siteScopes = yield* SiteScopesPort;
       const storefront = yield* StorefrontContextPort;
@@ -115,10 +115,10 @@ describe('Owner ports while every owner is unavailable (#1722)', () => {
       ];
       expect(answers).toHaveLength(21);
       expect(answers.every(isMissing)).toBe(true);
-    }).pipe(Effect.provide(unavailablePortsLive)),
+    }),
   );
 
-  it.effect('builds nothing: every build ends at an owner that is not delivered', () =>
+  suite.effect('builds nothing: every build ends at an owner that is not delivered', () =>
     Effect.gen(function* askBuilder() {
       const outcome = yield* (yield* OutputBuilders).build({
         activationEpoch: epoch(1),
@@ -131,7 +131,7 @@ describe('Owner ports while every owner is unavailable (#1722)', () => {
       });
       expect(Predicate.isTagged(outcome, 'NotBuilt')).toBe(true);
       expect(outcome).toMatchObject({ reason: 'MANDATORY_FACT_UNVERIFIABLE' });
-    }).pipe(Effect.provide(unavailablePortsLive)),
+    }),
   );
 });
 
@@ -282,14 +282,7 @@ describe('Availability and context confirmations follow their owners (#1722)', (
 
   it.effect('states availability as AVAILABLE, UNAVAILABLE or INDETERMINATE and no other state', () =>
     Effect.gen(function* askAvailability() {
-      const outcome = yield* (yield* AvailabilityPort).availability(request);
-      expect(outcome).toMatchObject({ value: { fact: { state: 'INDETERMINATE' } } });
-      // The state alphabet is the owner's: an invented backorder state never decodes.
-      expect(['IN_STOCK', 'OUT_OF_STOCK', 'ON_REQUEST'].every((state) => Result.isFailure(decodeState(state)))).toBe(
-        true,
-      );
-    }).pipe(
-      Effect.provide(
+      const owners = yield* Layer.build(
         testOwnerPorts({
           availability: {
             availability: () =>
@@ -300,14 +293,21 @@ describe('Availability and context confirmations follow their owners (#1722)', (
               }),
           },
         }),
-      ),
-    ),
+      );
+      const outcome = yield* Context.get(owners, AvailabilityPort).availability(request);
+      expect(outcome).toMatchObject({ value: { fact: { state: 'INDETERMINATE' } } });
+      // The state alphabet is the owner's: an invented backorder state never decodes.
+      expect(['IN_STOCK', 'OUT_OF_STOCK', 'ON_REQUEST'].every((state) => Result.isFailure(decodeState(state)))).toBe(
+        true,
+      );
+    }),
   );
 
   it.effect('lets a sitemap and a feed reach a verified context only through the ports of their owners', () =>
     Effect.gen(function* confirmContext() {
-      const siteScopes = yield* SiteScopesPort;
-      const storefront = yield* StorefrontContextPort;
+      const owners = yield* Layer.build(ConfirmingOwners);
+      const siteScopes = Context.get(owners, SiteScopesPort);
+      const storefront = Context.get(owners, StorefrontContextPort);
       const confirmations = [
         yield* storefront.confirmApplication(application),
         yield* storefront.confirmChannel(application, channel),
@@ -329,7 +329,7 @@ describe('Availability and context confirmations follow their owners (#1722)', (
         ),
       ).toBe(true);
       expect(verifyContext(context, feedConfirmations, now).verified).toBe(true);
-    }).pipe(Effect.provide(ConfirmingOwners)),
+    }),
   );
 
   it('yields no context evidence from an absent, unverifiable or refused confirmation', () => {
@@ -356,12 +356,7 @@ describe('Availability and context confirmations follow their owners (#1722)', (
 describe('Test owners (support for the lanes)', () => {
   it.effect('answer OWNER_UNAVAILABLE for what a scenario does not describe, and the described answer otherwise', () =>
     Effect.gen(function* askTestOwners() {
-      const unknown = yield* (yield* AvailabilityPort).availability(request);
-      expect(unknown).toEqual(ownerDown);
-      const described = yield* (yield* DispatchPort).dispatch(request);
-      expect(Predicate.isTagged(described, 'Absent')).toBe(true);
-    }).pipe(
-      Effect.provide(
+      const owners = yield* Layer.build(
         testOwnerPorts({
           dispatch: {
             dispatch: () =>
@@ -372,8 +367,12 @@ describe('Test owners (support for the lanes)', () => {
               }),
           },
         }),
-      ),
-    ),
+      );
+      const unknown = yield* Context.get(owners, AvailabilityPort).availability(request);
+      expect(unknown).toEqual(ownerDown);
+      const described = yield* Context.get(owners, DispatchPort).dispatch(request);
+      expect(Predicate.isTagged(described, 'Absent')).toBe(true);
+    }),
   );
 });
 

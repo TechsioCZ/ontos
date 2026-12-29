@@ -77,119 +77,123 @@ const context = (
 });
 
 describe('Product Configuration publication Action', () => {
-  it.effect('rolls back the Action commit when publication result capture fails', () =>
-    Effect.gen(function* rejectPublicationCommit() {
-      const harness = yield* makeActionTestHarness({
-        access: 'allowed',
-        services: [
-          bindActionTestServices(publishProductConfigurationAction, {
-            captureResult: () =>
-              Effect.fail(
-                Object.assign(
-                  new ActionTransactionError({
-                    code: 'action_transaction_failed',
-                    reason: 'Catalog result capture failed',
-                  }),
-                  {
-                    cause: new CatalogPersistenceUnavailable({
-                      code: 'catalog_persistence_unavailable',
-                      reason: 'snapshot storage unavailable',
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('rolls back the Action commit when publication result capture fails', () =>
+      Effect.gen(function* rejectPublicationCommit() {
+        const harness = yield* makeActionTestHarness({
+          access: 'allowed',
+          services: [
+            bindActionTestServices(publishProductConfigurationAction, {
+              captureResult: () =>
+                Effect.fail(
+                  Object.assign(
+                    new ActionTransactionError({
+                      code: 'action_transaction_failed',
+                      reason: 'Catalog result capture failed',
                     }),
-                  },
+                    {
+                      cause: new CatalogPersistenceUnavailable({
+                        code: 'catalog_persistence_unavailable',
+                        reason: 'snapshot storage unavailable',
+                      }),
+                    },
+                  ),
                 ),
-              ),
-            publish: () => Effect.succeed({ _tag: 'published' as const, revision: 1 }),
-            readCurrent: () => Effect.die('unexpected read'),
-          }),
-        ],
-      });
-      const failure = yield* harness.runtime
-        .runAction({
-          payload,
-          principal: {
-            authBindingId: '44444444-4444-4444-8444-444444444444',
-            authContextRef: 'better-auth-session:configuration-capture',
-            authMethod: 'session',
-            principalId,
-            tenantId,
-          },
-          registration: publishProductConfigurationAction,
-          transport: { correlationId: 'configuration-capture', idempotencyKey: 'configuration-capture-failure' },
-        })
-        .pipe(Effect.flip);
-      expect(failure).toMatchObject({ code: 'action_transaction_failed' });
-      expect(harness.snapshot().committed).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('captures the decoded publication result with its exact Action identity in the scoped transaction', () =>
-    Effect.gen(function* capturePublicationResult() {
-      const rows: (typeof catalogResultSnapshots.$inferInsert)[] = [];
-      const transaction = {
-        insert: (table: typeof catalogResultSnapshots) => {
-          expect(table).toBe(catalogResultSnapshots);
-          return {
-            values: (row: typeof catalogResultSnapshots.$inferInsert) => ({
-              onConflictDoNothing: () => ({
-                returning: () =>
-                  Effect.sync(() => {
-                    rows.push(row);
-                    return [row];
-                  }),
-              }),
+              publish: () => Effect.succeed({ _tag: 'published' as const, revision: 1 }),
+              readCurrent: () => Effect.die('unexpected read'),
             }),
-          };
-        },
-      };
-      // @ts-expect-error Focused transaction mock implements only the snapshot insert chain.
-      const services = yield* getActionServiceFactory(publishProductConfigurationAction)(transaction, scope);
-      const hook = getActionDecodedSuccessHook(publishProductConfigurationAction);
-      expect(hook).toBeDefined();
-      if (hook !== undefined) {
-        yield* hook({
-          actionInvocationId: '33333333-3333-4333-8333-333333333333',
-          result: { definitionId: payload.definitionId, revision: 1 },
-          scope,
-          services,
+          ],
         });
-      }
-      expect(rows).toEqual([
-        expect.objectContaining({
-          actingPrincipalId: principalId,
-          actionInvocationId: '33333333-3333-4333-8333-333333333333',
-          actionKey: 'commerce.catalog.publish-product-configuration',
-          encodedResult: { definitionId: payload.definitionId, revision: 1 },
-          schemaVersion: 1,
-          tenantId,
-        }),
-      ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('fails the decoded-success hook when transactional snapshot storage fails', () =>
-    Effect.gen(function* rejectPublicationResult() {
-      const transaction = {
-        insert: () => ({
-          values: () => ({
-            onConflictDoNothing: () => ({ returning: () => Effect.fail(new Error('snapshot storage unavailable')) }),
-          }),
-        }),
-      };
-      // @ts-expect-error Focused transaction mock implements only the failing snapshot insert chain.
-      const services = yield* getActionServiceFactory(publishProductConfigurationAction)(transaction, scope);
-      const hook = getActionDecodedSuccessHook(publishProductConfigurationAction);
-      expect(hook).toBeDefined();
-      if (hook !== undefined) {
-        const failure = yield* hook({
-          actionInvocationId: '33333333-3333-4333-8333-333333333333',
-          result: { definitionId: payload.definitionId, revision: 1 },
-          scope,
-          services,
-        }).pipe(Effect.flip);
+        const failure = yield* harness.runtime
+          .runAction({
+            payload,
+            principal: {
+              authBindingId: '44444444-4444-4444-8444-444444444444',
+              authContextRef: 'better-auth-session:configuration-capture',
+              authMethod: 'session',
+              principalId,
+              tenantId,
+            },
+            registration: publishProductConfigurationAction,
+            transport: { correlationId: 'configuration-capture', idempotencyKey: 'configuration-capture-failure' },
+          })
+          .pipe(Effect.flip);
         expect(failure).toMatchObject({ code: 'action_transaction_failed' });
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        expect(harness.snapshot().committed).toHaveLength(0);
+      }),
+    );
+
+    suite.effect(
+      'captures the decoded publication result with its exact Action identity in the scoped transaction',
+      () =>
+        Effect.gen(function* capturePublicationResult() {
+          const rows: (typeof catalogResultSnapshots.$inferInsert)[] = [];
+          const transaction = {
+            insert: (table: typeof catalogResultSnapshots) => {
+              expect(table).toBe(catalogResultSnapshots);
+              return {
+                values: (row: typeof catalogResultSnapshots.$inferInsert) => ({
+                  onConflictDoNothing: () => ({
+                    returning: () =>
+                      Effect.sync(() => {
+                        rows.push(row);
+                        return [row];
+                      }),
+                  }),
+                }),
+              };
+            },
+          };
+          // @ts-expect-error Focused transaction mock implements only the snapshot insert chain.
+          const services = yield* getActionServiceFactory(publishProductConfigurationAction)(transaction, scope);
+          const hook = getActionDecodedSuccessHook(publishProductConfigurationAction);
+          expect(hook).toBeDefined();
+          if (hook !== undefined) {
+            yield* hook({
+              actionInvocationId: '33333333-3333-4333-8333-333333333333',
+              result: { definitionId: payload.definitionId, revision: 1 },
+              scope,
+              services,
+            });
+          }
+          expect(rows).toEqual([
+            expect.objectContaining({
+              actingPrincipalId: principalId,
+              actionInvocationId: '33333333-3333-4333-8333-333333333333',
+              actionKey: 'commerce.catalog.publish-product-configuration',
+              encodedResult: { definitionId: payload.definitionId, revision: 1 },
+              schemaVersion: 1,
+              tenantId,
+            }),
+          ]);
+        }),
+    );
+
+    suite.effect('fails the decoded-success hook when transactional snapshot storage fails', () =>
+      Effect.gen(function* rejectPublicationResult() {
+        const transaction = {
+          insert: () => ({
+            values: () => ({
+              onConflictDoNothing: () => ({ returning: () => Effect.fail(new Error('snapshot storage unavailable')) }),
+            }),
+          }),
+        };
+        // @ts-expect-error Focused transaction mock implements only the failing snapshot insert chain.
+        const services = yield* getActionServiceFactory(publishProductConfigurationAction)(transaction, scope);
+        const hook = getActionDecodedSuccessHook(publishProductConfigurationAction);
+        expect(hook).toBeDefined();
+        if (hook !== undefined) {
+          const failure = yield* hook({
+            actionInvocationId: '33333333-3333-4333-8333-333333333333',
+            result: { definitionId: payload.definitionId, revision: 1 },
+            scope,
+            services,
+          }).pipe(Effect.flip);
+          expect(failure).toMatchObject({ code: 'action_transaction_failed' });
+        }
+      }),
+    );
+  });
 
   it('is an explicit governed write with no caller principal', () => {
     expect(publishProductConfigurationAction.descriptor.entrypoint.authorization).toEqual({ kind: 'protected' });
@@ -197,31 +201,36 @@ describe('Product Configuration publication Action', () => {
     expect('principalId' in payload).toBe(false);
   });
 
-  it.effect('passes trusted principal, invocation, and exact CAS basis to persistence', () =>
-    Effect.gen(function* verifyTrustedPublication() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const services: ProductConfigurationPersistence = {
-        publish: (input) =>
-          Effect.sync(() => {
-            expect(input.principalId).toBe(principalId);
-            expect(input.actionInvocationId).toBe('33333333-3333-4333-8333-333333333333');
-            expect(input.expectedRevision).toBe(0);
-            expect(input.effectiveFrom.toISOString()).toBe('2026-09-18T00:00:00.000Z');
-            return { _tag: 'published' as const, revision: 1 };
-          }),
-        readCurrent: () => Effect.die('unexpected read'),
-      };
-      expect(
-        yield* handlePublishProductConfiguration(payload, context(compositionSnapshot.composition.revision, services)),
-      ).toEqual({
-        definitionId: 'definition-1',
-        revision: 1,
-      });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('passes trusted principal, invocation, and exact CAS basis to persistence', () =>
+      Effect.gen(function* verifyTrustedPublication() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const services: ProductConfigurationPersistence = {
+          publish: (input) =>
+            Effect.sync(() => {
+              expect(input.principalId).toBe(principalId);
+              expect(input.actionInvocationId).toBe('33333333-3333-4333-8333-333333333333');
+              expect(input.expectedRevision).toBe(0);
+              expect(input.effectiveFrom.toISOString()).toBe('2026-09-18T00:00:00.000Z');
+              return { _tag: 'published' as const, revision: 1 };
+            }),
+          readCurrent: () => Effect.die('unexpected read'),
+        };
+        expect(
+          yield* handlePublishProductConfiguration(
+            payload,
+            context(compositionSnapshot.composition.revision, services),
+          ),
+        ).toEqual({
+          definitionId: 'definition-1',
+          revision: 1,
+        });
+      }),
+    );
+  });
 
   it('maps stale, invalid, and unavailable distinctly', () => {
     for (const [code, status] of [

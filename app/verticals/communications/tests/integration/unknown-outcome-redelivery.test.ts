@@ -1,13 +1,13 @@
+import { openNativeClient, nativePlatform } from '../support/persistence.fixture.ts';
 import type { MessageTransport } from '@app/communications-contracts/prepared-submission';
-import { NodeCrypto } from '@effect/platform-node';
-import { PgClient } from '@effect/sql-pg';
+
 import { sql } from 'drizzle-orm';
-import { DateTime, Effect, Layer, Redacted } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { DateTime, Effect, Layer } from 'effect';
+import { expect, it } from 'effect-rstest';
 
 import { MessageHandoff, unavailableMessageHandoffLayer } from '../../src/domain/handoff/message-handoff.ts';
 import { recoveryPolicyOf } from '../../src/domain/catalog/message-type.ts';
-import { coreDeliveryServices, makeCoreDeliveryWorld, MAX_DELIVERIES } from '../support/core-delivery-world.spec.ts';
+import { makeCoreDeliveryWorld, MAX_DELIVERIES } from '../support/core-delivery-world.spec.ts';
 import { accessReads, visibilityDouble } from '../support/access-reads.ts';
 import { communicationRequest, handoffDouble, originalRecipient } from '../support/intake-fixtures.ts';
 import type { ProviderEvidenceCase } from '../support/intake-fixtures.ts';
@@ -49,7 +49,7 @@ const makeHarness = Effect.fn('UnknownOutcomeRedelivery.harness')(function* harn
     const intentId = yield* intentIdAt(result.decision.kind === 'MESSAGE_INTENTS' ? result.decision.intents : []);
 
     const deliver = (fault?: Parameters<typeof core.cycle>[1]) =>
-      core.cycle(Layer.mergeAll(world.portsFor(world.types), bound, NodeCrypto.layer), fault);
+      core.cycle(Layer.merge(world.portsFor(world.types), bound), fault);
     const delivery = core.delivery(outboxMessageId);
     const redrive = core.redrive(tenantId, outboxMessageId);
     const attempts = attemptsOf(world, intentId).pipe(
@@ -109,97 +109,100 @@ const unknownAnswers: readonly {
   },
 ];
 
-describe('Core redelivery and operator redrive after an unknown submission outcome (#1616)', () => {
-  it.live(
-    'never reach the adapter a second time, whether or not the answer was stored',
-    () =>
-      Effect.gen(function* neverResent() {
-        const harness = yield* makeHarness();
-        for (const { answer, name, stored } of unknownAnswers) {
-          // the answer is stored, Core never learns it and delivers the message again
-          const redelivered = yield* harness.tenant(answer);
-          expect(yield* redelivered.deliver('ANSWER_STORED_ACK_LOST')).toMatchObject({ claimed: 1, retried: 1 });
-          expect(yield* redelivered.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
-          expect([name, redelivered.handoff.calls.length]).toEqual([name, 1]);
-          expect(yield* redelivered.delivery).toEqual([{ attemptsCount: 2, status: 'done' }]);
-          expect(yield* redelivered.attempts).toMatchObject([
-            { attemptNumber: 1, evidence: stored, state: stored.kind },
-          ]);
-          expect(yield* redelivered.retryLinks).toEqual([]);
-          // D21 keeps the doubt: never a failure, which would claim a proven non-acceptance
-          expect(yield* redelivered.history).toMatchObject([{ attention: 'UNKNOWN', status: 'INDETERMINATE' }]);
-          // a settled delivery is not even redrivable
-          expect(yield* Effect.flip(redelivered.redrive)).toMatchObject({ code: 'outbox_delivery_not_dead' });
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'Core redelivery and operator redrive after an unknown submission outcome (#1616)',
+  (suite) => {
+    suite.effect(
+      'never reach the adapter a second time, whether or not the answer was stored',
+      () =>
+        Effect.gen(function* neverResent() {
+          const harness = yield* makeHarness();
+          for (const { answer, name, stored } of unknownAnswers) {
+            // the answer is stored, Core never learns it and delivers the message again
+            const redelivered = yield* harness.tenant(answer);
+            expect(yield* redelivered.deliver('ANSWER_STORED_ACK_LOST')).toMatchObject({ claimed: 1, retried: 1 });
+            expect(yield* redelivered.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+            expect([name, redelivered.handoff.calls.length]).toEqual([name, 1]);
+            expect(yield* redelivered.delivery).toEqual([{ attemptsCount: 2, status: 'done' }]);
+            expect(yield* redelivered.attempts).toMatchObject([
+              { attemptNumber: 1, evidence: stored, state: stored.kind },
+            ]);
+            expect(yield* redelivered.retryLinks).toEqual([]);
+            // D21 keeps the doubt: never a failure, which would claim a proven non-acceptance
+            expect(yield* redelivered.history).toMatchObject([{ attention: 'UNKNOWN', status: 'INDETERMINATE' }]);
+            // a settled delivery is not even redrivable
+            expect(yield* Effect.flip(redelivered.redrive)).toMatchObject({ code: 'outbox_delivery_not_dead' });
 
-          const redriven = yield* harness.tenant(answer);
-          yield* redriven.deliver('ANSWER_STORED_ACK_LOST');
-          yield* harness.deadThenRedriven(redriven);
-          expect(yield* redriven.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
-          expect([name, redriven.handoff.calls.length]).toEqual([name, 1]);
-          expect(yield* redriven.attempts).toMatchObject([{ attemptNumber: 1, state: stored.kind }]);
-          expect(yield* redriven.retryLinks).toEqual([]);
-        }
+            const redriven = yield* harness.tenant(answer);
+            yield* redriven.deliver('ANSWER_STORED_ACK_LOST');
+            yield* harness.deadThenRedriven(redriven);
+            expect(yield* redriven.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+            expect([name, redriven.handoff.calls.length]).toEqual([name, 1]);
+            expect(yield* redriven.attempts).toMatchObject([{ attemptNumber: 1, state: stored.kind }]);
+            expect(yield* redriven.retryLinks).toEqual([]);
+          }
 
-        // the worker lost the answer altogether: the attempt stays PREPARED, which is just as unknown and never done (#1656):
-        // the delivery ends dead and visible, and a redrive finds it just so
-        const unrecorded = yield* harness.tenant(providerUnavailable);
-        expect(yield* unrecorded.deliver('ANSWER_NOT_STORED')).toMatchObject({ claimed: 1, retried: 1 });
-        for (let delivery = 2; delivery <= MAX_DELIVERIES; delivery += 1) {
+          // the worker lost the answer altogether: the attempt stays PREPARED, which is just as unknown and never done (#1656):
+          // the delivery ends dead and visible, and a redrive finds it just so
+          const unrecorded = yield* harness.tenant(providerUnavailable);
+          expect(yield* unrecorded.deliver('ANSWER_NOT_STORED')).toMatchObject({ claimed: 1, retried: 1 });
+          for (let delivery = 2; delivery <= MAX_DELIVERIES; delivery += 1) {
+            expect(yield* unrecorded.deliver()).toMatchObject({ claimed: 1, succeeded: 0 });
+          }
+          expect(yield* unrecorded.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
+          expect(yield* unrecorded.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
           expect(yield* unrecorded.deliver()).toMatchObject({ claimed: 1, succeeded: 0 });
-        }
-        expect(yield* unrecorded.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
-        expect(yield* unrecorded.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
-        expect(yield* unrecorded.deliver()).toMatchObject({ claimed: 1, succeeded: 0 });
-        expect(unrecorded.handoff.calls).toHaveLength(1);
-        expect(yield* unrecorded.attempts).toMatchObject([{ attemptNumber: 1, state: 'PREPARED' }]);
-        expect(yield* unrecorded.retryLinks).toEqual([]);
-        expect(yield* unrecorded.history).toMatchObject([{ status: 'PROVIDER_SUBMITTED' }]);
-      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
-    { timeout: 120_000 },
-  );
+          expect(unrecorded.handoff.calls).toHaveLength(1);
+          expect(yield* unrecorded.attempts).toMatchObject([{ attemptNumber: 1, state: 'PREPARED' }]);
+          expect(yield* unrecorded.retryLinks).toEqual([]);
+          expect(yield* unrecorded.history).toMatchObject([{ status: 'PROVIDER_SUBMITTED' }]);
+        }),
+      { timeout: 120_000 },
+    );
 
-  it.live(
-    'control: the same harness does see the next attempt when D21 allows one',
-    () =>
-      Effect.gen(function* control() {
-        const harness = yield* makeHarness();
-        // nothing submitted continues with or without a recovery rule
-        let unconfiguredAnswers = 2;
-        const provenNoRequest = yield* harness.tenant(() => {
-          unconfiguredAnswers -= 1;
-          return unconfiguredAnswers < 0
-            ? accepted()
-            : Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const);
-        });
-        yield* provenNoRequest.deliver('ANSWER_STORED_ACK_LOST');
-        // a broken configuration fails the delivery after it is recorded, so Core keeps it (#1634)
-        expect(yield* provenNoRequest.deliver()).toMatchObject({ claimed: 1, retried: 1 });
-        // repaired: the delivery finishes, so it claims no later cycle of this harness
-        expect(yield* provenNoRequest.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
-        expect(provenNoRequest.handoff.calls).toHaveLength(3);
-        expect(yield* provenNoRequest.attempts).toMatchObject([
-          { attemptNumber: 1, state: 'UNAVAILABLE' },
-          { attemptNumber: 2, state: 'UNAVAILABLE' },
-          { attemptNumber: 3, state: 'ACCEPTED' },
-        ]);
-        expect(yield* provenNoRequest.retryLinks).toMatchObject([
-          { basisKind: 'PRIOR_NOT_ATTEMPTED' },
-          { basisKind: 'PRIOR_NOT_ATTEMPTED' },
-        ]);
+    suite.effect(
+      'control: the same harness does see the next attempt when D21 allows one',
+      () =>
+        Effect.gen(function* control() {
+          const harness = yield* makeHarness();
+          // nothing submitted continues with or without a recovery rule
+          let unconfiguredAnswers = 2;
+          const provenNoRequest = yield* harness.tenant(() => {
+            unconfiguredAnswers -= 1;
+            return unconfiguredAnswers < 0
+              ? accepted()
+              : Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const);
+          });
+          yield* provenNoRequest.deliver('ANSWER_STORED_ACK_LOST');
+          // a broken configuration fails the delivery after it is recorded, so Core keeps it (#1634)
+          expect(yield* provenNoRequest.deliver()).toMatchObject({ claimed: 1, retried: 1 });
+          // repaired: the delivery finishes, so it claims no later cycle of this harness
+          expect(yield* provenNoRequest.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+          expect(provenNoRequest.handoff.calls).toHaveLength(3);
+          expect(yield* provenNoRequest.attempts).toMatchObject([
+            { attemptNumber: 1, state: 'UNAVAILABLE' },
+            { attemptNumber: 2, state: 'UNAVAILABLE' },
+            { attemptNumber: 3, state: 'ACCEPTED' },
+          ]);
+          expect(yield* provenNoRequest.retryLinks).toMatchObject([
+            { basisKind: 'PRIOR_NOT_ATTEMPTED' },
+            { basisKind: 'PRIOR_NOT_ATTEMPTED' },
+          ]);
 
-        // last, because its delivery stays pending: a temporary refusal continues only under the type's approved recovery
-        // rule, so the rule of the cases above is really in force
-        const refused = yield* harness.tenant(() =>
-          Effect.succeed({ kind: 'REJECTED', reason: 'rate_limited' } as const),
-        );
-        yield* refused.deliver('ANSWER_STORED_ACK_LOST');
-        yield* refused.deliver();
-        expect(refused.handoff.calls).toHaveLength(2);
-        expect(yield* refused.retryLinks).toMatchObject([{ basisKind: 'PRIOR_REJECTED' }]);
-      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
-    { timeout: 120_000 },
-  );
-});
+          // last, because its delivery stays pending: a temporary refusal continues only under the type's approved recovery
+          // rule, so the rule of the cases above is really in force
+          const refused = yield* harness.tenant(() =>
+            Effect.succeed({ kind: 'REJECTED', reason: 'rate_limited' } as const),
+          );
+          yield* refused.deliver('ANSWER_STORED_ACK_LOST');
+          yield* refused.deliver();
+          expect(refused.handoff.calls).toHaveLength(2);
+          expect(yield* refused.retryLinks).toMatchObject([{ basisKind: 'PRIOR_REJECTED' }]);
+        }),
+      { timeout: 120_000 },
+    );
+  },
+);
 
 /**
  * [#1679, #1660 AC1] "Reconciliation exhausted without qualified evidence". Communications acquires no evidence and Resend
@@ -207,81 +210,84 @@ describe('Core redelivery and operator redrive after an unknown submission outco
  * provider's 24 hour idempotency window is long past and the delivery was given up. The effect stays unresolved, is shown
  * as such with the one permitted next step, and nothing sends the message again.
  */
-describe('an unknown outcome for which no evidence ever comes (#1679)', () => {
-  it.live(
-    'past the 24 hour window, dead and redriven: no further call, unresolved in the history Read, Explicit Resend refused',
-    () =>
-      Effect.gen(function* exhausted() {
-        const harness = yield* makeHarness();
-        // the type approves BOTH an automatic recovery and a source's Explicit Resend: only the unknown effect holds it
-        const one = yield* harness.tenant(
-          providerUnavailable,
-          undefined,
-          resendableType({ recovery: fixtureRecovery(MAX_DELIVERIES) }),
-        );
-        yield* one.deliver('ANSWER_NOT_STORED');
-        // TEST-ONLY owner-role rewrite of the isolated clone: the one attempt is now 25 hours old
-        yield* harness.core.admin.executor.execute(
-          sql`update communications.delivery_attempts set prepared_at = prepared_at - interval '25 hours'
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'an unknown outcome for which no evidence ever comes (#1679)',
+  (suite) => {
+    suite.effect(
+      'past the 24 hour window, dead and redriven: no further call, unresolved in the history Read, Explicit Resend refused',
+      () =>
+        Effect.gen(function* exhausted() {
+          const harness = yield* makeHarness();
+          // the type approves BOTH an automatic recovery and a source's Explicit Resend: only the unknown effect holds it
+          const one = yield* harness.tenant(
+            providerUnavailable,
+            undefined,
+            resendableType({ recovery: fixtureRecovery(MAX_DELIVERIES) }),
+          );
+          yield* one.deliver('ANSWER_NOT_STORED');
+          // TEST-ONLY owner-role rewrite of the isolated clone: the one attempt is now 25 hours old
+          yield* harness.core.admin.executor.execute(
+            sql`update communications.delivery_attempts set prepared_at = prepared_at - interval '25 hours'
               where tenant_id = ${one.tenantId}::uuid`,
-          'objects',
-        );
-        const [aged] = yield* attemptsOf(one.world, one.intentId);
-        const ageMs = DateTime.toEpochMillis(yield* DateTime.now) - (aged?.preparedAt.getTime() ?? 0);
-        expect(ageMs).toBeGreaterThan(24 * 60 * 60 * 1000);
-        for (let delivery = 2; delivery <= MAX_DELIVERIES; delivery += 1) {
+            'objects',
+          );
+          const [aged] = yield* attemptsOf(one.world, one.intentId);
+          const ageMs = DateTime.toEpochMillis(yield* DateTime.now) - (aged?.preparedAt.getTime() ?? 0);
+          expect(ageMs).toBeGreaterThan(24 * 60 * 60 * 1000);
+          for (let delivery = 2; delivery <= MAX_DELIVERIES; delivery += 1) {
+            expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 0 });
+          }
+          expect(yield* one.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
+          expect(yield* one.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
           expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 0 });
-        }
-        expect(yield* one.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
-        expect(yield* one.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
-        expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 0 });
-        expect(one.handoff.calls).toHaveLength(1);
-        expect(yield* one.attempts).toMatchObject([{ attemptNumber: 1, state: 'PREPARED' }]);
-        expect(yield* one.retryLinks).toEqual([]);
+          expect(one.handoff.calls).toHaveLength(1);
+          expect(yield* one.attempts).toMatchObject([{ attemptNumber: 1, state: 'PREPARED' }]);
+          expect(yield* one.retryLinks).toEqual([]);
 
-        const client = yield* PgClient.makeClient({
-          url: Redacted.make(harness.core.connections.runtime.connectionString),
-        });
-        const reads = yield* accessReads(client, {
-          access: {
-            'communications.core.message-history-provider-correlation.read': 'allowed',
-            'communications.core.message-history-recipient-mask.read': 'allowed',
-            'communications.core.message-history.read': 'allowed',
-          },
-          composition: yield* compositionSnapshot(),
-          tenantId: one.tenantId,
-        });
-        const visibility = visibilityDouble(() => 'VISIBLE');
-        const { message } = yield* reads.detail({ intentId: one.intentId }).pipe(Effect.provide(visibility.layer));
-        expect(message.headline).toMatchObject({
-          permittedNextStep: UNRESOLVED_PERMITTED_NEXT_STEP,
-          reasonCodes: ['EFFECT_UNKNOWN_RECONCILIATION_REQUIRED'],
-          responsibleCapability: 'MESSAGING_ADAPTER',
-        });
-        expect(message.providerCorrelation).toMatchObject([
-          { attemptNumber: 1, unresolvedReason: 'EFFECT_UNKNOWN_RECONCILIATION_REQUIRED' },
-        ]);
-
-        const resend = yield* one.world.runner.submit(
-          one.tenantId,
-          communicationRequest({
-            bindings: [originalRecipient('customer-1')],
-            occurrenceId: 'fixture-occurrence-resend',
-            resendOf: { originalIntentId: one.intentId, reason: 'RECIPIENT_NOT_RECEIVED' },
+          const client = yield* openNativeClient(harness.core.connections.runtime);
+          const reads = yield* accessReads(client, {
+            access: {
+              'communications.core.message-history-provider-correlation.read': 'allowed',
+              'communications.core.message-history-recipient-mask.read': 'allowed',
+              'communications.core.message-history.read': 'allowed',
+            },
+            composition: yield* compositionSnapshot(),
             tenantId: one.tenantId,
-          }),
-          '00000000-0000-4000-8000-0000000000ac',
-        );
-        expect(decided(resend).decision).toMatchObject({
-          kind: 'NO_MESSAGE',
-          reason: 'RESEND_ORIGINAL_EFFECT_UNKNOWN',
-        });
-        expect(yield* resendLinksOf(one.world)).toEqual([]);
-        expect(one.handoff.calls).toHaveLength(1);
-      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
-    { timeout: 120_000 },
-  );
-});
+          });
+          const visibility = visibilityDouble(() => 'VISIBLE');
+          const { message } = yield* reads
+            .detail({ intentId: one.intentId })
+            .pipe(Effect.provideContext(visibility.context));
+          expect(message.headline).toMatchObject({
+            permittedNextStep: UNRESOLVED_PERMITTED_NEXT_STEP,
+            reasonCodes: ['EFFECT_UNKNOWN_RECONCILIATION_REQUIRED'],
+            responsibleCapability: 'MESSAGING_ADAPTER',
+          });
+          expect(message.providerCorrelation).toMatchObject([
+            { attemptNumber: 1, unresolvedReason: 'EFFECT_UNKNOWN_RECONCILIATION_REQUIRED' },
+          ]);
+
+          const resend = yield* one.world.runner.submit(
+            one.tenantId,
+            communicationRequest({
+              bindings: [originalRecipient('customer-1')],
+              occurrenceId: 'fixture-occurrence-resend',
+              resendOf: { originalIntentId: one.intentId, reason: 'RECIPIENT_NOT_RECEIVED' },
+              tenantId: one.tenantId,
+            }),
+            '00000000-0000-4000-8000-0000000000ac',
+          );
+          expect(decided(resend).decision).toMatchObject({
+            kind: 'NO_MESSAGE',
+            reason: 'RESEND_ORIGINAL_EFFECT_UNKNOWN',
+          });
+          expect(yield* resendLinksOf(one.world)).toEqual([]);
+          expect(one.handoff.calls).toHaveLength(1);
+        }),
+      { timeout: 120_000 },
+    );
+  },
+);
 
 /**
  * A transport whose provider configuration is broken until a test repairs it, found when the message is bound: no request is
@@ -312,99 +318,102 @@ const brokenConfiguration = () => {
   return { over, state };
 };
 
-describe('a broken provider configuration keeps the message redrivable (#1634)', () => {
-  it.live(
-    'is redelivered, goes dead with nothing sent, and a redrive after the repair makes exactly one call',
-    () =>
-      Effect.gen(function* repaired() {
-        const harness = yield* makeHarness();
-        const configuration = brokenConfiguration();
-        const one = yield* harness.tenant(accepted, configuration.over);
-        for (let delivery = 1; delivery <= MAX_DELIVERIES; delivery += 1) {
-          yield* one.deliver();
-        }
-        expect(yield* one.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
-        // every delivery was a fresh attempt with its own release, and none of them reached the provider
-        expect((yield* one.attempts).map(({ attemptNumber, state }) => [attemptNumber, state])).toEqual(
-          Array.from({ length: MAX_DELIVERIES }, (_, index) => [index + 1, 'UNAVAILABLE']),
-        );
-        expect(new Set(one.releases.map(({ binding }) => binding.attemptId)).size).toBe(MAX_DELIVERIES);
-        expect(one.handoff.calls).toEqual([]);
-        expect(yield* one.history).toMatchObject([{ attention: 'IN_PROGRESS', status: 'PREPARED' }]);
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'a broken provider configuration keeps the message redrivable (#1634)',
+  (suite) => {
+    suite.effect(
+      'is redelivered, goes dead with nothing sent, and a redrive after the repair makes exactly one call',
+      () =>
+        Effect.gen(function* repaired() {
+          const harness = yield* makeHarness();
+          const configuration = brokenConfiguration();
+          const one = yield* harness.tenant(accepted, configuration.over);
+          for (let delivery = 1; delivery <= MAX_DELIVERIES; delivery += 1) {
+            yield* one.deliver();
+          }
+          expect(yield* one.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
+          // every delivery was a fresh attempt with its own release, and none of them reached the provider
+          expect((yield* one.attempts).map(({ attemptNumber, state }) => [attemptNumber, state])).toEqual(
+            Array.from({ length: MAX_DELIVERIES }, (_, index) => [index + 1, 'UNAVAILABLE']),
+          );
+          expect(new Set(one.releases.map(({ binding }) => binding.attemptId)).size).toBe(MAX_DELIVERIES);
+          expect(one.handoff.calls).toEqual([]);
+          expect(yield* one.history).toMatchObject([{ attention: 'IN_PROGRESS', status: 'PREPARED' }]);
 
-        configuration.state.broken = false;
-        expect(yield* one.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
-        expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
-        expect(one.handoff.calls).toHaveLength(1);
-        expect(yield* one.delivery).toMatchObject([{ status: 'done' }]);
-        expect((yield* one.attempts).at(-1)).toMatchObject({ attemptNumber: MAX_DELIVERIES + 1, state: 'ACCEPTED' });
-        expect((yield* one.retryLinks).map(({ basisKind }) => basisKind)).toEqual(
-          Array.from({ length: MAX_DELIVERIES }, () => 'PRIOR_NOT_ATTEMPTED'),
-        );
-        expect(yield* one.history).toMatchObject([{ status: 'PROVIDER_ACCEPTED' }]);
-      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
-    { timeout: 120_000 },
-  );
+          configuration.state.broken = false;
+          expect(yield* one.redrive).toMatchObject({ action: 'redrive', deliveryStatus: 'pending' });
+          expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+          expect(one.handoff.calls).toHaveLength(1);
+          expect(yield* one.delivery).toMatchObject([{ status: 'done' }]);
+          expect((yield* one.attempts).at(-1)).toMatchObject({ attemptNumber: MAX_DELIVERIES + 1, state: 'ACCEPTED' });
+          expect((yield* one.retryLinks).map(({ basisKind }) => basisKind)).toEqual(
+            Array.from({ length: MAX_DELIVERIES }, () => 'PRIOR_NOT_ATTEMPTED'),
+          );
+          expect(yield* one.history).toMatchObject([{ status: 'PROVIDER_ACCEPTED' }]);
+        }),
+      { timeout: 120_000 },
+    );
 
-  /**
-   * PINNED, AWAITING PRODUCT-OWNER CONFIRMATION (`docs/architecture/MESSAGING_ADAPTER.md`): every Core delivery after a
-   * proven non-submission begins a new attempt, also for a type that approved no recovery at all (as the Auth types).
-   */
-  it.live(
-    'a type without any recovery rule gets a new attempt on every delivery and redrive while nothing was submitted',
-    () =>
-      Effect.gen(function* ruleless() {
-        const harness = yield* makeHarness();
-        let broken = true;
-        const type = fixtureType();
-        expect(recoveryPolicyOf(type)).toEqual({ kind: 'NONE' });
-        const one = yield* harness.tenant(
-          () => (broken ? Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const) : accepted()),
-          undefined,
-          type,
-        );
-        for (let delivery = 1; delivery <= MAX_DELIVERIES; delivery += 1) {
-          yield* one.deliver();
-        }
-        expect(yield* one.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
-        expect((yield* one.attempts).map(({ state }) => state)).toEqual(
-          Array.from({ length: MAX_DELIVERIES }, () => 'UNAVAILABLE'),
-        );
-        // each attempt asked its own protected release
-        expect(new Set(one.releases.map(({ binding }) => binding.attemptId)).size).toBe(MAX_DELIVERIES);
+    /**
+     * PINNED, AWAITING PRODUCT-OWNER CONFIRMATION (`docs/architecture/MESSAGING_ADAPTER.md`): every Core delivery after a
+     * proven non-submission begins a new attempt, also for a type that approved no recovery at all (as the Auth types).
+     */
+    suite.effect(
+      'a type without any recovery rule gets a new attempt on every delivery and redrive while nothing was submitted',
+      () =>
+        Effect.gen(function* ruleless() {
+          const harness = yield* makeHarness();
+          let broken = true;
+          const type = fixtureType();
+          expect(recoveryPolicyOf(type)).toEqual({ kind: 'NONE' });
+          const one = yield* harness.tenant(
+            () => (broken ? Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const) : accepted()),
+            undefined,
+            type,
+          );
+          for (let delivery = 1; delivery <= MAX_DELIVERIES; delivery += 1) {
+            yield* one.deliver();
+          }
+          expect(yield* one.delivery).toEqual([{ attemptsCount: MAX_DELIVERIES, status: 'dead' }]);
+          expect((yield* one.attempts).map(({ state }) => state)).toEqual(
+            Array.from({ length: MAX_DELIVERIES }, () => 'UNAVAILABLE'),
+          );
+          // each attempt asked its own protected release
+          expect(new Set(one.releases.map(({ binding }) => binding.attemptId)).size).toBe(MAX_DELIVERIES);
 
-        broken = false;
-        yield* one.redrive;
-        expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
-        expect((yield* one.attempts).at(-1)).toMatchObject({ attemptNumber: MAX_DELIVERIES + 1, state: 'ACCEPTED' });
-        expect((yield* one.retryLinks).map(({ basisKind }) => basisKind)).toEqual(
-          Array.from({ length: MAX_DELIVERIES }, () => 'PRIOR_NOT_ATTEMPTED'),
-        );
-      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
-    { timeout: 120_000 },
-  );
+          broken = false;
+          yield* one.redrive;
+          expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+          expect((yield* one.attempts).at(-1)).toMatchObject({ attemptNumber: MAX_DELIVERIES + 1, state: 'ACCEPTED' });
+          expect((yield* one.retryLinks).map(({ basisKind }) => basisKind)).toEqual(
+            Array.from({ length: MAX_DELIVERIES }, () => 'PRIOR_NOT_ATTEMPTED'),
+          );
+        }),
+      { timeout: 120_000 },
+    );
 
-  it.live(
-    'keeps the delivery when the submission itself finds the configuration broken; no adapter at all stays final',
-    () =>
-      Effect.gen(function* atSubmission() {
-        const harness = yield* makeHarness();
-        let broken = true;
-        const one = yield* harness.tenant(() =>
-          broken ? Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const) : accepted(),
-        );
-        expect(yield* one.deliver()).toMatchObject({ claimed: 1, retried: 1 });
-        expect(yield* one.delivery).toEqual([{ attemptsCount: 1, status: 'pending' }]);
-        broken = false;
-        expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
-        expect((yield* one.attempts).map(({ state }) => state)).toEqual(['UNAVAILABLE', 'ACCEPTED']);
+    suite.effect(
+      'keeps the delivery when the submission itself finds the configuration broken; no adapter at all stays final',
+      () =>
+        Effect.gen(function* atSubmission() {
+          const harness = yield* makeHarness();
+          let broken = true;
+          const one = yield* harness.tenant(() =>
+            broken ? Effect.succeed({ kind: 'UNAVAILABLE', reason: 'configuration' } as const) : accepted(),
+          );
+          expect(yield* one.deliver()).toMatchObject({ claimed: 1, retried: 1 });
+          expect(yield* one.delivery).toEqual([{ attemptsCount: 1, status: 'pending' }]);
+          broken = false;
+          expect(yield* one.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+          expect((yield* one.attempts).map(({ state }) => state)).toEqual(['UNAVAILABLE', 'ACCEPTED']);
 
-        // the control: a deployment with no adapter configured at all is not waiting for a repair
-        const unconfigured = yield* harness.tenant(accepted, () => unavailableMessageHandoffLayer);
-        expect(yield* unconfigured.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
-        expect(yield* unconfigured.delivery).toEqual([{ attemptsCount: 1, status: 'done' }]);
-        expect((yield* unconfigured.attempts).map(({ state }) => state)).toEqual(['NOT_ATTEMPTED']);
-      }).pipe(Effect.scoped, Effect.provide(coreDeliveryServices)),
-    { timeout: 120_000 },
-  );
-});
+          // the control: a deployment with no adapter configured at all is not waiting for a repair
+          const unconfigured = yield* harness.tenant(accepted, () => unavailableMessageHandoffLayer);
+          expect(yield* unconfigured.deliver()).toMatchObject({ claimed: 1, succeeded: 1 });
+          expect(yield* unconfigured.delivery).toEqual([{ attemptsCount: 1, status: 'done' }]);
+          expect((yield* unconfigured.attempts).map(({ state }) => state)).toEqual(['NOT_ATTEMPTED']);
+        }),
+      { timeout: 120_000 },
+    );
+  },
+);

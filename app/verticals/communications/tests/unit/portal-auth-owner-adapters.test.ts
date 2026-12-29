@@ -1,5 +1,5 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
-import { Duration, Effect, Fiber, Predicate, Schema } from 'effect';
+import { Layer, Context, Duration, Effect, Fiber, Predicate, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -321,7 +321,7 @@ describe('The Portal Auth source occurrence authority (#1394 BR-05, #1401 I-07)'
       const fiber = yield* Effect.forkChild(Effect.flip(readSource(transport)));
       yield* TestClock.adjust(Duration.seconds(6));
       expect(yield* Fiber.join(fiber)).toMatchObject({ reason: 'OWNER_UNAVAILABLE' });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 });
 
@@ -334,13 +334,14 @@ const bothGates = <A, E>(
   ) => Effect.Effect<A, E>,
 ) =>
   Effect.gen(function* composedGates() {
-    const source = yield* SourceOccurrenceAuthority;
-    const gate = yield* RecipientCurrentGate;
+    const owners = yield* Layer.build(sourceOwnerPortsOver(SETTINGS, { portalAuth: transport }));
+    const source = Context.get(owners, SourceOccurrenceAuthority);
+    const gate = Context.get(owners, RecipientCurrentGate);
     return yield* run(
       source.read(sourceRequest()).pipe(underOwnerCall(call)),
       gate.check(gateQuery()).pipe(underOwnerCall(call)),
     );
-  }).pipe(Effect.provide(sourceOwnerPortsOver(SETTINGS, { portalAuth: transport })));
+  });
 
 describe('One assessment per owner reading (#1632, #1618 AC2, D22-R3)', () => {
   it.effect('the owner is not even reached by the asker that reuses the answer of the reading', () =>
@@ -535,6 +536,6 @@ describe('The Portal Auth recipient Current gate (#1395 BR-03)', () => {
       const fiber = yield* Effect.forkChild(Effect.flip(checkGate(transport)));
       yield* TestClock.adjust(Duration.seconds(6));
       expect(yield* Fiber.join(fiber)).toMatchObject({ authority: 'SOURCE_OWNER' });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 });

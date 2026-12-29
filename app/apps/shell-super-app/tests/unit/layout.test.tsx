@@ -7,7 +7,7 @@ import { RouterContextProvider } from '@modern-js/plugin-tanstack/runtime';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AppThemeProvider } from '@techsio/ui-kit/theme/theme-provider';
-import { Effect } from 'effect';
+import { Effect, Layer } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest, test } from 'effect-rstest';
 import type { ComponentProps, ReactNode } from 'react';
 
@@ -311,6 +311,7 @@ const holdFirstPreload = (router: ShellRouter) => {
 
 it.effect('preloads every available localized destination serially while focus bypasses a stalled preload', () =>
   Effect.gen(function* sidebarPreload() {
+    yield* Layer.build(accessPagesNetwork(everyAccessPage));
     yield* accessPagesAnswered;
     // The frame stands in the root route: the Shell renders each page route component once, detached and without
     // providers, to resolve its lazy chunk (use-idle-route-preload.ts); a page needing the i18n context fails there.
@@ -340,11 +341,12 @@ it.effect('preloads every available localized destination serially while focus b
       '/cs/pristupy/ke-schvaleni',
       '/cs/access/why',
     ]);
-  }).pipe(Effect.provide(accessPagesNetwork(everyAccessPage))),
+  }),
 );
 
 it.effect('keeps navigation immediate and only one background preload in flight across sidebar remounts', () =>
   Effect.gen(function* leaveSidebar() {
+    yield* Layer.build(accessPagesNetwork(everyAccessPage));
     yield* accessPagesAnswered;
     const router = makeShellRouter({
       page: { component: SidebarDashboard, path: 'access/roles' },
@@ -365,7 +367,7 @@ it.effect('keeps navigation immediate and only one background preload in flight 
     yield* Effect.promise(() => finished);
     expect(paths()).not.toContain('/en/access/roles');
     expect(paths().filter((path) => path === '/en/modules/testing.one')).toHaveLength(1);
-  }).pipe(Effect.provide(accessPagesNetwork(everyAccessPage))),
+  }),
 );
 
 test('supports an alternate title and current MicroVertical without changing children', () => {
@@ -435,6 +437,7 @@ const accessAppShown = Effect.promise(() =>
 
 it.effect('offers access administration as its own app and marks the current page', () =>
   Effect.gen(function* allAccessPages() {
+    yield* Layer.build(accessPagesNetwork(everyAccessPage));
     yield* resetSessionScope;
     renderAccessPage();
     yield* accessAppShown;
@@ -446,20 +449,22 @@ it.effect('offers access administration as its own app and marks the current pag
       [copy.t('shell.accessAdmin.navigation.why'), '/en/access/why', null],
     ]);
     expect(screen.getAllByRole('heading', { name: approvalsTitle })).toHaveLength(1);
-  }).pipe(Effect.provide(accessPagesNetwork(everyAccessPage))),
+  }),
 );
 
 it.effect('offers only the access administration pages the person may open', () =>
   Effect.gen(function* someAccessPages() {
+    yield* Layer.build(accessPagesNetwork(['why']));
     yield* resetSessionScope;
     renderAccessPage();
     yield* accessAppShown;
     expect(accessLinks()).toEqual([[copy.t('shell.accessAdmin.navigation.why'), '/en/access/why', null]]);
-  }).pipe(Effect.provide(accessPagesNetwork(['why']))),
+  }),
 );
 
 it.live('shows no access administration to a person who may open none of its pages', () =>
   Effect.gen(function* noAccessPages() {
+    yield* Layer.build(accessPagesNetwork([]));
     yield* resetSessionScope;
     renderAccessPage();
     yield* waitUntil(() => accessPagesAsked > 0);
@@ -467,7 +472,7 @@ it.live('shows no access administration to a person who may open none of its pag
     yield* settle;
     expect(appSwitch().textContent).not.toContain(copy.t('shell.accessAdmin.navigation.label'));
     expect(screen.getByText('Page-specific content')).toBeTruthy();
-  }).pipe(Effect.provide(accessPagesNetwork([]))),
+  }),
 );
 
 test('keeps Home as the only navigation link when no active modules are supplied', () => {

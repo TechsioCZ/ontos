@@ -251,7 +251,7 @@ const askWorker = (worker: Miniflare, probe: Probe) =>
         method: 'POST',
       }),
     );
-    return Schema.decodeUnknownSync(ProbeAnswerSchema)(yield* Effect.promise(() => response.json()));
+    return yield* Schema.decodeUnknownEffect(ProbeAnswerSchema)(yield* Effect.promise(() => response.json()));
   });
 
 const SMALL = 3 * 64 * 1024 + 7919;

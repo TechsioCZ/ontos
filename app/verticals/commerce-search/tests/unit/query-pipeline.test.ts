@@ -35,7 +35,8 @@ import { makeInMemoryCoreSearchStructuredSearch } from '@app/core-runtime/search
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import { StorefrontApplicationIdSchema } from '@app/storefront-registry-contracts/current-storefront-application';
-import { DateTime, Effect, Fiber, Option, Redacted, Schema } from 'effect';
+import { Layer, DateTime, Effect, Fiber, Option, Redacted, Schema } from 'effect';
+import type { Scope } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it, rs } from 'effect-rstest';
 import { FacetGroupsSchema } from '@app/commerce-search-contracts/domain/facets';
@@ -70,7 +71,7 @@ import type { DiscoveryContext } from '../../src/query/context.ts';
 import { buildCoreQuery } from '../../src/query/core-query.ts';
 import type { BuildCoreQueryInput } from '../../src/query/core-query.ts';
 import { RestartRequired } from '../../src/query/cursor.ts';
-import { CursorKeyring, cursorKeyringLayer } from '../../src/query/cursor-keyring.ts';
+import { CursorKeyring, makeCursorKeyring } from '../../src/query/cursor-keyring.ts';
 import {
   CompleteListingPlanner,
   readVerifiedDiscoveryPage,
@@ -162,7 +163,7 @@ const lexicalScope = Schema.decodeUnknownSync(
   tenantId,
 });
 const calls = discoveryQueryCalls('commerce.search.api.storefront-product-search');
-const installedKeys = cursorKeyringLayer({
+const installedKeys = makeCursorKeyring({
   activeKeyId: 'unit-key',
   credentials: [{ credential: Redacted.make('synthetic-pipeline-unit-module-credential-0123456789'), id: 'unit-key' }],
 });
@@ -364,6 +365,7 @@ const fixtureRules = (now: DateTime.Utc, ref: Parameters<typeof pinnedRules>[1],
 const fixtureAttributeBindings = (bindings: Readonly<Record<string, string>>, mismatch = false) =>
   mismatch ? { ...bindings, unrelated: id('8') } : bindings;
 
+const decodeRetrieval = Schema.decodeUnknownSync(RetrievalRequestSchema);
 const compileFixtureComplete = Effect.fnUntraced(function* compileFixtureComplete(
   listingPlan: BuildCoreQueryInput,
   admittedTenantId: typeof tenantId,
@@ -371,7 +373,7 @@ const compileFixtureComplete = Effect.fnUntraced(function* compileFixtureComplet
   const listing = yield* buildCoreQuery(listingPlan).pipe(Effect.orDie);
   expect(listingPlan.listingTerms?.filters).toEqual([]);
   expect(listingPlan.listingTerms?.metricFilters).toEqual([]);
-  const retrieval = Schema.decodeUnknownSync(RetrievalRequestSchema)({
+  const retrieval = decodeRetrieval({
     consumer: 'commerce-search',
     groups: [listingPlan.group],
     hardPredicates: [],
@@ -400,6 +402,17 @@ interface OwnerGroups {
   content: CommerceSearchContentHit[];
 }
 
+const queryCapabilities = (settings: Settings) => {
+  const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
+  return settings.groupLimits === undefined
+    ? CommerceSearchCapabilitiesLive
+    : commerceSearchCapabilitiesLayer({
+        ...commerceSearchCapabilityStates,
+        'catalog.category-public': installed,
+        'content.publication': installed,
+      });
+};
+
 const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
   yield* TestClock.setTime(1_800_000_000_000);
   const now = yield* DateTime.now;
@@ -414,7 +427,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
           nextBoundary: DateTime.formatIso(releasedAt).replace('Z', '500Z'),
         }
       : catalogBasis;
-  const guest = Schema.decodeUnknownSync(
+  const guest = yield* Schema.decodeUnknownEffect(
     GuestStorefrontDiscoveryContextSchema,
     parse,
   )({
@@ -679,7 +692,7 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
       steps.push(name);
       return value;
     });
-  const keyring = yield* CursorKeyring.pipe(Effect.provide(installedKeys));
+  const keyring = yield* installedKeys;
   const tracedKeys = {
     get active() {
       steps.push(keyStep);
@@ -1114,6 +1127,8 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
     };
     return { context, request: forgedRequest };
   };
+  const capabilities = queryCapabilities(settings);
+  const searchCapabilities = yield* Layer.build(capabilities);
   const provideQuery = <A, E, R>(query: Effect.Effect<A, E, R>) => {
     const withPlanner =
       settings.completePlan === 'matches' || settings.completePlan === 'different'
@@ -1137,24 +1152,20 @@ const fixture = Effect.fnUntraced(function* fixture(settings: Settings = {}) {
             }),
           )
         : query;
-    const installed = { adapterRevision: 'tests', kind: 'installed' } as const;
-    const capabilities =
-      settings.groupLimits === undefined
-        ? CommerceSearchCapabilitiesLive
-        : commerceSearchCapabilitiesLayer({
-            ...commerceSearchCapabilityStates,
-            'catalog.category-public': installed,
-            'content.publication': installed,
-          });
-    const provided = withPlanner.pipe(
-      Effect.provideService(CoreSearchProjectionStore, projection),
-      Effect.provideService(
-        DiscoveryReadStores,
-        DiscoveryReadStores.of({
-          forLane: () => Effect.succeed(withGroupPages(store, groupPages, groupRequests)),
-        }),
-      ),
-      Effect.provide([capabilities, EffectiveConfigurationCacheLive]),
+    const provided = Effect.scopedWith(
+      Effect.fnUntraced(function* readWithFreshCache(cacheScope: Scope.Scope) {
+        return yield* withPlanner.pipe(
+          Effect.provideService(CoreSearchProjectionStore, projection),
+          Effect.provideService(
+            DiscoveryReadStores,
+            DiscoveryReadStores.of({
+              forLane: () => Effect.succeed(withGroupPages(store, groupPages, groupRequests)),
+            }),
+          ),
+          Effect.provideContext(searchCapabilities),
+          Effect.provideContext(yield* Layer.buildWithScope(EffectiveConfigurationCacheLive, cacheScope)),
+        );
+      }),
     );
     return settings.noKeyring === true ? provided : provided.pipe(Effect.provideService(CursorKeyring, tracedKeys));
   };

@@ -326,7 +326,7 @@ const plan = (overrides: Partial<IndexContributionScaffoldConfig> = {}) =>
     declaringWorkspace([NICKNAME]).pipe(
       Effect.flatMap((root) => planIndexContributionScaffold(root, withListRead({ ...config, ...overrides }))),
     ),
-  ).pipe(Effect.provide(NodeServices.layer));
+  );
 
 /** Whether planning refuses the declaration; a refused plan has no mutation to apply. */
 const refusal = (overrides: Partial<IndexContributionScaffoldConfig>) =>
@@ -734,7 +734,7 @@ const staffCorpus = Effect.fn('staffCorpus')(function* staffCorpus(
 ) {
   const corpus = yield* makeInMemoryCoreSearchStaffCorpus({
     binding,
-    corpus: Schema.decodeSync(CoreSearchProjectionUnitSchema)(corpusUnit),
+    corpus: yield* Schema.decodeEffect(CoreSearchProjectionUnitSchema)(corpusUnit),
     units: [fixtureRegistration(unitDeclaration)],
   });
   const writer = corpus.writer(moduleId);
@@ -1041,7 +1041,7 @@ const deriveWith = (registrations: string) =>
     declaringWorkspace([NICKNAME], registrations).pipe(
       Effect.flatMap((workspaceRoot) => deriveOntosModuleDeploymentContract({ vertical, workspaceRoot })),
     ),
-  ).pipe(Effect.provide(NodeServices.layer));
+  );
 
 /** The serialized staff search registrations of a module contract. */
 const SerializedStaffSearchSchema = Schema.Struct({
@@ -1081,105 +1081,109 @@ const byResourceType = <Registration extends { readonly unit: { readonly resourc
 ): number => left.unit.resourceType.localeCompare(right.unit.resourceType);
 
 describe('staff index contribution generator', () => {
-  it.effect('registers an indexed unit in the UI-free registrations module and generates its writer', () =>
-    Effect.gen(function* registers() {
-      const { mutations, result } = yield* plan();
-      expect(result.adoption).toBe('indexed');
-      // The manifest already spreads the module's registrations: only the registrations module changes.
-      expect(mutations.map(({ kind, path: file }) => [kind, workspaceFile(file)])).toStrictEqual([
-        ['update', registrationsFile],
-        ['create', contributionFile],
-      ]);
-      const registrations = written(mutations, registrationsFile);
-      // The unit joins the module's actual Party registration, which stays as it is.
-      const actual = yield* actualRegistrations;
-      expect(staffSearchEntries(registrations).toSorted()).toStrictEqual(
-        [
-          ...actual,
-          normalizeGeneratedSlotEntry(
-            `{ declaration: { dimensions: [assignedDimension, legalEntityDimension, recordKeyDimension, teamDimension], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'required', searchable: true }, fields: { body: ['note'], identifiers: ['registration-number'], secondary: ['trade-name', 'to-string'], title: '${TITLE_FIELD}' }, listRead: { fieldGates: [{ field: '${TITLE_FIELD}', gates: [] }, { field: 'registration-number', gates: [] }, { field: 'trade-name', gates: [] }, { field: 'to-string', gates: [] }, { field: 'note', gates: [] }], read: requiredListRead }, unit: { moduleId, resourceType: '${unit.resourceType}', writerModuleKey: moduleId } },`,
-          ),
-        ].toSorted(),
-      );
-      // The hosts import this module instead of the manifest: it imports Core Runtime and the owner's reads, no UI.
-      const imported = [...registrations.matchAll(/^import .* from '(?<specifier>[^']+)';$/gmu)].map(
-        (match) => match.groups?.['specifier'],
-      );
-      expect(imported).toStrictEqual([
-        '@app/core-runtime/modules/manifest',
-        '@app/core-runtime/modules/manifest',
-        './search/parties.provider.ts',
-        `./api/list-${NICKNAME}.read.ts`,
-      ]);
-      expect(registrations).toContain("const assignedDimension = 'assigned';");
-      expect(admitCoreSearchStaffUnit(declaration)).toStrictEqual({ kind: 'indexed' });
-      const contribution = written(mutations, contributionFile);
-      expect(contribution.startsWith(`${STAFF_INDEX_GENERATED_HEADER}\n`)).toBe(true);
-      expect(contribution).not.toMatch(/Effect\.succeed\(\[\]|TODO|FIXME/u);
-      // The optional `to-string` member is `$toString`; the stored fact stays the owner slug.
-      expect(contribution).toContain('readonly $toString?: PartyNicknamesStaffIndexValue | undefined;');
-      expect(contribution).toContain(`['${TO_STRING_FACT}', staffIndexField(fields, '$toString')]`);
-      expect(contribution).not.toMatch(/readonly toString\??:/u);
-    }),
-  );
+  it.layer(NodeServices.layer)((suite) => {
+    suite.effect('registers an indexed unit in the UI-free registrations module and generates its writer', () =>
+      Effect.gen(function* registers() {
+        const { mutations, result } = yield* plan();
+        expect(result.adoption).toBe('indexed');
+        // The manifest already spreads the module's registrations: only the registrations module changes.
+        expect(mutations.map(({ kind, path: file }) => [kind, workspaceFile(file)])).toStrictEqual([
+          ['update', registrationsFile],
+          ['create', contributionFile],
+        ]);
+        const registrations = written(mutations, registrationsFile);
+        // The unit joins the module's actual Party registration, which stays as it is.
+        const actual = yield* actualRegistrations;
+        expect(staffSearchEntries(registrations).toSorted()).toStrictEqual(
+          [
+            ...actual,
+            normalizeGeneratedSlotEntry(
+              `{ declaration: { dimensions: [assignedDimension, legalEntityDimension, recordKeyDimension, teamDimension], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'required', searchable: true }, fields: { body: ['note'], identifiers: ['registration-number'], secondary: ['trade-name', 'to-string'], title: '${TITLE_FIELD}' }, listRead: { fieldGates: [{ field: '${TITLE_FIELD}', gates: [] }, { field: 'registration-number', gates: [] }, { field: 'trade-name', gates: [] }, { field: 'to-string', gates: [] }, { field: 'note', gates: [] }], read: requiredListRead }, unit: { moduleId, resourceType: '${unit.resourceType}', writerModuleKey: moduleId } },`,
+            ),
+          ].toSorted(),
+        );
+        // The hosts import this module instead of the manifest: it imports Core Runtime and the owner's reads, no UI.
+        const imported = [...registrations.matchAll(/^import .* from '(?<specifier>[^']+)';$/gmu)].map(
+          (match) => match.groups?.['specifier'],
+        );
+        expect(imported).toStrictEqual([
+          '@app/core-runtime/modules/manifest',
+          '@app/core-runtime/modules/manifest',
+          './search/parties.provider.ts',
+          `./api/list-${NICKNAME}.read.ts`,
+        ]);
+        expect(registrations).toContain("const assignedDimension = 'assigned';");
+        expect(admitCoreSearchStaffUnit(declaration)).toStrictEqual({ kind: 'indexed' });
+        const contribution = written(mutations, contributionFile);
+        expect(contribution.startsWith(`${STAFF_INDEX_GENERATED_HEADER}\n`)).toBe(true);
+        expect(contribution).not.toMatch(/Effect\.succeed\(\[\]|TODO|FIXME/u);
+        // The optional `to-string` member is `$toString`; the stored fact stays the owner slug.
+        expect(contribution).toContain('readonly $toString?: PartyNicknamesStaffIndexValue | undefined;');
+        expect(contribution).toContain(`['${TO_STRING_FACT}', staffIndexField(fields, '$toString')]`);
+        expect(contribution).not.toMatch(/readonly toString\??:/u);
+      }),
+    );
 
-  it.effect('registers a unit Core cannot index without generating a writer', () =>
-    Effect.gen(function* blocked() {
-      const { mutations, result } = yield* plan({ exactLookup: true, otherDimensions: ['project-membership'] });
-      expect(result.adoption).toBe('exact-lookup-only');
-      expect(mutations.map(({ path: file }) => workspaceFile(file))).toStrictEqual([registrationsFile]);
-      expect(written(mutations, registrationsFile)).toContain(
-        'dimensions: [assignedDimension, legalEntityDimension, projectMembershipDimension, recordKeyDimension, teamDimension], exactLookup: true',
-      );
-    }),
-  );
+    suite.effect('registers a unit Core cannot index without generating a writer', () =>
+      Effect.gen(function* blocked() {
+        const { mutations, result } = yield* plan({ exactLookup: true, otherDimensions: ['project-membership'] });
+        expect(result.adoption).toBe('exact-lookup-only');
+        expect(mutations.map(({ path: file }) => workspaceFile(file))).toStrictEqual([registrationsFile]);
+        expect(written(mutations, registrationsFile)).toContain(
+          'dimensions: [assignedDimension, legalEntityDimension, projectMembershipDimension, recordKeyDimension, teamDimension], exactLookup: true',
+        );
+      }),
+    );
 
-  it.effect('declares a repeated text field as one occurrence per value and refuses what it cannot repeat', () =>
-    Effect.gen(function* repeats() {
-      const { mutations } = yield* plan({ repeated: [TRADE_NAME_FIELD, 'note'] });
-      const contribution = written(mutations, contributionFile);
-      expect(contribution).toContain('export interface PartyNicknamesStaffIndexOccurrence');
-      expect(contribution).toContain('readonly tradeName?: readonly PartyNicknamesStaffIndexOccurrence[] | undefined;');
-      expect(contribution).toContain('readonly note?: readonly PartyNicknamesStaffIndexOccurrence[] | undefined;');
-      // The title and an unrepeated field keep one value.
-      expect(contribution).toContain(`readonly displayName: PartyNicknamesStaffIndexValue;`);
-      // An identifier is a code, not text, an unknown field is not the unit's, and a field repeats once.
-      expect(yield* refusal({ repeated: [IDENTIFIER_FIELD] })).toBe(true);
-      expect(yield* refusal({ repeated: ['unknown-field'] })).toBe(true);
-      expect(yield* refusal({ repeated: [TRADE_NAME_FIELD, TRADE_NAME_FIELD] })).toBe(true);
-    }),
-  );
+    suite.effect('declares a repeated text field as one occurrence per value and refuses what it cannot repeat', () =>
+      Effect.gen(function* repeats() {
+        const { mutations } = yield* plan({ repeated: [TRADE_NAME_FIELD, 'note'] });
+        const contribution = written(mutations, contributionFile);
+        expect(contribution).toContain('export interface PartyNicknamesStaffIndexOccurrence');
+        expect(contribution).toContain(
+          'readonly tradeName?: readonly PartyNicknamesStaffIndexOccurrence[] | undefined;',
+        );
+        expect(contribution).toContain('readonly note?: readonly PartyNicknamesStaffIndexOccurrence[] | undefined;');
+        // The title and an unrepeated field keep one value.
+        expect(contribution).toContain(`readonly displayName: PartyNicknamesStaffIndexValue;`);
+        // An identifier is a code, not text, an unknown field is not the unit's, and a field repeats once.
+        expect(yield* refusal({ repeated: [IDENTIFIER_FIELD] })).toBe(true);
+        expect(yield* refusal({ repeated: ['unknown-field'] })).toBe(true);
+        expect(yield* refusal({ repeated: [TRADE_NAME_FIELD, TRADE_NAME_FIELD] })).toBe(true);
+      }),
+    );
 
-  it.effect('keeps the governed path on each fact and gate while binding its unique leaf on the writer', () =>
-    Effect.gen(function* governedPaths() {
-      const fieldPath = 'address.origin.postalAddress';
-      const { mutations } = yield* plan({ repeated: [fieldPath], secondary: [fieldPath], title: 'address.label' });
-      const writer = written(mutations, contributionFile);
-      expect(writer).toContain("['address.label', staffIndexField(fields, 'label')]");
-      expect(writer).toContain(`['${fieldPath}', staffIndexField(fields, 'postalAddress')]`);
-      expect(writer).toContain('readonly postalAddress?: readonly PartyNicknamesStaffIndexOccurrence[]');
-      expect(written(mutations, registrationsFile)).toContain(`field: '${fieldPath}', gates: []`);
-      expect(yield* refusal({ secondary: [fieldPath, 'billing.postal-address'] })).toBe(true);
-      expect(yield* refusal({ title: 'address..label' })).toBe(true);
-      expect(yield* refusal({ title: 'address./label' })).toBe(true);
-      expect(yield* refusal({ title: 'address.src.label' })).toBe(true);
-    }),
-  );
+    suite.effect('keeps the governed path on each fact and gate while binding its unique leaf on the writer', () =>
+      Effect.gen(function* governedPaths() {
+        const fieldPath = 'address.origin.postalAddress';
+        const { mutations } = yield* plan({ repeated: [fieldPath], secondary: [fieldPath], title: 'address.label' });
+        const writer = written(mutations, contributionFile);
+        expect(writer).toContain("['address.label', staffIndexField(fields, 'label')]");
+        expect(writer).toContain(`['${fieldPath}', staffIndexField(fields, 'postalAddress')]`);
+        expect(writer).toContain('readonly postalAddress?: readonly PartyNicknamesStaffIndexOccurrence[]');
+        expect(written(mutations, registrationsFile)).toContain(`field: '${fieldPath}', gates: []`);
+        expect(yield* refusal({ secondary: [fieldPath, 'billing.postal-address'] })).toBe(true);
+        expect(yield* refusal({ title: 'address..label' })).toBe(true);
+        expect(yield* refusal({ title: 'address./label' })).toBe(true);
+        expect(yield* refusal({ title: 'address.src.label' })).toBe(true);
+      }),
+    );
 
-  it.effect('refuses an undeclarable mapping', () =>
-    Effect.gen(function* refuses() {
-      expect(yield* refusal({ secondary: [TITLE_FIELD] })).toBe(true);
-      expect(yield* refusal({ identifiers: ['id'] })).toBe(true);
-      expect(yield* refusal({ otherDimensions: ['team'] })).toBe(true);
-      // The legal entity dimension follows from the company scope; it is never declared beside it.
-      expect(yield* refusal({ otherDimensions: [LEGAL_ENTITY_DIMENSION] })).toBe(true);
-      // A resource type the module does not declare yields no registration.
-      expect(yield* refusal({ resource: 'undeclared-thing' })).toBe(true);
-    }),
-  );
+    suite.effect('refuses an undeclarable mapping', () =>
+      Effect.gen(function* refuses() {
+        expect(yield* refusal({ secondary: [TITLE_FIELD] })).toBe(true);
+        expect(yield* refusal({ identifiers: ['id'] })).toBe(true);
+        expect(yield* refusal({ otherDimensions: ['team'] })).toBe(true);
+        // The legal entity dimension follows from the company scope; it is never declared beside it.
+        expect(yield* refusal({ otherDimensions: [LEGAL_ENTITY_DIMENSION] })).toBe(true);
+        // A resource type the module does not declare yields no registration.
+        expect(yield* refusal({ resource: 'undeclared-thing' })).toBe(true);
+      }),
+    );
+  });
 
-  it.live('plans exactly within the Core bounds of the unit, a field fact and a code kind', () =>
-    Effect.scoped(
+  it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+    suite.effect('plans exactly within the Core bounds of the unit, a field fact and a code kind', () =>
       Effect.gen(function* bounds() {
         // The complete resource type `party.registry.<resource>` is the bounded stable key; both
         // resources are declared by the fixture module, so only the bound decides. No LIST read key of a
@@ -1188,7 +1192,7 @@ describe('staff index contribution generator', () => {
         const resourceOverBound = keyOfLength(MAX_KEY_LENGTH - moduleId.length);
         const fixture = yield* declaringWorkspace([resourceAtBound, resourceOverBound]);
         const inFixture = (overrides: Partial<IndexContributionScaffoldConfig>) =>
-          planIndexContributionScaffold(fixture, { ...config, ...overrides }).pipe(Effect.provide(NodeServices.layer));
+          planIndexContributionScaffold(fixture, { ...config, ...overrides });
         const accepted = yield* inFixture({ resource: resourceAtBound });
         expect(accepted.result.adoption).toBe('blocked');
         expect(written(accepted.mutations, registrationsFile)).toContain(
@@ -1208,71 +1212,73 @@ describe('staff index contribution generator', () => {
         expect(yield* refusal({ secondary: [keyOfLength(MAX_KEY_LENGTH + 1)] })).toBe(true);
         expect(yield* refusal({ title: keyOfLength(MAX_KEY_LENGTH + 1) })).toBe(true);
       }),
-    ),
-  );
+    );
+  });
 
-  it.effect('declares the company scope of the unit and names the legal entity of an entry as it admits', () =>
-    Effect.gen(function* companyScope() {
-      const tenantScoped = yield* plan({ legalEntityScope: 'forbidden' });
-      expect(written(tenantScoped.mutations, registrationsFile)).toContain(
-        "dimensions: [assignedDimension, recordKeyDimension, teamDimension], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'forbidden'",
-      );
-      // A tenant-scoped unit's entry names no legal entity: the writer has no such member or column.
-      expect(written(tenantScoped.mutations, contributionFile)).not.toContain('legalEntityId');
-
-      const optional = yield* plan({ legalEntityScope: 'optional' });
-      expect(written(optional.mutations, registrationsFile)).toContain(
-        "dimensions: [assignedDimension, legalEntityDimension, recordKeyDimension, teamDimension], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'optional'",
-      );
-      expect(written(optional.mutations, contributionFile)).toContain('readonly legalEntityId?: string | undefined;');
-      // An optional member is added only when present, never as a conditional spread of an empty object.
-      const required = yield* plan();
-      for (const generated of [required, optional, tenantScoped]) {
-        expect(written(generated.mutations, contributionFile)).not.toContain('? {} :');
-      }
-    }),
-  );
-
-  it.live('re-running over the registered unit is no drift, and its dimension constants follow its registrations', () =>
-    Effect.scoped(
-      Effect.gen(function* rerunsWithoutDrift() {
-        const nicknameConfig = withListRead({ ...config, listAccess: [] });
-        const first = yield* plan(nicknameConfig);
-        const registrations = written(first.mutations, registrationsFile);
-        // Re-running over the registered unit changes no registration: the registration is the generated one.
-        const registered = yield* declaringWorkspace([NICKNAME], registrations);
-        const rerun = yield* planIndexContributionScaffold(registered, nicknameConfig).pipe(
-          Effect.provide(NodeServices.layer),
+  it.layer(NodeServices.layer)((suite) => {
+    suite.effect('declares the company scope of the unit and names the legal entity of an entry as it admits', () =>
+      Effect.gen(function* companyScope() {
+        const tenantScoped = yield* plan({ legalEntityScope: 'forbidden' });
+        expect(written(tenantScoped.mutations, registrationsFile)).toContain(
+          "dimensions: [assignedDimension, recordKeyDimension, teamDimension], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'forbidden'",
         );
-        expect(rerun.mutations.map(({ kind, path: file }) => [kind, workspaceFile(file)])).toStrictEqual([
-          ['create', contributionFile],
-        ]);
-        // Another declaration of the unit regenerates its own entry in place and declares the dimension it names.
-        const team = yield* planIndexContributionScaffold(registered, { ...nicknameConfig, listAccess: ['team'] }).pipe(
-          Effect.provide(NodeServices.layer),
+        // A tenant-scoped unit's entry names no legal entity: the writer has no such member or column.
+        expect(written(tenantScoped.mutations, contributionFile)).not.toContain('legalEntityId');
+
+        const optional = yield* plan({ legalEntityScope: 'optional' });
+        expect(written(optional.mutations, registrationsFile)).toContain(
+          "dimensions: [assignedDimension, legalEntityDimension, recordKeyDimension, teamDimension], exactLookup: false, fieldGrantsInexpressible: false, legalEntityScope: 'optional'",
         );
-        const withTeam = written(team.mutations, registrationsFile);
-        expect(staffSearchEntries(withTeam)).toHaveLength(staffSearchEntries(registrations).length);
-        expect(withTeam).toContain('dimensions: [legalEntityDimension, recordKeyDimension, teamDimension]');
-        expect(withTeam).toContain("const teamDimension = 'team';");
-        expect(registrations).not.toContain('teamDimension');
+        expect(written(optional.mutations, contributionFile)).toContain('readonly legalEntityId?: string | undefined;');
+        // An optional member is added only when present, never as a conditional spread of an empty object.
+        const required = yield* plan();
+        for (const generated of [required, optional, tenantScoped]) {
+          expect(written(generated.mutations, contributionFile)).not.toContain('? {} :');
+        }
       }),
-    ),
-  );
+    );
+  });
 
-  it.effect('plans a unit with more than 64 text fields: a logical value is one owner value', () =>
-    Effect.gen(function* manyFields() {
-      const body = Array.from({ length: 65 }, (_, index) => `note-${String(index)}`);
-      const { mutations, result } = yield* plan({ body });
-      expect(result.adoption).toBe('indexed');
-      expect(written(mutations, contributionFile)).toContain("['note-64', staffIndexField(fields, 'note64')]");
-    }),
-  );
+  it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+    suite.effect(
+      're-running over the registered unit is no drift, and its dimension constants follow its registrations',
+      () =>
+        Effect.gen(function* rerunsWithoutDrift() {
+          const nicknameConfig = withListRead({ ...config, listAccess: [] });
+          const first = yield* plan(nicknameConfig);
+          const registrations = written(first.mutations, registrationsFile);
+          // Re-running over the registered unit changes no registration: the registration is the generated one.
+          const registered = yield* declaringWorkspace([NICKNAME], registrations);
+          const rerun = yield* planIndexContributionScaffold(registered, nicknameConfig);
+          expect(rerun.mutations.map(({ kind, path: file }) => [kind, workspaceFile(file)])).toStrictEqual([
+            ['create', contributionFile],
+          ]);
+          // Another declaration of the unit regenerates its own entry in place and declares the dimension it names.
+          const team = yield* planIndexContributionScaffold(registered, { ...nicknameConfig, listAccess: ['team'] });
+          const withTeam = written(team.mutations, registrationsFile);
+          expect(staffSearchEntries(withTeam)).toHaveLength(staffSearchEntries(registrations).length);
+          expect(withTeam).toContain('dimensions: [legalEntityDimension, recordKeyDimension, teamDimension]');
+          expect(withTeam).toContain("const teamDimension = 'team';");
+          expect(registrations).not.toContain('teamDimension');
+        }),
+    );
+  });
 
-  it.live(
-    'the registration round-trips through the deployment contract of the real Party Registry module',
-    () =>
-      Effect.scoped(
+  it.layer(NodeServices.layer)((suite) => {
+    suite.effect('plans a unit with more than 64 text fields: a logical value is one owner value', () =>
+      Effect.gen(function* manyFields() {
+        const body = Array.from({ length: 65 }, (_, index) => `note-${String(index)}`);
+        const { mutations, result } = yield* plan({ body });
+        expect(result.adoption).toBe('indexed');
+        expect(written(mutations, contributionFile)).toContain("['note-64', staffIndexField(fields, 'note64')]");
+      }),
+    );
+  });
+
+  it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+    suite.effect(
+      'the registration round-trips through the deployment contract of the real Party Registry module',
+      () =>
         Effect.gen(function* roundTrips() {
           const current = yield* Effect.promise(
             async () => await readFile(path.join(appRoot, registrationsFile), 'utf-8'),
@@ -1339,14 +1345,12 @@ describe('staff index contribution generator', () => {
           );
           expect(refused).toStrictEqual([true, true, true, true, true]);
         }),
-      ),
-    { timeout: 240_000 },
-  );
+      { timeout: 240_000 },
+    );
 
-  it.live(
-    'the generated writer compiles and writes through the Core staff writer port',
-    () =>
-      Effect.scoped(
+    suite.effect(
+      'the generated writer compiles and writes through the Core staff writer port',
+      () =>
         Effect.gen(function* writes() {
           const [required, optional, tenantScoped] = yield* Effect.all([
             plan(),
@@ -1368,9 +1372,9 @@ describe('staff index contribution generator', () => {
           yield* writesTheOptionalMember(generated, caller);
           yield* namesTheLegalEntityItHas(yield* loadOptional(root));
         }),
-      ),
-    { timeout: 240_000 },
-  );
+      { timeout: 240_000 },
+    );
+  });
 });
 
 /* The scaffold command ------------------------------------------------------------------------ */
@@ -1397,7 +1401,6 @@ const cliArguments = (replace: Readonly<Record<string, string>> = {}): readonly 
   cliFlags.flatMap(([flag, value]) => [flag, replace[flag] ?? value]);
 const cliRefusal = (argumentsList: readonly string[]) =>
   runScaffoldEffect(STAFF_INDEX_COMMAND, argumentsList, { workspaceRoot: appRoot }).pipe(
-    Effect.provide(NodeServices.layer),
     Effect.exit,
     Effect.map((exit) => Exit.isFailure(exit)),
   );
@@ -1445,27 +1448,27 @@ describe('staff index scaffold command', () => {
     expect(help).toContain('--other-dimensions');
   });
 
-  it.effect('refuses a declaration the flags cannot express before anything is planned', () =>
-    Effect.gen(function* refuses() {
-      expect(yield* cliRefusal(cliArguments({ '--legal-entity-scope': 'sideways' }))).toBe(true);
-      expect(yield* cliRefusal(cliArguments({ '--exact-lookup': 'maybe' }))).toBe(true);
-      expect(yield* cliRefusal(cliArguments({ '--field-grants-inexpressible': 'yes' }))).toBe(true);
-      expect(yield* cliRefusal(cliArguments({ '--list-access': 'team,everything' }))).toBe(true);
-      expect(yield* cliRefusal(cliArguments().slice(2))).toBe(true);
-    }),
-  );
+  it.layer(NodeServices.layer)((suite) => {
+    suite.effect('refuses a declaration the flags cannot express before anything is planned', () =>
+      Effect.gen(function* refuses() {
+        expect(yield* cliRefusal(cliArguments({ '--legal-entity-scope': 'sideways' }))).toBe(true);
+        expect(yield* cliRefusal(cliArguments({ '--exact-lookup': 'maybe' }))).toBe(true);
+        expect(yield* cliRefusal(cliArguments({ '--field-grants-inexpressible': 'yes' }))).toBe(true);
+        expect(yield* cliRefusal(cliArguments({ '--list-access': 'team,everything' }))).toBe(true);
+        expect(yield* cliRefusal(cliArguments().slice(2))).toBe(true);
+      }),
+    );
+  });
 
-  it.live(
-    'generates exactly what the planned contribution is, through the same declaration',
-    () =>
-      Effect.scoped(
+  it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+    suite.effect(
+      'generates exactly what the planned contribution is, through the same declaration',
+      () =>
         Effect.gen(function* generates() {
           const files = yield* declaringFiles([NICKNAME]);
           // The generator writes into the disposable workspace: its owner files and search directory are real copies.
           const root = yield* overlayWorkspace(new Map([...files, [`verticals/${vertical}/src/search/.overlay`, '']]));
-          const result = yield* runScaffoldEffect(STAFF_INDEX_COMMAND, cliArguments(), { workspaceRoot: root }).pipe(
-            Effect.provide(NodeServices.layer),
-          );
+          const result = yield* runScaffoldEffect(STAFF_INDEX_COMMAND, cliArguments(), { workspaceRoot: root });
           expect(result.kind).toBe('generated');
           const planned = yield* plan();
           const [cliRegistrations, cliContribution] = yield* Effect.promise(
@@ -1481,9 +1484,9 @@ describe('staff index scaffold command', () => {
           );
           expect(withoutLayout(cliContribution)).toBe(withoutLayout(written(planned.mutations, contributionFile)));
         }),
-      ),
-    { timeout: 240_000 },
-  );
+      { timeout: 240_000 },
+    );
+  });
 });
 
 /* Every committed staff writer is reproducible from its owner's configuration --------------- */
@@ -1617,33 +1620,34 @@ const ownerConfig = (owner: string, name: string) =>
     return ownerVisibility === undefined ? bound : { ...bound, ownerVisibility };
   });
 
-describe('committed staff writers', () => {
-  it.live(
+const reproducibleWritersCase = Effect.gen(function* reproducibleWriters() {
+  const writers = yield* committedStaffWriters;
+  expect(writers.map(({ owner }) => owner)).toContain('catalog');
+  expect(writers.map(({ owner }) => owner)).toContain('projects');
+  const outcomes = yield* Effect.forEach(
+    writers,
+    ({ name, owner }) =>
+      ownerConfig(owner, name).pipe(
+        Effect.flatMap((resolved) => planIndexContributionScaffold(appRoot, resolved)),
+        Effect.map(({ mutations }) =>
+          mutations.length === 0
+            ? 'reproduced'
+            : `drift: ${mutations.map(({ path: file }) => path.relative(appRoot, file)).join(', ')}`,
+        ),
+        Effect.catch((error) =>
+          Effect.succeed(`refused: ${Predicate.hasProperty(error, 'message') ? error.message : error}`),
+        ),
+        Effect.map((outcome) => `${owner}/${name}: ${outcome}`),
+      ),
+    { concurrency: 1 },
+  );
+  expect(outcomes).toStrictEqual(writers.map(({ name, owner }) => `${owner}/${name}: reproduced`));
+});
+
+it.layer(NodeServices.layer, { excludeTestServices: true })('committed staff writers', (suite) => {
+  suite.effect(
     'every committed staff writer and its registration regenerate from the owner configuration with no mutation',
-    () =>
-      Effect.gen(function* reproducibleWriters() {
-        const writers = yield* committedStaffWriters;
-        expect(writers.map(({ owner }) => owner)).toContain('catalog');
-        expect(writers.map(({ owner }) => owner)).toContain('projects');
-        const outcomes = yield* Effect.forEach(
-          writers,
-          ({ name, owner }) =>
-            ownerConfig(owner, name).pipe(
-              Effect.flatMap((resolved) => planIndexContributionScaffold(appRoot, resolved)),
-              Effect.map(({ mutations }) =>
-                mutations.length === 0
-                  ? 'reproduced'
-                  : `drift: ${mutations.map(({ path: file }) => path.relative(appRoot, file)).join(', ')}`,
-              ),
-              Effect.catch((error) =>
-                Effect.succeed(`refused: ${Predicate.hasProperty(error, 'message') ? error.message : error}`),
-              ),
-              Effect.map((outcome) => `${owner}/${name}: ${outcome}`),
-            ),
-          { concurrency: 1 },
-        );
-        expect(outcomes).toStrictEqual(writers.map(({ name, owner }) => `${owner}/${name}: reproduced`));
-      }).pipe(Effect.provide(NodeServices.layer)),
+    () => reproducibleWritersCase,
     { timeout: 600_000 },
   );
 });

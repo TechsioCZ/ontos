@@ -277,7 +277,7 @@ it.effect('returns typed dependency failure without retrying or retaining stale 
     let builds = 0;
     const failure = new AssortmentDependencyFailureError({
       code: 'DEPENDENCY_FAILURE',
-      ownerModuleId: Schema.decodeUnknownSync(AssortmentOwnerModuleIdSchema)('catalog.owner'),
+      ownerModuleId: yield* Schema.decodeUnknownEffect(AssortmentOwnerModuleIdSchema)('catalog.owner'),
       retryable: true,
       safeReasonCode: 'DEPENDENCY_UNAVAILABLE',
     });
@@ -376,7 +376,7 @@ it.effect('reruns the whole attempt when the pinned Set Composition revision cha
         variantKind: 'SET',
         variantRef: ref('catalog.owner', 'catalog.variant', 'set-variant'),
       });
-    const component = Schema.decodeUnknownSync(AssortmentPurchaseConstituentSchema)({
+    const component = yield* Schema.decodeUnknownEffect(AssortmentPurchaseConstituentSchema)({
       catalogSelection: {
         configuration: { kind: 'NONE' },
         productRef,

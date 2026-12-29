@@ -77,22 +77,24 @@ it('registers two protected, tenant-scoped Reads with distinct keys', () => {
 });
 
 it.effect('issues a context and verifies it again through the Reads, and states a refusal as an answer', () =>
-  Effect.gen(function* roundTrip() {
-    yield* TestClock.setTime(NOW);
-    const issued = yield* handleIssuePurchasePurposeContext(request, authority('ELIGIBLE'));
-    expect(Schema.is(IssuePurchasePurposeContextResponseSchema)(issued.result)).toBe(true);
-    const contextRef = 'contextRef' in issued.result ? issued.result.contextRef : '';
-    expect(contextRef).not.toBe('');
-    const verified = yield* handleVerifyPurchasePurposeContext({ contextRef, request }, authority('ELIGIBLE'));
-    expect(Schema.is(VerifyPurchasePurposeContextResponseSchema)(verified.result)).toBe(true);
-    expect(labelOf(verified.result)).toBe('PURCHASE_CONTEXT_VERIFIED');
-    const other = yield* handleVerifyPurchasePurposeContext(
-      { contextRef, request: { ...request, candidateDigest: 'd'.repeat(64) } },
-      authority('ELIGIBLE'),
-    );
-    expect(labelOf(other.result)).toBe('PURCHASE_CONTEXT_MISMATCH:CANDIDATE_MISMATCH');
-    expect(other.evidence.resultCount).toBe(0);
-    const ineligible = yield* handleIssuePurchasePurposeContext(request, authority('NOT_ELIGIBLE'));
-    expect(labelOf(ineligible.result)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:MARKET_NOT_ELIGIBLE');
-  }).pipe(Effect.provide(platform)),
+  Effect.flatMap(Layer.build(platform), (environment) =>
+    Effect.gen(function* roundTrip() {
+      yield* TestClock.setTime(NOW);
+      const issued = yield* handleIssuePurchasePurposeContext(request, authority('ELIGIBLE'));
+      expect(Schema.is(IssuePurchasePurposeContextResponseSchema)(issued.result)).toBe(true);
+      const contextRef = 'contextRef' in issued.result ? issued.result.contextRef : '';
+      expect(contextRef).not.toBe('');
+      const verified = yield* handleVerifyPurchasePurposeContext({ contextRef, request }, authority('ELIGIBLE'));
+      expect(Schema.is(VerifyPurchasePurposeContextResponseSchema)(verified.result)).toBe(true);
+      expect(labelOf(verified.result)).toBe('PURCHASE_CONTEXT_VERIFIED');
+      const other = yield* handleVerifyPurchasePurposeContext(
+        { contextRef, request: { ...request, candidateDigest: 'd'.repeat(64) } },
+        authority('ELIGIBLE'),
+      );
+      expect(labelOf(other.result)).toBe('PURCHASE_CONTEXT_MISMATCH:CANDIDATE_MISMATCH');
+      expect(other.evidence.resultCount).toBe(0);
+      const ineligible = yield* handleIssuePurchasePurposeContext(request, authority('NOT_ELIGIBLE'));
+      expect(labelOf(ineligible.result)).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:MARKET_NOT_ELIGIBLE');
+    }).pipe(Effect.provideContext(environment)),
+  ),
 );

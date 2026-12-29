@@ -290,8 +290,9 @@ it.effect('logs only closed metadata on a mismatch and never accepts or exposes 
         status: 503,
       }),
     ).pipe(
-      Effect.provide(
-        Logger.layer([
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([
           Logger.make(({ message }) => {
             if (Array.isArray(message)) {
               const messages: readonly unknown[] = message;
@@ -323,8 +324,9 @@ it.effect('logs only closed metadata on a mismatch and never accepts or exposes 
         status: 503,
       }),
     ).pipe(
-      Effect.provide(
-        Logger.layer([
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([
           Logger.make(({ message }) => {
             entries.push(message);
           }),

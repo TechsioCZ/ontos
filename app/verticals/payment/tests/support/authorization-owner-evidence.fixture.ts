@@ -2,7 +2,7 @@ import { PaymentTermDefinitionSnapshotSchema } from '@app/payment-term-catalog-c
 import type { PaymentTermDefinitionSnapshot } from '@app/payment-term-catalog-contracts/payment-term';
 import { PaymentTermRefSchema } from '@app/payment-term-catalog-contracts/resources/payment-term';
 import type { PaymentTermRef } from '@app/payment-term-catalog-contracts/resources/payment-term';
-import { DateTime, Duration, Effect, Layer, Option, Ref, Schema } from 'effect';
+import { Context, DateTime, Duration, Effect, Option, Ref, Schema } from 'effect';
 
 import { PaymentPurchasingSubjectSchema } from '../../shared/domain/applicability-purchasing-context.ts';
 import type {
@@ -127,12 +127,12 @@ export const makeAuthorizationOwnerEvidenceFixture = Effect.gen(function* makeAu
   const cod = yield* Ref.make<ReadonlyMap<string, CodAnswer>>(new Map());
   const pickup = yield* Ref.make<ReadonlyMap<string, PickupAnswer>>(new Map());
 
-  const layer = Layer.mergeAll(
-    Layer.succeed(CommitmentAttemptEvidencePort, {
+  const context = Context.mergeAll(
+    Context.make(CommitmentAttemptEvidencePort, {
       findCurrentAttempt: ({ orderCommitmentAttemptId }) =>
         Ref.get(attempts).pipe(Effect.map((current) => Option.fromUndefinedOr(current.get(orderCommitmentAttemptId)))),
     }),
-    Layer.succeed(PaymentTermEvidencePort, {
+    Context.make(PaymentTermEvidencePort, {
       verifyTermUse: ({ paymentTermRef, purchase }) =>
         Effect.gen(function* answerTermUse() {
           if (yield* Ref.get(termEvidenceUnavailable)) {
@@ -143,7 +143,7 @@ export const makeAuthorizationOwnerEvidenceFixture = Effect.gen(function* makeAu
           return termUse(yield* Ref.get(periods), purchase, paymentTermRef);
         }),
     }),
-    Layer.succeed(DeliveryCapabilityPort, {
+    Context.make(DeliveryCapabilityPort, {
       verifyCashOnDelivery: ({ deliveryOfferRef }) =>
         Effect.gen(function* answerCod() {
           const answer = (yield* Ref.get(cod)).get(deliveryOfferRef) ?? 'OFFER_NOT_CURRENT';
@@ -160,7 +160,7 @@ export const makeAuthorizationOwnerEvidenceFixture = Effect.gen(function* makeAu
             : { _tag: 'NOT_SUPPORTED' as const, deliveryOfferRef, reason: answer };
         }),
     }),
-    Layer.succeed(PickupCapabilityPort, {
+    Context.make(PickupCapabilityPort, {
       verifyPickupCollection: ({ pickupCapabilityRef }) =>
         Effect.gen(function* answerPickup() {
           const answer = (yield* Ref.get(pickup)).get(pickupCapabilityRef) ?? 'CAPABILITY_NOT_CURRENT';
@@ -176,13 +176,13 @@ export const makeAuthorizationOwnerEvidenceFixture = Effect.gen(function* makeAu
             : { _tag: 'NOT_SUPPORTED' as const, pickupCapabilityRef, reason: answer };
         }),
     }),
-    Layer.succeed(GatewayBindingPort, unavailableGatewayBindingForTransaction),
-    Layer.succeed(CommitmentOutcomePort, unavailableCommitmentOutcome),
-    Layer.succeed(RefundableItemsPort, unavailableRefundableItems),
+    Context.make(GatewayBindingPort, unavailableGatewayBindingForTransaction),
+    Context.make(CommitmentOutcomePort, unavailableCommitmentOutcome),
+    Context.make(RefundableItemsPort, unavailableRefundableItems),
   );
 
   return {
-    layer,
+    context,
     putAttempt: (attempt: PaymentCommitmentAttemptEvidence) =>
       Ref.update(attempts, (current) => new Map([...current, [attempt.orderCommitmentAttemptId, attempt]])),
     putEntitlementPeriod: (period: AuthorizationEntitlementPeriodFixture) =>

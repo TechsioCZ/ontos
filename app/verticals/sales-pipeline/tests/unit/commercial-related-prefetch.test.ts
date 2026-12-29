@@ -283,6 +283,7 @@ beforeEach(() => {
 });
 it.live('renders the opportunity task, customer contract and case order from the warmed related-data hook', () =>
   Effect.gen(function* relatedHook() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* preloadOpportunityDetails(context, [row], 7);
     yield* networkIdle;
@@ -307,10 +308,11 @@ it.live('renders the opportunity task, customer contract and case order from the
     expect(contractReads).toHaveLength(1);
     expect(taskReads).toHaveLength(2);
     expect(orderReads).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('separates tenant, principal, company, module, revision and exact customer link', () =>
   Effect.gen(function* test() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* preloadOpportunityDetails(context, [row], 7);
     for (const next of [
@@ -326,20 +328,22 @@ it.live('separates tenant, principal, company, module, revision and exact custom
     yield* networkIdle;
     expect(contractReads).toHaveLength(7);
     expect(opportunityRelatedData.snapshot(input).state).toBe('ready');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('does not prefetch with absent or incomplete identity', () =>
   Effect.gen(function* test() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* preloadOpportunityDetails(undefined, [row], 7);
     yield* preloadOpportunityDetails({ ...context, principalId: '' }, [row], 7);
     yield* networkIdle;
     expect(contractReads).toHaveLength(0);
     expect(taskReads).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('keeps independent successful sections but never reuses a denial as success', () =>
   Effect.gen(function* test() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     contractAnswer = Effect.fail(forbidden);
     yield* preloadOpportunityDetails(context, [row], 7);
@@ -355,10 +359,11 @@ it.live('keeps independent successful sections but never reuses a denial as succ
     yield* networkIdle;
     expect(contractReads).toHaveLength(2);
     expect(opportunityRelatedData.snapshot(input).state).toBe('ready');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('limits background work to two rows and cancels both active and queued work', () =>
   Effect.gen(function* test() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const started = yield* Deferred.make<boolean>();
     const cancelled = yield* Deferred.make<boolean>();
@@ -399,18 +404,20 @@ it.live('limits background work to two rows and cancels both active and queued w
     yield* networkIdle;
     expect(contractReads).toHaveLength(2);
     expect(orderReads).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('invalidates related records even when an opportunity command is refused', () =>
   Effect.gen(function* test() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* preloadOpportunityDetails(context, [row], 7);
     yield* applyPipelineCommand({ _tag: 'ArchiveOpportunity', id: opportunity.id }, 7).pipe(Effect.ignore);
     expect(opportunityRelatedData.snapshot(input).state).toBe('pending');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('preserves a cold URL record and does not return last-authorized rows after a denied refresh', () =>
   Effect.gen(function* test() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const initial = initialRecordsInput({ context, routeParams: {}, search: `?opportunityId=${opportunity.id}` });
     expect(Option.isSome(initial)).toBe(true);
@@ -432,11 +439,12 @@ it.live('preserves a cold URL record and does not return last-authorized rows af
     recordsAnswer = Effect.fail(forbidden);
     yield* pipelineRecords.refresh(initial.value);
     expect(pipelineRecords.snapshot(initial.value).state).toBe('failed');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('does not invent a successful contract section before the independent customer reference exists', () =>
   Effect.gen(function* noCustomerReference() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const counterpartyId = new Map<string, string>().get(opportunity.partyId);
     yield* preloadOpportunityDetails(context, [{ counterpartyId, opportunity }], 7);
@@ -456,5 +464,5 @@ it.live('does not invent a successful contract section before the independent cu
       view: { limit: 0, orderOpportunityId: opportunity.id, ordersLimit: 250, totals: [] },
     });
     expect(taskReads.slice(0, 2)).toEqual([{ opportunityId: opportunity.id }, { partyId: opportunity.partyId }]);
-  }).pipe(Effect.provide(network)),
+  }),
 );

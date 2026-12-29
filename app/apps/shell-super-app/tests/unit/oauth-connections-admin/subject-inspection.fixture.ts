@@ -107,12 +107,14 @@ export const pageCarrierCatalog = (moduleIds: readonly string[], selectors: read
     });
     // The Shell's own installed catalog service, over an Application Composition that serves this snapshot.
     const installed = yield* installedModuleCatalog.pipe(
-      Effect.provide(
-        ShellInstalledModuleCatalogLive.pipe(
-          Layer.provide(
-            Layer.succeed(
-              ActiveApplicationCompositionService,
-              makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+      Effect.provideContext(
+        yield* Layer.build(
+          ShellInstalledModuleCatalogLive.pipe(
+            Layer.provide(
+              Layer.succeed(
+                ActiveApplicationCompositionService,
+                makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+              ),
             ),
           ),
         ),

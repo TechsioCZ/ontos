@@ -250,7 +250,8 @@ it.effect('S13 e-mail: optional categories stored, switch-on instant kept while 
       ),
     ).toBe(true);
     expect(
-      Schema.decodeUnknownSync(AgendaStateSchema)(Schema.encodeSync(AgendaStateSchema)(again.state)).preferences,
+      (yield* Schema.decodeUnknownEffect(AgendaStateSchema)(yield* Schema.encodeEffect(AgendaStateSchema)(again.state)))
+        .preferences,
     ).toHaveLength(1);
   }),
 );
@@ -518,7 +519,7 @@ it('CSV neutralizes spreadsheet formulas without changing numeric amounts', () =
 it.effect('event update patches preserve omitted, removed and supplied references over the wire', () =>
   Effect.gen(function* agendaReferencePatches() {
     const related = { id: 'unit-1', kind: 'unit', label: 'Unit 1' } as const;
-    const base = Schema.encodeSync(updateEventSchema)(
+    const base = yield* Schema.encodeEffect(updateEventSchema)(
       updateEventSchema.make({ eventId: CalendarEventIdSchema.make('e1'), title: 'Updated' }),
     );
     const omitted = yield* Schema.decodeUnknownEffect(AgendaCommandSchema)(base);

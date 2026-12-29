@@ -57,7 +57,7 @@ it.effect('rejects a mismatched selection even when the occurrence is the same',
 );
 it.effect('keeps cuts of the same variant distinct when price rows arrive in reverse order', () =>
   Effect.gen(function* cuts() {
-    const raw = Schema.encodeSync(AcceptedPurchaseSchema)(purchaseFor('RETAIL'));
+    const raw = yield* Schema.encodeEffect(AcceptedPurchaseSchema)(purchaseFor('RETAIL'));
     const cut = (id: string, value: string) => ({
       ...raw.lines[0],
       configuration: [
@@ -72,7 +72,7 @@ it.effect('keeps cuts of the same variant distinct when price rows arrive in rev
       occurrenceId: `occurrence-${id}`,
       selectionId: `selection-${id}`,
     });
-    const purchase = Schema.decodeUnknownSync(AcceptedPurchaseSchema)({
+    const purchase = yield* Schema.decodeUnknownEffect(AcceptedPurchaseSchema)({
       ...raw,
       lines: [cut('1', '30'), cut('2', '50')],
     });
@@ -112,8 +112,8 @@ it.effect('keeps pickup and no-delivery orders free of invented postal addresses
   Effect.gen(function* delivery() {
     const original = purchaseFor('GUEST');
     const commercial = acceptedCommercial(original);
-    const raw = Schema.encodeSync(AcceptedPurchaseSchema)(original);
-    const pickup = Schema.decodeUnknownSync(AcceptedPurchaseSchema)({
+    const raw = yield* Schema.encodeEffect(AcceptedPurchaseSchema)(original);
+    const pickup = yield* Schema.decodeUnknownEffect(AcceptedPurchaseSchema)({
       ...raw,
       deliveryDestination: {
         ...raw.deliveryDestination,
@@ -126,7 +126,7 @@ it.effect('keeps pickup and no-delivery orders free of invented postal addresses
     const facts = yield* directOrderFacts({ commercial, purchase: pickup });
     expect(facts.delivery).toMatchObject({ kind: 'PICKUP', pickup: { id: 'shop', revision: 2 } });
     expect(facts).not.toHaveProperty('deliveryAddress');
-    const noDelivery = Schema.decodeUnknownSync(AcceptedPurchaseSchema)({
+    const noDelivery = yield* Schema.decodeUnknownEffect(AcceptedPurchaseSchema)({
       ...raw,
       deliveryDestination: {
         ...raw.deliveryDestination,

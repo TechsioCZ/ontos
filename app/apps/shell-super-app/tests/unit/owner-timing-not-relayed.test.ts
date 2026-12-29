@@ -63,10 +63,7 @@ const makeOwner = Effect.gen(function* makeTimingOwner() {
       })),
     }),
   };
-  const composition = Layer.succeed(
-    ActiveApplicationCompositionService,
-    makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-  );
+  const composition = makeActiveApplicationCompositionService(Effect.succeed(snapshot));
   return { calls, composition, snapshot };
 });
 
@@ -98,7 +95,7 @@ const ownerRead = (revision: string) =>
   });
 
 /** The storefront API-key gateway read's tail: in-process owner dispatch inside its measured gateway phase. */
-const gatewayReadRoute = (revision: string, composition: Layer.Layer<ActiveApplicationCompositionService>) =>
+const gatewayReadRoute = (revision: string, composition: typeof ActiveApplicationCompositionService.Service) =>
   HttpRouter.add(
     'POST',
     '/shell-super-app-api/auth/api-key/gateway-read',
@@ -106,7 +103,7 @@ const gatewayReadRoute = (revision: string, composition: Layer.Layer<ActiveAppli
       observeGatewayPhase('owner-dispatch'),
       Effect.map(HttpServerResponse.fromWeb),
       withGatewayTimings,
-      Effect.provide(composition),
+      Effect.provideService(ActiveApplicationCompositionService, composition),
       Effect.orDie,
     ),
   );
@@ -165,7 +162,10 @@ describe('no server-timing leaves the Shell, from an owner or from the Shell its
     Effect.gen(function* browserPath() {
       const owner = yield* makeOwner;
       const response = yield* served(
-        ModuleApiTransportLive.pipe(Layer.provide(owner.composition), Layer.orDie),
+        ModuleApiTransportLive.pipe(
+          Layer.provide(Layer.succeed(ActiveApplicationCompositionService, owner.composition)),
+          Layer.orDie,
+        ),
         ownerRead(owner.snapshot.composition.revision),
       );
       expect(owner.calls).toHaveLength(1);
@@ -207,7 +207,7 @@ describe('no server-timing leaves the Shell, from an owner or from the Shell its
     Effect.gen(function* mcpPath() {
       const owner = yield* makeOwner;
       const { digest, random } = yield* Effect.all({ digest: Digest.Digest, random: SecureRandom.SecureRandom }).pipe(
-        Effect.provide(ShellCryptoLive),
+        Effect.provideContext(yield* Layer.build(ShellCryptoLive)),
       );
       const { snapshot } = owner;
       const { privateKey } = yield* Effect.promise(() => generateKeyPair('EdDSA', { extractable: true }));
@@ -220,35 +220,37 @@ describe('no server-timing leaves the Shell, from an owner or from the Shell its
         principalId: '00000000-0000-4000-8000-000000000003',
         tenantId: '00000000-0000-4000-8000-000000000001',
       };
-      const services = Layer.mergeAll(
-        owner.composition,
-        Layer.succeed(AgentReadRequestIdentity, { correlationId: 'owner-timing' }),
-        makeGatewayIssuerLayer({
-          currentTimeSeconds: Effect.succeed(1_700_000_000),
-          generateJti: random.uuidV4(),
-          loadAdmission: Effect.succeed({
-            audiences: new Map([['fixture-notes', 'build']]),
-            revision: snapshot.composition.revision,
-          }),
-          loadConfig: Effect.succeed({
-            issuer: 'https://shell.test',
-            privateJwk: {
-              alg: 'EdDSA',
-              crv: 'Ed25519',
-              d: privateJwk.d ?? '',
-              kid: 'owner-timing',
-              kty: 'OKP',
-              use: 'sig',
-              x: privateJwk.x ?? '',
-            },
-          }),
-        }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+      const services = yield* Layer.build(
+        Layer.mergeAll(
+          Layer.succeed(ActiveApplicationCompositionService, owner.composition),
+          Layer.succeed(AgentReadRequestIdentity, { correlationId: 'owner-timing' }),
+          makeGatewayIssuerLayer({
+            currentTimeSeconds: Effect.succeed(1_700_000_000),
+            generateJti: random.uuidV4(),
+            loadAdmission: Effect.succeed({
+              audiences: new Map([['fixture-notes', 'build']]),
+              revision: snapshot.composition.revision,
+            }),
+            loadConfig: Effect.succeed({
+              issuer: 'https://shell.test',
+              privateJwk: {
+                alg: 'EdDSA',
+                crv: 'Ed25519',
+                d: privateJwk.d ?? '',
+                kid: 'owner-timing',
+                kty: 'OKP',
+                use: 'sig',
+                x: privateJwk.x ?? '',
+              },
+            }),
+          }).pipe(Layer.provide(scopeGrantRegistrarLayer())),
+        ),
       );
       // The real module call of an MCP tool; only the proposal queue is out of this path.
       const backend: McpBackend = {
         callModule: (appId, path, body, options) =>
           callModuleAs(principal, appId, path, body, options).pipe(
-            Effect.provide(services),
+            Effect.provideContext(services),
             Effect.mapError((cause) => new ModuleUnavailable({ cause, message: 'Modul teď neodpovídá.' })),
           ),
         listProposals: Effect.die('not on this path'),

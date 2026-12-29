@@ -1,6 +1,6 @@
 import { withNewD24Page } from '@app/storefront-foundation/d24';
 import { json, referenceApiRules } from '@app/storefront-foundation/testing';
-import { Effect, Logger } from 'effect';
+import { Layer, Effect, Logger } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { answerSearch, asksForSearch } from '../../src/bff/search-response.ts';
 import { exemptionOf } from '../../src/bff/storefront-guard.ts';
@@ -42,7 +42,10 @@ const run = Effect.fn('test.search')(function* run(
     [(s) => s.url.pathname.endsWith('/storefront/v1/me'), me],
     ...referenceApiRules,
   ]);
-  const response = yield* answerSearch(req).pipe(withNewD24Page(3), Effect.provide(world.layer));
+  const response = yield* answerSearch(req).pipe(
+    withNewD24Page(3),
+    Effect.provideContext(yield* Layer.build(world.layer)),
+  );
   const body: unknown = yield* Effect.promise(() =>
     response.headers.get('content-type')?.includes(SEARCH_MEDIA_TYPE) === true ? response.json() : response.text(),
   );
@@ -210,7 +213,9 @@ it.effect('tells the operator why a search was refused, and the browser only the
         title: 'search',
         type: 'https://ontos.dev/problems/search',
       }),
-    ).pipe(Effect.provide(Logger.layer([Logger.make(({ message }) => records.push(message))])));
+    ).pipe(
+      Effect.provideService(Logger.CurrentLoggers, new Set([Logger.make(({ message }) => records.push(message))])),
+    );
     expect(body).toEqual({
       identity: { audience: { company: null, market: null, signedIn: false }, question },
       outcome: 'REFUSED',

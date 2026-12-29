@@ -82,9 +82,11 @@ it.effect(
         ).toBeDefined();
         expect(unconfiguredCalls).toBe(1);
         const result = yield* request.pipe(
-          Effect.provide(
-            symmyOwnerReleaseFetchLive.pipe(
-              Layer.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))),
+          Effect.provideContext(
+            yield* Layer.build(
+              symmyOwnerReleaseFetchLive.pipe(
+                Layer.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))),
+              ),
             ),
           ),
         );
@@ -128,7 +130,11 @@ it.effect('relays only the public customer export page, never its private owner 
       .reply(200, { ...page, profileExportValidUntil: null }, { headers: { 'content-type': 'application/json' } });
     setGlobalDispatcher(mock);
     try {
-      const authority = makeActiveApplicationCompositionLayer(Effect.succeed(snapshot));
+      const authority = yield* Layer.build(
+        symmyOwnerReleaseFetchLive.pipe(
+          Layer.provideMerge(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))),
+        ),
+      );
       const result = yield* executeCustomerProfileExportPageWithAuthorization(
         { limit: 50, offset: 0 },
         'Bearer synthetic-export-assertion',
@@ -139,7 +145,7 @@ it.effect('relays only the public customer export page, never its private owner 
           ),
           compositionRevision: snapshot.composition.revision,
         },
-      ).pipe(Effect.provide(symmyOwnerReleaseFetchLive.pipe(Layer.provide(authority))));
+      ).pipe(Effect.provideContext(authority));
       expect(result).toEqual({ ...page, profileExportValidUntil: Option.none() });
       for (const [app, operation] of [
         ['commerce-customer-context', 'customer-profile-read'],
@@ -150,7 +156,7 @@ it.effect('relays only the public customer export page, never its private owner 
           yield* forwardSymmyOwnerRelease(
             `https://symmy-owner-relay.invalid/module-api/${app}/export-relay-test/${app}-api/reads/${operation}`,
             { method: 'POST' },
-          ).pipe(Effect.provide(authority), Effect.flip),
+          ).pipe(Effect.provideContext(authority), Effect.flip),
         ).toMatchObject({ status: 503 });
       }
       mock.assertNoPendingInterceptors();

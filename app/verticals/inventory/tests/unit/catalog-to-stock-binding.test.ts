@@ -171,7 +171,7 @@ describe('Catalog-to-Stock Binding resolution', () => {
 
   it.effect('rejects an erroneous relation whose target carries a different intrinsic meaning', () =>
     Effect.gen(function* rejectMeaningMismatch() {
-      const incompatibleItem = Schema.decodeUnknownSync(StockItemSchema)({
+      const incompatibleItem = yield* Schema.decodeUnknownEffect(StockItemSchema)({
         ...stockItem,
         exactSelectionMeaning: { id: 'catalog-owner:different-meaning', kind: 'PRODUCT_VARIANT' },
       });
@@ -192,7 +192,7 @@ describe('Catalog-to-Stock Binding resolution', () => {
 
   it.effect('rejects Unit substitution instead of converting the requested Quantity', () =>
     Effect.gen(function* rejectUnitSubstitution() {
-      const otherUnitDemand = Schema.decodeUnknownSync(CatalogStockDemandSchema)({
+      const otherUnitDemand = yield* Schema.decodeUnknownEffect(CatalogStockDemandSchema)({
         ...demand,
         unitRef: { ...unitRef, resourceId: '88888888-8888-4888-8888-888888888888' },
       });
@@ -216,7 +216,7 @@ describe('Catalog-to-Stock Binding resolution', () => {
       )
         .resolve(demand)
         .pipe(Effect.flip);
-      const retiredItem = Schema.decodeUnknownSync(StockItemSchema)({
+      const retiredItem = yield* Schema.decodeUnknownEffect(StockItemSchema)({
         ...stockItem,
         lifecycle: 'RETIRED',
         retiredAt: '2026-09-24T11:00:00.000Z',
@@ -315,7 +315,7 @@ describe('Catalog-to-Stock Binding lifecycle', () => {
         makeBindingId: () => bindingId,
         now: Effect.succeed(timestamp),
       });
-      const candidate = Schema.decodeUnknownSync(CatalogToStockBindingCandidateSchema)({
+      const candidate = yield* Schema.decodeUnknownEffect(CatalogToStockBindingCandidateSchema)({
         catalogSelection: selection,
         exactSelectionMeaning,
         stockItem,
@@ -343,11 +343,11 @@ describe('Catalog-to-Stock Binding lifecycle', () => {
         id: 'catalog-owner:configured-selection-meaning-1',
         kind: 'CONFIGURED_SELECTION',
       } as const;
-      const configuredItem = Schema.decodeUnknownSync(StockItemSchema)({
+      const configuredItem = yield* Schema.decodeUnknownEffect(StockItemSchema)({
         ...stockItem,
         exactSelectionMeaning: configuredMeaning,
       });
-      const configuredBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const configuredBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         ...binding,
         catalogSelection: firstSelection,
         exactSelectionMeaning: configuredMeaning,
@@ -356,7 +356,7 @@ describe('Catalog-to-Stock Binding lifecycle', () => {
       const resolution = yield* makeCatalogToStockBindingResolver(persistence, {
         findById: () => Effect.succeed(Option.some(configuredItem)),
       }).resolve(
-        Schema.decodeUnknownSync(CatalogStockDemandSchema)({
+        yield* Schema.decodeUnknownEffect(CatalogStockDemandSchema)({
           ...demand,
           catalogSelection: newerEvidence,
           exactSelectionMeaning: configuredMeaning,
@@ -367,7 +367,7 @@ describe('Catalog-to-Stock Binding lifecycle', () => {
         now: Effect.succeed('2026-09-24T12:00:00.000Z'),
       })
         .establish(
-          Schema.decodeUnknownSync(CatalogToStockBindingCandidateSchema)({
+          yield* Schema.decodeUnknownEffect(CatalogToStockBindingCandidateSchema)({
             catalogSelection: newerEvidence,
             exactSelectionMeaning: configuredMeaning,
             stockItem: configuredItem,
@@ -384,16 +384,16 @@ describe('Catalog-to-Stock Binding lifecycle', () => {
 
   it.effect('corrects only the Current relation and appends immutable history without mutating either Stock Item', () =>
     Effect.gen(function* correctRelation() {
-      const erroneousItem = Schema.decodeUnknownSync(StockItemSchema)({
+      const erroneousItem = yield* Schema.decodeUnknownEffect(StockItemSchema)({
         ...stockItem,
         exactSelectionMeaning: { id: 'catalog-owner:wrong-meaning', kind: 'PRODUCT_VARIANT' },
       });
-      const erroneousBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const erroneousBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         ...binding,
         exactSelectionMeaning,
         stockItemRef: erroneousItem.stockItemRef,
       });
-      const replacementItem = Schema.decodeUnknownSync(StockItemSchema)({
+      const replacementItem = yield* Schema.decodeUnknownEffect(StockItemSchema)({
         ...stockItem,
         stockItemRef: { ...stockItem.stockItemRef, resourceId: '77777777-7777-4777-8777-777777777777' },
       });
@@ -402,7 +402,7 @@ describe('Catalog-to-Stock Binding lifecycle', () => {
         makeBindingId: () => bindingId,
         now: Effect.succeed('2026-09-24T11:00:00.000Z'),
       });
-      const candidate = Schema.decodeUnknownSync(CatalogToStockBindingCandidateSchema)({
+      const candidate = yield* Schema.decodeUnknownEffect(CatalogToStockBindingCandidateSchema)({
         catalogSelection: selection,
         exactSelectionMeaning,
         stockItem: replacementItem,
@@ -435,7 +435,7 @@ describe('Catalog-to-Stock Binding lifecycle', () => {
       const changedUnit = { ...unitRef, resourceId: '88888888-8888-4888-8888-888888888888' };
       const cases = [
         {
-          candidate: Schema.decodeUnknownSync(CatalogToStockBindingCandidateSchema)({
+          candidate: yield* Schema.decodeUnknownEffect(CatalogToStockBindingCandidateSchema)({
             catalogSelection: selection,
             exactSelectionMeaning: changedKind,
             stockItem: { ...stockItem, exactSelectionMeaning: changedKind, stockItemRef: replacementRef },
@@ -443,7 +443,7 @@ describe('Catalog-to-Stock Binding lifecycle', () => {
           reason: 'INTRINSIC_MEANING_MISMATCH',
         },
         {
-          candidate: Schema.decodeUnknownSync(CatalogToStockBindingCandidateSchema)({
+          candidate: yield* Schema.decodeUnknownEffect(CatalogToStockBindingCandidateSchema)({
             catalogSelection: selection,
             exactSelectionMeaning,
             stockItem: { ...stockItem, stockItemRef: replacementRef, unitRef: changedUnit },
@@ -472,11 +472,11 @@ describe('Catalog-to-Stock Binding lifecycle', () => {
 
   it.effect('rejects correction and end timestamps that are not later than the Current revision', () =>
     Effect.gen(function* rejectNonMonotonicTransitions() {
-      const replacementItem = Schema.decodeUnknownSync(StockItemSchema)({
+      const replacementItem = yield* Schema.decodeUnknownEffect(StockItemSchema)({
         ...stockItem,
         stockItemRef: { ...stockItem.stockItemRef, resourceId: '77777777-7777-4777-8777-777777777777' },
       });
-      const candidate = Schema.decodeUnknownSync(CatalogToStockBindingCandidateSchema)({
+      const candidate = yield* Schema.decodeUnknownEffect(CatalogToStockBindingCandidateSchema)({
         catalogSelection: selection,
         exactSelectionMeaning,
         stockItem: replacementItem,
@@ -498,7 +498,7 @@ describe('Catalog-to-Stock Binding lifecycle', () => {
       });
       const endFailure = yield* endLifecycle
         .end(
-          Schema.decodeUnknownSync(CatalogToStockBindingEndInputSchema)({
+          yield* Schema.decodeUnknownEffect(CatalogToStockBindingEndInputSchema)({
             bindingRef: binding.bindingRef,
             disposition: 'ENDED',
             evidence: lifecycleEvidence,
@@ -522,7 +522,7 @@ describe('Catalog-to-Stock Binding lifecycle', () => {
           makeBindingId: () => bindingId,
           now: Effect.succeed('2026-09-24T11:00:00.000Z'),
         });
-        const input = Schema.decodeUnknownSync(CatalogToStockBindingEndInputSchema)({
+        const input = yield* Schema.decodeUnknownEffect(CatalogToStockBindingEndInputSchema)({
           bindingRef: binding.bindingRef,
           disposition,
           evidence: lifecycleEvidence,

@@ -9,7 +9,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { moduleChangeEvent, moduleWriteEvent } from '@app/shared-contracts/page-data';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
 import { createElement } from 'react';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
@@ -116,6 +116,7 @@ const Products = () => {
 const idle = (seconds: number) => Effect.sleep(`${seconds} seconds`).pipe(Effect.andThen(networkIdle));
 const returnToList = (kind: 'orders' | 'products', event?: Event) =>
   Effect.gen(function* reopenList() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const mount = () => mountInRoute(createElement(kind === 'orders' ? Orders : Products));
     yield* mount();
@@ -156,29 +157,26 @@ afterEach(() => {
 });
 it.live(
   'returning to orders after thirty seconds immediately shows retained rows and refreshes once',
-  () => returnToList('orders').pipe(Effect.provide(network)),
+  () => returnToList('orders'),
   60_000,
 );
 it.live(
   'returning to products after thirty seconds immediately shows retained rows and refreshes once',
-  () => returnToList('products').pipe(Effect.provide(network)),
+  () => returnToList('products'),
   60_000,
 );
 it.live(
   'a write while orders are closed prevents old rows on their first return render',
-  () => returnToList('orders', new Event(moduleWriteEvent)).pipe(Effect.provide(network)),
+  () => returnToList('orders', new Event(moduleWriteEvent)),
   60_000,
 );
 it.live(
   'a write while products are closed prevents old rows on their first return render',
-  () => returnToList('products', new Event(moduleWriteEvent)).pipe(Effect.provide(network)),
+  () => returnToList('products', new Event(moduleWriteEvent)),
   60_000,
 );
 it.live(
   'a merchandise change while orders are closed prevents old rows on their first return render',
-  () =>
-    returnToList('orders', new CustomEvent(moduleChangeEvent, { detail: { apps: ['merchandise'] } })).pipe(
-      Effect.provide(network),
-    ),
+  () => returnToList('orders', new CustomEvent(moduleChangeEvent, { detail: { apps: ['merchandise'] } })),
   60_000,
 );

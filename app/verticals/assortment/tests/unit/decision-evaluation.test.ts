@@ -3,7 +3,7 @@ import { expect, it } from 'effect-rstest';
 import { NodeCrypto } from '@effect/platform-node';
 import { ActionPermissionDenied } from '@app/core-runtime';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
-import { Array as EffectArray, DateTime, Effect, Schema } from 'effect';
+import { Layer, Array as EffectArray, Context, DateTime, Effect, Schema } from 'effect';
 
 import {
   AssortmentDependencyFailureError,
@@ -314,118 +314,126 @@ it.effect('redacts injected Visibility outcomes and preserves trusted source ide
   }),
 );
 
-it.effect(
-  'never treats an actual ELIGIBLE decision as permission to execute the registered Rule retirement Action',
-  () =>
-    Effect.gen(function* eligibilityDoesNotGrantAdministration() {
-      const evaluation = makeAssortmentDecisionEvaluation(
-        dependenciesFor(visibilitySource(decisionFor(canonicalVisibilityRequest, 'ELIGIBLE'))),
-      );
-      const eligible = yield* evaluation.evaluateVisibility(visibilityRequest, scope);
-      expect(eligible).toEqual({ outcome: 'ELIGIBLE', retryable: false });
+it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))((suite) => {
+  suite.effect(
+    'never treats an actual ELIGIBLE decision as permission to execute the registered Rule retirement Action',
+    () =>
+      Effect.gen(function* eligibilityDoesNotGrantAdministration() {
+        const evaluation = makeAssortmentDecisionEvaluation(
+          dependenciesFor(visibilitySource(decisionFor(canonicalVisibilityRequest, 'ELIGIBLE'))),
+        );
+        const eligible = yield* evaluation.evaluateVisibility(visibilityRequest, scope);
+        expect(eligible).toEqual({ outcome: 'ELIGIBLE', retryable: false });
 
-      const payload = yield* Schema.decodeUnknownEffect(Schema.toEncoded(RetireRulePayloadSchema))({
-        effectiveAt: '2026-09-23T10:00:00.000Z',
-        expectedBasisFingerprint: 'a'.repeat(64),
-        provenanceRef: 'test:eligible-does-not-grant-retirement',
-        reason: 'Retire the eligible product rule',
-        stableRuleRef: ref('commerce.assortment', 'commerce.assortment.stable-rule', 'stable-rule-1'),
-      });
-      const harness = yield* makeActionTestHarness({ access: 'denied', ownerRegistration: assortmentRegistration });
-      const failure = yield* harness.runtime
-        .runAction({
-          payload,
-          principal: {
-            authBindingId: '018f8b4e-35a2-7b51-8d56-91a4f37d6a14',
-            authContextRef: 'better-auth-session:eligible-does-not-grant-retirement',
-            authMethod: 'session',
-            principalId,
-            tenantId,
-          },
-          registration: retireRuleAction,
-          transport: {
-            correlationId: scope.correlationId,
-            idempotencyKey: 'eligible-does-not-grant-retirement',
-          },
-        })
-        .pipe(Effect.flip);
-      const snapshot = harness.snapshot();
-      expect(Schema.is(ActionPermissionDenied)(failure)).toBe(true);
-      expect(snapshot.permissionDenials).toHaveLength(1);
-      expect(snapshot.stages).not.toContain('handler_executed');
-      expect(snapshot.committed).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer), Effect.provide(UnrecordedStaffWritersLive)),
-);
-
-it.effect('never treats an actual ELIGIBLE decision as permission to execute registered Boundary administration', () =>
-  Effect.gen(function* eligibilityDoesNotGrantBoundaryAdministration() {
-    const legalEntityId = '018f8b4e-35a2-7b51-8d56-91a4f37d6a15';
-    const sellingLegalEntityRef = ref('party.registry', 'party.registry.legal-entity', legalEntityId);
-    const boundaryScope = { ...scope, legalEntityId };
-    const subject = {
-      kind: 'RETAIL_CUSTOMER_PROFILE' as const,
-      profileRef: ref(
-        'commerce.customer-context',
-        'commerce.customer-context.retail-customer-profile',
-        'profile-eligible',
-      ),
-    };
-    const boundaryVisibilityRequest = Schema.decodeUnknownSync(AssortmentVisibilityEvaluationRequestSchema)({
-      ...visibilityRequest,
-      subject: { kind: 'IDENTIFIED', subject },
-    });
-    const eligibleRequest = Schema.decodeUnknownSync(Schema.toType(AssortmentVisibilityRequestSchema))({
-      ...canonicalVisibilityRequest,
-      subject: boundaryVisibilityRequest.subject,
-      trustedContext: { ...canonicalVisibilityRequest.trustedContext, sellingLegalEntityRef },
-    });
-    const evaluation = makeAssortmentDecisionEvaluation(
-      dependenciesFor({
-        resolvePurchase: () => Effect.fail(dependencyFailure()),
-        resolveVisibility: () =>
-          Effect.succeed({ decision: decisionFor(eligibleRequest, 'ELIGIBLE'), request: eligibleRequest }),
+        const payload = yield* Schema.decodeUnknownEffect(Schema.toEncoded(RetireRulePayloadSchema))({
+          effectiveAt: '2026-09-23T10:00:00.000Z',
+          expectedBasisFingerprint: 'a'.repeat(64),
+          provenanceRef: 'test:eligible-does-not-grant-retirement',
+          reason: 'Retire the eligible product rule',
+          stableRuleRef: ref('commerce.assortment', 'commerce.assortment.stable-rule', 'stable-rule-1'),
+        });
+        const harness = yield* makeActionTestHarness({ access: 'denied', ownerRegistration: assortmentRegistration });
+        const failure = yield* harness.runtime
+          .runAction({
+            payload,
+            principal: {
+              authBindingId: '018f8b4e-35a2-7b51-8d56-91a4f37d6a14',
+              authContextRef: 'better-auth-session:eligible-does-not-grant-retirement',
+              authMethod: 'session',
+              principalId,
+              tenantId,
+            },
+            registration: retireRuleAction,
+            transport: {
+              correlationId: scope.correlationId,
+              idempotencyKey: 'eligible-does-not-grant-retirement',
+            },
+          })
+          .pipe(Effect.flip);
+        const snapshot = harness.snapshot();
+        expect(Schema.is(ActionPermissionDenied)(failure)).toBe(true);
+        expect(snapshot.permissionDenials).toHaveLength(1);
+        expect(snapshot.stages).not.toContain('handler_executed');
+        expect(snapshot.committed).toHaveLength(0);
       }),
-    );
-    expect(yield* evaluation.evaluateVisibility(boundaryVisibilityRequest, boundaryScope)).toEqual({
-      outcome: 'ELIGIBLE',
-      retryable: false,
-    });
-    const payload = yield* Schema.decodeUnknownEffect(Schema.toEncoded(CreateClosedAssortmentBoundaryPayloadSchema))({
-      admissionSet: { entries: [] },
-      commercialScope: { channelRef: trustedContext.channelRef, sellingLegalEntityRef },
-      decisionPurpose: 'VISIBILITY',
-      effectiveFrom: trustedContext.operationTime,
-      provenanceRef: 'test:eligible-does-not-grant-boundary',
-      reason: 'Administer the eligible context Boundary',
-      subject,
-    });
-    const harness = yield* makeActionTestHarness({ access: 'denied', ownerRegistration: assortmentRegistration });
-    const failure = yield* harness.runtime
-      .runAction({
-        payload,
-        principal: {
-          authBindingId: '018f8b4e-35a2-7b51-8d56-91a4f37d6a14',
-          authContextRef: 'better-auth-session:eligible-does-not-grant-boundary',
-          authMethod: 'session',
-          legalEntityId,
-          principalId,
-          tenantId,
-        },
-        registration: createClosedAssortmentBoundaryAction,
-        transport: { correlationId: scope.correlationId, idempotencyKey: 'eligible-does-not-grant-boundary' },
-      })
-      .pipe(Effect.flip);
-    const snapshot = harness.snapshot();
-    expect(Schema.is(ActionPermissionDenied)(failure)).toBe(true);
-    expect(snapshot.permissionDenials).toHaveLength(1);
-    expect(snapshot.stages).not.toContain('handler_executed');
-    expect(snapshot.committed).toHaveLength(0);
-  }).pipe(Effect.provide(NodeCrypto.layer), Effect.provide(UnrecordedStaffWritersLive)),
-);
+  );
+
+  suite.effect(
+    'never treats an actual ELIGIBLE decision as permission to execute registered Boundary administration',
+    () =>
+      Effect.gen(function* eligibilityDoesNotGrantBoundaryAdministration() {
+        const legalEntityId = '018f8b4e-35a2-7b51-8d56-91a4f37d6a15';
+        const sellingLegalEntityRef = ref('party.registry', 'party.registry.legal-entity', legalEntityId);
+        const boundaryScope = { ...scope, legalEntityId };
+        const subject = {
+          kind: 'RETAIL_CUSTOMER_PROFILE' as const,
+          profileRef: ref(
+            'commerce.customer-context',
+            'commerce.customer-context.retail-customer-profile',
+            'profile-eligible',
+          ),
+        };
+        const boundaryVisibilityRequest = yield* Schema.decodeUnknownEffect(
+          AssortmentVisibilityEvaluationRequestSchema,
+        )({
+          ...visibilityRequest,
+          subject: { kind: 'IDENTIFIED', subject },
+        });
+        const eligibleRequest = yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentVisibilityRequestSchema))({
+          ...canonicalVisibilityRequest,
+          subject: boundaryVisibilityRequest.subject,
+          trustedContext: { ...canonicalVisibilityRequest.trustedContext, sellingLegalEntityRef },
+        });
+        const evaluation = makeAssortmentDecisionEvaluation(
+          dependenciesFor({
+            resolvePurchase: () => Effect.fail(dependencyFailure()),
+            resolveVisibility: () =>
+              Effect.succeed({ decision: decisionFor(eligibleRequest, 'ELIGIBLE'), request: eligibleRequest }),
+          }),
+        );
+        expect(yield* evaluation.evaluateVisibility(boundaryVisibilityRequest, boundaryScope)).toEqual({
+          outcome: 'ELIGIBLE',
+          retryable: false,
+        });
+        const payload = yield* Schema.decodeUnknownEffect(
+          Schema.toEncoded(CreateClosedAssortmentBoundaryPayloadSchema),
+        )({
+          admissionSet: { entries: [] },
+          commercialScope: { channelRef: trustedContext.channelRef, sellingLegalEntityRef },
+          decisionPurpose: 'VISIBILITY',
+          effectiveFrom: trustedContext.operationTime,
+          provenanceRef: 'test:eligible-does-not-grant-boundary',
+          reason: 'Administer the eligible context Boundary',
+          subject,
+        });
+        const harness = yield* makeActionTestHarness({ access: 'denied', ownerRegistration: assortmentRegistration });
+        const failure = yield* harness.runtime
+          .runAction({
+            payload,
+            principal: {
+              authBindingId: '018f8b4e-35a2-7b51-8d56-91a4f37d6a14',
+              authContextRef: 'better-auth-session:eligible-does-not-grant-boundary',
+              authMethod: 'session',
+              legalEntityId,
+              principalId,
+              tenantId,
+            },
+            registration: createClosedAssortmentBoundaryAction,
+            transport: { correlationId: scope.correlationId, idempotencyKey: 'eligible-does-not-grant-boundary' },
+          })
+          .pipe(Effect.flip);
+        const snapshot = harness.snapshot();
+        expect(Schema.is(ActionPermissionDenied)(failure)).toBe(true);
+        expect(snapshot.permissionDenials).toHaveLength(1);
+        expect(snapshot.stages).not.toContain('handler_executed');
+        expect(snapshot.committed).toHaveLength(0);
+      }),
+  );
+});
 
 it.effect('fails closed when injected Visibility ownership or evidence targets drift from the wire request', () =>
   Effect.gen(function* rejectsVisibilityDrift() {
-    const driftProductRef = Schema.decodeUnknownSync(AssortmentVisibilityRequestSchema.fields.productRef)(
+    const driftProductRef = yield* Schema.decodeUnknownEffect(AssortmentVisibilityRequestSchema.fields.productRef)(
       ref('catalog.owner', 'catalog.product', 'product-2'),
     );
     const mismatchedRequest: typeof canonicalVisibilityRequest = {
@@ -573,7 +581,7 @@ it.effect('accepts an authoritative Set deny prefix without fabricating sibling 
 it.effect('fails closed when injected Set constituents or composed PURCHASE outcome drift', () =>
   Effect.gen(function* rejectsSetDrift() {
     const { constituents, internalRequest, wireRequest } = makeSetPurchaseFixture();
-    const tamperedSelection = Schema.decodeUnknownSync(AssortmentCatalogSelectionSchema)({
+    const tamperedSelection = yield* Schema.decodeUnknownEffect(AssortmentCatalogSelectionSchema)({
       ...constituents[1]?.catalogSelection,
       productRef: ref('catalog.owner', 'catalog.product', 'tampered-component'),
     });
@@ -739,10 +747,11 @@ it('does not accept caller-authored trusted context fields in the wire contract'
 
 it.effect('exposes the runtime service as an explicit fail-closed layer', () =>
   Effect.gen(function* serviceLayer() {
-    const result = yield* AssortmentDecisionEvaluation.pipe(
-      Effect.flatMap((evaluation) => evaluation.evaluateVisibility(visibilityRequest, scope)),
-      Effect.provide(AssortmentDecisionEvaluationUnavailableLive),
+    const evaluation = Context.get(
+      yield* Layer.build(AssortmentDecisionEvaluationUnavailableLive),
+      AssortmentDecisionEvaluation,
     );
+    const result = yield* evaluation.evaluateVisibility(visibilityRequest, scope);
     expect(result.outcome).toBe('INDETERMINATE');
   }),
 );
@@ -899,12 +908,12 @@ it.effect('compares separately decoded evidence instants by value for known and 
     for (const known of [true, false]) {
       for (const changedInstant of [false, true]) {
         const epoch = DateTime.toEpochMillis(canonicalVisibilityRequest.trustedContext.operationTime);
-        const separatelyDecodedTime = Schema.decodeUnknownSync(Schema.DateTimeUtcFromString)(
+        const separatelyDecodedTime = yield* Schema.decodeUnknownEffect(Schema.DateTimeUtcFromString)(
           new Date(epoch + (changedInstant ? 1 : 0)).toISOString(),
         );
         expect(separatelyDecodedTime).not.toBe(canonicalVisibilityRequest.trustedContext.operationTime);
         const actual = deepFreeze(
-          Schema.decodeUnknownSync(Schema.toType(AssortmentGovernedDecisionSchema))({
+          yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentGovernedDecisionSchema))({
             ...(known ? successful : indeterminateDecision()),
             evidence: { ...successful.evidence, operationTime: separatelyDecodedTime },
           }),

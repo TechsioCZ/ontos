@@ -129,7 +129,9 @@ const priceWorld = Effect.fn(function* priceWorld(
 
   // The storefront takes the Variant and its Unit from the published detail alone.
   const published = Effect.fn(function* published(productId: string) {
-    const detail = Schema.decodeUnknownSync(DetailSchema)(yield* answered(world, yield* requests.detail(productId)));
+    const detail = yield* Schema.decodeUnknownEffect(DetailSchema)(
+      yield* answered(world, yield* requests.detail(productId)),
+    );
     const [variant] = detail.variants;
     return variant?.unitId === undefined
       ? yield* new ComposedFixtureFailure({ reason: 'The Product detail stated no Variant with a Unit' })
@@ -211,7 +213,7 @@ const anonymousPrice = Effect.fn(function* anonymousPrice(
   expected: Expected,
 ) {
   const text = yield* answered(world, yield* priceOf(requests, purchase));
-  const body = Schema.decodeUnknownSync(PriceSchema)(text);
+  const body = yield* Schema.decodeUnknownEffect(PriceSchema)(text);
   const log = body.price.outcome === expected.outcome ? '' : yield* diagnostics(world);
   expect(body.price, log).toStrictEqual(withoutAmount(purchase, expected));
   expect(body.notices.map(({ code }) => code)).toStrictEqual([expected.notice]);
@@ -220,7 +222,7 @@ const anonymousPrice = Effect.fn(function* anonymousPrice(
 
 const anonymousAmount = Effect.fn(function* anonymousAmount({ requests, world }: PriceWorld, purchase: Purchase) {
   const text = yield* answered(world, yield* priceOf(requests, purchase));
-  const body = Schema.decodeUnknownSync(PriceSchema)(text);
+  const body = yield* Schema.decodeUnknownEffect(PriceSchema)(text);
   expect(body).toMatchObject({ channel: 'B2C', productId: purchase.productId, visibilityContext: 'PUBLIC' });
   expect(body.price).toMatchObject(withAmount(purchase));
   expect(body.notices.map(({ code }) => code)).not.toContain('PRICE_TEMPORARILY_UNAVAILABLE');
@@ -241,7 +243,7 @@ const retailCalls = Effect.fn(function* retailCalls({ world }: PriceWorld) {
       path: `retail-profiles/${profileId}/products/${purchase.productId}/variants/${purchase.variantId}/price?${query(purchase)}${selected}`,
     });
   const expectPrice = Effect.fn(function* expectPrice(purchase: Purchase, expected: Expected) {
-    const body = Schema.decodeUnknownSync(RetailPriceSchema)(yield* answered(world, yield* ask(purchase)));
+    const body = yield* Schema.decodeUnknownEffect(RetailPriceSchema)(yield* answered(world, yield* ask(purchase)));
     const log = body.price.outcome === expected.outcome ? '' : yield* diagnostics(world);
     expect(body, log).toMatchObject({
       channel: 'B2C',
@@ -254,7 +256,7 @@ const retailCalls = Effect.fn(function* retailCalls({ world }: PriceWorld) {
     expect(body.provenance).toStrictEqual(priceProvenance(expected));
   });
   const expectAmount = Effect.fn(function* expectAmount(purchase: Purchase) {
-    const body = Schema.decodeUnknownSync(RetailPriceSchema)(yield* answered(world, yield* ask(purchase)));
+    const body = yield* Schema.decodeUnknownEffect(RetailPriceSchema)(yield* answered(world, yield* ask(purchase)));
     expect(body).toMatchObject({
       channel: 'B2C',
       price: withAmount(purchase),
@@ -372,13 +374,13 @@ const decidesThroughPricing = withAccessAdminCase((accessCase) =>
         },
       });
       const after = yield* answered(world, yield* priceOf(requests, priced, query(priced, '1')));
-      expect(Schema.decodeUnknownSync(PriceSchema)(after).price).toMatchObject({
+      expect((yield* Schema.decodeUnknownEffect(PriceSchema)(after)).price).toMatchObject({
         ...withAmount(priced),
         amount: '250',
         quantity: '1',
       });
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -410,7 +412,7 @@ const decidesPerMarket = withAccessAdminCase((accessCase) =>
 
       // The storefront learns the two Markets it may choose from, with what it offers them by.
       const bearer = yield* world.accessToken(world.storefront);
-      const listed = Schema.decodeUnknownSync(MarketsSchema)(
+      const listed = yield* Schema.decodeUnknownEffect(MarketsSchema)(
         yield* answered(world, yield* world.storefrontCall({ bearer, path: 'markets' })),
       );
       expect(listed.markets.map(({ validity: _validity, ...market }) => market)).toStrictEqual(
@@ -432,16 +434,16 @@ const decidesPerMarket = withAccessAdminCase((accessCase) =>
       // The price is the chosen Market's: the first holds one, the second holds none.
       const priceIn = Effect.fn(function* priceIn(marketId: string) {
         const text = yield* answered(world, yield* priceOf(requests, priced, `${query(priced)}&marketId=${marketId}`));
-        return Schema.decodeUnknownSync(PriceSchema)(text).price;
+        return (yield* Schema.decodeUnknownEffect(PriceSchema)(text)).price;
       });
       expect(yield* priceIn(world.marketId)).toMatchObject(withAmount(priced));
       expect(yield* priceIn(other)).toMatchObject(withoutAmount(priced, noPrice));
-      const signedIn = Schema.decodeUnknownSync(RetailPriceSchema)(
+      const signedIn = yield* Schema.decodeUnknownEffect(RetailPriceSchema)(
         yield* answered(world, yield* retail.ask(priced, world.customer.profileId, `&marketId=${world.marketId}`)),
       );
       expect(signedIn.price).toMatchObject(withAmount(priced));
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -479,9 +481,9 @@ const keepsApplicationsApart = withAccessAdminCase((accessCase) =>
       expect(foreign.text).not.toContain('200');
       // Its own Market holds none of the first application's prices.
       const own = yield* answered(world, yield* priceOf(other, priced, `${asked}&marketId=${euMarket}`));
-      expect(Schema.decodeUnknownSync(PriceSchema)(own).price.outcome).not.toBe('PRICED');
+      expect((yield* Schema.decodeUnknownEffect(PriceSchema)(own)).price.outcome).not.toBe('PRICED');
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -502,8 +504,10 @@ const survivesPricingOutage = withAccessAdminCase((accessCase) =>
       yield* process.child.kill().pipe(Effect.orDie);
 
       const product = yield* answered(world, yield* requests.detail(priced.productId));
-      expect(Schema.decodeUnknownSync(DetailSchema)(product).name).toBe('Observed sample');
-      const body = Schema.decodeUnknownSync(PriceSchema)(yield* answered(world, yield* priceOf(requests, priced)));
+      expect((yield* Schema.decodeUnknownEffect(DetailSchema)(product)).name).toBe('Observed sample');
+      const body = yield* Schema.decodeUnknownEffect(PriceSchema)(
+        yield* answered(world, yield* priceOf(requests, priced)),
+      );
       expect(body.price).toStrictEqual(withoutAmount(priced, unverified));
       expect(body.notices.map(({ code }) => code)).toContain(unverified.notice);
       // No owner answered the price, so none is named as its supplier; the visibility keeps its own.
@@ -521,7 +525,7 @@ const survivesPricingOutage = withAccessAdminCase((accessCase) =>
         outcomeClass: 'owner_unavailable',
       });
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -531,13 +535,13 @@ const doesNotPriceAnUnpreparedQuantity = withAccessAdminCase((accessCase) =>
     Effect.gen(function* unpreparedQuantity() {
       const { priced, requests, world } = yield* priceWorld(accessCase, true);
       const text = yield* answered(world, yield* priceOf(requests, priced, query(priced, '1.5')));
-      const body = Schema.decodeUnknownSync(PriceSchema)(text);
+      const body = yield* Schema.decodeUnknownEffect(PriceSchema)(text);
       expect(body.price).toMatchObject({ outcome: 'NO_PRICE', quantity: '1.5' });
       expect(body.notices.map(({ code }) => code)).toStrictEqual(['PRICE_NOT_APPLICABLE']);
       // Catalog, not Pricing, found the quantity unpriceable, so Catalog's operation is the one named.
       expect(body.provenance.price).toBe('commerce.catalog.api.quantity-preparation');
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -569,7 +573,9 @@ const pricesForAGuestSession = withAccessAdminCase((accessCase) =>
 
       const guestSession = yield* issued();
       const verifications = yield* observeVerifications(world);
-      const body = Schema.decodeUnknownSync(PriceSchema)(yield* answered(world, yield* priceFor(guestSession)));
+      const body = yield* Schema.decodeUnknownEffect(PriceSchema)(
+        yield* answered(world, yield* priceFor(guestSession)),
+      );
       expect(body.price).toMatchObject(withAmount(priced));
       const verified = verifications();
       expect(verified.length).toBeGreaterThan(0);
@@ -616,9 +622,11 @@ const pricesForAGuestSession = withAccessAdminCase((accessCase) =>
           return yield* answered(world, yield* priceFor(guestSession));
         }),
       );
-      expect(Schema.decodeUnknownSync(PriceSchema)(text).price).toStrictEqual(withoutAmount(priced, unverified));
+      expect((yield* Schema.decodeUnknownEffect(PriceSchema)(text)).price).toStrictEqual(
+        withoutAmount(priced, unverified),
+      );
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -668,7 +676,7 @@ const keepsStaleAndConflict = withAccessAdminCase((accessCase) =>
         }
       }
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -682,58 +690,58 @@ const refusesWithoutOptIn = withAccessAdminCase((accessCase) =>
       // The standalone price is not optional: without Pricing's credential there is a refusal, never a degraded 200.
       yield* expectProblem(setup.world, yield* retail.ask(setup.unpriced), 503, 'CUSTOMER_DATA_UNAVAILABLE');
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
-  'display price on the Commerce Storefront API',
-  (suite) => {
-    describe('Market selection', () => {
-      suite.effect(
-        'answers an anonymous visitor and a signed-in Retail customer with Pricing’s own decision',
-        () => decidesThroughPricing,
-        1_200_000,
-      );
-      suite.effect(
-        'prices the Market the customer chose and asks for a choice between two',
-        () => decidesPerMarket,
-        1_200_000,
-      );
-      suite.effect(
-        'keeps one application from pricing through another application’s Market',
-        () => keepsApplicationsApart,
-        1_200_000,
-      );
-    });
-    describe('Guest and unavailable prices', () => {
-      suite.effect(
-        'prices for a Guest session Customer Context verifies and refuses one it does not hold current',
-        () => pricesForAGuestSession,
-        1_200_000,
-      );
-      suite.effect(
-        'leaves the anonymous Variant price unverified and refuses the customer’s own price while Pricing is down',
-        () => survivesPricingOutage,
-        1_200_000,
-      );
-      suite.effect(
-        'does not price a quantity Catalog cannot prepare, and does not call it a Pricing conflict',
-        () => doesNotPriceAnUnpreparedQuantity,
-        1_200_000,
-      );
-    });
-    describe('Pricing outcomes', () => {
-      suite.effect(
-        'keeps Pricing’s stale, conflict and configuration outcomes as they are answered',
-        () => keepsStaleAndConflict,
-        1_200_000,
-      );
-      suite.effect(
-        'refuses a signed-in customer’s price while Pricing’s relay is not opted in by name',
-        () => refusesWithoutOptIn,
-        1_200_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '300 seconds',
+})('display price on the Commerce Storefront API', (suite) => {
+  describe('Market selection', () => {
+    suite.effect(
+      'answers an anonymous visitor and a signed-in Retail customer with Pricing’s own decision',
+      () => decidesThroughPricing,
+      1_200_000,
+    );
+    suite.effect(
+      'prices the Market the customer chose and asks for a choice between two',
+      () => decidesPerMarket,
+      1_200_000,
+    );
+    suite.effect(
+      'keeps one application from pricing through another application’s Market',
+      () => keepsApplicationsApart,
+      1_200_000,
+    );
+  });
+  describe('Guest and unavailable prices', () => {
+    suite.effect(
+      'prices for a Guest session Customer Context verifies and refuses one it does not hold current',
+      () => pricesForAGuestSession,
+      1_200_000,
+    );
+    suite.effect(
+      'leaves the anonymous Variant price unverified and refuses the customer’s own price while Pricing is down',
+      () => survivesPricingOutage,
+      1_200_000,
+    );
+    suite.effect(
+      'does not price a quantity Catalog cannot prepare, and does not call it a Pricing conflict',
+      () => doesNotPriceAnUnpreparedQuantity,
+      1_200_000,
+    );
+  });
+  describe('Pricing outcomes', () => {
+    suite.effect(
+      'keeps Pricing’s stale, conflict and configuration outcomes as they are answered',
+      () => keepsStaleAndConflict,
+      1_200_000,
+    );
+    suite.effect(
+      'refuses a signed-in customer’s price while Pricing’s relay is not opted in by name',
+      () => refusesWithoutOptIn,
+      1_200_000,
+    );
+  });
+});

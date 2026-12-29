@@ -443,7 +443,7 @@ describe('#1156 Comgate refund and cancel', () => {
       const { adapter, calls } = yield* recordedAdapter({});
       const foreign = { ...cancelRequest, providerTarget: { _tag: 'GOPAY_PAYMENT' as const, id: TRANS_ID } };
       const result = yield* outcome(
-        adapter.prepareCancel(target, Schema.decodeUnknownSync(GatewayCancelRequestSchema)(foreign)),
+        adapter.prepareCancel(target, yield* Schema.decodeUnknownEffect(GatewayCancelRequestSchema)(foreign)),
       );
       expect(result).toMatchObject({
         error: { _tag: 'GatewayProviderUnsupported', reason: 'comgate_foreign_provider_ref' },
@@ -513,7 +513,10 @@ describe('#1158 Comgate lookup', () => {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         expect(yield* adapter.readOrderReference(target, transactionRef)).toEqual(Option.none());
       }
-      const gopayRef = Schema.decodeUnknownSync(ProviderObjectRefSchema)({ _tag: 'GOPAY_PAYMENT', id: '3000006529' });
+      const gopayRef = yield* Schema.decodeUnknownEffect(ProviderObjectRefSchema)({
+        _tag: 'GOPAY_PAYMENT',
+        id: '3000006529',
+      });
       expect(yield* adapter.readOrderReference(target, gopayRef)).toEqual(Option.none());
       expect(calls).toHaveLength(4);
       expect(calls.every((call) => call.request.headers['authorization'] === expectedAuthorization)).toBe(true);

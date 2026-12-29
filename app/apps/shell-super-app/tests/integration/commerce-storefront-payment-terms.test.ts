@@ -81,7 +81,7 @@ const decoded = Effect.fn(function* decoded<Value, Encoded>(
   schema: Schema.Codec<Value, Encoded>,
 ) {
   yield* expectStatus(world, answer, 200);
-  return Schema.decodeUnknownSync(schema)(answer.text);
+  return yield* Schema.decodeUnknownEffect(schema)(answer.text);
 });
 
 /** The database clock now: never later than the operation time of the command that states it afterwards. */
@@ -458,93 +458,93 @@ const readsRetailTerms = Effect.fn(function* readsRetailTerms(world: World, term
   yield* setsRetailPreference(world, { bearer, cookie }, terms);
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'payment terms on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'reads the signed-in customer’s terms and sets, repeats and clears the Retail preference',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* storefrontPaymentTerms() {
-              const shellLog: string[] = [];
-              yield* captureShellLog(shellLog);
-              const ledger = makeLedger();
-              const composed = yield* makeWorld(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
-                },
-                {
-                  additionalStorefronts: [
-                    { sellingLegalEntityIds: accessCase.companies.slice(0, 1), storefrontAppId: B2B_APP },
-                  ],
-                  paymentTerms: true,
-                  routeDeadlineMillis: 60_000,
-                  unitEnvironment: rememberingEnvironment(ledger),
-                },
-              );
-              const world = recordingWorld(composed, ledger);
-              yield* seedStorefront(accessCase, {
-                allowedChannels: '["B2B"]',
-                appId: B2B_APP,
-                client: world.additionalStorefronts.at(0),
-                tenantId: world.tenantA,
-              });
-              const staffPrincipalId = accessCase.ids.get('member')?.principalId ?? '';
-              const { secret } = yield* world.bindKey(staffPrincipalId, world.tenantA);
-              remember(ledger, 'staff key', secret);
-              yield* accessCase.assignRole({
-                capabilityKeys: [
-                  'commerce.customer-context.customer-payment-terms.change',
-                  'payment.term-catalog.payment-term.create',
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('payment terms on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'reads the signed-in customer’s terms and sets, repeats and clears the Retail preference',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* storefrontPaymentTerms() {
+            const shellLog: string[] = [];
+            yield* captureShellLog(shellLog);
+            const ledger = makeLedger();
+            const composed = yield* makeWorld(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              {
+                additionalStorefronts: [
+                  { sellingLegalEntityIds: accessCase.companies.slice(0, 1), storefrontAppId: B2B_APP },
                 ],
-                legalEntityId: world.companyA,
-                persona: 'member',
-              });
-              const counterparties = yield* seedCounterparties(world, staffPrincipalId);
-              const terms = yield* publishTerms(world, secret, counterparties.held);
-              const client = world.additionalStorefronts.at(0) ?? world.storefront;
-              const session = {
-                bearer: yield* world.accessToken(client),
-                cookie: yield* signIn(world, counterparties.representative.email),
-              };
-              remember(ledger, 'customer e-mail', counterparties.representative.email);
-              yield* readsCounterpartyTerms(world, session, counterparties, terms);
-              yield* readsRetailTerms(world, terms);
-              const correlationId = yield* followedCorrelationId('terms');
-              const path = counterpartyPath(counterparties.held, counterparties.held);
-              yield* expectStatus(
-                world,
-                yield* world.storefrontCall({ ...session, channel: 'B2B', correlationId, path }),
-                200,
-              );
-              const logs = yield* logsOf(world, shellLog);
-              expectServedReads(logs, correlationId, [
-                { readKey: 'commerce.storefront-registry.api.current-storefront-application', unit: registry },
-                {
-                  readKey: 'commerce.customer-context.api.customer-payment-term-entitlement-read',
-                  unit: customerContext,
-                },
-                { readKey: 'payment.term-catalog.api.current-payment-terms', unit: paymentTermCatalog },
-              ]);
-              keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, paymentTermCatalog, 'shell']);
+                paymentTerms: true,
+                routeDeadlineMillis: 60_000,
+                unitEnvironment: rememberingEnvironment(ledger),
+              },
+            );
+            const world = recordingWorld(composed, ledger);
+            yield* seedStorefront(accessCase, {
+              allowedChannels: '["B2B"]',
+              appId: B2B_APP,
+              client: world.additionalStorefronts.at(0),
+              tenantId: world.tenantA,
+            });
+            const staffPrincipalId = accessCase.ids.get('member')?.principalId ?? '';
+            const { secret } = yield* world.bindKey(staffPrincipalId, world.tenantA);
+            remember(ledger, 'staff key', secret);
+            yield* accessCase.assignRole({
+              capabilityKeys: [
+                'commerce.customer-context.customer-payment-terms.change',
+                'payment.term-catalog.payment-term.create',
+              ],
+              legalEntityId: world.companyA,
+              persona: 'member',
+            });
+            const counterparties = yield* seedCounterparties(world, staffPrincipalId);
+            const terms = yield* publishTerms(world, secret, counterparties.held);
+            const client = world.additionalStorefronts.at(0) ?? world.storefront;
+            const session = {
+              bearer: yield* world.accessToken(client),
+              cookie: yield* signIn(world, counterparties.representative.email),
+            };
+            remember(ledger, 'customer e-mail', counterparties.representative.email);
+            yield* readsCounterpartyTerms(world, session, counterparties, terms);
+            yield* readsRetailTerms(world, terms);
+            const correlationId = yield* followedCorrelationId('terms');
+            const path = counterpartyPath(counterparties.held, counterparties.held);
+            yield* expectStatus(
+              world,
+              yield* world.storefrontCall({ ...session, channel: 'B2B', correlationId, path }),
+              200,
+            );
+            const logs = yield* logsOf(world, shellLog);
+            expectServedReads(logs, correlationId, [
+              { readKey: 'commerce.storefront-registry.api.current-storefront-application', unit: registry },
+              {
+                readKey: 'commerce.customer-context.api.customer-payment-term-entitlement-read',
+                unit: customerContext,
+              },
+              { readKey: 'payment.term-catalog.api.current-payment-terms', unit: paymentTermCatalog },
+            ]);
+            keepsSecretsOutOfLogs(ledger, logs, [edge, registry, customerContext, paymentTermCatalog, 'shell']);
 
-              // The catalog is gone: terms it named just before are not served from anywhere else.
-              yield* world.processes.get(paymentTermCatalog)?.child.kill().pipe(Effect.orDie) ?? Effect.void;
-              const gone = yield* world.storefrontCall({ ...session, channel: 'B2B', path });
-              yield* expectProblem(world, gone, 503, 'CUSTOMER_DATA_UNAVAILABLE');
-              expect(gone.text).not.toContain(terms.netId);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+            // The catalog is gone: terms it named just before are not served from anywhere else.
+            yield* world.processes.get(paymentTermCatalog)?.child.kill().pipe(Effect.orDie) ?? Effect.void;
+            const gone = yield* world.storefrontCall({ ...session, channel: 'B2B', path });
+            yield* expectProblem(world, gone, 503, 'CUSTOMER_DATA_UNAVAILABLE');
+            expect(gone.text).not.toContain(terms.netId);
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});

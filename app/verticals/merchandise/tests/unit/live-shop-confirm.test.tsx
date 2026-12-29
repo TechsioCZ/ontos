@@ -106,6 +106,7 @@ const bulkBar = (onSetActive: (active: boolean) => void) => (
 
 it.live('bulk activation requires confirmation', () =>
   Effect.gen(function* activate() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const calls: boolean[] = [];
     yield* mountInRoute(
@@ -117,11 +118,12 @@ it.live('bulk activation requires confirmation', () =>
     expect(calls).toEqual([]);
     yield* click(byTestId('live-shop-confirm'));
     expect(calls).toEqual([true]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('cancelling bulk deactivation changes nothing', () =>
   Effect.gen(function* deactivate() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const calls: boolean[] = [];
     yield* mountInRoute(
@@ -135,11 +137,12 @@ it.live('cancelling bulk deactivation changes nothing', () =>
     yield* click(button(copy.deactivate));
     yield* click(byTestId('live-shop-confirm'));
     expect(calls).toEqual([false]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('archiving a product asks first and runs once after the confirmation', () =>
   Effect.gen(function* archive() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const archived: string[] = [];
     // The section is part of the "E-shop a obrázky" tab's form, which holds the typed reason.
@@ -169,5 +172,5 @@ it.live('archiving a product asks first and runs once after the confirmation', (
       expectedRevision: 4,
     });
     expect(archived).toEqual(['archived']);
-  }).pipe(Effect.provide(network)),
+  }),
 );

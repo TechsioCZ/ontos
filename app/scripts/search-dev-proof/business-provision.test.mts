@@ -1,4 +1,4 @@
-import { Effect, Redacted, Result } from 'effect';
+import { Context, Layer, Effect, Redacted, Result } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import { signInPerson } from './portal.mts';
@@ -64,18 +64,17 @@ const exercise = (mode: string) =>
         tenantId: authority.tenantId,
       });
     };
+    const transport = Context.add(yield* Layer.build(FetchHttpClient.layer), FetchHttpClient.Fetch, send);
     const result = yield* resolveBusinessPeople(authority, [person(1), person(2), person(3)], id(2), id(3)).pipe(
       Effect.result,
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provideService(FetchHttpClient.Fetch, send),
+      Effect.provideContext(transport),
     );
     if (mode === 'rebound' || mode === 'same') {
       const { buyerA } = Result.getOrThrow(result);
       index = 1;
       const verified = yield* signInPerson(portal, person(2)).pipe(
         Effect.flatMap((login) => verifyBusinessBuyer(authority, buyerA, login)),
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, send),
+        Effect.provideContext(transport),
       );
       expect(verified).toBe(mode === 'same');
     }

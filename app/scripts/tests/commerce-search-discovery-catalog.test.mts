@@ -6,7 +6,7 @@ import {
   CreateProductUnitResultSchema,
 } from '../../verticals/catalog/shared/actions/create-product-unit.ts';
 import { CreateVariantPayloadSchema } from '../../verticals/catalog/shared/actions/create-variant.ts';
-import { DateTime, Effect, Predicate, Redacted, Result, Schema } from 'effect';
+import { DateTime, Effect, Layer, Predicate, Redacted, Result, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -177,16 +177,19 @@ const exerciseSeed = <A,>(
     return receipt === undefined ? new Response(null, { status: 404 }) : Response.json(receipt[1]);
   };
   let signatures = 0;
-  const seed = run({
-    compositionRevision,
-    ownerBaseUrl,
-    signBuyer: (audience: string, legalEntity: boolean) =>
-      Effect.sync(() => {
-        signatures += 1;
-        return Redacted.make(`Bearer ${audience}-${legalEntity ? 'seller' : 'tenant'}-${signatures}`);
-      }),
-    tenantId,
-  }).pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, send));
+  const seed = Effect.gen(function* catalogRequest() {
+    const services = yield* Layer.build(discoveryOwnerActionLayer);
+    return yield* run({
+      compositionRevision,
+      ownerBaseUrl,
+      signBuyer: (audience: string, legalEntity: boolean) =>
+        Effect.sync(() => {
+          signatures += 1;
+          return Redacted.make(`Bearer ${audience}-${legalEntity ? 'seller' : 'tenant'}-${signatures}`);
+        }),
+      tenantId,
+    }).pipe(Effect.provideContext(services), Effect.provideService(FetchHttpClient.Fetch, send));
+  });
   return { calls, seed };
 };
 
@@ -1555,16 +1558,19 @@ const exercisePackage = (fault?: string) => {
     }
     return Response.json({ changes: fault === 'partial' ? changes.slice(1) : changes });
   };
-  const seed = seedDiscoveryPackage(
-    {
-      compositionRevision,
-      ownerBaseUrl,
-      signBuyer: () => Effect.succeed(Redacted.make('Bearer catalog-tenant')),
-      tenantId,
-    },
-    permittedSources,
-    packageUnit,
-  ).pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, send));
+  const seed = Effect.gen(function* catalogRequest() {
+    const services = yield* Layer.build(discoveryOwnerActionLayer);
+    return yield* seedDiscoveryPackage(
+      {
+        compositionRevision,
+        ownerBaseUrl,
+        signBuyer: () => Effect.succeed(Redacted.make('Bearer catalog-tenant')),
+        tenantId,
+      },
+      permittedSources,
+      packageUnit,
+    ).pipe(Effect.provideContext(services), Effect.provideService(FetchHttpClient.Fetch, send));
+  });
   return { calls, seed };
 };
 

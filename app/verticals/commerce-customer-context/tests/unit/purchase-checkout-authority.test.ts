@@ -1,7 +1,7 @@
-import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { ConfigProvider, Effect, Layer, Option, Schema } from 'effect';
-import { Base64 } from 'effect/encoding';
-import { TestClock } from 'effect/testing';
+import { purchasingContextAt } from '../support/storefront-purchasing-context.fixture.ts';
+
+import { Effect, Option, Schema } from 'effect';
+
 import { describe, expect, it } from 'effect-rstest';
 import { PurchasePurposeContextEvidenceSchema } from '@app/commerce-customer-context-contracts/domain/purchase-purpose-context';
 import type {
@@ -38,14 +38,7 @@ const BUYER = '60000000-0000-4000-8000-000000000001';
 const SESSION_ID = '70000000-0000-4000-8000-000000000001';
 const DIGEST = 'a'.repeat(64);
 
-const platform = Layer.mergeAll(
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 7)),
-    }),
-  ),
-  nodeCryptoLayer,
-);
+const setup = purchasingContextAt(NOW, 7);
 
 const RETAIL_READ = 'retail.cart.read';
 const RETAIL_PREPARE = 'retail.cart.prepare';
@@ -164,140 +157,169 @@ const code = (outcome: { readonly _tag: string }) =>
 
 describe('Checkout authority of a READ purchase-purpose context (E33 #2111–#2115)', () => {
   it.effect('states READ, PREPARE or SUBMIT for a Retail Customer from read, prepare and submit together', () =>
-    Effect.gen(function* retailLevels() {
-      yield* TestClock.setTime(NOW);
-      const { facts, grantRetail, rights } = makeRights();
-      const authority = authorityOf(rights);
-      grantRetail('profile-1', RETAIL_READ);
-      expect(evidenceOf(yield* authority.issue(retailRequest()))?.checkoutAuthority).toBe('READ');
-      // A submit grant without prepare gives no more than read.
-      grantRetail('profile-1', RETAIL_SUBMIT);
-      expect(evidenceOf(yield* authority.issue(retailRequest()))?.checkoutAuthority).toBe('READ');
-      grantRetail('profile-1', RETAIL_PREPARE);
-      const issued = yield* authority.issue(retailRequest());
-      expect(evidenceOf(issued)?.checkoutAuthority).toBe('SUBMIT');
-      expect(evidenceOf(issued)?.subjectAuthority).toStrictEqual({
-        kind: 'PROFILE',
-        permission: RETAIL_READ,
-        principalId: BUYER,
-        subjectResourceId: 'profile-1',
-      });
-      facts.retail.delete(`${BUYER}|profile-1|${RETAIL_SUBMIT}`);
-      expect(evidenceOf(yield* authority.issue(retailRequest()))?.checkoutAuthority).toBe('PREPARE');
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* retailLevels() {
+          const { facts, grantRetail, rights } = makeRights();
+          const authority = authorityOf(rights);
+          grantRetail('profile-1', RETAIL_READ);
+          expect(evidenceOf(yield* authority.issue(retailRequest()))?.checkoutAuthority).toBe('READ');
+          // A submit grant without prepare gives no more than read.
+          grantRetail('profile-1', RETAIL_SUBMIT);
+          expect(evidenceOf(yield* authority.issue(retailRequest()))?.checkoutAuthority).toBe('READ');
+          grantRetail('profile-1', RETAIL_PREPARE);
+          const issued = yield* authority.issue(retailRequest());
+          expect(evidenceOf(issued)?.checkoutAuthority).toBe('SUBMIT');
+          expect(evidenceOf(issued)?.subjectAuthority).toStrictEqual({
+            kind: 'PROFILE',
+            permission: RETAIL_READ,
+            principalId: BUYER,
+            subjectResourceId: 'profile-1',
+          });
+          facts.retail.delete(`${BUYER}|profile-1|${RETAIL_SUBMIT}`);
+          expect(evidenceOf(yield* authority.issue(retailRequest()))?.checkoutAuthority).toBe('PREPARE');
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('lowers the authority of an issued context at the next verification when a grant is revoked', () =>
-    Effect.gen(function* revocation() {
-      yield* TestClock.setTime(NOW);
-      const { facts, grantRetail, rights } = makeRights();
-      const authority = authorityOf(rights);
-      grantRetail('profile-1', RETAIL_READ, RETAIL_PREPARE, RETAIL_SUBMIT);
-      const contextRef = refOf(yield* authority.issue(retailRequest()));
-      expect(contextRef).not.toBe('');
-      const verify = () => authority.verify({ contextRef, request: retailRequest() });
-      expect(evidenceOf(yield* verify())?.checkoutAuthority).toBe('SUBMIT');
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* revocation() {
+          const { facts, grantRetail, rights } = makeRights();
+          const authority = authorityOf(rights);
+          grantRetail('profile-1', RETAIL_READ, RETAIL_PREPARE, RETAIL_SUBMIT);
+          const contextRef = refOf(yield* authority.issue(retailRequest()));
+          expect(contextRef).not.toBe('');
+          const verify = () => authority.verify({ contextRef, request: retailRequest() });
+          expect(evidenceOf(yield* verify())?.checkoutAuthority).toBe('SUBMIT');
 
-      // Only submit revoked: read and prepare stay usable, submit does not (#2113 F6).
-      facts.retail.delete(`${BUYER}|profile-1|${RETAIL_SUBMIT}`);
-      expect(evidenceOf(yield* verify())?.checkoutAuthority).toBe('PREPARE');
-      facts.retail.delete(`${BUYER}|profile-1|${RETAIL_PREPARE}`);
-      expect(evidenceOf(yield* verify())?.checkoutAuthority).toBe('READ');
-      facts.retail.delete(`${BUYER}|profile-1|${RETAIL_READ}`);
-      expect(code(yield* verify())).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:PERMISSION_NOT_HELD');
+          // Only submit revoked: read and prepare stay usable, submit does not (#2113 F6).
+          facts.retail.delete(`${BUYER}|profile-1|${RETAIL_SUBMIT}`);
+          expect(evidenceOf(yield* verify())?.checkoutAuthority).toBe('PREPARE');
+          facts.retail.delete(`${BUYER}|profile-1|${RETAIL_PREPARE}`);
+          expect(evidenceOf(yield* verify())?.checkoutAuthority).toBe('READ');
+          facts.retail.delete(`${BUYER}|profile-1|${RETAIL_READ}`);
+          expect(code(yield* verify())).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:PERMISSION_NOT_HELD');
 
-      // The whole Binding revoked: no Checkout authority, never a fallback to a Guest.
-      grantRetail('profile-1', RETAIL_READ, RETAIL_PREPARE, RETAIL_SUBMIT);
-      facts.retail.set(`${BUYER}|profile-1|${RETAIL_SUBMIT}`, 'PROFILE_NOT_CURRENT');
-      expect(code(yield* verify())).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:PROFILE_NOT_CURRENT');
-    }).pipe(Effect.provide(platform)),
+          // The whole Binding revoked: no Checkout authority, never a fallback to a Guest.
+          grantRetail('profile-1', RETAIL_READ, RETAIL_PREPARE, RETAIL_SUBMIT);
+          facts.retail.set(`${BUYER}|profile-1|${RETAIL_SUBMIT}`, 'PROFILE_NOT_CURRENT');
+          expect(code(yield* verify())).toBe('PURCHASE_CONTEXT_NOT_AUTHORIZED:PROFILE_NOT_CURRENT');
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('reads the rights of the exact profile: a grant of another profile is never borrowed', () =>
-    Effect.gen(function* exactProfile() {
-      yield* TestClock.setTime(NOW);
-      const { grantRetail, rights } = makeRights();
-      const authority = authorityOf(rights);
-      grantRetail('profile-1', RETAIL_READ);
-      grantRetail('profile-2', RETAIL_READ, RETAIL_PREPARE, RETAIL_SUBMIT);
-      expect(evidenceOf(yield* authority.issue(retailRequest('READ', 'profile-1')))?.checkoutAuthority).toBe('READ');
-      expect(evidenceOf(yield* authority.issue(retailRequest('READ', 'profile-2')))?.checkoutAuthority).toBe('SUBMIT');
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* exactProfile() {
+          const { grantRetail, rights } = makeRights();
+          const authority = authorityOf(rights);
+          grantRetail('profile-1', RETAIL_READ);
+          grantRetail('profile-2', RETAIL_READ, RETAIL_PREPARE, RETAIL_SUBMIT);
+          expect(evidenceOf(yield* authority.issue(retailRequest('READ', 'profile-1')))?.checkoutAuthority).toBe(
+            'READ',
+          );
+          expect(evidenceOf(yield* authority.issue(retailRequest('READ', 'profile-2')))?.checkoutAuthority).toBe(
+            'SUBMIT',
+          );
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('submits for company A only where submit is held; company B, prepare only, stays PREPARE (#2114)', () =>
-    Effect.gen(function* counterparty() {
-      yield* TestClock.setTime(NOW);
-      const { facts, grantCounterparty, rights } = makeRights();
-      const authority = authorityOf(rights);
-      grantCounterparty('company-a', COUNTERPARTY_READ, COUNTERPARTY_PREPARE, COUNTERPARTY_SUBMIT);
-      grantCounterparty('company-b', COUNTERPARTY_READ, COUNTERPARTY_PREPARE);
-      const companyA = yield* authority.issue(counterpartyRequest('company-a'));
-      expect(evidenceOf(companyA)?.checkoutAuthority).toBe('SUBMIT');
-      expect(evidenceOf(yield* authority.issue(counterpartyRequest('company-b')))?.checkoutAuthority).toBe('PREPARE');
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* counterparty() {
+          const { facts, grantCounterparty, rights } = makeRights();
+          const authority = authorityOf(rights);
+          grantCounterparty('company-a', COUNTERPARTY_READ, COUNTERPARTY_PREPARE, COUNTERPARTY_SUBMIT);
+          grantCounterparty('company-b', COUNTERPARTY_READ, COUNTERPARTY_PREPARE);
+          const companyA = yield* authority.issue(counterpartyRequest('company-a'));
+          expect(evidenceOf(companyA)?.checkoutAuthority).toBe('SUBMIT');
+          expect(evidenceOf(yield* authority.issue(counterpartyRequest('company-b')))?.checkoutAuthority).toBe(
+            'PREPARE',
+          );
 
-      // The last usable submit grant for A revoked: the issued context of A no longer submits.
-      facts.counterparty.delete(`${BUYER}|company-a|${COUNTERPARTY_SUBMIT}`);
-      const reverified = yield* authority.verify({
-        contextRef: refOf(companyA),
-        request: counterpartyRequest('company-a'),
-      });
-      expect(evidenceOf(reverified)?.checkoutAuthority).toBe('PREPARE');
-      // The Retail submit code means nothing for a Counterparty.
-      grantCounterparty('company-b', RETAIL_SUBMIT);
-      expect(evidenceOf(yield* authority.issue(counterpartyRequest('company-b')))?.checkoutAuthority).toBe('PREPARE');
-    }).pipe(Effect.provide(platform)),
+          // The last usable submit grant for A revoked: the issued context of A no longer submits.
+          facts.counterparty.delete(`${BUYER}|company-a|${COUNTERPARTY_SUBMIT}`);
+          const reverified = yield* authority.verify({
+            contextRef: refOf(companyA),
+            request: counterpartyRequest('company-a'),
+          });
+          expect(evidenceOf(reverified)?.checkoutAuthority).toBe('PREPARE');
+          // The Retail submit code means nothing for a Counterparty.
+          grantCounterparty('company-b', RETAIL_SUBMIT);
+          expect(evidenceOf(yield* authority.issue(counterpartyRequest('company-b')))?.checkoutAuthority).toBe(
+            'PREPARE',
+          );
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('lets a Guest with verified continuity submit, and ends with its continuity', () =>
-    Effect.gen(function* guest() {
-      yield* TestClock.setTime(NOW);
-      const { facts, rights } = makeRights();
-      const authority = authorityOf(rights);
-      const issued = yield* authority.issue(guestRequest());
-      expect(evidenceOf(issued)?.checkoutAuthority).toBe('SUBMIT');
-      expect(facts.asked).toStrictEqual([]);
-      facts.guestSession = Option.none();
-      expect(code(yield* authority.verify({ contextRef: refOf(issued), request: guestRequest() }))).toBe(
-        'PURCHASE_CONTEXT_NOT_AUTHORIZED:GUEST_CONTINUITY_NOT_CURRENT',
-      );
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* guest() {
+          const { facts, rights } = makeRights();
+          const authority = authorityOf(rights);
+          const issued = yield* authority.issue(guestRequest());
+          expect(evidenceOf(issued)?.checkoutAuthority).toBe('SUBMIT');
+          expect(facts.asked).toStrictEqual([]);
+          facts.guestSession = Option.none();
+          expect(code(yield* authority.verify({ contextRef: refOf(issued), request: guestRequest() }))).toBe(
+            'PURCHASE_CONTEXT_NOT_AUTHORIZED:GUEST_CONTINUITY_NOT_CURRENT',
+          );
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('leaves a PREPARE context as it was: no Checkout authority and no extra owner read', () =>
-    Effect.gen(function* prepareUnchanged() {
-      yield* TestClock.setTime(NOW);
-      const { facts, grantCounterparty, grantRetail, rights } = makeRights();
-      const authority = authorityOf(rights);
-      grantRetail('profile-1', RETAIL_READ, RETAIL_PREPARE, RETAIL_SUBMIT);
-      grantCounterparty('company-a', COUNTERPARTY_READ, COUNTERPARTY_PREPARE, COUNTERPARTY_SUBMIT);
-      const retail = evidenceOf(yield* authority.issue(retailRequest('PREPARE')));
-      expect(retail).toBeDefined();
-      expect(retail !== undefined && 'checkoutAuthority' in retail).toBe(false);
-      expect(facts.asked).toStrictEqual([RETAIL_PREPARE]);
-      const company = evidenceOf(yield* authority.issue(counterpartyRequest('company-a', 'PREPARE')));
-      expect(company !== undefined && 'checkoutAuthority' in company).toBe(false);
-      const guest = evidenceOf(yield* authority.issue(guestRequest('PREPARE')));
-      expect(guest !== undefined && 'checkoutAuthority' in guest).toBe(false);
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* prepareUnchanged() {
+          const { facts, grantCounterparty, grantRetail, rights } = makeRights();
+          const authority = authorityOf(rights);
+          grantRetail('profile-1', RETAIL_READ, RETAIL_PREPARE, RETAIL_SUBMIT);
+          grantCounterparty('company-a', COUNTERPARTY_READ, COUNTERPARTY_PREPARE, COUNTERPARTY_SUBMIT);
+          const retail = evidenceOf(yield* authority.issue(retailRequest('PREPARE')));
+          expect(retail).toBeDefined();
+          expect(retail !== undefined && 'checkoutAuthority' in retail).toBe(false);
+          expect(facts.asked).toStrictEqual([RETAIL_PREPARE]);
+          const company = evidenceOf(yield* authority.issue(counterpartyRequest('company-a', 'PREPARE')));
+          expect(company !== undefined && 'checkoutAuthority' in company).toBe(false);
+          const guest = evidenceOf(yield* authority.issue(guestRequest('PREPARE')));
+          expect(guest !== undefined && 'checkoutAuthority' in guest).toBe(false);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('answers an owner that cannot state prepare or submit as unavailable, never as a lower authority', () =>
-    Effect.gen(function* outage() {
-      yield* TestClock.setTime(NOW);
-      const { facts, grantRetail, rights } = makeRights();
-      const authority = authorityOf(rights);
-      grantRetail('profile-1', RETAIL_READ, RETAIL_PREPARE, RETAIL_SUBMIT);
-      for (const failing of [RETAIL_PREPARE, RETAIL_SUBMIT]) {
-        facts.unavailable.clear();
-        facts.unavailable.add(failing);
-        const outcome = yield* authority.issue(retailRequest());
-        expect(code(outcome)).toBe('PURCHASE_CONTEXT_UNAVAILABLE:OWNER_UNAVAILABLE');
-        expect('retryable' in outcome && outcome.retryable).toBe(true);
-      }
-      facts.unavailable.clear();
-      expect(evidenceOf(yield* authority.issue(retailRequest()))?.checkoutAuthority).toBe('SUBMIT');
-    }).pipe(Effect.provide(platform)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* outage() {
+          const { facts, grantRetail, rights } = makeRights();
+          const authority = authorityOf(rights);
+          grantRetail('profile-1', RETAIL_READ, RETAIL_PREPARE, RETAIL_SUBMIT);
+          for (const failing of [RETAIL_PREPARE, RETAIL_SUBMIT]) {
+            facts.unavailable.clear();
+            facts.unavailable.add(failing);
+            const outcome = yield* authority.issue(retailRequest());
+            expect(code(outcome)).toBe('PURCHASE_CONTEXT_UNAVAILABLE:OWNER_UNAVAILABLE');
+            expect('retryable' in outcome && outcome.retryable).toBe(true);
+          }
+          facts.unavailable.clear();
+          expect(evidenceOf(yield* authority.issue(retailRequest()))?.checkoutAuthority).toBe('SUBMIT');
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 });
 

@@ -12,12 +12,7 @@ import {
   DATABASE_POOLS,
   CoreDatabasePool,
 } from '@app/core-runtime';
-import type {
-  ActionRuntimeService,
-  ActiveApplicationCompositionSnapshot,
-  DatabaseIdentityEnrollmentContext,
-  ReadRuntimeService,
-} from '@app/core-runtime';
+import type { ActionRuntimeService, ActiveApplicationCompositionSnapshot, ReadRuntimeService } from '@app/core-runtime';
 import {
   compositionFixtureContentDigest,
   makeApplicationCompositionSnapshotFixture,
@@ -28,7 +23,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import type { PgClient } from '@effect/sql-pg';
 import { Context, Effect, Layer, Match, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -106,15 +101,6 @@ const MERCHANT_IDENTITIES = {
   GOPAY: '{"_tag":"GOPAY","goid":"8123456789"}',
   STRIPE: '{"_tag":"STRIPE","accountId":"acct_1TestAccount"}',
 } as const satisfies Record<Family, string>;
-
-const native = <A, E>(
-  effect: Effect.Effect<A, E, DatabaseIdentityEnrollmentContext | SecureRandom.SecureRandom | Scope.Scope>,
-) =>
-  Effect.scoped(effect).pipe(
-    Effect.provide(
-      Layer.mergeAll(NodeCrypto.layer, makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))),
-    ),
-  );
 
 const nativeDatabase = Effect.gen(function* driverNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -394,11 +380,13 @@ const makeDriver = Effect.fn('DriverNative.driver')(function* makeDriver(
 ) {
   const principals = new Map(scopes.map((scope) => [scope.tenantId, scope]));
   const dueSource = yield* ownedDueSource(prefix);
-  const fakeKey = Redacted.make(Schema.decodeUnknownSync(PaymentReconciliationApiKeySchema)('fake-native-driver-key'));
-  const layer = Layer.mergeAll(
-    Layer.succeed(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(approvedSnapshot)),
-    Layer.succeed(GatewayReconciliationDueSource, dueSource),
-    Layer.succeed(
+  const fakeKey = Redacted.make(
+    yield* Schema.decodeUnknownEffect(PaymentReconciliationApiKeySchema)('fake-native-driver-key'),
+  );
+  const services = Context.mergeAll(
+    Context.make(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(approvedSnapshot)),
+    Context.make(GatewayReconciliationDueSource, dueSource),
+    Context.make(
       ReconciliationCredentials,
       ReconciliationCredentials.of({
         load: Effect.succeed({
@@ -407,7 +395,7 @@ const makeDriver = Effect.fn('DriverNative.driver')(function* makeDriver(
         }),
       }),
     ),
-    Layer.succeed(
+    Context.make(
       GatewayReconciliationInvoker,
       GatewayReconciliationInvoker.of({
         request: (row: GatewayReconciliationDueRow) => {
@@ -430,7 +418,7 @@ const makeDriver = Effect.fn('DriverNative.driver')(function* makeDriver(
       }),
     ),
   );
-  return yield* makeGatewayReconciliationSweep(DEPLOYMENT).pipe(Effect.provide(layer));
+  return yield* makeGatewayReconciliationSweep(DEPLOYMENT).pipe(Effect.provideContext(services));
 });
 
 const recoveryCount = (admin: PgClient.PgClient, operationId: string) =>
@@ -463,42 +451,44 @@ const debtOperations = (runtimes: Runtimes, scope: PaymentTestScope) =>
 
 const prefixOf = () => randomUUID().slice(0, 8);
 
-it.live('#1158 two concurrent driver ticks over the same debt create exactly one recovery and one Outbox message', () =>
-  native(
-    Effect.gen(function* concurrentDrivers() {
-      yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
-      const { admin, native: database } = yield* nativeDatabase;
-      const runtimes = yield* makeRuntimes(database);
-      const prefix = prefixOf();
-      const scope = yield* tenantIn(database, prefix, 'active');
-      const families = ['STRIPE', 'STRIPE', 'GOPAY'] as const;
-      const bindings = yield* bindingsOf(database, scope, families);
-      const debts = yield* Effect.forEach(
-        families,
-        (family) => unknownCollect(database, runtimes, scope, bindings.get(family)),
-        { concurrency: 1 },
-      );
-      const first = yield* makeDriver(runtimes, [scope], prefix);
-      const second = yield* makeDriver(runtimes, [scope], prefix);
+it.layer(Layer.mergeAll(NodeCrypto.layer, makeDatabaseIdentityEnrollmentLive(defineDatabaseIdentityEnrollment([]))), {
+  excludeTestServices: true,
+})((suite) => {
+  suite.effect(
+    '#1158 two concurrent driver ticks over the same debt create exactly one recovery and one Outbox message',
+    () =>
+      Effect.gen(function* concurrentDrivers() {
+        yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
+        const { admin, native: database } = yield* nativeDatabase;
+        const runtimes = yield* makeRuntimes(database);
+        const prefix = prefixOf();
+        const scope = yield* tenantIn(database, prefix, 'active');
+        const families = ['STRIPE', 'STRIPE', 'GOPAY'] as const;
+        const bindings = yield* bindingsOf(database, scope, families);
+        const debts = yield* Effect.forEach(
+          families,
+          (family) => unknownCollect(database, runtimes, scope, bindings.get(family)),
+          { concurrency: 1 },
+        );
+        const first = yield* makeDriver(runtimes, [scope], prefix);
+        const second = yield* makeDriver(runtimes, [scope], prefix);
 
-      const [one, two] = yield* Effect.all([first.sweep, second.sweep], { concurrency: 2 });
-      expect(one.listed + two.listed).toBe(6);
-      for (const debt of debts) {
-        expect(yield* recoveryCount(admin, debt.operationId)).toBe(1);
-        expect(yield* recoveryMessages(admin, debt.operationId)).toBe(1);
-      }
-      // The committed round now waits for its backoff: a third tick lists nothing and requests nothing.
-      const third = yield* first.sweep;
-      expect([third.listed, third.requested]).toEqual([0, 0]);
-      for (const debt of debts) {
-        expect(yield* recoveryCount(admin, debt.operationId)).toBe(1);
-      }
-    }),
-  ),
-);
+        const [one, two] = yield* Effect.all([first.sweep, second.sweep], { concurrency: 2 });
+        expect(one.listed + two.listed).toBe(6);
+        for (const debt of debts) {
+          expect(yield* recoveryCount(admin, debt.operationId)).toBe(1);
+          expect(yield* recoveryMessages(admin, debt.operationId)).toBe(1);
+        }
+        // The committed round now waits for its backoff: a third tick lists nothing and requests nothing.
+        const third = yield* first.sweep;
+        expect([third.listed, third.requested]).toEqual([0, 0]);
+        for (const debt of debts) {
+          expect(yield* recoveryCount(admin, debt.operationId)).toBe(1);
+        }
+      }),
+  );
 
-it.live('#1153 a read-only Payment module gets no recovery, and its debt Read still lists the operation', () =>
-  native(
+  suite.effect('#1153 a read-only Payment module gets no recovery, and its debt Read still lists the operation', () =>
     Effect.gen(function* readOnlyModule() {
       yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
       const { admin, native: database } = yield* nativeDatabase;
@@ -520,11 +510,9 @@ it.live('#1153 a read-only Payment module gets no recovery, and its debt Read st
       const next = yield* sweep;
       expect([next.requested, next.skipped, next.deferred]).toEqual([0, 0, 1]);
     }),
-  ),
-);
+  );
 
-it.live('#1158 an operation out of rounds is no longer listed, and its debt Read still lists it', () =>
-  native(
+  suite.effect('#1158 an operation out of rounds is no longer listed, and its debt Read still lists it', () =>
     Effect.gen(function* roundsExhausted() {
       yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
       const { admin, native: database } = yield* nativeDatabase;
@@ -548,11 +536,9 @@ it.live('#1158 an operation out of rounds is no longer listed, and its debt Read
       expect(yield* recoveryCount(admin, debt.operationId)).toBe(24);
       expect(yield* debtOperations(runtimes, scope)).toContain(debt.operationId);
     }),
-  ),
-);
+  );
 
-it.live('#1158 H1094-01=A an unavailable GoPay path does not stop Stripe rows of the same Tenant', () =>
-  native(
+  suite.effect('#1158 H1094-01=A an unavailable GoPay path does not stop Stripe rows of the same Tenant', () =>
     Effect.gen(function* providerIsolation() {
       yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
       const { admin, native: database } = yield* nativeDatabase;
@@ -577,11 +563,9 @@ it.live('#1158 H1094-01=A an unavailable GoPay path does not stop Stripe rows of
         expect(listed).toContain(debt.operationId);
       }
     }),
-  ),
-);
+  );
 
-it.live('#1157 the tick purges payer contacts older than 48 hours and keeps younger ones', () =>
-  native(
+  suite.effect('#1157 the tick purges payer contacts older than 48 hours and keeps younger ones', () =>
     Effect.gen(function* payerContactPurge() {
       yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
       const { admin, native: database } = yield* nativeDatabase;
@@ -620,5 +604,5 @@ it.live('#1157 the tick purges payer contacts older than 48 hours and keeps youn
       );
       expect(remaining.map((row) => row.operation_id)).toEqual([recent?.operationId]);
     }),
-  ),
-);
+  );
+});

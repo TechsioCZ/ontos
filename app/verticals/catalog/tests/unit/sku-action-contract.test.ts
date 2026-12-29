@@ -84,12 +84,12 @@ describe('governed SKU Action contracts', () => {
   it.effect('captures each decoded SKU success under its exact Action identity', () =>
     Effect.gen(function* capturesSkuResults() {
       const scope = {
-        ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
           authContextRef: 'job:sku-snapshot-test:run:1',
           authMethod: 'system',
           principalId: '00000000-0000-4000-8000-000000000002',
           tenantId,
-        }),
+        })),
         correlationId: 'sku-snapshot-test',
       };
       const rows: (typeof catalogResultSnapshots.$inferInsert)[] = [];
@@ -132,12 +132,12 @@ describe('governed SKU Action contracts', () => {
   it.effect('fails the decoded-success hook when snapshot persistence fails', () =>
     Effect.gen(function* rejectsFailedCapture() {
       const scope = {
-        ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+        ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
           authContextRef: 'job:sku-snapshot-test:run:2',
           authMethod: 'system',
           principalId: '00000000-0000-4000-8000-000000000002',
           tenantId,
-        }),
+        })),
         correlationId: 'sku-snapshot-failure',
       };
       const transaction = {

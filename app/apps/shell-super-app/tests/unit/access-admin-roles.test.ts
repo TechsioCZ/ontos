@@ -32,7 +32,7 @@ import type { TenantIntentLoaderService } from '@app/core-runtime/access/intent/
 import { TenantIntentLoader } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import type { AccessProjectionWriterService } from '@app/core-runtime/access/intent/projection-writer';
 import { AccessProjectionWriter } from '@app/core-runtime/access/intent/projection-writer';
-import { DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 
 import { expect, it } from 'effect-rstest';
 
@@ -44,7 +44,6 @@ import {
   GetAccessRolePayloadSchema,
   AccessRoleEditPayloadSchema,
 } from '../../shared/access-admin-api.ts';
-import type { AccessAdminRolesBffService } from '../../api/access-admin/roles.ts';
 import { AccessAdminClock } from '../../api/access-admin/clock.ts';
 import {
   AccessAdminRolesBff,
@@ -220,7 +219,7 @@ const unusedStoreCall = () => Effect.die(new FixtureInvalid({ reason: 'this suit
 
 const authenticationRequired = (): AccessAdminProblem => accessAdminAuthenticationRequiredProblem();
 
-const fixture = (input: FixtureInput = {}) => {
+const fixture = Effect.fn(function* fixture(input: FixtureInput = {}) {
   const roles = input.roles ?? [{ headRevision: revision([cell('test.party.read')]), role: role() }];
   const assignments = input.assignments ?? [assignment()];
   const recorded: Recorded = {
@@ -291,23 +290,17 @@ const fixture = (input: FixtureInput = {}) => {
   const session = input.session === 'anonymous' ? Effect.fail(authenticationRequired()) : Effect.succeed(scope);
 
   const sessionPort = { requireTenantContext: () => session };
-  const runtime = Layer.mergeAll(
-    Layer.succeed(AccessAdminSession, sessionPort),
-    Layer.succeed(AccessDecisionGate, gate),
-    Layer.succeed(AccessChangesStore, store),
-    Layer.succeed(TenantIntentLoader, loader),
-    Layer.succeed(AccessProjectionWriter, writer),
-    Layer.succeed(AccessAdminClock, fixedClock),
+  const runtime = Context.mergeAll(
+    Context.make(AccessAdminSession, sessionPort),
+    Context.make(AccessDecisionGate, gate),
+    Context.make(AccessChangesStore, store),
+    Context.make(TenantIntentLoader, loader),
+    Context.make(AccessProjectionWriter, writer),
+    Context.make(AccessAdminClock, fixedClock),
   );
-  const bff: Effect.Effect<AccessAdminRolesBffService> = AccessAdminRolesBff.pipe(
-    Effect.provide(AccessAdminRolesBffLive.pipe(Layer.provide(runtime))),
-  );
-
-  const run = <Value, Failure>(effect: (bff: AccessAdminRolesBffService) => Effect.Effect<Value, Failure>) =>
-    bff.pipe(Effect.flatMap((service) => effect(service)));
-
-  return { bff, recorded, run };
-};
+  const services = yield* Layer.build(AccessAdminRolesBffLive).pipe(Effect.provideContext(runtime));
+  return { bff: Context.get(services, AccessAdminRolesBff), recorded };
+});
 
 const headers = new Headers({ 'idempotency-key': 'key-1' });
 
@@ -345,8 +338,8 @@ const savePayload = (input: {
 
 it.effect('lists the tenant roles with their cells and holder counts, without a selected company', () =>
   Effect.gen(function* listRoles() {
-    const { run } = fixture();
-    const response = yield* run((bff) => bff.list(headers, listPayload()));
+    const { bff } = yield* fixture();
+    const response = yield* bff.list(headers, listPayload());
     expect(response.items).toHaveLength(1);
     expect(response.items[0]?.id).toBe(ROLE);
     expect(response.items[0]?.scope).toBe('tenant');
@@ -358,18 +351,16 @@ it.effect('lists the tenant roles with their cells and holder counts, without a 
 
 it.effect('refuses a denied gate with 403 and an unavailable gate with a retryable 503, never a denial', () =>
   Effect.gen(function* gateOutcomes() {
-    const denied = yield* fixture({ gate: 'DENIED' })
-      .run((bff) => bff.list(headers, listPayload()))
-      .pipe(Effect.flip);
+    const denied = yield* (yield* fixture({ gate: 'DENIED' })).bff.list(headers, listPayload()).pipe(Effect.flip);
     expect(denied.status).toBe(403);
 
-    const unavailable = yield* fixture({ gate: 'UNAVAILABLE' })
-      .run((bff) => bff.list(headers, listPayload()))
+    const unavailable = yield* (yield* fixture({ gate: 'UNAVAILABLE' })).bff
+      .list(headers, listPayload())
       .pipe(Effect.flip);
     expect(unavailable.status).toBe(503);
 
-    const anonymous = yield* fixture({ session: 'anonymous' })
-      .run((bff) => bff.list(headers, listPayload()))
+    const anonymous = yield* (yield* fixture({ session: 'anonymous' })).bff
+      .list(headers, listPayload())
       .pipe(Effect.flip);
     expect(anonymous.status).toBe(401);
   }),
@@ -377,25 +368,25 @@ it.effect('refuses a denied gate with 403 and an unavailable gate with a retryab
 
 it.effect('answers one role with the people it reaches, and refuses an unknown role without naming it', () =>
   Effect.gen(function* roleDetail() {
-    const { run } = fixture();
-    const detail = yield* run((bff) => bff.detail(headers, decode(GetAccessRolePayloadSchema, { roleId: ROLE })));
+    const { bff } = yield* fixture();
+    const detail = yield* bff.detail(headers, decode(GetAccessRolePayloadSchema, { roleId: ROLE }));
     expect(detail.role.id).toBe(ROLE);
     expect(detail.holderCount).toBe(1);
     expect(detail.holders).toHaveLength(1);
     expect(detail.holders[0]?.assignmentIncarnationId).toBe(INCARNATION);
     expect(detail.holders[0]?.roleId).toBe(ROLE);
 
-    const unknown = yield* run((bff) =>
-      bff.detail(headers, decode(GetAccessRolePayloadSchema, { roleId: OTHER_ROLE })),
-    ).pipe(Effect.flip);
+    const unknown = yield* bff
+      .detail(headers, decode(GetAccessRolePayloadSchema, { roleId: OTHER_ROLE }))
+      .pipe(Effect.flip);
     expect(unknown.status).toBe(403);
   }),
 );
 
 it.effect('offers the pinned release with an empty, a full-access and a copy template', () =>
   Effect.gen(function* roleTemplates() {
-    const { run } = fixture();
-    const response = yield* run((bff) => bff.templates(headers, templatesPayload()));
+    const { bff } = yield* fixture();
+    const response = yield* bff.templates(headers, templatesPayload());
     expect(response.catalogSnapshotId).toBe(CATALOG);
     expect(response.entries.map(({ capabilityKey }) => capabilityKey)).toEqual([
       'test.party.read',
@@ -415,9 +406,9 @@ it.effect('offers the pinned release with an empty, a full-access and a copy tem
 
 it.effect('previews an edit with its affected people, the successor cells and a token, before any confirmation', () =>
   Effect.gen(function* previewEdit() {
-    const { run } = fixture();
+    const { bff } = yield* fixture();
     const payload = editPayload({ cells: [cell('test.party.read'), cell('test.invoice.pay')] });
-    const preview = yield* run((bff) => bff.preview(headers, payload));
+    const preview = yield* bff.preview(headers, payload);
     expect(preview.changes).toBe(true);
     expect(preview.cells.map(({ capabilityKey }) => capabilityKey)).toEqual(['test.party.read', 'test.invoice.pay']);
     expect(preview.dangerous.map(({ slot }) => slot)).toEqual(['test.invoice.pay run all']);
@@ -430,22 +421,20 @@ it.effect('previews an edit with its affected people, the successor cells and a 
 
 it.effect('saves the exact previewed cells, writes one fenced revision and answers the new one', () =>
   Effect.gen(function* saveEdit() {
-    const { recorded, run } = fixture();
+    const { bff, recorded } = yield* fixture();
     const cells = [cell('test.party.read'), cell('test.invoice.pay')];
-    const preview = yield* run((bff) => bff.preview(headers, editPayload({ cells })));
+    const preview = yield* bff.preview(headers, editPayload({ cells }));
     const [danger] = preview.dangerous;
     expect(danger).toBeDefined();
-    const saved = yield* run((bff) =>
-      bff.save({
-        headers,
-        idempotencyKey: 'key-1',
-        payload: savePayload({
-          cells,
-          confirmedEffects: [{ effect: String(danger?.effect), slot: String(danger?.slot) }],
-          previewToken: preview.previewToken,
-        }),
+    const saved = yield* bff.save({
+      headers,
+      idempotencyKey: 'key-1',
+      payload: savePayload({
+        cells,
+        confirmedEffects: [{ effect: String(danger?.effect), slot: String(danger?.slot) }],
+        previewToken: preview.previewToken,
       }),
-    );
+    });
     expect(recorded.reconciles).toBe(1);
     expect(recorded.revisions).toHaveLength(1);
     expect(saved.role.revision).toBe(2);
@@ -471,7 +460,7 @@ it.effect('refuses a delegated manager a cell outside their envelope even though
       validFrom: instant(0),
       validUntil: instant(23),
     };
-    const { recorded, run } = fixture({
+    const { bff, recorded } = yield* fixture({
       assignments: [],
       bases: [
         {
@@ -485,10 +474,10 @@ it.effect('refuses a delegated manager a cell outside their envelope even though
       ],
     });
     const cells = [cell('test.party.read'), cell('test.invoice.pay')];
-    const preview = yield* run((bff) => bff.preview(headers, editPayload({ cells })));
+    const preview = yield* bff.preview(headers, editPayload({ cells }));
     const [danger] = preview.dangerous;
-    const refused = yield* run((bff) =>
-      bff.save({
+    const refused = yield* bff
+      .save({
         headers,
         idempotencyKey: 'key-1',
         payload: savePayload({
@@ -496,8 +485,8 @@ it.effect('refuses a delegated manager a cell outside their envelope even though
           confirmedEffects: [{ effect: String(danger?.effect), slot: String(danger?.slot) }],
           previewToken: preview.previewToken,
         }),
-      }),
-    ).pipe(Effect.flip);
+      })
+      .pipe(Effect.flip);
     expect(refused.status).toBe(403);
     expect(refused.detail).toContain('access_changes_delegation_out_of_envelope');
     expect(refused.detail).toContain('test.invoice.pay');
@@ -508,25 +497,25 @@ it.effect('refuses a delegated manager a cell outside their envelope even though
 
 it.effect('refuses a save built on a stale token, a moved revision or a moved release, and writes nothing', () =>
   Effect.gen(function* refuseStaleSave() {
-    const { recorded, run } = fixture();
+    const { bff, recorded } = yield* fixture();
     const cells = [cell('test.party.read'), cell('test.invoice.pay')];
 
-    const staleToken = yield* run((bff) =>
-      bff.save({ headers, idempotencyKey: 'key-1', payload: savePayload({ cells, previewToken: 'c'.repeat(64) }) }),
-    ).pipe(Effect.flip);
+    const staleToken = yield* bff
+      .save({ headers, idempotencyKey: 'key-1', payload: savePayload({ cells, previewToken: 'c'.repeat(64) }) })
+      .pipe(Effect.flip);
     expect(staleToken.status).toBe(409);
 
-    const staleRevision = yield* run((bff) =>
-      bff.save({
+    const staleRevision = yield* bff
+      .save({
         headers,
         idempotencyKey: 'key-1',
         payload: savePayload({ cells, expectedRoleRevisionId: OTHER_ROLE, previewToken: 'c'.repeat(64) }),
-      }),
-    ).pipe(Effect.flip);
+      })
+      .pipe(Effect.flip);
     expect(staleRevision.status).toBe(409);
 
-    const movedRelease = yield* run((bff) =>
-      bff.save({
+    const movedRelease = yield* bff
+      .save({
         headers,
         idempotencyKey: 'key-1',
         payload: decode(SaveAccessRoleEditPayloadSchema, {
@@ -537,8 +526,8 @@ it.effect('refuses a save built on a stale token, a moved revision or a moved re
           previewToken: 'c'.repeat(64),
           roleId: ROLE,
         }),
-      }),
-    ).pipe(Effect.flip);
+      })
+      .pipe(Effect.flip);
     expect(movedRelease.status).toBe(409);
 
     expect(recorded.revisions).toEqual([]);
@@ -548,16 +537,16 @@ it.effect('refuses a save built on a stale token, a moved revision or a moved re
 
 it.effect('refuses a dangerous cell the editor did not confirm, and writes nothing', () =>
   Effect.gen(function* refuseUnconfirmed() {
-    const { recorded, run } = fixture();
+    const { bff, recorded } = yield* fixture();
     const cells = [cell('test.party.read'), cell('test.invoice.pay')];
-    const preview = yield* run((bff) => bff.preview(headers, editPayload({ cells })));
-    const refused = yield* run((bff) =>
-      bff.save({
+    const preview = yield* bff.preview(headers, editPayload({ cells }));
+    const refused = yield* bff
+      .save({
         headers,
         idempotencyKey: 'key-1',
         payload: savePayload({ cells, previewToken: preview.previewToken }),
-      }),
-    ).pipe(Effect.flip);
+      })
+      .pipe(Effect.flip);
     expect(refused.status).toBe(422);
     expect(recorded.revisions).toEqual([]);
   }),
@@ -565,20 +554,18 @@ it.effect('refuses a dangerous cell the editor did not confirm, and writes nothi
 
 it.effect('creates an empty role and refuses any cells at creation, so cells only come through the editor', () =>
   Effect.gen(function* createRole() {
-    const { recorded, run } = fixture();
-    const created = yield* run((bff) =>
-      bff.create({
-        headers,
-        idempotencyKey: 'key-2',
-        payload: decode(CreateAccessRolePayloadSchema, {
-          catalogSnapshotId: CATALOG,
-          cells: [],
-          name: 'Kontrolor',
-          scope: { kind: 'tenant' },
-          templateKey: 'blank',
-        }),
+    const { bff, recorded } = yield* fixture();
+    const created = yield* bff.create({
+      headers,
+      idempotencyKey: 'key-2',
+      payload: decode(CreateAccessRolePayloadSchema, {
+        catalogSnapshotId: CATALOG,
+        cells: [],
+        name: 'Kontrolor',
+        scope: { kind: 'tenant' },
+        templateKey: 'blank',
       }),
-    );
+    });
     expect(created.name).toBe('Kontrolor');
     expect(created.scope).toBe('tenant');
     expect(created.revision).toBe(1);
@@ -586,8 +573,8 @@ it.effect('creates an empty role and refuses any cells at creation, so cells onl
     expect(recorded.creates).toHaveLength(1);
     expect(recorded.reconciles).toBe(1);
 
-    const inflated = yield* run((bff) =>
-      bff.create({
+    const inflated = yield* bff
+      .create({
         headers,
         idempotencyKey: 'key-3',
         payload: decode(CreateAccessRolePayloadSchema, {
@@ -597,12 +584,12 @@ it.effect('creates an empty role and refuses any cells at creation, so cells onl
           scope: { kind: 'tenant' },
           templateKey: 'blank',
         }),
-      }),
-    ).pipe(Effect.flip);
+      })
+      .pipe(Effect.flip);
     expect(inflated.status).toBe(422);
 
-    const unknownTemplate = yield* run((bff) =>
-      bff.create({
+    const unknownTemplate = yield* bff
+      .create({
         headers,
         idempotencyKey: 'key-4',
         payload: decode(CreateAccessRolePayloadSchema, {
@@ -612,12 +599,12 @@ it.effect('creates an empty role and refuses any cells at creation, so cells onl
           scope: { kind: 'tenant' },
           templateKey: 'does-not-exist',
         }),
-      }),
-    ).pipe(Effect.flip);
+      })
+      .pipe(Effect.flip);
     expect(unknownTemplate.status).toBe(422);
 
-    const movedRelease = yield* run((bff) =>
-      bff.create({
+    const movedRelease = yield* bff
+      .create({
         headers,
         idempotencyKey: 'key-5',
         payload: decode(CreateAccessRolePayloadSchema, {
@@ -627,8 +614,8 @@ it.effect('creates an empty role and refuses any cells at creation, so cells onl
           scope: { kind: 'tenant' },
           templateKey: 'blank',
         }),
-      }),
-    ).pipe(Effect.flip);
+      })
+      .pipe(Effect.flip);
     expect(movedRelease.status).toBe(409);
 
     expect(recorded.creates).toHaveLength(1);

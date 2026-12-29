@@ -4,7 +4,7 @@ import {
 } from '@app/communications-contracts/communication-request';
 import { ObservationTenantIdSchema } from '@app/communications-contracts/message-handoff';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
+import { Context, DateTime, Effect, Exit, Layer, Option, Redacted, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -59,8 +59,8 @@ const invokerReturning = (rows: readonly { readonly result: unknown }[]) => ({ i
 const snapshotOf = (invoker: Parameters<typeof languagePolicyPortOverRoutines>[0]) =>
   readLanguagePolicySnapshot(languagePolicyPortOverRoutines(invoker));
 
-describe('Language mode snapshot over its routine (own sub-transaction)', () => {
-  it.effect('reads an own choice, a proven absence and an unreadable setting as three different facts', () =>
+it.layer(NodeCrypto.layer)('Language mode snapshot over its routine (own sub-transaction)', (suite) => {
+  suite.effect('reads an own choice, a proven absence and an unreadable setting as three different facts', () =>
     Effect.gen(function* snapshots() {
       const own = yield* snapshotOf(
         invokerReturning([
@@ -89,7 +89,7 @@ describe('Language mode snapshot over its routine (own sub-transaction)', () => 
     }),
   );
 
-  it.effect('is read-only: it refuses to append a version', () =>
+  suite.effect('is read-only: it refuses to append a version', () =>
     Effect.gen(function* readOnly() {
       const port = languagePolicyPortOverRoutines(failingInvoker);
       const exit = yield* Effect.exit(
@@ -99,14 +99,25 @@ describe('Language mode snapshot over its routine (own sub-transaction)', () => 
           principalId: '00000000-0000-4000-8000-0000000000b1',
           setAt: DateTime.makeUnsafe('2026-11-19T10:00:00Z'),
         }),
-      ).pipe(Effect.provide(NodeCrypto.layer));
+      );
       expect(Exit.isFailure(exit)).toBe(true);
     }),
   );
 });
 
-describe('The production composition fails closed (#1401)', () => {
-  it.effect('approves only the three Portal Auth types, so every other purpose is an unknown purpose', () =>
+it.layer(
+  Layer.mergeAll(
+    NodeCrypto.layer,
+    FetchHttpClient.layer,
+    productionCatalogLayer,
+    unavailableSourceOccurrenceAuthorityLayer,
+    sourceDeclaredProcessingScopeLayer,
+    notEstablishedRecipientLanguageLayer,
+    unavailableRecipientCurrentGateLayer({ checkTimeout: '1 second' }),
+    unavailableProcessingEligibilityGateLayer({ checkTimeout: '1 second' }),
+  ),
+)('The production composition fails closed (#1401)', (suite) => {
+  suite.effect('approves only the three Portal Auth types, so every other purpose is an unknown purpose', () =>
     Effect.gen(function* emptyCatalog() {
       const catalog = yield* MessageTypeCatalog;
       const evaluator = yield* CommunicationDecisionService;
@@ -122,10 +133,10 @@ describe('The production composition fails closed (#1401)', () => {
         },
       });
       expect(decision.outcome).toMatchObject({ reason: 'UNKNOWN_PURPOSE' });
-    }).pipe(Effect.provide(productionCatalogLayer)),
+    }),
   );
 
-  it.effect(
+  suite.effect(
     'has no source facts, no Privacy scope declaration and no trusted language: each says so and allows nothing',
     () =>
       Effect.gen(function* unavailableOwners() {
@@ -148,55 +159,42 @@ describe('The production composition fails closed (#1401)', () => {
         expect(scope).toBe('NO_DECLARATION');
         const language = yield* (yield* RecipientLanguageAuthority).languageOf(binding('original-recipient', 'r-1'));
         expect(language).toEqual({ kind: 'not-established' });
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            unavailableSourceOccurrenceAuthorityLayer,
-            sourceDeclaredProcessingScopeLayer,
-            notEstablishedRecipientLanguageLayer,
-          ),
-        ),
-      ),
+      }),
   );
 
-  it.effect('has gates that deny by default: the recipient and the Privacy owner are unavailable, never allowed', () =>
-    Effect.gen(function* gates() {
-      const type = fixtureType();
-      const [evaluated] = yield* assessRecipients({
-        bindings: [binding('original-recipient', 'r-1')],
-        request: fixtureRequest(),
-        scope: fixtureScope(),
-        type,
-      });
-      expect(
-        RecipientAssessment.$is('SourceUnavailable')(
-          evaluated?.assessment ??
-            RecipientAssessment.RecipientUnresolved({
-              reason: 'ORIGINAL_CONTACT_NOT_EVIDENCED',
-              subject: { binding: binding('x', 'y'), slotKey: AudienceSlotKeySchema.make('primary') },
-            }),
-        ),
-      ).toBe(true);
-      const query: ProcessingEligibilityQuery = {
-        occurrence: fixtureRequest().occurrence,
-        recipient: {
-          recipientRef: binding('original-recipient', 'r-1').recipientRef,
-          role: RecipientRoleSchema.make('original-recipient'),
-        },
-        scope: processingScope('r-1'),
-        sourceModule: fixtureRequest().source.moduleKey,
-        tenantId: fixtureRequest().tenantId,
-        typeId: MessageTypeIdSchema.make('fixture.single-message'),
-      };
-      expect(PrivacyAssessment.$is('Unavailable')(yield* assessPrivacyEligibility(query))).toBe(true);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          unavailableRecipientCurrentGateLayer({ checkTimeout: '1 second' }),
-          unavailableProcessingEligibilityGateLayer({ checkTimeout: '1 second' }),
-        ),
-      ),
-    ),
+  suite.effect(
+    'has gates that deny by default: the recipient and the Privacy owner are unavailable, never allowed',
+    () =>
+      Effect.gen(function* gates() {
+        const type = fixtureType();
+        const [evaluated] = yield* assessRecipients({
+          bindings: [binding('original-recipient', 'r-1')],
+          request: fixtureRequest(),
+          scope: fixtureScope(),
+          type,
+        });
+        expect(
+          RecipientAssessment.$is('SourceUnavailable')(
+            evaluated?.assessment ??
+              RecipientAssessment.RecipientUnresolved({
+                reason: 'ORIGINAL_CONTACT_NOT_EVIDENCED',
+                subject: { binding: binding('x', 'y'), slotKey: AudienceSlotKeySchema.make('primary') },
+              }),
+          ),
+        ).toBe(true);
+        const query: ProcessingEligibilityQuery = {
+          occurrence: fixtureRequest().occurrence,
+          recipient: {
+            recipientRef: binding('original-recipient', 'r-1').recipientRef,
+            role: RecipientRoleSchema.make('original-recipient'),
+          },
+          scope: processingScope('r-1'),
+          sourceModule: fixtureRequest().source.moduleKey,
+          tenantId: fixtureRequest().tenantId,
+          typeId: MessageTypeIdSchema.make('fixture.single-message'),
+        };
+        expect(PrivacyAssessment.$is('Unavailable')(yield* assessPrivacyEligibility(query))).toBe(true);
+      }),
   );
 
   for (const [name, composition] of [
@@ -204,9 +202,9 @@ describe('The production composition fails closed (#1401)', () => {
     // [#1619] the production worker is composed with the real adapter, which finds no provider variable here
     ['what the production worker is composed with', communicationsWorkerOwnerPortsLive],
   ] as const) {
-    it.effect(`the handoff port of ${name} answers that nothing was submitted, never "accepted"`, () =>
+    suite.effect(`the handoff port of ${name} answers that nothing was submitted, never "accepted"`, () =>
       Effect.gen(function* handoff() {
-        const port = yield* MessageHandoff;
+        const port = Context.get(yield* Layer.build(composition), MessageHandoff);
         const attemptId = DeliveryAttemptIdSchema.make('00000000-0000-4000-8000-0000000000e1');
         const intentId = MessageIntentIdSchema.make('00000000-0000-4000-8000-0000000000e2');
         const tenantId = ObservationTenantIdSchema.make(fixtureRequest().tenantId);
@@ -216,7 +214,7 @@ describe('The production composition fails closed (#1401)', () => {
           documents: [],
           intentId,
           purpose: CommunicationPurposeKeySchema.make('fixture.single'),
-          recipientRef: Schema.decodeSync(CommunicationResourceRefSchema)({
+          recipientRef: yield* Schema.decodeEffect(CommunicationResourceRefSchema)({
             moduleId: 'fixture.party',
             resourceId: 'r-1',
             resourceType: 'fixture.recipient',
@@ -243,15 +241,15 @@ describe('The production composition fails closed (#1401)', () => {
             tenantId,
           },
         });
-      }).pipe(Effect.provide(composition), Effect.provide(NodeCrypto.layer), Effect.provide(FetchHttpClient.layer)),
+      }),
     );
   }
 
-  it.effect(
+  suite.effect(
     'the production worker has no release owner: every release is unavailable, so nothing is prepared (#1617)',
     () =>
       Effect.gen(function* release() {
-        const port = yield* ProtectedRelease;
+        const port = Context.get(yield* Layer.build(communicationsWorkerOwnerPortsLive), ProtectedRelease);
         const failure = yield* Effect.flip(
           port.release({
             binding: { attemptId: 'a', intentId: 'i', templateContentDigest: 'd' },
@@ -272,11 +270,7 @@ describe('The production composition fails closed (#1401)', () => {
           }),
         );
         expect(failure).toBeInstanceOf(ProtectedReleaseUnavailable);
-      }).pipe(
-        Effect.provide(communicationsWorkerOwnerPortsLive),
-        Effect.provide(NodeCrypto.layer),
-        Effect.provide(FetchHttpClient.layer),
-      ),
+      }),
   );
 });
 

@@ -163,204 +163,208 @@ describe('integration.symmy.manage-symmy-routes', () => {
     expect(descriptor.idempotency).toBe('required');
   });
 
-  it.effect('refuses a principal without the Symmy route permission before any route is read or written', () =>
-    Effect.gen(function* nonAdministrator() {
-      const { disabled, enabled, services } = recordingServices();
-      const { harness, outcome } = yield* run('denied', services, 'denied');
-      expect(Result.isFailure(outcome) && Schema.is(ActionPermissionDenied)(outcome.failure)).toBe(true);
-      expect(harness.snapshot().permissionDenials).toHaveLength(1);
-      expect(harness.snapshot().stages).not.toContain('handler_executed');
-      expect(enabled).toHaveLength(0);
-      expect(disabled).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('refuses a principal without the Symmy route permission before any route is read or written', () =>
+      Effect.gen(function* nonAdministrator() {
+        const { disabled, enabled, services } = recordingServices();
+        const { harness, outcome } = yield* run('denied', services, 'denied');
+        expect(Result.isFailure(outcome) && Schema.is(ActionPermissionDenied)(outcome.failure)).toBe(true);
+        expect(harness.snapshot().permissionDenials).toHaveLength(1);
+        expect(harness.snapshot().stages).not.toContain('handler_executed');
+        expect(enabled).toHaveLength(0);
+        expect(disabled).toHaveLength(0);
+      }),
+    );
 
-  it.effect('enrolls every route in the caller Tenant and company, with its retention and price read source', () =>
-    Effect.gen(function* administrator() {
-      const { disabled, enabled, services, steps } = recordingServices();
-      const { outcome } = yield* run('allowed', services, 'allowed');
-      expect(Result.isSuccess(outcome)).toBe(true);
-      // The executor lock comes before every route's enrollment lock; what a disabled route alone needed is withdrawn
-      // once, after every change.
-      expect(steps).toEqual([
-        'lock executor workloads',
-        'enable priceLists',
-        'enable productsBatch',
-        'disable adminRegions',
-        'withdraw executor workloads (Connect Symmy to the company)',
-      ]);
-      expect(Result.isSuccess(outcome) ? outcome.success : undefined).toMatchObject({
-        executorWorkloads: [
-          { change: 'granted', legalEntityId, workloadKey: 'catalog.write' },
-          { change: 'withdrawn', workloadKey: 'region.read' },
-        ],
-      });
-      const scope = { legalEntityId, principalId: integrationPrincipalId, tenantId };
-      expect(enabled.map(({ request }) => [request.tenantId, request.legalEntityId, request.principalId])).toEqual([
-        [tenantId, legalEntityId, integrationPrincipalId],
-        [tenantId, legalEntityId, integrationPrincipalId],
-      ]);
-      const [lists, products] = enabled;
-      expect(lists?.change).toEqual({ kind: 'enroll' });
-      expect(Option.getOrUndefined(lists?.priceReadSource ?? Option.none())).toEqual({
-        ownerModuleId: 'external.symmy',
-        sourceSystemRef: 'symmy-akros',
-      });
-      expect(Option.isNone(lists?.retentionPolicy ?? Option.none())).toBe(true);
-      expect(products?.request.lifecyclePolicy).toEqual({ policyId: 'symmy-productsBatch', revision: '30d' });
-      const policy = Option.getOrUndefined(products?.retentionPolicy ?? Option.none());
-      expect(policy).toMatchObject({
-        governanceLegalEntityId: legalEntityId,
-        retentionMs: 30 * 86_400_000,
-        routeId: products?.request.routeId,
-        tenantId,
-      });
-      expect(disabled).toEqual([
-        expect.objectContaining({
-          expectedChangeToken: 7,
-          reference: expect.objectContaining({
-            legalEntityId,
-            routeId: symmyManagedRouteId(scope, 'adminRegions'),
-            tenantId,
-          }),
-        }),
-      ]);
-      expect(disabled[0]?.attribution.operatorRef.startsWith(`${adminPrincipalId}@`)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('reports the unchecked TAX handover for the logical customer source, not the physical route', () =>
-    Effect.gen(function* customerVat() {
-      const scope = { legalEntityId, principalId: integrationPrincipalId, tenantId };
-      const input = Schema.decodeUnknownSync(ManageSymmyRoutesPayloadSchema)({
-        changes: [{ kind: 'enable', routeKey: 'customersBatch', settings: { retentionDays: 30, source } }],
-        integrationPrincipalId,
-        reason: 'Enable customer imports',
-      });
-      const { outcome } = yield* run('allowed', recordingServices().services, 'customer-vat', input);
-      expect(Result.isSuccess(outcome) ? outcome.success.routes : undefined).toMatchObject([
-        {
-          routeId: symmyManagedRouteId(scope, 'customersBatch'),
-          runtimePrerequisites: [
-            {
-              checked: 'not_checked',
-              configuration: 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES',
-              runtime: 'tax',
-              sourceRouteId: symmyManagedSourceRouteId(scope, 'customersBatch'),
-            },
+    suite.effect('enrolls every route in the caller Tenant and company, with its retention and price read source', () =>
+      Effect.gen(function* administrator() {
+        const { disabled, enabled, services, steps } = recordingServices();
+        const { outcome } = yield* run('allowed', services, 'allowed');
+        expect(Result.isSuccess(outcome)).toBe(true);
+        // The executor lock comes before every route's enrollment lock; what a disabled route alone needed is withdrawn
+        // once, after every change.
+        expect(steps).toEqual([
+          'lock executor workloads',
+          'enable priceLists',
+          'enable productsBatch',
+          'disable adminRegions',
+          'withdraw executor workloads (Connect Symmy to the company)',
+        ]);
+        expect(Result.isSuccess(outcome) ? outcome.success : undefined).toMatchObject({
+          executorWorkloads: [
+            { change: 'granted', legalEntityId, workloadKey: 'catalog.write' },
+            { change: 'withdrawn', workloadKey: 'region.read' },
           ],
-        },
-      ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        });
+        const scope = { legalEntityId, principalId: integrationPrincipalId, tenantId };
+        expect(enabled.map(({ request }) => [request.tenantId, request.legalEntityId, request.principalId])).toEqual([
+          [tenantId, legalEntityId, integrationPrincipalId],
+          [tenantId, legalEntityId, integrationPrincipalId],
+        ]);
+        const [lists, products] = enabled;
+        expect(lists?.change).toEqual({ kind: 'enroll' });
+        expect(Option.getOrUndefined(lists?.priceReadSource ?? Option.none())).toEqual({
+          ownerModuleId: 'external.symmy',
+          sourceSystemRef: 'symmy-akros',
+        });
+        expect(Option.isNone(lists?.retentionPolicy ?? Option.none())).toBe(true);
+        expect(products?.request.lifecyclePolicy).toEqual({ policyId: 'symmy-productsBatch', revision: '30d' });
+        const policy = Option.getOrUndefined(products?.retentionPolicy ?? Option.none());
+        expect(policy).toMatchObject({
+          governanceLegalEntityId: legalEntityId,
+          retentionMs: 30 * 86_400_000,
+          routeId: products?.request.routeId,
+          tenantId,
+        });
+        expect(disabled).toEqual([
+          expect.objectContaining({
+            expectedChangeToken: 7,
+            reference: expect.objectContaining({
+              legalEntityId,
+              routeId: symmyManagedRouteId(scope, 'adminRegions'),
+              tenantId,
+            }),
+          }),
+        ]);
+        expect(disabled[0]?.attribution.operatorRef.startsWith(`${adminPrincipalId}@`)).toBe(true);
+      }),
+    );
 
-  it.effect('adds a standalone feature to the named physical route without template enable or tenant withdrawal', () =>
-    Effect.gen(function* standaloneFeature() {
-      const recorded = recordingServices();
-      const input = Schema.decodeUnknownSync(ManageSymmyRoutesPayloadSchema)({
-        changes: [
+    suite.effect('reports the unchecked TAX handover for the logical customer source, not the physical route', () =>
+      Effect.gen(function* customerVat() {
+        const scope = { legalEntityId, principalId: integrationPrincipalId, tenantId };
+        const input = yield* Schema.decodeUnknownEffect(ManageSymmyRoutesPayloadSchema)({
+          changes: [{ kind: 'enable', routeKey: 'customersBatch', settings: { retentionDays: 30, source } }],
+          integrationPrincipalId,
+          reason: 'Enable customer imports',
+        });
+        const { outcome } = yield* run('allowed', recordingServices().services, 'customer-vat', input);
+        expect(Result.isSuccess(outcome) ? outcome.success.routes : undefined).toMatchObject([
           {
-            expectedChangeToken: 99,
-            kind: 'enable-variant-gtin',
-            nextRouteRevision: 'v6',
-            routeId: '66666666-6666-4666-8666-666666666666',
-            routeKey: 'productsBatch',
+            routeId: symmyManagedRouteId(scope, 'customersBatch'),
+            runtimePrerequisites: [
+              {
+                checked: 'not_checked',
+                configuration: 'ONTOS_TAX_BUYER_VAT_STATUS_SOURCES',
+                runtime: 'tax',
+                sourceRouteId: symmyManagedSourceRouteId(scope, 'customersBatch'),
+              },
+            ],
           },
-        ],
-        integrationPrincipalId,
-        reason: 'Reviewed native GTIN addition',
-      });
-      const { harness, outcome } = yield* run('allowed', recorded.services, 'gtin-feature', input);
-      expect(Result.isSuccess(outcome)).toBe(true);
-      expect(recorded.steps).toEqual(['lock executor workloads', 'enable variant GTIN']);
-      expect(recorded.enabled).toHaveLength(0);
-      expect(recorded.disabled).toHaveLength(0);
-      expect(recorded.features).toEqual([
-        expect.objectContaining({
-          expectedChangeToken: 99,
-          nextRouteRevision: 'v6',
-          reference: {
-            legalEntityId,
-            principalId: integrationPrincipalId,
-            routeId: '66666666-6666-4666-8666-666666666666',
-            routeKey: 'productsBatch',
-            tenantId,
-          },
+        ]);
+      }),
+    );
+
+    suite.effect(
+      'adds a standalone feature to the named physical route without template enable or tenant withdrawal',
+      () =>
+        Effect.gen(function* standaloneFeature() {
+          const recorded = recordingServices();
+          const input = yield* Schema.decodeUnknownEffect(ManageSymmyRoutesPayloadSchema)({
+            changes: [
+              {
+                expectedChangeToken: 99,
+                kind: 'enable-variant-gtin',
+                nextRouteRevision: 'v6',
+                routeId: '66666666-6666-4666-8666-666666666666',
+                routeKey: 'productsBatch',
+              },
+            ],
+            integrationPrincipalId,
+            reason: 'Reviewed native GTIN addition',
+          });
+          const { harness, outcome } = yield* run('allowed', recorded.services, 'gtin-feature', input);
+          expect(Result.isSuccess(outcome)).toBe(true);
+          expect(recorded.steps).toEqual(['lock executor workloads', 'enable variant GTIN']);
+          expect(recorded.enabled).toHaveLength(0);
+          expect(recorded.disabled).toHaveLength(0);
+          expect(recorded.features).toEqual([
+            expect.objectContaining({
+              expectedChangeToken: 99,
+              nextRouteRevision: 'v6',
+              reference: {
+                legalEntityId,
+                principalId: integrationPrincipalId,
+                routeId: '66666666-6666-4666-8666-666666666666',
+                routeKey: 'productsBatch',
+                tenantId,
+              },
+            }),
+          ]);
+          const replay = yield* harness.runtime
+            .runAction({
+              payload: input,
+              principal,
+              registration: manageSymmyRoutesAction,
+              transport: { correlationId: 'symmy-routes-gtin-feature', idempotencyKey: 'symmy-routes-gtin-feature' },
+            })
+            .pipe(Effect.result);
+          // Without savedReply, normal Core replay stops at the committed receipt, before this handler runs again.
+          expect(Result.isFailure(replay) && Schema.is(ActionAlreadyCommitted)(replay.failure)).toBe(true);
+          expect(recorded.features).toHaveLength(1);
         }),
-      ]);
-      const replay = yield* harness.runtime
-        .runAction({
-          payload: input,
-          principal,
-          registration: manageSymmyRoutesAction,
-          transport: { correlationId: 'symmy-routes-gtin-feature', idempotencyKey: 'symmy-routes-gtin-feature' },
-        })
-        .pipe(Effect.result);
-      // Without savedReply, normal Core replay stops at the committed receipt, before this handler runs again.
-      expect(Result.isFailure(replay) && Schema.is(ActionAlreadyCommitted)(replay.failure)).toBe(true);
-      expect(recorded.features).toHaveLength(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    );
 
-  it.effect('answers the refusals of every change at once, with the workloads still to grant', () =>
-    Effect.gen(function* everyRefusal() {
-      const { services } = recordingServices();
-      const { outcome } = yield* run(
-        'allowed',
-        {
-          ...services,
-          enable: ({ request }) =>
-            Effect.fail(
-              new SymmyRouteEnrollmentRefused({
-                refusals: [
-                  {
-                    code: 'integration_binding_missing',
-                    detail: `${request.routeKey} needs its workload`,
-                    workloads: [`integration.symmy-${request.routeKey}`],
-                  },
-                ],
-              }),
-            ),
-        },
-        'every-refusal',
-      );
-      const failure = Result.isFailure(outcome) ? outcome.failure : undefined;
-      expect(Schema.is(ManageSymmyRoutesRejected)(failure)).toBe(true);
-      expect(failure).toMatchObject({
-        refusals: [
-          { code: 'integration_binding_missing', workloads: ['integration.symmy-priceLists'] },
-          { code: 'integration_binding_missing', workloads: ['integration.symmy-productsBatch'] },
-        ],
-      });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('answers the refusals of every change at once, with the workloads still to grant', () =>
+      Effect.gen(function* everyRefusal() {
+        const { services } = recordingServices();
+        const { outcome } = yield* run(
+          'allowed',
+          {
+            ...services,
+            enable: ({ request }) =>
+              Effect.fail(
+                new SymmyRouteEnrollmentRefused({
+                  refusals: [
+                    {
+                      code: 'integration_binding_missing',
+                      detail: `${request.routeKey} needs its workload`,
+                      workloads: [`integration.symmy-${request.routeKey}`],
+                    },
+                  ],
+                }),
+              ),
+          },
+          'every-refusal',
+        );
+        const failure = Result.isFailure(outcome) ? outcome.failure : undefined;
+        expect(Schema.is(ManageSymmyRoutesRejected)(failure)).toBe(true);
+        expect(failure).toMatchObject({
+          refusals: [
+            { code: 'integration_binding_missing', workloads: ['integration.symmy-priceLists'] },
+            { code: 'integration_binding_missing', workloads: ['integration.symmy-productsBatch'] },
+          ],
+        });
+      }),
+    );
 
-  it.effect('answers every refusal of the enrollment and commits nothing', () =>
-    Effect.gen(function* refusedChange() {
-      const { services } = recordingServices();
-      const { harness, outcome } = yield* run(
-        'allowed',
-        {
-          ...services,
-          enable: () =>
-            Effect.fail(
-              new SymmyRouteEnrollmentRefused({
-                refusals: [
-                  { code: 'integration_principal_not_active', detail: 'The integration principal is not_found' },
-                ],
-              }),
-            ),
-        },
-        'refused',
-      );
-      const failure = Result.isFailure(outcome) ? outcome.failure : undefined;
-      expect(Schema.is(ManageSymmyRoutesRejected)(failure)).toBe(true);
-      expect(failure).toMatchObject({
-        code: 'route_enrollment_refused',
-        // Both enables are refused; the disable after them is decided too and rolled back with them.
-        refusals: [{ code: 'integration_principal_not_active' }, { code: 'integration_principal_not_active' }],
-      });
-      expect(harness.snapshot().committed).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('answers every refusal of the enrollment and commits nothing', () =>
+      Effect.gen(function* refusedChange() {
+        const { services } = recordingServices();
+        const { harness, outcome } = yield* run(
+          'allowed',
+          {
+            ...services,
+            enable: () =>
+              Effect.fail(
+                new SymmyRouteEnrollmentRefused({
+                  refusals: [
+                    { code: 'integration_principal_not_active', detail: 'The integration principal is not_found' },
+                  ],
+                }),
+              ),
+          },
+          'refused',
+        );
+        const failure = Result.isFailure(outcome) ? outcome.failure : undefined;
+        expect(Schema.is(ManageSymmyRoutesRejected)(failure)).toBe(true);
+        expect(failure).toMatchObject({
+          code: 'route_enrollment_refused',
+          // Both enables are refused; the disable after them is decided too and rolled back with them.
+          refusals: [{ code: 'integration_principal_not_active' }, { code: 'integration_principal_not_active' }],
+        });
+        expect(harness.snapshot().committed).toHaveLength(0);
+      }),
+    );
+  });
 });

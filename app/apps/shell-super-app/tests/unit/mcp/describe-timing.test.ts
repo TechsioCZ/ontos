@@ -94,7 +94,7 @@ it.effect("calls the request tracer's context hook on that tracer itself", () =>
 
 /** A logger keeping the structured request annotations. */
 const capturedLogs = (entries: ReturnType<typeof Logger.formatStructured.log>['annotations'][]) =>
-  Logger.layer([
+  new Set([
     Logger.make((options) => {
       entries.push(Logger.formatStructured.log(options).annotations);
     }),
@@ -107,10 +107,12 @@ it.effect('logs one request line with its round trips, when the request succeeds
       concurrency: 1,
     });
     expect(
-      yield* withRoundTripLog('queue', work.pipe(Effect.as('queued'))).pipe(Effect.provide(capturedLogs(entries))),
+      yield* withRoundTripLog('queue', work.pipe(Effect.as('queued'))).pipe(
+        Effect.provideService(Logger.CurrentLoggers, capturedLogs(entries)),
+      ),
     ).toBe('queued');
     const failed = yield* withRoundTripLog('decide', work.pipe(Effect.andThen(Effect.fail('refused')))).pipe(
-      Effect.provide(capturedLogs(entries)),
+      Effect.provideService(Logger.CurrentLoggers, capturedLogs(entries)),
       Effect.exit,
     );
     expect(Exit.isFailure(failed)).toBe(true);
@@ -145,7 +147,7 @@ it.effect(
         ],
         { concurrency: 1 },
       );
-      yield* withRoundTripLog('decide', work).pipe(Effect.provide(capturedLogs(entries)));
+      yield* withRoundTripLog('decide', work).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLogs(entries)));
       expect(entries).toMatchObject([
         { actionAuthorityChecks: 1, coreActions: 1, coreReads: 2, ownerCalls: 2, slowestOwner: expect.any(String) },
       ]);

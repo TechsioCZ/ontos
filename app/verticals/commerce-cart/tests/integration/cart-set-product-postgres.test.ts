@@ -63,95 +63,100 @@ const setHarness = () =>
       resourceType,
       tenantId: h.tenantId,
     });
-    const selection = Schema.decodeUnknownSync(CatalogSelectionSchema)({
+    const selection = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({
       productRef: ref('commerce.catalog.product', productId),
       setComposition: { resourceRef: ref('commerce.catalog.set-composition', compositionId), revision: 2 },
       variantRef: ref('commerce.catalog.variant', setVariant),
     });
     const addSet: CartChange = {
       additions: [
-        Schema.decodeUnknownSync(CartAdditionSchema)({ quantity: { amount: '2', unitRef: h.unit }, selection }),
+        yield* Schema.decodeUnknownEffect(CartAdditionSchema)({
+          quantity: { amount: '2', unitRef: h.unit },
+          selection,
+        }),
       ],
       kind: 'ADD',
     };
     return { addSet, h, scope: h.principalScope(principalA) };
   });
 
-it.live(
-  'adds a Set as one occurrence when Assortment states every required component allowed, and writes no line for a component (#1953 H5)',
-  () =>
-    Effect.gen(function* allEligible() {
-      const { addSet, h, scope } = yield* setHarness();
-      const asked: CandidateRequest[] = [];
-      const added = yield* h.submit(principalA, scope, noCart, addSet, {
-        assortment: assortmentFor('ALL_ELIGIBLE', asked),
-      });
-      expect(added).toMatchObject({ outcome: 'CREATED', revision: 1 });
-      // Assortment was asked for exactly one occurrence, the pinned Set; the Cart names no component to it.
-      expect(asked).toHaveLength(1);
-      expect(asked[0]?.occurrences).toHaveLength(1);
-      expect(asked[0]?.occurrences[0]?.selection).toMatchObject({
-        setComposition: { resourceRef: { resourceId: compositionId }, revision: 2 },
-        variantRef: { resourceId: setVariant },
-      });
-      const stored = JSON.stringify(yield* h.revisionRows(added.cartRef.resourceId));
-      expect(stored).not.toContain(componentVariantA);
-      expect(stored).not.toContain(componentVariantB);
-      const view = yield* h.read(principalA, scope, { assortment: assortmentFor('ALL_ELIGIBLE', []) });
-      expect(view.state === 'OPEN_CART' ? view.occurrences : []).toHaveLength(1);
-      expect(view).toMatchObject({ readiness: { blockers: [], state: 'READY' }, state: 'OPEN_CART' });
-    }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'adds a Set as one occurrence when Assortment states every required component allowed, and writes no line for a component (#1953 H5)',
+    () =>
+      Effect.gen(function* allEligible() {
+        const { addSet, h, scope } = yield* setHarness();
+        const asked: CandidateRequest[] = [];
+        const added = yield* h.submit(principalA, scope, noCart, addSet, {
+          assortment: assortmentFor('ALL_ELIGIBLE', asked),
+        });
+        expect(added).toMatchObject({ outcome: 'CREATED', revision: 1 });
+        // Assortment was asked for exactly one occurrence, the pinned Set; the Cart names no component to it.
+        expect(asked).toHaveLength(1);
+        expect(asked[0]?.occurrences).toHaveLength(1);
+        expect(asked[0]?.occurrences[0]?.selection).toMatchObject({
+          setComposition: { resourceRef: { resourceId: compositionId }, revision: 2 },
+          variantRef: { resourceId: setVariant },
+        });
+        const stored = JSON.stringify(yield* h.revisionRows(added.cartRef.resourceId));
+        expect(stored).not.toContain(componentVariantA);
+        expect(stored).not.toContain(componentVariantB);
+        const view = yield* h.read(principalA, scope, { assortment: assortmentFor('ALL_ELIGIBLE', []) });
+        expect(view.state === 'OPEN_CART' ? view.occurrences : []).toHaveLength(1);
+        expect(view).toMatchObject({ readiness: { blockers: [], state: 'READY' }, state: 'OPEN_CART' });
+      }),
+  );
 
-it.live(
-  'refuses a Set with one refused required component as ineligible, never as indeterminate, and writes nothing (#1953 H5)',
-  () =>
-    Effect.gen(function* componentRefused() {
-      const { addSet, h, scope } = yield* setHarness();
-      const refused = yield* h
-        .submit(principalA, scope, noCart, addSet, { assortment: assortmentFor('COMPONENT_INELIGIBLE', []) })
-        .pipe(Effect.flip);
-      expect(refused).toMatchObject({
-        code: 'cart_change_rejected',
-        verdicts: [expect.objectContaining({ outcome: 'REJECTED', owner: 'ASSORTMENT', reason: 'NOT_PURCHASABLE' })],
-      });
-      expect(JSON.stringify(refused)).not.toContain(componentVariantA);
-      expect(yield* h.counts).toEqual({ carts: 0 });
-      // An undecidable required component is a different answer: unverifiable, not a refusal and not an admission.
-      const undecided = yield* h
-        .submit(principalA, scope, noCart, addSet, { assortment: assortmentFor('COMPONENT_INDETERMINATE', []) })
-        .pipe(Effect.flip);
-      expect(undecided).toMatchObject({
-        code: 'cart_change_unverifiable',
-        verdicts: [expect.objectContaining({ outcome: 'UNVERIFIABLE', owner: 'ASSORTMENT' })],
-      });
-      expect(yield* h.counts).toEqual({ carts: 0 });
-    }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+  suite.effect(
+    'refuses a Set with one refused required component as ineligible, never as indeterminate, and writes nothing (#1953 H5)',
+    () =>
+      Effect.gen(function* componentRefused() {
+        const { addSet, h, scope } = yield* setHarness();
+        const refused = yield* h
+          .submit(principalA, scope, noCart, addSet, { assortment: assortmentFor('COMPONENT_INELIGIBLE', []) })
+          .pipe(Effect.flip);
+        expect(refused).toMatchObject({
+          code: 'cart_change_rejected',
+          verdicts: [expect.objectContaining({ outcome: 'REJECTED', owner: 'ASSORTMENT', reason: 'NOT_PURCHASABLE' })],
+        });
+        expect(JSON.stringify(refused)).not.toContain(componentVariantA);
+        expect(yield* h.counts).toEqual({ carts: 0 });
+        // An undecidable required component is a different answer: unverifiable, not a refusal and not an admission.
+        const undecided = yield* h
+          .submit(principalA, scope, noCart, addSet, { assortment: assortmentFor('COMPONENT_INDETERMINATE', []) })
+          .pipe(Effect.flip);
+        expect(undecided).toMatchObject({
+          code: 'cart_change_unverifiable',
+          verdicts: [expect.objectContaining({ outcome: 'UNVERIFIABLE', owner: 'ASSORTMENT' })],
+        });
+        expect(yield* h.counts).toEqual({ carts: 0 });
+      }),
+  );
 
-it.live(
-  'keeps a held Set and blocks Checkout with a safe reason when a required component is refused later, and asks again at every read (#1953 B3)',
-  () =>
-    Effect.gen(function* componentRefusedLater() {
-      const { addSet, h, scope } = yield* setHarness();
-      yield* h.submit(principalA, scope, noCart, addSet, { assortment: assortmentFor('ALL_ELIGIBLE', []) });
-      const asked: CandidateRequest[] = [];
-      const blocked = yield* h.read(principalA, scope, { assortment: assortmentFor('COMPONENT_INELIGIBLE', asked) });
-      expect(asked).toHaveLength(1);
-      expect(blocked).toMatchObject({
-        readiness: {
-          blockers: [
-            expect.objectContaining({ code: 'PURCHASE_ELIGIBILITY', outcome: 'REJECTED', owner: 'ASSORTMENT' }),
-          ],
-        },
-        state: 'OPEN_CART',
-      });
-      // The Set stays as the customer chose it: one occurrence, not changed and not replaced by its components.
-      expect(blocked.state === 'OPEN_CART' ? blocked.occurrences : []).toHaveLength(1);
-      expect(JSON.stringify(blocked)).not.toContain(componentVariantA);
-      // Once Assortment states the Set purchasable again the same Cart is ready: the check is made again, never remembered.
-      const again = yield* h.read(principalA, scope, { assortment: assortmentFor('ALL_ELIGIBLE', asked) });
-      expect(asked).toHaveLength(2);
-      expect(again).toMatchObject({ readiness: { blockers: [], state: 'READY' } });
-    }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+  suite.effect(
+    'keeps a held Set and blocks Checkout with a safe reason when a required component is refused later, and asks again at every read (#1953 B3)',
+    () =>
+      Effect.gen(function* componentRefusedLater() {
+        const { addSet, h, scope } = yield* setHarness();
+        yield* h.submit(principalA, scope, noCart, addSet, { assortment: assortmentFor('ALL_ELIGIBLE', []) });
+        const asked: CandidateRequest[] = [];
+        const blocked = yield* h.read(principalA, scope, { assortment: assortmentFor('COMPONENT_INELIGIBLE', asked) });
+        expect(asked).toHaveLength(1);
+        expect(blocked).toMatchObject({
+          readiness: {
+            blockers: [
+              expect.objectContaining({ code: 'PURCHASE_ELIGIBILITY', outcome: 'REJECTED', owner: 'ASSORTMENT' }),
+            ],
+          },
+          state: 'OPEN_CART',
+        });
+        // The Set stays as the customer chose it: one occurrence, not changed and not replaced by its components.
+        expect(blocked.state === 'OPEN_CART' ? blocked.occurrences : []).toHaveLength(1);
+        expect(JSON.stringify(blocked)).not.toContain(componentVariantA);
+        // Once Assortment states the Set purchasable again the same Cart is ready: the check is made again, never remembered.
+        const again = yield* h.read(principalA, scope, { assortment: assortmentFor('ALL_ELIGIBLE', asked) });
+        expect(asked).toHaveLength(2);
+        expect(again).toMatchObject({ readiness: { blockers: [], state: 'READY' } });
+      }),
+  );
+});

@@ -9,7 +9,6 @@ import {
   extractOutboxWorkerSubscriptions,
   findPostgresFailure,
   loadDatabaseConnectionPair,
-  matchOutboxMessages,
   OutboxRepositoryLive,
   OutboxRuntimeLive,
   makeActiveApplicationCompositionService,
@@ -175,17 +174,20 @@ const fixture = Effect.fn('OrderFinalizationDrainTests.fixture')(function* fixtu
     .unsafe<{ readonly count: number }>('select count(*)::integer as count from core.domain_events')
     .pipe(Effect.map(([row]) => row?.count));
   const executor = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
-  const outbox = OutboxRuntimeLive.pipe(
-    Layer.provide(OutboxRepositoryLive),
-    Layer.provide(Layer.mergeAll(Layer.succeed(CoreDatabase, { executor }), NodeCrypto.layer)),
+  const outbox = yield* Layer.build(
+    OutboxRuntimeLive.pipe(
+      Layer.provide(OutboxRepositoryLive),
+      Layer.provide(Layer.mergeAll(Layer.succeed(CoreDatabase, { executor }), NodeCrypto.layer)),
+    ),
   );
+  const outboxRuntime = Context.get(outbox, OutboxRuntime);
   // The real Order worker registration is delivered by Core over its actual owner HTTP clients; only their
   // peers are fakes, provided where the delivered worker runs.
-  const cycle = <Transport>(transport: Layer.Layer<Transport>) =>
+  const cycle = <Transport>(delivery: Layer.Layer<OrderFinalizationWorker | Transport>) =>
     Effect.gen(function* deliverOrderWork() {
-      yield* matchOutboxMessages({ compositionRevision: revision });
-      const outboxRuntime = yield* OutboxRuntime;
-      const worker = yield* OrderFinalizationWorker;
+      yield* outboxRuntime.matchMessages({ compositionRevision: revision });
+      const deliveryContext = yield* Layer.build(delivery);
+      const worker = Context.get(deliveryContext, OrderFinalizationWorker);
       const completed = yield* Deferred.make<OutboxCycleResult, OutboxCycleError>();
       const entry = defineOutboxWorkerEntry({
         claimOwnerPrefix: claimOwner,
@@ -207,11 +209,7 @@ const fixture = Effect.fn('OrderFinalizationDrainTests.fixture')(function* fixtu
                   registrations: outboxWorkers,
                   subscriptions,
                 })
-                .pipe(
-                  Effect.provideService(OrderFinalizationWorker, worker),
-                  Effect.provide(transport),
-                  Effect.onExit(settle(completed)),
-                ),
+                .pipe(Effect.provideContext(deliveryContext), Effect.onExit(settle(completed))),
           }),
         ),
         ownerRegistration: commerceOrderRegistration,
@@ -226,23 +224,20 @@ const fixture = Effect.fn('OrderFinalizationDrainTests.fixture')(function* fixtu
         ),
       );
     }).pipe(Effect.scoped);
-  const deliver = cycle(Layer.empty).pipe(
-    Effect.provideService(OrderFinalizationWorker, { execute: () => Effect.void }),
-    Effect.provide(outbox),
-  );
+  const deliver = cycle(Layer.succeed(OrderFinalizationWorker, { execute: () => Effect.void }));
   const deliverPreparation = (
     prepare: () => Effect.Effect<typeof expiredOrderQuotation, OrderCommitmentRejected>,
     transport: OrderOwnerTransport,
-  ) => cycle(overHttp(transport)).pipe(Effect.provide(orderPreparationWorkerLayer(prepare)), Effect.provide(outbox));
+  ) => cycle(Layer.provideMerge(orderPreparationWorkerLayer(prepare), overHttp(transport)));
   const deliverExpiredProof = (transport: OrderOwnerTransport) =>
-    cycle(overHttp(transport)).pipe(
-      Effect.provide(
+    cycle(
+      Layer.provideMerge(
         orderProofWorkerLayer(
           () => Effect.succeed(Option.some(expiredOrderQuotation)),
           () => Effect.die('Expired proof work never revalidates its approval'),
         ),
+        overHttp(transport),
       ),
-      Effect.provide(outbox),
     );
   return {
     accept,
@@ -279,11 +274,11 @@ const ownerTransport = (compositionRevision: string, pending: OwnerReply, observ
 };
 
 it.layer(drainLayer, { excludeTestServices: true, timeout: 120_000 })((suite) => {
-  const nativeTest = (
+  const nativeTest = <E>(
     name: string,
     body: (
       test: Effect.Success<ReturnType<typeof fixture>>,
-    ) => Effect.Effect<void, unknown, ChildProcessSpawner.ChildProcessSpawner | Scope.Scope>,
+    ) => Effect.Effect<void, E, ChildProcessSpawner.ChildProcessSpawner | Scope.Scope>,
   ) => suite.effect(name, () => fixture().pipe(Effect.flatMap(body), Effect.scoped));
 
   nativeTest('holds composition publication until tracked Order finalization work is delivered', (test) =>

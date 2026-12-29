@@ -23,7 +23,7 @@ import {
 } from '@app/tagging/contracts/records';
 import { pageDataScopeKey } from '@app/shared-contracts/page-data';
 import { HttpApi, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { act } from 'react';
 import { createRequire } from 'node:module';
@@ -172,6 +172,7 @@ afterEach(() => {
 });
 it.live('an order read failure offers retry and retry replaces it with the first-order empty state', () =>
   Effect.gen(function* retry() {
+    yield* Layer.build(network);
     answer = Effect.fail(unavailable);
     rstest.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     yield* openPage(settleOnFakeTimers);
@@ -184,19 +185,21 @@ it.live('an order read failure offers retry and retry replaces it with the first
     yield* networkIdle;
     yield* waitUntil(() => text().includes(label('states.firstTitle')));
     expect(text()).not.toContain(label('states.errorTitle'));
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('a denied order read displays access denial rather than a first-order creation prompt', () =>
   Effect.gen(function* forbidden() {
+    yield* Layer.build(network);
     answer = Effect.fail(denied);
     yield* open;
     yield* waitUntil(() => text().includes(label('states.forbiddenTitle')));
     expect(text()).not.toContain(label('states.firstTitle'));
     expect(buttons(label('create.title'))).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('a filtered empty order list clears the search and returns to the first-order empty state', () =>
   Effect.gen(function* clearFilters() {
+    yield* Layer.build(network);
     yield* open;
     const search = document.querySelector('input');
     expect(search).not.toBeNull();
@@ -214,17 +217,19 @@ it.live('a filtered empty order list clears the search and returns to the first-
     yield* networkIdle;
     expect(search.value).toBe('');
     expect(text()).not.toContain(label('states.filteredTitle'));
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('a first-order empty state hides creation from read-only staff', () =>
   Effect.gen(function* readOnly() {
+    yield* Layer.build(network);
     yield* open;
     expect(text()).toContain(label('states.firstTitle'));
     expect(buttons(label('create.title'))).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 it.live('a first-order empty state lets authorized staff open order creation', () =>
   Effect.gen(function* create() {
+    yield* Layer.build(network);
     answer = Effect.succeed(records(true));
     yield* open;
     expect(text()).toContain(label('states.firstTitle'));
@@ -234,11 +239,12 @@ it.live('a first-order empty state lets authorized staff open order creation', (
     yield* networkIdle;
     yield* waitUntil(() => document.querySelector('[role="dialog"]') !== null);
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(label('create.description'));
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('clearing empty-order filters resets the selected status and tag and restores the unfiltered state', () =>
   Effect.gen(function* clearStatusAndTag() {
+    yield* Layer.build(network);
     answer = Effect.succeed(records(true));
     yield* open;
     const select = document.querySelector('select[name="statusFilter"]');
@@ -282,5 +288,5 @@ it.live('clearing empty-order filters resets the selected status and tag and res
     expect(unfiltered.state).toBe('ready');
     expect(listReads.every((view) => view.orderStatus === undefined && view.taggedOrderIds === undefined)).toBe(true);
     expect(text()).toContain(label('states.firstTitle'));
-  }).pipe(Effect.provide(network)),
+  }),
 );

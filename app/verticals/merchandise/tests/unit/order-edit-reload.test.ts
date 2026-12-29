@@ -264,6 +264,7 @@ afterEach(() => {
 describe('mounted order edit draft against a reloaded order', () => {
   it.live('an untouched draft takes the reloaded order, so a later edit builds on the other change', () =>
     Effect.gen(function* clean() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const view = yield* mount(orderOf({ updatedAt: opened }), 7);
       const theirs = orderOf({ quantity: 5, updatedAt: changedElsewhere });
@@ -290,11 +291,12 @@ describe('mounted order edit draft against a reloaded order', () => {
         },
       ]);
       expect(edit().record.status).toBe('saved');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a changed draft keeps its typed values and saves against the order version it was typed over', () =>
     Effect.gen(function* dirty() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const mine = orderOf({ updatedAt: opened });
       const view = yield* mount(mine, 7);
@@ -331,11 +333,12 @@ describe('mounted order edit draft against a reloaded order', () => {
       ]);
       expect(edit().record.status).toBe('conflict');
       expect(draft().note).toBe('Zavolat předem');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('the next change builds on the form own save while the order on the page is still the old one', () =>
     Effect.gen(function* ownSave() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const before = orderOf({ updatedAt: opened });
       yield* mount(before, 7);
@@ -361,11 +364,12 @@ describe('mounted order edit draft against a reloaded order', () => {
         expectedUpdatedAt: savedHere,
       });
       expect(edit().record.status).toBe('saved');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a read-back that already carries someone else change does not become the base of the kept draft', () =>
     Effect.gen(function* raced() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const mine = orderOf({ updatedAt: opened });
       yield* mount(mine, 7);
@@ -387,17 +391,18 @@ describe('mounted order edit draft against a reloaded order', () => {
       expect(sentEdits()[1]?.expectedRevision).toBe(7);
       expect(edit().record.status).toBe('conflict');
       expect(register.order.lines[0]?.quantity).toBe(5);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a read-back that differs only in what the form does not edit becomes the base', () =>
     Effect.gen(function* unrelated() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const mine = orderOf({ updatedAt: opened });
       yield* mount(mine, 7);
       // Someone confirms the order right behind the save: a newer version with the same editable content.
-      const confirmed = Schema.decodeSync(OrderSchema)({
-        ...Schema.encodeSync(OrderSchema)(orderOf({ note: 'Zavolat předem', updatedAt: changedElsewhere })),
+      const confirmed = yield* Schema.decodeEffect(OrderSchema)({
+        ...(yield* Schema.encodeEffect(OrderSchema)(orderOf({ note: 'Zavolat předem', updatedAt: changedElsewhere }))),
         status: 'CONFIRMED',
       });
       const register = serveLikeTheRegister(mine, 7, [
@@ -413,11 +418,12 @@ describe('mounted order edit draft against a reloaded order', () => {
       expect(sentEdits()[1]?.expectedRevision).toBe(8);
       expect(edit().record.status).toBe('saved');
       expect(register.order.lines[0]?.quantity).toBe(3);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a typed change reason survives a reloaded order and goes out with the next edit', () =>
     Effect.gen(function* reasonKept() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const view = yield* mount(orderOf({ updatedAt: opened }), 7);
       // A reason alone is no edit: nothing is sent, and the draft counts as saved.
@@ -452,11 +458,12 @@ describe('mounted order edit draft against a reloaded order', () => {
       yield* view.reload(saved, 9);
       expect(draft().reason).toBe('');
       expect(draft().note).toBe('Zavolat předem');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('an address is checked against the saved one, not the one the page still shows', () =>
     Effect.gen(function* validationBase() {
+      yield* Layer.build(network);
       // The order has no delivery address yet; the form adds one and saves it.
       yield* pinTestDocument;
       yield* mount(withoutAddress(orderOf({ updatedAt: opened })), 7, completeDetails);
@@ -475,14 +482,15 @@ describe('mounted order edit draft against a reloaded order', () => {
       expect(edit().record.status).toBe('invalid');
       expect(sentEdits()).toHaveLength(1);
       expect(addressIncomplete(draft(), edit().record.confirmed)).toBe(true);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('an edit parked for approval is held: Save does not send it again, a further edit is sent', () =>
     Effect.gen(function* approval() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount(orderOf({ updatedAt: opened }), 7);
-      const receipt = Schema.decodeUnknownSync(ActionProposalAcceptedSchema)({
+      const receipt = yield* Schema.decodeUnknownEffect(ActionProposalAcceptedSchema)({
         _tag: 'ActionProposalAccepted',
         expiresAt: '2026-11-10T12:00:00.000Z',
         proposalId: '60000000-0000-4000-8000-000000000001',
@@ -499,6 +507,6 @@ describe('mounted order edit draft against a reloaded order', () => {
       yield* type({ note: 'Zavolat předem, 2. patro' });
       yield* saveNow(2);
       yield* waitUntil(() => edit().record.status === 'saved');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

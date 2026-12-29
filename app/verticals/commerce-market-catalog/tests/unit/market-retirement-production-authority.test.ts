@@ -385,7 +385,7 @@ describe('Market retirement production authority', () => {
 
   it.live('refuses a parked reservation proposal instead of accepting or advancing reservation work', () =>
     Effect.gen(function* parkedReservationProposal() {
-      const parkedProposal = Schema.decodeSync(ActionProposalAcceptedSchema)({
+      const parkedProposal = yield* Schema.decodeEffect(ActionProposalAcceptedSchema)({
         _tag: 'ActionProposalAccepted',
         expiresAt: '2026-11-30T12:00:00.000Z',
         proposalId: '99999999-9999-4999-8999-999999999999',

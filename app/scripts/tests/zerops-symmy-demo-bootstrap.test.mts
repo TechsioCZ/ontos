@@ -132,101 +132,103 @@ const fixture = (failAt = 0, exitCode = 7) =>
     return { calls, output, run };
   });
 
-it.live('preflight executes only the audited dead-job settlement on an opted-in demo', () =>
-  Effect.gen(function* earlyDemoSettlement() {
-    const { calls, run } = yield* fixture();
-    yield* run(FRESH_STAGE, settleStartupDemoImports);
-    yield* run({ ...STAGE, ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production' }, settleStartupDemoImports);
-    expect(calls).toHaveLength(0);
-    yield* run(STAGE, settleStartupDemoImports);
-    expect(calls.map(({ args }) => args)).toEqual([[DEAD_JOB_SCRIPT]]);
-    expect(calls[0]?.options.extendEnv).toBe(false);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.live('enrolls the native receiver before all source bootstraps with only supervisor bootstrap settings', () =>
-  Effect.gen(function* repeatedStageBoots() {
-    const { calls, run } = yield* fixture();
-    yield* run(STAGE);
-    yield* run(STAGE);
-    expect(calls.map(({ args }) => args)).toEqual([...SCRIPTS, ...SCRIPTS]);
-    for (const command of calls) {
-      expect(command.command).toBe(process.execPath);
-      expect(command.options).toMatchObject({
-        cwd: workspaceRoot,
-        extendEnv: false,
-        stderr: 'inherit',
-        stdout: 'inherit',
-      });
-      const compileCache = command.options.env?.['NODE_COMPILE_CACHE'];
-      expect(compileCache).toEqual(expect.any(String));
-      const expected: NonNullable<ChildProcess.CommandOptions['env']> = {
-        DATABASE_ADMIN_URL: ADMIN_URL,
-        NODE_COMPILE_CACHE: compileCache,
-        ONTOS_DATABASE_POOL_SHARED: 'false',
-        ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
-      };
-      if (command.args.length > 1) {
-        Object.assign(expected, CUSTOMER_SETTINGS);
-      }
-      if (command.args[0] === INVENTORY_SCRIPT || command.args[0] === DEAD_JOB_SCRIPT) {
-        expected['DATABASE_URL'] = CUSTOMER_SETTINGS.DATABASE_URL;
-      }
-      expect(command.options.env).toEqual(expected);
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.live('does nothing without the demo fixture opt-in, even on a fully configured stage deployment', () =>
-  Effect.gen(function* withoutDemoFixtures() {
-    const { calls, run } = yield* fixture();
-    yield* run({});
-    for (const environment of ['production', 'development', 'stage']) {
-      yield* run({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: environment });
-    }
-    yield* run(FRESH_STAGE);
-    yield* run(Object.fromEntries(Object.entries(STAGE).filter(([key]) => key !== 'ONTOS_DEMO_FIXTURES_ENABLED')));
-    expect(calls).toEqual([]);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-for (const failAt of [1, 2, 3, 4, 5]) {
-  it.live(`runs every bootstrap, then stops before publication on failure of command ${failAt}`, () =>
-    Effect.gen(function* failedBootstrap() {
-      const exitCode = failAt + 6;
-      const { calls, output, run } = yield* fixture(failAt, exitCode);
-      let published = false;
-      const problem = yield* run(STAGE).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            published = true;
-          }),
-        ),
-        Effect.flip,
-      );
-      expect(published).toBe(false);
-      // A failed bootstrap does not skip the ones after it: the exchange authority still runs after the customers'.
-      expect(calls.map(({ args }) => args)).toEqual(SCRIPTS);
-      expect(problem).toBeInstanceOf(AppHostError);
-      const errors = yield* output.errorLines;
-      expect(errors).toHaveLength(3);
-      const logs = JSON.stringify([...(yield* output.logLines), ...errors]);
-      for (const secret of [ADMIN_URL, CUSTOMER_SETTINGS.DATABASE_URL, UNRELATED_SECRET, SQL_TEXT]) {
-        expect(logs).not.toContain(secret);
-      }
-    }).pipe(Effect.provide(NodeServices.layer)),
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('preflight executes only the audited dead-job settlement on an opted-in demo', () =>
+    Effect.gen(function* earlyDemoSettlement() {
+      const { calls, run } = yield* fixture();
+      yield* run(FRESH_STAGE, settleStartupDemoImports);
+      yield* run({ ...STAGE, ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production' }, settleStartupDemoImports);
+      expect(calls).toHaveLength(0);
+      yield* run(STAGE, settleStartupDemoImports);
+      expect(calls.map(({ args }) => args)).toEqual([[DEAD_JOB_SCRIPT]]);
+      expect(calls[0]?.options.extendEnv).toBe(false);
+    }),
   );
-}
 
-it.live('fails stage configuration before starting any command and does not expose configuration values', () =>
-  Effect.gen(function* missingAdmin() {
-    const { calls, output, run } = yield* fixture();
-    const problem = yield* run(FIXTURES_ONLY).pipe(Effect.flip);
-    expect(problem).toBeInstanceOf(AppHostError);
-    expect(calls).toEqual([]);
-    expect(yield* output.errorLines).toHaveLength(2);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  suite.effect('enrolls the native receiver before all source bootstraps with only supervisor bootstrap settings', () =>
+    Effect.gen(function* repeatedStageBoots() {
+      const { calls, run } = yield* fixture();
+      yield* run(STAGE);
+      yield* run(STAGE);
+      expect(calls.map(({ args }) => args)).toEqual([...SCRIPTS, ...SCRIPTS]);
+      for (const command of calls) {
+        expect(command.command).toBe(process.execPath);
+        expect(command.options).toMatchObject({
+          cwd: workspaceRoot,
+          extendEnv: false,
+          stderr: 'inherit',
+          stdout: 'inherit',
+        });
+        const compileCache = command.options.env?.['NODE_COMPILE_CACHE'];
+        expect(compileCache).toEqual(expect.any(String));
+        const expected: NonNullable<ChildProcess.CommandOptions['env']> = {
+          DATABASE_ADMIN_URL: ADMIN_URL,
+          NODE_COMPILE_CACHE: compileCache,
+          ONTOS_DATABASE_POOL_SHARED: 'false',
+          ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
+        };
+        if (command.args.length > 1) {
+          Object.assign(expected, CUSTOMER_SETTINGS);
+        }
+        if (command.args[0] === INVENTORY_SCRIPT || command.args[0] === DEAD_JOB_SCRIPT) {
+          expected['DATABASE_URL'] = CUSTOMER_SETTINGS.DATABASE_URL;
+        }
+        expect(command.options.env).toEqual(expected);
+      }
+    }),
+  );
+
+  suite.effect('does nothing without the demo fixture opt-in, even on a fully configured stage deployment', () =>
+    Effect.gen(function* withoutDemoFixtures() {
+      const { calls, run } = yield* fixture();
+      yield* run({});
+      for (const environment of ['production', 'development', 'stage']) {
+        yield* run({ ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: environment });
+      }
+      yield* run(FRESH_STAGE);
+      yield* run(Object.fromEntries(Object.entries(STAGE).filter(([key]) => key !== 'ONTOS_DEMO_FIXTURES_ENABLED')));
+      expect(calls).toEqual([]);
+    }),
+  );
+
+  for (const failAt of [1, 2, 3, 4, 5]) {
+    suite.effect(`runs every bootstrap, then stops before publication on failure of command ${failAt}`, () =>
+      Effect.gen(function* failedBootstrap() {
+        const exitCode = failAt + 6;
+        const { calls, output, run } = yield* fixture(failAt, exitCode);
+        let published = false;
+        const problem = yield* run(STAGE).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              published = true;
+            }),
+          ),
+          Effect.flip,
+        );
+        expect(published).toBe(false);
+        // A failed bootstrap does not skip the ones after it: the exchange authority still runs after the customers'.
+        expect(calls.map(({ args }) => args)).toEqual(SCRIPTS);
+        expect(problem).toBeInstanceOf(AppHostError);
+        const errors = yield* output.errorLines;
+        expect(errors).toHaveLength(3);
+        const logs = JSON.stringify([...(yield* output.logLines), ...errors]);
+        for (const secret of [ADMIN_URL, CUSTOMER_SETTINGS.DATABASE_URL, UNRELATED_SECRET, SQL_TEXT]) {
+          expect(logs).not.toContain(secret);
+        }
+      }),
+    );
+  }
+
+  suite.effect('fails stage configuration before starting any command and does not expose configuration values', () =>
+    Effect.gen(function* missingAdmin() {
+      const { calls, output, run } = yield* fixture();
+      const problem = yield* run(FIXTURES_ONLY).pipe(Effect.flip);
+      expect(problem).toBeInstanceOf(AppHostError);
+      expect(calls).toEqual([]);
+      expect(yield* output.errorLines).toHaveLength(2);
+    }),
+  );
+});
 
 it.effect('sanitizes a process-start error instead of reporting its command details', () =>
   Effect.gen(function* failedSpawn() {
@@ -257,20 +259,22 @@ it.effect('sanitizes a process-start error instead of reporting its command deta
   }),
 );
 
-it.live('identifies native receiver configuration failure before starting a child or publishing secrets', () =>
-  Effect.gen(function* missingCustomerRuntime() {
-    const { calls, output, run } = yield* fixture();
-    const problem = yield* run({ ...FIXTURES_ONLY, DATABASE_ADMIN_URL: ADMIN_URL }).pipe(Effect.flip);
-    expect(problem).toBeInstanceOf(AppHostError);
-    // Only the two bootstraps that need no runtime URL start; those that do fail before a child starts.
-    expect(calls.map(({ args }) => args)).toEqual([SCRIPTS[1], SCRIPTS[3]]);
-    expect(yield* output.errorLines).toHaveLength(5);
-    const logs = JSON.stringify([...(yield* output.logLines), ...(yield* output.errorLines)]);
-    for (const secret of [ADMIN_URL, CUSTOMER_SETTINGS.DATABASE_URL, UNRELATED_SECRET, SQL_TEXT]) {
-      expect(logs).not.toContain(secret);
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('identifies native receiver configuration failure before starting a child or publishing secrets', () =>
+    Effect.gen(function* missingCustomerRuntime() {
+      const { calls, output, run } = yield* fixture();
+      const problem = yield* run({ ...FIXTURES_ONLY, DATABASE_ADMIN_URL: ADMIN_URL }).pipe(Effect.flip);
+      expect(problem).toBeInstanceOf(AppHostError);
+      // Only the two bootstraps that need no runtime URL start; those that do fail before a child starts.
+      expect(calls.map(({ args }) => args)).toEqual([SCRIPTS[1], SCRIPTS[3]]);
+      expect(yield* output.errorLines).toHaveLength(5);
+      const logs = JSON.stringify([...(yield* output.logLines), ...(yield* output.errorLines)]);
+      for (const secret of [ADMIN_URL, CUSTOMER_SETTINGS.DATABASE_URL, UNRELATED_SECRET, SQL_TEXT]) {
+        expect(logs).not.toContain(secret);
+      }
+    }),
+  );
+});
 
 it('does not make the supervisor admin URL available to owners, even through their stored secrets', () => {
   const { environment } = processEnvironment(

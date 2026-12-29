@@ -11,7 +11,11 @@ import {
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Array as EffectArray, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
-import { manageCatalogActionSchemaErrorLive } from '../../api/manage-catalog-action-problems.ts';
+import {
+  manageCatalogActionProblem,
+  manageCatalogActionSchemaErrorLive,
+  mapManageCatalogActionProblem,
+} from '../../api/manage-catalog-action-problems.ts';
 import { ManageCatalogPayloadSchema, ManageCatalogResultSchema } from '../../shared/actions/manage-catalog.ts';
 import { ManageCatalogActionApi } from '../../shared/apis/manage-catalog-action.ts';
 import { OrderSchema, RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
@@ -139,7 +143,9 @@ it.live(
               writes.push(payload);
               const change = yield* evolveMerchandiseState(
                 { movements: [], orders: [order], products: [] },
-                Schema.decodeSync(ManageCatalogPayloadSchema)(payload).command,
+                (yield* Schema.decodeEffect(ManageCatalogPayloadSchema)(payload).pipe(
+                  Effect.mapError(manageCatalogActionProblem.invalid),
+                )).command,
                 {
                   actor,
                   akrosStorefront: true,
@@ -147,9 +153,11 @@ it.live(
                   resourceId: 'edit',
                   tax: TEST_TAX,
                 },
-              ).pipe(Effect.orDie);
+              ).pipe(Effect.mapError(mapManageCatalogActionProblem));
               order = EffectArray.getUnsafe(change.state.orders, 0);
-              return Schema.decodeSync(ManageCatalogResultSchema)({ entityIds: [order.id], revision: 8 });
+              return yield* Schema.decodeEffect(ManageCatalogResultSchema)({ entityIds: [order.id], revision: 8 }).pipe(
+                Effect.mapError(manageCatalogActionProblem.internal),
+              );
             }),
           ),
         ).pipe(Layer.provide(manageCatalogActionSchemaErrorLive)),
@@ -158,8 +166,8 @@ it.live(
         records,
         HttpApiBuilder.group(records, 'records', (group) =>
           group.handle('execute', () =>
-            Effect.sync(() =>
-              Schema.decodeSync(RecordsResponseSchema)({
+            Effect.gen(function* readFreight() {
+              return yield* Schema.decodeEffect(RecordsResponseSchema)({
                 actorPrincipalRef: actor,
                 canEditOrders: true,
                 canWrite: true,
@@ -172,17 +180,18 @@ it.live(
                   stockValueMinor: 0,
                 },
                 movements: [],
-                orders: [Schema.encodeSync(OrderSchema)(order)],
+                orders: [yield* Schema.encodeEffect(OrderSchema)(order)],
                 products: [],
                 revision: 8,
                 symmyProductCount: 0,
-              }),
-            ),
+              });
+            }).pipe(Effect.orDie),
           ),
         ),
       ),
     );
     return Effect.gen(function* confirm() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount(order, false);
       yield* waitUntil(() => text().includes('TEST-001'));
@@ -239,6 +248,6 @@ it.live(
       expect(text()).toContain(formatMoney(36_000));
       expect(text()).toContain(formatMoney(398_637));
       expect(text()).not.toContain('Mezisoučet s DPH bez dopravy');
-    }).pipe(Effect.provide(network));
+    });
   },
 );

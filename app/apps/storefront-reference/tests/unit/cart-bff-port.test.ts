@@ -1,6 +1,6 @@
 import { fakeNetwork, json } from '@app/storefront-foundation/testing';
 import type { SeenRequest } from '@app/storefront-foundation/testing';
-import { Effect, Layer, Option, Result, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Result, Schema } from 'effect';
 import { HttpClient, HttpClientError, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -15,6 +15,9 @@ import { CartRevisionConflict } from '../../src/cart/cart-revision-conflict-erro
 import { CartSelectionRequired } from '../../src/cart/cart-selection-required-error.ts';
 import { CartWriteUncertain } from '../../src/cart/cart-write-uncertain-error.ts';
 import { portLayerOver } from '../support/cart-port-world.ts';
+
+const openPort = (...args: Parameters<typeof portLayerOver>) =>
+  Layer.build(portLayerOver(...args)).pipe(Effect.map(Context.get(CartPort)));
 
 const LINE = '0198c000-0000-7000-8000-0000000000e1';
 const UNIT = '0198c000-0000-7000-8000-0000000000f3';
@@ -60,12 +63,12 @@ const viewOf = (answer: CartAnswer) => (answer.kind === 'CART' ? answer.view : u
 
 it.effect(
   'opens a Cart as lines the storefront can name, with the amounts the owners verified, never a title of its own',
-  () => {
-    const labels = memoryLabelStore();
-    labels.remember(VARIANT, { title: 'Kladivo', unitLabel: 'ks', variantLabel: '500 g' });
-    const network = fakeNetwork([[isRead, readOf()]]);
-    return Effect.gen(function* open() {
-      const port = yield* CartPort;
+  () =>
+    Effect.gen(function* open() {
+      const labels = memoryLabelStore();
+      labels.remember(VARIANT, { title: 'Kladivo', unitLabel: 'ks', variantLabel: '500 g' });
+      const network = fakeNetwork([[isRead, readOf()]]);
+      const port = yield* openPort(network.layer, { labels });
       const view = viewOf(yield* port.open());
       expect(view?.revision).toBe('7');
       expect(view?.lines[0]).toMatchObject({
@@ -80,42 +83,37 @@ it.effect(
       // No tax, voucher or sum before tax is invented: the read states none.
       expect(view?.totals).toBeUndefined();
       expect(network.seen).toHaveLength(1);
-    }).pipe(Effect.provide(portLayerOver(network.layer, { labels })));
-  },
+    }),
 );
 
 it.effect('says no Cart is no Cart, and leaves a line the storefront never named unnamed', () =>
   Effect.gen(function* nameless() {
-    const none = yield* Effect.gen(function* noCart() {
-      const port = yield* CartPort;
-      return yield* port.open();
-    }).pipe(Effect.provide(portLayerOver(fakeNetwork([[isRead, json(200, { state: 'NO_OPEN_CART' })]]).layer)));
+    const nonePort = yield* openPort(fakeNetwork([[isRead, json(200, { state: 'NO_OPEN_CART' })]]).layer);
+    const none = yield* nonePort.open();
     expect(none).toEqual({ kind: 'NO_CART' });
-    const view = yield* Effect.gen(function* unnamed() {
-      const port = yield* CartPort;
-      return viewOf(yield* port.open());
-    }).pipe(Effect.provide(portLayerOver(fakeNetwork([[isRead, readOf()]]).layer)));
+    const viewPort = yield* openPort(fakeNetwork([[isRead, readOf()]]).layer);
+    const view = viewOf(yield* viewPort.open());
     expect(view?.lines[0]?.title).toBe('');
   }),
 );
 
 it.effect(
   'tells a changed price in the direction it went, once it knows the price shown before, and never claims one before',
-  () => {
-    const answers = [readOf(), reconfirm('270'), reconfirm('330')];
-    const served = { count: 0 };
-    const network = fakeNetwork([
-      [
-        isRead,
-        () => {
-          const answer = answers[served.count] ?? readOf();
-          served.count += 1;
-          return answer.clone();
-        },
-      ],
-    ]);
-    return Effect.gen(function* direction() {
-      const port = yield* CartPort;
+  () =>
+    Effect.gen(function* direction() {
+      const answers = [readOf(), reconfirm('270'), reconfirm('330')];
+      const served = { count: 0 };
+      const network = fakeNetwork([
+        [
+          isRead,
+          () => {
+            const answer = answers[served.count] ?? readOf();
+            served.count += 1;
+            return answer.clone();
+          },
+        ],
+      ]);
+      const port = yield* openPort(network.layer);
       yield* port.open();
       const down = viewOf(yield* port.reverify('7'));
       expect(down?.lines[0]?.priceChange).toEqual({
@@ -126,39 +124,35 @@ it.effect(
       expect(down?.blockers).toContain('PRICE_RECONFIRMATION');
       // The price on screen before is the proposed one now: a further change is told from it.
       expect(viewOf(yield* port.reverify('7'))?.lines[0]?.priceChange?.direction).toBe('UP');
-    }).pipe(Effect.provide(portLayerOver(network.layer)));
-  },
+    }),
 );
 
 it.effect(
   'shows a price reconfirmation the owner states for the whole Cart (no line named) on each priced line, so it can be accepted',
-  () => {
-    const wholeCart = readOf({
-      amounts: { currencyCode: CZK, lines: [{ amount: '360', lineId: LINE }], termsRef: 'terms-3', total: '360' },
-      readiness: {
-        blockers: [{ code: 'PRICE_RECONFIRMATION', outcome: 'REJECTED', reason: 'PRICE_RECONFIRMATION_REQUIRED' }],
-        state: 'NOT_READY',
-      },
-    });
-    const network = fakeNetwork([[isRead, wholeCart]]);
-    return Effect.gen(function* wholeCartReconfirmation() {
-      const port = yield* CartPort;
+  () =>
+    Effect.gen(function* wholeCartReconfirmation() {
+      const wholeCart = readOf({
+        amounts: { currencyCode: CZK, lines: [{ amount: '360', lineId: LINE }], termsRef: 'terms-3', total: '360' },
+        readiness: {
+          blockers: [{ code: 'PRICE_RECONFIRMATION', outcome: 'REJECTED', reason: 'PRICE_RECONFIRMATION_REQUIRED' }],
+          state: 'NOT_READY',
+        },
+      });
+      const network = fakeNetwork([[isRead, wholeCart]]);
+      const port = yield* openPort(network.layer);
       const view = viewOf(yield* port.open());
       expect(view?.blockers).toContain('PRICE_RECONFIRMATION');
       expect(view?.lines[0]?.priceChange).toEqual({
         direction: 'CHANGED',
         proposed: { amount: '360', currencyCode: CZK },
       });
-    }).pipe(Effect.provide(portLayerOver(network.layer)));
-  },
+    }),
 );
 
 it.effect('claims no direction for a price it never saw before, nor for an amount of another quantity', () =>
   Effect.gen(function* unknownDirection() {
-    const first = yield* Effect.gen(function* firstRead() {
-      const port = yield* CartPort;
-      return viewOf(yield* port.open());
-    }).pipe(Effect.provide(portLayerOver(fakeNetwork([[isRead, reconfirm('270')]]).layer)));
+    const firstPort = yield* openPort(fakeNetwork([[isRead, reconfirm('270')]]).layer);
+    const first = viewOf(yield* firstPort.open());
     expect(first?.lines[0]?.priceChange).toEqual({
       direction: 'CHANGED',
       proposed: { amount: '270', currencyCode: CZK },
@@ -186,11 +180,9 @@ it.effect('claims no direction for a price it never saw before, nor for an amoun
         },
       ],
     ]);
-    const second = yield* Effect.gen(function* secondRead() {
-      const port = yield* CartPort;
-      yield* port.open();
-      return viewOf(yield* port.reverify('7'));
-    }).pipe(Effect.provide(portLayerOver(network.layer)));
+    const secondPort = yield* openPort(network.layer);
+    yield* secondPort.open();
+    const second = viewOf(yield* secondPort.reverify('7'));
     expect(second?.lines[0]?.priceChange?.direction).toBe('CHANGED');
   }),
 );
@@ -211,10 +203,8 @@ it.effect('passes the Tax and the display mode TAX verified through, and sums th
     const totalsOf = (answer: ReturnType<typeof taxedRead>) =>
       Effect.gen(function* read() {
         const network = fakeNetwork([[isRead, answer]]);
-        return yield* Effect.gen(function* open() {
-          const port = yield* CartPort;
-          return viewOf(yield* port.open())?.totals;
-        }).pipe(Effect.provide(portLayerOver(network.layer)));
+        const port = yield* openPort(network.layer);
+        return viewOf(yield* port.open())?.totals;
       });
     const amount = { amount: '63.00', currencyCode: CZK, kind: 'TAX_AMOUNT' } as const;
     expect(yield* totalsOf(taxedRead({ displayMode: 'GROSS', tax: amount }))).toEqual({
@@ -256,10 +246,7 @@ const amounts = {
 const benefit = { amount: '36.3', amountBasis: 'GROSS', currencyCode: CZK };
 const applied = { discount: benefit, kind: 'APPLIED' };
 const openRead = (answer: Response) =>
-  CartPort.pipe(
-    Effect.flatMap((port) => port.open()),
-    Effect.provide(portLayerOver(fakeNetwork([[isRead, answer]]).layer)),
-  );
+  Effect.flatMap(openPort(fakeNetwork([[isRead, answer]]).layer), (port) => port.open());
 
 it.effect('never treats a held identity, an unconfirmed proposal or unverified tax as confirmed savings', () =>
   Effect.gen(function* scenario() {
@@ -342,13 +329,13 @@ it('maps what the owners block to what the customer can act on, and an unverifia
 
 it.effect(
   'changes a quantity as one request with the revision, the key and the token, then reads the Cart as a request of its own',
-  () => {
-    const network = fakeNetwork([
-      [isRead, (_, attempt) => readOf({}, attempt === 1 ? 7 : 8)],
-      [isMethod('PATCH'), changed],
-    ]);
-    return Effect.gen(function* change() {
-      const port = yield* CartPort;
+  () =>
+    Effect.gen(function* change() {
+      const network = fakeNetwork([
+        [isRead, (_, attempt) => readOf({}, attempt === 1 ? 7 : 8)],
+        [isMethod('PATCH'), changed],
+      ]);
+      const port = yield* openPort(network.layer, { token: CSRF });
       yield* port.open();
       const answer = yield* port.changeQuantity({
         ifRevision: '7',
@@ -366,34 +353,32 @@ it.effect(
       expect(JSON.parse(patch?.body ?? '')).toEqual({ quantity: { amount: '5', unitId: UNIT } });
       expect(again?.method).toBe('GET');
       expect(network.seen).toHaveLength(3);
-    }).pipe(Effect.provide(portLayerOver(network.layer, { token: CSRF })));
-  },
+    }),
 );
 
 it.effect(
   'removes a line on a 204 without waiting for a body, and says the Cart on screen is stale when the read that follows fails',
-  () => {
-    const network = fakeNetwork([
-      [isMethod('DELETE'), new Response(null, { headers: { etag: '"8"' }, status: 204 })],
-      [isRead, problem(503, 'ACTION_SERVICE_UNAVAILABLE')],
-    ]);
-    return Effect.gen(function* remove() {
-      const port = yield* CartPort;
+  () =>
+    Effect.gen(function* remove() {
+      const network = fakeNetwork([
+        [isMethod('DELETE'), new Response(null, { headers: { etag: '"8"' }, status: 204 })],
+        [isRead, problem(503, 'ACTION_SERVICE_UNAVAILABLE')],
+      ]);
+      const port = yield* openPort(network.layer, { token: CSRF });
       const failure = yield* Effect.flip(port.removeLine({ ifRevision: '7', lineId: LINE, operationKey: 'key-2' }));
       // The removal stood; what failed is the read, so it is an outage and never a lost write.
       expect(Schema.is(CartOwnerUnavailable)(failure)).toBe(true);
       expect(network.seen.map(({ method }) => method)).toEqual(['DELETE', 'GET']);
-    }).pipe(Effect.provide(portLayerOver(network.layer, { token: CSRF })));
-  },
+    }),
 );
 
-it.effect('confirms the terms the last read stated, and refuses to confirm terms it never saw', () => {
-  const network = fakeNetwork([
-    [isRead, (_, attempt) => readOf({}, attempt === 1 ? 7 : 8)],
-    [isPath('/price-confirmation'), changed],
-  ]);
-  return Effect.gen(function* confirm() {
-    const port = yield* CartPort;
+it.effect('confirms the terms the last read stated, and refuses to confirm terms it never saw', () =>
+  Effect.gen(function* confirm() {
+    const network = fakeNetwork([
+      [isRead, (_, attempt) => readOf({}, attempt === 1 ? 7 : 8)],
+      [isPath('/price-confirmation'), changed],
+    ]);
+    const port = yield* openPort(network.layer, { token: CSRF });
     const proposed = { amount: '270', currencyCode: CZK };
     const unseen = yield* Effect.flip(
       port.confirmPrice({ ifRevision: '7', lineId: LINE, operationKey: 'k', proposed }),
@@ -404,14 +389,14 @@ it.effect('confirms the terms the last read stated, and refuses to confirm terms
     const post = network.seen.find((seen) => seen.method === 'POST');
     expect(JSON.parse(post?.body ?? '')).toEqual({ termsRef: 'terms-1' });
     expect(post?.headers['if-match']).toBe('"7"');
-  }).pipe(Effect.provide(portLayerOver(network.layer, { token: CSRF })));
-});
+  }),
+);
 
-it.effect('an addition is one request and no read, and what it was called is remembered for the Cart screen', () => {
-  const network = fakeNetwork([[isMethod('POST'), changed]]);
-  const labels = memoryLabelStore();
-  return Effect.gen(function* add() {
-    const port = yield* CartPort;
+it.effect('an addition is one request and no read, and what it was called is remembered for the Cart screen', () =>
+  Effect.gen(function* add() {
+    const network = fakeNetwork([[isMethod('POST'), changed]]);
+    const labels = memoryLabelStore();
+    const port = yield* openPort(network.layer, { labels, token: CSRF });
     const done = yield* port.add({
       amount: '2',
       label: { title: 'Kladivo' },
@@ -427,18 +412,18 @@ it.effect('an addition is one request and no read, and what it was called is rem
       additions: [{ productId: PRODUCT, quantity: { amount: '2', unitId: UNIT }, variantId: VARIANT }],
     });
     expect(labels.get(VARIANT)).toEqual({ title: 'Kladivo' });
-  }).pipe(Effect.provide(portLayerOver(network.layer, { labels, token: CSRF })));
-});
+  }),
+);
 
 it.effect(
   'asks the backend for its anti-forgery token before a first change, once, and sends no change without it',
-  () => {
-    const network = fakeNetwork([
-      [isPath('/_bff/token'), json(200, { token: 'csrf-new' })],
-      [isMethod('POST'), changed],
-    ]);
-    return Effect.gen(function* token() {
-      const port = yield* CartPort;
+  () =>
+    Effect.gen(function* token() {
+      const network = fakeNetwork([
+        [isPath('/_bff/token'), json(200, { token: 'csrf-new' })],
+        [isMethod('POST'), changed],
+      ]);
+      const port = yield* openPort(network.layer);
       const addition = { amount: '1', operationKey: 'k', productId: PRODUCT, unitId: UNIT, variantId: VARIANT };
       yield* port.add(addition);
       yield* port.add({ ...addition, operationKey: 'k2' });
@@ -448,35 +433,34 @@ it.effect(
         '/_bff/carts/current/lines',
       ]);
       expect(network.seen[1]?.headers['x-csrf-token']).toBe('csrf-new');
-    }).pipe(Effect.provide(portLayerOver(network.layer)));
-  },
+    }),
 );
 
-it.effect('sets or clears a held choice, and names the subject only when the person chose one', () => {
-  const network = fakeNetwork([
-    [isRead, readOf({}, 8)],
-    [isPath('/choices'), changed],
-  ]);
-  return Effect.gen(function* choice() {
-    const port = yield* CartPort;
+it.effect('sets or clears a held choice, and names the subject only when the person chose one', () =>
+  Effect.gen(function* choice() {
+    const network = fakeNetwork([
+      [isRead, readOf({}, 8)],
+      [isPath('/choices'), changed],
+    ]);
+    const port = yield* openPort(network.layer, { token: CSRF });
     yield* port.chooseSubject(PRODUCT);
     yield* port.setChoice({ choice: { kind: 'CLEAR_CART_VOUCHER' }, ifRevision: '7', operationKey: 'k' });
     const [post, get] = network.seen;
     expect(JSON.parse(post?.body ?? '')).toEqual({ kind: 'CLEAR_CART_VOUCHER' });
     expect(post?.url.searchParams.get('subject')).toBe(PRODUCT);
     expect(get?.url.searchParams.get('subject')).toBe(PRODUCT);
-  }).pipe(Effect.provide(portLayerOver(network.layer, { token: CSRF })));
-});
+  }),
+);
 
 it.effect(
   'a change refused for its token (an older tab) asks for the current token and repeats once, with the same key (#2002)',
-  () => {
-    const network = fakeNetwork([
-      [isPath('/_bff/token'), (_, attempt) => json(200, { token: `csrf-${attempt}` })],
-      [isMethod('POST'), (_, attempt) => (attempt === 1 ? problem(403, 'ORIGIN_NOT_ALLOWED') : changed.clone())],
-    ]);
-    return Effect.gen(function* olderTab() {
-      const port = yield* CartPort;
+  () =>
+    Effect.gen(function* olderTab() {
+      const network = fakeNetwork([
+        [isPath('/_bff/token'), (_, attempt) => json(200, { token: `csrf-${attempt}` })],
+        [isMethod('POST'), (_, attempt) => (attempt === 1 ? problem(403, 'ORIGIN_NOT_ALLOWED') : changed.clone())],
+      ]);
+      const port = yield* openPort(network.layer);
       const done = yield* port.add({
         amount: '1',
         operationKey: 'k-older',
@@ -493,24 +477,23 @@ it.effect(
       ]);
       expect(network.seen[1]?.headers['idempotency-key']).toBe('k-older');
       expect(network.seen[3]?.headers['idempotency-key']).toBe('k-older');
-    }).pipe(Effect.provide(portLayerOver(network.layer)));
-  },
+    }),
 );
 
-it.effect('a token refused twice stays the Cart not being changeable now: no third request', () => {
-  const network = fakeNetwork([
-    [isPath('/_bff/token'), json(200, { token: 'csrf-x' })],
-    [isMethod('POST'), problem(403, 'ORIGIN_NOT_ALLOWED')],
-  ]);
-  return Effect.gen(function* refusedTwice() {
-    const port = yield* CartPort;
+it.effect('a token refused twice stays the Cart not being changeable now: no third request', () =>
+  Effect.gen(function* refusedTwice() {
+    const network = fakeNetwork([
+      [isPath('/_bff/token'), json(200, { token: 'csrf-x' })],
+      [isMethod('POST'), problem(403, 'ORIGIN_NOT_ALLOWED')],
+    ]);
+    const port = yield* openPort(network.layer);
     const failure = yield* Effect.flip(
       port.add({ amount: '1', operationKey: 'k', productId: PRODUCT, unitId: UNIT, variantId: VARIANT }),
     );
     expect(Schema.is(CartOwnerUnavailable)(failure)).toBe(true);
     expect(network.seen.filter((seen) => seen.method === 'POST')).toHaveLength(2);
-  }).pipe(Effect.provide(portLayerOver(network.layer)));
-});
+  }),
+);
 
 const sentTo = (answer: ReturnType<typeof problem>) =>
   fakeNetwork([
@@ -520,16 +503,17 @@ const sentTo = (answer: ReturnType<typeof problem>) =>
 
 it.effect(
   'sends a typed voucher code as the contract states it, for the Cart, and answers a refusal as one voucher answer',
-  () => {
-    const entered = {
-      choice: { kind: 'ENTER_VOUCHER_CODE', target: { kind: 'CART' }, voucherCode: 'JARO-2027' },
-      ifRevision: '7',
-      operationKey: 'k',
-    } as const;
-    return Effect.gen(function* voucherCode() {
+  () =>
+    Effect.gen(function* voucherCode() {
+      const entered = {
+        choice: { kind: 'ENTER_VOUCHER_CODE', target: { kind: 'CART' }, voucherCode: 'JARO-2027' },
+        ifRevision: '7',
+        operationKey: 'k',
+      } as const;
+
       const accepted = sentTo(changed);
       yield* Effect.gen(function* acceptedCode() {
-        const port = yield* CartPort;
+        const port = yield* openPort(accepted.layer, { token: CSRF });
         yield* port.setChoice(entered);
         expect(JSON.parse(accepted.seen[0]?.body ?? '')).toEqual({
           kind: 'ENTER_VOUCHER_CODE',
@@ -538,25 +522,20 @@ it.effect(
         });
         // The code is in the body of that one request and in no address.
         expect(accepted.seen.map(({ url }) => url.href).join(' ')).not.toContain('JARO');
-      }).pipe(Effect.provide(portLayerOver(accepted.layer, { token: CSRF })));
+      });
       // An owner that does not take the code for the target, and a signed-in customer whose Voucher choices are not enabled, are one answer.
       for (const answer of [problem(422, 'ACTION_INVALID_INPUT'), problem(403, 'ACTION_PERMISSION_DENIED')]) {
         const refused = sentTo(answer);
-        const failure = yield* Effect.gen(function* refusedCode() {
-          const port = yield* CartPort;
-          return yield* Effect.flip(port.setChoice(entered));
-        }).pipe(Effect.provide(portLayerOver(refused.layer, { token: CSRF })));
+        const failurePort = yield* openPort(refused.layer, { token: CSRF });
+        const failure = yield* Effect.flip(failurePort.setChoice(entered));
         expect(failure).toEqual(new CartRejected({ reason: 'VOUCHER_NOT_ACCEPTED' }));
       }
       // An outage of the owner stays an outage: it says nothing of the code.
       const outage = sentTo(problem(503, 'ACTION_SERVICE_UNAVAILABLE'));
-      const unavailable = yield* Effect.gen(function* outageCode() {
-        const port = yield* CartPort;
-        return yield* Effect.flip(port.setChoice(entered));
-      }).pipe(Effect.provide(portLayerOver(outage.layer, { token: CSRF })));
+      const unavailablePort = yield* openPort(outage.layer, { token: CSRF });
+      const unavailable = yield* Effect.flip(unavailablePort.setChoice(entered));
       expect(Schema.is(CartOwnerUnavailable)(unavailable)).toBe(true);
-    });
-  },
+    }),
 );
 
 const failures = [
@@ -591,10 +570,8 @@ it('tells a refused product from a refusal the owner does not explain', () => {
 
 it.effect('says an expired Cart is expired, not an empty Cart, and keeps no unit of it', () =>
   Effect.gen(function* expired() {
-    const answer = yield* Effect.gen(function* expiredCart() {
-      const port = yield* CartPort;
-      return yield* port.open();
-    }).pipe(Effect.provide(portLayerOver(fakeNetwork([[isRead, json(200, { state: 'CART_EXPIRED' })]]).layer)));
+    const answerPort = yield* openPort(fakeNetwork([[isRead, json(200, { state: 'CART_EXPIRED' })]]).layer);
+    const answer = yield* answerPort.open();
     expect(answer).toEqual({ kind: 'EXPIRED' });
   }),
 );
@@ -631,57 +608,41 @@ it.effect(
   () =>
     Effect.gen(function* lost() {
       const addition = { amount: '1', operationKey: 'k', productId: PRODUCT, unitId: UNIT, variantId: VARIANT };
-      const lostPort = yield* Effect.gen(function* losing() {
-        const port = yield* CartPort;
-        return [yield* Effect.flip(port.open()), yield* Effect.flip(port.add(addition))] as const;
-      }).pipe(Effect.provide(portLayerOver(Layer.succeed(HttpClient.HttpClient, lostTransport), { token: CSRF })));
+      const lostClient = yield* openPort(Layer.succeed(HttpClient.HttpClient, lostTransport), { token: CSRF });
+      const lostPort = [yield* Effect.flip(lostClient.open()), yield* Effect.flip(lostClient.add(addition))] as const;
       expect(Schema.is(CartOwnerUnavailable)(lostPort[0])).toBe(true);
       expect(Schema.is(CartWriteUncertain)(lostPort[1])).toBe(true);
-      const odd = yield* Effect.gen(function* off() {
-        const port = yield* CartPort;
-        return yield* Effect.flip(port.open());
-      }).pipe(Effect.provide(portLayerOver(Layer.succeed(HttpClient.HttpClient, offContract))));
+      const oddPort = yield* openPort(Layer.succeed(HttpClient.HttpClient, offContract));
+      const odd = yield* Effect.flip(oddPort.open());
       expect(Schema.is(CartOwnerUnavailable)(odd)).toBe(true);
     }),
 );
 
 it.effect('lists the subjects of a Retail person or of a Counterparty buyer', () =>
   Effect.gen(function* subjects() {
-    const retail = yield* Effect.gen(function* asRetail() {
-      const port = yield* CartPort;
-      return yield* port.subjects();
-    }).pipe(
-      Effect.provide(
-        portLayerOver(
-          fakeNetwork([[() => true, json(200, { retailProfiles: [{ profileId: LINE, state: 'ACTIVE' }] })]]).layer,
-        ),
-      ),
+    const retailPort = yield* openPort(
+      fakeNetwork([[() => true, json(200, { retailProfiles: [{ profileId: LINE, state: 'ACTIVE' }] })]]).layer,
     );
+    const retail = yield* retailPort.subjects();
     expect(retail).toEqual([{ id: LINE, kind: 'RETAIL_PROFILE' }]);
-    const business = yield* Effect.gen(function* asBuyer() {
-      const port = yield* CartPort;
-      return yield* port.subjects();
-    }).pipe(
-      Effect.provide(
-        portLayerOver(
-          fakeNetwork([
-            [() => true, json(200, { counterparties: [{ counterpartyId: UNIT, permissions: [], profileId: LINE }] })],
-          ]).layer,
-        ),
-      ),
+    const businessPort = yield* openPort(
+      fakeNetwork([
+        [() => true, json(200, { counterparties: [{ counterpartyId: UNIT, permissions: [], profileId: LINE }] })],
+      ]).layer,
     );
+    const business = yield* businessPort.subjects();
     expect(business).toEqual([{ id: UNIT, kind: 'COUNTERPARTY' }]);
   }),
 );
 
 it.effect(
   'asks the transfer as one request with its token and key, and says what the owner answered, never the Guest Cart',
-  () => {
-    const network = fakeNetwork([
-      [isPath('/carts/current/transfer'), json(200, { cartId: CART, outcome: 'TRANSFERRED', revision: 4 })],
-    ]);
-    return Effect.gen(function* transfer() {
-      const port = yield* CartPort;
+  () =>
+    Effect.gen(function* transfer() {
+      const network = fakeNetwork([
+        [isPath('/carts/current/transfer'), json(200, { cartId: CART, outcome: 'TRANSFERRED', revision: 4 })],
+      ]);
+      const port = yield* openPort(network.layer, { token: CSRF });
       const first = yield* port.transfer({ operationKey: 'key-t1' });
       const decided = yield* port.transfer({ choice: 'USE_GUEST', operationKey: 'key-t2' });
       expect([first, decided]).toEqual([{ outcome: 'TRANSFERRED' }, { outcome: 'TRANSFERRED' }]);
@@ -693,18 +654,17 @@ it.effect(
       expect(network.seen.every((seen) => seen.headers['x-csrf-token'] === CSRF)).toBe(true);
       expect(JSON.parse(network.seen[0]?.body ?? '')).toEqual({});
       expect(JSON.parse(network.seen[1]?.body ?? '')).toEqual({ choice: 'USE_GUEST' });
-    }).pipe(Effect.provide(portLayerOver(network.layer, { token: CSRF })));
-  },
+    }),
 );
 
-it.effect('a transfer whose answer is lost is an uncertain write, and an unreadable answer is never an outcome', () => {
-  const lost = fakeNetwork([[isPath('/carts/current/transfer'), json(200, { outcome: 'MERGED' })]]);
-  return Effect.gen(function* transferLost() {
-    const port = yield* CartPort;
+it.effect('a transfer whose answer is lost is an uncertain write, and an unreadable answer is never an outcome', () =>
+  Effect.gen(function* transferLost() {
+    const lost = fakeNetwork([[isPath('/carts/current/transfer'), json(200, { outcome: 'MERGED' })]]);
+    const port = yield* openPort(lost.layer, { token: CSRF });
     const failure = yield* Effect.flip(port.transfer({ choice: 'KEEP_RETAIL', operationKey: 'key-t3' }));
     expect(Schema.is(CartWriteUncertain)(failure)).toBe(true);
-  }).pipe(Effect.provide(portLayerOver(lost.layer, { token: CSRF })));
-});
+  }),
+);
 
 const PROFILE = '0198c000-0000-7000-8000-0000000000a4';
 const PROFILE_B = '0198c000-0000-7000-8000-0000000000a5';
@@ -737,14 +697,14 @@ const repeated = (extra: Readonly<Record<string, Schema.Json>> = {}) =>
 
 it.effect(
   'repeats an Order as one request for the only profile, naming the held Cart only on the customer’s confirmation',
-  () => {
-    const network = fakeNetwork([
-      [isMe, meOf(PROFILE)],
-      [isRead, readOf()],
-      [isRepeat, repeated()],
-    ]);
-    return Effect.gen(function* repeat() {
-      const port = yield* CartPort;
+  () =>
+    Effect.gen(function* repeat() {
+      const network = fakeNetwork([
+        [isMe, meOf(PROFILE)],
+        [isRead, readOf()],
+        [isRepeat, repeated()],
+      ]);
+      const port = yield* openPort(network.layer, { token: CSRF });
       const answer = yield* port.repeatOrder({
         operationKey: 'repeat-key-1',
         orderId: 'order-1',
@@ -779,8 +739,7 @@ it.effect(
         profileId: PROFILE,
       });
       expect(network.seen.filter(isRead)).toHaveLength(1);
-    }).pipe(Effect.provide(portLayerOver(network.layer, { token: CSRF })));
-  },
+    }),
 );
 
 it.effect(
@@ -798,10 +757,8 @@ it.effect(
           }),
         ],
       ]);
-      const first = yield* Effect.gen(function* repeat() {
-        const port = yield* CartPort;
-        return yield* port.repeatOrder({ operationKey: 'k', orderId: 'o', replaceCurrent: false });
-      }).pipe(Effect.provide(portLayerOver(nothingRepeatable.layer, { token: CSRF })));
+      const firstPort = yield* openPort(nothingRepeatable.layer, { token: CSRF });
+      const first = yield* firstPort.repeatOrder({ operationKey: 'k', orderId: 'o', replaceCurrent: false });
       expect(first).toMatchObject({ kind: 'NOTHING_REPEATED', unreadable: false });
       const unreadable = fakeNetwork([
         [isMe, meOf(PROFILE)],
@@ -814,17 +771,15 @@ it.effect(
           }),
         ],
       ]);
-      const second = yield* Effect.gen(function* repeat() {
-        const port = yield* CartPort;
-        return yield* port.repeatOrder({ operationKey: 'k', orderId: 'o', replaceCurrent: false });
-      }).pipe(Effect.provide(portLayerOver(unreadable.layer, { token: CSRF })));
+      const secondPort = yield* openPort(unreadable.layer, { token: CSRF });
+      const second = yield* secondPort.repeatOrder({ operationKey: 'k', orderId: 'o', replaceCurrent: false });
       expect(second).toMatchObject({ kind: 'NOTHING_REPEATED', unreadable: true });
       const several = fakeNetwork([[isMe, meOf(PROFILE, PROFILE_B)]]);
       const failure = yield* Effect.flip(
         Effect.gen(function* repeat() {
-          const port = yield* CartPort;
+          const port = yield* openPort(several.layer, { token: CSRF });
           return yield* port.repeatOrder({ operationKey: 'k', orderId: 'o', replaceCurrent: false });
-        }).pipe(Effect.provide(portLayerOver(several.layer, { token: CSRF }))),
+        }),
       );
       expect(Schema.is(CartSelectionRequired)(failure)).toBe(true);
       expect(several.seen.some(isRepeat)).toBe(false);
@@ -834,19 +789,15 @@ it.effect(
 const attemptRepeat = (answer: Response) =>
   Effect.flip(
     Effect.gen(function* repeat() {
-      const port = yield* CartPort;
+      const port = yield* openPort(
+        fakeNetwork([
+          [isMe, meOf(PROFILE)],
+          [isRepeat, answer],
+        ]).layer,
+        { token: CSRF },
+      );
       return yield* port.repeatOrder({ operationKey: 'k', orderId: 'o', replaceCurrent: false });
-    }).pipe(
-      Effect.provide(
-        portLayerOver(
-          fakeNetwork([
-            [isMe, meOf(PROFILE)],
-            [isRepeat, answer],
-          ]).layer,
-          { token: CSRF },
-        ),
-      ),
-    ),
+    }),
   );
 
 it.effect('says another Order, a stale Cart, a lost answer and a refused customer each in its own failure', () =>

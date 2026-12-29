@@ -228,7 +228,7 @@ it.effect('encodes the native producer graph before every strict registered Core
   Effect.gen(function* verifyNativeApprovalWire() {
     const current = request();
     const selected = hierarchy('hierarchy-storefront', 'storefront-eu');
-    const sources = Schema.decodeUnknownSync(PurchaseLimitSourceRevisionVectorSchema)(
+    const sources = yield* Schema.decodeUnknownEffect(PurchaseLimitSourceRevisionVectorSchema)(
       [
         'counterparty-policy',
         'customer-commerce-policy',
@@ -238,7 +238,7 @@ it.effect('encodes the native producer graph before every strict registered Core
         'storefront-context',
       ].map((source) => ({ revision: '1', source })),
     );
-    const command = Schema.decodeUnknownSync(DecidePurchaseApprovalRequestInputSchema)({
+    const command = yield* Schema.decodeUnknownEffect(DecidePurchaseApprovalRequestInputSchema)({
       actor: principal(approverId),
       counterpartyRef,
       decidedAt: atText,
@@ -253,21 +253,21 @@ it.effect('encodes the native producer graph before every strict registered Core
     const profile = yield* purchasingApprovalNativePayloads.profile(counterpartyRef, atText);
     const limit = yield* purchasingApprovalNativePayloads.limit(counterpartyRef);
     expect(
-      Schema.decodeUnknownSync(createCounterpartyPurchasingProfileAction.descriptor.payloadSchema, {
+      (yield* Schema.decodeUnknownEffect(createCounterpartyPurchasingProfileAction.descriptor.payloadSchema, {
         onExcessProperty: 'error',
-      })(profile).subject,
+      })(profile)).subject,
     ).toEqual({ counterpartyRef, kind: 'COUNTERPARTY' });
     expect(
-      Schema.decodeUnknownSync(changeCounterpartyPurchaseLimitAction.descriptor.payloadSchema, {
+      (yield* Schema.decodeUnknownEffect(changeCounterpartyPurchaseLimitAction.descriptor.payloadSchema, {
         onExcessProperty: 'error',
-      })(limit).counterpartyRef,
+      })(limit)).counterpartyRef,
     ).toEqual(counterpartyRef);
     const created = yield* purchasingApprovalNativePayloads.proposal(current.proposal, sources, 'proposal-key');
     expect(
       Schema.toEquivalence(PurchaseProposalRevisionSchema)(
-        Schema.decodeUnknownSync(createPurchaseProposalRevisionAction.descriptor.payloadSchema, {
+        (yield* Schema.decodeUnknownEffect(createPurchaseProposalRevisionAction.descriptor.payloadSchema, {
           onExcessProperty: 'error',
-        })(created).proposal,
+        })(created)).proposal,
         current.proposal,
       ),
     ).toBe(true);
@@ -282,9 +282,9 @@ it.effect('encodes the native producer graph before every strict registered Core
     const routed = yield* purchasingApprovalNativePayloads.hierarchy(selected, 'hierarchy-key');
     expect(
       Schema.toEquivalence(ApprovalHierarchySchema)(
-        Schema.decodeUnknownSync(createApprovalHierarchyAction.descriptor.payloadSchema, { onExcessProperty: 'error' })(
-          routed,
-        ).hierarchy,
+        (yield* Schema.decodeUnknownEffect(createApprovalHierarchyAction.descriptor.payloadSchema, {
+          onExcessProperty: 'error',
+        })(routed)).hierarchy,
         selected,
       ),
     ).toBe(true);
@@ -298,7 +298,7 @@ it.effect('encodes the native producer graph before every strict registered Core
     expect(ended.hierarchy.effectiveTo).toBe(expiresAtText);
     expect(
       Schema.toEquivalence(ApprovalHierarchySchema)(
-        Schema.decodeUnknownSync(createApprovalHierarchyAction.descriptor.payloadSchema)(ended).hierarchy,
+        (yield* Schema.decodeUnknownEffect(createApprovalHierarchyAction.descriptor.payloadSchema)(ended)).hierarchy,
         { ...selected, effectiveTo: expiresAt },
       ),
     ).toBe(true);
@@ -306,13 +306,13 @@ it.effect('encodes the native producer graph before every strict registered Core
     expect(Schema.is(Schema.String)(submitted.requestExpiresAt)).toBe(true);
     expect(
       DateTime.formatIso(
-        Schema.decodeUnknownSync(submitPurchaseApprovalRequestAction.descriptor.payloadSchema, {
+        (yield* Schema.decodeUnknownEffect(submitPurchaseApprovalRequestAction.descriptor.payloadSchema, {
           onExcessProperty: 'error',
-        })(submitted).requestExpiresAt,
+        })(submitted)).requestExpiresAt,
       ),
     ).toBe(expiresAtText);
     const decided = yield* purchasingApprovalNativePayloads.decide(command);
-    const decoded = Schema.decodeUnknownSync(decidePurchaseApprovalRequestAction.descriptor.payloadSchema, {
+    const decoded = yield* Schema.decodeUnknownEffect(decidePurchaseApprovalRequestAction.descriptor.payloadSchema, {
       onExcessProperty: 'error',
     })(decided);
     expect(Schema.toEquivalence(decidePurchaseApprovalRequestAction.descriptor.payloadSchema)(decoded, command)).toBe(
@@ -325,9 +325,12 @@ it.effect('encodes the native producer graph before every strict registered Core
       decision: 'RETURN',
       reason: 'Revise proposal',
     });
-    const decodedPatch = Schema.decodeUnknownSync(decidePurchaseApprovalRequestAction.descriptor.payloadSchema, {
-      onExcessProperty: 'error',
-    })(patched);
+    const decodedPatch = yield* Schema.decodeUnknownEffect(
+      decidePurchaseApprovalRequestAction.descriptor.payloadSchema,
+      {
+        onExcessProperty: 'error',
+      },
+    )(patched);
     expect(decodedPatch.idempotencyKey).toBe(command.idempotencyKey);
     expect(decodedPatch.actor).toEqual(principal(otherApproverId));
     expect(decodedPatch.decision).toBe('RETURN');
@@ -387,9 +390,9 @@ it.effect('encodes the native producer graph before every strict registered Core
       ),
     ).toBe(true);
     const negativePatch = { ...command, expectedRequestRevision: 2 };
-    expect(Schema.decodeUnknownSync(Schema.toType(DecidePurchaseApprovalRequestInputSchema))(negativePatch)).toEqual(
-      negativePatch,
-    );
+    expect(
+      yield* Schema.decodeUnknownEffect(Schema.toType(DecidePurchaseApprovalRequestInputSchema))(negativePatch),
+    ).toEqual(negativePatch);
     expect(Result.isFailure(Schema.decodeUnknownResult(DecidePurchaseApprovalRequestInputSchema)(negativePatch))).toBe(
       true,
     );

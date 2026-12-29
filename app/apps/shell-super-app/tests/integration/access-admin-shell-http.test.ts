@@ -19,7 +19,7 @@ import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime/actions/principal-context';
 import { CoreDatabase, CoreDatabaseLive, CoreDatabasePool, DATABASE_POOLS } from '@app/core-runtime/db/client';
 import { createEffectBffTestHandler } from '@modern-js/bff-effect/effect-edge';
-import { DateTime, Effect, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { bindShellSystemReadAccess } from '../../../../packages/core-runtime/src/reads/runtime.ts';
@@ -323,11 +323,13 @@ const publishCurrentBuild = Effect.fn('NovinkyProof.publish')(function* publishE
   );
   const runtime = yield* openRuntimeCoreDatabase(accessCase);
   return yield* publishAccessCatalogRelease({ modules: accessCase.catalog }).pipe(
-    Effect.provide(
-      Layer.merge(
-        Layer.mergeAll(AccessChangesStoreLive, AccessReleasePublicationStoreLive).pipe(Layer.provide(database)),
-        TenantIntentLoaderLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, runtime))),
-      ).pipe(Layer.provide(makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT))),
+    Effect.provideContext(
+      yield* Layer.build(
+        Layer.merge(
+          Layer.mergeAll(AccessChangesStoreLive, AccessReleasePublicationStoreLive).pipe(Layer.provide(database)),
+          TenantIntentLoaderLive.pipe(Layer.provide(Layer.succeed(CoreDatabase, runtime))),
+        ).pipe(Layer.provide(makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT))),
+      ).pipe(Effect.orDie),
     ),
     Effect.orDie,
   );
@@ -1065,9 +1067,14 @@ const writeAsMachine = Effect.fn('ProvenanceProof.write')(function* writeEffect(
   const configuration = yield* parseDatabaseConfig({
     DATABASE_URL: accessCase.databases.runtime.connectionString,
   }).pipe(Effect.orDie);
-  return yield* Effect.gen(function* inOwnerTransaction() {
-    const { executor } = yield* CoreDatabase;
-    return yield* executor.transaction((transaction) =>
+  const database = yield* Layer.build(
+    CoreDatabaseLive.pipe(
+      Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
+      Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
+    ),
+  ).pipe(Effect.orDie);
+  return yield* Context.get(database, CoreDatabase)
+    .executor.transaction((transaction) =>
       Effect.gen(function* write() {
         const scoped = yield* installOperationalScope(transaction, scope, SHELL_DATABASE_IDENTITY_ENROLLMENT);
         const writes = accessPortalWritesForTransaction(scoped, scope);
@@ -1078,17 +1085,9 @@ const writeAsMachine = Effect.fn('ProvenanceProof.write')(function* writeEffect(
           source: SOURCE,
         });
       }),
-    );
-  }).pipe(
-    Effect.provide(
-      CoreDatabaseLive.pipe(
-        Layer.provide(Layer.succeed(DatabaseConfig, configuration)),
-        Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.operator)),
-      ),
-    ),
-    Effect.orDie,
-  );
-});
+    )
+    .pipe(Effect.orDie);
+}, Effect.scoped);
 
 /** The member's assignments as one reader of the Shell is answered, with the answer's own text. */
 const assignmentsOfMember = Effect.fn('ProvenanceProof.assignments')(function* assignmentsEffect(

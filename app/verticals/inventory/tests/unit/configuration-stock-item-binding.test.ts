@@ -186,7 +186,7 @@ const resolverFor = (
 describe('Configuration Stock Item Binding', () => {
   it.effect('does not resolve a cut piece against its uncut source variant', () =>
     Effect.gen(function* rejectRawStockSubstitution() {
-      const uncutSelection = Schema.decodeUnknownSync(CatalogSelectionSchema)({ productRef, variantRef });
+      const uncutSelection = yield* Schema.decodeUnknownEffect(CatalogSelectionSchema)({ productRef, variantRef });
       const uncutMeaning = { id: 'catalog-owner:uncut-6000-mm-bar', kind: 'PRODUCT_VARIANT' as const };
       const item = stockItem({
         exactSelectionMeaning: uncutMeaning,

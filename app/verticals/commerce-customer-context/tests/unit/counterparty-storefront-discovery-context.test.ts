@@ -8,7 +8,7 @@ import { IssueStorefrontDiscoveryProofRequestSchema } from '@app/commerce-custom
 import type { IssueStorefrontDiscoveryProofRequest } from '@app/commerce-customer-context-contracts/issue-storefront-discovery-proof';
 import { SignedInStorefrontDiscoveryContextResponseSchema } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
 import type { SignedInStorefrontDiscoveryContextRequest } from '@app/commerce-customer-context-contracts/signed-in-storefront-discovery-context';
-import { DateTime, Effect, Option, Redacted, Schema } from 'effect';
+import { Layer, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -244,14 +244,18 @@ const fixture = Effect.fn('CounterpartyDiscoveryTest.setup')(function* fixture()
               routineKey: 'counterparty-access.list-principal-subjects',
             }),
           )
-        : Effect.sync(() => Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(rowsOf(routine.name, values))),
+        : Effect.suspend(() =>
+            Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rowsOf(routine.name, values)).pipe(
+              Effect.orDie,
+            ),
+          ),
   };
   const owner = {
     ...retailDiscoveryServices(transaction, { legalEntityId, tenantId }),
     ...counterpartyDiscoveryServices(transaction, { legalEntityId, tenantId }),
   };
   const cipher = yield* makeDiscoveryCipher(Redacted.make('offline unit cipher material only')).pipe(
-    Effect.provide(SecureRandom.layerWebCrypto),
+    Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
   );
   const auth = StorefrontDiscoveryAuth.of({
     ...cipher,

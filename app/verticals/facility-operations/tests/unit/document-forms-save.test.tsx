@@ -153,6 +153,7 @@ afterEach(() => {
 describe('new document', () => {
   it.live('types a title, saves once with the create command, toasts and goes on', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountCreate();
       expect(saveButton().disabled).toBe(true);
@@ -162,11 +163,12 @@ describe('new document', () => {
       expect(calls).toEqual(['saved']);
       yield* waitUntil(() => toastTitles().length === 1);
       expect(toastTitles()).toHaveLength(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('an amendment opens filled in and Uložit sends it as it is', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountPanel(
         createElement(DocumentFormPanel, {
@@ -185,13 +187,14 @@ describe('new document', () => {
         expect.objectContaining({ _tag: 'DocumentCreate', amendsDocumentId: contract.id, category: 'amendment' }),
       ]);
       expect(calls).toEqual(['saved']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });
 
 describe('new version and signature', () => {
   it.live('picks a file, types a note, saves once and starts over clean', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountPanel(createElement(VersionUpload, { document: contract, run }));
       expect(saveButton().disabled).toBe(true);
@@ -206,11 +209,12 @@ describe('new version and signature', () => {
       // The next version starts empty: nothing to save, nothing to ask about.
       expect(saveButton().disabled).toBe(true);
       expect(document.querySelector('#version-note')).toBeNull();
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('records a signature with the typed signer and date, then closes the form', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountPanel(createElement(SignatureForm, { document: contract, onDone: page('done'), run }));
       yield* typeInto('#signature-by', 'Jana Nováková');
@@ -226,6 +230,6 @@ describe('new version and signature', () => {
         },
       ]);
       expect(calls).toEqual(['done']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

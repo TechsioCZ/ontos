@@ -72,7 +72,7 @@ it('does not decode an oversized body in a known provider envelope', () => {
 it.effect('logs a failed provider phase without changing its failure or logging successful attempts', () =>
   Effect.gen(function* providerDiagnosticsTest() {
     const entries: string[] = [];
-    const logger = Logger.layer([
+    const logger = new Set([
       Logger.make((options) => {
         entries.push(JSON.stringify(Logger.formatStructured.log(options)));
       }),
@@ -82,10 +82,14 @@ it.effect('logs a failed provider phase without changing its failure or logging 
       phase: 'owner',
       searchKey: 'demo.crm.clients',
     });
-    expect(yield* Effect.succeed(42).pipe(observe, Effect.provide(logger))).toBe(42);
+    expect(yield* Effect.succeed(42).pipe(observe, Effect.provideService(Logger.CurrentLoggers, logger))).toBe(42);
     expect(entries).toEqual([]);
     const failure = { _tag: 'ReadHandlerUnavailable', code: 'read_handler_unavailable', reason: 'secret record' };
-    const exit = yield* Effect.fail(failure).pipe(observe, Effect.provide(logger), Effect.exit);
+    const exit = yield* Effect.fail(failure).pipe(
+      observe,
+      Effect.provideService(Logger.CurrentLoggers, logger),
+      Effect.exit,
+    );
     expect(Exit.isFailure(exit)).toBe(true);
     expect(Exit.isFailure(exit) ? Cause.findErrorOption(exit.cause) : Option.none()).toEqual(Option.some(failure));
     expect(entries).toHaveLength(1);

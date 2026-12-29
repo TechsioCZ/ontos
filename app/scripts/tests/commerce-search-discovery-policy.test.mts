@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { DateTime, Effect, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { CreateApplicabilityBindingPayloadSchema } from '../../verticals/assortment/shared/actions/create-applicability-binding.ts';
 import { assortmentMeaningFingerprint } from '../../verticals/assortment/shared/domain/policy-fingerprint.ts';
@@ -161,8 +161,7 @@ const exercise = (
     return Response.json(path === createRule ? receipt.rule : receipt.binding);
   };
   let assertions = 0;
-  const provideOwner = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, transport));
+  const provideOwner = Effect.provideService(FetchHttpClient.Fetch, transport);
   const seed = seedDiscoveryPolicy({
     ...fixture,
     signBuyer: (audience, legalEntity) =>
@@ -193,7 +192,7 @@ const exercise = (
   };
 };
 
-describe('Guest Czech Mug owner policy', () => {
+it.layer(discoveryOwnerActionLayer)('Guest Czech Mug owner policy', (suite) => {
   const secondInput = {
     compositionRevision: fixture.compositionRevision,
     legalEntityId: randomUUID(),
@@ -205,7 +204,7 @@ describe('Guest Czech Mug owner policy', () => {
     tenantId: randomUUID(),
   };
 
-  it.effect('denies the shared bilingual B2B binding without replacing the Guest binding', () =>
+  suite.effect('denies the shared bilingual B2B binding without replacing the Guest binding', () =>
     Effect.gen(function* denyShared() {
       const { permitted, provideOwner, requests } = exercise(undefined, secondInput.tenantId);
       const policy = yield* provideOwner(seedDiscoveryCompanyPolicy(secondInput));
@@ -265,7 +264,7 @@ describe('Guest Czech Mug owner policy', () => {
       secondInput.tenantId,
     );
 
-  it.effect('suspends only the second Market once with fresh seller authorization after seeding', () =>
+  suite.effect('suspends only the second Market once with fresh seller authorization after seeding', () =>
     Effect.gen(function* suspendSecond() {
       const { definitionRevisionRef, provideOwner, requests } = suspension();
       let assertions = 0;
@@ -292,7 +291,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('rejects no-op, stale, misdirected and foreign suspension receipts', () =>
+  suite.effect('rejects no-op, stale, misdirected and foreign suspension receipts', () =>
     Effect.gen(function* rejectSuspension() {
       for (const change of [
         { changed: false },
@@ -310,7 +309,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('uses the same business code but an independent Market and only two shared ALLOWs', () =>
+  suite.effect('uses the same business code but an independent Market and only two shared ALLOWs', () =>
     Effect.gen(function* secondPolicy() {
       const primary = exercise();
       const original = yield* primary.seed;
@@ -328,7 +327,7 @@ describe('Guest Czech Mug owner policy', () => {
         ),
       });
       expect(result.marketId).not.toBe(original.marketId);
-      const { marketCode } = Schema.decodeUnknownSync(CreateMarketPayloadSchema)(primary.requests[0]?.body);
+      const { marketCode } = yield* Schema.decodeUnknownEffect(CreateMarketPayloadSchema)(primary.requests[0]?.body);
       expect(requests.map(({ path }) => path)).toEqual([
         createMarket,
         associate,
@@ -362,7 +361,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('rejects invalid second Products or registration before authorization', () =>
+  suite.effect('rejects invalid second Products or registration before authorization', () =>
     Effect.gen(function* invalidSecond() {
       const [id] = secondInput.productIds;
       for (const changes of [
@@ -382,15 +381,13 @@ describe('Guest Czech Mug owner policy', () => {
           signBuyer: unexpectedAuthorization,
           storefrontRegistrationId: changes.storefrontRegistrationId ?? secondInput.storefrontRegistrationId,
         };
-        const failure = yield* Effect.flip(
-          seedDiscoverySecondPolicy(input).pipe(Effect.provide(discoveryOwnerActionLayer)),
-        );
+        const failure = yield* Effect.flip(seedDiscoverySecondPolicy(input));
         expect(failure).toBeInstanceOf(Error);
       }
     }),
   );
 
-  it.effect('rejects repeated second Rule, Revision and Binding receipts', () =>
+  suite.effect('rejects repeated second Rule, Revision and Binding receipts', () =>
     Effect.gen(function* repeatedSecond() {
       const rules = exercise(undefined, secondInput.tenantId);
       rules.permitted.rule.stableRuleRef = rules.hidden.rule.stableRuleRef;
@@ -404,7 +401,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('pins all Product rules to the Market revision and the Registry application behind the app slug', () =>
+  suite.effect('pins all Product rules to the Market revision and the Registry application behind the app slug', () =>
     Effect.gen(function* installPolicy() {
       const { definitionRevisionRef, denied, hidden, limits, maximum, permitted, rankings, requests, retail, seed } =
         exercise();
@@ -496,7 +493,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('keeps the complete Retail cohort and its profile denial without the unrelated ranking controls', () =>
+  suite.effect('keeps the complete Retail cohort and its profile denial without the unrelated ranking controls', () =>
     Effect.gen(function* metricScope() {
       const { provideOwner, requests } = exercise();
       const { metricPurchases } = yield* provideOwner(
@@ -517,7 +514,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('scopes purchase setup to the three stocked Products without sending it to the visibility API', () =>
+  suite.effect('scopes purchase setup to the three stocked Products without sending it to the visibility API', () =>
     Effect.gen(function* checkPurchaseScope() {
       const { requests, seed } = exercise();
       const { marketId, metricPurchases } = yield* seed;
@@ -535,7 +532,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('authorizes exactly one late Product in the original shared scope', () =>
+  suite.effect('authorizes exactly one late Product in the original shared scope', () =>
     Effect.gen(function* inventory() {
       const { assertionCount, first, lastRanking, provideOwner, requests, seed } = exercise();
       const { allowInventoryProduct, commercialScope, marketId } = yield* seed;
@@ -577,7 +574,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('rejects late Rule and Binding receipts aliasing the Product or prior receipts', () =>
+  suite.effect('rejects late Rule and Binding receipts aliasing the Product or prior receipts', () =>
     Effect.gen(function* collisions() {
       for (const binding of [false, true]) {
         const { first, hidden, provideOwner, seed } = exercise();
@@ -593,12 +590,12 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('lazily replaces the shared ALLOW once with DENY at the same seller scope', () =>
+  suite.effect('lazily replaces the shared ALLOW once with DENY at the same seller scope', () =>
     Effect.gen(function* revoke() {
       const { permitted, provideOwner, replacement, requests, revision, seed } = exercise();
       const { marketId, revokeVisibility } = yield* seed;
       expect(requests).toHaveLength(seedRequestCount);
-      const original = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)(requests[5]?.body);
+      const original = yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)(requests[5]?.body);
       const result = yield* provideOwner(revokeVisibility);
       expect(result).toMatchObject({ replacement, revision });
       expect(yield* provideOwner(revokeVisibility)).toEqual(result);
@@ -615,9 +612,9 @@ describe('Guest Czech Mug owner policy', () => {
         selector: { kind: 'PRODUCT', productRef: ref(catalogModule, 'product', fixture.permittedProductId) },
         stableRuleRef: permitted.rule.stableRuleRef,
       });
-      const { effectiveAt } = Schema.decodeUnknownSync(Schema.Struct({ effectiveAt: Schema.DateTimeUtcFromString }))(
-        requests[seedRequestCount + 1]?.body,
-      );
+      const { effectiveAt } = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ effectiveAt: Schema.DateTimeUtcFromString }),
+      )(requests[seedRequestCount + 1]?.body);
       expect(requests[seedRequestCount + 1]?.body).toMatchObject({
         existingBindingRef: permitted.binding.applicabilityBindingRef,
         expectedExistingBasisFingerprint: assortmentMeaningFingerprint({
@@ -651,7 +648,7 @@ describe('Guest Czech Mug owner policy', () => {
   const lateProblem = (problem: Schema.Json, status = forbidden.status) =>
     Response.json(problem, { headers: { 'content-type': 'application/problem+json' }, status });
 
-  it.effect('sends the original ALLOW once with fresh seller credentials against the exact DENY basis', () =>
+  suite.effect('sends the original ALLOW once with fresh seller credentials against the exact DENY basis', () =>
     Effect.gen(function* lateAllow() {
       const { assertionCount, permitted, provideOwner, requests, seed } = exercise(
         undefined,
@@ -674,13 +671,13 @@ describe('Guest Czech Mug owner policy', () => {
         expect(values.size).toBe(requests.length);
       }
       expect(late?.body).toEqual({
-        ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))(requests.at(-2)?.body),
+        ...(yield* Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Json))(requests.at(-2)?.body)),
         proposedRuleRevisionRef: permitted.rule.initialRuleRevisionRef,
       });
     }),
   );
 
-  it.effect('rejects a successful late write, unrelated denials and malformed owner replies', () =>
+  suite.effect('rejects a successful late write, unrelated denials and malformed owner replies', () =>
     Effect.gen(function* wrongLateReply() {
       for (const reply of [
         undefined,
@@ -702,7 +699,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('adds one independent opposing rule per selected limit without replacing either ALLOW', () =>
+  suite.effect('adds one independent opposing rule per selected limit without replacing either ALLOW', () =>
     Effect.gen(function* conflict() {
       const { first, provideOwner, requests, second, seed } = exercise();
       const { conflictFirst, conflictSecond, marketId, revokeVisibility } = yield* seed;
@@ -717,23 +714,23 @@ describe('Guest Czech Mug owner policy', () => {
         yield* provideOwner(action);
         expect(requests.slice(start).map(({ path }) => path)).toEqual([createRule, createBinding]);
         const original = 6 + index * 2;
-        const payload = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json));
+        const payload = Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.Json));
         const productId = fixture.limitProductIds[index];
         expect(requests[original]?.body).toMatchObject({ effect: 'ALLOW', stableCode: `d24-${marketId}-${productId}` });
         expect(requests[start]?.body).toEqual({
-          ...payload(requests[original]?.body),
+          ...(yield* payload(requests[original]?.body)),
           effect: 'DENY',
           stableCode: `d26-conflict-${marketId}-${productId}`,
         });
         expect(requests[start + 1]?.body).toEqual({
-          ...payload(requests[original + 1]?.body),
+          ...(yield* payload(requests[original + 1]?.body)),
           ruleRevisionRef: receipt.rule.initialRuleRevisionRef,
         });
       }
     }),
   );
 
-  it.effect(
+  suite.effect(
     'rejects conflict receipts aliasing seed, replacement or prior conflict identities, or wrong tenants and revisions',
     () =>
       Effect.gen(function* rejectConflict() {
@@ -760,7 +757,7 @@ describe('Guest Czech Mug owner policy', () => {
       }),
   );
 
-  it.effect('rejects a stale revision before replacement and checks which binding ended', () =>
+  suite.effect('rejects a stale revision before replacement and checks which binding ended', () =>
     Effect.gen(function* rejectRevocation() {
       const stale = exercise();
       stale.revision.revisionNumber = 1;
@@ -774,7 +771,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('rejects missing, extra, aliased or malformed Products before asking for any authorization', () =>
+  suite.effect('rejects missing, extra, aliased or malformed Products before asking for any authorization', () =>
     Effect.gen(function* rejectAliases() {
       for (const retailProfileId of [
         'invalid',
@@ -789,9 +786,7 @@ describe('Guest Czech Mug owner policy', () => {
         fixture.deniedProductId,
       ]) {
         const failure = yield* Effect.flip(
-          seedDiscoveryPolicy({ ...fixture, retailProfileId, signBuyer: unexpectedAuthorization }).pipe(
-            Effect.provide(discoveryOwnerActionLayer),
-          ),
+          seedDiscoveryPolicy({ ...fixture, retailProfileId, signBuyer: unexpectedAuthorization }),
         );
         expect(failure).toBeInstanceOf(Error);
       }
@@ -801,7 +796,7 @@ describe('Guest Czech Mug owner policy', () => {
             ...fixture,
             deniedProductId,
             signBuyer: unexpectedAuthorization,
-          }).pipe(Effect.provide(discoveryOwnerActionLayer)),
+          }),
         );
         expect(failure).toBeInstanceOf(Error);
       }
@@ -823,7 +818,7 @@ describe('Guest Czech Mug owner policy', () => {
               ...fixture,
               [key]: ids,
               signBuyer: unexpectedAuthorization,
-            }).pipe(Effect.provide(discoveryOwnerActionLayer)),
+            }),
           );
           expect(failure).toBeInstanceOf(Error);
         }
@@ -831,7 +826,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('rejects reused Rule, Revision or Binding receipts on the last limit control', () =>
+  suite.effect('rejects reused Rule, Revision or Binding receipts on the last limit control', () =>
     Effect.gen(function* rejectDuplicates() {
       const rules = exercise();
       rules.lastLimit.rule.stableRuleRef = rules.hidden.rule.stableRuleRef;
@@ -845,7 +840,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('rejects ranking receipts reused across corpora or by revocation', () =>
+  suite.effect('rejects ranking receipts reused across corpora or by revocation', () =>
     Effect.gen(function* rejectRankingReuse() {
       const rules = exercise();
       rules.lastRanking.rule.stableRuleRef = rules.lastLimit.rule.stableRuleRef;
@@ -863,7 +858,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('rejects revocation receipts that reuse a limit Revision or Binding', () =>
+  suite.effect('rejects revocation receipts that reuse a limit Revision or Binding', () =>
     Effect.gen(function* rejectLimitReuse() {
       const stale = exercise();
       stale.revision.ruleRevisionRef.sourceRef = stale.lastLimit.rule.initialRuleRevisionRef.sourceRef;
@@ -876,7 +871,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('does not continue on a different Market, a parked Rule or a cross-tenant Binding receipt', () =>
+  suite.effect('does not continue on a different Market, a parked Rule or a cross-tenant Binding receipt', () =>
     Effect.gen(function* rejectReceipts() {
       const wrongMarket = exercise({
         path: associate,
@@ -925,7 +920,7 @@ describe('Guest Czech Mug owner policy', () => {
     }),
   );
 
-  it.effect('stops after the owner refuses rule creation', () =>
+  suite.effect('stops after the owner refuses rule creation', () =>
     Effect.gen(function* ownerRefusal() {
       const { requests, seed } = exercise({
         path: createRule,

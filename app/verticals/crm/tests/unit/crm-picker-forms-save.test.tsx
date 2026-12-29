@@ -68,8 +68,8 @@ describe('CRM pickers save from Uložit only', () => {
       const completed = yield* Deferred.make<string>();
       const sent: CrmCommandInput[] = [];
       const closed: string[] = [];
-      const owned = Schema.decodeSync(ClientSchema)({
-        ...Schema.encodeSync(ClientSchema)(akros),
+      const owned = yield* Schema.decodeEffect(ClientSchema)({
+        ...(yield* Schema.encodeEffect(ClientSchema)(akros)),
         ownerSalespersonId: 'sp-1',
       });
       yield* mountInRoute(

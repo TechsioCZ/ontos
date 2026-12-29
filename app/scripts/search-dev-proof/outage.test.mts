@@ -7,7 +7,7 @@ import { expect, it } from 'effect-rstest';
 import type { Exchange, JsonBody, JsonValue } from './http.mts';
 import { marketWindow, judgeRebuildAnswer, observeRebuild, recordRebuild, runOutageProof } from './outage.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The rebuild window judged from answers DEV could give (#1625, #1630): a declared 503 passes the unavailable side,
@@ -134,7 +134,7 @@ it.effect('passes a rebuild that answered a declared 503 and served the Product 
       served: 4,
       statuses: '200,503',
     });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('leaves the unavailable side BLOCKED when DEV served the rebuild without a 503, to the bound', () =>
@@ -147,7 +147,7 @@ it.effect('leaves the unavailable side BLOCKED when DEV served the rebuild witho
     const checks = yield* (yield* ProofRecorder).checks;
     expect(checks.map(({ verdict }) => verdict)).toEqual(['BLOCKED', 'PASS', 'PASS']);
     expect(checks[0]?.fields).toMatchObject({ declaredUnavailable: 0, rounds: 3 });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails an empty complete answer, an undeclared 5xx, a lost answer and results inside a 503', () =>
@@ -169,7 +169,7 @@ it.effect('fails an empty complete answer, an undeclared 5xx, a lost answer and 
     const checks = yield* (yield* ProofRecorder).checks;
     expect(checks.map(({ verdict }) => verdict)).toEqual(['FAIL', 'FAIL', 'FAIL']);
     expect(checks[2]?.fields).toMatchObject({ disclosed: 'items,total', dropped: 1, lost: 1, undeclared: 1 });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('renames the run Category once with its own word before observing, and is BLOCKED without it', () =>
@@ -203,7 +203,7 @@ it.effect('renames the run Category once with its own word before observing, and
       ['rebuild: no complete answer drops the published Product', 'PASS'],
       ['rebuild: no answer carries internal metadata, no problem carries results', 'PASS'],
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const active = [servedListing, servedFull, suggested];
@@ -221,7 +221,7 @@ const suspension = (answers: Exchange[], restore = true) =>
     yield* TestClock.adjust('10 seconds');
     yield* Fiber.join(fiber);
     return (yield* (yield* ProofRecorder).checks).map((c) => c.verdict);
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 const suspendedChecks = (middle: Exchange[], restore = true) => suspension([...active, ...middle, ...active], restore);
 it.effect('checks each suspended route and restores even after a complete empty answer', () =>
   Effect.gen(function* test() {
@@ -274,7 +274,7 @@ it.effect('blocks every suspension check without a dedicated client', () =>
       'BLOCKED',
       'BLOCKED',
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const worker = (during: Exchange, after: Exchange[], restore = true, ready = true) =>
@@ -307,7 +307,7 @@ const worker = (during: Exchange, after: Exchange[], restore = true, ready = tru
     yield* TestClock.adjust('3 seconds');
     yield* Fiber.join(fiber);
     return { renamed, verdicts: (yield* (yield* ProofRecorder).checks).map((c) => c.verdict) };
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 it.effect('worker downtime must be honest and both names converge before cleanup', () =>
   Effect.gen(function* test() {
     const absent = full([], 0);

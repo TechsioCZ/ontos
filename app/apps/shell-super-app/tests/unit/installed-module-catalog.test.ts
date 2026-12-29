@@ -1,5 +1,5 @@
 import { ActiveApplicationCompositionUnavailableError } from '@app/core-runtime';
-import { DateTime, Effect } from 'effect';
+import { Layer, DateTime, Effect } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it, rstest } from 'effect-rstest';
 
@@ -40,15 +40,17 @@ it.effect('observes the next approved revision through the same Layer without re
     const nextSnapshot = yield* makeCompositionSnapshot([property(), documents()]);
     let current = firstSnapshot;
     let reads = 0;
-    const layer = makeInstalledModuleCatalogLayer(
-      Effect.sync(() => {
-        reads += 1;
-        return current;
-      }),
+    const services = yield* Layer.build(
+      makeInstalledModuleCatalogLayer(
+        Effect.sync(() => {
+          reads += 1;
+          return current;
+        }),
+      ),
     );
-    const first = yield* installedModuleCatalog.pipe(Effect.provide(layer));
+    const first = yield* installedModuleCatalog.pipe(Effect.provideContext(services));
     current = nextSnapshot;
-    const next = yield* installedModuleCatalog.pipe(Effect.provide(layer));
+    const next = yield* installedModuleCatalog.pipe(Effect.provideContext(services));
     expect(first.moduleIds).toEqual(['property.registry']);
     expect(next.moduleIds).toEqual(['documents.center', 'property.registry']);
     expect(next.composition.revision).not.toBe(first.composition.revision);
@@ -152,16 +154,18 @@ it.effect('rechecks expiry after successful admission and resumes only after the
 it.effect('acquires the catalog service before authority exists and reports absence only on admission', () =>
   Effect.gen(function* coldBootstrap() {
     let reads = 0;
-    const layer = makeInstalledModuleCatalogLayer(
-      Effect.suspend(() => {
-        reads += 1;
-        return Effect.fail(new ActiveApplicationCompositionUnavailableError({ reason: 'not yet published' }));
-      }),
+    const services = yield* Layer.build(
+      makeInstalledModuleCatalogLayer(
+        Effect.suspend(() => {
+          reads += 1;
+          return Effect.fail(new ActiveApplicationCompositionUnavailableError({ reason: 'not yet published' }));
+        }),
+      ),
     );
     expect(reads).toBe(0);
-    yield* ShellInstalledModuleCatalog.pipe(Effect.provide(layer));
+    yield* ShellInstalledModuleCatalog.pipe(Effect.provideContext(services));
     expect(reads).toBe(0);
-    const error = yield* Effect.flip(installedModuleCatalog.pipe(Effect.provide(layer)));
+    const error = yield* Effect.flip(installedModuleCatalog.pipe(Effect.provideContext(services)));
     expect(error).toBeInstanceOf(InstalledModuleCatalogUnavailableError);
     expect(reads).toBe(1);
   }),

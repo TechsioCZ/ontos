@@ -1,6 +1,6 @@
 import { NodeServices } from '@effect/platform-node';
 import { OntosDeploymentAppIdSchema, ONTOS_SHELL_CONTRIBUTION_ABI } from '@app/core-runtime';
-import { Effect, FileSystem, Path, Schema } from 'effect';
+import { Effect, FileSystem, Layer, Path, Schema } from 'effect';
 import { ONTOS_MODULE_DEPENDENCY_CONTRACT_CAPABILITY } from '../../../../packages/core-runtime/src/modules/module-dependency-contracts.ts';
 import { deriveOntosModuleDeploymentContract } from '../../../../scripts/generate-ontos-module-contract.mts';
 import { ultramodernDeliveryUnit } from '../../shared/ultramodern-build.ts';
@@ -15,7 +15,7 @@ const ReleaseIntentSchema = Schema.fromJsonString(
  * The approved composition of every module the release installs, with this Shell as its receiver: what a deployed
  * Shell loads as its installed module catalog. Built from the release intent and each module's derived contract.
  */
-export const installedReleaseComposition = Effect.gen(function* installedReleaseComposition() {
+const release = Effect.gen(function* installedReleaseComposition() {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const intent = yield* Schema.decodeUnknownEffect(ReleaseIntentSchema)(
@@ -38,4 +38,8 @@ export const installedReleaseComposition = Effect.gen(function* installedRelease
     publishedShellRuntime: { document, receiverDeployment },
     validityMs: 600_000,
   });
-}).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
+}).pipe(Effect.orDie);
+
+export const installedReleaseComposition = Effect.scoped(
+  Layer.build(NodeServices.layer).pipe(Effect.flatMap((platform) => release.pipe(Effect.provideContext(platform)))),
+);

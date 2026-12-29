@@ -118,18 +118,20 @@ const workerLayer = Layer.mergeAll(operatorOwners, builders, systemActions, noOw
 
 /** Core's matcher, which the Shell process runs in a deployment: it turns announced messages into deliveries. */
 export const matchAnnounced = (compositionRevision: string) =>
-  matchOutboxMessages({ compositionRevision }).pipe(
-    Effect.repeat({ until: ({ messagesMatched }) => messagesMatched === 0 }),
-    Effect.provide(
+  Effect.gen(function* match() {
+    const infrastructure = yield* Layer.build(
       OutboxWorkerInfrastructureLive.pipe(
         Layer.provide(OutboxRepositoryLive),
         Layer.provide(CorePersistenceLive),
         Layer.provide(Layer.succeed(CoreDatabasePool, DATABASE_POOLS.worker)),
         Layer.provide(DatabaseConfigLive),
       ),
-    ),
-    Effect.asVoid,
-  );
+    );
+    yield* matchOutboxMessages({ compositionRevision }).pipe(
+      Effect.repeat({ until: ({ messagesMatched }) => messagesMatched === 0 }),
+      Effect.provideContext(infrastructure),
+    );
+  }).pipe(Effect.scoped);
 
 /** Starts Core's host over this entry, as `worker-host/main.ts` does, and stays until the process is ended. */
 export const workerHost = Effect.sync(() =>

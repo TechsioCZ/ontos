@@ -294,7 +294,7 @@ describe('verify market eligibility owner read', () => {
 
   it.effect('returns STALE once the observed proof reaches its effective-time boundary', () =>
     Effect.gen(function* verifyBoundary() {
-      const observedProof = Schema.decodeUnknownSync(OwnerVerifiableSetCompletenessEvidenceSchema)({
+      const observedProof = yield* Schema.decodeUnknownEffect(OwnerVerifiableSetCompletenessEvidenceSchema)({
         nextApplicabilityBoundary: '2030-06-02T00:00:00.000Z',
         observedAt: at,
         ownerRevision: 'owner-revision-1',
@@ -351,7 +351,7 @@ describe('verify market eligibility owner read', () => {
       const outcomes: readonly CallOutcome<MarketSubjectRestrictionsCurrentResponse>[] = [
         CallUnavailableSchema.make({ reason: 'provider down', retryable: true }),
         answered(
-          Schema.decodeUnknownSync(MarketSubjectRestrictionsCurrentResponseSchema)({
+          yield* Schema.decodeUnknownEffect(MarketSubjectRestrictionsCurrentResponseSchema)({
             outcome: 'SUBJECT_RESTRICTIONS_UNAVAILABLE',
             reason: 'owner restrictions unavailable',
             retryable: true,
@@ -386,7 +386,7 @@ describe('verify market eligibility owner read', () => {
   it.effect('denies a request outside the trusted scope before any call or transaction', () =>
     Effect.gen(function* verifyOutsideScope() {
       const fixture = harness({ current: snapshotFor(at) });
-      const outside = Schema.decodeUnknownSync(EligibleMarketTuplesRequestSchema)({
+      const outside = yield* Schema.decodeUnknownEffect(EligibleMarketTuplesRequestSchema)({
         channel: 'B2B',
         effectiveAt: at,
         storefrontRef: { appId: 'another-shop', tenantId },

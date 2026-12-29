@@ -459,7 +459,10 @@ it.layer(network, { excludeTestServices: true })('the price including VAT on the
   suite.effect('without a stored gross a classification change still shows no stored price', () =>
     Effect.gen(function* noStoredGross() {
       const { grossPriceMinor: _none, ...withoutGross } = productInput;
-      shown = Schema.decodeSync(ProductRecordSchema)({ ...withoutGross, taxClassificationCode: CZ_VAT_STANDARD });
+      shown = yield* Schema.decodeEffect(ProductRecordSchema)({
+        ...withoutGross,
+        taxClassificationCode: CZ_VAT_STANDARD,
+      });
       yield* Effect.promise(mount);
       expect(fieldById('detail-price-gross').value).toBe('není nastaveno');
       yield* Effect.promise(() => pickVat(CZ_VAT_REDUCED));

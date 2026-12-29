@@ -218,7 +218,7 @@ it.layer(runtimeDependencies)('storefront inquiry Action', (suite) => {
   suite.effect('files one task, answers only its identity, queues no message and replays nothing', () =>
     Effect.gen(function* fileInquiry() {
       const filed: unknown[] = [];
-      const task = Schema.decodeSync(TaskSchema)({
+      const task = yield* Schema.decodeEffect(TaskSchema)({
         collectionRef: {
           moduleId: 'work.tasks',
           resourceId: 'default',

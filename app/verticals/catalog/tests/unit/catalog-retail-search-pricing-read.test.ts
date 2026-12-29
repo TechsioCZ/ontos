@@ -85,130 +85,136 @@ const worker = trustVerifiedGatewayPrincipalContext(
 );
 const facts = { operationAt, sequence: 1 };
 
-it.effect('returns the exact retail answer only for an admitted Search relay', () =>
-  Effect.gen(function* admit() {
-    const result = yield* run(request, {
-      scope: relay(),
-      transaction: (body) =>
-        body(
-          {
-            storefrontClientAdmitted: true,
-            verify: (input) => {
-              expect(input).toEqual(request);
-              return Effect.succeed(verified);
-            },
-          },
-          facts,
+const rollbackScenario = Effect.gen(function* rollback() {
+  let aborted = false;
+  const result = yield* run(request, {
+    scope: relay(),
+    transaction: (body) =>
+      body({ storefrontClientAdmitted: true, verify: () => Effect.succeed({ kind: 'unavailable' }) }, facts).pipe(
+        Effect.tapError(() =>
+          Effect.sync(() => {
+            aborted = true;
+          }),
         ),
-    });
-    expect(result.result).toEqual(verified);
-    expect(result.evidence.resultCount).toBe(wire.response.handoffs.length);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+      ),
+  });
+  expect(aborted).toBe(true);
+  expect(result).toMatchObject({ evidence: { resultCount: 0 }, result: { kind: 'unavailable' } });
+});
 
-it.effect('denies direct, worker, user, foreign and incomplete scopes before opening a transaction', () =>
-  Effect.gen(function* rejectCaller() {
-    const { legalEntityId: _seller, ...withoutSeller } = principal;
-    const { trustedStorefrontId: _storefront, ...withoutStorefront } = principal;
-    for (const scope of [
-      principal,
-      relay(principal, 'assortment'),
-      worker,
-      relay({ ...principal, authMethod: 'session' }),
-      relay({ ...principal, tenantId: id(6) }),
-      relay(withoutSeller),
-      relay(withoutStorefront),
-    ]) {
-      expect(
-        yield* Effect.flip(run(request, { scope, transaction: () => Effect.die('unexpected transaction') })),
-      ).toBeInstanceOf(ReadPermissionDenied);
-    }
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('does not infer workload admission from the API key', () =>
-  Effect.gen(function* rejectUnenrolled() {
-    const denied = yield* Effect.flip(
-      run(request, {
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('returns the exact retail answer only for an admitted Search relay', () =>
+    Effect.gen(function* admit() {
+      const result = yield* run(request, {
         scope: relay(),
         transaction: (body) =>
-          body({ storefrontClientAdmitted: false, verify: () => Effect.die('unexpected owner read') }, facts),
-      }),
-    );
-    expect(denied).toBeInstanceOf(ReadPermissionDenied);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('rolls back unavailable owner reads before returning an empty answer', () =>
-  Effect.gen(function* rollback() {
-    let aborted = false;
-    const result = yield* run(request, {
-      scope: relay(),
-      transaction: (body) =>
-        body({ storefrontClientAdmitted: true, verify: () => Effect.succeed({ kind: 'unavailable' }) }, facts).pipe(
-          Effect.tapError(() =>
-            Effect.sync(() => {
-              aborted = true;
-            }),
+          body(
+            {
+              storefrontClientAdmitted: true,
+              verify: (input) => {
+                expect(input).toEqual(request);
+                return Effect.succeed(verified);
+              },
+            },
+            facts,
           ),
-        ),
-    });
-    expect(aborted).toBe(true);
-    expect(result).toMatchObject({ evidence: { resultCount: 0 }, result: { kind: 'unavailable' } });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+      });
+      expect(result.result).toEqual(verified);
+      expect(result.evidence.resultCount).toBe(wire.response.handoffs.length);
+    }),
+  );
 
-it.effect('answers a roster too large for one priced batch as too many, not as an outage', () =>
-  Effect.gen(function* tooMany() {
-    const result = yield* run(request, {
-      scope: relay(),
-      transaction: (body) =>
-        body({ storefrontClientAdmitted: true, verify: () => Effect.succeed({ kind: 'too_many' }) }, facts),
-    });
-    expect(result).toMatchObject({ evidence: { resultCount: 0 }, result: { kind: 'too_many' } });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('denies direct, worker, user, foreign and incomplete scopes before opening a transaction', () =>
+    Effect.gen(function* rejectCaller() {
+      const { legalEntityId: _seller, ...withoutSeller } = principal;
+      const { trustedStorefrontId: _storefront, ...withoutStorefront } = principal;
+      for (const scope of [
+        principal,
+        relay(principal, 'assortment'),
+        worker,
+        relay({ ...principal, authMethod: 'session' }),
+        relay({ ...principal, tenantId: id(6) }),
+        relay(withoutSeller),
+        relay(withoutStorefront),
+      ]) {
+        expect(
+          yield* Effect.flip(run(request, { scope, transaction: () => Effect.die('unexpected transaction') })),
+        ).toBeInstanceOf(ReadPermissionDenied);
+      }
+    }),
+  );
 
-it.effect('withholds verified handoffs expiring while the owner transaction commits', () =>
-  Effect.gen(function* afterCommit() {
-    const result = yield* run(request, {
-      scope: relay(),
-      transaction: (body) =>
-        body({ storefrontClientAdmitted: true, verify: () => Effect.succeed(verified) }, facts).pipe(
-          Effect.tap(() => TestClock.setTime(60_000)),
-        ),
-    });
-    expect(result).toMatchObject({ evidence: { resultCount: 0 }, result: { kind: 'unavailable' } });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('does not infer workload admission from the API key', () =>
+    Effect.gen(function* rejectUnenrolled() {
+      const denied = yield* Effect.flip(
+        run(request, {
+          scope: relay(),
+          transaction: (body) =>
+            body({ storefrontClientAdmitted: false, verify: () => Effect.die('unexpected owner read') }, facts),
+        }),
+      );
+      expect(denied).toBeInstanceOf(ReadPermissionDenied);
+    }),
+  );
 
-it.effect('withholds an empty roster if its Catalog basis expires during commit', () =>
-  Effect.gen(function* expiredBasis() {
-    const basis = { ...wire.expectedBasis, nextBoundary: '1970-01-01T00:00:00.001000Z' };
-    const selections = { basis, kind: 'verified', products: [{ ...wire.group, selections: [] }] };
-    const empty = Schema.decodeUnknownSync(CatalogRetailSearchPricingResponseSchema)({
-      kind: 'verified',
-      pricing: { ...selections, handoffs: [] },
-      selections,
-    });
-    const bounded = Schema.decodeUnknownSync(CatalogRetailSearchPricingRequestSchema)({
-      ...wire.request,
-      expectedBasis: basis,
-    });
-    let committed = false;
-    const result = yield* run(bounded, {
-      scope: relay(),
-      transaction: (body) =>
-        body({ storefrontClientAdmitted: true, verify: () => Effect.succeed(empty) }, facts).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              committed = true;
-            }),
+  suite.effect('rolls back unavailable owner reads before returning an empty answer', () => rollbackScenario);
+
+  suite.effect('answers a roster too large for one priced batch as too many, not as an outage', () =>
+    Effect.gen(function* tooMany() {
+      const result = yield* run(request, {
+        scope: relay(),
+        transaction: (body) =>
+          body({ storefrontClientAdmitted: true, verify: () => Effect.succeed({ kind: 'too_many' }) }, facts),
+      });
+      expect(result).toMatchObject({ evidence: { resultCount: 0 }, result: { kind: 'too_many' } });
+    }),
+  );
+});
+
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('withholds verified handoffs expiring while the owner transaction commits', () =>
+    Effect.gen(function* afterCommit() {
+      const result = yield* run(request, {
+        scope: relay(),
+        transaction: (body) =>
+          body({ storefrontClientAdmitted: true, verify: () => Effect.succeed(verified) }, facts).pipe(
+            Effect.tap(() => TestClock.setTime(60_000)),
           ),
-          Effect.tap(() => TestClock.setTime(1)),
+      });
+      expect(result).toMatchObject({ evidence: { resultCount: 0 }, result: { kind: 'unavailable' } });
+    }),
+  );
+});
+
+const expiredBasisScenario = Effect.gen(function* expiredBasis() {
+  const basis = { ...wire.expectedBasis, nextBoundary: '1970-01-01T00:00:00.001000Z' };
+  const selections = { basis, kind: 'verified', products: [{ ...wire.group, selections: [] }] };
+  const empty = yield* Schema.decodeUnknownEffect(CatalogRetailSearchPricingResponseSchema)({
+    kind: 'verified',
+    pricing: { ...selections, handoffs: [] },
+    selections,
+  });
+  const bounded = yield* Schema.decodeUnknownEffect(CatalogRetailSearchPricingRequestSchema)({
+    ...wire.request,
+    expectedBasis: basis,
+  });
+  let committed = false;
+  const result = yield* run(bounded, {
+    scope: relay(),
+    transaction: (body) =>
+      body({ storefrontClientAdmitted: true, verify: () => Effect.succeed(empty) }, facts).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            committed = true;
+          }),
         ),
-    });
-    expect(committed).toBe(true);
-    expect(result).toMatchObject({ evidence: { resultCount: 0 }, result: { kind: 'unavailable' } });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+        Effect.tap(() => TestClock.setTime(1)),
+      ),
+  });
+  expect(committed).toBe(true);
+  expect(result).toMatchObject({ evidence: { resultCount: 0 }, result: { kind: 'unavailable' } });
+});
+
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('withholds an empty roster if its Catalog basis expires during commit', () => expiredBasisScenario);
+});

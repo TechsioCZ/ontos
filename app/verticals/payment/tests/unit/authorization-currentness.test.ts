@@ -1,7 +1,7 @@
 import type { PaymentTermDefinitionSnapshot } from '@app/payment-term-catalog-contracts/payment-term';
 import { PaymentTermDefinitionSnapshotSchema } from '@app/payment-term-catalog-contracts/payment-term';
 import type { PaymentTermRef } from '@app/payment-term-catalog-contracts/resources/payment-term';
-import { DateTime, Duration, Effect, Layer, Schema } from 'effect';
+import { Context, DateTime, Duration, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { IssuePaymentAuthorizationPayloadSchema } from '../../shared/actions/issue-payment-authorization.ts';
@@ -543,20 +543,20 @@ describe('#1149 method-condition owner questions concern the exact stored purcha
   };
 
   const ownerScope = { legalEntityId: '33333333-3333-4333-8333-333333333333', tenantId };
-  const notConsulted = Layer.mergeAll(
-    Layer.succeed(PaymentTermEvidencePort, { verifyTermUse: () => Effect.die('the term owner is not consulted') }),
-    Layer.succeed(DeliveryCapabilityPort, {
+  const notConsulted = Context.mergeAll(
+    Context.make(PaymentTermEvidencePort, { verifyTermUse: () => Effect.die('the term owner is not consulted') }),
+    Context.make(DeliveryCapabilityPort, {
       verifyCashOnDelivery: () => Effect.die('the Delivery owner is not consulted'),
     }),
-    Layer.succeed(PickupCapabilityPort, {
+    Context.make(PickupCapabilityPort, {
       verifyPickupCollection: () => Effect.die('the pickup owner is not consulted'),
     }),
   );
 
   const deliveryOwnerNaming = (carrier: PaymentCodCarrier) =>
-    Layer.merge(
+    Context.merge(
       notConsulted,
-      Layer.succeed(DeliveryCapabilityPort, {
+      Context.make(DeliveryCapabilityPort, {
         verifyCashOnDelivery: ({ deliveryOfferRef }) =>
           Effect.succeed({
             _tag: 'SUPPORTED' as const,
@@ -570,7 +570,7 @@ describe('#1149 method-condition owner questions concern the exact stored purcha
   it.effect('#1149 a deferred proof asks the term owner about the Payment stored trusted Purchasing Context', () =>
     Effect.gen(function* deferredPurchaseScope() {
       const asked: PaymentTermPurchase[] = [];
-      const recordingTermOwner = Layer.succeed(PaymentTermEvidencePort, {
+      const recordingTermOwner = Context.make(PaymentTermEvidencePort, {
         verifyTermUse: ({ purchase }) =>
           Effect.sync(() => {
             asked.push(purchase);
@@ -587,7 +587,7 @@ describe('#1149 method-condition owner questions concern the exact stored purcha
         storedPayment,
         [{ enabled: true, method: 'DEFERRED_INVOICE', revision: 1 }],
         ownerScope,
-      ).pipe(Effect.provide(Layer.merge(notConsulted, recordingTermOwner)));
+      ).pipe(Effect.provideContext(Context.merge(notConsulted, recordingTermOwner)));
       expect(MethodConditionCheck.$is('Met')(check)).toBe(true);
       expect(asked).toStrictEqual([{ _tag: 'PURCHASING_CONTEXT', purchasingContext: guestBuyer }]);
     }),
@@ -611,7 +611,7 @@ describe('#1149 method-condition owner questions concern the exact stored purcha
           [{ enabled: true, method: 'CASH_ON_DELIVERY', revision: 1 }],
           ownerScope,
         ).pipe(
-          Effect.provide(deliveryOwnerNaming(carrier)),
+          Effect.provideContext(deliveryOwnerNaming(carrier)),
           Effect.map((result) => result._tag),
         );
       expect(yield* check(dpdCarrier)).toBe('Met');

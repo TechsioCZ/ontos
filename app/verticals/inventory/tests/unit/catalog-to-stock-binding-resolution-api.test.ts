@@ -130,7 +130,7 @@ it.effect('decides the read through its own declaration and refuses a foreign-Te
     const foreignTenantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
     const handled = yield* runReadOwnerSteps(
       catalogToStockBindingResolutionRead,
-      Schema.decodeUnknownSync(CatalogToStockBindingResolutionRequestSchema)({
+      yield* Schema.decodeUnknownEffect(CatalogToStockBindingResolutionRequestSchema)({
         customerConfigurationId,
         demands: [
           {

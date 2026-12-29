@@ -817,7 +817,7 @@ const searchGroup = Effect.fnUntraced(function* searchGroup(
   overrides: Partial<SearchOptions> = {},
   texts: readonly string[] = [],
 ) {
-  const groupOptions = Schema.decodeUnknownSync(SearchOptionsSchema)({ ...relevanceOptions, ...overrides });
+  const groupOptions = yield* Schema.decodeUnknownEffect(SearchOptionsSchema)({ ...relevanceOptions, ...overrides });
   const lexical = yield* planLexical(
     query,
     { lexicon: [seatSynonym], options: groupOptions, protectedIdentityTerms: [], scope: relevanceScope },
@@ -839,7 +839,7 @@ const searchGroup = Effect.fnUntraced(function* searchGroup(
   if (rawRequest === undefined) {
     throw new Error(`The plan for ${group} has no request`);
   }
-  const decoded = Schema.decodeUnknownSync(CoreSearchStructuredGroupPageRequestSchema)(rawRequest);
+  const decoded = yield* Schema.decodeUnknownEffect(CoreSearchStructuredGroupPageRequestSchema)(rawRequest);
   const lexicalScope = decoded.lexical.request.scope;
   const pageRequest = coreSearchStructuredGroupPageRequest(decoded);
   const bindingOf = {

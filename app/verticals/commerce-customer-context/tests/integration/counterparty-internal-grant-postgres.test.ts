@@ -92,10 +92,10 @@ const transport = () => ({
   targetModuleKey: 'commerce.customer-context',
 });
 
-it.live(
-  "lets the seller's access administrator grant the address book's management through the grant Action, which then admits a Saved Address",
-  () =>
-    Effect.scoped(
+it.layer(Layer.mergeAll(services, UnrecordedStaffWritersLive), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    "lets the seller's access administrator grant the address book's management through the grant Action, which then admits a Saved Address",
+    () =>
       Effect.gen(function* internalGrant() {
         const snapshot = yield* enrollmentApplicationCompositionSnapshot;
         const isolated = yield* makeIsolatedNativeDatabaseFixture({
@@ -260,8 +260,6 @@ it.live(
         });
         return true;
       }),
-    )
-      .pipe(Effect.provide(services))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  180_000,
-);
+    180_000,
+  );
+});

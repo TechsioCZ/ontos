@@ -144,11 +144,12 @@ export const seedTaxCategory = Effect.fn(function* seedTaxCategory(
   const definitionId = randomUUID();
   yield* declareTaxCategory(admin, product, definitionId);
   const scope = scopeOf({ principalId, tenantId: input.tenantId });
+  const crypto = yield* Layer.build(NodeCrypto.layer);
   yield* inScope(runtime, scope, (transaction) =>
     setTaxCategory(transaction, scope, product, {
       attributeDefinitionId: definitionId,
       category: input.category ?? CZ_STANDARD_CLASSIFICATION,
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }).pipe(Effect.provideContext(crypto)),
   );
   return { definitionId };
 });
@@ -160,12 +161,13 @@ export const catalogTaxCategoryOf = Effect.fn(function* catalogTaxCategoryOf(
 ) {
   const runtime = yield* coreDatabaseOf(accessCase.databases.runtime.connectionString);
   const scope = scopeOf({ principalId: randomUUID(), tenantId: input.tenantId });
+  const crypto = yield* Layer.build(NodeCrypto.layer);
   return yield* inScope(runtime, scope, (transaction) =>
     readCatalogTaxCategory(transaction, scope, {
       items: [{ productId: input.productId, variantId: input.variantId }],
     }).pipe(
       Effect.map(({ items }) => items[0]),
-      Effect.provide(NodeCrypto.layer),
+      Effect.provideContext(crypto),
     ),
   );
 });

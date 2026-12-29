@@ -59,11 +59,11 @@ const referenceBoundary = Layer.mergeAll(
     HttpServerRequest.fromWeb(new Request('https://owner.test/merchandise/actions/manage-catalog')),
   ),
 );
-for (const access of ['denied', 'unavailable', 'allowed'] as const) {
-  it.effect(
-    `the actual LinkOrderCustomer ${access} preflight never acquires an owner write transaction without its reference credential`,
-    () =>
-      Effect.scoped(
+it.layer(referenceBoundary)((suite) => {
+  for (const access of ['denied', 'unavailable', 'allowed'] as const) {
+    suite.effect(
+      `the actual LinkOrderCustomer ${access} preflight never acquires an owner write transaction without its reference credential`,
+      () =>
         Effect.gen(function* referencePreflight() {
           // No bound service replacement: this runs the registration's real prepareServices hook.
           const harness = yield* makeActionTestHarness({ access, ownerRegistration: merchandiseRegistration });
@@ -84,12 +84,10 @@ for (const access of ['denied', 'unavailable', 'allowed'] as const) {
           expect(harness.snapshot().transactionCount).toBe(0);
           expect(harness.snapshot().committed).toEqual([]);
         }),
-      ).pipe(Effect.provide(referenceBoundary)),
-  );
-}
+    );
+  }
 
-it.effect('canonical cleanup authority never moves ResetDemoData outside its original fixture company', () =>
-  Effect.scoped(
+  suite.effect('canonical cleanup authority never moves ResetDemoData outside its original fixture company', () =>
     Effect.gen(function* resetCompanyInvariant() {
       const harness = yield* makeActionTestHarness({ access: 'allowed', ownerRegistration: merchandiseRegistration });
       const failure = yield* harness.runtime
@@ -107,5 +105,5 @@ it.effect('canonical cleanup authority never moves ResetDemoData outside its ori
       expect(harness.snapshot().transactionCount).toBe(0);
       expect(harness.snapshot().committed).toEqual([]);
     }),
-  ).pipe(Effect.provide(referenceBoundary)),
-);
+  );
+});

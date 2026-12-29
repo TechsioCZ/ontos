@@ -96,8 +96,8 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })(
       Effect.scoped(
         Effect.gen(function* verifyParity() {
           const world = yield* schemaWorld;
-          const stale = Effect.fnUntraced(function* stale(
-            mutate: (target: SeededTarget, candidate: string) => Effect.Effect<unknown, unknown>,
+          const stale = Effect.fnUntraced(function* stale<E>(
+            mutate: (target: SeededTarget, candidate: string) => Effect.Effect<unknown, E>,
           ) {
             const target = yield* world.seedTarget('SITEMAP');
             const published = yield* world.buildRevision(target);

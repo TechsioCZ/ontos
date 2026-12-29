@@ -6,7 +6,7 @@ import {
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { readPromotionsRead } from '../../src/api/read-promotions.read.ts';
 import { readVouchersRead } from '../../src/api/read-vouchers.read.ts';
 import { promotionRegistration } from '../../vertical.registration.ts';
@@ -46,8 +46,8 @@ const auditColumns = {
   recordedAt: at.toISOString(),
 };
 
-describe('registered management read projections', () => {
-  it.effect('runs the original owner factory and preserves safe records while dropping internal attribution', () =>
+it.layer(NodeCrypto.layer)('registered management read projections', (suite) => {
+  suite.effect('runs the original owner factory and preserves safe records while dropping internal attribution', () =>
     Effect.gen(function* safePromotionRead() {
       const harness = yield* makeReadTestHarness({
         access: 'allowed',
@@ -98,10 +98,10 @@ describe('registered management read projections', () => {
       const [query] = harness.snapshot().ownerQueries;
       expect(query?.params).toContain(principal.legalEntityId);
       expect(query?.params).toContain(tenantId);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('returns only safe Voucher identities and applies the requested exact identity', () =>
+  suite.effect('returns only safe Voucher identities and applies the requested exact identity', () =>
     Effect.gen(function* safeVoucherRead() {
       const harness = yield* makeReadTestHarness({
         access: 'allowed',
@@ -128,10 +128,10 @@ describe('registered management read projections', () => {
         transport: { correlationId: scope.correlationId },
       });
       expect(absent.vouchers).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('does not execute owner queries when Current management permission is denied', () =>
+  suite.effect('does not execute owner queries when Current management permission is denied', () =>
     Effect.gen(function* refusedRead() {
       const harness = yield* makeReadTestHarness({
         access: 'denied',
@@ -152,6 +152,6 @@ describe('registered management read projections', () => {
       );
       expect(Schema.is(ReadPermissionDenied)(error)).toBe(true);
       expect(harness.snapshot().ownerQueries).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

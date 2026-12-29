@@ -59,43 +59,45 @@ describe('the portal sign-in budget for each Cart browser account', () => {
   });
 });
 
-describe('the facts of a Cart browser run', () => {
+it.layer(NodeServices.layer)('the facts of a Cart browser run', (suite) => {
   const PAGE =
     'Error: <main>jana.buyer@example.test</main>\n    at open (/w/tests/cart-browser/cart-signin.spec.ts:64:9)';
   const GOOD = '{"steps":{}}';
 
-  it.effect('are those of an execution that passed, never of a red one or of an earlier one, and quote no page', () =>
-    Effect.gen(function* judged() {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const directory = yield* fileSystem.makeTempDirectoryScoped();
-      yield* fileSystem.makeDirectory(`${directory}/facts`);
-      /** One execution of the same spec in the same directory: what it wrote, if anything, and how it exited. */
-      const execute = (code: number, wrote?: string) =>
-        Effect.gen(function* execution() {
-          const output = childOutputBuffer();
-          output.append(PAGE);
-          if (wrote !== undefined) {
-            yield* fileSystem.writeFileString(`${directory}/facts/retail.cart.json`, wrote);
-          }
-          return { code, output };
-        });
-      const stepOf = <Failure>(
-        execution: Effect.Effect<{ readonly code: number; readonly output: ChildOutput }, Failure>,
-      ) =>
-        Effect.result(factsOfRun(directory, 'retail.cart', execution)).pipe(
-          Effect.map((result) => (Result.isFailure(result) ? JSON.stringify(result.failure) : 'facts')),
-        );
-      expect(yield* stepOf(execute(0, GOOD))).toBe('facts');
-      expect(yield* stepOf(execute(0))).toContain('passed and wrote no facts');
-      const red = yield* stepOf(execute(1, GOOD));
-      expect(red).toContain('exited 1');
-      expect(red).toContain('cart-signin.spec.ts:64');
-      expect(red).not.toContain('jana');
-      expect(yield* stepOf(execute(0, `{"steps":"${PAGE}`))).toContain('are not readable');
-      const broken = yield* stepOf(Effect.fail(PAGE));
-      expect(broken).toContain('did not start or did not end');
-      expect(broken).not.toContain('jana');
-    }).pipe(Effect.provide(NodeServices.layer)),
+  suite.effect(
+    'are those of an execution that passed, never of a red one or of an earlier one, and quote no page',
+    () =>
+      Effect.gen(function* judged() {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const directory = yield* fileSystem.makeTempDirectoryScoped();
+        yield* fileSystem.makeDirectory(`${directory}/facts`);
+        /** One execution of the same spec in the same directory: what it wrote, if anything, and how it exited. */
+        const execute = (code: number, wrote?: string) =>
+          Effect.gen(function* execution() {
+            const output = childOutputBuffer();
+            output.append(PAGE);
+            if (wrote !== undefined) {
+              yield* fileSystem.writeFileString(`${directory}/facts/retail.cart.json`, wrote);
+            }
+            return { code, output };
+          });
+        const stepOf = <Failure>(
+          execution: Effect.Effect<{ readonly code: number; readonly output: ChildOutput }, Failure>,
+        ) =>
+          Effect.result(factsOfRun(directory, 'retail.cart', execution)).pipe(
+            Effect.map((result) => (Result.isFailure(result) ? JSON.stringify(result.failure) : 'facts')),
+          );
+        expect(yield* stepOf(execute(0, GOOD))).toBe('facts');
+        expect(yield* stepOf(execute(0))).toContain('passed and wrote no facts');
+        const red = yield* stepOf(execute(1, GOOD));
+        expect(red).toContain('exited 1');
+        expect(red).toContain('cart-signin.spec.ts:64');
+        expect(red).not.toContain('jana');
+        expect(yield* stepOf(execute(0, `{"steps":"${PAGE}`))).toContain('are not readable');
+        const broken = yield* stepOf(Effect.fail(PAGE));
+        expect(broken).toContain('did not start or did not end');
+        expect(broken).not.toContain('jana');
+      }),
   );
 });
 

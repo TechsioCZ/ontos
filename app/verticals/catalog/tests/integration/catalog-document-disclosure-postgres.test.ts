@@ -37,7 +37,6 @@ import { catalogDocumentDisclosureReadsForScope } from '../../src/persistence/ca
 const LINK_BASE = 'https://shell.example.test/api';
 const REVISION = 'a'.repeat(64);
 const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
-const services = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
 
 const sealedHandoffScope = (tenantId: string) =>
   Effect.gen(function* seal() {
@@ -209,36 +208,39 @@ const ask = Effect.fn('CatalogDocumentDisclosureTest.ask')(function* ask(
       ConfigProvider.ConfigProvider,
       ConfigProvider.fromUnknown({ ONTOS_DOCUMENT_LINK_BASE_URL: LINK_BASE }),
     ),
-    Effect.provide(Layer.mergeAll(NodeCrypto.layer, FetchHttpClient.layer)),
   );
   return { asked, result };
 });
 
 const linkOf = (assetId: string) => `${LINK_BASE}/core/media/assets/${assetId}/content`;
 
-it.live('approves the asset its own assignment holds now, and nothing for a removed or unreadable one', () =>
-  Effect.gen(function* realAssignments() {
-    const world = yield* makeWorld();
-    const { assetId, assignmentId, change } = yield* seedAssignment(world);
+it.layer(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, FetchHttpClient.layer), { excludeTestServices: true })(
+  (suite) => {
+    suite.effect('approves the asset its own assignment holds now, and nothing for a removed or unreadable one', () =>
+      Effect.gen(function* realAssignments() {
+        const world = yield* makeWorld();
+        const { assetId, assignmentId, change } = yield* seedAssignment(world);
 
-    const approved = yield* ask(world, assignmentId, true);
-    expect(approved.result).toMatchObject({
-      assetRef: { resourceId: assetId, tenantId: world.tenantId },
-      link: linkOf(assetId),
-      status: 'APPROVED',
-    });
-    expect(approved.asked).toEqual([[assignmentId, assetId]]);
-    expect((yield* ask(world, assignmentId, false)).result).toEqual({ status: 'MEDIA_UNAVAILABLE' });
-    expect((yield* ask(world, yield* nextId, true)).result).toEqual({ status: 'FORBIDDEN' });
+        const approved = yield* ask(world, assignmentId, true);
+        expect(approved.result).toMatchObject({
+          assetRef: { resourceId: assetId, tenantId: world.tenantId },
+          link: linkOf(assetId),
+          status: 'APPROVED',
+        });
+        expect(approved.asked).toEqual([[assignmentId, assetId]]);
+        expect((yield* ask(world, assignmentId, false)).result).toEqual({ status: 'MEDIA_UNAVAILABLE' });
+        expect((yield* ask(world, yield* nextId, true)).result).toEqual({ status: 'FORBIDDEN' });
 
-    const replacement = yield* nextId;
-    yield* change({ ownerResourceId: replacement });
-    expect((yield* ask(world, assignmentId, true)).result).toMatchObject({ link: linkOf(replacement) });
+        const replacement = yield* nextId;
+        yield* change({ ownerResourceId: replacement });
+        expect((yield* ask(world, assignmentId, true)).result).toMatchObject({ link: linkOf(replacement) });
 
-    // the next revision of the same assignment again
-    yield* change({ currentRevision: 3, state: 'REMOVED' });
-    const removed = yield* ask(world, assignmentId, true);
-    expect(removed.result).toEqual({ status: 'FORBIDDEN' });
-    expect(removed.asked).toEqual([]);
-  }).pipe(Effect.scoped, Effect.provide(services)),
+        // the next revision of the same assignment again
+        yield* change({ currentRevision: 3, state: 'REMOVED' });
+        const removed = yield* ask(world, assignmentId, true);
+        expect(removed.result).toEqual({ status: 'FORBIDDEN' });
+        expect(removed.asked).toEqual([]);
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    );
+  },
 );

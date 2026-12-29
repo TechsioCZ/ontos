@@ -7,7 +7,7 @@ import {
 } from '../../../../packages/core-runtime/src/db/transaction-io-guard.ts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import { CurrentSupportedCurrenciesResponseSchema } from '@app/pricing-contracts';
-import { Effect, Match, Predicate, Redacted, Schema } from 'effect';
+import { Layer, Effect, Match, Predicate, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -186,7 +186,7 @@ describe('Purchase Currency Pricing runtime proof', () => {
           return Effect.succeed(currentPricingResponse(payload.effectiveAt));
         },
         acquire,
-      ).pipe(Effect.provide(nodeCryptoLayer));
+      ).pipe(Effect.provideContext(yield* Layer.build(nodeCryptoLayer)));
       const services = yield* runtimeServices(pricingPort);
       const response = yield* handlePurchaseCurrencyResolution(request, {
         readKey: 'commerce.customer-context.api.purchase-currency-resolution',
@@ -242,7 +242,7 @@ describe('Purchase Currency Pricing runtime proof', () => {
         },
         (payload) => Effect.succeed(currentPricingResponse(payload.effectiveAt)),
         acquire,
-      ).pipe(Effect.provide(nodeCryptoLayer));
+      ).pipe(Effect.provideContext(yield* Layer.build(nodeCryptoLayer)));
       const services = yield* runtimeServices(pricingPort);
       const failure = yield* handlePurchaseCurrencyResolution(
         { ...request, explicitChoice: 'EUR' },
@@ -270,7 +270,9 @@ describe('Purchase Currency Pricing runtime proof', () => {
     Effect.gen(function* candidateIssuance() {
       const observedAt = '2026-09-22T10:01:00.000Z';
       yield* TestClock.setTime(Date.parse(observedAt));
-      const pricing = Schema.decodeUnknownSync(PricingCurrencySupportSchema)(currentPricingResponse(observedAt));
+      const pricing = yield* Schema.decodeUnknownEffect(PricingCurrencySupportSchema)(
+        currentPricingResponse(observedAt),
+      );
       const { cartId: _cartId, ...scope } = purchasingContext;
       const candidate = {
         ...request,
@@ -334,7 +336,7 @@ describe('Purchase Currency Pricing runtime proof', () => {
               ),
             ),
           acquire,
-        ).pipe(Effect.provide(nodeCryptoLayer));
+        ).pipe(Effect.provideContext(yield* Layer.build(nodeCryptoLayer)));
         const services = yield* runtimeServices(pricingPort);
         const failure = yield* handlePurchaseCurrencyResolution(request, {
           readKey: 'commerce.customer-context.api.purchase-currency-resolution',
@@ -350,39 +352,43 @@ describe('Purchase Currency Pricing runtime proof', () => {
 });
 
 it.effect('commits the registered Currency load before resolving the Cart purchasing context', () =>
-  Effect.gen(function* committedCurrency() {
-    const { readKey } = purchaseCurrencyResolutionRead.descriptor;
-    const executor: ScopedTransactionExecutor = Object.assign(Object.create(null), {
-      invoke: () => Effect.die('the initial transaction must not be used by a resolution'),
-    });
-    const load = yield* getReadStages(purchaseCurrencyResolutionRead)(request, {
-      readKey,
-      scope: handlerScope,
-      transaction: () => Effect.die('a refused context must not read policy'),
-    });
-    const finish = yield* getReadServiceFactory(purchaseCurrencyResolutionRead)(
-      executor,
-      handlerScope,
-      'composition-revision-1',
-    ).pipe(Effect.flatMap(load), insideDatabaseTransaction(readKey));
-    const failure = yield* Effect.flip(finish);
-    expect(Schema.is(PurchaseCurrencyDependencyUnavailable)(failure)).toBe(true);
-    expect(failure).toMatchObject({ reason: 'cart unavailable' });
-  }).pipe(
-    Effect.provideService(PurchaseCurrencyPurchasingContextPort, {
-      resolveCurrent: () =>
-        refuseInsideDatabaseTransaction('module-transport', 'cart').pipe(
-          Effect.andThen(
-            Effect.fail(
-              new PurchaseCurrencyDependencyUnavailable({
-                code: 'purchasing_context_unavailable',
-                reason: 'cart unavailable',
-                retryable: true,
-              }),
+  Effect.flatMap(Layer.build(nodeCryptoLayer), (cryptoServices) =>
+    Effect.provideContext(
+      Effect.gen(function* committedCurrency() {
+        const { readKey } = purchaseCurrencyResolutionRead.descriptor;
+        const executor: ScopedTransactionExecutor = Object.assign(Object.create(null), {
+          invoke: () => Effect.die('the initial transaction must not be used by a resolution'),
+        });
+        const load = yield* getReadStages(purchaseCurrencyResolutionRead)(request, {
+          readKey,
+          scope: handlerScope,
+          transaction: () => Effect.die('a refused context must not read policy'),
+        });
+        const finish = yield* getReadServiceFactory(purchaseCurrencyResolutionRead)(
+          executor,
+          handlerScope,
+          'composition-revision-1',
+        ).pipe(Effect.flatMap(load), insideDatabaseTransaction(readKey));
+        const failure = yield* Effect.flip(finish);
+        expect(Schema.is(PurchaseCurrencyDependencyUnavailable)(failure)).toBe(true);
+        expect(failure).toMatchObject({ reason: 'cart unavailable' });
+      }).pipe(
+        Effect.provideService(PurchaseCurrencyPurchasingContextPort, {
+          resolveCurrent: () =>
+            refuseInsideDatabaseTransaction('module-transport', 'cart').pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new PurchaseCurrencyDependencyUnavailable({
+                    code: 'purchasing_context_unavailable',
+                    reason: 'cart unavailable',
+                    retryable: true,
+                  }),
+                ),
+              ),
             ),
-          ),
-        ),
-    }),
-    Effect.provide(nodeCryptoLayer),
+        }),
+      ),
+      cryptoServices,
+    ),
   ),
 );

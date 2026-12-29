@@ -81,7 +81,7 @@ const contextRef = `ccc:purchase:${'x'.repeat(40)}`;
  */
 it.effect('takes the outcome of Customer Context verbatim and fails closed on any other answer', () =>
   Effect.gen(function* verifier() {
-    const outcome = Schema.decodeUnknownSync(verifyPurchasePurposeContextOperation.response)({
+    const outcome = yield* Schema.decodeUnknownEffect(verifyPurchasePurposeContextOperation.response)({
       _tag: 'PURCHASE_CONTEXT_MISMATCH',
       reason: 'ACTOR_MISMATCH',
     });

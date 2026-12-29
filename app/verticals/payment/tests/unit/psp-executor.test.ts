@@ -1,9 +1,10 @@
+import { ScopedRoutineInvocationError } from '@app/core-runtime';
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import { OutboxWorkerDeferred, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
 import { OutboxPayloadSchema } from '@app/payment/outbox/payment-core-operation-requested-v1';
 import type { OutboxPayload } from '@app/payment/outbox/payment-core-operation-requested-v1';
-import { Cause, DateTime, Effect, Exit, Layer, Option, Predicate, Schema } from 'effect';
+import { Context, Cause, DateTime, Effect, Exit, Option, Predicate, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -244,17 +245,29 @@ const operationRow = (world: World, spec: OperationSpec & { cancelOperationExist
 const scopeOf = (world: World, legalEntityId: string): OutboxWorkerLegalEntityScope => {
   const routineInvoker: ScopedRoutineInvoker = {
     invoke: (routine, args) =>
-      Effect.sync(() => {
+      Effect.gen(function* readOperation() {
         const operation =
           legalEntityId === LEGAL_ENTITY_ID
             ? world.operations.get(Option.getOrElse(Schema.decodeUnknownOption(Schema.String)(args[0]), () => ''))
             : undefined;
-        return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(
+        return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(
           routine.name === 'psp_read_operation_for_execution' && operation !== undefined
             ? [operationRow(world, operation)]
             : [],
         );
-      }),
+      }).pipe(
+        Effect.mapError(
+          () =>
+            new ScopedRoutineInvocationError({
+              code: 'scoped_routine_invocation_failed',
+              constraint: Option.none(),
+              ownerModuleKey: routine.ownerModuleKey,
+              postgresCode: Option.none(),
+              reason: 'Invalid scripted routine data',
+              routineKey: routine.routineKey,
+            }),
+        ),
+      ),
   };
   return {
     completionPublisher: { publish: () => Effect.die('The executor publishes no completion') },
@@ -281,7 +294,7 @@ const inTransaction = <Value, Failure, Requirements>(
 
 /** Each scope step is a transaction: its ledger and evidence writes roll back when it fails. */
 const fanoutOf = (world: World) =>
-  Layer.succeed(OutboxWorkerLegalEntityScopeFanout, {
+  Context.make(OutboxWorkerLegalEntityScopeFanout, {
     forEachScope: (_context, observe) =>
       Effect.forEach(
         [OTHER_LEGAL_ENTITY_ID, LEGAL_ENTITY_ID],
@@ -291,7 +304,7 @@ const fanoutOf = (world: World) =>
   });
 
 const resolverOf = (world: World) =>
-  Layer.succeed(GatewayBindingResolver, {
+  Context.make(GatewayBindingResolver, {
     resolveExecutionTarget: (query) =>
       world.brokenResolverFamilies.has(query.providerFamily)
         ? Effect.fail(
@@ -461,7 +474,7 @@ const adapterOf = (world: World, family: Family): GatewayProviderAdapter => {
 };
 
 const adaptersOf = (world: World) =>
-  Layer.succeed(GatewayProviderAdapters, {
+  Context.make(GatewayProviderAdapters, {
     forFamily: (family) => Effect.succeed(adapterOf(world, family)),
   });
 
@@ -618,7 +631,7 @@ const ledgerOf = (world: World): ProviderDispatchLedgerContract => ({
 });
 
 const evidenceStoreOf = (world: World) =>
-  Layer.succeed(ProviderEvidenceStore, {
+  Context.make(ProviderEvidenceStore, {
     append: (input) =>
       Effect.sync(() => {
         const stored: StoredProviderEvidence = {
@@ -644,7 +657,7 @@ const evidenceStoreOf = (world: World) =>
     pinSubmissionExecutor: () => Effect.die('unused'),
   });
 
-const testCrypto = Layer.succeed(
+const testCrypto = Context.make(
   SecureRandom.SecureRandom,
   SecureRandom.make((size) => new Uint8Array(size).fill(251)),
 );
@@ -652,12 +665,12 @@ const testCrypto = Layer.succeed(
 /** Runs one delivery of `spec` against the world; returns its exit. */
 const deliver = (world: World, spec: OperationSpec, overrides: { readonly materialHash?: string } = {}) =>
   Effect.exit(executeGatewayOperation(payloadOf(spec, overrides), contextOf())).pipe(
-    Effect.provide(
-      Layer.mergeAll(
+    Effect.provideContext(
+      Context.mergeAll(
         fanoutOf(world),
         resolverOf(world),
         adaptersOf(world),
-        Layer.succeed(ProviderDispatchLedger, ledgerOf(world)),
+        Context.make(ProviderDispatchLedger, ledgerOf(world)),
         evidenceStoreOf(world),
         testCrypto,
       ),

@@ -7,7 +7,7 @@ import {
   STOREFRONT_DEPLOYMENT_PROFILE_ENV,
 } from '@app/storefront-foundation/host';
 import { StorefrontDeployment } from '@app/storefront-foundation/host/deployment';
-import { ConfigProvider, Effect, Layer, Redacted, Schema } from 'effect';
+import { Context, ConfigProvider, Effect, Layer, Redacted, Schema } from 'effect';
 
 const namespaces = (content: string, product: string, productCategory: string) => ({
   content,
@@ -58,13 +58,11 @@ const environment = (statedProfile: string, overrides: Readonly<Record<string, s
 });
 
 const start = (variables: Readonly<Record<string, string>>) =>
-  StorefrontDeployment.pipe(
-    Effect.provide(
-      StorefrontDeployment.layer.pipe(
-        Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ...variables }))),
-      ),
+  Layer.build(
+    StorefrontDeployment.layer.pipe(
+      Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ...variables }))),
     ),
-  );
+  ).pipe(Effect.map(Context.get(StorefrontDeployment)));
 
 it.effect('starts on a complete profile and keeps the credentials redacted', () =>
   Effect.gen(function* startValid() {

@@ -250,9 +250,9 @@ it.effect('a central-gate refusal writes one warning with its gate codes and no 
         transport: { correlationId: 'access-gate-warning', idempotencyKey: 'access-gate-warning-1' },
       }),
     ).pipe(
-      // @effect-diagnostics-next-line strictEffectProvide:off -- Test-owned diagnostic logger capture.
-      Effect.provide(
-        Logger.layer([Logger.make((options) => entries.push(JSON.stringify(Logger.formatStructured.log(options))))]),
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([Logger.make((options) => entries.push(JSON.stringify(Logger.formatStructured.log(options))))]),
       ),
     );
     const warnings = entries.filter((entry) => entry.includes('Action refused'));

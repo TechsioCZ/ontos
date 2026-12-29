@@ -193,7 +193,7 @@ describe('Market administration read', () => {
     Effect.gen(function* scopeRules() {
       const overview = yield* handleMarketAdministration(withoutMarket, context(Option.none(), allGrants));
       expect(overview.result).toEqual({ canCreateMarket: true });
-      const foreign = Schema.decodeUnknownSync(MarketAdministrationRequestSchema)({
+      const foreign = yield* Schema.decodeUnknownEffect(MarketAdministrationRequestSchema)({
         marketRef: { ...marketRef, tenantId: foreignTenantId },
       });
       const foreignError = yield* handleMarketAdministration(foreign, context(Option.some(stateRow()), allGrants)).pipe(
@@ -312,13 +312,44 @@ describe('Market administration read', () => {
   );
 });
 
-for (const outcome of ['DENIED', 'UNAVAILABLE'] as const) {
-  it.effect(`the registered administration Read refuses ${outcome} before owner or write-authority observation`, () =>
-    Effect.gen(function* primaryGate() {
-      const gate = makeTestBoundAccessGate({ defaultAnswer: { outcome } });
+it.layer(NodeCrypto.layer)((suite) => {
+  for (const outcome of ['DENIED', 'UNAVAILABLE'] as const) {
+    suite.effect(
+      `the registered administration Read refuses ${outcome} before owner or write-authority observation`,
+      () =>
+        Effect.gen(function* primaryGate() {
+          const gate = makeTestBoundAccessGate({ defaultAnswer: { outcome } });
+          const harness = yield* makeReadTestHarness({
+            accessDecision: gate.bound,
+            executeOwnerQuery: () => Effect.die('A refused administration Read must not load Market state'),
+            operationTime: new Date('2026-11-07T00:00:00.000Z'),
+            ownerAuthorizationDecision: 'allowed',
+            ownerRegistration: commerceMarketCatalogBackendRegistration,
+            scope,
+          });
+          const failure = yield* harness.runtime
+            .runRead(request)
+            .pipe(Effect.provideService(AccessDecisionGate, gate.accessDecision), Effect.flip);
+          expect(Schema.is(outcome === 'DENIED' ? ReadPermissionDenied : ReadPermissionUnavailable)(failure)).toBe(
+            true,
+          );
+          expect(harness.snapshot().ownerQueries).toEqual([]);
+          expect(
+            gate.accessDecision.askedDecisions.every(({ carrier }) => carrier.accessDeclaration?.kind === 'read'),
+          ).toBe(true);
+        }),
+    );
+  }
+
+  suite.effect('fails unavailable administrative authority before the registered Read loads owner state', () =>
+    Effect.gen(function* unavailableAuthority() {
+      const gate = makeTestBoundAccessGate({
+        answers: { [createKey]: { outcome: 'UNAVAILABLE' } },
+        defaultAnswer: { outcome: 'ALLOWED' },
+      });
       const harness = yield* makeReadTestHarness({
         accessDecision: gate.bound,
-        executeOwnerQuery: () => Effect.die('A refused administration Read must not load Market state'),
+        executeOwnerQuery: () => Effect.die('Unavailable administrative authority must precede owner state'),
         operationTime: new Date('2026-11-07T00:00:00.000Z'),
         ownerAuthorizationDecision: 'allowed',
         ownerRegistration: commerceMarketCatalogBackendRegistration,
@@ -327,113 +358,88 @@ for (const outcome of ['DENIED', 'UNAVAILABLE'] as const) {
       const failure = yield* harness.runtime
         .runRead(request)
         .pipe(Effect.provideService(AccessDecisionGate, gate.accessDecision), Effect.flip);
-      expect(Schema.is(outcome === 'DENIED' ? ReadPermissionDenied : ReadPermissionUnavailable)(failure)).toBe(true);
+      expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
       expect(harness.snapshot().ownerQueries).toEqual([]);
-      expect(
-        gate.accessDecision.askedDecisions.every(({ carrier }) => carrier.accessDeclaration?.kind === 'read'),
-      ).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
+    }),
   );
-}
 
-it.effect('fails unavailable administrative authority before the registered Read loads owner state', () =>
-  Effect.gen(function* unavailableAuthority() {
-    const gate = makeTestBoundAccessGate({
-      answers: { [createKey]: { outcome: 'UNAVAILABLE' } },
-      defaultAnswer: { outcome: 'ALLOWED' },
-    });
-    const harness = yield* makeReadTestHarness({
-      accessDecision: gate.bound,
-      executeOwnerQuery: () => Effect.die('Unavailable administrative authority must precede owner state'),
-      operationTime: new Date('2026-11-07T00:00:00.000Z'),
-      ownerAuthorizationDecision: 'allowed',
-      ownerRegistration: commerceMarketCatalogBackendRegistration,
-      scope,
-    });
-    const failure = yield* harness.runtime
-      .runRead(request)
-      .pipe(Effect.provideService(AccessDecisionGate, gate.accessDecision), Effect.flip);
-    expect(failure).toBeInstanceOf(ReadHandlerUnavailable);
-    expect(harness.snapshot().ownerQueries).toEqual([]);
-  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('answers creation-only requests without reading a Market or asking management rights', () =>
+    Effect.gen(function* creationOnly() {
+      const gate = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
+      const harness = yield* makeReadTestHarness({
+        accessDecision: gate.bound,
+        executeOwnerQuery: () => Effect.die('A creation-only request has no Market selector'),
+        operationTime: new Date('2026-11-07T00:00:00.000Z'),
+        ownerAuthorizationDecision: 'allowed',
+        ownerRegistration: commerceMarketCatalogBackendRegistration,
+        scope,
+      });
+      const response = yield* harness.runtime
+        .runRead({ ...request, input: withoutMarket })
+        .pipe(Effect.provideService(AccessDecisionGate, gate.accessDecision));
+      expect(response).toEqual({ canCreateMarket: true });
+      expect(harness.snapshot().ownerQueries).toEqual([]);
+      const mutations = gate.accessDecision.askedDecisions.filter(
+        ({ carrier }) => carrier.accessDeclaration?.kind === 'action',
+      );
+      expect(mutations).toHaveLength(2);
+      expect(mutations.every(({ carrier }) => carrier === createMarketAction.descriptor)).toBe(true);
+    }),
+  );
 
-it.effect('answers creation-only requests without reading a Market or asking management rights', () =>
-  Effect.gen(function* creationOnly() {
-    const gate = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
-    const harness = yield* makeReadTestHarness({
-      accessDecision: gate.bound,
-      executeOwnerQuery: () => Effect.die('A creation-only request has no Market selector'),
-      operationTime: new Date('2026-11-07T00:00:00.000Z'),
-      ownerAuthorizationDecision: 'allowed',
-      ownerRegistration: commerceMarketCatalogBackendRegistration,
-      scope,
-    });
-    const response = yield* harness.runtime
-      .runRead({ ...request, input: withoutMarket })
-      .pipe(Effect.provideService(AccessDecisionGate, gate.accessDecision));
-    expect(response).toEqual({ canCreateMarket: true });
-    expect(harness.snapshot().ownerQueries).toEqual([]);
-    const mutations = gate.accessDecision.askedDecisions.filter(
-      ({ carrier }) => carrier.accessDeclaration?.kind === 'action',
-    );
-    expect(mutations).toHaveLength(2);
-    expect(mutations.every(({ carrier }) => carrier === createMarketAction.descriptor)).toBe(true);
-  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
-);
-
-for (const outcome of ['DENIED', 'UNAVAILABLE'] as const) {
-  it.effect(
-    `rechecks current write authority after exact owner SQL and handles ${outcome} without a stale positive hint`,
-    () =>
-      Effect.gen(function* currentAdministration() {
-        const answers: Record<string, TestGateAnswer> = {};
-        const gate = makeTestBoundAccessGate({ answers, defaultAnswer: { outcome: 'ALLOWED' } });
-        let ownerReads = 0;
-        const harness = yield* makeReadTestHarness({
-          accessDecision: gate.bound,
-          executeOwnerQuery: ({ params, scope: installed, sql }) => {
-            expect(installed).toEqual({ legalEntityId: sellerId, tenantId });
-            expect(sql).toContain('read_market_administration_state');
-            expect(params).toEqual([tenantId, sellerId, expect.objectContaining({ oid: 3802, value: { marketId } })]);
-            ownerReads += 1;
-            answers['commerce.market-catalog.market.retire'] = { outcome };
-            return Effect.succeed([{ payload: baseRow }]);
-          },
-          operationTime: new Date('2026-11-07T00:00:00.000Z'),
-          ownerAuthorizationDecision: 'allowed',
-          ownerRegistration: commerceMarketCatalogBackendRegistration,
-          scope,
-        });
-        const observed = yield* harness.runtime.runRead(request).pipe(
-          Effect.provideService(AccessDecisionGate, {
-            ...gate.accessDecision,
-            decideMany: (questions) => {
-              const { statements } = harness.snapshot();
-              expect(statements.filter((entry) => /^begin/iu.test(entry))).toHaveLength(
-                statements.filter((entry) => /^(?:commit|rollback)/iu.test(entry)).length,
-              );
-              return gate.accessDecision.decideMany(questions);
+  for (const outcome of ['DENIED', 'UNAVAILABLE'] as const) {
+    suite.effect(
+      `rechecks current write authority after exact owner SQL and handles ${outcome} without a stale positive hint`,
+      () =>
+        Effect.gen(function* currentAdministration() {
+          const answers: Record<string, TestGateAnswer> = {};
+          const gate = makeTestBoundAccessGate({ answers, defaultAnswer: { outcome: 'ALLOWED' } });
+          let ownerReads = 0;
+          const harness = yield* makeReadTestHarness({
+            accessDecision: gate.bound,
+            executeOwnerQuery: ({ params, scope: installed, sql }) => {
+              expect(installed).toEqual({ legalEntityId: sellerId, tenantId });
+              expect(sql).toContain('read_market_administration_state');
+              expect(params).toEqual([tenantId, sellerId, expect.objectContaining({ oid: 3802, value: { marketId } })]);
+              ownerReads += 1;
+              answers['commerce.market-catalog.market.retire'] = { outcome };
+              return Effect.succeed([{ payload: baseRow }]);
             },
-          }),
-          Effect.result,
-        );
-        expect(ownerReads).toBe(1);
-        if (outcome === 'DENIED') {
-          expect(observed).toMatchObject({
-            success: {
-              canCreateMarket: true,
-              market: {
-                canAdminister: false,
-                currentDefinitionRevisionRef: { resourceId: definitionRevisionId },
-                marketRef,
-                revision: baseRow.revision,
-              },
-            },
+            operationTime: new Date('2026-11-07T00:00:00.000Z'),
+            ownerAuthorizationDecision: 'allowed',
+            ownerRegistration: commerceMarketCatalogBackendRegistration,
+            scope,
           });
-        } else {
-          expect(observed).toMatchObject({ failure: { _tag: 'ReadHandlerUnavailable' } });
-        }
-      }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
-  );
-}
+          const observed = yield* harness.runtime.runRead(request).pipe(
+            Effect.provideService(AccessDecisionGate, {
+              ...gate.accessDecision,
+              decideMany: (questions) => {
+                const { statements } = harness.snapshot();
+                expect(statements.filter((entry) => /^begin/iu.test(entry))).toHaveLength(
+                  statements.filter((entry) => /^(?:commit|rollback)/iu.test(entry)).length,
+                );
+                return gate.accessDecision.decideMany(questions);
+              },
+            }),
+            Effect.result,
+          );
+          expect(ownerReads).toBe(1);
+          if (outcome === 'DENIED') {
+            expect(observed).toMatchObject({
+              success: {
+                canCreateMarket: true,
+                market: {
+                  canAdminister: false,
+                  currentDefinitionRevisionRef: { resourceId: definitionRevisionId },
+                  marketRef,
+                  revision: baseRow.revision,
+                },
+              },
+            });
+          } else {
+            expect(observed).toMatchObject({ failure: { _tag: 'ReadHandlerUnavailable' } });
+          }
+        }),
+    );
+  }
+});

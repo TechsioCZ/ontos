@@ -400,7 +400,7 @@ describe('retained source-only organization DAG materialization', () => {
   it.effect('rejects unresolved or failed parents and ambiguous duplicate state rows', () =>
     Effect.gen(function* failClosed() {
       const value = yield* fixture();
-      const blocked = Schema.decodeUnknownSync(Schema.toType(SymmyExecutionEffectStateSchema))({
+      const blocked = yield* Schema.decodeUnknownEffect(Schema.toType(SymmyExecutionEffectStateSchema))({
         ...value.onboardState,
         state: 'blocked',
       });
@@ -413,7 +413,7 @@ describe('retained source-only organization DAG materialization', () => {
   it.effect('keeps legacy receipts without original LE and role refs ineligible for a new company proof', () =>
     Effect.gen(function* legacy() {
       const value = yield* fixture();
-      const old = Schema.decodeUnknownSync(SymmyPartyCommerceOwnerReceiptSchema)({
+      const old = yield* Schema.decodeUnknownEffect(SymmyPartyCommerceOwnerReceiptSchema)({
         _tag: 'CounterpartyCustomerOnboarded',
         counterpartyRef,
         partyRef,
@@ -474,7 +474,7 @@ describe('retained source-only organization DAG materialization', () => {
       const value = yield* fixture();
       const altered = { ...value.profileState, ownerRequestHash: Option.some('a'.repeat(64)) };
       expect(Option.isNone(yield* proof([value.partyState, value.onboardState, altered]))).toBe(true);
-      const changedActor = Schema.decodeUnknownSync(Schema.toType(SymmyExecutionEffectStateSchema))({
+      const changedActor = yield* Schema.decodeUnknownEffect(Schema.toType(SymmyExecutionEffectStateSchema))({
         ...value.profileState,
         ownerExecutorPrincipalId: Option.some(id('88')),
       });

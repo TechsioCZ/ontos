@@ -46,7 +46,7 @@ describe('module-federation-i18n-runtime', () => {
         Promise.all([import(shellConfigUrl.href), import(partyRegistryConfigUrl.href)]),
       );
       const require = createRequire(shellConfigUrl);
-      const { version: i18nVersion } = Schema.decodeUnknownSync(Schema.Struct({ version: Schema.String }))(
+      const { version: i18nVersion } = yield* Schema.decodeUnknownEffect(Schema.Struct({ version: Schema.String }))(
         require('@modern-js/plugin-i18n/package.json'),
       );
       const expectedSharedRuntime = {

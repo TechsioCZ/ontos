@@ -357,7 +357,7 @@ it.effect('rejects a trusted resolution that conflicts with the immutable Attemp
     let persistedCalls = 0;
     const conflictingSubject: CommercePortalAccountSubject = {
       ...subject,
-      providerSubjectId: Schema.decodeSync(EnrollmentProviderSubjectIdSchema)('provider-user-2'),
+      providerSubjectId: yield* Schema.decodeEffect(EnrollmentProviderSubjectIdSchema)('provider-user-2'),
     };
     const service = commerceEnrollmentAttemptServiceForPersistence(
       makePersistence({
@@ -445,7 +445,7 @@ it.effect('rejects a provider subject that differs from the immutable Attempt su
         ...claimInput,
         accountSubject: {
           ...subject,
-          providerSubjectId: Schema.decodeSync(EnrollmentProviderSubjectIdSchema)('provider-user-2'),
+          providerSubjectId: yield* Schema.decodeEffect(EnrollmentProviderSubjectIdSchema)('provider-user-2'),
         },
       }),
     );
@@ -594,13 +594,13 @@ it.effect('binding proof requires the exact active scoped Attempt and original s
   Effect.gen(function* bindingProof() {
     yield* TestClock.setTime(0);
     const now = yield* DateTime.now;
-    const legalEntityId = Schema.decodeSync(Schema.String.check(Schema.isUUID()))(
+    const legalEntityId = yield* Schema.decodeEffect(Schema.String.check(Schema.isUUID()))(
       '70000000-0000-4000-8000-000000000001',
     );
     const validAttempt = attempt({
       accountSubject: subject,
       createdAt: now,
-      targetLegalEntityId: Schema.decodeSync(EnrollmentLegalEntityIdSchema)(legalEntityId),
+      targetLegalEntityId: yield* Schema.decodeEffect(EnrollmentLegalEntityIdSchema)(legalEntityId),
     });
     const validOperation = { ...operation, status: 'SUCCEEDED' as const };
     const input = {
@@ -636,7 +636,10 @@ it.effect('binding proof requires the exact active scoped Attempt and original s
       { ...input, tenantId: '10000000-0000-4000-8000-000000000099' },
       { ...input, enrollmentAttemptId: '20000000-0000-4000-8000-000000000099' },
       { ...input, sellingLegalEntityId: '70000000-0000-4000-8000-000000000099' },
-      { ...input, providerSubjectId: Schema.decodeSync(EnrollmentProviderSubjectIdSchema)('foreign-provider-subject') },
+      {
+        ...input,
+        providerSubjectId: yield* Schema.decodeEffect(EnrollmentProviderSubjectIdSchema)('foreign-provider-subject'),
+      },
       { ...input, providerOwnerOperationId: '50000000-0000-4000-8000-000000000099' },
     ]) {
       expect(yield* Effect.flip(serviceFor().verifyBinding(changed))).toBeInstanceOf(CommerceEnrollmentProofRejected);

@@ -156,7 +156,7 @@ describe('Inventory External Stock Correlation persistence', () => {
       );
       // @ts-expect-error Mock deliberately exposes no transaction operations.
       const persistence = externalStockCorrelationPersistenceForScope(transaction, scope);
-      const foreignRef = Schema.decodeUnknownSync(ExternalStockCorrelationRefSchema)({
+      const foreignRef = yield* Schema.decodeUnknownEffect(ExternalStockCorrelationRefSchema)({
         ...correlation.correlationRef,
         tenantId: '99999999-9999-4999-8999-999999999999',
       });

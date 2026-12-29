@@ -38,8 +38,8 @@ const source = String.raw`
 `;
 
 for (const boundary of ['public', 'private', 'exit'] as const) {
-  it.live(`preserves typed child stderr and exit at the ${boundary} boundary without credentials`, () =>
-    Effect.scoped(
+  it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+    suite.effect(`preserves typed child stderr and exit at the ${boundary} boundary without credentials`, () =>
       Effect.gen(function* childErrorBoundary() {
         const child = yield* openNativeChild({
           args: ['--input-type=module', '-e', source],
@@ -69,20 +69,21 @@ for (const boundary of ['public', 'private', 'exit'] as const) {
         expect(diagnostic).not.toContain('private-frame-never-report');
         expect(diagnostic.length).toBeLessThan(18_000);
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
-  );
+    );
+  });
 }
 
 for (const channel of ['public', 'private'] as const) {
-  it.live(`fails promptly and reaps a live child after ${channel} protocol EOF with stderr still open`, () =>
-    Effect.gen(function* liveChildEof() {
-      let pid = 0;
-      yield* Effect.scoped(
-        Effect.gen(function* closedProtocolChild() {
-          const child = yield* openNativeChild({
-            args: [
-              '-e',
-              `
+  it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+    suite.effect(`fails promptly and reaps a live child after ${channel} protocol EOF with stderr still open`, () =>
+      Effect.gen(function* liveChildEof() {
+        let pid = 0;
+        yield* Effect.scoped(
+          Effect.gen(function* closedProtocolChild() {
+            const child = yield* openNativeChild({
+              args: [
+                '-e',
+                `
               const fs = require('node:fs');
               process.stdout.write(JSON.stringify(process.pid) + '\\n', () => {
                 process.stderr.write('DummyIdentityError: live-child-stage failed\\n');
@@ -90,20 +91,21 @@ for (const channel of ['public', 'private'] as const) {
               });
               setInterval(() => {}, 1000);
             `,
-            ],
-            environment: {},
-            stage: 'live-child-eof',
-          });
-          pid = yield* child.read(Schema.Int, 'public');
-          const failure = yield* child.read(Schema.String, channel).pipe(Effect.flip);
-          expect(Cause.pretty(Cause.fail(failure))).toContain('DummyIdentityError: live-child-stage failed');
-          expect(Cause.pretty(Cause.fail(failure))).toContain('child exit pending');
-        }),
-      ).pipe(Effect.timeout('2 seconds'));
-      const stillRunning = yield* Effect.try(() => process.kill(pid, 0)).pipe(Effect.option);
-      expect(Option.isNone(stillRunning)).toBe(true);
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
+              ],
+              environment: {},
+              stage: 'live-child-eof',
+            });
+            pid = yield* child.read(Schema.Int, 'public');
+            const failure = yield* child.read(Schema.String, channel).pipe(Effect.flip);
+            expect(Cause.pretty(Cause.fail(failure))).toContain('DummyIdentityError: live-child-stage failed');
+            expect(Cause.pretty(Cause.fail(failure))).toContain('child exit pending');
+          }),
+        ).pipe(Effect.timeout('2 seconds'));
+        const stillRunning = yield* Effect.try(() => process.kill(pid, 0)).pipe(Effect.option);
+        expect(Option.isNone(stillRunning)).toBe(true);
+      }),
+    );
+  });
 }
 
 const signature = 'private_signature_fragment_'.repeat(40);
@@ -120,8 +122,8 @@ const stderrCases = [
 ];
 
 for (const fixture of stderrCases) {
-  it.live(`retains the real error without fragments from ${fixture.name}`, () =>
-    Effect.scoped(
+  it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+    suite.effect(`retains the real error without fragments from ${fixture.name}`, () =>
       Effect.gen(function* boundedCredentialDiagnostics() {
         const child = yield* openNativeChild({
           args: [
@@ -155,8 +157,8 @@ for (const fixture of stderrCases) {
         expect(diagnostic).not.toContain(longSecret);
         expect(diagnostic.length).toBeLessThan(18_000);
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
-  );
+    );
+  });
 }
 
 const stopSource = String.raw`
@@ -178,65 +180,68 @@ const stopSource = String.raw`
   })).pipe(Effect.provide(NodeServices.layer)));
 `;
 
-it.live('closed private STOP input receives STOPPED, exits zero and reaps the actual child', () =>
-  Effect.gen(function* identityStopLifecycle() {
-    let pid = 0;
-    let stopped = false;
-    let exitObserved = false;
-    yield* Effect.scoped(
-      Effect.gen(function* actualStopChild() {
-        const child = yield* openNativeChild({
-          args: ['--input-type=module', '-e', stopSource],
-          cwd: new URL('../../', import.meta.url).pathname,
-          environment: {},
-          stage: 'identity-stop',
-        });
-        const started = yield* child.read(
-          Schema.Struct({ operation: Schema.Literal('STARTED'), pid: Schema.Int }),
-          'private',
-        );
-        ({ pid } = started);
-        yield* child.send(JSON.stringify({ operation: 'STOP' }), 'private', true);
-        yield* child.read(Schema.Struct({ operation: Schema.Literal('STOPPED') }), 'private');
-        stopped = true;
-        // child.exit preserves the helper's existing zero-exit assertion.
-        yield* child.exit;
-        exitObserved = true;
-      }),
-    );
-    const stillRunning = yield* Effect.try(() => process.kill(pid, 0)).pipe(Effect.option);
-    expect(stopped).toBe(true);
-    expect(Option.isNone(stillRunning)).toBe(true);
-    expect(exitObserved).toBe(true);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.live(
-  'retains safe child stderr on HTTP failure with protocol still open and reaps within a bound',
-  () =>
-    Effect.gen(function* httpFailureCleanup() {
-      const diagnostics: string[] = [];
-      const capture = rs.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
-        diagnostics.push(String(chunk));
-        return true;
-      });
-      yield* Effect.addFinalizer(() => Effect.sync(() => capture.mockRestore()));
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('closed private STOP input receives STOPPED, exits zero and reaps the actual child', () =>
+    Effect.gen(function* identityStopLifecycle() {
       let pid = 0;
-      const problem = Schema.decodeUnknownSync(CreateCounterpartyPurchasingProfileActionUnavailableProblemSchema)({
-        _tag: 'CreateCounterpartyPurchasingProfileActionUnavailableProblem',
-        code: 'DEPENDENCY_UNAVAILABLE',
-        detail: 'The Action capability is temporarily unavailable.',
-        retryable: true,
-        status: 503,
-        title: 'Action unavailable',
-        type: 'https://ontos.dev/problems/action-unavailable',
-      });
-      const result = yield* Effect.scoped(
-        Effect.gen(function* failHttpWithLiveChild() {
+      let stopped = false;
+      let exitObserved = false;
+      yield* Effect.scoped(
+        Effect.gen(function* actualStopChild() {
           const child = yield* openNativeChild({
-            args: [
-              '-e',
-              `
+            args: ['--input-type=module', '-e', stopSource],
+            cwd: new URL('../../', import.meta.url).pathname,
+            environment: {},
+            stage: 'identity-stop',
+          });
+          const started = yield* child.read(
+            Schema.Struct({ operation: Schema.Literal('STARTED'), pid: Schema.Int }),
+            'private',
+          );
+          ({ pid } = started);
+          yield* child.send(JSON.stringify({ operation: 'STOP' }), 'private', true);
+          yield* child.read(Schema.Struct({ operation: Schema.Literal('STOPPED') }), 'private');
+          stopped = true;
+          // child.exit preserves the helper's existing zero-exit assertion.
+          yield* child.exit;
+          exitObserved = true;
+        }),
+      );
+      const stillRunning = yield* Effect.try(() => process.kill(pid, 0)).pipe(Effect.option);
+      expect(stopped).toBe(true);
+      expect(Option.isNone(stillRunning)).toBe(true);
+      expect(exitObserved).toBe(true);
+    }),
+  );
+
+  suite.effect(
+    'retains safe child stderr on HTTP failure with protocol still open and reaps within a bound',
+    () =>
+      Effect.gen(function* httpFailureCleanup() {
+        const diagnostics: string[] = [];
+        const capture = rs.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+          diagnostics.push(String(chunk));
+          return true;
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(() => capture.mockRestore()));
+        let pid = 0;
+        const problem = yield* Schema.decodeUnknownEffect(
+          CreateCounterpartyPurchasingProfileActionUnavailableProblemSchema,
+        )({
+          _tag: 'CreateCounterpartyPurchasingProfileActionUnavailableProblem',
+          code: 'DEPENDENCY_UNAVAILABLE',
+          detail: 'The Action capability is temporarily unavailable.',
+          retryable: true,
+          status: 503,
+          title: 'Action unavailable',
+          type: 'https://ontos.dev/problems/action-unavailable',
+        });
+        const result = yield* Effect.scoped(
+          Effect.gen(function* failHttpWithLiveChild() {
+            const child = yield* openNativeChild({
+              args: [
+                '-e',
+                `
           process.stderr.write('OriginalOwnerError: real inner failure stage\\n');
           process.stderr.write(process.env.BETTER_AUTH_SECRET.slice(0, 8));
           process.stderr.write(process.env.BETTER_AUTH_SECRET.slice(8) + '\\n');
@@ -247,28 +252,29 @@ it.live(
           });
           setInterval(() => {}, 1000);
         `,
-            ],
-            environment: { BETTER_AUTH_SECRET: secret },
-            stage: 'http-failure-child',
-          });
-          pid = yield* child.read(Schema.Int, 'public');
-          return yield* Effect.fail(problem);
-        }),
-      ).pipe(Effect.exit);
-      expect(result).toEqual(Exit.fail(problem));
-      const diagnostic = diagnostics.join('');
-      expect(diagnostic).toContain('OriginalOwnerError: real inner failure stage');
-      expect(diagnostic).toContain('still useful after oversized credential');
-      expect(diagnostic).toContain('[stderr oversized line omitted]');
-      expect(diagnostic).not.toContain(secret);
-      expect(diagnostic).not.toContain('secret-signature');
-      expect(diagnostic).not.toContain('eyJ');
-      expect(diagnostic.length).toBeLessThan(18_000);
-      const running = yield* Effect.try(() => process.kill(pid, 0)).pipe(Effect.option);
-      expect(Option.isNone(running)).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  { timeout: 2000 },
-);
+              ],
+              environment: { BETTER_AUTH_SECRET: secret },
+              stage: 'http-failure-child',
+            });
+            pid = yield* child.read(Schema.Int, 'public');
+            return yield* Effect.fail(problem);
+          }),
+        ).pipe(Effect.exit);
+        expect(result).toEqual(Exit.fail(problem));
+        const diagnostic = diagnostics.join('');
+        expect(diagnostic).toContain('OriginalOwnerError: real inner failure stage');
+        expect(diagnostic).toContain('still useful after oversized credential');
+        expect(diagnostic).toContain('[stderr oversized line omitted]');
+        expect(diagnostic).not.toContain(secret);
+        expect(diagnostic).not.toContain('secret-signature');
+        expect(diagnostic).not.toContain('eyJ');
+        expect(diagnostic.length).toBeLessThan(18_000);
+        const running = yield* Effect.try(() => process.kill(pid, 0)).pipe(Effect.option);
+        expect(Option.isNone(running)).toBe(true);
+      }),
+    { timeout: 2000 },
+  );
+});
 
 it('rejects missing malformed empty and duplicate native singleton policy', () => {
   const decode = Schema.decodeUnknownSync(Schema.fromJsonString(NativeGovernedSingletonPolicySchema));

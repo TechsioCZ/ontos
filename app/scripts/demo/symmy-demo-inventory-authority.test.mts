@@ -16,7 +16,7 @@ import {
 
 const rejected = (bytes: Uint8Array) =>
   readSymmyInventoryCandidateContract().pipe(
-    Effect.provide(FileSystem.layerNoop({ readFile: () => Effect.succeed(bytes) })),
+    Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({ readFile: () => Effect.succeed(bytes) })),
     Effect.result,
   );
 
@@ -52,8 +52,9 @@ it.effect('loads the complete genuine native generator output without dropping a
       text,
     );
     const loaded = yield* readSymmyInventoryCandidateContract().pipe(
-      Effect.provide(
-        FileSystem.layerNoop({
+      Effect.provideService(
+        FileSystem.FileSystem,
+        FileSystem.makeNoop({
           readFile: () => Effect.succeed(new TextEncoder().encode(text)),
         }),
       ),
@@ -68,7 +69,7 @@ it.effect('loads the complete genuine native generator output without dropping a
 it.effect('fails closed when the complete shipped artifact is missing', () =>
   Effect.gen(function* missingArtifact() {
     const result = yield* readSymmyInventoryCandidateContract().pipe(
-      Effect.provide(FileSystem.layerNoop({})),
+      Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
       Effect.result,
     );
     expect(Result.isFailure(result)).toBe(true);

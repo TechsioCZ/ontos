@@ -138,7 +138,7 @@ describe('Inventory source import ledger', () => {
         },
       };
       const uncertainRow = { ...row, outcomeJson: uncertain.outcome, status: 'INDETERMINATE' };
-      const assertion = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({
+      const assertion = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
         ...proposal,
         authorityConfiguration: {
           configurationId: '77777777-7777-4777-8777-777777777777',

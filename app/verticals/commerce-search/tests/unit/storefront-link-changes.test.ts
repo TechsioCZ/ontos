@@ -77,7 +77,7 @@ const answerOf = (registry: Registry, { query }: StorefrontAddressesRequest) => 
 };
 
 /** The installed lookup, reading whatever the Registry holds now; every request it sends is kept. */
-const registryOf = (registry: Registry) => {
+const registryOf = Effect.fnUntraced(function* registryOf(registry: Registry) {
   const seen: StorefrontAddressesRequest[] = [];
   const layer = StorefrontAddressesLookupServiceLive.pipe(
     Layer.provide(
@@ -96,8 +96,8 @@ const registryOf = (registry: Registry) => {
       }),
     ),
   );
-  return { layer, seen };
-};
+  return { seen, services: yield* Layer.build(layer) };
+});
 
 const page = {
   deadline: Duration.seconds(1),
@@ -107,9 +107,9 @@ const page = {
   tenantId,
 };
 
-const confirm = (response: DiscoveryResponse, lookup: ReturnType<typeof registryOf>) =>
+const confirm = (response: DiscoveryResponse, lookup: Effect.Success<ReturnType<typeof registryOf>>) =>
   withStorefrontLinks(page)(Effect.succeed(response)).pipe(
-    Effect.provide(lookup.layer),
+    Effect.provideContext(lookup.services),
     Effect.updateService(StorefrontLinkComposition, () => Option.some('c'.repeat(64))),
     Effect.updateService(StorefrontLinkCorrelation, () => Option.some(id(99))),
   );
@@ -178,7 +178,7 @@ it.effect('follows a Product rename to its new canonical on the next page and ne
       outage: false,
       products: new Map([[productId, `${origin}/cs/produkt/modry-hrnek`]]),
     };
-    const lookup = registryOf(registry);
+    const lookup = yield* registryOf(registry);
 
     expect(linksOf(yield* confirm(fullSearch('Modrý hrnek'), lookup)).products).toStrictEqual([
       available('/cs/produkt/modry-hrnek'),
@@ -225,7 +225,7 @@ it.effect('serves the Registry address of a Category before and after it moves t
       outage: false,
       products: new Map([[productId, `${origin}/cs/produkt/modry-hrnek`]]),
     };
-    const lookup = registryOf(registry);
+    const lookup = yield* registryOf(registry);
     const categoryLinks = Effect.map(confirm(fullSearch('Modrý hrnek'), lookup), (response) => linksOf(response));
 
     expect(yield* categoryLinks).toStrictEqual({

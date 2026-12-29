@@ -62,9 +62,10 @@ const networkFor = (agenda: Agenda) =>
             }
             agenda.revision += 1;
             agenda.recordRevision = agenda.revision;
-            return Effect.succeed(
-              Schema.decodeUnknownSync(ApplyCommandResultSchema)({ entityIds: [], revision: agenda.revision }),
-            );
+            return Schema.decodeUnknownEffect(ApplyCommandResultSchema)({
+              entityIds: [],
+              revision: agenda.revision,
+            }).pipe(Effect.orDie);
           }),
         ),
       ).pipe(Layer.provide(applyCommandActionSchemaErrorLive)),
@@ -130,6 +131,7 @@ describe('document edit save against the revision of its draft', () => {
   it.live('a dirty draft keeps its revision through a refresh, so the save is refused as a conflict', () => {
     const agenda = agendaAt(3);
     return Effect.gen(function* scenario() {
+      yield* Layer.build(networkFor(agenda));
       yield* pinTestDocument;
       const panel = yield* mountInRoute(panelOf(opened, 3), { url: '/cs/provoz/dokumenty' });
       yield* typeInto(title, 'Revize kotle 2026');
@@ -145,12 +147,13 @@ describe('document edit save against the revision of its draft', () => {
       yield* save(agenda, 2);
       expect(sentRevisions(agenda)).toEqual([3, 4]);
       expect(agenda.recordRevision).toBe(5);
-    }).pipe(Effect.provide(networkFor(agenda)));
+    });
   });
 
   it.live('a clean draft takes the refresh, with its revision', () => {
     const agenda = agendaAt(3);
     return Effect.gen(function* scenario() {
+      yield* Layer.build(networkFor(agenda));
       yield* pinTestDocument;
       const panel = yield* mountInRoute(panelOf(opened, 3), { url: '/cs/provoz/dokumenty' });
       changeElsewhere(agenda);
@@ -160,12 +163,13 @@ describe('document edit save against the revision of its draft', () => {
       yield* save(agenda, 1);
       expect(sentRevisions(agenda)).toEqual([4]);
       expect(agenda.recordRevision).toBe(5);
-    }).pipe(Effect.provide(networkFor(agenda)));
+    });
   });
 
   it.live('its own save advances the base, so the next save is not refused', () => {
     const agenda = agendaAt(3);
     return Effect.gen(function* scenario() {
+      yield* Layer.build(networkFor(agenda));
       yield* pinTestDocument;
       const panel = yield* mountInRoute(panelOf(opened, 3), { url: '/cs/provoz/dokumenty' });
       yield* typeInto(title, 'Revize kotle 2026');
@@ -178,6 +182,6 @@ describe('document edit save against the revision of its draft', () => {
       yield* save(agenda, 2);
       expect(sentRevisions(agenda)).toEqual([3, 4]);
       expect(agenda.recordRevision).toBe(5);
-    }).pipe(Effect.provide(networkFor(agenda)));
+    });
   });
 });

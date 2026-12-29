@@ -1,7 +1,7 @@
 import { SubjectKeySchema } from '@app/content-contracts/subject';
 import { Deferred, Effect, Fiber, Option } from 'effect';
 import { sql } from 'drizzle-orm';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { contentPublicationService } from '../../src/services/content-publication.service.ts';
 import { selectionDeterminationService } from '../../src/services/selection-determination.service.ts';
@@ -62,86 +62,89 @@ const whileHeld = Effect.fnUntraced(function* whileHeld<Answer, Failure, Require
   return { answer: yield* Fiber.join(contender), waited };
 });
 
-describe('writers that only reference a held row on native PostgreSQL', () => {
-  it.live('determines a selection while publication, drafting or renaming holds what it names', () =>
-    Effect.gen(function* referencing() {
-      const model = yield* newModel();
-      const page = yield* model.publishedVariant();
-      const { contentId, variantId } = page;
-      const chosen = { choice: 'VARIANT', variantId } as const;
-      yield* model.select(chosen);
+it.layer(nativeServices, { excludeTestServices: true })(
+  'writers that only reference a held row on native PostgreSQL',
+  (suite) => {
+    suite.effect('determines a selection while publication, drafting or renaming holds what it names', () =>
+      Effect.gen(function* referencing() {
+        const model = yield* newModel();
+        const page = yield* model.publishedVariant();
+        const { contentId, variantId } = page;
+        const chosen = { choice: 'VARIANT', variantId } as const;
+        yield* model.select(chosen);
 
-      const holders = [
-        {
-          hold: (transaction: Transaction) =>
-            contentPublicationService(transaction).pipe(
-              Effect.flatMap((service) => service.lockVariant(contentId, variantId)),
+        const holders = [
+          {
+            hold: (transaction: Transaction) =>
+              contentPublicationService(transaction).pipe(
+                Effect.flatMap((service) => service.lockVariant(contentId, variantId)),
+              ),
+            next: { choice: 'NONE' } as const,
+          },
+          {
+            hold: (transaction: Transaction) =>
+              authoringServicesIn(transaction).pipe(Effect.flatMap((service) => service.lockContent(contentId))),
+            next: chosen,
+          },
+          {
+            hold: (transaction: Transaction) =>
+              authoringServicesIn(transaction).pipe(
+                Effect.flatMap((service) => service.lockVariant(contentId, variantId)),
+              ),
+            next: { choice: 'NONE' } as const,
+          },
+        ];
+        let version = 1;
+        for (const { hold, next } of holders) {
+          const decided = yield* whileHeld(
+            model.database,
+            model.tenantId,
+            hold,
+            model.select({ ...next, expectedVersion: version }),
+          );
+          version += 1;
+          expect(decided).toMatchObject({ answer: { version }, waited: false });
+        }
+      }),
+    );
+
+    suite.effect('records for the loser of two first determinations what the winner stored', () =>
+      Effect.gen(function* firstDeterminations() {
+        const model = yield* newModel();
+        const { contentId, variantId } = yield* model.variantOf();
+        const key: DeterminationKey = {
+          language: 'cs',
+          subjectKey: SubjectKeySchema.make(''),
+          target: { kind: 'TENANT' },
+          useKey: 'about-us',
+        };
+        const winner = (transaction: Transaction) =>
+          selectionDeterminationService(transaction).pipe(
+            Effect.flatMap((service) =>
+              service.recordDetermination({
+                contentId,
+                current: Option.none(),
+                key,
+                next: { choice: 'VARIANT', storefrontApplicationId: null, variantId },
+                previous: { choice: 'UNSET', storefrontApplicationId: null, variantId: null },
+                principalId,
+              }),
             ),
-          next: { choice: 'NONE' } as const,
-        },
-        {
-          hold: (transaction: Transaction) =>
-            authoringServicesIn(transaction).pipe(Effect.flatMap((service) => service.lockContent(contentId))),
-          next: chosen,
-        },
-        {
-          hold: (transaction: Transaction) =>
-            authoringServicesIn(transaction).pipe(
-              Effect.flatMap((service) => service.lockVariant(contentId, variantId)),
-            ),
-          next: { choice: 'NONE' } as const,
-        },
-      ];
-      let version = 1;
-      for (const { hold, next } of holders) {
-        const decided = yield* whileHeld(
+          );
+
+        const loser = yield* whileHeld(
           model.database,
           model.tenantId,
-          hold,
-          model.select({ ...next, expectedVersion: version }),
-        );
-        version += 1;
-        expect(decided).toMatchObject({ answer: { version }, waited: false });
-      }
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live('records for the loser of two first determinations what the winner stored', () =>
-    Effect.gen(function* firstDeterminations() {
-      const model = yield* newModel();
-      const { contentId, variantId } = yield* model.variantOf();
-      const key: DeterminationKey = {
-        language: 'cs',
-        subjectKey: SubjectKeySchema.make(''),
-        target: { kind: 'TENANT' },
-        useKey: 'about-us',
-      };
-      const winner = (transaction: Transaction) =>
-        selectionDeterminationService(transaction).pipe(
-          Effect.flatMap((service) =>
-            service.recordDetermination({
-              contentId,
-              current: Option.none(),
-              key,
-              next: { choice: 'VARIANT', storefrontApplicationId: null, variantId },
-              previous: { choice: 'UNSET', storefrontApplicationId: null, variantId: null },
-              principalId,
-            }),
-          ),
+          winner,
+          Effect.flip(model.select({ choice: 'NONE' })),
         );
 
-      const loser = yield* whileHeld(
-        model.database,
-        model.tenantId,
-        winner,
-        Effect.flip(model.select({ choice: 'NONE' })),
-      );
-
-      expect(loser).toMatchObject({ answer: { code: 'stale_version' }, waited: true });
-      const { audits } = yield* model.actions.evidence;
-      expect(auditsWithOutcome(audits, 'STALE').map(({ evidenceJson }) => evidenceJson)).toMatchObject([
-        { previousVariantId: variantId, version: 1 },
-      ]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
+        expect(loser).toMatchObject({ answer: { code: 'stale_version' }, waited: true });
+        const { audits } = yield* model.actions.evidence;
+        expect(auditsWithOutcome(audits, 'STALE').map(({ evidenceJson }) => evidenceJson)).toMatchObject([
+          { previousVariantId: variantId, version: 1 },
+        ]);
+      }),
+    );
+  },
+);

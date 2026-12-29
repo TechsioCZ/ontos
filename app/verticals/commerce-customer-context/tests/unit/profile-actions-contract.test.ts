@@ -14,7 +14,7 @@ import { makeEnrollmentFailureTracer } from '../support/enrollment-current-acces
 import { mapCreateCounterpartyPurchasingProfileActionProblem } from '../../api/create-counterparty-purchasing-profile-action-problems.ts';
 import { CreateCounterpartyPurchasingProfileActionUnavailableProblemSchema } from '../../shared/apis/create-counterparty-purchasing-profile-action.ts';
 import { describe, expect, it } from 'effect-rstest';
-import { ConfigProvider, Effect, Layer, Redacted, Schema, Tracer } from 'effect';
+import { ConfigProvider, Effect, flow, Layer, Redacted, Schema, Tracer } from 'effect';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { getActionHandler } from '@app/core-runtime/testing/actions';
 import { archiveCustomerProfileAction } from '../../src/actions/archive-customer-profile.action.ts';
@@ -125,7 +125,7 @@ describe('customer profile Actions', () => {
             }),
         },
       ).createCounterpartyPurchasingProfile;
-      const payload = Schema.decodeUnknownSync(registration.payloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(registration.payloadSchema)({
         effectiveAt: '2026-09-09T10:00:00.000Z',
         subject: {
           counterpartyRef: {
@@ -198,198 +198,202 @@ describe('customer profile Actions', () => {
     expect(failure.retryable).toBe(true);
   });
 
-  it.effect('requires explicit canonicalization authority and never derives a target from member order', () =>
-    Effect.gen(function* reconciliationNotices() {
-      const profileRef = (resourceId: string) => ({
-        kind: 'COUNTERPARTY' as const,
-        moduleId: 'commerce.customer-context' as const,
-        resourceId,
-        resourceType: 'commerce.customer-context.counterparty-purchasing-profile' as const,
-        tenantId,
-      });
-      const base = {
-        canonicalizationEvidence: {
-          decisionRef: 'operator-decision-1',
-          evidenceKind: 'AUTHORIZED_OPERATOR_DECISION' as const,
-          observedAt: '2026-09-09T09:59:00.000Z',
-          policyVersion: 'profile-reconciliation-operator-v1',
-        },
-        detectedAt: '2026-09-09T10:00:00.000Z',
-        evidenceRef: 'collision-evidence-1',
-        profileRefs: [profileRef('profile-1'), profileRef('profile-2')],
-        reason: 'Authorized import collision decision',
-        targetSubject: {
-          counterpartyRef: {
-            moduleId: 'party.registry' as const,
-            resourceId: 'counterparty-canonical',
-            resourceType: 'party.registry.counterparty' as const,
+  it.layer(Layer.mergeAll(profileTestLayer, nodeCryptoLayer))((suite) => {
+    suite.effect('requires explicit canonicalization authority and never derives a target from member order', () =>
+      Effect.gen(function* reconciliationNotices() {
+        const profileRef = (resourceId: string) => ({
+          kind: 'COUNTERPARTY' as const,
+          moduleId: 'commerce.customer-context' as const,
+          resourceId,
+          resourceType: 'commerce.customer-context.counterparty-purchasing-profile' as const,
+          tenantId,
+        });
+        const base = {
+          canonicalizationEvidence: {
+            decisionRef: 'operator-decision-1',
+            evidenceKind: 'AUTHORIZED_OPERATOR_DECISION' as const,
+            observedAt: '2026-09-09T09:59:00.000Z',
+            policyVersion: 'profile-reconciliation-operator-v1',
+          },
+          detectedAt: '2026-09-09T10:00:00.000Z',
+          evidenceRef: 'collision-evidence-1',
+          profileRefs: [profileRef('profile-1'), profileRef('profile-2')],
+          reason: 'Authorized import collision decision',
+          targetSubject: {
+            counterpartyRef: {
+              moduleId: 'party.registry' as const,
+              resourceId: 'counterparty-canonical',
+              resourceType: 'party.registry.counterparty' as const,
+              tenantId,
+            },
+            kind: 'COUNTERPARTY' as const,
+          },
+          trigger: 'IMPORT_CORRELATION' as const,
+        };
+
+        expect(Schema.is(OpenProfileReconciliationPayloadSchema)(base)).toBe(true);
+        expect(Schema.is(OpenProfileReconciliationPayloadSchema)({ ...base, trigger: 'COUNTERPARTY_ALIAS' })).toBe(
+          false,
+        );
+        const legalEntityId = '22222222-2222-4222-8222-222222222222';
+        const caseRef = {
+          moduleId: 'commerce.customer-context',
+          resourceId: 'reconciliation-case-1',
+          resourceType: 'commerce.customer-context.profile-reconciliation-case',
+          tenantId,
+        } as const;
+        const common = {
+          actionInvocationId: '55555555-5555-4555-8555-555555555555',
+          compositionRevision: originalCompositionRevision,
+          scope: {
+            authMethod: 'system',
+            correlationId: 'reconciliation-test',
+            legalEntityId,
+            principalId: '33333333-3333-4333-8333-333333333333',
             tenantId,
           },
-          kind: 'COUNTERPARTY' as const,
-        },
-        trigger: 'IMPORT_CORRELATION' as const,
-      };
-
-      expect(Schema.is(OpenProfileReconciliationPayloadSchema)(base)).toBe(true);
-      expect(Schema.is(OpenProfileReconciliationPayloadSchema)({ ...base, trigger: 'COUNTERPARTY_ALIAS' })).toBe(false);
-      const legalEntityId = '22222222-2222-4222-8222-222222222222';
-      const caseRef = {
-        moduleId: 'commerce.customer-context',
-        resourceId: 'reconciliation-case-1',
-        resourceType: 'commerce.customer-context.profile-reconciliation-case',
-        tenantId,
-      } as const;
-      const common = {
-        actionInvocationId: '55555555-5555-4555-8555-555555555555',
-        compositionRevision: originalCompositionRevision,
-        scope: {
-          authMethod: 'system',
-          correlationId: 'reconciliation-test',
-          legalEntityId,
-          principalId: '33333333-3333-4333-8333-333333333333',
-          tenantId,
-        },
-      } as const;
-      const notice = 'commerce.customer-context.b2b-discovery-enrolment.changed';
-      for (const kind of ['COUNTERPARTY', 'RETAIL'] as const) {
-        const payload = Schema.decodeUnknownSync(OpenProfileReconciliationPayloadSchema)(
-          kind === 'COUNTERPARTY'
-            ? base
-            : {
-                ...base,
-                profileRefs: base.profileRefs.map((ref) => ({
-                  ...ref,
-                  kind,
-                  resourceType: 'commerce.customer-context.retail-customer-profile',
-                })),
-                targetSubject: {
-                  kind,
-                  partyRef: {
-                    moduleId: 'party.registry',
-                    resourceId: 'party-canonical',
-                    resourceType: 'party.registry.party',
-                    tenantId,
-                  },
-                  sellingLegalEntityRef: {
-                    moduleId: 'core.identity',
-                    resourceId: legalEntityId,
-                    resourceType: 'core.identity.legal-entity',
-                    tenantId,
+        } as const;
+        const notice = 'commerce.customer-context.b2b-discovery-enrolment.changed';
+        for (const kind of ['COUNTERPARTY', 'RETAIL'] as const) {
+          const payload = yield* Schema.decodeUnknownEffect(OpenProfileReconciliationPayloadSchema)(
+            kind === 'COUNTERPARTY'
+              ? base
+              : {
+                  ...base,
+                  profileRefs: base.profileRefs.map((ref) => ({
+                    ...ref,
+                    kind,
+                    resourceType: 'commerce.customer-context.retail-customer-profile',
+                  })),
+                  targetSubject: {
+                    kind,
+                    partyRef: {
+                      moduleId: 'party.registry',
+                      resourceId: 'party-canonical',
+                      resourceType: 'party.registry.party',
+                      tenantId,
+                    },
+                    sellingLegalEntityRef: {
+                      moduleId: 'core.identity',
+                      resourceId: legalEntityId,
+                      resourceType: 'core.identity.legal-entity',
+                      tenantId,
+                    },
                   },
                 },
-              },
-        );
-        const registration = openProfileReconciliationAction.descriptor;
-        const collector = createActionCollector(
-          registration.domainEvents,
-          'commerce.customer-context',
-          registration.accessEvidencePolicy,
-          registration.auditEvidenceSchema,
-        );
-        yield* getActionHandler(openProfileReconciliationAction)(payload, {
-          ...common,
-          ...collector,
-          services: {
-            open: () =>
-              Effect.succeed({
-                caseRef,
-                outcome: 'RECONCILIATION_OPENED' as const,
-                revision: 1,
-                state: 'OPEN' as const,
-              }),
-          },
-        });
-        const opened = 'commerce.customer-context.profile-reconciliation-opened.v1';
-        expect(
-          collector.snapshot().outboxMessages.map(({ domainEventIndex, message }) => [domainEventIndex, message.topic]),
-        ).toEqual(
-          kind === 'COUNTERPARTY'
-            ? [
-                [0, opened],
-                [0, notice],
-              ]
-            : [[0, opened]],
-        );
-      }
-      const completed = 'commerce.customer-context.profile-reconciliation-completed.v1';
-      for (const kind of ['COUNTERPARTY', 'RETAIL'] as const) {
-        const registration = resolveProfileReconciliationAction.descriptor;
-        const collector = createActionCollector(
-          registration.domainEvents,
-          'commerce.customer-context',
-          registration.accessEvidencePolicy,
-          registration.auditEvidenceSchema,
-        );
-        const ownerOutcomes = RECONCILIATION_REQUIRED_OWNERS.map((owner) => ({ owner, status: 'RESOLVED' as const }));
-        const survivorProfileRef =
-          kind === 'COUNTERPARTY'
-            ? profileRef('profile-1')
-            : ({
-                ...profileRef('profile-1'),
-                kind,
-                resourceType: 'commerce.customer-context.retail-customer-profile',
-              } as const);
-        const payload = Schema.decodeUnknownSync(registration.payloadSchema)({
-          caseRef,
-          effectiveAt: base.detectedAt,
-          expectedEventVersion: '3',
-          expectedRevision: 1,
-          ownerOutcomes,
-          reason: base.reason,
-          resultingState: 'ACTIVE',
-          survivorProfileRef,
-        });
-        yield* getActionHandler(resolveProfileReconciliationAction)(payload, {
-          ...common,
-          ...collector,
-          services: {
-            ownerReconciler: {
-              finalize: () =>
+          );
+          const registration = openProfileReconciliationAction.descriptor;
+          const collector = createActionCollector(
+            registration.domainEvents,
+            'commerce.customer-context',
+            registration.accessEvidencePolicy,
+            registration.auditEvidenceSchema,
+          );
+          yield* getActionHandler(openProfileReconciliationAction)(payload, {
+            ...common,
+            ...collector,
+            services: {
+              open: () =>
                 Effect.succeed({
                   caseRef,
-                  outcome: 'RECONCILIATION_RESOLVED' as const,
-                  revision: 2,
-                  state: 'COMPLETED' as const,
-                  survivorProfileRef,
-                }),
-              load: () =>
-                Effect.succeed({
-                  caseRef,
-                  lastProcessedEventVersion: payload.expectedEventVersion,
-                  ownerOutcomes: ownerOutcomes.map((outcome) => ({
-                    ...outcome,
-                    evidenceRef: `proof:${outcome.owner}`,
-                  })),
+                  outcome: 'RECONCILIATION_OPENED' as const,
                   revision: 1,
                   state: 'OPEN' as const,
                 }),
-              record: () => Effect.die('already recorded'),
             },
-            ownerVerifier: { verify: () => Effect.die('already verified') },
-          },
-        });
-        expect(
-          collector.snapshot().outboxMessages.map(({ domainEventIndex, message }) => [domainEventIndex, message.topic]),
-        ).toEqual(
-          kind === 'COUNTERPARTY'
-            ? [
-                [0, completed],
-                [0, notice],
-              ]
-            : [[0, completed]],
-        );
-      }
-    }).pipe(
-      Effect.provideService(ProfileReconciliationOwnerVerifier, profileReconciliationOwnerVerifierUnavailable),
-      Effect.provide(profileTestLayer),
-      Effect.provide(nodeCryptoLayer),
-    ),
-  );
+          });
+          const opened = 'commerce.customer-context.profile-reconciliation-opened.v1';
+          expect(
+            collector
+              .snapshot()
+              .outboxMessages.map(({ domainEventIndex, message }) => [domainEventIndex, message.topic]),
+          ).toEqual(
+            kind === 'COUNTERPARTY'
+              ? [
+                  [0, opened],
+                  [0, notice],
+                ]
+              : [[0, opened]],
+          );
+        }
+        const completed = 'commerce.customer-context.profile-reconciliation-completed.v1';
+        for (const kind of ['COUNTERPARTY', 'RETAIL'] as const) {
+          const registration = resolveProfileReconciliationAction.descriptor;
+          const collector = createActionCollector(
+            registration.domainEvents,
+            'commerce.customer-context',
+            registration.accessEvidencePolicy,
+            registration.auditEvidenceSchema,
+          );
+          const ownerOutcomes = RECONCILIATION_REQUIRED_OWNERS.map((owner) => ({ owner, status: 'RESOLVED' as const }));
+          const survivorProfileRef =
+            kind === 'COUNTERPARTY'
+              ? profileRef('profile-1')
+              : ({
+                  ...profileRef('profile-1'),
+                  kind,
+                  resourceType: 'commerce.customer-context.retail-customer-profile',
+                } as const);
+          const payload = yield* Schema.decodeUnknownEffect(registration.payloadSchema)({
+            caseRef,
+            effectiveAt: base.detectedAt,
+            expectedEventVersion: '3',
+            expectedRevision: 1,
+            ownerOutcomes,
+            reason: base.reason,
+            resultingState: 'ACTIVE',
+            survivorProfileRef,
+          });
+          yield* getActionHandler(resolveProfileReconciliationAction)(payload, {
+            ...common,
+            ...collector,
+            services: {
+              ownerReconciler: {
+                finalize: () =>
+                  Effect.succeed({
+                    caseRef,
+                    outcome: 'RECONCILIATION_RESOLVED' as const,
+                    revision: 2,
+                    state: 'COMPLETED' as const,
+                    survivorProfileRef,
+                  }),
+                load: () =>
+                  Effect.succeed({
+                    caseRef,
+                    lastProcessedEventVersion: payload.expectedEventVersion,
+                    ownerOutcomes: ownerOutcomes.map((outcome) => ({
+                      ...outcome,
+                      evidenceRef: `proof:${outcome.owner}`,
+                    })),
+                    revision: 1,
+                    state: 'OPEN' as const,
+                  }),
+                record: () => Effect.die('already recorded'),
+              },
+              ownerVerifier: { verify: () => Effect.die('already verified') },
+            },
+          });
+          expect(
+            collector
+              .snapshot()
+              .outboxMessages.map(({ domainEventIndex, message }) => [domainEventIndex, message.topic]),
+          ).toEqual(
+            kind === 'COUNTERPARTY'
+              ? [
+                  [0, completed],
+                  [0, notice],
+                ]
+              : [[0, completed]],
+          );
+        }
+      }).pipe(Effect.provideService(ProfileReconciliationOwnerVerifier, profileReconciliationOwnerVerifierUnavailable)),
+    );
+  });
 
   it.effect('rejects a payload legal entity that differs from the trusted operational scope', () =>
     // @ts-expect-error -- This test supplies the exact action-local service double and exercises the pre-dependency rejection branch, so ambient production factories are intentionally absent.
     Effect.gen(function* rejectsMismatchedLegalEntity() {
-      const payload = Schema.decodeUnknownSync(attributeGuestRetailCustomerAction.descriptor.payloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(attributeGuestRetailCustomerAction.descriptor.payloadSchema)({
         correlationRoot: 'checkout-1',
         guestEvidenceRef: 'guest-evidence-1',
         requestedAt: '2026-09-09T10:00:00.000Z',
@@ -440,7 +444,7 @@ describe('customer profile Actions', () => {
     // @ts-expect-error -- This action-contract test supplies its complete local service double directly; production factory requirements are intentionally outside this fixture.
     Effect.gen(function* recordsGuestAttributionEvidence() {
       const legalEntityId = '20000000-0000-4000-8000-000000000001';
-      const payload = Schema.decodeUnknownSync(attributeGuestRetailCustomerAction.descriptor.payloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(attributeGuestRetailCustomerAction.descriptor.payloadSchema)({
         correlationRoot: 'checkout-2',
         guestEvidenceRef: 'guest-evidence-2',
         requestedAt: '2026-09-09T10:00:00.000Z',
@@ -502,179 +506,181 @@ describe('customer profile Actions', () => {
     }),
   );
 
-  it.effect('retains native lifecycle discriminators and rejects untagged or inconsistent profile kinds', () =>
-    Effect.gen(function* verifiesLifecycleWireContracts() {
-      const legalEntityId = '20000000-0000-4000-8000-000000000002';
-      const principalId = '30000000-0000-4000-8000-000000000003';
-      const effectiveAt = '2026-09-09T10:00:00.000Z';
-      const scope = { legalEntityId, principalId, tenantId };
-      const context = {
-        actionInvocationId: '70000000-0000-4000-8000-000000000007',
-        scope: { legalEntityId, tenantId },
-      };
-      const transitions = [
-        {
-          outcome: 'PROFILE_SUSPENDED',
-          previousState: 'ACTIVE',
-          service: 'suspendCustomerProfile',
-          state: 'SUSPENDED',
-        },
-        {
-          outcome: 'PROFILE_ARCHIVED',
-          previousState: 'SUSPENDED',
-          service: 'archiveCustomerProfile',
-          state: 'ARCHIVED',
-        },
-        {
-          outcome: 'PROFILE_REACTIVATED',
-          previousState: 'ARCHIVED',
-          service: 'reactivateCustomerProfile',
-          state: 'ACTIVE',
-        },
-      ] as const;
-      const profiles = [
-        { kind: 'RETAIL', resourceType: 'commerce.customer-context.retail-customer-profile' },
-        { kind: 'COUNTERPARTY', resourceType: 'commerce.customer-context.counterparty-purchasing-profile' },
-      ] as const;
-      for (const profile of profiles) {
-        const profileRef = {
-          ...profile,
-          moduleId: 'commerce.customer-context',
-          resourceId: '40000000-0000-4000-8000-000000000004',
-          tenantId,
+  it.layer(Layer.mergeAll(profileTestLayer, nodeCryptoLayer))((suite) => {
+    suite.effect('retains native lifecycle discriminators and rejects untagged or inconsistent profile kinds', () =>
+      Effect.gen(function* verifiesLifecycleWireContracts() {
+        const legalEntityId = '20000000-0000-4000-8000-000000000002';
+        const principalId = '30000000-0000-4000-8000-000000000003';
+        const effectiveAt = '2026-09-09T10:00:00.000Z';
+        const scope = { legalEntityId, principalId, tenantId };
+        const context = {
+          actionInvocationId: '70000000-0000-4000-8000-000000000007',
+          scope: { legalEntityId, tenantId },
         };
-        for (const transition of transitions) {
-          const nativeResult = {
-            effectiveAt,
-            outcome: transition.outcome,
-            previousState: transition.previousState,
-            profileRef,
-            revision: 2,
-            state: transition.state,
+        const transitions = [
+          {
+            outcome: 'PROFILE_SUSPENDED',
+            previousState: 'ACTIVE',
+            service: 'suspendCustomerProfile',
+            state: 'SUSPENDED',
+          },
+          {
+            outcome: 'PROFILE_ARCHIVED',
+            previousState: 'SUSPENDED',
+            service: 'archiveCustomerProfile',
+            state: 'ARCHIVED',
+          },
+          {
+            outcome: 'PROFILE_REACTIVATED',
+            previousState: 'ARCHIVED',
+            service: 'reactivateCustomerProfile',
+            state: 'ACTIVE',
+          },
+        ] as const;
+        const profiles = [
+          { kind: 'RETAIL', resourceType: 'commerce.customer-context.retail-customer-profile' },
+          { kind: 'COUNTERPARTY', resourceType: 'commerce.customer-context.counterparty-purchasing-profile' },
+        ] as const;
+        for (const profile of profiles) {
+          const profileRef = {
+            ...profile,
+            moduleId: 'commerce.customer-context',
+            resourceId: '40000000-0000-4000-8000-000000000004',
+            tenantId,
           };
-          const { kind, ...untaggedRef } = profileRef;
-          const wrongKind = kind === 'RETAIL' ? 'COUNTERPARTY' : 'RETAIL';
-          const wireResults = [
-            { accepted: true, payload: nativeResult },
-            { accepted: false, payload: { ...nativeResult, profileRef: untaggedRef } },
-            { accepted: false, payload: { ...nativeResult, profileRef: { ...profileRef, kind: wrongKind } } },
-          ];
-          for (const wire of wireResults) {
-            const services = profilePersistenceServicesForTransaction(
-              { invoke: () => Effect.succeed([{ outcome: nativeResult.outcome, payload: wire.payload }]) },
-              scope,
-              {
-                evaluateReactivation: () =>
-                  Effect.succeed({ dependenciesSatisfied: true, reconfirmationSatisfied: true }),
-              },
-            );
-            const payload = Schema.decodeUnknownSync(suspendCustomerProfileAction.descriptor.payloadSchema)({
+          for (const transition of transitions) {
+            const nativeResult = {
               effectiveAt,
-              expectedRevision: 1,
-              expectedState: transition.previousState,
+              outcome: transition.outcome,
+              previousState: transition.previousState,
               profileRef,
-              reason: 'Lifecycle wire result contract',
-            });
-            const result = services[transition.service].transition(payload, context);
-            if (wire.accepted) {
-              expect(yield* result).toEqual(nativeResult);
-              const expectLifecycleMessages = (
-                messages: readonly {
-                  readonly domainEventIndex: number;
-                  readonly message: { readonly payloadJson: unknown; readonly topic: string };
-                }[],
-                topic: string,
-              ) => {
-                const expected = [[0, topic]];
-                if (kind === 'COUNTERPARTY') {
-                  expected.push([0, 'commerce.customer-context.b2b-discovery-enrolment.changed']);
-                  expect(messages[1]?.message.payloadJson).toEqual({ changed: true });
-                }
-                expect(messages.map(({ domainEventIndex, message }) => [domainEventIndex, message.topic])).toEqual(
-                  expected,
-                );
-              };
-              if (transition.service === 'archiveCustomerProfile') {
-                const registration = archiveCustomerProfileAction.descriptor;
-                const collector = createActionCollector(
-                  registration.domainEvents,
-                  'commerce.customer-context',
-                  registration.accessEvidencePolicy,
-                  registration.auditEvidenceSchema,
-                );
-                yield* getActionHandler(archiveCustomerProfileAction)(payload, {
-                  actionInvocationId: context.actionInvocationId,
-                  addDomainEvent: collector.addDomainEvent,
-                  addOutboxMessage: collector.addOutboxMessage,
-                  compositionRevision: originalCompositionRevision,
-                  recordAuditEvidence: collector.recordAuditEvidence,
-                  recordDataAccess: collector.recordDataAccess,
-                  scope: { ...scope, authMethod: 'system', correlationId: 'profile-action-evidence-test' },
-                  services: services.archiveCustomerProfile,
-                });
-                expectLifecycleMessages(
-                  collector.snapshot().outboxMessages,
-                  'commerce.customer-context.customer-profile-archived.v1',
-                );
-              }
-              if (transition.service === 'suspendCustomerProfile') {
-                const registration = suspendCustomerProfileAction.descriptor;
-                const collector = createActionCollector(
-                  registration.domainEvents,
-                  'commerce.customer-context',
-                  registration.accessEvidencePolicy,
-                  registration.auditEvidenceSchema,
-                );
-                yield* getActionHandler(suspendCustomerProfileAction)(payload, {
-                  actionInvocationId: context.actionInvocationId,
-                  addDomainEvent: collector.addDomainEvent,
-                  addOutboxMessage: collector.addOutboxMessage,
-                  compositionRevision: originalCompositionRevision,
-                  recordAuditEvidence: collector.recordAuditEvidence,
-                  recordDataAccess: collector.recordDataAccess,
-                  scope: { ...scope, authMethod: 'system', correlationId: 'profile-action-evidence-test' },
-                  services: services.suspendCustomerProfile,
-                });
-                expectLifecycleMessages(
-                  collector.snapshot().outboxMessages,
-                  'commerce.customer-context.customer-profile-suspended.v1',
-                );
-              }
-              if (transition.service === 'reactivateCustomerProfile') {
-                const registration = reactivateCustomerProfileAction.descriptor;
-                const collector = createActionCollector(
-                  registration.domainEvents,
-                  'commerce.customer-context',
-                  registration.accessEvidencePolicy,
-                  registration.auditEvidenceSchema,
-                );
-                yield* getActionHandler(reactivateCustomerProfileAction)(payload, {
-                  actionInvocationId: context.actionInvocationId,
-                  addDomainEvent: collector.addDomainEvent,
-                  addOutboxMessage: collector.addOutboxMessage,
-                  compositionRevision: originalCompositionRevision,
-                  recordAuditEvidence: collector.recordAuditEvidence,
-                  recordDataAccess: collector.recordDataAccess,
-                  scope: { ...scope, authMethod: 'system', correlationId: 'profile-action-evidence-test' },
-                  services: services.reactivateCustomerProfile,
-                });
-                expectLifecycleMessages(
-                  collector.snapshot().outboxMessages,
-                  'commerce.customer-context.customer-profile-reactivated.v1',
-                );
-              }
-            } else {
-              const failure = yield* result.pipe(Effect.flip);
-              expect(yield* Schema.decodeUnknownEffect(ProfileLifecycleActionRejected)(failure)).toMatchObject({
-                code: 'OUTCOME_INDETERMINATE',
-                retryable: false,
+              revision: 2,
+              state: transition.state,
+            };
+            const { kind, ...untaggedRef } = profileRef;
+            const wrongKind = kind === 'RETAIL' ? 'COUNTERPARTY' : 'RETAIL';
+            const wireResults = [
+              { accepted: true, payload: nativeResult },
+              { accepted: false, payload: { ...nativeResult, profileRef: untaggedRef } },
+              { accepted: false, payload: { ...nativeResult, profileRef: { ...profileRef, kind: wrongKind } } },
+            ];
+            for (const wire of wireResults) {
+              const services = profilePersistenceServicesForTransaction(
+                { invoke: () => Effect.succeed([{ outcome: nativeResult.outcome, payload: wire.payload }]) },
+                scope,
+                {
+                  evaluateReactivation: () =>
+                    Effect.succeed({ dependenciesSatisfied: true, reconfirmationSatisfied: true }),
+                },
+              );
+              const payload = yield* Schema.decodeUnknownEffect(suspendCustomerProfileAction.descriptor.payloadSchema)({
+                effectiveAt,
+                expectedRevision: 1,
+                expectedState: transition.previousState,
+                profileRef,
+                reason: 'Lifecycle wire result contract',
               });
+              const result = services[transition.service].transition(payload, context);
+              if (wire.accepted) {
+                expect(yield* result).toEqual(nativeResult);
+                const expectLifecycleMessages = (
+                  messages: readonly {
+                    readonly domainEventIndex: number;
+                    readonly message: { readonly payloadJson: unknown; readonly topic: string };
+                  }[],
+                  topic: string,
+                ) => {
+                  const expected = [[0, topic]];
+                  if (kind === 'COUNTERPARTY') {
+                    expected.push([0, 'commerce.customer-context.b2b-discovery-enrolment.changed']);
+                    expect(messages[1]?.message.payloadJson).toEqual({ changed: true });
+                  }
+                  expect(messages.map(({ domainEventIndex, message }) => [domainEventIndex, message.topic])).toEqual(
+                    expected,
+                  );
+                };
+                if (transition.service === 'archiveCustomerProfile') {
+                  const registration = archiveCustomerProfileAction.descriptor;
+                  const collector = createActionCollector(
+                    registration.domainEvents,
+                    'commerce.customer-context',
+                    registration.accessEvidencePolicy,
+                    registration.auditEvidenceSchema,
+                  );
+                  yield* getActionHandler(archiveCustomerProfileAction)(payload, {
+                    actionInvocationId: context.actionInvocationId,
+                    addDomainEvent: collector.addDomainEvent,
+                    addOutboxMessage: collector.addOutboxMessage,
+                    compositionRevision: originalCompositionRevision,
+                    recordAuditEvidence: collector.recordAuditEvidence,
+                    recordDataAccess: collector.recordDataAccess,
+                    scope: { ...scope, authMethod: 'system', correlationId: 'profile-action-evidence-test' },
+                    services: services.archiveCustomerProfile,
+                  });
+                  expectLifecycleMessages(
+                    collector.snapshot().outboxMessages,
+                    'commerce.customer-context.customer-profile-archived.v1',
+                  );
+                }
+                if (transition.service === 'suspendCustomerProfile') {
+                  const registration = suspendCustomerProfileAction.descriptor;
+                  const collector = createActionCollector(
+                    registration.domainEvents,
+                    'commerce.customer-context',
+                    registration.accessEvidencePolicy,
+                    registration.auditEvidenceSchema,
+                  );
+                  yield* getActionHandler(suspendCustomerProfileAction)(payload, {
+                    actionInvocationId: context.actionInvocationId,
+                    addDomainEvent: collector.addDomainEvent,
+                    addOutboxMessage: collector.addOutboxMessage,
+                    compositionRevision: originalCompositionRevision,
+                    recordAuditEvidence: collector.recordAuditEvidence,
+                    recordDataAccess: collector.recordDataAccess,
+                    scope: { ...scope, authMethod: 'system', correlationId: 'profile-action-evidence-test' },
+                    services: services.suspendCustomerProfile,
+                  });
+                  expectLifecycleMessages(
+                    collector.snapshot().outboxMessages,
+                    'commerce.customer-context.customer-profile-suspended.v1',
+                  );
+                }
+                if (transition.service === 'reactivateCustomerProfile') {
+                  const registration = reactivateCustomerProfileAction.descriptor;
+                  const collector = createActionCollector(
+                    registration.domainEvents,
+                    'commerce.customer-context',
+                    registration.accessEvidencePolicy,
+                    registration.auditEvidenceSchema,
+                  );
+                  yield* getActionHandler(reactivateCustomerProfileAction)(payload, {
+                    actionInvocationId: context.actionInvocationId,
+                    addDomainEvent: collector.addDomainEvent,
+                    addOutboxMessage: collector.addOutboxMessage,
+                    compositionRevision: originalCompositionRevision,
+                    recordAuditEvidence: collector.recordAuditEvidence,
+                    recordDataAccess: collector.recordDataAccess,
+                    scope: { ...scope, authMethod: 'system', correlationId: 'profile-action-evidence-test' },
+                    services: services.reactivateCustomerProfile,
+                  });
+                  expectLifecycleMessages(
+                    collector.snapshot().outboxMessages,
+                    'commerce.customer-context.customer-profile-reactivated.v1',
+                  );
+                }
+              } else {
+                const failure = yield* result.pipe(Effect.flip);
+                expect(yield* Schema.decodeUnknownEffect(ProfileLifecycleActionRejected)(failure)).toMatchObject({
+                  code: 'OUTCOME_INDETERMINATE',
+                  retryable: false,
+                });
+              }
             }
           }
         }
-      }
-    }).pipe(Effect.provide(profileTestLayer), Effect.provide(nodeCryptoLayer)),
-  );
+      }),
+    );
+  });
 });
 
 // Isolate the test from the host's collector credentials.
@@ -686,9 +692,11 @@ it.effect('the actual API observation layer retains a supplied tracer and instal
   Effect.gen(function* observationLayerInheritance() {
     const supplied = makeEnrollmentFailureTracer([], () => {});
     expect(
-      yield* Tracer.Tracer.pipe(Effect.provide(observationLayer), Effect.provideService(Tracer.Tracer, supplied)),
+      yield* Effect.flatMap(Layer.build(observationLayer), (context) =>
+        Effect.provideContext(Tracer.Tracer, context),
+      ).pipe(Effect.provideService(Tracer.Tracer, supplied)),
     ).toBe(supplied);
-    const fallback = yield* Tracer.Tracer.pipe(Effect.provide(observationLayer));
+    const fallback = yield* Tracer.Tracer.pipe(Effect.provideContext(yield* Layer.build(observationLayer)));
     expect(fallback).not.toBe(Tracer.nativeTracer);
   }),
 );
@@ -706,7 +714,7 @@ it.live('observes the original profile handler cause before mapping while public
       { value: original },
     );
     const registration = createCounterpartyPurchasingProfileAction.descriptor;
-    const payload = Schema.decodeUnknownSync(registration.payloadSchema)({
+    const payload = yield* Schema.decodeUnknownEffect(registration.payloadSchema)({
       effectiveAt: '2026-09-09T10:00:00.000Z',
       subject: {
         counterpartyRef: {
@@ -746,8 +754,14 @@ it.live('observes the original profile handler cause before mapping while public
           : Effect.die(new Error('Unexpected profile success outcome')),
       ),
       Effect.mapError(mapCreateCounterpartyPurchasingProfileActionProblem),
-      Effect.mapError(Schema.decodeUnknownSync(CreateCounterpartyPurchasingProfileActionUnavailableProblemSchema)),
-      Effect.provide(profileTestLayer),
+      Effect.catch(
+        flow(
+          Schema.decodeUnknownEffect(CreateCounterpartyPurchasingProfileActionUnavailableProblemSchema),
+          Effect.orDie,
+          Effect.flip,
+        ),
+      ),
+      Effect.provideContext(yield* Layer.build(profileTestLayer)),
     );
     const api = HttpApi.make('ProfileFailureObservation').add(
       HttpApiGroup.make('profile').add(
@@ -790,5 +804,5 @@ it.live('observes the original profile handler cause before mapping while public
     expect(diagnostic).not.toContain('unit-signature');
     expect(diagnostic.length).toBeLessThanOrEqual(16_385);
     expect(collector.snapshot().domainEvents).toHaveLength(0);
-  }).pipe(Effect.scoped),
+  }),
 );

@@ -17,7 +17,7 @@ import { fakeNetwork, json, referenceTokenIssued } from '@app/storefront-foundat
 import type { SeenRequest } from '@app/storefront-foundation/testing';
 import { routeTargetEquivalence, StorefrontMarketChoicesSchema } from '@app/storefront-url-contracts';
 import type { StorefrontRouteTarget } from '@app/storefront-url-contracts';
-import { Effect, Layer, Match, Schema } from 'effect';
+import { Context, Effect, Layer, Match, Schema } from 'effect';
 import { deploymentLayer } from '../../support/deployment.ts';
 import { multilingualProfile } from './host-fixtures.ts';
 import { content, detail, open, recordedOwners } from './routing-fixtures.ts';
@@ -159,9 +159,9 @@ export const world = (options: WorldOptions = {}) => {
       rawQuery = '',
       ...request
     }: Partial<PublicUrlRequest> & { readonly rawPath: string }) =>
-      Effect.flatMap(Effect.service(StorefrontUrlResolution), (resolver) =>
+      Effect.flatMap(Layer.build(layer).pipe(Effect.map(Context.get(StorefrontUrlResolution))), (resolver) =>
         resolver.resolve({ rawHost, rawQuery, ...request }),
-      ).pipe(Effect.provide(layer)),
+      ),
   };
 };
 export type World = ReturnType<typeof world>;

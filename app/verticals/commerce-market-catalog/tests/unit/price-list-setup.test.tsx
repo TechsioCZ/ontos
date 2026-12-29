@@ -120,6 +120,7 @@ afterEach(unmountAll);
 describe('setting up the price list of a market', () => {
   it.live('distinguishes an owner failure from an empty result and never invents a currency', () =>
     Effect.gen(function* empty() {
+      yield* Layer.build(network);
       availability = 'error';
       yield* pinTestDocument;
       yield* mount();
@@ -134,11 +135,12 @@ describe('setting up the price list of a market', () => {
       yield* waitUntil(() => document.body.textContent.includes(czech('commerce-market-catalog.form.currencyEmpty')));
       expect(setupButton()?.disabled).toBe(true);
       expect(commands).toHaveLength(0);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('asks first, naming the market and the currency, and sends nothing until confirmed', () =>
     Effect.gen(function* asksFirst() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount();
       yield* waitUntil(() => setupButton()?.disabled === false);
@@ -149,11 +151,12 @@ describe('setting up the price list of a market', () => {
       expect(document.body.textContent).toContain(copy.title);
       expect(document.body.textContent).toContain(copy.description);
       expect(confirmButton()).toBeDefined();
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('sends one ConfigureMarket after the confirmation and reports it done', () =>
     Effect.gen(function* confirmed() {
+      yield* Layer.build(network);
       const done: string[] = [];
       yield* pinTestDocument;
       yield* mount((message) => {
@@ -170,6 +173,6 @@ describe('setting up the price list of a market', () => {
       expect(commands).toHaveLength(1);
       expect(done).toHaveLength(1);
       expect(confirmButton()).toBeUndefined();
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

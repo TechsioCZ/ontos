@@ -37,7 +37,7 @@ export interface DiscoveryPreviewAccess extends Scope {
   readonly moduleApiKey: Redacted.Redacted;
   readonly ownerBaseUrl: (app: 'commerce-search') => string | URL;
   readonly shellBaseUrl: string;
-  readonly signPreviewStaff: (correlation: string) => Effect.Effect<Redacted.Redacted, unknown>;
+  readonly signPreviewStaff: (correlation: string) => Effect.Effect<Redacted.Redacted, Error>;
 }
 const Proof = Schema.ObjectKeyword.pipe(Schema.brand('DiscoveryPreviewProof'));
 export type DiscoveryPreviewProof = typeof Proof.Type;

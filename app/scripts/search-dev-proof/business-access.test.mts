@@ -1,5 +1,5 @@
 import type { JsonBody } from './http.mts';
-import { Effect, Exit, Option, Redacted, Schema } from 'effect';
+import { Layer, Effect, Exit, Option, Redacted, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -298,7 +298,10 @@ const scenario = (mode: string) =>
             Effect.andThen(mode === 'interrupt' ? Effect.interrupt : Effect.void),
             Effect.andThen(mode === 'failure' || mode === 'earlyFailure' ? Effect.fail('stop') : Effect.void),
           ),
-      ).pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, send)),
+      ).pipe(
+        Effect.provideContext(yield* Layer.build(FetchHttpClient.layer)),
+        Effect.provideService(FetchHttpClient.Fetch, send),
+      ),
     );
     return {
       attempts,

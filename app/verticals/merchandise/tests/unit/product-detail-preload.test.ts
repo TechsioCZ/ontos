@@ -239,6 +239,7 @@ it.live(
   'a warmed product opens with complete base, variants, histories, ledger, category and admitted markets without a request',
   () =>
     Effect.gen(function* warmOpen() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* preloadProductDetails(context, 7, [product]);
       yield* networkIdle;
@@ -280,7 +281,7 @@ it.live(
       yield* networkIdle;
       expect(reads).toHaveLength(0);
       expect(commands).toHaveLength(0);
-    }).pipe(Effect.provide(network)),
+    }),
 );
 
 it.live.each([false, true])(
@@ -314,6 +315,7 @@ it.live.each([false, true])(
         applications[2],
       );
       yield* Effect.gen(function* deliveredRows() {
+        yield* Layer.build(deliveryNetwork);
         if (!overtake) {
           yield* Deferred.succeed(release, true);
         }
@@ -352,12 +354,13 @@ it.live.each([false, true])(
         expect(reads).toEqual(expect.arrayContaining(expected));
         expect(currentProductRows(table, products)).toEqual(final);
         expect(commands).toHaveLength(0);
-      }).pipe(Effect.provide(deliveryNetwork));
+      }).pipe(Effect.scoped);
     }),
 );
 
 it.live('warming preserves read-only capabilities without requesting mutations or wider catalog data', () =>
   Effect.gen(function* readOnlyProduct() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const readOnly = {
       ...response,
@@ -379,11 +382,12 @@ it.live('warming preserves read-only capabilities without requesting mutations o
     yield* networkIdle;
     expect(reads).toHaveLength(1);
     expect(commands).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an obsolete table model cannot prefetch a new source page or scope', () =>
   Effect.gen(function* obsoleteModel() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const old = { getRowModel: () => ({ rows: [{ original: product }] }) };
     const nextSource = products.map((entry) => ({ ...entry }));
@@ -391,11 +395,12 @@ it.live('an obsolete table model cannot prefetch a new source page or scope', ()
     yield* preloadProductDetails(context, 7, currentProductRows(old, nextSource));
     yield* networkIdle;
     expect(reads).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('two background requests at most; cancelling a page stops its active requests and queued rows', () =>
   Effect.gen(function* cancellation() {
+    yield* Layer.build(cancellationNetwork);
     yield* pinTestDocument;
     const started = yield* Deferred.make<true>();
     const stopped = yield* Deferred.make<true>();
@@ -426,11 +431,12 @@ it.live('two background requests at most; cancelling a page stops its active req
     yield* networkIdle;
     expect(reads).toHaveLength(2);
     expect(productDetailData.snapshot(input)).toBe(pageDataPending);
-  }).pipe(Effect.provide(cancellationNetwork)),
+  }),
 );
 
 it.live('a foreground opening joins the row in flight and keeps it alive when the old table batch is cancelled', () =>
   Effect.gen(function* foregroundJoin() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const started = yield* Deferred.make<true>();
     const gate = yield* Deferred.make<true>();
@@ -445,11 +451,12 @@ it.live('a foreground opening joins the row in flight and keeps it alive when th
     yield* networkIdle;
     expect(reads).toHaveLength(1);
     expect(productDetailData.snapshot(input).state).toBe('ready');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('foreground work bypasses two unrelated background rows', () =>
   Effect.gen(function* foregroundPriority() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const started = yield* Deferred.make<true>();
     const thirdStarted = yield* Deferred.make<true>();
@@ -477,11 +484,12 @@ it.live('foreground work bypasses two unrelated background rows', () =>
     expect(reads).toHaveLength(3);
     yield* Fiber.interrupt(foreground);
     yield* Fiber.interrupt(background);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('full tenant, company, principal and owner revision isolate cached products', () =>
   Effect.gen(function* identity() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* preloadProductDetails(context, 7, [product]);
     for (const field of ['tenantId', 'legalEntityId', 'principalId'] as const) {
@@ -492,11 +500,12 @@ it.live('full tenant, company, principal and owner revision isolate cached produ
       expect(yield* renderProductState(cold.productId, other, 7)).toBe('loading');
     }
     expect(productDetailData.snapshot({ ...input, revision: 8 })).toBe(pageDataPending);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('forbidden refresh discards old fields/actions and a subsequent allowed opening retries', () =>
   Effect.gen(function* forbiddenRefresh() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* preloadProductDetails(context, 7, [product]);
     readAnswer = () => Effect.fail(denied);
@@ -506,11 +515,12 @@ it.live('forbidden refresh discards old fields/actions and a subsequent allowed 
     readAnswer = () => Effect.succeed(response);
     yield* productDetailData.read(input);
     expect(productDetailData.snapshot(input).state).toBe('ready');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('missing products are not filled from fixtures or retained as reusable negative cache hits', () =>
   Effect.gen(function* missingProduct() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const missing = Option.getOrThrow(detailInput(context.legalEntityId, 'missing', context, 7));
     yield* Effect.exit(productDetailData.read(missing));
@@ -518,11 +528,12 @@ it.live('missing products are not filled from fixtures or retained as reusable n
     yield* Effect.exit(productDetailData.read(missing));
     yield* networkIdle;
     expect(reads).toHaveLength(2);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('native settled-write and live events invalidate details without requesting other pages', () =>
   Effect.gen(function* invalidationEvents() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* preloadProductDetails(context, 7, [product]);
     window.dispatchEvent(new Event(moduleWriteEvent));
@@ -532,11 +543,12 @@ it.live('native settled-write and live events invalidate details without request
     expect(productDetailData.snapshot(input)).toBe(pageDataPending);
     yield* networkIdle;
     expect(reads).toHaveLength(2);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('owner commands invalidate details but preserve the submitted expectedRevision and command outcome', () =>
   Effect.gen(function* ownerWrite() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* preloadProductDetails(context, 7, [product]);
     const commit = yield* Schema.decodeEffect(ApplyCommandResultSchema)({ entityIds: [product.id], revision: 8 });
@@ -548,11 +560,12 @@ it.live('owner commands invalidate details but preserve the submitted expectedRe
     expect(yield* Deferred.await(done)).toEqual({ ok: true, revision: 8 });
     expect(commands[0]?.expectedRevision).toBe(7);
     expect(productDetailData.snapshot(input)).toBe(pageDataPending);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('rejected owner commands also invalidate the local cache without altering their revision', () =>
   Effect.gen(function* rejectedWrite() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* preloadProductDetails(context, 7, [product]);
     const failure = yield* Schema.decodeEffect(ManageCatalogActionConflictProblemSchema)({
@@ -570,18 +583,19 @@ it.live('rejected owner commands also invalidate the local cache without alterin
     });
     expect(yield* Deferred.await(done)).toEqual({ ok: false, reason: 'conflict' });
     expect(productDetailData.snapshot(input)).toBe(pageDataPending);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('missing Shell identity never starts background detail reads', () =>
   Effect.gen(function* unknownScope() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* preloadProductDetails(undefined, 7, [product]);
     yield* prepareProductDetail({ routeParams: { id: product.id }, search: '?productRevision=7' });
     yield* networkIdle;
     expect(reads).toHaveLength(0);
     expect(productDetailSearch(undefined, 7)()).toEqual({});
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it('revision hints are bounded cache keys, not a new write revision or an authorization bypass', () => {
@@ -604,8 +618,9 @@ it('the list view key distinguishes current scope, filters, sort and page', () =
 
 it.live('a product proposal retains actual pending metadata without reporting a committed revision', () =>
   Effect.gen(function* productProposal() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
-    const receipt = Schema.decodeUnknownSync(ActionProposalAcceptedSchema)({
+    const receipt = yield* Schema.decodeUnknownEffect(ActionProposalAcceptedSchema)({
       _tag: 'ActionProposalAccepted',
       expiresAt: '2026-11-10T12:00:00.000Z',
       proposalId: '60000000-0000-4000-8000-000000000001',
@@ -618,5 +633,5 @@ it.live('a product proposal retains actual pending metadata without reporting a 
     const outcome = yield* Deferred.await(completion);
     expect(outcome).toEqual({ ok: false, proposal: receipt, reason: 'approval-required' });
     expect('revision' in outcome).toBe(false);
-  }).pipe(Effect.provide(network)),
+  }),
 );

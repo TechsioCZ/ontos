@@ -30,7 +30,9 @@ const verifyImports = Effect.gen(function* verifyInertImports() {
   expect(yield* runChild(imports)).toEqual({ code: 0, stderr: '', stdout: '' });
 });
 
-it.live('CLI modules are inert when imported', () => verifyImports.pipe(Effect.provide(NodeServices.layer)));
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('CLI modules are inert when imported', () => verifyImports);
+});
 const verifyFinalization = Effect.fn('verifyFinalization')(function* verifyCliFinalization(fails: boolean) {
   const result = yield* runChild(`
       import { Data, Effect } from 'effect';
@@ -46,9 +48,7 @@ const verifyFinalization = Effect.fn('verifyFinalization')(function* verifyCliFi
   expect(result.code).toBe(fails ? 1 : 0);
 });
 
-it.live('CLI success finalizes scope and exits zero', () =>
-  verifyFinalization(false).pipe(Effect.provide(NodeServices.layer)),
-);
-it.live('CLI failure finalizes scope and exits one', () =>
-  verifyFinalization(true).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('CLI success finalizes scope and exits zero', () => verifyFinalization(false));
+  suite.effect('CLI failure finalizes scope and exits one', () => verifyFinalization(true));
+});

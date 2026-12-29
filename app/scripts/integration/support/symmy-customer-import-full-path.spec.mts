@@ -13,7 +13,7 @@
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
-import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
+
 import { PgClient } from '@effect/sql-pg';
 import { expect } from 'effect-rstest';
 import {
@@ -29,8 +29,7 @@ import {
   Schema,
   Stream,
 } from 'effect';
-import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
-import { Reactivity } from 'effect/reactivity';
+import { HttpBody, HttpClient } from 'effect/http';
 
 import {
   SymmyFixtureAdmissionSchema,
@@ -40,14 +39,12 @@ import { SymmyCustomersResponseSchema } from '../../../apps/shell-super-app/api/
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../../database/identity-enrollment.ts';
 import { stageWorkloadBindingIds } from '../../demo/register-stage-workloads.mts';
 import {
-  bootstrapSymmyDemoCustomerAuthority,
   buildSymmyDemoCustomerRoutes,
   SYMMY_DEMO_CUSTOMER_COMPANY,
   SYMMY_DEMO_CUSTOMER_TENANT,
   SYMMY_DEMO_CUSTOMERS_ROUTE,
   SYMMY_DEMO_GROUPS_ROUTE,
   SYMMY_DEMO_GROUPS_SOURCE_ROUTE,
-  SymmyDemoCustomerAuthorityLive,
 } from '../../demo/symmy-demo-customer-authority.mts';
 import { settleDeadSymmyJobs } from '../../demo/symmy-demo-dead-job-settlement.mts';
 import {
@@ -67,6 +64,7 @@ import {
   fixtureDiagnosticTail,
 } from './fixture-diagnostics.mts';
 import {
+  runCustomerBootstrap,
   bindCustomerFixtureProviderKey as bindProviderKey,
   customerFixtureUuid as uuid,
   seedCustomerFixtureProviderPrincipal as seedPrincipal,
@@ -115,12 +113,6 @@ const profileExportRead = Schema.decodeUnknownOption(
 const workerKey = 'integration.symmy.execute-symmy-job';
 const revision = 'v1';
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
-export const symmyCustomerImportServices = NodeChildProcessSpawner.layer.pipe(
-  Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
-  Layer.provideMerge(Reactivity.layer),
-  Layer.provideMerge(FetchHttpClient.layer),
-);
 
 const address = (line: string) => ({
   label: `AKROS-E2E TEST adresa ${line}`,
@@ -400,20 +392,6 @@ const seedStableHistory = Effect.fn('SymmyCustomerImport.seedStableHistory')(fun
   return operatorAuthorizationId;
 });
 
-const runBootstrap = (connections: { readonly admin: string; readonly runtime: string }) =>
-  bootstrapSymmyDemoCustomerAuthority('apply').pipe(
-    Effect.provide(SymmyDemoCustomerAuthorityLive),
-    Effect.provide(
-      ConfigProvider.layer(
-        ConfigProvider.fromUnknown({
-          DATABASE_ADMIN_URL: connections.admin,
-          DATABASE_URL: connections.runtime,
-          ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
-        }),
-      ),
-    ),
-  );
-
 const observe = <Value, Failure, Requirements>(
   read: Effect.Effect<Value, Failure, Requirements>,
   done: (value: Value) => boolean,
@@ -535,9 +513,9 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
     admin: isolated.connections.admin.connectionString,
     runtime: isolated.connections.runtime.connectionString,
   };
-  const first = yield* runBootstrap(connections);
+  const first = yield* runCustomerBootstrap(connections);
   expect(first.privacyAuthority.outcome).toBe(history === 'stable' ? 'superseded' : 'created');
-  const second = yield* runBootstrap(connections);
+  const second = yield* runCustomerBootstrap(connections);
   expect(second.privacyAuthority).toEqual({
     authorizationId: first.privacyAuthority.authorizationId,
     outcome: 'verified',
@@ -696,12 +674,14 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
         claimed_by=null, claimed_at=null, claim_expires_at=null
       returning outbox_delivery_id`;
     expect(killed).toHaveLength(1);
-    const settlement = yield* settleDeadSymmyJobs().pipe(
-      Effect.provide(ApplicationCompositionAuthorityAdminDatabaseLive),
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown({ DATABASE_ADMIN_URL: connections.admin, DATABASE_URL: connections.runtime }),
-        ),
+    const settlement = yield* Effect.gen(function* settleAsAdmin() {
+      const adminDatabase = yield* Layer.build(ApplicationCompositionAuthorityAdminDatabaseLive);
+      return yield* settleDeadSymmyJobs().pipe(Effect.provideContext(adminDatabase));
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({ DATABASE_ADMIN_URL: connections.admin, DATABASE_URL: connections.runtime }),
       ),
     );
     expect(settlement.refused).toEqual([]);
@@ -927,7 +907,7 @@ export const runSymmyCustomerImportFullPath = Effect.fn('SymmyCustomerImport.ful
   // After the v2 source-sync policy lapsed: the boot self-check, which asks every documented customer's questions
   // through the runtime's own rules (the source-sync policy's currency as Privacy decides it, every dated authority
   // record the import depends on), still finds the import ready and the authorization current.
-  const later = yield* runBootstrap(connections).pipe(
+  const later = yield* runCustomerBootstrap(connections).pipe(
     Effect.provideServiceEffect(Clock.Clock, clockAt(afterPolicyLapse)),
   );
   expect(later.privacyAuthority).toEqual({

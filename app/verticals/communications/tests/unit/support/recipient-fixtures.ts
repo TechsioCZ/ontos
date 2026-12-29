@@ -1,4 +1,4 @@
-import { Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Schema } from 'effect';
 
 import type { MessageIntentIdentity } from '../../../src/domain/catalog/decision.ts';
 import { AudienceSlotKeySchema, CommunicationResourceIdSchema } from '../../../src/domain/catalog/vocabulary.ts';
@@ -232,14 +232,14 @@ export const unavailable =
  */
 export const gateDouble = (answers: Readonly<Record<string, OwnerAnswer>>) => {
   const queries: RecipientGateQuery[] = [];
-  const layer = Layer.succeed(RecipientCurrentGate, {
+  const context = Context.make(RecipientCurrentGate, {
     check: (query): OwnerReply => {
       queries.push(query);
       return (answers[query.contact.contactRef.resourceId] ?? unavailable())(query);
     },
     checkTimeout: TEST_GATE_CHECK_TIMEOUT,
   });
-  return { layer, queries };
+  return { context, queries };
 };
 
 export const slotKeyOf = Schema.decodeSync(AudienceSlotKeySchema);

@@ -1,7 +1,7 @@
 import { afterEach, rs } from "@rstest/core";
 import { Effect, Logger, Result } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { describe, expect, it } from "effect-rstest";
+import { expect, it } from "effect-rstest";
 import {
   currentPortalServer,
   portalFailureOutcome,
@@ -41,7 +41,7 @@ const configure = (clientId = "portal-diagnostics-client") => {
 };
 type CapturedLog = ReturnType<typeof Logger.formatStructured.log>;
 const collectLogs = (logs: CapturedLog[]) =>
-  Logger.layer([
+  new Set([
     Logger.make((options) => {
       logs.push(Logger.formatStructured.log(options));
     }),
@@ -92,9 +92,9 @@ const expectPrivateLogs = (logs: readonly CapturedLog[]) => {
   expect(logs.every((log) => log.cause === undefined)).toBe(true);
 };
 
-describe("finite server-only Portal diagnostics", () => {
+it.layer(FetchHttpClient.layer)("finite server-only Portal diagnostics", (suite) => {
   for (const code of ["origin_not_trusted", "enrollment_rejected"] as const) {
-    it.effect(`retains only ${code} for one native enrollment refusal`, () =>
+    suite.effect(`retains only ${code} for one native enrollment refusal`, () =>
       Effect.gen(function* enrollmentRefusalDiagnostic() {
         configure();
         const service = backend(code);
@@ -104,8 +104,7 @@ describe("finite server-only Portal diagnostics", () => {
           portalRequestContext(origin, `commerce-portal.session_token=${sentinels[2]}`),
         ).pipe(
           Effect.result,
-          Effect.provide(FetchHttpClient.layer),
-          Effect.provide(collectLogs(logs)),
+          Effect.provideService(Logger.CurrentLoggers, collectLogs(logs)),
           Effect.provideService(FetchHttpClient.Fetch, service.fetch),
         );
         expect(
@@ -128,7 +127,7 @@ describe("finite server-only Portal diagnostics", () => {
     );
   }
 
-  it.effect("distinguishes a refused storefront credential without dispatching enrollment", () =>
+  suite.effect("distinguishes a refused storefront credential without dispatching enrollment", () =>
     Effect.gen(function* gatewayRefusalDiagnostic() {
       configure("refused-portal-client");
       const service = backend("origin_not_trusted", true);
@@ -138,8 +137,7 @@ describe("finite server-only Portal diagnostics", () => {
         portalRequestContext(origin, ""),
       ).pipe(
         Effect.result,
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provide(collectLogs(logs)),
+        Effect.provideService(Logger.CurrentLoggers, collectLogs(logs)),
         Effect.provideService(FetchHttpClient.Fetch, service.fetch),
       );
       expect(
@@ -155,7 +153,7 @@ describe("finite server-only Portal diagnostics", () => {
     }),
   );
 
-  it.effect("projects an explicit native resume refusal without retrying it", () =>
+  suite.effect("projects an explicit native resume refusal without retrying it", () =>
     Effect.gen(function* resumeRefusalDiagnostic() {
       configure();
       const service = backend("enrollment_rejected");
@@ -165,8 +163,7 @@ describe("finite server-only Portal diagnostics", () => {
         true,
       ).pipe(
         Effect.result,
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provide(collectLogs(logs)),
+        Effect.provideService(Logger.CurrentLoggers, collectLogs(logs)),
         Effect.provideService(FetchHttpClient.Fetch, service.fetch),
       );
       expect(
@@ -188,7 +185,7 @@ describe("finite server-only Portal diagnostics", () => {
     }),
   );
 
-  it.effect("does not log an unrecognized upstream problem code or its body", () =>
+  suite.effect("does not log an unrecognized upstream problem code or its body", () =>
     Effect.gen(function* unknownProblemDiagnostic() {
       configure();
       const service = backend(sentinels[4]);
@@ -198,8 +195,7 @@ describe("finite server-only Portal diagnostics", () => {
         portalRequestContext(origin, ""),
       ).pipe(
         Effect.result,
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provide(collectLogs(logs)),
+        Effect.provideService(Logger.CurrentLoggers, collectLogs(logs)),
         Effect.provideService(FetchHttpClient.Fetch, service.fetch),
       );
       expect(

@@ -4,14 +4,12 @@ import { loadDatabaseConnectionPair, OutboxRepositoryLive, OutboxRuntime, Outbox
 import { CoreDatabase, DATABASE_POOLS, makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
 import { Context, Effect, Layer, Redacted } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
-import { Reactivity } from 'effect/reactivity';
+import { expect, it } from 'effect-rstest';
 
 import { communicationRequests, messageIntents } from '../../src/database/schema.ts';
-import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
+import { makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 import { activateCommunications, publishComposition } from '../support/production-composition.fixture.ts';
 
 /**
@@ -92,61 +90,68 @@ const deliveriesOfMessages = (core: AdminCore, messageIds: readonly string[]) =>
     { concurrency: 1 },
   ).pipe(Effect.map((perMessage) => perMessage.flat()));
 
-const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer, nativeServices);
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'Communications never backfills source events (E22, ADR-0013) on the real Core outbox',
+  (suite) => {
+    suite.effect(
+      'a Tenant with earlier source events gets no message, no decision and no delivery for any Communications worker when Communications is matched',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* noBackfill() {
+            const { core, snapshot } = yield* publishComposition();
+            const { revision } = snapshot.composition;
+            const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+            const fixture = yield* makeLiveOperationFixture({
+              access: 'allowed',
+              authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+              compositionRevision: revision,
+              runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
+            });
+            yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
+            yield* activateCommunications(core, fixture.tenantId);
+            const { tenantId } = fixture;
 
-describe('Communications never backfills source events (E22, ADR-0013) on the real Core outbox', () => {
-  it.live(
-    'a Tenant with earlier source events gets no message, no decision and no delivery for any Communications worker when Communications is matched',
-    () =>
-      Effect.scoped(
-        Effect.gen(function* noBackfill() {
-          const { core, snapshot } = yield* publishComposition();
-          const { revision } = snapshot.composition;
-          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-          const fixture = yield* makeLiveOperationFixture({
-            access: 'allowed',
-            authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-            compositionRevision: revision,
-            runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
-          });
-          yield* Effect.addFinalizer(() => fixture.close().pipe(Effect.orDie));
-          yield* activateCommunications(core, fixture.tenantId);
-          const { tenantId } = fixture;
+            // 1. real source messages that exist before anything of Communications looks at the Tenant
+            const insertMessage = (producer: string, topic: string) =>
+              insertSourceMessage(core, { principalId: fixture.manager.principalId, producer, tenantId, topic });
+            const sourceMessages = yield* Effect.forEach(
+              SOURCE_TOPICS,
+              (topic) => insertMessage(SOURCE_MODULE, topic),
+              {
+                concurrency: 1,
+              },
+            );
+            const ownMessage = yield* insertMessage('communications.core', OWN_TOPIC);
+            const deliveriesOf = (messageIds: readonly string[]) => deliveriesOfMessages(core, messageIds);
+            expect(yield* deliveriesOf([...sourceMessages, ownMessage])).toEqual([]);
 
-          // 1. real source messages that exist before anything of Communications looks at the Tenant
-          const insertMessage = (producer: string, topic: string) =>
-            insertSourceMessage(core, { principalId: fixture.manager.principalId, producer, tenantId, topic });
-          const sourceMessages = yield* Effect.forEach(SOURCE_TOPICS, (topic) => insertMessage(SOURCE_MODULE, topic), {
-            concurrency: 1,
-          });
-          const ownMessage = yield* insertMessage('communications.core', OWN_TOPIC);
-          const deliveriesOf = (messageIds: readonly string[]) => deliveriesOfMessages(core, messageIds);
-          expect(yield* deliveriesOf([...sourceMessages, ownMessage])).toEqual([]);
+            // 2. the composition that contains Communications is the authority in force: Core's own matcher runs
+            const coreRuntime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
+            const outboxServices = yield* Layer.build(
+              OutboxRuntimeLive.pipe(
+                Layer.provide(OutboxRepositoryLive),
+                Layer.provide(Layer.succeed(CoreDatabase, coreRuntime)),
+              ),
+            );
+            const outbox = Context.get(outboxServices, OutboxRuntime);
+            yield* outbox.matchMessages({ compositionRevision: revision });
 
-          // 2. the composition that contains Communications is the authority in force: Core's own matcher runs
-          const coreRuntime = yield* makeCoreDatabase(connections.runtime, DATABASE_POOLS.ownerRequest);
-          const outboxServices = yield* Layer.build(
-            OutboxRuntimeLive.pipe(
-              Layer.provide(OutboxRepositoryLive),
-              Layer.provide(Layer.succeed(CoreDatabase, coreRuntime)),
-            ),
-          );
-          const outbox = Context.get(outboxServices, OutboxRuntime);
-          yield* outbox.matchMessages({ compositionRevision: revision });
-
-          // 3. Communications' own topic is delivered to its worker (the matcher works); no source message reaches ANY worker
-          expect((yield* deliveriesOf([ownMessage])).map(({ worker }) => worker)).toEqual([OWN_WORKER]);
-          expect(yield* deliveriesOf(sourceMessages)).toEqual([]);
-          // and Communications holds nothing for the Tenant: no request, no decision, no message intent
-          const database = yield* makeRuntimeDatabase();
-          const held = yield* database.inTenant(tenantId, (transaction) =>
-            Effect.all({
-              intents: transaction.select({ intentId: messageIntents.intentId }).from(messageIntents),
-              requests: transaction.select({ requestId: communicationRequests.requestId }).from(communicationRequests),
-            }),
-          );
-          expect(held).toEqual({ intents: [], requests: [] });
-        }).pipe(Effect.provide(services)),
-      ),
-  );
-});
+            // 3. Communications' own topic is delivered to its worker (the matcher works); no source message reaches ANY worker
+            expect((yield* deliveriesOf([ownMessage])).map(({ worker }) => worker)).toEqual([OWN_WORKER]);
+            expect(yield* deliveriesOf(sourceMessages)).toEqual([]);
+            // and Communications holds nothing for the Tenant: no request, no decision, no message intent
+            const database = yield* makeRuntimeDatabase();
+            const held = yield* database.inTenant(tenantId, (transaction) =>
+              Effect.all({
+                intents: transaction.select({ intentId: messageIntents.intentId }).from(messageIntents),
+                requests: transaction
+                  .select({ requestId: communicationRequests.requestId })
+                  .from(communicationRequests),
+              }),
+            );
+            expect(held).toEqual({ intents: [], requests: [] });
+          }),
+        ),
+    );
+  },
+);

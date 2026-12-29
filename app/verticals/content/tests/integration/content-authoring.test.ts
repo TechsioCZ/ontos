@@ -1,6 +1,6 @@
 import { and, asc, eq } from 'drizzle-orm';
 import { Effect, Option, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { CONTENT_VARIANT_LIMIT } from '@app/content-contracts/content';
 
@@ -64,8 +64,8 @@ const productSubject = (tenantId: string, resourceId: string) => ({
   tenantId,
 });
 
-describe('Content authoring Actions on native PostgreSQL', () => {
-  it.live('1450-S01 keeps two pages of the same name apart, and a rename changes only the renamed one', () =>
+it.layer(nativeServices, { excludeTestServices: true })('Content authoring Actions on native PostgreSQL', (suite) => {
+  suite.effect('1450-S01 keeps two pages of the same name apart, and a rename changes only the renamed one', () =>
     Effect.gen(function* identity() {
       const { actions, contentOf, page } = yield* setup();
       const first = yield* page();
@@ -82,10 +82,10 @@ describe('Content authoring Actions on native PostgreSQL', () => {
       expect(renamed).toEqual({ contentId: first.contentId, version: 2 });
       expect(yield* contentOf(first.contentId)).toMatchObject({ internalName: 'Our story', kind: 'PAGE', version: 2 });
       expect(yield* contentOf(second.contentId)).toEqual(before);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('replays a retried create and rename instead of acting twice', () =>
+  suite.effect('replays a retried create and rename instead of acting twice', () =>
     Effect.gen(function* retry() {
       const { actions, contentOf, contentsOf, variantsOf } = yield* setup();
       const createKey = yield* nextId;
@@ -105,10 +105,10 @@ describe('Content authoring Actions on native PostgreSQL', () => {
       const first = yield* actions.run(createVariantAction, variant, variantKey);
       expect(yield* actions.run(createVariantAction, variant, variantKey)).toEqual(first);
       expect(yield* variantsOf(created.contentId)).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('refuses a rename over a changed or unknown Content and records the stale attempt', () =>
+  suite.effect('refuses a rename over a changed or unknown Content and records the stale attempt', () =>
     Effect.gen(function* stale() {
       const { actions, contentOf, page } = yield* setup();
       const created = yield* page();
@@ -143,10 +143,10 @@ describe('Content authoring Actions on native PostgreSQL', () => {
         }),
       );
       expect(Schema.is(ContentRecordNotFound)(missing)).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('binds marketing copy to one subject of its own Tenant and every other kind to none', () =>
+  suite.effect('binds marketing copy to one subject of its own Tenant and every other kind to none', () =>
     Effect.gen(function* subjects() {
       const { actions, contentOf, contentsOf } = yield* setup();
       const productId = yield* nextId;
@@ -176,10 +176,10 @@ describe('Content authoring Actions on native PostgreSQL', () => {
       ]);
       expect(Schema.is(ForeignTenantReference)(foreign)).toBe(true);
       expect(yield* contentsOf()).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('creates one variant per actual language and exact scope', () =>
+  suite.effect('creates one variant per actual language and exact scope', () =>
     Effect.gen(function* variants() {
       const { actions, page, variantsOf } = yield* setup();
       const { contentId } = yield* page();
@@ -208,10 +208,10 @@ describe('Content authoring Actions on native PostgreSQL', () => {
         actions.run(createVariantAction, { contentId: yield* nextId, language: 'cs', scope: { kind: 'TENANT' } }),
       );
       expect(Schema.is(ContentRecordNotFound)(missing)).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('holds a Content at its most variants, also when two are created at once', () =>
+  suite.effect('holds a Content at its most variants, also when two are created at once', () =>
     Effect.gen(function* limit() {
       const { actions, page, seedVariants, variantsOf } = yield* setup();
       const { contentId } = yield* page();
@@ -235,6 +235,6 @@ describe('Content authoring Actions on native PostgreSQL', () => {
       expect(yield* variantsOf(contentId)).toHaveLength(CONTENT_VARIANT_LIMIT);
       // The bound is per Content.
       yield* create('sk', other.contentId);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });

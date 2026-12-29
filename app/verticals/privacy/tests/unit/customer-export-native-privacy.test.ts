@@ -309,7 +309,7 @@ it.layer(NodeCrypto.layer)('finite native company customer export Privacy', (sui
         fixture.evaluatedAt,
       );
       expect(allowed).toMatchObject({ outcome: 'ALLOWED', profileExportFields: ['EMAIL'] });
-      const protection = Schema.decodeUnknownSync(AntiResurrectionProtectionSchema)({
+      const protection = yield* Schema.decodeUnknownEffect(AntiResurrectionProtectionSchema)({
         contentScopeRefs: [ProfileExportContentScopes.EMAIL],
         enforcementReceipt: {
           authorityRef: 'synthetic-email-enforcement',
@@ -433,8 +433,8 @@ const makeNativeOrganization = Effect.fn('Test.nativeOrganizationExport')(functi
     principalId: integrationId,
     tenantId,
   });
-  const intent = Schema.decodeUnknownSync(NativeOrganizationProfileExportIntentSchema)(org.intent);
-  const publication = Schema.decodeUnknownSync(SourceProcessingEligibilityRequestSchema)({
+  const intent = yield* Schema.decodeUnknownEffect(NativeOrganizationProfileExportIntentSchema)(org.intent);
+  const publication = yield* Schema.decodeUnknownEffect(SourceProcessingEligibilityRequestSchema)({
     ...request,
     nativeOrganizationFacts: org.nativeFacts,
   });
@@ -579,13 +579,13 @@ it.layer(NodeCrypto.layer)('native name-only organization export authority', (su
       Effect.gen(function* publicationAuthority() {
         const { businessServices, org, ports, publication, run, sealedScope } = yield* makeNativeOrganization();
         const directOriginal = {
-          ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+          ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
             authBindingId: '10000000-0000-4000-8000-000000000004',
             authContextRef: 'synthetic-direct-original',
             authMethod: 'api_key',
             principalId: integrationId,
             tenantId,
-          }),
+          })),
           correlationId: 'synthetic-direct-original',
           legalEntityId,
         };

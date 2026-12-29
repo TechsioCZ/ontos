@@ -76,184 +76,186 @@ const sourceWith = (
 
 const decodeResponse = Schema.decodeUnknownSync(AssortmentSelectionAssessmentV1ResponseSchema);
 
-it.effect('returns Catalog-owned ASSORTMENT assessment and source token without foreign owner evidence', () =>
-  Effect.gen(function* assessmentAndProof() {
-    const calls: { purpose: 'ASSORTMENT'; selection: typeof selection }[] = [];
-    const response = yield* assessOrVerifyAssortmentSelectionV1(
-      { operation: 'ASSESS', selection },
-      tenantId,
-      sourceWith(validAssessment(), calls),
-    );
-    expect(decodeResponse(response)).toMatchObject({
-      assessment: { purpose: 'ASSORTMENT', status: 'VALID' },
-      operation: 'ASSESS',
-      sourceProof: {
-        assessmentStatus: 'VALID',
-        purpose: 'ASSORTMENT',
-        selection,
-        source: 'CATALOG_OWNER_CURRENT_READ',
-      },
-    });
-    expect(calls).toEqual([{ purpose: 'ASSORTMENT', selection }]);
-    expect('ownerEvidence' in response).toBe(false);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('mints source proofs for authoritative invalid decisions but not unavailable assessments', () =>
-  Effect.gen(function* nonCurrentAssessments() {
-    const invalid = Schema.decodeUnknownSync(CatalogSelectionEvidenceSchema)({
-      assessedAt: at,
-      basis: validAssessment().basis,
-      purpose: 'ASSORTMENT',
-      reason: 'Selected Product or Variant is retired',
-      selection,
-      status: 'INVALID',
-    });
-    const invalidResponse = yield* assessOrVerifyAssortmentSelectionV1(
-      { operation: 'ASSESS', selection },
-      tenantId,
-      sourceWith(invalid),
-    );
-    expect(invalidResponse).toMatchObject({
-      assessment: { status: 'INVALID' },
-      operation: 'ASSESS',
-      sourceProof: { assessmentStatus: 'INVALID' },
-    });
-
-    const unavailableResponse = yield* assessOrVerifyAssortmentSelectionV1(
-      { operation: 'ASSESS', selection },
-      tenantId,
-      sourceWith({ kind: 'UNAVAILABLE', reason: 'Catalog Current basis is temporarily unavailable' }),
-    );
-    expect(unavailableResponse).toMatchObject({ assessment: { kind: 'UNAVAILABLE' }, operation: 'ASSESS' });
-    expect('sourceProof' in unavailableResponse).toBe(false);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('verifies authoritative INVALID decisions as CURRENT and rejects changed negative evidence', () =>
-  Effect.gen(function* invalidCurrentness() {
-    const original = Schema.decodeUnknownSync(CatalogSelectionEvidenceSchema)({
-      assessedAt: at,
-      basis: validAssessment().basis,
-      purpose: 'ASSORTMENT',
-      reason: 'Selected Product or Variant is retired',
-      selection,
-      status: 'INVALID',
-    });
-    if (!('status' in original) || original.status !== 'INVALID') {
-      throw new Error('Expected authoritative INVALID assessment');
-    }
-    const proof = {
-      assessedAt: original.assessedAt,
-      assessmentStatus: 'INVALID' as const,
-      purpose: 'ASSORTMENT' as const,
-      selection,
-      source: 'CATALOG_OWNER_CURRENT_READ' as const,
-      sourceToken: original.basis,
-    };
-    const current = yield* assessOrVerifyAssortmentSelectionV1(
-      { operation: 'VERIFY_CURRENT', sourceProof: proof },
-      tenantId,
-      sourceWith(original),
-    );
-    expect(current).toMatchObject({ operation: 'VERIFY_CURRENT', sourceProof: proof, status: 'CURRENT' });
-
-    const changed = yield* assessOrVerifyAssortmentSelectionV1(
-      { operation: 'VERIFY_CURRENT', sourceProof: proof },
-      tenantId,
-      sourceWith({ ...original, basis: validAssessment(2).basis }),
-    );
-    expect(changed).toMatchObject({
-      assessment: { status: 'INVALID' },
-      operation: 'VERIFY_CURRENT',
-      status: 'STALE',
-    });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('re-reads and returns CURRENT only for a matching material source token', () =>
-  Effect.gen(function* sourceRevalidation() {
-    const original = validAssessment();
-    const proof = {
-      assessedAt: original.assessedAt,
-      assessmentStatus: 'VALID' as const,
-      purpose: 'ASSORTMENT' as const,
-      selection,
-      source: 'CATALOG_OWNER_CURRENT_READ' as const,
-      sourceToken: original.basis,
-    };
-    const current = yield* assessOrVerifyAssortmentSelectionV1(
-      { operation: 'VERIFY_CURRENT', sourceProof: proof },
-      tenantId,
-      sourceWith(original),
-    );
-    expect(current).toMatchObject({ operation: 'VERIFY_CURRENT', sourceProof: proof, status: 'CURRENT' });
-
-    const changed = yield* assessOrVerifyAssortmentSelectionV1(
-      { operation: 'VERIFY_CURRENT', sourceProof: proof },
-      tenantId,
-      sourceWith(validAssessment(2)),
-    );
-    expect(changed).toMatchObject({
-      assessment: { status: 'VALID' },
-      operation: 'VERIFY_CURRENT',
-      status: 'STALE',
-    });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('rejects source proofs whose assessment status or exact selection differs from the owner re-read', () =>
-  Effect.gen(function* forgedProof() {
-    const original = validAssessment();
-    const proof = {
-      assessedAt: original.assessedAt,
-      assessmentStatus: 'VALID' as const,
-      purpose: 'ASSORTMENT' as const,
-      selection,
-      source: 'CATALOG_OWNER_CURRENT_READ' as const,
-      sourceToken: original.basis,
-    };
-    const mismatchedStatus = yield* assessOrVerifyAssortmentSelectionV1(
-      { operation: 'VERIFY_CURRENT', sourceProof: { ...proof, assessmentStatus: 'INVALID' } },
-      tenantId,
-      sourceWith(original),
-    );
-    expect(mismatchedStatus).toMatchObject({ operation: 'VERIFY_CURRENT', status: 'STALE' });
-
-    const mismatchedSelection = yield* assessOrVerifyAssortmentSelectionV1(
-      {
-        operation: 'VERIFY_CURRENT',
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('returns Catalog-owned ASSORTMENT assessment and source token without foreign owner evidence', () =>
+    Effect.gen(function* assessmentAndProof() {
+      const calls: { purpose: 'ASSORTMENT'; selection: typeof selection }[] = [];
+      const response = yield* assessOrVerifyAssortmentSelectionV1(
+        { operation: 'ASSESS', selection },
+        tenantId,
+        sourceWith(validAssessment(), calls),
+      );
+      expect(decodeResponse(response)).toMatchObject({
+        assessment: { purpose: 'ASSORTMENT', status: 'VALID' },
+        operation: 'ASSESS',
         sourceProof: {
-          ...proof,
-          selection: {
-            ...selection,
-            variantRef: { ...variantRef, resourceId: '66666666-6666-4666-8666-666666666666' },
+          assessmentStatus: 'VALID',
+          purpose: 'ASSORTMENT',
+          selection,
+          source: 'CATALOG_OWNER_CURRENT_READ',
+        },
+      });
+      expect(calls).toEqual([{ purpose: 'ASSORTMENT', selection }]);
+      expect('ownerEvidence' in response).toBe(false);
+    }),
+  );
+
+  suite.effect('mints source proofs for authoritative invalid decisions but not unavailable assessments', () =>
+    Effect.gen(function* nonCurrentAssessments() {
+      const invalid = yield* Schema.decodeUnknownEffect(CatalogSelectionEvidenceSchema)({
+        assessedAt: at,
+        basis: validAssessment().basis,
+        purpose: 'ASSORTMENT',
+        reason: 'Selected Product or Variant is retired',
+        selection,
+        status: 'INVALID',
+      });
+      const invalidResponse = yield* assessOrVerifyAssortmentSelectionV1(
+        { operation: 'ASSESS', selection },
+        tenantId,
+        sourceWith(invalid),
+      );
+      expect(invalidResponse).toMatchObject({
+        assessment: { status: 'INVALID' },
+        operation: 'ASSESS',
+        sourceProof: { assessmentStatus: 'INVALID' },
+      });
+
+      const unavailableResponse = yield* assessOrVerifyAssortmentSelectionV1(
+        { operation: 'ASSESS', selection },
+        tenantId,
+        sourceWith({ kind: 'UNAVAILABLE', reason: 'Catalog Current basis is temporarily unavailable' }),
+      );
+      expect(unavailableResponse).toMatchObject({ assessment: { kind: 'UNAVAILABLE' }, operation: 'ASSESS' });
+      expect('sourceProof' in unavailableResponse).toBe(false);
+    }),
+  );
+
+  suite.effect('verifies authoritative INVALID decisions as CURRENT and rejects changed negative evidence', () =>
+    Effect.gen(function* invalidCurrentness() {
+      const original = yield* Schema.decodeUnknownEffect(CatalogSelectionEvidenceSchema)({
+        assessedAt: at,
+        basis: validAssessment().basis,
+        purpose: 'ASSORTMENT',
+        reason: 'Selected Product or Variant is retired',
+        selection,
+        status: 'INVALID',
+      });
+      if (!('status' in original) || original.status !== 'INVALID') {
+        throw new Error('Expected authoritative INVALID assessment');
+      }
+      const proof = {
+        assessedAt: original.assessedAt,
+        assessmentStatus: 'INVALID' as const,
+        purpose: 'ASSORTMENT' as const,
+        selection,
+        source: 'CATALOG_OWNER_CURRENT_READ' as const,
+        sourceToken: original.basis,
+      };
+      const current = yield* assessOrVerifyAssortmentSelectionV1(
+        { operation: 'VERIFY_CURRENT', sourceProof: proof },
+        tenantId,
+        sourceWith(original),
+      );
+      expect(current).toMatchObject({ operation: 'VERIFY_CURRENT', sourceProof: proof, status: 'CURRENT' });
+
+      const changed = yield* assessOrVerifyAssortmentSelectionV1(
+        { operation: 'VERIFY_CURRENT', sourceProof: proof },
+        tenantId,
+        sourceWith({ ...original, basis: validAssessment(2).basis }),
+      );
+      expect(changed).toMatchObject({
+        assessment: { status: 'INVALID' },
+        operation: 'VERIFY_CURRENT',
+        status: 'STALE',
+      });
+    }),
+  );
+
+  suite.effect('re-reads and returns CURRENT only for a matching material source token', () =>
+    Effect.gen(function* sourceRevalidation() {
+      const original = validAssessment();
+      const proof = {
+        assessedAt: original.assessedAt,
+        assessmentStatus: 'VALID' as const,
+        purpose: 'ASSORTMENT' as const,
+        selection,
+        source: 'CATALOG_OWNER_CURRENT_READ' as const,
+        sourceToken: original.basis,
+      };
+      const current = yield* assessOrVerifyAssortmentSelectionV1(
+        { operation: 'VERIFY_CURRENT', sourceProof: proof },
+        tenantId,
+        sourceWith(original),
+      );
+      expect(current).toMatchObject({ operation: 'VERIFY_CURRENT', sourceProof: proof, status: 'CURRENT' });
+
+      const changed = yield* assessOrVerifyAssortmentSelectionV1(
+        { operation: 'VERIFY_CURRENT', sourceProof: proof },
+        tenantId,
+        sourceWith(validAssessment(2)),
+      );
+      expect(changed).toMatchObject({
+        assessment: { status: 'VALID' },
+        operation: 'VERIFY_CURRENT',
+        status: 'STALE',
+      });
+    }),
+  );
+
+  suite.effect('rejects source proofs whose assessment status or exact selection differs from the owner re-read', () =>
+    Effect.gen(function* forgedProof() {
+      const original = validAssessment();
+      const proof = {
+        assessedAt: original.assessedAt,
+        assessmentStatus: 'VALID' as const,
+        purpose: 'ASSORTMENT' as const,
+        selection,
+        source: 'CATALOG_OWNER_CURRENT_READ' as const,
+        sourceToken: original.basis,
+      };
+      const mismatchedStatus = yield* assessOrVerifyAssortmentSelectionV1(
+        { operation: 'VERIFY_CURRENT', sourceProof: { ...proof, assessmentStatus: 'INVALID' } },
+        tenantId,
+        sourceWith(original),
+      );
+      expect(mismatchedStatus).toMatchObject({ operation: 'VERIFY_CURRENT', status: 'STALE' });
+
+      const mismatchedSelection = yield* assessOrVerifyAssortmentSelectionV1(
+        {
+          operation: 'VERIFY_CURRENT',
+          sourceProof: {
+            ...proof,
+            selection: {
+              ...selection,
+              variantRef: { ...variantRef, resourceId: '66666666-6666-4666-8666-666666666666' },
+            },
           },
         },
-      },
-      tenantId,
-      sourceWith(original),
-    );
-    expect(mismatchedSelection).toMatchObject({ operation: 'VERIFY_CURRENT', status: 'STALE' });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+        tenantId,
+        sourceWith(original),
+      );
+      expect(mismatchedSelection).toMatchObject({ operation: 'VERIFY_CURRENT', status: 'STALE' });
+    }),
+  );
 
-it.effect('distinguishes an unestablishable re-read from a changed source', () =>
-  Effect.gen(function* unavailableVerification() {
-    const original = validAssessment();
-    const proof = {
-      assessedAt: original.assessedAt,
-      assessmentStatus: 'VALID' as const,
-      purpose: 'ASSORTMENT' as const,
-      selection,
-      source: 'CATALOG_OWNER_CURRENT_READ' as const,
-      sourceToken: original.basis,
-    };
-    const unavailable = yield* assessOrVerifyAssortmentSelectionV1(
-      { operation: 'VERIFY_CURRENT', sourceProof: proof },
-      tenantId,
-      sourceWith({ kind: 'UNAVAILABLE', reason: 'Catalog Current basis is temporarily unavailable' }),
-    );
-    expect(unavailable).toMatchObject({ operation: 'VERIFY_CURRENT', status: 'UNAVAILABLE' });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('distinguishes an unestablishable re-read from a changed source', () =>
+    Effect.gen(function* unavailableVerification() {
+      const original = validAssessment();
+      const proof = {
+        assessedAt: original.assessedAt,
+        assessmentStatus: 'VALID' as const,
+        purpose: 'ASSORTMENT' as const,
+        selection,
+        source: 'CATALOG_OWNER_CURRENT_READ' as const,
+        sourceToken: original.basis,
+      };
+      const unavailable = yield* assessOrVerifyAssortmentSelectionV1(
+        { operation: 'VERIFY_CURRENT', sourceProof: proof },
+        tenantId,
+        sourceWith({ kind: 'UNAVAILABLE', reason: 'Catalog Current basis is temporarily unavailable' }),
+      );
+      expect(unavailable).toMatchObject({ operation: 'VERIFY_CURRENT', status: 'UNAVAILABLE' });
+    }),
+  );
+});

@@ -33,7 +33,7 @@ it.effect('is never signed by the gateway issuer, even when a composition lists 
           principalId,
           tenantId,
         },
-      }).pipe(Effect.provide(layer)),
+      }).pipe(Effect.provideContext(yield* Layer.build(layer))),
     );
     expect(failure).toMatchObject({ code: 'gateway_audience_invalid', stage: 'audience' });
   }),

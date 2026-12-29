@@ -27,7 +27,7 @@ import type { TenantIntentLoaderService } from '@app/core-runtime/access/intent/
 import { TenantIntentLoader } from '@app/core-runtime/access/intent/tenant-intent-loader';
 import type { AccessProjectionWriterService } from '@app/core-runtime/access/intent/projection-writer';
 import { AccessProjectionWriter } from '@app/core-runtime/access/intent/projection-writer';
-import { DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 
 import { expect, it } from 'effect-rstest';
 
@@ -39,7 +39,6 @@ import {
   GetAccessRolePayloadSchema,
 } from '../../shared/access-admin-api.ts';
 import { AccessAdminClock } from '../../api/access-admin/clock.ts';
-import type { AccessAdminRolesBffService } from '../../api/access-admin/roles.ts';
 import { AccessAdminRolesBff, AccessAdminRolesBffLive, accessRolesDeclarations } from '../../api/access-admin/roles.ts';
 import { AccessAdminSession, accessAdminAuthenticationRequiredProblem } from '../../api/access-admin/session.ts';
 
@@ -359,7 +358,7 @@ interface FixtureInput {
   readonly session?: 'tenant' | 'anonymous';
 }
 
-const fixture = (input: FixtureInput = {}) => {
+const fixture = Effect.fn(function* fixture(input: FixtureInput = {}) {
   const fixtures = input.fixtures ?? [TENANT_ROLE_FIXTURE, A_ROLE_FIXTURE, A_ROLE_SECOND_FIXTURE, B_ROLE_FIXTURE];
   const assignments = fixtures.map((one) => assignmentOf(one));
 
@@ -398,21 +397,17 @@ const fixture = (input: FixtureInput = {}) => {
   const gate = gateOf(input.script ?? {});
   const session = input.session === 'anonymous' ? Effect.fail(authenticationRequired()) : Effect.succeed(scope);
 
-  const runtime = Layer.mergeAll(
-    Layer.succeed(AccessAdminSession, { requireTenantContext: () => session }),
-    Layer.succeed(AccessDecisionGate, gate.service),
-    Layer.succeed(AccessChangesStore, store),
-    Layer.succeed(TenantIntentLoader, loader),
-    Layer.succeed(AccessProjectionWriter, writer),
-    Layer.succeed(AccessAdminClock, { now: Effect.succeed(NOW) }),
+  const runtime = Context.mergeAll(
+    Context.make(AccessAdminSession, { requireTenantContext: () => session }),
+    Context.make(AccessDecisionGate, gate.service),
+    Context.make(AccessChangesStore, store),
+    Context.make(TenantIntentLoader, loader),
+    Context.make(AccessProjectionWriter, writer),
+    Context.make(AccessAdminClock, { now: Effect.succeed(NOW) }),
   );
-  const bff: Effect.Effect<AccessAdminRolesBffService> = AccessAdminRolesBff.pipe(
-    Effect.provide(AccessAdminRolesBffLive.pipe(Layer.provide(runtime))),
-  );
-  const run = <Value, Failure>(effect: (service: AccessAdminRolesBffService) => Effect.Effect<Value, Failure>) =>
-    bff.pipe(Effect.flatMap((service) => effect(service)));
-  return { asked: gate.asked, run };
-};
+  const services = yield* Layer.build(AccessAdminRolesBffLive).pipe(Effect.provideContext(runtime));
+  return { asked: gate.asked, bff: Context.get(services, AccessAdminRolesBff) };
+});
 
 const headers = new Headers({ 'idempotency-key': 'key-1' });
 
@@ -460,7 +455,7 @@ const SAVE = accessRolesDeclarations.save.key;
 
 it.effect('shows the owner each company admitted by its own gate decision', () =>
   Effect.gen(function* ownerReadsEveryCompany() {
-    const { asked, run } = fixture({
+    const { asked, bff } = yield* fixture({
       script: {
         companies: {
           [COMPANY_A]: { [DETAIL]: 'allow', [LIST]: 'allow', [TEMPLATES]: 'allow' },
@@ -469,19 +464,19 @@ it.effect('shows the owner each company admitted by its own gate decision', () =
         tenant: { [DETAIL]: 'owner', [LIST]: 'owner', [TEMPLATES]: 'owner' },
       },
     });
-    const listed = yield* run((bff) => bff.list(headers, listPayload()));
+    const listed = yield* bff.list(headers, listPayload());
     expect(sorted(listKeys(listed))).toEqual(sorted([TENANT_ROLE, A_ROLE, A_ROLE_SECOND, B_ROLE]));
     // Even an owner must pass the company's guard; ownership cannot mask a company suspension.
     expect(asked).toHaveLength(3);
     expect(asked[0]?.legalEntityScope).toBe('optional');
     expect(asked[0]?.legalEntityId).toBeUndefined();
 
-    const companyRole = yield* run((bff) => bff.detail(headers, detailPayload(B_ROLE)));
+    const companyRole = yield* bff.detail(headers, detailPayload(B_ROLE));
     expect(companyRole.role.id).toBe(B_ROLE);
     expect(companyRole.holderCount).toBe(1);
 
     // The whole release belongs to a tenant-wide reader, and every role is a copy template.
-    const templates = yield* run((bff) => bff.templates(headers, templatesPayload()));
+    const templates = yield* bff.templates(headers, templatesPayload());
     expect(templates.entries.map(({ capabilityKey }) => capabilityKey)).toEqual([READ.key, UNPINNED.key]);
     expect(templates.templates.map(({ source }) => source)).toContain('catalog_full_access');
   }),
@@ -489,7 +484,7 @@ it.effect('shows the owner each company admitted by its own gate decision', () =
 
 it.effect('does not let tenant ownership bypass a company denial or unavailable authority', () =>
   Effect.gen(function* ownerStillNeedsCompanyAdmission() {
-    const { run } = fixture({
+    const { bff } = yield* fixture({
       script: {
         companies: {
           [COMPANY_A]: { [DETAIL]: 'allow', [LIST]: 'allow' },
@@ -498,28 +493,28 @@ it.effect('does not let tenant ownership bypass a company denial or unavailable 
         tenant: { [DETAIL]: 'owner', [LIST]: 'owner' },
       },
     });
-    const listed = yield* run((bff) => bff.list(headers, listPayload()));
+    const listed = yield* bff.list(headers, listPayload());
     expect(sorted(listKeys(listed))).toEqual(sorted([TENANT_ROLE, A_ROLE, A_ROLE_SECOND]));
-    const refusal = yield* run((bff) => bff.detail(headers, detailPayload(B_ROLE))).pipe(Effect.flip);
+    const refusal = yield* bff.detail(headers, detailPayload(B_ROLE)).pipe(Effect.flip);
     expect(refusal.status).toBe(403);
 
-    const unreadable = fixture({
+    const unreadable = yield* fixture({
       script: {
         companies: { [COMPANY_A]: { [LIST]: 'allow' }, [COMPANY_B]: { [LIST]: 'unavailable' } },
         tenant: { [LIST]: 'owner' },
       },
     });
-    const unavailable = yield* unreadable.run((bff) => bff.list(headers, listPayload())).pipe(Effect.flip);
+    const unavailable = yield* unreadable.bff.list(headers, listPayload()).pipe(Effect.flip);
     expect(unavailable.status).toBe(503);
   }),
 );
 
 it.effect('shows a company administrator only their own company, in that company’s required scope', () =>
   Effect.gen(function* companyAdminSeesOneCompany() {
-    const { asked, run } = fixture({
+    const { asked, bff } = yield* fixture({
       script: { companies: { [COMPANY_A]: { [DETAIL]: 'allow', [LIST]: 'allow', [TEMPLATES]: 'allow' } } },
     });
-    const listed = yield* run((bff) => bff.list(headers, listPayload()));
+    const listed = yield* bff.list(headers, listPayload());
     expect(sorted(listKeys(listed))).toEqual(sorted([A_ROLE, A_ROLE_SECOND]));
     expect(listed.nextCursor).toBeNull();
 
@@ -533,13 +528,13 @@ it.effect('shows a company administrator only their own company, in that company
     // The tenant context is asked too, so tenant-context roles stay a separate answer.
     expect(tenantQuestionsOf(asked)).toHaveLength(1);
 
-    const own = yield* run((bff) => bff.detail(headers, detailPayload(A_ROLE)));
+    const own = yield* bff.detail(headers, detailPayload(A_ROLE));
     expect(own.role.id).toBe(A_ROLE);
     expect(own.holders.map(({ assignmentIncarnationId }) => assignmentIncarnationId)).toEqual([A_HOLDER]);
 
     // List/detail parity: exactly the listed roles answer a detail, and nothing else does.
     for (const roleId of [A_ROLE, A_ROLE_SECOND]) {
-      const one = yield* run((bff) => bff.detail(headers, detailPayload(roleId)));
+      const one = yield* bff.detail(headers, detailPayload(roleId));
       expect(one.role.id).toBe(roleId);
     }
   }),
@@ -547,11 +542,11 @@ it.effect('shows a company administrator only their own company, in that company
 
 it.effect('returns an empty page for an authorized company with no roles yet', () =>
   Effect.gen(function* authorizedEmptyCompany() {
-    const { asked, run } = fixture({
+    const { asked, bff } = yield* fixture({
       fixtures: [TENANT_ROLE_FIXTURE, B_ROLE_FIXTURE],
       script: { companies: { [COMPANY_A]: { [LIST]: 'allow' } } },
     });
-    const listed = yield* run((bff) => bff.list(headers, listPayload()));
+    const listed = yield* bff.list(headers, listPayload());
     expect(listed.items).toEqual([]);
     expect(listed.nextCursor).toBeNull();
     expect(companyQuestionsOf(asked).some(({ legalEntityId }) => legalEntityId === COMPANY_A)).toBe(true);
@@ -560,10 +555,10 @@ it.effect('returns an empty page for an authorized company with no roles yet', (
 
 it.effect('refuses another company’s role and a tenant role exactly like a role that does not exist', () =>
   Effect.gen(function* otherCompanyIsIndistinguishable() {
-    const { run } = fixture({ script: { companies: { [COMPANY_A]: { [DETAIL]: 'allow' } } } });
-    const otherCompany = yield* run((bff) => bff.detail(headers, detailPayload(B_ROLE))).pipe(Effect.flip);
-    const tenantRole = yield* run((bff) => bff.detail(headers, detailPayload(TENANT_ROLE))).pipe(Effect.flip);
-    const missing = yield* run((bff) => bff.detail(headers, detailPayload(UNKNOWN_ROLE))).pipe(Effect.flip);
+    const { bff } = yield* fixture({ script: { companies: { [COMPANY_A]: { [DETAIL]: 'allow' } } } });
+    const otherCompany = yield* bff.detail(headers, detailPayload(B_ROLE)).pipe(Effect.flip);
+    const tenantRole = yield* bff.detail(headers, detailPayload(TENANT_ROLE)).pipe(Effect.flip);
+    const missing = yield* bff.detail(headers, detailPayload(UNKNOWN_ROLE)).pipe(Effect.flip);
 
     for (const refusal of [otherCompany, tenantRole, missing]) {
       expect(refusal.status).toBe(403);
@@ -577,14 +572,14 @@ it.effect('refuses another company’s role and a tenant role exactly like a rol
 it.effect('refuses a preview of another company’s role before planning, like a role that does not exist', () =>
   Effect.gen(function* previewIsBoundToTheRoleCompany() {
     // A tenant-context manager whose envelope holds the preview key, but not company B's authority.
-    const { run } = fixture({
+    const { bff } = yield* fixture({
       script: {
         companies: { [COMPANY_A]: { [PREVIEW]: 'allow' }, [COMPANY_B]: { [PREVIEW]: 'deny' } },
         tenant: { [PREVIEW]: 'allow' },
       },
     });
-    const otherCompany = yield* run((bff) => bff.preview(headers, previewPayload(B_ROLE))).pipe(Effect.flip);
-    const missing = yield* run((bff) => bff.preview(headers, previewPayload(UNKNOWN_ROLE))).pipe(Effect.flip);
+    const otherCompany = yield* bff.preview(headers, previewPayload(B_ROLE)).pipe(Effect.flip);
+    const missing = yield* bff.preview(headers, previewPayload(UNKNOWN_ROLE)).pipe(Effect.flip);
     expect(otherCompany.status).toBe(403);
     // No revision id, cell or holder of the hidden role reaches the caller.
     expect(otherCompany.detail).toBe(missing.detail);
@@ -596,16 +591,14 @@ it.effect(
   () =>
     Effect.gen(function* createIsBoundToTheTargetCompany() {
       // A tenant-context manager whose envelope holds the create key, but not company B's authority.
-      const { run } = fixture({
+      const { bff } = yield* fixture({
         script: {
           companies: { [COMPANY_A]: { [CREATE]: 'allow' }, [COMPANY_B]: { [CREATE]: 'deny' } },
           tenant: { [CREATE]: 'allow' },
         },
       });
       const create = (legalEntityId: string, templateKey: string) =>
-        run((bff) =>
-          bff.create({ headers, idempotencyKey: 'key-1', payload: createPayload(legalEntityId, templateKey) }),
-        );
+        bff.create({ headers, idempotencyKey: 'key-1', payload: createPayload(legalEntityId, templateKey) });
 
       const otherCompany = yield* create(COMPANY_B, 'blank').pipe(Effect.flip);
       const unknownCompany = yield* create(uuid(98), 'blank').pipe(Effect.flip);
@@ -622,22 +615,22 @@ it.effect(
 
 it.effect('cuts the page and counts holders only after the narrowing, so a hidden role shifts no cursor', () =>
   Effect.gen(function* narrowsBeforePaging() {
-    const { run } = fixture({
+    const { bff } = yield* fixture({
       fixtures: [B_ROLE_FIXTURE, A_ROLE_FIXTURE, A_ROLE_SECOND_FIXTURE],
       script: { companies: { [COMPANY_A]: { [DETAIL]: 'allow', [LIST]: 'allow' } } },
     });
     // B's role sorts FIRST by name, so an un-narrowed page of two would have carried it.
-    const first = yield* run((bff) => bff.list(headers, listPayload({ limit: 2 })));
+    const first = yield* bff.list(headers, listPayload({ limit: 2 }));
     expect(sorted(listKeys(first))).toEqual(sorted([A_ROLE, A_ROLE_SECOND]));
     expect(first.nextCursor).toBeNull();
     expect(first.items.every(({ holderCount }) => holderCount === 1)).toBe(true);
     expect(first.items.some(({ name }) => name === B_ROLE_FIXTURE.name)).toBe(false);
 
     // One role per page: the cursor counts the narrowed list, never the tenant's whole role set.
-    const page = yield* run((bff) => bff.list(headers, listPayload({ limit: 1 })));
+    const page = yield* bff.list(headers, listPayload({ limit: 1 }));
     expect(page.items).toHaveLength(1);
     expect(page.nextCursor).toBe('1');
-    const next = yield* run((bff) => bff.list(headers, listPayload({ cursor: '1', limit: 1 })));
+    const next = yield* bff.list(headers, listPayload({ cursor: '1', limit: 1 }));
     expect(next.items).toHaveLength(1);
     expect(next.nextCursor).toBeNull();
     expect(sorted([...listKeys(page), ...listKeys(next)])).toEqual(sorted([A_ROLE, A_ROLE_SECOND]));
@@ -647,8 +640,8 @@ it.effect('cuts the page and counts holders only after the narrowing, so a hidde
 it.effect('answers save and create availability each by its own declaration', () =>
   Effect.gen(function* separateWriteAvailability() {
     // A manager who may edit existing roles but not create new ones keeps a working editor.
-    const { run } = fixture({ script: { tenant: { [SAVE]: 'allow', [TEMPLATES]: 'owner' } } });
-    const response = yield* run((bff) => bff.templates(headers, templatesPayload()));
+    const { bff } = yield* fixture({ script: { tenant: { [SAVE]: 'allow', [TEMPLATES]: 'owner' } } });
+    const response = yield* bff.templates(headers, templatesPayload());
     expect(response.saveAvailable).toBe(true);
     expect(response.saveUnavailableReason).toBeUndefined();
     expect(response.createAvailable).toBe(false);
@@ -658,10 +651,10 @@ it.effect('answers save and create availability each by its own declaration', ()
 
 it.effect('offers only the readable roles as copy templates, and keeps the writes closed (O88)', () =>
   Effect.gen(function* narrowsTemplates() {
-    const { run } = fixture({
+    const { bff } = yield* fixture({
       script: { companies: { [COMPANY_A]: { [DETAIL]: 'allow', [LIST]: 'allow', [TEMPLATES]: 'allow' } } },
     });
-    const response = yield* run((bff) => bff.templates(headers, templatesPayload()));
+    const response = yield* bff.templates(headers, templatesPayload());
     const sources = response.templates.map(({ source }) => source);
     expect(sources).toContain('blank');
     // "Plný přístup" is every capability of the release, so a company's administrator is not offered it.
@@ -685,29 +678,29 @@ it.effect('offers only the readable roles as copy templates, and keeps the write
 it.effect('asks each operation its own declaration, so a bounded delegation reaches only what it names', () =>
   Effect.gen(function* perOperationDeclaration() {
     // A delegated manager whose envelope names the list and nothing else of this editor.
-    const { run } = fixture({ script: { companies: { [COMPANY_A]: { [LIST]: 'allow' } } } });
-    const listed = yield* run((bff) => bff.list(headers, listPayload()));
+    const { bff } = yield* fixture({ script: { companies: { [COMPANY_A]: { [LIST]: 'allow' } } } });
+    const listed = yield* bff.list(headers, listPayload());
     expect(sorted(listKeys(listed))).toEqual(sorted([A_ROLE, A_ROLE_SECOND]));
 
-    const detail = yield* run((bff) => bff.detail(headers, detailPayload(A_ROLE))).pipe(Effect.flip);
+    const detail = yield* bff.detail(headers, detailPayload(A_ROLE)).pipe(Effect.flip);
     expect(detail.status).toBe(403);
-    const templates = yield* run((bff) => bff.templates(headers, templatesPayload())).pipe(Effect.flip);
+    const templates = yield* bff.templates(headers, templatesPayload()).pipe(Effect.flip);
     expect(templates.status).toBe(403);
   }),
 );
 
 it.effect('refuses a caller whose authority covers no role at all, and never answers an empty page', () =>
   Effect.gen(function* refusesWithoutAuthority() {
-    const { run } = fixture();
-    const listed = yield* run((bff) => bff.list(headers, listPayload())).pipe(Effect.flip);
+    const { bff } = yield* fixture();
+    const listed = yield* bff.list(headers, listPayload()).pipe(Effect.flip);
     expect(listed.status).toBe(403);
-    const detail = yield* run((bff) => bff.detail(headers, detailPayload(A_ROLE))).pipe(Effect.flip);
+    const detail = yield* bff.detail(headers, detailPayload(A_ROLE)).pipe(Effect.flip);
     expect(detail.status).toBe(403);
-    const templates = yield* run((bff) => bff.templates(headers, templatesPayload())).pipe(Effect.flip);
+    const templates = yield* bff.templates(headers, templatesPayload()).pipe(Effect.flip);
     expect(templates.status).toBe(403);
 
-    const anonymous = yield* fixture({ session: 'anonymous' })
-      .run((bff) => bff.list(headers, listPayload()))
+    const anonymous = yield* (yield* fixture({ session: 'anonymous' })).bff
+      .list(headers, listPayload())
       .pipe(Effect.flip);
     expect(anonymous.status).toBe(401);
   }),
@@ -715,26 +708,26 @@ it.effect('refuses a caller whose authority covers no role at all, and never ans
 
 it.effect('answers 503 — never a denial or a shorter list — when a required authority read is unavailable', () =>
   Effect.gen(function* unavailableStaysRetryable() {
-    const tenantUnavailable = yield* fixture({ script: { tenant: { [LIST]: 'unavailable' } } })
-      .run((bff) => bff.list(headers, listPayload()))
+    const tenantUnavailable = yield* (yield* fixture({ script: { tenant: { [LIST]: 'unavailable' } } })).bff
+      .list(headers, listPayload())
       .pipe(Effect.flip);
     expect(tenantUnavailable.status).toBe(503);
 
     // The company question is the one that fails: the read must not silently drop that company.
-    const companyUnavailable = yield* fixture({
+    const companyUnavailable = yield* (yield* fixture({
       script: { companies: { [COMPANY_A]: { [LIST]: 'unavailable' }, [COMPANY_B]: { [LIST]: 'allow' } } },
-    })
-      .run((bff) => bff.list(headers, listPayload()))
+    })).bff
+      .list(headers, listPayload())
       .pipe(Effect.flip);
     expect(companyUnavailable.status).toBe(503);
 
-    const detailUnavailable = yield* fixture({ script: { tenant: { [DETAIL]: 'unavailable' } } })
-      .run((bff) => bff.detail(headers, detailPayload(A_ROLE)))
+    const detailUnavailable = yield* (yield* fixture({ script: { tenant: { [DETAIL]: 'unavailable' } } })).bff
+      .detail(headers, detailPayload(A_ROLE))
       .pipe(Effect.flip);
     expect(detailUnavailable.status).toBe(503);
 
-    const templatesUnavailable = yield* fixture({ script: { tenant: { [TEMPLATES]: 'unavailable' } } })
-      .run((bff) => bff.templates(headers, templatesPayload()))
+    const templatesUnavailable = yield* (yield* fixture({ script: { tenant: { [TEMPLATES]: 'unavailable' } } })).bff
+      .templates(headers, templatesPayload())
       .pipe(Effect.flip);
     expect(templatesUnavailable.status).toBe(503);
   }),
@@ -751,8 +744,8 @@ it.effect('cannot be widened by a browser that names a company the wire contract
     expect('scope' in forged).toBe(false);
     expect('legalEntityId' in forged).toBe(false);
 
-    const { asked, run } = fixture({ script: { companies: { [COMPANY_A]: { [LIST]: 'allow' } } } });
-    const listed = yield* run((bff) => bff.list(headers, forged));
+    const { asked, bff } = yield* fixture({ script: { companies: { [COMPANY_A]: { [LIST]: 'allow' } } } });
+    const listed = yield* bff.list(headers, forged);
     expect(sorted(listKeys(listed))).toEqual(sorted([A_ROLE, A_ROLE_SECOND]));
     // The companies asked about are the tenant's own, never a value a caller supplied.
     expect(

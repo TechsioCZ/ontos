@@ -656,8 +656,8 @@ const crypto = Layer.mergeAll(Aead.layerWebCrypto, Mac.layerWebCrypto).pipe(
   ),
 );
 
-describe('Scoped Content cursors (#2231)', () => {
-  it.effect('opens a cursor only for the scope, Channel and Storefront it was answered for', () =>
+it.layer(crypto)('Scoped Content cursors (#2231)', (suite) => {
+  suite.effect('opens a cursor only for the scope, Channel and Storefront it was answered for', () =>
     Effect.gen(function* scoped() {
       const key = yield* Aead.key(Aead.aes256Gcm, new Uint8Array(32).fill(7));
       const sealed = yield* sealContentCursor(key, binding, cursorPosition);
@@ -670,40 +670,42 @@ describe('Scoped Content cursors (#2231)', () => {
       ]) {
         expect(yield* openContentCursor(key, other, sealed).pipe(Effect.flip)).toBeInstanceOf(ContentCursorRefused);
       }
-    }).pipe(Effect.provide(crypto)),
+    }),
   );
 
-  it.effect('opens a Tenant cursor under the associated data used before scopes, and refuses it to a scoped read', () =>
-    Effect.gen(function* legacy() {
-      const key = yield* Aead.key(Aead.aes256Gcm, new Uint8Array(32).fill(7));
-      const aead = yield* Aead.Aead;
-      // The frozen v1's associated data, exactly as it was: seven members, no scope, no Channel.
-      const aad = new TextEncoder().encode(
-        JSON.stringify([
-          'ontos.storefront.content-cursor.v1',
-          client.tenantId,
-          'shop-a',
-          client.sellingLegalEntityId,
-          'cs-CZ',
-          '',
-          '',
-        ]),
-      );
-      const nonce = new Uint8Array(12).fill(5);
-      const plaintext = new TextEncoder().encode(JSON.stringify({ expiresAt: 3_600_000, ...cursorPosition }));
-      const encrypted = yield* aead.encrypt(key, plaintext, { aad, nonce });
-      const bytes = new Uint8Array(nonce.length + encrypted.length);
-      bytes.set(nonce);
-      bytes.set(encrypted, nonce.length);
-      const old = Buffer.from(bytes).toString('base64url');
-      expect(yield* openContentCursor(key, tenantBinding, old)).toStrictEqual(cursorPosition);
-      expect(yield* openContentCursor(key, binding, old).pipe(Effect.flip)).toBeInstanceOf(ContentCursorRefused);
-    }).pipe(Effect.provide(crypto)),
+  suite.effect(
+    'opens a Tenant cursor under the associated data used before scopes, and refuses it to a scoped read',
+    () =>
+      Effect.gen(function* legacy() {
+        const key = yield* Aead.key(Aead.aes256Gcm, new Uint8Array(32).fill(7));
+        const aead = yield* Aead.Aead;
+        // The frozen v1's associated data, exactly as it was: seven members, no scope, no Channel.
+        const aad = new TextEncoder().encode(
+          JSON.stringify([
+            'ontos.storefront.content-cursor.v1',
+            client.tenantId,
+            'shop-a',
+            client.sellingLegalEntityId,
+            'cs-CZ',
+            '',
+            '',
+          ]),
+        );
+        const nonce = new Uint8Array(12).fill(5);
+        const plaintext = new TextEncoder().encode(JSON.stringify({ expiresAt: 3_600_000, ...cursorPosition }));
+        const encrypted = yield* aead.encrypt(key, plaintext, { aad, nonce });
+        const bytes = new Uint8Array(nonce.length + encrypted.length);
+        bytes.set(nonce);
+        bytes.set(encrypted, nonce.length);
+        const old = Buffer.from(bytes).toString('base64url');
+        expect(yield* openContentCursor(key, tenantBinding, old)).toStrictEqual(cursorPosition);
+        expect(yield* openContentCursor(key, binding, old).pipe(Effect.flip)).toBeInstanceOf(ContentCursorRefused);
+      }),
   );
 });
 
-describe('Scoped Content change positions (#2231, #2230 R8)', () => {
-  it.effect(
+it.layer(crypto)('Scoped Content change positions (#2231, #2230 R8)', (suite) => {
+  suite.effect(
     'hands a position out for one Storefront and refuses it to another application, Tenant, scope or Channel',
     () =>
       Effect.gen(function* bound() {
@@ -726,10 +728,10 @@ describe('Scoped Content change positions (#2231, #2230 R8)', () => {
         expect(yield* openContentPosition(key, binding, sealed + 1).pipe(Effect.flip)).toBeInstanceOf(
           ContentPositionRefused,
         );
-      }).pipe(Effect.provide(crypto)),
+      }),
   );
 
-  it.effect('leaves the Tenant position a plain number and treats 0 as the start of any feed', () =>
+  suite.effect('leaves the Tenant position a plain number and treats 0 as the start of any feed', () =>
     Effect.gen(function* tenant() {
       const key = yield* contentPositionKey;
       expect(yield* sealContentPosition(key, tenantBinding, 42)).toBe(42);
@@ -738,10 +740,10 @@ describe('Scoped Content change positions (#2231, #2230 R8)', () => {
       expect(yield* openContentPosition(key, binding, yield* sealContentPosition(key, binding, 0))).toBe(0);
       // A scoped feed with no change yet states 0, as a Tenant feed does: "nothing yet" stays recognisable.
       expect(yield* sealContentPosition(key, binding, 0)).toBe(0);
-    }).pipe(Effect.provide(crypto)),
+    }),
   );
 
-  it.effect('refuses a counter whose scoped form would not be a safe integer, and a position beyond it', () =>
+  suite.effect('refuses a counter whose scoped form would not be a safe integer, and a position beyond it', () =>
     Effect.gen(function* overflow() {
       const key = yield* contentPositionKey;
       expect(yield* sealContentPosition(key, binding, 2 ** 40).pipe(Effect.flip)).toBeInstanceOf(
@@ -750,7 +752,7 @@ describe('Scoped Content change positions (#2231, #2230 R8)', () => {
       expect(yield* openContentPosition(key, binding, Number.MAX_SAFE_INTEGER).pipe(Effect.flip)).toBeInstanceOf(
         ContentPositionRefused,
       );
-    }).pipe(Effect.provide(crypto)),
+    }),
   );
 });
 

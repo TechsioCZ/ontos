@@ -505,393 +505,399 @@ const expectCommittedEvidence = (
   expect(snapshot.outboxMessages).toHaveLength(1);
 };
 
-it.effect('successful Purchasing Approval Actions commit audit, metadata-only access, and events', () =>
-  Effect.gen(function* verifyApprovalActionEvidence() {
-    const createProposalPayload: CreatePurchaseProposalRevisionPayload = {
-      idempotencyKey: 'proposal-idempotency-1',
-      proposal,
-      verifiedEvidence: {
-        buyerPermission: 'ALLOWED',
-        profileState: 'ACTIVE',
-        proposalCurrent: true,
-        sourceRevisions: [
-          { revision: '1', source: 'counterparty-policy' },
-          { revision: '1', source: 'customer-commerce-policy' },
-          { revision: '1', source: 'principal-override' },
-          { revision: '1', source: 'purchase-proposal' },
-          { revision: '1', source: 'purchasing-profile' },
-          { revision: '1', source: 'storefront-context' },
-        ],
-      },
-    };
-    const proposalResult: CreatePurchaseProposalRevisionResult = {
-      outcome: 'CREATED',
-      proposal,
-    };
-    const proposalCollector = createActionCollector(
-      createPurchaseProposalRevisionAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      createPurchaseProposalRevisionAction.descriptor.accessEvidencePolicy,
-      createPurchaseProposalRevisionAction.descriptor.auditEvidenceSchema,
-    );
-    yield* getActionHandler(createPurchaseProposalRevisionAction)(
-      createProposalPayload,
-      contextFor(
-        proposalCollector,
-        makeWorkflow({ createProposal: () => Effect.succeed(proposalResult) }),
-        'proposal-action-1',
-      ),
-    );
-    expectCommittedEvidence(proposalCollector.snapshot(), ['proposal-1', 'profile-1', 'counterparty-1']);
-
-    const hierarchyPayload: CreateApprovalHierarchyPayload = {
-      hierarchy,
-      idempotencyKey: 'hierarchy-idempotency-1',
-    };
-    const hierarchyResult: CreateApprovalHierarchyResult = {
-      hierarchy,
-      outcome: 'CREATED',
-    };
-    const hierarchyCollector = createActionCollector(
-      createApprovalHierarchyAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      createApprovalHierarchyAction.descriptor.accessEvidencePolicy,
-      createApprovalHierarchyAction.descriptor.auditEvidenceSchema,
-    );
-    yield* getActionHandler(createApprovalHierarchyAction)(
-      hierarchyPayload,
-      contextFor(
-        hierarchyCollector,
-        makeWorkflow({ createHierarchy: () => Effect.succeed(hierarchyResult) }),
-        'hierarchy-action-1',
-      ),
-    );
-    expectCommittedEvidence(hierarchyCollector.snapshot(), ['hierarchy-1', 'counterparty-1']);
-
-    const submitPayload: SubmitPurchaseApprovalRequestPayload = {
-      counterpartyRef,
-      idempotencyKey: 'submit-idempotency-1',
-      proposalRevision: proposal.revision,
-      proposalRevisionRef: proposal.proposalRevisionRef,
-      requestExpiresAt: expiresAt,
-      storefrontId,
-    };
-    const submitResult: SubmitPurchaseApprovalRequestResult = {
-      outcome: 'SUBMITTED',
-      request,
-    };
-    const submitCollector = createActionCollector(
-      submitPurchaseApprovalRequestAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      submitPurchaseApprovalRequestAction.descriptor.accessEvidencePolicy,
-      submitPurchaseApprovalRequestAction.descriptor.auditEvidenceSchema,
-    );
-    yield* getActionHandler(submitPurchaseApprovalRequestAction)(
-      submitPayload,
-      contextFor(
-        submitCollector,
-        makeWorkflow({ submitRequest: () => Effect.succeed(submitResult) }),
-        'submit-action-1',
-      ),
-    );
-    expectCommittedEvidence(submitCollector.snapshot(), [
-      'request-1',
-      'proposal-1',
-      'route-1',
-      'hierarchy-1',
-      'profile-1',
-      'counterparty-1',
-    ]);
-
-    const decidePayload: DecidePurchaseApprovalRequestPayload = {
-      actor: principal(approverId),
-      counterpartyRef,
-      decidedAt: at,
-      decision: 'APPROVE',
-      expectedRequestRevision: 1,
-      idempotencyKey: 'decision-idempotency-1',
-      proposalRevisionRef: proposal.proposalRevisionRef,
-      reason: null,
-      requestRef: request.requestRef,
-      storefrontId,
-    };
-    const decideResult: DecidePurchaseApprovalRequestResult = {
-      decision,
-      outcome: 'DECISION_RECORDED',
-      request: {
-        ...request,
-        lastDecisionRef: decision.decisionRef,
-        requestRevision: 2,
-        status: 'APPROVED',
-      },
-    };
-    const decideCollector = createActionCollector(
-      decidePurchaseApprovalRequestAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      decidePurchaseApprovalRequestAction.descriptor.accessEvidencePolicy,
-      decidePurchaseApprovalRequestAction.descriptor.auditEvidenceSchema,
-    );
-    yield* getActionHandler(decidePurchaseApprovalRequestAction)(
-      decidePayload,
-      contextFor(decideCollector, makeWorkflow({ decide: () => Effect.succeed(decideResult) }), 'decide-action-1'),
-    );
-    expectCommittedEvidence(decideCollector.snapshot(), [
-      'request-1',
-      'proposal-1',
-      'route-1',
-      'hierarchy-1',
-      'decision-1',
-      'profile-1',
-      'counterparty-1',
-    ]);
-
-    const reroutePayload: ReroutePurchaseApprovalRequestPayload = {
-      counterpartyRef,
-      expectedRequestRevision: 1,
-      idempotencyKey: 'reroute-idempotency-1',
-      reason: 'Policy changed',
-      requestRef: request.requestRef,
-      reroutedAt: at,
-      storefrontId,
-    };
-    const rerouteResult: ReroutePurchaseApprovalRequestResult = {
-      outcome: 'REROUTED',
-      request,
-      route,
-    };
-    const rerouteCollector = createActionCollector(
-      reroutePurchaseApprovalRequestAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      reroutePurchaseApprovalRequestAction.descriptor.accessEvidencePolicy,
-      reroutePurchaseApprovalRequestAction.descriptor.auditEvidenceSchema,
-    );
-    yield* getActionHandler(reroutePurchaseApprovalRequestAction)(
-      reroutePayload,
-      contextFor(rerouteCollector, makeWorkflow({ reroute: () => Effect.succeed(rerouteResult) }), 'reroute-action-1'),
-    );
-    expectCommittedEvidence(rerouteCollector.snapshot(), [
-      'request-1',
-      'proposal-1',
-      'route-1',
-      'hierarchy-1',
-      'profile-1',
-      'counterparty-1',
-    ]);
-
-    const revalidatePayload: RevalidatePurchaseApprovalPayload = {
-      buyerPermission: 'ALLOWED',
-      checkedAt: at,
-      commitmentCorrelationId: 'commitment-1',
-      counterpartyRef,
-      decisionBundleHash: decision.decisionBundleHash,
-      decisionBundleVersion: decision.decisionBundleVersion,
-      decisionRef: decision.decisionRef,
-      expectedProposalHash: proposal.canonicalHash,
-      hierarchyRef: hierarchy.hierarchyRef,
-      idempotencyKey: 'revalidate-idempotency-1',
-      profileState: 'ACTIVE',
-      proposalRevisionRef: proposal.proposalRevisionRef,
-      requestRef: request.requestRef,
-      routeCurrent: true,
-      routeRef: route.routeRef,
-      sourceRevisions: [{ revision: '1', source: 'purchase-proposal' }],
-      storefrontId,
-      validUntil: expiresAt,
-    };
-    const revalidateResult: RevalidatePurchaseApprovalResult = {
-      outcome: 'APPROVAL_VALID',
-      revalidation,
-    };
-    const revalidateCollector = createActionCollector(
-      revalidatePurchaseApprovalAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      revalidatePurchaseApprovalAction.descriptor.accessEvidencePolicy,
-      revalidatePurchaseApprovalAction.descriptor.auditEvidenceSchema,
-    );
-    yield* getActionHandler(revalidatePurchaseApprovalAction)(
-      revalidatePayload,
-      contextFor(
-        revalidateCollector,
-        makeWorkflow({ revalidate: () => Effect.succeed(revalidateResult) }),
-        'revalidate-action-1',
-      ),
-    );
-    expectCommittedEvidence(revalidateCollector.snapshot(), [
-      'request-1',
-      'proposal-1',
-      'route-1',
-      'hierarchy-1',
-      'revalidation-1',
-      'counterparty-1',
-    ]);
-  }).pipe(Effect.provide(unusedApprovalPreparationLayer)),
-);
-
-it.effect('does not let forged favorable submission or revalidation evidence bypass owner currentness', () =>
-  Effect.gen(function* rejectsForgedApprovalEvidence() {
-    const submitPayload: SubmitPurchaseApprovalRequestPayload = {
-      counterpartyRef,
-      idempotencyKey: 'forged-submit-idempotency',
-      proposalRevision: proposal.revision,
-      proposalRevisionRef: proposal.proposalRevisionRef,
-      requestExpiresAt: expiresAt,
-      storefrontId,
-    };
-    const revalidatePayload: RevalidatePurchaseApprovalPayload = {
-      buyerPermission: 'ALLOWED',
-      checkedAt: at,
-      commitmentCorrelationId: 'forged-commitment',
-      counterpartyRef,
-      decisionBundleHash: decision.decisionBundleHash,
-      decisionBundleVersion: decision.decisionBundleVersion,
-      decisionRef: decision.decisionRef,
-      expectedProposalHash: proposal.canonicalHash,
-      hierarchyRef: hierarchy.hierarchyRef,
-      idempotencyKey: 'forged-revalidate-idempotency',
-      profileState: 'ACTIVE',
-      proposalRevisionRef: proposal.proposalRevisionRef,
-      requestRef: request.requestRef,
-      routeCurrent: true,
-      routeRef: route.routeRef,
-      sourceRevisions: [{ revision: '1', source: 'purchase-proposal' }],
-      storefrontId,
-      validUntil: expiresAt,
-    };
-    const rejectingCurrentness: TestCurrentness = {
-      ...currentness,
-      resolveRevalidation: () =>
-        Effect.fail(
-          new PurchasingApprovalRejected({
-            code: 'CURRENT_STATE_INDETERMINATE',
-            reason: 'Current approval evidence is unavailable',
-            retryable: true,
-          }),
+it.layer(unusedApprovalPreparationLayer)((suite) => {
+  suite.effect('successful Purchasing Approval Actions commit audit, metadata-only access, and events', () =>
+    Effect.gen(function* verifyApprovalActionEvidence() {
+      const createProposalPayload: CreatePurchaseProposalRevisionPayload = {
+        idempotencyKey: 'proposal-idempotency-1',
+        proposal,
+        verifiedEvidence: {
+          buyerPermission: 'ALLOWED',
+          profileState: 'ACTIVE',
+          proposalCurrent: true,
+          sourceRevisions: [
+            { revision: '1', source: 'counterparty-policy' },
+            { revision: '1', source: 'customer-commerce-policy' },
+            { revision: '1', source: 'principal-override' },
+            { revision: '1', source: 'purchase-proposal' },
+            { revision: '1', source: 'purchasing-profile' },
+            { revision: '1', source: 'storefront-context' },
+          ],
+        },
+      };
+      const proposalResult: CreatePurchaseProposalRevisionResult = {
+        outcome: 'CREATED',
+        proposal,
+      };
+      const proposalCollector = createActionCollector(
+        createPurchaseProposalRevisionAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        createPurchaseProposalRevisionAction.descriptor.accessEvidencePolicy,
+        createPurchaseProposalRevisionAction.descriptor.auditEvidenceSchema,
+      );
+      yield* getActionHandler(createPurchaseProposalRevisionAction)(
+        createProposalPayload,
+        contextFor(
+          proposalCollector,
+          makeWorkflow({ createProposal: () => Effect.succeed(proposalResult) }),
+          'proposal-action-1',
         ),
-      resolveSubmission: () =>
-        Effect.fail(
-          new PurchasingApprovalRejected({
-            code: 'BUYER_PERMISSION_DENIED',
-            reason: 'Current buyer authorization is denied',
-            retryable: false,
-          }),
+      );
+      expectCommittedEvidence(proposalCollector.snapshot(), ['proposal-1', 'profile-1', 'counterparty-1']);
+
+      const hierarchyPayload: CreateApprovalHierarchyPayload = {
+        hierarchy,
+        idempotencyKey: 'hierarchy-idempotency-1',
+      };
+      const hierarchyResult: CreateApprovalHierarchyResult = {
+        hierarchy,
+        outcome: 'CREATED',
+      };
+      const hierarchyCollector = createActionCollector(
+        createApprovalHierarchyAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        createApprovalHierarchyAction.descriptor.accessEvidencePolicy,
+        createApprovalHierarchyAction.descriptor.auditEvidenceSchema,
+      );
+      yield* getActionHandler(createApprovalHierarchyAction)(
+        hierarchyPayload,
+        contextFor(
+          hierarchyCollector,
+          makeWorkflow({ createHierarchy: () => Effect.succeed(hierarchyResult) }),
+          'hierarchy-action-1',
         ),
-    };
-    let submitWorkflowCalls = 0;
-    let revalidateWorkflowCalls = 0;
-    const submitCollector = createActionCollector(
-      submitPurchaseApprovalRequestAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      submitPurchaseApprovalRequestAction.descriptor.accessEvidencePolicy,
-      submitPurchaseApprovalRequestAction.descriptor.auditEvidenceSchema,
-    );
-    const submitExit = yield* Effect.exit(
-      getActionHandler(submitPurchaseApprovalRequestAction)(
+      );
+      expectCommittedEvidence(hierarchyCollector.snapshot(), ['hierarchy-1', 'counterparty-1']);
+
+      const submitPayload: SubmitPurchaseApprovalRequestPayload = {
+        counterpartyRef,
+        idempotencyKey: 'submit-idempotency-1',
+        proposalRevision: proposal.revision,
+        proposalRevisionRef: proposal.proposalRevisionRef,
+        requestExpiresAt: expiresAt,
+        storefrontId,
+      };
+      const submitResult: SubmitPurchaseApprovalRequestResult = {
+        outcome: 'SUBMITTED',
+        request,
+      };
+      const submitCollector = createActionCollector(
+        submitPurchaseApprovalRequestAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        submitPurchaseApprovalRequestAction.descriptor.accessEvidencePolicy,
+        submitPurchaseApprovalRequestAction.descriptor.auditEvidenceSchema,
+      );
+      yield* getActionHandler(submitPurchaseApprovalRequestAction)(
         submitPayload,
         contextFor(
           submitCollector,
-          makeWorkflow({
-            submitRequest: () => {
-              submitWorkflowCalls += 1;
-              return Effect.die('forged submission reached the owner workflow');
-            },
-          }),
-          'forged-submit-action',
-          rejectingCurrentness,
+          makeWorkflow({ submitRequest: () => Effect.succeed(submitResult) }),
+          'submit-action-1',
         ),
-      ),
-    );
-    const revalidateCollector = createActionCollector(
-      revalidatePurchaseApprovalAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      revalidatePurchaseApprovalAction.descriptor.accessEvidencePolicy,
-      revalidatePurchaseApprovalAction.descriptor.auditEvidenceSchema,
-    );
-    const revalidateExit = yield* Effect.exit(
-      getActionHandler(revalidatePurchaseApprovalAction)(
+      );
+      expectCommittedEvidence(submitCollector.snapshot(), [
+        'request-1',
+        'proposal-1',
+        'route-1',
+        'hierarchy-1',
+        'profile-1',
+        'counterparty-1',
+      ]);
+
+      const decidePayload: DecidePurchaseApprovalRequestPayload = {
+        actor: principal(approverId),
+        counterpartyRef,
+        decidedAt: at,
+        decision: 'APPROVE',
+        expectedRequestRevision: 1,
+        idempotencyKey: 'decision-idempotency-1',
+        proposalRevisionRef: proposal.proposalRevisionRef,
+        reason: null,
+        requestRef: request.requestRef,
+        storefrontId,
+      };
+      const decideResult: DecidePurchaseApprovalRequestResult = {
+        decision,
+        outcome: 'DECISION_RECORDED',
+        request: {
+          ...request,
+          lastDecisionRef: decision.decisionRef,
+          requestRevision: 2,
+          status: 'APPROVED',
+        },
+      };
+      const decideCollector = createActionCollector(
+        decidePurchaseApprovalRequestAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        decidePurchaseApprovalRequestAction.descriptor.accessEvidencePolicy,
+        decidePurchaseApprovalRequestAction.descriptor.auditEvidenceSchema,
+      );
+      yield* getActionHandler(decidePurchaseApprovalRequestAction)(
+        decidePayload,
+        contextFor(decideCollector, makeWorkflow({ decide: () => Effect.succeed(decideResult) }), 'decide-action-1'),
+      );
+      expectCommittedEvidence(decideCollector.snapshot(), [
+        'request-1',
+        'proposal-1',
+        'route-1',
+        'hierarchy-1',
+        'decision-1',
+        'profile-1',
+        'counterparty-1',
+      ]);
+
+      const reroutePayload: ReroutePurchaseApprovalRequestPayload = {
+        counterpartyRef,
+        expectedRequestRevision: 1,
+        idempotencyKey: 'reroute-idempotency-1',
+        reason: 'Policy changed',
+        requestRef: request.requestRef,
+        reroutedAt: at,
+        storefrontId,
+      };
+      const rerouteResult: ReroutePurchaseApprovalRequestResult = {
+        outcome: 'REROUTED',
+        request,
+        route,
+      };
+      const rerouteCollector = createActionCollector(
+        reroutePurchaseApprovalRequestAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        reroutePurchaseApprovalRequestAction.descriptor.accessEvidencePolicy,
+        reroutePurchaseApprovalRequestAction.descriptor.auditEvidenceSchema,
+      );
+      yield* getActionHandler(reroutePurchaseApprovalRequestAction)(
+        reroutePayload,
+        contextFor(
+          rerouteCollector,
+          makeWorkflow({ reroute: () => Effect.succeed(rerouteResult) }),
+          'reroute-action-1',
+        ),
+      );
+      expectCommittedEvidence(rerouteCollector.snapshot(), [
+        'request-1',
+        'proposal-1',
+        'route-1',
+        'hierarchy-1',
+        'profile-1',
+        'counterparty-1',
+      ]);
+
+      const revalidatePayload: RevalidatePurchaseApprovalPayload = {
+        buyerPermission: 'ALLOWED',
+        checkedAt: at,
+        commitmentCorrelationId: 'commitment-1',
+        counterpartyRef,
+        decisionBundleHash: decision.decisionBundleHash,
+        decisionBundleVersion: decision.decisionBundleVersion,
+        decisionRef: decision.decisionRef,
+        expectedProposalHash: proposal.canonicalHash,
+        hierarchyRef: hierarchy.hierarchyRef,
+        idempotencyKey: 'revalidate-idempotency-1',
+        profileState: 'ACTIVE',
+        proposalRevisionRef: proposal.proposalRevisionRef,
+        requestRef: request.requestRef,
+        routeCurrent: true,
+        routeRef: route.routeRef,
+        sourceRevisions: [{ revision: '1', source: 'purchase-proposal' }],
+        storefrontId,
+        validUntil: expiresAt,
+      };
+      const revalidateResult: RevalidatePurchaseApprovalResult = {
+        outcome: 'APPROVAL_VALID',
+        revalidation,
+      };
+      const revalidateCollector = createActionCollector(
+        revalidatePurchaseApprovalAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        revalidatePurchaseApprovalAction.descriptor.accessEvidencePolicy,
+        revalidatePurchaseApprovalAction.descriptor.auditEvidenceSchema,
+      );
+      yield* getActionHandler(revalidatePurchaseApprovalAction)(
         revalidatePayload,
         contextFor(
           revalidateCollector,
-          makeWorkflow({
-            revalidate: () => {
-              revalidateWorkflowCalls += 1;
-              return Effect.die('forged revalidation reached the owner workflow');
-            },
-          }),
-          'forged-revalidate-action',
-          rejectingCurrentness,
+          makeWorkflow({ revalidate: () => Effect.succeed(revalidateResult) }),
+          'revalidate-action-1',
         ),
-      ),
-    );
-    expect(Exit.isFailure(submitExit)).toBe(true);
-    expect(Exit.isFailure(revalidateExit)).toBe(true);
-    expect(submitWorkflowCalls).toBe(0);
-    expect(revalidateWorkflowCalls).toBe(0);
-  }).pipe(Effect.provide(unusedApprovalPreparationLayer)),
-);
+      );
+      expectCommittedEvidence(revalidateCollector.snapshot(), [
+        'request-1',
+        'proposal-1',
+        'route-1',
+        'hierarchy-1',
+        'revalidation-1',
+        'counterparty-1',
+      ]);
+    }),
+  );
 
-it.effect('fails closed when proposal candidate currentness is not owner-configured', () =>
-  Effect.gen(function* rejectsWithoutCandidateOwner() {
-    const { loadCandidateCurrent: _loadCandidateCurrent, ...currentnessWithoutCandidate } = currentness;
-    const payload: CreatePurchaseProposalRevisionPayload = {
-      idempotencyKey: 'candidate-owner-missing',
-      proposal,
-      verifiedEvidence: {
+  suite.effect('does not let forged favorable submission or revalidation evidence bypass owner currentness', () =>
+    Effect.gen(function* rejectsForgedApprovalEvidence() {
+      const submitPayload: SubmitPurchaseApprovalRequestPayload = {
+        counterpartyRef,
+        idempotencyKey: 'forged-submit-idempotency',
+        proposalRevision: proposal.revision,
+        proposalRevisionRef: proposal.proposalRevisionRef,
+        requestExpiresAt: expiresAt,
+        storefrontId,
+      };
+      const revalidatePayload: RevalidatePurchaseApprovalPayload = {
         buyerPermission: 'ALLOWED',
+        checkedAt: at,
+        commitmentCorrelationId: 'forged-commitment',
+        counterpartyRef,
+        decisionBundleHash: decision.decisionBundleHash,
+        decisionBundleVersion: decision.decisionBundleVersion,
+        decisionRef: decision.decisionRef,
+        expectedProposalHash: proposal.canonicalHash,
+        hierarchyRef: hierarchy.hierarchyRef,
+        idempotencyKey: 'forged-revalidate-idempotency',
         profileState: 'ACTIVE',
-        proposalCurrent: true,
-        sourceRevisions: [
-          { revision: '1', source: 'counterparty-policy' },
-          { revision: '1', source: 'customer-commerce-policy' },
-          { revision: '1', source: 'principal-override' },
-          { revision: '1', source: 'purchase-proposal' },
-          { revision: '1', source: 'purchasing-profile' },
-          { revision: '1', source: 'storefront-context' },
-        ],
-      },
-    };
-    let workflowCalls = 0;
-    const collector = createActionCollector(
-      createPurchaseProposalRevisionAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      createPurchaseProposalRevisionAction.descriptor.accessEvidencePolicy,
-      createPurchaseProposalRevisionAction.descriptor.auditEvidenceSchema,
-    );
-    const failure = yield* Effect.flip(
-      getActionHandler(createPurchaseProposalRevisionAction)(
-        payload,
-        contextFor(
-          collector,
-          makeWorkflow({
-            createProposal: () => {
-              workflowCalls += 1;
-              return Effect.die('caller evidence reached the owner workflow');
-            },
-          }),
-          'candidate-owner-missing-action',
-          currentnessWithoutCandidate,
+        proposalRevisionRef: proposal.proposalRevisionRef,
+        requestRef: request.requestRef,
+        routeCurrent: true,
+        routeRef: route.routeRef,
+        sourceRevisions: [{ revision: '1', source: 'purchase-proposal' }],
+        storefrontId,
+        validUntil: expiresAt,
+      };
+      const rejectingCurrentness: TestCurrentness = {
+        ...currentness,
+        resolveRevalidation: () =>
+          Effect.fail(
+            new PurchasingApprovalRejected({
+              code: 'CURRENT_STATE_INDETERMINATE',
+              reason: 'Current approval evidence is unavailable',
+              retryable: true,
+            }),
+          ),
+        resolveSubmission: () =>
+          Effect.fail(
+            new PurchasingApprovalRejected({
+              code: 'BUYER_PERMISSION_DENIED',
+              reason: 'Current buyer authorization is denied',
+              retryable: false,
+            }),
+          ),
+      };
+      let submitWorkflowCalls = 0;
+      let revalidateWorkflowCalls = 0;
+      const submitCollector = createActionCollector(
+        submitPurchaseApprovalRequestAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        submitPurchaseApprovalRequestAction.descriptor.accessEvidencePolicy,
+        submitPurchaseApprovalRequestAction.descriptor.auditEvidenceSchema,
+      );
+      const submitExit = yield* Effect.exit(
+        getActionHandler(submitPurchaseApprovalRequestAction)(
+          submitPayload,
+          contextFor(
+            submitCollector,
+            makeWorkflow({
+              submitRequest: () => {
+                submitWorkflowCalls += 1;
+                return Effect.die('forged submission reached the owner workflow');
+              },
+            }),
+            'forged-submit-action',
+            rejectingCurrentness,
+          ),
         ),
-      ),
-    );
-    expect(Predicate.isTagged(failure, 'PurchasingApprovalRejected')).toBe(true);
-    expect(failure).toMatchObject({
-      code: 'CURRENT_STATE_INDETERMINATE',
-      retryable: true,
-    });
-    expect(workflowCalls).toBe(0);
-    expect(collector.snapshot().dataAccessEvents).toHaveLength(0);
-    expect(collector.snapshot().auditEvidence).toEqual({});
-  }).pipe(Effect.provide(unusedApprovalPreparationLayer)),
-);
+      );
+      const revalidateCollector = createActionCollector(
+        revalidatePurchaseApprovalAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        revalidatePurchaseApprovalAction.descriptor.accessEvidencePolicy,
+        revalidatePurchaseApprovalAction.descriptor.auditEvidenceSchema,
+      );
+      const revalidateExit = yield* Effect.exit(
+        getActionHandler(revalidatePurchaseApprovalAction)(
+          revalidatePayload,
+          contextFor(
+            revalidateCollector,
+            makeWorkflow({
+              revalidate: () => {
+                revalidateWorkflowCalls += 1;
+                return Effect.die('forged revalidation reached the owner workflow');
+              },
+            }),
+            'forged-revalidate-action',
+            rejectingCurrentness,
+          ),
+        ),
+      );
+      expect(Exit.isFailure(submitExit)).toBe(true);
+      expect(Exit.isFailure(revalidateExit)).toBe(true);
+      expect(submitWorkflowCalls).toBe(0);
+      expect(revalidateWorkflowCalls).toBe(0);
+    }),
+  );
+
+  suite.effect('fails closed when proposal candidate currentness is not owner-configured', () =>
+    Effect.gen(function* rejectsWithoutCandidateOwner() {
+      const { loadCandidateCurrent: _loadCandidateCurrent, ...currentnessWithoutCandidate } = currentness;
+      const payload: CreatePurchaseProposalRevisionPayload = {
+        idempotencyKey: 'candidate-owner-missing',
+        proposal,
+        verifiedEvidence: {
+          buyerPermission: 'ALLOWED',
+          profileState: 'ACTIVE',
+          proposalCurrent: true,
+          sourceRevisions: [
+            { revision: '1', source: 'counterparty-policy' },
+            { revision: '1', source: 'customer-commerce-policy' },
+            { revision: '1', source: 'principal-override' },
+            { revision: '1', source: 'purchase-proposal' },
+            { revision: '1', source: 'purchasing-profile' },
+            { revision: '1', source: 'storefront-context' },
+          ],
+        },
+      };
+      let workflowCalls = 0;
+      const collector = createActionCollector(
+        createPurchaseProposalRevisionAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        createPurchaseProposalRevisionAction.descriptor.accessEvidencePolicy,
+        createPurchaseProposalRevisionAction.descriptor.auditEvidenceSchema,
+      );
+      const failure = yield* Effect.flip(
+        getActionHandler(createPurchaseProposalRevisionAction)(
+          payload,
+          contextFor(
+            collector,
+            makeWorkflow({
+              createProposal: () => {
+                workflowCalls += 1;
+                return Effect.die('caller evidence reached the owner workflow');
+              },
+            }),
+            'candidate-owner-missing-action',
+            currentnessWithoutCandidate,
+          ),
+        ),
+      );
+      expect(Predicate.isTagged(failure, 'PurchasingApprovalRejected')).toBe(true);
+      expect(failure).toMatchObject({
+        code: 'CURRENT_STATE_INDETERMINATE',
+        retryable: true,
+      });
+      expect(workflowCalls).toBe(0);
+      expect(collector.snapshot().dataAccessEvents).toHaveLength(0);
+      expect(collector.snapshot().auditEvidence).toEqual({});
+    }),
+  );
+});
 
 it.effect('consumes the exact Order commit once and keeps replay idempotent', () =>
   Effect.gen(function* verifyConsumeActionEvidence() {
-    const orderRef = Schema.decodeUnknownSync(OrderResourceRefSchema)({
+    const orderRef = yield* Schema.decodeUnknownEffect(OrderResourceRefSchema)({
       moduleId: 'commerce.order',
       resourceId: 'order-1',
       resourceType: 'commerce.order.order',
       tenantId,
     });
-    const approvedRoute = Schema.decodeUnknownSync(ApprovalRouteSchema)({
+    const approvedRoute = yield* Schema.decodeUnknownEffect(ApprovalRouteSchema)({
       ...routeEncoded,
       currentLevelOrder: 1,
       levels: [
@@ -903,7 +909,7 @@ it.effect('consumes the exact Order commit once and keeps replay idempotent', ()
       ],
       status: 'APPROVED',
     });
-    const consumedRequest = Schema.decodeUnknownSync(PurchaseApprovalRequestSchema)({
+    const consumedRequest = yield* Schema.decodeUnknownEffect(PurchaseApprovalRequestSchema)({
       committedOrderRef: orderRef,
       consumedAt: atText,
       consumptionCommitmentId: 'commitment-1',
@@ -915,7 +921,7 @@ it.effect('consumes the exact Order commit once and keeps replay idempotent', ()
       proposal: { ...proposalEncoded, state: 'CONSUMED' },
       requestRef: request.requestRef,
       requestRevision: request.requestRevision + 1,
-      route: Schema.encodeSync(ApprovalRouteSchema)(approvedRoute),
+      route: yield* Schema.encodeEffect(ApprovalRouteSchema)(approvedRoute),
       status: 'CONSUMED',
       submittedAt: atText,
     });
@@ -1058,281 +1064,8 @@ it.effect('consumes the exact Order commit once and keeps replay idempotent', ()
 it.effect(
   'all seven registered Approval targets fail closed at the one gate for a trusted, missing or foreign Storefront',
   () =>
-    Effect.gen(function* verifyRegisteredApprovalTargets() {
-      const common = { counterpartyRef, idempotencyKey: 'target-boundary', storefrontId };
-      const sourceRevisions = [
-        'counterparty-policy',
-        'customer-commerce-policy',
-        'principal-override',
-        'purchase-proposal',
-        'purchasing-profile',
-        'storefront-context',
-      ].map((source) => ({ revision: '1', source }));
-      const cases = [
-        (
-          runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
-          principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
-        ) =>
-          Effect.gen(function* runRegisteredTarget() {
-            const payload = yield* Schema.encodeUnknownEffect(
-              createPurchaseProposalRevisionAction.descriptor.payloadSchema,
-            )({
-              idempotencyKey: 'target-boundary',
-              proposal,
-              verifiedEvidence: {
-                buyerPermission: 'ALLOWED',
-                profileState: 'ACTIVE',
-                proposalCurrent: true,
-                sourceRevisions,
-              },
-            });
-            return yield* runtime
-              .runAction({
-                payload,
-                principal: principalContext,
-                registration: createPurchaseProposalRevisionAction,
-                transport: {
-                  correlationId: 'target-boundary',
-                  idempotencyKey: 'target-boundary',
-                  targetModuleKey: 'commerce.customer-context',
-                },
-              })
-              .pipe(Effect.asVoid, Effect.result);
-          }),
-        (
-          runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
-          principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
-        ) =>
-          Effect.gen(function* runRegisteredTarget() {
-            const payload = yield* Schema.encodeUnknownEffect(createApprovalHierarchyAction.descriptor.payloadSchema)({
-              hierarchy,
-              idempotencyKey: 'target-boundary',
-            });
-            return yield* runtime
-              .runAction({
-                payload,
-                principal: principalContext,
-                registration: createApprovalHierarchyAction,
-                transport: {
-                  correlationId: 'target-boundary',
-                  idempotencyKey: 'target-boundary',
-                  targetModuleKey: 'commerce.customer-context',
-                },
-              })
-              .pipe(Effect.asVoid, Effect.result);
-          }),
-        (
-          runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
-          principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
-        ) =>
-          Effect.gen(function* runRegisteredTarget() {
-            const payload = yield* Schema.encodeUnknownEffect(
-              submitPurchaseApprovalRequestAction.descriptor.payloadSchema,
-            )({
-              ...common,
-              proposalRevision: proposal.revision,
-              proposalRevisionRef: proposal.proposalRevisionRef,
-              requestExpiresAt: expiresAt,
-            });
-            return yield* runtime
-              .runAction({
-                payload,
-                principal: principalContext,
-                registration: submitPurchaseApprovalRequestAction,
-                transport: {
-                  correlationId: 'target-boundary',
-                  idempotencyKey: 'target-boundary',
-                  targetModuleKey: 'commerce.customer-context',
-                },
-              })
-              .pipe(Effect.asVoid, Effect.result);
-          }),
-        (
-          runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
-          principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
-        ) =>
-          Effect.gen(function* runRegisteredTarget() {
-            const payload = yield* Schema.encodeUnknownEffect(
-              decidePurchaseApprovalRequestAction.descriptor.payloadSchema,
-            )({
-              ...common,
-              actor: principal(approverId),
-              decidedAt: at,
-              decision: 'APPROVE',
-              expectedRequestRevision: 1,
-              proposalRevisionRef: proposal.proposalRevisionRef,
-              reason: null,
-              requestRef: request.requestRef,
-            });
-            return yield* runtime
-              .runAction({
-                payload,
-                principal: principalContext,
-                registration: decidePurchaseApprovalRequestAction,
-                transport: {
-                  correlationId: 'target-boundary',
-                  idempotencyKey: 'target-boundary',
-                  targetModuleKey: 'commerce.customer-context',
-                },
-              })
-              .pipe(Effect.asVoid, Effect.result);
-          }),
-        (
-          runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
-          principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
-        ) =>
-          Effect.gen(function* runRegisteredTarget() {
-            const payload = yield* Schema.encodeUnknownEffect(
-              reroutePurchaseApprovalRequestAction.descriptor.payloadSchema,
-            )({
-              ...common,
-              expectedRequestRevision: 1,
-              reason: 'Policy changed',
-              requestRef: request.requestRef,
-              reroutedAt: at,
-            });
-            return yield* runtime
-              .runAction({
-                payload,
-                principal: principalContext,
-                registration: reroutePurchaseApprovalRequestAction,
-                transport: {
-                  correlationId: 'target-boundary',
-                  idempotencyKey: 'target-boundary',
-                  targetModuleKey: 'commerce.customer-context',
-                },
-              })
-              .pipe(Effect.asVoid, Effect.result);
-          }),
-        (
-          runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
-          principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
-        ) =>
-          Effect.gen(function* runRegisteredTarget() {
-            const payload = yield* Schema.encodeUnknownEffect(
-              revalidatePurchaseApprovalAction.descriptor.payloadSchema,
-            )({
-              ...common,
-              buyerPermission: 'ALLOWED',
-              checkedAt: at,
-              commitmentCorrelationId: 'commitment-1',
-              decisionBundleHash: decision.decisionBundleHash,
-              decisionBundleVersion: decision.decisionBundleVersion,
-              decisionRef: decision.decisionRef,
-              expectedProposalHash: proposal.canonicalHash,
-              hierarchyRef: hierarchy.hierarchyRef,
-              profileState: 'ACTIVE',
-              proposalRevisionRef: proposal.proposalRevisionRef,
-              requestRef: request.requestRef,
-              routeCurrent: true,
-              routeRef: route.routeRef,
-              sourceRevisions: [{ revision: '1', source: 'purchase-proposal' }],
-              validUntil: expiresAt,
-            });
-            return yield* runtime
-              .runAction({
-                payload,
-                principal: principalContext,
-                registration: revalidatePurchaseApprovalAction,
-                transport: {
-                  correlationId: 'target-boundary',
-                  idempotencyKey: 'target-boundary',
-                  targetModuleKey: 'commerce.customer-context',
-                },
-              })
-              .pipe(Effect.asVoid, Effect.result);
-          }),
-        (
-          runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
-          principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
-        ) =>
-          Effect.gen(function* runRegisteredTarget() {
-            const payload = yield* Schema.encodeUnknownEffect(consumePurchaseApprovalAction.descriptor.payloadSchema)({
-              ...common,
-              commitmentCorrelationId: 'commitment-1',
-              committedAt: at,
-              decisionBundleHash: 'b'.repeat(64),
-              decisionBundleVersion: 'approval-decision-bundle.v1',
-              orderRef: {
-                moduleId: 'commerce.order',
-                resourceId: 'order-1',
-                resourceType: 'commerce.order.order',
-                tenantId,
-              },
-              proposalRevisionRef: proposal.proposalRevisionRef,
-              requestRef: request.requestRef,
-            });
-            return yield* runtime
-              .runAction({
-                payload,
-                principal: principalContext,
-                registration: consumePurchaseApprovalAction,
-                transport: {
-                  correlationId: 'target-boundary',
-                  idempotencyKey: 'target-boundary',
-                  targetModuleKey: 'commerce.customer-context',
-                },
-              })
-              .pipe(Effect.asVoid, Effect.result);
-          }),
-      ];
-      const { trustedStorefrontId: _ignoredStorefront, ...withoutStorefront } = scope;
-      for (const candidate of cases) {
-        for (const trusted of [storefrontId, undefined, 'foreign-storefront']) {
-          const authenticated = trustVerifiedGatewayPrincipalContext(
-            trusted === undefined ? withoutStorefront : { ...withoutStorefront, trustedStorefrontId: trusted },
-            compositionRevision,
-          );
-          const harness = yield* makeActionTestHarness({ ownerRegistration: commerceCustomerContextRegistration });
-          const outcome = yield* candidate(harness.runtime, authenticated);
-          // The one v2 gate decides every registered Approval target: with no grant scripted it
-          // refuses before any transaction, for a trusted, missing or foreign Storefront alike (O62).
-          expect(Result.isFailure(outcome)).toBe(true);
-          if (Result.isFailure(outcome)) {
-            expect(Schema.is(ActionPermissionDenied)(outcome.failure)).toBe(true);
-          }
-          expect(harness.snapshot().transactionCount).toBe(0);
-        }
-      }
-      for (const trusted of [storefrontId, undefined]) {
-        const harness = yield* makeActionTestHarness({ ownerRegistration: commerceCustomerContextRegistration });
-        const authenticated = trustVerifiedGatewayPrincipalContext(
-          trusted === undefined ? withoutStorefront : { ...withoutStorefront, trustedStorefrontId: trusted },
-          compositionRevision,
-        );
-        const payload = yield* Schema.encodeEffect(createApprovalHierarchyAction.descriptor.payloadSchema)({
-          hierarchy: { ...hierarchy, selector: { ...hierarchy.selector, storefrontId: null } },
-          idempotencyKey: 'null-storefront-target',
-        });
-        const outcome = yield* Effect.result(
-          harness.runtime.runAction({
-            payload,
-            principal: authenticated,
-            registration: createApprovalHierarchyAction,
-            transport: {
-              correlationId: 'target-boundary',
-              idempotencyKey: 'null-storefront-target',
-              targetModuleKey: 'commerce.customer-context',
-            },
-          }),
-        );
-        expect(Result.isFailure(outcome)).toBe(true);
-        if (Result.isFailure(outcome)) {
-          expect(Schema.is(ActionPermissionDenied)(outcome.failure)).toBe(true);
-        }
-        expect(harness.snapshot().transactionCount).toBe(0);
-      }
-      // The owner rule names the counterparty, and the Storefront only when the request is
-      // Storefront-scoped; the overlay compares it with the trusted scope (O67-Q1, O70).
-      expect(purchasingApprovalOwnerFacts({ counterpartyRef, storefrontId: null })).toEqual({
-        counterpartyId: counterpartyRef.resourceId,
-      });
-      expect(purchasingApprovalOwnerFacts({ counterpartyRef, storefrontId })).toEqual({
-        counterpartyId: counterpartyRef.resourceId,
-        storefrontId,
-      });
-    }).pipe(
-      Effect.provide(
+    Effect.flatMap(
+      Layer.build(
         Layer.mergeAll(
           unusedApprovalPreparationLayer,
           Layer.succeed(PurchaseApprovalTriggerEvidenceSourceFactory, {
@@ -1356,19 +1089,293 @@ it.effect(
           }),
         ),
       ),
+      (testServices) =>
+        Effect.gen(function* verifyRegisteredApprovalTargets() {
+          const common = { counterpartyRef, idempotencyKey: 'target-boundary', storefrontId };
+          const sourceRevisions = [
+            'counterparty-policy',
+            'customer-commerce-policy',
+            'principal-override',
+            'purchase-proposal',
+            'purchasing-profile',
+            'storefront-context',
+          ].map((source) => ({ revision: '1', source }));
+          const cases = [
+            (
+              runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
+              principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
+            ) =>
+              Effect.gen(function* runRegisteredTarget() {
+                const payload = yield* Schema.encodeUnknownEffect(
+                  createPurchaseProposalRevisionAction.descriptor.payloadSchema,
+                )({
+                  idempotencyKey: 'target-boundary',
+                  proposal,
+                  verifiedEvidence: {
+                    buyerPermission: 'ALLOWED',
+                    profileState: 'ACTIVE',
+                    proposalCurrent: true,
+                    sourceRevisions,
+                  },
+                });
+                return yield* runtime
+                  .runAction({
+                    payload,
+                    principal: principalContext,
+                    registration: createPurchaseProposalRevisionAction,
+                    transport: {
+                      correlationId: 'target-boundary',
+                      idempotencyKey: 'target-boundary',
+                      targetModuleKey: 'commerce.customer-context',
+                    },
+                  })
+                  .pipe(Effect.asVoid, Effect.result);
+              }),
+            (
+              runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
+              principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
+            ) =>
+              Effect.gen(function* runRegisteredTarget() {
+                const payload = yield* Schema.encodeUnknownEffect(
+                  createApprovalHierarchyAction.descriptor.payloadSchema,
+                )({
+                  hierarchy,
+                  idempotencyKey: 'target-boundary',
+                });
+                return yield* runtime
+                  .runAction({
+                    payload,
+                    principal: principalContext,
+                    registration: createApprovalHierarchyAction,
+                    transport: {
+                      correlationId: 'target-boundary',
+                      idempotencyKey: 'target-boundary',
+                      targetModuleKey: 'commerce.customer-context',
+                    },
+                  })
+                  .pipe(Effect.asVoid, Effect.result);
+              }),
+            (
+              runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
+              principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
+            ) =>
+              Effect.gen(function* runRegisteredTarget() {
+                const payload = yield* Schema.encodeUnknownEffect(
+                  submitPurchaseApprovalRequestAction.descriptor.payloadSchema,
+                )({
+                  ...common,
+                  proposalRevision: proposal.revision,
+                  proposalRevisionRef: proposal.proposalRevisionRef,
+                  requestExpiresAt: expiresAt,
+                });
+                return yield* runtime
+                  .runAction({
+                    payload,
+                    principal: principalContext,
+                    registration: submitPurchaseApprovalRequestAction,
+                    transport: {
+                      correlationId: 'target-boundary',
+                      idempotencyKey: 'target-boundary',
+                      targetModuleKey: 'commerce.customer-context',
+                    },
+                  })
+                  .pipe(Effect.asVoid, Effect.result);
+              }),
+            (
+              runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
+              principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
+            ) =>
+              Effect.gen(function* runRegisteredTarget() {
+                const payload = yield* Schema.encodeUnknownEffect(
+                  decidePurchaseApprovalRequestAction.descriptor.payloadSchema,
+                )({
+                  ...common,
+                  actor: principal(approverId),
+                  decidedAt: at,
+                  decision: 'APPROVE',
+                  expectedRequestRevision: 1,
+                  proposalRevisionRef: proposal.proposalRevisionRef,
+                  reason: null,
+                  requestRef: request.requestRef,
+                });
+                return yield* runtime
+                  .runAction({
+                    payload,
+                    principal: principalContext,
+                    registration: decidePurchaseApprovalRequestAction,
+                    transport: {
+                      correlationId: 'target-boundary',
+                      idempotencyKey: 'target-boundary',
+                      targetModuleKey: 'commerce.customer-context',
+                    },
+                  })
+                  .pipe(Effect.asVoid, Effect.result);
+              }),
+            (
+              runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
+              principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
+            ) =>
+              Effect.gen(function* runRegisteredTarget() {
+                const payload = yield* Schema.encodeUnknownEffect(
+                  reroutePurchaseApprovalRequestAction.descriptor.payloadSchema,
+                )({
+                  ...common,
+                  expectedRequestRevision: 1,
+                  reason: 'Policy changed',
+                  requestRef: request.requestRef,
+                  reroutedAt: at,
+                });
+                return yield* runtime
+                  .runAction({
+                    payload,
+                    principal: principalContext,
+                    registration: reroutePurchaseApprovalRequestAction,
+                    transport: {
+                      correlationId: 'target-boundary',
+                      idempotencyKey: 'target-boundary',
+                      targetModuleKey: 'commerce.customer-context',
+                    },
+                  })
+                  .pipe(Effect.asVoid, Effect.result);
+              }),
+            (
+              runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
+              principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
+            ) =>
+              Effect.gen(function* runRegisteredTarget() {
+                const payload = yield* Schema.encodeUnknownEffect(
+                  revalidatePurchaseApprovalAction.descriptor.payloadSchema,
+                )({
+                  ...common,
+                  buyerPermission: 'ALLOWED',
+                  checkedAt: at,
+                  commitmentCorrelationId: 'commitment-1',
+                  decisionBundleHash: decision.decisionBundleHash,
+                  decisionBundleVersion: decision.decisionBundleVersion,
+                  decisionRef: decision.decisionRef,
+                  expectedProposalHash: proposal.canonicalHash,
+                  hierarchyRef: hierarchy.hierarchyRef,
+                  profileState: 'ACTIVE',
+                  proposalRevisionRef: proposal.proposalRevisionRef,
+                  requestRef: request.requestRef,
+                  routeCurrent: true,
+                  routeRef: route.routeRef,
+                  sourceRevisions: [{ revision: '1', source: 'purchase-proposal' }],
+                  validUntil: expiresAt,
+                });
+                return yield* runtime
+                  .runAction({
+                    payload,
+                    principal: principalContext,
+                    registration: revalidatePurchaseApprovalAction,
+                    transport: {
+                      correlationId: 'target-boundary',
+                      idempotencyKey: 'target-boundary',
+                      targetModuleKey: 'commerce.customer-context',
+                    },
+                  })
+                  .pipe(Effect.asVoid, Effect.result);
+              }),
+            (
+              runtime: Effect.Success<ReturnType<typeof makeActionTestHarness>>['runtime'],
+              principalContext: ReturnType<typeof trustVerifiedGatewayPrincipalContext>,
+            ) =>
+              Effect.gen(function* runRegisteredTarget() {
+                const payload = yield* Schema.encodeUnknownEffect(
+                  consumePurchaseApprovalAction.descriptor.payloadSchema,
+                )({
+                  ...common,
+                  commitmentCorrelationId: 'commitment-1',
+                  committedAt: at,
+                  decisionBundleHash: 'b'.repeat(64),
+                  decisionBundleVersion: 'approval-decision-bundle.v1',
+                  orderRef: {
+                    moduleId: 'commerce.order',
+                    resourceId: 'order-1',
+                    resourceType: 'commerce.order.order',
+                    tenantId,
+                  },
+                  proposalRevisionRef: proposal.proposalRevisionRef,
+                  requestRef: request.requestRef,
+                });
+                return yield* runtime
+                  .runAction({
+                    payload,
+                    principal: principalContext,
+                    registration: consumePurchaseApprovalAction,
+                    transport: {
+                      correlationId: 'target-boundary',
+                      idempotencyKey: 'target-boundary',
+                      targetModuleKey: 'commerce.customer-context',
+                    },
+                  })
+                  .pipe(Effect.asVoid, Effect.result);
+              }),
+          ];
+          const { trustedStorefrontId: _ignoredStorefront, ...withoutStorefront } = scope;
+          for (const candidate of cases) {
+            for (const trusted of [storefrontId, undefined, 'foreign-storefront']) {
+              const authenticated = trustVerifiedGatewayPrincipalContext(
+                trusted === undefined ? withoutStorefront : { ...withoutStorefront, trustedStorefrontId: trusted },
+                compositionRevision,
+              );
+              const harness = yield* makeActionTestHarness({
+                ownerRegistration: commerceCustomerContextRegistration,
+              });
+              const outcome = yield* candidate(harness.runtime, authenticated);
+              // The one v2 gate decides every registered Approval target: with no grant scripted it
+              // refuses before any transaction, for a trusted, missing or foreign Storefront alike (O62).
+              expect(Result.isFailure(outcome)).toBe(true);
+              if (Result.isFailure(outcome)) {
+                expect(Schema.is(ActionPermissionDenied)(outcome.failure)).toBe(true);
+              }
+              expect(harness.snapshot().transactionCount).toBe(0);
+            }
+          }
+          for (const trusted of [storefrontId, undefined]) {
+            const harness = yield* makeActionTestHarness({ ownerRegistration: commerceCustomerContextRegistration });
+            const authenticated = trustVerifiedGatewayPrincipalContext(
+              trusted === undefined ? withoutStorefront : { ...withoutStorefront, trustedStorefrontId: trusted },
+              compositionRevision,
+            );
+            const payload = yield* Schema.encodeEffect(createApprovalHierarchyAction.descriptor.payloadSchema)({
+              hierarchy: { ...hierarchy, selector: { ...hierarchy.selector, storefrontId: null } },
+              idempotencyKey: 'null-storefront-target',
+            });
+            const outcome = yield* Effect.result(
+              harness.runtime.runAction({
+                payload,
+                principal: authenticated,
+                registration: createApprovalHierarchyAction,
+                transport: {
+                  correlationId: 'target-boundary',
+                  idempotencyKey: 'null-storefront-target',
+                  targetModuleKey: 'commerce.customer-context',
+                },
+              }),
+            );
+            expect(Result.isFailure(outcome)).toBe(true);
+            if (Result.isFailure(outcome)) {
+              expect(Schema.is(ActionPermissionDenied)(outcome.failure)).toBe(true);
+            }
+            expect(harness.snapshot().transactionCount).toBe(0);
+          }
+          // The owner rule names the counterparty, and the Storefront only when the request is
+          // Storefront-scoped; the overlay compares it with the trusted scope (O67-Q1, O70).
+          expect(purchasingApprovalOwnerFacts({ counterpartyRef, storefrontId: null })).toEqual({
+            counterpartyId: counterpartyRef.resourceId,
+          });
+          expect(purchasingApprovalOwnerFacts({ counterpartyRef, storefrontId })).toEqual({
+            counterpartyId: counterpartyRef.resourceId,
+            storefrontId,
+          });
+        }).pipe(Effect.provideContext(testServices)),
     ),
 );
 
 it.effect('preserves verified scope identity when constructing approval Current services', () =>
-  Effect.gen(function* preserveVerifiedScope() {
-    expect(isVerifiedGatewayPrincipalContext({ ...scope })).toBe(false);
-    const result = yield* purchasingApprovalCurrentnessServicesForScope(
-      { invoke: () => Effect.die('Scope construction must not execute owner routines') },
-      scope,
-    );
-    expect(result.currentness).toBe(currentness);
-  }).pipe(
-    Effect.provide(
+  Effect.flatMap(
+    Layer.build(
       Layer.mergeAll(
         Layer.succeed(PurchaseApprovalCurrentnessFactory, {
           make: (_transaction, receivedScope) => {
@@ -1395,5 +1402,14 @@ it.effect('preserves verified scope identity when constructing approval Current 
         }),
       ),
     ),
+    (context) =>
+      Effect.gen(function* preserveVerifiedScope() {
+        expect(isVerifiedGatewayPrincipalContext({ ...scope })).toBe(false);
+        const result = yield* purchasingApprovalCurrentnessServicesForScope(
+          { invoke: () => Effect.die('Scope construction must not execute owner routines') },
+          scope,
+        );
+        expect(result.currentness).toBe(currentness);
+      }).pipe(Effect.provideContext(context)),
   ),
 );

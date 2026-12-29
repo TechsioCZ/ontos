@@ -111,7 +111,7 @@ it.effect('replays immutable confirmation by invocation and rejects changed payl
 
     const replay = yield* repository.persist(
       payload,
-      Schema.decodeUnknownSync(AssortmentCommitmentConfirmationResultSchema)({
+      yield* Schema.decodeUnknownEffect(AssortmentCommitmentConfirmationResultSchema)({
         ...confirmation,
         confirmationRef: ref('commerce.assortment', 'commerce.assortment.commitment-confirmation', 'confirmation-2'),
         expiresAt: '2026-09-24T10:00:20.000Z',
@@ -137,7 +137,7 @@ it.effect('replays immutable confirmation by invocation and rejects changed payl
       }
     }
 
-    const changedPayload = Schema.decodeUnknownSync(AssortmentCommitmentConfirmationPayloadSchema)({
+    const changedPayload = yield* Schema.decodeUnknownEffect(AssortmentCommitmentConfirmationPayloadSchema)({
       ...payload,
       prospectivePurchaseMeaningRef: ref(
         'example.consumer',
@@ -145,7 +145,7 @@ it.effect('replays immutable confirmation by invocation and rejects changed payl
         'meaning-2',
       ),
     });
-    const changedPayloadResult = Schema.decodeUnknownSync(AssortmentCommitmentConfirmationResultSchema)({
+    const changedPayloadResult = yield* Schema.decodeUnknownEffect(AssortmentCommitmentConfirmationResultSchema)({
       ...changedPayload,
       confirmationRef: ref('commerce.assortment', 'commerce.assortment.commitment-confirmation', 'confirmation-3'),
       expiresAt: '2026-09-24T10:00:30.000Z',

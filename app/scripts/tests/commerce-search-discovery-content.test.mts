@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { Effect, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
   seedDiscoveryContent,
@@ -100,8 +100,7 @@ const exercise = (
       }),
     tenantId: randomUUID(),
   };
-  const run = <A, E>(effect: Effect.Effect<A, E>) =>
-    effect.pipe(Effect.provide(discoveryOwnerActionLayer), Effect.provideService(FetchHttpClient.Fetch, send));
+  const run = Effect.provideService(FetchHttpClient.Fetch, send);
   return {
     calls,
     run,
@@ -111,8 +110,8 @@ const exercise = (
     start: run(startDiscoveryPublication(access)),
   };
 };
-describe('Guest Czech mug Content setup', () => {
-  it.effect('writes three independent same-use determinations against the exact published variants', () =>
+it.layer(discoveryOwnerActionLayer)('Guest Czech mug Content setup', (suite) => {
+  suite.effect('writes three independent same-use determinations against the exact published variants', () =>
     Effect.gen(function* regionalPages() {
       const uses = ['centrala', 'obchod', 'vychod'].map((suffix, index) =>
         unit('ARTICLE', `Keramika region ${suffix}`, 2 * index + 1, 'discovery-regional-news'),
@@ -146,7 +145,7 @@ describe('Guest Czech mug Content setup', () => {
     }),
   );
   const secondPage = unit('PAGE', 'Horní hrnek průvodce', 1, 'discovery-mug-guide');
-  it.effect('publishes and selects only the second tenant guide without a successor draft', () =>
+  suite.effect('publishes and selects only the second tenant guide without a successor draft', () =>
     Effect.gen(function* secondGuide() {
       const { calls, second } = exercise(undefined, secondPage.steps);
       expect(yield* second).toStrictEqual(secondPage.expected);
@@ -158,13 +157,13 @@ describe('Guest Czech mug Content setup', () => {
       );
     }),
   );
-  it.effect('rejects a second tenant selection that does not advance publication', () =>
+  suite.effect('rejects a second tenant selection that does not advance publication', () =>
     Effect.gen(function* staleSelection() {
       const { second } = exercise({ at: 4, patch: { changePosition: 1 } }, secondPage.steps);
       expect(yield* Effect.flip(second)).toBeInstanceOf(Error);
     }),
   );
-  it.effect('selects the guide, news and ordered limit pages while leaving the secret page unselected', () =>
+  suite.effect('selects the guide, news and ordered limit pages while leaving the secret page unselected', () =>
     Effect.gen(function* verify() {
       const { calls, seed } = exercise();
       expect(yield* seed).toStrictEqual({
@@ -192,13 +191,13 @@ describe('Guest Czech mug Content setup', () => {
       }
     }),
   );
-  it.effect('rejects a draft sharing a revision with another publication', () =>
+  suite.effect('rejects a draft sharing a revision with another publication', () =>
     Effect.gen(function* duplicateDraft() {
       const { seed } = exercise({ at: 5, patch: { revisionId: article.expected.revisionId } });
       expect(yield* Effect.flip(seed)).toBeInstanceOf(Error);
     }),
   );
-  it.effect('rejects a limit page reusing an identity from the hidden page even when its receipts agree', () =>
+  suite.effect('rejects a limit page reusing an identity from the hidden page even when its receipts agree', () =>
     Effect.gen(function* duplicate() {
       for (const field of ['contentId', 'variantId', 'revisionId'] as const) {
         const receipts = steps.map((step, index) => {
@@ -212,7 +211,7 @@ describe('Guest Czech mug Content setup', () => {
       }
     }),
   );
-  it.effect('stops at a wrong identity, noninitial version, unchanged action or excess wire field', () =>
+  suite.effect('stops at a wrong identity, noninitial version, unchanged action or excess wire field', () =>
     Effect.gen(function* reject() {
       for (const [at, patch] of [
         [0, { version: 2 }],
@@ -239,7 +238,7 @@ describe('Guest Czech mug Content setup', () => {
   );
 });
 
-describe('Staged Czech glaze publication', () => {
+it.layer(discoveryOwnerActionLayer)('Staged Czech glaze publication', (suite) => {
   const glaze = unit('PAGE', 'Glazurování', 11, 'discovery-glaze-notes');
   const { contentId, revisionId, variantId } = glaze.expected;
   const successor = randomUUID();
@@ -262,7 +261,7 @@ describe('Staged Czech glaze publication', () => {
       reply: { changePosition: 15, contentId, publicationVersion: 2, revisionId, variantId },
     },
   ];
-  it.effect('defers selection and withdrawal and withdraws the published revision, not the successor', () =>
+  suite.effect('defers selection and withdrawal and withdraws the published revision, not the successor', () =>
     Effect.gen(function* staged() {
       const { calls, run, start } = exercise(undefined, stages);
       const { select, ...published } = yield* start;
@@ -281,7 +280,7 @@ describe('Staged Czech glaze publication', () => {
       );
     }),
   );
-  it.effect('refuses invalid or stale positions, mismatched revisions and private excess fields', () =>
+  suite.effect('refuses invalid or stale positions, mismatched revisions and private excess fields', () =>
     Effect.gen(function* refuse() {
       for (const [at, patch] of [
         [3, { changePosition: null }],

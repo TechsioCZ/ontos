@@ -212,7 +212,7 @@ it.effect('derives a PAYMENT_TERMS receipt from the owner routine, never caller 
         ).pipe(Effect.orDie);
       },
     };
-    const request = Schema.decodeUnknownSync(ProfileReconciliationOwnerVerificationRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(ProfileReconciliationOwnerVerificationRequestSchema)({
       caseRef: {
         moduleId: 'commerce.customer-context',
         resourceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',

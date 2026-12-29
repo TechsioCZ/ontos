@@ -33,39 +33,41 @@ it('provides every native stage bootstrap requirement, including enrollment and 
   expect(bootstrapDependenciesAreComplete).toBe(true);
 });
 
-it.effect('builds the production installation graph with the actual Shell enrollment and no external I/O', () =>
-  Effect.scoped(
-    Effect.gen(function* nativeStageComposition() {
-      const queries: string[] = [];
-      const database = Layer.effect(
-        CoreDatabase,
-        Effect.gen(function* scriptedCoreDatabase() {
-          return { executor: yield* makeWithDefaults({ relations: coreRelations }) };
-        }),
-      ).pipe(
-        Layer.provide(
-          scriptedPgClientLayer(
-            Effect.succeed(
-              testSqlConnection((query) => {
-                queries.push(query);
-                return Effect.succeed([]);
-              }),
-            ),
-          ).pipe(Layer.provideMerge(Reactivity.layer)),
-        ),
-      );
-      const context = yield* Layer.build(
-        makeStageInstallationRuntime(
-          database,
-          Layer.mock(AccessProjectionCompiler, {}),
-          Layer.mock(AccessChangesStore, {}),
-        ),
-      );
-      expect(Context.get(context, DatabaseIdentityEnrollmentContext)).toBe(SHELL_DATABASE_IDENTITY_ENROLLMENT);
-      expect(Context.get(context, TenantAccessBootstrap).bootstrapTenantAccess).toBeDefined();
-      expect(Context.get(context, AccessMembershipStore).loadTenantMemberships).toBeDefined();
-      expect(Context.get(context, AccessProjectionWriter).reconcileTenant).toBeDefined();
-      expect(queries).toEqual([]);
-    }),
-  ).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('builds the production installation graph with the actual Shell enrollment and no external I/O', () =>
+    Effect.scoped(
+      Effect.gen(function* nativeStageComposition() {
+        const queries: string[] = [];
+        const database = Layer.effect(
+          CoreDatabase,
+          Effect.gen(function* scriptedCoreDatabase() {
+            return { executor: yield* makeWithDefaults({ relations: coreRelations }) };
+          }),
+        ).pipe(
+          Layer.provide(
+            scriptedPgClientLayer(
+              Effect.succeed(
+                testSqlConnection((query) => {
+                  queries.push(query);
+                  return Effect.succeed([]);
+                }),
+              ),
+            ).pipe(Layer.provideMerge(Reactivity.layer)),
+          ),
+        );
+        const context = yield* Layer.build(
+          makeStageInstallationRuntime(
+            database,
+            Layer.mock(AccessProjectionCompiler, {}),
+            Layer.mock(AccessChangesStore, {}),
+          ),
+        );
+        expect(Context.get(context, DatabaseIdentityEnrollmentContext)).toBe(SHELL_DATABASE_IDENTITY_ENROLLMENT);
+        expect(Context.get(context, TenantAccessBootstrap).bootstrapTenantAccess).toBeDefined();
+        expect(Context.get(context, AccessMembershipStore).loadTenantMemberships).toBeDefined();
+        expect(Context.get(context, AccessProjectionWriter).reconcileTenant).toBeDefined();
+        expect(queries).toEqual([]);
+      }),
+    ),
+  );
+});

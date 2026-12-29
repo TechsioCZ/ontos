@@ -6,7 +6,7 @@ import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { RESEND_CALLBACK_MAXIMUM_BYTES } from '@app/messaging-adapter/resend-callback';
 import { PROVIDER_WEBHOOKS_VARIABLE } from '@app/messaging-adapter/webhook-routes';
-import { NodeCrypto, NodeHttpServer, NodeServices } from '@effect/platform-node';
+import { NodeHttpServer } from '@effect/platform-node';
 import { defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { sql } from 'drizzle-orm';
 import {
@@ -23,7 +23,7 @@ import {
   Stream,
   Tracer,
 } from 'effect';
-import { describe, expect, it, rs } from 'effect-rstest';
+import { expect, it, rs } from 'effect-rstest';
 import { exportJWK, generateKeyPair } from 'jose';
 import {
   FetchHttpClient,
@@ -37,22 +37,17 @@ import {
 } from 'effect/http';
 import { ChildProcess } from 'effect/process';
 import { NetAddress } from 'effect/net';
-import { Reactivity } from 'effect/reactivity';
 
 import { loadSpiceDbConfig } from '../../../../packages/core-runtime/src/permissions/config.ts';
 import { makeCommunicationsApiRuntime } from '../../api/index.ts';
 import { PROVIDER_WEBHOOK_ENABLED_VARIABLE } from '../../api/provider-webhook/ingress.ts';
 import { unavailableMessageHandoffLayer } from '../../src/domain/handoff/message-handoff.ts';
-import type { MessageHandoff } from '../../src/domain/handoff/message-handoff.ts';
-import type { MessageIntentIdSchema } from '../../shared/communication-intake.ts';
-import { processIntentHandoff } from '../../src/handoff/process-intent-handoff.ts';
 import { reconcileAndEvaluate } from '../../src/recovery/reconcile-provider-evidence.ts';
 import { diagnostics, leaksIn, rendered } from '../support/diagnostics.ts';
-import { decideOne, intentHistoryOf, scopedIn } from '../support/history-world.ts';
-import type { World } from '../support/history-world.ts';
+import { stepOver, decideOne, intentHistoryOf, scopedIn } from '../support/history-world.ts';
 import { intakeWorld } from '../support/intake-world.ts';
 import { messagingAdapterOperator } from '../support/messaging-adapter-enrolment.spec.ts';
-import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
+import { makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 import { activateCommunications, publishComposition } from '../support/production-composition.fixture.ts';
 import {
   attemptsOf,
@@ -100,7 +95,6 @@ import {
 const WEBHOOK_PATH = '/communications/provider-notifications/resend';
 const ADAPTER_WORKLOAD = 'communications.core.messaging-adapter';
 const eventId = () => `msg_${randomUUID().replaceAll('-', '')}`;
-const services = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer);
 
 const listening = Effect.fnUntraced(function* listening<Failure>(
   app: Effect.Effect<HttpServerResponse.HttpServerResponse, Failure, HttpServerRequest.HttpServerRequest>,
@@ -229,12 +223,13 @@ const harness = Effect.fnUntraced(function* harness(spans?: Tracer.Span[]) {
   );
 
   /** One request over the network, and the answer a provider would see. */
+  const client = yield* Layer.build(FetchHttpClient.layer);
   const call = Effect.fnUntraced(
     function* call(request: HttpClientRequest.HttpClientRequest) {
       const response = yield* HttpClient.execute(request.pipe(HttpClientRequest.prependUrl(origin)));
       return { body: yield* response.text, headers: response.headers, status: response.status };
     },
-    Effect.provide(FetchHttpClient.layer),
+    Effect.provideContext(client),
     Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
     Effect.orDie,
   );
@@ -349,16 +344,6 @@ const workerStep = Effect.fnUntraced(function* workerStep(tenantId: string, inte
   return { exit: yield* Effect.exit(child.exitCode), lines };
 });
 
-const stepOver = (
-  world: World,
-  handoff: Layer.Layer<MessageHandoff>,
-  intentId: typeof MessageIntentIdSchema.Type,
-  callLeaseMs?: number,
-) =>
-  processIntentHandoff({ callLeaseMs, intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
-    Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff, NodeCrypto.layer)),
-  );
-
 /** One message submitted by the real adapter, accepted by the provider double as `emailId`. */
 const submitted = Effect.fnUntraced(function* submitted({ route, world }: Harness) {
   const emailId = randomUUID();
@@ -409,14 +394,12 @@ const lostResponse = () =>
 
 const ACCOUNT = 'resend:account-x:production';
 
-const scenario = <Failure, Requirements>(program: Effect.Effect<void, Failure, Requirements>) =>
-  Effect.scoped(program).pipe(Effect.provide(services), Effect.provide(nativeServices));
-
-describe('a signed callback over HTTP reaches the history through the protected ingest (#1655, #1652, #1653)', () => {
-  it.live(
-    'delivery and a later bounce are recorded beside the acceptance; a repeated delivery changes nothing and nothing is sent again',
-    () =>
-      scenario(
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'a signed callback over HTTP reaches the history through the protected ingest (#1655, #1652, #1653)',
+  (suite) => {
+    suite.effect(
+      'delivery and a later bounce are recorded beside the acceptance; a repeated delivery changes nothing and nothing is sent again',
+      () =>
         Effect.gen(function* recorded() {
           const context = yield* enrolled();
           const sent = yield* submitted(context);
@@ -454,14 +437,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           ]);
           expect(sent.adapter.requests).toHaveLength(1);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'the exact bytes are what is verified: spacing and characters no re-encoding would keep',
-    () =>
-      scenario(
+    suite.effect(
+      'the exact bytes are what is verified: spacing and characters no re-encoding would keep',
+      () =>
         Effect.gen(function* exactBytes() {
           const context = yield* enrolled();
           const sent = yield* submitted(context);
@@ -471,14 +452,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect(yield* context.deliver(yield* sent.request(event, body))).toBe(200);
           expect(yield* kindsOf(context, sent.intentId)).toStrictEqual([['DELIVERY_PROVEN', ACCOUNT]]);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'a callback of forged origin is refused before the owner is asked and changes no evidence (#1679)',
-    () =>
-      scenario(
+    suite.effect(
+      'a callback of forged origin is refused before the owner is asked and changes no evidence (#1679)',
+      () =>
         Effect.gen(function* forged() {
           const context = yield* enrolled();
           const sent = yield* submitted(context);
@@ -530,14 +509,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect(yield* context.deliver(genuine)).toBe(200);
           expect(sent.adapter.requests).toHaveLength(1);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'only POST of a JSON body within the cap is read; a signed body at the cap is, one byte more is not',
-    () =>
-      scenario(
+    suite.effect(
+      'only POST of a JSON body within the cap is read; a signed body at the cap is, one byte more is not',
+      () =>
         Effect.gen(function* bounds() {
           const context = yield* enrolled();
           const sent = yield* submitted(context);
@@ -601,14 +578,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect(yield* context.deliver(yield* sized(RESEND_CALLBACK_MAXIMUM_BYTES))).toBe(200);
           expect(yield* kindsOf(context, sent.intentId)).toStrictEqual([['DELIVERY_PROVEN', ACCOUNT]]);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'each committed refusal of the owner is acknowledged and told apart, and no history but the named attempt changes',
-    () =>
-      scenario(
+    suite.effect(
+      'each committed refusal of the owner is acknowledged and told apart, and no history but the named attempt changes',
+      () =>
         Effect.gen(function* refusals() {
           const context = yield* enrolled();
           const sent = yield* submitted(context);
@@ -668,14 +643,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect(yield* kindsOf(context, never.intentId)).toStrictEqual([]);
           expect(sent.adapter.requests).toHaveLength(1);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'a callback that beats the receipt is recorded for the attempt that is being called',
-    () =>
-      scenario(
+    suite.effect(
+      'a callback that beats the receipt is recorded for the attempt that is being called',
+      () =>
         Effect.gen(function* beforeReceipt() {
           const context = yield* enrolled();
           const { intentId } = yield* decideOne(context.world, 'customer-1', 'occurrence-1');
@@ -704,14 +677,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect(yield* kindsOf(context, intentId)).toStrictEqual([['ACCEPTANCE_PROVEN', ACCOUNT]]);
           expect(adapter.requests).toHaveLength(1);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'a lost answer is settled by a callback that reaches a re-assembled API handler: one fact for that attempt, no new send (#1654)',
-    () =>
-      scenario(
+    suite.effect(
+      'a lost answer is settled by a callback that reaches a re-assembled API handler: one fact for that attempt, no new send (#1654)',
+      () =>
         Effect.gen(function* lostAnswer() {
           const context = yield* enrolled();
           const { tenantId, world } = context;
@@ -758,7 +729,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
           const reconcile = reconcileAndEvaluate(
             { evidence: [], handOverContinuation: true, intentId, tenantId },
             scopedIn(world),
-          ).pipe(Effect.provide(Layer.mergeAll(world.portsFor(world.types), deployed(), NodeCrypto.layer)));
+          ).pipe(Effect.provideContext(yield* Layer.build(Layer.merge(world.portsFor(world.types), deployed()))));
           for (const assemble of [Effect.void, context.reassemble]) {
             yield* assemble;
             expect(yield* context.deliver(yield* deliveryTo(context.route, delivered))).toBe(200);
@@ -779,14 +750,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['INDETERMINATE']);
           expect(adapter.requests).toHaveLength(1);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'delay and unproven failures leave a lost answer open, while a daily quota drop proves acceptance only (#2381)',
-    () =>
-      scenario(
+    suite.effect(
+      'delay and unproven failures leave a lost answer open, while a daily quota drop proves acceptance only (#2381)',
+      () =>
         Effect.gen(function* diagnosticsAfterLoss() {
           const context = yield* enrolled();
           const { tenantId, world } = context;
@@ -826,14 +795,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           yield* stepOver(world, deployed, intentId);
           expect(adapter.requests).toHaveLength(1);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'after a worker dies mid-call another process redelivers before late signed delivery and acceptance (#2381)',
-    () =>
-      scenario(
+    suite.effect(
+      'after a worker dies mid-call another process redelivers before late signed delivery and acceptance (#2381)',
+      () =>
         Effect.gen(function* afterRestart() {
           const context = yield* enrolled();
           const { tenantId, world } = context;
@@ -841,7 +808,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
           const killed = yield* workerStep(tenantId, intentId);
           expect(killed.lines).toEqual([expect.stringMatching(/^request=/u)]);
           expect(Exit.isFailure(killed.exit)).toBe(true);
-          const { tags } = Schema.decodeUnknownSync(TagsSchema)(killed.lines[0]?.slice('request='.length));
+          const { tags } = yield* Schema.decodeUnknownEffect(TagsSchema)(killed.lines[0]?.slice('request='.length));
           const original = yield* attemptsOf(world, intentId);
           const attempt = Option.getOrThrow(Option.fromUndefinedOr(original[0]));
           const { attemptId } = attempt;
@@ -901,14 +868,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect(yield* attemptsOf(world, intentId)).toEqual(original);
           expect(yield* retryLinksOf(world, intentId)).toEqual([]);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'an event that was UNBOUND is acknowledged again when it is replayed, and records nothing: only the original attempt tells (#1654, #2381)',
-    () =>
-      scenario(
+    suite.effect(
+      'an event that was UNBOUND is acknowledged again when it is replayed, and records nothing: only the original attempt tells (#1654, #2381)',
+      () =>
         Effect.gen(function* unboundReplay() {
           const context = yield* enrolled();
           const { tenantId, world } = context;
@@ -954,6 +919,8 @@ describe('a signed callback over HTTP reaches the history through the protected 
             world,
             adapter.deployed(variablesOf(senderOf(tenantId))),
             intentId,
+            scopedIn(world),
+            world.types,
             ELAPSED_CALL_LEASE_MS,
           );
           expect(next).toMatchObject({ intentId, kind: 'PREPARED_WITHOUT_PERMIT' });
@@ -962,14 +929,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect(adapter.requests).toHaveLength(0);
           expect(yield* original).toStrictEqual(before);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'a committed UNBOUND stays committed even if the same attempt has a matching binding at replay (#2381)',
-    () =>
-      scenario(
+    suite.effect(
+      'a committed UNBOUND stays committed even if the same attempt has a matching binding at replay (#2381)',
+      () =>
         Effect.gen(function* boundLater() {
           const spans: Tracer.Span[] = [];
           const context = yield* enrolled(spans);
@@ -1018,14 +983,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect(yield* context.queued).toEqual([{ payload_json: { attemptId, intentId } }]);
           expect(yield* permitsOf(world, intentId)).toEqual([]);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'evidence not taken over is not acknowledged: a re-assembled API handler takes the redelivery for the attempt a failure injected after the call left open',
-    () =>
-      scenario(
+    suite.effect(
+      'evidence not taken over is not acknowledged: a re-assembled API handler takes the redelivery for the attempt a failure injected after the call left open',
+      () =>
         Effect.gen(function* afterCrash() {
           const context = yield* enrolled();
           const { tenantId, world } = context;
@@ -1033,16 +996,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           const adapter = resendAdapter(providerAnswering(200, { id: emailId }));
           const { intentId } = yield* decideOne(world, 'customer-1', 'occurrence-1');
           // a failure is injected after the provider call and before its answer is saved (#1654)
-          const failed = yield* processIntentHandoff({ intentId, tenantId }, runnerFailingAt(world, 4)).pipe(
-            Effect.provide(
-              Layer.mergeAll(
-                world.portsFor(world.types),
-                adapter.deployed(variablesOf(senderOf(tenantId))),
-                NodeCrypto.layer,
-              ),
-            ),
-            Effect.exit,
-          );
+          const failed = yield* stepOver(
+            world,
+            adapter.deployed(variablesOf(senderOf(tenantId))),
+            intentId,
+            runnerFailingAt(world, 4),
+          ).pipe(Effect.exit);
           expect(Exit.isFailure(failed)).toBe(true);
           expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['PREPARED']);
           const delivered = callbackOf(adapter.requests[0], emailId, { type: 'email.delivered' });
@@ -1061,14 +1020,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect((yield* attemptsOf(world, intentId)).map(({ state }) => state)).toStrictEqual(['PREPARED']);
           expect(adapter.requests).toHaveLength(1);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'only the enrolled system Principal takes evidence over, and it holds this workload alone (#1622)',
-    () =>
-      scenario(
+    suite.effect(
+      'only the enrolled system Principal takes evidence over, and it holds this workload alone (#1622)',
+      () =>
         Effect.gen(function* enrolment() {
           const context = yield* harness();
           const sent = yield* submitted(context);
@@ -1125,14 +1082,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           ]);
           expect(sent.adapter.requests).toHaveLength(1);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'what is not committed or not understood is never acknowledged, and a defect says nothing',
-    () =>
-      scenario(
+    suite.effect(
+      'what is not committed or not understood is never acknowledged, and a defect says nothing',
+      () =>
         Effect.gen(function* notTakenOver() {
           const context = yield* enrolled();
           const sent = yield* submitted(context);
@@ -1163,14 +1118,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect(yield* kindsOf(context, sent.intentId)).toStrictEqual([['DELIVERY_PROVEN', ACCOUNT]]);
           expect(sent.adapter.requests).toHaveLength(1);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'attempts of one intent stay apart across a switch of the provider account, under one e-mail id',
-    () =>
-      scenario(
+    suite.effect(
+      'attempts of one intent stay apart across a switch of the provider account, under one e-mail id',
+      () =>
         Effect.gen(function* attemptsApart() {
           const context = yield* enrolled();
           const { otherAccount, route, tenantId, world } = context;
@@ -1203,14 +1156,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect(former.requests).toHaveLength(1);
           expect(current.requests).toHaveLength(1);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'nothing of another Tenant changes or shows, though it holds the same recipient and e-mail id',
-    () =>
-      scenario(
+    suite.effect(
+      'nothing of another Tenant changes or shows, though it holds the same recipient and e-mail id',
+      () =>
         Effect.gen(function* foreignTenant() {
           const context = yield* enrolled();
           const sent = yield* submitted(context);
@@ -1237,14 +1188,12 @@ describe('a signed callback over HTTP reaches the history through the protected 
           expect(yield* context.queuedFor(other.tenantId)).toEqual([]);
           expect(yield* observationsOf(other, intentId)).toEqual([]);
         }),
-      ),
-    240_000,
-  );
+      240_000,
+    );
 
-  it.live(
-    'the served route shows no secret, signature or payload in a log or span',
-    () =>
-      scenario(
+    suite.effect(
+      'the served route shows no secret, signature or payload in a log or span',
+      () =>
         Effect.gen(function* redacted() {
           const observed: Tracer.Span[] = [];
           const context = yield* enrolled(observed);
@@ -1307,7 +1256,7 @@ describe('a signed callback over HTTP reaches the history through the protected 
             ),
           ).toStrictEqual([]);
         }),
-      ),
-    240_000,
-  );
-});
+      240_000,
+    );
+  },
+);

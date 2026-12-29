@@ -1,4 +1,4 @@
-import { Effect, Layer, Order, Predicate, Result, Schema } from 'effect';
+import { Context, Effect, Layer, Order, Predicate, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { SitemapContextSchema } from '../../../src/domain/context.ts';
@@ -211,11 +211,11 @@ describe('An offer without a page stops nothing (#1731, #1745)', () => {
   );
 });
 
-describe('Recipient key and registration (#1729)', () => {
-  it.effect('refuses to build when an id is held by another target in the same recipient namespace', () =>
+it.layer(digestLayer)('Recipient key and registration (#1729)', (suite) => {
+  suite.effect('refuses to build when an id is held by another target in the same recipient namespace', () =>
     Effect.gen(function* collision() {
       const [listed] = world(1);
-      const identity = yield* identityOf(listed?.selection ?? sel(0)).pipe(Effect.provide(digestLayer));
+      const identity = yield* identityOf(listed?.selection ?? sel(0));
       const held = [{ externalId: identity.externalId, identityKey: 'another|item|key', targetId: otherTarget }];
       const result = yield* runFeed(heureka, world(1), { held });
       expect(stoppedOf(result).reason).toBe('RECIPIENT_KEY_COLLISION');
@@ -223,48 +223,48 @@ describe('Recipient key and registration (#1729)', () => {
     }),
   );
 
-  it.effect('names the colliding offers, and never the other target or its offer, in the stop and in its report', () =>
-    Effect.gen(function* named() {
-      const offers = world(5);
-      const identities = yield* Effect.all(offers.map(({ selection }) => identityOf(selection))).pipe(
-        Effect.provide(digestLayer),
-      );
-      const held = identities.map(({ externalId }, index) => ({
-        externalId,
-        identityKey: `another|item|${String(index)}`,
-        targetId: otherTarget,
-      }));
-      const stopped = stoppedOf(yield* runFeed(heureka, offers, { held }));
-      // The text names a bounded number of offers; the report lists every one (up to its bound) with who holds the id.
-      expect(stopped.cause).toContain('OTHER_TARGET');
-      expect(stopped.cause).toContain(identities[0]?.identityKey ?? '');
-      expect(stopped.cause).not.toContain(identities[4]?.identityKey ?? 'x');
-      expect(stopped.report?.collisions).toHaveLength(5);
-      expect(stopped.report?.collisions?.[0]).toMatchObject({
-        key: expect.stringContaining('offer|'),
-        reason: 'OTHER_TARGET',
-      });
-      // An operator of this target alone learns nothing that names the other one (#1742).
-      const told = JSON.stringify([stopped.cause, stopped.report]);
-      expect(told).not.toContain(otherTarget);
-      expect(told).not.toContain('another|item');
-    }),
+  suite.effect(
+    'names the colliding offers, and never the other target or its offer, in the stop and in its report',
+    () =>
+      Effect.gen(function* named() {
+        const offers = world(5);
+        const identities = yield* Effect.all(offers.map(({ selection }) => identityOf(selection)));
+        const held = identities.map(({ externalId }, index) => ({
+          externalId,
+          identityKey: `another|item|${String(index)}`,
+          targetId: otherTarget,
+        }));
+        const stopped = stoppedOf(yield* runFeed(heureka, offers, { held }));
+        // The text names a bounded number of offers; the report lists every one (up to its bound) with who holds the id.
+        expect(stopped.cause).toContain('OTHER_TARGET');
+        expect(stopped.cause).toContain(identities[0]?.identityKey ?? '');
+        expect(stopped.cause).not.toContain(identities[4]?.identityKey ?? 'x');
+        expect(stopped.report?.collisions).toHaveLength(5);
+        expect(stopped.report?.collisions?.[0]).toMatchObject({
+          key: expect.stringContaining('offer|'),
+          reason: 'OTHER_TARGET',
+        });
+        // An operator of this target alone learns nothing that names the other one (#1742).
+        const told = JSON.stringify([stopped.cause, stopped.report]);
+        expect(told).not.toContain(otherTarget);
+        expect(told).not.toContain('another|item');
+      }),
   );
 
-  it.effect('tells an id this very target holds for another item from an id another target holds', () =>
+  suite.effect('tells an id this very target holds for another item from an id another target holds', () =>
     Effect.gen(function* sameBuild() {
       const [listed] = world(1);
-      const identity = yield* identityOf(listed?.selection ?? sel(0)).pipe(Effect.provide(digestLayer));
+      const identity = yield* identityOf(listed?.selection ?? sel(0));
       const held = [{ externalId: identity.externalId, identityKey: 'x|y', targetId: target }];
       const stopped = stoppedOf(yield* runFeed(heureka, world(1), { held }));
       expect(stopped.report?.collisions?.map(({ reason }) => reason)).toEqual(['OTHER_ITEM_OF_THIS_TARGET']);
     }),
   );
 
-  it.effect('keeps the same id for the same offer held by this very target', () =>
+  suite.effect('keeps the same id for the same offer held by this very target', () =>
     Effect.gen(function* own() {
       const [listed] = world(1);
-      const identity = yield* identityOf(listed?.selection ?? sel(0)).pipe(Effect.provide(digestLayer));
+      const identity = yield* identityOf(listed?.selection ?? sel(0));
       const held = [{ externalId: identity.externalId, identityKey: identity.identityKey, targetId: target }];
       const result = yield* runFeed(heureka, world(1), { held });
       expect(builtOf(result).report.changes.retained).toEqual([identity.identityKey]);
@@ -272,9 +272,9 @@ describe('Recipient key and registration (#1729)', () => {
     }),
   );
 
-  it.effect('does not build a Google feed without a feed label', () =>
+  suite.effect('does not build a Google feed without a feed label', () =>
     Effect.gen(function* feedLabel() {
-      const registration = Schema.decodeUnknownSync(Schema.Any)({
+      const registration = yield* Schema.decodeUnknownEffect(Schema.Any)({
         accountKey: 'acct-1',
         sourceKey: 'main',
         targetCountry: 'CZ',
@@ -284,7 +284,7 @@ describe('Recipient key and registration (#1729)', () => {
     }),
   );
 
-  it.effect('reports a target registration scope that differs per recipient account and source', () =>
+  suite.effect('reports a target registration scope that differs per recipient account and source', () =>
     Effect.gen(function* scope() {
       const one = yield* runFeed(heureka, world(1), { registration: registrationOf('HEUREKA', { sourceKey: 'one' }) });
       const two = yield* runFeed(heureka, world(1), { registration: registrationOf('HEUREKA', { sourceKey: 'two' }) });
@@ -292,17 +292,19 @@ describe('Recipient key and registration (#1729)', () => {
     }),
   );
 
-  it.effect('does not build when the Tenant state cannot be read', () =>
+  suite.effect('does not build when the Tenant state cannot be read', () =>
     Effect.gen(function* state() {
       const down = yield* buildFeed(buildRequestFor(heureka)).pipe(
-        Effect.provide(Layer.mergeAll(feedWorld(world(1)), worldCategories(world(1)), feedStateDown, digestLayer)),
+        Effect.provideContext(
+          yield* Layer.build(Layer.mergeAll(feedWorld(world(1)), worldCategories(world(1)), feedStateDown)),
+        ),
         Effect.result,
       );
       expect(stoppedOf(down).cause).toContain('STATE_UNAVAILABLE');
     }),
   );
 
-  it.effect('refuses an invalid or duplicated Tenant configuration entry instead of half applying it', () =>
+  suite.effect('refuses an invalid or duplicated Tenant configuration entry instead of half applying it', () =>
     Effect.gen(function* invalid() {
       const registration = registrationOf('HEUREKA');
       for (const entries of [
@@ -323,11 +325,13 @@ describe('Recipient key and registration (#1729)', () => {
     }),
   );
 
-  it.effect('fails closed with the production bindings that carry no state', () =>
+  suite.effect('fails closed with the production bindings that carry no state', () =>
     Effect.gen(function* production() {
       const result = yield* buildFeed(buildRequestFor(heureka)).pipe(
-        Effect.provide(
-          Layer.mergeAll(feedWorld(world(1)), CatalogCategoriesPortUnavailable, FeedStatePortUnavailable, digestLayer),
+        Effect.provideContext(
+          yield* Layer.build(
+            Layer.mergeAll(feedWorld(world(1)), CatalogCategoriesPortUnavailable, FeedStatePortUnavailable),
+          ),
         ),
         Effect.result,
       );
@@ -449,30 +453,29 @@ describe('Determinism, evidence and signals (#1729, #1733)', () => {
 });
 
 describe('OutputBuilders binding (#1729)', () => {
-  const asBuilders = Layer.unwrap(
-    feedConfigurationOf('HEUREKA').pipe(
-      Effect.map((configuration) => Layer.provide(FeedOutputBuildersLive, feedBuildLayer(world(2), configuration))),
-      Effect.orDie,
-    ),
-  );
+  const buildersFor = Effect.fnUntraced(function* buildersFor(offers: readonly WorldOffer[]) {
+    const configuration = yield* feedConfigurationOf('HEUREKA').pipe(Effect.orDie);
+    const inputs = feedBuildLayer(offers, configuration);
+    return Context.get(yield* Layer.build(FeedOutputBuildersLive.pipe(Layer.provide(inputs))), OutputBuilders);
+  });
 
   it.effect('answers a feed context with the built artifacts and a sitemap context as not its business', () =>
     Effect.gen(function* binding() {
-      const builders = yield* OutputBuilders;
+      const builders = yield* buildersFor(world(2));
       const built = yield* builders.build(buildRequestFor(heureka));
       expect(built).toMatchObject({ itemCount: 2 });
-      const sitemap = Schema.decodeUnknownSync(SitemapContextSchema)(encodedSitemapContext());
+      const sitemap = yield* Schema.decodeUnknownEffect(SitemapContextSchema)(encodedSitemapContext());
       const refused = yield* builders.build({ ...buildRequestFor(heureka), context: sitemap });
       expect(refused).toMatchObject({ code: 'NOT_A_FEED', reason: 'CONTEXT_NOT_SERVED' });
       expect(Predicate.isTagged(refused, 'NotBuilt')).toBe(true);
-    }).pipe(Effect.provide(asBuilders)),
+    }),
   );
 
   it.effect(
     'carries the finer code, the evidence of a proven empty set and the report of every offer in NotBuilt',
     () =>
       Effect.gen(function* emptyBinding() {
-        const builders = yield* OutputBuilders;
+        const builders = yield* buildersFor([]);
         const none = yield* builders.build(buildRequestFor(heureka));
         expectTagged(none, 'NotBuilt', { code: 'NO_ELIGIBLE_OFFER', reason: 'NO_ELIGIBLE_ITEMS' });
         expect(Predicate.isTagged(none, 'NotBuilt') ? none.evidence.map(({ owner }) => owner) : []).toContain(
@@ -481,41 +484,18 @@ describe('OutputBuilders binding (#1729)', () => {
         expect(Predicate.isTagged(none, 'NotBuilt') ? none.report?.receiver?.claim : undefined).toBe(
           'OWN_ISSUANCE_ONLY',
         );
-      }).pipe(
-        Effect.provide(
-          Layer.unwrap(
-            feedConfigurationOf('HEUREKA').pipe(
-              Effect.map((configuration) => Layer.provide(FeedOutputBuildersLive, feedBuildLayer([], configuration))),
-              Effect.orDie,
-            ),
-          ),
-        ),
-      ),
+      }),
   );
 
   it.effect('gives a built feed the report of what it withheld and the receiver claim', () =>
     Effect.gen(function* builtBinding() {
-      const builders = yield* OutputBuilders;
+      const builders = yield* buildersFor([...world(2), offer(sel(9), { price: ABSENT })]);
       const outcome = yield* builders.build(buildRequestFor(heureka));
       expect(Predicate.isTagged(outcome, 'Built') ? outcome.itemCount : -1).toBe(2);
       const report = Predicate.isTagged(outcome, 'Built') ? outcome.report : undefined;
       expect(report?.withheld?.map(({ reason }) => reason)).toEqual(['OWNER_ABSENT']);
       expect(report?.receiver).toMatchObject({ claim: 'OWN_ISSUANCE_ONLY', emptyDocument: 'NOT_DOCUMENTED' });
-    }).pipe(
-      Effect.provide(
-        Layer.unwrap(
-          feedConfigurationOf('HEUREKA').pipe(
-            Effect.map((configuration) =>
-              Layer.provide(
-                FeedOutputBuildersLive,
-                feedBuildLayer([...world(2), offer(sel(9), { price: ABSENT })], configuration),
-              ),
-            ),
-            Effect.orDie,
-          ),
-        ),
-      ),
-    ),
+    }),
   );
 });
 
@@ -605,7 +585,7 @@ describe('Registration text that lands in the document or in a key (#1732)', () 
       for (const field of ['sourceKey', 'accountKey', 'feedLabel']) {
         for (const value of bad) {
           const result = yield* buildFeed(buildRequestFor(google)).pipe(
-            Effect.provide(feedBuildLayer(world(1), configurationWith({ [field]: value }))),
+            Effect.provideContext(yield* Layer.build(feedBuildLayer(world(1), configurationWith({ [field]: value })))),
             Effect.result,
           );
           expect({ cause: stoppedOf(result).cause.split(':')[0], field, value }).toEqual({
@@ -639,74 +619,81 @@ describe('Registration text that lands in the document or in a key (#1732)', () 
   );
 });
 
-describe('Tenant rules that no longer match, and a minimum that cannot be read (#1729 rule 7, #1732)', () => {
-  const google = contextOf('GOOGLE_MERCHANT');
-  const listed = selectionOf({ variantId: uuid(400) });
-  const atFive = selectionOf({ quantity: { amount: '5', unit: 'piece' }, variantId: uuid(400) });
-  const atTen = selectionOf({ quantity: { amount: '10', unit: 'piece' }, variantId: uuid(400) });
-  const excluding = (selection: typeof listed) =>
-    [{ kind: 'EXCLUSION', subjectKey: selectionPartOfKey(offerIdentityKey(selection)), value: {} }] as const;
+it.layer(digestLayer)(
+  'Tenant rules that no longer match, and a minimum that cannot be read (#1729 rule 7, #1732)',
+  (suite) => {
+    const google = contextOf('GOOGLE_MERCHANT');
+    const listed = selectionOf({ variantId: uuid(400) });
+    const atFive = selectionOf({ quantity: { amount: '5', unit: 'piece' }, variantId: uuid(400) });
+    const atTen = selectionOf({ quantity: { amount: '10', unit: 'piece' }, variantId: uuid(400) });
+    const excluding = (selection: typeof listed) =>
+      [{ kind: 'EXCLUSION', subjectKey: selectionPartOfKey(offerIdentityKey(selection)), value: {} }] as const;
 
-  it.effect('keeps an excluded offer out when its minimum cannot be read, instead of stopping the build', () =>
-    Effect.gen(function* outage() {
-      // The other offer is of another Product, so the unknown address of the excluded one cannot be its address.
-      const other = offer(selectionOf({ productId: uuid(2), variantId: uuid(101) }));
-      // The offer was published at five; the exclusion names no quantity, so it needs no minimum to hold.
-      const published = yield* identityOf(atFive).pipe(Effect.provide(digestLayer));
-      const result = yield* runFeed(google, [other, offer(listed, { minimum: OUTAGE })], {
-        entries: excluding(listed),
-        held: [{ externalId: published.externalId, identityKey: published.identityKey, targetId: target }],
-      });
-      const built = builtOf(result);
-      expect(built.outcome.itemCount).toBe(1);
-      expect(labels(result)).toEqual(['TENANT_EXCLUDED']);
-      expect(built.report.withheld.map(({ identity }) => identity.identityKey)).toEqual([offerIdentityKey(listed)]);
-      expect(built.report.changes.ended.map(({ cause }) => cause)).toEqual(['TENANT_EXCLUSION']);
-      expect(built.report.unmatchedRules).toEqual([]);
-    }),
-  );
+    suite.effect('keeps an excluded offer out when its minimum cannot be read, instead of stopping the build', () =>
+      Effect.gen(function* outage() {
+        // The other offer is of another Product, so the unknown address of the excluded one cannot be its address.
+        const other = offer(selectionOf({ productId: uuid(2), variantId: uuid(101) }));
+        // The offer was published at five; the exclusion names no quantity, so it needs no minimum to hold.
+        const published = yield* identityOf(atFive);
+        const result = yield* runFeed(google, [other, offer(listed, { minimum: OUTAGE })], {
+          entries: excluding(listed),
+          held: [{ externalId: published.externalId, identityKey: published.identityKey, targetId: target }],
+        });
+        const built = builtOf(result);
+        expect(built.outcome.itemCount).toBe(1);
+        expect(labels(result)).toEqual(['TENANT_EXCLUDED']);
+        expect(built.report.withheld.map(({ identity }) => identity.identityKey)).toEqual([offerIdentityKey(listed)]);
+        expect(built.report.changes.ended.map(({ cause }) => cause)).toEqual(['TENANT_EXCLUSION']);
+        expect(built.report.unmatchedRules).toEqual([]);
+      }),
+    );
 
-  it.effect('still stops for an unreadable minimum that no exclusion names, and for any other outage', () =>
-    Effect.gen(function* stops() {
-      const unrelated = yield* runFeed(google, [offer(sel(1)), offer(listed, { minimum: OUTAGE })], {
-        entries: excluding(selectionOf({ variantId: uuid(401) })),
-      });
-      expect(stoppedOf(unrelated).reason).toBe('MANDATORY_FACT_UNVERIFIABLE');
-      const priceDown = yield* runFeed(google, [offer(listed, { price: OUTAGE })], {
-        entries: excluding(selectionOf({ variantId: uuid(401) })),
-      });
-      expect(stoppedOf(priceDown).reason).toBe('MANDATORY_FACT_UNVERIFIABLE');
-    }),
-  );
+    suite.effect('still stops for an unreadable minimum that no exclusion names, and for any other outage', () =>
+      Effect.gen(function* stops() {
+        const unrelated = yield* runFeed(google, [offer(sel(1)), offer(listed, { minimum: OUTAGE })], {
+          entries: excluding(selectionOf({ variantId: uuid(401) })),
+        });
+        expect(stoppedOf(unrelated).reason).toBe('MANDATORY_FACT_UNVERIFIABLE');
+        const priceDown = yield* runFeed(google, [offer(listed, { price: OUTAGE })], {
+          entries: excluding(selectionOf({ variantId: uuid(401) })),
+        });
+        expect(stoppedOf(priceDown).reason).toBe('MANDATORY_FACT_UNVERIFIABLE');
+      }),
+    );
 
-  it.effect('keeps an exclusion when the minimum quantity changes and reports the rules that name the old one', () =>
-    Effect.gen(function* stale() {
-      // The Tenant named the offer at five; the owner's smallest permitted purchase is ten now.
-      const entries = [
-        ...excluding(atFive),
-        { kind: 'OFFER_OVERRIDE', subjectKey: offerIdentityKey(atFive), value: { recipientCategory: '632' } },
-        ...excluding(selectionOf({ variantId: uuid(499) })),
-      ] as const;
-      const other = offer(selectionOf({ productId: uuid(2), variantId: uuid(101) }));
-      const result = yield* runFeed(google, [other, offer(listed, { minimum: { amount: '10', unit: 'piece' } })], {
-        entries,
-      });
-      const built = builtOf(result);
-      expect(built.outcome.itemCount).toBe(1);
-      expect(labels(result)).toEqual(['TENANT_EXCLUDED']);
-      expect(built.report.withheld.map(({ identity }) => identity.identityKey)).toEqual([offerIdentityKey(atTen)]);
-      expect(
-        built.report.unmatchedRules.map(({ detail, kind }) => `${kind}: ${detail.slice(0, 22)}`).toSorted(Order.String),
-      ).toEqual(['EXCLUSION: no offer of this build', 'OFFER_OVERRIDE: the Selection is offer']);
-    }),
-  );
-});
+    suite.effect(
+      'keeps an exclusion when the minimum quantity changes and reports the rules that name the old one',
+      () =>
+        Effect.gen(function* stale() {
+          // The Tenant named the offer at five; the owner's smallest permitted purchase is ten now.
+          const entries = [
+            ...excluding(atFive),
+            { kind: 'OFFER_OVERRIDE', subjectKey: offerIdentityKey(atFive), value: { recipientCategory: '632' } },
+            ...excluding(selectionOf({ variantId: uuid(499) })),
+          ] as const;
+          const other = offer(selectionOf({ productId: uuid(2), variantId: uuid(101) }));
+          const result = yield* runFeed(google, [other, offer(listed, { minimum: { amount: '10', unit: 'piece' } })], {
+            entries,
+          });
+          const built = builtOf(result);
+          expect(built.outcome.itemCount).toBe(1);
+          expect(labels(result)).toEqual(['TENANT_EXCLUDED']);
+          expect(built.report.withheld.map(({ identity }) => identity.identityKey)).toEqual([offerIdentityKey(atTen)]);
+          expect(
+            built.report.unmatchedRules
+              .map(({ detail, kind }) => `${kind}: ${detail.slice(0, 22)}`)
+              .toSorted(Order.String),
+          ).toEqual(['EXCLUSION: no offer of this build', 'OFFER_OVERRIDE: the Selection is offer']);
+        }),
+    );
+  },
+);
 
-describe('A registration that changed since the last document (#1729)', () => {
+it.layer(digestLayer)('A registration that changed since the last document (#1729)', (suite) => {
   const [first] = world(1);
-  it.effect('says so and compares with the rows of the old registration, so no offer is wrongly new or ended', () =>
+  suite.effect('says so and compares with the rows of the old registration, so no offer is wrongly new or ended', () =>
     Effect.gen(function* moved() {
-      const identity = yield* identityOf(first?.selection ?? sel(0)).pipe(Effect.provide(digestLayer));
+      const identity = yield* identityOf(first?.selection ?? sel(0));
       const old = heldRow(identity.identityKey, identity.externalId);
       const built = builtOf(yield* runFeed(heureka, world(1), { heldElsewhere: [old] }));
       expect(built.report.changes).toMatchObject({ added: [], ended: [], retained: [identity.identityKey] });
@@ -716,7 +703,7 @@ describe('A registration that changed since the last document (#1729)', () => {
     }),
   );
 
-  it.effect('ends an offer of the old registration that the next document does not list', () =>
+  suite.effect('ends an offer of the old registration that the next document does not list', () =>
     Effect.gen(function* gone() {
       const stale = heldRow(offerIdentityKey(sel(77)), 'f'.repeat(32));
       const built = builtOf(yield* runFeed(heureka, world(1), { heldElsewhere: [stale] }));
@@ -882,7 +869,36 @@ describe('An address two offers share identifies neither, whatever keeps one of 
 const validatedAgainst = (definition: number) =>
   selectionOf({ ...configurationOf(definition, undefined, 40), variantId: uuid(500) });
 
-describe('One offer under two definition revisions (#1729)', () => {
+const twiceScenario = Effect.gen(function* twice() {
+  const once = [offer(sel(1)), offer(sel(2))];
+  const configuration = yield* feedConfigurationOf('HEUREKA');
+  // The Catalog's traversal lists the first entry again.
+  const repeated = [...once.map(({ selection }) => selection), sel(1)];
+  const catalog = Layer.effect(
+    CatalogOffersPort,
+    Effect.gen(function* wrap() {
+      const port = yield* CatalogOffersPort;
+      return {
+        ...port,
+        sellableSelections: (...question: Parameters<typeof port.sellableSelections>) =>
+          port
+            .sellableSelections(...question)
+            .pipe(
+              Effect.map((answer) =>
+                Predicate.isTagged(answer, 'FinalPage') ? { ...answer, items: repeated } : answer,
+              ),
+            ),
+      };
+    }),
+  );
+  const result = yield* buildFeed(buildRequestFor(heureka)).pipe(
+    Effect.provideContext(yield* Layer.build(Layer.provideMerge(catalog, feedBuildLayer(once, configuration)))),
+    Effect.result,
+  );
+  expect(stoppedOf(result).code).toBe('DUPLICATE_OFFER');
+});
+
+it.layer(digestLayer)('One offer under two definition revisions (#1729)', (suite) => {
   // Two entries of the Catalog with one meaning, validated against definition revisions 41 and 42.
   const older = validatedAgainst(41);
   const newer = validatedAgainst(42);
@@ -896,7 +912,7 @@ describe('One offer under two definition revisions (#1729)', () => {
     offer(newer, { ...stated, image: `https://cdn.obchod.cz/i/${older.variantId}.jpg`, ...patch }),
   ];
 
-  it.effect('lists one offer when both entries export the same facts', () =>
+  suite.effect('lists one offer when both entries export the same facts', () =>
     Effect.gen(function* agreeing() {
       const result = yield* runFeed(heureka, configured(), { entries: selected });
       expect(builtOf(result).outcome.itemCount).toBe(1);
@@ -908,7 +924,7 @@ describe('One offer under two definition revisions (#1729)', () => {
     }),
   );
 
-  it.effect('withholds only that offer, with its reason, when the entries disagree', () =>
+  suite.effect('withholds only that offer, with its reason, when the entries disagree', () =>
     Effect.gen(function* disagreeing() {
       const patches: readonly Partial<WorldOffer>[] = [
         { price: '130.00' },
@@ -928,9 +944,9 @@ describe('One offer under two definition revisions (#1729)', () => {
     }),
   );
 
-  it.effect('ends a held offer whose entries disagree with that cause', () =>
+  suite.effect('ends a held offer whose entries disagree with that cause', () =>
     Effect.gen(function* ended() {
-      const identity = yield* identityOf(older).pipe(Effect.provide(digestLayer));
+      const identity = yield* identityOf(older);
       const result = yield* runFeed(heureka, [...configured({ price: '130.00' }), offer(sel(1))], {
         entries: selected,
         held: [heldRow(identity.identityKey, identity.externalId)],
@@ -939,7 +955,7 @@ describe('One offer under two definition revisions (#1729)', () => {
     }),
   );
 
-  it.effect('is ALL_OFFERS_WITHHELD, never an empty set, when the only offer disagrees', () =>
+  suite.effect('is ALL_OFFERS_WITHHELD, never an empty set, when the only offer disagrees', () =>
     Effect.gen(function* only() {
       const stopped = stoppedOf(yield* runFeed(heureka, configured({ price: '130.00' }), { entries: selected }));
       expect([stopped.reason, stopped.evidence]).toEqual(['ALL_OFFERS_WITHHELD', []]);
@@ -947,7 +963,7 @@ describe('One offer under two definition revisions (#1729)', () => {
     }),
   );
 
-  it.effect('counts every address of disagreeing entries against other offers', () =>
+  suite.effect('counts every address of disagreeing entries against other offers', () =>
     Effect.gen(function* addresses() {
       const offers = [
         ...configured({ address: 'https://obchod.cz/p/other' }),
@@ -965,34 +981,5 @@ describe('One offer under two definition revisions (#1729)', () => {
     }),
   );
 
-  it.effect('still stops when one entry is listed twice', () =>
-    Effect.gen(function* twice() {
-      const once = [offer(sel(1)), offer(sel(2))];
-      const configuration = yield* feedConfigurationOf('HEUREKA');
-      // The Catalog's traversal lists the first entry again.
-      const repeated = [...once.map(({ selection }) => selection), sel(1)];
-      const catalog = Layer.effect(
-        CatalogOffersPort,
-        Effect.gen(function* wrap() {
-          const port = yield* CatalogOffersPort;
-          return {
-            ...port,
-            sellableSelections: (...question: Parameters<typeof port.sellableSelections>) =>
-              port
-                .sellableSelections(...question)
-                .pipe(
-                  Effect.map((answer) =>
-                    Predicate.isTagged(answer, 'FinalPage') ? { ...answer, items: repeated } : answer,
-                  ),
-                ),
-          };
-        }),
-      );
-      const result = yield* buildFeed(buildRequestFor(heureka)).pipe(
-        Effect.provide(Layer.provideMerge(catalog, feedBuildLayer(once, configuration))),
-        Effect.result,
-      );
-      expect(stoppedOf(result).code).toBe('DUPLICATE_OFFER');
-    }),
-  );
+  suite.effect('still stops when one entry is listed twice', () => twiceScenario);
 });

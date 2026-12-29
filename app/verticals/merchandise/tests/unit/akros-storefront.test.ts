@@ -129,7 +129,7 @@ it.effect('requires a current count of allocated bars and keeps the normal order
         },
       ],
     } satisfies typeof state;
-    const decode = Schema.decodeUnknownSync(MerchandiseCommandSchema, { onExcessProperty: 'error' });
+    const decode = Schema.decodeUnknownEffect(MerchandiseCommandSchema, { onExcessProperty: 'error' });
     const quantity = { expectedUnitPriceMinor: 3888, productId: product.id, quantity: 6, variantId };
     const exact = {
       ...quantity,
@@ -150,7 +150,8 @@ it.effect('requires a current count of allocated bars and keeps the normal order
       input: typeof state,
       command: typeof MerchandiseCommandSchema.Encoded,
       resourceId = context.resourceId,
-    ) => evolveMerchandiseState(input, decode(command), { ...context, resourceId });
+    ) =>
+      Effect.flatMap(decode(command), (decoded) => evolveMerchandiseState(input, decoded, { ...context, resourceId }));
     const order = {
       _tag: 'PlaceStorefrontOrder' as const,
       clientRequestId: 'bar-stock-order',
@@ -170,9 +171,13 @@ it.effect('requires a current count of allocated bars and keeps the normal order
       variantId,
       wholeBarCount: 1,
     };
-    const overcount = yield* evolve(initial, { ...count, wholeBarCount: 3 }, 'overcount').pipe(Effect.result);
+    const overcountCommand = yield* decode({ ...count, wholeBarCount: 3 });
+    const overcount = yield* evolveMerchandiseState(initial, overcountCommand, {
+      ...context,
+      resourceId: 'overcount',
+    }).pipe(Effect.result);
     expect(Result.isFailure(overcount)).toBe(true);
-    const wrongCompany = yield* evolveMerchandiseState(initial, decode(count), {
+    const wrongCompany = yield* evolveMerchandiseState(initial, yield* decode(count), {
       ...context,
       canConfirmWholeBars: false,
     }).pipe(Effect.result);
@@ -303,7 +308,7 @@ it.effect('prices and stores an exact pilot cut while debiting the whole bar onc
         },
       ],
     } satisfies typeof state;
-    const decode = Schema.decodeUnknownSync(MerchandiseCommandSchema, { onExcessProperty: 'error' });
+    const decode = Schema.decodeUnknownEffect(MerchandiseCommandSchema, { onExcessProperty: 'error' });
     const cut = { cutLengthMm: 1000, pieceCount: 2 };
     const line = { cut, expectedUnitPriceMinor: 10_000, productId: product.id, quantity: 2, variantId: variant.id };
     const command = {
@@ -321,21 +326,23 @@ it.effect('prices and stores an exact pilot cut while debiting the whole bar onc
       resourceId: 'cut-order',
       tax: TEST_TAX,
     };
-    const disabled = yield* evolveMerchandiseState(input, decode({ ...command, dryRun: true }), {
+    const disabled = yield* evolveMerchandiseState(input, yield* decode({ ...command, dryRun: true }), {
       ...context,
       cutPilotEnabled: false,
     });
     expect(disabled.storefrontOrder?.outcome).toBe('REJECTED');
     const preview = (cutLengthMm: number, pieceCount: number, stock = 6) =>
-      evolveMerchandiseState(
-        { ...input, movements: input.movements.map((movement) => ({ ...movement, delta: stock })) },
-        decode({
-          ...command,
-          dryRun: true,
-          lines: [{ ...line, cut: { cutLengthMm, pieceCount }, quantity: (cutLengthMm * pieceCount) / 1000 }],
-        }),
-        context,
-      );
+      Effect.gen(function* previewCut() {
+        return yield* evolveMerchandiseState(
+          { ...input, movements: input.movements.map((movement) => ({ ...movement, delta: stock })) },
+          yield* decode({
+            ...command,
+            dryRun: true,
+            lines: [{ ...line, cut: { cutLengthMm, pieceCount }, quantity: (cutLengthMm * pieceCount) / 1000 }],
+          }),
+          context,
+        );
+      });
     expect((yield* preview(500, 1)).storefrontOrder?.outcome).toBe('REJECTED');
     expect((yield* preview(1500, 1)).storefrontOrder?.outcome).toBe('REJECTED');
     expect((yield* preview(2000, 2)).storefrontOrder).toMatchObject({
@@ -367,17 +374,17 @@ it.effect('prices and stores an exact pilot cut while debiting the whole bar onc
       lines: [{ cut: { bars: 2, billableCutCount: 1, cutCount: 3, cuttingGrossMinor: 3630 } }],
       outcome: 'VALID',
     });
-    const quote = yield* evolveMerchandiseState(input, decode({ ...command, dryRun: true }), context);
+    const quote = yield* evolveMerchandiseState(input, yield* decode({ ...command, dryRun: true }), context);
     expect(quote.storefrontOrder).toMatchObject({ outcome: 'VALID', totalMinor: 27_830 });
     expect(quote.state.orders).toHaveLength(0);
     const stale = yield* evolveMerchandiseState(
       input,
-      decode({ ...command, lines: [{ ...line, expectedCutGrossMinor: 2420 }] }),
+      yield* decode({ ...command, lines: [{ ...line, expectedCutGrossMinor: 2420 }] }),
       context,
     );
     expect(stale.storefrontOrder?.issues[0]?.code).toBe('PRICE_CHANGED');
     expect(stale.state).toBe(input);
-    const placedCommand = decode({ ...command, lines: [{ ...line, expectedCutGrossMinor: 3630 }] });
+    const placedCommand = yield* decode({ ...command, lines: [{ ...line, expectedCutGrossMinor: 3630 }] });
     const placed = yield* evolveMerchandiseState(input, placedCommand, context);
     expect(placed.storefrontOrder).toMatchObject({ outcome: 'PLACED', totalMinor: 27_830 });
     expect(placed.state.orders[0]?.lines[0]).toMatchObject({
@@ -390,7 +397,7 @@ it.effect('prices and stores an exact pilot cut while debiting the whole bar onc
     expect(replay.state.movements).toEqual(placed.state.movements);
     const sold = yield* evolveMerchandiseState(
       placed.state,
-      decode({ ...command, clientRequestId: 'other-order', dryRun: true }),
+      yield* decode({ ...command, clientRequestId: 'other-order', dryRun: true }),
       context,
     );
     expect(sold.storefrontOrder?.outcome).toBe('REJECTED');
@@ -458,7 +465,7 @@ it.effect('staff price edits update live tier prices without losing source metad
   Effect.gen(function* merchandiseScenario4() {
     const changed = yield* evolveMerchandiseState(
       state,
-      Schema.decodeUnknownSync(MerchandiseCommandSchema)({
+      yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)({
         _tag: 'ChangePrice',
         id: 'product-1',
         priceMinor: 16,
@@ -485,7 +492,7 @@ it.effect('UpdateProduct applies supplied variant tiers including an empty repla
         const variant = requireFixture(requireFixture(EffectArray.getUnsafe(state.products, 0).variants)[0]);
         const changed = yield* evolveMerchandiseState(
           state,
-          Schema.decodeUnknownSync(MerchandiseCommandSchema)({
+          yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)({
             _tag: 'UpdateProduct',
             id: 'product-1',
             patch: { variants: [{ ...variant, priceMinor, priceTiers }] },
@@ -510,7 +517,7 @@ it.effect('UpdateProduct retains and reprices variant tiers only when no replace
     for (const priceMinor of [8, 16]) {
       const changed = yield* evolveMerchandiseState(
         state,
-        Schema.decodeUnknownSync(MerchandiseCommandSchema)({
+        yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)({
           _tag: 'UpdateProduct',
           id: 'product-1',
           patch: { variants: [{ ...variant, priceMinor }] },
@@ -544,7 +551,7 @@ it.effect('first seeded variant edit snapshots its existing price through both s
     ]) {
       const changed = yield* evolveMerchandiseState(
         state,
-        Schema.decodeUnknownSync(MerchandiseCommandSchema)(command),
+        yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)(command),
         { actor, now: DateTime.makeUnsafe(at), resourceId: 'first-price', tax: TEST_TAX },
       );
       const history = recordOf(EffectArray.getUnsafe(changed.state.products, 0), changed.state.movements)
@@ -571,7 +578,7 @@ it.effect('AKROS pickup retains company identity when editing shipping and persi
       };
       const edited = yield* evolveMerchandiseState(
         scoped,
-        Schema.decodeUnknownSync(MerchandiseCommandSchema)({
+        yield* Schema.decodeUnknownEffect(MerchandiseCommandSchema)({
           _tag: 'EditOrder',
           id: EffectArray.getUnsafe(placed.state.orders, 0).id,
           shipping: { method: 'OSOBNI_ODBER', priceMinor: 1000 },

@@ -106,7 +106,7 @@ it.effect('keeps every readiness and health check retry period within the 10 s t
     const yamls = yield* everyDeploymentYaml;
     let checked = 0;
     for (const yaml of yamls) {
-      const { zerops } = Schema.decodeUnknownSync(ZeropsYamlSchema)(parse(yaml));
+      const { zerops } = yield* Schema.decodeUnknownEffect(ZeropsYamlSchema)(parse(yaml));
       for (const { setup } of zerops) {
         const service = serviceNode(yaml, setup);
         for (const probe of [
@@ -117,7 +117,7 @@ it.effect('keeps every readiness and health check retry period within the 10 s t
           const period = service.getIn([...probe, 'retryPeriod']);
           if (period !== undefined) {
             checked += 1;
-            const value = Schema.decodeUnknownSync(Schema.String)(period);
+            const value = yield* Schema.decodeUnknownEffect(Schema.String)(period);
             expect(retryPeriodAccepted(value), `${setup} ${probe.join('.')}.retryPeriod ${value}`).toBe(true);
           }
         }
@@ -142,8 +142,8 @@ it.effect('materializes every Zerops setup with the deploying environment named 
       return `zerops:\n${files.map(({ file }) => file.replace(/^zerops:\n/u, '')).join('')}`;
     };
     const stage = pushedFiles(yield* materializeZeropsSetupFiles(zeropsYaml, { environment: 'stage' }));
-    expect(Schema.decodeUnknownSync(Schema.Unknown)(parse(stage))).toEqual(
-      Schema.decodeUnknownSync(Schema.Unknown)(parse(zeropsYaml)),
+    expect(yield* Schema.decodeUnknownEffect(Schema.Unknown)(parse(stage))).toEqual(
+      yield* Schema.decodeUnknownEffect(Schema.Unknown)(parse(zeropsYaml)),
     );
     const productionEndpoint = 'spicedb.production.example:443';
     const production = pushedFiles(
@@ -153,7 +153,7 @@ it.effect('materializes every Zerops setup with the deploying environment named 
       }),
     );
     const actual = parseDocument(production);
-    const { zerops } = Schema.decodeUnknownSync(ZeropsYamlSchema)(parse(zeropsYaml));
+    const { zerops } = yield* Schema.decodeUnknownEffect(ZeropsYamlSchema)(parse(zeropsYaml));
     let environmentCount = 0;
     let endpointCount = 0;
     let ingressCount = 0;
@@ -207,8 +207,8 @@ it.effect('materializes every Zerops setup with the deploying environment named 
     expect(ingressCount).toBeGreaterThan(0);
     expect(sourceSyncCount).toBeGreaterThan(0);
     expect(demoOnlyCount).toBe(2);
-    expect(Schema.decodeUnknownSync(Schema.Unknown)(actual.toJS())).toEqual(
-      Schema.decodeUnknownSync(Schema.Unknown)(source.toJS()),
+    expect(yield* Schema.decodeUnknownEffect(Schema.Unknown)(actual.toJS())).toEqual(
+      yield* Schema.decodeUnknownEffect(Schema.Unknown)(source.toJS()),
     );
     const missing = yield* Effect.flip(
       materializeZeropsEnvironment('zerops:\n  - setup: api\n', { environment: 'stage' }),
@@ -309,10 +309,10 @@ it('counts a module as a caller by its declared requirement callers or registere
 it.effect('the app serves the storefront token endpoint and every declared Storefront API route a limit', () =>
   Effect.gen(function* storefrontLimits() {
     const app = serviceEnvironments().get('app') ?? {};
-    const provider = ConfigProvider.layer(ConfigProvider.fromUnknown(app));
-    yield* loadStorefrontClientTokenLimits.pipe(Effect.provide(provider));
+    const provider = ConfigProvider.fromUnknown(app);
+    yield* loadStorefrontClientTokenLimits.pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider));
     for (const routeKey of channelRouteKeys) {
-      yield* channelRouteLimits(routeKey).pipe(Effect.provide(provider));
+      yield* channelRouteLimits(routeKey).pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider));
     }
   }),
 );

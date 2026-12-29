@@ -8,14 +8,13 @@ import { childrenNamed, parseXml, textOf } from '../../support/xml-wellformed.ts
 
 /* #1732: the handwritten XML writer. No XML library is a dependency of the vertical. */
 
-const write = (root: ReturnType<typeof element>) => serializeDocument(root).pipe(Effect.provide(digestLayer));
 const textOfBytes = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
-describe('XML writer (#1732)', () => {
-  it.effect('escapes the five predefined characters in text and attributes, and reads back unchanged', () =>
+it.layer(digestLayer)('XML writer (#1732)', (suite) => {
+  suite.effect('escapes the five predefined characters in text and attributes, and reads back unchanged', () =>
     Effect.gen(function* escaping() {
       const value = `Tom & Jerry's <"best"> > value`;
-      const { bytes } = yield* write(withAttributes(element('A', textElement('B', value)), [['k', value]]));
+      const { bytes } = yield* serializeDocument(withAttributes(element('A', textElement('B', value)), [['k', value]]));
       const document = textOfBytes(bytes);
       expect(document).toContain('Tom &amp; Jerry&apos;s &lt;&quot;best&quot;&gt; &gt; value');
       const parsed = parseXml(document);
@@ -24,30 +23,30 @@ describe('XML writer (#1732)', () => {
     }),
   );
 
-  it.effect('writes UTF-8 with the declaration, keeps Czech text and astral characters as they are', () =>
+  suite.effect('writes UTF-8 with the declaration, keeps Czech text and astral characters as they are', () =>
     Effect.gen(function* utf8() {
       const text = 'Příliš žluťoučký kůň 🐎';
-      const { bytes } = yield* write(element('A', textElement('B', text)));
+      const { bytes } = yield* serializeDocument(element('A', textElement('B', text)));
       expect(textOfBytes(bytes).startsWith('<?xml version="1.0" encoding="UTF-8"?>\n')).toBe(true);
       expect(textOf(parseXml(textOfBytes(bytes)), 'B')).toBe(text);
     }),
   );
 
-  it.effect('is deterministic: the same tree gives the same bytes and digest, a changed value another digest', () =>
+  suite.effect('is deterministic: the same tree gives the same bytes and digest, a changed value another digest', () =>
     Effect.gen(function* deterministic() {
       const tree = element('A', textElement('B', 'x'));
-      const first = yield* write(tree);
-      const second = yield* write(tree);
-      const other = yield* write(element('A', textElement('B', 'y')));
+      const first = yield* serializeDocument(tree);
+      const second = yield* serializeDocument(tree);
+      const other = yield* serializeDocument(element('A', textElement('B', 'y')));
       expect(second.sha256).toBe(first.sha256);
       expect(first.sha256).toMatch(/^[0-9a-f]{64}$/u);
       expect(other.sha256).not.toBe(first.sha256);
     }),
   );
 
-  it.effect('writes an element without content as an empty element that reads back', () =>
+  suite.effect('writes an element without content as an empty element that reads back', () =>
     Effect.gen(function* empty() {
-      const { bytes } = yield* write(element('A', element('E')));
+      const { bytes } = yield* serializeDocument(element('A', element('E')));
       expect(childrenNamed(parseXml(textOfBytes(bytes)), 'E')).toHaveLength(1);
     }),
   );

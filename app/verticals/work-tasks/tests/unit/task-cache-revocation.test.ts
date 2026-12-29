@@ -119,6 +119,7 @@ afterEach(unmountAll);
 
 it.live('a denied revalidation does not keep showing the previous rows or write controls', () =>
   Effect.gen(function* deniedRevalidation() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const props = propsFor('20000000-0000-4000-8000-000000000102');
     yield* Effect.promise(() => preloadPage(props));
@@ -144,7 +145,7 @@ it.live('a denied revalidation does not keep showing the previous rows or write 
     expect(reads).toHaveLength(2);
     expect(editButton()).toBeUndefined();
     expect(buttons(copy.newTask)).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('complete and archive wait for the current revision after a live change', () =>
@@ -187,6 +188,7 @@ it.live('complete and archive wait for the current revision after a live change'
       ),
     );
     yield* Effect.gen(function* scenario() {
+      yield* Layer.build(actionNetwork);
       const props = propsFor('20000000-0000-4000-8000-000000000103');
       yield* Effect.promise(() => preloadPage(props));
       yield* mountInRoute(createElement(RecordsPage, props), { url: '/cs/ukoly' });
@@ -207,6 +209,6 @@ it.live('complete and archive wait for the current revision after a live change'
       yield* waitUntil(() => applied.length === 3);
       expect(applied).toEqual([1, 2, 3]);
       yield* networkIdle;
-    }).pipe(Effect.provide(actionNetwork));
+    }).pipe(Effect.scoped);
   }),
 );

@@ -187,8 +187,8 @@ describe('CRM visits (C02)', () => {
 
   it.effect('a lead cannot attribute a new visit to an inactive salesperson', () =>
     Effect.gen(function* effectGenerator10() {
-      const encoded = Schema.encodeSync(CrmStateSchema)(base);
-      const inactive = Schema.decodeUnknownSync(CrmStateSchema)({
+      const encoded = yield* Schema.encodeEffect(CrmStateSchema)(base);
+      const inactive = yield* Schema.decodeUnknownEffect(CrmStateSchema)({
         ...encoded,
         salespeople: encoded.salespeople.map((person) => ({ ...person, active: false })),
       });

@@ -6,7 +6,7 @@ import type { ModuleChangeDetail } from '@app/shared-contracts/page-data';
 import { browserNetwork, networkIdle, pinTestDocument, serveApi } from '@app/shared-contracts/testing/http-double';
 import { HttpApi, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { beforeEach, expect, it } from 'effect-rstest';
 import { ShellAuthenticationApi, shellAuthenticationApiContract } from '../../../shared/browser-api.ts';
 import {
@@ -75,36 +75,39 @@ it.live('an agent change in another module reloads the mounted activity and appr
         ),
       ),
     );
-    yield* Effect.gen(function* mountedPlatform() {
-      yield* agentActivityData.preload(DEFAULT_ACTIVITY_REQUEST);
-      yield* agentQueueData.preload(DEFAULT_QUEUE_REQUEST);
-      yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          agentActivityData.subscribe(() => {
-            agentActivityData.snapshot(DEFAULT_ACTIVITY_REQUEST);
-          }, DEFAULT_ACTIVITY_REQUEST),
-        ),
-        (unsubscribe) => Effect.sync(unsubscribe),
-      );
-      yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          agentQueueData.subscribe(() => {
-            agentQueueData.snapshot(DEFAULT_QUEUE_REQUEST);
-          }, DEFAULT_QUEUE_REQUEST),
-        ),
-        (unsubscribe) => Effect.sync(unsubscribe),
-      );
-      yield* networkIdle;
-      expect(activityReads).toHaveLength(1);
-      expect(queueReads).toHaveLength(1);
-      dispatchChange(['merchandise']);
-      yield* Deferred.await(activityReloaded);
-      yield* Deferred.await(queueReloaded);
-      yield* networkIdle;
-      expect(activityReads).toHaveLength(2);
-      expect(queueReads).toHaveLength(2);
-      yield* agentActivityData.preload(DEFAULT_ACTIVITY_REQUEST);
-      yield* agentQueueData.preload(DEFAULT_QUEUE_REQUEST);
-    }).pipe(Effect.scoped, Effect.provide(network));
+    yield* Effect.andThen(
+      Layer.build(network),
+      Effect.gen(function* mountedPlatform() {
+        yield* agentActivityData.preload(DEFAULT_ACTIVITY_REQUEST);
+        yield* agentQueueData.preload(DEFAULT_QUEUE_REQUEST);
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            agentActivityData.subscribe(() => {
+              agentActivityData.snapshot(DEFAULT_ACTIVITY_REQUEST);
+            }, DEFAULT_ACTIVITY_REQUEST),
+          ),
+          (unsubscribe) => Effect.sync(unsubscribe),
+        );
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            agentQueueData.subscribe(() => {
+              agentQueueData.snapshot(DEFAULT_QUEUE_REQUEST);
+            }, DEFAULT_QUEUE_REQUEST),
+          ),
+          (unsubscribe) => Effect.sync(unsubscribe),
+        );
+        yield* networkIdle;
+        expect(activityReads).toHaveLength(1);
+        expect(queueReads).toHaveLength(1);
+        dispatchChange(['merchandise']);
+        yield* Deferred.await(activityReloaded);
+        yield* Deferred.await(queueReloaded);
+        yield* networkIdle;
+        expect(activityReads).toHaveLength(2);
+        expect(queueReads).toHaveLength(2);
+        yield* agentActivityData.preload(DEFAULT_ACTIVITY_REQUEST);
+        yield* agentQueueData.preload(DEFAULT_QUEUE_REQUEST);
+      }).pipe(Effect.scoped),
+    ).pipe(Effect.scoped);
   }),
 );

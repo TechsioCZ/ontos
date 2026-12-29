@@ -600,7 +600,6 @@ const createAuthenticationFixture = Effect.fn('createAuthenticationFixture')(
       });
     return { acquireFirstTenantContactsAccessRevocation, credentials: e2eCredentials, tenants: e2eTenants };
   },
-  Effect.provide(Layer.mergeAll(FetchHttpClient.layer, NodeCrypto.layer, NodeServices.layer)),
 );
 
 export type AuthenticationFixture = Effect.Success<ReturnType<typeof createAuthenticationFixture>>;
@@ -617,10 +616,16 @@ export const authenticationFixtures = {
     async ({ browserName: _browserName }, use, workerInfo) => {
       await Effect.runPromise(
         Effect.gen(function* useAuthenticationFixture() {
+          const metadata = yield* Schema.decodeUnknownEffect(CompositionFixtureMetadataSchema)(
+            workerInfo.config.metadata,
+          );
           const fixture = yield* Effect.timeout(
-            createAuthenticationFixture(
-              Schema.decodeUnknownSync(CompositionFixtureMetadataSchema)(workerInfo.config.metadata)
-                .activeApplicationCompositionUrl.href,
+            Layer.build(Layer.mergeAll(FetchHttpClient.layer, NodeCrypto.layer, NodeServices.layer)).pipe(
+              Effect.flatMap((services) =>
+                createAuthenticationFixture(metadata.activeApplicationCompositionUrl.href).pipe(
+                  Effect.provideContext(services),
+                ),
+              ),
             ),
             workerFixtureAcquisitionTimeout,
           );

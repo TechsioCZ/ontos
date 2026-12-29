@@ -5,7 +5,7 @@ import {
   CurrentStorefrontApplicationRequestSchema,
   CurrentStorefrontApplicationResponseSchema,
 } from '@app/storefront-registry-contracts';
-import { ConfigProvider, Effect, Layer, Predicate, Redacted, Schema } from 'effect';
+import { ConfigProvider, Effect, Predicate, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
@@ -21,9 +21,8 @@ const configuration = ConfigProvider.fromUnknown({
   ONTOS_SHELL_GATEWAY_BASE_URL: 'https://shell.example.test/shell-super-app-api',
 });
 /** The gateway settings plus this module's key, handed over the way the host does. */
-const ownerConfiguration = Layer.merge(
-  ConfigProvider.layer(configuration),
-  Layer.effectDiscard(holdTestModuleCredentials({ 'commerce-market-catalog': 'market-module-api-key' })),
+const ownerConfiguration = holdTestModuleCredentials({ 'commerce-market-catalog': 'market-module-api-key' }).pipe(
+  Effect.as(configuration),
 );
 const sourceAssertion = 'verified-original-administrator-source-proof';
 const sourceScope = {
@@ -92,7 +91,10 @@ describe('Commerce Market server owner transport', () => {
       });
       const evidence = yield* authority
         .validateCurrent(storefrontRequest, requestCorrelation)
-        .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(ownerConfiguration));
+        .pipe(
+          Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+          Effect.provideServiceEffect(ConfigProvider.ConfigProvider, ownerConfiguration),
+        );
 
       expect(evidence).toEqual({
         nextApplicabilityBoundary: '2026-11-01T00:00:00.000Z',
@@ -123,7 +125,7 @@ describe('Commerce Market server owner transport', () => {
       expect(ownerRequest.headers.get('x-ontos-composition-revision')).toBe(compositionRevision);
       expect(ownerRequest.headers.get('x-correlation-id')).toBe(requestCorrelation);
       expect(yield* Effect.promise(() => ownerRequest.json())).toEqual(
-        Schema.encodeSync(CurrentStorefrontApplicationRequestSchema)(storefrontRequest),
+        yield* Schema.encodeEffect(CurrentStorefrontApplicationRequestSchema)(storefrontRequest),
       );
     }),
   );
@@ -167,19 +169,19 @@ describe('Commerce Market server owner transport', () => {
       };
       const noLegalEntity = trustVerifiedGatewayPrincipalContext(
         {
-          ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+          ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
             authBindingId: sourceScope.authBindingId,
             authContextRef: sourceScope.authContextRef,
             authMethod: 'session',
             principalId: sourceScope.principalId,
             tenantId,
-          }),
+          })),
           correlationId: requestCorrelation,
         },
         compositionRevision,
         { assertion: Redacted.make(sourceAssertion), audience: 'commerce-market-catalog' },
       );
-      const crossTenant = Schema.decodeUnknownSync(CurrentStorefrontApplicationRequestSchema)({
+      const crossTenant = yield* Schema.decodeUnknownEffect(CurrentStorefrontApplicationRequestSchema)({
         ...storefrontRequest,
         tenantId: '99999999-9999-4999-8999-999999999999',
       });
@@ -232,7 +234,11 @@ describe('Commerce Market server owner transport', () => {
       };
       const failure = yield* makeServerCurrentStorefrontApplicationAuthority({ compositionRevision, crypto, scope })
         .validateCurrent(storefrontRequest, requestCorrelation)
-        .pipe(Effect.flip, Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(ownerConfiguration));
+        .pipe(
+          Effect.flip,
+          Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+          Effect.provideServiceEffect(ConfigProvider.ConfigProvider, ownerConfiguration),
+        );
       expect(Predicate.isTagged(failure, 'StorefrontApplicationValidationUnavailable')).toBe(true);
       expect(requests).toHaveLength(2);
       expect(requests[1]?.headers.get('authorization')).toBe('Bearer original-actor-destination-assertion');
@@ -247,7 +253,7 @@ describe('Commerce Market server owner transport', () => {
         const proof = 'verified-effective-and-original-support-principal-proof';
         const supportScope = trustVerifiedGatewayPrincipalContext(
           {
-            ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+            ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
               authBindingId: sourceScope.authBindingId,
               authContextRef: 'better-auth-session:support-market-administration',
               authMethod: 'support_impersonation',
@@ -255,7 +261,7 @@ describe('Commerce Market server owner transport', () => {
               legalEntityId,
               principalId: sourceScope.principalId,
               tenantId,
-            }),
+            })),
             correlationId: requestCorrelation,
           },
           compositionRevision,
@@ -286,7 +292,10 @@ describe('Commerce Market server owner transport', () => {
         });
         const attempt = authority
           .validateCurrent(storefrontRequest, requestCorrelation)
-          .pipe(Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(ownerConfiguration));
+          .pipe(
+            Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+            Effect.provideServiceEffect(ConfigProvider.ConfigProvider, ownerConfiguration),
+          );
         yield* attempt;
         yield* attempt;
         expect(exchanges).toHaveLength(2);
@@ -311,8 +320,8 @@ describe('Commerce Market server owner transport', () => {
           },
         ]);
         const identitySchema = GatewayDelegatedContextRequestSchema;
-        expect(Schema.decodeUnknownSync(identitySchema)(bodies[0]).exchangeId).not.toBe(
-          Schema.decodeUnknownSync(identitySchema)(bodies[1]).exchangeId,
+        expect((yield* Schema.decodeUnknownEffect(identitySchema)(bodies[0])).exchangeId).not.toBe(
+          (yield* Schema.decodeUnknownEffect(identitySchema)(bodies[1])).exchangeId,
         );
       }),
   );
@@ -326,7 +335,11 @@ describe('Commerce Market server owner transport', () => {
       };
       const failure = yield* makeServerCurrentStorefrontApplicationAuthority({ compositionRevision, crypto, scope })
         .validateCurrent(storefrontRequest, requestCorrelation)
-        .pipe(Effect.flip, Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(ownerConfiguration));
+        .pipe(
+          Effect.flip,
+          Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+          Effect.provideServiceEffect(ConfigProvider.ConfigProvider, ownerConfiguration),
+        );
       expect(Predicate.isTagged(failure, 'StorefrontApplicationValidationUnavailable')).toBe(true);
       expect(requests).toHaveLength(1);
       expect(requests[0]?.url).toBe('https://shell.example.test/shell-super-app-api/auth/delegated/gateway-context');
@@ -353,7 +366,11 @@ describe('Commerce Market server owner transport', () => {
         scope,
       })
         .validateCurrent(storefrontRequest, requestCorrelation)
-        .pipe(Effect.flip, Effect.provideService(FetchHttpClient.Fetch, fakeFetch), Effect.provide(ownerConfiguration));
+        .pipe(
+          Effect.flip,
+          Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+          Effect.provideServiceEffect(ConfigProvider.ConfigProvider, ownerConfiguration),
+        );
 
       expect(Predicate.isTagged(storefrontFailure, 'StorefrontApplicationValidationUnavailable')).toBe(true);
       expect(requests).toHaveLength(1);

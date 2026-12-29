@@ -192,12 +192,12 @@ const noBackend: McpBackend = {
   submitProposals: () => Effect.die('no proposals expected'),
 };
 
-describe('whoami and capabilities report the plan', () => {
+it.layer(ShellCryptoLive)('whoami and capabilities report the plan', (suite) => {
   const build = Effect.fn('ToolPlanTest.build')(function* build(
     granted: readonly PlannedModule[],
     writePolicy: 'approval' | 'direct' = 'direct',
   ) {
-    const digest = yield* Effect.service(Digest.Digest).pipe(Effect.provide(ShellCryptoLive));
+    const digest = yield* Digest.Digest;
     return buildConnectionTools({
       backend: noBackend,
       catalog: catalogOf(granted),
@@ -208,7 +208,7 @@ describe('whoami and capabilities report the plan', () => {
     });
   });
 
-  it.effect('names the typed and the generic-only modules in plain language', () =>
+  suite.effect('names the typed and the generic-only modules in plain language', () =>
     Effect.gen(function* whoamiOverCap() {
       const granted = [...DEMO, { label: 'Daně a DPH', moduleId: 'commerce.tax', reads: 8, writes: 7 }];
       const tools = yield* build(granted);
@@ -239,7 +239,7 @@ describe('whoami and capabilities report the plan', () => {
     }),
   );
 
-  it.effect('keeps whoami quiet when everything fits and points unlisted tools at the generic tools', () =>
+  suite.effect('keeps whoami quiet when everything fits and points unlisted tools at the generic tools', () =>
     Effect.gen(function* whoamiFits() {
       // Approval mode: inspecting an Action needs no live-right preflight read.
       const tools = yield* build([...DEMO, TAX], 'approval');

@@ -2,7 +2,7 @@ import { link, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 
 import os from 'node:os';
 import path from 'node:path';
 import { NodeServices } from '@effect/platform-node';
-import { ConfigProvider, Effect, Schema } from 'effect';
+import { Layer, ConfigProvider, Effect, Schema } from 'effect';
 import { afterAll, expect } from 'effect-rstest';
 import { checkModuleEntrypointBoundaries as checkModuleEntrypointBoundariesEffect } from '../check-module-entrypoint-boundaries.mts';
 import { hasGeneratedActionRegistrationBinding } from '../generated-governed-http-boundary.mts';
@@ -383,20 +383,23 @@ const holdLibraryFiles = (root: string) =>
   });
 
 export const checkModuleEntrypointBoundaries = (root: string) =>
-  holdLibraryFiles(root)
-    .pipe(Effect.andThen(checkModuleEntrypointBoundariesEffect(root)))
-    .pipe(
-      Effect.provide(NodeServices.layer),
-      // Generated fixtures have no Git history. Keep their inventory identity
-      // explicit and independent of the host's Git integration.
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown({
-            ULTRAMODERN_SOURCE_REVISION: 'working-tree',
-          }),
-        ),
-      ),
-    );
+  Effect.scoped(
+    Effect.gen(function* checkFixtureBoundaries() {
+      return yield* holdLibraryFiles(root)
+        .pipe(Effect.andThen(checkModuleEntrypointBoundariesEffect(root)))
+        .pipe(
+          Effect.provideContext(yield* Layer.build(NodeServices.layer)),
+          // Generated fixtures have no Git history. Keep their inventory identity
+          // explicit and independent of the host's Git integration.
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown({
+              ULTRAMODERN_SOURCE_REVISION: 'working-tree',
+            }),
+          ),
+        );
+    }),
+  );
 
 export const ARCHIVE_ORGANIZATION_DECLARATION = 'export const archiveOrganizationEngagementAction';
 

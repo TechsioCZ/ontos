@@ -1,5 +1,5 @@
 import { Effect, Record, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
 import { makeContentApiRuntime } from '../../api/index.ts';
@@ -82,8 +82,8 @@ const editor = Effect.fn('ContentTest.editor')(function* editor(content: Mounted
   return { manager, reader };
 });
 
-describe('Content audit over the production HTTP assembly', () => {
-  it.live(
+it.layer(nativeServices, { excludeTestServices: true })('Content audit over the production HTTP assembly', (suite) => {
+  suite.effect(
     '1459-R6 records actor, Tenant, record, source and target revision, outcome and correlation, and no text',
     () =>
       Effect.gen(function* audit() {
@@ -362,7 +362,7 @@ describe('Content audit over the production HTTP assembly', () => {
         // The capture sees what the assembly itself prints for these requests.
         expect(printed).toContain('Sent HTTP response');
         expect([TITLE, NOTE, NAME, ...credentials].filter((secret) => printed.includes(secret))).toEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 });

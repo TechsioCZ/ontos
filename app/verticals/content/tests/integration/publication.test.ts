@@ -2,7 +2,7 @@ import type { SaveRevisionPayloadSchema } from '../../shared/action-contracts.ts
 import { savedRevision, contentModel, draftPayload } from '../support/model.fixture.ts';
 import { and, eq } from 'drizzle-orm';
 import { Effect, Predicate, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { inspect } from 'node:util';
 
 import { contentRevisions, contentVariants } from '../../src/database/schema.ts';
@@ -88,8 +88,8 @@ const publicationAudits = (model: PublicationModel) =>
     ),
   );
 
-describe('publication and withdrawal on native PostgreSQL', () => {
-  it.live('publishes exactly the named revision with one event, change and signal carrying ids only', () =>
+it.layer(nativeServices, { excludeTestServices: true })('publication and withdrawal on native PostgreSQL', (suite) => {
+  suite.effect('publishes exactly the named revision with one event, change and signal carrying ids only', () =>
     Effect.gen(function* publishOnce() {
       const model = yield* newModel();
       const variant = yield* model.variantOf();
@@ -122,10 +122,10 @@ describe('publication and withdrawal on native PostgreSQL', () => {
       const { audits, events, outbox } = yield* model.actions.evidence;
       expect(auditsWithOutcome(yield* publicationAudits(model), 'APPLIED')).toHaveLength(1);
       expect(inspect([audits, events, outbox], { depth: 20 })).not.toContain('Tajemství');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('gives one publication intent one effect and refuses a stale one', () =>
+  suite.effect('gives one publication intent one effect and refuses a stale one', () =>
     Effect.gen(function* retry() {
       const model = yield* newModel();
       const variant = yield* model.variantOf();
@@ -158,10 +158,10 @@ describe('publication and withdrawal on native PostgreSQL', () => {
       expect(
         (['APPLIED', 'STALE', 'UNCHANGED'] as const).map((outcome) => auditsWithOutcome(audits, outcome).length),
       ).toEqual([1, 3, 1]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('withdraws only what is published, keeps drafts and publishes again over the withdrawn state', () =>
+  suite.effect('withdraws only what is published, keeps drafts and publishes again over the withdrawn state', () =>
     Effect.gen(function* withdrawal() {
       const model = yield* newModel();
       const variant = yield* model.variantOf();
@@ -197,10 +197,10 @@ describe('publication and withdrawal on native PostgreSQL', () => {
       const audits = yield* publicationAudits(model);
       expect(auditsWithOutcome(audits, 'NOT_PUBLISHED')).toHaveLength(2);
       expect(auditsWithOutcome(audits, 'STALE')).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('emits no signal and keeps no publication when the Action transaction does not commit', () =>
+  suite.effect('emits no signal and keeps no publication when the Action transaction does not commit', () =>
     Effect.gen(function* rolledBack() {
       const model = yield* newModel();
       const variant = yield* model.variantOf();
@@ -219,10 +219,10 @@ describe('publication and withdrawal on native PostgreSQL', () => {
       // The same intent then takes effect once, with both signals at the first positions.
       expect(yield* model.publish(variant, bound.revisionId, 0, key)).toMatchObject({ changePosition: 1 });
       expect((yield* model.signals).map(({ topic }) => topic)).toEqual([PUBLICATION_TOPIC, BINDING_TOPIC]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('answers a revision or variant outside the named chain like a missing one', () =>
+  suite.effect('answers a revision or variant outside the named chain like a missing one', () =>
     Effect.gen(function* chain() {
       const model = yield* newModel();
       const page = yield* model.publishedVariant();
@@ -247,10 +247,10 @@ describe('publication and withdrawal on native PostgreSQL', () => {
 
       expect([...refused, withdrawn].every((failure) => Schema.is(ContentRecordNotFound)(failure))).toBe(true);
       expect(yield* model.feed).toEqual(feed);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('signals a reference binding change only when the referenced set changes', () =>
+  suite.effect('signals a reference binding change only when the referenced set changes', () =>
     Effect.gen(function* bindings() {
       const model = yield* newModel();
       const variant = yield* model.variantOf();
@@ -312,10 +312,10 @@ describe('publication and withdrawal on native PostgreSQL', () => {
       ]);
       const { events, outbox } = yield* model.actions.evidence;
       expect(inspect([events, outbox], { depth: 20 })).not.toContain('example.com');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('reads a stored revision only in a format it knows, and still withdraws one it does not', () =>
+  suite.effect('reads a stored revision only in a format it knows, and still withdraws one it does not', () =>
     Effect.gen(function* formats() {
       const model = yield* newModel();
       const variant = yield* model.variantOf();
@@ -338,10 +338,10 @@ describe('publication and withdrawal on native PostgreSQL', () => {
 
       expect(yield* model.variantRow(variant.variantId)).toMatchObject({ publicationState: 'WITHDRAWN' });
       expect((yield* model.signals).map(({ topic }) => topic)).toEqual([PUBLICATION_TOPIC, BINDING_TOPIC]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 
-  it.live('never publishes a variant that has no head revision', () =>
+  suite.effect('never publishes a variant that has no head revision', () =>
     Effect.gen(function* headless() {
       const model = yield* newModel();
       const variant = yield* model.variantOf();
@@ -356,6 +356,6 @@ describe('publication and withdrawal on native PostgreSQL', () => {
       });
       expect(yield* model.feed).toEqual([]);
       expect(yield* model.publicationsOf(variant.variantId)).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    }),
   );
 });

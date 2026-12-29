@@ -1,6 +1,6 @@
 import { catalogChecks, runCatalogRebuild } from './catalog-rebuild.mts';
 import { traverse } from './traversal-changes.mts';
-import { Duration, Effect, Fiber, Option, Schema } from 'effect';
+import { Layer, Duration, Effect, Fiber, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
@@ -18,7 +18,7 @@ import type { GuestRead } from './outcomes.mts';
 import type { ProjectionOperator, ProjectionTuple, ProjectionWorkKind } from './projection.mts';
 import { REBUILD_ACTIVATION, raceChecks, runRebuildActivation, switchesOf } from './rebuild-activation.mts';
 import { LOST_INDEX, RECOVERY, runRecoveryDrill } from './recovery.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * A scripted Commerce Search for the index drills: one storefront slice, its runs as the status read reports them, and
@@ -245,7 +245,7 @@ const runScripted = <E, R>(drill: Effect.Effect<void, E, R>) =>
   Effect.gen(function* scripted() {
     const fiber = yield* drill.pipe(
       Effect.provideService(HttpClient.HttpClient, noHttp),
-      Effect.provide(SecureRandom.layerWebCrypto),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
       Effect.forkChild,
     );
     yield* TestClock.adjust(Duration.hours(2));
@@ -257,7 +257,7 @@ const runScripted = <E, R>(drill: Effect.Effect<void, E, R>) =>
       needs: yield* recorder.needsOnDev,
       steps: checks.map(({ step, verdict }) => [step, verdict] as const),
     };
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 
 const TIMEOUT = Duration.seconds(30);
 

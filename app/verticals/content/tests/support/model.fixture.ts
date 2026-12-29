@@ -1,6 +1,6 @@
 import type { SaveRevisionPayloadSchema } from '../../shared/action-contracts.ts';
 import { SaveRevisionResultSchema } from '../../shared/action-contracts.ts';
-import { Schema, Effect, Layer } from 'effect';
+import { Schema, Effect, Context } from 'effect';
 import type { ContentKind } from '@app/content-contracts/content';
 import type { ContentScope } from '@app/content-contracts/scope';
 import type { ProductSubject } from '@app/content-contracts/subject';
@@ -25,7 +25,7 @@ import type { ContentTestDatabase } from './persistence.fixture.ts';
  * Registry work together.
  */
 export const storefrontConfirms = (confirmation: StorefrontConfirmation) =>
-  Layer.succeed(StorefrontContextVerifier, {
+  Context.make(StorefrontContextVerifier, {
     confirm: () => Effect.succeed(confirmation),
     verify: () => Effect.succeed(confirmation),
   });
@@ -113,7 +113,7 @@ const publishedAnswer = (actions: ContentActions, input: ReadInput) => {
             },
           },
     )
-    .pipe(Effect.provide(storefrontAnswers(storefront)));
+    .pipe(Effect.provideContext(storefrontAnswers(storefront)));
 };
 
 /** What a published answer shows, by the ids the Actions returned. */
@@ -183,7 +183,7 @@ export const contentModel = (actions: ContentActions, database: ContentTestDatab
       readonly language?: string;
       readonly target?: SelectionTarget;
       readonly useKey?: string;
-      readonly verifier?: Layer.Layer<StorefrontContextVerifier>;
+      readonly verifier?: Context.Context<StorefrontContextVerifier>;
     },
   ) => {
     const {
@@ -197,7 +197,7 @@ export const contentModel = (actions: ContentActions, database: ContentTestDatab
     } = input;
     return actions
       .run(changeSelectionAction, { ...choice, expectedVersion, language, target, use: { useKey } }, idempotencyKey)
-      .pipe(Effect.provide(verifier));
+      .pipe(Effect.provideContext(verifier));
   };
 
   const selectionsOf = database.inTenant(tenantId, (transaction) =>

@@ -6,7 +6,7 @@ import {
 } from '@app/core-runtime';
 import type { OperationalScope, PersonInvitationIdentityInput } from '@app/core-runtime';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Layer, Option, Result } from 'effect';
+import { Context, Effect, Layer, Option, Result } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { Base64Url } from 'effect/encoding';
 import { Reactivity } from 'effect/reactivity';
@@ -56,7 +56,9 @@ const fixture = (crypto: SecureRandom.SecureRandom['Service'], sqlFailure?: SqlE
         ),
       ),
     ).pipe(Layer.provide(Reactivity.layer));
-    const database = yield* makeWithDefaults({ relations: authRelations }).pipe(Effect.provide(driver));
+    const database = yield* makeWithDefaults({ relations: authRelations }).pipe(
+      Effect.provideContext(yield* Layer.build(driver)),
+    );
     const transaction = yield* installOperationalScopeFromTransactionService(scope).pipe(
       Effect.provideService(OperationalScopeTransaction, {
         delete: database.delete.bind(database),
@@ -68,12 +70,13 @@ const fixture = (crypto: SecureRandom.SecureRandom['Service'], sqlFailure?: SqlE
         verify: Effect.succeed(Option.some({ legal_entity_id: scope.legalEntityId ?? '', tenant_id: scope.tenantId })),
       }),
     );
-    const provider = yield* PersonInvitationIdentityProvider.pipe(
-      Effect.provide(
+    const provider = Context.get(
+      yield* Layer.build(
         BetterAuthPersonInvitationIdentityProviderLive.pipe(
           Layer.provide(Layer.succeed(SecureRandom.SecureRandom, crypto)),
         ),
       ),
+      PersonInvitationIdentityProvider,
     );
     return { provision: provider.fromTransaction(transaction).provision, writes };
   });

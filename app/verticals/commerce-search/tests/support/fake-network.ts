@@ -1,4 +1,4 @@
-import { Layer, Predicate } from 'effect';
+import { Effect, Predicate } from 'effect';
 import type { Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 
@@ -42,5 +42,5 @@ export const registryNetwork = (
     }
     return Predicate.isFunction(rule) ? rule(next, seen.length) : rule.clone();
   };
-  return { layer: Layer.succeed(FetchHttpClient.Fetch, fetch), seen };
+  return { seen, transport: Effect.provideService(FetchHttpClient.Fetch, fetch) };
 };

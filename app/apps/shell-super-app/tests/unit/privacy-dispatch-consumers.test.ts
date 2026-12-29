@@ -159,7 +159,7 @@ it.effect('binds the Communications receipt request hash to the exact idempotenc
     // the request is bound to the exact handoff, scope included: another owner scope is another request
     const rescoped = yield* requestHash(
       { _tag: 'CommunicationsReceipt', attempt: 2 },
-      Schema.decodeUnknownSync(PrivacyMeasureHandoffSchema)({
+      yield* Schema.decodeUnknownEffect(PrivacyMeasureHandoffSchema)({
         ...communicationsHandoff,
         ownerScope: { ...communicationsHandoff.ownerScope, controllerRef: 'another-controller' },
       }),
@@ -177,7 +177,7 @@ it.effect(
   'hashes a real owner scope exactly as it arrives on the wire, blocker assessment and every lookup kind included',
   () =>
     Effect.gen(function* wireEquality() {
-      const withScope = Schema.decodeUnknownSync(PrivacyMeasureHandoffSchema)({
+      const withScope = yield* Schema.decodeUnknownEffect(PrivacyMeasureHandoffSchema)({
         ...communicationsHandoff,
         ownerScope: {
           blockerAssessment: {
@@ -211,9 +211,11 @@ it.effect(
       for (const attempt of [undefined, 2]) {
         // what the owner receives is the JSON the Shell attests: decoding it must give the very request that was hashed
         const request = attempt === undefined ? { handoff: withScope } : { attempt, handoff: withScope };
-        const text = Schema.encodeSync(Schema.fromJsonString(OwnerExecutionReceiptRequestSchema))(request);
-        const wire = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(text);
-        const received = Schema.decodeUnknownSync(Schema.fromJsonString(OwnerExecutionReceiptRequestSchema))(text);
+        const text = yield* Schema.encodeEffect(Schema.fromJsonString(OwnerExecutionReceiptRequestSchema))(request);
+        const wire = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(text);
+        const received = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(OwnerExecutionReceiptRequestSchema))(
+          text,
+        );
         const attested = yield* requestHash(
           attempt === undefined ? { _tag: 'CommunicationsReceipt' } : { _tag: 'CommunicationsReceipt', attempt },
           withScope,

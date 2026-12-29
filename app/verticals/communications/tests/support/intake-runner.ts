@@ -1,8 +1,8 @@
 import { ActionTransactionError, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import type { ActionHandlerContext, ScopedTransactionExecutor } from '@app/core-runtime';
 import { createActionCollector } from '@app/core-runtime/testing/actions';
-import { Effect, Schema } from 'effect';
-import type { Layer } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
+
 import type { Digest, SecureRandom } from 'effect/crypto';
 
 import type {
@@ -130,18 +130,23 @@ export const intakeRunnerOver = (database: RuntimeDatabase, ownerPorts: IntakeOw
     invocationId = '00000000-0000-4000-8000-0000000000a9',
     callerModule = FIXTURE_SOURCE_MODULE_KEY,
     legalEntityId?: string,
-  ): Effect.Effect<IntakeRun, unknown> =>
-    Effect.gen(function* submit() {
-      const scope = yield* principalOf(tenantId, callerModule, legalEntityId);
-      const factory = yield* prepareSubmitCommunicationRequestServices(request, {
-        actionInvocationId: invocationId,
-        compositionRevision: COMPOSITION_REVISION,
-        scope,
-        transaction: (use) =>
-          database.inTenant(tenantId, use).pipe(Effect.catchTag('SqlError', preparationSqlUnavailable)),
-      });
-      return yield* database.inTenant(tenantId, (transaction) =>
-        runHandler(transaction, tenantId, request, invocationId, callerModule, legalEntityId, factory),
-      );
-    }).pipe(Effect.provide(ownerPorts)),
+  ) =>
+    Effect.scoped(
+      Effect.gen(function* submit() {
+        const owners = yield* Layer.build(ownerPorts);
+        const scope = yield* principalOf(tenantId, callerModule, legalEntityId);
+        const factory = yield* prepareSubmitCommunicationRequestServices(request, {
+          actionInvocationId: invocationId,
+          compositionRevision: COMPOSITION_REVISION,
+          scope,
+          transaction: (use) =>
+            database.inTenant(tenantId, use).pipe(Effect.catchTag('SqlError', preparationSqlUnavailable)),
+        }).pipe(Effect.provideContext(owners));
+        return yield* database
+          .inTenant(tenantId, (transaction) =>
+            runHandler(transaction, tenantId, request, invocationId, callerModule, legalEntityId, factory),
+          )
+          .pipe(Effect.provideContext(owners));
+      }),
+    ),
 });

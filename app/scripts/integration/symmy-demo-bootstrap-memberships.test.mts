@@ -15,6 +15,8 @@
  * current in Commerce, and a replay of a batch answers the same completed job. A member is read under the customers route's Privacy authorization, signed as the native
  * Privacy receiver for the integration: the authorization the bootstrap records lists both.
  */
+import { nativeHttpPlatform } from './support/native-http-platform.mts';
+import { Reactivity } from 'effect/reactivity';
 import { provisionFixtureStaffSearch } from '@app/core-runtime/testing/actions';
 import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/isolated-native-database';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
@@ -23,7 +25,7 @@ import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api
 import { SymmyRouteExecutionConfigurationSchema } from '@app/symmy-integration/symmy-internal-contracts';
 import { PgClient } from '@effect/sql-pg';
 import { assert, expect, it } from 'effect-rstest';
-import { Config, ConfigProvider, Duration, Effect, Redacted, Schema } from 'effect';
+import { Config, ConfigProvider, Duration, Effect, Layer, Redacted, Schema } from 'effect';
 import { HttpBody, HttpClient } from 'effect/http';
 
 import { APP_DATABASE_IDENTITY_ENROLLMENT } from '../../database/identity-enrollment.ts';
@@ -55,7 +57,7 @@ import {
   encodeFixtureOwnerDiagnostics,
   fixtureDiagnosticTail,
 } from './support/fixture-diagnostics.mts';
-import { customerFixtureServices } from './support/symmy-c14-customer-assignment-fixture.mts';
+
 import {
   bindCustomerFixtureProviderKey as bindProviderKey,
   customerFixtureUuid as uuid,
@@ -349,21 +351,16 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
   }
 
   // The App Host: discovery before the owners start (their environment), the boot stages after the migrations.
-  const boot = ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
-      DATABASE_URL: isolated.connections.runtime.connectionString,
-      ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
-    }),
-  );
-  const discovered = yield* readSymmyDemoCustomerEnvironment.pipe(
-    Effect.provide(SymmyDemoCustomerDiscoveryLive),
-    Effect.provide(boot),
-  );
-  const bootstrap = bootstrapSymmyDemoCustomerAuthority('apply').pipe(
-    Effect.provide(SymmyDemoCustomerAuthorityLive),
-    Effect.provide(boot),
-  );
+  const boot = ConfigProvider.fromUnknown({
+    DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
+    DATABASE_URL: isolated.connections.runtime.connectionString,
+    ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
+  });
+  const stage = Effect.provideService(ConfigProvider.ConfigProvider, boot);
+  const discovered = yield* Effect.gen(function* discoverCustomer() {
+    const discovery = yield* Layer.build(SymmyDemoCustomerDiscoveryLive);
+    return yield* readSymmyDemoCustomerEnvironment.pipe(Effect.provideContext(discovery));
+  }).pipe(Effect.scoped, stage);
 
   const key = yield* shell.issueFixtureProviderKey(integration);
   yield* bindProviderKey(admin, integration, key.providerKeyId);
@@ -527,6 +524,8 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
   }
 
   // The release's boot stage: the real bootstrap, twice (a second boot only verifies).
+  const authority = yield* Layer.build(SymmyDemoCustomerAuthorityLive).pipe(stage);
+  const bootstrap = bootstrapSymmyDemoCustomerAuthority('apply').pipe(Effect.provideContext(authority), stage);
   const first = yield* bootstrap;
   expect(first.membershipPrivacyAuthority.outcome).toBe('created');
   expect(first.privacyAuthority.outcome).toBe(history === 'stable' ? 'superseded' : 'created');
@@ -620,14 +619,16 @@ const runWorld = Effect.fn('SymmyDemoMemberships.world')(function* runWorld(hist
   return yield* Effect.void;
 });
 
-it.live(
-  'after the real bootstrap on a fresh database Symmy puts persons and organizations into customer groups',
-  () => runWorld('fresh').pipe(Effect.scoped, Effect.provide(customerFixtureServices)),
-  600_000,
-);
+it.layer(nativeHttpPlatform, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'after the real bootstrap on a fresh database Symmy puts persons and organizations into customer groups',
+    () => runWorld('fresh').pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    600_000,
+  );
 
-it.live(
-  'after the real bootstrap on a STABLE-shaped database Symmy puts persons and organizations into customer groups',
-  () => runWorld('stable').pipe(Effect.scoped, Effect.provide(customerFixtureServices)),
-  600_000,
-);
+  suite.effect(
+    'after the real bootstrap on a STABLE-shaped database Symmy puts persons and organizations into customer groups',
+    () => runWorld('stable').pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    600_000,
+  );
+});

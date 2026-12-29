@@ -172,8 +172,12 @@ export const revokeCounterpartyInvitationRecipientAccess = Effect.fnUntraced(
     yield* people.applyPeopleChange(scope, { writes });
     yield* writer.reconcileTenant({ scope });
   },
+  (revoke) =>
+    Effect.gen(function* revokeWithPlatform() {
+      const services = yield* Layer.build(tenantAccessServices);
+      return yield* revoke.pipe(Effect.provideContext(services));
+    }),
   Effect.scoped,
-  Effect.provide(tenantAccessServices),
   Effect.orDie,
 );
 
@@ -281,7 +285,7 @@ export const makeCounterpartyInvitationRealm = Effect.fnUntraced(function* makeC
   yield* grantTestTenantRoleAccess({
     ...(yield* environmentTestAccessTarget),
     ...invitationAdministratorRoleInput(realm),
-  }).pipe(Effect.provide(tenantAccessServices));
+  }).pipe(Effect.provideContext(yield* Layer.build(tenantAccessServices)));
   return realm;
 });
 
@@ -330,8 +334,9 @@ export const counterpartyAccessOwnerRun = Effect.fnUntraced(function* counterpar
 ) {
   const connectionString = runtimeConnectionString ?? (yield* loadDatabaseConnectionPair()).runtime.connectionString;
   const client = yield* acquireFixturePgClient(connectionString, 2);
-  const database = yield* InvitationOwnerDatabase.pipe(
-    Effect.provide(layerTestDatabaseFromClient(InvitationOwnerDatabase, client, commerceCustomerContextRelations)),
+  const database = Context.get(
+    yield* Layer.build(layerTestDatabaseFromClient(InvitationOwnerDatabase, client, commerceCustomerContextRelations)),
+    InvitationOwnerDatabase,
   );
   const scope = { legalEntityId: realm.legalEntityId, tenantId: realm.tenantId };
   const installScope = (transaction: OwnerTransaction) =>
@@ -411,30 +416,29 @@ export const withCounterpartyAccessPort = <Value, Failure>(
   transaction: CounterpartyAccessScopedRoutineInvoker,
   sealer: CapturingCounterpartyInvitationProofSealer['live'],
   operation: (port: CounterpartyAccessPortService) => Effect.Effect<Value, Failure>,
-) => {
-  const scope = {
-    ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-      authBindingId: randomUUID(),
-      authContextRef: `portal-session:${realm.inviterPrincipalId}`,
-      authMethod: 'session',
-      principalId: realm.inviterPrincipalId,
-      tenantId: realm.tenantId,
+) =>
+  Effect.scoped(
+    Effect.gen(function* runWithOwnerPort() {
+      const scope = {
+        ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+          authBindingId: randomUUID(),
+          authContextRef: `portal-session:${realm.inviterPrincipalId}`,
+          authMethod: 'session',
+          principalId: realm.inviterPrincipalId,
+          tenantId: realm.tenantId,
+        }).pipe(Effect.orDie)),
+        correlationId: `counterparty-invitation-issue-${randomUUID()}`,
+        legalEntityId: realm.legalEntityId,
+      };
+      const services = yield* Layer.build(Layer.merge(sealer, commercePortalAuthPlatformCryptoLive));
+      return yield* counterpartyAccessPortForOwnerTransaction(transaction, scope, issuancePortalAccess).pipe(
+        Effect.flatMap(operation),
+        Effect.provideService(ContextAccess, openContextAccess),
+        Effect.provideService(PrincipalEligibility, eligiblePrincipals),
+        Effect.provideContext(services),
+      );
     }),
-    correlationId: `counterparty-invitation-issue-${randomUUID()}`,
-    legalEntityId: realm.legalEntityId,
-  };
-  return counterpartyAccessPortForOwnerTransaction(transaction, scope, issuancePortalAccess).pipe(
-    Effect.flatMap(operation),
-    Effect.provide(
-      Layer.mergeAll(
-        sealer,
-        commercePortalAuthPlatformCryptoLive,
-        Layer.succeed(ContextAccess, openContextAccess),
-        Layer.succeed(PrincipalEligibility, eligiblePrincipals),
-      ),
-    ),
   );
-};
 
 /**
  * One real Counterparty Access invitation, created through the owner port the governed
@@ -451,7 +455,9 @@ export const issueCounterpartyAccessInvitation = Effect.fnUntraced(function* iss
 ) {
   const before = capture.staged.length;
   const owner = yield* counterpartyAccessOwnerRun(realm);
-  const expiresAt = Schema.decodeUnknownSync(AccessInstantSchema)(yield* owner.expiryInOneDay);
+  const expiresAt = yield* Schema.decodeUnknownEffect(AccessInstantSchema)(yield* owner.expiryInOneDay).pipe(
+    Effect.orDie,
+  );
   const created = yield* owner.run((transaction) =>
     withCounterpartyAccessPort(realm, transaction, capture.live, (port) =>
       port.createInvitation({
@@ -485,9 +491,9 @@ export const prepareCounterpartyInvitationClaimPayload = Effect.fnUntraced(
     realm: CounterpartyInvitationRealm,
     input: Pick<IssuedCounterpartyInvitation, 'claimProofReference' | 'invitationId' | 'secret'>,
   ) {
-    const digest = yield* CommerceAuthSha256.pipe(Effect.provide(commercePortalAuthPlatformCryptoLive));
+    const digest = Context.get(yield* Layer.build(commercePortalAuthPlatformCryptoLive), CommerceAuthSha256);
     const trustedScope = {
-      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+      ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
         authBindingId: realm.recipientAuthBindingId,
         authContextRef: `portal-session:${realm.recipientPrincipalId}`,
         authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
@@ -495,7 +501,7 @@ export const prepareCounterpartyInvitationClaimPayload = Effect.fnUntraced(
         legalEntityId: realm.legalEntityId,
         principalId: realm.recipientPrincipalId,
         tenantId: realm.tenantId,
-      }),
+      }).pipe(Effect.orDie)),
       correlationId: `counterparty-invitation-redemption-${randomUUID()}`,
       legalEntityId: realm.legalEntityId,
     };
@@ -505,16 +511,18 @@ export const prepareCounterpartyInvitationClaimPayload = Effect.fnUntraced(
       resourceType: 'commerce.customer-context.counterparty-access-invitation' as const,
       tenantId: realm.tenantId,
     };
+    const claimInvitation = yield* Schema.decodeUnknownEffect(
+      ClaimCounterpartyAccessInvitationPayloadSchema.fields.invitationRef,
+    )(invitationRef).pipe(Effect.orDie);
+    const proofReference = yield* Schema.decodeUnknownEffect(
+      ClaimCounterpartyAccessInvitationPayloadSchema.fields.claimProofReference,
+    )(input.claimProofReference).pipe(Effect.orDie);
     return yield* fixture
       .run({ legalEntityId: realm.legalEntityId, tenantId: realm.tenantId }, (transaction) =>
         counterpartyInvitationClaimRedemptionForTransaction(transaction, digest, trustedScope)
           .redeem({
-            invitationRef: Schema.decodeUnknownSync(
-              ClaimCounterpartyAccessInvitationPayloadSchema.fields.invitationRef,
-            )(invitationRef),
-            proofReference: Schema.decodeUnknownSync(
-              ClaimCounterpartyAccessInvitationPayloadSchema.fields.claimProofReference,
-            )(input.claimProofReference),
+            invitationRef: claimInvitation,
+            proofReference,
             rawProof: Redacted.make(input.secret),
           })
           .pipe(
@@ -541,6 +549,7 @@ export const prepareCounterpartyInvitationClaimPayload = Effect.fnUntraced(
       )
       .pipe(Effect.orDie);
   },
+  Effect.scoped,
 );
 
 interface InvitationRow extends Record<string, unknown> {

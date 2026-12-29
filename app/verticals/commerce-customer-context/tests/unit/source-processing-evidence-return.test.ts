@@ -76,8 +76,8 @@ const layers = Layer.mergeAll(
     }),
   ),
   Layer.effectDiscard(holdTestModuleCredentials({ 'commerce-customer-context': 'unit-only-module-credential' })),
-  TestClock.layer(),
 );
+const setup = Layer.build(layers);
 const positive = Schema.decodeSync(SourceProcessingEligibilityResponseSchema)({
   authorityIncarnation: 'akros-symmy-source-sync-v3',
   authorityRevision: 'v3',
@@ -172,26 +172,38 @@ const prepareCheck = Effect.fn('SourceProcessingEvidenceTest.prepareCheck')(func
 });
 
 it.effect('returns the real fresh Privacy evidence instead of discarding the owner decision', () =>
-  Effect.gen(function* returnsFreshEvidence() {
-    const { check, reads } = yield* prepareCheck(positive);
-    const decision = yield* check(request);
-    expect(decision).toEqual(positive);
-    expect(reads).toHaveLength(1);
-  }).pipe(Effect.provide(layers)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* returnsFreshEvidence() {
+        const { check, reads } = yield* prepareCheck(positive);
+        const decision = yield* check(request);
+        expect(decision).toEqual(positive);
+        expect(reads).toHaveLength(1);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 it.effect('selected source-sync path fails closed on native denial without another authority call', () =>
-  Effect.gen(function* refusesPrivacyDenial() {
-    const { check, reads } = yield* prepareCheck({ evaluatedAt, outcome: 'DENIED', reason: 'PROTECTED_MATERIAL' });
-    const denied = yield* check(request).pipe(Effect.flip);
-    expect(denied.code).toBe('DENIED');
-    expect(reads).toHaveLength(1);
-  }).pipe(Effect.provide(layers)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* refusesPrivacyDenial() {
+        const { check, reads } = yield* prepareCheck({ evaluatedAt, outcome: 'DENIED', reason: 'PROTECTED_MATERIAL' });
+        const denied = yield* check(request).pipe(Effect.flip);
+        expect(denied.code).toBe('DENIED');
+        expect(reads).toHaveLength(1);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 it.effect('rejects an ALLOWED decision for a different target', () =>
-  Effect.gen(function* refusesDifferentTarget() {
-    const { check, reads } = yield* prepareCheck(positive);
-    const denied = yield* check({ ...request, target: null }).pipe(Effect.flip);
-    expect(denied.code).toBe('DENIED');
-    expect(reads).toHaveLength(1);
-  }).pipe(Effect.provide(layers)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* refusesDifferentTarget() {
+        const { check, reads } = yield* prepareCheck(positive);
+        const denied = yield* check({ ...request, target: null }).pipe(Effect.flip);
+        expect(denied.code).toBe('DENIED');
+        expect(reads).toHaveLength(1);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );

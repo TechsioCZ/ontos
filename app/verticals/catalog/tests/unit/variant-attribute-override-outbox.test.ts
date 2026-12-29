@@ -3,7 +3,7 @@ import type { ActionHandlerContext, DomainEventContractMap } from '@app/core-run
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
 
@@ -134,8 +134,8 @@ const staleConflict = new AttributeValuesConflict({
   reason: 'Inherited Product value source changed',
 });
 
-describe('Variant attribute override committed selection source event', () => {
-  it.effect('links one inherited-value event to the committed override set', () =>
+it.layer(NodeCrypto.layer)('Variant attribute override committed selection source event', (suite) => {
+  suite.effect('links one inherited-value event to the committed override set', () =>
     Effect.gen(function* setOverride() {
       const state = yield* context(
         setVariantAttributeOverrideAction.descriptor.domainEvents,
@@ -178,10 +178,10 @@ describe('Variant attribute override committed selection source event', () => {
         topic: 'commerce.catalog.selection-source-changed.v1',
       });
       expect(Object.keys(state.events[0]?.payloadJson ?? {})).not.toContain('currentAtCommit');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('links one inherited-value event to the committed override release', () =>
+  suite.effect('links one inherited-value event to the committed override release', () =>
     Effect.gen(function* removeOverride() {
       const state = yield* context(
         removeVariantAttributeOverrideAction.descriptor.domainEvents,
@@ -207,10 +207,10 @@ describe('Variant attribute override committed selection source event', () => {
       });
       expect(state.outbox).toHaveLength(1);
       expect(state.outbox[0]?.event).toBe(state.events[0]?.reference);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('emits neither event nor outbox when the override write is rejected or stale', () =>
+  suite.effect('emits neither event nor outbox when the override write is rejected or stale', () =>
     Effect.gen(function* rejected() {
       const rejectedSet = yield* context(
         setVariantAttributeOverrideAction.descriptor.domainEvents,
@@ -231,10 +231,10 @@ describe('Variant attribute override committed selection source event', () => {
       yield* handleRemoveVariantAttributeOverride(removePayload, rejectedRelease.value).pipe(Effect.flip);
       expect(rejectedRelease.events).toHaveLength(0);
       expect(rejectedRelease.outbox).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('emits nothing for a NEW_REALIZATION classification that cannot be an in-place override', () =>
+  suite.effect('emits nothing for a NEW_REALIZATION classification that cannot be an in-place override', () =>
     Effect.gen(function* newRealization() {
       const state = yield* context(
         setVariantAttributeOverrideAction.descriptor.domainEvents,
@@ -242,7 +242,7 @@ describe('Variant attribute override committed selection source event', () => {
           setVariantOverride: unexpected,
         }),
       );
-      const payload = Schema.decodeUnknownSync(SetVariantAttributeOverridePayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(SetVariantAttributeOverridePayloadSchema)({
         ...setPayload,
         classification: {
           evidenceRefs: ['type-rule-review-1'],
@@ -254,6 +254,6 @@ describe('Variant attribute override committed selection source event', () => {
       yield* handleSetVariantAttributeOverride(payload, state.value).pipe(Effect.flip);
       expect(state.events).toHaveLength(0);
       expect(state.outbox).toHaveLength(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

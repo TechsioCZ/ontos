@@ -12,7 +12,7 @@ import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { NativeReadTestOwnerRegistration, makeNativeReadTestContext } from '@app/core-runtime/testing/native-reads';
 import { NodeCrypto } from '@effect/platform-node';
 import { and, eq } from 'drizzle-orm';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -66,87 +66,93 @@ const cartRead: RecordsRequestEncoded = {
   view: { storefront: true, storefrontCatalog: { fields: 'full', productIds: ['p1'], variantIds: ['v1'] } },
 };
 
-it.live('a company Tax is configured for sells from its first storefront read, without any staff read', () =>
-  Effect.scoped(
-    Effect.gen(function* firstStorefrontSync() {
-      const connections = yield* loadDatabaseConnectionPair();
-      const admin = yield* makeTestDatabaseFromClient(
-        yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 }),
-        merchandiseRelations,
-      );
-      const runtime = yield* makeTestDatabaseFromClient(
-        yield* makeTestPgClient(connections.runtime.connectionString, { maxConnections: 1 }),
-        merchandiseRelations,
-      );
-      const native = yield* nativeMerchandise;
-      const company = yield* companyOf(native.principal);
-      yield* Effect.addFinalizer(() =>
-        Effect.all(
-          [products, productVariants, priceTiers, stockMovements, orders, categories, catalogHeads].map((table) =>
-            admin.delete(table).where(whereScope(table, company)),
-          ),
-          { concurrency: 1 },
-        ).pipe(Effect.orDie),
-      );
-      // The catalog arrived before any VAT rate was stored: no rates on the head, no gross on any price.
-      yield* admin.transaction((tx) =>
-        replaceSnapshot(tx, company, catalogState, { held: NO_HELD_RATES, rates: NO_SELLABLE_RATES }),
-      );
-      const [fresh] = yield* admin.select().from(catalogHeads).where(whereScope(catalogHeads, company));
-      expect(fresh?.taxRates).toBeNull();
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('a company Tax is configured for sells from its first storefront read, without any staff read', () =>
+    Effect.scoped(
+      Effect.gen(function* firstStorefrontSync() {
+        const connections = yield* loadDatabaseConnectionPair();
+        const admin = yield* makeTestDatabaseFromClient(
+          yield* makeTestPgClient(connections.admin.connectionString, { maxConnections: 1 }),
+          merchandiseRelations,
+        );
+        const runtime = yield* makeTestDatabaseFromClient(
+          yield* makeTestPgClient(connections.runtime.connectionString, { maxConnections: 1 }),
+          merchandiseRelations,
+        );
+        const native = yield* nativeMerchandise;
+        const readServices = yield* Layer.build(native.layer);
+        const company = yield* companyOf(native.principal);
+        yield* Effect.addFinalizer(() =>
+          Effect.all(
+            [products, productVariants, priceTiers, stockMovements, orders, categories, catalogHeads].map((table) =>
+              admin.delete(table).where(whereScope(table, company)),
+            ),
+            { concurrency: 1 },
+          ).pipe(Effect.orDie),
+        );
+        // The catalog arrived before any VAT rate was stored: no rates on the head, no gross on any price.
+        yield* admin.transaction((tx) =>
+          replaceSnapshot(tx, company, catalogState, { held: NO_HELD_RATES, rates: NO_SELLABLE_RATES }),
+        );
+        const [fresh] = yield* admin.select().from(catalogHeads).where(whereScope(catalogHeads, company));
+        expect(fresh?.taxRates).toBeNull();
 
-      // The guest's cart read is the first read of the company: it stores Tax's answer and prices the screw with it.
-      const read = yield* native.runtime
-        .runRead({
-          input: cartRead,
-          principal: native.principal,
-          registration: recordsRead,
-          transport: { correlationId: 'storefront-first-tax-sync' },
-        })
-        .pipe(
-          Effect.provide(native.layer),
-          Effect.provideService(AccessDecisionGate, gate.accessDecision),
+        // The guest's cart read is the first read of the company: it stores Tax's answer and prices the screw with it.
+        const read = yield* native.runtime
+          .runRead({
+            input: cartRead,
+            principal: native.principal,
+            registration: recordsRead,
+            transport: { correlationId: 'storefront-first-tax-sync' },
+          })
+          .pipe(
+            Effect.provideContext(readServices),
+            Effect.provideService(AccessDecisionGate, gate.accessDecision),
+            Effect.provideService(TaxRateSource, configuredTax),
+          );
+        const screw = read.products.find((product) => product.id === 'p1');
+        expect([screw?.vatRate, screw?.grossPriceMinor]).toEqual([21, 121]);
+        const [synced] = yield* admin.select().from(catalogHeads).where(whereScope(catalogHeads, company));
+        const stored = yield* Schema.decodeUnknownEffect(CompanyTaxRatesSchema)(synced?.taxRates);
+        expect([stored.source, stored.book.fingerprint]).toEqual(['TAX', TEST_TAX_BOOK.fingerprint]);
+
+        // The guest checks out at the net price the read showed (net first): the order is placed, its line at 21 %.
+        const clientRequestId = `client-${randomUUID()}`;
+        const payload = yield* Schema.decodeEffect(MerchandiseCommandPayloadSchema)({
+          command: {
+            _tag: 'PlaceStorefrontOrder',
+            clientRequestId,
+            contact: { email: 'host@example.cz', name: 'První Host', phone: '+420777123456' },
+            deliveryAddress: { city: 'Praha', postalCode: '11000', street: 'Václavské náměstí 1' },
+            lines: [{ expectedUnitPriceMinor: 100, productId: 'p1', quantity: 1, variantId: 'v1' }],
+            shippingMethod: 'PPL',
+          },
+          expectedRevision: 0,
+        });
+        const scope = { ...native.principal, correlationId: `storefront-first-order-${randomUUID()}` };
+        const tax = yield* prepareCommandTax(payload.command, scope).pipe(
           Effect.provideService(TaxRateSource, configuredTax),
         );
-      const screw = read.products.find((product) => product.id === 'p1');
-      expect([screw?.vatRate, screw?.grossPriceMinor]).toEqual([21, 121]);
-      const [synced] = yield* admin.select().from(catalogHeads).where(whereScope(catalogHeads, company));
-      const stored = yield* Schema.decodeUnknownEffect(CompanyTaxRatesSchema)(synced?.taxRates);
-      expect([stored.source, stored.book.fingerprint]).toEqual(['TAX', TEST_TAX_BOOK.fingerprint]);
-
-      // The guest checks out at the net price the read showed (net first): the order is placed, its line at 21 %.
-      const clientRequestId = `client-${randomUUID()}`;
-      const payload = Schema.decodeSync(MerchandiseCommandPayloadSchema)({
-        command: {
-          _tag: 'PlaceStorefrontOrder',
-          clientRequestId,
-          contact: { email: 'host@example.cz', name: 'První Host', phone: '+420777123456' },
-          deliveryAddress: { city: 'Praha', postalCode: '11000', street: 'Václavské náměstí 1' },
-          lines: [{ expectedUnitPriceMinor: 100, productId: 'p1', quantity: 1, variantId: 'v1' }],
-          shippingMethod: 'PPL',
-        },
-        expectedRevision: 0,
-      });
-      const scope = { ...native.principal, correlationId: `storefront-first-order-${randomUUID()}` };
-      const tax = yield* prepareCommandTax(payload.command, scope).pipe(
-        Effect.provideService(TaxRateSource, configuredTax),
-      );
-      const placed = yield* runtime.transaction((tx) =>
-        installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([])).pipe(
-          Effect.flatMap((scoped) =>
-            persistenceService(scoped, { prepared: { actionInvocationId: scope.correlationId, payload, tax }, scope }),
+        const placed = yield* runtime.transaction((tx) =>
+          installOperationalScope(tx, scope, defineDatabaseIdentityEnrollment([])).pipe(
+            Effect.flatMap((scoped) =>
+              persistenceService(scoped, {
+                prepared: { actionInvocationId: scope.correlationId, payload, tax },
+                scope,
+              }),
+            ),
+            Effect.flatMap((services) => services.apply(payload.command, 0, scope.correlationId)),
           ),
-          Effect.flatMap((services) => services.apply(payload.command, 0, scope.correlationId)),
-        ),
-      );
-      const placedOrders = yield* admin
-        .select({ channel: orders.channel, totalMinor: orders.totalMinor })
-        .from(orders)
-        .where(and(whereScope(orders, company), eq(orders.clientRequestId, clientRequestId)));
-      expect([placed.revision > (synced?.revision ?? 0), placedOrders]).toEqual([
-        true,
-        [{ channel: 'STOREFRONT', totalMinor: expect.any(Number) }],
-      ]);
-    }),
-  ).pipe(Effect.provide(NodeCrypto.layer)),
-);
+        );
+        const placedOrders = yield* admin
+          .select({ channel: orders.channel, totalMinor: orders.totalMinor })
+          .from(orders)
+          .where(and(whereScope(orders, company), eq(orders.clientRequestId, clientRequestId)));
+        expect([placed.revision > (synced?.revision ?? 0), placedOrders]).toEqual([
+          true,
+          [{ channel: 'STOREFRONT', totalMinor: expect.any(Number) }],
+        ]);
+      }),
+    ),
+  );
+});

@@ -1,6 +1,6 @@
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { PgClient } from '@effect/sql-pg';
-import { Effect, Layer } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Reactivity } from 'effect/reactivity';
 
@@ -19,10 +19,8 @@ it.live('observes a queued lock on the live clock without requiring a TestClock'
         ),
       ),
     ).pipe(Layer.provide(Reactivity.layer));
-    const waiting = yield* PgClient.PgClient.pipe(
-      Effect.flatMap((client) => awaitQueuedLockWaiters(client, { expected: 1, holderPid: 42 })),
-      Effect.provide(clientLayer),
-    );
+    const client = Context.get(yield* Layer.build(clientLayer), PgClient.PgClient);
+    const waiting = yield* awaitQueuedLockWaiters(client, { expected: 1, holderPid: 42 });
     expect(waiting).toBe(1);
   }),
 );

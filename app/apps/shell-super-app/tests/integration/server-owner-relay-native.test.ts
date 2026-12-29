@@ -2813,1198 +2813,1402 @@ const observePostalAddFailure = (error: Effect.Error<ReturnType<typeof executeAd
 
 const relayNativeServices = Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom, Digest.layerWebCrypto);
 
-it.live('starts the real packaged Shell, exposes its compiled contract and API prefix, and terminates its child', () =>
-  Effect.gen(function* packagedShellStartup() {
-    let startedChild: ChildProcessHandle | undefined;
-    const result = yield* Effect.exit(
-      Effect.scoped(
-        Effect.gen(function* checkPackagedShell() {
-          const fixture = yield* startPackagedApplication({ appId: 'shell-super-app', relativeDirectory: '.' });
-          startedChild = fixture.child;
-          yield* Effect.logInfo('Packaged Shell child ready', {
-            origin: fixture.origin,
-            pid: fixture.child.pid,
-            sourceRevision: fixture.compiled.sourceRevision,
-          });
-          expect(yield* fixture.child.isRunning).toBe(true);
-          const client = yield* HttpClient.HttpClient;
-          const contractResponse = yield* client.get(`${fixture.origin}${ONTOS_SHELL_RUNTIME_CONTRACT_PATH}`);
-          const contractBody = yield* contractResponse.json;
-          yield* Effect.logInfo('Packaged Shell contract HTTP observation', {
-            array: Schema.is(Schema.Array(Schema.Unknown))(contractBody),
-            null: contractBody === null,
-            object: Schema.is(Schema.Struct({}))(contractBody),
-            origin: fixture.origin,
-            status: contractResponse.status,
-            string: Schema.is(Schema.String)(contractBody),
-          });
-          expect(contractResponse.status).toBe(200);
-          const contract = yield* Schema.decodeUnknownEffect(OntosShellRuntimeContractSchema)(contractBody);
-          expect(contract.deployment).toEqual({ appId: 'shell-super-app', buildMarker: fixture.compiled.buildMarker });
-          const sessionResponse = yield* client.get(`${fixture.origin}${fixture.apiPrefix}/auth/session`);
-          yield* Effect.logInfo('Packaged Shell API prefix observation', { status: sessionResponse.status });
-          expect(sessionResponse.status).toBe(200);
-          const session = yield* sessionResponse.json.pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(CurrentSessionSchema)),
-          );
-          expect(session).toEqual({ state: 'anonymous' });
-        }),
-      ),
-    );
-    if (startedChild !== undefined) {
-      const running = yield* startedChild.isRunning;
-      yield* Effect.logInfo('Packaged Shell scoped child release', { pid: startedChild.pid, running });
-      expect(running).toBe(false);
-    }
-    if (Exit.isFailure(result)) {
-      yield* Effect.failCause(result.cause);
-    }
-  }).pipe(
-    Effect.timeout('25 seconds'),
-    Effect.provide(Layer.mergeAll(relayNativeServices, NodeHttpClient.layerNodeHttp)),
-  ),
-);
+const packagedShellStartupScenario = Effect.gen(function* packagedShellStartup() {
+  let startedChild: ChildProcessHandle | undefined;
+  const result = yield* Effect.exit(
+    Effect.scoped(
+      Effect.gen(function* checkPackagedShell() {
+        const fixture = yield* startPackagedApplication({ appId: 'shell-super-app', relativeDirectory: '.' });
+        startedChild = fixture.child;
+        yield* Effect.logInfo('Packaged Shell child ready', {
+          origin: fixture.origin,
+          pid: fixture.child.pid,
+          sourceRevision: fixture.compiled.sourceRevision,
+        });
+        expect(yield* fixture.child.isRunning).toBe(true);
+        const client = yield* HttpClient.HttpClient;
+        const contractResponse = yield* client.get(`${fixture.origin}${ONTOS_SHELL_RUNTIME_CONTRACT_PATH}`);
+        const contractBody = yield* contractResponse.json;
+        yield* Effect.logInfo('Packaged Shell contract HTTP observation', {
+          array: Schema.is(Schema.Array(Schema.Unknown))(contractBody),
+          null: contractBody === null,
+          object: Schema.is(Schema.Struct({}))(contractBody),
+          origin: fixture.origin,
+          status: contractResponse.status,
+          string: Schema.is(Schema.String)(contractBody),
+        });
+        expect(contractResponse.status).toBe(200);
+        const contract = yield* Schema.decodeUnknownEffect(OntosShellRuntimeContractSchema)(contractBody);
+        expect(contract.deployment).toEqual({
+          appId: 'shell-super-app',
+          buildMarker: fixture.compiled.buildMarker,
+        });
+        const sessionResponse = yield* client.get(`${fixture.origin}${fixture.apiPrefix}/auth/session`);
+        yield* Effect.logInfo('Packaged Shell API prefix observation', { status: sessionResponse.status });
+        expect(sessionResponse.status).toBe(200);
+        const session = yield* sessionResponse.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(CurrentSessionSchema)),
+        );
+        expect(session).toEqual({ state: 'anonymous' });
+      }),
+    ),
+  );
+  if (startedChild !== undefined) {
+    const running = yield* startedChild.isRunning;
+    yield* Effect.logInfo('Packaged Shell scoped child release', { pid: startedChild.pid, running });
+    expect(running).toBe(false);
+  }
+  return yield* result;
+});
 
-it.live('starts the real packaged Party receiver, serves its contract and refuses an unauthenticated public read', () =>
-  Effect.gen(function* packagedPartyStartup() {
-    let startedChild: ChildProcessHandle | undefined;
-    const result = yield* Effect.exit(
-      Effect.scoped(
-        Effect.gen(function* checkPackagedParty() {
-          const fixture = yield* startPackagedApplication({
-            appId: 'party-registry',
-            relativeDirectory: '../../verticals/party-registry',
-          });
-          startedChild = fixture.child;
-          expect(yield* fixture.child.isRunning).toBe(true);
-          const client = yield* HttpClient.HttpClient;
-          const contractResponse = yield* client.get(`${fixture.origin}${ONTOS_MODULE_CONTRACT_PATH}`);
-          expect(contractResponse.status).toBe(200);
-          const contract = yield* contractResponse.json.pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema)),
-          );
-          expect(contract.deployment).toEqual({ appId: 'party-registry', buildMarker: fixture.compiled.buildMarker });
-          expect(contract.manifest.module.id).toBe('party.registry');
-          expect(fixture.apiPrefix).toBe('/party-registry-api');
-          const failure = yield* Effect.flip(
-            executePartyContactPointDetailWithAuthorization(
-              {
-                contactPointRef: {
-                  moduleId: 'party.registry',
-                  resourceId: '60000000-0000-4000-8000-000000000001',
-                  resourceType: 'party.registry.party-contact-point',
-                  tenantId: '50000000-0000-4000-8000-000000000001',
-                },
-              },
-              '',
-              'packaged-party-startup',
-              { baseUrl: `${fixture.origin}${fixture.apiPrefix}` },
-            ),
-          );
-          const problem = yield* Schema.decodeUnknownEffect(PartyContactPointDetailAuthenticationProblemSchema)(
-            failure,
-          );
-          expect(problem.status).toBe(401);
-          yield* Effect.logInfo('Packaged Party HTTP observations', {
-            apiPrefix: fixture.apiPrefix,
-            authenticationStatus: problem.status,
-            buildMarker: fixture.compiled.buildMarker,
-            contractStatus: contractResponse.status,
-            origin: fixture.origin,
-            pid: fixture.child.pid,
-            sourceRevision: fixture.compiled.sourceRevision,
-          });
-        }),
-      ),
-    );
-    if (startedChild !== undefined) {
-      const running = yield* startedChild.isRunning;
-      yield* Effect.logInfo('Packaged Party scoped child release', { pid: startedChild.pid, running });
-      expect(running).toBe(false);
-    }
-    if (Exit.isFailure(result)) {
-      yield* Effect.failCause(result.cause);
-    }
-  }).pipe(
-    Effect.timeout('25 seconds'),
-    Effect.provide(Layer.mergeAll(relayNativeServices, NodeHttpClient.layerNodeHttp)),
-  ),
-);
-
-it.live(
-  'starts the real packaged Catalog receiver, serves its contract and refuses an unauthenticated public read',
-  () =>
-    Effect.gen(function* packagedCatalogStartup() {
-      let startedChild: ChildProcessHandle | undefined;
-      const result = yield* Effect.exit(
-        Effect.scoped(
-          Effect.gen(function* checkPackagedCatalog() {
-            const fixture = yield* startPackagedApplication({
-              appId: 'catalog',
-              relativeDirectory: '../../verticals/catalog',
-            });
-            startedChild = fixture.child;
-            expect(yield* fixture.child.isRunning).toBe(true);
-            const client = yield* HttpClient.HttpClient;
-            const contractResponse = yield* client.get(`${fixture.origin}${ONTOS_MODULE_CONTRACT_PATH}`);
-            expect(contractResponse.status).toBe(200);
-            const contract = yield* contractResponse.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema)),
-            );
-            expect(contract.deployment).toEqual({ appId: 'catalog', buildMarker: fixture.compiled.buildMarker });
-            expect(contract.manifest.module.id).toBe('commerce.catalog');
-            expect(fixture.apiPrefix).toBe('/catalog-api');
-            const body = yield* HttpBody.json({
-              locale: 'en',
-              productRef: {
-                moduleId: 'commerce.catalog',
+const packagedPartyStartupScenario = Effect.gen(function* packagedPartyStartup() {
+  let startedChild: ChildProcessHandle | undefined;
+  const result = yield* Effect.exit(
+    Effect.scoped(
+      Effect.gen(function* checkPackagedParty() {
+        const fixture = yield* startPackagedApplication({
+          appId: 'party-registry',
+          relativeDirectory: '../../verticals/party-registry',
+        });
+        startedChild = fixture.child;
+        expect(yield* fixture.child.isRunning).toBe(true);
+        const client = yield* HttpClient.HttpClient;
+        const contractResponse = yield* client.get(`${fixture.origin}${ONTOS_MODULE_CONTRACT_PATH}`);
+        expect(contractResponse.status).toBe(200);
+        const contract = yield* contractResponse.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema)),
+        );
+        expect(contract.deployment).toEqual({
+          appId: 'party-registry',
+          buildMarker: fixture.compiled.buildMarker,
+        });
+        expect(contract.manifest.module.id).toBe('party.registry');
+        expect(fixture.apiPrefix).toBe('/party-registry-api');
+        const failure = yield* Effect.flip(
+          executePartyContactPointDetailWithAuthorization(
+            {
+              contactPointRef: {
+                moduleId: 'party.registry',
                 resourceId: '60000000-0000-4000-8000-000000000001',
-                resourceType: 'commerce.catalog.product',
+                resourceType: 'party.registry.party-contact-point',
                 tenantId: '50000000-0000-4000-8000-000000000001',
               },
-            });
-            // This path is declared by the packaged public shared/apis/product-detail.js contract.
-            const response = yield* client.post(`${fixture.origin}${fixture.apiPrefix}/reads/product-detail`, {
-              body,
-              headers: { 'x-correlation-id': 'packaged-catalog-startup' },
-            });
-            expect(response.status).toBe(401);
-            const problem = yield* response.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(CatalogProductAuthenticationProblemSchema)),
-            );
-            yield* Effect.logInfo('Packaged Catalog HTTP observations', {
-              apiPrefix: fixture.apiPrefix,
-              authenticationStatus: problem.status,
-              buildMarker: fixture.compiled.buildMarker,
-              contractStatus: contractResponse.status,
-              origin: fixture.origin,
-              pid: fixture.child.pid,
-              sourceRevision: fixture.compiled.sourceRevision,
-            });
-          }),
-        ),
-      );
-      if (startedChild !== undefined) {
-        const running = yield* startedChild.isRunning;
-        yield* Effect.logInfo('Packaged Catalog scoped child release', { pid: startedChild.pid, running });
-        expect(running).toBe(false);
-      }
-      if (Exit.isFailure(result)) {
-        yield* Effect.failCause(result.cause);
-      }
-    }).pipe(
-      Effect.timeout('25 seconds'),
-      Effect.provide(Layer.mergeAll(relayNativeServices, NodeHttpClient.layerNodeHttp)),
+            },
+            '',
+            'packaged-party-startup',
+            { baseUrl: `${fixture.origin}${fixture.apiPrefix}` },
+          ),
+        );
+        const problem = yield* Schema.decodeUnknownEffect(PartyContactPointDetailAuthenticationProblemSchema)(failure);
+        expect(problem.status).toBe(401);
+        yield* Effect.logInfo('Packaged Party HTTP observations', {
+          apiPrefix: fixture.apiPrefix,
+          authenticationStatus: problem.status,
+          buildMarker: fixture.compiled.buildMarker,
+          contractStatus: contractResponse.status,
+          origin: fixture.origin,
+          pid: fixture.child.pid,
+          sourceRevision: fixture.compiled.sourceRevision,
+        });
+      }),
     ),
-);
+  );
+  if (startedChild !== undefined) {
+    const running = yield* startedChild.isRunning;
+    yield* Effect.logInfo('Packaged Party scoped child release', { pid: startedChild.pid, running });
+    expect(running).toBe(false);
+  }
+  return yield* result;
+});
 
-it.live(
-  'connects role-separated local databases and provisions the real public Core and Spice fixture',
-  () =>
-    Effect.gen(function* connectedCoreSpiceFixture() {
-      let fixtureClosed = false;
-      const recordFixtureClosed = Effect.sync(() => {
-        fixtureClosed = true;
+const packagedCatalogStartupScenario = Effect.gen(function* packagedCatalogStartup() {
+  let startedChild: ChildProcessHandle | undefined;
+  const result = yield* Effect.exit(
+    Effect.scoped(
+      Effect.gen(function* checkPackagedCatalog() {
+        const fixture = yield* startPackagedApplication({
+          appId: 'catalog',
+          relativeDirectory: '../../verticals/catalog',
+        });
+        startedChild = fixture.child;
+        expect(yield* fixture.child.isRunning).toBe(true);
+        const client = yield* HttpClient.HttpClient;
+        const contractResponse = yield* client.get(`${fixture.origin}${ONTOS_MODULE_CONTRACT_PATH}`);
+        expect(contractResponse.status).toBe(200);
+        const contract = yield* contractResponse.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(OntosModuleDeploymentContractSchema)),
+        );
+        expect(contract.deployment).toEqual({ appId: 'catalog', buildMarker: fixture.compiled.buildMarker });
+        expect(contract.manifest.module.id).toBe('commerce.catalog');
+        expect(fixture.apiPrefix).toBe('/catalog-api');
+        const body = yield* HttpBody.json({
+          locale: 'en',
+          productRef: {
+            moduleId: 'commerce.catalog',
+            resourceId: '60000000-0000-4000-8000-000000000001',
+            resourceType: 'commerce.catalog.product',
+            tenantId: '50000000-0000-4000-8000-000000000001',
+          },
+        });
+        // This path is declared by the packaged public shared/apis/product-detail.js contract.
+        const response = yield* client.post(`${fixture.origin}${fixture.apiPrefix}/reads/product-detail`, {
+          body,
+          headers: { 'x-correlation-id': 'packaged-catalog-startup' },
+        });
+        expect(response.status).toBe(401);
+        const problem = yield* response.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(CatalogProductAuthenticationProblemSchema)),
+        );
+        yield* Effect.logInfo('Packaged Catalog HTTP observations', {
+          apiPrefix: fixture.apiPrefix,
+          authenticationStatus: problem.status,
+          buildMarker: fixture.compiled.buildMarker,
+          contractStatus: contractResponse.status,
+          origin: fixture.origin,
+          pid: fixture.child.pid,
+          sourceRevision: fixture.compiled.sourceRevision,
+        });
+      }),
+    ),
+  );
+  if (startedChild !== undefined) {
+    const running = yield* startedChild.isRunning;
+    yield* Effect.logInfo('Packaged Catalog scoped child release', { pid: startedChild.pid, running });
+    expect(running).toBe(false);
+  }
+  return yield* result;
+});
+
+const connectedCoreSpiceFixtureScenario = Effect.gen(function* connectedCoreSpiceFixture() {
+  let fixtureClosed = false;
+  const recordFixtureClosed = Effect.sync(() => {
+    fixtureClosed = true;
+  });
+  yield* Effect.scoped(
+    Effect.gen(function* checkConnectedCoreSpiceFixture() {
+      const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+      expect(connections.runtime.user).toBe('ontos_runtime');
+      expect(connections.admin.user).not.toBe(connections.runtime.user);
+      const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
+      const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
+      const runtimeRoles = yield* runtime`select current_user::text as role`;
+      const adminRoles = yield* admin`select current_user::text as role`;
+      expect(runtimeRoles).toEqual([{ role: 'ontos_runtime' }]);
+      expect(adminRoles).toEqual([{ role: connections.admin.user }]);
+      const crypto = yield* SecureRandom.SecureRandom;
+      const privateSecret = Redacted.make(yield* crypto.uuidV4());
+      const auth = yield* parseAuthConfig({
+        BETTER_AUTH_SECRET: Redacted.value(privateSecret),
+        BETTER_AUTH_URL: 'http://localhost:3020',
+        DATABASE_URL: connections.runtime.connectionString,
+        NODE_ENV: 'production',
       });
-      yield* Effect.scoped(
-        Effect.gen(function* checkConnectedCoreSpiceFixture() {
-          const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-          expect(connections.runtime.user).toBe('ontos_runtime');
-          expect(connections.admin.user).not.toBe(connections.runtime.user);
-          const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
-          const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
-          const runtimeRoles = yield* runtime`select current_user::text as role`;
-          const adminRoles = yield* admin`select current_user::text as role`;
-          expect(runtimeRoles).toEqual([{ role: 'ontos_runtime' }]);
-          expect(adminRoles).toEqual([{ role: connections.admin.user }]);
-          const crypto = yield* SecureRandom.SecureRandom;
-          const privateSecret = Redacted.make(yield* crypto.uuidV4());
-          const auth = yield* parseAuthConfig({
-            BETTER_AUTH_SECRET: Redacted.value(privateSecret),
-            BETTER_AUTH_URL: 'http://localhost:3020',
-            DATABASE_URL: connections.runtime.connectionString,
-            NODE_ENV: 'production',
-          });
-          expect(auth.baseUrl).toBe('http://localhost:3020');
-          expect(auth.secureCookies).toBe(true);
-          const fixture = yield* Effect.acquireRelease(
-            makeLiveOperationFixture({
-              actionKeys: ['core.identity.create-non-human-principal', 'core.identity.bind-managed-api-key'],
-              adminConnectionString: Redacted.make(connections.admin.connectionString),
-              authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-              // Seed-only fixture configuration; no authority is published and fixture.layer is never provided.
-              compositionRevision: 'a'.repeat(64),
-              moduleKeys: ['party.registry', 'commerce.catalog'],
-              runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
-            }),
-            (value) => value.close().pipe(Effect.andThen(recordFixtureClosed), Effect.orDie),
-          );
-          const database = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
-          const tenant = yield* database.query.tenants.findFirst({ where: { tenantId: fixture.tenantId } });
-          expect(tenant?.status).toBe('active');
-          const manager = yield* database.query.principals.findFirst({
-            where: { principalId: fixture.manager.principalId },
-          });
-          expect(manager?.tenantId).toBe(fixture.tenantId);
-          expect(manager?.kind).toBe('human');
-          expect(manager?.status).toBe('active');
-          const binding = yield* database.query.principalAuthBindings.findFirst({
-            where: { principalAuthBindingId: fixture.manager.authBindingId },
-          });
-          expect(binding?.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
-          expect(binding?.providerSubjectId).toBe(fixture.manager.authBindingId);
-          expect(binding?.subjectType).toBe('user');
-          const modules = yield* database.query.tenantModuleStates.findMany({ where: { tenantId: fixture.tenantId } });
-          expect(modules).toEqual(
-            expect.arrayContaining([
-              expect.objectContaining({ moduleKey: 'party.registry', state: 'active' }),
-              expect.objectContaining({ moduleKey: 'commerce.catalog', state: 'active' }),
-            ]),
-          );
-          yield* Effect.logInfo('Real local Core and Spice fixture connections verified', {
-            adminRole: connections.admin.user,
-            authenticationNamespaceId: fixture.manager.authenticationNamespaceId,
-            catalogEnabled: true,
-            principalCount: 3,
-            runtimeRole: connections.runtime.user,
-            spiceRelationshipWriteSucceeded: true,
-            tenantId: fixture.tenantId,
-          });
+      expect(auth.baseUrl).toBe('http://localhost:3020');
+      expect(auth.secureCookies).toBe(true);
+      const fixture = yield* Effect.acquireRelease(
+        makeLiveOperationFixture({
+          actionKeys: ['core.identity.create-non-human-principal', 'core.identity.bind-managed-api-key'],
+          adminConnectionString: Redacted.make(connections.admin.connectionString),
+          authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+          // Seed-only fixture configuration; no authority is published and fixture.layer is never provided.
+          compositionRevision: 'a'.repeat(64),
+          moduleKeys: ['party.registry', 'commerce.catalog'],
+          runtimeConnectionString: Redacted.make(connections.runtime.connectionString),
         }),
+        (value) => value.close().pipe(Effect.andThen(recordFixtureClosed), Effect.orDie),
       );
-      expect(fixtureClosed).toBe(true);
-      yield* Effect.logInfo('Real Core and Spice fixture resources closed', { fixtureClosed });
-    }).pipe(Effect.timeout('45 seconds'), Effect.provide(Layer.mergeAll(relayNativeServices, Reactivity.layer))),
-  // Internal deadline plus the file's 30 s shutdown margin; without it Rstest's 30 s project default
-  // would kill this scenario before its own 45 s deadline could ever report a cause.
-  75_000,
-);
-
-it.live(
-  'signs a real Core-bound user into the actual packaged Shell and reads its authenticated session',
-  () =>
-    Effect.gen(function* packagedShellUserAuthentication() {
-      let startedChild: ChildProcessHandle | undefined;
-      const result = yield* Effect.exit(
-        Effect.scoped(
-          Effect.gen(function* checkPackagedShellUserAuthentication() {
-            const fixture = yield* makePackagedShellUserFixture();
-            startedChild = fixture.application.child;
-            const client = yield* HttpClient.HttpClient;
-            const body = yield* HttpBody.json({ email: fixture.email, password: Redacted.value(fixture.password) });
-            const response = yield* client.post(`${fixture.origin}${fixture.application.apiPrefix}/auth/sign-in`, {
-              body,
-              headers: { origin: fixture.origin },
-            });
-            if (response.status !== 200) {
-              const failureBody = yield* response.text;
-              const diagnostic = [
-                failureBody,
-                ...fixture.application.diagnostics.map((line) => Redacted.value(line)),
-              ].join('\n');
-              const categories = [
-                'ConfigError',
-                'DatabaseConfigError',
-                'Service not found',
-                'Cannot find module',
-                'ERR_MODULE_NOT_FOUND',
-                'ReferenceError',
-                'TypeError',
-                'ENOENT',
-                'UNAUTHENTICATED',
-                'PERMISSION_DENIED',
-              ].filter((category) => diagnostic.includes(category));
-              const keys = [
-                ...new Set(
-                  [
-                    ...diagnostic.matchAll(
-                      /\b(?:APP_ENV_PATH|(?:BETTER_AUTH|DATABASE|SHELL_GATEWAY|ONTOS_GATEWAY|SPICEDB|ULTRAMODERN|ONTOS_APPLICATION|ONTOS_COMPOSITION)[A-Z0-9_]*)\b/gu,
-                    ),
-                  ].map((match) => match[0]),
-                ),
-              ];
-              const missingServices = [
-                ...diagnostic.matchAll(
-                  /(?:Service not found|Cannot find module|No such service):?\s*['"]?(?<name>[@A-Za-z0-9_/.#-]+)/gu,
-                ),
-              ].map((match) => match.groups?.['name']);
-              yield* Effect.logInfo('Sanitized packaged sign-in failure diagnostic', {
-                bodyLength: failureBody.length,
-                categories,
-                childDiagnosticLines: fixture.application.diagnostics.length,
-                keys,
-                missingServices,
-                status: response.status,
-              });
-            }
-            expect(response.status).toBe(200);
-            const signedIn = yield* response.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(SignInResponseSchema)),
-            );
-            expect(signedIn.identity.principalId).toBe(fixture.core.manager.principalId);
-            expect(signedIn.identity.tenantId).toBe(fixture.core.tenantId);
-            expect(Cookies.isEmpty(response.cookies)).toBe(false);
-            const cookie = Redacted.make(Cookies.toCookieHeader(response.cookies));
-            const current = yield* client.get(`${fixture.origin}${fixture.application.apiPrefix}/auth/session`, {
-              headers: { cookie: Redacted.value(cookie), origin: fixture.origin },
-            });
-            expect(current.status).toBe(200);
-            const currentSession = yield* current.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(CurrentSessionSchema)),
-            );
-            const authenticated = yield* Schema.decodeUnknownEffect(AuthenticatedSessionSchema)(currentSession);
-            expect(authenticated.identity.principalId).toBe(fixture.core.manager.principalId);
-            expect(authenticated.identity.tenantId).toBe(fixture.core.tenantId);
-            expect(authenticated.identity.legalEntityId).toBe(fixture.core.legalEntityId);
-            const resolved = yield* fixture.resolver.resolveBetterAuthUserForTenant(
-              fixture.core.manager.authBindingId,
-              fixture.core.tenantId,
-            );
-            expect(resolved.authBindingId).toBe(fixture.core.manager.authBindingId);
-            expect(resolved.principalId).toBe(fixture.core.manager.principalId);
-            const sessions = yield* fixture.persistence.executor.query.session.findMany({
-              columns: { activeLegalEntityId: true, activeTenantId: true, id: true, userId: true },
-              where: { userId: fixture.core.manager.authBindingId },
-            });
-            expect(sessions).toHaveLength(1);
-            const [persisted] = sessions;
-            expect(persisted?.userId).toBe(fixture.core.manager.authBindingId);
-            expect(persisted?.activeTenantId).toBe(fixture.core.tenantId);
-            expect(persisted?.activeLegalEntityId).toBe(fixture.core.legalEntityId);
-            expect(persisted?.id).not.toBe(fixture.core.manager.authBindingId);
-            yield* Effect.logInfo('Packaged Shell real authenticated user verified', {
-              actualSessionReferenceDiffersFromSyntheticFixture: true,
-              authenticatedSessionStatus: current.status,
-              coreBindingMatches: true,
-              legalEntityMatches: true,
-              realSessionCount: sessions.length,
-              signInStatus: response.status,
-              sourceRevision: fixture.application.compiled.sourceRevision,
-            });
-          }),
-        ),
+      const database = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
+      const tenant = yield* database.query.tenants.findFirst({ where: { tenantId: fixture.tenantId } });
+      expect(tenant?.status).toBe('active');
+      const manager = yield* database.query.principals.findFirst({
+        where: { principalId: fixture.manager.principalId },
+      });
+      expect(manager?.tenantId).toBe(fixture.tenantId);
+      expect(manager?.kind).toBe('human');
+      expect(manager?.status).toBe('active');
+      const binding = yield* database.query.principalAuthBindings.findFirst({
+        where: { principalAuthBindingId: fixture.manager.authBindingId },
+      });
+      expect(binding?.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
+      expect(binding?.providerSubjectId).toBe(fixture.manager.authBindingId);
+      expect(binding?.subjectType).toBe('user');
+      const modules = yield* database.query.tenantModuleStates.findMany({
+        where: { tenantId: fixture.tenantId },
+      });
+      expect(modules).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ moduleKey: 'party.registry', state: 'active' }),
+          expect.objectContaining({ moduleKey: 'commerce.catalog', state: 'active' }),
+        ]),
       );
-      if (startedChild !== undefined) {
-        const running = yield* startedChild.isRunning;
-        expect(running).toBe(false);
-        yield* Effect.logInfo('Authenticated packaged Shell scoped child release', { running });
-      }
-      if (Exit.isFailure(result)) {
-        yield* Effect.failCause(result.cause);
-      }
-    }).pipe(
-      Effect.timeout('45 seconds'),
-      Effect.provide(
-        Layer.mergeAll(
-          relayNativeServices,
-          NodeHttpClient.layerNodeHttp,
-          Reactivity.layer,
-          makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),
-        ),
-      ),
-    ),
-  // Internal deadline plus the file's 30 s shutdown margin; without it Rstest's 30 s project default
-  // would kill this scenario before its own 45 s deadline could ever report a cause.
-  75_000,
-);
+      yield* Effect.logInfo('Real local Core and Spice fixture connections verified', {
+        adminRole: connections.admin.user,
+        authenticationNamespaceId: fixture.manager.authenticationNamespaceId,
+        catalogEnabled: true,
+        principalCount: 3,
+        runtimeRole: connections.runtime.user,
+        spiceRelationshipWriteSucceeded: true,
+        tenantId: fixture.tenantId,
+      });
+    }),
+  );
+  expect(fixtureClosed).toBe(true);
+  yield* Effect.logInfo('Real Core and Spice fixture resources closed', { fixtureClosed });
+});
 
-it.live(
-  'derives and publishes real Shell Party Catalog Composition with matching native HTTP and Core authority',
-  () =>
-    Effect.gen(function* realPackagedComposition() {
-      const children: ChildProcessHandle[] = [];
-      const result = yield* Effect.exit(
-        Effect.scoped(
-          Effect.gen(function* publishRealPackagedComposition() {
-            let encoded: string | null = null;
-            const source = yield* startNativeHttpServer((request) => {
-              if (new URL(request.url).pathname !== '/active') {
-                return Promise.resolve(new Response(null, { status: 404 }));
-              }
-              if (encoded === null) {
-                return Promise.resolve(new Response(null, { status: 503 }));
-              }
-              return Promise.resolve(
-                new Response(encoded, { headers: { 'content-type': 'application/json' }, status: 200 }),
-              );
-            });
-            const compositionUrl = `${source.origin}/active`;
-            const shell = yield* startPackagedApplication({
-              appId: 'shell-super-app',
-              compositionUrl,
-              relativeDirectory: '.',
-            });
-            children.push(shell.child);
-            const party = yield* startPackagedApplication({
-              appId: 'party-registry',
-              compositionUrl,
-              relativeDirectory: '../../verticals/party-registry',
-            });
-            children.push(party.child);
-            const catalog = yield* startPackagedApplication({
-              appId: 'catalog',
-              compositionUrl,
-              relativeDirectory: '../../verticals/catalog',
-            });
-            children.push(catalog.child);
-            const client = yield* HttpClient.HttpClient;
-            const observe = Effect.fn('ServerOwnerRelayNative.observeCompositionArtifact')(
-              function* observeCompositionArtifact(url: string) {
-                const response = yield* client.get(url, { headers: { 'cache-control': 'no-cache' } });
-                expect(response.status).toBe(200);
-                return { bytes: new Uint8Array(yield* response.arrayBuffer), url };
-              },
-            );
-            const snapshot = yield* deriveActiveApplicationCompositionSnapshot({
-              environment: 'development',
-              modules: [
-                {
-                  appId: 'party-registry',
-                  backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
-                  contract: yield* observe(`${party.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
-                  federationManifest: yield* observe(`${party.origin}/mf-manifest.json`),
-                },
-                {
-                  appId: 'catalog',
-                  backend: { baseUrl: `${catalog.origin}/`, transport: 'node-http' },
-                  contract: yield* observe(`${catalog.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
-                  federationManifest: yield* observe(`${catalog.origin}/mf-manifest.json`),
-                },
-              ],
-              observedAt: yield* DateTime.now,
-              shell: {
-                federationManifest: yield* observe(`${shell.origin}/mf-manifest.json`),
-                runtimeContract: yield* observe(`${shell.origin}${ONTOS_SHELL_RUNTIME_CONTRACT_PATH}`),
-              },
-              validity: Duration.minutes(15),
-            });
-            const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
-            const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-            const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
-            const database = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
-            yield* database.transaction(
-              Effect.fn('ServerOwnerRelayNative.drainPreviousAuthority')(function* drainPreviousAuthority(transaction) {
-                yield* lockApplicationCompositionPublication(transaction);
-                const previous = yield* transaction.query.applicationCompositionAuthority.findFirst({
-                  where: { authorityKey: 'active' },
-                });
-                if (previous !== undefined && previous.revision !== approved.composition.revision) {
-                  yield* closeApplicationCompositionDurableAdmission(transaction, previous.revision);
-                  yield* drainApplicationCompositionAuthority(transaction, previous.revision);
-                }
-              }),
-            );
-            yield* publishTestApplicationCompositionAuthority(database, approved);
-            encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
-            const response = yield* client.get(compositionUrl);
-            expect(response.status).toBe(200);
-            const received = yield* response.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
-            );
-            const current = yield* validateActiveApplicationCompositionSnapshot(received);
-            expect(current.composition.revision).toBe(approved.composition.revision);
-            expect(current.composition.shell.deployment).toEqual({
-              appId: 'shell-super-app',
-              buildMarker: shell.compiled.buildMarker,
-            });
-            expect(current.composition.modules).toHaveLength(2);
-            expect(current.composition.modules).toEqual(
-              expect.arrayContaining([
-                expect.objectContaining({
-                  backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
-                  deployment: { appId: 'party-registry', buildMarker: party.compiled.buildMarker },
-                  federation: expect.objectContaining({ execution: 'browser' }),
-                }),
-                expect.objectContaining({
-                  backend: { baseUrl: `${catalog.origin}/`, transport: 'node-http' },
-                  deployment: { appId: 'catalog', buildMarker: catalog.compiled.buildMarker },
-                  federation: expect.objectContaining({ execution: 'browser' }),
-                }),
-              ]),
-            );
-            const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
-            const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
-            const authority = yield* runtimeDatabase.query.applicationCompositionAuthority.findFirst({
-              where: { authorityKey: 'active' },
-            });
-            expect(authority?.revision).toBe(current.composition.revision);
-            expect(authority?.phase).toBe('active');
-            expect(authority?.durableWorkAdmission).toBe('open');
-            yield* Effect.logInfo('Real packaged Composition publication verified', {
-              browserModules: current.composition.modules.length,
-              currentAuthorityRevision: authority?.revision,
-              httpStatus: response.status,
-              revision: current.composition.revision,
-              shellBuildMarker: shell.compiled.buildMarker,
-              sourceRevision: shell.compiled.sourceRevision,
-            });
-          }),
-        ),
-      );
-      for (const child of children) {
-        expect(yield* child.isRunning).toBe(false);
-      }
-      yield* Effect.logInfo('Real Composition packaged children stopped', { count: children.length });
-      if (Exit.isFailure(result)) {
-        yield* Effect.failCause(result.cause);
-      }
-    }).pipe(
-      Effect.timeout('60 seconds'),
-      Effect.provide(
-        Layer.mergeAll(
-          relayNativeServices,
-          NodeHttpClient.layerNodeHttp,
-          Reactivity.layer,
-          makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),
-        ),
-      ),
-    ),
-  // Internal deadline plus the file's 30 s shutdown margin; without it Rstest's 30 s project default
-  // would kill this scenario before its own 60 s deadline could ever report a cause.
-  90_000,
-);
+it.layer(relayNativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'starts the real packaged Shell, exposes its compiled contract and API prefix, and terminates its child',
+    () =>
+      Effect.gen(function* packagedShellStartupCase() {
+        const services = yield* Layer.build(NodeHttpClient.layerNodeHttp);
+        return yield* packagedShellStartupScenario.pipe(Effect.timeout('25 seconds'), Effect.provideContext(services));
+      }),
+  );
 
-it.live(
-  'provisions a module credential through the platform, bound to the module principal and issued by no person',
-  () =>
-    Effect.gen(function* realManagedServiceCredential() {
-      const children: ChildProcessHandle[] = [];
-      const result = yield* Effect.exit(
-        Effect.scoped(
-          Effect.gen(function* issueRealManagedServiceCredential() {
-            let encoded: string | null = null;
-            const source = yield* startNativeHttpServer((request) => {
-              if (new URL(request.url).pathname !== '/active') {
-                return Promise.resolve(new Response(null, { status: 404 }));
-              }
-              if (encoded === null) {
-                return Promise.resolve(new Response(null, { status: 503 }));
-              }
-              return Promise.resolve(
-                new Response(encoded, { headers: { 'content-type': 'application/json' }, status: 200 }),
-              );
-            });
-            const compositionUrl = `${source.origin}/active`;
-            const fixture = yield* makePackagedShellUserFixture(compositionUrl);
-            const shell = fixture.application;
-            children.push(shell.child);
-            const party = yield* startPackagedApplication({
-              appId: 'party-registry',
-              compositionUrl,
-              relativeDirectory: '../../verticals/party-registry',
-            });
-            children.push(party.child);
-            const catalog = yield* startPackagedApplication({
-              appId: 'catalog',
-              compositionUrl,
-              relativeDirectory: '../../verticals/catalog',
-            });
-            children.push(catalog.child);
-            const client = yield* HttpClient.HttpClient;
-            const observe = Effect.fn('ServerOwnerRelayNative.observeCompositionArtifact')(
-              function* observeCompositionArtifact(url: string) {
-                const response = yield* client.get(url, { headers: { 'cache-control': 'no-cache' } });
-                expect(response.status).toBe(200);
-                return { bytes: new Uint8Array(yield* response.arrayBuffer), url };
-              },
-            );
-            const snapshot = yield* deriveActiveApplicationCompositionSnapshot({
-              environment: 'development',
-              modules: [
-                {
-                  appId: 'party-registry',
-                  backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
-                  contract: yield* observe(`${party.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
-                  federationManifest: yield* observe(`${party.origin}/mf-manifest.json`),
-                },
-                {
-                  appId: 'catalog',
-                  backend: { baseUrl: `${catalog.origin}/`, transport: 'node-http' },
-                  contract: yield* observe(`${catalog.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
-                  federationManifest: yield* observe(`${catalog.origin}/mf-manifest.json`),
-                },
-              ],
-              observedAt: yield* DateTime.now,
-              shell: {
-                federationManifest: yield* observe(`${shell.origin}/mf-manifest.json`),
-                runtimeContract: yield* observe(`${shell.origin}${ONTOS_SHELL_RUNTIME_CONTRACT_PATH}`),
-              },
-              validity: Duration.minutes(15),
-            });
-            const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
-            const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-            const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
-            const database = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
-            yield* database.transaction(
-              Effect.fn('ServerOwnerRelayNative.drainPreviousAuthority')(function* drainPreviousAuthority(transaction) {
-                yield* lockApplicationCompositionPublication(transaction);
-                const previous = yield* transaction.query.applicationCompositionAuthority.findFirst({
-                  where: { authorityKey: 'active' },
-                });
-                if (previous !== undefined && previous.revision !== approved.composition.revision) {
-                  yield* closeApplicationCompositionDurableAdmission(transaction, previous.revision);
-                  yield* drainApplicationCompositionAuthority(transaction, previous.revision);
-                }
-              }),
-            );
-            yield* publishTestApplicationCompositionAuthority(database, approved);
-            encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
-            const response = yield* client.get(compositionUrl);
-            expect(response.status).toBe(200);
-            const received = yield* response.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
-            );
-            const current = yield* validateActiveApplicationCompositionSnapshot(received);
-            expect(current.composition.revision).toBe(approved.composition.revision);
-            expect(current.composition.shell.deployment).toEqual({
-              appId: 'shell-super-app',
-              buildMarker: shell.compiled.buildMarker,
-            });
-            expect(current.composition.modules).toHaveLength(2);
-            expect(current.composition.modules).toEqual(
-              expect.arrayContaining([
-                expect.objectContaining({
-                  backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
-                  deployment: { appId: 'party-registry', buildMarker: party.compiled.buildMarker },
-                  federation: expect.objectContaining({ execution: 'browser' }),
-                }),
-                expect.objectContaining({
-                  backend: { baseUrl: `${catalog.origin}/`, transport: 'node-http' },
-                  deployment: { appId: 'catalog', buildMarker: catalog.compiled.buildMarker },
-                  federation: expect.objectContaining({ execution: 'browser' }),
-                }),
-              ]),
-            );
-            const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
-            const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
-            const authority = yield* runtimeDatabase.query.applicationCompositionAuthority.findFirst({
-              where: { authorityKey: 'active' },
-            });
-            expect(authority?.revision).toBe(current.composition.revision);
-            expect(authority?.phase).toBe('active');
-            expect(authority?.durableWorkAdmission).toBe('open');
+  suite.effect(
+    'starts the real packaged Party receiver, serves its contract and refuses an unauthenticated public read',
+    () =>
+      Effect.gen(function* packagedPartyStartupCase() {
+        const services = yield* Layer.build(NodeHttpClient.layerNodeHttp);
+        return yield* packagedPartyStartupScenario.pipe(Effect.timeout('25 seconds'), Effect.provideContext(services));
+      }),
+  );
 
-            yield* grantNativeIdentityAdministration(fixture.core);
-            const signIn = yield* client.post(`${fixture.origin}${shell.apiPrefix}/auth/sign-in`, {
-              body: yield* HttpBody.json({ email: fixture.email, password: Redacted.value(fixture.password) }),
-              headers: { origin: fixture.origin },
-            });
-            expect(signIn.status).toBe(200);
-            const cookie = Redacted.make(Cookies.toCookieHeader(signIn.cookies));
-            const sessionResponse = yield* client.get(`${fixture.origin}${shell.apiPrefix}/auth/session`, {
-              headers: { cookie: Redacted.value(cookie), origin: fixture.origin },
-            });
-            expect(sessionResponse.status).toBe(200);
-            const sessionView = yield* sessionResponse.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(AuthenticatedSessionSchema)),
-            );
-            expect(sessionView.identity.principalId).toBe(fixture.core.manager.principalId);
-            const realSession = yield* fixture.persistence.executor.query.session.findFirst({
-              columns: { id: true },
-              where: { userId: fixture.core.manager.authBindingId },
-            });
-            if (realSession === undefined) {
-              return yield* new PackagedOwnerStartupError({ reason: 'Actual manager session was not persisted' });
-            }
-            const realAuthContextRef = `better-auth-session:${realSession.id}`;
-            expect(realAuthContextRef).not.toBe(fixture.core.manager.authContextRef);
-            yield* assertPlatformPrincipalStatusRefused({
-              admin,
-              apiPrefix: shell.apiPrefix,
-              cookie,
-              database,
-              fixture,
-            });
-            yield* assertDelegatedRefusalsBeforeBinding({ composition: current, database, fixture });
-            // The module credential, provisioned by the platform exactly as on every boot; no person issues it.
-            const issued = yield* provisionSourceModuleCredential({
-              appId: 'catalog',
-              // Attested for the release the Shell serves.
-              composition: current,
-              configuration: fixture.configuration,
-              database,
-              persistence: fixture.persistence,
-            });
-            const { serviceId } = issued;
-            expect(serviceId).not.toBe(fixture.core.manager.principalId);
-            const keys = yield* makeApiKeyService().pipe(
-              Effect.provideService(AuthConfig, fixture.configuration),
-              Effect.provideService(AuthDatabase, fixture.persistence),
-            );
-            const provider = yield* keys.verify(Redacted.value(issued.secret));
-            const service = yield* fixture.resolver.resolveBetterAuthApiKey(provider.providerKeyId);
-            expect(service.principalId).toBe(serviceId);
-            expect(service.authBindingId).toBe(issued.authBindingId);
-            expect(service.principalKind).toBe('service');
-            expect(service.tenantId).toBe(PLATFORM_TENANT.tenantId);
-            expect(fixture.resolver.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
-            const binding = yield* database.query.principalAuthBindings.findFirst({
-              where: { principalAuthBindingId: issued.authBindingId },
-            });
-            expect(binding?.principalId).toBe(serviceId);
-            expect(binding?.subjectType).toBe('api_key');
-            expect(binding?.providerSubjectId).toBe(provider.providerKeyId);
-            expect(binding?.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
-            const identityActionCount = yield* assertPlatformIssuedModuleCredential(database, {
-              appId: 'catalog',
-              serviceId,
-              tenantId: fixture.core.tenantId,
-            });
-            yield* Effect.logInfo('Real managed service credential independently verified', {
-              actionCount: identityActionCount,
-              compositionRevision: approved.composition.revision,
-              namespaceMatches: true,
-              originalActorPreservedInCanonicalActions: true,
-              serviceDistinctFromActor: true,
-            });
-            return yield* Effect.void;
-          }),
-        ),
-      );
-      for (const child of children) {
-        expect(yield* child.isRunning).toBe(false);
-      }
-      if (Exit.isFailure(result)) {
-        yield* Effect.failCause(result.cause);
-      }
-    }).pipe(
-      Effect.timeout('60 seconds'),
-      Effect.provide(
-        Layer.mergeAll(
-          relayNativeServices,
-          NodeHttpClient.layerNodeHttp,
-          Reactivity.layer,
-          makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),
-        ),
-      ),
-    ),
-  // Internal deadline plus the file's 30 s shutdown margin; without it Rstest's 30 s project default
-  // would kill this scenario before its own 60 s deadline could ever report a cause.
-  90_000,
-);
+  suite.effect(
+    'starts the real packaged Catalog receiver, serves its contract and refuses an unauthenticated public read',
+    () =>
+      Effect.gen(function* packagedCatalogStartupCase() {
+        const services = yield* Layer.build(NodeHttpClient.layerNodeHttp);
+        return yield* packagedCatalogStartupScenario.pipe(
+          Effect.timeout('25 seconds'),
+          Effect.provideContext(services),
+        );
+      }),
+  );
 
-it.live(
-  'completes the real Catalog to Party Manufacturer happy path and provider permission controls with the original authenticated actor',
-  () =>
-    Effect.gen(function* realManufacturerHappyPath() {
-      const children: ChildProcessHandle[] = [];
-      const result = yield* Effect.exit(
-        Effect.scoped(
-          Effect.gen(function* completeRealManufacturerHappyPath() {
-            const signingKeyPair = yield* Effect.tryPromise(() =>
-              generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }),
-            );
-            const signingCrypto = yield* SecureRandom.SecureRandom;
-            const signingKid = `native-${yield* signingCrypto.uuidV4()}`;
-            const privateJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.privateKey));
-            const publicJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.publicKey));
-            const gatewayMaterial = {
-              privateJwk: Redacted.make(JSON.stringify({ ...privateJwk, alg: 'EdDSA', kid: signingKid, use: 'sig' })),
-              publicJwks: JSON.stringify({ keys: [{ ...publicJwk, alg: 'EdDSA', kid: signingKid, use: 'sig' }] }),
-            };
-            let encoded: string | null = null;
-            const source = yield* startNativeHttpServer((request) => {
-              if (new URL(request.url).pathname !== '/active') {
-                return Promise.resolve(new Response(null, { status: 404 }));
-              }
-              if (encoded === null) {
-                return Promise.resolve(new Response(null, { status: 503 }));
-              }
-              return Promise.resolve(
-                new Response(encoded, { headers: { 'content-type': 'application/json' }, status: 200 }),
-              );
-            });
-            const compositionUrl = `${source.origin}/active`;
-            const fixture = yield* makePackagedShellUserFixture(
-              compositionUrl,
+  suite.effect(
+    'connects role-separated local databases and provisions the real public Core and Spice fixture',
+    () =>
+      Effect.gen(function* connectedCoreSpiceFixtureCase() {
+        const services = yield* Layer.build(Reactivity.layer);
+        return yield* connectedCoreSpiceFixtureScenario.pipe(
+          Effect.timeout('45 seconds'),
+          Effect.provideContext(services),
+        );
+      }),
+    // Internal deadline plus the file's 30 s shutdown margin; without it Rstest's 30 s project default
+    // would kill this scenario before its own 45 s deadline could ever report a cause.
+    75_000,
+  );
+});
+const packagedShellUserAuthenticationScenario = Effect.gen(function* packagedShellUserAuthentication() {
+  let startedChild: ChildProcessHandle | undefined;
+  const result = yield* Effect.exit(
+    Effect.scoped(
+      Effect.gen(function* checkPackagedShellUserAuthentication() {
+        const fixture = yield* makePackagedShellUserFixture();
+        startedChild = fixture.application.child;
+        const client = yield* HttpClient.HttpClient;
+        const body = yield* HttpBody.json({ email: fixture.email, password: Redacted.value(fixture.password) });
+        const response = yield* client.post(`${fixture.origin}${fixture.application.apiPrefix}/auth/sign-in`, {
+          body,
+          headers: { origin: fixture.origin },
+        });
+        if (response.status !== 200) {
+          const failureBody = yield* response.text;
+          const diagnostic = [failureBody, ...fixture.application.diagnostics.map((line) => Redacted.value(line))].join(
+            '\n',
+          );
+          const categories = [
+            'ConfigError',
+            'DatabaseConfigError',
+            'Service not found',
+            'Cannot find module',
+            'ERR_MODULE_NOT_FOUND',
+            'ReferenceError',
+            'TypeError',
+            'ENOENT',
+            'UNAUTHENTICATED',
+            'PERMISSION_DENIED',
+          ].filter((category) => diagnostic.includes(category));
+          const keys = [
+            ...new Set(
               [
-                'core.identity.bind-self-api-key',
-                'core.identity.set-self-api-key-binding-status',
-                'party.registry.create-party',
-                'party.registry.resolve-duplicate-candidate-create',
-                'commerce.catalog.create-product',
-                'commerce.catalog.set-product-manufacturer',
-              ],
-              gatewayMaterial,
-              // A Legal Entity manufacturer is read through Core's own identity Read, so the Tenant installs it.
-              ['party.registry', 'commerce.catalog', 'core.identity'],
-              [partyReadCapability],
-            );
-            yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'initial-shell-fixture-returned' });
-            // The original actor's Party read is a role of its own, so the provider controls below can end it.
-            const partyRead = yield* (yield* makeTestTenantRoleAccess({
-              ...fixture.access,
-              principalId: fixture.core.manager.principalId,
-              tenantId: fixture.core.tenantId,
-            })).capabilityRole([partyReadCapability]);
-            yield* partyRead.grant();
-            const cleanupConnections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-            yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'cleanup-config-loaded' });
-            const releaseDisposableManufacturerQueue = Effect.fn(
-              'ServerOwnerRelayNative.releaseDisposableManufacturerQueue',
-            )(function* releaseDisposableManufacturerQueue() {
-              yield* Effect.logInfo('Disposable Manufacturer queue release started', {
-                tenantId: fixture.core.tenantId,
-              });
-              const cleanupAdmin = yield* PgClient.make({
-                url: Redacted.make(cleanupConnections.admin.connectionString),
-              });
-              const cleanupDatabase = yield* testCoreDatabase.pipe(
-                Effect.provideService(PgClient.PgClient, cleanupAdmin),
-              );
-              yield* deleteTestCoreOutbox(cleanupAdmin, fixture.core.tenantId);
-              const remaining = yield* cleanupDatabase.query.outboxMessages.findMany({
-                where: { tenantId: fixture.core.tenantId },
-              });
-              expect(remaining).toHaveLength(0);
-              yield* Effect.logInfo('Disposable Manufacturer fixture dispatch queue released', {
-                queueCount: 0,
-                tenantId: fixture.core.tenantId,
-              });
-            });
-            // Receivers stop before this fresh scoped cleanup; canonical/domain/access evidence remains retained.
-            yield* Effect.addFinalizer(() =>
-              releaseDisposableManufacturerQueue().pipe(Effect.scoped, Effect.timeout('10 seconds'), Effect.orDie),
-            );
-            yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'cleanup-finalizer-registered' });
+                ...diagnostic.matchAll(
+                  /\b(?:APP_ENV_PATH|(?:BETTER_AUTH|DATABASE|SHELL_GATEWAY|ONTOS_GATEWAY|SPICEDB|ULTRAMODERN|ONTOS_APPLICATION|ONTOS_COMPOSITION)[A-Z0-9_]*)\b/gu,
+                ),
+              ].map((match) => match[0]),
+            ),
+          ];
+          const missingServices = [
+            ...diagnostic.matchAll(
+              /(?:Service not found|Cannot find module|No such service):?\s*['"]?(?<name>[@A-Za-z0-9_/.#-]+)/gu,
+            ),
+          ].map((match) => match.groups?.['name']);
+          yield* Effect.logInfo('Sanitized packaged sign-in failure diagnostic', {
+            bodyLength: failureBody.length,
+            categories,
+            childDiagnosticLines: fixture.application.diagnostics.length,
+            keys,
+            missingServices,
+            status: response.status,
+          });
+        }
+        expect(response.status).toBe(200);
+        const signedIn = yield* response.json.pipe(Effect.flatMap(Schema.decodeUnknownEffect(SignInResponseSchema)));
+        expect(signedIn.identity.principalId).toBe(fixture.core.manager.principalId);
+        expect(signedIn.identity.tenantId).toBe(fixture.core.tenantId);
+        expect(Cookies.isEmpty(response.cookies)).toBe(false);
+        const cookie = Redacted.make(Cookies.toCookieHeader(response.cookies));
+        const current = yield* client.get(`${fixture.origin}${fixture.application.apiPrefix}/auth/session`, {
+          headers: { cookie: Redacted.value(cookie), origin: fixture.origin },
+        });
+        expect(current.status).toBe(200);
+        const currentSession = yield* current.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(CurrentSessionSchema)),
+        );
+        const authenticated = yield* Schema.decodeUnknownEffect(AuthenticatedSessionSchema)(currentSession);
+        expect(authenticated.identity.principalId).toBe(fixture.core.manager.principalId);
+        expect(authenticated.identity.tenantId).toBe(fixture.core.tenantId);
+        expect(authenticated.identity.legalEntityId).toBe(fixture.core.legalEntityId);
+        const resolved = yield* fixture.resolver.resolveBetterAuthUserForTenant(
+          fixture.core.manager.authBindingId,
+          fixture.core.tenantId,
+        );
+        expect(resolved.authBindingId).toBe(fixture.core.manager.authBindingId);
+        expect(resolved.principalId).toBe(fixture.core.manager.principalId);
+        const sessions = yield* fixture.persistence.executor.query.session.findMany({
+          columns: { activeLegalEntityId: true, activeTenantId: true, id: true, userId: true },
+          where: { userId: fixture.core.manager.authBindingId },
+        });
+        expect(sessions).toHaveLength(1);
+        const [persisted] = sessions;
+        expect(persisted?.userId).toBe(fixture.core.manager.authBindingId);
+        expect(persisted?.activeTenantId).toBe(fixture.core.tenantId);
+        expect(persisted?.activeLegalEntityId).toBe(fixture.core.legalEntityId);
+        expect(persisted?.id).not.toBe(fixture.core.manager.authBindingId);
+        yield* Effect.logInfo('Packaged Shell real authenticated user verified', {
+          actualSessionReferenceDiffersFromSyntheticFixture: true,
+          authenticatedSessionStatus: current.status,
+          coreBindingMatches: true,
+          legalEntityMatches: true,
+          realSessionCount: sessions.length,
+          signInStatus: response.status,
+          sourceRevision: fixture.application.compiled.sourceRevision,
+        });
+      }),
+    ),
+  );
+  if (startedChild !== undefined) {
+    const running = yield* startedChild.isRunning;
+    expect(running).toBe(false);
+    yield* Effect.logInfo('Authenticated packaged Shell scoped child release', { running });
+  }
+  return yield* result;
+});
 
-            const shell = fixture.application;
-            children.push(shell.child);
-            const party = yield* startPackagedApplication({
-              appId: 'party-registry',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/party-registry',
-            });
-            children.push(party.child);
-            const catalog = yield* startPackagedApplication({
-              appId: 'catalog',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/catalog',
-            });
-            children.push(catalog.child);
-            const client = yield* HttpClient.HttpClient;
-            const observe = Effect.fn('ServerOwnerRelayNative.observeCompositionArtifact')(
-              function* observeCompositionArtifact(url: string) {
-                yield* Effect.logInfo('Native Manufacturer artifact observation', { phase: 'request', url });
-                const response = yield* client
-                  .get(url, { headers: { 'cache-control': 'no-cache' } })
-                  .pipe(Effect.timeout('10 seconds'));
-                yield* Effect.logInfo('Native Manufacturer artifact observation', {
-                  phase: 'headers',
-                  status: response.status,
-                  url,
-                });
-                expect(response.status).toBe(200);
-                const bytes = new Uint8Array(yield* response.arrayBuffer.pipe(Effect.timeout('10 seconds')));
-                yield* Effect.logInfo('Native Manufacturer artifact observation', {
-                  byteCount: bytes.length,
-                  phase: 'body',
-                  url,
-                });
-                return { bytes, url };
-              },
-            );
-            const snapshot = yield* deriveActiveApplicationCompositionSnapshot({
-              environment: 'development',
-              modules: [
-                {
-                  appId: 'party-registry',
-                  backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
-                  contract: yield* observe(`${party.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
-                  federationManifest: yield* observe(`${party.origin}/mf-manifest.json`),
-                },
-                {
-                  appId: 'catalog',
-                  backend: { baseUrl: `${catalog.origin}/`, transport: 'node-http' },
-                  contract: yield* observe(`${catalog.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
-                  federationManifest: yield* observe(`${catalog.origin}/mf-manifest.json`),
-                },
-              ],
-              observedAt: yield* DateTime.now,
-              shell: {
-                federationManifest: yield* observe(`${shell.origin}/mf-manifest.json`),
-                runtimeContract: yield* observe(`${shell.origin}${ONTOS_SHELL_RUNTIME_CONTRACT_PATH}`),
-              },
-              validity: Duration.minutes(15),
-            });
-            yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'snapshot-derived' });
-            const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
-            yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'snapshot-validated' });
-            const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-            const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
-            const database = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
-            yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'authority-publication-start' });
-            yield* database
-              .transaction(
-                Effect.fn('ServerOwnerRelayNative.drainPreviousAuthority')(
-                  function* drainPreviousAuthority(transaction) {
-                    yield* lockApplicationCompositionPublication(transaction);
-                    const previous = yield* transaction.query.applicationCompositionAuthority.findFirst({
-                      where: { authorityKey: 'active' },
-                    });
-                    if (previous !== undefined && previous.revision !== approved.composition.revision) {
-                      if (
-                        previous.phase !== 'active' &&
-                        !(previous.phase === 'draining' && previous.durableWorkAdmission === 'closed')
-                      ) {
-                        return yield* new PackagedOwnerStartupError({
-                          reason:
-                            'Previous fixture authority is outside the supported active or closed-draining lifecycle states',
-                        });
-                      }
-                      if (previous.phase === 'active') {
-                        yield* closeApplicationCompositionDurableAdmission(transaction, previous.revision);
-                      }
-                      yield* drainApplicationCompositionAuthority(transaction, previous.revision);
-                    }
-                    return yield* Effect.void;
-                  },
-                ),
-              )
-              .pipe(
-                Effect.tapError((error) =>
-                  Schema.is(ApplicationCompositionAuthorityError)(error)
-                    ? Effect.logInfo('Declared native Composition lifecycle failure before cleanup', {
-                        code: error.code,
-                        reason: error.reason,
-                      })
-                    : Effect.logInfo('Native Composition lifecycle failure before cleanup', {
-                        declaredAuthorityError: false,
-                      }),
-                ),
-              );
-            yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'previous-authority-drained' });
-            yield* publishTestApplicationCompositionAuthority(database, approved).pipe(
-              Effect.tapError((error) =>
-                Schema.is(ApplicationCompositionAuthorityError)(error)
-                  ? Effect.logInfo('Declared native Composition lifecycle failure before cleanup', {
-                      code: error.code,
-                      reason: error.reason,
-                    })
-                  : Effect.logInfo('Native Composition lifecycle failure before cleanup', {
-                      declaredAuthorityError: false,
-                    }),
-              ),
-            );
-            yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'authority-published' });
-            encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
-            const response = yield* client.get(compositionUrl);
+const realPackagedCompositionScenario = Effect.gen(function* realPackagedComposition() {
+  const children: ChildProcessHandle[] = [];
+  const result = yield* Effect.exit(
+    Effect.scoped(
+      Effect.gen(function* publishRealPackagedComposition() {
+        let encoded: string | null = null;
+        const source = yield* startNativeHttpServer((request) => {
+          if (new URL(request.url).pathname !== '/active') {
+            return Promise.resolve(new Response(null, { status: 404 }));
+          }
+          if (encoded === null) {
+            return Promise.resolve(new Response(null, { status: 503 }));
+          }
+          return Promise.resolve(
+            new Response(encoded, { headers: { 'content-type': 'application/json' }, status: 200 }),
+          );
+        });
+        const compositionUrl = `${source.origin}/active`;
+        const shell = yield* startPackagedApplication({
+          appId: 'shell-super-app',
+          compositionUrl,
+          relativeDirectory: '.',
+        });
+        children.push(shell.child);
+        const party = yield* startPackagedApplication({
+          appId: 'party-registry',
+          compositionUrl,
+          relativeDirectory: '../../verticals/party-registry',
+        });
+        children.push(party.child);
+        const catalog = yield* startPackagedApplication({
+          appId: 'catalog',
+          compositionUrl,
+          relativeDirectory: '../../verticals/catalog',
+        });
+        children.push(catalog.child);
+        const client = yield* HttpClient.HttpClient;
+        const observe = Effect.fn('ServerOwnerRelayNative.observeCompositionArtifact')(
+          function* observeCompositionArtifact(url: string) {
+            const response = yield* client.get(url, { headers: { 'cache-control': 'no-cache' } });
             expect(response.status).toBe(200);
-            const received = yield* response.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
-            );
-            const current = yield* validateActiveApplicationCompositionSnapshot(received);
-            yield* provisionFixtureStaffSearch({
-              principalId: fixture.core.manager.principalId,
-              runtimeConnectionString: fixture.access.writerConnectionString,
-              snapshot: current,
-              tenantId: fixture.core.tenantId,
-            });
-            expect(current.composition.revision).toBe(approved.composition.revision);
-            expect(current.composition.shell.deployment).toEqual({
-              appId: 'shell-super-app',
-              buildMarker: shell.compiled.buildMarker,
-            });
-            expect(current.composition.modules).toHaveLength(2);
-            expect(current.composition.modules).toEqual(
-              expect.arrayContaining([
-                expect.objectContaining({
-                  backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
-                  deployment: { appId: 'party-registry', buildMarker: party.compiled.buildMarker },
-                  federation: expect.objectContaining({ execution: 'browser' }),
-                }),
-                expect.objectContaining({
-                  backend: { baseUrl: `${catalog.origin}/`, transport: 'node-http' },
-                  deployment: { appId: 'catalog', buildMarker: catalog.compiled.buildMarker },
-                  federation: expect.objectContaining({ execution: 'browser' }),
-                }),
-              ]),
-            );
-            const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
-            const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
-            const authority = yield* runtimeDatabase.query.applicationCompositionAuthority.findFirst({
+            return { bytes: new Uint8Array(yield* response.arrayBuffer), url };
+          },
+        );
+        const snapshot = yield* deriveActiveApplicationCompositionSnapshot({
+          environment: 'development',
+          modules: [
+            {
+              appId: 'party-registry',
+              backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
+              contract: yield* observe(`${party.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+              federationManifest: yield* observe(`${party.origin}/mf-manifest.json`),
+            },
+            {
+              appId: 'catalog',
+              backend: { baseUrl: `${catalog.origin}/`, transport: 'node-http' },
+              contract: yield* observe(`${catalog.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+              federationManifest: yield* observe(`${catalog.origin}/mf-manifest.json`),
+            },
+          ],
+          observedAt: yield* DateTime.now,
+          shell: {
+            federationManifest: yield* observe(`${shell.origin}/mf-manifest.json`),
+            runtimeContract: yield* observe(`${shell.origin}${ONTOS_SHELL_RUNTIME_CONTRACT_PATH}`),
+          },
+          validity: Duration.minutes(15),
+        });
+        const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
+        const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
+        const database = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
+        yield* database.transaction(
+          Effect.fn('ServerOwnerRelayNative.drainPreviousAuthority')(function* drainPreviousAuthority(transaction) {
+            yield* lockApplicationCompositionPublication(transaction);
+            const previous = yield* transaction.query.applicationCompositionAuthority.findFirst({
               where: { authorityKey: 'active' },
             });
-            expect(authority?.revision).toBe(current.composition.revision);
-            expect(authority?.phase).toBe('active');
-            expect(authority?.durableWorkAdmission).toBe('open');
-
-            yield* grantNativeIdentityAdministration(fixture.core);
-            const crypto = yield* SecureRandom.SecureRandom;
-            const signIn = yield* client.post(`${fixture.origin}${shell.apiPrefix}/auth/sign-in`, {
-              body: yield* HttpBody.json({ email: fixture.email, password: Redacted.value(fixture.password) }),
-              headers: { origin: fixture.origin },
-            });
-            expect(signIn.status).toBe(200);
-            const cookie = Redacted.make(Cookies.toCookieHeader(signIn.cookies));
-            const sessionResponse = yield* client.get(`${fixture.origin}${shell.apiPrefix}/auth/session`, {
-              headers: { cookie: Redacted.value(cookie), origin: fixture.origin },
-            });
-            expect(sessionResponse.status).toBe(200);
-            const sessionView = yield* sessionResponse.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(AuthenticatedSessionSchema)),
-            );
-            expect(sessionView.identity.principalId).toBe(fixture.core.manager.principalId);
-            const realSession = yield* fixture.persistence.executor.query.session.findFirst({
-              columns: { id: true },
-              where: { userId: fixture.core.manager.authBindingId },
-            });
-            if (realSession === undefined) {
-              return yield* new PackagedOwnerStartupError({ reason: 'Actual manager session was not persisted' });
+            if (previous !== undefined && previous.revision !== approved.composition.revision) {
+              yield* closeApplicationCompositionDurableAdmission(transaction, previous.revision);
+              yield* drainApplicationCompositionAuthority(transaction, previous.revision);
             }
-            const realAuthContextRef = `better-auth-session:${realSession.id}`;
-            expect(realAuthContextRef).not.toBe(fixture.core.manager.authContextRef);
-            // The source module's credential, provisioned by the platform exactly as on every boot; no person issues it.
-            const issued = yield* provisionSourceModuleCredential({
+          }),
+        );
+        yield* publishTestApplicationCompositionAuthority(database, approved);
+        encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
+        const response = yield* client.get(compositionUrl);
+        expect(response.status).toBe(200);
+        const received = yield* response.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
+        );
+        const current = yield* validateActiveApplicationCompositionSnapshot(received);
+        expect(current.composition.revision).toBe(approved.composition.revision);
+        expect(current.composition.shell.deployment).toEqual({
+          appId: 'shell-super-app',
+          buildMarker: shell.compiled.buildMarker,
+        });
+        expect(current.composition.modules).toHaveLength(2);
+        expect(current.composition.modules).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
+              deployment: { appId: 'party-registry', buildMarker: party.compiled.buildMarker },
+              federation: expect.objectContaining({ execution: 'browser' }),
+            }),
+            expect.objectContaining({
+              backend: { baseUrl: `${catalog.origin}/`, transport: 'node-http' },
+              deployment: { appId: 'catalog', buildMarker: catalog.compiled.buildMarker },
+              federation: expect.objectContaining({ execution: 'browser' }),
+            }),
+          ]),
+        );
+        const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
+        const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
+        const authority = yield* runtimeDatabase.query.applicationCompositionAuthority.findFirst({
+          where: { authorityKey: 'active' },
+        });
+        expect(authority?.revision).toBe(current.composition.revision);
+        expect(authority?.phase).toBe('active');
+        expect(authority?.durableWorkAdmission).toBe('open');
+        yield* Effect.logInfo('Real packaged Composition publication verified', {
+          browserModules: current.composition.modules.length,
+          currentAuthorityRevision: authority?.revision,
+          httpStatus: response.status,
+          revision: current.composition.revision,
+          shellBuildMarker: shell.compiled.buildMarker,
+          sourceRevision: shell.compiled.sourceRevision,
+        });
+      }),
+    ),
+  );
+  for (const child of children) {
+    expect(yield* child.isRunning).toBe(false);
+  }
+  yield* Effect.logInfo('Real Composition packaged children stopped', { count: children.length });
+  return yield* result;
+});
+
+const realManagedServiceCredentialScenario = Effect.gen(function* realManagedServiceCredential() {
+  const children: ChildProcessHandle[] = [];
+  const result = yield* Effect.exit(
+    Effect.scoped(
+      Effect.gen(function* issueRealManagedServiceCredential() {
+        let encoded: string | null = null;
+        const source = yield* startNativeHttpServer((request) => {
+          if (new URL(request.url).pathname !== '/active') {
+            return Promise.resolve(new Response(null, { status: 404 }));
+          }
+          if (encoded === null) {
+            return Promise.resolve(new Response(null, { status: 503 }));
+          }
+          return Promise.resolve(
+            new Response(encoded, { headers: { 'content-type': 'application/json' }, status: 200 }),
+          );
+        });
+        const compositionUrl = `${source.origin}/active`;
+        const fixture = yield* makePackagedShellUserFixture(compositionUrl);
+        const shell = fixture.application;
+        children.push(shell.child);
+        const party = yield* startPackagedApplication({
+          appId: 'party-registry',
+          compositionUrl,
+          relativeDirectory: '../../verticals/party-registry',
+        });
+        children.push(party.child);
+        const catalog = yield* startPackagedApplication({
+          appId: 'catalog',
+          compositionUrl,
+          relativeDirectory: '../../verticals/catalog',
+        });
+        children.push(catalog.child);
+        const client = yield* HttpClient.HttpClient;
+        const observe = Effect.fn('ServerOwnerRelayNative.observeCompositionArtifact')(
+          function* observeCompositionArtifact(url: string) {
+            const response = yield* client.get(url, { headers: { 'cache-control': 'no-cache' } });
+            expect(response.status).toBe(200);
+            return { bytes: new Uint8Array(yield* response.arrayBuffer), url };
+          },
+        );
+        const snapshot = yield* deriveActiveApplicationCompositionSnapshot({
+          environment: 'development',
+          modules: [
+            {
+              appId: 'party-registry',
+              backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
+              contract: yield* observe(`${party.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+              federationManifest: yield* observe(`${party.origin}/mf-manifest.json`),
+            },
+            {
               appId: 'catalog',
-              // Attested for the release the Shell serves.
-              composition: current,
-              configuration: fixture.configuration,
-              database,
-              persistence: fixture.persistence,
+              backend: { baseUrl: `${catalog.origin}/`, transport: 'node-http' },
+              contract: yield* observe(`${catalog.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+              federationManifest: yield* observe(`${catalog.origin}/mf-manifest.json`),
+            },
+          ],
+          observedAt: yield* DateTime.now,
+          shell: {
+            federationManifest: yield* observe(`${shell.origin}/mf-manifest.json`),
+            runtimeContract: yield* observe(`${shell.origin}${ONTOS_SHELL_RUNTIME_CONTRACT_PATH}`),
+          },
+          validity: Duration.minutes(15),
+        });
+        const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
+        const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
+        const database = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
+        yield* database.transaction(
+          Effect.fn('ServerOwnerRelayNative.drainPreviousAuthority')(function* drainPreviousAuthority(transaction) {
+            yield* lockApplicationCompositionPublication(transaction);
+            const previous = yield* transaction.query.applicationCompositionAuthority.findFirst({
+              where: { authorityKey: 'active' },
             });
-            const { serviceId } = issued;
-            expect(serviceId).not.toBe(fixture.core.manager.principalId);
-            const keys = yield* makeApiKeyService().pipe(
-              Effect.provideService(AuthConfig, fixture.configuration),
-              Effect.provideService(AuthDatabase, fixture.persistence),
-            );
-            const provider = yield* keys.verify(Redacted.value(issued.secret));
-            const service = yield* fixture.resolver.resolveBetterAuthApiKey(provider.providerKeyId);
-            expect(service.principalId).toBe(serviceId);
-            expect(service.authBindingId).toBe(issued.authBindingId);
-            expect(service.tenantId).toBe(PLATFORM_TENANT.tenantId);
-            expect(fixture.resolver.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
-            const principal = yield* database.query.principals.findFirst({ where: { principalId: serviceId } });
-            expect(
-              Schema.is(
-                Schema.Struct({
-                  kind: Schema.Literal('service'),
-                  status: Schema.Literal('active'),
-                  tenantId: Schema.Literal(PLATFORM_TENANT.tenantId),
+            if (previous !== undefined && previous.revision !== approved.composition.revision) {
+              yield* closeApplicationCompositionDurableAdmission(transaction, previous.revision);
+              yield* drainApplicationCompositionAuthority(transaction, previous.revision);
+            }
+          }),
+        );
+        yield* publishTestApplicationCompositionAuthority(database, approved);
+        encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
+        const response = yield* client.get(compositionUrl);
+        expect(response.status).toBe(200);
+        const received = yield* response.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
+        );
+        const current = yield* validateActiveApplicationCompositionSnapshot(received);
+        expect(current.composition.revision).toBe(approved.composition.revision);
+        expect(current.composition.shell.deployment).toEqual({
+          appId: 'shell-super-app',
+          buildMarker: shell.compiled.buildMarker,
+        });
+        expect(current.composition.modules).toHaveLength(2);
+        expect(current.composition.modules).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
+              deployment: { appId: 'party-registry', buildMarker: party.compiled.buildMarker },
+              federation: expect.objectContaining({ execution: 'browser' }),
+            }),
+            expect.objectContaining({
+              backend: { baseUrl: `${catalog.origin}/`, transport: 'node-http' },
+              deployment: { appId: 'catalog', buildMarker: catalog.compiled.buildMarker },
+              federation: expect.objectContaining({ execution: 'browser' }),
+            }),
+          ]),
+        );
+        const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
+        const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
+        const authority = yield* runtimeDatabase.query.applicationCompositionAuthority.findFirst({
+          where: { authorityKey: 'active' },
+        });
+        expect(authority?.revision).toBe(current.composition.revision);
+        expect(authority?.phase).toBe('active');
+        expect(authority?.durableWorkAdmission).toBe('open');
+
+        yield* grantNativeIdentityAdministration(fixture.core);
+        const signIn = yield* client.post(`${fixture.origin}${shell.apiPrefix}/auth/sign-in`, {
+          body: yield* HttpBody.json({ email: fixture.email, password: Redacted.value(fixture.password) }),
+          headers: { origin: fixture.origin },
+        });
+        expect(signIn.status).toBe(200);
+        const cookie = Redacted.make(Cookies.toCookieHeader(signIn.cookies));
+        const sessionResponse = yield* client.get(`${fixture.origin}${shell.apiPrefix}/auth/session`, {
+          headers: { cookie: Redacted.value(cookie), origin: fixture.origin },
+        });
+        expect(sessionResponse.status).toBe(200);
+        const sessionView = yield* sessionResponse.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(AuthenticatedSessionSchema)),
+        );
+        expect(sessionView.identity.principalId).toBe(fixture.core.manager.principalId);
+        const realSession = yield* fixture.persistence.executor.query.session.findFirst({
+          columns: { id: true },
+          where: { userId: fixture.core.manager.authBindingId },
+        });
+        if (realSession === undefined) {
+          return yield* new PackagedOwnerStartupError({ reason: 'Actual manager session was not persisted' });
+        }
+        const realAuthContextRef = `better-auth-session:${realSession.id}`;
+        expect(realAuthContextRef).not.toBe(fixture.core.manager.authContextRef);
+        yield* assertPlatformPrincipalStatusRefused({
+          admin,
+          apiPrefix: shell.apiPrefix,
+          cookie,
+          database,
+          fixture,
+        });
+        yield* assertDelegatedRefusalsBeforeBinding({ composition: current, database, fixture });
+        // The module credential, provisioned by the platform exactly as on every boot; no person issues it.
+        const issued = yield* provisionSourceModuleCredential({
+          appId: 'catalog',
+          // Attested for the release the Shell serves.
+          composition: current,
+          configuration: fixture.configuration,
+          database,
+          persistence: fixture.persistence,
+        });
+        const { serviceId } = issued;
+        expect(serviceId).not.toBe(fixture.core.manager.principalId);
+        const keys = yield* makeApiKeyService().pipe(
+          Effect.provideService(AuthConfig, fixture.configuration),
+          Effect.provideService(AuthDatabase, fixture.persistence),
+        );
+        const provider = yield* keys.verify(Redacted.value(issued.secret));
+        const service = yield* fixture.resolver.resolveBetterAuthApiKey(provider.providerKeyId);
+        expect(service.principalId).toBe(serviceId);
+        expect(service.authBindingId).toBe(issued.authBindingId);
+        expect(service.principalKind).toBe('service');
+        expect(service.tenantId).toBe(PLATFORM_TENANT.tenantId);
+        expect(fixture.resolver.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
+        const binding = yield* database.query.principalAuthBindings.findFirst({
+          where: { principalAuthBindingId: issued.authBindingId },
+        });
+        expect(binding?.principalId).toBe(serviceId);
+        expect(binding?.subjectType).toBe('api_key');
+        expect(binding?.providerSubjectId).toBe(provider.providerKeyId);
+        expect(binding?.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
+        const identityActionCount = yield* assertPlatformIssuedModuleCredential(database, {
+          appId: 'catalog',
+          serviceId,
+          tenantId: fixture.core.tenantId,
+        });
+        yield* Effect.logInfo('Real managed service credential independently verified', {
+          actionCount: identityActionCount,
+          compositionRevision: approved.composition.revision,
+          namespaceMatches: true,
+          originalActorPreservedInCanonicalActions: true,
+          serviceDistinctFromActor: true,
+        });
+        return yield* Effect.void;
+      }),
+    ),
+  );
+  for (const child of children) {
+    expect(yield* child.isRunning).toBe(false);
+  }
+  return yield* result;
+});
+
+const realManufacturerHappyPathScenario = Effect.gen(function* realManufacturerHappyPath() {
+  const children: ChildProcessHandle[] = [];
+  const result = yield* Effect.exit(
+    Effect.scoped(
+      Effect.gen(function* completeRealManufacturerHappyPath() {
+        const signingKeyPair = yield* Effect.tryPromise(() =>
+          generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }),
+        );
+        const signingCrypto = yield* SecureRandom.SecureRandom;
+        const signingKid = `native-${yield* signingCrypto.uuidV4()}`;
+        const privateJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.privateKey));
+        const publicJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.publicKey));
+        const gatewayMaterial = {
+          privateJwk: Redacted.make(JSON.stringify({ ...privateJwk, alg: 'EdDSA', kid: signingKid, use: 'sig' })),
+          publicJwks: JSON.stringify({ keys: [{ ...publicJwk, alg: 'EdDSA', kid: signingKid, use: 'sig' }] }),
+        };
+        let encoded: string | null = null;
+        const source = yield* startNativeHttpServer((request) => {
+          if (new URL(request.url).pathname !== '/active') {
+            return Promise.resolve(new Response(null, { status: 404 }));
+          }
+          if (encoded === null) {
+            return Promise.resolve(new Response(null, { status: 503 }));
+          }
+          return Promise.resolve(
+            new Response(encoded, { headers: { 'content-type': 'application/json' }, status: 200 }),
+          );
+        });
+        const compositionUrl = `${source.origin}/active`;
+        const fixture = yield* makePackagedShellUserFixture(
+          compositionUrl,
+          [
+            'core.identity.bind-self-api-key',
+            'core.identity.set-self-api-key-binding-status',
+            'party.registry.create-party',
+            'party.registry.resolve-duplicate-candidate-create',
+            'commerce.catalog.create-product',
+            'commerce.catalog.set-product-manufacturer',
+          ],
+          gatewayMaterial,
+          // A Legal Entity manufacturer is read through Core's own identity Read, so the Tenant installs it.
+          ['party.registry', 'commerce.catalog', 'core.identity'],
+          [partyReadCapability],
+        );
+        yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'initial-shell-fixture-returned' });
+        // The original actor's Party read is a role of its own, so the provider controls below can end it.
+        const partyRead = yield* (yield* makeTestTenantRoleAccess({
+          ...fixture.access,
+          principalId: fixture.core.manager.principalId,
+          tenantId: fixture.core.tenantId,
+        })).capabilityRole([partyReadCapability]);
+        yield* partyRead.grant();
+        const cleanupConnections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'cleanup-config-loaded' });
+        const releaseDisposableManufacturerQueue = Effect.fn(
+          'ServerOwnerRelayNative.releaseDisposableManufacturerQueue',
+        )(function* releaseDisposableManufacturerQueue() {
+          yield* Effect.logInfo('Disposable Manufacturer queue release started', {
+            tenantId: fixture.core.tenantId,
+          });
+          const cleanupAdmin = yield* PgClient.make({
+            url: Redacted.make(cleanupConnections.admin.connectionString),
+          });
+          const cleanupDatabase = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, cleanupAdmin));
+          yield* deleteTestCoreOutbox(cleanupAdmin, fixture.core.tenantId);
+          const remaining = yield* cleanupDatabase.query.outboxMessages.findMany({
+            where: { tenantId: fixture.core.tenantId },
+          });
+          expect(remaining).toHaveLength(0);
+          yield* Effect.logInfo('Disposable Manufacturer fixture dispatch queue released', {
+            queueCount: 0,
+            tenantId: fixture.core.tenantId,
+          });
+        });
+        // Receivers stop before this fresh scoped cleanup; canonical/domain/access evidence remains retained.
+        yield* Effect.addFinalizer(() =>
+          releaseDisposableManufacturerQueue().pipe(Effect.scoped, Effect.timeout('10 seconds'), Effect.orDie),
+        );
+        yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'cleanup-finalizer-registered' });
+
+        const shell = fixture.application;
+        children.push(shell.child);
+        const party = yield* startPackagedApplication({
+          appId: 'party-registry',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          relativeDirectory: '../../verticals/party-registry',
+        });
+        children.push(party.child);
+        const catalog = yield* startPackagedApplication({
+          appId: 'catalog',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          relativeDirectory: '../../verticals/catalog',
+        });
+        children.push(catalog.child);
+        const client = yield* HttpClient.HttpClient;
+        const observe = Effect.fn('ServerOwnerRelayNative.observeCompositionArtifact')(
+          function* observeCompositionArtifact(url: string) {
+            yield* Effect.logInfo('Native Manufacturer artifact observation', { phase: 'request', url });
+            const response = yield* client
+              .get(url, { headers: { 'cache-control': 'no-cache' } })
+              .pipe(Effect.timeout('10 seconds'));
+            yield* Effect.logInfo('Native Manufacturer artifact observation', {
+              phase: 'headers',
+              status: response.status,
+              url,
+            });
+            expect(response.status).toBe(200);
+            const bytes = new Uint8Array(yield* response.arrayBuffer.pipe(Effect.timeout('10 seconds')));
+            yield* Effect.logInfo('Native Manufacturer artifact observation', {
+              byteCount: bytes.length,
+              phase: 'body',
+              url,
+            });
+            return { bytes, url };
+          },
+        );
+        const snapshot = yield* deriveActiveApplicationCompositionSnapshot({
+          environment: 'development',
+          modules: [
+            {
+              appId: 'party-registry',
+              backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
+              contract: yield* observe(`${party.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+              federationManifest: yield* observe(`${party.origin}/mf-manifest.json`),
+            },
+            {
+              appId: 'catalog',
+              backend: { baseUrl: `${catalog.origin}/`, transport: 'node-http' },
+              contract: yield* observe(`${catalog.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+              federationManifest: yield* observe(`${catalog.origin}/mf-manifest.json`),
+            },
+          ],
+          observedAt: yield* DateTime.now,
+          shell: {
+            federationManifest: yield* observe(`${shell.origin}/mf-manifest.json`),
+            runtimeContract: yield* observe(`${shell.origin}${ONTOS_SHELL_RUNTIME_CONTRACT_PATH}`),
+          },
+          validity: Duration.minutes(15),
+        });
+        yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'snapshot-derived' });
+        const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
+        yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'snapshot-validated' });
+        const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
+        const database = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
+        yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'authority-publication-start' });
+        yield* database
+          .transaction(
+            Effect.fn('ServerOwnerRelayNative.drainPreviousAuthority')(function* drainPreviousAuthority(transaction) {
+              yield* lockApplicationCompositionPublication(transaction);
+              const previous = yield* transaction.query.applicationCompositionAuthority.findFirst({
+                where: { authorityKey: 'active' },
+              });
+              if (previous !== undefined && previous.revision !== approved.composition.revision) {
+                if (
+                  previous.phase !== 'active' &&
+                  !(previous.phase === 'draining' && previous.durableWorkAdmission === 'closed')
+                ) {
+                  return yield* new PackagedOwnerStartupError({
+                    reason:
+                      'Previous fixture authority is outside the supported active or closed-draining lifecycle states',
+                  });
+                }
+                if (previous.phase === 'active') {
+                  yield* closeApplicationCompositionDurableAdmission(transaction, previous.revision);
+                }
+                yield* drainApplicationCompositionAuthority(transaction, previous.revision);
+              }
+              return yield* Effect.void;
+            }),
+          )
+          .pipe(
+            Effect.tapError((error) =>
+              Schema.is(ApplicationCompositionAuthorityError)(error)
+                ? Effect.logInfo('Declared native Composition lifecycle failure before cleanup', {
+                    code: error.code,
+                    reason: error.reason,
+                  })
+                : Effect.logInfo('Native Composition lifecycle failure before cleanup', {
+                    declaredAuthorityError: false,
+                  }),
+            ),
+          );
+        yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'previous-authority-drained' });
+        yield* publishTestApplicationCompositionAuthority(database, approved).pipe(
+          Effect.tapError((error) =>
+            Schema.is(ApplicationCompositionAuthorityError)(error)
+              ? Effect.logInfo('Declared native Composition lifecycle failure before cleanup', {
+                  code: error.code,
+                  reason: error.reason,
+                })
+              : Effect.logInfo('Native Composition lifecycle failure before cleanup', {
+                  declaredAuthorityError: false,
                 }),
-              )(principal),
-            ).toBe(true);
-            const binding = yield* database.query.principalAuthBindings.findFirst({
-              where: { principalAuthBindingId: issued.authBindingId },
-            });
-            expect(binding?.principalId).toBe(serviceId);
-            expect(
-              Schema.is(
-                Schema.Struct({ status: Schema.Literal('active'), tenantId: Schema.Literal(PLATFORM_TENANT.tenantId) }),
-              )(binding),
-            ).toBe(true);
-            expect(binding?.subjectType).toBe('api_key');
-            expect(binding?.providerSubjectId).toBe(provider.providerKeyId);
-            expect(binding?.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
-            const identityActionCount = yield* assertPlatformIssuedModuleCredential(database, {
-              appId: 'catalog',
-              serviceId,
-              tenantId: fixture.core.tenantId,
-            });
-            yield* Effect.logInfo('Real managed service credential independently verified', {
-              actionCount: identityActionCount,
-              compositionRevision: approved.composition.revision,
-              namespaceMatches: true,
-              originalActorPreservedInCanonicalActions: true,
-              serviceDistinctFromActor: true,
-            });
+          ),
+        );
+        yield* Effect.logInfo('Native Manufacturer setup phase', { phase: 'authority-published' });
+        encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
+        const response = yield* client.get(compositionUrl);
+        expect(response.status).toBe(200);
+        const received = yield* response.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
+        );
+        const current = yield* validateActiveApplicationCompositionSnapshot(received);
+        yield* provisionFixtureStaffSearch({
+          principalId: fixture.core.manager.principalId,
+          runtimeConnectionString: fixture.access.writerConnectionString,
+          snapshot: current,
+          tenantId: fixture.core.tenantId,
+        });
+        expect(current.composition.revision).toBe(approved.composition.revision);
+        expect(current.composition.shell.deployment).toEqual({
+          appId: 'shell-super-app',
+          buildMarker: shell.compiled.buildMarker,
+        });
+        expect(current.composition.modules).toHaveLength(2);
+        expect(current.composition.modules).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
+              deployment: { appId: 'party-registry', buildMarker: party.compiled.buildMarker },
+              federation: expect.objectContaining({ execution: 'browser' }),
+            }),
+            expect.objectContaining({
+              backend: { baseUrl: `${catalog.origin}/`, transport: 'node-http' },
+              deployment: { appId: 'catalog', buildMarker: catalog.compiled.buildMarker },
+              federation: expect.objectContaining({ execution: 'browser' }),
+            }),
+          ]),
+        );
+        const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
+        const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
+        const authority = yield* runtimeDatabase.query.applicationCompositionAuthority.findFirst({
+          where: { authorityKey: 'active' },
+        });
+        expect(authority?.revision).toBe(current.composition.revision);
+        expect(authority?.phase).toBe('active');
+        expect(authority?.durableWorkAdmission).toBe('open');
 
-            const { personalAuthContextRef, personalKey } = yield* issueNativeOriginalHumanKey(
-              fixture,
-              database,
-              keys,
-              {
-                cookie,
-                sessionAuthContextRef: Redacted.make(realAuthContextRef),
-                workloadBindingId: issued.authBindingId,
-                workloadPrincipalId: serviceId,
-              },
-            );
+        yield* grantNativeIdentityAdministration(fixture.core);
+        const crypto = yield* SecureRandom.SecureRandom;
+        const signIn = yield* client.post(`${fixture.origin}${shell.apiPrefix}/auth/sign-in`, {
+          body: yield* HttpBody.json({ email: fixture.email, password: Redacted.value(fixture.password) }),
+          headers: { origin: fixture.origin },
+        });
+        expect(signIn.status).toBe(200);
+        const cookie = Redacted.make(Cookies.toCookieHeader(signIn.cookies));
+        const sessionResponse = yield* client.get(`${fixture.origin}${shell.apiPrefix}/auth/session`, {
+          headers: { cookie: Redacted.value(cookie), origin: fixture.origin },
+        });
+        expect(sessionResponse.status).toBe(200);
+        const sessionView = yield* sessionResponse.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(AuthenticatedSessionSchema)),
+        );
+        expect(sessionView.identity.principalId).toBe(fixture.core.manager.principalId);
+        const realSession = yield* fixture.persistence.executor.query.session.findFirst({
+          columns: { id: true },
+          where: { userId: fixture.core.manager.authBindingId },
+        });
+        if (realSession === undefined) {
+          return yield* new PackagedOwnerStartupError({ reason: 'Actual manager session was not persisted' });
+        }
+        const realAuthContextRef = `better-auth-session:${realSession.id}`;
+        expect(realAuthContextRef).not.toBe(fixture.core.manager.authContextRef);
+        // The source module's credential, provisioned by the platform exactly as on every boot; no person issues it.
+        const issued = yield* provisionSourceModuleCredential({
+          appId: 'catalog',
+          // Attested for the release the Shell serves.
+          composition: current,
+          configuration: fixture.configuration,
+          database,
+          persistence: fixture.persistence,
+        });
+        const { serviceId } = issued;
+        expect(serviceId).not.toBe(fixture.core.manager.principalId);
+        const keys = yield* makeApiKeyService().pipe(
+          Effect.provideService(AuthConfig, fixture.configuration),
+          Effect.provideService(AuthDatabase, fixture.persistence),
+        );
+        const provider = yield* keys.verify(Redacted.value(issued.secret));
+        const service = yield* fixture.resolver.resolveBetterAuthApiKey(provider.providerKeyId);
+        expect(service.principalId).toBe(serviceId);
+        expect(service.authBindingId).toBe(issued.authBindingId);
+        expect(service.tenantId).toBe(PLATFORM_TENANT.tenantId);
+        expect(fixture.resolver.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
+        const principal = yield* database.query.principals.findFirst({ where: { principalId: serviceId } });
+        expect(
+          Schema.is(
+            Schema.Struct({
+              kind: Schema.Literal('service'),
+              status: Schema.Literal('active'),
+              tenantId: Schema.Literal(PLATFORM_TENANT.tenantId),
+            }),
+          )(principal),
+        ).toBe(true);
+        const binding = yield* database.query.principalAuthBindings.findFirst({
+          where: { principalAuthBindingId: issued.authBindingId },
+        });
+        expect(binding?.principalId).toBe(serviceId);
+        expect(
+          Schema.is(
+            Schema.Struct({
+              status: Schema.Literal('active'),
+              tenantId: Schema.Literal(PLATFORM_TENANT.tenantId),
+            }),
+          )(binding),
+        ).toBe(true);
+        expect(binding?.subjectType).toBe('api_key');
+        expect(binding?.providerSubjectId).toBe(provider.providerKeyId);
+        expect(binding?.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
+        const identityActionCount = yield* assertPlatformIssuedModuleCredential(database, {
+          appId: 'catalog',
+          serviceId,
+          tenantId: fixture.core.tenantId,
+        });
+        yield* Effect.logInfo('Real managed service credential independently verified', {
+          actionCount: identityActionCount,
+          compositionRevision: approved.composition.revision,
+          namespaceMatches: true,
+          originalActorPreservedInCanonicalActions: true,
+          serviceDistinctFromActor: true,
+        });
 
-            expect(yield* shell.child.isRunning).toBe(true);
-            yield* shell.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
-            expect(yield* shell.child.isRunning).toBe(false);
-            const enrolledShell = yield* startPackagedApplication({
-              appId: 'shell-super-app',
-              authentication: fixture.authentication,
-              compositionUrl,
-              gateway: {
-                issuer: fixture.origin,
-                privateJwk: gatewayMaterial.privateJwk,
-                publicJwks: gatewayMaterial.publicJwks,
-              },
-              relativeDirectory: '.',
-            });
-            children.push(enrolledShell.child);
-            expect(enrolledShell.origin).toBe(shell.origin);
-            expect(enrolledShell.compiled).toEqual(shell.compiled);
-            expect(yield* catalog.child.isRunning).toBe(true);
-            yield* catalog.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
-            expect(yield* catalog.child.isRunning).toBe(false);
-            let enrolledCatalog = yield* startPackagedApplication({
-              appId: 'catalog',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              port: Number(new URL(catalog.origin).port),
-              relativeDirectory: '../../verticals/catalog',
-              relaySource: { apiKey: issued.secret, shellBaseUrl: `${fixture.origin}/shell-super-app-api` },
-            });
-            children.push(enrolledCatalog.child);
-            expect(enrolledCatalog.origin).toBe(catalog.origin);
-            expect(enrolledCatalog.compiled).toEqual(catalog.compiled);
-            yield* grantNativeCatalogModuleAccess(fixture.core);
-            const partySeedAuthorizationInput: Parameters<typeof issueNativeApiKeyGatewayAuthorization>[0] = {
+        const { personalAuthContextRef, personalKey } = yield* issueNativeOriginalHumanKey(fixture, database, keys, {
+          cookie,
+          sessionAuthContextRef: Redacted.make(realAuthContextRef),
+          workloadBindingId: issued.authBindingId,
+          workloadPrincipalId: serviceId,
+        });
+
+        expect(yield* shell.child.isRunning).toBe(true);
+        yield* shell.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
+        expect(yield* shell.child.isRunning).toBe(false);
+        const enrolledShell = yield* startPackagedApplication({
+          appId: 'shell-super-app',
+          authentication: fixture.authentication,
+          compositionUrl,
+          gateway: {
+            issuer: fixture.origin,
+            privateJwk: gatewayMaterial.privateJwk,
+            publicJwks: gatewayMaterial.publicJwks,
+          },
+          relativeDirectory: '.',
+        });
+        children.push(enrolledShell.child);
+        expect(enrolledShell.origin).toBe(shell.origin);
+        expect(enrolledShell.compiled).toEqual(shell.compiled);
+        expect(yield* catalog.child.isRunning).toBe(true);
+        yield* catalog.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
+        expect(yield* catalog.child.isRunning).toBe(false);
+        let enrolledCatalog = yield* startPackagedApplication({
+          appId: 'catalog',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          port: Number(new URL(catalog.origin).port),
+          relativeDirectory: '../../verticals/catalog',
+          relaySource: { apiKey: issued.secret, shellBaseUrl: `${fixture.origin}/shell-super-app-api` },
+        });
+        children.push(enrolledCatalog.child);
+        expect(enrolledCatalog.origin).toBe(catalog.origin);
+        expect(enrolledCatalog.compiled).toEqual(catalog.compiled);
+        yield* grantNativeCatalogModuleAccess(fixture.core);
+        const partySeedAuthorizationInput: Parameters<typeof issueNativeApiKeyGatewayAuthorization>[0] = {
+          apiKey: personalKey.secret,
+          audience: 'party-registry',
+          authBindingId: personalKey.authBindingId,
+          authContextRef: personalAuthContextRef,
+          buildMarker: party.compiled.buildMarker,
+          legalEntityId: fixture.core.legalEntityId,
+          origin: fixture.origin,
+          principalId: fixture.core.manager.principalId,
+          publicKey: signingKeyPair.publicKey,
+          revision: approved.composition.revision,
+        };
+        const partyAuthorization = yield* issueNativeApiKeyGatewayAuthorization(partySeedAuthorizationInput);
+        yield* Effect.logInfo('Native Manufacturer Party seed started', { phase: 'actual-public-party-create' });
+        const createdParty = yield* createPartyWithAuthorization(
+          {
+            candidate: {
+              businessName: 'Native manufacturer organization',
+              evidenceRefs: ['native/manufacturer'],
+              officialIdentifiers: [{ identifierType: 'ICO', value: '27074358' }],
+              partyType: 'ORGANIZATION',
+              provenance: { method: 'DOCUMENT', source: 'native-manufacturer-proof' },
+              subjectEvidence: [
+                {
+                  basis: 'REVIEWED_DOCUMENT',
+                  evidenceRef: 'native/manufacturer',
+                  kind: 'ACTOR_ATTESTATION',
+                  observedSubject: 'ORGANIZATION',
+                  statement: 'Reviewed this concrete external organization',
+                  subjectKey: nativeManufacturerSubjectKey,
+                },
+              ],
+              validFrom: DateTime.makeUnsafe('2020-01-01T00:00:00.000Z'),
+            },
+          },
+          Redacted.value(partyAuthorization.authorization),
+          {
+            baseUrl: `${party.origin}${party.apiPrefix}`,
+            compositionRevision: approved.composition.revision,
+            correlationId: yield* crypto.uuidV4(),
+            idempotencyKey: yield* crypto.uuidV4(),
+          },
+        );
+        expect(createdParty.outcome).toBe('CREATED');
+        if (createdParty.outcome !== 'CREATED') {
+          return yield* new PackagedOwnerStartupError({ reason: 'Expected one Party after NO_MATCH' });
+        }
+        const { partyRef } = createdParty;
+        const createAuthorization = yield* issueNativeApiKeyGatewayAuthorization({
+          apiKey: personalKey.secret,
+          audience: 'catalog',
+          authBindingId: personalKey.authBindingId,
+          authContextRef: personalAuthContextRef,
+          buildMarker: catalog.compiled.buildMarker,
+          origin: fixture.origin,
+          principalId: fixture.core.manager.principalId,
+          publicKey: signingKeyPair.publicKey,
+          revision: approved.composition.revision,
+        });
+        const productResponse = yield* client.post(
+          `${catalog.origin}${catalog.apiPrefix}/catalog/actions/create-product`,
+          {
+            body: yield* HttpBody.json({
+              classification: { kind: 'INDEPENDENT_PRODUCT' },
+              reason: 'Native manufacturer proof',
+            }),
+            headers: {
+              authorization: Redacted.value(createAuthorization.authorization),
+              'idempotency-key': yield* crypto.uuidV4(),
+              'x-correlation-id': yield* crypto.uuidV4(),
+              'x-ontos-composition-revision': approved.composition.revision,
+            },
+          },
+        );
+        yield* Effect.logInfo('Native Manufacturer Catalog product creation HTTP result', {
+          status: productResponse.status,
+        });
+        if (productResponse.status !== 200) {
+          yield* logCatalogActionProblem(productResponse, enrolledCatalog.diagnostics, 'create-product');
+        }
+        expect(productResponse.status).toBe(200);
+        const productResult = yield* productResponse.json.pipe(
+          Effect.flatMap(
+            Schema.decodeUnknownEffect(
+              Schema.Struct({ product: Schema.Struct({ productRef: CoreSearchResourceRefSchema }) }),
+            ),
+          ),
+        );
+        const { productRef } = productResult.product;
+        expect(productRef.moduleId).toBe('commerce.catalog');
+        expect(productRef.resourceType).toBe('commerce.catalog.product');
+        expect(productRef.tenantId).toBe(fixture.core.tenantId);
+        yield* fixture.core.grantResourceAccess(productRef, fixture.core.manager.principalId, 'writer');
+        yield* fixture.core.grantResourceAccess(productRef, fixture.core.manager.principalId, 'reader');
+        const readsBefore = yield* database.query.dataAccessEvents.findMany({
+          where: { servingModuleKey: PARTY_MODULE_KEY, tenantId: fixture.core.tenantId },
+        });
+        const previousReads = new Set(readsBefore.map((row) => row.dataAccessEventId));
+        const relationId = yield* crypto.uuidV4();
+        const setAuthorization = yield* issueNativeApiKeyGatewayAuthorization({
+          apiKey: personalKey.secret,
+          audience: 'catalog',
+          authBindingId: personalKey.authBindingId,
+          authContextRef: personalAuthContextRef,
+          buildMarker: catalog.compiled.buildMarker,
+          origin: fixture.origin,
+          principalId: fixture.core.manager.principalId,
+          publicKey: signingKeyPair.publicKey,
+          revision: approved.composition.revision,
+        });
+        const setCorrelation = yield* crypto.uuidV4();
+        const setResponse = yield* client.post(
+          `${catalog.origin}${catalog.apiPrefix}/catalog/actions/set-product-manufacturer`,
+          {
+            body: yield* HttpBody.json({
+              effectivePeriod: {},
+              evidenceRefs: ['native/manufacturer'],
+              reason: 'Manufacturer identity verified through Party',
+              relationId,
+              subject: productRef,
+              target: { kind: 'PARTY', partyRef },
+            }),
+            headers: {
+              authorization: Redacted.value(setAuthorization.authorization),
+              'idempotency-key': yield* crypto.uuidV4(),
+              'x-correlation-id': setCorrelation,
+              'x-ontos-composition-revision': approved.composition.revision,
+            },
+          },
+        );
+        yield* Effect.logInfo('Native Manufacturer real server adapter HTTP result', {
+          status: setResponse.status,
+        });
+        const sourceExchange = yield* fixture.persistence.executor.query.gatewayRelayExchanges.findFirst({
+          where: { sourceJti: setAuthorization.sourceJti },
+        });
+        yield* Effect.logInfo('Native Manufacturer relay stage evidence', {
+          sourceExchangeRecorded: sourceExchange !== undefined,
+        });
+        if (setResponse.status !== 200) {
+          yield* logCatalogActionProblem(
+            setResponse,
+            [...enrolledCatalog.diagnostics, ...enrolledShell.diagnostics],
+            'set-product-manufacturer',
+          );
+          yield* diagnoseOutsideManufacturerTransaction({
+            compositionRevision: approved.composition.revision,
+            explicitPartyScope: {
               apiKey: personalKey.secret,
-              audience: 'party-registry',
               authBindingId: personalKey.authBindingId,
               authContextRef: personalAuthContextRef,
               buildMarker: party.compiled.buildMarker,
+              database,
               legalEntityId: fixture.core.legalEntityId,
-              origin: fixture.origin,
               principalId: fixture.core.manager.principalId,
               publicKey: signingKeyPair.publicKey,
-              revision: approved.composition.revision,
-            };
-            const partyAuthorization = yield* issueNativeApiKeyGatewayAuthorization(partySeedAuthorizationInput);
-            yield* Effect.logInfo('Native Manufacturer Party seed started', { phase: 'actual-public-party-create' });
-            const createdParty = yield* createPartyWithAuthorization(
-              {
-                candidate: {
-                  businessName: 'Native manufacturer organization',
-                  evidenceRefs: ['native/manufacturer'],
-                  officialIdentifiers: [{ identifierType: 'ICO', value: '27074358' }],
-                  partyType: 'ORGANIZATION',
-                  provenance: { method: 'DOCUMENT', source: 'native-manufacturer-proof' },
-                  subjectEvidence: [
-                    {
-                      basis: 'REVIEWED_DOCUMENT',
-                      evidenceRef: 'native/manufacturer',
-                      kind: 'ACTOR_ATTESTATION',
-                      observedSubject: 'ORGANIZATION',
-                      statement: 'Reviewed this concrete external organization',
-                      subjectKey: nativeManufacturerSubjectKey,
-                    },
-                  ],
-                  validFrom: DateTime.makeUnsafe('2020-01-01T00:00:00.000Z'),
-                },
-              },
-              Redacted.value(partyAuthorization.authorization),
-              {
-                baseUrl: `${party.origin}${party.apiPrefix}`,
-                compositionRevision: approved.composition.revision,
-                correlationId: yield* crypto.uuidV4(),
-                idempotencyKey: yield* crypto.uuidV4(),
-              },
-            );
-            expect(createdParty.outcome).toBe('CREATED');
-            if (createdParty.outcome !== 'CREATED') {
-              return yield* new PackagedOwnerStartupError({ reason: 'Expected one Party after NO_MATCH' });
-            }
-            const { partyRef } = createdParty;
-            const createAuthorization = yield* issueNativeApiKeyGatewayAuthorization({
+            },
+            partyRef,
+            requestCorrelation: setCorrelation,
+            shellOrigin: fixture.origin,
+            sourceAssertion: setAuthorization.sourceAssertion,
+            sourceWorkloadApiKey: issued.secret,
+          }).pipe(Effect.timeout('20 seconds'));
+        }
+
+        expect(setResponse.status).toBe(200);
+        const mutation = yield* setResponse.json.pipe(
+          Effect.flatMap(
+            Schema.decodeUnknownEffect(
+              Schema.Struct({
+                relationId: CoreSearchResourceRefSchema.fields.resourceId,
+                revision: Schema.Literal(1),
+                subject: CoreSearchResourceRefSchema,
+              }),
+            ),
+          ),
+        );
+        expect(mutation.relationId).toBe(relationId);
+        expect(mutation.subject).toEqual(productRef);
+        const readAuthorization = yield* issueNativeApiKeyGatewayAuthorization({
+          apiKey: personalKey.secret,
+          audience: 'catalog',
+          authBindingId: personalKey.authBindingId,
+          authContextRef: personalAuthContextRef,
+          buildMarker: catalog.compiled.buildMarker,
+          legalEntityId: fixture.core.legalEntityId,
+          origin: fixture.origin,
+          principalId: fixture.core.manager.principalId,
+          publicKey: signingKeyPair.publicKey,
+          revision: approved.composition.revision,
+        });
+        const readResponse = yield* client.post(
+          `${catalog.origin}${catalog.apiPrefix}/reads/manufacturer-relation-current`,
+          {
+            body: yield* HttpBody.json({ subject: productRef }),
+            headers: {
+              authorization: Redacted.value(readAuthorization.authorization),
+              'x-correlation-id': yield* crypto.uuidV4(),
+              'x-ontos-composition-revision': approved.composition.revision,
+            },
+          },
+        );
+        if (readResponse.status !== 200) {
+          yield* logCatalogActionProblem(readResponse, enrolledCatalog.diagnostics, 'manufacturer-relation-current');
+        }
+        expect(readResponse.status).toBe(200);
+        const relationView = yield* readResponse.json;
+        expect(relationView).toMatchObject({
+          claim: {
+            evidenceRefs: ['native/manufacturer'],
+            relationId,
+            revision: 1,
+            subject: productRef,
+            target: { kind: 'PARTY', partyRef },
+          },
+          owner: { canonicalTarget: { kind: 'PARTY', partyRef }, kind: 'PARTY', state: 'CURRENT' },
+        });
+        yield* assertNativeManufacturerMutationAudit(fixture.core, database, {
+          authBindingId: personalKey.authBindingId,
+          authContextRef: personalAuthContextRef,
+          correlationId: setCorrelation,
+          principalId: fixture.core.manager.principalId,
+          productRef,
+          tenantId: fixture.core.tenantId,
+        });
+        expect(sourceExchange).toBeDefined();
+        const readsAfter = yield* database.query.dataAccessEvents.findMany({
+          where: { servingModuleKey: PARTY_MODULE_KEY, tenantId: fixture.core.tenantId },
+        });
+        const providerReads = readsAfter.filter(
+          (row) =>
+            !previousReads.has(row.dataAccessEventId) &&
+            row.outcomeCode === 'read_allowed' &&
+            row.outcome === 'allowed',
+        );
+        expect(providerReads.length).toBeGreaterThan(0);
+        expect(providerReads.every((row) => row.principalId !== serviceId)).toBe(true);
+        expect(providerReads.some((row) => row.legalEntityId === null)).toBe(true);
+        expect(providerReads.some((row) => row.legalEntityId === fixture.core.legalEntityId)).toBe(true);
+        expect(
+          providerReads.every(
+            (row) =>
+              row.principalId === fixture.core.manager.principalId &&
+              row.authBindingId === personalKey.authBindingId &&
+              row.authContextRef === Redacted.value(personalAuthContextRef) &&
+              row.authMethod === 'api_key',
+          ),
+        ).toBe(true);
+        yield* Effect.logInfo('Native Manufacturer happy path verified', {
+          actualProviderReadAuditRows: providerReads.length,
+          catalogSourceDurablyGrantRedeemed: false,
+          compositionRevision: approved.composition.revision,
+          defaultServerFactoryAndGovernedPartyDestinationUsed: true,
+          originalActorAuthMethod: 'api_key',
+          originalActorPreserved: true,
+          originalPersonalKeyReferencePreserved: true,
+          partyReaderServicePrincipalDenied: true,
+          sameOriginsAfterEnrolledRestarts: true,
+        });
+        yield* assertNativeRelayHttpSecurity({
+          database,
+          fixture,
+          gateway: {
+            apiKey: personalKey.secret,
+            audience: 'catalog',
+            authBindingId: personalKey.authBindingId,
+            authContextRef: personalAuthContextRef,
+            buildMarker: catalog.compiled.buildMarker,
+            origin: fixture.origin,
+            principalId: fixture.core.manager.principalId,
+            publicKey: signingKeyPair.publicKey,
+            revision: approved.composition.revision,
+          },
+          partyBuildMarker: party.compiled.buildMarker,
+          privateKey: signingKeyPair.privateKey,
+          signingKid,
+          source: setAuthorization,
+          workloadKey: issued.secret,
+        });
+        // The source workload is a module credential: it acts only through the delegated endpoint, never
+        // with a gateway context of its own.
+        const serviceIssuance = yield* Effect.flip(
+          issueApiKeyGatewayContext(
+            { audience: 'party-registry', compositionRevision: approved.composition.revision },
+            {
+              apiKey: issued.secret,
+              baseUrl: `${fixture.origin}/shell-super-app-api`,
+              requestCorrelation: yield* crypto.uuidV4(),
+            },
+          ),
+        );
+        expect(Schema.is(Schema.Struct({ status: Schema.Literal(403) }))(serviceIssuance)).toBe(true);
+        yield* Effect.scoped(
+          Effect.gen(function* deniedManufacturerAttempt() {
+            // Restore the original actor's Party read even if the denied-request assertion fails.
+            yield* Effect.addFinalizer(() => partyRead.grant());
+            yield* partyRead.revoke();
+            const beforeDenial = yield* fixture.core.evidence(database);
+            const previousAccesses = new Set(beforeDenial.accesses.map((row) => row.dataAccessEventId));
+            const deniedAuthorization = yield* issueNativeApiKeyGatewayAuthorization({
               apiKey: personalKey.secret,
               audience: 'catalog',
               authBindingId: personalKey.authBindingId,
@@ -4015,1910 +4219,708 @@ it.live(
               publicKey: signingKeyPair.publicKey,
               revision: approved.composition.revision,
             });
-            const productResponse = yield* client.post(
-              `${catalog.origin}${catalog.apiPrefix}/catalog/actions/create-product`,
-              {
-                body: yield* HttpBody.json({
-                  classification: { kind: 'INDEPENDENT_PRODUCT' },
-                  reason: 'Native manufacturer proof',
-                }),
-                headers: {
-                  authorization: Redacted.value(createAuthorization.authorization),
-                  'idempotency-key': yield* crypto.uuidV4(),
-                  'x-correlation-id': yield* crypto.uuidV4(),
-                  'x-ontos-composition-revision': approved.composition.revision,
-                },
-              },
-            );
-            yield* Effect.logInfo('Native Manufacturer Catalog product creation HTTP result', {
-              status: productResponse.status,
-            });
-            if (productResponse.status !== 200) {
-              yield* logCatalogActionProblem(productResponse, enrolledCatalog.diagnostics, 'create-product');
-            }
-            expect(productResponse.status).toBe(200);
-            const productResult = yield* productResponse.json.pipe(
-              Effect.flatMap(
-                Schema.decodeUnknownEffect(
-                  Schema.Struct({ product: Schema.Struct({ productRef: CoreSearchResourceRefSchema }) }),
-                ),
-              ),
-            );
-            const { productRef } = productResult.product;
-            expect(productRef.moduleId).toBe('commerce.catalog');
-            expect(productRef.resourceType).toBe('commerce.catalog.product');
-            expect(productRef.tenantId).toBe(fixture.core.tenantId);
-            yield* fixture.core.grantResourceAccess(productRef, fixture.core.manager.principalId, 'writer');
-            yield* fixture.core.grantResourceAccess(productRef, fixture.core.manager.principalId, 'reader');
-            const readsBefore = yield* database.query.dataAccessEvents.findMany({
-              where: { servingModuleKey: PARTY_MODULE_KEY, tenantId: fixture.core.tenantId },
-            });
-            const previousReads = new Set(readsBefore.map((row) => row.dataAccessEventId));
-            const relationId = yield* crypto.uuidV4();
-            const setAuthorization = yield* issueNativeApiKeyGatewayAuthorization({
-              apiKey: personalKey.secret,
-              audience: 'catalog',
-              authBindingId: personalKey.authBindingId,
-              authContextRef: personalAuthContextRef,
-              buildMarker: catalog.compiled.buildMarker,
-              origin: fixture.origin,
-              principalId: fixture.core.manager.principalId,
-              publicKey: signingKeyPair.publicKey,
-              revision: approved.composition.revision,
-            });
-            const setCorrelation = yield* crypto.uuidV4();
-            const setResponse = yield* client.post(
+            const deniedCorrelation = yield* crypto.uuidV4();
+            const deniedResponse = yield* client.post(
               `${catalog.origin}${catalog.apiPrefix}/catalog/actions/set-product-manufacturer`,
               {
                 body: yield* HttpBody.json({
                   effectivePeriod: {},
                   evidenceRefs: ['native/manufacturer'],
-                  reason: 'Manufacturer identity verified through Party',
+                  reason: 'Current provider permission control',
                   relationId,
                   subject: productRef,
                   target: { kind: 'PARTY', partyRef },
                 }),
                 headers: {
-                  authorization: Redacted.value(setAuthorization.authorization),
+                  authorization: Redacted.value(deniedAuthorization.authorization),
                   'idempotency-key': yield* crypto.uuidV4(),
-                  'x-correlation-id': setCorrelation,
+                  'x-correlation-id': deniedCorrelation,
                   'x-ontos-composition-revision': approved.composition.revision,
                 },
               },
             );
-            yield* Effect.logInfo('Native Manufacturer real server adapter HTTP result', {
-              status: setResponse.status,
-            });
-            const sourceExchange = yield* fixture.persistence.executor.query.gatewayRelayExchanges.findFirst({
-              where: { sourceJti: setAuthorization.sourceJti },
-            });
-            yield* Effect.logInfo('Native Manufacturer relay stage evidence', {
-              sourceExchangeRecorded: sourceExchange !== undefined,
-            });
-            if (setResponse.status !== 200) {
-              yield* logCatalogActionProblem(
-                setResponse,
-                [...enrolledCatalog.diagnostics, ...enrolledShell.diagnostics],
-                'set-product-manufacturer',
-              );
-              yield* diagnoseOutsideManufacturerTransaction({
-                compositionRevision: approved.composition.revision,
-                explicitPartyScope: {
-                  apiKey: personalKey.secret,
-                  authBindingId: personalKey.authBindingId,
-                  authContextRef: personalAuthContextRef,
-                  buildMarker: party.compiled.buildMarker,
-                  database,
-                  legalEntityId: fixture.core.legalEntityId,
-                  principalId: fixture.core.manager.principalId,
-                  publicKey: signingKeyPair.publicKey,
-                },
-                partyRef,
-                requestCorrelation: setCorrelation,
-                shellOrigin: fixture.origin,
-                sourceAssertion: setAuthorization.sourceAssertion,
-                sourceWorkloadApiKey: issued.secret,
-              }).pipe(Effect.timeout('20 seconds'));
+            const deniedBody = yield* deniedResponse.json;
+            if (Schema.is(OutsideRelayProblemSchema)(deniedBody)) {
+              yield* Effect.logInfo('Native Manufacturer current permission public outcome', {
+                code: deniedBody.code,
+                status: deniedResponse.status,
+                title: deniedBody.title,
+                type: deniedBody.type,
+              });
             }
-
-            expect(setResponse.status).toBe(200);
-            const mutation = yield* setResponse.json.pipe(
-              Effect.flatMap(
-                Schema.decodeUnknownEffect(
-                  Schema.Struct({
-                    relationId: CoreSearchResourceRefSchema.fields.resourceId,
-                    revision: Schema.Literal(1),
-                    subject: CoreSearchResourceRefSchema,
-                  }),
-                ),
+            expect(deniedResponse.status).toBe(403);
+            expect(Schema.is(CatalogManufacturerForbiddenProblemSchema)(deniedBody)).toBe(true);
+            const deniedEvidence = yield* fixture.core.evidence(database);
+            const deniedInvocation = deniedEvidence.invocations.find(
+              (row) =>
+                row.actionKey === 'commerce.catalog.set-product-manufacturer' &&
+                row.correlationId === deniedCorrelation,
+            );
+            expect(deniedInvocation?.principalId).toBe(fixture.core.manager.principalId);
+            expect(deniedInvocation?.principalId).not.toBe(serviceId);
+            expect(deniedInvocation?.tenantId).toBe(fixture.core.tenantId);
+            expect(deniedInvocation?.legalEntityId).toBeNull();
+            expect(deniedInvocation?.authBindingId).toBe(personalKey.authBindingId);
+            expect(deniedInvocation?.authContextRef).toBe(Redacted.value(personalAuthContextRef));
+            expect(deniedInvocation?.authMethod).toBe('api_key');
+            expect(deniedInvocation?.status).not.toBe('succeeded');
+            expect(
+              deniedEvidence.audits.some(
+                (row) =>
+                  row.actionInvocationId === deniedInvocation?.actionInvocationId &&
+                  row.eventType === 'action.executed',
               ),
+            ).toBe(false);
+            const providerDenials = deniedEvidence.accesses.filter(
+              (row) =>
+                !previousAccesses.has(row.dataAccessEventId) &&
+                row.servingModuleKey === PARTY_MODULE_KEY &&
+                row.outcome === 'denied',
             );
-            expect(mutation.relationId).toBe(relationId);
-            expect(mutation.subject).toEqual(productRef);
-            const readAuthorization = yield* issueNativeApiKeyGatewayAuthorization({
-              apiKey: personalKey.secret,
-              audience: 'catalog',
-              authBindingId: personalKey.authBindingId,
-              authContextRef: personalAuthContextRef,
-              buildMarker: catalog.compiled.buildMarker,
-              legalEntityId: fixture.core.legalEntityId,
-              origin: fixture.origin,
-              principalId: fixture.core.manager.principalId,
-              publicKey: signingKeyPair.publicKey,
-              revision: approved.composition.revision,
-            });
-            const readResponse = yield* client.post(
-              `${catalog.origin}${catalog.apiPrefix}/reads/manufacturer-relation-current`,
-              {
-                body: yield* HttpBody.json({ subject: productRef }),
-                headers: {
-                  authorization: Redacted.value(readAuthorization.authorization),
-                  'x-correlation-id': yield* crypto.uuidV4(),
-                  'x-ontos-composition-revision': approved.composition.revision,
-                },
-              },
-            );
-            if (readResponse.status !== 200) {
-              yield* logCatalogActionProblem(
-                readResponse,
-                enrolledCatalog.diagnostics,
-                'manufacturer-relation-current',
-              );
+            expect(providerDenials).toHaveLength(1);
+            for (const denial of providerDenials) {
+              expect(denial.principalId).toBe(fixture.core.manager.principalId);
+              expect(denial.principalId).not.toBe(serviceId);
+              expect(denial.authBindingId).toBe(personalKey.authBindingId);
+              expect(denial.authContextRef).toBe(Redacted.value(personalAuthContextRef));
+              expect(denial.authMethod).toBe('api_key');
+              expect(denial.tenantId).toBe(fixture.core.tenantId);
+              expect(denial.legalEntityId).toBeNull();
             }
-            expect(readResponse.status).toBe(200);
-            const relationView = yield* readResponse.json;
-            expect(relationView).toMatchObject({
-              claim: {
-                evidenceRefs: ['native/manufacturer'],
-                relationId,
-                revision: 1,
-                subject: productRef,
-                target: { kind: 'PARTY', partyRef },
-              },
-              owner: { canonicalTarget: { kind: 'PARTY', partyRef }, kind: 'PARTY', state: 'CURRENT' },
+            yield* Effect.logInfo('Native Manufacturer current permission denial verified', {
+              actualCanonicalStatus: deniedInvocation?.status,
+              originalActorPreserved: true,
+              providerDeniedAuditRows: providerDenials.length,
+              sourceWorkloadNeverSubstituted: true,
             });
-            yield* assertNativeManufacturerMutationAudit(fixture.core, database, {
-              authBindingId: personalKey.authBindingId,
-              authContextRef: personalAuthContextRef,
-              correlationId: setCorrelation,
-              principalId: fixture.core.manager.principalId,
-              productRef,
+            return yield* Effect.void;
+          }),
+        );
+        const restoredAuthorization = yield* issueNativeApiKeyGatewayAuthorization({
+          apiKey: personalKey.secret,
+          audience: 'catalog',
+          authBindingId: personalKey.authBindingId,
+          authContextRef: personalAuthContextRef,
+          buildMarker: catalog.compiled.buildMarker,
+          legalEntityId: fixture.core.legalEntityId,
+          origin: fixture.origin,
+          principalId: fixture.core.manager.principalId,
+          publicKey: signingKeyPair.publicKey,
+          revision: approved.composition.revision,
+        });
+        const unchangedResponse = yield* client.post(
+          `${catalog.origin}${catalog.apiPrefix}/reads/manufacturer-relation-current`,
+          {
+            body: yield* HttpBody.json({ subject: productRef }),
+            headers: {
+              authorization: Redacted.value(restoredAuthorization.authorization),
+              'x-correlation-id': yield* crypto.uuidV4(),
+              'x-ontos-composition-revision': approved.composition.revision,
+            },
+          },
+        );
+        if (unchangedResponse.status !== 200) {
+          yield* logCatalogActionProblem(
+            unchangedResponse,
+            enrolledCatalog.diagnostics,
+            'manufacturer-relation-current',
+          );
+        }
+        expect(unchangedResponse.status).toBe(200);
+        expect(yield* unchangedResponse.json).toMatchObject({
+          claim: {
+            evidenceRefs: ['native/manufacturer'],
+            relationId,
+            revision: 1,
+            subject: productRef,
+            target: { kind: 'PARTY', partyRef },
+          },
+          owner: { canonicalTarget: { kind: 'PARTY', partyRef }, kind: 'PARTY', state: 'CURRENT' },
+        });
+        yield* Effect.logInfo('Native Manufacturer provider revocation controls verified', {
+          endedPartyReadDeniedOriginalActor: true,
+          savedRelationAndRevisionUnchangedAfterRestoringOriginalGrants: true,
+          sourceWorkloadOwnGatewayContextRefused: true,
+        });
+
+        // The same build with no key handed over: served by the owners process, which claims its store copy but gets
+        // no key on the channel, its delegated call fails closed with the reason; no environment variable can stand
+        // in. Then it is served again with its key, as before, for the controls below.
+        yield* enrolledCatalog.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
+        const keylessCatalog = yield* startPackagedApplication({
+          appId: 'catalog',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          relativeDirectory: '../../verticals/catalog',
+        });
+        children.push(keylessCatalog.child);
+        expect(keylessCatalog.origin).toBe(catalog.origin);
+        const keylessAuthorization = yield* issueNativeApiKeyGatewayAuthorization({
+          apiKey: personalKey.secret,
+          audience: 'catalog',
+          authBindingId: personalKey.authBindingId,
+          authContextRef: personalAuthContextRef,
+          buildMarker: catalog.compiled.buildMarker,
+          origin: fixture.origin,
+          principalId: fixture.core.manager.principalId,
+          publicKey: signingKeyPair.publicKey,
+          revision: approved.composition.revision,
+        });
+        const keyless = yield* client.post(
+          `${keylessCatalog.origin}${keylessCatalog.apiPrefix}/catalog/actions/set-product-manufacturer`,
+          {
+            body: yield* HttpBody.json({
+              effectivePeriod: {},
+              evidenceRefs: ['native/manufacturer'],
+              reason: 'Manufacturer identity verified through Party without a module credential',
+              relationId: yield* crypto.uuidV4(),
+              subject: productRef,
+              target: { kind: 'PARTY', partyRef },
+            }),
+            headers: {
+              authorization: Redacted.value(keylessAuthorization.authorization),
+              'idempotency-key': yield* crypto.uuidV4(),
+              'x-correlation-id': yield* crypto.uuidV4(),
+              'x-ontos-composition-revision': approved.composition.revision,
+            },
+          },
+        );
+        expect(keyless.status).not.toBe(200);
+        expect(
+          keylessCatalog.diagnostics.some((line) =>
+            Redacted.value(line).includes('No module credential of catalog in this process'),
+          ),
+        ).toBe(true);
+        yield* keylessCatalog.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
+        enrolledCatalog = yield* startPackagedApplication({
+          appId: 'catalog',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          relativeDirectory: '../../verticals/catalog',
+          relaySource: { apiKey: issued.secret, shellBaseUrl: `${fixture.origin}/shell-super-app-api` },
+        });
+        children.push(enrolledCatalog.child);
+
+        yield* assertNativeLegalEntityWithPartyStopped({
+          catalog: enrolledCatalog,
+          database,
+          fixture,
+          gateway: {
+            apiKey: personalKey.secret,
+            authBindingId: personalKey.authBindingId,
+            authContextRef: personalAuthContextRef,
+            origin: fixture.origin,
+            publicKey: signingKeyPair.publicKey,
+            revision: approved.composition.revision,
+          },
+          party,
+        });
+        yield* assertNativeManufacturerOutageAndOriginalKeyRevocation({
+          catalog: enrolledCatalog,
+          children,
+          compositionUrl,
+          cookie,
+          database,
+          fixture,
+          gateway: {
+            apiKey: personalKey.secret,
+            audience: 'catalog',
+            authBindingId: personalKey.authBindingId,
+            authContextRef: personalAuthContextRef,
+            buildMarker: catalog.compiled.buildMarker,
+            origin: fixture.origin,
+            principalId: fixture.core.manager.principalId,
+            publicKey: signingKeyPair.publicKey,
+            revision: approved.composition.revision,
+          },
+          party,
+          partyRef,
+          productRef,
+          publicJwks: gatewayMaterial.publicJwks,
+          relationId,
+          workloadKey: issued.secret,
+        });
+
+        return yield* Effect.void;
+      }),
+    ),
+  );
+  for (const child of children) {
+    expect(yield* child.isRunning).toBe(false);
+  }
+  return yield* result.pipe(Effect.mapError(reportableOwnerFailure));
+});
+
+const realGuestAttributionScenario = Effect.gen(function* realGuestAttribution() {
+  const children: ChildProcessHandle[] = [];
+  const result = yield* Effect.exit(
+    Effect.scoped(
+      Effect.gen(function* completeRealGuestAttribution() {
+        const signingKeyPair = yield* Effect.tryPromise(() =>
+          generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }),
+        );
+        const signingCrypto = yield* SecureRandom.SecureRandom;
+        const signingKid = `native-${yield* signingCrypto.uuidV4()}`;
+        const privateJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.privateKey));
+        const publicJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.publicKey));
+        const gatewayMaterial = {
+          privateJwk: Redacted.make(JSON.stringify({ ...privateJwk, alg: 'EdDSA', kid: signingKid, use: 'sig' })),
+          publicJwks: JSON.stringify({ keys: [{ ...publicJwk, alg: 'EdDSA', kid: signingKid, use: 'sig' }] }),
+        };
+        let encoded: string | null = null;
+        const source = yield* startNativeHttpServer((request) => {
+          if (new URL(request.url).pathname !== '/active') {
+            return Promise.resolve(new Response(null, { status: 404 }));
+          }
+          if (encoded === null) {
+            return Promise.resolve(new Response(null, { status: 503 }));
+          }
+          return Promise.resolve(
+            new Response(encoded, { headers: { 'content-type': 'application/json' }, status: 200 }),
+          );
+        });
+        const compositionUrl = `${source.origin}/active`;
+        const fixture = yield* makePackagedShellUserFixture(
+          compositionUrl,
+          [
+            'core.identity.bind-self-api-key',
+            'party.registry.create-party',
+            'party.registry.resolve-duplicate-candidate-create',
+            'commerce.customer-context.attribute-guest-retail-customer',
+          ],
+          gatewayMaterial,
+          ['party.registry', 'commerce.customer-context'],
+        );
+        yield* Effect.logInfo('Native Guest setup phase', { phase: 'initial-shell-fixture-returned' });
+        const cleanupConnections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        yield* Effect.logInfo('Native Guest setup phase', { phase: 'cleanup-config-loaded' });
+        const releaseDisposableGuestQueue = Effect.fn('ServerOwnerRelayNative.releaseDisposableGuestQueue')(
+          function* releaseDisposableGuestQueue() {
+            yield* Effect.logInfo('Disposable Guest queue release started', {
               tenantId: fixture.core.tenantId,
             });
-            expect(sourceExchange).toBeDefined();
-            const readsAfter = yield* database.query.dataAccessEvents.findMany({
-              where: { servingModuleKey: PARTY_MODULE_KEY, tenantId: fixture.core.tenantId },
+            const cleanupAdmin = yield* PgClient.make({
+              url: Redacted.make(cleanupConnections.admin.connectionString),
             });
-            const providerReads = readsAfter.filter(
-              (row) =>
-                !previousReads.has(row.dataAccessEventId) &&
-                row.outcomeCode === 'read_allowed' &&
-                row.outcome === 'allowed',
+            const cleanupDatabase = yield* testCoreDatabase.pipe(
+              Effect.provideService(PgClient.PgClient, cleanupAdmin),
             );
-            expect(providerReads.length).toBeGreaterThan(0);
-            expect(providerReads.every((row) => row.principalId !== serviceId)).toBe(true);
-            expect(providerReads.some((row) => row.legalEntityId === null)).toBe(true);
-            expect(providerReads.some((row) => row.legalEntityId === fixture.core.legalEntityId)).toBe(true);
-            expect(
-              providerReads.every(
-                (row) =>
-                  row.principalId === fixture.core.manager.principalId &&
-                  row.authBindingId === personalKey.authBindingId &&
-                  row.authContextRef === Redacted.value(personalAuthContextRef) &&
-                  row.authMethod === 'api_key',
-              ),
-            ).toBe(true);
-            yield* Effect.logInfo('Native Manufacturer happy path verified', {
-              actualProviderReadAuditRows: providerReads.length,
-              catalogSourceDurablyGrantRedeemed: false,
-              compositionRevision: approved.composition.revision,
-              defaultServerFactoryAndGovernedPartyDestinationUsed: true,
-              originalActorAuthMethod: 'api_key',
-              originalActorPreserved: true,
-              originalPersonalKeyReferencePreserved: true,
-              partyReaderServicePrincipalDenied: true,
-              sameOriginsAfterEnrolledRestarts: true,
+            yield* deleteTestCoreOutbox(cleanupAdmin, fixture.core.tenantId);
+            const remaining = yield* cleanupDatabase.query.outboxMessages.findMany({
+              where: { tenantId: fixture.core.tenantId },
             });
-            yield* assertNativeRelayHttpSecurity({
-              database,
-              fixture,
-              gateway: {
-                apiKey: personalKey.secret,
-                audience: 'catalog',
-                authBindingId: personalKey.authBindingId,
-                authContextRef: personalAuthContextRef,
-                buildMarker: catalog.compiled.buildMarker,
-                origin: fixture.origin,
-                principalId: fixture.core.manager.principalId,
-                publicKey: signingKeyPair.publicKey,
-                revision: approved.composition.revision,
-              },
-              partyBuildMarker: party.compiled.buildMarker,
-              privateKey: signingKeyPair.privateKey,
-              signingKid,
-              source: setAuthorization,
-              workloadKey: issued.secret,
+            expect(remaining).toHaveLength(0);
+            yield* Effect.logInfo('Disposable Guest fixture dispatch queue released', {
+              queueCount: 0,
+              tenantId: fixture.core.tenantId,
             });
-            // The source workload is a module credential: it acts only through the delegated endpoint, never
-            // with a gateway context of its own.
-            const serviceIssuance = yield* Effect.flip(
-              issueApiKeyGatewayContext(
-                { audience: 'party-registry', compositionRevision: approved.composition.revision },
-                {
-                  apiKey: issued.secret,
-                  baseUrl: `${fixture.origin}/shell-super-app-api`,
-                  requestCorrelation: yield* crypto.uuidV4(),
-                },
-              ),
-            );
-            expect(Schema.is(Schema.Struct({ status: Schema.Literal(403) }))(serviceIssuance)).toBe(true);
-            yield* Effect.scoped(
-              Effect.gen(function* deniedManufacturerAttempt() {
-                // Restore the original actor's Party read even if the denied-request assertion fails.
-                yield* Effect.addFinalizer(() => partyRead.grant());
-                yield* partyRead.revoke();
-                const beforeDenial = yield* fixture.core.evidence(database);
-                const previousAccesses = new Set(beforeDenial.accesses.map((row) => row.dataAccessEventId));
-                const deniedAuthorization = yield* issueNativeApiKeyGatewayAuthorization({
-                  apiKey: personalKey.secret,
-                  audience: 'catalog',
-                  authBindingId: personalKey.authBindingId,
-                  authContextRef: personalAuthContextRef,
-                  buildMarker: catalog.compiled.buildMarker,
-                  origin: fixture.origin,
-                  principalId: fixture.core.manager.principalId,
-                  publicKey: signingKeyPair.publicKey,
-                  revision: approved.composition.revision,
-                });
-                const deniedCorrelation = yield* crypto.uuidV4();
-                const deniedResponse = yield* client.post(
-                  `${catalog.origin}${catalog.apiPrefix}/catalog/actions/set-product-manufacturer`,
-                  {
-                    body: yield* HttpBody.json({
-                      effectivePeriod: {},
-                      evidenceRefs: ['native/manufacturer'],
-                      reason: 'Current provider permission control',
-                      relationId,
-                      subject: productRef,
-                      target: { kind: 'PARTY', partyRef },
-                    }),
-                    headers: {
-                      authorization: Redacted.value(deniedAuthorization.authorization),
-                      'idempotency-key': yield* crypto.uuidV4(),
-                      'x-correlation-id': deniedCorrelation,
-                      'x-ontos-composition-revision': approved.composition.revision,
-                    },
-                  },
-                );
-                const deniedBody = yield* deniedResponse.json;
-                if (Schema.is(OutsideRelayProblemSchema)(deniedBody)) {
-                  yield* Effect.logInfo('Native Manufacturer current permission public outcome', {
-                    code: deniedBody.code,
-                    status: deniedResponse.status,
-                    title: deniedBody.title,
-                    type: deniedBody.type,
+          },
+        );
+        // Receivers stop before this fresh scoped cleanup; canonical/domain/access evidence remains retained.
+        yield* Effect.addFinalizer(() =>
+          releaseDisposableGuestQueue().pipe(Effect.scoped, Effect.timeout('10 seconds'), Effect.orDie),
+        );
+        yield* Effect.logInfo('Native Guest setup phase', { phase: 'cleanup-finalizer-registered' });
+
+        const shell = fixture.application;
+        children.push(shell.child);
+        const party = yield* startPackagedApplication({
+          appId: 'party-registry',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          relativeDirectory: '../../verticals/party-registry',
+        });
+        children.push(party.child);
+        const customerContext = yield* startPackagedApplication({
+          appId: 'commerce-customer-context',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          relativeDirectory: '../../verticals/commerce-customer-context',
+        });
+        children.push(customerContext.child);
+        const client = yield* HttpClient.HttpClient;
+        const observe = Effect.fn('ServerOwnerRelayNative.observeCompositionArtifact')(
+          function* observeCompositionArtifact(url: string) {
+            yield* Effect.logInfo('Native Guest artifact observation', { phase: 'request', url });
+            const response = yield* client
+              .get(url, { headers: { 'cache-control': 'no-cache' } })
+              .pipe(Effect.timeout('10 seconds'));
+            yield* Effect.logInfo('Native Guest artifact observation', {
+              phase: 'headers',
+              status: response.status,
+              url,
+            });
+            expect(response.status).toBe(200);
+            const bytes = new Uint8Array(yield* response.arrayBuffer.pipe(Effect.timeout('10 seconds')));
+            yield* Effect.logInfo('Native Guest artifact observation', {
+              byteCount: bytes.length,
+              phase: 'body',
+              url,
+            });
+            return { bytes, url };
+          },
+        );
+        const snapshot = yield* deriveActiveApplicationCompositionSnapshot({
+          environment: 'development',
+          modules: [
+            {
+              appId: 'party-registry',
+              backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
+              contract: yield* observe(`${party.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+              federationManifest: yield* observe(`${party.origin}/mf-manifest.json`),
+            },
+            {
+              appId: 'commerce-customer-context',
+              backend: { baseUrl: `${customerContext.origin}/`, transport: 'node-http' },
+              contract: yield* observe(`${customerContext.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+            },
+          ],
+          observedAt: yield* DateTime.now,
+          shell: {
+            federationManifest: yield* observe(`${shell.origin}/mf-manifest.json`),
+            runtimeContract: yield* observe(`${shell.origin}${ONTOS_SHELL_RUNTIME_CONTRACT_PATH}`),
+          },
+          validity: Duration.minutes(15),
+        });
+        yield* Effect.logInfo('Native Guest setup phase', { phase: 'snapshot-derived' });
+        const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
+        yield* Effect.logInfo('Native Guest setup phase', { phase: 'snapshot-validated' });
+        const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
+        const database = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
+        yield* Effect.logInfo('Native Guest setup phase', { phase: 'authority-publication-start' });
+        yield* database
+          .transaction(
+            Effect.fn('ServerOwnerRelayNative.drainPreviousAuthority')(function* drainPreviousAuthority(transaction) {
+              yield* lockApplicationCompositionPublication(transaction);
+              const previous = yield* transaction.query.applicationCompositionAuthority.findFirst({
+                where: { authorityKey: 'active' },
+              });
+              if (previous !== undefined && previous.revision !== approved.composition.revision) {
+                if (
+                  previous.phase !== 'active' &&
+                  !(previous.phase === 'draining' && previous.durableWorkAdmission === 'closed')
+                ) {
+                  return yield* new PackagedOwnerStartupError({
+                    reason:
+                      'Previous fixture authority is outside the supported active or closed-draining lifecycle states',
                   });
                 }
-                expect(deniedResponse.status).toBe(403);
-                expect(Schema.is(CatalogManufacturerForbiddenProblemSchema)(deniedBody)).toBe(true);
-                const deniedEvidence = yield* fixture.core.evidence(database);
-                const deniedInvocation = deniedEvidence.invocations.find(
-                  (row) =>
-                    row.actionKey === 'commerce.catalog.set-product-manufacturer' &&
-                    row.correlationId === deniedCorrelation,
-                );
-                expect(deniedInvocation?.principalId).toBe(fixture.core.manager.principalId);
-                expect(deniedInvocation?.principalId).not.toBe(serviceId);
-                expect(deniedInvocation?.tenantId).toBe(fixture.core.tenantId);
-                expect(deniedInvocation?.legalEntityId).toBeNull();
-                expect(deniedInvocation?.authBindingId).toBe(personalKey.authBindingId);
-                expect(deniedInvocation?.authContextRef).toBe(Redacted.value(personalAuthContextRef));
-                expect(deniedInvocation?.authMethod).toBe('api_key');
-                expect(deniedInvocation?.status).not.toBe('succeeded');
-                expect(
-                  deniedEvidence.audits.some(
-                    (row) =>
-                      row.actionInvocationId === deniedInvocation?.actionInvocationId &&
-                      row.eventType === 'action.executed',
-                  ),
-                ).toBe(false);
-                const providerDenials = deniedEvidence.accesses.filter(
-                  (row) =>
-                    !previousAccesses.has(row.dataAccessEventId) &&
-                    row.servingModuleKey === PARTY_MODULE_KEY &&
-                    row.outcome === 'denied',
-                );
-                expect(providerDenials).toHaveLength(1);
-                for (const denial of providerDenials) {
-                  expect(denial.principalId).toBe(fixture.core.manager.principalId);
-                  expect(denial.principalId).not.toBe(serviceId);
-                  expect(denial.authBindingId).toBe(personalKey.authBindingId);
-                  expect(denial.authContextRef).toBe(Redacted.value(personalAuthContextRef));
-                  expect(denial.authMethod).toBe('api_key');
-                  expect(denial.tenantId).toBe(fixture.core.tenantId);
-                  expect(denial.legalEntityId).toBeNull();
+                if (previous.phase === 'active') {
+                  yield* closeApplicationCompositionDurableAdmission(transaction, previous.revision);
                 }
-                yield* Effect.logInfo('Native Manufacturer current permission denial verified', {
-                  actualCanonicalStatus: deniedInvocation?.status,
-                  originalActorPreserved: true,
-                  providerDeniedAuditRows: providerDenials.length,
-                  sourceWorkloadNeverSubstituted: true,
-                });
-                return yield* Effect.void;
-              }),
-            );
-            const restoredAuthorization = yield* issueNativeApiKeyGatewayAuthorization({
-              apiKey: personalKey.secret,
-              audience: 'catalog',
-              authBindingId: personalKey.authBindingId,
-              authContextRef: personalAuthContextRef,
-              buildMarker: catalog.compiled.buildMarker,
-              legalEntityId: fixture.core.legalEntityId,
-              origin: fixture.origin,
-              principalId: fixture.core.manager.principalId,
-              publicKey: signingKeyPair.publicKey,
-              revision: approved.composition.revision,
-            });
-            const unchangedResponse = yield* client.post(
-              `${catalog.origin}${catalog.apiPrefix}/reads/manufacturer-relation-current`,
-              {
-                body: yield* HttpBody.json({ subject: productRef }),
-                headers: {
-                  authorization: Redacted.value(restoredAuthorization.authorization),
-                  'x-correlation-id': yield* crypto.uuidV4(),
-                  'x-ontos-composition-revision': approved.composition.revision,
-                },
-              },
-            );
-            if (unchangedResponse.status !== 200) {
-              yield* logCatalogActionProblem(
-                unchangedResponse,
-                enrolledCatalog.diagnostics,
-                'manufacturer-relation-current',
-              );
-            }
-            expect(unchangedResponse.status).toBe(200);
-            expect(yield* unchangedResponse.json).toMatchObject({
-              claim: {
-                evidenceRefs: ['native/manufacturer'],
-                relationId,
-                revision: 1,
-                subject: productRef,
-                target: { kind: 'PARTY', partyRef },
-              },
-              owner: { canonicalTarget: { kind: 'PARTY', partyRef }, kind: 'PARTY', state: 'CURRENT' },
-            });
-            yield* Effect.logInfo('Native Manufacturer provider revocation controls verified', {
-              endedPartyReadDeniedOriginalActor: true,
-              savedRelationAndRevisionUnchangedAfterRestoringOriginalGrants: true,
-              sourceWorkloadOwnGatewayContextRefused: true,
-            });
-
-            // The same build with no key handed over: served by the owners process, which claims its store copy but gets
-            // no key on the channel, its delegated call fails closed with the reason; no environment variable can stand
-            // in. Then it is served again with its key, as before, for the controls below.
-            yield* enrolledCatalog.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
-            const keylessCatalog = yield* startPackagedApplication({
-              appId: 'catalog',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/catalog',
-            });
-            children.push(keylessCatalog.child);
-            expect(keylessCatalog.origin).toBe(catalog.origin);
-            const keylessAuthorization = yield* issueNativeApiKeyGatewayAuthorization({
-              apiKey: personalKey.secret,
-              audience: 'catalog',
-              authBindingId: personalKey.authBindingId,
-              authContextRef: personalAuthContextRef,
-              buildMarker: catalog.compiled.buildMarker,
-              origin: fixture.origin,
-              principalId: fixture.core.manager.principalId,
-              publicKey: signingKeyPair.publicKey,
-              revision: approved.composition.revision,
-            });
-            const keyless = yield* client.post(
-              `${keylessCatalog.origin}${keylessCatalog.apiPrefix}/catalog/actions/set-product-manufacturer`,
-              {
-                body: yield* HttpBody.json({
-                  effectivePeriod: {},
-                  evidenceRefs: ['native/manufacturer'],
-                  reason: 'Manufacturer identity verified through Party without a module credential',
-                  relationId: yield* crypto.uuidV4(),
-                  subject: productRef,
-                  target: { kind: 'PARTY', partyRef },
+                yield* drainApplicationCompositionAuthority(transaction, previous.revision);
+              }
+              return yield* Effect.void;
+            }),
+          )
+          .pipe(
+            Effect.tapError((error) =>
+              Schema.is(ApplicationCompositionAuthorityError)(error)
+                ? Effect.logInfo('Declared native Composition lifecycle failure before cleanup', {
+                    code: error.code,
+                    reason: error.reason,
+                  })
+                : Effect.logInfo('Native Composition lifecycle failure before cleanup', {
+                    declaredAuthorityError: false,
+                  }),
+            ),
+          );
+        yield* Effect.logInfo('Native Guest setup phase', { phase: 'previous-authority-drained' });
+        yield* publishTestApplicationCompositionAuthority(database, approved).pipe(
+          Effect.tapError((error) =>
+            Schema.is(ApplicationCompositionAuthorityError)(error)
+              ? Effect.logInfo('Declared native Composition lifecycle failure before cleanup', {
+                  code: error.code,
+                  reason: error.reason,
+                })
+              : Effect.logInfo('Native Composition lifecycle failure before cleanup', {
+                  declaredAuthorityError: false,
                 }),
-                headers: {
-                  authorization: Redacted.value(keylessAuthorization.authorization),
-                  'idempotency-key': yield* crypto.uuidV4(),
-                  'x-correlation-id': yield* crypto.uuidV4(),
-                  'x-ontos-composition-revision': approved.composition.revision,
-                },
+          ),
+        );
+        yield* Effect.logInfo('Native Guest setup phase', { phase: 'authority-published' });
+        encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
+        const response = yield* client.get(compositionUrl);
+        expect(response.status).toBe(200);
+        const received = yield* response.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
+        );
+        const current = yield* validateActiveApplicationCompositionSnapshot(received);
+        yield* provisionFixtureStaffSearch({
+          principalId: fixture.core.manager.principalId,
+          runtimeConnectionString: fixture.access.writerConnectionString,
+          snapshot: current,
+          tenantId: fixture.core.tenantId,
+        });
+        expect(current.composition.revision).toBe(approved.composition.revision);
+        expect(current.composition.shell.deployment).toEqual({
+          appId: 'shell-super-app',
+          buildMarker: shell.compiled.buildMarker,
+        });
+        expect(current.composition.modules).toHaveLength(2);
+        expect(current.composition.modules).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
+              deployment: { appId: 'party-registry', buildMarker: party.compiled.buildMarker },
+              federation: expect.objectContaining({ execution: 'browser' }),
+            }),
+            expect.objectContaining({
+              backend: { baseUrl: `${customerContext.origin}/`, transport: 'node-http' },
+              deployment: {
+                appId: 'commerce-customer-context',
+                buildMarker: customerContext.compiled.buildMarker,
               },
-            );
-            expect(keyless.status).not.toBe(200);
-            expect(
-              keylessCatalog.diagnostics.some((line) =>
-                Redacted.value(line).includes('No module credential of catalog in this process'),
-              ),
-            ).toBe(true);
-            yield* keylessCatalog.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
-            enrolledCatalog = yield* startPackagedApplication({
-              appId: 'catalog',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/catalog',
-              relaySource: { apiKey: issued.secret, shellBaseUrl: `${fixture.origin}/shell-super-app-api` },
-            });
-            children.push(enrolledCatalog.child);
+              federation: expect.objectContaining({ execution: 'server' }),
+            }),
+          ]),
+        );
+        const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
+        const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
+        const authority = yield* runtimeDatabase.query.applicationCompositionAuthority.findFirst({
+          where: { authorityKey: 'active' },
+        });
+        expect(authority?.revision).toBe(current.composition.revision);
+        expect(authority?.phase).toBe('active');
+        expect(authority?.durableWorkAdmission).toBe('open');
 
-            yield* assertNativeLegalEntityWithPartyStopped({
-              catalog: enrolledCatalog,
-              database,
-              fixture,
-              gateway: {
-                apiKey: personalKey.secret,
-                authBindingId: personalKey.authBindingId,
-                authContextRef: personalAuthContextRef,
-                origin: fixture.origin,
-                publicKey: signingKeyPair.publicKey,
-                revision: approved.composition.revision,
-              },
-              party,
-            });
-            yield* assertNativeManufacturerOutageAndOriginalKeyRevocation({
-              catalog: enrolledCatalog,
-              children,
-              compositionUrl,
-              cookie,
-              database,
-              fixture,
-              gateway: {
-                apiKey: personalKey.secret,
-                audience: 'catalog',
-                authBindingId: personalKey.authBindingId,
-                authContextRef: personalAuthContextRef,
-                buildMarker: catalog.compiled.buildMarker,
-                origin: fixture.origin,
-                principalId: fixture.core.manager.principalId,
-                publicKey: signingKeyPair.publicKey,
-                revision: approved.composition.revision,
-              },
-              party,
-              partyRef,
-              productRef,
-              publicJwks: gatewayMaterial.publicJwks,
-              relationId,
-              workloadKey: issued.secret,
-            });
+        yield* grantNativeIdentityAdministration(fixture.core);
+        const crypto = yield* SecureRandom.SecureRandom;
+        const signIn = yield* client.post(`${fixture.origin}${shell.apiPrefix}/auth/sign-in`, {
+          body: yield* HttpBody.json({ email: fixture.email, password: Redacted.value(fixture.password) }),
+          headers: { origin: fixture.origin },
+        });
+        expect(signIn.status).toBe(200);
+        const cookie = Redacted.make(Cookies.toCookieHeader(signIn.cookies));
+        const sessionResponse = yield* client.get(`${fixture.origin}${shell.apiPrefix}/auth/session`, {
+          headers: { cookie: Redacted.value(cookie), origin: fixture.origin },
+        });
+        expect(sessionResponse.status).toBe(200);
+        const sessionView = yield* sessionResponse.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(AuthenticatedSessionSchema)),
+        );
+        expect(sessionView.identity.principalId).toBe(fixture.core.manager.principalId);
+        const realSession = yield* fixture.persistence.executor.query.session.findFirst({
+          columns: { id: true },
+          where: { userId: fixture.core.manager.authBindingId },
+        });
+        if (realSession === undefined) {
+          return yield* new PackagedOwnerStartupError({ reason: 'Actual manager session was not persisted' });
+        }
+        const realAuthContextRef = `better-auth-session:${realSession.id}`;
+        expect(realAuthContextRef).not.toBe(fixture.core.manager.authContextRef);
+        // The source module's credential, provisioned by the platform exactly as on every boot; no person issues it.
+        const issued = yield* provisionSourceModuleCredential({
+          appId: 'commerce-customer-context',
+          // Attested for the release the Shell serves.
+          composition: current,
+          configuration: fixture.configuration,
+          database,
+          persistence: fixture.persistence,
+        });
+        const { serviceId } = issued;
+        expect(serviceId).not.toBe(fixture.core.manager.principalId);
+        const keys = yield* makeApiKeyService().pipe(
+          Effect.provideService(AuthConfig, fixture.configuration),
+          Effect.provideService(AuthDatabase, fixture.persistence),
+        );
+        const provider = yield* keys.verify(Redacted.value(issued.secret));
+        const service = yield* fixture.resolver.resolveBetterAuthApiKey(provider.providerKeyId);
+        expect(service.principalId).toBe(serviceId);
+        expect(service.authBindingId).toBe(issued.authBindingId);
+        expect(service.tenantId).toBe(PLATFORM_TENANT.tenantId);
+        expect(fixture.resolver.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
+        const principal = yield* database.query.principals.findFirst({ where: { principalId: serviceId } });
+        expect(
+          Schema.is(
+            Schema.Struct({
+              kind: Schema.Literal('service'),
+              status: Schema.Literal('active'),
+              tenantId: Schema.Literal(PLATFORM_TENANT.tenantId),
+            }),
+          )(principal),
+        ).toBe(true);
+        const binding = yield* database.query.principalAuthBindings.findFirst({
+          where: { principalAuthBindingId: issued.authBindingId },
+        });
+        expect(binding?.principalId).toBe(serviceId);
+        expect(
+          Schema.is(
+            Schema.Struct({
+              status: Schema.Literal('active'),
+              tenantId: Schema.Literal(PLATFORM_TENANT.tenantId),
+            }),
+          )(binding),
+        ).toBe(true);
+        expect(binding?.subjectType).toBe('api_key');
+        expect(binding?.providerSubjectId).toBe(provider.providerKeyId);
+        expect(binding?.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
+        const identityActionCount = yield* assertPlatformIssuedModuleCredential(database, {
+          appId: 'commerce-customer-context',
+          serviceId,
+          tenantId: fixture.core.tenantId,
+        });
+        yield* Effect.logInfo('Real managed service credential independently verified', {
+          actionCount: identityActionCount,
+          compositionRevision: approved.composition.revision,
+          namespaceMatches: true,
+          originalActorPreservedInCanonicalActions: true,
+          serviceDistinctFromActor: true,
+        });
 
-            return yield* Effect.void;
-          }),
-        ),
-      );
-      for (const child of children) {
-        expect(yield* child.isRunning).toBe(false);
-      }
-      if (Exit.isFailure(result)) {
-        yield* Effect.failCause(result.cause).pipe(Effect.mapError(reportableOwnerFailure));
-      }
-    }).pipe(
-      Effect.timeout('120 seconds'),
-      Effect.provide(
-        Layer.mergeAll(
-          relayNativeServices,
-          NodeHttpClient.layerNodeHttp,
-          Reactivity.layer,
-          makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),
-        ),
-      ),
-    ),
-  150_000,
-);
+        const { personalAuthContextRef, personalKey } = yield* issueNativeOriginalHumanKey(fixture, database, keys, {
+          cookie,
+          sessionAuthContextRef: Redacted.make(realAuthContextRef),
+          workloadBindingId: issued.authBindingId,
+          workloadPrincipalId: serviceId,
+        });
 
-it.live(
-  'completes the real CCC Guest attribution through Party with the original authenticated actor',
-  () =>
-    Effect.gen(function* realGuestAttribution() {
-      const children: ChildProcessHandle[] = [];
-      const result = yield* Effect.exit(
-        Effect.scoped(
-          Effect.gen(function* completeRealGuestAttribution() {
-            const signingKeyPair = yield* Effect.tryPromise(() =>
-              generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }),
-            );
-            const signingCrypto = yield* SecureRandom.SecureRandom;
-            const signingKid = `native-${yield* signingCrypto.uuidV4()}`;
-            const privateJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.privateKey));
-            const publicJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.publicKey));
-            const gatewayMaterial = {
-              privateJwk: Redacted.make(JSON.stringify({ ...privateJwk, alg: 'EdDSA', kid: signingKid, use: 'sig' })),
-              publicJwks: JSON.stringify({ keys: [{ ...publicJwk, alg: 'EdDSA', kid: signingKid, use: 'sig' }] }),
-            };
-            let encoded: string | null = null;
-            const source = yield* startNativeHttpServer((request) => {
-              if (new URL(request.url).pathname !== '/active') {
-                return Promise.resolve(new Response(null, { status: 404 }));
-              }
-              if (encoded === null) {
-                return Promise.resolve(new Response(null, { status: 503 }));
-              }
-              return Promise.resolve(
-                new Response(encoded, { headers: { 'content-type': 'application/json' }, status: 200 }),
-              );
-            });
-            const compositionUrl = `${source.origin}/active`;
-            const fixture = yield* makePackagedShellUserFixture(
-              compositionUrl,
-              [
-                'core.identity.bind-self-api-key',
-                'party.registry.create-party',
-                'party.registry.resolve-duplicate-candidate-create',
-                'commerce.customer-context.attribute-guest-retail-customer',
-              ],
-              gatewayMaterial,
-              ['party.registry', 'commerce.customer-context'],
-            );
-            yield* Effect.logInfo('Native Guest setup phase', { phase: 'initial-shell-fixture-returned' });
-            const cleanupConnections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-            yield* Effect.logInfo('Native Guest setup phase', { phase: 'cleanup-config-loaded' });
-            const releaseDisposableGuestQueue = Effect.fn('ServerOwnerRelayNative.releaseDisposableGuestQueue')(
-              function* releaseDisposableGuestQueue() {
-                yield* Effect.logInfo('Disposable Guest queue release started', {
-                  tenantId: fixture.core.tenantId,
-                });
-                const cleanupAdmin = yield* PgClient.make({
-                  url: Redacted.make(cleanupConnections.admin.connectionString),
-                });
-                const cleanupDatabase = yield* testCoreDatabase.pipe(
-                  Effect.provideService(PgClient.PgClient, cleanupAdmin),
-                );
-                yield* deleteTestCoreOutbox(cleanupAdmin, fixture.core.tenantId);
-                const remaining = yield* cleanupDatabase.query.outboxMessages.findMany({
-                  where: { tenantId: fixture.core.tenantId },
-                });
-                expect(remaining).toHaveLength(0);
-                yield* Effect.logInfo('Disposable Guest fixture dispatch queue released', {
-                  queueCount: 0,
-                  tenantId: fixture.core.tenantId,
-                });
-              },
-            );
-            // Receivers stop before this fresh scoped cleanup; canonical/domain/access evidence remains retained.
-            yield* Effect.addFinalizer(() =>
-              releaseDisposableGuestQueue().pipe(Effect.scoped, Effect.timeout('10 seconds'), Effect.orDie),
-            );
-            yield* Effect.logInfo('Native Guest setup phase', { phase: 'cleanup-finalizer-registered' });
+        expect(yield* shell.child.isRunning).toBe(true);
+        yield* shell.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
+        expect(yield* shell.child.isRunning).toBe(false);
+        const enrolledShell = yield* startPackagedApplication({
+          appId: 'shell-super-app',
+          authentication: fixture.authentication,
+          compositionUrl,
+          gateway: {
+            issuer: fixture.origin,
+            privateJwk: gatewayMaterial.privateJwk,
+            publicJwks: gatewayMaterial.publicJwks,
+          },
+          relativeDirectory: '.',
+        });
+        children.push(enrolledShell.child);
+        expect(enrolledShell.origin).toBe(shell.origin);
+        expect(enrolledShell.compiled).toEqual(shell.compiled);
+        expect(yield* customerContext.child.isRunning).toBe(true);
+        yield* customerContext.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
+        expect(yield* customerContext.child.isRunning).toBe(false);
+        const enrolledCustomerContext = yield* startPackagedApplication({
+          appId: 'commerce-customer-context',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          port: Number(new URL(customerContext.origin).port),
+          relativeDirectory: '../../verticals/commerce-customer-context',
+          relaySource: { apiKey: issued.secret, shellBaseUrl: `${fixture.origin}/shell-super-app-api` },
+        });
+        children.push(enrolledCustomerContext.child);
+        expect(enrolledCustomerContext.origin).toBe(customerContext.origin);
+        expect(enrolledCustomerContext.compiled).toEqual(customerContext.compiled);
 
-            const shell = fixture.application;
-            children.push(shell.child);
-            const party = yield* startPackagedApplication({
-              appId: 'party-registry',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/party-registry',
-            });
-            children.push(party.child);
-            const customerContext = yield* startPackagedApplication({
-              appId: 'commerce-customer-context',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/commerce-customer-context',
-            });
-            children.push(customerContext.child);
-            const client = yield* HttpClient.HttpClient;
-            const observe = Effect.fn('ServerOwnerRelayNative.observeCompositionArtifact')(
-              function* observeCompositionArtifact(url: string) {
-                yield* Effect.logInfo('Native Guest artifact observation', { phase: 'request', url });
-                const response = yield* client
-                  .get(url, { headers: { 'cache-control': 'no-cache' } })
-                  .pipe(Effect.timeout('10 seconds'));
-                yield* Effect.logInfo('Native Guest artifact observation', {
-                  phase: 'headers',
-                  status: response.status,
-                  url,
-                });
-                expect(response.status).toBe(200);
-                const bytes = new Uint8Array(yield* response.arrayBuffer.pipe(Effect.timeout('10 seconds')));
-                yield* Effect.logInfo('Native Guest artifact observation', {
-                  byteCount: bytes.length,
-                  phase: 'body',
-                  url,
-                });
-                return { bytes, url };
-              },
-            );
-            const snapshot = yield* deriveActiveApplicationCompositionSnapshot({
-              environment: 'development',
-              modules: [
+        yield* grantNativeCatalogModuleAccess(fixture.core, 'commerce.customer-context');
+        const guestEvidenceRef = `native/guest/${yield* crypto.uuidV4()}`;
+        const correlationRoot = yield* crypto.uuidV4();
+        const sellingLegalEntityRef: Parameters<
+          typeof executeAttributeGuestRetailCustomerWithAuthorization
+        >[0]['sellingLegalEntityRef'] = {
+          moduleId: 'core.identity',
+          resourceId: fixture.core.legalEntityId,
+          resourceType: 'core.identity.legal-entity',
+          tenantId: fixture.core.tenantId,
+        };
+        const partySeedAuthorizationInput: Parameters<typeof issueNativeApiKeyGatewayAuthorization>[0] = {
+          apiKey: personalKey.secret,
+          audience: 'party-registry',
+          authBindingId: personalKey.authBindingId,
+          authContextRef: personalAuthContextRef,
+          buildMarker: party.compiled.buildMarker,
+          legalEntityId: fixture.core.legalEntityId,
+          origin: fixture.origin,
+          principalId: fixture.core.manager.principalId,
+          publicKey: signingKeyPair.publicKey,
+          revision: approved.composition.revision,
+        };
+        const partyAuthorization = yield* issueNativeApiKeyGatewayAuthorization(partySeedAuthorizationInput);
+        yield* Effect.logInfo('Native Guest Party seed started', { phase: 'actual-public-party-create' });
+        const createdParty = yield* createPartyWithAuthorization(
+          {
+            candidate: {
+              businessName: 'Native Guest organization',
+              evidenceRefs: [guestEvidenceRef],
+              officialIdentifiers: [{ identifierType: 'ICO', value: '27074358' }],
+              partyType: 'ORGANIZATION',
+              provenance: { method: 'DOCUMENT', source: 'native-guest-proof' },
+              subjectEvidence: [
                 {
-                  appId: 'party-registry',
-                  backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
-                  contract: yield* observe(`${party.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
-                  federationManifest: yield* observe(`${party.origin}/mf-manifest.json`),
-                },
-                {
-                  appId: 'commerce-customer-context',
-                  backend: { baseUrl: `${customerContext.origin}/`, transport: 'node-http' },
-                  contract: yield* observe(`${customerContext.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+                  basis: 'REVIEWED_DOCUMENT',
+                  evidenceRef: guestEvidenceRef,
+                  guestBinding: { correlationRoot, legalEntityRef: sellingLegalEntityRef },
+                  kind: 'ACTOR_ATTESTATION',
+                  observedSubject: 'ORGANIZATION',
+                  statement: 'Reviewed this concrete external organization',
+                  subjectKey: nativeManufacturerSubjectKey,
                 },
               ],
-              observedAt: yield* DateTime.now,
-              shell: {
-                federationManifest: yield* observe(`${shell.origin}/mf-manifest.json`),
-                runtimeContract: yield* observe(`${shell.origin}${ONTOS_SHELL_RUNTIME_CONTRACT_PATH}`),
-              },
-              validity: Duration.minutes(15),
-            });
-            yield* Effect.logInfo('Native Guest setup phase', { phase: 'snapshot-derived' });
-            const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
-            yield* Effect.logInfo('Native Guest setup phase', { phase: 'snapshot-validated' });
-            const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-            const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
-            const database = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
-            yield* Effect.logInfo('Native Guest setup phase', { phase: 'authority-publication-start' });
-            yield* database
-              .transaction(
-                Effect.fn('ServerOwnerRelayNative.drainPreviousAuthority')(
-                  function* drainPreviousAuthority(transaction) {
-                    yield* lockApplicationCompositionPublication(transaction);
-                    const previous = yield* transaction.query.applicationCompositionAuthority.findFirst({
-                      where: { authorityKey: 'active' },
-                    });
-                    if (previous !== undefined && previous.revision !== approved.composition.revision) {
-                      if (
-                        previous.phase !== 'active' &&
-                        !(previous.phase === 'draining' && previous.durableWorkAdmission === 'closed')
-                      ) {
-                        return yield* new PackagedOwnerStartupError({
-                          reason:
-                            'Previous fixture authority is outside the supported active or closed-draining lifecycle states',
-                        });
-                      }
-                      if (previous.phase === 'active') {
-                        yield* closeApplicationCompositionDurableAdmission(transaction, previous.revision);
-                      }
-                      yield* drainApplicationCompositionAuthority(transaction, previous.revision);
-                    }
-                    return yield* Effect.void;
-                  },
-                ),
-              )
-              .pipe(
-                Effect.tapError((error) =>
-                  Schema.is(ApplicationCompositionAuthorityError)(error)
-                    ? Effect.logInfo('Declared native Composition lifecycle failure before cleanup', {
-                        code: error.code,
-                        reason: error.reason,
-                      })
-                    : Effect.logInfo('Native Composition lifecycle failure before cleanup', {
-                        declaredAuthorityError: false,
-                      }),
-                ),
-              );
-            yield* Effect.logInfo('Native Guest setup phase', { phase: 'previous-authority-drained' });
-            yield* publishTestApplicationCompositionAuthority(database, approved).pipe(
-              Effect.tapError((error) =>
-                Schema.is(ApplicationCompositionAuthorityError)(error)
-                  ? Effect.logInfo('Declared native Composition lifecycle failure before cleanup', {
-                      code: error.code,
-                      reason: error.reason,
-                    })
-                  : Effect.logInfo('Native Composition lifecycle failure before cleanup', {
-                      declaredAuthorityError: false,
-                    }),
-              ),
-            );
-            yield* Effect.logInfo('Native Guest setup phase', { phase: 'authority-published' });
-            encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
-            const response = yield* client.get(compositionUrl);
-            expect(response.status).toBe(200);
-            const received = yield* response.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
-            );
-            const current = yield* validateActiveApplicationCompositionSnapshot(received);
-            yield* provisionFixtureStaffSearch({
+              validFrom: DateTime.makeUnsafe('2020-01-01T00:00:00.000Z'),
+            },
+          },
+          Redacted.value(partyAuthorization.authorization),
+          {
+            baseUrl: `${party.origin}${party.apiPrefix}`,
+            compositionRevision: approved.composition.revision,
+            correlationId: yield* crypto.uuidV4(),
+            idempotencyKey: yield* crypto.uuidV4(),
+          },
+        );
+        expect(createdParty.outcome).toBe('CREATED');
+        if (createdParty.outcome !== 'CREATED') {
+          return yield* new PackagedOwnerStartupError({ reason: 'Expected one Party after NO_MATCH' });
+        }
+        const { partyRef } = createdParty;
+        yield* setNativeTenantRole(
+          {
+            principalId: fixture.core.manager.principalId,
+            relation: 'party_identity_manager',
+            tenantId: fixture.core.tenantId,
+          },
+          false,
+        );
+        yield* Effect.acquireRelease(
+          setNativeTenantRole(
+            {
               principalId: fixture.core.manager.principalId,
-              runtimeConnectionString: fixture.access.writerConnectionString,
-              snapshot: current,
+              relation: 'party_identity_reader',
               tenantId: fixture.core.tenantId,
-            });
-            expect(current.composition.revision).toBe(approved.composition.revision);
-            expect(current.composition.shell.deployment).toEqual({
-              appId: 'shell-super-app',
-              buildMarker: shell.compiled.buildMarker,
-            });
-            expect(current.composition.modules).toHaveLength(2);
-            expect(current.composition.modules).toEqual(
-              expect.arrayContaining([
-                expect.objectContaining({
-                  backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
-                  deployment: { appId: 'party-registry', buildMarker: party.compiled.buildMarker },
-                  federation: expect.objectContaining({ execution: 'browser' }),
-                }),
-                expect.objectContaining({
-                  backend: { baseUrl: `${customerContext.origin}/`, transport: 'node-http' },
-                  deployment: { appId: 'commerce-customer-context', buildMarker: customerContext.compiled.buildMarker },
-                  federation: expect.objectContaining({ execution: 'server' }),
-                }),
-              ]),
-            );
-            const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
-            const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
-            const authority = yield* runtimeDatabase.query.applicationCompositionAuthority.findFirst({
-              where: { authorityKey: 'active' },
-            });
-            expect(authority?.revision).toBe(current.composition.revision);
-            expect(authority?.phase).toBe('active');
-            expect(authority?.durableWorkAdmission).toBe('open');
-
-            yield* grantNativeIdentityAdministration(fixture.core);
-            const crypto = yield* SecureRandom.SecureRandom;
-            const signIn = yield* client.post(`${fixture.origin}${shell.apiPrefix}/auth/sign-in`, {
-              body: yield* HttpBody.json({ email: fixture.email, password: Redacted.value(fixture.password) }),
-              headers: { origin: fixture.origin },
-            });
-            expect(signIn.status).toBe(200);
-            const cookie = Redacted.make(Cookies.toCookieHeader(signIn.cookies));
-            const sessionResponse = yield* client.get(`${fixture.origin}${shell.apiPrefix}/auth/session`, {
-              headers: { cookie: Redacted.value(cookie), origin: fixture.origin },
-            });
-            expect(sessionResponse.status).toBe(200);
-            const sessionView = yield* sessionResponse.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(AuthenticatedSessionSchema)),
-            );
-            expect(sessionView.identity.principalId).toBe(fixture.core.manager.principalId);
-            const realSession = yield* fixture.persistence.executor.query.session.findFirst({
-              columns: { id: true },
-              where: { userId: fixture.core.manager.authBindingId },
-            });
-            if (realSession === undefined) {
-              return yield* new PackagedOwnerStartupError({ reason: 'Actual manager session was not persisted' });
-            }
-            const realAuthContextRef = `better-auth-session:${realSession.id}`;
-            expect(realAuthContextRef).not.toBe(fixture.core.manager.authContextRef);
-            // The source module's credential, provisioned by the platform exactly as on every boot; no person issues it.
-            const issued = yield* provisionSourceModuleCredential({
-              appId: 'commerce-customer-context',
-              // Attested for the release the Shell serves.
-              composition: current,
-              configuration: fixture.configuration,
-              database,
-              persistence: fixture.persistence,
-            });
-            const { serviceId } = issued;
-            expect(serviceId).not.toBe(fixture.core.manager.principalId);
-            const keys = yield* makeApiKeyService().pipe(
-              Effect.provideService(AuthConfig, fixture.configuration),
-              Effect.provideService(AuthDatabase, fixture.persistence),
-            );
-            const provider = yield* keys.verify(Redacted.value(issued.secret));
-            const service = yield* fixture.resolver.resolveBetterAuthApiKey(provider.providerKeyId);
-            expect(service.principalId).toBe(serviceId);
-            expect(service.authBindingId).toBe(issued.authBindingId);
-            expect(service.tenantId).toBe(PLATFORM_TENANT.tenantId);
-            expect(fixture.resolver.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
-            const principal = yield* database.query.principals.findFirst({ where: { principalId: serviceId } });
-            expect(
-              Schema.is(
-                Schema.Struct({
-                  kind: Schema.Literal('service'),
-                  status: Schema.Literal('active'),
-                  tenantId: Schema.Literal(PLATFORM_TENANT.tenantId),
-                }),
-              )(principal),
-            ).toBe(true);
-            const binding = yield* database.query.principalAuthBindings.findFirst({
-              where: { principalAuthBindingId: issued.authBindingId },
-            });
-            expect(binding?.principalId).toBe(serviceId);
-            expect(
-              Schema.is(
-                Schema.Struct({ status: Schema.Literal('active'), tenantId: Schema.Literal(PLATFORM_TENANT.tenantId) }),
-              )(binding),
-            ).toBe(true);
-            expect(binding?.subjectType).toBe('api_key');
-            expect(binding?.providerSubjectId).toBe(provider.providerKeyId);
-            expect(binding?.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
-            const identityActionCount = yield* assertPlatformIssuedModuleCredential(database, {
-              appId: 'commerce-customer-context',
-              serviceId,
-              tenantId: fixture.core.tenantId,
-            });
-            yield* Effect.logInfo('Real managed service credential independently verified', {
-              actionCount: identityActionCount,
-              compositionRevision: approved.composition.revision,
-              namespaceMatches: true,
-              originalActorPreservedInCanonicalActions: true,
-              serviceDistinctFromActor: true,
-            });
-
-            const { personalAuthContextRef, personalKey } = yield* issueNativeOriginalHumanKey(
-              fixture,
-              database,
-              keys,
-              {
-                cookie,
-                sessionAuthContextRef: Redacted.make(realAuthContextRef),
-                workloadBindingId: issued.authBindingId,
-                workloadPrincipalId: serviceId,
-              },
-            );
-
-            expect(yield* shell.child.isRunning).toBe(true);
-            yield* shell.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
-            expect(yield* shell.child.isRunning).toBe(false);
-            const enrolledShell = yield* startPackagedApplication({
-              appId: 'shell-super-app',
-              authentication: fixture.authentication,
-              compositionUrl,
-              gateway: {
-                issuer: fixture.origin,
-                privateJwk: gatewayMaterial.privateJwk,
-                publicJwks: gatewayMaterial.publicJwks,
-              },
-              relativeDirectory: '.',
-            });
-            children.push(enrolledShell.child);
-            expect(enrolledShell.origin).toBe(shell.origin);
-            expect(enrolledShell.compiled).toEqual(shell.compiled);
-            expect(yield* customerContext.child.isRunning).toBe(true);
-            yield* customerContext.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
-            expect(yield* customerContext.child.isRunning).toBe(false);
-            const enrolledCustomerContext = yield* startPackagedApplication({
-              appId: 'commerce-customer-context',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              port: Number(new URL(customerContext.origin).port),
-              relativeDirectory: '../../verticals/commerce-customer-context',
-              relaySource: { apiKey: issued.secret, shellBaseUrl: `${fixture.origin}/shell-super-app-api` },
-            });
-            children.push(enrolledCustomerContext.child);
-            expect(enrolledCustomerContext.origin).toBe(customerContext.origin);
-            expect(enrolledCustomerContext.compiled).toEqual(customerContext.compiled);
-
-            yield* grantNativeCatalogModuleAccess(fixture.core, 'commerce.customer-context');
-            const guestEvidenceRef = `native/guest/${yield* crypto.uuidV4()}`;
-            const correlationRoot = yield* crypto.uuidV4();
-            const sellingLegalEntityRef: Parameters<
-              typeof executeAttributeGuestRetailCustomerWithAuthorization
-            >[0]['sellingLegalEntityRef'] = {
-              moduleId: 'core.identity',
-              resourceId: fixture.core.legalEntityId,
-              resourceType: 'core.identity.legal-entity',
-              tenantId: fixture.core.tenantId,
-            };
-            const partySeedAuthorizationInput: Parameters<typeof issueNativeApiKeyGatewayAuthorization>[0] = {
-              apiKey: personalKey.secret,
-              audience: 'party-registry',
-              authBindingId: personalKey.authBindingId,
-              authContextRef: personalAuthContextRef,
-              buildMarker: party.compiled.buildMarker,
-              legalEntityId: fixture.core.legalEntityId,
-              origin: fixture.origin,
-              principalId: fixture.core.manager.principalId,
-              publicKey: signingKeyPair.publicKey,
-              revision: approved.composition.revision,
-            };
-            const partyAuthorization = yield* issueNativeApiKeyGatewayAuthorization(partySeedAuthorizationInput);
-            yield* Effect.logInfo('Native Guest Party seed started', { phase: 'actual-public-party-create' });
-            const createdParty = yield* createPartyWithAuthorization(
-              {
-                candidate: {
-                  businessName: 'Native Guest organization',
-                  evidenceRefs: [guestEvidenceRef],
-                  officialIdentifiers: [{ identifierType: 'ICO', value: '27074358' }],
-                  partyType: 'ORGANIZATION',
-                  provenance: { method: 'DOCUMENT', source: 'native-guest-proof' },
-                  subjectEvidence: [
-                    {
-                      basis: 'REVIEWED_DOCUMENT',
-                      evidenceRef: guestEvidenceRef,
-                      guestBinding: { correlationRoot, legalEntityRef: sellingLegalEntityRef },
-                      kind: 'ACTOR_ATTESTATION',
-                      observedSubject: 'ORGANIZATION',
-                      statement: 'Reviewed this concrete external organization',
-                      subjectKey: nativeManufacturerSubjectKey,
-                    },
-                  ],
-                  validFrom: DateTime.makeUnsafe('2020-01-01T00:00:00.000Z'),
-                },
-              },
-              Redacted.value(partyAuthorization.authorization),
-              {
-                baseUrl: `${party.origin}${party.apiPrefix}`,
-                compositionRevision: approved.composition.revision,
-                correlationId: yield* crypto.uuidV4(),
-                idempotencyKey: yield* crypto.uuidV4(),
-              },
-            );
-            expect(createdParty.outcome).toBe('CREATED');
-            if (createdParty.outcome !== 'CREATED') {
-              return yield* new PackagedOwnerStartupError({ reason: 'Expected one Party after NO_MATCH' });
-            }
-            const { partyRef } = createdParty;
-            yield* setNativeTenantRole(
+            },
+            true,
+          ),
+          () =>
+            setNativeTenantRole(
               {
                 principalId: fixture.core.manager.principalId,
-                relation: 'party_identity_manager',
+                relation: 'party_identity_reader',
                 tenantId: fixture.core.tenantId,
               },
               false,
-            );
-            yield* Effect.acquireRelease(
-              setNativeTenantRole(
-                {
-                  principalId: fixture.core.manager.principalId,
-                  relation: 'party_identity_reader',
-                  tenantId: fixture.core.tenantId,
-                },
-                true,
-              ),
-              () =>
-                setNativeTenantRole(
-                  {
-                    principalId: fixture.core.manager.principalId,
-                    relation: 'party_identity_reader',
-                    tenantId: fixture.core.tenantId,
-                  },
-                  false,
-                ).pipe(Effect.scoped, Effect.orDie),
-            );
-            expect(
-              yield* checkNativeTenantPermission({
-                permission: 'manage_party_identity',
-                principalId: fixture.core.manager.principalId,
-                tenantId: fixture.core.tenantId,
-              }),
-            ).toBe(false);
-            expect(
-              yield* checkNativeTenantPermission({
-                permission: 'read_party_identity',
-                principalId: fixture.core.manager.principalId,
-                tenantId: fixture.core.tenantId,
-              }),
-            ).toBe(true);
-            expect(
-              yield* checkNativeTenantPermission({
-                permission: 'read_party_identity',
-                principalId: serviceId,
-                tenantId: fixture.core.tenantId,
-              }),
-            ).toBe(false);
-
-            const correlationId = yield* crypto.uuidV4();
-            const issueGuestAuthorization = Effect.fn('ServerOwnerRelayNative.issueGuestAuthorization')(
-              function* issueGuestAuthorization() {
-                return yield* issueNativeApiKeyGatewayAuthorization({
-                  apiKey: personalKey.secret,
-                  audience: 'commerce-customer-context',
-                  authBindingId: personalKey.authBindingId,
-                  authContextRef: personalAuthContextRef,
-                  buildMarker: customerContext.compiled.buildMarker,
-                  legalEntityId: fixture.core.legalEntityId,
-                  origin: fixture.origin,
-                  principalId: fixture.core.manager.principalId,
-                  publicKey: signingKeyPair.publicKey,
-                  revision: approved.composition.revision,
-                });
-              },
-            );
-            const authorization = yield* issueGuestAuthorization();
-            const attributed = yield* requireExecutedAction(
-              parkedProposalRefusal,
-              executeAttributeGuestRetailCustomerWithAuthorization(
-                {
-                  correlationRoot,
-                  guestEvidenceRef,
-                  requestedAt: DateTime.formatIso(yield* DateTime.now),
-                  sellingLegalEntityRef,
-                },
-                Redacted.value(authorization.authorization),
-                correlationId,
-                {
-                  baseUrl: `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}`,
-                  compositionRevision: approved.composition.revision,
-                  idempotencyKey: yield* crypto.uuidV4(),
-                },
-              ).pipe(
-                Effect.tapError((error) =>
-                  Schema.is(OutsideRelayProblemSchema)(error)
-                    ? Effect.logInfo('Native Guest declared public failure', {
-                        code: error.code,
-                        status: error.status,
-                        title: error.title,
-                        type: error.type,
-                      })
-                    : Effect.logInfo('Native Guest failure', { declaredProblem: false }),
-                ),
-              ),
-            );
-            expect(attributed.outcome).toBe('ATTRIBUTED');
-            if (attributed.outcome !== 'ATTRIBUTED') {
-              return yield* new PackagedOwnerStartupError({
-                reason: 'Real Guest Action did not attribute accepted Party evidence',
-              });
-            }
-            expect(attributed.partyRef).toEqual(partyRef);
-            expect(attributed.profileRef.tenantId).toBe(fixture.core.tenantId);
-            const evidence = yield* fixture.core.evidence(database);
-            const invocations = evidence.invocations.filter(
-              (row) =>
-                row.actionKey === 'commerce.customer-context.attribute-guest-retail-customer' &&
-                row.correlationId === correlationId,
-            );
-            expect(invocations).toHaveLength(1);
-            const [invocation] = invocations;
-            if (invocation === undefined) {
-              return yield* new PackagedOwnerStartupError({ reason: 'Guest canonical invocation absent' });
-            }
-            expect(invocation.status).toBe('succeeded');
-            expect(invocation.principalId).toBe(fixture.core.manager.principalId);
-            expect(invocation.authBindingId).toBe(personalKey.authBindingId);
-            expect(invocation.authMethod).toBe('api_key');
-            expect(invocation.authContextRef).toBe(Redacted.value(personalAuthContextRef));
-            expect(invocation.legalEntityId).toBe(fixture.core.legalEntityId);
-            const audits = evidence.audits.filter(
-              (row) => row.actionInvocationId === invocation.actionInvocationId && row.eventType === 'action.executed',
-            );
-            expect(audits).toHaveLength(1);
-            for (const audit of audits) {
-              expect(audit.outcome).toBe('succeeded');
-              expect(audit.principalId).toBe(fixture.core.manager.principalId);
-              expect(audit.principalId).not.toBe(serviceId);
-              expect(audit.authBindingId).toBe(personalKey.authBindingId);
-              expect(audit.authMethod).toBe('api_key');
-              expect(audit.authContextRef).toBe(Redacted.value(personalAuthContextRef));
-              expect(audit.legalEntityId).toBe(fixture.core.legalEntityId);
-            }
-            expect(
-              evidence.events.filter(
-                (row) =>
-                  row.eventType === 'commerce.customer-context.guest-retail-customer-attributed.v1' &&
-                  row.subjectResourceId === attributed.profileRef.resourceId,
-              ),
-            ).toHaveLength(1);
-            const providerReads = evidence.accesses.filter(
-              (row) => row.servingModuleKey === PARTY_MODULE_KEY && row.outcomeCode === 'read_allowed',
-            );
-            expect(providerReads.length).toBeGreaterThan(0);
-            for (const read of providerReads) {
-              expect(read.principalId).toBe(fixture.core.manager.principalId);
-              expect(read.principalId).not.toBe(serviceId);
-              expect(read.authBindingId).toBe(personalKey.authBindingId);
-              expect(read.authMethod).toBe('api_key');
-              expect(read.authContextRef).toBe(Redacted.value(personalAuthContextRef));
-              expect(read.legalEntityId).toBe(fixture.core.legalEntityId);
-            }
-            const exchange = yield* fixture.persistence.executor.query.gatewayRelayExchanges.findFirst({
-              where: { sourceJti: authorization.sourceJti },
-            });
-            expect(exchange).toBeDefined();
-            const readAuthorization = yield* issueGuestAuthorization();
-            const readback = yield* client.post(
-              `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}/reads/guest-attribution-status`,
-              {
-                body: yield* HttpBody.json({ attributionCorrelationId: correlationRoot, sellingLegalEntityRef }),
-                headers: {
-                  authorization: Redacted.value(readAuthorization.authorization),
-                  'x-correlation-id': yield* crypto.uuidV4(),
-                  'x-ontos-composition-revision': approved.composition.revision,
-                },
-              },
-            );
-            const saved = yield* readback.json;
-            if (readback.status !== 200 && Schema.is(OutsideRelayProblemSchema)(saved)) {
-              yield* Effect.logInfo('Native Guest readback public failure', {
-                code: saved.code,
-                status: saved.status,
-                title: saved.title,
-                type: saved.type,
-              });
-            }
-            if (readback.status !== 200) {
-              // Give the scoped stdout/stderr collectors one bounded delivery window; do not retry HTTP.
-              yield* Effect.sleep(Duration.millis(100));
-              const lines = enrolledCustomerContext.diagnostics.map((line) => Redacted.value(line));
-              const diagnostic = lines.join('\n');
-              const coreFailureEntries = lines.flatMap((line, index) =>
-                line.includes('Governed-read HTTP Core failure') ? [lines.slice(index, index + 8).join('\n')] : [],
-              );
-              const permittedFailures = [
-                {
-                  categoryPattern: /["']?failureCategory["']?\s*[:=]\s*["']?evidence_validation\b/u,
-                  failureCategory: 'evidence_validation',
-                  reasonCode: 'read_evidence_invalid',
-                  reasonPattern: /["']?reasonCode["']?\s*[:=]\s*["']?read_evidence_invalid\b/u,
-                },
-                {
-                  categoryPattern: /["']?failureCategory["']?\s*[:=]\s*["']?core_execution\b/u,
-                  failureCategory: 'core_execution',
-                  reasonCode: 'read_handler_execution_failed',
-                  reasonPattern: /["']?reasonCode["']?\s*[:=]\s*["']?read_handler_execution_failed\b/u,
-                },
-                {
-                  categoryPattern: /["']?failureCategory["']?\s*[:=]\s*["']?result_validation\b/u,
-                  failureCategory: 'result_validation',
-                  reasonCode: 'read_result_invalid',
-                  reasonPattern: /["']?reasonCode["']?\s*[:=]\s*["']?read_result_invalid\b/u,
-                },
-              ];
-              const recognizedCoreFailures = permittedFailures
-                .filter(({ categoryPattern, reasonPattern }) =>
-                  coreFailureEntries.some((entry) => categoryPattern.test(entry) && reasonPattern.test(entry)),
-                )
-                .map(({ failureCategory, reasonCode }) => ({ failureCategory, reasonCode }));
-              yield* Effect.logInfo('Safe native Guest status failure from combined captured diagnostics', {
-                missingCryptoService:
-                  diagnostic.includes('Service not found: effect/crypto/SecureRandom') ||
-                  diagnostic.includes('Service not found: effect/crypto/Digest'),
-                recognizedCoreFailures,
-                unexpectedGovernedReadHttpDefect: diagnostic.includes('Unexpected governed-read HTTP defect'),
-              });
-            }
-            expect(readback.status).toBe(200);
-            expect(saved).toMatchObject({
-              attributionCorrelationId: correlationRoot,
-              outcome: {
-                canAcceptOrder: true,
-                outcome: 'ATTRIBUTION_COMPLETED',
-                partyRef,
-                portalAccessGranted: false,
-                profile: attributed.profileRef,
-              },
-              partyRef,
-              profileRef: attributed.profileRef,
-              sellingLegalEntityRef,
-            });
-            yield* Effect.logInfo('Actual Guest attribution persisted with original authenticated actor', {
-              actionSucceeded: true,
-              compositionRevision: approved.composition.revision,
-              originalActorPreserved: true,
-              profileReadbackMatches: true,
-              providerReadCount: providerReads.length,
-            });
-            return yield* Effect.void;
+            ).pipe(Effect.scoped, Effect.orDie),
+        );
+        expect(
+          yield* checkNativeTenantPermission({
+            permission: 'manage_party_identity',
+            principalId: fixture.core.manager.principalId,
+            tenantId: fixture.core.tenantId,
           }),
-        ),
-      );
-      for (const child of children) {
-        expect(yield* child.isRunning).toBe(false);
-      }
-      if (Exit.isFailure(result)) {
-        yield* Effect.failCause(result.cause).pipe(Effect.mapError(reportableOwnerFailure));
-      }
-    }).pipe(
-      Effect.timeout('120 seconds'),
-      Effect.provide(
-        Layer.mergeAll(
-          relayNativeServices,
-          NodeHttpClient.layerNodeHttp,
-          Reactivity.layer,
-          makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),
-        ),
-      ),
-    ),
-  // This scenario bounds itself at 120 seconds above, exactly like the two packaged-Shell scenarios
-  // around it, but it was the only one without the matching runner budget, so Rstest's 30 s project
-  // default killed it before its own deadline could ever report a cause: 'test timed out in 30000ms
-  // (completed 49 expect assertions)' in job 132803946990. Same 150_000 as its two siblings, which is
-  // the internal deadline plus the margin the packaged children need to shut down and be asserted.
-  150_000,
-);
+        ).toBe(false);
+        expect(
+          yield* checkNativeTenantPermission({
+            permission: 'read_party_identity',
+            principalId: fixture.core.manager.principalId,
+            tenantId: fixture.core.tenantId,
+          }),
+        ).toBe(true);
+        expect(
+          yield* checkNativeTenantPermission({
+            permission: 'read_party_identity',
+            principalId: serviceId,
+            tenantId: fixture.core.tenantId,
+          }),
+        ).toBe(false);
 
-it.live(
-  'completes the real CCC Retail Ensure and fresh state readback through Party with the original authenticated actor',
-  () =>
-    Effect.gen(function* realRetailEnsure() {
-      const children: ChildProcessHandle[] = [];
-      const result = yield* Effect.exit(
-        Effect.scoped(
-          Effect.gen(function* completeRealRetailEnsure() {
-            const signingKeyPair = yield* Effect.tryPromise(() =>
-              generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }),
-            );
-            const signingCrypto = yield* SecureRandom.SecureRandom;
-            const signingKid = `native-${yield* signingCrypto.uuidV4()}`;
-            const privateJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.privateKey));
-            const publicJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.publicKey));
-            const gatewayMaterial = {
-              privateJwk: Redacted.make(JSON.stringify({ ...privateJwk, alg: 'EdDSA', kid: signingKid, use: 'sig' })),
-              publicJwks: JSON.stringify({ keys: [{ ...publicJwk, alg: 'EdDSA', kid: signingKid, use: 'sig' }] }),
-            };
-            let encoded: string | null = null;
-            const source = yield* startNativeHttpServer((request) => {
-              if (new URL(request.url).pathname !== '/active') {
-                return Promise.resolve(new Response(null, { status: 404 }));
-              }
-              if (encoded === null) {
-                return Promise.resolve(new Response(null, { status: 503 }));
-              }
-              return Promise.resolve(
-                new Response(encoded, { headers: { 'content-type': 'application/json' }, status: 200 }),
-              );
-            });
-            const compositionUrl = `${source.origin}/active`;
-            const fixture = yield* makePackagedShellUserFixture(
-              compositionUrl,
-              [
-                'core.identity.bind-self-api-key',
-                'party.registry.create-party',
-                'party.registry.resolve-duplicate-candidate-create',
-                'commerce.customer-context.ensure-retail-customer-profile',
-                'commerce.customer-context.bind-retail-portal-profile',
-                'commerce.customer-context.add-saved-address',
-                'commerce.customer-context.update-saved-address',
-                'party.registry.add-contact-point',
-                'pricing.price-group-catalog.create-price-group',
-                'commerce.customer-context.assign-customer-price-group',
-              ],
-              gatewayMaterial,
-              ['party.registry', 'commerce.customer-context', 'commerce.market-catalog', 'pricing.price-group-catalog'],
-              [contactPointAddCapability, ...subjectRestrictionsReadCapabilities, ...priceGroupReadCapabilities],
-            );
-            yield* Effect.logInfo('Native Retail setup phase', { phase: 'initial-shell-fixture-returned' });
-            // The capabilities the exercises below flip are each a role of their own, assigned and ended
-            // through Core's v2 access intent; the manager holds every other capability throughout.
-            const roles = yield* makeTestTenantRoleAccess({
-              ...fixture.access,
-              principalId: fixture.core.manager.principalId,
-              tenantId: fixture.core.tenantId,
-            });
-            const contactPointAdd = yield* roles.capabilityRole([contactPointAddCapability]);
-            const subjectRestrictionsRead = yield* roles.capabilityRole(subjectRestrictionsReadCapabilities);
-            const priceGroupRead = yield* roles.capabilityRole(priceGroupReadCapabilities);
-            yield* subjectRestrictionsRead.grant();
-            yield* priceGroupRead.grant();
-            const cleanupConnections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-            yield* Effect.logInfo('Native Retail setup phase', { phase: 'cleanup-config-loaded' });
-            yield* migratePriceGroupCatalogNativeBaseline({
-              adminConnectionString: Redacted.make(cleanupConnections.admin.connectionString),
-              runtimeConnectionString: Redacted.make(cleanupConnections.runtime.connectionString),
-            });
-            const releaseDisposableRetailQueue = Effect.fn('ServerOwnerRelayNative.releaseDisposableRetailQueue')(
-              function* releaseDisposableRetailQueue() {
-                yield* Effect.logInfo('Disposable Retail queue release started', {
-                  tenantId: fixture.core.tenantId,
-                });
-                const cleanupAdmin = yield* PgClient.make({
-                  url: Redacted.make(cleanupConnections.admin.connectionString),
-                });
-                const cleanupDatabase = yield* testCoreDatabase.pipe(
-                  Effect.provideService(PgClient.PgClient, cleanupAdmin),
-                );
-                yield* deleteTestCoreOutbox(cleanupAdmin, fixture.core.tenantId);
-                const remaining = yield* cleanupDatabase.query.outboxMessages.findMany({
-                  where: { tenantId: fixture.core.tenantId },
-                });
-                expect(remaining).toHaveLength(0);
-                yield* Effect.logInfo('Disposable Retail fixture dispatch queue released', {
-                  queueCount: 0,
-                  tenantId: fixture.core.tenantId,
-                });
-              },
-            );
-            // Receivers stop before this fresh scoped cleanup; canonical/domain/access evidence remains retained.
-            yield* Effect.addFinalizer(() =>
-              releaseDisposableRetailQueue().pipe(Effect.scoped, Effect.timeout('10 seconds'), Effect.orDie),
-            );
-            yield* Effect.logInfo('Native Retail setup phase', { phase: 'cleanup-finalizer-registered' });
-
-            const shell = fixture.application;
-            children.push(shell.child);
-            const party = yield* startPackagedApplication({
-              appId: 'party-registry',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/party-registry',
-            });
-            children.push(party.child);
-            const customerContext = yield* startPackagedApplication({
-              appId: 'commerce-customer-context',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/commerce-customer-context',
-            });
-            children.push(customerContext.child);
-            const priceGroupCatalog = yield* startPackagedApplication({
-              appId: 'price-group-catalog',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/price-group-catalog',
-            });
-            children.push(priceGroupCatalog.child);
-            const market = yield* startPackagedApplication({
-              appId: 'commerce-market-catalog',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              relativeDirectory: '../../verticals/commerce-market-catalog',
-            });
-            children.push(market.child);
-            // These two owners call each other. Without ONTOS_PROCESS_REPLICA they listen only on their shared
-            // ports; serve-units routes 127.0.0.1 unit calls to replica ports, but leaves localhost unchanged.
-            const customerContextBackend = `http://localhost:${new URL(customerContext.origin).port}/`;
-            const marketBackend = `http://localhost:${new URL(market.origin).port}/`;
-            const client = yield* HttpClient.HttpClient;
-            const observe = Effect.fn('ServerOwnerRelayNative.observeCompositionArtifact')(
-              function* observeCompositionArtifact(url: string) {
-                yield* Effect.logInfo('Native Retail artifact observation', { phase: 'request', url });
-                const response = yield* client
-                  .get(url, { headers: { 'cache-control': 'no-cache' } })
-                  .pipe(Effect.timeout('10 seconds'));
-                yield* Effect.logInfo('Native Retail artifact observation', {
-                  phase: 'headers',
-                  status: response.status,
-                  url,
-                });
-                expect(response.status).toBe(200);
-                const bytes = new Uint8Array(yield* response.arrayBuffer.pipe(Effect.timeout('10 seconds')));
-                yield* Effect.logInfo('Native Retail artifact observation', {
-                  byteCount: bytes.length,
-                  phase: 'body',
-                  url,
-                });
-                return { bytes, url };
-              },
-            );
-            const snapshot = yield* deriveActiveApplicationCompositionSnapshot({
-              environment: 'development',
-              modules: [
-                {
-                  appId: 'party-registry',
-                  backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
-                  contract: yield* observe(`${party.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
-                  federationManifest: yield* observe(`${party.origin}/mf-manifest.json`),
-                },
-                {
-                  appId: 'commerce-customer-context',
-                  backend: { baseUrl: customerContextBackend, transport: 'node-http' },
-                  contract: yield* observe(`${customerContext.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
-                },
-                {
-                  appId: 'price-group-catalog',
-                  backend: { baseUrl: `${priceGroupCatalog.origin}/`, transport: 'node-http' },
-                  contract: yield* observe(`${priceGroupCatalog.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
-                },
-                {
-                  appId: 'commerce-market-catalog',
-                  backend: { baseUrl: marketBackend, transport: 'node-http' },
-                  contract: yield* observe(`${market.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
-                  federationManifest: yield* observe(`${market.origin}/mf-manifest.json`),
-                },
-              ],
-              observedAt: yield* DateTime.now,
-              shell: {
-                federationManifest: yield* observe(`${shell.origin}/mf-manifest.json`),
-                runtimeContract: yield* observe(`${shell.origin}${ONTOS_SHELL_RUNTIME_CONTRACT_PATH}`),
-              },
-              validity: Duration.minutes(15),
-            });
-            yield* Effect.logInfo('Native Retail setup phase', { phase: 'snapshot-derived' });
-            const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
-            yield* Effect.logInfo('Native Retail setup phase', { phase: 'snapshot-validated' });
-            const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
-            const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
-            const database = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
-            yield* Effect.logInfo('Native Retail setup phase', { phase: 'authority-publication-start' });
-            yield* database
-              .transaction(
-                Effect.fn('ServerOwnerRelayNative.drainPreviousAuthority')(
-                  function* drainPreviousAuthority(transaction) {
-                    yield* lockApplicationCompositionPublication(transaction);
-                    const previous = yield* transaction.query.applicationCompositionAuthority.findFirst({
-                      where: { authorityKey: 'active' },
-                    });
-                    if (previous !== undefined && previous.revision !== approved.composition.revision) {
-                      if (
-                        previous.phase !== 'active' &&
-                        !(previous.phase === 'draining' && previous.durableWorkAdmission === 'closed')
-                      ) {
-                        return yield* new PackagedOwnerStartupError({
-                          reason:
-                            'Previous fixture authority is outside the supported active or closed-draining lifecycle states',
-                        });
-                      }
-                      if (previous.phase === 'active') {
-                        yield* closeApplicationCompositionDurableAdmission(transaction, previous.revision);
-                      }
-                      yield* drainApplicationCompositionAuthority(transaction, previous.revision);
-                    }
-                    return yield* Effect.void;
-                  },
-                ),
-              )
-              .pipe(
-                Effect.tapError((error) =>
-                  Schema.is(ApplicationCompositionAuthorityError)(error)
-                    ? Effect.logInfo('Declared native Composition lifecycle failure before cleanup', {
-                        code: error.code,
-                        reason: error.reason,
-                      })
-                    : Effect.logInfo('Native Composition lifecycle failure before cleanup', {
-                        declaredAuthorityError: false,
-                      }),
-                ),
-              );
-            yield* Effect.logInfo('Native Retail setup phase', { phase: 'previous-authority-drained' });
-            yield* publishTestApplicationCompositionAuthority(database, approved).pipe(
-              Effect.tapError((error) =>
-                Schema.is(ApplicationCompositionAuthorityError)(error)
-                  ? Effect.logInfo('Declared native Composition lifecycle failure before cleanup', {
-                      code: error.code,
-                      reason: error.reason,
-                    })
-                  : Effect.logInfo('Native Composition lifecycle failure before cleanup', {
-                      declaredAuthorityError: false,
-                    }),
-              ),
-            );
-            yield* Effect.logInfo('Native Retail setup phase', { phase: 'authority-published' });
-            encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
-            const response = yield* client.get(compositionUrl);
-            expect(response.status).toBe(200);
-            const received = yield* response.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
-            );
-            const current = yield* validateActiveApplicationCompositionSnapshot(received);
-            yield* provisionFixtureStaffSearch({
-              principalId: fixture.core.manager.principalId,
-              runtimeConnectionString: fixture.access.writerConnectionString,
-              snapshot: current,
-              tenantId: fixture.core.tenantId,
-            });
-            expect(current.composition.revision).toBe(approved.composition.revision);
-            expect(current.composition.shell.deployment).toEqual({
-              appId: 'shell-super-app',
-              buildMarker: shell.compiled.buildMarker,
-            });
-            expect(current.composition.modules).toHaveLength(4);
-            expect(current.composition.modules).toEqual(
-              expect.arrayContaining([
-                expect.objectContaining({
-                  backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
-                  deployment: { appId: 'party-registry', buildMarker: party.compiled.buildMarker },
-                  federation: expect.objectContaining({ execution: 'browser' }),
-                  moduleId: 'party.registry',
-                }),
-                expect.objectContaining({
-                  backend: { baseUrl: customerContextBackend, transport: 'node-http' },
-                  deployment: { appId: 'commerce-customer-context', buildMarker: customerContext.compiled.buildMarker },
-                  federation: expect.objectContaining({ execution: 'server' }),
-                  moduleId: 'commerce.customer-context',
-                }),
-                expect.objectContaining({
-                  backend: { baseUrl: `${priceGroupCatalog.origin}/`, transport: 'node-http' },
-                  deployment: { appId: 'price-group-catalog', buildMarker: priceGroupCatalog.compiled.buildMarker },
-                  moduleId: 'pricing.price-group-catalog',
-                }),
-                expect.objectContaining({
-                  backend: { baseUrl: marketBackend, transport: 'node-http' },
-                  deployment: { appId: 'commerce-market-catalog', buildMarker: market.compiled.buildMarker },
-                  federation: expect.objectContaining({ execution: 'browser' }),
-                  moduleId: 'commerce.market-catalog',
-                }),
-              ]),
-            );
-            const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
-            const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
-            const authority = yield* runtimeDatabase.query.applicationCompositionAuthority.findFirst({
-              where: { authorityKey: 'active' },
-            });
-            expect(authority?.revision).toBe(current.composition.revision);
-            expect(authority?.phase).toBe('active');
-            expect(authority?.durableWorkAdmission).toBe('open');
-
-            yield* grantNativeIdentityAdministration(fixture.core);
-            const crypto = yield* SecureRandom.SecureRandom;
-            const signIn = yield* client.post(`${fixture.origin}${shell.apiPrefix}/auth/sign-in`, {
-              body: yield* HttpBody.json({ email: fixture.email, password: Redacted.value(fixture.password) }),
-              headers: { origin: fixture.origin },
-            });
-            expect(signIn.status).toBe(200);
-            const cookie = Redacted.make(Cookies.toCookieHeader(signIn.cookies));
-            const sessionResponse = yield* client.get(`${fixture.origin}${shell.apiPrefix}/auth/session`, {
-              headers: { cookie: Redacted.value(cookie), origin: fixture.origin },
-            });
-            expect(sessionResponse.status).toBe(200);
-            const sessionView = yield* sessionResponse.json.pipe(
-              Effect.flatMap(Schema.decodeUnknownEffect(AuthenticatedSessionSchema)),
-            );
-            expect(sessionView.identity.principalId).toBe(fixture.core.manager.principalId);
-            const realSession = yield* fixture.persistence.executor.query.session.findFirst({
-              columns: { id: true },
-              where: { userId: fixture.core.manager.authBindingId },
-            });
-            if (realSession === undefined) {
-              return yield* new PackagedOwnerStartupError({ reason: 'Actual manager session was not persisted' });
-            }
-            const realAuthContextRef = `better-auth-session:${realSession.id}`;
-            expect(realAuthContextRef).not.toBe(fixture.core.manager.authContextRef);
-            // The source module's credential, provisioned by the platform exactly as on every boot; no person issues it.
-            const issued = yield* provisionSourceModuleCredential({
-              appId: 'commerce-customer-context',
-              // Attested for the release the Shell serves.
-              composition: current,
-              configuration: fixture.configuration,
-              database,
-              persistence: fixture.persistence,
-            });
-            const { serviceId } = issued;
-            expect(serviceId).not.toBe(fixture.core.manager.principalId);
-            const keys = yield* makeApiKeyService().pipe(
-              Effect.provideService(AuthConfig, fixture.configuration),
-              Effect.provideService(AuthDatabase, fixture.persistence),
-            );
-            const provider = yield* keys.verify(Redacted.value(issued.secret));
-            // Market's own credential: every module holds its own platform principal and key.
-            const marketIssued = yield* provisionSourceModuleCredential({
-              appId: 'commerce-market-catalog',
-              // Attested for the release the Shell serves.
-              composition: current,
-              configuration: fixture.configuration,
-              database,
-              persistence: fixture.persistence,
-            });
-            const marketProvider = yield* keys.verify(Redacted.value(marketIssued.secret));
-            expect(marketProvider.providerKeyId).not.toBe(provider.providerKeyId);
-            const marketService = yield* fixture.resolver.resolveBetterAuthApiKey(marketProvider.providerKeyId);
-            expect(marketService.principalId).toBe(marketIssued.serviceId);
-            expect(marketService.authBindingId).toBe(marketIssued.authBindingId);
-            expect(marketIssued.serviceId).not.toBe(serviceId);
-            const service = yield* fixture.resolver.resolveBetterAuthApiKey(provider.providerKeyId);
-            expect(service.principalId).toBe(serviceId);
-            expect(service.authBindingId).toBe(issued.authBindingId);
-            expect(service.tenantId).toBe(PLATFORM_TENANT.tenantId);
-            expect(fixture.resolver.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
-            const principal = yield* database.query.principals.findFirst({ where: { principalId: serviceId } });
-            expect(
-              Schema.is(
-                Schema.Struct({
-                  kind: Schema.Literal('service'),
-                  status: Schema.Literal('active'),
-                  tenantId: Schema.Literal(PLATFORM_TENANT.tenantId),
-                }),
-              )(principal),
-            ).toBe(true);
-            const binding = yield* database.query.principalAuthBindings.findFirst({
-              where: { principalAuthBindingId: issued.authBindingId },
-            });
-            expect(binding?.principalId).toBe(serviceId);
-            expect(
-              Schema.is(
-                Schema.Struct({ status: Schema.Literal('active'), tenantId: Schema.Literal(PLATFORM_TENANT.tenantId) }),
-              )(binding),
-            ).toBe(true);
-            expect(binding?.subjectType).toBe('api_key');
-            expect(binding?.providerSubjectId).toBe(provider.providerKeyId);
-            expect(binding?.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
-            const identityActionCount = yield* assertPlatformIssuedModuleCredential(database, {
-              appId: 'commerce-customer-context',
-              serviceId,
-              tenantId: fixture.core.tenantId,
-            });
-            yield* Effect.logInfo('Real managed service credential independently verified', {
-              actionCount: identityActionCount,
-              compositionRevision: approved.composition.revision,
-              namespaceMatches: true,
-              originalActorPreservedInCanonicalActions: true,
-              serviceDistinctFromActor: true,
-            });
-
-            const { personalAuthContextRef, personalKey } = yield* issueNativeOriginalHumanKey(
-              fixture,
-              database,
-              keys,
-              {
-                cookie,
-                sessionAuthContextRef: Redacted.make(realAuthContextRef),
-                workloadBindingId: issued.authBindingId,
-                workloadPrincipalId: serviceId,
-              },
-            );
-
-            expect(yield* shell.child.isRunning).toBe(true);
-            yield* shell.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
-            expect(yield* shell.child.isRunning).toBe(false);
-            const enrolledShell = yield* startPackagedApplication({
-              appId: 'shell-super-app',
-              authentication: fixture.authentication,
-              compositionUrl,
-              gateway: {
-                issuer: fixture.origin,
-                privateJwk: gatewayMaterial.privateJwk,
-                publicJwks: gatewayMaterial.publicJwks,
-              },
-              relativeDirectory: '.',
-            });
-            children.push(enrolledShell.child);
-            expect(enrolledShell.origin).toBe(shell.origin);
-            expect(enrolledShell.compiled).toEqual(shell.compiled);
-            expect(yield* customerContext.child.isRunning).toBe(true);
-            yield* customerContext.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
-            expect(yield* customerContext.child.isRunning).toBe(false);
-            const enrolledCustomerContext = yield* startPackagedApplication({
-              appId: 'commerce-customer-context',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              port: Number(new URL(customerContext.origin).port),
-              relativeDirectory: '../../verticals/commerce-customer-context',
-              relaySource: { apiKey: issued.secret, shellBaseUrl: `${fixture.origin}/shell-super-app-api` },
-            });
-            children.push(enrolledCustomerContext.child);
-            expect(enrolledCustomerContext.origin).toBe(customerContext.origin);
-            expect(enrolledCustomerContext.compiled).toEqual(customerContext.compiled);
-            yield* market.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
-            expect(yield* market.child.isRunning).toBe(false);
-            const enrolledMarket = yield* startPackagedApplication({
-              appId: 'commerce-market-catalog',
-              compositionUrl,
-              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-              port: Number(new URL(market.origin).port),
-              relativeDirectory: '../../verticals/commerce-market-catalog',
-              relaySource: { apiKey: marketIssued.secret, shellBaseUrl: `${fixture.origin}/shell-super-app-api` },
-            });
-            children.push(enrolledMarket.child);
-            expect(enrolledMarket.origin).toBe(market.origin);
-            expect(enrolledMarket.compiled).toEqual(market.compiled);
-
-            yield* grantNativeCatalogModuleAccess(fixture.core, 'commerce.customer-context');
-            const retailEvidenceRef = `native/retail/${yield* crypto.uuidV4()}`;
-            const sellingLegalEntityRef: Parameters<
-              typeof executeEnsureRetailCustomerProfileWithAuthorization
-            >[0]['subject']['sellingLegalEntityRef'] = {
-              moduleId: 'core.identity',
-              resourceId: fixture.core.legalEntityId,
-              resourceType: 'core.identity.legal-entity',
-              tenantId: fixture.core.tenantId,
-            };
-            const partySeedAuthorizationInput: Parameters<typeof issueNativeApiKeyGatewayAuthorization>[0] = {
-              apiKey: personalKey.secret,
-              audience: 'party-registry',
-              authBindingId: personalKey.authBindingId,
-              authContextRef: personalAuthContextRef,
-              buildMarker: party.compiled.buildMarker,
-              legalEntityId: fixture.core.legalEntityId,
-              origin: fixture.origin,
-              principalId: fixture.core.manager.principalId,
-              publicKey: signingKeyPair.publicKey,
-              revision: approved.composition.revision,
-            };
-            const partyAuthorization = yield* issueNativeApiKeyGatewayAuthorization(partySeedAuthorizationInput);
-            yield* Effect.logInfo('Native Retail Party seed started', { phase: 'actual-public-party-create' });
-            const createdParty = yield* createPartyWithAuthorization(
-              {
-                candidate: {
-                  businessName: 'Native Retail organization',
-                  evidenceRefs: [retailEvidenceRef],
-                  officialIdentifiers: [{ identifierType: 'ICO', value: '27074358' }],
-                  partyType: 'ORGANIZATION',
-                  provenance: { method: 'DOCUMENT', source: 'native-retail-proof' },
-                  subjectEvidence: [
-                    {
-                      basis: 'REVIEWED_DOCUMENT',
-                      evidenceRef: retailEvidenceRef,
-                      kind: 'ACTOR_ATTESTATION',
-                      observedSubject: 'ORGANIZATION',
-                      statement: 'Reviewed this concrete external organization',
-                      subjectKey: nativeManufacturerSubjectKey,
-                    },
-                  ],
-                  validFrom: DateTime.makeUnsafe('2020-01-01T00:00:00.000Z'),
-                },
-              },
-              Redacted.value(partyAuthorization.authorization),
-              {
-                baseUrl: `${party.origin}${party.apiPrefix}`,
-                compositionRevision: approved.composition.revision,
-                correlationId: yield* crypto.uuidV4(),
-                idempotencyKey: yield* crypto.uuidV4(),
-              },
-            );
-            expect(createdParty.outcome).toBe('CREATED');
-            if (createdParty.outcome !== 'CREATED') {
-              return yield* new PackagedOwnerStartupError({ reason: 'Expected one Party after NO_MATCH' });
-            }
-            const { partyRef } = createdParty;
-            yield* setNativeTenantRole(
-              {
-                principalId: fixture.core.manager.principalId,
-                relation: 'party_identity_manager',
-                tenantId: fixture.core.tenantId,
-              },
-              false,
-            );
-            yield* Effect.acquireRelease(
-              setNativeTenantRole(
-                {
-                  principalId: fixture.core.manager.principalId,
-                  relation: 'party_identity_reader',
-                  tenantId: fixture.core.tenantId,
-                },
-                true,
-              ),
-              () =>
-                setNativeTenantRole(
-                  {
-                    principalId: fixture.core.manager.principalId,
-                    relation: 'party_identity_reader',
-                    tenantId: fixture.core.tenantId,
-                  },
-                  false,
-                ).pipe(Effect.scoped, Effect.orDie),
-            );
-            expect(
-              yield* checkNativeTenantPermission({
-                permission: 'manage_party_identity',
-                principalId: fixture.core.manager.principalId,
-                tenantId: fixture.core.tenantId,
-              }),
-            ).toBe(false);
-            expect(
-              yield* checkNativeTenantPermission({
-                permission: 'read_party_identity',
-                principalId: fixture.core.manager.principalId,
-                tenantId: fixture.core.tenantId,
-              }),
-            ).toBe(true);
-            expect(
-              yield* checkNativeTenantPermission({
-                permission: 'read_party_identity',
-                principalId: serviceId,
-                tenantId: fixture.core.tenantId,
-              }),
-            ).toBe(false);
-
-            const payload: Parameters<typeof executeEnsureRetailCustomerProfileWithAuthorization>[0] = {
-              effectiveAt: DateTime.formatIso(yield* DateTime.now),
-              subject: { kind: 'RETAIL', partyRef, sellingLegalEntityRef },
-              trigger: 'AUTHORIZED_ONBOARDING',
-            };
-            const ensure = Effect.fn('ServerOwnerRelayNative.ensureRetailWithFreshProof')(
-              function* ensureRetailWithFreshProof() {
-                const authorization = yield* issueNativeApiKeyGatewayAuthorization({
-                  apiKey: personalKey.secret,
-                  audience: 'commerce-customer-context',
-                  authBindingId: personalKey.authBindingId,
-                  authContextRef: personalAuthContextRef,
-                  buildMarker: customerContext.compiled.buildMarker,
-                  legalEntityId: fixture.core.legalEntityId,
-                  origin: fixture.origin,
-                  principalId: fixture.core.manager.principalId,
-                  publicKey: signingKeyPair.publicKey,
-                  revision: approved.composition.revision,
-                });
-                const correlationId = yield* crypto.uuidV4();
-                const idempotencyKey = yield* crypto.uuidV4();
-                const ensureResult = yield* requireExecutedAction(
-                  parkedProposalRefusal,
-                  executeEnsureRetailCustomerProfileWithAuthorization(
-                    payload,
-                    Redacted.value(authorization.authorization),
-                    correlationId,
-                    {
-                      baseUrl: `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}`,
-                      compositionRevision: approved.composition.revision,
-                      idempotencyKey,
-                    },
-                  ).pipe(
-                    Effect.tapError((error) =>
-                      Schema.is(OutsideRelayProblemSchema)(error)
-                        ? Effect.logInfo('Native Retail Ensure declared public failure', {
-                            code: error.code,
-                            status: error.status,
-                            title: error.title,
-                            type: error.type,
-                          })
-                        : Effect.logInfo('Native Retail Ensure failure', { declaredProblem: false }),
-                    ),
-                  ),
-                );
-                return { authorization, correlationId, idempotencyKey, result: ensureResult };
-              },
-            );
-            const created = yield* ensure();
-            expect(created.result.outcome).toBe('PROFILE_CREATED');
-            expect(created.result.state).toBe('ACTIVE');
-            expect(created.result.revision).toBe(1);
-            expect(created.result.profileRef.tenantId).toBe(fixture.core.tenantId);
-            const repeated = yield* ensure();
-            expect(repeated.result.outcome).toBe('PROFILE_ALREADY_EXISTS_ACTIVE');
-            expect(repeated.result.state).toBe('ACTIVE');
-            expect(repeated.result.profileRef).toEqual(created.result.profileRef);
-            expect(repeated.result.revision).toBe(created.result.revision);
-            expect(created.idempotencyKey).not.toBe(repeated.idempotencyKey);
-            expect(created.correlationId).not.toBe(repeated.correlationId);
-            expect(created.authorization.sourceJti).not.toBe(repeated.authorization.sourceJti);
-            const evidence = yield* fixture.core.evidence(database);
-            const invocations = evidence.invocations.filter(
-              (row) => row.actionKey === 'commerce.customer-context.ensure-retail-customer-profile',
-            );
-            expect(invocations).toHaveLength(2);
-            for (const call of [created, repeated]) {
-              const matches = invocations.filter((row) => row.correlationId === call.correlationId);
-              expect(matches).toHaveLength(1);
-              const [invocation] = matches;
-              if (invocation === undefined) {
-                return yield* new PackagedOwnerStartupError({ reason: 'Retail Ensure canonical invocation absent' });
-              }
-              expect(invocation.status).toBe('succeeded');
-              expect(invocation.principalId).toBe(fixture.core.manager.principalId);
-              expect(invocation.authBindingId).toBe(personalKey.authBindingId);
-              expect(invocation.authMethod).toBe('api_key');
-              expect(invocation.authContextRef).toBe(Redacted.value(personalAuthContextRef));
-              expect(invocation.legalEntityId).toBe(fixture.core.legalEntityId);
-              const audits = evidence.audits.filter(
-                (row) =>
-                  row.actionInvocationId === invocation.actionInvocationId && row.eventType === 'action.executed',
-              );
-              expect(audits).toHaveLength(1);
-              for (const audit of audits) {
-                expect(audit.outcome).toBe('succeeded');
-                expect(audit.tenantId).toBe(fixture.core.tenantId);
-                expect(audit.principalId).toBe(fixture.core.manager.principalId);
-                expect(audit.principalId).not.toBe(serviceId);
-                expect(audit.authBindingId).toBe(personalKey.authBindingId);
-                expect(audit.authMethod).toBe('api_key');
-                expect(audit.authContextRef).toBe(Redacted.value(personalAuthContextRef));
-                expect(audit.legalEntityId).toBe(fixture.core.legalEntityId);
-              }
-              const lookups = evidence.accesses.filter(
-                (row) =>
-                  row.actionInvocationId === invocation.actionInvocationId && row.outcomeCode === 'action_read_allowed',
-              );
-              expect(lookups).toHaveLength(2);
-              expect(
-                lookups.some(
-                  (row) =>
-                    row.targetResourceId === partyRef.resourceId &&
-                    row.queryHash === `retail-profile-subject:${partyRef.resourceId}:${created.result.revision}`,
-                ),
-              ).toBe(true);
-              expect(
-                lookups.some(
-                  (row) =>
-                    row.targetResourceId === created.result.profileRef.resourceId &&
-                    row.queryHash ===
-                      `retail-profile-current:${created.result.profileRef.resourceId}:${created.result.revision}`,
-                ),
-              ).toBe(true);
-              const exchange = yield* fixture.persistence.executor.query.gatewayRelayExchanges.findFirst({
-                where: { sourceJti: call.authorization.sourceJti },
-              });
-              expect(exchange).toBeDefined();
-            }
-            const events = evidence.events.filter(
-              (row) =>
-                row.eventType === 'commerce.customer-context.retail-customer-profile-created.v1' &&
-                row.subjectResourceId === created.result.profileRef.resourceId,
-            );
-            expect(events).toHaveLength(1);
-            const partyReads = evidence.accesses.filter(
-              (row) => row.servingModuleKey === PARTY_MODULE_KEY && row.outcomeCode === 'read_allowed',
-            );
-            const providerReads = partyReads.filter(
-              (row) => row.evidencePolicyKey === 'party.registry.api.party-detail.evidence.v1',
-            );
-            expect(partyReads).toHaveLength(2);
-            expect(providerReads).toHaveLength(2);
-            for (const read of partyReads) {
-              expect(read.principalId).toBe(fixture.core.manager.principalId);
-              expect(read.principalId).not.toBe(serviceId);
-              expect(read.authBindingId).toBe(personalKey.authBindingId);
-              expect(read.authMethod).toBe('api_key');
-              expect(read.authContextRef).toBe(Redacted.value(personalAuthContextRef));
-              expect(read.legalEntityId).toBe(fixture.core.legalEntityId);
-            }
-            yield* Effect.logInfo('Actual Retail Ensure persisted and independently read back by fresh Ensure', {
-              canonicalInvocationCount: invocations.length,
-              compositionRevision: approved.composition.revision,
-              originalActorPreserved: true,
-              profileCreatedThenAlreadyExists: true,
-              providerReadCount: providerReads.length,
-              sameProfileAndRevision: true,
-              sourceExchangeCount: 2,
-            });
-
-            const personalBindingActor: Parameters<typeof issueNativeApiKeyGatewayAuthorization>[0] = {
+        const correlationId = yield* crypto.uuidV4();
+        const issueGuestAuthorization = Effect.fn('ServerOwnerRelayNative.issueGuestAuthorization')(
+          function* issueGuestAuthorization() {
+            return yield* issueNativeApiKeyGatewayAuthorization({
               apiKey: personalKey.secret,
               audience: 'commerce-customer-context',
               authBindingId: personalKey.authBindingId,
@@ -5929,722 +4931,1697 @@ it.live(
               principalId: fixture.core.manager.principalId,
               publicKey: signingKeyPair.publicKey,
               revision: approved.composition.revision,
-            };
-            const activateBinding = Effect.fn('ServerOwnerRelayNative.activateRealRetailBinding')(
-              function* activateRealRetailBinding() {
-                const bindingActor = personalBindingActor;
-                const recordedEnsure = invocations.find((row) => row.correlationId === created.correlationId);
-                if (recordedEnsure === undefined) {
+            });
+          },
+        );
+        const authorization = yield* issueGuestAuthorization();
+        const attributed = yield* requireExecutedAction(
+          parkedProposalRefusal,
+          executeAttributeGuestRetailCustomerWithAuthorization(
+            {
+              correlationRoot,
+              guestEvidenceRef,
+              requestedAt: DateTime.formatIso(yield* DateTime.now),
+              sellingLegalEntityRef,
+            },
+            Redacted.value(authorization.authorization),
+            correlationId,
+            {
+              baseUrl: `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}`,
+              compositionRevision: approved.composition.revision,
+              idempotencyKey: yield* crypto.uuidV4(),
+            },
+          ).pipe(
+            Effect.tapError((error) =>
+              Schema.is(OutsideRelayProblemSchema)(error)
+                ? Effect.logInfo('Native Guest declared public failure', {
+                    code: error.code,
+                    status: error.status,
+                    title: error.title,
+                    type: error.type,
+                  })
+                : Effect.logInfo('Native Guest failure', { declaredProblem: false }),
+            ),
+          ),
+        );
+        expect(attributed.outcome).toBe('ATTRIBUTED');
+        if (attributed.outcome !== 'ATTRIBUTED') {
+          return yield* new PackagedOwnerStartupError({
+            reason: 'Real Guest Action did not attribute accepted Party evidence',
+          });
+        }
+        expect(attributed.partyRef).toEqual(partyRef);
+        expect(attributed.profileRef.tenantId).toBe(fixture.core.tenantId);
+        const evidence = yield* fixture.core.evidence(database);
+        const invocations = evidence.invocations.filter(
+          (row) =>
+            row.actionKey === 'commerce.customer-context.attribute-guest-retail-customer' &&
+            row.correlationId === correlationId,
+        );
+        expect(invocations).toHaveLength(1);
+        const [invocation] = invocations;
+        if (invocation === undefined) {
+          return yield* new PackagedOwnerStartupError({ reason: 'Guest canonical invocation absent' });
+        }
+        expect(invocation.status).toBe('succeeded');
+        expect(invocation.principalId).toBe(fixture.core.manager.principalId);
+        expect(invocation.authBindingId).toBe(personalKey.authBindingId);
+        expect(invocation.authMethod).toBe('api_key');
+        expect(invocation.authContextRef).toBe(Redacted.value(personalAuthContextRef));
+        expect(invocation.legalEntityId).toBe(fixture.core.legalEntityId);
+        const audits = evidence.audits.filter(
+          (row) => row.actionInvocationId === invocation.actionInvocationId && row.eventType === 'action.executed',
+        );
+        expect(audits).toHaveLength(1);
+        for (const audit of audits) {
+          expect(audit.outcome).toBe('succeeded');
+          expect(audit.principalId).toBe(fixture.core.manager.principalId);
+          expect(audit.principalId).not.toBe(serviceId);
+          expect(audit.authBindingId).toBe(personalKey.authBindingId);
+          expect(audit.authMethod).toBe('api_key');
+          expect(audit.authContextRef).toBe(Redacted.value(personalAuthContextRef));
+          expect(audit.legalEntityId).toBe(fixture.core.legalEntityId);
+        }
+        expect(
+          evidence.events.filter(
+            (row) =>
+              row.eventType === 'commerce.customer-context.guest-retail-customer-attributed.v1' &&
+              row.subjectResourceId === attributed.profileRef.resourceId,
+          ),
+        ).toHaveLength(1);
+        const providerReads = evidence.accesses.filter(
+          (row) => row.servingModuleKey === PARTY_MODULE_KEY && row.outcomeCode === 'read_allowed',
+        );
+        expect(providerReads.length).toBeGreaterThan(0);
+        for (const read of providerReads) {
+          expect(read.principalId).toBe(fixture.core.manager.principalId);
+          expect(read.principalId).not.toBe(serviceId);
+          expect(read.authBindingId).toBe(personalKey.authBindingId);
+          expect(read.authMethod).toBe('api_key');
+          expect(read.authContextRef).toBe(Redacted.value(personalAuthContextRef));
+          expect(read.legalEntityId).toBe(fixture.core.legalEntityId);
+        }
+        const exchange = yield* fixture.persistence.executor.query.gatewayRelayExchanges.findFirst({
+          where: { sourceJti: authorization.sourceJti },
+        });
+        expect(exchange).toBeDefined();
+        const readAuthorization = yield* issueGuestAuthorization();
+        const readback = yield* client.post(
+          `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}/reads/guest-attribution-status`,
+          {
+            body: yield* HttpBody.json({ attributionCorrelationId: correlationRoot, sellingLegalEntityRef }),
+            headers: {
+              authorization: Redacted.value(readAuthorization.authorization),
+              'x-correlation-id': yield* crypto.uuidV4(),
+              'x-ontos-composition-revision': approved.composition.revision,
+            },
+          },
+        );
+        const saved = yield* readback.json;
+        if (readback.status !== 200 && Schema.is(OutsideRelayProblemSchema)(saved)) {
+          yield* Effect.logInfo('Native Guest readback public failure', {
+            code: saved.code,
+            status: saved.status,
+            title: saved.title,
+            type: saved.type,
+          });
+        }
+        if (readback.status !== 200) {
+          // Give the scoped stdout/stderr collectors one bounded delivery window; do not retry HTTP.
+          yield* Effect.sleep(Duration.millis(100));
+          const lines = enrolledCustomerContext.diagnostics.map((line) => Redacted.value(line));
+          const diagnostic = lines.join('\n');
+          const coreFailureEntries = lines.flatMap((line, index) =>
+            line.includes('Governed-read HTTP Core failure') ? [lines.slice(index, index + 8).join('\n')] : [],
+          );
+          const permittedFailures = [
+            {
+              categoryPattern: /["']?failureCategory["']?\s*[:=]\s*["']?evidence_validation\b/u,
+              failureCategory: 'evidence_validation',
+              reasonCode: 'read_evidence_invalid',
+              reasonPattern: /["']?reasonCode["']?\s*[:=]\s*["']?read_evidence_invalid\b/u,
+            },
+            {
+              categoryPattern: /["']?failureCategory["']?\s*[:=]\s*["']?core_execution\b/u,
+              failureCategory: 'core_execution',
+              reasonCode: 'read_handler_execution_failed',
+              reasonPattern: /["']?reasonCode["']?\s*[:=]\s*["']?read_handler_execution_failed\b/u,
+            },
+            {
+              categoryPattern: /["']?failureCategory["']?\s*[:=]\s*["']?result_validation\b/u,
+              failureCategory: 'result_validation',
+              reasonCode: 'read_result_invalid',
+              reasonPattern: /["']?reasonCode["']?\s*[:=]\s*["']?read_result_invalid\b/u,
+            },
+          ];
+          const recognizedCoreFailures = permittedFailures
+            .filter(({ categoryPattern, reasonPattern }) =>
+              coreFailureEntries.some((entry) => categoryPattern.test(entry) && reasonPattern.test(entry)),
+            )
+            .map(({ failureCategory, reasonCode }) => ({ failureCategory, reasonCode }));
+          yield* Effect.logInfo('Safe native Guest status failure from combined captured diagnostics', {
+            missingCryptoService:
+              diagnostic.includes('Service not found: effect/crypto/SecureRandom') ||
+              diagnostic.includes('Service not found: effect/crypto/Digest'),
+            recognizedCoreFailures,
+            unexpectedGovernedReadHttpDefect: diagnostic.includes('Unexpected governed-read HTTP defect'),
+          });
+        }
+        expect(readback.status).toBe(200);
+        expect(saved).toMatchObject({
+          attributionCorrelationId: correlationRoot,
+          outcome: {
+            canAcceptOrder: true,
+            outcome: 'ATTRIBUTION_COMPLETED',
+            partyRef,
+            portalAccessGranted: false,
+            profile: attributed.profileRef,
+          },
+          partyRef,
+          profileRef: attributed.profileRef,
+          sellingLegalEntityRef,
+        });
+        yield* Effect.logInfo('Actual Guest attribution persisted with original authenticated actor', {
+          actionSucceeded: true,
+          compositionRevision: approved.composition.revision,
+          originalActorPreserved: true,
+          profileReadbackMatches: true,
+          providerReadCount: providerReads.length,
+        });
+        return yield* Effect.void;
+      }),
+    ),
+  );
+  for (const child of children) {
+    expect(yield* child.isRunning).toBe(false);
+  }
+  return yield* result.pipe(Effect.mapError(reportableOwnerFailure));
+});
+
+const realRetailEnsureScenario = Effect.gen(function* realRetailEnsure() {
+  const children: ChildProcessHandle[] = [];
+  const result = yield* Effect.exit(
+    Effect.scoped(
+      Effect.gen(function* completeRealRetailEnsure() {
+        const signingKeyPair = yield* Effect.tryPromise(() =>
+          generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true }),
+        );
+        const signingCrypto = yield* SecureRandom.SecureRandom;
+        const signingKid = `native-${yield* signingCrypto.uuidV4()}`;
+        const privateJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.privateKey));
+        const publicJwk = yield* Effect.tryPromise(() => exportJWK(signingKeyPair.publicKey));
+        const gatewayMaterial = {
+          privateJwk: Redacted.make(JSON.stringify({ ...privateJwk, alg: 'EdDSA', kid: signingKid, use: 'sig' })),
+          publicJwks: JSON.stringify({ keys: [{ ...publicJwk, alg: 'EdDSA', kid: signingKid, use: 'sig' }] }),
+        };
+        let encoded: string | null = null;
+        const source = yield* startNativeHttpServer((request) => {
+          if (new URL(request.url).pathname !== '/active') {
+            return Promise.resolve(new Response(null, { status: 404 }));
+          }
+          if (encoded === null) {
+            return Promise.resolve(new Response(null, { status: 503 }));
+          }
+          return Promise.resolve(
+            new Response(encoded, { headers: { 'content-type': 'application/json' }, status: 200 }),
+          );
+        });
+        const compositionUrl = `${source.origin}/active`;
+        const fixture = yield* makePackagedShellUserFixture(
+          compositionUrl,
+          [
+            'core.identity.bind-self-api-key',
+            'party.registry.create-party',
+            'party.registry.resolve-duplicate-candidate-create',
+            'commerce.customer-context.ensure-retail-customer-profile',
+            'commerce.customer-context.bind-retail-portal-profile',
+            'commerce.customer-context.add-saved-address',
+            'commerce.customer-context.update-saved-address',
+            'party.registry.add-contact-point',
+            'pricing.price-group-catalog.create-price-group',
+            'commerce.customer-context.assign-customer-price-group',
+          ],
+          gatewayMaterial,
+          ['party.registry', 'commerce.customer-context', 'commerce.market-catalog', 'pricing.price-group-catalog'],
+          [contactPointAddCapability, ...subjectRestrictionsReadCapabilities, ...priceGroupReadCapabilities],
+        );
+        yield* Effect.logInfo('Native Retail setup phase', { phase: 'initial-shell-fixture-returned' });
+        // The capabilities the exercises below flip are each a role of their own, assigned and ended
+        // through Core's v2 access intent; the manager holds every other capability throughout.
+        const roles = yield* makeTestTenantRoleAccess({
+          ...fixture.access,
+          principalId: fixture.core.manager.principalId,
+          tenantId: fixture.core.tenantId,
+        });
+        const contactPointAdd = yield* roles.capabilityRole([contactPointAddCapability]);
+        const subjectRestrictionsRead = yield* roles.capabilityRole(subjectRestrictionsReadCapabilities);
+        const priceGroupRead = yield* roles.capabilityRole(priceGroupReadCapabilities);
+        yield* subjectRestrictionsRead.grant();
+        yield* priceGroupRead.grant();
+        const cleanupConnections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        yield* Effect.logInfo('Native Retail setup phase', { phase: 'cleanup-config-loaded' });
+        yield* migratePriceGroupCatalogNativeBaseline({
+          adminConnectionString: Redacted.make(cleanupConnections.admin.connectionString),
+          runtimeConnectionString: Redacted.make(cleanupConnections.runtime.connectionString),
+        });
+        const releaseDisposableRetailQueue = Effect.fn('ServerOwnerRelayNative.releaseDisposableRetailQueue')(
+          function* releaseDisposableRetailQueue() {
+            yield* Effect.logInfo('Disposable Retail queue release started', {
+              tenantId: fixture.core.tenantId,
+            });
+            const cleanupAdmin = yield* PgClient.make({
+              url: Redacted.make(cleanupConnections.admin.connectionString),
+            });
+            const cleanupDatabase = yield* testCoreDatabase.pipe(
+              Effect.provideService(PgClient.PgClient, cleanupAdmin),
+            );
+            yield* deleteTestCoreOutbox(cleanupAdmin, fixture.core.tenantId);
+            const remaining = yield* cleanupDatabase.query.outboxMessages.findMany({
+              where: { tenantId: fixture.core.tenantId },
+            });
+            expect(remaining).toHaveLength(0);
+            yield* Effect.logInfo('Disposable Retail fixture dispatch queue released', {
+              queueCount: 0,
+              tenantId: fixture.core.tenantId,
+            });
+          },
+        );
+        // Receivers stop before this fresh scoped cleanup; canonical/domain/access evidence remains retained.
+        yield* Effect.addFinalizer(() =>
+          releaseDisposableRetailQueue().pipe(Effect.scoped, Effect.timeout('10 seconds'), Effect.orDie),
+        );
+        yield* Effect.logInfo('Native Retail setup phase', { phase: 'cleanup-finalizer-registered' });
+
+        const shell = fixture.application;
+        children.push(shell.child);
+        const party = yield* startPackagedApplication({
+          appId: 'party-registry',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          relativeDirectory: '../../verticals/party-registry',
+        });
+        children.push(party.child);
+        const customerContext = yield* startPackagedApplication({
+          appId: 'commerce-customer-context',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          relativeDirectory: '../../verticals/commerce-customer-context',
+        });
+        children.push(customerContext.child);
+        const priceGroupCatalog = yield* startPackagedApplication({
+          appId: 'price-group-catalog',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          relativeDirectory: '../../verticals/price-group-catalog',
+        });
+        children.push(priceGroupCatalog.child);
+        const market = yield* startPackagedApplication({
+          appId: 'commerce-market-catalog',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          relativeDirectory: '../../verticals/commerce-market-catalog',
+        });
+        children.push(market.child);
+        // These two owners call each other. Without ONTOS_PROCESS_REPLICA they listen only on their shared
+        // ports; serve-units routes 127.0.0.1 unit calls to replica ports, but leaves localhost unchanged.
+        const customerContextBackend = `http://localhost:${new URL(customerContext.origin).port}/`;
+        const marketBackend = `http://localhost:${new URL(market.origin).port}/`;
+        const client = yield* HttpClient.HttpClient;
+        const observe = Effect.fn('ServerOwnerRelayNative.observeCompositionArtifact')(
+          function* observeCompositionArtifact(url: string) {
+            yield* Effect.logInfo('Native Retail artifact observation', { phase: 'request', url });
+            const response = yield* client
+              .get(url, { headers: { 'cache-control': 'no-cache' } })
+              .pipe(Effect.timeout('10 seconds'));
+            yield* Effect.logInfo('Native Retail artifact observation', {
+              phase: 'headers',
+              status: response.status,
+              url,
+            });
+            expect(response.status).toBe(200);
+            const bytes = new Uint8Array(yield* response.arrayBuffer.pipe(Effect.timeout('10 seconds')));
+            yield* Effect.logInfo('Native Retail artifact observation', {
+              byteCount: bytes.length,
+              phase: 'body',
+              url,
+            });
+            return { bytes, url };
+          },
+        );
+        const snapshot = yield* deriveActiveApplicationCompositionSnapshot({
+          environment: 'development',
+          modules: [
+            {
+              appId: 'party-registry',
+              backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
+              contract: yield* observe(`${party.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+              federationManifest: yield* observe(`${party.origin}/mf-manifest.json`),
+            },
+            {
+              appId: 'commerce-customer-context',
+              backend: { baseUrl: customerContextBackend, transport: 'node-http' },
+              contract: yield* observe(`${customerContext.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+            },
+            {
+              appId: 'price-group-catalog',
+              backend: { baseUrl: `${priceGroupCatalog.origin}/`, transport: 'node-http' },
+              contract: yield* observe(`${priceGroupCatalog.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+            },
+            {
+              appId: 'commerce-market-catalog',
+              backend: { baseUrl: marketBackend, transport: 'node-http' },
+              contract: yield* observe(`${market.origin}${ONTOS_MODULE_CONTRACT_PATH}`),
+              federationManifest: yield* observe(`${market.origin}/mf-manifest.json`),
+            },
+          ],
+          observedAt: yield* DateTime.now,
+          shell: {
+            federationManifest: yield* observe(`${shell.origin}/mf-manifest.json`),
+            runtimeContract: yield* observe(`${shell.origin}${ONTOS_SHELL_RUNTIME_CONTRACT_PATH}`),
+          },
+          validity: Duration.minutes(15),
+        });
+        yield* Effect.logInfo('Native Retail setup phase', { phase: 'snapshot-derived' });
+        const approved = yield* validateActiveApplicationCompositionSnapshot(snapshot);
+        yield* Effect.logInfo('Native Retail setup phase', { phase: 'snapshot-validated' });
+        const connections = yield* loadDatabaseConnectionPair({ envPath: '/dev/null' });
+        const admin = yield* PgClient.make({ url: Redacted.make(connections.admin.connectionString) });
+        const database = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, admin));
+        yield* Effect.logInfo('Native Retail setup phase', { phase: 'authority-publication-start' });
+        yield* database
+          .transaction(
+            Effect.fn('ServerOwnerRelayNative.drainPreviousAuthority')(function* drainPreviousAuthority(transaction) {
+              yield* lockApplicationCompositionPublication(transaction);
+              const previous = yield* transaction.query.applicationCompositionAuthority.findFirst({
+                where: { authorityKey: 'active' },
+              });
+              if (previous !== undefined && previous.revision !== approved.composition.revision) {
+                if (
+                  previous.phase !== 'active' &&
+                  !(previous.phase === 'draining' && previous.durableWorkAdmission === 'closed')
+                ) {
                   return yield* new PackagedOwnerStartupError({
-                    reason: 'Recorded Ensure evidence absent before binding',
+                    reason:
+                      'Previous fixture authority is outside the supported active or closed-draining lifecycle states',
                   });
                 }
-                const bindingEvidenceRef = `core-action-invocation:${recordedEnsure.actionInvocationId}`;
-                const bindingCorrelation = yield* crypto.uuidV4();
-                const issueBindingProof = Effect.fn('ServerOwnerRelayNative.issueBindingProof')(
-                  function* issueBindingProof() {
-                    return yield* issueNativeApiKeyGatewayAuthorization(bindingActor);
-                  },
-                );
-                const bindProof = yield* issueBindingProof();
-                const bound = yield* executeBindRetailPortalProfileWithAuthorization(
-                  {
-                    effectiveAt: DateTime.formatIso(yield* DateTime.now),
-                    enrollmentEvidenceRef: bindingEvidenceRef,
-                    expectedRevision: null,
-                    expectedState: null,
-                    principalRef: {
-                      moduleId: 'core.identity',
-                      resourceId: yield* Schema.decodeUnknownEffect(PrincipalIdSchema)(bindingActor.principalId),
-                      resourceType: 'core.identity.principal',
-                      tenantId: yield* Schema.decodeUnknownEffect(TenantIdSchema)(fixture.core.tenantId),
-                    },
-                    profileRef: created.result.profileRef,
-                    reason: 'Bind current authenticated native Principal to its actual Retail profile',
-                    sellingLegalEntityRef,
-                  },
-                  Redacted.value(bindProof.authorization),
-                  bindingCorrelation,
-                  {
-                    baseUrl: `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}`,
-                    compositionRevision: approved.composition.revision,
-                    idempotencyKey: yield* crypto.uuidV4(),
-                  },
-                ).pipe(
-                  Effect.tapError((error) =>
-                    Schema.is(OutsideRelayProblemSchema)(error)
-                      ? Effect.logInfo('Native binding declared public failure', {
-                          code: error.code,
-                          status: error.status,
-                          title: error.title,
-                          type: error.type,
-                        })
-                      : Effect.logInfo('Native binding failure', { declaredProblem: false }),
-                  ),
-                );
-                expect(bound.outcome).toBe('BINDING_ACTIVATED');
-                expect(bound.state).toBe('ACTIVE');
-                expect(bound.revision).toBe(1);
-                expect(bound.authorizationOperation).toBe('grant');
-                // The owner transaction writes the binding and its portal access final together.
-                expect(bound.authorizationState).toBe('ACTIVE');
-                const probeJtis = new Set<string>();
-                const readBinding = Effect.fn('ServerOwnerRelayNative.readBindingWithFreshProof')(
-                  function* readBindingWithFreshProof() {
-                    const proof = yield* issueBindingProof();
-                    expect(probeJtis.has(proof.sourceJti)).toBe(false);
-                    probeJtis.add(proof.sourceJti);
-                    const bindingResponse = yield* client.post(
-                      `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}/reads/retail-portal-profile-binding-read`,
-                      {
-                        body: yield* HttpBody.json({
-                          bindingRef: bound.bindingRef,
-                          profileRef: created.result.profileRef,
-                        }),
-                        headers: {
-                          authorization: Redacted.value(proof.authorization),
-                          'x-correlation-id': yield* crypto.uuidV4(),
-                          'x-ontos-composition-revision': approved.composition.revision,
-                        },
-                      },
-                    );
-                    return { body: yield* bindingResponse.json, status: bindingResponse.status };
-                  },
-                );
-                const activeBindingProjection = Schema.Struct({
-                  _tag: Schema.Literal('BINDING_AVAILABLE'),
-                  authorizationFreshness: Schema.Struct({ status: Schema.Literal('CURRENT') }),
-                  binding: Schema.Struct({
-                    authorizationState: Schema.Literal('ACTIVE'),
-                    bindingRef: Schema.Struct({ resourceId: Schema.Literal(bound.bindingRef.resourceId) }),
-                    enrollmentEvidenceRef: Schema.Literal(bindingEvidenceRef),
-                    principalRef: Schema.Struct({
-                      resourceId: Schema.Literal(bindingActor.principalId),
-                      tenantId: Schema.Literal(fixture.core.tenantId),
-                    }),
-                    profileRef: Schema.Struct({
-                      resourceId: Schema.Literal(created.result.profileRef.resourceId),
-                      tenantId: Schema.Literal(fixture.core.tenantId),
-                    }),
-                    sellingLegalEntityRef: Schema.Struct({ resourceId: Schema.Literal(fixture.core.legalEntityId) }),
-                    state: Schema.Literal('ACTIVE'),
+                if (previous.phase === 'active') {
+                  yield* closeApplicationCompositionDurableAdmission(transaction, previous.revision);
+                }
+                yield* drainApplicationCompositionAuthority(transaction, previous.revision);
+              }
+              return yield* Effect.void;
+            }),
+          )
+          .pipe(
+            Effect.tapError((error) =>
+              Schema.is(ApplicationCompositionAuthorityError)(error)
+                ? Effect.logInfo('Declared native Composition lifecycle failure before cleanup', {
+                    code: error.code,
+                    reason: error.reason,
+                  })
+                : Effect.logInfo('Native Composition lifecycle failure before cleanup', {
+                    declaredAuthorityError: false,
                   }),
-                  completeness: Schema.Literal('FULL'),
-                  grantedPermissions: Schema.Array(Schema.String),
-                  permissionsFreshness: Schema.Struct({ status: Schema.Literal('CURRENT') }),
-                });
-                const bindingRead = yield* readBinding();
-                if (bindingRead.status !== 200 && Schema.is(OutsideRelayProblemSchema)(bindingRead.body)) {
-                  yield* Effect.logInfo('Native binding read public failure', {
-                    code: bindingRead.body.code,
-                    status: bindingRead.body.status,
-                    title: bindingRead.body.title,
-                    type: bindingRead.body.type,
-                  });
-                }
-                expect(bindingRead.status).toBe(200);
-                const activeBinding = yield* Schema.decodeUnknownEffect(activeBindingProjection)(bindingRead.body);
-                expect(activeBinding.grantedPermissions).toContain('retail.profile.read');
-                const accessProof = yield* issueBindingProof();
-                expect(probeJtis.has(accessProof.sourceJti)).toBe(false);
-                probeJtis.add(accessProof.sourceJti);
-                const accessResponse = yield* client.post(
-                  `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}/reads/retail-access-decision`,
+            ),
+          );
+        yield* Effect.logInfo('Native Retail setup phase', { phase: 'previous-authority-drained' });
+        yield* publishTestApplicationCompositionAuthority(database, approved).pipe(
+          Effect.tapError((error) =>
+            Schema.is(ApplicationCompositionAuthorityError)(error)
+              ? Effect.logInfo('Declared native Composition lifecycle failure before cleanup', {
+                  code: error.code,
+                  reason: error.reason,
+                })
+              : Effect.logInfo('Native Composition lifecycle failure before cleanup', {
+                  declaredAuthorityError: false,
+                }),
+          ),
+        );
+        yield* Effect.logInfo('Native Retail setup phase', { phase: 'authority-published' });
+        encoded = yield* encodeActiveApplicationCompositionSnapshot(approved);
+        const response = yield* client.get(compositionUrl);
+        expect(response.status).toBe(200);
+        const received = yield* response.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(ActiveApplicationCompositionSnapshotSchema)),
+        );
+        const current = yield* validateActiveApplicationCompositionSnapshot(received);
+        yield* provisionFixtureStaffSearch({
+          principalId: fixture.core.manager.principalId,
+          runtimeConnectionString: fixture.access.writerConnectionString,
+          snapshot: current,
+          tenantId: fixture.core.tenantId,
+        });
+        expect(current.composition.revision).toBe(approved.composition.revision);
+        expect(current.composition.shell.deployment).toEqual({
+          appId: 'shell-super-app',
+          buildMarker: shell.compiled.buildMarker,
+        });
+        expect(current.composition.modules).toHaveLength(4);
+        expect(current.composition.modules).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              backend: { baseUrl: `${party.origin}/`, transport: 'node-http' },
+              deployment: { appId: 'party-registry', buildMarker: party.compiled.buildMarker },
+              federation: expect.objectContaining({ execution: 'browser' }),
+              moduleId: 'party.registry',
+            }),
+            expect.objectContaining({
+              backend: { baseUrl: customerContextBackend, transport: 'node-http' },
+              deployment: {
+                appId: 'commerce-customer-context',
+                buildMarker: customerContext.compiled.buildMarker,
+              },
+              federation: expect.objectContaining({ execution: 'server' }),
+              moduleId: 'commerce.customer-context',
+            }),
+            expect.objectContaining({
+              backend: { baseUrl: `${priceGroupCatalog.origin}/`, transport: 'node-http' },
+              deployment: { appId: 'price-group-catalog', buildMarker: priceGroupCatalog.compiled.buildMarker },
+              moduleId: 'pricing.price-group-catalog',
+            }),
+            expect.objectContaining({
+              backend: { baseUrl: marketBackend, transport: 'node-http' },
+              deployment: { appId: 'commerce-market-catalog', buildMarker: market.compiled.buildMarker },
+              federation: expect.objectContaining({ execution: 'browser' }),
+              moduleId: 'commerce.market-catalog',
+            }),
+          ]),
+        );
+        const runtime = yield* PgClient.make({ url: Redacted.make(connections.runtime.connectionString) });
+        const runtimeDatabase = yield* testCoreDatabase.pipe(Effect.provideService(PgClient.PgClient, runtime));
+        const authority = yield* runtimeDatabase.query.applicationCompositionAuthority.findFirst({
+          where: { authorityKey: 'active' },
+        });
+        expect(authority?.revision).toBe(current.composition.revision);
+        expect(authority?.phase).toBe('active');
+        expect(authority?.durableWorkAdmission).toBe('open');
+
+        yield* grantNativeIdentityAdministration(fixture.core);
+        const crypto = yield* SecureRandom.SecureRandom;
+        const signIn = yield* client.post(`${fixture.origin}${shell.apiPrefix}/auth/sign-in`, {
+          body: yield* HttpBody.json({ email: fixture.email, password: Redacted.value(fixture.password) }),
+          headers: { origin: fixture.origin },
+        });
+        expect(signIn.status).toBe(200);
+        const cookie = Redacted.make(Cookies.toCookieHeader(signIn.cookies));
+        const sessionResponse = yield* client.get(`${fixture.origin}${shell.apiPrefix}/auth/session`, {
+          headers: { cookie: Redacted.value(cookie), origin: fixture.origin },
+        });
+        expect(sessionResponse.status).toBe(200);
+        const sessionView = yield* sessionResponse.json.pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(AuthenticatedSessionSchema)),
+        );
+        expect(sessionView.identity.principalId).toBe(fixture.core.manager.principalId);
+        const realSession = yield* fixture.persistence.executor.query.session.findFirst({
+          columns: { id: true },
+          where: { userId: fixture.core.manager.authBindingId },
+        });
+        if (realSession === undefined) {
+          return yield* new PackagedOwnerStartupError({ reason: 'Actual manager session was not persisted' });
+        }
+        const realAuthContextRef = `better-auth-session:${realSession.id}`;
+        expect(realAuthContextRef).not.toBe(fixture.core.manager.authContextRef);
+        // The source module's credential, provisioned by the platform exactly as on every boot; no person issues it.
+        const issued = yield* provisionSourceModuleCredential({
+          appId: 'commerce-customer-context',
+          // Attested for the release the Shell serves.
+          composition: current,
+          configuration: fixture.configuration,
+          database,
+          persistence: fixture.persistence,
+        });
+        const { serviceId } = issued;
+        expect(serviceId).not.toBe(fixture.core.manager.principalId);
+        const keys = yield* makeApiKeyService().pipe(
+          Effect.provideService(AuthConfig, fixture.configuration),
+          Effect.provideService(AuthDatabase, fixture.persistence),
+        );
+        const provider = yield* keys.verify(Redacted.value(issued.secret));
+        // Market's own credential: every module holds its own platform principal and key.
+        const marketIssued = yield* provisionSourceModuleCredential({
+          appId: 'commerce-market-catalog',
+          // Attested for the release the Shell serves.
+          composition: current,
+          configuration: fixture.configuration,
+          database,
+          persistence: fixture.persistence,
+        });
+        const marketProvider = yield* keys.verify(Redacted.value(marketIssued.secret));
+        expect(marketProvider.providerKeyId).not.toBe(provider.providerKeyId);
+        const marketService = yield* fixture.resolver.resolveBetterAuthApiKey(marketProvider.providerKeyId);
+        expect(marketService.principalId).toBe(marketIssued.serviceId);
+        expect(marketService.authBindingId).toBe(marketIssued.authBindingId);
+        expect(marketIssued.serviceId).not.toBe(serviceId);
+        const service = yield* fixture.resolver.resolveBetterAuthApiKey(provider.providerKeyId);
+        expect(service.principalId).toBe(serviceId);
+        expect(service.authBindingId).toBe(issued.authBindingId);
+        expect(service.tenantId).toBe(PLATFORM_TENANT.tenantId);
+        expect(fixture.resolver.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
+        const principal = yield* database.query.principals.findFirst({ where: { principalId: serviceId } });
+        expect(
+          Schema.is(
+            Schema.Struct({
+              kind: Schema.Literal('service'),
+              status: Schema.Literal('active'),
+              tenantId: Schema.Literal(PLATFORM_TENANT.tenantId),
+            }),
+          )(principal),
+        ).toBe(true);
+        const binding = yield* database.query.principalAuthBindings.findFirst({
+          where: { principalAuthBindingId: issued.authBindingId },
+        });
+        expect(binding?.principalId).toBe(serviceId);
+        expect(
+          Schema.is(
+            Schema.Struct({
+              status: Schema.Literal('active'),
+              tenantId: Schema.Literal(PLATFORM_TENANT.tenantId),
+            }),
+          )(binding),
+        ).toBe(true);
+        expect(binding?.subjectType).toBe('api_key');
+        expect(binding?.providerSubjectId).toBe(provider.providerKeyId);
+        expect(binding?.authenticationNamespaceId).toBe(STAFF_AUTHENTICATION_NAMESPACE_ID);
+        const identityActionCount = yield* assertPlatformIssuedModuleCredential(database, {
+          appId: 'commerce-customer-context',
+          serviceId,
+          tenantId: fixture.core.tenantId,
+        });
+        yield* Effect.logInfo('Real managed service credential independently verified', {
+          actionCount: identityActionCount,
+          compositionRevision: approved.composition.revision,
+          namespaceMatches: true,
+          originalActorPreservedInCanonicalActions: true,
+          serviceDistinctFromActor: true,
+        });
+
+        const { personalAuthContextRef, personalKey } = yield* issueNativeOriginalHumanKey(fixture, database, keys, {
+          cookie,
+          sessionAuthContextRef: Redacted.make(realAuthContextRef),
+          workloadBindingId: issued.authBindingId,
+          workloadPrincipalId: serviceId,
+        });
+
+        expect(yield* shell.child.isRunning).toBe(true);
+        yield* shell.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
+        expect(yield* shell.child.isRunning).toBe(false);
+        const enrolledShell = yield* startPackagedApplication({
+          appId: 'shell-super-app',
+          authentication: fixture.authentication,
+          compositionUrl,
+          gateway: {
+            issuer: fixture.origin,
+            privateJwk: gatewayMaterial.privateJwk,
+            publicJwks: gatewayMaterial.publicJwks,
+          },
+          relativeDirectory: '.',
+        });
+        children.push(enrolledShell.child);
+        expect(enrolledShell.origin).toBe(shell.origin);
+        expect(enrolledShell.compiled).toEqual(shell.compiled);
+        expect(yield* customerContext.child.isRunning).toBe(true);
+        yield* customerContext.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
+        expect(yield* customerContext.child.isRunning).toBe(false);
+        const enrolledCustomerContext = yield* startPackagedApplication({
+          appId: 'commerce-customer-context',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          port: Number(new URL(customerContext.origin).port),
+          relativeDirectory: '../../verticals/commerce-customer-context',
+          relaySource: { apiKey: issued.secret, shellBaseUrl: `${fixture.origin}/shell-super-app-api` },
+        });
+        children.push(enrolledCustomerContext.child);
+        expect(enrolledCustomerContext.origin).toBe(customerContext.origin);
+        expect(enrolledCustomerContext.compiled).toEqual(customerContext.compiled);
+        yield* market.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
+        expect(yield* market.child.isRunning).toBe(false);
+        const enrolledMarket = yield* startPackagedApplication({
+          appId: 'commerce-market-catalog',
+          compositionUrl,
+          gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+          port: Number(new URL(market.origin).port),
+          relativeDirectory: '../../verticals/commerce-market-catalog',
+          relaySource: { apiKey: marketIssued.secret, shellBaseUrl: `${fixture.origin}/shell-super-app-api` },
+        });
+        children.push(enrolledMarket.child);
+        expect(enrolledMarket.origin).toBe(market.origin);
+        expect(enrolledMarket.compiled).toEqual(market.compiled);
+
+        yield* grantNativeCatalogModuleAccess(fixture.core, 'commerce.customer-context');
+        const retailEvidenceRef = `native/retail/${yield* crypto.uuidV4()}`;
+        const sellingLegalEntityRef: Parameters<
+          typeof executeEnsureRetailCustomerProfileWithAuthorization
+        >[0]['subject']['sellingLegalEntityRef'] = {
+          moduleId: 'core.identity',
+          resourceId: fixture.core.legalEntityId,
+          resourceType: 'core.identity.legal-entity',
+          tenantId: fixture.core.tenantId,
+        };
+        const partySeedAuthorizationInput: Parameters<typeof issueNativeApiKeyGatewayAuthorization>[0] = {
+          apiKey: personalKey.secret,
+          audience: 'party-registry',
+          authBindingId: personalKey.authBindingId,
+          authContextRef: personalAuthContextRef,
+          buildMarker: party.compiled.buildMarker,
+          legalEntityId: fixture.core.legalEntityId,
+          origin: fixture.origin,
+          principalId: fixture.core.manager.principalId,
+          publicKey: signingKeyPair.publicKey,
+          revision: approved.composition.revision,
+        };
+        const partyAuthorization = yield* issueNativeApiKeyGatewayAuthorization(partySeedAuthorizationInput);
+        yield* Effect.logInfo('Native Retail Party seed started', { phase: 'actual-public-party-create' });
+        const createdParty = yield* createPartyWithAuthorization(
+          {
+            candidate: {
+              businessName: 'Native Retail organization',
+              evidenceRefs: [retailEvidenceRef],
+              officialIdentifiers: [{ identifierType: 'ICO', value: '27074358' }],
+              partyType: 'ORGANIZATION',
+              provenance: { method: 'DOCUMENT', source: 'native-retail-proof' },
+              subjectEvidence: [
+                {
+                  basis: 'REVIEWED_DOCUMENT',
+                  evidenceRef: retailEvidenceRef,
+                  kind: 'ACTOR_ATTESTATION',
+                  observedSubject: 'ORGANIZATION',
+                  statement: 'Reviewed this concrete external organization',
+                  subjectKey: nativeManufacturerSubjectKey,
+                },
+              ],
+              validFrom: DateTime.makeUnsafe('2020-01-01T00:00:00.000Z'),
+            },
+          },
+          Redacted.value(partyAuthorization.authorization),
+          {
+            baseUrl: `${party.origin}${party.apiPrefix}`,
+            compositionRevision: approved.composition.revision,
+            correlationId: yield* crypto.uuidV4(),
+            idempotencyKey: yield* crypto.uuidV4(),
+          },
+        );
+        expect(createdParty.outcome).toBe('CREATED');
+        if (createdParty.outcome !== 'CREATED') {
+          return yield* new PackagedOwnerStartupError({ reason: 'Expected one Party after NO_MATCH' });
+        }
+        const { partyRef } = createdParty;
+        yield* setNativeTenantRole(
+          {
+            principalId: fixture.core.manager.principalId,
+            relation: 'party_identity_manager',
+            tenantId: fixture.core.tenantId,
+          },
+          false,
+        );
+        yield* Effect.acquireRelease(
+          setNativeTenantRole(
+            {
+              principalId: fixture.core.manager.principalId,
+              relation: 'party_identity_reader',
+              tenantId: fixture.core.tenantId,
+            },
+            true,
+          ),
+          () =>
+            setNativeTenantRole(
+              {
+                principalId: fixture.core.manager.principalId,
+                relation: 'party_identity_reader',
+                tenantId: fixture.core.tenantId,
+              },
+              false,
+            ).pipe(Effect.scoped, Effect.orDie),
+        );
+        expect(
+          yield* checkNativeTenantPermission({
+            permission: 'manage_party_identity',
+            principalId: fixture.core.manager.principalId,
+            tenantId: fixture.core.tenantId,
+          }),
+        ).toBe(false);
+        expect(
+          yield* checkNativeTenantPermission({
+            permission: 'read_party_identity',
+            principalId: fixture.core.manager.principalId,
+            tenantId: fixture.core.tenantId,
+          }),
+        ).toBe(true);
+        expect(
+          yield* checkNativeTenantPermission({
+            permission: 'read_party_identity',
+            principalId: serviceId,
+            tenantId: fixture.core.tenantId,
+          }),
+        ).toBe(false);
+
+        const payload: Parameters<typeof executeEnsureRetailCustomerProfileWithAuthorization>[0] = {
+          effectiveAt: DateTime.formatIso(yield* DateTime.now),
+          subject: { kind: 'RETAIL', partyRef, sellingLegalEntityRef },
+          trigger: 'AUTHORIZED_ONBOARDING',
+        };
+        const ensure = Effect.fn('ServerOwnerRelayNative.ensureRetailWithFreshProof')(
+          function* ensureRetailWithFreshProof() {
+            const authorization = yield* issueNativeApiKeyGatewayAuthorization({
+              apiKey: personalKey.secret,
+              audience: 'commerce-customer-context',
+              authBindingId: personalKey.authBindingId,
+              authContextRef: personalAuthContextRef,
+              buildMarker: customerContext.compiled.buildMarker,
+              legalEntityId: fixture.core.legalEntityId,
+              origin: fixture.origin,
+              principalId: fixture.core.manager.principalId,
+              publicKey: signingKeyPair.publicKey,
+              revision: approved.composition.revision,
+            });
+            const correlationId = yield* crypto.uuidV4();
+            const idempotencyKey = yield* crypto.uuidV4();
+            const ensureResult = yield* requireExecutedAction(
+              parkedProposalRefusal,
+              executeEnsureRetailCustomerProfileWithAuthorization(
+                payload,
+                Redacted.value(authorization.authorization),
+                correlationId,
+                {
+                  baseUrl: `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}`,
+                  compositionRevision: approved.composition.revision,
+                  idempotencyKey,
+                },
+              ).pipe(
+                Effect.tapError((error) =>
+                  Schema.is(OutsideRelayProblemSchema)(error)
+                    ? Effect.logInfo('Native Retail Ensure declared public failure', {
+                        code: error.code,
+                        status: error.status,
+                        title: error.title,
+                        type: error.type,
+                      })
+                    : Effect.logInfo('Native Retail Ensure failure', { declaredProblem: false }),
+                ),
+              ),
+            );
+            return { authorization, correlationId, idempotencyKey, result: ensureResult };
+          },
+        );
+        const created = yield* ensure();
+        expect(created.result.outcome).toBe('PROFILE_CREATED');
+        expect(created.result.state).toBe('ACTIVE');
+        expect(created.result.revision).toBe(1);
+        expect(created.result.profileRef.tenantId).toBe(fixture.core.tenantId);
+        const repeated = yield* ensure();
+        expect(repeated.result.outcome).toBe('PROFILE_ALREADY_EXISTS_ACTIVE');
+        expect(repeated.result.state).toBe('ACTIVE');
+        expect(repeated.result.profileRef).toEqual(created.result.profileRef);
+        expect(repeated.result.revision).toBe(created.result.revision);
+        expect(created.idempotencyKey).not.toBe(repeated.idempotencyKey);
+        expect(created.correlationId).not.toBe(repeated.correlationId);
+        expect(created.authorization.sourceJti).not.toBe(repeated.authorization.sourceJti);
+        const evidence = yield* fixture.core.evidence(database);
+        const invocations = evidence.invocations.filter(
+          (row) => row.actionKey === 'commerce.customer-context.ensure-retail-customer-profile',
+        );
+        expect(invocations).toHaveLength(2);
+        for (const call of [created, repeated]) {
+          const matches = invocations.filter((row) => row.correlationId === call.correlationId);
+          expect(matches).toHaveLength(1);
+          const [invocation] = matches;
+          if (invocation === undefined) {
+            return yield* new PackagedOwnerStartupError({ reason: 'Retail Ensure canonical invocation absent' });
+          }
+          expect(invocation.status).toBe('succeeded');
+          expect(invocation.principalId).toBe(fixture.core.manager.principalId);
+          expect(invocation.authBindingId).toBe(personalKey.authBindingId);
+          expect(invocation.authMethod).toBe('api_key');
+          expect(invocation.authContextRef).toBe(Redacted.value(personalAuthContextRef));
+          expect(invocation.legalEntityId).toBe(fixture.core.legalEntityId);
+          const audits = evidence.audits.filter(
+            (row) => row.actionInvocationId === invocation.actionInvocationId && row.eventType === 'action.executed',
+          );
+          expect(audits).toHaveLength(1);
+          for (const audit of audits) {
+            expect(audit.outcome).toBe('succeeded');
+            expect(audit.tenantId).toBe(fixture.core.tenantId);
+            expect(audit.principalId).toBe(fixture.core.manager.principalId);
+            expect(audit.principalId).not.toBe(serviceId);
+            expect(audit.authBindingId).toBe(personalKey.authBindingId);
+            expect(audit.authMethod).toBe('api_key');
+            expect(audit.authContextRef).toBe(Redacted.value(personalAuthContextRef));
+            expect(audit.legalEntityId).toBe(fixture.core.legalEntityId);
+          }
+          const lookups = evidence.accesses.filter(
+            (row) =>
+              row.actionInvocationId === invocation.actionInvocationId && row.outcomeCode === 'action_read_allowed',
+          );
+          expect(lookups).toHaveLength(2);
+          expect(
+            lookups.some(
+              (row) =>
+                row.targetResourceId === partyRef.resourceId &&
+                row.queryHash === `retail-profile-subject:${partyRef.resourceId}:${created.result.revision}`,
+            ),
+          ).toBe(true);
+          expect(
+            lookups.some(
+              (row) =>
+                row.targetResourceId === created.result.profileRef.resourceId &&
+                row.queryHash ===
+                  `retail-profile-current:${created.result.profileRef.resourceId}:${created.result.revision}`,
+            ),
+          ).toBe(true);
+          const exchange = yield* fixture.persistence.executor.query.gatewayRelayExchanges.findFirst({
+            where: { sourceJti: call.authorization.sourceJti },
+          });
+          expect(exchange).toBeDefined();
+        }
+        const events = evidence.events.filter(
+          (row) =>
+            row.eventType === 'commerce.customer-context.retail-customer-profile-created.v1' &&
+            row.subjectResourceId === created.result.profileRef.resourceId,
+        );
+        expect(events).toHaveLength(1);
+        const partyReads = evidence.accesses.filter(
+          (row) => row.servingModuleKey === PARTY_MODULE_KEY && row.outcomeCode === 'read_allowed',
+        );
+        const providerReads = partyReads.filter(
+          (row) => row.evidencePolicyKey === 'party.registry.api.party-detail.evidence.v1',
+        );
+        expect(partyReads).toHaveLength(2);
+        expect(providerReads).toHaveLength(2);
+        for (const read of partyReads) {
+          expect(read.principalId).toBe(fixture.core.manager.principalId);
+          expect(read.principalId).not.toBe(serviceId);
+          expect(read.authBindingId).toBe(personalKey.authBindingId);
+          expect(read.authMethod).toBe('api_key');
+          expect(read.authContextRef).toBe(Redacted.value(personalAuthContextRef));
+          expect(read.legalEntityId).toBe(fixture.core.legalEntityId);
+        }
+        yield* Effect.logInfo('Actual Retail Ensure persisted and independently read back by fresh Ensure', {
+          canonicalInvocationCount: invocations.length,
+          compositionRevision: approved.composition.revision,
+          originalActorPreserved: true,
+          profileCreatedThenAlreadyExists: true,
+          providerReadCount: providerReads.length,
+          sameProfileAndRevision: true,
+          sourceExchangeCount: 2,
+        });
+
+        const personalBindingActor: Parameters<typeof issueNativeApiKeyGatewayAuthorization>[0] = {
+          apiKey: personalKey.secret,
+          audience: 'commerce-customer-context',
+          authBindingId: personalKey.authBindingId,
+          authContextRef: personalAuthContextRef,
+          buildMarker: customerContext.compiled.buildMarker,
+          legalEntityId: fixture.core.legalEntityId,
+          origin: fixture.origin,
+          principalId: fixture.core.manager.principalId,
+          publicKey: signingKeyPair.publicKey,
+          revision: approved.composition.revision,
+        };
+        const activateBinding = Effect.fn('ServerOwnerRelayNative.activateRealRetailBinding')(
+          function* activateRealRetailBinding() {
+            const bindingActor = personalBindingActor;
+            const recordedEnsure = invocations.find((row) => row.correlationId === created.correlationId);
+            if (recordedEnsure === undefined) {
+              return yield* new PackagedOwnerStartupError({
+                reason: 'Recorded Ensure evidence absent before binding',
+              });
+            }
+            const bindingEvidenceRef = `core-action-invocation:${recordedEnsure.actionInvocationId}`;
+            const bindingCorrelation = yield* crypto.uuidV4();
+            const issueBindingProof = Effect.fn('ServerOwnerRelayNative.issueBindingProof')(
+              function* issueBindingProof() {
+                return yield* issueNativeApiKeyGatewayAuthorization(bindingActor);
+              },
+            );
+            const bindProof = yield* issueBindingProof();
+            const bound = yield* executeBindRetailPortalProfileWithAuthorization(
+              {
+                effectiveAt: DateTime.formatIso(yield* DateTime.now),
+                enrollmentEvidenceRef: bindingEvidenceRef,
+                expectedRevision: null,
+                expectedState: null,
+                principalRef: {
+                  moduleId: 'core.identity',
+                  resourceId: yield* Schema.decodeUnknownEffect(PrincipalIdSchema)(bindingActor.principalId),
+                  resourceType: 'core.identity.principal',
+                  tenantId: yield* Schema.decodeUnknownEffect(TenantIdSchema)(fixture.core.tenantId),
+                },
+                profileRef: created.result.profileRef,
+                reason: 'Bind current authenticated native Principal to its actual Retail profile',
+                sellingLegalEntityRef,
+              },
+              Redacted.value(bindProof.authorization),
+              bindingCorrelation,
+              {
+                baseUrl: `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}`,
+                compositionRevision: approved.composition.revision,
+                idempotencyKey: yield* crypto.uuidV4(),
+              },
+            ).pipe(
+              Effect.tapError((error) =>
+                Schema.is(OutsideRelayProblemSchema)(error)
+                  ? Effect.logInfo('Native binding declared public failure', {
+                      code: error.code,
+                      status: error.status,
+                      title: error.title,
+                      type: error.type,
+                    })
+                  : Effect.logInfo('Native binding failure', { declaredProblem: false }),
+              ),
+            );
+            expect(bound.outcome).toBe('BINDING_ACTIVATED');
+            expect(bound.state).toBe('ACTIVE');
+            expect(bound.revision).toBe(1);
+            expect(bound.authorizationOperation).toBe('grant');
+            // The owner transaction writes the binding and its portal access final together.
+            expect(bound.authorizationState).toBe('ACTIVE');
+            const probeJtis = new Set<string>();
+            const readBinding = Effect.fn('ServerOwnerRelayNative.readBindingWithFreshProof')(
+              function* readBindingWithFreshProof() {
+                const proof = yield* issueBindingProof();
+                expect(probeJtis.has(proof.sourceJti)).toBe(false);
+                probeJtis.add(proof.sourceJti);
+                const bindingResponse = yield* client.post(
+                  `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}/reads/retail-portal-profile-binding-read`,
                   {
                     body: yield* HttpBody.json({
+                      bindingRef: bound.bindingRef,
                       profileRef: created.result.profileRef,
-                      requiredPermission: 'retail.profile.read',
                     }),
                     headers: {
-                      authorization: Redacted.value(accessProof.authorization),
+                      authorization: Redacted.value(proof.authorization),
                       'x-correlation-id': yield* crypto.uuidV4(),
                       'x-ontos-composition-revision': approved.composition.revision,
                     },
                   },
                 );
-                const access = yield* accessResponse.json;
-                if (accessResponse.status !== 200 && Schema.is(OutsideRelayProblemSchema)(access)) {
-                  yield* Effect.logInfo('Native activated Retail access public failure', {
-                    code: access.code,
-                    status: access.status,
-                    title: access.title,
-                    type: access.type,
-                  });
-                }
-                expect(accessResponse.status).toBe(200);
-                expect(access).toMatchObject({
-                  authorizationFreshness: { status: 'CURRENT' },
-                  bindingRef: bound.bindingRef,
-                  bindingState: 'ACTIVE',
-                  decision: { allowed: true, outcome: 'ALLOWED' },
+                return { body: yield* bindingResponse.json, status: bindingResponse.status };
+              },
+            );
+            const activeBindingProjection = Schema.Struct({
+              _tag: Schema.Literal('BINDING_AVAILABLE'),
+              authorizationFreshness: Schema.Struct({ status: Schema.Literal('CURRENT') }),
+              binding: Schema.Struct({
+                authorizationState: Schema.Literal('ACTIVE'),
+                bindingRef: Schema.Struct({ resourceId: Schema.Literal(bound.bindingRef.resourceId) }),
+                enrollmentEvidenceRef: Schema.Literal(bindingEvidenceRef),
+                principalRef: Schema.Struct({
+                  resourceId: Schema.Literal(bindingActor.principalId),
+                  tenantId: Schema.Literal(fixture.core.tenantId),
+                }),
+                profileRef: Schema.Struct({
+                  resourceId: Schema.Literal(created.result.profileRef.resourceId),
+                  tenantId: Schema.Literal(fixture.core.tenantId),
+                }),
+                sellingLegalEntityRef: Schema.Struct({ resourceId: Schema.Literal(fixture.core.legalEntityId) }),
+                state: Schema.Literal('ACTIVE'),
+              }),
+              completeness: Schema.Literal('FULL'),
+              grantedPermissions: Schema.Array(Schema.String),
+              permissionsFreshness: Schema.Struct({ status: Schema.Literal('CURRENT') }),
+            });
+            const bindingRead = yield* readBinding();
+            if (bindingRead.status !== 200 && Schema.is(OutsideRelayProblemSchema)(bindingRead.body)) {
+              yield* Effect.logInfo('Native binding read public failure', {
+                code: bindingRead.body.code,
+                status: bindingRead.body.status,
+                title: bindingRead.body.title,
+                type: bindingRead.body.type,
+              });
+            }
+            expect(bindingRead.status).toBe(200);
+            const activeBinding = yield* Schema.decodeUnknownEffect(activeBindingProjection)(bindingRead.body);
+            expect(activeBinding.grantedPermissions).toContain('retail.profile.read');
+            const accessProof = yield* issueBindingProof();
+            expect(probeJtis.has(accessProof.sourceJti)).toBe(false);
+            probeJtis.add(accessProof.sourceJti);
+            const accessResponse = yield* client.post(
+              `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}/reads/retail-access-decision`,
+              {
+                body: yield* HttpBody.json({
                   profileRef: created.result.profileRef,
                   requiredPermission: 'retail.profile.read',
-                });
-                const bindingEvidence = yield* fixture.core.evidence(database);
-                const bindingInvocations = bindingEvidence.invocations.filter(
-                  (row) =>
-                    row.actionKey === 'commerce.customer-context.bind-retail-portal-profile' &&
-                    row.correlationId === bindingCorrelation,
-                );
-                expect(bindingInvocations).toHaveLength(1);
-                const [bindingInvocation] = bindingInvocations;
-                if (bindingInvocation === undefined) {
-                  return yield* new PackagedOwnerStartupError({ reason: 'Actual binding canonical invocation absent' });
-                }
-                expect(bindingInvocation.status).toBe('succeeded');
-                expect(bindingInvocation.principalId).toBe(bindingActor.principalId);
-                expect(bindingInvocation.authBindingId).toBe(bindingActor.authBindingId);
-                expect(bindingInvocation.authMethod).toBe('api_key');
-                expect(bindingInvocation.authContextRef).toBe(Redacted.value(bindingActor.authContextRef));
-                expect(bindingInvocation.legalEntityId).toBe(fixture.core.legalEntityId);
-                const bindingAudits = bindingEvidence.audits.filter(
-                  (row) =>
-                    row.actionInvocationId === bindingInvocation.actionInvocationId &&
-                    row.eventType === 'action.executed',
-                );
-                expect(bindingAudits).toHaveLength(1);
-                for (const audit of bindingAudits) {
-                  expect(audit.outcome).toBe('succeeded');
-                  expect(audit.principalId).toBe(bindingActor.principalId);
-                  expect(audit.authBindingId).toBe(bindingActor.authBindingId);
-                  expect(audit.authMethod).toBe('api_key');
-                  expect(audit.authContextRef).toBe(Redacted.value(bindingActor.authContextRef));
-                  expect(audit.legalEntityId).toBe(fixture.core.legalEntityId);
-                }
-                const activationTopic = 'commerce.customer-context.retail-portal-profile-binding-activated.v1';
-                const activationEvents = bindingEvidence.events.filter(
-                  (row) => row.eventType === activationTopic && row.subjectResourceId === bound.bindingRef.resourceId,
-                );
-                expect(activationEvents).toHaveLength(1);
-                const [activationEvent] = activationEvents;
-                if (activationEvent === undefined) {
-                  return yield* new PackagedOwnerStartupError({ reason: 'Binding activation event absent' });
-                }
-                expect(
-                  bindingEvidence.outbox.filter(
-                    (row) => row.topic === activationTopic && row.domainEventId === activationEvent.domainEventId,
-                  ),
-                ).toHaveLength(1);
-                yield* Effect.logInfo('Actual Retail binding activated in its owner transaction', {
-                  authorizationCurrent: true,
-                  bindingFull: true,
-                  compositionRevision: approved.composition.revision,
-                  originalActorPreserved: true,
-                  permissionAccessAllowed: true,
-                });
-                return yield* Effect.void;
+                }),
+                headers: {
+                  authorization: Redacted.value(accessProof.authorization),
+                  'x-correlation-id': yield* crypto.uuidV4(),
+                  'x-ontos-composition-revision': approved.composition.revision,
+                },
               },
             );
-            yield* activateBinding();
-            // #1287: use the actual mounted Read and its default factory with owner-complete
-            // zero assignments with installed PGC; the branch must not acquire its issuer or call it.
-            const exerciseCompleteZeroPriceGroup = Effect.fn('ServerOwnerRelayNative.completeZeroPriceGroup')(
-              function* completeZeroPriceGroup() {
-                expect(
-                  approved.composition.modules.some((member) => member.deployment.appId === 'price-group-catalog'),
-                ).toBe(true);
-                const proof = yield* issueNativeApiKeyGatewayAuthorization({
-                  apiKey: personalKey.secret,
-                  audience: 'commerce-customer-context',
-                  authBindingId: personalKey.authBindingId,
-                  authContextRef: personalAuthContextRef,
-                  buildMarker: customerContext.compiled.buildMarker,
-                  legalEntityId: fixture.core.legalEntityId,
-                  origin: fixture.origin,
-                  principalId: fixture.core.manager.principalId,
-                  publicKey: signingKeyPair.publicKey,
-                  revision: approved.composition.revision,
-                });
-                const requestCorrelation = yield* crypto.uuidV4();
-                const beforePriceGroupRead = yield* fixture.core.evidence(database);
-                const previousAccesses = new Set(beforePriceGroupRead.accesses.map((row) => row.dataAccessEventId));
-                const resolved = yield* executeCustomerPriceGroupResolutionWithAuthorization(
-                  {
-                    authorizationSubject: { kind: 'RETAIL' },
-                    effectiveAt: DateTime.formatIso(yield* DateTime.now),
-                    profile: { ...created.result.profileRef, kind: 'RETAIL' },
-                  },
-                  Redacted.value(proof.authorization),
-                  requestCorrelation,
-                  {
-                    baseUrl: `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}`,
-                    compositionRevision: approved.composition.revision,
-                  },
-                );
-                expect(Schema.is(Schema.Struct({ _tag: Schema.Literal('NONE') }))(resolved.resolution)).toBe(true);
-                expect(resolved.profile).toEqual({ ...created.result.profileRef, kind: 'RETAIL' });
-                expect(resolved.currentnessEvidence.verificationMode).toBe('OWNER_CURRENT_SET_REVALIDATED');
-                expect(resolved.completenessEvidence.scope).toEqual({
-                  kind: 'EXACT_PREDICATE',
-                  predicateRef: resolved.currentnessEvidence.predicateRef,
-                });
-                expect(resolved.completenessEvidence.ownerRevision).toBe(resolved.currentnessEvidence.ownerRevision);
-                expect(resolved.verificationReceipt.ownerModuleId).toBe('commerce.customer-context');
-                expect(resolved.verificationReceipt.generation).toBe(resolved.currentnessEvidence.generation);
-                const exchange = yield* fixture.persistence.executor.query.gatewayRelayExchanges.findFirst({
-                  where: { sourceJti: proof.sourceJti },
-                });
-                expect(exchange).toBeUndefined();
-                const readEvidence = yield* fixture.core.evidence(database);
-                const allowed = readEvidence.accesses.filter(
-                  (row) =>
-                    !previousAccesses.has(row.dataAccessEventId) &&
-                    row.evidencePolicyKey ===
-                      'commerce.customer-context.api.customer-price-group-resolution.evidence.v1' &&
-                    row.outcomeCode === 'read_allowed',
-                );
-                expect(allowed).toHaveLength(1);
-                expect(allowed[0]?.principalId).toBe(fixture.core.manager.principalId);
-                expect(allowed[0]?.authBindingId).toBe(personalKey.authBindingId);
-                expect(allowed[0]?.servingModuleKey).toBe('commerce.customer-context');
-                expect(allowed[0]?.legalEntityId).toBe(fixture.core.legalEntityId);
-                return yield* Effect.logInfo('Native CCC complete-zero PriceGroup Read', {
+            const access = yield* accessResponse.json;
+            if (accessResponse.status !== 200 && Schema.is(OutsideRelayProblemSchema)(access)) {
+              yield* Effect.logInfo('Native activated Retail access public failure', {
+                code: access.code,
+                status: access.status,
+                title: access.title,
+                type: access.type,
+              });
+            }
+            expect(accessResponse.status).toBe(200);
+            expect(access).toMatchObject({
+              authorizationFreshness: { status: 'CURRENT' },
+              bindingRef: bound.bindingRef,
+              bindingState: 'ACTIVE',
+              decision: { allowed: true, outcome: 'ALLOWED' },
+              profileRef: created.result.profileRef,
+              requiredPermission: 'retail.profile.read',
+            });
+            const bindingEvidence = yield* fixture.core.evidence(database);
+            const bindingInvocations = bindingEvidence.invocations.filter(
+              (row) =>
+                row.actionKey === 'commerce.customer-context.bind-retail-portal-profile' &&
+                row.correlationId === bindingCorrelation,
+            );
+            expect(bindingInvocations).toHaveLength(1);
+            const [bindingInvocation] = bindingInvocations;
+            if (bindingInvocation === undefined) {
+              return yield* new PackagedOwnerStartupError({
+                reason: 'Actual binding canonical invocation absent',
+              });
+            }
+            expect(bindingInvocation.status).toBe('succeeded');
+            expect(bindingInvocation.principalId).toBe(bindingActor.principalId);
+            expect(bindingInvocation.authBindingId).toBe(bindingActor.authBindingId);
+            expect(bindingInvocation.authMethod).toBe('api_key');
+            expect(bindingInvocation.authContextRef).toBe(Redacted.value(bindingActor.authContextRef));
+            expect(bindingInvocation.legalEntityId).toBe(fixture.core.legalEntityId);
+            const bindingAudits = bindingEvidence.audits.filter(
+              (row) =>
+                row.actionInvocationId === bindingInvocation.actionInvocationId && row.eventType === 'action.executed',
+            );
+            expect(bindingAudits).toHaveLength(1);
+            for (const audit of bindingAudits) {
+              expect(audit.outcome).toBe('succeeded');
+              expect(audit.principalId).toBe(bindingActor.principalId);
+              expect(audit.authBindingId).toBe(bindingActor.authBindingId);
+              expect(audit.authMethod).toBe('api_key');
+              expect(audit.authContextRef).toBe(Redacted.value(bindingActor.authContextRef));
+              expect(audit.legalEntityId).toBe(fixture.core.legalEntityId);
+            }
+            const activationTopic = 'commerce.customer-context.retail-portal-profile-binding-activated.v1';
+            const activationEvents = bindingEvidence.events.filter(
+              (row) => row.eventType === activationTopic && row.subjectResourceId === bound.bindingRef.resourceId,
+            );
+            expect(activationEvents).toHaveLength(1);
+            const [activationEvent] = activationEvents;
+            if (activationEvent === undefined) {
+              return yield* new PackagedOwnerStartupError({ reason: 'Binding activation event absent' });
+            }
+            expect(
+              bindingEvidence.outbox.filter(
+                (row) => row.topic === activationTopic && row.domainEventId === activationEvent.domainEventId,
+              ),
+            ).toHaveLength(1);
+            yield* Effect.logInfo('Actual Retail binding activated in its owner transaction', {
+              authorizationCurrent: true,
+              bindingFull: true,
+              compositionRevision: approved.composition.revision,
+              originalActorPreserved: true,
+              permissionAccessAllowed: true,
+            });
+            return yield* Effect.void;
+          },
+        );
+        yield* activateBinding();
+        // #1287: use the actual mounted Read and its default factory with owner-complete
+        // zero assignments with installed PGC; the branch must not acquire its issuer or call it.
+        const exerciseCompleteZeroPriceGroup = Effect.fn('ServerOwnerRelayNative.completeZeroPriceGroup')(
+          function* completeZeroPriceGroup() {
+            expect(
+              approved.composition.modules.some((member) => member.deployment.appId === 'price-group-catalog'),
+            ).toBe(true);
+            const proof = yield* issueNativeApiKeyGatewayAuthorization({
+              apiKey: personalKey.secret,
+              audience: 'commerce-customer-context',
+              authBindingId: personalKey.authBindingId,
+              authContextRef: personalAuthContextRef,
+              buildMarker: customerContext.compiled.buildMarker,
+              legalEntityId: fixture.core.legalEntityId,
+              origin: fixture.origin,
+              principalId: fixture.core.manager.principalId,
+              publicKey: signingKeyPair.publicKey,
+              revision: approved.composition.revision,
+            });
+            const requestCorrelation = yield* crypto.uuidV4();
+            const beforePriceGroupRead = yield* fixture.core.evidence(database);
+            const previousAccesses = new Set(beforePriceGroupRead.accesses.map((row) => row.dataAccessEventId));
+            const resolved = yield* executeCustomerPriceGroupResolutionWithAuthorization(
+              {
+                authorizationSubject: { kind: 'RETAIL' },
+                effectiveAt: DateTime.formatIso(yield* DateTime.now),
+                profile: { ...created.result.profileRef, kind: 'RETAIL' },
+              },
+              Redacted.value(proof.authorization),
+              requestCorrelation,
+              {
+                baseUrl: `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}`,
+                compositionRevision: approved.composition.revision,
+              },
+            );
+            expect(Schema.is(Schema.Struct({ _tag: Schema.Literal('NONE') }))(resolved.resolution)).toBe(true);
+            expect(resolved.profile).toEqual({ ...created.result.profileRef, kind: 'RETAIL' });
+            expect(resolved.currentnessEvidence.verificationMode).toBe('OWNER_CURRENT_SET_REVALIDATED');
+            expect(resolved.completenessEvidence.scope).toEqual({
+              kind: 'EXACT_PREDICATE',
+              predicateRef: resolved.currentnessEvidence.predicateRef,
+            });
+            expect(resolved.completenessEvidence.ownerRevision).toBe(resolved.currentnessEvidence.ownerRevision);
+            expect(resolved.verificationReceipt.ownerModuleId).toBe('commerce.customer-context');
+            expect(resolved.verificationReceipt.generation).toBe(resolved.currentnessEvidence.generation);
+            const exchange = yield* fixture.persistence.executor.query.gatewayRelayExchanges.findFirst({
+              where: { sourceJti: proof.sourceJti },
+            });
+            expect(exchange).toBeUndefined();
+            const readEvidence = yield* fixture.core.evidence(database);
+            const allowed = readEvidence.accesses.filter(
+              (row) =>
+                !previousAccesses.has(row.dataAccessEventId) &&
+                row.evidencePolicyKey === 'commerce.customer-context.api.customer-price-group-resolution.evidence.v1' &&
+                row.outcomeCode === 'read_allowed',
+            );
+            expect(allowed).toHaveLength(1);
+            expect(allowed[0]?.principalId).toBe(fixture.core.manager.principalId);
+            expect(allowed[0]?.authBindingId).toBe(personalKey.authBindingId);
+            expect(allowed[0]?.servingModuleKey).toBe('commerce.customer-context');
+            expect(allowed[0]?.legalEntityId).toBe(fixture.core.legalEntityId);
+            return yield* Effect.logInfo('Native CCC complete-zero PriceGroup Read', {
+              compositionRevision: approved.composition.revision,
+              noneFromOwnerCompleteCurrentSet: true,
+              originalActorPreserved: true,
+              pgcCompositionMembership: 'INSTALLED_NO_TARGET_CALL_REQUIRED',
+              sourceRelayExchangeAbsent: true,
+            });
+          },
+        );
+        yield* exerciseCompleteZeroPriceGroup();
+        const exerciseSavedAddresses = Effect.fn('ServerOwnerRelayNative.exerciseActualSavedAddresses')(
+          function* exerciseActualSavedAddresses() {
+            const issuePostalProof = Effect.fn('ServerOwnerRelayNative.issuePostalProof')(function* issuePostalProof(
+              audience: 'commerce-customer-context' | 'party-registry',
+              buildMarker: string,
+            ) {
+              return yield* issueNativeApiKeyGatewayAuthorization({
+                apiKey: personalKey.secret,
+                audience,
+                authBindingId: personalKey.authBindingId,
+                authContextRef: personalAuthContextRef,
+                buildMarker,
+                legalEntityId: fixture.core.legalEntityId,
+                origin: fixture.origin,
+                principalId: fixture.core.manager.principalId,
+                publicKey: signingKeyPair.publicKey,
+                revision: approved.composition.revision,
+              });
+            });
+            // The manager adds the Party contact point while it holds that capability, and the saved
+            // addresses below rely only on reading it once the capability is gone.
+            yield* contactPointAdd.grant();
+            const contactInput: Parameters<typeof addContactPointWithAuthorization>[0] = {
+              contactPoint: {
+                address: {
+                  addressLine1: 'Native postal fixture 1',
+                  city: 'Praha',
+                  countryCode: 'CZ',
+                  postalCode: '11000',
+                },
+                purposes: [
+                  { preferred: false, purpose: 'BILLING' },
+                  { preferred: false, purpose: 'DELIVERY' },
+                ],
+                type: 'ADDRESS',
+              },
+              partyRef,
+              privacyClassification: 'BUSINESS_SENSITIVE',
+              provenance: { authoritative: false, method: 'MANUAL_CONFIRMATION', source: 'USER_ASSERTION' },
+              validFrom: DateTime.makeUnsafe('2020-01-01T00:00:00.000Z'),
+            };
+            const addContact = Effect.fn('ServerOwnerRelayNative.addContactWithFreshProof')(
+              function* addContactWithFreshProof(correlationId: string) {
+                const proof = yield* issuePostalProof('party-registry', party.compiled.buildMarker);
+                return yield* addContactPointWithAuthorization(contactInput, Redacted.value(proof.authorization), {
+                  baseUrl: `${party.origin}${party.apiPrefix}`,
                   compositionRevision: approved.composition.revision,
-                  noneFromOwnerCompleteCurrentSet: true,
-                  originalActorPreserved: true,
-                  pgcCompositionMembership: 'INSTALLED_NO_TARGET_CALL_REQUIRED',
-                  sourceRelayExchangeAbsent: true,
+                  correlationId,
+                  idempotencyKey: yield* crypto.uuidV4(),
                 });
               },
             );
-            yield* exerciseCompleteZeroPriceGroup();
-            const exerciseSavedAddresses = Effect.fn('ServerOwnerRelayNative.exerciseActualSavedAddresses')(
-              function* exerciseActualSavedAddresses() {
-                const issuePostalProof = Effect.fn('ServerOwnerRelayNative.issuePostalProof')(
-                  function* issuePostalProof(
-                    audience: 'commerce-customer-context' | 'party-registry',
-                    buildMarker: string,
-                  ) {
-                    return yield* issueNativeApiKeyGatewayAuthorization({
-                      apiKey: personalKey.secret,
-                      audience,
-                      authBindingId: personalKey.authBindingId,
-                      authContextRef: personalAuthContextRef,
-                      buildMarker,
-                      legalEntityId: fixture.core.legalEntityId,
-                      origin: fixture.origin,
-                      principalId: fixture.core.manager.principalId,
-                      publicKey: signingKeyPair.publicKey,
-                      revision: approved.composition.revision,
-                    });
-                  },
-                );
-                // The manager adds the Party contact point while it holds that capability, and the saved
-                // addresses below rely only on reading it once the capability is gone.
-                yield* contactPointAdd.grant();
-                const contactInput: Parameters<typeof addContactPointWithAuthorization>[0] = {
-                  contactPoint: {
-                    address: {
-                      addressLine1: 'Native postal fixture 1',
-                      city: 'Praha',
-                      countryCode: 'CZ',
-                      postalCode: '11000',
-                    },
-                    purposes: [
-                      { preferred: false, purpose: 'BILLING' },
-                      { preferred: false, purpose: 'DELIVERY' },
-                    ],
-                    type: 'ADDRESS',
-                  },
-                  partyRef,
-                  privacyClassification: 'BUSINESS_SENSITIVE',
-                  provenance: { authoritative: false, method: 'MANUAL_CONFIRMATION', source: 'USER_ASSERTION' },
-                  validFrom: DateTime.makeUnsafe('2020-01-01T00:00:00.000Z'),
-                };
-                const addContact = Effect.fn('ServerOwnerRelayNative.addContactWithFreshProof')(
-                  function* addContactWithFreshProof(correlationId: string) {
-                    const proof = yield* issuePostalProof('party-registry', party.compiled.buildMarker);
-                    return yield* addContactPointWithAuthorization(contactInput, Redacted.value(proof.authorization), {
-                      baseUrl: `${party.origin}${party.apiPrefix}`,
-                      compositionRevision: approved.composition.revision,
-                      correlationId,
-                      idempotencyKey: yield* crypto.uuidV4(),
-                    });
-                  },
-                );
-                const contactCorrelation = yield* crypto.uuidV4();
-                const contact = yield* addContact(contactCorrelation);
-                expect(contact.partyRef).toEqual(partyRef);
-                expect(contact.contactPointRef.tenantId).toBe(fixture.core.tenantId);
-                expect(contact.revision).toBeGreaterThan(0);
-                yield* contactPointAdd.revoke();
-                const refusedContact = yield* Effect.flip(addContact(yield* crypto.uuidV4()));
-                expect(Schema.is(Schema.Struct({ status: Schema.Literal(403) }))(refusedContact)).toBe(true);
-                const postalBefore = yield* fixture.core.evidence(database);
-                const priorPartyReads = new Set(
-                  postalBefore.accesses
-                    .filter((row) => row.servingModuleKey === PARTY_MODULE_KEY)
-                    .map((row) => row.dataAccessEventId),
-                );
-                const profileSelector: Parameters<typeof executeAddSavedAddressWithAuthorization>[0]['profile'] = {
-                  kind: 'RETAIL',
-                  profileRef: created.result.profileRef,
-                };
-                const partyOrigin: Parameters<typeof executeAddSavedAddressWithAuthorization>[0]['origin'] = {
-                  contactPointRef: contact.contactPointRef,
-                  kind: 'PARTY_BACKED',
-                  partyRef,
-                  sourceRevision: contact.revision,
-                };
-                const addAddress = Effect.fn('ServerOwnerRelayNative.addAddressWithFreshProof')(
-                  function* addAddressWithFreshProof(
-                    addressPayload: Parameters<typeof executeAddSavedAddressWithAuthorization>[0],
-                  ) {
-                    const proof = yield* issuePostalProof(
-                      'commerce-customer-context',
-                      customerContext.compiled.buildMarker,
-                    );
-                    const requestCorrelation = yield* crypto.uuidV4();
-                    const addressResult = yield* requireExecutedAction(
-                      parkedProposalRefusal,
-                      executeAddSavedAddressWithAuthorization(
-                        addressPayload,
-                        Redacted.value(proof.authorization),
-                        requestCorrelation,
-                        {
-                          baseUrl: `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}`,
-                          compositionRevision: approved.composition.revision,
-                          idempotencyKey: yield* crypto.uuidV4(),
-                        },
-                      ).pipe(Effect.tapError(observePostalAddFailure)),
-                    );
-                    return { addressResult, proof, requestCorrelation };
-                  },
-                );
-                const partyAddress = yield* addAddress({
-                  label: 'Native Party-backed address',
-                  origin: partyOrigin,
-                  profile: profileSelector,
-                  purposes: ['BILLING', 'DELIVERY'],
-                  reason: 'Save actual Party-produced postal source',
-                });
-                expect(partyAddress.addressResult.outcome).toBe('ADDED');
-                expect(partyAddress.addressResult.address.revision).toBe(1);
-                expect(partyAddress.addressResult.address.origin).toEqual(partyOrigin);
-                const updateProof = yield* issuePostalProof(
+            const contactCorrelation = yield* crypto.uuidV4();
+            const contact = yield* addContact(contactCorrelation);
+            expect(contact.partyRef).toEqual(partyRef);
+            expect(contact.contactPointRef.tenantId).toBe(fixture.core.tenantId);
+            expect(contact.revision).toBeGreaterThan(0);
+            yield* contactPointAdd.revoke();
+            const refusedContact = yield* Effect.flip(addContact(yield* crypto.uuidV4()));
+            expect(Schema.is(Schema.Struct({ status: Schema.Literal(403) }))(refusedContact)).toBe(true);
+            const postalBefore = yield* fixture.core.evidence(database);
+            const priorPartyReads = new Set(
+              postalBefore.accesses
+                .filter((row) => row.servingModuleKey === PARTY_MODULE_KEY)
+                .map((row) => row.dataAccessEventId),
+            );
+            const profileSelector: Parameters<typeof executeAddSavedAddressWithAuthorization>[0]['profile'] = {
+              kind: 'RETAIL',
+              profileRef: created.result.profileRef,
+            };
+            const partyOrigin: Parameters<typeof executeAddSavedAddressWithAuthorization>[0]['origin'] = {
+              contactPointRef: contact.contactPointRef,
+              kind: 'PARTY_BACKED',
+              partyRef,
+              sourceRevision: contact.revision,
+            };
+            const addAddress = Effect.fn('ServerOwnerRelayNative.addAddressWithFreshProof')(
+              function* addAddressWithFreshProof(
+                addressPayload: Parameters<typeof executeAddSavedAddressWithAuthorization>[0],
+              ) {
+                const proof = yield* issuePostalProof(
                   'commerce-customer-context',
                   customerContext.compiled.buildMarker,
                 );
-                const updateCorrelation = yield* crypto.uuidV4();
-                const updatedAddress = yield* requireExecutedAction(
+                const requestCorrelation = yield* crypto.uuidV4();
+                const addressResult = yield* requireExecutedAction(
                   parkedProposalRefusal,
-                  executeUpdateSavedAddressWithAuthorization(
-                    {
-                      expectedRevision: partyAddress.addressResult.address.revision,
-                      label: 'Native Party-backed address revalidated',
-                      origin: partyOrigin,
-                      profile: profileSelector,
-                      reason: 'Revalidate the complete actual Party origin',
-                      savedAddressRef: partyAddress.addressResult.address.savedAddressRef,
-                    },
-                    Redacted.value(updateProof.authorization),
-                    updateCorrelation,
+                  executeAddSavedAddressWithAuthorization(
+                    addressPayload,
+                    Redacted.value(proof.authorization),
+                    requestCorrelation,
                     {
                       baseUrl: `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}`,
                       compositionRevision: approved.composition.revision,
                       idempotencyKey: yield* crypto.uuidV4(),
                     },
-                  ).pipe(
-                    Effect.tapError((error) =>
-                      Schema.is(OutsideRelayProblemSchema)(error)
-                        ? Effect.logInfo('Native saved-address Update public failure', {
-                            code: error.code,
-                            status: error.status,
-                            title: error.title,
-                            type: error.type,
-                          })
-                        : Effect.logInfo('Native saved-address Update failure', { declaredProblem: false }),
-                    ),
-                  ),
+                  ).pipe(Effect.tapError(observePostalAddFailure)),
                 );
-                expect(updatedAddress.outcome).toBe('UPDATED');
-                expect(updatedAddress.address.revision).toBe(2);
-                expect(updatedAddress.address.savedAddressRef).toEqual(
-                  partyAddress.addressResult.address.savedAddressRef,
-                );
-                expect(updatedAddress.address.origin).toEqual(partyOrigin);
-                const listAddresses = Effect.fn('ServerOwnerRelayNative.listAddressesWithFreshProof')(
-                  function* listAddressesWithFreshProof() {
-                    const proof = yield* issuePostalProof(
-                      'commerce-customer-context',
-                      customerContext.compiled.buildMarker,
-                    );
-                    const listResponse = yield* client.post(
-                      `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}/reads/saved-address-list`,
-                      {
-                        body: yield* HttpBody.json({ profile: profileSelector }),
-                        headers: {
-                          authorization: Redacted.value(proof.authorization),
-                          'x-correlation-id': yield* crypto.uuidV4(),
-                          'x-ontos-composition-revision': approved.composition.revision,
-                        },
-                      },
-                    );
-                    const listed = yield* listResponse.json;
-                    if (listResponse.status !== 200 && Schema.is(OutsideRelayProblemSchema)(listed)) {
-                      yield* Effect.logInfo('Native saved-address List public failure', {
-                        code: listed.code,
-                        status: listed.status,
-                        title: listed.title,
-                        type: listed.type,
-                      });
-                    }
-                    expect(listResponse.status).toBe(200);
-                    return { listed, proof };
-                  },
-                );
-                const partyList = yield* listAddresses();
-                expect(partyList.listed).toMatchObject({ addresses: expect.arrayContaining([updatedAddress.address]) });
-                const postalValidated = yield* fixture.core.evidence(database);
-                const postalProviderReads = postalValidated.accesses.filter(
-                  (row) =>
-                    row.servingModuleKey === PARTY_MODULE_KEY &&
-                    !priorPartyReads.has(row.dataAccessEventId) &&
-                    row.outcomeCode === 'read_allowed',
-                );
-                expect(postalProviderReads).toHaveLength(2);
-                for (const postalRead of postalProviderReads) {
-                  expect(postalRead.principalId).toBe(fixture.core.manager.principalId);
-                  expect(postalRead.principalId).not.toBe(serviceId);
-                  expect(postalRead.authBindingId).toBe(personalKey.authBindingId);
-                  expect(postalRead.authMethod).toBe('api_key');
-                  expect(postalRead.authContextRef).toBe(Redacted.value(personalAuthContextRef));
-                  expect(postalRead.legalEntityId).toBe(fixture.core.legalEntityId);
-                }
-                for (const proof of [partyAddress.proof, updateProof]) {
-                  const claimed = yield* fixture.persistence.executor.query.gatewayRelayExchanges.findFirst({
-                    where: { sourceJti: proof.sourceJti },
-                  });
-                  expect(claimed).toBeDefined();
-                }
-                yield* exerciseFactoryOnlyPostalRejection({
-                  compositionRevision: approved.composition.revision,
-                  compositionUrl,
-                  customerContext: enrolledCustomerContext,
-                  database,
-                  fixture,
-                  gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
-                  issueProof: () =>
-                    issuePostalProof('commerce-customer-context', enrolledCustomerContext.compiled.buildMarker),
-                  personalAuthBindingId: personalKey.authBindingId,
-                  personalAuthContextRef,
-                  relaySource: { apiKey: issued.secret, shellBaseUrl: `${enrolledShell.origin}/shell-super-app-api` },
-                  savedAddress: updatedAddress.address,
-                });
-                const beforePartyDown = yield* fixture.core.evidence(database);
-                expect(yield* party.child.isRunning).toBe(true);
-                yield* party.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
-                expect(yield* party.child.isRunning).toBe(false);
-                const partyTransport = yield* Effect.exit(client.get(`${party.origin}${ONTOS_MODULE_CONTRACT_PATH}`));
-                expect(Exit.isFailure(partyTransport)).toBe(true);
-                const commerceOrigin: Parameters<typeof executeAddSavedAddressWithAuthorization>[0]['origin'] = {
-                  kind: 'COMMERCE_ONLY',
-                  postalAddress: {
-                    addressLine1: 'Commerce fixture 2',
-                    city: 'Praha',
-                    countryCode: 'CZ',
-                    postalCode: '11000',
-                  },
-                };
-                const commerceAddress = yield* addAddress({
-                  label: 'Native Commerce-only address',
-                  origin: commerceOrigin,
-                  profile: profileSelector,
-                  purposes: ['BILLING', 'DELIVERY'],
-                  reason: 'Persist owner postal data while actual Party receiver is down',
-                });
-                expect(commerceAddress.addressResult.outcome).toBe('ADDED');
-                expect(commerceAddress.addressResult.address.revision).toBe(1);
-                expect(commerceAddress.addressResult.address.origin).toEqual(commerceOrigin);
-                const commerceList = yield* listAddresses();
-                expect(commerceList.listed).toMatchObject({
-                  addresses: expect.arrayContaining([updatedAddress.address, commerceAddress.addressResult.address]),
-                });
-                for (const proof of [commerceAddress.proof, commerceList.proof]) {
-                  const claimed = yield* fixture.persistence.executor.query.gatewayRelayExchanges.findFirst({
-                    where: { sourceJti: proof.sourceJti },
-                  });
-                  expect(claimed).toBeUndefined();
-                }
-                const postalAfter = yield* fixture.core.evidence(database);
-                expect(
-                  postalAfter.accesses
-                    .filter((row) => row.servingModuleKey === PARTY_MODULE_KEY)
-                    .map((row) => row.dataAccessEventId),
-                ).toEqual(
-                  beforePartyDown.accesses
-                    .filter((row) => row.servingModuleKey === PARTY_MODULE_KEY)
-                    .map((row) => row.dataAccessEventId),
-                );
-                for (const operation of [
-                  { actionKey: 'party.registry.add-contact-point', correlation: contactCorrelation },
-                  {
-                    actionKey: 'commerce.customer-context.add-saved-address',
-                    correlation: partyAddress.requestCorrelation,
-                  },
-                  { actionKey: 'commerce.customer-context.update-saved-address', correlation: updateCorrelation },
-                  {
-                    actionKey: 'commerce.customer-context.add-saved-address',
-                    correlation: commerceAddress.requestCorrelation,
-                  },
-                ]) {
-                  const actions = postalAfter.invocations.filter(
-                    (row) => row.actionKey === operation.actionKey && row.correlationId === operation.correlation,
-                  );
-                  expect(actions).toHaveLength(1);
-                  const [postalInvocation] = actions;
-                  if (postalInvocation === undefined) {
-                    return yield* new PackagedOwnerStartupError({ reason: 'Postal canonical invocation absent' });
-                  }
-                  expect(postalInvocation.status).toBe('succeeded');
-                  expect(postalInvocation.principalId).toBe(fixture.core.manager.principalId);
-                  expect(postalInvocation.authBindingId).toBe(personalKey.authBindingId);
-                  expect(postalInvocation.authMethod).toBe('api_key');
-                  expect(postalInvocation.authContextRef).toBe(Redacted.value(personalAuthContextRef));
-                  expect(postalInvocation.legalEntityId).toBe(fixture.core.legalEntityId);
-                  const executed = postalAfter.audits.filter(
-                    (row) =>
-                      row.actionInvocationId === postalInvocation.actionInvocationId &&
-                      row.eventType === 'action.executed',
-                  );
-                  expect(executed).toHaveLength(1);
-                  for (const audit of executed) {
-                    expect(audit.outcome).toBe('succeeded');
-                    expect(audit.principalId).toBe(fixture.core.manager.principalId);
-                    expect(audit.authBindingId).toBe(personalKey.authBindingId);
-                    expect(audit.authMethod).toBe('api_key');
-                    expect(audit.authContextRef).toBe(Redacted.value(personalAuthContextRef));
-                    expect(audit.legalEntityId).toBe(fixture.core.legalEntityId);
-                  }
-                }
-                yield* Effect.logInfo('Actual saved-address Party-backed and Commerce-only branches verified', {
-                  commerceOnlyPartyDown: true,
-                  commerceOnlySourceExchangeAbsent: true,
-                  currentRevision: approved.composition.revision,
-                  exactSavedReferencePreserved: true,
-                  originalActorPreserved: true,
-                  partyBackedProviderReads: postalProviderReads.length,
-                  savedAddressAddAndUpdateRevisions: [1, 2],
-                  savedListMatches: true,
-                });
-                return yield* Effect.void;
+                return { addressResult, proof, requestCorrelation };
               },
             );
-            yield* exerciseSavedAddresses();
-
-            yield* grantNativeCatalogModuleAccess(fixture.core, 'commerce.market-catalog');
-            yield* exerciseMarketBootstrap({
+            const partyAddress = yield* addAddress({
+              label: 'Native Party-backed address',
+              origin: partyOrigin,
+              profile: profileSelector,
+              purposes: ['BILLING', 'DELIVERY'],
+              reason: 'Save actual Party-produced postal source',
+            });
+            expect(partyAddress.addressResult.outcome).toBe('ADDED');
+            expect(partyAddress.addressResult.address.revision).toBe(1);
+            expect(partyAddress.addressResult.address.origin).toEqual(partyOrigin);
+            const updateProof = yield* issuePostalProof(
+              'commerce-customer-context',
+              customerContext.compiled.buildMarker,
+            );
+            const updateCorrelation = yield* crypto.uuidV4();
+            const updatedAddress = yield* requireExecutedAction(
+              parkedProposalRefusal,
+              executeUpdateSavedAddressWithAuthorization(
+                {
+                  expectedRevision: partyAddress.addressResult.address.revision,
+                  label: 'Native Party-backed address revalidated',
+                  origin: partyOrigin,
+                  profile: profileSelector,
+                  reason: 'Revalidate the complete actual Party origin',
+                  savedAddressRef: partyAddress.addressResult.address.savedAddressRef,
+                },
+                Redacted.value(updateProof.authorization),
+                updateCorrelation,
+                {
+                  baseUrl: `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}`,
+                  compositionRevision: approved.composition.revision,
+                  idempotencyKey: yield* crypto.uuidV4(),
+                },
+              ).pipe(
+                Effect.tapError((error) =>
+                  Schema.is(OutsideRelayProblemSchema)(error)
+                    ? Effect.logInfo('Native saved-address Update public failure', {
+                        code: error.code,
+                        status: error.status,
+                        title: error.title,
+                        type: error.type,
+                      })
+                    : Effect.logInfo('Native saved-address Update failure', { declaredProblem: false }),
+                ),
+              ),
+            );
+            expect(updatedAddress.outcome).toBe('UPDATED');
+            expect(updatedAddress.address.revision).toBe(2);
+            expect(updatedAddress.address.savedAddressRef).toEqual(partyAddress.addressResult.address.savedAddressRef);
+            expect(updatedAddress.address.origin).toEqual(partyOrigin);
+            const listAddresses = Effect.fn('ServerOwnerRelayNative.listAddressesWithFreshProof')(
+              function* listAddressesWithFreshProof() {
+                const proof = yield* issuePostalProof(
+                  'commerce-customer-context',
+                  customerContext.compiled.buildMarker,
+                );
+                const listResponse = yield* client.post(
+                  `${enrolledCustomerContext.origin}${enrolledCustomerContext.apiPrefix}/reads/saved-address-list`,
+                  {
+                    body: yield* HttpBody.json({ profile: profileSelector }),
+                    headers: {
+                      authorization: Redacted.value(proof.authorization),
+                      'x-correlation-id': yield* crypto.uuidV4(),
+                      'x-ontos-composition-revision': approved.composition.revision,
+                    },
+                  },
+                );
+                const listed = yield* listResponse.json;
+                if (listResponse.status !== 200 && Schema.is(OutsideRelayProblemSchema)(listed)) {
+                  yield* Effect.logInfo('Native saved-address List public failure', {
+                    code: listed.code,
+                    status: listed.status,
+                    title: listed.title,
+                    type: listed.type,
+                  });
+                }
+                expect(listResponse.status).toBe(200);
+                return { listed, proof };
+              },
+            );
+            const partyList = yield* listAddresses();
+            expect(partyList.listed).toMatchObject({
+              addresses: expect.arrayContaining([updatedAddress.address]),
+            });
+            const postalValidated = yield* fixture.core.evidence(database);
+            const postalProviderReads = postalValidated.accesses.filter(
+              (row) =>
+                row.servingModuleKey === PARTY_MODULE_KEY &&
+                !priorPartyReads.has(row.dataAccessEventId) &&
+                row.outcomeCode === 'read_allowed',
+            );
+            expect(postalProviderReads).toHaveLength(2);
+            for (const postalRead of postalProviderReads) {
+              expect(postalRead.principalId).toBe(fixture.core.manager.principalId);
+              expect(postalRead.principalId).not.toBe(serviceId);
+              expect(postalRead.authBindingId).toBe(personalKey.authBindingId);
+              expect(postalRead.authMethod).toBe('api_key');
+              expect(postalRead.authContextRef).toBe(Redacted.value(personalAuthContextRef));
+              expect(postalRead.legalEntityId).toBe(fixture.core.legalEntityId);
+            }
+            for (const proof of [partyAddress.proof, updateProof]) {
+              const claimed = yield* fixture.persistence.executor.query.gatewayRelayExchanges.findFirst({
+                where: { sourceJti: proof.sourceJti },
+              });
+              expect(claimed).toBeDefined();
+            }
+            yield* exerciseFactoryOnlyPostalRejection({
               compositionRevision: approved.composition.revision,
               compositionUrl,
               customerContext: enrolledCustomerContext,
               database,
               fixture,
-              gateway: {
-                issuer: fixture.origin,
-                privateJwk: gatewayMaterial.privateJwk,
-                publicKey: signingKeyPair.publicKey,
-              },
+              gateway: { issuer: fixture.origin, publicJwks: gatewayMaterial.publicJwks },
+              issueProof: () =>
+                issuePostalProof('commerce-customer-context', enrolledCustomerContext.compiled.buildMarker),
               personalAuthBindingId: personalKey.authBindingId,
               personalAuthContextRef,
-              personalProof: issueNativeApiKeyGatewayAuthorization({
-                apiKey: personalKey.secret,
-                audience: 'commerce-customer-context',
-                authBindingId: personalKey.authBindingId,
-                authContextRef: personalAuthContextRef,
-                buildMarker: enrolledCustomerContext.compiled.buildMarker,
-                legalEntityId: fixture.core.legalEntityId,
-                origin: fixture.origin,
-                principalId: fixture.core.manager.principalId,
-                publicKey: signingKeyPair.publicKey,
-                revision: approved.composition.revision,
-              }),
-              serviceId,
+              relaySource: { apiKey: issued.secret, shellBaseUrl: `${enrolledShell.origin}/shell-super-app-api` },
+              savedAddress: updatedAddress.address,
             });
-
-            yield* exerciseNativeMarketSubjectRelay({
-              compositionUrl,
-              customerContext: enrolledCustomerContext,
-              database,
-              fixture,
-              gateway: { issuer: fixture.origin, privateJwk: gatewayMaterial.privateJwk },
-              market: enrolledMarket,
-              personal: {
-                apiKey: personalKey.secret,
-                audience: 'commerce-market-catalog',
-                authBindingId: personalKey.authBindingId,
-                authContextRef: personalAuthContextRef,
-                buildMarker: enrolledMarket.compiled.buildMarker,
-                legalEntityId: fixture.core.legalEntityId,
-                origin: fixture.origin,
-                principalId: fixture.core.manager.principalId,
-                publicKey: signingKeyPair.publicKey,
-                revision: approved.composition.revision,
+            const beforePartyDown = yield* fixture.core.evidence(database);
+            expect(yield* party.child.isRunning).toBe(true);
+            yield* party.child.kill({ forceKillAfter: '3 seconds', killSignal: 'SIGTERM' });
+            expect(yield* party.child.isRunning).toBe(false);
+            const partyTransport = yield* Effect.exit(client.get(`${party.origin}${ONTOS_MODULE_CONTRACT_PATH}`));
+            expect(Exit.isFailure(partyTransport)).toBe(true);
+            const commerceOrigin: Parameters<typeof executeAddSavedAddressWithAuthorization>[0]['origin'] = {
+              kind: 'COMMERCE_ONLY',
+              postalAddress: {
+                addressLine1: 'Commerce fixture 2',
+                city: 'Praha',
+                countryCode: 'CZ',
+                postalCode: '11000',
               },
-              privateKey: signingKeyPair.privateKey,
-              profile: created.result.profileRef,
-              signingKid,
-              subjectRestrictionsRead,
-              workloadKey: marketIssued.secret,
+            };
+            const commerceAddress = yield* addAddress({
+              label: 'Native Commerce-only address',
+              origin: commerceOrigin,
+              profile: profileSelector,
+              purposes: ['BILLING', 'DELIVERY'],
+              reason: 'Persist owner postal data while actual Party receiver is down',
             });
-
-            const priceGroupMember = approved.composition.modules.find(
-              (member) => member.deployment.appId === 'price-group-catalog',
-            );
-            if (priceGroupMember === undefined) {
-              return yield* new PackagedOwnerStartupError({
-                reason: 'Pinned PGC member missing from actual native Composition',
+            expect(commerceAddress.addressResult.outcome).toBe('ADDED');
+            expect(commerceAddress.addressResult.address.revision).toBe(1);
+            expect(commerceAddress.addressResult.address.origin).toEqual(commerceOrigin);
+            const commerceList = yield* listAddresses();
+            expect(commerceList.listed).toMatchObject({
+              addresses: expect.arrayContaining([updatedAddress.address, commerceAddress.addressResult.address]),
+            });
+            for (const proof of [commerceAddress.proof, commerceList.proof]) {
+              const claimed = yield* fixture.persistence.executor.query.gatewayRelayExchanges.findFirst({
+                where: { sourceJti: proof.sourceJti },
               });
+              expect(claimed).toBeUndefined();
             }
-            yield* exerciseNativePriceGroupRelay({
-              children,
-              compositionUrl,
-              customerContext: enrolledCustomerContext,
-              database,
-              fixture,
-              gatewayPublicJwks: gatewayMaterial.publicJwks,
-              personal: {
-                apiKey: personalKey.secret,
-                audience: 'commerce-customer-context',
-                authBindingId: personalKey.authBindingId,
-                authContextRef: personalAuthContextRef,
-                buildMarker: enrolledCustomerContext.compiled.buildMarker,
-                legalEntityId: fixture.core.legalEntityId,
-                origin: fixture.origin,
-                principalId: fixture.core.manager.principalId,
-                publicKey: signingKeyPair.publicKey,
-                revision: approved.composition.revision,
+            const postalAfter = yield* fixture.core.evidence(database);
+            expect(
+              postalAfter.accesses
+                .filter((row) => row.servingModuleKey === PARTY_MODULE_KEY)
+                .map((row) => row.dataAccessEventId),
+            ).toEqual(
+              beforePartyDown.accesses
+                .filter((row) => row.servingModuleKey === PARTY_MODULE_KEY)
+                .map((row) => row.dataAccessEventId),
+            );
+            for (const operation of [
+              { actionKey: 'party.registry.add-contact-point', correlation: contactCorrelation },
+              {
+                actionKey: 'commerce.customer-context.add-saved-address',
+                correlation: partyAddress.requestCorrelation,
               },
-              priceGroupCatalog,
-              priceGroupContractSha256: priceGroupMember.contract.sha256,
-              priceGroupRead,
-              privateKey: signingKeyPair.privateKey,
-              profile: { ...created.result.profileRef, kind: 'RETAIL' },
-              profileRevision: created.result.revision,
-              shell: enrolledShell.child,
-              signingKid,
-              workloadKey: issued.secret,
+              { actionKey: 'commerce.customer-context.update-saved-address', correlation: updateCorrelation },
+              {
+                actionKey: 'commerce.customer-context.add-saved-address',
+                correlation: commerceAddress.requestCorrelation,
+              },
+            ]) {
+              const actions = postalAfter.invocations.filter(
+                (row) => row.actionKey === operation.actionKey && row.correlationId === operation.correlation,
+              );
+              expect(actions).toHaveLength(1);
+              const [postalInvocation] = actions;
+              if (postalInvocation === undefined) {
+                return yield* new PackagedOwnerStartupError({ reason: 'Postal canonical invocation absent' });
+              }
+              expect(postalInvocation.status).toBe('succeeded');
+              expect(postalInvocation.principalId).toBe(fixture.core.manager.principalId);
+              expect(postalInvocation.authBindingId).toBe(personalKey.authBindingId);
+              expect(postalInvocation.authMethod).toBe('api_key');
+              expect(postalInvocation.authContextRef).toBe(Redacted.value(personalAuthContextRef));
+              expect(postalInvocation.legalEntityId).toBe(fixture.core.legalEntityId);
+              const executed = postalAfter.audits.filter(
+                (row) =>
+                  row.actionInvocationId === postalInvocation.actionInvocationId && row.eventType === 'action.executed',
+              );
+              expect(executed).toHaveLength(1);
+              for (const audit of executed) {
+                expect(audit.outcome).toBe('succeeded');
+                expect(audit.principalId).toBe(fixture.core.manager.principalId);
+                expect(audit.authBindingId).toBe(personalKey.authBindingId);
+                expect(audit.authMethod).toBe('api_key');
+                expect(audit.authContextRef).toBe(Redacted.value(personalAuthContextRef));
+                expect(audit.legalEntityId).toBe(fixture.core.legalEntityId);
+              }
+            }
+            yield* Effect.logInfo('Actual saved-address Party-backed and Commerce-only branches verified', {
+              commerceOnlyPartyDown: true,
+              commerceOnlySourceExchangeAbsent: true,
+              currentRevision: approved.composition.revision,
+              exactSavedReferencePreserved: true,
+              originalActorPreserved: true,
+              partyBackedProviderReads: postalProviderReads.length,
+              savedAddressAddAndUpdateRevisions: [1, 2],
+              savedListMatches: true,
             });
-
             return yield* Effect.void;
+          },
+        );
+        yield* exerciseSavedAddresses();
+
+        yield* grantNativeCatalogModuleAccess(fixture.core, 'commerce.market-catalog');
+        yield* exerciseMarketBootstrap({
+          compositionRevision: approved.composition.revision,
+          compositionUrl,
+          customerContext: enrolledCustomerContext,
+          database,
+          fixture,
+          gateway: {
+            issuer: fixture.origin,
+            privateJwk: gatewayMaterial.privateJwk,
+            publicKey: signingKeyPair.publicKey,
+          },
+          personalAuthBindingId: personalKey.authBindingId,
+          personalAuthContextRef,
+          personalProof: issueNativeApiKeyGatewayAuthorization({
+            apiKey: personalKey.secret,
+            audience: 'commerce-customer-context',
+            authBindingId: personalKey.authBindingId,
+            authContextRef: personalAuthContextRef,
+            buildMarker: enrolledCustomerContext.compiled.buildMarker,
+            legalEntityId: fixture.core.legalEntityId,
+            origin: fixture.origin,
+            principalId: fixture.core.manager.principalId,
+            publicKey: signingKeyPair.publicKey,
+            revision: approved.composition.revision,
           }),
-        ),
-      );
-      for (const child of children) {
-        expect(yield* child.isRunning).toBe(false);
-      }
-      if (Exit.isFailure(result)) {
-        yield* Effect.failCause(result.cause).pipe(Effect.mapError(reportableOwnerFailure));
-      }
-    }).pipe(
-      Effect.timeout('120 seconds'),
-      Effect.provide(
-        Layer.mergeAll(
-          relayNativeServices,
-          NodeHttpClient.layerNodeHttp,
-          Reactivity.layer,
-          makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),
-        ),
-      ),
+          serviceId,
+        });
+
+        yield* exerciseNativeMarketSubjectRelay({
+          compositionUrl,
+          customerContext: enrolledCustomerContext,
+          database,
+          fixture,
+          gateway: { issuer: fixture.origin, privateJwk: gatewayMaterial.privateJwk },
+          market: enrolledMarket,
+          personal: {
+            apiKey: personalKey.secret,
+            audience: 'commerce-market-catalog',
+            authBindingId: personalKey.authBindingId,
+            authContextRef: personalAuthContextRef,
+            buildMarker: enrolledMarket.compiled.buildMarker,
+            legalEntityId: fixture.core.legalEntityId,
+            origin: fixture.origin,
+            principalId: fixture.core.manager.principalId,
+            publicKey: signingKeyPair.publicKey,
+            revision: approved.composition.revision,
+          },
+          privateKey: signingKeyPair.privateKey,
+          profile: created.result.profileRef,
+          signingKid,
+          subjectRestrictionsRead,
+          workloadKey: marketIssued.secret,
+        });
+
+        const priceGroupMember = approved.composition.modules.find(
+          (member) => member.deployment.appId === 'price-group-catalog',
+        );
+        if (priceGroupMember === undefined) {
+          return yield* new PackagedOwnerStartupError({
+            reason: 'Pinned PGC member missing from actual native Composition',
+          });
+        }
+        yield* exerciseNativePriceGroupRelay({
+          children,
+          compositionUrl,
+          customerContext: enrolledCustomerContext,
+          database,
+          fixture,
+          gatewayPublicJwks: gatewayMaterial.publicJwks,
+          personal: {
+            apiKey: personalKey.secret,
+            audience: 'commerce-customer-context',
+            authBindingId: personalKey.authBindingId,
+            authContextRef: personalAuthContextRef,
+            buildMarker: enrolledCustomerContext.compiled.buildMarker,
+            legalEntityId: fixture.core.legalEntityId,
+            origin: fixture.origin,
+            principalId: fixture.core.manager.principalId,
+            publicKey: signingKeyPair.publicKey,
+            revision: approved.composition.revision,
+          },
+          priceGroupCatalog,
+          priceGroupContractSha256: priceGroupMember.contract.sha256,
+          priceGroupRead,
+          privateKey: signingKeyPair.privateKey,
+          profile: { ...created.result.profileRef, kind: 'RETAIL' },
+          profileRevision: created.result.revision,
+          shell: enrolledShell.child,
+          signingKid,
+          workloadKey: issued.secret,
+        });
+
+        return yield* Effect.void;
+      }),
     ),
-  150_000,
-);
+  );
+  for (const child of children) {
+    expect(yield* child.isRunning).toBe(false);
+  }
+  return yield* result.pipe(Effect.mapError(reportableOwnerFailure));
+});
+
+it.layer(Layer.merge(relayNativeServices, makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT)), {
+  excludeTestServices: true,
+})((suite) => {
+  suite.effect(
+    'signs a real Core-bound user into the actual packaged Shell and reads its authenticated session',
+    () =>
+      Effect.gen(function* packagedShellUserAuthenticationCase() {
+        const services = yield* Layer.build(Layer.merge(NodeHttpClient.layerNodeHttp, Reactivity.layer));
+        return yield* packagedShellUserAuthenticationScenario.pipe(
+          Effect.timeout('45 seconds'),
+          Effect.provideContext(services),
+        );
+      }),
+    // Internal deadline plus the file's 30 s shutdown margin; without it Rstest's 30 s project default
+    // would kill this scenario before its own 45 s deadline could ever report a cause.
+    75_000,
+  );
+
+  suite.effect(
+    'derives and publishes real Shell Party Catalog Composition with matching native HTTP and Core authority',
+    () =>
+      Effect.gen(function* realPackagedCompositionCase() {
+        const services = yield* Layer.build(Layer.merge(NodeHttpClient.layerNodeHttp, Reactivity.layer));
+        return yield* realPackagedCompositionScenario.pipe(
+          Effect.timeout('60 seconds'),
+          Effect.provideContext(services),
+        );
+      }),
+    // Internal deadline plus the file's 30 s shutdown margin; without it Rstest's 30 s project default
+    // would kill this scenario before its own 60 s deadline could ever report a cause.
+    90_000,
+  );
+
+  suite.effect(
+    'provisions a module credential through the platform, bound to the module principal and issued by no person',
+    () =>
+      Effect.gen(function* realManagedServiceCredentialCase() {
+        const services = yield* Layer.build(Layer.merge(NodeHttpClient.layerNodeHttp, Reactivity.layer));
+        return yield* realManagedServiceCredentialScenario.pipe(
+          Effect.timeout('60 seconds'),
+          Effect.provideContext(services),
+        );
+      }),
+    // Internal deadline plus the file's 30 s shutdown margin; without it Rstest's 30 s project default
+    // would kill this scenario before its own 60 s deadline could ever report a cause.
+    90_000,
+  );
+
+  suite.effect(
+    'completes the real Catalog to Party Manufacturer happy path and provider permission controls with the original authenticated actor',
+    () =>
+      Effect.gen(function* realManufacturerHappyPathCase() {
+        const services = yield* Layer.build(Layer.merge(NodeHttpClient.layerNodeHttp, Reactivity.layer));
+        return yield* realManufacturerHappyPathScenario.pipe(
+          Effect.timeout('120 seconds'),
+          Effect.provideContext(services),
+        );
+      }),
+    150_000,
+  );
+
+  suite.effect(
+    'completes the real CCC Guest attribution through Party with the original authenticated actor',
+    () =>
+      Effect.gen(function* realGuestAttributionCase() {
+        const services = yield* Layer.build(Layer.merge(NodeHttpClient.layerNodeHttp, Reactivity.layer));
+        return yield* realGuestAttributionScenario.pipe(Effect.timeout('120 seconds'), Effect.provideContext(services));
+      }),
+    // This scenario bounds itself at 120 seconds above, exactly like the two packaged-Shell scenarios
+    // around it, but it was the only one without the matching runner budget, so Rstest's 30 s project
+    // default killed it before its own deadline could ever report a cause: 'test timed out in 30000ms
+    // (completed 49 expect assertions)' in job 132803946990. Same 150_000 as its two siblings, which is
+    // the internal deadline plus the margin the packaged children need to shut down and be asserted.
+    150_000,
+  );
+
+  suite.effect(
+    'completes the real CCC Retail Ensure and fresh state readback through Party with the original authenticated actor',
+    () =>
+      Effect.gen(function* realRetailEnsureCase() {
+        const services = yield* Layer.build(Layer.merge(NodeHttpClient.layerNodeHttp, Reactivity.layer));
+        return yield* realRetailEnsureScenario.pipe(Effect.timeout('120 seconds'), Effect.provideContext(services));
+      }),
+    150_000,
+  );
+});

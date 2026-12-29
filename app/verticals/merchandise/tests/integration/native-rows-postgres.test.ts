@@ -88,12 +88,12 @@ const importFixture = Effect.gen(function* importFixture() {
     provisionOntosSearchStaffCorpus(transaction, { moduleKey: 'demo.merchandise', registrations, tenantId }),
   );
   const tenant: OperationalScope = {
-    ...Schema.decodeSync(TrustedPrincipalContextSchema)({
+    ...(yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
       authContextRef: 'job:merchandise-native-rows-postgres:run:1',
       authMethod: 'system',
       principalId,
       tenantId,
-    }),
+    })),
     correlationId: 'merchandise-native-rows-postgres',
   };
   const company: OperationalScope = { ...tenant, legalEntityId };
@@ -128,7 +128,7 @@ const importFixture = Effect.gen(function* importFixture() {
     expectedRevision: number,
   ) {
     const invocationId = yield* nextId;
-    const payload = Schema.decodeSync(MerchandiseCommandPayloadSchema)({
+    const payload = yield* Schema.decodeEffect(MerchandiseCommandPayloadSchema)({
       command: { _tag: 'ImportNativeRows', rows },
       expectedRevision,
     });

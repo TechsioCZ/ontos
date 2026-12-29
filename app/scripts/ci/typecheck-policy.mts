@@ -28,6 +28,19 @@ const enabled = Schema.is(
   }),
 );
 
+// Check ordinary builds before the audit overlay can conceal a weakened test override.
+export const assertOrdinaryPolicy = (plugin: typeof PluginSettings.Type) => {
+  ok(enabled(plugin), 'Expected enabled Effect diagnostics with valid severity overrides');
+  const { diagnosticSeverity, overrides } = plugin;
+  for (const rule of ['anyUnknownInErrorContext', 'strictEffectProvide', 'schemaSyncInEffect']) {
+    ok(diagnosticSeverity[rule] === 'error', `Expected ${rule} to be an error`);
+    for (const override of overrides) {
+      const level = override.options.diagnosticSeverity[rule];
+      ok(level === undefined || level === 'error', `Override weakens ${rule}`);
+    }
+  }
+};
+
 // Sorted category:name pairs from the reviewed @effect/tsgo diagnostics table, independent of prose and row order.
 const inventoryDigest = '5db0cdaa4de0375bbe709df268cae082747de9d1d7076411cdfaca74ed07ca26';
 const selectedRules = (mode: typeof Mode.Type, readme: string) => {

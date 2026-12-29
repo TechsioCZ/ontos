@@ -186,74 +186,71 @@ const backend = (mode: "ready" | "changed" | "anonymous" | "refused" | "malforme
   return { calls, fetch };
 };
 
-it.effect(
-  "uses native generated address reads, fresh admission and Portal-only cookies without sending a subject",
-  () =>
-    Effect.gen(function* ownNativeRead() {
-      const owner = backend("ready");
-      const request = portalRequestContext(
-        "https://n1.example",
-        "staff.session=omit; commerce-portal.session_token=session",
-      );
-      const result = yield* readCustomerAddressesWithConfiguration(config, request).pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-      );
-      expect(result).toMatchObject({ state: "ready", viewerEmail: viewer.viewerEmail });
-      const reads = owner.calls;
-      expect(reads.map((call) => new URL(call.url).pathname.split("/").at(-1))).toEqual([
-        "customer-account",
-        "customer-address-book",
-        "customer-account",
-      ]);
-      for (const read of reads) {
-        expect(read.method).toBe("GET");
-        expect(read.headers.get("cookie")).toBe("commerce-portal.session_token=session");
-        expect(read.headers.get("x-api-key")).toBeNull();
-        expect(new URL(read.url).search).toBe("");
-      }
-      // Every relayed read carries the storefront's access token, never the customer's.
-      expect(
-        reads.every((read) => read.headers.get("authorization") === `Bearer ${TEST_ACCESS_TOKEN}`),
-      ).toBe(true);
-      expect(JSON.stringify(result)).not.toContain("Not an address recipient");
-    }),
-);
-
-for (const mode of ["changed", "refused", "malformed"] as const) {
-  it.effect(`does not release an address response when session is ${mode}`, () =>
-    Effect.gen(function* changedViewer() {
-      const owner = backend(mode);
-      const result = yield* Effect.result(
-        readCustomerAddressesWithConfiguration(
-          config,
-          portalRequestContext("https://n1.example", "commerce-portal.session_token=session"),
-        ).pipe(
-          Effect.provide(FetchHttpClient.layer),
+it.layer(FetchHttpClient.layer)((suite) => {
+  suite.effect(
+    "uses native generated address reads, fresh admission and Portal-only cookies without sending a subject",
+    () =>
+      Effect.gen(function* ownNativeRead() {
+        const owner = backend("ready");
+        const request = portalRequestContext(
+          "https://n1.example",
+          "staff.session=omit; commerce-portal.session_token=session",
+        );
+        const result = yield* readCustomerAddressesWithConfiguration(config, request).pipe(
           Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-        ),
-      );
-      expect(Result.isFailure(result) && result.failure.state).toBe(
-        mode === "refused" ? "forbidden" : "unavailable",
-      );
-      expect(JSON.stringify(result)).not.toContain("Ulice 1");
+        );
+        expect(result).toMatchObject({ state: "ready", viewerEmail: viewer.viewerEmail });
+        const reads = owner.calls;
+        expect(reads.map((call) => new URL(call.url).pathname.split("/").at(-1))).toEqual([
+          "customer-account",
+          "customer-address-book",
+          "customer-account",
+        ]);
+        for (const read of reads) {
+          expect(read.method).toBe("GET");
+          expect(read.headers.get("cookie")).toBe("commerce-portal.session_token=session");
+          expect(read.headers.get("x-api-key")).toBeNull();
+          expect(new URL(read.url).search).toBe("");
+        }
+        // Every relayed read carries the storefront's access token, never the customer's.
+        expect(
+          reads.every(
+            (read) => read.headers.get("authorization") === `Bearer ${TEST_ACCESS_TOKEN}`,
+          ),
+        ).toBe(true);
+        expect(JSON.stringify(result)).not.toContain("Not an address recipient");
+      }),
+  );
+
+  for (const mode of ["changed", "refused", "malformed"] as const) {
+    suite.effect(`does not release an address response when session is ${mode}`, () =>
+      Effect.gen(function* changedViewer() {
+        const owner = backend(mode);
+        const result = yield* Effect.result(
+          readCustomerAddressesWithConfiguration(
+            config,
+            portalRequestContext("https://n1.example", "commerce-portal.session_token=session"),
+          ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch)),
+        );
+        expect(Result.isFailure(result) && result.failure.state).toBe(
+          mode === "refused" ? "forbidden" : "unavailable",
+        );
+        expect(JSON.stringify(result)).not.toContain("Ulice 1");
+      }),
+    );
+  }
+
+  suite.effect("does not request an address book for an anonymous viewer", () =>
+    Effect.gen(function* anonymousViewer() {
+      const owner = backend("anonymous");
+      const result = yield* readCustomerAddressesWithConfiguration(
+        config,
+        portalRequestContext("https://n1.example", ""),
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, owner.fetch));
+      expect(result).toEqual({ state: "anonymous" });
+      expect(
+        owner.calls.some((call) => new URL(call.url).pathname.endsWith("/customer-address-book")),
+      ).toBe(false);
     }),
   );
-}
-
-it.effect("does not request an address book for an anonymous viewer", () =>
-  Effect.gen(function* anonymousViewer() {
-    const owner = backend("anonymous");
-    const result = yield* readCustomerAddressesWithConfiguration(
-      config,
-      portalRequestContext("https://n1.example", ""),
-    ).pipe(
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provideService(FetchHttpClient.Fetch, owner.fetch),
-    );
-    expect(result).toEqual({ state: "anonymous" });
-    expect(
-      owner.calls.some((call) => new URL(call.url).pathname.endsWith("/customer-address-book")),
-    ).toBe(false);
-  }),
-);
+});

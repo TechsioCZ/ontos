@@ -1,4 +1,3 @@
-// @effect-diagnostics strictEffectProvide:off -- Test-owned scripted Core client; expires: 2026-12-31.
 import { DateTime, Effect, Layer } from 'effect';
 import type { Effect as EffectType } from 'effect';
 import { expect, it } from 'effect-rstest';
@@ -29,13 +28,14 @@ const advanceWith = (
   execute: (sql: string, params: readonly unknown[]) => EffectType.Effect<readonly object[], SqlError>,
 ) =>
   Effect.gen(function* advanceWithScriptedCore() {
-    const database = yield* testCoreDatabase;
-    return yield* makeOutboxWake(database).advance(request);
-  }).pipe(
-    Effect.provide(
-      scriptedPgClientLayer(Effect.succeed(testSqlConnection(execute))).pipe(Layer.provideMerge(Reactivity.layer)),
-    ),
-  );
+    const services = yield* Effect.succeed(testSqlConnection(execute)).pipe(
+      scriptedPgClientLayer,
+      Layer.provideMerge(Reactivity.layer),
+      Layer.build,
+    );
+    const database = yield* testCoreDatabase.pipe(Effect.provideContext(services));
+    return yield* makeOutboxWake(database).advance(request).pipe(Effect.provideContext(services));
+  });
 
 it.effect('advance binds the tenant, topic, worker and payload filters', () =>
   Effect.gen(function* advanceIsScoped() {

@@ -12,7 +12,7 @@ import {
 import { OwnerUnavailableError, OwnerRateLimitedError } from '@app/storefront-foundation/resolution';
 import { marketFactsDouble } from '@app/storefront-foundation/testing';
 import { describe, expect, it, test } from 'effect-rstest';
-import { Duration, Effect, Fiber, Layer, Schema } from 'effect';
+import { Context, Duration, Effect, Fiber, Layer, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { StorefrontTenantIdSchema } from '@app/storefront-url-contracts';
 
@@ -33,7 +33,9 @@ const gate = <Failure extends MandatoryReadFailure = never>(
   const { asked, layer } = recordingResolution(outcome);
   return {
     asked,
-    run: releaseGate({ profile, reads, request }).pipe(Effect.provide(layer)),
+    run: Effect.flatMap(Layer.build(layer), (services) =>
+      Effect.provideContext(releaseGate({ profile, reads, request }), services),
+    ),
   };
 };
 
@@ -104,22 +106,28 @@ describe('the Market of a request', () => {
   it.effect('is resolved by the owner and never chosen here', () =>
     Effect.gen(function* body() {
       const resolved = yield* decideMarket(profile, context()).pipe(
-        Effect.provide(
-          marketFactsDouble(
-            Effect.succeed({
-              facts: {
-                market: { marketId: marketOne, selectionSource: 'SOLE_ELIGIBLE', sellingLegalEntityId: sellerOne },
-                status: 'RESOLVED',
-              },
-              outcome: 'DISCLOSED',
-            }),
+        Effect.provideContext(
+          yield* Layer.build(
+            marketFactsDouble(
+              Effect.succeed({
+                facts: {
+                  market: { marketId: marketOne, selectionSource: 'SOLE_ELIGIBLE', sellingLegalEntityId: sellerOne },
+                  status: 'RESOLVED',
+                },
+                outcome: 'DISCLOSED',
+              }),
+            ),
           ),
         ),
       );
       expect(resolved.outcome).toBe('RESOLVED');
       const selecting = yield* decideMarket(profile, context()).pipe(
-        Effect.provide(
-          marketFactsDouble(Effect.succeed({ facts: { choices, status: 'SELECTION_REQUIRED' }, outcome: 'DISCLOSED' })),
+        Effect.provideContext(
+          yield* Layer.build(
+            marketFactsDouble(
+              Effect.succeed({ facts: { choices, status: 'SELECTION_REQUIRED' }, outcome: 'DISCLOSED' }),
+            ),
+          ),
         ),
       );
       expect(selecting).toEqual({ choices, outcome: 'SELECTION_REQUIRED' });
@@ -129,7 +137,7 @@ describe('the Market of a request', () => {
   it.effect('asks with the visitor’s selection, else the deployment’s own, else with none', () =>
     Effect.gen(function* body() {
       const seen: unknown[] = [];
-      const layer = Layer.succeed(
+      const market = Context.make(
         (yield* Effect.promise(() => import('@app/storefront-foundation/resolution'))).MarketFacts,
         {
           read: (query) => {
@@ -139,13 +147,13 @@ describe('the Market of a request', () => {
         },
       );
       const chosen = { marketId: marketOne, sellingLegalEntityId: sellerTwo };
-      yield* decideMarket(profile, context(), chosen).pipe(Effect.provide(layer));
-      yield* decideMarket(profile, context()).pipe(Effect.provide(layer));
+      yield* decideMarket(profile, context(), chosen).pipe(Effect.provideContext(market));
+      yield* decideMarket(profile, context()).pipe(Effect.provideContext(market));
       const configured = decodeProfile({
         ...structuredClone(profile),
         d24: { ...structuredClone(profile).d24, marketId: marketOne, sellingLegalEntityId: sellerOne },
       });
-      yield* decideMarket(configured, context()).pipe(Effect.provide(layer));
+      yield* decideMarket(configured, context()).pipe(Effect.provideContext(market));
       expect(seen).toEqual([chosen, undefined, { marketId: marketOne, sellingLegalEntityId: sellerOne }]);
     }),
   );
@@ -307,7 +315,7 @@ describe('the release gate', () => {
         profile,
         reads: (page) => Effect.sync(() => seen.push(page.marketSelection)),
         request: getRequest({ headers: { cookie } }),
-      }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provideContext(yield* Layer.build(layer)));
       const chosen = { marketId: marketOne, sellingLegalEntityId: sellerOne };
       expect(asked.map(({ marketSelection }) => marketSelection)).toEqual([chosen]);
       expect(seen).toEqual([chosen]);
@@ -318,7 +326,7 @@ describe('the release gate', () => {
           profile,
           reads: () => Effect.succeed('VIEW'),
           request: getRequest({ headers: { cookie: bad } }),
-        }).pipe(Effect.provide(none.layer));
+        }).pipe(Effect.provideContext(yield* Layer.build(none.layer)));
         expect(none.asked.map(({ marketSelection }) => marketSelection)).toEqual([undefined]);
       }
     }),
@@ -358,7 +366,7 @@ describe('the release gate', () => {
         profile,
         reads: () => Effect.sleep(Duration.minutes(5)).pipe(Effect.as('late')),
         request: getRequest(),
-      }).pipe(Effect.provide(layer), Effect.forkChild);
+      }).pipe(Effect.provideContext(yield* Layer.build(layer)), Effect.forkChild);
       yield* TestClock.adjust(Duration.seconds(6));
       const decision = yield* Fiber.join(fiber);
       expect(decision.kind === 'ANSWER' && decision.response.status).toBe(503);
@@ -367,7 +375,7 @@ describe('the release gate', () => {
 
   it.effect('requireDisclosed turns a refusal into a refused page', () =>
     Effect.gen(function* body() {
-      const refused = yield* requireDisclosed({ outcome: 'NOT_DISCLOSED' }).pipe(Effect.flip);
+      const refused = yield* requireDisclosed<number>({ outcome: 'NOT_DISCLOSED' }).pipe(Effect.flip);
       expect(Schema.is(PageRefusedError)(refused)).toBe(true);
       expect(yield* requireDisclosed({ facts: 1, outcome: 'DISCLOSED' })).toBe(1);
     }),

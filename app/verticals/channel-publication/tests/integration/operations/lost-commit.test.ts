@@ -6,7 +6,7 @@ import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { makeLiveOperationFixture } from '@app/core-runtime/testing/actions';
 import { NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq } from 'drizzle-orm';
-import { Effect, Exit, Layer, Predicate, Redacted, Schema } from 'effect';
+import { Context, Effect, Exit, Layer, Predicate, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CreateTargetPayloadSchema } from '../../../shared/operator-contracts.ts';
@@ -46,7 +46,8 @@ const activatedFeed = Effect.fnUntraced(function* activatedFeed() {
     (value) => value.close().pipe(Effect.orDie),
   );
   const admin = yield* makeCoreDatabase(connections.admin, DATABASE_POOLS.operator);
-  const layer = Layer.merge(fixture.layer, operatorOwners);
+  const actions = yield* Layer.build(Layer.merge(fixture.layer, operatorOwners));
+  const runtime = Context.get(actions, ActionRuntime);
 
   const feed = yield* feedContextPayload.pipe(
     Effect.flatMap((context) =>
@@ -57,44 +58,35 @@ const activatedFeed = Effect.fnUntraced(function* activatedFeed() {
       }),
     ),
   );
-  const { targetId } = yield* ActionRuntime.pipe(
-    Effect.flatMap((runtime) =>
-      runtime.runAction({
-        payload: feed,
-        principal: fixture.manager,
-        registration: createTargetAction,
-        savedReply: 'answer',
-        transport: transport(randomUUID()),
-      }),
-    ),
-    Effect.provide(layer),
-  );
-  yield* ActionRuntime.pipe(
-    Effect.flatMap((runtime) =>
-      runtime.runAction({
-        payload: { expectedActivationEpoch: ActivationEpochSchema.make(0), output: 'HEUREKA', targetId },
-        principal: fixture.manager,
-        registration: activateFeedAction,
-        savedReply: 'answer',
-        transport: transport(randomUUID()),
-      }),
-    ),
-    Effect.provide(layer),
-  );
+  const { targetId } = yield* runtime
+    .runAction({
+      payload: feed,
+      principal: fixture.manager,
+      registration: createTargetAction,
+      savedReply: 'answer',
+      transport: transport(randomUUID()),
+    })
+    .pipe(Effect.provideContext(actions));
+  yield* runtime
+    .runAction({
+      payload: { expectedActivationEpoch: ActivationEpochSchema.make(0), output: 'HEUREKA', targetId },
+      principal: fixture.manager,
+      registration: activateFeedAction,
+      savedReply: 'answer',
+      transport: transport(randomUUID()),
+    })
+    .pipe(Effect.provideContext(actions));
 
   const deactivate = (idempotencyKey: string) =>
-    ActionRuntime.pipe(
-      Effect.flatMap((runtime) =>
-        runtime.runAction({
-          payload: { expectedActivationEpoch: ActivationEpochSchema.make(1), output: 'HEUREKA', targetId },
-          principal: fixture.manager,
-          registration: deactivateFeedAction,
-          savedReply: 'answer',
-          transport: transport(idempotencyKey),
-        }),
-      ),
-      Effect.provide(layer),
-    );
+    runtime
+      .runAction({
+        payload: { expectedActivationEpoch: ActivationEpochSchema.make(1), output: 'HEUREKA', targetId },
+        principal: fixture.manager,
+        registration: deactivateFeedAction,
+        savedReply: 'answer',
+        transport: transport(idempotencyKey),
+      })
+      .pipe(Effect.provideContext(actions));
 
   /** What the withdrawal left: the publication rows, and Core's invocations and audit of the Action. */
   const effects = Effect.gen(function* effectsOfWithdrawal() {
@@ -125,63 +117,57 @@ it.layer(services, { excludeTestServices: true })(
     suite.effect(
       'a commit that is not acknowledged is established by the same request, with one effect and one audit',
       () =>
-        Effect.scoped(
-          Effect.gen(function* lostAcknowledgement() {
-            const { deactivate, effects, fixture, principalId } = yield* activatedFeed();
-            const key = randomUUID();
-            fixture.faultNextTransaction('lost-ack');
-            const lost = yield* deactivate(key).pipe(Effect.flip);
-            expect(Predicate.isTagged(lost, 'ActionCommitIndeterminate')).toBe(true);
+        Effect.gen(function* lostAcknowledgement() {
+          const { deactivate, effects, fixture, principalId } = yield* activatedFeed();
+          const key = randomUUID();
+          fixture.faultNextTransaction('lost-ack');
+          const lost = yield* deactivate(key).pipe(Effect.flip);
+          expect(Predicate.isTagged(lost, 'ActionCommitIndeterminate')).toBe(true);
 
-            // The same request answers what happened; it does not withdraw again.
-            const established = yield* deactivate(key);
-            expect(established.outcome).toBe('WITHDRAWN');
-            const once = yield* effects;
-            expect(once).toEqual({
-              invocations: [{ principalId, status: 'succeeded' }],
-              successAudits: 1,
-              withdrawals: 1,
-            });
-            expect(yield* deactivate(key)).toEqual(established);
-            expect(yield* effects).toEqual(once);
-          }),
-        ),
+          // The same request answers what happened; it does not withdraw again.
+          const established = yield* deactivate(key);
+          expect(established.outcome).toBe('WITHDRAWN');
+          const once = yield* effects;
+          expect(once).toEqual({
+            invocations: [{ principalId, status: 'succeeded' }],
+            successAudits: 1,
+            withdrawals: 1,
+          });
+          expect(yield* deactivate(key)).toEqual(established);
+          expect(yield* effects).toEqual(once);
+        }),
       { timeout: 90_000 },
     );
 
     suite.effect(
       'a withdrawal rolled back before its commit leaves nothing, and the same request then acts once',
       () =>
-        Effect.scoped(
-          Effect.gen(function* rolledBack() {
-            const { deactivate, effects, fixture } = yield* activatedFeed();
-            const key = randomUUID();
-            fixture.faultNextTransaction('rollback');
-            yield* deactivate(key).pipe(Effect.flip);
-            expect((yield* effects).withdrawals).toBe(0);
-            expect((yield* effects).successAudits).toBe(0);
+        Effect.gen(function* rolledBack() {
+          const { deactivate, effects, fixture } = yield* activatedFeed();
+          const key = randomUUID();
+          fixture.faultNextTransaction('rollback');
+          yield* deactivate(key).pipe(Effect.flip);
+          expect((yield* effects).withdrawals).toBe(0);
+          expect((yield* effects).successAudits).toBe(0);
 
-            expect((yield* deactivate(key)).outcome).toBe('WITHDRAWN');
-            expect(yield* effects).toMatchObject({ successAudits: 1, withdrawals: 1 });
-          }),
-        ),
+          expect((yield* deactivate(key)).outcome).toBe('WITHDRAWN');
+          expect(yield* effects).toMatchObject({ successAudits: 1, withdrawals: 1 });
+        }),
       { timeout: 90_000 },
     );
 
     suite.effect(
       'the same request sent twice at once has one effect',
       () =>
-        Effect.scoped(
-          Effect.gen(function* twiceAtOnce() {
-            const { deactivate, effects } = yield* activatedFeed();
-            const key = randomUUID();
-            const answers = yield* Effect.all([deactivate(key), deactivate(key)].map(Effect.exit), {
-              concurrency: 2,
-            });
-            expect(answers.some((answer) => Exit.isSuccess(answer))).toBe(true);
-            expect(yield* effects).toMatchObject({ successAudits: 1, withdrawals: 1 });
-          }),
-        ),
+        Effect.gen(function* twiceAtOnce() {
+          const { deactivate, effects } = yield* activatedFeed();
+          const key = randomUUID();
+          const answers = yield* Effect.all([deactivate(key), deactivate(key)].map(Effect.exit), {
+            concurrency: 2,
+          });
+          expect(answers.some((answer) => Exit.isSuccess(answer))).toBe(true);
+          expect(yield* effects).toMatchObject({ successAudits: 1, withdrawals: 1 });
+        }),
       { timeout: 90_000 },
     );
   },

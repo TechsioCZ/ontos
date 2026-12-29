@@ -171,6 +171,7 @@ afterEach(unmountAll);
 
 it.live('customer first, then a product whose record loads later: Uložit enables and one click sends one order', () =>
   Effect.gen(function* testDialog() {
+    yield* Layer.build(network);
     const gate = yield* Deferred.make<RecordsResponse>();
     recordAnswer = Deferred.await(gate);
     yield* mount();
@@ -199,7 +200,7 @@ it.live('customer first, then a product whose record loads later: Uložit enable
       lines: [{ productId: 'product-1', quantity: 1 }],
       partyId: 'party-1',
     });
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 /** What the dialog shows, with non-breaking spaces (money, percent) read as plain spaces. */
@@ -218,6 +219,7 @@ const fillOneLine = (picked: ProductRecord) =>
 
 it.live("the line shows its product's classification with today's rate, and the totals use it", () =>
   Effect.gen(function* testDialog() {
+    yield* Layer.build(network);
     yield* fillOneLine(reducedProduct);
     expect(text()).toContain('12 %');
     // 8 Kč net, 12 % VAT per line rounded half-up: 0,96 Kč, 8,96 Kč with VAT.
@@ -225,30 +227,33 @@ it.live("the line shows its product's classification with today's rate, and the 
     expect(text()).toContain('8,96 Kč');
     yield* waitUntil(() => !buttonNamed(labels.save).disabled);
     expect(buttonNamed(labels.save).disabled).toBe(false);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('standard 21 % keeps the arithmetic the order editor has always shown', () =>
   Effect.gen(function* testDialog() {
+    yield* Layer.build(network);
     yield* fillOneLine(product);
     expect(text()).toContain('21 %');
     expect(text()).toContain('1,68 Kč');
     expect(text()).toContain('9,68 Kč');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a product whose classification has no rate in force cannot be ordered', () =>
   Effect.gen(function* testDialog() {
+    yield* Layer.build(network);
     vat = { ...payer, rates: [standardRate] };
     yield* fillOneLine(reducedProduct);
     expect(buttonNamed(labels.save).disabled).toBe(true);
     yield* networkIdle;
     expect(sent()).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a company that is not a VAT payer orders at 0 %: the order can be saved', () =>
   Effect.gen(function* testDialog() {
+    yield* Layer.build(network);
     vat = { rates: [], regime: 'NON_PAYER' };
     yield* fillOneLine(product);
     yield* networkIdle;
@@ -258,11 +263,12 @@ it.live('a company that is not a VAT payer orders at 0 %: the order can be saved
     yield* waitUntil(() => sent().length === 1);
     yield* networkIdle;
     expect(sent()).toEqual([expect.objectContaining({ _tag: 'CreateOrder' })]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('two rules in force at once for the classification: nothing is sent', () =>
   Effect.gen(function* testDialog() {
+    yield* Layer.build(network);
     vat = {
       ...payer,
       rates: [
@@ -275,5 +281,5 @@ it.live('two rules in force at once for the classification: nothing is sent', ()
     expect(buttonNamed(labels.save).disabled).toBe(true);
     yield* networkIdle;
     expect(sent()).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );

@@ -1,4 +1,4 @@
-import { DateTime, Effect, Option, Redacted, Ref, Schema, Layer } from 'effect';
+import { Context, DateTime, Effect, Option, Redacted, Ref, Schema, Layer } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -56,9 +56,11 @@ type ProbedState = Effect.Success<ReturnType<IssuanceLedgerProbe>>;
 const probed = (state: ProbedState) => state;
 const current: IssuanceLedgerProbe = () => Effect.succeed('CURRENT');
 const handoffOver = (store: PortalAuthCommunicationStoreService, probe: IssuanceLedgerProbe = current) =>
-  Effect.gen(function* handoff() {
-    return yield* CommercePortalAuthProtectedHandoff;
-  }).pipe(Effect.provide(protectedHandoffLayer(probe).pipe(Layer.provide(communicationStoreLayers(store)))));
+  Effect.scoped(
+    Layer.build(protectedHandoffLayer(probe).pipe(Layer.provide(communicationStoreLayers(store)))).pipe(
+      Effect.map(Context.get(CommercePortalAuthProtectedHandoff)),
+    ),
+  );
 const withHandoff = (probe: IssuanceLedgerProbe = current) =>
   Effect.suspend(() => handoffOver(makeCommunicationStoreDouble().service, probe));
 /** A release asked by the account the issuance was made for. */
@@ -93,7 +95,7 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
         expect(JSON.stringify(released)).not.toContain(ADDRESS);
         expect(JSON.stringify(held('verify-email', 'pa-1'))).not.toContain(SECRET);
         expect(JSON.stringify(held('verify-email', 'pa-1'))).not.toContain(ADDRESS);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect(
@@ -111,7 +113,7 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
         // the flow and slot agree with each other, but the issuance is another flow's
         const otherFlow = yield* Effect.flip(releasing(handoff, 'reset-password', ref('pa-otp'), 'reset_link'));
         expect(otherFlow).toMatchObject({ reason: 'SLOT_NOT_DECLARED' });
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect('releases nothing to another account, and tells it nothing about the state of that issuance (#1632)', () =>
@@ -127,7 +129,7 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
       expect(yield* Effect.flip(releasing(handoff, 'verify-email', ref('pa-f'), 'verification_link'))).toMatchObject({
         reason: 'CONSUMED',
       });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('a release changes nothing of the issuance: no new value, no extended lifetime (#1633)', () =>
@@ -145,7 +147,7 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
       expect(yield* Effect.flip(releasing(handoff, 'otp', ref('pa-u'), 'otp_code'))).toMatchObject({
         reason: 'EXPIRED',
       });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect(
@@ -194,7 +196,7 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
             reason: 'NOT_RESUMABLE',
           });
         }
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect(
@@ -209,7 +211,7 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
         expect(yield* handoff.currentness(ref('pa-a'))).toBe('SUPERSEDED');
         expect(yield* handoff.currentness(ref('pa-b'))).toBe('CURRENT');
         expect(yield* handoff.currentness(ref('pa-c'))).toBe('CURRENT');
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect(
@@ -235,7 +237,7 @@ describe('The protected Auth handoff (#1406, ADR-0022)', () => {
         ).toBe(true);
         // only Auth's own settlement is a revocation; the ledger never reports one
         expect(issuanceSourceVerdictOf('REVOKED')).toStrictEqual({ kind: 'STOPPED', reason: 'SOURCE_REVOKED' });
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect('owner reservations are single use and keyed by flow and subject', () =>
@@ -272,7 +274,7 @@ describe("Auth's owner facts (#1406)", () => {
       expect(revoked.state).toBe('REVOKED');
       expect(Option.isNone(revoked.endpoint)).toBe(true);
       expect(Option.isSome(revoked.issuance)).toBe(true);
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it('the stored mask hides the address: it is never the whole address and keeps only the domain', () => {

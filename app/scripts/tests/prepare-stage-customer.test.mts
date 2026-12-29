@@ -6,8 +6,8 @@ import { expect, it } from 'effect-rstest';
 const script = new URL('../demo/prepare-stage-customer.mts', import.meta.url).pathname;
 const privateInput = 'operator-input-that-must-not-be-printed';
 
-it.effect('refuses a non-stage invocation before parsing the database identity or starting registration', () =>
-  Effect.scoped(
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('refuses a non-stage invocation before parsing the database identity or starting registration', () =>
     Effect.gen(function* refusesNonStagePreparation() {
       const fs = yield* FileSystem.FileSystem;
       const temporaryDirectory = yield* fs.makeTempDirectoryScoped({ prefix: 'prepare-stage-customer-' });
@@ -37,11 +37,9 @@ it.effect('refuses a non-stage invocation before parsing the database identity o
       expect(result.stderr.join('')).not.toContain(privateInput);
       expect(result.stdout.join('')).not.toContain(privateInput);
     }),
-  ).pipe(Effect.provide(NodeServices.layer)),
-);
+  );
 
-it.effect('reports an invalid stage operator identity without printing its input or attempting enrollment', () =>
-  Effect.scoped(
+  suite.effect('reports an invalid stage operator identity without printing its input or attempting enrollment', () =>
     Effect.gen(function* refusesInvalidOperatorIdentity() {
       const fs = yield* FileSystem.FileSystem;
       const temporaryDirectory = yield* fs.makeTempDirectoryScoped({ prefix: 'prepare-stage-customer-' });
@@ -71,5 +69,5 @@ it.effect('reports an invalid stage operator identity without printing its input
       expect(result.stderr.join('')).not.toContain(privateInput);
       expect(result.stdout.join('')).not.toContain(privateInput);
     }),
-  ).pipe(Effect.provide(NodeServices.layer)),
-);
+  );
+});

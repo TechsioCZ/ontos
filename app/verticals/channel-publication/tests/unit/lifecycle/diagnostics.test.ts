@@ -158,20 +158,22 @@ it('withholds a text that carries an address, a host or a credential, in the sto
   expect(JSON.stringify(stored)).not.toContain('prices.example');
 });
 
-it.effect('copies no text of an unverifiable port answer into the reason a build stops for', () =>
-  Effect.gen(function* portText() {
-    const selection = yield* Schema.decodeUnknownEffect(OfferSelectionSchema)({
-      productId: '00000000-0000-4000-8000-000000000001',
-      quantity: { amount: '1', unit: 'piece' },
-      variantId: '00000000-0000-4000-8000-000000000002',
-    });
-    const stopped = yield* Effect.flip(
-      resolveFact(
-        'PRICE',
-        { _tag: 'Unverifiable', detail: 'token=abc123secret', reason: 'OWNER_UNAVAILABLE' },
-        selection,
-      ),
-    );
-    expect(stopped).toMatchObject({ cause: 'PRICE is unverifiable (OWNER_UNAVAILABLE)' });
-  }).pipe(Effect.provide(Digest.layerWebCrypto)),
-);
+it.layer(Digest.layerWebCrypto)((suite) => {
+  suite.effect('copies no text of an unverifiable port answer into the reason a build stops for', () =>
+    Effect.gen(function* portText() {
+      const selection = yield* Schema.decodeUnknownEffect(OfferSelectionSchema)({
+        productId: '00000000-0000-4000-8000-000000000001',
+        quantity: { amount: '1', unit: 'piece' },
+        variantId: '00000000-0000-4000-8000-000000000002',
+      });
+      const stopped = yield* Effect.flip(
+        resolveFact(
+          'PRICE',
+          { _tag: 'Unverifiable', detail: 'token=abc123secret', reason: 'OWNER_UNAVAILABLE' },
+          selection,
+        ),
+      );
+      expect(stopped).toMatchObject({ cause: 'PRICE is unverifiable (OWNER_UNAVAILABLE)' });
+    }),
+  );
+});

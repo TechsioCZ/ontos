@@ -474,7 +474,7 @@ it.live('answers the public B2B Channel from SHARED rules alone and states who m
       const databases = yield* connections;
       const fixture = guestVisibilityFixture(databases);
       const [shown, hidden, counterpartyOnly] = [productId(), productId(), productId()];
-      const variantId = Schema.decodeSync(StorefrontVisibilityVariantIdSchema)(randomUUID());
+      const variantId = yield* Schema.decodeEffect(StorefrontVisibilityVariantIdSchema)(randomUUID());
       const stated = ownerWorld({ applicationChannels: ['B2B'], publicChannels: ['B2B'] });
       const ask = (question: Omit<Parameters<typeof runStorefrontProductVisibility>[0], 'channel'>, world = stated) =>
         runStorefrontProductVisibility(

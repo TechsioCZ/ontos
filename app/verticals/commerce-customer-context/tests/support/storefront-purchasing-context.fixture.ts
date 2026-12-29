@@ -2,7 +2,9 @@
  * The reference Customer Context would issue to an anonymous B2C storefront request, sealed with the suite's own key,
  * for a composed proof that cannot run issuance. Resolution stays the owner's published Read.
  */
-import { Clock, Duration, Effect, Redacted, Result } from 'effect';
+import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+import { Clock, ConfigProvider, Context, Duration, Effect, Layer, Redacted, Result } from 'effect';
+import { TestClock } from 'effect/testing';
 import { Base64 } from 'effect/encoding';
 
 import {
@@ -11,6 +13,19 @@ import {
   sealPurchasingContextReference,
 } from '../../src/services/purchasing-context-reference.service.ts';
 import type { PurchasingContextFacts } from '../../src/services/purchasing-context-reference.service.ts';
+
+export const purchasingContextAt = (now: number, keyByte: number) =>
+  Effect.gen(function* buildPurchasingContext() {
+    yield* TestClock.setTime(now);
+    const crypto = yield* Layer.build(nodeCryptoLayer);
+    return Context.add(
+      crypto,
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown({
+        ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => keyByte)),
+      }),
+    );
+  });
 
 export const sealGuestPurchasingContext = Effect.fn(function* sealGuestPurchasingContext(input: {
   readonly keyBase64: string;

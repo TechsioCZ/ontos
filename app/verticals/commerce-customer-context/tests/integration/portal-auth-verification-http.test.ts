@@ -294,7 +294,7 @@ const makeClient = (baseUrl: string, workloadAssertions: CommercePortalAuthVerif
 
 it.effect('requires workload authority and acquires a fresh assertion for every HTTP call', () =>
   Effect.gen(function* trustedWorkloadBoundary() {
-    const mode = { value: Schema.decodeUnknownSync(AuthorityModeSchema)('allow') };
+    const mode = { value: yield* Schema.decodeUnknownEffect(AuthorityModeSchema)('allow') };
     const captures: CommercePortalAuthVerificationWorkloadAuthorizationInput[] = [];
     const app = yield* makeApp(mode, captures);
     const missingAuthorization = yield* Effect.promise(() =>
@@ -345,7 +345,7 @@ it.effect('requires workload authority and acquires a fresh assertion for every 
 
 it.effect('maps owner rejection, outage, and malformed payloads to fail-closed HTTP responses', () =>
   Effect.gen(function* failClosedResponses() {
-    const mode = { value: Schema.decodeUnknownSync(AuthorityModeSchema)('reject') };
+    const mode = { value: yield* Schema.decodeUnknownEffect(AuthorityModeSchema)('reject') };
     const captures: CommercePortalAuthVerificationWorkloadAuthorizationInput[] = [];
     const app = yield* makeApp(mode, captures);
     const workloadAssertions: CommercePortalAuthVerificationWorkloadAssertionService = {
@@ -487,14 +487,18 @@ const callBridge = (
   token: string,
   body: typeof request = request,
 ) =>
-  Effect.tryPromise(() =>
-    handler.handler(
-      new Request('https://commerce.ontos.test/portal-auth/internal/verify', {
-        body: JSON.stringify(Schema.encodeSync(Schema.toCodecJson(CommercePortalAuthVerificationRequestSchema))(body)),
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        method: 'POST',
-      }),
-      requestContext,
+  Schema.encodeEffect(Schema.toCodecJson(CommercePortalAuthVerificationRequestSchema))(body).pipe(
+    Effect.flatMap((encoded) =>
+      Effect.tryPromise(() =>
+        handler.handler(
+          new Request('https://commerce.ontos.test/portal-auth/internal/verify', {
+            body: JSON.stringify(encoded),
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            method: 'POST',
+          }),
+          requestContext,
+        ),
+      ),
     ),
   );
 const bridgeOutcome = (response: Response) =>
@@ -582,10 +586,10 @@ it.effect('isolates overlapping request proofs and does not leak them after comp
     const both = yield* Deferred.make<number>();
     const other = {
       ...request,
-      nonce: Schema.decodeUnknownSync(VerifyExternalAuthenticationRequestSchema)({
+      nonce: (yield* Schema.decodeUnknownEffect(VerifyExternalAuthenticationRequestSchema)({
         ...request,
         nonce: '50000000-0000-4000-8000-000000000012',
-      }).nonce,
+      })).nonce,
     };
     const { handler, provider } = yield* mountBridge(
       fixture,
@@ -659,13 +663,13 @@ it.effect('mounts verification on the deployed API and authenticates direct exec
     const fixture = yield* makeSignedWorkloadFixture();
     const reads = yield* Ref.make(0);
     const provider = yield* Layer.build(makeBridgeProvider(reads));
-    const dependencies = makeSignedWorkloadAuthority(fixture.environment, fixture.snapshot);
+    const dependencies = yield* Layer.build(makeSignedWorkloadAuthority(fixture.environment, fixture.snapshot));
     const missing = yield* executor
       .execute(
         request,
         HttpServerRequest.fromWeb(new Request('https://commerce.ontos.test/portal-auth/internal/verify')),
       )
-      .pipe(Effect.provide(dependencies), Effect.provideContext(provider), Effect.flip);
+      .pipe(Effect.provideContext(dependencies), Effect.provideContext(provider), Effect.flip);
     expect(missing.status).toBe(401);
     const invalid = yield* executor
       .execute(
@@ -676,7 +680,7 @@ it.effect('mounts verification on the deployed API and authenticates direct exec
           }),
         ),
       )
-      .pipe(Effect.provide(dependencies), Effect.provideContext(provider), Effect.flip);
+      .pipe(Effect.provideContext(dependencies), Effect.provideContext(provider), Effect.flip);
     expect(invalid.status).toBe(403);
     expect(yield* Ref.get(reads)).toBe(0);
   }).pipe(Effect.provideService(Clock.Clock, signedWorkloadClock)),

@@ -96,36 +96,38 @@ describe('govern Product Attribute applicability Action', () => {
     ).toBe(false);
   });
 
-  it.effect('passes trusted invocation and principal to the scoped owner service', () =>
-    Effect.gen(function* handoff() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const context = contextWith(compositionSnapshot.composition.revision, (input) =>
-        Effect.sync(() => {
-          expect(input).toMatchObject({
-            actionInvocationId: context.actionInvocationId,
-            attributeDefinitionRef,
-            evidenceRefs: payload.evidenceRefs,
-            expectedRevision: null,
-            impactConfirmation: payload.impactConfirmation,
-            principalId: scope.principalId,
-            productLevel: true,
-            productRef,
-            reason: payload.reason,
-            variantLevel: false,
-          });
-          return { productLevel: true, revision: 1, variantLevel: false };
-        }),
-      );
-      expect(yield* handleGovernProductAttributeApplicability(payload, context)).toMatchObject({
-        attributeDefinitionRef,
-        productRef,
-        revision: 1,
-      });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('passes trusted invocation and principal to the scoped owner service', () =>
+      Effect.gen(function* handoff() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const context = contextWith(compositionSnapshot.composition.revision, (input) =>
+          Effect.sync(() => {
+            expect(input).toMatchObject({
+              actionInvocationId: context.actionInvocationId,
+              attributeDefinitionRef,
+              evidenceRefs: payload.evidenceRefs,
+              expectedRevision: null,
+              impactConfirmation: payload.impactConfirmation,
+              principalId: scope.principalId,
+              productLevel: true,
+              productRef,
+              reason: payload.reason,
+              variantLevel: false,
+            });
+            return { productLevel: true, revision: 1, variantLevel: false };
+          }),
+        );
+        expect(yield* handleGovernProductAttributeApplicability(payload, context)).toMatchObject({
+          attributeDefinitionRef,
+          productRef,
+          revision: 1,
+        });
+      }),
+    );
+  });
 
   it('declares conflict and unavailable failures under the governed Action lifecycle', () => {
     const { descriptor } = governProductAttributeApplicabilityAction;

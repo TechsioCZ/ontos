@@ -1,8 +1,27 @@
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import type { PgClient } from '@effect/sql-pg';
-import { Effect, Schema } from 'effect';
+import { ConfigProvider, Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
+
+import {
+  bootstrapSymmyDemoCustomerAuthority,
+  SymmyDemoCustomerAuthorityLive,
+} from '../../demo/symmy-demo-customer-authority.mts';
+
+/** Each invocation is a fresh boot, with the same configuration for acquisition and execution. */
+export const runCustomerBootstrap = (connections: { readonly admin: string; readonly runtime: string }) =>
+  Effect.gen(function* customerBootstrap() {
+    const config = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({
+        DATABASE_ADMIN_URL: connections.admin,
+        DATABASE_URL: connections.runtime,
+        ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
+      }),
+    );
+    const services = yield* Layer.build(SymmyDemoCustomerAuthorityLive.pipe(Layer.provideMerge(config)));
+    return yield* bootstrapSymmyDemoCustomerAuthority('apply').pipe(Effect.provideContext(services));
+  }).pipe(Effect.scoped);
 
 const principalSchema = Schema.Struct({
   principalId: TrustedPrincipalContextSchema.fields.principalId,

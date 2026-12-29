@@ -1,7 +1,7 @@
 import { createOperation } from "@ontos/storefront-runtime";
 import { CurrentOperation } from "../src/ontos/owner-operation";
 import { HttpServerResponse } from "effect/http";
-import { Effect, Schema } from "effect";
+import { Layer, Effect, Schema } from "effect";
 import { describe, expect, it } from "effect-rstest";
 import type { getCatalog } from "../src/ontos/catalog";
 import type { CatalogResponseSchema } from "../src/ontos/catalog-model";
@@ -228,37 +228,36 @@ describe("card variant intent read", () => {
           );
         }).pipe(Effect.orDie),
       );
-      yield* Effect.gen(function* requestCardVariants() {
-        const response = yield* Effect.promise(() =>
-          GET(new Request(`https://n1.example/api/card-variants?${new URLSearchParams(query)}`)),
-        );
-        expect(response.status).toBe(200);
-        expect(response.headers.get("cache-control")).toBe("no-store");
-        expect(yield* Effect.promise(() => response.json())).toEqual({
-          productId: query.productId,
-          slug: query.slug,
-          state: "ready",
-          variants: [
-            { id: "first", name: "XL" },
-            { id: "second", name: "SM" },
-          ],
-        });
-        expect(reads.map((read) => read.readName)).toEqual(["current-market-catalog", "records"]);
-        expect(reads[1]?.query.view?.storefrontCatalog).toEqual({
-          fields: "full",
-          // A product read carries no category tree (the page takes its trail from the layout's read).
-          includeCategories: false,
-          marketId,
-          pageSize: 1,
-          slug: query.slug,
-        });
-        reads.length = 0;
-        const invalid = yield* Effect.promise(() =>
-          GET(new Request("https://n1.example/api/card-variants?locale=bad&slug=x&productId=x")),
-        );
-        expect(invalid.status).toBe(400);
-        expect(reads).toEqual([]);
-      }).pipe(Effect.provide(ownerServer(owner, config)));
+      yield* Layer.build(ownerServer(owner, config));
+      const response = yield* Effect.promise(() =>
+        GET(new Request(`https://n1.example/api/card-variants?${new URLSearchParams(query)}`)),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(yield* Effect.promise(() => response.json())).toEqual({
+        productId: query.productId,
+        slug: query.slug,
+        state: "ready",
+        variants: [
+          { id: "first", name: "XL" },
+          { id: "second", name: "SM" },
+        ],
+      });
+      expect(reads.map((read) => read.readName)).toEqual(["current-market-catalog", "records"]);
+      expect(reads[1]?.query.view?.storefrontCatalog).toEqual({
+        fields: "full",
+        // A product read carries no category tree (the page takes its trail from the layout's read).
+        includeCategories: false,
+        marketId,
+        pageSize: 1,
+        slug: query.slug,
+      });
+      reads.length = 0;
+      const invalid = yield* Effect.promise(() =>
+        GET(new Request("https://n1.example/api/card-variants?locale=bad&slug=x&productId=x")),
+      );
+      expect(invalid.status).toBe(400);
+      expect(reads).toEqual([]);
     }).pipe(Effect.scoped),
   );
 });

@@ -347,17 +347,22 @@ const runWithFixture = <A, E>(
   execute: (service: CommercePortalAuthStepUp, fixture: StepUpFixture) => Effect.Effect<A, E>,
 ): Effect.Effect<A, E> => {
   const fixture = makeFixture();
-  return Effect.gen(function* runStepUpTest() {
-    yield* TestClock.setTime(TEST_NOW_MILLIS);
-    const service = yield* makeCommercePortalAuthStepUp(unauditedCommercePortalAuthRecorder);
-    return yield* execute(service, fixture);
-  }).pipe(
-    Effect.provideService(CommercePortalAuthStepUpChallengeStoreService, fixture.challengeStore),
-    Effect.provideService(CommercePortalAuthStepUpCodeVerifierService, fixture.codeVerifier),
-    Effect.provideService(CommercePortalAuthSessionLifecycle, fixture.lifecycle),
-    Effect.provideService(CommercePortalAuthSessionReaderService, fixture.sessionReader),
-    Effect.provide(commercePortalAuthPlatformCryptoLive),
-    Effect.provide(TestClock.layer()),
+  return Effect.scoped(
+    Effect.flatMap(Layer.build(commercePortalAuthPlatformCryptoLive), (cryptoServices) =>
+      Effect.provideContext(
+        Effect.gen(function* runStepUpTest() {
+          yield* TestClock.setTime(TEST_NOW_MILLIS);
+          const service = yield* makeCommercePortalAuthStepUp(unauditedCommercePortalAuthRecorder);
+          return yield* execute(service, fixture);
+        }).pipe(
+          Effect.provideService(CommercePortalAuthStepUpChallengeStoreService, fixture.challengeStore),
+          Effect.provideService(CommercePortalAuthStepUpCodeVerifierService, fixture.codeVerifier),
+          Effect.provideService(CommercePortalAuthSessionLifecycle, fixture.lifecycle),
+          Effect.provideService(CommercePortalAuthSessionReaderService, fixture.sessionReader),
+        ),
+        cryptoServices,
+      ),
+    ),
   );
 };
 
@@ -930,7 +935,9 @@ it.effect('caps step-up code guessing across every challenge the session mints',
     });
     fixture.state.verifyHandoff = {
       ...makeHttpHandoff(),
-      previousSessionRef: Schema.decodeUnknownSync(CommerceSessionReferenceSchema)(sessionRef(OTHER_SESSION_ID)),
+      previousSessionRef: yield* Schema.decodeUnknownEffect(CommerceSessionReferenceSchema)(
+        sessionRef(OTHER_SESSION_ID),
+      ),
     };
     const other = yield* Effect.promise(() =>
       app.handler(

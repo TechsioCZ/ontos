@@ -6,7 +6,7 @@ import type { ActionHandlerContext } from '@app/core-runtime';
 import { ActionPermissionDenied, TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { describe, expect, it } from 'effect-rstest';
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { makeActionTestHarness } from '@app/core-runtime/testing/actions';
 
 import {
@@ -47,42 +47,44 @@ const controlledValueRef = {
 const unexpected = () => Effect.die('Unexpected persistence method');
 
 describe('Catalog attribute governance Actions', () => {
-  it.effect('denies a Product Editor without the definition Action executor before the definition handler runs', () =>
-    Effect.gen(function* deniedDefinitionWrite() {
-      const harness = yield* makeActionTestHarness({ access: 'denied', ownerRegistration: catalogRegistration });
-      const failure = yield* harness.runtime
-        .runAction({
-          payload: {
-            label: 'Material',
-            levels: ['PRODUCT'],
-            meaning: 'Constituent material of the product',
-            multiplicity: 'SINGLE',
-            reason: 'Define shared product fact',
-            specialStates: [],
-            valueKind: 'TEXT',
-          },
-          principal: {
-            authBindingId: '77777777-7777-4777-8777-777777777777',
-            authContextRef: 'better-auth-session:product-editor-definition-denial',
-            authMethod: 'session' as const,
-            principalId: '44444444-4444-4444-8444-444444444444',
-            tenantId,
-          },
-          registration: createAttributeDefinitionAction,
-          transport: { correlationId: 'definition-denial', idempotencyKey: 'definition-denial-once' },
-        })
-        .pipe(Effect.flip);
-      const snapshot = harness.snapshot();
-      expect(Schema.is(ActionPermissionDenied)(failure)).toBe(true);
-      expect(snapshot.permissionDenials).toHaveLength(1);
-      expect(snapshot.invocations[0]).toMatchObject({ status: 'rejected' });
-      expect(snapshot.transactionCount).toBe(0);
-      expect(snapshot.stages).not.toContain('handler_executed');
-      expect(snapshot.committed).toHaveLength(0);
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+  it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))((suite) => {
+    suite.effect(
+      'denies a Product Editor without the definition Action executor before the definition handler runs',
+      () =>
+        Effect.gen(function* deniedDefinitionWrite() {
+          const harness = yield* makeActionTestHarness({ access: 'denied', ownerRegistration: catalogRegistration });
+          const failure = yield* harness.runtime
+            .runAction({
+              payload: {
+                label: 'Material',
+                levels: ['PRODUCT'],
+                meaning: 'Constituent material of the product',
+                multiplicity: 'SINGLE',
+                reason: 'Define shared product fact',
+                specialStates: [],
+                valueKind: 'TEXT',
+              },
+              principal: {
+                authBindingId: '77777777-7777-4777-8777-777777777777',
+                authContextRef: 'better-auth-session:product-editor-definition-denial',
+                authMethod: 'session' as const,
+                principalId: '44444444-4444-4444-8444-444444444444',
+                tenantId,
+              },
+              registration: createAttributeDefinitionAction,
+              transport: { correlationId: 'definition-denial', idempotencyKey: 'definition-denial-once' },
+            })
+            .pipe(Effect.flip);
+          const snapshot = harness.snapshot();
+          expect(Schema.is(ActionPermissionDenied)(failure)).toBe(true);
+          expect(snapshot.permissionDenials).toHaveLength(1);
+          expect(snapshot.invocations[0]).toMatchObject({ status: 'rejected' });
+          expect(snapshot.transactionCount).toBe(0);
+          expect(snapshot.stages).not.toContain('handler_executed');
+          expect(snapshot.committed).toHaveLength(0);
+        }),
+    );
+  });
 
   it('requires an explicit stable meaning and valid shape for a new definition', () => {
     const base = {
@@ -157,76 +159,76 @@ describe('Catalog attribute governance Actions', () => {
     ).toBe(false);
   });
 
-  it.effect('retains Color group, preview, and scoped swatch at the handler/service boundary', () =>
-    Effect.gen(function* colorMetadataHandoff() {
-      const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
-        ['catalog'],
-        ultramodernApiMarker.buildMarker,
-      );
-      const payload = Schema.decodeUnknownSync(CreateControlledAttributeValuePayloadSchema)({
-        attributeDefinitionRef: definitionRef,
-        color: {
-          distinctionEvidence: {
-            designation: 'A-42',
-            kind: 'SWATCH',
-            source: 'Supplier sample A documents this physical shade',
-            sourceScope: 'Supplier 2026 matte finish',
-            system: 'Supplier sample collection',
-          },
-          groupName: 'Grey',
-          localizedNames: [{ locale: 'cs', name: 'Antracit' }],
-          preview: { hex: '#444444', kind: 'HEX' },
-        },
-        label: 'Anthracite',
-        meaning: 'Supplier shade A',
-        reason: 'Add documented Color',
-        specialization: 'COLOR',
-      });
-      const scope = {
-        ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-          authContextRef: 'job:attribute-actions:run:1',
-          authMethod: 'system',
-          principalId: '44444444-4444-4444-8444-444444444444',
-          tenantId,
-        }),
-        correlationId: 'attribute-color-handoff-test',
-      };
-      const services: AttributePersistence = {
-        createControlledValue: (input) =>
-          Effect.sync(() => {
-            expect(input.color?.groupName).toBe('Grey');
-            expect(input.color?.preview).toEqual({ hex: '#444444', kind: 'HEX' });
-            expect(input.color?.distinctionEvidence).toMatchObject({
+  it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))((suite) => {
+    suite.effect('retains Color group, preview, and scoped swatch at the handler/service boundary', () =>
+      Effect.gen(function* colorMetadataHandoff() {
+        const compositionSnapshot = yield* makeApplicationCompositionSnapshotFixture(
+          ['catalog'],
+          ultramodernApiMarker.buildMarker,
+        );
+        const payload = yield* Schema.decodeUnknownEffect(CreateControlledAttributeValuePayloadSchema)({
+          attributeDefinitionRef: definitionRef,
+          color: {
+            distinctionEvidence: {
               designation: 'A-42',
+              kind: 'SWATCH',
+              source: 'Supplier sample A documents this physical shade',
               sourceScope: 'Supplier 2026 matte finish',
-            });
-            expect(input.color?.localizedNames).toEqual([{ locale: 'cs', name: 'Antracit' }]);
-            expect(input.evidenceRefs).toContain('Supplier sample A documents this physical shade');
-            return { controlledValueRef, revision: 1 };
-          }),
-        createDefinition: unexpected,
-        reactivateControlledValue: unexpected,
-        renameControlledValue: unexpected,
-        renameDefinition: unexpected,
-        retireControlledValue: unexpected,
-        reviseDefinitionRules: unexpected,
-      };
-      const context: ActionHandlerContext<Readonly<Record<string, never>>, AttributePersistence> = {
-        actionInvocationId: '55555555-5555-4555-8555-555555555555',
-        addDomainEvent: () => Effect.succeed(Object.create(null)),
-        addOutboxMessage: () => Effect.void,
-        compositionRevision: compositionSnapshot.composition.revision,
-        recordAuditEvidence: () => Effect.void,
-        recordDataAccess: () => Effect.void,
-        scope,
-        services,
-      };
-      const result = yield* handleCreateControlledAttributeValue(payload, context);
-      expect(result.controlledValueRef.resourceId).toBe(controlledValueRef.resourceId);
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+              system: 'Supplier sample collection',
+            },
+            groupName: 'Grey',
+            localizedNames: [{ locale: 'cs', name: 'Antracit' }],
+            preview: { hex: '#444444', kind: 'HEX' },
+          },
+          label: 'Anthracite',
+          meaning: 'Supplier shade A',
+          reason: 'Add documented Color',
+          specialization: 'COLOR',
+        });
+        const scope = {
+          ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+            authContextRef: 'job:attribute-actions:run:1',
+            authMethod: 'system',
+            principalId: '44444444-4444-4444-8444-444444444444',
+            tenantId,
+          })),
+          correlationId: 'attribute-color-handoff-test',
+        };
+        const services: AttributePersistence = {
+          createControlledValue: (input) =>
+            Effect.sync(() => {
+              expect(input.color?.groupName).toBe('Grey');
+              expect(input.color?.preview).toEqual({ hex: '#444444', kind: 'HEX' });
+              expect(input.color?.distinctionEvidence).toMatchObject({
+                designation: 'A-42',
+                sourceScope: 'Supplier 2026 matte finish',
+              });
+              expect(input.color?.localizedNames).toEqual([{ locale: 'cs', name: 'Antracit' }]);
+              expect(input.evidenceRefs).toContain('Supplier sample A documents this physical shade');
+              return { controlledValueRef, revision: 1 };
+            }),
+          createDefinition: unexpected,
+          reactivateControlledValue: unexpected,
+          renameControlledValue: unexpected,
+          renameDefinition: unexpected,
+          retireControlledValue: unexpected,
+          reviseDefinitionRules: unexpected,
+        };
+        const context: ActionHandlerContext<Readonly<Record<string, never>>, AttributePersistence> = {
+          actionInvocationId: '55555555-5555-4555-8555-555555555555',
+          addDomainEvent: () => Effect.succeed(Object.create(null)),
+          addOutboxMessage: () => Effect.void,
+          compositionRevision: compositionSnapshot.composition.revision,
+          recordAuditEvidence: () => Effect.void,
+          recordDataAccess: () => Effect.void,
+          scope,
+          services,
+        };
+        const result = yield* handleCreateControlledAttributeValue(payload, context);
+        expect(result.controlledValueRef.resourceId).toBe(controlledValueRef.resourceId);
+      }),
+    );
+  });
 
   it('accepts reviewed localized Color rename without changing the controlled-value reference', () => {
     const payload = {

@@ -220,7 +220,7 @@ it.effect(
       expect(credentials).toEqual([false, true, true, true, true, true]);
       expect(peer.routes()).toEqual(['create', 'detail', 'decision', 'review', 'decision', 'decision']);
       const [create] = peer.sent('create');
-      expect(create?.body).toEqual(Schema.encodeSync(CreatePartyPayloadSchema)(payload));
+      expect(create?.body).toEqual(yield* Schema.encodeEffect(CreatePartyPayloadSchema)(payload));
       expect(create?.headers['authorization']).toBe('unit-manager-tenant-assertion-1');
       expect(create?.headers['x-correlation-id']).toBe('unit-setup:party');
       expect(create?.headers['idempotency-key']).toBe('unit-setup:party');
@@ -254,7 +254,7 @@ it.effect(
 
 it.effect('refuses MATCHED_EXISTING without opening review', () =>
   Effect.gen(function* matchedExisting() {
-    const matched = Schema.decodeUnknownSync(CreatePartyResultSchema)({
+    const matched = yield* Schema.decodeUnknownEffect(CreatePartyResultSchema)({
       decisionRef: initialRef,
       outcome: 'MATCHED_EXISTING',
       partyRef,
@@ -299,7 +299,7 @@ it.effect('refuses a review result tied to another originating case', () =>
 
 it.effect('does not synthesize CREATED from a non-created public review decision', () =>
   Effect.gen(function* wrongDecision() {
-    const matchedDecision = Schema.decodeUnknownSync(PartyMatchDecisionResponseSchema)({
+    const matchedDecision = yield* Schema.decodeUnknownEffect(PartyMatchDecisionResponseSchema)({
       ...createdDecision,
       committedCreateOutcome: 'MATCHED_EXISTING',
       outcome: 'MATCHED',
@@ -334,7 +334,7 @@ it.effect('refuses altered original create decision history', () =>
 for (const missing of ['partyRef', 'decisionRef']) {
   it.effect(`refuses a review without its ${missing} proof`, () =>
     Effect.gen(function* absentReviewProof() {
-      const unproven = Schema.decodeUnknownSync(ResolveDuplicateCandidateCreateResultSchema)({
+      const unproven = yield* Schema.decodeUnknownEffect(ResolveDuplicateCandidateCreateResultSchema)({
         ...review,
         [missing]: null,
       });

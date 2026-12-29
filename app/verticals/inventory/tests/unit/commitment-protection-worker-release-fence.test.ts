@@ -66,7 +66,7 @@ const protocolStatement = (statement: string) => {
 const exerciseWorkerFence = (retirePreparedRelease: boolean) =>
   Effect.gen(function* exerciseNativeWorkerAdmission() {
     const lineage = yield* buildInventoryOwnerAcceptanceBindingCorrectionLineage;
-    const request = Schema.decodeUnknownSync(CommitmentProtectionEffectRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(CommitmentProtectionEffectRequestSchema)({
       confirmation: lineage.confirmation,
       effectId: 'commitment-protection:worker-release-fence',
       legalEntityId,
@@ -168,7 +168,7 @@ const exerciseWorkerFence = (retirePreparedRelease: boolean) =>
       workerKey: 'commerce.inventory.execute-commitment-protection-establishment',
     });
     const worker = handleExecuteCommitmentProtectionEstablishment(
-      Schema.decodeUnknownSync(OutboxPayloadSchema)({ request }),
+      yield* Schema.decodeUnknownEffect(OutboxPayloadSchema)({ request }),
       context,
     ).pipe(
       Effect.provideService(CommitmentProtectionEstablishmentExecution, execution),

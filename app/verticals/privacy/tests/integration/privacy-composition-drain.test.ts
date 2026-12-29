@@ -733,9 +733,9 @@ const receivePrivateShellResponse = (
   );
 
 // Keep process failure observable without forwarding child logs or causes, which may contain secrets.
-const awaitChildReadiness = (
+const awaitChildReadiness = <E>(
   response: Effect.Effect<string, PrivacyCompletionTestFailure>,
-  childExit: Effect.Effect<unknown, unknown>,
+  childExit: Effect.Effect<unknown, E>,
 ) =>
   Effect.raceFirst(
     response,
@@ -1132,7 +1132,7 @@ const runObservedOperatorPublication = Effect.fn('PrivacyCompletionTest.nativeOp
   function* runObservedOperatorPublication(
     executor: Effect.Success<typeof testCoreDatabase>,
     connections: DatabaseConnectionPair,
-    operatorConfiguration: Layer.Layer<never>,
+    operatorConfiguration: ConfigProvider.ConfigProvider,
     afterObservation: Effect.Effect<void, PrivacyCompletionTestFailure>,
     onLease: Effect.Effect<void>,
   ) {
@@ -1173,7 +1173,7 @@ const runObservedOperatorPublication = Effect.fn('PrivacyCompletionTest.nativeOp
         },
         runtimeUser: connections.runtime.user,
       }),
-      Effect.provide(operatorConfiguration),
+      Effect.provideService(ConfigProvider.ConfigProvider, operatorConfiguration),
     );
     return { conclusions, interleaved };
   },
@@ -1255,7 +1255,7 @@ const fixture = Effect.gen(function* publicCompletionFixture() {
       const runtimeResult = await bootstrapRuntime.query(query);
       const [admin] = adminResult.rows;
       const [runtime] = runtimeResult.rows;
-      const decodedRuntime = Schema.decodeUnknownSync(
+      const decodedRuntime = Schema.decodeUnknownResult(
         Schema.Struct({
           bypass: Schema.Boolean,
           createDb: Schema.Boolean,
@@ -1267,10 +1267,11 @@ const fixture = Effect.gen(function* publicCompletionFixture() {
         }),
       )(runtime);
       return (
+        Result.isSuccess(decodedRuntime) &&
         admin?.database === ownedName &&
         admin.currentUser === ownedAdmin &&
         admin.sessionUser === ownedAdmin &&
-        identityIsRestricted(decodedRuntime, ownedName, ownedRuntime)
+        identityIsRestricted(decodedRuntime.success, ownedName, ownedRuntime)
       );
     },
   }).pipe(
@@ -1389,8 +1390,8 @@ const fixture = Effect.gen(function* publicCompletionFixture() {
         ],
       );
       const [surplusFacts] = surplus.rows;
-      const decodedSurplus = Schema.decodeUnknownSync(surplusCapabilitiesSchema)(surplusFacts);
-      if (!surplusCapabilitiesAreAbsent(decodedSurplus)) {
+      const decodedSurplus = Schema.decodeUnknownResult(surplusCapabilitiesSchema)(surplusFacts);
+      if (Result.isFailure(decodedSurplus) || !surplusCapabilitiesAreAbsent(decodedSurplus.success)) {
         return false;
       }
       const capability = await bootstrapRuntime.query(`select
@@ -1443,11 +1444,16 @@ const fixture = Effect.gen(function* publicCompletionFixture() {
       const result = await bootstrapAdmin.query(
         `select current_database() as "databaseName",d.oid::text as "databaseOid",(pg_control_system()).system_identifier::text as "systemIdentifier" from pg_database d where d.datname=current_database()`,
       );
-      return Schema.decodeUnknownSync(
-        Schema.Struct({ databaseName: Schema.String, databaseOid: Schema.String, systemIdentifier: Schema.String }),
-      )(result.rows[0]);
+      return result.rows[0];
     },
-  });
+  }).pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.Struct({ databaseName: Schema.String, databaseOid: Schema.String, systemIdentifier: Schema.String }),
+      ),
+    ),
+    Effect.mapError(() => failure('Native fixture physical identity was unavailable')),
+  );
   const nativeIdentityUrls = yield* prepareNativeIdentities(isolated.connections, identityCapability);
   yield* Effect.logInfo('Privacy fixture setup: identity setup done');
   const environment = {
@@ -1594,7 +1600,7 @@ const fixture = Effect.gen(function* publicCompletionFixture() {
       url: Redacted.make(isolated.connections.admin.connectionString),
     }).pipe(Layer.provideMerge(Reactivity.layer)),
   );
-  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(coreEvidenceServices));
+  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provideContext(coreEvidenceServices));
   const evidence = Effect.fn('PrivacyCompletionTest.evidence')(function* evidence() {
     const where = { tenantId: shell.tenantId };
     const facts = yield* Effect.all(
@@ -1834,17 +1840,25 @@ const fixture = Effect.gen(function* publicCompletionFixture() {
             'select handoff_record as handoff from privacy.privacy_measure_dispatches where tenant_id=$1 and legal_entity_id=$2 order by measure_id',
             [shell.tenantId, shell.legalEntityId],
           );
-          const handoffs = Schema.decodeUnknownSync(Schema.Array(PrivacyMeasureHandoffSchema))(
+          const handoffs = Schema.decodeUnknownResult(Schema.Array(PrivacyMeasureHandoffSchema))(
             rows.rows.map((row) => row.handoff),
           );
-          await client.query('commit');
+          if (Result.isSuccess(handoffs)) {
+            await client.query('commit');
+          }
           return handoffs;
         } finally {
           await client.query('rollback');
           client.release();
         }
       },
-    });
+    }).pipe(
+      Effect.flatMap((result) =>
+        Result.isFailure(result)
+          ? Effect.fail(failure('Scoped persisted Privacy handoffs are unavailable'))
+          : Effect.succeed(result.success),
+      ),
+    );
   const ownerCount = () =>
     Effect.tryPromise({
       catch: () => failure('Scoped Privacy dispatch evidence is unavailable'),
@@ -1891,13 +1905,10 @@ const fixture = Effect.gen(function* publicCompletionFixture() {
         }
       },
     }).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(OwnerExecutionOutcomeSchema))));
-  const operatorConfiguration = Layer.succeed(
-    ConfigProvider.ConfigProvider,
-    ConfigProvider.fromUnknown({
-      DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
-      DATABASE_URL: isolated.connections.runtime.connectionString,
-    }),
-  );
+  const operatorConfiguration = ConfigProvider.fromUnknown({
+    DATABASE_ADMIN_URL: isolated.connections.admin.connectionString,
+    DATABASE_URL: isolated.connections.runtime.connectionString,
+  });
 
   return {
     control,
@@ -2576,7 +2587,7 @@ it.layer(nativeFixtureServices, { concurrent: true, excludeTestServices: true, t
           );
           expect(Result.isFailure(conflict)).toBe(true);
           if (Result.isFailure(conflict)) {
-            const problem = Schema.decodeUnknownSync(DispatchPrivacyMeasureActionUnavailableProblemSchema)(
+            const problem = yield* Schema.decodeUnknownEffect(DispatchPrivacyMeasureActionUnavailableProblemSchema)(
               conflict.failure,
             );
             expect(problem.code).toBe('privacy_operation_conflict');
@@ -2690,7 +2701,7 @@ it.layer(nativeFixtureServices, { concurrent: true, excludeTestServices: true, t
                   messages,
                 }),
               )
-              .pipe(Effect.provide(f.operatorConfiguration));
+              .pipe(Effect.provideService(ConfigProvider.ConfigProvider, f.operatorConfiguration));
           expect((yield* assess()).status).toBe('VERIFIED_ABSENT');
           // Append real unresolved debt after the settled pages; never erase or rewrite successes.
           const handoff = { ...f.handoff, idempotencyKey: 'history-unsettled', measureId: 'history-zz-unsettled' };

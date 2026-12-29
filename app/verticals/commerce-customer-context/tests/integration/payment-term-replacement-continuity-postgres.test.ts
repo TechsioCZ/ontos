@@ -118,7 +118,7 @@ it.live('keeps persisted fourteen-day entitlement and preference after a thirty-
         values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, 'issue-1143-retail-party')`);
         }),
       );
-      const initialState = Schema.decodeUnknownSync(CustomerPaymentTermsStateSchema)({
+      const initialState = yield* Schema.decodeUnknownEffect(CustomerPaymentTermsStateSchema)({
         entitlements: [],
         preferences: [],
         profileRef,

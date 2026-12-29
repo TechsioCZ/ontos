@@ -1,7 +1,7 @@
 import type { LookupAddress } from 'node:dns';
 
 import { layerAgentOptions, layerNodeHttpNoAgent } from '@effect/platform-node/NodeHttpClient';
-import { Effect, Fiber, Layer } from 'effect';
+import { Context, Effect, Fiber, Layer } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -247,16 +247,17 @@ describe('Symmy image address guard', () => {
   it.effect('looks every name up through the guard before the real client connects', () =>
     Effect.gen(function* guardsTheClient() {
       // `localhost` resolves without a network and only to loopback, so the connection is refused, never opened.
-      const images = yield* SymmyImageFetch;
+      const images = Context.get(
+        yield* Layer.build(
+          symmyImageFetchLayer.pipe(
+            Layer.provide(layerNodeHttpNoAgent),
+            Layer.provide(layerAgentOptions(symmyImageAgentOptions)),
+          ),
+        ),
+        SymmyImageFetch,
+      );
       const failure = yield* images.fetch('https://localhost/a.jpg', ['https://localhost/']).pipe(Effect.flip);
       expect(failure).toEqual(refused('not_public'));
-    }).pipe(
-      Effect.provide(
-        symmyImageFetchLayer.pipe(
-          Layer.provide(layerNodeHttpNoAgent),
-          Layer.provide(layerAgentOptions(symmyImageAgentOptions)),
-        ),
-      ),
-    ),
+    }),
   );
 });

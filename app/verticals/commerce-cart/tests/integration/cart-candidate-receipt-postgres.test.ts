@@ -5,15 +5,13 @@ import { candidateDigestOf, newOccurrenceIdsOf } from '@app/commerce-cart-contra
 import { CartAdditionSchema, CartScopeSchema } from '@app/commerce-cart-contracts/domain/cart-scope';
 import type { CartPreWriteBase, CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import type { CartChangeCandidateMaterial, CartReadiness } from '@app/commerce-cart-contracts/domain/cart-evaluation';
-import { defineDatabaseIdentityEnrollment, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { NodeCrypto } from '@effect/platform-node';
-import { PgClient } from '@effect/sql-pg';
+import { AdminSql, l1bTestLive } from '../support/cart-l1b-harness.ts';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Clock, ConfigProvider, Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
-import { Reactivity } from 'effect/reactivity';
+import { Clock, ConfigProvider, DateTime, Effect, Option, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { carts, cartRevisions, populationCartHeads } from '../../src/database/schema.ts';
 import type { CartChange } from '../../src/services/cart-candidate.ts';
@@ -44,23 +42,6 @@ import { cartCandidateStateService } from '../../src/services/cart-candidate-sta
  * Action decides on the sealed candidate receipt alone. Its own owner ports are the production ones (every owner
  * unavailable), so what is written below is written only because a valid receipt said the owners verified it.
  */
-
-class AdminSql extends Context.Service<AdminSql, PgClient.PgClient>()('CartCandidateReceiptTests/AdminSql') {}
-const envPath = new URL('../../../../.env', import.meta.url).pathname;
-const runtimeClientLive = Layer.unwrap(
-  loadDatabaseConnectionPair({ envPath }).pipe(
-    Effect.map((pair) => PgClient.layer({ maxConnections: 8, url: Redacted.make(pair.runtime.connectionString) })),
-  ),
-);
-const adminClientLive = Layer.effect(
-  AdminSql,
-  loadDatabaseConnectionPair({ envPath }).pipe(
-    Effect.flatMap((pair) => PgClient.makeClient({ url: Redacted.make(pair.admin.connectionString) })),
-  ),
-);
-const testLive = Layer.mergeAll(runtimeClientLive, adminClientLive, NodeCrypto.layer).pipe(
-  Layer.provide(Reactivity.layer),
-);
 
 const keyBytes = new Uint8Array(32).fill(5);
 const key = Redacted.make(keyBytes);
@@ -313,214 +294,45 @@ const harness = () =>
     };
   });
 
-it.live('writes the first addition on a valid receipt with the occurrence identity the receipt was sealed for', () =>
-  Effect.gen(function* validReceipt() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
-    const ack = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt);
-    expect(ack).toMatchObject({ outcome: 'CREATED', revision: 1 });
-    expect(yield* h.counts).toEqual({ carts: 1, revisions: 1 });
-    const stored = yield* h.entryIds(ack.cartRef.resourceId);
-    expect(stored.map(({ selection_id }) => selection_id)).toEqual(sealed.ids);
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
-
-it.live('writes nothing without a receipt, and nothing on a receipt of another holder, change, operation or base', () =>
-  Effect.gen(function* refusedReceipts() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const holderA = h.principalScope(principalA);
-    const holderB = h.principalScope(principalB);
-    const sealed = yield* h.additionReceipt(holderA, noCart, 1, '2');
-    const refuse = (
-      actor: string,
-      scope: CartScope,
-      change: CartChange,
-      receipt: string,
-      base: CartPreWriteBase = noCart,
-    ) => h.submit(actor, scope, base, change, receipt).pipe(Effect.flip);
-    // No receipt: every owner of the production ports is unavailable.
-    expect(yield* h.submitBare(principalA, holderA, noCart, sealed.change).pipe(Effect.flip)).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    // The receipt of holder A presented in holder B's own Action.
-    expect(yield* refuse(principalB, holderB, sealed.change, sealed.receipt)).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    // Another change under the same receipt.
-    const otherChange: CartChange = { additions: [h.addition(variant(1), '3')], kind: 'ADD' };
-    expect(yield* refuse(principalA, holderA, otherChange, sealed.receipt)).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    // A READ receipt for the same candidate is no PREPARE receipt.
-    const readReceipt = yield* h.additionReceipt(holderA, noCart, 1, '2', { operation: 'READ' });
-    expect(yield* refuse(principalA, holderA, sealed.change, readReceipt.receipt)).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    // Another base revision: the first receipt was sealed for no Cart.
-    expect(yield* h.counts).toEqual({ carts: 0, revisions: 0 });
-    const ack = yield* h.submit(principalA, holderA, noCart, sealed.change, sealed.receipt);
-    const moved = yield* refuse(principalA, holderA, sealed.change, sealed.receipt, {
-      cartRef: ack.cartRef,
-      kind: 'OPEN_CART',
-      revision: ack.revision,
-    });
-    expect(moved).toMatchObject({ code: 'cart_authority_unavailable' });
-    expect(yield* h.counts).toEqual({ carts: 1, revisions: 1 });
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
-
-it.live(
-  'refuses a write that states another Storefront than the one Shell proved for the acting application (#1972)',
-  () =>
-    Effect.gen(function* storefrontMustBeTheTrustedOne() {
-      const h = yield* harness();
-      yield* h.initialize;
-      const scope = h.principalScope(principalA);
-      const foreign: CartScope = { ...scope, storefrontId: '70000000-0000-4000-8000-000000000002' };
-      const sealed = yield* h.additionReceipt(foreign, noCart, 1, '2');
-      const refused = yield* h.submit(principalA, foreign, noCart, sealed.change, sealed.receipt).pipe(Effect.flip);
-      expect(refused).toMatchObject({ code: 'cart_authority_denied' });
-      expect(yield* h.counts).toEqual({ carts: 0, revisions: 0 });
-      // The Storefront the application is proven for writes as before.
-      const own = yield* h.additionReceipt(scope, noCart, 1, '3');
-      expect(yield* h.submit(principalA, scope, noCart, own.change, own.receipt)).toMatchObject({ outcome: 'CREATED' });
-    }).pipe(Effect.provide(testLive), Effect.scoped),
-);
-
-it.live('writes nothing on an expired receipt or when the deployment has no receipt key', () =>
-  Effect.gen(function* expiredOrKeyless() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const soon = yield* h.additionReceipt(scope, noCart, 1, '2', { notAfter: (yield* Clock.currentTimeMillis) + 150 });
-    const fresh = yield* h.additionReceipt(scope, noCart, 2, '1');
-    expect(
-      yield* h
-        .submit(principalA, scope, noCart, fresh.change, fresh.receipt, randomUUID(), withoutKey)
-        .pipe(Effect.flip),
-    ).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    yield* Effect.sleep('300 millis');
-    expect(yield* h.submit(principalA, scope, noCart, soon.change, soon.receipt).pipe(Effect.flip)).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    expect(yield* h.counts).toEqual({ carts: 0, revisions: 0 });
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
-
-it.live('answers a retried invocation only with a valid receipt again', () =>
-  Effect.gen(function* replayNeedsReceipt() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
-    const invocation = randomUUID();
-    const first = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt, invocation);
-    expect(first).toMatchObject({ outcome: 'CREATED' });
-    // The same invocation with no receipt gets no stored reply.
-    const bare = yield* h.submitBare(principalA, scope, noCart, sealed.change, invocation).pipe(Effect.flip);
-    expect(bare).toMatchObject({ code: 'cart_authority_unavailable' });
-    // With the valid receipt it is the same effect, not a second Cart.
-    const replay = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt, invocation);
-    expect(replay).toEqual(first);
-    expect(yield* h.counts).toEqual({ carts: 1, revisions: 1 });
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
-
-it.live('answers a retry sent after the context window with a new receipt for the Cart the first send created', () =>
-  Effect.gen(function* retryAcrossTheWindow() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
-    const invocation = randomUUID();
-    const first = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt, invocation);
-    expect(first).toMatchObject({ outcome: 'CREATED', revision: 1 });
-    // The retry is verified afresh: the Cart it now reads is at revision 1, and the owners judged that candidate.
-    const heldBase: CartPreWriteBase = { cartRef: first.cartRef, kind: 'OPEN_CART', revision: first.revision };
-    const again = yield* h.additionReceipt(scope, heldBase, 1, '2');
-    const retried = yield* h.submit(principalA, scope, heldBase, again.change, again.receipt, invocation);
-    // It is the same effect: no second revision, and no second Cart.
-    expect(retried).toEqual(first);
-    expect(yield* h.counts).toEqual({ carts: 1, revisions: 1 });
-    // A receipt that does not open still gets no stored reply, whatever the key.
-    const refused = yield* h.submitBare(principalA, scope, heldBase, again.change, invocation).pipe(Effect.flip);
-    expect(refused).toMatchObject({ code: 'cart_authority_unavailable' });
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
-
-it.live('judges the replay of a stored reply on the receipt of the retry, in production, and on no other (#1973)', () =>
-  Effect.gen(function* replayAuthorizationOnReceipt() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
-    const first = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt);
-    const heldBase: CartPreWriteBase = { cartRef: first.cartRef, kind: 'OPEN_CART', revision: first.revision };
-    const retry = yield* h.additionReceipt(scope, heldBase, 1, '2');
-    const stated = { base: heldBase, contextRef, scope };
-    const decide = (actor: string, receipt: string | null, provider = withKey) =>
-      h
-        .inExecutor(
-          actor,
-          (executor, operational) =>
-            cartOwnerAuthorizationOverlay.authorizeReplay?.(executor, {
-              capabilityKey: 'commerce.cart.cart-item.add',
-              operation: 'action',
-              operationAt: DateTime.makeUnsafe('2026-12-22T10:00:00.000Z'),
-              operationKey: 'commerce.cart.add-cart-item',
-              ownerFacts: customerCartChangeOwnerFacts(
-                receipt === null ? stated : { ...stated, candidateReceipt: receipt },
-                () => retry.change,
-              ),
-              owningModuleKey: 'commerce.cart',
-              scope: operational,
-              targets: [],
-            }) ?? Effect.succeed('allowed' as const),
-        )
-        .pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider));
-    // The retry's own receipt, sealed after the first send's window ended, authorizes the replay of the stored reply.
-    expect(yield* decide(principalA, retry.receipt)).toBe('allowed');
-    // The first send's receipt is another candidate's, and a replay with none cannot be judged by the production port.
-    expect(yield* decide(principalA, sealed.receipt)).toBe('denied');
-    expect(yield* decide(principalA, null)).toBe('unavailable');
-    // No key, no verification: the replay waits, it is never allowed.
-    expect(yield* decide(principalA, retry.receipt, withoutKey)).toBe('unavailable');
-    // Another Principal never reaches the holder's recorded effect.
-    expect(yield* decide(principalB, retry.receipt)).toBe('denied');
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
-
-it.live('removes an occurrence on a context-only receipt while every other owner is unavailable', () =>
-  Effect.gen(function* removalNeedsOnlyAuthority() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
-    const added = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt);
-    const [occurrenceId] = sealed.ids;
-    const base: CartPreWriteBase = { cartRef: added.cartRef, kind: 'OPEN_CART', revision: added.revision };
-    const change: CartChange = { kind: 'REMOVE', occurrenceId: occurrenceId ?? '' };
-    const digest = yield* candidateDigestOf({
-      base,
-      change,
-      operation: 'PREPARE',
-      scope,
-      version: 'cart-change-candidate.v1',
-    });
-    const contextOnly = yield* sealCartCandidateReceipt(
-      key,
-      { sellingLegalEntityId: legalEntityId, storefrontId, tenantId: h.tenantId },
-      { answers: { catalog: [], disclosure: 'CONTENT' }, contextRef, digest, operation: 'PREPARE' },
-    );
-    const removed = yield* h.submit(principalA, scope, base, change, contextOnly.candidateReceipt);
-    expect(removed).toMatchObject({ outcome: 'EMPTIED', revision: 2 });
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
+const replayAuthorizationOnReceiptScenario = Effect.gen(function* replayAuthorizationOnReceipt() {
+  const h = yield* harness();
+  yield* h.initialize;
+  const scope = h.principalScope(principalA);
+  const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
+  const first = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt);
+  const heldBase: CartPreWriteBase = { cartRef: first.cartRef, kind: 'OPEN_CART', revision: first.revision };
+  const retry = yield* h.additionReceipt(scope, heldBase, 1, '2');
+  const stated = { base: heldBase, contextRef, scope };
+  const decide = (actor: string, receipt: string | null, provider = withKey) =>
+    h
+      .inExecutor(
+        actor,
+        (executor, operational) =>
+          cartOwnerAuthorizationOverlay.authorizeReplay?.(executor, {
+            capabilityKey: 'commerce.cart.cart-item.add',
+            operation: 'action',
+            operationAt: DateTime.makeUnsafe('2026-12-22T10:00:00.000Z'),
+            operationKey: 'commerce.cart.add-cart-item',
+            ownerFacts: customerCartChangeOwnerFacts(
+              receipt === null ? stated : { ...stated, candidateReceipt: receipt },
+              () => retry.change,
+            ),
+            owningModuleKey: 'commerce.cart',
+            scope: operational,
+            targets: [],
+          }) ?? Effect.succeed('allowed' as const),
+      )
+      .pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider));
+  // The retry's own receipt, sealed after the first send's window ended, authorizes the replay of the stored reply.
+  expect(yield* decide(principalA, retry.receipt)).toBe('allowed');
+  // The first send's receipt is another candidate's, and a replay with none cannot be judged by the production port.
+  expect(yield* decide(principalA, sealed.receipt)).toBe('denied');
+  expect(yield* decide(principalA, null)).toBe('unavailable');
+  // No key, no verification: the replay waits, it is never allowed.
+  expect(yield* decide(principalA, retry.receipt, withoutKey)).toBe('unavailable');
+  // Another Principal never reaches the holder's recorded effect.
+  expect(yield* decide(principalB, retry.receipt)).toBe('denied');
+});
 
 /** The Customer Context answer for a purchase-purpose context issued to one profile, scripted at the port boundary. */
 const contextCallsFor =
@@ -564,56 +376,6 @@ const scriptedCalls = (context: CandidateOwnerCalls['context']): CandidateOwnerC
   tax: unavailableCall,
 });
 
-it.live(
-  'writes a removal on the receipt the verification service sealed, and on no other holder, change or replay without it',
-  () =>
-    Effect.gen(function* serviceSealedReceipt() {
-      const h = yield* harness();
-      yield* h.initialize;
-      const scope = h.principalScope(principalA);
-      const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
-      const added = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt);
-      const base: CartPreWriteBase = { cartRef: added.cartRef, kind: 'OPEN_CART', revision: added.revision };
-      const change: CartChange = { kind: 'REMOVE', occurrenceId: sealed.ids[0] ?? '' };
-      const asked = { base, change, contextRef, operation: 'PREPARE', ownerEvidence: {}, scope } as const;
-      // The context owner verified another holder: no receipt exists for this candidate.
-      expect(
-        yield* verifyPurchaseCandidate({
-          calls: scriptedCalls(contextCallsFor(principalB)),
-          key,
-          request: asked,
-          state: {},
-        }),
-      ).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'REJECTED' });
-      const verified = yield* verifyPurchaseCandidate({
-        calls: scriptedCalls(contextCallsFor(principalA)),
-        key,
-        request: asked,
-        state: {},
-      });
-      const candidateReceipt =
-        verified.status === 'VERIFIED'
-          ? verified.candidateReceipt
-          : yield* Effect.die('The own context of the holder must verify the removal');
-      // Another holder's Action cannot use it, and neither can another change on the same base.
-      expect(
-        yield* h.submit(principalB, h.principalScope(principalB), base, change, candidateReceipt).pipe(Effect.flip),
-      ).toMatchObject({ code: 'cart_authority_unavailable' });
-      const otherChange: CartChange = { kind: 'REMOVE', occurrenceId: '99999999-9999-4999-8999-0000000000ff' };
-      expect(yield* h.submit(principalA, scope, base, otherChange, candidateReceipt).pipe(Effect.flip)).toMatchObject({
-        code: 'cart_authority_unavailable',
-      });
-      const invocation = randomUUID();
-      const removed = yield* h.submit(principalA, scope, base, change, candidateReceipt, invocation);
-      expect(removed).toMatchObject({ outcome: 'EMPTIED', revision: 2 });
-      // The retried invocation is answered only with the receipt again.
-      expect(yield* h.submitBare(principalA, scope, base, change, invocation).pipe(Effect.flip)).toMatchObject({
-        code: 'cart_authority_unavailable',
-      });
-      expect(yield* h.submit(principalA, scope, base, change, candidateReceipt, invocation)).toEqual(removed);
-    }).pipe(Effect.provide(testLive), Effect.scoped),
-);
-
 /*
  * W2: the read of an open Cart. The first read states no open Cart (it has yet to learn the revision) and is fenced by
  * no state; the verified read states the held revision. Each is opened only by the receipt the Cart verified for that
@@ -633,41 +395,6 @@ const readReceiptFor = Effect.fn('readHarness.receipt')(function* sealRead(
     state: held === undefined ? {} : { held },
   });
 });
-
-it.live('reads an open Cart under a receipt of the held revision, and of the first read that learns it', () =>
-  Effect.gen(function* readsOpenCart() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
-    const added = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt);
-    const heldBase: CartPreWriteBase = { cartRef: added.cartRef, kind: 'OPEN_CART', revision: added.revision };
-    const readWith = (base: CartPreWriteBase | undefined, candidateReceipt: string) => {
-      const request = { candidateReceipt, contextRef, scope };
-      return h.read(principalA, base === undefined ? request : { ...request, base });
-    };
-    const receiptOf = (answer: Effect.Success<ReturnType<typeof readReceiptFor>>) =>
-      answer.status === 'VERIFIED' ? Effect.succeed(answer.candidateReceipt) : Effect.die('The READ must verify');
-    // The first read: no open Cart is stated, nothing is judged, and the Cart it shows is the one that is held.
-    const discovery = yield* receiptOf(yield* readReceiptFor(h, scope, noCart, principalA));
-    expect(yield* readWith(undefined, discovery)).toMatchObject({ revision: added.revision, state: 'OPEN_CART' });
-    // The verified read states the held revision, which the Cart verified against its own state.
-    const verified = yield* receiptOf(yield* readReceiptFor(h, scope, heldBase, principalA));
-    expect(yield* readWith(heldBase, verified)).toMatchObject({ revision: added.revision, state: 'OPEN_CART' });
-    // A receipt of one candidate opens no read of the other: the base is part of what was verified.
-    expect(yield* readWith(undefined, verified).pipe(Effect.flip)).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    expect(yield* readWith(heldBase, discovery).pipe(Effect.flip)).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    // A revision that is not the held one is a conflict at the verification and shows nothing at the read.
-    const moved: CartPreWriteBase = { ...heldBase, revision: added.revision + 1 };
-    expect(yield* readReceiptFor(h, scope, moved, principalA)).toEqual({ status: 'CONFLICT' });
-    const forged = yield* h.additionReceipt(scope, moved, 1, '2').pipe(Effect.map(({ receipt }) => receipt));
-    expect(yield* readWith(moved, forged).pipe(Effect.flip)).toMatchObject({ code: 'cart_authority_unavailable' });
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
 
 /*
  * E29 G3: the add path through the REAL verification and the REAL write Action, with every owner scripted only at its
@@ -718,47 +445,6 @@ const verifyAddition = Effect.fn('consumptionHarness.verifyAddition')(function* 
   return { candidateDigest, change, ids, verified };
 });
 
-it.live('admits an add on the receipt the real verification sealed from CURRENT owners, with the TAX it verified', () =>
-  Effect.gen(function* admittedOnVerifiedOwners() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const { candidateDigest, change, ids, verified } = yield* verifyAddition(h, scope, {});
-    expect(verified.status).toBe('VERIFIED');
-    if (verified.status !== 'VERIFIED') {
-      return;
-    }
-    const opened = yield* openCartCandidateReceipt(key, askedBinding(h.tenantId), {
-      contextRef,
-      digest: candidateDigest,
-      operation: 'PREPARE',
-      receipt: verified.candidateReceipt,
-    });
-    expect(Option.isSome(opened) ? opened.value.pricing : undefined).toMatchObject({
-      merchandiseTax: 'VERIFIED',
-      status: 'PRICED',
-      taxStatement: { displayMode: 'GROSS', tax: { amount: '21.00', currencyCode: 'CZK', kind: 'TAX_AMOUNT' } },
-    });
-    const invocation = randomUUID();
-    const ack = yield* h.submit(principalA, scope, noCart, change, verified.candidateReceipt, invocation);
-    expect(ack).toMatchObject({ outcome: 'CREATED', revision: 1 });
-    expect(yield* h.counts).toEqual({ carts: 1, revisions: 1 });
-    expect((yield* h.entryIds(ack.cartRef.resourceId)).map(({ selection_id }) => selection_id)).toEqual(ids);
-    // The same key without a receipt gets no stored reply; with the receipt it is the same effect, not a second Cart.
-    expect(yield* h.submitBare(principalA, scope, noCart, change, invocation).pipe(Effect.flip)).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    expect(yield* h.submit(principalA, scope, noCart, change, verified.candidateReceipt, invocation)).toEqual(ack);
-    expect(yield* h.counts).toEqual({ carts: 1, revisions: 1 });
-  }).pipe(
-    Effect.catchTag('CartChangeRejected', (failure) =>
-      Effect.die(JSON.stringify({ code: failure.code, reason: failure.reason, verdicts: failure.verdicts })),
-    ),
-    Effect.provide(testLive),
-    Effect.scoped,
-  ),
-);
-
 const refusals = [
   ['context', 'UNAVAILABLE', { owner: 'PURCHASING_CONTEXT', status: 'UNVERIFIABLE' }],
   ['context', 'MISMATCH', { owner: 'PURCHASING_CONTEXT', status: 'REJECTED' }],
@@ -784,52 +470,6 @@ const refusals = [
   // Terms Pricing issued to another holder are a known refusal, as every other owner's wrong holder is (not an outage).
   ['pricing', 'WRONG_HOLDER', { owner: 'PRICING', status: 'REJECTED' }],
 ] as const;
-
-it.live('stops the add with the typed refusal of the owner that is not current, and writes nothing', () =>
-  Effect.gen(function* oneOwnerStopsTheAdd() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    for (const [owner, mode, expected] of refusals) {
-      const { verified } = yield* verifyAddition(h, scope, { [owner]: mode });
-      expect({ case: `${owner}:${mode}`, verified }).toEqual({ case: `${owner}:${mode}`, verified: expected });
-    }
-    expect(yield* h.counts).toEqual({ carts: 0, revisions: 0 });
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
-
-it.live(
-  'establishes no merchandise Tax unless TAX is current for these terms and this holder, and still admits the add',
-  () =>
-    Effect.gen(function* taxNotEstablished() {
-      const h = yield* harness();
-      yield* h.initialize;
-      const scope = h.principalScope(principalA);
-      for (const mode of ['UNAVAILABLE', 'STALE', 'WRONG_HOLDER'] as const) {
-        const { candidateDigest, verified } = yield* verifyAddition(h, scope, { tax: mode });
-        // Tax is a condition of continuing to Checkout, not of putting a purchase into the Cart: the add is admitted...
-        expect({ mode, status: verified.status }).toEqual({ mode, status: 'VERIFIED' });
-        if (verified.status !== 'VERIFIED') {
-          return;
-        }
-        const opened = yield* openCartCandidateReceipt(key, askedBinding(h.tenantId), {
-          contextRef,
-          digest: candidateDigest,
-          operation: 'PREPARE',
-          receipt: verified.candidateReceipt,
-        });
-        // ...but its Tax and display mode are never stated: the sealed answer names TAX as not established.
-        expect(Option.isSome(opened) ? opened.value.pricing : undefined).toMatchObject({
-          merchandiseTax: 'NOT_ESTABLISHED',
-          status: 'PRICED',
-        });
-        expect(Option.isSome(opened) && opened.value.pricing?.status === 'PRICED').toBe(true);
-        expect(
-          Option.isSome(opened) && opened.value.pricing?.status === 'PRICED' ? opened.value.pricing.taxStatement : 'x',
-        ).toBeUndefined();
-      }
-    }).pipe(Effect.provide(testLive), Effect.scoped),
-);
 
 /*
  * E29 #898, #1955: price reconfirmation end to end at the Cart's owner level. The Cart adds a line at the price Pricing
@@ -939,56 +579,420 @@ const readWithPricing = Effect.fn('reconfirmationHarness.readWithPricing')(funct
 
 const readinessOf = (view: { readonly readiness?: CartReadiness; readonly state: string }) => view.readiness;
 
-it.live('reads the held Cart as READY when Pricing states the held terms unchanged', () =>
-  Effect.gen(function* unchangedIsReady() {
-    const { asked, held, view } = yield* readWithPricing(UNCHANGED);
-    expect(readinessOf(view)).toMatchObject({ blockers: [], state: 'READY' });
-    // Pricing was asked about exactly the terms the Cart holds: its own state, as Pricing's published terms state them.
-    expect(asked.map((request) => request.previousTerms)).toEqual([{ result: held?.result, termsRef: held?.termsRef }]);
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
+it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'writes the first addition on a valid receipt with the occurrence identity the receipt was sealed for',
+    () =>
+      Effect.gen(function* validReceipt() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
+        const ack = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt);
+        expect(ack).toMatchObject({ outcome: 'CREATED', revision: 1 });
+        expect(yield* h.counts).toEqual({ carts: 1, revisions: 1 });
+        const stored = yield* h.entryIds(ack.cartRef.resourceId);
+        expect(stored.map(({ selection_id }) => selection_id)).toEqual(sealed.ids);
+      }),
+  );
 
-it.live('requires the customer to reconfirm a price that went up, and one that went down', () =>
-  Effect.gen(function* changedRequiresReconfirmation() {
-    for (const now of [PRICE_UP, PRICE_DOWN]) {
-      const { view } = yield* readWithPricing(now);
-      const readiness = readinessOf(view);
-      expect({ amount: now.amount, state: readiness?.state }).toEqual({ amount: now.amount, state: 'NOT_READY' });
-      expect(readiness?.blockers).toContainEqual(
-        expect.objectContaining({ code: 'PRICE_RECONFIRMATION', reason: 'PRICE_RECONFIRMATION_REQUIRED' }),
+  suite.effect(
+    'writes nothing without a receipt, and nothing on a receipt of another holder, change, operation or base',
+    () =>
+      Effect.gen(function* refusedReceipts() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const holderA = h.principalScope(principalA);
+        const holderB = h.principalScope(principalB);
+        const sealed = yield* h.additionReceipt(holderA, noCart, 1, '2');
+        const refuse = (
+          actor: string,
+          scope: CartScope,
+          change: CartChange,
+          receipt: string,
+          base: CartPreWriteBase = noCart,
+        ) => h.submit(actor, scope, base, change, receipt).pipe(Effect.flip);
+        // No receipt: every owner of the production ports is unavailable.
+        expect(yield* h.submitBare(principalA, holderA, noCart, sealed.change).pipe(Effect.flip)).toMatchObject({
+          code: 'cart_authority_unavailable',
+        });
+        // The receipt of holder A presented in holder B's own Action.
+        expect(yield* refuse(principalB, holderB, sealed.change, sealed.receipt)).toMatchObject({
+          code: 'cart_authority_unavailable',
+        });
+        // Another change under the same receipt.
+        const otherChange: CartChange = { additions: [h.addition(variant(1), '3')], kind: 'ADD' };
+        expect(yield* refuse(principalA, holderA, otherChange, sealed.receipt)).toMatchObject({
+          code: 'cart_authority_unavailable',
+        });
+        // A READ receipt for the same candidate is no PREPARE receipt.
+        const readReceipt = yield* h.additionReceipt(holderA, noCart, 1, '2', { operation: 'READ' });
+        expect(yield* refuse(principalA, holderA, sealed.change, readReceipt.receipt)).toMatchObject({
+          code: 'cart_authority_unavailable',
+        });
+        // Another base revision: the first receipt was sealed for no Cart.
+        expect(yield* h.counts).toEqual({ carts: 0, revisions: 0 });
+        const ack = yield* h.submit(principalA, holderA, noCart, sealed.change, sealed.receipt);
+        const moved = yield* refuse(principalA, holderA, sealed.change, sealed.receipt, {
+          cartRef: ack.cartRef,
+          kind: 'OPEN_CART',
+          revision: ack.revision,
+        });
+        expect(moved).toMatchObject({ code: 'cart_authority_unavailable' });
+        expect(yield* h.counts).toEqual({ carts: 1, revisions: 1 });
+      }),
+  );
+
+  suite.effect(
+    'refuses a write that states another Storefront than the one Shell proved for the acting application (#1972)',
+    () =>
+      Effect.gen(function* storefrontMustBeTheTrustedOne() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        const foreign: CartScope = { ...scope, storefrontId: '70000000-0000-4000-8000-000000000002' };
+        const sealed = yield* h.additionReceipt(foreign, noCart, 1, '2');
+        const refused = yield* h.submit(principalA, foreign, noCart, sealed.change, sealed.receipt).pipe(Effect.flip);
+        expect(refused).toMatchObject({ code: 'cart_authority_denied' });
+        expect(yield* h.counts).toEqual({ carts: 0, revisions: 0 });
+        // The Storefront the application is proven for writes as before.
+        const own = yield* h.additionReceipt(scope, noCart, 1, '3');
+        expect(yield* h.submit(principalA, scope, noCart, own.change, own.receipt)).toMatchObject({
+          outcome: 'CREATED',
+        });
+      }),
+  );
+
+  suite.effect('writes nothing on an expired receipt or when the deployment has no receipt key', () =>
+    Effect.gen(function* expiredOrKeyless() {
+      const h = yield* harness();
+      yield* h.initialize;
+      const scope = h.principalScope(principalA);
+      const soon = yield* h.additionReceipt(scope, noCart, 1, '2', {
+        notAfter: (yield* Clock.currentTimeMillis) + 150,
+      });
+      const fresh = yield* h.additionReceipt(scope, noCart, 2, '1');
+      expect(
+        yield* h
+          .submit(principalA, scope, noCart, fresh.change, fresh.receipt, randomUUID(), withoutKey)
+          .pipe(Effect.flip),
+      ).toMatchObject({
+        code: 'cart_authority_unavailable',
+      });
+      yield* Effect.sleep('300 millis');
+      expect(yield* h.submit(principalA, scope, noCart, soon.change, soon.receipt).pipe(Effect.flip)).toMatchObject({
+        code: 'cart_authority_unavailable',
+      });
+      expect(yield* h.counts).toEqual({ carts: 0, revisions: 0 });
+    }),
+  );
+
+  suite.effect('answers a retried invocation only with a valid receipt again', () =>
+    Effect.gen(function* replayNeedsReceipt() {
+      const h = yield* harness();
+      yield* h.initialize;
+      const scope = h.principalScope(principalA);
+      const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
+      const invocation = randomUUID();
+      const first = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt, invocation);
+      expect(first).toMatchObject({ outcome: 'CREATED' });
+      // The same invocation with no receipt gets no stored reply.
+      const bare = yield* h.submitBare(principalA, scope, noCart, sealed.change, invocation).pipe(Effect.flip);
+      expect(bare).toMatchObject({ code: 'cart_authority_unavailable' });
+      // With the valid receipt it is the same effect, not a second Cart.
+      const replay = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt, invocation);
+      expect(replay).toEqual(first);
+      expect(yield* h.counts).toEqual({ carts: 1, revisions: 1 });
+    }),
+  );
+
+  suite.effect(
+    'answers a retry sent after the context window with a new receipt for the Cart the first send created',
+    () =>
+      Effect.gen(function* retryAcrossTheWindow() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
+        const invocation = randomUUID();
+        const first = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt, invocation);
+        expect(first).toMatchObject({ outcome: 'CREATED', revision: 1 });
+        // The retry is verified afresh: the Cart it now reads is at revision 1, and the owners judged that candidate.
+        const heldBase: CartPreWriteBase = { cartRef: first.cartRef, kind: 'OPEN_CART', revision: first.revision };
+        const again = yield* h.additionReceipt(scope, heldBase, 1, '2');
+        const retried = yield* h.submit(principalA, scope, heldBase, again.change, again.receipt, invocation);
+        // It is the same effect: no second revision, and no second Cart.
+        expect(retried).toEqual(first);
+        expect(yield* h.counts).toEqual({ carts: 1, revisions: 1 });
+        // A receipt that does not open still gets no stored reply, whatever the key.
+        const refused = yield* h.submitBare(principalA, scope, heldBase, again.change, invocation).pipe(Effect.flip);
+        expect(refused).toMatchObject({ code: 'cart_authority_unavailable' });
+      }),
+  );
+
+  suite.effect(
+    'judges the replay of a stored reply on the receipt of the retry, in production, and on no other (#1973)',
+    () => replayAuthorizationOnReceiptScenario,
+  );
+
+  suite.effect('removes an occurrence on a context-only receipt while every other owner is unavailable', () =>
+    Effect.gen(function* removalNeedsOnlyAuthority() {
+      const h = yield* harness();
+      yield* h.initialize;
+      const scope = h.principalScope(principalA);
+      const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
+      const added = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt);
+      const [occurrenceId] = sealed.ids;
+      const base: CartPreWriteBase = { cartRef: added.cartRef, kind: 'OPEN_CART', revision: added.revision };
+      const change: CartChange = { kind: 'REMOVE', occurrenceId: occurrenceId ?? '' };
+      const digest = yield* candidateDigestOf({
+        base,
+        change,
+        operation: 'PREPARE',
+        scope,
+        version: 'cart-change-candidate.v1',
+      });
+      const contextOnly = yield* sealCartCandidateReceipt(
+        key,
+        { sellingLegalEntityId: legalEntityId, storefrontId, tenantId: h.tenantId },
+        { answers: { catalog: [], disclosure: 'CONTENT' }, contextRef, digest, operation: 'PREPARE' },
       );
-    }
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
+      const removed = yield* h.submit(principalA, scope, base, change, contextOnly.candidateReceipt);
+      expect(removed).toMatchObject({ outcome: 'EMPTIED', revision: 2 });
+    }),
+  );
 
-it.live('lets the customer confirm a changed price on Pricing alone, after which the Cart is READY at that price', () =>
-  Effect.gen(function* confirmThenReady() {
-    const run = yield* readWithPricing(PRICE_UP);
-    expect(readinessOf(run.view)?.state).toBe('NOT_READY');
-    const { after, confirmed } = yield* run.confirmThenRead;
-    expect(confirmed).toMatchObject({ outcome: 'CONFIRMED' });
-    expect(readinessOf(after)).toMatchObject({ blockers: [], state: 'READY' });
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
+  suite.effect(
+    'writes a removal on the receipt the verification service sealed, and on no other holder, change or replay without it',
+    () =>
+      Effect.gen(function* serviceSealedReceipt() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
+        const added = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt);
+        const base: CartPreWriteBase = { cartRef: added.cartRef, kind: 'OPEN_CART', revision: added.revision };
+        const change: CartChange = { kind: 'REMOVE', occurrenceId: sealed.ids[0] ?? '' };
+        const asked = { base, change, contextRef, operation: 'PREPARE', ownerEvidence: {}, scope } as const;
+        // The context owner verified another holder: no receipt exists for this candidate.
+        expect(
+          yield* verifyPurchaseCandidate({
+            calls: scriptedCalls(contextCallsFor(principalB)),
+            key,
+            request: asked,
+            state: {},
+          }),
+        ).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'REJECTED' });
+        const verified = yield* verifyPurchaseCandidate({
+          calls: scriptedCalls(contextCallsFor(principalA)),
+          key,
+          request: asked,
+          state: {},
+        });
+        const candidateReceipt =
+          verified.status === 'VERIFIED'
+            ? verified.candidateReceipt
+            : yield* Effect.die('The own context of the holder must verify the removal');
+        // Another holder's Action cannot use it, and neither can another change on the same base.
+        expect(
+          yield* h.submit(principalB, h.principalScope(principalB), base, change, candidateReceipt).pipe(Effect.flip),
+        ).toMatchObject({ code: 'cart_authority_unavailable' });
+        const otherChange: CartChange = { kind: 'REMOVE', occurrenceId: '99999999-9999-4999-8999-0000000000ff' };
+        expect(yield* h.submit(principalA, scope, base, otherChange, candidateReceipt).pipe(Effect.flip)).toMatchObject(
+          {
+            code: 'cart_authority_unavailable',
+          },
+        );
+        const invocation = randomUUID();
+        const removed = yield* h.submit(principalA, scope, base, change, candidateReceipt, invocation);
+        expect(removed).toMatchObject({ outcome: 'EMPTIED', revision: 2 });
+        // The retried invocation is answered only with the receipt again.
+        expect(yield* h.submitBare(principalA, scope, base, change, invocation).pipe(Effect.flip)).toMatchObject({
+          code: 'cart_authority_unavailable',
+        });
+        expect(yield* h.submit(principalA, scope, base, change, candidateReceipt, invocation)).toEqual(removed);
+      }),
+  );
 
-it.live("ignores the previous terms the edge claims and asks Pricing about the Cart's own held terms", () =>
-  Effect.gen(function* edgeClaimIgnored() {
-    const claimedIds = ['claimed-occurrence'];
-    const claimed = pricedTermsOf(claimedIds, '999');
-    const { asked, held, view } = yield* readWithPricing(UNCHANGED, {
-      previousTerms: { result: claimed.result, termsRef: `pricing:terms:${'9'.repeat(64)}` },
-    });
-    expect(asked).toHaveLength(1);
-    expect(asked[0]?.previousTerms).toEqual({ result: held?.result, termsRef: held?.termsRef });
-    expect(readinessOf(view)).toMatchObject({ state: 'READY' });
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
+  suite.effect('reads an open Cart under a receipt of the held revision, and of the first read that learns it', () =>
+    Effect.gen(function* readsOpenCart() {
+      const h = yield* harness();
+      yield* h.initialize;
+      const scope = h.principalScope(principalA);
+      const sealed = yield* h.additionReceipt(scope, noCart, 1, '2');
+      const added = yield* h.submit(principalA, scope, noCart, sealed.change, sealed.receipt);
+      const heldBase: CartPreWriteBase = { cartRef: added.cartRef, kind: 'OPEN_CART', revision: added.revision };
+      const readWith = (base: CartPreWriteBase | undefined, candidateReceipt: string) => {
+        const request = { candidateReceipt, contextRef, scope };
+        return h.read(principalA, base === undefined ? request : { ...request, base });
+      };
+      const receiptOf = (answer: Effect.Success<ReturnType<typeof readReceiptFor>>) =>
+        answer.status === 'VERIFIED' ? Effect.succeed(answer.candidateReceipt) : Effect.die('The READ must verify');
+      // The first read: no open Cart is stated, nothing is judged, and the Cart it shows is the one that is held.
+      const discovery = yield* receiptOf(yield* readReceiptFor(h, scope, noCart, principalA));
+      expect(yield* readWith(undefined, discovery)).toMatchObject({ revision: added.revision, state: 'OPEN_CART' });
+      // The verified read states the held revision, which the Cart verified against its own state.
+      const verified = yield* receiptOf(yield* readReceiptFor(h, scope, heldBase, principalA));
+      expect(yield* readWith(heldBase, verified)).toMatchObject({ revision: added.revision, state: 'OPEN_CART' });
+      // A receipt of one candidate opens no read of the other: the base is part of what was verified.
+      expect(yield* readWith(undefined, verified).pipe(Effect.flip)).toMatchObject({
+        code: 'cart_authority_unavailable',
+      });
+      expect(yield* readWith(heldBase, discovery).pipe(Effect.flip)).toMatchObject({
+        code: 'cart_authority_unavailable',
+      });
+      // A revision that is not the held one is a conflict at the verification and shows nothing at the read.
+      const moved: CartPreWriteBase = { ...heldBase, revision: added.revision + 1 };
+      expect(yield* readReceiptFor(h, scope, moved, principalA)).toEqual({ status: 'CONFLICT' });
+      const forged = yield* h.additionReceipt(scope, moved, 1, '2').pipe(Effect.map(({ receipt }) => receipt));
+      expect(yield* readWith(moved, forged).pipe(Effect.flip)).toMatchObject({ code: 'cart_authority_unavailable' });
+    }),
+  );
 
-it.live('never takes a classification of other terms than the held ones: the price is unproven, not ready', () =>
-  Effect.gen(function* misboundIsUnproven() {
-    const { view } = yield* readWithPricing({ ...PRICE_UP, misbound: true });
-    const readiness = readinessOf(view);
-    expect(readiness?.state).not.toBe('READY');
-    expect(readiness?.blockers).toContainEqual(expect.objectContaining({ code: 'PRICE_RECONFIRMATION' }));
-  }).pipe(Effect.provide(testLive), Effect.scoped),
-);
+  suite.effect(
+    'admits an add on the receipt the real verification sealed from CURRENT owners, with the TAX it verified',
+    () =>
+      Effect.gen(function* admittedOnVerifiedOwners() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        const { candidateDigest, change, ids, verified } = yield* verifyAddition(h, scope, {});
+        expect(verified.status).toBe('VERIFIED');
+        if (verified.status !== 'VERIFIED') {
+          return;
+        }
+        const opened = yield* openCartCandidateReceipt(key, askedBinding(h.tenantId), {
+          contextRef,
+          digest: candidateDigest,
+          operation: 'PREPARE',
+          receipt: verified.candidateReceipt,
+        });
+        expect(Option.isSome(opened) ? opened.value.pricing : undefined).toMatchObject({
+          merchandiseTax: 'VERIFIED',
+          status: 'PRICED',
+          taxStatement: { displayMode: 'GROSS', tax: { amount: '21.00', currencyCode: 'CZK', kind: 'TAX_AMOUNT' } },
+        });
+        const invocation = randomUUID();
+        const ack = yield* h.submit(principalA, scope, noCart, change, verified.candidateReceipt, invocation);
+        expect(ack).toMatchObject({ outcome: 'CREATED', revision: 1 });
+        expect(yield* h.counts).toEqual({ carts: 1, revisions: 1 });
+        expect((yield* h.entryIds(ack.cartRef.resourceId)).map(({ selection_id }) => selection_id)).toEqual(ids);
+        // The same key without a receipt gets no stored reply; with the receipt it is the same effect, not a second Cart.
+        expect(yield* h.submitBare(principalA, scope, noCart, change, invocation).pipe(Effect.flip)).toMatchObject({
+          code: 'cart_authority_unavailable',
+        });
+        expect(yield* h.submit(principalA, scope, noCart, change, verified.candidateReceipt, invocation)).toEqual(ack);
+        expect(yield* h.counts).toEqual({ carts: 1, revisions: 1 });
+      }).pipe(
+        Effect.catchTag('CartChangeRejected', (failure) =>
+          Effect.die(JSON.stringify({ code: failure.code, reason: failure.reason, verdicts: failure.verdicts })),
+        ),
+      ),
+  );
+
+  suite.effect('stops the add with the typed refusal of the owner that is not current, and writes nothing', () =>
+    Effect.gen(function* oneOwnerStopsTheAdd() {
+      const h = yield* harness();
+      yield* h.initialize;
+      const scope = h.principalScope(principalA);
+      for (const [owner, mode, expected] of refusals) {
+        const { verified } = yield* verifyAddition(h, scope, { [owner]: mode });
+        expect({ case: `${owner}:${mode}`, verified }).toEqual({ case: `${owner}:${mode}`, verified: expected });
+      }
+      expect(yield* h.counts).toEqual({ carts: 0, revisions: 0 });
+    }),
+  );
+
+  suite.effect(
+    'establishes no merchandise Tax unless TAX is current for these terms and this holder, and still admits the add',
+    () =>
+      Effect.gen(function* taxNotEstablished() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        for (const mode of ['UNAVAILABLE', 'STALE', 'WRONG_HOLDER'] as const) {
+          const { candidateDigest, verified } = yield* verifyAddition(h, scope, { tax: mode });
+          // Tax is a condition of continuing to Checkout, not of putting a purchase into the Cart: the add is admitted...
+          expect({ mode, status: verified.status }).toEqual({ mode, status: 'VERIFIED' });
+          if (verified.status !== 'VERIFIED') {
+            return;
+          }
+          const opened = yield* openCartCandidateReceipt(key, askedBinding(h.tenantId), {
+            contextRef,
+            digest: candidateDigest,
+            operation: 'PREPARE',
+            receipt: verified.candidateReceipt,
+          });
+          // ...but its Tax and display mode are never stated: the sealed answer names TAX as not established.
+          expect(Option.isSome(opened) ? opened.value.pricing : undefined).toMatchObject({
+            merchandiseTax: 'NOT_ESTABLISHED',
+            status: 'PRICED',
+          });
+          expect(Option.isSome(opened) && opened.value.pricing?.status === 'PRICED').toBe(true);
+          expect(
+            Option.isSome(opened) && opened.value.pricing?.status === 'PRICED'
+              ? opened.value.pricing.taxStatement
+              : 'x',
+          ).toBeUndefined();
+        }
+      }),
+  );
+
+  suite.effect('reads the held Cart as READY when Pricing states the held terms unchanged', () =>
+    Effect.gen(function* unchangedIsReady() {
+      const { asked, held, view } = yield* readWithPricing(UNCHANGED);
+      expect(readinessOf(view)).toMatchObject({ blockers: [], state: 'READY' });
+      // Pricing was asked about exactly the terms the Cart holds: its own state, as Pricing's published terms state them.
+      expect(asked.map((request) => request.previousTerms)).toEqual([
+        { result: held?.result, termsRef: held?.termsRef },
+      ]);
+    }),
+  );
+
+  suite.effect('requires the customer to reconfirm a price that went up, and one that went down', () =>
+    Effect.gen(function* changedRequiresReconfirmation() {
+      for (const now of [PRICE_UP, PRICE_DOWN]) {
+        const { view } = yield* readWithPricing(now);
+        const readiness = readinessOf(view);
+        expect({ amount: now.amount, state: readiness?.state }).toEqual({ amount: now.amount, state: 'NOT_READY' });
+        expect(readiness?.blockers).toContainEqual(
+          expect.objectContaining({ code: 'PRICE_RECONFIRMATION', reason: 'PRICE_RECONFIRMATION_REQUIRED' }),
+        );
+      }
+    }),
+  );
+
+  suite.effect(
+    'lets the customer confirm a changed price on Pricing alone, after which the Cart is READY at that price',
+    () =>
+      Effect.gen(function* confirmThenReady() {
+        const run = yield* readWithPricing(PRICE_UP);
+        expect(readinessOf(run.view)?.state).toBe('NOT_READY');
+        const { after, confirmed } = yield* run.confirmThenRead;
+        expect(confirmed).toMatchObject({ outcome: 'CONFIRMED' });
+        expect(readinessOf(after)).toMatchObject({ blockers: [], state: 'READY' });
+      }),
+  );
+
+  suite.effect("ignores the previous terms the edge claims and asks Pricing about the Cart's own held terms", () =>
+    Effect.gen(function* edgeClaimIgnored() {
+      const claimedIds = ['claimed-occurrence'];
+      const claimed = pricedTermsOf(claimedIds, '999');
+      const { asked, held, view } = yield* readWithPricing(UNCHANGED, {
+        previousTerms: { result: claimed.result, termsRef: `pricing:terms:${'9'.repeat(64)}` },
+      });
+      expect(asked).toHaveLength(1);
+      expect(asked[0]?.previousTerms).toEqual({ result: held?.result, termsRef: held?.termsRef });
+      expect(readinessOf(view)).toMatchObject({ state: 'READY' });
+    }),
+  );
+
+  suite.effect('never takes a classification of other terms than the held ones: the price is unproven, not ready', () =>
+    Effect.gen(function* misboundIsUnproven() {
+      const { view } = yield* readWithPricing({ ...PRICE_UP, misbound: true });
+      const readiness = readinessOf(view);
+      expect(readiness?.state).not.toBe('READY');
+      expect(readiness?.blockers).toContainEqual(expect.objectContaining({ code: 'PRICE_RECONFIRMATION' }));
+    }),
+  );
+});

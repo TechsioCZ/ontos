@@ -1,5 +1,5 @@
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { ReadPrincipalBindingResultSchema } from '../../../../packages/core-runtime/src/auth/external-identity-contracts.ts';
@@ -244,15 +244,16 @@ const registryLive = (bindingStatus: ObservedStatus) =>
   );
 
 const reconcileActivation = (bindingStatus: 'active' | 'pending') =>
-  CommerceEnrollmentOwnerEffectRegistry.pipe(
-    Effect.flatMap((registry) => registry.resolve(activateTransition, context)),
-    Effect.flatMap((resolved) =>
-      Option.isNone(resolved)
-        ? Effect.die('The registry declares no owner effect for the Core activation transition')
-        : resolved.value.reconcile(reconciliationInput),
-    ),
-    Effect.provide(registryLive(bindingStatus)),
-  );
+  Layer.build(registryLive(bindingStatus))
+    .pipe(Effect.map(Context.get(CommerceEnrollmentOwnerEffectRegistry)))
+    .pipe(
+      Effect.flatMap((registry) => registry.resolve(activateTransition, context)),
+      Effect.flatMap((resolved) =>
+        Option.isNone(resolved)
+          ? Effect.die('The registry declares no owner effect for the Core activation transition')
+          : resolved.value.reconcile(reconciliationInput),
+      ),
+    );
 
 const reserveTransition: JourneyTransitionSpec = {
   ...activateTransition,
@@ -261,7 +262,7 @@ const reserveTransition: JourneyTransitionSpec = {
 
 const reconcileReservation = (status: ObservedStatus, mismatch?: 'principal' | 'digest' | 'actor' | 'binding') =>
   Effect.gen(function* reconcileExistingBinding() {
-    const registry = yield* CommerceEnrollmentOwnerEffectRegistry;
+    const registry = Context.get(yield* Layer.build(registryLive(status)), CommerceEnrollmentOwnerEffectRegistry);
     const requestDigest = yield* existingAccountRequestDigest({
       journey: 'EXISTING_ACCOUNT',
       ownerModuleKey: reserveTransition.ownerModuleKey,
@@ -272,10 +273,14 @@ const reconcileReservation = (status: ObservedStatus, mismatch?: 'principal' | '
     const lost = operation({
       // The creator is the earlier preparation call, not the journaled owner's idempotency key.
       ownerInvocationId: invocation('50000000-0000-4000-8000-0000000000ff'),
-      portalEnrollmentOwnerOperationId: Schema.decodeSync(EnrollmentOwnerOperationIdSchema)(RESERVE_OPERATION_ID),
+      portalEnrollmentOwnerOperationId: yield* Schema.decodeEffect(EnrollmentOwnerOperationIdSchema)(
+        RESERVE_OPERATION_ID,
+      ),
       requestDigest,
       status: 'INDETERMINATE',
-      transitionKey: Schema.decodeSync(EnrollmentTransitionKeySchema)(RESERVE_PRINCIPAL_BINDING_TRANSITION_KEY),
+      transitionKey: yield* Schema.decodeEffect(EnrollmentTransitionKeySchema)(
+        RESERVE_PRINCIPAL_BINDING_TRANSITION_KEY,
+      ),
     });
     const resolved = yield* registry.resolve(reserveTransition, {
       ...context,
@@ -294,17 +299,19 @@ const reconcileReservation = (status: ObservedStatus, mismatch?: 'principal' | '
     const input = {
       ...reconciliationInput,
       actorPrincipalId:
-        mismatch === 'actor' ? Schema.decodeSync(EnrollmentPrincipalIdSchema)(LEGAL_ENTITY_ID) : actorPrincipalId,
+        mismatch === 'actor'
+          ? yield* Schema.decodeEffect(EnrollmentPrincipalIdSchema)(LEGAL_ENTITY_ID)
+          : actorPrincipalId,
       ownerInvocationId: lost.ownerInvocationId,
       requestDigest: mismatch === 'digest' ? REQUEST_DIGEST : requestDigest,
       transitionKey: lost.transitionKey,
     };
     return yield* resolved.value.reconcile(
       mismatch === 'binding'
-        ? { ...input, ownerResultReference: Schema.decodeSync(EnrollmentResourceIdSchema)(LEGAL_ENTITY_ID) }
+        ? { ...input, ownerResultReference: yield* Schema.decodeEffect(EnrollmentResourceIdSchema)(LEGAL_ENTITY_ID) }
         : input,
     );
-  }).pipe(Effect.provide(registryLive(status)));
+  });
 
 it.effect('recovers the verified account’s existing binding without claiming the later reservation created it', () =>
   Effect.gen(function* recoverExisting() {

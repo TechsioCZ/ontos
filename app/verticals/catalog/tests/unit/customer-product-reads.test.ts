@@ -22,7 +22,7 @@ import {
 } from '@app/catalog-selection-contracts/catalog-selection-evidence';
 import type { CatalogSelection } from '@app/catalog-selection-contracts/catalog-selection';
 import { Cause, Effect, Exit, Option, Schema } from 'effect';
-import { assert, describe, expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import { customerProductDetailRead, readCustomerProductDetail } from '../../src/api/customer-product-detail.read.ts';
 import { customerProductPageRead, readCustomerProductPage } from '../../src/api/customer-product-page.read.ts';
@@ -208,17 +208,10 @@ const catalog = (options: {
   return { asked, examined, services };
 };
 
-const detailOf = (
-  options: Parameters<typeof catalog>[0],
-  locale = 'cs',
-): Effect.Effect<
-  { readonly asked: Asked; readonly detail: Effect.Success<ReturnType<typeof readCustomerProductDetail>> },
-  unknown
-> => {
+const detailOf = (options: Parameters<typeof catalog>[0], locale = 'cs') => {
   const { asked, services } = catalog(options);
   return readCustomerProductDetail({ locale, productId: first }, services).pipe(
     Effect.map((detail) => ({ asked, detail })),
-    Effect.provide(NodeCrypto.layer),
   );
 };
 
@@ -227,8 +220,8 @@ const keysOf = (detail: {
   readonly variants: readonly { readonly axisValues?: unknown; readonly variantId: string }[];
 }) => detail.variants.map(({ axisValues, variantId }) => ({ axisValues, variantId }));
 
-describe('customer Product page', () => {
-  it.effect('takes candidate ids by keyset without assessing any of them', () =>
+it.layer(NodeCrypto.layer)('customer Product page', (suite) => {
+  suite.effect('takes candidate ids by keyset without assessing any of them', () =>
     Effect.gen(function* keysetCandidates() {
       const { examined, services } = catalog({ notReady: [second], products: ids });
       expect(yield* readCustomerProductPage(candidatesOf(2), services)).toEqual({
@@ -248,10 +241,10 @@ describe('customer Product page', () => {
         view: 'CANDIDATES',
       });
       expect(examined).toEqual([]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('summarizes exactly the Products asked about that are Catalog-ready, in the order asked', () =>
+  suite.effect('summarizes exactly the Products asked about that are Catalog-ready, in the order asked', () =>
     Effect.gen(function* askedSummaries() {
       const { examined, services } = catalog({ notReady: [second], products: ids });
       expect(yield* readCustomerProductPage(summariesOf('cs', [first, second, third]), services)).toEqual({
@@ -270,21 +263,101 @@ describe('customer Product page', () => {
         items: [],
         view: 'SUMMARIES',
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails the whole answer when one Product cannot be verified instead of dropping it', () =>
+  suite.effect('fails the whole answer when one Product cannot be verified instead of dropping it', () =>
     Effect.gen(function* unverifiableProduct() {
       const { services } = catalog({ products: [first, second], unverifiable: [second] });
       const failure = yield* readCustomerProductPage(summariesOf('cs', [first, second]), services).pipe(Effect.flip);
       expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
       expect(failure.reason).not.toContain('private');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 
-describe('customer Product detail', () => {
-  it.effect('lists the verified ACTIVE recorded Variants of a ready Product by id in a stable order', () =>
+const axesOfListedVariantsScenario = Effect.gen(function* axesOfListedVariants() {
+  const { asked, detail: czech } = yield* detailOf({
+    products: [first],
+    variants: Effect.succeed(axisVariants(false)),
+  });
+  expect(czech.variantAxes).toEqual([
+    {
+      axisId: sizeAxis,
+      label: 'Velikost',
+      values: [
+        // Catalog's value order, not the order the listed Variants sort in.
+        { items: [{ kind: 'CONTROLLED', valueId: largeValue }], key: keyOf('b') },
+        { items: [{ kind: 'CONTROLLED', label: 'S', valueId: smallValue }], key: keyOf('a') },
+      ],
+    },
+    {
+      axisId: lengthAxis,
+      values: [
+        // A measurement in the Unit its binding publishes, never the stored symbol; by exact amount.
+        {
+          items: [{ amount: '9.50', kind: 'MEASUREMENT', unitId: centimetre, unitLabel: 'cm' }],
+          key: keyOf('1'),
+        },
+        { items: [{ amount: '20', kind: 'MEASUREMENT', unitId: centimetre, unitLabel: 'cm' }], key: keyOf('2') },
+      ],
+    },
+  ]);
+  expect(keysOf(czech)).toEqual([
+    {
+      axisValues: [
+        { axisId: sizeAxis, key: keyOf('a') },
+        { axisId: lengthAxis, key: keyOf('1') },
+      ],
+      variantId: smallVariant,
+    },
+    {
+      axisValues: [
+        { axisId: sizeAxis, key: keyOf('b') },
+        { axisId: lengthAxis, key: keyOf('2') },
+      ],
+      variantId: largeVariant,
+    },
+  ]);
+  expect(variantAxesDescribeVariants(czech)).toBe(true);
+  expect(Schema.is(CustomerProductDetailResponseSchema)(czech)).toBe(true);
+  // The colour every listed Variant shares and the text finish are not asked about: neither is ever stated.
+  expect(asked.grants).toEqual([
+    [
+      [smallVariant, largeVariant],
+      [sizeAxis, lengthAxis],
+    ],
+  ]);
+  expect(asked.controlled).toEqual([[smallValue, largeValue]]);
+  expect(asked.measurements).toEqual([[lengthAxis]]);
+  expect(asked.labels).toEqual([
+    ['cs', { axisIds: [sizeAxis, lengthAxis], unitIds: [centimetre], valueIds: [largeValue, smallValue] }],
+  ]);
+  expect(JSON.stringify(czech)).not.toContain('"unit"');
+  // No approved and granted label in the locale asked: the label is absent, never another language's.
+  const { detail: english } = yield* detailOf(
+    { products: [first], variants: Effect.succeed(axisVariants(false)) },
+    'en',
+  );
+  expect(english.variantAxes?.map(({ axisId, values }) => ({ axisId, values }))).toEqual(
+    czech.variantAxes?.map(({ axisId, values }) => ({
+      axisId,
+      values: values.map(({ items, key }) => ({
+        items: items.map((item) => {
+          if (item.kind === 'CONTROLLED') {
+            return { kind: item.kind, valueId: item.valueId };
+          }
+          return item.kind === 'MEASUREMENT' ? { amount: item.amount, kind: item.kind, unitId: item.unitId } : item;
+        }),
+        key,
+      })),
+    })),
+  );
+  expect(english.variantAxes?.some((axis) => 'label' in axis)).toBe(false);
+});
+
+it.layer(NodeCrypto.layer)('customer Product detail', (suite) => {
+  suite.effect('lists the verified ACTIVE recorded Variants of a ready Product by id in a stable order', () =>
     Effect.gen(function* readyDetail() {
       const { services } = catalog({ products: [first] });
       expect(yield* readCustomerProductDetail({ locale: 'cs', productId: first }, services)).toEqual({
@@ -301,96 +374,15 @@ describe('customer Product detail', () => {
       expect(yield* readCustomerProductDetail({ locale: 'en', productId: first }, services)).toMatchObject({
         variants: [{ unitLabel: 'ks', variantId: smallVariant }, { variantId: largeVariant }],
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect(
+  suite.effect(
     'carries the disclosed axes the listed Variants differ on, in value order, labelled only in the locale',
-    () =>
-      Effect.gen(function* axesOfListedVariants() {
-        const { asked, detail: czech } = yield* detailOf({
-          products: [first],
-          variants: Effect.succeed(axisVariants(false)),
-        });
-        expect(czech.variantAxes).toEqual([
-          {
-            axisId: sizeAxis,
-            label: 'Velikost',
-            values: [
-              // Catalog's value order, not the order the listed Variants sort in.
-              { items: [{ kind: 'CONTROLLED', valueId: largeValue }], key: keyOf('b') },
-              { items: [{ kind: 'CONTROLLED', label: 'S', valueId: smallValue }], key: keyOf('a') },
-            ],
-          },
-          {
-            axisId: lengthAxis,
-            values: [
-              // A measurement in the Unit its binding publishes, never the stored symbol; by exact amount.
-              {
-                items: [{ amount: '9.50', kind: 'MEASUREMENT', unitId: centimetre, unitLabel: 'cm' }],
-                key: keyOf('1'),
-              },
-              { items: [{ amount: '20', kind: 'MEASUREMENT', unitId: centimetre, unitLabel: 'cm' }], key: keyOf('2') },
-            ],
-          },
-        ]);
-        expect(keysOf(czech)).toEqual([
-          {
-            axisValues: [
-              { axisId: sizeAxis, key: keyOf('a') },
-              { axisId: lengthAxis, key: keyOf('1') },
-            ],
-            variantId: smallVariant,
-          },
-          {
-            axisValues: [
-              { axisId: sizeAxis, key: keyOf('b') },
-              { axisId: lengthAxis, key: keyOf('2') },
-            ],
-            variantId: largeVariant,
-          },
-        ]);
-        expect(variantAxesDescribeVariants(czech)).toBe(true);
-        expect(Schema.is(CustomerProductDetailResponseSchema)(czech)).toBe(true);
-        // The colour every listed Variant shares and the text finish are not asked about: neither is ever stated.
-        expect(asked.grants).toEqual([
-          [
-            [smallVariant, largeVariant],
-            [sizeAxis, lengthAxis],
-          ],
-        ]);
-        expect(asked.controlled).toEqual([[smallValue, largeValue]]);
-        expect(asked.measurements).toEqual([[lengthAxis]]);
-        expect(asked.labels).toEqual([
-          ['cs', { axisIds: [sizeAxis, lengthAxis], unitIds: [centimetre], valueIds: [largeValue, smallValue] }],
-        ]);
-        expect(JSON.stringify(czech)).not.toContain('"unit"');
-        // No approved and granted label in the locale asked: the label is absent, never another language's.
-        const { detail: english } = yield* detailOf(
-          { products: [first], variants: Effect.succeed(axisVariants(false)) },
-          'en',
-        );
-        expect(english.variantAxes?.map(({ axisId, values }) => ({ axisId, values }))).toEqual(
-          czech.variantAxes?.map(({ axisId, values }) => ({
-            axisId,
-            values: values.map(({ items, key }) => ({
-              items: items.map((item) => {
-                if (item.kind === 'CONTROLLED') {
-                  return { kind: item.kind, valueId: item.valueId };
-                }
-                return item.kind === 'MEASUREMENT'
-                  ? { amount: item.amount, kind: item.kind, unitId: item.unitId }
-                  : item;
-              }),
-              key,
-            })),
-          })),
-        );
-        expect(english.variantAxes?.some((axis) => 'label' in axis)).toBe(false);
-      }),
+    () => axesOfListedVariantsScenario,
   );
 
-  it.effect(
+  suite.effect(
     'leaves out an axis any listed Variant value of which Catalog does not disclose, and asks no label of it',
     () =>
       Effect.gen(function* withheldAxes() {
@@ -422,7 +414,7 @@ describe('customer Product detail', () => {
       }),
   );
 
-  it.effect('states no axis on which the listed Variants do not differ, and none for a single Variant', () =>
+  suite.effect('states no axis on which the listed Variants do not differ, and none for a single Variant', () =>
     Effect.gen(function* undistinguishingAxes() {
       const [large] = axisVariants(false);
       assert(large !== undefined);
@@ -441,32 +433,34 @@ describe('customer Product detail', () => {
     }),
   );
 
-  it.effect('leaves out an axis whose text has no approved label, and one whose stored item has no customer form', () =>
-    Effect.gen(function* undisclosableItems() {
-      const textOnly = yield* detailOf({
-        products: [first],
-        variants: Effect.succeed([
-          { axisValues: [matte], variantId: largeVariant },
-          { axisValues: [gloss], variantId: smallVariant },
-        ]),
-      });
-      expect('variantAxes' in textOnly.detail).toBe(false);
-      expect(textOnly.asked.grants).toEqual([]);
-      // A unit longer than the read allows, or any other stored item no owner write produces, is not a customer value:
-      // the Product keeps its detail and the whole-Variant choice instead of becoming unavailable.
-      const unreadable = yield* detailOf({
-        products: [first],
-        variants: Effect.succeed([
-          { axisValues: [sizeOf(largeValue), { axisId: lengthAxis, key: keyOf('2') }], variantId: largeVariant },
-          { axisValues: [sizeOf(smallValue), lengthOf('9.50', '1')], variantId: smallVariant },
-        ]),
-      });
-      expect(unreadable.detail.variantAxes?.map(({ axisId }) => axisId)).toEqual([sizeAxis]);
-      expect(unreadable.detail.variants.map(({ variantId }) => variantId)).toEqual([smallVariant, largeVariant]);
-    }),
+  suite.effect(
+    'leaves out an axis whose text has no approved label, and one whose stored item has no customer form',
+    () =>
+      Effect.gen(function* undisclosableItems() {
+        const textOnly = yield* detailOf({
+          products: [first],
+          variants: Effect.succeed([
+            { axisValues: [matte], variantId: largeVariant },
+            { axisValues: [gloss], variantId: smallVariant },
+          ]),
+        });
+        expect('variantAxes' in textOnly.detail).toBe(false);
+        expect(textOnly.asked.grants).toEqual([]);
+        // A unit longer than the read allows, or any other stored item no owner write produces, is not a customer value:
+        // the Product keeps its detail and the whole-Variant choice instead of becoming unavailable.
+        const unreadable = yield* detailOf({
+          products: [first],
+          variants: Effect.succeed([
+            { axisValues: [sizeOf(largeValue), { axisId: lengthAxis, key: keyOf('2') }], variantId: largeVariant },
+            { axisValues: [sizeOf(smallValue), lengthOf('9.50', '1')], variantId: smallVariant },
+          ]),
+        });
+        expect(unreadable.detail.variantAxes?.map(({ axisId }) => axisId)).toEqual([sizeAxis]);
+        expect(unreadable.detail.variants.map(({ variantId }) => variantId)).toEqual([smallVariant, largeVariant]);
+      }),
   );
 
-  it.effect('names no axis value, count or gap of a Variant it does not list', () =>
+  suite.effect('names no axis value, count or gap of a Variant it does not list', () =>
     Effect.gen(function* hiddenVariantValues() {
       const listedThree = yield* detailOf({ products: [first], variants: Effect.succeed(axisVariants(true)) });
       expect(listedThree.detail.variantAxes?.[1]?.values.map(({ key }) => key)).toEqual([
@@ -483,7 +477,7 @@ describe('customer Product detail', () => {
     }),
   );
 
-  it.effect('states no axes for a Product without a Current Variant Axis, and reads no disclosure', () =>
+  suite.effect('states no axes for a Product without a Current Variant Axis, and reads no disclosure', () =>
     Effect.gen(function* noAxes() {
       const { asked, detail } = yield* detailOf({ products: [first] });
       expect('variantAxes' in detail).toBe(false);
@@ -492,17 +486,17 @@ describe('customer Product detail', () => {
     }),
   );
 
-  it.effect('answers a ready Product with no recorded combination with an empty list of Variants', () =>
+  suite.effect('answers a ready Product with no recorded combination with an empty list of Variants', () =>
     Effect.gen(function* noRecordedVariants() {
       const { services } = catalog({ products: [first], variants: Effect.succeed([]) });
       expect(yield* readCustomerProductDetail({ locale: 'cs', productId: first }, services)).toMatchObject({
         productId: first,
         variants: [],
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('answers an absent, inactive or not ready Product with one identical not-found', () =>
+  suite.effect('answers an absent, inactive or not ready Product with one identical not-found', () =>
     Effect.gen(function* hiddenAndAbsent() {
       const { services } = catalog({ notReady: [first], products: [first] });
       const read = (productId: CustomerProductId) =>
@@ -510,10 +504,10 @@ describe('customer Product detail', () => {
       const notReady = yield* read(first);
       expect(Schema.is(ReadHandlerNotFound)(notReady)).toBe(true);
       expect(yield* read(second)).toEqual(notReady);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('is unavailable when readiness or the recorded combinations cannot be verified', () =>
+  suite.effect('is unavailable when readiness or the recorded combinations cannot be verified', () =>
     Effect.gen(function* unverifiableDetail() {
       for (const options of [
         { products: [first], unverifiable: [first] },
@@ -525,7 +519,7 @@ describe('customer Product detail', () => {
         ).pipe(Effect.flip);
         expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });
 
@@ -684,8 +678,8 @@ const requestOver = (outcomes: ReadonlyMap<CustomerProductId, readonly Outcome[]
   };
 };
 
-describe('customer Product readiness', () => {
-  it.effect('is unverifiable, not hidden, when a Current source is unreadable or changes during assessment', () =>
+it.layer(NodeCrypto.layer)('customer Product readiness', (suite) => {
+  suite.effect('is unverifiable, not hidden, when a Current source is unreadable or changes during assessment', () =>
     Effect.gen(function* transientOutcomes() {
       for (const outcome of ['UNREADABLE', 'CHANGED'] as const) {
         const failure = yield* readiness()
@@ -694,10 +688,10 @@ describe('customer Product readiness', () => {
         expect(isUnavailable(failure)).toBe(true);
         expect(yield* readiness().isReady(candidate(first, [outcome, 'VALID']))).toBe(true);
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('hides a deterministically incomplete Product without failing the page that holds it', () =>
+  suite.effect('hides a deterministically incomplete Product without failing the page that holds it', () =>
     Effect.gen(function* badlyConfiguredNeighbour() {
       const { isReady } = readiness();
       const { services } = catalog({ products: [first, second] });
@@ -707,10 +701,10 @@ describe('customer Product readiness', () => {
           isReady(candidate(productId, productId === first ? ['INCOMPLETE', 'INCOMPLETE'] : ['VALID'])),
       });
       expect(page).toMatchObject({ items: [{ productId: second }] });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('decides no Product once one request has spent its assessment budget across Products', () =>
+  suite.effect('decides no Product once one request has spent its assessment budget across Products', () =>
     Effect.gen(function* boundedWork() {
       const { assessed, isReady } = readiness();
       expect(yield* isReady(candidate(first, incompleteVariants(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET - 1)))).toBe(false);
@@ -719,10 +713,10 @@ describe('customer Product readiness', () => {
       const failure = yield* isReady(candidate(third, ['VALID'])).pipe(Effect.flip);
       expect(isBudgetSpent(failure)).toBe(true);
       expect(assessed).toHaveLength(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('stays unavailable when the budget runs out after a source could not be read', () =>
+  suite.effect('stays unavailable when the budget runs out after a source could not be read', () =>
     Effect.gen(function* unreadableAndSpent() {
       const outcomes = new Map([
         [first, ['UNREADABLE' as const, ...incompleteVariants(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET)]],
@@ -732,10 +726,10 @@ describe('customer Product readiness', () => {
         Effect.flip,
       );
       expect(Schema.is(ReadHandlerUnavailable)(failure)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('moves past a Product that alone exceeds the budget without calling it ready or absent', () =>
+  suite.effect('moves past a Product that alone exceeds the budget without calling it ready or absent', () =>
     Effect.gen(function* oversizedProduct() {
       // The second Product is ready, but only by a Variant past the budget.
       const outcomes = new Map<CustomerProductId, readonly Outcome[]>([
@@ -760,10 +754,10 @@ describe('customer Product readiness', () => {
         Effect.flip,
       );
       expect(Schema.is(ReadHandlerUnavailable)(detail)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('gives each five Products asked about together their own budget, up to five budgets', () =>
+  suite.effect('gives each five Products asked about together their own budget, up to five budgets', () =>
     Effect.gen(function* scaledBudget() {
       for (const [productsAsked, budgets] of [
         [1, 1],
@@ -784,10 +778,10 @@ describe('customer Product readiness', () => {
         expect(exits.filter(Exit.isSuccess)).toHaveLength(budgets);
         expect(assessed).toHaveLength(budgets * CUSTOMER_PRODUCT_ASSESSMENT_BUDGET);
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('leaves out a Product that spent its own bound among others and goes on', () =>
+  suite.effect('leaves out a Product that spent its own bound among others and goes on', () =>
     Effect.gen(function* oversizedAmongOthers() {
       const rest = [4, 5, 6].map((index) => CustomerProductIdSchema.make(uuid(index)));
       const outcomes = new Map<CustomerProductId, readonly Outcome[]>([
@@ -803,18 +797,18 @@ describe('customer Product readiness', () => {
         items: [{ locale: 'de', productId: third, translationStatus: 'MISSING_TRANSLATION' }],
         view: 'SUMMARIES',
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('assesses no Variant ahead that the budget could not use', () =>
+  suite.effect('assesses no Variant ahead that the budget could not use', () =>
     Effect.gen(function* boundedAhead() {
       const { assessed, isReady } = readinessAhead(incompleteVariants(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET + 10));
       expect(isBudgetSpent(yield* isReady.pipe(Effect.flip))).toBe(true);
       expect(assessed).toHaveLength(CUSTOMER_PRODUCT_ASSESSMENT_BUDGET);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('answers although a Variant assessed ahead and never asked about fails', () =>
+  suite.effect('answers although a Variant assessed ahead and never asked about fails', () =>
     Effect.gen(function* unusedFailure() {
       const grouped = readinessAhead(['INCOMPLETE', 'INCOMPLETE', 'VALID', 'DEFECT']);
       expect(yield* grouped.isReady).toBe(true);
@@ -824,19 +818,19 @@ describe('customer Product readiness', () => {
       const together = readinessAhead(['VALID', 'DEFECT']);
       yield* together.assessments.load(together.requests);
       expect(yield* together.isReady).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('still fails when the Variant asked about is the one that fails', () =>
+  suite.effect('still fails when the Variant asked about is the one that fails', () =>
     Effect.gen(function* usedFailure() {
       const { assessments, isReady, requests } = readinessAhead(['INCOMPLETE', 'DEFECT', 'VALID']);
       yield* assessments.load(requests);
       const exit = yield* isReady.pipe(Effect.exit);
       expect(Exit.isFailure(exit) && Cause.pretty(exit.cause)).toContain('Scripted defect');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('reads no recorded Variant of a Product with more ACTIVE Variants than the contract lists', () =>
+  suite.effect('reads no recorded Variant of a Product with more ACTIVE Variants than the contract lists', () =>
     Effect.gen(function* variantMaximum() {
       let reads = 0;
       const read = Effect.sync(() => (reads += 1));
@@ -847,17 +841,19 @@ describe('customer Product readiness', () => {
     }),
   );
 
-  it.effect('refuses a Variant with more active Package Options than the contract lists, and counts each alone', () =>
-    Effect.gen(function* packMaximum() {
-      yield* withinPackageOptionMaximum([...packs('a', 100), ...packs('b', 100)]);
-      const failure = yield* withinPackageOptionMaximum(packs('a', 101)).pipe(Effect.flip);
-      expect(isUnavailable(failure)).toBe(true);
-    }),
+  suite.effect(
+    'refuses a Variant with more active Package Options than the contract lists, and counts each alone',
+    () =>
+      Effect.gen(function* packMaximum() {
+        yield* withinPackageOptionMaximum([...packs('a', 100), ...packs('b', 100)]);
+        const failure = yield* withinPackageOptionMaximum(packs('a', 101)).pipe(Effect.flip);
+        expect(isUnavailable(failure)).toBe(true);
+      }),
   );
 });
 
-describe('customer Product read declarations', () => {
-  it.effect('admits only the Storefront API edge acting for a registered Storefront Client, with no company', () =>
+it.layer(NodeCrypto.layer)('customer Product read declarations', (suite) => {
+  suite.effect('admits only the Storefront API edge acting for a registered Storefront Client, with no company', () =>
     Effect.sync(() => {
       for (const read of [customerProductPageRead, customerProductDetailRead]) {
         expect(read.descriptor.accessActor).toMatchObject({

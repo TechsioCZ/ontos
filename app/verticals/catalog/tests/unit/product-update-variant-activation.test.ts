@@ -1,7 +1,7 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
-import { Effect, Option, Schema } from 'effect';
+import { Layer, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { productVariants } from '../../src/database/schema.ts';
@@ -74,40 +74,42 @@ const makeTransaction = (getLocalizedName: () => string | null, lifecycleState: 
 });
 
 describe('Product update Variant activation', () => {
-  it.effect('does not claim Current readiness from a localized name and ACTIVE rows alone', () =>
-    Effect.gen(function* checkCurrentName() {
-      let localizedName: string | null = null;
-      const transaction = makeTransaction(() => localizedName, 'ACTIVE');
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const persistence = yield* catalogPersistenceForScope(transaction, scope);
-      const withoutTranslation = yield* persistence.getCurrent(productId);
-      expect(Option.getOrThrow(withoutTranslation).catalogReady).toBe(false);
-      localizedName = 'Police Alfa';
-      const withTranslation = yield* persistence.getCurrent(productId);
-      expect(Option.getOrThrow(withTranslation).catalogReady).toBe(false);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('does not claim Current readiness from a localized name and ACTIVE rows alone', () =>
+      Effect.gen(function* checkCurrentName() {
+        let localizedName: string | null = null;
+        const transaction = makeTransaction(() => localizedName, 'ACTIVE');
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const persistence = yield* catalogPersistenceForScope(transaction, scope);
+        const withoutTranslation = yield* persistence.getCurrent(productId);
+        expect(Option.getOrThrow(withoutTranslation).catalogReady).toBe(false);
+        localizedName = 'Police Alfa';
+        const withTranslation = yield* persistence.getCurrent(productId);
+        expect(Option.getOrThrow(withTranslation).catalogReady).toBe(false);
+      }),
+    );
+  });
 
-  it.effect('fails closed before any write when draft Current basis is unverified', () =>
-    Effect.gen(function* rejectUnverifiedActivation() {
-      const transaction = makeTransaction(() => null, 'DRAFT');
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const persistence = yield* catalogPersistenceForScope(transaction, scope);
-      const error = yield* persistence
-        .update({
-          actionInvocationId: '00000000-0000-4000-8000-000000000005',
-          activateVariantId: variantId,
-          expectedRevision: 1,
-          principalId,
-          productId,
-          reason: 'Activate draft',
-          targetLifecycle: 'ACTIVE',
-          tenantId,
-        })
-        .pipe(Effect.flip);
-      expect(Schema.is(CatalogPersistenceUnavailable)(error)).toBe(true);
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+  it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))((suite) => {
+    suite.effect('fails closed before any write when draft Current basis is unverified', () =>
+      Effect.gen(function* rejectUnverifiedActivation() {
+        const transaction = makeTransaction(() => null, 'DRAFT');
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const persistence = yield* catalogPersistenceForScope(transaction, scope);
+        const error = yield* persistence
+          .update({
+            actionInvocationId: '00000000-0000-4000-8000-000000000005',
+            activateVariantId: variantId,
+            expectedRevision: 1,
+            principalId,
+            productId,
+            reason: 'Activate draft',
+            targetLifecycle: 'ACTIVE',
+            tenantId,
+          })
+          .pipe(Effect.flip);
+        expect(Schema.is(CatalogPersistenceUnavailable)(error)).toBe(true);
+      }),
+    );
+  });
 });

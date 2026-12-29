@@ -198,41 +198,41 @@ const answersTheOriginalResultAfterALostReply = Effect.fn(function* answersTheOr
   expect(yield* claimInvocationsOf(chain, invitee)).toStrictEqual(committed);
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'Counterparty invitation claim recovery on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'a claim that fails after its first grant leaves nothing and recovers; a lost reply replays the original claim',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* claimRecovery() {
-              const chain = yield* startInvitationChain(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
-                },
-                makeWorld,
-              );
-              const midway = yield* seedPortalCustomer(accessCase, chain.scope);
-              const lost = yield* seedPortalCustomer(accessCase, chain.scope);
-              for (const person of [midway, lost, ...chain.administrators]) {
-                remember(chain.ledger, 'personal value', person.email);
-              }
-              yield* named('midway', recoversAClaimThatFailedMidway(chain, midway));
-              yield* named('lost reply', answersTheOriginalResultAfterALostReply(chain, lost));
-              const logs = yield* logsOf(chain.world, chain.shellLog);
-              keepsSecretsOutOfLogs(chain.ledger, logs, [edge, registry, customerContext, partyRegistry, 'shell']);
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('Counterparty invitation claim recovery on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'a claim that fails after its first grant leaves nothing and recovers; a lost reply replays the original claim',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* claimRecovery() {
+            const chain = yield* startInvitationChain(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              makeWorld,
+            );
+            const midway = yield* seedPortalCustomer(accessCase, chain.scope);
+            const lost = yield* seedPortalCustomer(accessCase, chain.scope);
+            for (const person of [midway, lost, ...chain.administrators]) {
+              remember(chain.ledger, 'personal value', person.email);
+            }
+            yield* named('midway', recoversAClaimThatFailedMidway(chain, midway));
+            yield* named('lost reply', answersTheOriginalResultAfterALostReply(chain, lost));
+            const logs = yield* logsOf(chain.world, chain.shellLog);
+            keepsSecretsOutOfLogs(chain.ledger, logs, [edge, registry, customerContext, partyRegistry, 'shell']);
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});

@@ -1,4 +1,4 @@
-import { Effect, Layer, Redacted, Schema } from 'effect';
+import { Context, Effect, Redacted, Schema } from 'effect';
 
 import { CommunicationResourceRefSchema } from '../../src/domain/catalog/vocabulary.ts';
 import type { CommunicationResourceRef } from '../../src/domain/catalog/vocabulary.ts';
@@ -101,7 +101,7 @@ export const documentOwnerDouble = () => {
         ...overrides,
       });
     },
-    layer: Layer.succeed(DocumentLinkOwner, { resolve }),
+    context: Context.make(DocumentLinkOwner, { resolve }),
     /** Every question as it was asked, with the identities and the recipient it named. */
     queries,
     /** Runs `action` right after the owner answered a resolve and before the caller goes on, once; the next answers are plain. */

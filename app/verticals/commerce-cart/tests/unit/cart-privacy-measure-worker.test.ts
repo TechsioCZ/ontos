@@ -2,7 +2,7 @@ import type { CartProtectedScope } from '@app/commerce-cart-contracts/domain/car
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime';
 import { CART_RECORD_CONTENT_SCOPE_REF_BY_NAME } from '@app/privacy-contracts/domain/cart-record-content-scopes';
 import type { OutboxPayload } from '@app/privacy-contracts/outbox/privacy-measure-dispatched';
-import { Effect, Exit, Layer, Ref, Schema } from 'effect';
+import { Effect, Exit, Ref, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -107,7 +107,7 @@ const run = (payload: OutboxPayload, context: OutboxWorkerHandlerContext, wiring
           : Effect.succeed(protectedScopes),
     };
     const exit = yield* handleExecutePrivacyMeasure(payload, context).pipe(
-      Effect.provide(Layer.succeed(CartPrivacyMeasureGateway, gateway)),
+      Effect.provideService(CartPrivacyMeasureGateway, gateway),
       Effect.exit,
     );
     return { executed: yield* Ref.get(calls.executed), exit, reported: yield* Ref.get(calls.reported) };
@@ -233,12 +233,10 @@ it.effect('fails retryably, and claims nothing, when the executor is unavailable
     }
     // The production defaults: nothing is wired, so the measure is never executed, reported or marked done.
     const exit = yield* handleExecutePrivacyMeasure(handoffOf(), contextOf()).pipe(
-      Effect.provide(
-        Layer.succeed(CartPrivacyMeasureGateway, {
-          ...unavailableCartPrivacyMeasureGateway,
-          protectedScopesOf: () => Effect.succeed([]),
-        }),
-      ),
+      Effect.provideService(CartPrivacyMeasureGateway, {
+        ...unavailableCartPrivacyMeasureGateway,
+        protectedScopesOf: () => Effect.succeed([]),
+      }),
       Effect.exit,
     );
     expect(rejection(exit)[0]).toMatchObject({ code: 'MEASURE_NOT_EXECUTED', retryable: true });

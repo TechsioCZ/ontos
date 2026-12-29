@@ -75,10 +75,10 @@ const runWith = (
       registration: cartDiagnosticsRead,
       transport: { correlationId: 'cart-diagnostics-test' },
     });
-    return { harness, run: run.pipe(Effect.provide(NodeCrypto.layer)) };
-  }).pipe(Effect.provide(NodeCrypto.layer));
+    return { harness, run };
+  });
 
-describe('the diagnostics right is its own', () => {
+it.layer(NodeCrypto.layer)('the diagnostics right is its own', (suite) => {
   it('declares one Tenant-scoped sensitive right that no Cart customer capability shares', () => {
     const { descriptor } = cartDiagnosticsRead;
     expect(descriptor.accessDeclaration).toMatchObject({
@@ -95,7 +95,7 @@ describe('the diagnostics right is its own', () => {
     expect(otherCartKeys()).not.toContain(diagnosticsKey);
   });
 
-  it.effect('refuses a caller whose customer rights are all allowed but who holds no diagnostics right', () =>
+  suite.effect('refuses a caller whose customer rights are all allowed but who holds no diagnostics right', () =>
     Effect.gen(function* refused() {
       const queries: string[] = [];
       const { harness, run } = yield* runWith('denied', {}, (sql) => {
@@ -108,7 +108,7 @@ describe('the diagnostics right is its own', () => {
     }),
   );
 
-  it.effect('keeps an undecidable right fail closed: nothing is read', () =>
+  suite.effect('keeps an undecidable right fail closed: nothing is read', () =>
     Effect.gen(function* unavailable() {
       const queries: string[] = [];
       const { run } = yield* runWith('unavailable', {}, (sql) => {
@@ -120,8 +120,8 @@ describe('the diagnostics right is its own', () => {
   );
 });
 
-describe('what an operator with the right reads', () => {
-  it.effect('reads one bounded page of the Tenant and says retention is undecided', () =>
+it.layer(NodeCrypto.layer)('what an operator with the right reads', (suite) => {
+  suite.effect('reads one bounded page of the Tenant and says retention is undecided', () =>
     Effect.gen(function* allowed() {
       const seen: { params: readonly unknown[]; sql: string }[] = [];
       const { run } = yield* runWith('allowed', { correlationId: 'req-1' }, (sql, params) => {
@@ -140,7 +140,7 @@ describe('what an operator with the right reads', () => {
     }),
   );
 
-  it.effect('never asks for more than the bound, whatever limit is sent', () =>
+  suite.effect('never asks for more than the bound, whatever limit is sent', () =>
     Effect.gen(function* bounded() {
       const seen: (readonly unknown[])[] = [];
       const { run } = yield* runWith('allowed', { limit: 7 }, (_sql, params) => {

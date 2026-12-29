@@ -1,4 +1,4 @@
-import { Effect, Layer } from 'effect';
+import { Context, Effect } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { decideMessageHandoffs } from '../../src/domain/privacy/handoff-decision.ts';
@@ -47,7 +47,7 @@ const recheck = (
   return decideMessageHandoffs(
     { recipient: currentInput, source: currentSource },
     recipients.map(([recipient, slotKey]) => handoffItem(decidedInput, recipient, slotKey)),
-  ).pipe(Effect.provide(Layer.mergeAll(recipientGate.layer, privacyGate.layer)));
+  ).pipe(Effect.provideContext(Context.merge(recipientGate.context, privacyGate.context)));
 };
 
 /** What became of one message, as a plain word. */

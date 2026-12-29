@@ -77,7 +77,7 @@ describe('Catalog stock roster', () => {
     Effect.gen(function* readRoster() {
       yield* TestClock.setTime(DateTime.toEpochMillis(assessedAt));
       const other = [{ ...wire.productRef, resourceId: '11111111-1111-4111-8111-000000000099' }];
-      const { answer } = read(ok(verified), Schema.decodeUnknownSync(Schema.Array(ProductRefSchema))(other));
+      const { answer } = read(ok(verified), yield* Schema.decodeUnknownEffect(Schema.Array(ProductRefSchema))(other));
       expect(yield* answer).toEqual({ kind: 'unavailable' });
     }),
   );

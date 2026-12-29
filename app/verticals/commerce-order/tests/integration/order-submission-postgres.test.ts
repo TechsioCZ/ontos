@@ -9,7 +9,7 @@ import {
 } from '../../../../packages/core-runtime/tests/support/database.ts';
 import { findPostgresFailure } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
-import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Option } from 'effect';
+import { Layer, Cause, DateTime, Deferred, Effect, Exit, Fiber, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { directOrderInput, submissionFor } from '../support/direct-order.ts';
 import { freshScope, request, scopeOf, uuid } from '../support/direct-order-database.ts';
@@ -22,6 +22,82 @@ const recover = (caller: OperationalScope, evidence: RecoveryEvidence) =>
   inScope(caller, (tx) =>
     orderCommitmentReadServices(tx, caller, 'a'.repeat(64)).pipe(Effect.flatMap((s) => s.recover(evidence))),
   );
+
+const expiresDuringCommitScenario = Effect.gen(function* expiresDuringCommit() {
+  const { admin } = yield* OrderRecordsDatabase;
+  const scope = yield* freshScope;
+  const { commit, prepare } = yield* directOrderInput(scope);
+  const submission = yield* submissionFor(prepare.bundle);
+  yield* request(scope, (s) => s.receive(submission));
+  yield* request(scope, (s) => s.prepare(prepare));
+  yield* request(scope, (s) => s.record(commit.proofs));
+  const authority = { ...commit.authority, expiresAt: DateTime.add(yield* DateTime.now, { milliseconds: 120 }) };
+  const outcome = yield* request(scope, (s) =>
+    Effect.gen(function* delayAfterInsert() {
+      const accepted = yield* s.commit({ ...commit, authority });
+      expect(accepted.result.orderNumber).toBe('0000000001');
+      // Wait on the database clock, after the application has made its last eligibility check.
+      yield* admin`select pg_sleep(0.2)`;
+    }),
+  ).pipe(Effect.exit);
+  if (Exit.isSuccess(outcome)) {
+    throw new Error('An expired proof survived the deferred commit check');
+  }
+  expect(Option.map(findPostgresFailure(Cause.squash(outcome.cause)), ({ constraint }) => constraint)).toEqual(
+    Option.some('order_commit_deadline_ck'),
+  );
+  expect(yield* request(scope, (s) => s.outcome(prepare.binding))).toEqual({ revision: 1, status: 'READY' });
+  expect((yield* request(scope, (s) => s.commit(commit))).result.orderNumber).toBe('0000000001');
+});
+
+const closureRaceScenario = Effect.fnUntraced(function* closureRace(first: 'stop' | 'prepare') {
+  const scope = yield* freshScope;
+  const { admin } = yield* OrderRecordsDatabase;
+  yield* TestClock.setTime(Date.parse('2026-12-27T00:00:00Z'));
+  const { prepare } = yield* directOrderInput(scope);
+  const input = yield* submissionFor(prepare.bundle);
+  yield* request(scope, (s) => s.receive(input));
+  yield* TestClock.adjust('3 minutes');
+  const locked = yield* Deferred.make<boolean>();
+  const release = yield* Deferred.make<boolean>();
+  const holding = yield* request(scope, (s) =>
+    Effect.gen(function* hold() {
+      const operation = first === 'stop' ? s.stopSubmission(input) : s.prepare(prepare);
+      yield* operation;
+      yield* Deferred.succeed(locked, true);
+      yield* Deferred.await(release);
+    }),
+  ).pipe(Effect.forkChild);
+  yield* Deferred.await(locked);
+  const waiting = yield* (
+    first === 'stop'
+      ? request(scope, (s) => s.prepare(prepare)).pipe(Effect.flip)
+      : request(scope, (s) => s.stopSubmission(input))
+  ).pipe(Effect.forkChild);
+  const blocked = yield* admin<{ blocked: boolean }>`select exists(select 1 from pg_stat_activity
+          where datname=current_database() and wait_event_type='Lock' and query ilike '%order_submissions%for update%') as blocked`.pipe(
+    Effect.repeat({ times: 1000, until: (rows) => rows[0]?.blocked === true }),
+  );
+  yield* Deferred.succeed(release, true);
+  yield* Fiber.join(holding);
+  const loser = yield* Fiber.join(waiting);
+  expect(blocked[0]?.blocked).toBe(true);
+  const recovered = yield* request(scope, (s) => s.receive({ ...input, reference: input.submission.reviewId }));
+  if (first === 'stop') {
+    expect(loser).toMatchObject({ code: 'order_commitment_conflict' });
+    expect(recovered).toMatchObject({ status: 'STOPPED' });
+    const lookup = { ...input.submission.intent, reference: input.reference };
+    expect(yield* request(scope, (s) => s.submissionOutcome(lookup))).toEqual({ status: 'PROCESSING' });
+    expect(yield* request(scope, (s) => s.stopSubmission(input))).toEqual(recovered);
+    yield* request(scope, (s) => s.prepare(prepare)).pipe(Effect.flip);
+    expect(yield* admin`select * from commerce_order.commitment_attempts where tenant_id=${scope.tenantId}`).toEqual(
+      [],
+    );
+  } else {
+    expect(loser).toEqual(recovered);
+    expect(recovered).toMatchObject({ binding: prepare.binding, status: 'ATTEMPT_EXISTS' });
+  }
+});
 
 it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   excludeTestServices: true,
@@ -324,84 +400,16 @@ it.layer(orderRecordsLayer({ makeTestDatabaseFromClient, makeTestPgClient }), {
   );
 
   suite.effect('rolls back a late transaction even after the Order write and reuses the number', () =>
-    Effect.gen(function* expiresDuringCommit() {
-      const { admin } = yield* OrderRecordsDatabase;
-      const scope = yield* freshScope;
-      const { commit, prepare } = yield* directOrderInput(scope);
-      const submission = yield* submissionFor(prepare.bundle);
-      yield* request(scope, (s) => s.receive(submission));
-      yield* request(scope, (s) => s.prepare(prepare));
-      yield* request(scope, (s) => s.record(commit.proofs));
-      const authority = { ...commit.authority, expiresAt: DateTime.add(yield* DateTime.now, { milliseconds: 120 }) };
-      const outcome = yield* request(scope, (s) =>
-        Effect.gen(function* delayAfterInsert() {
-          const accepted = yield* s.commit({ ...commit, authority });
-          expect(accepted.result.orderNumber).toBe('0000000001');
-          // Wait on the database clock, after the application has made its last eligibility check.
-          yield* admin`select pg_sleep(0.2)`;
-        }),
-      ).pipe(Effect.exit);
-      if (Exit.isSuccess(outcome)) {
-        throw new Error('An expired proof survived the deferred commit check');
-      }
-      expect(Option.map(findPostgresFailure(Cause.squash(outcome.cause)), ({ constraint }) => constraint)).toEqual(
-        Option.some('order_commit_deadline_ck'),
-      );
-      expect(yield* request(scope, (s) => s.outcome(prepare.binding))).toEqual({ revision: 1, status: 'READY' });
-      expect((yield* request(scope, (s) => s.commit(commit))).result.orderNumber).toBe('0000000001');
-    }).pipe(Effect.provide(TestClock.layer())),
+    Effect.flatMap(Layer.build(TestClock.layer()), (clock) =>
+      expiresDuringCommitScenario.pipe(Effect.provideContext(clock)),
+    ),
   );
 
   for (const first of ['stop', 'prepare'] as const) {
     suite.effect(`serializes definitive closure and first preparation when ${first} wins`, () =>
-      Effect.gen(function* closureRace() {
-        const scope = yield* freshScope;
-        const { admin } = yield* OrderRecordsDatabase;
-        yield* TestClock.setTime(Date.parse('2026-12-27T00:00:00Z'));
-        const { prepare } = yield* directOrderInput(scope);
-        const input = yield* submissionFor(prepare.bundle);
-        yield* request(scope, (s) => s.receive(input));
-        yield* TestClock.adjust('3 minutes');
-        const locked = yield* Deferred.make<boolean>();
-        const release = yield* Deferred.make<boolean>();
-        const holding = yield* request(scope, (s) =>
-          Effect.gen(function* hold() {
-            const operation = first === 'stop' ? s.stopSubmission(input) : s.prepare(prepare);
-            yield* operation;
-            yield* Deferred.succeed(locked, true);
-            yield* Deferred.await(release);
-          }),
-        ).pipe(Effect.forkChild);
-        yield* Deferred.await(locked);
-        const waiting = yield* (
-          first === 'stop'
-            ? request(scope, (s) => s.prepare(prepare)).pipe(Effect.flip)
-            : request(scope, (s) => s.stopSubmission(input))
-        ).pipe(Effect.forkChild);
-        const blocked = yield* admin<{ blocked: boolean }>`select exists(select 1 from pg_stat_activity
-          where datname=current_database() and wait_event_type='Lock' and query ilike '%order_submissions%for update%') as blocked`.pipe(
-          Effect.repeat({ times: 1000, until: (rows) => rows[0]?.blocked === true }),
-        );
-        yield* Deferred.succeed(release, true);
-        yield* Fiber.join(holding);
-        const loser = yield* Fiber.join(waiting);
-        expect(blocked[0]?.blocked).toBe(true);
-        const recovered = yield* request(scope, (s) => s.receive({ ...input, reference: input.submission.reviewId }));
-        if (first === 'stop') {
-          expect(loser).toMatchObject({ code: 'order_commitment_conflict' });
-          expect(recovered).toMatchObject({ status: 'STOPPED' });
-          const lookup = { ...input.submission.intent, reference: input.reference };
-          expect(yield* request(scope, (s) => s.submissionOutcome(lookup))).toEqual({ status: 'PROCESSING' });
-          expect(yield* request(scope, (s) => s.stopSubmission(input))).toEqual(recovered);
-          yield* request(scope, (s) => s.prepare(prepare)).pipe(Effect.flip);
-          expect(
-            yield* admin`select * from commerce_order.commitment_attempts where tenant_id=${scope.tenantId}`,
-          ).toEqual([]);
-        } else {
-          expect(loser).toEqual(recovered);
-          expect(recovered).toMatchObject({ binding: prepare.binding, status: 'ATTEMPT_EXISTS' });
-        }
-      }).pipe(Effect.provide(TestClock.layer())),
+      Effect.flatMap(Layer.build(TestClock.layer()), (clock) =>
+        closureRaceScenario(first).pipe(Effect.provideContext(clock)),
+      ),
     );
   }
 });

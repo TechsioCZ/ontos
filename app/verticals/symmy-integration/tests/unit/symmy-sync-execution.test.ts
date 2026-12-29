@@ -210,7 +210,9 @@ describe('private synchronous admission receipt capture', () => {
   it.effect('keeps the governed public contract minimal while consuming private data after its successful read', () =>
     Effect.gen(function* privateAfterCommit() {
       expect(symmySyncAdmissionRead.descriptor.resultSchema).toBe(SymmySyncAdmissionResponseSchema);
-      const publicResponse = Schema.decodeUnknownSync(symmySyncAdmissionRead.descriptor.resultSchema)(admitted);
+      const publicResponse = yield* Schema.decodeUnknownEffect(symmySyncAdmissionRead.descriptor.resultSchema)(
+        admitted,
+      );
       expect(publicResponse).toEqual({ admissionId: admitted.admissionId, replayed: admitted.replayed });
       const receipt = yield* capturePrivateSymmySyncAdmission(
         Effect.gen(function* committedRead() {
@@ -256,7 +258,7 @@ describe('private synchronous admission receipt capture', () => {
   );
   it.effect('refuses a public result identifying a different captured admission', () =>
     Effect.gen(function* noCrossAdmissionCapture() {
-      const response = Schema.decodeUnknownSync(SymmySyncAdmissionResponseSchema)({
+      const response = yield* Schema.decodeUnknownEffect(SymmySyncAdmissionResponseSchema)({
         admissionId: '10000000-0000-4000-8000-000000000099',
         replayed: false,
       });

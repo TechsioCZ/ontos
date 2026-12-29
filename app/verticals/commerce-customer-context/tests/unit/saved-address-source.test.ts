@@ -3,7 +3,7 @@ import { CommerceSourceProcessingEligibility } from '../../src/integrations/sour
 import { ReadPermissionDenied } from '@app/core-runtime';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { createActionCollector, getActionHandler } from '@app/core-runtime/testing/actions';
-import { Effect, Match, Schema } from 'effect';
+import { Effect, Layer, Match, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   AddSavedAddressPayloadSchema,
@@ -159,79 +159,81 @@ it('pins Update and Remove to the actual source-bound native address', () => {
     }),
   ).toBe(false);
 });
-it.effect('rejects source workload manual paths before any native or Party service runs', () =>
-  Effect.gen(function* machineManualDenied() {
-    let calls = 0;
-    const denied = () => {
-      calls += 1;
-      return Effect.fail(
-        new AddressBookUnavailable({
-          code: 'address_book_unavailable',
-          dependency: 'unexpected-test-call',
-          retryable: true,
-        }),
+it.layer(Layer.merge(NodeCrypto.layer, UnrecordedStaffWritersLive))((suite) => {
+  suite.effect('rejects source workload manual paths before any native or Party service runs', () =>
+    Effect.gen(function* machineManualDenied() {
+      let calls = 0;
+      const denied = () => {
+        calls += 1;
+        return Effect.fail(
+          new AddressBookUnavailable({
+            code: 'address_book_unavailable',
+            dependency: 'unexpected-test-call',
+            retryable: true,
+          }),
+        );
+      };
+      const collector = createActionCollector(
+        {
+          ...addSavedAddressAction.descriptor.domainEvents,
+          ...updateSavedAddressAction.descriptor.domainEvents,
+          ...removeSavedAddressAction.descriptor.domainEvents,
+        },
+        'commerce.customer-context',
+        addSavedAddressAction.descriptor.accessEvidencePolicy,
+        addSavedAddressAction.descriptor.auditEvidenceSchema,
       );
-    };
-    const collector = createActionCollector(
-      {
-        ...addSavedAddressAction.descriptor.domainEvents,
-        ...updateSavedAddressAction.descriptor.domainEvents,
-        ...removeSavedAddressAction.descriptor.domainEvents,
-      },
-      'commerce.customer-context',
-      addSavedAddressAction.descriptor.accessEvidencePolicy,
-      addSavedAddressAction.descriptor.auditEvidenceSchema,
-    );
-    const context = {
-      actionInvocationId: invocation,
-      addDomainEvent: collector.addDomainEvent,
-      addOutboxMessage: collector.addOutboxMessage,
-      compositionRevision: 'a'.repeat(64),
-      recordAuditEvidence: collector.recordAuditEvidence,
-      recordDataAccess: collector.recordDataAccess,
-      scope,
-      services: { add: denied, remove: denied, update: denied, validatePartySource: denied },
-    };
-    const { source: assertion, ...manual } = add;
-    expect(assertion).toEqual(source);
-    const addPayload = yield* Schema.decodeUnknownEffect(AddSavedAddressPayloadSchema)(manual);
-    const updatePayload = yield* Schema.decodeUnknownEffect(UpdateSavedAddressPayloadSchema)({
-      expectedRevision: 1,
-      label: 'Updated',
-      profile,
-      reason: add.reason,
-      savedAddressRef,
-    });
-    const removePayload = yield* Schema.decodeUnknownEffect(RemoveSavedAddressPayloadSchema)({
-      expectedRevision: 1,
-      profile,
-      reason: add.reason,
-      savedAddressRef,
-    });
-    const removeCollector = createActionCollector(
-      removeSavedAddressAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      removeSavedAddressAction.descriptor.accessEvidencePolicy,
-      removeSavedAddressAction.descriptor.auditEvidenceSchema,
-    );
-    for (const failure of [
-      yield* Effect.flip(getActionHandler(addSavedAddressAction)(addPayload, context)),
-      yield* Effect.flip(getActionHandler(updateSavedAddressAction)(updatePayload, context)),
-      yield* Effect.flip(
-        getActionHandler(removeSavedAddressAction)(removePayload, {
-          ...context,
-          addDomainEvent: removeCollector.addDomainEvent,
-          addOutboxMessage: removeCollector.addOutboxMessage,
-          recordAuditEvidence: removeCollector.recordAuditEvidence,
-        }),
-      ),
-    ]) {
-      expect(failure).toBeInstanceOf(SavedAddressSourceRejected);
-    }
-    expect(calls).toBe(0);
-    expect(collector.snapshot().domainEvents).toHaveLength(0);
-  }).pipe(Effect.provide([NodeCrypto.layer, UnrecordedStaffWritersLive])),
-);
+      const context = {
+        actionInvocationId: invocation,
+        addDomainEvent: collector.addDomainEvent,
+        addOutboxMessage: collector.addOutboxMessage,
+        compositionRevision: 'a'.repeat(64),
+        recordAuditEvidence: collector.recordAuditEvidence,
+        recordDataAccess: collector.recordDataAccess,
+        scope,
+        services: { add: denied, remove: denied, update: denied, validatePartySource: denied },
+      };
+      const { source: assertion, ...manual } = add;
+      expect(assertion).toEqual(source);
+      const addPayload = yield* Schema.decodeUnknownEffect(AddSavedAddressPayloadSchema)(manual);
+      const updatePayload = yield* Schema.decodeUnknownEffect(UpdateSavedAddressPayloadSchema)({
+        expectedRevision: 1,
+        label: 'Updated',
+        profile,
+        reason: add.reason,
+        savedAddressRef,
+      });
+      const removePayload = yield* Schema.decodeUnknownEffect(RemoveSavedAddressPayloadSchema)({
+        expectedRevision: 1,
+        profile,
+        reason: add.reason,
+        savedAddressRef,
+      });
+      const removeCollector = createActionCollector(
+        removeSavedAddressAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        removeSavedAddressAction.descriptor.accessEvidencePolicy,
+        removeSavedAddressAction.descriptor.auditEvidenceSchema,
+      );
+      for (const failure of [
+        yield* Effect.flip(getActionHandler(addSavedAddressAction)(addPayload, context)),
+        yield* Effect.flip(getActionHandler(updateSavedAddressAction)(updatePayload, context)),
+        yield* Effect.flip(
+          getActionHandler(removeSavedAddressAction)(removePayload, {
+            ...context,
+            addDomainEvent: removeCollector.addDomainEvent,
+            addOutboxMessage: removeCollector.addOutboxMessage,
+            recordAuditEvidence: removeCollector.recordAuditEvidence,
+          }),
+        ),
+      ]) {
+        expect(failure).toBeInstanceOf(SavedAddressSourceRejected);
+      }
+      expect(calls).toBe(0);
+      expect(collector.snapshot().domainEvents).toHaveLength(0);
+    }),
+  );
+});
 it('rejects postal content in immutable minimal original receipts', () => {
   const receipt = {
     actionInvocationId: invocation,

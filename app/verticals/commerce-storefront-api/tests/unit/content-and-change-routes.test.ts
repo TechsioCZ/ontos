@@ -234,7 +234,8 @@ describe('Content outcomes', () => {
   });
 });
 
-describe('Content discovery cursor', () => {
+const cursorServices = Aead.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto));
+it.layer(cursorServices)('Content discovery cursor', (suite) => {
   const binding: ContentCursorBinding = {
     channel: 'B2C',
     language: 'cs-CZ',
@@ -253,7 +254,7 @@ describe('Content discovery cursor', () => {
     useKey: 'product-description',
   });
 
-  it.effect('leaves the edge sealed and opens only for the storefront and filters it was answered for', () =>
+  suite.effect('leaves the edge sealed and opens only for the storefront and filters it was answered for', () =>
     Effect.gen(function* cursor() {
       const key = yield* Aead.key(Aead.aes256Gcm, new Uint8Array(32).fill(7));
       const sealed = yield* sealContentCursor(key, binding, { position, undecidedUseLeftOut: false });
@@ -265,7 +266,7 @@ describe('Content discovery cursor', () => {
       expect(foreign).toBeInstanceOf(ContentCursorRefused);
       const edited = yield* openContentCursor(key, binding, `${sealed.slice(0, -2)}AA`).pipe(Effect.flip);
       expect(edited).toBeInstanceOf(ContentCursorRefused);
-    }).pipe(Effect.provide(Aead.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto)))),
+    }),
   );
 });
 
@@ -325,6 +326,11 @@ const routeLimits = ConfigProvider.fromUnknown({
   ),
 });
 
+const routeServices = Layer.merge(
+  FetchHttpClient.layer,
+  Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+);
+
 /** Runs one route against owners scripted by path and records every question that reached them. */
 const run = <Answer, Failure, Requirements>(
   route: (channel: StorefrontChangeChannelContext) => Effect.Effect<Answer, Failure, Requirements>,
@@ -369,10 +375,9 @@ const run = <Answer, Failure, Requirements>(
       }),
       Effect.provideContext(Context.make(ChannelRequestState, state)),
       Effect.provideContext(channelOutboundTransport),
-      Effect.provide(FetchHttpClient.layer),
-      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
-      Effect.provide(ConfigProvider.layer(routeLimits)),
-      Effect.provide(Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto))),
+      Effect.provideContext(yield* Layer.build(routeServices)),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+      Effect.provideService(ConfigProvider.ConfigProvider, routeLimits),
     );
     return { calls, replayed: yield* Ref.get(replayed), result, trail: yield* Ref.get(trail) };
   });
@@ -647,64 +652,65 @@ const selection = (subject: CatalogSubject, changePosition: number) => ({
   target: { kind: 'TENANT' },
   use: { subject, useKey: 'variant-description' },
 });
-const sealedWith = Effect.provide(Aead.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto)));
+
 const listPage =
   (query: { readonly cursor?: string } = {}) =>
   (channel: StorefrontChannelRequestContext) =>
-    answerList({ query }, channel).pipe(sealedWith);
+    answerList({ query }, channel);
 
-it.effect('bounds list and feed visibility to one batch per 50 distinct products and refuses over-delivery', () =>
-  Effect.gen(function* boundedVisibility() {
-    for (const size of [1, 100]) {
-      const ids = Array.from({ length: size }, (_, i) => `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`);
-      const subjects = ids.map((id) => catalog('product', id));
-      const visibility = (text: string) => {
-        const { productIds } = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontProductListingRequestSchema))(
-          text,
-        );
-        return disclosing(...productIds)();
-      };
-      const scripted = {
-        [contentChangesRead]: () =>
-          Response.json({
-            changes: subjects.map((subject, i) => selection(subject, i + 2)),
-            complete: true,
-            nextPosition: size + 1,
-          }),
-        [contentSetRead]: listed(subjects.map((subject) => unselected(subject, 'product-description'))),
-        [productListing]: visibility,
-      };
-      for (const limit of size === 1 ? [1] : [100, 99]) {
-        const list = yield* run((channel) => answerList({ query: { limit } }, channel).pipe(sealedWith), scripted);
-        const feed = yield* run((channel) => answerChanges({ query: { after: 1, limit } }, channel), scripted);
-        for (const { calls, result } of [list, feed]) {
-          if (size > limit) {
-            expect(result).toMatchObject({ problem: { code: 'CONTENT_UNAVAILABLE' } });
-            expect(calls).toHaveLength(1);
-          } else {
-            expect(calls.filter(({ url }) => url.endsWith(productListing)).map(({ body }) => body)).toStrictEqual(
-              size === 1 ? [{ productIds: ids }] : [{ productIds: ids.slice(0, 50) }, { productIds: ids.slice(50) }],
-            );
-            expect(result).toMatchObject({ answer: { complete: true } });
+it.layer(cursorServices)((suite) => {
+  suite.effect('bounds list and feed visibility to one batch per 50 distinct products and refuses over-delivery', () =>
+    Effect.gen(function* boundedVisibility() {
+      for (const size of [1, 100]) {
+        const ids = Array.from({ length: size }, (_, i) => `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`);
+        const subjects = ids.map((id) => catalog('product', id));
+        const visibility = (text: string) => {
+          const { productIds } = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontProductListingRequestSchema))(
+            text,
+          );
+          return disclosing(...productIds)();
+        };
+        const scripted = {
+          [contentChangesRead]: () =>
+            Response.json({
+              changes: subjects.map((subject, i) => selection(subject, i + 2)),
+              complete: true,
+              nextPosition: size + 1,
+            }),
+          [contentSetRead]: listed(subjects.map((subject) => unselected(subject, 'product-description'))),
+          [productListing]: visibility,
+        };
+        for (const limit of size === 1 ? [1] : [100, 99]) {
+          const list = yield* run((channel) => answerList({ query: { limit } }, channel), scripted);
+          const feed = yield* run((channel) => answerChanges({ query: { after: 1, limit } }, channel), scripted);
+          for (const { calls, result } of [list, feed]) {
+            if (size > limit) {
+              expect(result).toMatchObject({ problem: { code: 'CONTENT_UNAVAILABLE' } });
+              expect(calls).toHaveLength(1);
+            } else {
+              expect(calls.filter(({ url }) => url.endsWith(productListing)).map(({ body }) => body)).toStrictEqual(
+                size === 1 ? [{ productIds: ids }] : [{ productIds: ids.slice(0, 50) }, { productIds: ids.slice(50) }],
+              );
+              expect(result).toMatchObject({ answer: { complete: true } });
+            }
+          }
+          if (size <= limit) {
+            expect('answer' in list.result && list.result.answer.entries.length).toBe(size);
+            expect('answer' in feed.result && feed.result.answer.changes.length).toBe(size);
           }
         }
-        if (size <= limit) {
-          expect('answer' in list.result && list.result.answer.entries.length).toBe(size);
-          expect('answer' in feed.result && feed.result.answer.changes.length).toBe(size);
-        }
       }
-    }
-  }),
-);
-
+    }),
+  );
+});
 /*
  * No owner states the Product of a Variant, so the edge cannot decide whether a Variant use is one the storefront shows
  * (`contents.variant-read` can: the Product is in its path). A list that leaves such a use out must not say the
  * traversal is complete, or a consumer would drop the Variant text it holds by that read. The feed cannot state a
  * Variant selection change either, and has no traversal to flag: that gap is told by the list never completing.
  */
-describe('Content discovery of Variant uses', () => {
-  it.effect('leaves a Variant use out and then does not answer complete', () =>
+it.layer(cursorServices)('Content discovery of Variant uses', (suite) => {
+  suite.effect('leaves a Variant use out and then does not answer complete', () =>
     Effect.gen(function* variantInList() {
       const { result } = yield* run(listPage(), {
         [contentSetRead]: listed([
@@ -719,7 +725,7 @@ describe('Content discovery of Variant uses', () => {
     }),
   );
 
-  it.effect('still answers complete for a set whose only withheld uses are about hidden Products', () =>
+  suite.effect('still answers complete for a set whose only withheld uses are about hidden Products', () =>
     Effect.gen(function* hiddenOnly() {
       const { result } = yield* run(listPage(), {
         [contentSetRead]: listed([
@@ -732,7 +738,7 @@ describe('Content discovery of Variant uses', () => {
     }),
   );
 
-  it.effect('remembers a Variant use left out of an earlier page in the sealed cursor of the traversal', () =>
+  suite.effect('remembers a Variant use left out of an earlier page in the sealed cursor of the traversal', () =>
     Effect.gen(function* acrossPages() {
       const first = yield* run(listPage(), {
         [contentSetRead]: listed([unselected(catalog('variant', variantId), 'variant-description')], afterPage),
@@ -748,7 +754,7 @@ describe('Content discovery of Variant uses', () => {
     }),
   );
 
-  it.effect('keeps a Variant selection out of the change feed, which only tells the owner position it reached', () =>
+  suite.effect('keeps a Variant selection out of the change feed, which only tells the owner position it reached', () =>
     Effect.gen(function* variantInFeed() {
       const { result } = yield* run((channel) => answerChanges({ query: { after: 1 } }, channel), {
         [contentChangesRead]: () =>

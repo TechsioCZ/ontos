@@ -10,7 +10,7 @@ import type { ProofAccount, ProofAccountKey } from './config.mts';
 import type { JsonBody, JsonValue } from './http.mts';
 import { judgeReadAudit } from './read-audit.mts';
 import { captureReadReceipt } from './read-receipt.mts';
-import { ProofRunIdSchema, ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRunIdSchema, ProofRecorder, proofRecorder } from './report.mts';
 import { awaitServing, matchesProduct, pollFilteredListing, pollRoute } from './storefront.mts';
 import type { PinnedConfig, StorefrontProofResult } from './storefront.mts';
 
@@ -208,7 +208,7 @@ it.effect('keeps polling after a lost answer, measures freshness and reports the
         verdict: 'FAIL',
       },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('answers false when the bound passes before the Product is served, so no timed read starts', () =>
@@ -222,7 +222,7 @@ it.effect('answers false when the bound passes before the Product is served, so 
       { fields: { problem: 'freshness timeout', transportFailures: 1 }, step, verdict: 'FAIL' },
       { step: `${step}: attempts without an HTTP answer`, verdict: 'FAIL' },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails the poll check on a 503 meanwhile while still reporting that the Product was served again', () =>
@@ -238,7 +238,7 @@ it.effect('fails the poll check on a 503 meanwhile while still reporting that th
     const checks = yield* (yield* ProofRecorder).checks;
     expect(checks).toMatchObject([{ fields: { non200: 1, transportFailures: 0 }, step, verdict: 'FAIL' }]);
     expect(checks).toHaveLength(1);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const categoryId = '435c5d01-e47d-47da-9c2c-c1393923a45b';
@@ -330,7 +330,10 @@ it.effect('binds the receipt to the exact bearer accepted for the Guest listing,
           'sentinel',
         );
         return yield* (yield* ProofRecorder).checks;
-      }).pipe(Effect.provide(ProofRecorderLive), Effect.provideService(HttpClient.HttpClient, http));
+      }).pipe(
+        Effect.provideServiceEffect(ProofRecorder, proofRecorder),
+        Effect.provideService(HttpClient.HttpClient, http),
+      );
       const expectedCalls = ownerTenant === tenantId ? [issue] : [];
       if (ownerTenant === tenantId && app === client.storefrontAppId) {
         expect(calls).toEqual([

@@ -1,4 +1,4 @@
-import { NodeHttpServer, NodeRuntime, NodeServices } from '@effect/platform-node';
+import { NodeHttpServer, NodeRuntime } from '@effect/platform-node';
 import { inspect } from 'node:util';
 import { defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { Cause, Config, Effect, Exit, Layer, Option, Redacted, Schema, Tracer } from 'effect';
@@ -65,71 +65,76 @@ export const makeEnrollmentFailureTracer = (
 
 const describe = Effect.sync(() => process.stdout.write(`${JSON.stringify(ultramodernApiMarker)}\n`));
 const serve = Effect.scoped(
-  Effect.gen(function* serveActualEnrollmentCurrentReceiver() {
-    const { default: apiRuntime } = yield* Effect.promise(async () => await import('../../api/index.ts'));
-    const namedSecrets = yield* Effect.forEach(
-      [
-        'BETTER_AUTH_SECRET',
-        'DATABASE_URL',
-        'COMMERCE_TENANT_CREDENTIALS',
-        'SPICEDB_PRESHARED_KEY',
-        'ONTOS_GATEWAY_PRIVATE_JWK',
-        'RESEND_API_KEY',
-      ],
-      (name) => Config.Redacted(name).pipe(Config.withDefault(Redacted.make(''))),
-    );
-    // Each Tenant's keys are redacted individually; a span can carry one key without the surrounding map.
-    const tenantCredentials = yield* Config.option(commerceTenantWorkloadCredentials);
-    const tenantSecrets = Option.isNone(tenantCredentials)
-      ? []
-      : yield* Effect.all(
-          tenantCredentials.value.tenantIds.map((tenantId) =>
-            tenantCredentials.value
-              .forTenant(tenantId)
-              .pipe(Effect.map(({ coreIdentityApiKey, gatewayApiKey }) => [coreIdentityApiKey, gatewayApiKey])),
-          ),
-        );
-    const secrets = [...namedSecrets, ...tenantSecrets.flat()];
-    const selectedSpan = yield* Config.String('ONTOS_PREPROPOSAL_FAILURE_SPAN').pipe(Config.withDefault(''));
-    const observed = defineEffectBff({
-      ...apiRuntime,
-      layer: apiRuntime.layer.pipe(
-        Layer.provide(Layer.succeed(Tracer.Tracer, makeEnrollmentFailureTracer(secrets, undefined, selectedSpan))),
-      ),
-    });
-    const runtime = yield* Effect.acquireRelease(
-      Effect.sync(() => observed.createHandler()),
-      (handler) => Effect.promise(async () => await handler.dispose()),
-    );
-    const server = yield* HttpServer.HttpServer;
-    yield* server.serve(
-      Effect.gen(function* forwardUnchangedDefaultRequest() {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const webRequest = yield* HttpServerRequest.toWeb(request);
-        const response = yield* Effect.tryPromise({
-          catch: (cause) =>
-            new EnrollmentCurrentReceiverFailure({
-              cause: Redacted.make(cause),
-              reason: 'The default enrollment Current HTTP adapter failed',
-            }),
-          try: async () => await runtime.handler(webRequest),
-        });
-        return HttpServerResponse.fromWeb(response);
-      }),
-    );
-    const { address } = server;
-    if (!Schema.is(Schema.Struct({ port: Schema.Number }))(address)) {
-      return yield* new EnrollmentCurrentReceiverFailure({ reason: 'A loopback receiver address is required' });
-    }
-    yield* Effect.sync(() =>
-      process.stdout.write(`${JSON.stringify({ marker: ultramodernApiMarker, port: address.port, type: 'ready' })}\n`),
-    );
-    return yield* Effect.never;
+  Effect.gen(function* runReceiver() {
+    const serverContext = yield* Layer.build(NodeHttpServer.layerTest);
+    return yield* Effect.gen(function* serveActualEnrollmentCurrentReceiver() {
+      const { default: apiRuntime } = yield* Effect.promise(async () => await import('../../api/index.ts'));
+      const namedSecrets = yield* Effect.forEach(
+        [
+          'BETTER_AUTH_SECRET',
+          'DATABASE_URL',
+          'COMMERCE_TENANT_CREDENTIALS',
+          'SPICEDB_PRESHARED_KEY',
+          'ONTOS_GATEWAY_PRIVATE_JWK',
+          'RESEND_API_KEY',
+        ],
+        (name) => Config.Redacted(name).pipe(Config.withDefault(Redacted.make(''))),
+      );
+      // Each Tenant's keys are redacted individually; a span can carry one key without the surrounding map.
+      const tenantCredentials = yield* Config.option(commerceTenantWorkloadCredentials);
+      const tenantSecrets = Option.isNone(tenantCredentials)
+        ? []
+        : yield* Effect.all(
+            tenantCredentials.value.tenantIds.map((tenantId) =>
+              tenantCredentials.value
+                .forTenant(tenantId)
+                .pipe(Effect.map(({ coreIdentityApiKey, gatewayApiKey }) => [coreIdentityApiKey, gatewayApiKey])),
+            ),
+          );
+      const secrets = [...namedSecrets, ...tenantSecrets.flat()];
+      const selectedSpan = yield* Config.String('ONTOS_PREPROPOSAL_FAILURE_SPAN').pipe(Config.withDefault(''));
+      const observed = defineEffectBff({
+        ...apiRuntime,
+        layer: apiRuntime.layer.pipe(
+          Layer.provide(Layer.succeed(Tracer.Tracer, makeEnrollmentFailureTracer(secrets, undefined, selectedSpan))),
+        ),
+      });
+      const runtime = yield* Effect.acquireRelease(
+        Effect.sync(() => observed.createHandler()),
+        (handler) => Effect.promise(async () => await handler.dispose()),
+      );
+      const server = yield* HttpServer.HttpServer;
+      yield* server.serve(
+        Effect.gen(function* forwardUnchangedDefaultRequest() {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const webRequest = yield* HttpServerRequest.toWeb(request);
+          const response = yield* Effect.tryPromise({
+            catch: (cause) =>
+              new EnrollmentCurrentReceiverFailure({
+                cause: Redacted.make(cause),
+                reason: 'The default enrollment Current HTTP adapter failed',
+              }),
+            try: async () => await runtime.handler(webRequest),
+          });
+          return HttpServerResponse.fromWeb(response);
+        }),
+      );
+      const { address } = server;
+      if (!Schema.is(Schema.Struct({ port: Schema.Number }))(address)) {
+        return yield* new EnrollmentCurrentReceiverFailure({ reason: 'A loopback receiver address is required' });
+      }
+      yield* Effect.sync(() =>
+        process.stdout.write(
+          `${JSON.stringify({ marker: ultramodernApiMarker, port: address.port, type: 'ready' })}\n`,
+        ),
+      );
+      return yield* Effect.never;
+    }).pipe(Effect.provideContext(serverContext));
   }),
 );
 
 if (process.argv.includes('--describe')) {
-  NodeRuntime.runMain(describe.pipe(Effect.provide(NodeServices.layer)));
+  NodeRuntime.runMain(describe);
 } else if (process.argv.includes('--serve')) {
-  NodeRuntime.runMain(serve.pipe(Effect.provide(NodeHttpServer.layerTest)));
+  NodeRuntime.runMain(serve);
 }

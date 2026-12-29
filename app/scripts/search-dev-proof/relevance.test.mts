@@ -3,7 +3,7 @@ import { HttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import { answerOf, currentSku, productHit } from './product-answers.fixture.mts';
 import { LADDER_STEP, ladderQuery, runRelevance } from './relevance.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 const query = 'kodzkabcdefghij';
 const keys = ['code', 'title', 'direct', 'form', 'typo', 'tierCode', 'tierTitle'];
@@ -60,7 +60,7 @@ const exercise = (fault: string) =>
       ),
     );
     return (yield* (yield* ProofRecorder).checks).map(({ step, verdict }) => [step, verdict]);
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 const rank = 'listing: current SKU before exact title before direct matches';
 const sort = 'listing: TITLE_ASC reorders the same three Products';
 for (const [fault, a, b, c] of [

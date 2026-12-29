@@ -46,9 +46,9 @@ import { makePublishedApplicationCompositionSnapshotFixture } from '@app/core-ru
 import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
-import { ConfigProvider, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Context, ConfigProvider, Effect, Layer, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { ExternalObligationSchema } from '../../shared/domain/external-obligations.ts';
 import type { ExternalObligation } from '../../shared/domain/external-obligations.ts';
@@ -405,7 +405,7 @@ const world = Effect.gen(function* admissionWorld() {
   });
   const admin = yield* connect(isolated.connections.admin.connectionString);
   const executor = yield* testCoreDatabase.pipe(
-    Effect.provide(yield* connect(isolated.connections.runtime.connectionString)),
+    Effect.provideContext(yield* connect(isolated.connections.runtime.connectionString)),
   );
   const persistence = Layer.succeed(CoreDatabase, { executor });
   const access = everyPersonGranted.pipe(
@@ -445,19 +445,23 @@ const world = Effect.gen(function* admissionWorld() {
       ),
     ).pipe(Layer.provide(shared)),
   );
-  const tenant = yield* seedTenant(snapshot.composition.revision).pipe(Effect.provide(admin));
-  const otherTenant = yield* seedTenant(snapshot.composition.revision).pipe(Effect.provide(admin));
+  const tenant = yield* seedTenant(snapshot.composition.revision).pipe(Effect.provideContext(admin));
+  const otherTenant = yield* seedTenant(snapshot.composition.revision).pipe(Effect.provideContext(admin));
   const policies = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Array(PreVerificationBindingPolicySchema)))(
     yield* Schema.decodeUnknownEffect(Schema.Array(PreVerificationBindingPolicySchema))([
       fictionalPolicy(tenant.tenantId),
       fictionalPolicy(otherTenant.tenantId),
     ]),
   );
-  const environment = Layer.mergeAll(
-    ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES: policies })),
-    // how Privacy's own deployment admits the authentication namespaces of the people who call it
-    PrivacyAuthenticationNamespaceRegistryLive,
-    NodeCrypto.layer,
+  const environment = Context.merge(
+    yield* Layer.build(
+      Layer.mergeAll(
+        ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_PRIVACY_PRE_VERIFICATION_BINDING_POLICIES: policies })),
+        // how Privacy's own deployment admits the authentication namespaces of the people who call it
+        PrivacyAuthenticationNamespaceRegistryLive,
+      ),
+    ),
+    runtimes,
   );
 
   /** The bind Action: the bound subject, or the closed failure that refused it. */
@@ -475,8 +479,7 @@ const world = Effect.gen(function* admissionWorld() {
         onFailure: (error) => ({ answer: Option.none(), refused: Option.some(error._tag) }),
         onSuccess: (answer) => ({ answer: Option.some(answer), refused: Option.none<string>() }),
       }),
-      Effect.provide(runtimes),
-      Effect.provide(environment),
+      Effect.provideContext(environment),
     );
 
   /** The eligibility Read about one bound subject: its answer, or the closed failure that refused it. */
@@ -501,8 +504,7 @@ const world = Effect.gen(function* admissionWorld() {
         onFailure: (error) => ({ answer: Option.none(), refused: Option.some(error._tag) }),
         onSuccess: (answer) => ({ answer: Option.some(answer), refused: Option.none<string>() }),
       }),
-      Effect.provide(runtimes),
-      Effect.provide(environment),
+      Effect.provideContext(environment),
     );
 
   const recordObligation = (
@@ -523,8 +525,7 @@ const world = Effect.gen(function* admissionWorld() {
         onFailure: (error) => ({ error: Option.some(error), outcome: error._tag }),
         onSuccess: () => ({ error: Option.none(), outcome: 'COMMITTED' }),
       }),
-      Effect.provide(runtimes),
-      Effect.provide(environment),
+      Effect.provideContext(environment),
     );
 
   return { admin, ask, bind, otherTenant, recordObligation, tenant };
@@ -549,9 +550,9 @@ const refusedCallers = (
   ['a workload bound in another Tenant', asWorkload(tenant, { operation, subject: systemOf(otherTenant, operation) })],
 ];
 
-describe('Who may bind and ask as a registered workload (#1752)', () => {
+it.layer(platform, { excludeTestServices: true })('Who may bind and ask as a registered workload (#1752)', (suite) => {
   // one world: each isolated database clone takes tens of seconds
-  it.live(
+  suite.effect(
     'admits only the registered workloads: the source worker to bind and Communications to ask, at handoff and intake',
     () =>
       Effect.gen(function* admission() {
@@ -585,101 +586,104 @@ describe('Who may bind and ask as a registered workload (#1752)', () => {
             expect.stringMatching(/PermissionDenied|AccessDenied|ContextDenied|PreVerificationBindingRejected/u),
           ]);
         }
-      }).pipe(Effect.scoped, Effect.provide(platform)),
+      }),
     240_000,
   );
 });
 
-describe('A repeated obligation write through the Action runtime (#1790)', () => {
-  it.live(
-    'writes once per key and admits an unverified declaration naming the holder on a new revision (#2382)',
-    () =>
-      Effect.gen(function* replay() {
-        const { admin, recordObligation, tenant } = yield* world;
-        const measureId = 'fictional-measure:replay';
-        yield* Effect.gen(function* seedMeasure() {
-          const sql = yield* PgClient.PgClient;
-          yield* sql`insert into core.legal_entities
+it.layer(platform, { excludeTestServices: true })(
+  'A repeated obligation write through the Action runtime (#1790)',
+  (suite) => {
+    suite.effect(
+      'writes once per key and admits an unverified declaration naming the holder on a new revision (#2382)',
+      () =>
+        Effect.gen(function* replay() {
+          const { admin, recordObligation, tenant } = yield* world;
+          const measureId = 'fictional-measure:replay';
+          yield* Effect.gen(function* seedMeasure() {
+            const sql = yield* PgClient.PgClient;
+            yield* sql`insert into core.legal_entities
               (legal_entity_id, tenant_id, legal_name, registration_country, registration_number, status)
             values (${LEGAL_ENTITY_ID}::uuid, ${tenant.tenantId}::uuid, 'FICTIONAL', 'CZ', 'fictional-1790', 'active')`;
-          // the Legal Entity's access scope and Ready fence, which a person's Action pins its authority to
-          const scopeId = randomUUID();
-          yield* sql`insert into core.access_scopes (scope_id, tenant_id, legal_entity_id)
+            // the Legal Entity's access scope and Ready fence, which a person's Action pins its authority to
+            const scopeId = randomUUID();
+            yield* sql`insert into core.access_scopes (scope_id, tenant_id, legal_entity_id)
             values (${scopeId}::uuid, ${tenant.tenantId}::uuid, ${LEGAL_ENTITY_ID}::uuid)`;
-          yield* sql`insert into core.access_scope_fences (tenant_id, scope_id, state, revision)
+            yield* sql`insert into core.access_scope_fences (tenant_id, scope_id, state, revision)
             values (${tenant.tenantId}::uuid, ${scopeId}::uuid, 'Ready', 1)`;
-          yield* sql`insert into privacy.privacy_measure_dispatches
+            yield* sql`insert into privacy.privacy_measure_dispatches
               (measure_id, tenant_id, legal_entity_id, handoff_record, idempotency_key, status)
             values (${measureId}, ${tenant.tenantId}::uuid, ${LEGAL_ENTITY_ID}::uuid, '{}'::jsonb, ${measureId}, 'PENDING')`;
-        }).pipe(Effect.provide(admin));
-        const obligation = Schema.decodeUnknownSync(ExternalObligationSchema)({
-          affectedScopeRefs: ['fictional-scope-a'],
-          createdAt: '2026-11-01T10:00:00.000Z',
-          evidence: [],
-          executionStatus: 'PENDING',
-          forwardingStatus: 'ACKNOWLEDGED',
-          measureId,
-          notificationStatus: 'ACKNOWLEDGED',
-          obligationId: 'fictional-obligation-replay',
-          processingRelationshipRef: 'fictional-disclosure',
-          provenanceRefs: ['fictional-activity'],
-          reason: null,
-          requiredResult: 'fictional downstream restriction',
-          responsibleOwnerRef: null,
-          revision: 1,
-          roleHolder: { holderKnown: true, holderRef: 'fictional-processor', role: 'PROCESSOR', unknownReason: null },
-          sourceDecisionRef: 'fictional-decision',
-          sourceDecisionRevision: 1,
-          subjectRef: 'fictional-subject',
-          tenantId: tenant.tenantId,
-          updatedAt: '2026-11-01T10:00:00.000Z',
-        });
-        const caller = asThemselves(tenant, tenant.person, 'session', { legalEntityId: LEGAL_ENTITY_ID });
-        const key = randomUUID();
+          }).pipe(Effect.provideContext(admin));
+          const obligation = yield* Schema.decodeUnknownEffect(ExternalObligationSchema)({
+            affectedScopeRefs: ['fictional-scope-a'],
+            createdAt: '2026-11-01T10:00:00.000Z',
+            evidence: [],
+            executionStatus: 'PENDING',
+            forwardingStatus: 'ACKNOWLEDGED',
+            measureId,
+            notificationStatus: 'ACKNOWLEDGED',
+            obligationId: 'fictional-obligation-replay',
+            processingRelationshipRef: 'fictional-disclosure',
+            provenanceRefs: ['fictional-activity'],
+            reason: null,
+            requiredResult: 'fictional downstream restriction',
+            responsibleOwnerRef: null,
+            revision: 1,
+            roleHolder: { holderKnown: true, holderRef: 'fictional-processor', role: 'PROCESSOR', unknownReason: null },
+            sourceDecisionRef: 'fictional-decision',
+            sourceDecisionRevision: 1,
+            subjectRef: 'fictional-subject',
+            tenantId: tenant.tenantId,
+            updatedAt: '2026-11-01T10:00:00.000Z',
+          });
+          const caller = asThemselves(tenant, tenant.person, 'session', { legalEntityId: LEGAL_ENTITY_ID });
+          const key = randomUUID();
 
-        const first = yield* recordObligation(caller, obligation, key);
-        expect([first.outcome, first.error]).toEqual(['COMMITTED', Option.none()]);
-        // the reply was lost: the caller sends the same request again
-        const repeated = yield* recordObligation(caller, obligation, key);
-        expect(repeated.outcome).toBe('ActionAlreadyCommitted');
-        const changed = { ...obligation, requiredResult: 'fictional notification' };
-        expect(yield* recordObligation(caller, changed, key)).toMatchObject({ outcome: 'ActionRequestHashConflict' });
+          const first = yield* recordObligation(caller, obligation, key);
+          expect([first.outcome, first.error]).toEqual(['COMMITTED', Option.none()]);
+          // the reply was lost: the caller sends the same request again
+          const repeated = yield* recordObligation(caller, obligation, key);
+          expect(repeated.outcome).toBe('ActionAlreadyCommitted');
+          const changed = { ...obligation, requiredResult: 'fictional notification' };
+          expect(yield* recordObligation(caller, changed, key)).toMatchObject({ outcome: 'ActionRequestHashConflict' });
 
-        const stored = Effect.gen(function* storedObligations() {
-          const sql = yield* PgClient.PgClient;
-          return yield* sql<{ readonly invocation: string; readonly record: unknown; readonly revision: number }>`
+          const stored = Effect.gen(function* storedObligations() {
+            const sql = yield* PgClient.PgClient;
+            return yield* sql<{ readonly invocation: string; readonly record: unknown; readonly revision: number }>`
             select action_invocation_id::text as invocation, revision, obligation_record as record from privacy.external_obligations
              where tenant_id = ${tenant.tenantId}::uuid and legal_entity_id = ${LEGAL_ENTITY_ID}::uuid`;
-        }).pipe(Effect.provide(admin));
-        const rows = yield* stored;
-        expect(rows).toMatchObject([{ record: obligation, revision: 1 }]);
-        // the repeat names the very invocation that wrote the row
-        expect(Option.getOrUndefined(repeated.error)).toMatchObject({ invocationId: rows[0]?.invocation });
+          }).pipe(Effect.provideContext(admin));
+          const rows = yield* stored;
+          expect(rows).toMatchObject([{ record: obligation, revision: 1 }]);
+          // the repeat names the very invocation that wrote the row
+          expect(Option.getOrUndefined(repeated.error)).toMatchObject({ invocationId: rows[0]?.invocation });
 
-        // #2382. A grant to record a result does not authenticate the evidence's declared issuer.
-        const claim = (issuerRef: string): ExternalObligation => ({
-          ...obligation,
-          evidence: [
-            {
-              issuerRef,
-              kind: 'EXECUTION_EFFECT',
-              observedAt: '2026-11-01T10:05:00.000Z',
-              ref: 'fictional-result',
-              targetRef: 'fictional-scope-a',
-            },
-          ],
-          executionStatus: 'ACHIEVED',
-          revision: 2,
-          updatedAt: '2026-11-01T10:05:00.000Z',
-        });
-        expect((yield* recordObligation(caller, claim(tenant.person.principalId), randomUUID())).outcome).toBe(
-          'PrivacyActionRejected',
-        );
-        expect(yield* stored).toEqual(rows);
-        const declared = claim('fictional-processor');
-        expect((yield* recordObligation(caller, declared, randomUUID())).outcome).toBe('COMMITTED');
-        expect(yield* stored).toMatchObject([{ record: declared, revision: 2 }]);
-      }).pipe(Effect.scoped, Effect.provide(platform)),
-    240_000,
-  );
-});
+          // #2382. A grant to record a result does not authenticate the evidence's declared issuer.
+          const claim = (issuerRef: string): ExternalObligation => ({
+            ...obligation,
+            evidence: [
+              {
+                issuerRef,
+                kind: 'EXECUTION_EFFECT',
+                observedAt: '2026-11-01T10:05:00.000Z',
+                ref: 'fictional-result',
+                targetRef: 'fictional-scope-a',
+              },
+            ],
+            executionStatus: 'ACHIEVED',
+            revision: 2,
+            updatedAt: '2026-11-01T10:05:00.000Z',
+          });
+          expect((yield* recordObligation(caller, claim(tenant.person.principalId), randomUUID())).outcome).toBe(
+            'PrivacyActionRejected',
+          );
+          expect(yield* stored).toEqual(rows);
+          const declared = claim('fictional-processor');
+          expect((yield* recordObligation(caller, declared, randomUUID())).outcome).toBe('COMMITTED');
+          expect(yield* stored).toMatchObject([{ record: declared, revision: 2 }]);
+        }),
+      240_000,
+    );
+  },
+);

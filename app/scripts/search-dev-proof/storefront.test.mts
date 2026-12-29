@@ -3,7 +3,7 @@ import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
 import type { JsonBody } from './http.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import { awaitServing, oldNameGone, pollSearch, renameResult, scopedBearer } from './storefront.mts';
 
 const timeoutProblem = 'freshness timeout';
@@ -101,7 +101,7 @@ it.effect('keeps polling after a lost answer, measures freshness and reports the
         verdict: 'FAIL',
       },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('answers false when the bound passes before the Product is served, so no timed read starts', () =>
@@ -114,7 +114,7 @@ it.effect('answers false when the bound passes before the Product is served, so 
       { fields: { problem: timeoutProblem, transportFailures: 1 }, step, verdict: 'FAIL' },
       { step: `${step}: attempts without an HTTP answer`, verdict: 'FAIL' },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails the poll check on a 503 meanwhile while still reporting that the Product was served again', () =>
@@ -126,7 +126,7 @@ it.effect('fails the poll check on a 503 meanwhile while still reporting that th
     const checks = yield* (yield* ProofRecorder).checks;
     expect(checks).toMatchObject([{ fields: { non200: 1, transportFailures: 0 }, step, verdict: 'FAIL' }]);
     expect(checks).toHaveLength(1);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('one-shot reads retain latency without a freshness deadline or a retry', () =>

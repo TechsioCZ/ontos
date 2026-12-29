@@ -152,10 +152,10 @@ const grantsOf = (admin: OwnerDatabase, tenantId: string, bindingId: string) =>
     )
     .pipe(Effect.map((rows) => rows.map(({ permission_code }) => permission_code)));
 
-it.live(
-  'keeps a pre-v2 Binding at its grants, gives a new Binding every head code and its successor none it never held',
-  () =>
-    Effect.scoped(
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'keeps a pre-v2 Binding at its grants, gives a new Binding every head code and its successor none it never held',
+    () =>
       Effect.gen(function* retailCartPermissionCodes() {
         const crypto = yield* SecureRandom.SecureRandom;
         const fs = yield* FileSystem.FileSystem;
@@ -211,7 +211,11 @@ it.live(
         // 2. A Binding enrolled at head holds every Self-Service code of the head catalog, the Cart codes included.
         const other = yield* crypto.uuidV4();
         const profileC = yield* ensureProfile(admin, scope);
-        const created = yield* transition(admin, scope, { operation: 'BIND', principalId: other, profileId: profileC });
+        const created = yield* transition(admin, scope, {
+          operation: 'BIND',
+          principalId: other,
+          profileId: profileC,
+        });
         expect(yield* grantsOf(admin, tenantId, created)).toStrictEqual(
           EffectArray.sort(RETAIL_PORTAL_SELF_SERVICE_BASELINE, Order.String),
         );
@@ -268,6 +272,6 @@ it.live(
         expect(heldBySuccessor).toStrictEqual(EffectArray.sort(RETAIL_PORTAL_SELF_SERVICE_BASELINE_V1, Order.String));
         expect(heldBySuccessor.some((code) => code.startsWith('retail.cart.'))).toBe(false);
       }),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-  600_000,
-);
+    600_000,
+  );
+});

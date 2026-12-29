@@ -2,7 +2,7 @@ import { ContentExternalDomainsResponseSchema } from '@app/content-contracts/con
 import { ContentRevisionPreviewResponseSchema } from '@app/content-contracts/content-revision-preview';
 import type { PublishedContentResponse } from '@app/content-contracts/published-content';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { linkTo, paragraph, toUrl } from '../../../../packages/content-contracts/tests/support/document.fixture.ts';
@@ -78,8 +78,27 @@ const storedDocumentOf = (content: PublishedTenant, variantId: string) =>
   content.administrator`select id, document from content.content_revision
     where tenant_id = ${content.tenantId} and variant_id = ${variantId} order by sequence`.pipe(Effect.orDie);
 
-describe('external hosts over the production HTTP assembly', () => {
-  it.live(
+const concurrentScenario = Effect.gen(function* concurrent() {
+  const content = yield* domainsTenant();
+  const { change, domains } = content;
+  const race = (expectedVersion: number, host: string) =>
+    Effect.all(
+      [true, false].map((allowed) => change({ allowed, expectedVersion, host })),
+      {
+        concurrency: 'unbounded',
+      },
+    ).pipe(Effect.map((responses) => responses.map(({ status }) => status).toSorted((left, right) => left - right)));
+
+  expect(yield* race(0, 'first.example')).toEqual([200, 409]);
+  const { domains: decided, events } = yield* domains;
+  expect(decided).toMatchObject([{ host: 'first.example', version: 1 }]);
+  expect(events.map(({ allowed }) => allowed)).toEqual(decided.map(({ allowed }) => allowed));
+  const signals = (yield* contentSignals(content)).filter(({ topic }) => topic === TOPIC);
+  expect(signals).toHaveLength(1);
+});
+
+it.layer(nativeServices, { excludeTestServices: true })('external hosts over the production HTTP assembly', (suite) => {
+  suite.effect(
     '1455-S07/S10/R3/R4 keeps published navigation independent of audited host decisions',
     () =>
       Effect.gen(function* allowAndRevoke() {
@@ -176,11 +195,11 @@ describe('external hosts over the production HTTP assembly', () => {
             principalId: editor.principalId,
           })),
         );
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1455-R3/R4 changes a host only from the version the caller read, and records each decision once',
     () =>
       Effect.gen(function* versions() {
@@ -226,11 +245,11 @@ describe('external hosts over the production HTTP assembly', () => {
             { allowed: false, outcome: 'STALE', version: 1 },
           ].map((recorded) => expect.objectContaining(recorded)),
         );
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1455-S09/S13/R3 validates link schemes independently of host administration',
     () =>
       Effect.gen(function* judged() {
@@ -301,11 +320,11 @@ describe('external hosts over the production HTTP assembly', () => {
           url: 'https://allowed.example/',
           usable: true,
         });
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1455-R3 permits a host decision per host to its own administrator, and keeps it inside the Tenant',
     () =>
       Effect.gen(function* permitted() {
@@ -355,33 +374,13 @@ describe('external hosts over the production HTTP assembly', () => {
         const listed = yield* read(editor, 'content-external-domains', {});
         expect(listed.body).toEqual({ domains: [], events: [] });
         expect(another.tenantId).not.toBe(tenantId);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+      }),
     120_000,
   );
 
-  it.live(
+  suite.effect(
     '1455-R4 lets one of two decisions made from the same version win and records the other nowhere',
-    () =>
-      Effect.gen(function* concurrent() {
-        const content = yield* domainsTenant();
-        const { change, domains } = content;
-        const race = (expectedVersion: number, host: string) =>
-          Effect.all(
-            [true, false].map((allowed) => change({ allowed, expectedVersion, host })),
-            {
-              concurrency: 'unbounded',
-            },
-          ).pipe(
-            Effect.map((responses) => responses.map(({ status }) => status).toSorted((left, right) => left - right)),
-          );
-
-        expect(yield* race(0, 'first.example')).toEqual([200, 409]);
-        const { domains: decided, events } = yield* domains;
-        expect(decided).toMatchObject([{ host: 'first.example', version: 1 }]);
-        expect(events.map(({ allowed }) => allowed)).toEqual(decided.map(({ allowed }) => allowed));
-        const signals = (yield* contentSignals(content)).filter(({ topic }) => topic === TOPIC);
-        expect(signals).toHaveLength(1);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
+    () => concurrentScenario,
     120_000,
   );
 });

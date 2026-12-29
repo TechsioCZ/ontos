@@ -3,7 +3,7 @@ import type { ActionHandlerContext } from '@app/core-runtime';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -102,109 +102,109 @@ const context = <
   });
 
 describe('Product lifecycle committed event and outbox', () => {
-  it.effect('links one activation message to the committed transition and exact Product revision', () =>
-    Effect.gen(function* activation() {
-      const state = yield* context(updateProductAction.descriptor.domainEvents, {
-        update: () => Effect.succeed({ _tag: 'updated', changed: true, product: product('ACTIVE', 2) }),
-      });
-      yield* handleUpdateProduct(
-        { expectedRevision: 1, productRef, reason: 'Ready', targetLifecycle: 'ACTIVE' },
-        state.value,
-      );
-      expect(state.outbox).toHaveLength(1);
-      const event = state.events.find(({ eventType }) => eventType === 'commerce.catalog.product-lifecycle-changed.v1');
-      expect(event).toBeDefined();
-      expect(state.outbox[0]?.event).toBe(event?.reference);
-      expect(state.outbox[0]?.message).toMatchObject({
-        payloadJson: { changeKind: 'ACTIVATED', lifecycle: 'ACTIVE', productRef, revision: 2, tenantId },
-        producerModuleKey: 'commerce.catalog',
-        topic: 'commerce.catalog.product-lifecycle-changed.v1',
-      });
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+  it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))((suite) => {
+    suite.effect('links one activation message to the committed transition and exact Product revision', () =>
+      Effect.gen(function* activation() {
+        const state = yield* context(updateProductAction.descriptor.domainEvents, {
+          update: () => Effect.succeed({ _tag: 'updated', changed: true, product: product('ACTIVE', 2) }),
+        });
+        yield* handleUpdateProduct(
+          { expectedRevision: 1, productRef, reason: 'Ready', targetLifecycle: 'ACTIVE' },
+          state.value,
+        );
+        expect(state.outbox).toHaveLength(1);
+        const event = state.events.find(
+          ({ eventType }) => eventType === 'commerce.catalog.product-lifecycle-changed.v1',
+        );
+        expect(event).toBeDefined();
+        expect(state.outbox[0]?.event).toBe(event?.reference);
+        expect(state.outbox[0]?.message).toMatchObject({
+          payloadJson: { changeKind: 'ACTIVATED', lifecycle: 'ACTIVE', productRef, revision: 2, tenantId },
+          producerModuleKey: 'commerce.catalog',
+          topic: 'commerce.catalog.product-lifecycle-changed.v1',
+        });
+      }),
+    );
 
-  it.effect('publishes neither lifecycle event nor outbox on an unchanged update or rejection', () =>
-    Effect.gen(function* unchanged() {
-      const noOp = yield* context(updateProductAction.descriptor.domainEvents, {
-        update: () => Effect.succeed({ _tag: 'updated', changed: false, product: product('ACTIVE', 2) }),
-      });
-      yield* handleUpdateProduct(
-        { expectedRevision: 2, productRef, reason: 'No change', targetLifecycle: 'ACTIVE' },
-        noOp.value,
-      );
-      expect(noOp.events).toHaveLength(0);
-      expect(noOp.outbox).toHaveLength(0);
+    suite.effect('publishes neither lifecycle event nor outbox on an unchanged update or rejection', () =>
+      Effect.gen(function* unchanged() {
+        const noOp = yield* context(updateProductAction.descriptor.domainEvents, {
+          update: () => Effect.succeed({ _tag: 'updated', changed: false, product: product('ACTIVE', 2) }),
+        });
+        yield* handleUpdateProduct(
+          { expectedRevision: 2, productRef, reason: 'No change', targetLifecycle: 'ACTIVE' },
+          noOp.value,
+        );
+        expect(noOp.events).toHaveLength(0);
+        expect(noOp.outbox).toHaveLength(0);
 
-      const rejected = yield* context(updateProductAction.descriptor.domainEvents, {
-        update: () => Effect.succeed({ _tag: 'revision_conflict', actualRevision: 3 }),
-      });
-      yield* handleUpdateProduct(
-        { expectedRevision: 2, productRef, reason: 'Stale', targetLifecycle: 'ACTIVE' },
-        rejected.value,
-      ).pipe(Effect.flip);
-      expect(rejected.events).toHaveLength(0);
-      expect(rejected.outbox).toHaveLength(0);
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+        const rejected = yield* context(updateProductAction.descriptor.domainEvents, {
+          update: () => Effect.succeed({ _tag: 'revision_conflict', actualRevision: 3 }),
+        });
+        yield* handleUpdateProduct(
+          { expectedRevision: 2, productRef, reason: 'Stale', targetLifecycle: 'ACTIVE' },
+          rejected.value,
+        ).pipe(Effect.flip);
+        expect(rejected.events).toHaveLength(0);
+        expect(rejected.outbox).toHaveLength(0);
+      }),
+    );
 
-  it.effect('links retirement only after the successful owner transition', () =>
-    Effect.gen(function* retirement() {
-      const state = yield* context(retireProductAction.descriptor.domainEvents, {
-        retire: () => Effect.succeed({ _tag: 'retired', product: product('RETIRED', 3) }),
-      });
-      yield* handleRetireProduct({ expectedRevision: 2, productRef, reason: 'Retired' }, state.value);
-      const event = state.events.find(({ eventType }) => eventType === 'commerce.catalog.product-lifecycle-changed.v1');
-      expect(state.outbox).toHaveLength(1);
-      expect(state.outbox[0]?.event).toBe(event?.reference);
-      expect(state.outbox[0]?.message.payloadJson).toMatchObject({
-        changeKind: 'RETIRED',
-        lifecycle: 'RETIRED',
-        productRef,
-        revision: 3,
-        tenantId,
-      });
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+    suite.effect('links retirement only after the successful owner transition', () =>
+      Effect.gen(function* retirement() {
+        const state = yield* context(retireProductAction.descriptor.domainEvents, {
+          retire: () => Effect.succeed({ _tag: 'retired', product: product('RETIRED', 3) }),
+        });
+        yield* handleRetireProduct({ expectedRevision: 2, productRef, reason: 'Retired' }, state.value);
+        const event = state.events.find(
+          ({ eventType }) => eventType === 'commerce.catalog.product-lifecycle-changed.v1',
+        );
+        expect(state.outbox).toHaveLength(1);
+        expect(state.outbox[0]?.event).toBe(event?.reference);
+        expect(state.outbox[0]?.message.payloadJson).toMatchObject({
+          changeKind: 'RETIRED',
+          lifecycle: 'RETIRED',
+          productRef,
+          revision: 3,
+          tenantId,
+        });
+      }),
+    );
 
-  it.effect('links the retirement of an importing source, sent as an update, to its transition', () =>
-    Effect.gen(function* sourceRetirement() {
-      const state = yield* context(updateProductAction.descriptor.domainEvents, {
-        update: () => Effect.succeed({ _tag: 'updated', changed: true, product: product('RETIRED', 3) }),
-      });
-      yield* handleUpdateProduct(
-        { expectedRevision: 2, productRef, reason: 'Retired in the ERP', targetLifecycle: 'RETIRED' },
-        state.value,
-      );
-      const event = state.events.find(({ eventType }) => eventType === 'commerce.catalog.product-lifecycle-changed.v1');
-      expect(state.outbox).toHaveLength(1);
-      expect(state.outbox[0]?.event).toBe(event?.reference);
-      expect(state.outbox[0]?.message.payloadJson).toMatchObject({
-        changeKind: 'RETIRED',
-        lifecycle: 'RETIRED',
-        productRef,
-        revision: 3,
-        tenantId,
-      });
+    suite.effect('links the retirement of an importing source, sent as an update, to its transition', () =>
+      Effect.gen(function* sourceRetirement() {
+        const state = yield* context(updateProductAction.descriptor.domainEvents, {
+          update: () => Effect.succeed({ _tag: 'updated', changed: true, product: product('RETIRED', 3) }),
+        });
+        yield* handleUpdateProduct(
+          { expectedRevision: 2, productRef, reason: 'Retired in the ERP', targetLifecycle: 'RETIRED' },
+          state.value,
+        );
+        const event = state.events.find(
+          ({ eventType }) => eventType === 'commerce.catalog.product-lifecycle-changed.v1',
+        );
+        expect(state.outbox).toHaveLength(1);
+        expect(state.outbox[0]?.event).toBe(event?.reference);
+        expect(state.outbox[0]?.message.payloadJson).toMatchObject({
+          changeKind: 'RETIRED',
+          lifecycle: 'RETIRED',
+          productRef,
+          revision: 3,
+          tenantId,
+        });
 
-      const again = yield* context(updateProductAction.descriptor.domainEvents, {
-        update: () => Effect.succeed({ _tag: 'updated', changed: false, product: product('RETIRED', 3) }),
-      });
-      yield* handleUpdateProduct(
-        { expectedRevision: 3, productRef, reason: 'Retired in the ERP', targetLifecycle: 'RETIRED' },
-        again.value,
-      );
-      expect(again.events).toHaveLength(0);
-      expect(again.outbox).toHaveLength(0);
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+        const again = yield* context(updateProductAction.descriptor.domainEvents, {
+          update: () => Effect.succeed({ _tag: 'updated', changed: false, product: product('RETIRED', 3) }),
+        });
+        yield* handleUpdateProduct(
+          { expectedRevision: 3, productRef, reason: 'Retired in the ERP', targetLifecycle: 'RETIRED' },
+          again.value,
+        );
+        expect(again.events).toHaveLength(0);
+        expect(again.outbox).toHaveLength(0);
+      }),
+    );
+  });
 
   it('rejects a lifecycle payload whose tenant or state contradicts its Product', () => {
     const payload = { changeKind: 'ACTIVATED', lifecycle: 'ACTIVE', productRef, revision: 2, tenantId };

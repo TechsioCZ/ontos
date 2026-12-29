@@ -47,36 +47,38 @@ case "\${!#}" in
 esac
 `;
 
-it.effect('continues after an HTTP 503 under strict Bash without shop or N1 configuration', () =>
-  Effect.gen(function* originsAnswer() {
-    const fs = yield* FileSystem.FileSystem;
-    const command = (yield* readWorkflow).jobs.deliver.steps.find((step) => step.name === ORIGINS_CHECK)?.run;
-    if (command === undefined) {
-      return yield* Effect.die('The delivery must check the stage origins');
-    }
-    const directory = yield* fs.makeTempDirectoryScoped();
-    const curl = path.join(directory, 'curl');
-    const continued = path.join(directory, 'continued');
-    yield* fs.writeFileString(curl, fakeCurl);
-    yield* fs.chmod(curl, 0o700);
-    const result = yield* collectToolingProcess(
-      ChildProcess.make('/bin/bash', ['--noprofile', '--norc', '-euo', 'pipefail', '-c', command], {
-        env: {
-          CONTINUED: continued,
-          PATH: `${directory}:/usr/bin:/bin`,
-          STAGE_DELIVERY_SCOPE: 'app-akros',
-          STAGE_SHELL_URL: 'https://ontos-stage.example.test',
-          STAGE_STOREFRONT_URL: 'https://ontos-stage-akros.example.test',
-          UNAVAILABLE: path.join(directory, 'unavailable'),
-        },
-        extendEnv: false,
-      }),
-    );
-    expect(result.status, result.stderr).toBe(0);
-    expect(yield* fs.exists(continued)).toBe(true);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('continues after an HTTP 503 under strict Bash without shop or N1 configuration', () =>
+    Effect.gen(function* originsAnswer() {
+      const fs = yield* FileSystem.FileSystem;
+      const command = (yield* readWorkflow).jobs.deliver.steps.find((step) => step.name === ORIGINS_CHECK)?.run;
+      if (command === undefined) {
+        return yield* Effect.die('The delivery must check the stage origins');
+      }
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const curl = path.join(directory, 'curl');
+      const continued = path.join(directory, 'continued');
+      yield* fs.writeFileString(curl, fakeCurl);
+      yield* fs.chmod(curl, 0o700);
+      const result = yield* collectToolingProcess(
+        ChildProcess.make('/bin/bash', ['--noprofile', '--norc', '-euo', 'pipefail', '-c', command], {
+          env: {
+            CONTINUED: continued,
+            PATH: `${directory}:/usr/bin:/bin`,
+            STAGE_DELIVERY_SCOPE: 'app-akros',
+            STAGE_SHELL_URL: 'https://ontos-stage.example.test',
+            STAGE_STOREFRONT_URL: 'https://ontos-stage-akros.example.test',
+            UNAVAILABLE: path.join(directory, 'unavailable'),
+          },
+          extendEnv: false,
+        }),
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(yield* fs.exists(continued)).toBe(true);
+      return yield* Effect.void;
+    }),
+  );
+});
 
 const HEAD = 'a'.repeat(40);
 const NEWER = 'c'.repeat(40);
@@ -96,65 +98,72 @@ case "$2" in
 esac
 `;
 
-for (const scenario of [
-  { current: true, deployed: HEAD, name: 'stage runs this commit', planned: 'app' },
-  { current: true, deployed: OLDER, name: 'stage runs an older commit', planned: 'app' },
-  { current: true, deployed: 'unreadable', name: 'the service cannot be read', planned: 'app' },
-  { current: false, deployed: NEWER, name: 'stage runs a newer commit', planned: 'app' },
-  { current: false, deployed: NEWER, name: 'the first planned storefront runs a newer commit', planned: 'storefront' },
-]) {
-  it.effect(
-    `the release delivers after newer trunk pushes, and skips only when stage runs newer: ${scenario.name}`,
-    () =>
-      Effect.gen(function* skipOnlyNewer() {
-        const fs = yield* FileSystem.FileSystem;
-        const { steps } = (yield* readWorkflow).jobs.deliver;
-        const index = (name: string) => steps.findIndex((step) => step.name === name);
-        const skip = steps[index(SKIP_NEWER)];
-        const mark = steps[index(MUTATION_MARKER)];
-        const delivery = steps.findIndex((step) => step.uses === DELIVER_STAGE);
-        if (skip?.run === undefined || mark === undefined) {
-          return yield* Effect.die('the release must decide whether to deliver and mark its attempt');
-        }
-        // The decision precedes the mark, and the mark every secret sync and push; both follow the decision.
-        expect(index(SKIP_NEWER)).toBeLessThan(index(MUTATION_MARKER));
-        expect(index(MUTATION_MARKER)).toBeLessThan(delivery);
-        expect(mark.if).toBe("steps.head.outputs.current == 'true'");
-        expect(steps[delivery]?.if).toBe(mark.if);
-        const directory = yield* fs.makeTempDirectoryScoped();
-        for (const [name, source] of Object.entries({ curl: fakeZeropsCurl, gh: fakeGh })) {
-          yield* fs.writeFileString(path.join(directory, name), source);
-          yield* fs.chmod(path.join(directory, name), 0o700);
-        }
-        const output = path.join(directory, 'output');
-        yield* fs.writeFileString(output, '');
-        const result = yield* collectToolingProcess(
-          ChildProcess.make('/bin/bash', ['-e', '-o', 'pipefail', '-c', skip.run], {
-            env: {
-              CALLS: path.join(directory, 'calls'),
-              DEPLOYED: scenario.deployed,
-              GITHUB_OUTPUT: output,
-              GITHUB_REPOSITORY: 'owner/repo',
-              // The dispatch's own head is newer than the release; only RELEASE_SHA decides.
-              GITHUB_SHA: NEWER,
-              NEWER,
-              OLDER,
-              PATH: `${directory}:${yield* Config.String('PATH')}`,
-              PLANNED: `app:app-id:${String(scenario.planned === 'app')} storefront:storefront-id:true shop:shop-id:true n1:n1-id:false`,
-              RELEASE_SHA: HEAD,
-            },
-          }),
-        );
-        expect(result.status, result.stderr).toBe(0);
-        expect((yield* fs.readFileString(output)).includes('current=true')).toBe(scenario.current);
-        // Only the first planned service decides.
-        expect((yield* fs.readFileString(path.join(directory, 'calls'))).trim().split('\n')).toEqual([
-          `https://api.app-prg1.zerops.io/api/rest/public/service-stack/${scenario.planned}-id`,
-        ]);
-        return yield* Effect.void;
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-}
+it.layer(NodeServices.layer)((suite) => {
+  for (const scenario of [
+    { current: true, deployed: HEAD, name: 'stage runs this commit', planned: 'app' },
+    { current: true, deployed: OLDER, name: 'stage runs an older commit', planned: 'app' },
+    { current: true, deployed: 'unreadable', name: 'the service cannot be read', planned: 'app' },
+    { current: false, deployed: NEWER, name: 'stage runs a newer commit', planned: 'app' },
+    {
+      current: false,
+      deployed: NEWER,
+      name: 'the first planned storefront runs a newer commit',
+      planned: 'storefront',
+    },
+  ]) {
+    suite.effect(
+      `the release delivers after newer trunk pushes, and skips only when stage runs newer: ${scenario.name}`,
+      () =>
+        Effect.gen(function* skipOnlyNewer() {
+          const fs = yield* FileSystem.FileSystem;
+          const { steps } = (yield* readWorkflow).jobs.deliver;
+          const index = (name: string) => steps.findIndex((step) => step.name === name);
+          const skip = steps[index(SKIP_NEWER)];
+          const mark = steps[index(MUTATION_MARKER)];
+          const delivery = steps.findIndex((step) => step.uses === DELIVER_STAGE);
+          if (skip?.run === undefined || mark === undefined) {
+            return yield* Effect.die('the release must decide whether to deliver and mark its attempt');
+          }
+          // The decision precedes the mark, and the mark every secret sync and push; both follow the decision.
+          expect(index(SKIP_NEWER)).toBeLessThan(index(MUTATION_MARKER));
+          expect(index(MUTATION_MARKER)).toBeLessThan(delivery);
+          expect(mark.if).toBe("steps.head.outputs.current == 'true'");
+          expect(steps[delivery]?.if).toBe(mark.if);
+          const directory = yield* fs.makeTempDirectoryScoped();
+          for (const [name, source] of Object.entries({ curl: fakeZeropsCurl, gh: fakeGh })) {
+            yield* fs.writeFileString(path.join(directory, name), source);
+            yield* fs.chmod(path.join(directory, name), 0o700);
+          }
+          const output = path.join(directory, 'output');
+          yield* fs.writeFileString(output, '');
+          const result = yield* collectToolingProcess(
+            ChildProcess.make('/bin/bash', ['-e', '-o', 'pipefail', '-c', skip.run], {
+              env: {
+                CALLS: path.join(directory, 'calls'),
+                DEPLOYED: scenario.deployed,
+                GITHUB_OUTPUT: output,
+                GITHUB_REPOSITORY: 'owner/repo',
+                // The dispatch's own head is newer than the release; only RELEASE_SHA decides.
+                GITHUB_SHA: NEWER,
+                NEWER,
+                OLDER,
+                PATH: `${directory}:${yield* Config.String('PATH')}`,
+                PLANNED: `app:app-id:${String(scenario.planned === 'app')} storefront:storefront-id:true shop:shop-id:true n1:n1-id:false`,
+                RELEASE_SHA: HEAD,
+              },
+            }),
+          );
+          expect(result.status, result.stderr).toBe(0);
+          expect((yield* fs.readFileString(output)).includes('current=true')).toBe(scenario.current);
+          // Only the first planned service decides.
+          expect((yield* fs.readFileString(path.join(directory, 'calls'))).trim().split('\n')).toEqual([
+            `https://api.app-prg1.zerops.io/api/rest/public/service-stack/${scenario.planned}-id`,
+          ]);
+          return yield* Effect.void;
+        }),
+    );
+  }
+});
 
 const workflowMise = `#!/usr/bin/env bash
 set -euo pipefail
@@ -209,65 +218,67 @@ case "$*" in
   *) echo "unexpected mise invocation: $*" >&2; exit 98 ;;
 esac
 `;
-it.effect('the native checkout CLI accepts a leading-dash build identity as one attached flag value', () =>
-  Effect.gen(function* checkoutBuildIdentity() {
-    const result = yield* collectToolingProcess(
-      ChildProcess.make(
-        process.execPath,
-        ['scripts/ops/stage-n1-checkout.mts', 'quote', PACKAGED_BUILD_FLAG, '--help'],
-        { cwd: path.join(repository, 'app') },
-      ),
-    );
-    expect(result.status, result.stderr).toBe(0);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.effect('fails the verdict when the proofs never started, and refuses to start them twice', () =>
-  Effect.gen(function* unstartedProofs() {
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped();
-    const bin = path.join(directory, 'bin');
-    yield* fs.makeDirectory(path.join(directory, 'apps/shell-super-app'), { recursive: true });
-    yield* fs.makeDirectory(bin);
-    yield* fs.writeFileString(path.join(bin, 'mise'), workflowMise);
-    yield* fs.chmod(path.join(bin, 'mise'), 0o700);
-    const searchPath = `${bin}:${yield* Config.String('PATH')}`;
-    expect(
-      (yield* collectToolingProcess(
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('the native checkout CLI accepts a leading-dash build identity as one attached flag value', () =>
+    Effect.gen(function* checkoutBuildIdentity() {
+      const result = yield* collectToolingProcess(
         ChildProcess.make(
-          'mkfifo',
-          [OAUTH_SIGNAL, CHECKOUT_SIGNAL, SERVICE_SIGNAL].map((name) => path.join(directory, name)),
+          process.execPath,
+          ['scripts/ops/stage-n1-checkout.mts', 'quote', PACKAGED_BUILD_FLAG, '--help'],
+          { cwd: path.join(repository, 'app') },
         ),
-      )).status,
-    ).toBe(0);
-    const run = (command: string) =>
-      collectToolingProcess(
-        ChildProcess.make('bash', [PROOFS_SCRIPT, command], {
-          cwd: directory,
-          env: {
-            CHECKOUT_EXIT: '0',
-            CHECKOUT_STARTED: path.join(directory, CHECKOUT_SIGNAL),
-            OAUTH_EXIT: '0',
-            OAUTH_STARTED: path.join(directory, OAUTH_SIGNAL),
-            PATH: searchPath,
-            PUSH_N1: 'false',
-            RUNNER_TEMP: directory,
-            SERVICE_EXIT: '0',
-            SERVICE_STARTED: path.join(directory, SERVICE_SIGNAL),
-            SETUP_CALLS: path.join(directory, 'calls'),
-            STAGE_N1_BUILD_ID: 'packaged-build',
-            STAGE_N1_URL: 'https://n1.example.test',
-            STAGE_SHELL_URL: 'https://shell.example.test',
-            WARMUP_EXIT: '0',
-            WARMUP_STARTED: path.join(directory, 'warmup-started'),
-          },
-          extendEnv: true,
-        }),
       );
-    const unstarted = yield* run('finish');
-    expect(unstarted.status).toBe(1);
-    expect((yield* run('start')).status).toBe(0);
-    expect((yield* run('start')).status).toBe(1);
-    expect((yield* run('finish')).status).toBe(0);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+      expect(result.status, result.stderr).toBe(0);
+    }),
+  );
+
+  suite.effect('fails the verdict when the proofs never started, and refuses to start them twice', () =>
+    Effect.gen(function* unstartedProofs() {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const bin = path.join(directory, 'bin');
+      yield* fs.makeDirectory(path.join(directory, 'apps/shell-super-app'), { recursive: true });
+      yield* fs.makeDirectory(bin);
+      yield* fs.writeFileString(path.join(bin, 'mise'), workflowMise);
+      yield* fs.chmod(path.join(bin, 'mise'), 0o700);
+      const searchPath = `${bin}:${yield* Config.String('PATH')}`;
+      expect(
+        (yield* collectToolingProcess(
+          ChildProcess.make(
+            'mkfifo',
+            [OAUTH_SIGNAL, CHECKOUT_SIGNAL, SERVICE_SIGNAL].map((name) => path.join(directory, name)),
+          ),
+        )).status,
+      ).toBe(0);
+      const run = (command: string) =>
+        collectToolingProcess(
+          ChildProcess.make('bash', [PROOFS_SCRIPT, command], {
+            cwd: directory,
+            env: {
+              CHECKOUT_EXIT: '0',
+              CHECKOUT_STARTED: path.join(directory, CHECKOUT_SIGNAL),
+              OAUTH_EXIT: '0',
+              OAUTH_STARTED: path.join(directory, OAUTH_SIGNAL),
+              PATH: searchPath,
+              PUSH_N1: 'false',
+              RUNNER_TEMP: directory,
+              SERVICE_EXIT: '0',
+              SERVICE_STARTED: path.join(directory, SERVICE_SIGNAL),
+              SETUP_CALLS: path.join(directory, 'calls'),
+              STAGE_N1_BUILD_ID: 'packaged-build',
+              STAGE_N1_URL: 'https://n1.example.test',
+              STAGE_SHELL_URL: 'https://shell.example.test',
+              WARMUP_EXIT: '0',
+              WARMUP_STARTED: path.join(directory, 'warmup-started'),
+            },
+            extendEnv: true,
+          }),
+        );
+      const unstarted = yield* run('finish');
+      expect(unstarted.status).toBe(1);
+      expect((yield* run('start')).status).toBe(0);
+      expect((yield* run('start')).status).toBe(1);
+      expect((yield* run('finish')).status).toBe(0);
+    }),
+  );
+});

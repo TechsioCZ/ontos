@@ -3,7 +3,7 @@ import { AgentPrincipalIdSchema } from '@app/shared-contracts/agent-proposals';
 import { ActionRuntime, ReadRuntime } from '@app/core-runtime';
 import type { OperationalScope, ReadRuntimeService } from '@app/core-runtime';
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
-import { Effect, Layer, Predicate, Schema } from 'effect';
+import { Context, Effect, Layer, Predicate, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { makeModuleContractFixture } from '../../../../../packages/core-runtime/src/testing/module-contract.ts';
@@ -84,7 +84,10 @@ const fixture = (confirmed: CompanyDirectorySnapshot, request: CompanyDirectoryR
     );
     return {
       actions,
-      directory: yield* CompanyDirectory.pipe(Effect.provide(CompanyDirectoryLive(request).pipe(Layer.provide(layer)))),
+      directory: Context.get(
+        yield* Layer.build(CompanyDirectoryLive(request).pipe(Layer.provide(layer))),
+        CompanyDirectory,
+      ),
       principals,
       reconciled,
       reconciledScopes,

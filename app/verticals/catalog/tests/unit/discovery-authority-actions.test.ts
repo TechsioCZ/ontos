@@ -297,9 +297,10 @@ interface AuthorityPort {
   ) => Effect.Effect<void, CatalogPersistenceConflict | CatalogPersistenceUnavailable>;
   readonly readStoredResult: () => Effect.Effect<GovernDiscoveryAuthorityResult, CatalogPersistenceUnavailable>;
 }
-const scoped = <A, E>(run: (port: AuthorityPort) => Effect.Effect<A, E>) =>
+const scoped = <A, E>(script: ReturnType<typeof fixture>, run: (port: AuthorityPort) => Effect.Effect<A, E>) =>
   Effect.gen(function* transact() {
-    const db = yield* makeWithDefaults();
+    const databaseContext = yield* Layer.build(script.layer);
+    const db = yield* makeWithDefaults().pipe(Effect.provideContext(databaseContext));
     return yield* db.transaction((transaction) =>
       installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
         Effect.flatMap((executor) =>
@@ -307,9 +308,9 @@ const scoped = <A, E>(run: (port: AuthorityPort) => Effect.Effect<A, E>) =>
         ),
       ),
     );
-  });
+  }).pipe(Effect.scoped);
 const apply = (input: readonly unknown[], script: ReturnType<typeof fixture>) =>
-  scoped((port) => port.apply(decode({ changes: input, reason }, strict))).pipe(Effect.provide(script.layer));
+  scoped(script, (port) => port.apply(decode({ changes: input, reason }, strict)));
 const writes = (statements: readonly Statement[]) =>
   statements.filter(({ op, table }) => table !== '' && ['insert', 'update'].includes(op));
 const assertAbortedPreflight = (statements: readonly Statement[]) => {
@@ -531,10 +532,7 @@ describe('govern discovery authority', () => {
             { ...change, decision: { ...change.decision, effectiveFrom: DateTime.makeUnsafe(beforeWriterRange) } },
           ],
         };
-        const error = yield* scoped((port) => port.apply(invalidPayload)).pipe(
-          Effect.provide(script.layer),
-          Effect.flip,
-        );
+        const error = yield* scoped(script, (port) => port.apply(invalidPayload)).pipe(Effect.flip);
         expect(isInvalid(error)).toBe(true);
         assertAbortedPreflight(script.statements);
       }
@@ -613,7 +611,7 @@ describe('govern discovery authority', () => {
   it.effect('recovers the stored invocation result without reading current heads', () =>
     Effect.gen(function* recover() {
       const script = fixture({ snapshot: result });
-      expect(yield* scoped((port) => port.readStoredResult()).pipe(Effect.provide(script.layer))).toEqual(result);
+      expect(yield* scoped(script, (port) => port.readStoredResult())).toEqual(result);
       expect(script.statements.map(({ table }) => table).filter(Boolean)).toEqual([snapshotTable]);
     }),
   );
@@ -621,7 +619,7 @@ describe('govern discovery authority', () => {
   it.effect('treats a malformed stored result as unavailable', () =>
     Effect.gen(function* recover() {
       const script = fixture({ snapshot: { changes: [] } });
-      const failure = yield* scoped((port) => port.readStoredResult()).pipe(Effect.provide(script.layer), Effect.flip);
+      const failure = yield* scoped(script, (port) => port.readStoredResult()).pipe(Effect.flip);
       expect(isUnavailable(failure)).toBe(true);
     }),
   );
@@ -681,8 +679,7 @@ describe('govern discovery authority', () => {
             { changes: [label, invalidGrant], reason },
             strict,
           ).pipe(
-            Effect.flatMap((payload) => scoped((port) => port.apply(payload))),
-            Effect.provide(script.layer),
+            Effect.flatMap((payload) => scoped(script, (port) => port.apply(payload))),
             Effect.flip,
           );
           expect(Schema.isSchemaError(rejected)).toBe(true);

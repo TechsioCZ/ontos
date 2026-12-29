@@ -12,7 +12,7 @@ import { CORE_SEARCH_TIER_MECHANISMS } from '@app/core-runtime/search/structured
 import type { CoreSearchStructuredPageRequestInput } from '@app/core-runtime/search/structured/contracts';
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
 import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outbox';
-import { Duration, Effect, Layer, Option, Result, Schema } from 'effect';
+import { Context, Duration, Effect, Layer, Option, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -538,106 +538,107 @@ const outage = new CoreSearchProjectionUnavailable({
   reason: 'test outage',
 });
 
-describe('group units never hold the Product work of a turn', () => {
-  it.effect('a failed or refused group build settles: nothing pending, the checkpoint kept or restarted', () =>
-    Effect.gen(function* failedBuilds() {
-      const { binding, core, row, unit } = yield* fixture;
-      const seller = sellerOf(row);
-      const owners: GroupOwnerReads = {
-        ...catalogOf(inventoryOf(3), []).owners,
-        categoryChanges: () => Effect.fail(outage),
-      };
-      const ports: GroupBuildPorts = {
-        context: worker,
-        leased: (work) => work({ owners, state: seller.state }),
-        newId: Effect.succeed('50000000-0000-4000-8000-000000000004'),
-        storeFor: () => Effect.succeed({ binding, projection: core.projectionStore, unit }),
-      };
-      // An owner outage: the build stays where it was and waits for the next wake.
-      expect(
-        yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
-      ).toEqual({
-        pending: false,
-      });
-      expect(seller.current().state).toBe('REQUESTED');
-      // Core refuses the generation: the build restarts at a later wake, still nothing pending.
-      const refusing: GroupBuildPorts = {
-        ...ports,
-        leased: (work) => work({ owners: catalogOf(inventoryOf(3), [changesAnswer()]).owners, state: seller.state }),
-        storeFor: () =>
-          Effect.succeed({
-            binding,
-            projection: {
-              ...core.projectionStore,
-              rebuildGeneration: () =>
-                Effect.fail(
-                  new CoreSearchProjectionInvalid({ code: 'core_search_projection_invalid', reason: 'test refusal' }),
-                ),
-            },
-            unit,
-          }),
-      };
-      expect(
-        yield* buildGroupUnits(refusing, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
-      ).toEqual({
-        pending: false,
-      });
-      expect(seller.writes).toContain('rebuild');
-    }),
-  );
+it.layer(Layer.mergeAll(RunStateLive, commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates)))(
+  'group units never hold the Product work of a turn',
+  (suite) => {
+    suite.effect('a failed or refused group build settles: nothing pending, the checkpoint kept or restarted', () =>
+      Effect.gen(function* failedBuilds() {
+        const { binding, core, row, unit } = yield* fixture;
+        const seller = sellerOf(row);
+        const owners: GroupOwnerReads = {
+          ...catalogOf(inventoryOf(3), []).owners,
+          categoryChanges: () => Effect.fail(outage),
+        };
+        const ports: GroupBuildPorts = {
+          context: worker,
+          leased: (work) => work({ owners, state: seller.state }),
+          newId: Effect.succeed('50000000-0000-4000-8000-000000000004'),
+          storeFor: () => Effect.succeed({ binding, projection: core.projectionStore, unit }),
+        };
+        // An owner outage: the build stays where it was and waits for the next wake.
+        expect(
+          yield* buildGroupUnits(ports, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+        ).toEqual({
+          pending: false,
+        });
+        expect(seller.current().state).toBe('REQUESTED');
+        // Core refuses the generation: the build restarts at a later wake, still nothing pending.
+        const refusing: GroupBuildPorts = {
+          ...ports,
+          leased: (work) => work({ owners: catalogOf(inventoryOf(3), [changesAnswer()]).owners, state: seller.state }),
+          storeFor: () =>
+            Effect.succeed({
+              binding,
+              projection: {
+                ...core.projectionStore,
+                rebuildGeneration: () =>
+                  Effect.fail(
+                    new CoreSearchProjectionInvalid({ code: 'core_search_projection_invalid', reason: 'test refusal' }),
+                  ),
+              },
+              unit,
+            }),
+        };
+        expect(
+          yield* buildGroupUnits(refusing, { deadlineMs: Number.MAX_SAFE_INTEGER, desired: [], generation: 0 }),
+        ).toEqual({
+          pending: false,
+        });
+        expect(seller.writes).toContain('rebuild');
+      }),
+    );
 
-  it.effect(
-    'a slot whose group work fails answers exactly its Product result, so the request completes and idles',
-    () =>
-      Effect.gen(function* productUnaffected() {
-        const routines: string[] = [];
-        const failing: ScopedRoutineInvoker = {
-          invoke: (routine) =>
-            Effect.sync(() => routines.push(routine.routineKey)).pipe(
-              Effect.andThen(
-                Effect.fail(
-                  new ScopedRoutineInvocationError({
-                    code: 'scoped_routine_invocation_failed',
-                    constraint: Option.none(),
-                    ownerModuleKey: routine.ownerModuleKey,
-                    postgresCode: Option.none(),
-                    reason: 'test outage',
-                    routineKey: routine.routineKey,
-                  }),
+    suite.effect(
+      'a slot whose group work fails answers exactly its Product result, so the request completes and idles',
+      () =>
+        Effect.gen(function* productUnaffected() {
+          const routines: string[] = [];
+          const failing: ScopedRoutineInvoker = {
+            invoke: (routine) =>
+              Effect.sync(() => routines.push(routine.routineKey)).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new ScopedRoutineInvocationError({
+                      code: 'scoped_routine_invocation_failed',
+                      constraint: Option.none(),
+                      ownerModuleKey: routine.ownerModuleKey,
+                      postgresCode: Option.none(),
+                      reason: 'test outage',
+                      routineKey: routine.routineKey,
+                    }),
+                  ),
                 ),
               ),
-            ),
-        };
-        const input = recoverInput([], failing);
-        const delivery = {
-          capabilities: yield* CommerceSearchCapabilities,
-          context: worker,
-          runState: yield* RunStateService,
-          seller: { legalEntityId: tenantId, tenantId },
-          stores: { forRegistration: () => Effect.die('No Core store opens') },
-        };
-        for (const product of [{ pending: false }, { pending: true }, { pending: false, wakeAtMs: 42 }]) {
-          // Catch-up cannot read its units; the build cannot read the lane work: each slot is its Product result.
-          expect(yield* groupCatchUpStep(delivery)(input, product)).toEqual(product);
-          expect(yield* groupBuildStep(delivery)(input, product)).toEqual(product);
-        }
-        expect(routines).toEqual(
-          Array.from({ length: 3 }, () => ['projection.read_group_units', 'projection.read_lane_work']).flat(),
-        );
-        // Group work that is due again soon (its budget is spent: the slot ends within the margin) only adds a wake;
-        // the slot stays exactly as pending as its Product work.
-        for (const step of [groupCatchUpStep(delivery), groupBuildStep(delivery)]) {
-          expect(yield* step({ ...input, deadlineMs: 3000 }, { pending: false })).toEqual({
-            pending: false,
-            wakeAtMs: 1000,
-          });
-        }
-        expect(routines).toHaveLength(6);
-      }).pipe(
-        Effect.provide(Layer.mergeAll(RunStateLive, commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates))),
-      ),
-  );
-});
+          };
+          const input = recoverInput([], failing);
+          const delivery = {
+            capabilities: yield* CommerceSearchCapabilities,
+            context: worker,
+            runState: yield* RunStateService,
+            seller: { legalEntityId: tenantId, tenantId },
+            stores: { forRegistration: () => Effect.die('No Core store opens') },
+          };
+          for (const product of [{ pending: false }, { pending: true }, { pending: false, wakeAtMs: 42 }]) {
+            // Catch-up cannot read its units; the build cannot read the lane work: each slot is its Product result.
+            expect(yield* groupCatchUpStep(delivery)(input, product)).toEqual(product);
+            expect(yield* groupBuildStep(delivery)(input, product)).toEqual(product);
+          }
+          expect(routines).toEqual(
+            Array.from({ length: 3 }, () => ['projection.read_group_units', 'projection.read_lane_work']).flat(),
+          );
+          // Group work that is due again soon (its budget is spent: the slot ends within the margin) only adds a wake;
+          // the slot stays exactly as pending as its Product work.
+          for (const step of [groupCatchUpStep(delivery), groupBuildStep(delivery)]) {
+            expect(yield* step({ ...input, deadlineMs: 3000 }, { pending: false })).toEqual({
+              pending: false,
+              wakeAtMs: 1000,
+            });
+          }
+          expect(routines).toHaveLength(6);
+        }),
+    );
+  },
+);
 
 describe('group units of an owner the host does not install', () => {
   it.effect(
@@ -664,10 +665,11 @@ describe('group units of an owner the host does not install', () => {
           ],
         });
         const groupsWith = (states: typeof commerceSearchCapabilityStates) =>
-          CommerceSearchCapabilities.pipe(
-            Effect.flatMap((capabilities) => desiredGroupUnits(capabilities, { tenantId, work })),
+          Layer.build(commerceSearchCapabilitiesLayer(states)).pipe(
+            Effect.flatMap((registry) =>
+              desiredGroupUnits(Context.get(registry, CommerceSearchCapabilities), { tenantId, work }),
+            ),
             Effect.map((units) => units.map(({ group }) => group)),
-            Effect.provide(commerceSearchCapabilitiesLayer(states)),
           );
         expect(yield* groupsWith(commerceSearchCapabilityStates)).toEqual(['CATEGORIES', 'CONTENT']);
         expect(

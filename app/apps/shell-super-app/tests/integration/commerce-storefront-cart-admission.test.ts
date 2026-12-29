@@ -58,7 +58,6 @@ const composed = {
   makeShellAuthenticationApiRuntime,
 };
 const { apiPrefix } = shellAuthenticationApiContract;
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
 
 /** The four admission tables of the owners, and the audience each owner is called by. */
 const ADMISSION_TABLES = [
@@ -403,19 +402,19 @@ const admissionJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
             ),
           ),
       ).toEqual(['reads/issue-purchase-eligibility:200', 'reads/current-availability:403']);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
-  'the composed customer admissions of a Cart candidate',
-  (suite) => {
-    describe('Retail customer', () => {
-      suite.effect(
-        'is refused without the capability and admitted with it at all four owners; its credential is refused a relay; another customer’s context, an unadmitted customer and a revoked right stop the add',
-        () => admissionJourney,
-        1_200_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '300 seconds',
+})('the composed customer admissions of a Cart candidate', (suite) => {
+  describe('Retail customer', () => {
+    suite.effect(
+      'is refused without the capability and admitted with it at all four owners; its credential is refused a relay; another customer’s context, an unadmitted customer and a revoked right stop the add',
+      () => admissionJourney,
+      1_200_000,
+    );
+  });
+});

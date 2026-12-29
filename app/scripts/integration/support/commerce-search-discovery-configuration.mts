@@ -27,7 +27,7 @@ export interface DiscoveryConfigurationAccess {
   readonly compositionRevision: string;
   readonly groupsProof: DiscoveryGroupsProof;
   readonly ownerBaseUrl: (appId: 'commerce-search') => string | URL;
-  readonly signBuyer: (audience: 'commerce-search', legalEntity: false) => Effect.Effect<Redacted.Redacted, unknown>;
+  readonly signBuyer: (audience: 'commerce-search', legalEntity: false) => Effect.Effect<Redacted.Redacted, Error>;
   readonly storefrontAppId: string;
   readonly tenantId: string;
 }

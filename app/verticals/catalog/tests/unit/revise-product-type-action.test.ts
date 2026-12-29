@@ -3,7 +3,7 @@ import type { ActionHandlerContext } from '@app/core-runtime';
 import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
 import { TrustedPrincipalContextSchema } from '@app/core-runtime';
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -132,140 +132,146 @@ describe('Revise Product Type Action contract', () => {
     ).toThrow();
   });
 
-  it.effect('passes trusted identity and the exact reviewed intent to owner persistence', () =>
-    Effect.gen(function* handoff() {
-      const accessed: { readonly targetResourceId: string }[] = [];
-      const events: { readonly eventType: string; readonly payloadJson: unknown; readonly reference: object }[] = [];
-      const outbox: {
-        readonly event: object;
-        readonly message: { readonly payloadJson: unknown; readonly producerModuleKey: string; readonly topic: string };
-      }[] = [];
-      const context = yield* contextWith(
-        (input) =>
-          Effect.sync(() => {
-            expect(input).toMatchObject({
-              actionInvocationId: context.actionInvocationId,
-              effectiveFrom: payload.effectiveFrom,
-              expectedCurrentRevision: payload.expectedCurrentRevision,
-              impactBasisToken: payload.impactBasisToken,
-              principalId,
-              productTypeRef,
-              proposedRules: payload.proposedRules,
-              unresolvedProductRefs: payload.unresolvedProductRefs,
-            });
-            return {
-              _tag: 'revised' as const,
-              result: Schema.decodeUnknownSync(reviseProductTypeAction.descriptor.resultSchema)({
+  it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))((suite) => {
+    suite.effect('passes trusted identity and the exact reviewed intent to owner persistence', () =>
+      Effect.gen(function* handoff() {
+        const accessed: { readonly targetResourceId: string }[] = [];
+        const events: { readonly eventType: string; readonly payloadJson: unknown; readonly reference: object }[] = [];
+        const outbox: {
+          readonly event: object;
+          readonly message: {
+            readonly payloadJson: unknown;
+            readonly producerModuleKey: string;
+            readonly topic: string;
+          };
+        }[] = [];
+        const context = yield* contextWith(
+          (input) =>
+            Effect.gen(function* reviseProductType() {
+              expect(input).toMatchObject({
+                actionInvocationId: context.actionInvocationId,
                 effectiveFrom: payload.effectiveFrom,
+                expectedCurrentRevision: payload.expectedCurrentRevision,
+                impactBasisToken: payload.impactBasisToken,
+                principalId,
                 productTypeRef,
-                revision: 2,
-                unresolvedProductRefs: [productRef],
-              }),
-            };
-          }),
-        accessed,
-        events,
-        outbox,
-      );
-      expect(yield* handleReviseProductType(payload, context)).toMatchObject({
-        revision: 2,
-        unresolvedProductRefs: [productRef],
-      });
-      expect(accessed).toEqual([{ targetResourceId: productTypeRef.resourceId }]);
-      expect(events).toHaveLength(1);
-      expect(events[0]).toMatchObject({
-        eventType: 'commerce.catalog.selection-source-changed.v1',
-        payloadJson: {
-          changeId: context.actionInvocationId,
-          changeKind: 'SOURCE_REVISED',
-          source: { resourceRef: productTypeRef, revision: 2 },
-          sourceKind: 'PRODUCT_TYPE',
-          tenantId,
-        },
-      });
-      expect(Object.keys(events[0]?.payloadJson ?? {})).not.toContain('productRef');
-      expect(Object.keys(events[0]?.payloadJson ?? {})).not.toContain('variantRef');
-      expect(outbox).toHaveLength(1);
-      expect(outbox[0]?.event).toBe(events[0]?.reference);
-      expect(outbox[0]?.message).toEqual({
-        payloadJson: events[0]?.payloadJson,
-        producerModuleKey: 'commerce.catalog',
-        topic: 'commerce.catalog.selection-source-changed.v1',
-      });
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+                proposedRules: payload.proposedRules,
+                unresolvedProductRefs: payload.unresolvedProductRefs,
+              });
+              return {
+                _tag: 'revised' as const,
+                result: yield* Schema.decodeUnknownEffect(reviseProductTypeAction.descriptor.resultSchema)({
+                  effectiveFrom: payload.effectiveFrom,
+                  productTypeRef,
+                  revision: 2,
+                  unresolvedProductRefs: [productRef],
+                }).pipe(Effect.orDie),
+              };
+            }),
+          accessed,
+          events,
+          outbox,
+        );
+        expect(yield* handleReviseProductType(payload, context)).toMatchObject({
+          revision: 2,
+          unresolvedProductRefs: [productRef],
+        });
+        expect(accessed).toEqual([{ targetResourceId: productTypeRef.resourceId }]);
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+          eventType: 'commerce.catalog.selection-source-changed.v1',
+          payloadJson: {
+            changeId: context.actionInvocationId,
+            changeKind: 'SOURCE_REVISED',
+            source: { resourceRef: productTypeRef, revision: 2 },
+            sourceKind: 'PRODUCT_TYPE',
+            tenantId,
+          },
+        });
+        expect(Object.keys(events[0]?.payloadJson ?? {})).not.toContain('productRef');
+        expect(Object.keys(events[0]?.payloadJson ?? {})).not.toContain('variantRef');
+        expect(outbox).toHaveLength(1);
+        expect(outbox[0]?.event).toBe(events[0]?.reference);
+        expect(outbox[0]?.message).toEqual({
+          payloadJson: events[0]?.payloadJson,
+          producerModuleKey: 'commerce.catalog',
+          topic: 'commerce.catalog.selection-source-changed.v1',
+        });
+      }),
+    );
 
-  it.effect('maps an absent or changed owner basis to the declared stale conflict', () =>
-    Effect.gen(function* staleOwnerBasis() {
-      const events: { readonly eventType: string; readonly payloadJson: unknown; readonly reference: object }[] = [];
-      const outbox: {
-        readonly event: object;
-        readonly message: { readonly payloadJson: unknown; readonly producerModuleKey: string; readonly topic: string };
-      }[] = [];
-      const failure = yield* Effect.flip(
-        handleReviseProductType(
-          payload,
-          yield* contextWith(
-            () => Effect.succeed({ _tag: 'stale_basis', reason: 'Cart population changed' }),
-            [],
-            events,
-            outbox,
+    suite.effect('maps an absent or changed owner basis to the declared stale conflict', () =>
+      Effect.gen(function* staleOwnerBasis() {
+        const events: { readonly eventType: string; readonly payloadJson: unknown; readonly reference: object }[] = [];
+        const outbox: {
+          readonly event: object;
+          readonly message: {
+            readonly payloadJson: unknown;
+            readonly producerModuleKey: string;
+            readonly topic: string;
+          };
+        }[] = [];
+        const failure = yield* Effect.flip(
+          handleReviseProductType(
+            payload,
+            yield* contextWith(
+              () => Effect.succeed({ _tag: 'stale_basis', reason: 'Cart population changed' }),
+              [],
+              events,
+              outbox,
+            ),
           ),
-        ),
-      );
-      expect(Schema.is(ReviseProductTypeStaleBasisSchema)(failure)).toBe(true);
-      expect(failure).toMatchObject({ code: 'product_type_stale_basis' });
-      expect(events).toHaveLength(0);
-      expect(outbox).toHaveLength(0);
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+        );
+        expect(Schema.is(ReviseProductTypeStaleBasisSchema)(failure)).toBe(true);
+        expect(failure).toMatchObject({ code: 'product_type_stale_basis' });
+        expect(events).toHaveLength(0);
+        expect(outbox).toHaveLength(0);
+      }),
+    );
 
-  it.effect('fails the transaction without an event when a revised outcome does not prove a Current change', () =>
-    Effect.gen(function* unchangedRevision() {
-      const events: { readonly eventType: string; readonly payloadJson: unknown; readonly reference: object }[] = [];
-      const outbox: {
-        readonly event: object;
-        readonly message: { readonly payloadJson: unknown; readonly producerModuleKey: string; readonly topic: string };
-      }[] = [];
-      const result = Schema.decodeUnknownSync(reviseProductTypeAction.descriptor.resultSchema)({
-        effectiveFrom: payload.effectiveFrom,
-        productTypeRef,
-        revision: payload.expectedCurrentRevision,
-        unresolvedProductRefs: [productRef],
-      });
-      const failure = yield* Effect.flip(
-        handleReviseProductType(
-          payload,
-          yield* contextWith(() => Effect.succeed({ _tag: 'revised', result }), [], events, outbox),
-        ),
-      );
-      expect(failure).toBeInstanceOf(CatalogPersistenceUnavailable);
-      expect(events).toHaveLength(0);
-      expect(outbox).toHaveLength(0);
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+    suite.effect('fails the transaction without an event when a revised outcome does not prove a Current change', () =>
+      Effect.gen(function* unchangedRevision() {
+        const events: { readonly eventType: string; readonly payloadJson: unknown; readonly reference: object }[] = [];
+        const outbox: {
+          readonly event: object;
+          readonly message: {
+            readonly payloadJson: unknown;
+            readonly producerModuleKey: string;
+            readonly topic: string;
+          };
+        }[] = [];
+        const result = yield* Schema.decodeUnknownEffect(reviseProductTypeAction.descriptor.resultSchema)({
+          effectiveFrom: payload.effectiveFrom,
+          productTypeRef,
+          revision: payload.expectedCurrentRevision,
+          unresolvedProductRefs: [productRef],
+        });
+        const failure = yield* Effect.flip(
+          handleReviseProductType(
+            payload,
+            yield* contextWith(() => Effect.succeed({ _tag: 'revised', result }), [], events, outbox),
+          ),
+        );
+        expect(failure).toBeInstanceOf(CatalogPersistenceUnavailable);
+        expect(events).toHaveLength(0);
+        expect(outbox).toHaveLength(0);
+      }),
+    );
 
-  it.effect('preserves unavailable owner evidence as a typed retryable domain failure', () =>
-    Effect.gen(function* unavailableOwnerBasis() {
-      const failure = new ProductTypeImpactBasisUnavailable({
-        code: 'product_type_impact_basis_unavailable',
-        reason: 'Cart open-selection population is unavailable',
-      });
-      const actual = yield* Effect.flip(
-        handleReviseProductType(payload, yield* contextWith(() => Effect.fail(failure))),
-      );
-      expect(actual).toBe(failure);
-      expect(Schema.is(reviseProductTypeAction.descriptor.domainErrorSchema)(actual)).toBe(true);
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+    suite.effect('preserves unavailable owner evidence as a typed retryable domain failure', () =>
+      Effect.gen(function* unavailableOwnerBasis() {
+        const failure = new ProductTypeImpactBasisUnavailable({
+          code: 'product_type_impact_basis_unavailable',
+          reason: 'Cart open-selection population is unavailable',
+        });
+        const actual = yield* Effect.flip(
+          handleReviseProductType(payload, yield* contextWith(() => Effect.fail(failure))),
+        );
+        expect(actual).toBe(failure);
+        expect(Schema.is(reviseProductTypeAction.descriptor.domainErrorSchema)(actual)).toBe(true);
+      }),
+    );
+  });
 
   it('declares stale basis and owner/persistence unavailability under the Action lifecycle', () => {
     const { descriptor } = reviseProductTypeAction;

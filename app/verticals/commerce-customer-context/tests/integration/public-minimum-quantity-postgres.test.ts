@@ -22,8 +22,8 @@ import { commerceCustomerContextRegistration } from '../../vertical.registration
 
 const unitId = '66666666-6666-4666-8666-666666666666';
 
-it.live("states the smallest public quantity from the owner's own SHARED rules and from no profile rule", () =>
-  Effect.scoped(
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect("states the smallest public quantity from the owner's own SHARED rules and from no profile rule", () =>
     Effect.gen(function* publicMinimumQuantity() {
       const connections = yield* loadDatabaseConnectionPair();
       const fixture = yield* Effect.acquireRelease(
@@ -124,5 +124,5 @@ it.live("states the smallest public quantity from the owner's own SHARED rules a
       expect(yield* ask()).toMatchObject({ amount: '12', outcome: 'PERMITTED' });
       expect(yield* ask('B2B')).toMatchObject({ reason: 'NO_QUANTITY_POLICY' });
     }),
-  ).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  );
+});

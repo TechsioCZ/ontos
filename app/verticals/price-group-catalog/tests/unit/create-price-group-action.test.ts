@@ -226,9 +226,9 @@ describe('Create Price Group Action', () => {
         },
       ]);
       expect(
-        Schema.decodeUnknownSync(CreatePriceGroupPricingPriceGroupContainmentProjectionRequestedOutboxPayloadSchema)(
-          projectionRequest,
-        ),
+        yield* Schema.decodeUnknownEffect(
+          CreatePriceGroupPricingPriceGroupContainmentProjectionRequestedOutboxPayloadSchema,
+        )(projectionRequest),
       ).toEqual(projectionRequest);
     }),
   );

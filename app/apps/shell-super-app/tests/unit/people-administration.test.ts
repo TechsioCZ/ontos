@@ -68,27 +68,31 @@ it.effect('does not turn ActionAlreadyCommitted into a second success or rerun a
   }),
 );
 
-it.effect('runs the real invite Action with trusted selected company and returns only durable pending intent', () =>
-  Effect.gen(function* inviteCoreBoundary() {
-    const invitation = {
-      delivery: 'pending',
-      invitationId: '00000000-0000-4000-8000-000000000009',
-      membership,
-      principalRef,
-    } as const;
-    const double = makeActionRuntimeDouble([actionSuccess(invitation)]);
-    const payload = { affiliation: 'external', displayName: 'Jana', email: 'jana@example.test' } as const;
-    const outcome = yield* invitePeoplePerson({ principal, transport }, payload).pipe(
-      Effect.provideService(PersonInvitationIdentityProvider, {
-        fromTransaction: () => ({
-          provision: () => Effect.die('Action runtime double must not invoke native identity writer'),
-        }),
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect(
+    'runs the real invite Action with trusted selected company and returns only durable pending intent',
+    () =>
+      Effect.gen(function* inviteCoreBoundary() {
+        const invitation = {
+          delivery: 'pending',
+          invitationId: '00000000-0000-4000-8000-000000000009',
+          membership,
+          principalRef,
+        } as const;
+        const double = makeActionRuntimeDouble([actionSuccess(invitation)]);
+        const payload = { affiliation: 'external', displayName: 'Jana', email: 'jana@example.test' } as const;
+        const outcome = yield* invitePeoplePerson({ principal, transport }, payload).pipe(
+          Effect.provideService(PersonInvitationIdentityProvider, {
+            fromTransaction: () => ({
+              provision: () => Effect.die('Action runtime double must not invoke native identity writer'),
+            }),
+          }),
+          Effect.provideService(ActionRuntime, double.runtime),
+        );
+        expect(outcome).toEqual(invitation);
+        expect(double.payloads).toEqual([payload]);
+        expect(double.principals).toEqual([principal]);
+        expect(double.invocationCount()).toBe(1);
       }),
-      Effect.provideService(ActionRuntime, double.runtime),
-    );
-    expect(outcome).toEqual(invitation);
-    expect(double.payloads).toEqual([payload]);
-    expect(double.principals).toEqual([principal]);
-    expect(double.invocationCount()).toBe(1);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  );
+});

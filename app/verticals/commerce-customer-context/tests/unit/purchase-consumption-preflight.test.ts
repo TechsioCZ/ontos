@@ -1,6 +1,7 @@
 import { CoreSearchResourceRefSchema, trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { DateTime, Effect, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
+
 import { expect, it } from 'effect-rstest';
 import { getActionServicePreflight } from '../../../../packages/core-runtime/src/actions/definition.ts';
 import { consumePurchaseApprovalAction } from '../../src/actions/consume-purchase-approval.action.ts';
@@ -18,6 +19,7 @@ const resource = (moduleId: string, resourceType: string, resourceId: string) =>
   Schema.decodeUnknownSync(CoreSearchResourceRefSchema)({ moduleId, resourceId, resourceType, tenantId });
 
 const fixture = Effect.fn('ConsumptionPreflightTest.fixture')(function* fixture() {
+  yield* TestClock.setTime(Date.parse('2026-11-25T10:00:00.000Z'));
   const now = yield* DateTime.now;
   const payload = yield* Schema.decodeUnknownEffect(Schema.toType(ConsumePurchaseApprovalPayloadSchema))({
     commitmentCorrelationId: 'exact-owner-attempt',
@@ -114,7 +116,7 @@ it.effect('observes the exact final owner before SQL and keeps legacy replay fre
         .pipe(Effect.provideService(PurchaseApprovalFinalBindingAuthority, authority)),
     ).toBeDefined();
     expect(calls).toBe(1);
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect('rejects missing authority, untrusted actors and wrong or expired owner proof without opening SQL', () =>
@@ -168,5 +170,5 @@ it.effect('rejects missing authority, untrusted actors and wrong or expired owne
       expect(Schema.is(ConsumePurchaseApprovalRejected)(failure)).toBe(true);
       expect(failure.code).toBe(index < 3 ? 'PERMISSION_DENIED' : 'CURRENT_STATE_INDETERMINATE');
     }
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );

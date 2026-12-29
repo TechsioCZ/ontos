@@ -159,7 +159,7 @@ it.effect('dispatches only the seven bounded owner evidence lookups and preserve
       sharing: { readHistory: () => missingHistory('SHARING_HISTORY') },
     });
     const resourceId = '66666666-6666-4666-8666-666666666666';
-    const requests = Schema.decodeSync(Schema.Array(InventoryReconciliationEvidenceQuerySchema))([
+    const requests = yield* Schema.decodeEffect(Schema.Array(InventoryReconciliationEvidenceQuerySchema))([
       {
         _tag: 'BINDING_HISTORY',
         bindingRef: {
@@ -261,7 +261,7 @@ it.effect(
         resourceType: 'commerce.inventory.external-stock-correlation' as const,
         tenantId,
       };
-      const correlation = Schema.decodeUnknownSync(ExternalStockCorrelationSchema)({
+      const correlation = yield* Schema.decodeUnknownEffect(ExternalStockCorrelationSchema)({
         confirmedAt: '2026-09-28T11:00:00.000Z',
         correlationRef,
         effectivePeriod: { from: '2026-09-27T10:00:00.000Z', to: '2026-09-28T10:00:00.000Z' },
@@ -295,7 +295,7 @@ it.effect(
           lookupRef: 'inventory-external-correlation:858',
         },
       ];
-      const privacyRequest = Schema.decodeSync(InventoryReconciliationEvidenceQuerySchema)({
+      const privacyRequest = yield* Schema.decodeEffect(InventoryReconciliationEvidenceQuerySchema)({
         _tag: 'PRIVACY_OWNER_COVERAGE',
         ownerRef,
         scope: {

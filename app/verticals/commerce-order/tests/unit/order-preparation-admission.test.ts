@@ -76,17 +76,14 @@ const runPreparation = (changed: Partial<OrderPreparationIdentities>, changeTaxC
         registration: prepareOrderCommitmentAction,
         transport: { correlationId: 'order-preparation-admission', idempotencyKey: 'prepare:1' },
       })
-      .pipe(
-        Effect.provide(NodeCrypto.layer),
-        // Admission refuses before the owner service; reaching the approval owner is a defect.
-        Effect.provide(Layer.mock(ApprovalOwnerGateway, {})),
-        Effect.result,
-      );
+      .pipe(Effect.result);
     return { prepare, result, snapshot: harness.snapshot() };
   });
 
-describe('Order preparation admission', () => {
-  it.effect('admits a self-consistent input and enqueues exactly its one preparation work', () =>
+// Admission refuses before the owner service; reaching the approval owner is a defect.
+const admissionServices = Layer.merge(NodeCrypto.layer, Layer.mock(ApprovalOwnerGateway, {}));
+it.layer(admissionServices)('Order preparation admission', (suite) => {
+  suite.effect('admits a self-consistent input and enqueues exactly its one preparation work', () =>
     Effect.gen(function* admitConsistentInput() {
       const { result, snapshot } = yield* runPreparation({});
       expect(Result.isSuccess(result)).toBe(true);
@@ -98,7 +95,7 @@ describe('Order preparation admission', () => {
     ['a Tax pricing result naming another Quotation', { pricingResultId: 'another-quotation' }],
     ['traceability naming another storefront', { storefrontRef: 'another-storefront' }],
   ] as const) {
-    it.effect(`refuses ${label} before any intent or completion debt exists`, () =>
+    suite.effect(`refuses ${label} before any intent or completion debt exists`, () =>
       Effect.gen(function* refuseContradictoryInput() {
         const { prepare, result, snapshot } = yield* runPreparation(changed);
         const failure = Result.match(result, { onFailure: (error) => error, onSuccess: () => null });
@@ -122,7 +119,7 @@ const withCurrentEligibility =
 
 // Each candidate stays schema-valid; Tax would answer NOT_FINALIZED or FINALIZATION_REJECTED for it
 // whatever its own rule or seller state, and spend the one finalization key without storing anything.
-describe('Order preparation admission of Tax candidate facts', () => {
+it.layer(admissionServices)('Order preparation admission of Tax candidate facts', (suite) => {
   const changes: readonly (readonly [string, OrderTaxCandidateChange])[] = [
     ['an omitted supported-case eligibility', ({ eligibility: _omitted, ...candidate }) => candidate],
     [
@@ -174,7 +171,7 @@ describe('Order preparation admission of Tax candidate facts', () => {
     ],
   ];
   for (const [label, change] of changes) {
-    it.effect(`refuses ${label} before any intent or completion debt exists`, () =>
+    suite.effect(`refuses ${label} before any intent or completion debt exists`, () =>
       Effect.gen(function* refuseUnfinalizableTaxCandidate() {
         const { prepare, result, snapshot } = yield* runPreparation({}, change);
         const failure = Result.match(result, { onFailure: (error) => error, onSuccess: () => null });

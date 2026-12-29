@@ -51,8 +51,9 @@ it.effect('preserves SHA-256 bytes and maps a native rejection to typed unavaila
       'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
     );
     const error = yield* fingerprintSymmyJobPrivacyHandoff(handoff).pipe(
-      Effect.provide(
-        WebCrypto.layer(webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure')))),
+      Effect.provideService(
+        WebCrypto.WebCrypto,
+        webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
       ),
       Effect.flip,
     );

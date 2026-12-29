@@ -118,120 +118,120 @@ const listOutages: readonly OwnerOutage[] = [
   },
 ];
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'operational record of the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'names the owner that produced each failure on the public Product reads',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* ownerRecord() {
-              const shellLog: string[] = [];
-              yield* captureShellLog(shellLog);
-              const world = yield* makeWorld(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
-                },
-                { routeDeadlineMillis: 60_000 },
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('operational record of the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'names the owner that produced each failure on the public Product reads',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* ownerRecord() {
+            const shellLog: string[] = [];
+            yield* captureShellLog(shellLog);
+            const world = yield* makeWorld(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              { routeDeadlineMillis: 60_000 },
+            );
+            const [product] = yield* seedCatalogProducts(world.accessCase, { count: 1, tenantId: world.tenantA });
+            const productId = product?.productId ?? '';
+            const bind = yield* assortmentPolicyOf(world.accessCase, {
+              legalEntityId: world.companyA,
+              marketId: world.marketId,
+              storefrontApplicationId: world.applicationId,
+              tenantId: world.tenantA,
+            });
+            yield* bind({ effect: 'ALLOW' }).pipe(Effect.orDie);
+            const bearer = yield* world.accessToken(world.storefront);
+
+            const followed: (readonly [name: string, correlationId: string, outage: OwnerOutage | undefined])[] = [];
+            const ask = Effect.fn(function* ask(
+              name: string,
+              path: string,
+              fault: ShellInterceptor | null,
+              outage?: OwnerOutage,
+            ) {
+              const correlationId = yield* followedCorrelationId(name);
+              followed.push([name, correlationId, outage]);
+              const call = world.storefrontCall({ bearer, correlationId, path });
+              return { answer: fault === null ? yield* call : yield* during(world, fault, call), correlationId };
+            });
+
+            // Without a fault, the detail names every owner it called and none as failed.
+            const served = yield* ask('detail-served', `products/${productId}?locale=en`, null);
+            expect(served.answer.status, served.answer.text).toBe(200);
+            // SEC-03: the three public routes' served requests resolve in the edge's and every called owner's record.
+            const recorded = [{ correlationId: served.correlationId, routeKey: 'products.detail' }];
+            for (const [routeKey, path] of [
+              ['products.list', 'products?locale=en'],
+              ['context.read', 'context'],
+            ] as const) {
+              const { answer, correlationId } = yield* ask(`${routeKey}-served`, path, null);
+              expect(answer.status, `${routeKey}: ${answer.text}`).toBe(200);
+              recorded.push({ correlationId, routeKey });
+            }
+            for (const outage of detailOutages) {
+              const { answer, correlationId } = yield* ask(
+                `detail-${outage.unit}`,
+                `products/${productId}?locale=en`,
+                unavailableRead(outage),
+                outage,
               );
-              const [product] = yield* seedCatalogProducts(world.accessCase, { count: 1, tenantId: world.tenantA });
-              const productId = product?.productId ?? '';
-              const bind = yield* assortmentPolicyOf(world.accessCase, {
-                legalEntityId: world.companyA,
-                marketId: world.marketId,
-                storefrontApplicationId: world.applicationId,
-                tenantId: world.tenantA,
-              });
-              yield* bind({ effect: 'ALLOW' }).pipe(Effect.orDie);
-              const bearer = yield* world.accessToken(world.storefront);
-
-              const followed: (readonly [name: string, correlationId: string, outage: OwnerOutage | undefined])[] = [];
-              const ask = Effect.fn(function* ask(
-                name: string,
-                path: string,
-                fault: ShellInterceptor | null,
-                outage?: OwnerOutage,
-              ) {
-                const correlationId = yield* followedCorrelationId(name);
-                followed.push([name, correlationId, outage]);
-                const call = world.storefrontCall({ bearer, correlationId, path });
-                return { answer: fault === null ? yield* call : yield* during(world, fault, call), correlationId };
-              });
-
-              // Without a fault, the detail names every owner it called and none as failed.
-              const served = yield* ask('detail-served', `products/${productId}?locale=en`, null);
-              expect(served.answer.status, served.answer.text).toBe(200);
-              // SEC-03: the three public routes' served requests resolve in the edge's and every called owner's record.
-              const recorded = [{ correlationId: served.correlationId, routeKey: 'products.detail' }];
-              for (const [routeKey, path] of [
-                ['products.list', 'products?locale=en'],
-                ['context.read', 'context'],
-              ] as const) {
-                const { answer, correlationId } = yield* ask(`${routeKey}-served`, path, null);
-                expect(answer.status, `${routeKey}: ${answer.text}`).toBe(200);
-                recorded.push({ correlationId, routeKey });
+              expect(answer.status, `${outage.unit}: ${answer.text}`).toBe(503);
+              if (outage.unit === catalog) {
+                yield* expectProblem(world, answer, 503, 'PRODUCT_DATA_UNAVAILABLE', correlationId);
+                expect(answer.text).not.toContain(productId);
+                expect(answer.text).not.toContain('"variants"');
               }
-              for (const outage of detailOutages) {
-                const { answer, correlationId } = yield* ask(
-                  `detail-${outage.unit}`,
-                  `products/${productId}?locale=en`,
-                  unavailableRead(outage),
-                  outage,
-                );
-                expect(answer.status, `${outage.unit}: ${answer.text}`).toBe(503);
-                if (outage.unit === catalog) {
-                  yield* expectProblem(world, answer, 503, 'PRODUCT_DATA_UNAVAILABLE', correlationId);
-                  expect(answer.text).not.toContain(productId);
-                  expect(answer.text).not.toContain('"variants"');
+            }
+            for (const outage of listOutages) {
+              const { answer } = yield* ask(
+                `list-${outage.unit}`,
+                'products?locale=en',
+                unavailableRead(outage),
+                outage,
+              );
+              expect(answer.status, `${outage.unit}: ${answer.text}`).toBe(503);
+            }
+
+            const logs = yield* logsOf(world, shellLog);
+            const edgeLog = logOf(logs, edge);
+            for (const request of recorded) {
+              expectRouteRecorded(logs, request);
+            }
+            for (const [name, correlationId, outage] of followed) {
+              const record = recordOf(edgeLog, correlationId);
+              if (outage === undefined) {
+                expect(record?.['failedOwner'], name).toBeUndefined();
+                if (name === 'detail-served') {
+                  expectOwnersCalled(record, ['storefront-registry', 'assortment', 'catalog']);
                 }
+                continue;
               }
-              for (const outage of listOutages) {
-                const { answer } = yield* ask(
-                  `list-${outage.unit}`,
-                  'products?locale=en',
-                  unavailableRead(outage),
-                  outage,
-                );
-                expect(answer.status, `${outage.unit}: ${answer.text}`).toBe(503);
-              }
-
-              const logs = yield* logsOf(world, shellLog);
-              const edgeLog = logOf(logs, edge);
-              for (const request of recorded) {
-                expectRouteRecorded(logs, request);
-              }
-              for (const [name, correlationId, outage] of followed) {
-                const record = recordOf(edgeLog, correlationId);
-                if (outage === undefined) {
-                  expect(record?.['failedOwner'], name).toBeUndefined();
-                  if (name === 'detail-served') {
-                    expectOwnersCalled(record, ['storefront-registry', 'assortment', 'catalog']);
-                  }
-                  continue;
-                }
-                expect(record, `${name} ${record?.raw}`).toMatchObject({
-                  failedOwner: outage.failedOwner,
-                  outcomeClass: 'owner_unavailable',
-                  status: '503',
-                });
-                expect(record?.['ownerCapability'], name).toBe(outage.ownerCapability);
-                expectOwnersCalled(record, outage.ownersCalled);
-              }
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+              expect(record, `${name} ${record?.raw}`).toMatchObject({
+                failedOwner: outage.failedOwner,
+                outcomeClass: 'owner_unavailable',
+                status: '503',
+              });
+              expect(record?.['ownerCapability'], name).toBe(outage.ownerCapability);
+              expectOwnersCalled(record, outage.ownersCalled);
+            }
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});
 
 it('links an unopened invitation only to the matching structured owner refusal', () => {
   const request = { correlationId: 'followed', routeKey: 'invitation-acceptance.accept' };

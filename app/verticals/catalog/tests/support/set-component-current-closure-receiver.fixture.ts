@@ -1211,5 +1211,12 @@ const serveReceiver = Effect.gen(function* serveProductAxisReceiver() {
   return yield* Effect.never;
 });
 if (process.argv.includes('--serve-set-component')) {
-  NodeRuntime.runMain(serveReceiver.pipe(Effect.scoped, Effect.provide(setComponentTestServices)));
+  NodeRuntime.runMain(
+    Effect.scoped(
+      Effect.gen(function* serveWithTestServices() {
+        const context = yield* Layer.build(setComponentTestServices);
+        return yield* serveReceiver.pipe(Effect.provideContext(context));
+      }),
+    ),
+  );
 }

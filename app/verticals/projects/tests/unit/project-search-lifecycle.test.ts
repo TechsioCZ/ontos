@@ -78,7 +78,9 @@ const sourceFixture = Effect.fn('ProjectsProjectionTest.source')(function* sourc
     return checkProjectSearchQuery(sql, true).pipe(Effect.as(current()));
   });
   const sqlLayer = scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer));
-  const executor = yield* makeWithDefaults({ relations: projectsRelations }).pipe(Effect.provide(sqlLayer));
+  const executor = yield* makeWithDefaults({ relations: projectsRelations }).pipe(
+    Effect.provideContext(yield* Layer.build(sqlLayer)),
+  );
   const reader: CoreSearchWorkerSnapshotService = {
     read: (_context, use) =>
       Effect.suspend(() => {

@@ -817,5 +817,12 @@ const serveReceiver = Effect.gen(function* serveProductAxisReceiver() {
   return yield* Effect.never;
 });
 if (process.argv.includes('--serve-product-axis')) {
-  NodeRuntime.runMain(serveReceiver.pipe(Effect.scoped, Effect.provide(productAxisAllowanceTestServices)));
+  NodeRuntime.runMain(
+    Effect.scoped(
+      Effect.gen(function* serveWithTestServices() {
+        const context = yield* Layer.build(productAxisAllowanceTestServices);
+        return yield* serveReceiver.pipe(Effect.provideContext(context));
+      }),
+    ),
+  );
 }

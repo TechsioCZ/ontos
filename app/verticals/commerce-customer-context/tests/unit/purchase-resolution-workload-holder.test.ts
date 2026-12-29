@@ -1,12 +1,12 @@
+import { purchasingContextAt } from '../support/storefront-purchasing-context.fixture.ts';
 /**
  * E29 D2 (change 3): a Quantity, Currency or Payment Terms resolution of a SIGNED-IN holder is entered as the Storefront
  * workload, and the purchase-purpose context is the proof of the holder: the owner facts are read for the Principal the
  * sealed context states, never for the request's own Principal. A customer's own session is refused before any read.
  */
-import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { ConfigProvider, Effect, Exit, Layer, Option } from 'effect';
-import { Base64 } from 'effect/encoding';
-import { TestClock } from 'effect/testing';
+
+import { Effect, Exit, Option } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { purchaseCandidatePort } from '../../src/services/purchase-candidate-binding.ts';
@@ -29,14 +29,7 @@ const holderB = '66666666-6666-4666-8666-666666666666';
 const profileA = '99999999-9999-4999-8999-999999999999';
 const profileB = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const digest = 'e'.repeat(64);
-const platform = Layer.mergeAll(
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 3)),
-    }),
-  ),
-  nodeCryptoLayer,
-);
+const setup = purchasingContextAt(NOW, 3);
 const trusted = { legalEntityId, storefrontId, tenantId };
 const scopeOf = (principalId: string) => ({
   authMethod: 'session' as const,
@@ -112,25 +105,33 @@ const verifyAs = (
 };
 
 it.effect('verifies a signed-in holder for the Principal the sealed context states, not the request Principal', () =>
-  Effect.gen(function* verified() {
-    yield* TestClock.setTime(NOW);
-    const seen: string[] = [];
-    expect(yield* verifyAs(yield* issuedFor(holderA, profileA), profileA, { seenPrincipals: seen })).toBe('VERIFIED');
-    expect(seen).toStrictEqual([holderA]);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* verified() {
+        const seen: string[] = [];
+        expect(yield* verifyAs(yield* issuedFor(holderA, profileA), profileA, { seenPrincipals: seen })).toBe(
+          'VERIFIED',
+        );
+        expect(seen).toStrictEqual([holderA]);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect("fails another customer's reference, a foreign or missing one, and a holder that lost the right", () =>
-  Effect.gen(function* refused() {
-    yield* TestClock.setTime(NOW);
-    const bRef = yield* issuedFor(holderB, profileB);
-    // B's reference presented for A's profile: the sealed holder is B, the claim names A's profile.
-    expect(yield* verifyAs(bRef, profileA)).toBe('CONTEXT_MISMATCH');
-    expect(yield* verifyAs('ccc:purchase:not.a.sealed.reference.at.all', profileA)).toBe('CONTEXT_MISMATCH');
-    expect(yield* verifyAs(yield* issuedFor(holderA, profileA), profileA, { current: false })).toBe(
-      'CONTEXT_NOT_AUTHORIZED',
-    );
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* refused() {
+        const bRef = yield* issuedFor(holderB, profileB);
+        // B's reference presented for A's profile: the sealed holder is B, the claim names A's profile.
+        expect(yield* verifyAs(bRef, profileA)).toBe('CONTEXT_MISMATCH');
+        expect(yield* verifyAs('ccc:purchase:not.a.sealed.reference.at.all', profileA)).toBe('CONTEXT_MISMATCH');
+        expect(yield* verifyAs(yield* issuedFor(holderA, profileA), profileA, { current: false })).toBe(
+          'CONTEXT_NOT_AUTHORIZED',
+        );
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect(

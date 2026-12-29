@@ -4,7 +4,7 @@ import {
   StorefrontListingResponseSchema,
   StorefrontSuggestionsResponseSchema,
 } from '@app/commerce-search-contracts/domain/storefront-search';
-import { Duration, Effect, Layer, Schema } from 'effect';
+import { Duration, Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { StorefrontAddressesLookupService } from '../../src/integrations/storefront-addresses/storefront-addresses-lookup.service.ts';
@@ -64,18 +64,20 @@ const page = {
 
 const scripted = (answer: (request: ConfirmLinksRequest) => ReadonlyMap<string, StorefrontSearchLink>) => {
   const asked: ConfirmLinksRequest[] = [];
-  const layer = Layer.succeed(StorefrontAddressesLookupService, {
+  const lookup = StorefrontAddressesLookupService.of({
     confirm: (request) => {
       asked.push(request);
       return Effect.succeed(answer(request));
     },
   });
-  return { asked, layer };
+  return { asked, lookup };
 };
 
 const run = (response: DiscoveryResponse, service?: ReturnType<typeof scripted>) =>
   withStorefrontLinks(page)(Effect.succeed(response)).pipe(
-    service === undefined ? (effect) => effect : Effect.provide(service.layer),
+    service === undefined
+      ? (effect) => effect
+      : Effect.provideService(StorefrontAddressesLookupService, service.lookup),
   );
 
 const fullOf = Schema.decodeUnknownSync(StorefrontFullSearchResponseSchema);
@@ -230,7 +232,9 @@ it.effect('sends the Market the page was verified for, and the correlation id, w
       ...page,
       market: { marketId: 'online', sellingLegalEntityId: id(666) },
     };
-    yield* withStorefrontLinks(verified)(Effect.succeed(results())).pipe(Effect.provide(service.layer));
+    yield* withStorefrontLinks(verified)(Effect.succeed(results())).pipe(
+      Effect.provideService(StorefrontAddressesLookupService, service.lookup),
+    );
     expect(service.asked[0]).toMatchObject({
       market: { marketId: 'online', sellingLegalEntityId: id(666) },
     });

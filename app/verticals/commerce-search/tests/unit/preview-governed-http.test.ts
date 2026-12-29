@@ -379,7 +379,7 @@ it.live('binds a single staff grant to one exact storefront execution before adm
         (yield* guest.post(24, json({ principalId: staff.principalId, proof: Redacted.value(proof), request }))).status,
       ).toBe(400);
       const other = yield* mount(
-        Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({ ...client, legalEntityId: id(13) }),
+        yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({ ...client, legalEntityId: id(13) }),
         'allowed',
       );
       expect((yield* guest.post(21, payload, correlationId, STOREFRONT_SEARCH_READ_USE)).status).toBe(403);

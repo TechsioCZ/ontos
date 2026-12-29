@@ -15,7 +15,7 @@ import {
 } from '@app/core-runtime/testing/native-reads';
 import { makeTestBoundAccessGate } from '@app/core-runtime/testing/access-gate';
 import type { TestGateAnswer } from '@app/core-runtime/access/enforcement';
-import { Effect, Match, Schema } from 'effect';
+import { Layer, Effect, Match, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -342,7 +342,7 @@ const assertCatalogReadMatrix = Effect.fn('CatalogReadPermission.assertMatrix')(
   }
 
   // A Variant target resolves through the same declaration as its Product (no per-record grant).
-  const variant = Schema.decodeSync(VariantRefSchema)({
+  const variant = yield* Schema.decodeEffect(VariantRefSchema)({
     ...created.product.productRef,
     resourceId: created.variantId,
     resourceType: 'commerce.catalog.variant',
@@ -356,61 +356,64 @@ const assertCatalogReadMatrix = Effect.fn('CatalogReadPermission.assertMatrix')(
   expect(media.target).toEqual(variant);
 });
 
-it.live(
-  'decides all four Catalog governed reads at the one access gate, allowing only a granted scope-wide capability',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* catalogReadPermissionRuntime() {
-        // The one access gate this suite controls (C1: allow → revoke → deny → restore). It answers
-        // only what the suite states, so the default is a denial and a mid-run revoke is a real flip.
-        const accessGate = mutableCatalogReadGate();
-        const fixture = yield* makeNativeReadTestContext({
-          accessDecision: accessGate.bound,
-          // v2 consults no context permission for a protected read; the harness still seeds the
-          // legacy SpiceDB graph, so it stays empty rather than inventing grants v2 would ignore.
-          contextPermissions: [],
-          moduleId: 'commerce.catalog',
-          // Catalog forbids deleting Product/Variant identity and append-only history even as admin.
-          ownerFixtureRetention: 'retain-complete-context',
-        }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, catalogRegistration));
-        yield* assertCatalogReadMatrix(fixture, accessGate).pipe(Effect.provide(fixture.layer));
-      }),
-    ).pipe(Effect.provide(NodeCrypto.layer)),
-);
+const catalogDocumentCurrentCompanyScenario = Effect.gen(function* catalogDocumentCurrentCompany() {
+  const accessGate = mutableCatalogReadGate();
+  const fixture = yield* makeNativeReadTestContext({
+    accessDecision: accessGate.bound,
+    contextPermissions: [],
+    moduleId: 'commerce.catalog',
+    ownerFixtureRetention: 'retain-complete-context',
+  }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, catalogRegistration));
+  yield* Effect.gen(function* run() {
+    const created = yield* fixture.prepareOwner(produceNativeCatalogProduct);
+    accessGate.grant('commerce.catalog.catalog-document-current.read');
+    const target = created.product.productRef;
+    const ask = (principal: TrustedPrincipalContext) =>
+      fixture.runtime.runRead({
+        input: { target },
+        principal,
+        registration: catalogDocumentCurrentRead,
+        transport: { correlationId: 'catalog-document-current-company' },
+      });
+    // The fixture principal selected a company: the read runs under it (a target with no assignment asks Core nothing).
+    expect(fixture.principal.legalEntityId).toBeDefined();
+    expect((yield* ask(fixture.principal)).assignments).toEqual([]);
+    // No company selected is the whole tenant, the platform rule of an `optional` company.
+    const { legalEntityId: _selected, ...tenantOnly } = fixture.principal;
+    expect((yield* ask(tenantOnly)).assignments).toEqual([]);
+    // A company that is not the principal's own never resolves a trusted scope.
+    const foreign = yield* ask({ ...fixture.principal, legalEntityId: randomUUID() }).pipe(Effect.flip);
+    expect(Schema.is(OperationContextDenied)(foreign)).toBe(true);
+  }).pipe(Effect.provideContext(yield* Layer.build(fixture.layer)));
+});
 
-it.live(
-  'accepts the company a requester selected on the document Current read, as it accepts none, and still refuses a foreign company',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* catalogDocumentCurrentCompany() {
-        const accessGate = mutableCatalogReadGate();
-        const fixture = yield* makeNativeReadTestContext({
-          accessDecision: accessGate.bound,
-          contextPermissions: [],
-          moduleId: 'commerce.catalog',
-          ownerFixtureRetention: 'retain-complete-context',
-        }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, catalogRegistration));
-        yield* Effect.gen(function* run() {
-          const created = yield* fixture.prepareOwner(produceNativeCatalogProduct);
-          accessGate.grant('commerce.catalog.catalog-document-current.read');
-          const target = created.product.productRef;
-          const ask = (principal: TrustedPrincipalContext) =>
-            fixture.runtime.runRead({
-              input: { target },
-              principal,
-              registration: catalogDocumentCurrentRead,
-              transport: { correlationId: 'catalog-document-current-company' },
-            });
-          // The fixture principal selected a company: the read runs under it (a target with no assignment asks Core nothing).
-          expect(fixture.principal.legalEntityId).toBeDefined();
-          expect((yield* ask(fixture.principal)).assignments).toEqual([]);
-          // No company selected is the whole tenant, the platform rule of an `optional` company.
-          const { legalEntityId: _selected, ...tenantOnly } = fixture.principal;
-          expect((yield* ask(tenantOnly)).assignments).toEqual([]);
-          // A company that is not the principal's own never resolves a trusted scope.
-          const foreign = yield* ask({ ...fixture.principal, legalEntityId: randomUUID() }).pipe(Effect.flip);
-          expect(Schema.is(OperationContextDenied)(foreign)).toBe(true);
-        }).pipe(Effect.provide(fixture.layer));
-      }),
-    ).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((cases) => {
+  cases.effect(
+    'decides all four Catalog governed reads at the one access gate, allowing only a granted scope-wide capability',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* catalogReadPermissionRuntime() {
+          // The one access gate this suite controls (C1: allow → revoke → deny → restore). It answers
+          // only what the suite states, so the default is a denial and a mid-run revoke is a real flip.
+          const accessGate = mutableCatalogReadGate();
+          const fixture = yield* makeNativeReadTestContext({
+            accessDecision: accessGate.bound,
+            // v2 consults no context permission for a protected read; the harness still seeds the
+            // legacy SpiceDB graph, so it stays empty rather than inventing grants v2 would ignore.
+            contextPermissions: [],
+            moduleId: 'commerce.catalog',
+            // Catalog forbids deleting Product/Variant identity and append-only history even as admin.
+            ownerFixtureRetention: 'retain-complete-context',
+          }).pipe(Effect.provideService(NativeReadTestOwnerRegistration, catalogRegistration));
+          yield* assertCatalogReadMatrix(fixture, accessGate).pipe(
+            Effect.provideContext(yield* Layer.build(fixture.layer)),
+          );
+        }),
+      ),
+  );
+
+  cases.effect(
+    'accepts the company a requester selected on the document Current read, as it accepts none, and still refuses a foreign company',
+    () => catalogDocumentCurrentCompanyScenario,
+  );
+});

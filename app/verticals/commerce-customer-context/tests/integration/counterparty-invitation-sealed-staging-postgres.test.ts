@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import { Effect, Exit, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
+import { attemptUnavailable } from '../../src/enrollment/attempts/errors.ts';
 import {
   issueCounterpartyAccessInvitation,
   makeCounterpartyInvitationRealm,
@@ -63,7 +64,9 @@ const stageAgain = (
               ${row.proof_reference}, ${change.invocation ?? row.issue_action_invocation_id}::uuid,
               ${change.digest ?? row.secret_digest}, ${change.material}, 'COMPANY_TIE')`,
       );
-      return Schema.decodeUnknownSync(Schema.Struct({ operation_outcome: Schema.String }))(outcome).operation_outcome;
+      return (yield* Schema.decodeUnknownEffect(Schema.Struct({ operation_outcome: Schema.String }))(outcome).pipe(
+        Effect.mapError((cause) => attemptUnavailable('Invalid invitation proof staging outcome', undefined, cause)),
+      )).operation_outcome;
     }),
   );
 

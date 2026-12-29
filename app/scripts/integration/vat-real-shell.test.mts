@@ -529,13 +529,9 @@ const setUpScenario = Effect.fn('VatRealShell.setUp')(function* setUpScenario(
     release: moduleCredentialReleaseOf({ composition: approved.composition, contracts: approved.composition.modules }),
     workloads: new Map([[MERCHANDISE_APP, [STOREFRONT_WORKLOAD]]]),
   }).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        Layer.succeed(ApiKeyService, apiKeys),
-        Layer.succeed(AuthDatabase, fixture.persistence),
-        Layer.succeed(CoreDatabase, { executor: runtimeDatabase }),
-      ),
-    ),
+    Effect.provideService(ApiKeyService, apiKeys),
+    Effect.provideService(AuthDatabase, fixture.persistence),
+    Effect.provideService(CoreDatabase, { executor: runtimeDatabase }),
   );
   expect(provisioned.failedAppIds).toEqual([]);
   const credentials = Object.fromEntries(provisioned.credentials);
@@ -737,7 +733,11 @@ const ratesSourceOf = (records: { readonly taxRatesSource?: Option.Option<string
 const freshMerchandise = (
   scenario: Scenario,
   attemptsLeft = 4,
-): Effect.Effect<HostedOwner, unknown, Scope.Scope | Effect.Services<ReturnType<Scenario['hosted']>>> =>
+): Effect.Effect<
+  HostedOwner,
+  Effect.Error<ReturnType<Scenario['hosted'] | Scenario['handOver']>>,
+  Scope.Scope | Effect.Services<ReturnType<Scenario['hosted']>>
+> =>
   Effect.acquireRelease(Scope.make(), Scope.close).pipe(
     Effect.flatMap((attempt) =>
       scenario.hosted(MERCHANDISE_APP).pipe(
@@ -779,7 +779,9 @@ const staffRead = Effect.fn('VatRealShell.staffRead')(function* staffRead(
     ),
   );
   // The first read starts the refresh; a later one stores Tax's answer (each read is a real request).
-  const untilStored = (left: number): Effect.Effect<string, unknown> =>
+  const untilStored = (
+    left: number,
+  ): Effect.Effect<string, Effect.Error<typeof read | ReturnType<typeof syncedAtOf>>> =>
     read.pipe(
       Effect.andThen(syncedAtOf(scenario)),
       Effect.flatMap((synced) => (synced !== before || left === 0 ? Effect.succeed(synced) : untilStored(left - 1))),
@@ -992,139 +994,135 @@ const financePersona = Effect.fn('VatRealShell.financePersona')(function* financ
   };
 });
 
-it.live(
-  'Merchandise and Finance price with Tax through the real Shell for every persona; a person reads Tax only on their own rights',
-  () =>
-    Effect.gen(function* vatThroughRealShell() {
-      if (!(yield* realShellAsked)) {
-        return yield* Effect.void;
-      }
-      const exportApp = yield* builtApp;
-      const filesystem = yield* FileSystem.FileSystem;
-      const missing = yield* Effect.filter(
-        BUILT_UNITS,
-        (unit) => filesystem.exists(`${exportApp}/${unit}/dist/api/index.js`).pipe(Effect.map((built) => !built)),
-        { concurrency: 1 },
-      );
-      expect(missing).toEqual([]);
-      const children: ChildProcessHandle[] = [];
-      const outcomes: PersonaOutcome[] = [];
-      const result = yield* Effect.exit(
-        Effect.scoped(
-          Effect.gen(function* proveVatThroughRealShell() {
-            const scenario = yield* setUpScenario(exportApp, children);
-            const { core, fixture } = scenario;
-            const ownerCookie = yield* scenario.signIn(fixture.ownerEmail);
-            yield* seedTax(scenario, ownerCookie);
+const vatThroughRealShellScenario = Effect.gen(function* vatThroughRealShell() {
+  if (!(yield* realShellAsked)) {
+    return yield* Effect.void;
+  }
+  const exportApp = yield* builtApp;
+  const filesystem = yield* FileSystem.FileSystem;
+  const missing = yield* Effect.filter(
+    BUILT_UNITS,
+    (unit) => filesystem.exists(`${exportApp}/${unit}/dist/api/index.js`).pipe(Effect.map((built) => !built)),
+    { concurrency: 1 },
+  );
+  expect(missing).toEqual([]);
+  const children: ChildProcessHandle[] = [];
+  const outcomes: PersonaOutcome[] = [];
+  const result = yield* Effect.exit(
+    Effect.scoped(
+      Effect.gen(function* proveVatThroughRealShell() {
+        const scenario = yield* setUpScenario(exportApp, children);
+        const { core, fixture } = scenario;
+        const ownerCookie = yield* scenario.signIn(fixture.ownerEmail);
+        yield* seedTax(scenario, ownerCookie);
 
-            // The owner, then a Skladník and an e-shop administrator, who hold no Tax read at all.
-            const owner = yield* staffRead(scenario, 'Owner', core.manager.principalId, ownerCookie);
-            outcomes.push(owner.outcome);
-            expect(owner.after).not.toBe(owner.before);
-            const presets = [
-              ['Skladník', demoRoles.warehouse],
-              ['Správce e-shopu', eshopDemoRoles.eshopAdmin],
-            ] as const;
-            for (const [persona, role] of presets) {
-              const capabilities = policyRoleKeys(role, fixture.release.entries);
-              expect(capabilities.filter((key) => key.startsWith('commerce.tax.'))).toEqual([]);
-              yield* scenario.becomes(capabilities);
-              const read = yield* staffRead(
-                scenario,
-                persona,
-                core.reader.principalId,
-                yield* scenario.signIn(fixture.personaEmail),
-              );
-              outcomes.push(read.outcome);
-              expect([persona, read.after === read.before, read.records.taxRatesSource]).toEqual([
-                persona,
-                false,
-                Option.some('TAX'),
-              ]);
-              expect(read.outcome.decisions.length).toBeGreaterThan(0);
-              expect(
-                read.outcome.decisions.every(
-                  (decision) =>
-                    TAX_RATE_READS.some((key) => decision.startsWith(key)) &&
-                    decision.includes('by merchandise: ALLOWED'),
-                ),
-              ).toBe(true);
-            }
+        // The owner, then a Skladník and an e-shop administrator, who hold no Tax read at all.
+        const owner = yield* staffRead(scenario, 'Owner', core.manager.principalId, ownerCookie);
+        outcomes.push(owner.outcome);
+        expect(owner.after).not.toBe(owner.before);
+        const presets = [
+          ['Skladník', demoRoles.warehouse],
+          ['Správce e-shopu', eshopDemoRoles.eshopAdmin],
+        ] as const;
+        for (const [persona, role] of presets) {
+          const capabilities = policyRoleKeys(role, fixture.release.entries);
+          expect(capabilities.filter((key) => key.startsWith('commerce.tax.'))).toEqual([]);
+          yield* scenario.becomes(capabilities);
+          const read = yield* staffRead(
+            scenario,
+            persona,
+            core.reader.principalId,
+            yield* scenario.signIn(fixture.personaEmail),
+          );
+          outcomes.push(read.outcome);
+          expect([persona, read.after === read.before, read.records.taxRatesSource]).toEqual([
+            persona,
+            false,
+            Option.some('TAX'),
+          ]);
+          expect(read.outcome.decisions.length).toBeGreaterThan(0);
+          expect(
+            read.outcome.decisions.every(
+              (decision) =>
+                TAX_RATE_READS.some((key) => decision.startsWith(key)) && decision.includes('by merchandise: ALLOWED'),
+            ),
+          ).toBe(true);
+        }
 
-            const order = yield* storefrontOrder(scenario);
-            outcomes.push(order.outcome);
-            expect(Result.isSuccess(order.placed)).toBe(true);
-            expect(order.after).not.toBe(order.before);
-            // BOOK-IT, migrated at 10 %, sells at Tax's reduced 12 % now; every line names its classification.
-            expect(order.stored).toEqual([
-              'book-it 12 % cz.vat.reduced',
-              'p-reduced 12 % cz.vat.reduced',
-              'p2 21 % cz.vat.standard',
-            ]);
+        const order = yield* storefrontOrder(scenario);
+        outcomes.push(order.outcome);
+        expect(Result.isSuccess(order.placed)).toBe(true);
+        expect(order.after).not.toBe(order.before);
+        // BOOK-IT, migrated at 10 %, sells at Tax's reduced 12 % now; every line names its classification.
+        expect(order.stored).toEqual([
+          'book-it 12 % cz.vat.reduced',
+          'p-reduced 12 % cz.vat.reduced',
+          'p2 21 % cz.vat.standard',
+        ]);
 
-            for (const [persona, role] of [
-              ['Účetní', demoRoles.accountant],
-              ['Obchodník', demoRoles.salesRep],
-            ] as const) {
-              const run = yield* financePersona(scenario, persona, policyRoleKeys(role, fixture.release.entries));
-              outcomes.push(run.outcome);
-              expect([persona, run.line?.vatRate, run.line?.taxRuleRevisionRef !== undefined]).toEqual([
-                persona,
-                21,
-                true,
-              ]);
-              if (persona === 'Obchodník') {
-                // His role reads Finance only: Finance refuses the invoice draft itself, whatever Tax would answer. His
-                // own Tax reads (the DPH page) are refused on his rights; Finance's Tax reads for his invoice form are
-                // admitted on Finance's call for a verified person of the company.
-                expect(run.outcome.outcome).toContain(
-                  'invoice draft: refused 403 (https://ontos.dev/problems/action-forbidden)',
-                );
-                expect(run.outcome.decisions.toSorted()).toEqual(
-                  [
-                    'commerce.tax.seller-vat-regime-declaration.read-history by the person: DENIED [{"code": "deny.insufficient_grant"}]',
-                    'commerce.tax.tax-rule-set.read by the person: DENIED [{"code": "deny.insufficient_grant"}]',
-                    'commerce.tax.seller-vat-regime.read-at-instant by finance-billing: ALLOWED [{"code": "allow.actor_identity"}]',
-                    'commerce.tax.tax-rule-set.read by finance-billing: ALLOWED [{"code": "allow.actor_identity"}]',
-                    'finance.billing.apply-command.write: DENIED [{"code": "deny.insufficient_grant"}]',
-                  ].toSorted(),
-                );
-                expect(run.merchandiseTax).toEqual({
-                  fields: ['sellerVatRegime', 'taxRates', 'taxRatesConfirmedAt', 'taxRatesSource'],
-                  rateFields: ['code', 'effectiveFrom', 'ratePercent'],
-                  revealsTaxInternals: false,
-                });
-              }
-            }
-            yield* Effect.logInfo('Hosted owners and Shell', {
-              finance: interestingLines(scenario.finance.diagnostics),
-              shell: interestingLines(fixture.application.diagnostics),
-              tax: interestingLines(scenario.tax.diagnostics),
+        for (const [persona, role] of [
+          ['Účetní', demoRoles.accountant],
+          ['Obchodník', demoRoles.salesRep],
+        ] as const) {
+          const run = yield* financePersona(scenario, persona, policyRoleKeys(role, fixture.release.entries));
+          outcomes.push(run.outcome);
+          expect([persona, run.line?.vatRate, run.line?.taxRuleRevisionRef !== undefined]).toEqual([persona, 21, true]);
+          if (persona === 'Obchodník') {
+            // His role reads Finance only: Finance refuses the invoice draft itself, whatever Tax would answer. His
+            // own Tax reads (the DPH page) are refused on his rights; Finance's Tax reads for his invoice form are
+            // admitted on Finance's call for a verified person of the company.
+            expect(run.outcome.outcome).toContain(
+              'invoice draft: refused 403 (https://ontos.dev/problems/action-forbidden)',
+            );
+            expect(run.outcome.decisions.toSorted()).toEqual(
+              [
+                'commerce.tax.seller-vat-regime-declaration.read-history by the person: DENIED [{"code": "deny.insufficient_grant"}]',
+                'commerce.tax.tax-rule-set.read by the person: DENIED [{"code": "deny.insufficient_grant"}]',
+                'commerce.tax.seller-vat-regime.read-at-instant by finance-billing: ALLOWED [{"code": "allow.actor_identity"}]',
+                'commerce.tax.tax-rule-set.read by finance-billing: ALLOWED [{"code": "allow.actor_identity"}]',
+                'finance.billing.apply-command.write: DENIED [{"code": "deny.insufficient_grant"}]',
+              ].toSorted(),
+            );
+            expect(run.merchandiseTax).toEqual({
+              fields: ['sellerVatRegime', 'taxRates', 'taxRatesConfirmedAt', 'taxRatesSource'],
+              rateFields: ['code', 'effectiveFrom', 'ratePercent'],
+              revealsTaxInternals: false,
             });
-          }),
-        ),
-      );
-      yield* Effect.logInfo('VAT through the real Shell', { outcomes });
-      const report = yield* reportFile;
-      if (Option.isSome(report)) {
-        writeFileSync(report.value, JSON.stringify(outcomes, null, 2));
-      }
-      for (const child of children) {
-        expect(yield* child.isRunning).toBe(false);
-      }
-      return yield* Exit.isFailure(result) ? Effect.failCause(result.cause) : Effect.void;
-    }).pipe(
-      Effect.timeout('420 seconds'),
-      Effect.provide(
-        Layer.mergeAll(
-          NodeServices.layer,
-          NodeCrypto.layerSecureRandom,
-          Digest.layerWebCrypto,
-          NodeHttpClient.layerNodeHttp,
-          Reactivity.layer,
-          makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),
-        ),
-      ),
+          }
+        }
+        yield* Effect.logInfo('Hosted owners and Shell', {
+          finance: interestingLines(scenario.finance.diagnostics),
+          shell: interestingLines(fixture.application.diagnostics),
+          tax: interestingLines(scenario.tax.diagnostics),
+        });
+      }),
     ),
-  480_000,
-);
+  );
+  yield* Effect.logInfo('VAT through the real Shell', { outcomes });
+  const report = yield* reportFile;
+  if (Option.isSome(report)) {
+    writeFileSync(report.value, JSON.stringify(outcomes, null, 2));
+  }
+  for (const child of children) {
+    expect(yield* child.isRunning).toBe(false);
+  }
+  return yield* Exit.isFailure(result) ? Effect.failCause(result.cause) : Effect.void;
+});
+
+it.layer(
+  Layer.mergeAll(
+    NodeServices.layer,
+    NodeCrypto.layerSecureRandom,
+    Digest.layerWebCrypto,
+    NodeHttpClient.layerNodeHttp,
+    Reactivity.layer,
+    makeDatabaseIdentityEnrollmentLive(SHELL_DATABASE_IDENTITY_ENROLLMENT),
+  ),
+  { excludeTestServices: true },
+)((suite) => {
+  suite.effect(
+    'Merchandise and Finance price with Tax through the real Shell for every persona; a person reads Tax only on their own rights',
+    () => vatThroughRealShellScenario.pipe(Effect.timeout('420 seconds')),
+    480_000,
+  );
+});

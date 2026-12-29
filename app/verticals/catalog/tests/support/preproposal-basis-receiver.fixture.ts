@@ -4,7 +4,7 @@ import { inspect } from 'node:util';
 
 import { parseDatabaseConfig } from '@app/core-runtime';
 import { NodeHttpServer, NodeRuntime } from '@effect/platform-node';
-import { Clock, Config, Effect, Exit, Layer, Redacted, Schema, Tracer } from 'effect';
+import { Clock, Config, Context, Effect, Exit, Layer, Redacted, Schema, Tracer } from 'effect';
 import { defineEffectBff } from '@modern-js/bff-effect/effect-edge';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
@@ -208,7 +208,7 @@ const serve = Effect.scoped(
       Effect.sync(() => observed.createHandler()),
       (runtime) => Effect.promise(async () => await runtime.dispose()),
     );
-    const server = yield* HttpServer.HttpServer;
+    const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
     yield* server.serve(
       Effect.gen(function* forwardPublicCatalogRequest() {
         const request = yield* HttpServerRequest.HttpServerRequest;
@@ -631,7 +631,7 @@ const produce = Effect.gen(function* producePreproposalCatalogBasis() {
   const configurationDefinitionId = randomUUID();
   const configurationChoice = { choiceKey: 'packaging', optionKey: 'standard' } as const;
   const configurationPayload = (expectedRevision: number, effectiveFrom: Date, optionLabel: string) =>
-    Schema.decodeUnknownSync(PublishProductConfigurationPayloadSchema)({
+    Schema.decodeUnknownEffect(PublishProductConfigurationPayloadSchema)({
       choices: [
         {
           choiceKey: configurationChoice.choiceKey,
@@ -658,13 +658,13 @@ const produce = Effect.gen(function* producePreproposalCatalogBasis() {
       ],
       productId: selection.productRef.resourceId,
       reason,
-    });
+    }).pipe(Effect.orDie);
   const nowMillis = yield* Clock.currentTimeMillis;
   const configurationCurrent = yield* record(
     'publishConfigurationCurrent',
     PublishProductConfigurationResultSchema,
     executePublishProductConfigurationWithAuthorization(
-      configurationPayload(0, new Date(nowMillis - 60_000), 'Standard packaging'),
+      yield* configurationPayload(0, new Date(nowMillis - 60_000), 'Standard packaging'),
       credential('publishConfigurationCurrent'),
       correlation('publishConfigurationCurrent'),
       actionOptions('publishConfigurationCurrent'),
@@ -675,7 +675,7 @@ const produce = Effect.gen(function* producePreproposalCatalogBasis() {
     'publishConfigurationSuccessor',
     PublishProductConfigurationResultSchema,
     executePublishProductConfigurationWithAuthorization(
-      configurationPayload(
+      yield* configurationPayload(
         configurationCurrent.revision,
         new Date(nowMillis + 86_400_000),
         'Revised standard packaging',
@@ -688,7 +688,7 @@ const produce = Effect.gen(function* producePreproposalCatalogBasis() {
   );
   const configuredSelection = {
     ...selection,
-    configuration: Schema.decodeUnknownSync(ProductConfigurationSelectionSchema)({
+    configuration: yield* Schema.decodeUnknownEffect(ProductConfigurationSelectionSchema)({
       choices: [{ choiceKey: configurationChoice.choiceKey, value: configurationChoice.optionKey }],
       definition: {
         resourceRef: {
@@ -701,7 +701,7 @@ const produce = Effect.gen(function* producePreproposalCatalogBasis() {
       },
       productRef: selection.productRef,
       variantRef: selection.variantRef,
-    }),
+    }).pipe(Effect.orDie),
   };
   // CCC prepares Catalog lines for PRICING, whose genuine owner basis also requires CATEGORY.
   const {
@@ -786,5 +786,5 @@ if (process.argv.includes('--describe-preproposal-basis')) {
 } else if (process.argv.includes('--produce-preproposal-basis')) {
   NodeRuntime.runMain(runProducer);
 } else if (process.argv.includes('--serve-preproposal-basis')) {
-  NodeRuntime.runMain(serve.pipe(Effect.provide(NodeHttpServer.layerTest)));
+  NodeRuntime.runMain(serve);
 }

@@ -1,4 +1,3 @@
-// @effect-diagnostics strictEffectProvide:off -- Integration test entrypoint composes its layers once; expires: 2027-03-31.
 /*
  * The release before VAT classifications, still serving while the new release's migrations have already run (the
  * minutes between migration and publication on stage). This file is written against that release's code: the deploy
@@ -16,6 +15,7 @@
  * issues and confirms an invoice with 21/12/10/0 % lines; every tenth day it generates a recurring invoice. Everything
  * it wrote is reported too; the new release then takes over and checks every row.
  */
+import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 
 import {
@@ -35,7 +35,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Clock, Config, Crypto, Effect, Layer, Option, Predicate, Redacted, Schema, Scope } from 'effect';
+import { Clock, Config, Effect, Layer, Option, Predicate, Redacted, Schema, Scope } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { HttpServerRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -106,16 +106,18 @@ const views = {
   searchJacket: { view: { ...STOREFRONT, storefrontCatalog: { fields: 'card', q: 'spyder' } } },
 } satisfies Readonly<Record<string, RecordsRequestEncoded>>;
 
-const encodeResponse = Schema.encodeSync(RecordsResponseSchema);
+const encodeResponse = Schema.encodeEffect(RecordsResponseSchema);
 /** The encoded response without the per-run identities (the actor and the catalog revision). */
-const comparable = (response: typeof RecordsResponseSchema.Type) => {
-  const { actorPrincipalRef: _actor, revision: _revision, ...rest } = encodeResponse(response);
+const comparable = Effect.fn('VatFixture.comparable')(function* comparable(
+  response: typeof RecordsResponseSchema.Type,
+) {
+  const { actorPrincipalRef: _actor, revision: _revision, ...rest } = yield* encodeResponse(response);
   void _actor;
   void _revision;
   return rest;
-};
+});
 
-const uuid = Crypto.Crypto.use((crypto) => crypto.randomUUIDv4());
+const uuid = Effect.sync(() => randomUUID());
 const unused = () => Effect.die('Unexpected production reference transport');
 const financeBoundary = Layer.mergeAll(
   Layer.succeed(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(unused())),
@@ -147,13 +149,13 @@ const shiftedClock = (real: Clock.Clock, offsetMillis: number): Clock.Clock => {
 };
 const calendarDateOf = (millis: number) => new Date(millis).toISOString().slice(0, 10);
 
-it.live('the old release keeps reading and writing whole while the new release migrated its database', () =>
+const exerciseOldReleaseWindow = () =>
   Effect.gen(function* oldReleaseWindow() {
     const report = yield* windowReport;
     if (Option.isNone(report)) {
       return yield* Effect.logWarning('Not run: the VAT deploy rehearsal sets ONTOS_VAT_WINDOW_REPORT');
     }
-    const fixture = Schema.decodeUnknownSync(Schema.fromJsonString(FixtureSchema))(
+    const fixture = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(FixtureSchema))(
       readFileSync(yield* Config.String('ONTOS_VAT_WINDOW_FIXTURE'), 'utf-8'),
     );
     const connections = yield* loadDatabaseConnectionPair();
@@ -201,6 +203,7 @@ it.live('the old release keeps reading and writing whole while the new release m
       [tenantId],
     );
 
+    const readContext = yield* Layer.build(native.layer);
     const read = (input: RecordsRequestEncoded) =>
       native.runtime
         .runRead({
@@ -209,10 +212,14 @@ it.live('the old release keeps reading and writing whole while the new release m
           registration: recordsRead,
           transport: { correlationId: 'vat-window' },
         })
-        .pipe(Effect.provide(native.layer), Effect.provideService(AccessDecisionGate, allowAll.accessDecision));
+        .pipe(Effect.provideContext(readContext), Effect.provideService(AccessDecisionGate, allowAll.accessDecision));
     const storefront = Effect.forEach(
       Object.entries(views),
-      ([name, view]) => read(view).pipe(Effect.map((response) => [name, comparable(response)] as const)),
+      ([name, view]) =>
+        read(view).pipe(
+          Effect.flatMap(comparable),
+          Effect.map((response) => [name, response] as const),
+        ),
       { concurrency: 1 },
     ).pipe(Effect.map(Object.fromEntries));
     const revisionNow = adminPg
@@ -225,7 +232,7 @@ it.live('the old release keeps reading and writing whole while the new release m
     const apply = Effect.fn('VatWindow.apply')(function* apply(command: Schema.Json, id?: string) {
       const correlationId = id ?? (yield* uuid);
       const scope: OperationalScope = { ...native.principal, correlationId };
-      const payload = Schema.decodeUnknownSync(MerchandiseCommandPayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(MerchandiseCommandPayloadSchema)({
         command,
         expectedRevision: yield* revisionNow,
       });
@@ -241,23 +248,27 @@ it.live('the old release keeps reading and writing whole while the new release m
 
     // Storefront reads: the same bytes the old release answered before the migration, and the same order.
     expect(yield* storefront).toEqual(fixture.before);
-    const { command } = Schema.decodeUnknownSync(Schema.Struct({ command: JsonRecordSchema }))(fixture.order.command);
+    const { command } = yield* Schema.decodeUnknownEffect(Schema.Struct({ command: JsonRecordSchema }))(
+      fixture.order.command,
+    );
     const placed = yield* apply({ ...command, clientRequestId: 'vat-window-order-1' });
     const order = Predicate.hasProperty(placed, 'storefrontOrder') ? placed.storefrontOrder : undefined;
-    const orderBefore = Schema.decodeUnknownSync(JsonRecordSchema)(fixture.order.storefrontOrder);
+    const orderBefore = yield* Schema.decodeUnknownEffect(JsonRecordSchema)(fixture.order.storefrontOrder);
     const orderId = Predicate.hasProperty(order, 'orderId') ? String(order.orderId) : '';
-    expect(Schema.decodeUnknownSync(JsonRecordSchema)(JSON.parse(JSON.stringify(order)))).toEqual({
+    expect(yield* Schema.decodeUnknownEffect(JsonRecordSchema)(JSON.parse(JSON.stringify(order)))).toEqual({
       ...orderBefore,
       orderId,
     });
     // A jacket variant (N1's 38SA073510-BLK) at 10 623,80 and the product with informational variants, as before.
-    const jacket = Schema.decodeUnknownSync(Schema.Struct({ command: JsonRecordSchema }))(fixture.jacketOrder.command);
+    const jacket = yield* Schema.decodeUnknownEffect(Schema.Struct({ command: JsonRecordSchema }))(
+      fixture.jacketOrder.command,
+    );
     const jacketPlaced = yield* apply(jacket.command);
     const jacketOrder = Predicate.hasProperty(jacketPlaced, 'storefrontOrder')
       ? jacketPlaced.storefrontOrder
       : undefined;
-    const jacketBefore = Schema.decodeUnknownSync(JsonRecordSchema)(fixture.jacketOrder.storefrontOrder);
-    expect(Schema.decodeUnknownSync(JsonRecordSchema)(JSON.parse(JSON.stringify(jacketOrder)))).toEqual({
+    const jacketBefore = yield* Schema.decodeUnknownEffect(JsonRecordSchema)(fixture.jacketOrder.storefrontOrder);
+    expect(yield* Schema.decodeUnknownEffect(JsonRecordSchema)(JSON.parse(JSON.stringify(jacketOrder)))).toEqual({
       ...jacketBefore,
       orderId: Predicate.hasProperty(jacketOrder, 'orderId') ? String(jacketOrder.orderId) : '',
     });
@@ -519,7 +530,12 @@ it.live('the old release keeps reading and writing whole while the new release m
         priced.delete(movingId);
       }
       const orderId = `long-run-order-${String(day + 1)}`;
-      yield* apply({ _tag: 'CreateOrder', id: orderId, lines: [{ productId: id, quantity: 2 }], partyId: 'long-run' });
+      yield* apply({
+        _tag: 'CreateOrder',
+        id: orderId,
+        lines: [{ productId: id, quantity: 2 }],
+        partyId: 'long-run',
+      });
       yield* apply({ _tag: 'ChangeOrderStatus', id: orderId, status: 'CONFIRMED' });
       longRunOrders.push(orderId);
       const documentNumber = `FV-OLD-DAY-${String(day + 1)}`;
@@ -590,5 +606,11 @@ it.live('the old release keeps reading and writing whole while the new release m
       }),
     );
     return yield* Effect.void;
-  }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, financeBoundary))),
-);
+  });
+
+it.layer(Layer.merge(NodeCrypto.layer, financeBoundary), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'the old release keeps reading and writing whole while the new release migrated its database',
+    exerciseOldReleaseWindow,
+  );
+});

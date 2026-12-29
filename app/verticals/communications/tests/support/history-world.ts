@@ -1,4 +1,3 @@
-import { NodeCrypto } from '@effect/platform-node';
 import { DateTime, Effect, Layer, Match, Option } from 'effect';
 
 import { CommunicationRequestIdSchema, DeliveryAttemptIdSchema } from '../../shared/communication-intake.ts';
@@ -39,10 +38,30 @@ export const scopedIn =
       );
 
 /** One delivery of the pre-handoff step for an intent, with the given Messaging Adapter double. */
-export const step = (world: World, handoff: Handoff, intentId: typeof MessageIntentIdSchema.Type) =>
-  processIntentHandoff({ intentId, tenantId: world.tenantId }, scopedIn(world)).pipe(
-    Effect.provide(Layer.mergeAll(world.portsFor(world.types), handoff.layer, NodeCrypto.layer)),
+export const stepOver = (
+  world: World,
+  handoff: Handoff['layer'],
+  intentId: typeof MessageIntentIdSchema.Type,
+  scoped: ScopedRunner = scopedIn(world),
+  types = world.types,
+  callLeaseMs?: number,
+) =>
+  Effect.scoped(
+    Effect.gen(function* deliver() {
+      const ports = yield* Layer.build(Layer.merge(world.portsFor(types), handoff));
+      return yield* processIntentHandoff({ callLeaseMs, intentId, tenantId: world.tenantId }, scoped).pipe(
+        Effect.provideContext(ports),
+      );
+    }),
   );
+
+export const step = (
+  world: World,
+  handoff: Handoff,
+  intentId: typeof MessageIntentIdSchema.Type,
+  scoped?: ScopedRunner,
+  types?: World['types'],
+) => stepOver(world, handoff.layer, intentId, scoped, types);
 
 /** The id of the intent at `index` of a decision, or a defect of the test: a decision that decided none. */
 export const intentIdAt = (intents: readonly MessageIntentSummary[], index = 0) =>
@@ -77,7 +96,7 @@ export const decideOne = Effect.fn('HistoryTest.decideOne')(function* decideSing
 export const ingest = (world: World, input: ProviderObservationInput) =>
   world.database
     .inTenant(world.tenantId, (transaction) => ingestProviderObservation(transaction, input))
-    .pipe(Effect.provide(NodeCrypto.layer));
+    .pipe(Effect.provideContext(world.crypto));
 
 /** The safe history record of a request, as an owner-internal read. Never a public Read. */
 export const historyOf = (world: World, requestId: typeof CommunicationRequestIdSchema.Type) =>

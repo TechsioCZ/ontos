@@ -1,7 +1,7 @@
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { moduleReleaseApiBaseUrl } from '@app/core-runtime/unit-service-fetch';
 import { NodeServices } from '@effect/platform-node';
-import { ByteSize, Clock, ConfigProvider, Console, Effect, FileSystem, Option, Result, Schema } from 'effect';
+import { Layer, ByteSize, Clock, ConfigProvider, Console, Effect, FileSystem, Option, Result, Schema } from 'effect';
 import { Command } from 'effect/cli';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
@@ -17,7 +17,7 @@ import {
 import { contentCommand } from './content.mts';
 import { cliOptions, proofHttp, reportFailure } from './guest-proof.mts';
 import type { JsonBody } from './http.mts';
-import { ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 const origin = 'https://ontos.web-revolution.cz';
 const tenantId = '3f3bacd0-8dc8-4228-820a-5b245f15c8c0';
@@ -280,13 +280,13 @@ const run = Effect.fn('ContentProofTest.run')(function* run(options: Scenario = 
     Effect.tapError(reportFailure),
     Effect.result,
     Effect.provideService(FileSystem.FileSystem, fs),
-    Effect.provide(proofHttp),
     Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
-    Effect.provide(ProofRecorderLive),
+    Effect.provideServiceEffect(ProofRecorder, proofRecorder),
     Effect.provideService(Console.Console, output),
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ HOME: '/offline' }))),
-    Effect.provide(SecureRandom.layerWebCrypto),
-    Effect.provide(NodeServices.layer),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({ HOME: '/offline' })),
+    Effect.provideContext(
+      yield* Layer.build(Layer.mergeAll(NodeServices.layer, proofHttp, SecureRandom.layerWebCrypto)),
+    ),
   );
   const printed = JSON.stringify([yield* output.logLines, yield* output.errorLines]);
   expect(printed).not.toContain(hidden);

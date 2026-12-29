@@ -25,7 +25,10 @@ import { GatewayModuleBindingSchema } from '../../api/auth/gateway-delegation-po
 type DatabaseFreeOperations = {
   readonly [Method in keyof GatewayNativeEvidence['Service']]: (
     ...input: Parameters<GatewayNativeEvidence['Service'][Method]>
-  ) => Effect.Effect<unknown, unknown>;
+  ) => Effect.Effect<
+    Effect.Success<ReturnType<GatewayNativeEvidence['Service'][Method]>>,
+    Effect.Error<ReturnType<GatewayNativeEvidence['Service'][Method]>>
+  >;
 };
 
 it.effect('selects only the dedicated original export workload and refuses unknown or mismatched route purposes', () =>

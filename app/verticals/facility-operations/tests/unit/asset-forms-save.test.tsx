@@ -58,9 +58,9 @@ const network = browserNetwork(
     OwnerActionApi,
     HttpApiBuilder.group(OwnerActionApi, 'applyCommandAction', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.suspend(() => {
-          received.push(Schema.decodeUnknownSync(OpsCommandSchema)(payload.command));
-          return Effect.succeed(created);
+        Effect.gen(function* recordCommand() {
+          received.push(yield* Schema.decodeUnknownEffect(OpsCommandSchema)(payload.command).pipe(Effect.orDie));
+          return created;
         }),
       ),
     ).pipe(Layer.provide(applyCommandActionSchemaErrorLive)),
@@ -170,6 +170,7 @@ const typedAndSaved = (
 describe('assets forms save once on Uložit', () => {
   it.live('a new asset card', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const runner = recordingRunner();
       const sent = yield* typedAndSaved(
@@ -183,11 +184,12 @@ describe('assets forms save once on Uložit', () => {
       );
       expect(Predicate.isTagged(sent, 'AssetCreate')).toBe(true);
       expect(sent).toMatchObject({ inventoryNumber: 'MJ-2026-001', name: 'Kotel' });
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a value change, an event, a disposal and a service visit', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const values = recordingRunner();
       const assetValueChange = yield* typedAndSaved(
@@ -230,11 +232,12 @@ describe('assets forms save once on Uložit', () => {
       );
       expect(Predicate.isTagged(assetServiceRecord, 'AssetServiceRecord')).toBe(true);
       expect(assetServiceRecord).toMatchObject({ kind: 'revision', title: 'Roční revize' });
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a depreciation plan, a plan entry and a template', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const plans = recordingRunner();
       const assetDepreciationPlanCreate = yield* typedAndSaved(
@@ -267,11 +270,12 @@ describe('assets forms save once on Uložit', () => {
       );
       expect(Predicate.isTagged(assetDepreciationTemplateCreate, 'AssetDepreciationTemplateCreate')).toBe(true);
       expect(assetDepreciationTemplateCreate).toMatchObject({ name: 'Klimatizace 5 let', years: 5 });
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('an inventory count and its follow-up', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const inventories = recordingRunner();
       const assetInventoryCreate = yield* typedAndSaved(
@@ -298,17 +302,18 @@ describe('assets forms save once on Uložit', () => {
       expect(followUps.sent).toEqual([
         expect.objectContaining({ _tag: 'AssetInventoryFollowUp', assetId: asset.id, inventoryId: 'inventory-1' }),
       ]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('an archive reason that opens filled in', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const runner = recordingRunner();
       yield* mountPanel(createElement(ArchiveForm, { asset, onSubmit: submitThrough(runner) }));
       yield* saveSent(runner, 1);
       expect(runner.sent).toEqual([expect.objectContaining({ _tag: 'AssetArchive', assetId: asset.id })]);
       expect(saved).toEqual(['saved']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

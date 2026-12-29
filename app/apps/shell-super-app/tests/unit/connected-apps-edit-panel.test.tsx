@@ -13,7 +13,7 @@ import { HttpApi, HttpApiGroup } from '@modern-js/bff-effect/effect-client';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { cleanup, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Effect, Fiber, Schema } from 'effect';
+import { Effect, Layer, Fiber, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import type { ComponentProps } from 'react';
 
@@ -147,6 +147,7 @@ const saveButton = (): HTMLElement => screen.getByRole('button', { name: labels.
 it.live('changing the access writes nothing until save, which writes once', () => {
   const bff = connectionBff();
   return Effect.gen(function* editThenSave() {
+    yield* Layer.build(bff.network);
     yield* renderPanel(callbacks().props);
     yield* click(screen.getByRole('radio', { name: writePolicyLabel.read_only }));
     yield* networkIdle;
@@ -156,12 +157,13 @@ it.live('changing the access writes nothing until save, which writes once', () =
     yield* networkIdle;
     expect(bff.requests).toHaveLength(1);
     expect(bff.requests[0]).toMatchObject({ grantId: 'g1', writePolicy: 'read_only' });
-  }).pipe(Effect.provide(bff.network));
+  });
 });
 
 it.live('leaving with unsaved changes asks first, and discarding sends nothing', () => {
   const bff = connectionBff();
   return Effect.gen(function* leaveAsks() {
+    yield* Layer.build(bff.network);
     const events = callbacks();
     yield* renderPanel(events.props);
     yield* click(screen.getByRole('radio', { name: writePolicyLabel.read_only }));
@@ -171,12 +173,13 @@ it.live('leaving with unsaved changes asks first, and discarding sends nothing',
     yield* networkIdle;
     expect(bff.requests).toHaveLength(0);
     expect(events.closed).toHaveLength(1);
-  }).pipe(Effect.provide(bff.network));
+  });
 });
 
 it.live('says so and closes when the connection was revoked elsewhere', () => {
   const bff = connectionBff(true);
   return Effect.gen(function* revokedElsewhere() {
+    yield* Layer.build(bff.network);
     const events = callbacks();
     yield* renderPanel(events.props);
     yield* click(screen.getByRole('radio', { name: writePolicyLabel.read_only }));
@@ -185,32 +188,35 @@ it.live('says so and closes when the connection was revoked elsewhere', () => {
     yield* networkIdle;
     expect(events.stale.length).toBeGreaterThan(0);
     expect(events.closed).toHaveLength(1);
-  }).pipe(Effect.provide(bff.network));
+  });
 });
 
 it.live('a route change with unsaved changes asks first, and discarding lets it go without saving', () => {
   const bff = connectionBff();
-  return Effect.gen(function* routeChangeAsks() {
-    const router = yield* renderPanel(callbacks().props);
-    // An unchanged panel permits a real route navigation without asking.
-    yield* Effect.promise(() => router.navigate({ search: { clean: 1 }, to: '/cs/profile' }));
-    yield* settle;
-    expect(router.state.location.href).toBe('/cs/profile?clean=1');
-    expect(screen.queryByRole('button', { name: labels.discard })).toBeNull();
-    yield* click(screen.getByRole('radio', { name: writePolicyLabel.read_only }));
-    const navigations: string[] = [];
-    const unsubscribe = router.history.subscribe(({ location }: { readonly location: { readonly href: string } }) => {
-      navigations.push(location.href);
-    });
-    yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
-    const navigation = yield* Effect.promise(() => router.navigate({ to: '/cs' })).pipe(Effect.forkScoped);
-    yield* waitUntil(() => screen.queryByRole('button', { name: labels.discard }) !== null);
-    expect(router.state.location.href).toBe('/cs/profile?clean=1');
-    yield* click(screen.getByRole('button', { name: labels.discard }));
-    yield* Fiber.join(navigation);
-    expect(router.state.location.pathname).toBe('/cs');
-    expect(navigations).toEqual(['/cs']);
-    yield* networkIdle;
-    expect(bff.requests).toHaveLength(0);
-  }).pipe(Effect.scoped, Effect.provide(bff.network));
+  return Effect.andThen(
+    Layer.build(bff.network),
+    Effect.gen(function* routeChangeAsks() {
+      const router = yield* renderPanel(callbacks().props);
+      // An unchanged panel permits a real route navigation without asking.
+      yield* Effect.promise(() => router.navigate({ search: { clean: 1 }, to: '/cs/profile' }));
+      yield* settle;
+      expect(router.state.location.href).toBe('/cs/profile?clean=1');
+      expect(screen.queryByRole('button', { name: labels.discard })).toBeNull();
+      yield* click(screen.getByRole('radio', { name: writePolicyLabel.read_only }));
+      const navigations: string[] = [];
+      const unsubscribe = router.history.subscribe(({ location }: { readonly location: { readonly href: string } }) => {
+        navigations.push(location.href);
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+      const navigation = yield* Effect.promise(() => router.navigate({ to: '/cs' })).pipe(Effect.forkScoped);
+      yield* waitUntil(() => screen.queryByRole('button', { name: labels.discard }) !== null);
+      expect(router.state.location.href).toBe('/cs/profile?clean=1');
+      yield* click(screen.getByRole('button', { name: labels.discard }));
+      yield* Fiber.join(navigation);
+      expect(router.state.location.pathname).toBe('/cs');
+      expect(navigations).toEqual(['/cs']);
+      yield* networkIdle;
+      expect(bff.requests).toHaveLength(0);
+    }).pipe(Effect.scoped),
+  );
 });

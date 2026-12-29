@@ -70,6 +70,7 @@ beforeEach(() => {
 describe('bulk order status commands', () => {
   it.live('counts mixed outcomes and advances the next revision only after confirmed writes', () =>
     Effect.gen(function* mixedOutcomes() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const conflict = yield* Schema.decodeEffect(ChangeOrderStatusActionConflictProblemSchema)({
         _tag: 'ChangeOrderStatusActionConflictProblem',
@@ -113,11 +114,12 @@ describe('bulk order status commands', () => {
       for (const key of keys) {
         expect(key.length).toBeGreaterThan(0);
       }
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('sends the cancellation reason with each status command', () =>
     Effect.gen(function* cancellationReason() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const commit = yield* Schema.decodeEffect(ApplyCommandResultSchema)({ entityIds: ['order-1'], revision: 11 });
       responses.push(Effect.succeed(commit));
@@ -141,16 +143,17 @@ describe('bulk order status commands', () => {
           expectedRevision: 10,
         },
       ]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('does not write or advance the revision for an empty selection', () =>
     Effect.gen(function* emptySelection() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const result = yield* changeOrderStatuses({ orders: [], revision: 10, status: 'CONFIRMED' });
       expect(result).toEqual({ changed: 0, failed: 0, revision: 10 });
       expect(commands).toHaveLength(0);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });
 
@@ -166,8 +169,9 @@ it('the first orders page the Shell prepares is the entry the page reads', () =>
 
 it.live('pending status proposals preserve their receipts without advancing revision or claiming changed orders', () =>
   Effect.gen(function* pendingBatch() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
-    const receipt = Schema.decodeUnknownSync(ActionProposalAcceptedSchema)({
+    const receipt = yield* Schema.decodeUnknownEffect(ActionProposalAcceptedSchema)({
       _tag: 'ActionProposalAccepted',
       expiresAt: '2026-11-10T12:00:00.000Z',
       proposalId: '60000000-0000-4000-8000-000000000001',
@@ -180,5 +184,5 @@ it.live('pending status proposals preserve their receipts without advancing revi
     });
     expect(result).toEqual({ changed: 0, failed: 0, proposals: [receipt, receipt], revision: 10 });
     expect(commands.map(({ payload }) => payload.expectedRevision)).toEqual([10, 10]);
-  }).pipe(Effect.provide(network)),
+  }),
 );

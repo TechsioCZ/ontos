@@ -105,7 +105,9 @@ const serving = Effect.gen(function* start() {
   }
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const port = servedPort();
-  const connection = Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontDeploymentProfileSchema))(PROFILE);
+  const connection = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontDeploymentProfileSchema))(
+    PROFILE,
+  );
   const owner = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
   const address = yield* Schema.decodeUnknownEffect(Schema.Struct({ port: Schema.Int }))(owner.address);
   const base = `http://localhost:${String(address.port)}`;
@@ -245,15 +247,15 @@ const serving = Effect.gen(function* start() {
 
 /** A token of the served deployment: it is derived from the client secret, which this test gave the server. */
 const issuedToken = Effect.gen(function* mint() {
-  return Redacted.value(yield* (yield* CsrfTokens).mint({ host: HOST }));
-}).pipe(
-  Effect.provide(
+  const services = yield* Layer.build(
     CsrfTokens.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(StorefrontDeployment, {
             credentials: { clientId: Redacted.make('served-test-client'), clientSecret: Redacted.make(SECRET) },
-            profile: Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontDeploymentProfileSchema))(PROFILE),
+            profile: yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontDeploymentProfileSchema))(
+              PROFILE,
+            ),
           }),
           SecureRandom.layerWebCrypto,
           Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
@@ -261,8 +263,9 @@ const issuedToken = Effect.gen(function* mint() {
         ),
       ),
     ),
-  ),
-);
+  );
+  return Redacted.value(yield* Context.get(services, CsrfTokens).mint({ host: HOST }));
+});
 
 /** The Market choice form as a browser submits it from the storefront's own page, or from another origin. */
 const submitChoice = (port: number, token: string, origin: string) =>
@@ -279,10 +282,10 @@ const submitChoice = (port: number, token: string, origin: string) =>
 
 const REVEALING = ['server', 'server-timing', 'x-modernjs-render', 'x-powered-by', 'x-processed-by'];
 
-it.effect(
-  'answers every kind of request of the real server through the guard, with the safe headers and nothing of the framework',
-  () =>
-    Effect.scoped(
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'answers every kind of request of the real server through the guard, with the safe headers and nothing of the framework',
+    () =>
       Effect.gen(function* realServer() {
         const { disable, enable, log, paths, port } = yield* serving;
         const page = yield* fetchOnce(port, '/cs/outage');
@@ -326,14 +329,12 @@ it.effect(
         expect((yield* fetchOnce(port, '/cs')).status).toBe(200);
         expect((yield* fetchOnce(port, '/cs/promo')).status).toBe(307);
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
-  { timeout: 120_000 },
-);
+    { timeout: 120_000 },
+  );
 
-it.effect(
-  'answers a method and a host the framework cannot read with the safe headers, and not with its own bare error',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'answers a method and a host the framework cannot read with the safe headers, and not with its own bare error',
+    () =>
       Effect.gen(function* unreadable() {
         const { log, port } = yield* serving;
         const answers = [
@@ -351,37 +352,35 @@ it.effect(
         }
         expect(log.join('')).not.toContain('TypeError');
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
-  { timeout: 120_000 },
-);
+    { timeout: 120_000 },
+  );
 
-// Live: the server dates a token against the real clock, so the test's own token is dated by it too.
-it.live(
-  'takes a visitor’s Market choice on the real server, and nothing from another origin',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* choice() {
-        const { port } = yield* serving;
-        const token = yield* issuedToken;
-        const forged = yield* submitChoice(port, token, 'https://evil.example');
-        expect(forged.status).toBe(403);
-        expect(forged.headers.getSetCookie()).toEqual([]);
-        const chosen = yield* submitChoice(port, token, `http://${HOST}`);
-        expect(chosen.status).toBe(303);
-        expect(chosen.headers.get('location')).toBe(`http://${HOST}/cs`);
-        expect(chosen.headers.getSetCookie().join('')).toContain('ontos-market=');
-        expect(chosen.headers.get('cache-control')).toBe('no-store');
-      }),
-    ).pipe(Effect.provide(NodeServices.layer)),
-  { timeout: 120_000 },
-);
+  // Live: the server dates a token against the real clock, so the test's own token is dated by it too.
+  it.layer(NodeServices.layer, { excludeTestServices: true })((live) => {
+    live.effect(
+      'takes a visitor’s Market choice on the real server, and nothing from another origin',
+      () =>
+        Effect.gen(function* choice() {
+          const { port } = yield* serving;
+          const token = yield* issuedToken;
+          const forged = yield* submitChoice(port, token, 'https://evil.example');
+          expect(forged.status).toBe(403);
+          expect(forged.headers.getSetCookie()).toEqual([]);
+          const chosen = yield* submitChoice(port, token, `http://${HOST}`);
+          expect(chosen.status).toBe(303);
+          expect(chosen.headers.get('location')).toBe(`http://${HOST}/cs`);
+          expect(chosen.headers.getSetCookie().join('')).toContain('ontos-market=');
+          expect(chosen.headers.get('cache-control')).toBe('no-store');
+        }),
+      { timeout: 120_000 },
+    );
+  });
 
-const MARKET_COOKIE = 'ontos-market=33333333-3333-4333-8333-333333333333:55555555-5555-4555-8555-555555555555';
+  const MARKET_COOKIE = 'ontos-market=33333333-3333-4333-8333-333333333333:55555555-5555-4555-8555-555555555555';
 
-it.effect(
-  'relays a Cart read and a first Guest addition through the real server, one request each, and keeps the Guest reference from the browser',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'relays a Cart read and a first Guest addition through the real server, one request each, and keeps the Guest reference from the browser',
+    () =>
       Effect.gen(function* cartRoutes() {
         const { cartCalls, log, port } = yield* serving;
         const base = `http://${HOST}:${String(port)}`;
@@ -456,6 +455,6 @@ it.effect(
         expect(log.join('')).not.toContain(GUEST_REFERENCE);
         expect(log.join('')).not.toContain(SECRET);
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
-  { timeout: 120_000 },
-);
+    { timeout: 120_000 },
+  );
+});

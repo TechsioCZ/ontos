@@ -13,7 +13,7 @@ import {
 } from '@app/shared-contracts/testing/http-double';
 import { symmyIntegrationApi } from '@app/symmy-integration/api';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { HttpRouter, HttpServerResponse } from 'effect/http';
 import { afterEach, expect, it } from 'effect-rstest';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
@@ -86,6 +86,7 @@ afterEach(unmountAll);
 
 it.live('lets read-only staff open Ceníky from an imported product and respects price-list denial', () =>
   Effect.gen(function* navigate() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     productDetailData.invalidate();
     yield* mountInRoute(<ProductDetailRoute context={context} />, {
@@ -99,5 +100,5 @@ it.live('lets read-only staff open Ceníky from an imported product and respects
     yield* networkIdle;
     expect(text()).toContain('Pouze ke čtení');
     expect(buttons('Uložit')).toHaveLength(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );

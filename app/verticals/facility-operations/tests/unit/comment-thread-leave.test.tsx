@@ -119,6 +119,7 @@ afterEach(unmountAll);
 
 it.live('Uložit in the question posts the same comment and leaves once it went through', () =>
   Effect.gen(function* saveAndLeave() {
+    yield* Layer.build(network);
     const panel = yield* openThread;
     yield* typeInto(composer, ' Prosím o kontrolu ');
     yield* panel.navigate('/cs/left');
@@ -135,11 +136,12 @@ it.live('Uložit in the question posts the same comment and leaves once it went 
       },
     ]);
     expect(panel.left).toEqual(['proceed']);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a composer holding only spaces does not block leaving', () =>
   Effect.gen(function* blank() {
+    yield* Layer.build(network);
     const panel = yield* openThread;
     yield* typeInto(composer, '   ');
     yield* panel.navigate('/cs/left');
@@ -148,11 +150,12 @@ it.live('a composer holding only spaces does not block leaving', () =>
     yield* networkIdle;
     expect(asked()).toBe(false);
     expect(panel.left).toEqual(['proceed']);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live("Zrušit in the edit of one's own comment asks once the wording changed; Zůstat keeps it", () =>
   Effect.gen(function* editCancel() {
+    yield* Layer.build(network);
     comments.push(mine);
     const panel = yield* openThread;
     yield* click(editLabel);
@@ -174,5 +177,5 @@ it.live("Zrušit in the edit of one's own comment asks once the wording changed;
     expect(document.body.querySelector(editor)).toBeNull();
     yield* networkIdle;
     expect(commands).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );

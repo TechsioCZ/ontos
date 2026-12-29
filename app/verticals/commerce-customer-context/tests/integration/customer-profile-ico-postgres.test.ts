@@ -372,10 +372,10 @@ const nativeFixture = Effect.fn('ProfileIcoTests.nativeFixture')(function* nativ
   };
 });
 
-it.live(
-  'enforces one Current independent profile IČO with atomic history, CAS, effect recovery and current Privacy',
-  () =>
-    Effect.scoped(
+it.layer(platform, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'enforces one Current independent profile IČO with atomic history, CAS, effect recovery and current Privacy',
+    () =>
       Effect.gen(function* profileIcoNative() {
         const test = yield* nativeFixture();
         const p1 = yield* test.profile();
@@ -557,14 +557,12 @@ it.live(
         )(grantRows);
         expect(grants.rows[0]).toEqual({ helper: false, raw: false });
       }),
-    ).pipe(Effect.provide(platform)),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
 
-it.live(
-  'stages only exact unambiguous legacy evidence, fences cutover, and never fans out across Selling Legal Entities',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'stages only exact unambiguous legacy evidence, fences cutover, and never fans out across Selling Legal Entities',
+    () =>
       Effect.gen(function* icoMigrationNative() {
         const test = yield* nativeFixture();
         const p1 = yield* test.profile();
@@ -792,15 +790,13 @@ it.live(
         expect(migrationEvidence.rows[0]?.authority_reads).toBe(migrationEvidence.rows[0]?.invocations);
         expect(migrationEvidence.rows[0]?.metadata_only).toBe(true);
       }),
-    ).pipe(Effect.provide(platform)),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
 
-/** INTERNAL_OWNER_CONTRACT: genuine Commerce/Core migration, explicit full-person and safe-ORG ports. */
-it.live(
-  'keeps full personal migration authority while importing a bounded organization record in the same complete fenced plan',
-  () =>
-    Effect.scoped(
+  /** INTERNAL_OWNER_CONTRACT: genuine Commerce/Core migration, explicit full-person and safe-ORG ports. */
+  suite.effect(
+    'keeps full personal migration authority while importing a bounded organization record in the same complete fenced plan',
+    () =>
       Effect.gen(function* mixedAuthorityMigration() {
         const test = yield* nativeFixture();
         const personal = yield* test.profile();
@@ -919,6 +915,6 @@ it.live(
         test.setPersonalProfileDenied(true);
         expect(yield* Effect.flip(test.report(planId))).toMatchObject({ code: 'read_handler_unavailable' });
       }),
-    ).pipe(Effect.provide(platform)),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
+});

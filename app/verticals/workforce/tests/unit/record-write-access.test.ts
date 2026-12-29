@@ -7,11 +7,11 @@ import { applyCommandAction } from '../../src/actions/apply-command.action.ts';
 import { workforceRegistration } from '../../vertical.registration.ts';
 import { updateEmployeeAction } from '../../src/actions/update-employee.action.ts';
 import { recordsRead } from '../../src/api/records.read.ts';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 
 /** One scoped owner run; its saves write staff entries nowhere (this suite proves access, not search). */
 const scopedOwnerRun = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Failure, Requirements>) =>
-  Effect.scoped(effect).pipe(Effect.provide(UnrecordedStaffWritersLive));
+  Effect.scoped(effect).pipe(Effect.provideContext(unrecordedStaffContext));
 
 const tenantId = '10000000-0000-4000-8000-000000000001';
 const principalId = '20000000-0000-4000-8000-000000000001';
@@ -51,7 +51,7 @@ for (const { command, registration } of cases) {
   it.effect(`${registration.descriptor.actionKey} authorizes exactly its command record in the trusted scope`, () =>
     scopedOwnerRun(
       Effect.gen(function* test() {
-        const payload = Schema.decodeSync(WorkforceCommandPayloadSchema)({ command, expectedRevision: 1 });
+        const payload = yield* Schema.decodeEffect(WorkforceCommandPayloadSchema)({ command, expectedRevision: 1 });
         const granted = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'ALLOWED' } });
         const denied = makeTestBoundAccessGate({ defaultAnswer: { outcome: 'DENIED' } });
         const checkedCarriers = new Set<string>();
@@ -88,7 +88,7 @@ for (const { command, registration } of cases) {
           ],
         });
         const request = {
-          payload: Schema.encodeSync(WorkforceCommandPayloadSchema)(payload),
+          payload: yield* Schema.encodeEffect(WorkforceCommandPayloadSchema)(payload),
           principal,
           registration,
           transport: { correlationId: 'record-write', idempotencyKey: registration.descriptor.actionKey },
@@ -100,7 +100,7 @@ for (const { command, registration } of cases) {
         );
         expect(writes).toBe(1);
         expect(harness.snapshot().committed).toHaveLength(1);
-        const encoded = Schema.encodeSync(WorkforceCommandPayloadSchema)(payload);
+        const encoded = yield* Schema.encodeEffect(WorkforceCommandPayloadSchema)(payload);
         const other = { ...encoded, command: { ...command, id: otherId } };
         const failure = yield* harness.runtime
           .runAction({

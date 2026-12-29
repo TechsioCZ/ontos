@@ -1,4 +1,4 @@
-import { Effect, Redacted, Schema } from 'effect';
+import { Context, Layer, Effect, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { INVITATION_PROOF_SEAL_KEY } from '../../src/integrations/invitation-proof-sealer.ts';
@@ -50,7 +50,9 @@ const expectUnavailable = (failure: CounterpartyAccessUnavailable) => {
 };
 
 const sealerFor = (secret?: string) =>
-  CounterpartyInvitationProofSealer.pipe(Effect.provide(invitationProofSealerLayer(secret)));
+  Effect.scoped(
+    Layer.build(invitationProofSealerLayer(secret)).pipe(Effect.map(Context.get(CounterpartyInvitationProofSealer))),
+  );
 
 it.effect('seals a proof that holds no part of it and opens it again as exactly its binding', () =>
   Effect.gen(function* roundTrip() {
@@ -102,8 +104,8 @@ it.effect('seals and opens nothing without a usable deployment secret', () =>
       unusable,
       (settings) =>
         Effect.gen(function* refuse() {
-          const sealer = yield* CounterpartyInvitationProofSealer.pipe(
-            Effect.provide(invitationProofSealerLayerFor(settings)),
+          const sealer = yield* Layer.build(invitationProofSealerLayerFor(settings)).pipe(
+            Effect.map(Context.get(CounterpartyInvitationProofSealer)),
           );
           expectUnavailable(yield* Effect.flip(sealer.seal(binding, rawProof)));
           expectUnavailable(yield* Effect.flip(sealer.open(binding, sealed)));

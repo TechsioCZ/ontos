@@ -45,32 +45,38 @@ const composed = {
 };
 
 const appRoot = new URL('../../../../', import.meta.url).pathname;
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
+
 const { apiPrefix } = shellAuthenticationApiContract;
 /** The Cart's diagnostics Read as the Tenant's staff member, through the Shell; the raw answer, whatever its status. */
 const operatorRead = (staff: OwnerActionStaff, body: typeof Schema.JsonObject.Type, read = 'cart-diagnostics') =>
-  Effect.promise(async () => {
-    const context = await fetch(`${staff.shellOrigin}${apiPrefix}/auth/api-key/gateway-context`, {
-      body: JSON.stringify({ audience: cart, compositionRevision: staff.compositionRevision }),
-      headers: { 'content-type': 'application/json', 'x-api-key': staff.secret },
-      method: 'POST',
-    });
-    const text = await context.text();
+  Effect.gen(function* readDiagnostics() {
+    const context = yield* Effect.promise(() =>
+      fetch(`${staff.shellOrigin}${apiPrefix}/auth/api-key/gateway-context`, {
+        body: JSON.stringify({ audience: cart, compositionRevision: staff.compositionRevision }),
+        headers: { 'content-type': 'application/json', 'x-api-key': staff.secret },
+        method: 'POST',
+      }),
+    );
+    const text = yield* Effect.promise(() => context.text());
     if (context.status !== 200) {
       return { status: context.status, text };
     }
-    const { apiBaseUrl, token } = Schema.decodeUnknownSync(Schema.fromJsonString(GatewayContextResponseSchema))(text);
-    const answer = await fetch(`${staff.shellOrigin}${apiBaseUrl}/reads/${read}`, {
-      body: JSON.stringify(body),
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/json',
-        'x-correlation-id': 'operator-read',
-        'x-ontos-composition-revision': staff.compositionRevision,
-      },
-      method: 'POST',
-    });
-    return { status: answer.status, text: `${await answer.text()} [${apiBaseUrl}]` };
+    const { apiBaseUrl, token } = yield* Schema.decodeUnknownEffect(
+      Schema.fromJsonString(GatewayContextResponseSchema),
+    )(text);
+    const answer = yield* Effect.promise(() =>
+      fetch(`${staff.shellOrigin}${apiBaseUrl}/reads/${read}`, {
+        body: JSON.stringify(body),
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          'x-correlation-id': 'operator-read',
+          'x-ontos-composition-revision': staff.compositionRevision,
+        },
+        method: 'POST',
+      }),
+    );
+    return { status: answer.status, text: `${yield* Effect.promise(() => answer.text())} [${apiBaseUrl}]` };
   });
 
 const operatorProof = withAccessAdminCase((accessCase: AccessAdminCase) =>
@@ -134,19 +140,19 @@ const operatorProof = withAccessAdminCase((accessCase: AccessAdminCase) =>
           2,
         ),
       );
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'the operator read of the Cart diagnostics',
-  (suite) => {
-    describe('diagnostics', () => {
-      suite.effect(
-        'is refused without the diagnostics right and tells the staff member nothing of a recorded Guest visit',
-        () => operatorProof,
-        1_800_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('the operator read of the Cart diagnostics', (suite) => {
+  describe('diagnostics', () => {
+    suite.effect(
+      'is refused without the diagnostics right and tells the staff member nothing of a recorded Guest visit',
+      () => operatorProof,
+      1_800_000,
+    );
+  });
+});

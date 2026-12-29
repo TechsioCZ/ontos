@@ -20,7 +20,7 @@ import {
   requestOperation,
   RESPONSE_BYTES,
 } from '../src/index.ts';
-import type { BodyReadFailure, Operation, OperationError } from '../src/index.ts';
+import type { Operation } from '../src/index.ts';
 
 const operationFixture = (options: Parameters<typeof createOperation>[0] = {}) =>
   Effect.acquireRelease(createOperation(options), (operation) => Effect.sync(operation.dispose));
@@ -589,10 +589,10 @@ for (const read of [readBytes, readJson]) {
         },
         { highWaterMark: 0 },
       );
-      const program: Effect.Effect<unknown, BodyReadFailure | OperationError | Schema.SchemaError> = read(
-        { body },
-        { maxBytes: 100, operation },
-      );
+      const program: Effect.Effect<
+        Effect.Success<ReturnType<typeof read>>,
+        Effect.Error<ReturnType<typeof read>>
+      > = read({ body }, { maxBytes: 100, operation });
       expect(yield* Effect.flip(program)).toMatchObject({ kind: 'cancelled' });
       expect(cancelled).toBe(true);
       expect(pulls).toBe(0);

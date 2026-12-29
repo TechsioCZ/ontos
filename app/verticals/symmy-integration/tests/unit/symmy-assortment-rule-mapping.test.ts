@@ -74,7 +74,10 @@ it.effect('keeps the stable rule code across retries without merging different i
     const fact = yield* decodeSymmyAssortmentRuleSource(source);
     const baseline = yield* mapSymmyAssortmentRule(route, fact);
     const retry = yield* mapSymmyAssortmentRule(route, fact);
-    const otherIssuer = Schema.decodeUnknownSync(SymmyRouteContextSchema)({ ...route, issuerId: 'other-producer' });
+    const otherIssuer = yield* Schema.decodeUnknownEffect(SymmyRouteContextSchema)({
+      ...route,
+      issuerId: 'other-producer',
+    });
     const isolated = yield* mapSymmyAssortmentRule(otherIssuer, fact);
     expect(retry.payload.rule).toEqual(baseline.payload.rule);
     expect(isolated.payload.rule.stableCode).not.toBe(baseline.payload.rule.stableCode);
@@ -83,7 +86,7 @@ it.effect('keeps the stable rule code across retries without merging different i
 
 it.effect('rejects missing authority, cross-tenant references and incomplete commercial scope', () =>
   Effect.gen(function* deniedRuleMapping() {
-    const denied = Schema.decodeUnknownSync(SymmyRouteContextSchema)({
+    const denied = yield* Schema.decodeUnknownEffect(SymmyRouteContextSchema)({
       ...route,
       allowedOwnerOperations: [
         { ...route.allowedOwnerOperations[0], entrypointKey: 'commerce.assortment.create-rule' },

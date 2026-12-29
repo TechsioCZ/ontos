@@ -221,14 +221,14 @@ describe('Catalog-to-Stock Binding Actions', () => {
       () =>
         Effect.gen(function* propagateCorrection() {
           yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-09-25T10:05:00.000Z')));
-          const correctedItem = Schema.decodeUnknownSync(StockItemSchema)({
+          const correctedItem = yield* Schema.decodeUnknownEffect(StockItemSchema)({
             ...stockItem,
             stockItemRef: {
               ...stockItem.stockItemRef,
               resourceId: '67666666-6666-4666-8666-666666666666',
             },
           });
-          const correction = Schema.decodeUnknownSync(CorrectCatalogToStockBindingPayloadSchema)({
+          const correction = yield* Schema.decodeUnknownEffect(CorrectCatalogToStockBindingPayloadSchema)({
             ...correctPayload,
             candidate: useReplacementIntent
               ? {
@@ -241,7 +241,7 @@ describe('Catalog-to-Stock Binding Actions', () => {
                 }
               : { ...correctPayload.candidate, stockItem: correctedItem },
           });
-          let stored = Schema.decodeUnknownSync(correctCatalogToStockBindingAction.descriptor.resultSchema)({
+          let stored = yield* Schema.decodeUnknownEffect(correctCatalogToStockBindingAction.descriptor.resultSchema)({
             bindingRef,
             catalogSelection: selection,
             effectiveFrom: '2026-09-24T10:00:00.000Z',
@@ -334,7 +334,9 @@ describe('Catalog-to-Stock Binding Actions', () => {
           expect(result.revision).toBe(2);
           // Core saves this result as its JSON form for a same-key retry and decodes it back.
           const replyCodec = Schema.toCodecJson(correctCatalogToStockBindingAction.descriptor.resultSchema);
-          expect(Schema.decodeUnknownSync(replyCodec)(Schema.encodeUnknownSync(replyCodec)(result))).toEqual(result);
+          expect(
+            yield* Schema.decodeUnknownEffect(replyCodec)(yield* Schema.encodeUnknownEffect(replyCodec)(result)),
+          ).toEqual(result);
           if (useReplacementIntent) {
             expect(events.auditEvidence).toMatchObject({
               replacedStockItemRef: stockItem.stockItemRef,

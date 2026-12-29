@@ -1,6 +1,6 @@
 import { getBrandId } from "@/brand/market-policy";
 import { inChannel, requestChannel } from "./channel";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 import { StorefrontCatalogQuerySchema } from "@app/merchandise-storefront-contracts/storefront-records";
 import { storefrontRuntime } from "./runtime";
 import { createOperation } from "@ontos/storefront-runtime";
@@ -97,11 +97,10 @@ const catalogWork = async <A>(
     pageRenders.add(operation);
   }
   try {
-    return await storefrontRuntime.runPromise(
-      operation.run(
-        Effect.tryPromise({ catch: (cause) => cause, try: async () => await work(operation) }),
-      ),
+    const result = await storefrontRuntime.runPromise(
+      operation.run(Effect.tryPromise(async () => await work(operation)).pipe(Effect.result)),
     );
+    return Result.getOrThrowWith(result, (failure) => failure.cause);
   } finally {
     if (operation !== base) {
       operation.dispose();

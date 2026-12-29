@@ -324,17 +324,24 @@ await test('CLI/env take only explicit public identities, support flag overrides
         SYMMY_STOREFRONT_SKU: input.sku,
         SYMMY_STOREFRONT_TIMEOUT_MS: '1000',
       };
-      const parserLayer = ConfigProvider.layer(ConfigProvider.fromUnknown(env));
-      assert.deepEqual(yield* readSymmyStorefrontProofInput([]).pipe(Effect.provide(parserLayer)), input);
-      const override = yield* readSymmyStorefrontProofInput(['--sku', 'OVERRIDE']).pipe(Effect.provide(parserLayer));
+      const provider = ConfigProvider.fromUnknown(env);
+      assert.deepEqual(
+        yield* readSymmyStorefrontProofInput([]).pipe(Effect.provideService(ConfigProvider.ConfigProvider, provider)),
+        input,
+      );
+      const override = yield* readSymmyStorefrontProofInput(['--sku', 'OVERRIDE']).pipe(
+        Effect.provideService(ConfigProvider.ConfigProvider, provider),
+      );
       assert.equal(override.sku, 'OVERRIDE');
       const missingInput = yield* readSymmyStorefrontProofInput([]).pipe(
-        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
         Effect.flip,
       );
       assert.ok(Schema.is(Schema.instanceOf(SymmyStorefrontProofFailure))(missingInput));
       const unknownFlag = yield* Effect.exit(
-        readSymmyStorefrontProofInput(['--api-key', 'not-accepted']).pipe(Effect.provide(parserLayer)),
+        readSymmyStorefrontProofInput(['--api-key', 'not-accepted']).pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, provider),
+        ),
       );
       assert.ok(Exit.isFailure(unknownFlag));
     }),

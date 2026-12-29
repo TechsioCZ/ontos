@@ -73,10 +73,9 @@ const fixture = Effect.gen(function* workerDigestFixture() {
   const digest = (runtime = RUNTIME) => outboxBuildDigest(root, path.join(root, runtime), path.join(root, TABLE));
   return { digest, fs, root, write };
 });
-const run = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer));
 
-it.effect('keeps a host whose inputs, owners and bytes are unchanged, despite an unserved hosted owner', () =>
-  run(
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('keeps a host whose inputs, owners and bytes are unchanged, despite an unserved hosted owner', () =>
     Effect.gen(function* unchangedHost() {
       const context = yield* fixture;
       const before = yield* context.digest();
@@ -88,8 +87,8 @@ it.effect('keeps a host whose inputs, owners and bytes are unchanged, despite an
       yield* context.fs.copy(path.join(context.root, RUNTIME), path.join(context.root, 'cache'));
       expect(yield* context.digest('cache')).toBe(before);
     }),
-  ),
-);
+  );
+});
 
 const changes: readonly { readonly change: string; readonly content: string; readonly file: string }[] = [
   { change: "a hosted owner's build marker", content: markerOf(HOSTED, 'rebuilt-crm'), file: markerPath(HOSTED) },
@@ -110,9 +109,9 @@ const changes: readonly { readonly change: string; readonly content: string; rea
   { change: 'the built worker bytes', content: 'altered worker', file: WORKER },
   { change: 'a native addon', content: 'other addon', file: `${RUNTIME}/node_modules/native/addon.node` },
 ];
-for (const { change, content, file } of changes) {
-  it.effect(`rebuilds the host when ${change} changes`, () =>
-    run(
+it.layer(NodeServices.layer)((suite) => {
+  for (const { change, content, file } of changes) {
+    suite.effect(`rebuilds the host when ${change} changes`, () =>
       Effect.gen(function* changedHostInput() {
         const context = yield* fixture;
         const before = yield* context.digest();
@@ -121,12 +120,10 @@ for (const { change, content, file } of changes) {
         const after = yield* Effect.exit(context.digest());
         expect(Exit.isSuccess(after) && after.value === before).toBe(false);
       }),
-    ),
-  );
-}
+    );
+  }
 
-it.effect('rebuilds the host when a served hosted owner is added or the generated owner list changes', () =>
-  run(
+  suite.effect('rebuilds the host when a served hosted owner is added or the generated owner list changes', () =>
     Effect.gen(function* changedOwners() {
       const context = yield* fixture;
       // Serving payment makes it a hosted owner the artifact does not record.
@@ -147,29 +144,25 @@ it.effect('rebuilds the host when a served hosted owner is added or the generate
       yield* third.write(ENTRY, hostEntry([SHELL, HOSTED]));
       expect(yield* third.digest()).not.toBe(before);
     }),
-  ),
-);
+  );
 
-it.effect('rebuilds the host when a served hosted owner is removed', () =>
-  run(
+  suite.effect('rebuilds the host when a served hosted owner is removed', () =>
     Effect.gen(function* removedOwner() {
       const context = yield* fixture;
       yield* context.write(INTENT, JSON.stringify({ modules: [{ appId: WORKERLESS }] }));
       expect(Exit.isFailure(yield* Effect.exit(context.digest()))).toBe(true);
     }),
-  ),
-);
+  );
 
-for (const doubt of [
-  'missing closure',
-  'changed identity',
-  'missing owner digest',
-  'missing served unit marker',
-  'unknown virtual input',
-  'half-written cache',
-]) {
-  it.effect(`fails closed on ${doubt}`, () =>
-    run(
+  for (const doubt of [
+    'missing closure',
+    'changed identity',
+    'missing owner digest',
+    'missing served unit marker',
+    'unknown virtual input',
+    'half-written cache',
+  ]) {
+    suite.effect(`fails closed on ${doubt}`, () =>
       Effect.gen(function* incompleteWorkerProof() {
         const context = yield* fixture;
         const remove = (file: string) => context.fs.remove(path.join(context.root, file), { recursive: true });
@@ -199,12 +192,10 @@ for (const doubt of [
         }
         expect(Exit.isFailure(yield* Effect.exit(context.digest()))).toBe(true);
       }),
-    ),
-  );
-}
+    );
+  }
 
-it.effect('never matches a cache copy that misses part of the runtime', () =>
-  run(
+  suite.effect('never matches a cache copy that misses part of the runtime', () =>
     Effect.gen(function* partialCache() {
       const context = yield* fixture;
       const built = yield* context.digest();
@@ -212,5 +203,5 @@ it.effect('never matches a cache copy that misses part of the runtime', () =>
       yield* context.fs.remove(path.join(context.root, 'cache/node_modules'), { recursive: true });
       expect(yield* context.digest('cache')).not.toBe(built);
     }),
-  ),
-);
+  );
+});

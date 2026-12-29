@@ -17,7 +17,10 @@ import { createElement } from 'react';
 import { OpsCommandSchema } from '../../shared/agendas.ts';
 import { PurchasingStateSchema, SalesQuoteSchema, emptyPurchasingState } from '../../shared/domain/purchasing.ts';
 import type { PurchasingState, SalesQuote } from '../../shared/domain/purchasing.ts';
-import { applyCommandActionSchemaErrorLive } from '../../api/apply-command-action-problems.ts';
+import {
+  applyCommandActionProblem,
+  applyCommandActionSchemaErrorLive,
+} from '../../api/apply-command-action-problems.ts';
 import {
   ApplyCommandActionApi,
   ApplyCommandActionConflictProblemSchema,
@@ -111,6 +114,14 @@ const customers = Schema.decodeUnknownSync(CustomerListResponseSchema)({
 });
 const OwnerActionApi = ApplyCommandActionApi.prefix('/facility-operations-api');
 const PartyApi = CustomerListApi.prefix('/party-registry-api');
+const conflict = Schema.decodeUnknownSync(ApplyCommandActionConflictProblemSchema)({
+  _tag: 'ApplyCommandActionConflictProblem',
+  code: 'facility_operations_revision_conflict',
+  detail: 'The quote changed after the draft was opened.',
+  status: 409,
+  title: 'Revision conflict',
+  type: 'https://ontos.test/problems/revision-conflict',
+});
 const networkFor = (agenda: FakeAgenda) =>
   browserNetwork(
     shellGatewayIssuer({
@@ -128,19 +139,12 @@ const networkFor = (agenda: FakeAgenda) =>
       HttpApiBuilder.group(OwnerActionApi, 'applyCommandAction', (group) =>
         group.handle('execute', ({ payload }) =>
           Effect.gen(function* apply() {
-            const command = yield* Schema.decodeUnknownEffect(OpsCommandSchema)(payload.command).pipe(Effect.orDie);
+            const command = yield* Schema.decodeUnknownEffect(OpsCommandSchema)(payload.command).pipe(
+              Effect.mapError(applyCommandActionProblem.invalid),
+            );
             agenda.applied.push({ command, expectedRevision: payload.expectedRevision });
             if (payload.expectedRevision < agenda.recordRevision) {
-              return yield* Effect.fail(
-                Schema.decodeUnknownSync(ApplyCommandActionConflictProblemSchema)({
-                  _tag: 'ApplyCommandActionConflictProblem',
-                  code: 'facility_operations_revision_conflict',
-                  detail: 'The quote changed after the draft was opened.',
-                  status: 409,
-                  title: 'Revision conflict',
-                  type: 'https://ontos.test/problems/revision-conflict',
-                }),
-              );
+              return yield* Effect.fail(conflict);
             }
             agenda.revision += 1;
             agenda.recordRevision = agenda.revision;
@@ -173,6 +177,7 @@ describe('sales quote edit save against the revision of its draft', () => {
       yield* pinTestDocument;
       const agenda = agendaAt(3);
       yield* Effect.gen(function* mountedScenario() {
+        yield* Layer.build(networkFor(agenda));
         const panel = yield* mountPanel(opened, 3);
         yield* typeInto(note, 'Servis do pátku');
         changeElsewhere(agenda);
@@ -187,7 +192,7 @@ describe('sales quote edit save against the revision of its draft', () => {
         yield* save(agenda, 2);
         expect(sentRevisions(agenda)).toEqual([3, 4]);
         expect(bodyText()).toContain(labels.saved);
-      }).pipe(Effect.provide(networkFor(agenda)));
+      }).pipe(Effect.scoped);
     }),
   );
 
@@ -196,6 +201,7 @@ describe('sales quote edit save against the revision of its draft', () => {
       yield* pinTestDocument;
       const agenda = agendaAt(3);
       yield* Effect.gen(function* mountedScenario() {
+        yield* Layer.build(networkFor(agenda));
         const panel = yield* mountPanel(opened, 3);
         changeElsewhere(agenda);
         yield* panel.rerender(panelOf(theirs, 4));
@@ -204,7 +210,7 @@ describe('sales quote edit save against the revision of its draft', () => {
         yield* save(agenda, 1);
         expect(sentRevisions(agenda)).toEqual([4]);
         expect(bodyText()).toContain(labels.saved);
-      }).pipe(Effect.provide(networkFor(agenda)));
+      }).pipe(Effect.scoped);
     }),
   );
 
@@ -213,6 +219,7 @@ describe('sales quote edit save against the revision of its draft', () => {
       yield* pinTestDocument;
       const agenda = agendaAt(3);
       yield* Effect.gen(function* mountedScenario() {
+        yield* Layer.build(networkFor(agenda));
         const panel = yield* mountPanel(opened, 3);
         yield* typeInto(note, 'Servis do pátku');
         yield* save(agenda, 1);
@@ -222,7 +229,7 @@ describe('sales quote edit save against the revision of its draft', () => {
         yield* save(agenda, 2);
         expect(sentRevisions(agenda)).toEqual([3, 4]);
         expect(bodyText()).toContain(labels.saved);
-      }).pipe(Effect.provide(networkFor(agenda)));
+      }).pipe(Effect.scoped);
     }),
   );
 });

@@ -15,11 +15,10 @@ import { makeIsolatedNativeDatabaseFixture } from '@app/core-runtime/testing/iso
 import { grantTestTenantRoleAccess, liveFixtureSpiceDb } from '@app/core-runtime/testing/tenant-access';
 import { makeApiKeyGatewayNativeFixture } from '@app/shell-super-app/testing/api-key-gateway-native';
 import { SymmyRouteSettingsSchema } from '@app/symmy-integration/actions/manage-symmy-routes';
-import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
+
 import { PgClient } from '@effect/sql-pg';
-import { Clock, Config, Duration, Effect, Layer, Redacted, Schema } from 'effect';
-import { FetchHttpClient, HttpBody, HttpClient } from 'effect/http';
-import { Reactivity } from 'effect/reactivity';
+import { Clock, Config, Duration, Effect, Redacted, Schema } from 'effect';
+import { HttpBody, HttpClient } from 'effect/http';
 
 import {
   SymmyFixtureAdmissionSchema,
@@ -48,13 +47,6 @@ const catalogImport = 'commerce.catalog.symmy-product-import';
 const catalogRead = 'commerce.catalog.symmy-product-read';
 const variantSkuWorkload = 'commerce.catalog.symmy-variant-sku';
 const unavailable = (message: string) => new SymmyC14ProductFixtureUnavailable({ message });
-
-export const symmyProductImportServices = NodeChildProcessSpawner.layer.pipe(
-  Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
-  Layer.provideMerge(Reactivity.layer),
-  Layer.provideMerge(FetchHttpClient.layer),
-);
 
 const seedProviderHuman = Effect.fn('SymmyProductImport.seedProviderHuman')(function* seedProviderHuman(
   admin: PgClient.PgClient,
@@ -316,12 +308,12 @@ export const runSymmyProductImportBenchmark = Effect.fn('SymmyProductImport.benc
       routeSettings,
     );
     const lifecyclePolicy = { policyId: 'AKROS_PRODUCT_BENCH_RETENTION', revision: 'v1' };
-    const json = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
+    const json = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
     yield* admin`insert into symmy_integration.job_routes
         (route_id,tenant_id,principal_id,legal_entity_id,active,fixture_ids,fixture_plan,mapping_version,route_key,route_revision,lifecycle_policy)
       values(${routeId},${tenantId},${integration.principalId},${legalEntityId},true,array['INTERNAL_C14'],
         ${admin.json(routeConfiguration)}::jsonb,'v1','productsBatch','v1',
-        ${json(lifecyclePolicy)}::jsonb)`;
+        ${yield* json(lifecyclePolicy)}::jsonb)`;
     yield* recordSymmyRetentionPolicies(admin, [
       {
         ...lifecyclePolicy,

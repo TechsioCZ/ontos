@@ -1,7 +1,7 @@
 import { pinDocumentCompositionRevision } from '@app/shared-contracts';
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 
 import {
@@ -438,6 +438,7 @@ it.live.each(disabledMediaCases)(
   ({ reason }) => {
     const bff = mediaBff();
     return Effect.gen(function* refusesADisabledAttachSeam() {
+      yield* Layer.build(bff.browser);
       const user = userEvent.setup();
       const runs = yield* renderResourcePage(readyModel(resourceFixture({ media: { enabled: false, reason } })));
 
@@ -451,7 +452,7 @@ it.live.each(disabledMediaCases)(
       expect(runs).not.toHaveBeenCalled();
       expect(attachments(bff)).toEqual([]);
       expect(endpoints()).toEqual(['currentSession']);
-    }).pipe(Effect.provide(bff.browser));
+    });
   },
 );
 
@@ -462,6 +463,7 @@ it.live(
       const gate = yield* Deferred.make<MediaAttachmentResponse>();
       const bff = mediaBff(() => Deferred.await(gate));
       yield* Effect.gen(function* doubleClick() {
+        yield* Layer.build(bff.browser);
         const runs = yield* renderResourcePage(readyModel());
 
         act(() => {
@@ -478,7 +480,7 @@ it.live(
         yield* Deferred.succeed(gate, attachedResponse);
         yield* pageEffectsSettled(runs);
         expect(attachments(bff)).toHaveLength(1);
-      }).pipe(Effect.provide(bff.browser));
+      }).pipe(Effect.scoped);
     }),
 );
 
@@ -487,6 +489,7 @@ it.live('holds the attach seam disabled for the whole in-flight attachment', () 
     const gate = yield* Deferred.make<MediaAttachmentResponse>();
     const bff = mediaBff(() => Deferred.await(gate));
     yield* Effect.gen(function* inFlight() {
+      yield* Layer.build(bff.browser);
       const user = userEvent.setup();
       const runs = yield* renderResourcePage(readyModel());
 
@@ -506,13 +509,14 @@ it.live('holds the attach seam disabled for the whole in-flight attachment', () 
       );
       expect(attachButton().hasAttribute('disabled')).toBe(false);
       expect(attachments(bff)).toHaveLength(1);
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
   }),
 );
 
 it.live('attaches media for the loaded resource reference and reports success once', () => {
   const bff = mediaBff();
   return Effect.gen(function* attachesMediaForTheLoadedResource() {
+    yield* Layer.build(bff.browser);
     const user = userEvent.setup();
     const model = readyModel();
     const runs = yield* renderResourcePage(model);
@@ -531,12 +535,13 @@ it.live('attaches media for the loaded resource reference and reports success on
     ]);
 
     expect(attachButton().hasAttribute('disabled')).toBe(false);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('settles a typed attachment failure into its own status without a defect', () => {
   const bff = mediaBff(() => Effect.fail(forbiddenProblem));
   return Effect.gen(function* settlesATypedAttachmentFailure() {
+    yield* Layer.build(bff.browser);
     const user = userEvent.setup();
     const runs = yield* renderResourcePage(readyModel());
 
@@ -547,12 +552,13 @@ it.live('settles a typed attachment failure into its own status without a defect
     );
 
     expect(attachButton().hasAttribute('disabled')).toBe(false);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('removes the media seam when attachment admission requires a fresh document', () => {
   const bff = mediaBff(() => Effect.fail(reloadRequiredProblem));
   return Effect.gen(function* staleAttachmentRequiresANewDocument() {
+    yield* Layer.build(bff.browser);
     const user = userEvent.setup();
     const runs = yield* renderResourcePage(readyModel());
 
@@ -568,7 +574,7 @@ it.live('removes the media seam when attachment admission requires a fresh docum
     expect(screen.queryByRole('button', namedControl('[aria-labelledby="resource-media"] button'))).toBeNull();
 
     expect(attachments(bff)).toHaveLength(1);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('retries after a failure and replaces the failure status with success', () => {
@@ -580,6 +586,7 @@ it.live('retries after a failure and replaces the failure status with success', 
     }),
   );
   return Effect.gen(function* retriesAfterAFailure() {
+    yield* Layer.build(bff.browser);
     const user = userEvent.setup();
     const runs = yield* renderResourcePage(readyModel());
 
@@ -597,5 +604,5 @@ it.live('retries after a failure and replaces the failure status with success', 
 
     expect(attachments(bff)).toHaveLength(2);
     expect(runs).toHaveBeenCalledTimes(2);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });

@@ -1202,7 +1202,7 @@ const runOwnedPolicyAcceptance = Effect.fn('QuantityProfileAdmissionTests.ownedP
         scope: { kind: 'SELLER', sellingLegalEntityId: emptyLegalEntityId },
         value: { currencyCode: 'CZK', kind: 'DEFAULT_CURRENCY' },
       };
-      const payload = Schema.decodeUnknownSync(PurchaseCurrencyPolicyAdministrationPayloadSchema)(
+      const payload = yield* Schema.decodeUnknownEffect(PurchaseCurrencyPolicyAdministrationPayloadSchema)(
         index === 0
           ? {
               _tag: 'CREATE_REVISION',
@@ -1257,19 +1257,19 @@ const runOwnedPolicyAcceptance = Effect.fn('QuantityProfileAdmissionTests.ownedP
     );
   },
 );
-it.live(
-  'enforces immutable temporal policy history, typed scopes, assignment integrity, and CAS persistence in owned storage',
-  () =>
-    Effect.scoped(
+it.layer(nativeServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'enforces immutable temporal policy history, typed scopes, assignment integrity, and CAS persistence in owned storage',
+    () =>
       Effect.gen(function* ownedPolicyStorage() {
         const owner = yield* makeQuantityProfileFixture();
         // Foreign raw SQL scope is a negative RLS probe, never a trusted Core Principal.
         const adminClient = yield* PgClient.make({
           url: Redacted.make(owner.isolated.connections.admin.connectionString),
-        }).pipe(Effect.provide(Reactivity.layer));
+        }).pipe(Effect.provideContext(yield* Layer.build(Reactivity.layer)));
         const runtimeClient = yield* PgClient.make({
           url: Redacted.make(owner.isolated.connections.runtime.connectionString),
-        }).pipe(Effect.provide(Reactivity.layer));
+        }).pipe(Effect.provideContext(yield* Layer.build(Reactivity.layer)));
         const admin = yield* makeWithDefaults({ relations: commerceCustomerContextRelations }).pipe(
           Effect.provideService(PgClient.PgClient, adminClient),
         );
@@ -1282,5 +1282,5 @@ it.live(
 
         yield* runOwnedPolicyAcceptance(owner, admin, runtime, coreRuntime);
       }),
-    ).pipe(Effect.provide(nativeServices)),
-);
+  );
+});

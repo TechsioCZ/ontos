@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Effect, Option, Schema } from 'effect';
+import { Layer, Effect, Option, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest, test } from 'effect-rstest';
 import type { ReactNode } from 'react';
 
@@ -219,25 +219,30 @@ it.effect(
   'refuses partial records, partial amounts, unsafe integers and unsupported modes before calling the BFF',
   () => {
     const bff = whyBff();
-    return Effect.gen(function* invalidContexts() {
-      for (const invalid of [
-        { ...query, targetModule: '' },
-        { ...query, recordKey: '' },
-        { ...query, currency: '' },
-        { ...query, minor: '' },
-        { ...query, minor: '-1' },
-        { ...query, minor: '1.5' },
-        { ...query, minor: '9007199254740992' },
-        { ...query, mode: 'approve' },
-        { ...query, companyId: 'not-a-uuid' },
-      ]) {
-        expect(Option.isNone(decodeWhySearch(invalid))).toBe(true);
-        expect(yield* checkWhySearch(invalid)).toEqual({ state: 'invalid' });
-      }
-      expect(bff.requests).toEqual([]);
-      expect(Option.isSome(decodeWhySearch({ ...emptyWhySearch, capabilityKey: query.capabilityKey }))).toBe(true);
-      expect(Option.isSome(decodeWhySearch({ ...query, minor: '0' }))).toBe(true);
-    }).pipe(Effect.provide(bff.layer));
+    return Effect.flatMap(Layer.build(bff.layer), (fixtureServices) =>
+      Effect.provideContext(
+        Effect.gen(function* invalidContexts() {
+          for (const invalid of [
+            { ...query, targetModule: '' },
+            { ...query, recordKey: '' },
+            { ...query, currency: '' },
+            { ...query, minor: '' },
+            { ...query, minor: '-1' },
+            { ...query, minor: '1.5' },
+            { ...query, minor: '9007199254740992' },
+            { ...query, mode: 'approve' },
+            { ...query, companyId: 'not-a-uuid' },
+          ]) {
+            expect(Option.isNone(decodeWhySearch(invalid))).toBe(true);
+            expect(yield* checkWhySearch(invalid)).toEqual({ state: 'invalid' });
+          }
+          expect(bff.requests).toEqual([]);
+          expect(Option.isSome(decodeWhySearch({ ...emptyWhySearch, capabilityKey: query.capabilityKey }))).toBe(true);
+          expect(Option.isSome(decodeWhySearch({ ...query, minor: '0' }))).toBe(true);
+        }),
+        fixtureServices,
+      ),
+    );
   },
 );
 
@@ -256,7 +261,9 @@ it.effect('maps a 503 to unavailable and 403 surface refusal to forbidden, witho
           }),
         ),
     });
-    expect(yield* checkWhySearch(query).pipe(Effect.provide(unavailable.layer))).toEqual({ state: 'unavailable' });
+    expect(yield* checkWhySearch(query).pipe(Effect.provideContext(yield* Layer.build(unavailable.layer)))).toEqual({
+      state: 'unavailable',
+    });
     const forbidden = whyBff({
       explainAccess: () =>
         Effect.fail(
@@ -269,7 +276,9 @@ it.effect('maps a 503 to unavailable and 403 surface refusal to forbidden, witho
           }),
         ),
     });
-    expect(yield* checkWhySearch(query).pipe(Effect.provide(forbidden.layer))).toEqual({ state: 'forbidden' });
+    expect(yield* checkWhySearch(query).pipe(Effect.provideContext(yield* Layer.build(forbidden.layer)))).toEqual({
+      state: 'forbidden',
+    });
   }),
 );
 
@@ -280,7 +289,7 @@ it.effect(
       const bff = whyBff(signedInShellReads(adaSelectingCompany));
       const model = yield* loadWhyPageModel(
         new Request(`https://example.test/en/access/why?capabilityKey=${query.capabilityKey}`),
-      ).pipe(Effect.provide(bff.layer));
+      ).pipe(Effect.provideContext(yield* Layer.build(bff.layer)));
       expect(model.shell).toMatchObject({ contextState: 'selection_required', state: 'authenticated' });
       expect(model.result.state).toBe('decision');
       expect(explanations(bff)).toEqual([
@@ -316,7 +325,7 @@ it.effect('never requests an explanation for an anonymous or unavailable session
     ] as const) {
       const model = yield* loadWhyPageModel(
         new Request(`https://example.test/en/access/why?capabilityKey=${query.capabilityKey}`),
-      ).pipe(Effect.provide(bff.layer));
+      ).pipe(Effect.provideContext(yield* Layer.build(bff.layer)));
       expect(model.shell.state).toBe(state);
       expect(explanations(bff)).toEqual([]);
     }
@@ -357,7 +366,7 @@ const peopleResponse = () =>
 
 it.effect('hides the person picker on a governed list denial and does not guess administrator status', () =>
   Effect.gen(function* forbiddenPicker() {
-    const options = yield* loadWhySubjects().pipe(Effect.provide(whyBff().layer));
+    const options = yield* loadWhySubjects().pipe(Effect.provideContext(yield* Layer.build(whyBff().layer)));
     expect(options).toEqual({ state: 'hidden' });
     renderCopy(<WhySubjectPicker options={options} pending={false} />);
     expect(screen.queryByRole('combobox')).toBeNull();
@@ -373,7 +382,8 @@ test('unbacked person lookup shows unavailability, not an enabled picker or fake
 it.effect('admin picker uses only governed tenant members and loads another page only on explicit request', () =>
   Effect.gen(function* memberPicker() {
     const bff = whyBff({ listAccessPeople: () => Effect.succeed(peopleResponse()) });
-    const options = yield* loadWhySubjects().pipe(Effect.provide(bff.layer));
+    const services = yield* Layer.build(bff.layer);
+    const options = yield* loadWhySubjects().pipe(Effect.provideContext(services));
     const more = rstest.fn<() => void>();
     renderCopy(
       <WhyView
@@ -395,7 +405,7 @@ it.effect('admin picker uses only governed tenant members and loads another page
         .click(control('fieldset > div:has([role="combobox"]) > button[type="button"]:not([role="combobox"])')),
     );
     expect(more).toHaveBeenCalledTimes(1);
-    yield* loadWhySubjects(undefined, 'next-page').pipe(Effect.provide(bff.layer));
+    yield* loadWhySubjects(undefined, 'next-page').pipe(Effect.provideContext(services));
     expect(peopleReads(bff).at(-1)).toEqual({ cursor: 'next-page', limit: 100 });
   }),
 );
@@ -403,7 +413,7 @@ it.effect('admin picker uses only governed tenant members and loads another page
 it.effect('selects a tenant member by keyboard and preserves the entered context after submit', () =>
   Effect.gen(function* selectSubject() {
     const bff = whyBff({ listAccessPeople: () => Effect.succeed(peopleResponse()) });
-    const subjects = yield* loadWhySubjects().pipe(Effect.provide(bff.layer));
+    const subjects = yield* loadWhySubjects().pipe(Effect.provideContext(yield* Layer.build(bff.layer)));
     const check = rstest.fn<(draft: WhySearchDraft) => void>();
     renderCopy(
       <WhyView
@@ -431,17 +441,19 @@ it.effect('selects a tenant member by keyboard and preserves the entered context
 it.effect('binds admin checks to a returned person id and rejects a fabricated or unavailable subject', () =>
   Effect.gen(function* boundSubject() {
     const bff = whyBff({ listAccessPeople: () => Effect.succeed(peopleResponse()) });
-    const subjects = yield* loadWhySubjects().pipe(Effect.provide(bff.layer));
+    const services = yield* Layer.build(bff.layer);
+    const subjects = yield* loadWhySubjects().pipe(Effect.provideContext(services));
     const result = yield* checkWhySearch({ ...query, subject: personId }, undefined, subjects).pipe(
-      Effect.provide(bff.layer),
+      Effect.provideContext(services),
     );
     expect(explanations(bff)).toEqual([expect.objectContaining({ subjectPrincipalId: personId })]);
     expect(result.state).toBe('decision');
     renderCopy(<WhyResult onRetry={noop} result={result} />);
 
     const refusedBff = whyBff();
+    const refusedServices = yield* Layer.build(refusedBff.layer);
     const refusedCheck = (subject: string, options: typeof subjects) =>
-      checkWhySearch({ ...query, subject }, undefined, options).pipe(Effect.provide(refusedBff.layer));
+      checkWhySearch({ ...query, subject }, undefined, options).pipe(Effect.provideContext(refusedServices));
     expect(yield* refusedCheck('20000000-0000-4000-8000-000000000099', subjects)).toEqual({ state: 'invalid' });
     expect(yield* refusedCheck(personId, { state: 'unavailable' })).toEqual({ state: 'unavailable' });
     expect(yield* refusedCheck(personId, { state: 'hidden' })).toEqual({ state: 'forbidden' });
@@ -498,7 +510,7 @@ const checkingView = (check: (draft: WhySearchDraft) => void, options: WhySubjec
 it.effect('a picked person a new people list no longer offers must be chosen again before a check', () =>
   Effect.gen(function* withdrawnSubject() {
     const bff = whyBff({ listAccessPeople: () => Effect.succeed(peopleResponse()) });
-    const subjects = yield* loadWhySubjects().pipe(Effect.provide(bff.layer));
+    const subjects = yield* loadWhySubjects().pipe(Effect.provideContext(yield* Layer.build(bff.layer)));
     const check = rstest.fn<(draft: WhySearchDraft) => void>();
     const view = (options: WhySubjectOptions) => checkingView(check, options);
     const rendered = renderCopy(view(subjects));

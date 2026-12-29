@@ -273,105 +273,107 @@ describe('customer PriceGroup Actions', () => {
     ).toBe('commerce.customer-context.counterparty-price-group-migrated.v1');
   });
 
-  it.effect('rejects retroactive assign, remove, and migrate before downstream calls', () =>
-    Effect.gen(function* rejectsRetroactiveSchedules() {
-      const now = Effect.succeed('2027-01-02T00:00:00.000Z');
-      const assignCollector = collectorFor(assignCustomerPriceGroupAction);
-      const assignFailure = yield* handleAssignCustomerPriceGroup(
-        {
-          effectiveFrom: '2027-01-01T00:00:00.000Z',
-          expectedProfileRevision: 2,
-          priceGroupRef,
-          profile,
-          reason: 'Retroactive assignment',
-        },
-        {
-          actionInvocationId: '44444444-4444-4444-8444-444444444441',
-          addDomainEvent: assignCollector.addDomainEvent,
-          addOutboxMessage: assignCollector.addOutboxMessage,
-          compositionRevision,
-          recordAuditEvidence: assignCollector.recordAuditEvidence,
-          recordDataAccess: assignCollector.recordDataAccess,
-          scope: temporalScope,
-          services: {
-            captureAssignmentReceipt: unreachable,
-            catalog: unreachableCatalog,
-            now,
-            profileValidation: unreachableProfileValidation,
-            store: unreachableStore,
-            validateAssignmentSource: () => Effect.void,
+  it.layer(nodeCryptoLayer)((suite) => {
+    suite.effect('rejects retroactive assign, remove, and migrate before downstream calls', () =>
+      Effect.gen(function* rejectsRetroactiveSchedules() {
+        const now = Effect.succeed('2027-01-02T00:00:00.000Z');
+        const assignCollector = collectorFor(assignCustomerPriceGroupAction);
+        const assignFailure = yield* handleAssignCustomerPriceGroup(
+          {
+            effectiveFrom: '2027-01-01T00:00:00.000Z',
+            expectedProfileRevision: 2,
+            priceGroupRef,
+            profile,
+            reason: 'Retroactive assignment',
           },
-        },
-      ).pipe(Effect.flip);
-      expect(Schema.is(CustomerPriceGroupRetroactiveScheduleRejected)(assignFailure)).toBe(true);
-
-      const removeCollector = createActionCollector(
-        removeCustomerPriceGroupAction.descriptor.domainEvents,
-        'commerce.customer-context',
-        removeCustomerPriceGroupAction.descriptor.accessEvidencePolicy,
-        removeCustomerPriceGroupAction.descriptor.auditEvidenceSchema,
-      );
-      const removeFailure = yield* getActionHandler(removeCustomerPriceGroupAction)(
-        {
-          assignmentRef,
-          effectiveAt: '2027-01-01T00:00:00.000Z',
-          expectedRevision: 3,
-          profile,
-          reason: 'Retroactive removal',
-        },
-        {
-          actionInvocationId: '44444444-4444-4444-8444-444444444442',
-          addDomainEvent: removeCollector.addDomainEvent,
-          addOutboxMessage: removeCollector.addOutboxMessage,
-          compositionRevision,
-          recordAuditEvidence: removeCollector.recordAuditEvidence,
-          recordDataAccess: removeCollector.recordDataAccess,
-          scope: temporalScope,
-          services: { now, store: unreachableStore },
-        },
-      ).pipe(Effect.flip);
-      expect(Schema.is(CustomerPriceGroupRetroactiveScheduleRejected)(removeFailure)).toBe(true);
-
-      const migrateCollector = createActionCollector(
-        migrateCustomerPriceGroupAction.descriptor.domainEvents,
-        'commerce.customer-context',
-        migrateCustomerPriceGroupAction.descriptor.accessEvidencePolicy,
-        migrateCustomerPriceGroupAction.descriptor.auditEvidenceSchema,
-      );
-      const migrateFailure = yield* getActionHandler(migrateCustomerPriceGroupAction)(
-        {
-          effectiveFrom: '2027-01-01T00:00:00.000Z',
-          reason: 'Retroactive migration',
-          sourcePriceGroupRef: priceGroupRef,
-          targetPriceGroupRef: { ...priceGroupRef, resourceId: 'contract-pricing-v2' },
-          targets: [
-            {
-              assignmentRef,
-              expectedProfileRevision: 2,
-              expectedRevision: 3,
-              profile,
+          {
+            actionInvocationId: '44444444-4444-4444-8444-444444444441',
+            addDomainEvent: assignCollector.addDomainEvent,
+            addOutboxMessage: assignCollector.addOutboxMessage,
+            compositionRevision,
+            recordAuditEvidence: assignCollector.recordAuditEvidence,
+            recordDataAccess: assignCollector.recordDataAccess,
+            scope: temporalScope,
+            services: {
+              captureAssignmentReceipt: unreachable,
+              catalog: unreachableCatalog,
+              now,
+              profileValidation: unreachableProfileValidation,
+              store: unreachableStore,
+              validateAssignmentSource: () => Effect.void,
             },
-          ],
-        },
-        {
-          actionInvocationId: '44444444-4444-4444-8444-444444444443',
-          addDomainEvent: migrateCollector.addDomainEvent,
-          addOutboxMessage: migrateCollector.addOutboxMessage,
-          compositionRevision,
-          recordAuditEvidence: migrateCollector.recordAuditEvidence,
-          recordDataAccess: migrateCollector.recordDataAccess,
-          scope: temporalScope,
-          services: {
-            catalog: unreachableCatalog,
-            now,
-            profileValidation: unreachableProfileValidation,
-            store: unreachableStore,
           },
-        },
-      ).pipe(Effect.flip);
-      expect(Schema.is(CustomerPriceGroupRetroactiveScheduleRejected)(migrateFailure)).toBe(true);
-    }).pipe(Effect.provide(nodeCryptoLayer)),
-  );
+        ).pipe(Effect.flip);
+        expect(Schema.is(CustomerPriceGroupRetroactiveScheduleRejected)(assignFailure)).toBe(true);
+
+        const removeCollector = createActionCollector(
+          removeCustomerPriceGroupAction.descriptor.domainEvents,
+          'commerce.customer-context',
+          removeCustomerPriceGroupAction.descriptor.accessEvidencePolicy,
+          removeCustomerPriceGroupAction.descriptor.auditEvidenceSchema,
+        );
+        const removeFailure = yield* getActionHandler(removeCustomerPriceGroupAction)(
+          {
+            assignmentRef,
+            effectiveAt: '2027-01-01T00:00:00.000Z',
+            expectedRevision: 3,
+            profile,
+            reason: 'Retroactive removal',
+          },
+          {
+            actionInvocationId: '44444444-4444-4444-8444-444444444442',
+            addDomainEvent: removeCollector.addDomainEvent,
+            addOutboxMessage: removeCollector.addOutboxMessage,
+            compositionRevision,
+            recordAuditEvidence: removeCollector.recordAuditEvidence,
+            recordDataAccess: removeCollector.recordDataAccess,
+            scope: temporalScope,
+            services: { now, store: unreachableStore },
+          },
+        ).pipe(Effect.flip);
+        expect(Schema.is(CustomerPriceGroupRetroactiveScheduleRejected)(removeFailure)).toBe(true);
+
+        const migrateCollector = createActionCollector(
+          migrateCustomerPriceGroupAction.descriptor.domainEvents,
+          'commerce.customer-context',
+          migrateCustomerPriceGroupAction.descriptor.accessEvidencePolicy,
+          migrateCustomerPriceGroupAction.descriptor.auditEvidenceSchema,
+        );
+        const migrateFailure = yield* getActionHandler(migrateCustomerPriceGroupAction)(
+          {
+            effectiveFrom: '2027-01-01T00:00:00.000Z',
+            reason: 'Retroactive migration',
+            sourcePriceGroupRef: priceGroupRef,
+            targetPriceGroupRef: { ...priceGroupRef, resourceId: 'contract-pricing-v2' },
+            targets: [
+              {
+                assignmentRef,
+                expectedProfileRevision: 2,
+                expectedRevision: 3,
+                profile,
+              },
+            ],
+          },
+          {
+            actionInvocationId: '44444444-4444-4444-8444-444444444443',
+            addDomainEvent: migrateCollector.addDomainEvent,
+            addOutboxMessage: migrateCollector.addOutboxMessage,
+            compositionRevision,
+            recordAuditEvidence: migrateCollector.recordAuditEvidence,
+            recordDataAccess: migrateCollector.recordDataAccess,
+            scope: temporalScope,
+            services: {
+              catalog: unreachableCatalog,
+              now,
+              profileValidation: unreachableProfileValidation,
+              store: unreachableStore,
+            },
+          },
+        ).pipe(Effect.flip);
+        expect(Schema.is(CustomerPriceGroupRetroactiveScheduleRejected)(migrateFailure)).toBe(true);
+      }),
+    );
+  });
 
   it.effect.each([
     {

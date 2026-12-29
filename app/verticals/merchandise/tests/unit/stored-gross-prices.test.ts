@@ -159,8 +159,8 @@ it.effect('order history keeps its rate and amounts; lines from before classific
     const orders = Schema.Array(OrderSchema);
     const placed = yield* apply(yield* bookIt, storefrontOrder(49_000), 'order-history');
     // OBJ-2026-0006 on stage: a 10 % line without a classification or a rule revision.
-    const legacyOrders = Schema.decodeUnknownSync(orders)(
-      Schema.encodeSync(orders)(placed.state.orders).map((order) => ({
+    const legacyOrders = yield* Schema.decodeUnknownEffect(orders)(
+      (yield* Schema.encodeEffect(orders)(placed.state.orders)).map((order) => ({
         ...order,
         lines: order.lines.map((line) => ({
           productId: line.productId,

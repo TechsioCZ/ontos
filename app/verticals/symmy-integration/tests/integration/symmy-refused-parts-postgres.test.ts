@@ -8,7 +8,7 @@ import { NodeServices } from '@effect/platform-node';
 import { PgClient } from '@effect/sql-pg';
 import { eq, sql } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Effect, Option, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
 
@@ -70,13 +70,13 @@ const makeFixture = Effect.fn('RefusedPartsFixture.make')(function* makeFixture(
   const runtime = yield* openDatabase(connections.runtime.connectionString);
   const tenantId = crypto.randomUUID();
   const scope: OperationalScope = {
-    ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
       authBindingId: crypto.randomUUID(),
       authContextRef: 'better-auth-api-key:internal-refused-parts',
       authMethod: 'api_key',
       principalId: crypto.randomUUID(),
       tenantId,
-    }),
+    })),
     audience: 'symmy-integration',
     correlationId: 'internal-refused-parts-test',
   };
@@ -143,195 +143,209 @@ const makeFixture = Effect.fn('RefusedPartsFixture.make')(function* makeFixture(
       ),
   };
 });
-const live = Layer.mergeAll(NodeServices.layer, Reactivity.layer);
+
 const refusedEffect = { owner: 'integration.symmy', reason: 'privacy_use_refused', status: 'denied' };
 
-it.effect('answers the rows of a refused part in their place, not accepted and with the refusal', () =>
-  Effect.gen(function* mixedParts() {
-    const { admin, admit, poll, refuse, rows, settle, staffStatus } = yield* makeFixture();
-    const first = yield* admit('mixed', 0, 3);
-    const refused = yield* refuse('mixed', 1, 3);
-    expect(refused).toMatchObject({ executionReady: false, inserted: true });
-    yield* admit('mixed', 2, 3);
-    // The refused part has ended; the request is as far as its admitted parts are.
-    expect((yield* poll(first.jobId)).phase).toBe('running');
-    yield* settle;
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('answers the rows of a refused part in their place, not accepted and with the refusal', () =>
+    Effect.gen(function* mixedParts() {
+      const { admin, admit, poll, refuse, rows, settle, staffStatus } = yield* makeFixture();
+      const first = yield* admit('mixed', 0, 3);
+      const refused = yield* refuse('mixed', 1, 3);
+      expect(refused).toMatchObject({ executionReady: false, inserted: true });
+      yield* admit('mixed', 2, 3);
+      // The refused part has ended; the request is as far as its admitted parts are.
+      expect((yield* poll(first.jobId)).phase).toBe('running');
+      yield* settle;
 
-    const whole = yield* poll(first.jobId);
-    expect(whole.phase).toBe('completed_partial');
-    expect(whole.items.map(({ effects }) => effects.map(({ status }) => status))).toEqual([
-      ['accepted_change'],
-      ['accepted_change'],
-      ['denied'],
-      ['denied'],
-      ['denied'],
-      ['accepted_change'],
-      ['accepted_change'],
-    ]);
-    const refusedItems = whole.items.slice(2, 5);
-    expect(refusedItems.map(({ effects }) => effects)).toEqual([[refusedEffect], [refusedEffect], [refusedEffect]]);
-    expect(new Set(whole.items.map(({ itemId }) => itemId)).size).toBe(7);
-    // The part polled alone answers the same rows, under the same item ids, and so does every later poll.
-    expect(yield* poll(refused.jobId)).toEqual({ items: refusedItems, jobId: refused.jobId, phase: 'completed_none' });
-    expect(yield* poll(first.jobId)).toEqual(whole);
-    expect(yield* staffStatus(refused.jobId)).toBe('completed_none');
+      const whole = yield* poll(first.jobId);
+      expect(whole.phase).toBe('completed_partial');
+      expect(whole.items.map(({ effects }) => effects.map(({ status }) => status))).toEqual([
+        ['accepted_change'],
+        ['accepted_change'],
+        ['denied'],
+        ['denied'],
+        ['denied'],
+        ['accepted_change'],
+        ['accepted_change'],
+      ]);
+      const refusedItems = whole.items.slice(2, 5);
+      expect(refusedItems.map(({ effects }) => effects)).toEqual([[refusedEffect], [refusedEffect], [refusedEffect]]);
+      expect(new Set(whole.items.map(({ itemId }) => itemId)).size).toBe(7);
+      // The part polled alone answers the same rows, under the same item ids, and so does every later poll.
+      expect(yield* poll(refused.jobId)).toEqual({
+        items: refusedItems,
+        jobId: refused.jobId,
+        phase: 'completed_none',
+      });
+      expect(yield* poll(first.jobId)).toEqual(whole);
+      expect(yield* staffStatus(refused.jobId)).toBe('completed_none');
 
-    const stored = (yield* rows).find(({ jobId }) => jobId === refused.jobId);
-    expect(stored).toMatchObject({ executionPlan: null, refusal: privacyRefused, refusedItems: 3 });
-    const [{ text } = { text: '' }] = yield* admin
-      .select({ text: sql<string>`to_jsonb(import_jobs)::text` })
-      .from(symmyImportJobs)
-      .where(eq(symmyImportJobs.jobId, refused.jobId));
-    expect(text).toContain('privacy_use_refused');
-    expect(text).not.toContain('private-1');
-    expect(text).not.toContain('Nováková');
-  }).pipe(Effect.scoped, Effect.provide(live)),
-);
+      const stored = (yield* rows).find(({ jobId }) => jobId === refused.jobId);
+      expect(stored).toMatchObject({ executionPlan: null, refusal: privacyRefused, refusedItems: 3 });
+      const [{ text } = { text: '' }] = yield* admin
+        .select({ text: sql<string>`to_jsonb(import_jobs)::text` })
+        .from(symmyImportJobs)
+        .where(eq(symmyImportJobs.jobId, refused.jobId));
+      expect(text).toContain('privacy_use_refused');
+      expect(text).not.toContain('private-1');
+      expect(text).not.toContain('Nováková');
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
 
-it.effect('keeps a request whose first part is refused under one handle that answers for every part', () =>
-  Effect.gen(function* refusedHandle() {
-    const { admit, poll, refuse, settle } = yield* makeFixture();
-    yield* admit('first-refused', 1, 2);
-    const handle = yield* refuse('first-refused', 0, 2);
-    expect(yield* poll(handle.jobId)).toMatchObject({ jobId: handle.jobId, phase: 'running' });
-    yield* settle;
-    const whole = yield* poll(handle.jobId);
-    expect(whole).toMatchObject({ jobId: handle.jobId, phase: 'completed_partial' });
-    expect(whole.items.map(({ effects }) => effects[0].status)).toEqual([
-      'denied',
-      'denied',
-      'denied',
-      'accepted_change',
-      'accepted_change',
-    ]);
-  }).pipe(Effect.scoped, Effect.provide(live)),
-);
+  suite.effect('keeps a request whose first part is refused under one handle that answers for every part', () =>
+    Effect.gen(function* refusedHandle() {
+      const { admit, poll, refuse, settle } = yield* makeFixture();
+      yield* admit('first-refused', 1, 2);
+      const handle = yield* refuse('first-refused', 0, 2);
+      expect(yield* poll(handle.jobId)).toMatchObject({ jobId: handle.jobId, phase: 'running' });
+      yield* settle;
+      const whole = yield* poll(handle.jobId);
+      expect(whole).toMatchObject({ jobId: handle.jobId, phase: 'completed_partial' });
+      expect(whole.items.map(({ effects }) => effects[0].status)).toEqual([
+        'denied',
+        'denied',
+        'denied',
+        'accepted_change',
+        'accepted_change',
+      ]);
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
 
-it.effect('finds a recorded refusal when the request is repeated, and records it once', () =>
-  Effect.gen(function* repeatedRefusal() {
-    const { admit, poll, refuse, resubmit, rows } = yield* makeFixture();
-    const first = yield* admit('repeated', 0, 2);
-    const refused = yield* refuse('repeated', 1, 2);
-    const answered = yield* poll(refused.jobId);
+  suite.effect('finds a recorded refusal when the request is repeated, and records it once', () =>
+    Effect.gen(function* repeatedRefusal() {
+      const { admit, poll, refuse, resubmit, rows } = yield* makeFixture();
+      const first = yield* admit('repeated', 0, 2);
+      const refused = yield* refuse('repeated', 1, 2);
+      const answered = yield* poll(refused.jobId);
 
-    expect(yield* admit('repeated', 0, 2)).toMatchObject({ inserted: false, jobId: first.jobId });
-    // The part is refused as before, whatever its owner would answer now, and its record is the one there is.
-    expect(yield* resubmit('repeated', 1, 2).pipe(Effect.flip)).toMatchObject({
-      code: 'route_denied',
-      refusal: 'privacy_use_refused',
-    });
-    const other: SymmyPartRefusal = { reason: 'source_record_not_proven', status: 'denied' };
-    expect(yield* refuse('repeated', 1, 2, other)).toMatchObject({ inserted: false, jobId: refused.jobId });
-    expect(yield* poll(refused.jobId)).toEqual(answered);
-    expect(yield* rows).toHaveLength(2);
+      expect(yield* admit('repeated', 0, 2)).toMatchObject({ inserted: false, jobId: first.jobId });
+      // The part is refused as before, whatever its owner would answer now, and its record is the one there is.
+      expect(yield* resubmit('repeated', 1, 2).pipe(Effect.flip)).toMatchObject({
+        code: 'route_denied',
+        refusal: 'privacy_use_refused',
+      });
+      const other: SymmyPartRefusal = { reason: 'source_record_not_proven', status: 'denied' };
+      expect(yield* refuse('repeated', 1, 2, other)).toMatchObject({ inserted: false, jobId: refused.jobId });
+      expect(yield* poll(refused.jobId)).toEqual(answered);
+      expect(yield* rows).toHaveLength(2);
 
-    // Its key stays bound to its rows, so other rows under it are another request.
-    const changed = customerRows(1, 3, 'Svobodová');
-    for (const reused of [resubmit('repeated', 1, 2, changed), refuse('repeated', 1, 2, privacyRefused, changed)]) {
-      expect(yield* reused.pipe(Effect.flip)).toMatchObject({ code: 'idempotency_conflict' });
-    }
-    // A part that was admitted cannot be recorded as refused.
-    expect(yield* refuse('repeated', 0, 2).pipe(Effect.flip)).toMatchObject({ code: 'idempotency_conflict' });
-  }).pipe(Effect.scoped, Effect.provide(live)),
-);
+      // Its key stays bound to its rows, so other rows under it are another request.
+      const changed = customerRows(1, 3, 'Svobodová');
+      for (const reused of [resubmit('repeated', 1, 2, changed), refuse('repeated', 1, 2, privacyRefused, changed)]) {
+        expect(yield* reused.pipe(Effect.flip)).toMatchObject({ code: 'idempotency_conflict' });
+      }
+      // A part that was admitted cannot be recorded as refused.
+      expect(yield* refuse('repeated', 0, 2).pipe(Effect.flip)).toMatchObject({ code: 'idempotency_conflict' });
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
 
-it.effect('answers the enrolled group for the key of a refused membership part, so a repeat reaches its refusal', () =>
-  Effect.gen(function* refusedMembership() {
-    const { admin, run, scope } = yield* makeFixture();
-    const { tenantId } = scope;
-    const company = { ...scope, legalEntityId: Schema.decodeUnknownSync(LegalEntityIdSchema)(crypto.randomUUID()) };
-    const [enrolled] = fixturePlan.items;
-    const item = { ...enrolled, source: { ...enrolled.source, sourceNamespace: 'erp-membership-v1:refused-parts' } };
-    const routeId = crypto.randomUUID();
-    const target = {
-      moduleId: 'commerce.customer-context',
-      resourceId: crypto.randomUUID(),
-      resourceType: 'commerce.customer-context.customer-group',
-      tenantId,
-    };
-    const route = { integrationRouteId: routeId, tenantId };
-    yield* admin.insert(symmyJobRoutes).values({
-      active: true,
-      fixtureIds: [SYMMY_ERP_MEMBERSHIP_CONTRACT],
-      fixturePlan: Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
-        items: [item],
-        selector: { kind: 'CUSTOMER_GROUP', source: { ...item.source, route, sourceRecordId: 'group-1' }, target },
-      }),
-      legalEntityId: company.legalEntityId,
-      mappingVersion: 'mapping-1',
-      principalId: scope.principalId,
-      routeCode: 'group-1',
-      routeId,
-      routeKey: 'customerGroupCustomersBatch',
-      routeRevision: 'route-1',
-      tenantId,
-    });
-    const members = {
-      code: 'group-1',
-      groupCustomers: [{ customerId: 'private-member' }],
-      idempotencyKey: 'u1-2-members',
-      refusal: privacyRefused,
-      requestPart: { bodyDigest: 'b'.repeat(64), index: 1, of: 2, requestKey: 'members' },
-      routeKey: 'customerGroupCustomersBatch',
-    } as const;
-    const recorded = yield* run((store) => store.admit(decodePayload(members)), company);
-    const context = yield* run(
-      (store) =>
-        store.routeContext({
-          code: 'group-1',
-          replayIdempotencyKey: members.idempotencyKey,
+  suite.effect(
+    'answers the enrolled group for the key of a refused membership part, so a repeat reaches its refusal',
+    () =>
+      Effect.gen(function* refusedMembership() {
+        const { admin, run, scope } = yield* makeFixture();
+        const { tenantId } = scope;
+        const company = {
+          ...scope,
+          legalEntityId: yield* Schema.decodeUnknownEffect(LegalEntityIdSchema)(crypto.randomUUID()),
+        };
+        const [enrolled] = fixturePlan.items;
+        const item = {
+          ...enrolled,
+          source: { ...enrolled.source, sourceNamespace: 'erp-membership-v1:refused-parts' },
+        };
+        const routeId = crypto.randomUUID();
+        const target = {
+          moduleId: 'commerce.customer-context',
+          resourceId: crypto.randomUUID(),
+          resourceType: 'commerce.customer-context.customer-group',
+          tenantId,
+        };
+        const route = { integrationRouteId: routeId, tenantId };
+        yield* admin.insert(symmyJobRoutes).values({
+          active: true,
+          fixtureIds: [SYMMY_ERP_MEMBERSHIP_CONTRACT],
+          fixturePlan: yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
+            items: [item],
+            selector: { kind: 'CUSTOMER_GROUP', source: { ...item.source, route, sourceRecordId: 'group-1' }, target },
+          }),
+          legalEntityId: company.legalEntityId,
+          mappingVersion: 'mapping-1',
+          principalId: scope.principalId,
+          routeCode: 'group-1',
+          routeId,
           routeKey: 'customerGroupCustomersBatch',
-        }),
-      company,
-    );
-    expect(context).toMatchObject({ resolvedCode: 'group-1', routeId });
-    expect(context.replayIdempotencyDigest).toBeUndefined();
-    expect(yield* run((store) => store.admit(decodePayload(members)), company)).toMatchObject({
-      inserted: false,
-      jobId: recorded.jobId,
-    });
-    const { refusal: _refusal, ...repeated } = members;
-    expect(yield* run((store) => store.admit(decodePayload(repeated)), company).pipe(Effect.flip)).toMatchObject({
-      code: 'route_denied',
-      refusal: 'privacy_use_refused',
-    });
-  }).pipe(Effect.scoped, Effect.provide(live)),
-);
+          routeRevision: 'route-1',
+          tenantId,
+        });
+        const members = {
+          code: 'group-1',
+          groupCustomers: [{ customerId: 'private-member' }],
+          idempotencyKey: 'u1-2-members',
+          refusal: privacyRefused,
+          requestPart: { bodyDigest: 'b'.repeat(64), index: 1, of: 2, requestKey: 'members' },
+          routeKey: 'customerGroupCustomersBatch',
+        } as const;
+        const recorded = yield* run((store) => store.admit(decodePayload(members)), company);
+        const context = yield* run(
+          (store) =>
+            store.routeContext({
+              code: 'group-1',
+              replayIdempotencyKey: members.idempotencyKey,
+              routeKey: 'customerGroupCustomersBatch',
+            }),
+          company,
+        );
+        expect(context).toMatchObject({ resolvedCode: 'group-1', routeId });
+        expect(context.replayIdempotencyDigest).toBeUndefined();
+        expect(yield* run((store) => store.admit(decodePayload(members)), company)).toMatchObject({
+          inserted: false,
+          jobId: recorded.jobId,
+        });
+        const { refusal: _refusal, ...repeated } = members;
+        expect(yield* run((store) => store.admit(decodePayload(repeated)), company).pipe(Effect.flip)).toMatchObject({
+          code: 'route_denied',
+          refusal: 'privacy_use_refused',
+        });
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
 
-it.effect('records one refusal when a part is refused twice at once', () =>
-  Effect.gen(function* concurrentRefusals() {
-    const { refuse, rows } = yield* makeFixture();
-    const [left, right] = yield* Effect.all([refuse('twice', 1, 2), refuse('twice', 1, 2)], { concurrency: 2 });
-    expect(left.jobId).toBe(right.jobId);
-    expect([left.inserted, right.inserted].filter(Boolean)).toHaveLength(1);
-    expect(yield* rows).toHaveLength(1);
-  }).pipe(Effect.scoped, Effect.provide(live)),
-);
+  suite.effect('records one refusal when a part is refused twice at once', () =>
+    Effect.gen(function* concurrentRefusals() {
+      const { refuse, rows } = yield* makeFixture();
+      const [left, right] = yield* Effect.all([refuse('twice', 1, 2), refuse('twice', 1, 2)], { concurrency: 2 });
+      expect(left.jobId).toBe(right.jobId);
+      expect([left.inserted, right.inserted].filter(Boolean)).toHaveLength(1);
+      expect(yield* rows).toHaveLength(1);
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
 
-it.effect('keeps text, half a request part and a plan out of a refusal in the database itself', () =>
-  Effect.gen(function* guardedRefusal() {
-    const { admin, admit, refuse } = yield* makeFixture();
-    const refused = yield* refuse('stored', 1, 2);
-    const admitted = yield* admit('stored', 0, 2);
-    const change = (jobId: string, set: ReturnType<typeof sql>) =>
-      admin.execute(sql`update symmy_integration.import_jobs set ${set} where job_id = ${jobId}`).pipe(
-        Effect.exit,
-        Effect.map(({ _tag }) => _tag),
-      );
-    for (const set of [
-      sql`refusal = '{"status":"denied"}'`,
-      sql`refusal = '{"reason":"privacy_use_refused"}'`,
-      sql`refusal = '{"reason":"Jana Nováková, Praha","status":"denied"}'`,
-      sql`refusal = '{"detail":"x","reason":"privacy_use_refused","status":"denied"}'`,
-      sql`refusal = '{"status":"accepted_change"}'`,
-      sql`refused_items = null`,
-      sql`refused_items = 0`,
-      sql`request_digest = null`,
-      sql`request_parts = null`,
-    ]) {
-      expect(yield* change(refused.jobId, set)).toBe('Failure');
-    }
-    expect(yield* change(refused.jobId, sql`refusal = '{"status":"invalid"}'`)).toBe('Success');
-    expect(yield* change(admitted.jobId, sql`refusal = '{"status":"invalid"}', refused_items = 1`)).toBe('Failure');
-  }).pipe(Effect.scoped, Effect.provide(live)),
-);
+  suite.effect('keeps text, half a request part and a plan out of a refusal in the database itself', () =>
+    Effect.gen(function* guardedRefusal() {
+      const { admin, admit, refuse } = yield* makeFixture();
+      const refused = yield* refuse('stored', 1, 2);
+      const admitted = yield* admit('stored', 0, 2);
+      const change = (jobId: string, set: ReturnType<typeof sql>) =>
+        admin.execute(sql`update symmy_integration.import_jobs set ${set} where job_id = ${jobId}`).pipe(
+          Effect.exit,
+          Effect.map(({ _tag }) => _tag),
+        );
+      for (const set of [
+        sql`refusal = '{"status":"denied"}'`,
+        sql`refusal = '{"reason":"privacy_use_refused"}'`,
+        sql`refusal = '{"reason":"Jana Nováková, Praha","status":"denied"}'`,
+        sql`refusal = '{"detail":"x","reason":"privacy_use_refused","status":"denied"}'`,
+        sql`refusal = '{"status":"accepted_change"}'`,
+        sql`refused_items = null`,
+        sql`refused_items = 0`,
+        sql`request_digest = null`,
+        sql`request_parts = null`,
+      ]) {
+        expect(yield* change(refused.jobId, set)).toBe('Failure');
+      }
+      expect(yield* change(refused.jobId, sql`refusal = '{"status":"invalid"}'`)).toBe('Success');
+      expect(yield* change(admitted.jobId, sql`refusal = '{"status":"invalid"}', refused_items = 1`)).toBe('Failure');
+    }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+});

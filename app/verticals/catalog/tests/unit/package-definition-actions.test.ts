@@ -75,29 +75,31 @@ const context = <DomainEvents extends DomainEventContractMap = Readonly<Record<s
 });
 
 describe('Package Definition governed Action contracts', () => {
-  it.effect('passes trusted invocation identity to owner-local persistence', () =>
-    Effect.gen(function* trustedIdentity() {
-      const payload = Schema.decodeUnknownSync(CreatePackageDefinitionPayloadSchema)({
-        content,
-        definitionRef,
-        evidenceRefs,
-        reason,
-      });
-      const revision = Schema.decodeUnknownSync(PackageDefinitionSelectionRevisionSchema)(expectedCurrent);
-      const trustedRef = Schema.decodeUnknownSync(PackageDefinitionRefSchema)(definitionRef);
-      const run = context(fixtureCompositionRevision, {
-        create: (input) =>
-          Effect.sync(() => {
-            expect(input.actionInvocationId).toBe('88888888-8888-4888-8888-888888888888');
-            expect(input.principalId).toBe(scope.principalId);
-            expect(input.payload.evidenceRefs).toEqual(evidenceRefs);
-            return { _tag: 'created', contentRevision: revision, definitionRef: trustedRef } as const;
-          }),
-      });
-      const result = yield* handleCreatePackageDefinition(payload, run);
-      expect(result.contentRevision.revision).toBe(1);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('passes trusted invocation identity to owner-local persistence', () =>
+      Effect.gen(function* trustedIdentity() {
+        const payload = yield* Schema.decodeUnknownEffect(CreatePackageDefinitionPayloadSchema)({
+          content,
+          definitionRef,
+          evidenceRefs,
+          reason,
+        });
+        const revision = yield* Schema.decodeUnknownEffect(PackageDefinitionSelectionRevisionSchema)(expectedCurrent);
+        const trustedRef = yield* Schema.decodeUnknownEffect(PackageDefinitionRefSchema)(definitionRef);
+        const run = context(fixtureCompositionRevision, {
+          create: (input) =>
+            Effect.sync(() => {
+              expect(input.actionInvocationId).toBe('88888888-8888-4888-8888-888888888888');
+              expect(input.principalId).toBe(scope.principalId);
+              expect(input.payload.evidenceRefs).toEqual(evidenceRefs);
+              return { _tag: 'created', contentRevision: revision, definitionRef: trustedRef } as const;
+            }),
+        });
+        const result = yield* handleCreatePackageDefinition(payload, run);
+        expect(result.contentRevision.revision).toBe(1);
+      }),
+    );
+  });
   it.effect('keeps stale and invalid persistence outcomes distinct', () =>
     Effect.gen(function* typedOutcomes() {
       const stale = yield* resolvePackageMutation({ _tag: 'stale', actualRevision: 2 }).pipe(Effect.flip);
@@ -151,100 +153,102 @@ describe('Package Definition governed Action contracts', () => {
     expect(() => Schema.decodeUnknownSync(RetirePackageDefinitionPayloadSchema)({ definitionRef, reason })).toThrow();
   });
 
-  it.effect('requires an explained correction and records its intent without rewriting the prior revision', () =>
-    Effect.gen(function* correctionIntent() {
-      const correction = Schema.decodeUnknownSync(RevisePackageDefinitionPayloadSchema)({
-        changeKind: 'correction',
-        content,
-        evidenceRefs,
-        expectedCurrent,
-        priorErrorExplanation: 'The previously recorded case count was a transcription error',
-        reason: 'Correct the recorded case count against the supplier specification',
-      });
-      const revision = Schema.decodeUnknownSync(PackageDefinitionSelectionRevisionSchema)(expectedCurrent);
-      const trustedRef = Schema.decodeUnknownSync(PackageDefinitionRefSchema)(definitionRef);
-      const recorded: unknown[] = [];
-      const run: ActionHandlerContext<PackageDefinitionRevisedDomainEvents, PackagePersistence> = {
-        ...context<PackageDefinitionRevisedDomainEvents>(fixtureCompositionRevision, {
-          revise: ({ payload }) => {
-            expect(payload.changeKind).toBe('correction');
-            expect(payload.expectedCurrent.revision).toBe(1);
-            return Effect.succeed({ _tag: 'revised', contentRevision: revision, definitionRef: trustedRef } as const);
-          },
-        }),
-        recordAuditEvidence: (value: Readonly<Record<string, Schema.Json>>) =>
-          Effect.sync(() => {
-            recorded.push(value);
-          }),
-      };
-      yield* handleRevisePackageDefinition(correction, run);
-      expect(recorded).toEqual([
-        expect.objectContaining({
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('requires an explained correction and records its intent without rewriting the prior revision', () =>
+      Effect.gen(function* correctionIntent() {
+        const correction = yield* Schema.decodeUnknownEffect(RevisePackageDefinitionPayloadSchema)({
           changeKind: 'correction',
-          priorErrorExplanation: correction.priorErrorExplanation,
-        }),
-      ]);
-      const { priorErrorExplanation: _omitted, ...missingExplanation } = correction;
-      const error = yield* handleRevisePackageDefinition(
-        missingExplanation,
-        context<PackageDefinitionRevisedDomainEvents>(fixtureCompositionRevision, { revise: unexpected }),
-      ).pipe(Effect.flip);
-      expect(error.code).toBe('package_definition_invalid');
-      const falseCorrection = { ...correction, changeKind: 'physical_change' as const };
-      const falseError = yield* handleRevisePackageDefinition(
-        falseCorrection,
-        context<PackageDefinitionRevisedDomainEvents>(fixtureCompositionRevision, { revise: unexpected }),
-      ).pipe(Effect.flip);
-      expect(falseError.code).toBe('package_definition_invalid');
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
+          content,
+          evidenceRefs,
+          expectedCurrent,
+          priorErrorExplanation: 'The previously recorded case count was a transcription error',
+          reason: 'Correct the recorded case count against the supplier specification',
+        });
+        const revision = yield* Schema.decodeUnknownEffect(PackageDefinitionSelectionRevisionSchema)(expectedCurrent);
+        const trustedRef = yield* Schema.decodeUnknownEffect(PackageDefinitionRefSchema)(definitionRef);
+        const recorded: unknown[] = [];
+        const run: ActionHandlerContext<PackageDefinitionRevisedDomainEvents, PackagePersistence> = {
+          ...context<PackageDefinitionRevisedDomainEvents>(fixtureCompositionRevision, {
+            revise: ({ payload }) => {
+              expect(payload.changeKind).toBe('correction');
+              expect(payload.expectedCurrent.revision).toBe(1);
+              return Effect.succeed({ _tag: 'revised', contentRevision: revision, definitionRef: trustedRef } as const);
+            },
+          }),
+          recordAuditEvidence: (value: Readonly<Record<string, Schema.Json>>) =>
+            Effect.sync(() => {
+              recorded.push(value);
+            }),
+        };
+        yield* handleRevisePackageDefinition(correction, run);
+        expect(recorded).toEqual([
+          expect.objectContaining({
+            changeKind: 'correction',
+            priorErrorExplanation: correction.priorErrorExplanation,
+          }),
+        ]);
+        const { priorErrorExplanation: _omitted, ...missingExplanation } = correction;
+        const error = yield* handleRevisePackageDefinition(
+          missingExplanation,
+          context<PackageDefinitionRevisedDomainEvents>(fixtureCompositionRevision, { revise: unexpected }),
+        ).pipe(Effect.flip);
+        expect(error.code).toBe('package_definition_invalid');
+        const falseCorrection = { ...correction, changeKind: 'physical_change' as const };
+        const falseError = yield* handleRevisePackageDefinition(
+          falseCorrection,
+          context<PackageDefinitionRevisedDomainEvents>(fixtureCompositionRevision, { revise: unexpected }),
+        ).pipe(Effect.flip);
+        expect(falseError.code).toBe('package_definition_invalid');
+      }).pipe(withUnrecordedStaffWrites),
+    );
 
-  it.effect('never claims success without authoritative persistence and Current verification', () =>
-    Effect.gen(function* noFalseSuccess() {
-      const create = Schema.decodeUnknownSync(CreatePackageDefinitionPayloadSchema)({
-        content,
-        definitionRef,
-        evidenceRefs,
-        reason,
-      });
-      const revise = Schema.decodeUnknownSync(RevisePackageDefinitionPayloadSchema)({
-        changeKind: 'physical_change',
-        content,
-        evidenceRefs,
-        expectedCurrent,
-        reason,
-      });
-      const retire = Schema.decodeUnknownSync(RetirePackageDefinitionPayloadSchema)({
-        evidenceRefs,
-        expectedCurrent,
-        reason,
-      });
-      const errors = yield* Effect.all([
-        handleCreatePackageDefinition(create, context(fixtureCompositionRevision)).pipe(Effect.flip),
-        handleRevisePackageDefinition(revise, context(fixtureCompositionRevision)).pipe(Effect.flip),
-        handleRetirePackageDefinition(retire, context(fixtureCompositionRevision)).pipe(Effect.flip),
-      ]);
-      expect(errors.map((error) => error.code)).toEqual([
-        'package_definition_unavailable',
-        'package_definition_unavailable',
-        'package_definition_unavailable',
-      ]);
-    }).pipe(withUnrecordedStaffWrites, Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('never claims success without authoritative persistence and Current verification', () =>
+      Effect.gen(function* noFalseSuccess() {
+        const create = yield* Schema.decodeUnknownEffect(CreatePackageDefinitionPayloadSchema)({
+          content,
+          definitionRef,
+          evidenceRefs,
+          reason,
+        });
+        const revise = yield* Schema.decodeUnknownEffect(RevisePackageDefinitionPayloadSchema)({
+          changeKind: 'physical_change',
+          content,
+          evidenceRefs,
+          expectedCurrent,
+          reason,
+        });
+        const retire = yield* Schema.decodeUnknownEffect(RetirePackageDefinitionPayloadSchema)({
+          evidenceRefs,
+          expectedCurrent,
+          reason,
+        });
+        const errors = yield* Effect.all([
+          handleCreatePackageDefinition(create, context(fixtureCompositionRevision)).pipe(Effect.flip),
+          handleRevisePackageDefinition(revise, context(fixtureCompositionRevision)).pipe(Effect.flip),
+          handleRetirePackageDefinition(retire, context(fixtureCompositionRevision)).pipe(Effect.flip),
+        ]);
+        expect(errors.map((error) => error.code)).toEqual([
+          'package_definition_unavailable',
+          'package_definition_unavailable',
+          'package_definition_unavailable',
+        ]);
+      }).pipe(withUnrecordedStaffWrites),
+    );
 
-  it.effect('rejects references from another Tenant before reporting infrastructure unavailability', () =>
-    Effect.gen(function* rejectForeignTenant() {
-      const payload = Schema.decodeUnknownSync(CreatePackageDefinitionPayloadSchema)({
-        content: { ...content, unitRef: resource('commerce.catalog.unit', unitRef.resourceId, otherTenantId) },
-        definitionRef,
-        evidenceRefs,
-        reason,
-      });
-      const error = yield* handleCreatePackageDefinition(
-        payload,
-        context(fixtureCompositionRevision, { create: unexpected }),
-      ).pipe(Effect.flip);
-      expect(error.code).toBe('package_definition_invalid');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('rejects references from another Tenant before reporting infrastructure unavailability', () =>
+      Effect.gen(function* rejectForeignTenant() {
+        const payload = yield* Schema.decodeUnknownEffect(CreatePackageDefinitionPayloadSchema)({
+          content: { ...content, unitRef: resource('commerce.catalog.unit', unitRef.resourceId, otherTenantId) },
+          definitionRef,
+          evidenceRefs,
+          reason,
+        });
+        const error = yield* handleCreatePackageDefinition(
+          payload,
+          context(fixtureCompositionRevision, { create: unexpected }),
+        ).pipe(Effect.flip);
+        expect(error.code).toBe('package_definition_invalid');
+      }),
+    );
+  });
 });

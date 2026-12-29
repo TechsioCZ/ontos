@@ -75,174 +75,179 @@ const readPage = (
     variantSkus: () => Effect.succeed([...skus]),
   });
 
-it.effect('queries only Current loose-Variant assignments under the exact tenant and qualified source owner', () =>
-  Effect.gen(function* scopedSkuQuery() {
-    const scope = {
-      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-        authBindingId: '66666666-6666-4666-8666-666666666666',
-        authContextRef: 'api-key:fixture-source-sku',
-        authMethod: 'api_key',
-        principalId: row.actingPrincipalId,
-        tenantId,
-      }),
-      correlationId: 'fixture-source-sku',
-    };
-    let queries = 0;
-    const database = yield* makeTestDatabase((statement, params) => {
-      if (/^(?:BEGIN|COMMIT|ROLLBACK)$/u.test(statement)) {
-        return Effect.succeed([]);
-      }
-      if (statement.startsWith('select current_user')) {
-        return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }]);
-      }
-      expect(statement).toContain('group by');
-      expect(statement).toContain('inner join "catalog"."catalog_source_correlations"');
-      expect(statement).toContain('"package_definition_id" is null');
-      expect(statement).toContain(
-        '"catalog_source_correlations"."product_id" = "catalog"."commercial_sku_reservations"."product_id"',
-      );
-      expect(statement).toContain(
-        '"catalog_source_correlations"."variant_id" = "catalog"."commercial_sku_reservations"."variant_id"',
-      );
-      expect(params).toEqual([
-        tenantId,
-        'CURRENT',
-        productId,
-        'VARIANT',
-        source.issuerId,
-        source.routeScope,
-        source.recordNamespace,
-      ]);
-      queries += 1;
-      return Effect.succeed([
-        {
-          code: 'EXACT-SKU',
-          previousProductId: null,
-          previousSku: null,
-          previousVariantId: null,
-          productId,
-          rootProductId: null,
-          variantId,
-        },
-      ]);
-    });
-    const result = yield* database.transaction((transaction) =>
-      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
-        Effect.flatMap((scoped) => catalogSourceProductPageForScope(scoped, scope)),
-        Effect.flatMap((services) => services.variantSkus(request, [productId])),
-      ),
-    );
-    expect(result).toEqual([{ code: 'EXACT-SKU', productId, variantId }]);
-    expect(queries).toBe(1);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect('reads current Product texts only for the tenant and qualified page, without relabeling stored locales', () =>
-  Effect.gen(function* scopedProductNames() {
-    const scope = {
-      ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-        authContextRef: 'job:fixture-source-product-names:run:1',
-        authMethod: 'system',
-        principalId: row.actingPrincipalId,
-        tenantId,
-      }),
-      correlationId: 'fixture-source-product-names',
-    };
-    let queries = 0;
-    const database = yield* makeTestDatabase((statement, params) => {
-      if (/^(?:BEGIN|COMMIT|ROLLBACK)$/u.test(statement)) {
-        return Effect.succeed([]);
-      }
-      if (statement.startsWith('select current_user')) {
-        return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }]);
-      }
-      expect(statement).toContain('from "catalog"."product_localized_facts"');
-      expect(statement).not.toContain('product_localized_fact_revisions');
-      expect(statement).toContain('"product_localized_facts"."state" =');
-      expect(statement).toContain('order by "catalog"."product_localized_facts"."locale" asc');
-      expect(params).toEqual([tenantId, productId, 'SET']);
-      queries += 1;
-      expect(statement).toMatch(/^select "description", "locale", "name"/u);
-      return Effect.succeed([
-        { description: 'Popis z ABRA', locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
-        { description: null, locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
-      ]);
-    });
-    const result = yield* database.transaction((transaction) =>
-      installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
-        Effect.flatMap((scoped) => catalogSourceProductPageForScope(scoped, scope)),
-        Effect.flatMap((services) =>
-          Effect.gen(function* currentNames() {
-            expect(yield* services.productTexts([])).toEqual([]);
-            return yield* services.productTexts([productId]);
-          }),
-        ),
-      ),
-    );
-    expect(result).toEqual([
+const scopedProductNamesScenario = Effect.gen(function* scopedProductNames() {
+  const scope = {
+    ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      authContextRef: 'job:fixture-source-product-names:run:1',
+      authMethod: 'system',
+      principalId: row.actingPrincipalId,
+      tenantId,
+    })),
+    correlationId: 'fixture-source-product-names',
+  };
+  let queries = 0;
+  const database = yield* makeTestDatabase((statement, params) => {
+    if (/^(?:BEGIN|COMMIT|ROLLBACK)$/u.test(statement)) {
+      return Effect.succeed([]);
+    }
+    if (statement.startsWith('select current_user')) {
+      return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }]);
+    }
+    expect(statement).toContain('from "catalog"."product_localized_facts"');
+    expect(statement).not.toContain('product_localized_fact_revisions');
+    expect(statement).toContain('"product_localized_facts"."state" =');
+    expect(statement).toContain('order by "catalog"."product_localized_facts"."locale" asc');
+    expect(params).toEqual([tenantId, productId, 'SET']);
+    queries += 1;
+    expect(statement).toMatch(/^select "description", "locale", "name"/u);
+    return Effect.succeed([
       { description: 'Popis z ABRA', locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
       { description: null, locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
     ]);
-    expect(queries).toBe(1);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  });
+  const result = yield* database.transaction((transaction) =>
+    installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
+      Effect.flatMap((scoped) => catalogSourceProductPageForScope(scoped, scope)),
+      Effect.flatMap((services) =>
+        Effect.gen(function* currentNames() {
+          expect(yield* services.productTexts([])).toEqual([]);
+          return yield* services.productTexts([productId]);
+        }),
+      ),
+    ),
+  );
+  expect(result).toEqual([
+    { description: 'Popis z ABRA', locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
+    { description: null, locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
+  ]);
+  expect(queries).toBe(1);
+});
 
-it.effect('projects Product localized names separately from immutable creation text and Variant names', () =>
-  Effect.gen(function* productLocalizedNames() {
-    const result = yield* readPage(
-      [],
-      [
-        { description: 'Nový popis', locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
-        { description: null, locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
-        { description: 'Description only', locale: 'en', name: null, productId },
-        { description: 'Cizí popis', locale: 'de', name: 'Cizí produkt', productId: 'another-product' },
-      ],
-    );
-    expect(result.items[0]?.localizedNames).toEqual([
-      { locale: 'cs-CZ', name: 'Změněný název ABRA' },
-      { locale: 'cs-cz', name: 'Historický zápis jazyka' },
-    ]);
-    // Every current locale with its description (null: a name only), a description-only locale included.
-    expect(result.items[0]?.localizedDescriptions).toEqual([
-      { description: 'Nový popis', locale: 'cs-CZ' },
-      { locale: 'cs-cz' },
-      { description: 'Description only', locale: 'en' },
-    ]);
-    expect(result.items[0]?.product.name).toBe('Container');
-    expect(result.items[0]?.variantSources[0]?.localizedNames).toEqual([]);
-    expect((yield* readPage([])).items[0]?.localizedNames).toEqual([]);
-    expect((yield* readPage([])).items[0]?.localizedDescriptions).toEqual([]);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('queries only Current loose-Variant assignments under the exact tenant and qualified source owner', () =>
+    Effect.gen(function* scopedSkuQuery() {
+      const scope = {
+        ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+          authBindingId: '66666666-6666-4666-8666-666666666666',
+          authContextRef: 'api-key:fixture-source-sku',
+          authMethod: 'api_key',
+          principalId: row.actingPrincipalId,
+          tenantId,
+        })),
+        correlationId: 'fixture-source-sku',
+      };
+      let queries = 0;
+      const database = yield* makeTestDatabase((statement, params) => {
+        if (/^(?:BEGIN|COMMIT|ROLLBACK)$/u.test(statement)) {
+          return Effect.succeed([]);
+        }
+        if (statement.startsWith('select current_user')) {
+          return Effect.succeed([{ legal_entity_id: '', role: 'ontos_runtime', tenant_id: tenantId }]);
+        }
+        expect(statement).toContain('group by');
+        expect(statement).toContain('inner join "catalog"."catalog_source_correlations"');
+        expect(statement).toContain('"package_definition_id" is null');
+        expect(statement).toContain(
+          '"catalog_source_correlations"."product_id" = "catalog"."commercial_sku_reservations"."product_id"',
+        );
+        expect(statement).toContain(
+          '"catalog_source_correlations"."variant_id" = "catalog"."commercial_sku_reservations"."variant_id"',
+        );
+        expect(params).toEqual([
+          tenantId,
+          'CURRENT',
+          productId,
+          'VARIANT',
+          source.issuerId,
+          source.routeScope,
+          source.recordNamespace,
+        ]);
+        queries += 1;
+        return Effect.succeed([
+          {
+            code: 'EXACT-SKU',
+            previousProductId: null,
+            previousSku: null,
+            previousVariantId: null,
+            productId,
+            rootProductId: null,
+            variantId,
+          },
+        ]);
+      });
+      const result = yield* database.transaction((transaction) =>
+        installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(
+          Effect.flatMap((scoped) => catalogSourceProductPageForScope(scoped, scope)),
+          Effect.flatMap((services) => services.variantSkus(request, [productId])),
+        ),
+      );
+      expect(result).toEqual([{ code: 'EXACT-SKU', productId, variantId }]);
+      expect(queries).toBe(1);
+    }),
+  );
 
-it.effect('projects the assigned Current SKU separately from the literal qualified variant source key', () =>
-  Effect.gen(function* currentSku() {
-    const result = yield* readPage([{ code: '10799700040025', productId, variantId }]);
-    expect(result.items[0]?.variantSources[0]).toMatchObject({
-      sku: '10799700040025',
-      source: { ...source, recordId: 'variant:variantId:source-realization' },
-      variantId,
-    });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect(
+    'reads current Product texts only for the tenant and qualified page, without relabeling stored locales',
+    () => scopedProductNamesScenario,
+  );
 
-it.effect('does not fabricate a SKU from a source record and ignores another native owner', () =>
-  Effect.gen(function* absentSku() {
-    const absent = yield* readPage([]);
-    expect(absent.items[0]?.variantSources[0]).not.toHaveProperty('sku');
-    const otherProduct = yield* readPage([{ code: 'WRONG', productId: 'another-product', variantId }]);
-    expect(otherProduct.items[0]?.variantSources[0]).not.toHaveProperty('sku');
-    const otherVariant = yield* readPage([{ code: 'WRONG', productId, variantId: 'another-variant' }]);
-    expect(otherVariant.items[0]?.variantSources[0]).not.toHaveProperty('sku');
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('projects Product localized names separately from immutable creation text and Variant names', () =>
+    Effect.gen(function* productLocalizedNames() {
+      const result = yield* readPage(
+        [],
+        [
+          { description: 'Nový popis', locale: 'cs-CZ', name: 'Změněný název ABRA', productId },
+          { description: null, locale: 'cs-cz', name: 'Historický zápis jazyka', productId },
+          { description: 'Description only', locale: 'en', name: null, productId },
+          { description: 'Cizí popis', locale: 'de', name: 'Cizí produkt', productId: 'another-product' },
+        ],
+      );
+      expect(result.items[0]?.localizedNames).toEqual([
+        { locale: 'cs-CZ', name: 'Změněný název ABRA' },
+        { locale: 'cs-cz', name: 'Historický zápis jazyka' },
+      ]);
+      // Every current locale with its description (null: a name only), a description-only locale included.
+      expect(result.items[0]?.localizedDescriptions).toEqual([
+        { description: 'Nový popis', locale: 'cs-CZ' },
+        { locale: 'cs-cz' },
+        { description: 'Description only', locale: 'en' },
+      ]);
+      expect(result.items[0]?.product.name).toBe('Container');
+      expect(result.items[0]?.variantSources[0]?.localizedNames).toEqual([]);
+      expect((yield* readPage([])).items[0]?.localizedNames).toEqual([]);
+      expect((yield* readPage([])).items[0]?.localizedDescriptions).toEqual([]);
+    }),
+  );
 
-it.effect('fails unavailable rather than selecting the first of contradictory Current SKU assignments', () =>
-  Effect.gen(function* ambiguousSku() {
-    const result = yield* readPage([
-      { code: 'SKU-A', productId, variantId },
-      { code: 'SKU-B', productId, variantId },
-    ]).pipe(Effect.result);
-    expect(Result.isFailure(result)).toBe(true);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+  suite.effect('projects the assigned Current SKU separately from the literal qualified variant source key', () =>
+    Effect.gen(function* currentSku() {
+      const result = yield* readPage([{ code: '10799700040025', productId, variantId }]);
+      expect(result.items[0]?.variantSources[0]).toMatchObject({
+        sku: '10799700040025',
+        source: { ...source, recordId: 'variant:variantId:source-realization' },
+        variantId,
+      });
+    }),
+  );
+
+  suite.effect('does not fabricate a SKU from a source record and ignores another native owner', () =>
+    Effect.gen(function* absentSku() {
+      const absent = yield* readPage([]);
+      expect(absent.items[0]?.variantSources[0]).not.toHaveProperty('sku');
+      const otherProduct = yield* readPage([{ code: 'WRONG', productId: 'another-product', variantId }]);
+      expect(otherProduct.items[0]?.variantSources[0]).not.toHaveProperty('sku');
+      const otherVariant = yield* readPage([{ code: 'WRONG', productId, variantId: 'another-variant' }]);
+      expect(otherVariant.items[0]?.variantSources[0]).not.toHaveProperty('sku');
+    }),
+  );
+
+  suite.effect('fails unavailable rather than selecting the first of contradictory Current SKU assignments', () =>
+    Effect.gen(function* ambiguousSku() {
+      const result = yield* readPage([
+        { code: 'SKU-A', productId, variantId },
+        { code: 'SKU-B', productId, variantId },
+      ]).pipe(Effect.result);
+      expect(Result.isFailure(result)).toBe(true);
+    }),
+  );
+});

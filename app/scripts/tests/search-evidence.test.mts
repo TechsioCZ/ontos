@@ -237,7 +237,7 @@ const observing = (
     : never,
 ) => ({ ...passed(entry), observedSafeFields }) satisfies EvidenceInput;
 
-const outcomesOf = (attempts: readonly Effect.Effect<unknown, unknown>[]) =>
+const outcomesOf = <A, E, R>(attempts: readonly Effect.Effect<A, E, R>[]) =>
   Effect.all(attempts.map((attempt) => Effect.exit(attempt))).pipe(
     Effect.map((exits) => exits.map((exit) => exit._tag)),
   );

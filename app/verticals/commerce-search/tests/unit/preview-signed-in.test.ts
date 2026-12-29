@@ -33,7 +33,8 @@ import type {
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
 import type { ExecutionStandInAnswers } from '@app/core-runtime/testing/sdk';
 import { NodeCrypto } from '@effect/platform-node';
-import { ConfigProvider, DateTime, Effect, Option, Schema } from 'effect';
+import { Layer, ConfigProvider, DateTime, Effect, Option, Schema } from 'effect';
+import type { Scope } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 import { previewKeysLayer } from '../../api/preview-keys.ts';
@@ -299,16 +300,16 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
     subject: { counterpartyId, kind: 'COUNTERPARTY', profileId: id('24') },
     tenantId,
   };
-  const retailer = Schema.decodeUnknownSync(SignedInStorefrontDiscoveryContextSchema)(retailInput);
-  const retailAdmission = Schema.decodeUnknownSync(signedInStorefrontDiscoveryContextOperation.response)({
+  const retailer = yield* Schema.decodeUnknownEffect(SignedInStorefrontDiscoveryContextSchema)(retailInput);
+  const retailAdmission = yield* Schema.decodeUnknownEffect(signedInStorefrontDiscoveryContextOperation.response)({
     context: retailInput,
     outcome: 'ADMITTED',
   });
-  const companyAdmission = Schema.decodeUnknownSync(signedInStorefrontDiscoveryContextOperation.response)({
+  const companyAdmission = yield* Schema.decodeUnknownEffect(signedInStorefrontDiscoveryContextOperation.response)({
     context: companyInput,
     outcome: 'ADMITTED',
   });
-  const admissionB = Schema.decodeUnknownSync(signedInStorefrontDiscoveryContextOperation.response)({
+  const admissionB = yield* Schema.decodeUnknownEffect(signedInStorefrontDiscoveryContextOperation.response)({
     context: {
       ...companyInput,
       principalId: id('91'),
@@ -493,6 +494,19 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
       },
     }),
   });
+  const documents = new Map(
+    yield* Effect.forEach(
+      [...companies.values()].flatMap((refs) => refs.slice(0, 2).map((ref, index) => ({ index, ref }))),
+      ({ index, ref }) =>
+        Schema.decodeUnknownEffect(CoreSearchProjectionHitSchema)({
+          archived: false,
+          facets: [],
+          metadata: mixedClassificationMetadata(index + 1),
+          ref,
+          title: 'Table',
+        }).pipe(Effect.map((document) => [ref, document] as const)),
+    ),
+  );
   const core = CoreSearchStructuredStore.of({
     queryPage: (input, scope, constraint) =>
       Effect.gen(function* queryPage() {
@@ -504,18 +518,13 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
         }
         const allowed = new Set(constraint?.resourceIds ?? products.map((product) => product.resourceId));
         const ref = products[(requests.length - 1) % 2];
-        if (ref === undefined) {
+        const document = ref === undefined ? undefined : documents.get(ref);
+        if (ref === undefined || document === undefined) {
           return yield* Effect.die('No company product');
         }
         const hit = {
           codeMatches: [],
-          document: Schema.decodeUnknownSync(CoreSearchProjectionHitSchema)({
-            archived: false,
-            facets: [],
-            metadata: mixedClassificationMetadata(((requests.length - 1) % 2) + 1),
-            ref,
-            title: 'Table',
-          }),
+          document,
           key: { rowId: ref.resourceId },
           matchedMembers: [],
           pinned: false,
@@ -557,47 +566,53 @@ const fixture = Effect.fnUntraced(function* fixture(scenario: Scenario = {}) {
       ),
   };
   const run = (explain?: ReturnType<typeof productRef>, company = counterpartyId) =>
-    Effect.gen(function* runPreview() {
-      const selection =
-        audience === 'retail'
-          ? { retail: { discoveryProof: retailProof, marketId } }
-          : {
-              b2b: {
-                counterpartyId: company,
-                discoveryProof: company === companyBId ? proofB : companyProof,
-                marketId,
-              },
-            };
-      const other = scenario.edge === 'other';
-      const selected =
-        audience === 'b2b'
-          ? { channel: 'B2B', counterpartyId: other ? companyBId : company, marketId }
-          : { channel: 'B2C', marketId, retailProfileId: other ? id('99') : retailer.retailProfileId };
-      const request = {
-        audience: selected,
-        executionNonce: company === companyBId ? id('93') : id('9'),
-        intent,
-        revisionId,
-        storefrontAppId,
-      };
+    Effect.scopedWith(
+      Effect.fnUntraced(function* withPreviewKeys(keyScope: Scope.Scope) {
+        const previewServices = yield* Layer.buildWithScope(
+          Layer.mergeAll(capabilities, EffectiveConfigurationCacheLive, NodeCrypto.layer, previewKeysLayer),
+          keyScope,
+        );
+        return yield* Effect.gen(function* runPreview() {
+          const selection =
+            audience === 'retail'
+              ? { retail: { discoveryProof: retailProof, marketId } }
+              : {
+                  b2b: {
+                    counterpartyId: company,
+                    discoveryProof: company === companyBId ? proofB : companyProof,
+                    marketId,
+                  },
+                };
+          const other = scenario.edge === 'other';
+          const selected =
+            audience === 'b2b'
+              ? { channel: 'B2B', counterpartyId: other ? companyBId : company, marketId }
+              : { channel: 'B2C', marketId, retailProfileId: other ? id('99') : retailer.retailProfileId };
+          const request = {
+            audience: selected,
+            executionNonce: company === companyBId ? id('93') : id('9'),
+            intent,
+            revisionId,
+            storefrontAppId,
+          };
 
-      const question = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)(
-        explain === undefined ? request : { ...request, explain },
-      );
-      const target = yield* Schema.decodeUnknownEffect(GuestPreviewRequestSchema.fields.request)({
-        ...question,
-        ...selection,
-      });
-      const receipt = yield* issuePreviewAuthorization(question, staffScope, scenario.merchandisingRules === true);
-      return yield* previewDiscovery(target, receipt, services);
-    }).pipe(
-      Effect.provide([capabilities, EffectiveConfigurationCacheLive, NodeCrypto.layer, previewKeysLayer]),
-      Effect.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromEnvRecord({
-            COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([{ id: 'test', key: 'A'.repeat(43) }]),
-          }),
-        ),
+          const question = yield* Schema.decodeUnknownEffect(StaffPreviewAuthorizeRequestSchema)(
+            explain === undefined ? request : { ...request, explain },
+          );
+          const target = yield* Schema.decodeUnknownEffect(GuestPreviewRequestSchema.fields.request)({
+            ...question,
+            ...selection,
+          });
+          const receipt = yield* issuePreviewAuthorization(question, staffScope, scenario.merchandisingRules === true);
+          return yield* previewDiscovery(target, receipt, services);
+        }).pipe(Effect.provideContext(previewServices));
+      }),
+    ).pipe(
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromEnvRecord({
+          COMMERCE_SEARCH_PREVIEW_KEYS: JSON.stringify([{ id: 'test', key: 'A'.repeat(43) }]),
+        }),
       ),
       Effect.provideService(GatewayAssertionRedemptionService, { consume: () => Effect.void }),
       Effect.provideService(CoreSearchProjectionStore, projection),

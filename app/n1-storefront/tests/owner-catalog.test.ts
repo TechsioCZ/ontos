@@ -1,4 +1,4 @@
-import { describe, expect } from "@rstest/core";
+import { expect } from "@rstest/core";
 import { Effect, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { it } from "effect-rstest";
@@ -239,13 +239,12 @@ const scenario = (
   return {
     batches,
     program: readOwnerCatalog(config, language, listing ? {} : { slug }).pipe(
-      Effect.provide(FetchHttpClient.layer),
       Effect.provideService(FetchHttpClient.Fetch, fetch),
     ),
   };
 };
 
-describe("N1 published Catalog", () => {
+it.layer(FetchHttpClient.layer)("N1 published Catalog", (suite) => {
   it("only accepts an exact host-bound canonical product redirect", () => {
     const host = "store.example";
     const input = { host, language: "en", slug: "old" };
@@ -265,7 +264,7 @@ describe("N1 published Catalog", () => {
     expect(canonicalProduct(input, { ...answer, disposition: "CANONICAL" })).toBeNull();
     expect(canonicalProduct({ ...input, slug: "new" }, answer)).toBeNull();
   });
-  it.effect("projects exact owner amounts, category and governed image", () =>
+  suite.effect("projects exact owner amounts, category and governed image", () =>
     Effect.gen(function* read() {
       const result = yield* scenario(1, false, true).program;
       expect(result.categories).toMatchObject([{ id: categoryId, name: "Čaje", parentId: null }]);
@@ -283,25 +282,27 @@ describe("N1 published Catalog", () => {
       ]);
     }),
   );
-  it.effect("batches variants and never substitutes net for gross or zero for unknown stock", () =>
-    Effect.gen(function* read() {
-      const { batches, program } = scenario(STOREFRONT_PRICE_PAGE_MAXIMUM + 1);
-      const { details } = yield* program;
-      expect(batches.toSorted((a, b) => a - b)).toEqual([1, STOREFRONT_PRICE_PAGE_MAXIMUM]);
-      expect(details[0]?.variants).toHaveLength(STOREFRONT_PRICE_PAGE_MAXIMUM + 1);
-      expect(details[0]?.variants[0]).toMatchObject({
-        id: "v-0",
-        priceTiers: [{ minimumQuantity: 5, priceMinor: 9680 }],
-      });
-      expect(details[0]?.variants[1]).toMatchObject({
-        priceExcludingVatMinor: 10_000,
-        priceMinor: null,
-        stock: "unknown",
-        stockQuantity: null,
-      });
-    }),
+  suite.effect(
+    "batches variants and never substitutes net for gross or zero for unknown stock",
+    () =>
+      Effect.gen(function* read() {
+        const { batches, program } = scenario(STOREFRONT_PRICE_PAGE_MAXIMUM + 1);
+        const { details } = yield* program;
+        expect(batches.toSorted((a, b) => a - b)).toEqual([1, STOREFRONT_PRICE_PAGE_MAXIMUM]);
+        expect(details[0]?.variants).toHaveLength(STOREFRONT_PRICE_PAGE_MAXIMUM + 1);
+        expect(details[0]?.variants[0]).toMatchObject({
+          id: "v-0",
+          priceTiers: [{ minimumQuantity: 5, priceMinor: 9680 }],
+        });
+        expect(details[0]?.variants[1]).toMatchObject({
+          priceExcludingVatMinor: 10_000,
+          priceMinor: null,
+          stock: "unknown",
+          stockQuantity: null,
+        });
+      }),
   );
-  it.effect("refuses another market's quote", () =>
+  suite.effect("refuses another market's quote", () =>
     Effect.gen(function* read() {
       const refusal = yield* Effect.flip(scenario(1, true).program);
       expect(refusal).toBeInstanceOf(StorefrontReadUnavailable);
@@ -309,7 +310,7 @@ describe("N1 published Catalog", () => {
     }),
   );
 
-  it.effect(
+  suite.effect(
     "resolves the English URL to the same Czech group and keeps variant specs off the product",
     () =>
       Effect.gen(function* read() {
@@ -327,14 +328,14 @@ describe("N1 published Catalog", () => {
         expect(details[0]?.variants[1]?.parameters).toEqual([]);
       }),
   );
-  it.effect("rejects fragments that no longer describe the same listing revision", () =>
+  suite.effect("rejects fragments that no longer describe the same listing revision", () =>
     Effect.gen(function* changed() {
       const refusal = yield* Effect.flip(scenario(25, false, false, "cs", true).program);
       expect(refusal).toBeInstanceOf(StorefrontReadUnavailable);
       expect(refusal).toMatchObject({ reason: "contract" });
     }),
   );
-  it.effect(
+  suite.effect(
     "counts each missing URL and member, and limits examples without truncating counts",
     () =>
       Effect.gen(function* discrepancies() {

@@ -1,5 +1,5 @@
 import { normalizeOfficialIdentifier } from '@app/party-registry/domain/identifier-contracts';
-import { Effect, Schema } from 'effect';
+import { Layer, Effect, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import {
@@ -138,25 +138,29 @@ it.effect('requests only the approved organization ICO projection from Privacy',
     }
   }),
 );
-it.effect('denies ICO eligibility without an authorized module operation', () =>
-  Effect.gen(function* checkMissingAuthority() {
-    const eligibility = yield* CommerceOrganizationProfileIcoEligibility;
-    const failure = yield* Effect.flip(
-      eligibility.check(
-        {
-          authMethod: 'system',
-          correlationId: 'organization-ico-test',
-          legalEntityId: 'bc000000-0000-4000-8000-000000000006',
-          principalId: 'bc000000-0000-4000-8000-000000000007',
-          tenantId,
-        },
-        { operation: 'customer-profile-ico.write', profileRef },
-        'commerce.customer-context.requirement.organization-profile-ico-write-privacy',
-      ),
-    );
-    expect(failure.code).toBe('PRIVACY_DENIED');
-  }).pipe(Effect.provide(commerceOrganizationProfileIcoEligibilityLive), Effect.provide(SecureRandom.layerWebCrypto)),
-);
+it.layer(SecureRandom.layerWebCrypto)((suite) => {
+  suite.effect('denies ICO eligibility without an authorized module operation', () =>
+    Effect.flatMap(Layer.build(commerceOrganizationProfileIcoEligibilityLive), (testServices) =>
+      Effect.gen(function* checkMissingAuthority() {
+        const eligibility = yield* CommerceOrganizationProfileIcoEligibility;
+        const failure = yield* Effect.flip(
+          eligibility.check(
+            {
+              authMethod: 'system',
+              correlationId: 'organization-ico-test',
+              legalEntityId: 'bc000000-0000-4000-8000-000000000006',
+              principalId: 'bc000000-0000-4000-8000-000000000007',
+              tenantId,
+            },
+            { operation: 'customer-profile-ico.write', profileRef },
+            'commerce.customer-context.requirement.organization-profile-ico-write-privacy',
+          ),
+        );
+        expect(failure.code).toBe('PRIVACY_DENIED');
+      }).pipe(Effect.provideContext(testServices)),
+    ),
+  );
+});
 it('rejects raw actor, reason, and source on the public assertion', () => {
   expect(Schema.is(OrganizationProfileIcoAssertionSchema)(assertion)).toBe(true);
   for (const extra of [

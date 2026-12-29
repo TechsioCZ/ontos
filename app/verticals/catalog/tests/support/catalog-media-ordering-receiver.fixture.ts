@@ -803,12 +803,17 @@ if (process.argv.includes('--describe-media-ordering')) {
   );
 } else if (process.argv.includes('--serve-media-ordering')) {
   NodeRuntime.runMain(
-    Effect.scoped(runReceiver).pipe(
-      Effect.mapError(() => failure('fixture-unavailable')),
-      Effect.provideService(Logger.LogToStderr, true),
-      Effect.provide(
-        NodeServices.layer.pipe(Layer.provideMerge(NodeCrypto.layer), Layer.provideMerge(FetchHttpClient.layer)),
-      ),
+    Effect.scoped(
+      Effect.gen(function* serveMediaOrdering() {
+        const context = yield* Layer.build(
+          NodeServices.layer.pipe(Layer.provideMerge(NodeCrypto.layer), Layer.provideMerge(FetchHttpClient.layer)),
+        );
+        return yield* Effect.scoped(runReceiver).pipe(
+          Effect.mapError(() => failure('fixture-unavailable')),
+          Effect.provideService(Logger.LogToStderr, true),
+          Effect.provideContext(context),
+        );
+      }),
     ),
   );
 }

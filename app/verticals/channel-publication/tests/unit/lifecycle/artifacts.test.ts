@@ -52,59 +52,61 @@ it('accepts path-safe names of at most 100 characters and refuses separators and
   }
 });
 
-it.effect('names the first problem that keeps a set from being one revision', () =>
-  Effect.gen(function* verifyProblems() {
-    const index = yield* artifact(
-      'sitemap.xml',
-      'SITEMAP_INDEX',
-      '<sitemapindex><sitemap><loc>https://shop.example/sitemaps/part-1.xml</loc></sitemap></sitemapindex>',
-    );
-    const part = yield* artifact('part-1.xml', 'SITEMAP_PART', '<urlset/>');
-    expect(yield* problemOf([index, part])).toBeUndefined();
-    expect(yield* problemOf([part])).toBe('PRIMARY_ARTIFACT_NOT_ONE');
-    expect(yield* problemOf([index, { ...index, name: 'second.xml' }])).toBe('PRIMARY_ARTIFACT_NOT_ONE');
-    expect(yield* problemOf([{ ...index, name: '../x' }])).toBe('ARTIFACT_NAME_INVALID');
-    expect(yield* problemOf([index, { ...part, name: 'sitemap.xml' }])).toBe('ARTIFACT_NAMES_NOT_UNIQUE');
-    expect(yield* problemOf([{ ...index, bytes: new Uint8Array() }])).toBe('ARTIFACT_EMPTY');
-    expect(yield* problemOf([index, { ...part, sha256: index.sha256 }])).toBe('DIGEST_DOES_NOT_MATCH_BYTES');
-  }).pipe(Effect.provide(Digest.layerWebCrypto)),
-);
-
 /** An index document listing the given addresses, one entry each. */
 const listing = (...locs: readonly string[]) => {
   const entries = locs.map((loc) => ['<sitemap><loc>', loc, '</loc></sitemap>'].join(''));
   return ['<sitemapindex>', ...entries, '</sitemapindex>'].join('');
 };
 
-it.effect('refuses an index that does not list exactly the parts of the set', () =>
-  Effect.gen(function* verifyIndexListing() {
-    const part = (name: string) => artifact(name, 'SITEMAP_PART', '<urlset/>');
-    const [one, two] = [yield* part('part-1.xml'), yield* part('part-2.xml')];
-    const base = 'https://shop.example/sitemaps/';
-    const indexOf = (text: string) => artifact('sitemap.xml', 'SITEMAP_INDEX', text);
-    // The address may carry a query, a fragment and escaped characters; only its last path segment names the part.
-    expect(
-      yield* problemOf([yield* indexOf(listing(`${base}part-1.xml?v=1&amp;x=2`, `${base}part-2.xml#top`)), one, two]),
-    ).toBeUndefined();
-    // A part the index leaves out, a part the revision does not hold, a repeated entry and an index of no parts.
-    expect(yield* problemOf([yield* indexOf(listing(`${base}part-1.xml`)), one, two])).toBe(
-      'INDEX_DOES_NOT_LIST_THE_PARTS',
-    );
-    expect(yield* problemOf([yield* indexOf(listing(`${base}part-1.xml`, `${base}part-9.xml`)), one])).toBe(
-      'INDEX_DOES_NOT_LIST_THE_PARTS',
-    );
-    expect(yield* problemOf([yield* indexOf(listing(`${base}part-1.xml`, `${base}part-1.xml`)), one])).toBe(
-      'INDEX_DOES_NOT_LIST_THE_PARTS',
-    );
-    expect(yield* problemOf([yield* indexOf(listing()), one])).toBe('INDEX_DOES_NOT_LIST_THE_PARTS');
-    // A feed has no parts, and a part beside a feed has nothing that lists it.
-    const feed = yield* artifact('feed.xml', 'FEED', '<rss/>');
-    expect(yield* problemOf([feed])).toBeUndefined();
-    expect(yield* problemOf([feed, one])).toBe('INDEX_DOES_NOT_LIST_THE_PARTS');
-  }).pipe(Effect.provide(Digest.layerWebCrypto)),
-);
+it.layer(Digest.layerWebCrypto)((suite) => {
+  suite.effect('names the first problem that keeps a set from being one revision', () =>
+    Effect.gen(function* verifyProblems() {
+      const index = yield* artifact(
+        'sitemap.xml',
+        'SITEMAP_INDEX',
+        '<sitemapindex><sitemap><loc>https://shop.example/sitemaps/part-1.xml</loc></sitemap></sitemapindex>',
+      );
+      const part = yield* artifact('part-1.xml', 'SITEMAP_PART', '<urlset/>');
+      expect(yield* problemOf([index, part])).toBeUndefined();
+      expect(yield* problemOf([part])).toBe('PRIMARY_ARTIFACT_NOT_ONE');
+      expect(yield* problemOf([index, { ...index, name: 'second.xml' }])).toBe('PRIMARY_ARTIFACT_NOT_ONE');
+      expect(yield* problemOf([{ ...index, name: '../x' }])).toBe('ARTIFACT_NAME_INVALID');
+      expect(yield* problemOf([index, { ...part, name: 'sitemap.xml' }])).toBe('ARTIFACT_NAMES_NOT_UNIQUE');
+      expect(yield* problemOf([{ ...index, bytes: new Uint8Array() }])).toBe('ARTIFACT_EMPTY');
+      expect(yield* problemOf([index, { ...part, sha256: index.sha256 }])).toBe('DIGEST_DOES_NOT_MATCH_BYTES');
+    }),
+  );
 
-it('binds the entity tag to the revision and to the digest of its bytes', () => {
-  expect(entityTagOf('rev-1', 'abc')).toBe('"rev-1.abc"');
-  expect(entityTagOf('rev-1', 'abc')).not.toBe(entityTagOf('rev-2', 'abc'));
+  suite.effect('refuses an index that does not list exactly the parts of the set', () =>
+    Effect.gen(function* verifyIndexListing() {
+      const part = (name: string) => artifact(name, 'SITEMAP_PART', '<urlset/>');
+      const [one, two] = [yield* part('part-1.xml'), yield* part('part-2.xml')];
+      const base = 'https://shop.example/sitemaps/';
+      const indexOf = (text: string) => artifact('sitemap.xml', 'SITEMAP_INDEX', text);
+      // The address may carry a query, a fragment and escaped characters; only its last path segment names the part.
+      expect(
+        yield* problemOf([yield* indexOf(listing(`${base}part-1.xml?v=1&amp;x=2`, `${base}part-2.xml#top`)), one, two]),
+      ).toBeUndefined();
+      // A part the index leaves out, a part the revision does not hold, a repeated entry and an index of no parts.
+      expect(yield* problemOf([yield* indexOf(listing(`${base}part-1.xml`)), one, two])).toBe(
+        'INDEX_DOES_NOT_LIST_THE_PARTS',
+      );
+      expect(yield* problemOf([yield* indexOf(listing(`${base}part-1.xml`, `${base}part-9.xml`)), one])).toBe(
+        'INDEX_DOES_NOT_LIST_THE_PARTS',
+      );
+      expect(yield* problemOf([yield* indexOf(listing(`${base}part-1.xml`, `${base}part-1.xml`)), one])).toBe(
+        'INDEX_DOES_NOT_LIST_THE_PARTS',
+      );
+      expect(yield* problemOf([yield* indexOf(listing()), one])).toBe('INDEX_DOES_NOT_LIST_THE_PARTS');
+      // A feed has no parts, and a part beside a feed has nothing that lists it.
+      const feed = yield* artifact('feed.xml', 'FEED', '<rss/>');
+      expect(yield* problemOf([feed])).toBeUndefined();
+      expect(yield* problemOf([feed, one])).toBe('INDEX_DOES_NOT_LIST_THE_PARTS');
+    }),
+  );
+
+  it('binds the entity tag to the revision and to the digest of its bytes', () => {
+    expect(entityTagOf('rev-1', 'abc')).toBe('"rev-1.abc"');
+    expect(entityTagOf('rev-1', 'abc')).not.toBe(entityTagOf('rev-2', 'abc'));
+  });
 });

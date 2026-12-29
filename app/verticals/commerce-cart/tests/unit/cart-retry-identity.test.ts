@@ -110,11 +110,11 @@ it.effect('gives an addition one fingerprint across a new context, a new receipt
 it.effect(
   'hands the handler the real proofs: the Action schema encodes them as sent, Core hashes only the identity',
   () =>
-    Effect.sync(() => {
+    Effect.gen(function* encodeRetryIdentity() {
       const sent = addPayload({ candidateReceipt: receiptOf('real') });
-      const encoded = Schema.encodeUnknownSync(addIdentity)(sent);
+      const encoded = yield* Schema.encodeUnknownEffect(addIdentity)(sent);
       expect(encoded).toMatchObject({ candidateReceipt: receiptOf('real'), contextRef: contextOf('window-1') });
-      expect(Schema.decodeUnknownSync(addIdentity)(encoded).candidateReceipt).toBe(receiptOf('real'));
+      expect((yield* Schema.decodeUnknownEffect(addIdentity)(encoded)).candidateReceipt).toBe(receiptOf('real'));
       expect(requestIdentityOf(addIdentity, encoded)).toMatchObject({ base: { kind: 'NO_OPEN_CART' } });
       expect(JSON.stringify(requestIdentityOf(addIdentity, encoded))).not.toContain('real');
     }),
@@ -150,15 +150,15 @@ it.effect(
 );
 
 it.effect('refuses another intent under the same key: another selection, quantity, holder or amount of lines', () =>
-  Effect.sync(() => {
+  Effect.gen(function* compareRetryIntents() {
     const first = hashOf(addIdentity, addPayload({}));
     expect(hashOf(addIdentity, addPayload({ additions: [addition(variantB, '2')] }))).not.toBe(first);
     expect(hashOf(addIdentity, addPayload({ additions: [addition(variantA, '3')] }))).not.toBe(first);
     expect(hashOf(addIdentity, addPayload({ additions: [addition(variantA, '2'), addition(variantB, '1')] }))).not.toBe(
       first,
     );
-    const other = Schema.decodeUnknownSync(CartScopeSchema)({
-      ...Schema.encodeUnknownSync(CartScopeSchema)(scope),
+    const other = yield* Schema.decodeUnknownEffect(CartScopeSchema)({
+      ...(yield* Schema.encodeUnknownEffect(CartScopeSchema)(scope)),
       holder: {
         kind: 'PRINCIPAL',
         principalId: '20000000-0000-4000-8000-0000000000b2',
@@ -170,12 +170,12 @@ it.effect('refuses another intent under the same key: another selection, quantit
 );
 
 it.effect('leaves the decoded payload and the wire encoding with the real proofs the Cart verifies', () =>
-  Effect.sync(() => {
-    const wire = Schema.encodeUnknownSync(AddCartItemPayloadSchema)(
+  Effect.gen(function* roundTripProofs() {
+    const wire = yield* Schema.encodeUnknownEffect(AddCartItemPayloadSchema)(
       addPayload({ candidateReceipt: receiptOf('real') }),
     );
     expect(wire).toMatchObject({ candidateReceipt: receiptOf('real'), contextRef: contextOf('window-1') });
-    const decoded = Schema.decodeUnknownSync(addIdentity)(wire);
+    const decoded = yield* Schema.decodeUnknownEffect(addIdentity)(wire);
     expect(decoded.candidateReceipt).toBe(receiptOf('real'));
     expect(decoded.contextRef).toBe(contextOf('window-1'));
     expect(decoded.base).toStrictEqual({ kind: 'NO_OPEN_CART' });

@@ -84,9 +84,9 @@ const network = browserNetwork(
     OwnerActionApi,
     HttpApiBuilder.group(OwnerActionApi, 'applyCommandAction', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.suspend(() => {
-          sent.push(Schema.decodeUnknownSync(OpsCommandSchema)(payload.command));
-          return Effect.succeed(created);
+        Effect.gen(function* recordCommand() {
+          sent.push(yield* Schema.decodeUnknownEffect(OpsCommandSchema)(payload.command).pipe(Effect.orDie));
+          return created;
         }),
       ),
     ).pipe(Layer.provide(applyCommandActionSchemaErrorLive)),
@@ -184,6 +184,7 @@ afterEach(() => {
 describe('purchase order, supplier and stock item', () => {
   it.live('an order handed over with its lines can be sent at once; Uložit creates it once', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountPanel(
         createElement(PurchaseDocumentPanel, {
@@ -207,22 +208,24 @@ describe('purchase order, supplier and stock item', () => {
         }),
       ]);
       expect(calls).toEqual(['created']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('maps the typed supplier name to the create command', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountPanel(createElement(SupplierPanel, { onClose: page('close'), run }));
       yield* typeInto('#supplier-name', 'Čistota a.s.');
       yield* saveSent(1);
       expect(sent).toEqual([{ _tag: 'PurchaseSupplierCreate', name: 'Čistota a.s.' }]);
       expect(calls).toEqual(['close']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('maps stock limits and SKU to the create command', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountPanel(
         createElement(ItemCreatePanel, { onClose: page('close'), onCreated: page('created'), run, state }),
@@ -235,13 +238,14 @@ describe('purchase order, supplier and stock item', () => {
       expect(Predicate.isTagged(sent[0], 'StockItemCreate')).toBe(true);
       expect(sent[0]).toMatchObject({ maximum: 20, minimum: 5, sku: 'FLT-G5' });
       expect(calls).toEqual(['created']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });
 
 describe('stock movement and order from a quote', () => {
   it.live('a receipt is recorded once with the typed quantity and reason', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       if (item === undefined) {
         return;
@@ -254,11 +258,12 @@ describe('stock movement and order from a quote', () => {
         expect.objectContaining({ _tag: 'StockReceipt', itemId: item.id, quantity: 12, reason: 'Dodávka' }),
       ]);
       expect(calls).toEqual(['done']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a quote becomes an order on Uložit, with the warehouse it opened with', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       if (quote === undefined) {
         return;
@@ -275,6 +280,6 @@ describe('stock movement and order from a quote', () => {
       yield* saveSent(1);
       expect(sent).toEqual([{ _tag: 'PurchaseOrderCreateFromQuote', quoteId: quote.id, warehouseId: 'warehouse-1' }]);
       expect(calls).toEqual(['order']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

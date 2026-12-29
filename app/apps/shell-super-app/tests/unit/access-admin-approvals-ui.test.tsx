@@ -1,7 +1,7 @@
 import { networkIdle, networkQuietExcept } from '@app/shared-contracts/testing/http-double';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest, test } from 'effect-rstest';
 import { createInstance } from 'i18next';
 import type { i18n } from 'i18next';
@@ -255,7 +255,7 @@ it.effect('empty and paginated lists are distinct and next page emits only a sem
 
 it.effect('tenant-only loader reads the inbox without a selected company', () => {
   const bff = approvalsBff();
-  return Effect.gen(function* tenantOnlyLoader() {
+  const scenario = Effect.gen(function* tenantOnlyLoader() {
     const read = rstest.fn(() => Effect.succeed(list()));
     const client = mockClient({ list: read });
     const model = yield* loadApprovalsPage(request(), client);
@@ -263,14 +263,15 @@ it.effect('tenant-only loader reads the inbox without a selected company', () =>
     expect(model.content.state).toBe('ready');
     expect(read).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(model)).not.toContain('commandDigest');
-  }).pipe(Effect.provide(bff.layer));
+  });
+  return Layer.build(bff.layer).pipe(Effect.flatMap((transport) => Effect.provideContext(scenario, transport)));
 });
 
 it.effect('anonymous loader never reads approval data and unavailable reads never fabricate a ready list', () => {
   const bff = approvalsBff({
     currentSession: () => Effect.succeed(Schema.decodeUnknownSync(CurrentSessionSchema)({ state: 'anonymous' })),
   });
-  return Effect.gen(function* failsClosed() {
+  const scenario = Effect.gen(function* failsClosed() {
     const read = rstest.fn(() => Effect.succeed(list()));
     const model = yield* loadApprovalsPage(request(), mockClient({ list: read }));
     expect(model.content.state).toBe('unauthenticated');
@@ -281,7 +282,8 @@ it.effect('anonymous loader never reads approval data and unavailable reads neve
         mockClient({ list: () => Effect.fail(new ApprovalClientFailure({ reason: 'unavailable' })) }),
       ),
     ).toEqual({ state: 'unavailable' });
-  }).pipe(Effect.provide(bff.layer));
+  });
+  return Layer.build(bff.layer).pipe(Effect.flatMap((transport) => Effect.provideContext(scenario, transport)));
 });
 
 it.effect('approval sends only revision-bound decision, then re-reads; never sends preview or executes', () =>
@@ -345,7 +347,7 @@ it.effect('forbidden local affordance and terminal states cannot dispatch comman
 
 it.effect('native client uses the owning BFF and bounded pagination; decisions use idempotency', () => {
   const bff = approvalsBff();
-  return Effect.gen(function* nativeAdapter() {
+  const scenario = Effect.gen(function* nativeAdapter() {
     const req = new Request('https://shell.example.test/cs/access/approvals', {
       headers: { cookie: 'test-session=opaque' },
     });
@@ -374,7 +376,8 @@ it.effect('native client uses the owning BFF and bounded pagination; decisions u
       {},
       { idempotencyKey: commandKey },
     ]);
-  }).pipe(Effect.provide(bff.layer));
+  });
+  return Layer.build(bff.layer).pipe(Effect.flatMap((transport) => Effect.provideContext(scenario, transport)));
 });
 
 const nativeFailures: readonly {
@@ -424,9 +427,10 @@ const nativeFailures: readonly {
 for (const { error, state } of nativeFailures) {
   it.effect(`native ${error.status} maps to ${state} without rendering server diagnostics`, () => {
     const bff = approvalsBff({ listAccessApprovals: () => Effect.fail(error) });
-    return Effect.gen(function* nativeFailure() {
+    const scenario = Effect.gen(function* nativeFailure() {
       expect(yield* refreshApprovals(request(), approvalsClient)).toEqual({ state });
-    }).pipe(Effect.provide(bff.layer));
+    });
+    return Layer.build(bff.layer).pipe(Effect.flatMap((transport) => Effect.provideContext(scenario, transport)));
   });
 }
 
@@ -528,6 +532,7 @@ it.live('feature fences two same-tick execute clicks before React pending render
       listAccessApprovals: () => Effect.succeed(list(proposal({ status: 'executed' }))),
     });
     yield* Effect.gen(function* mountedDoubleClick() {
+      yield* Layer.build(bff.browser);
       renderCopy(
         <ApprovalsFeature
           client={approvalsClient}
@@ -552,7 +557,7 @@ it.live('feature fences two same-tick execute clicks before React pending render
       );
       yield* networkIdle;
       expect(bff.requests.filter(({ endpoint }) => endpoint === 'executeAccessApproval')).toHaveLength(1);
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
   }),
 );
 
@@ -583,6 +588,7 @@ it.live('503 refresh and explicit retry retain the same execution idempotency ke
     });
     const makeKey = rstest.fn(() => commandKey);
     yield* Effect.gen(function* mountedExecutionRetry() {
+      yield* Layer.build(bff.browser);
       renderCopy(
         <ApprovalsFeature
           client={approvalsClient}
@@ -604,20 +610,21 @@ it.live('503 refresh and explicit retry retain the same execution idempotency ke
       const executeRequests = bff.requests.filter(({ endpoint }) => endpoint === 'executeAccessApproval');
       expect(executeRequests).toHaveLength(2);
       expect(executeRequests.map(({ idempotencyKey }) => idempotencyKey)).toEqual([commandKey, commandKey]);
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
   }),
 );
 
 it.effect('native execute uses only the stored proposal reference, revision and stable idempotency header', () => {
   const bff = approvalsBff();
-  return Effect.gen(function* nativeExecution() {
+  const scenario = Effect.gen(function* nativeExecution() {
     const item = executableProposal();
     const command = { expectedStatus: 'approved' as const, proposalId: item.proposalId, revision: item.revision };
     yield* approvalsClient.execute(command, request(), commandKey);
     expect(bff.requests.map(({ body, endpoint, idempotencyKey }) => ({ body, endpoint, idempotencyKey }))).toEqual([
       { body: command, endpoint: 'executeAccessApproval', idempotencyKey: commandKey },
     ]);
-  }).pipe(Effect.provide(bff.layer));
+  });
+  return Layer.build(bff.layer).pipe(Effect.flatMap((transport) => Effect.provideContext(scenario, transport)));
 });
 
 test('route is protected, tenant-context administration and never public/indexable', () => {

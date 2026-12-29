@@ -76,55 +76,55 @@ const run = Effect.fn('test.agentKeyCaller')(function* run(
     },
   };
   const result = yield* agentPlatformKeyCaller('raw-key', company.legalEntityId).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        NodeCrypto.layer,
-        options.workloadKeyRefused === true ? refusingInternalWorkloadKeys : noInternalWorkloadPrincipals,
-        Layer.succeed(
-          ApiKeyService,
-          makeApiKeyServiceDouble({
-            verify: (key) => {
-              events.push('verify-key');
-              expect(key).toBe('raw-key');
-              return Effect.succeed({ providerKeyId: options.providerKeyId ?? 'provider-key-1' });
-            },
-          }),
-        ),
-        Layer.succeed(
-          PrincipalResolver,
-          makePrincipalResolverDouble({
-            resolveBetterAuthApiKey: (key) => {
-              events.push('resolve-principal');
-              expect(key).toBe('provider-key-1');
-              return Effect.succeed(identity);
-            },
-          }),
-        ),
-        Layer.succeed(OperationalScopeResolver, resolver),
-        Layer.succeed(AccessDecisionGate, gate),
-        Layer.succeed(LegalEntityContext, {
-          listActiveForTenant: () => Effect.die('Unexpected company list'),
-          validateSelection: (tenantId, legalEntityId) => {
-            events.push('validate-company');
-            expect(tenantId).toBe(identity.tenantId);
-            expect(legalEntityId).toBe(company.legalEntityId);
-            return Effect.succeed(company);
-          },
-        }),
-        Layer.succeed(
-          HttpServerRequest.HttpServerRequest,
-          HttpServerRequest.fromWeb(new Request('https://shell.test/agent')),
+    Effect.provideService(
+      ApiKeyService,
+      makeApiKeyServiceDouble({
+        verify: (key) => {
+          events.push('verify-key');
+          expect(key).toBe('raw-key');
+          return Effect.succeed({ providerKeyId: options.providerKeyId ?? 'provider-key-1' });
+        },
+      }),
+    ),
+    Effect.provideService(
+      PrincipalResolver,
+      makePrincipalResolverDouble({
+        resolveBetterAuthApiKey: (key) => {
+          events.push('resolve-principal');
+          expect(key).toBe('provider-key-1');
+          return Effect.succeed(identity);
+        },
+      }),
+    ),
+    Effect.provideService(OperationalScopeResolver, resolver),
+    Effect.provideService(AccessDecisionGate, gate),
+    Effect.provideService(LegalEntityContext, {
+      listActiveForTenant: () => Effect.die('Unexpected company list'),
+      validateSelection: (tenantId, legalEntityId) => {
+        events.push('validate-company');
+        expect(tenantId).toBe(identity.tenantId);
+        expect(legalEntityId).toBe(company.legalEntityId);
+        return Effect.succeed(company);
+      },
+    }),
+    Effect.provideService(
+      HttpServerRequest.HttpServerRequest,
+      HttpServerRequest.fromWeb(new Request('https://shell.test/agent')),
+    ),
+    Effect.provideContext(
+      yield* Layer.build(
+        Layer.mergeAll(
+          NodeCrypto.layer,
+          options.workloadKeyRefused === true ? refusingInternalWorkloadKeys : noInternalWorkloadPrincipals,
+          options.enrolment === 'unreadable'
+            ? unreadableModuleCredentialEnrolment
+            : enrolledModuleCredentials(
+                options.enrolment === undefined
+                  ? []
+                  : [{ appId: 'commerce-customer-context', providerKeyId: options.enrolment }],
+              ),
         ),
       ),
-    ),
-    Effect.provide(
-      options.enrolment === 'unreadable'
-        ? unreadableModuleCredentialEnrolment
-        : enrolledModuleCredentials(
-            options.enrolment === undefined
-              ? []
-              : [{ appId: 'commerce-customer-context', providerKeyId: options.enrolment }],
-          ),
     ),
     Effect.result,
   );

@@ -18,47 +18,48 @@ const environmentFile = (contents: string) =>
     return envPath;
   });
 
-it.effect('explicit environment overrides file values and absent keys fall back to the file', () =>
-  Effect.gen(function* explicitEnvironment() {
-    const envPath = yield* environmentFile('SECRET=file-secret\nURL=file-url\n');
-    const result = yield* loadConfigurationProvider(
-      { environment: { URL: 'explicit-url' }, envPath },
-      () => 'unreadable',
-    ).pipe(
-      Effect.flatMap((provider) =>
-        Config.all({
-          secret: Config.String('SECRET'),
-          url: Config.String('URL'),
-        }).parse(provider),
-      ),
-    );
-    expect(result).toEqual({ secret: 'file-secret', url: 'explicit-url' });
-  }).pipe(Effect.provide(NodeFileSystem.layer)),
-);
+it.layer(NodeFileSystem.layer)((suite) => {
+  suite.effect('explicit environment overrides file values and absent keys fall back to the file', () =>
+    Effect.gen(function* explicitEnvironment() {
+      const envPath = yield* environmentFile('SECRET=file-secret\nURL=file-url\n');
+      const result = yield* loadConfigurationProvider(
+        { environment: { URL: 'explicit-url' }, envPath },
+        () => 'unreadable',
+      ).pipe(
+        Effect.flatMap((provider) =>
+          Config.all({
+            secret: Config.String('SECRET'),
+            url: Config.String('URL'),
+          }).parse(provider),
+        ),
+      );
+      expect(result).toEqual({ secret: 'file-secret', url: 'explicit-url' });
+    }),
+  );
 
-it.effect('a missing environment file is an empty file, not a failure', () =>
-  Effect.gen(function* missingFile() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const directory = yield* fileSystem.makeTempDirectoryScoped();
-    const result = yield* loadConfigurationProvider(
-      { environment: { URL: 'explicit-url' }, envPath: `${directory}/absent.env` },
-      () => 'unreadable',
-    ).pipe(Effect.flatMap((provider) => Config.String('URL').parse(provider)));
-    expect(result).toBe('explicit-url');
-  }).pipe(Effect.provide(NodeFileSystem.layer)),
-);
+  suite.effect('a missing environment file is an empty file, not a failure', () =>
+    Effect.gen(function* missingFile() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped();
+      const result = yield* loadConfigurationProvider(
+        { environment: { URL: 'explicit-url' }, envPath: `${directory}/absent.env` },
+        () => 'unreadable',
+      ).pipe(Effect.flatMap((provider) => Config.String('URL').parse(provider)));
+      expect(result).toBe('explicit-url');
+    }),
+  );
 
-it.effect('an explicit empty environment does not fall through to process values', () =>
-  Effect.gen(function* emptyEnvironment() {
-    const envPath = yield* environmentFile('ONTOS_PROVIDER_TEST=file-value\n');
-    // Only the child's launch input contains this value; the test worker's process environment stays untouched.
-    const stdout = yield* Effect.try(() =>
-      execFileSync(
-        process.execPath,
-        [
-          '--input-type=module',
-          '--eval',
-          `import { resolve } from 'node:path';
+  suite.effect('an explicit empty environment does not fall through to process values', () =>
+    Effect.gen(function* emptyEnvironment() {
+      const envPath = yield* environmentFile('ONTOS_PROVIDER_TEST=file-value\n');
+      // Only the child's launch input contains this value; the test worker's process environment stays untouched.
+      const stdout = yield* Effect.try(() =>
+        execFileSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '--eval',
+            `import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Config, Effect } from 'effect';
 const { loadConfigurationProvider } = await import(pathToFileURL(resolve('api/auth/configuration-provider.ts')).href);
@@ -69,34 +70,35 @@ const read = (options) => loadConfigurationProvider({ ...options, envPath }, () 
 const inherited = await Effect.runPromise(read({}));
 const empty = await Effect.runPromise(read({ environment: {} }));
 process.stdout.write(JSON.stringify({ inherited, empty }));`,
-          envPath,
-        ],
-        {
-          encoding: 'utf-8',
-          // Only the probed variable and the keys the Modern.js process typing requires; nothing is inherited.
-          env: { ASSET_PREFIX: '', MODERN_TARGET: 'node', NODE_ENV: 'test', ONTOS_PROVIDER_TEST: 'process-value' },
-        },
-      ),
-    );
-    const result = yield* Schema.decodeUnknownEffect(
-      Schema.fromJsonString(Schema.Struct({ empty: Schema.String, inherited: Schema.String })),
-    )(stdout);
-    expect(result.inherited).toBe('process-value');
-    expect(result.empty).toBe('file-value');
-  }).pipe(Effect.provide(NodeFileSystem.layer)),
-);
+            envPath,
+          ],
+          {
+            encoding: 'utf-8',
+            // Only the probed variable and the keys the Modern.js process typing requires; nothing is inherited.
+            env: { ASSET_PREFIX: '', MODERN_TARGET: 'node', NODE_ENV: 'test', ONTOS_PROVIDER_TEST: 'process-value' },
+          },
+        ),
+      );
+      const result = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(Schema.Struct({ empty: Schema.String, inherited: Schema.String })),
+      )(stdout);
+      expect(result.inherited).toBe('process-value');
+      expect(result.empty).toBe('file-value');
+    }),
+  );
 
-it.effect('file loading failures retain the parser-specific typed error and safe reason', () =>
-  Effect.gen(function* fileFailure() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    // A directory is readable as a path but not as a file: the read fails with a non-NotFound
-    // platform error, which each configuration owner maps to its own typed failure.
-    const envPath = yield* fileSystem.makeTempDirectoryScoped();
-    const authFailure = yield* Effect.flip(loadAuthConfig({ environment: {}, envPath }));
-    const gatewayFailure = yield* Effect.flip(loadGatewayIssuerConfig({ environment: {}, envPath }));
-    expect(Predicate.isTagged(authFailure, 'AuthConfigError')).toBe(true);
-    expect(authFailure.reason).not.toContain(envPath);
-    expect(Predicate.isTagged(gatewayFailure, 'GatewayIssuerConfigError')).toBe(true);
-    expect(gatewayFailure.reason).not.toContain(envPath);
-  }).pipe(Effect.provide(NodeFileSystem.layer)),
-);
+  suite.effect('file loading failures retain the parser-specific typed error and safe reason', () =>
+    Effect.gen(function* fileFailure() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      // A directory is readable as a path but not as a file: the read fails with a non-NotFound
+      // platform error, which each configuration owner maps to its own typed failure.
+      const envPath = yield* fileSystem.makeTempDirectoryScoped();
+      const authFailure = yield* Effect.flip(loadAuthConfig({ environment: {}, envPath }));
+      const gatewayFailure = yield* Effect.flip(loadGatewayIssuerConfig({ environment: {}, envPath }));
+      expect(Predicate.isTagged(authFailure, 'AuthConfigError')).toBe(true);
+      expect(authFailure.reason).not.toContain(envPath);
+      expect(Predicate.isTagged(gatewayFailure, 'GatewayIssuerConfigError')).toBe(true);
+      expect(gatewayFailure.reason).not.toContain(envPath);
+    }),
+  );
+});

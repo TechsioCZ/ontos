@@ -67,9 +67,11 @@ it.effect('a replayed refresh family ends the agent connection before the grant 
     yield* Effect.gen(function* revokeFamily() {
       yield* (yield* OAuthEndpointGuardData).revokeFamily(row);
     }).pipe(
-      Effect.provide(
-        OAuthEndpointGuardDataLive.pipe(
-          Layer.provide(Layer.mergeAll(Layer.succeed(OAuthGrantRegistry, registry), credentials, connections)),
+      Effect.provideContext(
+        yield* Layer.build(
+          OAuthEndpointGuardDataLive.pipe(
+            Layer.provide(Layer.mergeAll(Layer.succeed(OAuthGrantRegistry, registry), credentials, connections)),
+          ),
         ),
       ),
     );
@@ -86,7 +88,7 @@ it.effect('revoking an agent grant ends its connection before the grant status c
       grantId: agentGrant.grantId,
       note: null,
       reason: 'user',
-    }).pipe(Effect.provide(layers), Effect.provideService(OAuthGrantRegistry, registry));
+    }).pipe(Effect.provideContext(yield* Layer.build(layers)), Effect.provideService(OAuthGrantRegistry, registry));
     expect(events[0]).toBe('connection-ended');
     expect(events.indexOf('grant-revoked')).toBeGreaterThan(0);
     expect(double.revoked[0]).toBe(connectionId);
@@ -101,7 +103,7 @@ it.effect('a consent superseding an agent grant ends the old connection before i
       grant: toGrantRow({ ...agentGrant, status: 'superseded' }),
       note: null,
       reason: 'superseded',
-    }).pipe(Effect.provide(layers));
+    }).pipe(Effect.provideContext(yield* Layer.build(layers)));
     expect(events).toEqual(['connection-ended', 'tokens-deleted', 'audited']);
     expect(double.revoked).toEqual([connectionId]);
   }),

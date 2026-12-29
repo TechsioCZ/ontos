@@ -44,7 +44,7 @@ describe('the deployment declares its route; a credential never selects one', ()
     Effect.gen(function* declared() {
       expect(
         yield* portalAuthEmailRouteDeclaration.pipe(
-          Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
         ),
       ).toBe(declaration);
     }),
@@ -91,39 +91,43 @@ const replayOf = (options: {
   const replayLive = verificationReplayLayer.pipe(
     Layer.provide(Layer.mergeAll(route, handoff, reader, commercePortalAuthPlatformCryptoLive)),
   );
-  return Effect.gen(function* replayed() {
-    const replay = yield* CommercePortalAuthVerificationReplay;
-    const store = yield* CommercePortalAuthProtectedHandoff;
-    if (options.held) {
-      const issuanceRef = yield* enrollmentVerificationIssuanceRef(INVOCATION);
-      yield* holdWithRequest(
-        store,
-        {
-          endpoint: Redacted.make('fictional@example.test'),
-          issuance: {
-            expiresAt: DateTime.add(ISSUED_AT, { hours: 1 }),
-            flow: 'verify-email',
-            issuanceRef,
-            issuedAt: ISSUED_AT,
+  return Effect.scoped(
+    Effect.flatMap(Layer.build(Layer.mergeAll(handoff, replayLive, commercePortalAuthPlatformCryptoLive)), (context) =>
+      Effect.gen(function* replayed() {
+        const replay = yield* CommercePortalAuthVerificationReplay;
+        const store = yield* CommercePortalAuthProtectedHandoff;
+        if (options.held) {
+          const issuanceRef = yield* enrollmentVerificationIssuanceRef(INVOCATION);
+          yield* holdWithRequest(
+            store,
+            {
+              endpoint: Redacted.make('fictional@example.test'),
+              issuance: {
+                expiresAt: DateTime.add(ISSUED_AT, { hours: 1 }),
+                flow: 'verify-email',
+                issuanceRef,
+                issuedAt: ISSUED_AT,
+                providerSubjectId: SUBJECT,
+              },
+              secret: Redacted.make('https://fictional.example.test/verify'),
+            },
+            true,
+          );
+        }
+        const decision = yield* replay
+          .begin({
+            emailVerified: false,
+            ownerInvocationId: INVOCATION,
+            pinnedRoute: Option.fromNullishOr(options.pin),
             providerSubjectId: SUBJECT,
-          },
-          secret: Redacted.make('https://fictional.example.test/verify'),
-        },
-        true,
-      );
-    }
-    const decision = yield* replay
-      .begin({
-        emailVerified: false,
-        ownerInvocationId: INVOCATION,
-        pinnedRoute: Option.fromNullishOr(options.pin),
-        providerSubjectId: SUBJECT,
-        replay: true,
-      })
-      .pipe(Effect.match({ onFailure: ({ reason }) => reason, onSuccess: (value) => value }));
-    const reserved = yield* store.takeReservation('verify-email', SUBJECT);
-    return [decision, Option.isSome(reserved) ? 'RESERVED' : 'NOTHING_RESERVED'];
-  }).pipe(Effect.provide(Layer.mergeAll(handoff, replayLive)), Effect.provide(commercePortalAuthPlatformCryptoLive));
+            replay: true,
+          })
+          .pipe(Effect.match({ onFailure: ({ reason }) => reason, onSuccess: (value) => value }));
+        const reserved = yield* store.takeReservation('verify-email', SUBJECT);
+        return [decision, Option.isSome(reserved) ? 'RESERVED' : 'NOTHING_RESERVED'];
+      }).pipe(Effect.provideContext(context)),
+    ),
+  );
 };
 
 const sendsNothing = (decision: string) => [decision, 'NOTHING_RESERVED'];

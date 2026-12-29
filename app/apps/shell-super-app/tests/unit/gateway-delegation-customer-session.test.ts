@@ -34,7 +34,7 @@ import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/se
 import { GatewayDelegatedContextRequestSchema } from '@app/shared-contracts';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Cause, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
+import { Context, Cause, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { SqlClient } from 'effect/sql';
@@ -560,7 +560,7 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
     compiler: PgClient.makeCompiler(),
     driver: 'controlled-delegation-unit',
     spanAttributes: [],
-  }).pipe(Effect.provide(Reactivity.layer));
+  }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
   const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(
     Effect.provideService(PgClient.PgClient, controlledPgClient(sql)),
   );
@@ -650,40 +650,35 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
   );
   const subjectReads: string[] = [];
   let ledgerClaims = 0;
-  const resolver = yield* scopeResolver(input).pipe(Effect.provide(ShellCryptoLive));
+  const cryptoServices = yield* Layer.build(ShellCryptoLive);
+  const resolver = yield* scopeResolver(input).pipe(Effect.provideContext(cryptoServices));
 
+  const catalogServices = Context.make(ShellInstalledModuleCatalog, {
+    load: Effect.succeed(
+      input.releaseMoved === true
+        ? { ...installed, composition: { ...installed.composition, revision: 'f'.repeat(64) } }
+        : installed,
+    ),
+  });
   const result = yield* Effect.exit(
-    issueDelegatedGatewayContextAssertion({
-      payload,
-      requestCorrelation: 'unit-correlation',
-      verifiedProviderKeyId: `${caller}-module-key`,
-    })
-      .pipe(
-        // The gateway handler also serves native Symmy reads. Its private relay must never handle Portal verification.
-        Effect.provide(
+    Effect.gen(function* issueDelegation() {
+      const delegationServices = yield* Layer.build(
+        Layer.mergeAll(
           symmyOwnerReleaseFetchLive.pipe(
             Layer.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))),
           ),
-        ),
-        Effect.provide(
           input.authorityAbsent === true
             ? withoutAuthority
             : makeExternalIdentityProviderDeployment(rawDeployment).externalIdentityDeploymentLayer,
-        ),
-        Effect.provide(externalIdentityWorkloadAuthorizationLive),
-        Effect.provide(signer),
-        Effect.provide(coreDatabase),
-        Effect.provide(Layer.mock(AccessDecisionGate, { decide: () => Effect.die('Unexpected access decision') })),
-        // The Shell verifies its own assertion with its own signing configuration; it holds no separate public key set.
-        Effect.provide(makeGatewayDelegationVerificationLayer(Effect.succeed(configuration))),
-        Effect.provide(
+          externalIdentityWorkloadAuthorizationLive.pipe(Layer.provideMerge(enrolment)),
+          signer,
+          coreDatabase,
+          Layer.mock(AccessDecisionGate, { decide: () => Effect.die('Unexpected access decision') }),
+          makeGatewayDelegationVerificationLayer(Effect.succeed(configuration)),
           Layer.mock(LegalEntityContext, {
             validateSelection: () => Effect.die('Customer delegation never requests route company authority'),
           }),
-        ),
-        Effect.provide(GatewayNativeEvidenceLive.pipe(Layer.provide(coreDatabase))),
-        Effect.provideService(GatewayNativeRoutePolicy, symmyNativeRoutePolicy),
-        Effect.provide(
+          GatewayNativeEvidenceLive.pipe(Layer.provide(coreDatabase)),
           Layer.mock(TenantModuleStateService, {
             getTenantModuleStates: () =>
               input.moduleState === 'unavailable'
@@ -696,34 +691,37 @@ const customerCase = Effect.fn('CustomerDelegationTest.case')(function* customer
                 : Effect.succeed(moduleStates),
           }),
         ),
-        Effect.provide(enrolment),
-        Effect.provideService(ShellInstalledModuleCatalog, {
-          load: Effect.succeed(
-            input.releaseMoved === true
-              ? { ...installed, composition: { ...installed.composition, revision: 'f'.repeat(64) } }
-              : installed,
-          ),
-        }),
-        Effect.provideService(AuthDatabase, { adapter, executor }),
-        Effect.provideService(PrincipalResolver, principalResolver(input, subjectReads)),
-        Effect.provideService(StorefrontClientAdmission, storefrontAdmission(input)),
-        Effect.provideService(GatewayOriginatorEvidence, {
-          load: () => Effect.succeed({ principal: Schema.decodeUnknownSync(Schema.Any)(principal), workload: false }),
-          loadPrivacyDispatchHuman: () => Effect.die('Unexpected Privacy dispatch evidence'),
-          messageCompanyRecorded: () => Effect.die('Unexpected message company evidence'),
-        }),
-        Effect.provideService(OperationalScopeResolver, resolver),
-      )
-      .pipe(
-        Effect.provideService(GatewayDelegationExchangeLedger, {
-          reserve: () =>
-            Effect.sync(() => {
-              ledgerClaims += 1;
-            }),
-        }),
-        Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
-        Effect.provide(ShellCryptoLive),
-      ),
+      ).pipe(Effect.provideContext(catalogServices));
+      return yield* issueDelegatedGatewayContextAssertion({
+        payload,
+        requestCorrelation: 'unit-correlation',
+        verifiedProviderKeyId: `${caller}-module-key`,
+      })
+        .pipe(
+          Effect.provideContext(delegationServices),
+          Effect.provideService(GatewayNativeRoutePolicy, symmyNativeRoutePolicy),
+          Effect.provideContext(catalogServices),
+          Effect.provideService(AuthDatabase, { adapter, executor }),
+          Effect.provideService(PrincipalResolver, principalResolver(input, subjectReads)),
+          Effect.provideService(StorefrontClientAdmission, storefrontAdmission(input)),
+          Effect.provideService(GatewayOriginatorEvidence, {
+            load: () => Effect.succeed({ principal: Schema.decodeUnknownSync(Schema.Any)(principal), workload: false }),
+            loadPrivacyDispatchHuman: () => Effect.die('Unexpected Privacy dispatch evidence'),
+            messageCompanyRecorded: () => Effect.die('Unexpected message company evidence'),
+          }),
+          Effect.provideService(OperationalScopeResolver, resolver),
+        )
+        .pipe(
+          Effect.provideService(GatewayDelegationExchangeLedger, {
+            reserve: () =>
+              Effect.sync(() => {
+                ledgerClaims += 1;
+              }),
+          }),
+          Effect.provideService(FetchHttpClient.Fetch, fakeFetch),
+          Effect.provideContext(cryptoServices),
+        );
+    }),
   );
   return {
     authQueries: controlled.queries,

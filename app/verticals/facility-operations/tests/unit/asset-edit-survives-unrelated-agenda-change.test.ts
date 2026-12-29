@@ -52,6 +52,7 @@ const network = browserNetwork(
 
 it.live('saves a dirty asset with its original revision when only another agenda record changed', () =>
   Effect.gen(function* unrelatedChange() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const draft = { ...assetCardDraftOf(asset), responsible: 'Petr Svoboda' };
     const base = assetCardBaseOf((command) => runCommand(command, 3, at), asset);
@@ -76,5 +77,5 @@ it.live('saves a dirty asset with its original revision when only another agenda
       }),
     ]);
     expect(refresh.base.snapshot).toBe(DateTime.formatIso(asset.updatedAt));
-  }).pipe(Effect.provide(network)),
+  }),
 );

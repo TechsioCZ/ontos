@@ -16,7 +16,7 @@ import type {
   RunOutboxCycleInput,
 } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 import { defineOutboxWorkerEntry, OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { PgInsertValue } from 'drizzle-orm/pg-core';
@@ -771,9 +771,9 @@ const makeActionScenario = Effect.fn('ReviewRemediationPostgres.makeActionScenar
   );
   const currentOwnerScope = yield* Ref.make<Option.Option<OutboxWorkerLegalEntityScope>>(Option.none());
   const fanout = {
-    forEachScope: (
+    forEachScope: <E, R>(
       context: Parameters<typeof baseFanout.forEachScope>[0],
-      observe: Parameters<typeof baseFanout.forEachScope>[1],
+      observe: (scope: OutboxWorkerLegalEntityScope) => Effect.Effect<void, E, R>,
     ) =>
       baseFanout.forEachScope(context, (scope) =>
         Ref.set(currentOwnerScope, Option.some(scope)).pipe(Effect.andThen(observe(scope))),
@@ -937,7 +937,7 @@ const makeScenario = Effect.fn('ReviewRemediationPostgres.makeScenario')(functio
   expect(confirmationCycle).toMatchObject({ failed: 0, succeeded: 1 });
 
   const confirmationRead = yield* readRuntime.runRead({
-    input: Schema.decodeUnknownSync(ReservationConfirmationVerificationRequestSchema)({
+    input: yield* Schema.decodeUnknownEffect(ReservationConfirmationVerificationRequestSchema)({
       attemptId,
       confirmationRef: issuancePayload.request.confirmationRef,
       evaluatedAt: proofValidFrom,
@@ -1000,308 +1000,6 @@ const protectionObservation = (
   ownerEvidenceRef = 'review-remediation:protection-proof',
 ) => authorityObservation(request, scenario.proofValidFrom, scenario.proofValidUntil, ownerEvidenceRef);
 
-it.live(
-  'runs Reservation creation through Action and workers before a governed Confirmation read and Protection execution',
-  () =>
-    Semaphore.withPermits(
-      scenarioSemaphore,
-      1,
-    )(
-      Effect.scoped(
-        Effect.gen(function* reservationConfirmationProtectionAcceptance() {
-          const scenario = yield* makeScenario();
-          const staged = yield* stageProtection(scenario);
-          expect(Schema.is(CommitmentProtectionPendingResultSchema)(staged)).toBe(true);
-
-          const authorityPort: CommitmentProtectionAuthority = {
-            establish: (request) =>
-              Ref.update(scenario.protectionAuthorityCalls, (count) => count + 1).pipe(
-                Effect.as(protectionObservation(scenario, request)),
-              ),
-          };
-          const execution = makeCommitmentProtectionEstablishmentExecutionService({
-            authority: authorityPort,
-            confirmations: reservationConfirmationPersistenceForWorkerScope,
-            finalizer: finalizeCommitmentProtectionForWorker,
-            ledger: (scope) =>
-              makeInventoryEffectLedgerService(inventoryEffectLedgerPersistenceForWorkerScope(scope), currentIso),
-            recoveryAuthority: {
-              recoverOriginal: () => Effect.die('unexpected Protection recovery'),
-            },
-          });
-          const matchNow = yield* DateTime.nowAsDate;
-          yield* scenario.outbox.matchMessages({
-            compositionRevision: scenario.compositionRevision,
-            now: matchNow,
-          });
-          const now = new Date(matchNow.getTime() + 1000);
-          const cycle = yield* scenario.outbox
-            .runCycle({
-              claimOwner: 'review-remediation-protection-worker',
-              compositionRevision: scenario.compositionRevision,
-              maxDeliveries: 1,
-              now,
-              registrations: [executeCommitmentProtectionEstablishmentWorker],
-              subscriptions: [executeCommitmentProtectionEstablishmentWorker.descriptor],
-            })
-            .pipe(
-              Effect.provideService(CommitmentProtectionEstablishmentExecution, execution),
-              Effect.provideService(OutboxWorkerLegalEntityScopeFanout, scenario.fanout),
-            );
-          expect(cycle).toMatchObject({ failed: 0, succeeded: 1 });
-
-          const protections = yield* scenario.admin
-            .select()
-            .from(inventoryCommitmentProtections)
-            .where(eq(inventoryCommitmentProtections.tenantId, tenantId));
-          expect(protections).toHaveLength(1);
-          expect(protections[0]).toMatchObject({
-            confirmationId: scenario.confirmation.ref.resourceId,
-            currentHealthState: 'PROTECTED',
-            protectionId,
-          });
-          expect(yield* Ref.get(scenario.reservationBackendCalls)).toBe(1);
-          expect(yield* Ref.get(scenario.confirmationAuthorityCalls)).toBe(1);
-          expect(yield* Ref.get(scenario.protectionAuthorityCalls)).toBe(1);
-        }),
-      ),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, UnrecordedStaffWritersLive))),
-);
-
-it.live(
-  'recovers one in-time Protection after its authority succeeds and the local finalizer rolls back past Confirmation expiry',
-  () =>
-    Semaphore.withPermits(
-      scenarioSemaphore,
-      1,
-    )(
-      Effect.scoped(
-        Effect.gen(function* protectionCrashRecoveryAcceptance() {
-          const scenario = yield* makeScenario();
-          const staged = yield* stageProtection(scenario);
-          expect(Schema.is(CommitmentProtectionPendingResultSchema)(staged)).toBe(true);
-
-          const confirmed = yield* Ref.make<Option.Option<ReservationAuthorityObservation>>(Option.none());
-          const finalizerCalls = yield* Ref.make(0);
-          const authorityPort: CommitmentProtectionAuthority = {
-            establish: (request) => {
-              const observation = protectionObservation(scenario, request, 'review-remediation:lost-protection-proof');
-              return Ref.update(scenario.protectionAuthorityCalls, (count) => count + 1).pipe(
-                Effect.andThen(Ref.set(confirmed, Option.some(observation))),
-                Effect.as(observation),
-              );
-            },
-          };
-          const execution = makeCommitmentProtectionEstablishmentExecutionService({
-            authority: authorityPort,
-            confirmations: reservationConfirmationPersistenceForWorkerScope,
-            finalizer: (scope, expected, effect) =>
-              Ref.updateAndGet(finalizerCalls, (count) => count + 1).pipe(
-                Effect.flatMap((call) =>
-                  finalizeCommitmentProtectionForWorker(scope, expected, effect).pipe(
-                    Effect.flatMap((record) =>
-                      call === 1
-                        ? Effect.die('fault after the local Protection finalizer write')
-                        : Effect.succeed(record),
-                    ),
-                  ),
-                ),
-              ),
-            ledger: (scope) =>
-              makeInventoryEffectLedgerService(inventoryEffectLedgerPersistenceForWorkerScope(scope), currentIso),
-            recoveryAuthority: {
-              recoverOriginal: (original) =>
-                Effect.gen(function* recoverProtection() {
-                  const observation = yield* Ref.get(confirmed).pipe(
-                    Effect.flatMap(
-                      Option.match({
-                        onNone: () => Effect.die('Missing original Protection authority proof'),
-                        onSome: Effect.succeed,
-                      }),
-                    ),
-                  );
-                  const confirmedObservation = yield* Schema.decodeUnknownEffect(
-                    ReservationAuthorityConfirmedObservationSchema,
-                  )(observation).pipe(Effect.orDie);
-                  const intent = yield* Schema.decodeUnknownEffect(
-                    CommitmentProtectionInventoryEffectLedgerIntentSchema,
-                  )(original.intent).pipe(Effect.orDie);
-                  const authorityEvidence = yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
-                    ...confirmedObservation,
-                    kind: 'AUTHORITATIVE_RESERVATION_EVIDENCE',
-                  }).pipe(Effect.orDie);
-                  const protection = yield* establishCommitmentProtection({
-                    authorityEvidence,
-                    confirmation: intent.request.confirmation,
-                    protectionRef: intent.request.protectionRef,
-                  }).pipe(Effect.orDie);
-                  return {
-                    _tag: 'AUTHORITATIVE_SUCCESS' as const,
-                    effectId: original.effectId,
-                    intent,
-                    kind: intent._tag,
-                    learnedAt: scenario.proofValidUntil,
-                    occurredAt: protection.establishedAt,
-                    ownerEvidenceRef: protection.authorityEvidence.evidence.ownerEvidenceRef,
-                    resolution: commitmentProtectionLedgerResolution({
-                      _tag: 'PROTECTED',
-                      protection,
-                      request: intent.request,
-                    }),
-                  };
-                }),
-            },
-          });
-          const matchNow = yield* DateTime.nowAsDate;
-          yield* scenario.outbox.matchMessages({
-            compositionRevision: scenario.compositionRevision,
-            now: matchNow,
-          });
-          const firstNow = new Date(matchNow.getTime() + 1000);
-          const failedCycle = yield* scenario.outbox
-            .runCycle({
-              claimOwner: 'review-remediation-protection-crash',
-              compositionRevision: scenario.compositionRevision,
-              maxDeliveries: 1,
-              now: firstNow,
-              registrations: [executeCommitmentProtectionEstablishmentWorker],
-              subscriptions: [executeCommitmentProtectionEstablishmentWorker.descriptor],
-            })
-            .pipe(
-              Effect.provideService(CommitmentProtectionEstablishmentExecution, execution),
-              Effect.provideService(OutboxWorkerLegalEntityScopeFanout, scenario.fanout),
-            );
-          expect(failedCycle).toMatchObject({ failed: 1, succeeded: 0 });
-
-          const [durableAttempt] = yield* scenario.admin
-            .select()
-            .from(inventoryEffectLedger)
-            .where(
-              and(eq(inventoryEffectLedger.tenantId, tenantId), eq(inventoryEffectLedger.effectId, protectionEffectId)),
-            );
-          expect(durableAttempt?.currentState).toBe('INDETERMINATE');
-
-          // The owner write runs as the enrolled runtime role, the only kind of login that may install scope.
-          yield* scenario.runtimeDatabase.transaction((transaction) =>
-            Effect.gen(function* expireConfirmation() {
-              const scope = {
-                authMethod: 'api_key' as const,
-                correlationId: 'review-remediation-expire-confirmation',
-                legalEntityId,
-                principalId,
-                tenantId,
-              };
-              const current = scenario.confirmation;
-              const expired = yield* advanceReservationConfirmationHealth(current, {
-                _tag: 'VALIDITY_ELAPSED',
-                effectiveAt: current.expiresAt,
-              });
-              const scopedTransaction = yield* installOperationalScope(
-                transaction,
-                scope,
-                FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-              );
-              yield* reservationConfirmationPersistenceForScope(scopedTransaction, scope).saveRevision({
-                current,
-                next: expired,
-              });
-            }),
-          );
-
-          const retryNow = new Date(firstNow.getTime() + 61_000);
-          const retryCycle = yield* scenario.outbox
-            .runCycle({
-              claimOwner: 'review-remediation-protection-recovery',
-              compositionRevision: scenario.compositionRevision,
-              maxDeliveries: 1,
-              now: retryNow,
-              registrations: [executeCommitmentProtectionEstablishmentWorker],
-              subscriptions: [executeCommitmentProtectionEstablishmentWorker.descriptor],
-            })
-            .pipe(
-              Effect.provideService(CommitmentProtectionEstablishmentExecution, execution),
-              Effect.provideService(OutboxWorkerLegalEntityScopeFanout, scenario.fanout),
-            );
-          expect(retryCycle).toMatchObject({ failed: 0, succeeded: 1 });
-
-          const protections = yield* scenario.admin
-            .select()
-            .from(inventoryCommitmentProtections)
-            .where(eq(inventoryCommitmentProtections.tenantId, tenantId));
-          const protectionHistory = yield* scenario.admin
-            .select()
-            .from(inventoryCommitmentProtectionHistory)
-            .where(eq(inventoryCommitmentProtectionHistory.tenantId, tenantId));
-          expect(protections).toHaveLength(1);
-          expect(protectionHistory).toHaveLength(1);
-          expect(protections[0]?.protectionId).toBe(protectionId);
-          expect(yield* Ref.get(scenario.protectionAuthorityCalls)).toBe(1);
-        }),
-      ),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, UnrecordedStaffWritersLive))),
-);
-
-it.live(
-  'accepts a labeled owner-context fixture through the registered Inventory Action and actual service factory',
-  () =>
-    Semaphore.withPermits(
-      scenarioSemaphore,
-      1,
-    )(
-      Effect.scoped(
-        Effect.gen(function* ownerContextContractAcceptance() {
-          const scenario = yield* makeActionScenario();
-          const requests = yield* Ref.make<
-            Parameters<InventoryReservationCommerceContextAuthority['resolveCurrent']>[0][]
-          >([]);
-          // This is an Inventory owner-port provider fixture, not a production Commerce producer.
-          const result = yield* scenario.actionRuntime
-            .runAction({
-              payload: createPayload,
-              principal: scenario.principal,
-              registration: createInventoryReservationAction,
-              transport: {
-                correlationId: 'inventory-context-fixture-positive',
-                idempotencyKey: 'inventory-context-fixture-positive',
-              },
-            })
-            .pipe(
-              Effect.provideService(InventoryReservationCommerceContextAuthorityPort, {
-                resolveCurrent: (request) =>
-                  Ref.update(requests, (previous) => [...previous, request]).pipe(Effect.as(commerceContext)),
-              }),
-            );
-          expect(yield* Ref.get(requests)).toEqual([
-            { customerConfigurationId, effectId: reservationCreateEffectId, legalEntityId, storefrontId, tenantId },
-          ]);
-          expect(result.outcome).toBe('PENDING');
-          expect(result.effect.request).toMatchObject({
-            authority,
-            commerceContext,
-            effectId: reservationCreateEffectId,
-            legalEntityId,
-            reservation: {
-              origin: { attemptId, kind: 'ORDER_COMMITMENT_ATTEMPT' },
-              ref: createPayload.reservationRef,
-              requirements: [{ quantity: '4', unitRef }],
-            },
-          });
-          const effects = yield* scenario.admin
-            .select()
-            .from(inventoryReservationCreateEffects)
-            .where(eq(inventoryReservationCreateEffects.tenantId, tenantId));
-          expect(effects).toHaveLength(1);
-          const messages = yield* scenario.coreAdmin
-            .select()
-            .from(outboxMessages)
-            .where(eq(outboxMessages.tenantId, tenantId));
-          expect(messages).toHaveLength(1);
-          expect(yield* Ref.get(scenario.reservationBackendCalls)).toBe(0);
-        }),
-      ),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, UnrecordedStaffWritersLive))),
-);
-
 const runContextAction = (
   scenario: ActionScenario,
   key: string,
@@ -1336,71 +1034,8 @@ const assertNoNewReservationIntent = Effect.fn('InventoryContextAcceptance.asser
   },
 );
 
-it.live('a shape-valid CURRENT_OWNER_VERIFIED payload cannot replace the unavailable default authority', () =>
-  Semaphore.withPermits(
-    scenarioSemaphore,
-    1,
-  )(
-    Effect.scoped(
-      Effect.gen(function* rejectCallerLiteralAsAuthority() {
-        const scenario = yield* makeActionScenario();
-        expect(Schema.is(CreateInventoryReservationPayloadSchema)(createPayload)).toBe(true);
-        const failure = yield* runContextAction(scenario, 'inventory-context-unconfigured').pipe(Effect.flip);
-        expect(Schema.is(InventoryReservationCreateUnavailable)(failure)).toBe(true);
-        expect(failure).toMatchObject({
-          code: 'inventory_reservation_create_unavailable',
-          effectId: reservationCreateEffectId,
-          retryable: true,
-        });
-        yield* assertNoNewReservationIntent(scenario);
-      }),
-    ),
-  ).pipe(Effect.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
-);
-
-// All four authority failure reasons run inside one scenario: each carries its own
-// idempotency/correlation key, and assertNoNewReservationIntent proves the four intent tables stayed
-// empty, so a leak from an earlier reason fails the next reason instead of passing unnoticed.
-it.live("preserves each of the authority's owner-evidence failures before a new Reservation or dispatch", () =>
-  Semaphore.withPermits(
-    scenarioSemaphore,
-    1,
-  )(
-    Effect.scoped(
-      Effect.gen(function* rejectUnavailableOwnerEvidence() {
-        const scenario = yield* makeActionScenario();
-        for (const reason of [
-          'OWNER_EVIDENCE_MISSING',
-          'OWNER_EVIDENCE_STALE',
-          'OWNER_EVIDENCE_UNAVAILABLE',
-          'OWNER_EVIDENCE_INDETERMINATE',
-        ] as const) {
-          const failure = yield* runContextAction(scenario, `inventory-context-${reason}`, {
-            authority: {
-              resolveCurrent: ({ effectId }) =>
-                Effect.fail(
-                  new InventoryReservationCreateUnavailable({
-                    code: 'inventory_reservation_create_unavailable',
-                    effectId,
-                    reason,
-                    retryable: true,
-                  }),
-                ),
-            },
-          }).pipe(Effect.flip);
-          expect(Schema.is(InventoryReservationCreateUnavailable)(failure)).toBe(true);
-          expect(failure).toMatchObject({
-            reason,
-            retryable: true,
-          });
-          yield* assertNoNewReservationIntent(scenario);
-        }
-      }),
-    ),
-  ).pipe(Effect.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
-);
-
 const otherTenantId = 'd1000000-0000-4000-8000-000000000002';
+
 const contradictoryOwnerContexts = [
   [
     'Tenant',
@@ -1442,33 +1077,6 @@ const contradictoryOwnerContexts = [
   ['owner observation', { ...commerceContext, observedAt: '2026-09-28T09:00:00.000Z' }],
 ] as const;
 
-// All eight contradicted dimensions run inside one scenario: the rejection persists nothing, each
-// dimension carries its own idempotency/correlation key, and assertNoNewReservationIntent proves the
-// four intent tables stayed empty, so a leak from an earlier dimension fails the next one.
-it.live('rejects every contradictory dimension returned by the authority without repairing the caller intent', () =>
-  Semaphore.withPermits(
-    scenarioSemaphore,
-    1,
-  )(
-    Effect.scoped(
-      Effect.gen(function* rejectContradictoryOwnerContext() {
-        const scenario = yield* makeActionScenario();
-        for (const [dimension, fixture] of contradictoryOwnerContexts) {
-          const qualified = Schema.decodeUnknownSync(TrustedCurrentCommercePurchasingContextSchema)(fixture);
-          const failure = yield* runContextAction(scenario, `inventory-context-mismatch-${dimension}`, {
-            authority: { resolveCurrent: () => Effect.succeed(qualified) },
-          }).pipe(Effect.flip);
-          expect(Schema.is(InventoryReservationCreateRejected)(failure)).toBe(true);
-          expect(failure).toMatchObject({
-            reason: 'COMMERCE_CONTEXT_NOT_ELIGIBLE',
-          });
-          yield* assertNoNewReservationIntent(scenario);
-        }
-      }),
-    ),
-  ).pipe(Effect.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
-);
-
 /**
  * The v2 access gate decides per Principal: only the allowed Principal's question is answered ALLOWED,
  * every other Principal is DENIED on the same declaration, whatever the Stock scope context says.
@@ -1505,207 +1113,606 @@ const principalScopedAccessGate = (
   );
 };
 
-it.live('authorizes two Principals independently when their Stock Sharing Eligibility context is identical', () =>
-  Semaphore.withPermits(
-    scenarioSemaphore,
-    1,
-  )(
-    Effect.scoped(
-      Effect.gen(function* separatePrincipalPermissionFromStockScope() {
-        const checked: { readonly actor: string; readonly declaration: string }[] = [];
-        // This access gate is an explicit owner-level Core lifecycle fixture, not a live grant claim.
-        const scenario = yield* makeActionScenario(contextAccess, principalScopedAccessGate(principalId, checked));
-        const secondPrincipalId = 'd3000000-0000-4000-8000-000000000002';
-        const secondBindingId = 'd4000000-0000-4000-8000-000000000002';
-        yield* scenario.coreAdmin.insert(principals).values({
-          displayName: 'Inventory context denied actor',
-          kind: 'human',
-          principalId: secondPrincipalId,
-          status: 'active',
-          tenantId,
-        });
-        yield* scenario.coreAdmin.insert(principalAuthBindings).values({
-          authenticationNamespaceId,
-          principalAuthBindingId: secondBindingId,
-          principalId: secondPrincipalId,
-          provider: 'better_auth',
-          providerSubjectId: `inventory-context-${secondPrincipalId}`,
-          status: 'active',
-          subjectType: 'user',
-          tenantId,
-        });
-        const second = trustVerifiedGatewayPrincipalContext(
-          {
-            ...scenario.principal,
-            authBindingId: secondBindingId,
-            authContextRef: `better-auth-session:${secondBindingId}`,
-            principalId: secondPrincipalId,
-          },
-          scenario.compositionRevision,
-        );
-        const resolutions = yield* Ref.make(0);
-        const fixtureAuthority = {
-          resolveCurrent: () => Ref.update(resolutions, (count) => count + 1).pipe(Effect.as(commerceContext)),
-        };
-        const allowed = yield* runContextAction(scenario, 'inventory-context-principal-allowed', {
-          authority: fixtureAuthority,
-        });
-        const denied = yield* runContextAction(scenario, 'inventory-context-principal-denied', {
-          actor: second,
-          authority: fixtureAuthority,
-        }).pipe(Effect.flip);
-        expect(allowed.outcome).toBe('PENDING');
-        expect(Schema.is(ActionPermissionDenied)(denied)).toBe(true);
-        expect(denied).toMatchObject({ code: 'action_permission_denied' });
-        expect([...new Set(checked.map(({ actor }) => actor))]).toEqual([principalId, secondPrincipalId]);
-        expect(
-          checked.every(({ declaration }) => declaration === 'commerce.inventory.inventory-reservation.create'),
-        ).toBe(true);
-        expect(yield* Ref.get(resolutions)).toBe(1);
-        const effects = yield* scenario.admin
-          .select()
-          .from(inventoryReservationCreateEffects)
-          .where(eq(inventoryReservationCreateEffects.tenantId, tenantId));
-        expect(effects).toHaveLength(1);
-        const rejected = yield* scenario.coreAdmin
-          .select()
-          .from(actionInvocations)
-          .where(and(eq(actionInvocations.tenantId, tenantId), eq(actionInvocations.status, 'rejected')));
-        expect(rejected).toHaveLength(1);
-      }),
-    ),
-  ).pipe(Effect.provide(Layer.merge(NodeCrypto.layer, NodeServices.layer))),
+const protectionCrashRecoveryAcceptanceScenario = Effect.gen(function* protectionCrashRecoveryAcceptance() {
+  const scenario = yield* makeScenario();
+  const staged = yield* stageProtection(scenario);
+  expect(Schema.is(CommitmentProtectionPendingResultSchema)(staged)).toBe(true);
+
+  const confirmed = yield* Ref.make<Option.Option<ReservationAuthorityObservation>>(Option.none());
+  const finalizerCalls = yield* Ref.make(0);
+  const authorityPort: CommitmentProtectionAuthority = {
+    establish: (request) => {
+      const observation = protectionObservation(scenario, request, 'review-remediation:lost-protection-proof');
+      return Ref.update(scenario.protectionAuthorityCalls, (count) => count + 1).pipe(
+        Effect.andThen(Ref.set(confirmed, Option.some(observation))),
+        Effect.as(observation),
+      );
+    },
+  };
+  const execution = makeCommitmentProtectionEstablishmentExecutionService({
+    authority: authorityPort,
+    confirmations: reservationConfirmationPersistenceForWorkerScope,
+    finalizer: (scope, expected, effect) =>
+      Ref.updateAndGet(finalizerCalls, (count) => count + 1).pipe(
+        Effect.flatMap((call) =>
+          finalizeCommitmentProtectionForWorker(scope, expected, effect).pipe(
+            Effect.flatMap((record) =>
+              call === 1 ? Effect.die('fault after the local Protection finalizer write') : Effect.succeed(record),
+            ),
+          ),
+        ),
+      ),
+    ledger: (scope) =>
+      makeInventoryEffectLedgerService(inventoryEffectLedgerPersistenceForWorkerScope(scope), currentIso),
+    recoveryAuthority: {
+      recoverOriginal: (original) =>
+        Effect.gen(function* recoverProtection() {
+          const observation = yield* Ref.get(confirmed).pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.die('Missing original Protection authority proof'),
+                onSome: Effect.succeed,
+              }),
+            ),
+          );
+          const confirmedObservation = yield* Schema.decodeUnknownEffect(
+            ReservationAuthorityConfirmedObservationSchema,
+          )(observation).pipe(Effect.orDie);
+          const intent = yield* Schema.decodeUnknownEffect(CommitmentProtectionInventoryEffectLedgerIntentSchema)(
+            original.intent,
+          ).pipe(Effect.orDie);
+          const authorityEvidence = yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
+            ...confirmedObservation,
+            kind: 'AUTHORITATIVE_RESERVATION_EVIDENCE',
+          }).pipe(Effect.orDie);
+          const protection = yield* establishCommitmentProtection({
+            authorityEvidence,
+            confirmation: intent.request.confirmation,
+            protectionRef: intent.request.protectionRef,
+          }).pipe(Effect.orDie);
+          return {
+            _tag: 'AUTHORITATIVE_SUCCESS' as const,
+            effectId: original.effectId,
+            intent,
+            kind: intent._tag,
+            learnedAt: scenario.proofValidUntil,
+            occurredAt: protection.establishedAt,
+            ownerEvidenceRef: protection.authorityEvidence.evidence.ownerEvidenceRef,
+            resolution: commitmentProtectionLedgerResolution({
+              _tag: 'PROTECTED',
+              protection,
+              request: intent.request,
+            }),
+          };
+        }),
+    },
+  });
+  const matchNow = yield* DateTime.nowAsDate;
+  yield* scenario.outbox.matchMessages({
+    compositionRevision: scenario.compositionRevision,
+    now: matchNow,
+  });
+  const firstNow = new Date(matchNow.getTime() + 1000);
+  const failedCycle = yield* scenario.outbox
+    .runCycle({
+      claimOwner: 'review-remediation-protection-crash',
+      compositionRevision: scenario.compositionRevision,
+      maxDeliveries: 1,
+      now: firstNow,
+      registrations: [executeCommitmentProtectionEstablishmentWorker],
+      subscriptions: [executeCommitmentProtectionEstablishmentWorker.descriptor],
+    })
+    .pipe(
+      Effect.provideService(CommitmentProtectionEstablishmentExecution, execution),
+      Effect.provideService(OutboxWorkerLegalEntityScopeFanout, scenario.fanout),
+    );
+  expect(failedCycle).toMatchObject({ failed: 1, succeeded: 0 });
+
+  const [durableAttempt] = yield* scenario.admin
+    .select()
+    .from(inventoryEffectLedger)
+    .where(and(eq(inventoryEffectLedger.tenantId, tenantId), eq(inventoryEffectLedger.effectId, protectionEffectId)));
+  expect(durableAttempt?.currentState).toBe('INDETERMINATE');
+
+  // The owner write runs as the enrolled runtime role, the only kind of login that may install scope.
+  yield* scenario.runtimeDatabase.transaction((transaction) =>
+    Effect.gen(function* expireConfirmation() {
+      const scope = {
+        authMethod: 'api_key' as const,
+        correlationId: 'review-remediation-expire-confirmation',
+        legalEntityId,
+        principalId,
+        tenantId,
+      };
+      const current = scenario.confirmation;
+      const expired = yield* advanceReservationConfirmationHealth(current, {
+        _tag: 'VALIDITY_ELAPSED',
+        effectiveAt: current.expiresAt,
+      });
+      const scopedTransaction = yield* installOperationalScope(
+        transaction,
+        scope,
+        FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+      );
+      yield* reservationConfirmationPersistenceForScope(scopedTransaction, scope).saveRevision({
+        current,
+        next: expired,
+      });
+    }),
+  );
+
+  const retryNow = new Date(firstNow.getTime() + 61_000);
+  const retryCycle = yield* scenario.outbox
+    .runCycle({
+      claimOwner: 'review-remediation-protection-recovery',
+      compositionRevision: scenario.compositionRevision,
+      maxDeliveries: 1,
+      now: retryNow,
+      registrations: [executeCommitmentProtectionEstablishmentWorker],
+      subscriptions: [executeCommitmentProtectionEstablishmentWorker.descriptor],
+    })
+    .pipe(
+      Effect.provideService(CommitmentProtectionEstablishmentExecution, execution),
+      Effect.provideService(OutboxWorkerLegalEntityScopeFanout, scenario.fanout),
+    );
+  expect(retryCycle).toMatchObject({ failed: 0, succeeded: 1 });
+
+  const protections = yield* scenario.admin
+    .select()
+    .from(inventoryCommitmentProtections)
+    .where(eq(inventoryCommitmentProtections.tenantId, tenantId));
+  const protectionHistory = yield* scenario.admin
+    .select()
+    .from(inventoryCommitmentProtectionHistory)
+    .where(eq(inventoryCommitmentProtectionHistory.tenantId, tenantId));
+  expect(protections).toHaveLength(1);
+  expect(protectionHistory).toHaveLength(1);
+  expect(protections[0]?.protectionId).toBe(protectionId);
+  expect(yield* Ref.get(scenario.protectionAuthorityCalls)).toBe(1);
+});
+
+const recoverOriginalCreateThroughOwnerBoundaryScenario = Effect.gen(
+  function* recoverOriginalCreateThroughOwnerBoundary() {
+    const scenario = yield* makeActionScenario();
+    const contextResolutions = yield* Ref.make(0);
+    const observedRequests = yield* Ref.make<InventoryReservationCreateRequest[]>([]);
+    const staged = yield* runContextAction(scenario, 'inventory-context-original-create', {
+      authority: {
+        resolveCurrent: () => Ref.update(contextResolutions, (count) => count + 1).pipe(Effect.as(commerceContext)),
+      },
+    });
+    const original = staged.effect.request;
+    const selectedAuthority = reservationCreateBackend(scenario.reservationBackendCalls);
+    // Contract-conforming selected-backend fixture: uncertainty is followed by exact owner evidence.
+    const backend: InventoryReservationCreateBackend = {
+      create: (request) =>
+        Ref.updateAndGet(observedRequests, (requests) => [...requests, request]).pipe(
+          Effect.flatMap((requests) =>
+            requests.length === 1
+              ? Ref.update(scenario.reservationBackendCalls, (count) => count + 1).pipe(
+                  Effect.as({
+                    _tag: 'INDETERMINATE' as const,
+                    effectId: request.effectId,
+                    observedAt: request.requestedAt,
+                    reason: 'BACKEND_OUTCOME_UNKNOWN' as const,
+                  }),
+                )
+              : selectedAuthority.create(request),
+          ),
+        ),
+    };
+    const execution = {
+      execute: (
+        _scope: { readonly legalEntityId: string; readonly tenantId: string },
+        request: InventoryReservationCreateRequest,
+      ) =>
+        Ref.get(scenario.currentOwnerScope).pipe(
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.die('The registered create worker must receive its owner scope'),
+              onSome: (scope) =>
+                makeInventoryReservationCreateExecutionService({
+                  backend,
+                  effects: reservationCreateEffectPersistenceForWorkerScope(scope),
+                  ledger: makeInventoryEffectLedgerService(
+                    inventoryEffectLedgerPersistenceForWorkerScope(scope),
+                    currentIso,
+                  ),
+                }).execute(scope, request),
+            }),
+          ),
+        ),
+    };
+    const firstMatch = yield* DateTime.nowAsDate;
+    yield* scenario.outbox.matchMessages({
+      compositionRevision: scenario.compositionRevision,
+      now: firstMatch,
+    });
+    const firstNow = new Date(firstMatch.getTime() + 1000);
+    const firstCycle = yield* scenario.outbox
+      .runCycle({
+        claimOwner: 'inventory-context-uncertain-create',
+        compositionRevision: scenario.compositionRevision,
+        maxDeliveries: 1,
+        now: firstNow,
+        registrations: [executeInventoryReservationCreateWorker],
+        subscriptions: [executeInventoryReservationCreateWorker.descriptor],
+      })
+      .pipe(
+        Effect.provideService(InventoryReservationCreateExecution, execution),
+        Effect.provideService(OutboxWorkerLegalEntityScopeFanout, scenario.fanout),
+      );
+    expect(firstCycle).toMatchObject({ failed: 0, succeeded: 1 });
+    // No Current provider is installed for a historical retry; only the original effect is recovered.
+    const pendingRecovery = yield* runContextAction(scenario, 'inventory-context-original-retry');
+    expect(pendingRecovery.outcome).toBe('INDETERMINATE');
+    expect(pendingRecovery.effect.request).toEqual(original);
+    expect(yield* Ref.get(contextResolutions)).toBe(1);
+    const beforeRecovery = yield* scenario.admin
+      .select()
+      .from(inventoryObligations)
+      .where(eq(inventoryObligations.tenantId, tenantId));
+    expect(beforeRecovery).toHaveLength(0);
+
+    const secondNow = new Date(firstNow.getTime() + 2000);
+    yield* scenario.outbox.matchMessages({ compositionRevision: scenario.compositionRevision, now: secondNow });
+    const secondCycle = yield* scenario.outbox
+      .runCycle({
+        claimOwner: 'inventory-context-reconcile-original',
+        compositionRevision: scenario.compositionRevision,
+        maxDeliveries: 1,
+        now: secondNow,
+        registrations: [executeInventoryReservationCreateWorker],
+        subscriptions: [executeInventoryReservationCreateWorker.descriptor],
+      })
+      .pipe(
+        Effect.provideService(InventoryReservationCreateExecution, execution),
+        Effect.provideService(OutboxWorkerLegalEntityScopeFanout, scenario.fanout),
+      );
+    expect(secondCycle).toMatchObject({ failed: 0, succeeded: 1 });
+    const recovered = yield* runContextAction(scenario, 'inventory-context-original-terminal-replay');
+    expect(recovered.outcome).toBe('EXACT_REPLAY');
+    expect(recovered.effect.request).toEqual(original);
+    expect(yield* Ref.get(observedRequests)).toEqual([original, original]);
+    expect(yield* Ref.get(scenario.reservationBackendCalls)).toBe(2);
+    const [effects, ledger, obligations] = yield* Effect.all([
+      scenario.admin
+        .select()
+        .from(inventoryReservationCreateEffects)
+        .where(eq(inventoryReservationCreateEffects.tenantId, tenantId)),
+      scenario.admin.select().from(inventoryEffectLedger).where(eq(inventoryEffectLedger.tenantId, tenantId)),
+      scenario.admin.select().from(inventoryObligations).where(eq(inventoryObligations.tenantId, tenantId)),
+    ]);
+    expect(effects).toHaveLength(1);
+    expect(ledger).toHaveLength(1);
+    expect(obligations).toHaveLength(1);
+    expect(recovered.effect.request).toMatchObject({
+      authority,
+      reservation: {
+        origin: { attemptId, kind: 'ORDER_COMMITMENT_ATTEMPT' },
+        ref: createPayload.reservationRef,
+        requirements: [{ quantity: '4', unitRef }],
+      },
+    });
+  },
 );
 
-it.live(
-  'reconciles an uncertain create through the registered Action and worker with the original Attempt and effect identity',
-  () =>
+it.layer(Layer.merge(NodeCrypto.layer, NodeServices.layer), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'runs Reservation creation through Action and workers before a governed Confirmation read and Protection execution',
+    () =>
+      Semaphore.withPermits(
+        scenarioSemaphore,
+        1,
+      )(
+        Effect.scoped(
+          Effect.gen(function* reservationConfirmationProtectionAcceptance() {
+            const scenario = yield* makeScenario();
+            const staged = yield* stageProtection(scenario);
+            expect(Schema.is(CommitmentProtectionPendingResultSchema)(staged)).toBe(true);
+
+            const authorityPort: CommitmentProtectionAuthority = {
+              establish: (request) =>
+                Ref.update(scenario.protectionAuthorityCalls, (count) => count + 1).pipe(
+                  Effect.as(protectionObservation(scenario, request)),
+                ),
+            };
+            const execution = makeCommitmentProtectionEstablishmentExecutionService({
+              authority: authorityPort,
+              confirmations: reservationConfirmationPersistenceForWorkerScope,
+              finalizer: finalizeCommitmentProtectionForWorker,
+              ledger: (scope) =>
+                makeInventoryEffectLedgerService(inventoryEffectLedgerPersistenceForWorkerScope(scope), currentIso),
+              recoveryAuthority: {
+                recoverOriginal: () => Effect.die('unexpected Protection recovery'),
+              },
+            });
+            const matchNow = yield* DateTime.nowAsDate;
+            yield* scenario.outbox.matchMessages({
+              compositionRevision: scenario.compositionRevision,
+              now: matchNow,
+            });
+            const now = new Date(matchNow.getTime() + 1000);
+            const cycle = yield* scenario.outbox
+              .runCycle({
+                claimOwner: 'review-remediation-protection-worker',
+                compositionRevision: scenario.compositionRevision,
+                maxDeliveries: 1,
+                now,
+                registrations: [executeCommitmentProtectionEstablishmentWorker],
+                subscriptions: [executeCommitmentProtectionEstablishmentWorker.descriptor],
+              })
+              .pipe(
+                Effect.provideService(CommitmentProtectionEstablishmentExecution, execution),
+                Effect.provideService(OutboxWorkerLegalEntityScopeFanout, scenario.fanout),
+              );
+            expect(cycle).toMatchObject({ failed: 0, succeeded: 1 });
+
+            const protections = yield* scenario.admin
+              .select()
+              .from(inventoryCommitmentProtections)
+              .where(eq(inventoryCommitmentProtections.tenantId, tenantId));
+            expect(protections).toHaveLength(1);
+            expect(protections[0]).toMatchObject({
+              confirmationId: scenario.confirmation.ref.resourceId,
+              currentHealthState: 'PROTECTED',
+              protectionId,
+            });
+            expect(yield* Ref.get(scenario.reservationBackendCalls)).toBe(1);
+            expect(yield* Ref.get(scenario.confirmationAuthorityCalls)).toBe(1);
+            expect(yield* Ref.get(scenario.protectionAuthorityCalls)).toBe(1);
+          }),
+        ),
+      ).pipe(Effect.provideContext(unrecordedStaffContext)),
+  );
+
+  suite.effect(
+    'recovers one in-time Protection after its authority succeeds and the local finalizer rolls back past Confirmation expiry',
+    () =>
+      Semaphore.withPermits(
+        scenarioSemaphore,
+        1,
+      )(Effect.scoped(protectionCrashRecoveryAcceptanceScenario)).pipe(Effect.provideContext(unrecordedStaffContext)),
+  );
+
+  suite.effect(
+    'accepts a labeled owner-context fixture through the registered Inventory Action and actual service factory',
+    () =>
+      Semaphore.withPermits(
+        scenarioSemaphore,
+        1,
+      )(
+        Effect.scoped(
+          Effect.gen(function* ownerContextContractAcceptance() {
+            const scenario = yield* makeActionScenario();
+            const requests = yield* Ref.make<
+              Parameters<InventoryReservationCommerceContextAuthority['resolveCurrent']>[0][]
+            >([]);
+            // This is an Inventory owner-port provider fixture, not a production Commerce producer.
+            const result = yield* scenario.actionRuntime
+              .runAction({
+                payload: createPayload,
+                principal: scenario.principal,
+                registration: createInventoryReservationAction,
+                transport: {
+                  correlationId: 'inventory-context-fixture-positive',
+                  idempotencyKey: 'inventory-context-fixture-positive',
+                },
+              })
+              .pipe(
+                Effect.provideService(InventoryReservationCommerceContextAuthorityPort, {
+                  resolveCurrent: (request) =>
+                    Ref.update(requests, (previous) => [...previous, request]).pipe(Effect.as(commerceContext)),
+                }),
+              );
+            expect(yield* Ref.get(requests)).toEqual([
+              { customerConfigurationId, effectId: reservationCreateEffectId, legalEntityId, storefrontId, tenantId },
+            ]);
+            expect(result.outcome).toBe('PENDING');
+            expect(result.effect.request).toMatchObject({
+              authority,
+              commerceContext,
+              effectId: reservationCreateEffectId,
+              legalEntityId,
+              reservation: {
+                origin: { attemptId, kind: 'ORDER_COMMITMENT_ATTEMPT' },
+                ref: createPayload.reservationRef,
+                requirements: [{ quantity: '4', unitRef }],
+              },
+            });
+            const effects = yield* scenario.admin
+              .select()
+              .from(inventoryReservationCreateEffects)
+              .where(eq(inventoryReservationCreateEffects.tenantId, tenantId));
+            expect(effects).toHaveLength(1);
+            const messages = yield* scenario.coreAdmin
+              .select()
+              .from(outboxMessages)
+              .where(eq(outboxMessages.tenantId, tenantId));
+            expect(messages).toHaveLength(1);
+            expect(yield* Ref.get(scenario.reservationBackendCalls)).toBe(0);
+          }),
+        ),
+      ).pipe(Effect.provideContext(unrecordedStaffContext)),
+  );
+
+  suite.effect('a shape-valid CURRENT_OWNER_VERIFIED payload cannot replace the unavailable default authority', () =>
     Semaphore.withPermits(
       scenarioSemaphore,
       1,
     )(
       Effect.scoped(
-        Effect.gen(function* recoverOriginalCreateThroughOwnerBoundary() {
+        Effect.gen(function* rejectCallerLiteralAsAuthority() {
           const scenario = yield* makeActionScenario();
-          const contextResolutions = yield* Ref.make(0);
-          const observedRequests = yield* Ref.make<InventoryReservationCreateRequest[]>([]);
-          const staged = yield* runContextAction(scenario, 'inventory-context-original-create', {
-            authority: {
-              resolveCurrent: () =>
-                Ref.update(contextResolutions, (count) => count + 1).pipe(Effect.as(commerceContext)),
-            },
+          expect(Schema.is(CreateInventoryReservationPayloadSchema)(createPayload)).toBe(true);
+          const failure = yield* runContextAction(scenario, 'inventory-context-unconfigured').pipe(Effect.flip);
+          expect(Schema.is(InventoryReservationCreateUnavailable)(failure)).toBe(true);
+          expect(failure).toMatchObject({
+            code: 'inventory_reservation_create_unavailable',
+            effectId: reservationCreateEffectId,
+            retryable: true,
           });
-          const original = staged.effect.request;
-          const selectedAuthority = reservationCreateBackend(scenario.reservationBackendCalls);
-          // Contract-conforming selected-backend fixture: uncertainty is followed by exact owner evidence.
-          const backend: InventoryReservationCreateBackend = {
-            create: (request) =>
-              Ref.updateAndGet(observedRequests, (requests) => [...requests, request]).pipe(
-                Effect.flatMap((requests) =>
-                  requests.length === 1
-                    ? Ref.update(scenario.reservationBackendCalls, (count) => count + 1).pipe(
-                        Effect.as({
-                          _tag: 'INDETERMINATE' as const,
-                          effectId: request.effectId,
-                          observedAt: request.requestedAt,
-                          reason: 'BACKEND_OUTCOME_UNKNOWN' as const,
-                        }),
-                      )
-                    : selectedAuthority.create(request),
-                ),
-              ),
-          };
-          const execution = {
-            execute: (
-              _scope: { readonly legalEntityId: string; readonly tenantId: string },
-              request: InventoryReservationCreateRequest,
-            ) =>
-              Ref.get(scenario.currentOwnerScope).pipe(
-                Effect.flatMap(
-                  Option.match({
-                    onNone: () => Effect.die('The registered create worker must receive its owner scope'),
-                    onSome: (scope) =>
-                      makeInventoryReservationCreateExecutionService({
-                        backend,
-                        effects: reservationCreateEffectPersistenceForWorkerScope(scope),
-                        ledger: makeInventoryEffectLedgerService(
-                          inventoryEffectLedgerPersistenceForWorkerScope(scope),
-                          currentIso,
-                        ),
-                      }).execute(scope, request),
-                  }),
-                ),
-              ),
-          };
-          const firstMatch = yield* DateTime.nowAsDate;
-          yield* scenario.outbox.matchMessages({ compositionRevision: scenario.compositionRevision, now: firstMatch });
-          const firstNow = new Date(firstMatch.getTime() + 1000);
-          const firstCycle = yield* scenario.outbox
-            .runCycle({
-              claimOwner: 'inventory-context-uncertain-create',
-              compositionRevision: scenario.compositionRevision,
-              maxDeliveries: 1,
-              now: firstNow,
-              registrations: [executeInventoryReservationCreateWorker],
-              subscriptions: [executeInventoryReservationCreateWorker.descriptor],
-            })
-            .pipe(
-              Effect.provideService(InventoryReservationCreateExecution, execution),
-              Effect.provideService(OutboxWorkerLegalEntityScopeFanout, scenario.fanout),
-            );
-          expect(firstCycle).toMatchObject({ failed: 0, succeeded: 1 });
-          // No Current provider is installed for a historical retry; only the original effect is recovered.
-          const pendingRecovery = yield* runContextAction(scenario, 'inventory-context-original-retry');
-          expect(pendingRecovery.outcome).toBe('INDETERMINATE');
-          expect(pendingRecovery.effect.request).toEqual(original);
-          expect(yield* Ref.get(contextResolutions)).toBe(1);
-          const beforeRecovery = yield* scenario.admin
-            .select()
-            .from(inventoryObligations)
-            .where(eq(inventoryObligations.tenantId, tenantId));
-          expect(beforeRecovery).toHaveLength(0);
-
-          const secondNow = new Date(firstNow.getTime() + 2000);
-          yield* scenario.outbox.matchMessages({ compositionRevision: scenario.compositionRevision, now: secondNow });
-          const secondCycle = yield* scenario.outbox
-            .runCycle({
-              claimOwner: 'inventory-context-reconcile-original',
-              compositionRevision: scenario.compositionRevision,
-              maxDeliveries: 1,
-              now: secondNow,
-              registrations: [executeInventoryReservationCreateWorker],
-              subscriptions: [executeInventoryReservationCreateWorker.descriptor],
-            })
-            .pipe(
-              Effect.provideService(InventoryReservationCreateExecution, execution),
-              Effect.provideService(OutboxWorkerLegalEntityScopeFanout, scenario.fanout),
-            );
-          expect(secondCycle).toMatchObject({ failed: 0, succeeded: 1 });
-          const recovered = yield* runContextAction(scenario, 'inventory-context-original-terminal-replay');
-          expect(recovered.outcome).toBe('EXACT_REPLAY');
-          expect(recovered.effect.request).toEqual(original);
-          expect(yield* Ref.get(observedRequests)).toEqual([original, original]);
-          expect(yield* Ref.get(scenario.reservationBackendCalls)).toBe(2);
-          const [effects, ledger, obligations] = yield* Effect.all([
-            scenario.admin
-              .select()
-              .from(inventoryReservationCreateEffects)
-              .where(eq(inventoryReservationCreateEffects.tenantId, tenantId)),
-            scenario.admin.select().from(inventoryEffectLedger).where(eq(inventoryEffectLedger.tenantId, tenantId)),
-            scenario.admin.select().from(inventoryObligations).where(eq(inventoryObligations.tenantId, tenantId)),
-          ]);
-          expect(effects).toHaveLength(1);
-          expect(ledger).toHaveLength(1);
-          expect(obligations).toHaveLength(1);
-          expect(recovered.effect.request).toMatchObject({
-            authority,
-            reservation: {
-              origin: { attemptId, kind: 'ORDER_COMMITMENT_ATTEMPT' },
-              ref: createPayload.reservationRef,
-              requirements: [{ quantity: '4', unitRef }],
-            },
-          });
+          yield* assertNoNewReservationIntent(scenario);
         }),
       ),
-    ).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, UnrecordedStaffWritersLive))),
-);
+    ),
+  );
+
+  // All four authority failure reasons run inside one scenario: each carries its own
+  // idempotency/correlation key, and assertNoNewReservationIntent proves the four intent tables stayed
+  // empty, so a leak from an earlier reason fails the next reason instead of passing unnoticed.
+  suite.effect("preserves each of the authority's owner-evidence failures before a new Reservation or dispatch", () =>
+    Semaphore.withPermits(
+      scenarioSemaphore,
+      1,
+    )(
+      Effect.scoped(
+        Effect.gen(function* rejectUnavailableOwnerEvidence() {
+          const scenario = yield* makeActionScenario();
+          for (const reason of [
+            'OWNER_EVIDENCE_MISSING',
+            'OWNER_EVIDENCE_STALE',
+            'OWNER_EVIDENCE_UNAVAILABLE',
+            'OWNER_EVIDENCE_INDETERMINATE',
+          ] as const) {
+            const failure = yield* runContextAction(scenario, `inventory-context-${reason}`, {
+              authority: {
+                resolveCurrent: ({ effectId }) =>
+                  Effect.fail(
+                    new InventoryReservationCreateUnavailable({
+                      code: 'inventory_reservation_create_unavailable',
+                      effectId,
+                      reason,
+                      retryable: true,
+                    }),
+                  ),
+              },
+            }).pipe(Effect.flip);
+            expect(Schema.is(InventoryReservationCreateUnavailable)(failure)).toBe(true);
+            expect(failure).toMatchObject({
+              reason,
+              retryable: true,
+            });
+            yield* assertNoNewReservationIntent(scenario);
+          }
+        }),
+      ),
+    ),
+  );
+
+  // All eight contradicted dimensions run inside one scenario: the rejection persists nothing, each
+  // dimension carries its own idempotency/correlation key, and assertNoNewReservationIntent proves the
+  // four intent tables stayed empty, so a leak from an earlier dimension fails the next one.
+  suite.effect(
+    'rejects every contradictory dimension returned by the authority without repairing the caller intent',
+    () =>
+      Semaphore.withPermits(
+        scenarioSemaphore,
+        1,
+      )(
+        Effect.scoped(
+          Effect.gen(function* rejectContradictoryOwnerContext() {
+            const scenario = yield* makeActionScenario();
+            for (const [dimension, fixture] of contradictoryOwnerContexts) {
+              const qualified = yield* Schema.decodeUnknownEffect(TrustedCurrentCommercePurchasingContextSchema)(
+                fixture,
+              );
+              const failure = yield* runContextAction(scenario, `inventory-context-mismatch-${dimension}`, {
+                authority: { resolveCurrent: () => Effect.succeed(qualified) },
+              }).pipe(Effect.flip);
+              expect(Schema.is(InventoryReservationCreateRejected)(failure)).toBe(true);
+              expect(failure).toMatchObject({
+                reason: 'COMMERCE_CONTEXT_NOT_ELIGIBLE',
+              });
+              yield* assertNoNewReservationIntent(scenario);
+            }
+          }),
+        ),
+      ),
+  );
+
+  suite.effect(
+    'authorizes two Principals independently when their Stock Sharing Eligibility context is identical',
+    () =>
+      Semaphore.withPermits(
+        scenarioSemaphore,
+        1,
+      )(
+        Effect.scoped(
+          Effect.gen(function* separatePrincipalPermissionFromStockScope() {
+            const checked: { readonly actor: string; readonly declaration: string }[] = [];
+            // This access gate is an explicit owner-level Core lifecycle fixture, not a live grant claim.
+            const scenario = yield* makeActionScenario(contextAccess, principalScopedAccessGate(principalId, checked));
+            const secondPrincipalId = 'd3000000-0000-4000-8000-000000000002';
+            const secondBindingId = 'd4000000-0000-4000-8000-000000000002';
+            yield* scenario.coreAdmin.insert(principals).values({
+              displayName: 'Inventory context denied actor',
+              kind: 'human',
+              principalId: secondPrincipalId,
+              status: 'active',
+              tenantId,
+            });
+            yield* scenario.coreAdmin.insert(principalAuthBindings).values({
+              authenticationNamespaceId,
+              principalAuthBindingId: secondBindingId,
+              principalId: secondPrincipalId,
+              provider: 'better_auth',
+              providerSubjectId: `inventory-context-${secondPrincipalId}`,
+              status: 'active',
+              subjectType: 'user',
+              tenantId,
+            });
+            const second = trustVerifiedGatewayPrincipalContext(
+              {
+                ...scenario.principal,
+                authBindingId: secondBindingId,
+                authContextRef: `better-auth-session:${secondBindingId}`,
+                principalId: secondPrincipalId,
+              },
+              scenario.compositionRevision,
+            );
+            const resolutions = yield* Ref.make(0);
+            const fixtureAuthority = {
+              resolveCurrent: () => Ref.update(resolutions, (count) => count + 1).pipe(Effect.as(commerceContext)),
+            };
+            const allowed = yield* runContextAction(scenario, 'inventory-context-principal-allowed', {
+              authority: fixtureAuthority,
+            });
+            const denied = yield* runContextAction(scenario, 'inventory-context-principal-denied', {
+              actor: second,
+              authority: fixtureAuthority,
+            }).pipe(Effect.flip);
+            expect(allowed.outcome).toBe('PENDING');
+            expect(Schema.is(ActionPermissionDenied)(denied)).toBe(true);
+            expect(denied).toMatchObject({ code: 'action_permission_denied' });
+            expect([...new Set(checked.map(({ actor }) => actor))]).toEqual([principalId, secondPrincipalId]);
+            expect(
+              checked.every(({ declaration }) => declaration === 'commerce.inventory.inventory-reservation.create'),
+            ).toBe(true);
+            expect(yield* Ref.get(resolutions)).toBe(1);
+            const effects = yield* scenario.admin
+              .select()
+              .from(inventoryReservationCreateEffects)
+              .where(eq(inventoryReservationCreateEffects.tenantId, tenantId));
+            expect(effects).toHaveLength(1);
+            const rejected = yield* scenario.coreAdmin
+              .select()
+              .from(actionInvocations)
+              .where(and(eq(actionInvocations.tenantId, tenantId), eq(actionInvocations.status, 'rejected')));
+            expect(rejected).toHaveLength(1);
+          }),
+        ),
+      ),
+  );
+
+  suite.effect(
+    'reconciles an uncertain create through the registered Action and worker with the original Attempt and effect identity',
+    () =>
+      Semaphore.withPermits(
+        scenarioSemaphore,
+        1,
+      )(Effect.scoped(recoverOriginalCreateThroughOwnerBoundaryScenario)).pipe(
+        Effect.provideContext(unrecordedStaffContext),
+      ),
+  );
+});

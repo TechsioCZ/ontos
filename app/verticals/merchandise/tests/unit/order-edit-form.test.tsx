@@ -12,7 +12,10 @@ import {
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { Effect, Layer, Option, Predicate, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it } from 'effect-rstest';
-import { manageCatalogActionSchemaErrorLive } from '../../api/manage-catalog-action-problems.ts';
+import {
+  manageCatalogActionProblem,
+  manageCatalogActionSchemaErrorLive,
+} from '../../api/manage-catalog-action-problems.ts';
 import { ManageCatalogResultSchema } from '../../shared/actions/manage-catalog.ts';
 import type { ManageCatalogPayloadSchema } from '../../shared/actions/manage-catalog.ts';
 import { ManageCatalogActionApi } from '../../shared/apis/manage-catalog-action.ts';
@@ -116,10 +119,10 @@ const network = browserNetwork(
     OwnerActionApi,
     HttpApiBuilder.group(OwnerActionApi, 'manageCatalogAction', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.sync(() => {
+        Effect.gen(function* executeCatalog() {
           commands.push(payload);
-          return Schema.decodeSync(ManageCatalogResultSchema)({ entityIds: [], revision: 8 });
-        }),
+          return yield* Schema.decodeEffect(ManageCatalogResultSchema)({ entityIds: [], revision: 8 });
+        }).pipe(Effect.mapError(manageCatalogActionProblem.internal)),
       ),
     ).pipe(Layer.provide(manageCatalogActionSchemaErrorLive)),
   ),

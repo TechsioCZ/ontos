@@ -13,10 +13,10 @@ import {
   waitForExactBlock,
 } from './purchase-approval-fresh-proof-postgres.fixture.ts';
 
-it.live.concurrent(
-  'rejects fresh intent at actual request expiry without replacing P1 or extending the request',
-  () =>
-    Effect.scoped(
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect.concurrent(
+    'rejects fresh intent at actual request expiry without replacing P1 or extending the request',
+    () =>
       Effect.gen(function* actualRequestExpiryCutoff() {
         const requestTtlMilliseconds = 15_000;
         const test = yield* scenario('CURRENT', requestTtlMilliseconds);
@@ -59,14 +59,12 @@ it.live.concurrent(
         expect(yield* test.readProofs()).toEqual(boundedProofs);
         expect(yield* test.readRequest()).toEqual(request);
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live.concurrent(
-  'component competing proofs and Order claims consume once under concurrent registered Actions',
-  () =>
-    Effect.scoped(
+  suite.effect.concurrent(
+    'component competing proofs and Order claims consume once under concurrent registered Actions',
+    () =>
       Effect.gen(function* competingConsumption() {
         const test = yield* scenario('CURRENT', 60_000, true);
         const p1 = yield* test.check(randomUUID());
@@ -139,14 +137,12 @@ it.live.concurrent(
         expect(after.events).toEqual(committed.events);
         expect(after.outbox).toEqual(committed.outbox);
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live.concurrent(
-  'rejects fresh I2 after Current source or material-value drift and preserves immutable P1',
-  () =>
-    Effect.scoped(
+  suite.effect.concurrent(
+    'rejects fresh I2 after Current source or material-value drift and preserves immutable P1',
+    () =>
       Effect.gen(function* changedCurrentEvidenceRefusal() {
         const test = yield* scenario();
         const p1 = yield* test.check(randomUUID());
@@ -217,14 +213,12 @@ it.live.concurrent(
           );
         }
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
 
-it.live.concurrent(
-  'refuses terminal decision rewrites of an approved proof-bearing request without superseding P1',
-  () =>
-    Effect.scoped(
+  suite.effect.concurrent(
+    'refuses terminal decision rewrites of an approved proof-bearing request without superseding P1',
+    () =>
       Effect.gen(function* approvedLifecycleRejection() {
         const test = yield* scenario();
         const p1 = yield* test.check(randomUUID());
@@ -265,6 +259,6 @@ it.live.concurrent(
           );
         }
       }),
-    ).pipe(Effect.provide(services)),
-  120_000,
-);
+    120_000,
+  );
+});

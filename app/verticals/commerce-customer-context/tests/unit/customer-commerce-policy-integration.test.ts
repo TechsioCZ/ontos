@@ -221,7 +221,7 @@ const statefulInvoker = (
   const calls: RoutineCall[] = [];
   const states = new Map<string, Schema.Json>(Object.entries({ ...emptyStates(), ...stateOverrides }));
   const invoke: ScopedRoutineInvoker['invoke'] = (routine, values) =>
-    Effect.sync(() => {
+    Effect.gen(function* invokeProgram() {
       calls.push({ name: routine.name, values });
       if (routine.name === 'load_current_market_bootstrap_policy_candidates') {
         return [{ result: bootstrapBatch }];
@@ -234,7 +234,9 @@ const statefulInvoker = (
       }
       const loadName = routine.name.replace(/^persist_/u, 'load_');
       const payloadValue = [...values].at(1);
-      const payload = Schema.decodeUnknownSync(Schema.Struct({ state: Schema.Json }))(payloadValue);
+      const payload = yield* Schema.decodeUnknownEffect(Schema.Struct({ state: Schema.Json }))(payloadValue).pipe(
+        Effect.orDie,
+      );
       states.set(loadName, payload.state);
       return [{ result: { applied: true } }];
     }).pipe(
@@ -636,9 +638,9 @@ describe('Customer Commerce Policy integration', () => {
       const paymentTerm = yield* service.readCurrentPaymentTermPolicy(at);
       const quantity = yield* service.readCurrentCommerceQuantityPolicy(at);
 
-      const encodedCurrency = Schema.encodeUnknownSync(PurchaseCurrencyPolicyCurrentResponseSchema)(currency);
-      const encodedPaymentTerm = Schema.encodeUnknownSync(PaymentTermPolicyCurrentResponseSchema)(paymentTerm);
-      const encodedQuantity = Schema.encodeUnknownSync(CommerceQuantityPolicyCurrentResponseSchema)(quantity);
+      const encodedCurrency = yield* Schema.encodeUnknownEffect(PurchaseCurrencyPolicyCurrentResponseSchema)(currency);
+      const encodedPaymentTerm = yield* Schema.encodeUnknownEffect(PaymentTermPolicyCurrentResponseSchema)(paymentTerm);
+      const encodedQuantity = yield* Schema.encodeUnknownEffect(CommerceQuantityPolicyCurrentResponseSchema)(quantity);
 
       expect(Object.keys(currency.candidates[0] ?? {})).toEqual([
         'effectiveFrom',
@@ -767,7 +769,7 @@ describe('Customer Commerce Policy integration', () => {
       expect((yield* attempt(false, keyed)).status).toBe(401);
       expect((yield* attempt(true, {})).status).toBe(428);
       expect((yield* attempt(true, { ...keyed, 'x-action-intent': 'propose' })).status).toBe(403);
-      const wrongSeller = Schema.decodeUnknownSync(PurchaseCurrencyPolicyAdministrationPayloadSchema)({
+      const wrongSeller = yield* Schema.decodeUnknownEffect(PurchaseCurrencyPolicyAdministrationPayloadSchema)({
         ...purchaseCurrencyPayload,
         revision: {
           ...purchaseCurrencyRevisionInput,
@@ -1072,16 +1074,11 @@ describe('Customer Commerce Policy integration', () => {
   it.effect('runs every Current policy read only after its exact capability is allowed by the one gate', () =>
     Effect.gen(function* isolatedCurrentReadAuthority() {
       type AuthorizationHarness = Effect.Success<ReturnType<typeof makePolicyReadAuthorizationHarness>>;
-      interface CurrentReadCase {
-        readonly capabilityKey: string;
-        readonly routineCalls: readonly string[];
-        readonly run: (harness: AuthorizationHarness) => Effect.Effect<void, unknown>;
-      }
-      const currentReads: readonly CurrentReadCase[] = [
+      const currentReads = [
         {
           capabilityKey: 'commerce.customer-context.market-bootstrap-policy.read',
           routineCalls: ['load_current_market_bootstrap_policy_candidates'],
-          run: (harness) =>
+          run: (harness: AuthorizationHarness) =>
             harness.runtime
               .runRead({
                 input: { at, eligibleSellingLegalEntityIds: [legalEntityId] },
@@ -1094,7 +1091,7 @@ describe('Customer Commerce Policy integration', () => {
         {
           capabilityKey: 'commerce.customer-context.purchase-currency-policy.read',
           routineCalls: ['load_purchase_currency_policy_state'],
-          run: (harness) =>
+          run: (harness: AuthorizationHarness) =>
             harness.runtime
               .runRead({
                 input: { at },
@@ -1107,7 +1104,7 @@ describe('Customer Commerce Policy integration', () => {
         {
           capabilityKey: 'commerce.customer-context.payment-term-policy.read',
           routineCalls: ['load_payment_term_policy_state'],
-          run: (harness) =>
+          run: (harness: AuthorizationHarness) =>
             harness.runtime
               .runRead({
                 input: { at },
@@ -1124,7 +1121,7 @@ describe('Customer Commerce Policy integration', () => {
             'load_commerce_quantity_rule_state',
             'inspect_commerce_quantity_assignment_profile',
           ],
-          run: (harness) =>
+          run: (harness: AuthorizationHarness) =>
             harness.runtime
               .runRead({
                 input: { at },
@@ -1355,7 +1352,7 @@ describe('quantity assignment profile admission', () => {
       const { calls, invoker } = statefulInvoker(
         emptyBootstrapBatch,
         {
-          load_commerce_quantity_rule_state: Schema.decodeUnknownSync(Schema.Json)({
+          load_commerce_quantity_rule_state: yield* Schema.decodeUnknownEffect(Schema.Json)({
             ...currentProjectionStates.load_commerce_quantity_rule_state,
             revisions: currentProjectionStates.load_commerce_quantity_rule_state.revisions.map((revision) => ({
               ...revision,
@@ -1381,7 +1378,7 @@ describe('quantity assignment profile admission', () => {
       const stale = yield* Effect.flip(
         service.assignCommerceQuantityRule(
           toTrustedCommerceQuantityAssignmentCommand(
-            Schema.decodeUnknownSync(CommerceQuantityAssignmentPayloadSchema)({
+            yield* Schema.decodeUnknownEffect(CommerceQuantityAssignmentPayloadSchema)({
               ...quantityAssignmentPayload,
               assignment: { ...quantityAssignmentInput.assignment, idempotencyKey: 'stale-profile-admission' },
             }),
@@ -1392,7 +1389,7 @@ describe('quantity assignment profile admission', () => {
       );
       expect(stale.code).toBe('GENERATION_CONFLICT');
       const unassign = toTrustedCommerceQuantityAssignmentCommand(
-        Schema.decodeUnknownSync(CommerceQuantityAssignmentPayloadSchema)({
+        yield* Schema.decodeUnknownEffect(CommerceQuantityAssignmentPayloadSchema)({
           _tag: 'UNASSIGN',
           assignmentId: quantityAssignmentId,
           effectiveAt: '2026-09-21T10:00:01.000Z',
@@ -1417,7 +1414,7 @@ describe('quantity assignment profile admission', () => {
       const { calls, invoker } = statefulInvoker(
         emptyBootstrapBatch,
         {
-          load_commerce_quantity_rule_state: Schema.decodeUnknownSync(Schema.Json)({
+          load_commerce_quantity_rule_state: yield* Schema.decodeUnknownEffect(Schema.Json)({
             ...currentProjectionStates.load_commerce_quantity_rule_state,
             revisions: currentProjectionStates.load_commerce_quantity_rule_state.revisions.map((revision) => ({
               ...revision,
@@ -1494,7 +1491,7 @@ describe('quantity profile verification truth', () => {
       const state = currentProjectionStates.load_commerce_quantity_rule_assignments;
       const { calls, invoker } = statefulInvoker(emptyBootstrapBatch, {
         ...currentProjectionStates,
-        load_commerce_quantity_rule_assignments: Schema.decodeUnknownSync(Schema.Json)({
+        load_commerce_quantity_rule_assignments: yield* Schema.decodeUnknownEffect(Schema.Json)({
           ...state,
           assignments: [
             ...state.assignments,
@@ -1541,7 +1538,7 @@ describe('quantity native profile constraint boundary', () => {
   ]) {
     it.effect(`classifies only an exact owner invocation failure ${JSON.stringify(sample)}`, () =>
       Effect.gen(function* constrainedOwnerFailure() {
-        const failure = Schema.decodeUnknownSync(ScopedRoutineInvocationError)({
+        const failure = yield* Schema.decodeUnknownEffect(ScopedRoutineInvocationError)({
           _tag: 'ScopedRoutineInvocationError',
           code: 'scoped_routine_invocation_failed',
           ownerModuleKey: 'commerce.customer-context',

@@ -31,7 +31,7 @@ export const webhookVariables = (...routes: readonly Readonly<Record<string, Sch
 export const configuredWith =
   (variables: Readonly<Record<string, string>>) =>
   <Value, Failure, Requirements>(program: Effect.Effect<Value, Failure, Requirements>) =>
-    program.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(variables))));
+    program.pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnvRecord(variables)));
 
 export interface CallbackCase {
   readonly data?: Readonly<Record<string, Schema.Json>>;

@@ -1,5 +1,5 @@
 import { NodeServices } from '@effect/platform-node';
-import { Effect, FileSystem, Schema } from 'effect';
+import { Layer, Effect, FileSystem, Schema } from 'effect';
 import { expect, it, rs } from 'effect-rstest';
 
 import { verifyRestoredMedia } from '../../../../scripts/verify-restored-media.mts';
@@ -66,7 +66,7 @@ const runbookQueries = Effect.gen(function* readRunbook() {
       'manifest query of the runbook',
     ),
   };
-}).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
+}).pipe(Effect.orDie);
 
 const ofTenant = (sql: string, tenantId: string) => sql.replace('<tenant uuid>', tenantId);
 
@@ -156,127 +156,116 @@ const namesOf = (world: MediaE2eWorld, mediaAssetId: string) =>
       Effect.orDie,
     );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'Core Media restore of disposed content end to end: report, then execute the disposal again',
-  (suite) => {
-    suite.effect('database rolled back: the marker reports it and a new request with the decision repairs it', (ctx) =>
-      withMediaE2eWorld(ctx, platform, (world) =>
-        Effect.scoped(
-          Effect.gen(function* databaseRollback() {
-            const scene = yield* openScene(world);
-            const asset = yield* disposedAsset(world, scene, 'database');
-            expect((yield* runPass(world)).summary).toMatchObject({ everyAssetAccountedFor: true });
-            // The database goes back to before the disposal; the object store stays.
-            yield* world.admin
-              .unsafe('delete from core.media_asset_disposals where media_asset_id = $1', [asset.id])
-              .pipe(Effect.orDie);
-            yield* world.admin
-              .unsafe(
-                `update core.media_assets asset set content_disposal_requested_at = backup.content_disposal_requested_at,
+it.layer(Layer.merge(accessAdminTemplateLayer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('Core Media restore of disposed content end to end: report, then execute the disposal again', (suite) => {
+  suite.effect('database rolled back: the marker reports it and a new request with the decision repairs it', (ctx) =>
+    withMediaE2eWorld(ctx, platform, (world) =>
+      Effect.scoped(
+        Effect.gen(function* databaseRollback() {
+          const scene = yield* openScene(world);
+          const asset = yield* disposedAsset(world, scene, 'database');
+          expect((yield* runPass(world)).summary).toMatchObject({ everyAssetAccountedFor: true });
+          // The database goes back to before the disposal; the object store stays.
+          yield* world.admin
+            .unsafe('delete from core.media_asset_disposals where media_asset_id = $1', [asset.id])
+            .pipe(Effect.orDie);
+          yield* world.admin
+            .unsafe(
+              `update core.media_assets asset set content_disposal_requested_at = backup.content_disposal_requested_at,
                    display_filename = backup.display_filename, original_filename = backup.original_filename,
                    external_source_ref = backup.external_source_ref, updated_at = backup.updated_at
                  from jsonb_populate_record(null::core.media_assets, $1::jsonb) backup
                  where asset.media_asset_id = backup.media_asset_id`,
-                [asset.backup],
-              )
-              .pipe(Effect.orDie);
-            expect(yield* namesOf(world, asset.id)).toEqual({ display_filename: 'database.pdf', disposed: false });
+              [asset.backup],
+            )
+            .pipe(Effect.orDie);
+          expect(yield* namesOf(world, asset.id)).toEqual({ display_filename: 'database.pdf', disposed: false });
 
-            const edge = yield* heldShell(world);
-            observeOutcome(ctx, 'held download', 503, (yield* downloadOf(edge, scene.reader, asset.id)).status);
-            const found = yield* runPass(world);
+          const edge = yield* heldShell(world);
+          observeOutcome(ctx, 'held download', 503, (yield* downloadOf(edge, scene.reader, asset.id)).status);
+          const found = yield* runPass(world);
+          observeOutcome(ctx, 'pass report', 'marker_without_disposal', reportOf(found, asset.id)?.status ?? 'MISSING');
+          expect(found.summary.everyAssetAccountedFor).toBe(false);
+          // The pass repaired nothing.
+          expect(yield* namesOf(world, asset.id)).toMatchObject({ disposed: false });
+
+          // The restored database has no disposal row: the decision comes from outside it.
+          const again = yield* disposeOverHttp(edge, scene.disposer, asset.id, 'database-restored', disposalDecision());
+          expect(again.status).toBe(200);
+          expect(again.json).toMatchObject({ status: 'succeeded' });
+          expect(yield* namesOf(world, asset.id)).toEqual({ display_filename: 'erased', disposed: true });
+          const clean = yield* runPass(world);
+          expect(reportOf(clean, asset.id)).toMatchObject({ status: 'erased' });
+          expect(clean.summary.everyAssetAccountedFor).toBe(true);
+        }),
+      ),
+    ),
+  );
+
+  suite.effect('object store rolled back: content is reported, and the recorded decision erases it again', (ctx) =>
+    withMediaE2eWorld(ctx, platform, (world) =>
+      Effect.scoped(
+        Effect.gen(function* objectStoreRollback() {
+          const scene = yield* openScene(world);
+          const unmarked = yield* disposedAsset(world, scene, 'unmarked');
+          const marked = yield* disposedAsset(world, scene, 'marked');
+          const assets = [unmarked, marked];
+          // The store goes back to before the disposals: the content returns, and one marker is not there yet.
+          for (const asset of assets) {
+            yield* world.replaceStoredObject(asset.id, asset.bytes);
+          }
+          // The adapter never erases a marker, so the older store is made by hand.
+          yield* world.removeStoredObject(unmarked.marker);
+          expect(yield* isStored(world, unmarked.marker)).toBe(false);
+
+          const edge = yield* heldShell(world);
+          const found = yield* runPass(world);
+          for (const asset of assets) {
             observeOutcome(
               ctx,
               'pass report',
-              'marker_without_disposal',
+              'erased_content_present',
               reportOf(found, asset.id)?.status ?? 'MISSING',
             );
-            expect(found.summary.everyAssetAccountedFor).toBe(false);
-            // The pass repaired nothing.
-            expect(yield* namesOf(world, asset.id)).toMatchObject({ disposed: false });
+            expect(reportOf(found, asset.id)?.reason).toBeUndefined();
+            // Read-only: what the restore left is still there.
+            expect(yield* isStored(world, asset.content)).toBe(true);
+          }
+          expect(yield* isStored(world, unmarked.marker)).toBe(false);
+          expect(found.summary.everyAssetAccountedFor).toBe(false);
 
-            // The restored database has no disposal row: the decision comes from outside it.
-            const again = yield* disposeOverHttp(
-              edge,
-              scene.disposer,
-              asset.id,
-              'database-restored',
-              disposalDecision(),
+          const { disposals } = yield* runbookQueries;
+          const recorded = yield* world.admin
+            .unsafe<{
+              readonly blocker_assessed_by_ref: string;
+              readonly decision_ref: string;
+              readonly decision_revision: number;
+              readonly media_asset_id: string;
+            }>(ofTenant(disposals, world.tenantId))
+            .pipe(Effect.orDie);
+          for (const asset of assets) {
+            const row = yield* needed(
+              recorded.find((candidate) => candidate.media_asset_id === asset.id),
+              'recorded disposal',
             );
+            const again = yield* disposeOverHttp(edge, scene.disposer, asset.id, `${asset.id}-restored`, {
+              blockerAssessment: { assessedByRef: row.blocker_assessed_by_ref, blockers: [] },
+              decisionRef: row.decision_ref,
+              decisionRevision: row.decision_revision,
+              disposition: 'DELETE',
+            });
             expect(again.status).toBe(200);
             expect(again.json).toMatchObject({ status: 'succeeded' });
-            expect(yield* namesOf(world, asset.id)).toEqual({ display_filename: 'erased', disposed: true });
-            const clean = yield* runPass(world);
-            expect(reportOf(clean, asset.id)).toMatchObject({ status: 'erased' });
-            expect(clean.summary.everyAssetAccountedFor).toBe(true);
-          }),
-        ),
+            expect(yield* isStored(world, asset.content)).toBe(false);
+            expect(yield* isStored(world, asset.marker)).toBe(true);
+          }
+          const clean = yield* runPass(world);
+          expect(clean.summary).toMatchObject({ everyAssetAccountedFor: true, total: assets.length });
+          expect(clean.summary.counts.erased).toBe(assets.length);
+        }),
       ),
-    );
-
-    suite.effect('object store rolled back: content is reported, and the recorded decision erases it again', (ctx) =>
-      withMediaE2eWorld(ctx, platform, (world) =>
-        Effect.scoped(
-          Effect.gen(function* objectStoreRollback() {
-            const scene = yield* openScene(world);
-            const unmarked = yield* disposedAsset(world, scene, 'unmarked');
-            const marked = yield* disposedAsset(world, scene, 'marked');
-            const assets = [unmarked, marked];
-            // The store goes back to before the disposals: the content returns, and one marker is not there yet.
-            for (const asset of assets) {
-              yield* world.replaceStoredObject(asset.id, asset.bytes);
-            }
-            // The adapter never erases a marker, so the older store is made by hand.
-            yield* world.removeStoredObject(unmarked.marker);
-            expect(yield* isStored(world, unmarked.marker)).toBe(false);
-
-            const edge = yield* heldShell(world);
-            const found = yield* runPass(world);
-            for (const asset of assets) {
-              observeOutcome(
-                ctx,
-                'pass report',
-                'erased_content_present',
-                reportOf(found, asset.id)?.status ?? 'MISSING',
-              );
-              expect(reportOf(found, asset.id)?.reason).toBeUndefined();
-              // Read-only: what the restore left is still there.
-              expect(yield* isStored(world, asset.content)).toBe(true);
-            }
-            expect(yield* isStored(world, unmarked.marker)).toBe(false);
-            expect(found.summary.everyAssetAccountedFor).toBe(false);
-
-            const { disposals } = yield* runbookQueries;
-            const recorded = yield* world.admin
-              .unsafe<{
-                readonly blocker_assessed_by_ref: string;
-                readonly decision_ref: string;
-                readonly decision_revision: number;
-                readonly media_asset_id: string;
-              }>(ofTenant(disposals, world.tenantId))
-              .pipe(Effect.orDie);
-            for (const asset of assets) {
-              const row = yield* needed(
-                recorded.find((candidate) => candidate.media_asset_id === asset.id),
-                'recorded disposal',
-              );
-              const again = yield* disposeOverHttp(edge, scene.disposer, asset.id, `${asset.id}-restored`, {
-                blockerAssessment: { assessedByRef: row.blocker_assessed_by_ref, blockers: [] },
-                decisionRef: row.decision_ref,
-                decisionRevision: row.decision_revision,
-                disposition: 'DELETE',
-              });
-              expect(again.status).toBe(200);
-              expect(again.json).toMatchObject({ status: 'succeeded' });
-              expect(yield* isStored(world, asset.content)).toBe(false);
-              expect(yield* isStored(world, asset.marker)).toBe(true);
-            }
-            const clean = yield* runPass(world);
-            expect(clean.summary).toMatchObject({ everyAssetAccountedFor: true, total: assets.length });
-            expect(clean.summary.counts.erased).toBe(assets.length);
-          }),
-        ),
-      ),
-    );
-  },
-);
+    ),
+  );
+});

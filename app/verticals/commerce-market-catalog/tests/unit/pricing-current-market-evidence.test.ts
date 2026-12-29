@@ -153,12 +153,12 @@ describe('Pricing Current Market evidence owner boundary', () => {
       const replayRequest: typeof request = {
         ...request,
         retainedReceipt: initial.receipt,
-        verifyThrough: Schema.decodeUnknownSync(Schema.DateTimeUtcFromString)(observedAt),
+        verifyThrough: yield* Schema.decodeUnknownEffect(Schema.DateTimeUtcFromString)(observedAt),
       };
       const replay = yield* readPricingCurrentMarketEvidence(
         persistence({
           ...presentSnapshot,
-          observedAt: Schema.decodeUnknownSync(Schema.DateTimeUtcFromString)('2026-09-28T12:00:00.600Z'),
+          observedAt: yield* Schema.decodeUnknownEffect(Schema.DateTimeUtcFromString)('2026-09-28T12:00:00.600Z'),
         }),
         replayRequest,
         trustedScope,
@@ -233,7 +233,7 @@ describe('Pricing Current Market evidence owner boundary', () => {
       const futureFenceRequest: typeof request = {
         ...request,
         retainedReceipt: initial.receipt,
-        verifyThrough: Schema.decodeUnknownSync(Schema.DateTimeUtcFromString)('2026-09-28T12:00:01.000Z'),
+        verifyThrough: yield* Schema.decodeUnknownEffect(Schema.DateTimeUtcFromString)('2026-09-28T12:00:01.000Z'),
       };
       const unverifiable = yield* readPricingCurrentMarketEvidence(
         persistence(presentSnapshot),

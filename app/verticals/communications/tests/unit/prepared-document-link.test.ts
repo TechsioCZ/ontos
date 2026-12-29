@@ -1,5 +1,5 @@
 import type { PreparedSubmission } from '@app/communications-contracts/prepared-submission';
-import { DateTime, Effect, Layer, Redacted, Result, Schema } from 'effect';
+import { Context, DateTime, Effect, Redacted, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { DeliveryAttemptIdSchema, MessageIntentIdSchema } from '../../shared/communication-intake.ts';
@@ -95,8 +95,8 @@ const prepare = Effect.fnUntraced(function* run(body: string, note: string | nul
   const values: Record<string, Redacted.Redacted<GenericValue>> = note === null
     ? {}
     : { note: Redacted.make({ kind: 'text', value: note }) };
-  const owners = Layer.mergeAll(
-    Layer.succeed(ProtectedRelease, {
+  const owners = Context.merge(
+    Context.make(ProtectedRelease, {
       release: ({ binding: echoed, recipientRef }) =>
         Effect.succeed(
           ProtectedReleaseAnswer.Released({
@@ -108,7 +108,7 @@ const prepare = Effect.fnUntraced(function* run(body: string, note: string | nul
           }),
         ),
     }),
-    Layer.succeed(MessageHandoff, {
+    Context.make(MessageHandoff, {
       bind: (submission) => {
         handed.push(submission);
         const { attemptId, intentId, tenantId } = submission;
@@ -135,7 +135,7 @@ const prepare = Effect.fnUntraced(function* run(body: string, note: string | nul
       release,
       slotValues: [{ slot: LINK_SLOT, value: Redacted.make(LINK) }],
     });
-  }).pipe(Effect.provide(owners));
+  }).pipe(Effect.provideContext(owners));
   return { handed, result };
 });
 

@@ -523,13 +523,13 @@ describe('Privacy external recipient and processor obligations', () => {
   // These are limits of the current validation. Privacy has yet to decide how origin is to be verified.
   it.effect('KNOWN LIMIT (#2382): the handler accepts equal v2 inputs from a fictional holder and a claimant', () =>
     Effect.gen(function* unverifiedOrigin() {
-      const decode = Schema.decodeUnknownSync(RecordExternalObligationPayloadSchema, { onExcessProperty: 'error' });
+      const decode = Schema.decodeUnknownEffect(RecordExternalObligationPayloadSchema, { onExcessProperty: 'error' });
       const caller = '30000000-0000-4000-8000-0000000000ff';
       // Two independent submissions. The second caller has no holder result, only the same field values.
-      const holder = decode({
+      const holder = yield* decode({
         obligation: { ...base, evidence: [effect('fictional-holder-result', 'processor-a', 'scope-a')] },
       });
-      const claim = decode({
+      const claim = yield* decode({
         obligation: {
           ...base,
           evidence: [

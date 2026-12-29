@@ -2,7 +2,7 @@ import { MarketFacts, StorefrontUrlResolution, resolutionOfRefusal } from '@app/
 import type { PublicUrlRequest } from '@app/storefront-foundation/resolution';
 import { referenceApiRules, referenceContentProblem, urlResolutionDouble } from '@app/storefront-foundation/testing';
 import { StorefrontMarketChoicesSchema } from '@app/storefront-url-contracts';
-import { ConfigProvider, Duration, Effect, FiberSet, Layer, Logger, Option, References, Schema } from 'effect';
+import { Context, ConfigProvider, Duration, Effect, FiberSet, Layer, Logger, Option, References, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { Hono } from 'hono';
 
@@ -18,7 +18,9 @@ const PAGE = '<html><body>homepage</body></html>';
 /** Serves one request through the guard, in front of a framework that renders PAGE with its own revealing headers. */
 const serve = (world: ReturnType<typeof storefrontWorld>, init: RequestInit = {}, path = '/cs', times = 1) =>
   Effect.gen(function* serveOnce() {
-    const run = yield* FiberSet.makeRuntimePromise<GuardServices>();
+    const run = yield* FiberSet.makeRuntimePromise<GuardServices>().pipe(
+      Effect.provideContext(yield* Layer.build(world.layer)),
+    );
     const rendered: string[] = [];
     const app = new Hono();
     app.use('*', async (context, next) => Option.getOrUndefined(await run(guardStorefrontRequest(context, next))));
@@ -44,7 +46,7 @@ const serve = (world: ReturnType<typeof storefrontWorld>, init: RequestInit = {}
       );
     const responses = yield* Effect.all(Array.from({ length: times }, request), { concurrency: 1 });
     return { rendered, response: responses.at(-1) ?? new Response(null, { status: 599 }) };
-  }).pipe(Effect.provide(world.layer));
+  });
 
 it.effect('renders a page only after every mandatory read succeeded, and leaves with the safe headers only', () =>
   Effect.gen(function* released() {
@@ -260,8 +262,10 @@ it.effect('puts one correlation id on the records of a request and none on the r
       resolve: () => Effect.logInfo('resolving').pipe(Effect.as(resolutionOfRefusal({ reason: 'ADDRESS_UNKNOWN' }))),
     });
     const world = storefrontWorld({}, referenceApiRules, talking);
-    const first = yield* serve(world, {}, '/nope').pipe(Effect.provide(Logger.layer([logger])));
-    yield* serve(world, {}, '/nope').pipe(Effect.provide(Logger.layer([logger])));
+    const first = yield* serve(world, {}, '/nope').pipe(
+      Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
+    );
+    yield* serve(world, {}, '/nope').pipe(Effect.provideService(Logger.CurrentLoggers, new Set([logger])));
     expect(ids).toHaveLength(2);
     expect(ids.every(Schema.is(CorrelationIdSchema))).toBe(true);
     expect(new Set(ids).size).toBe(2);
@@ -288,7 +292,7 @@ it.effect('states the correlation id of the log to the Storefront API in every r
       }),
     ).pipe(Layer.provide(base.layer));
     const world = { ...base, layer: Layer.mergeAll(base.layer, talking) };
-    yield* serve(world).pipe(Effect.provide(Logger.layer([logger])));
+    yield* serve(world).pipe(Effect.provideService(Logger.CurrentLoggers, new Set([logger])));
     const stated = world.network.seen.filter((seen) => !isToken(seen)).map((seen) => seen.headers['x-correlation-id']);
     expect(ids).toHaveLength(1);
     expect(stated.length).toBeGreaterThan(0);
@@ -313,8 +317,8 @@ it.effect('records a render that did not complete, under the request’s correla
       set: () => {},
     };
     yield* guardStorefrontRequest(context, () => Promise.reject(new Error('the render broke'))).pipe(
-      Effect.provide(storefrontWorld().layer),
-      Effect.provide(Logger.layer([logger])),
+      Effect.provideContext(yield* Layer.build(storefrontWorld().layer)),
+      Effect.provideService(Logger.CurrentLoggers, new Set([logger])),
     );
     expect(context.res.status).toBe(503);
     const unanswered = logged.filter(({ record }) => record.includes('"failure":"RENDER_FAILED"'));
@@ -326,10 +330,10 @@ it.effect('records a render that did not complete, under the request’s correla
 
 /** The floor a deployment whose environment is `env` starts with. */
 const floorOf = (env: Record<string, string>) =>
-  StorefrontSecurity.pipe(
+  Layer.build(StorefrontSecurity.layer).pipe(
+    Effect.map(Context.get(StorefrontSecurity)),
     Effect.map(({ notFoundFloor }) => notFoundFloor),
-    Effect.provide(StorefrontSecurity.layer),
-    Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
   );
 
 it.effect('states a floor under every absent answer unless the deployment states its own', () =>

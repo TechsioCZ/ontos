@@ -4,7 +4,7 @@ import type {
   AntiResurrectionProtection,
 } from '@app/privacy-contracts/domain/anti-resurrection';
 import { NodeCrypto } from '@effect/platform-node';
-import { Effect, Layer, Match } from 'effect';
+import { Layer, Effect, Match } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -67,7 +67,7 @@ const storeOf = (protections: readonly AntiResurrectionProtection[]): AntiResurr
   forSubject: () => Effect.succeed(protections),
 });
 const withStore = (store: AntiResurrectionProtections) =>
-  Effect.provide(Layer.succeed(CommunicationsAntiResurrectionProtections, store));
+  Effect.provideService(CommunicationsAntiResurrectionProtections, store);
 
 /** The guard's refusal, or a defect of the test when the guard let the attempt through. */
 const refused = (
@@ -174,7 +174,9 @@ describe('Anti-Resurrection guard of Communications', () => {
     () =>
       Effect.gen(function* body() {
         const failure = yield* Effect.flip(
-          guardAgainstResurrection(attempt()).pipe(Effect.provide(unavailableAntiResurrectionProtectionsLayer)),
+          guardAgainstResurrection(attempt()).pipe(
+            Effect.provideContext(yield* Layer.build(unavailableAntiResurrectionProtectionsLayer)),
+          ),
         );
         expect(failure).toBeInstanceOf(ProtectionLookupUnavailable);
       }),
@@ -192,22 +194,21 @@ describe('Anti-Resurrection guard of Communications', () => {
  * calls the guard today. What IS guaranteed is that the production composition carries the explicit unavailable protection
  * store, so any path added later that asks the guard fails closed instead of running without a protection store.
  */
-describe('The production composition and the anti-resurrection guard', () => {
-  for (const [name, composition] of [
-    ['request-path', communicationsProductionOwnerPortsLive],
-    ['worker', communicationsWorkerOwnerPortsLive],
-  ] as const) {
-    it.effect(`provides the fail-closed protection store to the ${name} composition`, () =>
-      Effect.gen(function* body() {
-        const failure = yield* Effect.flip(
-          guardAgainstResurrection(attempt()).pipe(
-            Effect.provide(composition),
-            Effect.provide(NodeCrypto.layer),
-            Effect.provide(FetchHttpClient.layer),
-          ),
-        );
-        expect(failure).toBeInstanceOf(ProtectionLookupUnavailable);
-      }),
-    );
-  }
-});
+it.layer(Layer.merge(NodeCrypto.layer, FetchHttpClient.layer))(
+  'The production composition and the anti-resurrection guard',
+  (suite) => {
+    for (const [name, composition] of [
+      ['request-path', communicationsProductionOwnerPortsLive],
+      ['worker', communicationsWorkerOwnerPortsLive],
+    ] as const) {
+      suite.effect(`provides the fail-closed protection store to the ${name} composition`, () =>
+        Effect.gen(function* body() {
+          const failure = yield* Effect.flip(
+            guardAgainstResurrection(attempt()).pipe(Effect.provideContext(yield* Layer.build(composition))),
+          );
+          expect(failure).toBeInstanceOf(ProtectionLookupUnavailable);
+        }),
+      );
+    }
+  },
+);

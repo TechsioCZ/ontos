@@ -2,7 +2,7 @@ import { loadDatabaseConnectionPair, DATABASE_POOLS } from '@app/core-runtime';
 import { makeCoreDatabase } from '@app/core-runtime/db/client';
 import { sql } from 'drizzle-orm';
 import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { HandoffStoreUnavailable } from '../../src/handoff/process-intent-handoff.ts';
 import type { ScopedRunner } from '../../src/handoff/process-intent-handoff.ts';
@@ -32,7 +32,7 @@ import { diagnostics } from '../support/diagnostics.ts';
 import { decideOne, scopedIn } from '../support/history-world.ts';
 import type { World } from '../support/history-world.ts';
 import { handoffDouble } from '../support/intake-fixtures.ts';
-import { nativeServices } from '../support/persistence.fixture.ts';
+import { nativePlatform } from '../support/persistence.fixture.ts';
 import { answers, attemptsOf, kindOf } from '../support/recovery-world.ts';
 
 /**
@@ -80,43 +80,48 @@ const notPendingFixture = (world: World, intentId: Intent) =>
       where tenant_id = ${world.tenantId} and intent_id = ${intentId}`,
   );
 
-describe('the permit honours every stop the retry begin honours (#1656 M1)', () => {
-  it.live('a proven recovery stop recorded between the begin and the permit: zero calls, then already stopped', () =>
-    Effect.gen(function* stoppedRetry() {
-      const { firstAttemptId, handoff, intentId, world } = yield* refusedOnce();
-      const processing = yield* stepOf(world, handoff, intentId, {
-        scoped: around(world, PERMIT, (transaction) =>
-          recoveryStop(world, intentId, firstAttemptId).pipe(Effect.orDie, Effect.andThen(transaction)),
-        ),
-      });
-      expect(processing).toMatchObject({ evidence: { outcome: refusedBy('BLOCKED') }, followUp: 'CALL_DUE' });
-      expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('SKIPPED:ALREADY_STOPPED');
-      expect(handoff.calls).toHaveLength(1);
-      expect(yield* statesOf(world, intentId)).toEqual(['REJECTED', 'NOT_ATTEMPTED']);
-      expect(yield* permitsOf(world, intentId)).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'the permit honours every stop the retry begin honours (#1656 M1)',
+  (suite) => {
+    suite.effect(
+      'a proven recovery stop recorded between the begin and the permit: zero calls, then already stopped',
+      () =>
+        Effect.gen(function* stoppedRetry() {
+          const { firstAttemptId, handoff, intentId, world } = yield* refusedOnce();
+          const processing = yield* stepOf(world, handoff, intentId, {
+            scoped: around(world, PERMIT, (transaction) =>
+              recoveryStop(world, intentId, firstAttemptId).pipe(Effect.orDie, Effect.andThen(transaction)),
+            ),
+          });
+          expect(processing).toMatchObject({ evidence: { outcome: refusedBy('BLOCKED') }, followUp: 'CALL_DUE' });
+          expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('SKIPPED:ALREADY_STOPPED');
+          expect(handoff.calls).toHaveLength(1);
+          expect(yield* statesOf(world, intentId)).toEqual(['REJECTED', 'NOT_ATTEMPTED']);
+          expect(yield* permitsOf(world, intentId)).toHaveLength(1);
+        }),
+    );
 
-  // no routine records these two while an attempt is PREPARED; the retry begin checks both, so the permit does too
-  it.live.each([
-    ['a proven handoff stop', handoffStopFixture],
-    ['an intent that is no longer pending', notPendingFixture],
-  ] as const)('%s between the begin and the permit: zero calls', ([, change]) =>
-    Effect.gen(function* defensive() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      const processing = yield* stepOf(world, handoff, intentId, {
-        scoped: around(world, PERMIT, (transaction) =>
-          change(world, intentId).pipe(Effect.orDie, Effect.andThen(transaction)),
-        ),
-      });
-      expect(processing).toMatchObject({ evidence: { outcome: refusedBy('BLOCKED') }, followUp: 'CALL_DUE' });
-      expect(handoff.calls).toEqual([]);
-      expect(yield* permitsOf(world, intentId)).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
+    // no routine records these two while an attempt is PREPARED; the retry begin checks both, so the permit does too
+    suite.effect.each([
+      ['a proven handoff stop', handoffStopFixture],
+      ['an intent that is no longer pending', notPendingFixture],
+    ] as const)('%s between the begin and the permit: zero calls', ([, change]) =>
+      Effect.gen(function* defensive() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        const { intentId } = yield* decideOne(world);
+        const processing = yield* stepOf(world, handoff, intentId, {
+          scoped: around(world, PERMIT, (transaction) =>
+            change(world, intentId).pipe(Effect.orDie, Effect.andThen(transaction)),
+          ),
+        });
+        expect(processing).toMatchObject({ evidence: { outcome: refusedBy('BLOCKED') }, followUp: 'CALL_DUE' });
+        expect(handoff.calls).toEqual([]);
+        expect(yield* permitsOf(world, intentId)).toEqual([]);
+      }),
+    );
+  },
+);
 
 /** Runs the step and shuts it down, as a stopping process would, once `reached`. */
 const shutDownWhen = <Value, Failure>(program: Effect.Effect<Value, Failure>, reached: Effect.Effect<unknown>) =>
@@ -193,149 +198,160 @@ const stallingInTheBegin = (world: World, stall: Effect.Effect<unknown>): Scoped
   };
 };
 
-describe('the holder that never called records so, and the intent continues (#1656 M2)', () => {
-  it.live.each([
-    ['the permit transaction rolls back', failsAt, 0],
-    ['the permit commits and its acknowledgement is lost', ackLost, 1],
-  ] as const)('%s: NOT_ATTEMPTED, then one call by a new attempt', ([, fault, permits]) =>
-    Effect.gen(function* failedPermit() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      const failed = stepOf(world, handoff, intentId, { scoped: fault(world, PERMIT) });
-      expect(Exit.isFailure(yield* Effect.exit(failed))).toBe(true);
-      expect(handoff.calls).toEqual([]);
-      expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
-      expect((yield* attemptsOf(world, intentId))[0]?.evidence).toEqual(refusedBy('PERMIT_NOT_CONFIRMED'));
-      expect(yield* permitsOf(world, intentId)).toHaveLength(permits);
-      expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('HANDED_OFF');
-      expect(handoff.calls).toHaveLength(1);
-      expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED', 'ACCEPTED']);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+const shutDownScenario = (permits: number) =>
+  Effect.gen(function* shutDown() {
+    const world = yield* setup();
+    const handoff = handoffDouble();
+    const { intentId } = yield* decideOne(world);
+    const stall = yield* makeStall();
+    const program = stepOf(world, handoff, intentId, {
+      scoped: around(world, PERMIT, (transaction) =>
+        permits === 0 ? stall.here.pipe(Effect.andThen(transaction)) : transaction.pipe(Effect.tap(() => stall.here)),
+      ),
+    });
+    expect(yield* shutDownWhen(program, stall.arrived)).toBe(true);
+    expect(handoff.calls).toEqual([]);
+    expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
+    expect(yield* permitsOf(world, intentId)).toHaveLength(permits);
+  });
 
-  it.live.each([
-    ['between the begin and the permit', 0],
-    ['between the committed permit and the call', 1],
-  ] as const)('a shutdown %s: it stays a shutdown and records NOT_ATTEMPTED', ([, permits]) =>
-    Effect.gen(function* shutDown() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      const stall = yield* makeStall();
-      const program = stepOf(world, handoff, intentId, {
-        scoped: around(world, PERMIT, (transaction) =>
-          permits === 0 ? stall.here.pipe(Effect.andThen(transaction)) : transaction.pipe(Effect.tap(() => stall.here)),
-        ),
-      });
-      expect(yield* shutDownWhen(program, stall.arrived)).toBe(true);
-      expect(handoff.calls).toEqual([]);
-      expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
-      expect(yield* permitsOf(world, intentId)).toHaveLength(permits);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'the holder that never called records so, and the intent continues (#1656 M2)',
+  (suite) => {
+    suite.effect.each([
+      ['the permit transaction rolls back', failsAt, 0],
+      ['the permit commits and its acknowledgement is lost', ackLost, 1],
+    ] as const)('%s: NOT_ATTEMPTED, then one call by a new attempt', ([, fault, permits]) =>
+      Effect.gen(function* failedPermit() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        const { intentId } = yield* decideOne(world);
+        const failed = stepOf(world, handoff, intentId, { scoped: fault(world, PERMIT) });
+        expect(Exit.isFailure(yield* Effect.exit(failed))).toBe(true);
+        expect(handoff.calls).toEqual([]);
+        expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
+        expect((yield* attemptsOf(world, intentId))[0]?.evidence).toEqual(refusedBy('PERMIT_NOT_CONFIRMED'));
+        expect(yield* permitsOf(world, intentId)).toHaveLength(permits);
+        expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('HANDED_OFF');
+        expect(handoff.calls).toHaveLength(1);
+        expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED', 'ACCEPTED']);
+      }),
+    );
 
-  it.live('a shutdown while the begin is committing: NOT_ATTEMPTED once it committed, never a lone PREPARED', () =>
-    Effect.gen(function* shutDownInCommit() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      const exit = yield* slowBeginCommit(
-        world,
-        Effect.suspend(() => shutDownWhen(stepOf(world, handoff, intentId), beginCommitting)),
-      );
-      expect(exit).toBe(true);
-      expect(handoff.calls).toEqual([]);
-      expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
-      expect((yield* attemptsOf(world, intentId))[0]?.evidence).toEqual(refusedBy('PERMIT_NOT_CONFIRMED'));
-      expect(yield* permitsOf(world, intentId)).toEqual([]);
-      expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('HANDED_OFF');
-      expect(handoff.calls).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+    suite.effect.each([
+      ['between the begin and the permit', 0],
+      ['between the committed permit and the call', 1],
+    ] as const)('a shutdown %s: it stays a shutdown and records NOT_ATTEMPTED', ([, permits]) =>
+      shutDownScenario(permits),
+    );
 
-  it.live('a shutdown while the begin still runs its statements rolls the whole begin back', () =>
-    Effect.gen(function* shutDownInBegin() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      const stall = yield* makeStall();
-      const scoped = stallingInTheBegin(world, stall.here);
-      expect(yield* shutDownWhen(stepOf(world, handoff, intentId, { scoped }), stall.arrived)).toBe(true);
-      expect(handoff.calls).toEqual([]);
-      expect(yield* statesOf(world, intentId)).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+    suite.effect(
+      'a shutdown while the begin is committing: NOT_ATTEMPTED once it committed, never a lone PREPARED',
+      () =>
+        Effect.gen(function* shutDownInCommit() {
+          const world = yield* setup();
+          const handoff = handoffDouble();
+          const { intentId } = yield* decideOne(world);
+          const exit = yield* slowBeginCommit(
+            world,
+            Effect.suspend(() => shutDownWhen(stepOf(world, handoff, intentId), beginCommitting)),
+          );
+          expect(exit).toBe(true);
+          expect(handoff.calls).toEqual([]);
+          expect(yield* statesOf(world, intentId)).toEqual(['NOT_ATTEMPTED']);
+          expect((yield* attemptsOf(world, intentId))[0]?.evidence).toEqual(refusedBy('PERMIT_NOT_CONFIRMED'));
+          expect(yield* permitsOf(world, intentId)).toEqual([]);
+          expect(kindOf(yield* stepOf(world, handoff, intentId))).toBe('HANDED_OFF');
+          expect(handoff.calls).toHaveLength(1);
+        }),
+    );
 
-  it.live('a shutdown while the call is in flight records nothing: the effect stays unknown', () =>
-    Effect.gen(function* inFlight() {
-      const world = yield* setup();
-      const { intentId } = yield* decideOne(world);
-      const reached = yield* Deferred.make<null>();
-      const handoff = handoffDouble(() => Deferred.succeed(reached, null).pipe(Effect.andThen(Effect.never)));
-      expect(yield* shutDownWhen(stepOf(world, handoff, intentId), Deferred.await(reached))).toBe(true);
-      expect(handoff.calls).toHaveLength(1);
-      expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+    suite.effect('a shutdown while the begin still runs its statements rolls the whole begin back', () =>
+      Effect.gen(function* shutDownInBegin() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        const { intentId } = yield* decideOne(world);
+        const stall = yield* makeStall();
+        const scoped = stallingInTheBegin(world, stall.here);
+        expect(yield* shutDownWhen(stepOf(world, handoff, intentId, { scoped }), stall.arrived)).toBe(true);
+        expect(handoff.calls).toEqual([]);
+        expect(yield* statesOf(world, intentId)).toEqual([]);
+      }),
+    );
 
-  it.live('an answer that cannot be saved is never turned into "not attempted"', () =>
-    Effect.gen(function* lostSave() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      yield* Effect.exit(stepOf(world, handoff, intentId, { scoped: failsAt(world, ANSWER) }));
-      expect(handoff.calls).toHaveLength(1);
-      expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
+    suite.effect('a shutdown while the call is in flight records nothing: the effect stays unknown', () =>
+      Effect.gen(function* inFlight() {
+        const world = yield* setup();
+        const { intentId } = yield* decideOne(world);
+        const reached = yield* Deferred.make<null>();
+        const handoff = handoffDouble(() => Deferred.succeed(reached, null).pipe(Effect.andThen(Effect.never)));
+        expect(yield* shutDownWhen(stepOf(world, handoff, intentId), Deferred.await(reached))).toBe(true);
+        expect(handoff.calls).toHaveLength(1);
+        expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
+      }),
+    );
+
+    suite.effect('an answer that cannot be saved is never turned into "not attempted"', () =>
+      Effect.gen(function* lostSave() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        const { intentId } = yield* decideOne(world);
+        yield* Effect.exit(stepOf(world, handoff, intentId, { scoped: failsAt(world, ANSWER) }));
+        expect(handoff.calls).toHaveLength(1);
+        expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
+      }),
+    );
+  },
+);
 
 const linesOf = (logs: readonly string[], code: string) => logs.filter((line) => line.includes(code));
 
-describe('a refused call says why, in one closed line (#1656 L3)', () => {
-  it.live.each([
-    ['NO_TIME_LEFT', 0],
-    ['PERMIT_NOT_CONFIRMED', 30_000],
-  ] as const)('%s', ([refusal, callLeaseMs]) =>
-    Effect.gen(function* said() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      const seen = diagnostics();
-      yield* seen.capture(
-        Effect.exit(
-          stepOf(world, handoff, intentId, {
-            callLeaseMs,
-            scoped: refusal === 'PERMIT_NOT_CONFIRMED' ? failsAt(world, PERMIT) : undefined,
-          }),
-        ),
-      );
-      const [attempt] = yield* attemptsOf(world, intentId);
-      const lines = linesOf(seen.logs, 'CALL_REFUSED');
-      expect(lines).toHaveLength(1);
-      expect(
-        [attempt?.attemptId ?? 'none', intentId, world.tenantId, refusal].filter(
-          (part) => !(lines[0] ?? '').includes(part),
-        ),
-      ).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'a refused call says why, in one closed line (#1656 L3)',
+  (suite) => {
+    suite.effect.each([
+      ['NO_TIME_LEFT', 0],
+      ['PERMIT_NOT_CONFIRMED', 30_000],
+    ] as const)('%s', ([refusal, callLeaseMs]) =>
+      Effect.gen(function* said() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        const { intentId } = yield* decideOne(world);
+        const seen = diagnostics();
+        yield* seen.capture(
+          Effect.exit(
+            stepOf(world, handoff, intentId, {
+              callLeaseMs,
+              scoped: refusal === 'PERMIT_NOT_CONFIRMED' ? failsAt(world, PERMIT) : undefined,
+            }),
+          ),
+        );
+        const [attempt] = yield* attemptsOf(world, intentId);
+        const lines = linesOf(seen.logs, 'CALL_REFUSED');
+        expect(lines).toHaveLength(1);
+        expect(
+          [attempt?.attemptId ?? 'none', intentId, world.tenantId, refusal].filter(
+            (part) => !(lines[0] ?? '').includes(part),
+          ),
+        ).toEqual([]);
+      }),
+    );
 
-  it.live('a refusal that cannot be recorded either is said, and the delivery keeps its own failure', () =>
-    Effect.gen(function* notSaved() {
-      const world = yield* setup();
-      const handoff = handoffDouble();
-      const { intentId } = yield* decideOne(world);
-      const seen = diagnostics();
-      const failure = yield* seen.capture(
-        Effect.flip(stepOf(world, handoff, intentId, { scoped: diesBefore(world, PERMIT) })),
-      );
-      expect(failure).toBeInstanceOf(HandoffStoreUnavailable);
-      expect(linesOf(seen.logs, 'CALL_REFUSAL_NOT_SAVED')).toHaveLength(1);
-      expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
-      expect(yield* deliveryAfter(yield* stepOf(world, handoff, intentId))).toBe('OutboxWorkerDeferred');
-      expect(handoff.calls).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
+    suite.effect('a refusal that cannot be recorded either is said, and the delivery keeps its own failure', () =>
+      Effect.gen(function* notSaved() {
+        const world = yield* setup();
+        const handoff = handoffDouble();
+        const { intentId } = yield* decideOne(world);
+        const seen = diagnostics();
+        const failure = yield* seen.capture(
+          Effect.flip(stepOf(world, handoff, intentId, { scoped: diesBefore(world, PERMIT) })),
+        );
+        expect(failure).toBeInstanceOf(HandoffStoreUnavailable);
+        expect(linesOf(seen.logs, 'CALL_REFUSAL_NOT_SAVED')).toHaveLength(1);
+        expect(yield* statesOf(world, intentId)).toEqual(['PREPARED']);
+        expect(yield* deliveryAfter(yield* stepOf(world, handoff, intentId))).toBe('OutboxWorkerDeferred');
+        expect(handoff.calls).toEqual([]);
+      }),
+    );
+  },
+);

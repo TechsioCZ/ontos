@@ -160,188 +160,12 @@ const run = (apply: boolean, answers: readonly unknown[]) =>
       call.mockReturnValueOnce(Effect.succeed(answer));
     }
     const api = owners({ call }, { call }, apply, shop);
-    const input = yield* snapshot(api, target.marketId).pipe(Effect.provide(FetchHttpClient.layer));
-    const report = yield* importCatalog(api, target, new Set(), input).pipe(Effect.provide(FetchHttpClient.layer));
+    const input = yield* snapshot(api, target.marketId);
+    const report = yield* importCatalog(api, target, new Set(), input);
     expect(call.mock.calls).toHaveLength(answers.length);
     const writes = call.mock.calls.filter((args) => args[5] === true);
     return { report, writes };
   });
-it.effect('plans without dispatch, applies and then dispatches no Actions on identical owner state', () =>
-  Effect.gen(function* replay() {
-    const dry = yield* run(false, [...start, { units: [] }]);
-    expect(dry.writes).toEqual([]);
-    expect(dry.report.actions).toMatchObject({
-      '/catalog/actions/create-product': 1,
-      '/inventory/actions/record-opening-count': 1,
-      '/pricing/actions/define-price': 1,
-    });
-    const applied = yield* run(true, [
-      ...start,
-      { category },
-      { units: [] },
-      { unit: unitRef },
-      { product: { productRef, revision: 1 }, variantId },
-      { changed: true },
-      { axisRevision: 1 },
-      { variantRevision: 2 },
-      { product: { revision: 2 } },
-      { changed: true },
-      { revision: 1 },
-      state,
-      { changed: true },
-      { changed: true },
-      { outcome: 'STORED' },
-      { outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED' },
-      { stockItem: { createdAt: at, lifecycle: 'CURRENT', retiredAt: null, revision: 1, ...stockItem } },
-      { bindingRef: stockItem.bindingRef },
-      { stockPosition: { ref: positionRef } },
-      { outcome: 'APPLIED' },
-    ]);
-    expect(applied.report.actions).toEqual(dry.report.actions);
-    expect(applied.writes.map((args) => args[1])).toEqual(Object.keys(dry.report.actions));
-    expect(applied.writes.find((args) => args[1].endsWith('/define-price'))?.[3]).toMatchObject({
-      monetaryAmount: { amount: '10.5', currencyCode: 'CZK' },
-    });
-    const repeated = yield* run(true, after);
-    expect(repeated.report.actions).toEqual({});
-    expect(repeated.writes).toEqual([]);
-  }),
-);
-it.effect('retains the ERP product by current SKU, never creates a duplicate', () =>
-  Effect.gen(function* retain() {
-    const erp = yield* run(true, [
-      ...firstReads([]),
-      { _tag: 'found', state: 'CURRENT', target: { kind: 'VARIANT', tenantId: shop.tenantId, variantId } },
-      { record: { lifecycleState: 'ACTIVE', productId: productRef.resourceId, variantId } },
-    ]);
-    expect(erp.report.retained).toBe(1);
-    expect(erp.writes).toEqual([]);
-  }),
-);
-it.effect('does not re-open or invent movements for an existing WMS discrepancy', () =>
-  Effect.gen(function* conflict() {
-    const problem = yield* Effect.flip(
-      run(true, [{ ...page, products: [{ ...row, stockOnHand: 5 }] }, ...after.slice(1)]),
-    );
-    expect('reason' in problem ? problem.reason : '').toContain('Existing WMS balance differs');
-  }),
-);
-it.effect(
-  'plans only the selected grouped offer, translated facts and one distinct image without manufacturing stock',
-  () =>
-    Effect.gen(function* selected() {
-      const group = {
-        ...row,
-        images: [`media:${id('tea')}`],
-        imageSrc: `media:${id('tea')}`,
-        localized: { sk: { name: 'Čaj' } },
-        stockTracked: false,
-        variantRecords: ['small', 'large'].map((sku) => ({
-          active: true,
-          id: sku,
-          name: sku,
-          priceMinor: 1000,
-          sku,
-          stockOnHand: 0,
-        })),
-      };
-      const selectedMarket = {
-        ...page.markets[0],
-        exceptionCounts: { notOffered: 0, offered: 1 },
-        offerMode: 'SELECTED_PRODUCTS',
-      };
-      const result = yield* run(false, [
-        { ...page, markets: [selectedMarket], products: [group], productsNextOffset: 1, totalProducts: 2 },
-        {
-          marketExceptions: { items: [{ offered: true, productId: row.id }], marketId: target.marketId, total: 1 },
-          revision: 1,
-        },
-        { products: [{ ...row, id: 'other' }], revision: 1, totalProducts: 2 },
-        ...firstReads([]).slice(1),
-        { _tag: 'not_found' },
-        { _tag: 'not_found' },
-        ...setup,
-        { categories: [], operation: 'LIST' },
-        { units: [] },
-      ]);
-      expect(result.report).toMatchObject({
-        actions: {
-          '/catalog/actions/assign-catalog-media': 1,
-          '/catalog/actions/create-variant': 1,
-          '/catalog/actions/set-product-localized-facts': 2,
-          '/pricing/actions/define-price': 2,
-        },
-        products: 1,
-        untracked: 2,
-        variants: 2,
-      });
-      expect(result.report.actions['/inventory/actions/record-opening-count']).toBeUndefined();
-    }),
-);
-it.effect('uses the owner revision and source lineage when the net amount changes', () =>
-  Effect.gen(function* revise() {
-    const next = { ...row, currentPriceMinor: 1099, updatedAt: '2026-02-01T00:00:00.000Z' };
-    const result = yield* run(true, [
-      { ...page, products: [next] },
-      ...after.slice(1, -1),
-      { outcome: 'PRICE_REVISION_CREATED' },
-      onHand,
-    ]);
-    expect(result.report.actions).toEqual({ '/pricing/actions/revise-price': 1 });
-    expect(result.writes[0]?.[3]).toMatchObject({
-      expectedCurrent: { revisionId: id('revision') },
-      monetaryAmount: { amount: '10.99' },
-      sourceAssertion: { lineage: { supersededSourceAssertionId: id('original') } },
-    });
-  }),
-);
-it.effect('assigns a Merchandise image through Catalog once and recognizes its assignment on replay', () =>
-  Effect.gen(function* photo() {
-    const imageSrc = `media:${id('photo')}`;
-    const photoPage = { ...page, products: [{ ...row, imageSrc }] };
-    const before = [photoPage, ...after.slice(1, -2)];
-    const applied = yield* run(true, [
-      ...before,
-      { ordered: [], setRevision: 0 },
-      { contentBase64: 'iVBORw0KGgo=' },
-      { setRevision: 1 },
-      ...after.slice(-2),
-    ]);
-    const assignmentId = id(`assignment:${productRef.resourceId}:${imageSrc}`);
-    expect(applied.writes[0]?.[3]).toMatchObject({ assignmentId, upload: { full: { contentBase64: 'iVBORw0KGgo=' } } });
-    const repeated = yield* run(true, [
-      ...before,
-      { ordered: [{ assignment: { assignmentId, order: 1 } }], setRevision: 1 },
-      ...after.slice(-2),
-    ]);
-    expect(repeated.writes).toEqual([]);
-  }),
-);
-
-it.effect('honors an explicit ERP link even without a current SKU or an N1 WMS', () =>
-  Effect.gen(function* bySource() {
-    const linked = { ...row, catalogProductId: productRef.resourceId, catalogVariantId: variantId };
-    const result = yield* run(true, [
-      { ...page, products: [linked] },
-      { count: 0, items: [] },
-      { _tag: 'not_found' },
-      { record: { lifecycleState: 'ACTIVE', productId: productRef.resourceId, variantId } },
-    ]);
-    expect(result.report.retained).toBe(1);
-    expect(result.writes).toEqual([]);
-  }),
-);
-
-const listingRow = { ...row, categoryId: 'tea-cat', featuredPosition: 1, slug: 'zeleny-caj' };
-const input = {
-  categories: new Map([['tea-cat', { id: 'tea-cat', name: 'Čaje', parentId: null, position: 0, slug: 'caje' }]]),
-  products: [listingRow],
-  revision: 1,
-  total: 1,
-  variants: 1,
-};
-const imported = new Map([[row.id, { productId: productRef.resourceId, variants: new Map([[key, variantId]]) }]]);
-const refs = new Map([['tea-cat', categoryRef.resourceId]]);
 const scripted = (answers: readonly unknown[], apply = true) => {
   const call = rs.fn<SeedClient['call']>();
   for (const answer of answers) {
@@ -349,160 +173,339 @@ const scripted = (answers: readonly unknown[], apply = true) => {
   }
   return { api: owners({ call }, { call }, apply, shop), call };
 };
-it.effect(
-  'preserves both storefront addresses, the simple product identity, and dispatches no listing Action on replay',
-  () =>
-    Effect.gen(function* listing() {
-      yield* verifyAddresses(input);
-      const empty = { groups: [], operation: 'STATE' };
-      const dry = scripted([empty], false);
-      yield* importGroups(dry.api, input, imported, refs).pipe(Effect.provide(FetchHttpClient.layer));
-      expect(dry.call.mock.calls).toHaveLength(1);
-      const applied = scripted([empty, { changed: true, groupId: row.id, retired: false, revision: 1 }]);
-      const manifest = yield* importGroups(applied.api, input, imported, refs).pipe(
-        Effect.provide(FetchHttpClient.layer),
-      );
-      expect(manifest.groups[0]?.localized).toEqual(
-        ['cs', 'en'].map((language) => ({ language, locale: 'cs', name: row.name, slug: listingRow.slug })),
-      );
-      expect(manifest.groups[0]?.members).toEqual([{ memberId: row.id, productId: productRef.resourceId, variantId }]);
-      expect(applied.api.actions).toEqual(dry.api.actions);
-      const previous = {
-        categoryIds: [categoryRef.resourceId],
-        groupId: row.id,
-        localized: [{ locale: 'cs', name: row.name, slug: listingRow.slug }],
-        members: [{ imageAssignmentIds: [], memberId: row.id, productId: productRef.resourceId, variantId }],
-        retired: false,
-        revision: 1,
-      };
-      const replay = scripted([{ groups: [previous], operation: 'STATE' }]);
-      yield* importGroups(replay.api, input, imported, refs).pipe(Effect.provide(FetchHttpClient.layer));
-      expect(replay.api.actions.size).toBe(0);
-      const problem = yield* Effect.flip(
-        verifyAddresses({ ...input, products: [listingRow, { ...listingRow, id: 'another' }] }),
-      );
-      expect(problem.reason).toContain('ambiguous');
-    }),
-);
-it.effect('resumes only a completed source batch at the same revision and target', () =>
-  Effect.gen(function* resume() {
-    const { api, call } = scripted([
-      { count: 1, items: [existing] },
-      ...setup,
-      { categories: [{ ...category, recordId: 'tea-cat' }], operation: 'LIST' },
-    ]);
-    const token = resumeToken(api, target, input, 1);
-    const refused = yield* Effect.flip(
-      importCatalog(api, target, new Set(), { ...input, revision: 2 }, token).pipe(
-        Effect.provide(FetchHttpClient.layer),
-      ),
-    );
-    expect('reason' in refused ? refused.reason : '').toContain('Checkpoint');
-    expect(call.mock.calls).toHaveLength(0);
-    const report = yield* importCatalog(api, target, new Set(), input, token).pipe(
-      Effect.provide(FetchHttpClient.layer),
-    );
-    expect(report.imported).toEqual(imported);
-    expect(report.actions).toEqual({});
-  }),
-);
-it.effect('publishes ordered featured products once and keeps real SEO and specifications as editorial copy', () =>
-  Effect.gen(function* curation() {
-    const sample = {
-      ...listingRow,
-      description: 'Ráno\n\nVečer',
-      parameters: [{ label: 'Hmotnost', unit: 'g', value: '60' }],
-      seoTitle: 'Zelený čaj',
-    };
-    expect(productCopy(sample)).toMatchObject({
-      blocks: [
-        { type: 'paragraph' },
-        { type: 'paragraph' },
-        { rows: [{ cells: { value: [{ text: '60' }] }, label: 'Hmotnost', unit: 'g' }], type: 'comparisonTable' },
-      ],
-      seo: { entries: [{ field: 'title', text: sample.seoTitle }] },
-    });
-    expect(
-      featured([
-        { ...row, id: 'recommended', isRecommended: true },
-        listingRow,
-        { ...row, featuredPosition: 0, id: 'first' },
-      ]).map((item) => item.id),
-    ).toEqual(['first', row.id, 'recommended']);
-    const contentId = id('content');
-    const revisionId = id('head');
-    const contentVariant = id('content-variant');
-    const created = scripted([
-      { contents: [] },
-      { selections: [] },
-      { contentId },
-      { variantId: contentVariant },
-      { revisionId },
-      {},
-      {},
-    ]);
-    yield* importContent(created.api, input.products, imported).pipe(Effect.provide(FetchHttpClient.layer));
-    expect(created.api.actions.size).toBe(5);
-    const scope = { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: 'n1-storefront' };
-    const replay = scripted([
-      { contents: [{ contentId, internalName: 'N1: featured' }] },
-      { selections: [{ choice: 'VARIANT', contentId, variantId: contentVariant }] },
-      {
-        kind: 'COLLECTION',
-        variants: [
-          {
-            headRevisionId: revisionId,
-            language: 'cs',
-            publication: { publishedRevisionId: revisionId, state: 'PUBLISHED' },
-            scope,
-            variantId: contentVariant,
-          },
-        ],
-      },
-      {
-        revision: {
-          document: {
-            blocks: [{ blockId: 'product-0', target: { productRef, type: 'product' }, type: 'collectionItem' }],
-            title: 'Doporučujeme',
-          },
-        },
-      },
-    ]);
-    yield* importContent(replay.api, input.products, imported).pipe(Effect.provide(FetchHttpClient.layer));
-    expect(replay.api.actions.size).toBe(0);
-  }),
-);
+
 const quoted = (items: readonly unknown[]) => ({
   prices: [{ priceRef: price.priceRef, quantityTiers: { tiers: items } }],
 });
-it.effect('defines a missing net tier at the Catalog unit revisions and recognizes it on replay', () =>
-  Effect.gen(function* tiers() {
-    const withTier = {
-      ...page,
-      products: [{ ...row, priceTiers: [{ minimumQuantity: 5, priceExcludingVatMinor: 900, priceMinor: 1089 }] }],
-    };
-    const applied = yield* run(true, [
-      withTier,
-      ...after.slice(1, -1),
-      quoted([]),
-      { variants: [{ unit: { revision: 7, unitRef }, variantRef }] },
-      { units: [{ lifecycle: 'ACTIVE', ruleRevision: 3, unitRef }] },
-      { outcome: 'QUANTITY_TIER_CREATED' },
-      onHand,
-    ]);
-    expect(applied.writes[0]?.[3]).toMatchObject({
-      identityKey: {
-        quantityBasis: { catalogQuantityBasis: { targetDivisibilityRevision: 7, unitRuleRevision: 3 } },
-        thresholdQuantity: '5',
-      },
-      resultingUnitPrice: { amount: '9' },
-    });
-    const replay = yield* run(true, [
-      withTier,
-      ...after.slice(1, -1),
-      quoted([{ thresholdQuantity: '5', unitPrice: { amount: '9.00' } }]),
-      onHand,
-    ]);
-    expect(replay.writes).toEqual([]);
-  }),
-);
+
+it.layer(FetchHttpClient.layer)((suite) => {
+  suite.effect('plans without dispatch, applies and then dispatches no Actions on identical owner state', () =>
+    Effect.gen(function* replay() {
+      const dry = yield* run(false, [...start, { units: [] }]);
+      expect(dry.writes).toEqual([]);
+      expect(dry.report.actions).toMatchObject({
+        '/catalog/actions/create-product': 1,
+        '/inventory/actions/record-opening-count': 1,
+        '/pricing/actions/define-price': 1,
+      });
+      const applied = yield* run(true, [
+        ...start,
+        { category },
+        { units: [] },
+        { unit: unitRef },
+        { product: { productRef, revision: 1 }, variantId },
+        { changed: true },
+        { axisRevision: 1 },
+        { variantRevision: 2 },
+        { product: { revision: 2 } },
+        { changed: true },
+        { revision: 1 },
+        state,
+        { changed: true },
+        { changed: true },
+        { outcome: 'STORED' },
+        { outcome: 'PRICE_SOURCE_ASSERTION_CANONICAL_ACCEPTED' },
+        { stockItem: { createdAt: at, lifecycle: 'CURRENT', retiredAt: null, revision: 1, ...stockItem } },
+        { bindingRef: stockItem.bindingRef },
+        { stockPosition: { ref: positionRef } },
+        { outcome: 'APPLIED' },
+      ]);
+      expect(applied.report.actions).toEqual(dry.report.actions);
+      expect(applied.writes.map((args) => args[1])).toEqual(Object.keys(dry.report.actions));
+      expect(applied.writes.find((args) => args[1].endsWith('/define-price'))?.[3]).toMatchObject({
+        monetaryAmount: { amount: '10.5', currencyCode: 'CZK' },
+      });
+      const repeated = yield* run(true, after);
+      expect(repeated.report.actions).toEqual({});
+      expect(repeated.writes).toEqual([]);
+    }),
+  );
+  suite.effect('retains the ERP product by current SKU, never creates a duplicate', () =>
+    Effect.gen(function* retain() {
+      const erp = yield* run(true, [
+        ...firstReads([]),
+        { _tag: 'found', state: 'CURRENT', target: { kind: 'VARIANT', tenantId: shop.tenantId, variantId } },
+        { record: { lifecycleState: 'ACTIVE', productId: productRef.resourceId, variantId } },
+      ]);
+      expect(erp.report.retained).toBe(1);
+      expect(erp.writes).toEqual([]);
+    }),
+  );
+  suite.effect('does not re-open or invent movements for an existing WMS discrepancy', () =>
+    Effect.gen(function* conflict() {
+      const problem = yield* Effect.flip(
+        run(true, [{ ...page, products: [{ ...row, stockOnHand: 5 }] }, ...after.slice(1)]),
+      );
+      expect('reason' in problem ? problem.reason : '').toContain('Existing WMS balance differs');
+    }),
+  );
+  suite.effect(
+    'plans only the selected grouped offer, translated facts and one distinct image without manufacturing stock',
+    () =>
+      Effect.gen(function* selected() {
+        const group = {
+          ...row,
+          images: [`media:${id('tea')}`],
+          imageSrc: `media:${id('tea')}`,
+          localized: { sk: { name: 'Čaj' } },
+          stockTracked: false,
+          variantRecords: ['small', 'large'].map((sku) => ({
+            active: true,
+            id: sku,
+            name: sku,
+            priceMinor: 1000,
+            sku,
+            stockOnHand: 0,
+          })),
+        };
+        const selectedMarket = {
+          ...page.markets[0],
+          exceptionCounts: { notOffered: 0, offered: 1 },
+          offerMode: 'SELECTED_PRODUCTS',
+        };
+        const result = yield* run(false, [
+          { ...page, markets: [selectedMarket], products: [group], productsNextOffset: 1, totalProducts: 2 },
+          {
+            marketExceptions: { items: [{ offered: true, productId: row.id }], marketId: target.marketId, total: 1 },
+            revision: 1,
+          },
+          { products: [{ ...row, id: 'other' }], revision: 1, totalProducts: 2 },
+          ...firstReads([]).slice(1),
+          { _tag: 'not_found' },
+          { _tag: 'not_found' },
+          ...setup,
+          { categories: [], operation: 'LIST' },
+          { units: [] },
+        ]);
+        expect(result.report).toMatchObject({
+          actions: {
+            '/catalog/actions/assign-catalog-media': 1,
+            '/catalog/actions/create-variant': 1,
+            '/catalog/actions/set-product-localized-facts': 2,
+            '/pricing/actions/define-price': 2,
+          },
+          products: 1,
+          untracked: 2,
+          variants: 2,
+        });
+        expect(result.report.actions['/inventory/actions/record-opening-count']).toBeUndefined();
+      }),
+  );
+  suite.effect('uses the owner revision and source lineage when the net amount changes', () =>
+    Effect.gen(function* revise() {
+      const next = { ...row, currentPriceMinor: 1099, updatedAt: '2026-02-01T00:00:00.000Z' };
+      const result = yield* run(true, [
+        { ...page, products: [next] },
+        ...after.slice(1, -1),
+        { outcome: 'PRICE_REVISION_CREATED' },
+        onHand,
+      ]);
+      expect(result.report.actions).toEqual({ '/pricing/actions/revise-price': 1 });
+      expect(result.writes[0]?.[3]).toMatchObject({
+        expectedCurrent: { revisionId: id('revision') },
+        monetaryAmount: { amount: '10.99' },
+        sourceAssertion: { lineage: { supersededSourceAssertionId: id('original') } },
+      });
+    }),
+  );
+  suite.effect('assigns a Merchandise image through Catalog once and recognizes its assignment on replay', () =>
+    Effect.gen(function* photo() {
+      const imageSrc = `media:${id('photo')}`;
+      const photoPage = { ...page, products: [{ ...row, imageSrc }] };
+      const before = [photoPage, ...after.slice(1, -2)];
+      const applied = yield* run(true, [
+        ...before,
+        { ordered: [], setRevision: 0 },
+        { contentBase64: 'iVBORw0KGgo=' },
+        { setRevision: 1 },
+        ...after.slice(-2),
+      ]);
+      const assignmentId = id(`assignment:${productRef.resourceId}:${imageSrc}`);
+      expect(applied.writes[0]?.[3]).toMatchObject({
+        assignmentId,
+        upload: { full: { contentBase64: 'iVBORw0KGgo=' } },
+      });
+      const repeated = yield* run(true, [
+        ...before,
+        { ordered: [{ assignment: { assignmentId, order: 1 } }], setRevision: 1 },
+        ...after.slice(-2),
+      ]);
+      expect(repeated.writes).toEqual([]);
+    }),
+  );
+
+  suite.effect('honors an explicit ERP link even without a current SKU or an N1 WMS', () =>
+    Effect.gen(function* bySource() {
+      const linked = { ...row, catalogProductId: productRef.resourceId, catalogVariantId: variantId };
+      const result = yield* run(true, [
+        { ...page, products: [linked] },
+        { count: 0, items: [] },
+        { _tag: 'not_found' },
+        { record: { lifecycleState: 'ACTIVE', productId: productRef.resourceId, variantId } },
+      ]);
+      expect(result.report.retained).toBe(1);
+      expect(result.writes).toEqual([]);
+    }),
+  );
+
+  const listingRow = { ...row, categoryId: 'tea-cat', featuredPosition: 1, slug: 'zeleny-caj' };
+  const input = {
+    categories: new Map([['tea-cat', { id: 'tea-cat', name: 'Čaje', parentId: null, position: 0, slug: 'caje' }]]),
+    products: [listingRow],
+    revision: 1,
+    total: 1,
+    variants: 1,
+  };
+  const imported = new Map([[row.id, { productId: productRef.resourceId, variants: new Map([[key, variantId]]) }]]);
+  const refs = new Map([['tea-cat', categoryRef.resourceId]]);
+
+  suite.effect(
+    'preserves both storefront addresses, the simple product identity, and dispatches no listing Action on replay',
+    () =>
+      Effect.gen(function* listing() {
+        yield* verifyAddresses(input);
+        const empty = { groups: [], operation: 'STATE' };
+        const dry = scripted([empty], false);
+        yield* importGroups(dry.api, input, imported, refs);
+        expect(dry.call.mock.calls).toHaveLength(1);
+        const applied = scripted([empty, { changed: true, groupId: row.id, retired: false, revision: 1 }]);
+        const manifest = yield* importGroups(applied.api, input, imported, refs);
+        expect(manifest.groups[0]?.localized).toEqual(
+          ['cs', 'en'].map((language) => ({ language, locale: 'cs', name: row.name, slug: listingRow.slug })),
+        );
+        expect(manifest.groups[0]?.members).toEqual([
+          { memberId: row.id, productId: productRef.resourceId, variantId },
+        ]);
+        expect(applied.api.actions).toEqual(dry.api.actions);
+        const previous = {
+          categoryIds: [categoryRef.resourceId],
+          groupId: row.id,
+          localized: [{ locale: 'cs', name: row.name, slug: listingRow.slug }],
+          members: [{ imageAssignmentIds: [], memberId: row.id, productId: productRef.resourceId, variantId }],
+          retired: false,
+          revision: 1,
+        };
+        const replay = scripted([{ groups: [previous], operation: 'STATE' }]);
+        yield* importGroups(replay.api, input, imported, refs);
+        expect(replay.api.actions.size).toBe(0);
+        const problem = yield* Effect.flip(
+          verifyAddresses({ ...input, products: [listingRow, { ...listingRow, id: 'another' }] }),
+        );
+        expect(problem.reason).toContain('ambiguous');
+      }),
+  );
+  suite.effect('resumes only a completed source batch at the same revision and target', () =>
+    Effect.gen(function* resume() {
+      const { api, call } = scripted([
+        { count: 1, items: [existing] },
+        ...setup,
+        { categories: [{ ...category, recordId: 'tea-cat' }], operation: 'LIST' },
+      ]);
+      const token = resumeToken(api, target, input, 1);
+      const refused = yield* Effect.flip(importCatalog(api, target, new Set(), { ...input, revision: 2 }, token));
+      expect('reason' in refused ? refused.reason : '').toContain('Checkpoint');
+      expect(call.mock.calls).toHaveLength(0);
+      const report = yield* importCatalog(api, target, new Set(), input, token);
+      expect(report.imported).toEqual(imported);
+      expect(report.actions).toEqual({});
+    }),
+  );
+  suite.effect('publishes ordered featured products once and keeps real SEO and specifications as editorial copy', () =>
+    Effect.gen(function* curation() {
+      const sample = {
+        ...listingRow,
+        description: 'Ráno\n\nVečer',
+        parameters: [{ label: 'Hmotnost', unit: 'g', value: '60' }],
+        seoTitle: 'Zelený čaj',
+      };
+      expect(productCopy(sample)).toMatchObject({
+        blocks: [
+          { type: 'paragraph' },
+          { type: 'paragraph' },
+          { rows: [{ cells: { value: [{ text: '60' }] }, label: 'Hmotnost', unit: 'g' }], type: 'comparisonTable' },
+        ],
+        seo: { entries: [{ field: 'title', text: sample.seoTitle }] },
+      });
+      expect(
+        featured([
+          { ...row, id: 'recommended', isRecommended: true },
+          listingRow,
+          { ...row, featuredPosition: 0, id: 'first' },
+        ]).map((item) => item.id),
+      ).toEqual(['first', row.id, 'recommended']);
+      const contentId = id('content');
+      const revisionId = id('head');
+      const contentVariant = id('content-variant');
+      const created = scripted([
+        { contents: [] },
+        { selections: [] },
+        { contentId },
+        { variantId: contentVariant },
+        { revisionId },
+        {},
+        {},
+      ]);
+      yield* importContent(created.api, input.products, imported);
+      expect(created.api.actions.size).toBe(5);
+      const scope = { channel: 'B2C', kind: 'STOREFRONT', storefrontAppId: 'n1-storefront' };
+      const replay = scripted([
+        { contents: [{ contentId, internalName: 'N1: featured' }] },
+        { selections: [{ choice: 'VARIANT', contentId, variantId: contentVariant }] },
+        {
+          kind: 'COLLECTION',
+          variants: [
+            {
+              headRevisionId: revisionId,
+              language: 'cs',
+              publication: { publishedRevisionId: revisionId, state: 'PUBLISHED' },
+              scope,
+              variantId: contentVariant,
+            },
+          ],
+        },
+        {
+          revision: {
+            document: {
+              blocks: [{ blockId: 'product-0', target: { productRef, type: 'product' }, type: 'collectionItem' }],
+              title: 'Doporučujeme',
+            },
+          },
+        },
+      ]);
+      yield* importContent(replay.api, input.products, imported);
+      expect(replay.api.actions.size).toBe(0);
+    }),
+  );
+
+  suite.effect('defines a missing net tier at the Catalog unit revisions and recognizes it on replay', () =>
+    Effect.gen(function* tiers() {
+      const withTier = {
+        ...page,
+        products: [{ ...row, priceTiers: [{ minimumQuantity: 5, priceExcludingVatMinor: 900, priceMinor: 1089 }] }],
+      };
+      const applied = yield* run(true, [
+        withTier,
+        ...after.slice(1, -1),
+        quoted([]),
+        { variants: [{ unit: { revision: 7, unitRef }, variantRef }] },
+        { units: [{ lifecycle: 'ACTIVE', ruleRevision: 3, unitRef }] },
+        { outcome: 'QUANTITY_TIER_CREATED' },
+        onHand,
+      ]);
+      expect(applied.writes[0]?.[3]).toMatchObject({
+        identityKey: {
+          quantityBasis: { catalogQuantityBasis: { targetDivisibilityRevision: 7, unitRuleRevision: 3 } },
+          thresholdQuantity: '5',
+        },
+        resultingUnitPrice: { amount: '9' },
+      });
+      const replay = yield* run(true, [
+        withTier,
+        ...after.slice(1, -1),
+        quoted([{ thresholdQuantity: '5', unitPrice: { amount: '9.00' } }]),
+        onHand,
+      ]);
+      expect(replay.writes).toEqual([]);
+    }),
+  );
+});

@@ -128,7 +128,7 @@ it.live('digests with the native DigestStream on workerd and agrees with the pur
           method: 'POST',
         }),
       );
-      const result = Schema.decodeUnknownSync(ProbeResultSchema)(yield* Effect.promise(() => response.json()));
+      const result = yield* Schema.decodeUnknownEffect(ProbeResultSchema)(yield* Effect.promise(() => response.json()));
       expect(result).toEqual({ byteSize: size, contentSha256: expected, native: true });
     }
   }).pipe(Effect.scoped),

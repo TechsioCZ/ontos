@@ -218,11 +218,12 @@ const makeOwnerAssertions = Effect.fn('CoreHostedOperationsHttp.assertions')(fun
     }),
     loadConfig: Effect.succeed(configuration),
   }).pipe(Layer.provide(scopeGrantRegistrarLayer()));
+
   const relayedBy = Effect.fn('CoreHostedOperationsHttp.issue')(function* issueRelayed({
     appId,
     principalId,
   }: (typeof modules)[number]) {
-    const gatewayIssuer = yield* GatewayIssuer;
+    const gatewayIssuer = Context.get(yield* Layer.build(issuerLayer), GatewayIssuer);
     const issued = yield* gatewayIssuer.issue({
       actor: yield* Schema.decodeUnknownEffect(GatewayActorClaimSchema)({
         appId,
@@ -241,7 +242,7 @@ const makeOwnerAssertions = Effect.fn('CoreHostedOperationsHttp.assertions')(fun
       },
     });
     return issued.token;
-  }, Effect.provide(issuerLayer));
+  }, Effect.scoped);
   return { environment, relayedBy };
 });
 

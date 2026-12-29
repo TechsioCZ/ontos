@@ -30,13 +30,17 @@ const context = contextOf('HEUREKA');
 const language = LanguageTagSchema.make('cs');
 const needs = { descriptionRequired: false, imageRequired: false };
 
-const read = (world: WorldOffer, strictNeeds: DescriptiveNeeds = needs, extra: Layer.Layer<never> = Layer.empty) => {
+const read = Effect.fnUntraced(function* read(
+  world: WorldOffer,
+  strictNeeds: DescriptiveNeeds = needs,
+  extra: Layer.Layer<never> = Layer.empty,
+) {
   const request = { scope: sellingScopeOf(context), selection: world.selection };
-  return readDescriptiveFacts(request, language, strictNeeds).pipe(
-    Effect.provide(Layer.mergeAll(feedWorld([world]), extra, digestLayer)),
+  return yield* readDescriptiveFacts(request, language, strictNeeds).pipe(
+    Effect.provideContext(yield* Layer.build(Layer.merge(feedWorld([world]), extra))),
     Effect.result,
   );
-};
+});
 
 describe('GTIN check digits', () => {
   it('accepts GS1 codes of valid length with a valid check digit and nothing else', () => {
@@ -51,8 +55,8 @@ describe('GTIN check digits', () => {
   });
 });
 
-describe('Descriptive facts of one exact offer (#1730)', () => {
-  it.effect(
+it.layer(digestLayer)('Descriptive facts of one exact offer (#1730)', (suite) => {
+  suite.effect(
     'takes name, description, brand, a valid GTIN and the public image from their owners, and the SKU is none of them',
     () =>
       Effect.gen(function* described() {
@@ -80,7 +84,7 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
       }),
   );
 
-  it.effect('publishes no GTIN the owner did not state and none with a broken check digit', () =>
+  suite.effect('publishes no GTIN the owner did not state and none with a broken check digit', () =>
     Effect.gen(function* gtin() {
       const none = Result.getOrThrow(yield* read(offer(selectionOf(), { description: { name: 'Thing' } })));
       expect(none.facts.gtin).toBeUndefined();
@@ -93,7 +97,7 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
     }),
   );
 
-  it.effect('withholds an offer without a description only where the format requires one, and invents none', () =>
+  suite.effect('withholds an offer without a description only where the format requires one, and invents none', () =>
     Effect.gen(function* missing() {
       const world = offer(selectionOf(), { description: { name: 'Thing' } });
       expect(Result.getOrThrow(yield* read(world)).facts.description).toBeUndefined();
@@ -102,7 +106,7 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
     }),
   );
 
-  it.effect(
+  suite.effect(
     'uses a placeholder for no missing image: a required image makes the offer ineligible, an optional one is left out',
     () =>
       Effect.gen(function* image() {
@@ -115,7 +119,7 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
       }),
   );
 
-  it.effect("never offers the Product's illustration where the format makes the image show the Variant", () =>
+  suite.effect("never offers the Product's illustration where the format makes the image show the Variant", () =>
     Effect.gen(function* illustrative() {
       const world = offer(selectionOf(), {
         description: { mediaRepresentation: 'ILLUSTRATIVE_PRODUCT', name: 'Thing' },
@@ -128,7 +132,7 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
     }),
   );
 
-  it.effect(
+  suite.effect(
     'stops on an unverifiable image and on a description that is unverifiable, never treating it as absent',
     () =>
       Effect.gen(function* outages() {
@@ -139,11 +143,10 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
       }),
   );
 
-  it.effect('stops when the Catalog describes another Selection than the one asked', () =>
+  suite.effect('stops when the Catalog describes another Selection than the one asked', () =>
     Effect.gen(function* conflict() {
       const asked = offer(selectionOf());
       const other = selectionOf({ variantId: uuid(12) });
-      const request = { scope: sellingScopeOf(context), selection: asked.selection };
       const wrongCatalog = Layer.succeed(CatalogOffersPort, {
         describeSelection: () =>
           Effect.succeed({
@@ -153,15 +156,12 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
           } as const),
         sellableSelections: () => Effect.succeed({ _tag: 'Unverifiable', reason: 'OWNER_UNAVAILABLE' } as const),
       });
-      const result = yield* readDescriptiveFacts(request, language, needs).pipe(
-        Effect.provide(Layer.mergeAll(feedWorld([asked]), wrongCatalog, digestLayer)),
-        Effect.result,
-      );
+      const result = yield* read(asked, needs, wrongCatalog);
       expect(outcomeLabel(result)).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
     }),
   );
 
-  it.effect('withholds the one offer the Catalog describes in another language than the target (#1730)', () =>
+  suite.effect('withholds the one offer the Catalog describes in another language than the target (#1730)', () =>
     Effect.gen(function* wrongLanguage() {
       const asked = offer(selectionOf());
       const request = { scope: sellingScopeOf(context), selection: asked.selection };
@@ -176,20 +176,17 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
           sellableSelections: () => Effect.succeed({ _tag: 'Unverifiable', reason: 'OWNER_UNAVAILABLE' } as const),
         });
       const other = LanguageTagSchema.make('de');
-      const refused = yield* readDescriptiveFacts(request, language, needs).pipe(
-        Effect.provide(Layer.mergeAll(feedWorld([asked]), describedAs(other), digestLayer)),
-        Effect.result,
-      );
+      const refused = yield* read(asked, needs, describedAs(other));
       // Not an outage: the Catalog answered, in the wrong language, so this offer has no usable text and no other is stopped.
       expect(outcomeLabel(refused)).toBe('WITHHELD DESCRIPTION_LANGUAGE_MISMATCH');
       const accepted = yield* readDescriptiveFacts(request, language, needs).pipe(
-        Effect.provide(Layer.mergeAll(feedWorld([asked]), describedAs(language), digestLayer)),
+        Effect.provideContext(yield* Layer.build(Layer.merge(feedWorld([asked]), describedAs(language)))),
       );
       expect(accepted.facts.name).toBe('Konvice');
     }),
   );
 
-  it.effect('gives each Variant its own image from the owner; a set is never merged or substituted by D27', () =>
+  suite.effect('gives each Variant its own image from the owner; a set is never merged or substituted by D27', () =>
     Effect.gen(function* media() {
       const first = offer(selectionOf({ variantId: uuid(11) }), { image: 'https://cdn.obchod.cz/i/black.jpg' });
       const second = offer(selectionOf({ variantId: uuid(12) }), { image: 'https://cdn.obchod.cz/i/white.jpg' });
@@ -201,7 +198,7 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
     }),
   );
 
-  it.effect(
+  suite.effect(
     'stops on an image answered for another request, so a protected image is never published for this offer',
     () =>
       Effect.gen(function* echo() {
@@ -218,15 +215,12 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
               },
             } as const),
         });
-        const result = yield* readDescriptiveFacts(request, language, needs).pipe(
-          Effect.provide(Layer.mergeAll(feedWorld([world]), wrong, digestLayer)),
-          Effect.result,
-        );
+        const result = yield* read(world, needs, wrong);
         expect(outcomeLabel(result)).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
       }),
   );
 
-  it.effect('takes the application’s approved description in place of the Catalog’s, and no fact from it', () =>
+  suite.effect('takes the application’s approved description in place of the Catalog’s, and no fact from it', () =>
     Effect.gen(function* approved() {
       const catalog = { brandName: 'Acme', description: 'Width 80 cm.', gtin: '4006381333931', name: 'Desk' };
       // Two text-port answers for one Variant. The two Storefront requests are checked in content-ports.test.ts.
@@ -245,7 +239,7 @@ describe('Descriptive facts of one exact offer (#1730)', () => {
     }),
   );
 
-  it.effect(
+  suite.effect(
     'takes no Variant wording for a pack, a set or a configuration, and stops where the approval cannot be read',
     () =>
       Effect.gen(function* narrow() {

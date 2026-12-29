@@ -1,4 +1,4 @@
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Schema } from 'effect';
 
 import { ApplicationRefSchema } from '../../src/domain/context.ts';
 import { disclosurePortWith } from '../../src/owners/assortment/disclosure.ts';
@@ -25,12 +25,12 @@ export const registryOwnersOver = (scope: OwnerReadRequester, acquire: OwnerCall
     asOperator: Effect.provideService(OwnerReadAuthority, Option.some(caller)),
     confirmAudience: (application: typeof ApplicationRefSchema.Encoded, channel: 'B2B' | 'B2C') =>
       Effect.gen(function* confirmAudience() {
-        const port = yield* StorefrontContextPort;
+        const port = Context.get(yield* Layer.build(ports), StorefrontContextPort);
         return yield* port.confirmAudience(
           yield* Schema.decodeUnknownEffect(ApplicationRefSchema)(application),
           channel,
         );
-      }).pipe(Effect.provide(ports)),
+      }),
     ports,
   };
 };

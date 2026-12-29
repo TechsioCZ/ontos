@@ -1,4 +1,4 @@
-import { Cause, ConfigProvider, Deferred, Effect, Fiber, Schema } from 'effect';
+import { Layer, Cause, ConfigProvider, Deferred, Effect, Fiber, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 
@@ -86,9 +86,11 @@ const moduleBff = (overrides: ShellBffScript = {}) =>
 
 /** The module program reads its origin from config; pin an empty provider so every case is identical. */
 const moduleModel = (bff: ReturnType<typeof moduleBff>, input: Parameters<typeof loadModulePageModel>[0]) =>
-  loadModulePageModel(input).pipe(
-    Effect.provide(bff.layer),
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+  Effect.flatMap(Layer.build(bff.layer), (fixtureServices) =>
+    loadModulePageModel(input).pipe(
+      Effect.provideContext(fixtureServices),
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
+    ),
   );
 const targetRequests = (bff: ReturnType<typeof moduleBff>) =>
   bff.requests.filter((received) => received.endpoint === 'resolveModuleTarget').map((received) => received.body);
@@ -164,7 +166,7 @@ it.effect('resolves the pinned target while tenant choices and theme are still p
 it.effect('discards the private target when a concurrent tenant read reports a stale session', () =>
   Effect.gen(function* discardsStaleTarget() {
     const targetStarted = yield* Deferred.make<'started'>();
-    const stale = Schema.decodeUnknownSync(TenantAuthenticationRequiredProblemSchema)({
+    const stale = yield* Schema.decodeUnknownEffect(TenantAuthenticationRequiredProblemSchema)({
       ...problem,
       _tag: 'TenantAuthenticationRequiredProblem',
       status: 401,
@@ -368,7 +370,7 @@ it.effect('admits an independent approved remote within the same document compos
     const browserDocument = document.implementation.createHTMLDocument();
     yield* pinBrowserModuleTarget(approvedTarget, browserDocument);
     yield* pinBrowserModuleTarget(
-      Schema.decodeUnknownSync(ResolvedModuleTargetSchema)({
+      yield* Schema.decodeUnknownEffect(ResolvedModuleTargetSchema)({
         ...approvedTarget,
         appId: 'inventory-stock',
         componentKey: 'inventory.stock.page-orders',

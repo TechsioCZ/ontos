@@ -155,54 +155,54 @@ it.effect('reads the host steal time from the aggregate /proc/stat line, in 10 m
   }),
 );
 
-it.live('owns one native process hook and releases it when its observer fiber is interrupted', () =>
-  Effect.gen(function* singletonObserver() {
-    const messages: string[] = [];
-    const termListeners = process.listeners('SIGTERM');
-    const intListeners = process.listeners('SIGINT');
-    const idleListeners = process.listeners('beforeExit');
-    yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        rs.spyOn(console, 'log').mockImplementation((...args: readonly unknown[]) => {
-          messages.push(args.join(' '));
-        }),
-      ),
-      (spy) =>
-        Effect.sync(() => {
-          spy.mockRestore();
-        }),
-    );
-    const fs = FileSystem.makeNoop({});
-    const observer = startStorefrontObservability('akros-storefront', 'a'.repeat(40)).pipe(
-      Effect.provideService(FileSystem.FileSystem, fs),
-      Effect.provide(SecureRandom.layerWebCrypto),
-    );
-    const first = yield* observer.pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
-    expect(process.listeners('SIGTERM')).toEqual(termListeners);
-    expect(process.listeners('SIGINT')).toEqual(intListeners);
-    yield* startStorefrontObservability('n1-storefront', 'b'.repeat(40)).pipe(
-      Effect.provideService(FileSystem.FileSystem, fs),
-      Effect.provide(SecureRandom.layerWebCrypto),
-    );
-    yield* Fiber.interrupt(first);
-    expect(process.listeners('SIGTERM')).toEqual(termListeners);
-    expect(process.listeners('SIGINT')).toEqual(intListeners);
-    expect(process.listeners('beforeExit')).toEqual(idleListeners);
-    expect(process.listenerCount('ontos:storefront-observer')).toBe(0);
-    const events = yield* Effect.forEach(messages, (line) => Schema.decodeUnknownEffect(RuntimeTelemetryJson)(line), {
-      concurrency: 1,
-    });
-    expect(events.filter((event) => event.event === 'storefront.runtime.boot')).toHaveLength(1);
-    expect(events.every((event) => event.family === 'akros-storefront')).toBe(true);
-    const restarted = yield* observer.pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
-    yield* Fiber.interrupt(restarted);
-    const allEvents = yield* Effect.forEach(
-      messages,
-      (line) => Schema.decodeUnknownEffect(RuntimeTelemetryJson)(line),
-      { concurrency: 1 },
-    );
-    expect(allEvents.filter((event) => event.event === 'storefront.runtime.boot')).toHaveLength(2);
-  }).pipe(Effect.scoped),
-);
+it.layer(SecureRandom.layerWebCrypto, { excludeTestServices: true })((suite) => {
+  suite.effect('owns one native process hook and releases it when its observer fiber is interrupted', () =>
+    Effect.gen(function* singletonObserver() {
+      const messages: string[] = [];
+      const termListeners = process.listeners('SIGTERM');
+      const intListeners = process.listeners('SIGINT');
+      const idleListeners = process.listeners('beforeExit');
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          rs.spyOn(console, 'log').mockImplementation((...args: readonly unknown[]) => {
+            messages.push(args.join(' '));
+          }),
+        ),
+        (spy) =>
+          Effect.sync(() => {
+            spy.mockRestore();
+          }),
+      );
+      const fs = FileSystem.makeNoop({});
+      const observer = startStorefrontObservability('akros-storefront', 'a'.repeat(40)).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+      );
+      const first = yield* observer.pipe(Effect.forkScoped);
+      yield* Effect.yieldNow;
+      expect(process.listeners('SIGTERM')).toEqual(termListeners);
+      expect(process.listeners('SIGINT')).toEqual(intListeners);
+      yield* startStorefrontObservability('n1-storefront', 'b'.repeat(40)).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+      );
+      yield* Fiber.interrupt(first);
+      expect(process.listeners('SIGTERM')).toEqual(termListeners);
+      expect(process.listeners('SIGINT')).toEqual(intListeners);
+      expect(process.listeners('beforeExit')).toEqual(idleListeners);
+      expect(process.listenerCount('ontos:storefront-observer')).toBe(0);
+      const events = yield* Effect.forEach(messages, (line) => Schema.decodeUnknownEffect(RuntimeTelemetryJson)(line), {
+        concurrency: 1,
+      });
+      expect(events.filter((event) => event.event === 'storefront.runtime.boot')).toHaveLength(1);
+      expect(events.every((event) => event.family === 'akros-storefront')).toBe(true);
+      const restarted = yield* observer.pipe(Effect.forkScoped);
+      yield* Effect.yieldNow;
+      yield* Fiber.interrupt(restarted);
+      const allEvents = yield* Effect.forEach(
+        messages,
+        (line) => Schema.decodeUnknownEffect(RuntimeTelemetryJson)(line),
+        { concurrency: 1 },
+      );
+      expect(allEvents.filter((event) => event.event === 'storefront.runtime.boot')).toHaveLength(2);
+    }).pipe(Effect.scoped),
+  );
+});

@@ -1,4 +1,4 @@
-import { NodeCrypto } from '@effect/platform-node';
+import { SecureRandom } from 'effect/crypto';
 import { Struct, Clock, DateTime, Effect, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { ConnectionError, SqlError } from 'effect/sql/SqlError';
@@ -237,6 +237,7 @@ interface HarnessOptions {
   readonly flushFailure?: boolean;
 }
 
+const secureRandom = SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size)));
 const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}) {
   yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe('2026-11-30T00:00:00.000Z')));
   const approvedComposition = yield* freshOutboxWorkerCompositionSnapshot(
@@ -402,7 +403,7 @@ const makeHarness = Effect.fn(function* makeHarness(options: HarnessOptions = {}
   const scopeResolver = yield* makeOperationalScopeResolver(
     { load: () => Effect.succeed(activeScope) },
     makeTestOperationalScopeAccess(),
-  ).pipe(Effect.provide(NodeCrypto.layer));
+  ).pipe(Effect.provideService(SecureRandom.SecureRandom, secureRandom));
   const moduleStateGate = {
     check: checkModuleEntrypoint,
     prepareSnapshot: (scopeTenantId: string, entrypoints: readonly ModuleEntrypointDescriptor[]) =>

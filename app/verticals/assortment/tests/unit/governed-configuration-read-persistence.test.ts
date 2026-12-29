@@ -91,9 +91,9 @@ it.effect('loads each exact configuration resource and only its lifecycle eviden
   Effect.gen(function* exactConfigurationRows() {
     const source = assortmentConfigurationReadSourceForScope(transaction([[stableRow], [{ retiredAt: at }]]), scope);
     const rule = yield* source.resolve(
-      Schema.decodeUnknownSync(AssortmentConfigurationRequestSchema)({
+      (yield* Schema.decodeUnknownEffect(AssortmentConfigurationRequestSchema)({
         resource: resource('commerce.assortment.stable-rule', 'stable-rule-1'),
-      }).resource,
+      })).resource,
       scope,
     );
     expect(rule.configuration.kind).toStrictEqual('RULE');
@@ -218,7 +218,7 @@ it.effect('fails closed for wrong tenant, missing resource, legal-entity mismatc
       assortmentConfigurationReadSourceForScope(transaction([[]]), scope),
       scope,
     );
-    const foreign = Schema.decodeUnknownSync(AssortmentConfigurationRequestSchema)({
+    const foreign = yield* Schema.decodeUnknownEffect(AssortmentConfigurationRequestSchema)({
       resource: resource(
         'commerce.assortment.rule-revision',
         'rule-revision-1',
@@ -246,7 +246,7 @@ it.effect('fails closed for wrong tenant, missing resource, legal-entity mismatc
 
     const handlerResult = yield* Effect.flip(
       readConfiguration(
-        Schema.decodeUnknownSync(AssortmentConfigurationRequestSchema)({
+        yield* Schema.decodeUnknownEffect(AssortmentConfigurationRequestSchema)({
           resource: resource('commerce.assortment.rule-revision', 'revision-1'),
         }),
         {

@@ -1,3 +1,4 @@
+import { it as clockTest } from "effect-rstest";
 import { Effect, Fiber, Option, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { spawn } from "node:child_process";
@@ -315,8 +316,9 @@ const retryableProblem = {
   type: "https://ontos.dev/problems/gateway-unavailable",
 };
 
-it("ends a 50ms total operation during 400ms backoff without starting another request", async () => {
-  await storefrontRuntime.runPromise(
+clockTest.effect(
+  "ends a 50ms total operation during 400ms backoff without starting another request",
+  () =>
     Effect.gen(function* readBackoff() {
       const clock = yield* TestClock.testClockWith(Effect.succeed);
       const operation = yield* createOperation({ timeoutMs: 50 });
@@ -340,9 +342,8 @@ it("ends a 50ms total operation during 400ms backoff without starting another re
       } finally {
         operation.dispose();
       }
-    }).pipe(Effect.provide(TestClock.layer())),
-  );
-});
+    }),
+);
 
 describe("OntOS owner requests through the Storefront API edge", () => {
   beforeEach(openEdge);
@@ -510,27 +511,25 @@ describe("OntOS owner requests through the Storefront API edge", () => {
       expect(relays()).toHaveLength(1);
     },
   );
-  it("does not replay a read when the caller's deadline expires at the edge", async () => {
-    await storefrontRuntime.runPromise(
-      Effect.gen(function* callerDeadline() {
-        const clock = yield* TestClock.testClockWith(Effect.succeed);
-        const operation = yield* createOperation({ timeoutMs: 50 });
-        always = async () => {
-          await storefrontRuntime.runPromise(clock.adjust("50 millis"));
-          return ownerAnswer(retryableProblem, { status: 503 });
-        };
-        try {
-          yield* Effect.promise(() =>
-            expect(read({}, { operation })).rejects.toMatchObject({ kind: "deadline" }),
-          );
-        } finally {
-          operation.dispose();
-        }
-      }).pipe(Effect.provide(TestClock.layer())),
-    );
-    await network.idle();
-    expect(relays()).toHaveLength(1);
-  });
+  clockTest.effect("does not replay a read when the caller's deadline expires at the edge", () =>
+    Effect.gen(function* callerDeadline() {
+      const clock = yield* TestClock.testClockWith(Effect.succeed);
+      const operation = yield* createOperation({ timeoutMs: 50 });
+      always = async () => {
+        await storefrontRuntime.runPromise(clock.adjust("50 millis"));
+        return ownerAnswer(retryableProblem, { status: 503 });
+      };
+      try {
+        yield* Effect.promise(() =>
+          expect(read({}, { operation })).rejects.toMatchObject({ kind: "deadline" }),
+        );
+      } finally {
+        operation.dispose();
+      }
+      yield* Effect.promise(() => network.idle());
+      expect(relays()).toHaveLength(1);
+    }),
+  );
   it("never retries an Action after a refusal", async () => {
     actionFailure = ownerAnswer({ code: "assertion_rejected" }, { status: 403 });
     await expect(action({}, "once")).rejects.toMatchObject({

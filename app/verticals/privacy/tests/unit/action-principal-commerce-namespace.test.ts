@@ -215,12 +215,14 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, PrivacyAuthenticationNamespaceRegistry
             transport: { correlationId: 'receiver-action-denied', idempotencyKey: 'receiver-action-denied' },
           })
           .pipe(
-            Effect.provide(
-              privacyNoticeInformationStepLive.pipe(
-                Layer.provideMerge(
-                  Layer.mergeAll(
-                    PrivacyNoticePresentationUnavailableLive,
-                    CommerceCustomerContextNoticeSubjectAuthorityUnavailableLive,
+            Effect.provideContext(
+              yield* Layer.build(
+                privacyNoticeInformationStepLive.pipe(
+                  Layer.provideMerge(
+                    Layer.mergeAll(
+                      PrivacyNoticePresentationUnavailableLive,
+                      CommerceCustomerContextNoticeSubjectAuthorityUnavailableLive,
+                    ),
                   ),
                 ),
               ),
@@ -234,9 +236,11 @@ it.layer(Layer.mergeAll(NodeCrypto.layer, PrivacyAuthenticationNamespaceRegistry
     );
   },
 );
-it.effect('a genuine external namespace remains unavailable without any receiving registry', () =>
-  Effect.gen(function* missingRegistry() {
-    const resolver = yield* makeOperationalScopeResolver({ load: () => Effect.succeed(active) }, scopeAccess);
-    expect(Schema.is(OperationContextUnavailable)(yield* resolver.resolve(request).pipe(Effect.flip))).toBe(true);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('a genuine external namespace remains unavailable without any receiving registry', () =>
+    Effect.gen(function* missingRegistry() {
+      const resolver = yield* makeOperationalScopeResolver({ load: () => Effect.succeed(active) }, scopeAccess);
+      expect(Schema.is(OperationContextUnavailable)(yield* resolver.resolve(request).pipe(Effect.flip))).toBe(true);
+    }),
+  );
+});

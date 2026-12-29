@@ -77,7 +77,7 @@ describe('retained Organization source projection', () => {
         { ...candidate, evidenceRefs: ['free-text evidence'] },
         { ...candidate, subjectEvidence: [{ ...candidate.subjectEvidence[0], statement: 'An arbitrary narrative' }] },
       ]) {
-        const changed = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        const changed = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
           ...effect,
           intent: { _tag: 'PartyCreate', payload: { candidate: unsafe } },
         });
@@ -91,13 +91,13 @@ describe('retained Organization source projection', () => {
     'requires the exact admitted source occurrence and native operation rather than matching a record name',
     () =>
       Effect.gen(function* pins() {
-        const differentOccurrence = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        const differentOccurrence = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
           ...effect,
           ref: { ...effect.ref, occurrence: { ...effect.ref.occurrence, occurrenceId: 'other-occurrence' } },
         });
         const actual = yield* symmyOrganizationProjectionForEffect(differentOccurrence);
         expect(Option.isNone(actual)).toBe(true);
-        const differentOperation = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+        const differentOperation = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
           ...effect,
           ref: { ...effect.ref, operation: { ...effect.ref.operation, entrypointKey: 'party.registry.match-party' } },
         });
@@ -186,7 +186,7 @@ describe('accepted organization semantic DAG', () => {
         ...effect,
         intent: { _tag: 'PartyCreate', payload: { candidate: { ...candidate, evidenceRefs: ['unbounded evidence'] } } },
       };
-      const unsafePlan = Schema.decodeUnknownSync(SymmyPinnedJobPlanSchema)({
+      const unsafePlan = yield* Schema.decodeUnknownEffect(SymmyPinnedJobPlanSchema)({
         items: [{ ...companyPlan.items[0], effects: [unsafeParty, onboard] }],
       });
       expect(Option.isNone(yield* projectSymmyOrganizationAcceptedEffect(unsafePlan, onboard))).toBe(true);
@@ -236,7 +236,7 @@ describe('accepted company-name semantic DAG', () => {
       expect(Option.getOrUndefined(projected)?.parents).toEqual([{ effectKey: 'party-create', itemKey: 'company' }]);
       expect(Option.getOrUndefined(projected)?.sourceReference.occurrenceId).toBe('name-occurrence-1');
       expect(JSON.stringify(Option.getOrUndefined(projected))).not.toContain('Changed organization');
-      const matchParent = Schema.decodeUnknownSync(SymmyPinnedEffectSchema)({
+      const matchParent = yield* Schema.decodeUnknownEffect(SymmyPinnedEffectSchema)({
         ...effect,
         intent: { _tag: 'PartyMatch', payload: { candidate } },
         ref: { ...effect.ref, operation: { ...effect.ref.operation, entrypointKey: 'party.registry.match-party' } },

@@ -22,7 +22,10 @@ import { createRoot } from 'react-dom/client';
 import { LIST_WARM_ROWS } from '@app/admin-ui';
 import { ApplyCommandResultSchema } from '../../shared/actions/apply-command.ts';
 import { OrderSchema, ProductRecordSchema, RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
-import { changeOrderStatusActionSchemaErrorLive } from '../../api/change-order-status-action-problems.ts';
+import {
+  changeOrderStatusActionProblem,
+  changeOrderStatusActionSchemaErrorLive,
+} from '../../api/change-order-status-action-problems.ts';
 import { ChangeOrderStatusActionApi } from '../../shared/apis/change-order-status-action.ts';
 import { customerDirectoryData } from '../../src/routes/[lang]/prodej/objednavky/customers-directory.ts';
 import {
@@ -162,7 +165,9 @@ const network = browserNetwork(
     OwnerActionApi,
     HttpApiBuilder.group(OwnerActionApi, 'changeOrderStatusAction', (group) =>
       group.handle('execute', () =>
-        Effect.sync(() => Schema.decodeSync(ApplyCommandResultSchema)({ entityIds: ['order-1'], revision: 8 })),
+        Schema.decodeEffect(ApplyCommandResultSchema)({ entityIds: ['order-1'], revision: 8 }).pipe(
+          Effect.mapError(changeOrderStatusActionProblem.internal),
+        ),
       ),
     ).pipe(Layer.provide(changeOrderStatusActionSchemaErrorLive)),
   ),
@@ -281,6 +286,7 @@ afterEach(() => {
 
 it.live('a row warmed by the list opens its panel at once: ready on the first render, no read', () =>
   Effect.gen(function* warmedOpen() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountRoot(OrdersList);
     yield* idle(5);
@@ -292,11 +298,12 @@ it.live('a row warmed by the list opens its panel at once: ready on the first re
     expect(statuses[0]).toBe('ready');
     expect(statuses).not.toContain('loading');
     expect(reads).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a row warmed by the list opens on the full order page at once: ready on the first render, no read', () =>
   Effect.gen(function* warmedFullPage() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountRoot(OrdersList);
     yield* idle(5);
@@ -308,11 +315,12 @@ it.live('a row warmed by the list opens on the full order page at once: ready on
     expect(statuses).not.toContain('loading');
     expect(count('detail')).toBe(0);
     expect(count('order')).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a row warmed by pointer intent opens its panel at once: ready on the first render, no read', () =>
   Effect.gen(function* intentOpen() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountRoot(OrdersList);
     yield* idle(5);
@@ -333,11 +341,12 @@ it.live('a row warmed by pointer intent opens its panel at once: ready on the fi
     expect(statuses[0]).toBe('ready');
     expect(statuses).not.toContain('loading');
     expect(reads).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a row warmed by pointer intent opens on the full order page at once: ready on the first render, no read', () =>
   Effect.gen(function* intentFullPage() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountRoot(OrdersList);
     yield* idle(5);
@@ -359,11 +368,12 @@ it.live('a row warmed by pointer intent opens on the full order page at once: re
     expect(statuses).not.toContain('loading');
     expect(count('detail')).toBe(0);
     expect(count('order')).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a warmed row older than the freshness window opens at once and is read again in the background', () =>
   Effect.gen(function* agedOpen() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountRoot(OrdersList);
     yield* idle(5);
@@ -377,11 +387,12 @@ it.live('a warmed row older than the freshness window opens at once and is read 
     // The aged copy is refreshed once, as the open panel refreshes its order after the freshness window.
     expect(count('detail')).toBe(DETAIL_READS);
     expect(statuses.at(-1)).toBe('ready');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an order nobody warmed still shows loading and reads its detail once', () =>
   Effect.gen(function* coldOpen() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountRoot(OrdersList);
     yield* idle(5);
@@ -392,11 +403,12 @@ it.live('an order nobody warmed still shows loading and reads its detail once', 
     yield* idle(2);
     expect(count('detail')).toBe(DETAIL_READS);
     expect(statuses.at(-1)).toBe('ready');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('an own write drops the warmed copy: the full page never shows it and reads the order again', () =>
   Effect.gen(function* writeOpen() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountRoot(OrdersList);
     yield* idle(5);
@@ -415,11 +427,12 @@ it.live('an own write drops the warmed copy: the full page never shows it and re
     expect(count('detail')).toBeGreaterThanOrEqual(DETAIL_READS);
     expect(shownStock).not.toContain(10);
     expect(shownStock.at(-1)).toBe(9);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a write settled elsewhere drops the warmed copy: the panel never shows it and reads the order again', () =>
   Effect.gen(function* settledWriteOpen() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountRoot(OrdersList);
     yield* idle(5);
@@ -434,11 +447,12 @@ it.live('a write settled elsewhere drops the warmed copy: the panel never shows 
     expect(count('detail')).toBe(DETAIL_READS);
     expect(shownStock).not.toContain(10);
     expect(shownStock.at(-1)).toBe(9);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a live change of the orders drops the warmed copy, also a fresh one', () =>
   Effect.gen(function* liveChangeOpen() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mountRoot(OrdersList);
     yield* idle(5);
@@ -453,11 +467,12 @@ it.live('a live change of the orders drops the warmed copy, also a fresh one', (
     expect(count('detail')).toBe(DETAIL_READS);
     expect(shownStock).not.toContain(10);
     expect(shownStock.at(-1)).toBe(9);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a live change of another module keeps the warmed copy', () =>
   Effect.gen(function* unrelatedChangeOpen() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* warmWithoutList;
     yield* idle(25);
@@ -468,11 +483,12 @@ it.live('a live change of another module keeps the warmed copy', () =>
     expect(statuses[0]).toBe('ready');
     yield* idle(2);
     expect(statuses).not.toContain('loading');
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a row opened on the full order page while the list still warms it joins that read', () =>
   Effect.gen(function* openWhileWarming() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const release = yield* Deferred.make<boolean>();
     detailGate = release;
@@ -499,11 +515,12 @@ it.live('a row opened on the full order page while the list still warms it joins
     // The order comes from the warm-up already under way: nothing of it is read again, not even the order by id.
     expect(count('order')).toBe(0);
     expect(count('detail')).toBe(DETAIL_READS - 1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a queued row whose warm-up the list starts after the click still opens from the handed-over read', () =>
   Effect.gen(function* openQueuedRow() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const first = yield* Deferred.make<boolean>();
     detailGate = first;
@@ -543,5 +560,5 @@ it.live('a queued row whose warm-up the list starts after the click still opens 
     expect(statuses.at(-1)).toBe('ready');
     expect(count('order')).toBe(0);
     expect(count('detail')).toBe(DETAIL_READS - 1);
-  }).pipe(Effect.provide(network)),
+  }),
 );

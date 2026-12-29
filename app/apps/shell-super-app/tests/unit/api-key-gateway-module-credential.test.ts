@@ -52,43 +52,45 @@ const issue = Effect.fn('test.apiKeyGatewayContext')(function* issue(
     'raw-key',
     { headers: {} },
   ).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        NodeCrypto.layer,
-        noInternalWorkloadPrincipals,
-        options.enrolmentUnreadable === true
-          ? unreadableModuleCredentialEnrolment
-          : enrolledModuleCredentials([{ appId: 'commerce-customer-context', providerKeyId: MODULE_KEY }]),
-        Layer.succeed(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
-        Layer.succeed(ApiKeyService, makeApiKeyServiceDouble({ verify: () => Effect.succeed({ providerKeyId }) })),
-        Layer.succeed(
-          PrincipalResolver,
-          makePrincipalResolverDouble({
-            resolveBetterAuthApiKey: () => {
-              events.push('resolve-principal');
-              return Effect.succeed(identity);
+    Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(catalog) }),
+    Effect.provideService(ApiKeyService, makeApiKeyServiceDouble({ verify: () => Effect.succeed({ providerKeyId }) })),
+    Effect.provideService(
+      PrincipalResolver,
+      makePrincipalResolverDouble({
+        resolveBetterAuthApiKey: () => {
+          events.push('resolve-principal');
+          return Effect.succeed(identity);
+        },
+      }),
+    ),
+    Effect.provideService(OperationalScopeResolver, scopeResolver),
+    Effect.provideService(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble()),
+    Effect.provideService(
+      HttpServerRequest.HttpServerRequest,
+      HttpServerRequest.fromWeb(new Request('https://shell.test/shell-super-app-api/auth/api-key/gateway-context')),
+    ),
+    Effect.provideContext(
+      yield* Layer.build(
+        Layer.mergeAll(
+          NodeCrypto.layer,
+          noInternalWorkloadPrincipals,
+          options.enrolmentUnreadable === true
+            ? unreadableModuleCredentialEnrolment
+            : enrolledModuleCredentials([{ appId: 'commerce-customer-context', providerKeyId: MODULE_KEY }]),
+          Layer.mock(AccessDecisionGate, {}),
+          Layer.mock(LegalEntityContext, {}),
+          Layer.mock(GatewayIssuer, {
+            issue: () => {
+              events.push('issue-assertion');
+              return Effect.succeed({
+                apiBaseUrl: '/shell-super-app-api/module-api/party-registry',
+                compositionRevision: catalog.composition.revision,
+                expiresAt: 1_900_000_000,
+                token: 'issued-token',
+              });
             },
           }),
         ),
-        Layer.succeed(OperationalScopeResolver, scopeResolver),
-        Layer.succeed(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble()),
-        Layer.mock(AccessDecisionGate, {}),
-        Layer.mock(LegalEntityContext, {}),
-        Layer.succeed(
-          HttpServerRequest.HttpServerRequest,
-          HttpServerRequest.fromWeb(new Request('https://shell.test/shell-super-app-api/auth/api-key/gateway-context')),
-        ),
-        Layer.mock(GatewayIssuer, {
-          issue: () => {
-            events.push('issue-assertion');
-            return Effect.succeed({
-              apiBaseUrl: '/shell-super-app-api/module-api/party-registry',
-              compositionRevision: catalog.composition.revision,
-              expiresAt: 1_900_000_000,
-              token: 'issued-token',
-            });
-          },
-        }),
       ),
     ),
     Effect.result,

@@ -57,10 +57,10 @@ const kindsOf = (statements: readonly LedgerStatement[]) => ({
   updates: statements.filter(({ kind }) => kind === 'update').length,
 });
 
-describe('source stock item provisioning', () => {
+it.layer(layers, { excludeTestServices: true })('source stock item provisioning', (suite) => {
   // Before: 30 statements and 10 row locks for one location, 42 and 16 for two.
   for (const locations of [1, 2, 8]) {
-    it.live(`provisions a new item at ${locations} locations with 18 statements and 5 row locks`, () =>
+    suite.effect(`provisions a new item at ${locations} locations with 18 statements and 5 row locks`, () =>
       Effect.gen(function* freshItem() {
         const { rowsOf, statements, value } = yield* provision(inventoryTables({ items: 0, locations }), 1, locations);
 
@@ -76,11 +76,11 @@ describe('source stock item provisioning', () => {
           'catalog_to_stock_bindings update',
           'stock_items update',
         ]);
-      }).pipe(Effect.provide(layers)),
+      }),
     );
   }
 
-  it.live('serializes one item key under one policy, and never the whole backend configuration', () =>
+  suite.effect('serializes one item key under one policy, and never the whole backend configuration', () =>
     Effect.gen(function* narrowLock() {
       const { statements } = yield* provision(inventoryTables({ items: 0, locations: 1 }), 1, 1);
       const [first, second] = statements;
@@ -90,7 +90,7 @@ describe('source stock item provisioning', () => {
       expect(second?.sql).toContain('pg_advisory_xact_lock(hashtextextended(');
       expect(second?.params).toContainEqual(expect.stringMatching(/:AKROS-1$/u));
       expect(lockedRowsOf(statements)).not.toContain('backend_configurations update');
-    }).pipe(Effect.provide(layers)),
+    }),
   );
 });
 
@@ -276,8 +276,8 @@ const countedByHand = (): LedgerTables => {
 const first = observationOf({ amount: '5', revision: '1' });
 const second = observationOf({ amount: '7', observedAt: '2026-11-21T10:00:00.000Z', revision: '2' });
 
-describe('stock observation import', () => {
-  it.live('lands the first figure of a Position with 13 statements, all under the lock of that one Position', () =>
+it.layer(layers, { excludeTestServices: true })('stock observation import', (suite) => {
+  suite.effect('lands the first figure of a Position with 13 statements, all under the lock of that one Position', () =>
     Effect.gen(function* firstFigure() {
       const { statements, value } = yield* importRows(inventoryTables({ items: 1, locations: 1 }), [
         importOf(1, first),
@@ -289,7 +289,7 @@ describe('stock observation import', () => {
       expect(lockedRowsOf(statements)).toEqual(['stock_positions update', 'stock_positions update']);
       expect(statements[0]).toMatchObject({ lock: 'update', table: 'stock_positions' });
       expect(statements[0]?.sql).toMatch(/ for update of "stock_positions"$/u);
-    }).pipe(Effect.provide(layers)),
+    }),
   );
 
   // The Position lock makes concurrent imports of one Position run one after the other, in either order.
@@ -297,7 +297,7 @@ describe('stock observation import', () => {
     ['the later observation commits last', [first, second], ['ACCEPTED', 'ACCEPTED']],
     ['the later observation commits first', [second, first], ['ACCEPTED', 'STALE']],
   ] as const) {
-    it.live(`keeps the later observation when ${order}`, () =>
+    suite.effect(`keeps the later observation when ${order}`, () =>
       Effect.gen(function* laterWins() {
         const { rowsOf, value } = yield* importRows(
           countedByHand(),
@@ -308,11 +308,11 @@ describe('stock observation import', () => {
           on_hand_amount: '7',
           on_hand_evidence_ref: second.ownerEvidenceRef,
         });
-      }).pipe(Effect.provide(layers)),
+      }),
     );
   }
 
-  it.live('does not bring back an older figure when its accepted observation is sent again', () =>
+  suite.effect('does not bring back an older figure when its accepted observation is sent again', () =>
     Effect.gen(function* olderRepeat() {
       const { rowsOf, value } = yield* importRows(countedByHand(), [
         importOf(1, first),
@@ -322,6 +322,6 @@ describe('stock observation import', () => {
       expect(value.flatMap(({ statuses }) => statuses)).toEqual(['ACCEPTED', 'ACCEPTED', 'DUPLICATE']);
       // Before: the repeat wrote 5 over 7.
       expect(rowsOf('stock_positions')[0]).toMatchObject({ on_hand_amount: '7' });
-    }).pipe(Effect.provide(layers)),
+    }),
   );
 });

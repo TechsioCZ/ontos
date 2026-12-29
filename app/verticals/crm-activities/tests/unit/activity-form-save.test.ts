@@ -348,14 +348,14 @@ const network = browserNetwork(
     OwnerRecordsApi,
     HttpApiBuilder.group(OwnerRecordsApi, 'records', (group) =>
       group.handle('execute', () =>
-        Effect.sync(() => {
+        Effect.gen(function* readRecords() {
           recordsReads += 1;
-          return Schema.decodeUnknownSync(RecordsResponseSchema)({
+          return yield* Schema.decodeUnknownEffect(RecordsResponseSchema)({
             actorPrincipalRef,
             canWrite: true,
             items: timeline,
             revision: ownerRevision,
-          });
+          }).pipe(Effect.orDie);
         }),
       ),
     ),
@@ -412,11 +412,13 @@ const recoveryTime = Layer.effect(RecoveryClock)(
     const run = browserRuntime.runPromise;
     const lookup = rstest
       .spyOn(browserRuntime, 'runPromise')
-      .mockImplementation((effect, options) => run(effect.pipe(Effect.provideService(Clock.Clock, clock)), options));
+      .mockImplementation(<A, E>(...[effect, options]: Parameters<typeof browserRuntime.runPromise<A, E>>) =>
+        run(effect.pipe(Effect.provideService(Clock.Clock, clock)), options),
+      );
     const { invoke } = operationGateway;
     const owner = rstest
       .spyOn(operationGateway, 'invoke')
-      .mockImplementation((attempt, options) =>
+      .mockImplementation(<A, E>(...[attempt, options]: Parameters<typeof invoke<A, E>>) =>
         invoke(attempt, options).pipe(Effect.provideService(Clock.Clock, clock)),
       );
     yield* Effect.addFinalizer(() =>

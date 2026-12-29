@@ -72,7 +72,7 @@ it.effect('returns the typed not-found failure when the requested conflict does 
         save: () => Effect.die('must not save a Position'),
       },
     });
-    const input = Schema.decodeUnknownSync(InventorySourceConflictResolutionInputSchema)({
+    const input = yield* Schema.decodeUnknownEffect(InventorySourceConflictResolutionInputSchema)({
       conflictRef,
       expectedRevision: 1,
       ownerEvidenceRef: 'owner-resolution-missing',

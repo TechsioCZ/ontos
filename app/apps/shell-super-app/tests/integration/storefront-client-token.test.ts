@@ -384,7 +384,7 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
     databases: accessCase.databases,
     hostId: 'storefront-client-token',
     snapshot,
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  });
   const edgeModule: Actor =
     moduleCredentials.get(edgeAppId) ?? (yield* new StorefrontFixtureFailure({ reason: 'No edge module credential' }));
   const otherModule: Actor =
@@ -556,7 +556,7 @@ const makeWorld = Effect.fn('StorefrontClientToken.world')(function* makeWorld(a
   ) {
     const issued = yield* requestToken(clientOf(actor), { form: { grant_type: 'client_credentials', ...form } });
     expect(issued.status, issued.text).toBe(200);
-    return Schema.decodeUnknownSync(Schema.fromJsonString(TokenResponseSchema))(issued.text).access_token;
+    return (yield* Schema.decodeUnknownEffect(Schema.fromJsonString(TokenResponseSchema))(issued.text)).access_token;
   });
 
   const correlation = { 'x-correlation-id': 'storefront-client-token' };
@@ -685,10 +685,10 @@ const issuesBoundTokens = Effect.fn('StorefrontClientToken.issuesBoundTokens')(f
     });
     expect(answer.status, answer.text).toBe(200);
     expect(answer.headers.get('cache-control')).toBe('no-store');
-    const body = Schema.decodeUnknownSync(Schema.fromJsonString(TokenResponseSchema))(answer.text);
+    const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(TokenResponseSchema))(answer.text);
     expect(Object.keys(JSON.parse(answer.text)).toSorted()).toEqual(['access_token', 'expires_in', 'token_type']);
     const verified = yield* world.verify(body.access_token, edgeAppId);
-    const claims = Schema.decodeUnknownSync(GatewayContextV2ClaimsSchema)(verified.payload);
+    const claims = yield* Schema.decodeUnknownEffect(GatewayContextV2ClaimsSchema)(verified.payload);
     expect(claims.tokenUse).toBe('storefront_client_access');
     expect(claims.compositionRevision).toBe(world.revision);
     expect(claims.exp - claims.iat).toBe(300);
@@ -830,9 +830,9 @@ const exchanges = Effect.fn('StorefrontClientToken.exchanges')(function* exchang
   ) {
     const answer = yield* world.exchange(presented, { legalEntityScope });
     expect(answer.status, answer.text).toBe(200);
-    const body = Schema.decodeUnknownSync(Schema.fromJsonString(GatewayResponseSchema))(answer.text);
+    const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(GatewayResponseSchema))(answer.text);
     expect(decodeJwt(body.token)).not.toHaveProperty('tokenUse');
-    return Schema.decodeUnknownSync(GatewayContextV3ClaimsSchema)(
+    return yield* Schema.decodeUnknownEffect(GatewayContextV3ClaimsSchema)(
       (yield* world.verify(body.token, ownerAppId)).payload,
     );
   });
@@ -857,7 +857,7 @@ const exchanges = Effect.fn('StorefrontClientToken.exchanges')(function* exchang
 
   // The same relay succeeds for an ordinary module and is refused for a storefront client's key.
   const relayable = yield* world.exchange(token);
-  const { token: ownerAssertion } = Schema.decodeUnknownSync(Schema.fromJsonString(GatewayResponseSchema))(
+  const { token: ownerAssertion } = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(GatewayResponseSchema))(
     relayable.text,
   );
   expect((yield* world.exchange(ownerAssertion, { module: world.otherModule })).status).toBe(200);
@@ -1058,29 +1058,29 @@ const operatorEnrollment = Effect.fn('StorefrontClientToken.operatorEnrollment')
   expect((yield* world.apiKeyGateway(key.secret)).status).toBe(403);
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'the Storefront Client token endpoint',
-  (suite) => {
-    // One case database serves every scenario: each bootstrap writes a whole tenant into the in-memory engine.
-    suite.effect(
-      'binds, refuses, rechecks, redacts, keeps keys token-only and rotates, on one released composition',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* storefrontClientScenarios() {
-              const world = yield* makeWorld(accessCase);
-              yield* issuesBoundTokens(world);
-              yield* refusals(world);
-              yield* exchanges(world);
-              yield* Effect.scoped(outageAndRedaction(world));
-              // The last three change facts for good.
-              yield* tokenOnly(world);
-              yield* rotation(world);
-              yield* Effect.scoped(operatorEnrollment(world));
-            }).pipe(Effect.orDie),
-          ),
+it.layer(Layer.merge(accessAdminTemplateLayer, NodeCrypto.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('the Storefront Client token endpoint', (suite) => {
+  // One case database serves every scenario: each bootstrap writes a whole tenant into the in-memory engine.
+  suite.effect(
+    'binds, refuses, rechecks, redacts, keeps keys token-only and rotates, on one released composition',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* storefrontClientScenarios() {
+            const world = yield* makeWorld(accessCase);
+            yield* issuesBoundTokens(world);
+            yield* refusals(world);
+            yield* exchanges(world);
+            yield* Effect.scoped(outageAndRedaction(world));
+            // The last three change facts for good.
+            yield* tokenOnly(world);
+            yield* rotation(world);
+            yield* Effect.scoped(operatorEnrollment(world));
+          }).pipe(Effect.orDie),
         ),
-      180_000,
-    );
-  },
-);
+      ),
+    180_000,
+  );
+});

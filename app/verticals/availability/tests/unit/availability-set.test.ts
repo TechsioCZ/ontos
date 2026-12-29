@@ -156,11 +156,16 @@ const run = (
   owner: typeof AvailabilityConsumerOwner.Service,
   executionScope = scope,
 ) =>
-  availabilitySetService(request, { purchasingContext, rounds: openAvailabilitySetRounds() }, executionScope).pipe(
-    Effect.provide(
+  Effect.gen(function* resolveDecision() {
+    const ports = yield* Layer.build(
       availabilityConsumerCurrentnessLive.pipe(Layer.provide(Layer.succeed(AvailabilityConsumerOwner, owner))),
-    ),
-  );
+    );
+    return yield* availabilitySetService(
+      request,
+      { purchasingContext, rounds: openAvailabilitySetRounds() },
+      executionScope,
+    ).pipe(Effect.provideContext(ports));
+  });
 
 describe('Availability set service', () => {
   it.effect('answers available, owner-unavailable and foreign items with exact stock and no foreign owner read', () =>
@@ -242,7 +247,10 @@ describe('Availability set service', () => {
       const { port } = contextResolver(otherContext);
       const executionScope = {
         ...scope,
-        ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({ ...scope, trustedStorefrontId: 'storefront-a' }),
+        ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+          ...scope,
+          trustedStorefrontId: 'storefront-a',
+        })),
       };
       const failure = yield* run(
         setRequest([{ selection: baseSelection, unitRef: baseUnitRef }]),

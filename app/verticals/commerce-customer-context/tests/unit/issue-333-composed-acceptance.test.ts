@@ -201,132 +201,134 @@ it.effect('proves #333 Current Currency and Payment Term owner ports independent
   }),
 );
 
-it.effect('uses the Payment Term production adapter with the exact owner reference and semantic revision', () => {
-  const gatewayRequests: GatewayDelegationRequest[] = [];
-  const ownerCalls: unknown[] = [];
-  const ownerResponse = Schema.decodeUnknownSync(CurrentPaymentTermsResponseSchema)({
-    ...CZECH_LAUNCH_COMMERCE_FIXTURE.ownerFacts.paymentTermCatalog,
-    referenceOutcomes: [
-      {
-        definition: currentPaymentTerm,
-        kind: 'USABLE',
-        requestedPaymentTermRef: currentPaymentTerm.paymentTermRef,
-      },
-    ],
-  });
-
-  return Effect.gen(function* paymentTermOwnerAdapter() {
-    const port = yield* paymentTermCatalogPortFromEnvironment(
-      {
-        compositionRevision: 'a'.repeat(64),
-        legalEntityId: fixtureScope.sellingLegalEntityId,
-        requestCorrelation: 'czech-launch-payment-term',
-        subject: originatorSubject('a'.repeat(64), fixtureScope.tenantId),
-      },
-      (payload, credential, correlation) => {
-        ownerCalls.push({ correlation, credential: Redacted.value(credential), payload });
-        return Effect.succeed(ownerResponse);
-      },
-      fakeDelegatedAcquire(
-        issuedDelegatedContext({ compositionRevision: 'a'.repeat(64), token: 'payment-term-owner-issued' }),
-        gatewayRequests,
-      ),
-    );
-    const definitions = yield* port.resolveDefinitions([
-      {
-        at: effectiveAt,
-        expectedSemanticRevisionId: currentPaymentTerm.semanticRevisionId,
-        paymentTermRef: currentPaymentTerm.paymentTermRef,
-      },
-    ]);
-
-    expect(ownerCalls).toEqual([
-      {
-        correlation: 'czech-launch-payment-term',
-        credential: 'Bearer payment-term-owner-issued',
-        payload: {
-          at: effectiveAt,
-          limit: 1,
-          references: [
-            {
-              expectedSemanticRevisionId: currentPaymentTerm.semanticRevisionId,
-              paymentTermRef: currentPaymentTerm.paymentTermRef,
-            },
-          ],
+it.layer(nodeCryptoLayer)((suite) => {
+  suite.effect('uses the Payment Term production adapter with the exact owner reference and semantic revision', () => {
+    const gatewayRequests: GatewayDelegationRequest[] = [];
+    const ownerCalls: unknown[] = [];
+    const ownerResponse = Schema.decodeUnknownSync(CurrentPaymentTermsResponseSchema)({
+      ...CZECH_LAUNCH_COMMERCE_FIXTURE.ownerFacts.paymentTermCatalog,
+      referenceOutcomes: [
+        {
+          definition: currentPaymentTerm,
+          kind: 'USABLE',
+          requestedPaymentTermRef: currentPaymentTerm.paymentTermRef,
         },
-      },
-    ]);
-    expect(gatewayRequests).toEqual([
-      {
-        audience: 'payment-term-catalog',
-        callingAppId: 'commerce-customer-context',
-        legalEntityScope: 'subject',
-        requestCorrelation: 'czech-launch-payment-term',
-        subject: originatorSubject('a'.repeat(64), fixtureScope.tenantId),
-      },
-    ]);
-    expect(definitions).toEqual([currentPaymentTerm satisfies PaymentTermDefinition]);
-  }).pipe(Effect.provide(nodeCryptoLayer));
-});
-
-it.effect('uses the Pricing production adapter with the exact purchasing context and owner revision', () => {
-  const gatewayRequests: GatewayDelegationRequest[] = [];
-  const ownerCalls: unknown[] = [];
-  const pricingOwnerResponse = Schema.decodeUnknownSync(CurrentSupportedCurrenciesResponseSchema)(
-    activationOwnerFacts.pricingCurrencies,
-  );
-  if (pricingOwnerResponse.outcome !== 'SUPPORTED_CURRENCIES_CURRENT') {
-    throw new Error('The Czech Launch fixture must contain Current Pricing Currency Support');
-  }
-  const { outcome: _ownerOutcome, ...expectedPricingSupport } = pricingOwnerResponse;
-  const purchasingContext = {
-    cartId: 'czech-launch-cart',
-    channelId: fixtureScope.channelId,
-    marketId: fixtureScope.marketId,
-    sellingLegalEntityId: fixtureScope.sellingLegalEntityId,
-    storefrontId: fixtureScope.storefrontId,
-    tenantId: fixtureScope.tenantId,
-  };
-  return Effect.gen(function* pricingOwnerAdapter() {
-    const port = yield* purchaseCurrencyPricingPortFromEnvironment(
-      {
-        requestCorrelation: 'czech-launch-pricing',
-        subject: originatorSubject('a'.repeat(64), purchasingContext.tenantId),
-      },
-      (payload, credential, correlation, options) => {
-        ownerCalls.push({ correlation, credential: Redacted.value(credential), options, payload });
-        return Effect.succeed(pricingOwnerResponse);
-      },
-      fakeDelegatedAcquire(
-        issuedDelegatedContext({ compositionRevision: 'a'.repeat(64), token: 'pricing-owner-issued' }),
-        gatewayRequests,
-      ),
-    );
-    const pricing = yield* port.resolveCurrent({
-      effectiveAt,
-      tenantId: purchasingContext.tenantId,
+      ],
     });
 
-    expect(ownerCalls).toEqual([
-      {
-        correlation: 'czech-launch-pricing',
-        credential: 'Bearer pricing-owner-issued',
-        options: { baseUrl: new URL('https://shell.example.test/owner-api'), compositionRevision: 'a'.repeat(64) },
-        payload: {
-          effectiveAt,
-          tenantId: purchasingContext.tenantId,
+    return Effect.gen(function* paymentTermOwnerAdapter() {
+      const port = yield* paymentTermCatalogPortFromEnvironment(
+        {
+          compositionRevision: 'a'.repeat(64),
+          legalEntityId: fixtureScope.sellingLegalEntityId,
+          requestCorrelation: 'czech-launch-payment-term',
+          subject: originatorSubject('a'.repeat(64), fixtureScope.tenantId),
         },
-      },
-    ]);
-    expect(gatewayRequests).toEqual([
-      {
-        audience: 'pricing',
-        callingAppId: 'commerce-customer-context',
-        legalEntityScope: 'tenant',
-        requestCorrelation: 'czech-launch-pricing',
-        subject: originatorSubject('a'.repeat(64), purchasingContext.tenantId),
-      },
-    ]);
-    expect(pricing).toEqual(expectedPricingSupport);
-  }).pipe(Effect.provide(nodeCryptoLayer));
+        (payload, credential, correlation) => {
+          ownerCalls.push({ correlation, credential: Redacted.value(credential), payload });
+          return Effect.succeed(ownerResponse);
+        },
+        fakeDelegatedAcquire(
+          issuedDelegatedContext({ compositionRevision: 'a'.repeat(64), token: 'payment-term-owner-issued' }),
+          gatewayRequests,
+        ),
+      );
+      const definitions = yield* port.resolveDefinitions([
+        {
+          at: effectiveAt,
+          expectedSemanticRevisionId: currentPaymentTerm.semanticRevisionId,
+          paymentTermRef: currentPaymentTerm.paymentTermRef,
+        },
+      ]);
+
+      expect(ownerCalls).toEqual([
+        {
+          correlation: 'czech-launch-payment-term',
+          credential: 'Bearer payment-term-owner-issued',
+          payload: {
+            at: effectiveAt,
+            limit: 1,
+            references: [
+              {
+                expectedSemanticRevisionId: currentPaymentTerm.semanticRevisionId,
+                paymentTermRef: currentPaymentTerm.paymentTermRef,
+              },
+            ],
+          },
+        },
+      ]);
+      expect(gatewayRequests).toEqual([
+        {
+          audience: 'payment-term-catalog',
+          callingAppId: 'commerce-customer-context',
+          legalEntityScope: 'subject',
+          requestCorrelation: 'czech-launch-payment-term',
+          subject: originatorSubject('a'.repeat(64), fixtureScope.tenantId),
+        },
+      ]);
+      expect(definitions).toEqual([currentPaymentTerm satisfies PaymentTermDefinition]);
+    });
+  });
+
+  suite.effect('uses the Pricing production adapter with the exact purchasing context and owner revision', () => {
+    const gatewayRequests: GatewayDelegationRequest[] = [];
+    const ownerCalls: unknown[] = [];
+    const pricingOwnerResponse = Schema.decodeUnknownSync(CurrentSupportedCurrenciesResponseSchema)(
+      activationOwnerFacts.pricingCurrencies,
+    );
+    if (pricingOwnerResponse.outcome !== 'SUPPORTED_CURRENCIES_CURRENT') {
+      throw new Error('The Czech Launch fixture must contain Current Pricing Currency Support');
+    }
+    const { outcome: _ownerOutcome, ...expectedPricingSupport } = pricingOwnerResponse;
+    const purchasingContext = {
+      cartId: 'czech-launch-cart',
+      channelId: fixtureScope.channelId,
+      marketId: fixtureScope.marketId,
+      sellingLegalEntityId: fixtureScope.sellingLegalEntityId,
+      storefrontId: fixtureScope.storefrontId,
+      tenantId: fixtureScope.tenantId,
+    };
+    return Effect.gen(function* pricingOwnerAdapter() {
+      const port = yield* purchaseCurrencyPricingPortFromEnvironment(
+        {
+          requestCorrelation: 'czech-launch-pricing',
+          subject: originatorSubject('a'.repeat(64), purchasingContext.tenantId),
+        },
+        (payload, credential, correlation, options) => {
+          ownerCalls.push({ correlation, credential: Redacted.value(credential), options, payload });
+          return Effect.succeed(pricingOwnerResponse);
+        },
+        fakeDelegatedAcquire(
+          issuedDelegatedContext({ compositionRevision: 'a'.repeat(64), token: 'pricing-owner-issued' }),
+          gatewayRequests,
+        ),
+      );
+      const pricing = yield* port.resolveCurrent({
+        effectiveAt,
+        tenantId: purchasingContext.tenantId,
+      });
+
+      expect(ownerCalls).toEqual([
+        {
+          correlation: 'czech-launch-pricing',
+          credential: 'Bearer pricing-owner-issued',
+          options: { baseUrl: new URL('https://shell.example.test/owner-api'), compositionRevision: 'a'.repeat(64) },
+          payload: {
+            effectiveAt,
+            tenantId: purchasingContext.tenantId,
+          },
+        },
+      ]);
+      expect(gatewayRequests).toEqual([
+        {
+          audience: 'pricing',
+          callingAppId: 'commerce-customer-context',
+          legalEntityScope: 'tenant',
+          requestCorrelation: 'czech-launch-pricing',
+          subject: originatorSubject('a'.repeat(64), purchasingContext.tenantId),
+        },
+      ]);
+      expect(pricing).toEqual(expectedPricingSupport);
+    });
+  });
 });

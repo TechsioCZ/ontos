@@ -215,12 +215,14 @@ describe('The real feed documents contain only the allowlist (#1725)', () => {
         targetId: target,
         tenantId: PublicationTenantIdSchema.make('99999999-9999-4999-8999-999999999999'),
       }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            sitemapWorldPorts(state),
-            sitemapChangePort(new Map()),
-            sitemapLocationPort(),
-            Digest.layerWebCrypto,
+        Effect.provideContext(
+          yield* Layer.build(
+            Layer.mergeAll(
+              sitemapWorldPorts(state),
+              sitemapChangePort(new Map()),
+              sitemapLocationPort(),
+              Digest.layerWebCrypto,
+            ),
           ),
         ),
       );

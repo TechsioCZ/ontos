@@ -1,7 +1,7 @@
 import { ownerRefused } from '../search-local/outcomes.mts';
 import { runBudgets, runRanking, runFieldChecks } from './settings-proof.mts';
 import { TYPO_WORD, WORD_FORM } from './language.mts';
-import { Duration, Effect, Option, Schema } from 'effect';
+import { Duration, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { HttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -28,7 +28,7 @@ import { layerFingerprint } from './configuration.mts';
 import type { ActivateCandidate } from './configuration.mts';
 import { runInheritance } from './configuration-inheritance.mts';
 import { answerOf, currentSku, productHit } from './product-answers.fixture.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import type { SettingsOwner } from './settings.mts';
 
 const tenantId = '95cd8479-ca6c-4054-8791-0b448f3c1f3a';
@@ -237,8 +237,8 @@ const exercise = (fault: Scenario, fields = false, ranking = false, budgets = fa
       });
     });
     const save = (options: typeof SearchOptionsPatchSchema.Encoded | undefined, isTenant: boolean) =>
-      Effect.sync(() => {
-        const patch = Schema.decodeUnknownSync(SearchOptionsPatchSchema)(options ?? {});
+      Effect.gen(function* saveOptions() {
+        const patch = yield* Schema.decodeUnknownEffect(SearchOptionsPatchSchema)(options ?? {}).pipe(Effect.orDie);
         if (isTenant) {
           parent = patch;
         } else {
@@ -314,7 +314,7 @@ const exercise = (fault: Scenario, fields = false, ranking = false, budgets = fa
       validate,
     };
     const restart = yield* makeStorefrontProblem({ code: 'SEARCH_RESTART_REQUIRED' }, 'proof');
-    const conflict = Schema.encodeUnknownSync(Schema.fromJsonString(StorefrontConflictProblemSchema))(restart);
+    const conflict = yield* Schema.encodeUnknownEffect(Schema.fromJsonString(StorefrontConflictProblemSchema))(restart);
     // A cursor is bound to the configuration generation that issued it.
     const first = () =>
       Schema.encodeUnknownSync(Schema.fromJsonString(StorefrontProductSearchResultsSchema))({
@@ -378,25 +378,25 @@ const exercise = (fault: Scenario, fields = false, ranking = false, budgets = fa
       timeout: Duration.zero,
       token: 'abcdefghij',
     };
+    const random = yield* Layer.build(SecureRandom.layerWebCrypto);
     if (budgets) {
       yield* runBudgets(input, ({ changes }) => {
         exception = changes.length > 0;
         return save(initial, false);
-      });
+      }).pipe(Effect.provideContext(random));
       expect(exception).toBe(false);
     } else if (ranking) {
-      yield* runRanking(input);
+      yield* runRanking(input).pipe(Effect.provideContext(random));
     } else {
-      yield* fields ? runFieldChecks(input) : runInheritance(input);
+      yield* (fields ? runFieldChecks(input) : runInheritance(input)).pipe(Effect.provideContext(random));
     }
     expect(layer).toEqual(original);
     expect(parent).toEqual({});
     const checks = yield* (yield* ProofRecorder).checks;
     return { checks, draft };
   }).pipe(
-    Effect.provide(ProofRecorderLive),
+    Effect.provideServiceEffect(ProofRecorder, proofRecorder),
     Effect.provideService(HttpClient.HttpClient, noHttp),
-    Effect.provide(SecureRandom.layerWebCrypto),
   );
 
 it.live('inherits, overrides, resets, rejects a previously working cursor and restores both layers', () =>

@@ -1,3 +1,4 @@
+import { ScopedRoutineInvocationError } from '@app/core-runtime';
 import type { ScopedRoutineInvoker } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
 import { Effect, Option, Schema } from 'effect';
@@ -52,7 +53,7 @@ describe('Reservation shortage impact worker persistence', () => {
       const calls: { readonly args: readonly unknown[]; readonly key: string }[] = [];
       const routineInvoker: ScopedRoutineInvoker = {
         invoke: (routine, args) =>
-          Effect.sync(() => {
+          Effect.gen(function* invokeShortage() {
             calls.push({ args, key: routine.routineKey });
             let rows: readonly unknown[] = [{ applied: true }];
             if (routine.routineKey === 'inventory.find-reservation-shortage-impact-for-worker') {
@@ -69,8 +70,20 @@ describe('Reservation shortage impact worker persistence', () => {
                 },
               ];
             }
-            return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(rows);
-          }),
+            return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rows);
+          }).pipe(
+            Effect.mapError(
+              () =>
+                new ScopedRoutineInvocationError({
+                  code: 'scoped_routine_invocation_failed',
+                  constraint: Option.none(),
+                  ownerModuleKey: routine.ownerModuleKey,
+                  postgresCode: Option.none(),
+                  reason: 'Invalid scripted routine data',
+                  routineKey: routine.routineKey,
+                }),
+            ),
+          ),
       };
       const scope: OutboxWorkerLegalEntityScope = {
         completionPublisher: { publish: () => Effect.die('unused completion publisher') },

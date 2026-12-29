@@ -9,7 +9,7 @@ import type { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-c
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { GatewayDelegationSourceError } from '@app/shared-contracts/gateway-context-server';
 import { CurrentStorefrontApplicationResponseSchema } from '@app/storefront-registry-contracts/current-storefront-application';
-import { Effect, Option, Predicate, Schema } from 'effect';
+import { Context, Layer, Effect, Option, Predicate, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 import { OwnerReadAuthority } from '../../../src/owners/authority.ts';
@@ -160,9 +160,9 @@ const ask = <A>(
   question: (port: (typeof StorefrontContextPort)['Service']) => Effect.Effect<A>,
   acquire: OwnerCallAcquirer = world.acquire,
 ) =>
-  StorefrontContextPort.pipe(
+  Layer.build(storefrontContextPortWith(acquire)).pipe(
+    Effect.map(Context.get(StorefrontContextPort)),
     Effect.flatMap(question),
-    Effect.provide(storefrontContextPortWith(acquire)),
     Effect.provideService(OwnerReadAuthority, Option.some({ _tag: 'Delivery' as const, context: delivery })),
     Effect.provideService(FetchHttpClient.Fetch, world.fetch),
   );
@@ -248,9 +248,9 @@ describe('Storefront context confirmations (#1720, #1722)', () => {
         port.confirmChannel(application, channel),
       );
       expectTagged(unreachable, 'Unverifiable', { reason: 'OWNER_UNAVAILABLE' });
-      const unattributed = yield* StorefrontContextPort.pipe(
+      const unattributed = yield* Layer.build(storefrontContextPortWith(world.acquire)).pipe(
+        Effect.map(Context.get(StorefrontContextPort)),
         Effect.flatMap((port) => port.confirmChannel(application, channel)),
-        Effect.provide(storefrontContextPortWith(world.acquire)),
       );
       expectTagged(unattributed, 'Unverifiable', { reason: 'NOT_ADMITTED' });
       expect(world.delegated).toHaveLength(1);
@@ -285,9 +285,9 @@ const askAddresses = <A>(
   world: ReturnType<typeof owners>,
   question: (port: typeof SiteScopesPort.Service) => Effect.Effect<A>,
 ) =>
-  SiteScopesPort.pipe(
+  Layer.build(registrySiteScopesPortWith(world.acquire)).pipe(
+    Effect.map(Context.get(SiteScopesPort)),
     Effect.flatMap(question),
-    Effect.provide(registrySiteScopesPortWith(world.acquire)),
     Effect.provideService(OwnerReadAuthority, Option.some({ _tag: 'Delivery' as const, context: delivery })),
     Effect.provideService(FetchHttpClient.Fetch, world.fetch),
   );

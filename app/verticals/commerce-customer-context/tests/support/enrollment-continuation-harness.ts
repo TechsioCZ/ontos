@@ -1,4 +1,4 @@
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Schema } from 'effect';
 
 import {
   CommerceEnrollmentContinuation,
@@ -117,8 +117,8 @@ export const makeEnrollmentContinuationHarness = Effect.fnUntraced(function* mak
         ? Effect.succeed({ ...script.subject, portalEnrollmentAttemptId: input.portalEnrollmentAttemptId })
         : Effect.fail(attemptRejected(subjectRefusal, input.portalEnrollmentAttemptId)),
   });
-  const continuation = yield* CommerceEnrollmentContinuation.pipe(
-    Effect.provide(
+  const continuation = Context.get(
+    yield* Layer.build(
       CommerceEnrollmentContinuationLive(ultramodernApiMarker).pipe(
         Layer.provide(
           Layer.mergeAll(
@@ -130,6 +130,7 @@ export const makeEnrollmentContinuationHarness = Effect.fnUntraced(function* mak
         ),
       ),
     ),
+    CommerceEnrollmentContinuation,
   );
   const harness: EnrollmentContinuationHarness = { continuation, owner };
   return harness;

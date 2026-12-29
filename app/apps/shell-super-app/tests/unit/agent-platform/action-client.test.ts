@@ -5,7 +5,7 @@ import {
 } from '@app/shared-contracts/agent-proposals';
 import { inProcessFetch } from '@app/shared-contracts/testing/http-double';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from '@modern-js/bff-effect/effect-edge';
-import { Deferred, Effect, Fiber, Schema, Stream } from 'effect';
+import { Layer, Deferred, Effect, Fiber, Schema, Stream } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -47,7 +47,7 @@ const mutationEndpoint = (
       }).pipe(Effect.orDie),
     ),
   );
-  return { layer, received };
+  return { layer: Layer.merge(FetchHttpClient.layer, layer), received };
 };
 
 const decision = Schema.decodeUnknownSync(AgentDecideRequestSchema)({
@@ -63,23 +63,28 @@ it.effect('retries a lost decision response with the same ingress key and exact 
       ? HttpServerResponse.stream(Stream.fail(new Error('connection lost')))
       : HttpServerResponse.jsonUnsafe({ results: [] }),
   );
-  return Effect.gen(function* retryDecision() {
-    const itemKeys = [...decision.itemKeys];
-    const payload = { ...decision, itemKeys };
-    const intent = yield* agentMutationIntent(undefined, payload);
-    payload.itemKeys.push(AgentItemKeySchema.make('core:changed-after-dispatch'));
-    const first = yield* decideAgentItems(intent);
-    expect(agentMutationUncertain(first)).toBe(true);
-    expect(yield* agentMutationIntent(intent, { ...decision, itemKeys: [...decision.itemKeys] })).toBe(intent);
-    expect((yield* decideAgentItems(intent)).status).toBe('ok');
-    expect(endpoint.received).toHaveLength(2);
-    expect(endpoint.received[0]?.body).toBe(JSON.stringify(decision));
-    expect(endpoint.received[1]?.body).toBe(endpoint.received[0]?.body);
-    for (const request of endpoint.received) {
-      expect(request.url).toEqual(new URL('/shell-super-app-api/agent-platform/decide', location.href));
-      expect(request.idempotencyKey).toBe(intent.idempotencyKey);
-    }
-  }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provide(endpoint.layer));
+  return Effect.flatMap(Layer.build(endpoint.layer), (fixtureServices) =>
+    Effect.provideContext(
+      Effect.gen(function* retryDecision() {
+        const itemKeys = [...decision.itemKeys];
+        const payload = { ...decision, itemKeys };
+        const intent = yield* agentMutationIntent(undefined, payload);
+        payload.itemKeys.push(AgentItemKeySchema.make('core:changed-after-dispatch'));
+        const first = yield* decideAgentItems(intent);
+        expect(agentMutationUncertain(first)).toBe(true);
+        expect(yield* agentMutationIntent(intent, { ...decision, itemKeys: [...decision.itemKeys] })).toBe(intent);
+        expect((yield* decideAgentItems(intent)).status).toBe('ok');
+        expect(endpoint.received).toHaveLength(2);
+        expect(endpoint.received[0]?.body).toBe(JSON.stringify(decision));
+        expect(endpoint.received[1]?.body).toBe(endpoint.received[0]?.body);
+        for (const request of endpoint.received) {
+          expect(request.url).toEqual(new URL('/shell-super-app-api/agent-platform/decide', location.href));
+          expect(request.idempotencyKey).toBe(intent.idempotencyKey);
+        }
+      }),
+      fixtureServices,
+    ),
+  );
 });
 
 it.effect('retains a revert intent after an unreadable success body and retries with the same header', () => {
@@ -88,27 +93,39 @@ it.effect('retains a revert intent after an unreadable success body and retries 
       ? HttpServerResponse.text('not the expected response')
       : HttpServerResponse.jsonUnsafe({ message: 'Restored', outcome: 'reverted' }),
   );
-  return Effect.gen(function* retryRevert() {
-    const intent = yield* agentMutationIntent(
-      undefined,
-      Schema.decodeUnknownSync(AgentRevertRequestSchema)({ batchKey: 'core:batch', note: 'Restore' }),
-    );
-    expect(agentMutationUncertain(yield* revertAgentBatch(intent))).toBe(true);
-    expect((yield* revertAgentBatch(intent)).status).toBe('ok');
-    expect(endpoint.received).toHaveLength(2);
-    expect(endpoint.received[1]?.url).toEqual(new URL('/shell-super-app-api/agent-platform/revert', location.href));
-    expect(endpoint.received[1]?.body).toBe(endpoint.received[0]?.body);
-    expect(endpoint.received[1]?.idempotencyKey).toBe(intent.idempotencyKey);
-  }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provide(endpoint.layer));
+  return Effect.flatMap(Layer.build(endpoint.layer), (fixtureServices) =>
+    Effect.provideContext(
+      Effect.gen(function* retryRevert() {
+        const intent = yield* agentMutationIntent(
+          undefined,
+          yield* Schema.decodeUnknownEffect(AgentRevertRequestSchema)({ batchKey: 'core:batch', note: 'Restore' }),
+        );
+        expect(agentMutationUncertain(yield* revertAgentBatch(intent))).toBe(true);
+        expect((yield* revertAgentBatch(intent)).status).toBe('ok');
+        expect(endpoint.received).toHaveLength(2);
+        expect(endpoint.received[1]?.url).toEqual(new URL('/shell-super-app-api/agent-platform/revert', location.href));
+        expect(endpoint.received[1]?.body).toBe(endpoint.received[0]?.body);
+        expect(endpoint.received[1]?.idempotencyKey).toBe(intent.idempotencyKey);
+      }),
+      fixtureServices,
+    ),
+  );
 });
 
 it.effect('treats a lost response stream as uncertain instead of rejecting outside the transport boundary', () => {
   const endpoint = mutationEndpoint('decide', () =>
     HttpServerResponse.stream(Stream.fail(new Error('response stream lost'))),
   );
-  return Effect.gen(function* lostBody() {
-    expect(agentMutationUncertain(yield* decideAgentItems(yield* agentMutationIntent(undefined, decision)))).toBe(true);
-  }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provide(endpoint.layer));
+  return Effect.flatMap(Layer.build(endpoint.layer), (fixtureServices) =>
+    Effect.provideContext(
+      Effect.gen(function* lostBody() {
+        expect(agentMutationUncertain(yield* decideAgentItems(yield* agentMutationIntent(undefined, decision)))).toBe(
+          true,
+        );
+      }),
+      fixtureServices,
+    ),
+  );
 });
 
 it.effect('creates a new ingress key only for a new or changed action intent', () =>
@@ -156,6 +173,6 @@ it.effect('aborts a stalled response body at the transport deadline and keeps th
       expect(endpoint.received).toHaveLength(2);
       expect(endpoint.received[1]?.body).toBe(endpoint.received[0]?.body);
       expect(endpoint.received[1]?.idempotencyKey).toBe(intent.idempotencyKey);
-    }).pipe(Effect.provide(FetchHttpClient.layer), Effect.provide(endpoint.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(endpoint.layer)));
   }),
 );

@@ -256,8 +256,8 @@ it.effect('projects the exact strict Catalog certificate without creator-only fi
 );
 
 it.effect('rejects changed prepared artifact owner build path and hash observations', () =>
-  Effect.sync(() => {
-    const artifact = Schema.decodeUnknownSync(PriceGroupPreparedArtifactSchema)({
+  Effect.gen(function* rejectChangedArtifact() {
+    const artifact = yield* Schema.decodeUnknownEffect(PriceGroupPreparedArtifactSchema)({
       appId: 'party-registry',
       artifact: '/fixture/party/.cache/ontos-1248/11111111-1111-1111-1111-111111111111.mjs',
       buildMarker: 'party-build',
@@ -279,9 +279,9 @@ it.effect('rejects changed prepared artifact owner build path and hash observati
 );
 
 it.effect('rejects a foreign Price Group dedicated database URL or role without fallback', () =>
-  Effect.sync(() => {
+  Effect.gen(function* rejectForeignDatabase() {
     const name = `ontos_test_party_gateway_${'1'.repeat(32)}`;
-    const certificate = Schema.decodeUnknownSync(PriceGroupOwnedDatabaseCertificateSchema)({
+    const certificate = yield* Schema.decodeUnknownEffect(PriceGroupOwnedDatabaseCertificateSchema)({
       adminRole: 'postgres',
       adminUrl: `postgresql://postgres@localhost:5432/${name}`,
       creatorPid: 1,
@@ -389,8 +389,8 @@ it.layer(temporalArtifactsLayer, { excludeTestServices: true, memoMap: temporalA
   },
 );
 
-it.live('executes public Price Group process modes without receiver database startup', () =>
-  Effect.scoped(
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('executes public Price Group process modes without receiver database startup', () =>
     Effect.gen(function* processModeControls() {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -454,5 +454,5 @@ it.live('executes public Price Group process modes without receiver database sta
       expect(conflict.stderr).toContain('PRICE_GROUP_FIXTURE_MODE_CONFLICT\n');
       expect(conflict.stdout).not.toContain('"type":"description"');
     }),
-  ).pipe(Effect.provide(NodeServices.layer)),
-);
+  );
+});

@@ -23,7 +23,7 @@ import { defineRelations } from 'drizzle-orm';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { DateTime, Effect, Layer, Logger, Option, Predicate, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Logger, Option, Predicate, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { TestClock } from 'effect/testing';
@@ -432,7 +432,9 @@ const deliveryOf = (
   capabilities,
   companies: {
     coverage: (request) =>
-      Effect.sync(() => Schema.decodeUnknownSync(CounterpartyCoverageBuildResponseSchema)(coverageAnswer(request))),
+      Effect.suspend(() =>
+        Schema.decodeUnknownEffect(CounterpartyCoverageBuildResponseSchema)(coverageAnswer(request)).pipe(Effect.orDie),
+      ),
     enrolledCounterparties: () => Effect.die('unused'),
     sliceBasis: () => Effect.die('unused'),
   },
@@ -446,7 +448,9 @@ const deliveryOf = (
     coverage: (request) =>
       request.step === 'SEAL' && takeOutage('seal')
         ? governedOwners.coverage(request).pipe(Effect.provideService(FetchHttpClient.Fetch, gatewayTimeout))
-        : Effect.sync(() => Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)(coverageAnswer(request))),
+        : Effect.suspend(() =>
+            Schema.decodeUnknownEffect(GuestCoverageBuildResponseSchema)(coverageAnswer(request)).pipe(Effect.orDie),
+          ),
     sliceBasis: () => Effect.die('unused'),
   },
   runState: { forScope: makeRunState },
@@ -464,7 +468,10 @@ const deliveryOf = (
 
 const buildFixture = (store: Store, audience: Audience, outages: Outage[]) =>
   Effect.gen(function* fixture() {
-    const capabilities = yield* CommerceSearchCapabilities;
+    const capabilities = Context.get(
+      yield* Layer.build(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates)),
+      CommerceSearchCapabilities,
+    );
     const core: CoreHolder = {};
     const delivery = deliveryOf(capabilities, outageQueue(outages), core);
     const decoded = yield* decodeLaneWork(workOf(audience));
@@ -510,14 +517,13 @@ const principal = trustVerifiedGatewayPrincipalContext(
   'a'.repeat(64),
 );
 const relations = defineRelations({});
-const scripted = (respond: (sql: string) => readonly object[]) =>
-  makeWithDefaults({ relations }).pipe(
-    Effect.provide(
-      scriptedPgClientLayer(Effect.succeed(testSqlConnection((sql) => Effect.succeed(respond(sql))))).pipe(
-        Layer.provideMerge(Reactivity.layer),
-      ),
-    ),
+const scripted = Effect.fnUntraced(function* scripted(respond: (sql: string) => readonly object[]) {
+  const connection = testSqlConnection((sql) => Effect.succeed(respond(sql)));
+  const database = yield* Layer.build(
+    scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provideMerge(Reactivity.layer)),
   );
+  return yield* makeWithDefaults({ relations }).pipe(Effect.provideContext(database));
+});
 
 /** What the status statement answers for the stored run: its stall columns and, while stalled, its page count. */
 const statusRows = ({ run }: Store) => [
@@ -623,8 +629,6 @@ const retailInventory = ({ lane, run }: Store, generation: CoreSearchGenerationS
     });
   });
 
-const withCapabilities = Effect.provide(commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates));
-
 it.effect(
   'a single-page rebuild that stalls on an owner, recovers and activates keeps no stall and its lane serves Retail',
   () =>
@@ -658,7 +662,7 @@ it.effect(
       expect(active.stage).toMatchObject({ documentCount: 1, generationKey, status: 'active' });
       const released = yield* retailInventory(store, active);
       expect(released.pipe(Option.map(({ productRefs }) => productRefs))).toEqual(Option.some([productRef]));
-    }).pipe(withCapabilities),
+    }),
 );
 
 it.effect('a company rebuild that stalls on an owner, recovers and activates keeps no stall either', () =>
@@ -672,7 +676,7 @@ it.effect('a company rebuild that stalls on an owner, recovers and activates kee
     expect(store.run.stall).toBeNull();
     expect([...store.run.cursor.keys()].toSorted()).toEqual(['base', 'publication']);
     expect((yield* generation).stage).toMatchObject({ documentCount: 1, generationKey, status: 'active' });
-  }).pipe(withCapabilities),
+  }),
 );
 
 it.effect('counts the failed attempts of the current stall and restarts the count after a staged page', () =>
@@ -696,7 +700,7 @@ it.effect('counts the failed attempts of the current stall and restarts the coun
     });
     expect(yield* attempt()).toBe(activated);
     expect(store.run.stall).toBeNull();
-  }).pipe(withCapabilities),
+  }),
 );
 
 it.effect("stores a failure that is no owner's declared one as UNKNOWN, without an owner and without its text", () =>
@@ -715,12 +719,12 @@ it.effect("stores a failure that is no owner's declared one as UNKNOWN, without 
       lastAttemptAt: DateTime.makeUnsafe(now),
       pagesStaged: 0,
     });
-  }).pipe(withCapabilities),
+  }),
 );
 
 it.effect('a stall that cannot be recorded never replaces the owner failure of the attempt and is logged', () => {
   const logs: ReturnType<typeof Logger.formatStructured.log>[] = [];
-  const capture = Logger.layer([Logger.make((options) => logs.push(Logger.formatStructured.log(options)))]);
+  const capture = new Set([Logger.make((options) => logs.push(Logger.formatStructured.log(options)))]);
   return Effect.gen(function* unrecorded() {
     yield* TestClock.setTime(nowMs);
     const store = runStore('guest');
@@ -744,7 +748,7 @@ it.effect('a stall that cannot be recorded never replaces the owner failure of t
       { annotations: { code: 'run_stall_unavailable', runId, stall: 'UNAVAILABLE' }, level: 'WARN' },
       { annotations: { code: 'run_stall_refused', runId, stall: 'UNAVAILABLE' }, level: 'WARN' },
     ]);
-  }).pipe(withCapabilities, Effect.provide(capture));
+  }).pipe(Effect.provideService(Logger.CurrentLoggers, capture));
 });
 
 it.effect('records a stall only for the live lease owner over the attempts it read, and moves nothing else', () =>

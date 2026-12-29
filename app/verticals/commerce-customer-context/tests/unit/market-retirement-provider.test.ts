@@ -527,11 +527,11 @@ it.effect('maps concurrent affected-use change to a retryable reservation confli
       invokerFailing(
         new ScopedRoutineInvocationError({
           code: 'scoped_routine_invocation_failed',
-          constraint: Schema.decodeUnknownSync(Schema.OptionFromNullOr(Schema.String))(
+          constraint: yield* Schema.decodeUnknownEffect(Schema.OptionFromNullOr(Schema.String))(
             'market_retirement_reservation_conflict',
           ),
           ownerModuleKey: 'commerce.customer-context',
-          postgresCode: Schema.decodeUnknownSync(Schema.OptionFromNullOr(Schema.String))('P0001'),
+          postgresCode: yield* Schema.decodeUnknownEffect(Schema.OptionFromNullOr(Schema.String))('P0001'),
           reason: 'sanitized',
           routineKey: 'market-retirement.reserve',
         }),

@@ -187,7 +187,7 @@ it.effect('fails closed for wrong reference scope, missing rows, database failur
 
 it.effect('persists component identity and rejects historical root-bound target substitution', () =>
   Effect.gen(function* exactPersistedComponent() {
-    const component = Schema.decodeUnknownSync(AssortmentPurchaseConstituentSchema)({
+    const component = yield* Schema.decodeUnknownEffect(AssortmentPurchaseConstituentSchema)({
       ...request.constituent,
       catalogSelection: {
         ...request.constituent.catalogSelection,
@@ -195,11 +195,11 @@ it.effect('persists component identity and rejects historical root-bound target 
       },
       role: 'REQUIRED_COMPONENT',
     });
-    const componentRequest = Schema.decodeUnknownSync(Schema.toType(AssortmentPurchaseRequestSchema))({
+    const componentRequest = yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentPurchaseRequestSchema))({
       ...request,
       constituent: component,
     });
-    const componentDecision = Schema.decodeUnknownSync(Schema.toType(AssortmentGovernedDecisionSchema))({
+    const componentDecision = yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentGovernedDecisionSchema))({
       ...decision,
       evidence: { ...decision.evidence, target: { kind: 'CATALOG_SELECTION', selection: component.catalogSelection } },
     });

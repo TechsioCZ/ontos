@@ -512,7 +512,7 @@ describe('DSR authority-bound Actions', () => {
 
   it.effect('derives the deadline from the matching Controller obligation and resolved policy', () =>
     Effect.gen(function* deriveDeadline() {
-      const receivedAt = Schema.decodeUnknownSync(PrivacyIsoTimestampSchema)('2026-01-31T10:00:00Z');
+      const receivedAt = yield* Schema.decodeUnknownEffect(PrivacyIsoTimestampSchema)('2026-01-31T10:00:00Z');
       const caseRecord = createDsrCase({
         caseRef: 'dsr:1',
         controllerObligations: [
@@ -530,13 +530,13 @@ describe('DSR authority-bound Actions', () => {
         requestedRights: ['ACCESS'],
         requester: { kind: 'RESOLVED', subjectRef: 'subject:1' },
       });
-      const policy = Schema.decodeUnknownSync(DsrDeadlinePolicySchema)({
+      const policy = yield* Schema.decodeUnknownEffect(DsrDeadlinePolicySchema)({
         calendar: 'UTC_CALENDAR_MONTH',
         months: 1,
         policyRef: 'policy:gdpr',
         policyVersion: '2026-01',
       });
-      const request = Schema.decodeUnknownSync(RecordDsrDeadlinePayloadSchema)({
+      const request = yield* Schema.decodeUnknownEffect(RecordDsrDeadlinePayloadSchema)({
         caseRef: 'dsr:1',
         controllerRef: 'controller:acme',
         obligationRef: 'obligation:1',
@@ -560,8 +560,8 @@ describe('DSR authority-bound Actions', () => {
 
   it.effect('selects each exact obligation independently of same-Controller receipt order', () =>
     Effect.gen(function* selectExactDeadline() {
-      const receivedAt = Schema.decodeUnknownSync(PrivacyIsoTimestampSchema)('2026-01-31T10:00:00Z');
-      const policy = Schema.decodeUnknownSync(DsrDeadlinePolicySchema)({
+      const receivedAt = yield* Schema.decodeUnknownEffect(PrivacyIsoTimestampSchema)('2026-01-31T10:00:00Z');
+      const policy = yield* Schema.decodeUnknownEffect(DsrDeadlinePolicySchema)({
         calendar: 'UTC_CALENDAR_MONTH',
         months: 1,
         policyRef: 'policy:gdpr',
@@ -585,7 +585,7 @@ describe('DSR authority-bound Actions', () => {
           requester: { kind: 'RESOLVED', subjectRef: 'subject:1' },
         });
         for (const expected of EffectArray.reverse(obligations)) {
-          const request = Schema.decodeUnknownSync(RecordDsrDeadlinePayloadSchema)({
+          const request = yield* Schema.decodeUnknownEffect(RecordDsrDeadlinePayloadSchema)({
             caseRef: 'dsr:1',
             controllerRef: 'controller:acme',
             obligationRef: expected.obligationRef,
@@ -614,7 +614,7 @@ describe('DSR authority-bound Actions', () => {
 
   it.effect('rejects foreign obligation selectors and mismatched authoritative receipt facts before persistence', () =>
     Effect.gen(function* rejectForeignDeadline() {
-      const receivedAt = Schema.decodeUnknownSync(PrivacyIsoTimestampSchema)('2026-01-31T10:00:00Z');
+      const receivedAt = yield* Schema.decodeUnknownEffect(PrivacyIsoTimestampSchema)('2026-01-31T10:00:00Z');
       const obligation = {
         caseRef: 'dsr:1',
         controllerRef: 'controller:acme',
@@ -631,7 +631,7 @@ describe('DSR authority-bound Actions', () => {
         requestedRights: ['ACCESS'],
         requester: { kind: 'RESOLVED', subjectRef: 'subject:1' },
       });
-      const policy = Schema.decodeUnknownSync(DsrDeadlinePolicySchema)({
+      const policy = yield* Schema.decodeUnknownEffect(DsrDeadlinePolicySchema)({
         calendar: 'UTC_CALENDAR_MONTH',
         months: 1,
         policyRef: 'policy:gdpr',
@@ -684,7 +684,7 @@ describe('DSR authority-bound Actions', () => {
 
   it.effect('fails closed when the versioned DSR deadline authority is unavailable', () =>
     Effect.gen(function* rejectUnavailableDeadlineAuthority() {
-      const receivedAt = Schema.decodeUnknownSync(PrivacyIsoTimestampSchema)('2026-01-31T10:00:00Z');
+      const receivedAt = yield* Schema.decodeUnknownEffect(PrivacyIsoTimestampSchema)('2026-01-31T10:00:00Z');
       const caseRecord = createDsrCase({
         caseRef: 'dsr:1',
         controllerObligations: [
@@ -702,7 +702,7 @@ describe('DSR authority-bound Actions', () => {
         requestedRights: ['ACCESS'],
         requester: { kind: 'RESOLVED', subjectRef: 'subject:1' },
       });
-      const request = Schema.decodeUnknownSync(RecordDsrDeadlinePayloadSchema)({
+      const request = yield* Schema.decodeUnknownEffect(RecordDsrDeadlinePayloadSchema)({
         caseRef: 'dsr:1',
         controllerRef: 'controller:acme',
         obligationRef: 'obligation:1',

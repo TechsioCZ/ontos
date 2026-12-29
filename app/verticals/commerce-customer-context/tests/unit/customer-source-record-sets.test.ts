@@ -16,7 +16,7 @@ import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing/reads';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { privacyOwnerDescriptors } from '@app/privacy/testing/owner-descriptors';
-import { Effect, Layer, Match, Predicate, Schema } from 'effect';
+import { Context, Effect, Layer, Match, Predicate, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -74,7 +74,7 @@ const askedSchema = Schema.Struct({
 const ownerDatabase = (answer: (recordId: string) => Stored, answersFurther = true) => {
   const statements: string[] = [];
   const connection = testSqlConnection((query, params) =>
-    Effect.sync(() => {
+    Effect.gen(function* connectionProgram() {
       if (query.includes('current_user::text as role')) {
         return [
           { legal_entity_id: legalEntityId, operation_at: new Date(at), role: 'ontos_runtime', tenant_id: tenantId },
@@ -85,7 +85,8 @@ const ownerDatabase = (answer: (recordId: string) => Stored, answersFurther = tr
       }
       statements.push(query);
       const asked = params.find(Schema.is(askedSchema));
-      const { furtherRecordIds, recordId } = Schema.decodeUnknownSync(askedSchema)(asked).value;
+      const { furtherRecordIds, recordId } = (yield* Schema.decodeUnknownEffect(askedSchema)(asked).pipe(Effect.orDie))
+        .value;
       const own = answer(recordId);
       if (Predicate.isTagged(own, 'DENIED')) {
         return [{ outcome: 'SOURCE_AUTHORITY_DENIED', result: null }];
@@ -100,8 +101,11 @@ const ownerDatabase = (answer: (recordId: string) => Stored, answersFurther = tr
       return [{ outcome: query.includes('group_definition') ? 'FOUND' : 'AVAILABLE', result }];
     }),
   );
-  const database = testCoreDatabase.pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+  const database = Effect.scoped(
+    Effect.flatMap(
+      Layer.build(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+      (context) => Effect.provideContext(testCoreDatabase, context),
+    ),
   );
   return { database, statements };
 };
@@ -290,8 +294,8 @@ const peers = () => {
           open -= 1;
         }),
     );
-  const layer = Layer.mergeAll(
-    Layer.succeed(CommerceSourceProcessingEligibility, {
+  const context = Context.mergeAll(
+    Context.make(CommerceSourceProcessingEligibility, {
       check: (_scope, input) =>
         counted(
           input.source?.recordId.startsWith('refused') === true
@@ -328,7 +332,7 @@ const peers = () => {
         ),
       checkSet: () => Effect.die('Standing customers are checked one by one'),
     }),
-    Layer.succeed(CommerceSourceProfileOwnerProof, {
+    Context.make(CommerceSourceProfileOwnerProof, {
       admissionSet: () => Effect.die('Standing customers are admitted one by one'),
       counterparty: () => Effect.die('No customer of this test is a Counterparty'),
       retail: (_scope, ref, _source, reference) =>
@@ -356,7 +360,7 @@ const peers = () => {
         ),
     }),
   );
-  return { layer, widest: () => widest };
+  return { context, widest: () => widest };
 };
 // Only the public Party Reads take part; Commerce's own requirements come from its real registration.
 const party = makeModuleContractFixture({ appId: 'party-registry', moduleId: 'party.registry' });
@@ -424,7 +428,7 @@ const readCustomers = Effect.fn('RecordSetsTest.readCustomers')(function* readCu
         );
       }),
     )
-    .pipe(Effect.provide(owners.layer));
+    .pipe(Effect.provideContext(owners.context));
 });
 
 describe('the customers a source bound its records to', () => {

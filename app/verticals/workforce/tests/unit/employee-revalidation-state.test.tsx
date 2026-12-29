@@ -9,7 +9,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { afterEach, expect, it } from 'effect-rstest';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import type { RecordsResponse } from '../../shared/apis/records.ts';
@@ -59,6 +59,7 @@ afterEach(unmountAll);
 
 it.live('employee readers retain write access and revision while reloading, then adopt the new response', () =>
   Effect.gen(function* employeeRevalidation() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     employeesData.invalidate();
     answer = Effect.succeed(recordsAt(7, true));
@@ -78,5 +79,5 @@ it.live('employee readers retain write access and revision while reloading, then
     yield* waitUntil(() => shown()?.endsWith(':8') === true);
     yield* networkIdle;
     expect(shown()).toBe('false:8');
-  }).pipe(Effect.provide(network)),
+  }),
 );

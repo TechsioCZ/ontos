@@ -180,37 +180,9 @@ it.effect('fails closed when an eligible Role belongs to another seller', () =>
 );
 
 it.effect('rejects a prepared role that reaches its End during the trading-gate read', () =>
-  Effect.gen(function* roleExpiresDuringRead() {
-    const end = '2026-09-09T10:00:01.000Z';
-    const role = {
-      managedLegalEntityId: legalEntityId,
-      observedAt: '2026-09-09T10:00:00.000Z',
-      outcome: 'ELIGIBLE' as const,
-      roleResourceId: roleId,
-      roleResourceRevision: '2026-09-09T10:00:00.000Z',
-      validUntil: end,
-    };
-    yield* TestClock.setTime(Date.parse(end) - 1);
-    const result = yield* runReadOwnerSteps(customerProfileTradingGateRead, request, {
-      readKey: customerProfileTradingGateRead.descriptor.readKey,
-      scope: { ...scope, authMethod: 'system', correlationId: 'trading-gate-expiry' },
-      services: {
-        evaluateGate: () => gateWith(role).pipe(Effect.tap(() => TestClock.setTime(Date.parse(end)))),
-      },
-    }).pipe(
-      Effect.provideService(ProfileCounterpartyRoleEligibilityResolverFactory, {
-        make: () => () => Effect.succeed(role),
-      }),
-      Effect.result,
-    );
-    expect(Result.isFailure(result)).toBe(true);
-    if (Result.isFailure(result)) {
-      expect(Schema.is(ReadHandlerUnavailable)(result.failure)).toBe(true);
-    }
-  }).pipe(
-    Effect.provide(
+  Effect.flatMap(
+    Layer.build(
       Layer.mergeAll(
-        TestClock.layer(),
         NodeCrypto.layer,
         Layer.succeed(PartyRegistryGuestResolverFactory, {
           make: () => () => Effect.die('Trading gate must not resolve a Guest Party'),
@@ -224,81 +196,114 @@ it.effect('rejects a prepared role that reaches its End during the trading-gate 
         }),
       ),
     ),
+    (cryptoServices) =>
+      Effect.gen(function* roleExpiresDuringRead() {
+        const end = '2026-09-09T10:00:01.000Z';
+        const role = {
+          managedLegalEntityId: legalEntityId,
+          observedAt: '2026-09-09T10:00:00.000Z',
+          outcome: 'ELIGIBLE' as const,
+          roleResourceId: roleId,
+          roleResourceRevision: '2026-09-09T10:00:00.000Z',
+          validUntil: end,
+        };
+        yield* TestClock.setTime(Date.parse(end) - 1);
+        const result = yield* runReadOwnerSteps(customerProfileTradingGateRead, request, {
+          readKey: customerProfileTradingGateRead.descriptor.readKey,
+          scope: { ...scope, authMethod: 'system', correlationId: 'trading-gate-expiry' },
+          services: {
+            evaluateGate: () => gateWith(role).pipe(Effect.tap(() => TestClock.setTime(Date.parse(end)))),
+          },
+        }).pipe(
+          Effect.provideService(ProfileCounterpartyRoleEligibilityResolverFactory, {
+            make: () => () => Effect.succeed(role),
+          }),
+          Effect.result,
+        );
+        expect(Result.isFailure(result)).toBe(true);
+        if (Result.isFailure(result)) {
+          expect(Schema.is(ReadHandlerUnavailable)(result.failure)).toBe(true);
+        }
+      }).pipe(Effect.provideContext(cryptoServices)),
   ),
 );
+
+const nativeTradingRoleLifecycleScenario = Effect.gen(function* nativeTradingRoleLifecycle() {
+  const observedAt = '2026-09-09T10:00:00.000Z';
+  const validUntil = '2026-09-09T10:00:01.000Z';
+  const principal = trustVerifiedGatewayPrincipalContext(
+    yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
+      authBindingId: '70000000-0000-4000-8000-000000000001',
+      authContextRef: 'session:trading-role',
+      authMethod: 'session',
+      legalEntityId,
+      principalId,
+      tenantId,
+    }),
+    'a'.repeat(64),
+  );
+  yield* Effect.forEach(
+    ['CURRENT', 'GATE_DENIED', 'EXPIRED_DURING_LOAD', 'FOREIGN_COMPANY'] as const,
+    Effect.fnUntraced(function* roleCase(scenario) {
+      yield* TestClock.setTime(Date.parse(observedAt));
+      let preparations = 0;
+      let ownerLoads = 0;
+      const harness = yield* makeReadTestHarness({
+        access: scenario === 'GATE_DENIED' ? 'denied' : 'allowed',
+        compositionRevision: 'a'.repeat(64),
+        executeOwnerQuery: ({ sql }) => {
+          if (!sql.includes('read_profile_trading_gate')) {
+            return Effect.die(`Unexpected trading owner query: ${sql}`);
+          }
+          ownerLoads += 1;
+          return Effect.succeed(tradingRows).pipe(
+            Effect.tap(() =>
+              scenario === 'EXPIRED_DURING_LOAD' ? TestClock.setTime(Date.parse(validUntil)) : Effect.void,
+            ),
+          );
+        },
+        operationTime: new Date(observedAt),
+        ownerAuthorizationDecision: 'allowed',
+        ownerRegistration: commerceCustomerContextRegistration,
+        scope: { ...principal, correlationId: 'trading-native' },
+      });
+      const result = yield* harness.runtime
+        .runRead({
+          input: request,
+          principal,
+          registration: customerProfileTradingGateRead,
+          transport: { correlationId: 'trading-native' },
+        })
+        .pipe(
+          Effect.provideService(
+            ProfileCounterpartyRoleEligibilityResolverFactory,
+            observedRoleFactory(
+              harness.snapshot,
+              () => {
+                preparations += 1;
+              },
+              scenario === 'FOREIGN_COMPANY' ? otherLegalEntityId : legalEntityId,
+              observedAt,
+              validUntil,
+            ),
+          ),
+          Effect.result,
+        );
+      expect(Result.isSuccess(result)).toBe(scenario === 'CURRENT' || scenario === 'FOREIGN_COMPANY');
+      expect(preparations).toBe(scenario === 'GATE_DENIED' ? 0 : 1);
+      expect(ownerLoads).toBe(scenario === 'GATE_DENIED' ? 0 : 1);
+      if (Result.isSuccess(result)) {
+        expect(result.success.gate.canAcceptNewOrder).toBe(scenario === 'CURRENT');
+      }
+    }),
+    { concurrency: 1, discard: true },
+  );
+});
 
 it.effect(
   'runs the original trading registration with released Party preparation and bounded current-role evidence',
   () =>
-    Effect.gen(function* nativeTradingRoleLifecycle() {
-      const observedAt = '2026-09-09T10:00:00.000Z';
-      const validUntil = '2026-09-09T10:00:01.000Z';
-      const principal = trustVerifiedGatewayPrincipalContext(
-        Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
-          authBindingId: '70000000-0000-4000-8000-000000000001',
-          authContextRef: 'session:trading-role',
-          authMethod: 'session',
-          legalEntityId,
-          principalId,
-          tenantId,
-        }),
-        'a'.repeat(64),
-      );
-      yield* Effect.forEach(
-        ['CURRENT', 'GATE_DENIED', 'EXPIRED_DURING_LOAD', 'FOREIGN_COMPANY'] as const,
-        Effect.fnUntraced(function* roleCase(scenario) {
-          yield* TestClock.setTime(Date.parse(observedAt));
-          let preparations = 0;
-          let ownerLoads = 0;
-          const harness = yield* makeReadTestHarness({
-            access: scenario === 'GATE_DENIED' ? 'denied' : 'allowed',
-            compositionRevision: 'a'.repeat(64),
-            executeOwnerQuery: ({ sql }) => {
-              if (!sql.includes('read_profile_trading_gate')) {
-                return Effect.die(`Unexpected trading owner query: ${sql}`);
-              }
-              ownerLoads += 1;
-              return Effect.succeed(tradingRows).pipe(
-                Effect.tap(() =>
-                  scenario === 'EXPIRED_DURING_LOAD' ? TestClock.setTime(Date.parse(validUntil)) : Effect.void,
-                ),
-              );
-            },
-            operationTime: new Date(observedAt),
-            ownerAuthorizationDecision: 'allowed',
-            ownerRegistration: commerceCustomerContextRegistration,
-            scope: { ...principal, correlationId: 'trading-native' },
-          });
-          const result = yield* harness.runtime
-            .runRead({
-              input: request,
-              principal,
-              registration: customerProfileTradingGateRead,
-              transport: { correlationId: 'trading-native' },
-            })
-            .pipe(
-              Effect.provideService(
-                ProfileCounterpartyRoleEligibilityResolverFactory,
-                observedRoleFactory(
-                  harness.snapshot,
-                  () => {
-                    preparations += 1;
-                  },
-                  scenario === 'FOREIGN_COMPANY' ? otherLegalEntityId : legalEntityId,
-                  observedAt,
-                  validUntil,
-                ),
-              ),
-              Effect.result,
-            );
-          expect(Result.isSuccess(result)).toBe(scenario === 'CURRENT' || scenario === 'FOREIGN_COMPANY');
-          expect(preparations).toBe(scenario === 'GATE_DENIED' ? 0 : 1);
-          expect(ownerLoads).toBe(scenario === 'GATE_DENIED' ? 0 : 1);
-          if (Result.isSuccess(result)) {
-            expect(result.success.gate.canAcceptNewOrder).toBe(scenario === 'CURRENT');
-          }
-        }),
-        { concurrency: 1, discard: true },
-      );
-    }).pipe(Effect.provide(TestClock.layer()), Effect.provide(NodeCrypto.layer)),
+    Effect.flatMap(Layer.build(NodeCrypto.layer), (cryptoServices) =>
+      nativeTradingRoleLifecycleScenario.pipe(Effect.provideContext(cryptoServices)),
+    ),
 );

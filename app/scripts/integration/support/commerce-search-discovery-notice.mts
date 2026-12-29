@@ -41,15 +41,15 @@ interface Reconciled {
   readonly projectionRevision: string;
   readonly requestId: string;
 }
-interface Controls<R> {
+interface Controls<CycleError, BasisError, ReconcileError, RenameError, R> {
   readonly cycle: (
     requestId: string,
     expectedCatalogBasis: CatalogSearchBasis,
     acknowledged: Effect.Effect<boolean, Error>,
-  ) => Effect.Effect<{ readonly projectionRevision: string }, unknown, R>;
-  readonly observeBasis: Effect.Effect<CatalogSearchBasis, unknown, R>;
-  readonly reconcile: Effect.Effect<Reconciled, unknown, R>;
-  readonly rename: (name: string) => Effect.Effect<number, unknown, R>;
+  ) => Effect.Effect<{ readonly projectionRevision: string }, CycleError, R>;
+  readonly observeBasis: Effect.Effect<CatalogSearchBasis, BasisError, R>;
+  readonly reconcile: Effect.Effect<Reconciled, ReconcileError, R>;
+  readonly rename: (name: string) => Effect.Effect<number, RenameError, R>;
 }
 
 const failure = (reason: string) => new Error(`D26 owner notice: ${reason}`);
@@ -193,7 +193,10 @@ const acknowledgedAfter = (input: Input, deliveryId: string, succeeded: number) 
   );
 
 /** G2: the rename reaches Search only as Catalog's notice, and the Current name is what Guests then see. */
-const publishRename = Effect.fnUntraced(function* publishRename<R>(input: Input, controls: Controls<R>) {
+const publishRename = Effect.fnUntraced(function* publishRename<CycleError, BasisError, ReconcileError, RenameError, R>(
+  input: Input,
+  controls: Controls<CycleError, BasisError, ReconcileError, RenameError, R>,
+) {
   const baseline = yield* controls.reconcile;
   const before = yield* observePublic(input);
   const listing = listingOf(before, listingQuery);
@@ -243,10 +246,13 @@ const publishRename = Effect.fnUntraced(function* publishRename<R>(input: Input,
   return { after, renamedBasis, requestId: baseline.requestId, requests };
 });
 
-export const runDiscoveryNotice = Effect.fnUntraced(function* runDiscoveryNotice<R>(
-  input: Input,
-  controls: Controls<R>,
-) {
+export const runDiscoveryNotice = Effect.fnUntraced(function* runDiscoveryNotice<
+  CycleError,
+  BasisError,
+  ReconcileError,
+  RenameError,
+  R,
+>(input: Input, controls: Controls<CycleError, BasisError, ReconcileError, RenameError, R>) {
   const { after, renamedBasis, requestId, requests } = yield* publishRename(input, controls);
   // G3: the same notice twice more, then the older one. Every delivery is consumed, nothing public changes.
   const { current, older } = yield* notices(input);

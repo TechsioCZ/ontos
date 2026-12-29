@@ -19,27 +19,29 @@ const pinsOf = (manifest: string): readonly (typeof PinSchema.Type)[] =>
       return { checksum, name };
     });
 
-it.effect('pins every STORMWARE dataPack 2.0 schema the POHODA export tests validate against', () =>
-  Effect.gen(function* checkPins() {
-    const fs = yield* FileSystem.FileSystem;
-    const pins = pinsOf(yield* fs.readFileString(path.join(root, manifestPath)));
-    // data.xsd plus its transitive xs:import closure; a shrunken manifest would drop a schema the
-    // validator needs and the export tests would fail to compile the schema.
-    expect(pins.length).toBeGreaterThanOrEqual(70);
-    expect(pins.every(({ checksum }) => /^[a-f0-9]{64}$/u.test(checksum))).toBe(true);
-    expect(new Set(pins.map(({ name }) => name)).size).toBe(pins.length);
-    expect(pins.map(({ name }) => name)).toContain('data.xsd');
-    expect(pins.map(({ name }) => name)).toContain('type.xsd');
-    expect(pins.map(({ name }) => name)).toContain('invoice.xsd');
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('pins every STORMWARE dataPack 2.0 schema the POHODA export tests validate against', () =>
+    Effect.gen(function* checkPins() {
+      const fs = yield* FileSystem.FileSystem;
+      const pins = pinsOf(yield* fs.readFileString(path.join(root, manifestPath)));
+      // data.xsd plus its transitive xs:import closure; a shrunken manifest would drop a schema the
+      // validator needs and the export tests would fail to compile the schema.
+      expect(pins.length).toBeGreaterThanOrEqual(70);
+      expect(pins.every(({ checksum }) => /^[a-f0-9]{64}$/u.test(checksum))).toBe(true);
+      expect(new Set(pins.map(({ name }) => name)).size).toBe(pins.length);
+      expect(pins.map(({ name }) => name)).toContain('data.xsd');
+      expect(pins.map(({ name }) => name)).toContain('type.xsd');
+      expect(pins.map(({ name }) => name)).toContain('invoice.xsd');
+    }),
+  );
 
-it.effect('downloads and verifies those pins into the cache the tests read, and never skips', () =>
-  Effect.gen(function* provisioning() {
-    const fs = yield* FileSystem.FileSystem;
-    const manifest = Schema.decodeUnknownSync(
-      Schema.fromJsonString(Schema.Struct({ devDependencies: Schema.Record(Schema.String, Schema.String) })),
-    )(yield* fs.readFileString(path.join(root, financeManifestPath)));
-    expect(manifest.devDependencies['xmllint-wasm']).toMatch(/^\d+\.\d+\.\d+$/u);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  suite.effect('downloads and verifies those pins into the cache the tests read, and never skips', () =>
+    Effect.gen(function* provisioning() {
+      const fs = yield* FileSystem.FileSystem;
+      const manifest = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(Schema.Struct({ devDependencies: Schema.Record(Schema.String, Schema.String) })),
+      )(yield* fs.readFileString(path.join(root, financeManifestPath)));
+      expect(manifest.devDependencies['xmllint-wasm']).toMatch(/^\d+\.\d+\.\d+$/u);
+    }),
+  );
+});

@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Layer, Effect } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { decideWithin } from '../../src/bff/storefront-guard.ts';
@@ -8,13 +8,17 @@ import { productWorld, variantId } from '../support/product-page-world.ts';
 /** A Product page's Variant asked through the gate, and the quantities the price and availability owners were asked. */
 const asked = (headers: Readonly<Record<string, string>>) => {
   const world = productWorld();
-  return decideWithin(50)({
-    headers: new Headers({ host: 'shop.example.test', ...headers }),
-    method: 'GET',
-    rawPath: world.productPath,
-    rawQuery: `variant=${variantId}`,
-  }).pipe(
-    Effect.provide(world.layer),
+  return Effect.flatMap(Layer.build(world.layer), (services) =>
+    Effect.provideContext(
+      decideWithin(50)({
+        headers: new Headers({ host: 'shop.example.test', ...headers }),
+        method: 'GET',
+        rawPath: world.productPath,
+        rawQuery: `variant=${variantId}`,
+      }),
+      services,
+    ),
+  ).pipe(
     Effect.map((decision) => ({
       purchase: decision.kind === 'RENDER' ? decision.view.page.product?.purchase : undefined,
       quantities: world

@@ -15,6 +15,7 @@ import {
 import {
   ChannelHeaderRedactionLive,
   ChannelRequestIdentity,
+  channelHeaderRedaction,
   channelPropagationHeaders,
   channelTracePropagation,
   resolveChannelRequestIdentity,
@@ -30,15 +31,14 @@ import {
 import type { ChannelRequestRecord } from '../../api/ingress/channel-telemetry.ts';
 import { sanitizeChannelDefect } from '../../api/ingress/http-error-seam.ts';
 
-const cryptoLive = Layer.succeed(
-  SecureRandom.SecureRandom,
-  SecureRandom.make((size) => new Uint8Array(size).fill(7)),
-);
+const crypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
 const generated = '07070707-0707-4707-8707-070707070707';
 const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
 
 const resolve = (headers: Readonly<Record<string, string>>) =>
-  resolveChannelRequestIdentity(Headers.fromInput(headers)).pipe(Effect.provide(cryptoLive));
+  resolveChannelRequestIdentity(Headers.fromInput(headers)).pipe(
+    Effect.provideService(SecureRandom.SecureRandom, crypto),
+  );
 
 const propagated = (identity: typeof ChannelRequestIdentity.Service) =>
   channelPropagationHeaders.pipe(Effect.provideService(ChannelRequestIdentity, identity));
@@ -53,17 +53,14 @@ const credentials = {
 
 const captureSpans = () => {
   const spans: Tracer.NativeSpan[] = [];
-  const layer = Layer.succeed(
-    Tracer.Tracer,
-    Tracer.make({
-      span: (options) => {
-        const span = new Tracer.NativeSpan(options);
-        spans.push(span);
-        return span;
-      },
-    }),
-  );
-  return { attributes: () => JSON.stringify(spans.map((span) => [...span.attributes])), layer };
+  const tracer = Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      spans.push(span);
+      return span;
+    },
+  });
+  return { attributes: () => JSON.stringify(spans.map((span) => [...span.attributes])), tracer };
 };
 
 // The platform records no headers by default; recording all of them is the worst configuration.
@@ -85,7 +82,11 @@ describe('Commerce Storefront correlation', () => {
   it.effect('keeps neither a supplied correlation nor a trace context for a question', () =>
     Effect.gen(function* question() {
       const headers = Headers.fromInput({ traceparent, 'x-correlation-id': 'support-42' });
-      expect(yield* resolveChannelRequestIdentity(headers, 'question').pipe(Effect.provide(cryptoLive))).toEqual({
+      expect(
+        yield* resolveChannelRequestIdentity(headers, 'question').pipe(
+          Effect.provideService(SecureRandom.SecureRandom, crypto),
+        ),
+      ).toEqual({
         correlationId: generated,
       });
     }),
@@ -136,10 +137,11 @@ describe('Commerce Storefront correlation', () => {
 
   it.effect('skips disabled spans for both the owner traceparent and the Core audit ID', () =>
     Effect.gen(function* disabledTrace() {
+      const http = yield* Layer.build(FetchHttpClient.layer);
       const call = Effect.gen(function* ownerHeaders() {
         const transport = yield* channelTracePropagation;
         const response = yield* HttpClient.get('https://owner.invalid/probe').pipe(
-          Effect.provide(FetchHttpClient.layer),
+          Effect.provideContext(http),
           Effect.provideContext(transport),
         );
         return response.headers;
@@ -166,7 +168,7 @@ describe('Commerce Storefront correlation', () => {
               probe,
               ChannelHeaderRedactionLive,
               Layer.succeed(HttpMiddleware.TracerHeaderFilter, recordEveryHeader),
-              spans.layer,
+              Layer.succeed(Tracer.Tracer, spans.tracer),
             ),
             { disableLogger: true },
           ),
@@ -195,7 +197,8 @@ describe('Commerce Storefront correlation', () => {
       yield* client
         .get('https://owner.invalid/reads/probe?email=person-secret', { headers: credentials })
         .pipe(
-          Effect.provide(Layer.merge(ChannelHeaderRedactionLive, spans.layer)),
+          Effect.provideContext(channelHeaderRedaction),
+          Effect.provideService(Tracer.Tracer, spans.tracer),
           Effect.provideService(HttpClient.TracerHeaderFilter, recordEveryHeader),
         );
       expect(spans.attributes()).toContain('http.request.header.ontos-customer-session');
@@ -207,12 +210,12 @@ describe('Commerce Storefront correlation', () => {
 
 const captureLogs = () => {
   const entries: ReturnType<typeof Logger.formatStructured.log>[] = [];
-  const layer = Logger.layer([
+  const loggers = new Set([
     Logger.make((options) => {
       entries.push(Logger.formatStructured.log(options));
     }),
   ]);
-  return { entries, layer };
+  return { entries, loggers };
 };
 
 const record: ChannelRequestRecord = {
@@ -251,7 +254,7 @@ describe('Guest Search request diagnostics', () => {
         searchRegistryMillis: 10,
       };
       const input = { ...search, ...timings, searchOtherMillis: 1, searchQuery: 'person-secret' };
-      yield* recordChannelRequest(input).pipe(Effect.provide(logs.layer));
+      yield* recordChannelRequest(input).pipe(Effect.provideService(Logger.CurrentLoggers, logs.loggers));
       expect(logs.entries.map(({ annotations }) => annotations)).toEqual([
         { ...search, ...timings, outcomeClass: 'success' },
       ]);
@@ -264,7 +267,7 @@ describe('Guest Search request diagnostics', () => {
       const invalid = [-1, 0.5, 60_001, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1];
       for (const searchOwnerMillis of invalid) {
         yield* recordChannelRequest({ ...search, searchOwnerMillis, searchRegistryMillis: 10 }).pipe(
-          Effect.provide(logs.layer),
+          Effect.provideService(Logger.CurrentLoggers, logs.loggers),
         );
       }
       expect(logs.entries.map(({ annotations }) => annotations)).toEqual(
@@ -279,7 +282,7 @@ describe('Commerce Storefront safe telemetry', () => {
     Effect.gen(function* declaredMetadata() {
       const logs = captureLogs();
       const leaking = { ...record, authorization: 'token-secret', body: { address: 'person-secret' } };
-      yield* recordChannelRequest(leaking).pipe(Effect.provide(logs.layer));
+      yield* recordChannelRequest(leaking).pipe(Effect.provideService(Logger.CurrentLoggers, logs.loggers));
       expect(logs.entries).toHaveLength(1);
       expect(logs.entries[0]?.annotations).toEqual({ ...record, outcomeClass: 'commit_unconfirmed' });
       expect(JSON.stringify(logs.entries)).not.toContain('-secret');
@@ -291,7 +294,7 @@ describe('Commerce Storefront safe telemetry', () => {
       const logs = captureLogs();
       const owners = { failedOwner: 'catalog', ownersCalled: ['storefront-registry', 'assortment', 'catalog'] };
       yield* recordChannelRequest({ ...record, ...owners, outcomeCode: 'PRODUCT_DATA_UNAVAILABLE' }).pipe(
-        Effect.provide(logs.layer),
+        Effect.provideService(Logger.CurrentLoggers, logs.loggers),
       );
       expect(logs.entries[0]?.annotations).toMatchObject({ ...owners, outcomeClass: 'owner_unavailable' });
     }),
@@ -301,7 +304,7 @@ describe('Commerce Storefront safe telemetry', () => {
     Effect.gen(function* unusableOwners() {
       const logs = captureLogs();
       yield* recordChannelRequest({ ...record, ownersCalled: ['person-secret\nforged line'] }).pipe(
-        Effect.provide(logs.layer),
+        Effect.provideService(Logger.CurrentLoggers, logs.loggers),
       );
       expect(logs.entries).toHaveLength(1);
       expect(logs.entries[0]?.annotations).not.toHaveProperty('outcomeClass');
@@ -321,7 +324,9 @@ describe('Commerce Storefront safe telemetry', () => {
         'ASSORTMENT_VERIFICATION_UNAVAILABLE',
         'INTERNAL_ERROR',
       ] as const) {
-        yield* recordChannelRequest({ ...record, outcomeCode }).pipe(Effect.provide(logs.layer));
+        yield* recordChannelRequest({ ...record, outcomeCode }).pipe(
+          Effect.provideService(Logger.CurrentLoggers, logs.loggers),
+        );
       }
       expect(logs.entries.map(({ annotations }) => annotations['outcomeClass'])).toEqual([
         'success',
@@ -339,7 +344,7 @@ describe('Commerce Storefront safe telemetry', () => {
     Effect.gen(function* unusableRecord() {
       const logs = captureLogs();
       yield* recordChannelRequest({ ...record, correlationId: 'person-secret\nforged line' }).pipe(
-        Effect.provide(logs.layer),
+        Effect.provideService(Logger.CurrentLoggers, logs.loggers),
       );
       expect(logs.entries).toHaveLength(1);
       expect(logs.entries[0]?.annotations).not.toHaveProperty('outcomeClass');
@@ -355,7 +360,7 @@ describe('Commerce Storefront safe telemetry', () => {
         ...record,
         outcomeCode: 'STOREFRONT_NOT_CURRENT',
         storefrontAppId: 'person-secret shop/cz\nforged line',
-      }).pipe(Effect.provide(logs.layer));
+      }).pipe(Effect.provideService(Logger.CurrentLoggers, logs.loggers));
       const { storefrontAppId: _omitted, ...kept } = record;
       expect(logs.entries.map(({ annotations }) => annotations)).toEqual([
         { ...kept, outcomeClass: 'rejected', outcomeCode: 'STOREFRONT_NOT_CURRENT' },
@@ -370,7 +375,7 @@ describe('Commerce Storefront safe telemetry', () => {
       const failure = yield* Effect.die('token-secret').pipe(
         sanitizeChannelDefect('me.read'),
         Effect.flip,
-        Effect.provide(logs.layer),
+        Effect.provideService(Logger.CurrentLoggers, logs.loggers),
         Effect.provideService(ChannelRequestIdentity, { correlationId: 'support-42' }),
       );
       expect(failure).toMatchObject({ code: 'INTERNAL_ERROR', correlationId: 'support-42', status: 500 });
@@ -420,7 +425,9 @@ const observe = (outcomes: readonly ChannelRequestRecord['outcomeCode'][], route
   Effect.gen(function* observed() {
     const logs = captureLogs();
     for (const outcomeCode of outcomes) {
-      yield* recordChannelRequest({ ...record, outcomeCode, routeKey }).pipe(Effect.provide(logs.layer));
+      yield* recordChannelRequest({ ...record, outcomeCode, routeKey }).pipe(
+        Effect.provideService(Logger.CurrentLoggers, logs.loggers),
+      );
     }
     return yield* metricSurface;
   }).pipe(Effect.provideService(Metric.MetricRegistry, new Map()));
@@ -472,7 +479,7 @@ describe('Commerce Storefront edge metrics', () => {
       const metrics = yield* Effect.gen(function* recorded() {
         for (const partialReason of ['pricing_denied', 'pricing_unavailable', 'pricing_unavailable'] as const) {
           yield* recordChannelRequest({ ...record, ...route, outcomeCode: 'PARTIAL', partialReason }).pipe(
-            Effect.provide(logs.layer),
+            Effect.provideService(Logger.CurrentLoggers, logs.loggers),
           );
         }
         return yield* metricSurface;
@@ -504,7 +511,7 @@ describe('Commerce Storefront edge metrics', () => {
     Effect.gen(function* rejected() {
       const logs = captureLogs();
       yield* recordChannelRequest({ ...record, correlationId: 'person-secret\nforged line' }).pipe(
-        Effect.provide(logs.layer),
+        Effect.provideService(Logger.CurrentLoggers, logs.loggers),
       );
       expect(yield* metricSurface).toEqual([]);
     }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),

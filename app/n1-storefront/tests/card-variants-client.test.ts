@@ -1,11 +1,11 @@
 import { Effect, Cache, Result } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
-import { describe, expect, it } from "effect-rstest";
+import { expect, it } from "effect-rstest";
 import { makeCardVariantsCache } from "../src/ontos/card-variants-client";
 
 const query = { locale: "cs", productId: "owner", slug: "owner" };
-describe("card variant HTTP boundary", () => {
-  it.effect("sends the exact product selector and decodes the owner's variant labels", () =>
+it.layer(FetchHttpClient.layer)("card variant HTTP boundary", (suite) => {
+  suite.effect("sends the exact product selector and decodes the owner's variant labels", () =>
     Effect.gen(function* readVariantLabels() {
       const requests: Request[] = [];
       const fetch: typeof globalThis.fetch = (url, init) => {
@@ -19,9 +19,9 @@ describe("card variant HTTP boundary", () => {
           }),
         );
       };
-      const client = (yield* HttpClient.HttpClient.pipe(
-        Effect.provide(FetchHttpClient.layer),
-      )).pipe(HttpClient.mapRequest(HttpClientRequest.prependUrl("https://n1.example")));
+      const client = (yield* HttpClient.HttpClient).pipe(
+        HttpClient.mapRequest(HttpClientRequest.prependUrl("https://n1.example")),
+      );
       const cache = yield* makeCardVariantsCache();
       const result = yield* Cache.get(cache, JSON.stringify(query)).pipe(
         Effect.provideService(HttpClient.HttpClient, client),
@@ -44,16 +44,16 @@ describe("card variant HTTP boundary", () => {
       });
     }),
   );
-  it.effect("rejects malformed owner responses instead of constructing labels", () =>
+  suite.effect("rejects malformed owner responses instead of constructing labels", () =>
     Effect.gen(function* rejectMalformed() {
       let calls = 0;
       const fetch: typeof globalThis.fetch = () => {
         calls += 1;
         return Promise.resolve(Response.json({ variants: ["invented"] }));
       };
-      const client = (yield* HttpClient.HttpClient.pipe(
-        Effect.provide(FetchHttpClient.layer),
-      )).pipe(HttpClient.mapRequest(HttpClientRequest.prependUrl("https://n1.example")));
+      const client = (yield* HttpClient.HttpClient).pipe(
+        HttpClient.mapRequest(HttpClientRequest.prependUrl("https://n1.example")),
+      );
       const cache = yield* makeCardVariantsCache();
       const failure = yield* Cache.get(cache, JSON.stringify(query)).pipe(
         Effect.provideService(HttpClient.HttpClient, client),

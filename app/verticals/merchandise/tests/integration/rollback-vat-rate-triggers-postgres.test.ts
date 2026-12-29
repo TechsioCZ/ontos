@@ -1,4 +1,3 @@
-// @effect-diagnostics strictEffectProvide:off -- Integration test entrypoint composes its layers once; expires: 2027-03-31.
 // The expand step's triggers exist for the old release's writes: they classify what it writes and hold a product the old
 // release prices at 10 % (`products_tax_classification`, `orders_tax_classification`). They act only on documents (and
 // order lines) without the classification key, which only the old release writes, so every write of this release passes
@@ -395,7 +394,7 @@ it.layer(nativeServices, { excludeTestServices: true })('the window triggers and
           yield* insertOldReleaseRows(admin, company);
         }
         yield* migrate(adminDb, migrationOptions(migrations));
-        const pricedByTax = Schema.encodeSync(CompanyTaxRatesSchema)({
+        const pricedByTax = yield* Schema.encodeEffect(CompanyTaxRatesSchema)({
           book: TEST_TAX_BOOK,
           source: 'TAX',
           syncedAt: yield* DateTime.now,
@@ -469,7 +468,7 @@ it.layer(nativeServices, { excludeTestServices: true })('the window triggers and
         ] as const) {
           const before = yield* sellingOf(adminDb, company);
           const holdsBefore = Option.getOrElse(
-            Schema.decodeUnknownSync(Schema.OptionFromNullOr(Schema.Record(Schema.String, Schema.Number)))(
+            yield* Schema.decodeUnknownEffect(Schema.OptionFromNullOr(Schema.Record(Schema.String, Schema.Number)))(
               yield* heldOf(admin, company),
             ),
             () => ({}),

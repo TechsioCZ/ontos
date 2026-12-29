@@ -36,9 +36,10 @@ const publication = {
   tenantId: PublicationTenantIdSchema.make('0197a000-0000-7000-8000-000000000003'),
 };
 
-it.layer(NodeCrypto.layer, { excludeTestServices: true })('Channel Publication sitemap relay', (suite) => {
-  suite.effect('gives no part directory from a relay of another publication of the scope (#1728)', () =>
-    Effect.scoped(
+it.layer(Layer.merge(NodeCrypto.layer, Digest.layerWebCrypto), { excludeTestServices: true })(
+  'Channel Publication sitemap relay',
+  (suite) => {
+    suite.effect('gives no part directory from a relay of another publication of the scope (#1728)', () =>
       Effect.gen(function* verifyRelayOfThePublication() {
         const keys = Context.get(
           yield* Layer.build(PublicKeyPortLive.pipe(Layer.provide(publicKeyMac), Layer.provide(stated))),
@@ -70,6 +71,6 @@ it.layer(NodeCrypto.layer, { excludeTestServices: true })('Channel Publication s
         expect(yield* partBaseBehind(key)).toMatchObject({ value: `https://${host}/` });
         expect(yield* partBaseBehind(`${key.slice(1)}A`)).toMatchObject({ reason: 'OWNER_CONFLICT' });
       }),
-    ).pipe(Effect.provide(Digest.layerWebCrypto)),
-  );
-});
+    );
+  },
+);

@@ -129,6 +129,7 @@ afterEach(unmountAll);
 describe('new sales quote', () => {
   it.live('types the quote, saves once as sent and goes on', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount();
       yield* waitUntil(customersLoaded);
@@ -144,11 +145,12 @@ describe('new sales quote', () => {
         }),
       ]);
       expect(calls).toEqual(['saved']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('kept as a draft when the status says so', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount();
       yield* waitUntil(customersLoaded);
@@ -158,6 +160,6 @@ describe('new sales quote', () => {
       yield* pick('status', 'draft');
       yield* saveSent();
       expect(sent).toEqual([expect.objectContaining({ _tag: 'SalesQuoteCreate', status: 'draft' })]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

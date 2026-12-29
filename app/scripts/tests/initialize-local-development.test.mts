@@ -118,8 +118,8 @@ it.effect('accepts only a development configuration with local service endpoints
   }),
 );
 
-it.effect('the initializer composition uses only the runtime login for Auth, Core and scoped access', () =>
-  Effect.scoped(
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom))((suite) => {
+  suite.effect('the initializer composition uses only the runtime login for Auth, Core and scoped access', () =>
     Effect.gen(function* verifyInitializerIdentities() {
       const scopedRoles: string[] = [];
       let membershipReads = 0;
@@ -155,10 +155,12 @@ it.effect('the initializer composition uses only the runtime login for Auth, Cor
               return runtime;
             }),
         }),
-        Effect.provide(
-          ConfigProvider.layerAdd(ConfigProvider.fromEnvRecord({ ONTOS_DATABASE_POOL_SHARED: 'true' }), {
-            asPrimary: true,
-          }),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.orElse(
+            ConfigProvider.fromEnvRecord({ ONTOS_DATABASE_POOL_SHARED: 'true' }),
+            yield* ConfigProvider.ConfigProvider,
+          ),
         ),
       );
       const sessionRole = sqlStatement`select session_user::text as role`;
@@ -173,8 +175,8 @@ it.effect('the initializer composition uses only the runtime login for Auth, Cor
       expect(scopedRoles).toEqual(['ontos_runtime']);
       expect(membershipReads).toBe(1);
     }),
-  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerSecureRandom))),
-);
+  );
+});
 
 it.effect('an administrative connection still cannot install tenant access scope', () =>
   Effect.gen(function* refuseAdministrativeScope() {
@@ -281,40 +283,42 @@ it.effect('module-state reconciliation preserves migrated IDs and rejects identi
 const deriveVerticalCoreContract = ({ vertical }: { readonly vertical: string }) =>
   Effect.succeed(moduleContract(`${vertical}.core`));
 
-it.effect('derives the fixed local commerce launch modules through generated owner contracts', () =>
-  Effect.gen(function* testEffect5() {
-    const root = yield* Effect.tryPromise(() => mkdtemp(path.join(os.tmpdir(), LOCAL_MODULES_DIRECTORY_PREFIX)));
-    yield* Effect.tryPromise(() => mkdir(path.join(root, TOPOLOGY_DIRECTORY), { recursive: true }));
-    yield* Effect.tryPromise(() => writeFile(path.join(root, TOPOLOGY_PATH), topology, 'utf-8'));
-    expect(
-      yield* deriveActivatedModuleIds(root, deriveVerticalCoreContract).pipe(Effect.provide(NodeServices.layer)),
-    ).toEqual(['commerce-customer-context.core', 'commerce-market-catalog.core', 'party-registry.core']);
-    expect(LOCAL_DEVELOPMENT_VERTICALS).toEqual([
-      PARTY_REGISTRY_VERTICAL_ID,
-      MARKET_CATALOG_VERTICAL_ID,
-      CUSTOMER_CONTEXT_VERTICAL_ID,
-    ]);
-  }),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('derives the fixed local commerce launch modules through generated owner contracts', () =>
+    Effect.gen(function* testEffect5() {
+      const root = yield* Effect.tryPromise(() => mkdtemp(path.join(os.tmpdir(), LOCAL_MODULES_DIRECTORY_PREFIX)));
+      yield* Effect.tryPromise(() => mkdir(path.join(root, TOPOLOGY_DIRECTORY), { recursive: true }));
+      yield* Effect.tryPromise(() => writeFile(path.join(root, TOPOLOGY_PATH), topology, 'utf-8'));
+      expect(yield* deriveActivatedModuleIds(root, deriveVerticalCoreContract)).toEqual([
+        'commerce-customer-context.core',
+        'commerce-market-catalog.core',
+        'party-registry.core',
+      ]);
+      expect(LOCAL_DEVELOPMENT_VERTICALS).toEqual([
+        PARTY_REGISTRY_VERTICAL_ID,
+        MARKET_CATALOG_VERTICAL_ID,
+        CUSTOMER_CONTEXT_VERTICAL_ID,
+      ]);
+    }),
+  );
+});
 
 const deriveDuplicateContract = () => Effect.succeed(moduleContract('duplicate.core'));
 
-it.effect('rejects duplicate module IDs derived from different verticals', () =>
-  Effect.gen(function* testEffect6() {
-    const root = yield* Effect.tryPromise(() => mkdtemp(path.join(os.tmpdir(), LOCAL_MODULES_DIRECTORY_PREFIX)));
-    yield* Effect.tryPromise(() => mkdir(path.join(root, TOPOLOGY_DIRECTORY), { recursive: true }));
-    yield* Effect.tryPromise(() => writeFile(path.join(root, TOPOLOGY_PATH), topology, 'utf-8'));
-    expect(
-      Schema.is(LocalDevelopmentInitializationError)(
-        yield* Effect.flip(
-          deriveActivatedModuleIds(root, deriveDuplicateContract, ['party-registry', 'inventory']).pipe(
-            Effect.provide(NodeServices.layer),
-          ),
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('rejects duplicate module IDs derived from different verticals', () =>
+    Effect.gen(function* testEffect6() {
+      const root = yield* Effect.tryPromise(() => mkdtemp(path.join(os.tmpdir(), LOCAL_MODULES_DIRECTORY_PREFIX)));
+      yield* Effect.tryPromise(() => mkdir(path.join(root, TOPOLOGY_DIRECTORY), { recursive: true }));
+      yield* Effect.tryPromise(() => writeFile(path.join(root, TOPOLOGY_PATH), topology, 'utf-8'));
+      expect(
+        Schema.is(LocalDevelopmentInitializationError)(
+          yield* Effect.flip(deriveActivatedModuleIds(root, deriveDuplicateContract, ['party-registry', 'inventory'])),
         ),
-      ),
-    ).toBe(true);
-  }),
-);
+      ).toBe(true);
+    }),
+  );
+});
 
 const accessModuleOf = (moduleId: string, entrypointKey: string): AccessCatalogModule => {
   const entrypoint = defineTenantModuleEntrypoint({

@@ -56,6 +56,7 @@ import {
 import { RetailPartyDetailExecutor } from '../../src/integrations/retail-party-detail-executor.ts';
 import { commerceCustomerContextOwnerAuthorizationOverlayLive } from '../../src/persistence/owner-authorization-overlay.ts';
 import {
+  ProfilePersistenceDependencyFailure,
   readRetailPortalBindingForPrincipal,
   readRetailProfileByParty,
 } from '../../src/persistence/profile-persistence.ts';
@@ -174,7 +175,7 @@ export const makeEnrollmentProfileReconciliationFixture = Effect.fn('EnrollmentP
       spiceDb: yield* liveFixtureSpiceDb(fixture.permissionEnvironment),
       tenantId: fixture.tenantId,
       writerConnectionString: Redacted.make(connections.runtime.connectionString),
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+    }).pipe(Effect.provideContext(yield* Layer.build(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))));
     const at = yield* DateTime.now;
     const partyResourceId = randomUUID();
     const partyRef = {
@@ -195,29 +196,32 @@ export const makeEnrollmentProfileReconciliationFixture = Effect.fn('EnrollmentP
       // the exact native invocation; unknown Party/Tenant references remain invalid.
       Layer.succeed(RetailPartyDetailExecutor, {
         execute: ({ partyRef: requested }) =>
-          Effect.sync(() =>
-            Schema.decodeUnknownSync(PartyDetailResponseSchema)({
-              currentFactAssertions: [],
-              factHistory: [],
-              party: {
-                archivedAt:
-                  requested.tenantId === partyRef.tenantId && requested.resourceId === partyResourceId
-                    ? null
-                    : DateTime.formatIso(at),
-                createdAt: DateTime.formatIso(at),
-                displayName: 'Enrollment profile reconciliation Party',
-                partyRef: requested,
-                partyType: 'PERSON',
-                revision: 1,
-                updatedAt: DateTime.formatIso(at),
-              },
-              resolution: {
-                aliasChain: [],
-                canonicalPartyRef: requested,
-                kind: 'DIRECT',
-                requestedPartyRef: requested,
-              },
-            }),
+          Schema.decodeUnknownEffect(PartyDetailResponseSchema)({
+            currentFactAssertions: [],
+            factHistory: [],
+            party: {
+              archivedAt:
+                requested.tenantId === partyRef.tenantId && requested.resourceId === partyResourceId
+                  ? null
+                  : DateTime.formatIso(at),
+              createdAt: DateTime.formatIso(at),
+              displayName: 'Enrollment profile reconciliation Party',
+              partyRef: requested,
+              partyType: 'PERSON',
+              revision: 1,
+              updatedAt: DateTime.formatIso(at),
+            },
+            resolution: {
+              aliasChain: [],
+              canonicalPartyRef: requested,
+              kind: 'DIRECT',
+              requestedPartyRef: requested,
+            },
+          }).pipe(
+            Effect.mapError(
+              () =>
+                new ProfilePersistenceDependencyFailure({ reason: 'Invalid enrollment reconciliation Party detail' }),
+            ),
           ),
       }),
       partyRegistryRetailPartyResolverFactoryLive,

@@ -2,7 +2,6 @@ import { Hex } from 'effect/encoding';
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
 import { pricingRegistration } from '../../vertical.registration.ts';
 import { pricingManifest } from '../../vertical.manifest.ts';
-// @effect-diagnostics strictEffectProvide:off -- Integration test entrypoint composes its layers once; expires: 2027-03-31.
 import { Buffer } from 'node:buffer';
 import { makeNativeReadTestContext } from '@app/core-runtime/testing/native-reads';
 import { testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
@@ -3442,9 +3441,10 @@ it.layer(registeredBulkArtifactsLayer, { excludeTestServices: true, timeout: 120
   suite.effect(
     'settles registered public Price K1 and recovers only its exact K2 intent with truthful audit (#1278)',
     () =>
-      registeredPriceOriginalIntentTest().pipe(
-        Effect.provide(staffAuthenticationNamespaceRegistryLayer(['catalog', 'pricing'])),
-      ),
+      Effect.gen(function* withRegisteredAudiences() {
+        const registry = yield* Layer.build(staffAuthenticationNamespaceRegistryLayer(['catalog', 'pricing']));
+        return yield* registeredPriceOriginalIntentTest().pipe(Effect.provideContext(registry));
+      }),
     120_000,
   );
   suite.effect(

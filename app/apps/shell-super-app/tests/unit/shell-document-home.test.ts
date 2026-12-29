@@ -70,11 +70,15 @@ const target = Schema.decodeUnknownSync(ResolvedModuleTargetSchema)({
 });
 const moduleTarget = rstest.fn<ShellGovernedReadsService['moduleTarget']>();
 const loadHome = (overrides: Partial<typeof composition> = {}) =>
-  resolveDocumentHome({ canManagePeople: false, composition: { ...composition, ...overrides }, principal }).pipe(
-    Effect.provide(
+  Effect.flatMap(
+    Layer.build(
       Layer.mock(ShellGovernedReads, { moduleTarget, tenantModuleTargetCarrier: tenantModuleTargetTestCarrier }),
     ),
-    Effect.provideService(DocumentHomeCorrelationId, 'home-correlation'),
+    (fixtureServices) =>
+      resolveDocumentHome({ canManagePeople: false, composition: { ...composition, ...overrides }, principal }).pipe(
+        Effect.provideContext(fixtureServices),
+        Effect.provideService(DocumentHomeCorrelationId, 'home-correlation'),
+      ),
   );
 
 beforeEach(() => {

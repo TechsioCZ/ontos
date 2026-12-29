@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import {
   VariantUseChangeBasisUnavailable,
@@ -126,8 +126,8 @@ const persistence = (
   return variantUseChangePersistenceForAxes(service, basis(basisOverrides), tenantId, selectionAuthority);
 };
 
-describe('Variant use change persistence (#441)', () => {
-  it.effect('reports a definite conflict when reactivation reproduces an ACTIVE combination', () =>
+it.layer(NodeCrypto.layer)('Variant use change persistence (#441)', (suite) => {
+  suite.effect('reports a definite conflict when reactivation reproduces an ACTIVE combination', () =>
     Effect.gen(function* collision() {
       const failure = yield* persistence({
         readRecordedCombinations: () =>
@@ -137,10 +137,10 @@ describe('Variant use change persistence (#441)', () => {
         .pipe(Effect.flip);
       expect(Schema.is(VariantUseChangeConflict)(failure)).toBe(true);
       expect(failure).toMatchObject({ conflict: 'DUPLICATE_COMBINATION' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('proves a collision-free reactivation against a complete Cart population and Catalog evidence', () =>
+  suite.effect('proves a collision-free reactivation against a complete Cart population and Catalog evidence', () =>
     Effect.gen(function* clean() {
       const assessment = yield* persistence({}).assessReactivation({ productRef, variantRef });
       expect(assessment).toEqual({
@@ -148,10 +148,10 @@ describe('Variant use change persistence (#441)', () => {
         combinationKey: reactivationKey,
         decision: { changeKind: 'CORRECTED', revalidation: 'NOT_REQUIRED' },
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects a value retired from the Current Product-specific allowed set', () =>
+  suite.effect('rejects a value retired from the Current Product-specific allowed set', () =>
     Effect.gen(function* impermissible() {
       const retiredHash = effectiveValueItemKeyHash({
         ...item,
@@ -164,10 +164,10 @@ describe('Variant use change persistence (#441)', () => {
         .pipe(Effect.flip);
       expect(Schema.is(VariantUseChangeConflict)(failure)).toBe(true);
       expect(failure).toMatchObject({ conflict: 'INVALID_VALUE' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails closed when the Current Product-specific allowed set cannot be verified', () =>
+  suite.effect('fails closed when the Current Product-specific allowed set cannot be verified', () =>
     Effect.gen(function* allowedUnavailable() {
       const failure = yield* persistence({
         readCurrentAllowedValues: () =>
@@ -178,10 +178,10 @@ describe('Variant use change persistence (#441)', () => {
         .assessReactivation({ productRef, variantRef })
         .pipe(Effect.flip);
       expect(Schema.is(VariantUseChangeBasisUnavailable)(failure)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails closed without the Cart open-selection owner contract', () =>
+  suite.effect('fails closed without the Cart open-selection owner contract', () =>
     Effect.gen(function* noAuthority() {
       const service: VariantAxisPersistence = {
         govern: unexpected,
@@ -197,20 +197,20 @@ describe('Variant use change persistence (#441)', () => {
         .assessReactivation({ productRef, variantRef })
         .pipe(Effect.flip);
       expect(Schema.is(VariantUseChangeBasisUnavailable)(failure)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('blocks reactivation while an open Cart selection still references the Variant', () =>
+  suite.effect('blocks reactivation while an open Cart selection still references the Variant', () =>
     Effect.gen(function* openSelection() {
       const failure = yield* persistence({}, {}, authority(populationWith('cart-population-2', ['cart-selection-1'])))
         .assessReactivation({ productRef, variantRef })
         .pipe(Effect.flip);
       expect(Schema.is(VariantUseChangeConflict)(failure)).toBe(true);
       expect(failure).toMatchObject({ conflict: 'OPEN_SELECTION_REVALIDATION_REQUIRED' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails closed when the injected Cart population read is unavailable', () =>
+  suite.effect('fails closed when the injected Cart population read is unavailable', () =>
     Effect.gen(function* unavailablePopulation() {
       const failure = yield* persistence(
         {},
@@ -231,30 +231,30 @@ describe('Variant use change persistence (#441)', () => {
         .assessReactivation({ productRef, variantRef })
         .pipe(Effect.flip);
       expect(Schema.is(VariantUseChangeBasisUnavailable)(failure)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('blocks a retired parent Product before looking for a Current collision', () =>
+  suite.effect('blocks a retired parent Product before looking for a Current collision', () =>
     Effect.gen(function* retiredParent() {
       const failure = yield* persistence({}, { parentProductLifecycle: 'RETIRED' })
         .assessReactivation({ productRef, variantRef })
         .pipe(Effect.flip);
       expect(Schema.is(VariantUseChangeConflict)(failure)).toBe(true);
       expect(failure).toMatchObject({ conflict: 'RETIRED_PARENT_PRODUCT' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('blocks reactivation while a required Package Option is retired or inactive', () =>
+  suite.effect('blocks reactivation while a required Package Option is retired or inactive', () =>
     Effect.gen(function* retiredPackageOption() {
       const failure = yield* persistence({}, { requiredPackageOptions: [{ lifecycle: 'RETIRED' }] })
         .assessReactivation({ productRef, variantRef })
         .pipe(Effect.flip);
       expect(Schema.is(VariantUseChangeConflict)(failure)).toBe(true);
       expect(failure).toMatchObject({ conflict: 'RETIRED_PACKAGE_OPTION' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails closed when the owner-issued reactivation lifecycle basis is unavailable', () =>
+  suite.effect('fails closed when the owner-issued reactivation lifecycle basis is unavailable', () =>
     Effect.gen(function* unavailableReactivationBasis() {
       const failure = yield* variantUseChangePersistenceForAxes(
         {
@@ -278,10 +278,10 @@ describe('Variant use change persistence (#441)', () => {
         .assessReactivation({ productRef, variantRef })
         .pipe(Effect.flip);
       expect(Schema.is(VariantUseChangeBasisUnavailable)(failure)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('fails closed when the retired Variant no longer carries a documented value', () =>
+  suite.effect('fails closed when the retired Variant no longer carries a documented value', () =>
     Effect.gen(function* missingValue() {
       const failure = yield* persistence({
         readEffectiveValues: () =>
@@ -290,10 +290,10 @@ describe('Variant use change persistence (#441)', () => {
         .assessReactivation({ productRef, variantRef })
         .pipe(Effect.flip);
       expect(Schema.is(VariantUseChangeBasisUnavailable)(failure)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('maps an unavailable Current axis basis to a typed basis failure', () =>
+  suite.effect('maps an unavailable Current axis basis to a typed basis failure', () =>
     Effect.gen(function* unavailableBasis() {
       const failure = yield* persistence({
         readCurrent: () =>
@@ -307,10 +307,10 @@ describe('Variant use change persistence (#441)', () => {
         .assessReactivation({ productRef, variantRef })
         .pipe(Effect.flip);
       expect(Schema.is(VariantUseChangeBasisUnavailable)(failure)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('rejects a foreign tenant before reading private data', () =>
+  suite.effect('rejects a foreign tenant before reading private data', () =>
     Effect.gen(function* foreignTenant() {
       const failure = yield* persistence({
         readCurrent: () => Effect.die('foreign tenant must not read'),
@@ -321,6 +321,6 @@ describe('Variant use change persistence (#441)', () => {
         })
         .pipe(Effect.flip);
       expect(Schema.is(VariantUseChangeBasisUnavailable)(failure)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

@@ -113,7 +113,7 @@ const migrateOwner = (temporaryDirectory: string, folder: string, adminUrl: stri
       }),
     );
     expect(status).toBe(0);
-  }).pipe(Effect.provide(NodeServices.layer));
+  });
 
 const prepareMigratedOwnerDatabase = Effect.gen(function* prepareOwnerMigratedDatabase() {
   const connections = yield* loadDatabaseConnectionPair();
@@ -874,71 +874,73 @@ const proveFreshSourceDecisions = () =>
     }),
   );
 
-it.live(
-  'migrates fresh source decisions twice with scope, replay, concurrency and rollback safeguards',
-  proveFreshSourceDecisions,
-  90_000,
-);
-it.live(
-  'migrates populated exact v1 history twice without remapping retained meaning',
-  () =>
-    Effect.scoped(
-      Effect.gen(function* proveRetainedExactHistory() {
-        const { admin, legalEntity, migrateForwardTwice, principal, runtime, tenant } =
-          yield* prepareMigratedOwnerDatabase;
-        yield* inScope(admin, tenant, legalEntity);
-        const rows = yield* admin.unsafe<{ readonly payload: unknown }>(
-          'select payload from payment_term_catalog.create_term($1,$2,$3)',
-          [
-            tenant,
-            legalEntity,
-            JSON.stringify({
-              actingPrincipalId: principal,
-              actionInvocationId: randomUUID(),
-              activeFrom: '2026-09-01T00:00:00.000Z',
-              businessCode: 'LEGACY14',
-              compatibilityKey: 'net_days.invoice_issued_at.calendar_days_utc.v1',
-              displayName: 'Retained 14-day instant',
-              explanation: 'Retained original meaning',
-              reason: 'Historical fixture',
-              semantics: {
-                calculationRuleVersion: 1,
-                calendarRule: 'CALENDAR_DAYS_UTC',
-                days: 14,
-                dueDateAnchor: 'INVOICE_ISSUED_AT',
-                kind: 'NET_DAYS',
-              },
-            }),
-          ],
-        );
-        const created = yield* Schema.decodeUnknownEffect(Schema.Struct({ definition: PaymentTermDefinitionSchema }))(
-          rows[0]?.payload,
-        );
-        const retainedRows = yield* admin.unsafe(
-          'select row_to_json(r) as retained from payment_term_catalog.payment_term_revisions r',
-        );
-        yield* admin.unsafe('COMMIT');
-        yield* migrateForwardTwice;
-        expect(
-          yield* admin.unsafe('select row_to_json(r) as retained from payment_term_catalog.payment_term_revisions r'),
-        ).toEqual(retainedRows);
-        yield* inScope(runtime, tenant, legalEntity);
-        const current = yield* runtime.unsafe<{ readonly payload: unknown }>(
-          'select payload from payment_term_catalog.get_current($1,$2,$3)',
-          [tenant, legalEntity, created.definition.paymentTermRef.resourceId],
-        );
-        expect(current[0]?.payload).toMatchObject({
-          semantics: {
-            calculationRuleVersion: 1,
-            calendarRule: 'CALENDAR_DAYS_UTC',
-            days: 14,
-            dueDateAnchor: 'INVOICE_ISSUED_AT',
-            kind: 'NET_DAYS',
-          },
-        });
-        expect(current[0]?.payload).not.toHaveProperty('compatibleWith');
-        yield* runtime.unsafe('COMMIT');
-      }),
-    ),
-  90_000,
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'migrates fresh source decisions twice with scope, replay, concurrency and rollback safeguards',
+    proveFreshSourceDecisions,
+    90_000,
+  );
+  suite.effect(
+    'migrates populated exact v1 history twice without remapping retained meaning',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* proveRetainedExactHistory() {
+          const { admin, legalEntity, migrateForwardTwice, principal, runtime, tenant } =
+            yield* prepareMigratedOwnerDatabase;
+          yield* inScope(admin, tenant, legalEntity);
+          const rows = yield* admin.unsafe<{ readonly payload: unknown }>(
+            'select payload from payment_term_catalog.create_term($1,$2,$3)',
+            [
+              tenant,
+              legalEntity,
+              JSON.stringify({
+                actingPrincipalId: principal,
+                actionInvocationId: randomUUID(),
+                activeFrom: '2026-09-01T00:00:00.000Z',
+                businessCode: 'LEGACY14',
+                compatibilityKey: 'net_days.invoice_issued_at.calendar_days_utc.v1',
+                displayName: 'Retained 14-day instant',
+                explanation: 'Retained original meaning',
+                reason: 'Historical fixture',
+                semantics: {
+                  calculationRuleVersion: 1,
+                  calendarRule: 'CALENDAR_DAYS_UTC',
+                  days: 14,
+                  dueDateAnchor: 'INVOICE_ISSUED_AT',
+                  kind: 'NET_DAYS',
+                },
+              }),
+            ],
+          );
+          const created = yield* Schema.decodeUnknownEffect(Schema.Struct({ definition: PaymentTermDefinitionSchema }))(
+            rows[0]?.payload,
+          );
+          const retainedRows = yield* admin.unsafe(
+            'select row_to_json(r) as retained from payment_term_catalog.payment_term_revisions r',
+          );
+          yield* admin.unsafe('COMMIT');
+          yield* migrateForwardTwice;
+          expect(
+            yield* admin.unsafe('select row_to_json(r) as retained from payment_term_catalog.payment_term_revisions r'),
+          ).toEqual(retainedRows);
+          yield* inScope(runtime, tenant, legalEntity);
+          const current = yield* runtime.unsafe<{ readonly payload: unknown }>(
+            'select payload from payment_term_catalog.get_current($1,$2,$3)',
+            [tenant, legalEntity, created.definition.paymentTermRef.resourceId],
+          );
+          expect(current[0]?.payload).toMatchObject({
+            semantics: {
+              calculationRuleVersion: 1,
+              calendarRule: 'CALENDAR_DAYS_UTC',
+              days: 14,
+              dueDateAnchor: 'INVOICE_ISSUED_AT',
+              kind: 'NET_DAYS',
+            },
+          });
+          expect(current[0]?.payload).not.toHaveProperty('compatibleWith');
+          yield* runtime.unsafe('COMMIT');
+        }),
+      ),
+    90_000,
+  );
+});

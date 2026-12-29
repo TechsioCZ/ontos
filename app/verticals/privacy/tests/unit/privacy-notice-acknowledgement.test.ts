@@ -43,7 +43,7 @@ import {
   NoticeChannelDeliveryAuthorityForAcknowledgementsLive,
   privacyNoticeAcknowledgementChannel,
   makePrivacyNoticeInformationStep,
-  privacyNoticeInformationStepLive,
+  PrivacyNoticeInformationStep,
   acknowledgePreparedNotice,
 } from '../../src/services/privacy-notice-acknowledgement-authority.service.ts';
 import {
@@ -219,6 +219,12 @@ const preparedLifecycle = Effect.fn('NoticeUnit.preparedLifecycle')(function* pr
   });
   const ownerTransport = yield* Layer.build(remote.transport);
   const authority = Context.get(yield* Layer.build(remote.layer), CommerceCustomerContextNoticeSubjectAuthorityService);
+  const ports = ownerTransport.pipe(
+    Context.add(PrivacyNoticePresentationService, unit.dependencies.integrity),
+    Context.add(CommerceCustomerContextNoticeSubjectAuthorityService, authority),
+  );
+  const information = yield* makePrivacyNoticeInformationStep.pipe(Effect.provideContext(ports));
+  const actionContext = Context.add(ports, PrivacyNoticeInformationStep, information);
   const repository = { ...unit.dependencies.repository, listSubjects: () => Effect.succeed([remote.subject]) };
   const preparedSubject = yield* observeNoticeSubjectPreparation(
     {
@@ -228,7 +234,7 @@ const preparedLifecycle = Effect.fn('NoticeUnit.preparedLifecycle')(function* pr
       target,
     },
     authority,
-  ).pipe(Effect.provide(ownerTransport));
+  ).pipe(Effect.provideContext(ownerTransport));
   const dependencies = {
     ...unit.dependencies,
     repository,
@@ -254,192 +260,215 @@ const preparedLifecycle = Effect.fn('NoticeUnit.preparedLifecycle')(function* pr
       sql: 'select "acknowledgement_record" from "privacy"."notice_acknowledgements" where (((("privacy"."notice_acknowledgements"."tenant_id" = $1) and ("privacy"."notice_acknowledgements"."legal_entity_id" = $2))) and ("privacy"."notice_acknowledgements"."acknowledgement_id" = $3)) limit $4',
     },
   ];
-  return { authority, dependencies, owner, ownerTransport, preparationReads, preparedSubject, remote, services };
+  return {
+    actionContext,
+    authority,
+    dependencies,
+    owner,
+    ownerTransport,
+    preparationReads,
+    preparedSubject,
+    remote,
+    services,
+  };
 });
 
-it.effect('retains both preparation and commit Subject observations without repeating remote authority', () =>
-  Effect.gen(function* preparedReadEvidence() {
-    const unit = yield* fixture();
-    const presented = yield* (yield* operations(unit)).present(target);
-    const retainedSubject = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
-      createdAt: now,
-      subject: {
-        kind: 'DATA_SUBJECT',
-        partyRef: {
-          moduleId: 'party.registry',
-          resourceId: '20000000-0000-4000-8000-000000000001',
-          resourceType: 'party.registry.party',
-          tenantId,
-        },
+const preparedReadEvidenceScenario = Effect.gen(function* preparedReadEvidence() {
+  const unit = yield* fixture();
+  const presented = yield* (yield* operations(unit)).present(target);
+  const retainedSubject = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)({
+    createdAt: now,
+    subject: {
+      kind: 'DATA_SUBJECT',
+      partyRef: {
+        moduleId: 'party.registry',
+        resourceId: '20000000-0000-4000-8000-000000000001',
+        resourceType: 'party.registry.party',
+        tenantId,
       },
-      subjectRef: target.privacySubjectRef,
-      updatedAt: now,
-    });
-    const partyEvidence = Schema.decodeUnknownSync(PrivacySubjectOwnerEvidenceSchema)({
-      observedAt: now,
-      ownerRevision: 1,
-      partyRef: retainedSubject.subject.kind === 'DATA_SUBJECT' ? retainedSubject.subject.partyRef : null,
-      typeAssertions: [{ assertionId: 'unit:prepared-person', validFrom: now, validTo: '2026-10-20T12:00:30.000Z' }],
-    });
-    let subjectReads = 0;
-    let remoteCalls = 0;
-    const dependencies = {
-      ...unit.dependencies,
-      repository: {
-        ...unit.dependencies.repository,
-        listSubjects: () =>
-          Effect.sync(() => {
-            subjectReads += 1;
-            return [retainedSubject];
-          }),
-      },
-    };
-    const records = yield* dependencies.repository.listSubjects();
-    const preparationRead: DataAccessEventInput = {
-      accessKind: 'list',
-      queryHash: 'privacy.subject.for-scope.v1',
-      resultCount: records.length,
-      servingModuleKey: 'privacy.core',
-    };
-    const compositionRevision = 'a'.repeat(64);
-    const subject = yield* observeNoticeSubjectPreparation(
-      { compositionRevision, records, scope, target },
-      {
-        forScope: () => ({
-          resolve: () =>
-            Effect.sync(() => {
-              remoteCalls += 1;
-              return { evidenceRefs: ['unit:prepared-owner'], partyEvidence };
-            }),
+    },
+    subjectRef: target.privacySubjectRef,
+    updatedAt: now,
+  });
+  const partyEvidence = yield* Schema.decodeUnknownEffect(PrivacySubjectOwnerEvidenceSchema)({
+    observedAt: now,
+    ownerRevision: 1,
+    partyRef: retainedSubject.subject.kind === 'DATA_SUBJECT' ? retainedSubject.subject.partyRef : null,
+    typeAssertions: [{ assertionId: 'unit:prepared-person', validFrom: now, validTo: '2026-10-20T12:00:30.000Z' }],
+  });
+  let subjectReads = 0;
+  let remoteCalls = 0;
+  const dependencies = {
+    ...unit.dependencies,
+    repository: {
+      ...unit.dependencies.repository,
+      listSubjects: () =>
+        Effect.sync(() => {
+          subjectReads += 1;
+          return [retainedSubject];
         }),
-      },
-    );
-    const services = yield* operations(unit, scope, dependencies, unit.acknowledgements, subject);
-    const payload = { acknowledged: true as const, presentationReceipt: presented.presentationReceipt };
-    const acknowledge = acknowledgePreparedNotice(
-      {
-        context: { actionInvocationId: invocationId, compositionRevision, scope },
-        payload,
-        readEvidence: [preparationRead],
-        subject,
-      },
-      services,
-    );
-    expect(remoteCalls).toBe(1);
-    const result = yield* acknowledge(payload, invocationId);
-    expect(result.readEvidence).toEqual([
-      preparationRead,
-      preparationRead,
-      {
-        accessKind: 'list',
-        queryHash: 'privacy.notice-version.for-scope.v1',
-        resultCount: 1,
-        servingModuleKey: 'privacy.core',
-      },
-    ]);
-    expect(subjectReads).toBe(2);
-    expect(remoteCalls).toBe(1);
-    expect(unit.authorityCalls()).toBe(1);
-    expect(unit.records.size).toBe(1);
-    expect(Result.isFailure(yield* acknowledge(payload, otherInvocationId).pipe(Effect.result))).toBe(true);
-    expect(subjectReads).toBe(2);
-    expect(remoteCalls).toBe(1);
-    expect(unit.records.size).toBe(1);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+    },
+  };
+  const records = yield* dependencies.repository.listSubjects();
+  const preparationRead: DataAccessEventInput = {
+    accessKind: 'list',
+    queryHash: 'privacy.subject.for-scope.v1',
+    resultCount: records.length,
+    servingModuleKey: 'privacy.core',
+  };
+  const compositionRevision = 'a'.repeat(64);
+  const subject = yield* observeNoticeSubjectPreparation(
+    { compositionRevision, records, scope, target },
+    {
+      forScope: () => ({
+        resolve: () =>
+          Effect.sync(() => {
+            remoteCalls += 1;
+            return { evidenceRefs: ['unit:prepared-owner'], partyEvidence };
+          }),
+      }),
+    },
+  );
+  const services = yield* operations(unit, scope, dependencies, unit.acknowledgements, subject);
+  const payload = { acknowledged: true as const, presentationReceipt: presented.presentationReceipt };
+  const acknowledge = acknowledgePreparedNotice(
+    {
+      context: { actionInvocationId: invocationId, compositionRevision, scope },
+      payload,
+      readEvidence: [preparationRead],
+      subject,
+    },
+    services,
+  );
+  expect(remoteCalls).toBe(1);
+  const result = yield* acknowledge(payload, invocationId);
+  expect(result.readEvidence).toEqual([
+    preparationRead,
+    preparationRead,
+    {
+      accessKind: 'list',
+      queryHash: 'privacy.notice-version.for-scope.v1',
+      resultCount: 1,
+      servingModuleKey: 'privacy.core',
+    },
+  ]);
+  expect(subjectReads).toBe(2);
+  expect(remoteCalls).toBe(1);
+  expect(unit.authorityCalls()).toBe(1);
+  expect(unit.records.size).toBe(1);
+  expect(Result.isFailure(yield* acknowledge(payload, otherInvocationId).pipe(Effect.result))).toBe(true);
+  expect(subjectReads).toBe(2);
+  expect(remoteCalls).toBe(1);
+  expect(unit.records.size).toBe(1);
+});
 
-it.effect('serves exact immutable wording without proof and retains one acknowledgement on a fresh invocation', () =>
-  Effect.gen(function* exactInformationStep() {
-    const unit = yield* fixture();
-    const presentation = yield* (yield* operations(unit, scope, unit.dependencies)).present(target);
-    expect(presentation.notice).toEqual(notice);
-    expect(unit.records.size).toBe(0);
-    const payload = { acknowledged: true as const, presentationReceipt: presentation.presentationReceipt };
-    const { acknowledge } = yield* operations(unit, scope);
-    const first = yield* acknowledge(payload, invocationId);
-    yield* TestClock.adjust(1);
-    const second = yield* acknowledge(payload, otherInvocationId);
-    expect(second.acknowledgementRef).toEqual(first.acknowledgementRef);
-    expect(second.acknowledgedAt).toBe(first.acknowledgedAt);
-    expect(first.readEvidence).toEqual([
-      {
-        accessKind: 'list',
-        queryHash: 'privacy.notice-version.for-scope.v1',
-        resultCount: 1,
-        servingModuleKey: 'privacy.core',
-      },
-    ]);
-    expect(second.readEvidence).toEqual([
-      ...first.readEvidence,
-      {
-        accessKind: 'read',
-        queryHash: 'privacy.notice-acknowledgement.by-presentation.v1',
-        resultCount: 1,
-        servingModuleKey: 'privacy.core',
-      },
-    ]);
-    expect(unit.records.size).toBe(1);
-    expect(unit.authorityCalls()).toBe(3);
-    const [retained] = [...unit.records.values()];
-    expect(retained?.actionInvocationId).toBe(invocationId);
-    expect(retained?.recordedAt).toBe(now);
-    expect(JSON.stringify(retained)).not.toContain(Redacted.value(presentation.presentationReceipt));
-    expect(JSON.stringify(retained)).not.toContain(scope.authContextRef);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect(
+    'retains both preparation and commit Subject observations without repeating remote authority',
+    () => preparedReadEvidenceScenario,
+  );
+});
 
-it.effect('rejects a tampered receipt and different real session, actor, binding, namespace or scope', () =>
-  Effect.gen(function* callerBinding() {
-    const unit = yield* fixture();
-    const presented = yield* (yield* operations(unit, scope, unit.dependencies)).present(target);
-    const payload = { acknowledged: true as const, presentationReceipt: presented.presentationReceipt };
-    const changedScopes: readonly OperationalScope[] = [
-      { ...scope, authContextRef: 'another-session' },
-      { ...scope, authBindingId: '10000000-0000-4000-8000-000000000099' },
-      { ...scope, principalId: '10000000-0000-4000-8000-000000000099' },
-      { ...scope, tenantId: '10000000-0000-4000-8000-000000000099' },
-      { ...scope, legalEntityId: '10000000-0000-4000-8000-000000000099' },
-      { ...scope, authenticationNamespaceId: 'staff' },
-      { ...scope, impersonatedByPrincipalId: scope.principalId },
-    ];
-    for (const changed of changedScopes) {
-      const service = yield* operations(unit, changed);
-      expect(Result.isFailure(yield* service.acknowledge(payload, invocationId).pipe(Effect.result))).toBe(true);
-    }
-    const tampered = Redacted.make(`${Redacted.value(payload.presentationReceipt)}corrupt`);
-    const failure = yield* Effect.flip(
-      (yield* operations(unit, scope, unit.dependencies, unit.acknowledgements)).acknowledge(
-        { ...payload, presentationReceipt: tampered },
-        invocationId,
-      ),
-    );
-    expect(failure.code).toBe('privacy_notice_acknowledgement_invalid');
-    expect(unit.authorityCalls()).toBe(1);
-    expect(unit.records.size).toBe(0);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect(
+    'serves exact immutable wording without proof and retains one acknowledgement on a fresh invocation',
+    () =>
+      Effect.gen(function* exactInformationStep() {
+        const unit = yield* fixture();
+        const presentation = yield* (yield* operations(unit, scope, unit.dependencies)).present(target);
+        expect(presentation.notice).toEqual(notice);
+        expect(unit.records.size).toBe(0);
+        const payload = { acknowledged: true as const, presentationReceipt: presentation.presentationReceipt };
+        const { acknowledge } = yield* operations(unit, scope);
+        const first = yield* acknowledge(payload, invocationId);
+        yield* TestClock.adjust(1);
+        const second = yield* acknowledge(payload, otherInvocationId);
+        expect(second.acknowledgementRef).toEqual(first.acknowledgementRef);
+        expect(second.acknowledgedAt).toBe(first.acknowledgedAt);
+        expect(first.readEvidence).toEqual([
+          {
+            accessKind: 'list',
+            queryHash: 'privacy.notice-version.for-scope.v1',
+            resultCount: 1,
+            servingModuleKey: 'privacy.core',
+          },
+        ]);
+        expect(second.readEvidence).toEqual([
+          ...first.readEvidence,
+          {
+            accessKind: 'read',
+            queryHash: 'privacy.notice-acknowledgement.by-presentation.v1',
+            resultCount: 1,
+            servingModuleKey: 'privacy.core',
+          },
+        ]);
+        expect(unit.records.size).toBe(1);
+        expect(unit.authorityCalls()).toBe(3);
+        const [retained] = [...unit.records.values()];
+        expect(retained?.actionInvocationId).toBe(invocationId);
+        expect(retained?.recordedAt).toBe(now);
+        expect(JSON.stringify(retained)).not.toContain(Redacted.value(presentation.presentationReceipt));
+        expect(JSON.stringify(retained)).not.toContain(scope.authContextRef);
+      }),
+  );
+});
 
-it.effect('does not accept altered immutable Notice material or a substituted signed target', () =>
-  Effect.gen(function* exactMaterial() {
-    const unit = yield* fixture();
-    const presented = yield* (yield* operations(unit, scope, unit.dependencies)).present(target);
-    const claims = yield* unit.dependencies.integrity.open(presented.presentationReceipt);
-    for (const changed of [
-      { ...claims, wordingDigest: '0'.repeat(64) },
-      { ...claims, contentIdentity: 'notice:other-content' },
-      { ...claims, applicableScopeDigest: '0'.repeat(64) },
-      { ...claims, noticeVersionId: '10000000-0000-4000-8000-000000000099' },
-      { ...claims, servedAt: '2026-10-20T12:00:00.001Z' },
-    ]) {
-      const receipt = yield* unit.dependencies.integrity.seal(changed);
-      const result = yield* (yield* operations(unit, scope, unit.dependencies, unit.acknowledgements))
-        .acknowledge({ acknowledged: true, presentationReceipt: receipt }, invocationId)
-        .pipe(Effect.result);
-      expect(Result.isFailure(result)).toBe(true);
-    }
-    expect(unit.records.size).toBe(0);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('rejects a tampered receipt and different real session, actor, binding, namespace or scope', () =>
+    Effect.gen(function* callerBinding() {
+      const unit = yield* fixture();
+      const presented = yield* (yield* operations(unit, scope, unit.dependencies)).present(target);
+      const payload = { acknowledged: true as const, presentationReceipt: presented.presentationReceipt };
+      const changedScopes: readonly OperationalScope[] = [
+        { ...scope, authContextRef: 'another-session' },
+        { ...scope, authBindingId: '10000000-0000-4000-8000-000000000099' },
+        { ...scope, principalId: '10000000-0000-4000-8000-000000000099' },
+        { ...scope, tenantId: '10000000-0000-4000-8000-000000000099' },
+        { ...scope, legalEntityId: '10000000-0000-4000-8000-000000000099' },
+        { ...scope, authenticationNamespaceId: 'staff' },
+        { ...scope, impersonatedByPrincipalId: scope.principalId },
+      ];
+      for (const changed of changedScopes) {
+        const service = yield* operations(unit, changed);
+        expect(Result.isFailure(yield* service.acknowledge(payload, invocationId).pipe(Effect.result))).toBe(true);
+      }
+      const tampered = Redacted.make(`${Redacted.value(payload.presentationReceipt)}corrupt`);
+      const failure = yield* Effect.flip(
+        (yield* operations(unit, scope, unit.dependencies, unit.acknowledgements)).acknowledge(
+          { ...payload, presentationReceipt: tampered },
+          invocationId,
+        ),
+      );
+      expect(failure.code).toBe('privacy_notice_acknowledgement_invalid');
+      expect(unit.authorityCalls()).toBe(1);
+      expect(unit.records.size).toBe(0);
+    }),
+  );
+});
+
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('does not accept altered immutable Notice material or a substituted signed target', () =>
+    Effect.gen(function* exactMaterial() {
+      const unit = yield* fixture();
+      const presented = yield* (yield* operations(unit, scope, unit.dependencies)).present(target);
+      const claims = yield* unit.dependencies.integrity.open(presented.presentationReceipt);
+      for (const changed of [
+        { ...claims, wordingDigest: '0'.repeat(64) },
+        { ...claims, contentIdentity: 'notice:other-content' },
+        { ...claims, applicableScopeDigest: '0'.repeat(64) },
+        { ...claims, noticeVersionId: '10000000-0000-4000-8000-000000000099' },
+        { ...claims, servedAt: '2026-10-20T12:00:00.001Z' },
+      ]) {
+        const receipt = yield* unit.dependencies.integrity.seal(changed);
+        const result = yield* (yield* operations(unit, scope, unit.dependencies, unit.acknowledgements))
+          .acknowledge({ acknowledged: true, presentationReceipt: receipt }, invocationId)
+          .pipe(Effect.result);
+        expect(Result.isFailure(result)).toBe(true);
+      }
+      expect(unit.records.size).toBe(0);
+    }),
+  );
+});
 
 it.effect('rejects ended or unsupported applicability without silently substituting another Notice or language', () =>
   Effect.gen(function* exactScope() {
@@ -487,41 +516,10 @@ it.effect('rejects ended or unsupported applicability without silently substitut
   }),
 );
 
-it.effect('samples effective time after blocking Subject authority and signing before releasing the Notice', () =>
-  Effect.gen(function* latePresentation() {
-    const unit = yield* fixture({ ...notice, effectiveTo: '2026-10-20T12:00:00.001Z' });
-    const authorityDelayed = {
-      ...unit.dependencies,
-      subjectAuthority: {
-        resolve: () => TestClock.adjust(1).pipe(Effect.as({ evidenceRefs: ['unit:owner-evidence'] })),
-      },
-    };
-    expect(
-      Result.isFailure(yield* (yield* operations(unit, scope, authorityDelayed)).present(target).pipe(Effect.result)),
-    ).toBe(true);
-    yield* TestClock.setTime(Date.parse(now));
-    const signingDelayed = {
-      ...unit.dependencies,
-      integrity: {
-        ...unit.dependencies.integrity,
-        seal: (claims: Parameters<typeof unit.dependencies.integrity.seal>[0]) =>
-          unit.dependencies.integrity.seal(claims).pipe(Effect.tap(() => TestClock.adjust(1))),
-      },
-    };
-    expect(
-      Result.isFailure(yield* (yield* operations(unit, scope, signingDelayed)).present(target).pipe(Effect.result)),
-    ).toBe(true);
-    expect(unit.records.size).toBe(0);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-it.effect(
-  'samples effective time after blocking authority and persistence and fails the Action on an end boundary',
-  () =>
-    Effect.gen(function* lateAcknowledgement() {
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('samples effective time after blocking Subject authority and signing before releasing the Notice', () =>
+    Effect.gen(function* latePresentation() {
       const unit = yield* fixture({ ...notice, effectiveTo: '2026-10-20T12:00:00.001Z' });
-      const presented = yield* (yield* operations(unit, scope, unit.dependencies)).present(target);
-      const payload = { acknowledged: true as const, presentationReceipt: presented.presentationReceipt };
       const authorityDelayed = {
         ...unit.dependencies,
         subjectAuthority: {
@@ -529,562 +527,584 @@ it.effect(
         },
       };
       expect(
-        Result.isFailure(
-          yield* (yield* operations(unit, scope, authorityDelayed, unit.acknowledgements))
-            .acknowledge(payload, invocationId)
-            .pipe(Effect.result),
-        ),
+        Result.isFailure(yield* (yield* operations(unit, scope, authorityDelayed)).present(target).pipe(Effect.result)),
+      ).toBe(true);
+      yield* TestClock.setTime(Date.parse(now));
+      const signingDelayed = {
+        ...unit.dependencies,
+        integrity: {
+          ...unit.dependencies.integrity,
+          seal: (claims: Parameters<typeof unit.dependencies.integrity.seal>[0]) =>
+            unit.dependencies.integrity.seal(claims).pipe(Effect.tap(() => TestClock.adjust(1))),
+        },
+      };
+      expect(
+        Result.isFailure(yield* (yield* operations(unit, scope, signingDelayed)).present(target).pipe(Effect.result)),
       ).toBe(true);
       expect(unit.records.size).toBe(0);
-      yield* TestClock.setTime(Date.parse(now));
-      const blockingRepository = {
-        ...unit.acknowledgements,
-        record: (record: PrivacyNoticeAcknowledgement) =>
-          unit.acknowledgements.record(record).pipe(Effect.tap(() => TestClock.adjust(1))),
-      };
-      const failed = yield* Effect.flip(
-        (yield* operations(unit, scope, unit.dependencies, blockingRepository)).acknowledge(payload, invocationId),
-      );
-      expect(failed.code).toBe('privacy_notice_acknowledgement_invalid');
-      // The unit port records the attempted insert; real transaction rollback is a separate PostgreSQL proof.
-      expect(unit.records.size).toBe(1);
-      expect(DateTime.formatIso(yield* DateTime.now)).toBe('2026-10-20T12:00:00.001Z');
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+    }),
+  );
+});
 
-it.effect(
-  'derives one stable Provision only from a retained acknowledgement and preserves its original recording time',
-  () =>
-    Effect.gen(function* durableChannel() {
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect(
+    'samples effective time after blocking authority and persistence and fails the Action on an end boundary',
+    () =>
+      Effect.gen(function* lateAcknowledgement() {
+        const unit = yield* fixture({ ...notice, effectiveTo: '2026-10-20T12:00:00.001Z' });
+        const presented = yield* (yield* operations(unit, scope, unit.dependencies)).present(target);
+        const payload = { acknowledged: true as const, presentationReceipt: presented.presentationReceipt };
+        const authorityDelayed = {
+          ...unit.dependencies,
+          subjectAuthority: {
+            resolve: () => TestClock.adjust(1).pipe(Effect.as({ evidenceRefs: ['unit:owner-evidence'] })),
+          },
+        };
+        expect(
+          Result.isFailure(
+            yield* (yield* operations(unit, scope, authorityDelayed, unit.acknowledgements))
+              .acknowledge(payload, invocationId)
+              .pipe(Effect.result),
+          ),
+        ).toBe(true);
+        expect(unit.records.size).toBe(0);
+        yield* TestClock.setTime(Date.parse(now));
+        const blockingRepository = {
+          ...unit.acknowledgements,
+          record: (record: PrivacyNoticeAcknowledgement) =>
+            unit.acknowledgements.record(record).pipe(Effect.tap(() => TestClock.adjust(1))),
+        };
+        const failed = yield* Effect.flip(
+          (yield* operations(unit, scope, unit.dependencies, blockingRepository)).acknowledge(payload, invocationId),
+        );
+        expect(failed.code).toBe('privacy_notice_acknowledgement_invalid');
+        // The unit port records the attempted insert; real transaction rollback is a separate PostgreSQL proof.
+        expect(unit.records.size).toBe(1);
+        expect(DateTime.formatIso(yield* DateTime.now)).toBe('2026-10-20T12:00:00.001Z');
+      }),
+  );
+});
+
+const durableChannelScenario = Effect.gen(function* durableChannel() {
+  const unit = yield* fixture();
+  const lifecycle = yield* preparedLifecycle(unit);
+  const ports = lifecycle.services;
+  const presented = yield* ports.present(target);
+  const acknowledged = yield* ports.acknowledge(
+    { acknowledged: true, presentationReceipt: presented.presentationReceipt },
+    invocationId,
+  );
+  const acknowledgement = unit.records.values().next().value;
+  if (acknowledgement === undefined) {
+    return yield* new PrivacyNoticeAcknowledgementError({
+      code: 'privacy_notice_acknowledgement_unavailable',
+      reason: 'Expected retained unit acknowledgement',
+    });
+  }
+  const provisions = makeInMemoryNoticeProvisionRepository();
+  const request = yield* Schema.decodeUnknownEffect(RecordNoticeProvisionPayloadSchema)({
+    actionRef: null,
+    anonymousContextRef: null,
+    businessInteractionRef: target.businessInteractionRef,
+    channel: privacyNoticeAcknowledgementChannel,
+    claimRef: acknowledged.acknowledgementRef.resourceId,
+    controllerRef: 'controller:unit',
+    noticeVersionRef: target.noticeVersionId,
+    privacySubjectRef: target.privacySubjectRef.resourceId,
+    processingPurposeRef: 'purpose:unit',
+    processingScopeRef: 'scope:unit',
+    providedLanguage: 'en',
+  });
+  const context = {
+    actionInvocationId: otherInvocationId,
+    legalEntityId: scope.legalEntityId ?? '',
+    principalId: scope.principalId,
+    tenantId,
+  };
+  const authority = Context.get(
+    yield* Layer.build(NoticeChannelDeliveryAuthorityForAcknowledgementsLive).pipe(
+      Effect.provideService(PrivacyNoticePresentationService, unit.dependencies.integrity),
+      Effect.provideService(CommerceCustomerContextNoticeSubjectAuthorityService, lifecycle.authority),
+    ),
+    NoticeChannelDeliveryAuthority,
+  );
+  if (authority.forScope === undefined) {
+    return yield* new PrivacyNoticeAcknowledgementError({
+      code: 'privacy_notice_acknowledgement_unavailable',
+      reason: 'Expected actual scoped acknowledgement owner',
+    });
+  }
+  const reads: DataAccessEventInput[] = [];
+  const channel = authority.forScope({
+    acknowledgements: {
+      findById: (id) =>
+        unit.acknowledgements.findById(id).pipe(
+          Effect.tap((row) =>
+            Effect.sync(() => {
+              reads.push({
+                accessKind: 'read',
+                queryHash: 'privacy.notice-acknowledgement.by-id.v1',
+                resultCount: Option.isSome(row) ? 1 : 0,
+                servingModuleKey: 'privacy.core',
+              });
+            }),
+          ),
+        ),
+    },
+    prepared: { acknowledgement, readEvidence: [], subject: lifecycle.preparedSubject },
+    provisions: {
+      findById: (readTenantId, legalEntityId, provisionId) =>
+        provisions.findById(readTenantId, legalEntityId, provisionId).pipe(
+          Effect.tap((row) =>
+            Effect.sync(() => {
+              reads.push({
+                accessKind: 'read',
+                queryHash: 'privacy.notice-provision.by-id.v1',
+                resultCount: Option.isSome(row) ? 1 : 0,
+                servingModuleKey: 'privacy.core',
+              });
+            }),
+          ),
+        ),
+    },
+    scope,
+    subjects: lifecycle.dependencies.repository,
+  });
+  const notAnAcknowledgement = yield* unit.dependencies.integrity.open(presented.presentationReceipt);
+  expect(
+    Result.isFailure(
+      yield* channel
+        .resolve({ ...request, claimRef: notAnAcknowledgement.presentationId }, context)
+        .pipe(Effect.result),
+    ),
+  ).toBe(true);
+  const fact = yield* channel.resolve(request, context);
+  expect(fact.provision.provisionedAt).toBe(now);
+  expect(fact.provision.channelProof?.proofKind).toBe('INTERACTIVE_ACKNOWLEDGEMENT');
+  expect(fact.provision.provisionId).toBe(
+    `privacy-notice-acknowledgement:${acknowledged.acknowledgementRef.resourceId}`,
+  );
+  const retainedSubject = yield* Schema.decodeUnknownEffect(PrivacySubjectRecordSchema)({
+    createdAt: now,
+    subject: {
+      kind: 'DATA_SUBJECT',
+      partyRef: {
+        moduleId: 'party.registry',
+        resourceId: '20000000-0000-4000-8000-000000000001',
+        resourceType: 'party.registry.party',
+        tenantId,
+      },
+    },
+    subjectRef: target.privacySubjectRef,
+    updatedAt: now,
+  });
+  const { preparedSubject } = lifecycle;
+  const preparedInput = {
+    acknowledgements: unit.acknowledgements,
+    prepared: { acknowledgement, readEvidence: [], subject: preparedSubject },
+    provisions,
+    scope,
+    subjects: { listSubjects: () => Effect.succeed([retainedSubject]) },
+  };
+  const preparedChannel = authority.forScope(preparedInput);
+  const callsBeforePreparedCommit = lifecycle.remote.calls.length;
+  expect(yield* preparedChannel.resolve(request, context)).toEqual(fact);
+  expect(lifecycle.remote.calls).toHaveLength(callsBeforePreparedCommit);
+  expect(
+    Result.isFailure(
+      yield* preparedChannel.resolve({ ...request, providedLanguage: 'cs' }, context).pipe(Effect.result),
+    ),
+  ).toBe(true);
+  expect(
+    Result.isFailure(
+      yield* authority
+        .forScope({
+          ...preparedInput,
+          scope: { ...scope, legalEntityId: '10000000-0000-4000-8000-000000000099' },
+        })
+        .resolve(request, context)
+        .pipe(Effect.result),
+    ),
+  ).toBe(true);
+  expect(
+    Result.isFailure(
+      yield* authority
+        .forScope({
+          ...preparedInput,
+          subjects: {
+            listSubjects: () => Effect.succeed([{ ...retainedSubject, updatedAt: '2026-10-20T12:00:01.000Z' }]),
+          },
+        })
+        .resolve(request, context)
+        .pipe(Effect.result),
+    ),
+  ).toBe(true);
+  expect(
+    Result.isFailure(
+      yield* authority
+        .forScope({
+          ...preparedInput,
+          acknowledgements: {
+            findById: () => Effect.succeed(Option.some({ ...acknowledgement, businessInteractionRef: 'changed' })),
+          },
+        })
+        .resolve(request, context)
+        .pipe(Effect.result),
+    ),
+  ).toBe(true);
+  yield* TestClock.adjust(30_000);
+  expect(Result.isFailure(yield* preparedChannel.resolve(request, context).pipe(Effect.result))).toBe(true);
+  expect(lifecycle.remote.calls).toHaveLength(callsBeforePreparedCommit);
+  yield* TestClock.setTime(Date.parse(now));
+  reads.length = 0;
+  const harness = yield* makeActionTestHarness({
+    access: 'allowed',
+    applicationComposition: lifecycle.owner.applicationComposition,
+    expectedDeployment: lifecycle.owner.expectedDeployment,
+    ownerRegistration: privacyRegistration,
+    preparationReads: lifecycle.preparationReads,
+    services: [
+      bindActionTestServices(recordNoticeProvisionAction, {
+        authority: channel,
+        readEvidence: () => [...reads],
+        record: provisions.record,
+      }),
+    ],
+  });
+  const preparationProbe = makeActionPreparationProbe(recordNoticeProvisionAction);
+  const retained = yield* harness.runtime
+    .runAction(
+      preparationProbe.input({
+        audience: 'privacy',
+        payload: request,
+        principal: scope,
+        transport: { correlationId: 'provision-evidence-first', idempotencyKey: 'provision-evidence-first' },
+      }),
+    )
+    .pipe(
+      Effect.provideService(NoticeChannelDeliveryAuthority, authority),
+      Effect.provideContext(lifecycle.ownerTransport),
+    );
+  expect(Option.isSome(preparationProbe.snapshot())).toBe(true);
+  expect(lifecycle.remote.correlations.slice(callsBeforePreparedCommit)).toEqual(
+    // The Consent binding and the Subject's Party, each observed before and after the retained Subject.
+    Array.from({ length: 4 }, () => 'provision-evidence-first'),
+  );
+  expect(harness.snapshot().preparationQueries).toHaveLength(2);
+  expect(harness.snapshot().committed[0]?.evidence.dataAccessEvents.map(({ resultCount }) => resultCount)).toEqual([
+    1, 0,
+  ]);
+  reads.length = 0;
+  yield* TestClock.adjust(1000);
+  const repeatedResult = yield* harness.runtime
+    .runAction({
+      audience: 'privacy',
+      payload: request,
+      principal: scope,
+      registration: recordNoticeProvisionAction,
+      transport: { correlationId: 'provision-evidence-retained', idempotencyKey: 'provision-evidence-retained' },
+    })
+    .pipe(
+      Effect.provideService(NoticeChannelDeliveryAuthority, authority),
+      Effect.provideContext(lifecycle.ownerTransport),
+    );
+  expect(repeatedResult).toEqual(retained);
+  expect(lifecycle.remote.correlations.slice(callsBeforePreparedCommit + 4)).toEqual(
+    Array.from({ length: 4 }, () => 'provision-evidence-retained'),
+  );
+  expect(retained.recordedAt).toBe(now);
+  expect(harness.snapshot().committed[1]?.evidence.dataAccessEvents.map(({ resultCount }) => resultCount)).toEqual([
+    1, 1,
+  ]);
+  expect(JSON.stringify(harness.snapshot().committed.map(({ evidence }) => evidence.dataAccessEvents))).not.toContain(
+    Redacted.value(presented.presentationReceipt),
+  );
+  const repeated = yield* channel.resolve(request, context);
+  expect(repeated.retainedProvision).toEqual(retained);
+  expect(repeated.provision).toEqual(fact.provision);
+  const sameFact = yield* materializePrivacyNoticeProvision(repeated.provision, {
+    authoritativeProof: repeated.provision.channelProof ?? null,
+    recordedAt: repeated.retainedProvision?.recordedAt ?? '',
+  });
+  expect(sameFact).toEqual(retained);
+  for (const changed of [
+    { ...request, controllerRef: 'controller:foreign' },
+    { ...request, processingScopeRef: 'scope:foreign' },
+    { ...request, processingPurposeRef: 'purpose:foreign' },
+    { ...request, businessInteractionRef: 'interaction:foreign' },
+    { ...request, providedLanguage: 'cs' },
+    { ...request, noticeVersionRef: '10000000-0000-4000-8000-000000000099' },
+  ]) {
+    expect(Result.isFailure(yield* channel.resolve(changed, context).pipe(Effect.result))).toBe(true);
+  }
+  const otherSession = authority.forScope({
+    acknowledgements: unit.acknowledgements,
+    provisions,
+    scope: { ...scope, authContextRef: 'another-session' },
+    subjects: unit.dependencies.repository,
+  });
+  expect(Result.isFailure(yield* otherSession.resolve(request, context).pipe(Effect.result))).toBe(true);
+  expect(Result.isFailure(yield* authority.resolve(request, context).pipe(Effect.result))).toBe(true);
+  expect(unit.records.size).toBe(1);
+  return yield* Effect.void;
+});
+
+it.layer(Layer.mergeAll(NodeCrypto.layer, noticeUnitNamespaceLive))((suite) => {
+  suite.effect(
+    'derives one stable Provision only from a retained acknowledgement and preserves its original recording time',
+    () => durableChannelScenario,
+  );
+});
+
+it.layer(Layer.mergeAll(NodeCrypto.layer, noticeUnitNamespaceLive))((suite) => {
+  suite.effect(
+    'original acknowledgement preparation rejects receipt, session and Subject substitutions before owner HTTP or writes',
+    () =>
+      Effect.gen(function* rejectedActionPreparation() {
+        const unit = yield* fixture();
+        const lifecycle = yield* preparedLifecycle(unit);
+        const presented = yield* lifecycle.services.present(target);
+        const receipt = Redacted.value(presented.presentationReceipt);
+        const callsBeforeDenials = [...lifecycle.remote.calls];
+        const scenarios = [
+          {
+            code: 'privacy_notice_acknowledgement_invalid',
+            foreignSubject: false,
+            principal: scope,
+            receipt: `${receipt}corrupt`,
+          },
+          {
+            code: 'privacy_notice_acknowledgement_conflict',
+            foreignSubject: false,
+            principal: { ...scope, authContextRef: 'another-session' },
+            receipt,
+          },
+          { code: 'privacy_notice_acknowledgement_unavailable', foreignSubject: true, principal: scope, receipt },
+        ];
+        for (const scenario of scenarios) {
+          let writes = 0;
+          const probe = makeActionPreparationProbe(acknowledgePrivacyNoticeAction);
+          const harness = yield* makeActionTestHarness({
+            access: 'allowed',
+            applicationComposition: lifecycle.owner.applicationComposition,
+            expectedDeployment: lifecycle.owner.expectedDeployment,
+            ownerRegistration: privacyRegistration,
+            preparationReads: scenario.foreignSubject
+              ? [
+                  {
+                    execute: ({ params, scope: installed }) => {
+                      expect(params).toEqual([tenantId, scope.legalEntityId]);
+                      expect(installed).toEqual({ legalEntityId: scope.legalEntityId, tenantId });
+                      return Effect.succeed([
+                        {
+                          record: {
+                            ...lifecycle.remote.subject,
+                            subjectRef: {
+                              ...target.privacySubjectRef,
+                              resourceId: '10000000-0000-4000-8000-000000000099',
+                            },
+                          },
+                        },
+                      ]);
+                    },
+                    sql: 'select "subject_record" from "privacy"."privacy_subjects" where (("privacy"."privacy_subjects"."tenant_id" = $1) and ("privacy"."privacy_subjects"."legal_entity_id" = $2)) order by "privacy"."privacy_subjects"."recorded_at" asc',
+                  },
+                ]
+              : lifecycle.preparationReads,
+            services: [
+              bindActionTestServices(acknowledgePrivacyNoticeAction, {
+                acknowledge: () =>
+                  Effect.sync(() => {
+                    writes += 1;
+                  }).pipe(
+                    Effect.andThen(Effect.die('Rejected preparation must not reach acknowledgement persistence')),
+                  ),
+              }),
+            ],
+          });
+          const failed = yield* harness.runtime
+            .runAction(
+              probe.input({
+                audience: 'privacy',
+                payload: { acknowledged: true, presentationReceipt: scenario.receipt },
+                principal: scenario.principal,
+                transport: { correlationId: 'notice-preparation-denied', idempotencyKey: scenario.code },
+              }),
+            )
+            .pipe(Effect.provideContext(lifecycle.actionContext), Effect.flip);
+          expect(failed).toMatchObject({ code: scenario.code });
+          expect(probe.snapshot()).toEqual(Option.none());
+          expect(harness.snapshot().preparationQueries).toHaveLength(scenario.foreignSubject ? 1 : 0);
+          expect(harness.snapshot().committed).toEqual([]);
+          expect(lifecycle.remote.calls).toEqual(callsBeforeDenials);
+          expect(unit.records.size).toBe(0);
+          expect(writes).toBe(0);
+        }
+      }),
+  );
+});
+
+it.layer(Layer.mergeAll(NodeCrypto.layer, noticeUnitNamespaceLive))((suite) => {
+  suite.effect('the real acknowledgement Action commits the actual read metadata with its audit evidence', () =>
+    Effect.gen(function* actionReadEvidence() {
       const unit = yield* fixture();
       const lifecycle = yield* preparedLifecycle(unit);
-      const ports = lifecycle.services;
-      const presented = yield* ports.present(target);
-      const acknowledged = yield* ports.acknowledge(
-        { acknowledged: true, presentationReceipt: presented.presentationReceipt },
-        invocationId,
-      );
-      const acknowledgement = unit.records.values().next().value;
-      if (acknowledgement === undefined) {
-        return yield* new PrivacyNoticeAcknowledgementError({
-          code: 'privacy_notice_acknowledgement_unavailable',
-          reason: 'Expected retained unit acknowledgement',
-        });
-      }
-      const provisions = makeInMemoryNoticeProvisionRepository();
-      const request = Schema.decodeUnknownSync(RecordNoticeProvisionPayloadSchema)({
-        actionRef: null,
-        anonymousContextRef: null,
-        businessInteractionRef: target.businessInteractionRef,
-        channel: privacyNoticeAcknowledgementChannel,
-        claimRef: acknowledged.acknowledgementRef.resourceId,
-        controllerRef: 'controller:unit',
-        noticeVersionRef: target.noticeVersionId,
-        privacySubjectRef: target.privacySubjectRef.resourceId,
-        processingPurposeRef: 'purpose:unit',
-        processingScopeRef: 'scope:unit',
-        providedLanguage: 'en',
-      });
-      const context = {
-        actionInvocationId: otherInvocationId,
-        legalEntityId: scope.legalEntityId ?? '',
-        principalId: scope.principalId,
-        tenantId,
-      };
-      const authority = yield* Effect.gen(function* obtainChannel() {
-        return yield* NoticeChannelDeliveryAuthority;
-      }).pipe(
-        Effect.provide(NoticeChannelDeliveryAuthorityForAcknowledgementsLive),
-        Effect.provideService(PrivacyNoticePresentationService, unit.dependencies.integrity),
-        Effect.provideService(CommerceCustomerContextNoticeSubjectAuthorityService, lifecycle.authority),
-      );
-      if (authority.forScope === undefined) {
-        return yield* new PrivacyNoticeAcknowledgementError({
-          code: 'privacy_notice_acknowledgement_unavailable',
-          reason: 'Expected actual scoped acknowledgement owner',
-        });
-      }
-      const reads: DataAccessEventInput[] = [];
-      const channel = authority.forScope({
-        acknowledgements: {
-          findById: (id) =>
-            unit.acknowledgements.findById(id).pipe(
-              Effect.tap((row) =>
-                Effect.sync(() => {
-                  reads.push({
-                    accessKind: 'read',
-                    queryHash: 'privacy.notice-acknowledgement.by-id.v1',
-                    resultCount: Option.isSome(row) ? 1 : 0,
-                    servingModuleKey: 'privacy.core',
-                  });
-                }),
-              ),
-            ),
-        },
-        prepared: { acknowledgement, readEvidence: [], subject: lifecycle.preparedSubject },
-        provisions: {
-          findById: (readTenantId, legalEntityId, provisionId) =>
-            provisions.findById(readTenantId, legalEntityId, provisionId).pipe(
-              Effect.tap((row) =>
-                Effect.sync(() => {
-                  reads.push({
-                    accessKind: 'read',
-                    queryHash: 'privacy.notice-provision.by-id.v1',
-                    resultCount: Option.isSome(row) ? 1 : 0,
-                    servingModuleKey: 'privacy.core',
-                  });
-                }),
-              ),
-            ),
-        },
-        scope,
-        subjects: lifecycle.dependencies.repository,
-      });
-      const notAnAcknowledgement = yield* unit.dependencies.integrity.open(presented.presentationReceipt);
-      expect(
-        Result.isFailure(
-          yield* channel
-            .resolve({ ...request, claimRef: notAnAcknowledgement.presentationId }, context)
-            .pipe(Effect.result),
-        ),
-      ).toBe(true);
-      const fact = yield* channel.resolve(request, context);
-      expect(fact.provision.provisionedAt).toBe(now);
-      expect(fact.provision.channelProof?.proofKind).toBe('INTERACTIVE_ACKNOWLEDGEMENT');
-      expect(fact.provision.provisionId).toBe(
-        `privacy-notice-acknowledgement:${acknowledged.acknowledgementRef.resourceId}`,
-      );
-      const retainedSubject = Schema.decodeUnknownSync(PrivacySubjectRecordSchema)({
-        createdAt: now,
-        subject: {
-          kind: 'DATA_SUBJECT',
-          partyRef: {
-            moduleId: 'party.registry',
-            resourceId: '20000000-0000-4000-8000-000000000001',
-            resourceType: 'party.registry.party',
-            tenantId,
-          },
-        },
-        subjectRef: target.privacySubjectRef,
-        updatedAt: now,
-      });
-      const { preparedSubject } = lifecycle;
-      const preparedInput = {
-        acknowledgements: unit.acknowledgements,
-        prepared: { acknowledgement, readEvidence: [], subject: preparedSubject },
-        provisions,
-        scope,
-        subjects: { listSubjects: () => Effect.succeed([retainedSubject]) },
-      };
-      const preparedChannel = authority.forScope(preparedInput);
-      const callsBeforePreparedCommit = lifecycle.remote.calls.length;
-      expect(yield* preparedChannel.resolve(request, context)).toEqual(fact);
-      expect(lifecycle.remote.calls).toHaveLength(callsBeforePreparedCommit);
-      expect(
-        Result.isFailure(
-          yield* preparedChannel.resolve({ ...request, providedLanguage: 'cs' }, context).pipe(Effect.result),
-        ),
-      ).toBe(true);
-      expect(
-        Result.isFailure(
-          yield* authority
-            .forScope({ ...preparedInput, scope: { ...scope, legalEntityId: '10000000-0000-4000-8000-000000000099' } })
-            .resolve(request, context)
-            .pipe(Effect.result),
-        ),
-      ).toBe(true);
-      expect(
-        Result.isFailure(
-          yield* authority
-            .forScope({
-              ...preparedInput,
-              subjects: {
-                listSubjects: () => Effect.succeed([{ ...retainedSubject, updatedAt: '2026-10-20T12:00:01.000Z' }]),
-              },
-            })
-            .resolve(request, context)
-            .pipe(Effect.result),
-        ),
-      ).toBe(true);
-      expect(
-        Result.isFailure(
-          yield* authority
-            .forScope({
-              ...preparedInput,
-              acknowledgements: {
-                findById: () => Effect.succeed(Option.some({ ...acknowledgement, businessInteractionRef: 'changed' })),
-              },
-            })
-            .resolve(request, context)
-            .pipe(Effect.result),
-        ),
-      ).toBe(true);
-      yield* TestClock.adjust(30_000);
-      expect(Result.isFailure(yield* preparedChannel.resolve(request, context).pipe(Effect.result))).toBe(true);
-      expect(lifecycle.remote.calls).toHaveLength(callsBeforePreparedCommit);
-      yield* TestClock.setTime(Date.parse(now));
-      reads.length = 0;
+      const { services } = lifecycle;
+      const presented = yield* services.present(target);
       const harness = yield* makeActionTestHarness({
         access: 'allowed',
         applicationComposition: lifecycle.owner.applicationComposition,
         expectedDeployment: lifecycle.owner.expectedDeployment,
         ownerRegistration: privacyRegistration,
         preparationReads: lifecycle.preparationReads,
+        services: [bindActionTestServices(acknowledgePrivacyNoticeAction, services)],
+      });
+      const payload = {
+        acknowledged: true as const,
+        presentationReceipt: Redacted.value(presented.presentationReceipt),
+      };
+      const callsBeforeActions = lifecycle.remote.calls.length;
+      const preparationProbe = makeActionPreparationProbe(acknowledgePrivacyNoticeAction);
+      const firstInput = preparationProbe.input({
+        audience: 'privacy',
+        payload,
+        principal: scope,
+        transport: { correlationId: 'notice-evidence-first', idempotencyKey: 'notice-evidence-first' },
+      });
+      const first = yield* harness.runtime.runAction(firstInput).pipe(Effect.provideContext(lifecycle.actionContext));
+      expect(Option.isSome(preparationProbe.snapshot())).toBe(true);
+      const originalAcknowledgement = structuredClone([...unit.records.values()]);
+      yield* TestClock.adjust(1);
+      const second = yield* harness.runtime
+        .runAction({
+          audience: 'privacy',
+          payload,
+          principal: scope,
+          registration: acknowledgePrivacyNoticeAction,
+          transport: { correlationId: 'notice-evidence-retained', idempotencyKey: 'notice-evidence-retained' },
+        })
+        .pipe(Effect.provideContext(lifecycle.actionContext));
+      expect(second).toEqual(first);
+      expect(second.acknowledgedAt).toBe(now);
+      expect(lifecycle.remote.correlations.slice(callsBeforeActions)).toEqual([
+        ...Array.from({ length: 4 }, () => 'notice-evidence-first'),
+        ...Array.from({ length: 4 }, () => 'notice-evidence-retained'),
+      ]);
+      expect(harness.snapshot().preparationQueries).toHaveLength(2);
+      expect(first).not.toHaveProperty('readEvidence');
+      expect(unit.records.size).toBe(1);
+      const commits = harness.snapshot().committed;
+      expect(commits.length).toBe(2);
+      expect(originalAcknowledgement).toHaveLength(1);
+      expect([...unit.records.values()]).toEqual(originalAcknowledgement);
+      expect(originalAcknowledgement[0]).toMatchObject({
+        acknowledgedAt: now,
+        acknowledgementId: first.acknowledgementRef.resourceId,
+        actionInvocationId: commits[0]?.actionInvocationId,
+        recordedAt: now,
+      });
+      expect(commits[0]?.actionInvocationId).not.toBe(commits[1]?.actionInvocationId);
+      expect(
+        commits.map(({ actionKey, transport }) => ({ actionKey, correlationId: transport.correlationId })),
+      ).toEqual([
+        { actionKey: 'privacy.core.acknowledge-privacy-notice', correlationId: 'notice-evidence-first' },
+        { actionKey: 'privacy.core.acknowledge-privacy-notice', correlationId: 'notice-evidence-retained' },
+      ]);
+      const replay = yield* harness.runtime
+        .runAction(firstInput)
+        .pipe(Effect.provideContext(lifecycle.actionContext), Effect.flip);
+      expect(Predicate.isTagged(replay, 'ActionAlreadyCommitted')).toBe(true);
+      expect(harness.snapshot().committed).toHaveLength(2);
+      expect(harness.snapshot().preparationQueries).toHaveLength(2);
+      expect(lifecycle.remote.calls).toHaveLength(callsBeforeActions + 8);
+      expect([...unit.records.values()]).toEqual(originalAcknowledgement);
+      for (const commit of commits) {
+        expect(commit.evidence.auditEvidence).toEqual(
+          expect.objectContaining({
+            acknowledgementRef: first.acknowledgementRef,
+            noticeVersionId: first.noticeVersionId,
+          }),
+        );
+      }
+
+      expect(commits[0]?.evidence.dataAccessEvents).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            accessKind: 'list',
+            queryHash: 'privacy.notice-version.for-scope.v1',
+            resultCount: 1,
+            servingModuleKey: 'privacy.core',
+          }),
+        ]),
+      );
+      expect(commits[0]?.evidence.dataAccessEvents).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            accessKind: 'list',
+            queryHash: 'privacy.subject.for-scope.v1',
+            resultCount: 1,
+            servingModuleKey: 'privacy.core',
+          }),
+        ]),
+      );
+      expect(commits[0]?.evidence.dataAccessEvents.length).toBe(2);
+      expect(commits[1]?.evidence.dataAccessEvents).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            accessKind: 'read',
+            queryHash: 'privacy.notice-acknowledgement.by-presentation.v1',
+            resultCount: 1,
+            servingModuleKey: 'privacy.core',
+          }),
+        ]),
+      );
+      expect(commits[1]?.evidence.dataAccessEvents.length).toBe(3);
+      expect(JSON.stringify(commits.map(({ evidence }) => evidence.dataAccessEvents))).not.toContain(
+        Redacted.value(presented.presentationReceipt),
+      );
+      expect(JSON.stringify(commits.map(({ evidence }) => evidence.dataAccessEvents))).not.toContain(notice.wording);
+      const rejectingHarness = yield* makeActionTestHarness({
+        access: 'allowed',
+        applicationComposition: lifecycle.owner.applicationComposition,
+        expectedDeployment: lifecycle.owner.expectedDeployment,
+        ownerRegistration: privacyRegistration,
+        preparationReads: lifecycle.preparationReads,
         services: [
-          bindActionTestServices(recordNoticeProvisionAction, {
-            authority: channel,
-            readEvidence: () => [...reads],
-            record: provisions.record,
+          bindActionTestServices(acknowledgePrivacyNoticeAction, {
+            acknowledge: (received, actionInvocationId) =>
+              services.acknowledge(received, actionInvocationId).pipe(
+                Effect.map((result) => ({
+                  ...result,
+                  readEvidence: [
+                    ...result.readEvidence,
+                    {
+                      accessKind: 'read' as const,
+                      evidencePayloadJson: 'forbidden-for-metadata-only',
+                      queryHash: 'privacy.unit.invalid-evidence.v1',
+                      resultCount: 1,
+                      servingModuleKey: 'privacy.core',
+                    },
+                  ],
+                })),
+              ),
           }),
         ],
       });
-      const preparationProbe = makeActionPreparationProbe(recordNoticeProvisionAction);
-      const retained = yield* harness.runtime
-        .runAction(
-          preparationProbe.input({
-            audience: 'privacy',
-            payload: request,
-            principal: scope,
-            transport: { correlationId: 'provision-evidence-first', idempotencyKey: 'provision-evidence-first' },
-          }),
-        )
-        .pipe(
-          Effect.provideService(NoticeChannelDeliveryAuthority, authority),
-          Effect.provide(lifecycle.ownerTransport),
-        );
-      expect(Option.isSome(preparationProbe.snapshot())).toBe(true);
-      expect(lifecycle.remote.correlations.slice(callsBeforePreparedCommit)).toEqual(
-        // The Consent binding and the Subject's Party, each observed before and after the retained Subject.
-        Array.from({ length: 4 }, () => 'provision-evidence-first'),
-      );
-      expect(harness.snapshot().preparationQueries).toHaveLength(2);
-      expect(harness.snapshot().committed[0]?.evidence.dataAccessEvents.map(({ resultCount }) => resultCount)).toEqual([
-        1, 0,
-      ]);
-      reads.length = 0;
-      yield* TestClock.adjust(1000);
-      const repeatedResult = yield* harness.runtime
+      const rejected = yield* rejectingHarness.runtime
         .runAction({
           audience: 'privacy',
-          payload: request,
+          payload,
           principal: scope,
-          registration: recordNoticeProvisionAction,
-          transport: { correlationId: 'provision-evidence-retained', idempotencyKey: 'provision-evidence-retained' },
+          registration: acknowledgePrivacyNoticeAction,
+          transport: { correlationId: 'notice-evidence-rejected', idempotencyKey: 'notice-evidence-rejected' },
         })
-        .pipe(
-          Effect.provideService(NoticeChannelDeliveryAuthority, authority),
-          Effect.provide(lifecycle.ownerTransport),
-        );
-      expect(repeatedResult).toEqual(retained);
-      expect(lifecycle.remote.correlations.slice(callsBeforePreparedCommit + 4)).toEqual(
-        Array.from({ length: 4 }, () => 'provision-evidence-retained'),
-      );
-      expect(retained.recordedAt).toBe(now);
-      expect(harness.snapshot().committed[1]?.evidence.dataAccessEvents.map(({ resultCount }) => resultCount)).toEqual([
-        1, 1,
-      ]);
-      expect(
-        JSON.stringify(harness.snapshot().committed.map(({ evidence }) => evidence.dataAccessEvents)),
-      ).not.toContain(Redacted.value(presented.presentationReceipt));
-      const repeated = yield* channel.resolve(request, context);
-      expect(repeated.retainedProvision).toEqual(retained);
-      expect(repeated.provision).toEqual(fact.provision);
-      const sameFact = yield* materializePrivacyNoticeProvision(repeated.provision, {
-        authoritativeProof: repeated.provision.channelProof ?? null,
-        recordedAt: repeated.retainedProvision?.recordedAt ?? '',
-      });
-      expect(sameFact).toEqual(retained);
-      for (const changed of [
-        { ...request, controllerRef: 'controller:foreign' },
-        { ...request, processingScopeRef: 'scope:foreign' },
-        { ...request, processingPurposeRef: 'purpose:foreign' },
-        { ...request, businessInteractionRef: 'interaction:foreign' },
-        { ...request, providedLanguage: 'cs' },
-        { ...request, noticeVersionRef: '10000000-0000-4000-8000-000000000099' },
-      ]) {
-        expect(Result.isFailure(yield* channel.resolve(changed, context).pipe(Effect.result))).toBe(true);
-      }
-      const otherSession = authority.forScope({
-        acknowledgements: unit.acknowledgements,
-        provisions,
-        scope: { ...scope, authContextRef: 'another-session' },
-        subjects: unit.dependencies.repository,
-      });
-      expect(Result.isFailure(yield* otherSession.resolve(request, context).pipe(Effect.result))).toBe(true);
-      expect(Result.isFailure(yield* authority.resolve(request, context).pipe(Effect.result))).toBe(true);
-      expect(unit.records.size).toBe(1);
-      return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, noticeUnitNamespaceLive))),
-);
-
-it.effect(
-  'original acknowledgement preparation rejects receipt, session and Subject substitutions before owner HTTP or writes',
-  () =>
-    Effect.gen(function* rejectedActionPreparation() {
-      const unit = yield* fixture();
-      const lifecycle = yield* preparedLifecycle(unit);
-      const presented = yield* lifecycle.services.present(target);
-      const receipt = Redacted.value(presented.presentationReceipt);
-      const callsBeforeDenials = [...lifecycle.remote.calls];
-      const scenarios = [
-        {
-          code: 'privacy_notice_acknowledgement_invalid',
-          foreignSubject: false,
-          principal: scope,
-          receipt: `${receipt}corrupt`,
-        },
-        {
-          code: 'privacy_notice_acknowledgement_conflict',
-          foreignSubject: false,
-          principal: { ...scope, authContextRef: 'another-session' },
-          receipt,
-        },
-        { code: 'privacy_notice_acknowledgement_unavailable', foreignSubject: true, principal: scope, receipt },
-      ];
-      for (const scenario of scenarios) {
-        let writes = 0;
-        const probe = makeActionPreparationProbe(acknowledgePrivacyNoticeAction);
-        const harness = yield* makeActionTestHarness({
-          access: 'allowed',
-          applicationComposition: lifecycle.owner.applicationComposition,
-          expectedDeployment: lifecycle.owner.expectedDeployment,
-          ownerRegistration: privacyRegistration,
-          preparationReads: scenario.foreignSubject
-            ? [
-                {
-                  execute: ({ params, scope: installed }) => {
-                    expect(params).toEqual([tenantId, scope.legalEntityId]);
-                    expect(installed).toEqual({ legalEntityId: scope.legalEntityId, tenantId });
-                    return Effect.succeed([
-                      {
-                        record: {
-                          ...lifecycle.remote.subject,
-                          subjectRef: {
-                            ...target.privacySubjectRef,
-                            resourceId: '10000000-0000-4000-8000-000000000099',
-                          },
-                        },
-                      },
-                    ]);
-                  },
-                  sql: 'select "subject_record" from "privacy"."privacy_subjects" where (("privacy"."privacy_subjects"."tenant_id" = $1) and ("privacy"."privacy_subjects"."legal_entity_id" = $2)) order by "privacy"."privacy_subjects"."recorded_at" asc',
-                },
-              ]
-            : lifecycle.preparationReads,
-          services: [
-            bindActionTestServices(acknowledgePrivacyNoticeAction, {
-              acknowledge: () =>
-                Effect.sync(() => {
-                  writes += 1;
-                }).pipe(Effect.andThen(Effect.die('Rejected preparation must not reach acknowledgement persistence'))),
-            }),
-          ],
-        });
-        const failed = yield* harness.runtime
-          .runAction(
-            probe.input({
-              audience: 'privacy',
-              payload: { acknowledged: true, presentationReceipt: scenario.receipt },
-              principal: scenario.principal,
-              transport: { correlationId: 'notice-preparation-denied', idempotencyKey: scenario.code },
-            }),
-          )
-          .pipe(
-            Effect.provide(privacyNoticeInformationStepLive),
-            Effect.provideService(PrivacyNoticePresentationService, unit.dependencies.integrity),
-            Effect.provideService(CommerceCustomerContextNoticeSubjectAuthorityService, lifecycle.authority),
-            Effect.provide(lifecycle.ownerTransport),
-            Effect.flip,
-          );
-        expect(failed).toMatchObject({ code: scenario.code });
-        expect(probe.snapshot()).toEqual(Option.none());
-        expect(harness.snapshot().preparationQueries).toHaveLength(scenario.foreignSubject ? 1 : 0);
-        expect(harness.snapshot().committed).toEqual([]);
-        expect(lifecycle.remote.calls).toEqual(callsBeforeDenials);
-        expect(unit.records.size).toBe(0);
-        expect(writes).toBe(0);
-      }
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, noticeUnitNamespaceLive))),
-);
-
-it.effect('the real acknowledgement Action commits the actual read metadata with its audit evidence', () =>
-  Effect.gen(function* actionReadEvidence() {
-    const unit = yield* fixture();
-    const lifecycle = yield* preparedLifecycle(unit);
-    const { services } = lifecycle;
-    const presented = yield* services.present(target);
-    const harness = yield* makeActionTestHarness({
-      access: 'allowed',
-      applicationComposition: lifecycle.owner.applicationComposition,
-      expectedDeployment: lifecycle.owner.expectedDeployment,
-      ownerRegistration: privacyRegistration,
-      preparationReads: lifecycle.preparationReads,
-      services: [bindActionTestServices(acknowledgePrivacyNoticeAction, services)],
-    });
-    const payload = { acknowledged: true as const, presentationReceipt: Redacted.value(presented.presentationReceipt) };
-    const callsBeforeActions = lifecycle.remote.calls.length;
-    const preparationProbe = makeActionPreparationProbe(acknowledgePrivacyNoticeAction);
-    const firstInput = preparationProbe.input({
-      audience: 'privacy',
-      payload,
-      principal: scope,
-      transport: { correlationId: 'notice-evidence-first', idempotencyKey: 'notice-evidence-first' },
-    });
-    const first = yield* harness.runtime
-      .runAction(firstInput)
-      .pipe(
-        Effect.provide(privacyNoticeInformationStepLive),
-        Effect.provideService(PrivacyNoticePresentationService, unit.dependencies.integrity),
-        Effect.provideService(CommerceCustomerContextNoticeSubjectAuthorityService, lifecycle.authority),
-        Effect.provide(lifecycle.ownerTransport),
-      );
-    expect(Option.isSome(preparationProbe.snapshot())).toBe(true);
-    const originalAcknowledgement = structuredClone([...unit.records.values()]);
-    yield* TestClock.adjust(1);
-    const second = yield* harness.runtime
-      .runAction({
-        audience: 'privacy',
-        payload,
-        principal: scope,
-        registration: acknowledgePrivacyNoticeAction,
-        transport: { correlationId: 'notice-evidence-retained', idempotencyKey: 'notice-evidence-retained' },
-      })
-      .pipe(
-        Effect.provide(privacyNoticeInformationStepLive),
-        Effect.provideService(PrivacyNoticePresentationService, unit.dependencies.integrity),
-        Effect.provideService(CommerceCustomerContextNoticeSubjectAuthorityService, lifecycle.authority),
-        Effect.provide(lifecycle.ownerTransport),
-      );
-    expect(second).toEqual(first);
-    expect(second.acknowledgedAt).toBe(now);
-    expect(lifecycle.remote.correlations.slice(callsBeforeActions)).toEqual([
-      ...Array.from({ length: 4 }, () => 'notice-evidence-first'),
-      ...Array.from({ length: 4 }, () => 'notice-evidence-retained'),
-    ]);
-    expect(harness.snapshot().preparationQueries).toHaveLength(2);
-    expect(first).not.toHaveProperty('readEvidence');
-    expect(unit.records.size).toBe(1);
-    const commits = harness.snapshot().committed;
-    expect(commits.length).toBe(2);
-    expect(originalAcknowledgement).toHaveLength(1);
-    expect([...unit.records.values()]).toEqual(originalAcknowledgement);
-    expect(originalAcknowledgement[0]).toMatchObject({
-      acknowledgedAt: now,
-      acknowledgementId: first.acknowledgementRef.resourceId,
-      actionInvocationId: commits[0]?.actionInvocationId,
-      recordedAt: now,
-    });
-    expect(commits[0]?.actionInvocationId).not.toBe(commits[1]?.actionInvocationId);
-    expect(commits.map(({ actionKey, transport }) => ({ actionKey, correlationId: transport.correlationId }))).toEqual([
-      { actionKey: 'privacy.core.acknowledge-privacy-notice', correlationId: 'notice-evidence-first' },
-      { actionKey: 'privacy.core.acknowledge-privacy-notice', correlationId: 'notice-evidence-retained' },
-    ]);
-    const replay = yield* harness.runtime
-      .runAction(firstInput)
-      .pipe(
-        Effect.provide(privacyNoticeInformationStepLive),
-        Effect.provideService(PrivacyNoticePresentationService, unit.dependencies.integrity),
-        Effect.provideService(CommerceCustomerContextNoticeSubjectAuthorityService, lifecycle.authority),
-        Effect.provide(lifecycle.ownerTransport),
-        Effect.flip,
-      );
-    expect(Predicate.isTagged(replay, 'ActionAlreadyCommitted')).toBe(true);
-    expect(harness.snapshot().committed).toHaveLength(2);
-    expect(harness.snapshot().preparationQueries).toHaveLength(2);
-    expect(lifecycle.remote.calls).toHaveLength(callsBeforeActions + 8);
-    expect([...unit.records.values()]).toEqual(originalAcknowledgement);
-    for (const commit of commits) {
-      expect(commit.evidence.auditEvidence).toEqual(
-        expect.objectContaining({
-          acknowledgementRef: first.acknowledgementRef,
-          noticeVersionId: first.noticeVersionId,
-        }),
-      );
-    }
-
-    expect(commits[0]?.evidence.dataAccessEvents).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          accessKind: 'list',
-          queryHash: 'privacy.notice-version.for-scope.v1',
-          resultCount: 1,
-          servingModuleKey: 'privacy.core',
-        }),
-      ]),
-    );
-    expect(commits[0]?.evidence.dataAccessEvents).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          accessKind: 'list',
-          queryHash: 'privacy.subject.for-scope.v1',
-          resultCount: 1,
-          servingModuleKey: 'privacy.core',
-        }),
-      ]),
-    );
-    expect(commits[0]?.evidence.dataAccessEvents.length).toBe(2);
-    expect(commits[1]?.evidence.dataAccessEvents).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          accessKind: 'read',
-          queryHash: 'privacy.notice-acknowledgement.by-presentation.v1',
-          resultCount: 1,
-          servingModuleKey: 'privacy.core',
-        }),
-      ]),
-    );
-    expect(commits[1]?.evidence.dataAccessEvents.length).toBe(3);
-    expect(JSON.stringify(commits.map(({ evidence }) => evidence.dataAccessEvents))).not.toContain(
-      Redacted.value(presented.presentationReceipt),
-    );
-    expect(JSON.stringify(commits.map(({ evidence }) => evidence.dataAccessEvents))).not.toContain(notice.wording);
-    const rejectingHarness = yield* makeActionTestHarness({
-      access: 'allowed',
-      applicationComposition: lifecycle.owner.applicationComposition,
-      expectedDeployment: lifecycle.owner.expectedDeployment,
-      ownerRegistration: privacyRegistration,
-      preparationReads: lifecycle.preparationReads,
-      services: [
-        bindActionTestServices(acknowledgePrivacyNoticeAction, {
-          acknowledge: (received, actionInvocationId) =>
-            services.acknowledge(received, actionInvocationId).pipe(
-              Effect.map((result) => ({
-                ...result,
-                readEvidence: [
-                  ...result.readEvidence,
-                  {
-                    accessKind: 'read' as const,
-                    evidencePayloadJson: 'forbidden-for-metadata-only',
-                    queryHash: 'privacy.unit.invalid-evidence.v1',
-                    resultCount: 1,
-                    servingModuleKey: 'privacy.core',
-                  },
-                ],
-              })),
-            ),
-        }),
-      ],
-    });
-    const rejected = yield* rejectingHarness.runtime
-      .runAction({
-        audience: 'privacy',
-        payload,
-        principal: scope,
-        registration: acknowledgePrivacyNoticeAction,
-        transport: { correlationId: 'notice-evidence-rejected', idempotencyKey: 'notice-evidence-rejected' },
-      })
-      .pipe(
-        Effect.provide(privacyNoticeInformationStepLive),
-        Effect.provideService(PrivacyNoticePresentationService, unit.dependencies.integrity),
-        Effect.provideService(CommerceCustomerContextNoticeSubjectAuthorityService, lifecycle.authority),
-        Effect.provide(lifecycle.ownerTransport),
-        Effect.result,
-      );
-    expect(Result.isFailure(rejected)).toBe(true);
-    expect(rejectingHarness.snapshot().committed.length).toBe(0);
-    expect(rejectingHarness.snapshot().invocations.some(({ status }) => status === 'succeeded')).toBe(false);
-  }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, noticeUnitNamespaceLive))),
-);
+        .pipe(Effect.provideContext(lifecycle.actionContext), Effect.result);
+      expect(Result.isFailure(rejected)).toBe(true);
+      expect(rejectingHarness.snapshot().committed.length).toBe(0);
+      expect(rejectingHarness.snapshot().invocations.some(({ status }) => status === 'succeeded')).toBe(false);
+    }),
+  );
+});
 
 it('maps definite authenticated Notice authority denial to 403, invalidity to 422 and unavailable evidence to 503', () => {
   const denied = mapAcknowledgePrivacyNoticeActionProblem(

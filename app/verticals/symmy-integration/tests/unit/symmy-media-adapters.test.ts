@@ -10,7 +10,7 @@ import {
   shellGatewayContextContract,
 } from '@app/shared-contracts';
 import { NodeCrypto } from '@effect/platform-node';
-import { ConfigProvider, Deferred, Effect, Fiber, Option, Schema } from 'effect';
+import { Context, Layer, ConfigProvider, Deferred, Effect, Fiber, Option, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
@@ -332,11 +332,13 @@ const harness = (
   };
   const run = Effect.gen(function* executeGallery() {
     yield* holdTestModuleCredentials({ 'symmy-integration': 'internal-module-key' });
-    const { adapters } = yield* SymmyMediaAdapters;
+    const { adapters } = Context.get(
+      yield* Layer.build(SymmyMediaAdaptersLive.pipe(Layer.provide(NodeCrypto.layer))),
+      SymmyMediaAdapters,
+    );
     return yield* Option.getOrThrow(Option.fromUndefinedOr(adapters[0])).execute(input);
   }).pipe(
     withGalleryWorkerClaim(context),
-    Effect.provide(SymmyMediaAdaptersLive),
     Effect.provideService(SymmyImageFetch, {
       fetch: (url) => {
         world.fetched.push(url);
@@ -364,7 +366,6 @@ const harness = (
           return world.gone.has(known) ? assetD : known;
         }),
     }),
-    Effect.provide(NodeCrypto.layer),
     Effect.provideService(ConfigProvider.ConfigProvider, configuration),
     Effect.provideService(FetchHttpClient.Fetch, fetchPeer),
   );

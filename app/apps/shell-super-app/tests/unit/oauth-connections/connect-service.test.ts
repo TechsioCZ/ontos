@@ -4,7 +4,7 @@ import {
   ConnectionModuleIdSchema,
   ConnectionPrincipalIdSchema,
 } from '@app/shared-contracts/oauth-connections';
-import { DateTime, Duration, Effect, Fiber, Layer, Logger, Option, Ref, Result, Schema } from 'effect';
+import { Context, DateTime, Duration, Effect, Fiber, Layer, Logger, Option, Ref, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import type {
@@ -171,9 +171,9 @@ const flow: OAuthFlowService = {
 };
 /** The registry as the connect flow reads it; every agent listing is recorded into `agentReads`. */
 const servicesWith = (agentReads: string[]) =>
-  Layer.merge(
-    Layer.succeed(OAuthFlow, flow),
-    Layer.succeed(
+  Context.merge(
+    Context.make(OAuthFlow, flow),
+    Context.make(
       OAuthGrantRegistry,
       grantRegistryFixture({
         listAgentPrincipals: (tenantId) =>
@@ -234,21 +234,21 @@ const agentsDouble =
 const noAgents: ConnectOptionsPorts<never>['agentsOf'] = () => Effect.succeed([]);
 
 /** Everything `createDraft` names in its requirements. The inspection records each authority read it is asked. */
-const draftLayers = (agentReads: string[]) =>
+const draftServices = (agentReads: string[]) =>
   Effect.gen(function* draftDependencies() {
     const snapshot = yield* makeCompositionSnapshot([]);
     const inspection = subjectInspectionFixture({ snapshot, subjects: [] });
     const random = SecureRandom.make((size) => new Uint8Array(size).fill(7));
     return {
       inspection,
-      layer: Layer.mergeAll(
-        servicesWith(agentReads),
-        inspection.layer,
-        makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
-        Layer.succeed(SecureRandom.SecureRandom, random),
-        agentConnectionStoreDouble().layer,
-        unusedPeopleCommandsLayer,
-      ),
+      services: (yield* Layer.build(
+        Layer.mergeAll(
+          inspection.layer,
+          makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
+          agentConnectionStoreDouble().layer,
+          unusedPeopleCommandsLayer,
+        ),
+      )).pipe(Context.merge(servicesWith(agentReads)), Context.add(SecureRandom.SecureRandom, random)),
     };
   });
 
@@ -260,7 +260,7 @@ it.effect('offers only the scoped company, with the agents the person operates t
     session,
     request,
   ).pipe(
-    Effect.provide(servicesWith(agentReads)),
+    Effect.provideContext(servicesWith(agentReads)),
     Effect.flatMap((options) =>
       Effect.sync(() => {
         expect(options.state).toBe('ready');
@@ -289,7 +289,7 @@ it.effect('answers access_blocked, with no form, when the session is not scoped 
   const agentReads: string[] = [];
   const unscoped: ConnectSession = { ...session, scope: { ...session.scope, legalEntityId: 'le-unknown' } };
   return connectOptionsWith({ agentsOf: noAgents, authorityOf: authorityDouble(reads) })(unscoped, request).pipe(
-    Effect.provide(servicesWith(agentReads)),
+    Effect.provideContext(servicesWith(agentReads)),
     Effect.flatMap((options) =>
       Effect.sync(() => {
         expect(options.state).toBe('access_blocked');
@@ -305,7 +305,7 @@ it.effect('answers access_blocked, with no form, when the session is not scoped 
 it.effect('refuses a draft for an agent the person does not operate, before any authority read', () =>
   Effect.gen(function* agentDraftRefused() {
     const agentReads: string[] = [];
-    const { inspection, layer } = yield* draftLayers(agentReads);
+    const { inspection, services } = yield* draftServices(agentReads);
     const agentDraft: ConnectDraftRequest = {
       actingPrincipalId: Option.some(ConnectionPrincipalIdSchema.make('agent-1')),
       legalEntityId: ConnectionLegalEntityIdSchema.make('le-a'),
@@ -313,7 +313,7 @@ it.effect('refuses a draft for an agent the person does not operate, before any 
       oauthQuery: 'signed-query',
       writePolicy: 'direct',
     };
-    const refused = yield* createDraft(session, agentDraft).pipe(Effect.provide(layer), Effect.result);
+    const refused = yield* createDraft(session, agentDraft).pipe(Effect.provideContext(services), Effect.result);
     expect(Result.isFailure(refused)).toBe(true);
     if (Result.isFailure(refused)) {
       expect(refused.failure).toStrictEqual(
@@ -327,7 +327,7 @@ it.effect('refuses a draft for an agent the person does not operate, before any 
 
 it.effect('refuses a draft for a company other than the scoped one before any authority read', () =>
   Effect.gen(function* otherCompanyDraftRefused() {
-    const { inspection, layer } = yield* draftLayers([]);
+    const { inspection, services } = yield* draftServices([]);
     const otherCompany: ConnectDraftRequest = {
       actingPrincipalId: Option.none(),
       legalEntityId: ConnectionLegalEntityIdSchema.make('le-b'),
@@ -335,7 +335,7 @@ it.effect('refuses a draft for a company other than the scoped one before any au
       oauthQuery: 'signed-query',
       writePolicy: 'direct',
     };
-    const refused = yield* createDraft(session, otherCompany).pipe(Effect.provide(layer), Effect.result);
+    const refused = yield* createDraft(session, otherCompany).pipe(Effect.provideContext(services), Effect.result);
     expect(Result.isFailure(refused)).toBe(true);
     if (Result.isFailure(refused)) {
       expect(refused.failure).toStrictEqual(
@@ -420,7 +420,7 @@ const countingInspection = (inspection: ReturnType<typeof subjectInspectionFixtu
     }),
   ).pipe(Layer.provideMerge(inspection.layer));
 
-const approvalLayers = (
+const approvalServices = (
   draftOverrides: Partial<OAuthGrantRecord>,
   writes: string[],
   subjects: Parameters<typeof subjectInspectionFixture>[0]['subjects'] = [],
@@ -430,9 +430,16 @@ const approvalLayers = (
     const row = draftRow(yield* DateTime.nowAsDate, draftOverrides);
     const snapshot = yield* makeCompositionSnapshot([]);
     const inspection = subjectInspectionFixture({ snapshot, subjects });
-    return Layer.mergeAll(
-      Layer.succeed(OAuthFlow, flow),
-      Layer.succeed(
+    return (yield* Layer.build(
+      Layer.mergeAll(
+        countingInspection(inspection, calls ?? { capabilities: 0, scope: 0 }),
+        makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
+        agentConnectionStoreDouble().layer,
+        unusedPeopleCommandsLayer,
+      ),
+    )).pipe(
+      Context.add(OAuthFlow, flow),
+      Context.add(
         OAuthGrantRegistry,
         grantRegistryFixture({
           approveDraftGrant: () =>
@@ -448,11 +455,7 @@ const approvalLayers = (
             }),
         }),
       ),
-      countingInspection(inspection, calls ?? { capabilities: 0, scope: 0 }),
-      makeInstalledModuleCatalogLayer(Effect.succeed(snapshot)),
-      agentConnectionStoreDouble().layer,
-      unusedPeopleCommandsLayer,
-      Layer.succeed(OAuthAuthenticationAudit, {
+      Context.add(OAuthAuthenticationAudit, {
         record: () =>
           Effect.sync(() => {
             writes.push('audit');
@@ -464,7 +467,7 @@ const approvalLayers = (
 it.effect('a draft for all modules is refused when nothing is offered, before anything is inserted', () =>
   Effect.gen(function* allWithNothingOffered() {
     // No subject holds any right here, so the offer is empty and `all` has nothing to mean.
-    const { layer } = yield* draftLayers([]);
+    const { services } = yield* draftServices([]);
     const everything: ConnectDraftRequest = {
       actingPrincipalId: Option.none(),
       legalEntityId: ConnectionLegalEntityIdSchema.make(companyUuid),
@@ -472,7 +475,10 @@ it.effect('a draft for all modules is refused when nothing is offered, before an
       oauthQuery: 'signed-query',
       writePolicy: 'direct',
     };
-    const refused = yield* createDraft(approvalSession, everything).pipe(Effect.provide(layer), Effect.result);
+    const refused = yield* createDraft(approvalSession, everything).pipe(
+      Effect.provideContext(services),
+      Effect.result,
+    );
     expect(Result.isFailure(refused)).toBe(true);
     if (Result.isFailure(refused)) {
       expect(refused.failure).toStrictEqual(new ConnectionInvalid({ code: 'modules_invalid' }));
@@ -483,10 +489,13 @@ it.effect('a draft for all modules is refused when nothing is offered, before an
 it.effect('approval refuses a draft of another company before any authority read or write', () =>
   Effect.gen(function* otherCompanyApproval() {
     const writes: string[] = [];
-    const layer = yield* approvalLayers({ legalEntityId: otherCompanyUuid }, writes, [
+    const services = yield* approvalServices({ legalEntityId: otherCompanyUuid }, writes, [
       { legalEntityId: otherCompanyUuid, principalId: personUuid, tenantId: tenantUuid },
     ]);
-    const refused = yield* approve(approvalSession, approveRequest).pipe(Effect.provide(layer), Effect.result);
+    const refused = yield* approve(approvalSession, approveRequest).pipe(
+      Effect.provideContext(services),
+      Effect.result,
+    );
     expect(Result.isFailure(refused)).toBe(true);
     if (Result.isFailure(refused)) {
       expect(refused.failure).toStrictEqual(
@@ -500,10 +509,13 @@ it.effect('approval refuses a draft of another company before any authority read
 it.effect('approval refuses an agent draft whose agent the person no longer operates, before any write', () =>
   Effect.gen(function* agentApprovalRefused() {
     const writes: string[] = [];
-    const layer = yield* approvalLayers({ actingKind: 'agent', actingPrincipalId: agentUuid }, writes, [
+    const services = yield* approvalServices({ actingKind: 'agent', actingPrincipalId: agentUuid }, writes, [
       { kind: 'agent', legalEntityId: companyUuid, principalId: agentUuid, tenantId: tenantUuid },
     ]);
-    const refused = yield* approve(approvalSession, approveRequest).pipe(Effect.provide(layer), Effect.result);
+    const refused = yield* approve(approvalSession, approveRequest).pipe(
+      Effect.provideContext(services),
+      Effect.result,
+    );
     expect(Result.isFailure(refused)).toBe(true);
     if (Result.isFailure(refused)) {
       expect(refused.failure).toStrictEqual(
@@ -519,8 +531,11 @@ it.effect('approval re-checks the drafted modules against current authority and 
     // The person's subject is no longer offered any module, so the draft's `crm` read is not within authority now.
     const writes: string[] = [];
     const calls: InspectionCalls = { capabilities: 0, scope: 0 };
-    const layer = yield* approvalLayers({}, writes, [], calls);
-    const refused = yield* approve(approvalSession, approveRequest).pipe(Effect.provide(layer), Effect.result);
+    const services = yield* approvalServices({}, writes, [], calls);
+    const refused = yield* approve(approvalSession, approveRequest).pipe(
+      Effect.provideContext(services),
+      Effect.result,
+    );
     expect(Result.isFailure(refused)).toBe(true);
     if (Result.isFailure(refused)) {
       expect(refused.failure).toStrictEqual(new ConnectionInvalid({ code: 'modules_invalid' }));
@@ -536,13 +551,16 @@ it.effect('approval describes a member of the company once: one scope and at mos
     // A member of the company who holds no right: the description runs in full and finds nothing to offer.
     const writes: string[] = [];
     const calls: InspectionCalls = { capabilities: 0, scope: 0 };
-    const layer = yield* approvalLayers(
+    const services = yield* approvalServices(
       {},
       writes,
       [{ legalEntityId: companyUuid, principalId: personUuid, tenantId: tenantUuid }],
       calls,
     );
-    const refused = yield* approve(approvalSession, approveRequest).pipe(Effect.provide(layer), Effect.result);
+    const refused = yield* approve(approvalSession, approveRequest).pipe(
+      Effect.provideContext(services),
+      Effect.result,
+    );
     expect(Result.isFailure(refused)).toBe(true);
     expect(writes).toStrictEqual([]);
     expect(calls.scope).toBe(1);
@@ -554,7 +572,7 @@ it.effect('ends a stalled options build at the 20 second budget as the retryable
   const stalled: ConnectOptionsPorts<never> = { agentsOf: noAgents, authorityOf: () => Effect.never };
   return Effect.gen(function* stalledBuild() {
     const fiber = yield* connectOptionsWith(stalled)(session, request).pipe(
-      Effect.provide(servicesWith([])),
+      Effect.provideContext(servicesWith([])),
       Effect.forkChild,
     );
     yield* TestClock.adjust(Duration.seconds(19));
@@ -579,9 +597,10 @@ it.effect('logs one structured line with each phase duration and the counts when
       TestClock.adjust(Duration.seconds(4)).pipe(Effect.andThen(authorityDouble([])(asker, input, trace))),
   };
   return connectOptionsWith(slow)(session, request).pipe(
-    Effect.provide(servicesWith([])),
-    Effect.provide(
-      Logger.layer([
+    Effect.provideContext(servicesWith([])),
+    Effect.provideService(
+      Logger.CurrentLoggers,
+      new Set([
         Logger.make((options) => {
           entries.push(Logger.formatStructured.log(options));
         }),
@@ -632,9 +651,10 @@ it.effect('names the authority step that was running, with its timings and count
   };
   return Effect.gen(function* cutOffBuild() {
     const fiber = yield* connectOptionsWith(stalledInBatch)(session, request).pipe(
-      Effect.provide(servicesWith([])),
-      Effect.provide(
-        Logger.layer([
+      Effect.provideContext(servicesWith([])),
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([
           Logger.make((options) => {
             entries.push(Logger.formatStructured.log(options));
           }),
@@ -648,7 +668,7 @@ it.effect('names the authority step that was running, with its timings and count
     expect(entries).toHaveLength(1);
     const [entry] = entries;
     // Fixed names, counts and milliseconds only: no person, tenant, company, token or cookie value is logged.
-    const logged = Schema.decodeUnknownSync(SlowOptionsLogSchema)(entry);
+    const logged = yield* Schema.decodeUnknownEffect(SlowOptionsLogSchema)(entry);
     expect(Object.values(logged.annotations)).not.toContain(session.principalId);
     expect(Object.values(logged.annotations)).not.toContain(session.scope.tenantId);
     expect(entry).toMatchObject({

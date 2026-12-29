@@ -1,3 +1,4 @@
+import { ScopedRoutineInvocationError } from '@app/core-runtime';
 import { CatalogSelectionSchema } from '@app/catalog-selection-contracts/catalog-selection';
 import type { OutboxWorkerHandlerContext, ScopedRoutineInvoker } from '@app/core-runtime';
 import type { OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
@@ -255,7 +256,7 @@ describe('Inventory Reservation Confirmation', () => {
   it.effect('publishes readiness only after durable issuance and replays the exact owner proof on redelivery', () =>
     Effect.gen(function* issueFromWorker() {
       const reservation = yield* establishInventoryReservation(reservationInput());
-      const payload = Schema.decodeUnknownSync(ConfirmationIssuancePayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(ConfirmationIssuancePayloadSchema)({
         request: {
           confirmationRef,
           effectId,
@@ -269,18 +270,30 @@ describe('Inventory Reservation Confirmation', () => {
       const routineCalls: string[] = [];
       const routineInvoker: ScopedRoutineInvoker = {
         invoke: (routine, args) =>
-          Effect.sync(() => {
+          Effect.gen(function* invokeConfirmation() {
             routineCalls.push(routine.routineKey);
             let rows: readonly unknown[] = [];
             if (routine.routineKey === 'inventory.find-reservation-confirmation-by-attempt-for-worker') {
               rows = current === undefined ? [] : [{ record: current }];
             } else if (routine.routineKey === 'inventory.create-or-read-reservation-confirmation-for-worker') {
-              const candidate = Schema.decodeUnknownSync(ReservationConfirmationSchema)(args.at(0));
+              const candidate = yield* Schema.decodeUnknownEffect(ReservationConfirmationSchema)(args.at(0));
               current = candidate;
               rows = [{ outcome: 'INSERTED', record: candidate }];
             }
-            return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(rows);
-          }),
+            return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rows);
+          }).pipe(
+            Effect.mapError(
+              () =>
+                new ScopedRoutineInvocationError({
+                  code: 'scoped_routine_invocation_failed',
+                  constraint: Option.none(),
+                  ownerModuleKey: routine.ownerModuleKey,
+                  postgresCode: Option.none(),
+                  reason: 'Invalid scripted routine data',
+                  routineKey: routine.routineKey,
+                }),
+            ),
+          ),
       };
       const publications: { readonly durable: boolean; readonly input: unknown; readonly topic: string }[] = [];
       const workerScope: OutboxWorkerLegalEntityScope = {
@@ -420,7 +433,7 @@ describe('Inventory Reservation Confirmation', () => {
       const sibling = yield* service
         .issue({
           ...input,
-          confirmationRef: Schema.decodeUnknownSync(ReservationConfirmationRefSchema)({
+          confirmationRef: yield* Schema.decodeUnknownEffect(ReservationConfirmationRefSchema)({
             ...confirmationRef,
             resourceId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
           }),

@@ -249,114 +249,118 @@ const opsOnly = (ops: RentalOverviewSources['ops']): RentalOverviewSources => ({
 });
 
 for (const person of people) {
-  it.effect(`overview read equals the old browser computation on the seeded data: ${person.name}`, () =>
-    Effect.gen(function* overviewRead1() {
-      const loaded = yield* seeded;
-      const scope = scopeOf(person.principalId);
-      const records = yield* finishFacilityRecords({}, loaded, person.grants, scope).pipe(
-        Effect.flatMap((value) => overWire(RecordsResponseSchema, value)),
-      );
-      const overview = yield* finishFacilityOverview({ includeSearch: true }, loaded, person.grants, scope).pipe(
-        Effect.flatMap((value) => overWire(OverviewResponseSchema, value)),
-      );
-      const sources = opsOnly({ data: overview, status: 'ready' });
+  it.layer(NodeServices.layer)((suite) => {
+    suite.effect(`overview read equals the old browser computation on the seeded data: ${person.name}`, () =>
+      Effect.gen(function* overviewRead1() {
+        const loaded = yield* seeded;
+        const scope = scopeOf(person.principalId);
+        const records = yield* finishFacilityRecords({}, loaded, person.grants, scope).pipe(
+          Effect.flatMap((value) => overWire(RecordsResponseSchema, value)),
+        );
+        const overview = yield* finishFacilityOverview({ includeSearch: true }, loaded, person.grants, scope).pipe(
+          Effect.flatMap((value) => overWire(OverviewResponseSchema, value)),
+        );
+        const sources = opsOnly({ data: overview, status: 'ready' });
 
-      // Deadlines: identical rows, so none disappears and none is invented.
-      const expected = legacyDeadlines(records);
-      const actual = buildDeadlines(sources, new Map());
-      expect(actual).toEqual(expected);
+        // Deadlines: identical rows, so none disappears and none is invented.
+        const expected = legacyDeadlines(records);
+        const actual = buildDeadlines(sources, new Map());
+        expect(actual).toEqual(expected);
 
-      // Incidents (KPI + drill-down rows) and the upcoming-deadlines KPI.
-      expect(overview.incidents).toEqual(legacyIncidents(records));
-      const kpis = buildKpis({ deadlines: actual, names: new Map(), sources, today });
-      const incidents = kpis.find((kpi) => kpi.id === 'incidents');
-      expect(incidents?.value).toBe(legacyIncidents(records)?.length);
+        // Incidents (KPI + drill-down rows) and the upcoming-deadlines KPI.
+        expect(overview.incidents).toEqual(legacyIncidents(records));
+        const kpis = buildKpis({ deadlines: actual, names: new Map(), sources, today });
+        const incidents = kpis.find((kpi) => kpi.id === 'incidents');
+        expect(incidents?.value).toBe(legacyIncidents(records)?.length);
 
-      // Search rows, in the same order.
-      expect(buildSearchIndex(sources, new Map())).toEqual(legacySearchRows(records));
+        // Search rows, in the same order.
+        expect(buildSearchIndex(sources, new Map())).toEqual(legacySearchRows(records));
 
-      // Calendar agenda envelope (events, own inbox and preferences) and the Přehled tiles.
-      expect(overview.agenda).toEqual(records.agendas.agenda);
-      expect(overview.access).toEqual(records.access);
-      expect(overview.actorPrincipalRef).toEqual(records.actorPrincipalRef);
-      expect(
-        EffectArray.sort(
-          agendaIds.flatMap((agenda) => {
-            const envelope = records.agendas[agenda];
-            return envelope === undefined
-              ? []
-              : [{ agenda, records: legacyRecordCount(envelope.state), revision: envelope.revision }];
-          }),
-          compareAgendaSummary,
-        ),
-      ).toEqual(EffectArray.sort(overview.agendas, compareAgendaSummary));
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
-}
-
-it.effect('the seeded data exercises every part of the projection', () =>
-  Effect.gen(function* overviewRead2() {
-    const loaded = yield* seeded;
-    const management = people.at(0);
-    if (management === undefined) {
-      throw new Error('Missing management principal fixture');
-    }
-    const overview = yield* finishFacilityOverview(
-      { includeSearch: true },
-      loaded,
-      management.grants,
-      scopeOf(management.principalId),
-    );
-    expect(overview.agendas).toHaveLength(6);
-    const agendasWithDeadlines = new Set(
-      overview.deadlines.map((row) => {
-        const [source, agenda] = row.key.split(':');
-        return source === 'ops' ? (agenda ?? 'ops') : 'agenda';
+        // Calendar agenda envelope (events, own inbox and preferences) and the Přehled tiles.
+        expect(overview.agenda).toEqual(records.agendas.agenda);
+        expect(overview.access).toEqual(records.access);
+        expect(overview.actorPrincipalRef).toEqual(records.actorPrincipalRef);
+        expect(
+          EffectArray.sort(
+            agendaIds.flatMap((agenda) => {
+              const envelope = records.agendas[agenda];
+              return envelope === undefined
+                ? []
+                : [{ agenda, records: legacyRecordCount(envelope.state), revision: envelope.revision }];
+            }),
+            compareAgendaSummary,
+          ),
+        ).toEqual(EffectArray.sort(overview.agendas, compareAgendaSummary));
       }),
     );
-    expect(EffectArray.sort([...agendasWithDeadlines], Order.String)).toEqual([
-      'agenda',
-      'assets',
-      'documents',
-      'purchasing',
-      'security',
-    ]);
-    expect(overview.incidents?.length).toBeGreaterThan(0);
-    expect(overview.searchRows?.length).toBeGreaterThan(100);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  });
+}
 
-it.effect('Moje agenda gets no search rows, and without security access no incident count', () =>
-  Effect.gen(function* overviewRead3() {
-    const loaded = yield* seeded;
-    const operations = people.at(2);
-    if (operations === undefined) {
-      throw new Error('Missing operations principal fixture');
-    }
-    const overview = yield* finishFacilityOverview({}, loaded, operations.grants, scopeOf(operations.principalId));
-    expect(overview.searchRows).toBeUndefined();
-    expect(overview.incidents).toBeUndefined();
-    expect(overview.deadlines.length).toBeGreaterThan(0);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('the seeded data exercises every part of the projection', () =>
+    Effect.gen(function* overviewRead2() {
+      const loaded = yield* seeded;
+      const management = people.at(0);
+      if (management === undefined) {
+        throw new Error('Missing management principal fixture');
+      }
+      const overview = yield* finishFacilityOverview(
+        { includeSearch: true },
+        loaded,
+        management.grants,
+        scopeOf(management.principalId),
+      );
+      expect(overview.agendas).toHaveLength(6);
+      const agendasWithDeadlines = new Set(
+        overview.deadlines.map((row) => {
+          const [source, agenda] = row.key.split(':');
+          return source === 'ops' ? (agenda ?? 'ops') : 'agenda';
+        }),
+      );
+      expect(EffectArray.sort([...agendasWithDeadlines], Order.String)).toEqual([
+        'agenda',
+        'assets',
+        'documents',
+        'purchasing',
+        'security',
+      ]);
+      expect(overview.incidents?.length).toBeGreaterThan(0);
+      expect(overview.searchRows?.length).toBeGreaterThan(100);
+    }),
+  );
 
-it.effect('the overview response is a fraction of the records read', () =>
-  Effect.gen(function* overviewRead4() {
-    const loaded = yield* seeded;
-    const management = people.at(0);
-    if (management === undefined) {
-      throw new Error('Missing management principal fixture');
-    }
-    const scope = scopeOf(management.principalId);
-    const records = yield* finishFacilityRecords({}, loaded, management.grants, scope).pipe(
-      Effect.flatMap((value) => wireSize(RecordsResponseSchema, value)),
-    );
-    const overview = yield* finishFacilityOverview({ includeSearch: true }, loaded, management.grants, scope).pipe(
-      Effect.flatMap((value) => wireSize(OverviewResponseSchema, value)),
-    );
-    expect(overview).toBeLessThan(records / 2);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  suite.effect('Moje agenda gets no search rows, and without security access no incident count', () =>
+    Effect.gen(function* overviewRead3() {
+      const loaded = yield* seeded;
+      const operations = people.at(2);
+      if (operations === undefined) {
+        throw new Error('Missing operations principal fixture');
+      }
+      const overview = yield* finishFacilityOverview({}, loaded, operations.grants, scopeOf(operations.principalId));
+      expect(overview.searchRows).toBeUndefined();
+      expect(overview.incidents).toBeUndefined();
+      expect(overview.deadlines.length).toBeGreaterThan(0);
+    }),
+  );
+
+  suite.effect('the overview response is a fraction of the records read', () =>
+    Effect.gen(function* overviewRead4() {
+      const loaded = yield* seeded;
+      const management = people.at(0);
+      if (management === undefined) {
+        throw new Error('Missing management principal fixture');
+      }
+      const scope = scopeOf(management.principalId);
+      const records = yield* finishFacilityRecords({}, loaded, management.grants, scope).pipe(
+        Effect.flatMap((value) => wireSize(RecordsResponseSchema, value)),
+      );
+      const overview = yield* finishFacilityOverview({ includeSearch: true }, loaded, management.grants, scope).pipe(
+        Effect.flatMap((value) => wireSize(OverviewResponseSchema, value)),
+      );
+      expect(overview).toBeLessThan(records / 2);
+    }),
+  );
+});
 
 for (const { fullHistory, grants, name } of [
   {
@@ -385,53 +389,55 @@ for (const { fullHistory, grants, name } of [
     name: 'no grants',
   },
 ]) {
-  it.effect(`meter history applies the full-read field boundary for ${name}`, () =>
-    Effect.gen(function* meterHistoryBoundary() {
-      const loaded = yield* seeded;
-      const meters = yield* Schema.decodeUnknownEffect(MetersStateSchema)(loaded.rows.get('meters')?.state);
-      const meterId = meters.meters[0]?.id ?? '';
-      expect(meterId).not.toBe('');
-      const entry = {
-        agenda: 'meters',
-        at: '2026-10-21T08:00:00Z',
-        by: { principalId: principal('21'), tenantId },
-        changes: [
-          { after: 'confidential meter contract', before: 'confidential previous contract', field: 'contract' },
-          { after: '12345', before: '10000', field: 'readings.costMinor' },
-        ],
-        command: 'MeterUpdate',
-        entityId: meterId,
-        kind: 'changed',
-      };
-      const rows = new Map([
-        ...loaded.rows,
-        [
-          CHANGE_LOG_ROW,
-          {
-            revision: 1,
-            state: { entries: [entry] },
-            updatedAt: DateTime.toDateUtc(DateTime.makeUnsafe('2026-10-21T08:00:00Z')),
-          },
-        ],
-      ]);
-      const response = yield* finishFacilityRecords(
-        { agendas: ['meters'], historyFor: meterId },
-        { rows },
-        grants,
-        scopeOf(principal('21')),
-      ).pipe(Effect.flatMap((value) => overWire(RecordsResponseSchema, value)));
-      expect(response.history).toHaveLength(fullHistory ? 1 : 0);
-      if (fullHistory) {
-        expect(response.history?.[0]?.changes[0]?.after).toBe('confidential meter contract');
-      } else {
-        expect(JSON.stringify(response)).not.toContain('confidential');
-        expect(JSON.stringify(response)).not.toContain('readings.costMinor');
-      }
-      expect(rows.get(CHANGE_LOG_ROW)?.state).toStrictEqual({ entries: [entry] });
-      if (grants.readOperational || grants.writeOperational) {
-        expect(response.agendas.meters?.canReadFinancial).toBe(false);
-        expect(response.agendas.meters?.state.meters.length).toBeGreaterThan(0);
-      }
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
+  it.layer(NodeServices.layer)((suite) => {
+    suite.effect(`meter history applies the full-read field boundary for ${name}`, () =>
+      Effect.gen(function* meterHistoryBoundary() {
+        const loaded = yield* seeded;
+        const meters = yield* Schema.decodeUnknownEffect(MetersStateSchema)(loaded.rows.get('meters')?.state);
+        const meterId = meters.meters[0]?.id ?? '';
+        expect(meterId).not.toBe('');
+        const entry = {
+          agenda: 'meters',
+          at: '2026-10-21T08:00:00Z',
+          by: { principalId: principal('21'), tenantId },
+          changes: [
+            { after: 'confidential meter contract', before: 'confidential previous contract', field: 'contract' },
+            { after: '12345', before: '10000', field: 'readings.costMinor' },
+          ],
+          command: 'MeterUpdate',
+          entityId: meterId,
+          kind: 'changed',
+        };
+        const rows = new Map([
+          ...loaded.rows,
+          [
+            CHANGE_LOG_ROW,
+            {
+              revision: 1,
+              state: { entries: [entry] },
+              updatedAt: DateTime.toDateUtc(DateTime.makeUnsafe('2026-10-21T08:00:00Z')),
+            },
+          ],
+        ]);
+        const response = yield* finishFacilityRecords(
+          { agendas: ['meters'], historyFor: meterId },
+          { rows },
+          grants,
+          scopeOf(principal('21')),
+        ).pipe(Effect.flatMap((value) => overWire(RecordsResponseSchema, value)));
+        expect(response.history).toHaveLength(fullHistory ? 1 : 0);
+        if (fullHistory) {
+          expect(response.history?.[0]?.changes[0]?.after).toBe('confidential meter contract');
+        } else {
+          expect(JSON.stringify(response)).not.toContain('confidential');
+          expect(JSON.stringify(response)).not.toContain('readings.costMinor');
+        }
+        expect(rows.get(CHANGE_LOG_ROW)?.state).toStrictEqual({ entries: [entry] });
+        if (grants.readOperational || grants.writeOperational) {
+          expect(response.agendas.meters?.canReadFinancial).toBe(false);
+          expect(response.agendas.meters?.state.meters.length).toBeGreaterThan(0);
+        }
+      }),
+    );
+  });
 }

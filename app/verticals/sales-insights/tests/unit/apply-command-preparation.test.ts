@@ -30,61 +30,68 @@ const payload = Schema.decodeSync(SalesInsightsCommandPayloadSchema)({
   expectedRevision: 0,
 });
 for (const access of ['denied', 'unavailable'] as const) {
-  it.effect(`the registered SalesInsights Action refuses ${access} before SQL`, () =>
+  it.layer(UnrecordedStaffWritersLive)((suite) => {
+    suite.effect(`the registered SalesInsights Action refuses ${access} before SQL`, () =>
+      Effect.scoped(
+        Effect.gen(function* test() {
+          const harness = yield* makeActionTestHarness({ access, ownerRegistration: salesInsightsRegistration });
+          const failure = yield* harness.runtime
+            .runAction({
+              payload,
+              principal,
+              registration: applyCommandAction,
+              transport: { correlationId: 'metric-denied', idempotencyKey: `metric-${access}` },
+            })
+            .pipe(Effect.flip);
+          expect(Schema.is(access === 'denied' ? ActionPermissionDenied : ActionPermissionCheckError)(failure)).toBe(
+            true,
+          );
+          expect(harness.snapshot().transactionCount).toBe(0);
+          expect(harness.snapshot().committed).toEqual([]);
+        }),
+      ),
+    );
+  });
+}
+it.layer(UnrecordedStaffWritersLive)((suite) => {
+  suite.effect('remote reference failure stops the admitted Action before SQL', () =>
     Effect.scoped(
       Effect.gen(function* test() {
-        const harness = yield* makeActionTestHarness({ access, ownerRegistration: salesInsightsRegistration });
+        const harness = yield* makeActionTestHarness({
+          access: 'allowed',
+          ownerRegistration: salesInsightsRegistration,
+        });
+        let checked = false;
         const failure = yield* harness.runtime
           .runAction({
             payload,
             principal,
             registration: applyCommandAction,
-            transport: { correlationId: 'metric-denied', idempotencyKey: `metric-${access}` },
+            transport: { correlationId: 'metric-reference', idempotencyKey: 'metric-reference' },
           })
-          .pipe(Effect.flip);
-        expect(Schema.is(access === 'denied' ? ActionPermissionDenied : ActionPermissionCheckError)(failure)).toBe(
-          true,
-        );
+          .pipe(
+            Effect.provideService(SalesInsightsReferenceVerifier, {
+              verify: () =>
+                Effect.suspend(() => {
+                  expect(harness.snapshot().transactionCount).toBe(0);
+                  checked = true;
+                  return Effect.fail(
+                    new SalesInsightsReferenceUnavailable({
+                      code: 'sales_insights_reference_unavailable',
+                      reason: 'Reference owner unavailable',
+                    }),
+                  );
+                }),
+            }),
+            Effect.flip,
+          );
+        expect(Schema.is(SalesInsightsReferenceUnavailable)(failure)).toBe(true);
+        expect(checked).toBe(true);
         expect(harness.snapshot().transactionCount).toBe(0);
-        expect(harness.snapshot().committed).toEqual([]);
       }),
-    ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+    ),
   );
-}
-it.effect('remote reference failure stops the admitted Action before SQL', () =>
-  Effect.scoped(
-    Effect.gen(function* test() {
-      const harness = yield* makeActionTestHarness({ access: 'allowed', ownerRegistration: salesInsightsRegistration });
-      let checked = false;
-      const failure = yield* harness.runtime
-        .runAction({
-          payload,
-          principal,
-          registration: applyCommandAction,
-          transport: { correlationId: 'metric-reference', idempotencyKey: 'metric-reference' },
-        })
-        .pipe(
-          Effect.provideService(SalesInsightsReferenceVerifier, {
-            verify: () =>
-              Effect.suspend(() => {
-                expect(harness.snapshot().transactionCount).toBe(0);
-                checked = true;
-                return Effect.fail(
-                  new SalesInsightsReferenceUnavailable({
-                    code: 'sales_insights_reference_unavailable',
-                    reason: 'Reference owner unavailable',
-                  }),
-                );
-              }),
-          }),
-          Effect.flip,
-        );
-      expect(Schema.is(SalesInsightsReferenceUnavailable)(failure)).toBe(true);
-      expect(checked).toBe(true);
-      expect(harness.snapshot().transactionCount).toBe(0);
-    }),
-  ).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-);
+});
 it.effect('owner preparation does not re-decide run after an approval', () =>
   prepareSalesInsightsCommand(
     { _tag: 'CreateMetric', title: 'Schválená změna' },

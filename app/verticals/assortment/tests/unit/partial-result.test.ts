@@ -153,7 +153,7 @@ it.effect('treats invalidated and unverifiable slices as omission without fabric
 it.effect('rejects wrong request contexts and cross-tenant Product slices before accumulation', () =>
   Effect.gen(function* rejectsContextMismatches() {
     const expected = context();
-    const wrongSubject = Schema.decodeUnknownSync(AssortmentDiscoveryDisclosureContextSchema)({
+    const wrongSubject = yield* Schema.decodeUnknownEffect(AssortmentDiscoveryDisclosureContextSchema)({
       ...encodedContext(expected),
       subject: {
         kind: 'IDENTIFIED',

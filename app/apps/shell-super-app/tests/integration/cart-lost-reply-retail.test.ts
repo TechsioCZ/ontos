@@ -46,7 +46,6 @@ const composed = {
 };
 
 const appRoot = new URL('../../../../', import.meta.url).pathname;
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
 
 interface Customer {
   readonly bearer: string;
@@ -231,19 +230,19 @@ const lostReplyRetail = withAccessAdminCase((accessCase: AccessAdminCase) =>
         JSON.stringify({ observed: customer.observed, problems }, undefined, 2),
       );
       expect(problems, 'every section of the proof held').toEqual([]);
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '600 seconds' })(
-  'the composed lost-reply proofs, Retail Customer',
-  (suite) => {
-    describe('Retail', () => {
-      suite.effect(
-        'answers the repeat of a change and of a removal from the stored reply, and refuses it once the right is revoked',
-        () => lostReplyRetail,
-        1_800_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '600 seconds',
+})('the composed lost-reply proofs, Retail Customer', (suite) => {
+  describe('Retail', () => {
+    suite.effect(
+      'answers the repeat of a change and of a removal from the stored reply, and refuses it once the right is revoked',
+      () => lostReplyRetail,
+      1_800_000,
+    );
+  });
+});

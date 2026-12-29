@@ -5,7 +5,7 @@ import {
 } from '@app/commerce-customer-context-contracts/retail-customer/client';
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import { CurrentPricingDecisionResponseSchema } from '@app/pricing-contracts/current-pricing-decision';
-import { Effect, Layer, Redacted } from 'effect';
+import { Effect, Redacted } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -340,7 +340,10 @@ const problem = (tag: string, status: number, extra: ProblemExtras = {}) =>
   );
 
 const failureOf = <Value, Failure>(call: Effect.Effect<Value, Failure>, answer: Response) =>
-  call.pipe(Effect.flip, Effect.provide(Layer.succeed(FetchHttpClient.Fetch, async () => answer.clone())));
+  call.pipe(
+    Effect.flip,
+    Effect.provideService(FetchHttpClient.Fetch, async () => answer.clone()),
+  );
 
 describe('Owner Retry-After through the generated owner clients', () => {
   const owner = {

@@ -7,9 +7,9 @@ import { and, eq } from 'drizzle-orm';
 import type { TrustedPrincipalContext } from '@app/core-runtime';
 import { DateTime, Effect, Layer, Match, Option, Predicate, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { TestClock } from 'effect/testing';
-import { assert, describe, expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
 import { makeActionRepository } from '../../../../packages/core-runtime/src/actions/repository.ts';
@@ -88,9 +88,6 @@ import type { EvidenceNativeDatabase } from './evidence-native-support.ts';
 type GatewayFamily = typeof PaymentGatewayProviderFamilySchema.Type;
 type StripeEvent = ReturnType<typeof stripeEventEnvelope>;
 
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
-
 /** The fixture webhook signing secret of the binding's credential reference; no real account. */
 const STRIPE_SECRET_REF = 'stripe-sandbox-1';
 const WEBHOOK_SECRET = 'whsec_c17_capture_fixture_secret';
@@ -144,10 +141,10 @@ const stripeAdapter: GatewayProviderAdapter = {
     }),
 };
 
-const AdaptersLive = Layer.succeed(GatewayProviderAdapters, {
+const stripeAdapters: GatewayProviderAdaptersContract = {
   forFamily: (family) =>
     family === 'STRIPE' ? Effect.succeed(stripeAdapter) : Effect.fail(unavailable(family, 'adapter_not_installed')),
-});
+};
 
 /** The real Core Action runtime under the installed Composition revision. */
 const makeActions = Effect.fn('PspCaptureNative.makeActions')(function* makeActions(database: EvidenceNativeDatabase) {
@@ -261,25 +258,27 @@ const deliver = Effect.fn('PspCaptureNative.deliver')(function* deliver(
     rawBody: encodeBase64(input.body),
     transportDeliveryRef: `relay-${input.idempotencyKey}`,
   };
-  return yield* Effect.gen(function* receiveAtFixedInstant() {
-    yield* TestClock.setTime(RECEIVED_AT_SECONDS * 1000);
-    return yield* actions.runAction({
-      payload,
-      principal:
-        input.principal ??
-        routeScopedPrincipalOf(scope, {
-          bindingId: input.routeBindingId,
-          compositionRevision: COMPOSITION_R1,
-          operation: CAPTURE_ROUTE_OPERATION,
-        }),
-      registration: captureProviderNotificationAction,
-      transport: { correlationId: 'payment-psp-capture', idempotencyKey: input.idempotencyKey },
-    });
-  }).pipe(
-    Effect.provide(
-      Layer.merge(
-        input.adapters === undefined ? AdaptersLive : Layer.succeed(GatewayProviderAdapters, input.adapters),
-        TestClock.layer(),
+  return yield* Effect.scoped(
+    Layer.build(TestClock.layer()).pipe(
+      Effect.flatMap((clock) =>
+        Effect.provideContext(
+          Effect.gen(function* receiveAtFixedInstant() {
+            yield* TestClock.setTime(RECEIVED_AT_SECONDS * 1000);
+            return yield* actions.runAction({
+              payload,
+              principal:
+                input.principal ??
+                routeScopedPrincipalOf(scope, {
+                  bindingId: input.routeBindingId,
+                  compositionRevision: COMPOSITION_R1,
+                  operation: CAPTURE_ROUTE_OPERATION,
+                }),
+              registration: captureProviderNotificationAction,
+              transport: { correlationId: 'payment-psp-capture', idempotencyKey: input.idempotencyKey },
+            });
+          }).pipe(Effect.provideService(GatewayProviderAdapters, input.adapters ?? stripeAdapters)),
+          clock,
+        ),
       ),
     ),
   );
@@ -327,27 +326,25 @@ const succeededEvent = (eventId: string) =>
 
 /** The stored notification as the processing worker reads it through its scoped routine. */
 const readAsWorker = (database: EvidenceNativeDatabase, scope: PaymentTestScope, notificationId: string) =>
-  database.database
-    .transaction((transaction) =>
-      Effect.gen(function* readNotificationAsWorker() {
-        const scoped = yield* installOperationalScope(
-          transaction,
-          operationalScopeOf(scope),
-          defineDatabaseIdentityEnrollment([]),
-        );
-        const store = yield* ProviderNotificationStore;
-        return yield* store.read({
-          notificationId: yield* Schema.decodeUnknownEffect(ProviderNotificationIdSchema)(notificationId),
-          scope: {
-            completionPublisher: { publish: () => Effect.die('unused completion publisher') },
-            legalEntityId: scope.legalEntityId,
-            routineInvoker: scoped,
-            tenantId: scope.tenantId,
-          },
-        });
-      }),
-    )
-    .pipe(Effect.provide(ProviderNotificationStoreLive));
+  database.database.transaction((transaction) =>
+    Effect.gen(function* readNotificationAsWorker() {
+      const scoped = yield* installOperationalScope(
+        transaction,
+        operationalScopeOf(scope),
+        defineDatabaseIdentityEnrollment([]),
+      );
+      const store = yield* ProviderNotificationStore;
+      return yield* store.read({
+        notificationId: yield* Schema.decodeUnknownEffect(ProviderNotificationIdSchema)(notificationId),
+        scope: {
+          completionPublisher: { publish: () => Effect.die('unused completion publisher') },
+          legalEntityId: scope.legalEntityId,
+          routineInvoker: scoped,
+          tenantId: scope.tenantId,
+        },
+      });
+    }),
+  );
 
 /** Seeds one Tenant and Selling Legal Entity with a Stripe binding under an installed authority. */
 const scenario = Effect.fn('PspCaptureNative.scenario')(function* scenario() {
@@ -388,7 +385,7 @@ const comgateFormPush = (secret: string, status: string) =>
  */
 const comgateAdapters = recordedGatewayAdapters({}).pipe(
   Effect.map(({ adapters }) => adapters),
-  Effect.provide(credentialConfig({ [COMGATE_SECRET_REF]: { family: 'COMGATE', secret: COMGATE_FAKE_SECRET } })),
+  Effect.provideContext(credentialConfig({ [COMGATE_SECRET_REF]: { family: 'COMGATE', secret: COMGATE_FAKE_SECRET } })),
 );
 
 /**
@@ -427,9 +424,10 @@ const storedTextOf = Effect.fn('PspCaptureNative.storedTextOf')(function* stored
   return JSON.stringify([rows, tables]);
 });
 
-describe('#1157 capture-provider-notification through the Core Action runtime', () => {
-  it.live('#1157 Authentic notification is durably captured before ACK', () =>
-    native(
+it.layer(Layer.mergeAll(NodeCrypto.layer, ProviderNotificationStoreLive), { excludeTestServices: true })(
+  '#1157 capture-provider-notification through the Core Action runtime',
+  (suite) => {
+    suite.effect('#1157 Authentic notification is durably captured before ACK', () =>
       Effect.gen(function* authenticCaptured() {
         const { actions, binding, database, scope } = yield* scenario();
         const body = bodyOf(succeededEvent('evt_c17_capture_authentic'));
@@ -492,11 +490,9 @@ describe('#1157 capture-provider-notification through the Core Action runtime', 
           ),
         ).toEqual(Option.some(['CAPTURED', true, 'stripe:evt:evt_c17_capture_authentic', true]));
       }),
-    ),
-  );
+    );
 
-  it.live('#1157 Duplicate delivery is acknowledged idempotently', () =>
-    native(
+    suite.effect('#1157 Duplicate delivery is acknowledged idempotently', () =>
       Effect.gen(function* duplicateDelivery() {
         const { actions, binding, database, scope } = yield* scenario();
         const body = bodyOf(succeededEvent('evt_c17_capture_duplicate'));
@@ -542,11 +538,9 @@ describe('#1157 capture-provider-notification through the Core Action runtime', 
         );
         expect(yield* capturedMessages(database, scope.tenantId)).toHaveLength(1);
       }),
-    ),
-  );
+    );
 
-  it.live('#1157 Forged Stripe signature cannot mutate', () =>
-    native(
+    suite.effect('#1157 Forged Stripe signature cannot mutate', () =>
       Effect.gen(function* forgedSignature() {
         const { actions, binding, database, scope } = yield* scenario();
         const body = bodyOf(succeededEvent('evt_c17_capture_forged'));
@@ -582,11 +576,9 @@ describe('#1157 capture-provider-notification through the Core Action runtime', 
         expect(yield* notificationRows(database, scope.tenantId)).toHaveLength(0);
         expect(yield* capturedMessages(database, scope.tenantId)).toHaveLength(0);
       }),
-    ),
-  );
+    );
 
-  it.live('#1157 Tenant cannot be selected from webhook fields', () =>
-    native(
+    suite.effect('#1157 Tenant cannot be selected from webhook fields', () =>
       Effect.gen(function* tenantFromScopeOnly() {
         const { actions, binding, database, scope } = yield* scenario();
         // Another Tenant's relay invocation names the first Tenant's binding.
@@ -628,10 +620,8 @@ describe('#1157 capture-provider-notification through the Core Action runtime', 
         expect(rows.map((row) => [row.tenantId, row.legalEntityId])).toEqual([[scope.tenantId, scope.legalEntityId]]);
         expect(yield* notificationRows(database, other.tenantId)).toHaveLength(0);
       }),
-    ),
-  );
-  it.live('#1155 #1157 A Comgate push is captured without its shop secret', () =>
-    native(
+    );
+    suite.effect('#1155 #1157 A Comgate push is captured without its shop secret', () =>
       Effect.gen(function* comgateSecretNeverStored() {
         yield* installPaymentTestCompositionAuthority(COMPOSITION_R1);
         const database = yield* nativeDatabase;
@@ -657,7 +647,7 @@ describe('#1157 capture-provider-notification through the Core Action runtime', 
           [COMGATE_SECRET_REF]: { family: 'COMGATE', secret: COMGATE_FAKE_SECRET },
         });
         const deliverComgate = (input: Omit<DeliveryInput, keyof typeof comgate>) =>
-          deliver(actions, scope, { ...comgate, ...input }).pipe(Effect.provide(credentials));
+          deliver(actions, scope, { ...comgate, ...input }).pipe(Effect.provideContext(credentials));
 
         // Authentic pushes (REST v2 JSON and v1 form) carry the shop secret in their bodies.
         const paid = yield* deliverComgate({
@@ -733,11 +723,9 @@ describe('#1157 capture-provider-notification through the Core Action runtime', 
           ]),
         );
       }),
-    ),
-  );
+    );
 
-  it.live('#1157 #1153 capture rechecks the signed binding route before anything is stored', () =>
-    native(
+    suite.effect('#1157 #1153 capture rechecks the signed binding route before anything is stored', () =>
       Effect.gen(function* routeRecheck() {
         const { actions, binding, database, scope } = yield* scenario();
         const body = bodyOf(succeededEvent('evt_c17_capture_route'));
@@ -796,6 +784,6 @@ describe('#1157 capture-provider-notification through the Core Action runtime', 
         const own = yield* deliver(actions, scope, { ...delivery, idempotencyKey: 'capture-routed' });
         expect(summaryOf(own)[0]).toBe('CAPTURED');
       }),
-    ),
-  );
-});
+    );
+  },
+);

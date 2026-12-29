@@ -1,6 +1,6 @@
 import { Effect, Fiber, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { describe, expect, it } from "effect-rstest";
+import { expect, it } from "effect-rstest";
 import {
   createOperation,
   ERROR_BYTES,
@@ -45,8 +45,8 @@ const oversizedErrorFetch: typeof globalThis.fetch = async () =>
 
 // Real FetchHttpClient and streamed Web responses, with only the external fetch service substituted. The storefront's
 // token request is answered by `withAccessToken`, so each double answers only the relayed owner requests.
-describe("native owner operation bounds", () => {
-  it.effect(
+it.layer(storefrontHttpClientLayer)("native owner operation bounds", (suite) => {
+  suite.effect(
     "interrupts native HttpClient body execution on the caller signal, and recovers",
     () => {
       const begun = Promise.withResolvers<null>();
@@ -74,24 +74,17 @@ describe("native owner operation bounds", () => {
         expect(yield* Fiber.join(pending)).toMatchObject({ kind: "cancelled" });
         slow = false;
         expect(yield* read()).toEqual({ ok: true });
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(storefrontHttpClientLayer),
-        Effect.provideService(FetchHttpClient.Fetch, withAccessToken(fetch)),
-      );
+      }).pipe(Effect.scoped, Effect.provideService(FetchHttpClient.Fetch, withAccessToken(fetch)));
     },
   );
 
-  it.effect("bounds chunked native error bodies before JSON retention", () =>
+  suite.effect("bounds chunked native error bodies before JSON retention", () =>
     Effect.gen(function* boundNativeError() {
       expect(yield* read().pipe(Effect.flip)).toMatchObject({ reason: "body_oversize" });
-    }).pipe(
-      Effect.provide(storefrontHttpClientLayer),
-      Effect.provideService(FetchHttpClient.Fetch, withAccessToken(oversizedErrorFetch)),
-    ),
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, withAccessToken(oversizedErrorFetch))),
   );
 
-  it.effect(
+  suite.effect(
     "admits 32 independent requests, refuses the next before dispatch, then releases on disposal",
     () => {
       const started = Promise.withResolvers<null>();
@@ -128,15 +121,11 @@ describe("native owner operation bounds", () => {
         for (const fiber of pending) {
           expect(yield* Fiber.join(fiber)).toMatchObject({ reason: "cancelled" });
         }
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(storefrontHttpClientLayer),
-        Effect.provideService(FetchHttpClient.Fetch, withAccessToken(fetch)),
-      );
+      }).pipe(Effect.scoped, Effect.provideService(FetchHttpClient.Fetch, withAccessToken(fetch)));
     },
   );
 
-  it.effect(
+  suite.effect(
     "queues internal fanout even through nested holders instead of consuming request slots",
     () => {
       const full = Promise.withResolvers<null>();
@@ -183,11 +172,7 @@ describe("native owner operation bounds", () => {
           Array.from({ length: REQUEST_LIMIT + 1 }, () => ({ ok: true })),
         );
         expect(peak).toBe(OWNER_WORK_LIMIT);
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(storefrontHttpClientLayer),
-        Effect.provideService(FetchHttpClient.Fetch, withAccessToken(fetch)),
-      );
+      }).pipe(Effect.scoped, Effect.provideService(FetchHttpClient.Fetch, withAccessToken(fetch)));
     },
   );
 });

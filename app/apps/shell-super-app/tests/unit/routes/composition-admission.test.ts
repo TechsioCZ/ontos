@@ -1,4 +1,4 @@
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -59,6 +59,7 @@ const sent = (bff: ReturnType<typeof ownerBff>, endpoint: ShellBffEndpoint) =>
 it.live('does not read a search or resource owner for a stale document', () => {
   const bff = ownerBff({ shellComposition: () => Effect.fail(reloadRequired) });
   return Effect.gen(function* staleDocumentStopsOwnerReads() {
+    yield* Layer.build(bff.browser);
     // Each case is a cold document: the signed-in session one case cached must not answer the next.
     yield* resetBrowserSessionCache;
     expect(yield* Effect.promise(() => searchLoader({ request: request() }))).toMatchObject({
@@ -69,12 +70,13 @@ it.live('does not read a search or resource owner for a stale document', () => {
     });
     expect(sent(bff, 'search')).toEqual([]);
     expect(sent(bff, 'resourceDetail')).toEqual([]);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('includes the captured release in each search and resource request', () => {
   const bff = ownerBff();
   return Effect.gen(function* everyOwnerRequestCarriesTheRelease() {
+    yield* Layer.build(bff.browser);
     yield* resetBrowserSessionCache;
     expect(yield* Effect.promise(() => searchLoader({ request: request() }))).toMatchObject({ state: 'ready' });
     expect(yield* Effect.promise(() => resourceLoader({ params: resourceRef, request: request() }))).toMatchObject({
@@ -82,13 +84,14 @@ it.live('includes the captured release in each search and resource request', () 
     });
     expect(sent(bff, 'search')).toEqual([{ compositionRevision: shellCompositionRevision, query: 'invoice' }]);
     expect(sent(bff, 'resourceDetail')).toEqual([{ ...resourceRef, compositionRevision: shellCompositionRevision }]);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('does not read an owner before a release has been admitted', () => {
   // A session that still has to select its company is never given a composition release.
   const bff = ownerBff({ currentSession: () => Effect.succeed(adaSelectingCompany) });
   return Effect.gen(function* missingAdmissionStopsOwnerReads() {
+    yield* Layer.build(bff.browser);
     yield* resetBrowserSessionCache;
     expect(yield* Effect.promise(() => searchLoader({ request: request() }))).toMatchObject({
       shell: { contextState: 'selection_required', state: 'authenticated' },
@@ -100,7 +103,7 @@ it.live('does not read an owner before a release has been admitted', () => {
     expect(sent(bff, 'shellComposition')).toEqual([]);
     expect(sent(bff, 'search')).toEqual([]);
     expect(sent(bff, 'resourceDetail')).toEqual([]);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });
 
 it.live('preserves reload-required responses from search and resource owners', () => {
@@ -109,6 +112,7 @@ it.live('preserves reload-required responses from search and resource owners', (
     search: () => Effect.fail(reloadRequired),
   });
   return Effect.gen(function* changedReleaseRequiresANewDocument() {
+    yield* Layer.build(bff.browser);
     yield* resetBrowserSessionCache;
     expect(yield* Effect.promise(() => searchLoader({ request: request() }))).toMatchObject({
       state: 'reload_required',
@@ -118,5 +122,5 @@ it.live('preserves reload-required responses from search and resource owners', (
     });
     expect(sent(bff, 'search')).toHaveLength(1);
     expect(sent(bff, 'resourceDetail')).toHaveLength(1);
-  }).pipe(Effect.provide(bff.browser));
+  });
 });

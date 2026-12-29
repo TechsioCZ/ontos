@@ -55,56 +55,58 @@ it.effect('requires a local demo database, matching local auth/Shell and local c
   }),
 );
 
-it.effect('the two independent tenants get task-only readers and distinct, valid fixture data', () =>
-  Effect.gen(function* checksFixtureScope() {
-    const root = fileURLToPath(new URL('../..', import.meta.url));
-    const fixtures = yield* makeBootstrapFixtures(root);
-    expect(fixtures).toHaveLength(2);
-    const ids = new Set<string>();
-    for (const fixture of fixtures) {
-      const [owner, reader] = fixture.accounts;
-      if (owner === undefined || reader === undefined) {
-        return yield* Effect.die('Missing fixture owner or reader');
-      }
-      for (const id of [
-        fixture.tenant.tenantId,
-        fixture.legalEntity.legalEntityId,
-        owner.authUserId,
-        owner.principalId,
-        reader.authUserId,
-        reader.principalId,
-      ]) {
-        expect(ids.has(id)).toBe(false);
-        ids.add(id);
-      }
-      expect(fixture.access.assignments).toEqual([
-        {
-          legalEntityId: fixture.legalEntity.legalEntityId,
-          principalId: reader.principalId,
-          roleKey: 'local-demo-task-reader',
-        },
-      ]);
-      expect(fixture.access.workloads).toHaveLength(0);
-      expect(fixture.access.memberships.every(({ kind }) => kind === 'member')).toBe(true);
-      expect(fixture.access.roles.flatMap(({ cells }) => cells.map((cell) => [cell.capabilityKey, cell.mode]))).toEqual(
-        [
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('the two independent tenants get task-only readers and distinct, valid fixture data', () =>
+    Effect.gen(function* checksFixtureScope() {
+      const root = fileURLToPath(new URL('../..', import.meta.url));
+      const fixtures = yield* makeBootstrapFixtures(root);
+      expect(fixtures).toHaveLength(2);
+      const ids = new Set<string>();
+      for (const fixture of fixtures) {
+        const [owner, reader] = fixture.accounts;
+        if (owner === undefined || reader === undefined) {
+          return yield* Effect.die('Missing fixture owner or reader');
+        }
+        for (const id of [
+          fixture.tenant.tenantId,
+          fixture.legalEntity.legalEntityId,
+          owner.authUserId,
+          owner.principalId,
+          reader.authUserId,
+          reader.principalId,
+        ]) {
+          expect(ids.has(id)).toBe(false);
+          ids.add(id);
+        }
+        expect(fixture.access.assignments).toEqual([
+          {
+            legalEntityId: fixture.legalEntity.legalEntityId,
+            principalId: reader.principalId,
+            roleKey: 'local-demo-task-reader',
+          },
+        ]);
+        expect(fixture.access.workloads).toHaveLength(0);
+        expect(fixture.access.memberships.every(({ kind }) => kind === 'member')).toBe(true);
+        expect(
+          fixture.access.roles.flatMap(({ cells }) => cells.map((cell) => [cell.capabilityKey, cell.mode])),
+        ).toEqual([
           ['work.tasks.api-records.read', 'run'],
           ['work.tasks.navigation-records.read', 'run'],
           ['work.tasks.page-records.read', 'run'],
           ['work.tasks.page-work-tasks-home.read', 'run'],
-        ],
-      );
-    }
-    const allTasks = localFixturePlans.flatMap(({ owner, reader, tasks }) => {
-      expect(owner.email).toMatch(/\.example$/u);
-      expect(reader.email).toMatch(/\.example$/u);
-      expect(tasks).toHaveLength(24);
-      return tasks.map((task) => Schema.decodeUnknownSync(CreateTaskCommandSchema)(task));
-    });
-    expect(new Set(allTasks.map(({ title }) => title)).size).toBe(48);
-    return yield* Effect.void;
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+        ]);
+      }
+      const allTasks = localFixturePlans.flatMap(({ owner, reader, tasks }) => {
+        expect(owner.email).toMatch(/\.example$/u);
+        expect(reader.email).toMatch(/\.example$/u);
+        expect(tasks).toHaveLength(24);
+        return tasks.map((task) => Schema.decodeUnknownSync(CreateTaskCommandSchema)(task));
+      });
+      expect(new Set(allTasks.map(({ title }) => title)).size).toBe(48);
+      return yield* Effect.void;
+    }),
+  );
+});
 
 it.effect('resumes a partially populated board without changing edited or unrelated tasks', () =>
   Effect.gen(function* resumesFixtureTasks() {

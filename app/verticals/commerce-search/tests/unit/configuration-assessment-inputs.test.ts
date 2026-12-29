@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from 'effect';
+import { Layer, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -38,43 +38,47 @@ const inventoryRow = (
 const catalog = { grants: [], protectedIdentityTerms: ['SKU-42'], revision: 'catalog-1' };
 const registry = commerceSearchCapabilitiesLayer(commerceSearchCapabilityStates, [{ ...czech, catalog, tenantId }]);
 
-it.effect('indexes locked layouts by slice and resolves local language data with tenant-bound Catalog evidence', () =>
-  Effect.gen(function* verifyScopedLayouts() {
-    const capabilities = yield* CommerceSearchCapabilities;
-    const random = yield* SecureRandom.SecureRandom;
-    const slices = configurationLaneSlices([
-      decode(inventoryRow(english, 'slice-en', { metricBindings: {}, metrics: [] })),
-      decode(inventoryRow(czech, 'slice-cs', layout)),
-    ]);
-    const inputs = yield* collectConfigurationAssessmentInputs(tenantId, slices, capabilities, random.uuidV4());
-    const en = Option.getOrUndefined(inputs.scopeFacts(english));
-    const cs = Option.getOrUndefined(inputs.scopeFacts(czech));
-    expect(en?.sliceLayout('slice-en')).toEqual({ metricBindings: {}, metrics: [] });
-    expect(en).not.toHaveProperty('catalog');
-    expect(cs?.sliceLayout('slice-cs')).toEqual(layout);
-    expect(cs?.sliceLayout('slice-en')).toBeUndefined();
-    expect(cs?.profileAnalyzer).toMatchObject({ kind: 'morphology' });
-    expect(cs?.catalog).toEqual(catalog);
-    expect(
-      Option.getOrUndefined(capabilities.scopeEvidence({ ...czech, tenantId: 'other-tenant' })),
-    ).not.toHaveProperty('catalog');
-    expect(yield* inputs.allocateLaneId).not.toBe(yield* inputs.allocateLaneId);
-  }).pipe(Effect.provide(registry), Effect.provide(SecureRandom.layerWebCrypto)),
-);
+it.layer(Layer.merge(registry, SecureRandom.layerWebCrypto))((suite) => {
+  suite.effect(
+    'indexes locked layouts by slice and resolves local language data with tenant-bound Catalog evidence',
+    () =>
+      Effect.gen(function* verifyScopedLayouts() {
+        const capabilities = yield* CommerceSearchCapabilities;
+        const random = yield* SecureRandom.SecureRandom;
+        const slices = configurationLaneSlices([
+          decode(inventoryRow(english, 'slice-en', { metricBindings: {}, metrics: [] })),
+          decode(inventoryRow(czech, 'slice-cs', layout)),
+        ]);
+        const inputs = yield* collectConfigurationAssessmentInputs(tenantId, slices, capabilities, random.uuidV4());
+        const en = Option.getOrUndefined(inputs.scopeFacts(english));
+        const cs = Option.getOrUndefined(inputs.scopeFacts(czech));
+        expect(en?.sliceLayout('slice-en')).toEqual({ metricBindings: {}, metrics: [] });
+        expect(en).not.toHaveProperty('catalog');
+        expect(cs?.sliceLayout('slice-cs')).toEqual(layout);
+        expect(cs?.sliceLayout('slice-en')).toBeUndefined();
+        expect(cs?.profileAnalyzer).toMatchObject({ kind: 'morphology' });
+        expect(cs?.catalog).toEqual(catalog);
+        expect(
+          Option.getOrUndefined(capabilities.scopeEvidence({ ...czech, tenantId: 'other-tenant' })),
+        ).not.toHaveProperty('catalog');
+        expect(yield* inputs.allocateLaneId).not.toBe(yield* inputs.allocateLaneId);
+      }),
+  );
 
-it.effect('rejects an undescribable live pair even when another pair has facts', () =>
-  Effect.gen(function* rejectIncompleteInventory() {
-    const capabilities = yield* CommerceSearchCapabilities;
-    const random = yield* SecureRandom.SecureRandom;
-    const empty = { metricBindings: {}, metrics: [] };
-    const slices = configurationLaneSlices([
-      decode(inventoryRow(english, 'slice-en', empty)),
-      decode(inventoryRow({ ...czech, languageTag: 'de' }, 'slice-de', empty)),
-    ]);
-    expect(
-      yield* Effect.flip(collectConfigurationAssessmentInputs(tenantId, slices, capabilities, random.uuidV4())),
-    ).toBeInstanceOf(ConfigurationPersistenceUnavailable);
-    const badLayout = inventoryRow(english, 'slice-en', { ...layout, metrics: [] });
-    expect(Schema.decodeUnknownOption(ConfigurationLaneInventoryRowSchema)(badLayout)).toEqual(Option.none());
-  }).pipe(Effect.provide(registry), Effect.provide(SecureRandom.layerWebCrypto)),
-);
+  suite.effect('rejects an undescribable live pair even when another pair has facts', () =>
+    Effect.gen(function* rejectIncompleteInventory() {
+      const capabilities = yield* CommerceSearchCapabilities;
+      const random = yield* SecureRandom.SecureRandom;
+      const empty = { metricBindings: {}, metrics: [] };
+      const slices = configurationLaneSlices([
+        decode(inventoryRow(english, 'slice-en', empty)),
+        decode(inventoryRow({ ...czech, languageTag: 'de' }, 'slice-de', empty)),
+      ]);
+      expect(
+        yield* Effect.flip(collectConfigurationAssessmentInputs(tenantId, slices, capabilities, random.uuidV4())),
+      ).toBeInstanceOf(ConfigurationPersistenceUnavailable);
+      const badLayout = inventoryRow(english, 'slice-en', { ...layout, metrics: [] });
+      expect(Schema.decodeUnknownOption(ConfigurationLaneInventoryRowSchema)(badLayout)).toEqual(Option.none());
+    }),
+  );
+});

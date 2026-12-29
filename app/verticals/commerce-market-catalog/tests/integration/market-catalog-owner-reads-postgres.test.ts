@@ -84,7 +84,7 @@ const currentAt = (database: MarketCatalogTestDatabase, at: string) =>
     Effect.gen(function* readCurrentCatalog() {
       const ownerTransaction = yield* installOperationalScope(transaction, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT);
       const persistence = yield* marketCatalogReadPersistenceForScope(ownerTransaction, scope, compositionRevision);
-      const input = Schema.decodeUnknownSync(CurrentMarketCatalogRequestSchema)({ at });
+      const input = yield* Schema.decodeUnknownEffect(CurrentMarketCatalogRequestSchema)({ at });
       return yield* persistence.current(input);
     }),
   );
@@ -142,7 +142,7 @@ it.live('reads scheduled Current state and immutable retained history through ru
       );
       expect(Predicate.isTagged(created, 'created')).toBe(true);
       expect(created).toMatchObject({ generation: 1, revision: 1 });
-      const definitionRevisionOneId = Schema.decodeUnknownSync(Schema.String)(created['definitionRevisionId']);
+      const definitionRevisionOneId = yield* Schema.decodeUnknownEffect(Schema.String)(created['definitionRevisionId']);
 
       const associated = oneOutcome(
         yield* scoped(runtime, (transaction) =>
@@ -197,7 +197,7 @@ it.live('reads scheduled Current state and immutable retained history through ru
       );
       expect(Predicate.isTagged(revisedDefinition, 'revised')).toBe(true);
       expect(revisedDefinition).toMatchObject({ generation: 3, revision: 2 });
-      const definitionRevisionTwoId = Schema.decodeUnknownSync(Schema.String)(
+      const definitionRevisionTwoId = yield* Schema.decodeUnknownEffect(Schema.String)(
         revisedDefinition['definitionRevisionId'],
       );
 

@@ -1,4 +1,4 @@
-import { Duration, Effect, Fiber, Schema } from 'effect';
+import { Layer, Duration, Effect, Fiber, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
@@ -13,7 +13,7 @@ import {
 } from '../../verticals/commerce-search/src/configuration/policy/defaults.ts';
 import { ownerRefused } from '../search-local/outcomes.mts';
 import { prepareBusinessProjection } from './business-projection.mts';
-import { ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 const id = (n: number) => `b0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const tenantId = id(1);
@@ -87,9 +87,9 @@ const exercise = (mode: string) =>
               ? Effect.fail(ownerRefused('storefront', step, 'commerce-search', 'refused'))
               : Effect.succeed({ activationId: id(10), generation: 1, revisionId: id(11) });
           }),
-        current: Effect.sync(() => {
+        current: Effect.gen(function* currentConfiguration() {
           calls.push('current');
-          return Schema.decodeUnknownSync(ConfigurationViewSchema)({
+          return yield* Schema.decodeUnknownEffect(ConfigurationViewSchema)({
             businessDefaultsVersion: BUSINESS_DEFAULTS_VERSION,
             draftVersion,
             options: discoveryDefaultsV1.options,
@@ -100,7 +100,7 @@ const exercise = (mode: string) =>
               tenantId: mode === 'wrongTenant' ? id(2) : tenantId,
             },
             ...(active ? { activationId: id(10), generation: 1, revisionId: id(11) } : { generation: 0 }),
-          });
+          }).pipe(Effect.orDie);
         }),
         save: (candidate) =>
           Effect.sync(() => {
@@ -129,9 +129,8 @@ const exercise = (mode: string) =>
       timeout: Duration.seconds(mode === 'retry' ? 5 : 1),
       tuple,
     }).pipe(
-      Effect.provide(ProofRecorderLive),
-      Effect.provide(SecureRandom.layerWebCrypto),
-      Effect.provide(FetchHttpClient.layer),
+      Effect.provideServiceEffect(ProofRecorder, proofRecorder),
+      Effect.provideContext(yield* Layer.build(Layer.merge(SecureRandom.layerWebCrypto, FetchHttpClient.layer))),
     );
     return { calls, outcome };
   });

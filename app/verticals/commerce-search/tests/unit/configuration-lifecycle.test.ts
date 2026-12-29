@@ -427,7 +427,11 @@ const harness = Effect.fn('test.lifecycleHarness')(function* harness(
   const defaults = yield* resolveEffectivePolicy({
     businessDefaults: discoveryDefaultsV1,
     revisionId: 'defaults',
-    scope: Schema.decodeUnknownSync(ConfigurationScopeSchema)({ languageTag: 'en', storefrontAppId: summer, tenantId }),
+    scope: yield* Schema.decodeUnknownEffect(ConfigurationScopeSchema)({
+      languageTag: 'en',
+      storefrontAppId: summer,
+      tenantId,
+    }),
     section: { layers: [], schemaVersion: 1 },
   });
   for (const storefrontAppId of [summer, winter]) {
@@ -870,66 +874,70 @@ describe('configuration lifecycle commands', () => {
     }),
   );
 
-  it.effect('requires fresh validation when a slice rebinds the default price sort within an unchanged profile', () =>
-    Effect.gen(function* staleMetricMeaning() {
-      const h = yield* harness();
-      const initial = yield* h.save(tenantOptions(queryChange), tenant);
-      yield* h.establish(initial.revisionId, tenant);
-      // Only a default price order reads the shared lane metric; an explicit one orders a priced Retail answer.
-      const { revisionId } = yield* h.save(
-        tenantOptions({ allowedSorts: ['RELEVANCE', 'PRICE_ASC'], defaultSort: 'PRICE_ASC' }),
-        tenant,
-      );
-      const validate = () =>
-        h.run((commands) =>
-          commands.validateWithLocalAssessment({
-            actionInvocationId: crypto.randomUUID(),
-            expectedGeneration: 1,
-            revisionId,
-            target: tenant,
-          }),
-        );
-      const activate = (validationId: RecordId) =>
-        h.run((commands) =>
-          commands.activateWithLocalAssessment({
-            actionInvocationId: crypto.randomUUID(),
-            expectedGeneration: 1,
-            operation: { kind: 'ACTIVATE', revisionId, validationId },
-            target: tenant,
-          }),
-        );
-      for (const slice of h.store().slices) {
-        slice.metricLayout = priceLayout('amount');
-      }
-      expect((yield* validate()).problems).toEqual(['PROFILE_GENERATION_REQUIRED']);
-      yield* h.verifyLanes();
-      const ready = yield* validate();
-      expect(ready.outcome).toBe('READY');
-      for (const slice of h.store().slices) {
-        if (slice.sliceId === sliceB1) {
-          slice.metricLayout = priceLayout('other');
-        }
-      }
-      expect(yield* Effect.flip(activate(ready.validationId))).toBeInstanceOf(StaleValidation);
-      expect(h.generation()).toBe(1);
-      expect(promotions(lastTransaction(h.statements))).toEqual([]);
-      const current = yield* validate();
-      expect(current.outcome).toBe('READY');
-      expect(yield* activate(current.validationId)).toMatchObject({ generation: 2, revisionId });
-    }).pipe(
-      Effect.provide([
-        SecureRandom.layerWebCrypto,
-        commerceSearchCapabilitiesLayer(
-          {
-            ...commerceSearchCapabilityStates,
-            'pricing.listing-price': { adapterRevision: 'test-price', kind: 'installed' },
-          },
-          [],
-          catalogSearchSourceAttestation,
-        ),
-      ]),
+  it.layer(
+    Layer.merge(
+      SecureRandom.layerWebCrypto,
+      commerceSearchCapabilitiesLayer(
+        {
+          ...commerceSearchCapabilityStates,
+          'pricing.listing-price': { adapterRevision: 'test-price', kind: 'installed' },
+        },
+        [],
+        catalogSearchSourceAttestation,
+      ),
     ),
-  );
+  )((suite) => {
+    suite.effect(
+      'requires fresh validation when a slice rebinds the default price sort within an unchanged profile',
+      () =>
+        Effect.gen(function* staleMetricMeaning() {
+          const h = yield* harness();
+          const initial = yield* h.save(tenantOptions(queryChange), tenant);
+          yield* h.establish(initial.revisionId, tenant);
+          // Only a default price order reads the shared lane metric; an explicit one orders a priced Retail answer.
+          const { revisionId } = yield* h.save(
+            tenantOptions({ allowedSorts: ['RELEVANCE', 'PRICE_ASC'], defaultSort: 'PRICE_ASC' }),
+            tenant,
+          );
+          const validate = () =>
+            h.run((commands) =>
+              commands.validateWithLocalAssessment({
+                actionInvocationId: crypto.randomUUID(),
+                expectedGeneration: 1,
+                revisionId,
+                target: tenant,
+              }),
+            );
+          const activate = (validationId: RecordId) =>
+            h.run((commands) =>
+              commands.activateWithLocalAssessment({
+                actionInvocationId: crypto.randomUUID(),
+                expectedGeneration: 1,
+                operation: { kind: 'ACTIVATE', revisionId, validationId },
+                target: tenant,
+              }),
+            );
+          for (const slice of h.store().slices) {
+            slice.metricLayout = priceLayout('amount');
+          }
+          expect((yield* validate()).problems).toEqual(['PROFILE_GENERATION_REQUIRED']);
+          yield* h.verifyLanes();
+          const ready = yield* validate();
+          expect(ready.outcome).toBe('READY');
+          for (const slice of h.store().slices) {
+            if (slice.sliceId === sliceB1) {
+              slice.metricLayout = priceLayout('other');
+            }
+          }
+          expect(yield* Effect.flip(activate(ready.validationId))).toBeInstanceOf(StaleValidation);
+          expect(h.generation()).toBe(1);
+          expect(promotions(lastTransaction(h.statements))).toEqual([]);
+          const current = yield* validate();
+          expect(current.outcome).toBe('READY');
+          expect(yield* activate(current.validationId)).toMatchObject({ generation: 2, revisionId });
+        }),
+    );
+  });
 
   it.effect('replays a recorded validation and a stored activation without reassessing', () =>
     Effect.gen(function* replays() {
@@ -1375,7 +1383,7 @@ describe('configuration lifecycle commands', () => {
       );
       expect(restored).toEqual({ activationId: expect.any(String), generation: 5, revisionId: prepared.revisionId });
       expectLockedResolution(h.since(mark));
-      const section = Schema.decodeUnknownSync(OptionsSectionSchema)(
+      const section = yield* Schema.decodeUnknownEffect(OptionsSectionSchema)(
         storedSection(h.store(), restored.revisionId, 'optionsFingerprint'),
       );
       const resolve = (storefrontAppId: string) =>
@@ -1808,7 +1816,7 @@ describe('configuration group units', () => {
       expect(contentPointer(sliceB1)).not.toBe(winterContent);
 
       // The adopted revision resolves the new pin over the very layers the Tenant had.
-      const section = Schema.decodeUnknownSync(OptionsSectionSchema)(
+      const section = yield* Schema.decodeUnknownEffect(OptionsSectionSchema)(
         storedSection(h.store(), adoption.revisionId, 'optionsFingerprint'),
       );
       const effective = (storefrontAppId: string) =>

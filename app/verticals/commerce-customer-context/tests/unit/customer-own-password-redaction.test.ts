@@ -92,8 +92,9 @@ const scenario = Effect.fn('PasswordRedaction.scenario')(function* scenario() {
             },
           }),
         }),
-        Effect.provide(
-          Logger.layer([
+        Effect.provideService(
+          Logger.CurrentLoggers,
+          new Set([
             Logger.make((options) => {
               logs.push(JSON.stringify(Logger.formatStructured.log(options)));
             }),
@@ -110,7 +111,7 @@ it.effect('neither password nor anything derived from it reaches evidence, logs 
   Effect.gen(function* redaction() {
     const { auditEvents, first, harness, logs, providerBodies } = yield* scenario();
     expect(Exit.isSuccess(first) ? first.value : undefined).toEqual(
-      Schema.decodeUnknownSync(CustomerOwnWriteAuthorizedSchema)({ authorized: true }),
+      yield* Schema.decodeUnknownEffect(CustomerOwnWriteAuthorizedSchema)({ authorized: true }),
     );
     // The provider received exactly the two passwords, once: that is the only place they go.
     expect(providerBodies).toEqual([{ currentPassword: CURRENT, newPassword: NEXT, revokeOtherSessions: true }]);
@@ -186,7 +187,7 @@ const failingScenario = Effect.fn('PasswordRedaction.failing')(function* failing
       }),
       Effect.provideService(CommercePortalAuthRecoveryRateLimitService, { consume: () => Effect.succeed(true) }),
       Effect.provideService(CommercePortalAuthService, {
-        api: Schema.decodeUnknownSync(Schema.Any)({
+        api: yield* Schema.decodeUnknownEffect(Schema.Any)({
           changePassword: (request: { readonly body: { readonly currentPassword: string } }) => {
             // Every failure the provider could carry the passwords in: its message, its body and its cause.
             const echo = `${request.body.currentPassword} ${NEXT}`;
@@ -201,8 +202,9 @@ const failingScenario = Effect.fn('PasswordRedaction.failing')(function* failing
           },
         }),
       }),
-      Effect.provide(
-        Logger.layer([
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([
           Logger.make((options) => {
             logs.push(JSON.stringify(Logger.formatStructured.log(options)));
           }),

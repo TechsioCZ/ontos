@@ -57,7 +57,7 @@ const homepageOf = Effect.fn(function* homepageOf(world: World, answer: Answer) 
   const log = answer.status === 200 ? '' : yield* diagnostics(world);
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
   expect(answer.headers.get('cache-control')).toBe('no-store');
-  const reply = Schema.decodeUnknownSync(LocalizedResponse)(answer.text, { onExcessProperty: 'error' });
+  const reply = yield* Schema.decodeUnknownEffect(LocalizedResponse)(answer.text, { onExcessProperty: 'error' });
   for (const field of [
     'page',
     'target',
@@ -384,17 +384,17 @@ const readsOwnBindingOnly = withAccessAdminCase((accessCase) =>
       yield* expectProblem(world, down, 503, 'AUTHORIZATION_UNAVAILABLE');
       expect(down.text).not.toContain('"hosts"');
       return yield* Effect.void;
-    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
-  'localized resources on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'admits only a current host of the authenticated application without exposing the binding inventory',
-      () => readsOwnBindingOnly,
-      1_200_000,
-    );
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '300 seconds',
+})('localized resources on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'admits only a current host of the authenticated application without exposing the binding inventory',
+    () => readsOwnBindingOnly,
+    1_200_000,
+  );
+});

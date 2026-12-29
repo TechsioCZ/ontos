@@ -512,7 +512,7 @@ export const makeAgentReplay = Effect.fn('AgentReplay.make')(function* buildRepl
     setStatus,
     snapshot,
   };
-}, Effect.provide(NodeCrypto.layer));
+});
 
 export const wireAgentId = '00000000-0000-4000-8000-000000000004';
 type DisableAgentRequest = Extract<ManageAgentEntityRequest, { readonly operation: 'change-status' }>;
@@ -532,8 +532,9 @@ export const archiveTemplate: ArchiveAgentRequest = {
 };
 // Deriving the release bundles every installed module. Only the release is common to the replay cases of one file.
 export const ReplayRelease = Context.Service<Effect.Success<typeof installedReleaseComposition>>('AgentReplay.Release');
-export const replayLayer = Layer.merge(
+export const replayLayer = Layer.mergeAll(
   accessAdminTemplateLayer,
+  NodeCrypto.layer,
   Layer.effect(ReplayRelease, installedReleaseComposition),
 );
 export type Replay = Effect.Success<ReturnType<typeof makeAgentReplay>>;

@@ -1,7 +1,6 @@
-import { NodeCrypto } from '@effect/platform-node';
+import { refreshCrypto } from '../../support/refresh-world.fixture.ts';
 import { createActionCollector, getActionHandler, getActionServiceFactory } from '@app/core-runtime/testing/actions';
-import { Effect, Layer, Schema } from 'effect';
-import { Digest } from 'effect/crypto';
+import { Effect, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -74,27 +73,29 @@ const invalidateThroughTheAction = (world: LifecycleWorld, tenantId: string, sto
     }),
   );
 
-it.live(
-  'admits and invalidates through the registered handlers, announcing one refresh each',
-  () =>
-    Effect.gen(function* systemActions() {
-      const world = yield* makeLifecycleWorld;
-      const target = yield* world.seedTarget('SITEMAP');
+it.layer(refreshCrypto, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'admits and invalidates through the registered handlers, announcing one refresh each',
+    () =>
+      Effect.gen(function* systemActions() {
+        const world = yield* makeLifecycleWorld;
+        const target = yield* world.seedTarget('SITEMAP');
 
-      const admitted = yield* admitThroughTheAction(world, target.tenantId, target.targetId);
-      expect(admitted.result).toEqual({ activationEpoch: 1, outcome: 'ADMITTED', reason: 'BOOTSTRAP' });
-      expect(admitted.events.outboxMessages.map(({ message }) => message.topic)).toEqual([
-        'commerce.channel-publication.refresh-admitted.v1',
-      ]);
+        const admitted = yield* admitThroughTheAction(world, target.tenantId, target.targetId);
+        expect(admitted.result).toEqual({ activationEpoch: 1, outcome: 'ADMITTED', reason: 'BOOTSTRAP' });
+        expect(admitted.events.outboxMessages.map(({ message }) => message.topic)).toEqual([
+          'commerce.channel-publication.refresh-admitted.v1',
+        ]);
 
-      const [application] = yield* world.select(
-        Schema.Struct({ id: Schema.String }),
-        'SELECT storefront_application_id::text AS id FROM "channel_publication".publication_target WHERE id = $1',
-        [target.targetId],
-      );
-      const invalidated = yield* invalidateThroughTheAction(world, target.tenantId, application?.id ?? '');
-      expect(invalidated.result).toEqual({ alreadyRecorded: 0, invalidatedTargetIds: [target.targetId] });
-      expect(invalidated.events.outboxMessages).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(Layer.merge(Digest.layerWebCrypto, NodeCrypto.layer))),
-  60_000,
-);
+        const [application] = yield* world.select(
+          Schema.Struct({ id: Schema.String }),
+          'SELECT storefront_application_id::text AS id FROM "channel_publication".publication_target WHERE id = $1',
+          [target.targetId],
+        );
+        const invalidated = yield* invalidateThroughTheAction(world, target.tenantId, application?.id ?? '');
+        expect(invalidated.result).toEqual({ alreadyRecorded: 0, invalidatedTargetIds: [target.targetId] });
+        expect(invalidated.events.outboxMessages).toHaveLength(1);
+      }),
+    60_000,
+  );
+});

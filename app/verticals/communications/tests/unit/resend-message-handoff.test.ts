@@ -1,6 +1,6 @@
 import { CONTENT_DIGEST_KEY_VARIABLE, PROVIDER_SENDERS_VARIABLE } from '@app/messaging-adapter/configuration';
 import { PROVIDER_WEBHOOKS_VARIABLE } from '@app/messaging-adapter/webhook-routes';
-import { Effect, Layer, Logger, Schema } from 'effect';
+import { Context, Effect, Layer, Logger, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 
@@ -36,12 +36,13 @@ const boundUnder = Effect.fn('ResendHandoffTest.bound')(function* bound(variable
     requests.push(request.url);
     return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({ id: 'ref-1' })));
   });
-  const result = yield* MessageHandoff.pipe(
-    Effect.flatMap((handoff) => handoff.bind(MESSAGE)),
-    Effect.provide(
+  const handoff = Context.get(
+    yield* Layer.build(
       resendMessageHandoffLayerFrom(variables).pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, client))),
     ),
+    MessageHandoff,
   );
+  const result = yield* handoff.bind(MESSAGE);
   expect(requests).toStrictEqual([]);
   return result;
 });

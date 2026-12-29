@@ -8,7 +8,7 @@ import {
 import { Effect, Layer, Option, Schema } from 'effect';
 import { Digest } from 'effect/crypto';
 import { HttpRouter } from 'effect/http';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { ShellCryptoLive } from '../../../api/auth/gateway-issuer.ts';
 import { AgentActionRequestIdentity } from '../../../api/auth/agent-action-request-identity.ts';
@@ -41,7 +41,13 @@ interface Submission {
 const acquireServer = (submissions: Submission[], correlations: string[]) =>
   Effect.acquireRelease(
     Effect.gen(function* makeCallerIntentServer() {
-      const digest = yield* Effect.service(Digest.Digest).pipe(Effect.provide(ShellCryptoLive));
+      const digest = yield* Effect.service(Digest.Digest);
+      const response = yield* Schema.decodeUnknownEffect(AgentProposalSubmitResponseSchema)({
+        batchId: 'observed-batch',
+        proposalIds: ['observed-proposal'],
+        replayed: false,
+        reviewPath: '/cs/sprava/ke-schvaleni',
+      });
       const backend: McpBackend = {
         callModule: () => Effect.die('Approval tools must not invoke module mutations'),
         listProposals: Effect.die('This test does not list proposals'),
@@ -49,12 +55,7 @@ const acquireServer = (submissions: Submission[], correlations: string[]) =>
           withMcpActionIntent(
             Effect.gen(function* observeSubmission() {
               submissions.push({ action: yield* Effect.serviceOption(AgentActionRequestIdentity), intent, request });
-              return Schema.decodeUnknownSync(AgentProposalSubmitResponseSchema)({
-                batchId: 'observed-batch',
-                proposalIds: ['observed-proposal'],
-                replayed: false,
-                reviewPath: '/cs/sprava/ke-schvaleni',
-              });
+              return response;
             }),
             intent,
           ),
@@ -136,8 +137,8 @@ const batch = {
   runId: execution.runId,
 };
 
-describe('standard MCP per-tool mutation intent', () => {
-  it.live(
+it.layer(ShellCryptoLive, { excludeTestServices: true })('standard MCP per-tool mutation intent', (suite) => {
+  suite.effect(
     'crosses the real HTTP adapter without a custom key header and retains exact caller intent and run across retries',
     () =>
       Effect.gen(function* standardCallIntent() {
@@ -169,7 +170,7 @@ describe('standard MCP per-tool mutation intent', () => {
       }),
   );
 
-  it.live(
+  suite.effect(
     'refuses absent, wrong-type, empty, whitespace and oversized keys on every mutation tool before the port',
     () =>
       Effect.gen(function* invalidCallIntents() {
@@ -200,7 +201,7 @@ describe('standard MCP per-tool mutation intent', () => {
       }),
   );
 
-  it.live(
+  suite.effect(
     'keeps independent keys for typed, generic and batch calls and never substitutes a generated run identity',
     () =>
       Effect.gen(function* separateToolIntents() {

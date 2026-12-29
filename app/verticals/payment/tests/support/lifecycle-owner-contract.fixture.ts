@@ -1,7 +1,7 @@
 import { PaymentTermDefinitionSnapshotSchema } from '@app/payment-term-catalog-contracts/payment-term';
 import type { PaymentTermDefinitionSnapshot } from '@app/payment-term-catalog-contracts/payment-term';
 import type { PaymentTermRef } from '@app/payment-term-catalog-contracts/resources/payment-term';
-import { Effect, Layer, Option, Ref, Schema } from 'effect';
+import { Context, Effect, Option, Ref, Schema } from 'effect';
 
 import type { PaymentGatewayAccountBinding } from '../../shared/domain/payment-execution-binding.ts';
 import { CommitmentOutcomePort, unavailableCommitmentOutcome } from '../../src/ports/commitment-outcome-port.ts';
@@ -64,7 +64,7 @@ const sameBinding = (left: PaymentGatewayAccountBinding, right: PaymentGatewayAc
 
 const gatewayDown = () => ownerEvidenceUnavailable('GATEWAY_BINDING', 'Fixture: C17 route is down');
 
-/** Builds the owner-port layer over one mutable public-contract fixture state. */
+/** Builds the owner-port context over one mutable public-contract fixture state. */
 export const makeLifecycleOwnerContractFixture = Effect.fn('LifecycleOwnerContractFixture.make')(
   function* makeLifecycleOwnerContractFixture(initial: LifecycleOwnerContractState) {
     const state = yield* Ref.make(initial);
@@ -103,8 +103,8 @@ export const makeLifecycleOwnerContractFixture = Effect.fn('LifecycleOwnerContra
           }),
         ),
     };
-    const layer = Layer.mergeAll(
-      Layer.succeed(PaymentTermEvidencePort, {
+    const context = Context.mergeAll(
+      Context.make(PaymentTermEvidencePort, {
         verifyTermUse: ({ paymentTermRef }) =>
           Ref.get(state).pipe(
             Effect.flatMap(({ metadataRevision, termUse }) => {
@@ -125,14 +125,14 @@ export const makeLifecycleOwnerContractFixture = Effect.fn('LifecycleOwnerContra
             }),
           ),
       }),
-      Layer.succeed(GatewayBindingPort, () => gateway),
-      Layer.succeed(DeliveryCapabilityPort, unavailableDeliveryCapability),
-      Layer.succeed(PickupCapabilityPort, unavailablePickupCapability),
-      Layer.succeed(CommitmentOutcomePort, unavailableCommitmentOutcome),
-      Layer.succeed(RefundableItemsPort, unavailableRefundableItems),
+      Context.make(GatewayBindingPort, () => gateway),
+      Context.make(DeliveryCapabilityPort, unavailableDeliveryCapability),
+      Context.make(PickupCapabilityPort, unavailablePickupCapability),
+      Context.make(CommitmentOutcomePort, unavailableCommitmentOutcome),
+      Context.make(RefundableItemsPort, unavailableRefundableItems),
     );
     return {
-      layer,
+      context,
       update: (change: (current: LifecycleOwnerContractState) => LifecycleOwnerContractState) =>
         Ref.update(state, change),
     };

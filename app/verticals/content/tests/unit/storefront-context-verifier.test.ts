@@ -17,7 +17,7 @@ import type {
   CurrentStorefrontApplicationResponse,
 } from '@app/storefront-registry-contracts/current-storefront-application';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
-import { Effect, Layer, Schema } from 'effect';
+import { Context, Effect, Layer, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -73,8 +73,9 @@ const confirm = (
 ) => {
   const asked: CurrentStorefrontApplicationRequest[] = [];
   return Effect.gen(function* confirmContext() {
+    const services = yield* Layer.build(StorefrontContextVerifierLive.pipe(Layer.provide(nodeCryptoLayer)));
     yield* TestClock.setTime(Date.parse(at));
-    const verifier = yield* StorefrontContextVerifier;
+    const verifier = Context.get(services, StorefrontContextVerifier);
     const confirmation = yield* verifier.confirm(context, {
       call: (request) =>
         Effect.sync(() => {
@@ -83,7 +84,7 @@ const confirm = (
         }),
     });
     return { asked, confirmation };
-  }).pipe(Effect.provide(StorefrontContextVerifierLive.pipe(Layer.provide(nodeCryptoLayer))));
+  });
 };
 
 /** The owner answers about exactly what was asked, with these members. */

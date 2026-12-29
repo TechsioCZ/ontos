@@ -64,7 +64,6 @@ const composed = {
   makeInstalledModuleCatalogLoader,
   makeShellAuthenticationApiRuntime,
 };
-const platform = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer);
 
 const amountsOf = (read: { readonly priced: readonly { readonly amount: string }[] }) =>
   read.priced.map(({ amount }) => amount);
@@ -134,7 +133,7 @@ const movesJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
       const ready = yield* guest.read;
       expect({ blockers: ready.blockers, state: ready.state }).toEqual({ blockers: [], state: 'READY' });
       expect(yield* entry).toEqual({ entry: 'ALLOWED', termsRef: ready.termsRef });
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
@@ -197,24 +196,24 @@ const statesJourney = withAccessAdminCase((accessCase: AccessAdminCase) =>
       ]);
       const stays = yield* guest.read;
       expect({ etag: stays.etag, termsRef: stays.termsRef }).toEqual({ etag: read.etag, termsRef: read.termsRef });
-    }).pipe(Effect.provide(platform), Effect.orDie),
+    }).pipe(Effect.orDie),
   ),
 );
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '900 seconds' })(
-  'the composed pricing journeys, Guest, lines and states',
-  (suite) => {
-    describe('Guest', () => {
-      suite.effect(
-        'moves the price of one line with another, changes opposite prices to the same sum, and lets the customer change a Cart held back',
-        () => movesJourney,
-        1_800_000,
-      );
-      suite.effect(
-        'states a Tax that rounds to zero, no shipping charge, and tells a confirmed absence of an offer from a missing basis',
-        () => statesJourney,
-        1_800_000,
-      );
-    });
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '900 seconds',
+})('the composed pricing journeys, Guest, lines and states', (suite) => {
+  describe('Guest', () => {
+    suite.effect(
+      'moves the price of one line with another, changes opposite prices to the same sum, and lets the customer change a Cart held back',
+      () => movesJourney,
+      1_800_000,
+    );
+    suite.effect(
+      'states a Tax that rounds to zero, no shipping charge, and tells a confirmed absence of an offer from a missing basis',
+      () => statesJourney,
+      1_800_000,
+    );
+  });
+});

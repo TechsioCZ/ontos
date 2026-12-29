@@ -142,7 +142,7 @@ const reconcileFixture = Effect.fnUntraced(function* fixture(
   const dueAt = yield* Ref.make<number | null>(null);
   const calls = yield* Ref.make<readonly string[]>([]);
   const record = (call: string) => Ref.update(calls, (values) => [...values, call]);
-  const coverage = Schema.decodeUnknownSync(
+  const coverage = yield* Schema.decodeUnknownEffect(
     GuestCoverageBuildRequestSchema,
     strict,
   )({
@@ -980,7 +980,7 @@ const retirementFixture = Effect.fnUntraced(function* fixture(
     tenantId,
     tenantSequenceNo: 44n,
   });
-  const lexicalScope = Schema.decodeUnknownSync(
+  const lexicalScope = yield* Schema.decodeUnknownEffect(
     LexicalScopeSchema,
     strict,
   )({
@@ -989,7 +989,7 @@ const retirementFixture = Effect.fnUntraced(function* fixture(
     storefrontId: slice.storefrontAppId,
     tenantId,
   });
-  const profile = Schema.decodeUnknownSync(
+  const profile = yield* Schema.decodeUnknownEffect(
     CoreSearchStructuredProfileSchema,
     strict,
   )({

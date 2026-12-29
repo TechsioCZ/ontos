@@ -4,7 +4,7 @@ import type { CatalogPublicationSourceRequest } from '@app/catalog-selection-con
 import { PublicMinimumQuantityResponseSchema } from '@app/commerce-customer-context-contracts/public-minimum-quantity';
 import type { ResolveCommerceMarketResponseSchema } from '@app/commerce-market-catalog-contracts/resolve-commerce-market';
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
-import { Effect, Option, Schema } from 'effect';
+import { Context, Layer, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -153,7 +153,13 @@ const twoSellers: typeof ResolveCommerceMarketResponseSchema.Encoded = {
 const disclosure = <A>(
   world: ReturnType<typeof owners>,
   question: (port: (typeof DisclosurePort)['Service']) => Effect.Effect<A>,
-) => within(world)(DisclosurePort.pipe(Effect.flatMap(question), Effect.provide(disclosurePortWith(world.acquire))));
+) =>
+  within(world)(
+    Layer.build(disclosurePortWith(world.acquire)).pipe(
+      Effect.map(Context.get(DisclosurePort)),
+      Effect.flatMap(question),
+    ),
+  );
 
 const state = {
   basis: { discoveryEpoch: '7', discoveryIncarnation: id(6), publicationEpoch: '9', tenantId },
@@ -194,14 +200,14 @@ const minimum = (
       return catalog;
     });
   return within(world)(
-    MinimumQuantityPort.pipe(
+    Layer.build(minimumQuantityPortWith(ask, world.acquire)).pipe(
+      Effect.map(Context.get(MinimumQuantityPort)),
       Effect.flatMap((port) =>
         port.minimumQuantity({
           scope: { application: feed.application, channel: feed.channel, commercial: feed.commercial },
           selection,
         }),
       ),
-      Effect.provide(minimumQuantityPortWith(ask, world.acquire)),
     ),
   );
 };
@@ -302,9 +308,9 @@ describe('Assortment disclosure of a publication (#1720, #1722, #1745)', () => {
         { reason: 'INDETERMINATE' },
       );
       expect(world.asked).toHaveLength(1);
-      const unattributed = yield* DisclosurePort.pipe(
+      const unattributed = yield* Layer.build(disclosurePortWith(world.acquire)).pipe(
+        Effect.map(Context.get(DisclosurePort)),
         Effect.flatMap((port) => port.discloseSelection(feed, selection)),
-        Effect.provide(disclosurePortWith(world.acquire)),
       );
       expectTagged(unattributed, 'Unverifiable', { reason: 'NOT_ADMITTED' });
       expect(world.delegated).toHaveLength(1);
@@ -394,7 +400,7 @@ describe('Smallest public quantity of a publication (#1722, #1731)', () => {
         [quantified({ unit: 'kg' }), 'Absent', 'NOT_SELLABLE'],
         [quantified({ variantId: id(5) }), 'Unverifiable', 'OWNER_CONFLICT'],
         [
-          Schema.decodeUnknownSync(CatalogPublicationSourceResponseSchema)({ ...state, kind: 'not_sellable' }),
+          yield* Schema.decodeUnknownEffect(CatalogPublicationSourceResponseSchema)({ ...state, kind: 'not_sellable' }),
           'Absent',
           'NOT_SELLABLE',
         ],

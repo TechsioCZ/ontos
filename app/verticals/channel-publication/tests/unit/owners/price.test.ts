@@ -3,7 +3,7 @@ import { CatalogTaxCategoryResponseSchema } from '@app/catalog-selection-contrac
 import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker';
 import { PublicOfferPriceResponseSchema } from '@app/pricing-contracts/public-offer-price';
 import { PublicGrossPriceResponseSchema } from '@app/tax-contracts/public-gross-price';
-import { Effect, Option, Schema } from 'effect';
+import { Context, Layer, Effect, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -137,15 +137,15 @@ const ask = (answers: Answers = {}) => {
       return Response.json({ items: [answer] });
     });
   };
-  const outcome = PublicPricePort.pipe(
+  const outcome = Layer.build(
+    publicPricePortWith(() => Effect.succeed(quantified(answers.packageDefinitionId, answers.packStated)), acquire),
+  ).pipe(
+    Effect.map(Context.get(PublicPricePort)),
     Effect.flatMap((port) =>
       port.publicPrice({
         scope: { application: feed.application, channel: feed.channel, commercial: feed.commercial },
         selection,
       }),
-    ),
-    Effect.provide(
-      publicPricePortWith(() => Effect.succeed(quantified(answers.packageDefinitionId, answers.packStated)), acquire),
     ),
     Effect.provideService(OwnerReadAuthority, Option.some({ _tag: 'Delivery' as const, context: delivery })),
     Effect.provideService(FetchHttpClient.Fetch, fetch),

@@ -158,7 +158,7 @@ const seed = Effect.fn('PrivacyTests.seedCommunicationsLedger')(function* seedLe
               target: { kind: 'PARTY', resourceId: partyId },
             }
           : { ...base.request, consumerModuleId: communications, intendedUse: INTENDED_USE };
-      const context = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
+      const context = yield* Schema.decodeUnknownEffect(SourceProcessingContextSchema)({
         ...base.context,
         request,
         resourceRefs: subjectKind === 'PARTY_TARGET' ? [partyId] : base.context.resourceRefs,
@@ -173,7 +173,7 @@ const seed = Effect.fn('PrivacyTests.seedCommunicationsLedger')(function* seedLe
               subjectKind === 'PARTY_TARGET'
                 ? {
                     kind: 'DATA_SUBJECT',
-                    partyRef: Schema.decodeUnknownSync(PrivacyPartyRefSchema)({
+                    partyRef: yield* Schema.decodeUnknownEffect(PrivacyPartyRefSchema)({
                       moduleId: 'party.registry',
                       resourceId: partyId,
                       resourceType: 'party.registry.party',
@@ -194,7 +194,7 @@ const seed = Effect.fn('PrivacyTests.seedCommunicationsLedger')(function* seedLe
         context.applicabilityAuthority.decisionRef,
         base.decision,
       );
-      const assignment = Schema.decodeUnknownSync(PrivacyLegalBasisAssignmentSchema)({
+      const assignment = yield* Schema.decodeUnknownEffect(PrivacyLegalBasisAssignmentSchema)({
         actor: { principalId, tenantId },
         applicabilityDecision: base.decision,
         assignmentRef: {
@@ -309,7 +309,7 @@ const withoutLegalBasis = Effect.fn('PrivacyTests.useWithoutLegalBasis')(functio
     scope,
     Effect.fn('PrivacyTests.recordUseWithoutBasis')(function* recordUse(transaction) {
       const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
-      const policy = Schema.decodeUnknownSync(PrivacyApplicabilityPolicySchema)({
+      const policy = yield* Schema.decodeUnknownEffect(PrivacyApplicabilityPolicySchema)({
         ...ledger.policy,
         policyKey: `${ledger.policy.policyKey}:read`,
         scopeKey: ledger.policy.scopeKey.replace(/:CREATE$/u, ':READ'),
@@ -335,7 +335,7 @@ const withoutLegalBasis = Effect.fn('PrivacyTests.useWithoutLegalBasis')(functio
         decision,
       );
       const request: SourceProcessingEligibilityRequest = { ...ledger.request, operation: 'READ' };
-      const context = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
+      const context = yield* Schema.decodeUnknownEffect(SourceProcessingContextSchema)({
         ...ledger.context,
         applicabilityAuthority: { ...authority, decisionRef, scope: applicabilityScope },
         intendedScope: { ...ledger.context.intendedScope, operation: 'READ' },
@@ -355,252 +355,260 @@ const reasonCodesOf = (response: ReturnType<typeof denialOf>): readonly string[]
     ? response.eligibility.evidence.reasonCodes
     : [];
 
-it.live('proves ALLOWED, NOT_ALLOWED and INDETERMINATE as three distinct owner results for Communications', () =>
-  Effect.gen(function* threeOutcomes() {
-    const scope = yield* freshPrivacyLedgerScope();
-    const ledger = yield* seed(scope);
+it.layer(layer, { excludeTestServices: true })((suite) => {
+  suite.effect('proves ALLOWED, NOT_ALLOWED and INDETERMINATE as three distinct owner results for Communications', () =>
+    Effect.gen(function* threeOutcomes() {
+      const scope = yield* freshPrivacyLedgerScope();
+      const ledger = yield* seed(scope);
 
-    // ALLOWED: the exact current use has an applicability decision, an approved basis and no blocking intervention.
-    const allowed = yield* check(scope, ledger);
-    expect(allowed.outcome).toBe('ALLOWED');
-    if (allowed.outcome === 'ALLOWED') {
-      expect(Schema.decodeUnknownSync(PrivacyEligibilityEvidenceSchema)(allowed.evidence).outcome).toBe('ALLOWED');
-      expect(Schema.decodeUnknownSync(PrivacyEligibilityEvidenceSchema)(allowed.evidence).evaluatedScope).toEqual(
-        ledger.context.intendedScope,
+      // ALLOWED: the exact current use has an applicability decision, an approved basis and no blocking intervention.
+      const allowed = yield* check(scope, ledger);
+      expect(allowed.outcome).toBe('ALLOWED');
+      if (allowed.outcome === 'ALLOWED') {
+        expect((yield* Schema.decodeUnknownEffect(PrivacyEligibilityEvidenceSchema)(allowed.evidence)).outcome).toBe(
+          'ALLOWED',
+        );
+        expect(
+          (yield* Schema.decodeUnknownEffect(PrivacyEligibilityEvidenceSchema)(allowed.evidence)).evaluatedScope,
+        ).toEqual(ledger.context.intendedScope);
+      }
+
+      // INDETERMINATE: another exact use of the same subject has no approved legal basis. Nothing PROVES a prohibition;
+      // the mandatory input is simply not evidenced. Communications must see that, not a fabricated deny.
+      const readUse = yield* withoutLegalBasis(scope, ledger);
+      const indeterminate = denialOf(yield* check(scope, ledger, readUse.request, [readUse.context]));
+      expect(indeterminate).toMatchObject({
+        eligibility: { evidence: { outcome: 'INDETERMINATE' }, outcome: 'INDETERMINATE' },
+        outcome: 'DENIED',
+        reason: 'PROCESSING_NOT_ALLOWED',
+      });
+
+      // NOT_ALLOWED: an authoritative, current Processing Restriction of exactly this scope prohibits it.
+      yield* interveneOn(scope, ledger, 'RESTRICTION', 'ACTIVE', '2026-11-02T00:00:00.000Z', 'restriction:1');
+      const notAllowed = denialOf(yield* check(scope, ledger));
+      expect(notAllowed).toMatchObject({
+        eligibility: { evidence: { outcome: 'NOT_ALLOWED' }, outcome: 'NOT_ALLOWED' },
+        outcome: 'DENIED',
+        reason: 'PROCESSING_NOT_ALLOWED',
+      });
+      expect(reasonCodesOf(notAllowed).length).toBeGreaterThan(0);
+      expect(reasonCodesOf(notAllowed)).not.toEqual(reasonCodesOf(indeterminate));
+      // Every response is a valid public response.
+      for (const response of [allowed, indeterminate, notAllowed]) {
+        expect(Schema.is(SourceProcessingEligibilityResponseSchema)(response)).toBe(true);
+      }
+    }),
+  );
+
+  suite.effect(
+    'respects a Privacy change made after an earlier ALLOWED, and recovers only through a new Current check',
+    () =>
+      Effect.gen(function* changeBetweenQueuedAndHandoff() {
+        const scope = yield* freshPrivacyLedgerScope();
+        const ledger = yield* seed(scope);
+        expect((yield* check(scope, ledger)).outcome).toBe('ALLOWED');
+        // A withdrawal-like intervention lands before the last stoppable handoff: the new Current check must stop it.
+        yield* interveneOn(scope, ledger, 'OBJECTION', 'ACTIVE', '2026-11-03T00:00:00.000Z', 'objection:1');
+        expect(denialOf(yield* check(scope, ledger))?.eligibility?.outcome).toBe('NOT_ALLOWED');
+        // Resolving it is a new owner fact; only a fresh Current check can produce ALLOWED again.
+        yield* interveneOn(scope, ledger, 'OBJECTION', 'RESOLVED', '2026-11-04T00:00:00.000Z', 'objection:2');
+        expect((yield* check(scope, ledger)).outcome).toBe('ALLOWED');
+      }),
+  );
+
+  suite.effect('finds no ALLOWED for another subject, operation or an unconfigured context, and says why', () =>
+    Effect.gen(function* noContextForAnotherUse() {
+      const scope = yield* freshPrivacyLedgerScope();
+      const ledger = yield* seed(scope);
+      expect((yield* check(scope, ledger)).outcome).toBe('ALLOWED');
+      const notEvaluated = (cause: string) => ({
+        eligibility: { outcome: 'NOT_EVALUATED', reasonCode: cause },
+        evaluatedAt: ledger.evaluatedAt,
+        outcome: 'DENIED',
+        reason: 'AUTHORITY_NOT_CURRENT',
+      });
+      // A different source record (another subject) has no configured context: no ALLOWED, and no evaluation to read.
+      const otherRecord = {
+        ...ledger.request,
+        source: { ...ledger.source, recordId: 'client:another-person' },
+      };
+      expect(yield* check(scope, ledger, otherRecord)).toEqual(notEvaluated('NO_CONTEXT'));
+      // The same record asked for another operation (processing activity) has no configured context either.
+      const otherOperation = { ...ledger.request, operation: 'SEND_MARKETING' };
+      expect(yield* check(scope, ledger, otherOperation)).toEqual(notEvaluated('NO_CONTEXT'));
+      // Nothing configured at all (for example the Auth pre-verification occurrence): not a Privacy prohibition either.
+      expect(yield* check(scope, ledger, ledger.request, [])).toEqual(notEvaluated('NO_CONTEXT'));
+      // The same use configured twice is ambiguous, which is a different fact from "no context".
+      expect(yield* check(scope, ledger, ledger.request, [ledger.context, ledger.context])).toEqual(
+        notEvaluated('MULTIPLE_CONTEXTS'),
       );
-    }
+      // A context that is no longer within its validity is not current.
+      const expired = yield* Schema.decodeUnknownEffect(SourceProcessingContextSchema)({
+        ...ledger.context,
+        validUntil: '2026-11-06T00:00:00.000Z',
+      });
+      expect(yield* check(scope, ledger, ledger.request, [expired])).toEqual(notEvaluated('CONTEXT_NOT_CURRENT'));
+      // Every one of them is a valid public response and none carries evidence of an evaluation.
+      for (const response of [
+        yield* check(scope, ledger, otherRecord),
+        yield* check(scope, ledger, ledger.request, []),
+      ]) {
+        expect(Schema.is(SourceProcessingEligibilityResponseSchema)(response)).toBe(true);
+      }
+    }),
+  );
 
-    // INDETERMINATE: another exact use of the same subject has no approved legal basis. Nothing PROVES a prohibition;
-    // the mandatory input is simply not evidenced. Communications must see that, not a fabricated deny.
-    const readUse = yield* withoutLegalBasis(scope, ledger);
-    const indeterminate = denialOf(yield* check(scope, ledger, readUse.request, [readUse.context]));
-    expect(indeterminate).toMatchObject({
-      eligibility: { evidence: { outcome: 'INDETERMINATE' }, outcome: 'INDETERMINATE' },
-      outcome: 'DENIED',
-      reason: 'PROCESSING_NOT_ALLOWED',
-    });
+  suite.effect('says when the purpose is retired, absent or no longer the one of the context', () =>
+    Effect.gen(function* purposeNotCurrent() {
+      const scope = yield* freshPrivacyLedgerScope();
+      const ledger = yield* seed(scope);
+      const purposeDenied = {
+        eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'PURPOSE_NOT_CURRENT' },
+        evaluatedAt: ledger.evaluatedAt,
+        outcome: 'DENIED',
+        reason: 'PROCESSING_NOT_ALLOWED',
+      };
+      // A context for a purpose that does not exist, and for a version that is not the effective one.
+      const absentPurpose = contextFor(ledger, { purposeId: '20000000-0000-4000-8000-000000000099' });
+      expect(yield* check(scope, ledger, ledger.request, [absentPurpose])).toEqual(purposeDenied);
+      const otherVersion = contextFor(ledger, { versionId: '20000000-0000-4000-8000-000000000098' });
+      expect(yield* check(scope, ledger, ledger.request, [otherVersion])).toEqual(purposeDenied);
+      // Every other consumer receives its existing plain denial for the same state, byte for byte.
+      const partyRequest: SourceProcessingEligibilityRequest = withoutIntendedUse({
+        ...ledger.request,
+        consumerModuleId: 'party.registry',
+      });
+      const partyContext = yield* Schema.decodeUnknownEffect(SourceProcessingContextSchema)({
+        ...otherVersion,
+        request: partyRequest,
+      });
+      const party = yield* check(scope, ledger, partyRequest, [partyContext]);
+      expect(party).toEqual({ evaluatedAt: ledger.evaluatedAt, outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' });
+      expect(Object.keys(party)).toEqual(['evaluatedAt', 'outcome', 'reason']);
+    }),
+  );
 
-    // NOT_ALLOWED: an authoritative, current Processing Restriction of exactly this scope prohibits it.
-    yield* interveneOn(scope, ledger, 'RESTRICTION', 'ACTIVE', '2026-11-02T00:00:00.000Z', 'restriction:1');
-    const notAllowed = denialOf(yield* check(scope, ledger));
-    expect(notAllowed).toMatchObject({
-      eligibility: { evidence: { outcome: 'NOT_ALLOWED' }, outcome: 'NOT_ALLOWED' },
-      outcome: 'DENIED',
-      reason: 'PROCESSING_NOT_ALLOWED',
-    });
-    expect(reasonCodesOf(notAllowed).length).toBeGreaterThan(0);
-    expect(reasonCodesOf(notAllowed)).not.toEqual(reasonCodesOf(indeterminate));
-    // Every response is a valid public response.
-    for (const response of [allowed, indeterminate, notAllowed]) {
-      expect(Schema.is(SourceProcessingEligibilityResponseSchema)(response)).toBe(true);
-    }
-  }).pipe(Effect.provide(layer)),
-);
+  suite.effect('keeps a blocking fact decisive over a missing input, as NOT_ALLOWED with the blocking evidence', () =>
+    Effect.gen(function* blockerBeatsUnknown() {
+      const scope = yield* freshPrivacyLedgerScope();
+      const ledger = yield* seed(scope);
+      // The READ use has no approved legal basis (an unknown input) ...
+      const readUse = yield* withoutLegalBasis(scope, ledger);
+      const unknownOnly = denialOf(yield* check(scope, ledger, readUse.request, [readUse.context]));
+      expect(unknownOnly?.eligibility?.outcome).toBe('INDETERMINATE');
+      // ... and an authoritative Restriction of exactly that use is a blocker. The blocker is decisive.
+      yield* interveneOn(
+        scope,
+        ledger,
+        'RESTRICTION',
+        'ACTIVE',
+        '2026-11-02T00:00:00.000Z',
+        'restriction:read',
+        readUse.context.intendedScope,
+      );
+      const both = denialOf(yield* check(scope, ledger, readUse.request, [readUse.context]));
+      expect(both?.eligibility?.outcome).toBe('NOT_ALLOWED');
+      expect(reasonCodesOf(both).length).toBeGreaterThan(0);
+      expect(reasonCodesOf(both)).not.toEqual(reasonCodesOf(unknownOnly));
+    }),
+  );
 
-it.live('respects a Privacy change made after an earlier ALLOWED, and recovers only through a new Current check', () =>
-  Effect.gen(function* changeBetweenQueuedAndHandoff() {
-    const scope = yield* freshPrivacyLedgerScope();
-    const ledger = yield* seed(scope);
-    expect((yield* check(scope, ledger)).outcome).toBe('ALLOWED');
-    // A withdrawal-like intervention lands before the last stoppable handoff: the new Current check must stop it.
-    yield* interveneOn(scope, ledger, 'OBJECTION', 'ACTIVE', '2026-11-03T00:00:00.000Z', 'objection:1');
-    expect(denialOf(yield* check(scope, ledger))?.eligibility?.outcome).toBe('NOT_ALLOWED');
-    // Resolving it is a new owner fact; only a fresh Current check can produce ALLOWED again.
-    yield* interveneOn(scope, ledger, 'OBJECTION', 'RESOLVED', '2026-11-04T00:00:00.000Z', 'objection:2');
-    expect((yield* check(scope, ledger)).outcome).toBe('ALLOWED');
-  }).pipe(Effect.provide(layer)),
-);
+  suite.effect('proves the three outcomes for a Party target subject as well', () =>
+    Effect.gen(function* partyTargetOutcomes() {
+      const scope = yield* freshPrivacyLedgerScope();
+      const ledger = yield* seed(scope, 'PARTY_TARGET');
+      expect(ledger.request.source).toBeNull();
+      expect(ledger.request.target?.kind).toBe('PARTY');
 
-it.live('finds no ALLOWED for another subject, operation or an unconfigured context, and says why', () =>
-  Effect.gen(function* noContextForAnotherUse() {
-    const scope = yield* freshPrivacyLedgerScope();
-    const ledger = yield* seed(scope);
-    expect((yield* check(scope, ledger)).outcome).toBe('ALLOWED');
-    const notEvaluated = (cause: string) => ({
-      eligibility: { outcome: 'NOT_EVALUATED', reasonCode: cause },
-      evaluatedAt: ledger.evaluatedAt,
-      outcome: 'DENIED',
-      reason: 'AUTHORITY_NOT_CURRENT',
-    });
-    // A different source record (another subject) has no configured context: no ALLOWED, and no evaluation to read.
-    const otherRecord = {
-      ...ledger.request,
-      source: { ...ledger.source, recordId: 'client:another-person' },
-    };
-    expect(yield* check(scope, ledger, otherRecord)).toEqual(notEvaluated('NO_CONTEXT'));
-    // The same record asked for another operation (processing activity) has no configured context either.
-    const otherOperation = { ...ledger.request, operation: 'SEND_MARKETING' };
-    expect(yield* check(scope, ledger, otherOperation)).toEqual(notEvaluated('NO_CONTEXT'));
-    // Nothing configured at all (for example the Auth pre-verification occurrence): not a Privacy prohibition either.
-    expect(yield* check(scope, ledger, ledger.request, [])).toEqual(notEvaluated('NO_CONTEXT'));
-    // The same use configured twice is ambiguous, which is a different fact from "no context".
-    expect(yield* check(scope, ledger, ledger.request, [ledger.context, ledger.context])).toEqual(
-      notEvaluated('MULTIPLE_CONTEXTS'),
-    );
-    // A context that is no longer within its validity is not current.
-    const expired = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
-      ...ledger.context,
-      validUntil: '2026-11-06T00:00:00.000Z',
-    });
-    expect(yield* check(scope, ledger, ledger.request, [expired])).toEqual(notEvaluated('CONTEXT_NOT_CURRENT'));
-    // Every one of them is a valid public response and none carries evidence of an evaluation.
-    for (const response of [
-      yield* check(scope, ledger, otherRecord),
-      yield* check(scope, ledger, ledger.request, []),
-    ]) {
-      expect(Schema.is(SourceProcessingEligibilityResponseSchema)(response)).toBe(true);
-    }
-  }).pipe(Effect.provide(layer)),
-);
+      const allowed = yield* check(scope, ledger);
+      expect(allowed.outcome).toBe('ALLOWED');
+      expect(
+        allowed.outcome === 'ALLOWED' &&
+          (yield* Schema.decodeUnknownEffect(PrivacyEligibilityEvidenceSchema)(allowed.evidence)).evaluatedScope,
+      ).toEqual(ledger.context.intendedScope);
 
-it.live('says when the purpose is retired, absent or no longer the one of the context', () =>
-  Effect.gen(function* purposeNotCurrent() {
-    const scope = yield* freshPrivacyLedgerScope();
-    const ledger = yield* seed(scope);
-    const purposeDenied = {
-      eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'PURPOSE_NOT_CURRENT' },
-      evaluatedAt: ledger.evaluatedAt,
-      outcome: 'DENIED',
-      reason: 'PROCESSING_NOT_ALLOWED',
-    };
-    // A context for a purpose that does not exist, and for a version that is not the effective one.
-    const absentPurpose = contextFor(ledger, { purposeId: '20000000-0000-4000-8000-000000000099' });
-    expect(yield* check(scope, ledger, ledger.request, [absentPurpose])).toEqual(purposeDenied);
-    const otherVersion = contextFor(ledger, { versionId: '20000000-0000-4000-8000-000000000098' });
-    expect(yield* check(scope, ledger, ledger.request, [otherVersion])).toEqual(purposeDenied);
-    // Every other consumer receives its existing plain denial for the same state, byte for byte.
-    const partyRequest: SourceProcessingEligibilityRequest = withoutIntendedUse({
-      ...ledger.request,
-      consumerModuleId: 'party.registry',
-    });
-    const partyContext = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
-      ...otherVersion,
-      request: partyRequest,
-    });
-    const party = yield* check(scope, ledger, partyRequest, [partyContext]);
-    expect(party).toEqual({ evaluatedAt: ledger.evaluatedAt, outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' });
-    expect(Object.keys(party)).toEqual(['evaluatedAt', 'outcome', 'reason']);
-  }).pipe(Effect.provide(layer)),
-);
+      const readUse = yield* withoutLegalBasis(scope, ledger);
+      expect(denialOf(yield* check(scope, ledger, readUse.request, [readUse.context]))?.eligibility?.outcome).toBe(
+        'INDETERMINATE',
+      );
+      yield* interveneOn(scope, ledger, 'RESTRICTION', 'ACTIVE', '2026-11-02T00:00:00.000Z', 'restriction:party');
+      expect(denialOf(yield* check(scope, ledger))?.eligibility?.outcome).toBe('NOT_ALLOWED');
+      // Another Party is another subject with no configured context, never the first Party's decision.
+      const otherParty = {
+        ...ledger.request,
+        target: { kind: 'PARTY' as const, resourceId: 'party-someone-else' },
+      };
+      expect(denialOf(yield* check(scope, ledger, otherParty))?.eligibility).toEqual({
+        outcome: 'NOT_EVALUATED',
+        reasonCode: 'NO_CONTEXT',
+      });
+    }),
+  );
 
-it.live('keeps a blocking fact decisive over a missing input, as NOT_ALLOWED with the blocking evidence', () =>
-  Effect.gen(function* blockerBeatsUnknown() {
-    const scope = yield* freshPrivacyLedgerScope();
-    const ledger = yield* seed(scope);
-    // The READ use has no approved legal basis (an unknown input) ...
-    const readUse = yield* withoutLegalBasis(scope, ledger);
-    const unknownOnly = denialOf(yield* check(scope, ledger, readUse.request, [readUse.context]));
-    expect(unknownOnly?.eligibility?.outcome).toBe('INDETERMINATE');
-    // ... and an authoritative Restriction of exactly that use is a blocker. The blocker is decisive.
-    yield* interveneOn(
-      scope,
-      ledger,
-      'RESTRICTION',
-      'ACTIVE',
-      '2026-11-02T00:00:00.000Z',
-      'restriction:read',
-      readUse.context.intendedScope,
-    );
-    const both = denialOf(yield* check(scope, ledger, readUse.request, [readUse.context]));
-    expect(both?.eligibility?.outcome).toBe('NOT_ALLOWED');
-    expect(reasonCodesOf(both).length).toBeGreaterThan(0);
-    expect(reasonCodesOf(both)).not.toEqual(reasonCodesOf(unknownOnly));
-  }).pipe(Effect.provide(layer)),
-);
+  suite.effect('isolates one Tenant and one Legal Entity from another in the same cluster', () =>
+    Effect.gen(function* isolation() {
+      const crypto = yield* SecureRandom.SecureRandom;
+      const first = yield* freshPrivacyLedgerScope();
+      const second = yield* freshPrivacyLedgerScope();
+      const firstLedger = yield* seed(first);
+      const secondLedger = yield* seed(second);
+      expect((yield* check(first, firstLedger)).outcome).toBe('ALLOWED');
+      expect((yield* check(second, secondLedger)).outcome).toBe('ALLOWED');
 
-it.live('proves the three outcomes for a Party target subject as well', () =>
-  Effect.gen(function* partyTargetOutcomes() {
-    const scope = yield* freshPrivacyLedgerScope();
-    const ledger = yield* seed(scope, 'PARTY_TARGET');
-    expect(ledger.request.source).toBeNull();
-    expect(ledger.request.target?.kind).toBe('PARTY');
+      // A restriction in one Tenant never reaches the other, although both use the same purpose names and codes.
+      yield* interveneOn(first, firstLedger, 'RESTRICTION', 'ACTIVE', '2026-11-02T00:00:00.000Z', 'restriction:tenant');
+      expect(denialOf(yield* check(first, firstLedger))?.eligibility?.outcome).toBe('NOT_ALLOWED');
+      expect((yield* check(second, secondLedger)).outcome).toBe('ALLOWED');
 
-    const allowed = yield* check(scope, ledger);
-    expect(allowed.outcome).toBe('ALLOWED');
-    expect(
-      allowed.outcome === 'ALLOWED' &&
-        Schema.decodeUnknownSync(PrivacyEligibilityEvidenceSchema)(allowed.evidence).evaluatedScope,
-    ).toEqual(ledger.context.intendedScope);
+      // The first Tenant's context asked in the second Tenant's scope is no context there, whatever is stored.
+      expect(yield* check(second, secondLedger, firstLedger.request, [firstLedger.context])).toMatchObject({
+        eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'NO_CONTEXT' },
+      });
+      // And the first Tenant's subject, purpose and decision are not readable in the second Tenant's ledger: a context that
+      // names them under the second Tenant's own scope finds no purpose.
+      const crossTenant = yield* Schema.decodeUnknownEffect(SourceProcessingContextSchema)({
+        ...secondLedger.context,
+        intendedScope: firstLedger.context.intendedScope,
+      });
+      expect(yield* check(second, secondLedger, secondLedger.request, [crossTenant])).toMatchObject({
+        eligibility: { outcome: 'NOT_EVALUATED' },
+        outcome: 'DENIED',
+      });
 
-    const readUse = yield* withoutLegalBasis(scope, ledger);
-    expect(denialOf(yield* check(scope, ledger, readUse.request, [readUse.context]))?.eligibility?.outcome).toBe(
-      'INDETERMINATE',
-    );
-    yield* interveneOn(scope, ledger, 'RESTRICTION', 'ACTIVE', '2026-11-02T00:00:00.000Z', 'restriction:party');
-    expect(denialOf(yield* check(scope, ledger))?.eligibility?.outcome).toBe('NOT_ALLOWED');
-    // Another Party is another subject with no configured context, never the first Party's decision.
-    const otherParty = {
-      ...ledger.request,
-      target: { kind: 'PARTY' as const, resourceId: 'party-someone-else' },
-    };
-    expect(denialOf(yield* check(scope, ledger, otherParty))?.eligibility).toEqual({
-      outcome: 'NOT_EVALUATED',
-      reasonCode: 'NO_CONTEXT',
-    });
-  }).pipe(Effect.provide(layer)),
-);
+      // Another Legal Entity of the SAME Tenant has none of the first one's ledgers either.
+      const otherLegalEntity = { ...second, legalEntityId: yield* crypto.uuidV4() };
+      const withinOtherEntity = contextFor(secondLedger, { legalEntityId: otherLegalEntity.legalEntityId });
+      // Nothing of the first Legal Entity is visible there: the check fails closed as unavailable, never as an answer.
+      const otherEntityFailure = yield* Effect.flip(
+        check(otherLegalEntity, secondLedger, secondLedger.request, [withinOtherEntity]),
+      );
+      expect(Schema.is(ReadHandlerUnavailable)(otherEntityFailure)).toBe(true);
+      // The first Legal Entity is untouched.
+      expect((yield* check(second, secondLedger)).outcome).toBe('ALLOWED');
+    }),
+  );
 
-it.live('isolates one Tenant and one Legal Entity from another in the same cluster', () =>
-  Effect.gen(function* isolation() {
-    const crypto = yield* SecureRandom.SecureRandom;
-    const first = yield* freshPrivacyLedgerScope();
-    const second = yield* freshPrivacyLedgerScope();
-    const firstLedger = yield* seed(first);
-    const secondLedger = yield* seed(second);
-    expect((yield* check(first, firstLedger)).outcome).toBe('ALLOWED');
-    expect((yield* check(second, secondLedger)).outcome).toBe('ALLOWED');
-
-    // A restriction in one Tenant never reaches the other, although both use the same purpose names and codes.
-    yield* interveneOn(first, firstLedger, 'RESTRICTION', 'ACTIVE', '2026-11-02T00:00:00.000Z', 'restriction:tenant');
-    expect(denialOf(yield* check(first, firstLedger))?.eligibility?.outcome).toBe('NOT_ALLOWED');
-    expect((yield* check(second, secondLedger)).outcome).toBe('ALLOWED');
-
-    // The first Tenant's context asked in the second Tenant's scope is no context there, whatever is stored.
-    expect(yield* check(second, secondLedger, firstLedger.request, [firstLedger.context])).toMatchObject({
-      eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'NO_CONTEXT' },
-    });
-    // And the first Tenant's subject, purpose and decision are not readable in the second Tenant's ledger: a context that
-    // names them under the second Tenant's own scope finds no purpose.
-    const crossTenant = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
-      ...secondLedger.context,
-      intendedScope: firstLedger.context.intendedScope,
-    });
-    expect(yield* check(second, secondLedger, secondLedger.request, [crossTenant])).toMatchObject({
-      eligibility: { outcome: 'NOT_EVALUATED' },
-      outcome: 'DENIED',
-    });
-
-    // Another Legal Entity of the SAME Tenant has none of the first one's ledgers either.
-    const otherLegalEntity = { ...second, legalEntityId: yield* crypto.uuidV4() };
-    const withinOtherEntity = contextFor(secondLedger, { legalEntityId: otherLegalEntity.legalEntityId });
-    // Nothing of the first Legal Entity is visible there: the check fails closed as unavailable, never as an answer.
-    const otherEntityFailure = yield* Effect.flip(
-      check(otherLegalEntity, secondLedger, secondLedger.request, [withinOtherEntity]),
-    );
-    expect(Schema.is(ReadHandlerUnavailable)(otherEntityFailure)).toBe(true);
-    // The first Legal Entity is untouched.
-    expect((yield* check(second, secondLedger)).outcome).toBe('ALLOWED');
-  }).pipe(Effect.provide(layer)),
-);
-
-it.live('keeps the response of every other consumer exactly as it was, even for the same non-allowed decision', () =>
-  Effect.gen(function* existingConsumersUnchanged() {
-    const scope = yield* freshPrivacyLedgerScope();
-    const ledger = yield* seed(scope);
-    yield* interveneOn(scope, ledger, 'RESTRICTION', 'ACTIVE', '2026-11-02T00:00:00.000Z', 'restriction:1');
-    const partyRequest: SourceProcessingEligibilityRequest = withoutIntendedUse({
-      ...ledger.request,
-      consumerModuleId: 'party.registry',
-    });
-    const partyContext = Schema.decodeUnknownSync(SourceProcessingContextSchema)({
-      ...ledger.context,
-      request: partyRequest,
-    });
-    const party = yield* check(scope, ledger, partyRequest, [partyContext]);
-    // `toEqual` on the exact object: no `eligibility` key, no evidence, nothing added for a non-Communications consumer.
-    expect(party).toEqual({ evaluatedAt: ledger.evaluatedAt, outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' });
-    expect(Object.keys(party)).toEqual(['evaluatedAt', 'outcome', 'reason']);
-    // The same decision for Communications additionally carries the owner's own distinction.
-    expect(denialOf(yield* check(scope, ledger))?.eligibility?.outcome).toBe('NOT_ALLOWED');
-  }).pipe(Effect.provide(layer)),
-);
+  suite.effect(
+    'keeps the response of every other consumer exactly as it was, even for the same non-allowed decision',
+    () =>
+      Effect.gen(function* existingConsumersUnchanged() {
+        const scope = yield* freshPrivacyLedgerScope();
+        const ledger = yield* seed(scope);
+        yield* interveneOn(scope, ledger, 'RESTRICTION', 'ACTIVE', '2026-11-02T00:00:00.000Z', 'restriction:1');
+        const partyRequest: SourceProcessingEligibilityRequest = withoutIntendedUse({
+          ...ledger.request,
+          consumerModuleId: 'party.registry',
+        });
+        const partyContext = yield* Schema.decodeUnknownEffect(SourceProcessingContextSchema)({
+          ...ledger.context,
+          request: partyRequest,
+        });
+        const party = yield* check(scope, ledger, partyRequest, [partyContext]);
+        // `toEqual` on the exact object: no `eligibility` key, no evidence, nothing added for a non-Communications consumer.
+        expect(party).toEqual({ evaluatedAt: ledger.evaluatedAt, outcome: 'DENIED', reason: 'PROCESSING_NOT_ALLOWED' });
+        expect(Object.keys(party)).toEqual(['evaluatedAt', 'outcome', 'reason']);
+        // The same decision for Communications additionally carries the owner's own distinction.
+        expect(denialOf(yield* check(scope, ledger))?.eligibility?.outcome).toBe('NOT_ALLOWED');
+      }),
+  );
+});

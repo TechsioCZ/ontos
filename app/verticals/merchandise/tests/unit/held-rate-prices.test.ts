@@ -162,8 +162,8 @@ it.effect('a held price stored without its gross is shown, labelled and charged 
     expect(plain.grossPriceMinor).toBe(grossUnitPriceMinor(49_000, 10));
     expect(withStorefrontVat(plain, TEST_RATES, HELD_TAX.held).vatRate).toBe(10);
     const withVariant = toProductRecord(
-      Schema.decodeUnknownSync(ProductSchema)({
-        ...Schema.encodeSync(ProductSchema)(withoutGross),
+      yield* Schema.decodeUnknownEffect(ProductSchema)({
+        ...(yield* Schema.encodeEffect(ProductSchema)(withoutGross)),
         variants: [variant],
       }),
       stockLevelsOf([], 'book-it'),

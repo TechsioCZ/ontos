@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { NodeCrypto } from '@effect/platform-node';
 import { Effect } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import type { Scope } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import { allowOwnerAuthorizationOverlay } from '../../../../packages/core-runtime/src/access/enforcement/owner-overlay.ts';
@@ -34,9 +34,6 @@ import {
   seedCoreScope,
 } from './evidence-native-support.ts';
 import type { EvidenceNativeDatabase, EvidenceScenario } from './evidence-native-support.ts';
-
-const native = <A, E>(effect: Effect.Effect<A, E, SecureRandom.SecureRandom | Scope.Scope>) =>
-  Effect.scoped(effect).pipe(Effect.provide(NodeCrypto.layer));
 
 const nativeDatabase = Effect.gen(function* cancellationNativeDatabase() {
   const { admin, runtime } = yield* testDatabaseClients;
@@ -166,36 +163,36 @@ const cancelledCollect = Effect.fn('CancellationContradiction.cancelledCollect')
 });
 
 // Scenario 2: cancel CONFIRMED, then late COLLECTION_CONFIRMED of the same COLLECT (invariants 2 and 4).
-it.live('#1150 a collection reported after its confirmed cancellation opens a conflict case, never a silent hold', () =>
-  native(
-    Effect.gen(function* cancelConfirmedThenLateCollection() {
-      const ctx = yield* scenario();
-      const { cancel, collect, paymentId } = yield* cancelledCollect(ctx);
-      yield* ctx.evidence.accept(
-        gatewayStatement({ factKind: 'CANCEL_CONFIRMED', operationId: cancel.operationId, paymentId }),
-      );
-      const late = yield* ctx.evidence.accept(
-        gatewayStatement({
-          amount: czk(100_000),
-          economicEffectKey: 'gopay:payment:late',
-          factKind: 'COLLECTION_CONFIRMED',
-          operationId: collect.operationId,
-          paymentId,
-        }),
-      );
-      expect(late).toMatchObject({ acceptanceOutcome: 'CONFLICT', interpretation: 'CONFLICT' });
-      expect(yield* ctx.evidence.coverage(paymentId)).not.toMatch(/^Established/u);
-      const debt = yield* ctx.evidence.debt({ paymentId });
-      expect(debt.openCases.length).toBeGreaterThan(0);
-    }),
-  ),
-);
+it.layer(NodeCrypto.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    '#1150 a collection reported after its confirmed cancellation opens a conflict case, never a silent hold',
+    () =>
+      Effect.gen(function* cancelConfirmedThenLateCollection() {
+        const ctx = yield* scenario();
+        const { cancel, collect, paymentId } = yield* cancelledCollect(ctx);
+        yield* ctx.evidence.accept(
+          gatewayStatement({ factKind: 'CANCEL_CONFIRMED', operationId: cancel.operationId, paymentId }),
+        );
+        const late = yield* ctx.evidence.accept(
+          gatewayStatement({
+            amount: czk(100_000),
+            economicEffectKey: 'gopay:payment:late',
+            factKind: 'COLLECTION_CONFIRMED',
+            operationId: collect.operationId,
+            paymentId,
+          }),
+        );
+        expect(late).toMatchObject({ acceptanceOutcome: 'CONFLICT', interpretation: 'CONFLICT' });
+        expect(yield* ctx.evidence.coverage(paymentId)).not.toMatch(/^Established/u);
+        const debt = yield* ctx.evidence.debt({ paymentId });
+        expect(debt.openCases.length).toBeGreaterThan(0);
+      }),
+  );
 
-// Scenario 3: racing collection confirmed first (cancel still PENDING), then the cancel is confirmed.
-it.live(
-  '#1150 a cancellation confirmed after its collection was proven opens a conflict case, never a silent hold',
-  () =>
-    native(
+  // Scenario 3: racing collection confirmed first (cancel still PENDING), then the cancel is confirmed.
+  suite.effect(
+    '#1150 a cancellation confirmed after its collection was proven opens a conflict case, never a silent hold',
+    () =>
       Effect.gen(function* collectThenCancelConfirmed() {
         const ctx = yield* scenario();
         const { cancel, collect, paymentId } = yield* cancelledCollect(ctx);
@@ -216,5 +213,5 @@ it.live(
         const debt = yield* ctx.evidence.debt({ paymentId });
         expect(debt.openCases.length).toBeGreaterThan(0);
       }),
-    ),
-);
+  );
+});

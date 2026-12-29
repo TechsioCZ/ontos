@@ -76,7 +76,7 @@ describe('Counterparty canonicalization observation port', () => {
 
   it.effect('fails closed when Party Registry has no Counterparty canonicalization producer', () =>
     Effect.gen(function* counterpartyCanonicalizationUnavailableEffect() {
-      const decoded = Schema.decodeUnknownSync(CounterpartyCanonicalizationEvidenceSchema)(evidence);
+      const decoded = yield* Schema.decodeUnknownEffect(CounterpartyCanonicalizationEvidenceSchema)(evidence);
       const failure = yield* Effect.flip(unavailableCounterpartyCanonicalizationObservationPort().observe(decoded));
 
       expect(Schema.is(CounterpartyCanonicalizationOwnerUnavailable)(failure)).toBe(true);

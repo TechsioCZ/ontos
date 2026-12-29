@@ -165,7 +165,7 @@ const installedComposition = Effect.gen(function* installedComposition() {
     schemaVersion: '2',
   });
   return yield* makeCompositionSnapshot(contracts, 600_000, { document, receiverDeployment });
-}).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
+}).pipe(Effect.orDie);
 
 const publishedCatalog = Effect.gen(function* publishedCatalog() {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -174,7 +174,7 @@ const publishedCatalog = Effect.gen(function* publishedCatalog() {
     Schema.fromJsonString(Schema.Struct({ modules: AccessCatalogModulesSchema, schemaVersion: Schema.Number })),
   )(yield* fileSystem.readFileString(yield* path.fromFileUrl(catalogArtifactPath)));
   return artifact.modules;
-}).pipe(Effect.provide(NodeServices.layer), Effect.orDie);
+}).pipe(Effect.orDie);
 
 // ---------------------------------------------------------------------------------------------------------------
 // Recording: every finished span (name, ms, SQL text of statements), every Action-authority batch.
@@ -858,7 +858,7 @@ const withStageCase = <A, E, R>(run: (stageCase: StageCase) => Effect.Effect<A, 
       };
       yield* seedTenant(admin, databases.runtime.connectionString, ids);
       return yield* run({ ...ids, admin, runtime: databases.runtime });
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    }),
   );
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1386,16 +1386,13 @@ const measureApprovalPath = Effect.fn('test.measureApprovalPath')(function* meas
   }
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '900 seconds' })(
-  'agent approval path in the shape of stage',
-  (suite) => {
-    suite.effect(
-      'measures queue, reject and the Core parts of approve for the N1 owner, step by step',
-      () =>
-        withStageCase((stageCase) =>
-          measureApprovalPath(stageCase).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-        ),
-      900_000,
-    );
-  },
-);
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeServices.layer, NodeCrypto.layer), {
+  excludeTestServices: true,
+  timeout: '900 seconds',
+})('agent approval path in the shape of stage', (suite) => {
+  suite.effect(
+    'measures queue, reject and the Core parts of approve for the N1 owner, step by step',
+    () => withStageCase(measureApprovalPath),
+    900_000,
+  );
+});

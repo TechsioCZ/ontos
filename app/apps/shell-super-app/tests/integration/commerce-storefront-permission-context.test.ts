@@ -66,7 +66,7 @@ const decoded = Effect.fn(function* decoded<Value, Encoded>(
   schema: Schema.Codec<Value, Encoded>,
 ) {
   yield* expectStatus(world, answer, 200);
-  return Schema.decodeUnknownSync(schema)(answer.text);
+  return yield* Schema.decodeUnknownEffect(schema)(answer.text);
 });
 
 const GatewaySchema = Schema.fromJsonString(GatewayContextResponseSchema);
@@ -94,7 +94,7 @@ const portalAdministrator = (world: World, secret: string) => {
     if (context.status !== 200) {
       return context;
     }
-    const { apiBaseUrl, compositionRevision, token } = Schema.decodeUnknownSync(GatewaySchema)(context.text);
+    const { apiBaseUrl, compositionRevision, token } = yield* Schema.decodeUnknownEffect(GatewaySchema)(context.text);
     return yield* send(`${world.shellOrigin}${apiBaseUrl}${path}`, {
       body: JSON.stringify(body),
       headers: {
@@ -637,8 +637,10 @@ const presentsNoUnrecordedCombination = Effect.fn(function* presentsNoUnrecorded
   const answered = Effect.fn(function* answeredProduct() {
     const detail = yield* requests.detail(productId);
     yield* expectStatus(world, detail, 200);
-    expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(detail.text)).toStrictEqual(expected);
-    Schema.decodeUnknownSync(Schema.fromJsonString(StorefrontProductsDetailResponseSchema))(detail.text);
+    expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(detail.text)).toStrictEqual(
+      expected,
+    );
+    yield* Schema.decodeUnknownEffect(Schema.fromJsonString(StorefrontProductsDetailResponseSchema))(detail.text);
     const list = yield* requests.list();
     yield* expectStatus(world, list, 200);
     return [detail.text, list.text] as const;
@@ -753,44 +755,44 @@ const answersAMarketConflictAsUnavailable = Effect.fn(function* answersConflict(
   expect(detail.text).not.toContain('Observed sample');
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '240 seconds' })(
-  'permissions and context on the Commerce Storefront API',
-  (suite) => {
-    suite.effect(
-      'follows the published revocation, reconciliation, several Markets and sellers, and recorded Variants alone',
-      () =>
-        withAccessAdminCase((accessCase) =>
-          Effect.scoped(
-            Effect.gen(function* storefrontPermissionsAndContext() {
-              const world = yield* makeWorld(
-                accessCase,
-                {
-                  makeAuthDatabase,
-                  makeAuthenticationServiceDouble,
-                  makeCompositionSnapshot,
-                  makeExternalIdentityProviderDeployment,
-                  makeGatewayIssuerLayer,
-                  makeInstalledModuleCatalogLoader,
-                  makeShellAuthenticationApiRuntime,
-                },
-                {
-                  additionalStorefronts: [{ sellingLegalEntityIds: accessCase.companies, storefrontAppId: MULTI_APP }],
-                  routeDeadlineMillis: 60_000,
-                },
-              );
-              yield* followsThePublishedRevocation(world);
-              yield* refusesAProfileUnderReconciliation(world);
-              const productId = yield* presentsNoUnrecordedCombination(world);
-              const markets = yield* seedMultiStorefront(world);
-              yield* keepsSellingCompaniesApart(world, markets);
-              yield* keepsEachCompanysProfiles(world);
-              yield* requiresTheMarketForProducts(world, { markets, productId });
-              // Last: it leaves the Market configuration inconsistent.
-              yield* answersAMarketConflictAsUnavailable(world, { markets, productId });
-            }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodeServices.layer)), Effect.orDie),
-          ),
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, NodeCrypto.layer, NodeServices.layer), {
+  excludeTestServices: true,
+  timeout: '240 seconds',
+})('permissions and context on the Commerce Storefront API', (suite) => {
+  suite.effect(
+    'follows the published revocation, reconciliation, several Markets and sellers, and recorded Variants alone',
+    () =>
+      withAccessAdminCase((accessCase) =>
+        Effect.scoped(
+          Effect.gen(function* storefrontPermissionsAndContext() {
+            const world = yield* makeWorld(
+              accessCase,
+              {
+                makeAuthDatabase,
+                makeAuthenticationServiceDouble,
+                makeCompositionSnapshot,
+                makeExternalIdentityProviderDeployment,
+                makeGatewayIssuerLayer,
+                makeInstalledModuleCatalogLoader,
+                makeShellAuthenticationApiRuntime,
+              },
+              {
+                additionalStorefronts: [{ sellingLegalEntityIds: accessCase.companies, storefrontAppId: MULTI_APP }],
+                routeDeadlineMillis: 60_000,
+              },
+            );
+            yield* followsThePublishedRevocation(world);
+            yield* refusesAProfileUnderReconciliation(world);
+            const productId = yield* presentsNoUnrecordedCombination(world);
+            const markets = yield* seedMultiStorefront(world);
+            yield* keepsSellingCompaniesApart(world, markets);
+            yield* keepsEachCompanysProfiles(world);
+            yield* requiresTheMarketForProducts(world, { markets, productId });
+            // Last: it leaves the Market configuration inconsistent.
+            yield* answersAMarketConflictAsUnavailable(world, { markets, productId });
+          }).pipe(Effect.orDie),
         ),
-      1_200_000,
-    );
-  },
-);
+      ),
+    1_200_000,
+  );
+});

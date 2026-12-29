@@ -18,7 +18,7 @@ import type { OutboxPayload } from '@app/payment/outbox/payment-core-operation-r
 import { GatewayContextResponseSchema } from '@app/shared-contracts';
 import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
 import type { PgClient } from '@effect/sql-pg';
-import { DateTime, Effect, Layer, Match, Option, Ref, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Match, Option, Ref, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { SqlError } from 'effect/sql/SqlError';
 
@@ -357,7 +357,7 @@ const workerScopeOf = (scope: PaymentTestScope, routineInvoker: OutboxWorkerLega
 });
 
 const fanoutOf = (harness: NativeHarness) =>
-  Layer.succeed(OutboxWorkerLegalEntityScopeFanout, {
+  Context.make(OutboxWorkerLegalEntityScopeFanout, {
     forEachScope: (_context, observe) =>
       harness.database
         .transaction((transaction) =>
@@ -375,7 +375,7 @@ const fanoutOf = (harness: NativeHarness) =>
 
 /** Distinct deterministic bytes per draw, so every return token of a scope is unique. */
 const testCryptoOf = (seed: { draws: number }) =>
-  Layer.succeed(
+  Context.make(
     SecureRandom.SecureRandom,
     SecureRandom.make((size) => {
       seed.draws += 1;
@@ -403,8 +403,6 @@ const workerContextOf = (scope: PaymentTestScope, workerKey: string, topic: stri
     })),
   );
 
-const adaptersLayer = (adapters: GatewayProviderAdaptersContract) => Layer.succeed(GatewayProviderAdapters, adapters);
-
 /** One execution delivery of `payload` through the production executor and the given adapters. */
 export const deliverExecution = (
   harness: NativeHarness,
@@ -418,13 +416,10 @@ export const deliverExecution = (
       'payment.core.operation-requested.v1',
     );
     return yield* Effect.exit(executeGatewayOperation(payload, context)).pipe(
-      Effect.provide(
-        Layer.mergeAll(
+      Effect.provideContext(
+        Context.mergeAll(
           fanoutOf(harness),
-          GatewayBindingResolverLive,
-          adaptersLayer(adapters),
-          ProviderDispatchLedgerLive,
-          ProviderEvidenceStoreLive,
+          Context.make(GatewayProviderAdapters, adapters),
           testCryptoOf(harness.crypto),
         ),
       ),
@@ -681,12 +676,15 @@ const summaryOf = (result: ProviderNotificationProcessing) =>
     SUBMISSION_PENDING: ({ operationId, reason }) => `SUBMISSION_PENDING ${operationId} ${reason}`,
   });
 
-const storesLayer = Layer.mergeAll(
+export const executionStores = Layer.mergeAll(
   ProviderDispatchLedgerLive,
-  ProviderNotificationStoreLive,
   GatewayBindingResolverLive,
-  ProviderEvidenceSubmitterLive,
-).pipe(Layer.provideMerge(ProviderEvidenceStoreLive), Layer.provide(nodeCryptoLayer));
+  ProviderEvidenceStoreLive,
+);
+export const notificationStores = Layer.mergeAll(ProviderNotificationStoreLive, ProviderEvidenceSubmitterLive).pipe(
+  Layer.provideMerge(executionStores),
+  Layer.provide(nodeCryptoLayer),
+);
 
 /**
  * Processes one captured notification in a fresh worker delivery through the production processor and the given
@@ -740,7 +738,7 @@ export const processNotification = (
         ),
       )
       .pipe(
-        Effect.provide(Layer.merge(storesLayer, adaptersLayer(adapters))),
+        Effect.provideService(GatewayProviderAdapters, adapters),
         Effect.provideService(ProviderEvidenceSubmissionTransport, transport),
       );
     return { result: summaryOf(result), statements: yield* Ref.get(statements) };

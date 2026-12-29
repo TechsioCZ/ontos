@@ -21,8 +21,8 @@ interface Input {
   /** A Product another, still active Czech rule matches by synonym. */
   readonly synonymProductId: string;
 }
-interface Controls<R> {
-  readonly activate: (step: 'add' | 'retire') => Effect.Effect<void, unknown, R>;
+interface Controls<ActivationError, R> {
+  readonly activate: (step: 'add' | 'retire') => Effect.Effect<void, ActivationError, R>;
 }
 
 const failure = (reason: string) => new Error(`D26 retired synonym: ${reason}`);
@@ -89,7 +89,10 @@ const sameIds = (left: ReadonlySet<string>, right: ReadonlySet<string>) =>
 const bySynonym = (item: typeof Item.Type) => item.matches.some(({ mechanism }) => mechanism === 'SYNONYM');
 
 /** While the rule is active the alias finds what its target finds and continues. One continuation stays unused. */
-const activate = Effect.fnUntraced(function* activate<R>(input: Input, controls: Controls<R>) {
+const activate = Effect.fnUntraced(function* activate<ActivationError, R>(
+  input: Input,
+  controls: Controls<ActivationError, R>,
+) {
   const direct = ids(yield* everything(input, target));
   if (direct.size < 2 || (yield* everything(input, alias)).length !== 0) {
     return yield* Effect.fail(failure('the alias must be unknown and its target must find at least two Products'));
@@ -123,10 +126,10 @@ const isRestart = (answer: Effect.Success<ReturnType<typeof exchange>>) =>
   answer.body.code === 'SEARCH_RESTART_REQUIRED' &&
   answer.body['messageKey'] === storefrontProblemCatalogue.SEARCH_RESTART_REQUIRED.messageKey;
 
-export const runDiscoverySynonymRetirement = Effect.fnUntraced(function* runDiscoverySynonymRetirement<R>(
-  input: Input,
-  controls: Controls<R>,
-) {
+export const runDiscoverySynonymRetirement = Effect.fnUntraced(function* runDiscoverySynonymRetirement<
+  ActivationError,
+  R,
+>(input: Input, controls: Controls<ActivationError, R>) {
   const { direct, kept } = yield* activate(input, controls);
   yield* controls.activate('retire');
   const replay = yield* exchange(input, 'product-searches', { cursor: kept, limit: 1, query: alias });

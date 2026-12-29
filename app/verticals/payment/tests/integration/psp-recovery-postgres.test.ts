@@ -3,7 +3,7 @@ import type { OutboxWorkerHandlerContext } from '@app/core-runtime/outbox/worker
 import type { PgClient } from '@effect/sql-pg';
 import { readFileSync } from 'node:fs';
 
-import { DateTime, Effect, Exit, Layer, Option, Predicate, Schema } from 'effect';
+import { Context, DateTime, Effect, Exit, Layer, Option, Predicate, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -26,12 +26,12 @@ import type {
   GatewayProviderAccountRef,
 } from '../../shared/domain/psp-configuration.ts';
 import type { OutboxPayload as RecoveryRequested } from '../../shared/outbox/payment-core-operation-recovery-requested-v1.ts';
-import { GatewayBindingResolverLive } from '../../src/integrations/psp/binding-resolver-live.ts';
+
 import { GATEWAY_LAUNCH_CAPABILITIES } from '../../src/integrations/psp/capability-matrix.ts';
-import { ProviderDispatchLedgerLive } from '../../src/integrations/psp/dispatch-ledger-live.ts';
+
 import { ProviderDispatchLedger } from '../../src/integrations/psp/dispatch-ledger.ts';
 import type { ProviderDispatchIdentity, ProviderDispatchRecord } from '../../src/integrations/psp/dispatch-ledger.ts';
-import { ProviderEvidenceStoreLive } from '../../src/integrations/psp/evidence-store-live.ts';
+
 import { ProviderEvidenceStore } from '../../src/integrations/psp/evidence-store.ts';
 import type { ProviderEvidenceSubmissionOutcome } from '../../src/integrations/psp/evidence-store.ts';
 import { ProviderEvidenceSubmitter } from '../../src/integrations/psp/evidence-submission.ts';
@@ -76,6 +76,7 @@ import {
 import type { CredentialDocument, RouteScript } from '../support/psp-conformance-provider.fixture.ts';
 import {
   deliverExecution,
+  executionStores,
   dispatchRecordOf,
   evidenceOf,
   nativeBindingFor,
@@ -125,8 +126,6 @@ const MERCHANT_IDENTITY_DOCUMENTS = {
   GOPAY: '{"_tag":"GOPAY","goid":"8123456789"}',
   STRIPE: '{"_tag":"STRIPE","accountId":"acct_1TestAccount"}',
 } as const satisfies Record<Family, string>;
-
-const storesLayer = Layer.mergeAll(ProviderDispatchLedgerLive, ProviderEvidenceStoreLive, GatewayBindingResolverLive);
 
 const NO_COMPLETION = { publish: () => Effect.die('Recovery publishes no completion') };
 
@@ -314,7 +313,7 @@ const prepareCollect = (runtime: PaymentTestDatabase, fixture: GatewayFixture) =
           }),
         ),
       ),
-    ).pipe(Effect.provide(storesLayer));
+    );
     // Only a freshly committed dispatch is a valid starting point for these cases.
     return yield* Predicate.isTagged(result, 'PREPARED')
       ? Effect.succeed(result.record)
@@ -351,7 +350,7 @@ const recordSendOutcome = (
         }),
       ),
     ),
-  ).pipe(Effect.provide(storesLayer));
+  );
 
 /** The A10 message of a lookup recovery of the fixture's COLLECT, as A10 builds it from the stored operation. */
 const recoveryRequested = Effect.fn('PspRecoveryFixture.message')(function* recoveryRequested(fixture: GatewayFixture) {
@@ -394,7 +393,7 @@ const recover = (
   atMs: number,
 ) => {
   const calls: ProviderCalls = { lookups: [], submitted: [] };
-  const adapters = Layer.succeed(GatewayProviderAdapters, {
+  const adapters = Context.make(GatewayProviderAdapters, {
     forFamily: (family) =>
       Effect.succeed({
         capabilities: GATEWAY_LAUNCH_CAPABILITIES[family],
@@ -413,7 +412,7 @@ const recover = (
         verifyNotification: () => Effect.die('recovery never verifies notifications'),
       }),
   });
-  const submitter = Layer.succeed(ProviderEvidenceSubmitter, {
+  const submitter = Context.make(ProviderEvidenceSubmitter, {
     submit: (submission) =>
       Effect.suspend(() => {
         calls.submitted.push(submission.evidence.evidenceId);
@@ -423,16 +422,23 @@ const recover = (
           : Effect.succeed({ observationId: Option.none(), outcome: answer });
       }),
   });
-  return TestClock.setTime(atMs).pipe(
-    Effect.andThen(
-      inWorker(runtime, fixture.scope, ({ scope, workerContext }) =>
-        recoverGatewayOperationInScope(message, scope, workerContext),
+  return Effect.scoped(
+    Layer.build(TestClock.layer()).pipe(
+      Effect.flatMap((clock) =>
+        Effect.provideContext(
+          TestClock.setTime(atMs).pipe(
+            Effect.andThen(
+              inWorker(runtime, fixture.scope, ({ scope, workerContext }) =>
+                recoverGatewayOperationInScope(message, scope, workerContext),
+              ),
+            ),
+            Effect.provideContext(Context.merge(adapters, submitter)),
+          ),
+          clock,
+        ),
       ),
     ),
-    Effect.provide(Layer.mergeAll(storesLayer, adapters, submitter)),
-    Effect.provide(TestClock.layer()),
-    Effect.map((report) => ({ calls, report: Option.getOrThrow(report) satisfies GatewayRecoveryReport })),
-  );
+  ).pipe(Effect.map((report) => ({ calls, report: Option.getOrThrow(report) satisfies GatewayRecoveryReport })));
 };
 
 const providerRef = (input: typeof ProviderObjectRefSchema.Encoded) =>
@@ -514,130 +520,6 @@ const databases = Effect.gen(function* recoveryDatabases() {
   return { runtime, runtimeClient };
 });
 
-it.live('#1158 Timeout or lost response becomes INDETERMINATE and recovery uses lookup', () =>
-  Effect.scoped(
-    Effect.gen(function* lostResponseLookup() {
-      yield* installPaymentTestCompositionAuthority(COMPOSITION_REVISION);
-      const { runtime, runtimeClient } = yield* databases;
-      const fixture = yield* gatewayFixture(runtime, runtimeClient, yield* makeTestScope, 'STRIPE');
-      const prepared = yield* prepareCollect(runtime, fixture);
-      yield* recordSendOutcome(runtime, fixture, Option.none());
-      // A10 made the C16 operation INDETERMINATE: the effect may or may not exist (never NOT_EFFECTED).
-      const provenance = yield* provenanceFor(fixture.scope);
-      const transitioned = yield* withPersistence(runtime, fixture.scope, (persistence) =>
-        persistence.transitionOperationOutcome({
-          causedBy: { kind: 'OBSERVATION', sourceId: 'observation:transport-lost' },
-          expectedOutcomeRevision: 1,
-          operationId: fixture.collect.operationId,
-          paymentId: fixture.paymentId,
-          provenance,
-          to: 'INDETERMINATE',
-        }),
-      );
-      expect(transitioned.record.outcome).toBe('INDETERMINATE');
-      const message = { ...(yield* recoveryRequested(fixture)), operationOutcome: 'INDETERMINATE' as const };
-      const record = prepared;
-      const after = preparedAtMs(record) + 25 * HOUR_MS;
-      const intent = { _tag: 'STRIPE_PAYMENT_INTENT', id: 'pi_test_recovered' } as const;
-      const { calls, report } = yield* recover(
-        runtime,
-        fixture,
-        message,
-        {
-          lookup: () => [
-            lookupFinding(fixture, {
-              finding: 'EFFECT_CONFIRMED',
-              objectId: 'pi_test_recovered',
-              observedAt: DateTime.makeUnsafe(after),
-              ref: intent,
-              withOrderReference: true,
-            }),
-          ],
-          submit: 'ACCEPTED',
-        },
-        after,
-      );
-      expect([report.mode, report.providerCall, Option.getOrNull(report.indeterminate)]).toEqual([
-        'AUTHORITATIVE_LOOKUP',
-        'LOOKUP_ORDER_REFERENCE',
-        null,
-      ]);
-      expect(calls.lookups.map(({ request }) => request.target)).toEqual([
-        { _tag: 'ORDER_REFERENCE', orderReference: record.orderReference },
-      ]);
-      // The search hit correlated the lost dispatch, so a later refund or cancel has its provider target.
-      expect(yield* dispatchState(runtimeClient, fixture)).toEqual({
-        provider_payment_ref: 'STRIPE_PAYMENT_INTENT:pi_test_recovered',
-        state: 'ACKNOWLEDGED',
-      });
-      expect(
-        (yield* evidenceRows(runtimeClient, fixture)).map(({ evidence_origin, submission_state }) => [
-          evidence_origin,
-          submission_state,
-        ]),
-      ).toEqual([['RECOVERY_LOOKUP', 'ACCEPTED']]);
-    }),
-  ),
-);
-
-it.live('#1158 Lookup miss stays INDETERMINATE', () =>
-  Effect.scoped(
-    Effect.gen(function* lookupMiss() {
-      const { runtime, runtimeClient } = yield* databases;
-      const scope = yield* makeTestScope;
-      const stripe = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
-      const prepared = yield* prepareCollect(runtime, stripe);
-      const session = yield* providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_missing' });
-      yield* recordSendOutcome(runtime, stripe, Option.some(session));
-      const at = preparedAtMs(prepared) + HOUR_MS;
-      const miss = yield* recover(
-        runtime,
-        stripe,
-        yield* recoveryRequested(stripe),
-        {
-          lookup: () => [
-            lookupFinding(stripe, {
-              finding: 'INDETERMINATE',
-              objectId: 'cs_test_missing',
-              observedAt: DateTime.makeUnsafe(at),
-              ref: { _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_missing' },
-            }),
-          ],
-          submit: 'ACCEPTED',
-        },
-        at,
-      );
-      expect([miss.report.providerCall, Option.getOrNull(miss.report.indeterminate)]).toEqual([
-        'LOOKUP_PROVIDER_OBJECT',
-        'provider_indeterminate',
-      ]);
-      expect(miss.calls.lookups.map(({ request }) => request.target)).toEqual([
-        { _tag: 'PROVIDER_OBJECT', ref: session },
-      ]);
-      expect([yield* evidenceRows(runtimeClient, stripe), miss.calls.submitted]).toEqual([[], []]);
-      expect((yield* dispatchState(runtimeClient, stripe))?.state).toBe('ACKNOWLEDGED');
-
-      // A GoPay response lost without a provider ref: GoPay has no order-reference lookup, so nothing is asked.
-      const gopay = yield* gatewayFixture(runtime, runtimeClient, scope, 'GOPAY');
-      yield* prepareCollect(runtime, gopay);
-      yield* recordSendOutcome(runtime, gopay, Option.none());
-      const blind = yield* recover(
-        runtime,
-        gopay,
-        yield* recoveryRequested(gopay),
-        { lookup: () => [], submit: 'ACCEPTED' },
-        at + 25 * HOUR_MS,
-      );
-      expect([blind.report.providerCall, Option.getOrNull(blind.report.indeterminate), blind.calls.lookups]).toEqual([
-        'NONE',
-        'lookup_not_possible_without_provider_ref',
-        [],
-      ]);
-      expect((yield* dispatchState(runtimeClient, gopay))?.state).toBe('OUTCOME_UNKNOWN');
-    }),
-  ),
-);
-
 /** A GoPay COLLECT the provider acknowledged with its payment id. */
 const acknowledgedGopay = Effect.fn('PspRecoveryFixture.acknowledgedGopay')(function* acknowledgedGopay(
   runtime: PaymentTestDatabase,
@@ -659,182 +541,6 @@ const gopayConfirmed = (fixture: GatewayFixture, observedAt: DateTime.Utc) => ()
   }),
 ];
 
-it.live('#1157 Human-admitted recovery records evidence but does not submit', () =>
-  Effect.scoped(
-    Effect.gen(function* humanAdmitted() {
-      const { runtime, runtimeClient } = yield* databases;
-      const { fixture } = yield* acknowledgedGopay(runtime, runtimeClient);
-      const now = DateTime.toEpochMillis(DateTime.nowUnsafe());
-      const message = yield* recoveryRequested(fixture);
-      const first = yield* recover(
-        runtime,
-        fixture,
-        message,
-        // Shell refuses the RegisteredWorkload delegation of a human-origin A10 delivery; the live submitter
-        // fails with this permanent refusal (evidence-submission-live.ts).
-        {
-          lookup: gopayConfirmed(fixture, DateTime.makeUnsafe(now)),
-          submit: new GatewayProviderUnavailable({
-            code: 'gateway_provider_unavailable',
-            family: fixture.family,
-            reason: 'submission_delegation_forbidden',
-          }),
-        },
-        now,
-      );
-      expect([first.report.appended.length, first.report.submissionDenied, first.report.submissions]).toEqual([
-        1,
-        true,
-        [],
-      ]);
-      // One attempt only; the evidence stays pending and visible as reconciliation debt.
-      expect(first.calls.submitted.length).toBe(1);
-      expect(
-        (yield* evidenceRows(runtimeClient, fixture)).map(({ evidence_origin, submission_state }) => [
-          evidence_origin,
-          submission_state,
-        ]),
-      ).toEqual([['RECOVERY_LOOKUP', 'PENDING_SUBMISSION']]);
-    }),
-  ),
-);
-
-it.live('#1158 Workload-admitted recovery submits pending evidence through A8', () =>
-  Effect.scoped(
-    Effect.gen(function* workloadAdmitted() {
-      const { runtime, runtimeClient } = yield* databases;
-      const { fixture, paymentRef } = yield* acknowledgedGopay(runtime, runtimeClient);
-      const now = DateTime.toEpochMillis(DateTime.nowUnsafe());
-      // Evidence the executor left pending earlier (its own dispatch response).
-      const earlier = yield* Schema.decodeUnknownEffect(ProviderEvidenceSchema)({
-        discrepancy: Option.none(),
-        economicEffectKey: Option.some('3000006529'),
-        factFamily: 'GATEWAY_OUTCOME',
-        factKind: 'COLLECTION_PENDING',
-        observedAmount: Option.some(AMOUNT),
-        observedAt: DateTime.makeUnsafe(now - HOUR_MS),
-        providerOccurredAt: Option.none(),
-        providerRefs: [paymentRef],
-        reason: Option.none(),
-        sourceOccurrenceId: `gopay:DISPATCH_RESPONSE:3000006529:${fixture.collect.operationId}:COLLECTION_PENDING:100000`,
-        sourceRevision: 0,
-      });
-      yield* inWorker(runtime, fixture.scope, ({ scope, workerContext }) =>
-        ProviderEvidenceStore.pipe(
-          Effect.flatMap((store) =>
-            store.append({
-              bindingId: fixture.bindingId,
-              evidence: earlier,
-              notificationId: Option.none(),
-              operationId: fixture.collect.operationId,
-              origin: 'DISPATCH_RESPONSE',
-              paymentId: fixture.paymentId,
-              scope,
-              workerContext,
-            }),
-          ),
-        ),
-      ).pipe(Effect.provide(storesLayer));
-      const message = yield* recoveryRequested(fixture);
-      const script = { lookup: gopayConfirmed(fixture, DateTime.makeUnsafe(now)), submit: 'ACCEPTED' } as const;
-      const first = yield* recover(runtime, fixture, message, script, now);
-      expect(first.report.submissions.map(({ outcome }) => outcome)).toEqual(['ACCEPTED', 'ACCEPTED']);
-      expect(first.calls.submitted.length).toBe(2);
-      expect(
-        (yield* evidenceRows(runtimeClient, fixture)).map(({ evidence_origin, submission_state }) => [
-          evidence_origin,
-          submission_state,
-        ]),
-      ).toEqual([
-        ['DISPATCH_RESPONSE', 'ACCEPTED'],
-        ['RECOVERY_LOOKUP', 'ACCEPTED'],
-      ]);
-      // A redelivery finds the same occurrence already stored and nothing left pending.
-      const again = yield* recover(runtime, fixture, message, script, now + 60_000);
-      expect([again.report.appended.length, again.calls.submitted]).toEqual([1, []]);
-      expect((yield* evidenceRows(runtimeClient, fixture)).length).toBe(2);
-    }),
-  ),
-);
-
-it.live('#1156 Lookup through the original binding after a binding is retired for new intents', () =>
-  Effect.scoped(
-    Effect.gen(function* retiredBindingLookup() {
-      const { runtime, runtimeClient } = yield* databases;
-      const { fixture } = yield* acknowledgedGopay(runtime, runtimeClient);
-      // A new Current binding replaces the original for new intents; the original's credential is rotated.
-      const [replaceProvenance, rotateProvenance] = yield* Effect.all(
-        [provenanceFor(fixture.scope), provenanceFor(fixture.scope)],
-        { concurrency: 1 },
-      );
-      const [merchantIdentity, secretRef] = yield* Effect.all(
-        [
-          Schema.decodeUnknownEffect(GatewayMerchantIdentitySchema)(MERCHANT_IDENTITIES.GOPAY),
-          Schema.decodeUnknownEffect(GatewayCredentialSecretRefSchema)('sandbox-credential-2'),
-        ],
-        { concurrency: 1 },
-      );
-      const replacement = yield* runtime.transaction((transaction: PaymentTestTransaction) =>
-        installOperationalScope(
-          transaction,
-          operationalScopeOf(fixture.scope),
-          defineDatabaseIdentityEnrollment([]),
-        ).pipe(
-          Effect.flatMap((scoped) =>
-            pspBindingPersistenceForTransaction(scoped).createBinding({
-              environment: 'SANDBOX',
-              merchantIdentity,
-              provenance: replaceProvenance,
-              reason: 'Replace the gateway account for new payments',
-              replaces: Option.some({ expectedRevision: 1, providerAccountRef: fixture.accountRef }),
-              route: testNotificationRouteOf(fixture.scope.tenantId, 'GOPAY'),
-              secretRef: Schema.decodeUnknownSync(GatewayCredentialSecretRefSchema)('sandbox-credential-new'),
-            }),
-          ),
-        ),
-      );
-      yield* runtime.transaction((transaction: PaymentTestTransaction) =>
-        installOperationalScope(
-          transaction,
-          operationalScopeOf(fixture.scope),
-          defineDatabaseIdentityEnrollment([]),
-        ).pipe(
-          Effect.flatMap((scoped) =>
-            pspBindingPersistenceForTransaction(scoped).rotateCredential({
-              expectedRevision: 2,
-              provenance: rotateProvenance,
-              providerAccountRef: fixture.accountRef,
-              reason: 'Rotate the retired account credential',
-              secretRef,
-            }),
-          ),
-        ),
-      );
-      const now = DateTime.toEpochMillis(DateTime.nowUnsafe());
-      const { calls, report } = yield* recover(
-        runtime,
-        fixture,
-        yield* recoveryRequested(fixture),
-        { lookup: gopayConfirmed(fixture, DateTime.makeUnsafe(now)), submit: 'ACCEPTED' },
-        now,
-      );
-      expect(report.providerCall).toBe('LOOKUP_PROVIDER_OBJECT');
-      // The original (retired) binding with its current credential is asked; never the replacement.
-      expect(
-        calls.lookups.map(({ target }) => [
-          target.bindingId,
-          target.binding.providerAccountRef,
-          target.credentialSecretRef,
-        ]),
-      ).toEqual([[fixture.bindingId, fixture.accountRef, 'sandbox-credential-2']]);
-      expect(replacement.binding.view.providerAccountRef).not.toBe(fixture.accountRef);
-      expect((yield* evidenceRows(runtimeClient, fixture)).map(({ binding_id }) => binding_id)).toEqual([
-        fixture.bindingId,
-      ]);
-    }),
-  ),
-);
-
 /*
  * Refund recovery through the production adapters (#1156 #1158, phase 2 D-P2): the executor acknowledged a
  * refund on native PostgreSQL; the recovery worker then looks it up through the original binding with the
@@ -842,14 +548,20 @@ it.live('#1156 Lookup through the original binding after a binding is retired fo
  */
 
 const GOPAY_API = 'https://gw.sandbox.gopay.com/api';
+
 const GOPAY_TOKEN = `POST ${GOPAY_API}/oauth2/token`;
+
 const GOPAY_PAYMENT = `GET ${GOPAY_API}/payments/payment/${GOPAY_FIXTURE_PAYMENT_ID}`;
+
 const GOPAY_REFUND = `POST ${GOPAY_API}/payments/payment/${GOPAY_FIXTURE_PAYMENT_ID}/refund`;
+
 const GOPAY_REFUND_HISTORY = `${GOPAY_PAYMENT}/refunds`;
+
 const gopayToken = respond(
   200,
   '{"token_type":"bearer","access_token":"gopay-access-token-recovery","expires_in":1800}',
 );
+
 /** The GoPay inquiry of the collection `orderReference`, partially refunded. */
 const gopayPartiallyRefunded = (orderReference: string) =>
   respond(
@@ -861,14 +573,24 @@ const gopayPartiallyRefunded = (orderReference: string) =>
       state: 'PARTIALLY_REFUNDED',
     }),
   );
+
 /** The GoPay refund history (captured row shape) with the one 40 CZK row the refund created, in `state`. */
 const gopayRefundHistory = (state: string) =>
   respond(200, gopayRefundHistoryBody([{ amount: 4000, id: GOPAY_BANK_REFUND_ROW_ID, state }]));
+
 const PROVIDER_CREDENTIALS: CredentialDocument = {
   'comgate.recovery': { family: 'COMGATE', secret: 'comgate-recovery-not-a-secret' },
-  'gopay.recovery': { clientId: 'gopay-client-recovery', clientSecret: 'gopay-recovery-not-a-secret', family: 'GOPAY' },
+  'gopay.recovery': {
+    clientId: 'gopay-client-recovery',
+    clientSecret: 'gopay-recovery-not-a-secret',
+    family: 'GOPAY',
+  },
 };
+
+const providerConfig = credentialConfig(PROVIDER_CREDENTIALS);
+
 const COMGATE_API = 'https://payments.comgate.cz/v2.0';
+
 const comgateFixture = (name: string) => readFileSync(new URL(`../fixtures/comgate/${name}`, import.meta.url), 'utf-8');
 
 /** The payer contact a Comgate collection Action input carries; a GoPay collection takes none (plan D-P3). */
@@ -975,7 +697,7 @@ const recoverRefundThrough = Effect.fn('PspRecoveryFixture.recoverRefundThrough'
     recoveryId,
   };
   const submitted: string[] = [];
-  const submitter = Layer.succeed(ProviderEvidenceSubmitter, {
+  const submitter = Context.make(ProviderEvidenceSubmitter, {
     submit: (submission) =>
       Effect.sync(() => {
         submitted.push(submission.evidence.evidence.factKind);
@@ -984,9 +706,7 @@ const recoverRefundThrough = Effect.fn('PspRecoveryFixture.recoverRefundThrough'
   });
   const report = yield* inWorker(harness.database, harness.scope, ({ scope, workerContext }) =>
     recoverGatewayOperationInScope(message, scope, workerContext),
-  ).pipe(
-    Effect.provide(Layer.mergeAll(storesLayer, Layer.succeed(GatewayProviderAdapters, provider.adapters), submitter)),
-  );
+  ).pipe(Effect.provideContext(Context.merge(Context.make(GatewayProviderAdapters, provider.adapters), submitter)));
   return { report: Option.getOrThrow(report), sent: provider.sent.map(({ route }) => route), submitted };
 });
 
@@ -1002,75 +722,375 @@ const refundEvidenceOf = (harness: NativeHarness, refund: OperationRequested) =>
     ),
   );
 
-it.live(
-  '#1156 #1158 GoPay refund recovery confirms the one refund-history row new since the pre-dispatch baseline',
-  () =>
+it.layer(executionStores, { excludeTestServices: true })((suite) => {
+  suite.effect('#1158 Timeout or lost response becomes INDETERMINATE and recovery uses lookup', () =>
     Effect.scoped(
-      Effect.gen(function* gopayRefundRecovery() {
+      Effect.gen(function* lostResponseLookup() {
+        yield* installPaymentTestCompositionAuthority(COMPOSITION_REVISION);
+        const { runtime, runtimeClient } = yield* databases;
+        const fixture = yield* gatewayFixture(runtime, runtimeClient, yield* makeTestScope, 'STRIPE');
+        const prepared = yield* prepareCollect(runtime, fixture);
+        yield* recordSendOutcome(runtime, fixture, Option.none());
+        // A10 made the C16 operation INDETERMINATE: the effect may or may not exist (never NOT_EFFECTED).
+        const provenance = yield* provenanceFor(fixture.scope);
+        const transitioned = yield* withPersistence(runtime, fixture.scope, (persistence) =>
+          persistence.transitionOperationOutcome({
+            causedBy: { kind: 'OBSERVATION', sourceId: 'observation:transport-lost' },
+            expectedOutcomeRevision: 1,
+            operationId: fixture.collect.operationId,
+            paymentId: fixture.paymentId,
+            provenance,
+            to: 'INDETERMINATE',
+          }),
+        );
+        expect(transitioned.record.outcome).toBe('INDETERMINATE');
+        const message = { ...(yield* recoveryRequested(fixture)), operationOutcome: 'INDETERMINATE' as const };
+        const record = prepared;
+        const after = preparedAtMs(record) + 25 * HOUR_MS;
+        const intent = { _tag: 'STRIPE_PAYMENT_INTENT', id: 'pi_test_recovered' } as const;
+        const { calls, report } = yield* recover(
+          runtime,
+          fixture,
+          message,
+          {
+            lookup: () => [
+              lookupFinding(fixture, {
+                finding: 'EFFECT_CONFIRMED',
+                objectId: 'pi_test_recovered',
+                observedAt: DateTime.makeUnsafe(after),
+                ref: intent,
+                withOrderReference: true,
+              }),
+            ],
+            submit: 'ACCEPTED',
+          },
+          after,
+        );
+        expect([report.mode, report.providerCall, Option.getOrNull(report.indeterminate)]).toEqual([
+          'AUTHORITATIVE_LOOKUP',
+          'LOOKUP_ORDER_REFERENCE',
+          null,
+        ]);
+        expect(calls.lookups.map(({ request }) => request.target)).toEqual([
+          { _tag: 'ORDER_REFERENCE', orderReference: record.orderReference },
+        ]);
+        // The search hit correlated the lost dispatch, so a later refund or cancel has its provider target.
+        expect(yield* dispatchState(runtimeClient, fixture)).toEqual({
+          provider_payment_ref: 'STRIPE_PAYMENT_INTENT:pi_test_recovered',
+          state: 'ACKNOWLEDGED',
+        });
+        expect(
+          (yield* evidenceRows(runtimeClient, fixture)).map(({ evidence_origin, submission_state }) => [
+            evidence_origin,
+            submission_state,
+          ]),
+        ).toEqual([['RECOVERY_LOOKUP', 'ACCEPTED']]);
+      }),
+    ),
+  );
+
+  suite.effect('#1158 Lookup miss stays INDETERMINATE', () =>
+    Effect.scoped(
+      Effect.gen(function* lookupMiss() {
+        const { runtime, runtimeClient } = yield* databases;
+        const scope = yield* makeTestScope;
+        const stripe = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
+        const prepared = yield* prepareCollect(runtime, stripe);
+        const session = yield* providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_missing' });
+        yield* recordSendOutcome(runtime, stripe, Option.some(session));
+        const at = preparedAtMs(prepared) + HOUR_MS;
+        const miss = yield* recover(
+          runtime,
+          stripe,
+          yield* recoveryRequested(stripe),
+          {
+            lookup: () => [
+              lookupFinding(stripe, {
+                finding: 'INDETERMINATE',
+                objectId: 'cs_test_missing',
+                observedAt: DateTime.makeUnsafe(at),
+                ref: { _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_missing' },
+              }),
+            ],
+            submit: 'ACCEPTED',
+          },
+          at,
+        );
+        expect([miss.report.providerCall, Option.getOrNull(miss.report.indeterminate)]).toEqual([
+          'LOOKUP_PROVIDER_OBJECT',
+          'provider_indeterminate',
+        ]);
+        expect(miss.calls.lookups.map(({ request }) => request.target)).toEqual([
+          { _tag: 'PROVIDER_OBJECT', ref: session },
+        ]);
+        expect([yield* evidenceRows(runtimeClient, stripe), miss.calls.submitted]).toEqual([[], []]);
+        expect((yield* dispatchState(runtimeClient, stripe))?.state).toBe('ACKNOWLEDGED');
+
+        // A GoPay response lost without a provider ref: GoPay has no order-reference lookup, so nothing is asked.
+        const gopay = yield* gatewayFixture(runtime, runtimeClient, scope, 'GOPAY');
+        yield* prepareCollect(runtime, gopay);
+        yield* recordSendOutcome(runtime, gopay, Option.none());
+        const blind = yield* recover(
+          runtime,
+          gopay,
+          yield* recoveryRequested(gopay),
+          { lookup: () => [], submit: 'ACCEPTED' },
+          at + 25 * HOUR_MS,
+        );
+        expect([blind.report.providerCall, Option.getOrNull(blind.report.indeterminate), blind.calls.lookups]).toEqual([
+          'NONE',
+          'lookup_not_possible_without_provider_ref',
+          [],
+        ]);
+        expect((yield* dispatchState(runtimeClient, gopay))?.state).toBe('OUTCOME_UNKNOWN');
+      }),
+    ),
+  );
+
+  suite.effect('#1157 Human-admitted recovery records evidence but does not submit', () =>
+    Effect.scoped(
+      Effect.gen(function* humanAdmitted() {
+        const { runtime, runtimeClient } = yield* databases;
+        const { fixture } = yield* acknowledgedGopay(runtime, runtimeClient);
+        const now = DateTime.toEpochMillis(DateTime.nowUnsafe());
+        const message = yield* recoveryRequested(fixture);
+        const first = yield* recover(
+          runtime,
+          fixture,
+          message,
+          // Shell refuses the RegisteredWorkload delegation of a human-origin A10 delivery; the live submitter
+          // fails with this permanent refusal (evidence-submission-live.ts).
+          {
+            lookup: gopayConfirmed(fixture, DateTime.makeUnsafe(now)),
+            submit: new GatewayProviderUnavailable({
+              code: 'gateway_provider_unavailable',
+              family: fixture.family,
+              reason: 'submission_delegation_forbidden',
+            }),
+          },
+          now,
+        );
+        expect([first.report.appended.length, first.report.submissionDenied, first.report.submissions]).toEqual([
+          1,
+          true,
+          [],
+        ]);
+        // One attempt only; the evidence stays pending and visible as reconciliation debt.
+        expect(first.calls.submitted.length).toBe(1);
+        expect(
+          (yield* evidenceRows(runtimeClient, fixture)).map(({ evidence_origin, submission_state }) => [
+            evidence_origin,
+            submission_state,
+          ]),
+        ).toEqual([['RECOVERY_LOOKUP', 'PENDING_SUBMISSION']]);
+      }),
+    ),
+  );
+
+  suite.effect('#1158 Workload-admitted recovery submits pending evidence through A8', () =>
+    Effect.scoped(
+      Effect.gen(function* workloadAdmitted() {
+        const { runtime, runtimeClient } = yield* databases;
+        const { fixture, paymentRef } = yield* acknowledgedGopay(runtime, runtimeClient);
+        const now = DateTime.toEpochMillis(DateTime.nowUnsafe());
+        // Evidence the executor left pending earlier (its own dispatch response).
+        const earlier = yield* Schema.decodeUnknownEffect(ProviderEvidenceSchema)({
+          discrepancy: Option.none(),
+          economicEffectKey: Option.some('3000006529'),
+          factFamily: 'GATEWAY_OUTCOME',
+          factKind: 'COLLECTION_PENDING',
+          observedAmount: Option.some(AMOUNT),
+          observedAt: DateTime.makeUnsafe(now - HOUR_MS),
+          providerOccurredAt: Option.none(),
+          providerRefs: [paymentRef],
+          reason: Option.none(),
+          sourceOccurrenceId: `gopay:DISPATCH_RESPONSE:3000006529:${fixture.collect.operationId}:COLLECTION_PENDING:100000`,
+          sourceRevision: 0,
+        });
+        yield* inWorker(runtime, fixture.scope, ({ scope, workerContext }) =>
+          ProviderEvidenceStore.pipe(
+            Effect.flatMap((store) =>
+              store.append({
+                bindingId: fixture.bindingId,
+                evidence: earlier,
+                notificationId: Option.none(),
+                operationId: fixture.collect.operationId,
+                origin: 'DISPATCH_RESPONSE',
+                paymentId: fixture.paymentId,
+                scope,
+                workerContext,
+              }),
+            ),
+          ),
+        );
+        const message = yield* recoveryRequested(fixture);
+        const script = { lookup: gopayConfirmed(fixture, DateTime.makeUnsafe(now)), submit: 'ACCEPTED' } as const;
+        const first = yield* recover(runtime, fixture, message, script, now);
+        expect(first.report.submissions.map(({ outcome }) => outcome)).toEqual(['ACCEPTED', 'ACCEPTED']);
+        expect(first.calls.submitted.length).toBe(2);
+        expect(
+          (yield* evidenceRows(runtimeClient, fixture)).map(({ evidence_origin, submission_state }) => [
+            evidence_origin,
+            submission_state,
+          ]),
+        ).toEqual([
+          ['DISPATCH_RESPONSE', 'ACCEPTED'],
+          ['RECOVERY_LOOKUP', 'ACCEPTED'],
+        ]);
+        // A redelivery finds the same occurrence already stored and nothing left pending.
+        const again = yield* recover(runtime, fixture, message, script, now + 60_000);
+        expect([again.report.appended.length, again.calls.submitted]).toEqual([1, []]);
+        expect((yield* evidenceRows(runtimeClient, fixture)).length).toBe(2);
+      }),
+    ),
+  );
+
+  suite.effect('#1156 Lookup through the original binding after a binding is retired for new intents', () =>
+    Effect.scoped(
+      Effect.gen(function* retiredBindingLookup() {
+        const { runtime, runtimeClient } = yield* databases;
+        const { fixture } = yield* acknowledgedGopay(runtime, runtimeClient);
+        // A new Current binding replaces the original for new intents; the original's credential is rotated.
+        const [replaceProvenance, rotateProvenance] = yield* Effect.all(
+          [provenanceFor(fixture.scope), provenanceFor(fixture.scope)],
+          { concurrency: 1 },
+        );
+        const [merchantIdentity, secretRef] = yield* Effect.all(
+          [
+            Schema.decodeUnknownEffect(GatewayMerchantIdentitySchema)(MERCHANT_IDENTITIES.GOPAY),
+            Schema.decodeUnknownEffect(GatewayCredentialSecretRefSchema)('sandbox-credential-2'),
+          ],
+          { concurrency: 1 },
+        );
+        const replacement = yield* runtime.transaction((transaction: PaymentTestTransaction) =>
+          installOperationalScope(
+            transaction,
+            operationalScopeOf(fixture.scope),
+            defineDatabaseIdentityEnrollment([]),
+          ).pipe(
+            Effect.flatMap((scoped) =>
+              pspBindingPersistenceForTransaction(scoped).createBinding({
+                environment: 'SANDBOX',
+                merchantIdentity,
+                provenance: replaceProvenance,
+                reason: 'Replace the gateway account for new payments',
+                replaces: Option.some({ expectedRevision: 1, providerAccountRef: fixture.accountRef }),
+                route: testNotificationRouteOf(fixture.scope.tenantId, 'GOPAY'),
+                secretRef: Schema.decodeUnknownSync(GatewayCredentialSecretRefSchema)('sandbox-credential-new'),
+              }),
+            ),
+          ),
+        );
+        yield* runtime.transaction((transaction: PaymentTestTransaction) =>
+          installOperationalScope(
+            transaction,
+            operationalScopeOf(fixture.scope),
+            defineDatabaseIdentityEnrollment([]),
+          ).pipe(
+            Effect.flatMap((scoped) =>
+              pspBindingPersistenceForTransaction(scoped).rotateCredential({
+                expectedRevision: 2,
+                provenance: rotateProvenance,
+                providerAccountRef: fixture.accountRef,
+                reason: 'Rotate the retired account credential',
+                secretRef,
+              }),
+            ),
+          ),
+        );
+        const now = DateTime.toEpochMillis(DateTime.nowUnsafe());
+        const { calls, report } = yield* recover(
+          runtime,
+          fixture,
+          yield* recoveryRequested(fixture),
+          { lookup: gopayConfirmed(fixture, DateTime.makeUnsafe(now)), submit: 'ACCEPTED' },
+          now,
+        );
+        expect(report.providerCall).toBe('LOOKUP_PROVIDER_OBJECT');
+        // The original (retired) binding with its current credential is asked; never the replacement.
+        expect(
+          calls.lookups.map(({ target }) => [
+            target.bindingId,
+            target.binding.providerAccountRef,
+            target.credentialSecretRef,
+          ]),
+        ).toEqual([[fixture.bindingId, fixture.accountRef, 'sandbox-credential-2']]);
+        expect(replacement.binding.view.providerAccountRef).not.toBe(fixture.accountRef);
+        expect((yield* evidenceRows(runtimeClient, fixture)).map(({ binding_id }) => binding_id)).toEqual([
+          fixture.bindingId,
+        ]);
+      }),
+    ),
+  );
+
+  suite.effect(
+    '#1156 #1158 GoPay refund recovery confirms the one refund-history row new since the pre-dispatch baseline',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* gopayRefundRecovery() {
+          yield* installPaymentTestCompositionAuthority(COMPOSITION_REVISION);
+          const harness = yield* nativeRecoveryHarness;
+          const { orderReference, refund } = yield* acknowledgedRefund(harness, 'GOPAY', 'ACCEPTED');
+          const recovered = yield* recoverRefundThrough(harness, refund, {
+            [GOPAY_PAYMENT]: [gopayPartiallyRefunded(orderReference)],
+            [GOPAY_REFUND_HISTORY]: [gopayRefundHistory('SUCCESS')],
+            [GOPAY_TOKEN]: [gopayToken],
+          });
+          // The payment and its refund history are read through the original binding; the refund is never resent.
+          expect(recovered.sent).toEqual([GOPAY_TOKEN, GOPAY_PAYMENT, GOPAY_REFUND_HISTORY]);
+          expect([recovered.report.providerCall, Option.getOrNull(recovered.report.indeterminate)]).toEqual([
+            'LOOKUP_PROVIDER_OBJECT',
+            null,
+          ]);
+          expect(recovered.submitted).toContain('REFUND_CONFIRMED');
+          expect(yield* refundEvidenceOf(harness, refund)).toEqual([
+            ['REFUND_PENDING', 'ACCEPTED'],
+            ['REFUND_CONFIRMED', 'ACCEPTED'],
+          ]);
+        }),
+      ).pipe(Effect.provideContext(providerConfig)),
+  );
+
+  suite.effect('#1158 A GoPay refund whose response was lost is never confirmed from the refund history', () =>
+    Effect.scoped(
+      Effect.gen(function* gopayLostRefundRecovery() {
         yield* installPaymentTestCompositionAuthority(COMPOSITION_REVISION);
         const harness = yield* nativeRecoveryHarness;
-        const { orderReference, refund } = yield* acknowledgedRefund(harness, 'GOPAY', 'ACCEPTED');
+        const { orderReference, refund } = yield* acknowledgedRefund(harness, 'GOPAY', 'LOST');
+        const lost = yield* dispatchRecordOf(harness, refund.operationId).pipe(Effect.flatMap(Effect.fromOption));
+        // The baseline was committed before the send, but the dispatch was never acknowledged by GoPay.
+        expect([lost.state, lost.providerRefundBaseline]).toEqual(['OUTCOME_UNKNOWN', []]);
+        // A new matching SUCCESS row proves that a refund of this amount exists, not that this request made it.
         const recovered = yield* recoverRefundThrough(harness, refund, {
           [GOPAY_PAYMENT]: [gopayPartiallyRefunded(orderReference)],
           [GOPAY_REFUND_HISTORY]: [gopayRefundHistory('SUCCESS')],
           [GOPAY_TOKEN]: [gopayToken],
-        }).pipe(Effect.provide(credentialConfig(PROVIDER_CREDENTIALS)));
-        // The payment and its refund history are read through the original binding; the refund is never resent.
-        expect(recovered.sent).toEqual([GOPAY_TOKEN, GOPAY_PAYMENT, GOPAY_REFUND_HISTORY]);
+        });
+        expect(recovered.sent).not.toContain(GOPAY_REFUND);
+        expect(Option.getOrNull(recovered.report.indeterminate)).toBe('provider_indeterminate');
+        expect(recovered.submitted).not.toContain('REFUND_CONFIRMED');
+        expect(yield* refundEvidenceOf(harness, refund)).toEqual([]);
+        const after = yield* dispatchRecordOf(harness, refund.operationId).pipe(Effect.flatMap(Effect.fromOption));
+        expect(after.state).toBe('OUTCOME_UNKNOWN');
+      }),
+    ).pipe(Effect.provideContext(providerConfig)),
+  );
+
+  suite.effect('#1156 #1158 Comgate SANDBOX refund recovery asks no statement and the refund stays pending', () =>
+    Effect.scoped(
+      Effect.gen(function* comgateSandboxRefundRecovery() {
+        yield* installPaymentTestCompositionAuthority(COMPOSITION_REVISION);
+        const harness = yield* nativeRecoveryHarness;
+        const { refund } = yield* acknowledgedRefund(harness, 'COMGATE', 'ACCEPTED');
+        // Statements exist only for production payments (D-P2): a sandbox lookup makes no provider call.
+        const recovered = yield* recoverRefundThrough(harness, refund, {});
+        expect(recovered.sent).toEqual([]);
         expect([recovered.report.providerCall, Option.getOrNull(recovered.report.indeterminate)]).toEqual([
           'LOOKUP_PROVIDER_OBJECT',
-          null,
+          'provider_indeterminate',
         ]);
-        expect(recovered.submitted).toContain('REFUND_CONFIRMED');
-        expect(yield* refundEvidenceOf(harness, refund)).toEqual([
-          ['REFUND_PENDING', 'ACCEPTED'],
-          ['REFUND_CONFIRMED', 'ACCEPTED'],
-        ]);
+        expect(yield* refundEvidenceOf(harness, refund)).toEqual([['REFUND_PENDING', 'ACCEPTED']]);
       }),
-    ).pipe(Effect.provide(credentialConfig(PROVIDER_CREDENTIALS))),
-);
-
-it.live('#1158 A GoPay refund whose response was lost is never confirmed from the refund history', () =>
-  Effect.scoped(
-    Effect.gen(function* gopayLostRefundRecovery() {
-      yield* installPaymentTestCompositionAuthority(COMPOSITION_REVISION);
-      const harness = yield* nativeRecoveryHarness;
-      const { orderReference, refund } = yield* acknowledgedRefund(harness, 'GOPAY', 'LOST');
-      const lost = yield* dispatchRecordOf(harness, refund.operationId).pipe(Effect.flatMap(Effect.fromOption));
-      // The baseline was committed before the send, but the dispatch was never acknowledged by GoPay.
-      expect([lost.state, lost.providerRefundBaseline]).toEqual(['OUTCOME_UNKNOWN', []]);
-      // A new matching SUCCESS row proves that a refund of this amount exists, not that this request made it.
-      const recovered = yield* recoverRefundThrough(harness, refund, {
-        [GOPAY_PAYMENT]: [gopayPartiallyRefunded(orderReference)],
-        [GOPAY_REFUND_HISTORY]: [gopayRefundHistory('SUCCESS')],
-        [GOPAY_TOKEN]: [gopayToken],
-      }).pipe(Effect.provide(credentialConfig(PROVIDER_CREDENTIALS)));
-      expect(recovered.sent).not.toContain(GOPAY_REFUND);
-      expect(Option.getOrNull(recovered.report.indeterminate)).toBe('provider_indeterminate');
-      expect(recovered.submitted).not.toContain('REFUND_CONFIRMED');
-      expect(yield* refundEvidenceOf(harness, refund)).toEqual([]);
-      const after = yield* dispatchRecordOf(harness, refund.operationId).pipe(Effect.flatMap(Effect.fromOption));
-      expect(after.state).toBe('OUTCOME_UNKNOWN');
-    }),
-  ).pipe(Effect.provide(credentialConfig(PROVIDER_CREDENTIALS))),
-);
-
-it.live('#1156 #1158 Comgate SANDBOX refund recovery asks no statement and the refund stays pending', () =>
-  Effect.scoped(
-    Effect.gen(function* comgateSandboxRefundRecovery() {
-      yield* installPaymentTestCompositionAuthority(COMPOSITION_REVISION);
-      const harness = yield* nativeRecoveryHarness;
-      const { refund } = yield* acknowledgedRefund(harness, 'COMGATE', 'ACCEPTED');
-      // Statements exist only for production payments (D-P2): a sandbox lookup makes no provider call.
-      const recovered = yield* recoverRefundThrough(harness, refund, {}).pipe(
-        Effect.provide(credentialConfig(PROVIDER_CREDENTIALS)),
-      );
-      expect(recovered.sent).toEqual([]);
-      expect([recovered.report.providerCall, Option.getOrNull(recovered.report.indeterminate)]).toEqual([
-        'LOOKUP_PROVIDER_OBJECT',
-        'provider_indeterminate',
-      ]);
-      expect(yield* refundEvidenceOf(harness, refund)).toEqual([['REFUND_PENDING', 'ACCEPTED']]);
-    }),
-  ).pipe(Effect.provide(credentialConfig(PROVIDER_CREDENTIALS))),
-);
+    ).pipe(Effect.provideContext(providerConfig)),
+  );
+});

@@ -129,10 +129,10 @@ const PRODUCT_HEAD = {
   title: escaped(name),
 };
 
-it.effect(
-  'sends the head of a Product page, and its content, in the first bytes of the real server, without running any script',
-  () =>
-    Effect.scoped(
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'sends the head of a Product page, and its content, in the first bytes of the real server, without running any script',
+    () =>
       Effect.gen(function* productPage() {
         const { port } = yield* serving;
         const page = yield* get(port, PRODUCT, HOST);
@@ -158,14 +158,12 @@ it.effect(
         );
         expect(JSON.stringify(structured)).toContain(JSON.stringify(name).slice(1, -1));
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
 
-it.effect(
-  'answers a purchase ask for the quantity its header names, through the real server',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'answers a purchase ask for the quantity its header names, through the real server',
+    () =>
       Effect.gen(function* purchaseAsk() {
         const { port } = yield* serving;
         const answered = yield* get(port, `${PRODUCT}?variant=${secondVariantId}`, HOST, [
@@ -178,27 +176,25 @@ it.effect(
         const { purchase } = yield* Schema.decodeUnknownEffect(schema)(answered.body);
         expect(purchase).toMatchObject({ quantity: '3', unitId: secondUnitId, variantId: secondVariantId });
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
 
-/** Every way a link can name no Variant of the Product: nothing, two, no identifier, another spelling, another Product's. */
-const INVALID_SELECTIONS = [
-  'variant=',
-  'variant',
-  'variant=nope',
-  'variant=%ZZ',
-  `variant=${variantId}&variant=${variantId}`,
-  `variant=${variantId}&variant=nope`,
-  `variant=${variantId}&%76ariant=${secondVariantId}`,
-  `variant=${secondVariantId.toUpperCase()}`,
-  `variant=${foreignVariantId}`,
-] as const;
+  /** Every way a link can name no Variant of the Product: nothing, two, no identifier, another spelling, another Product's. */
+  const INVALID_SELECTIONS = [
+    'variant=',
+    'variant',
+    'variant=nope',
+    'variant=%ZZ',
+    `variant=${variantId}&variant=${variantId}`,
+    `variant=${variantId}&variant=nope`,
+    `variant=${variantId}&%76ariant=${secondVariantId}`,
+    `variant=${secondVariantId.toUpperCase()}`,
+    `variant=${foreignVariantId}`,
+  ] as const;
 
-it.effect(
-  'opens the exact Variant a link names under the one canonical of its Product, and no other Product page for a link that names none',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'opens the exact Variant a link names under the one canonical of its Product, and no other Product page for a link that names none',
+    () =>
       Effect.gen(function* exactVariant() {
         const { port } = yield* serving;
         const exactQuery = `?variant=${secondVariantId}`;
@@ -243,14 +239,12 @@ it.effect(
           expect(unconfirmed.headers.has('location'), path).toBe(false);
         }
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
 
-it.effect(
-  'answers a hidden Product as an unknown one whatever Variant the link carries',
-  () =>
-    Effect.scoped(
+  suite.effect(
+    'answers a hidden Product as an unknown one whatever Variant the link carries',
+    () =>
       Effect.gen(function* hiddenSelection() {
         const { port } = yield* serving;
         const unknown = yield* get(port, '/cs/cs-p/neznama', HOST);
@@ -274,6 +268,6 @@ it.effect(
           }
         }
       }),
-    ).pipe(Effect.provide(NodeServices.layer)),
-  { timeout: 180_000 },
-);
+    { timeout: 180_000 },
+  );
+});

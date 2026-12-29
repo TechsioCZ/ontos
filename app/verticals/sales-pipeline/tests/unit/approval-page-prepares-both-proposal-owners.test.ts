@@ -10,7 +10,7 @@ import {
   RecordsResponseSchema as MerchandiseResponse,
 } from '@app/merchandise/apis/records';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
 import { aiOrders, preloadPage } from '../../src/routes/[lang]/prodej/schvalovani-ai/page.tsx';
@@ -65,6 +65,7 @@ const network = browserNetwork(
 
 it.live('opening approvals prepares opportunity and order data in the selected company before rendering', () =>
   Effect.gen(function* prepareBothProposalOwners() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const legalEntityId = 'approval-opening-company';
     yield* Effect.promise(() =>
@@ -83,5 +84,5 @@ it.live('opening approvals prepares opportunity and order data in the selected c
       value: { batches: [], changes: [], log: [], revision: 23 },
     });
     expect(aiOrders.snapshot('another-company').state).toBe('pending');
-  }).pipe(Effect.provide(network)),
+  }),
 );

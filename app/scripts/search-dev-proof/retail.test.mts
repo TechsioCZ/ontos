@@ -1,7 +1,7 @@
 import { exact, proveStock } from './retail-policy.mts';
 import { provePrices } from './retail-prices.mts';
 import { decodeListing } from './portal.mts';
-import { Effect, Option, Predicate, Redacted, Result, Schema } from 'effect';
+import { Layer, Effect, Option, Predicate, Redacted, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { SecureRandom } from 'effect/crypto';
 import { ownerRefused } from '../search-local/outcomes.mts';
@@ -26,7 +26,7 @@ import {
   StorefrontCustomersFileSchema,
 } from './customers.mts';
 import type { JsonBody, JsonValue } from './http.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import {
   judgeSameGroups,
   judgeSameProducts,
@@ -205,7 +205,7 @@ const prove = (replies: Reply[]) =>
     const { http, sent } = scriptedHttp(replies);
     yield* runRetailProof({ config, customers: Option.some(customers) }).pipe(
       Effect.provideService(HttpClient.HttpClient, http),
-      Effect.provide(SecureRandom.layerWebCrypto),
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
     );
     const recorder = yield* ProofRecorder;
     return { checks: yield* recorder.checks, needs: yield* recorder.needsOnDev, sent };
@@ -310,7 +310,7 @@ it.effect('proves signed-in prices, no Guest price, paging and the refusal after
     const printed = JSON.stringify(checks);
     expect(printed).not.toContain(password);
     expect(printed).not.toContain(cookieValue);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('blocks the price check without a priced Product and fails a Guest answer after sign-out', () =>
@@ -335,7 +335,7 @@ it.effect('blocks the price check without a priced Product and fails a Guest ans
     expect(verdicts['retail: after sign-out the next page is refused, never answered as a Guest']).toBe('FAIL');
     expect(verdicts['retail: after sign-out a priced listing is refused, never answered as a Guest']).toBe('FAIL');
     expect(needs).toEqual([RETAIL_CUSTOMER_NEED]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('signs the shopper out in cleanup when the in-journey sign-out was not confirmed', () =>
@@ -362,7 +362,7 @@ it.effect('signs the shopper out in cleanup when the in-journey sign-out was not
     const paging = checks.find(({ step }) => step === 'retail: the signed-in listing continues to its next page');
     expect(paging?.verdict).toBe('BLOCKED');
     expect(sent.filter(({ path }) => path.endsWith('/sign-out'))).toHaveLength(2);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('rejects anonymous identity headers without printing them', () =>
@@ -374,7 +374,7 @@ it.effect('rejects anonymous identity headers without printing them', () =>
     ]);
     expect(checks[0]?.verdict).toBe('FAIL');
     expect(JSON.stringify(checks)).not.toContain(shopperPrincipal);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 for (const extra of [{ items: [] }, { total: 0 }, { principalId: shopperPrincipal }]) {
@@ -387,7 +387,7 @@ for (const extra of [{ items: [] }, { total: 0 }, { principalId: shopperPrincipa
         problem(401, 'DENIED'),
       ]);
       expect(checks[0]?.verdict).toBe('FAIL');
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 
@@ -417,7 +417,7 @@ for (const position of [0, 1]) {
         'FAIL',
       ]);
       expect(JSON.stringify(checks)).not.toContain(expiresAt);
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 
@@ -443,7 +443,7 @@ for (const position of [0, 1]) {
         ...answers,
       ]);
       expect(leakVerdict(checks)).toBe('FAIL');
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 
@@ -482,7 +482,7 @@ it.effect('fails the retail leak check when an answer carries the shopper in a h
       yield* revokedReply,
     ]);
     expect(leakVerdict(metaLeak.checks)).toBe('FAIL');
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 for (const [label, contaminated] of [
@@ -517,7 +517,7 @@ for (const [label, contaminated] of [
         yield* revokedReply,
       ]);
       expect(leakVerdict(checks)).toBe('FAIL');
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 
@@ -625,7 +625,7 @@ const previewRun = (
     );
     if (buyer) {
       expect(parsed(sent[1])).toMatchObject({ b2b: { counterpartyId: retailProfileId }, revisionId: variantId });
-      const other = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)))(
+      const other = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)))(
         sent[2]?.body ?? '{}',
       );
       expect({ ...other, revisionId: variantId }).toEqual(parsed(sent[3]));
@@ -646,14 +646,17 @@ for (const [kind, step] of [
 ] as const) {
   it.effect(`passes the control and fails a leaked count or Guest fallback: ${step}`, () =>
     Effect.gen(function* named() {
+      const random = yield* Layer.build(SecureRandom.layerWebCrypto);
       const revoked = kind === 'revoked';
-      yield* previewRun(kind, revoked ? [refusal, refusal] : [control, comparison]);
-      const checks = yield* previewRun(kind, revoked ? [refusal, comparison] : [control, leak]);
+      yield* previewRun(kind, revoked ? [refusal, refusal] : [control, comparison]).pipe(Effect.provideContext(random));
+      const checks = yield* previewRun(kind, revoked ? [refusal, comparison] : [control, leak]).pipe(
+        Effect.provideContext(random),
+      );
       expect(checks.filter((row) => row.step === step)).toMatchObject([
         { step, verdict: 'PASS' },
         { step, verdict: 'FAIL' },
       ]);
-    }).pipe(Effect.provide(ProofRecorderLive), Effect.provide(SecureRandom.layerWebCrypto)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 
@@ -669,30 +672,36 @@ for (const [name, proposed] of [
 ] as const) {
   it.effect(`fails buyer preview for ${name}`, () =>
     Effect.gen(function* leakCheck() {
-      const checks = yield* previewRun('buyer', [control, ok({ live: side, proposed, state: 'comparison' })]);
+      const checks = yield* previewRun('buyer', [control, ok({ live: side, proposed, state: 'comparison' })]).pipe(
+        Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
+      );
       expect(checks).toMatchObject([
         { step: foreignCheck, verdict: 'PASS' },
         { step: revisionCheck, verdict: 'PASS' },
         { step: replayCheck, verdict: 'PASS' },
         { step: buyerCheck, verdict: 'FAIL' },
       ]);
-    }).pipe(Effect.provide(ProofRecorderLive), Effect.provide(SecureRandom.layerWebCrypto)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 it.effect('fails foreign use, another revision and replay independently of the valid preview', () =>
   Effect.gen(function* receipts() {
-    const checks = yield* previewRun('buyer', [control, comparison], comparison, comparison, true, comparison);
+    const checks = yield* previewRun('buyer', [control, comparison], comparison, comparison, true, comparison).pipe(
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
+    );
     expect(checks).toMatchObject([
       { step: foreignCheck, verdict: 'FAIL' },
       { step: revisionCheck, verdict: 'FAIL' },
       { step: replayCheck, verdict: 'FAIL' },
       { step: buyerCheck, verdict: 'PASS' },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive), Effect.provide(SecureRandom.layerWebCrypto)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 it.effect('names the missing B2B staff right', () =>
   Effect.gen(function* denied() {
-    const checks = yield* previewRun('buyer', [control], deniedReceipt, deniedReceipt, false);
+    const checks = yield* previewRun('buyer', [control], deniedReceipt, deniedReceipt, false).pipe(
+      Effect.provideContext(yield* Layer.build(SecureRandom.layerWebCrypto)),
+    );
     expect(checks).toMatchObject([
       {
         expected: 'commerce.search.preview.authorize on --customers b2b.client storefront',
@@ -700,7 +709,7 @@ it.effect('names the missing B2B staff right', () =>
         verdict: 'BLOCKED',
       },
     ]);
-  }).pipe(Effect.provide(ProofRecorderLive), Effect.provide(SecureRandom.layerWebCrypto)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const person = Schema.decodeUnknownSync(PortalPersonSchema)({
@@ -719,7 +728,7 @@ for (const [missing, b2b] of [
       expect(yield* (yield* ProofRecorder).checks).toMatchObject([
         { expected: `--customers ${missing}`, step: buyerCheck, verdict: 'BLOCKED' },
       ]);
-    }).pipe(Effect.provide(ProofRecorderLive)),
+    }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 
@@ -762,7 +771,7 @@ const priceRun = (wrong: string) =>
     );
     const recorder = yield* ProofRecorder;
     return Object.fromEntries((yield* recorder.checks).map(({ step, verdict }) => [step, verdict]));
-  }).pipe(Effect.provide(ProofRecorderLive));
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder));
 it.effect(
   'checks decimal minima, unknown last, both orders, facet bounds, range and the broad refusal independently',
   () =>
@@ -824,7 +833,10 @@ const stockRun = (scope: 'PRODUCT_LEVEL' | 'MATCHING_SELECTIONS', fault: string)
     yield* proveStock(read, client.marketId, scope, '', Option.getOrThrow(decodeListing(exchange(stockControl).body)));
     const recorder = yield* ProofRecorder;
     return Object.fromEntries((yield* recorder.checks).map(({ step, verdict }) => [step, verdict]));
-  }).pipe(Effect.provide(ProofRecorderLive), Effect.provideService(HttpClient.HttpClient, scriptedHttp([]).http));
+  }).pipe(
+    Effect.provideServiceEffect(ProofRecorder, proofRecorder),
+    Effect.provideService(HttpClient.HttpClient, scriptedHttp([]).http),
+  );
 it.effect(
   'stock removes the cheaper unavailable Variant only at matching scope; only the declared refusal blocks',
   () =>
@@ -865,7 +877,10 @@ const exactRun = (fault: string) =>
     );
     const recorder = yield* ProofRecorder;
     return (yield* recorder.checks)[0]?.verdict;
-  }).pipe(Effect.provide(ProofRecorderLive), Effect.provideService(HttpClient.HttpClient, scriptedHttp([]).http));
+  }).pipe(
+    Effect.provideServiceEffect(ProofRecorder, proofRecorder),
+    Effect.provideService(HttpClient.HttpClient, scriptedHttp([]).http),
+  );
 it.effect('the unpriced exact SKU controls the target and a cheaper sibling cannot supply its price', () =>
   Effect.gen(function* sku() {
     expect(yield* exactRun('')).toBe('PASS');

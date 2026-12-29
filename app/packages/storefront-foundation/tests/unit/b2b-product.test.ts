@@ -33,7 +33,9 @@ const layer = (network: ReturnType<typeof fakeNetwork>, calls = 4) => {
 };
 
 const readProduct = (network: ReturnType<typeof fakeNetwork>) =>
-  readB2bProduct(b2b, { locale: 'cs-CZ', productId }).pipe(Effect.provide(layer(network)));
+  Effect.flatMap(Layer.build(layer(network)), (services) =>
+    Effect.provideContext(readB2bProduct(b2b, { locale: 'cs-CZ', productId }), services),
+  );
 
 const SERVED = { kind: 'SERVED', productId };
 

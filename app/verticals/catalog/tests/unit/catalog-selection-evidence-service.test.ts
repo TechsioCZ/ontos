@@ -128,115 +128,121 @@ const assessUnprovable = Effect.fn('assessUnprovable')(function* assessUnprovabl
 
 describe('Catalog Selection evidence assembly service', () => {
   for (const change of ['STABLE', 'ALLOWANCE', 'TYPE_REVISION_ID', 'INHERITED_VALUE'] as const) {
-    it.effect(`revalidates exact Set component-scoped ${change} source identity`, () =>
-      Effect.gen(function* componentScopedToken() {
-        const composition = {
-          resourceRef: ref('commerce.catalog.set-composition', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'),
-          revision: 1,
-        };
-        const setSelection = decodeSelection({ ...selection, setComposition: composition });
-        const subject = { componentId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', composition, kind: 'SET_COMPONENT' };
-        const componentProduct = ref('commerce.catalog.product', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
-        const reads = yield* Ref.make(0);
-        const currentBasis = {
+    it.layer(NodeCrypto.layer)((suite) => {
+      suite.effect(`revalidates exact Set component-scoped ${change} source identity`, () =>
+        Effect.gen(function* componentScopedToken() {
+          const composition = {
+            resourceRef: ref('commerce.catalog.set-composition', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'),
+            revision: 1,
+          };
+          const setSelection = decodeSelection({ ...selection, setComposition: composition });
+          const subject = { componentId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', composition, kind: 'SET_COMPONENT' };
+          const componentProduct = ref('commerce.catalog.product', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
+          const reads = yield* Ref.make(0);
+          const currentBasis = {
+            read: () =>
+              Ref.updateAndGet(reads, (count) => count + 1).pipe(
+                Effect.map((count) =>
+                  observedFacts({
+                    basis: [
+                      ...purchaseBasis,
+                      fact('CATEGORY', categoryRef, 1),
+                      fact('SET_COMPOSITION', composition.resourceRef, 1),
+                      decodeBasis({
+                        axisAllowances: [
+                          {
+                            allowanceRevision: change === 'ALLOWANCE' ? count : 1,
+                            attributeDefinition: { resourceRef: attrDefRef, revision: 3 },
+                          },
+                        ],
+                        role: 'VARIANT_AXIS',
+                        source: { resourceRef: componentProduct, revision: 1 },
+                        subject,
+                      }),
+                      decodeBasis({
+                        role: 'PRODUCT_TYPE',
+                        source: {
+                          resourceRef: typeRef,
+                          revision: 1,
+                          revisionId:
+                            change === 'TYPE_REVISION_ID' && count > 1
+                              ? 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+                              : 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                        },
+                        subject,
+                      }),
+                      decodeBasis({
+                        role: 'INHERITED_VALUE',
+                        source: { resourceRef: valueSetRef, revision: change === 'INHERITED_VALUE' ? count : 1 },
+                        subject,
+                      }),
+                    ],
+                    purpose: 'PRICING',
+                    selection: setSelection,
+                  }),
+                ),
+              ),
+          };
+          const result = yield* catalogSelectionEvidenceFromCurrentReader(currentBasis).assess({
+            purpose: 'PRICING',
+            selection: setSelection,
+            validUntil: '2026-09-18T12:01:00.000Z',
+          });
+          expect(result.evidence).toMatchObject({ status: change === 'STABLE' ? 'VALID' : 'INDETERMINATE' });
+          expect(result.sourceChanged).toBe(change === 'STABLE' ? undefined : true);
+          if (change === 'STABLE') {
+            expect(result.validity).toBeDefined();
+          } else {
+            expect(result.evidence).toMatchObject({
+              reason: expect.stringContaining('source changed during evidence preparation'),
+            });
+            expect(result.validity).toBeUndefined();
+          }
+          expect(yield* Ref.get(reads)).toBe(2);
+        }),
+      );
+    });
+  }
+
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('revalidates PRICING when only a Product-specific allowance counter changes', () =>
+      Effect.gen(function* allowanceOnlyChange() {
+        const count = yield* Ref.make(0);
+        const nonAxisBasis = purchaseBasis.filter(({ role }) => role !== 'VARIANT_AXIS');
+
+        const reader = catalogSelectionEvidenceFromCurrentReader({
           read: () =>
-            Ref.updateAndGet(reads, (count) => count + 1).pipe(
-              Effect.map((count) =>
+            Ref.updateAndGet(count, (value) => value + 1).pipe(
+              Effect.map((allowanceRevision) =>
                 observedFacts({
                   basis: [
-                    ...purchaseBasis,
+                    ...nonAxisBasis,
                     fact('CATEGORY', categoryRef, 1),
-                    fact('SET_COMPOSITION', composition.resourceRef, 1),
                     decodeBasis({
                       axisAllowances: [
-                        {
-                          allowanceRevision: change === 'ALLOWANCE' ? count : 1,
-                          attributeDefinition: { resourceRef: attrDefRef, revision: 3 },
-                        },
+                        { allowanceRevision, attributeDefinition: { resourceRef: attrDefRef, revision: 3 } },
                       ],
                       role: 'VARIANT_AXIS',
-                      source: { resourceRef: componentProduct, revision: 1 },
-                      subject,
-                    }),
-                    decodeBasis({
-                      role: 'PRODUCT_TYPE',
-                      source: {
-                        resourceRef: typeRef,
-                        revision: 1,
-                        revisionId:
-                          change === 'TYPE_REVISION_ID' && count > 1
-                            ? 'ffffffff-ffff-4fff-8fff-ffffffffffff'
-                            : 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-                      },
-                      subject,
-                    }),
-                    decodeBasis({
-                      role: 'INHERITED_VALUE',
-                      source: { resourceRef: valueSetRef, revision: change === 'INHERITED_VALUE' ? count : 1 },
-                      subject,
+                      source: { resourceRef: productRef, revision: 3 },
                     }),
                   ],
                   purpose: 'PRICING',
-                  selection: setSelection,
                 }),
               ),
             ),
-        };
-        const result = yield* catalogSelectionEvidenceFromCurrentReader(currentBasis).assess({
-          purpose: 'PRICING',
-          selection: setSelection,
-          validUntil: '2026-09-18T12:01:00.000Z',
         });
-        expect(result.evidence).toMatchObject({ status: change === 'STABLE' ? 'VALID' : 'INDETERMINATE' });
-        expect(result.sourceChanged).toBe(change === 'STABLE' ? undefined : true);
-        if (change === 'STABLE') {
-          expect(result.validity).toBeDefined();
-        } else {
-          expect(result.evidence).toMatchObject({
-            reason: expect.stringContaining('source changed during evidence preparation'),
-          });
-          expect(result.validity).toBeUndefined();
-        }
-        expect(yield* Ref.get(reads)).toBe(2);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+        const result = yield* reader.assess({ purpose: 'PRICING', selection, validUntil: '2026-09-18T12:01:00.000Z' });
+        expect(result.evidence).toMatchObject({
+          status: 'INDETERMINATE',
+        });
+        expect('validity' in result).toBe(false);
+        expect(
+          'basis' in result.evidence &&
+            result.evidence.basis.find(({ role }) => role === 'VARIANT_AXIS')?.axisAllowances?.[0]?.allowanceRevision,
+        ).toBe(2);
+      }),
     );
-  }
-
-  it.effect('revalidates PRICING when only a Product-specific allowance counter changes', () =>
-    Effect.gen(function* allowanceOnlyChange() {
-      const count = yield* Ref.make(0);
-      const reader = catalogSelectionEvidenceFromCurrentReader({
-        read: () =>
-          Ref.updateAndGet(count, (value) => value + 1).pipe(
-            Effect.map((allowanceRevision) =>
-              observedFacts({
-                basis: [
-                  ...purchaseBasis.filter(({ role }) => role !== 'VARIANT_AXIS'),
-                  fact('CATEGORY', categoryRef, 1),
-                  decodeBasis({
-                    axisAllowances: [
-                      { allowanceRevision, attributeDefinition: { resourceRef: attrDefRef, revision: 3 } },
-                    ],
-                    role: 'VARIANT_AXIS',
-                    source: { resourceRef: productRef, revision: 3 },
-                  }),
-                ],
-                purpose: 'PRICING',
-              }),
-            ),
-          ),
-      });
-      const result = yield* reader.assess({ purpose: 'PRICING', selection, validUntil: '2026-09-18T12:01:00.000Z' });
-      expect(result.evidence).toMatchObject({
-        status: 'INDETERMINATE',
-      });
-      expect('validity' in result).toBe(false);
-      expect(
-        'basis' in result.evidence &&
-          result.evidence.basis.find(({ role }) => role === 'VARIANT_AXIS')?.axisAllowances?.[0]?.allowanceRevision,
-      ).toBe(2);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  });
 
   it('issues the smallest complete PURCHASE_ACCEPTANCE basis with deciding value facts', () => {
     const result = assembleCatalogSelectionEvidence({
@@ -417,63 +423,65 @@ describe('Catalog Selection evidence assembly service', () => {
     expect(atT1.evidence).toMatchObject({ assessedAt, status: 'VALID' });
   });
 
-  it.effect('revalidates the exact source token before releasing a bounded attestation', () =>
-    Effect.gen(function* stableSourceToken() {
-      const reads = yield* Ref.make(0);
-      const facts = observedFacts({ basis: purchaseBasis });
-      const currentBasis = {
-        read: () => Ref.updateAndGet(reads, (count) => count + 1).pipe(Effect.as(facts)),
-      };
-      const result = yield* catalogSelectionEvidenceFromCurrentReader(currentBasis).assess({
-        purpose: 'PURCHASE_ACCEPTANCE',
-        selection,
-        validUntil: '2026-09-18T13:00:00.000Z',
-      });
-      expect(result.evidence).toMatchObject({ status: 'VALID' });
-      if (!('basis' in result.evidence)) {
-        return;
-      }
-      expect(result.validity).toMatchObject({ basis: result.evidence.basis });
-      expect(yield* Ref.get(reads)).toBe(2);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('revalidates the exact source token before releasing a bounded attestation', () =>
+      Effect.gen(function* stableSourceToken() {
+        const reads = yield* Ref.make(0);
+        const facts = observedFacts({ basis: purchaseBasis });
+        const currentBasis = {
+          read: () => Ref.updateAndGet(reads, (count) => count + 1).pipe(Effect.as(facts)),
+        };
+        const result = yield* catalogSelectionEvidenceFromCurrentReader(currentBasis).assess({
+          purpose: 'PURCHASE_ACCEPTANCE',
+          selection,
+          validUntil: '2026-09-18T13:00:00.000Z',
+        });
+        expect(result.evidence).toMatchObject({ status: 'VALID' });
+        if (!('basis' in result.evidence)) {
+          return;
+        }
+        expect(result.validity).toMatchObject({ basis: result.evidence.basis });
+        expect(yield* Ref.get(reads)).toBe(2);
+      }),
+    );
 
-  it.effect('fails closed when a deciding source changes between preparation and revalidation', () =>
-    Effect.gen(function* changedSourceToken() {
-      const reads = yield* Ref.make(0);
-      const first = observedFacts({
-        basis: [...purchaseBasis, fact('OTHER_CATALOG_FACT', valueSetRef, 9)],
-      });
-      const changed = observedFacts({
-        basis: [...purchaseBasis, fact('OTHER_CATALOG_FACT', valueSetRef, 10)],
-      });
-      const currentBasis = {
-        read: () =>
-          Ref.getAndUpdate(reads, (count) => count + 1).pipe(Effect.map((count) => (count === 0 ? first : changed))),
-      };
-      const result = yield* catalogSelectionEvidenceFromCurrentReader(currentBasis).assess({
-        purpose: 'PURCHASE_ACCEPTANCE',
-        selection,
-        validUntil: '2026-09-18T13:00:00.000Z',
-      });
-      expect(result.evidence).toMatchObject({
-        reason: expect.stringContaining('source changed during evidence preparation'),
-        status: 'INDETERMINATE',
-      });
-      expect(result.validity).toBeUndefined();
-      expect(yield* Ref.get(reads)).toBe(2);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('fails closed when a deciding source changes between preparation and revalidation', () =>
+      Effect.gen(function* changedSourceToken() {
+        const reads = yield* Ref.make(0);
+        const first = observedFacts({
+          basis: [...purchaseBasis, fact('OTHER_CATALOG_FACT', valueSetRef, 9)],
+        });
+        const changed = observedFacts({
+          basis: [...purchaseBasis, fact('OTHER_CATALOG_FACT', valueSetRef, 10)],
+        });
+        const currentBasis = {
+          read: () =>
+            Ref.getAndUpdate(reads, (count) => count + 1).pipe(Effect.map((count) => (count === 0 ? first : changed))),
+        };
+        const result = yield* catalogSelectionEvidenceFromCurrentReader(currentBasis).assess({
+          purpose: 'PURCHASE_ACCEPTANCE',
+          selection,
+          validUntil: '2026-09-18T13:00:00.000Z',
+        });
+        expect(result.evidence).toMatchObject({
+          reason: expect.stringContaining('source changed during evidence preparation'),
+          status: 'INDETERMINATE',
+        });
+        expect(result.validity).toBeUndefined();
+        expect(yield* Ref.get(reads)).toBe(2);
+      }),
+    );
 
-  it.effect('tells a stable INDETERMINATE apart from a source that changed under revalidation', () =>
-    Effect.gen(function* stableIndeterminate() {
-      const stable = yield* assessUnprovable('Unit proof is missing', 'Unit proof is missing');
-      expect(stable.sourceChanged).toBeUndefined();
-      // A sub-read that fails only on revalidation surfaces as a different decision.
-      const changed = yield* assessUnprovable('Unit proof is missing', 'Unit source is unavailable');
-      expect(changed.sourceChanged).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('tells a stable INDETERMINATE apart from a source that changed under revalidation', () =>
+      Effect.gen(function* stableIndeterminate() {
+        const stable = yield* assessUnprovable('Unit proof is missing', 'Unit proof is missing');
+        expect(stable.sourceChanged).toBeUndefined();
+        // A sub-read that fails only on revalidation surfaces as a different decision.
+        const changed = yield* assessUnprovable('Unit proof is missing', 'Unit source is unavailable');
+        expect(changed.sourceChanged).toBe(true);
+      }),
+    );
+  });
 
   it('fails closed to INDETERMINATE, with no validity, when the deciding basis is unavailable', () => {
     const unavailableFacts: CatalogSelectionCurrentFacts = {
@@ -537,62 +545,68 @@ describe('Catalog Selection evidence assembly service', () => {
     });
   });
 
-  it.effect('returns typed UNAVAILABLE instead of reusing a stale VALID when the owner read fails', () =>
-    Effect.gen(function* unavailableOwnerRead() {
-      // @ts-expect-error The mock implements only the failing owner read chain.
-      const service = catalogSelectionEvidenceForScope(unavailableOwnerTransaction, scope);
-      const result = yield* service.assess({ purpose: 'PURCHASE_ACCEPTANCE', selection });
-      expect(result.evidence).toMatchObject({ kind: 'UNAVAILABLE' });
-      expect(result.validity).toBeUndefined();
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect(
-    'answers every request of one call UNAVAILABLE when their rows cannot be loaded, unlike reading one at a time',
-    () =>
-      Effect.gen(function* oneFailingLoad() {
-        const other = decodeSelection({
-          productRef,
-          variantRef: ref('commerce.catalog.variant', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
-        });
-        const requests = [selection, other].map((chosen) => ({
-          purpose: 'PURCHASE_ACCEPTANCE' as const,
-          selection: chosen,
-        }));
-        // One load serves every request of the call, so its failure leaves none of them assessed.
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('returns typed UNAVAILABLE instead of reusing a stale VALID when the owner read fails', () =>
+      Effect.gen(function* unavailableOwnerRead() {
         // @ts-expect-error The mock implements only the failing owner read chain.
-        const loaded = yield* catalogSelectionEvidenceForScope(unavailableOwnerTransaction, scope).assessMany(requests);
-        expect(loaded.map(({ evidence }) => evidence)).toMatchObject([
-          { kind: 'UNAVAILABLE' },
-          { kind: 'UNAVAILABLE' },
-        ]);
-        // Read one request at a time, only the request whose read fails is unavailable.
-        const facts = observedFacts({ basis: purchaseBasis });
-        const oneAtATime = yield* catalogSelectionEvidenceFromCurrentReader({
-          read: ({ selection: asked }) =>
-            asked.variantRef.resourceId === other.variantRef.resourceId
-              ? Effect.fail(
-                  new CatalogPersistenceUnavailable({ code: 'catalog_persistence_unavailable', reason: 'unreadable' }),
-                )
-              : Effect.succeed(facts),
-        }).assessMany(requests);
-        expect(oneAtATime.map(({ evidence }) => ('kind' in evidence ? evidence.kind : evidence.status))).toStrictEqual([
-          'VALID',
-          'UNAVAILABLE',
-        ]);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        const service = catalogSelectionEvidenceForScope(unavailableOwnerTransaction, scope);
+        const result = yield* service.assess({ purpose: 'PURCHASE_ACCEPTANCE', selection });
+        expect(result.evidence).toMatchObject({ kind: 'UNAVAILABLE' });
+        expect(result.validity).toBeUndefined();
+      }),
+    );
 
-  it.effect('fails a foreign Tenant selection closed before any read or write', () =>
-    Effect.gen(function* foreignTenant() {
-      const foreignSelection = decodeSelection({
-        productRef: { ...productRef, tenantId: foreignTenantId },
-        variantRef: { ...variantRef, tenantId: foreignTenantId },
-      });
-      // @ts-expect-error The mock must never be touched for a foreign Tenant selection.
-      const service = catalogSelectionEvidenceForScope(untouchedTransaction, scope);
-      const result = yield* service.assess({ purpose: 'PURCHASE_ACCEPTANCE', selection: foreignSelection });
-      expect(result.evidence).toMatchObject({ status: 'INDETERMINATE' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect(
+      'answers every request of one call UNAVAILABLE when their rows cannot be loaded, unlike reading one at a time',
+      () =>
+        Effect.gen(function* oneFailingLoad() {
+          const other = decodeSelection({
+            productRef,
+            variantRef: ref('commerce.catalog.variant', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+          });
+          const requests = [selection, other].map((chosen) => ({
+            purpose: 'PURCHASE_ACCEPTANCE' as const,
+            selection: chosen,
+          }));
+          // One load serves every request of the call, so its failure leaves none of them assessed.
+          // @ts-expect-error The mock implements only the failing owner read chain.
+          const loaded = yield* catalogSelectionEvidenceForScope(unavailableOwnerTransaction, scope).assessMany(
+            requests,
+          );
+          expect(loaded.map(({ evidence }) => evidence)).toMatchObject([
+            { kind: 'UNAVAILABLE' },
+            { kind: 'UNAVAILABLE' },
+          ]);
+          // Read one request at a time, only the request whose read fails is unavailable.
+          const facts = observedFacts({ basis: purchaseBasis });
+          const oneAtATime = yield* catalogSelectionEvidenceFromCurrentReader({
+            read: ({ selection: asked }) =>
+              asked.variantRef.resourceId === other.variantRef.resourceId
+                ? Effect.fail(
+                    new CatalogPersistenceUnavailable({
+                      code: 'catalog_persistence_unavailable',
+                      reason: 'unreadable',
+                    }),
+                  )
+                : Effect.succeed(facts),
+          }).assessMany(requests);
+          expect(
+            oneAtATime.map(({ evidence }) => ('kind' in evidence ? evidence.kind : evidence.status)),
+          ).toStrictEqual(['VALID', 'UNAVAILABLE']);
+        }),
+    );
+
+    suite.effect('fails a foreign Tenant selection closed before any read or write', () =>
+      Effect.gen(function* foreignTenant() {
+        const foreignSelection = decodeSelection({
+          productRef: { ...productRef, tenantId: foreignTenantId },
+          variantRef: { ...variantRef, tenantId: foreignTenantId },
+        });
+        // @ts-expect-error The mock must never be touched for a foreign Tenant selection.
+        const service = catalogSelectionEvidenceForScope(untouchedTransaction, scope);
+        const result = yield* service.assess({ purpose: 'PURCHASE_ACCEPTANCE', selection: foreignSelection });
+        expect(result.evidence).toMatchObject({ status: 'INDETERMINATE' });
+      }),
+    );
+  });
 });

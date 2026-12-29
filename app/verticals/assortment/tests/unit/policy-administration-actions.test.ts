@@ -444,7 +444,7 @@ it.effect('End Binding fails closed before the handler service when Legal Entity
     } as OperationalScope;
     const error = yield* Effect.flip(
       handleEndApplicabilityBinding(
-        Schema.decodeUnknownSync(EndApplicabilityBindingPayloadSchema)({
+        yield* Schema.decodeUnknownEffect(EndApplicabilityBindingPayloadSchema)({
           applicabilityBindingRef: bindingRef,
           effectiveAt: '2026-09-22T12:00:00.000Z',
           expectedBasisFingerprint: 'a'.repeat(64),

@@ -212,8 +212,8 @@ const nativeInvoker = (
   proofs: ReadonlyMap<string, RestartProof> = new Map(),
 ) => {
   const invoke: EnrollmentAttemptScopedRoutineInvoker['invoke'] = (routine, values) =>
-    Effect.sync(() => {
-      const id = Schema.decodeUnknownSync(EnrollmentAttemptIdSchema)(values.at(0));
+    Effect.gen(function* invokeProgram() {
+      const id = yield* Schema.decodeUnknownEffect(EnrollmentAttemptIdSchema)(values.at(0)).pipe(Effect.orDie);
       const owner = attempts.find((entry) => entry.attempt.portalEnrollmentAttemptId === id);
       let rows: readonly object[] = [];
       if (routine.name === 'read_retail_enrollment_restart_context') {
@@ -234,7 +234,7 @@ const nativeInvoker = (
       } else {
         throw new Error(`Unexpected routine in read-only Party producer proof: ${routine.name}`);
       }
-      return Schema.decodeUnknownSync(Schema.Array(routine.resultSchema))(rows);
+      return yield* Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))(rows).pipe(Effect.orDie);
     });
   return { invoke };
 };
@@ -256,7 +256,7 @@ it.effect('maps the fixture through the real native Attempt reader and journal r
       nativeInvoker([stored(source, journal)]),
       scope,
     );
-    const identity = Schema.decodeUnknownSync(ReadEnrollmentAttemptInputSchema)({
+    const identity = yield* Schema.decodeUnknownEffect(ReadEnrollmentAttemptInputSchema)({
       portalEnrollmentAttemptId: source.portalEnrollmentAttemptId,
       tenantId,
     });
@@ -379,8 +379,8 @@ it.effect.each([
   },
 ])('rejects a predecessor with $label', ({ overrides }) =>
   Effect.gen(function* rejectInvalidPredecessor() {
-    const source = Schema.decodeUnknownSync(EnrollmentAttemptSnapshotSchema)({
-      ...Schema.encodeSync(EnrollmentAttemptSnapshotSchema)(attempt(20)),
+    const source = yield* Schema.decodeUnknownEffect(EnrollmentAttemptSnapshotSchema)({
+      ...(yield* Schema.encodeEffect(EnrollmentAttemptSnapshotSchema)(attempt(20))),
       ...overrides,
     });
     const current = attempt(21, 20);
@@ -410,8 +410,8 @@ it.effect('rejects a retained Party mismatch from the native predecessor proof',
       new Map([
         [
           current.portalEnrollmentAttemptId,
-          Schema.decodeUnknownSync(RetailEnrollmentRestartContextSchema)({
-            ...Schema.encodeSync(RetailEnrollmentRestartContextSchema)(restartProof(20)),
+          yield* Schema.decodeUnknownEffect(RetailEnrollmentRestartContextSchema)({
+            ...(yield* Schema.encodeEffect(RetailEnrollmentRestartContextSchema)(restartProof(20))),
             partyId: uid(99),
           }),
         ],

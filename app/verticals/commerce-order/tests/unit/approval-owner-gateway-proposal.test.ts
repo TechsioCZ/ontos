@@ -140,11 +140,11 @@ const gatewayOver = <A, E>(
   transport: ReturnType<typeof makeOrderOwnerTransport>,
   use: (gateway: ApprovalOwnerGateway['Service']) => Effect.Effect<A, E>,
 ) =>
-  ApprovalOwnerGateway.pipe(
-    Effect.flatMap(use),
-    Effect.provide(testLayer),
-    Effect.provide(ownerTransportLayer(async (input, init) => transport.answer(input, init))),
-  );
+  Effect.gen(function* useGateway() {
+    const http = ownerTransportLayer(async (input, init) => transport.answer(input, init));
+    const services = yield* Layer.build(Layer.provideMerge(testLayer, http));
+    return yield* ApprovalOwnerGateway.use(use).pipe(Effect.provideContext(services));
+  });
 
 /** The admissibility state built over a genuine owner-issued Pricing quotation. */
 const revalidationState = makeGatewayRevalidationState(gatewayQuotation);

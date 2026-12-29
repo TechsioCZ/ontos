@@ -144,7 +144,7 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
       const runRule = assortmentRequestTransactions(databases, ruleScope);
 
       const foreignTenantId = randomUUID();
-      const foreignQuery = Schema.decodeUnknownSync(AssortmentOrdinaryCandidateQueryV1Schema)({
+      const foreignQuery = yield* Schema.decodeUnknownEffect(AssortmentOrdinaryCandidateQueryV1Schema)({
         decisionPurpose: 'VISIBILITY',
         kind: 'ORDINARY_CANDIDATES',
         legalEntityId,
@@ -172,7 +172,7 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
       expect(Result.isFailure(foreignRead)).toBe(true);
 
       const otherLegalEntityId = randomUUID();
-      const otherEntityQuery = Schema.decodeUnknownSync(AssortmentOrdinaryCandidateQueryV1Schema)({
+      const otherEntityQuery = yield* Schema.decodeUnknownEffect(AssortmentOrdinaryCandidateQueryV1Schema)({
         decisionPurpose: 'VISIBILITY',
         kind: 'ORDINARY_CANDIDATES',
         legalEntityId: otherLegalEntityId,
@@ -193,7 +193,7 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
       );
       expect(Result.isFailure(otherEntityRead)).toBe(true);
 
-      const createRuleInput = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+      const createRuleInput = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
         effect: 'ALLOW',
         provenanceRef: 'decision-set-currentness:create-rule',
         purpose: 'VISIBILITY',
@@ -224,7 +224,7 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
         runScoped((transaction) => verifyAssortmentDecisionSetV1(transaction, { expectedProofRef, query, version: 1 }));
       expect(yield* verify()).toEqual({ state: 'CURRENT', version: 1 });
 
-      const createBindingInput = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+      const createBindingInput = yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)({
         audience: { kind: 'SHARED' },
         commercialScope: { channelRef, sellingLegalEntityRef },
         effectiveFrom: DateTime.formatIso(DateTime.makeUnsafe(new Date('2030-01-01T00:00:00.000Z'))),
@@ -274,14 +274,14 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
       yield* writer.runtime.execute(sql`set lock_timeout = '100ms'`);
       const writeRule = assortmentRequestTransactions(writer, ruleScope);
       const lateRule = {
-        ...Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+        ...(yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
           effect: 'ALLOW',
           provenanceRef: 'decision-set-currentness:late-rule',
           purpose: 'VISIBILITY',
           reason: 'Written beside a disclosure that holds the policy',
           selector: { kind: 'ALL' },
           stableCode: `decision-set-late.${tenantId}`,
-        }),
+        })),
         actionInvocationId: randomUUID(),
         actorPrincipalId: principalId,
         tenantId,
@@ -301,7 +301,7 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
       const afterWrite = yield* runScoped(lockDisclosurePolicy);
       expect(afterWrite.generation).not.toBe(locked.policy.generation);
 
-      const boundaryQuery = Schema.decodeUnknownSync(AssortmentApplicableBoundaryQueryV1Schema)({
+      const boundaryQuery = yield* Schema.decodeUnknownEffect(AssortmentApplicableBoundaryQueryV1Schema)({
         decisionPurpose: 'VISIBILITY',
         kind: 'APPLICABLE_BOUNDARIES',
         legalEntityId,
@@ -321,7 +321,7 @@ it.live('invalidates empty Assortment Candidate and Boundary sets when matching 
       }
       expect(emptyBoundaries.boundaries).toEqual([]);
       const emptyBoundaryProofRef = emptyBoundaries.completeness.evidence.proof.evidenceRef;
-      const createBoundaryInput = Schema.decodeUnknownSync(CreateClosedAssortmentBoundaryPayloadSchema)({
+      const createBoundaryInput = yield* Schema.decodeUnknownEffect(CreateClosedAssortmentBoundaryPayloadSchema)({
         admissionSet: { entries: [{ kind: 'PRODUCT', productRef }] },
         commercialScope: { channelRef, sellingLegalEntityRef },
         decisionPurpose: 'VISIBILITY',
@@ -450,7 +450,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
           return set;
         }),
       );
-    const broadInput = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+    const broadInput = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
       effect: 'ALLOW',
       provenanceRef: 'retirement:baseline',
       purpose: 'VISIBILITY',
@@ -459,7 +459,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       stableCode: `retirement.allow.${scenarioTenantId}`,
     });
     const specificCode = `retirement.deny.${scenarioTenantId}`;
-    const specificInput = Schema.decodeUnknownSync(CreateRulePayloadSchema)({
+    const specificInput = yield* Schema.decodeUnknownEffect(CreateRulePayloadSchema)({
       effect: 'DENY',
       provenanceRef: 'retirement:specific-deny',
       purpose: 'VISIBILITY',
@@ -506,7 +506,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       Match.when('SUBJECT', () => ({ kind: 'SUBJECT' as const, subject: scenarioSubject.subject })),
       Match.exhaustive,
     );
-    const broadBindingInput = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+    const broadBindingInput = yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)({
       audience: { kind: 'SHARED' },
       commercialScope: scenarioCommercialScope,
       effectiveFrom: startedAt,
@@ -523,7 +523,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
         tenantId: scenarioTenantId,
       }),
     );
-    const specificBindingInput = Schema.decodeUnknownSync(CreateApplicabilityBindingPayloadSchema)({
+    const specificBindingInput = yield* Schema.decodeUnknownEffect(CreateApplicabilityBindingPayloadSchema)({
       ...broadBindingInput,
       audience: specificAudience,
       effectiveFrom: startedAt,
@@ -622,13 +622,13 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       outcome: 'INELIGIBLE',
     });
     const preservedCandidates = JSON.stringify(before.candidates);
-    const historicalRequest = Schema.decodeUnknownSync(Schema.toType(AssortmentVisibilityRequestSchema))({
+    const historicalRequest = yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentVisibilityRequestSchema))({
       decisionPurpose: 'VISIBILITY',
       productRef: scenarioProduct,
       subject: before.query.subject,
       trustedContext: before.query.trustedContext,
     });
-    const historicalDecision = Schema.decodeUnknownSync(Schema.toType(AssortmentGovernedDecisionSchema))({
+    const historicalDecision = yield* Schema.decodeUnknownEffect(Schema.toType(AssortmentGovernedDecisionSchema))({
       evidence: {
         candidates: before.candidates,
         factCurrentness: before.factCurrentness,
@@ -660,7 +660,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
     const fixedBeforeRetirementProof = yield* readAt(afterRetirementAt);
     expect(yield* verify(fixedBeforeRetirementProof)).toEqual({ state: 'CURRENT', version: 1 });
     const retirement = {
-      ...Schema.decodeUnknownSync(RetireRulePayloadSchema)({
+      ...(yield* Schema.decodeUnknownEffect(RetireRulePayloadSchema)({
         effectiveAt: retiredAt,
         expectedBasisFingerprint: assortmentMeaningFingerprint({
           latestRevisionId: specific.initialRuleRevisionId,
@@ -671,7 +671,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
         provenanceRef: 'retirement:retire-lineage',
         reason: 'Prevent new applicability without ending existing Bindings',
         stableRuleRef: stableRuleRef(scenarioTenantId, specific.stableRuleId),
-      }),
+      })),
       actionInvocationId: randomUUID(),
       actorPrincipalId: scenarioPrincipalId,
       tenantId: scenarioTenantId,
@@ -710,7 +710,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
           }),
         ),
       ).toEqual({ conflict: 'IDEMPOTENCY_REUSED', kind: 'conflict' });
-      const revisionInput = Schema.decodeUnknownSync(CreateRuleRevisionPayloadSchema)({
+      const revisionInput = yield* Schema.decodeUnknownEffect(CreateRuleRevisionPayloadSchema)({
         effect: 'ALLOW',
         expectedLatestRevision: 1,
         provenanceRef: 'retirement:forbidden-revision',
@@ -753,7 +753,7 @@ const retirementPreservesAudienceApplicability = Effect.fn('AssortmentDecisionSe
       subjectKind: audienceKind === 'SUBJECT' ? 'RETAIL_CUSTOMER_PROFILE' : null,
       subjectResourceId: audienceKind === 'SUBJECT' ? scenarioProfile.resourceId : null,
     });
-    const endInput = Schema.decodeUnknownSync(EndApplicabilityBindingPayloadSchema)({
+    const endInput = yield* Schema.decodeUnknownEffect(EndApplicabilityBindingPayloadSchema)({
       applicabilityBindingRef: bindingRef(scenarioTenantId, specificBinding.bindingId),
       effectiveAt: endedAt,
       expectedBasisFingerprint: specificBindingBasis,

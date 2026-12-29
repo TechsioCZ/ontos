@@ -1,7 +1,7 @@
 import { savedAddressActionClient } from '@app/commerce-customer-context-contracts/retail-customer/client';
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
-import { Context, Effect, Layer, Redacted, Ref, Schema } from 'effect';
+import { Context, Effect, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient, Headers } from 'effect/http';
 import { HttpApiSchema } from 'effect/http-api';
@@ -160,7 +160,7 @@ const repeat = <Answer, Failure>(
       Effect.match({ onFailure: (problem) => ({ problem }), onSuccess: (answer) => ({ answer }) }),
       Effect.provideContext(Context.make(ChannelRequestState, state)),
       Effect.provideContext(channelOutboundTransport),
-      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
     );
     return {
       bodies,

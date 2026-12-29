@@ -15,7 +15,7 @@ import {
   shellGatewayIssuer,
 } from '@app/shared-contracts/testing/http-double';
 import { HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
-import { Deferred, Effect, Schema } from 'effect';
+import { Deferred, Effect, Layer, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import {
   CustomerListApi,
@@ -168,36 +168,40 @@ const setUp = pinTestDocument.pipe(
 
 it.live('a remembered yes starts the customer list before the first orders read returns', () =>
   Effect.gen(function* rememberedYes() {
+    yield* Layer.build(network);
     yield* setUp;
     const who = contextOf(REMEMBERED_PERSON);
     expect(yield* preloadWhileReadOpen(who, true)).toBe(0);
     expect(globalThis.sessionStorage.getItem(storageKeyOf(who))).toBe(REMEMBERED_YES);
 
     expect(yield* preloadWhileReadOpen(who, true)).toBe(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a yes kept by an earlier document of the tab starts the customer list with the first read', () =>
   Effect.gen(function* earlierDocument() {
+    yield* Layer.build(network);
     yield* setUp;
     const who = contextOf(EARLIER_DOCUMENT_PERSON);
     globalThis.sessionStorage.setItem(storageKeyOf(who), REMEMBERED_YES);
 
     expect(yield* preloadWhileReadOpen(who, true)).toBe(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('with nothing remembered the customer list starts only after the first read says the person may edit', () =>
   Effect.gen(function* nothingRemembered() {
+    yield* Layer.build(network);
     yield* setUp;
     const who = contextOf(FRESH_PERSON);
     expect(yield* preloadWhileReadOpen(who, true)).toBe(0);
     expect(directoryRequests()).toBe(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a remembered yes is forgotten when the first read says the person may not edit', () =>
   Effect.gen(function* revoked() {
+    yield* Layer.build(network);
     yield* setUp;
     const who = contextOf(REVOKED_PERSON);
     expect(yield* preloadWhileReadOpen(who, true)).toBe(0);
@@ -207,21 +211,23 @@ it.live('a remembered yes is forgotten when the first read says the person may n
     expect(globalThis.sessionStorage.getItem(storageKeyOf(who))).toBeNull();
     expect(yield* preloadWhileReadOpen(who, false)).toBe(0);
     expect(directoryRequests()).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a remembered yes of one person or company is not used for another', () =>
   Effect.gen(function* otherScope() {
+    yield* Layer.build(network);
     yield* setUp;
     expect(yield* preloadWhileReadOpen(contextOf(FIRST_PERSON), true)).toBe(0);
 
     expect(yield* preloadWhileReadOpen(contextOf(SECOND_PERSON), true)).toBe(0);
     expect(yield* preloadWhileReadOpen(contextOf(FIRST_PERSON, OTHER_COMPANY), true)).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a customer list that fails at once is asked for once, not again when the first read returns', () =>
   Effect.gen(function* failingDirectory() {
+    yield* Layer.build(network);
     yield* setUp;
     const who = contextOf(FAILING_DIRECTORY_PERSON);
     expect(yield* preloadWhileReadOpen(who, true)).toBe(0);
@@ -236,5 +242,5 @@ it.live('a customer list that fails at once is asked for once, not again when th
 
     expect(yield* preloadWhileReadOpen(who, true)).toBe(1);
     expect(directoryRequests()).toBe(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );

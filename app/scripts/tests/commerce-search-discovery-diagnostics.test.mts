@@ -21,7 +21,7 @@ describe('D26 governed projection diagnostics', () => {
       for (const call of calls) {
         expect(call.method).toBe('POST');
         expect(call.url).toBe('https://fixture.invalid/commerce-search-api/reads/search-projection-status');
-        expect(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(call.body)).toStrictEqual({});
+        expect(yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(call.body)).toStrictEqual({});
         expect(call.composition).toBe(input.composition.revision);
         expect(Schema.is(Schema.String.check(Schema.isUUID(4)))(call.correlation)).toBe(true);
       }

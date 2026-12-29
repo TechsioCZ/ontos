@@ -127,7 +127,7 @@ it.effect('keeps same-Tenant assignment and UNASSIGN delegation on the original 
       reason: 'Owner service reached with the trusted command',
       retryable: false,
     });
-    const unassign = Schema.decodeUnknownSync(CommerceQuantityAssignmentPayloadSchema)({
+    const unassign = yield* Schema.decodeUnknownEffect(CommerceQuantityAssignmentPayloadSchema)({
       _tag: 'UNASSIGN',
       assignmentId: '66666666-6666-4666-8666-666666666666',
       effectiveAt: observedAt,

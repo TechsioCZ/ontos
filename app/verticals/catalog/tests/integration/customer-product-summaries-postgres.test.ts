@@ -85,45 +85,6 @@ const listed = (productId: CustomerProductId) => ({
   translationStatus: 'PRESENT',
 });
 
-it.live(
-  'examines the Products of one call as far as calls of five of them would',
-  () =>
-    Effect.gen(function* summariesReach() {
-      const { admin, summaries, targets } = yield* catalogWith(6);
-      const ready = targets.at(-1);
-      assert(ready !== undefined);
-      // Five Products with 41 Variants each and no Unit proof: stably not ready, and 205 assessments together.
-      yield* admin.withTransaction(
-        Effect.gen(function* manyUnreadyVariants() {
-          yield* admin.unsafe(`set local session_replication_role = replica`);
-          yield* Effect.forEach(
-            targets.slice(0, -1),
-            ({ productId, variantId }) =>
-              Effect.gen(function* unready() {
-                yield* admin.unsafe(`delete from catalog.variant_unit_divisibility where variant_id in
-                  (select variant_id from catalog.product_variants where product_id = '${productId}')`);
-                yield* admin.unsafe(`insert into catalog.product_variants
-                  select (copy).* from (
-                    select jsonb_populate_record(v, jsonb_build_object('variant_id', gen_random_uuid(),
-                      'combination_key', encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'hex'))) as copy
-                    from catalog.product_variants v cross join generate_series(1, 39)
-                    where v.variant_id = '${variantId}') copies`);
-              }),
-            { concurrency: 1 },
-          );
-        }),
-      );
-      const [head, ...tail] = targets.map(({ productId }) => productId);
-      assert(head !== undefined);
-      expect(yield* summaries([head, ...tail])).toEqual({
-        examinedThrough: ready.productId,
-        items: [listed(ready.productId)],
-        view: 'SUMMARIES',
-      });
-    }).pipe(Effect.scoped, Effect.provide(retiredSiblingTestServices)),
-  240_000,
-);
-
 /** Returns once this many sessions of the isolated database wait for a lock, and fails after thirty seconds. */
 const lockWaiters = (admin: PgClient.PgClient, count: number) =>
   admin.unsafe(`do $$ begin
@@ -138,56 +99,98 @@ const lockWaiters = (admin: PgClient.PgClient, count: number) =>
     raise exception 'fewer than ${count} sessions wait for a lock';
   end $$`);
 
-it.live(
-  'lets a staff writer of a listed Variant and its Product through in either lock order',
-  () =>
-    Effect.gen(function* summariesBesideWriters() {
-      const { admin, summaries, targets } = yield* catalogWith(2);
-      const [first, second] = targets;
-      assert(first !== undefined && second !== undefined);
-      const lockVariant = `select 1 from catalog.product_variants where variant_id = '${second.variantId}' for update`;
-      const lockProduct = `select 1 from catalog.products where product_id = '${second.productId}' for update`;
-      const asked = [first.productId, second.productId] as const;
-      const both = { examinedThrough: second.productId, items: asked.map(listed), view: 'SUMMARIES' };
+const summariesReachScenario = Effect.gen(function* summariesReach() {
+  const { admin, summaries, targets } = yield* catalogWith(6);
+  const ready = targets.at(-1);
+  assert(ready !== undefined);
+  // Five Products with 41 Variants each and no Unit proof: stably not ready, and 205 assessments together.
+  yield* admin.withTransaction(
+    Effect.gen(function* manyUnreadyVariants() {
+      yield* admin.unsafe(`set local session_replication_role = replica`);
+      yield* Effect.forEach(
+        targets.slice(0, -1),
+        ({ productId, variantId }) =>
+          Effect.gen(function* unready() {
+            yield* admin.unsafe(`delete from catalog.variant_unit_divisibility where variant_id in
+                  (select variant_id from catalog.product_variants where product_id = '${productId}')`);
+            yield* admin.unsafe(`insert into catalog.product_variants
+                  select (copy).* from (
+                    select jsonb_populate_record(v, jsonb_build_object('variant_id', gen_random_uuid(),
+                      'combination_key', encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'hex'))) as copy
+                    from catalog.product_variants v cross join generate_series(1, 39)
+                    where v.variant_id = '${variantId}') copies`);
+          }),
+        { concurrency: 1 },
+      );
+    }),
+  );
+  const [head, ...tail] = targets.map(({ productId }) => productId);
+  assert(head !== undefined);
+  expect(yield* summaries([head, ...tail])).toEqual({
+    examinedThrough: ready.productId,
+    items: [listed(ready.productId)],
+    view: 'SUMMARIES',
+  });
+});
 
-      /**
-       * Holds a call between the locks on its Products and the assessment of any of them, lets a writer take its first
-       * lock and ask for its second, and then lets the call go on.
-       */
-      const meet = Effect.fn('CustomerProductSummaries.meet')(function* meet(statements: readonly string[]) {
-        const closed = yield* Deferred.make<boolean>();
-        const open = yield* Deferred.make<boolean>();
-        // The call reads the Configurations after it locked its Products and before it assesses any.
-        const gate = yield* admin
-          .withTransaction(
-            admin
-              .unsafe(`lock table catalog.product_configuration_definitions in access exclusive mode`)
-              .pipe(Effect.andThen(Deferred.succeed(closed, true)), Effect.andThen(Deferred.await(open))),
-          )
-          .pipe(Effect.forkChild);
-        yield* Deferred.await(closed);
-        const read = yield* summaries(asked).pipe(Effect.exit, Effect.forkChild);
-        yield* lockWaiters(admin, 1);
-        const write = yield* admin
-          .withTransaction(Effect.forEach(statements, (statement) => admin.unsafe(statement), { concurrency: 1 }))
-          .pipe(Effect.exit, Effect.forkChild);
-        yield* lockWaiters(admin, 2);
-        yield* Deferred.succeed(open, true);
-        yield* Fiber.join(gate);
-        return { read: yield* Fiber.join(read), write: yield* Fiber.join(write) };
-      });
+it.layer(retiredSiblingTestServices, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'examines the Products of one call as far as calls of five of them would',
+    () => summariesReachScenario,
+    240_000,
+  );
 
-      // Most writers take the Product first: they wait for the call and the call answers.
-      const productFirst = yield* meet([lockProduct, lockVariant]);
-      expect(Exit.isSuccess(productFirst.write)).toBe(true);
-      expect(productFirst.read).toStrictEqual(Exit.succeed(both));
+  suite.effect(
+    'lets a staff writer of a listed Variant and its Product through in either lock order',
+    () =>
+      Effect.gen(function* summariesBesideWriters() {
+        const { admin, summaries, targets } = yield* catalogWith(2);
+        const [first, second] = targets;
+        assert(first !== undefined && second !== undefined);
+        const lockVariant = `select 1 from catalog.product_variants where variant_id = '${second.variantId}' for update`;
+        const lockProduct = `select 1 from catalog.products where product_id = '${second.productId}' for update`;
+        const asked = [first.productId, second.productId] as const;
+        const both = { examinedThrough: second.productId, items: asked.map(listed), view: 'SUMMARIES' };
 
-      // The GTIN, SKU and Unit target writers and Variant reactivation take the Variant first. The call does not wait
-      // for the Variant they hold: it gives way, answering no page at all rather than one without the Product.
-      const variantFirst = yield* meet([lockVariant, lockProduct]);
-      expect(Exit.isSuccess(variantFirst.write)).toBe(true);
-      expect(Exit.isFailure(variantFirst.read)).toBe(true);
-      expect(yield* summaries(asked)).toEqual(both);
-    }).pipe(Effect.scoped, Effect.provide(retiredSiblingTestServices)),
-  240_000,
-);
+        /**
+         * Holds a call between the locks on its Products and the assessment of any of them, lets a writer take its first
+         * lock and ask for its second, and then lets the call go on.
+         */
+        const meet = Effect.fn('CustomerProductSummaries.meet')(function* meet(statements: readonly string[]) {
+          const closed = yield* Deferred.make<boolean>();
+          const open = yield* Deferred.make<boolean>();
+          // The call reads the Configurations after it locked its Products and before it assesses any.
+          const gate = yield* admin
+            .withTransaction(
+              admin
+                .unsafe(`lock table catalog.product_configuration_definitions in access exclusive mode`)
+                .pipe(Effect.andThen(Deferred.succeed(closed, true)), Effect.andThen(Deferred.await(open))),
+            )
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(closed);
+          const read = yield* summaries(asked).pipe(Effect.exit, Effect.forkChild);
+          yield* lockWaiters(admin, 1);
+          const write = yield* admin
+            .withTransaction(Effect.forEach(statements, (statement) => admin.unsafe(statement), { concurrency: 1 }))
+            .pipe(Effect.exit, Effect.forkChild);
+          yield* lockWaiters(admin, 2);
+          yield* Deferred.succeed(open, true);
+          yield* Fiber.join(gate);
+          return { read: yield* Fiber.join(read), write: yield* Fiber.join(write) };
+        });
+
+        // Most writers take the Product first: they wait for the call and the call answers.
+        const productFirst = yield* meet([lockProduct, lockVariant]);
+        expect(Exit.isSuccess(productFirst.write)).toBe(true);
+        expect(productFirst.read).toStrictEqual(Exit.succeed(both));
+
+        // The GTIN, SKU and Unit target writers and Variant reactivation take the Variant first. The call does not wait
+        // for the Variant they hold: it gives way, answering no page at all rather than one without the Product.
+        const variantFirst = yield* meet([lockVariant, lockProduct]);
+        expect(Exit.isSuccess(variantFirst.write)).toBe(true);
+        expect(Exit.isFailure(variantFirst.read)).toBe(true);
+        expect(yield* summaries(asked)).toEqual(both);
+      }),
+    240_000,
+  );
+});

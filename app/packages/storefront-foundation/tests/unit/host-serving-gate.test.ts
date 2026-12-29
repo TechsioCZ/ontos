@@ -7,7 +7,7 @@ import {
 } from '@app/storefront-foundation/host';
 import { StorefrontDeployment } from '@app/storefront-foundation/host/deployment';
 import { NormalizedHostSchema } from '@app/storefront-url-contracts';
-import { Effect, Layer, Redacted, Result, Schema } from 'effect';
+import { Context, Effect, Layer, Redacted, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { decodeProfile, shopHost } from '../support/deployment.ts';
@@ -28,8 +28,9 @@ const resolve = (host: string, authenticated = true) => {
     StorefrontDeployment,
     authenticated ? { ...local, requestHost: shopHost, response } : local,
   );
-  return Effect.flatMap(Effect.service(HostAdmission), (gate) => gate.resolve(decodeHost(host))).pipe(
-    Effect.provide(D24HostAdmission.pipe(Layer.provide(deployment))),
+  return Effect.flatMap(
+    Layer.build(D24HostAdmission.pipe(Layer.provide(deployment))).pipe(Effect.map(Context.get(HostAdmission))),
+    (gate) => gate.resolve(decodeHost(host)),
   );
 };
 

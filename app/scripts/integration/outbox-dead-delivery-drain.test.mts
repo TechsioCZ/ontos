@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { applicationCompositionContentRevision, DATABASE_POOLS } from '@app/core-runtime';
 import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { eq, sql } from 'drizzle-orm';
-import { DateTime, Deferred, Effect, Layer, Option, Schema } from 'effect';
+import { Context, DateTime, Deferred, Effect, Layer, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -149,7 +149,7 @@ const fixture = Effect.gen(function* deadDeliveryDrainFixture() {
     transactionId: yield* Schema.decodeUnknownEffect(LegacyCompletionTransactionIdSchema)('native-dead-delivery-owner'),
   };
   // The legacy owner gate is not under test here; one artificial owner attests absence.
-  const owners = Layer.succeed(LegacyCompletionPublication, {
+  const owners = Context.make(LegacyCompletionPublication, {
     owners: [
       {
         producerModuleKey: 'fixture.owner',
@@ -254,7 +254,7 @@ const fixture = Effect.gen(function* deadDeliveryDrainFixture() {
   }
   return {
     admin,
-    layer: Layer.merge(owners, Layer.succeed(CoreDatabase, admin)),
+    context: Context.add(owners, CoreDatabase, admin),
     messageId,
     runtime,
     tenantId,
@@ -276,7 +276,7 @@ it.layer(services, { excludeTestServices: true })('composition drain with a dead
           Effect.void,
           Effect.void,
           CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS,
-        ).pipe(Effect.provide(f.layer), Effect.flip);
+        ).pipe(Effect.provideContext(f.context), Effect.flip);
         expect(Schema.is(ApplicationCompositionAuthorityError)(failure)).toBe(true);
         const reason = Schema.is(ApplicationCompositionAuthorityError)(failure) ? failure.reason : '';
         // The pre-flight now refuses before durable admission closes, so the old release never stops serving.
@@ -306,7 +306,7 @@ it.layer(services, { excludeTestServices: true })('composition drain with a dead
           }),
         );
         yield* runApplicationCompositionMigration(Effect.void, Effect.void, CORE_SYSTEM_OUTBOX_SUBSCRIPTIONS).pipe(
-          Effect.provide(f.layer),
+          Effect.provideContext(f.context),
         );
         expect((yield* f.runtime.select().from(applicationCompositionAuthority))[0]?.phase).toBe('migrated');
       }),

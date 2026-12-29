@@ -138,6 +138,7 @@ afterEach(unmountAll);
 describe('price list editor', () => {
   it.live('currency consent can be selected and withdrawn without sending a command', () =>
     Effect.gen(function* toggleCurrencyConsent() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount(constVoid, 'consent');
       yield* networkIdle;
@@ -151,11 +152,12 @@ describe('price list editor', () => {
       yield* acted(() => consent.click());
       expect(saveButton().disabled).toBe(true);
       expect(commands).toHaveLength(0);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('typing changes only the draft: nothing is sent while the user types or waits', () =>
     Effect.gen(function* typingSendsNothing() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount();
       expect(saveButton().disabled).toBe(true);
@@ -166,11 +168,12 @@ describe('price list editor', () => {
       yield* networkIdle;
       yield* settle;
       expect(commands).toHaveLength(0);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('one click on Uložit sends exactly one ConfigureMarket', () =>
     Effect.gen(function* oneSave() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount();
       yield* typeRate('24,5');
@@ -193,15 +196,16 @@ describe('price list editor', () => {
         },
         expectedRevision: 3,
       });
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a change parked for approval is not sent again and asks the screen to say so', () =>
     Effect.gen(function* parked() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       let awaiting = 0;
       const announced = yield* Deferred.make<true>();
-      const proposal = Schema.decodeUnknownSync(ActionProposalAcceptedSchema)({
+      const proposal = yield* Schema.decodeUnknownEffect(ActionProposalAcceptedSchema)({
         _tag: 'ActionProposalAccepted',
         expiresAt: '2026-11-14T10:00:00.000Z',
         proposalId: '77777777-7777-4777-8777-777777777777',
@@ -219,6 +223,6 @@ describe('price list editor', () => {
       yield* settle;
       expect(commands).toHaveLength(1);
       expect(awaiting).toBe(1);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

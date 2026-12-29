@@ -116,7 +116,7 @@ const bundleBinding = Schema.decodeUnknownSync(OrderAcceptanceDecisionBundleBind
 const buildLineage = () =>
   Effect.gen(function* build() {
     const reservation = yield* establishInventoryReservation(
-      Schema.decodeUnknownSync(EstablishInventoryReservationInputSchema)({
+      yield* Schema.decodeUnknownEffect(EstablishInventoryReservationInputSchema)({
         authority: {
           configurationId,
           customerConfigurationId: 'customer-configuration-primary',
@@ -164,7 +164,7 @@ const buildLineage = () =>
         ],
       }),
     );
-    const confirmationEvidence = Schema.decodeUnknownSync(AuthoritativeReservationEvidenceSchema)({
+    const confirmationEvidence = yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
       effectId: 'effect:confirmation:attempt-1',
       evidence: {
         allocations: reservation.requirements.flatMap(({ allocations }) =>
@@ -193,7 +193,7 @@ const buildLineage = () =>
     });
     const confirmation = yield* establishReservationConfirmation({
       authorityEvidence: confirmationEvidence,
-      confirmationRef: Schema.decodeUnknownSync(ReservationConfirmationRefSchema)({
+      confirmationRef: yield* Schema.decodeUnknownEffect(ReservationConfirmationRefSchema)({
         moduleId: 'commerce.inventory',
         resourceId: confirmationId,
         resourceType: 'commerce.inventory.reservation-confirmation',
@@ -201,7 +201,7 @@ const buildLineage = () =>
       }),
       reservation,
     });
-    const protectionEvidence = Schema.decodeUnknownSync(AuthoritativeReservationEvidenceSchema)({
+    const protectionEvidence = yield* Schema.decodeUnknownEffect(AuthoritativeReservationEvidenceSchema)({
       ...confirmationEvidence,
       effectId: 'effect:protection:attempt-1',
       evidence: {
@@ -214,7 +214,7 @@ const buildLineage = () =>
     const protection = yield* establishCommitmentProtection({
       authorityEvidence: protectionEvidence,
       confirmation,
-      protectionRef: Schema.decodeUnknownSync(CommitmentProtectionRefSchema)({
+      protectionRef: yield* Schema.decodeUnknownEffect(CommitmentProtectionRefSchema)({
         moduleId: 'commerce.inventory',
         resourceId: protectionId,
         resourceType: 'commerce.inventory.commitment-protection',
@@ -378,13 +378,13 @@ describe('Inventory Reservation evidence handoff', () => {
         correctionEvidenceRef,
         effectiveAt: '2026-09-24T10:06:00.000Z',
       });
-      const currentBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const currentBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         ...binding,
         effectiveFrom: '2026-09-24T10:06:00.000Z',
         revision: 2,
         stockItemRef: correctedItemRef,
       });
-      const historyEntry = Schema.decodeUnknownSync(CatalogToStockBindingHistoryEntrySchema)({
+      const historyEntry = yield* Schema.decodeUnknownEffect(CatalogToStockBindingHistoryEntrySchema)({
         binding,
         endedAt: currentBinding.effectiveFrom,
         ownerEvidenceRef: correctionEvidenceRef,
@@ -448,13 +448,13 @@ describe('Inventory Reservation evidence handoff', () => {
       const lineage = yield* buildLineage();
       const correctionEvidenceRef = 'binding-proof:correction:1';
       const correctedAt = '2026-09-24T10:06:00.000Z';
-      const currentBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const currentBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         ...binding,
         effectiveFrom: correctedAt,
         revision: 2,
         stockItemRef: correctedItemRef,
       });
-      const historyEntry = Schema.decodeUnknownSync(CatalogToStockBindingHistoryEntrySchema)({
+      const historyEntry = yield* Schema.decodeUnknownEffect(CatalogToStockBindingHistoryEntrySchema)({
         binding,
         endedAt: currentBinding.effectiveFrom,
         ownerEvidenceRef: correctionEvidenceRef,
@@ -497,13 +497,13 @@ describe('Inventory Reservation evidence handoff', () => {
       const lineage = yield* buildLineage();
       const correctionEvidenceRef = 'binding-proof:correction:1';
       const correctedAt = '2026-09-24T10:06:00.000Z';
-      const currentBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const currentBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         ...binding,
         effectiveFrom: correctedAt,
         revision: 2,
         stockItemRef: correctedItemRef,
       });
-      const historyEntry = Schema.decodeUnknownSync(CatalogToStockBindingHistoryEntrySchema)({
+      const historyEntry = yield* Schema.decodeUnknownEffect(CatalogToStockBindingHistoryEntrySchema)({
         binding,
         endedAt: correctedAt,
         ownerEvidenceRef: correctionEvidenceRef,
@@ -573,13 +573,13 @@ describe('Inventory Reservation evidence handoff', () => {
       const lineage = yield* buildLineage();
       const correctionEvidenceRef = 'binding-proof:correction:1';
       const invalidTime = binding.effectiveFrom;
-      const currentBinding = Schema.decodeUnknownSync(CatalogToStockBindingSchema)({
+      const currentBinding = yield* Schema.decodeUnknownEffect(CatalogToStockBindingSchema)({
         ...binding,
         effectiveFrom: invalidTime,
         revision: 2,
         stockItemRef: correctedItemRef,
       });
-      const historyEntry = Schema.decodeUnknownSync(CatalogToStockBindingHistoryEntrySchema)({
+      const historyEntry = yield* Schema.decodeUnknownEffect(CatalogToStockBindingHistoryEntrySchema)({
         binding,
         endedAt: invalidTime,
         ownerEvidenceRef: correctionEvidenceRef,

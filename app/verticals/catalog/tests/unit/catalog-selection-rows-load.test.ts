@@ -508,15 +508,18 @@ const over = <Value, Failure>(
     }),
   );
   return Effect.gen(function* runOver() {
+    const databaseContext = yield* Layer.build(
+      Layer.mergeAll(
+        scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provideMerge(Reactivity.layer)),
+        NodeCrypto.layer,
+      ),
+    );
     yield* TestClock.setTime(now);
-    const db = yield* makeWithDefaults();
+    const db = yield* makeWithDefaults().pipe(Effect.provideContext(databaseContext));
     // @ts-expect-error The scripted database lacks only Core's private scope brand.
-    const result = yield* run(db);
+    const result = yield* run(db).pipe(Effect.provideContext(databaseContext));
     return { result, statements };
-  }).pipe(
-    Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provideMerge(Reactivity.layer))),
-    Effect.provide(NodeCrypto.layer),
-  );
+  }).pipe(Effect.scoped);
 };
 
 const matches = (row: Row, match: Row) =>
@@ -697,14 +700,19 @@ it.effect(
         }),
       );
       yield* Effect.gen(function* prepareSet() {
+        const databaseContext = yield* Layer.build(
+          Layer.mergeAll(
+            scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provideMerge(Reactivity.layer)),
+            NodeCrypto.layer,
+          ),
+        );
         yield* TestClock.setTime(now);
-        const db = yield* makeWithDefaults();
+        const db = yield* makeWithDefaults().pipe(Effect.provideContext(databaseContext));
         // @ts-expect-error The scripted database lacks only Core's private scope brand.
-        yield* catalogQuantityHandoffForScope(db, scope).prepareTogether(selections.map(priced));
-      }).pipe(
-        Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provideMerge(Reactivity.layer))),
-        Effect.provide(NodeCrypto.layer),
-      );
+        yield* catalogQuantityHandoffForScope(db, scope)
+          .prepareTogether(selections.map(priced))
+          .pipe(Effect.provideContext(databaseContext));
+      }).pipe(Effect.scoped);
       const rosterLock = statements.findIndex(
         (text) => text.includes('from "catalog"."product_variants"') && text.includes('for share'),
       );

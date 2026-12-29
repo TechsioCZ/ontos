@@ -13,7 +13,7 @@ import type { RetrievalBatch } from '@app/core-runtime/search/retrieval/contract
 import { CoreRetrievalCurrentAuthorityRead } from '@app/core-runtime/search/retrieval/current-authority-read';
 import { RetrievalSessionLive } from '@app/core-runtime/search/retrieval/session';
 import type { CoreSearchStructuredHit } from '@app/core-runtime/search/structured/contracts';
-import { Effect, Result, Schema } from 'effect';
+import { Layer, Effect, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import {
@@ -197,14 +197,15 @@ const providersBatch = (
   });
 
 type MergeInput = Parameters<typeof mergeDiscoveryCandidates>[1];
-const mergeFixture = (
+const mergeFixture = Effect.fnUntraced(function* mergeFixture(
   lexicalBatch: MergeInput['lexicalBatch'],
   semanticBatch: RetrievalBatch,
   mode: 'RANK_ONLY' | 'EXPAND',
   overrides: Partial<Pick<MergeInput, 'order' | 'policies' | 'request'>> = {},
   grantsEvidence?: AuthorityGrantFilter,
-) =>
-  mergeDiscoveryCandidates(scope, {
+) {
+  const session = yield* Layer.build(RetrievalSessionLive);
+  return yield* mergeDiscoveryCandidates(scope, {
     lexicalBatch,
     order: { adjustments: [], kind: 'relevance' },
     policies: [],
@@ -216,8 +217,9 @@ const mergeFixture = (
       CoreRetrievalCurrentAuthorityRead,
       fixtureAuthority(lexicalBatch, semanticBatch, grantsEvidence),
     ),
-    Effect.provide(RetrievalSessionLive),
+    Effect.provideContext(session),
   );
+}, Effect.scoped);
 
 const checkRefs = (hits: readonly { readonly ref: CoreSearchResourceRef }[]) => hits.map(({ ref }) => ref.resourceId);
 
@@ -607,7 +609,7 @@ describe('Commerce discovery retrieval', () => {
           substituted: { kind: 'package_level', packageDefinitionRef: packageRef },
         },
       ];
-      const decode = Schema.decodeUnknownSync(CommerceSearchCatalogTargetSchema, QUERY_PARSE_OPTIONS);
+      const decode = Schema.decodeUnknownEffect(CommerceSearchCatalogTargetSchema, QUERY_PARSE_OPTIONS);
       const verifyTarget = ({ entry, granted, substituted }: (typeof cases)[number]) =>
         Effect.gen(function* verifyTargetGrant() {
           const lexicalBatch = yield* toRetrievalBatch({ group, request, rows: [entry] });
@@ -619,8 +621,8 @@ describe('Commerce discovery retrieval', () => {
             return;
           }
           const originalGrant = { evidence, productRef: hit.ref, productRevision };
-          const original = toPublicMatchEvidence(hit, [{ ...originalGrant, target: decode(granted) }]);
-          const replacement = toPublicMatchEvidence(hit, [{ ...originalGrant, target: decode(substituted) }]);
+          const original = toPublicMatchEvidence(hit, [{ ...originalGrant, target: yield* decode(granted) }]);
+          const replacement = toPublicMatchEvidence(hit, [{ ...originalGrant, target: yield* decode(substituted) }]);
           expect(
             original.kind === 'explained' && 'target' in original.entries[0] ? original.entries[0].target : undefined,
           ).toEqual(entry === hidden ? undefined : granted);
@@ -681,7 +683,7 @@ describe('Commerce discovery retrieval', () => {
 
   it.effect('rejects a Product in CONTENT at conversion and on the semantic adapter boundary', () =>
     Effect.gen(function* verifyGroup() {
-      const content = Schema.decodeUnknownSync(RetrievalGroupSchema, QUERY_PARSE_OPTIONS)('CONTENT');
+      const content = yield* Schema.decodeUnknownEffect(RetrievalGroupSchema, QUERY_PARSE_OPTIONS)('CONTENT');
       const multi = { ...request, groups: [group, content] } as const;
       const rows = [row(firstProduct)];
       expect(Result.isFailure(yield* Effect.result(toRetrievalBatch({ group: content, request: multi, rows })))).toBe(

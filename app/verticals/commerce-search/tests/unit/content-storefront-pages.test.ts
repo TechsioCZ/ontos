@@ -13,7 +13,7 @@ import { attestOutboxWorkerHandlerContext } from '@app/core-runtime/testing/outb
 import { makeInMemoryCoreSearchCatchUp } from '@app/core-runtime/testing/search-catch-up-in-memory';
 import { StorefrontAddressesResponseSchema } from '@app/storefront-url-contracts/storefront-addresses';
 import { DateTime, Duration, Effect, Layer, Option, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { linkTargetOfContent } from '../../src/integrations/storefront-addresses/link-mapping.ts';
 import { SearchConsumerCredential } from '../../src/integrations/storefront-addresses/search-consumer-credential.ts';
@@ -474,7 +474,7 @@ const sellerWith = Effect.fnUntraced(function* sellerWith(content: ContentOwner,
       unitId: row.unitId,
     };
     const wanted = yield* wantedUnit(shop, asked.registration ?? shop.registration, searchOptions);
-    const configurationScope = Schema.decodeUnknownSync(ConfigurationScopeSchema)({
+    const configurationScope = yield* Schema.decodeUnknownEffect(ConfigurationScopeSchema)({
       languageTag,
       storefrontAppId: shop.storefrontAppId,
       tenantId,
@@ -585,7 +585,6 @@ const confirmedPages = Effect.fnUntraced(
     });
     return targets.map(({ reference }) => links.get(reference));
   },
-  Effect.provide(registryLinks),
   Effect.updateService(StorefrontLinkComposition, () => Option.some('b'.repeat(64))),
   Effect.updateService(StorefrontLinkCorrelation, () => Option.some(id(10))),
 );
@@ -610,8 +609,8 @@ const twoShops = () => {
   return content;
 };
 
-describe('Content search follows the storefront page choice', () => {
-  it.effect.each(['v1', 'v2'] as const)(
+it.layer(registryLinks)('Content search follows the storefront page choice', (suite) => {
+  suite.effect.each(['v1', 'v2'] as const)(
     'each storefront finds exactly its own pages in Full Search and suggestions under defaults %s',
     (version) =>
       Effect.gen(function* ownPages() {
@@ -638,7 +637,7 @@ describe('Content search follows the storefront page choice', () => {
       }),
   );
 
-  it.effect('lists a use determined at several of a storefront’s targets once per target, none standing in', () =>
+  suite.effect('lists a use determined at several of a storefront’s targets once per target, none standing in', () =>
     Effect.gen(function* everyTarget() {
       const content = contentOwner();
       // One use at the Tenant, the B2C channel, the B2B channel and shop-east's own Storefront; one at the Tenant alone
@@ -681,7 +680,7 @@ describe('Content search follows the storefront page choice', () => {
     }),
   );
 
-  it.effect('corrects a typo only toward words of the asking storefront’s own pages', () =>
+  suite.effect('corrects a typo only toward words of the asking storefront’s own pages', () =>
     Effect.gen(function* typos() {
       const { ask } = yield* sellerWith(twoShops());
       // "výprodej" is a word of shop-west's page alone: shop-east's vocabulary does not hold it.
@@ -690,7 +689,7 @@ describe('Content search follows the storefront page choice', () => {
     }),
   );
 
-  it.effect('moves a page from one storefront to another within one catch-up, re-reading only theirs', () =>
+  suite.effect('moves a page from one storefront to another within one catch-up, re-reading only theirs', () =>
     Effect.gen(function* moved() {
       const content = twoShops();
       const { appliedTo, ask, catchUp } = yield* sellerWith(content);
@@ -705,7 +704,7 @@ describe('Content search follows the storefront page choice', () => {
     }),
   );
 
-  it.effect('answers not ready, never another storefront’s or the Tenant’s pages, until its own unit serves', () =>
+  suite.effect('answers not ready, never another storefront’s or the Tenant’s pages, until its own unit serves', () =>
     Effect.gen(function* notReady() {
       const { ask } = yield* sellerWith(twoShops());
       // shop-north's slice still points at shop-east's unit: not the unit of its own page choice.
@@ -719,7 +718,7 @@ describe('Content search follows the storefront page choice', () => {
     }),
   );
 
-  it.effect('refuses inconsistent Content pointers before reading even a matching Tenant page', () =>
+  suite.effect('refuses inconsistent Content pointers before reading even a matching Tenant page', () =>
     Effect.gen(function* inconsistentChoice() {
       const { ask } = yield* sellerWith(twoShops());
       for (const pointerChoice of [
@@ -736,7 +735,7 @@ describe('Content search follows the storefront page choice', () => {
     }),
   );
 
-  it.effect('a Tenant with one storefront and Tenant pages finds the same pages in the same order as before', () =>
+  suite.effect('a Tenant with one storefront and Tenant pages finds the same pages in the same order as before', () =>
     Effect.gen(function* oneStorefront() {
       const content = contentOwner();
       for (const use of ['c-terms', 'a-terms', 'b-terms']) {

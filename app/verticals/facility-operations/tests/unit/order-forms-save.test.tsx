@@ -164,8 +164,10 @@ const network = browserNetwork(
     FacilityApi,
     HttpApiBuilder.group(FacilityApi, 'applyCommandAction', (group) =>
       group.handle('execute', ({ payload }) =>
-        Effect.sync(() => {
-          commands.push(Schema.decodeUnknownSync(ApplyCommandPayloadSchema)(payload).command);
+        Effect.gen(function* recordCommand() {
+          commands.push(
+            (yield* Schema.decodeUnknownEffect(ApplyCommandPayloadSchema)(payload).pipe(Effect.orDie)).command,
+          );
           return { entityIds: [], revision: 8 };
         }),
       ),
@@ -200,8 +202,10 @@ const network = browserNetwork(
       ),
       HttpApiBuilder.group(FinanceApi, 'applyCommandAction', (group) =>
         group.handle('execute', ({ payload }) =>
-          Effect.sync(() => {
-            financeCommands.push(Schema.decodeUnknownSync(FinancePayloadSchema)(payload).command);
+          Effect.gen(function* recordFinanceCommand() {
+            financeCommands.push(
+              (yield* Schema.decodeUnknownEffect(FinancePayloadSchema)(payload).pipe(Effect.orDie)).command,
+            );
             return { changed: true, revision: 8 };
           }),
         ),
@@ -219,6 +223,7 @@ afterEach(unmountAll);
 describe('purchase order forms', () => {
   it.live('a receipt opens with the remaining quantities and records them once', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const runner = recordingRunner();
       yield* mountPanel(
@@ -248,11 +253,12 @@ describe('purchase order forms', () => {
         }),
       ]);
       expect(calls).toEqual(['done']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('links the typed invoice number to its purchase order', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const runner = recordingRunner();
       yield* mountPanel(createElement(InvoiceForm, { onDone: page('done'), order, run: runner.run }));
@@ -260,11 +266,12 @@ describe('purchase order forms', () => {
       yield* saveSent(runner, 1);
       expect(runner.sent).toEqual([{ _tag: 'PurchaseOrderLinkInvoice', number: 'FV-2026-118', orderId: order.id }]);
       expect(calls).toEqual(['done']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('the incoming invoice requires the actual document number and a published VAT choice', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountPanel(
         createElement(InvoiceDraftForm, { onCancel: page('cancel'), onCreated: page('created'), order, supplier }),
@@ -294,13 +301,14 @@ describe('purchase order forms', () => {
         }),
       ]);
       expect(calls).toEqual(['created']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });
 
 describe('sales order forms', () => {
   it.live('a delivery is recorded once with the typed quantity', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const runner = recordingRunner();
       yield* mountPanel(
@@ -321,11 +329,12 @@ describe('sales order forms', () => {
         }),
       ]);
       expect(calls).toEqual(['done']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('closing with a remainder needs a reason, then closes once', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const runner = recordingRunner();
       yield* mountPanel(
@@ -348,7 +357,7 @@ describe('sales order forms', () => {
         },
       ]);
       expect(calls).toEqual(['done']);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('the sales invoice opens with its dates and is created once on Uložit', () =>

@@ -1,4 +1,4 @@
-import { ConfigProvider, Deferred, Effect, Exit, Fiber, Schema } from 'effect';
+import { ConfigProvider, Context, Deferred, Effect, Exit, Fiber, Layer, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -19,12 +19,15 @@ const OwnerFailed = Schema.TaggedError<Error>()('OwnerFailed', {});
 const client = { storefrontAppId: 'shop', tenantId: 'tenant-a' };
 
 const slotsOf = (limit: number) =>
-  ChannelClientSlots.pipe(
-    Effect.map((slots) => ({
-      run: <Value, Failure>(use: Effect.Effect<Value, Failure>, of: typeof client = client) =>
-        use.pipe(slots.withSlot({ client: of, limit, refused: Effect.fail(new Saturated({})) })),
-      tracked: slots.trackedClients,
-    })),
+  Layer.build(ChannelClientSlotsLive).pipe(
+    Effect.map((context) => {
+      const slots = Context.get(context, ChannelClientSlots);
+      return {
+        run: <Value, Failure>(use: Effect.Effect<Value, Failure>, of: typeof client = client) =>
+          use.pipe(slots.withSlot({ client: of, limit, refused: Effect.fail(new Saturated({})) })),
+        tracked: slots.trackedClients,
+      };
+    }),
   );
 
 /** A request that occupies its slot until the test lets it go. */
@@ -58,7 +61,7 @@ describe('Commerce Storefront client slots', () => {
       expect(ran).toBe(false);
       yield* first.leave;
       yield* second.leave;
-    }).pipe(Effect.provide(ChannelClientSlotsLive)),
+    }),
   );
 
   it.effect('counts each Tenant and application by itself', () =>
@@ -73,7 +76,7 @@ describe('Commerce Storefront client slots', () => {
       }
       expect(yield* isRefused(slots.run(Effect.void, { ...client }))).toBe(true);
       yield* held.leave;
-    }).pipe(Effect.provide(ChannelClientSlotsLive)),
+    }),
   );
 
   it.effect('releases the slot on success, failure, defect, timeout and interruption', () =>
@@ -91,7 +94,7 @@ describe('Commerce Storefront client slots', () => {
       yield* Fiber.interrupt(held.fiber);
       expect(Exit.isSuccess(yield* Effect.exit(slots.run(Effect.void)))).toBe(true);
       expect(yield* slots.tracked).toBe(0);
-    }).pipe(Effect.provide(ChannelClientSlotsLive)),
+    }),
   );
 
   it.effect('gives back only a slot it took', () =>
@@ -102,7 +105,7 @@ describe('Commerce Storefront client slots', () => {
       expect(yield* isRefused(slots.run(Effect.void))).toBe(true);
       yield* held.leave;
       expect(yield* slots.tracked).toBe(0);
-    }).pipe(Effect.provide(ChannelClientSlotsLive)),
+    }),
   );
 
   it.effect('remembers a client only while it has a request in flight', () =>
@@ -117,12 +120,15 @@ describe('Commerce Storefront client slots', () => {
       yield* second.leave;
       yield* other.leave;
       expect(yield* slots.tracked).toBe(0);
-    }).pipe(Effect.provide(ChannelClientSlotsLive)),
+    }),
   );
 });
 
 const configured = (environment: Readonly<Record<string, string>>) =>
-  clientInFlightLimit.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))), Effect.exit);
+  clientInFlightLimit.pipe(
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
+    Effect.exit,
+  );
 const variable = 'ONTOS_STOREFRONT_MAX_IN_FLIGHT_PER_CLIENT';
 
 describe('Commerce Storefront client limit configuration', () => {
@@ -146,8 +152,9 @@ describe('Commerce Storefront client limit configuration', () => {
 
 const statedRate = (value: string) =>
   clientRequestRate.pipe(
-    Effect.provide(
-      ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT: value })),
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromUnknown({ ONTOS_STOREFRONT_REQUEST_RATE_PER_CLIENT: value }),
     ),
     Effect.exit,
   );
@@ -168,14 +175,13 @@ describe('Commerce Storefront named client limits', () => {
   it.effect('gives a named client its own limits and every other client the defaults', () =>
     Effect.gen(function* named() {
       const entries = yield* clientLimitEntries.pipe(
-        Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown({
-              ONTOS_STOREFRONT_CLIENT_LIMITS: JSON.stringify([
-                { ...client, inFlight: 50, requestRate: { requests: 10_000, windowSeconds: 10 } },
-              ]),
-            }),
-          ),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({
+            ONTOS_STOREFRONT_CLIENT_LIMITS: JSON.stringify([
+              { ...client, inFlight: 50, requestRate: { requests: 10_000, windowSeconds: 10 } },
+            ]),
+          }),
         ),
       );
       const defaults = { inFlight: DEFAULT_CLIENT_IN_FLIGHT_LIMIT, requestRate: DEFAULT_CLIENT_REQUEST_RATE };

@@ -764,30 +764,37 @@ it.effect('refuses an answer that leaves out a customer or a commitment', () =>
   }),
 );
 
-it.effect('requires the exact post-permission preparation and rejects changed scope, invocation or intake', () =>
-  Effect.gen(function* preparationIdentity() {
-    const job = yield* customerWithContact('customer:one');
-    const intake = yield* projectSymmyCustomerIntake(scope, job);
-    const actionInvocationId = '10000000-0000-4000-8000-000000000090';
-    const prepared = {
-      actionInvocationId,
-      bindingCommitments: [],
-      intakeHash: computeCanonicalValueHash(intake),
-      preparationId: attempt.preparationId,
-      scope,
-    };
-    const current = { actionInvocationId, intake, scope };
-    expect(customerIntakePreparationMatches(prepared, current)).toBe(true);
-    expect(customerIntakePreparationMatches(prepared, { ...current, actionInvocationId: itemId })).toBe(false);
-    expect(
-      customerIntakePreparationMatches(prepared, { ...current, scope: { ...scope, principalId: partyRef.resourceId } }),
-    ).toBe(false);
-    expect(customerIntakePreparationMatches(prepared, { ...current, scope: { ...scope, legalEntityId: itemId } })).toBe(
-      false,
-    );
-    expect(customerIntakePreparationMatches(prepared, { ...current, intake: { ...intake, requests: [] } })).toBe(false);
-    expect(yield* requireSymmyCustomerIntakePrivacy(scope, job, actionInvocationId).pipe(Effect.flip)).toMatchObject({
-      code: 'unavailable',
-    });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('requires the exact post-permission preparation and rejects changed scope, invocation or intake', () =>
+    Effect.gen(function* preparationIdentity() {
+      const job = yield* customerWithContact('customer:one');
+      const intake = yield* projectSymmyCustomerIntake(scope, job);
+      const actionInvocationId = '10000000-0000-4000-8000-000000000090';
+      const prepared = {
+        actionInvocationId,
+        bindingCommitments: [],
+        intakeHash: computeCanonicalValueHash(intake),
+        preparationId: attempt.preparationId,
+        scope,
+      };
+      const current = { actionInvocationId, intake, scope };
+      expect(customerIntakePreparationMatches(prepared, current)).toBe(true);
+      expect(customerIntakePreparationMatches(prepared, { ...current, actionInvocationId: itemId })).toBe(false);
+      expect(
+        customerIntakePreparationMatches(prepared, {
+          ...current,
+          scope: { ...scope, principalId: partyRef.resourceId },
+        }),
+      ).toBe(false);
+      expect(
+        customerIntakePreparationMatches(prepared, { ...current, scope: { ...scope, legalEntityId: itemId } }),
+      ).toBe(false);
+      expect(customerIntakePreparationMatches(prepared, { ...current, intake: { ...intake, requests: [] } })).toBe(
+        false,
+      );
+      expect(yield* requireSymmyCustomerIntakePrivacy(scope, job, actionInvocationId).pipe(Effect.flip)).toMatchObject({
+        code: 'unavailable',
+      });
+    }),
+  );
+});

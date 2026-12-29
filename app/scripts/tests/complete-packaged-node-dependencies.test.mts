@@ -140,161 +140,168 @@ const temporaryRoot = Effect.acquireRelease(
   (directory) => Effect.promise(() => rm(directory, { force: true, recursive: true })),
 );
 
-it.effect(
-  'completes the ESM variant a CJS-only trace leaves out, and Node loads the packaged graph after the declared install is gone',
-  () =>
-    Effect.gen(function* completesPartialTrace() {
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'completes the ESM variant a CJS-only trace leaves out, and Node loads the packaged graph after the declared install is gone',
+    () =>
+      Effect.gen(function* completesPartialTrace() {
+        const root = yield* temporaryRoot;
+        const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
+        const completion = yield* completePackagedNodeDependencies(fixture.unit);
+        expect(completion.copied).toEqual([path.join(PACKAGED_DIRECTORY, 'node_modules', DEPENDENCY, 'index.js')]);
+
+        // Only the declared install goes away; the packaged output the step wrote must load on its own.
+        yield* Effect.promise(() => rm(fixture.sourceInstall, { force: true, recursive: true }));
+        expect(existsSync(fixture.sourceInstall)).toBe(false);
+
+        const probe = runEntry(fixture.output);
+        expect(probe.signal).toBeNull();
+        expect(probe.status).toBe(0);
+        return yield* Effect.void;
+      }),
+  );
+
+  suite.effect('keeps a dependency shared by two packages as one instance and one copied file', () =>
+    Effect.gen(function* sharesOneInstance() {
       const root = yield* temporaryRoot;
-      const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
+      const fixture = yield* Effect.promise(() =>
+        writeFixture(root, { apps: ['core', 'other'], entry: SHARED_ENTRY_SOURCE }),
+      );
       const completion = yield* completePackagedNodeDependencies(fixture.unit);
       expect(completion.copied).toEqual([path.join(PACKAGED_DIRECTORY, 'node_modules', DEPENDENCY, 'index.js')]);
-
-      // Only the declared install goes away; the packaged output the step wrote must load on its own.
       yield* Effect.promise(() => rm(fixture.sourceInstall, { force: true, recursive: true }));
-      expect(existsSync(fixture.sourceInstall)).toBe(false);
 
       const probe = runEntry(fixture.output);
-      expect(probe.signal).toBeNull();
       expect(probe.status).toBe(0);
       return yield* Effect.void;
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+    }),
+  );
 
-it.effect('keeps a dependency shared by two packages as one instance and one copied file', () =>
-  Effect.gen(function* sharesOneInstance() {
-    const root = yield* temporaryRoot;
-    const fixture = yield* Effect.promise(() =>
-      writeFixture(root, { apps: ['core', 'other'], entry: SHARED_ENTRY_SOURCE }),
-    );
-    const completion = yield* completePackagedNodeDependencies(fixture.unit);
-    expect(completion.copied).toEqual([path.join(PACKAGED_DIRECTORY, 'node_modules', DEPENDENCY, 'index.js')]);
-    yield* Effect.promise(() => rm(fixture.sourceInstall, { force: true, recursive: true }));
+  suite.effect('refuses a traced dependency whose version differs from its declared install', () =>
+    Effect.gen(function* refusesVersionConflict() {
+      const root = yield* temporaryRoot;
+      const fixture = yield* Effect.promise(() =>
+        writeFixture(root, { apps: ['core'], tracedDependencyVersion: '2.0.0' }),
+      );
+      const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
+      expect(error).toBeInstanceOf(PackagedNodeDependencyError);
+      expect(existsSync(path.join(fixture.output, 'node_modules', DEPENDENCY, 'index.js'))).toBe(false);
+      return yield* Effect.void;
+    }),
+  );
 
-    const probe = runEntry(fixture.output);
-    expect(probe.status).toBe(0);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect('refuses a traced file whose bytes differ from the declared install', () =>
+    Effect.gen(function* refusesCarriedConflict() {
+      const root = yield* temporaryRoot;
+      const fixture = yield* Effect.promise(() =>
+        writeFixture(root, { apps: ['core'], tracedDependencyCjs: "module.exports = { value: 'tampered' };\n" }),
+      );
+      const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
+      expect(error).toBeInstanceOf(PackagedNodeDependencyError);
+      expect(existsSync(path.join(fixture.output, 'node_modules', DEPENDENCY, 'index.js'))).toBe(false);
+      return yield* Effect.void;
+    }),
+  );
 
-it.effect('refuses a traced dependency whose version differs from its declared install', () =>
-  Effect.gen(function* refusesVersionConflict() {
-    const root = yield* temporaryRoot;
-    const fixture = yield* Effect.promise(() =>
-      writeFixture(root, { apps: ['core'], tracedDependencyVersion: '2.0.0' }),
-    );
-    const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
-    expect(existsSync(path.join(fixture.output, 'node_modules', DEPENDENCY, 'index.js'))).toBe(false);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect('refuses an import that resolves to an ancestor install instead of the packaged tree', () =>
+    Effect.gen(function* refusesAncestorFallback() {
+      const root = yield* temporaryRoot;
+      const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
+      // `ghost-lib` is installed only above the unit, in the workspace; the packaged tree does not trace it.
+      yield* Effect.promise(() =>
+        writeFiles(root, [
+          [`${WORKSPACE}/node_modules/ghost-lib/index.js`, 'export const ghost = true;\n'],
+          [
+            `${WORKSPACE}/node_modules/ghost-lib/package.json`,
+            json({ name: 'ghost-lib', type: 'module', version: '1.0.0' }),
+          ],
+          [
+            path.join(PACKAGED_NODE_MODULES, '@app', 'core', 'index.js'),
+            "import 'ghost-lib';\nexport const core = 'core';\n",
+          ],
+        ]),
+      );
+      const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
+      expect(error).toBeInstanceOf(PackagedNodeDependencyError);
+      expect(existsSync(path.join(fixture.output, 'node_modules', 'ghost-lib'))).toBe(false);
+      return yield* Effect.void;
+    }),
+  );
 
-it.effect('refuses a traced file whose bytes differ from the declared install', () =>
-  Effect.gen(function* refusesCarriedConflict() {
-    const root = yield* temporaryRoot;
-    const fixture = yield* Effect.promise(() =>
-      writeFixture(root, { apps: ['core'], tracedDependencyCjs: "module.exports = { value: 'tampered' };\n" }),
-    );
-    const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
-    expect(existsSync(path.join(fixture.output, 'node_modules', DEPENDENCY, 'index.js'))).toBe(false);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect('completes a workspace package the unit never imports, when a consumer loads its export by import', () =>
+    Effect.gen(function* completesExportRoot() {
+      const root = yield* temporaryRoot;
+      const fixture = yield* Effect.promise(() =>
+        writeFixture(root, { apps: ['core'], entry: "process.stdout.write('unused');\n" }),
+      );
+      const completion = yield* completePackagedNodeDependencies(fixture.unit);
+      expect(completion.copied).toEqual([path.join(PACKAGED_DIRECTORY, 'node_modules', DEPENDENCY, 'index.js')]);
+      yield* Effect.promise(() => rm(fixture.sourceInstall, { force: true, recursive: true }));
 
-it.effect('refuses an import that resolves to an ancestor install instead of the packaged tree', () =>
-  Effect.gen(function* refusesAncestorFallback() {
-    const root = yield* temporaryRoot;
-    const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
-    // `ghost-lib` is installed only above the unit, in the workspace; the packaged tree does not trace it.
-    yield* Effect.promise(() =>
-      writeFiles(root, [
-        [`${WORKSPACE}/node_modules/ghost-lib/index.js`, 'export const ghost = true;\n'],
-        [
-          `${WORKSPACE}/node_modules/ghost-lib/package.json`,
-          json({ name: 'ghost-lib', type: 'module', version: '1.0.0' }),
-        ],
-        [
-          path.join(PACKAGED_NODE_MODULES, '@app', 'core', 'index.js'),
-          "import 'ghost-lib';\nexport const core = 'core';\n",
-        ],
-      ]),
-    );
-    const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
-    expect(existsSync(path.join(fixture.output, 'node_modules', 'ghost-lib'))).toBe(false);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+      const probe = spawnSync(process.execPath, ['--input-type=module', '--eval', CORE_PROBE], {
+        cwd: fixture.output,
+        encoding: ENCODING,
+      });
+      expect(probe.status).toBe(0);
+      return yield* Effect.void;
+    }),
+  );
 
-it.effect('completes a workspace package the unit never imports, when a consumer loads its export by import', () =>
-  Effect.gen(function* completesExportRoot() {
-    const root = yield* temporaryRoot;
-    const fixture = yield* Effect.promise(() =>
-      writeFixture(root, { apps: ['core'], entry: "process.stdout.write('unused');\n" }),
-    );
-    const completion = yield* completePackagedNodeDependencies(fixture.unit);
-    expect(completion.copied).toEqual([path.join(PACKAGED_DIRECTORY, 'node_modules', DEPENDENCY, 'index.js')]);
-    yield* Effect.promise(() => rm(fixture.sourceInstall, { force: true, recursive: true }));
+  suite.effect('resolves a dependency the owner declares under an alias to its real install', () =>
+    Effect.gen(function* resolvesAlias() {
+      const root = yield* temporaryRoot;
+      const alias = 'dep-alias';
+      const exportsMap = { '.': { import: { default: ESM_TARGET }, require: { default: './index.cjs' } } };
+      const core = json({
+        dependencies: { [alias]: `npm:${DEPENDENCY}@1.0.0` },
+        exports: { '.': ESM_TARGET },
+        name: '@app/core',
+        type: 'module',
+        version: '0.1.0',
+      });
+      const coreSource = "import { value } from 'dep-alias';\nexport const core = value;\n";
+      yield* Effect.promise(() =>
+        writeFiles(root, [
+          [
+            `${WORKSPACE}/apps/shell/package.json`,
+            json({
+              dependencies: { '@app/core': 'workspace:*' },
+              name: '@app/shell',
+              type: 'module',
+              version: '0.0.0',
+            }),
+          ],
+          [
+            `${WORKSPACE}/node_modules/${alias}/package.json`,
+            json({ exports: exportsMap, name: DEPENDENCY, type: 'module', version: '1.0.0' }),
+          ],
+          [`${WORKSPACE}/node_modules/${alias}/index.js`, DEPENDENCY_ESM],
+          [`${WORKSPACE}/node_modules/${alias}/index.cjs`, DEPENDENCY_CJS],
+          [`${WORKSPACE}/node_modules/@app/core/package.json`, core],
+          [`${WORKSPACE}/node_modules/@app/core/index.js`, coreSource],
+          [path.join(PACKAGED_NODE_MODULES, '@app', 'core', MANIFEST_FILE), core],
+          [path.join(PACKAGED_NODE_MODULES, '@app', 'core', 'index.js'), coreSource],
+          [
+            path.join(PACKAGED_NODE_MODULES, alias, MANIFEST_FILE),
+            json({ exports: exportsMap, name: DEPENDENCY, type: 'module', version: '1.0.0' }),
+          ],
+          [path.join(PACKAGED_NODE_MODULES, alias, 'index.cjs'), DEPENDENCY_CJS],
+        ]),
+      );
+      const unit = path.join(root, UNIT);
+      const completion = yield* completePackagedNodeDependencies(unit);
+      expect(completion.copied).toEqual([path.join(PACKAGED_DIRECTORY, 'node_modules', alias, 'index.js')]);
+      yield* Effect.promise(() => rm(path.join(root, WORKSPACE, 'node_modules'), { force: true, recursive: true }));
 
-    const probe = spawnSync(process.execPath, ['--input-type=module', '--eval', CORE_PROBE], {
-      cwd: fixture.output,
-      encoding: ENCODING,
-    });
-    expect(probe.status).toBe(0);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.effect('resolves a dependency the owner declares under an alias to its real install', () =>
-  Effect.gen(function* resolvesAlias() {
-    const root = yield* temporaryRoot;
-    const alias = 'dep-alias';
-    const exportsMap = { '.': { import: { default: ESM_TARGET }, require: { default: './index.cjs' } } };
-    const core = json({
-      dependencies: { [alias]: `npm:${DEPENDENCY}@1.0.0` },
-      exports: { '.': ESM_TARGET },
-      name: '@app/core',
-      type: 'module',
-      version: '0.1.0',
-    });
-    const coreSource = "import { value } from 'dep-alias';\nexport const core = value;\n";
-    yield* Effect.promise(() =>
-      writeFiles(root, [
-        [
-          `${WORKSPACE}/apps/shell/package.json`,
-          json({ dependencies: { '@app/core': 'workspace:*' }, name: '@app/shell', type: 'module', version: '0.0.0' }),
-        ],
-        [
-          `${WORKSPACE}/node_modules/${alias}/package.json`,
-          json({ exports: exportsMap, name: DEPENDENCY, type: 'module', version: '1.0.0' }),
-        ],
-        [`${WORKSPACE}/node_modules/${alias}/index.js`, DEPENDENCY_ESM],
-        [`${WORKSPACE}/node_modules/${alias}/index.cjs`, DEPENDENCY_CJS],
-        [`${WORKSPACE}/node_modules/@app/core/package.json`, core],
-        [`${WORKSPACE}/node_modules/@app/core/index.js`, coreSource],
-        [path.join(PACKAGED_NODE_MODULES, '@app', 'core', MANIFEST_FILE), core],
-        [path.join(PACKAGED_NODE_MODULES, '@app', 'core', 'index.js'), coreSource],
-        [
-          path.join(PACKAGED_NODE_MODULES, alias, MANIFEST_FILE),
-          json({ exports: exportsMap, name: DEPENDENCY, type: 'module', version: '1.0.0' }),
-        ],
-        [path.join(PACKAGED_NODE_MODULES, alias, 'index.cjs'), DEPENDENCY_CJS],
-      ]),
-    );
-    const unit = path.join(root, UNIT);
-    const completion = yield* completePackagedNodeDependencies(unit);
-    expect(completion.copied).toEqual([path.join(PACKAGED_DIRECTORY, 'node_modules', alias, 'index.js')]);
-    yield* Effect.promise(() => rm(path.join(root, WORKSPACE, 'node_modules'), { force: true, recursive: true }));
-
-    const probe = spawnSync(process.execPath, ['--input-type=module', '--eval', CORE_PROBE], {
-      cwd: path.join(unit, PACKAGED_DIRECTORY),
-      encoding: ENCODING,
-    });
-    expect(probe.status).toBe(0);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+      const probe = spawnSync(process.execPath, ['--input-type=module', '--eval', CORE_PROBE], {
+        cwd: path.join(unit, PACKAGED_DIRECTORY),
+        encoding: ENCODING,
+      });
+      expect(probe.status).toBe(0);
+      return yield* Effect.void;
+    }),
+  );
+});
 
 it.effect('memoizes successful reads by exact key and does not cache failures', () =>
   Effect.gen(function* memoizedReads() {
@@ -318,123 +325,125 @@ it.effect('memoizes successful reads by exact key and does not cache failures', 
   }),
 );
 
-it.effect('batches a synthetic graph exactly like fresh single-request hosts and caches repeated wave edges', () =>
-  Effect.gen(function* batchesResolution() {
-    const root = yield* temporaryRoot;
-    const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core', 'other'] }));
-    const parent = pathToFileURL(path.join(fixture.output, ENTRY)).href;
-    const requests = [
-      { parent, specifier: '@app/core' },
-      { parent, specifier: '@app/other' },
-      {
-        parent: pathToFileURL(path.join(fixture.output, 'node_modules', '@app', 'core', 'index.js')).href,
-        specifier: DEPENDENCY,
-      },
-      { parent, specifier: './missing.mjs' },
-      { parent, specifier: 'not-installed' },
-    ];
-    const resolver = yield* openPackagedDependencyResolver(fixture.output);
-    const batched = yield* resolver.resolve(requests);
-    const singles = yield* Effect.forEach(
-      requests,
-      (request) =>
-        Effect.gen(function* singleRequest() {
-          const single = yield* openPackagedDependencyResolver(fixture.output);
-          const [answer] = yield* single.resolve([request]);
-          yield* single.close;
-          return yield* Effect.succeed(answer);
-        }).pipe(Effect.scoped),
-      { concurrency: 1 },
-    );
-    expect(batched).toEqual(singles);
-    expect(batched[3]?.url).toBe(new URL('missing.mjs', parent).href);
-    expect(batched[4]?.code).toBe('ERR_MODULE_NOT_FOUND');
-    expect(yield* resolver.resolve(requests)).toEqual(batched);
-    expect(resolver.stats).toEqual({ batches: 1, cacheHits: requests.length, requests: requests.length });
-    yield* resolver.close;
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('batches a synthetic graph exactly like fresh single-request hosts and caches repeated wave edges', () =>
+    Effect.gen(function* batchesResolution() {
+      const root = yield* temporaryRoot;
+      const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core', 'other'] }));
+      const parent = pathToFileURL(path.join(fixture.output, ENTRY)).href;
+      const requests = [
+        { parent, specifier: '@app/core' },
+        { parent, specifier: '@app/other' },
+        {
+          parent: pathToFileURL(path.join(fixture.output, 'node_modules', '@app', 'core', 'index.js')).href,
+          specifier: DEPENDENCY,
+        },
+        { parent, specifier: './missing.mjs' },
+        { parent, specifier: 'not-installed' },
+      ];
+      const resolver = yield* openPackagedDependencyResolver(fixture.output);
+      const batched = yield* resolver.resolve(requests);
+      const singles = yield* Effect.forEach(
+        requests,
+        (request) =>
+          Effect.gen(function* singleRequest() {
+            const single = yield* openPackagedDependencyResolver(fixture.output);
+            const [answer] = yield* single.resolve([request]);
+            yield* single.close;
+            return yield* Effect.succeed(answer);
+          }).pipe(Effect.scoped),
+        { concurrency: 1 },
+      );
+      expect(batched).toEqual(singles);
+      expect(batched[3]?.url).toBe(new URL('missing.mjs', parent).href);
+      expect(batched[4]?.code).toBe('ERR_MODULE_NOT_FOUND');
+      expect(yield* resolver.resolve(requests)).toEqual(batched);
+      expect(resolver.stats).toEqual({ batches: 1, cacheHits: requests.length, requests: requests.length });
+      yield* resolver.close;
+      return yield* Effect.void;
+    }),
+  );
 
-it.effect(
-  'scans a converging wave once, verifies shared carried bytes once, and keeps copied bytes and manifests',
-  () =>
-    Effect.gen(function* convergingGraph() {
+  suite.effect(
+    'scans a converging wave once, verifies shared carried bytes once, and keeps copied bytes and manifests',
+    () =>
+      Effect.gen(function* convergingGraph() {
+        const root = yield* temporaryRoot;
+        const fixture = yield* Effect.promise(() =>
+          writeFixture(root, { apps: ['core', 'other'], entry: SHARED_ENTRY_SOURCE }),
+        );
+        const manifestPath = path.join(fixture.output, 'node_modules', DEPENDENCY, MANIFEST_FILE);
+        const readManifest = () =>
+          Effect.promise(() => readFile(manifestPath, ENCODING)).pipe(
+            Effect.map(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))),
+          );
+        const before = yield* readManifest();
+        const completion = yield* completePackagedNodeDependencies(fixture.unit);
+        expect(completion.metrics.scannedFiles).toBe(4);
+        expect(completion.metrics.verifiedFiles).toBe(1);
+        expect(completion.metrics.sourceResolutions).toBe(4);
+        expect(completion.metrics.manifestReads).toBe(7);
+        expect(completion.copied).toEqual([path.join(PACKAGED_DIRECTORY, 'node_modules', DEPENDENCY, 'index.js')]);
+        expect(yield* readManifest()).toStrictEqual(before);
+        expect(runEntry(fixture.output).status).toBe(0);
+        return yield* Effect.void;
+      }),
+  );
+
+  suite.effect('checks a second declaring owner even after its target and carried package have been verified', () =>
+    Effect.gen(function* conflictingDeclaringOwner() {
       const root = yield* temporaryRoot;
       const fixture = yield* Effect.promise(() =>
         writeFixture(root, { apps: ['core', 'other'], entry: SHARED_ENTRY_SOURCE }),
       );
-      const manifestPath = path.join(fixture.output, 'node_modules', DEPENDENCY, MANIFEST_FILE);
-      const readManifest = () =>
-        Effect.promise(() => readFile(manifestPath, ENCODING)).pipe(
-          Effect.map(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.JsonObject))),
-        );
-      const before = yield* readManifest();
-      const completion = yield* completePackagedNodeDependencies(fixture.unit);
-      expect(completion.metrics.scannedFiles).toBe(4);
-      expect(completion.metrics.verifiedFiles).toBe(1);
-      expect(completion.metrics.sourceResolutions).toBe(4);
-      expect(completion.metrics.manifestReads).toBe(7);
-      expect(completion.copied).toEqual([path.join(PACKAGED_DIRECTORY, 'node_modules', DEPENDENCY, 'index.js')]);
-      expect(yield* readManifest()).toStrictEqual(before);
-      expect(runEntry(fixture.output).status).toBe(0);
+      yield* Effect.promise(() =>
+        writeFiles(fixture.sourceInstall, [
+          [`@app/other/node_modules/${DEPENDENCY}/package.json`, dependencyManifest('1.0.0')],
+          [`@app/other/node_modules/${DEPENDENCY}/index.js`, DEPENDENCY_ESM],
+          [`@app/other/node_modules/${DEPENDENCY}/index.cjs`, DEPENDENCY_CJS],
+        ]),
+      );
+      const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
+      expect(error).toBeInstanceOf(PackagedNodeDependencyError);
       return yield* Effect.void;
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+    }),
+  );
 
-it.effect('checks a second declaring owner even after its target and carried package have been verified', () =>
-  Effect.gen(function* conflictingDeclaringOwner() {
-    const root = yield* temporaryRoot;
-    const fixture = yield* Effect.promise(() =>
-      writeFixture(root, { apps: ['core', 'other'], entry: SHARED_ENTRY_SOURCE }),
-    );
-    yield* Effect.promise(() =>
-      writeFiles(fixture.sourceInstall, [
-        [`@app/other/node_modules/${DEPENDENCY}/package.json`, dependencyManifest('1.0.0')],
-        [`@app/other/node_modules/${DEPENDENCY}/index.js`, DEPENDENCY_ESM],
-        [`@app/other/node_modules/${DEPENDENCY}/index.cjs`, DEPENDENCY_CJS],
-      ]),
-    );
-    const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect('checks every carried file beyond the first concurrency window for byte mismatches', () =>
+    Effect.gen(function* concurrentMismatch() {
+      const root = yield* temporaryRoot;
+      const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
+      const files: File[] = Array.from({ length: 24 }, (_, index) => [`carried-${index}.cjs`, DEPENDENCY_CJS]);
+      yield* Effect.promise(() => writeFiles(path.join(fixture.sourceInstall, DEPENDENCY), files));
+      yield* Effect.promise(() => writeFiles(path.join(fixture.output, 'node_modules', DEPENDENCY), files));
+      yield* Effect.promise(() =>
+        writeFile(path.join(fixture.output, 'node_modules', DEPENDENCY, 'carried-23.cjs'), 'different bytes\n'),
+      );
+      const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
+      expect(error).toBeInstanceOf(PackagedNodeDependencyError);
+      return yield* Effect.void;
+    }),
+  );
 
-it.effect('checks every carried file beyond the first concurrency window for byte mismatches', () =>
-  Effect.gen(function* concurrentMismatch() {
-    const root = yield* temporaryRoot;
-    const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
-    const files: File[] = Array.from({ length: 24 }, (_, index) => [`carried-${index}.cjs`, DEPENDENCY_CJS]);
-    yield* Effect.promise(() => writeFiles(path.join(fixture.sourceInstall, DEPENDENCY), files));
-    yield* Effect.promise(() => writeFiles(path.join(fixture.output, 'node_modules', DEPENDENCY), files));
-    yield* Effect.promise(() =>
-      writeFile(path.join(fixture.output, 'node_modules', DEPENDENCY, 'carried-23.cjs'), 'different bytes\n'),
-    );
-    const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect('still rejects a carried file absent from the declared install during concurrent verification', () =>
+    Effect.gen(function* absentCarriedFile() {
+      const root = yield* temporaryRoot;
+      const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
+      yield* Effect.promise(() => writeFiles(fixture.output, [['node_modules/dep-lib/absent.js', 'export {};\n']]));
+      const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
+      expect(error).toBeInstanceOf(PackagedNodeDependencyError);
+      return yield* Effect.void;
+    }),
+  );
 
-it.effect('still rejects a carried file absent from the declared install during concurrent verification', () =>
-  Effect.gen(function* absentCarriedFile() {
-    const root = yield* temporaryRoot;
-    const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
-    yield* Effect.promise(() => writeFiles(fixture.output, [['node_modules/dep-lib/absent.js', 'export {};\n']]));
-    const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.effect('still rejects a missing ESM target that the declared install cannot supply', () =>
-  Effect.gen(function* absentMissingTarget() {
-    const root = yield* temporaryRoot;
-    const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
-    yield* Effect.promise(() => rm(path.join(fixture.sourceInstall, DEPENDENCY, 'index.js')));
-    const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
-    expect(error).toBeInstanceOf(PackagedNodeDependencyError);
-    return yield* Effect.void;
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect('still rejects a missing ESM target that the declared install cannot supply', () =>
+    Effect.gen(function* absentMissingTarget() {
+      const root = yield* temporaryRoot;
+      const fixture = yield* Effect.promise(() => writeFixture(root, { apps: ['core'] }));
+      yield* Effect.promise(() => rm(path.join(fixture.sourceInstall, DEPENDENCY, 'index.js')));
+      const error = yield* Effect.flip(completePackagedNodeDependencies(fixture.unit));
+      expect(error).toBeInstanceOf(PackagedNodeDependencyError);
+      return yield* Effect.void;
+    }),
+  );
+});

@@ -127,6 +127,7 @@ afterEach(unmountAll);
 
 it.live('the category change is sent once, from Uložit only, never on Enter', () =>
   Effect.gen(function* categorySave() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(<CategoryDialog {...categoryProps} />);
     expect(saveButton().disabled).toBe(true);
@@ -148,11 +149,12 @@ it.live('the category change is sent once, from Uložit only, never on Enter', (
     yield* networkIdle;
     expect(sent()).toEqual([{ _tag: 'BulkUpdateProducts', ids, patch: { categoryId: category.id } }]);
     expect(openChanges).toEqual([false]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('the price change it opens with is sent by the first Uložit', () =>
   Effect.gen(function* priceSave() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(<PriceChangeDialog {...priceProps} />);
     expect(saveButton().disabled).toBe(false);
@@ -163,7 +165,7 @@ it.live('the price change it opens with is sent by the first Uložit', () =>
     yield* waitUntil(() => committed.length === 1);
     yield* networkIdle;
     expect(sent()).toEqual([{ _tag: 'BulkUpdateProducts', ids, patch: { priceChangePercent: 5 } }]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 type ManageCatalogFailure = ManageCatalogActionProblem;
@@ -177,6 +179,7 @@ const unloadAsks = (): boolean => {
 
 it.live('the price change becomes savable when rows are selected after the page mounted it', () =>
   Effect.gen(function* lateSelection() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     // The products page mounts the dialog before anything is selected.
     const { rerender } = yield* mount(<PriceChangeDialog {...priceProps} ids={[]} open={false} />);
@@ -187,11 +190,12 @@ it.live('the price change becomes savable when rows are selected after the page 
     yield* waitUntil(() => committed.length === 1);
     yield* networkIdle;
     expect(sent()).toEqual([{ _tag: 'BulkUpdateProducts', ids, patch: { priceChangePercent: 5 } }]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('the price change asks before leaving only for a percent the user typed in the open panel', () =>
   Effect.gen(function* untouchedPrice() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const { rerender } = yield* mount(<PriceChangeDialog {...priceProps} ids={[]} open={false} />);
     expect(unloadAsks()).toBe(false);
@@ -200,11 +204,12 @@ it.live('the price change asks before leaving only for a percent the user typed 
     expect(unloadAsks()).toBe(false);
     yield* typeInto('price-percent', '7');
     expect(unloadAsks()).toBe(true);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a refused variant bulk price edit does not commit or close', () =>
   Effect.gen(function* actionableBulkRefusal() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const refused: Extract<ManageCatalogFailure, { readonly _tag: 'ManageCatalogActionConflictProblem' }> = {
       _tag: 'ManageCatalogActionConflictProblem',
@@ -222,22 +227,24 @@ it.live('a refused variant bulk price edit does not commit or close', () =>
     expect(openChanges).toEqual([]);
     expect(committed).toEqual([]);
     return yield* Effect.void;
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('names the selected products priced by variants before anything is typed and keeps Uložit disabled', () =>
   Effect.gen(function* variantProductsNamed() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(<PriceChangeDialog {...priceProps} variantProducts={[{ id: productId, name: 'Šroub M8' }]} />);
     expect(document.body.textContent).toContain('Šroub M8');
     expect(saveButton().disabled).toBe(true);
     yield* networkIdle;
     expect(sent()).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a company without a storefront tree types the category label as before', () =>
   Effect.gen(function* labelCategory() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(<CategoryDialog {...dialogProps} hasTree={false} />);
     expect(document.querySelector('[id="bulk-category-input"]')).toBeNull();
@@ -246,11 +253,12 @@ it.live('a company without a storefront tree types the category label as before'
     yield* waitUntil(() => committed.length === 1);
     yield* networkIdle;
     expect(sent()).toEqual([{ _tag: 'BulkUpdateProducts', ids, patch: { category: 'Nářadí' } }]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a tree category deleted meanwhile cannot be committed', () =>
   Effect.gen(function* deletedCategory() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     const refused: Extract<ManageCatalogFailure, { readonly _tag: 'ManageCatalogActionConflictProblem' }> = {
       _tag: 'ManageCatalogActionConflictProblem',
@@ -270,5 +278,5 @@ it.live('a tree category deleted meanwhile cannot be committed', () =>
     yield* waitUntil(() => sent().length === 1);
     yield* networkIdle;
     expect(committed).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );

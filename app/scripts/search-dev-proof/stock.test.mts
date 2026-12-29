@@ -4,7 +4,7 @@ import { expect, it } from 'effect-rstest';
 
 import type { Exchange, JsonBody, JsonValue } from './http.mts';
 import type { GuestRead, GuestRoute } from './outcomes.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import { runStockChecks } from './stock.mts';
 
 /*
@@ -98,7 +98,7 @@ it.effect('passes a stated stock on both routes, the in-stock filter and a listi
       { limit: 24, locale, query },
     ]);
     expect(yield* recorder.needsOnDev).toEqual([]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails a stocked answer without the stock, a filter keeping an out-of-stock Product and unasked stock', () =>
@@ -116,7 +116,7 @@ it.effect('fails a stocked answer without the stock, a filter keeping an out-of-
     expect(checks[1]?.fields).toMatchObject({ found: true, route: 'full' });
     expect(checks[2]?.fields).toMatchObject({ complete: true, found: true, state: OUT_OF_STOCK });
     expect(checks[3]?.fields).toMatchObject({ carried: true, found: true });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('blocks on a stock outage and a route limit too small for stock, and still checks the plain listing', () =>
@@ -130,7 +130,7 @@ it.effect('blocks on a stock outage and a route limit too small for stock, and s
     expect(checks[1]).toMatchObject({ fields: { code: CONFIGURATION_UNAVAILABLE, route: 'full' }, httpStatus: 503 });
     expect(asked).toHaveLength(3);
     expect(yield* recorder.needsOnDev).toHaveLength(2);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('blocks the in-stock filter on a stock outage after the listing proved the stock', () =>
@@ -148,7 +148,7 @@ it.effect('blocks the in-stock filter on a stock outage after the listing proved
     expect(checks[2]).toMatchObject({ fields: { state: IN_STOCK }, httpStatus: 200 });
     expect(yield* recorder.needsOnDev).toEqual([checks[2]?.expected]);
     expect(asked).toHaveLength(4);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('blocks a stocked 503 on each route with that route and its stocked owner attempts', () =>
@@ -162,7 +162,7 @@ it.effect('blocks a stocked 503 on each route with that route and its stocked ow
     expect(checks[0]?.expected).toContain('search.list with 8 owner attempts');
     expect(checks[1]?.expected).toContain('search.full with 5 owner attempts');
     expect(yield* recorder.needsOnDev).toEqual([checks[0]?.expected, checks[1]?.expected]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('blocks a stock Availability could not prove and a Product whose roster names no Variant', () =>
@@ -180,7 +180,7 @@ it.effect('blocks a stock Availability could not prove and a Product whose roste
     expect(checks[1]?.fields).toMatchObject({ route: 'full', state: UNKNOWN, variants: 'none' });
     expect(checks[0]?.expected).not.toBe(checks[1]?.expected);
     expect(yield* recorder.needsOnDev).toHaveLength(2);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('blocks the stock checks without a served run Product and asks nothing', () =>
@@ -190,7 +190,7 @@ it.effect('blocks the stock checks without a served run Product and asks nothing
     const checks = yield* (yield* ProofRecorder).checks;
     expect(checks.map(({ verdict }) => verdict)).toEqual(['BLOCKED']);
     expect(asked).toEqual([]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 /** A target whose Variant the operator put a known amount on hand for. */
@@ -220,7 +220,7 @@ it.effect('passes the amount set on hand on both routes, the in-stock filter and
       { filters: { stock: { minimum: '8' } }, limit: 24, locale, query, stock: { marketId } },
     ]);
     expect(yield* recorder.needsOnDev).toEqual([]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('fails a stated amount other than the one set on hand, and a minimum above it that keeps the Product', () =>
@@ -239,7 +239,7 @@ it.effect('fails a stated amount other than the one set on hand, and a minimum a
     expect(checks.map(({ verdict }) => verdict)).toEqual(['FAIL', 'FAIL', 'PASS', 'PASS', 'FAIL', 'PASS']);
     expect(checks[0]?.expected).toBe(`IN_STOCK with 7 on hand for Variant ${variantId}`);
     expect(checks[0]?.fields).toMatchObject({ variants: `${variantId} IN_STOCK 12 ${unitId}` });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('passes nothing on hand as out of stock 0, dropped by the in-stock filter and by minimum 1', () =>
@@ -262,5 +262,5 @@ it.effect('passes nothing on hand as out of stock 0, dropped by the in-stock fil
       query,
       stock: { marketId },
     });
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );

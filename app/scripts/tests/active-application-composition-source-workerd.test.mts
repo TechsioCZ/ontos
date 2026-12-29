@@ -85,7 +85,7 @@ const workerProbe = (keys: Option.Option<Readonly<Record<string, string>>>, cont
 const readSnapshot = (worker: Miniflare) =>
   Effect.gen(function* readSnapshotEffect() {
     const response = yield* Effect.promise(() => worker.dispatchFetch('https://probe.invalid/'));
-    return Schema.decodeUnknownSync(ProbeResultSchema)(yield* Effect.promise(() => response.json()));
+    return yield* Schema.decodeUnknownEffect(ProbeResultSchema)(yield* Effect.promise(() => response.json()));
   });
 
 const readInWorker = (keys: Option.Option<Readonly<Record<string, string>>>) =>

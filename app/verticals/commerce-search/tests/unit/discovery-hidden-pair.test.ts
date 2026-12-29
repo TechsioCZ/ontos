@@ -154,7 +154,7 @@ const observe = Effect.fnUntraced(function* observe(hiddenTitle: string, options
       lexicon: [],
       options,
       protectedIdentityTerms: [],
-      scope: Schema.decodeUnknownSync(ConfigurationScopeSchema)({ languageTag, storefrontAppId, tenantId }),
+      scope: yield* Schema.decodeUnknownEffect(ConfigurationScopeSchema)({ languageTag, storefrontAppId, tenantId }),
     },
     { capability: { kind: 'not_installed' } },
   );

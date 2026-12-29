@@ -6,7 +6,7 @@ import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writ
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PgTable } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
-import { Effect, Match, Schema } from 'effect';
+import { Layer, Effect, Match, Schema } from 'effect';
 import { encode as encodeHex } from 'effect/encoding/Hex';
 import { describe, expect, it } from 'effect-rstest';
 
@@ -403,183 +403,188 @@ describe('exact source Product readiness adoption', () => {
     }),
   );
 
-  it.effect('reports fresh ordinary Variant confirmation and divisibility writes as changes', () =>
-    Effect.gen(function* freshDecisions() {
-      const draft = {
-        ...variant,
-        combinationAxisRevision: null,
-        combinationKey: null,
-        currentRevision: 1,
-        lifecycleState: 'WORK_IN_PROGRESS',
-      };
-      const variantFixture = yield* readyFixture(new Map([[productVariants, [draft]]]), true);
-      expect(
-        Match.value(yield* variantFixture.commands(false).confirm).pipe(
-          Match.tag('confirmed', ({ changed }) => changed),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-      expect(variantFixture.writes.length).toBeGreaterThan(0);
-
-      const unitFixture = yield* readyFixture(new Map([[variantUnitDivisibility, []]]), true);
-      expect(
-        Match.value(yield* unitFixture.commands(false).unit).pipe(
-          Match.tag('divisibility_set', ({ changed }) => changed),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-      expect(unitFixture.writes.length).toBeGreaterThan(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('adopts all six identical owner decisions and retains six independent recoverable Action receipts', () =>
-    Effect.gen(function* adoptsReadyProduct() {
-      const fixture = yield* readyFixture();
-      const commands = fixture.commands();
-      const governed = yield* commands.axes;
-      const confirmed = yield* commands.confirm.pipe(
-        Effect.flatMap((outcome) =>
-          Match.value(outcome).pipe(
-            Match.tag('confirmed', (value) => Effect.succeed(value)),
-            Match.orElse(() => Effect.die('Expected adopted Variant')),
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('reports fresh ordinary Variant confirmation and divisibility writes as changes', () =>
+      Effect.gen(function* freshDecisions() {
+        const draft = {
+          ...variant,
+          combinationAxisRevision: null,
+          combinationKey: null,
+          currentRevision: 1,
+          lifecycleState: 'WORK_IN_PROGRESS',
+        };
+        const variantFixture = yield* readyFixture(new Map([[productVariants, [draft]]]), true);
+        expect(
+          Match.value(yield* variantFixture.commands(false).confirm).pipe(
+            Match.tag('confirmed', ({ changed }) => changed),
+            Match.orElse(() => false),
           ),
-        ),
-      );
-      const localized = yield* commands.name.pipe(Effect.flatMap(localizedOutcome));
-      const activated = yield* commands.activate.pipe(
-        Effect.flatMap((outcome) =>
-          Match.value(outcome).pipe(
-            Match.tag('updated', (value) => Effect.succeed(value)),
-            Match.orElse(() => Effect.die('Expected adopted Product')),
-          ),
-        ),
-      );
-      const unit = yield* commands.unit.pipe(
-        Effect.flatMap((outcome) =>
-          Match.value(outcome).pipe(
-            Match.tag('divisibility_set', (value) => Effect.succeed(value)),
-            Match.orElse(() => Effect.die('Expected adopted Unit decision')),
-          ),
-        ),
-      );
-      const untyped = yield* commands.untyped;
-      expect(governed).toEqual({ axisRevision: 1, changed: false });
-      expect(confirmed.revision).toBe(2);
-      expect(confirmed).toMatchObject({ changed: false });
-      expect(localized).toEqual({ changed: false, revision: 1 });
-      expect(activated).toMatchObject({
-        changed: false,
-        product: { lifecycle: 'ACTIVE', revision: 2 },
-      });
-      expect(unit.targetDivisibility).toMatchObject({ divisible: false, revision: 1 });
-      expect(unit).toMatchObject({ changed: false });
-      expect(untyped).toEqual({ changed: false, decisionRevision: 1, decisionState: 'CONFIRMED', productRef });
-      yield* fixture.receipt(GovernVariantAxesResultSchema, { ...governed, productRef }, 'govern-variant-axes', 1);
-      yield* fixture.receipt(
-        ConfirmVariantCombinationResultSchema,
-        {
-          changed: confirmed.changed,
-          combinationAxisRevision: confirmed.combinationAxisRevision,
-          combinationKey: confirmed.combinationKey,
-          variant: confirmed.variant,
-          variantRevision: confirmed.revision,
-        },
-        'confirm-variant-combination',
-        2,
-      );
-      yield* fixture.receipt(
-        LocalizedFactsChangeResultSchema,
-        { changed: false, revision: localized.revision },
-        'set-product-localized-facts',
-        3,
-      );
-      yield* fixture.receipt(
-        UpdateProductResultSchema,
-        { changed: false, product: activated.product },
-        'update-product',
-        4,
-      );
-      yield* fixture.receipt(
-        SetProductUnitTargetDivisibilityResultSchema,
-        {
-          changed: unit.changed,
-          ruleRevision: unit.ruleRevision,
-          targetDivisibility: unit.targetDivisibility,
-          unit: unit.unit,
-        },
-        'set-product-unit-target-divisibility',
-        5,
-      );
-      yield* fixture.receipt(DecideProductTypeUnnecessaryResultSchema, untyped, 'decide-product-type-unnecessary', 6);
-      expect(fixture.snapshots).toHaveLength(6);
-      expect(new Set(fixture.snapshots.map((snapshot) => snapshot.actionInvocationId)).size).toBe(6);
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+        ).toBe(true);
+        expect(variantFixture.writes.length).toBeGreaterThan(0);
 
-  it.effect('rejects every readiness adoption when the source intent belongs to another Product', () =>
-    Effect.gen(function* rejectsForeignSourceProduct() {
-      const fixture = yield* readyFixture();
-      fixture.rows.set(catalogSourceCorrelations, [{ ...fixture.source.correlation, productId: otherId }]);
-      const commands = fixture.commands();
-      expect(yield* Effect.flip(commands.axes)).toMatchObject({ conflict: 'INVALID_INPUT' });
-      expect(
-        Match.value(yield* commands.confirm).pipe(
-          Match.tag('invalid_change', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-      expect(yield* commands.name).toEqual({ kind: 'INVALID' });
-      expect(
-        Match.value(yield* commands.activate).pipe(
-          Match.tag('revision_conflict', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-      expect(
-        Match.value(yield* commands.unit).pipe(
-          Match.tag('invalid', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-      expect(Schema.is(ProductTypeUntypedDecisionRejected)(yield* Effect.flip(commands.untyped))).toBe(true);
-      expect(fixture.snapshots).toEqual([]);
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+        const unitFixture = yield* readyFixture(new Map([[variantUnitDivisibility, []]]), true);
+        expect(
+          Match.value(yield* unitFixture.commands(false).unit).pipe(
+            Match.tag('divisibility_set', ({ changed }) => changed),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+        expect(unitFixture.writes.length).toBeGreaterThan(0);
+      }),
+    );
+  });
 
-  it.effect('keeps ordinary stale writes rejected without an exact source creation witness', () =>
-    Effect.gen(function* rejectsUnwitnessedAdoption() {
-      const fixture = yield* readyFixture();
-      const commands = fixture.commands(false);
-      expect(yield* Effect.flip(commands.axes)).toMatchObject({ conflict: 'REVISION' });
-      expect(
-        Match.value(yield* commands.confirm).pipe(
-          Match.tag('revision_conflict', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-      expect(yield* commands.name).toMatchObject({ kind: 'STALE' });
-      expect(
-        Match.value(yield* commands.activate).pipe(
-          Match.tag('revision_conflict', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-      expect(
-        Match.value(yield* commands.unit).pipe(
-          Match.tag('stale', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-      expect(Schema.is(ProductTypeUntypedDecisionRejected)(yield* Effect.flip(commands.untyped))).toBe(true);
-      expect(fixture.snapshots).toEqual([]);
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+  it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))((suite) => {
+    suite.effect(
+      'adopts all six identical owner decisions and retains six independent recoverable Action receipts',
+      () =>
+        Effect.gen(function* adoptsReadyProduct() {
+          const fixture = yield* readyFixture();
+          const commands = fixture.commands();
+          const governed = yield* commands.axes;
+          const confirmed = yield* commands.confirm.pipe(
+            Effect.flatMap((outcome) =>
+              Match.value(outcome).pipe(
+                Match.tag('confirmed', (value) => Effect.succeed(value)),
+                Match.orElse(() => Effect.die('Expected adopted Variant')),
+              ),
+            ),
+          );
+          const localized = yield* commands.name.pipe(Effect.flatMap(localizedOutcome));
+          const activated = yield* commands.activate.pipe(
+            Effect.flatMap((outcome) =>
+              Match.value(outcome).pipe(
+                Match.tag('updated', (value) => Effect.succeed(value)),
+                Match.orElse(() => Effect.die('Expected adopted Product')),
+              ),
+            ),
+          );
+          const unit = yield* commands.unit.pipe(
+            Effect.flatMap((outcome) =>
+              Match.value(outcome).pipe(
+                Match.tag('divisibility_set', (value) => Effect.succeed(value)),
+                Match.orElse(() => Effect.die('Expected adopted Unit decision')),
+              ),
+            ),
+          );
+          const untyped = yield* commands.untyped;
+          expect(governed).toEqual({ axisRevision: 1, changed: false });
+          expect(confirmed.revision).toBe(2);
+          expect(confirmed).toMatchObject({ changed: false });
+          expect(localized).toEqual({ changed: false, revision: 1 });
+          expect(activated).toMatchObject({
+            changed: false,
+            product: { lifecycle: 'ACTIVE', revision: 2 },
+          });
+          expect(unit.targetDivisibility).toMatchObject({ divisible: false, revision: 1 });
+          expect(unit).toMatchObject({ changed: false });
+          expect(untyped).toEqual({ changed: false, decisionRevision: 1, decisionState: 'CONFIRMED', productRef });
+          yield* fixture.receipt(GovernVariantAxesResultSchema, { ...governed, productRef }, 'govern-variant-axes', 1);
+          yield* fixture.receipt(
+            ConfirmVariantCombinationResultSchema,
+            {
+              changed: confirmed.changed,
+              combinationAxisRevision: confirmed.combinationAxisRevision,
+              combinationKey: confirmed.combinationKey,
+              variant: confirmed.variant,
+              variantRevision: confirmed.revision,
+            },
+            'confirm-variant-combination',
+            2,
+          );
+          yield* fixture.receipt(
+            LocalizedFactsChangeResultSchema,
+            { changed: false, revision: localized.revision },
+            'set-product-localized-facts',
+            3,
+          );
+          yield* fixture.receipt(
+            UpdateProductResultSchema,
+            { changed: false, product: activated.product },
+            'update-product',
+            4,
+          );
+          yield* fixture.receipt(
+            SetProductUnitTargetDivisibilityResultSchema,
+            {
+              changed: unit.changed,
+              ruleRevision: unit.ruleRevision,
+              targetDivisibility: unit.targetDivisibility,
+              unit: unit.unit,
+            },
+            'set-product-unit-target-divisibility',
+            5,
+          );
+          yield* fixture.receipt(
+            DecideProductTypeUnnecessaryResultSchema,
+            untyped,
+            'decide-product-type-unnecessary',
+            6,
+          );
+          expect(fixture.snapshots).toHaveLength(6);
+          expect(new Set(fixture.snapshots.map((snapshot) => snapshot.actionInvocationId)).size).toBe(6);
+        }),
+    );
+
+    suite.effect('rejects every readiness adoption when the source intent belongs to another Product', () =>
+      Effect.gen(function* rejectsForeignSourceProduct() {
+        const fixture = yield* readyFixture();
+        fixture.rows.set(catalogSourceCorrelations, [{ ...fixture.source.correlation, productId: otherId }]);
+        const commands = fixture.commands();
+        expect(yield* Effect.flip(commands.axes)).toMatchObject({ conflict: 'INVALID_INPUT' });
+        expect(
+          Match.value(yield* commands.confirm).pipe(
+            Match.tag('invalid_change', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+        expect(yield* commands.name).toEqual({ kind: 'INVALID' });
+        expect(
+          Match.value(yield* commands.activate).pipe(
+            Match.tag('revision_conflict', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+        expect(
+          Match.value(yield* commands.unit).pipe(
+            Match.tag('invalid', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+        expect(Schema.is(ProductTypeUntypedDecisionRejected)(yield* Effect.flip(commands.untyped))).toBe(true);
+        expect(fixture.snapshots).toEqual([]);
+      }),
+    );
+
+    suite.effect('keeps ordinary stale writes rejected without an exact source creation witness', () =>
+      Effect.gen(function* rejectsUnwitnessedAdoption() {
+        const fixture = yield* readyFixture();
+        const commands = fixture.commands(false);
+        expect(yield* Effect.flip(commands.axes)).toMatchObject({ conflict: 'REVISION' });
+        expect(
+          Match.value(yield* commands.confirm).pipe(
+            Match.tag('revision_conflict', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+        expect(yield* commands.name).toMatchObject({ kind: 'STALE' });
+        expect(
+          Match.value(yield* commands.activate).pipe(
+            Match.tag('revision_conflict', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+        expect(
+          Match.value(yield* commands.unit).pipe(
+            Match.tag('stale', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+        expect(Schema.is(ProductTypeUntypedDecisionRejected)(yield* Effect.flip(commands.untyped))).toBe(true);
+        expect(fixture.snapshots).toEqual([]);
+      }),
+    );
+  });
 
   it.effect('requires the exact source, principal, Product, Variant, mapping and creation fields', () =>
     Effect.gen(function* rejectsDifferentWitness() {
@@ -634,41 +639,43 @@ describe('exact source Product readiness adoption', () => {
     }),
   );
 
-  it.effect('does not overwrite different localized fields or a later localized revision', () =>
-    Effect.gen(function* rejectsDifferentFacts() {
-      for (const change of [
-        { name: 'Changed' },
-        { description: 'Added' },
-        { currentRevision: 2 },
-        { state: 'REMOVED' },
-      ]) {
-        const fixture = yield* readyFixture(new Map([[productLocalizedFacts, [{ ...facts, ...change }]]]));
-        expect(yield* fixture.commands().name).toMatchObject({ kind: 'STALE' });
-      }
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+  it.layer(UnrecordedStaffWritersLive)((suite) => {
+    suite.effect('does not overwrite different localized fields or a later localized revision', () =>
+      Effect.gen(function* rejectsDifferentFacts() {
+        for (const change of [
+          { name: 'Changed' },
+          { description: 'Added' },
+          { currentRevision: 2 },
+          { state: 'REMOVED' },
+        ]) {
+          const fixture = yield* readyFixture(new Map([[productLocalizedFacts, [{ ...facts, ...change }]]]));
+          expect(yield* fixture.commands().name).toMatchObject({ kind: 'STALE' });
+        }
+      }),
+    );
+  });
 
-  it.effect('does not turn a changed or DRAFT Product into ACTIVE through a stale source revision', () =>
-    Effect.gen(function* rejectsChangedProduct() {
-      for (const change of [
-        { name: 'Changed' },
-        { description: 'Added' },
-        { currentRevision: 3 },
-        { lifecycleState: 'DRAFT' },
-        { lifecycleState: 'RETIRED' },
-      ]) {
-        const fixture = yield* readyFixture(new Map([[products, [{ ...product, ...change }]]]));
-        expect(
-          Match.value(yield* fixture.commands().activate).pipe(
-            Match.tag('revision_conflict', () => true),
-            Match.orElse(() => false),
-          ),
-        ).toBe(true);
-      }
-    })
-      .pipe(Effect.provide(NodeCrypto.layer))
-      .pipe(Effect.provide(UnrecordedStaffWritersLive)),
-  );
+  it.layer(Layer.mergeAll(NodeCrypto.layer, UnrecordedStaffWritersLive))((suite) => {
+    suite.effect('does not turn a changed or DRAFT Product into ACTIVE through a stale source revision', () =>
+      Effect.gen(function* rejectsChangedProduct() {
+        for (const change of [
+          { name: 'Changed' },
+          { description: 'Added' },
+          { currentRevision: 3 },
+          { lifecycleState: 'DRAFT' },
+          { lifecycleState: 'RETIRED' },
+        ]) {
+          const fixture = yield* readyFixture(new Map([[products, [{ ...product, ...change }]]]));
+          expect(
+            Match.value(yield* fixture.commands().activate).pipe(
+              Match.tag('revision_conflict', () => true),
+              Match.orElse(() => false),
+            ),
+          ).toBe(true);
+        }
+      }),
+    );
+  });
 
   it.effect('keeps the exact Unit, divisibility and Current Product/Variant basis fences', () =>
     Effect.gen(function* rejectsDifferentUnit() {

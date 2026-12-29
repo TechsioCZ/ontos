@@ -1,7 +1,7 @@
 import { claimHostedModuleCredentials } from '../../../../packages/core-runtime/src/auth/hosted-module-credential-store.ts';
 import { GatewaySearchCursorKeysLive } from '@app/shared-contracts/gateway-context-server';
 import { CoreSearchStructuredCursorSchema, coreSearchStableJson } from '@app/core-runtime/search/structured/contracts';
-import { Context, DateTime, Effect, Option, Redacted, Result, Schema } from 'effect';
+import { Layer, Context, DateTime, Effect, Option, Redacted, Result, Schema } from 'effect';
 import { Base64Url } from 'effect/encoding';
 import { TestClock } from 'effect/testing';
 import { expect, it, rs } from 'effect-rstest';
@@ -15,7 +15,7 @@ import {
   CURSOR_KEY_DERIVATION_INFO,
   CursorKeyring,
   CursorKeyringUnavailable,
-  cursorKeyringLayer,
+  makeCursorKeyring,
   moduleCursorKeyring,
 } from '../../src/query/cursor-keyring.ts';
 import {
@@ -69,9 +69,12 @@ const cursorInput = {
 const credential = Redacted.make('synthetic-unit-module-credential-0123456789');
 const oldKey = { credential, id: 'key-1' };
 const newKey = { credential: Redacted.make('synthetic-rotated-unit-module-credential-0123456789'), id: 'key-2' };
-const keyring = cursorKeyringLayer({ activeKeyId: oldKey.id, credentials: [oldKey] });
-const rotated = cursorKeyringLayer({ activeKeyId: newKey.id, credentials: [newKey] });
-const retained = cursorKeyringLayer({ activeKeyId: newKey.id, credentials: [oldKey, newKey] });
+const withKeyring = Effect.provideServiceEffect(
+  CursorKeyring,
+  makeCursorKeyring({ activeKeyId: oldKey.id, credentials: [oldKey] }),
+);
+const rotated = makeCursorKeyring({ activeKeyId: newKey.id, credentials: [newKey] });
+const retained = makeCursorKeyring({ activeKeyId: newKey.id, credentials: [oldKey, newKey] });
 const seal = () => sealDiscoveryCursor({ binding, cursor: cursorInput });
 const expectTagOnlyFailure = <A, E extends object, R>(
   effect: Effect.Effect<A, E, R>,
@@ -106,7 +109,7 @@ it.effect('round trips the Core keyset with canonical object ordering and a fres
     expect(reorderedFilters.map(Object.keys).join(',') === filters.map(Object.keys).join(',')).toBe(false);
     const opened = yield* openDiscoveryCursor({ binding: sameMeaning, token: first });
     expect(coreSearchStableJson(opened) === coreSearchStableJson(cursor)).toBe(true);
-  }).pipe(Effect.provide(keyring)),
+  }).pipe(withKeyring),
 );
 
 it.effect('requires the authenticated compiled plan and rechecks expiry after filter lookup', () =>
@@ -119,7 +122,7 @@ it.effect('requires the authenticated compiled plan and rechecks expiry after fi
     expect(yield* open(requestDigest)).toEqual(cursorInput);
     yield* TestClock.adjust(MAX_DISCOVERY_CURSOR_AGE_MS);
     yield* expectTagOnlyFailure(open(requestDigest), Schema.is(RestartRequired));
-  }).pipe(Effect.provide(keyring)),
+  }).pipe(withKeyring),
 );
 
 it.effect('exposes only version, key id, nonce and ciphertext, never plaintext title, ref, query or hash', () =>
@@ -133,7 +136,7 @@ it.effect('exposes only version, key id, nonce and ciphertext, never plaintext t
     const decoded = new TextDecoder().decode(bytes);
     const sensitive = [query, cursorInput.key.rowId, cursorInput.fingerprint];
     expect(sensitive.some((value) => token.includes(value) || decoded.includes(value))).toBe(false);
-  }).pipe(Effect.provide(keyring)),
+  }).pipe(withKeyring),
 );
 
 const changes: readonly CursorBindingInput[] = [
@@ -158,7 +161,7 @@ it.effect('requires a restart for every material request, scope, lane and owner/
   Effect.gen(function* changedBindings() {
     const token = yield* seal();
     yield* Effect.forEach(changes, (changed) => expectRestart(token, changed), { concurrency: 1 });
-  }).pipe(Effect.provide(keyring)),
+  }).pipe(withKeyring),
 );
 
 const checkSubjectBinding = Effect.fn(function* checkSubjectBinding({
@@ -238,7 +241,7 @@ it.effect('binds every retail and B2B subject reference independently on the sam
       },
     ];
     yield* Effect.forEach(cases, checkSubjectBinding, { concurrency: 1 });
-  }).pipe(Effect.provide(keyring)),
+  }).pipe(withKeyring),
 );
 
 it.effect('rejects tampering, malformed encoding, truncation, version/key substitution and a foreign valid token', () =>
@@ -260,7 +263,7 @@ it.effect('rejects tampering, malformed encoding, truncation, version/key substi
     yield* Effect.forEach(tokens, (value) => expectRestart(value), { concurrency: 1 });
     const foreign = yield* sealDiscoveryCursor({ binding: changes[0] ?? binding, cursor: cursorInput });
     yield* expectRestart(foreign);
-  }).pipe(Effect.provide(keyring)),
+  }).pipe(withKeyring),
 );
 
 it.effect('expires exactly at the bounded lifetime and rejects a cursor issued in the future', () =>
@@ -273,7 +276,7 @@ it.effect('expires exactly at the bounded lifetime and rejects a cursor issued i
     const future = yield* seal();
     yield* TestClock.setTime(0);
     yield* expectRestart(future);
-  }).pipe(Effect.provide(keyring)),
+  }).pipe(withKeyring),
 );
 
 it.effect('caps expiry at the owner horizon and refuses to seal an already expired safe basis', () =>
@@ -287,16 +290,17 @@ it.effect('caps expiry at the owner horizon and refuses to seal an already expir
       sealDiscoveryCursor({ binding, cursor: cursorInput, validUntil }),
       Schema.is(CursorSealUnavailable),
     );
-  }).pipe(Effect.provide(keyring)),
+  }).pipe(withKeyring),
 );
 
 it.effect('binds continuation to the hosted Search credential through late delivery and rotation', () =>
   Effect.gen(function* hostedRotation() {
+    const hostServices = yield* Layer.build(Layer.merge(CommerceSearchCapabilitiesLive, GatewaySearchCursorKeysLive));
     const host = yield* claimHostedModuleCredentials(['commerce-search']);
     const handOver = (value: string) =>
       host.accept({ credentials: { 'commerce-search': Redacted.make(value) }, schemaVersion: 1 });
     const snapshot = Effect.fnUntraced(function* snapshot(installed: boolean) {
-      const context = yield* commerceSearchRequestContext;
+      const context = yield* commerceSearchRequestContext.pipe(Effect.provideContext(hostServices));
       const states = yield* Context.get(context, CommerceSearchCapabilities).read;
       expect(states['cursor.keyring'].kind).toBe(installed ? 'installed' : 'not_installed');
       const keys = Context.getOption(context, CursorKeyring);
@@ -329,10 +333,11 @@ it.effect('binds continuation to the hosted Search credential through late deliv
     expect(renewed).not.toBe(replacement);
     return renewed;
   }).pipe(
-    Effect.provide([CommerceSearchCapabilitiesLive, GatewaySearchCursorKeysLive]),
     Effect.flatMap((previous) =>
       Effect.gen(function* restartedHost() {
-        const separate = yield* moduleCursorKeyring.pipe(Effect.provide(GatewaySearchCursorKeysLive));
+        const separate = yield* moduleCursorKeyring.pipe(
+          Effect.provideContext(yield* Layer.build(GatewaySearchCursorKeysLive)),
+        );
         expect(yield* Effect.fromOption(separate)).not.toBe(previous);
       }),
     ),
@@ -342,17 +347,17 @@ it.effect('binds continuation to the hosted Search credential through late deliv
 it.effect('requires a restart on rotation even when the previous credential is configured', () =>
   Effect.gen(function* rotation() {
     const token = yield* seal();
-    yield* expectRestart(token).pipe(Effect.provide(rotated));
-    yield* expectRestart(token).pipe(Effect.provide(retained));
-    const next = yield* seal().pipe(Effect.provide(retained));
+    yield* expectRestart(token).pipe(Effect.provideServiceEffect(CursorKeyring, rotated));
+    yield* expectRestart(token).pipe(Effect.provideServiceEffect(CursorKeyring, retained));
+    const next = yield* seal().pipe(Effect.provideServiceEffect(CursorKeyring, retained));
     expect(next.startsWith('v1.key-2.')).toBe(true);
     yield* expectRestart(next);
-    yield* openDiscoveryCursor({ binding, token: next }).pipe(Effect.provide(retained));
-    const replaced = cursorKeyringLayer({ activeKeyId: oldKey.id, credentials: [{ ...newKey, id: oldKey.id }] });
-    yield* expectRestart(token).pipe(Effect.provide(replaced));
-    const alias = cursorKeyringLayer({ activeKeyId: 'alias', credentials: [{ ...oldKey, id: 'alias' }] });
-    yield* expectRestart(token.replace('.key-1.', '.alias.')).pipe(Effect.provide(alias));
-  }).pipe(Effect.provide(keyring)),
+    yield* openDiscoveryCursor({ binding, token: next }).pipe(Effect.provideServiceEffect(CursorKeyring, retained));
+    const replaced = makeCursorKeyring({ activeKeyId: oldKey.id, credentials: [{ ...newKey, id: oldKey.id }] });
+    yield* expectRestart(token).pipe(Effect.provideServiceEffect(CursorKeyring, replaced));
+    const alias = makeCursorKeyring({ activeKeyId: 'alias', credentials: [{ ...oldKey, id: 'alias' }] });
+    yield* expectRestart(token.replace('.key-1.', '.alias.')).pipe(Effect.provideServiceEffect(CursorKeyring, alias));
+  }).pipe(withKeyring),
 );
 
 it.effect('keeps derived keys non-extractable and never installs a missing, empty or ambiguous credential', () =>
@@ -373,14 +378,12 @@ it.effect('keeps derived keys non-extractable and never installs a missing, empt
       invalid,
       (configuration) =>
         Effect.gen(function* invalidConfiguration() {
-          const build: Effect.Effect<void, CursorKeyringUnavailable> = Effect.void.pipe(
-            Effect.provide(cursorKeyringLayer(configuration)),
-          );
+          const build: Effect.Effect<void, CursorKeyringUnavailable> = Effect.asVoid(makeCursorKeyring(configuration));
           yield* expectTagOnlyFailure(build, Schema.is(CursorKeyringUnavailable));
         }),
       { concurrency: 1 },
     );
-  }).pipe(Effect.provide(keyring)),
+  }).pipe(withKeyring),
 );
 
 it.effect('strictly decodes bindings and Core cursors without leaking submitted values in errors', () =>
@@ -404,7 +407,7 @@ it.effect('strictly decodes bindings and Core cursors without leaking submitted 
     expect(Result.isFailure(decoded)).toBe(true);
     const badCursor = { ...cursorInput, key: { rowId: 'bad\u0000ref' } };
     yield* expectTagOnlyFailure(sealDiscoveryCursor({ binding, cursor: badCursor }), Schema.is(CursorSealInvalid));
-  }).pipe(Effect.provide(keyring)),
+  }).pipe(withKeyring),
 );
 
 it.effect('rejects oversized envelopes on seal and open', () =>
@@ -435,7 +438,7 @@ it.effect('rejects oversized envelopes on seal and open', () =>
           sign.mockRestore();
         }),
     );
-  }).pipe(Effect.provide(keyring)),
+  }).pipe(withKeyring),
 );
 
 it.effect('returns a tag-only seal failure when WebCrypto cannot encrypt with the supplied key', () =>
@@ -446,5 +449,5 @@ it.effect('returns a tag-only seal failure when WebCrypto cannot encrypt with th
       Effect.provideService(CursorKeyring, { active: { ...active, encryption: active.binding } }),
     );
     yield* expectTagOnlyFailure(operation, Schema.is(CursorSealUnavailable));
-  }).pipe(Effect.provide(keyring)),
+  }).pipe(withKeyring),
 );

@@ -1,5 +1,4 @@
-// @effect-diagnostics strictEffectProvide:off -- Each reader builds its own source layer, as each owner bundle does; expires: 2026-12-31.
-import { ConfigProvider, Effect, Layer } from 'effect';
+import { ConfigProvider, Context, Effect, Layer } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
@@ -38,16 +37,18 @@ const makeSource = (current: () => Served) => {
 
 /** One owner bundle or Outbox loop: its own layer build, as each builds the source in its own runtime. */
 const readFrom = (fetch: typeof globalThis.fetch, environment: Readonly<Record<string, string>>) =>
-  ActiveApplicationCompositionSource.pipe(
-    Effect.flatMap((source) => source.load),
-    Effect.provide(
-      ActiveApplicationCompositionSourceLive.pipe(
-        // The source pins its transport from its own context, as main's node source does.
-        Layer.provideMerge(FetchHttpClient.layer),
-        Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
-        Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
-      ),
-    ),
+  Effect.scoped(
+    Effect.gen(function* readOwnerSnapshot() {
+      const services = yield* Layer.build(
+        ActiveApplicationCompositionSourceLive.pipe(
+          // The source pins its transport from its own context, as main's node source does.
+          Layer.provideMerge(FetchHttpClient.layer),
+          Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
+          Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+        ),
+      );
+      return yield* Context.get(services, ActiveApplicationCompositionSource).load;
+    }),
   );
 
 const environment = { ONTOS_ACTIVE_APPLICATION_COMPOSITION_URL: URL_UNDER_TEST };

@@ -160,7 +160,9 @@ export const makeNativeHumanSessionProvider = Effect.fn('NativeHumanSessions.mak
   SecureRandom.SecureRandom | FileSystem.FileSystem | Scope.Scope
 > {
   const runtime = yield* validateNativeHumanSessionConnections(options.connections);
-  yield* installAuth(options, migrationsDirectory).pipe(Effect.provide(Reactivity.layer));
+  yield* installAuth(options, migrationsDirectory).pipe(
+    Effect.provideService(Reactivity.Reactivity, yield* Reactivity.make),
+  );
   const crypto = yield* SecureRandom.SecureRandom;
   const secret = `${yield* crypto.uuidV4()}${yield* crypto.uuidV4()}`;
   const configuration = yield* parseAuthConfig({
@@ -175,21 +177,19 @@ export const makeNativeHumanSessionProvider = Effect.fn('NativeHumanSessions.mak
   const resolver = makePrincipalResolver(options.coreDatabase, {
     authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
   });
-  const base = Layer.mergeAll(
-    Layer.succeed(AuthConfig, configuration),
-    Layer.succeed(AuthDatabase, authDatabase),
-    Layer.succeed(CoreDatabase, options.coreDatabase),
-    Layer.succeed(DatabaseIdentityEnrollmentContext, options.enrollment),
-    Layer.succeed(PrincipalResolver, resolver),
+  const base = Context.make(AuthConfig, configuration).pipe(
+    Context.add(AuthDatabase, authDatabase),
+    Context.add(CoreDatabase, options.coreDatabase),
+    Context.add(DatabaseIdentityEnrollmentContext, options.enrollment),
+    Context.add(PrincipalResolver, resolver),
   );
   const authentication = yield* shellTestAuthentication({ allowFixtureSignUp: true }).pipe(
-    Effect.provide(base),
+    Effect.provideContext(base),
     Effect.mapError(unavailable),
   );
-  const access = Layer.mergeAll(
-    Layer.succeed(AccessDecisionGate, options.accessDecision),
-    Layer.succeed(ContextAccess, options.contextAccess),
-    Layer.succeed(LegalEntityContext, makeLegalEntityContext(options.coreDatabase)),
+  const access = Context.make(AccessDecisionGate, options.accessDecision).pipe(
+    Context.add(ContextAccess, options.contextAccess),
+    Context.add(LegalEntityContext, makeLegalEntityContext(options.coreDatabase)),
   );
   const create = Effect.fn('NativeHumanSessions.create')(function* createHuman(input: NativeHumanSessionInput) {
     const suffix = yield* crypto.uuidV4();
@@ -224,7 +224,7 @@ export const makeNativeHumanSessionProvider = Effect.fn('NativeHumanSessions.mak
     ) {
       const resolved = yield* authentication
         .resolveShellContext(headers())
-        .pipe(Effect.provide(access), Effect.mapError(unavailable));
+        .pipe(Effect.provideContext(access), Effect.mapError(unavailable));
       if (resolved.state !== 'authenticated') {
         return yield* unavailable();
       }
@@ -269,7 +269,7 @@ export const makeNativeHumanSessionProvider = Effect.fn('NativeHumanSessions.mak
     const authenticateTenant = Effect.fn('NativeHumanSessions.authenticateTenant')(function* authenticateTenantHuman() {
       const resolved = yield* authentication
         .resolveTenantContext(headers())
-        .pipe(Effect.provide(access), Effect.mapError(unavailable));
+        .pipe(Effect.provideContext(access), Effect.mapError(unavailable));
       if (resolved.state !== 'authenticated') {
         return yield* unavailable();
       }

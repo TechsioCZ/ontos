@@ -53,7 +53,7 @@ type JsonValue = boolean | number | string | null | readonly JsonValue[] | { rea
 
 const json = (value: JsonValue): string => `${JSON.stringify(value, null, 2)}\n`;
 
-const createFixture = (): Effect.Effect<string, unknown> =>
+const createFixture = () =>
   Effect.gen(function* mergedScenario9() {
     const root = yield* Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-resource-scaffold-')));
     yield* write(root, 'package.json', json({ name: 'fixture', private: true, type: 'module' }));
@@ -164,7 +164,7 @@ export declare const ShellSearchContributionSchema: Schema.Codec<unknown, unknow
     });
     yield* runScaffoldEffect('module-contract', [verticalFlag, verticalName, '--module', moduleId], {
       workspaceRoot: root,
-    }).pipe(Effect.provide(NodeServices.layer));
+    });
     return root;
   });
 
@@ -173,7 +173,7 @@ const withFixture = withCreatedFixture(createFixture());
 const scaffoldResource = Effect.fn(function* scenario7(root: string, resource = resourceName) {
   return yield* runScaffoldEffect(resourceCommand, [verticalFlag, verticalName, resourceFlag, resource], {
     workspaceRoot: root,
-  }).pipe(Effect.provide(NodeServices.layer));
+  });
 });
 
 /** Refusal must preserve the fixture byte-for-byte. */
@@ -188,362 +188,367 @@ const assertResourceScaffoldRefused = Effect.fn(function* assertResourceScaffold
   expect(yield* snapshotTree(root, ignored)).toEqual(before);
 });
 
-it.live(
-  'resource scaffold publishes a Core-owned UUID LegalEntityRef without a vertical manifest',
-  Effect.fn(function* coreResourceScenario() {
-    yield* withFixture(
-      Effect.fn(function* coreResourceFixture(root) {
-        yield* write(
-          root,
-          corePackagePath,
-          json({ exports: { '.': coreIndexEntry }, name: '@app/core-runtime', private: true, type: 'module' }),
-        );
-        const result = yield* runScaffoldEffect(
-          resourceCommand,
-          [verticalFlag, 'core', resourceFlag, coreResourceName],
-          {
-            workspaceRoot: root,
-          },
-        ).pipe(Effect.provide(NodeServices.layer));
-        expect(result.kind).toBe('generated');
-        const resourcePath = path.join(root, `packages/core-runtime/src/resources/${coreResourceName}.ts`);
-        const resource = yield* Effect.promise(() => readFile(resourcePath, 'utf-8'));
-        const packageSource = yield* Effect.promise(() => readFile(path.join(root, corePackagePath), 'utf-8'));
-        // The generator keeps reproducing the committed Core resource byte for byte.
-        const committed = yield* Effect.promise(() =>
-          readFile(path.join(appRoot, `packages/core-runtime/src/resources/${coreResourceName}.ts`), 'utf-8'),
-        );
-        expect(resource).toBe(committed);
-        expect(resource).toMatch(/@ontos-resource-owner core\.identity/u);
-        expect(resource).toMatch(/moduleId: Schema\.Literal\('core\.identity'\)/u);
-        expect(resource).toMatch(/resourceType: Schema\.Literal\('core\.identity\.legal-entity'\)/u);
-        expect(resource).toMatch(/const ResourceIdSchema = Schema\.String\.check\(Schema\.isUUID\(\)\)/u);
-        expect(resource).toMatch(/const TenantIdSchema = Schema\.String\.check\(Schema\.isUUID\(\)\)/u);
-        const modulePackage = yield* Schema.decodeUnknownEffect(packageJsonSchema)(JSON.parse(packageSource));
-        expect(modulePackage.exports['./resources/legal-entity']).toBe('./src/resources/legal-entity.ts');
-
-        const beforeUnsupported = yield* snapshotTree(root, ['node_modules']);
-        const unsupported = yield* runScaffoldEffect(resourceCommand, [verticalFlag, 'core', resourceFlag, 'other'], {
-          workspaceRoot: root,
-        }).pipe(Effect.provide(NodeServices.layer), Effect.sandbox, Effect.flip);
-        expect(String(Cause.squash(unsupported))).toMatch(/supports only legal-entity, media-asset/u);
-        expect(yield* snapshotTree(root, ['node_modules'])).toEqual(beforeUnsupported);
-
-        const beforeRerun = yield* snapshotTree(root, ['node_modules']);
-        const rerun = yield* runScaffoldEffect(
-          resourceCommand,
-          [verticalFlag, 'core', resourceFlag, coreResourceName],
-          {
-            workspaceRoot: root,
-          },
-        ).pipe(Effect.provide(NodeServices.layer), Effect.sandbox, Effect.flip);
-        expect(String(Cause.squash(rerun))).toMatch(/resource contract export .* already exists/u);
-        expect(yield* snapshotTree(root, ['node_modules'])).toEqual(beforeRerun);
-      }),
+const awaitInterruptedWrite = Effect.fn(function* scenario18() {
+  const root = yield* Effect.acquireRelease(
+    Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-scaffold-cancellation-'))),
+    (dir) => Effect.promise(() => rm(dir, { force: true, recursive: true })),
+  );
+  const smith = new CodeSmith({ namespace: 'ontos-scaffolding-test' });
+  const core = new GeneratorCore({
+    logger: smith.logger,
+    materialsManager: smith.materialsManager,
+    outputPath: root,
+  });
+  const started = Promise.withResolvers<null>();
+  const release = Promise.withResolvers<null>();
+  const events: string[] = [];
+  rs.spyOn(core.output, 'fs').mockImplementation(async () => {
+    started.resolve(null);
+    // Codesmith owns this Promise-returning output callback.
+    await release.promise;
+    await mkdir(root, { recursive: true });
+    await writeFile(path.join(root, 'generated.ts'), 'export {};');
+    events.push('write');
+  });
+  const recordCleanup = () => events.push('cleanup');
+  yield* Effect.gen(function* verifyWriteCleanupOrder() {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const worker = yield* Effect.forkChild(
+      Effect.scoped(
+        Effect.gen(function* writeScopedOutput() {
+          yield* Effect.addFinalizer(() =>
+            fileSystem
+              .remove(root, { force: true, recursive: true })
+              .pipe(Effect.orDie, Effect.andThen(Effect.sync(recordCleanup))),
+          );
+          yield* applyMutationPlanEffect(core, {
+            mutations: [
+              {
+                content: 'export {};',
+                kind: 'create',
+                path: path.join(root, 'generated.ts'),
+              },
+            ],
+            result: null,
+          });
+        }),
+      ),
     );
-  }),
-);
+    yield* Effect.promise(() => started.promise);
+    const interruption = yield* Effect.forkChild(Fiber.interrupt(worker));
+    yield* Effect.yieldNow;
+    expect(events).toEqual([]);
+    release.resolve(null);
+    yield* Fiber.join(interruption);
+    expect(events).toEqual(['write', 'cleanup']);
+    expect(yield* fileSystem.exists(root)).toBe(false);
+  });
+});
 
-it.live(
-  'resource scaffold publishes the Core-owned media-asset ref under core.media with the brand and type the owner fixes',
-  Effect.fn(function* coreMediaResourceScenario() {
-    yield* withFixture(
-      Effect.fn(function* coreMediaResourceFixture(root) {
-        // The real Core package carries conditional (object) exports in a hand-ordered list.
-        const existingExportEntries: readonly (readonly [string, JsonValue])[] = [
-          ['.', coreIndexEntry],
-          ['./zeta', { default: './src/zeta.node.ts', workerd: './src/zeta.workerd.ts' }],
-          ['./alpha', './src/alpha.ts'],
-        ];
-        const existingExports = Object.fromEntries(existingExportEntries);
-        yield* write(
-          root,
-          corePackagePath,
-          json({ exports: existingExports, name: '@app/core-runtime', private: true, type: 'module' }),
-        );
-        const result = yield* runScaffoldEffect(
-          resourceCommand,
-          [verticalFlag, 'core', resourceFlag, coreMediaResourceName],
-          { workspaceRoot: root },
-        ).pipe(Effect.provide(NodeServices.layer));
-        expect(result.kind).toBe('generated');
-        const resource = yield* Effect.promise(() =>
-          readFile(path.join(root, `packages/core-runtime/src/resources/${coreMediaResourceName}.ts`), 'utf-8'),
-        );
-        const packageSource = yield* Effect.promise(() => readFile(path.join(root, corePackagePath), 'utf-8'));
-        expect(resource).toMatch(/@ontos-resource-owner core\.media/u);
-        expect(resource).toMatch(/@ontos-resource-slug media-asset/u);
-        expect(resource).toMatch(/moduleId: Schema\.Literal\('core\.media'\)/u);
-        expect(resource).toMatch(/resourceType: Schema\.Literal\('core\.media\.asset'\)/u);
-        expect(resource).toMatch(/Schema\.brand\('MediaAssetId'\)/u);
-        expect(resource).not.toMatch(/LegalEntityId|core\.identity/u);
-        expect(resource).toMatch(/export const MediaAssetRefSchema = Schema\.Struct/u);
-        expect(resource).toMatch(/export const mediaAssetResourceDescriptor = \{/u);
-        expect(resource).toMatch(/key: 'core\.media\.asset'/u);
-        expect(resource).toMatch(/label: 'Media Asset'/u);
-        expect(resource).toMatch(/owningModuleId: 'core\.media'/u);
-        const publishedPackage = yield* Schema.decodeUnknownEffect(
-          Schema.Struct({ exports: Schema.Record(Schema.String, Schema.Unknown) }),
-        )(JSON.parse(packageSource));
-        expect(Object.entries(publishedPackage.exports)).toEqual([
-          ...existingExportEntries,
-          ['./resources/media-asset', './src/resources/media-asset.ts'],
-        ]);
-      }),
-    );
-  }),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'resource scaffold publishes a Core-owned UUID LegalEntityRef without a vertical manifest',
+    Effect.fn(function* coreResourceScenario() {
+      yield* withFixture(
+        Effect.fn(function* coreResourceFixture(root) {
+          yield* write(
+            root,
+            corePackagePath,
+            json({ exports: { '.': coreIndexEntry }, name: '@app/core-runtime', private: true, type: 'module' }),
+          );
+          const result = yield* runScaffoldEffect(
+            resourceCommand,
+            [verticalFlag, 'core', resourceFlag, coreResourceName],
+            {
+              workspaceRoot: root,
+            },
+          );
+          expect(result.kind).toBe('generated');
+          const resourcePath = path.join(root, `packages/core-runtime/src/resources/${coreResourceName}.ts`);
+          const resource = yield* Effect.promise(() => readFile(resourcePath, 'utf-8'));
+          const packageSource = yield* Effect.promise(() => readFile(path.join(root, corePackagePath), 'utf-8'));
+          // The generator keeps reproducing the committed Core resource byte for byte.
+          const committed = yield* Effect.promise(() =>
+            readFile(path.join(appRoot, `packages/core-runtime/src/resources/${coreResourceName}.ts`), 'utf-8'),
+          );
+          expect(resource).toBe(committed);
+          expect(resource).toMatch(/@ontos-resource-owner core\.identity/u);
+          expect(resource).toMatch(/moduleId: Schema\.Literal\('core\.identity'\)/u);
+          expect(resource).toMatch(/resourceType: Schema\.Literal\('core\.identity\.legal-entity'\)/u);
+          expect(resource).toMatch(/const ResourceIdSchema = Schema\.String\.check\(Schema\.isUUID\(\)\)/u);
+          expect(resource).toMatch(/const TenantIdSchema = Schema\.String\.check\(Schema\.isUUID\(\)\)/u);
+          const modulePackage = yield* Schema.decodeUnknownEffect(packageJsonSchema)(JSON.parse(packageSource));
+          expect(modulePackage.exports['./resources/legal-entity']).toBe('./src/resources/legal-entity.ts');
 
-it.live(
-  'resource scaffold publishes a typed ResourceRef and registers its descriptor',
-  Effect.fn(function* scenario9() {
-    yield* withFixture(
-      Effect.fn(function* scenario10(root) {
-        const result = yield* scaffoldResource(root);
-        expect(result.kind).toBe('generated');
+          const beforeUnsupported = yield* snapshotTree(root, ['node_modules']);
+          const unsupported = yield* runScaffoldEffect(resourceCommand, [verticalFlag, 'core', resourceFlag, 'other'], {
+            workspaceRoot: root,
+          }).pipe(Effect.sandbox, Effect.flip);
+          expect(String(Cause.squash(unsupported))).toMatch(/supports only legal-entity, media-asset/u);
+          expect(yield* snapshotTree(root, ['node_modules'])).toEqual(beforeUnsupported);
 
-        const resourcePath = path.join(root, 'verticals/property-registry/shared/resources/rental-unit.ts');
-        const [manifest, packageSource] = yield* Effect.all(
-          [
-            Effect.promise(() => readFile(path.join(root, verticalManifestPath), 'utf-8')),
-            Effect.promise(() => readFile(path.join(root, verticalPackagePath), 'utf-8')),
-          ],
-          { concurrency: 'unbounded' },
-        );
-        expect(manifest).toMatch(
-          /import \{ rentalUnitResourceDescriptor \} from '\.\/shared\/resources\/rental-unit\.ts';/u,
-        );
-        expect(manifest).toMatch(/resourceTypes: \[[\s\S]*rentalUnitResourceDescriptor,/u);
-        const modulePackage = yield* Schema.decodeUnknownEffect(packageJsonSchema)(JSON.parse(packageSource));
-        expect(modulePackage.exports['./resources/rental-unit']).toBe('./shared/resources/rental-unit.ts');
+          const beforeRerun = yield* snapshotTree(root, ['node_modules']);
+          const rerun = yield* runScaffoldEffect(
+            resourceCommand,
+            [verticalFlag, 'core', resourceFlag, coreResourceName],
+            {
+              workspaceRoot: root,
+            },
+          ).pipe(Effect.sandbox, Effect.flip);
+          expect(String(Cause.squash(rerun))).toMatch(/resource contract export .* already exists/u);
+          expect(yield* snapshotTree(root, ['node_modules'])).toEqual(beforeRerun);
+        }),
+      );
+    }),
+  );
 
-        const generatedModule = yield* Schema.decodeUnknownEffect(generatedResourceModuleSchema)(
-          yield* Effect.promise(() => import(`${pathToFileURL(resourcePath).href}?test=${randomUUID()}`)),
-        );
-        const rentalUnitRefSchema = Schema.make<Schema.Codec<unknown, unknown>>(
-          generatedModule.RentalUnitRefSchema.ast,
-        );
-        const reference = yield* Schema.decodeUnknownEffect(rentalUnitRefSchema)({
-          moduleId,
-          resourceId: 'unit-42',
-          resourceType,
-          tenantId,
-        });
-        expect(reference).toEqual({
-          moduleId,
-          resourceId: 'unit-42',
-          resourceType,
-          tenantId,
-        });
-        expect(generatedModule.rentalUnitResourceDescriptor.key).toBe(resourceType);
-        const valid = { moduleId, resourceId: 'unit-42', resourceType, tenantId };
-        const decode = Schema.decodeUnknownEffect(rentalUnitRefSchema);
-        yield* decode({ ...valid, resourceId: 'a'.repeat(300) });
-        for (const invalid of [
-          { resourceId: '' },
-          { resourceId: 'a'.repeat(301) },
-          { tenantId: 'not-a-uuid' },
-          { moduleId: 'inventory.core' },
-          { resourceType: 'property.registry.building' },
-        ]) {
-          yield* decode({ ...valid, ...invalid }).pipe(Effect.flip);
-        }
+  suite.effect(
+    'resource scaffold publishes the Core-owned media-asset ref under core.media with the brand and type the owner fixes',
+    Effect.fn(function* coreMediaResourceScenario() {
+      yield* withFixture(
+        Effect.fn(function* coreMediaResourceFixture(root) {
+          // The real Core package carries conditional (object) exports in a hand-ordered list.
+          const existingExportEntries: readonly (readonly [string, JsonValue])[] = [
+            ['.', coreIndexEntry],
+            ['./zeta', { default: './src/zeta.node.ts', workerd: './src/zeta.workerd.ts' }],
+            ['./alpha', './src/alpha.ts'],
+          ];
+          const existingExports = Object.fromEntries(existingExportEntries);
+          yield* write(
+            root,
+            corePackagePath,
+            json({ exports: existingExports, name: '@app/core-runtime', private: true, type: 'module' }),
+          );
+          const result = yield* runScaffoldEffect(
+            resourceCommand,
+            [verticalFlag, 'core', resourceFlag, coreMediaResourceName],
+            { workspaceRoot: root },
+          );
+          expect(result.kind).toBe('generated');
+          const resource = yield* Effect.promise(() =>
+            readFile(path.join(root, `packages/core-runtime/src/resources/${coreMediaResourceName}.ts`), 'utf-8'),
+          );
+          const packageSource = yield* Effect.promise(() => readFile(path.join(root, corePackagePath), 'utf-8'));
+          expect(resource).toMatch(/@ontos-resource-owner core\.media/u);
+          expect(resource).toMatch(/@ontos-resource-slug media-asset/u);
+          expect(resource).toMatch(/moduleId: Schema\.Literal\('core\.media'\)/u);
+          expect(resource).toMatch(/resourceType: Schema\.Literal\('core\.media\.asset'\)/u);
+          expect(resource).toMatch(/Schema\.brand\('MediaAssetId'\)/u);
+          expect(resource).not.toMatch(/LegalEntityId|core\.identity/u);
+          expect(resource).toMatch(/export const MediaAssetRefSchema = Schema\.Struct/u);
+          expect(resource).toMatch(/export const mediaAssetResourceDescriptor = \{/u);
+          expect(resource).toMatch(/key: 'core\.media\.asset'/u);
+          expect(resource).toMatch(/label: 'Media Asset'/u);
+          expect(resource).toMatch(/owningModuleId: 'core\.media'/u);
+          const publishedPackage = yield* Schema.decodeUnknownEffect(
+            Schema.Struct({ exports: Schema.Record(Schema.String, Schema.Unknown) }),
+          )(JSON.parse(packageSource));
+          expect(Object.entries(publishedPackage.exports)).toEqual([
+            ...existingExportEntries,
+            ['./resources/media-asset', './src/resources/media-asset.ts'],
+          ]);
+        }),
+      );
+    }),
+  );
 
-        yield* write(
-          root,
-          'resource-consumer.ts',
-          `import type { OntosResourceType } from '@app/core-runtime';
+  suite.effect(
+    'resource scaffold publishes a typed ResourceRef and registers its descriptor',
+    Effect.fn(function* scenario9() {
+      yield* withFixture(
+        Effect.fn(function* scenario10(root) {
+          const result = yield* scaffoldResource(root);
+          expect(result.kind).toBe('generated');
+
+          const resourcePath = path.join(root, 'verticals/property-registry/shared/resources/rental-unit.ts');
+          const [manifest, packageSource] = yield* Effect.all(
+            [
+              Effect.promise(() => readFile(path.join(root, verticalManifestPath), 'utf-8')),
+              Effect.promise(() => readFile(path.join(root, verticalPackagePath), 'utf-8')),
+            ],
+            { concurrency: 'unbounded' },
+          );
+          expect(manifest).toMatch(
+            /import \{ rentalUnitResourceDescriptor \} from '\.\/shared\/resources\/rental-unit\.ts';/u,
+          );
+          expect(manifest).toMatch(/resourceTypes: \[[\s\S]*rentalUnitResourceDescriptor,/u);
+          const modulePackage = yield* Schema.decodeUnknownEffect(packageJsonSchema)(JSON.parse(packageSource));
+          expect(modulePackage.exports['./resources/rental-unit']).toBe('./shared/resources/rental-unit.ts');
+
+          const generatedModule = yield* Schema.decodeUnknownEffect(generatedResourceModuleSchema)(
+            yield* Effect.promise(() => import(`${pathToFileURL(resourcePath).href}?test=${randomUUID()}`)),
+          );
+          const valid = { moduleId, resourceId: 'unit-42', resourceType, tenantId };
+          const rentalUnitRefSchema = Schema.make<Schema.Codec<typeof valid, unknown>>(
+            generatedModule.RentalUnitRefSchema.ast,
+          );
+          const reference = yield* Schema.decodeUnknownEffect(rentalUnitRefSchema)({
+            moduleId,
+            resourceId: 'unit-42',
+            resourceType,
+            tenantId,
+          });
+          expect(reference).toEqual({
+            moduleId,
+            resourceId: 'unit-42',
+            resourceType,
+            tenantId,
+          });
+          expect(generatedModule.rentalUnitResourceDescriptor.key).toBe(resourceType);
+          const decode = Schema.decodeUnknownEffect(rentalUnitRefSchema);
+          yield* decode({ ...valid, resourceId: 'a'.repeat(300) });
+          for (const invalid of [
+            { resourceId: '' },
+            { resourceId: 'a'.repeat(301) },
+            { tenantId: 'not-a-uuid' },
+            { moduleId: 'inventory.core' },
+            { resourceType: 'property.registry.building' },
+          ]) {
+            yield* decode({ ...valid, ...invalid }).pipe(Effect.flip);
+          }
+
+          yield* write(
+            root,
+            'resource-consumer.ts',
+            `import type { OntosResourceType } from '@app/core-runtime';
 import { rentalUnitResourceDescriptor, RentalUnitRefSchema, type RentalUnitRef } from './verticals/property-registry/shared/resources/rental-unit.ts';
 export const descriptor: OntosResourceType = rentalUnitResourceDescriptor;
 export const reference = (value: typeof RentalUnitRefSchema.Type): RentalUnitRef => value;
 `,
-        );
-        const fixtureTsconfig = path.join(root, 'tsconfig.generated.json');
-        yield* write(
-          root,
-          'tsconfig.generated.json',
-          json({
-            compilerOptions: {
-              allowImportingTsExtensions: true,
-              module: 'preserve',
-              moduleResolution: 'Bundler',
-              noEmit: true,
-              paths: {
-                '@app/core-runtime': ['./types/core-runtime.d.ts'],
+          );
+          const fixtureTsconfig = path.join(root, 'tsconfig.generated.json');
+          yield* write(
+            root,
+            'tsconfig.generated.json',
+            json({
+              compilerOptions: {
+                allowImportingTsExtensions: true,
+                module: 'preserve',
+                moduleResolution: 'Bundler',
+                noEmit: true,
+                paths: {
+                  '@app/core-runtime': ['./types/core-runtime.d.ts'],
+                },
+                skipLibCheck: true,
+                strict: true,
+                target: 'ESNext',
               },
-              skipLibCheck: true,
-              strict: true,
-              target: 'ESNext',
+              include: ['resource-consumer.ts', verticalManifestPath],
+            }),
+          );
+          const compilation = spawnSync(effectCompilerPath, ['tsrs@7.1.0', '-p', fixtureTsconfig], {
+            cwd: root,
+            encoding: 'utf-8',
+          });
+          expect(compilation.status, `${compilation.stdout}${compilation.stderr}`).toBe(0);
+        }),
+      );
+    }),
+  );
+
+  suite.effect(
+    'resource scaffold rejects traversal and reruns without partial writes',
+    Effect.fn(function* scenario11() {
+      yield* withFixture(
+        Effect.fn(function* scenario12(root) {
+          const beforeTraversal = yield* snapshotTree(root, ['node_modules']);
+          const failureCause1 = yield* Effect.flip(Effect.sandbox(scaffoldResource(root, '../unsafe')));
+          expect(String(Cause.squash(failureCause1))).toMatch(/lower-kebab-case/u);
+          expect(yield* snapshotTree(root, ['node_modules'])).toEqual(beforeTraversal);
+
+          yield* scaffoldResource(root);
+          yield* assertResourceScaffoldRefused(root, /refusing to overwrite existing business file/u);
+        }),
+      );
+    }),
+  );
+
+  suite.effect(
+    'resource scaffold leaves no artifact when generated owner slots or exports are invalid',
+    Effect.fn(function* scenario13() {
+      yield* withFixture(
+        Effect.fn(function* scenario14(root) {
+          const manifestPath = path.join(root, verticalManifestPath);
+          const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
+          yield* Effect.promise(() =>
+            writeFile(
+              manifestPath,
+              manifest.replace('// <generated-module-manifest-resources>', '// invalid-resource-slot'),
+              'utf-8',
+            ),
+          );
+          yield* assertResourceScaffoldRefused(root, /generated owner file/u);
+        }),
+      );
+
+      yield* withFixture(
+        Effect.fn(function* scenario15(root) {
+          const packagePath = path.join(root, verticalPackagePath);
+          const packageValue = yield* Schema.decodeUnknownEffect(packageJsonSchema)(
+            JSON.parse(yield* Effect.promise(() => readFile(packagePath, 'utf-8'))),
+          );
+          const packageWithExportCollision = {
+            ...packageValue,
+            exports: {
+              ...packageValue.exports,
+              './resources/rental-unit': './someone-elses-contract.ts',
             },
-            include: ['resource-consumer.ts', verticalManifestPath],
-          }),
-        );
-        const compilation = spawnSync(effectCompilerPath, ['tsrs@7.1.0', '-p', fixtureTsconfig], {
-          cwd: root,
-          encoding: 'utf-8',
-        });
-        expect(compilation.status, `${compilation.stdout}${compilation.stderr}`).toBe(0);
-      }),
-    );
-  }),
-);
+          };
+          yield* Effect.promise(() => writeFile(packagePath, json(packageWithExportCollision), 'utf-8'));
+          yield* assertResourceScaffoldRefused(root, /resource contract export .* already exists/u);
+        }),
+      );
+    }),
+  );
 
-it.live(
-  'resource scaffold rejects traversal and reruns without partial writes',
-  Effect.fn(function* scenario11() {
-    yield* withFixture(
-      Effect.fn(function* scenario12(root) {
-        const beforeTraversal = yield* snapshotTree(root, ['node_modules']);
-        const failureCause1 = yield* Effect.flip(Effect.sandbox(scaffoldResource(root, '../unsafe')));
-        expect(String(Cause.squash(failureCause1))).toMatch(/lower-kebab-case/u);
-        expect(yield* snapshotTree(root, ['node_modules'])).toEqual(beforeTraversal);
-
-        yield* scaffoldResource(root);
-        yield* assertResourceScaffoldRefused(root, /refusing to overwrite existing business file/u);
-      }),
-    );
-  }),
-);
-
-it.live(
-  'resource scaffold leaves no artifact when generated owner slots or exports are invalid',
-  Effect.fn(function* scenario13() {
-    yield* withFixture(
-      Effect.fn(function* scenario14(root) {
-        const manifestPath = path.join(root, verticalManifestPath);
-        const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
-        yield* Effect.promise(() =>
-          writeFile(
-            manifestPath,
-            manifest.replace('// <generated-module-manifest-resources>', '// invalid-resource-slot'),
-            'utf-8',
-          ),
-        );
-        yield* assertResourceScaffoldRefused(root, /generated owner file/u);
-      }),
-    );
-
-    yield* withFixture(
-      Effect.fn(function* scenario15(root) {
-        const packagePath = path.join(root, verticalPackagePath);
-        const packageValue = yield* Schema.decodeUnknownEffect(packageJsonSchema)(
-          JSON.parse(yield* Effect.promise(() => readFile(packagePath, 'utf-8'))),
-        );
-        const packageWithExportCollision = {
-          ...packageValue,
-          exports: {
-            ...packageValue.exports,
-            './resources/rental-unit': './someone-elses-contract.ts',
-          },
-        };
-        yield* Effect.promise(() => writeFile(packagePath, json(packageWithExportCollision), 'utf-8'));
-        yield* assertResourceScaffoldRefused(root, /resource contract export .* already exists/u);
-      }),
-    );
-  }),
-);
-
-it.live(
-  'resource scaffold rejects a manifest without the governed resource slot',
-  Effect.fn(function* mergedScenario12() {
-    yield* withFixture(
-      Effect.fn(function* mergedScenario11(root) {
-        const manifestPath = path.join(root, verticalManifestPath);
-        const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
-        yield* Effect.promise(() =>
-          writeFile(
-            manifestPath,
-            manifest.replace(
-              `    resourceTypes: [
+  suite.effect(
+    'resource scaffold rejects a manifest without the governed resource slot',
+    Effect.fn(function* mergedScenario12() {
+      yield* withFixture(
+        Effect.fn(function* mergedScenario11(root) {
+          const manifestPath = path.join(root, verticalManifestPath);
+          const manifest = yield* Effect.promise(() => readFile(manifestPath, 'utf-8'));
+          yield* Effect.promise(() =>
+            writeFile(
+              manifestPath,
+              manifest.replace(
+                `    resourceTypes: [
       // <generated-module-manifest-resources>
       // </generated-module-manifest-resources>
     ],`,
-              '    resourceTypes: [],',
+                '    resourceTypes: [],',
+              ),
+              'utf-8',
             ),
-            'utf-8',
-          ),
-        );
+          );
 
-        yield* assertResourceScaffoldRefused(root, /slot/u, []);
-      }),
-    );
-  }),
-);
-
-it.live(
-  'waits for an interrupted Codesmith write before removing its scoped output',
-  Effect.fn(function* scenario18() {
-    const root = yield* Effect.acquireRelease(
-      Effect.promise(() => mkdtemp(path.join(tmpdir(), 'ontos-scaffold-cancellation-'))),
-      (dir) => Effect.promise(() => rm(dir, { force: true, recursive: true })),
-    );
-    const smith = new CodeSmith({ namespace: 'ontos-scaffolding-test' });
-    const core = new GeneratorCore({
-      logger: smith.logger,
-      materialsManager: smith.materialsManager,
-      outputPath: root,
-    });
-    const started = Promise.withResolvers<null>();
-    const release = Promise.withResolvers<null>();
-    const events: string[] = [];
-    rs.spyOn(core.output, 'fs').mockImplementation(async () => {
-      started.resolve(null);
-      // Codesmith owns this Promise-returning output callback.
-      await release.promise;
-      await mkdir(root, { recursive: true });
-      await writeFile(path.join(root, 'generated.ts'), 'export {};');
-      events.push('write');
-    });
-    const recordCleanup = () => events.push('cleanup');
-    yield* Effect.gen(function* verifyWriteCleanupOrder() {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const worker = yield* Effect.forkChild(
-        Effect.scoped(
-          Effect.gen(function* writeScopedOutput() {
-            yield* Effect.addFinalizer(() =>
-              fileSystem
-                .remove(root, { force: true, recursive: true })
-                .pipe(Effect.orDie, Effect.andThen(Effect.sync(recordCleanup))),
-            );
-            yield* applyMutationPlanEffect(core, {
-              mutations: [
-                {
-                  content: 'export {};',
-                  kind: 'create',
-                  path: path.join(root, 'generated.ts'),
-                },
-              ],
-              result: null,
-            });
-          }),
-        ),
+          yield* assertResourceScaffoldRefused(root, /slot/u, []);
+        }),
       );
-      yield* Effect.promise(() => started.promise);
-      const interruption = yield* Effect.forkChild(Fiber.interrupt(worker));
-      yield* Effect.yieldNow;
-      expect(events).toEqual([]);
-      release.resolve(null);
-      yield* Fiber.join(interruption);
-      expect(events).toEqual(['write', 'cleanup']);
-      expect(yield* fileSystem.exists(root)).toBe(false);
-    }).pipe(Effect.provide(NodeServices.layer));
-  }),
-);
+    }),
+  );
 
-it.live(
-  'reports synchronous malformed-owner validation through the typed command channel',
-  Effect.fn(function* scenario19() {
-    yield* withFixture(
-      Effect.fn(function* scenario20(root) {
-        yield* Effect.promise(() => writeFile(path.join(root, verticalPackagePath), '[]'));
-        const before = yield* snapshotTree(root, ['node_modules']);
-        const failure = yield* runScaffoldEffect('resource', [verticalFlag, verticalName, '--resource', resourceName], {
-          workspaceRoot: root,
-        }).pipe(Effect.flip, Effect.provide(NodeServices.layer));
-        expect(Schema.is(ScaffoldingError)(failure)).toBe(true);
-        expect(failure.message).toMatch(/JSON object/u);
-        expect(yield* snapshotTree(root, ['node_modules'])).toEqual(before);
-      }),
-    );
-  }),
-);
+  suite.effect('waits for an interrupted Codesmith write before removing its scoped output', awaitInterruptedWrite);
+
+  suite.effect(
+    'reports synchronous malformed-owner validation through the typed command channel',
+    Effect.fn(function* scenario19() {
+      yield* withFixture(
+        Effect.fn(function* scenario20(root) {
+          yield* Effect.promise(() => writeFile(path.join(root, verticalPackagePath), '[]'));
+          const before = yield* snapshotTree(root, ['node_modules']);
+          const failure = yield* runScaffoldEffect(
+            'resource',
+            [verticalFlag, verticalName, '--resource', resourceName],
+            {
+              workspaceRoot: root,
+            },
+          ).pipe(Effect.flip);
+          expect(Schema.is(ScaffoldingError)(failure)).toBe(true);
+          expect(failure.message).toMatch(/JSON object/u);
+          expect(yield* snapshotTree(root, ['node_modules'])).toEqual(before);
+        }),
+      );
+    }),
+  );
+});

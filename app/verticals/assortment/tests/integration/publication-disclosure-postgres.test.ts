@@ -197,7 +197,7 @@ it.live('signals a rule written or started since the position it gave', () =>
       yield* fixture.bind({ effect: 'DENY', effectiveFrom: startsAt, selector: { productId } });
       const second = yield* changes(first.position);
       expect(second.changed).toBe(true);
-      expect(second.position.validUntil).toEqual(Schema.decodeSync(Schema.DateTimeUtcFromString)(startsAt));
+      expect(second.position.validUntil).toEqual(yield* Schema.decodeEffect(Schema.DateTimeUtcFromString)(startsAt));
       expect(yield* productsOf(fixture, [productId])).toEqual(['DISCLOSED']);
       expect((yield* changes(second.position)).changed).toBe(false);
     }),

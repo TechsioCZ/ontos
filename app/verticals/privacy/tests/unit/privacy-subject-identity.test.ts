@@ -93,7 +93,7 @@ it.layer(NodeCrypto.layer)('Privacy Subject exact Party identity admission', (su
         actionPermission: 'allowed',
         ownerRegistration: privacyRegistration,
       });
-      const payload = Schema.decodeSync(CreatePrivacySubjectPayloadSchema)({
+      const payload = yield* Schema.decodeEffect(CreatePrivacySubjectPayloadSchema)({
         subject,
         subjectRef: { ...privacySubjectRefForParty(partyRef), resourceId: '44444444-4444-4444-8444-444444444444' },
       });
@@ -101,7 +101,7 @@ it.layer(NodeCrypto.layer)('Privacy Subject exact Party identity admission', (su
         .runAction({
           audience: 'privacy',
           payload,
-          principal: Schema.decodeSync(TrustedPrincipalContextSchema)({
+          principal: yield* Schema.decodeEffect(TrustedPrincipalContextSchema)({
             authBindingId: '77777777-7777-4777-8777-777777777777',
             authContextRef: 'api-key:subject-identity-unit',
             authMethod: 'api_key',

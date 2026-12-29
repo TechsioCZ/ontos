@@ -72,34 +72,36 @@ const makeOwner = (
   },
 });
 
-it.effect('accepts a governed positive decision for the exact opening-stock fixture and buyer context', () =>
-  Effect.gen(function* positive() {
-    const proof = yield* readLocalCommerceAvailability(makeOwner(input.contextRef, 'OWNER_VERIFIED_CURRENT'), input);
-    expect(proof).toEqual({ evaluatedAt: at, outcome: 'AVAILABLE', sku: 'LOCAL-JASAN-400' });
-  }).pipe(Effect.provide(FetchHttpClient.layer)),
-);
+it.layer(FetchHttpClient.layer)((suite) => {
+  suite.effect('accepts a governed positive decision for the exact opening-stock fixture and buyer context', () =>
+    Effect.gen(function* positive() {
+      const proof = yield* readLocalCommerceAvailability(makeOwner(input.contextRef, 'OWNER_VERIFIED_CURRENT'), input);
+      expect(proof).toEqual({ evaluatedAt: at, outcome: 'AVAILABLE', sku: 'LOCAL-JASAN-400' });
+    }),
+  );
 
-it.effect('rejects a wrong buyer context, an indeterminate decision, or an unpublished route', () =>
-  Effect.gen(function* rejected() {
-    const wrong = yield* Effect.exit(
-      readLocalCommerceAvailability(makeOwner('different-buyer', 'OWNER_VERIFIED_CURRENT'), input),
-    );
-    expect(Exit.isFailure(wrong)).toBe(true);
-    const uncertain = yield* Effect.exit(
-      readLocalCommerceAvailability(makeOwner(input.contextRef, 'INDETERMINATE'), input),
-    );
-    expect(Exit.isFailure(uncertain)).toBe(true);
-    const missing = yield* Effect.flip(
-      readLocalCommerceAvailability(
-        {
-          call: () =>
-            Effect.fail(
-              new DemoSeedError({ reason: '/availability-api/reads/current-availability: HTTP 404 not found' }),
-            ),
-        },
-        input,
-      ),
-    );
-    expect(Schema.is(DemoSeedError)(missing) && missing.reason.includes('#874')).toBe(true);
-  }).pipe(Effect.provide(FetchHttpClient.layer)),
-);
+  suite.effect('rejects a wrong buyer context, an indeterminate decision, or an unpublished route', () =>
+    Effect.gen(function* rejected() {
+      const wrong = yield* Effect.exit(
+        readLocalCommerceAvailability(makeOwner('different-buyer', 'OWNER_VERIFIED_CURRENT'), input),
+      );
+      expect(Exit.isFailure(wrong)).toBe(true);
+      const uncertain = yield* Effect.exit(
+        readLocalCommerceAvailability(makeOwner(input.contextRef, 'INDETERMINATE'), input),
+      );
+      expect(Exit.isFailure(uncertain)).toBe(true);
+      const missing = yield* Effect.flip(
+        readLocalCommerceAvailability(
+          {
+            call: () =>
+              Effect.fail(
+                new DemoSeedError({ reason: '/availability-api/reads/current-availability: HTTP 404 not found' }),
+              ),
+          },
+          input,
+        ),
+      );
+      expect(Schema.is(DemoSeedError)(missing) && missing.reason.includes('#874')).toBe(true);
+    }),
+  );
+});

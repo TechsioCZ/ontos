@@ -3,7 +3,7 @@ import { accountLifecycle } from '../../src/search/account-lifecycle.ts';
 import { StorefrontDeployment } from '@app/storefront-foundation/host/deployment';
 import { withNewD24Page } from '@app/storefront-foundation/d24';
 import { fakeNetwork, json, referenceApiRules } from '@app/storefront-foundation/testing';
-import { ConfigProvider, Effect, Option } from 'effect';
+import { Context, Layer, ConfigProvider, Effect, Option } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { answerAccount } from '../../src/bff/search-account.ts';
 import { refreshAccount } from '../../src/search/account-request.ts';
@@ -59,19 +59,17 @@ const run = (
     ...referenceApiRules,
   ]);
   return Effect.gen(function* execute() {
-    const { profile } = yield* StorefrontDeployment;
-    const response = yield* answerAccount(profile, req);
+    const services = yield* Layer.build(world.layer);
+    const { profile } = Context.get(services, StorefrontDeployment);
+    const response = yield* answerAccount(profile, req).pipe(withNewD24Page(3), Effect.provideContext(services));
     return { response, seen: world.network.seen };
   }).pipe(
-    withNewD24Page(3),
-    Effect.provide(world.layer),
-    Effect.provide(
-      ConfigProvider.layer(
-        ConfigProvider.fromEnvRecord({
-          ONTOS_STOREFRONT_PORTAL_AUTH_URL: portal,
-          ONTOS_STOREFRONT_PORTAL_ORIGIN: trusted,
-        }),
-      ),
+    Effect.provideService(
+      ConfigProvider.ConfigProvider,
+      ConfigProvider.fromEnvRecord({
+        ONTOS_STOREFRONT_PORTAL_AUTH_URL: portal,
+        ONTOS_STOREFRONT_PORTAL_ORIGIN: trusted,
+      }),
     ),
   );
 };
@@ -164,7 +162,7 @@ it.effect(
           ],
         ]);
         const result = yield* refreshAccount(origin, constVoid, { action: 'logout' }).pipe(
-          Effect.provide(network.layer),
+          Effect.provideContext(yield* Layer.build(network.layer)),
         );
         expect(network.seen.map(({ body }) => body)).toEqual(['action=logout', 'action=state']);
         expect(result.failed).toBe(true);
@@ -189,7 +187,7 @@ it.effect('a forbidden company is a denial, not an empty listing or a successful
         ],
       ]);
       const result = yield* refreshAccount(origin, constVoid, { action: 'company', company: profileId }).pipe(
-        Effect.provide(network.layer),
+        Effect.provideContext(yield* Layer.build(network.layer)),
       );
       expect(result.denied).toBe(status === 403);
       expect(result.failed).toBe(status !== 204);
@@ -272,7 +270,7 @@ it.effect('expiry and revocation invalidate before retry, even if the retry fail
       ]);
       const result = yield* refreshAccount(origin, () => {
         events.push(`lost after ${network.seen.length}`);
-      }).pipe(Effect.provide(network.layer));
+      }).pipe(Effect.provideContext(yield* Layer.build(network.layer)));
       expect(events).toEqual(['lost after 1']);
       expect(network.seen).toHaveLength(2);
       expect(result.account).toBeNull();

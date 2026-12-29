@@ -375,9 +375,9 @@ describe('Catalog document Current bound to Core Media', () => {
   it.effect('makes no owner call for a foreign tenant, an empty set or an absent target', () =>
     Effect.gen(function* noCall() {
       const foreign = harness({ core: allAvailable, snapshots: [{ assignments: [A], revision: 1 }] });
-      const foreignTarget = Schema.decodeUnknownSync(CatalogDocumentCurrentRequestSchema)({
+      const foreignTarget = (yield* Schema.decodeUnknownEffect(CatalogDocumentCurrentRequestSchema)({
         target: { ...productRef, tenantId: '99999999-9999-4999-8999-999999999999' },
-      }).target;
+      })).target;
       const failure = yield* Effect.flip(foreign.run(foreignTarget));
       expect(Predicate.isTagged(failure, 'ReadHandlerNotFound')).toBe(true);
       expect(foreign.steps()).toEqual([]);

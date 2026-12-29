@@ -82,18 +82,16 @@ const fakeBackend = (calls: Recorded[], proposals: unknown[] = []): McpBackend =
     }),
   ),
   submitProposals: (request) =>
-    Effect.sync(() => {
+    Effect.suspend(() => {
       proposals.push(request);
-      return Schema.decodeUnknownSync(AgentProposalSubmitResponseSchema)({
+      return Schema.decodeUnknownEffect(AgentProposalSubmitResponseSchema)({
         batchId: 'batch-1',
         proposalIds: ['p-1'],
         replayed: false,
         reviewPath: '/cs/sprava/ke-schvaleni',
-      });
+      }).pipe(Effect.orDie);
     }),
 });
-
-const shellDigest = Effect.service(Digest.Digest).pipe(Effect.provide(ShellCryptoLive));
 
 const endpoint = Effect.fn('mcpEndpointTest.endpoint')(function* endpoint(options: {
   readonly backend: McpBackend;
@@ -104,7 +102,7 @@ const endpoint = Effect.fn('mcpEndpointTest.endpoint')(function* endpoint(option
   readonly description: ReturnType<typeof connectionDescription>;
   readonly token?: string;
 }) {
-  const digest = yield* shellDigest;
+  const digest = yield* Digest.Digest;
   return serveMcp({
     authenticate: (token) => {
       if (token === (options.token ?? 'good')) {
@@ -185,8 +183,8 @@ describe('root routes', () => {
   );
 });
 
-describe('Protected Resource Metadata and challenges', () => {
-  it.effect('names the Shell resource and its authorization server', () =>
+it.layer(ShellCryptoLive)('Protected Resource Metadata and challenges', (suite) => {
+  suite.effect('names the Shell resource and its authorization server', () =>
     Effect.gen(function* protectedResourceMetadata() {
       const response = yield* serveMcpMetadata({ config: Effect.succeed(CONFIG) })(
         new Request('http://localhost:3020/.well-known/oauth-protected-resource/mcp'),
@@ -201,7 +199,7 @@ describe('Protected Resource Metadata and challenges', () => {
     }),
   );
 
-  it.effect('answers a request without a token with 401 and resource_metadata', () =>
+  suite.effect('answers a request without a token with 401 and resource_metadata', () =>
     Effect.gen(function* missingTokenChallenge() {
       const handler = yield* endpoint({ backend: fakeBackend([]), description: connectionDescription() });
       const response = yield* handler(toolsListRequest());
@@ -212,7 +210,7 @@ describe('Protected Resource Metadata and challenges', () => {
     }),
   );
 
-  it.effect('answers a revoked or foreign token with 401 invalid_token, and an unreachable store with 503', () =>
+  suite.effect('answers a revoked or foreign token with 401 invalid_token, and an unreachable store with 503', () =>
     Effect.gen(function* invalidTokenChallenge() {
       const handler = yield* endpoint({ backend: fakeBackend([]), description: connectionDescription() });
       const post = (token: string) => handler(toolsListRequest(token));
@@ -225,10 +223,10 @@ describe('Protected Resource Metadata and challenges', () => {
   );
 });
 
-describe('current stateless Streamable HTTP revision', () => {
-  it.effect('rechecks authentication after the lazy SDK has been loaded', () =>
+it.layer(ShellCryptoLive)('current stateless Streamable HTTP revision', (suite) => {
+  suite.effect('rechecks authentication after the lazy SDK has been loaded', () =>
     Effect.gen(function* rechecksMcpAuthentication() {
-      const digest = yield* shellDigest;
+      const digest = yield* Digest.Digest;
       let active = true;
       let authenticationCalls = 0;
       const tools = Effect.sync(() => ({
@@ -267,7 +265,7 @@ describe('current stateless Streamable HTTP revision', () => {
     }),
   );
 
-  it.effect('serves a self-contained tools/list request without an initialize handshake or session', () =>
+  suite.effect('serves a self-contained tools/list request without an initialize handshake or session', () =>
     Effect.gen(function* statelessToolsList() {
       const handler = yield* endpoint({ backend: fakeBackend([]), description: connectionDescription() });
       const response = yield* handler(toolsListRequest('good'));
@@ -284,7 +282,7 @@ describe('current stateless Streamable HTTP revision', () => {
     }),
   );
 
-  it.effect('rejects a 2025-11-25 initialize with 400 and names the supported revision', () =>
+  suite.effect('rejects a 2025-11-25 initialize with 400 and names the supported revision', () =>
     Effect.gen(function* unsupportedProtocolRevision() {
       const handler = yield* endpoint({ backend: fakeBackend([]), description: connectionDescription() });
       const response = yield* handler(
@@ -341,8 +339,8 @@ const modernRequest = (
   });
 };
 
-describe('describing the connection only for a request that needs its tools', () => {
-  it.effect('answers discovery and every protocol error without describing the connection', () =>
+it.layer(ShellCryptoLive)('describing the connection only for a request that needs its tools', (suite) => {
+  suite.effect('answers discovery and every protocol error without describing the connection', () =>
     Effect.gen(function* discoveryWithoutDescription() {
       const described = { count: 0 };
       const handler = yield* endpoint({ backend: fakeBackend([]), described, description: connectionDescription() });
@@ -391,10 +389,10 @@ describe('describing the connection only for a request that needs its tools', ()
     }),
   );
 
-  it.effect('answers tools/list with 401 or 503 when the connection can no longer be described', () =>
+  suite.effect('answers tools/list with 401 or 503 when the connection can no longer be described', () =>
     Effect.gen(function* refusedDescription() {
       const entries: unknown[] = [];
-      const captured = Logger.layer([
+      const captured = new Set([
         Logger.make((options) => {
           entries.push(Logger.formatStructured.log(options));
         }),
@@ -403,7 +401,7 @@ describe('describing the connection only for a request that needs its tools', ()
         backend: fakeBackend([]),
         describes: 'invalid',
         description: connectionDescription(),
-      }))(modernRequest('tools/list')).pipe(Effect.provide(captured));
+      }))(modernRequest('tools/list')).pipe(Effect.provideService(Logger.CurrentLoggers, captured));
       expect(revoked.status).toBe(401);
       expect(revoked.headers.get('www-authenticate')).toContain('error="invalid_token"');
       const calls: Recorded[] = [];
@@ -411,7 +409,9 @@ describe('describing the connection only for a request that needs its tools', ()
         backend: fakeBackend(calls),
         describes: 'unavailable',
         description: connectionDescription(),
-      }))(modernRequest('tools/call', { tool: 'fixture_notes__read_records' })).pipe(Effect.provide(captured));
+      }))(modernRequest('tools/call', { tool: 'fixture_notes__read_records' })).pipe(
+        Effect.provideService(Logger.CurrentLoggers, captured),
+      );
       expect(down.status).toBe(503);
       expect(calls).toEqual([]);
       // An expected refusal is logged with the HTTP status actually returned and its own reason, never as an error.
@@ -436,8 +436,8 @@ describe('describing the connection only for a request that needs its tools', ()
   );
 });
 
-describe('a request whose Mcp-Method header names another method than its body', () => {
-  it.effect('is refused with 400 before any description or tool runs', () =>
+it.layer(ShellCryptoLive)('a request whose Mcp-Method header names another method than its body', (suite) => {
+  suite.effect('is refused with 400 before any description or tool runs', () =>
     Effect.gen(function* mismatchedMethodHeader() {
       const described = { count: 0 };
       const calls: Recorded[] = [];
@@ -454,8 +454,8 @@ describe('a request whose Mcp-Method header names another method than its body',
   );
 });
 
-describe('a vertical present only in the test composition', () => {
-  it.effect('contributes typed tools that appear in tools/list and execute against its own BFF', () =>
+it.layer(ShellCryptoLive)('a vertical present only in the test composition', (suite) => {
+  suite.effect('contributes typed tools that appear in tools/list and execute against its own BFF', () =>
     Effect.gen(function* typedVerticalTools() {
       const calls: Recorded[] = [];
       const handler = yield* endpoint({ backend: fakeBackend(calls), description: connectionDescription() });
@@ -493,7 +493,7 @@ describe('a vertical present only in the test composition', () => {
     }),
   );
 
-  it.effect('returns identical owner receipts without navigation attachments on first writes and replays', () =>
+  suite.effect('returns identical owner receipts without navigation attachments on first writes and replays', () =>
     Effect.gen(function* mutationReceiptsAreNotFiles() {
       const calls: Recorded[] = [];
       const ownerResult = { revision: 8, task: { id: 'fixture-created-record', state: 'NEW' } };
@@ -544,7 +544,7 @@ describe('a vertical present only in the test composition', () => {
     }),
   );
 
-  it.effect('refuses invalid arguments with a tool error before calling the module', () =>
+  suite.effect('refuses invalid arguments with a tool error before calling the module', () =>
     Effect.gen(function* invalidToolArguments() {
       const calls: Recorded[] = [];
       const handler = yield* endpoint({ backend: fakeBackend(calls), description: connectionDescription() });
@@ -561,12 +561,12 @@ describe('a vertical present only in the test composition', () => {
   );
 });
 
-describe('direct write preflight', () => {
+it.layer(ShellCryptoLive)('direct write preflight', (suite) => {
   const toolHandler = Effect.fn('mcpEndpointTest.toolHandler')(function* toolHandler(
     backend: McpBackend,
     name = 'ontos_execute',
   ) {
-    const digest = yield* shellDigest;
+    const digest = yield* Digest.Digest;
     const tool = buildConnectionTools({
       backend,
       catalog: fixtureCatalog(),
@@ -579,7 +579,7 @@ describe('direct write preflight', () => {
       tool === undefined ? Effect.die(new Error(`Missing fixture tool ${name}`)) : tool.handler(args);
   });
 
-  it.effect('uses one governed snapshot for live rights and the initial revision', () =>
+  suite.effect('uses one governed snapshot for live rights and the initial revision', () =>
     Effect.gen(function* singlePreflightSnapshot() {
       const calls: Recorded[] = [];
       const base = fakeBackend(calls);
@@ -613,7 +613,7 @@ describe('direct write preflight', () => {
     }),
   );
 
-  it.effect('does not execute with an unavailable live-rights read, even with a supplied revision', () =>
+  suite.effect('does not execute with an unavailable live-rights read, even with a supplied revision', () =>
     Effect.gen(function* unavailablePreflight() {
       const calls: Recorded[] = [];
       const base = fakeBackend(calls);
@@ -641,7 +641,7 @@ describe('direct write preflight', () => {
     }),
   );
 
-  it.effect('returns a revision conflict without retrying; only an explicit new caller intent can write again', () =>
+  suite.effect('returns a revision conflict without retrying; only an explicit new caller intent can write again', () =>
     Effect.gen(function* revisionConflictSnapshot() {
       const calls: Recorded[] = [];
       let reads = 0;
@@ -706,7 +706,7 @@ describe('direct write preflight', () => {
     }),
   );
 
-  it.effect('does not reuse a previous request’s live authorization snapshot', () =>
+  suite.effect('does not reuse a previous request’s live authorization snapshot', () =>
     Effect.gen(function* requestScopedSnapshot() {
       const calls: Recorded[] = [];
       const base = fakeBackend(calls);
@@ -739,8 +739,8 @@ describe('direct write preflight', () => {
   );
 });
 
-describe('effective rights: grant, live rights and write policy', () => {
-  it.effect('a read-only connection gets no write tools', () =>
+it.layer(ShellCryptoLive)('effective rights: grant, live rights and write policy', (suite) => {
+  suite.effect('a read-only connection gets no write tools', () =>
     Effect.gen(function* readOnlyTools() {
       const handler = yield* endpoint({
         backend: fakeBackend([]),
@@ -755,7 +755,7 @@ describe('effective rights: grant, live rights and write policy', () => {
     }),
   );
 
-  it.effect('a module outside the grant contributes nothing', () =>
+  suite.effect('a module outside the grant contributes nothing', () =>
     Effect.gen(function* excludedModuleTools() {
       const handler = yield* endpoint({
         backend: fakeBackend([]),
@@ -768,7 +768,7 @@ describe('effective rights: grant, live rights and write policy', () => {
     }),
   );
 
-  it.effect('an agent acting directly does not get proposal-only commands', () =>
+  suite.effect('an agent acting directly does not get proposal-only commands', () =>
     Effect.gen(function* directAgentTools() {
       const handler = yield* endpoint({
         backend: fakeBackend([]),
@@ -784,7 +784,7 @@ describe('effective rights: grant, live rights and write policy', () => {
     }),
   );
 
-  it.effect('approval mode writes go to the platform approval queue and change nothing', () =>
+  suite.effect('approval mode writes go to the platform approval queue and change nothing', () =>
     Effect.gen(function* approvalQueueWrite() {
       const calls: Recorded[] = [];
       const proposals: unknown[] = [];

@@ -242,62 +242,64 @@ it.effect('orders modules and descriptors canonically regardless of scan order',
       { file: ZETA_ACTION_FILE, source: alpha },
     ]);
     expect(sortAccessCatalogModules(forward).map((module) => module.moduleId)).toEqual([freshOwner, retainedOwner]);
-    const decode = Schema.decodeUnknownSync(Schema.fromJsonString(AccessCatalogArtifactSchema));
-    expect(decode(yield* renderAccessCatalogArtifact(forward, []))).toEqual(
-      decode(yield* renderAccessCatalogArtifact(reversed, [])),
+    const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(AccessCatalogArtifactSchema));
+    expect(yield* decode(yield* renderAccessCatalogArtifact(forward, []))).toEqual(
+      yield* decode(yield* renderAccessCatalogArtifact(reversed, [])),
     );
   }),
 );
 
-it.effect('retains both pricing source authority capabilities from their actual declarations', () =>
-  Effect.gen(function* retainedPricingDeclarations() {
-    const root = fileURLToPath(new URL('../..', import.meta.url));
-    const fs = yield* FileSystem.FileSystem;
-    const files = [
-      'verticals/pricing/src/actions/grant-external-price-source-authority.action.ts',
-      'verticals/pricing/src/actions/manage-external-price-source-policy.action.ts',
-    ];
-    const sources = yield* Effect.all(
-      files.map((file) => fs.readFileString(path.join(root, file)).pipe(Effect.map((source) => ({ file, source })))),
-    );
-    const [expected] = sortAccessCatalogModules(yield* modulesOf(sources));
-    expect(expected?.descriptors).toHaveLength(2);
-    const artifact = yield* readAccessCatalogArtifact(root);
-    const pricing = artifact.find(({ moduleId }) => moduleId === 'commerce.pricing');
-    const keys = new Set(expected?.descriptors.map(({ accessDeclaration }) => accessDeclaration.key));
-    expect(pricing?.descriptors.filter(({ accessDeclaration }) => keys.has(accessDeclaration.key))).toStrictEqual(
-      expected?.descriptors,
-    );
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+const writesReadsChecksCase = Effect.gen(function* writesReadsChecks() {
+  yield* withTempRoot((root) =>
+    Effect.gen(function* writeReadCheck() {
+      yield* writeAccessCatalogArtifact(root);
+      // The committed document round-trips through the descriptor schema.
+      expect(yield* readAccessCatalogArtifact(root)).toStrictEqual([]);
+      const document = yield* readAccessCatalogArtifactDocument(root);
+      expect(document.declaredWorkloadKeys).toEqual([]);
+      expect(document.schemaVersion).toBe(2);
+      yield* checkAccessCatalogArtifact(root);
+      // A stale document (any different content) fails the drift check.
+      yield* Effect.promise(() =>
+        writeFile(
+          path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH),
+          `${JSON.stringify({ modules: [], schemaVersion: 1 })}\n`,
+        ),
+      );
+      const stale = yield* Effect.flip(checkAccessCatalogArtifact(root));
+      expect(Predicate.isTagged(stale, 'AccessCatalogArtifactError') && stale.code).toBe('artifact_stale');
+      // A missing document is unreadable, not silently empty.
+      yield* Effect.promise(() => rm(path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH)));
+      expect((yield* Effect.flip(readAccessCatalogArtifact(root))).code).toBe('artifact_unreadable');
+    }),
+  );
+});
 
-it.effect('writes, reads, and drift-checks the artifact', () =>
-  Effect.gen(function* writesReadsChecks() {
-    yield* withTempRoot((root) =>
-      Effect.gen(function* writeReadCheck() {
-        yield* writeAccessCatalogArtifact(root);
-        // The committed document round-trips through the descriptor schema.
-        expect(yield* readAccessCatalogArtifact(root)).toStrictEqual([]);
-        const document = yield* readAccessCatalogArtifactDocument(root);
-        expect(document.declaredWorkloadKeys).toEqual([]);
-        expect(document.schemaVersion).toBe(2);
-        yield* checkAccessCatalogArtifact(root);
-        // A stale document (any different content) fails the drift check.
-        yield* Effect.promise(() =>
-          writeFile(
-            path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH),
-            `${JSON.stringify({ modules: [], schemaVersion: 1 })}\n`,
-          ),
-        );
-        const stale = yield* Effect.flip(checkAccessCatalogArtifact(root));
-        expect(Predicate.isTagged(stale, 'AccessCatalogArtifactError') && stale.code).toBe('artifact_stale');
-        // A missing document is unreadable, not silently empty.
-        yield* Effect.promise(() => rm(path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH)));
-        expect((yield* Effect.flip(readAccessCatalogArtifact(root))).code).toBe('artifact_unreadable');
-      }),
-    );
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('retains both pricing source authority capabilities from their actual declarations', () =>
+    Effect.gen(function* retainedPricingDeclarations() {
+      const root = fileURLToPath(new URL('../..', import.meta.url));
+      const fs = yield* FileSystem.FileSystem;
+      const files = [
+        'verticals/pricing/src/actions/grant-external-price-source-authority.action.ts',
+        'verticals/pricing/src/actions/manage-external-price-source-policy.action.ts',
+      ];
+      const sources = yield* Effect.all(
+        files.map((file) => fs.readFileString(path.join(root, file)).pipe(Effect.map((source) => ({ file, source })))),
+      );
+      const [expected] = sortAccessCatalogModules(yield* modulesOf(sources));
+      expect(expected?.descriptors).toHaveLength(2);
+      const artifact = yield* readAccessCatalogArtifact(root);
+      const pricing = artifact.find(({ moduleId }) => moduleId === 'commerce.pricing');
+      const keys = new Set(expected?.descriptors.map(({ accessDeclaration }) => accessDeclaration.key));
+      expect(pricing?.descriptors.filter(({ accessDeclaration }) => keys.has(accessDeclaration.key))).toStrictEqual(
+        expected?.descriptors,
+      );
+    }),
+  );
+
+  suite.effect('writes, reads, and drift-checks the artifact', () => writesReadsChecksCase);
+});
 
 it.effect('collects sorted unique workload purposes before excluding machine carriers from the human catalog', () =>
   Effect.gen(function* machinePurposeInventory() {
@@ -315,9 +317,9 @@ it.effect('collects sorted unique workload purposes before excluding machine car
     expect(catalog.modules).toEqual(baseline.modules);
     expect(catalog.declaredWorkloadKeys).toEqual([machineWorkloadKey, 'alpha.zulu', intakeWorkloadKey]);
     const artifact = yield* renderSources(sources);
-    const decode = Schema.decodeUnknownSync(Schema.fromJsonString(AccessCatalogArtifactSchema));
-    const decoded = decode(artifact);
-    expect(decoded).toEqual(decode(yield* renderSources(sources.toReversed())));
+    const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(AccessCatalogArtifactSchema));
+    const decoded = yield* decode(artifact);
+    expect(decoded).toEqual(yield* decode(yield* renderSources(sources.toReversed())));
     expect(decoded.modules).toEqual(
       baseline.modules.map((module) => ({
         ...module,
@@ -363,66 +365,71 @@ it.effect(
     }),
 );
 
-it.effect('requires the v2 workload inventory and rejects missing, malformed or duplicate keys without fallback', () =>
-  Effect.gen(function* requiredV2PurposeInventory() {
-    for (const data of [
-      { modules: [], schemaVersion: 1 },
-      { modules: [], schemaVersion: 2 },
-      { declaredWorkloadKeys: null, modules: [], schemaVersion: 2 },
-      { declaredWorkloadKeys: ['INVALID'], modules: [], schemaVersion: 2 },
-      { declaredWorkloadKeys: [machineWorkloadKey, machineWorkloadKey], modules: [], schemaVersion: 2 },
-    ]) {
-      yield* withTempRoot((root) =>
-        Effect.gen(function* refuseMalformedInventory() {
-          yield* Effect.promise(() =>
-            writeFile(path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH), JSON.stringify(data)),
-          );
-          expect((yield* readAccessCatalogArtifactDocument(root).pipe(Effect.flip)).code).toBe('artifact_unreadable');
-          expect((yield* readAccessCatalogArtifact(root).pipe(Effect.flip)).code).toBe('artifact_unreadable');
-        }),
-      );
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect('detects a syntactically valid workload with no source declaration as artifact drift', () =>
-  withTempRoot((root) =>
-    Effect.gen(function* unknownPurposeHasNoSourceEvidence() {
-      yield* writeAccessCatalogArtifact(root);
-      yield* Effect.promise(() =>
-        writeFile(
-          path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH),
-          `${JSON.stringify({ declaredWorkloadKeys: ['unknown.workload'], modules: [], schemaVersion: 2 })}\n`,
-        ),
-      );
-      const failure = yield* checkAccessCatalogArtifact(root).pipe(Effect.flip);
-      expect(Predicate.isTagged(failure, 'AccessCatalogArtifactError')).toBe(true);
-      expect(Predicate.isTagged(failure, 'AccessCatalogArtifactError') && failure.code).toBe('artifact_stale');
-    }),
-  ).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect('refuses an artifact whose schema version is unknown', () =>
-  Effect.gen(function* refusesUnknownSchemaVersion() {
+const requiredV2PurposeInventoryCase = Effect.gen(function* requiredV2PurposeInventory() {
+  for (const data of [
+    { modules: [], schemaVersion: 1 },
+    { modules: [], schemaVersion: 2 },
+    { declaredWorkloadKeys: null, modules: [], schemaVersion: 2 },
+    { declaredWorkloadKeys: ['INVALID'], modules: [], schemaVersion: 2 },
+    { declaredWorkloadKeys: [machineWorkloadKey, machineWorkloadKey], modules: [], schemaVersion: 2 },
+  ]) {
     yield* withTempRoot((root) =>
-      Effect.gen(function* refuseUnknownVersion() {
-        const artifactPath = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
-        yield* Effect.promise(() => mkdir(path.dirname(artifactPath), { recursive: true }));
+      Effect.gen(function* refuseMalformedInventory() {
         yield* Effect.promise(() =>
-          writeFile(artifactPath, `${JSON.stringify({ declaredWorkloadKeys: [], modules: [], schemaVersion: 3 })}\n`),
+          writeFile(path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH), JSON.stringify(data)),
         );
-        expect((yield* Effect.flip(readAccessCatalogArtifact(root))).code).toBe('artifact_unreadable');
+        expect((yield* readAccessCatalogArtifactDocument(root).pipe(Effect.flip)).code).toBe('artifact_unreadable');
+        expect((yield* readAccessCatalogArtifact(root).pipe(Effect.flip)).code).toBe('artifact_unreadable');
       }),
     );
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  }
+});
+
+const refusesUnknownSchemaVersionCase = Effect.gen(function* refusesUnknownSchemaVersion() {
+  yield* withTempRoot((root) =>
+    Effect.gen(function* refuseUnknownVersion() {
+      const artifactPath = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
+      yield* Effect.promise(() => mkdir(path.dirname(artifactPath), { recursive: true }));
+      yield* Effect.promise(() =>
+        writeFile(artifactPath, `${JSON.stringify({ declaredWorkloadKeys: [], modules: [], schemaVersion: 3 })}\n`),
+      );
+      expect((yield* Effect.flip(readAccessCatalogArtifact(root))).code).toBe('artifact_unreadable');
+    }),
+  );
+});
+
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'requires the v2 workload inventory and rejects missing, malformed or duplicate keys without fallback',
+    () => requiredV2PurposeInventoryCase,
+  );
+
+  suite.effect('detects a syntactically valid workload with no source declaration as artifact drift', () =>
+    withTempRoot((root) =>
+      Effect.gen(function* unknownPurposeHasNoSourceEvidence() {
+        yield* writeAccessCatalogArtifact(root);
+        yield* Effect.promise(() =>
+          writeFile(
+            path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH),
+            `${JSON.stringify({ declaredWorkloadKeys: ['unknown.workload'], modules: [], schemaVersion: 2 })}\n`,
+          ),
+        );
+        const failure = yield* checkAccessCatalogArtifact(root).pipe(Effect.flip);
+        expect(Predicate.isTagged(failure, 'AccessCatalogArtifactError')).toBe(true);
+        expect(Predicate.isTagged(failure, 'AccessCatalogArtifactError') && failure.code).toBe('artifact_stale');
+      }),
+    ),
+  );
+
+  suite.effect('refuses an artifact whose schema version is unknown', () => refusesUnknownSchemaVersionCase);
+});
 
 it.effect('pins the module callers of a declared carrier with sorted callers', () =>
   Effect.gen(function* pinsCallers() {
     const rendered = yield* renderSources([
       { file: ACTOR_ACTION_FILE, source: actorActionSource(STATIC_CALLERS_SOURCE) },
     ]);
-    const parsed = Schema.decodeUnknownSync(Schema.fromJsonString(AccessCatalogArtifactSchema))(rendered);
+    const parsed = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccessCatalogArtifactSchema))(rendered);
     expect(parsed.modules[0]?.descriptors[0]?.actor).toStrictEqual({
       callers: STATIC_CALLER_APP_IDS,
       subject: 'identity',
@@ -443,7 +450,7 @@ it.effect('pins declared subject workloads in canonical order and omits them whe
         ),
       },
     ]);
-    const parsed = Schema.decodeUnknownSync(Schema.fromJsonString(AccessCatalogArtifactSchema))(declared);
+    const parsed = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccessCatalogArtifactSchema))(declared);
     expect(parsed.modules[0]?.descriptors[0]?.actor).toStrictEqual({
       callers: ['commerce-order'],
       subject: 'identity',
@@ -453,7 +460,7 @@ it.effect('pins declared subject workloads in canonical order and omits them whe
       { file: ACTOR_ACTION_FILE, source: actorActionSource("'commerce-order'") },
     ]);
     expect(
-      Schema.decodeUnknownSync(Schema.fromJsonString(AccessCatalogArtifactSchema))(undeclared).modules[0]
+      (yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccessCatalogArtifactSchema))(undeclared)).modules[0]
         ?.descriptors[0]?.actor?.subjectWorkloads,
     ).toBeUndefined();
   }),
@@ -469,7 +476,7 @@ it.effect('accepts an exclusive workload actor without publishing a human or ful
     expect(modules.map(({ moduleId }) => moduleId)).toEqual(['zeta.core']);
     const artifact = yield* renderAccessCatalogArtifact(modules, catalog.declaredWorkloadKeys);
     expect(catalog.declaredWorkloadKeys).toEqual([intakeWorkloadKey]);
-    const document = Schema.decodeUnknownSync(Schema.fromJsonString(AccessCatalogArtifactSchema))(artifact);
+    const document = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccessCatalogArtifactSchema))(artifact);
     expect(document.declaredWorkloadKeys).toEqual([intakeWorkloadKey]);
     expect(document.modules.map(({ moduleId }) => moduleId)).toEqual(['zeta.core']);
     const release = yield* Effect.fromResult(
@@ -507,52 +514,60 @@ it.effect(
     }),
 );
 
-it.effect('refuses a hand-edited artifact whose module callers are empty or repeated', () =>
-  Effect.gen(function* refusesMalformedCallers() {
-    const rendered = yield* renderSources([
-      { file: ACTOR_ACTION_FILE, source: actorActionSource(STATIC_CALLERS_SOURCE) },
-    ]);
-    for (const callers of ['[]', '["catalog", "catalog"]']) {
-      yield* withTempRoot((root) =>
-        Effect.gen(function* refuseMalformedCallers() {
-          const artifactPath = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
-          yield* Effect.promise(() => mkdir(path.dirname(artifactPath), { recursive: true }));
-          const edited = rendered.replace(/"callers": \[[^\]]*\]/u, `"callers": ${callers}`);
-          yield* Effect.promise(() => writeFile(artifactPath, edited));
-          expect((yield* Effect.flip(readAccessCatalogArtifact(root))).code).toBe('artifact_unreadable');
-        }),
-      );
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.effect('rejects a changed module caller even when the catalog key and declaration are unchanged', () =>
-  Effect.gen(function* verifyActorPin() {
-    const original = yield* renderSources([
-      { file: ACTOR_ACTION_FILE, source: actorActionSource(STATIC_CALLERS_SOURCE) },
-    ]);
+const refusesMalformedCallersCase = Effect.gen(function* refusesMalformedCallers() {
+  const rendered = yield* renderSources([
+    { file: ACTOR_ACTION_FILE, source: actorActionSource(STATIC_CALLERS_SOURCE) },
+  ]);
+  for (const callers of ['[]', '["catalog", "catalog"]']) {
     yield* withTempRoot((root) =>
-      Effect.gen(function* replaceCaller() {
-        const location = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
-        yield* Effect.promise(() => writeFile(location, original));
-        const shell = yield* accessCatalogOwnerPin(root, shellOwner);
-        const approved = yield* accessCatalogOwnerPin(root, freshOwner);
-        const changed = original.replace('"commerce-order"', '"inventory"');
-        yield* Effect.promise(() => writeFile(location, changed));
-        expect((yield* Effect.flip(readApprovedAccessCatalog(root, [shell, approved]))).code).toBe(
-          'access_catalog_release_declarations_refused',
-        );
+      Effect.gen(function* refuseMalformedCallers() {
+        const artifactPath = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
+        yield* Effect.promise(() => mkdir(path.dirname(artifactPath), { recursive: true }));
+        const edited = rendered.replace(/"callers": \[[^\]]*\]/u, `"callers": ${callers}`);
+        yield* Effect.promise(() => writeFile(artifactPath, edited));
+        expect((yield* Effect.flip(readAccessCatalogArtifact(root))).code).toBe('artifact_unreadable');
       }),
     );
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  }
+});
+
+const verifyActorPinCase = Effect.gen(function* verifyActorPin() {
+  const original = yield* renderSources([
+    { file: ACTOR_ACTION_FILE, source: actorActionSource(STATIC_CALLERS_SOURCE) },
+  ]);
+  yield* withTempRoot((root) =>
+    Effect.gen(function* replaceCaller() {
+      const location = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
+      yield* Effect.promise(() => writeFile(location, original));
+      const shell = yield* accessCatalogOwnerPin(root, shellOwner);
+      const approved = yield* accessCatalogOwnerPin(root, freshOwner);
+      const changed = original.replace('"commerce-order"', '"inventory"');
+      yield* Effect.promise(() => writeFile(location, changed));
+      expect((yield* Effect.flip(readApprovedAccessCatalog(root, [shell, approved]))).code).toBe(
+        'access_catalog_release_declarations_refused',
+      );
+    }),
+  );
+});
+
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'refuses a hand-edited artifact whose module callers are empty or repeated',
+    () => refusesMalformedCallersCase,
+  );
+
+  suite.effect(
+    'rejects a changed module caller even when the catalog key and declaration are unchanged',
+    () => verifyActorPinCase,
+  );
+});
 
 it.effect('omits the actor field from descriptors that declare no module caller', () =>
   Effect.gen(function* omitsActor() {
     const rendered = yield* renderSources([{ file: ZETA_ACTION_FILE, source: ZETA_ACTION_SOURCE }]);
     expect(
-      Schema.decodeUnknownSync(Schema.fromJsonString(AccessCatalogArtifactSchema))(rendered).modules[0]?.descriptors[0]
-        ?.actor,
+      (yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccessCatalogArtifactSchema))(rendered)).modules[0]
+        ?.descriptors[0]?.actor,
     ).toBeUndefined();
   }),
 );
@@ -585,91 +600,93 @@ it.effect('keeps distinct navigation and page declarations that share the same e
   }),
 );
 
-it.effect('retains mutation-only owner files as imported declaration custody evidence', () =>
-  withTempRoot((root) =>
-    Effect.gen(function* verifiesDeclarationCustody() {
-      const supportDirectory = path.join(root, 'verticals/zeta/shared');
-      const actionDirectory = path.join(root, 'verticals/zeta/src/actions');
-      const serviceDirectory = path.join(root, 'verticals/zeta/src/services');
-      yield* Effect.promise(async () => {
-        await mkdir(supportDirectory, { recursive: true });
-        await mkdir(actionDirectory, { recursive: true });
-        await mkdir(serviceDirectory, { recursive: true });
-        await writeFile(
-          path.join(supportDirectory, 'access.ts'),
-          `export const ACCESS = {
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('retains mutation-only owner files as imported declaration custody evidence', () =>
+    withTempRoot((root) =>
+      Effect.gen(function* verifiesDeclarationCustody() {
+        const supportDirectory = path.join(root, 'verticals/zeta/shared');
+        const actionDirectory = path.join(root, 'verticals/zeta/src/actions');
+        const serviceDirectory = path.join(root, 'verticals/zeta/src/services');
+        yield* Effect.promise(async () => {
+          await mkdir(supportDirectory, { recursive: true });
+          await mkdir(actionDirectory, { recursive: true });
+          await mkdir(serviceDirectory, { recursive: true });
+          await writeFile(
+            path.join(supportDirectory, 'access.ts'),
+            `export const ACCESS = {
         key:'zeta.core.thing.do', kind:'action', meaningVersion:'scope.required', modes:['run'],
         placement:{group:'tooling',level:'basic'},risk:'routine',selectors:[],
       } as const;`,
-        );
-        await writeFile(
-          path.join(actionDirectory, 'alpha.action.ts'),
-          `
+          );
+          await writeFile(
+            path.join(actionDirectory, 'alpha.action.ts'),
+            `
         import {defineAction} from '@app/core-runtime';
         import {ACCESS} from '../../shared/access.ts';
         ${ZETA_ACTION_SOURCE.replace(/accessDeclaration: \{[\s\S]+?\n {4}\},/u, 'accessDeclaration: ACCESS,')}`,
-        );
-      });
-      expect((yield* loadStageAccessModules(root)).modules).toHaveLength(1);
-      yield* Effect.promise(() =>
-        writeFile(
-          path.join(serviceDirectory, 'mutation.ts'),
-          `
+          );
+        });
+        expect((yield* loadStageAccessModules(root)).modules).toHaveLength(1);
+        yield* Effect.promise(() =>
+          writeFile(
+            path.join(serviceDirectory, 'mutation.ts'),
+            `
       import {ACCESS as A} from '../../shared/access.ts';
       const alias=A; alias.risk='sensitive';
     `,
-        ),
-      );
-      const error = yield* Effect.flip(loadStageAccessModules(root));
-      expect(error.code).toBe('stage_access_catalog_scan_refused');
-      // Native Node 26 CJS/ESM loaders can mutate `as const`; all executable owner files are custody evidence.
-      yield* Effect.promise(() => rm(path.join(serviceDirectory, 'mutation.ts')));
-      for (const [name, source] of [
-        ['mutation.cjs', "const contract=require('../../shared/access.ts'); contract.ACCESS.risk='sensitive';"],
-        ['mutation.cts', "const contract=require('../../shared/access.ts'); contract.ACCESS.risk='sensitive';"],
-        [
-          'mutation.mjs',
-          "import {createRequire} from 'node:module'; const load=createRequire(import.meta.url); const contract=load('../../shared/access.ts'); contract.ACCESS.risk='sensitive';",
-        ],
-        [
-          'changed-base.mjs',
-          "import {createRequire} from 'node:module'; const load=createRequire(new URL('../../shared/base.mjs',import.meta.url)); const contract=load('./access.ts'); contract.ACCESS.risk='sensitive';",
-        ],
-        [
-          'configured-base.mjs',
-          "import {createRequire} from 'node:module'; const configuredBase=new URL('../../shared/base.mjs',import.meta.url); const load=createRequire(configuredBase); const contract=load('./access.ts'); contract.ACCESS.risk='sensitive';",
-        ],
-      ] as const) {
-        const filename = path.join(serviceDirectory, name);
-        yield* Effect.promise(() => writeFile(filename, source));
-        const refused = yield* Effect.flip(loadStageAccessModules(root));
-        expect(refused.code).toBe('stage_access_catalog_scan_refused');
-        const report = spawnSync(process.execPath, [REPORT_SCRIPT, '--root', root, '--quiet'], { encoding: 'utf-8' });
-        expect(report.status).toBe(1);
-
-        // Actual native process confirms the fixture is a real mutation, not just an invented parser shape.
-        const witness = spawnSync(
-          process.execPath,
+          ),
+        );
+        const error = yield* Effect.flip(loadStageAccessModules(root));
+        expect(error.code).toBe('stage_access_catalog_scan_refused');
+        // Native Node 26 CJS/ESM loaders can mutate `as const`; all executable owner files are custody evidence.
+        yield* Effect.promise(() => rm(path.join(serviceDirectory, 'mutation.ts')));
+        for (const [name, source] of [
+          ['mutation.cjs', "const contract=require('../../shared/access.ts'); contract.ACCESS.risk='sensitive';"],
+          ['mutation.cts', "const contract=require('../../shared/access.ts'); contract.ACCESS.risk='sensitive';"],
           [
-            '--input-type=module',
-            '-e',
-            `
+            'mutation.mjs',
+            "import {createRequire} from 'node:module'; const load=createRequire(import.meta.url); const contract=load('../../shared/access.ts'); contract.ACCESS.risk='sensitive';",
+          ],
+          [
+            'changed-base.mjs',
+            "import {createRequire} from 'node:module'; const load=createRequire(new URL('../../shared/base.mjs',import.meta.url)); const contract=load('./access.ts'); contract.ACCESS.risk='sensitive';",
+          ],
+          [
+            'configured-base.mjs',
+            "import {createRequire} from 'node:module'; const configuredBase=new URL('../../shared/base.mjs',import.meta.url); const load=createRequire(configuredBase); const contract=load('./access.ts'); contract.ACCESS.risk='sensitive';",
+          ],
+        ] as const) {
+          const filename = path.join(serviceDirectory, name);
+          yield* Effect.promise(() => writeFile(filename, source));
+          const refused = yield* Effect.flip(loadStageAccessModules(root));
+          expect(refused.code).toBe('stage_access_catalog_scan_refused');
+          const report = spawnSync(process.execPath, [REPORT_SCRIPT, '--root', root, '--quiet'], { encoding: 'utf-8' });
+          expect(report.status).toBe(1);
+
+          // Actual native process confirms the fixture is a real mutation, not just an invented parser shape.
+          const witness = spawnSync(
+            process.execPath,
+            [
+              '--input-type=module',
+              '-e',
+              `
             import {createRequire} from 'node:module';
             const load=createRequire(import.meta.url);
             load(${JSON.stringify(filename)});
             process.stdout.write(load(${JSON.stringify(path.join(supportDirectory, 'access.ts'))}).ACCESS.risk);
           `,
-          ],
-          { encoding: 'utf-8' },
-        );
-        expect(witness.status).toBe(0);
-        expect(witness.stdout).toBe('sensitive');
-        yield* Effect.promise(() => rm(filename));
-      }
-      expect((yield* loadStageAccessModules(root)).modules).toHaveLength(1);
-    }),
-  ).pipe(Effect.provide(NodeServices.layer)),
-);
+            ],
+            { encoding: 'utf-8' },
+          );
+          expect(witness.status).toBe(0);
+          expect(witness.stdout).toBe('sensitive');
+          yield* Effect.promise(() => rm(filename));
+        }
+        expect((yield* loadStageAccessModules(root)).modules).toHaveLength(1);
+      }),
+    ),
+  );
+});
 
 const HOST_READ_FILE = 'packages/core-runtime/src/reads/host-test.ts';
 const HOST_READ_SOURCE =
@@ -750,78 +767,86 @@ const writeInventory = (location: string, selected: readonly unknown[]) =>
     writeFile(location, JSON.stringify({ declaredWorkloadKeys: [], modules: selected, schemaVersion: 2 })),
   );
 
-it.effect('marks the scanned modules as alias checked and keeps the pins of retained declarations', () =>
-  Effect.gen(function* aliasRecordPins() {
-    const modules = yield* modulesOf([{ file: ZETA_ACTION_FILE, source: ZETA_ACTION_SOURCE }]);
-    expect(modules.map(({ searchAliasesRecorded }) => searchAliasesRecorded)).toEqual([true]);
-    expect(
-      Schema.decodeUnknownSync(Schema.fromJsonString(AccessCatalogArtifactSchema))(
-        yield* renderAccessCatalogArtifact(modules, []),
-      ).modules[0]?.searchAliasesRecorded,
-    ).toBe(true);
-    // What a build without the rule shipped: the same declarations, without the mark.
-    const retainedModules = modules.map(({ searchAliasesRecorded: _checked, ...module }) => module);
-    yield* withTempRoot((root) =>
-      Effect.gen(function* verifyRetained() {
-        const current = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
-        yield* writeInventory(current, retainedModules);
-        const shell = yield* accessCatalogOwnerPin(root, shellOwner);
-        const retained = yield* accessCatalogOwnerPin(root, retainedOwner);
-        // The pin that build's contract carries, over exactly the bytes it was computed from.
-        expect(retained.accessCatalogSha256).toBe(
-          createHash('sha256')
-            .update(JSON.stringify({ modules: retainedModules, owner: retainedOwner }))
-            .digest('hex'),
-        );
-        const archive = path.join(root, 'topology', 'authorization-catalog');
-        yield* Effect.promise(() => mkdir(archive));
-        yield* writeInventory(path.join(archive, `${retained.accessCatalogSha256}.json`), retainedModules);
-        yield* writeInventory(current, modules);
-        const selected = yield* readApprovedAccessCatalog(root, [shell, retained]);
-        expect(selected).toEqual(retainedModules);
-      }),
-    );
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+const aliasRecordPinsCase = Effect.gen(function* aliasRecordPins() {
+  const modules = yield* modulesOf([{ file: ZETA_ACTION_FILE, source: ZETA_ACTION_SOURCE }]);
+  expect(modules.map(({ searchAliasesRecorded }) => searchAliasesRecorded)).toEqual([true]);
+  expect(
+    (yield* Schema.decodeUnknownEffect(Schema.fromJsonString(AccessCatalogArtifactSchema))(
+      yield* renderAccessCatalogArtifact(modules, []),
+    )).modules[0]?.searchAliasesRecorded,
+  ).toBe(true);
+  // What a build without the rule shipped: the same declarations, without the mark.
+  const retainedModules = modules.map(({ searchAliasesRecorded: _checked, ...module }) => module);
+  yield* withTempRoot((root) =>
+    Effect.gen(function* verifyRetained() {
+      const current = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
+      yield* writeInventory(current, retainedModules);
+      const shell = yield* accessCatalogOwnerPin(root, shellOwner);
+      const retained = yield* accessCatalogOwnerPin(root, retainedOwner);
+      // The pin that build's contract carries, over exactly the bytes it was computed from.
+      expect(retained.accessCatalogSha256).toBe(
+        createHash('sha256')
+          .update(JSON.stringify({ modules: retainedModules, owner: retainedOwner }))
+          .digest('hex'),
+      );
+      const archive = path.join(root, 'topology', 'authorization-catalog');
+      yield* Effect.promise(() => mkdir(archive));
+      yield* writeInventory(path.join(archive, `${retained.accessCatalogSha256}.json`), retainedModules);
+      yield* writeInventory(current, modules);
+      const selected = yield* readApprovedAccessCatalog(root, [shell, retained]);
+      expect(selected).toEqual(retainedModules);
+    }),
+  );
+});
 
-it.effect('uses the approved owners and retained pins, refusing missing evidence before publication', () =>
-  Effect.gen(function* selectiveRelease() {
-    const modules = yield* modulesOf([
-      { file: ZETA_ACTION_FILE, source: ZETA_ACTION_SOURCE },
-      { file: ALPHA_ACTION_FILE, source: actionSource(freshOwner, ALPHA_CAPABILITY_KEY, 'beta') },
-    ]);
-    yield* withTempRoot((root) =>
-      Effect.gen(function* verifySelection() {
-        const current = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
-        yield* writeInventory(current, modules);
-        const shell = yield* accessCatalogOwnerPin(root, shellOwner);
-        const retained = yield* accessCatalogOwnerPin(root, retainedOwner);
-        const fresh = yield* accessCatalogOwnerPin(root, freshOwner);
-        const receipts = [shell, retained, fresh];
-        expect((yield* readApprovedAccessCatalog(root, [shell, fresh])).map(({ moduleId }) => moduleId)).toEqual([
-          freshOwner,
-        ]);
-        yield* writeInventory(
-          current,
-          modules.filter(({ moduleId }) => moduleId === freshOwner),
-        );
-        expect((yield* Effect.flip(readApprovedAccessCatalog(root, receipts))).code).toBe(
-          'access_catalog_release_declarations_refused',
-        );
-        const archive = path.join(root, 'topology', 'authorization-catalog');
-        yield* Effect.promise(() => mkdir(archive));
-        const retainedFile = path.join(archive, `${retained.accessCatalogSha256}.json`);
-        yield* writeInventory(retainedFile, []);
-        expect((yield* Effect.flip(readApprovedAccessCatalog(root, receipts))).code).toBe(
-          'access_catalog_release_declarations_refused',
-        );
-        yield* writeInventory(retainedFile, modules);
-        const selected = yield* readApprovedAccessCatalog(root, receipts);
-        expect(selected.map(({ moduleId }) => moduleId).toSorted()).toEqual([freshOwner, retainedOwner]);
-        expect((yield* Effect.flip(readApprovedAccessCatalog(root, [shell, { owner: retainedOwner }]))).code).toBe(
-          'access_catalog_release_declarations_refused',
-        );
-      }),
-    );
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+const selectiveReleaseCase = Effect.gen(function* selectiveRelease() {
+  const modules = yield* modulesOf([
+    { file: ZETA_ACTION_FILE, source: ZETA_ACTION_SOURCE },
+    { file: ALPHA_ACTION_FILE, source: actionSource(freshOwner, ALPHA_CAPABILITY_KEY, 'beta') },
+  ]);
+  yield* withTempRoot((root) =>
+    Effect.gen(function* verifySelection() {
+      const current = path.join(root, AUTHORIZATION_CATALOG_ARTIFACT_PATH);
+      yield* writeInventory(current, modules);
+      const shell = yield* accessCatalogOwnerPin(root, shellOwner);
+      const retained = yield* accessCatalogOwnerPin(root, retainedOwner);
+      const fresh = yield* accessCatalogOwnerPin(root, freshOwner);
+      const receipts = [shell, retained, fresh];
+      expect((yield* readApprovedAccessCatalog(root, [shell, fresh])).map(({ moduleId }) => moduleId)).toEqual([
+        freshOwner,
+      ]);
+      yield* writeInventory(
+        current,
+        modules.filter(({ moduleId }) => moduleId === freshOwner),
+      );
+      expect((yield* Effect.flip(readApprovedAccessCatalog(root, receipts))).code).toBe(
+        'access_catalog_release_declarations_refused',
+      );
+      const archive = path.join(root, 'topology', 'authorization-catalog');
+      yield* Effect.promise(() => mkdir(archive));
+      const retainedFile = path.join(archive, `${retained.accessCatalogSha256}.json`);
+      yield* writeInventory(retainedFile, []);
+      expect((yield* Effect.flip(readApprovedAccessCatalog(root, receipts))).code).toBe(
+        'access_catalog_release_declarations_refused',
+      );
+      yield* writeInventory(retainedFile, modules);
+      const selected = yield* readApprovedAccessCatalog(root, receipts);
+      expect(selected.map(({ moduleId }) => moduleId).toSorted()).toEqual([freshOwner, retainedOwner]);
+      expect((yield* Effect.flip(readApprovedAccessCatalog(root, [shell, { owner: retainedOwner }]))).code).toBe(
+        'access_catalog_release_declarations_refused',
+      );
+    }),
+  );
+});
+
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'marks the scanned modules as alias checked and keeps the pins of retained declarations',
+    () => aliasRecordPinsCase,
+  );
+
+  suite.effect(
+    'uses the approved owners and retained pins, refusing missing evidence before publication',
+    () => selectiveReleaseCase,
+  );
+});

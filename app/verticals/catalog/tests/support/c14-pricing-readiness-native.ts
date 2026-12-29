@@ -493,6 +493,11 @@ export const bootstrapInternalC14CatalogPricingReadiness = Effect.fn('InternalC1
     }
     return { ...fixture, evidence };
   },
-  Effect.scoped,
-  Effect.provide(Layer.merge(NodeCrypto.layer, FetchHttpClient.layer)),
+  (bootstrap) =>
+    Effect.scoped(
+      Effect.gen(function* bootstrapWithServices() {
+        const context = yield* Layer.build(Layer.merge(NodeCrypto.layer, FetchHttpClient.layer));
+        return yield* bootstrap.pipe(Effect.provideContext(context));
+      }),
+    ),
 );

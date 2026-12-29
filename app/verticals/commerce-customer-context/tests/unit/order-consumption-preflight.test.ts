@@ -8,9 +8,10 @@ import type { VerifiedGatewayActor } from '@app/core-runtime/auth/system-princip
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { CommittedOrderApprovalEvidenceResponseSchema } from '@app/commerce-order-contracts/committed-order-approval-evidence';
 import { Cause, ConfigProvider, DateTime, Effect, Exit, Layer, Redacted, Schema } from 'effect';
+import { TestClock } from 'effect/testing';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
-import { TestClock } from 'effect/testing';
+
 import { assert, expect, it } from 'effect-rstest';
 import { getActionServicePreflight } from '../../../../packages/core-runtime/src/actions/definition.ts';
 import { holdTestModuleCredentials } from '../../../../packages/core-runtime/tests/support/module-credentials.ts';
@@ -46,6 +47,7 @@ const crypto = SecureRandom.make((size) => new Uint8Array(size).fill(7));
 const fixture = Effect.fn('OrderConsumptionPreflightTest.fixture')(function* fixture() {
   const snapshot = yield* makeApplicationCompositionSnapshotFixture();
   const compositionRevision = snapshot.composition.revision;
+  yield* TestClock.setTime(Date.parse('2026-11-25T10:00:00.000Z'));
   const now = yield* DateTime.now;
   const ref = (moduleId: string, resourceType: string, resourceId: string) => ({
     moduleId,
@@ -132,16 +134,18 @@ const fixture = Effect.fn('OrderConsumptionPreflightTest.fixture')(function* fix
     expiresAt: Math.floor(DateTime.toEpochMillis(now) / 1000) + 30,
     token: 'test-only-gateway-assertion',
   };
-  const dependencies = Layer.mergeAll(
-    configuration,
-    Layer.succeed(
-      ActiveApplicationCompositionService,
-      makeActiveApplicationCompositionService(
-        refuseInsideDatabaseTransaction('module-transport', 'composition').pipe(Effect.as(snapshot)),
+  const dependencies = yield* Layer.build(
+    Layer.mergeAll(
+      configuration,
+      Layer.succeed(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(
+          refuseInsideDatabaseTransaction('module-transport', 'composition').pipe(Effect.as(snapshot)),
+        ),
       ),
+      Layer.succeed(SecureRandom.SecureRandom, crypto),
+      Layer.succeed(FetchHttpClient.Fetch, fakeFetch),
     ),
-    Layer.succeed(SecureRandom.SecureRandom, crypto),
-    Layer.succeed(FetchHttpClient.Fetch, fakeFetch),
   );
   return {
     context,
@@ -164,7 +168,9 @@ it.effect('prepares committed Order evidence through real clients with SQL relea
       test.gatewayResponse,
       yield* Schema.encodeEffect(CommittedOrderApprovalEvidenceResponseSchema)(test.evidence),
     );
-    expect(yield* test.preflight(test.payload, test.context).pipe(Effect.provide(test.dependencies))).toBeDefined();
+    expect(
+      yield* test.preflight(test.payload, test.context).pipe(Effect.provideContext(test.dependencies)),
+    ).toBeDefined();
     expect(test.requests.map((request) => request.url)).toEqual([
       'https://shell.example.test/shell-super-app-api/auth/delegated/gateway-context',
       'https://order.example.test/commerce-order-api/reads/committed-order-approval-evidence',
@@ -185,7 +191,7 @@ it.effect('prepares committed Order evidence through real clients with SQL relea
       revalidationRef: test.payload.revalidationRef,
     });
     expect(ownerRequest.headers.get('authorization')).toBe('Bearer test-only-gateway-assertion');
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect('rejects wrong owner bindings and expired observations before opening SQL', () =>
@@ -206,11 +212,11 @@ it.effect('rejects wrong owner bindings and expired observations before opening 
       );
       const failure = yield* test
         .preflight(test.payload, test.context)
-        .pipe(Effect.provide(test.dependencies), Effect.flip);
+        .pipe(Effect.provideContext(test.dependencies), Effect.flip);
       expect(failure.code).toBe('COMMIT_CONFLICT');
     }
     expect(test.requests).toHaveLength(invalid.length * 2);
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect('admits only the verified Order module acting for an unimpersonated subject', () =>
@@ -232,11 +238,11 @@ it.effect('admits only the verified Order module acting for an unimpersonated su
     for (const scope of scopes) {
       const failure = yield* test
         .preflight(test.payload, { ...test.context, scope })
-        .pipe(Effect.provide(test.dependencies), Effect.flip);
+        .pipe(Effect.provideContext(test.dependencies), Effect.flip);
       expect(failure.code).toBe('PERMISSION_DENIED');
     }
     expect(test.requests).toHaveLength(0);
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );
 
 it.effect('keeps the transaction guard effective against an in-SQL preparation call', () =>
@@ -246,7 +252,7 @@ it.effect('keeps the transaction guard effective against an in-SQL preparation c
       .preflight(test.payload, test.context)
       .pipe(
         insideDatabaseTransaction('commerce.customer-context.consume-order-purchase-approval'),
-        Effect.provide(test.dependencies),
+        Effect.provideContext(test.dependencies),
         Effect.exit,
       );
     expect(Exit.isFailure(exit)).toBe(true);
@@ -254,5 +260,5 @@ it.effect('keeps the transaction guard effective against an in-SQL preparation c
       expect(Cause.pretty(exit.cause)).toContain('IoInsideDatabaseTransaction');
     }
     expect(test.requests).toHaveLength(0);
-  }).pipe(Effect.provide(TestClock.layer())),
+  }),
 );

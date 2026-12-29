@@ -139,42 +139,47 @@ const askedSchema = Schema.Struct({
 });
 /** The owner's answer for the records it is asked for, and for a page the records `page` names. */
 const ownerDatabase = (page: readonly string[]) =>
-  testCoreDatabase.pipe(
-    Effect.provide(
-      scriptedPgClientLayer(
-        Effect.succeed(
-          testSqlConnection((query, params) =>
-            Effect.sync(() => {
-              if (query.includes('current_user::text as role')) {
-                return [
-                  {
-                    legal_entity_id: legalEntityId,
-                    operation_at: new Date(at),
-                    role: 'ontos_runtime',
-                    tenant_id: tenantId,
-                  },
-                ];
-              }
-              if (/^(?:BEGIN|COMMIT|ROLLBACK)/u.test(query)) {
-                return [];
-              }
-              if (query.includes('read_customer_profile_source_page')) {
-                const items = page
-                  .map(storedCustomer)
-                  .flatMap((stored) => (Predicate.isTagged(stored, 'CURRENT') ? [stored.item] : []));
-                return [{ outcome: 'AVAILABLE', result: { count: items.length, items } }];
-              }
-              const { furtherRecordIds, recordId } = Schema.decodeUnknownSync(askedSchema)(
-                params.find(Schema.is(askedSchema)),
-              ).value;
-              const own = storedCustomer(recordId);
-              const result =
-                furtherRecordIds === undefined ? own : { ...own, furtherResults: furtherRecordIds.map(storedCustomer) };
-              return [{ outcome: 'AVAILABLE', result }];
-            }),
+  Effect.scoped(
+    Effect.flatMap(
+      Layer.build(
+        scriptedPgClientLayer(
+          Effect.succeed(
+            testSqlConnection((query, params) =>
+              Effect.gen(function* ownerDatabaseProgram() {
+                if (query.includes('current_user::text as role')) {
+                  return [
+                    {
+                      legal_entity_id: legalEntityId,
+                      operation_at: new Date(at),
+                      role: 'ontos_runtime',
+                      tenant_id: tenantId,
+                    },
+                  ];
+                }
+                if (/^(?:BEGIN|COMMIT|ROLLBACK)/u.test(query)) {
+                  return [];
+                }
+                if (query.includes('read_customer_profile_source_page')) {
+                  const items = page
+                    .map(storedCustomer)
+                    .flatMap((stored) => (Predicate.isTagged(stored, 'CURRENT') ? [stored.item] : []));
+                  return [{ outcome: 'AVAILABLE', result: { count: items.length, items } }];
+                }
+                const { furtherRecordIds, recordId } = (yield* Schema.decodeUnknownEffect(askedSchema)(
+                  params.find(Schema.is(askedSchema)),
+                ).pipe(Effect.orDie)).value;
+                const own = storedCustomer(recordId);
+                const result =
+                  furtherRecordIds === undefined
+                    ? own
+                    : { ...own, furtherResults: furtherRecordIds.map(storedCustomer) };
+                return [{ outcome: 'AVAILABLE', result }];
+              }),
+            ),
           ),
-        ),
-      ).pipe(Layer.provide(Reactivity.layer)),
+        ).pipe(Layer.provide(Reactivity.layer)),
+      ),
+      (context) => Effect.provideContext(testCoreDatabase, context),
     ),
   );
 
@@ -478,8 +483,8 @@ const layers = Layer.mergeAll(
     }),
   ),
   Layer.effectDiscard(holdTestModuleCredentials({ 'commerce-customer-context': 'unit-only-module-credential' })),
-  TestClock.layer(),
 );
+const setup = Layer.build(layers);
 const prepare = Effect.fn('OwnerCallsTest.prepare')(function* prepare(
   read: Parameters<typeof workloadOf>[0],
   page: readonly string[] = [],
@@ -645,105 +650,139 @@ const provesCarrier = Effect.fn('OwnerCallsTest.provesCarrier')(function* proves
 
 describe('the governed calls a read of many source customers makes to Party and Privacy', () => {
   it.effect('proves 128 eligible customers with 2 Party calls and 1 Privacy call instead of 128 of each', () =>
-    Effect.gen(function* eligible() {
-      const recordIds = recordsOf(['person', 'company']);
-      const together = owners();
-      const { results, single } = yield* compareWithAlone(recordIds, together);
-      expect(results.every(Predicate.isTagged('CURRENT'))).toBe(true);
-      expect(single.cost()).toEqual({ party: UNIT, privacy: UNIT });
-      expect(together.cost()).toEqual({ party: 2, privacy: 1 });
-      expect(together.calls('eligibility-set')).toEqual([recordIds]);
-      expect(new Set(together.calls('admission-set').map(({ length }) => length))).toEqual(new Set([100, 28]));
-      expect(together.records('admission-set')).toEqual(new Set(recordIds));
-      // Every governed call spends an assertion of its own, issued for this read's own requirement.
-      expect(together.delegated).toHaveLength(3);
-      expect(new Set(together.delegated)).toEqual(
-        new Set([...requirements['admission-set'], ...requirements['eligibility-set']]),
-      );
-      expect(new Set(single.delegated)).toEqual(new Set([...requirements.admission, ...requirements.eligibility]));
-    }).pipe(Effect.provide(layers)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* eligible() {
+          const recordIds = recordsOf(['person', 'company']);
+          const together = owners();
+          const { results, single } = yield* compareWithAlone(recordIds, together);
+          expect(results.every(Predicate.isTagged('CURRENT'))).toBe(true);
+          expect(single.cost()).toEqual({ party: UNIT, privacy: UNIT });
+          expect(together.cost()).toEqual({ party: 2, privacy: 1 });
+          expect(together.calls('eligibility-set')).toEqual([recordIds]);
+          expect(new Set(together.calls('admission-set').map(({ length }) => length))).toEqual(new Set([100, 28]));
+          expect(together.records('admission-set')).toEqual(new Set(recordIds));
+          // Every governed call spends an assertion of its own, issued for this read's own requirement.
+          expect(together.delegated).toHaveLength(3);
+          expect(new Set(together.delegated)).toEqual(
+            new Set([...requirements['admission-set'], ...requirements['eligibility-set']]),
+          );
+          expect(new Set(single.delegated)).toEqual(new Set([...requirements.admission, ...requirements.eligibility]));
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('proves them so for the Shell under the membership route', () =>
-    provesCarrier('membership route', 'NativeRouteRead of one request').pipe(Effect.provide(layers)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.provideContext(provesCarrier('membership route', 'NativeRouteRead of one request'), services),
+      ),
+    ),
   );
 
   it.effect('proves them so for a job that recovers', () =>
-    provesCarrier('recovery', 'RegisteredAssertion of one request').pipe(Effect.provide(layers)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.provideContext(provesCarrier('recovery', 'RegisteredAssertion of one request'), services),
+      ),
+    ),
   );
 
   it.effect('answers every customer of a mixed unit as a read of that customer alone', () =>
-    Effect.gen(function* mixedUnit() {
-      const recordIds = recordsOf(mixed);
-      const together = owners();
-      const { results } = yield* compareWithAlone(recordIds, together);
-      const tags = new Map(recordIds.map((recordId, index) => [recordId.replace(/-\d+$/u, ''), results[index]?._tag]));
-      expect(Object.fromEntries(tags)).toEqual({
-        company: 'CURRENT',
-        foreign: 'UNAVAILABLE',
-        merged: 'UNAVAILABLE',
-        'merged-company': 'UNAVAILABLE',
-        missing: 'ABSENT',
-        outside: 'UNAVAILABLE',
-        person: 'CURRENT',
-        refused: 'REFUSED',
-        'refused-company': 'REFUSED',
-      });
-      // Party's set is never asked for a customer Privacy refuses, and no owner for one outside the caller's scope.
-      expect(named(together.records('admission-set'), /^refused/u)).toEqual([]);
-      expect(named(together.records('admission'), /^refused-\d/u)).toEqual([]);
-      expect(named(together.asked(), /^(?:missing|outside)/u)).toEqual([]);
-      // Only customers the sets left out were asked for alone.
-      expect(named(together.records('eligibility'), /^(?:person|company)/u)).toEqual([]);
-      expect(named(together.records('admission'), /^(?:person|company)/u)).toEqual([]);
-    }).pipe(Effect.provide(layers)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* mixedUnit() {
+          const recordIds = recordsOf(mixed);
+          const together = owners();
+          const { results } = yield* compareWithAlone(recordIds, together);
+          const tags = new Map(
+            recordIds.map((recordId, index) => [recordId.replace(/-\d+$/u, ''), results[index]?._tag]),
+          );
+          expect(Object.fromEntries(tags)).toEqual({
+            company: 'CURRENT',
+            foreign: 'UNAVAILABLE',
+            merged: 'UNAVAILABLE',
+            'merged-company': 'UNAVAILABLE',
+            missing: 'ABSENT',
+            outside: 'UNAVAILABLE',
+            person: 'CURRENT',
+            refused: 'REFUSED',
+            'refused-company': 'REFUSED',
+          });
+          // Party's set is never asked for a customer Privacy refuses, and no owner for one outside the caller's scope.
+          expect(named(together.records('admission-set'), /^refused/u)).toEqual([]);
+          expect(named(together.records('admission'), /^refused-\d/u)).toEqual([]);
+          expect(named(together.asked(), /^(?:missing|outside)/u)).toEqual([]);
+          // Only customers the sets left out were asked for alone.
+          expect(named(together.records('eligibility'), /^(?:person|company)/u)).toEqual([]);
+          expect(named(together.records('admission'), /^(?:person|company)/u)).toEqual([]);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('judges alone only the customers of the Party set that failed', () =>
-    Effect.gen(function* failedSet() {
-      const recordIds = [...recordsOf(['person', 'company'], UNIT - 1), 'guarded-127'];
-      const together = owners();
-      const { results } = yield* compareWithAlone(recordIds, together);
-      expect(results.filter(Predicate.isTagged('CURRENT'))).toHaveLength(UNIT - 1);
-      const last = new Set(recordIds.slice(100));
-      expect(together.calls('admission-set')).toHaveLength(2);
-      expect(together.records('admission')).toEqual(last);
-      expect(together.records('eligibility')).toEqual(last);
-    }).pipe(Effect.provide(layers)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* failedSet() {
+          const recordIds = [...recordsOf(['person', 'company'], UNIT - 1), 'guarded-127'];
+          const together = owners();
+          const { results } = yield* compareWithAlone(recordIds, together);
+          expect(results.filter(Predicate.isTagged('CURRENT'))).toHaveLength(UNIT - 1);
+          const last = new Set(recordIds.slice(100));
+          expect(together.calls('admission-set')).toHaveLength(2);
+          expect(together.records('admission')).toEqual(last);
+          expect(together.records('eligibility')).toEqual(last);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('takes no refusal from a Privacy set: every customer it refuses is asked for alone', () =>
-    Effect.gen(function* refusedSet() {
-      const recordIds = recordsOf(['person', 'company', 'refused']);
-      const together = owners({ privacySetAllows: false });
-      const { results } = yield* compareWithAlone(recordIds, together);
-      expect(results.filter(Predicate.isTagged('REFUSED'))).toHaveLength(Math.floor(UNIT / 3));
-      expect(results.filter(Predicate.isTagged('CURRENT'))).toHaveLength(UNIT - Math.floor(UNIT / 3));
-      expect(together.calls('eligibility-set')).toHaveLength(1);
-      expect(together.calls('admission-set')).toHaveLength(0);
-      expect(together.calls('eligibility')).toHaveLength(UNIT);
-    }).pipe(Effect.provide(layers)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* refusedSet() {
+          const recordIds = recordsOf(['person', 'company', 'refused']);
+          const together = owners({ privacySetAllows: false });
+          const { results } = yield* compareWithAlone(recordIds, together);
+          expect(results.filter(Predicate.isTagged('REFUSED'))).toHaveLength(Math.floor(UNIT / 3));
+          expect(results.filter(Predicate.isTagged('CURRENT'))).toHaveLength(UNIT - Math.floor(UNIT / 3));
+          expect(together.calls('eligibility-set')).toHaveLength(1);
+          expect(together.calls('admission-set')).toHaveLength(0);
+          expect(together.calls('eligibility')).toHaveLength(UNIT);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('fails the read for its own unproved customer and answers its own refused one', () =>
-    Effect.gen(function* ownRecord() {
-      for (const own of ['merged-0', 'foreign-0', 'outside-0']) {
-        const read = yield* prepareRead(owners());
-        expect(yield* read([own, 'person-1']).pipe(Effect.flip)).toBeInstanceOf(ReadHandlerUnavailable);
-      }
-      const { results } = yield* compareWithAlone(['refused-0', 'person-1', 'company-2'], owners());
-      expect(results).toMatchObject([{ _tag: 'REFUSED' }, { _tag: 'CURRENT' }, { _tag: 'CURRENT' }]);
-    }).pipe(Effect.provide(layers)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* ownRecord() {
+          for (const own of ['merged-0', 'foreign-0', 'outside-0']) {
+            const read = yield* prepareRead(owners());
+            expect(yield* read([own, 'person-1']).pipe(Effect.flip)).toBeInstanceOf(ReadHandlerUnavailable);
+          }
+          const { results } = yield* compareWithAlone(['refused-0', 'person-1', 'company-2'], owners());
+          expect(results).toMatchObject([{ _tag: 'REFUSED' }, { _tag: 'CURRENT' }, { _tag: 'CURRENT' }]);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 
   it.effect('still fails a whole customer page for one customer Privacy refuses in its set', () =>
-    Effect.gen(function* refusedPage() {
-      const allowed = owners();
-      const { evidence } = yield* readPage(['person-0', 'company-1', 'merged-2'], allowed);
-      expect(evidence).toEqual({ resultCount: 2 });
-      expect(allowed.cost()).toEqual({ party: 1, privacy: 1 });
-      const refused = readPage(['person-0', 'refused-1', 'company-2'], owners());
-      expect(yield* refused.pipe(Effect.flip)).toBeInstanceOf(ReadHandlerUnavailable);
-    }).pipe(Effect.provide(layers)),
+    setup.pipe(
+      Effect.flatMap((services) =>
+        Effect.gen(function* refusedPage() {
+          const allowed = owners();
+          const { evidence } = yield* readPage(['person-0', 'company-1', 'merged-2'], allowed);
+          expect(evidence).toEqual({ resultCount: 2 });
+          expect(allowed.cost()).toEqual({ party: 1, privacy: 1 });
+          const refused = readPage(['person-0', 'refused-1', 'company-2'], owners());
+          expect(yield* refused.pipe(Effect.flip)).toBeInstanceOf(ReadHandlerUnavailable);
+        }).pipe(Effect.provideContext(services)),
+      ),
+    ),
   );
 });

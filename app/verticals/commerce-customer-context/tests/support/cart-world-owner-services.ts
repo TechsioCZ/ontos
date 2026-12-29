@@ -71,26 +71,33 @@ export const revokeRetailPortalProfileBindingForScope = (
   });
 
 const counterpartyAccessOf = (transaction: OwnerTransaction, scope: OperationalScope) =>
-  counterpartyAccessServicesForTransaction(transaction, scope).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        commerceAuthSha256Live,
-        Layer.succeed(PrincipalEligibility, principalEligibilityForTransaction(transaction)),
-        Layer.succeed(CounterpartyInvitationProofSealer, unavailableCounterpartyInvitationProofSealer()),
-      ),
-    ),
-  );
+  Effect.gen(function* counterpartyAccess() {
+    const services = yield* Layer.build(commerceAuthSha256Live);
+    return yield* counterpartyAccessServicesForTransaction(transaction, scope).pipe(
+      Effect.provideContext(services),
+      Effect.provideService(PrincipalEligibility, principalEligibilityForTransaction(transaction)),
+      Effect.provideService(CounterpartyInvitationProofSealer, unavailableCounterpartyInvitationProofSealer()),
+    );
+  });
 
 /** One Counterparty Commerce Access grant of the Action `grant-counterparty-commerce-access`, with the grantee's portal roles. */
 export const grantCounterpartyAccessForScope = (
   transaction: OwnerTransaction,
   scope: OperationalScope,
   input: GrantCounterpartyAccessInput,
-) => counterpartyAccessOf(transaction, scope).pipe(Effect.flatMap((port) => port.grant(input)));
+) =>
+  counterpartyAccessOf(transaction, scope).pipe(
+    Effect.flatMap((port) => port.grant(input)),
+    Effect.scoped,
+  );
 
 /** One revocation of the Action `revoke-counterparty-commerce-access`, which ends the portal roles that grant stood for. */
 export const revokeCounterpartyAccessForScope = (
   transaction: OwnerTransaction,
   scope: OperationalScope,
   input: RevokeCounterpartyAccessInput,
-) => counterpartyAccessOf(transaction, scope).pipe(Effect.flatMap((port) => port.revoke(input)));
+) =>
+  counterpartyAccessOf(transaction, scope).pipe(
+    Effect.flatMap((port) => port.revoke(input)),
+    Effect.scoped,
+  );

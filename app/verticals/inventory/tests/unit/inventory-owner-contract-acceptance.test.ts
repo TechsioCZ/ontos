@@ -564,7 +564,7 @@ describe('Inventory owner contract acceptance', () => {
       const first = yield* harness.service.create(payload(), actionContext);
       yield* harness.execute(first.result.effect.request);
       const retry = yield* harness.service.create(payload(), actionContext);
-      const established = Schema.decodeUnknownSync(EstablishedReservationCreateEffectSchema)(
+      const established = yield* Schema.decodeUnknownEffect(EstablishedReservationCreateEffectSchema)(
         Option.getOrThrow(yield* harness.effects.persistence.read(effectId)),
       );
       const requirement = Option.getOrThrow(Option.fromNullishOr(established.reservation.requirements[0]));
@@ -589,7 +589,7 @@ describe('Inventory owner contract acceptance', () => {
       const pending = yield* occurrenceHarness.service.create(occurrencePayload, actionContext);
       yield* occurrenceHarness.execute(pending.result.effect.request);
       const occurrenceRetry = yield* occurrenceHarness.service.create(occurrencePayload, actionContext);
-      const occurrenceTerminal = Schema.decodeUnknownSync(EstablishedReservationCreateEffectSchema)(
+      const occurrenceTerminal = yield* Schema.decodeUnknownEffect(EstablishedReservationCreateEffectSchema)(
         Option.getOrThrow(yield* occurrenceHarness.effects.persistence.read(effectId)),
       );
       expect(
@@ -620,7 +620,7 @@ describe('Inventory owner contract acceptance', () => {
       ]);
       const partialPending = yield* partialHarness.service.create(payload(), actionContext);
       yield* partialHarness.execute(partialPending.result.effect.request);
-      const partial = Schema.decodeUnknownSync(ReconciliationRequiredReservationCreateEffectSchema)(
+      const partial = yield* Schema.decodeUnknownEffect(ReconciliationRequiredReservationCreateEffectSchema)(
         Option.getOrThrow(yield* partialHarness.effects.persistence.read(effectId)),
       );
       expect((yield* Ref.get(partialHarness.effects.obligations)).size).toBe(0);
@@ -646,7 +646,7 @@ describe('Inventory owner contract acceptance', () => {
       });
       const unknownPending = yield* unknownHarness.service.create(unknownPayload, actionContext);
       yield* unknownHarness.execute(unknownPending.result.effect.request);
-      const indeterminate = Schema.decodeUnknownSync(IndeterminateReservationCreateEffectSchema)(
+      const indeterminate = yield* Schema.decodeUnknownEffect(IndeterminateReservationCreateEffectSchema)(
         Option.getOrThrow(yield* unknownHarness.effects.persistence.read(secondEffectId)),
       );
       expect((yield* Ref.get(unknownHarness.effects.obligations)).size).toBe(0);
@@ -663,10 +663,10 @@ describe('Inventory owner contract acceptance', () => {
         readPosition: () => Effect.succeed(Option.some(firstPosition)),
         unresolvedCreateEffects: Effect.succeed([partial, indeterminate]),
       }).read(firstPosition.ref);
-      const exact = Schema.decodeUnknownSync(ExactUnresolvedReservationEffectConstraintSchema)(
+      const exact = yield* Schema.decodeUnknownEffect(ExactUnresolvedReservationEffectConstraintSchema)(
         evidence.unresolvedReservationEffectConstraints[0],
       );
-      const unknown = Schema.decodeUnknownSync(IndeterminateUnresolvedReservationEffectConstraintSchema)(
+      const unknown = yield* Schema.decodeUnknownEffect(IndeterminateUnresolvedReservationEffectConstraintSchema)(
         evidence.unresolvedReservationEffectConstraints[1],
       );
 
@@ -687,7 +687,7 @@ describe('Inventory owner contract acceptance', () => {
       const create = yield* makeCreateHarness;
       const pending = yield* create.service.create(payload(), actionContext);
       yield* create.execute(pending.result.effect.request);
-      const established = Schema.decodeUnknownSync(EstablishedReservationCreateEffectSchema)(
+      const established = yield* Schema.decodeUnknownEffect(EstablishedReservationCreateEffectSchema)(
         Option.getOrThrow(yield* create.effects.persistence.read(effectId)),
       );
       const memory = makeConfirmationPersistence();
@@ -743,7 +743,7 @@ describe('Inventory owner contract acceptance', () => {
         const create = yield* makeCreateHarness;
         const pending = yield* create.service.create(payload(), actionContext);
         yield* create.execute(pending.result.effect.request);
-        const established = Schema.decodeUnknownSync(EstablishedReservationCreateEffectSchema)(
+        const established = yield* Schema.decodeUnknownEffect(EstablishedReservationCreateEffectSchema)(
           Option.getOrThrow(yield* create.effects.persistence.read(effectId)),
         );
         const release = makeReleaseHarness(established.reservation);
@@ -762,7 +762,7 @@ describe('Inventory owner contract acceptance', () => {
           },
         );
         yield* release.execution.execute({ legalEntityId, tenantId }, requested.result.effect.request);
-        const released = Schema.decodeUnknownSync(ReleasedReservationEffectSchema)(release.effects.read());
+        const released = yield* Schema.decodeUnknownEffect(ReleasedReservationEffectSchema)(release.effects.read());
 
         expect(requested.result.outcome).toBe('PENDING');
         expect(released.activeAllocations).toEqual([]);

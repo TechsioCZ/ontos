@@ -653,7 +653,7 @@ const scenario = Effect.fn('PreferencePeriod.nativeScenario')(function* nativeSc
       counterpartyRef: otherCounterpartyRef,
       profileRef: otherProfileRef,
     }).pipe(Effect.orDie);
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  }).pipe(Effect.provideContext(yield* Layer.build(NodeCrypto.layer)));
   const stale = yield* executeChange(
     [grant(staleEntitlement, at('10'), undefined, term())],
     otherInitial.state.revision,
@@ -838,7 +838,7 @@ const scenario = Effect.fn('PreferencePeriod.nativeScenario')(function* nativeSc
         (transaction) => transaction.invoke(readOwner, [profileId, 'COUNTERPARTY', counterpartyRef.resourceId]),
         'required',
       )
-      .pipe(Effect.provide(foreign.layer));
+      .pipe(Effect.provideContext(yield* Layer.build(foreign.layer)));
     expect(foreignRead[0]?.outcome).toBe('PROFILE_NOT_FOUND');
     const invalidCoverage = yield* fixture
       .prepareOwner(
@@ -987,8 +987,10 @@ const scenario = Effect.fn('PreferencePeriod.nativeScenario')(function* nativeSc
   return yield* Effect.void;
 });
 
-it.live(
-  'preserves exact preference periods through governed producers, native persistence and Current history',
-  () => Effect.scoped(scenario()).pipe(Effect.provide(services)),
-  60_000,
-);
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'preserves exact preference periods through governed producers, native persistence and Current history',
+    () => scenario(),
+    60_000,
+  );
+});

@@ -1450,7 +1450,7 @@ it.effect('executes the composite lint action itself and reports findings for ev
     const home = yield* Config.String('HOME');
     const ciDirectory = 'app/scripts/ci';
     const sourceRepository = fileURLToPath(new URL('../../../', import.meta.url));
-    const action = Schema.decodeUnknownSync(
+    const action = yield* Schema.decodeUnknownEffect(
       Schema.Struct({
         runs: Schema.Struct({
           steps: Schema.Array(

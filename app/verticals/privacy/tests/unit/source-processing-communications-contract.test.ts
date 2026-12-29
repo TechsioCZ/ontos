@@ -292,36 +292,40 @@ describe('#1396 the caller is bound to the consumer it claims, in both direction
       return (yield* runSourceProcessingEligibility(claimed, { scope, services })).result;
     });
 
-  it.effect(
-    'runs the real Read body for the Communications module and refuses an impersonator before any Privacy fact',
-    () =>
-      Effect.gen(function* readBody() {
-        const admitted = yield* run(request, callFrom('communications'));
-        expect(admitted).toEqual({
-          eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'PURPOSE_NOT_CURRENT' },
-          evaluatedAt: fixture.evaluatedAt,
-          outcome: 'DENIED',
-          reason: 'PROCESSING_NOT_ALLOWED',
-        });
-        // The impersonator learns nothing about the exact context: the plain, evidence-free denial, like Symmy's refusal.
-        for (const impersonator of ['party-registry', 'symmy-integration', undefined]) {
-          expect(yield* run(request, callFrom(impersonator))).toEqual({
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect(
+      'runs the real Read body for the Communications module and refuses an impersonator before any Privacy fact',
+      () =>
+        Effect.gen(function* readBody() {
+          const admitted = yield* run(request, callFrom('communications'));
+          expect(admitted).toEqual({
+            eligibility: { outcome: 'NOT_EVALUATED', reasonCode: 'PURPOSE_NOT_CURRENT' },
             evaluatedAt: fixture.evaluatedAt,
             outcome: 'DENIED',
-            reason: 'AUTHORITY_NOT_CURRENT',
+            reason: 'PROCESSING_NOT_ALLOWED',
           });
-        }
-      }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+          // The impersonator learns nothing about the exact context: the plain, evidence-free denial, like Symmy's refusal.
+          for (const impersonator of ['party-registry', 'symmy-integration', undefined]) {
+            expect(yield* run(request, callFrom(impersonator))).toEqual({
+              evaluatedAt: fixture.evaluatedAt,
+              outcome: 'DENIED',
+              reason: 'AUTHORITY_NOT_CURRENT',
+            });
+          }
+        }),
+    );
+  });
 
-  it.effect('refuses the Communications module for a context that belongs to another consumer', () =>
-    Effect.gen(function* borrowedIdentity() {
-      const party = decodeSource({ ...fixture.request, consumerModuleId: 'party.registry' });
-      expect(yield* run(party, callFrom('communications'))).toEqual({
-        evaluatedAt: fixture.evaluatedAt,
-        outcome: 'DENIED',
-        reason: 'AUTHORITY_NOT_CURRENT',
-      });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('refuses the Communications module for a context that belongs to another consumer', () =>
+      Effect.gen(function* borrowedIdentity() {
+        const party = decodeSource({ ...fixture.request, consumerModuleId: 'party.registry' });
+        expect(yield* run(party, callFrom('communications'))).toEqual({
+          evaluatedAt: fixture.evaluatedAt,
+          outcome: 'DENIED',
+          reason: 'AUTHORITY_NOT_CURRENT',
+        });
+      }),
+    );
+  });
 });

@@ -160,7 +160,7 @@ it.live('reference installation defaults check off and preserves commit hooks', 
       ULTRAMODERN_AGENT_REPOS_REQUIRED: 'true',
     });
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    const manifest = Schema.decodeUnknownSync(
+    const manifest = yield* Schema.decodeUnknownEffect(
       Schema.fromJsonString(
         Schema.Struct({
           repositories: Schema.Array(

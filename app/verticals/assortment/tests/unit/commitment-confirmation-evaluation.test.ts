@@ -3,7 +3,8 @@ import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/test
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Reactivity } from 'effect/reactivity';
 import { getActionServiceFactory, installOperationalScope } from '@app/core-runtime/testing/actions';
-import { NodeCrypto } from '@effect/platform-node';
+import { randomBytes } from 'node:crypto';
+import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 import { Context, DateTime, Effect, Exit, Layer, Option, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
@@ -417,7 +418,7 @@ it.effect('confirms a recorded single-product decision from a new Current owner 
     expect(confirmation.candidate).toEqual(exact);
     expect(confirmation.attemptRef).toEqual(attemptRef);
     expect(owners.issued).toHaveLength(1);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
 );
 
 it.effect('the registered Action refuses a stored ELIGIBLE decision without current owner authority', () =>
@@ -454,9 +455,10 @@ it.effect('the registered Action refuses a stored ELIGIBLE decision without curr
       }
       return Effect.succeed([]);
     });
-    const database = yield* makeWithDefaults().pipe(
-      Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+    const pg = yield* Layer.build(
+      scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
     );
+    const database = yield* Effect.provideContext(makeWithDefaults(), pg);
     yield* at(confirmedAt);
     const failure = yield* database.transaction((raw) =>
       Effect.gen(function* issue() {
@@ -474,7 +476,7 @@ it.effect('the registered Action refuses a stored ELIGIBLE decision without curr
       cause: { code: 'DEPENDENCY_FAILURE', safeReasonCode: 'DEPENDENCY_UNAVAILABLE' },
       reason: 'A Current Assortment PURCHASE proof cannot be established',
     });
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
 );
 
 it.effect('refuses a known denial apart from an owner that cannot answer, and records nothing', () =>
@@ -518,7 +520,7 @@ it.effect('refuses a known denial apart from an owner that cannot answer, and re
     const denied = yield* Effect.exit(owners.issuer().issue(payload, metadata('invocation-denied')));
     expect(failureTag(denied)).toBe('AssortmentCommitmentConfirmationInvalid');
     expect(owners.issued).toHaveLength(0);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
 );
 
 it.effect('confirms only a Candidate of the recorded decision that is still maximal ALLOW now', () =>
@@ -547,7 +549,7 @@ it.effect('confirms only a Candidate of the recorded decision that is still maxi
     );
     expect(failureTag(substituted)).toBe('AssortmentCommitmentConfirmationInvalid');
     expect(owners.issued).toHaveLength(0);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
 );
 
 it.effect('refuses foreign, unknown or mismatched Decision Evidence before deciding anything', () =>
@@ -571,7 +573,7 @@ it.effect('refuses foreign, unknown or mismatched Decision Evidence before decid
         payloadFor(
           {
             ...first,
-            decisionEvidence: Schema.decodeUnknownSync(AssortmentConsumerDecisionEvidenceReferenceSchema)({
+            decisionEvidence: yield* Schema.decodeUnknownEffect(AssortmentConsumerDecisionEvidenceReferenceSchema)({
               ...first.decisionEvidence,
               evidenceRef: {
                 ...first.decisionEvidence.evidenceRef,
@@ -591,7 +593,7 @@ it.effect('refuses foreign, unknown or mismatched Decision Evidence before decid
         payloadFor(
           {
             ...first,
-            decisionEvidence: Schema.decodeUnknownSync(AssortmentConsumerDecisionEvidenceReferenceSchema)({
+            decisionEvidence: yield* Schema.decodeUnknownEffect(AssortmentConsumerDecisionEvidenceReferenceSchema)({
               ...first.decisionEvidence,
               sourceRevision: {
                 ownerModuleId: 'commerce.assortment',
@@ -613,7 +615,7 @@ it.effect('refuses foreign, unknown or mismatched Decision Evidence before decid
     );
     expect(failureTag(foreignScope)).toBe('AssortmentCommitmentConfirmationScopeMismatch');
     expect(owners.issued).toHaveLength(0);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
 );
 
 it.effect('confirms a Set and each required component only with its own evidence and pinned composition', () =>
@@ -660,7 +662,7 @@ it.effect('confirms a Set and each required component only with its own evidence
     );
     expect(failureTag(repinned)).toBe('AssortmentCommitmentConfirmationUnavailable');
     expect(owners.issued).toHaveLength(3);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
 );
 
 it.effect('blocks a Set whose required component is denied, for the Set and for that component', () =>
@@ -692,7 +694,7 @@ it.effect('blocks a Set whose required component is denied, for the Set and for 
     );
     expect(failureTag(componentDenied)).toBe('AssortmentCommitmentConfirmationInvalid');
     expect(owners.issued).toHaveLength(0);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
 );
 
 it.effect('keeps an issued proof through a later rule change until expiry; renewal is a new owner decision', () =>
@@ -721,7 +723,7 @@ it.effect('keeps an issued proof through a later rule change until expiry; renew
     const expired = yield* Effect.exit(owners.verifier.verify(first, payload, first.expiresAt));
     expect(failureTag(expired)).toBe('AssortmentCommitmentConfirmationExpired');
     expect(owners.issued).toHaveLength(2);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
 );
 
 it.effect('verifies only a Confirmation the issuer recorded, unchanged, in its own scope', () =>
@@ -767,5 +769,5 @@ it.effect('verifies only a Confirmation the issuer recorded, unchanged, in its o
     expect(failureTag(yield* Effect.exit(owners.verifier.verify(issued, otherAttempt, use)))).toBe(
       'AssortmentCommitmentConfirmationScopeMismatch',
     );
-  }).pipe(Effect.provide(NodeCrypto.layer)),
+  }).pipe(Effect.provideService(SecureRandom.SecureRandom, SecureRandom.make(randomBytes))),
 );

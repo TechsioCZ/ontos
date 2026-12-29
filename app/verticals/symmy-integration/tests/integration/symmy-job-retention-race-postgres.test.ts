@@ -56,13 +56,13 @@ const fixture = Effect.gen(function* nativeRaceFixture() {
   const principalId = crypto.randomUUID();
   const routeId = crypto.randomUUID();
   const scope: OperationalScope = {
-    ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+    ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
       authBindingId: crypto.randomUUID(),
       authContextRef: 'better-auth-api-key:internal-retention-race',
       authMethod: 'api_key',
       principalId,
       tenantId,
-    }),
+    })),
     audience: 'symmy-integration',
     correlationId: 'internal-retention-race',
   };
@@ -76,7 +76,7 @@ const fixture = Effect.gen(function* nativeRaceFixture() {
       yield* adminDb.delete(symmyJobRoutes).where(eq(symmyJobRoutes.tenantId, tenantId));
     }).pipe(Effect.orDie),
   );
-  const plan = Schema.decodeUnknownSync(SymmyFixtureExecutionPlanSchema)({
+  const plan = yield* Schema.decodeUnknownEffect(SymmyFixtureExecutionPlanSchema)({
     items: [
       {
         effects: [
@@ -126,7 +126,7 @@ const fixture = Effect.gen(function* nativeRaceFixture() {
   const [effect] = yield* Schema.decodeUnknownEffect(Schema.Tuple([Schema.Struct({ effectId: SymmyEffectIdSchema })]))(
     effects,
   );
-  const policy = Schema.decodeUnknownSync(SymmyJobRetentionPolicySchema)({
+  const policy = yield* Schema.decodeUnknownEffect(SymmyJobRetentionPolicySchema)({
     governanceLegalEntityId: crypto.randomUUID(),
     policyId: 'race-retention',
     retentionMs: 1,
@@ -183,339 +183,342 @@ const awaitNativeLockWait = (state: Effect.Success<typeof fixture>, blockerPid: 
     TestClock.withLive,
   );
 
-for (const order of ['CLAIM_FIRST', 'PURGE_FIRST'] as const) {
-  it.effect(`serializes native ${order} with an independently blocked connection`, () =>
-    Effect.gen(function* verifyRace() {
-      // INTERNAL_CONTRACT owner persistence proof: both connections invoke real scoped production routines.
-      const state = yield* fixture;
-      const firstReady = yield* Deferred.make<number>();
-      const releaseFirst = yield* Deferred.make<boolean>();
-      const secondReady = yield* Deferred.make<number>();
-      const token = crypto.randomUUID();
-      const firstFiber = yield* Effect.forkChild(
-        state.firstDb.transaction((tx) =>
-          Effect.gen(function* firstTransaction() {
-            const executor = yield* installOperationalScope(
-              tx,
-              order === 'CLAIM_FIRST' ? state.scope : state.governanceScope,
-              FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-            );
-            const [pid] = yield* Schema.decodeUnknownEffect(pidSchema)(
-              yield* state.first<{ pid: number }>`select pg_backend_pid() as pid`,
-            );
-            const result =
-              order === 'CLAIM_FIRST'
-                ? yield* symmyJobExecutionStore(executor).claim(state.jobId, state.effectId, token)
-                : yield* symmyJobRetentionStore(executor).purge(state.purgeInput);
-            yield* Deferred.succeed(firstReady, pid.pid);
-            yield* Deferred.await(releaseFirst);
-            return result;
-          }),
-        ),
-      );
-      const firstPid = yield* Deferred.await(firstReady);
-      const secondFiber = yield* Effect.forkChild(
-        state.secondDb.transaction((tx) =>
-          Effect.gen(function* secondTransaction() {
-            const executor = yield* installOperationalScope(
-              tx,
-              order === 'CLAIM_FIRST' ? state.governanceScope : state.scope,
-              FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
-            );
-            const [pid] = yield* Schema.decodeUnknownEffect(pidSchema)(
-              yield* state.second<{ pid: number }>`select pg_backend_pid() as pid`,
-            );
-            yield* Deferred.succeed(secondReady, pid.pid);
-            return order === 'CLAIM_FIRST'
-              ? yield* symmyJobRetentionStore(executor).purge(state.purgeInput)
-              : yield* symmyJobExecutionStore(executor).claim(state.jobId, state.effectId, crypto.randomUUID());
-          }),
-        ),
-      );
-      const secondPid = yield* Deferred.await(secondReady);
-      const blocked = yield* awaitNativeLockWait(state, firstPid, secondPid).pipe(
-        Effect.ensuring(Deferred.succeed(releaseFirst, true)),
-      );
-      expect(blocked).toBe(true);
-      const [firstResult, secondResult] = yield* Effect.all([Fiber.join(firstFiber), Fiber.join(secondFiber)], {
-        concurrency: 2,
-      });
-      if (order === 'CLAIM_FIRST') {
-        expect(firstResult).toMatchObject({ mode: 'execute' });
-        expect(secondResult).toBe('BLOCKED');
-        const rows = yield* state.adminDb
-          .select({ state: symmyJobEffects.state })
-          .from(symmyJobEffects)
-          .where(eq(symmyJobEffects.effectId, state.effectId));
-        expect(rows).toEqual([{ state: 'attempting' }]);
-        // Lease expiry makes the effect recoverable, not disposable. The owner might already have committed.
-        yield* state.admin`update symmy_integration.job_effects set lease_until=clock_timestamp()-interval '1 second'
-          where tenant_id=${state.scope.tenantId} and effect_id=${state.effectId}`;
-        const purge = state.secondDb.transaction((tx) =>
-          installOperationalScope(tx, state.governanceScope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
-            Effect.flatMap((executor) => symmyJobRetentionStore(executor).purge(state.purgeInput)),
-          ),
-        );
-        expect(yield* purge).toBe('BLOCKED');
-        const recoveryToken = crypto.randomUUID();
-        yield* state.firstDb.transaction((tx) =>
-          Effect.gen(function* recover() {
-            const store = symmyJobExecutionStore(
-              yield* installOperationalScope(tx, state.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
-            );
-            const recovery = yield* store.claim(state.jobId, state.effectId, recoveryToken);
-            expect(recovery.mode).toBe('recover');
-            expect(yield* store.markIndeterminate(state.jobId, state.effectId, recoveryToken, recovery.version)).toBe(
-              true,
-            );
-          }),
-        );
-        expect(yield* purge).toBe('BLOCKED');
-        const tombstones = state.adminDb
-          .select()
-          .from(symmyJobRetentionTombstones)
-          .where(eq(symmyJobRetentionTombstones.jobId, state.jobId));
-        expect(yield* tombstones).toHaveLength(0);
-        // Once recovery reconciles the owner's outcome, the approved disposition erases the intent and keeps the outcome.
-        const reconciledToken = crypto.randomUUID();
-        yield* state.firstDb.transaction((tx) =>
-          Effect.gen(function* reconcile() {
-            const store = symmyJobExecutionStore(
-              yield* installOperationalScope(tx, state.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
-            );
-            const recovery = yield* store.claim(state.jobId, state.effectId, reconciledToken);
-            expect(recovery.mode).toBe('recover');
-            const outcome = Schema.decodeUnknownSync(SymmyEffectOutcomeSchema)({
-              effectId: state.effectId,
-              owner: 'commerce.catalog',
-              status: 'accepted_change',
-            });
-            expect(yield* store.settle(state.jobId, state.effectId, reconciledToken, recovery.version, outcome)).toBe(
-              true,
-            );
-          }),
-        );
-        expect(yield* purge).toBe('PURGED');
-        expect(yield* tombstones).toHaveLength(1);
-        const settled = yield* state.adminDb
-          .select({ effect: symmyJobEffects.effect, outcome: symmyJobEffects.outcome, state: symmyJobEffects.state })
-          .from(symmyJobEffects)
-          .where(eq(symmyJobEffects.effectId, state.effectId));
-        expect(settled).toMatchObject([{ outcome: { status: 'accepted_change' }, state: 'settled' }]);
-        expect(JSON.stringify(settled)).not.toContain('internal-record');
-      } else {
-        expect(firstResult).toBe('PURGED');
-        expect(secondResult).toMatchObject({ mode: 'blocked' });
-        const rows = yield* state.adminDb
-          .select({ effect: symmyJobEffects.effect })
-          .from(symmyJobEffects)
-          .where(eq(symmyJobEffects.effectId, state.effectId));
-        expect(JSON.stringify(rows)).toContain('ERASED.');
-        expect(JSON.stringify(rows)).not.toContain('internal-record');
-      }
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
-  );
-}
-
-it.effect(
-  'erases an admitted job that pins no owner effect, and blocks one whose plan pins effects it never wrote',
-  () =>
-    Effect.gen(function* zeroEffectJob() {
-      const state = yield* fixture;
-      const { routeId } = state.purgeInput.policy;
-      const insertJob = (items: readonly unknown[]) =>
-        Effect.gen(function* insertPlannedJob() {
-          const jobId = crypto.randomUUID();
-          // A distinct 64-digit hex digest per job, as the admission stores a SHA-256.
-          const digest = jobId.replaceAll('-', '').repeat(2);
-          const plan = JSON.stringify({ items });
-          yield* state.admin`insert into symmy_integration.import_jobs(job_id,tenant_id,route_id,route_key,route_revision,mapping_version,principal_id,fixture_id,idempotency_digest,intent_digest,phase,execution_plan)
+const zeroEffectJobScenario = Effect.gen(function* zeroEffectJob() {
+  const state = yield* fixture;
+  const { routeId } = state.purgeInput.policy;
+  const insertJob = (items: readonly unknown[]) =>
+    Effect.gen(function* insertPlannedJob() {
+      const jobId = crypto.randomUUID();
+      // A distinct 64-digit hex digest per job, as the admission stores a SHA-256.
+      const digest = jobId.replaceAll('-', '').repeat(2);
+      const plan = JSON.stringify({ items });
+      yield* state.admin`insert into symmy_integration.import_jobs(job_id,tenant_id,route_id,route_key,route_revision,mapping_version,principal_id,fixture_id,idempotency_digest,intent_digest,phase,execution_plan)
           values(${jobId},${state.scope.tenantId},${routeId},'productsBatch','v1','v1',${state.scope.principalId},'internal-race',${digest},${digest},'admitted',${plan}::jsonb)`;
-          return jobId;
-        });
-      const purgeJob = (jobId: string) =>
-        state.secondDb.transaction((tx) =>
-          installOperationalScope(tx, state.governanceScope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
-            Effect.flatMap((executor) =>
-              symmyJobRetentionStore(executor).purge({
-                ...state.purgeInput,
-                authority: {
-                  ...state.purgeInput.authority,
-                  contentScopeRef: symmyJobIntentContentRef(jobId),
-                  resourceRef: symmyJobResourceRef(jobId),
-                },
-                jobId,
-              }),
-            ),
-          ),
-        );
-      // An ERP batch of customers the owner never named: one item, refused for missing context, and no effect row.
-      const unsupported = yield* insertJob([
-        {
-          effects: [],
-          itemId: crypto.randomUUID(),
-          itemKey: 'membership-0',
-          unsupportedBranches: [{ branchId: crypto.randomUUID(), branchKey: 'customer', kind: 'CustomerHint' }],
-        },
-      ]);
-      expect(yield* purgeJob(unsupported)).toBe('PURGED');
-      const [tombstone] = yield* state.adminDb
-        .select({ retained: symmyJobRetentionTombstones.retainedEffectIds })
-        .from(symmyJobRetentionTombstones)
-        .where(eq(symmyJobRetentionTombstones.jobId, unsupported));
-      expect(tombstone?.retained).toEqual([]);
-      const [erased] = yield* state.admin<{
-        plan: unknown;
-      }>`select execution_plan as plan from symmy_integration.import_jobs where job_id=${unsupported}`;
-      expect(erased?.plan).toMatchObject({ items: [{ effects: [], unsupportedBranches: [{ kind: 'CustomerHint' }] }] });
-      expect(JSON.stringify(erased?.plan)).not.toContain('membership-0');
-      // A part of a request refused for good pins no plan. It is purged once, and keeps the refusal its status answers.
-      const refused = crypto.randomUUID();
-      const planless = crypto.randomUUID();
-      const digest = refused.replaceAll('-', '').repeat(2);
-      const refusal = JSON.stringify({ reason: 'privacy_use_refused', status: 'denied' });
-      yield* state.admin`insert into symmy_integration.import_jobs(job_id,tenant_id,route_id,route_key,route_revision,mapping_version,principal_id,fixture_id,idempotency_digest,intent_digest,phase,request_digest,request_part,request_parts,request_body_digest,refusal,refused_items)
-        values(${refused},${state.scope.tenantId},${routeId},'productsBatch','v1','v1',${state.scope.principalId},'internal-race',${digest},${digest},'admitted',${digest},1,2,${digest},${refusal}::jsonb,3)`;
-      expect(yield* purgeJob(refused)).toBe('PURGED');
-      expect(yield* purgeJob(refused)).toBe('ALREADY_PURGED');
-      const [kept] = yield* state.adminDb
-        .select({
-          executionPlan: symmyImportJobs.executionPlan,
-          refusal: symmyImportJobs.refusal,
-          refusedItems: symmyImportJobs.refusedItems,
-          retained: symmyJobRetentionTombstones.retainedEffectIds,
-        })
-        .from(symmyImportJobs)
-        .innerJoin(symmyJobRetentionTombstones, eq(symmyJobRetentionTombstones.jobId, symmyImportJobs.jobId))
-        .where(eq(symmyImportJobs.jobId, refused));
-      expect(kept).toEqual({
-        executionPlan: null,
-        refusal: { reason: 'privacy_use_refused', status: 'denied' },
-        refusedItems: 3,
-        retained: [],
-      });
-      // Any other job without a plan is still not understood.
-      const planlessDigest = planless.replaceAll('-', '').repeat(2);
-      yield* state.admin`insert into symmy_integration.import_jobs(job_id,tenant_id,route_id,route_key,route_revision,mapping_version,principal_id,fixture_id,idempotency_digest,intent_digest,phase)
-        values(${planless},${state.scope.tenantId},${routeId},'productsBatch','v1','v1',${state.scope.principalId},'internal-race',${planlessDigest},${planlessDigest},'admitted')`;
-      expect(yield* purgeJob(planless)).toBe('BLOCKED');
-      // A plan that pins an effect with no effect row is inconsistent: retention refuses it rather than guess.
-      const inconsistent = yield* insertJob([
-        { effects: [{ effectKey: 'catalog' }], itemId: crypto.randomUUID(), itemKey: 'internal-row' },
-      ]);
-      expect(yield* purgeJob(inconsistent)).toBe('BLOCKED');
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, Reactivity.layer))),
-);
-
-it.effect(
-  'binds the immutable target scope and explicit verified Privacy governance scope before consulting Privacy',
-  () =>
-    Effect.gen(function* scopeBoundary() {
-      const state = yield* fixture;
-      let privacyCalls = 0;
-      let approved = false;
-      const handoff = Schema.decodeUnknownSync(PrivacyMeasureHandoffSchema)({
-        contentScopeRefs: [symmyJobIntentContentRef(state.jobId)],
-        controllerObligationRef: null,
-        dispositionDecision: 'DELETE',
-        expectedEvidenceRefs: [],
-        idempotencyKey: 'internal-scope-check',
-        kind: 'DELETE',
-        measureId: 'internal-scope-measure',
-        owningCapability: 'integration.symmy',
-        preconditionRefs: [],
-        requestedAt: '2026-11-07T00:00:00.000Z',
-        requestedResult: 'Exact operational payload',
-        resourceRefs: [symmyJobResourceRef(state.jobId)],
-        right: 'ERASURE',
-        sourceDecisionRef: 'internal-scope-decision',
-        sourceDecisionRevision: 1,
-        subjectRef: 'internal-scope-subject',
-        taskId: 'internal-scope-task',
-        tenantId: state.scope.tenantId,
-      });
-      let configuredTarget: string | null = null;
-      const privacy = SymmyJobPrivacy.of({
-        current: () =>
-          Effect.sync(() => {
-            privacyCalls += 1;
-            return approved
-              ? {
-                  authorityReceiptRef: 'internal-scope-decision',
-                  sourceDecisionRevision: 1,
-                  status: 'CURRENT_APPROVED' as const,
-                }
-              : { status: 'BLOCKED' as const };
+      return jobId;
+    });
+  const purgeJob = (jobId: string) =>
+    state.secondDb.transaction((tx) =>
+      installOperationalScope(tx, state.governanceScope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
+        Effect.flatMap((executor) =>
+          symmyJobRetentionStore(executor).purge({
+            ...state.purgeInput,
+            authority: {
+              ...state.purgeInput.authority,
+              contentScopeRef: symmyJobIntentContentRef(jobId),
+              resourceRef: symmyJobResourceRef(jobId),
+            },
+            jobId,
           }),
-      });
-      const companyA = state.purgeInput.policy.governanceLegalEntityId;
-      const companyB = Schema.decodeUnknownSync(LegalEntityIdSchema)(crypto.randomUUID());
-      // The route's retention is route data, written here by the administrative login with the target under test.
-      const configure = Effect.suspend(() =>
-        state.adminDb
-          .delete(symmyRouteRetentionPolicies)
-          .where(eq(symmyRouteRetentionPolicies.tenantId, state.purgeInput.policy.tenantId))
-          .pipe(
-            Effect.andThen(
-              state.adminDb.insert(symmyRouteRetentionPolicies).values({
-                governanceLegalEntityId: state.purgeInput.policy.governanceLegalEntityId,
-                policyId: state.purgeInput.policy.policyId,
-                retentionMs: state.purgeInput.policy.retentionMs,
-                revision: state.purgeInput.policy.revision,
-                routeId: state.purgeInput.policy.routeId,
-                targetLegalEntityId: configuredTarget,
-                tenantId: state.purgeInput.policy.tenantId,
-              }),
+        ),
+      ),
+    );
+  // An ERP batch of customers the owner never named: one item, refused for missing context, and no effect row.
+  const unsupported = yield* insertJob([
+    {
+      effects: [],
+      itemId: crypto.randomUUID(),
+      itemKey: 'membership-0',
+      unsupportedBranches: [{ branchId: crypto.randomUUID(), branchKey: 'customer', kind: 'CustomerHint' }],
+    },
+  ]);
+  expect(yield* purgeJob(unsupported)).toBe('PURGED');
+  const [tombstone] = yield* state.adminDb
+    .select({ retained: symmyJobRetentionTombstones.retainedEffectIds })
+    .from(symmyJobRetentionTombstones)
+    .where(eq(symmyJobRetentionTombstones.jobId, unsupported));
+  expect(tombstone?.retained).toEqual([]);
+  const [erased] = yield* state.admin<{
+    plan: unknown;
+  }>`select execution_plan as plan from symmy_integration.import_jobs where job_id=${unsupported}`;
+  expect(erased?.plan).toMatchObject({
+    items: [{ effects: [], unsupportedBranches: [{ kind: 'CustomerHint' }] }],
+  });
+  expect(JSON.stringify(erased?.plan)).not.toContain('membership-0');
+  // A part of a request refused for good pins no plan. It is purged once, and keeps the refusal its status answers.
+  const refused = crypto.randomUUID();
+  const planless = crypto.randomUUID();
+  const digest = refused.replaceAll('-', '').repeat(2);
+  const refusal = JSON.stringify({ reason: 'privacy_use_refused', status: 'denied' });
+  yield* state.admin`insert into symmy_integration.import_jobs(job_id,tenant_id,route_id,route_key,route_revision,mapping_version,principal_id,fixture_id,idempotency_digest,intent_digest,phase,request_digest,request_part,request_parts,request_body_digest,refusal,refused_items)
+        values(${refused},${state.scope.tenantId},${routeId},'productsBatch','v1','v1',${state.scope.principalId},'internal-race',${digest},${digest},'admitted',${digest},1,2,${digest},${refusal}::jsonb,3)`;
+  expect(yield* purgeJob(refused)).toBe('PURGED');
+  expect(yield* purgeJob(refused)).toBe('ALREADY_PURGED');
+  const [kept] = yield* state.adminDb
+    .select({
+      executionPlan: symmyImportJobs.executionPlan,
+      refusal: symmyImportJobs.refusal,
+      refusedItems: symmyImportJobs.refusedItems,
+      retained: symmyJobRetentionTombstones.retainedEffectIds,
+    })
+    .from(symmyImportJobs)
+    .innerJoin(symmyJobRetentionTombstones, eq(symmyJobRetentionTombstones.jobId, symmyImportJobs.jobId))
+    .where(eq(symmyImportJobs.jobId, refused));
+  expect(kept).toEqual({
+    executionPlan: null,
+    refusal: { reason: 'privacy_use_refused', status: 'denied' },
+    refusedItems: 3,
+    retained: [],
+  });
+  // Any other job without a plan is still not understood.
+  const planlessDigest = planless.replaceAll('-', '').repeat(2);
+  yield* state.admin`insert into symmy_integration.import_jobs(job_id,tenant_id,route_id,route_key,route_revision,mapping_version,principal_id,fixture_id,idempotency_digest,intent_digest,phase)
+        values(${planless},${state.scope.tenantId},${routeId},'productsBatch','v1','v1',${state.scope.principalId},'internal-race',${planlessDigest},${planlessDigest},'admitted')`;
+  expect(yield* purgeJob(planless)).toBe('BLOCKED');
+  // A plan that pins an effect with no effect row is inconsistent: retention refuses it rather than guess.
+  const inconsistent = yield* insertJob([
+    { effects: [{ effectKey: 'catalog' }], itemId: crypto.randomUUID(), itemKey: 'internal-row' },
+  ]);
+  expect(yield* purgeJob(inconsistent)).toBe('BLOCKED');
+});
+
+const scopeBoundaryScenario = Effect.gen(function* scopeBoundary() {
+  const state = yield* fixture;
+  let privacyCalls = 0;
+  let approved = false;
+  const handoff = yield* Schema.decodeUnknownEffect(PrivacyMeasureHandoffSchema)({
+    contentScopeRefs: [symmyJobIntentContentRef(state.jobId)],
+    controllerObligationRef: null,
+    dispositionDecision: 'DELETE',
+    expectedEvidenceRefs: [],
+    idempotencyKey: 'internal-scope-check',
+    kind: 'DELETE',
+    measureId: 'internal-scope-measure',
+    owningCapability: 'integration.symmy',
+    preconditionRefs: [],
+    requestedAt: '2026-11-07T00:00:00.000Z',
+    requestedResult: 'Exact operational payload',
+    resourceRefs: [symmyJobResourceRef(state.jobId)],
+    right: 'ERASURE',
+    sourceDecisionRef: 'internal-scope-decision',
+    sourceDecisionRevision: 1,
+    subjectRef: 'internal-scope-subject',
+    taskId: 'internal-scope-task',
+    tenantId: state.scope.tenantId,
+  });
+  let configuredTarget: string | null = null;
+  const privacy = SymmyJobPrivacy.of({
+    current: () =>
+      Effect.sync(() => {
+        privacyCalls += 1;
+        return approved
+          ? {
+              authorityReceiptRef: 'internal-scope-decision',
+              sourceDecisionRevision: 1,
+              status: 'CURRENT_APPROVED' as const,
+            }
+          : { status: 'BLOCKED' as const };
+      }),
+  });
+  const companyA = state.purgeInput.policy.governanceLegalEntityId;
+  const companyB = yield* Schema.decodeUnknownEffect(LegalEntityIdSchema)(crypto.randomUUID());
+  // The route's retention is route data, written here by the administrative login with the target under test.
+  const configure = Effect.suspend(() =>
+    state.adminDb
+      .delete(symmyRouteRetentionPolicies)
+      .where(eq(symmyRouteRetentionPolicies.tenantId, state.purgeInput.policy.tenantId))
+      .pipe(
+        Effect.andThen(
+          state.adminDb.insert(symmyRouteRetentionPolicies).values({
+            governanceLegalEntityId: state.purgeInput.policy.governanceLegalEntityId,
+            policyId: state.purgeInput.policy.policyId,
+            retentionMs: state.purgeInput.policy.retentionMs,
+            revision: state.purgeInput.policy.revision,
+            routeId: state.purgeInput.policy.routeId,
+            targetLegalEntityId: configuredTarget,
+            tenantId: state.purgeInput.policy.tenantId,
+          }),
+        ),
+      ),
+  );
+  const run = (scope: OperationalScope) =>
+    configure.pipe(
+      Effect.andThen(
+        state.firstDb
+          .transaction((tx) =>
+            installOperationalScope(tx, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
+              Effect.flatMap((executor) => symmyJobRetentionService(executor, scope)),
+              Effect.flatMap((service) => service.purge(handoff)),
+              Effect.map((result) => result.status),
             ),
-          ),
-      );
-      const run = (scope: OperationalScope) =>
-        configure.pipe(
-          Effect.andThen(
-            state.firstDb
-              .transaction((tx) =>
-                installOperationalScope(tx, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
-                  Effect.flatMap((executor) => symmyJobRetentionService(executor, scope)),
-                  Effect.flatMap((service) => service.purge(handoff)),
-                  Effect.map((result) => result.status),
-                ),
-              )
-              .pipe(Effect.provideService(SymmyJobPrivacy, privacy)),
+          )
+          .pipe(Effect.provideService(SymmyJobPrivacy, privacy)),
+      ),
+    );
+  const wrong = yield* run({ ...state.scope, legalEntityId: companyB }).pipe(Effect.flip);
+  expect(wrong).toMatchObject({ code: 'retention_scope_denied' });
+  expect(privacyCalls).toBe(0);
+  expect(yield* run(state.scope).pipe(Effect.flip)).toMatchObject({ code: 'retention_scope_denied' });
+  expect(privacyCalls).toBe(0);
+  expect(yield* run(state.governanceScope)).toBe('BLOCKED');
+  expect(privacyCalls).toBe(1);
+  // The provider is deliberately denied here; this tests the owner's native scoped selection, not Privacy grant acceptance.
+  yield* state.adminDb
+    .update(symmyImportJobs)
+    .set({ legalEntityId: companyA })
+    .where(eq(symmyImportJobs.jobId, state.jobId));
+  expect(yield* run(state.governanceScope).pipe(Effect.flip)).toMatchObject({ code: 'retention_scope_denied' });
+  expect(privacyCalls).toBe(1);
+  configuredTarget = companyA;
+  expect(yield* run({ ...state.scope, legalEntityId: companyB }).pipe(Effect.flip)).toMatchObject({
+    code: 'retention_scope_denied',
+  });
+  expect(privacyCalls).toBe(1);
+  expect(yield* run({ ...state.scope, legalEntityId: companyA })).toBe('BLOCKED');
+  expect(privacyCalls).toBe(2);
+  // TestClock is before native admittedAt: even approved eligibility cannot cancel execution before retention expires.
+  approved = true;
+  expect(yield* run({ ...state.scope, legalEntityId: companyA })).toBe('BLOCKED');
+  expect(privacyCalls).toBe(3);
+  expect(
+    yield* state.adminDb
+      .select()
+      .from(symmyJobRetentionTombstones)
+      .where(eq(symmyJobRetentionTombstones.jobId, state.jobId)),
+  ).toHaveLength(0);
+});
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer))((suite) => {
+  for (const order of ['CLAIM_FIRST', 'PURGE_FIRST'] as const) {
+    suite.effect(`serializes native ${order} with an independently blocked connection`, () =>
+      Effect.gen(function* verifyRace() {
+        // INTERNAL_CONTRACT owner persistence proof: both connections invoke real scoped production routines.
+        const state = yield* fixture;
+        const firstReady = yield* Deferred.make<number>();
+        const releaseFirst = yield* Deferred.make<boolean>();
+        const secondReady = yield* Deferred.make<number>();
+        const token = crypto.randomUUID();
+        const firstFiber = yield* Effect.forkChild(
+          state.firstDb.transaction((tx) =>
+            Effect.gen(function* firstTransaction() {
+              const executor = yield* installOperationalScope(
+                tx,
+                order === 'CLAIM_FIRST' ? state.scope : state.governanceScope,
+                FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+              );
+              const [pid] = yield* Schema.decodeUnknownEffect(pidSchema)(
+                yield* state.first<{ pid: number }>`select pg_backend_pid() as pid`,
+              );
+              const result =
+                order === 'CLAIM_FIRST'
+                  ? yield* symmyJobExecutionStore(executor).claim(state.jobId, state.effectId, token)
+                  : yield* symmyJobRetentionStore(executor).purge(state.purgeInput);
+              yield* Deferred.succeed(firstReady, pid.pid);
+              yield* Deferred.await(releaseFirst);
+              return result;
+            }),
           ),
         );
-      const wrong = yield* run({ ...state.scope, legalEntityId: companyB }).pipe(Effect.flip);
-      expect(wrong).toMatchObject({ code: 'retention_scope_denied' });
-      expect(privacyCalls).toBe(0);
-      expect(yield* run(state.scope).pipe(Effect.flip)).toMatchObject({ code: 'retention_scope_denied' });
-      expect(privacyCalls).toBe(0);
-      expect(yield* run(state.governanceScope)).toBe('BLOCKED');
-      expect(privacyCalls).toBe(1);
-      // The provider is deliberately denied here; this tests the owner's native scoped selection, not Privacy grant acceptance.
-      yield* state.adminDb
-        .update(symmyImportJobs)
-        .set({ legalEntityId: companyA })
-        .where(eq(symmyImportJobs.jobId, state.jobId));
-      expect(yield* run(state.governanceScope).pipe(Effect.flip)).toMatchObject({ code: 'retention_scope_denied' });
-      expect(privacyCalls).toBe(1);
-      configuredTarget = companyA;
-      expect(yield* run({ ...state.scope, legalEntityId: companyB }).pipe(Effect.flip)).toMatchObject({
-        code: 'retention_scope_denied',
-      });
-      expect(privacyCalls).toBe(1);
-      expect(yield* run({ ...state.scope, legalEntityId: companyA })).toBe('BLOCKED');
-      expect(privacyCalls).toBe(2);
-      // TestClock is before native admittedAt: even approved eligibility cannot cancel execution before retention expires.
-      approved = true;
-      expect(yield* run({ ...state.scope, legalEntityId: companyA })).toBe('BLOCKED');
-      expect(privacyCalls).toBe(3);
-      expect(
-        yield* state.adminDb
-          .select()
-          .from(symmyJobRetentionTombstones)
-          .where(eq(symmyJobRetentionTombstones.jobId, state.jobId)),
-      ).toHaveLength(0);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, Reactivity.layer, FetchHttpClient.layer)),
-    ),
-);
+        const firstPid = yield* Deferred.await(firstReady);
+        const secondFiber = yield* Effect.forkChild(
+          state.secondDb.transaction((tx) =>
+            Effect.gen(function* secondTransaction() {
+              const executor = yield* installOperationalScope(
+                tx,
+                order === 'CLAIM_FIRST' ? state.governanceScope : state.scope,
+                FIXTURE_DATABASE_IDENTITY_ENROLLMENT,
+              );
+              const [pid] = yield* Schema.decodeUnknownEffect(pidSchema)(
+                yield* state.second<{ pid: number }>`select pg_backend_pid() as pid`,
+              );
+              yield* Deferred.succeed(secondReady, pid.pid);
+              return order === 'CLAIM_FIRST'
+                ? yield* symmyJobRetentionStore(executor).purge(state.purgeInput)
+                : yield* symmyJobExecutionStore(executor).claim(state.jobId, state.effectId, crypto.randomUUID());
+            }),
+          ),
+        );
+        const secondPid = yield* Deferred.await(secondReady);
+        const blocked = yield* awaitNativeLockWait(state, firstPid, secondPid).pipe(
+          Effect.ensuring(Deferred.succeed(releaseFirst, true)),
+        );
+        expect(blocked).toBe(true);
+        const [firstResult, secondResult] = yield* Effect.all([Fiber.join(firstFiber), Fiber.join(secondFiber)], {
+          concurrency: 2,
+        });
+        if (order === 'CLAIM_FIRST') {
+          expect(firstResult).toMatchObject({ mode: 'execute' });
+          expect(secondResult).toBe('BLOCKED');
+          const rows = yield* state.adminDb
+            .select({ state: symmyJobEffects.state })
+            .from(symmyJobEffects)
+            .where(eq(symmyJobEffects.effectId, state.effectId));
+          expect(rows).toEqual([{ state: 'attempting' }]);
+          // Lease expiry makes the effect recoverable, not disposable. The owner might already have committed.
+          yield* state.admin`update symmy_integration.job_effects set lease_until=clock_timestamp()-interval '1 second'
+          where tenant_id=${state.scope.tenantId} and effect_id=${state.effectId}`;
+          const purge = state.secondDb.transaction((tx) =>
+            installOperationalScope(tx, state.governanceScope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
+              Effect.flatMap((executor) => symmyJobRetentionStore(executor).purge(state.purgeInput)),
+            ),
+          );
+          expect(yield* purge).toBe('BLOCKED');
+          const recoveryToken = crypto.randomUUID();
+          yield* state.firstDb.transaction((tx) =>
+            Effect.gen(function* recover() {
+              const store = symmyJobExecutionStore(
+                yield* installOperationalScope(tx, state.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
+              );
+              const recovery = yield* store.claim(state.jobId, state.effectId, recoveryToken);
+              expect(recovery.mode).toBe('recover');
+              expect(yield* store.markIndeterminate(state.jobId, state.effectId, recoveryToken, recovery.version)).toBe(
+                true,
+              );
+            }),
+          );
+          expect(yield* purge).toBe('BLOCKED');
+          const tombstones = state.adminDb
+            .select()
+            .from(symmyJobRetentionTombstones)
+            .where(eq(symmyJobRetentionTombstones.jobId, state.jobId));
+          expect(yield* tombstones).toHaveLength(0);
+          // Once recovery reconciles the owner's outcome, the approved disposition erases the intent and keeps the outcome.
+          const reconciledToken = crypto.randomUUID();
+          yield* state.firstDb.transaction((tx) =>
+            Effect.gen(function* reconcile() {
+              const store = symmyJobExecutionStore(
+                yield* installOperationalScope(tx, state.scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT),
+              );
+              const recovery = yield* store.claim(state.jobId, state.effectId, reconciledToken);
+              expect(recovery.mode).toBe('recover');
+              const outcome = yield* Schema.decodeUnknownEffect(SymmyEffectOutcomeSchema)({
+                effectId: state.effectId,
+                owner: 'commerce.catalog',
+                status: 'accepted_change',
+              });
+              expect(yield* store.settle(state.jobId, state.effectId, reconciledToken, recovery.version, outcome)).toBe(
+                true,
+              );
+            }),
+          );
+          expect(yield* purge).toBe('PURGED');
+          expect(yield* tombstones).toHaveLength(1);
+          const settled = yield* state.adminDb
+            .select({ effect: symmyJobEffects.effect, outcome: symmyJobEffects.outcome, state: symmyJobEffects.state })
+            .from(symmyJobEffects)
+            .where(eq(symmyJobEffects.effectId, state.effectId));
+          expect(settled).toMatchObject([{ outcome: { status: 'accepted_change' }, state: 'settled' }]);
+          expect(JSON.stringify(settled)).not.toContain('internal-record');
+        } else {
+          expect(firstResult).toBe('PURGED');
+          expect(secondResult).toMatchObject({ mode: 'blocked' });
+          const rows = yield* state.adminDb
+            .select({ effect: symmyJobEffects.effect })
+            .from(symmyJobEffects)
+            .where(eq(symmyJobEffects.effectId, state.effectId));
+          expect(JSON.stringify(rows)).toContain('ERASED.');
+          expect(JSON.stringify(rows)).not.toContain('internal-record');
+        }
+      }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+    );
+  }
+
+  suite.effect(
+    'erases an admitted job that pins no owner effect, and blocks one whose plan pins effects it never wrote',
+    () => zeroEffectJobScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+
+  suite.effect(
+    'binds the immutable target scope and explicit verified Privacy governance scope before consulting Privacy',
+    () => scopeBoundaryScenario.pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make)),
+  );
+});

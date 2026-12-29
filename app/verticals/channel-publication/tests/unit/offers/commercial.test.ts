@@ -37,18 +37,21 @@ const needs = { descriptionRequired: false, dispatch: 'NONE', imageRequired: fal
 const allNeeds = { descriptionRequired: false, dispatch: 'REQUIRED', imageRequired: true } as const;
 
 /** The reading of one offer of `world`; a layer after the world replaces what the world says for that owner. */
-const read = (
+const read = Effect.fnUntraced(function* read(
   world: readonly WorldOffer[],
   options: { readonly channel?: 'B2B' | 'B2C'; readonly index?: number; readonly owners?: Layer.Layer<never> } = {},
-) => {
+) {
   const selection = world[options.index ?? 0]?.selection ?? selectionOf();
-  return readOffer(
+  return yield* readOffer(
     contextOf('GOOGLE_MERCHANT', { channel: options.channel ?? 'B2C' }),
     selection,
     needs,
     () => {},
-  ).pipe(Effect.provide(Layer.mergeAll(feedWorld(world), options.owners ?? Layer.empty, digestLayer)), Effect.result);
-};
+  ).pipe(
+    Effect.provideContext(yield* Layer.build(Layer.merge(feedWorld(world), options.owners ?? Layer.empty))),
+    Effect.result,
+  );
+});
 
 const pricedAs = (grossAmount: string, scopeOverride?: 'B2B') =>
   Layer.succeed(PublicPricePort, {
@@ -64,8 +67,8 @@ const pricedAs = (grossAmount: string, scopeOverride?: 'B2B') =>
       } as const),
   });
 
-describe('Smallest permitted quantity is the basis of the offer (#1731)', () => {
-  it.effect('prices and checks availability of exactly 5 metres when the owner says 5 metres is the minimum', () =>
+it.layer(digestLayer)('Smallest permitted quantity is the basis of the offer (#1731)', (suite) => {
+  suite.effect('prices and checks availability of exactly 5 metres when the owner says 5 metres is the minimum', () =>
     Effect.gen(function* metres() {
       const asked: unknown[] = [];
       const world = [
@@ -92,7 +95,7 @@ describe('Smallest permitted quantity is the basis of the offer (#1731)', () => 
     }),
   );
 
-  it.effect(
+  suite.effect(
     'does not reduce the offer to 3 metres when stock is short: availability stays about the full minimum',
     () =>
       Effect.gen(function* shortStock() {
@@ -103,7 +106,7 @@ describe('Smallest permitted quantity is the basis of the offer (#1731)', () => 
       }),
   );
 
-  it.effect('stops when the minimum quantity cannot be established, and never assumes one piece', () =>
+  suite.effect('stops when the minimum quantity cannot be established, and never assumes one piece', () =>
     Effect.gen(function* noMinimum() {
       expect(outcomeLabel(yield* read([offer(selectionOf(), { minimum: OUTAGE })]))).toBe(
         'STOPPED MANDATORY_FACT_UNVERIFIABLE',
@@ -111,27 +114,32 @@ describe('Smallest permitted quantity is the basis of the offer (#1731)', () => 
     }),
   );
 
-  it.effect('prices a pack of five and five loose pieces as two offers with their own prices, never dividing one', () =>
-    Effect.gen(function* packVersusLoose() {
-      const loose = offer(selectionOf(), { minimum: { amount: '5', unit: 'piece' }, price: '100.00' });
-      const pack = offer(selectionOf({ packageOptionRevisionId: uuid(21), quantity: { amount: '1', unit: 'pack' } }), {
-        price: '90.00',
-      });
-      const world = [loose, pack];
-      const [first, second] = (yield* Effect.all([read(world, { index: 0 }), read(world, { index: 1 })], {
-        concurrency: 2,
-      })).map((result) => Result.getOrThrow(result));
-      expect(first?.commercial.grossAmount).toBe('100.00');
-      expect(first?.commercial.quantity).toEqual({ amount: '5', unit: 'piece' });
-      expect(second?.commercial.grossAmount).toBe('90.00');
-      expect(second?.commercial.quantity).toEqual({ amount: '1', unit: 'pack' });
-      expect(first?.identity.externalId).not.toBe(second?.identity.externalId);
-    }),
+  suite.effect(
+    'prices a pack of five and five loose pieces as two offers with their own prices, never dividing one',
+    () =>
+      Effect.gen(function* packVersusLoose() {
+        const loose = offer(selectionOf(), { minimum: { amount: '5', unit: 'piece' }, price: '100.00' });
+        const pack = offer(
+          selectionOf({ packageOptionRevisionId: uuid(21), quantity: { amount: '1', unit: 'pack' } }),
+          {
+            price: '90.00',
+          },
+        );
+        const world = [loose, pack];
+        const [first, second] = (yield* Effect.all([read(world, { index: 0 }), read(world, { index: 1 })], {
+          concurrency: 2,
+        })).map((result) => Result.getOrThrow(result));
+        expect(first?.commercial.grossAmount).toBe('100.00');
+        expect(first?.commercial.quantity).toEqual({ amount: '5', unit: 'piece' });
+        expect(second?.commercial.grossAmount).toBe('90.00');
+        expect(second?.commercial.quantity).toEqual({ amount: '1', unit: 'pack' });
+        expect(first?.identity.externalId).not.toBe(second?.identity.externalId);
+      }),
   );
 });
 
-describe("Price and availability are the owners' statements for the same offer (#1731)", () => {
-  it.effect(
+it.layer(digestLayer)("Price and availability are the owners' statements for the same offer (#1731)", (suite) => {
+  suite.effect(
     'stops on a price the owner states for another request, so a crossed answer never prices another offer',
     () =>
       Effect.gen(function* stale() {
@@ -151,14 +159,14 @@ describe("Price and availability are the owners' statements for the same offer (
       }),
   );
 
-  it.effect('refuses a price stated for another Channel, so a B2B price never reaches a public B2C file', () =>
+  suite.effect('refuses a price stated for another Channel, so a B2B price never reaches a public B2C file', () =>
     Effect.gen(function* restricted() {
       const result = yield* read([offer(selectionOf())], { channel: 'B2C', owners: pricedAs('80.00', 'B2B') });
       expect(outcomeLabel(result)).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
     }),
   );
 
-  it.effect("asks every owner for the target's own Channel, including a public B2B feed", () =>
+  suite.effect("asks every owner for the target's own Channel, including a public B2B feed", () =>
     Effect.gen(function* b2b() {
       const seen: string[] = [];
       const spy = Layer.succeed(PublicPricePort, {
@@ -178,7 +186,7 @@ describe("Price and availability are the owners' statements for the same offer (
     }),
   );
 
-  it.effect(
+  suite.effect(
     'keeps AVAILABLE, UNAVAILABLE and INDETERMINATE apart: indeterminate and an outage stop, they are not out of stock',
     () =>
       Effect.gen(function* states() {
@@ -195,7 +203,7 @@ describe("Price and availability are the owners' statements for the same offer (
       }),
   );
 
-  it.effect(
+  suite.effect(
     'publishes no zero price and no price for an unverifiable one: absent withholds the offer, an outage stops',
     () =>
       Effect.gen(function* prices() {
@@ -211,23 +219,27 @@ describe("Price and availability are the owners' statements for the same offer (
       }),
   );
 
-  it.effect('lets an outage of one fact stop the output even when another fact of the offer is confirmed absent', () =>
-    Effect.gen(function* both() {
-      const result = yield* read([offer(selectionOf(), { availability: OUTAGE, price: ABSENT })]);
-      expect(outcomeLabel(result)).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
-    }),
+  suite.effect(
+    'lets an outage of one fact stop the output even when another fact of the offer is confirmed absent',
+    () =>
+      Effect.gen(function* both() {
+        const result = yield* read([offer(selectionOf(), { availability: OUTAGE, price: ABSENT })]);
+        expect(outcomeLabel(result)).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
+      }),
   );
 
-  it.effect(
+  suite.effect(
     'never turns AVAILABLE into a dispatch time: no evidence means no value, or no offer where the format needs one',
     () =>
       Effect.gen(function* dispatch() {
         const request = { scope: sellingScopeOf(contextOf('ZBOZI')), selection: selectionOf() };
-        const run = (need: 'NONE' | 'REQUIRED' | 'TOLERANT', patch: Partial<WorldOffer>) =>
-          readCommercialFacts(request, need).pipe(
-            Effect.provide(Layer.mergeAll(feedWorld([offer(selectionOf(), patch)]), digestLayer)),
-            Effect.result,
-          );
+        const run = Effect.fnUntraced(function* run(
+          need: 'NONE' | 'REQUIRED' | 'TOLERANT',
+          patch: Partial<WorldOffer>,
+        ) {
+          const inputs = yield* Layer.build(feedWorld([offer(selectionOf(), patch)]));
+          return yield* readCommercialFacts(request, need).pipe(Effect.provideContext(inputs), Effect.result);
+        });
         expect(outcomeLabel(yield* run('REQUIRED', { dispatch: ABSENT }))).toBe('WITHHELD OWNER_ABSENT:DISPATCH');
         expect(outcomeLabel(yield* run('REQUIRED', { dispatch: OUTAGE }))).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
         expect(Result.getOrThrow(yield* run('TOLERANT', { dispatch: OUTAGE })).facts.dispatchDays).toBeUndefined();
@@ -237,7 +249,7 @@ describe("Price and availability are the owners' statements for the same offer (
       }),
   );
 
-  it.effect('carries no sale or reference price where the price port states no reduction', () =>
+  suite.effect('carries no sale or reference price where the price port states no reduction', () =>
     Effect.gen(function* noSale() {
       const { commercial } = Result.getOrThrow(yield* read([offer(selectionOf())]));
       expect(Object.keys(commercial).toSorted()).toEqual(['availability', 'dispatchDays', 'grossAmount', 'quantity']);
@@ -245,7 +257,7 @@ describe("Price and availability are the owners' statements for the same offer (
     }),
   );
 
-  it.effect('does not read availability or price of an offer the owner does not disclose', () =>
+  suite.effect('does not read availability or price of an offer the owner does not disclose', () =>
     Effect.gen(function* undisclosed() {
       const asked: string[] = [];
       const spy = Layer.mergeAll(
@@ -308,7 +320,7 @@ const addressAnswering = (
     siteScopes: () => Effect.succeed({ _tag: 'Unverifiable', reason: 'OWNER_UNAVAILABLE' } as const),
   });
 
-describe('Every owner answer has to be for exactly the offer asked (#1729 to #1731)', () => {
+it.layer(digestLayer)('Every owner answer has to be for exactly the offer asked (#1729 to #1731)', (suite) => {
   /** What the owner claims to have answered for instead of the request: another Variant, quantity, Channel or Market. */
   const crossings: readonly (readonly [string, (request: OfferFactRequest) => OfferFactRequest])[] = [
     ['another Variant', (request) => retyped({ ...request, selection: { ...request.selection, variantId: uuid(99) } })],
@@ -393,24 +405,31 @@ describe('Every owner answer has to be for exactly the offer asked (#1729 to #17
     ],
   ];
 
+  const readZbozi = Effect.fnUntraced(function* readZbozi(
+    world: readonly WorldOffer[],
+    overrides: Layer.Layer<never> = Layer.empty,
+    selection = world[0]?.selection ?? selectionOf(),
+  ) {
+    const inputs = yield* Layer.build(Layer.merge(feedWorld(world), overrides));
+    return yield* readOffer(contextOf('ZBOZI'), selection, allNeeds, () => {}).pipe(
+      Effect.provideContext(inputs),
+      Effect.result,
+    );
+  });
+
   for (const [owner, layerOf] of crossedOwners) {
     for (const [crossing, cross] of crossings) {
-      it.effect(`stops when the ${owner} owner answers for ${crossing}`, () =>
+      suite.effect(`stops when the ${owner} owner answers for ${crossing}`, () =>
         Effect.gen(function* crossed() {
           const world = [offer(selectionOf())];
-          const result = yield* readOffer(
-            contextOf('ZBOZI'),
-            world[0]?.selection ?? selectionOf(),
-            allNeeds,
-            () => {},
-          ).pipe(Effect.provide(Layer.mergeAll(feedWorld(world), layerOf(cross), digestLayer)), Effect.result);
+          const result = yield* readZbozi(world, layerOf(cross));
           expect(outcomeLabel(result)).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
         }),
       );
     }
   }
 
-  it.effect('stops when the address owner answers for another Variant or another language', () =>
+  suite.effect('stops when the address owner answers for another Variant or another language', () =>
     Effect.gen(function* address() {
       const world = [offer(selectionOf())];
       const variant = addressAnswering((request, language) => ({
@@ -419,29 +438,18 @@ describe('Every owner answer has to be for exactly the offer asked (#1729 to #17
       }));
       const tongue = addressAnswering((request) => ({ language: 'sk', request }));
       for (const owners of [variant, tongue]) {
-        const result = yield* readOffer(
-          contextOf('ZBOZI'),
-          world[0]?.selection ?? selectionOf(),
-          allNeeds,
-          () => {},
-        ).pipe(Effect.provide(Layer.mergeAll(feedWorld(world), owners, digestLayer)), Effect.result);
+        const result = yield* readZbozi(world, owners);
         expect(outcomeLabel(result)).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
       }
     }),
   );
 
-  it.effect('stops, and throws nothing, for a Unit that is not well-formed text', () =>
+  suite.effect('stops, and throws nothing, for a Unit that is not well-formed text', () =>
     Effect.gen(function* surrogate() {
       const lone = { amount: '1', unit: 'p\uD800' };
-      const result = yield* readOffer(contextOf('ZBOZI'), selectionOf({ quantity: lone }), allNeeds, () => {}).pipe(
-        Effect.provide(Layer.mergeAll(feedWorld([offer(selectionOf())]), digestLayer)),
-        Effect.result,
-      );
+      const result = yield* readZbozi([offer(selectionOf())], Layer.empty, selectionOf({ quantity: lone }));
       expect(outcomeLabel(result)).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
-      const minimum = yield* readOffer(contextOf('ZBOZI'), selectionOf(), allNeeds, () => {}).pipe(
-        Effect.provide(Layer.mergeAll(feedWorld([offer(selectionOf(), { minimum: lone })]), digestLayer)),
-        Effect.result,
-      );
+      const minimum = yield* readZbozi([offer(selectionOf(), { minimum: lone })], Layer.empty, selectionOf());
       expect(outcomeLabel(minimum)).toBe('STOPPED MANDATORY_FACT_UNVERIFIABLE');
     }),
   );

@@ -8,7 +8,7 @@ import {
 } from '@app/core-runtime';
 import type { ActionServicePreparationContext, OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { Effect, Redacted, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
@@ -241,7 +241,7 @@ const nativeWorkCommands = Effect.scoped(
       .pipe(Effect.flip);
     expect(result).toBe('fixture-rollback');
   }),
-).pipe(Effect.provide(referenceTransportNotUsed), Effect.provide(UnrecordedStaffWritersLive));
+).pipe(Effect.provideContext(unrecordedStaffContext));
 
 /** A storefront inquiry writes on the current revision, replays its request id and refuses a reused one. */
 const storefrontInquiries = Effect.scoped(
@@ -321,15 +321,17 @@ const storefrontInquiries = Effect.scoped(
       .pipe(Effect.flip);
     expect(result).toBe('fixture-rollback');
   }),
-).pipe(Effect.provide(UnrecordedStaffWritersLive));
+).pipe(Effect.provideContext(unrecordedStaffContext));
 
 it.layer(NodeCrypto.layer, { excludeTestServices: true })('native task commands', (suite) => {
   suite.effect(
     'files storefront inquiries without a caller revision, replays a request id and refuses a reused one',
     () => storefrontInquiries,
   );
-  suite.effect(
-    'keeps references outside SQL, preserves CAS and preparation binding, and filters assigned JSONB rows in PostgreSQL',
-    () => nativeWorkCommands,
-  );
+  suite.layer(referenceTransportNotUsed)((commands) => {
+    commands.effect(
+      'keeps references outside SQL, preserves CAS and preparation binding, and filters assigned JSONB rows in PostgreSQL',
+      () => nativeWorkCommands,
+    );
+  });
 });

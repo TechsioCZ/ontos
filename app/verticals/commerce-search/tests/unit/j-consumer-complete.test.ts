@@ -296,7 +296,10 @@ it.effect('certifies genuine zero only when the page belongs to the same publica
   Effect.gen(function* certifyZero() {
     yield* TestClock.setTime(epoch);
     expect(yield* read(listing)).toMatchObject({ evidence: { distinctCount: 0 }, kind: 'ready' });
-    const otherCatalog = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({ ...catalogBasis, sourceEpoch: '3' });
+    const otherCatalog = yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)({
+      ...catalogBasis,
+      sourceEpoch: '3',
+    });
     const otherRelease = {
       ...evidence,
       catalogBasis: otherCatalog,
@@ -365,11 +368,11 @@ const checkForeignGuest = Effect.fn('Test.checkForeignGuest')(function* checkFor
     },
     foreignKey,
   );
-  const foreignCatalog = Schema.decodeUnknownSync(CatalogSearchBasisSchema)({
+  const foreignCatalog = yield* Schema.decodeUnknownEffect(CatalogSearchBasisSchema)({
     ...catalogBasis,
     tenantId: proofScope.tenantId,
   });
-  const seal = Schema.decodeUnknownSync(VerifyGuestDiscoveryCoverageRequestSchema.fields.seal)({
+  const seal = yield* Schema.decodeUnknownEffect(VerifyGuestDiscoveryCoverageRequestSchema.fields.seal)({
     ...evidence.seal,
     catalogBasis: catalogSearchBasisStamp(foreignCatalog),
     digest: `v1-${'b'.repeat(64)}`,
@@ -646,7 +649,7 @@ it.effect('withholds an unpublished Product and aggregate evidence during catch-
   Effect.gen(function* releaseUnaffectedHits() {
     const proof = {
       allowsReleaseAt: () => true,
-      rejectedProductRefs: [Schema.decodeUnknownSync(ProductRefSchema)(firstRef)],
+      rejectedProductRefs: [yield* Schema.decodeUnknownEffect(ProductRefSchema)(firstRef)],
       releasedAt: at(0),
       validUntil: at(100),
     };
@@ -717,14 +720,14 @@ it.effect('certifies two ordered distinct Products and fails closed on each loca
       members: [{ ref: firstRef }, { ref: secondRef }],
     });
     const refSchema = RetrievalMergedHitSchema.fields.ref;
-    const third = Schema.decodeUnknownSync(refSchema)({ ...secondRef, resourceId: tenantId });
+    const third = yield* Schema.decodeUnknownEffect(refSchema)({ ...secondRef, resourceId: tenantId });
     const withFirstMember = (member: typeof first.member) => ({ ...nonempty, members: [member, second.member] });
     const withFirstHit = (document: CoreSearchStructuredHit['document']) => ({
       ...nonempty,
       page: { ...nonempty.page, hits: [{ ...first.hit, document }, second.hit] },
     });
-    const foreign = Schema.decodeUnknownSync(refSchema)({ ...firstRef, tenantId: legalEntityId });
-    const changedEvidence = Schema.decodeUnknownSync(RetrievalEvidenceSchema)({
+    const foreign = yield* Schema.decodeUnknownEffect(refSchema)({ ...firstRef, tenantId: legalEntityId });
+    const changedEvidence = yield* Schema.decodeUnknownEffect(RetrievalEvidenceSchema)({
       ...first.member.evidence[0],
       basis: { ...first.member.evidence[0].basis, ref: foreign },
     });
@@ -752,7 +755,7 @@ it.effect('certifies two ordered distinct Products and fails closed on each loca
       withFirstMember({ ...first.member, ref: third }),
       withFirstMember({
         ...first.member,
-        revision: Schema.decodeUnknownSync(RetrievalMergedHitSchema.fields.revision)('other'),
+        revision: yield* Schema.decodeUnknownEffect(RetrievalMergedHitSchema.fields.revision)('other'),
       }),
       withFirstHit({ ...first.hit.document, archived: true }),
       withFirstHit({ ...first.hit.document, ref: foreign }),
@@ -762,7 +765,7 @@ it.effect('certifies two ordered distinct Products and fails closed on each loca
           ...nonempty.publication,
           release: {
             ...evidence,
-            productRefs: Schema.decodeUnknownSync(Schema.Array(ProductRefSchema))([third, secondRef]),
+            productRefs: yield* Schema.decodeUnknownEffect(Schema.Array(ProductRefSchema))([third, secondRef]),
           },
         },
       },
@@ -779,7 +782,7 @@ it.effect('certifies two ordered distinct Products and fails closed on each loca
           {
             ...first.member.paths[0],
             satisfiedPredicates: [
-              Schema.decodeUnknownSync(RetrievalHardPredicateSchema)({ ...predicate, required: false }),
+              yield* Schema.decodeUnknownEffect(RetrievalHardPredicateSchema)({ ...predicate, required: false }),
             ],
           },
         ],
@@ -802,7 +805,7 @@ it.effect('requires the full evidence union and strongest membership from the ve
     yield* TestClock.setTime(epoch);
     const requiredTextSlots = ['slot-0', 'slot-1'];
     const query = { ...nonemptyInput, request: { ...nonemptyInput.request, requiredTextSlots } };
-    const variantRef = Schema.decodeUnknownSync(RetrievalMergedHitSchema.fields.ref)({
+    const variantRef = yield* Schema.decodeUnknownEffect(RetrievalMergedHitSchema.fields.ref)({
       ...firstRef,
       resourceType: 'commerce.catalog.variant',
     });
@@ -872,7 +875,7 @@ it.effect('requires the full evidence union and strongest membership from the ve
     const member = Option.getOrThrow(Option.fromUndefinedOr(value.members[0]));
     const others = value.members.slice(1);
     const [, firstRemaining, secondRemaining] = member.evidence;
-    const missingWitness = Schema.decodeUnknownSync(RetrievalMergedHitSchema)({
+    const missingWitness = yield* Schema.decodeUnknownEffect(RetrievalMergedHitSchema)({
       ...member,
       evidence: [firstRemaining, secondRemaining],
     });
@@ -925,7 +928,7 @@ it.effect('preflights all applicable current reads before proving either Product
           ...reads,
           {
             ...original,
-            revision: Schema.decodeUnknownSync(RetrievalMergedHitSchema.fields.revision)('another-revision'),
+            revision: yield* Schema.decodeUnknownEffect(RetrievalMergedHitSchema.fields.revision)('another-revision'),
           },
         ],
         true,
@@ -950,13 +953,13 @@ const makeClassificationDocument = Effect.fn('Test.buildClassificationDocument')
   ref: typeof firstRef,
 ) {
   const locale = guest.languageTag;
-  const lexicalScope = Schema.decodeUnknownSync(LexicalScopeSchema)({
+  const lexicalScope = yield* Schema.decodeUnknownEffect(LexicalScopeSchema)({
     actualLanguage: locale,
     consumer: 'commerce-search',
     storefrontId: trustedStorefrontId,
     tenantId,
   });
-  const profile = Schema.decodeUnknownSync(CoreSearchStructuredProfileSchema)({
+  const profile = yield* Schema.decodeUnknownEffect(CoreSearchStructuredProfileSchema)({
     analyzer: { kind: 'none' },
     exactTitle: true,
     formatVersion: 2,
@@ -964,8 +967,8 @@ const makeClassificationDocument = Effect.fn('Test.buildClassificationDocument')
     metrics: ['price'],
     roles: [{ key: 't', typo: false, weightClass: 'A' }],
   });
-  const buildId = Schema.decodeUnknownSync(GuestCoverageBuildIdSchema)(evidence.seal.setId);
-  const receipt = Schema.decodeUnknownSync(GuestCoverageBuildResponseSchema)({
+  const buildId = yield* Schema.decodeUnknownEffect(GuestCoverageBuildIdSchema)(evidence.seal.setId);
+  const receipt = yield* Schema.decodeUnknownEffect(GuestCoverageBuildResponseSchema)({
     buildId,
     includedProductRefs: [ref],
     outcome: 'STAGED',

@@ -1,11 +1,10 @@
-import { NodeChildProcessSpawner, NodeCrypto, NodeServices } from '@effect/platform-node';
 import { Layer } from 'effect';
 import { FetchHttpClient } from 'effect/http';
-import { Reactivity } from 'effect/reactivity';
+import { discoveryOwnerActionLayer } from './commerce-search-discovery-owner-facts.mts';
+import { nativeHttpPlatform } from './native-http-platform.mts';
 
-export const services = NodeChildProcessSpawner.layer.pipe(
-  Layer.provideMerge(NodeServices.layer),
-  Layer.provideMerge(NodeCrypto.layer),
-  Layer.provideMerge(Reactivity.layer),
-  Layer.provideMerge(FetchHttpClient.layer),
+export const discoveryServices = Layer.mergeAll(
+  nativeHttpPlatform,
+  discoveryOwnerActionLayer,
+  Layer.succeed(FetchHttpClient.RequestInit, { redirect: 'error' }),
 );

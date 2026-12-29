@@ -158,18 +158,21 @@ const fixture = (selectedCompany: string) =>
 it.effect('rolls back the Cart close and never inserts a candidate if its material hash rejects or stalls', () =>
   Effect.gen(function* candidateSettlement() {
     const { db, statements } = yield* fixture(legalEntityId);
-    const settle = db.transaction((tx) =>
-      installOperationalScope(tx, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
-        Effect.flatMap((executor) =>
-          closeAndRecordFinalCartCandidate(executor, scope, payload, invocationId, candidate),
+    const crypto = yield* Layer.build(NodeCrypto.layer);
+    const settle = db
+      .transaction((tx) =>
+        installOperationalScope(tx, scope, FIXTURE_DATABASE_IDENTITY_ENROLLMENT).pipe(
+          Effect.flatMap((executor) =>
+            closeAndRecordFinalCartCandidate(executor, scope, payload, invocationId, candidate),
+          ),
         ),
-      ),
-    );
+      )
+      .pipe(Effect.provideContext(crypto));
     for (const host of [
       webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
       webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
     ]) {
-      const fiber = yield* settle.pipe(Effect.provide(WebCrypto.layer(host)), Effect.flip, Effect.forkChild);
+      const fiber = yield* settle.pipe(Effect.provideService(WebCrypto.WebCrypto, host), Effect.flip, Effect.forkChild);
       yield* TestClock.adjust('5 seconds');
       expect(yield* Fiber.join(fiber)).toMatchObject({ code: 'cart_population_unavailable' });
       expect(statements.some((sql) => sql.startsWith('update "commerce_cart"."carts"'))).toBe(true);
@@ -183,7 +186,7 @@ it.effect('rolls back the Cart close and never inserts a candidate if its materi
     expect(stored.candidateHash).toMatch(/^[0-9a-f]{64}$/u);
     expect(statements.some((sql) => sql.startsWith('insert into "commerce_cart"."final_cart_candidates"'))).toBe(true);
     expect(statements.at(-1)).toBe('COMMIT');
-  }).pipe(Effect.scoped, Effect.provide(NodeCrypto.layer)),
+  }),
 );
 
 it.effect('returns the distinct unavailable contracts for Cart population and preapproval material', () =>
@@ -212,7 +215,7 @@ it.effect('returns the distinct unavailable contracts for Cart population and pr
       const fiber = yield* Effect.all(
         { observation: Effect.flip(observe), population: Effect.flip(population) },
         { concurrency: 2 },
-      ).pipe(Effect.provide(WebCrypto.layer(host)), Effect.forkChild);
+      ).pipe(Effect.provideService(WebCrypto.WebCrypto, host), Effect.forkChild);
       yield* TestClock.adjust('5 seconds');
       const errors = yield* Fiber.join(fiber);
       expect(errors.observation).toMatchObject({ code: 'read_handler_unavailable' });

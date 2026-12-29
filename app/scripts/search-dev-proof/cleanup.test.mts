@@ -2,7 +2,7 @@ import { Deferred, Effect, Fiber, Option, Redacted } from 'effect';
 import { HttpClient, HttpClientResponse } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import { ownerSession, signInAccount } from './staff.mts';
 import { publishAssortment, withOwnerApiKey } from './storefront.mts';
 
@@ -58,7 +58,7 @@ it.effect('uses the existing browser without another sign-in and revokes even af
     expect(yield* (yield* ProofRecorder).checks).toEqual([]);
     expect(failure).toBe(publicationFailed);
     expect(requests).toEqual([keyPath, `${keyPath}/status`]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const account = {
@@ -107,7 +107,7 @@ it.effect('accepts only the enrolled identity and signs out even on mismatch or 
       expect(Option.isNone(yield* login(requests, Effect.succeed(Response.json(body))))).toBe(true);
       expect(requests.at(-1)).toBe(signOutPath);
     }
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('signs out when interrupted during session validation', () =>
@@ -120,7 +120,7 @@ it.effect('signs out when interrupted during session validation', () =>
     yield* Deferred.await(validating);
     yield* Fiber.interrupt(fiber);
     expect(requests.at(-1)).toBe(signOutPath);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 const unreadable = () =>
@@ -138,5 +138,5 @@ it.effect('signs out if sign-in set a cookie but the response body could not be 
     const requests: string[] = [];
     expect(Option.isNone(yield* login(requests, Effect.die('unexpected session'), unreadable))).toBe(true);
     expect(requests).toEqual(['/shell-super-app-api/auth/sign-in', signOutPath]);
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );

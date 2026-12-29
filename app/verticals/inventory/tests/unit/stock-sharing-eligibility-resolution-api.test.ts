@@ -197,7 +197,7 @@ it.effect('fails closed before evaluation when the trusted seller is not the sel
   Effect.gen(function* rejectCrossLegalEntityContext() {
     let evaluationCalls = 0;
     const evaluationService = makeStockSharingEligibilityEvaluator(evaluationPersistence);
-    const crossLegalEntityRequest = Schema.decodeUnknownSync(StockSharingEligibilityResolutionRequestSchema)({
+    const crossLegalEntityRequest = yield* Schema.decodeUnknownEffect(StockSharingEligibilityResolutionRequestSchema)({
       ...request,
       commerceContextEvidence: {
         ...request.commerceContextEvidence,
@@ -287,7 +287,7 @@ it.effect('denies the exact Stock Position before owner services are resolved', 
 it.effect('states for each Position why sharing is not established, and fails as a whole only when unavailable', () =>
   Effect.gen(function* rejectPerPosition() {
     const otherPosition = { ...positionRef, resourceId: '99999999-9999-4999-8999-999999999999' };
-    const asked = Schema.decodeUnknownSync(StockSharingEligibilityResolutionRequestSchema)({
+    const asked = yield* Schema.decodeUnknownEffect(StockSharingEligibilityResolutionRequestSchema)({
       ...request,
       scopes: [{ ...sharingScope, positionRef: otherPosition }, sharingScope],
     });

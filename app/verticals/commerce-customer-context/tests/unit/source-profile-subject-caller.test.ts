@@ -3,7 +3,7 @@ import type { TrustedPrincipalContext } from '@app/core-runtime/actions/principa
 import { STAFF_AUTHENTICATION_NAMESPACE_ID } from '@app/core-runtime/auth/staff-authentication-namespace';
 import { makeReadTestHarness } from '@app/core-runtime/testing/reads';
 import { NodeCrypto } from '@effect/platform-node';
-import { DateTime, Effect, Predicate } from 'effect';
+import { Layer, DateTime, Effect, Predicate } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { CommerceAuthenticationNamespaceRegistryLive } from '../../api/portal-auth/authentication-namespace-registry.ts';
@@ -76,49 +76,52 @@ const read = Effect.fn('SourceProfileSubjectCaller.read')(function* read(princip
       registration: sourceProfileSubjectRead,
       transport: { audience: 'commerce-customer-context', correlationId: 'source-profile-subject' },
     })
-    .pipe(Effect.provide(CommerceAuthenticationNamespaceRegistryLive), Effect.result);
+    .pipe(Effect.result);
   return { outcome, ownerQueries: harness.snapshot().ownerQueries };
 });
 
-it.layer(NodeCrypto.layer)('source profile subject callers', (suite) => {
-  suite.effect('refuses a signed-in shop customer relayed by Privacy before any profile is read', () =>
-    Effect.gen(function* relayedCustomerRefused() {
-      const { outcome, ownerQueries } = yield* read(
-        relayedByPrivacy({ ...session, authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID }),
-      );
+it.layer(Layer.merge(NodeCrypto.layer, CommerceAuthenticationNamespaceRegistryLive))(
+  'source profile subject callers',
+  (suite) => {
+    suite.effect('refuses a signed-in shop customer relayed by Privacy before any profile is read', () =>
+      Effect.gen(function* relayedCustomerRefused() {
+        const { outcome, ownerQueries } = yield* read(
+          relayedByPrivacy({ ...session, authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID }),
+        );
 
-      expect(
-        Predicate.isTagged(outcome, 'Failure') && Predicate.isTagged(outcome.failure, 'ReadPermissionDenied'),
-      ).toBe(true);
-      expect(ownerQueries).toEqual([]);
-    }),
-  );
-
-  const admitted = {
-    'a direct staff call': trustVerifiedGatewayPrincipalContext(
-      { ...session, authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID },
-      compositionRevision,
-    ),
-    'a relayed staff API key': relayedByPrivacy({
-      ...session,
-      authContextRef: 'better-auth-api-key:source-profile-subject',
-      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-      authMethod: 'api_key',
-    }),
-    'a relayed staff session': relayedByPrivacy({
-      ...session,
-      authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
-    }),
-  } as const;
-
-  for (const [caller, principal] of Object.entries(admitted)) {
-    suite.effect(`answers ${caller} as before`, () =>
-      Effect.gen(function* knownCallerAnswered() {
-        const { outcome, ownerQueries } = yield* read(principal);
-
-        expect(Predicate.isTagged(outcome, 'Success')).toBe(true);
-        expect(ownerQueries).toHaveLength(1);
+        expect(
+          Predicate.isTagged(outcome, 'Failure') && Predicate.isTagged(outcome.failure, 'ReadPermissionDenied'),
+        ).toBe(true);
+        expect(ownerQueries).toEqual([]);
       }),
     );
-  }
-});
+
+    const admitted = {
+      'a direct staff call': trustVerifiedGatewayPrincipalContext(
+        { ...session, authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID },
+        compositionRevision,
+      ),
+      'a relayed staff API key': relayedByPrivacy({
+        ...session,
+        authContextRef: 'better-auth-api-key:source-profile-subject',
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+        authMethod: 'api_key',
+      }),
+      'a relayed staff session': relayedByPrivacy({
+        ...session,
+        authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
+      }),
+    } as const;
+
+    for (const [caller, principal] of Object.entries(admitted)) {
+      suite.effect(`answers ${caller} as before`, () =>
+        Effect.gen(function* knownCallerAnswered() {
+          const { outcome, ownerQueries } = yield* read(principal);
+
+          expect(Predicate.isTagged(outcome, 'Success')).toBe(true);
+          expect(ownerQueries).toHaveLength(1);
+        }),
+      );
+    }
+  },
+);

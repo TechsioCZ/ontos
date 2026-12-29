@@ -615,7 +615,7 @@ it.live('never restores previous caller content when a changed tenant and princi
     yield* Effect.promise(() => screen.findByRole('alert'));
     const deniedShell: ResolvedPageModel['shell'] = {
       ...shell,
-      identity: Schema.decodeUnknownSync(SafeTenantIdentitySchema)({
+      identity: yield* Schema.decodeUnknownEffect(SafeTenantIdentitySchema)({
         ...shell.identity,
         principalId: 'current-principal',
         tenantId: 'current-tenant',
@@ -637,7 +637,7 @@ it.live(
     Effect.gen(function* checksRevisionResetWithoutClaimingBrowserNavigation() {
       // The current document is the R1 document every other page in this file renders into.
       yield* pinDocumentCompositionRevision(resolvedModel.target.compositionRevision, document);
-      const nextTarget = Schema.decodeUnknownSync(ResolvedModuleTargetSchema)({
+      const nextTarget = yield* Schema.decodeUnknownEffect(ResolvedModuleTargetSchema)({
         ...resolvedModel.target,
         compositionRevision: 'd'.repeat(64),
       });

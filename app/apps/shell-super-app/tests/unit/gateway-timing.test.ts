@@ -27,7 +27,7 @@ const handle = <Failure, Requirements>(
   });
 
 const capturedLogs = (entries: unknown[]) =>
-  Logger.layer([
+  new Set([
     Logger.make((options) => {
       entries.push(Logger.formatStructured.log(options));
     }),
@@ -62,7 +62,7 @@ describe('Shell gateway phase timing', () => {
       ]);
       yield* handle(phases);
       expect(entries).toHaveLength(2);
-    }).pipe(Effect.provide(capturedLogs(entries)));
+    }).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLogs(entries)));
   });
 
   it.effect('records the aggregate menu request and its individual phases with fixed labels', () => {
@@ -79,7 +79,7 @@ describe('Shell gateway phase timing', () => {
         { annotations: { durationMs: 250, gatewayPhase: 'owner-page-render' } },
         { annotations: { durationMs: 440, gatewayPhase: 'module-targets-request' } },
       ]);
-    }).pipe(Effect.provide(capturedLogs(entries)));
+    }).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLogs(entries)));
   });
 
   it.effect('logs a failed phase as a warning without its private cause, and keeps the failure', () => {
@@ -98,7 +98,7 @@ describe('Shell gateway phase timing', () => {
       ]);
       expect(JSON.stringify(entries)).not.toContain('private-api-key');
       expect(JSON.stringify(entries)).not.toContain('private-principal');
-    }).pipe(Effect.provide(capturedLogs(entries)));
+    }).pipe(Effect.provideService(Logger.CurrentLoggers, capturedLogs(entries)));
   });
 });
 

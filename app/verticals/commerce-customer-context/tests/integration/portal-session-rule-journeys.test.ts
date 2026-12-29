@@ -39,90 +39,93 @@ const JOURNEYS = [
   { journey: 'COUNTERPARTY_INVITATION', provider: 'provider.account.create', retailBinding: false },
 ] as const;
 
-it.live('admit and the portal overlay reach the same Party for every enrollment journey', () =>
-  Effect.scoped(
-    Effect.gen(function* journeys() {
-      yield* installEnrollmentTestAuthority(ENROLLMENT_TEST_COMPOSITION_REVISION);
-      const connections = yield* loadDatabaseConnectionPair();
-      const client = yield* makeTestPgClient(connections.admin.connectionString);
-      const admin = yield* makeTestDatabaseFromClient(client, commerceCustomerContextRelations);
-      for (const journey of JOURNEYS) {
-        const tenantId = yield* randomId;
-        const legalEntityId = yield* randomId;
-        const attemptId = yield* randomId;
-        const partyId = yield* randomId;
-        const bindingId = yield* randomId;
-        const authBindingId = yield* randomId;
-        const profileId = yield* randomId;
-        const principalId = yield* randomId;
-        const otherId = yield* randomId;
-        const subject = `provider-journey-${yield* randomId}`;
-        const rollback = new Error('journey rollback');
-        yield* admin
-          .transaction((transaction) => {
-            const execute = (statement: Parameters<typeof transaction.execute>[0]) =>
-              transaction.execute(statement, 'objects');
-            return Effect.gen(function* journeyState() {
-              yield* execute(
-                sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', ${legalEntityId}, true)`,
-              );
-              yield* execute(sql`insert into commerce_customer_context.portal_enrollment_attempts
+const journeysScenario = Effect.gen(function* journeys() {
+  yield* installEnrollmentTestAuthority(ENROLLMENT_TEST_COMPOSITION_REVISION);
+  const connections = yield* loadDatabaseConnectionPair();
+  const client = yield* makeTestPgClient(connections.admin.connectionString);
+  const admin = yield* makeTestDatabaseFromClient(client, commerceCustomerContextRelations);
+  for (const journey of JOURNEYS) {
+    const tenantId = yield* randomId;
+    const legalEntityId = yield* randomId;
+    const attemptId = yield* randomId;
+    const partyId = yield* randomId;
+    const bindingId = yield* randomId;
+    const authBindingId = yield* randomId;
+    const profileId = yield* randomId;
+    const principalId = yield* randomId;
+    const otherId = yield* randomId;
+    const subject = `provider-journey-${yield* randomId}`;
+    const rollback = new Error('journey rollback');
+    yield* admin
+      .transaction((transaction) => {
+        const execute = (statement: Parameters<typeof transaction.execute>[0]) =>
+          transaction.execute(statement, 'objects');
+        return Effect.gen(function* journeyState() {
+          yield* execute(
+            sql`select set_config('ontos.tenant_id', ${tenantId}, true), set_config('ontos.legal_entity_id', ${legalEntityId}, true)`,
+          );
+          yield* execute(sql`insert into commerce_customer_context.portal_enrollment_attempts
         (portal_enrollment_attempt_id, tenant_id, target_legal_entity_id, journey, intent_key, intent_digest, composition_revision, created_by_principal_id, state, authentication_namespace_id, subject_type, provider_subject_id)
         values (${attemptId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${journey.journey}, ${attemptId}, ${'a'.repeat(64)}, ${ENROLLMENT_TEST_COMPOSITION_REVISION}, ${principalId}::uuid, 'COMPLETE', 'ontos.commerce.portal.better-auth.v1', 'user', ${subject})`);
-              const operations: { owner: string; result: string; transition: string }[] = [
-                { owner: 'party.registry', result: partyId, transition: 'party.candidate.submit' },
-                { owner: 'commerce.portal-auth', result: subject, transition: journey.provider },
-              ];
-              if (journey.retailBinding) {
-                yield* execute(
-                  sql`insert into commerce_customer_context.customer_profiles (customer_profile_id, tenant_id, legal_entity_id, profile_kind) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, 'RETAIL')`,
-                );
-                yield* execute(
-                  sql`insert into commerce_customer_context.retail_customer_profiles (retail_customer_profile_id, tenant_id, legal_entity_id, party_resource_id) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${partyId})`,
-                );
-                yield* execute(sql`insert into commerce_customer_context.retail_portal_profile_bindings
+          const operations: { owner: string; result: string; transition: string }[] = [
+            { owner: 'party.registry', result: partyId, transition: 'party.candidate.submit' },
+            { owner: 'commerce.portal-auth', result: subject, transition: journey.provider },
+          ];
+          if (journey.retailBinding) {
+            yield* execute(
+              sql`insert into commerce_customer_context.customer_profiles (customer_profile_id, tenant_id, legal_entity_id, profile_kind) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, 'RETAIL')`,
+            );
+            yield* execute(
+              sql`insert into commerce_customer_context.retail_customer_profiles (retail_customer_profile_id, tenant_id, legal_entity_id, party_resource_id) values (${profileId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${partyId})`,
+            );
+            yield* execute(sql`insert into commerce_customer_context.retail_portal_profile_bindings
         (retail_portal_profile_binding_id, tenant_id, legal_entity_id, auth_binding_id, principal_id, retail_customer_profile_id, enrollment_evidence_ref, action_invocation_id, actor_principal_id)
         values (${bindingId}::uuid, ${tenantId}::uuid, ${legalEntityId}::uuid, ${authBindingId}::uuid, ${principalId}::uuid, ${profileId}::uuid, 'journey-acceptance', ${otherId}::uuid, ${principalId}::uuid)`);
-                operations.push({
-                  owner: 'commerce.customer-context',
-                  result: bindingId,
-                  transition: 'commerce.customer-context.bind-retail-portal-profile',
-                });
-              }
-              for (const operation of operations) {
-                yield* execute(sql`insert into commerce_customer_context.portal_enrollment_owner_operations
+            operations.push({
+              owner: 'commerce.customer-context',
+              result: bindingId,
+              transition: 'commerce.customer-context.bind-retail-portal-profile',
+            });
+          }
+          for (const operation of operations) {
+            yield* execute(sql`insert into commerce_customer_context.portal_enrollment_owner_operations
         (tenant_id, portal_enrollment_attempt_id, owner_module_key, transition_key, owner_invocation_id, request_digest, actor_principal_id, status, completed_at, result_reference)
         values (${tenantId}::uuid, ${attemptId}::uuid, ${operation.owner}, ${operation.transition}, ${yield* randomId}::uuid, ${'b'.repeat(64)}, ${principalId}::uuid, 'SUCCEEDED', now(), ${operation.result})`);
-              }
-              // As both callers ask it: under the runtime role, with the session's identity.
-              yield* execute(sql`set local role ontos_runtime`);
-              const account = (lookupSubject: string, lookupPrincipal: string, lookupBinding: string) =>
-                execute(
-                  sql`select * from commerce_customer_context.read_retail_enrollment_account_party(${tenantId}::uuid, ${legalEntityId}::uuid, ${lookupSubject}, ${lookupPrincipal}::uuid, ${lookupBinding}::uuid)`,
-                ).pipe(Effect.map(decodeAccountParty));
-              const answer = yield* account(subject, principalId, authBindingId);
-              expect({ answer, journey: journey.journey }).toEqual({
-                answer: journey.retailBinding ? [{ party_id: partyId, profile_id: profileId }] : [],
-                journey: journey.journey,
-              });
-              // Another subject, principal or binding reaches nothing, whatever the journey.
-              for (const other of [
-                yield* account(`other-${subject}`, principalId, authBindingId),
-                yield* account(subject, otherId, authBindingId),
-                yield* account(subject, principalId, otherId),
-              ]) {
-                expect({ journey: journey.journey, other }).toEqual({ journey: journey.journey, other: [] });
-              }
-              return yield* Effect.fail(rollback);
-            });
-          })
-          .pipe(
-            Effect.catchIf(
-              (failure) => failure === rollback,
-              () => Effect.void,
-            ),
-          );
-      }
-    }),
-  ).pipe(Effect.provide(commercePortalAuthPlatformCryptoLive)),
-);
+          }
+          // As both callers ask it: under the runtime role, with the session's identity.
+          yield* execute(sql`set local role ontos_runtime`);
+          const account = (lookupSubject: string, lookupPrincipal: string, lookupBinding: string) =>
+            execute(
+              sql`select * from commerce_customer_context.read_retail_enrollment_account_party(${tenantId}::uuid, ${legalEntityId}::uuid, ${lookupSubject}, ${lookupPrincipal}::uuid, ${lookupBinding}::uuid)`,
+            ).pipe(Effect.map(decodeAccountParty));
+          const answer = yield* account(subject, principalId, authBindingId);
+          expect({ answer, journey: journey.journey }).toEqual({
+            answer: journey.retailBinding ? [{ party_id: partyId, profile_id: profileId }] : [],
+            journey: journey.journey,
+          });
+          // Another subject, principal or binding reaches nothing, whatever the journey.
+          for (const other of [
+            yield* account(`other-${subject}`, principalId, authBindingId),
+            yield* account(subject, otherId, authBindingId),
+            yield* account(subject, principalId, otherId),
+          ]) {
+            expect({ journey: journey.journey, other }).toEqual({ journey: journey.journey, other: [] });
+          }
+          return yield* Effect.fail(rollback);
+        });
+      })
+      .pipe(
+        Effect.catchIf(
+          (failure) => failure === rollback,
+          () => Effect.void,
+        ),
+      );
+  }
+});
+
+it.layer(commercePortalAuthPlatformCryptoLive, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'admit and the portal overlay reach the same Party for every enrollment journey',
+    () => journeysScenario,
+  );
+});

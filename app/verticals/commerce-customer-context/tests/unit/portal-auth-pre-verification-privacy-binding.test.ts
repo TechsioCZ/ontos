@@ -62,14 +62,18 @@ const privacyAnswer = {
 };
 
 const bindOver = (transport: PreVerificationPrivacyTransportService, issuance = issuanceOf('verify-email')) =>
-  Effect.gen(function* bind() {
-    const binding = yield* CommercePortalAuthPreVerificationPrivacyBinding;
-    return yield* binding.bind(issuance);
-  }).pipe(
-    Effect.provide(
-      privacyPreVerificationBindingLayer.pipe(
-        Layer.provide(Layer.succeed(CommercePortalAuthPreVerificationPrivacyTransport, transport)),
+  Effect.scoped(
+    Effect.flatMap(
+      Layer.build(
+        privacyPreVerificationBindingLayer.pipe(
+          Layer.provide(Layer.succeed(CommercePortalAuthPreVerificationPrivacyTransport, transport)),
+        ),
       ),
+      (context) =>
+        Effect.gen(function* bind() {
+          const binding = yield* CommercePortalAuthPreVerificationPrivacyBinding;
+          return yield* binding.bind(issuance);
+        }).pipe(Effect.provideContext(context)),
     ),
   );
 
@@ -125,8 +129,10 @@ describe("#1406 D.8 only Privacy's own answer is a binding", () => {
           const binding = yield* CommercePortalAuthPreVerificationPrivacyBinding;
           return yield* binding.bind(issuanceOf('otp'));
         }).pipe(
-          Effect.provide(
-            privacyPreVerificationBindingLayer.pipe(Layer.provide(unavailablePreVerificationPrivacyTransportLayer)),
+          Effect.provideContext(
+            yield* Layer.build(
+              privacyPreVerificationBindingLayer.pipe(Layer.provide(unavailablePreVerificationPrivacyTransportLayer)),
+            ),
           ),
         ),
       );
@@ -135,7 +141,7 @@ describe("#1406 D.8 only Privacy's own answer is a binding", () => {
         Effect.gen(function* bind() {
           const binding = yield* CommercePortalAuthPreVerificationPrivacyBinding;
           return yield* binding.bind(issuanceOf('reset-password'));
-        }).pipe(Effect.provide(unsupportedPreVerificationPrivacyBindingLayer)),
+        }).pipe(Effect.provideContext(yield* Layer.build(unsupportedPreVerificationPrivacyBindingLayer))),
       );
       expect(unsupported).toEqual(unavailableFor('NO_SUPPORTED_PRIVACY_PATH'));
     }),

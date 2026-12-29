@@ -13,7 +13,6 @@ import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { Duration, Effect, Layer, Option, Schedule, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { Reactivity } from 'effect/reactivity';
 
 import {
   contentRevisions,
@@ -28,7 +27,7 @@ import {
 import { contentAuthoringService } from '../../src/services/content-authoring.service.ts';
 import { contentChangeFeed } from '../../src/services/content-change-feed.service.ts';
 
-export const nativeServices = Layer.mergeAll(NodeCrypto.layer, NodeServices.layer, Reactivity.layer);
+export const nativeServices = Layer.merge(NodeCrypto.layer, NodeServices.layer);
 export const nextId = SecureRandom.SecureRandom.use((crypto) => crypto.uuidV4());
 
 export const principalId = '00000000-0000-4000-8000-0000000000c1';

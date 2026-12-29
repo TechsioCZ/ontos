@@ -28,7 +28,7 @@ interface LogLine {
 }
 
 const captured = (lines: LogLine[]) =>
-  Logger.layer([
+  new Set([
     Logger.make((options) => {
       const structured = Logger.formatStructured.log(options);
       lines.push({
@@ -44,8 +44,7 @@ const captured = (lines: LogLine[]) =>
 const runLogged = (effect: Effect.Effect<void>) =>
   Effect.gen(function* runWithCapturedLogs() {
     const lines: LogLine[] = [];
-    // @effect-diagnostics-next-line strictEffectProvide:off -- Test-owned diagnostic logger capture.
-    yield* effect.pipe(Effect.provide(captured(lines)));
+    yield* effect.pipe(Effect.provideService(Logger.CurrentLoggers, captured(lines)));
     return lines;
   });
 

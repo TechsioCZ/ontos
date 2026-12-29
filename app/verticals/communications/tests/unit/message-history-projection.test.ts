@@ -243,7 +243,7 @@ describe('The history projection is a typed allow-list of safe metadata (#1409, 
             expect.arrayContaining(['kind', 'occurredAt', 'outOfOrder', 'reasonCodes', 'recordedAt', 'status']),
           );
         }
-        const detail = Schema.encodeSync(MessageHistoryDetailResultSchema)({
+        const detail = yield* Schema.encodeEffect(MessageHistoryDetailResultSchema)({
           message: yield* project(withMask, intent),
           timeline: entries,
         });
@@ -368,7 +368,7 @@ describe('The history shows that a document was disclosed, by reference only (#1
         intentRecord({
           documents: [
             {
-              document: Schema.decodeUnknownSync(CommunicationResourceRefSchema)({
+              document: yield* Schema.decodeUnknownEffect(CommunicationResourceRefSchema)({
                 moduleId: 'fixture.invoicing',
                 resourceId: 'invoice-1',
                 resourceType: 'fixture.invoice',

@@ -1,4 +1,4 @@
-import { Effect, Redacted, Result } from 'effect';
+import { Layer, Effect, Redacted, Result } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import { resolveBusinessBinding } from './business-binding.mts';
@@ -66,7 +66,7 @@ const attempt = (changes: Changes = {}) =>
     }).pipe(
       Effect.flatMap((login) => resolveBusinessBinding({ ...authority, ...changes.auth }, login)),
       Effect.result,
-      Effect.provide(FetchHttpClient.layer),
+      Effect.provideContext(yield* Layer.build(FetchHttpClient.layer)),
       Effect.provideService(FetchHttpClient.Fetch, send),
     );
     return { calls, result };

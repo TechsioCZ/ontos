@@ -284,10 +284,10 @@ export interface SandboxProviderCall {
   readonly url: string;
 }
 
-const recordedCallOf = (
+const recordedCallOf = <Failure>(
   kind: SandboxProviderCall['kind'],
   request: HttpClientRequest.HttpClientRequest,
-  exit: Exit.Exit<ProviderHttpResponse, unknown>,
+  exit: Exit.Exit<ProviderHttpResponse, Failure>,
 ): SandboxProviderCall => ({
   kind,
   method: request.method,
@@ -453,10 +453,12 @@ export interface SandboxOperation {
 }
 
 /** A fresh Payment Operation per scenario, so reruns never collide with earlier provider objects. */
-export const newOperation: Effect.Effect<SandboxOperation> = Effect.sync(() => {
-  const operationId = Schema.decodeUnknownSync(PaymentOperationIdSchema)(randomUUID());
-  return { correlation: deriveProviderCorrelation(operationId), operationId, paymentId: randomUUID() };
-});
+export const newOperation: Effect.Effect<SandboxOperation, Schema.SchemaError> = Effect.gen(
+  function* createSandboxOperation() {
+    const operationId = yield* Schema.decodeUnknownEffect(PaymentOperationIdSchema)(randomUUID());
+    return { correlation: deriveProviderCorrelation(operationId), operationId, paymentId: randomUUID() };
+  },
+);
 
 /** A fresh 22-character base64url return token. */
 export const newReturnToken: Effect.Effect<string> = Effect.sync(() => randomBytes(16).toString('base64url'));
@@ -679,7 +681,7 @@ const HostedPageLineSchema = Schema.Struct({
   scenario: Schema.String,
   url: Schema.String,
 });
-const encodeHostedPageLine = Schema.encodeSync(Schema.fromJsonString(HostedPageLineSchema));
+const encodeHostedPageLine = Schema.encodeEffect(Schema.fromJsonString(HostedPageLineSchema));
 
 /** Names the file that receives one JSON line per hosted page (`{provider, scenario, url}`), when set. */
 export const HOSTED_URL_FILE_VARIABLE = 'ONTOS_C17_SANDBOX_HOSTED_URL_FILE';
@@ -694,9 +696,9 @@ const recordHostedPage = (page: typeof HostedPageLineSchema.Type): Effect.Effect
     if (Option.isNone(file)) {
       return;
     }
-    const fileSystem = yield* FileSystem;
-    yield* fileSystem.writeFileString(file.value, `${encodeHostedPageLine(page)}\n`, { flag: 'a' });
-  }).pipe(Effect.provide(NodeFileSystem.layer), Effect.orDie);
+    const fileSystem = Context.get(yield* Layer.build(NodeFileSystem.layer), FileSystem);
+    yield* fileSystem.writeFileString(file.value, `${yield* encodeHostedPageLine(page)}\n`, { flag: 'a' });
+  }).pipe(Effect.scoped, Effect.orDie);
 
 /**
  * Prints the hosted page's instructions and redirect URL, after recording the URL in the hosted-URL file (when

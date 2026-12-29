@@ -5,7 +5,8 @@ import {
   AccessWorkloadSchema,
   AccessDeclarationSchema,
   buildApplicationCompositionCatalog,
-  makeActiveApplicationCompositionLayer,
+  ActiveApplicationCompositionService,
+  makeActiveApplicationCompositionService,
   defineTenantModuleEntrypoint,
   LegalEntityContext,
   OperationalScopeResolver,
@@ -28,7 +29,7 @@ import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
 import { CoreDatabase, testCoreDatabase } from '@app/core-runtime/testing/owner-evidence';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { SYMMY_FIXTURE_ROUTES, SYMMY_ROUTES } from '@app/shared-contracts/symmy';
-import { ConfigProvider, DateTime, Effect, Layer, Redacted, Schema, Tracer } from 'effect';
+import { Context, ConfigProvider, DateTime, Effect, Layer, Redacted, Schema, Tracer } from 'effect';
 import { FetchHttpClient, HttpServerRequest } from 'effect/http';
 import { Reactivity } from 'effect/reactivity';
 import { expect, it } from 'effect-rstest';
@@ -539,17 +540,20 @@ const fixture = Effect.fn('RouteScopeTest.fixture')(function* fixture(options: {
   });
   return {
     calls,
-    grantInputs: grants.inputs,
-    layer: Layer.mergeAll(
-      GatewayNativeEvidenceLive.pipe(Layer.provide(database)),
-      Layer.succeed(GatewayNativeRoutePolicy, symmyNativeRoutePolicy),
-      issuer,
-      company,
-      catalog,
-      NodeCrypto.layer,
-      Layer.succeed(FetchHttpClient.Fetch, fakeFetch),
-      enrolledModuleCredentials([]),
+    context: (yield* Layer.build(
+      Layer.mergeAll(
+        GatewayNativeEvidenceLive.pipe(Layer.provide(database)),
+        issuer,
+        company,
+        catalog,
+        NodeCrypto.layer,
+        enrolledModuleCredentials([]),
+      ),
+    )).pipe(
+      Context.add(GatewayNativeRoutePolicy, symmyNativeRoutePolicy),
+      Context.add(FetchHttpClient.Fetch, fakeFetch),
     ),
+    grantInputs: grants.inputs,
     nativeQueries,
     nativeState,
     publicKey,
@@ -715,17 +719,21 @@ it.effect(
           },
         },
       ]);
+      const release = Context.make(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+      );
       const installed = {
         ...(yield* buildApplicationCompositionCatalog(snapshot.composition)),
         composition: snapshot.composition,
       };
-      const binding = Schema.decodeUnknownSync(GatewayModuleBindingSchema)({
+      const binding = yield* Schema.decodeUnknownEffect(GatewayModuleBindingSchema)({
         compositionRevision: snapshot.composition.revision,
         providerKeyId: 'symmy-module-key',
         sourceAppId: 'symmy-integration',
         sourceBuildMarker: 'native-route-build',
       });
-      const actor = Schema.decodeUnknownSync(GatewayActorClaimSchema)({
+      const actor = yield* Schema.decodeUnknownEffect(GatewayActorClaimSchema)({
         appId: 'symmy-integration',
         buildMarker: 'native-route-build',
         principalId: '60000000-0000-4000-8000-000000000004',
@@ -839,7 +847,7 @@ it.effect(
               },
               redemption: { consume: () => Effect.void },
             })
-            .pipe(Effect.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))));
+            .pipe(Effect.provideContext(release));
           expect(readVerifiedGatewayRouteScope(redeemed)?.nativeReadReceiver?.originalWorkloadKey).toBe(
             'integration.symmy-admit',
           );
@@ -851,7 +859,7 @@ it.effect(
             { ...input, audience: 'party-registry' },
             {
               ...input,
-              actor: Schema.decodeUnknownSync(GatewayActorClaimSchema)({ ...actor, appId: 'party-registry' }),
+              actor: yield* Schema.decodeUnknownEffect(GatewayActorClaimSchema)({ ...actor, appId: 'party-registry' }),
             },
             { ...input, binding: { ...binding, sourceBuildMarker: 'stale-source-build' } },
           ]) {
@@ -899,7 +907,7 @@ it.effect(
                 },
                 redemption: { consume: () => Effect.void },
               })
-              .pipe(Effect.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))));
+              .pipe(Effect.provideContext(release));
             expect(admitted).toMatchObject({ ...principal, legalEntityId });
             expect(readVerifiedGatewayRouteScope(admitted)).toBeUndefined();
             expect(readVerifiedGatewayScopeAssertion(admitted)?.prerequisiteRoute).toMatchObject({
@@ -907,7 +915,7 @@ it.effect(
               routeCode,
               routeKey,
             });
-            const privacyBinding = Schema.decodeUnknownSync(GatewayModuleBindingSchema)({
+            const privacyBinding = yield* Schema.decodeUnknownEffect(GatewayModuleBindingSchema)({
               ...binding,
               providerKeyId: 'privacy-module-key',
               registeredWorkloads: [
@@ -937,7 +945,7 @@ it.effect(
             const privacySource = yield* admitAssertionSubject({ ...proofInput, nativeRouteRead: true });
             const profileInput = {
               ...input,
-              actor: Schema.decodeUnknownSync(GatewayActorClaimSchema)({
+              actor: yield* Schema.decodeUnknownEffect(GatewayActorClaimSchema)({
                 ...actor,
                 appId: 'privacy',
                 principalId: '60000000-0000-4000-8000-000000000005',
@@ -1006,7 +1014,12 @@ it.effect(
           expect(yield* issueNativeRouteReadGatewayContextAssertion(copied).pipe(Effect.flip)).toMatchObject({
             stage: 'principal',
           });
-        }).pipe(Effect.provide(Layer.mergeAll(current.layer, assertionAuth, assertionPrincipalResolver, verification)));
+        }).pipe(
+          Effect.provideContext(current.context),
+          Effect.provideContext(
+            yield* Layer.build(Layer.mergeAll(assertionAuth, assertionPrincipalResolver, verification)),
+          ),
+        );
       }
     }),
 );
@@ -1089,7 +1102,7 @@ it.effect('requires the dedicated export key and issues only the exact company p
             Effect.flip,
           ),
         ).toMatchObject({ code: 'forbidden', reason: 'symmy_route_not_admitted' });
-      }).pipe(Effect.provide(current.layer));
+      }).pipe(Effect.provideContext(current.context));
     }
     for (const operations of [
       [{ entrypointKey: detail, moduleId, schemaVersion: '1' }],
@@ -1114,7 +1127,7 @@ it.effect('requires the dedicated export key and issues only the exact company p
             principal,
           }).pipe(Effect.flip),
         ).toMatchObject({ code: 'forbidden' });
-      }).pipe(Effect.provide(current.layer));
+      }).pipe(Effect.provideContext(current.context));
     }
   }),
 );
@@ -1259,18 +1272,22 @@ it.effect(
                 ]
               : []),
           ]);
+          const release = Context.make(
+            ActiveApplicationCompositionService,
+            makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+          );
           const installed = {
             ...(yield* buildApplicationCompositionCatalog(snapshot.composition)),
             composition: snapshot.composition,
           };
-          const binding = Schema.decodeUnknownSync(GatewayModuleBindingSchema)({
+          const binding = yield* Schema.decodeUnknownEffect(GatewayModuleBindingSchema)({
             compositionRevision: snapshot.composition.revision,
             providerKeyId: 'commerce-module-key',
             registeredWorkloads: [sourceRule, { ...sourceRule, allowRecoverySource: true }],
             sourceAppId: 'commerce-customer-context',
             sourceBuildMarker: 'native-route-build',
           });
-          const actor = Schema.decodeUnknownSync(GatewayActorClaimSchema)({
+          const actor = yield* Schema.decodeUnknownEffect(GatewayActorClaimSchema)({
             appId: 'commerce-customer-context',
             buildMarker: 'native-route-build',
             principalId: '60000000-0000-4000-8000-000000000004',
@@ -1350,7 +1367,7 @@ it.effect(
                   },
                   redemption: { consume: () => Effect.void },
                 })
-                .pipe(Effect.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))));
+                .pipe(Effect.provideContext(release));
               expect(readVerifiedGatewayRouteScope(redeemed)).toMatchObject({
                 legalEntityId,
                 nativeReadReceiver: {
@@ -1364,7 +1381,7 @@ it.effect(
                 routeKey,
               });
               if (hasOnwardRead) {
-                const partyBinding = Schema.decodeUnknownSync(GatewayModuleBindingSchema)({
+                const partyBinding = yield* Schema.decodeUnknownEffect(GatewayModuleBindingSchema)({
                   ...binding,
                   providerKeyId: 'party-module-key',
                   registeredWorkloads: onwardRules,
@@ -1383,7 +1400,7 @@ it.effect(
                 const onwardSource = yield* admitAssertionSubject({ ...onwardSourceInput, nativeRouteRead: true });
                 const onwardInput = {
                   ...input,
-                  actor: Schema.decodeUnknownSync(GatewayActorClaimSchema)({
+                  actor: yield* Schema.decodeUnknownEffect(GatewayActorClaimSchema)({
                     ...actor,
                     appId: audience,
                     principalId: '60000000-0000-4000-8000-000000000005',
@@ -1433,7 +1450,7 @@ it.effect(
                     },
                     redemption: { consume: () => Effect.void },
                   })
-                  .pipe(Effect.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))));
+                  .pipe(Effect.provideContext(release));
                 expect(readVerifiedGatewayRouteScope(onwardRedeemed)).toMatchObject({
                   nativeReadReceiver: {
                     originalPrincipalId: principal.principalId,
@@ -1480,7 +1497,10 @@ it.effect(
                 { ...input, binding: { ...binding, sourceBuildMarker: 'stale-build' } },
                 {
                   ...input,
-                  actor: Schema.decodeUnknownSync(GatewayActorClaimSchema)({ ...actor, appId: 'symmy-integration' }),
+                  actor: yield* Schema.decodeUnknownEffect(GatewayActorClaimSchema)({
+                    ...actor,
+                    appId: 'symmy-integration',
+                  }),
                 },
               ]) {
                 expect(yield* admitNativeRouteRead(invalid).pipe(Effect.flip)).toMatchObject({ code: 'forbidden' });
@@ -1503,7 +1523,10 @@ it.effect(
                 Object.assign(current.nativeState, priorState);
               }
             }).pipe(
-              Effect.provide(Layer.mergeAll(current.layer, assertionAuth, assertionPrincipalResolver, verification)),
+              Effect.provideContext(current.context),
+              Effect.provideContext(
+                yield* Layer.build(Layer.mergeAll(assertionAuth, assertionPrincipalResolver, verification)),
+              ),
             );
             const query = current.nativeQueries.find(({ parameters }) => parameters.includes(nativeBindingIncarnation));
             expect(query?.parameters).toContain(nativeBindingIncarnation);
@@ -1654,6 +1677,10 @@ it.effect(
             },
           },
         ]);
+        const release = Context.make(
+          ActiveApplicationCompositionService,
+          makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+        );
         const catalog = {
           ...(yield* buildApplicationCompositionCatalog(snapshot.composition)),
           composition: snapshot.composition,
@@ -1730,7 +1757,7 @@ it.effect(
                 },
                 redemption: { consume: () => Effect.void },
               })
-              .pipe(Effect.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))));
+              .pipe(Effect.provideContext(release));
             const redeemedScope = readVerifiedGatewayRouteScope(redeemed);
             expect(redeemedScope?.nativeReadReceiver?.workloadKey).toBe(workloadKey);
             expect(redeemedScope?.operations).toEqual(expectedOperations);
@@ -1749,7 +1776,7 @@ it.effect(
             expect(yield* issueNativeReadRouteScopedGatewayContextAssertion(copied).pipe(Effect.flip)).toMatchObject({
               stage: 'principal',
             });
-          }).pipe(Effect.provide(current.layer));
+          }).pipe(Effect.provideContext(current.context));
           expect(current.grantInputs.at(-1)?.legalEntityId).toBe(tenantOnly ? undefined : legalEntityId);
           expect(JSON.parse(current.calls[0]?.body ?? '{}')).toEqual(sourceRequest.routeRequest);
           const [query] = current.nativeQueries;
@@ -1773,7 +1800,7 @@ it.effect(
               proof,
               tenantOnly ? { audience, principal } : { audience, legalEntityId, principal },
             );
-          }).pipe(Effect.flip, Effect.provide(current.layer));
+          }).pipe(Effect.flip, Effect.provideContext(current.context));
           expect(failure).toMatchObject({ code: 'forbidden', reason: 'symmy_route_not_admitted' });
         }
       }
@@ -1863,7 +1890,7 @@ it.effect('signs only the exact enrolled company catalog import and revision ope
             proof,
             input.companyless === true ? target : { ...target, legalEntityId: input.company ?? legalEntityId },
           );
-        }).pipe(Effect.provide(current.layer));
+        }).pipe(Effect.provideContext(current.context));
         return yield* Effect.promise(() =>
           jwtVerify(signed.token, current.publicKey, {
             algorithms: ['EdDSA'],
@@ -1916,7 +1943,7 @@ it.effect('refuses missing membership selectors and conflicting physical group c
     const routeKey = 'customerGroupCustomersBatch' as const;
     for (const routeRequest of [{ routeKey }, { code: 'erp-group-42', routeKey }]) {
       const failure = yield* acquireSymmyRouteScopeProof({ ...request, routeRequest }).pipe(
-        Effect.provide(current.layer),
+        Effect.provideContext(current.context),
         Effect.flip,
       );
       expect(failure).toMatchObject({ code: 'forbidden' });
@@ -1948,7 +1975,7 @@ it.effect('obtains route scope from the protected generated owner Read and refus
         }),
       );
       expect(wrongCompany).toMatchObject({ code: 'forbidden', reason: 'symmy_route_not_admitted' });
-    }).pipe(Effect.provide(current.layer));
+    }).pipe(Effect.provideContext(current.context));
     expect(current.calls).toHaveLength(1);
     expect(current.calls[0]?.url).toBe(
       'https://symmy-owner-relay.invalid/module-api/symmy-integration/native-route-build/symmy-integration-api/reads/symmy-route-context',
@@ -1966,11 +1993,14 @@ it.effect('rejects a different tenant returned by the owner and a revoked authen
     const wrongTenant = yield* fixture({ responseTenant: '90000000-0000-4000-8000-000000000001' });
     const tenantFailure = yield* acquireSymmyRouteScopeProof(request).pipe(
       Effect.flip,
-      Effect.provide(wrongTenant.layer),
+      Effect.provideContext(wrongTenant.context),
     );
     expect(tenantFailure).toMatchObject({ code: 'forbidden', reason: 'symmy_route_not_admitted' });
     const revoked = yield* fixture({ activeBinding: false });
-    const bindingFailure = yield* acquireSymmyRouteScopeProof(request).pipe(Effect.flip, Effect.provide(revoked.layer));
+    const bindingFailure = yield* acquireSymmyRouteScopeProof(request).pipe(
+      Effect.flip,
+      Effect.provideContext(revoked.context),
+    );
     expect(bindingFailure).toMatchObject({ code: 'forbidden', reason: 'symmy_route_not_admitted' });
     expect(revoked.calls).toHaveLength(0);
   }),
@@ -2000,7 +2030,7 @@ it.effect(
           yield* requireSymmyRouteWorkload(principal, route);
         }
         return yield* Effect.flip(requireSymmyRouteWorkload(principal, 'unknownRoute'));
-      }).pipe(Effect.provide(current.layer));
+      }).pipe(Effect.provideContext(current.context));
       expect(unknown.code).toBe('forbidden');
       // A write admits, a business read admits or polls, and only the job read polls; an unknown route never reaches SQL.
       expect(Object.fromEntries(routes.map((route, index) => [route, current.purposes[index]]))).toEqual({
@@ -2042,12 +2072,12 @@ it.effect(
         for (const routeKey of ['adminCustomers', 'productsBatch'] as const) {
           yield* acquireSymmyRouteScopeProof({ ...request, routeRequest: { routeKey } });
         }
-      }).pipe(Effect.provide(proofs.layer));
+      }).pipe(Effect.provideContext(proofs.context));
       expect(proofs.purposes).toEqual(['read', 'admit']);
       const revoked = yield* fixture({ activeBinding: false });
       const failure = yield* requireSymmyRouteWorkload(principal, 'job').pipe(
         Effect.flip,
-        Effect.provide(revoked.layer),
+        Effect.provideContext(revoked.context),
       );
       expect(failure.code).toBe('forbidden');
     }),
@@ -2066,19 +2096,19 @@ it.effect('forwards the safe correlation id of an admitted request to the owner,
     const edgeId = 'edge-request-id';
     // The caller names no company, so its operational scope is its own principal and the access gate is never asked;
     // this one denies everything. The caller is no module credential.
-    const identity = Layer.mergeAll(
-      Layer.succeed(AccessDecisionGate, makeShellTestAccessGate()),
-      Layer.succeed(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble()),
-      Layer.succeed(OperationalScopeResolver, {
+    const identity = (yield* Layer.build(
+      Layer.mergeAll(enrolledModuleCredentials([]), noInternalWorkloadPrincipals),
+    )).pipe(
+      Context.add(AccessDecisionGate, makeShellTestAccessGate()),
+      Context.add(StorefrontClientAdmission, makeStorefrontClientAdmissionDouble()),
+      Context.add(OperationalScopeResolver, {
         resolve: (input) => Effect.succeed({ ...input.principal, correlationId: input.correlationId }),
       }),
-      enrolledModuleCredentials([]),
-      noInternalWorkloadPrincipals,
-      Layer.succeed(
+      Context.add(
         ApiKeyService,
         makeApiKeyServiceDouble({ verify: () => Effect.succeed({ providerKeyId: 'native-route-key' }) }),
       ),
-      Layer.succeed(
+      Context.add(
         PrincipalResolver,
         makePrincipalResolverDouble({
           resolveBetterAuthApiKey: () =>
@@ -2092,6 +2122,7 @@ it.effect('forwards the safe correlation id of an admitted request to the owner,
         }),
       ),
     );
+
     const forward = (callerHeaders: Record<string, string>) => {
       const ingressRequest = HttpServerRequest.fromWeb(
         new Request(`https://shell.test${SYMMY_ROUTES.adminCustomers.path}`, {
@@ -2103,7 +2134,8 @@ it.effect('forwards the safe correlation id of an admitted request to the owner,
         yield* admission.acquireRouteAssertion({ routeKey: 'adminCustomers' });
       }).pipe(
         Effect.withParentSpan(Tracer.externalSpan({ spanId: '1'.repeat(16), traceId })),
-        Effect.provide(Layer.mergeAll(current.layer, identity)),
+        Effect.provideContext(identity),
+        Effect.provideContext(current.context),
         Effect.provideService(HttpServerRequest.HttpServerRequest, ingressRequest),
         Effect.provideService(
           ConfigProvider.ConfigProvider,
@@ -2142,7 +2174,7 @@ it.effect('refuses route metadata that names an owner operation absent from the 
           principal,
         }),
       );
-    }).pipe(Effect.provide(current.layer));
+    }).pipe(Effect.provideContext(current.context));
     expect(failure).toMatchObject({ code: 'forbidden', reason: 'symmy_route_not_admitted' });
     expect(current.calls).toHaveLength(1);
   }),
@@ -2160,7 +2192,7 @@ it.effect('signs only exact admission Actions and the approved v1 sync lookup fo
         routeRequest: { routeKey: 'customersBatch' },
       });
       return yield* issueSymmyRouteScopeAssertion(proof, { audience: 'symmy-integration', legalEntityId, principal });
-    }).pipe(Effect.provide(current.layer));
+    }).pipe(Effect.provideContext(current.context));
     const verified = yield* Effect.promise(() =>
       jwtVerify(assertion.token, current.publicKey, {
         algorithms: ['EdDSA'],
@@ -2211,7 +2243,7 @@ it.effect('signs only exact admission Actions and the approved v1 sync lookup fo
           routeRequest: { replayIdempotencyKey: 'retained-receipt-key', routeKey },
         });
         return yield* issueSymmyRouteScopeAssertion(proof, { audience: 'symmy-integration', legalEntityId, principal });
-      }).pipe(Effect.provide(retained.layer));
+      }).pipe(Effect.provideContext(retained.context));
       const retainedToken = yield* Effect.promise(() =>
         jwtVerify(replay.token, retained.publicKey, {
           algorithms: ['EdDSA'],
@@ -2321,7 +2353,7 @@ it.effect('signs on the customer groups admission route only its enrolled Commer
             proof,
             input.companyless === true ? target : { ...target, legalEntityId: input.company ?? legalEntityId },
           );
-        }).pipe(Effect.provide(current.layer));
+        }).pipe(Effect.provideContext(current.context));
         return yield* Effect.promise(() =>
           jwtVerify(assertion.token, current.publicKey, {
             algorithms: ['EdDSA'],
@@ -2427,6 +2459,10 @@ it.effect(
           },
         },
       ]);
+      const release = Context.make(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+      );
       const catalog = yield* buildApplicationCompositionCatalog(snapshot.composition);
       const installed = { ...catalog, composition: snapshot.composition };
       const ports = inertAccessEnforcementPorts();
@@ -2475,7 +2511,7 @@ it.effect(
               );
               expect(denied).toMatchObject({ code: 'forbidden' });
               return yield* issueSymmyRouteScopeAssertion(proof, target);
-            }).pipe(Effect.provide(current.layer));
+            }).pipe(Effect.provideContext(current.context));
             const publicJwk = yield* Effect.promise(() => exportJWK(current.publicKey));
             const redeemed = yield* bindGatewayPrincipalVerifier('inventory', base.deployment)
               .verifyAndRedeem(Redacted.make(`Bearer ${assertion.token}`), {
@@ -2488,7 +2524,7 @@ it.effect(
                 },
                 redemption: { consume: () => Effect.void },
               })
-              .pipe(Effect.provide(makeActiveApplicationCompositionLayer(Effect.succeed(snapshot))));
+              .pipe(Effect.provideContext(release));
             const scope = preserveSystemPrincipalContextTrust(redeemed, {
               ...redeemed,
               correlationId: request.requestCorrelation,
@@ -2537,7 +2573,7 @@ it.effect(
                 routeRequest: { routeKey },
               });
               return yield* projectSymmyRouteScopePrincipal(proof, { audience: 'inventory', principal });
-            }).pipe(Effect.provide(current.layer), Effect.flip);
+            }).pipe(Effect.provideContext(current.context), Effect.flip);
             expect(failure).toMatchObject({ code: 'forbidden' });
           }),
         { concurrency: 1 },

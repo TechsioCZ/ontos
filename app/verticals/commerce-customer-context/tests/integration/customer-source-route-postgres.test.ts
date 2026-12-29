@@ -497,10 +497,10 @@ const sourceOwnerRoutines = ({
   return { applyMembership, ensureProfile, isoNow, membershipCommand, writeGroup };
 };
 
-it.live(
-  'grants a source route only to principals Core enrolls for it, under a generation no stale decision overwrites',
-  () =>
-    Effect.scoped(
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'grants a source route only to principals Core enrolls for it, under a generation no stale decision overwrites',
+    () =>
       Effect.gen(function* governedSourceRouteAuthority() {
         const {
           admin,
@@ -707,7 +707,12 @@ it.live(
               previousRoute: route,
               reason: 'Pause during the ambiguous enrollment',
             },
-            { currentRoute: route, generation: 5, previousRoute: paused, reason: 'Resume once one writer is enrolled' },
+            {
+              currentRoute: route,
+              generation: 5,
+              previousRoute: paused,
+              reason: 'Resume once one writer is enrolled',
+            },
             { currentRoute: paused, generation: 6, previousRoute: route, reason: 'Pause the unenrolled writer' },
           ].map((entry) => ({ ...entry, routeId: route.route.id, routeKind: route._tag })),
         );
@@ -794,7 +799,12 @@ it.live(
         const legacyStored = { ...route, mappingRevision: null, route: { id: 'legacy-group-route', revision: '1' } };
         expect(
           storedOf(
-            yield* readRoute({ cursor: null, limit: 10, routeId: 'legacy-group-route', routeKind: 'GROUP_DEFINITION' }),
+            yield* readRoute({
+              cursor: null,
+              limit: 10,
+              routeId: 'legacy-group-route',
+              routeKind: 'GROUP_DEFINITION',
+            }),
           ),
         ).toEqual(
           Option.some({ generation: 1, history: [], nextCursor: Option.none(), route: storedRouteOf(legacyStored) }),
@@ -859,7 +869,11 @@ it.live(
           .select()
           .from(customerProfileSourceRoutes)
           .where(eq(customerProfileSourceRoutes.tenantId, tenantId));
-        expect(storedProfile).toMatchObject({ generation: 1, principalId: writer, sourceReaderPrincipalIds: readers });
+        expect(storedProfile).toMatchObject({
+          generation: 1,
+          principalId: writer,
+          sourceReaderPrincipalIds: readers,
+        });
         // A stored reader Core no longer binds makes the route unchangeable for it, yet the route can be paused.
         yield* revokeWorkload(secondReader, SOURCE_READ);
         expect(yield* configure(1, 'Keep the unbound reader', { ...profile, active: false })).toEqual(
@@ -908,132 +922,133 @@ it.live(
           },
         ]);
       }),
-    ).pipe(Effect.provide(services)),
-);
+  );
 
-it.live('shows a stored route only to an administrator of its own company and Tenant, and audits every read', () =>
-  Effect.scoped(
-    Effect.gen(function* administratorRouteRead() {
-      const { configure, core, deniedAccess, fixture, legalEntityId, readRoute, tenantId, writer } = yield* setup();
-      const route = groupRoute(writer);
-      expect(yield* configure(null, bind, route)).toEqual(resultOf({ _tag: 'CONFIGURED', generation: 1, route }));
-      const request = { cursor: null, limit: 10, routeId: route.route.id, routeKind: route._tag };
-      const { accessDeclaration, evidencePolicy } = customerSourceRouteRead.descriptor;
-      const routeReads = fixture
-        .evidence(core)
-        .pipe(
-          Effect.map(({ accesses }) =>
-            accesses.filter(({ evidencePolicyKey }) => evidencePolicyKey === evidencePolicy.policyKey),
-          ),
-        );
-      const audited = {
-        evidencePolicyKey: evidencePolicy.policyKey,
-        legalEntityId,
-        servingModuleKey: 'commerce.customer-context',
-        tenantId,
-      };
+  suite.effect(
+    'shows a stored route only to an administrator of its own company and Tenant, and audits every read',
+    () =>
+      Effect.gen(function* administratorRouteRead() {
+        const { configure, core, deniedAccess, fixture, legalEntityId, readRoute, tenantId, writer } = yield* setup();
+        const route = groupRoute(writer);
+        expect(yield* configure(null, bind, route)).toEqual(resultOf({ _tag: 'CONFIGURED', generation: 1, route }));
+        const request = { cursor: null, limit: 10, routeId: route.route.id, routeKind: route._tag };
+        const { accessDeclaration, evidencePolicy } = customerSourceRouteRead.descriptor;
+        const routeReads = fixture
+          .evidence(core)
+          .pipe(
+            Effect.map(({ accesses }) =>
+              accesses.filter(({ evidencePolicyKey }) => evidencePolicyKey === evidencePolicy.policyKey),
+            ),
+          );
+        const audited = {
+          evidencePolicyKey: evidencePolicy.policyKey,
+          legalEntityId,
+          servingModuleKey: 'commerce.customer-context',
+          tenantId,
+        };
 
-      // The administrator reads the route, and Core records the read with what it returned.
-      expect(
-        Option.map(storedOf(yield* readRoute(request)), ({ generation, route: stored }) => ({ generation, stored })),
-      ).toEqual(Option.some({ generation: 1, stored: storedRouteOf(route) }));
-      expect(yield* routeReads).toEqual([
-        expect.objectContaining({
-          ...audited,
-          outcome: 'allowed',
-          outcomeCode: 'read_allowed',
-          principalId: fixture.manager.principalId,
-          resultCount: 1,
-        }),
-      ]);
-
-      // A member of the company without the administration assignment is refused, and the refusal is recorded.
-      expect(accessDeclaration?.key).toBe('commerce.customer-context.customer-source-route.read');
-      deniedAccess.deny(fixture.reader.principalId, accessDeclaration?.key ?? '');
-      const member = yield* Effect.flip(readRoute(request, { ...fixture.reader, legalEntityId }));
-      expect(Schema.is(ReadPermissionDenied)(member)).toBe(true);
-      expect(yield* routeReads).toEqual(
-        expect.arrayContaining([
+        // The administrator reads the route, and Core records the read with what it returned.
+        expect(
+          Option.map(storedOf(yield* readRoute(request)), ({ generation, route: stored }) => ({
+            generation,
+            stored,
+          })),
+        ).toEqual(Option.some({ generation: 1, stored: storedRouteOf(route) }));
+        expect(yield* routeReads).toEqual([
           expect.objectContaining({
             ...audited,
-            outcome: 'denied',
-            outcomeCode: 'read_permission_denied',
-            principalId: fixture.reader.principalId,
-            resultCount: 0,
-          }),
-        ]),
-      );
-
-      // Each company holds its own routes: under another company of the same Tenant the administrator sees none.
-      const otherCompany = yield* Effect.fromNullishOr(fixture.secondaryLegalEntity).pipe(Effect.orDie);
-      expect(yield* readRoute(request, otherCompany.manager)).toEqual(responseOf({ _tag: 'ABSENT' }));
-      expect(yield* routeReads).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            ...audited,
-            legalEntityId: otherCompany.legalEntityId,
             outcome: 'allowed',
+            outcomeCode: 'read_allowed',
             principalId: fixture.manager.principalId,
-            resultCount: 0,
+            resultCount: 1,
           }),
-        ]),
-      );
+        ]);
 
-      // The administrator cannot read under another Tenant's company, nor as a principal of another Tenant.
-      const foreignTenant = randomUUID();
-      const foreignCompany = randomUUID();
-      yield* core.insert(tenants).values({
-        defaultLocale: 'en',
-        name: 'Foreign Tenant',
-        slug: `foreign-${foreignTenant}`,
-        status: 'active',
-        tenantId: foreignTenant,
-      });
-      yield* core.insert(legalEntities).values({
-        legalEntityId: foreignCompany,
-        legalName: 'Foreign company',
-        registrationCountry: 'CZ',
-        registrationNumber: foreignCompany,
-        status: 'active',
-        tenantId: foreignTenant,
-      });
-      for (const outsider of [
-        { ...fixture.manager, legalEntityId: foreignCompany },
-        { ...fixture.manager, legalEntityId: foreignCompany, tenantId: foreignTenant },
-      ]) {
-        expect(Schema.is(OperationContextDenied)(yield* Effect.flip(readRoute(request, outsider)))).toBe(true);
-      }
-      expect(yield* routeReads).toHaveLength(3);
-    }),
-  ).pipe(Effect.provide(services)),
-);
+        // A member of the company without the administration assignment is refused, and the refusal is recorded.
+        expect(accessDeclaration?.key).toBe('commerce.customer-context.customer-source-route.read');
+        deniedAccess.deny(fixture.reader.principalId, accessDeclaration?.key ?? '');
+        const member = yield* Effect.flip(readRoute(request, { ...fixture.reader, legalEntityId }));
+        expect(Schema.is(ReadPermissionDenied)(member)).toBe(true);
+        expect(yield* routeReads).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              ...audited,
+              outcome: 'denied',
+              outcomeCode: 'read_permission_denied',
+              principalId: fixture.reader.principalId,
+              resultCount: 0,
+            }),
+          ]),
+        );
 
-it.live(
-  'a paused route admits no source write of any kind, and a Group definition reader reads only current definitions',
-  () =>
-    Effect.scoped(
+        // Each company holds its own routes: under another company of the same Tenant the administrator sees none.
+        const otherCompany = yield* Effect.fromNullishOr(fixture.secondaryLegalEntity).pipe(Effect.orDie);
+        expect(yield* readRoute(request, otherCompany.manager)).toEqual(responseOf({ _tag: 'ABSENT' }));
+        expect(yield* routeReads).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              ...audited,
+              legalEntityId: otherCompany.legalEntityId,
+              outcome: 'allowed',
+              principalId: fixture.manager.principalId,
+              resultCount: 0,
+            }),
+          ]),
+        );
+
+        // The administrator cannot read under another Tenant's company, nor as a principal of another Tenant.
+        const foreignTenant = randomUUID();
+        const foreignCompany = randomUUID();
+        yield* core.insert(tenants).values({
+          defaultLocale: 'en',
+          name: 'Foreign Tenant',
+          slug: `foreign-${foreignTenant}`,
+          status: 'active',
+          tenantId: foreignTenant,
+        });
+        yield* core.insert(legalEntities).values({
+          legalEntityId: foreignCompany,
+          legalName: 'Foreign company',
+          registrationCountry: 'CZ',
+          registrationNumber: foreignCompany,
+          status: 'active',
+          tenantId: foreignTenant,
+        });
+        for (const outsider of [
+          { ...fixture.manager, legalEntityId: foreignCompany },
+          { ...fixture.manager, legalEntityId: foreignCompany, tenantId: foreignTenant },
+        ]) {
+          expect(Schema.is(OperationContextDenied)(yield* Effect.flip(readRoute(request, outsider)))).toBe(true);
+        }
+        expect(yield* routeReads).toHaveLength(3);
+      }),
+  );
+
+  suite.effect(
+    'a paused route admits no source write of any kind, and a Group definition reader reads only current definitions',
+    () =>
       Effect.gen(function* pausedRouteAndGroupReader() {
         const context = yield* setup();
         const { configure, legalEntityId, owner, pause, reader, secondReader, tenantId, writer } = context;
         const { applyMembership, ensureProfile, isoNow, membershipCommand, writeGroup } = sourceOwnerRoutines(context);
         // The request the Group definition Read decodes for each mode and hands to its routine.
-        const groupRequest = Schema.decodeUnknownSync(CustomerGroupDefinitionSourceRequestSchema, {
+        const groupRequest = Schema.decodeUnknownEffect(CustomerGroupDefinitionSourceRequestSchema, {
           onExcessProperty: 'error',
         });
-        const readGroup = (
+        const readGroup = Effect.fnUntraced(function* readGroup(
           principalId: string,
           intent: GroupIntent,
           route: SourceRoute,
           mode: 'CURRENT' | 'RECEIPT' = 'RECEIPT',
           originalInvocationId: string | null = null,
-        ) => {
+        ) {
           const identity = {
             issuer: intent.source.issuer,
             mappingRevision: intent.source.mappingRevision,
             namespace: intent.source.namespace,
             route,
           };
-          const request = groupRequest(
+          const request = yield* groupRequest(
             mode === 'CURRENT'
               ? { ...identity, mode, recordId: intent.source.recordId }
               : {
@@ -1044,14 +1059,14 @@ it.live(
                   mode,
                 },
           );
-          return owner(
+          return yield* owner(
             sql`select outcome, result from commerce_customer_context.read_customer_group_definition_source(${tenantId}::uuid,${legalEntityId}::uuid,${principalId}::uuid,${originalInvocationId}::uuid,${json(request)}::jsonb)`,
           );
-        };
+        });
 
         // Saved Address authorization is checked before any address is written, so it shows the route's answer alone.
         // Its input is the one the Saved Address source service builds for an ADD from the Action payload's own parts.
-        const addressInput = Schema.decodeUnknownSync(
+        const addressInput = Schema.decodeUnknownEffect(
           Schema.Struct({
             operation: Schema.Literal('ADD'),
             profile: AddressBookProfileSchema,
@@ -1060,10 +1075,10 @@ it.live(
           }),
           { onExcessProperty: 'error' },
         );
-        const authorizeAddress = (principalId: string, effectId: string) =>
-          owner(
+        const authorizeAddress = Effect.fnUntraced(function* authorizeAddress(principalId: string, effectId: string) {
+          return yield* owner(
             sql`select outcome from commerce_customer_context.authorize_saved_address_source(${tenantId}::uuid,${legalEntityId}::uuid,${principalId}::uuid,${randomUUID()}::uuid,'commerce.customer-context.add-saved-address',${'a'.repeat(64)},${json(
-              addressInput({
+              yield* addressInput({
                 operation: 'ADD',
                 profile: {
                   kind: 'RETAIL',
@@ -1079,6 +1094,7 @@ it.live(
               }),
             )}::jsonb)`,
           );
+        });
 
         // Every route binds the writer; the Group definition route also names one reader.
         const routes = {
@@ -1178,8 +1194,8 @@ it.live(
         expect(yield* authorizeAddress(writer, 'address-add-2')).toMatchObject(denied);
         expect(yield* readGroup(reader, group, routes.group.route, 'CURRENT')).toMatchObject(denied);
       }),
-    ).pipe(Effect.provide(services)),
-);
+  );
+});
 
 /** The current answer of the owner's customer read: the exact customer record an ERP admission pins. */
 const CurrentCustomerSourceSchema = Schema.Struct({
@@ -1190,8 +1206,8 @@ const CurrentCustomerSourceSchema = Schema.Struct({
   }),
 });
 
-it.live('a caller-chosen ERP assignment without a committed reservation is denied at the native write', () =>
-  Effect.scoped(
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect('a caller-chosen ERP assignment without a committed reservation is denied at the native write', () =>
     Effect.gen(function* erpMembershipCustomerSource() {
       const context = yield* setup();
       const { configure, legalEntityId, owner, tenantId, writer } = context;
@@ -1260,5 +1276,5 @@ it.live('a caller-chosen ERP assignment without a committed reservation is denie
       // Both authorities and an exact customer are insufficient: only a committed reservation may order this write.
       expect(yield* applyMembership(writer, { ...assignment('erp-assign', 1), customerSource })).toMatchObject(denied);
     }),
-  ).pipe(Effect.provide(services)),
-);
+  );
+});

@@ -44,33 +44,35 @@ const fixture = (
     const updated: string[] = [];
     const resolved: string[] = [];
     const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(
-      Effect.provide(
-        scriptedPgClientLayer(
-          Effect.succeed(
-            testSqlConnection((sql, params) => {
-              queries.push(sql);
-              if (options.sqlFailure === true) {
-                return Effect.fail(new SqlError({ reason: new ConnectionError({ cause: 'controlled outage' }) }));
-              }
-              if (sql.toLowerCase().startsWith('select')) {
-                return Effect.succeed(rows);
-              }
-              if (sql.toLowerCase().startsWith('update')) {
-                const row = rows.find(({ id }) => params.includes(id));
-                const emailIndex = /"email" = \$(?<parameter>\d+)/u.exec(sql)?.groups?.['parameter'];
-                const nameIndex = /"name" = \$(?<parameter>\d+)/u.exec(sql)?.groups?.['parameter'];
-                if (row === undefined || emailIndex === undefined || nameIndex === undefined) {
-                  return Effect.die('Unexpected native Auth update');
+      Effect.provideContext(
+        yield* Layer.build(
+          scriptedPgClientLayer(
+            Effect.succeed(
+              testSqlConnection((sql, params) => {
+                queries.push(sql);
+                if (options.sqlFailure === true) {
+                  return Effect.fail(new SqlError({ reason: new ConnectionError({ cause: 'controlled outage' }) }));
                 }
-                updated.push(row.id);
-                row.email = Schema.decodeUnknownSync(Schema.String)(params[Number(emailIndex) - 1]);
-                row.name = Schema.decodeUnknownSync(Schema.String)(params[Number(nameIndex) - 1]);
-                return Effect.succeed([{ id: row.id }]);
-              }
-              return Effect.succeed([]);
-            }),
-          ),
-        ).pipe(Layer.provideMerge(Reactivity.layer)),
+                if (sql.toLowerCase().startsWith('select')) {
+                  return Effect.succeed(rows);
+                }
+                if (sql.toLowerCase().startsWith('update')) {
+                  const row = rows.find(({ id }) => params.includes(id));
+                  const emailIndex = /"email" = \$(?<parameter>\d+)/u.exec(sql)?.groups?.['parameter'];
+                  const nameIndex = /"name" = \$(?<parameter>\d+)/u.exec(sql)?.groups?.['parameter'];
+                  if (row === undefined || emailIndex === undefined || nameIndex === undefined) {
+                    return Effect.die('Unexpected native Auth update');
+                  }
+                  updated.push(row.id);
+                  row.email = Schema.decodeUnknownSync(Schema.String)(params[Number(emailIndex) - 1]);
+                  row.name = Schema.decodeUnknownSync(Schema.String)(params[Number(nameIndex) - 1]);
+                  return Effect.succeed([{ id: row.id }]);
+                }
+                return Effect.succeed([]);
+              }),
+            ),
+          ).pipe(Layer.provideMerge(Reactivity.layer)),
+        ),
       ),
     );
     const adapter = yield* makeEffectDrizzleAuthAdapter(executor, authDatabaseSchema);
@@ -99,70 +101,74 @@ const fixture = (
         ),
       updated,
     };
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  });
 
-it.effect('renames exact rental Auth labels and emails once without touching credentials, sessions or subjects', () =>
-  Effect.gen(function* nativeRentalAuthRebrand() {
-    const state = yield* fixture();
-    expect(yield* state.run()).toEqual({ renamed: 4 });
-    expect(yield* state.run()).toEqual({ renamed: 0 });
-    expect(state.rows).toEqual(
-      rentalDemoBrandProfiles.map(({ authUserId, displayName, email }) => ({
-        email,
-        id: authUserId,
-        name: displayName,
-      })),
-    );
-    expect(state.updated.toSorted()).toEqual(state.rows.map(({ id }) => id).toSorted());
-  }),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect(
+    'renames exact rental Auth labels and emails once without touching credentials, sessions or subjects',
+    () =>
+      Effect.gen(function* nativeRentalAuthRebrand() {
+        const state = yield* fixture();
+        expect(yield* state.run()).toEqual({ renamed: 4 });
+        expect(yield* state.run()).toEqual({ renamed: 0 });
+        expect(state.rows).toEqual(
+          rentalDemoBrandProfiles.map(({ authUserId, displayName, email }) => ({
+            email,
+            id: authUserId,
+            name: displayName,
+          })),
+        );
+        expect(state.updated.toSorted()).toEqual(state.rows.map(({ id }) => id).toSorted());
+      }),
+  );
 
-it.effect('refuses foreign tenant scope or duplicate retained Core subjects before opening Auth SQL', () =>
-  Effect.gen(function* rejectsForeignBrandScope() {
-    const foreign = yield* fixture();
-    const invalid = yield* foreign.run(foreignTenant).pipe(Effect.flip);
-    expect(Predicate.isTagged(invalid, 'IdentityTargetInvalidError')).toBe(true);
-    expect(foreign.resolved).toEqual([]);
-    expect(foreign.queries).toEqual([]);
-    const binding = yield* fixture(originalRows(), { foreignBinding: true });
-    const conflict = yield* binding.run().pipe(Effect.flip);
-    expect(Predicate.isTagged(conflict, 'IdentityLifecycleConflictError')).toBe(true);
-    expect(binding.queries).toEqual([]);
-  }),
-);
-
-it.effect('preserves stage provider subjects that differ from the fresh local fixture IDs', () =>
-  Effect.gen(function* preservesRetainedProviderSubjects() {
-    const state = yield* fixture(originalRows(), { retainedIds: true });
-    const before = state.rows.map(({ id }) => id);
-    expect(yield* state.run()).toEqual({ renamed: 4 });
-    expect(state.rows.map(({ id }) => id)).toEqual(before);
-    expect(state.rows.map(({ email }) => email)).toEqual(rentalDemoBrandProfiles.map(({ email }) => email));
-  }),
-);
-
-it.effect('refuses missing users, custom labels and target-email collisions before any Auth write', () =>
-  Effect.gen(function* preservesConflictingAuthAccounts() {
-    const [first] = rentalDemoBrandProfiles;
-    for (const rows of [
-      originalRows().slice(1),
-      originalRows().map((row) => ({ ...row, name: 'Custom user name' })),
-      [...originalRows(), { email: first.email, id: 'foreign-user', name: first.displayName }],
-    ]) {
-      const state = yield* fixture(rows);
-      const conflict = yield* state.run().pipe(Effect.flip);
+  suite.effect('refuses foreign tenant scope or duplicate retained Core subjects before opening Auth SQL', () =>
+    Effect.gen(function* rejectsForeignBrandScope() {
+      const foreign = yield* fixture();
+      const invalid = yield* foreign.run(foreignTenant).pipe(Effect.flip);
+      expect(Predicate.isTagged(invalid, 'IdentityTargetInvalidError')).toBe(true);
+      expect(foreign.resolved).toEqual([]);
+      expect(foreign.queries).toEqual([]);
+      const binding = yield* fixture(originalRows(), { foreignBinding: true });
+      const conflict = yield* binding.run().pipe(Effect.flip);
       expect(Predicate.isTagged(conflict, 'IdentityLifecycleConflictError')).toBe(true);
-      expect(state.updated).toEqual([]);
-      expect(state.rows).toEqual(rows);
-    }
-  }),
-);
+      expect(binding.queries).toEqual([]);
+    }),
+  );
 
-it.effect('reports a typed persistence failure without resetting accounts after an Auth outage', () =>
-  Effect.gen(function* preservesOutage() {
-    const state = yield* fixture(originalRows(), { sqlFailure: true });
-    const failure = yield* state.run().pipe(Effect.flip);
-    expect(Predicate.isTagged(failure, 'IdentityPersistenceUnavailableError')).toBe(true);
-    expect(state.rows).toEqual(originalRows());
-  }),
-);
+  suite.effect('preserves stage provider subjects that differ from the fresh local fixture IDs', () =>
+    Effect.gen(function* preservesRetainedProviderSubjects() {
+      const state = yield* fixture(originalRows(), { retainedIds: true });
+      const before = state.rows.map(({ id }) => id);
+      expect(yield* state.run()).toEqual({ renamed: 4 });
+      expect(state.rows.map(({ id }) => id)).toEqual(before);
+      expect(state.rows.map(({ email }) => email)).toEqual(rentalDemoBrandProfiles.map(({ email }) => email));
+    }),
+  );
+
+  suite.effect('refuses missing users, custom labels and target-email collisions before any Auth write', () =>
+    Effect.gen(function* preservesConflictingAuthAccounts() {
+      const [first] = rentalDemoBrandProfiles;
+      for (const rows of [
+        originalRows().slice(1),
+        originalRows().map((row) => ({ ...row, name: 'Custom user name' })),
+        [...originalRows(), { email: first.email, id: 'foreign-user', name: first.displayName }],
+      ]) {
+        const state = yield* fixture(rows);
+        const conflict = yield* state.run().pipe(Effect.flip);
+        expect(Predicate.isTagged(conflict, 'IdentityLifecycleConflictError')).toBe(true);
+        expect(state.updated).toEqual([]);
+        expect(state.rows).toEqual(rows);
+      }
+    }),
+  );
+
+  suite.effect('reports a typed persistence failure without resetting accounts after an Auth outage', () =>
+    Effect.gen(function* preservesOutage() {
+      const state = yield* fixture(originalRows(), { sqlFailure: true });
+      const failure = yield* state.run().pipe(Effect.flip);
+      expect(Predicate.isTagged(failure, 'IdentityPersistenceUnavailableError')).toBe(true);
+      expect(state.rows).toEqual(originalRows());
+    }),
+  );
+});

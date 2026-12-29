@@ -20,7 +20,7 @@ import {
 } from '@app/core-runtime/access/enforcement';
 import type { SubjectInspectionStages } from '@app/core-runtime/access/enforcement';
 import { ActionAuthority } from '@app/core-runtime/actions/runtime-wiring';
-import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Predicate, Ref, Result, Schema } from 'effect';
+import { Context, Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Predicate, Ref, Result, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { expect, it } from 'effect-rstest';
 
@@ -52,13 +52,15 @@ const principalId = '72000000-0000-4000-8000-000000000020';
 const tenantId = '70000000-0000-4000-8000-000000000020';
 /** The tenant's own module states: the named modules installed and active, by default every module asked about. */
 const tenantModuleStates = (installedModuleIds?: readonly string[]) =>
-  Layer.mock(TenantModuleStateService, {
+  TenantModuleStateService.of({
     getTenantModuleStates: (_tenantId, moduleKeys) =>
       Effect.succeed(
         moduleKeys
           .filter((moduleKey) => installedModuleIds?.includes(moduleKey) ?? true)
           .map((moduleKey) => ({ moduleKey: OntosModuleIdSchema.make(moduleKey), state: 'active' as const })),
       ),
+    listActiveTenantModules: () => Effect.die('Unexpected active module list'),
+    listTenantModuleStates: () => Effect.die('Unexpected tenant module list'),
   });
 
 /** The caller's own resolved trusted scope; every gate question is asked in a scope derived from it. */
@@ -226,6 +228,14 @@ it.effect('denies revoked proposal rights and distinguishes graph failure from d
 );
 
 /** The gate answers every declared carrier with one outcome; the visibility hint is its own answer. */
+const inspectionContext = (
+  installed: Effect.Success<ReturnType<typeof makeInstalledModuleCatalogLoader>>,
+  inspection: ReturnType<typeof subjectInspectionFixture>,
+) =>
+  Layer.build(inspection.layer).pipe(
+    Effect.map((services) => Context.add(services, ShellInstalledModuleCatalog, { load: Effect.succeed(installed) })),
+  );
+
 const gateAnswering = (outcome: 'ALLOWED' | 'DENIED') => makeTestAccessDecision({ defaultAnswer: { outcome } });
 
 it.effect('preserves the authenticated requester scope for visibility and exact Action authority', () =>
@@ -241,7 +251,7 @@ it.effect('preserves the authenticated requester scope for visibility and exact 
     const actionScopes: OperationalScope[] = [];
     const rights = yield* callerModuleAccess({ scope: authenticatedScope }).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(tenantModuleStates()),
+      Effect.provideService(TenantModuleStateService, tenantModuleStates()),
       Effect.provideService(AccessDecisionGate, gate),
       Effect.provideService(ActionAuthority, {
         checkActionAuthorities: (input) => {
@@ -279,11 +289,7 @@ it.effect(
         actingPrincipalId: caller.principal.principalId,
         legalEntityId: caller.principal.legalEntityId,
         tenantId,
-      }).pipe(
-        Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-        Effect.provide(inspection.layer),
-        Effect.flip,
-      );
+      }).pipe(Effect.provideContext(yield* inspectionContext(installed, inspection)), Effect.flip);
       expect(Predicate.isTagged(failure, 'ConnectionUnavailable')).toBe(true);
       expect(failure).toMatchObject({ cause: expect.any(SubjectInspectionUnavailable) });
       expect(inspection.requesterScopes).toEqual([]);
@@ -295,7 +301,7 @@ it.effect('never treats proposal authority as executable module authority', () =
     const installed = yield* catalog();
     const rights = yield* callerModuleAccess(caller).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(tenantModuleStates()),
+      Effect.provideService(TenantModuleStateService, tenantModuleStates()),
       Effect.provideService(AccessDecisionGate, gateAnswering('ALLOWED')),
       Effect.provideService(
         ActionAuthority,
@@ -362,7 +368,7 @@ it.effect('keeps a read-only module visible through its own read carrier, with n
     const installed = yield* catalogWithPageOnly();
     const rights = yield* callerModuleAccess(caller).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(tenantModuleStates()),
+      Effect.provideService(TenantModuleStateService, tenantModuleStates()),
       Effect.provideService(AccessDecisionGate, gateAnswering('ALLOWED')),
       Effect.provideService(
         ActionAuthority,
@@ -381,7 +387,7 @@ it.effect('counts a module only while the tenant has it installed, whatever the 
     const rightsWith = (installedModuleIds: readonly string[]) =>
       callerModuleAccess(caller).pipe(
         Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-        Effect.provide(tenantModuleStates(installedModuleIds)),
+        Effect.provideService(TenantModuleStateService, tenantModuleStates(installedModuleIds)),
         Effect.provideService(AccessDecisionGate, gateAnswering('ALLOWED')),
         Effect.provideService(
           ActionAuthority,
@@ -420,7 +426,7 @@ it.effect('never asks the gate or the Action authority about a module the tenant
     const asked = { actionKeys: 0, questions: 0 };
     const rights = yield* callerModuleAccess(caller).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(tenantModuleStates([])),
+      Effect.provideService(TenantModuleStateService, tenantModuleStates([])),
       Effect.provideService(AccessDecisionGate, countedGate(gateAnswering('ALLOWED'), asked)),
       Effect.provideService(ActionAuthority, {
         ...actionAuthority(() => ({ execute: 'allowed' as const, propose: 'allowed' as const })),
@@ -446,17 +452,16 @@ it.effect('keeps reading a read-only module but drops its write and proposal rig
     const installed = yield* catalog();
     const rights = yield* callerModuleAccess(caller).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(
-        Layer.mock(TenantModuleStateService, {
-          getTenantModuleStates: (_tenantId, moduleKeys) =>
-            Effect.succeed(
-              moduleKeys.map((moduleKey) => ({
-                moduleKey: OntosModuleIdSchema.make(moduleKey),
-                state: 'read_only' as const,
-              })),
-            ),
-        }),
-      ),
+      Effect.provideService(TenantModuleStateService, {
+        ...tenantModuleStates(),
+        getTenantModuleStates: (_tenantId, moduleKeys) =>
+          Effect.succeed(
+            moduleKeys.map((moduleKey) => ({
+              moduleKey: OntosModuleIdSchema.make(moduleKey),
+              state: 'read_only' as const,
+            })),
+          ),
+      }),
       Effect.provideService(AccessDecisionGate, gateAnswering('ALLOWED')),
       Effect.provideService(
         ActionAuthority,
@@ -474,17 +479,16 @@ it.effect('fails closed as unavailable when the tenant module states cannot be r
     const installed = yield* catalog();
     const failure = yield* callerModuleAccess(caller).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(
-        Layer.mock(TenantModuleStateService, {
-          getTenantModuleStates: () =>
-            Effect.fail(
-              new TenantModuleStateReadUnavailableError({
-                code: 'tenant_module_state_read_unavailable',
-                reason: 'The module states are unreadable',
-              }),
-            ),
-        }),
-      ),
+      Effect.provideService(TenantModuleStateService, {
+        ...tenantModuleStates(),
+        getTenantModuleStates: () =>
+          Effect.fail(
+            new TenantModuleStateReadUnavailableError({
+              code: 'tenant_module_state_read_unavailable',
+              reason: 'The module states are unreadable',
+            }),
+          ),
+      }),
       Effect.provideService(AccessDecisionGate, gateAnswering('ALLOWED')),
       Effect.provideService(
         ActionAuthority,
@@ -502,7 +506,7 @@ it.effect('uses list admission for a record-scoped read instead of asking withou
     const gate = gateAnswering('ALLOWED');
     const rights = yield* callerModuleAccess(caller).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(tenantModuleStates()),
+      Effect.provideService(TenantModuleStateService, tenantModuleStates()),
       Effect.provideService(AccessDecisionGate, gate),
       Effect.provideService(
         ActionAuthority,
@@ -524,7 +528,7 @@ it.effect("asks every record-scoped carrier's LIST in one gate call, never one c
     const calls = { list: 0, listResolutions: 0 };
     const rights = yield* callerModuleAccess(caller).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(tenantModuleStates()),
+      Effect.provideService(TenantModuleStateService, tenantModuleStates()),
       Effect.provideService(AccessDecisionGate, {
         ...gate,
         list: (input: Parameters<typeof gate.list>[0]) =>
@@ -554,7 +558,7 @@ it.effect('sees a module for a principal that holds only v2 grants and no legacy
     const installed = yield* catalog();
     const rights = yield* callerModuleAccess(caller).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(tenantModuleStates()),
+      Effect.provideService(TenantModuleStateService, tenantModuleStates()),
       // The gate admits the module's own carriers; no legacy `module_access` read is consulted at all.
       Effect.provideService(AccessDecisionGate, gateAnswering('ALLOWED')),
       Effect.provideService(
@@ -572,7 +576,7 @@ it.effect('denies a revoked or wrong-tenant acting principal that the gate refus
     const installed = yield* catalog();
     const rights = yield* callerModuleAccess(caller).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(tenantModuleStates()),
+      Effect.provideService(TenantModuleStateService, tenantModuleStates()),
       Effect.provideService(AccessDecisionGate, gateAnswering('DENIED')),
       Effect.provideService(
         ActionAuthority,
@@ -604,10 +608,7 @@ it.effect('inspects candidate list visibility while every Core port retains the 
       queryScope: { legalEntityId, tenantId },
       requesterScope,
       subject: { principalId: actingPrincipalId, tenantId },
-    }).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
-    );
+    }).pipe(Effect.provideContext(yield* inspectionContext(installed, inspection)));
     expect(hints.inspectionOnly).toBe(true);
     expect([...hints.access]).toEqual([moduleId]);
     expect(hints.run.size).toBe(0);
@@ -637,10 +638,7 @@ it.effect('projects current human Action modes without turning the result into e
       actingPrincipalId: principalId,
       legalEntityId,
       tenantId,
-    }).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
-    );
+    }).pipe(Effect.provideContext(yield* inspectionContext(installed, inspection)));
     expect([...authority.live.read]).toEqual([moduleId]);
     expect([...authority.live.write]).toEqual([moduleId]);
     expect(authority.policyCap).toBe('direct');
@@ -667,10 +665,7 @@ it.effect('caps the human write ceiling at approval while a module is proposable
       actingPrincipalId: principalId,
       legalEntityId,
       tenantId,
-    }).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
-    );
+    }).pipe(Effect.provideContext(yield* inspectionContext(installed, inspection)));
     // The module stays offered for proposals, but no direct write is possible, so the ceiling is approval.
     expect([...authority.live.write]).toEqual([moduleId]);
     expect(authority.policyCap).toBe('approval');
@@ -684,7 +679,7 @@ const uninstalledModuleId = 'projects.core';
 const catalogWithUninstalledAdministration = Effect.gen(function* uninstalledAdministrationCatalog() {
   const tasks = makeModuleContractFixture({ appId, moduleId });
   const projects = makeModuleContractFixture({ appId: 'projects-core', moduleId: uninstalledModuleId });
-  const rebuild = Schema.decodeUnknownSync(OntosActionContractSchema)({
+  const rebuild = yield* Schema.decodeUnknownEffect(OntosActionContractSchema)({
     accessDeclaration: {
       key: `${uninstalledModuleId}.search-index.rebuild`,
       kind: 'admin',
@@ -746,10 +741,7 @@ it.effect('offers a tenant owner only the modules its tenant has installed, not 
       actingPrincipalId: principalId,
       legalEntityId,
       tenantId,
-    }).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
-    );
+    }).pipe(Effect.provideContext(yield* inspectionContext(installed, inspection)));
     expect([...authority.live.read]).toEqual([moduleId]);
     expect([...authority.live.write]).toEqual([moduleId]);
     expect(authority.offered.map((module) => [module.moduleId, module.write])).toEqual([[moduleId, true]]);
@@ -785,8 +777,7 @@ it.effect('asks every carrier in one batch and keeps carrier order', () =>
     });
     const trace = yield* Ref.make(emptySubjectAccessTrace);
     const result = yield* subjectModuleAccess(humanRequest, trace).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
+      Effect.provideContext(yield* inspectionContext(installed, inspection)),
     );
     // Access follows carrier order.
     expect([...result.access]).toEqual(ids);
@@ -812,8 +803,7 @@ const roundTripsFor = (ids: readonly string[]) =>
       subjects: [{ legalEntityId, principalId, tenantId }],
     });
     const result = yield* subjectModuleAccess(humanRequest).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
+      Effect.provideContext(yield* inspectionContext(installed, inspection)),
     );
     return { access: [...result.access], reads: inspection.reads };
   });
@@ -857,8 +847,7 @@ it.effect('fails the whole carrier load when one carrier cannot be read, returni
     });
     // The load is an Effect failure: nothing is returned, so the alpha carrier's access is not kept either.
     const failure = yield* subjectModuleAccess(humanRequest).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
+      Effect.provideContext(yield* inspectionContext(installed, inspection)),
       Effect.flip,
     );
     expect(Predicate.isTagged(failure, 'SubjectInspectionUnavailable')).toBe(true);
@@ -883,7 +872,7 @@ it.effect('loads the installed-module catalog once per subject read, however man
     });
     const result = yield* subjectModuleAccess(humanRequest).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, counted),
-      Effect.provide(inspection.layer),
+      Effect.provideContext(yield* Layer.build(inspection.layer)),
     );
     expect(loads).toBe(1);
     expect([...result.access]).toEqual(ids);
@@ -916,7 +905,7 @@ it.effect(
       });
       const result = yield* subjectModuleAccess(humanRequest).pipe(
         Effect.provideService(ShellInstalledModuleCatalog, counted),
-        Effect.provide(inspection.layer),
+        Effect.provideContext(yield* Layer.build(inspection.layer)),
       );
       expect(result.access.size).toBe(0);
       expect(result.propose.size).toBe(0);
@@ -940,10 +929,7 @@ it.effect('denies a foreign-tenant subject without changing the requester tenant
       queryScope: { legalEntityId, tenantId },
       requesterScope: scope,
       subject: { principalId, tenantId: foreignTenant },
-    }).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
-    );
+    }).pipe(Effect.provideContext(yield* inspectionContext(installed, inspection)));
     expect(hints.inspectionOnly).toBe(true);
     expect(hints.access.size).toBe(0);
     expect(hints.run.size).toBe(0);
@@ -1069,11 +1055,10 @@ const bothHints = (
   installed: Effect.Success<ReturnType<typeof makeInstalledModuleCatalogLoader>>,
   inspection: ReturnType<typeof subjectInspectionFixture>,
 ) =>
-  Effect.all([subjectModuleAccess(humanRequest).pipe(Effect.result), everythingAtOnce.pipe(Effect.result)], {
-    concurrency: 1,
-  }).pipe(
-    Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-    Effect.provide(inspection.layer),
+  Effect.flatMap(inspectionContext(installed, inspection), (fixtureServices) =>
+    Effect.all([subjectModuleAccess(humanRequest).pipe(Effect.result), everythingAtOnce.pipe(Effect.result)], {
+      concurrency: 1,
+    }).pipe(Effect.provideContext(fixtureServices)),
   );
 
 it.effect('fails the hints when the first batch cannot decide a key, although asking it again would succeed', () =>
@@ -1104,8 +1089,7 @@ it.effect('fails the hints when the first batch cannot decide a key, although as
       subjects: [{ legalEntityId, principalId, tenantId }],
     });
     const failure = yield* subjectModuleAccess(humanRequest).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
+      Effect.provideContext(yield* inspectionContext(installed, inspection)),
       Effect.flip,
     );
     // Never a description with alpha silently missing from run: the whole description is unavailable (503).
@@ -1116,11 +1100,7 @@ it.effect('fails the hints when the first batch cannot decide a key, although as
       actingPrincipalId: principalId,
       legalEntityId,
       tenantId,
-    }).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
-      Effect.flip,
-    );
+    }).pipe(Effect.provideContext(yield* inspectionContext(installed, inspection)), Effect.flip);
     expect(Predicate.isTagged(authority, 'ConnectionUnavailable')).toBe(true);
   }),
 );
@@ -1235,10 +1215,7 @@ it.effect('asks only the askable modules and answers them exactly as asking ever
           humanRequest,
           undefined,
           only === undefined ? undefined : askableOnly(only),
-        ).pipe(
-          Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-          Effect.provide(inspection.layer),
-        );
+        ).pipe(Effect.provideContext(yield* inspectionContext(installed, inspection)));
         return { asked, evidence: inspection.evidence, hints };
       });
     const everything = yield* describe();
@@ -1269,7 +1246,8 @@ const MODULE_STATES = new Map<string, TenantModuleState | undefined>([
 /** Tenant module states answered per read (1-based), so a state can change between two reads of one load. */
 const statesByRead = (stateAt: (read: number, moduleKey: string) => TenantModuleState | undefined) => {
   let reads = 0;
-  return Layer.mock(TenantModuleStateService, {
+  return TenantModuleStateService.of({
+    ...tenantModuleStates(),
     getTenantModuleStates: (_tenantId, moduleKeys) =>
       Effect.sync(() => {
         reads += 1;
@@ -1299,7 +1277,7 @@ const allowedCallerRights = (
 ) =>
   callerModuleAccess(caller).pipe(
     Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-    Effect.provide(states),
+    Effect.provideService(TenantModuleStateService, states),
     Effect.provideService(AccessDecisionGate, gateAnswering('ALLOWED')),
     Effect.provideService(
       ActionAuthority,
@@ -1363,7 +1341,10 @@ it.effect('gives a caller whose only rights are in a module the tenant has not i
     const gate = makeTestAccessDecision({ answers: { [absentKey]: { outcome: 'ALLOWED' } } });
     const rights = yield* callerModuleAccess(caller).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(statesByRead((_read, key) => (key === 'installed.mod' ? 'active' : undefined))),
+      Effect.provideService(
+        TenantModuleStateService,
+        statesByRead((_read, key) => (key === 'installed.mod' ? 'active' : undefined)),
+      ),
       Effect.provideService(AccessDecisionGate, {
         ...gate,
         decideMany: (input: Parameters<NonNullable<typeof gate.decideMany>>[0]) =>
@@ -1409,9 +1390,10 @@ const actingAuthorityOf = (
   installed: Effect.Success<ReturnType<typeof makeInstalledModuleCatalogLoader>>,
   inspection: ReturnType<typeof subjectInspectionFixture>,
 ) =>
-  loadActingAuthority(scope, { actingKind: 'human', actingPrincipalId: principalId, legalEntityId, tenantId }).pipe(
-    Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-    Effect.provide(inspection.layer),
+  Effect.flatMap(inspectionContext(installed, inspection), (fixtureServices) =>
+    loadActingAuthority(scope, { actingKind: 'human', actingPrincipalId: principalId, legalEntityId, tenantId }).pipe(
+      Effect.provideContext(fixtureServices),
+    ),
   );
 
 it.effect(
@@ -1437,7 +1419,7 @@ it.effect(
       const referenced = fixture();
       const reference = yield* subjectModuleAccess(humanRequest).pipe(
         Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-        Effect.provide(referenced.layer),
+        Effect.provideContext(yield* Layer.build(referenced.layer)),
       );
       const stateOf = (id: string) => (id === 'ungranted.mod' ? 'active' : (MODULE_STATES.get(id) ?? null));
       const kept = (modules: ReadonlySet<string>, access: 'read' | 'write') =>
@@ -1523,7 +1505,7 @@ it.effect('never reads an unavailable first-batch Action answer as denied, even 
     ).pipe(Layer.provideMerge(inspection.layer));
     const failure = yield* subjectModuleAccess(humanRequest).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(answeringUnavailableOnce),
+      Effect.provideContext(yield* Layer.build(answeringUnavailableOnce)),
       Effect.flip,
     );
     expect(Predicate.isTagged(failure, 'SubjectInspectionUnavailable')).toBe(true);
@@ -1581,12 +1563,12 @@ it.effect('writes the same evidence as the unshared stages when the second batch
     const catalogLoad = { load: Effect.succeed(installed) };
     const failure = yield* subjectModuleAccess(humanRequest).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, catalogLoad),
-      Effect.provide(shared.layer),
+      Effect.provideContext(yield* Layer.build(shared.layer)),
       Effect.flip,
     );
     const reference = yield* subjectModuleAccess(humanRequest).pipe(
       Effect.provideService(ShellInstalledModuleCatalog, catalogLoad),
-      Effect.provide(plainStages(unshared)),
+      Effect.provideContext(yield* Layer.build(plainStages(unshared))),
       Effect.flip,
     );
     expect(Predicate.isTagged(failure, 'SubjectInspectionUnavailable')).toBe(true);
@@ -1633,8 +1615,7 @@ it.effect('reports the failed stage, not a failed evidence write, and lets that 
       subjects: [{ legalEntityId, principalId, tenantId }],
     });
     const described = yield* subjectModuleAccess(humanRequest).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
+      Effect.provideContext(yield* inspectionContext(installed, inspection)),
       Effect.flip,
       Effect.forkChild,
     );
@@ -1652,10 +1633,7 @@ it.effect('reports the failed stage, not a failed evidence write, and lets that 
 const referenceWrites = Effect.gen(function* referenceWrites() {
   const { installed, snapshot } = yield* refusedTwoBatchCatalog;
   const inspection = subjectInspectionFixture({ snapshot, subjects: [{ legalEntityId, principalId, tenantId }] });
-  yield* subjectModuleAccess(humanRequest).pipe(
-    Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-    Effect.provide(inspection.layer),
-  );
+  yield* subjectModuleAccess(humanRequest).pipe(Effect.provideContext(yield* inspectionContext(installed, inspection)));
   return { first: inspection.writtenRows.get(1) ?? -1, second: inspection.writtenRows.get(2) ?? -1 };
 });
 
@@ -1678,8 +1656,7 @@ it.effect('a failed evidence write never cancels the other batch write: every wr
       subjects: [{ legalEntityId, principalId, tenantId }],
     });
     const described = yield* subjectModuleAccess(humanRequest).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
+      Effect.provideContext(yield* inspectionContext(installed, inspection)),
       Effect.flip,
       Effect.forkChild,
     );
@@ -1712,8 +1689,7 @@ it.effect('a request that goes away mid-description still lets every started evi
       subjects: [{ legalEntityId, principalId, tenantId }],
     });
     const fiber = yield* subjectModuleAccess(humanRequest).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
+      Effect.provideContext(yield* inspectionContext(installed, inspection)),
       Effect.forkChild,
     );
     yield* Effect.gen(function* interruptAfterBothWritesStart() {
@@ -1749,8 +1725,7 @@ it.effect('fails the description when an evidence write outlives its deadline, a
       subjects: [{ legalEntityId, principalId, tenantId }],
     });
     const described = yield* subjectModuleAccess(humanRequest).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
+      Effect.provideContext(yield* inspectionContext(installed, inspection)),
       Effect.flip,
       Effect.forkChild,
     );
@@ -1817,8 +1792,7 @@ it.effect('a staged description never holds more than two pooled intent reads at
       subjects: [{ legalEntityId, principalId, tenantId }],
     });
     yield* subjectModuleAccess(humanRequest).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
+      Effect.provideContext(yield* inspectionContext(installed, inspection)),
     );
     expect(inspection.reads.cells).toBeGreaterThan(2);
     expect(counter.peak).toBeLessThanOrEqual(2);
@@ -1843,11 +1817,11 @@ it.effect(
       const catalogLoad = { load: Effect.succeed(installed) };
       const hints = yield* subjectModuleAccess(humanRequest).pipe(
         Effect.provideService(ShellInstalledModuleCatalog, catalogLoad),
-        Effect.provide(staged.layer),
+        Effect.provideContext(yield* Layer.build(staged.layer)),
       );
       const reference = yield* subjectModuleAccess(humanRequest).pipe(
         Effect.provideService(ShellInstalledModuleCatalog, catalogLoad),
-        Effect.provide(plainStages(unshared)),
+        Effect.provideContext(yield* Layer.build(plainStages(unshared))),
       );
       expect(sortedHints(hints)).toEqual({ access: [], propose: [], run: [] });
       expect(sortedHints(hints)).toEqual(sortedHints(reference));
@@ -1885,11 +1859,11 @@ for (const company of [otherCompany, legalEntityId]) {
         const catalogLoad = { load: Effect.succeed(installed) };
         const hints = yield* subjectModuleAccess(humanRequest).pipe(
           Effect.provideService(ShellInstalledModuleCatalog, catalogLoad),
-          Effect.provide(dyingPrepare(fixture())),
+          Effect.provideContext(yield* Layer.build(dyingPrepare(fixture()))),
         );
         const reference = yield* subjectModuleAccess(humanRequest).pipe(
           Effect.provideService(ShellInstalledModuleCatalog, catalogLoad),
-          Effect.provide(plainStages(fixture())),
+          Effect.provideContext(yield* Layer.build(plainStages(fixture()))),
         );
         expect(sortedHints(hints)).toEqual(sortedHints(reference));
       }),
@@ -1919,7 +1893,7 @@ it.effect('a scope check waiting on a shared resolution gets its own answer when
           { concurrency: 2 },
         ),
       );
-    }).pipe(Effect.provide(fixture.layer), Effect.exit);
+    }).pipe(Effect.provideContext(yield* Layer.build(fixture.layer)), Effect.exit);
     // The scope check answers as alone: the person is not in this company. Never an interruption or a failure.
     expect(Exit.isSuccess(outcome) ? outcome.value[1].decision : Cause.pretty(outcome.cause)).toBe('denied');
   }),
@@ -1953,7 +1927,7 @@ it.effect('a waiter on a shared resolution gets a definite answer when the calle
           return yield* Fiber.join(second);
         }),
       );
-    }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provideContext(yield* Layer.build(fixture.layer)));
     expect(Exit.isSuccess(outcome) ? outcome.value.decision : Cause.pretty(outcome.cause)).toBe('allowed');
   }),
 );
@@ -1972,8 +1946,7 @@ it.effect('fails a description when a release is published while its staged insp
       subjects: [{ legalEntityId, principalId, tenantId }],
     });
     const failure = yield* subjectModuleAccess(humanRequest).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
+      Effect.provideContext(yield* inspectionContext(installed, inspection)),
       Effect.flip,
     );
     expect(Predicate.isTagged(failure, 'SubjectInspectionUnavailable')).toBe(true);
@@ -1995,8 +1968,7 @@ it.effect('refuses hints when a release is published between the installed catal
       subjects: [{ legalEntityId, principalId, tenantId }],
     });
     const failure = yield* subjectModuleAccess(humanRequest).pipe(
-      Effect.provideService(ShellInstalledModuleCatalog, { load: Effect.succeed(installed) }),
-      Effect.provide(inspection.layer),
+      Effect.provideContext(yield* inspectionContext(installed, inspection)),
       Effect.flip,
     );
     expect(Predicate.isTagged(failure, 'SubjectInspectionUnavailable')).toBe(true);

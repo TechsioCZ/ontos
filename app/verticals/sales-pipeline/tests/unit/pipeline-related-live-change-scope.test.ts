@@ -104,7 +104,7 @@ it.layer(network, { excludeTestServices: true })('store app contract', (suite) =
           ignores: 'tax',
           input: {
             counterpartyId: '30000000-0000-4000-8000-000000000001',
-            opportunity: Schema.decodeUnknownSync(
+            opportunity: yield* Schema.decodeUnknownEffect(
               Schema.Struct({ id: OpportunitySchema.fields.id, partyId: OpportunitySchema.fields.partyId }),
             )({ id: '10000000-0000-4000-8000-000000000001', partyId: '10000000-0000-4000-8000-000000000002' }),
             revision: 7,

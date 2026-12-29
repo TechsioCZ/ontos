@@ -33,10 +33,9 @@ import type {
   AccessPeopleView,
   PeopleCommandFailure,
 } from '@app/core-runtime/access/lifecycle/people-service';
-import { DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
-import type { AccessAdminProblem } from '../../shared/access-admin-api.ts';
 import {
   AccessAdminUnavailableProblemSchema,
   AdmitAccessMemberPayloadSchema,
@@ -413,43 +412,37 @@ const commandsFor = (
   };
 };
 
-const harness = (input: {
+const harness = Effect.fn(function* harness(input: {
   readonly failure?: PeopleCommandFailure;
   readonly persona: Persona;
   readonly reconcileFailure?: PeopleCommandFailure;
   readonly writes?: boolean;
-}) => {
+}) {
   const recorded: Recorded = { calls: [], directoryReads: 0, flight: { current: 0, most: 0 }, reconciles: 0 };
   const asks: GateAsks = { batches: [], singles: [] };
   const actor = { companyAdmin: COMPANY_ADMIN, delegate: BOB, nobody: OWNER, owner: OWNER }[input.persona];
   const gate = gateFor(input.persona, asks);
-  const layer = AccessPeopleBffLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        Layer.succeed(AccessAdminSession, { requireTenantContext: () => Effect.succeed(scopeFor(actor)) }),
-        Layer.succeed(AccessAdminClock, { now: Effect.succeed(NOW) }),
-        Layer.succeed(AccessPeopleWriteAvailability, {
-          available: input.writes ?? true,
-          reason: 'pending real-gate verification',
-        }),
-        Layer.succeed(AccessDecisionGate, gate),
-        Layer.succeed(AccessPeopleCommands, commandsFor(recorded, input.failure, input.reconcileFailure)),
-        Layer.succeed(AccessPeopleDirectory, directoryFor(recorded)),
-      ),
-    ),
+  const runtime = Context.mergeAll(
+    Context.make(AccessAdminSession, { requireTenantContext: () => Effect.succeed(scopeFor(actor)) }),
+    Context.make(AccessAdminClock, { now: Effect.succeed(NOW) }),
+    Context.make(AccessPeopleWriteAvailability, {
+      available: input.writes ?? true,
+      reason: 'pending real-gate verification',
+    }),
+    Context.make(AccessDecisionGate, gate),
+    Context.make(AccessPeopleCommands, commandsFor(recorded, input.failure, input.reconcileFailure)),
+    Context.make(AccessPeopleDirectory, directoryFor(recorded)),
   );
-  const run = <Value>(body: (bff: AccessPeopleBffService) => Effect.Effect<Value, AccessAdminProblem>) =>
-    AccessPeopleBff.pipe(Effect.flatMap(body), Effect.provide(layer));
-  return { asks, recorded, run };
-};
+  const services = yield* Layer.build(AccessPeopleBffLive).pipe(Effect.provideContext(runtime));
+  return { asks, bff: Context.get(services, AccessPeopleBff), recorded };
+});
 
 const headers = new Headers();
-const failureOf = <Value>(effect: Effect.Effect<Value, AccessAdminProblem>) => Effect.flip(effect);
 
 /** The revision this persona's screen shows, read through the list exactly as the browser reads it. */
 const revisionFor = (persona: Persona) =>
   harness({ persona })
-    .run((bff) => bff.list(headers, { limit: 50 }))
+    .pipe(Effect.flatMap(({ bff }) => bff.list(headers, { limit: 50 })))
     .pipe(Effect.map(({ revision }) => revision));
 
 it.effect('decides every people operation by its own declared admin capability', () =>
@@ -473,8 +466,8 @@ it.effect('decides every people operation by its own declared admin capability',
 
 it.effect('lists every person, assignment, delegation and team of the tenant to its owner', () =>
   Effect.gen(function* ownerList() {
-    const { run } = harness({ persona: 'owner' });
-    const page = yield* run((bff) => bff.list(headers, { limit: 50 }));
+    const { bff } = yield* harness({ persona: 'owner' });
+    const page = yield* bff.list(headers, { limit: 50 });
     expect(page.items.map(({ displayName }) => displayName)).toEqual([
       'Alice Nováková',
       'Bob Dvořák',
@@ -496,33 +489,34 @@ it.effect('lists every person, assignment, delegation and team of the tenant to 
 
 it.effect('pages the list after the narrowing and filters it by name', () =>
   Effect.gen(function* pagedList() {
-    const { run } = harness({ persona: 'owner' });
-    const first = yield* run((bff) => bff.list(headers, { limit: 2 }));
+    const { bff } = yield* harness({ persona: 'owner' });
+    const first = yield* bff.list(headers, { limit: 2 });
     expect(first.items).toHaveLength(2);
     expect(first.nextCursor).toBe('2');
-    const second = yield* run((bff) => bff.list(headers, { cursor: '2', limit: 2 }));
+    const second = yield* bff.list(headers, { cursor: '2', limit: 2 });
     expect(second.items.map(({ principalId }) => principalId)).toEqual([COMPANY_ADMIN, OWNER]);
     expect(second.nextCursor).toBeNull();
-    const named = yield* run((bff) => bff.list(headers, { limit: 50, query: 'bob' }));
+    const named = yield* bff.list(headers, { limit: 50, query: 'bob' });
     expect(named.items.map(({ principalId }) => principalId)).toEqual([BOB]);
   }),
 );
 
 it.effect('shows a company administrator only the people, rows and teams of their own company', () =>
   Effect.gen(function* companyNarrowing() {
-    const { run } = harness({ persona: 'companyAdmin' });
-    const page = yield* run((bff) => bff.list(headers, { limit: 50 }));
+    const { bff } = yield* harness({ persona: 'companyAdmin' });
+    const page = yield* bff.list(headers, { limit: 50 });
     // Bob holds nothing in company A: he is withheld exactly like a person who does not exist.
     expect(page.items.map(({ principalId }) => principalId)).toEqual([ALICE, COMPANY_ADMIN]);
     const alice = page.items.find(({ principalId }) => principalId === ALICE);
     expect(alice?.memberships.map(({ scope }) => scope)).toEqual([{ kind: 'company', legalEntityId: COMPANY_A }]);
-    const refused = yield* failureOf(
-      harness({ persona: 'companyAdmin' }).run((bff) =>
-        bff.assignments(headers, decode(ListAccessAssignmentsPayloadSchema, { limit: 50, principalId: BOB })),
+    const refused = yield* Effect.flip(
+      (yield* harness({ persona: 'companyAdmin' })).bff.assignments(
+        headers,
+        decode(ListAccessAssignmentsPayloadSchema, { limit: 50, principalId: BOB }),
       ),
     );
     expect(refused.status).toBe(403);
-    const options = yield* run((bff) => bff.options(headers, { limit: 100 }));
+    const options = yield* bff.options(headers, { limit: 100 });
     expect(options.scopes).toEqual([{ label: 'Firma A s.r.o.', scope: { kind: 'company', legalEntityId: COMPANY_A } }]);
     expect(options.roles.map(({ roleId }) => roleId)).toEqual([ROLE_A]);
     expect(options.teams.map(({ teamId }) => teamId)).toEqual([TEAM_A]);
@@ -535,7 +529,7 @@ it.effect('shows a company administrator only the people, rows and teams of thei
 
 it.effect('refuses a person whose authority covers no scope at all, never answering an empty page', () =>
   Effect.gen(function* nothingCovered() {
-    const problem = yield* failureOf(harness({ persona: 'nobody' }).run((bff) => bff.list(headers, { limit: 50 })));
+    const problem = yield* Effect.flip((yield* harness({ persona: 'nobody' })).bff.list(headers, { limit: 50 }));
     expect(problem.status).toBe(403);
   }),
 );
@@ -543,7 +537,7 @@ it.effect('refuses a person whose authority covers no scope at all, never answer
 it.effect('assigns a role with an incarnation named by the idempotency key, in the scope the screen named', () =>
   Effect.gen(function* assignByKey() {
     const revision = yield* revisionFor('owner');
-    const { recorded, run } = harness({ persona: 'owner' });
+    const { bff, recorded } = yield* harness({ persona: 'owner' });
     const write = {
       headers,
       idempotencyKey: 'assign-1',
@@ -555,8 +549,8 @@ it.effect('assigns a role with an incarnation named by the idempotency key, in t
         scope: { kind: 'company', legalEntityId: COMPANY_A },
       }),
     };
-    const answer = yield* run((bff) => bff.assign(write));
-    yield* run((bff) => bff.assign(write));
+    const answer = yield* bff.assign(write);
+    yield* bff.assign(write);
     expect(answer.revision).toBe(revision);
     expect(recorded.calls.map(({ operation }) => operation)).toEqual(['assignRole', 'assignRole']);
     const [first, retry] = recorded.calls.map(({ command }) => command);
@@ -572,21 +566,19 @@ it.effect('assigns a role with an incarnation named by the idempotency key, in t
 
 it.effect('refuses a stale screen with 409 before Core writes, converging the projection first', () =>
   Effect.gen(function* staleRevision() {
-    const { recorded, run } = harness({ persona: 'owner' });
-    const problem = yield* failureOf(
-      run((bff) =>
-        bff.assign({
-          headers,
-          idempotencyKey: 'assign-2',
-          payload: decode(AssignAccessRolePayloadSchema, {
-            expectedRevision: 'an-old-revision',
-            expectedRoleRevisionId: ROLE_A_REVISION,
-            principalId: ALICE,
-            roleId: ROLE_A,
-            scope: { kind: 'company', legalEntityId: COMPANY_A },
-          }),
+    const { bff, recorded } = yield* harness({ persona: 'owner' });
+    const problem = yield* Effect.flip(
+      bff.assign({
+        headers,
+        idempotencyKey: 'assign-2',
+        payload: decode(AssignAccessRolePayloadSchema, {
+          expectedRevision: 'an-old-revision',
+          expectedRoleRevisionId: ROLE_A_REVISION,
+          principalId: ALICE,
+          roleId: ROLE_A,
+          scope: { kind: 'company', legalEntityId: COMPANY_A },
         }),
-      ),
+      }),
     );
     expect(problem.status).toBe(409);
     expect(recorded.calls).toEqual([]);
@@ -597,24 +589,22 @@ it.effect('refuses a stale screen with 409 before Core writes, converging the pr
 
 it.effect('answers a stale screen whose repair fails as unavailable, never as a change this request saved', () =>
   Effect.gen(function* staleRepairFails() {
-    const { recorded, run } = harness({
+    const { bff, recorded } = yield* harness({
       persona: 'owner',
       reconcileFailure: { code: 'access_projection_write_unavailable', reason: 'engine down' },
     });
-    const problem = yield* failureOf(
-      run((bff) =>
-        bff.assign({
-          headers,
-          idempotencyKey: 'assign-3',
-          payload: decode(AssignAccessRolePayloadSchema, {
-            expectedRevision: 'an-old-revision',
-            expectedRoleRevisionId: ROLE_A_REVISION,
-            principalId: ALICE,
-            roleId: ROLE_A,
-            scope: { kind: 'company', legalEntityId: COMPANY_A },
-          }),
+    const problem = yield* Effect.flip(
+      bff.assign({
+        headers,
+        idempotencyKey: 'assign-3',
+        payload: decode(AssignAccessRolePayloadSchema, {
+          expectedRevision: 'an-old-revision',
+          expectedRoleRevisionId: ROLE_A_REVISION,
+          principalId: ALICE,
+          roleId: ROLE_A,
+          scope: { kind: 'company', legalEntityId: COMPANY_A },
         }),
-      ),
+      }),
     );
     expect(recorded.calls).toEqual([]);
     expect(problem).toEqual(accessAdminUnavailableProblem());
@@ -624,65 +614,57 @@ it.effect('answers a stale screen whose repair fails as unavailable, never as a 
 it.effect('refuses a company administrator a write into another company exactly like a missing scope', () =>
   Effect.gen(function* foreignCompanyWrite() {
     const revision = yield* revisionFor('companyAdmin');
-    const { recorded, run } = harness({ persona: 'companyAdmin' });
-    const intoB = yield* failureOf(
-      run((bff) =>
-        bff.assign({
-          headers,
-          idempotencyKey: 'assign-3',
-          payload: decode(AssignAccessRolePayloadSchema, {
-            expectedRevision: revision,
-            expectedRoleRevisionId: ROLE_B_REVISION,
-            principalId: ALICE,
-            roleId: ROLE_B,
-            scope: { kind: 'company', legalEntityId: COMPANY_B },
-          }),
+    const { bff, recorded } = yield* harness({ persona: 'companyAdmin' });
+    const intoB = yield* Effect.flip(
+      bff.assign({
+        headers,
+        idempotencyKey: 'assign-3',
+        payload: decode(AssignAccessRolePayloadSchema, {
+          expectedRevision: revision,
+          expectedRoleRevisionId: ROLE_B_REVISION,
+          principalId: ALICE,
+          roleId: ROLE_B,
+          scope: { kind: 'company', legalEntityId: COMPANY_B },
         }),
-      ),
+      }),
     );
     expect(intoB.status).toBe(403);
-    const roleOfB = yield* failureOf(
-      run((bff) =>
-        bff.assign({
-          headers,
-          idempotencyKey: 'assign-4',
-          payload: decode(AssignAccessRolePayloadSchema, {
-            expectedRevision: revision,
-            expectedRoleRevisionId: ROLE_B_REVISION,
-            principalId: ALICE,
-            roleId: ROLE_B,
-            scope: { kind: 'company', legalEntityId: COMPANY_A },
-          }),
+    const roleOfB = yield* Effect.flip(
+      bff.assign({
+        headers,
+        idempotencyKey: 'assign-4',
+        payload: decode(AssignAccessRolePayloadSchema, {
+          expectedRevision: revision,
+          expectedRoleRevisionId: ROLE_B_REVISION,
+          principalId: ALICE,
+          roleId: ROLE_B,
+          scope: { kind: 'company', legalEntityId: COMPANY_A },
         }),
-      ),
+      }),
     );
     expect(roleOfB.status).toBe(403);
-    const bobsAssignment = yield* failureOf(
-      run((bff) =>
-        bff.revokeAssignment({
-          headers,
-          idempotencyKey: 'revoke-1',
-          payload: decode(RevokeAccessAssignmentPayloadSchema, {
-            expectedRevision: revision,
-            incarnationId: BOB_ASSIGNMENT,
-            reason: 'odchod',
-          }),
+    const bobsAssignment = yield* Effect.flip(
+      bff.revokeAssignment({
+        headers,
+        idempotencyKey: 'revoke-1',
+        payload: decode(RevokeAccessAssignmentPayloadSchema, {
+          expectedRevision: revision,
+          incarnationId: BOB_ASSIGNMENT,
+          reason: 'odchod',
         }),
-      ),
+      }),
     );
     expect(bobsAssignment.status).toBe(403);
-    const bobsDelegation = yield* failureOf(
-      run((bff) =>
-        bff.revokeDelegation({
-          headers,
-          idempotencyKey: 'revoke-2',
-          payload: decode(RevokeAccessDelegationPayloadSchema, {
-            delegationId: BOB_DELEGATION,
-            expectedRevision: revision,
-            reason: 'konec',
-          }),
+    const bobsDelegation = yield* Effect.flip(
+      bff.revokeDelegation({
+        headers,
+        idempotencyKey: 'revoke-2',
+        payload: decode(RevokeAccessDelegationPayloadSchema, {
+          delegationId: BOB_DELEGATION,
+          expectedRevision: revision,
+          reason: 'konec',
         }),
-      ),
+      }),
     );
     expect(bobsDelegation.status).toBe(403);
     expect(recorded.calls).toEqual([]);
@@ -692,56 +674,48 @@ it.effect('refuses a company administrator a write into another company exactly 
 it.effect('unassigns, delegates and revokes a delegation through the Core people commands', () =>
   Effect.gen(function* peopleWrites() {
     const revision = yield* revisionFor('owner');
-    const { recorded, run } = harness({ persona: 'owner' });
-    yield* run((bff) =>
-      bff.revokeAssignment({
-        headers,
-        idempotencyKey: 'revoke-3',
-        payload: decode(RevokeAccessAssignmentPayloadSchema, {
-          expectedRevision: revision,
-          incarnationId: ALICE_ASSIGNMENT,
-          reason: 'odchod',
-        }),
+    const { bff, recorded } = yield* harness({ persona: 'owner' });
+    yield* bff.revokeAssignment({
+      headers,
+      idempotencyKey: 'revoke-3',
+      payload: decode(RevokeAccessAssignmentPayloadSchema, {
+        expectedRevision: revision,
+        incarnationId: ALICE_ASSIGNMENT,
+        reason: 'odchod',
       }),
-    );
-    const delegated = yield* run((bff) =>
-      bff.createDelegation({
-        headers,
-        idempotencyKey: 'delegate-1',
-        payload: decode(CreateAccessDelegationPayloadSchema, {
-          capabilityKeys: [CAPABILITY],
-          expectedRevision: revision,
-          managerId: ALICE,
-          people: [COMPANY_ADMIN],
-          roleIds: [ROLE_A],
-          scope: { kind: 'company', legalEntityId: COMPANY_A },
-          validUntil: instant(20).toISOString(),
-        }),
+    });
+    const delegated = yield* bff.createDelegation({
+      headers,
+      idempotencyKey: 'delegate-1',
+      payload: decode(CreateAccessDelegationPayloadSchema, {
+        capabilityKeys: [CAPABILITY],
+        expectedRevision: revision,
+        managerId: ALICE,
+        people: [COMPANY_ADMIN],
+        roleIds: [ROLE_A],
+        scope: { kind: 'company', legalEntityId: COMPANY_A },
+        validUntil: instant(20).toISOString(),
       }),
-    );
-    yield* run((bff) =>
-      bff.revokeDelegation({
-        headers,
-        idempotencyKey: 'revoke-4',
-        payload: decode(RevokeAccessDelegationPayloadSchema, {
-          delegationId: BOB_DELEGATION,
-          expectedRevision: revision,
-          reason: 'konec',
-        }),
+    });
+    yield* bff.revokeDelegation({
+      headers,
+      idempotencyKey: 'revoke-4',
+      payload: decode(RevokeAccessDelegationPayloadSchema, {
+        delegationId: BOB_DELEGATION,
+        expectedRevision: revision,
+        reason: 'konec',
       }),
-    );
-    yield* run((bff) =>
-      bff.setTeamMembership({
-        headers,
-        idempotencyKey: 'team-1',
-        payload: decode(SetAccessTeamMembershipPayloadSchema, {
-          action: 'join',
-          expectedRevision: revision,
-          principalId: COMPANY_ADMIN,
-          teamId: TEAM_A,
-        }),
+    });
+    yield* bff.setTeamMembership({
+      headers,
+      idempotencyKey: 'team-1',
+      payload: decode(SetAccessTeamMembershipPayloadSchema, {
+        action: 'join',
+        expectedRevision: revision,
+        principalId: COMPANY_ADMIN,
+        teamId: TEAM_A,
       }),
-    );
+    });
     expect(recorded.calls.map(({ operation }) => operation)).toEqual([
       'unassignRole',
       'grantDelegation',
@@ -854,9 +828,9 @@ it.effect('refuses all eight writes with a retryable 503 while the write gate is
     const revision = yield* revisionFor('owner');
     const writes = Object.entries(eightWrites(revision));
     expect(writes).toHaveLength(8);
-    const closed = harness({ persona: 'owner', writes: false });
+    const closed = yield* harness({ persona: 'owner', writes: false });
     for (const [name, write] of writes) {
-      const problem = yield* failureOf(closed.run(write));
+      const problem = yield* Effect.flip(write(closed.bff));
       // The unavailable problem is the retryable one: a closed gate is never a denial.
       expect([name, problem.status, Schema.is(AccessAdminUnavailableProblemSchema)(problem)]).toEqual([
         name,
@@ -864,16 +838,16 @@ it.effect('refuses all eight writes with a retryable 503 while the write gate is
         true,
       ]);
     }
-    const options = yield* closed.run((bff) => bff.options(headers, { limit: 100 }));
+    const options = yield* closed.bff.options(headers, { limit: 100 });
     expect(Object.values(options.writeAvailability)).toEqual(Array.from({ length: 8 }, () => false));
     expect(options.admissionCandidates).toEqual([]);
     // Nothing reached Core and no company directory was read while closed.
     expect(closed.recorded.calls).toEqual([]);
     expect(closed.recorded.directoryReads).toBe(0);
     // The same eight requests are real writes: with the gate open each reaches its Core command.
-    const open = harness({ persona: 'owner' });
+    const open = yield* harness({ persona: 'owner' });
     for (const [, write] of writes) {
-      yield* open.run(write);
+      yield* write(open.bff);
     }
     expect(open.recorded.calls.map(({ operation }) => operation)).toEqual([
       'admitMember',
@@ -885,14 +859,14 @@ it.effect('refuses all eight writes with a retryable 503 while the write gate is
       'setTeamMembership',
       'transferOwnership',
     ]);
-    const openOptions = yield* open.run((bff) => bff.options(headers, { limit: 100 }));
+    const openOptions = yield* open.bff.options(headers, { limit: 100 });
     expect(Object.values(openOptions.writeAvailability)).toEqual(Array.from({ length: 8 }, () => true));
   }),
 );
 
 it.effect('offers as admission candidates only active directory humans not yet live members of that company', () =>
   Effect.gen(function* candidates() {
-    const owner = yield* harness({ persona: 'owner' }).run((bff) => bff.options(headers, { limit: 100 }));
+    const owner = yield* (yield* harness({ persona: 'owner' })).bff.options(headers, { limit: 100 });
     // Bob is a live member of B only, so A still offers him; Alice is live in A, Eva left, the agent is no person.
     expect(owner.admissionCandidates).toEqual([
       { displayName: 'Bob Dvořák', principalId: BOB, scope: { kind: 'company', legalEntityId: COMPANY_A } },
@@ -900,8 +874,8 @@ it.effect('offers as admission candidates only active directory humans not yet l
       { displayName: 'Dana Malá', principalId: DANA, scope: { kind: 'company', legalEntityId: COMPANY_B } },
     ]);
     // A company administrator is offered their own company only, and B's directory is never read.
-    const admin = harness({ persona: 'companyAdmin' });
-    const own = yield* admin.run((bff) => bff.options(headers, { limit: 100 }));
+    const admin = yield* harness({ persona: 'companyAdmin' });
+    const own = yield* admin.bff.options(headers, { limit: 100 });
     expect(own.admissionCandidates.map(({ principalId, scope }) => [principalId, scope])).toEqual([
       [BOB, { kind: 'company', legalEntityId: COMPANY_A }],
       [DANA, { kind: 'company', legalEntityId: COMPANY_A }],
@@ -913,8 +887,8 @@ it.effect('offers as admission candidates only active directory humans not yet l
 
 it.effect('answers an owner options with one gate batch for every write and one directory read per company', () =>
   Effect.gen(function* boundedOptions() {
-    const owner = harness({ persona: 'owner' });
-    const offered = yield* owner.run((bff) => bff.options(headers, { limit: 100 }));
+    const owner = yield* harness({ persona: 'owner' });
+    const offered = yield* owner.bff.options(headers, { limit: 100 });
     const scopes = view.scopes.length;
     const companies = scopes - 1;
     const writes = Object.values(offered.writeAvailability).length;
@@ -932,8 +906,8 @@ it.effect('answers an owner options with one gate batch for every write and one 
 
 it.effect('asks the options read before its writes, so a refused or a closed reader is asked the read only', () =>
   Effect.gen(function* optionsAdmission() {
-    const nobody = harness({ persona: 'nobody' });
-    const refused = yield* failureOf(nobody.run((bff) => bff.options(headers, { limit: 100 })));
+    const nobody = yield* harness({ persona: 'nobody' });
+    const refused = yield* Effect.flip(nobody.bff.options(headers, { limit: 100 }));
     // Refused like every Lidé read that covers no scope, before any directory or catalogue read.
     expect(refused.status).toBe(403);
     expect(nobody.recorded.directoryReads).toBe(0);
@@ -944,8 +918,8 @@ it.effect('asks the options read before its writes, so a refused or a closed rea
         .flat()
         .every((question) => question.carrier.accessDeclaration === accessPeopleDeclarations.options),
     ).toBe(true);
-    const closed = harness({ persona: 'owner', writes: false });
-    yield* closed.run((bff) => bff.options(headers, { limit: 100 }));
+    const closed = yield* harness({ persona: 'owner', writes: false });
+    yield* closed.bff.options(headers, { limit: 100 });
     // A closed Lidé gate asks the read's own declaration only: no write is asked or offered.
     expect(closed.asks.singles).toHaveLength(0);
     expect(closed.asks.batches.map((batch) => batch.length)).toEqual([view.scopes.length]);
@@ -959,8 +933,8 @@ it.effect('asks the options read before its writes, so a refused or a closed rea
 
 it.effect('runs the independent options reads two at a time, never more of the shared pool', () =>
   Effect.gen(function* boundedReads() {
-    const owner = harness({ persona: 'owner' });
-    yield* owner.run((bff) => bff.options(headers, { limit: 100 }));
+    const owner = yield* harness({ persona: 'owner' });
+    yield* owner.bff.options(headers, { limit: 100 });
     // The people, labels and catalogue reads, then one directory read per administered company.
     expect(owner.recorded.directoryReads).toBe(2);
     expect(owner.recorded.flight.most).toBe(2);
@@ -970,8 +944,8 @@ it.effect('runs the independent options reads two at a time, never more of the s
 
 it.effect('offers a delegate neither admission nor ending, which only permanent administration may run', () =>
   Effect.gen(function* delegateOptions() {
-    const delegate = harness({ persona: 'delegate' });
-    const offered = yield* delegate.run((bff) => bff.options(headers, { limit: 100 }));
+    const delegate = yield* harness({ persona: 'delegate' });
+    const offered = yield* delegate.bff.options(headers, { limit: 100 });
     // The gate reaches company B through the envelope, so the other writes stay offered there.
     expect(offered.writeAvailability.canAssign).toBe(true);
     expect([offered.writeAvailability.canAdmitMember, offered.writeAvailability.canEndMembership]).toEqual([
@@ -986,10 +960,10 @@ it.effect('offers a delegate neither admission nor ending, which only permanent 
 it.effect('admits a candidate with tenant and company rows named by the idempotency key', () =>
   Effect.gen(function* admitByKey() {
     const revision = yield* revisionFor('owner');
-    const { recorded, run } = harness({ persona: 'owner' });
+    const { bff, recorded } = yield* harness({ persona: 'owner' });
     const admit = eightWrites(revision).admitMember;
-    yield* run(admit);
-    yield* run(admit);
+    yield* admit(bff);
+    yield* admit(bff);
     const [first, retry] = recorded.calls.map(({ command }) => command);
     expect(first).toMatchObject({ holder: { _tag: 'Principal', principalId: DANA }, legalEntityId: COMPANY_A });
     // A retry names the very same two rows, and the tenant row is never the company row.
@@ -1005,19 +979,17 @@ it.effect('admits a candidate with tenant and company rows named by the idempote
 const admitInto = (persona: Persona, principalId: string, legalEntityId: string, expectedRevision?: string) =>
   Effect.gen(function* admitOne() {
     const revision = expectedRevision ?? (yield* revisionFor(persona));
-    const { recorded, run } = harness({ persona });
-    const problem = yield* failureOf(
-      run((bff) =>
-        bff.admitMember({
-          headers,
-          idempotencyKey: `admit-${principalId}`,
-          payload: decode(AdmitAccessMemberPayloadSchema, {
-            expectedRevision: revision,
-            principalId,
-            scope: { kind: 'company', legalEntityId },
-          }),
+    const { bff, recorded } = yield* harness({ persona });
+    const problem = yield* Effect.flip(
+      bff.admitMember({
+        headers,
+        idempotencyKey: `admit-${principalId}`,
+        payload: decode(AdmitAccessMemberPayloadSchema, {
+          expectedRevision: revision,
+          principalId,
+          scope: { kind: 'company', legalEntityId },
         }),
-      ),
+      }),
     );
     return [problem.status, recorded.calls.length];
   });
@@ -1036,29 +1008,27 @@ it.effect('refuses a non-candidate before Core runs: 403 off the directory, 409 
 it.effect('ends a membership in the named scope and passes the reason on to Core', () =>
   Effect.gen(function* endMembership() {
     const revision = yield* revisionFor('owner');
-    const { recorded, run } = harness({ persona: 'owner' });
+    const { bff, recorded } = yield* harness({ persona: 'owner' });
     const end = eightWrites(revision).endMembership;
-    yield* run(end);
+    yield* end(bff);
     expect(recorded.calls[0]?.command).toEqual({
       holder: { _tag: 'Principal', principalId: ALICE },
       reason: 'odchod z firmy',
       scopeId: A_SCOPE,
     });
     const adminRevision = yield* revisionFor('companyAdmin');
-    const admin = harness({ persona: 'companyAdmin' });
-    const bobInB = yield* failureOf(
-      admin.run((bff) =>
-        bff.endMembership({
-          headers,
-          idempotencyKey: 'end-bob',
-          payload: decode(EndAccessMembershipPayloadSchema, {
-            expectedRevision: adminRevision,
-            principalId: BOB,
-            reason: 'odchod',
-            scope: { kind: 'company', legalEntityId: COMPANY_B },
-          }),
+    const admin = yield* harness({ persona: 'companyAdmin' });
+    const bobInB = yield* Effect.flip(
+      admin.bff.endMembership({
+        headers,
+        idempotencyKey: 'end-bob',
+        payload: decode(EndAccessMembershipPayloadSchema, {
+          expectedRevision: adminRevision,
+          principalId: BOB,
+          reason: 'odchod',
+          scope: { kind: 'company', legalEntityId: COMPANY_B },
         }),
-      ),
+      }),
     );
     expect(bobInB.status).toBe(403);
     expect(admin.recorded.calls).toEqual([]);
@@ -1068,29 +1038,27 @@ it.effect('ends a membership in the named scope and passes the reason on to Core
 it.effect('transfers ownership with membership rows named by the key, and refuses a scope outside reach', () =>
   Effect.gen(function* transfer() {
     const revision = yield* revisionFor('owner');
-    const { recorded, run } = harness({ persona: 'owner' });
+    const { bff, recorded } = yield* harness({ persona: 'owner' });
     const write = eightWrites(revision).transferOwnership;
-    const answer = yield* run(write);
-    yield* run(write);
+    const answer = yield* write(bff);
+    yield* write(bff);
     expect(answer).toMatchObject({ transferredScopes: [{ kind: 'tenant' }] });
     const [first, retry] = recorded.calls.map(({ command }) => command);
     expect(first).toMatchObject({ fromPrincipalId: OWNER, scopeIds: [TENANT_SCOPE], toPrincipalId: ALICE });
     expect(retry).toEqual(first);
     const adminRevision = yield* revisionFor('companyAdmin');
-    const admin = harness({ persona: 'companyAdmin' });
-    const tenantTakeover = yield* failureOf(
-      admin.run((bff) =>
-        bff.transferOwnership({
-          headers,
-          idempotencyKey: 'transfer-tenant',
-          payload: decode(TransferAccessOwnershipPayloadSchema, {
-            expectedRevision: adminRevision,
-            fromPrincipalId: COMPANY_ADMIN,
-            scopes: [{ kind: 'tenant' }],
-            toPrincipalId: ALICE,
-          }),
+    const admin = yield* harness({ persona: 'companyAdmin' });
+    const tenantTakeover = yield* Effect.flip(
+      admin.bff.transferOwnership({
+        headers,
+        idempotencyKey: 'transfer-tenant',
+        payload: decode(TransferAccessOwnershipPayloadSchema, {
+          expectedRevision: adminRevision,
+          fromPrincipalId: COMPANY_ADMIN,
+          scopes: [{ kind: 'tenant' }],
+          toPrincipalId: ALICE,
         }),
-      ),
+      }),
     );
     expect(tenantTakeover.status).toBe(403);
     expect(admin.recorded.calls).toEqual([]);
@@ -1101,17 +1069,19 @@ it.effect('maps Core refusals onto one status each: 409 for a moved row, 422 for
   Effect.gen(function* refusalMapping() {
     const revision = yield* revisionFor('owner');
     const unassign = (failure: PeopleCommandFailure) =>
-      failureOf(
-        harness({ failure, persona: 'owner' }).run((bff) =>
-          bff.revokeAssignment({
-            headers,
-            idempotencyKey: 'revoke-6',
-            payload: decode(RevokeAccessAssignmentPayloadSchema, {
-              expectedRevision: revision,
-              incarnationId: ALICE_ASSIGNMENT,
-              reason: 'x',
+      Effect.flip(
+        harness({ failure, persona: 'owner' }).pipe(
+          Effect.flatMap(({ bff }) =>
+            bff.revokeAssignment({
+              headers,
+              idempotencyKey: 'revoke-6',
+              payload: decode(RevokeAccessAssignmentPayloadSchema, {
+                expectedRevision: revision,
+                incarnationId: ALICE_ASSIGNMENT,
+                reason: 'x',
+              }),
             }),
-          }),
+          ),
         ),
       ).pipe(Effect.map(({ status }) => status));
     expect(yield* unassign(peopleFailure('people_assignment_already_ended', 'ended'))).toBe(409);
@@ -1119,9 +1089,9 @@ it.effect('maps Core refusals onto one status each: 409 for a moved row, 422 for
     expect(yield* unassign(peopleFailure('access_intent_unavailable', 'down'))).toBe(503);
     expect(yield* unassign(peopleFailure('delegation_outside_grantor_authority', 'no'))).toBe(403);
     const membershipWrite = (name: 'admitMember' | 'endMembership', failure: PeopleCommandFailure) =>
-      failureOf(harness({ failure, persona: 'owner' }).run(eightWrites(revision)[name])).pipe(
-        Effect.map(({ status }) => status),
-      );
+      Effect.flip(
+        harness({ failure, persona: 'owner' }).pipe(Effect.flatMap(({ bff }) => eightWrites(revision)[name](bff))),
+      ).pipe(Effect.map(({ status }) => status));
     expect(yield* membershipWrite('endMembership', peopleFailure('people_membership_unknown', 'gone'))).toBe(409);
     expect(yield* membershipWrite('endMembership', peopleFailure('people_granted_delegations_live', 'live'))).toBe(409);
     expect(

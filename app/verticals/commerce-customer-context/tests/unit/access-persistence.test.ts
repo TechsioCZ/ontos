@@ -381,7 +381,7 @@ it.effect("refuses a revoke naming no grant of the Counterparty, unknown or anot
         );
         const grantRef = {
           moduleId: 'commerce.customer-context',
-          resourceId: Schema.decodeSync(ResourceIdSchema)(namedGrantId),
+          resourceId: yield* Schema.decodeEffect(ResourceIdSchema)(namedGrantId),
           resourceType: 'commerce.customer-context.counterparty-commerce-access-grant',
           tenantId,
         } as const;
@@ -406,7 +406,7 @@ it.effect('denies once the owner grant is revoked', () =>
     const port = counterpartyAccessPortForTransaction(
       dependenciesWith(transaction, {
         currentOwnerAccess: currentOwnerAccessForTransaction(transaction, scope),
-        scope: { ...scope, principalId: Schema.decodeSync(PrincipalIdSchema)(recipientId) },
+        scope: { ...scope, principalId: yield* Schema.decodeEffect(PrincipalIdSchema)(recipientId) },
       }),
     );
 

@@ -42,86 +42,92 @@ const passingScope = Layer.succeed(OutboxWorkerTenantScope, {
     } satisfies OutboxWorkerTenantScopeView),
 });
 
-it.live(
-  'a requested refresh is built by the delivery of its message and its outcome names the issuance',
-  () =>
-    Effect.gen(function* manualRefresh() {
-      const world = yield* makeLifecycleWorld;
-      const tenantId = yield* uuid;
-      const registration = { accountKey: tenantId, sourceKey: 'eshop-feed', targetCountry: 'CZ' };
-      const payload = yield* feedContextPayload.pipe(
-        Effect.flatMap((feed) => Schema.decodeUnknownEffect(CreateTargetPayloadSchema)({ ...feed, registration })),
-      );
-      const collector = () =>
-        createActionCollector(
-          requestManualRefreshAction.descriptor.domainEvents,
-          MODULE_KEY,
-          requestManualRefreshAction.descriptor.accessEvidencePolicy,
-        );
-      const requested = collector();
-      const { refreshIntentId, targetId } = yield* world.inTenant(tenantId, (transaction) =>
-        Effect.gen(function* request() {
-          const operations = yield* targetOperationsService(transaction);
-          const created = yield* operations.createTarget({
-            collector: collector(),
-            payload,
-            principalId: PRINCIPAL,
-          });
-          const epoch = { expectedActivationEpoch: ActivationEpochSchema.make(0), targetId: created.targetId };
-          yield* operations.activateFeed(collector(), { ...epoch, output: 'HEUREKA' }, PRINCIPAL);
-          const answer = yield* operations.requestManualRefresh(
-            requested,
-            { expectedActivationEpoch: ActivationEpochSchema.make(1), targetId: created.targetId },
-            PRINCIPAL,
-            '00000000-0000-4000-8000-0000000000bb',
+it.layer(Layer.mergeAll(Digest.layerWebCrypto, NodeCrypto.layer, operatorOwners), { excludeTestServices: true })(
+  (suite) => {
+    suite.effect(
+      'a requested refresh is built by the delivery of its message and its outcome names the issuance',
+      () =>
+        Effect.gen(function* manualRefresh() {
+          const world = yield* makeLifecycleWorld;
+          const tenantId = yield* uuid;
+          const registration = { accountKey: tenantId, sourceKey: 'eshop-feed', targetCountry: 'CZ' };
+          const payload = yield* feedContextPayload.pipe(
+            Effect.flatMap((feed) => Schema.decodeUnknownEffect(CreateTargetPayloadSchema)({ ...feed, registration })),
           );
-          return { refreshIntentId: answer.refreshIntentId, targetId: created.targetId };
-        }),
-      );
-      const outcomeOfRequest = world.inTenant(tenantId, (transaction) =>
-        Effect.gen(function* read() {
-          const reads = yield* targetDiagnosticsService(transaction, yield* scopeFor(tenantId), undefined, {
-            groups: [],
-          });
-          return yield* reads.operationOutcome({ operation: { _tag: 'Refresh', refreshIntentId }, targetId });
-        }),
-      );
-      expect(yield* outcomeOfRequest).toMatchObject({ issued: false, state: 'REQUESTED' });
+          const collector = () =>
+            createActionCollector(
+              requestManualRefreshAction.descriptor.domainEvents,
+              MODULE_KEY,
+              requestManualRefreshAction.descriptor.accessEvidencePolicy,
+            );
+          const requested = collector();
+          const { refreshIntentId, targetId } = yield* world.inTenant(tenantId, (transaction) =>
+            Effect.gen(function* request() {
+              const operations = yield* targetOperationsService(transaction);
+              const created = yield* operations.createTarget({
+                collector: collector(),
+                payload,
+                principalId: PRINCIPAL,
+              });
+              const epoch = { expectedActivationEpoch: ActivationEpochSchema.make(0), targetId: created.targetId };
+              yield* operations.activateFeed(collector(), { ...epoch, output: 'HEUREKA' }, PRINCIPAL);
+              const answer = yield* operations.requestManualRefresh(
+                requested,
+                { expectedActivationEpoch: ActivationEpochSchema.make(1), targetId: created.targetId },
+                PRINCIPAL,
+                '00000000-0000-4000-8000-0000000000bb',
+              );
+              return { refreshIntentId: answer.refreshIntentId, targetId: created.targetId };
+            }),
+          );
+          const outcomeOfRequest = world.inTenant(tenantId, (transaction) =>
+            Effect.gen(function* read() {
+              const reads = yield* targetDiagnosticsService(transaction, yield* scopeFor(tenantId), undefined, {
+                groups: [],
+              });
+              return yield* reads.operationOutcome({ operation: { _tag: 'Refresh', refreshIntentId }, targetId });
+            }),
+          );
+          expect(yield* outcomeOfRequest).toMatchObject({ issued: false, state: 'REQUESTED' });
 
-      // The worker is given exactly what the request announced.
-      const [collected] = requested.snapshot().outboxMessages;
-      const announced = yield* Schema.decodeUnknownEffect(OutboxPayloadSchema)(collected?.message.payloadJson);
-      const delivery = attestOutboxWorkerHandlerContext({
-        attemptNumber: 1,
-        claimId: yield* uuid,
-        compositionRevision: 'a'.repeat(64),
-        consumerModuleKey: MODULE_KEY,
-        deliveryId: yield* uuid,
-        domainEventId: yield* uuid,
-        legalEntityScope: 'forbidden',
-        messageId: yield* uuid,
-        producerModuleKey: MODULE_KEY,
-        tenantId,
-        tenantSequenceNo: 1n,
-        topic: 'commerce.channel-publication.refresh-admitted.v1',
-        workerKey: 'commerce.channel-publication.build-revision',
-      });
-      const built = yield* builtOf([yield* artifactOf('heureka.xml', 'FEED', textBytes('<SHOP></SHOP>'))]);
-      yield* handleBuildRevision(announced, delivery).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            databaseOf(world),
-            passingScope,
-            systemActionsOf(world),
-            noRestoreHold,
-            Layer.succeed(OutputBuilders, { build: () => Effect.succeed(built) }),
-            NodeServices.layer,
-          ),
-        ),
-      );
-      const outcome = yield* outcomeOfRequest;
-      expect(Predicate.isTagged(outcome, 'RefreshOutcome')).toBe(true);
-      expect(outcome).toMatchObject({ issued: true, requestedByCaller: true, state: 'SATISFIED' });
-    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(Digest.layerWebCrypto, NodeCrypto.layer, operatorOwners))),
-  60_000,
+          // The worker is given exactly what the request announced.
+          const [collected] = requested.snapshot().outboxMessages;
+          const announced = yield* Schema.decodeUnknownEffect(OutboxPayloadSchema)(collected?.message.payloadJson);
+          const delivery = attestOutboxWorkerHandlerContext({
+            attemptNumber: 1,
+            claimId: yield* uuid,
+            compositionRevision: 'a'.repeat(64),
+            consumerModuleKey: MODULE_KEY,
+            deliveryId: yield* uuid,
+            domainEventId: yield* uuid,
+            legalEntityScope: 'forbidden',
+            messageId: yield* uuid,
+            producerModuleKey: MODULE_KEY,
+            tenantId,
+            tenantSequenceNo: 1n,
+            topic: 'commerce.channel-publication.refresh-admitted.v1',
+            workerKey: 'commerce.channel-publication.build-revision',
+          });
+          const built = yield* builtOf([yield* artifactOf('heureka.xml', 'FEED', textBytes('<SHOP></SHOP>'))]);
+          yield* handleBuildRevision(announced, delivery).pipe(
+            Effect.provideContext(
+              yield* Layer.build(
+                Layer.mergeAll(
+                  databaseOf(world),
+                  passingScope,
+                  systemActionsOf(world),
+                  noRestoreHold,
+                  Layer.succeed(OutputBuilders, { build: () => Effect.succeed(built) }),
+                  NodeServices.layer,
+                ),
+              ),
+            ),
+          );
+          const outcome = yield* outcomeOfRequest;
+          expect(Predicate.isTagged(outcome, 'RefreshOutcome')).toBe(true);
+          expect(outcome).toMatchObject({ issued: true, requestedByCaller: true, state: 'SATISFIED' });
+        }),
+      60_000,
+    );
+  },
 );

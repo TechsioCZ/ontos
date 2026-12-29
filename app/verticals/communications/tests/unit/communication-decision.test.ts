@@ -1,4 +1,4 @@
-import { Effect, Option, Result, Schema } from 'effect';
+import { Layer, Context, Effect, Option, Result, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommunicationContextMismatch, decideCommunication } from '../../src/domain/catalog/decision.ts';
@@ -415,13 +415,16 @@ describe('#1394 Rule: facts must belong to the request they are evaluated for', 
 
   it.effect('the service fails with the typed mismatch and decides nothing', () =>
     Effect.gen(function* serviceRejectsMismatch() {
-      const service = yield* CommunicationDecisionService;
+      const service = Context.get(
+        yield* Layer.build(communicationDecisionLayer(registry)),
+        CommunicationDecisionService,
+      );
       const failure = yield* Effect.flip(
         service.decide(fixtureRequest(), fixtureContext([original], { tenantId: FIXTURE_OTHER_TENANT_ID })),
       );
 
       expect(failure).toBeInstanceOf(CommunicationContextMismatch);
-    }).pipe(Effect.provide(communicationDecisionLayer(registry))),
+    }),
   );
 });
 
@@ -443,19 +446,22 @@ describe('#1394 Rule: another owner type is never described to the issuer', () =
 describe('#1394 Communication Decision service', () => {
   it.effect('decides through the owner-local service over the registry it was composed with', () =>
     Effect.gen(function* decidesOverComposedRegistry() {
-      const service = yield* CommunicationDecisionService;
+      const service = Context.get(
+        yield* Layer.build(communicationDecisionLayer(registry)),
+        CommunicationDecisionService,
+      );
       const decision = yield* service.decide(fixtureRequest(), fixtureContext([original]));
 
       expect(candidatesOf(decision)).toHaveLength(1);
-    }).pipe(Effect.provide(communicationDecisionLayer(registry))),
+    }),
   );
 
   it.effect('the production composition approves no purpose but the three Portal Auth ones', () =>
     Effect.gen(function* productionApprovesNothing() {
-      const service = yield* CommunicationDecisionService;
+      const service = Context.get(yield* Layer.build(approvedCommunicationDecisionLayer), CommunicationDecisionService);
       const decision = yield* service.decide(fixtureRequest(), fixtureContext([original]));
 
       expect(outcomeSummary(decision)).toMatchObject({ kind: 'NoMessage', reason: 'UNKNOWN_PURPOSE' });
-    }).pipe(Effect.provide(approvedCommunicationDecisionLayer)),
+    }),
   );
 });

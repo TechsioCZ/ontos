@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { stderr } from 'node:process';
 
-import { NodeServices } from '@effect/platform-node';
 import { expect, test as base } from '@playwright/test';
 import type { ConsoleMessage, Page } from '@playwright/test';
 import { Config, Effect, Predicate, Schema } from 'effect';
@@ -476,7 +475,7 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
   await Effect.runPromise(
     Effect.gen(function* useScopedContactsRevocation() {
       yield* authentication.acquireFirstTenantContactsAccessRevocation();
-      yield* Effect.tryPromise(async () => {
+      const deniedBody: unknown = yield* Effect.tryPromise(async () => {
         await page.evaluate(() => {
           document.documentElement.dataset['e2eRenderRecoveryDocument'] = 'failed-first-tenant';
         });
@@ -496,8 +495,10 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
         await expect(page.locator('main [role=alert] + button')).toHaveCount(0);
         const deniedResponse = await page.request.post(moduleTargetPath, onOwnConnection(requestOptions));
         expect(deniedResponse.status()).toBe(403);
-        const deniedBody = await deniedResponse.json();
-        Schema.decodeUnknownSync(ShellTargetForbiddenProblemSchema)(deniedBody);
+        return await deniedResponse.json();
+      });
+      yield* Schema.decodeUnknownEffect(ShellTargetForbiddenProblemSchema)(deniedBody);
+      const secondBody: unknown = yield* Effect.tryPromise(async () => {
         expect(deniedBody).not.toHaveProperty('federation');
         // The revoked Contacts right narrows the person's search instead of breaking it: the search still answers.
         const narrowedSearch = await page.request.post(
@@ -544,7 +545,10 @@ test('contains a Contacts render-phase failure and rechecks revoked access acros
         await expect(sidebar).toBeVisible();
         const secondTargetResponse = await page.request.post(moduleTargetPath, onOwnConnection(requestOptions));
         expect(secondTargetResponse.status()).toBe(200);
-        const secondTarget = Schema.decodeUnknownSync(ResolvedModuleTargetSchema)(await secondTargetResponse.json());
+        return await secondTargetResponse.json();
+      });
+      const secondTarget = yield* Schema.decodeUnknownEffect(ResolvedModuleTargetSchema)(secondBody);
+      yield* Effect.tryPromise(async () => {
         expect(secondTarget.federation).toEqual(approved.federation);
         await expectApprovedManifestBytes();
         // The independent Tenant/Principal retains its own grant while the first remains revoked.
@@ -566,9 +570,7 @@ test('reloads failed Contacts into a genuinely published R2 with exact retained 
   page,
 }, testInfo) => {
   const promotionEnabled = await Effect.runPromise(
-    Effect.gen(function* readExclusiveR2BrowserFlag() {
-      return yield* Config.Boolean('ONTOS_E2E_RETAINED_PARTY_R2').pipe(Config.withDefault(false));
-    }).pipe(Effect.provide(NodeServices.layer)),
+    Config.Boolean('ONTOS_E2E_RETAINED_PARTY_R2').pipe(Config.withDefault(false)),
   );
   // Publishing R2 replaces the shared composition, so only the isolated single-worker driver can run this test.
   test.skip(!promotionEnabled, 'Requires the exclusive isolated R2 browser driver');

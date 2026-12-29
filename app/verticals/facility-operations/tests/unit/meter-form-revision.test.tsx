@@ -20,7 +20,6 @@ import { constVoid } from 'effect/Function';
 import { afterEach, beforeEach, describe, expect, it } from 'effect-rstest';
 import { createElement } from 'react';
 import { applyCommandActionSchemaErrorLive } from '../../api/apply-command-action-problems.ts';
-import { ApplyCommandResultSchema } from '../../shared/actions/apply-command.ts';
 import type { ApplyCommandPayloadSchema } from '../../shared/actions/apply-command.ts';
 import {
   ApplyCommandActionApi,
@@ -68,7 +67,7 @@ const network = browserNetwork(
           }
           revision += 1;
           recordRevision = revision;
-          return Schema.decodeUnknownSync(ApplyCommandResultSchema)({ entityIds: [], revision });
+          return { entityIds: [], revision };
         }),
       ),
     ).pipe(Layer.provide(applyCommandActionSchemaErrorLive)),
@@ -141,6 +140,7 @@ afterEach(unmountAll);
 describe('meter card save against the revision of its draft', () => {
   it.live('a dirty draft keeps its revision through a refresh, so the save is refused as a conflict', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const panel = yield* mountInRoute(form(opened, 3), { path: 'provoz/meridla', url: '/cs/provoz/meridla' });
       yield* typeInto(supplier, 'ČEZ');
@@ -157,11 +157,12 @@ describe('meter card save against the revision of its draft', () => {
       yield* save(2);
       expect(sentRevisions()).toEqual([3, 4]);
       expect(recordRevision).toBe(5);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a clean draft takes the refresh, with its revision', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const panel = yield* mountInRoute(form(opened, 3), { path: 'provoz/meridla', url: '/cs/provoz/meridla' });
       changeElsewhere();
@@ -171,11 +172,12 @@ describe('meter card save against the revision of its draft', () => {
       yield* save(1);
       expect(sentRevisions()).toEqual([4]);
       expect(recordRevision).toBe(5);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('its own save advances the base, so the next save is not refused', () =>
     Effect.gen(function* scenario() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const panel = yield* mountInRoute(form(opened, 3), { path: 'provoz/meridla', url: '/cs/provoz/meridla' });
       yield* typeInto(supplier, 'ČEZ');
@@ -187,6 +189,6 @@ describe('meter card save against the revision of its draft', () => {
       yield* save(2);
       expect(sentRevisions()).toEqual([3, 4]);
       expect(recordRevision).toBe(5);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

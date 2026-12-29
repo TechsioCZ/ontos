@@ -95,33 +95,39 @@ const scenario = (apply: boolean, existing: boolean) =>
       call.mockReturnValueOnce(Effect.succeed({ changed: true, groupId: base.id, retired: false, revision: 1 }));
     }
     const api = owners({ call }, { call }, apply, shop);
-    const result = yield* importListings(api, [base, other], [category], corrections).pipe(
-      Effect.provide(FetchHttpClient.layer),
-    );
+    const result = yield* importListings(api, [base, other], [category], corrections);
     return { ...result, writes: call.mock.calls.filter((args) => args[5] === true) };
   });
 
-it.effect(
-  'uses the base SKU for groups with no children, plans read-only, writes the complete subset once and preserves additional locales',
-  () =>
-    Effect.gen(function* check() {
-      const dry = yield* scenario(false, false);
-      expect(dry.report).toMatchObject({ blockedGroups: 1, cutoverReady: false, matched: 1, missing: 1, toCreate: 1 });
-      expect(dry.writes).toEqual([]);
-      expect(Schema.is(AkrosManifestSchema)(dry.manifest)).toBe(true);
-      expect(dry.manifest).toMatchObject({
-        categories: [
-          { categoryId, labels: [{ language: 'cs', locale: 'cs', name: category.name, slug: category.slug }] },
-        ],
-        dryRun: true,
-        groups: [{ groupId: base.id, members: [{ ...selection, memberId: base.id }] }],
-        version: 1,
-      });
-      const applied = yield* scenario(true, false);
-      expect(applied.writes.map((args) => args[1])).toEqual(['/catalog/actions/manage-listing-group']);
-      expect(applied.manifest).toEqual({ ...dry.manifest, dryRun: false });
-      const rerun = yield* scenario(true, true);
-      expect(rerun.writes).toEqual([]);
-      expect(rerun.report.unchanged).toBe(1);
-    }),
-);
+it.layer(FetchHttpClient.layer)((suite) => {
+  suite.effect(
+    'uses the base SKU for groups with no children, plans read-only, writes the complete subset once and preserves additional locales',
+    () =>
+      Effect.gen(function* check() {
+        const dry = yield* scenario(false, false);
+        expect(dry.report).toMatchObject({
+          blockedGroups: 1,
+          cutoverReady: false,
+          matched: 1,
+          missing: 1,
+          toCreate: 1,
+        });
+        expect(dry.writes).toEqual([]);
+        expect(Schema.is(AkrosManifestSchema)(dry.manifest)).toBe(true);
+        expect(dry.manifest).toMatchObject({
+          categories: [
+            { categoryId, labels: [{ language: 'cs', locale: 'cs', name: category.name, slug: category.slug }] },
+          ],
+          dryRun: true,
+          groups: [{ groupId: base.id, members: [{ ...selection, memberId: base.id }] }],
+          version: 1,
+        });
+        const applied = yield* scenario(true, false);
+        expect(applied.writes.map((args) => args[1])).toEqual(['/catalog/actions/manage-listing-group']);
+        expect(applied.manifest).toEqual({ ...dry.manifest, dryRun: false });
+        const rerun = yield* scenario(true, true);
+        expect(rerun.writes).toEqual([]);
+        expect(rerun.report.unchanged).toBe(1);
+      }),
+  );
+});

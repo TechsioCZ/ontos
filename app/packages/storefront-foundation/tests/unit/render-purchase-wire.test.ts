@@ -106,7 +106,9 @@ const purchase = (quantity: string, appId = 'reference-shop') => ({
 });
 
 const factsOf = (layer: ReturnType<typeof application>, quantity = '2', appId = 'reference-shop') =>
-  readPurchaseFacts(purchase(quantity, appId)).pipe(Effect.map(Option.getOrThrow), Effect.provide(layer));
+  Effect.flatMap(Layer.build(layer), (services) =>
+    Effect.provideContext(readPurchaseFacts(purchase(quantity, appId)).pipe(Effect.map(Option.getOrThrow)), services),
+  );
 
 // P6: through the real client, a priced answer is the total for the quantity, and the five others have no amount
 it.effect('reads PRICED 120 CZK for 3 pieces before tax through the real client, as the total and nothing more', () =>
@@ -266,7 +268,10 @@ it.effect('answers a refused Retail session with no price and never asks the pub
         ...purchase('2'),
         customerSession: Redacted.make('session-reference-1'),
         retailProfileId: profileId,
-      }).pipe(Effect.map(Option.getOrThrow), Effect.provide(application('app-a', network, 'reference-shop')));
+      }).pipe(
+        Effect.map(Option.getOrThrow),
+        Effect.provideContext(yield* Layer.build(application('app-a', network, 'reference-shop'))),
+      );
       expect(facts.price, code).toEqual({ kind: 'NOT_READ', reason });
       expect(network.seen.filter(isPrice), code).toHaveLength(0);
       expect(network.seen.find(isRetail)?.headers['ontos-customer-session']).toBe('session-reference-1');

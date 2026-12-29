@@ -121,6 +121,7 @@ afterEach(unmountAll);
 describe('contract terms panel with one Save button', () => {
   it.live('one click on Save sends the terms once and shows them saved', () =>
     Effect.gen(function* saveOnce() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount();
       yield* type(notice, '3 měsíce');
@@ -133,17 +134,18 @@ describe('contract terms panel with one Save button', () => {
         expectedRevision: 4,
       });
       expect(button('Uložit').disabled).toBe(true);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('an invalid rent keeps Save disabled', () =>
     Effect.gen(function* invalid() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount();
       yield* type('contract-terms-monthly', 'hodně');
       expect(button('Uložit').disabled).toBe(true);
       yield* networkIdle;
       expect(commands.length).toBe(0);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

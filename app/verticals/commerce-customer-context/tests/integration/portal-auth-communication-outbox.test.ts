@@ -1,10 +1,9 @@
 import type { CommunicationRequestEncoded } from '@app/communications-contracts/communication-request';
 import { NodeCrypto } from '@effect/platform-node';
 import { eq, like } from 'drizzle-orm';
-import { Config, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
+import { Context, Config, DateTime, Effect, Layer, Option, Redacted, Ref, Schema } from 'effect';
 import { TestClock } from 'effect/testing';
 import { describe, expect, it } from 'effect-rstest';
-import type { Scope } from 'effect';
 import { randomUUID } from 'node:crypto';
 
 import { CommercePortalAuthConfig, parseCommercePortalAuthConfig } from '../../api/portal-auth/provider/config.ts';
@@ -62,15 +61,7 @@ const decodeRef = Schema.decodeSync(PortalAuthIssuanceRefSchema);
 const secretOf = (name: string) => `https://portal.example.test/verify?token=fictional-${name}`;
 
 /** One "process": its own pool over the realm database, its own store and its own handoff. */
-const openProcess = Effect.fn('PortalAuthOutboxIntegration.openProcess')(function* openProcess(): Effect.fn.Return<
-  {
-    readonly database: (typeof CommercePortalAuthDatabase)['Service'];
-    readonly handoff: ProtectedHandoffService;
-    readonly store: PortalAuthCommunicationStoreService;
-  },
-  unknown,
-  Scope.Scope
-> {
+const openProcess = Effect.fn('PortalAuthOutboxIntegration.openProcess')(function* openProcess() {
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(yield* DATABASE_URL),
     COMMERCE_PORTAL_AUTH_SECRET: REALM_SECRET,
@@ -78,21 +69,19 @@ const openProcess = Effect.fn('PortalAuthOutboxIntegration.openProcess')(functio
   });
   const database = yield* acquireOutlivingCleanup(makeCommercePortalAuthDatabase(configuration));
   const store = makeCommercePortalAuthCommunicationStore(database.executor);
-  const handoff = yield* CommercePortalAuthProtectedHandoff.pipe(
-    Effect.provide(
-      protectedHandoffLayer(() => Effect.succeed('CURRENT')).pipe(
-        Layer.provide(
-          Layer.merge(
-            Layer.succeed(CommercePortalAuthCommunicationStore, store),
-            // the deployment's own sealer: the realm secret of its configuration
-            CommercePortalAuthProtectedValueSealerLive.pipe(
-              Layer.provide(Layer.merge(Layer.succeed(CommercePortalAuthConfig, configuration), NodeCrypto.layer)),
-            ),
+  const handoff = yield* Layer.build(
+    protectedHandoffLayer(() => Effect.succeed('CURRENT')).pipe(
+      Layer.provide(
+        Layer.merge(
+          Layer.succeed(CommercePortalAuthCommunicationStore, store),
+          // the deployment's own sealer: the realm secret of its configuration
+          CommercePortalAuthProtectedValueSealerLive.pipe(
+            Layer.provide(Layer.merge(Layer.succeed(CommercePortalAuthConfig, configuration), NodeCrypto.layer)),
           ),
         ),
       ),
     ),
-  );
+  ).pipe(Effect.map(Context.get(CommercePortalAuthProtectedHandoff)));
   return { database, handoff, store };
 });
 
@@ -194,12 +183,8 @@ const relayOver = (store: PortalAuthCommunicationStoreService, submit: Submit, l
     tenantId: TENANT,
   };
   return relayCommunicationRequests(options).pipe(
-    Effect.provide(
-      Layer.merge(
-        Layer.succeed(CommercePortalAuthCommunicationStore, store),
-        Layer.succeed(CommercePortalAuthCommunicationRequestSubmitter, { submit }),
-      ),
-    ),
+    Effect.provideService(CommercePortalAuthCommunicationStore, store),
+    Effect.provideService(CommercePortalAuthCommunicationRequestSubmitter, { submit }),
   );
 };
 
@@ -215,7 +200,11 @@ const issuanceRowsOf = (database: (typeof CommercePortalAuthDatabase)['Service']
     .where(like(communicationIssuance.issuanceRef, `${prefix}%`));
 
 const atNow = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  TestClock.setTime(NOW.epochMilliseconds).pipe(Effect.andThen(effect), Effect.provide(TestClock.layer()));
+  Effect.scoped(
+    Effect.flatMap(Layer.build(TestClock.layer()), (context) =>
+      Effect.provideContext(TestClock.setTime(NOW.epochMilliseconds).pipe(Effect.andThen(effect)), context),
+    ),
+  );
 
 describe('The Portal Auth communication outbox on PostgreSQL (#1406 D1, D2)', () => {
   it.live(
@@ -333,89 +322,92 @@ describe('The Portal Auth communication outbox on PostgreSQL (#1406 D1, D2)', ()
   it.live(
     'a crashed relay keeps its row only for its lease; another relay then submits the SAME request and the late one records nothing',
     () =>
-      Effect.gen(function* crash() {
-        yield* TestClock.setTime(NOW.epochMilliseconds);
-        const { first, prefix } = yield* scopedRun();
-        const intake = yield* intakeDouble;
-        yield* hold(first.handoff, heldOf(prefix, 'crash'));
-        // relay A takes the row and dies before it records anything
-        const taken = yield* first.store.claimDue({
-          leaseMillis: 30_000,
-          leaseOwner: 'relay-crashed',
-          limit: 16,
-          now: NOW,
-          tenantId: TENANT,
-        });
-        expect(taken.map(({ issuanceRef }) => issuanceRef)).toContain(`${prefix}crash`);
-        // while the lease lives no other relay may take it
-        expect((yield* relayOver(first.store, intake.submit, 'relay-b')).claimed).toBe(0);
-        yield* TestClock.adjust('31 seconds');
-        const later = yield* relayOver(first.store, intake.submit, 'relay-b');
-        expect(later).toMatchObject({ claimed: 1, decided: 1 });
-        // the crashed relay comes back: its lease is gone, its record is refused, the decision stands
-        const late = yield* first.store.complete({
-          forget: true,
-          issuanceRef: decodeRef(`${prefix}crash`),
-          leaseOwner: 'relay-crashed',
-          now: yield* DateTime.now,
-          outcome: Option.none(),
-          state: 'CONFLICT',
-        });
-        expect(late).toBe(false);
-        const [row] = yield* outboxRowsOf(first.database, prefix);
-        expect(row?.state).toBe('DECIDED');
-        expect(row?.attempts).toBe(2);
-        expect(yield* first.handoff.currentness(decodeRef(`${prefix}crash`))).toBe('CURRENT');
-      }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+      atNow(
+        Effect.gen(function* crash() {
+          const { first, prefix } = yield* scopedRun();
+          const intake = yield* intakeDouble;
+          yield* hold(first.handoff, heldOf(prefix, 'crash'));
+          // relay A takes the row and dies before it records anything
+          const taken = yield* first.store.claimDue({
+            leaseMillis: 30_000,
+            leaseOwner: 'relay-crashed',
+            limit: 16,
+            now: NOW,
+            tenantId: TENANT,
+          });
+          expect(taken.map(({ issuanceRef }) => issuanceRef)).toContain(`${prefix}crash`);
+          // while the lease lives no other relay may take it
+          expect((yield* relayOver(first.store, intake.submit, 'relay-b')).claimed).toBe(0);
+          yield* TestClock.adjust('31 seconds');
+          const later = yield* relayOver(first.store, intake.submit, 'relay-b');
+          expect(later).toMatchObject({ claimed: 1, decided: 1 });
+          // the crashed relay comes back: its lease is gone, its record is refused, the decision stands
+          const late = yield* first.store.complete({
+            forget: true,
+            issuanceRef: decodeRef(`${prefix}crash`),
+            leaseOwner: 'relay-crashed',
+            now: yield* DateTime.now,
+            outcome: Option.none(),
+            state: 'CONFLICT',
+          });
+          expect(late).toBe(false);
+          const [row] = yield* outboxRowsOf(first.database, prefix);
+          expect(row?.state).toBe('DECIDED');
+          expect(row?.attempts).toBe(2);
+          expect(yield* first.handoff.currentness(decodeRef(`${prefix}crash`))).toBe('CURRENT');
+        }),
+      ),
   );
 
   it.live(
     'a lost answer after Communications decided is replayed with the same request and lands on the SAME decision',
     () =>
-      Effect.gen(function* lostAnswer() {
-        yield* TestClock.setTime(NOW.epochMilliseconds);
-        const { first, prefix } = yield* scopedRun();
-        const intake = yield* intakeDouble;
-        yield* hold(first.handoff, heldOf(prefix, 'lost'));
-        yield* Ref.set(intake.loseNextAnswer, true);
-        expect(yield* relayOver(first.store, intake.submit, 'relay-a')).toMatchObject({ claimed: 1, released: 1 });
-        const [released] = yield* outboxRowsOf(first.database, prefix);
-        expect(released?.state).toBe('PENDING');
-        expect(released?.lastFailure).toBe('INTAKE_UNAVAILABLE');
-        // before its retry delay the row is not due
-        expect((yield* relayOver(first.store, intake.submit, 'relay-a')).claimed).toBe(0);
-        yield* TestClock.adjust('2 seconds');
-        expect(yield* relayOver(first.store, intake.submit, 'relay-a')).toMatchObject({ claimed: 1, decided: 1 });
-        const ours = (yield* Ref.get(intake.submissions)).filter(({ occurrence }) =>
-          occurrence.occurrenceId.startsWith(prefix),
-        );
-        expect(ours).toHaveLength(2);
-        expect(ours[0]).toStrictEqual(ours[1]);
-        const [row] = yield* outboxRowsOf(first.database, prefix);
-        expect(row?.state).toBe('DECIDED');
-        expect(row?.outcome).toContain('"replayed":true');
-        expect(row?.outcome).toContain(`decision-${prefix}lost`);
-      }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+      atNow(
+        Effect.gen(function* lostAnswer() {
+          const { first, prefix } = yield* scopedRun();
+          const intake = yield* intakeDouble;
+          yield* hold(first.handoff, heldOf(prefix, 'lost'));
+          yield* Ref.set(intake.loseNextAnswer, true);
+          expect(yield* relayOver(first.store, intake.submit, 'relay-a')).toMatchObject({ claimed: 1, released: 1 });
+          const [released] = yield* outboxRowsOf(first.database, prefix);
+          expect(released?.state).toBe('PENDING');
+          expect(released?.lastFailure).toBe('INTAKE_UNAVAILABLE');
+          // before its retry delay the row is not due
+          expect((yield* relayOver(first.store, intake.submit, 'relay-a')).claimed).toBe(0);
+          yield* TestClock.adjust('2 seconds');
+          expect(yield* relayOver(first.store, intake.submit, 'relay-a')).toMatchObject({ claimed: 1, decided: 1 });
+          const ours = (yield* Ref.get(intake.submissions)).filter(({ occurrence }) =>
+            occurrence.occurrenceId.startsWith(prefix),
+          );
+          expect(ours).toHaveLength(2);
+          expect(ours[0]).toStrictEqual(ours[1]);
+          const [row] = yield* outboxRowsOf(first.database, prefix);
+          expect(row?.state).toBe('DECIDED');
+          expect(row?.outcome).toContain('"replayed":true');
+          expect(row?.outcome).toContain(`decision-${prefix}lost`);
+        }),
+      ),
   );
 
   it.live(
     'an issuance that expired before its request was submitted is closed EXPIRED, never submitted, its value cleared',
     () =>
-      Effect.gen(function* expired() {
-        yield* TestClock.setTime(NOW.epochMilliseconds);
-        const { first, prefix } = yield* scopedRun();
-        const intake = yield* intakeDouble;
-        yield* hold(first.handoff, heldOf(prefix, 'short', { lifetimeMinutes: 1 }));
-        yield* TestClock.adjust('2 minutes');
-        expect(yield* relayOver(first.store, intake.submit, 'relay-a')).toMatchObject({ claimed: 1, expired: 1 });
-        expect(
-          (yield* Ref.get(intake.submissions)).some(({ occurrence }) => occurrence.occurrenceId.startsWith(prefix)),
-        ).toBe(false);
-        const [row] = yield* outboxRowsOf(first.database, prefix);
-        const [issuance] = yield* issuanceRowsOf(first.database, prefix);
-        expect(row?.state).toBe('EXPIRED');
-        expect(issuance?.protectedValue).toBeNull();
-      }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+      atNow(
+        Effect.gen(function* expired() {
+          const { first, prefix } = yield* scopedRun();
+          const intake = yield* intakeDouble;
+          yield* hold(first.handoff, heldOf(prefix, 'short', { lifetimeMinutes: 1 }));
+          yield* TestClock.adjust('2 minutes');
+          expect(yield* relayOver(first.store, intake.submit, 'relay-a')).toMatchObject({ claimed: 1, expired: 1 });
+          expect(
+            (yield* Ref.get(intake.submissions)).some(({ occurrence }) => occurrence.occurrenceId.startsWith(prefix)),
+          ).toBe(false);
+          const [row] = yield* outboxRowsOf(first.database, prefix);
+          const [issuance] = yield* issuanceRowsOf(first.database, prefix);
+          expect(row?.state).toBe('EXPIRED');
+          expect(issuance?.protectedValue).toBeNull();
+        }),
+      ),
   );
 
   it.live(
@@ -468,13 +460,11 @@ describe('The Portal Auth communication outbox on PostgreSQL (#1406 D1, D2)', ()
           expect(
             yield* relayOver(first.store, () => Effect.succeed({ outcome: 'RELAYED' } as const), 'relay-a'),
           ).toMatchObject({ claimed: 2, relayed: 2 });
-          const reporter = yield* CommercePortalAuthCommunicationDecisionReporter.pipe(
-            Effect.provide(
-              communicationDecisionReporterLayer.pipe(
-                Layer.provide(Layer.succeed(CommercePortalAuthCommunicationStore, first.store)),
-              ),
+          const reporter = yield* Layer.build(
+            communicationDecisionReporterLayer.pipe(
+              Layer.provide(Layer.succeed(CommercePortalAuthCommunicationStore, first.store)),
             ),
-          );
+          ).pipe(Effect.map(Context.get(CommercePortalAuthCommunicationDecisionReporter)));
           const requestOf = (name: string) =>
             portalAuthCommunicationRequest(heldOf(prefix, name).issuance, { tenantId: TENANT });
           const noMessage: PortalAuthSubmission = {

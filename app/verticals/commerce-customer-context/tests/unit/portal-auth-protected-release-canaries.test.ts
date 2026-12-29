@@ -149,11 +149,11 @@ const hostLogOf = (cause: Cause.Cause<unknown>) =>
     ? Effect.annotateLogs(Effect.logError('Unexpected governed-read HTTP defect'), { correlationId: 'correlation-1' })
     : Effect.logError('Portal Auth protected release failed', cause);
 
-const observedRelease = (
+const observedRelease = <E>(
   store: CommunicationStoreDouble,
   service: PortalAuthCommunicationStoreService,
   binding: typeof BINDING,
-  prepare: Effect.Effect<void, unknown, CommercePortalAuthProtectedHandoff>,
+  prepare: Effect.Effect<void, E, CommercePortalAuthProtectedHandoff>,
   collaborators: Collaborators = {},
 ) =>
   Effect.gen(function* run() {
@@ -168,30 +168,33 @@ const observedRelease = (
     const logger = Logger.make(({ cause, fiber, message }) => {
       observed.logs.push(textOf({ annotations: fiber.getRef(References.CurrentLogAnnotations), cause, message }));
     });
-    const exit = yield* Effect.gen(function* release() {
-      const handoff = yield* CommercePortalAuthProtectedHandoff;
-      yield* prepare;
-      return yield* portalAuthProtectedReleaseAnswer(
-        decodeRequest({
-          binding,
-          flow: 'verify-email',
-          issuanceRef: 'pa-canary',
-          recipientSubjectId: 'subject-1',
-          slot: 'verification_link',
-        }),
-        { handoff: Option.some(handoff) },
-      ).pipe(Effect.tapCause(hostLogOf), Effect.exit);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          protectedHandoffLayer(collaborators.probe ?? (() => Effect.succeed('CURRENT'))).pipe(
-            Layer.provide(communicationStoreLayers(service)),
+    const exit = yield* Effect.scoped(
+      Effect.flatMap(
+        Layer.build(
+          Layer.mergeAll(
+            protectedHandoffLayer(collaborators.probe ?? (() => Effect.succeed('CURRENT'))).pipe(
+              Layer.provide(communicationStoreLayers(service)),
+            ),
+            Logger.layer([logger]),
           ),
-          Logger.layer([logger]),
         ),
+        (context) =>
+          Effect.gen(function* release() {
+            const handoff = yield* CommercePortalAuthProtectedHandoff;
+            yield* prepare;
+            return yield* portalAuthProtectedReleaseAnswer(
+              decodeRequest({
+                binding,
+                flow: 'verify-email',
+                issuanceRef: 'pa-canary',
+                recipientSubjectId: 'subject-1',
+                slot: 'verification_link',
+              }),
+              { handoff: Option.some(handoff) },
+            ).pipe(Effect.tapCause(hostLogOf), Effect.exit);
+          }).pipe(Effect.provideContext(context)),
       ),
-      Effect.provideService(Tracer.Tracer, tracer),
-    );
+    ).pipe(Effect.provideService(Tracer.Tracer, tracer));
     return { exit, observed, rows: yield* storedRowsOf(store) };
   });
 
@@ -269,7 +272,7 @@ describe('[T3-18] Leak canaries on the Portal Auth protected release failure pat
       expect(expectNothingLeaked(outcome)).toStrictEqual({
         answer: { kind: 'REFUSED', reason: 'SOURCE_NOT_RESUMABLE' },
       });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('an expired issuance is refused and leaks nothing', () =>
@@ -283,7 +286,7 @@ describe('[T3-18] Leak canaries on the Portal Auth protected release failure pat
         holdAndDecide(store).pipe(Effect.andThen(TestClock.adjust('16 minutes'))),
       );
       expect(expectNothingLeaked(outcome)).toStrictEqual({ answer: { kind: 'REFUSED', reason: 'SOURCE_EXPIRED' } });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect('a refused binding (another intent, another account) leaks nothing', () =>
@@ -302,7 +305,7 @@ describe('[T3-18] Leak canaries on the Portal Auth protected release failure pat
         holdAndDecide(settledStore).pipe(Effect.andThen(revokeCanary)),
       );
       expect(expectNothingLeaked(revoked)).toStrictEqual({ answer: { kind: 'REFUSED', reason: 'SOURCE_REVOKED' } });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect.each(['find', 'decisionOf', 'pinReleasedContent'] as const)(
@@ -315,7 +318,7 @@ describe('[T3-18] Leak canaries on the Portal Auth protected release failure pat
         expect(expectNothingLeaked(outcome)).toStrictEqual({
           problem: { code: 'read_handler_unavailable', reason: expect.any(String) },
         });
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect.each(['CONSUMED', 'EXPIRED', 'NOT_RESUMABLE', 'SUPERSEDED'] as const)(
@@ -328,7 +331,7 @@ describe('[T3-18] Leak canaries on the Portal Auth protected release failure pat
           probe: () => Effect.succeed(state),
         });
         expect(expectNothingLeaked(outcome)).toStrictEqual({ answer: { kind: 'REFUSED', reason: `SOURCE_${state}` } });
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect(
@@ -347,7 +350,7 @@ describe('[T3-18] Leak canaries on the Portal Auth protected release failure pat
         expect(expectNothingLeaked(outcome)).toStrictEqual({
           problem: { code: 'read_handler_unavailable', reason: expect.any(String) },
         });
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 
   it.effect('a sealer whose cipher fails with the canaries is NOT_RESUMABLE and leaks nothing', () =>
@@ -368,7 +371,7 @@ describe('[T3-18] Leak canaries on the Portal Auth protected release failure pat
       expect(expectNothingLeaked(outcome)).toStrictEqual({
         answer: { kind: 'REFUSED', reason: 'SOURCE_NOT_RESUMABLE' },
       });
-    }).pipe(Effect.provide(TestClock.layer())),
+    }),
   );
 
   it.effect(
@@ -394,6 +397,6 @@ describe('[T3-18] Leak canaries on the Portal Auth protected release failure pat
           );
         }
         expectNoCanary('stored rows', rows);
-      }).pipe(Effect.provide(TestClock.layer())),
+      }),
   );
 });

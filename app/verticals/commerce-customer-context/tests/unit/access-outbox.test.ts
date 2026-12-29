@@ -1,6 +1,6 @@
 import { commerceAuthSha256Live } from '../../src/portal-auth/sha256.ts';
 import { expect, it } from 'effect-rstest';
-import { Effect, Layer, Schema } from 'effect';
+import { Clock, Effect, Layer, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
@@ -77,7 +77,10 @@ const scope = { kind: 'counterparty' } as const;
 const grantedAt = '2026-09-09T10:00:00.000Z';
 const expiresAt = '2026-09-10T10:00:00.000Z';
 /** When the invitations of these tests are created: one day before they lapse, within the 7-day lifetime. */
-const createdAtMillis = Date.parse(grantedAt);
+const atInvitationCreation = Effect.provideServiceEffect(
+  Clock.Clock,
+  TestClock.make().pipe(Effect.tap((clock) => clock.setTime(Date.parse(grantedAt)))),
+);
 const actionInvocationId = '50000000-0000-4000-8000-000000000005';
 const testCrypto = SecureRandom.make((size) => new Uint8Array(size));
 const unusedAccessDependencies = Layer.mergeAll(
@@ -105,7 +108,6 @@ const unusedAccessDependencies = Layer.mergeAll(
   commerceAuthSha256Live,
   Layer.succeed(AccessPortalProjection, { project: () => Effect.die('A handler never reconciles the engine') }),
 );
-const provideUnusedAccessPort = Effect.provide(unusedAccessDependencies);
 
 const expectSingleEvent = (
   material: {
@@ -306,389 +308,526 @@ it('publishes exact, secret-safe access event contracts', () => {
   expect(accessActions.every(({ descriptor }) => Object.keys(descriptor.domainEvents).length === 1)).toBe(true);
 });
 
-it.effect('publishes the granted event only for a grant this Action applied', () =>
-  Effect.gen(function* grantEventAttachment() {
-    const payload = {
-      counterpartyRef,
-      permission: 'counterparty.purchase.prepare' as const,
-      recipient,
-      scope,
-    };
-    const grant = { ...commonGrantPayload, grantedAt, grantedBy: actor, state: 'ACTIVE' as const };
-    const run = (
-      outcome: 'APPLIED' | 'ALREADY_ACTIVE',
-      permission: 'counterparty.purchase.prepare' | 'counterparty.profile.read' = 'counterparty.purchase.prepare',
-    ) => {
-      const collector = createActionCollector(
-        grantCounterpartyCommerceAccessAction.descriptor.domainEvents,
-        'commerce.customer-context',
-        grantCounterpartyCommerceAccessAction.descriptor.accessEvidencePolicy,
-        grantCounterpartyCommerceAccessAction.descriptor.auditEvidenceSchema,
-      );
-      return getActionHandler(grantCounterpartyCommerceAccessAction)(
-        { ...payload, permission },
-        actionContext(collector, { grant: () => Effect.succeed({ grant: { ...grant, permission }, outcome }) }),
-      ).pipe(Effect.map(() => collector.snapshot()));
-    };
-
-    expectEnrolmentNotice(
-      yield* run('APPLIED', 'counterparty.profile.read'),
-      'commerce.customer-context.counterparty-access-granted.v1',
-    );
-    const material = yield* run('APPLIED');
-    expectSingleEvent(material, 'commerce.customer-context.counterparty-access-granted.v1');
-    expect(material.outboxMessages[0]?.message.payloadJson).toEqual({
-      ...commonGrantPayload,
-      grantedAt,
-      grantedBy: actor,
-    });
-
-    const replay = yield* run('ALREADY_ACTIVE');
-    expect(replay.domainEvents).toHaveLength(0);
-    expect(replay.outboxMessages).toHaveLength(0);
-  }).pipe(provideUnusedAccessPort),
-);
-
-type BootstrapOutcomes = Readonly<
-  Partial<
-    Record<
-      GrantCounterpartyAccessInput['permission'],
-      (typeof BootstrapCounterpartyAccessAdministratorResultSchema.Type)['outcome']
-    >
-  >
->;
-
-const bootstrapGrantOf = (permission: GrantCounterpartyAccessInput['permission']) => ({
-  ...commonGrantPayload,
-  grantedAt,
-  grantedBy: actor,
-  grantRef: { ...grantRef, resourceId: `grant-${permission}` },
-  permission,
-  state: 'ACTIVE' as const,
-});
-
 const outboxPermissions = (material: ReturnType<ReturnType<typeof createActionCollector>['snapshot']>) =>
   material.outboxMessages.map(
     ({ message }) =>
       Schema.decodeUnknownSync(Schema.Struct({ permission: Schema.String }))(message.payloadJson).permission,
   );
 
-/** The bootstrap Action over an owner port answering each permission of the group with its own scripted outcome. */
-const runBootstrap = (outcomes: BootstrapOutcomes) => {
-  const asked: GrantCounterpartyAccessInput[] = [];
-  const collector = createActionCollector(
-    bootstrapCounterpartyAccessAdministratorAction.descriptor.domainEvents,
-    'commerce.customer-context',
-    bootstrapCounterpartyAccessAdministratorAction.descriptor.accessEvidencePolicy,
-    bootstrapCounterpartyAccessAdministratorAction.descriptor.auditEvidenceSchema,
-  );
-  return getActionHandler(bootstrapCounterpartyAccessAdministratorAction)(
-    { counterpartyRef, reason: 'Initial administrator', recipient },
-    actionContext(collector, {
-      bootstrap: (input: GrantCounterpartyAccessInput) => {
-        asked.push(input);
-        const outcome = outcomes[input.permission];
-        if (outcome === undefined) {
-          return Effect.die(`bootstrap asked for ${input.permission}`);
-        }
-        // Another administrator conflicts every grant, answered with that administrator's grant.
-        const grant = bootstrapGrantOf(outcome === 'CONFLICT' ? 'counterparty.access.manage' : input.permission);
-        return Effect.succeed({ grant, outcome });
-      },
+it.layer(unusedAccessDependencies)((suite) => {
+  suite.effect('publishes the granted event only for a grant this Action applied', () =>
+    Effect.gen(function* grantEventAttachment() {
+      const payload = {
+        counterpartyRef,
+        permission: 'counterparty.purchase.prepare' as const,
+        recipient,
+        scope,
+      };
+      const grant = { ...commonGrantPayload, grantedAt, grantedBy: actor, state: 'ACTIVE' as const };
+      const run = (
+        outcome: 'APPLIED' | 'ALREADY_ACTIVE',
+        permission: 'counterparty.purchase.prepare' | 'counterparty.profile.read' = 'counterparty.purchase.prepare',
+      ) => {
+        const collector = createActionCollector(
+          grantCounterpartyCommerceAccessAction.descriptor.domainEvents,
+          'commerce.customer-context',
+          grantCounterpartyCommerceAccessAction.descriptor.accessEvidencePolicy,
+          grantCounterpartyCommerceAccessAction.descriptor.auditEvidenceSchema,
+        );
+        return getActionHandler(grantCounterpartyCommerceAccessAction)(
+          { ...payload, permission },
+          actionContext(collector, { grant: () => Effect.succeed({ grant: { ...grant, permission }, outcome }) }),
+        ).pipe(Effect.map(() => collector.snapshot()));
+      };
+
+      expectEnrolmentNotice(
+        yield* run('APPLIED', 'counterparty.profile.read'),
+        'commerce.customer-context.counterparty-access-granted.v1',
+      );
+      const material = yield* run('APPLIED');
+      expectSingleEvent(material, 'commerce.customer-context.counterparty-access-granted.v1');
+      expect(material.outboxMessages[0]?.message.payloadJson).toEqual({
+        ...commonGrantPayload,
+        grantedAt,
+        grantedBy: actor,
+      });
+
+      const replay = yield* run('ALREADY_ACTIVE');
+      expect(replay.domainEvents).toHaveLength(0);
+      expect(replay.outboxMessages).toHaveLength(0);
     }),
-  ).pipe(Effect.map((result) => ({ asked, material: collector.snapshot(), result })));
-};
+  );
 
-it.effect('bootstraps the whole access-administrator group and publishes an event for each grant it applied', () =>
-  Effect.gen(function* bootstrapEventAttachment() {
-    const fresh = yield* runBootstrap({
-      'counterparty.access.manage': 'APPLIED',
-      'counterparty.access.read': 'APPLIED',
-    });
-    // Both grants state the same recipient, Counterparty, Counterparty-wide scope, invocation and actor; only the
-    // permission differs, so the second grant cannot drift from the first.
-    const statement = {
-      actionInvocationId,
-      actor: { principalId: actor.principalId, tenantId },
-      counterpartyRef,
-      legalEntityId,
-      reason: 'Initial administrator',
-      recipient,
-      scope: { kind: 'counterparty' },
-    };
-    expect(fresh.asked).toStrictEqual([
-      { ...statement, permission: 'counterparty.access.read' },
-      { ...statement, permission: 'counterparty.access.manage' },
-    ]);
-    expect(fresh.result).toEqual({ grant: bootstrapGrantOf('counterparty.access.manage'), outcome: 'APPLIED' });
-    expect(outboxPermissions(fresh.material)).toEqual(['counterparty.access.read', 'counterparty.access.manage']);
-    expect(fresh.material.domainEvents.map(({ eventType }) => eventType)).toEqual([
-      'commerce.customer-context.counterparty-access-administrator-bootstrapped.v1',
-      'commerce.customer-context.counterparty-access-administrator-bootstrapped.v1',
-    ]);
-    expect(fresh.material.outboxMessages[1]?.message.payloadJson).toEqual({
-      ...commonGrantPayload,
-      bootstrappedAt: grantedAt,
-      bootstrappedBy: actor,
-      grantRef: { ...grantRef, resourceId: 'grant-counterparty.access.manage' },
-      permission: 'counterparty.access.manage',
-    });
-    expect(fresh.material.auditEvidence).toMatchObject({
-      outcome: 'APPLIED',
-      permissions: ['counterparty.access.read', 'counterparty.access.manage'],
-    });
+  type BootstrapOutcomes = Readonly<
+    Partial<
+      Record<
+        GrantCounterpartyAccessInput['permission'],
+        (typeof BootstrapCounterpartyAccessAdministratorResultSchema.Type)['outcome']
+      >
+    >
+  >;
 
-    // An administrator bootstrapped with manage alone gets the rest of the group when bootstrapped again.
-    const completed = yield* runBootstrap({
-      'counterparty.access.manage': 'ALREADY_ACTIVE',
-      'counterparty.access.read': 'APPLIED',
-    });
-    expect(completed.result).toMatchObject({ outcome: 'APPLIED' });
-    expect(outboxPermissions(completed.material)).toEqual(['counterparty.access.read']);
+  const bootstrapGrantOf = (permission: GrantCounterpartyAccessInput['permission']) => ({
+    ...commonGrantPayload,
+    grantedAt,
+    grantedBy: actor,
+    grantRef: { ...grantRef, resourceId: `grant-${permission}` },
+    permission,
+    state: 'ACTIVE' as const,
+  });
 
-    const replay = yield* runBootstrap({
-      'counterparty.access.manage': 'ALREADY_ACTIVE',
-      'counterparty.access.read': 'ALREADY_ACTIVE',
-    });
-    expect(replay.result).toMatchObject({ outcome: 'ALREADY_ACTIVE' });
-    expect(replay.material.domainEvents).toHaveLength(0);
-    expect(replay.material.outboxMessages).toHaveLength(0);
-
-    const conflict = yield* runBootstrap({
-      'counterparty.access.manage': 'CONFLICT',
-      'counterparty.access.read': 'CONFLICT',
-    });
-    expect(conflict.result).toEqual({ grant: bootstrapGrantOf('counterparty.access.manage'), outcome: 'CONFLICT' });
-    expect(conflict.material.outboxMessages).toHaveLength(0);
-  }).pipe(provideUnusedAccessPort),
-);
-
-it.effect('rejects bootstrap from an authMethod-shaped context without trusted provenance', () =>
-  Effect.gen(function* bootstrapProvenance() {
+  /** The bootstrap Action over an owner port answering each permission of the group with its own scripted outcome. */
+  const runBootstrap = (outcomes: BootstrapOutcomes) => {
+    const asked: GrantCounterpartyAccessInput[] = [];
     const collector = createActionCollector(
       bootstrapCounterpartyAccessAdministratorAction.descriptor.domainEvents,
       'commerce.customer-context',
       bootstrapCounterpartyAccessAdministratorAction.descriptor.accessEvidencePolicy,
       bootstrapCounterpartyAccessAdministratorAction.descriptor.auditEvidenceSchema,
     );
-    let bootstrapCalls = 0;
-    const context = actionContext(collector, {
-      bootstrap: () => {
-        bootstrapCalls += 1;
-        return Effect.die('bootstrap must not be reached');
-      },
-    });
-    const failure = yield* Effect.flip(
-      getActionHandler(bootstrapCounterpartyAccessAdministratorAction)(
-        { counterpartyRef, reason: 'Initial administrator', recipient },
-        { ...context, scope: { ...context.scope } },
-      ),
-    );
+    return getActionHandler(bootstrapCounterpartyAccessAdministratorAction)(
+      { counterpartyRef, reason: 'Initial administrator', recipient },
+      actionContext(collector, {
+        bootstrap: (input: GrantCounterpartyAccessInput) => {
+          asked.push(input);
+          const outcome = outcomes[input.permission];
+          if (outcome === undefined) {
+            return Effect.die(`bootstrap asked for ${input.permission}`);
+          }
+          // Another administrator conflicts every grant, answered with that administrator's grant.
+          const grant = bootstrapGrantOf(outcome === 'CONFLICT' ? 'counterparty.access.manage' : input.permission);
+          return Effect.succeed({ grant, outcome });
+        },
+      }),
+    ).pipe(Effect.map((result) => ({ asked, material: collector.snapshot(), result })));
+  };
 
-    expect(Schema.is(CounterpartyAccessContractViolation)(failure)).toBe(true);
-    if (Schema.is(CounterpartyAccessContractViolation)(failure)) {
-      expect(failure.code).toBe('bootstrap_required');
-    }
-    expect(bootstrapCalls).toBe(0);
-  }).pipe(provideUnusedAccessPort),
-);
+  suite.effect('bootstraps the whole access-administrator group and publishes an event for each grant it applied', () =>
+    Effect.gen(function* bootstrapEventAttachment() {
+      const fresh = yield* runBootstrap({
+        'counterparty.access.manage': 'APPLIED',
+        'counterparty.access.read': 'APPLIED',
+      });
+      // Both grants state the same recipient, Counterparty, Counterparty-wide scope, invocation and actor; only the
+      // permission differs, so the second grant cannot drift from the first.
+      const statement = {
+        actionInvocationId,
+        actor: { principalId: actor.principalId, tenantId },
+        counterpartyRef,
+        legalEntityId,
+        reason: 'Initial administrator',
+        recipient,
+        scope: { kind: 'counterparty' },
+      };
+      expect(fresh.asked).toStrictEqual([
+        { ...statement, permission: 'counterparty.access.read' },
+        { ...statement, permission: 'counterparty.access.manage' },
+      ]);
+      expect(fresh.result).toEqual({ grant: bootstrapGrantOf('counterparty.access.manage'), outcome: 'APPLIED' });
+      expect(outboxPermissions(fresh.material)).toEqual(['counterparty.access.read', 'counterparty.access.manage']);
+      expect(fresh.material.domainEvents.map(({ eventType }) => eventType)).toEqual([
+        'commerce.customer-context.counterparty-access-administrator-bootstrapped.v1',
+        'commerce.customer-context.counterparty-access-administrator-bootstrapped.v1',
+      ]);
+      expect(fresh.material.outboxMessages[1]?.message.payloadJson).toEqual({
+        ...commonGrantPayload,
+        bootstrappedAt: grantedAt,
+        bootstrappedBy: actor,
+        grantRef: { ...grantRef, resourceId: 'grant-counterparty.access.manage' },
+        permission: 'counterparty.access.manage',
+      });
+      expect(fresh.material.auditEvidence).toMatchObject({
+        outcome: 'APPLIED',
+        permissions: ['counterparty.access.read', 'counterparty.access.manage'],
+      });
 
-it.effect('publishes the revoked event only for a grant this Action revoked', () =>
-  Effect.gen(function* revokeEventAttachment() {
-    const payload = {
-      counterpartyRef,
-      grantRef,
-      permission: 'counterparty.purchase.prepare' as const,
-      recipient,
-      scope,
-    };
-    const grant = {
-      ...commonGrantPayload,
-      grantedAt,
-      grantedBy: actor,
-      revision: 2,
-      revokedAt: expiresAt,
-      revokedBy: actor,
-      state: 'REVOKED' as const,
-    };
-    const run = (
-      outcome: 'REVOKED' | 'ALREADY_REVOKED',
-      permission: 'counterparty.purchase.prepare' | 'counterparty.profile.read' = 'counterparty.purchase.prepare',
-    ) => {
+      // An administrator bootstrapped with manage alone gets the rest of the group when bootstrapped again.
+      const completed = yield* runBootstrap({
+        'counterparty.access.manage': 'ALREADY_ACTIVE',
+        'counterparty.access.read': 'APPLIED',
+      });
+      expect(completed.result).toMatchObject({ outcome: 'APPLIED' });
+      expect(outboxPermissions(completed.material)).toEqual(['counterparty.access.read']);
+
+      const replay = yield* runBootstrap({
+        'counterparty.access.manage': 'ALREADY_ACTIVE',
+        'counterparty.access.read': 'ALREADY_ACTIVE',
+      });
+      expect(replay.result).toMatchObject({ outcome: 'ALREADY_ACTIVE' });
+      expect(replay.material.domainEvents).toHaveLength(0);
+      expect(replay.material.outboxMessages).toHaveLength(0);
+
+      const conflict = yield* runBootstrap({
+        'counterparty.access.manage': 'CONFLICT',
+        'counterparty.access.read': 'CONFLICT',
+      });
+      expect(conflict.result).toEqual({ grant: bootstrapGrantOf('counterparty.access.manage'), outcome: 'CONFLICT' });
+      expect(conflict.material.outboxMessages).toHaveLength(0);
+    }),
+  );
+
+  suite.effect('rejects bootstrap from an authMethod-shaped context without trusted provenance', () =>
+    Effect.gen(function* bootstrapProvenance() {
       const collector = createActionCollector(
-        revokeCounterpartyCommerceAccessAction.descriptor.domainEvents,
+        bootstrapCounterpartyAccessAdministratorAction.descriptor.domainEvents,
         'commerce.customer-context',
-        revokeCounterpartyCommerceAccessAction.descriptor.accessEvidencePolicy,
-        revokeCounterpartyCommerceAccessAction.descriptor.auditEvidenceSchema,
+        bootstrapCounterpartyAccessAdministratorAction.descriptor.accessEvidencePolicy,
+        bootstrapCounterpartyAccessAdministratorAction.descriptor.auditEvidenceSchema,
       );
-      return getActionHandler(revokeCounterpartyCommerceAccessAction)(
-        { ...payload, permission },
-        actionContext(collector, { revoke: () => Effect.succeed({ grant: { ...grant, permission }, outcome }) }),
-      ).pipe(Effect.map(() => collector.snapshot()));
-    };
-
-    expectEnrolmentNotice(
-      yield* run('REVOKED', 'counterparty.profile.read'),
-      'commerce.customer-context.counterparty-access-revoked.v1',
-    );
-    const material = yield* run('REVOKED');
-    expectSingleEvent(material, 'commerce.customer-context.counterparty-access-revoked.v1');
-    expect(material.outboxMessages[0]?.message.payloadJson).toEqual({
-      ...commonGrantPayload,
-      revision: 2,
-      revokedAt: expiresAt,
-      revokedBy: actor,
-    });
-
-    const replay = yield* run('ALREADY_REVOKED');
-    expect(replay.domainEvents).toHaveLength(0);
-    expect(replay.outboxMessages).toHaveLength(0);
-  }).pipe(provideUnusedAccessPort),
-);
-
-it.effect('attaches invitation-created outbox only for a new invitation', () =>
-  Effect.gen(function* invitationCreateAttachment() {
-    yield* TestClock.setTime(createdAtMillis);
-    const payload = {
-      counterpartyRef,
-      deliveryMethod: invitation.deliveryMethod,
-      deliveryReference: invitation.deliveryReference,
-      expiresAt,
-      intendedPermissions: invitation.intendedPermissions,
-      reason: invitation.reason,
-      scope,
-    };
-    const run = (outcome: 'CREATED' | 'ALREADY_PENDING') => {
-      const collector = createActionCollector(
-        createCounterpartyAccessInvitationAction.descriptor.domainEvents,
-        'commerce.customer-context',
-        createCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
-        createCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+      let bootstrapCalls = 0;
+      const context = actionContext(collector, {
+        bootstrap: () => {
+          bootstrapCalls += 1;
+          return Effect.die('bootstrap must not be reached');
+        },
+      });
+      const failure = yield* Effect.flip(
+        getActionHandler(bootstrapCounterpartyAccessAdministratorAction)(
+          { counterpartyRef, reason: 'Initial administrator', recipient },
+          { ...context, scope: { ...context.scope } },
+        ),
       );
-      return getActionHandler(createCounterpartyAccessInvitationAction)(
-        payload,
-        actionContext(collector, {
-          create: () => Effect.succeed({ invitation, outcome }),
-          recordMessageNotDeliverable: noMessageStop,
-          requireReadableContact: () => Effect.succeed('COMPANY_TIE' as const),
-        }),
-      ).pipe(Effect.map(() => collector.snapshot()));
-    };
 
-    const material = yield* run('CREATED');
-    expect(material.domainEvents).toHaveLength(1);
-    expect(material.outboxMessages).toHaveLength(1);
-    expect(material.outboxMessages[0]?.domainEventIndex).toBe(0);
-    expect(material.outboxMessages[0]?.message.topic).toBe(
-      'commerce.customer-context.counterparty-access-invitation-created.v1',
-    );
+      expect(Schema.is(CounterpartyAccessContractViolation)(failure)).toBe(true);
+      if (Schema.is(CounterpartyAccessContractViolation)(failure)) {
+        expect(failure.code).toBe('bootstrap_required');
+      }
+      expect(bootstrapCalls).toBe(0);
+    }),
+  );
 
-    const replay = yield* run('ALREADY_PENDING');
-    expect(replay.domainEvents).toHaveLength(0);
-    expect(replay.outboxMessages).toHaveLength(0);
-  }).pipe(provideUnusedAccessPort),
-);
-
-it.effect('attaches invitation-resent outbox only for an actual resend', () =>
-  Effect.gen(function* invitationResendAttachment() {
-    const payload = { counterpartyRef, expectedRevision: 1, invitationRef, scope };
-    const run = (outcome: 'RESENT' | 'ALREADY_SENT') => {
-      const collector = createActionCollector(
-        resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
-        'commerce.customer-context',
-        resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
-        resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
-      );
-      return getActionHandler(resendCounterpartyAccessInvitationAction)(
-        payload,
-        actionContext(collector, {
-          recordMessageNotDeliverable: noMessageStop,
-          requireReadableContact: () => Effect.succeed('COMPANY_TIE' as const),
-          resend: () => Effect.succeed({ invitation, outcome }),
-        }),
-      ).pipe(Effect.map(() => collector.snapshot()));
-    };
-
-    const material = yield* run('RESENT');
-    expect(material.domainEvents).toHaveLength(1);
-    expect(material.outboxMessages).toHaveLength(1);
-    expect(material.outboxMessages[0]?.domainEventIndex).toBe(0);
-    expect(material.outboxMessages[0]?.message.topic).toBe(
-      'commerce.customer-context.counterparty-access-invitation-resent.v1',
-    );
-
-    const replay = yield* run('ALREADY_SENT');
-    expect(replay.domainEvents).toHaveLength(0);
-    expect(replay.outboxMessages).toHaveLength(0);
-  }).pipe(provideUnusedAccessPort),
-);
-
-it.effect(
-  'accepts at Create and at Resend every binding #326 publishes and stops only the message of one without a contact (AD-2)',
-  () =>
-    Effect.gen(function* notMessageable() {
-      yield* TestClock.setTime(createdAtMillis);
-      const sealedProof = { issuedAt: grantedAt, proofReference: 'sealed-proof-ref-1' } as const;
-      const collectorOf = <Action extends typeof createCounterpartyAccessInvitationAction>(action: Action) =>
-        createActionCollector(
-          action.descriptor.domainEvents,
+  suite.effect('publishes the revoked event only for a grant this Action revoked', () =>
+    Effect.gen(function* revokeEventAttachment() {
+      const payload = {
+        counterpartyRef,
+        grantRef,
+        permission: 'counterparty.purchase.prepare' as const,
+        recipient,
+        scope,
+      };
+      const grant = {
+        ...commonGrantPayload,
+        grantedAt,
+        grantedBy: actor,
+        revision: 2,
+        revokedAt: expiresAt,
+        revokedBy: actor,
+        state: 'REVOKED' as const,
+      };
+      const run = (
+        outcome: 'REVOKED' | 'ALREADY_REVOKED',
+        permission: 'counterparty.purchase.prepare' | 'counterparty.profile.read' = 'counterparty.purchase.prepare',
+      ) => {
+        const collector = createActionCollector(
+          revokeCounterpartyCommerceAccessAction.descriptor.domainEvents,
           'commerce.customer-context',
-          action.descriptor.accessEvidencePolicy,
-          action.descriptor.auditEvidenceSchema,
+          revokeCounterpartyCommerceAccessAction.descriptor.accessEvidencePolicy,
+          revokeCounterpartyCommerceAccessAction.descriptor.auditEvidenceSchema,
+        );
+        return getActionHandler(revokeCounterpartyCommerceAccessAction)(
+          { ...payload, permission },
+          actionContext(collector, { revoke: () => Effect.succeed({ grant: { ...grant, permission }, outcome }) }),
+        ).pipe(Effect.map(() => collector.snapshot()));
+      };
+
+      expectEnrolmentNotice(
+        yield* run('REVOKED', 'counterparty.profile.read'),
+        'commerce.customer-context.counterparty-access-revoked.v1',
+      );
+      const material = yield* run('REVOKED');
+      expectSingleEvent(material, 'commerce.customer-context.counterparty-access-revoked.v1');
+      expect(material.outboxMessages[0]?.message.payloadJson).toEqual({
+        ...commonGrantPayload,
+        revision: 2,
+        revokedAt: expiresAt,
+        revokedBy: actor,
+      });
+
+      const replay = yield* run('ALREADY_REVOKED');
+      expect(replay.domainEvents).toHaveLength(0);
+      expect(replay.outboxMessages).toHaveLength(0);
+    }),
+  );
+
+  suite.effect('attaches invitation-created outbox only for a new invitation', () =>
+    Effect.gen(function* invitationCreateAttachment() {
+      const payload = {
+        counterpartyRef,
+        deliveryMethod: invitation.deliveryMethod,
+        deliveryReference: invitation.deliveryReference,
+        expiresAt,
+        intendedPermissions: invitation.intendedPermissions,
+        reason: invitation.reason,
+        scope,
+      };
+      const run = (outcome: 'CREATED' | 'ALREADY_PENDING') => {
+        const collector = createActionCollector(
+          createCounterpartyAccessInvitationAction.descriptor.domainEvents,
+          'commerce.customer-context',
+          createCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+          createCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+        );
+        return getActionHandler(createCounterpartyAccessInvitationAction)(
+          payload,
+          actionContext(collector, {
+            create: () => Effect.succeed({ invitation, outcome }),
+            recordMessageNotDeliverable: noMessageStop,
+            requireReadableContact: () => Effect.succeed('COMPANY_TIE' as const),
+          }),
+        ).pipe(Effect.map(() => collector.snapshot()));
+      };
+
+      const material = yield* run('CREATED');
+      expect(material.domainEvents).toHaveLength(1);
+      expect(material.outboxMessages).toHaveLength(1);
+      expect(material.outboxMessages[0]?.domainEventIndex).toBe(0);
+      expect(material.outboxMessages[0]?.message.topic).toBe(
+        'commerce.customer-context.counterparty-access-invitation-created.v1',
+      );
+
+      const replay = yield* run('ALREADY_PENDING');
+      expect(replay.domainEvents).toHaveLength(0);
+      expect(replay.outboxMessages).toHaveLength(0);
+    }).pipe(atInvitationCreation),
+  );
+
+  suite.effect('attaches invitation-resent outbox only for an actual resend', () =>
+    Effect.gen(function* invitationResendAttachment() {
+      const payload = { counterpartyRef, expectedRevision: 1, invitationRef, scope };
+      const run = (outcome: 'RESENT' | 'ALREADY_SENT') => {
+        const collector = createActionCollector(
+          resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
+          'commerce.customer-context',
+          resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+          resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+        );
+        return getActionHandler(resendCounterpartyAccessInvitationAction)(
+          payload,
+          actionContext(collector, {
+            recordMessageNotDeliverable: noMessageStop,
+            requireReadableContact: () => Effect.succeed('COMPANY_TIE' as const),
+            resend: () => Effect.succeed({ invitation, outcome }),
+          }),
+        ).pipe(Effect.map(() => collector.snapshot()));
+      };
+
+      const material = yield* run('RESENT');
+      expect(material.domainEvents).toHaveLength(1);
+      expect(material.outboxMessages).toHaveLength(1);
+      expect(material.outboxMessages[0]?.domainEventIndex).toBe(0);
+      expect(material.outboxMessages[0]?.message.topic).toBe(
+        'commerce.customer-context.counterparty-access-invitation-resent.v1',
+      );
+
+      const replay = yield* run('ALREADY_SENT');
+      expect(replay.domainEvents).toHaveLength(0);
+      expect(replay.outboxMessages).toHaveLength(0);
+    }),
+  );
+
+  suite.effect(
+    'accepts at Create and at Resend every binding #326 publishes and stops only the message of one without a contact (AD-2)',
+    () =>
+      Effect.gen(function* notMessageable() {
+        const sealedProof = { issuedAt: grantedAt, proofReference: 'sealed-proof-ref-1' } as const;
+        const collectorOf = <Action extends typeof createCounterpartyAccessInvitationAction>(action: Action) =>
+          createActionCollector(
+            action.descriptor.domainEvents,
+            'commerce.customer-context',
+            action.descriptor.accessEvidencePolicy,
+            action.descriptor.auditEvidenceSchema,
+            compositionRevision,
+          );
+        const noContact = [
+          { deliveryMethod: 'VERIFIED_CONTACT_POINT', deliveryReference: 'contact-point-ref-1' },
+          { deliveryMethod: 'VERIFIED_CONTACT_POINT', deliveryReference: '7c000000-0000-4000-8000-0000000000c1' },
+          { deliveryMethod: 'VERIFIED_CONTACT_POINT', deliveryReference: '7c000000-0000-4000-8000-0000000000c1:0' },
+          {
+            deliveryMethod: 'APPROVED_RECIPIENT_DISCOVERY',
+            deliveryReference: '7c000000-0000-4000-8000-0000000000c1:1',
+          },
+        ] as const;
+        for (const delivery of noContact) {
+          const asked: string[] = [];
+          const stops: NotDeliverableStop[] = [];
+          const collector = collectorOf(createCounterpartyAccessInvitationAction);
+          const created = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
+            {
+              counterpartyRef,
+              ...delivery,
+              expiresAt,
+              intendedPermissions: ['counterparty.purchase.prepare'],
+              reason: 'Onboard buyer',
+              scope,
+            },
+            actionContext(collector, {
+              create: (input: { readonly contactRule?: string | undefined }) => {
+                asked.push(`create:${input.contactRule ?? 'none'}`);
+                return Effect.succeed({
+                  deliveryRequest: sealedProof,
+                  invitation: { ...invitation, ...delivery },
+                  outcome: 'CREATED' as const,
+                });
+              },
+              recordMessageNotDeliverable: (stop: NotDeliverableStop) =>
+                Effect.sync(() => {
+                  stops.push(stop);
+                }),
+              requireReadableContact: () => {
+                asked.push('contact');
+                return Effect.succeed('COMPANY_TIE' as const);
+              },
+            }),
+          );
+          expect(created).toMatchObject({ outcome: 'CREATED' });
+          // no contact to ask about: the inviter's own kind (staff here) is the rule recorded
+          expect(asked).toStrictEqual(['create:PARTY_READ']);
+          // the invitation is created as before D22: its created event is published, its D22 delivery message is not
+          expect(collector.snapshot().outboxMessages.map(({ message }) => message.topic)).toStrictEqual([
+            'commerce.customer-context.counterparty-access-invitation-created.v1',
+          ]);
+          expect(stops).toStrictEqual([
+            { invitationId: invitation.invitationRef.resourceId, proofReference: sealedProof.proofReference },
+          ]);
+        }
+
+        const stops: NotDeliverableStop[] = [];
+        const collector = createActionCollector(
+          resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
+          'commerce.customer-context',
+          resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+          resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
           compositionRevision,
         );
-      const noContact = [
-        { deliveryMethod: 'VERIFIED_CONTACT_POINT', deliveryReference: 'contact-point-ref-1' },
-        { deliveryMethod: 'VERIFIED_CONTACT_POINT', deliveryReference: '7c000000-0000-4000-8000-0000000000c1' },
-        { deliveryMethod: 'VERIFIED_CONTACT_POINT', deliveryReference: '7c000000-0000-4000-8000-0000000000c1:0' },
-        { deliveryMethod: 'APPROVED_RECIPIENT_DISCOVERY', deliveryReference: '7c000000-0000-4000-8000-0000000000c1:1' },
-      ] as const;
-      for (const delivery of noContact) {
-        const asked: string[] = [];
-        const stops: NotDeliverableStop[] = [];
-        const collector = collectorOf(createCounterpartyAccessInvitationAction);
-        const created = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
-          {
-            counterpartyRef,
-            ...delivery,
-            expiresAt,
-            intendedPermissions: ['counterparty.purchase.prepare'],
-            reason: 'Onboard buyer',
-            scope,
-          },
+        const resent = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
+          { counterpartyRef, expectedRevision: 1, invitationRef, scope },
           actionContext(collector, {
-            create: (input: { readonly contactRule?: string | undefined }) => {
-              asked.push(`create:${input.contactRule ?? 'none'}`);
-              return Effect.succeed({
-                deliveryRequest: sealedProof,
-                invitation: { ...invitation, ...delivery },
-                outcome: 'CREATED' as const,
-              });
-            },
             recordMessageNotDeliverable: (stop: NotDeliverableStop) =>
               Effect.sync(() => {
                 stops.push(stop);
               }),
-            requireReadableContact: () => {
-              asked.push('contact');
-              return Effect.succeed('COMPANY_TIE' as const);
-            },
+            requireReadableContact: () => Effect.die('a binding without a contact asks no contact rule'),
+            resend: () =>
+              Effect.succeed({
+                deliveryRequest: sealedProof,
+                invitation: {
+                  ...invitation,
+                  deliveryMethod: 'APPROVED_RECIPIENT_DISCOVERY' as const,
+                  deliveryReference: 'discovery-ref-1',
+                },
+                outcome: 'RESENT' as const,
+              }),
           }),
         );
-        expect(created).toMatchObject({ outcome: 'CREATED' });
-        // no contact to ask about: the inviter's own kind (staff here) is the rule recorded
-        expect(asked).toStrictEqual(['create:PARTY_READ']);
-        // the invitation is created as before D22: its created event is published, its D22 delivery message is not
+        expect(resent).toMatchObject({ outcome: 'RESENT' });
         expect(collector.snapshot().outboxMessages.map(({ message }) => message.topic)).toStrictEqual([
-          'commerce.customer-context.counterparty-access-invitation-created.v1',
+          'commerce.customer-context.counterparty-access-invitation-resent.v1',
         ]);
         expect(stops).toStrictEqual([
           { invitationId: invitation.invitationRef.resourceId, proofReference: sealedProof.proofReference },
         ]);
-      }
+      }).pipe(atInvitationCreation),
+  );
 
-      const stops: NotDeliverableStop[] = [];
-      const collector = createActionCollector(
+  const deliveryRequest = { issuedAt: grantedAt, proofReference: 'sealed-proof-ref-1' } as const;
+
+  suite.effect('writes nothing when the inviter may not read the delivery contact', () =>
+    Effect.gen(function* unreadableContact() {
+      const refusal = new CounterpartyAccessContractViolation({
+        code: 'invitation_invalid',
+        reason: 'FICTIONAL contact refusal',
+      });
+      const created: string[] = [];
+      const createCollector = createActionCollector(
+        createCounterpartyAccessInvitationAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        createCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+        createCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+        compositionRevision,
+      );
+      const createFailure = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
+        {
+          counterpartyRef,
+          deliveryMethod: invitation.deliveryMethod,
+          deliveryReference: invitation.deliveryReference,
+          expiresAt,
+          intendedPermissions: invitation.intendedPermissions,
+          reason: invitation.reason,
+          scope,
+        },
+        actionContext(createCollector, {
+          create: () => {
+            created.push('create');
+            return Effect.succeed({ deliveryRequest, invitation, outcome: 'CREATED' as const });
+          },
+          recordMessageNotDeliverable: noMessageStop,
+          requireReadableContact: () => Effect.fail(refusal),
+        }),
+      ).pipe(Effect.flip);
+      const resendCollector = createActionCollector(
+        resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+        resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+        compositionRevision,
+      );
+      const resendFailure = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
+        { counterpartyRef, expectedRevision: 1, invitationRef, scope },
+        actionContext(resendCollector, {
+          recordMessageNotDeliverable: noMessageStop,
+          requireReadableContact: () => Effect.fail(refusal),
+          resend: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'RESENT' as const }),
+        }),
+      ).pipe(Effect.flip);
+
+      expect([createFailure, resendFailure]).toStrictEqual([refusal, refusal]);
+      // Create never reaches the owner; Resend fails with its rotation uncommitted, so Core rolls it back
+      expect(created).toStrictEqual([]);
+      for (const material of [createCollector.snapshot(), resendCollector.snapshot()]) {
+        expect(material.outboxMessages).toHaveLength(0);
+        expect(material.domainEvents).toHaveLength(0);
+      }
+    }).pipe(atInvitationCreation),
+  );
+
+  const deliveryTopic = 'commerce.customer-context.counterparty-invitation-delivery-requested.v1';
+  /** The whole of what the delivery message says: references and times, no proof, address or Permission. */
+  const deliveryReferences = {
+    counterpartyRef,
+    expiresAt,
+    invitationRef,
+    issueActionInvocationId: actionInvocationId,
+    issuedAt: grantedAt,
+    legalEntityId,
+    proofReference: 'sealed-proof-ref-1',
+  };
+
+  suite.effect('publishes a reference-only delivery request with each newly sealed invitation proof', () =>
+    Effect.gen(function* invitationDeliveryRequest() {
+      const createCollector = createActionCollector(
+        createCounterpartyAccessInvitationAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        createCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+        createCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+        compositionRevision,
+      );
+      const created = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
+        {
+          counterpartyRef,
+          deliveryMethod: invitation.deliveryMethod,
+          deliveryReference: invitation.deliveryReference,
+          expiresAt,
+          intendedPermissions: invitation.intendedPermissions,
+          reason: invitation.reason,
+          scope,
+        },
+        actionContext(createCollector, {
+          create: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'CREATED' as const }),
+          recordMessageNotDeliverable: noMessageStop,
+          requireReadableContact: () => Effect.succeed('COMPANY_TIE' as const),
+        }),
+      );
+      const resendCollector = createActionCollector(
         resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
         'commerce.customer-context',
         resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
@@ -697,336 +836,202 @@ it.effect(
       );
       const resent = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
         { counterpartyRef, expectedRevision: 1, invitationRef, scope },
-        actionContext(collector, {
-          recordMessageNotDeliverable: (stop: NotDeliverableStop) =>
-            Effect.sync(() => {
-              stops.push(stop);
-            }),
-          requireReadableContact: () => Effect.die('a binding without a contact asks no contact rule'),
-          resend: () =>
-            Effect.succeed({
-              deliveryRequest: sealedProof,
-              invitation: {
-                ...invitation,
-                deliveryMethod: 'APPROVED_RECIPIENT_DISCOVERY' as const,
-                deliveryReference: 'discovery-ref-1',
-              },
-              outcome: 'RESENT' as const,
-            }),
+        actionContext(resendCollector, {
+          recordMessageNotDeliverable: noMessageStop,
+          requireReadableContact: () => Effect.succeed('COMPANY_TIE' as const),
+          resend: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'RESENT' as const }),
         }),
       );
-      expect(resent).toMatchObject({ outcome: 'RESENT' });
-      expect(collector.snapshot().outboxMessages.map(({ message }) => message.topic)).toStrictEqual([
-        'commerce.customer-context.counterparty-access-invitation-resent.v1',
-      ]);
-      expect(stops).toStrictEqual([
-        { invitationId: invitation.invitationRef.resourceId, proofReference: sealedProof.proofReference },
-      ]);
-    }).pipe(provideUnusedAccessPort),
-);
 
-const deliveryRequest = { issuedAt: grantedAt, proofReference: 'sealed-proof-ref-1' } as const;
+      // the Action result carries no proof reference
+      expect(created).toEqual({ invitation, outcome: 'CREATED' });
+      expect(resent).toEqual({ invitation, outcome: 'RESENT' });
+      for (const material of [createCollector.snapshot(), resendCollector.snapshot()]) {
+        const delivery = material.outboxMessages.find(({ message }) => message.topic === deliveryTopic);
+        expect(delivery?.message.payloadJson).toEqual(deliveryReferences);
+        // no completion debt: the reference may wait within the invitation's validity and holds no release drain (T3-31)
+        expect(delivery?.completion).toBeUndefined();
+        expect(delivery?.domainEventIndex).toBe(0);
+        expect(material.outboxMessages).toHaveLength(2);
+      }
+    }).pipe(atInvitationCreation),
+  );
 
-it.effect('writes nothing when the inviter may not read the delivery contact', () =>
-  Effect.gen(function* unreadableContact() {
-    yield* TestClock.setTime(createdAtMillis);
-    const refusal = new CounterpartyAccessContractViolation({
-      code: 'invitation_invalid',
-      reason: 'FICTIONAL contact refusal',
-    });
-    const created: string[] = [];
-    const createCollector = createActionCollector(
-      createCounterpartyAccessInvitationAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      createCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
-      createCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
-      compositionRevision,
-    );
-    const createFailure = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
-      {
+  suite.effect('attaches invitation-revoked outbox only for an actual revocation', () =>
+    Effect.gen(function* invitationRevokeAttachment() {
+      const payload = {
         counterpartyRef,
-        deliveryMethod: invitation.deliveryMethod,
-        deliveryReference: invitation.deliveryReference,
-        expiresAt,
-        intendedPermissions: invitation.intendedPermissions,
-        reason: invitation.reason,
+        expectedRevision: 1,
+        invitationRef,
+        reason: 'Access no longer needed',
         scope,
-      },
-      actionContext(createCollector, {
-        create: () => {
-          created.push('create');
-          return Effect.succeed({ deliveryRequest, invitation, outcome: 'CREATED' as const });
-        },
-        recordMessageNotDeliverable: noMessageStop,
-        requireReadableContact: () => Effect.fail(refusal),
-      }),
-    ).pipe(Effect.flip);
-    const resendCollector = createActionCollector(
-      resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
-      resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
-      compositionRevision,
-    );
-    const resendFailure = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
-      { counterpartyRef, expectedRevision: 1, invitationRef, scope },
-      actionContext(resendCollector, {
-        recordMessageNotDeliverable: noMessageStop,
-        requireReadableContact: () => Effect.fail(refusal),
-        resend: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'RESENT' as const }),
-      }),
-    ).pipe(Effect.flip);
-
-    expect([createFailure, resendFailure]).toStrictEqual([refusal, refusal]);
-    // Create never reaches the owner; Resend fails with its rotation uncommitted, so Core rolls it back
-    expect(created).toStrictEqual([]);
-    for (const material of [createCollector.snapshot(), resendCollector.snapshot()]) {
-      expect(material.outboxMessages).toHaveLength(0);
-      expect(material.domainEvents).toHaveLength(0);
-    }
-  }).pipe(provideUnusedAccessPort),
-);
-
-const deliveryTopic = 'commerce.customer-context.counterparty-invitation-delivery-requested.v1';
-/** The whole of what the delivery message says: references and times, no proof, address or Permission. */
-const deliveryReferences = {
-  counterpartyRef,
-  expiresAt,
-  invitationRef,
-  issueActionInvocationId: actionInvocationId,
-  issuedAt: grantedAt,
-  legalEntityId,
-  proofReference: 'sealed-proof-ref-1',
-};
-
-it.effect('publishes a reference-only delivery request with each newly sealed invitation proof', () =>
-  Effect.gen(function* invitationDeliveryRequest() {
-    yield* TestClock.setTime(createdAtMillis);
-    const createCollector = createActionCollector(
-      createCounterpartyAccessInvitationAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      createCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
-      createCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
-      compositionRevision,
-    );
-    const created = yield* getActionHandler(createCounterpartyAccessInvitationAction)(
-      {
-        counterpartyRef,
-        deliveryMethod: invitation.deliveryMethod,
-        deliveryReference: invitation.deliveryReference,
-        expiresAt,
-        intendedPermissions: invitation.intendedPermissions,
-        reason: invitation.reason,
-        scope,
-      },
-      actionContext(createCollector, {
-        create: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'CREATED' as const }),
-        recordMessageNotDeliverable: noMessageStop,
-        requireReadableContact: () => Effect.succeed('COMPANY_TIE' as const),
-      }),
-    );
-    const resendCollector = createActionCollector(
-      resendCounterpartyAccessInvitationAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      resendCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
-      resendCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
-      compositionRevision,
-    );
-    const resent = yield* getActionHandler(resendCounterpartyAccessInvitationAction)(
-      { counterpartyRef, expectedRevision: 1, invitationRef, scope },
-      actionContext(resendCollector, {
-        recordMessageNotDeliverable: noMessageStop,
-        requireReadableContact: () => Effect.succeed('COMPANY_TIE' as const),
-        resend: () => Effect.succeed({ deliveryRequest, invitation, outcome: 'RESENT' as const }),
-      }),
-    );
-
-    // the Action result carries no proof reference
-    expect(created).toEqual({ invitation, outcome: 'CREATED' });
-    expect(resent).toEqual({ invitation, outcome: 'RESENT' });
-    for (const material of [createCollector.snapshot(), resendCollector.snapshot()]) {
-      const delivery = material.outboxMessages.find(({ message }) => message.topic === deliveryTopic);
-      expect(delivery?.message.payloadJson).toEqual(deliveryReferences);
-      // no completion debt: the reference may wait within the invitation's validity and holds no release drain (T3-31)
-      expect(delivery?.completion).toBeUndefined();
-      expect(delivery?.domainEventIndex).toBe(0);
-      expect(material.outboxMessages).toHaveLength(2);
-    }
-  }).pipe(provideUnusedAccessPort),
-);
-
-it.effect('attaches invitation-revoked outbox only for an actual revocation', () =>
-  Effect.gen(function* invitationRevokeAttachment() {
-    const payload = {
-      counterpartyRef,
-      expectedRevision: 1,
-      invitationRef,
-      reason: 'Access no longer needed',
-      scope,
-    };
-    const revokedInvitation = { ...invitation, revision: 2, state: 'REVOKED' as const };
-    const run = (outcome: 'REVOKED' | 'ALREADY_REVOKED') => {
-      const collector = createActionCollector(
-        revokeCounterpartyAccessInvitationAction.descriptor.domainEvents,
-        'commerce.customer-context',
-        revokeCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
-        revokeCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
-      );
-      return getActionHandler(revokeCounterpartyAccessInvitationAction)(
-        payload,
-        actionContext(collector, {
-          revoke: () => Effect.succeed({ invitation: revokedInvitation, outcome }),
-        }),
-      ).pipe(Effect.map(() => collector.snapshot()));
-    };
-
-    const material = yield* run('REVOKED');
-    expect(material.domainEvents).toHaveLength(1);
-    expect(material.outboxMessages).toHaveLength(1);
-    expect(material.outboxMessages[0]?.domainEventIndex).toBe(0);
-    expect(material.outboxMessages[0]?.message.topic).toBe(
-      'commerce.customer-context.counterparty-access-invitation-revoked.v1',
-    );
-
-    const replay = yield* run('ALREADY_REVOKED');
-    expect(replay.domainEvents).toHaveLength(0);
-    expect(replay.outboxMessages).toHaveLength(0);
-  }).pipe(provideUnusedAccessPort),
-);
-
-it.effect('publishes the claimed event only for a claim this Action completed', () =>
-  Effect.gen(function* invitationClaimAttachment() {
-    const payload = {
-      claimant: recipient,
-      claimProofReference: 'proof-ref-1',
-      counterpartyRef,
-      expectedRevision: 1,
-      invitationRef,
-      scope,
-    };
-    const attestation = {
-      attestationReference: 'claim-attestation-ref-1',
-      claimant: recipient,
-      counterpartyRef,
-      invitationRef,
-      inviterAuthority: {
-        decision: 'ALLOWED' as const,
-        inviter: actor,
-        permission: 'counterparty.access.manage' as const,
-        scope,
-      },
-      proofVersion: 'commerce-invitation-proof.v1' as const,
-      state: 'VERIFIED_AND_CONSUMED' as const,
-      verifiedAt: grantedAt,
-    };
-    const claimedInvitation = {
-      ...invitation,
-      claimant: recipient,
-      grantProgress: [
-        {
-          grantRef,
-          permission: 'counterparty.purchase.prepare' as const,
-          state: 'ACTIVE' as const,
-        },
-      ],
-      revision: 3,
-      state: 'CLAIMED' as const,
-    };
-    const run = (
-      claimed: boolean,
-      permission: 'counterparty.purchase.prepare' | 'counterparty.profile.read' = 'counterparty.purchase.prepare',
-    ) => {
-      const claimResult = {
-        ...claimedInvitation,
-        grantProgress: claimedInvitation.grantProgress.map((progress) => ({ ...progress, permission })),
-        intendedPermissions: [permission],
       };
-      const collector = createActionCollector(
-        claimCounterpartyAccessInvitationAction.descriptor.domainEvents,
-        'commerce.customer-context',
-        claimCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
-        claimCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+      const revokedInvitation = { ...invitation, revision: 2, state: 'REVOKED' as const };
+      const run = (outcome: 'REVOKED' | 'ALREADY_REVOKED') => {
+        const collector = createActionCollector(
+          revokeCounterpartyAccessInvitationAction.descriptor.domainEvents,
+          'commerce.customer-context',
+          revokeCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+          revokeCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+        );
+        return getActionHandler(revokeCounterpartyAccessInvitationAction)(
+          payload,
+          actionContext(collector, {
+            revoke: () => Effect.succeed({ invitation: revokedInvitation, outcome }),
+          }),
+        ).pipe(Effect.map(() => collector.snapshot()));
+      };
+
+      const material = yield* run('REVOKED');
+      expect(material.domainEvents).toHaveLength(1);
+      expect(material.outboxMessages).toHaveLength(1);
+      expect(material.outboxMessages[0]?.domainEventIndex).toBe(0);
+      expect(material.outboxMessages[0]?.message.topic).toBe(
+        'commerce.customer-context.counterparty-access-invitation-revoked.v1',
       );
-      return getActionHandler(claimCounterpartyAccessInvitationAction)(
-        payload,
-        actionContext(
-          collector,
-          {
-            claim: () =>
-              Effect.succeed(
-                claimed
-                  ? { attestation, invitation: claimResult, outcome: 'CLAIMED' as const }
-                  : { invitation: claimResult, outcome: 'ALREADY_CLAIMED' as const },
-              ),
-          },
-          recipient.principalId,
-        ),
-      ).pipe(Effect.map(() => collector.snapshot()));
-    };
 
-    expectEnrolmentNotice(
-      yield* run(true, 'counterparty.profile.read'),
-      'commerce.customer-context.counterparty-access-invitation-claimed.v1',
-    );
-    const material = yield* run(true);
-    expect(material.domainEvents).toHaveLength(1);
-    expect(material.outboxMessages).toHaveLength(1);
-    expect(material.outboxMessages[0]?.domainEventIndex).toBe(0);
-    expect(material.outboxMessages[0]?.message.topic).toBe(
-      'commerce.customer-context.counterparty-access-invitation-claimed.v1',
-    );
-    expect(material.outboxMessages[0]?.message.payloadJson).toEqual({
-      ...commonInvitationPayload,
-      attestationReference: 'claim-attestation-ref-1',
-      claimedBy: recipient,
-      grantProgress: claimedInvitation.grantProgress,
-      intendedPermissions: claimedInvitation.intendedPermissions,
-      revision: 3,
-      verifiedAt: grantedAt,
-    });
+      const replay = yield* run('ALREADY_REVOKED');
+      expect(replay.domainEvents).toHaveLength(0);
+      expect(replay.outboxMessages).toHaveLength(0);
+    }),
+  );
 
-    const replay = yield* run(false);
-    expect(replay.domainEvents).toHaveLength(0);
-    expect(replay.outboxMessages).toHaveLength(0);
-  }).pipe(provideUnusedAccessPort),
-);
-
-it.effect('defers durable proof rejection until after the Action transaction commits', () =>
-  Effect.gen(function* deferClaimRejection() {
-    const collector = createActionCollector(
-      claimCounterpartyAccessInvitationAction.descriptor.domainEvents,
-      'commerce.customer-context',
-      claimCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
-      claimCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
-    );
-    const committedRejection = yield* getActionHandler(claimCounterpartyAccessInvitationAction)(
-      {
+  suite.effect('publishes the claimed event only for a claim this Action completed', () =>
+    Effect.gen(function* invitationClaimAttachment() {
+      const payload = {
         claimant: recipient,
         claimProofReference: 'proof-ref-1',
         counterpartyRef,
         expectedRevision: 1,
         invitationRef,
         scope,
-      },
-      actionContext(
-        collector,
-        {
-          claim: () =>
-            Effect.succeed({
-              invitation,
-              outcome: 'REJECTED' as const,
-              rejection: 'INVALID_PROOF' as const,
-            }),
+      };
+      const attestation = {
+        attestationReference: 'claim-attestation-ref-1',
+        claimant: recipient,
+        counterpartyRef,
+        invitationRef,
+        inviterAuthority: {
+          decision: 'ALLOWED' as const,
+          inviter: actor,
+          permission: 'counterparty.access.manage' as const,
+          scope,
         },
-        recipient.principalId,
-      ),
-    );
+        proofVersion: 'commerce-invitation-proof.v1' as const,
+        state: 'VERIFIED_AND_CONSUMED' as const,
+        verifiedAt: grantedAt,
+      };
+      const claimedInvitation = {
+        ...invitation,
+        claimant: recipient,
+        grantProgress: [
+          {
+            grantRef,
+            permission: 'counterparty.purchase.prepare' as const,
+            state: 'ACTIVE' as const,
+          },
+        ],
+        revision: 3,
+        state: 'CLAIMED' as const,
+      };
+      const run = (
+        claimed: boolean,
+        permission: 'counterparty.purchase.prepare' | 'counterparty.profile.read' = 'counterparty.purchase.prepare',
+      ) => {
+        const claimResult = {
+          ...claimedInvitation,
+          grantProgress: claimedInvitation.grantProgress.map((progress) => ({ ...progress, permission })),
+          intendedPermissions: [permission],
+        };
+        const collector = createActionCollector(
+          claimCounterpartyAccessInvitationAction.descriptor.domainEvents,
+          'commerce.customer-context',
+          claimCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+          claimCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+        );
+        return getActionHandler(claimCounterpartyAccessInvitationAction)(
+          payload,
+          actionContext(
+            collector,
+            {
+              claim: () =>
+                Effect.succeed(
+                  claimed
+                    ? { attestation, invitation: claimResult, outcome: 'CLAIMED' as const }
+                    : { invitation: claimResult, outcome: 'ALREADY_CLAIMED' as const },
+                ),
+            },
+            recipient.principalId,
+          ),
+        ).pipe(Effect.map(() => collector.snapshot()));
+      };
 
-    expect(Schema.is(claimCounterpartyAccessInvitationAction.descriptor.resultSchema)(committedRejection)).toBe(false);
-    const snapshot = collector.snapshot();
-    expect(snapshot.auditEvidence).toBeDefined();
-    expect(snapshot.dataAccessEvents).toHaveLength(1);
-    expect(snapshot.domainEvents).toHaveLength(0);
-    expect(snapshot.outboxMessages).toHaveLength(0);
-  }).pipe(provideUnusedAccessPort),
-);
+      expectEnrolmentNotice(
+        yield* run(true, 'counterparty.profile.read'),
+        'commerce.customer-context.counterparty-access-invitation-claimed.v1',
+      );
+      const material = yield* run(true);
+      expect(material.domainEvents).toHaveLength(1);
+      expect(material.outboxMessages).toHaveLength(1);
+      expect(material.outboxMessages[0]?.domainEventIndex).toBe(0);
+      expect(material.outboxMessages[0]?.message.topic).toBe(
+        'commerce.customer-context.counterparty-access-invitation-claimed.v1',
+      );
+      expect(material.outboxMessages[0]?.message.payloadJson).toEqual({
+        ...commonInvitationPayload,
+        attestationReference: 'claim-attestation-ref-1',
+        claimedBy: recipient,
+        grantProgress: claimedInvitation.grantProgress,
+        intendedPermissions: claimedInvitation.intendedPermissions,
+        revision: 3,
+        verifiedAt: grantedAt,
+      });
+
+      const replay = yield* run(false);
+      expect(replay.domainEvents).toHaveLength(0);
+      expect(replay.outboxMessages).toHaveLength(0);
+    }),
+  );
+
+  suite.effect('defers durable proof rejection until after the Action transaction commits', () =>
+    Effect.gen(function* deferClaimRejection() {
+      const collector = createActionCollector(
+        claimCounterpartyAccessInvitationAction.descriptor.domainEvents,
+        'commerce.customer-context',
+        claimCounterpartyAccessInvitationAction.descriptor.accessEvidencePolicy,
+        claimCounterpartyAccessInvitationAction.descriptor.auditEvidenceSchema,
+      );
+      const committedRejection = yield* getActionHandler(claimCounterpartyAccessInvitationAction)(
+        {
+          claimant: recipient,
+          claimProofReference: 'proof-ref-1',
+          counterpartyRef,
+          expectedRevision: 1,
+          invitationRef,
+          scope,
+        },
+        actionContext(
+          collector,
+          {
+            claim: () =>
+              Effect.succeed({
+                invitation,
+                outcome: 'REJECTED' as const,
+                rejection: 'INVALID_PROOF' as const,
+              }),
+          },
+          recipient.principalId,
+        ),
+      );
+
+      expect(Schema.is(claimCounterpartyAccessInvitationAction.descriptor.resultSchema)(committedRejection)).toBe(
+        false,
+      );
+      const snapshot = collector.snapshot();
+      expect(snapshot.auditEvidence).toBeDefined();
+      expect(snapshot.dataAccessEvents).toHaveLength(1);
+      expect(snapshot.domainEvents).toHaveLength(0);
+      expect(snapshot.outboxMessages).toHaveLength(0);
+    }),
+  );
+});

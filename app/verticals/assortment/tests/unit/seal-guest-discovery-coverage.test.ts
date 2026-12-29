@@ -503,9 +503,10 @@ it.effect('stages a page through the read, yet nothing is usable before SEAL', (
     yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(at)));
     const store = memoryStore();
     const connection = testSqlConnection(() => Effect.die('Unexpected policy SELECT'));
-    const database = yield* makeWithDefaults().pipe(
-      Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+    const pg = yield* Layer.build(
+      scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer)),
     );
+    const database = yield* Effect.provideContext(makeWithDefaults(), pg);
     const transaction: DecisionSetReadTransaction = {
       invoke: (routine) =>
         Schema.decodeUnknownEffect(Schema.Array(routine.resultSchema))([

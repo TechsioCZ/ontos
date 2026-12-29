@@ -37,20 +37,18 @@ import type { PortOverrides } from './cart-owner-fixtures.ts';
 
 export class AdminSql extends Context.Service<AdminSql, PgClient.PgClient>()('CartL1bTests/AdminSql') {}
 const envPath = new URL('../../../../.env', import.meta.url).pathname;
-const runtimeClientLive = Layer.unwrap(
+// Only the role-specific pools and platform services live for the suite. Each harness owns its Tenant and transactions.
+export const l1bTestLive = Layer.unwrap(
   loadDatabaseConnectionPair({ envPath }).pipe(
-    Effect.map((pair) => PgClient.layer({ maxConnections: 8, url: Redacted.make(pair.runtime.connectionString) })),
+    Effect.map(({ admin, runtime }) =>
+      Layer.mergeAll(
+        PgClient.layer({ maxConnections: 8, url: Redacted.make(runtime.connectionString) }),
+        Layer.effect(AdminSql, PgClient.makeClient({ url: Redacted.make(admin.connectionString) })),
+        NodeCrypto.layer,
+      ),
+    ),
   ),
-);
-const adminClientLive = Layer.effect(
-  AdminSql,
-  loadDatabaseConnectionPair({ envPath }).pipe(
-    Effect.flatMap((pair) => PgClient.makeClient({ url: Redacted.make(pair.admin.connectionString) })),
-  ),
-);
-export const l1bTestLive = Layer.mergeAll(runtimeClientLive, adminClientLive, NodeCrypto.layer).pipe(
-  Layer.provide(Reactivity.layer),
-);
+).pipe(Layer.provide(Reactivity.layer));
 
 export const principalA = '20000000-0000-4000-8000-0000000000a1';
 export const principalB = '20000000-0000-4000-8000-0000000000b2';

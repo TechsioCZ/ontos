@@ -2,7 +2,7 @@ import { AcceptCounterpartyAccessInvitationViewRequestSchema } from '@app/commer
 import { makeStorefrontProblem } from '@app/commerce-storefront-api-contracts';
 import type { StorefrontChangeChannelContext } from '@app/commerce-storefront-api-contracts/channel-request';
 import { INVITATION_ACCEPTANCE_GATEWAY_OPERATION } from '@app/shared-contracts';
-import { Effect, Layer, Logger, Redacted, Ref, Schema } from 'effect';
+import { Effect, Logger, Redacted, Ref, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 import { FetchHttpClient } from 'effect/http';
 
@@ -92,9 +92,10 @@ const accept = (owner: () => Response) =>
       Effect.match({ onFailure: (problem) => ({ problem }), onSuccess: (answer) => ({ answer }) }),
       Effect.provideContext(channelOutboundTransport),
       Effect.provideService(ChannelRequestState, state),
-      Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)),
-      Effect.provide(
-        Logger.layer([
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+      Effect.provideService(
+        Logger.CurrentLoggers,
+        new Set([
           Logger.make((options) => {
             logs.push(Logger.formatStructured.log(options));
           }),

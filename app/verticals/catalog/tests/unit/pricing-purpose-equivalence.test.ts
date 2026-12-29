@@ -299,520 +299,529 @@ describe('Catalog Pricing-purpose equivalence read', () => {
     ).toThrow();
   });
 
-  it.effect('confirms the exact same Current selection with finite owner currentness and completeness', () =>
-    Effect.gen(function* confirmsExactCurrentMeaning() {
-      const current = handoff();
-      const prepared = preparedInOrder(current, current);
-      const result = yield* resolveAlone(request(selection, [{ handoff: current, occurrenceId: 'line-1' }]), prepared);
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('confirms the exact same Current selection with finite owner currentness and completeness', () =>
+      Effect.gen(function* confirmsExactCurrentMeaning() {
+        const current = handoff();
+        const prepared = preparedInOrder(current, current);
+        const result = yield* resolveAlone(
+          request(selection, [{ handoff: current, occurrenceId: 'line-1' }]),
+          prepared,
+        );
 
-      expect(prepared.calls).toEqual([
-        { amount: '2', purpose: 'PRICING', selection },
-        { amount: '2', purpose: 'PRICING', selection },
-      ]);
-      expect(result).toMatchObject({
-        assessments: [
-          { handoff: current, role: 'ANCHOR' },
-          { handoff: current, occurrenceId: 'line-1', role: 'MEMBER' },
-        ],
-        currentness: {
-          effectiveAt,
-          observedAt: effectiveAt,
-          status: 'CURRENT',
-          validThrough,
-        },
-        currentnessEvidence: {
-          effectiveAt,
-          observedAt: effectiveAt,
-          revalidatedAt: effectiveAt,
-          validThrough,
-          verificationMode: 'OWNER_CURRENT_QUANTITY_REVALIDATED',
-        },
-        evidence: {
-          anchorSelection: selection,
-          effectiveAt,
-          members: [{ occurrenceId: 'line-1', selection }],
-          observedAt: effectiveAt,
-          ownerModuleId: 'commerce.catalog',
-          purpose: 'PRICING',
-          status: 'CONFIRMED',
-          validThrough,
-        },
-        outcome: 'CATALOG_EQUIVALENCE_CONFIRMED',
-        verificationReceipt: {
-          issuedAt: effectiveAt,
-          ownerModuleId: 'commerce.catalog',
-          predicate: {
-            anchor: {
-              quantityBasis: current.quantityBasis,
-              requestedQuantity: current.quantity.requested,
-              selection,
-            },
+        expect(prepared.calls).toEqual([
+          { amount: '2', purpose: 'PRICING', selection },
+          { amount: '2', purpose: 'PRICING', selection },
+        ]);
+        expect(result).toMatchObject({
+          assessments: [
+            { handoff: current, role: 'ANCHOR' },
+            { handoff: current, occurrenceId: 'line-1', role: 'MEMBER' },
+          ],
+          currentness: {
             effectiveAt,
-            members: [
-              {
-                occurrenceId: 'line-1',
+            observedAt: effectiveAt,
+            status: 'CURRENT',
+            validThrough,
+          },
+          currentnessEvidence: {
+            effectiveAt,
+            observedAt: effectiveAt,
+            revalidatedAt: effectiveAt,
+            validThrough,
+            verificationMode: 'OWNER_CURRENT_QUANTITY_REVALIDATED',
+          },
+          evidence: {
+            anchorSelection: selection,
+            effectiveAt,
+            members: [{ occurrenceId: 'line-1', selection }],
+            observedAt: effectiveAt,
+            ownerModuleId: 'commerce.catalog',
+            purpose: 'PRICING',
+            status: 'CONFIRMED',
+            validThrough,
+          },
+          outcome: 'CATALOG_EQUIVALENCE_CONFIRMED',
+          verificationReceipt: {
+            issuedAt: effectiveAt,
+            ownerModuleId: 'commerce.catalog',
+            predicate: {
+              anchor: {
                 quantityBasis: current.quantityBasis,
                 requestedQuantity: current.quantity.requested,
                 selection,
               },
-            ],
-            purpose: 'PRICING',
-          },
-        },
-      });
-      expect(result.outcome === 'CATALOG_EQUIVALENCE_CONFIRMED' && result.generation).toMatch(
-        /^commerce\.catalog\.pricing-purpose-equivalence-generation:/u,
-      );
-      expectSchemaValid(result);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('issues a replayable owner generation and changes it only when owner-native revisions change', () =>
-    Effect.gen(function* verifiesOwnerGeneration() {
-      const current = handoff();
-      const initial = yield* resolveAlone(
-        request(selection, [{ handoff: current, occurrenceId: 'line-1' }]),
-        preparedInOrder(current, current),
-      );
-      const revised = Schema.decodeUnknownSync(CatalogQuantityHandoffReadySchema)({
-        ...current,
-        completeness: { ...current.completeness, ownerRevision: 'commerce.catalog.quantity:revision-8' },
-        ownerRevision: 'commerce.catalog.quantity:revision-8',
-      });
-      const revalidated = yield* resolveAlone(
-        request(selection, [{ handoff: current, occurrenceId: 'line-1' }]),
-        preparedInOrder(revised, revised),
-      );
-
-      if (
-        initial.outcome !== 'CATALOG_EQUIVALENCE_CONFIRMED' ||
-        revalidated.outcome !== 'CATALOG_EQUIVALENCE_CONFIRMED'
-      ) {
-        throw new Error('Fixtures must produce confirmed Catalog equivalence');
-      }
-      expect(initial.verificationReceipt.generation).toBe(initial.generation);
-      expect(initial.verificationReceipt.ownerRevision).toBe(initial.evidence.ownerRevision);
-      expect(revalidated.generation).not.toBe(initial.generation);
-      expect(revalidated.verificationReceipt.predicate).toEqual(initial.verificationReceipt.predicate);
-      expect(
-        Schema.is(PricingPurposeEquivalenceAnswerSchema)({
-          ...initial,
-          verificationReceipt: {
-            ...initial.verificationReceipt,
-            predicate: {
-              ...initial.verificationReceipt.predicate,
-              members: initial.verificationReceipt.predicate.members.map((member) => ({
-                ...member,
-                quantityBasis: { ...member.quantityBasis, unitRuleRevision: 999 },
-              })),
+              effectiveAt,
+              members: [
+                {
+                  occurrenceId: 'line-1',
+                  quantityBasis: current.quantityBasis,
+                  requestedQuantity: current.quantity.requested,
+                  selection,
+                },
+              ],
+              purpose: 'PRICING',
             },
           },
-        }),
-      ).toBe(false);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect(
-    'does not infer equivalence for different exact selections from equal quantities or caller occurrence IDs',
-    () =>
-      Effect.gen(function* rejectsCallerInferences() {
-        const anchor = handoff({ equivalentSelectionKey: 'catalog-meaning:anchor' });
-        const member = handoff({ equivalentSelectionKey: 'catalog-meaning:member', selection: otherSelection });
-        const original = yield* resolveAlone(
-          request(selection, [{ handoff: member, occurrenceId: 'same-caller-key' }]),
-          preparedInOrder(anchor, member),
-        );
-        const renamed = yield* resolveAlone(
-          request(selection, [{ handoff: member, occurrenceId: 'different-caller-key' }]),
-          preparedInOrder(anchor, member),
-        );
-
-        expect(anchor.quantity.requested).toBe(member.quantity.requested);
-        expect(original).toMatchObject({
-          assessments: [
-            { handoff: { selection }, role: 'ANCHOR' },
-            { handoff: { selection: otherSelection }, occurrenceId: 'same-caller-key', role: 'MEMBER' },
-          ],
-          currentness: { status: 'CURRENT' },
-          outcome: 'CATALOG_EQUIVALENCE_NON_EQUIVALENT',
         });
-        expect(renamed).toMatchObject({
-          assessments: [{ role: 'ANCHOR' }, { occurrenceId: 'different-caller-key', role: 'MEMBER' }],
-          currentness: original.currentness,
-          outcome: 'CATALOG_EQUIVALENCE_NON_EQUIVALENT',
-        });
-        expectSchemaValid(original);
-        expectSchemaValid(renamed);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('reports stale supplied Unit and Package revisions against owner Current preparation', () =>
-    Effect.gen(function* rejectsStaleMaterialRevisions() {
-      const anchor = handoff();
-      const suppliedUnit = handoff({ selection: otherSelection, unitRuleRevision: 7 });
-      const currentUnit = handoff({
-        ownerRevision: 'commerce.catalog.quantity:revision-8',
-        selection: otherSelection,
-        unitRuleRevision: 8,
-      });
-      const staleUnit = yield* resolveAlone(
-        request(selection, [{ handoff: suppliedUnit, occurrenceId: 'unit-line' }]),
-        preparedInOrder(anchor, currentUnit),
-      );
-
-      expect(staleUnit).toMatchObject({ currentness: { status: 'STALE' }, outcome: 'CATALOG_EQUIVALENCE_STALE' });
-      expectSchemaValid(staleUnit);
-
-      const suppliedPackage = handoff({ packageMeaningRevision: 10, selection: packageSelection });
-      const currentPackage = handoff({
-        ownerRevision: 'commerce.catalog.quantity:revision-11',
-        packageMeaningRevision: 11,
-        selection: currentPackageSelection,
-      });
-      const stalePackage = yield* resolveAlone(
-        request(selection, [{ handoff: suppliedPackage, occurrenceId: 'package-line' }]),
-        preparedInOrder(anchor, currentPackage),
-      );
-
-      expect(stalePackage).toMatchObject({ currentness: { status: 'STALE' }, outcome: 'CATALOG_EQUIVALENCE_STALE' });
-      expectSchemaValid(stalePackage);
-
-      if (suppliedPackage.packageRevision === undefined) {
-        throw new Error('Package fixture must contain its exact owner revision');
-      }
-      const forgedPackageParentage = {
-        ...suppliedPackage,
-        packageRevision: {
-          ...suppliedPackage.packageRevision,
-          form: { productRef, variantRef },
-        },
-      };
-      const staleParentage = yield* resolveAlone(
-        request(selection, [{ handoff: forgedPackageParentage, occurrenceId: 'package-parent-line' }]),
-        preparedInOrder(anchor, suppliedPackage),
-      );
-
-      expect(staleParentage).toMatchObject({
-        currentness: { status: 'STALE' },
-        outcome: 'CATALOG_EQUIVALENCE_STALE',
-      });
-      expectSchemaValid(staleParentage);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('rejects caller-asserted equivalence and changed Configuration or Set revisions', () =>
-    Effect.gen(function* rejectsCallerAssertions() {
-      const anchor = handoff();
-
-      const assertedEquivalent = handoff({
-        equivalentSelectionKey: anchor.equivalentSelectionKey,
-        selection: otherSelection,
-      });
-      const ownerMeaning = handoff({
-        equivalentSelectionKey: 'commerce.catalog.pricing-purpose:owner-meaning',
-        ownerRevision: 'commerce.catalog.quantity:owner-meaning',
-        selection: otherSelection,
-      });
-      const forged = yield* resolveAlone(
-        request(selection, [{ handoff: assertedEquivalent, occurrenceId: 'forged-equivalence' }]),
-        preparedInOrder(anchor, ownerMeaning),
-      );
-      expect(forged).toMatchObject({
-        currentness: { status: 'STALE' },
-        outcome: 'CATALOG_EQUIVALENCE_STALE',
-      });
-      expectSchemaValid(forged);
-
-      const suppliedConfiguration = handoff({ selection: configuredSelection });
-      const currentConfiguration = handoff({
-        ownerRevision: 'commerce.catalog.quantity:configuration-11',
-        selection: currentConfiguredSelection,
-      });
-      const staleConfiguration = yield* resolveAlone(
-        request(selection, [{ handoff: suppliedConfiguration, occurrenceId: 'configuration-line' }]),
-        preparedInOrder(anchor, currentConfiguration),
-      );
-      expect(staleConfiguration).toMatchObject({
-        currentness: { status: 'STALE' },
-        outcome: 'CATALOG_EQUIVALENCE_STALE',
-      });
-      expectSchemaValid(staleConfiguration);
-
-      const suppliedSet = handoff({ selection: setSelection });
-      const currentSet = handoff({
-        ownerRevision: 'commerce.catalog.quantity:set-11',
-        selection: currentSetSelection,
-      });
-      const staleSet = yield* resolveAlone(
-        request(selection, [{ handoff: suppliedSet, occurrenceId: 'set-line' }]),
-        preparedInOrder(anchor, currentSet),
-      );
-      expect(staleSet).toMatchObject({
-        currentness: { status: 'STALE' },
-        outcome: 'CATALOG_EQUIVALENCE_STALE',
-      });
-      expectSchemaValid(staleSet);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('accepts a fresh Current attestation when material selection and quantity still agree', () =>
-    Effect.gen(function* acceptsFreshOwnerRevision() {
-      const current = handoff();
-      const supplied = Schema.decodeUnknownSync(CatalogQuantityHandoffReadySchema)({
-        ...current,
-        completeness: { ...current.completeness, ownerRevision: 'commerce.catalog.quantity:old' },
-        ownerRevision: 'commerce.catalog.quantity:old',
-      });
-      const result = yield* resolveAlone(
-        request(selection, [{ handoff: supplied, occurrenceId: 'line-1' }]),
-        preparedInOrder(current, current),
-      );
-
-      expect(result).toMatchObject({ currentness: { status: 'CURRENT' }, outcome: 'CATALOG_EQUIVALENCE_CONFIRMED' });
-      expectSchemaValid(result);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('reports a conflict when one repeated exact selection has contradictory Current meaning', () =>
-    Effect.gen(function* detectsOwnerConflict() {
-      const anchorMeaning = handoff({ equivalentSelectionKey: 'catalog-meaning:first' });
-      const contradictoryMeaning = handoff({ equivalentSelectionKey: 'catalog-meaning:second' });
-      const result = yield* resolveAlone(
-        request(selection, [{ handoff: anchorMeaning, occurrenceId: 'line-1' }]),
-        preparedInOrder(anchorMeaning, contradictoryMeaning),
-      );
-
-      expect(result).toMatchObject({
-        currentness: { status: 'CONFLICT' },
-        outcome: 'CATALOG_EQUIVALENCE_CONFLICT',
-      });
-      expectSchemaValid(result);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('returns retryable unavailable when the owner Current reader is unavailable', () =>
-    Effect.gen(function* reportsUnavailableReader() {
-      const current = handoff();
-      const result = yield* resolveAlone(request(selection, [{ handoff: current, occurrenceId: 'line-1' }]), {
-        prepare: () =>
-          Effect.fail(
-            new CatalogPersistenceUnavailable({
-              code: 'catalog_persistence_unavailable',
-              reason: 'Catalog storage is unavailable',
-            }),
-          ),
-      });
-
-      expect(result).toMatchObject({
-        currentness: { effectiveAt, status: 'UNAVAILABLE' },
-        outcome: 'CATALOG_EQUIVALENCE_UNAVAILABLE',
-        retryable: true,
-      });
-      expectSchemaValid(result);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('keeps the original package cutoff on both exact assessments and aggregate evidence', () =>
-    Effect.gen(function* preservesPackageLease() {
-      const cutoff = '2026-09-28T12:03:00.000Z';
-      const prior = handoff({ cutoff, selection: packageSelection });
-      const fresh = handoff({ selection: packageSelection });
-      const result = yield* resolveAlone(
-        request(packageSelection, [{ handoff: prior, occurrenceId: 'package' }]),
-        preparedInOrder(fresh, fresh),
-      );
-      const bounded = {
-        handoff: { completeness: { nextApplicabilityBoundary: cutoff }, evidence: { validUntil: cutoff } },
-      };
-      expect(result).toMatchObject({
-        assessments: [bounded, bounded],
-        currentness: { validThrough: cutoff },
-        currentnessEvidence: { validThrough: cutoff },
-        evidence: { validThrough: cutoff },
-        outcome: 'CATALOG_EQUIVALENCE_CONFIRMED',
-      });
-      expectSchemaValid(result);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('refuses missing, inconsistent, expired or shortened package leases despite unchanged revisions', () =>
-    Effect.gen(function* rejectsUnprovenPackageLease() {
-      const fresh = handoff({ selection: packageSelection });
-      const missing = handoff({ finiteValidity: false, selection: packageSelection });
-      const short = handoff({ cutoff: '2026-09-28T12:03:00.000Z', selection: packageSelection });
-      const later = '2026-09-28T12:03:00.000Z';
-      const reread = Schema.decodeUnknownSync(CatalogQuantityHandoffReadySchema)({
-        ...fresh,
-        completeness: { ...fresh.completeness, observedAt: later },
-        evidence: {
-          ...fresh.evidence,
-          assessedAt: later,
-          membership: { ...fresh.evidence.membership, observedAt: later },
-        },
-      });
-      const inconsistent = { ...fresh, completeness: short.completeness };
-      for (const [prior, current, outcome] of [
-        [missing, fresh, 'CATALOG_EQUIVALENCE_STALE'],
-        [handoff({ cutoff: validThrough, selection: packageSelection }), fresh, 'CATALOG_EQUIVALENCE_STALE'],
-        [inconsistent, fresh, 'CATALOG_EQUIVALENCE_STALE'],
-        [short, reread, 'CATALOG_EQUIVALENCE_STALE'],
-        [fresh, short, 'CATALOG_EQUIVALENCE_STALE'],
-        [fresh, missing, 'CATALOG_EQUIVALENCE_UNVERIFIABLE'],
-      ] as const) {
-        const result = yield* resolveAlone(
-          request(selection, [{ handoff: prior, occurrenceId: 'package' }]),
-          preparedInOrder(handoff(), current),
+        expect(result.outcome === 'CATALOG_EQUIVALENCE_CONFIRMED' && result.generation).toMatch(
+          /^commerce\.catalog\.pricing-purpose-equivalence-generation:/u,
         );
-        expect(result.outcome).toBe(outcome);
         expectSchemaValid(result);
-      }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+      }),
+    );
 
-  it.effect('bounds a Current selection with no scheduled end by a lease on a five-minute grid', () =>
-    Effect.gen(function* leasesBoundarylessSelections() {
-      const lease = '2026-09-28T12:10:00.000Z';
-      const boundaryless = handoff({ finiteValidity: false });
-      const result = yield* resolveAlone(
-        request(selection, [{ handoff: boundaryless, occurrenceId: 'line-1' }]),
-        preparedInOrder(boundaryless, boundaryless),
-      );
+    suite.effect('issues a replayable owner generation and changes it only when owner-native revisions change', () =>
+      Effect.gen(function* verifiesOwnerGeneration() {
+        const current = handoff();
+        const initial = yield* resolveAlone(
+          request(selection, [{ handoff: current, occurrenceId: 'line-1' }]),
+          preparedInOrder(current, current),
+        );
+        const revised = yield* Schema.decodeUnknownEffect(CatalogQuantityHandoffReadySchema)({
+          ...current,
+          completeness: { ...current.completeness, ownerRevision: 'commerce.catalog.quantity:revision-8' },
+          ownerRevision: 'commerce.catalog.quantity:revision-8',
+        });
+        const revalidated = yield* resolveAlone(
+          request(selection, [{ handoff: current, occurrenceId: 'line-1' }]),
+          preparedInOrder(revised, revised),
+        );
 
-      expect(result).toMatchObject({
-        currentness: { effectiveAt, observedAt: effectiveAt, status: 'CURRENT', validThrough: lease },
-        evidence: { status: 'CONFIRMED', validThrough: lease },
-      });
-      expectSchemaValid(result);
+        if (
+          initial.outcome !== 'CATALOG_EQUIVALENCE_CONFIRMED' ||
+          revalidated.outcome !== 'CATALOG_EQUIVALENCE_CONFIRMED'
+        ) {
+          throw new Error('Fixtures must produce confirmed Catalog equivalence');
+        }
+        expect(initial.verificationReceipt.generation).toBe(initial.generation);
+        expect(initial.verificationReceipt.ownerRevision).toBe(initial.evidence.ownerRevision);
+        expect(revalidated.generation).not.toBe(initial.generation);
+        expect(revalidated.verificationReceipt.predicate).toEqual(initial.verificationReceipt.predicate);
+        expect(
+          Schema.is(PricingPurposeEquivalenceAnswerSchema)({
+            ...initial,
+            verificationReceipt: {
+              ...initial.verificationReceipt,
+              predicate: {
+                ...initial.verificationReceipt.predicate,
+                members: initial.verificationReceipt.predicate.members.map((member) => ({
+                  ...member,
+                  quantityBasis: { ...member.quantityBasis, unitRuleRevision: 999 },
+                })),
+              },
+            },
+          }),
+        ).toBe(false);
+      }),
+    );
 
-      // A scheduled end later than the lease never extends it.
-      const finite = handoff();
-      const mixed = yield* resolveAlone(
-        request(selection, [{ handoff: boundaryless, occurrenceId: 'line-1' }]),
-        preparedInOrder(finite, boundaryless),
-      );
-      expect(mixed).toMatchObject({
-        currentness: { effectiveAt, observedAt: effectiveAt, status: 'CURRENT', validThrough: lease },
-      });
-      expectSchemaValid(mixed);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect(
+      'does not infer equivalence for different exact selections from equal quantities or caller occurrence IDs',
+      () =>
+        Effect.gen(function* rejectsCallerInferences() {
+          const anchor = handoff({ equivalentSelectionKey: 'catalog-meaning:anchor' });
+          const member = handoff({ equivalentSelectionKey: 'catalog-meaning:member', selection: otherSelection });
+          const original = yield* resolveAlone(
+            request(selection, [{ handoff: member, occurrenceId: 'same-caller-key' }]),
+            preparedInOrder(anchor, member),
+          );
+          const renamed = yield* resolveAlone(
+            request(selection, [{ handoff: member, occurrenceId: 'different-caller-key' }]),
+            preparedInOrder(anchor, member),
+          );
 
-  it.effect('still compares meanings of selections with no scheduled end and refuses them when not equivalent', () =>
-    Effect.gen(function* rejectsBoundarylessNonEquivalence() {
-      const anchor = handoff({ equivalentSelectionKey: 'catalog-meaning:anchor', finiteValidity: false });
-      const member = handoff({
-        equivalentSelectionKey: 'catalog-meaning:member',
-        finiteValidity: false,
-        selection: otherSelection,
-      });
-      const result = yield* resolveAlone(
-        request(selection, [{ handoff: member, occurrenceId: 'line-1' }]),
-        preparedInOrder(anchor, member),
-      );
+          expect(anchor.quantity.requested).toBe(member.quantity.requested);
+          expect(original).toMatchObject({
+            assessments: [
+              { handoff: { selection }, role: 'ANCHOR' },
+              { handoff: { selection: otherSelection }, occurrenceId: 'same-caller-key', role: 'MEMBER' },
+            ],
+            currentness: { status: 'CURRENT' },
+            outcome: 'CATALOG_EQUIVALENCE_NON_EQUIVALENT',
+          });
+          expect(renamed).toMatchObject({
+            assessments: [{ role: 'ANCHOR' }, { occurrenceId: 'different-caller-key', role: 'MEMBER' }],
+            currentness: original.currentness,
+            outcome: 'CATALOG_EQUIVALENCE_NON_EQUIVALENT',
+          });
+          expectSchemaValid(original);
+          expectSchemaValid(renamed);
+        }),
+    );
 
-      expect(result).toMatchObject({
-        currentness: { effectiveAt, observedAt: effectiveAt, status: 'CURRENT' },
-        outcome: 'CATALOG_EQUIVALENCE_NON_EQUIVALENT',
-      });
-      expectSchemaValid(result);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('reports stale supplied Unit and Package revisions against owner Current preparation', () =>
+      Effect.gen(function* rejectsStaleMaterialRevisions() {
+        const anchor = handoff();
+        const suppliedUnit = handoff({ selection: otherSelection, unitRuleRevision: 7 });
+        const currentUnit = handoff({
+          ownerRevision: 'commerce.catalog.quantity:revision-8',
+          selection: otherSelection,
+          unitRuleRevision: 8,
+        });
+        const staleUnit = yield* resolveAlone(
+          request(selection, [{ handoff: suppliedUnit, occurrenceId: 'unit-line' }]),
+          preparedInOrder(anchor, currentUnit),
+        );
 
-  it.effect('rejects internally inconsistent or non-Pricing owner handoffs without reissuing their evidence', () =>
-    Effect.gen(function* rejectsIncoherentOwnerEvidence() {
-      const current = handoff();
-      const nonPricing = Schema.decodeUnknownSync(CatalogQuantityHandoffReadySchema)({
-        ...current,
-        evidence: { ...current.evidence, purpose: 'CHECKOUT' },
-      });
-      const result = yield* resolveAlone(
-        request(selection, [{ handoff: current, occurrenceId: 'line-1' }]),
-        preparedInOrder(nonPricing, current),
-      );
+        expect(staleUnit).toMatchObject({ currentness: { status: 'STALE' }, outcome: 'CATALOG_EQUIVALENCE_STALE' });
+        expectSchemaValid(staleUnit);
 
-      expect(result).toMatchObject({
-        assessments: [],
-        currentness: { effectiveAt, status: 'UNVERIFIABLE' },
-        outcome: 'CATALOG_EQUIVALENCE_UNVERIFIABLE',
-      });
-      expect(result).not.toHaveProperty('evidenceRef');
-      expectSchemaValid(result);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        const suppliedPackage = handoff({ packageMeaningRevision: 10, selection: packageSelection });
+        const currentPackage = handoff({
+          ownerRevision: 'commerce.catalog.quantity:revision-11',
+          packageMeaningRevision: 11,
+          selection: currentPackageSelection,
+        });
+        const stalePackage = yield* resolveAlone(
+          request(selection, [{ handoff: suppliedPackage, occurrenceId: 'package-line' }]),
+          preparedInOrder(anchor, currentPackage),
+        );
 
-  it.effect('answers a mixed set as each question alone, and no refusal or failure touches another question', () =>
-    Effect.gen(function* answersMixedSet() {
-      const current = handoff();
-      const other = handoff({ equivalentSelectionKey: 'catalog-meaning:other', selection: otherSelection });
-      const revised = Schema.decodeUnknownSync(CatalogQuantityHandoffReadySchema)({
-        ...current,
-        hierarchyRevision: 'commerce.catalog.hierarchy:superseded',
-      });
-      const foreignTenant = '99999999-9999-4999-8999-999999999999';
-      const foreign = Schema.decodeUnknownSync(PricingPurposeEquivalenceQuestionSchema)(
-        JSON.parse(
-          JSON.stringify(request(selection, [{ handoff: current, occurrenceId: 'foreign' }])).replaceAll(
-            tenantId,
-            foreignTenant,
-          ),
-        ),
-      );
-      const unreadable = handoff({ selection: packageSelection });
-      const questions = [
-        request(selection, [{ handoff: current, occurrenceId: 'confirmed' }]),
-        request(selection, [
-          { handoff: current, occurrenceId: 'same' },
-          { handoff: other, occurrenceId: 'another-meaning' },
-        ]),
-        foreign,
-        request(selection, [{ handoff: revised, occurrenceId: 'superseded' }]),
-        request(packageSelection, [{ handoff: unreadable, occurrenceId: 'unreadable' }]),
-        request(otherSelection, [{ handoff: other, occurrenceId: 'confirmed-last' }]),
-      ];
-      const asked: CatalogQuantityHandoffRequest[][] = [];
-      const reader = oneByOne({
-        prepare: (input) => {
-          if (input.selection.packageOption !== undefined) {
-            return Effect.fail(
+        expect(stalePackage).toMatchObject({ currentness: { status: 'STALE' }, outcome: 'CATALOG_EQUIVALENCE_STALE' });
+        expectSchemaValid(stalePackage);
+
+        if (suppliedPackage.packageRevision === undefined) {
+          throw new Error('Package fixture must contain its exact owner revision');
+        }
+        const forgedPackageParentage = {
+          ...suppliedPackage,
+          packageRevision: {
+            ...suppliedPackage.packageRevision,
+            form: { productRef, variantRef },
+          },
+        };
+        const staleParentage = yield* resolveAlone(
+          request(selection, [{ handoff: forgedPackageParentage, occurrenceId: 'package-parent-line' }]),
+          preparedInOrder(anchor, suppliedPackage),
+        );
+
+        expect(staleParentage).toMatchObject({
+          currentness: { status: 'STALE' },
+          outcome: 'CATALOG_EQUIVALENCE_STALE',
+        });
+        expectSchemaValid(staleParentage);
+      }),
+    );
+
+    suite.effect('rejects caller-asserted equivalence and changed Configuration or Set revisions', () =>
+      Effect.gen(function* rejectsCallerAssertions() {
+        const anchor = handoff();
+
+        const assertedEquivalent = handoff({
+          equivalentSelectionKey: anchor.equivalentSelectionKey,
+          selection: otherSelection,
+        });
+        const ownerMeaning = handoff({
+          equivalentSelectionKey: 'commerce.catalog.pricing-purpose:owner-meaning',
+          ownerRevision: 'commerce.catalog.quantity:owner-meaning',
+          selection: otherSelection,
+        });
+        const forged = yield* resolveAlone(
+          request(selection, [{ handoff: assertedEquivalent, occurrenceId: 'forged-equivalence' }]),
+          preparedInOrder(anchor, ownerMeaning),
+        );
+        expect(forged).toMatchObject({
+          currentness: { status: 'STALE' },
+          outcome: 'CATALOG_EQUIVALENCE_STALE',
+        });
+        expectSchemaValid(forged);
+
+        const suppliedConfiguration = handoff({ selection: configuredSelection });
+        const currentConfiguration = handoff({
+          ownerRevision: 'commerce.catalog.quantity:configuration-11',
+          selection: currentConfiguredSelection,
+        });
+        const staleConfiguration = yield* resolveAlone(
+          request(selection, [{ handoff: suppliedConfiguration, occurrenceId: 'configuration-line' }]),
+          preparedInOrder(anchor, currentConfiguration),
+        );
+        expect(staleConfiguration).toMatchObject({
+          currentness: { status: 'STALE' },
+          outcome: 'CATALOG_EQUIVALENCE_STALE',
+        });
+        expectSchemaValid(staleConfiguration);
+
+        const suppliedSet = handoff({ selection: setSelection });
+        const currentSet = handoff({
+          ownerRevision: 'commerce.catalog.quantity:set-11',
+          selection: currentSetSelection,
+        });
+        const staleSet = yield* resolveAlone(
+          request(selection, [{ handoff: suppliedSet, occurrenceId: 'set-line' }]),
+          preparedInOrder(anchor, currentSet),
+        );
+        expect(staleSet).toMatchObject({
+          currentness: { status: 'STALE' },
+          outcome: 'CATALOG_EQUIVALENCE_STALE',
+        });
+        expectSchemaValid(staleSet);
+      }),
+    );
+
+    suite.effect('accepts a fresh Current attestation when material selection and quantity still agree', () =>
+      Effect.gen(function* acceptsFreshOwnerRevision() {
+        const current = handoff();
+        const supplied = yield* Schema.decodeUnknownEffect(CatalogQuantityHandoffReadySchema)({
+          ...current,
+          completeness: { ...current.completeness, ownerRevision: 'commerce.catalog.quantity:old' },
+          ownerRevision: 'commerce.catalog.quantity:old',
+        });
+        const result = yield* resolveAlone(
+          request(selection, [{ handoff: supplied, occurrenceId: 'line-1' }]),
+          preparedInOrder(current, current),
+        );
+
+        expect(result).toMatchObject({ currentness: { status: 'CURRENT' }, outcome: 'CATALOG_EQUIVALENCE_CONFIRMED' });
+        expectSchemaValid(result);
+      }),
+    );
+
+    suite.effect('reports a conflict when one repeated exact selection has contradictory Current meaning', () =>
+      Effect.gen(function* detectsOwnerConflict() {
+        const anchorMeaning = handoff({ equivalentSelectionKey: 'catalog-meaning:first' });
+        const contradictoryMeaning = handoff({ equivalentSelectionKey: 'catalog-meaning:second' });
+        const result = yield* resolveAlone(
+          request(selection, [{ handoff: anchorMeaning, occurrenceId: 'line-1' }]),
+          preparedInOrder(anchorMeaning, contradictoryMeaning),
+        );
+
+        expect(result).toMatchObject({
+          currentness: { status: 'CONFLICT' },
+          outcome: 'CATALOG_EQUIVALENCE_CONFLICT',
+        });
+        expectSchemaValid(result);
+      }),
+    );
+
+    suite.effect('returns retryable unavailable when the owner Current reader is unavailable', () =>
+      Effect.gen(function* reportsUnavailableReader() {
+        const current = handoff();
+        const result = yield* resolveAlone(request(selection, [{ handoff: current, occurrenceId: 'line-1' }]), {
+          prepare: () =>
+            Effect.fail(
               new CatalogPersistenceUnavailable({
                 code: 'catalog_persistence_unavailable',
                 reason: 'Catalog storage is unavailable',
               }),
-            );
-          }
-          return Effect.succeed(
-            input.selection.variantRef.resourceId === otherSelection.variantRef.resourceId ? other : current,
-          );
-        },
-      });
-      const { answers } = yield* readPricingPurposeEquivalence({ questions }, tenantId, {
-        prepareTogether: (inputs) => {
-          asked.push([...inputs]);
-          return reader.prepareTogether(inputs);
-        },
-      });
-      expect(answers.map(({ outcome }) => outcome)).toEqual([
-        'CATALOG_EQUIVALENCE_CONFIRMED',
-        'CATALOG_EQUIVALENCE_NON_EQUIVALENT',
-        'NOT_FOUND',
-        'CATALOG_EQUIVALENCE_STALE',
-        'CATALOG_EQUIVALENCE_UNAVAILABLE',
-        'CATALOG_EQUIVALENCE_CONFIRMED',
-      ]);
-      expect(Schema.is(PricingPurposeEquivalenceResponseSchema)({ answers })).toBe(true);
-      const alone = yield* Effect.forEach(
-        questions,
-        (question) => readPricingPurposeEquivalence({ questions: [question] }, tenantId, reader),
-        { concurrency: 1 },
-      );
-      expect(answers).toEqual(alone.flatMap((response) => response.answers));
+            ),
+        });
 
-      // Anchors, first members, then the only second member: no two handoffs of one question share a pass, nothing is
-      // read for another Tenant, and nothing more for a question Catalog already cannot answer.
-      expect(asked.map((inputs) => inputs.length)).toEqual([5, 4, 1]);
-      expect(asked.flat().some(({ selection: { productRef: product } }) => product.tenantId !== tenantId)).toBe(false);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        expect(result).toMatchObject({
+          currentness: { effectiveAt, status: 'UNAVAILABLE' },
+          outcome: 'CATALOG_EQUIVALENCE_UNAVAILABLE',
+          retryable: true,
+        });
+        expectSchemaValid(result);
+      }),
+    );
+
+    suite.effect('keeps the original package cutoff on both exact assessments and aggregate evidence', () =>
+      Effect.gen(function* preservesPackageLease() {
+        const cutoff = '2026-09-28T12:03:00.000Z';
+        const prior = handoff({ cutoff, selection: packageSelection });
+        const fresh = handoff({ selection: packageSelection });
+        const result = yield* resolveAlone(
+          request(packageSelection, [{ handoff: prior, occurrenceId: 'package' }]),
+          preparedInOrder(fresh, fresh),
+        );
+        const bounded = {
+          handoff: { completeness: { nextApplicabilityBoundary: cutoff }, evidence: { validUntil: cutoff } },
+        };
+        expect(result).toMatchObject({
+          assessments: [bounded, bounded],
+          currentness: { validThrough: cutoff },
+          currentnessEvidence: { validThrough: cutoff },
+          evidence: { validThrough: cutoff },
+          outcome: 'CATALOG_EQUIVALENCE_CONFIRMED',
+        });
+        expectSchemaValid(result);
+      }),
+    );
+
+    suite.effect('refuses missing, inconsistent, expired or shortened package leases despite unchanged revisions', () =>
+      Effect.gen(function* rejectsUnprovenPackageLease() {
+        const fresh = handoff({ selection: packageSelection });
+        const missing = handoff({ finiteValidity: false, selection: packageSelection });
+        const short = handoff({ cutoff: '2026-09-28T12:03:00.000Z', selection: packageSelection });
+        const later = '2026-09-28T12:03:00.000Z';
+        const reread = yield* Schema.decodeUnknownEffect(CatalogQuantityHandoffReadySchema)({
+          ...fresh,
+          completeness: { ...fresh.completeness, observedAt: later },
+          evidence: {
+            ...fresh.evidence,
+            assessedAt: later,
+            membership: { ...fresh.evidence.membership, observedAt: later },
+          },
+        });
+        const inconsistent = { ...fresh, completeness: short.completeness };
+        for (const [prior, current, outcome] of [
+          [missing, fresh, 'CATALOG_EQUIVALENCE_STALE'],
+          [handoff({ cutoff: validThrough, selection: packageSelection }), fresh, 'CATALOG_EQUIVALENCE_STALE'],
+          [inconsistent, fresh, 'CATALOG_EQUIVALENCE_STALE'],
+          [short, reread, 'CATALOG_EQUIVALENCE_STALE'],
+          [fresh, short, 'CATALOG_EQUIVALENCE_STALE'],
+          [fresh, missing, 'CATALOG_EQUIVALENCE_UNVERIFIABLE'],
+        ] as const) {
+          const result = yield* resolveAlone(
+            request(selection, [{ handoff: prior, occurrenceId: 'package' }]),
+            preparedInOrder(handoff(), current),
+          );
+          expect(result.outcome).toBe(outcome);
+          expectSchemaValid(result);
+        }
+      }),
+    );
+
+    suite.effect('bounds a Current selection with no scheduled end by a lease on a five-minute grid', () =>
+      Effect.gen(function* leasesBoundarylessSelections() {
+        const lease = '2026-09-28T12:10:00.000Z';
+        const boundaryless = handoff({ finiteValidity: false });
+        const result = yield* resolveAlone(
+          request(selection, [{ handoff: boundaryless, occurrenceId: 'line-1' }]),
+          preparedInOrder(boundaryless, boundaryless),
+        );
+
+        expect(result).toMatchObject({
+          currentness: { effectiveAt, observedAt: effectiveAt, status: 'CURRENT', validThrough: lease },
+          evidence: { status: 'CONFIRMED', validThrough: lease },
+        });
+        expectSchemaValid(result);
+
+        // A scheduled end later than the lease never extends it.
+        const finite = handoff();
+        const mixed = yield* resolveAlone(
+          request(selection, [{ handoff: boundaryless, occurrenceId: 'line-1' }]),
+          preparedInOrder(finite, boundaryless),
+        );
+        expect(mixed).toMatchObject({
+          currentness: { effectiveAt, observedAt: effectiveAt, status: 'CURRENT', validThrough: lease },
+        });
+        expectSchemaValid(mixed);
+      }),
+    );
+
+    suite.effect(
+      'still compares meanings of selections with no scheduled end and refuses them when not equivalent',
+      () =>
+        Effect.gen(function* rejectsBoundarylessNonEquivalence() {
+          const anchor = handoff({ equivalentSelectionKey: 'catalog-meaning:anchor', finiteValidity: false });
+          const member = handoff({
+            equivalentSelectionKey: 'catalog-meaning:member',
+            finiteValidity: false,
+            selection: otherSelection,
+          });
+          const result = yield* resolveAlone(
+            request(selection, [{ handoff: member, occurrenceId: 'line-1' }]),
+            preparedInOrder(anchor, member),
+          );
+
+          expect(result).toMatchObject({
+            currentness: { effectiveAt, observedAt: effectiveAt, status: 'CURRENT' },
+            outcome: 'CATALOG_EQUIVALENCE_NON_EQUIVALENT',
+          });
+          expectSchemaValid(result);
+        }),
+    );
+
+    suite.effect('rejects internally inconsistent or non-Pricing owner handoffs without reissuing their evidence', () =>
+      Effect.gen(function* rejectsIncoherentOwnerEvidence() {
+        const current = handoff();
+        const nonPricing = yield* Schema.decodeUnknownEffect(CatalogQuantityHandoffReadySchema)({
+          ...current,
+          evidence: { ...current.evidence, purpose: 'CHECKOUT' },
+        });
+        const result = yield* resolveAlone(
+          request(selection, [{ handoff: current, occurrenceId: 'line-1' }]),
+          preparedInOrder(nonPricing, current),
+        );
+
+        expect(result).toMatchObject({
+          assessments: [],
+          currentness: { effectiveAt, status: 'UNVERIFIABLE' },
+          outcome: 'CATALOG_EQUIVALENCE_UNVERIFIABLE',
+        });
+        expect(result).not.toHaveProperty('evidenceRef');
+        expectSchemaValid(result);
+      }),
+    );
+
+    suite.effect('answers a mixed set as each question alone, and no refusal or failure touches another question', () =>
+      Effect.gen(function* answersMixedSet() {
+        const current = handoff();
+        const other = handoff({ equivalentSelectionKey: 'catalog-meaning:other', selection: otherSelection });
+        const revised = yield* Schema.decodeUnknownEffect(CatalogQuantityHandoffReadySchema)({
+          ...current,
+          hierarchyRevision: 'commerce.catalog.hierarchy:superseded',
+        });
+        const foreignTenant = '99999999-9999-4999-8999-999999999999';
+        const foreign = yield* Schema.decodeUnknownEffect(PricingPurposeEquivalenceQuestionSchema)(
+          JSON.parse(
+            JSON.stringify(request(selection, [{ handoff: current, occurrenceId: 'foreign' }])).replaceAll(
+              tenantId,
+              foreignTenant,
+            ),
+          ),
+        );
+        const unreadable = handoff({ selection: packageSelection });
+        const questions = [
+          request(selection, [{ handoff: current, occurrenceId: 'confirmed' }]),
+          request(selection, [
+            { handoff: current, occurrenceId: 'same' },
+            { handoff: other, occurrenceId: 'another-meaning' },
+          ]),
+          foreign,
+          request(selection, [{ handoff: revised, occurrenceId: 'superseded' }]),
+          request(packageSelection, [{ handoff: unreadable, occurrenceId: 'unreadable' }]),
+          request(otherSelection, [{ handoff: other, occurrenceId: 'confirmed-last' }]),
+        ];
+        const asked: CatalogQuantityHandoffRequest[][] = [];
+        const reader = oneByOne({
+          prepare: (input) => {
+            if (input.selection.packageOption !== undefined) {
+              return Effect.fail(
+                new CatalogPersistenceUnavailable({
+                  code: 'catalog_persistence_unavailable',
+                  reason: 'Catalog storage is unavailable',
+                }),
+              );
+            }
+            return Effect.succeed(
+              input.selection.variantRef.resourceId === otherSelection.variantRef.resourceId ? other : current,
+            );
+          },
+        });
+        const { answers } = yield* readPricingPurposeEquivalence({ questions }, tenantId, {
+          prepareTogether: (inputs) => {
+            asked.push([...inputs]);
+            return reader.prepareTogether(inputs);
+          },
+        });
+        expect(answers.map(({ outcome }) => outcome)).toEqual([
+          'CATALOG_EQUIVALENCE_CONFIRMED',
+          'CATALOG_EQUIVALENCE_NON_EQUIVALENT',
+          'NOT_FOUND',
+          'CATALOG_EQUIVALENCE_STALE',
+          'CATALOG_EQUIVALENCE_UNAVAILABLE',
+          'CATALOG_EQUIVALENCE_CONFIRMED',
+        ]);
+        expect(Schema.is(PricingPurposeEquivalenceResponseSchema)({ answers })).toBe(true);
+        const alone = yield* Effect.forEach(
+          questions,
+          (question) => readPricingPurposeEquivalence({ questions: [question] }, tenantId, reader),
+          { concurrency: 1 },
+        );
+        expect(answers).toEqual(alone.flatMap((response) => response.answers));
+
+        // Anchors, first members, then the only second member: no two handoffs of one question share a pass, nothing is
+        // read for another Tenant, and nothing more for a question Catalog already cannot answer.
+        expect(asked.map((inputs) => inputs.length)).toEqual([5, 4, 1]);
+        expect(asked.flat().some(({ selection: { productRef: product } }) => product.tenantId !== tenantId)).toBe(
+          false,
+        );
+      }),
+    );
+  });
 
   it('takes from one to sixteen questions with at most five hundred members in all', () => {
     const current = handoff();

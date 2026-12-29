@@ -58,7 +58,7 @@ const runnerKey = (deliveryId: string, tenantSequenceNo = 1n) =>
 
 const complete = () => Effect.succeed({ pending: false });
 type StepInput = Parameters<RunnerSteps<never>['plan']>[0];
-type StepFailure = Effect.Error<ReturnType<StepInput['withLease']>>;
+type StepFailure = Effect.Error<ReturnType<StepInput['completeRebuild']>>;
 const defaultSteps: RunnerSteps<StepFailure> = {
   buildRequestedLanes: complete,
   catchUp: complete,
@@ -747,9 +747,9 @@ it.effect('validates decoded callables lazily and keeps enrollments on malformed
     const badSuccess = rs.fn(({ completeEnrollment }: StepInput) =>
       completeEnrollment([first], apply).pipe(Effect.as({})),
     );
-    const decode = Schema.decodeUnknownSync(RunnerStepsSchema<StepFailure, StepDependency>());
-    const invalidReturn = decode({ ...defaultSteps, plan: badReturn });
-    const invalidSuccess = decode({ ...defaultSteps, plan: badSuccess });
+    const decode = Schema.decodeUnknownEffect(RunnerStepsSchema<StepFailure, StepDependency>());
+    const invalidReturn = yield* decode({ ...defaultSteps, plan: badReturn });
+    const invalidSuccess = yield* decode({ ...defaultSteps, plan: badSuccess });
     expect(badReturn).not.toHaveBeenCalled();
     expect(badSuccess).not.toHaveBeenCalled();
     expect(
@@ -770,7 +770,7 @@ it.effect('validates decoded callables lazily and keeps enrollments on malformed
     expect([...pending.keys()]).toEqual([first]);
     expect(apply).not.toHaveBeenCalled();
     const check = rs.fn();
-    const valid = decode({
+    const valid = yield* decode({
       ...defaultSteps,
       plan: (input: StepInput) =>
         Effect.service(StepDependency)

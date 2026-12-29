@@ -244,16 +244,16 @@ const scenario = () => {
     },
     observe: () => Effect.sync(() => current),
     resolveCommand: (authority) =>
-      Effect.sync(() => {
+      Effect.gen(function* resolveCommand() {
         commandAuthorities.push(authority);
         commandReads += 1;
         if (replaceOriginatorDuringCommandRead) {
           current = {
             ...current,
-            attempt: Schema.decodeSync(EnrollmentAttemptSnapshotSchema)({
-              ...Schema.encodeSync(EnrollmentAttemptSnapshotSchema)(current.attempt),
+            attempt: yield* Schema.decodeEffect(EnrollmentAttemptSnapshotSchema)({
+              ...(yield* Schema.encodeEffect(EnrollmentAttemptSnapshotSchema)(current.attempt).pipe(Effect.orDie)),
               originatorActionInvocationId: id(99),
-            }),
+            }).pipe(Effect.orDie),
           };
         }
         if (nativeState === 'NOT_STARTED') {
@@ -318,7 +318,6 @@ const scenario = () => {
 const checked = (test: ReturnType<typeof scenario>, target: RecoveryRequest = request) =>
   recoverAdmittedRetailProfile({ mode: 'check', request: target, sourceRevision }).pipe(
     Effect.provideService(AdmittedRetailProfileRecoveryRuntime, test.runtime),
-    Effect.provide(NodeCrypto.layer),
   );
 const reconciled = (
   test: ReturnType<typeof scenario>,
@@ -330,286 +329,8 @@ const reconciled = (
     approvalSha256 === undefined
       ? { mode: 'reconcile', request: target, sourceRevision: source }
       : { approvalSha256, mode: 'reconcile', request: target, sourceRevision: source },
-  ).pipe(Effect.provideService(AdmittedRetailProfileRecoveryRuntime, test.runtime), Effect.provide(NodeCrypto.layer));
+  ).pipe(Effect.provideService(AdmittedRetailProfileRecoveryRuntime, test.runtime));
 
-it.effect('check performs zero native writes or gateway calls and returns a stable source-bound approval', () =>
-  Effect.gen(function* readOnlyCheck() {
-    const test = scenario();
-    const first = yield* checked(test);
-    expect(yield* checked(test)).toEqual(first);
-    expect(first.status).toBe('checked');
-    expect(first.approvalSha256).toMatch(/^[a-f0-9]{64}$/u);
-    expect(first.approvalSha256).toBe('c680ef7497d8c78df333febc560e965e8f39dbef9071b9653799351d9d63331d');
-    expect(test.counts()).toEqual({ claims: 0, commandReads: 0, dispatches: 0, ownerReads: 0, settlements: 0 });
-    const serialized = Schema.encodeSync(Schema.fromJsonString(RecoveryRequestSchema))(request);
-    expect(serialized).not.toContain('password');
-  }),
-);
-
-it.effect(
-  'RETRYABLE retries the exact original key and payload, settles only this operation and reads native accounting',
-  () =>
-    Effect.gen(function* retryExactOriginalCommand() {
-      const test = scenario();
-      const check = yield* checked(test);
-      const result = yield* reconciled(test, check.approvalSha256);
-      expect(result.status).toBe('reconciled');
-      expect(test.payloads).toEqual([
-        {
-          key: request.ownerInvocationId,
-          payload: {
-            effectiveAt: at,
-            subject: { kind: 'RETAIL', partyRef, sellingLegalEntityRef },
-            trigger: 'AUTHORIZED_ONBOARDING',
-          },
-        },
-      ]);
-      expect(test.counts().claims).toBe(1);
-      expect(test.counts().dispatches).toBe(1);
-      expect(test.counts().settlements).toBe(1);
-      const originator = {
-        actionInvocationId: test.current().attempt.originatorActionInvocationId,
-        compositionRevision: request.compositionRevision,
-        tenantId: request.tenantId,
-      };
-      expect(test.ownerInputs).toHaveLength(1);
-      const [ownerInput] = test.ownerInputs;
-      assert(ownerInput !== undefined);
-      expect(ownerInput.originator).toEqual(originator);
-      expect(Object.isFrozen(ownerInput.originator)).toBe(true);
-      expect(test.commandAuthorities.length).toBeGreaterThan(0);
-      expect(test.commandAuthorities.every((authority) => authority.originator === ownerInput.originator)).toBe(true);
-      expect(originator.actionInvocationId).not.toBe(request.ownerInvocationId);
-      expect(originator.actionInvocationId).not.toBe(request.receiptId);
-      expect(test.current().attempt.state).toBe('IN_PROGRESS');
-      expect(test.current().operation.status).toBe('SUCCEEDED');
-      expect(test.current().core.durablePresent).toBe(false);
-    }),
-);
-
-it.effect('COMMITTED reads the actual scoped profile without redispatch', () =>
-  Effect.gen(function* readCommittedOwnerResult() {
-    const test = scenario();
-    test.native('COMMITTED');
-    test.change({
-      ...test.current(),
-      core: { ...test.current().core, receiptCompleted: true, receiptStatus: 'succeeded' },
-      profile: Option.some(profile),
-    });
-    yield* reconciled(test, (yield* checked(test)).approvalSha256);
-    expect(test.counts().dispatches).toBe(0);
-    expect(test.counts().ownerReads).toBe(1);
-    expect(test.counts().settlements).toBe(1);
-  }),
-);
-
-it.effect('refuses a missing stored originator before approval, fencing, or credential acquisition', () =>
-  Effect.gen(function* missingOriginalInvocation() {
-    const test = scenario();
-    const { originatorActionInvocationId, ...attempt } = test.current().attempt;
-    expect(originatorActionInvocationId).toBe(id(12));
-    test.change({ ...test.current(), attempt });
-    expect((yield* checked(test).pipe(Effect.flip)).reason).toBe('scope-mismatch');
-    expect(test.ownerInputs).toHaveLength(0);
-    expect(test.commandAuthorities).toHaveLength(0);
-    expect(test.counts()).toEqual({ claims: 0, commandReads: 0, dispatches: 0, ownerReads: 0, settlements: 0 });
-  }),
-);
-
-it.effect('binds approval and every original retry to the same recorded originator', () =>
-  Effect.gen(function* immutableOriginalInvocation() {
-    for (const phase of ['approval', 'command-read'] as const) {
-      const test = scenario();
-      const approved = yield* checked(test);
-      if (phase === 'approval') {
-        test.change({
-          ...test.current(),
-          attempt: Schema.decodeSync(EnrollmentAttemptSnapshotSchema)({
-            ...Schema.encodeSync(EnrollmentAttemptSnapshotSchema)(test.current().attempt),
-            originatorActionInvocationId: id(99),
-          }),
-        });
-      } else {
-        test.replaceOriginatorDuringCommandRead();
-      }
-      const rejected = yield* reconciled(test, approved.approvalSha256).pipe(Effect.flip);
-      expect(rejected.reason).toBe(phase === 'approval' ? APPROVAL_MISMATCH : 'journal-unsettled');
-      expect(test.counts().dispatches).toBe(0);
-      expect(test.counts().settlements).toBe(0);
-      expect(test.counts().claims).toBe(phase === 'approval' ? 0 : 1);
-    }
-  }),
-);
-
-it.effect('rejects absent, changed and source-revision-stale approval before native fencing', () =>
-  Effect.gen(function* rejectUnapprovedMutation() {
-    const test = scenario();
-    const check = yield* checked(test);
-    expect((yield* Effect.flip(reconciled(test))).reason).toBe('approval-required');
-    expect((yield* Effect.flip(reconciled(test, 'f'.repeat(64)))).reason).toBe(APPROVAL_MISMATCH);
-    expect((yield* Effect.flip(reconciled(test, check.approvalSha256, request, 'f'.repeat(40)))).reason).toBe(
-      APPROVAL_MISMATCH,
-    );
-    test.change({ ...test.current(), core: { ...test.current().core, receiptRequestHash: 'f'.repeat(64) } });
-    expect((yield* Effect.flip(reconciled(test, check.approvalSha256))).reason).toBe(APPROVAL_MISMATCH);
-    expect(test.counts().claims).toBe(0);
-  }),
-);
-
-it.effect(
-  'rejects stale revisions, wrong actor/op/digest/receipt/service identity, scope, live leases and authority',
-  () =>
-    Effect.gen(function* rejectMismatchedEvidence() {
-      const baseline = observation();
-      const cases: readonly RecoveryObservation[] = [
-        { ...baseline, attempt: { ...baseline.attempt, revision: 10 } },
-        { ...baseline, operation: { ...baseline.operation, revision: 2 } },
-        {
-          ...baseline,
-          operation: {
-            ...baseline.operation,
-            portalEnrollmentOwnerOperationId: Schema.decodeSync(RecoveryRequestSchema)({
-              ...request,
-              operationId: id(99),
-            }).operationId,
-          },
-        },
-        { ...baseline, operation: { ...baseline.operation, actorPrincipalId: request.servicePrincipalId } },
-        { ...baseline, operation: { ...baseline.operation, requestDigest: 'f'.repeat(64) } },
-        { ...baseline, core: { ...baseline.core, receiptId: request.ownerInvocationId } },
-        { ...baseline, core: { ...baseline.core, receiptPrincipalId: request.actorPrincipalId } },
-        {
-          ...baseline,
-          core: {
-            ...baseline.core,
-            receiptTenantId: Schema.decodeSync(RecoveryRequestSchema)({ ...request, tenantId: id(98) }).tenantId,
-          },
-        },
-        {
-          ...baseline,
-          core: {
-            ...baseline.core,
-            receiptLegalEntityId: Schema.decodeSync(RecoveryCoreEvidenceSchema)({
-              ...baseline.core,
-              receiptLegalEntityId: id(99),
-            }).receiptLegalEntityId,
-          },
-        },
-        { ...baseline, core: { ...baseline.core, authorityFresh: false } },
-        { ...baseline, core: { ...baseline.core, authorityActive: false } },
-        { ...baseline, core: { ...baseline.core, authorityRevision: 'f'.repeat(64) } },
-        { ...baseline, core: { ...baseline.core, admissionClosed: false } },
-        { ...baseline, attempt: { ...baseline.attempt, state: 'COMPLETE' } },
-        {
-          ...baseline,
-          operation: Schema.decodeSync(EnrollmentOwnerOperationSnapshotSchema)({
-            ...Schema.encodeSync(EnrollmentOwnerOperationSnapshotSchema)(baseline.operation),
-            lease: { ...expired, leaseExpiresAt: '2099-01-01T00:00:00.000Z' },
-          }),
-        },
-        { ...baseline, core: { ...baseline.core, receiptStatus: 'running' } },
-        { ...baseline, core: { ...baseline.core, receiptStatus: 'indeterminate' } },
-      ];
-      for (const candidate of cases) {
-        const test = scenario();
-        test.change(candidate);
-        expect(yield* Effect.flip(checked(test))).toBeInstanceOf(AdmittedRetailProfileRecoveryError);
-        expect(test.counts().claims).toBe(0);
-        expect(test.counts().dispatches).toBe(0);
-        expect(test.counts().commandReads).toBe(0);
-      }
-    }),
-);
-
-it.effect('native NOT_STARTED, RUNNING and different receipt never authorize a retry or settlement', () =>
-  Effect.gen(function* stopUnprovenNativeIdentity() {
-    for (const state of ['NOT_STARTED', 'RUNNING', 'RETRYABLE'] as const) {
-      const test = scenario();
-      test.native(state);
-      if (state === 'RETRYABLE') {
-        test.receipt(request.ownerInvocationId);
-      }
-      expect(yield* Effect.flip(reconciled(test, (yield* checked(test)).approvalSha256))).toBeInstanceOf(
-        AdmittedRetailProfileRecoveryError,
-      );
-      expect(test.counts().dispatches).toBe(0);
-      expect(test.counts().settlements).toBe(0);
-      expect(test.current().core.durablePresent).toBe(true);
-    }
-  }),
-);
-
-it.effect(
-  'journal failure and lost response retain the blocker, then COMMITTED readback settles without a second execution',
-  () =>
-    Effect.gen(function* retainUnknownOutcome() {
-      for (const fail of ['journal', 'response'] as const) {
-        const test = scenario();
-        if (fail === 'journal') {
-          test.failJournal();
-        } else {
-          test.loseResponse();
-        }
-        yield* Effect.flip(reconciled(test, (yield* checked(test)).approvalSha256));
-        expect(test.current().core.durablePresent).toBe(true);
-        expect(test.current().operation.status).toBe('INDETERMINATE');
-        expect(test.counts().dispatches).toBe(1);
-        const restarted = scenario();
-        restarted.change(test.current());
-        restarted.native('COMMITTED');
-        const refreshed = {
-          ...request,
-          expectedAttemptRevision: test.current().attempt.revision,
-          expectedOperationRevision: test.current().operation.revision,
-        };
-        yield* reconciled(restarted, (yield* checked(restarted, refreshed)).approvalSha256, refreshed);
-        expect(restarted.counts().dispatches).toBe(0);
-        expect(restarted.counts().settlements).toBe(1);
-      }
-    }),
-);
-
-it.effect('timeouts are typed failures, never success', () =>
-  Effect.gen(function* deadline() {
-    for (const mode of ['check', 'reconcile'] as const) {
-      const fiber = yield* withRetailProfileRecoveryDeadline(Effect.never, mode).pipe(Effect.flip, Effect.forkChild);
-      yield* TestClock.adjust(mode === 'check' ? '30 seconds' : '60 seconds');
-      expect((yield* Fiber.join(fiber)).reason).toBe('timeout');
-    }
-  }),
-);
-
-it.effect('command defaults to check, rejects non-stage and never reads dotenv for configuration', () =>
-  Effect.gen(function* configBoundary() {
-    const test = scenario();
-    const environment = {
-      ONTOS_STAGE_PROFILE_RECOVERY_REQUEST_JSON: Schema.encodeSync(Schema.fromJsonString(RecoveryRequestSchema))(
-        request,
-      ),
-      ONTOS_STAGE_PROFILE_RECOVERY_SOURCE_REVISION: sourceRevision,
-      ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
-    };
-    expect(
-      (yield* runRetailProfileRecoveryCommand.pipe(
-        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
-        Effect.provideService(AdmittedRetailProfileRecoveryRuntime, test.runtime),
-      )).status,
-    ).toBe('checked');
-    expect(
-      yield* Effect.flip(
-        runRetailProfileRecoveryCommand.pipe(
-          Effect.provideService(
-            ConfigProvider.ConfigProvider,
-            ConfigProvider.fromUnknown({ ...environment, ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production' }),
-          ),
-          Effect.provideService(AdmittedRetailProfileRecoveryRuntime, test.runtime),
-        ),
-      ),
-    ).toBeInstanceOf(AdmittedRetailProfileRecoveryError);
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
-
-/** SQL rows for the real native routine decoder in the atomic transaction regression below. */
 const attemptRow = (current: RecoveryObservation, outcome: string) => ({
   attempt_outcome: outcome,
   authentication_namespace_id: null,
@@ -656,6 +377,7 @@ const attemptRow = (current: RecoveryObservation, outcome: string) => ({
   transition_key: null,
   updated_at: at,
 });
+
 const operationRow = (current: RecoveryObservation) => ({
   actor_principal_id: request.actorPrincipalId,
   completed_at: null,
@@ -683,90 +405,374 @@ const operationRow = (current: RecoveryObservation) => ({
   updated_at: at,
 });
 
-it.effect(
-  'production atomic claim refuses the transition if the original identity or revision changes during native claim',
-  () =>
-    Effect.gen(function* atomicFenceRollback() {
-      for (const defect of ['originator', 'revision', OTHER_OPERATION, 'none'] as const) {
-        const initial = observation();
-        let current = initial;
-        const database = yield* makeTestDatabase((statement) => {
-          if (statement.includes('as approved')) {
-            return Effect.succeed([{ approved: true }]);
-          }
-          if (statement.includes('read_portal_enrollment_owner_operation')) {
-            return Effect.succeed([operationRow(current)]);
-          }
-          if (statement.includes('read_portal_enrollment_originator')) {
-            return Effect.succeed([{ originator_action_invocation_id: current.attempt.originatorActionInvocationId }]);
-          }
-          if (statement.includes('read_portal_enrollment_attempt')) {
-            return Effect.succeed([attemptRow(current, 'READ')]);
-          }
-          if (statement.includes('claim_portal_enrollment_transition')) {
-            const claimed: typeof current.attempt = {
-              ...current.attempt,
-              revision: current.attempt.revision + (defect === 'revision' ? 2 : 1),
-              state: RECONCILIATION_REQUIRED,
-            };
-            current = {
-              ...current,
-              attempt:
-                defect === 'originator'
-                  ? { ...claimed, originatorActionInvocationId: request.ownerInvocationId }
-                  : claimed,
-              operation: {
-                ...current.operation,
-                revision: current.operation.revision + (defect === OTHER_OPERATION ? 0 : 1),
-                status: defect === OTHER_OPERATION ? 'IN_PROGRESS' : 'INDETERMINATE',
-              },
-            };
-            return Effect.succeed([attemptRow(current, 'INDETERMINATE')]);
-          }
-          return Effect.succeed([]);
-        });
-        const input = Schema.decodeSync(ClaimEnrollmentTransitionInputSchema)({
-          actorPrincipalId: request.actorPrincipalId,
-          expectedRevision: request.expectedAttemptRevision,
-          leaseDurationMs: 30_000,
-          ownerInvocationId: request.ownerInvocationId,
-          ownerModuleKey: initial.operation.ownerModuleKey,
-          portalEnrollmentAttemptId: request.attemptId,
-          requestDigest: digest,
-          required: true,
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('check performs zero native writes or gateway calls and returns a stable source-bound approval', () =>
+    Effect.gen(function* readOnlyCheck() {
+      const test = scenario();
+      const first = yield* checked(test);
+      expect(yield* checked(test)).toEqual(first);
+      expect(first.status).toBe('checked');
+      expect(first.approvalSha256).toMatch(/^[a-f0-9]{64}$/u);
+      expect(first.approvalSha256).toBe('c680ef7497d8c78df333febc560e965e8f39dbef9071b9653799351d9d63331d');
+      expect(test.counts()).toEqual({ claims: 0, commandReads: 0, dispatches: 0, ownerReads: 0, settlements: 0 });
+      const serialized = yield* Schema.encodeEffect(Schema.fromJsonString(RecoveryRequestSchema))(request);
+      expect(serialized).not.toContain('password');
+    }),
+  );
+
+  suite.effect(
+    'RETRYABLE retries the exact original key and payload, settles only this operation and reads native accounting',
+    () =>
+      Effect.gen(function* retryExactOriginalCommand() {
+        const test = scenario();
+        const check = yield* checked(test);
+        const result = yield* reconciled(test, check.approvalSha256);
+        expect(result.status).toBe('reconciled');
+        expect(test.payloads).toEqual([
+          {
+            key: request.ownerInvocationId,
+            payload: {
+              effectiveAt: at,
+              subject: { kind: 'RETAIL', partyRef, sellingLegalEntityRef },
+              trigger: 'AUTHORIZED_ONBOARDING',
+            },
+          },
+        ]);
+        expect(test.counts().claims).toBe(1);
+        expect(test.counts().dispatches).toBe(1);
+        expect(test.counts().settlements).toBe(1);
+        const originator = {
+          actionInvocationId: test.current().attempt.originatorActionInvocationId,
+          compositionRevision: request.compositionRevision,
           tenantId: request.tenantId,
-          transitionKey: initial.operation.transitionKey,
-          workerId: 'bounded-profile-recovery',
-        });
-        const result = yield* Effect.exit(
-          database.transaction((transaction) => claimRetailProfileWithAtomicApproval(transaction, initial, input)),
-        );
-        expect(current.attempt.state).toBe(RECONCILIATION_REQUIRED);
-        expect(current.attempt.revision).toBe(initial.attempt.revision + (defect === 'revision' ? 2 : 1));
-        expect(Exit.isSuccess(result)).toBe(defect === 'none');
+        };
+        expect(test.ownerInputs).toHaveLength(1);
+        const [ownerInput] = test.ownerInputs;
+        assert(ownerInput !== undefined);
+        expect(ownerInput.originator).toEqual(originator);
+        expect(Object.isFrozen(ownerInput.originator)).toBe(true);
+        expect(test.commandAuthorities.length).toBeGreaterThan(0);
+        expect(test.commandAuthorities.every((authority) => authority.originator === ownerInput.originator)).toBe(true);
+        expect(originator.actionInvocationId).not.toBe(request.ownerInvocationId);
+        expect(originator.actionInvocationId).not.toBe(request.receiptId);
+        expect(test.current().attempt.state).toBe('IN_PROGRESS');
+        expect(test.current().operation.status).toBe('SUCCEEDED');
+        expect(test.current().core.durablePresent).toBe(false);
+      }),
+  );
+
+  suite.effect('COMMITTED reads the actual scoped profile without redispatch', () =>
+    Effect.gen(function* readCommittedOwnerResult() {
+      const test = scenario();
+      test.native('COMMITTED');
+      test.change({
+        ...test.current(),
+        core: { ...test.current().core, receiptCompleted: true, receiptStatus: 'succeeded' },
+        profile: Option.some(profile),
+      });
+      yield* reconciled(test, (yield* checked(test)).approvalSha256);
+      expect(test.counts().dispatches).toBe(0);
+      expect(test.counts().ownerReads).toBe(1);
+      expect(test.counts().settlements).toBe(1);
+    }),
+  );
+
+  suite.effect('refuses a missing stored originator before approval, fencing, or credential acquisition', () =>
+    Effect.gen(function* missingOriginalInvocation() {
+      const test = scenario();
+      const { originatorActionInvocationId, ...attempt } = test.current().attempt;
+      expect(originatorActionInvocationId).toBe(id(12));
+      test.change({ ...test.current(), attempt });
+      expect((yield* checked(test).pipe(Effect.flip)).reason).toBe('scope-mismatch');
+      expect(test.ownerInputs).toHaveLength(0);
+      expect(test.commandAuthorities).toHaveLength(0);
+      expect(test.counts()).toEqual({ claims: 0, commandReads: 0, dispatches: 0, ownerReads: 0, settlements: 0 });
+    }),
+  );
+
+  suite.effect('binds approval and every original retry to the same recorded originator', () =>
+    Effect.gen(function* immutableOriginalInvocation() {
+      for (const phase of ['approval', 'command-read'] as const) {
+        const test = scenario();
+        const approved = yield* checked(test);
+        if (phase === 'approval') {
+          test.change({
+            ...test.current(),
+            attempt: yield* Schema.decodeEffect(EnrollmentAttemptSnapshotSchema)({
+              ...(yield* Schema.encodeEffect(EnrollmentAttemptSnapshotSchema)(test.current().attempt)),
+              originatorActionInvocationId: id(99),
+            }),
+          });
+        } else {
+          test.replaceOriginatorDuringCommandRead();
+        }
+        const rejected = yield* reconciled(test, approved.approvalSha256).pipe(Effect.flip);
+        expect(rejected.reason).toBe(phase === 'approval' ? APPROVAL_MISMATCH : 'journal-unsettled');
+        expect(test.counts().dispatches).toBe(0);
+        expect(test.counts().settlements).toBe(0);
+        expect(test.counts().claims).toBe(phase === 'approval' ? 0 : 1);
       }
     }),
-);
+  );
 
-it.effect('approved fence rejects a revision already changed before native claim without invoking the claim', () =>
-  Effect.gen(function* preclaimConflict() {
-    const test = scenario();
-    const initial = observation();
-    test.change({ ...initial, attempt: { ...initial.attempt, revision: 10 } });
-    const input = Schema.decodeSync(ClaimEnrollmentTransitionInputSchema)({
-      actorPrincipalId: request.actorPrincipalId,
-      expectedRevision: 9,
-      leaseDurationMs: 30_000,
-      ownerInvocationId: request.ownerInvocationId,
-      ownerModuleKey: initial.operation.ownerModuleKey,
-      portalEnrollmentAttemptId: request.attemptId,
-      requestDigest: digest,
-      required: true,
-      tenantId: request.tenantId,
-      transitionKey: initial.operation.transitionKey,
-      workerId: 'bounded-profile-recovery',
-    });
-    yield* Effect.flip(claimApprovedRetailProfileFence(initial, input, test.store));
-    expect(test.counts().claims).toBe(0);
-  }),
-);
+  suite.effect('rejects absent, changed and source-revision-stale approval before native fencing', () =>
+    Effect.gen(function* rejectUnapprovedMutation() {
+      const test = scenario();
+      const check = yield* checked(test);
+      expect((yield* Effect.flip(reconciled(test))).reason).toBe('approval-required');
+      expect((yield* Effect.flip(reconciled(test, 'f'.repeat(64)))).reason).toBe(APPROVAL_MISMATCH);
+      expect((yield* Effect.flip(reconciled(test, check.approvalSha256, request, 'f'.repeat(40)))).reason).toBe(
+        APPROVAL_MISMATCH,
+      );
+      test.change({ ...test.current(), core: { ...test.current().core, receiptRequestHash: 'f'.repeat(64) } });
+      expect((yield* Effect.flip(reconciled(test, check.approvalSha256))).reason).toBe(APPROVAL_MISMATCH);
+      expect(test.counts().claims).toBe(0);
+    }),
+  );
+
+  suite.effect(
+    'rejects stale revisions, wrong actor/op/digest/receipt/service identity, scope, live leases and authority',
+    () =>
+      Effect.gen(function* rejectMismatchedEvidence() {
+        const baseline = observation();
+        const cases: readonly RecoveryObservation[] = [
+          { ...baseline, attempt: { ...baseline.attempt, revision: 10 } },
+          { ...baseline, operation: { ...baseline.operation, revision: 2 } },
+          {
+            ...baseline,
+            operation: {
+              ...baseline.operation,
+              portalEnrollmentOwnerOperationId: (yield* Schema.decodeEffect(RecoveryRequestSchema)({
+                ...request,
+                operationId: id(99),
+              })).operationId,
+            },
+          },
+          { ...baseline, operation: { ...baseline.operation, actorPrincipalId: request.servicePrincipalId } },
+          { ...baseline, operation: { ...baseline.operation, requestDigest: 'f'.repeat(64) } },
+          { ...baseline, core: { ...baseline.core, receiptId: request.ownerInvocationId } },
+          { ...baseline, core: { ...baseline.core, receiptPrincipalId: request.actorPrincipalId } },
+          {
+            ...baseline,
+            core: {
+              ...baseline.core,
+              receiptTenantId: (yield* Schema.decodeEffect(RecoveryRequestSchema)({ ...request, tenantId: id(98) }))
+                .tenantId,
+            },
+          },
+          {
+            ...baseline,
+            core: {
+              ...baseline.core,
+              receiptLegalEntityId: (yield* Schema.decodeEffect(RecoveryCoreEvidenceSchema)({
+                ...baseline.core,
+                receiptLegalEntityId: id(99),
+              })).receiptLegalEntityId,
+            },
+          },
+          { ...baseline, core: { ...baseline.core, authorityFresh: false } },
+          { ...baseline, core: { ...baseline.core, authorityActive: false } },
+          { ...baseline, core: { ...baseline.core, authorityRevision: 'f'.repeat(64) } },
+          { ...baseline, core: { ...baseline.core, admissionClosed: false } },
+          { ...baseline, attempt: { ...baseline.attempt, state: 'COMPLETE' } },
+          {
+            ...baseline,
+            operation: yield* Schema.decodeEffect(EnrollmentOwnerOperationSnapshotSchema)({
+              ...(yield* Schema.encodeEffect(EnrollmentOwnerOperationSnapshotSchema)(baseline.operation)),
+              lease: { ...expired, leaseExpiresAt: '2099-01-01T00:00:00.000Z' },
+            }),
+          },
+          { ...baseline, core: { ...baseline.core, receiptStatus: 'running' } },
+          { ...baseline, core: { ...baseline.core, receiptStatus: 'indeterminate' } },
+        ];
+        for (const candidate of cases) {
+          const test = scenario();
+          test.change(candidate);
+          expect(yield* Effect.flip(checked(test))).toBeInstanceOf(AdmittedRetailProfileRecoveryError);
+          expect(test.counts().claims).toBe(0);
+          expect(test.counts().dispatches).toBe(0);
+          expect(test.counts().commandReads).toBe(0);
+        }
+      }),
+  );
+
+  suite.effect('native NOT_STARTED, RUNNING and different receipt never authorize a retry or settlement', () =>
+    Effect.gen(function* stopUnprovenNativeIdentity() {
+      for (const state of ['NOT_STARTED', 'RUNNING', 'RETRYABLE'] as const) {
+        const test = scenario();
+        test.native(state);
+        if (state === 'RETRYABLE') {
+          test.receipt(request.ownerInvocationId);
+        }
+        expect(yield* Effect.flip(reconciled(test, (yield* checked(test)).approvalSha256))).toBeInstanceOf(
+          AdmittedRetailProfileRecoveryError,
+        );
+        expect(test.counts().dispatches).toBe(0);
+        expect(test.counts().settlements).toBe(0);
+        expect(test.current().core.durablePresent).toBe(true);
+      }
+    }),
+  );
+
+  suite.effect(
+    'journal failure and lost response retain the blocker, then COMMITTED readback settles without a second execution',
+    () =>
+      Effect.gen(function* retainUnknownOutcome() {
+        for (const fail of ['journal', 'response'] as const) {
+          const test = scenario();
+          if (fail === 'journal') {
+            test.failJournal();
+          } else {
+            test.loseResponse();
+          }
+          yield* Effect.flip(reconciled(test, (yield* checked(test)).approvalSha256));
+          expect(test.current().core.durablePresent).toBe(true);
+          expect(test.current().operation.status).toBe('INDETERMINATE');
+          expect(test.counts().dispatches).toBe(1);
+          const restarted = scenario();
+          restarted.change(test.current());
+          restarted.native('COMMITTED');
+          const refreshed = {
+            ...request,
+            expectedAttemptRevision: test.current().attempt.revision,
+            expectedOperationRevision: test.current().operation.revision,
+          };
+          yield* reconciled(restarted, (yield* checked(restarted, refreshed)).approvalSha256, refreshed);
+          expect(restarted.counts().dispatches).toBe(0);
+          expect(restarted.counts().settlements).toBe(1);
+        }
+      }),
+  );
+
+  it.effect('timeouts are typed failures, never success', () =>
+    Effect.gen(function* deadline() {
+      for (const mode of ['check', 'reconcile'] as const) {
+        const fiber = yield* withRetailProfileRecoveryDeadline(Effect.never, mode).pipe(Effect.flip, Effect.forkChild);
+        yield* TestClock.adjust(mode === 'check' ? '30 seconds' : '60 seconds');
+        expect((yield* Fiber.join(fiber)).reason).toBe('timeout');
+      }
+    }),
+  );
+
+  suite.effect('command defaults to check, rejects non-stage and never reads dotenv for configuration', () =>
+    Effect.gen(function* configBoundary() {
+      const test = scenario();
+      const environment = {
+        ONTOS_STAGE_PROFILE_RECOVERY_REQUEST_JSON: yield* Schema.encodeEffect(
+          Schema.fromJsonString(RecoveryRequestSchema),
+        )(request),
+        ONTOS_STAGE_PROFILE_RECOVERY_SOURCE_REVISION: sourceRevision,
+        ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'stage',
+      };
+      expect(
+        (yield* runRetailProfileRecoveryCommand.pipe(
+          Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
+          Effect.provideService(AdmittedRetailProfileRecoveryRuntime, test.runtime),
+        )).status,
+      ).toBe('checked');
+      expect(
+        yield* Effect.flip(
+          runRetailProfileRecoveryCommand.pipe(
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromUnknown({ ...environment, ULTRAMODERN_DEPLOYMENT_ENVIRONMENT: 'production' }),
+            ),
+            Effect.provideService(AdmittedRetailProfileRecoveryRuntime, test.runtime),
+          ),
+        ),
+      ).toBeInstanceOf(AdmittedRetailProfileRecoveryError);
+    }),
+  );
+
+  /** SQL rows for the real native routine decoder in the atomic transaction regression below. */
+
+  suite.effect(
+    'production atomic claim refuses the transition if the original identity or revision changes during native claim',
+    () =>
+      Effect.gen(function* atomicFenceRollback() {
+        for (const defect of ['originator', 'revision', OTHER_OPERATION, 'none'] as const) {
+          const initial = observation();
+          let current = initial;
+          const database = yield* makeTestDatabase((statement) => {
+            if (statement.includes('as approved')) {
+              return Effect.succeed([{ approved: true }]);
+            }
+            if (statement.includes('read_portal_enrollment_owner_operation')) {
+              return Effect.succeed([operationRow(current)]);
+            }
+            if (statement.includes('read_portal_enrollment_originator')) {
+              return Effect.succeed([
+                { originator_action_invocation_id: current.attempt.originatorActionInvocationId },
+              ]);
+            }
+            if (statement.includes('read_portal_enrollment_attempt')) {
+              return Effect.succeed([attemptRow(current, 'READ')]);
+            }
+            if (statement.includes('claim_portal_enrollment_transition')) {
+              const claimed: typeof current.attempt = {
+                ...current.attempt,
+                revision: current.attempt.revision + (defect === 'revision' ? 2 : 1),
+                state: RECONCILIATION_REQUIRED,
+              };
+              current = {
+                ...current,
+                attempt:
+                  defect === 'originator'
+                    ? { ...claimed, originatorActionInvocationId: request.ownerInvocationId }
+                    : claimed,
+                operation: {
+                  ...current.operation,
+                  revision: current.operation.revision + (defect === OTHER_OPERATION ? 0 : 1),
+                  status: defect === OTHER_OPERATION ? 'IN_PROGRESS' : 'INDETERMINATE',
+                },
+              };
+              return Effect.succeed([attemptRow(current, 'INDETERMINATE')]);
+            }
+            return Effect.succeed([]);
+          });
+          const input = yield* Schema.decodeEffect(ClaimEnrollmentTransitionInputSchema)({
+            actorPrincipalId: request.actorPrincipalId,
+            expectedRevision: request.expectedAttemptRevision,
+            leaseDurationMs: 30_000,
+            ownerInvocationId: request.ownerInvocationId,
+            ownerModuleKey: initial.operation.ownerModuleKey,
+            portalEnrollmentAttemptId: request.attemptId,
+            requestDigest: digest,
+            required: true,
+            tenantId: request.tenantId,
+            transitionKey: initial.operation.transitionKey,
+            workerId: 'bounded-profile-recovery',
+          });
+          const result = yield* Effect.exit(
+            database.transaction((transaction) => claimRetailProfileWithAtomicApproval(transaction, initial, input)),
+          );
+          expect(current.attempt.state).toBe(RECONCILIATION_REQUIRED);
+          expect(current.attempt.revision).toBe(initial.attempt.revision + (defect === 'revision' ? 2 : 1));
+          expect(Exit.isSuccess(result)).toBe(defect === 'none');
+        }
+      }),
+  );
+
+  suite.effect('approved fence rejects a revision already changed before native claim without invoking the claim', () =>
+    Effect.gen(function* preclaimConflict() {
+      const test = scenario();
+      const initial = observation();
+      test.change({ ...initial, attempt: { ...initial.attempt, revision: 10 } });
+      const input = yield* Schema.decodeEffect(ClaimEnrollmentTransitionInputSchema)({
+        actorPrincipalId: request.actorPrincipalId,
+        expectedRevision: 9,
+        leaseDurationMs: 30_000,
+        ownerInvocationId: request.ownerInvocationId,
+        ownerModuleKey: initial.operation.ownerModuleKey,
+        portalEnrollmentAttemptId: request.attemptId,
+        requestDigest: digest,
+        required: true,
+        tenantId: request.tenantId,
+        transitionKey: initial.operation.transitionKey,
+        workerId: 'bounded-profile-recovery',
+      });
+      yield* Effect.flip(claimApprovedRetailProfileFence(initial, input, test.store));
+      expect(test.counts().claims).toBe(0);
+    }),
+  );
+});

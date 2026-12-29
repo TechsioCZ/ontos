@@ -1,7 +1,6 @@
-// @effect-diagnostics strictEffectProvide:off -- Test-owned entry point: it provides the store and its one-request port to `runAccessWrite` itself; expires: 2026-12-31.
 import { NodeCrypto } from '@effect/platform-node';
 import { sql } from 'drizzle-orm';
-import { DateTime, Deferred, Effect, Match, Option, Ref, Result, Schema } from 'effect';
+import { DateTime, Deferred, Effect, Layer, Match, Option, Ref, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { expect, it } from 'effect-rstest';
 
@@ -159,8 +158,9 @@ const withPort = <Value, Failure>(
   scope: OperationalScope,
   effect: Effect.Effect<Value, Failure, AccessWriteJournalPort>,
 ): Effect.Effect<Value, Failure> =>
-  effect.pipe(
-    Effect.provide(accessWriteJournalPortLayer(scope)),
+  Layer.build(accessWriteJournalPortLayer(scope)).pipe(
+    Effect.flatMap((port) => Effect.provideContext(effect, port)),
+    Effect.scoped,
     Effect.provideService(AccessWriteJournalStore, store),
   );
 

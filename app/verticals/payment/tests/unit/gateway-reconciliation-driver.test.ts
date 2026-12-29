@@ -138,11 +138,16 @@ interface Harness {
   readonly purges: Ref.Ref<readonly number[]>;
 }
 
+type SnapshotLoad = Effect.Effect<
+  ActiveApplicationCompositionSnapshot,
+  Effect.Error<ReturnType<typeof snapshotFor>> | string
+>;
+
 interface HarnessOptions {
   readonly keys?: ReadonlySet<number>;
   readonly outcome?: (row: GatewayReconciliationDueRow) => Effect.Effect<GatewayReconciliationOutcome>;
   readonly rows: readonly GatewayReconciliationDueRow[];
-  readonly snapshot?: Effect.Effect<ActiveApplicationCompositionSnapshot, unknown>;
+  readonly snapshot?: SnapshotLoad;
 }
 
 const tenantNumber = (row: GatewayReconciliationDueRow) => Number.parseInt(row.tenantId.slice(-12), 16);
@@ -161,10 +166,9 @@ const makeHarness = Effect.fn('DriverTest.harness')(function* makeHarness(option
   const keys = options.keys ?? new Set(options.rows.map(tenantNumber));
   const sorted = EffectArray.sort(options.rows, Order.mapInput(Order.String, keysetOf));
   // Built on every load, so the snapshot is always valid at the TestClock's current time.
-  const snapshot: Effect.Effect<ActiveApplicationCompositionSnapshot, unknown> =
-    options.snapshot ?? snapshotFor(DEPLOYMENT.buildMarker);
-  const layer = Layer.mergeAll(
-    Layer.succeed(
+  const snapshot: SnapshotLoad = options.snapshot ?? snapshotFor(DEPLOYMENT.buildMarker);
+  const services = Context.mergeAll(
+    Context.make(
       ActiveApplicationCompositionService,
       makeActiveApplicationCompositionService(
         snapshot.pipe(
@@ -174,7 +178,7 @@ const makeHarness = Effect.fn('DriverTest.harness')(function* makeHarness(option
         ),
       ),
     ),
-    Layer.succeed(
+    Context.make(
       GatewayReconciliationDueSource,
       GatewayReconciliationDueSource.of({
         listDue: (input) =>
@@ -190,7 +194,7 @@ const makeHarness = Effect.fn('DriverTest.harness')(function* makeHarness(option
         purgeExpiredPayerContacts: (hours) => Ref.update(harness.purges, (all) => [...all, hours]).pipe(Effect.as(2)),
       }),
     ),
-    Layer.succeed(
+    Context.make(
       ReconciliationCredentials,
       ReconciliationCredentials.of({
         load: Effect.succeed({
@@ -201,7 +205,7 @@ const makeHarness = Effect.fn('DriverTest.harness')(function* makeHarness(option
         }),
       }),
     ),
-    Layer.succeed(
+    Context.make(
       GatewayReconciliationInvoker,
       GatewayReconciliationInvoker.of({
         request: (row, key) =>
@@ -212,7 +216,7 @@ const makeHarness = Effect.fn('DriverTest.harness')(function* makeHarness(option
       }),
     ),
   );
-  const { sweep } = yield* makeGatewayReconciliationSweep(DEPLOYMENT).pipe(Effect.provide(layer));
+  const { sweep } = yield* makeGatewayReconciliationSweep(DEPLOYMENT).pipe(Effect.provideContext(services));
   return { harness, sweep };
 });
 
@@ -493,23 +497,23 @@ it.effect('#1158 a failing listing or purge is reported and never fails the tick
   Effect.gen(function* failingPorts() {
     const calls = yield* Ref.make(0);
     const snapshot = yield* snapshotFor(DEPLOYMENT.buildMarker);
-    const layer = Layer.mergeAll(
-      Layer.succeed(
+    const services = Context.mergeAll(
+      Context.make(
         ActiveApplicationCompositionService,
         makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
       ),
-      Layer.succeed(GatewayReconciliationDueSource, {
+      Context.make(GatewayReconciliationDueSource, {
         listDue: () => Effect.fail(new GatewayReconciliationDueUnavailable({ reason: 'listing down' })),
         purgeExpiredPayerContacts: () => Effect.fail(new GatewayReconciliationDueUnavailable({ reason: 'purge down' })),
       }),
-      Layer.succeed(ReconciliationCredentials, {
+      Context.make(ReconciliationCredentials, {
         load: Effect.succeed({ forTenant: () => Effect.succeedNone }),
       }),
-      Layer.succeed(GatewayReconciliationInvoker, {
+      Context.make(GatewayReconciliationInvoker, {
         request: () => Ref.update(calls, (count) => count + 1).pipe(Effect.as(GATEWAY_RECONCILIATION_REQUESTED)),
       }),
     );
-    const { sweep } = yield* makeGatewayReconciliationSweep(DEPLOYMENT).pipe(Effect.provide(layer));
+    const { sweep } = yield* makeGatewayReconciliationSweep(DEPLOYMENT).pipe(Effect.provideContext(services));
     const result = yield* sweep;
     expect(result.failures).toEqual(['purge down', 'listing down']);
     expect(yield* Ref.get(calls)).toBe(0);
@@ -526,7 +530,7 @@ const TENANT_C = uuid(0x10, 3);
 
 const keysFor = (document: string | undefined, tenantIds: readonly string[]) =>
   Effect.gen(function* resolveKeys() {
-    const credentials = yield* ReconciliationCredentials;
+    const credentials = Context.get(yield* Layer.build(ReconciliationCredentialsLive), ReconciliationCredentials);
     const tick = yield* credentials.load;
     return yield* Effect.forEach(
       tenantIds,
@@ -534,9 +538,9 @@ const keysFor = (document: string | undefined, tenantIds: readonly string[]) =>
       { concurrency: 1 },
     );
   }).pipe(
-    Effect.provide(ReconciliationCredentialsLive),
-    Effect.provide(
-      ConfigProvider.layer(
+    Effect.provideContext(
+      Context.make(
+        ConfigProvider.ConfigProvider,
         ConfigProvider.fromUnknown(
           document === undefined ? {} : { [PAYMENT_RECONCILIATION_CREDENTIALS_VARIABLE]: document },
         ),
@@ -595,7 +599,7 @@ type RelayProblem =
 const problem = (status: number, value: RelayProblem): Reply => ({ body: problemBody(value), status });
 
 const shellBaseUrl = (baseUrl: string) =>
-  ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: baseUrl }));
+  Context.make(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: baseUrl }));
 const SHELL_BASE_URL = shellBaseUrl('https://shell.internal.test:3020/shell-super-app-api');
 
 /** The live invoker over one recorded Shell reply; the base URL is read per request from the ambient config. */
@@ -647,7 +651,7 @@ it.effect('#1158 the live invoker sends one route-scoped request to the Shell re
         trigger: 'EXECUTION_OUTCOME_UNKNOWN',
       });
     }),
-  ).pipe(Effect.provide(SHELL_BASE_URL)),
+  ).pipe(Effect.provideContext(SHELL_BASE_URL)),
 );
 
 it.effect('#1158 relay answers map to the driver outcome table', () =>
@@ -703,19 +707,19 @@ it.effect('#1158 relay answers map to the driver outcome table', () =>
       ];
       for (const [reply, expected] of cases) {
         const { invoker, sent } = yield* invokerOver(reply);
-        expect(yield* invoker.request(row, fakeKey(1)).pipe(Effect.provide(SHELL_BASE_URL))).toEqual(expected);
+        expect(yield* invoker.request(row, fakeKey(1)).pipe(Effect.provideContext(SHELL_BASE_URL))).toEqual(expected);
         expect(sent).toHaveLength(1);
       }
       // Without a usable Shell base URL the invoker sends nothing and the row waits for a later tick.
       const { invoker, sent } = yield* invokerOver({ body: '{}', status: 200 });
-      expect(yield* invoker.request(row, fakeKey(1)).pipe(Effect.provide(shellBaseUrl('not a url')))).toEqual(
+      expect(yield* invoker.request(row, fakeKey(1)).pipe(Effect.provideContext(shellBaseUrl('not a url')))).toEqual(
         GATEWAY_RECONCILIATION_UNAVAILABLE,
       );
       // A key never travels in clear text off the machine: plain HTTP reaches only a loopback Shell.
       expect(
         yield* invoker
           .request(row, fakeKey(1))
-          .pipe(Effect.provide(shellBaseUrl('http://shell.internal.test:3020/shell-super-app-api'))),
+          .pipe(Effect.provideContext(shellBaseUrl('http://shell.internal.test:3020/shell-super-app-api'))),
       ).toEqual(GATEWAY_RECONCILIATION_UNAVAILABLE);
       expect(yield* invoker.request(row, fakeKey(1))).toEqual(GATEWAY_RECONCILIATION_UNAVAILABLE);
       expect(sent).toEqual([]);

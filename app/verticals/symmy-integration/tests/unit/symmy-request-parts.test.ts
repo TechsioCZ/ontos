@@ -582,7 +582,7 @@ describe('the status of a request cut into jobs', () => {
       }
       // The handle itself is not found for another principal or company, whatever cursor comes with it.
       expect(yield* poll(id(10), cursor, scopeOf(stranger))).toEqual(Option.none());
-      const company = Schema.decodeUnknownSync(LegalEntityIdSchema)(id(8));
+      const company = yield* Schema.decodeUnknownEffect(LegalEntityIdSchema)(id(8));
       expect(yield* poll(id(10), cursor, { ...scopeOf(principalId), legalEntityId: company })).toEqual(Option.none());
     }),
   );

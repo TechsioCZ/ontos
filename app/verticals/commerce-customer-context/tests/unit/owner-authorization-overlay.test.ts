@@ -817,14 +817,14 @@ it.effect(
       };
       const sourceScope = trustVerifiedGatewayPrincipalContext(
         {
-          ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+          ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
             authBindingId: '70000000-0000-4000-8000-000000000001',
             authContextRef: 'api_key:source-address-unit',
             authMethod: 'api_key',
             legalEntityId: company,
             principalId: storefrontPrincipal,
             tenantId: tenant,
-          }),
+          })),
           correlationId: 'source-counterparty-address',
         },
         'c'.repeat(64),

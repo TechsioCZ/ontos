@@ -1,6 +1,6 @@
 import { NodeCrypto } from '@effect/platform-node';
 import { TrustedPrincipalContextSchema, defineDatabaseIdentityEnrollment } from '@app/core-runtime';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 import type { ScopedTransactionExecutor } from '@app/core-runtime';
 import {
   createActionCollector,
@@ -134,7 +134,9 @@ const withOwnerSql = <Value, Failure, Requirements>(
         return query(statement, params);
       });
       const database = yield* testCoreDatabase.pipe(
-        Effect.provide(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+        Effect.provideContext(
+          yield* Layer.build(scriptedPgClientLayer(Effect.succeed(connection)).pipe(Layer.provide(Reactivity.layer))),
+        ),
       );
       return yield* database.transaction((transaction) =>
         installOperationalScope(transaction, scope, enrollment).pipe(Effect.flatMap(use)),
@@ -254,7 +256,7 @@ it.layer(NodeCrypto.layer)('Catalog non-UI scripted SQL contracts', (suite) => {
         expect(result.product.revision).toBe(1);
         expect(statements.filter((statement) => statement.startsWith('insert into "catalog".'))).toHaveLength(4);
         expect(statements.at(-1)).toBe('COMMIT');
-      }).pipe(Effect.provide(UnrecordedStaffWritersLive)),
+      }).pipe(Effect.provideContext(unrecordedStaffContext)),
     );
   }
 

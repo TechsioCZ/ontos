@@ -1,6 +1,6 @@
 import { parseDatabaseConfig } from '@app/core-runtime';
 import { NodeHttpServer, NodeRuntime } from '@effect/platform-node';
-import { Config, Effect, Redacted, Schema } from 'effect';
+import { Config, Context, Effect, Layer, Redacted, Schema } from 'effect';
 import { HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
 import { ultramodernApiMarker } from '../../shared/ultramodern-build.ts';
@@ -55,7 +55,7 @@ const serve = Effect.scoped(
       Effect.sync(() => apiRuntime.createHandler()),
       (runtime) => Effect.promise(async () => await runtime.dispose()),
     );
-    const server = yield* HttpServer.HttpServer;
+    const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
     yield* server.serve(
       Effect.gen(function* forwardPublicCartRequest() {
         const request = yield* HttpServerRequest.HttpServerRequest;
@@ -82,5 +82,5 @@ const serve = Effect.scoped(
 if (process.argv.includes('--describe-preproposal-basis')) {
   NodeRuntime.runMain(describe);
 } else if (process.argv.includes('--serve-preproposal-basis')) {
-  NodeRuntime.runMain(serve.pipe(Effect.provide(NodeHttpServer.layerTest)));
+  NodeRuntime.runMain(serve);
 }

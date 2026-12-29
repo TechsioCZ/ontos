@@ -1,4 +1,4 @@
-import { Clock, Effect, Layer, Option, Redacted, Schema } from 'effect';
+import { Clock, Effect, Option, Redacted, Schema } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import { IssuedPurchasingContextViewSchema } from '@app/commerce-customer-context-contracts/purchasing-context';
 import { StorefrontCatalogPricesSchema } from '@app/commerce-storefront-api-contracts/storefront-catalog-reads';
@@ -340,7 +340,9 @@ describe('exact page prices', () => {
             current = selected.slice(offset, offset + 30);
             const answer = yield* wire.send(ask(customer, current));
             expect(answer.status, answer.text).toBe(200);
-            const pageAnswer = Schema.decodeUnknownSync(StorefrontCatalogPricesSchema)(decodeJson(answer.text));
+            const pageAnswer = yield* Schema.decodeUnknownEffect(StorefrontCatalogPricesSchema)(
+              decodeJson(answer.text),
+            );
             expect(pageAnswer.items.filter((item) => item.outcome === 'PRICED')).toHaveLength(current.length);
           }
           const pages = Math.ceil(size / 30);
@@ -427,7 +429,7 @@ it.live('matches the B2C single display for plain, tiered, reduced, absent and z
       tenantId,
     };
     const guest = { guestEvidenceRef: 'evidence', guestSessionRef: 'session', kind: 'GUEST' };
-    const purchasingContext = Schema.decodeUnknownSync(IssuedPurchasingContextViewSchema)({
+    const purchasingContext = yield* Schema.decodeUnknownEffect(IssuedPurchasingContextViewSchema)({
       accessDecision: { decisionRef: 'access', decisionRevision: '1' },
       actor: guest,
       commercialSettingsDecision: { decisionRef: 'commercial', decisionRevision: '1' },
@@ -468,7 +470,8 @@ it.live('matches the B2C single display for plain, tiered, reduced, absent and z
       const script = ownersFor(selected, [offer], tax);
       pageOwners = script;
       const response = yield* wire.send(ask(false, selected));
-      const [pageItem] = Schema.decodeUnknownSync(StorefrontCatalogPricesSchema)(decodeJson(response.text)).items;
+      const [pageItem] = (yield* Schema.decodeUnknownEffect(StorefrontCatalogPricesSchema)(decodeJson(response.text)))
+        .items;
       const fetch: typeof globalThis.fetch = async (input, init) => {
         const request = new Request(input, init);
         const { pathname } = new URL(request.url);
@@ -506,7 +509,7 @@ it.live('matches the B2C single display for plain, tiered, reduced, absent and z
         Effect.succeed(Option.some(context)),
         delegate(),
         (yield* Clock.currentTimeMillis) + 7500,
-      ).pipe(Effect.provide(Layer.succeed(FetchHttpClient.Fetch, fetch)));
+      ).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
       expect(single.price.outcome).toBe(amount === undefined ? 'NO_PRICE' : 'PRICED');
       expect(pageItem?.outcome).toBe(single.price.outcome);
       if (pageItem?.outcome === 'PRICED') {

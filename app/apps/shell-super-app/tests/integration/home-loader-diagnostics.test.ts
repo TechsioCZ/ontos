@@ -1,4 +1,4 @@
-import { ConfigProvider, Effect, Logger, Schema } from 'effect';
+import { ConfigProvider, Effect, Layer, Logger, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { AuthenticationUnavailableProblemSchema } from '../../shared/browser-api.ts';
@@ -25,6 +25,7 @@ it.effect('logs the collapsed server failure once with correlation and no sessio
       ),
   });
   return Effect.gen(function* reportsServerFailure() {
+    const services = yield* Layer.build(Layer.merge(bff.layer, logger));
     expect(
       yield* loadHomePageModel(
         new Request('https://shell.example.test/en', {
@@ -34,7 +35,7 @@ it.effect('logs the collapsed server failure once with correlation and no sessio
             'x-correlation-id': 'browser-reload-123',
           },
         }),
-      ),
+      ).pipe(Effect.provideContext(services)),
     ).toEqual({ state: 'unavailable' });
     expect(entries).toHaveLength(1);
     expect(JSON.parse(entries[0] ?? '')).toMatchObject({
@@ -44,8 +45,5 @@ it.effect('logs the collapsed server failure once with correlation and no sessio
     });
     expect(entries.join('')).not.toContain('private-session');
     expect(bff.requests.map((received) => received.endpoint)).toEqual(['documentContext']);
-  }).pipe(
-    Effect.provide([bff.layer, logger]),
-    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})),
-  );
+  }).pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown({})));
 });

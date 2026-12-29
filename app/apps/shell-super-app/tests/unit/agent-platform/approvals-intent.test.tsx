@@ -113,7 +113,10 @@ const platform = streamingBrowserNetwork(
       '/shell-super-app-api/agent-platform/queue',
       Effect.suspend(() => {
         queueReads += 1;
-        return Effect.succeed(HttpServerResponse.jsonUnsafe(Schema.encodeSync(AgentQueueResponseSchema)(queue)));
+        return Schema.encodeEffect(AgentQueueResponseSchema)(queue).pipe(
+          Effect.orDie,
+          Effect.map((encoded) => HttpServerResponse.jsonUnsafe(encoded)),
+        );
       }),
     ),
     mutation('/decide'),
@@ -157,6 +160,7 @@ const click = (selector: string) =>
   });
 it.live('retains the original decision and key after a lost response, note edit and queue removal', () =>
   Effect.gen(function* retryOriginalDecision() {
+    yield* Layer.build(platform);
     answers = [lost()];
     const { reads } = yield* openApprovals;
     yield* acted(() => {
@@ -192,11 +196,12 @@ it.live('retains the original decision and key after a lost response, note edit 
       note: 'Original note',
     });
     expect(button(retry)).toBeNull();
-  }).pipe(Effect.provide(platform)),
+  }),
 );
 
 it.live('creates a new key for an intentionally changed decision and clears it after a terminal rejection', () =>
   Effect.gen(function* changedDecision() {
+    yield* Layer.build(platform);
     answers = [lost(), denied(), denied()];
     const { reads } = yield* openApprovals;
     yield* click(approveBatch);
@@ -214,11 +219,12 @@ it.live('creates a new key for an intentionally changed decision and clears it a
     expect(queueReads).toBe(reads + 2);
     expect(mutations).toHaveLength(3);
     expect(mutations[2]?.idempotencyKey).not.toBe(mutations[1]?.idempotencyKey);
-  }).pipe(Effect.provide(platform)),
+  }),
 );
 
 it.live('keeps a mutation single-flight through body consumption and finalizes it before the next action', () =>
   Effect.gen(function* bodySingleFlight() {
+    yield* Layer.build(platform);
     const answered = yield* Deferred.make<boolean>();
     const reading = yield* Deferred.make<boolean>();
     const release = yield* Deferred.make<boolean>();
@@ -273,17 +279,18 @@ it.live('keeps a mutation single-flight through body consumption and finalizes i
     expect(queueReads).toBe(reads + 2);
     expect(mutations).toHaveLength(2);
     expect(mutations[1]?.idempotencyKey).not.toBe(mutations[0]?.idempotencyKey);
-  }).pipe(Effect.provide(platform)),
+  }),
 );
 
 it.live('retains a revert payload and key through an uncertain server error', () =>
   Effect.gen(function* retryOriginalRevert() {
+    yield* Layer.build(platform);
     answers = [
       problem('Unavailable', 503),
       Effect.succeed(
         HttpServerResponse.jsonUnsafe(
-          Schema.encodeSync(AgentRevertResponseSchema)(
-            Schema.decodeUnknownSync(AgentRevertResponseSchema)({ message: 'Restored', outcome: 'reverted' }),
+          yield* Schema.encodeEffect(AgentRevertResponseSchema)(
+            yield* Schema.decodeUnknownEffect(AgentRevertResponseSchema)({ message: 'Restored', outcome: 'reverted' }),
           ),
         ),
       ),
@@ -298,5 +305,5 @@ it.live('retains a revert payload and key through an uncertain server error', ()
     expect(mutations[1]?.path).toBe('/revert');
     expect(mutations[1]?.idempotencyKey).toBe(mutations[0]?.idempotencyKey);
     expect(mutations[1]?.body).toEqual(mutations[0]?.body);
-  }).pipe(Effect.provide(platform)),
+  }),
 );

@@ -8,7 +8,7 @@ import {
 import { makeApplicationCompositionSnapshotFixture } from '@app/core-runtime/testing/module-contract';
 import { makeGatewayPrincipalVerifierLayer } from '@app/gateway-principal-verifier/server';
 import { DELEGATED_GATEWAY_ASSERTION_VERSION, EXTERNAL_GATEWAY_ASSERTION_VERSION } from '@app/shared-contracts';
-import { Clock, ConfigProvider, Effect, Redacted, Schema } from 'effect';
+import { Layer, Clock, ConfigProvider, Effect, Redacted, Schema } from 'effect';
 import { HttpServerRequest } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
@@ -108,8 +108,10 @@ it.live('admits the Storefront client and the Storefront API edge relaying it, n
         otherModuleRoute: yield* answer(authenticateStorefrontRealmCaller(bearer(otherModule), problems)),
       };
     });
-    const result = yield* outcomes.pipe(
-      Effect.provide(makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(environment))),
+    const result = yield* Effect.flatMap(
+      Layer.build(makeGatewayPrincipalVerifierLayer(ConfigProvider.fromUnknown(environment))),
+      (context) => Effect.provideContext(outcomes, context),
+    ).pipe(
       Effect.provideService(ActiveApplicationCompositionService, makeActiveApplicationCompositionService(composition)),
       Effect.provideService(GatewayAssertionRedemptionService, {
         consume: ({ jti }) =>

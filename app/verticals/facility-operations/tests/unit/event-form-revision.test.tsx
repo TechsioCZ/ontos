@@ -179,6 +179,7 @@ afterEach(unmountAll);
 describe('calendar event forms', () => {
   it.live('a new event is sent once by Uložit', () =>
     Effect.gen(function* createEvent() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mountPanel(<CreateEventPanel initialDate="2026-11-20" onClose={constVoid} onRun={runnerAt(3)} open />);
       yield* typeInto('Revize výtahu');
@@ -187,11 +188,12 @@ describe('calendar event forms', () => {
       yield* save(1);
       expect(commands).toHaveLength(1);
       expect(Predicate.isTagged(commands[0]?.command, 'AgendaEventCreate')).toBe(true);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('a refused new event and a refused edit retain the unsaved title', () =>
     Effect.gen(function* refusedEvent() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       refuse = true;
       yield* mountPanel(<CreateEventPanel initialDate="2026-11-20" onClose={constVoid} onRun={runnerAt(3)} open />);
@@ -212,11 +214,12 @@ describe('calendar event forms', () => {
       expect(Predicate.isTagged(commands[0]?.command, 'AgendaEventCreate')).toBe(true);
       expect(Predicate.isTagged(commands[1]?.command, 'AgendaEventUpdate')).toBe(true);
       expect(field().value).toBe('Porada týmu');
-    }).pipe(Effect.provide(network)),
+    }),
   );
 
   it.live('an edit over someone else’s newer change is refused, and the newest version can be loaded', () =>
     Effect.gen(function* editEvent() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       const panel = yield* mountPanel(panelOf(opened, 3));
       yield* click(editLabel);
@@ -234,6 +237,6 @@ describe('calendar event forms', () => {
       yield* typeInto('Porada týmu');
       yield* save(2);
       expect(sentRevisions()).toEqual([3, 4]);
-    }).pipe(Effect.provide(network)),
+    }),
   );
 });

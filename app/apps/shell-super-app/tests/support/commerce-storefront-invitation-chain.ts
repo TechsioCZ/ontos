@@ -414,7 +414,7 @@ export const decodedAs = Effect.fn(function* decodedAs<Value, Encoded>(
 ) {
   yield* expectStatus(world, answer, status);
   expect(answer.headers.get('cache-control')).toBe('no-store');
-  return Schema.decodeUnknownSync(Schema.fromJsonString(schema))(answer.text);
+  return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(answer.text);
 });
 
 /**

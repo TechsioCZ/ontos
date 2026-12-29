@@ -132,7 +132,7 @@ describe('OD-4 DIRECT: the continuation only observes, whatever the first send a
           Option.some({ providerSubjectId: account?.id, verified: true }),
         );
         expect(yield* direct.sent).toBe(1);
-      }).pipe(Effect.scoped),
+      }),
     );
   }
 
@@ -146,7 +146,7 @@ describe('OD-4 DIRECT: the continuation only observes, whatever the first send a
         concurrency: 2,
       });
       expect(yield* direct.sent).toBe(0);
-    }).pipe(Effect.scoped),
+    }),
   );
 });
 
@@ -230,7 +230,7 @@ describe('OD-4 COMMUNICATIONS: the continuation only observes, and the count mat
           Option.some({ providerSubjectId, verified: true }),
         );
         expect(yield* communications.committed).toEqual(first);
-      }).pipe(Effect.scoped),
+      }),
     );
   }
 
@@ -246,7 +246,7 @@ describe('OD-4 COMMUNICATIONS: the continuation only observes, and the count mat
       );
       expect(answers).toEqual([Option.some(false), Option.some(false)]);
       expect(yield* communications.committed).toEqual({ issuances: [], requests: 0 });
-    }).pipe(Effect.scoped),
+    }),
   );
 
   it.live('the same count on both routes: one provider request after the first send, however many passes run', () =>
@@ -269,7 +269,7 @@ describe('OD-4 COMMUNICATIONS: the continuation only observes, and the count mat
       }
       const counts = [yield* direct.sent, (yield* communications.committed).requests];
       expect(counts).toEqual([1, 1]);
-    }).pipe(Effect.scoped),
+    }),
   );
 });
 
@@ -288,7 +288,7 @@ describe('#1681 enrollment replay: DIRECT re-sends the link once per replay, the
       yield* verify(direct.realm, enrollment.email);
       expect(yield* direct.gateway.create(enrollment)).toEqual({ providerSubjectId });
       expect(yield* direct.sent).toBe(2);
-    }).pipe(Effect.scoped),
+    }),
   );
 
   for (const outcome of ['NOT_SUBMITTED', 'IN_PROGRESS', 'ACCEPTED', 'UNCERTAIN', 'NON_ACCEPTANCE_PROVEN'] as const) {
@@ -303,7 +303,7 @@ describe('#1681 enrollment replay: DIRECT re-sends the link once per replay, the
         communications.outcome.current = outcome;
         expect(yield* communications.gateway.create(enrollment)).toEqual({ providerSubjectId });
         expect(yield* communications.committed).toEqual(first);
-      }).pipe(Effect.scoped),
+      }),
     );
   }
 
@@ -315,12 +315,12 @@ describe('#1681 enrollment replay: DIRECT re-sends the link once per replay, the
 
       yield* communications.gateway.create(enrollment);
       const issued = yield* enrollmentVerificationIssuanceRef(enrollment.ownerInvocationId).pipe(
-        Effect.provide(commercePortalAuthPlatformCryptoLive),
+        Effect.provideContext(yield* Layer.build(commercePortalAuthPlatformCryptoLive)),
       );
       expect(yield* communications.committed).toEqual({ issuances: [issued], requests: 1 });
       yield* communications.gateway.create(enrollment);
       expect(yield* communications.committed).toEqual({ issuances: [issued], requests: 1 });
-    }).pipe(Effect.scoped),
+    }),
   );
 
   it.live(
@@ -334,6 +334,6 @@ describe('#1681 enrollment replay: DIRECT re-sends the link once per replay, the
         yield* verify(communications.realm, enrollment.email);
         expect(yield* communications.gateway.create(enrollment)).toEqual({ providerSubjectId });
         expect((yield* communications.committed).requests).toBe(1);
-      }).pipe(Effect.scoped),
+      }),
   );
 });

@@ -17,7 +17,7 @@ import {
 import type { ContextAccessService, OAuthGrantRecord } from '@app/core-runtime';
 import { AccessDecisionGate, makeTestAccessDecision } from '@app/core-runtime/access/enforcement';
 import { ActionAuthority } from '@app/core-runtime/actions/runtime-wiring';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { Digest } from 'effect/crypto';
 import { HttpRouter, HttpServerRequest } from 'effect/http';
 import { describe, expect, it } from 'effect-rstest';
@@ -37,7 +37,7 @@ import { mcpRequestIdentityMiddleware } from '../../../api/mcp/request-identity.
 import { OAuthAccessTokens } from '../../../api/mcp/connection.ts';
 import { planTools, TYPED_TOOL_CAP } from '../../../api/mcp/tool-plan.ts';
 import { buildConnectionTools } from '../../../api/mcp/tools.ts';
-import type { McpBackend, ToolSpec } from '../../../api/mcp/types.ts';
+import type { McpBackend } from '../../../api/mcp/types.ts';
 import { CapturedShellCompositionCatalog } from '../../../api/modules/captured-shell-catalog.ts';
 import {
   InstalledModuleCatalogUnavailableError,
@@ -176,7 +176,7 @@ interface Controls {
 
 const EMPTY: OntosSearchResponse = { partial: false, reports: [], results: [], total: 0 };
 
-const setup = Effect.fn('recordSearchTest.setup')(function* setup(requestCorrelationId: string = correlationId) {
+const setup = Effect.fn('recordSearchTest.setup')(function* setup() {
   const snapshot = yield* makeCompositionSnapshot([contract(alphaModule, 'fixture-notes')]);
   const installed = yield* makeInstalledModuleCatalogLoader(Effect.succeed(snapshot));
   const description = connectionDescription({
@@ -214,22 +214,6 @@ const setup = Effect.fn('recordSearchTest.setup')(function* setup(requestCorrela
       ),
     tenants: ({ tenantIds }) => Effect.succeed(tenantIds.map((key) => ({ decision: 'allowed', key }))),
   };
-  const digest = yield* Effect.service(Digest.Digest).pipe(Effect.provide(ShellCryptoLive));
-  const backend: McpBackend = {
-    callModule: neverCalled,
-    listProposals: neverCalled(),
-    searchRecords: (input) => searchMcpRecordsTool(description, input),
-    submitProposals: neverCalled,
-  };
-  const catalog = { ...fixtureCatalog(), compositionRevision: installed.composition.revision };
-  const tools = buildConnectionTools({
-    backend,
-    catalog,
-    description,
-    digest,
-    prmUrl: 'https://ontos.test/metadata',
-    publicOrigin: 'https://ontos.test',
-  });
   const inspection = subjectInspectionFixture({
     capabilities: [{ key: alphaRead, modes: ['run'] }],
     snapshot,
@@ -290,9 +274,33 @@ const setup = Effect.fn('recordSearchTest.setup')(function* setup(requestCorrela
       tenantModuleTargetCarrier: tenantModuleTargetTestCarrier,
     }),
   );
-  const services = Layer.mergeAll(
-    authority,
-    Layer.succeed(
+  return { authority, controls, description, installed };
+});
+
+const DEFAULT_SEARCH = { query: 'kotel' };
+
+const standalone = Effect.fn('recordSearchTest.standalone')(function* standalone(
+  requestCorrelationId: string = correlationId,
+) {
+  const { authority, controls, description, installed } = yield* setup();
+  const digest = Context.get(yield* Layer.build(ShellCryptoLive), Digest.Digest);
+  const backend: McpBackend = {
+    callModule: neverCalled,
+    listProposals: neverCalled(),
+    searchRecords: (input) => searchMcpRecordsTool(description, input),
+    submitProposals: neverCalled,
+  };
+  const catalog = { ...fixtureCatalog(), compositionRevision: installed.composition.revision };
+  const tools = buildConnectionTools({
+    backend,
+    catalog,
+    description,
+    digest,
+    prmUrl: 'https://ontos.test/metadata',
+    publicOrigin: 'https://ontos.test',
+  });
+  const services = (yield* Layer.build(authority)).pipe(
+    Context.add(
       HttpServerRequest.HttpServerRequest,
       HttpServerRequest.fromWeb(
         new Request('https://ontos.test/mcp', {
@@ -300,18 +308,16 @@ const setup = Effect.fn('recordSearchTest.setup')(function* setup(requestCorrela
         }),
       ),
     ),
-    Layer.succeed(AgentReadRequestIdentity, { correlationId }),
+    Context.add(AgentReadRequestIdentity, { correlationId }),
   );
   // Standalone adapter fixture; the SDK tests below instead use the real transport's request-local backend binding.
-  const layer = Layer.effect(
-    McpRecordSearch,
-    Effect.gen(function* bindTestSearch() {
-      const context = yield* Effect.context<Effect.Services<ReturnType<typeof searchMcpRecords>>>();
-      return { search: (listed, input) => searchMcpRecords(listed, input).pipe(Effect.provideContext(context)) };
-    }),
-  ).pipe(Layer.provideMerge(services));
-  const search = yield* Effect.fromNullishOr(tools.find(({ name }) => name === 'ontos_search'));
-  return { authority, catalog, controls, description, installed, layer, search, tools };
+
+  const context = Context.add(services, McpRecordSearch, {
+    search: (listed, input) => searchMcpRecords(listed, input).pipe(Effect.provideContext(services)),
+  });
+  const tool = yield* Effect.fromNullishOr(tools.find(({ name }) => name === 'ontos_search'));
+  const search = (args: Schema.JsonObject = DEFAULT_SEARCH) => tool.handler(args).pipe(Effect.provideContext(context));
+  return { catalog, controls, description, installed, search, tool, tools };
 });
 
 /** A hit of a staff-search unit type the composition's Shell search contributions never name. */
@@ -321,8 +327,6 @@ const hit = (resourceId: string, title = 'Kotel K-200') =>
     ref: { moduleId: 'party.registry', resourceId, resourceType: 'party.registry.party', tenantId: grant.tenantId },
     title,
   });
-const DEFAULT_SEARCH = { query: 'kotel' };
-const invoke = (tool: ToolSpec, args: Schema.JsonObject = DEFAULT_SEARCH) => tool.handler(args);
 
 const acquireSdkServer = (authority: Effect.Success<ReturnType<typeof setup>>['authority']) =>
   Effect.acquireRelease(
@@ -432,9 +436,9 @@ describe('MCP record search over the staff search', () => {
         { query: 'Kotel', tenantId: '00000000-0000-4000-8000-000000000099' },
         { query: 'Kotel', resourceTypes: ['core.identity.person'] },
       ]) {
-        const response = yield* Effect.promise(() =>
-          server.handler(sdkRequest(Schema.decodeUnknownSync(Schema.JsonObject)(args))),
-        );
+        const input = yield* Schema.decodeUnknownEffect(Schema.JsonObject)(args);
+        const response = yield* Effect.promise(() => server.handler(sdkRequest(input)));
+
         expect(response.status).toBe(200);
         expect(yield* Effect.promise(() => response.json())).toMatchObject({ result: { isError: true } });
       }
@@ -487,7 +491,7 @@ describe('MCP record search over the staff search', () => {
 
   it.effect('asks the staff search as the exact verified OAuth principal and returns its answer unchanged', () =>
     Effect.gen(function* authorizedRecords() {
-      const { controls, description, layer, search } = yield* setup();
+      const { controls, description, search } = yield* standalone();
       const answer: OntosSearchResponse = {
         next: 'next-page',
         partial: false,
@@ -496,12 +500,12 @@ describe('MCP record search over the staff search', () => {
         total: 31,
       };
       controls.search = () => Effect.succeed(answer);
-      const result = yield* invoke(search, {
+      const result = yield* search({
         cursor: 'first-page',
         includeArchived: true,
         query: 'Kotel',
         role: 'CUSTOMER',
-      }).pipe(Effect.provide(layer));
+      });
       expect(result.isError).not.toBe(true);
       expect(result.structuredContent).toEqual(answer);
       expect(controls.searches).toHaveLength(1);
@@ -530,32 +534,32 @@ describe('MCP record search over the staff search', () => {
 
   it.effect('a staff answer without hits stays a truthful zero, and a partial one stays partial', () =>
     Effect.gen(function* truthfulAnswers() {
-      const { controls, layer, search } = yield* setup();
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).structuredContent).toEqual(EMPTY);
-      const partial = Schema.decodeUnknownSync(OntosSearchResponseSchema)({
+      const { controls, search } = yield* standalone();
+      expect((yield* search()).structuredContent).toEqual(EMPTY);
+      const partial = yield* Schema.decodeUnknownEffect(OntosSearchResponseSchema)({
         partial: true,
         reports: [{ moduleId: 'party.registry', resourceType: 'party.registry.party', state: 'not-ready' }],
         results: [hit('partial-record')],
         total: 1,
       });
       controls.search = () => Effect.succeed(partial);
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).structuredContent).toEqual(partial);
+      expect((yield* search()).structuredContent).toEqual(partial);
       controls.search = () =>
         Effect.fail(new ReadHandlerUnavailable({ code: 'read_handler_unavailable', reason: 'Unavailable fixture' }));
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).toBe(true);
+      expect((yield* search()).isError).toBe(true);
     }),
   );
 
   it.effect('a staff search refusal of the request is an explicit MCP refusal, never an empty answer', () =>
     Effect.gen(function* refusedRequests() {
-      const { controls, layer, search } = yield* setup();
+      const { controls, search } = yield* standalone();
       controls.search = () => Effect.fail(new OntosSearchRequestRejected({ code: 'cursor' }));
-      expect(yield* invoke(search, { cursor: 'stale', query: 'kotel' }).pipe(Effect.provide(layer))).toMatchObject({
+      expect(yield* search({ cursor: 'stale', query: 'kotel' })).toMatchObject({
         _meta: { 'ontos/code': 'record_search_restart' },
         isError: true,
       });
       controls.search = () => Effect.fail(new OntosSearchRequestRejected({ code: 'filter' }));
-      expect(yield* invoke(search, { query: 'kotel', role: 'SUPPLIER' }).pipe(Effect.provide(layer))).toMatchObject({
+      expect(yield* search({ query: 'kotel', role: 'SUPPLIER' })).toMatchObject({
         _meta: { 'ontos/code': 'record_search_unsupported' },
         isError: true,
       });
@@ -564,15 +568,15 @@ describe('MCP record search over the staff search', () => {
 
   it.effect('current revocation and credential rejection are observed on the very next call, without a cache', () =>
     Effect.gen(function* freshAuthority() {
-      const { controls, layer, search } = yield* setup();
-      yield* invoke(search).pipe(Effect.provide(layer));
+      const { controls, search } = yield* standalone();
+      yield* search();
       controls.currentGrant = { ...grant, status: 'revoked' };
-      const revoked = yield* invoke(search).pipe(Effect.provide(layer));
+      const revoked = yield* search();
       expect(revoked).toMatchObject({ isError: true });
       expect(revoked._meta).toHaveProperty('mcp/www_authenticate');
       controls.currentGrant = grant;
       controls.tokenValid = false;
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).toBe(true);
+      expect((yield* search()).isError).toBe(true);
       expect(controls.searches).toHaveLength(1);
       expect(controls.tokenChecks).toHaveLength(3);
       expect(controls.grantReads).toBe(2);
@@ -581,7 +585,7 @@ describe('MCP record search over the staff search', () => {
 
   it.effect('cross-tenant/company/principal/client authority and changed composition fail closed', () =>
     Effect.gen(function* wrongContext() {
-      const { controls, installed, layer, search } = yield* setup();
+      const { controls, installed, search } = yield* standalone();
       for (const changes of [
         { tenantId: '00000000-0000-4000-8000-000000000099' },
         { legalEntityId: '00000000-0000-4000-8000-000000000099' },
@@ -589,30 +593,30 @@ describe('MCP record search over the staff search', () => {
         { clientId: 'https://another.test/client' },
       ]) {
         controls.currentGrant = { ...grant, ...changes };
-        expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).toBe(true);
+        expect((yield* search()).isError).toBe(true);
       }
       controls.currentGrant = grant;
       controls.installed = Effect.succeed({
         ...installed,
         composition: { ...installed.composition, revision: 'a'.repeat(64) },
       });
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).toBe(true);
+      expect((yield* search()).isError).toBe(true);
       controls.installed = Effect.fail(new InstalledModuleCatalogUnavailableError({ reason: 'Unavailable fixture' }));
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).toBe(true);
+      expect((yield* search()).isError).toBe(true);
       expect(controls.searches).toEqual([]);
     }),
   );
 
   it.effect('malformed authority, absent request services and transport identity mismatch fail honestly', () =>
     Effect.gen(function* malformedAuthority() {
-      const { controls, layer, search } = yield* setup();
+      const { controls, search, tool } = yield* standalone();
       // The actual verified-context constructor sees this malformed stored binding; no Schema-coerced replacement.
       controls.currentGrant = { ...grant, authBindingId: 'not-a-binding-uuid' };
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).isError).toBe(true);
+      expect((yield* search()).isError).toBe(true);
       controls.currentGrant = grant;
-      expect((yield* invoke(search)).isError).toBe(true);
-      const mismatched = yield* setup('not-this-request');
-      expect((yield* invoke(mismatched.search).pipe(Effect.provide(mismatched.layer))).isError).toBe(true);
+      expect((yield* tool.handler(DEFAULT_SEARCH)).isError).toBe(true);
+      const mismatched = yield* standalone('not-this-request');
+      expect((yield* mismatched.search()).isError).toBe(true);
       expect(mismatched.controls.searches).toEqual([]);
       expect(controls.searches).toEqual([]);
     }),
@@ -620,8 +624,8 @@ describe('MCP record search over the staff search', () => {
 
   it.effect('takes the staff request contract and forbids caller-supplied scope, types or page sizes', () =>
     Effect.gen(function* queryContract() {
-      const { controls, layer, search } = yield* setup();
-      yield* invoke(search, { query: 'k'.repeat(200) }).pipe(Effect.provide(layer));
+      const { controls, search } = yield* standalone();
+      yield* search({ query: 'k'.repeat(200) });
       expect(controls.searches.map(({ query }) => query)).toEqual(['k'.repeat(200)]);
       for (const args of [
         { query: 'k'.repeat(201) },
@@ -633,10 +637,7 @@ describe('MCP record search over the staff search', () => {
         { limit: 500, query: 'kotel' },
         { offset: 0, query: 'kotel' },
       ]) {
-        expect(
-          (yield* invoke(search, Schema.decodeUnknownSync(Schema.JsonObject)(args)).pipe(Effect.provide(layer)))
-            .isError,
-        ).toBe(true);
+        expect((yield* search(yield* Schema.decodeUnknownEffect(Schema.JsonObject)(args))).isError).toBe(true);
       }
       expect(controls.searches).toHaveLength(1);
     }),
@@ -644,18 +645,18 @@ describe('MCP record search over the staff search', () => {
 
   it.effect('does not use capped records snapshots or truncate the staff page', () =>
     Effect.gen(function* fullResults() {
-      const { controls, layer, search } = yield* setup();
+      const { controls, search } = yield* standalone();
       const results = Array.from({ length: 701 }, (_unused, index) => hit(`record-${index}`, `Záznam ${index}`));
       const answer: OntosSearchResponse = { partial: false, reports: [], results, total: 701 };
       controls.search = () => Effect.succeed(answer);
-      expect((yield* invoke(search).pipe(Effect.provide(layer))).structuredContent).toEqual(answer);
+      expect((yield* search()).structuredContent).toEqual(answer);
       // backend.callModule is a defect above: reaching a /reads/records snapshot fails this test immediately.
     }),
   );
 
   it.effect('capability-description search and the typed cap remain separate; read-only writes stay absent', () =>
     Effect.gen(function* unchangedCapabilities() {
-      const { catalog, controls, description, search, tools } = yield* setup();
+      const { catalog, controls, description, tool, tools } = yield* standalone();
       const capabilities = yield* Effect.fromNullishOr(tools.find(({ name }) => name === 'ontos_capabilities'));
       const result = yield* capabilities.handler({ query: 'poznámka' });
       expect(result.isError).not.toBe(true);
@@ -666,7 +667,7 @@ describe('MCP record search over the staff search', () => {
       expect(controls.tokenChecks).toEqual([]);
       expect(tools.map(({ name }) => name)).not.toContain('ontos_execute');
       expect(tools.map(({ name }) => name)).not.toContain('ontos_propose');
-      expect(search.annotations).toEqual({ openWorldHint: false, readOnlyHint: true });
+      expect(tool.annotations).toEqual({ openWorldHint: false, readOnlyHint: true });
       const source = yield* Effect.fromNullishOr(catalog.modules.at(0));
       const read = yield* Effect.fromNullishOr(source.tools.at(0));
       const overCap = {

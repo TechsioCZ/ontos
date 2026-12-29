@@ -42,7 +42,7 @@ import { installOperationalScope } from '@app/core-runtime/testing/actions';
 import { getReadServiceFactory } from '@app/core-runtime/testing/reads';
 import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/testing/scripted-pg-client';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Context, DateTime, Effect, Layer, Match, Option, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Match, Option, pipe, Schema } from 'effect';
 import { HttpApi } from 'effect/http-api';
 import { Reactivity } from 'effect/reactivity';
 import { SqlError, UnknownError } from 'effect/sql/SqlError';
@@ -245,11 +245,12 @@ const scoped = <A, E, R>(
   scope: OperationalScope = executorScope,
 ) =>
   Effect.gen(function* transact() {
-    const db = yield* makeWithDefaults();
+    const databaseContext = yield* Layer.build(script.layer);
+    const db = yield* makeWithDefaults().pipe(Effect.provideContext(databaseContext));
     return yield* db.transaction((transaction) =>
       installOperationalScope(transaction, scope, defineDatabaseIdentityEnrollment([])).pipe(Effect.flatMap(run)),
     );
-  }).pipe(Effect.provide(script.layer));
+  }).pipe(Effect.scoped);
 
 const withoutStatements = <A, E, R>(script: ReturnType<typeof fixture>, run: () => Effect.Effect<A, E, R>) =>
   Effect.suspend(() => {
@@ -760,14 +761,14 @@ describe('catalog-search-currentness admission', () => {
     () =>
       Effect.gen(function* refuses() {
         const unrelayed = {
-          ...Schema.decodeUnknownSync(TrustedPrincipalContextSchema)({
+          ...(yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
             authBindingId: uuid('a8888888', 1),
             authContextRef: 'better-auth-api-key:storefront',
             authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID,
             authMethod: 'api_key',
             principalId,
             tenantId,
-          }),
+          })),
           correlationId: 'discovery-read-admission-test',
         };
         const refused: readonly OperationalScope[] = [
@@ -809,8 +810,8 @@ describe('discovery-classifications binding', () => {
       expect(items.map((item) => isInactive(item))).toEqual([false, true, false]);
       const observations = observationsOf(response);
       expect(observations).toHaveLength(2);
-      const wire = Schema.encodeSync(DiscoveryClassificationsResponseSchema)(response);
-      expect(Schema.decodeUnknownSync(DiscoveryClassificationsResponseSchema)(wire)).toEqual(response);
+      const wire = yield* Schema.encodeEffect(DiscoveryClassificationsResponseSchema)(response);
+      expect(yield* Schema.decodeUnknownEffect(DiscoveryClassificationsResponseSchema)(wire)).toEqual(response);
       expect(
         observations.map((item) => [DateTime.formatIso(item.effectiveAt), DateTime.formatIso(item.observedAt)]),
       ).toEqual([
@@ -905,7 +906,7 @@ describe('discovery-classifications binding', () => {
       const foreignProofs = observationsOf(foreignObserved);
       expect(foreignProofs).toHaveLength(1);
       const foreignRequest = decodeRequest(
-        Schema.encodeUnknownSync(DiscoveryClassificationsRequestSchema)({
+        yield* Schema.encodeUnknownEffect(DiscoveryClassificationsRequestSchema)({
           _tag: 'VERIFY',
           observations: foreignProofs,
         }),
@@ -976,7 +977,7 @@ describe('discovery-classifications binding', () => {
         result: { _tag: 'IMPACTED', productRefs: [ref(inactiveProduct), ref(activeProduct)] },
       });
       expect(runCover).toMatchObject({ evidence: { resultCount: 0 }, result: { _tag: 'COVERED' } });
-      const buildInputs = [
+      const buildInputs: readonly DiscoveryClassificationsRequest[] = [
         mixedPage,
         { _tag: 'VERIFY', observations: observationsOf(yield* answer(mixedPage, fixture())) },
         cover,
@@ -984,13 +985,17 @@ describe('discovery-classifications binding', () => {
         { _tag: 'OBSERVE_FENCE' },
       ];
       const strictly = { onExcessProperty: 'error' } as const;
-      const toWire = Schema.encodeUnknownSync(DiscoveryClassificationsRequestSchema, strictly);
+      const toWire = Schema.encodeEffect(DiscoveryClassificationsRequestSchema, strictly);
+      const wires = yield* pipe(
+        buildInputs,
+        Effect.forEach((input) => toWire(input)),
+      );
       const decodeBuild = Schema.decodeUnknownOption(DiscoveryClassificationsRequestSchema, strictly);
-      expect(buildInputs.every((input) => Option.isSome(decodeBuild(toWire(input))))).toBe(true);
+      expect(wires.every((input) => Option.isSome(decodeBuild(input)))).toBe(true);
       expect(
         DiscoveryClassificationsRequestSchema.members.map((member) =>
-          buildInputs.flatMap((input, candidate) =>
-            Option.isSome(Schema.decodeUnknownOption(member, strictly)(toWire(input))) ? [candidate] : [],
+          wires.flatMap((input, candidate) =>
+            Option.isSome(Schema.decodeUnknownOption(member, strictly)(input)) ? [candidate] : [],
           ),
         ),
       ).toEqual([[0], [1], [2], [3], [4]]);

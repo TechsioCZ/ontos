@@ -1,4 +1,4 @@
-import { Effect, Option, Schema } from 'effect';
+import { Layer, Effect, Option, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
 import { FetchHttpClient } from 'effect/http';
 import { expect, it } from 'effect-rstest';
@@ -6,7 +6,7 @@ import { expect, it } from 'effect-rstest';
 import { openShellClient } from '../search-local/session.mts';
 import { FIXTURE_NAMES, ensureAxisFixture, fixtureUuid } from './axis-fixture.mts';
 import type { JsonValue } from './http.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 
 /*
  * The fixed axis fixture against a scripted Catalog: the first run creates each item under its fixed key; a later run
@@ -160,22 +160,21 @@ const scriptedCatalog = () => {
 
 const ensure = (catalog: ReturnType<typeof scriptedCatalog>, mode: Mode) =>
   Effect.gen(function* fixture() {
+    const services = yield* Layer.build(Layer.merge(FetchHttpClient.layer, SecureRandom.layerWebCrypto));
     const session = {
-      client: yield* openShellClient(shellOrigin),
+      client: yield* openShellClient(shellOrigin).pipe(Effect.provideContext(services)),
       compositionRevision,
       email: 'owner@example.invalid',
       principalId: 'owner',
       shellOrigin,
       tenantId,
     };
-    const found = yield* ensureAxisFixture(session);
+    const found = yield* ensureAxisFixture(session).pipe(Effect.provideContext(services));
     const checks = yield* (yield* ProofRecorder).checks;
     return { checks, found };
   }).pipe(
-    Effect.provide(FetchHttpClient.layer),
     Effect.provideService(FetchHttpClient.Fetch, catalog.fetchFor(mode)),
-    Effect.provide(ProofRecorderLive),
-    Effect.provide(SecureRandom.layerWebCrypto),
+    Effect.provideServiceEffect(ProofRecorder, proofRecorder),
   );
 
 const ITEMS = 11;

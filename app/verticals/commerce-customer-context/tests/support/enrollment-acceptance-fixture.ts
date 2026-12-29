@@ -1,6 +1,6 @@
 import { loadDatabaseConnectionPair, scopedRoutineInvokerFromTransaction } from '@app/core-runtime';
 import { eq, sql } from 'drizzle-orm';
-import { Context, Effect, Schema } from 'effect';
+import { Context, Effect, Layer, Schema } from 'effect';
 
 import { layerTestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
 import type { TestDatabaseFromClient } from '../../../../packages/core-runtime/tests/support/database.ts';
@@ -134,11 +134,15 @@ export const makeEnrollmentAcceptanceFixture = Effect.fnUntraced(function* makeE
   const connections = yield* loadDatabaseConnectionPair();
   const adminClient = yield* acquireFixturePgClient(connections.admin.connectionString);
   const runtimeClient = yield* acquireFixturePgClient(connections.runtime.connectionString, 4);
-  const admin = yield* AcceptanceDatabase.pipe(
-    Effect.provide(layerTestDatabaseFromClient(AcceptanceDatabase, adminClient, commerceCustomerContextRelations)),
+  const admin = Context.get(
+    yield* Layer.build(layerTestDatabaseFromClient(AcceptanceDatabase, adminClient, commerceCustomerContextRelations)),
+    AcceptanceDatabase,
   );
-  const runtime = yield* AcceptanceDatabase.pipe(
-    Effect.provide(layerTestDatabaseFromClient(AcceptanceDatabase, runtimeClient, commerceCustomerContextRelations)),
+  const runtime = Context.get(
+    yield* Layer.build(
+      layerTestDatabaseFromClient(AcceptanceDatabase, runtimeClient, commerceCustomerContextRelations),
+    ),
+    AcceptanceDatabase,
   );
   const cleanup = () =>
     admin

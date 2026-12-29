@@ -224,7 +224,7 @@ describe('Inventory source absence, zero, and Currentness', () => {
 
   it.effect('does not carry Current evidence across an owner configuration change', () =>
     Effect.gen(function* ownerChanged() {
-      const replacementOwner = Schema.decodeUnknownSync(InventoryBackendConfigurationRefSchema)({
+      const replacementOwner = yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationRefSchema)({
         ...ownerConfigurationRef,
         resourceId: 'abababab-abab-4bab-8bab-abababababab',
       });
@@ -307,7 +307,7 @@ describe('Inventory source absence, zero, and Currentness', () => {
   it.effect('maps #833 material-coverage uncertainty to INDETERMINATE and retains exact assertion evidence', () =>
     Effect.gen(function* materialCoverageUnknown() {
       const assertion = makeAssertion('7');
-      const evaluation = Schema.decodeUnknownSync(InventorySourceAssertionEvaluationSchema)({
+      const evaluation = yield* Schema.decodeUnknownEffect(InventorySourceAssertionEvaluationSchema)({
         _tag: 'INDETERMINATE',
         assertion,
         materialEffectIds: [effectId],
@@ -332,7 +332,7 @@ describe('Inventory source absence, zero, and Currentness', () => {
   it.effect('does not let historical source evidence replace a still-Current prior value', () =>
     Effect.gen(function* historical() {
       const assertion = makeAssertion('3');
-      const evaluation = Schema.decodeUnknownSync(InventorySourceAssertionEvaluationSchema)({
+      const evaluation = yield* Schema.decodeUnknownEffect(InventorySourceAssertionEvaluationSchema)({
         _tag: 'HISTORICAL',
         assertion,
         postEffectOnHand: null,
@@ -369,7 +369,7 @@ describe('Inventory source absence, zero, and Currentness', () => {
 
   it.effect('fails typed when owner or assertion Position scope differs', () =>
     Effect.gen(function* scopeMismatch() {
-      const replacementOwner = Schema.decodeUnknownSync(InventoryBackendConfigurationRefSchema)({
+      const replacementOwner = yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationRefSchema)({
         ...ownerConfigurationRef,
         resourceId: 'abababab-abab-4bab-8bab-abababababab',
       });
@@ -380,11 +380,11 @@ describe('Inventory source absence, zero, and Currentness', () => {
         }),
       );
 
-      const wrongPositionAssertion = Schema.decodeUnknownSync(InventorySourceAssertionSchema)({
+      const wrongPositionAssertion = yield* Schema.decodeUnknownEffect(InventorySourceAssertionSchema)({
         ...makeAssertion('5'),
         positionRef: { ...positionRef, resourceId: 'bcbcbcbc-bcbc-4bcb-8bcb-bcbcbcbcbcbc' },
       });
-      const wrongPositionEvaluation = Schema.decodeUnknownSync(InventorySourceAssertionEvaluationSchema)({
+      const wrongPositionEvaluation = yield* Schema.decodeUnknownEffect(InventorySourceAssertionEvaluationSchema)({
         _tag: 'DETERMINATE',
         assertion: wrongPositionAssertion,
         postEffectOnHand: { amount: '5', unitRef },
@@ -402,7 +402,7 @@ describe('Inventory source absence, zero, and Currentness', () => {
   it.effect('fails typed on assertion quantity mismatch and a historical Position', () =>
     Effect.gen(function* invalidPositionOrQuantity() {
       const assertion = makeAssertion('5');
-      const mismatchedEvaluation = Schema.decodeUnknownSync(InventorySourceAssertionEvaluationSchema)({
+      const mismatchedEvaluation = yield* Schema.decodeUnknownEffect(InventorySourceAssertionEvaluationSchema)({
         _tag: 'DETERMINATE',
         assertion,
         postEffectOnHand: { amount: '6', unitRef },
@@ -413,7 +413,7 @@ describe('Inventory source absence, zero, and Currentness', () => {
       );
 
       const current = makePosition();
-      const historical = Schema.decodeUnknownSync(StockPositionSchema)({
+      const historical = yield* Schema.decodeUnknownEffect(StockPositionSchema)({
         ...current,
         endedAt: evaluatedAt,
         lifecycle: 'HISTORICAL',

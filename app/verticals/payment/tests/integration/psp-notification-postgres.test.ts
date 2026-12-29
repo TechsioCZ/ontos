@@ -1,9 +1,10 @@
+import { notificationStores } from '../support/psp-native-gateway.fixture.ts';
 import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@app/core-runtime/outbox/worker';
 import { GatewayContextResponseSchema } from '@app/shared-contracts';
-import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+
 import type { PgClient } from '@effect/sql-pg';
-import { DateTime, Effect, Layer, Option, Ref, Schema } from 'effect';
+import { Context, DateTime, Effect, Option, Ref, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import { installOperationalScope } from '../../../../packages/core-runtime/src/db/scoped-transaction.ts';
@@ -20,17 +21,13 @@ import {
   GatewayProviderAccountRefSchema,
 } from '../../shared/domain/psp-configuration.ts';
 import type { GatewayEnvironment } from '../../shared/domain/psp-vocabulary.ts';
-import { GatewayBindingResolverLive } from '../../src/integrations/psp/binding-resolver-live.ts';
-import { ProviderDispatchLedgerLive } from '../../src/integrations/psp/dispatch-ledger-live.ts';
+
 import { ProviderDispatchLedger } from '../../src/integrations/psp/dispatch-ledger.ts';
 import type { ProviderDispatchIdentity } from '../../src/integrations/psp/dispatch-ledger.ts';
-import { ProviderEvidenceStoreLive } from '../../src/integrations/psp/evidence-store-live.ts';
+
 import { ProviderEvidenceStore } from '../../src/integrations/psp/evidence-store.ts';
-import {
-  ProviderEvidenceSubmissionTransport,
-  ProviderEvidenceSubmitterLive,
-} from '../../src/integrations/psp/evidence-submission-live.ts';
-import { ProviderNotificationStoreLive } from '../../src/integrations/psp/notification-store-live.ts';
+import { ProviderEvidenceSubmissionTransport } from '../../src/integrations/psp/evidence-submission-live.ts';
+
 import {
   ProviderNotificationIdSchema,
   ProviderNotificationStore,
@@ -77,13 +74,6 @@ const RECEIVED_AT = '2026-11-12T09:00:00.000Z';
 const OBSERVED_AT = '2026-11-12T09:00:05.000Z';
 const STRIPE_IDENTITY = '{"_tag":"STRIPE","accountId":"acct_1TestAccount"}';
 const AMOUNT = { amountMinor: 100_000, currency: 'CZK' } as const;
-
-const storesLayer = Layer.mergeAll(
-  ProviderDispatchLedgerLive,
-  ProviderNotificationStoreLive,
-  GatewayBindingResolverLive,
-  ProviderEvidenceSubmitterLive,
-).pipe(Layer.provideMerge(ProviderEvidenceStoreLive), Layer.provide(nodeCryptoLayer));
 
 const NO_COMPLETION: OutboxWorkerLegalEntityScope['completionPublisher'] = {
   publish: () => Effect.die('Notification processing publishes no completion'),
@@ -255,7 +245,7 @@ const preparedCollect = Effect.fn('PspNotificationFixture.collect')(function* pr
         }),
       ),
     ),
-  ).pipe(Effect.provide(storesLayer));
+  );
   return identity;
 });
 
@@ -448,7 +438,7 @@ const processNative = (
     const statements = yield* Ref.make<readonly AcceptPaymentObservationPayload[]>([]);
     const recordLookup = (request: GatewayLookupRequest) =>
       Ref.update(lookups, (all) => [...all, request]).pipe(Effect.andThen(input.findings(request)), Effect.orDie);
-    const adapters = Layer.succeed(GatewayProviderAdapters, {
+    const adapters = Context.make(GatewayProviderAdapters, {
       forFamily: () =>
         Effect.succeed({
           capabilities: {
@@ -494,10 +484,7 @@ const processNative = (
     };
     const result = yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
       processProviderNotification({ notificationId: input.notificationId, scope: worker, workerContext }),
-    ).pipe(
-      Effect.provide(Layer.merge(storesLayer, adapters)),
-      Effect.provideService(ProviderEvidenceSubmissionTransport, transport),
-    );
+    ).pipe(Effect.provideContext(adapters), Effect.provideService(ProviderEvidenceSubmissionTransport, transport));
     return {
       lookups: yield* Ref.get(lookups),
       result: summaryOf(result),
@@ -537,374 +524,377 @@ const notificationRow = (runtimeClient: PgClient.PgClient, scope: PaymentTestSco
 const signedPaymentIntentBody = (eventId: string, intentId: string, orderReference: string) =>
   `{"id":"${eventId}","object":"event","type":"payment_intent.succeeded","data":{"object":{"id":"${intentId}","object":"payment_intent","metadata":{"ontos_order_reference":"${orderReference}"}}}}`;
 
-it.live('#1157 Create response lost then notification arrives correlates and enables a later refund', () =>
-  Effect.scoped(
-    Effect.gen(function* lostResponse() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const binding = yield* stripeBinding(runtimeClient, scope, 'SANDBOX');
-      const collect = yield* preparedCollect(runtime, scope, binding);
-      // The create response was lost: the dispatch is OUTCOME_UNKNOWN and knows no provider object.
-      yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
-        Effect.service(ProviderDispatchLedger).pipe(
-          Effect.flatMap((ledger) =>
-            ledger.recordOutcomeUnknown({
-              at: DateTime.makeUnsafe(OBSERVED_AT),
+const recoveryThenNotificationScenario = Effect.gen(function* recoveryThenNotification() {
+  const { runtime: runtimeClient } = yield* testDatabaseClients;
+  const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+  const scope = yield* makeTestScope;
+  const binding = yield* stripeBinding(runtimeClient, scope, 'SANDBOX');
+  const collect = yield* preparedCollect(runtime, scope, binding);
+  const intent = yield* Schema.decodeUnknownEffect(ProviderObjectRefSchema)({
+    _tag: 'STRIPE_PAYMENT_INTENT',
+    id: 'pi_native_notification',
+  });
+  yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
+    Effect.service(ProviderDispatchLedger).pipe(
+      Effect.flatMap((ledger) =>
+        ledger.recordAcknowledged({
+          customerRedirectUrl: Option.none(),
+          operationId: collect.operationId,
+          providerPaymentRef: Option.some(intent),
+          providerRefundRef: Option.none(),
+          respondedAt: DateTime.makeUnsafe(OBSERVED_AT),
+          scope: worker,
+          workerContext,
+        }),
+      ),
+    ),
+  );
+  // A recovery lookup proved the collection and left its evidence pending submission.
+  const proven = yield* confirmedFinding(collect.operationId, intent);
+  const recovered = yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
+    Effect.service(ProviderEvidenceStore).pipe(
+      Effect.flatMap((store) =>
+        Effect.fromOption(proven.evidence).pipe(
+          Effect.flatMap((evidence) =>
+            store.append({
+              bindingId: binding.bindingId,
+              evidence,
+              notificationId: Option.none(),
               operationId: collect.operationId,
+              origin: 'RECOVERY_LOOKUP',
+              paymentId: collect.paymentId,
               scope: worker,
               workerContext,
             }),
           ),
         ),
-      ).pipe(Effect.provide(storesLayer));
-      const intent = Schema.decodeUnknownSync(ProviderObjectRefSchema)({
-        _tag: 'STRIPE_PAYMENT_INTENT',
-        id: 'pi_native_notification',
-      });
-      const { orderReference } = deriveProviderCorrelation(collect.operationId);
-      const notificationId = yield* captureNotification(runtimeClient, scope, binding, {
-        body: signedPaymentIntentBody('evt_native_lost', 'pi_native_notification', orderReference),
-        eventId: 'evt_native_lost',
-        refs: [intent],
-      });
+      ),
+    ),
+  );
+  const notificationId = yield* captureNotification(runtimeClient, scope, binding, {
+    body: signedPaymentIntentBody('evt_native_after_recovery', 'pi_native_notification', 'f'.repeat(32)),
+    eventId: 'evt_native_after_recovery',
+    refs: [intent],
+  });
 
-      const processed = yield* processNative(runtime, scope, {
-        a8: 'ACCEPT',
-        findings: () => Effect.all([confirmedFinding(collect.operationId, intent)]),
-        notificationId,
-      });
+  // The notification's lookup proves the same fact again: it is the pending row, not a conflict.
+  const processed = yield* processNative(runtime, scope, {
+    a8: 'ACCEPT',
+    findings: () => Effect.succeed([proven]),
+    notificationId,
+  });
 
-      expect(processed.result).toBe(`SETTLED ${collect.operationId} SUBMITTED [ACCEPTED]`);
-      const after = yield* inWorker(runtime, scope, ({ scope: worker }) =>
-        Effect.service(ProviderDispatchLedger).pipe(
-          Effect.flatMap((ledger) =>
-            Effect.all(
-              [
-                ledger.readByOperation({ operationId: collect.operationId, scope: worker }),
-                ledger.readByProviderRef({ bindingId: binding.bindingId, providerRef: intent, scope: worker }),
-              ],
-              { concurrency: 1 },
+  expect(processed.result).toBe(`SETTLED ${collect.operationId} SUBMITTED [ACCEPTED]`);
+  expect(processed.statements.map(({ sourceOccurrenceId }) => sourceOccurrenceId)).toEqual([
+    recovered.evidence.sourceOccurrenceId,
+  ]);
+  const rows = yield* evidenceRows(runtimeClient, scope, binding.bindingId);
+  expect(rows.map((row) => [row.notification_id, row.submission_state])).toEqual([[null, 'ACCEPTED']]);
+});
+
+it.layer(notificationStores, { excludeTestServices: true })((suite) => {
+  suite.effect('#1157 Create response lost then notification arrives correlates and enables a later refund', () =>
+    Effect.scoped(
+      Effect.gen(function* lostResponse() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const binding = yield* stripeBinding(runtimeClient, scope, 'SANDBOX');
+        const collect = yield* preparedCollect(runtime, scope, binding);
+        // The create response was lost: the dispatch is OUTCOME_UNKNOWN and knows no provider object.
+        yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
+          Effect.service(ProviderDispatchLedger).pipe(
+            Effect.flatMap((ledger) =>
+              ledger.recordOutcomeUnknown({
+                at: DateTime.makeUnsafe(OBSERVED_AT),
+                operationId: collect.operationId,
+                scope: worker,
+                workerContext,
+              }),
             ),
           ),
-        ),
-      ).pipe(Effect.provide(storesLayer));
-      const [byOperation, byRef] = after;
-      expect(byOperation.pipe(Option.map(({ state }) => state))).toEqual(Option.some('ACKNOWLEDGED'));
-      // A later refund or cancel of this collection now resolves its provider target from the ledger.
-      expect(byRef.pipe(Option.map(({ operationId }) => operationId))).toEqual(Option.some(collect.operationId));
-      expect(
-        byOperation.pipe(
-          Option.flatMap(({ providerPaymentRef }) => providerPaymentRef),
-          Option.exists((ref) => sameRef(ref, intent)),
-        ),
-      ).toBe(true);
-      // Evidence is linked to the notification and keeps its receipt instant; A8 got the same receipt instant.
-      const rows = yield* evidenceRows(runtimeClient, scope, binding.bindingId);
-      expect(rows).toEqual([
-        {
-          notification_id: notificationId,
-          operation_id: collect.operationId,
-          received_at: RECEIVED_AT,
-          submission_state: 'ACCEPTED',
-        },
-      ]);
-      const [statement] = processed.statements;
-      expect(Option.map(Option.fromUndefinedOr(statement?.receivedAt), DateTime.formatIso)).toEqual(
-        Option.some(RECEIVED_AT),
-      );
-      expect(yield* notificationRow(runtimeClient, scope, notificationId)).toEqual({
-        correlated_operation_id: collect.operationId,
-        state: 'SUBMITTED',
-      });
-    }),
-  ),
-);
+        );
+        const intent = yield* Schema.decodeUnknownEffect(ProviderObjectRefSchema)({
+          _tag: 'STRIPE_PAYMENT_INTENT',
+          id: 'pi_native_notification',
+        });
+        const { orderReference } = deriveProviderCorrelation(collect.operationId);
+        const notificationId = yield* captureNotification(runtimeClient, scope, binding, {
+          body: signedPaymentIntentBody('evt_native_lost', 'pi_native_notification', orderReference),
+          eventId: 'evt_native_lost',
+          refs: [intent],
+        });
 
-it.live('#1157 Executor crash after send: the notification acknowledges the PREPARED collection', () =>
-  Effect.scoped(
-    Effect.gen(function* preparedCollection() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const binding = yield* stripeBinding(runtimeClient, scope, 'SANDBOX');
-      // Sent, then the executor crashed before recording anything: the dispatch stays PREPARED.
-      const collect = yield* preparedCollect(runtime, scope, binding);
-      const intent = Schema.decodeUnknownSync(ProviderObjectRefSchema)({
-        _tag: 'STRIPE_PAYMENT_INTENT',
-        id: 'pi_native_notification',
-      });
-      const { orderReference } = deriveProviderCorrelation(collect.operationId);
-      const notificationId = yield* captureNotification(runtimeClient, scope, binding, {
-        body: signedPaymentIntentBody('evt_native_prepared', 'pi_native_notification', orderReference),
-        eventId: 'evt_native_prepared',
-        refs: [intent],
-      });
+        const processed = yield* processNative(runtime, scope, {
+          a8: 'ACCEPT',
+          findings: () => Effect.all([confirmedFinding(collect.operationId, intent)]),
+          notificationId,
+        });
 
-      const processed = yield* processNative(runtime, scope, {
-        a8: 'ACCEPT',
-        findings: () => Effect.all([confirmedFinding(collect.operationId, intent)]),
-        notificationId,
-      });
-
-      expect(processed.result).toBe(`SETTLED ${collect.operationId} SUBMITTED [ACCEPTED]`);
-      const byOperation = yield* inWorker(runtime, scope, ({ scope: worker }) =>
-        Effect.service(ProviderDispatchLedger).pipe(
-          Effect.flatMap((ledger) => ledger.readByOperation({ operationId: collect.operationId, scope: worker })),
-        ),
-      ).pipe(Effect.provide(storesLayer));
-      expect(byOperation.pipe(Option.map(({ state }) => state))).toEqual(Option.some('ACKNOWLEDGED'));
-      expect(
-        byOperation.pipe(
-          Option.flatMap(({ providerPaymentRef }) => providerPaymentRef),
-          Option.exists((ref) => sameRef(ref, intent)),
-        ),
-      ).toBe(true);
-    }),
-  ),
-);
-
-it.live('#1157 Browser-independent: notification alone drives the outcome', () =>
-  Effect.scoped(
-    Effect.gen(function* browserIndependent() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const binding = yield* stripeBinding(runtimeClient, scope, 'SANDBOX');
-      const collect = yield* preparedCollect(runtime, scope, binding);
-      const intent = Schema.decodeUnknownSync(ProviderObjectRefSchema)({
-        _tag: 'STRIPE_PAYMENT_INTENT',
-        id: 'pi_native_notification',
-      });
-      // No browser return, no return token read: the acknowledged dispatch and one notification suffice.
-      yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
-        Effect.service(ProviderDispatchLedger).pipe(
-          Effect.flatMap((ledger) =>
-            ledger.recordAcknowledged({
-              customerRedirectUrl: Option.none(),
-              operationId: collect.operationId,
-              providerPaymentRef: Option.some(intent),
-              providerRefundRef: Option.none(),
-              respondedAt: DateTime.makeUnsafe(OBSERVED_AT),
-              scope: worker,
-              workerContext,
-            }),
-          ),
-        ),
-      ).pipe(Effect.provide(storesLayer));
-      const notificationId = yield* captureNotification(runtimeClient, scope, binding, {
-        body: signedPaymentIntentBody('evt_native_alone', 'pi_native_notification', 'f'.repeat(32)),
-        eventId: 'evt_native_alone',
-        refs: [intent],
-      });
-      const processed = yield* processNative(runtime, scope, {
-        a8: 'ACCEPT',
-        findings: () => Effect.all([confirmedFinding(collect.operationId, intent)]),
-        notificationId,
-      });
-      expect(processed.result).toBe(`SETTLED ${collect.operationId} SUBMITTED [ACCEPTED]`);
-      expect(processed.statements).toHaveLength(1);
-      // A redelivery of the processed notification neither looks up nor submits again.
-      const redelivered = yield* processNative(runtime, scope, {
-        a8: 'ACCEPT',
-        findings: () => Effect.all([confirmedFinding(collect.operationId, intent)]),
-        notificationId,
-      });
-      expect(redelivered.result).toBe('ALREADY_PROCESSED SUBMITTED');
-      expect(redelivered.lookups).toEqual([]);
-      expect(redelivered.statements).toEqual([]);
-    }),
-  ),
-);
-
-it.live('#1157 #1158 A notification submits the same lookup fact a recovery left pending, once', () =>
-  Effect.scoped(
-    Effect.gen(function* recoveryThenNotification() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const binding = yield* stripeBinding(runtimeClient, scope, 'SANDBOX');
-      const collect = yield* preparedCollect(runtime, scope, binding);
-      const intent = Schema.decodeUnknownSync(ProviderObjectRefSchema)({
-        _tag: 'STRIPE_PAYMENT_INTENT',
-        id: 'pi_native_notification',
-      });
-      yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
-        Effect.service(ProviderDispatchLedger).pipe(
-          Effect.flatMap((ledger) =>
-            ledger.recordAcknowledged({
-              customerRedirectUrl: Option.none(),
-              operationId: collect.operationId,
-              providerPaymentRef: Option.some(intent),
-              providerRefundRef: Option.none(),
-              respondedAt: DateTime.makeUnsafe(OBSERVED_AT),
-              scope: worker,
-              workerContext,
-            }),
-          ),
-        ),
-      ).pipe(Effect.provide(storesLayer));
-      // A recovery lookup proved the collection and left its evidence pending submission.
-      const proven = yield* confirmedFinding(collect.operationId, intent);
-      const recovered = yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
-        Effect.service(ProviderEvidenceStore).pipe(
-          Effect.flatMap((store) =>
-            Effect.fromOption(proven.evidence).pipe(
-              Effect.flatMap((evidence) =>
-                store.append({
-                  bindingId: binding.bindingId,
-                  evidence,
-                  notificationId: Option.none(),
-                  operationId: collect.operationId,
-                  origin: 'RECOVERY_LOOKUP',
-                  paymentId: collect.paymentId,
-                  scope: worker,
-                  workerContext,
-                }),
+        expect(processed.result).toBe(`SETTLED ${collect.operationId} SUBMITTED [ACCEPTED]`);
+        const after = yield* inWorker(runtime, scope, ({ scope: worker }) =>
+          Effect.service(ProviderDispatchLedger).pipe(
+            Effect.flatMap((ledger) =>
+              Effect.all(
+                [
+                  ledger.readByOperation({ operationId: collect.operationId, scope: worker }),
+                  ledger.readByProviderRef({ bindingId: binding.bindingId, providerRef: intent, scope: worker }),
+                ],
+                { concurrency: 1 },
               ),
             ),
           ),
-        ),
-      ).pipe(Effect.provide(storesLayer));
-      const notificationId = yield* captureNotification(runtimeClient, scope, binding, {
-        body: signedPaymentIntentBody('evt_native_after_recovery', 'pi_native_notification', 'f'.repeat(32)),
-        eventId: 'evt_native_after_recovery',
-        refs: [intent],
-      });
-
-      // The notification's lookup proves the same fact again: it is the pending row, not a conflict.
-      const processed = yield* processNative(runtime, scope, {
-        a8: 'ACCEPT',
-        findings: () => Effect.succeed([proven]),
-        notificationId,
-      });
-
-      expect(processed.result).toBe(`SETTLED ${collect.operationId} SUBMITTED [ACCEPTED]`);
-      expect(processed.statements.map(({ sourceOccurrenceId }) => sourceOccurrenceId)).toEqual([
-        recovered.evidence.sourceOccurrenceId,
-      ]);
-      const rows = yield* evidenceRows(runtimeClient, scope, binding.bindingId);
-      expect(rows.map((row) => [row.notification_id, row.submission_state])).toEqual([[null, 'ACCEPTED']]);
-    }),
-  ),
-);
-
-it.live("#1157 Verified notification still needs the receiver's normal write admission", () =>
-  Effect.scoped(
-    Effect.gen(function* receiverAdmission() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const binding = yield* stripeBinding(runtimeClient, scope, 'SANDBOX');
-      const collect = yield* preparedCollect(runtime, scope, binding);
-      const intent = Schema.decodeUnknownSync(ProviderObjectRefSchema)({
-        _tag: 'STRIPE_PAYMENT_INTENT',
-        id: 'pi_native_notification',
-      });
-      yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
-        Effect.service(ProviderDispatchLedger).pipe(
-          Effect.flatMap((ledger) =>
-            ledger.recordAcknowledged({
-              customerRedirectUrl: Option.none(),
-              operationId: collect.operationId,
-              providerPaymentRef: Option.some(intent),
-              providerRefundRef: Option.none(),
-              respondedAt: DateTime.makeUnsafe(OBSERVED_AT),
-              scope: worker,
-              workerContext,
-            }),
+        );
+        const [byOperation, byRef] = after;
+        expect(byOperation.pipe(Option.map(({ state }) => state))).toEqual(Option.some('ACKNOWLEDGED'));
+        // A later refund or cancel of this collection now resolves its provider target from the ledger.
+        expect(byRef.pipe(Option.map(({ operationId }) => operationId))).toEqual(Option.some(collect.operationId));
+        expect(
+          byOperation.pipe(
+            Option.flatMap(({ providerPaymentRef }) => providerPaymentRef),
+            Option.exists((ref) => sameRef(ref, intent)),
           ),
-        ),
-      ).pipe(Effect.provide(storesLayer));
-      const notificationId = yield* captureNotification(runtimeClient, scope, binding, {
-        body: signedPaymentIntentBody('evt_native_denied', 'pi_native_notification', 'f'.repeat(32)),
-        eventId: 'evt_native_denied',
-        refs: [intent],
-      });
-      const processed = yield* processNative(runtime, scope, {
-        a8: 'SOURCE_FORBIDDEN',
-        findings: () => Effect.all([confirmedFinding(collect.operationId, intent)]),
-        notificationId,
-      });
-      expect(processed.result).toBe(`SETTLED ${collect.operationId} SUBMISSION_DENIED [DENIED]`);
-      const rows = yield* evidenceRows(runtimeClient, scope, binding.bindingId);
-      expect(rows.map((row) => row.submission_state)).toEqual(['DENIED']);
-      expect(yield* notificationRow(runtimeClient, scope, notificationId)).toEqual({
-        correlated_operation_id: collect.operationId,
-        state: 'SUBMISSION_DENIED',
-      });
-    }),
-  ),
-);
+        ).toBe(true);
+        // Evidence is linked to the notification and keeps its receipt instant; A8 got the same receipt instant.
+        const rows = yield* evidenceRows(runtimeClient, scope, binding.bindingId);
+        expect(rows).toEqual([
+          {
+            notification_id: notificationId,
+            operation_id: collect.operationId,
+            received_at: RECEIVED_AT,
+            submission_state: 'ACCEPTED',
+          },
+        ]);
+        const [statement] = processed.statements;
+        expect(Option.map(Option.fromUndefinedOr(statement?.receivedAt), DateTime.formatIso)).toEqual(
+          Option.some(RECEIVED_AT),
+        );
+        expect(yield* notificationRow(runtimeClient, scope, notificationId)).toEqual({
+          correlated_operation_id: collect.operationId,
+          state: 'SUBMITTED',
+        });
+      }),
+    ),
+  );
 
-it.live('#1156 Notification for another binding is never applied', () =>
-  Effect.scoped(
-    Effect.gen(function* otherBinding() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const owning = yield* stripeBinding(runtimeClient, scope, 'SANDBOX');
-      const other = yield* stripeBinding(runtimeClient, scope, 'LIVE');
-      const collect = yield* preparedCollect(runtime, scope, owning);
-      const intent = Schema.decodeUnknownSync(ProviderObjectRefSchema)({
-        _tag: 'STRIPE_PAYMENT_INTENT',
-        id: 'pi_native_notification',
-      });
-      yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
-        Effect.service(ProviderDispatchLedger).pipe(
-          Effect.flatMap((ledger) =>
-            ledger.recordOutcomeUnknown({
-              at: DateTime.makeUnsafe(OBSERVED_AT),
-              operationId: collect.operationId,
-              scope: worker,
-              workerContext,
-            }),
+  suite.effect('#1157 Executor crash after send: the notification acknowledges the PREPARED collection', () =>
+    Effect.scoped(
+      Effect.gen(function* preparedCollection() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const binding = yield* stripeBinding(runtimeClient, scope, 'SANDBOX');
+        // Sent, then the executor crashed before recording anything: the dispatch stays PREPARED.
+        const collect = yield* preparedCollect(runtime, scope, binding);
+        const intent = yield* Schema.decodeUnknownEffect(ProviderObjectRefSchema)({
+          _tag: 'STRIPE_PAYMENT_INTENT',
+          id: 'pi_native_notification',
+        });
+        const { orderReference } = deriveProviderCorrelation(collect.operationId);
+        const notificationId = yield* captureNotification(runtimeClient, scope, binding, {
+          body: signedPaymentIntentBody('evt_native_prepared', 'pi_native_notification', orderReference),
+          eventId: 'evt_native_prepared',
+          refs: [intent],
+        });
+
+        const processed = yield* processNative(runtime, scope, {
+          a8: 'ACCEPT',
+          findings: () => Effect.all([confirmedFinding(collect.operationId, intent)]),
+          notificationId,
+        });
+
+        expect(processed.result).toBe(`SETTLED ${collect.operationId} SUBMITTED [ACCEPTED]`);
+        const byOperation = yield* inWorker(runtime, scope, ({ scope: worker }) =>
+          Effect.service(ProviderDispatchLedger).pipe(
+            Effect.flatMap((ledger) => ledger.readByOperation({ operationId: collect.operationId, scope: worker })),
           ),
-        ),
-      ).pipe(Effect.provide(storesLayer));
-      // Another merchant's notification names the same provider object id and even this operation's order reference.
-      const { orderReference } = deriveProviderCorrelation(collect.operationId);
-      const notificationId = yield* captureNotification(runtimeClient, scope, other, {
-        body: signedPaymentIntentBody('evt_native_foreign', 'pi_native_notification', orderReference),
-        eventId: 'evt_native_foreign',
-        refs: [intent],
-      });
-      const processed = yield* processNative(runtime, scope, {
-        a8: 'ACCEPT',
-        findings: () => Effect.all([confirmedFinding(collect.operationId, intent)]),
-        notificationId,
-      });
-      expect(processed.result).toBe('HELD_UNCORRELATED order_reference_unknown');
-      expect(processed.lookups).toEqual([]);
-      expect(processed.statements).toEqual([]);
-      expect(yield* evidenceRows(runtimeClient, scope, owning.bindingId)).toEqual([]);
-      expect(yield* evidenceRows(runtimeClient, scope, other.bindingId)).toEqual([]);
-      const owningDispatch = yield* inWorker(runtime, scope, ({ scope: worker }) =>
-        Effect.service(ProviderDispatchLedger).pipe(
-          Effect.flatMap((ledger) => ledger.readByOperation({ operationId: collect.operationId, scope: worker })),
-        ),
-      ).pipe(Effect.provide(storesLayer));
-      expect(owningDispatch.pipe(Option.map(({ state }) => state))).toEqual(Option.some('OUTCOME_UNKNOWN'));
-      expect(yield* notificationRow(runtimeClient, scope, notificationId)).toEqual({
-        correlated_operation_id: null,
-        state: 'HELD_UNCORRELATED',
-      });
-      // The notification store itself refuses to correlate another binding's operation.
-      const refused = yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
-        Effect.service(ProviderNotificationStore).pipe(
-          Effect.flatMap((store) =>
-            store.transition({
-              correlatedOperationId: Option.some(collect.operationId),
-              notificationId,
-              scope: worker,
-              to: 'SUBMITTED',
-              workerContext,
-            }),
+        );
+        expect(byOperation.pipe(Option.map(({ state }) => state))).toEqual(Option.some('ACKNOWLEDGED'));
+        expect(
+          byOperation.pipe(
+            Option.flatMap(({ providerPaymentRef }) => providerPaymentRef),
+            Option.exists((ref) => sameRef(ref, intent)),
           ),
-          Effect.flip,
-        ),
-      ).pipe(Effect.provide(storesLayer));
-      expect(refused.reason).toBe('notification_transition_refused:binding_mismatch');
-    }),
-  ),
-);
+        ).toBe(true);
+      }),
+    ),
+  );
+
+  suite.effect('#1157 Browser-independent: notification alone drives the outcome', () =>
+    Effect.scoped(
+      Effect.gen(function* browserIndependent() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const binding = yield* stripeBinding(runtimeClient, scope, 'SANDBOX');
+        const collect = yield* preparedCollect(runtime, scope, binding);
+        const intent = yield* Schema.decodeUnknownEffect(ProviderObjectRefSchema)({
+          _tag: 'STRIPE_PAYMENT_INTENT',
+          id: 'pi_native_notification',
+        });
+        // No browser return, no return token read: the acknowledged dispatch and one notification suffice.
+        yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
+          Effect.service(ProviderDispatchLedger).pipe(
+            Effect.flatMap((ledger) =>
+              ledger.recordAcknowledged({
+                customerRedirectUrl: Option.none(),
+                operationId: collect.operationId,
+                providerPaymentRef: Option.some(intent),
+                providerRefundRef: Option.none(),
+                respondedAt: DateTime.makeUnsafe(OBSERVED_AT),
+                scope: worker,
+                workerContext,
+              }),
+            ),
+          ),
+        );
+        const notificationId = yield* captureNotification(runtimeClient, scope, binding, {
+          body: signedPaymentIntentBody('evt_native_alone', 'pi_native_notification', 'f'.repeat(32)),
+          eventId: 'evt_native_alone',
+          refs: [intent],
+        });
+        const processed = yield* processNative(runtime, scope, {
+          a8: 'ACCEPT',
+          findings: () => Effect.all([confirmedFinding(collect.operationId, intent)]),
+          notificationId,
+        });
+        expect(processed.result).toBe(`SETTLED ${collect.operationId} SUBMITTED [ACCEPTED]`);
+        expect(processed.statements).toHaveLength(1);
+        // A redelivery of the processed notification neither looks up nor submits again.
+        const redelivered = yield* processNative(runtime, scope, {
+          a8: 'ACCEPT',
+          findings: () => Effect.all([confirmedFinding(collect.operationId, intent)]),
+          notificationId,
+        });
+        expect(redelivered.result).toBe('ALREADY_PROCESSED SUBMITTED');
+        expect(redelivered.lookups).toEqual([]);
+        expect(redelivered.statements).toEqual([]);
+      }),
+    ),
+  );
+
+  suite.effect(
+    '#1157 #1158 A notification submits the same lookup fact a recovery left pending, once',
+    () => recoveryThenNotificationScenario,
+  );
+
+  suite.effect("#1157 Verified notification still needs the receiver's normal write admission", () =>
+    Effect.scoped(
+      Effect.gen(function* receiverAdmission() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const binding = yield* stripeBinding(runtimeClient, scope, 'SANDBOX');
+        const collect = yield* preparedCollect(runtime, scope, binding);
+        const intent = yield* Schema.decodeUnknownEffect(ProviderObjectRefSchema)({
+          _tag: 'STRIPE_PAYMENT_INTENT',
+          id: 'pi_native_notification',
+        });
+        yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
+          Effect.service(ProviderDispatchLedger).pipe(
+            Effect.flatMap((ledger) =>
+              ledger.recordAcknowledged({
+                customerRedirectUrl: Option.none(),
+                operationId: collect.operationId,
+                providerPaymentRef: Option.some(intent),
+                providerRefundRef: Option.none(),
+                respondedAt: DateTime.makeUnsafe(OBSERVED_AT),
+                scope: worker,
+                workerContext,
+              }),
+            ),
+          ),
+        );
+        const notificationId = yield* captureNotification(runtimeClient, scope, binding, {
+          body: signedPaymentIntentBody('evt_native_denied', 'pi_native_notification', 'f'.repeat(32)),
+          eventId: 'evt_native_denied',
+          refs: [intent],
+        });
+        const processed = yield* processNative(runtime, scope, {
+          a8: 'SOURCE_FORBIDDEN',
+          findings: () => Effect.all([confirmedFinding(collect.operationId, intent)]),
+          notificationId,
+        });
+        expect(processed.result).toBe(`SETTLED ${collect.operationId} SUBMISSION_DENIED [DENIED]`);
+        const rows = yield* evidenceRows(runtimeClient, scope, binding.bindingId);
+        expect(rows.map((row) => row.submission_state)).toEqual(['DENIED']);
+        expect(yield* notificationRow(runtimeClient, scope, notificationId)).toEqual({
+          correlated_operation_id: collect.operationId,
+          state: 'SUBMISSION_DENIED',
+        });
+      }),
+    ),
+  );
+
+  suite.effect('#1156 Notification for another binding is never applied', () =>
+    Effect.scoped(
+      Effect.gen(function* otherBinding() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const owning = yield* stripeBinding(runtimeClient, scope, 'SANDBOX');
+        const other = yield* stripeBinding(runtimeClient, scope, 'LIVE');
+        const collect = yield* preparedCollect(runtime, scope, owning);
+        const intent = yield* Schema.decodeUnknownEffect(ProviderObjectRefSchema)({
+          _tag: 'STRIPE_PAYMENT_INTENT',
+          id: 'pi_native_notification',
+        });
+        yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
+          Effect.service(ProviderDispatchLedger).pipe(
+            Effect.flatMap((ledger) =>
+              ledger.recordOutcomeUnknown({
+                at: DateTime.makeUnsafe(OBSERVED_AT),
+                operationId: collect.operationId,
+                scope: worker,
+                workerContext,
+              }),
+            ),
+          ),
+        );
+        // Another merchant's notification names the same provider object id and even this operation's order reference.
+        const { orderReference } = deriveProviderCorrelation(collect.operationId);
+        const notificationId = yield* captureNotification(runtimeClient, scope, other, {
+          body: signedPaymentIntentBody('evt_native_foreign', 'pi_native_notification', orderReference),
+          eventId: 'evt_native_foreign',
+          refs: [intent],
+        });
+        const processed = yield* processNative(runtime, scope, {
+          a8: 'ACCEPT',
+          findings: () => Effect.all([confirmedFinding(collect.operationId, intent)]),
+          notificationId,
+        });
+        expect(processed.result).toBe('HELD_UNCORRELATED order_reference_unknown');
+        expect(processed.lookups).toEqual([]);
+        expect(processed.statements).toEqual([]);
+        expect(yield* evidenceRows(runtimeClient, scope, owning.bindingId)).toEqual([]);
+        expect(yield* evidenceRows(runtimeClient, scope, other.bindingId)).toEqual([]);
+        const owningDispatch = yield* inWorker(runtime, scope, ({ scope: worker }) =>
+          Effect.service(ProviderDispatchLedger).pipe(
+            Effect.flatMap((ledger) => ledger.readByOperation({ operationId: collect.operationId, scope: worker })),
+          ),
+        );
+        expect(owningDispatch.pipe(Option.map(({ state }) => state))).toEqual(Option.some('OUTCOME_UNKNOWN'));
+        expect(yield* notificationRow(runtimeClient, scope, notificationId)).toEqual({
+          correlated_operation_id: null,
+          state: 'HELD_UNCORRELATED',
+        });
+        // The notification store itself refuses to correlate another binding's operation.
+        const refused = yield* inWorker(runtime, scope, ({ scope: worker, workerContext }) =>
+          Effect.service(ProviderNotificationStore).pipe(
+            Effect.flatMap((store) =>
+              store.transition({
+                correlatedOperationId: Option.some(collect.operationId),
+                notificationId,
+                scope: worker,
+                to: 'SUBMITTED',
+                workerContext,
+              }),
+            ),
+            Effect.flip,
+          ),
+        );
+        expect(refused.reason).toBe('notification_transition_refused:binding_mismatch');
+      }),
+    ),
+  );
+});

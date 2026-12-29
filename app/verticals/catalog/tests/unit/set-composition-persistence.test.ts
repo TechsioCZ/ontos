@@ -119,248 +119,252 @@ const futureHistoryTransaction = <O extends object, R extends object, C extends 
 };
 
 describe('Set composition persistence', () => {
-  it.effect('appends the complete fixed composition as one immutable revision', () =>
-    Effect.gen(function* appendRevision() {
-      const writes: { table: unknown; value: unknown }[] = [];
-      const verified: unknown[] = [];
-      const transaction = {
-        insert: (table: typeof setCompositions | typeof setCompositionRevisions | typeof setCompositionComponents) => ({
-          values: (
-            value:
-              | typeof setCompositions.$inferInsert
-              | typeof setCompositionRevisions.$inferInsert
-              | typeof setCompositionComponents.$inferInsert,
-          ) => {
-            writes.push({ table, value });
-            return Effect.succeed([]);
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('appends the complete fixed composition as one immutable revision', () =>
+      Effect.gen(function* appendRevision() {
+        const writes: { table: unknown; value: unknown }[] = [];
+        const verified: unknown[] = [];
+        const transaction = {
+          insert: (
+            table: typeof setCompositions | typeof setCompositionRevisions | typeof setCompositionComponents,
+          ) => ({
+            values: (
+              value:
+                | typeof setCompositions.$inferInsert
+                | typeof setCompositionRevisions.$inferInsert
+                | typeof setCompositionComponents.$inferInsert,
+            ) => {
+              writes.push({ table, value });
+              return Effect.succeed([]);
+            },
+          }),
+          select: () => ({
+            from: (
+              table: typeof products | typeof productVariants | typeof setCompositions | typeof setCompositionRevisions,
+            ) =>
+              selectedRows(
+                table === setCompositions || table === setCompositionRevisions
+                  ? []
+                  : [{ lifecycleState: 'ACTIVE', productId, variantId }],
+              ),
+          }),
+        };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = setCompositionPersistenceForScope(transaction, scope, {
+          verify: (candidate) => {
+            verified.push(candidate);
+            return Effect.succeed(true);
           },
-        }),
-        select: () => ({
-          from: (
-            table: typeof products | typeof productVariants | typeof setCompositions | typeof setCompositionRevisions,
-          ) =>
-            selectedRows(
-              table === setCompositions || table === setCompositionRevisions
-                ? []
-                : [{ lifecycleState: 'ACTIVE', productId, variantId }],
-            ),
-        }),
-      };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = setCompositionPersistenceForScope(transaction, scope, {
-        verify: (candidate) => {
-          verified.push(candidate);
-          return Effect.succeed(true);
-        },
-      });
-      const outcome = yield* service.publish(input);
-      expect(verified).toEqual([{ at: input.effectiveFrom, revision }]);
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('published', ({ revision: number }) => number),
-          Match.orElse(() => 0),
-        ),
-      ).toBe(1);
-      expect(writes).toHaveLength(4);
-      expect(writes[0]).toEqual({
-        table: setCompositions,
-        value: expect.objectContaining({ compositionId, currentRevision: 1, productId, variantId }),
-      });
-      expect(writes[1]).toEqual({
-        table: setCompositionRevisions,
-        value: expect.objectContaining({ changeKind: 'INITIAL', compositionId, revision: 1 }),
-      });
-      expect(writes.slice(2).map(({ value }) => value)).toEqual([
-        expect.objectContaining({ componentId: revision.components[0]?.componentId, quantityAmount: '1' }),
-        expect.objectContaining({ componentId: revision.components[1]?.componentId, quantityAmount: '2' }),
-      ]);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        });
+        const outcome = yield* service.publish(input);
+        expect(verified).toEqual([{ at: input.effectiveFrom, revision }]);
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('published', ({ revision: number }) => number),
+            Match.orElse(() => 0),
+          ),
+        ).toBe(1);
+        expect(writes).toHaveLength(4);
+        expect(writes[0]).toEqual({
+          table: setCompositions,
+          value: expect.objectContaining({ compositionId, currentRevision: 1, productId, variantId }),
+        });
+        expect(writes[1]).toEqual({
+          table: setCompositionRevisions,
+          value: expect.objectContaining({ changeKind: 'INITIAL', compositionId, revision: 1 }),
+        });
+        expect(writes.slice(2).map(({ value }) => value)).toEqual([
+          expect.objectContaining({ componentId: revision.components[0]?.componentId, quantityAmount: '1' }),
+          expect.objectContaining({ componentId: revision.components[1]?.componentId, quantityAmount: '2' }),
+        ]);
+      }),
+    );
 
-  it.effect('rejects a stale expected revision without appending any rows', () =>
-    Effect.gen(function* staleRevision() {
-      const transaction = {
-        insert: () => {
-          throw new Error('Stale publication must not write');
-        },
-        select: () => ({
-          from: (table: PublishSelectTable) => {
-            if (table === setCompositionRevisions) {
-              return selectedRows([]);
-            }
-            if (table === setCompositions) {
-              return selectedRows([{ compositionId, currentRevision: 2, productId, variantId }]);
-            }
-            return selectedRows([{ lifecycleState: 'ACTIVE', productId, variantId }]);
+    suite.effect('rejects a stale expected revision without appending any rows', () =>
+      Effect.gen(function* staleRevision() {
+        const transaction = {
+          insert: () => {
+            throw new Error('Stale publication must not write');
           },
-        }),
-      };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = setCompositionPersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
-      const outcome = yield* service.publish(input);
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('stale', ({ actualRevision }) => actualRevision),
-          Match.orElse(() => 0),
-        ),
-      ).toBe(2);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+          select: () => ({
+            from: (table: PublishSelectTable) => {
+              if (table === setCompositionRevisions) {
+                return selectedRows([]);
+              }
+              if (table === setCompositions) {
+                return selectedRows([{ compositionId, currentRevision: 2, productId, variantId }]);
+              }
+              return selectedRows([{ lifecycleState: 'ACTIVE', productId, variantId }]);
+            },
+          }),
+        };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = setCompositionPersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
+        const outcome = yield* service.publish(input);
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('stale', ({ actualRevision }) => actualRevision),
+            Match.orElse(() => 0),
+          ),
+        ).toBe(2);
+      }),
+    );
 
-  it.effect('recognizes a corrected old quantity but fails closed before advancing Current', () =>
-    Effect.gen(function* correctedQuantity() {
-      const priorRow = {
-        changeKind: 'INITIAL',
-        compositionId,
-        effectiveFrom: input.effectiveFrom,
-        effectiveTo: null,
-        evidenceRefs: ['catalog:verified'],
-        lifecycleState: 'ACTIVE',
-        predecessorRevision: null,
-        productId,
-        reason: 'Initial fixed composition',
-        revision: 1,
-        variantId,
-      };
-      const componentRows = revision.components.map((component) => ({
-        componentId: component.componentId,
-        componentProductId: component.selection.productRef.resourceId,
-        componentVariantId: component.selection.variantRef.resourceId,
-        configuration: null,
-        packageContentRevision: null,
-        packageDefinitionId: null,
-        quantityAmount: component.quantity.amount,
-        quantityUnitId: component.quantity.unitRef.resourceId,
-      }));
-      let revisionReads = 0;
-      const transaction = {
-        insert: () => {
-          throw new Error('Correction must not write before impact authority');
-        },
-        select: () => ({
-          from: (table: PublishSelectTable | typeof setCompositionComponents) => {
-            if (table === setCompositionRevisions) {
-              revisionReads += 1;
-              return revisionReads === 1 ? selectedRows([]) : selectedRows([priorRow]);
-            }
-            if (table === setCompositionComponents) {
-              return queriedRows(componentRows);
-            }
-            if (table === setCompositions) {
-              return selectedRows([{ compositionId, currentRevision: 1, productId, variantId }]);
-            }
-            return selectedRows([{ lifecycleState: 'ACTIVE', productId, variantId }]);
+    suite.effect('recognizes a corrected old quantity but fails closed before advancing Current', () =>
+      Effect.gen(function* correctedQuantity() {
+        const priorRow = {
+          changeKind: 'INITIAL',
+          compositionId,
+          effectiveFrom: input.effectiveFrom,
+          effectiveTo: null,
+          evidenceRefs: ['catalog:verified'],
+          lifecycleState: 'ACTIVE',
+          predecessorRevision: null,
+          productId,
+          reason: 'Initial fixed composition',
+          revision: 1,
+          variantId,
+        };
+        const componentRows = revision.components.map((component) => ({
+          componentId: component.componentId,
+          componentProductId: component.selection.productRef.resourceId,
+          componentVariantId: component.selection.variantRef.resourceId,
+          configuration: null,
+          packageContentRevision: null,
+          packageDefinitionId: null,
+          quantityAmount: component.quantity.amount,
+          quantityUnitId: component.quantity.unitRef.resourceId,
+        }));
+        let revisionReads = 0;
+        const transaction = {
+          insert: () => {
+            throw new Error('Correction must not write before impact authority');
           },
-        }),
-        update: () => {
-          throw new Error('Correction must not advance Current');
-        },
-      };
-      const corrected = Schema.decodeUnknownSync(SetCompositionRevisionSchema)({
-        ...revision,
-        components: [
-          revision.components[0],
-          {
-            ...revision.components[1],
-            quantity: { amount: '3', unitRef: EffectArray.getUnsafe(revision.components, 1).quantity.unitRef },
+          select: () => ({
+            from: (table: PublishSelectTable | typeof setCompositionComponents) => {
+              if (table === setCompositionRevisions) {
+                revisionReads += 1;
+                return revisionReads === 1 ? selectedRows([]) : selectedRows([priorRow]);
+              }
+              if (table === setCompositionComponents) {
+                return queriedRows(componentRows);
+              }
+              if (table === setCompositions) {
+                return selectedRows([{ compositionId, currentRevision: 1, productId, variantId }]);
+              }
+              return selectedRows([{ lifecycleState: 'ACTIVE', productId, variantId }]);
+            },
+          }),
+          update: () => {
+            throw new Error('Correction must not advance Current');
           },
-        ],
-        predecessor: revision.reference,
-        provenance: {
-          changeKind: 'EVIDENCE_CORRECTION',
-          evidenceRefs: ['original-data-error:source-record-42'],
-          reason: 'Old source recorded two, actual set held three',
-        },
-        reference: { ...revision.reference, revision: 2 },
-      });
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = setCompositionPersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
-      const outcome = yield* service.publish({
-        ...input,
-        actionInvocationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
-        effectiveFrom: new Date('2026-09-18T00:00:00.000Z'),
-        expectedRevision: 1,
-        revision: corrected,
-      });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('invalid', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+        };
+        const corrected = yield* Schema.decodeUnknownEffect(SetCompositionRevisionSchema)({
+          ...revision,
+          components: [
+            revision.components[0],
+            {
+              ...revision.components[1],
+              quantity: { amount: '3', unitRef: EffectArray.getUnsafe(revision.components, 1).quantity.unitRef },
+            },
+          ],
+          predecessor: revision.reference,
+          provenance: {
+            changeKind: 'EVIDENCE_CORRECTION',
+            evidenceRefs: ['original-data-error:source-record-42'],
+            reason: 'Old source recorded two, actual set held three',
+          },
+          reference: { ...revision.reference, revision: 2 },
+        });
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = setCompositionPersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
+        const outcome = yield* service.publish({
+          ...input,
+          actionInvocationId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+          effectiveFrom: new Date('2026-09-18T00:00:00.000Z'),
+          expectedRevision: 1,
+          revision: corrected,
+        });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('invalid', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }),
+    );
 
-  it.effect('returns the retained revision for an exact Action replay without a second write', () =>
-    Effect.gen(function* exactReplay() {
-      const owner = { compositionId, currentRevision: 1, productId, variantId };
-      const row = {
-        actingPrincipalId: principalId,
-        actionInvocationId: input.actionInvocationId,
-        changeKind: 'INITIAL',
-        compositionId,
-        definedBy: null,
-        effectiveFrom: input.effectiveFrom,
-        effectiveTo: null,
-        evidenceRefs: ['catalog:verified'],
-        lifecycleState: 'ACTIVE',
-        predecessorRevision: null,
-        productId,
-        reason: 'Initial fixed composition',
-        revision: 1,
-        tenantId,
-        variantId,
-      };
-      const components = revision.components.map((component) => ({
-        componentId: component.componentId,
-        componentProductId: component.selection.productRef.resourceId,
-        componentVariantId: component.selection.variantRef.resourceId,
-        configuration: null,
-        packageContentRevision: null,
-        packageDefinitionId: null,
-        quantityAmount: component.quantity.amount,
-        quantityUnitId: component.quantity.unitRef.resourceId,
-      }));
-      const transaction = {
-        insert: () => {
-          throw new Error('Replay must not append');
-        },
-        select: () => ({
-          from: (table: HistorySelectTable) => {
-            if (table === setCompositions) {
-              return queriedRows([owner]);
-            }
-            if (table === setCompositionRevisions) {
-              return queriedRows([row]);
-            }
-            return queriedRows(components);
+    suite.effect('returns the retained revision for an exact Action replay without a second write', () =>
+      Effect.gen(function* exactReplay() {
+        const owner = { compositionId, currentRevision: 1, productId, variantId };
+        const row = {
+          actingPrincipalId: principalId,
+          actionInvocationId: input.actionInvocationId,
+          changeKind: 'INITIAL',
+          compositionId,
+          definedBy: null,
+          effectiveFrom: input.effectiveFrom,
+          effectiveTo: null,
+          evidenceRefs: ['catalog:verified'],
+          lifecycleState: 'ACTIVE',
+          predecessorRevision: null,
+          productId,
+          reason: 'Initial fixed composition',
+          revision: 1,
+          tenantId,
+          variantId,
+        };
+        const components = revision.components.map((component) => ({
+          componentId: component.componentId,
+          componentProductId: component.selection.productRef.resourceId,
+          componentVariantId: component.selection.variantRef.resourceId,
+          configuration: null,
+          packageContentRevision: null,
+          packageDefinitionId: null,
+          quantityAmount: component.quantity.amount,
+          quantityUnitId: component.quantity.unitRef.resourceId,
+        }));
+        const transaction = {
+          insert: () => {
+            throw new Error('Replay must not append');
           },
-        }),
-        update: () => {
-          throw new Error('Replay must not advance Current');
-        },
-      };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = setCompositionPersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
-      const outcome = yield* service.publish(input);
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('published', ({ revision: number }) => number),
-          Match.orElse(() => 0),
-        ),
-      ).toBe(1);
-      const changedPrincipal = yield* service.publish({
-        ...input,
-        actingPrincipalId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
-      });
-      expect(
-        Match.value(changedPrincipal).pipe(
-          Match.tag('invalid', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+          select: () => ({
+            from: (table: HistorySelectTable) => {
+              if (table === setCompositions) {
+                return queriedRows([owner]);
+              }
+              if (table === setCompositionRevisions) {
+                return queriedRows([row]);
+              }
+              return queriedRows(components);
+            },
+          }),
+          update: () => {
+            throw new Error('Replay must not advance Current');
+          },
+        };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = setCompositionPersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
+        const outcome = yield* service.publish(input);
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('published', ({ revision: number }) => number),
+            Match.orElse(() => 0),
+          ),
+        ).toBe(1);
+        const changedPrincipal = yield* service.publish({
+          ...input,
+          actingPrincipalId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        });
+        expect(
+          Match.value(changedPrincipal).pipe(
+            Match.tag('invalid', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }),
+    );
+  });
 
   it.effect('reads an exact historical revision and as-of Current without changing the stored content', () =>
     Effect.gen(function* historicalAndCurrent() {
@@ -421,7 +425,7 @@ describe('Set composition persistence', () => {
   it.effect('keeps a future material successor out of Current until effective and retains its predecessor', () =>
     Effect.gen(function* futureSuccessor() {
       const future = new Date('2026-10-01T00:00:00.000Z');
-      const next = Schema.decodeUnknownSync(SetCompositionRevisionSchema)({
+      const next = yield* Schema.decodeUnknownEffect(SetCompositionRevisionSchema)({
         ...revision,
         components: revision.components.map((component, index) =>
           index === 1
@@ -485,7 +489,7 @@ describe('Set composition persistence', () => {
   it.effect('retirement is a new immutable successor and ends Current only from its effective instant', () =>
     Effect.gen(function* retirement() {
       const retiredAt = new Date('2026-10-01T00:00:00.000Z');
-      const retiredRevision = Schema.decodeUnknownSync(SetCompositionRevisionSchema)({
+      const retiredRevision = yield* Schema.decodeUnknownEffect(SetCompositionRevisionSchema)({
         ...revision,
         predecessor: revision.reference,
         provenance: { changeKind: 'EVIDENCE_CORRECTION', evidenceRefs: ['catalog:retired'], reason: 'Retire Set' },
@@ -528,96 +532,98 @@ describe('Set composition persistence', () => {
       expect(Option.isNone(after)).toBe(true);
     }),
   );
-  it.effect('fails closed without the owner Current-basis proof before any query or write', () =>
-    Effect.gen(function* noProof() {
-      const transaction = {
-        insert: () => {
-          throw new Error('No write allowed');
-        },
-        select: () => {
-          throw new Error('No query allowed');
-        },
-      };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = setCompositionPersistenceForScope(transaction, scope);
-      const error = yield* service.publish(input).pipe(Effect.flip);
-      expect(Schema.is(SetCompositionPersistenceUnavailable)(error)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
-
-  it.effect('rejects cross-Tenant composition references before querying', () =>
-    Effect.gen(function* crossTenant() {
-      const transaction = {
-        select: () => {
-          throw new Error('No query allowed');
-        },
-      };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = setCompositionPersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
-      const outcome = yield* service.publish({
-        ...input,
-        revision: {
-          ...revision,
-          reference: {
-            ...revision.reference,
-            resourceRef: { ...revision.reference.resourceRef, tenantId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' },
+  it.layer(NodeCrypto.layer)((suite) => {
+    suite.effect('fails closed without the owner Current-basis proof before any query or write', () =>
+      Effect.gen(function* noProof() {
+        const transaction = {
+          insert: () => {
+            throw new Error('No write allowed');
           },
-        },
-      });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('invalid', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+          select: () => {
+            throw new Error('No query allowed');
+          },
+        };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = setCompositionPersistenceForScope(transaction, scope);
+        const error = yield* service.publish(input).pipe(Effect.flip);
+        expect(Schema.is(SetCompositionPersistenceUnavailable)(error)).toBe(true);
+      }),
+    );
 
-  it.effect('does not allow a retired composition to be issued as its initial revision', () =>
-    Effect.gen(function* initiallyRetired() {
-      const transaction = {
-        select: () => {
-          throw new Error('Invalid initial retirement must not query');
-        },
-      };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = setCompositionPersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
-      const outcome = yield* service.publish({ ...input, lifecycleState: 'RETIRED' });
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('invalid', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('rejects cross-Tenant composition references before querying', () =>
+      Effect.gen(function* crossTenant() {
+        const transaction = {
+          select: () => {
+            throw new Error('No query allowed');
+          },
+        };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = setCompositionPersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
+        const outcome = yield* service.publish({
+          ...input,
+          revision: {
+            ...revision,
+            reference: {
+              ...revision.reference,
+              resourceRef: { ...revision.reference.resourceRef, tenantId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' },
+            },
+          },
+        });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('invalid', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }),
+    );
 
-  it.effect('does not write when exact component basis is invalid', () =>
-    Effect.gen(function* invalidBasis() {
-      const transaction = {
-        insert: () => {
-          throw new Error('No write allowed');
-        },
-        select: () => ({
-          from: (
-            table: typeof products | typeof productVariants | typeof setCompositions | typeof setCompositionRevisions,
-          ) =>
-            selectedRows(
-              table === setCompositions || table === setCompositionRevisions
-                ? []
-                : [{ lifecycleState: 'ACTIVE', productId, variantId }],
-            ),
-        }),
-      };
-      // @ts-expect-error Only the exercised Drizzle query chains are mocked.
-      const service = setCompositionPersistenceForScope(transaction, scope, { verify: () => Effect.succeed(false) });
-      const outcome = yield* service.publish(input);
-      expect(
-        Match.value(outcome).pipe(
-          Match.tag('invalid', () => true),
-          Match.orElse(() => false),
-        ),
-      ).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
-  );
+    suite.effect('does not allow a retired composition to be issued as its initial revision', () =>
+      Effect.gen(function* initiallyRetired() {
+        const transaction = {
+          select: () => {
+            throw new Error('Invalid initial retirement must not query');
+          },
+        };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = setCompositionPersistenceForScope(transaction, scope, { verify: () => Effect.succeed(true) });
+        const outcome = yield* service.publish({ ...input, lifecycleState: 'RETIRED' });
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('invalid', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }),
+    );
+
+    suite.effect('does not write when exact component basis is invalid', () =>
+      Effect.gen(function* invalidBasis() {
+        const transaction = {
+          insert: () => {
+            throw new Error('No write allowed');
+          },
+          select: () => ({
+            from: (
+              table: typeof products | typeof productVariants | typeof setCompositions | typeof setCompositionRevisions,
+            ) =>
+              selectedRows(
+                table === setCompositions || table === setCompositionRevisions
+                  ? []
+                  : [{ lifecycleState: 'ACTIVE', productId, variantId }],
+              ),
+          }),
+        };
+        // @ts-expect-error Only the exercised Drizzle query chains are mocked.
+        const service = setCompositionPersistenceForScope(transaction, scope, { verify: () => Effect.succeed(false) });
+        const outcome = yield* service.publish(input);
+        expect(
+          Match.value(outcome).pipe(
+            Match.tag('invalid', () => true),
+            Match.orElse(() => false),
+          ),
+        ).toBe(true);
+      }),
+    );
+  });
 });

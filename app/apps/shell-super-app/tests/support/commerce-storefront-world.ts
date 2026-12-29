@@ -1795,7 +1795,7 @@ export const makeWorld = Effect.fn(function* makeWorld(
       method: 'POST',
     });
     expect(answer.status, answer.text).toBe(200);
-    return Schema.decodeUnknownSync(TokenSchema)(answer.text).access_token;
+    return (yield* Schema.decodeUnknownEffect(TokenSchema)(answer.text)).access_token;
   });
   const edgeOrigin = processes.get(edge)?.origin ?? '';
   const context = (
@@ -1991,7 +1991,7 @@ export const expectProblem = Effect.fn(function* expectProblem(
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status });
   expect(answer.headers.get('content-type')).toContain('application/problem+json');
   expect(answer.headers.get('cache-control')).toBe('no-store');
-  expect(Schema.decodeUnknownSync(ProblemSchema)(answer.text)).toMatchObject({
+  expect(yield* Schema.decodeUnknownEffect(ProblemSchema)(answer.text)).toMatchObject({
     code,
     correlationId,
     status,
@@ -2020,7 +2020,7 @@ export const expectProducts = Effect.fn(function* expectProducts(world: World, a
   expect({ status: answer.status, text: answer.text }, log).toMatchObject({ status: 200 });
   expect(answer.headers.get('cache-control')).toBe('no-store');
   expect(answer.headers.get('set-cookie')).toBeNull();
-  return Schema.decodeUnknownSync(ProductListSchema)(answer.text);
+  return yield* Schema.decodeUnknownEffect(ProductListSchema)(answer.text);
 });
 
 /** A relayed owner call of the Shell's module transport; delegations and assertions are not owner calls. */

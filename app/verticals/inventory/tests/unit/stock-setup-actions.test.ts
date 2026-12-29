@@ -3,7 +3,7 @@ import { NodeCrypto } from '@effect/platform-node';
 import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime';
 import { Effect, Option, Ref, Result, Schema } from 'effect';
 import { SecureRandom } from 'effect/crypto';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { createActionCollector } from '../../../../packages/core-runtime/src/actions/collector.ts';
 import { CreateStockLocationPayloadSchema } from '../../shared/actions/create-stock-location.ts';
@@ -175,7 +175,7 @@ const registerRacing = Effect.fn('StockSetupActionsTest.registerRacing')(functio
     register: stockItemRegistration(makeDrizzleStockItemRepository(transaction), yield* SecureRandom.SecureRandom),
   };
   return yield* handleRegisterStockItem(
-    Schema.decodeUnknownSync(RegisterStockItemPayloadSchema)({
+    yield* Schema.decodeUnknownEffect(RegisterStockItemPayloadSchema)({
       exactSelectionMeaning: { id: 'catalog-variant:sku-race', kind: 'PRODUCT_VARIANT' },
       unitRef,
     }),
@@ -240,7 +240,7 @@ const positionPayload = Schema.decodeUnknownSync(EstablishStockPositionPayloadSc
   },
 });
 
-describe('Inventory stock setup Actions', () => {
+it.layer(NodeCrypto.layer)('Inventory stock setup Actions', (suite) => {
   it('declares three idempotent, scope-wide, audited owner Actions', () => {
     const actions = [registerStockItemAction, createStockLocationAction, establishStockPositionAction] as const;
     expect(actions.map(({ descriptor }) => descriptor.actionKey)).toEqual([
@@ -260,10 +260,10 @@ describe('Inventory stock setup Actions', () => {
     }
   });
 
-  it.effect('registers one Stock Item per exact Selection meaning in the trusted Tenant and refuses a second', () =>
+  suite.effect('registers one Stock Item per exact Selection meaning in the trusted Tenant and refuses a second', () =>
     Effect.gen(function* registerStockItem() {
       const service = yield* makeStockItems;
-      const payload = Schema.decodeUnknownSync(RegisterStockItemPayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(RegisterStockItemPayloadSchema)({
         exactSelectionMeaning: { id: 'catalog-variant:sku-1', kind: 'PRODUCT_VARIANT' },
         unitRef,
       });
@@ -291,7 +291,7 @@ describe('Inventory stock setup Actions', () => {
 
       const foreignUnit = yield* Effect.flip(
         handleRegisterStockItem(
-          Schema.decodeUnknownSync(RegisterStockItemPayloadSchema)({
+          yield* Schema.decodeUnknownEffect(RegisterStockItemPayloadSchema)({
             exactSelectionMeaning: { id: 'catalog-variant:sku-2', kind: 'PRODUCT_VARIANT' },
             unitRef: { ...unitRef, tenantId: otherTenantId },
           }),
@@ -300,13 +300,13 @@ describe('Inventory stock setup Actions', () => {
       );
       expect(Schema.is(StockItemRejected)(foreignUnit)).toBe(true);
       expect(foreignUnit).toMatchObject({ reason: 'tenant_scope_mismatch' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('creates one ACTIVE Stock Location with an owner-assigned identity in the trusted Tenant', () =>
+  suite.effect('creates one ACTIVE Stock Location with an owner-assigned identity in the trusted Tenant', () =>
     Effect.gen(function* createStockLocation() {
       const created: StockLocation[] = [];
-      const payload = Schema.decodeUnknownSync(CreateStockLocationPayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(CreateStockLocationPayloadSchema)({
         displayName: 'ERP warehouse',
         operationalScope: { _tag: 'PHYSICAL_SITE', physicalSiteKeys: ['erp-site:main'] },
       });
@@ -335,16 +335,16 @@ describe('Inventory stock setup Actions', () => {
           stockLocationRef: stockLocation.ref,
         },
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('keeps the audit of the largest valid logical aggregate within Core audit limits', () =>
+  suite.effect('keeps the audit of the largest valid logical aggregate within Core audit limits', () =>
     Effect.gen(function* createLargestAggregate() {
       const physicalSiteKeys = Array.from(
         { length: 100 },
         (_, index) => `${String(index).padStart(3, '0')}${'k'.repeat(297)}`,
       );
-      const payload = Schema.decodeUnknownSync(CreateStockLocationPayloadSchema)({
+      const payload = yield* Schema.decodeUnknownEffect(CreateStockLocationPayloadSchema)({
         displayName: 'ERP regional aggregate',
         operationalScope: { _tag: 'LOGICAL_AGGREGATE', physicalSiteKeys },
       });
@@ -360,40 +360,42 @@ describe('Inventory stock setup Actions', () => {
         scopeKind: 'LOGICAL_AGGREGATE',
         stockLocationRef: stockLocation.ref,
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('establishes one Current Position with UNKNOWN ON_HAND under the selected backend, never a quantity', () =>
-    Effect.gen(function* establishStockPosition() {
-      const { persistence, positions } = yield* makePositions();
-      const establish = stockPositionEstablishment(persistence, {
-        findCurrent: () => Effect.succeed(Option.some(selectedConfiguration)),
-      });
-      const { collector, context } = handlerContext(establishStockPositionAction, { establish });
-      const { stockPosition } = yield* handleEstablishStockPosition(positionPayload, context);
-      expect(Schema.is(UnknownOnHandEvidenceSchema)(stockPosition.onHand)).toBe(true);
-      expect(stockPosition).toMatchObject({
-        lifecycle: 'CURRENT',
-        onHand: { meaning: 'ON_HAND', ownerConfigurationRef: positionPayload.ownerConfigurationRef, unitRef },
-        revision: 1,
-        scope: positionPayload.scope,
-      });
-      expect([...(yield* Ref.get(positions)).values()]).toEqual([stockPosition]);
-      expect(collector.snapshot()).toMatchObject({
-        auditEvidence: { operation: 'ESTABLISHED', positionRef: stockPosition.ref },
-      });
+  suite.effect(
+    'establishes one Current Position with UNKNOWN ON_HAND under the selected backend, never a quantity',
+    () =>
+      Effect.gen(function* establishStockPosition() {
+        const { persistence, positions } = yield* makePositions();
+        const establish = stockPositionEstablishment(persistence, {
+          findCurrent: () => Effect.succeed(Option.some(selectedConfiguration)),
+        });
+        const { collector, context } = handlerContext(establishStockPositionAction, { establish });
+        const { stockPosition } = yield* handleEstablishStockPosition(positionPayload, context);
+        expect(Schema.is(UnknownOnHandEvidenceSchema)(stockPosition.onHand)).toBe(true);
+        expect(stockPosition).toMatchObject({
+          lifecycle: 'CURRENT',
+          onHand: { meaning: 'ON_HAND', ownerConfigurationRef: positionPayload.ownerConfigurationRef, unitRef },
+          revision: 1,
+          scope: positionPayload.scope,
+        });
+        expect([...(yield* Ref.get(positions)).values()]).toEqual([stockPosition]);
+        expect(collector.snapshot()).toMatchObject({
+          auditEvidence: { operation: 'ESTABLISHED', positionRef: stockPosition.ref },
+        });
 
-      const again = yield* Effect.flip(
-        handleEstablishStockPosition(
-          positionPayload,
-          handlerContext(establishStockPositionAction, { establish }).context,
-        ),
-      );
-      expect(again).toMatchObject({ positionRef: stockPosition.ref, reason: 'POSITION_SCOPE_ALREADY_CURRENT' });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+        const again = yield* Effect.flip(
+          handleEstablishStockPosition(
+            positionPayload,
+            handlerContext(establishStockPositionAction, { establish }).context,
+          ),
+        );
+        expect(again).toMatchObject({ positionRef: stockPosition.ref, reason: 'POSITION_SCOPE_ALREADY_CURRENT' });
+      }),
   );
 
-  it.effect('refuses a Position whose owner is not the selected backend configuration and stores nothing', () =>
+  suite.effect('refuses a Position whose owner is not the selected backend configuration and stores nothing', () =>
     Effect.gen(function* refuseUnselectedOwner() {
       const { persistence, positions } = yield* makePositions();
       const establish = stockPositionEstablishment(persistence, {
@@ -408,14 +410,14 @@ describe('Inventory stock setup Actions', () => {
       expect(Schema.is(StockPositionRejected)(failure)).toBe(true);
       expect(failure).toMatchObject({ reason: 'OWNER_CONFIGURATION_MISMATCH' });
       expect((yield* Ref.get(positions)).size).toBe(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('refuses an owner configuration other than the one the Customer Configuration selects', () =>
+  suite.effect('refuses an owner configuration other than the one the Customer Configuration selects', () =>
     Effect.gen(function* refuseOtherConfiguration() {
       const { persistence, positions } = yield* makePositions();
-      const otherSelection = Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)({
-        ...Schema.encodeSync(InventoryBackendConfigurationSchema)(selectedConfiguration),
+      const otherSelection = yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationSchema)({
+        ...(yield* Schema.encodeEffect(InventoryBackendConfigurationSchema)(selectedConfiguration)),
         configurationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       });
       const establish = stockPositionEstablishment(persistence, {
@@ -429,10 +431,10 @@ describe('Inventory stock setup Actions', () => {
       );
       expect(failure).toMatchObject({ reason: 'OWNER_CONFIGURATION_MISMATCH' });
       expect((yield* Ref.get(positions)).size).toBe(0);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('refuses a retired Stock Item or a non-ACTIVE Stock Location and stores no Position', () =>
+  suite.effect('refuses a retired Stock Item or a non-ACTIVE Stock Location and stores no Position', () =>
     Effect.gen(function* refuseUnusableTargets() {
       for (const reason of ['STOCK_ITEM_NOT_CURRENT', 'STOCK_LOCATION_NOT_ACTIVE'] as const) {
         const { persistence, positions } = yield* makePositions(reason);
@@ -449,10 +451,10 @@ describe('Inventory stock setup Actions', () => {
         expect(failure).toMatchObject({ reason });
         expect((yield* Ref.get(positions)).size).toBe(0);
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('refuses a Stock Position scope of another Tenant before touching the owner transaction', () =>
+  suite.effect('refuses a Stock Position scope of another Tenant before touching the owner transaction', () =>
     Effect.gen(function* refuseForeignTenant() {
       const untouchable = new Proxy(
         {},
@@ -467,8 +469,8 @@ describe('Inventory stock setup Actions', () => {
         stockPositionPersistenceForScope(untouchable, scope),
         { findCurrent: () => Effect.die('must not read a backend selection for another Tenant') },
       );
-      const encoded = Schema.encodeSync(EstablishStockPositionPayloadSchema)(positionPayload);
-      const foreign = Schema.decodeUnknownSync(EstablishStockPositionPayloadSchema)({
+      const encoded = yield* Schema.encodeEffect(EstablishStockPositionPayloadSchema)(positionPayload);
+      const foreign = yield* Schema.decodeUnknownEffect(EstablishStockPositionPayloadSchema)({
         ownerConfigurationRef: inOtherTenant(encoded.ownerConfigurationRef),
         scope: {
           customerConfigurationId: encoded.scope.customerConfigurationId,
@@ -487,10 +489,10 @@ describe('Inventory stock setup Actions', () => {
         scope: { ...encoded.scope, stockLocationRef: inOtherTenant(encoded.scope.stockLocationRef) },
       });
       expect(Result.isFailure(mixed)).toBe(true);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('names the Current Stock Item a concurrent registration committed first', () =>
+  suite.effect('names the Current Stock Item a concurrent registration committed first', () =>
     Effect.gen(function* registrationRace() {
       const winnerId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
       // The pre-check found no Item; the insert then met the concurrent winner and inserted nothing.
@@ -500,10 +502,10 @@ describe('Inventory stock setup Actions', () => {
         reason: 'exact_selection_meaning_already_registered',
         stockItemId: winnerId,
       });
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 
-  it.effect('registers again when the Item a concurrent registration committed is retired before it is read', () =>
+  suite.effect('registers again when the Item a concurrent registration committed is retired before it is read', () =>
     Effect.gen(function* registrationAfterRetiredWinner() {
       const registeredId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
       // Pre-check: no Item. Insert: met the winner. Lookup: the winner was retired, no Current Item. Insert again.
@@ -516,6 +518,6 @@ describe('Inventory stock setup Actions', () => {
       const exhausted = yield* Effect.flip(registerRacing(losing));
       expect(exhausted).toMatchObject({ code: 'stock_item_persistence_unavailable' });
       expect(losing.inserts).toBe(3);
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

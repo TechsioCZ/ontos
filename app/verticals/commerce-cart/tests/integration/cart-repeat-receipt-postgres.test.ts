@@ -185,186 +185,203 @@ const openCount = (h: Harness) =>
     readonly n: number;
   }>`select count(*)::int as n from commerce_cart.carts where tenant_id = ${h.tenantId} and open_scope_key is not null`;
 
-it.live('creates the Cart on the receipt of the real verification, with the occurrence the owners named', () =>
-  Effect.gen(function* repeatOnReceipt() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const intent = intentOf(h, [lineOf(h, 'l1', 1, '1.5'), lineOf(h, 'l2', 9, '1')]);
-    const verified = yield* verifyOnce(h, { intent, scope });
-    expect(verified.status).toBe('VERIFIED');
-    if (verified.status !== 'VERIFIED') {
-      return;
-    }
-    const { candidate } = yield* worldOf(h, intent, scope, 1, '1.5');
-    const invocation = randomUUID();
-    const result = yield* repeatWithReceipt(
-      h,
-      principalA,
-      payloadOf(intent, scope, verified.candidateReceipt),
-      invocation,
-    );
-    expect(result).toMatchObject({ cartRevision: 1, outcome: 'CREATED' });
-    if (result.outcome !== 'CREATED') {
-      return;
-    }
-    expect(result.lines.map((line) => [line.sourceLineRef, line.outcome])).toEqual([
-      ['l1', 'ADDED'],
-      ['l2', 'SKIPPED'],
-    ]);
-    // The Cart wrote the occurrence the owners were asked about, named by the digest of this repeat and the line's place.
-    const [row] = yield* h.revisionRows(result.cartRef.resourceId);
-    expect(row?.encoded_cart.entries[0]?.selectionId).toBe(candidate.ids[0]);
-    // Lost reply: the same intent again, with a fresh receipt for what the owners now say, is the recorded Cart, written once.
-    const retryReceipt = yield* verifyOnce(h, { intent, scope });
-    expect(retryReceipt.status).toBe('VERIFIED');
-    if (retryReceipt.status !== 'VERIFIED') {
-      return;
-    }
-    const retried = yield* repeatWithReceipt(
-      h,
-      principalA,
-      payloadOf(intent, scope, retryReceipt.candidateReceipt),
-      invocation,
-    );
-    expect(retried).toMatchObject({ cartRef: result.cartRef, cartRevision: 1, outcome: 'ALREADY_CREATED' });
-    expect(yield* h.revisionRows(result.cartRef.resourceId)).toHaveLength(1);
-    expect((yield* openCount(h))[0]?.n).toBe(1);
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+it.layer(l1bTestLive, { excludeTestServices: true })((suite) => {
+  suite.effect('creates the Cart on the receipt of the real verification, with the occurrence the owners named', () =>
+    Effect.gen(function* repeatOnReceipt() {
+      const h = yield* harness();
+      yield* h.initialize;
+      const scope = h.principalScope(principalA);
+      const intent = intentOf(h, [lineOf(h, 'l1', 1, '1.5'), lineOf(h, 'l2', 9, '1')]);
+      const verified = yield* verifyOnce(h, { intent, scope });
+      expect(verified.status).toBe('VERIFIED');
+      if (verified.status !== 'VERIFIED') {
+        return;
+      }
+      const { candidate } = yield* worldOf(h, intent, scope, 1, '1.5');
+      const invocation = randomUUID();
+      const result = yield* repeatWithReceipt(
+        h,
+        principalA,
+        payloadOf(intent, scope, verified.candidateReceipt),
+        invocation,
+      );
+      expect(result).toMatchObject({ cartRevision: 1, outcome: 'CREATED' });
+      if (result.outcome !== 'CREATED') {
+        return;
+      }
+      expect(result.lines.map((line) => [line.sourceLineRef, line.outcome])).toEqual([
+        ['l1', 'ADDED'],
+        ['l2', 'SKIPPED'],
+      ]);
+      // The Cart wrote the occurrence the owners were asked about, named by the digest of this repeat and the line's place.
+      const [row] = yield* h.revisionRows(result.cartRef.resourceId);
+      expect(row?.encoded_cart.entries[0]?.selectionId).toBe(candidate.ids[0]);
+      // Lost reply: the same intent again, with a fresh receipt for what the owners now say, is the recorded Cart, written once.
+      const retryReceipt = yield* verifyOnce(h, { intent, scope });
+      expect(retryReceipt.status).toBe('VERIFIED');
+      if (retryReceipt.status !== 'VERIFIED') {
+        return;
+      }
+      const retried = yield* repeatWithReceipt(
+        h,
+        principalA,
+        payloadOf(intent, scope, retryReceipt.candidateReceipt),
+        invocation,
+      );
+      expect(retried).toMatchObject({ cartRef: result.cartRef, cartRevision: 1, outcome: 'ALREADY_CREATED' });
+      expect(yield* h.revisionRows(result.cartRef.resourceId)).toHaveLength(1);
+      expect((yield* openCount(h))[0]?.n).toBe(1);
+    }),
+  );
 
-it.live('resolves each source line for today with the identity its place in the intent names, and asks no owner', () =>
-  Effect.gen(function* resolved() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const intent = intentOf(h, [lineOf(h, 'l1', 1, '1.5'), lineOf(h, 'l2', 9, '1'), lineOf(h, 'l3', 8, '1')]);
-    const { candidate, world } = yield* worldOf(h, intent, scope, 1, '1.5');
-    const answer = yield* resolveRepeatLines({
-      calls: scriptedOwners(world, {}),
-      historical: catalogOf(h),
-      request: { contextRef, intent, kind: 'REPEAT_LINES', scope },
-    });
-    expect(answer.status).toBe('RESOLVED');
-    if (answer.status !== 'RESOLVED') {
-      return;
-    }
-    expect(answer.lines).toMatchObject([
-      { changed: false, occurrenceId: candidate.ids[0], sourceLineRef: 'l1', status: 'READY' },
-      { reason: 'CONFIGURATION_CHANGED', sourceLineRef: 'l2', status: 'SKIPPED' },
-      { reason: 'CURRENT_RULE_UNAVAILABLE', sourceLineRef: 'l3', status: 'SKIPPED' },
-    ]);
-    // A context another holder or another candidate holds is no authority to resolve anything.
-    const mismatch = yield* resolveRepeatLines({
-      calls: scriptedOwners(world, { context: 'MISMATCH' }),
-      historical: catalogOf(h),
-      request: { contextRef, intent, kind: 'REPEAT_LINES', scope },
-    });
-    expect(mismatch).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'REJECTED' });
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+  suite.effect(
+    'resolves each source line for today with the identity its place in the intent names, and asks no owner',
+    () =>
+      Effect.gen(function* resolved() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        const intent = intentOf(h, [lineOf(h, 'l1', 1, '1.5'), lineOf(h, 'l2', 9, '1'), lineOf(h, 'l3', 8, '1')]);
+        const { candidate, world } = yield* worldOf(h, intent, scope, 1, '1.5');
+        const answer = yield* resolveRepeatLines({
+          calls: scriptedOwners(world, {}),
+          historical: catalogOf(h),
+          request: { contextRef, intent, kind: 'REPEAT_LINES', scope },
+        });
+        expect(answer.status).toBe('RESOLVED');
+        if (answer.status !== 'RESOLVED') {
+          return;
+        }
+        expect(answer.lines).toMatchObject([
+          { changed: false, occurrenceId: candidate.ids[0], sourceLineRef: 'l1', status: 'READY' },
+          { reason: 'CONFIGURATION_CHANGED', sourceLineRef: 'l2', status: 'SKIPPED' },
+          { reason: 'CURRENT_RULE_UNAVAILABLE', sourceLineRef: 'l3', status: 'SKIPPED' },
+        ]);
+        // A context another holder or another candidate holds is no authority to resolve anything.
+        const mismatch = yield* resolveRepeatLines({
+          calls: scriptedOwners(world, { context: 'MISMATCH' }),
+          historical: catalogOf(h),
+          request: { contextRef, intent, kind: 'REPEAT_LINES', scope },
+        });
+        expect(mismatch).toEqual({ owner: 'PURCHASING_CONTEXT', status: 'REJECTED' });
+      }),
+  );
 
-it.live('writes nothing on no receipt, another repeat, other lines, another context, or another holder', () =>
-  Effect.gen(function* repeatRefused() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const intent = intentOf(h, [lineOf(h, 'l1', 1, '1.5')]);
-    const verified = yield* verifyOnce(h, { intent, scope });
-    const receipt =
-      verified.status === 'VERIFIED' ? verified.candidateReceipt : yield* Effect.die('The scripted owners must verify');
-    const attempt = (payload: CartRepeatPayload, actor = principalA) =>
-      Effect.flip(repeatWithReceipt(h, actor, payload, randomUUID()));
-    expect(yield* attempt(payloadOf(intent, scope, null))).toMatchObject({ code: 'cart_authority_unavailable' });
-    // The receipt belongs to the intent it was sealed for: another deliberate repeat opens nothing.
-    const another = { ...intent, repeatPurchaseIntentId: randomUUID() };
-    expect(yield* attempt(payloadOf(another, scope, receipt))).toMatchObject({ code: 'cart_authority_unavailable' });
-    // Nor does it open for other lines than the ones it judged (the digest binds them).
-    const otherLines = { ...intent, lines: [lineOf(h, 'l1', 1, '2')] };
-    expect(yield* attempt(payloadOf(otherLines, scope, receipt))).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    // Nor for another purchasing context, or a Cart the customer did not confirm replacing.
-    expect(yield* attempt(payloadOf(intent, scope, receipt, otherContextRef))).toMatchObject({
-      code: 'cart_authority_unavailable',
-    });
-    const first = yield* h.submit(principalA, scope, noCart, h.add(variant(3), '1'));
-    const confirmed = intentOf(
-      h,
-      intent.lines,
-      { cartRef: first.cartRef, revision: first.revision },
-      intent.repeatPurchaseIntentId,
-    );
-    expect(yield* attempt(payloadOf(confirmed, scope, receipt))).toMatchObject({ code: 'cart_authority_unavailable' });
-    // Another holder's Action never uses it.
-    expect(yield* attempt(payloadOf(intent, scope, receipt), principalB)).toMatchObject({
-      code: 'cart_authority_denied',
-    });
-    expect(yield* h.counts).toEqual({ carts: 1 });
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+  suite.effect('writes nothing on no receipt, another repeat, other lines, another context, or another holder', () =>
+    Effect.gen(function* repeatRefused() {
+      const h = yield* harness();
+      yield* h.initialize;
+      const scope = h.principalScope(principalA);
+      const intent = intentOf(h, [lineOf(h, 'l1', 1, '1.5')]);
+      const verified = yield* verifyOnce(h, { intent, scope });
+      const receipt =
+        verified.status === 'VERIFIED'
+          ? verified.candidateReceipt
+          : yield* Effect.die('The scripted owners must verify');
+      const attempt = (payload: CartRepeatPayload, actor = principalA) =>
+        Effect.flip(repeatWithReceipt(h, actor, payload, randomUUID()));
+      expect(yield* attempt(payloadOf(intent, scope, null))).toMatchObject({ code: 'cart_authority_unavailable' });
+      // The receipt belongs to the intent it was sealed for: another deliberate repeat opens nothing.
+      const another = { ...intent, repeatPurchaseIntentId: randomUUID() };
+      expect(yield* attempt(payloadOf(another, scope, receipt))).toMatchObject({ code: 'cart_authority_unavailable' });
+      // Nor does it open for other lines than the ones it judged (the digest binds them).
+      const otherLines = { ...intent, lines: [lineOf(h, 'l1', 1, '2')] };
+      expect(yield* attempt(payloadOf(otherLines, scope, receipt))).toMatchObject({
+        code: 'cart_authority_unavailable',
+      });
+      // Nor for another purchasing context, or a Cart the customer did not confirm replacing.
+      expect(yield* attempt(payloadOf(intent, scope, receipt, otherContextRef))).toMatchObject({
+        code: 'cart_authority_unavailable',
+      });
+      const first = yield* h.submit(principalA, scope, noCart, h.add(variant(3), '1'));
+      const confirmed = intentOf(
+        h,
+        intent.lines,
+        { cartRef: first.cartRef, revision: first.revision },
+        intent.repeatPurchaseIntentId,
+      );
+      expect(yield* attempt(payloadOf(confirmed, scope, receipt))).toMatchObject({
+        code: 'cart_authority_unavailable',
+      });
+      // Another holder's Action never uses it.
+      expect(yield* attempt(payloadOf(intent, scope, receipt), principalB)).toMatchObject({
+        code: 'cart_authority_denied',
+      });
+      expect(yield* h.counts).toEqual({ carts: 1 });
+    }),
+  );
 
-it.live('issues no receipt when an owner is not current, and resolves nothing to verify when no line resolves', () =>
-  Effect.gen(function* noReceipt() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const intent = intentOf(h, [lineOf(h, 'l1', 1, '1.5')]);
-    const cases = [
-      ['assortment', 'STALE', { owner: 'ASSORTMENT', status: 'UNVERIFIABLE' }],
-      ['assortment', 'REFUSED', { owner: 'ASSORTMENT', status: 'REJECTED' }],
-      ['availability', 'UNAVAILABLE', { owner: 'AVAILABILITY', status: 'UNVERIFIABLE' }],
-      ['pricing', 'WRONG_HOLDER', { owner: 'PRICING', status: 'REJECTED' }],
-      ['context', 'UNAVAILABLE', { owner: 'PURCHASING_CONTEXT', status: 'UNVERIFIABLE' }],
-    ] as const;
-    for (const [owner, mode, expected] of cases) {
-      const verified = yield* verifyOnce(h, { intent, modes: { [owner]: mode }, scope });
-      expect({ case: `${owner}:${mode}`, verified }).toEqual({ case: `${owner}:${mode}`, verified: expected });
-    }
-    const unresolved = intentOf(h, [lineOf(h, 'l1', 9, '1')]);
-    expect(yield* verifyOnce(h, { intent: unresolved, scope })).toEqual({ owner: 'CATALOG', status: 'REJECTED' });
-    expect(yield* h.counts).toEqual({ carts: 0 });
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+  suite.effect(
+    'issues no receipt when an owner is not current, and resolves nothing to verify when no line resolves',
+    () =>
+      Effect.gen(function* noReceipt() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        const intent = intentOf(h, [lineOf(h, 'l1', 1, '1.5')]);
+        const cases = [
+          ['assortment', 'STALE', { owner: 'ASSORTMENT', status: 'UNVERIFIABLE' }],
+          ['assortment', 'REFUSED', { owner: 'ASSORTMENT', status: 'REJECTED' }],
+          ['availability', 'UNAVAILABLE', { owner: 'AVAILABILITY', status: 'UNVERIFIABLE' }],
+          ['pricing', 'WRONG_HOLDER', { owner: 'PRICING', status: 'REJECTED' }],
+          ['context', 'UNAVAILABLE', { owner: 'PURCHASING_CONTEXT', status: 'UNVERIFIABLE' }],
+        ] as const;
+        for (const [owner, mode, expected] of cases) {
+          const verified = yield* verifyOnce(h, { intent, modes: { [owner]: mode }, scope });
+          expect({ case: `${owner}:${mode}`, verified }).toEqual({ case: `${owner}:${mode}`, verified: expected });
+        }
+        const unresolved = intentOf(h, [lineOf(h, 'l1', 9, '1')]);
+        expect(yield* verifyOnce(h, { intent: unresolved, scope })).toEqual({ owner: 'CATALOG', status: 'REJECTED' });
+        expect(yield* h.counts).toEqual({ carts: 0 });
+      }),
+  );
 
-it.live('replaces the confirmed OPEN Cart atomically on its receipt, and leaves it when the revision moved', () =>
-  Effect.gen(function* replaced() {
-    const h = yield* harness();
-    yield* h.initialize;
-    const scope = h.principalScope(principalA);
-    const first = yield* h.submit(principalA, scope, noCart, h.add(variant(3), '1'));
-    const confirmed = { cartRef: first.cartRef, revision: first.revision };
-    // A revision the customer did not see: the receipt is for that intent, the Cart is not at it, and nothing changes.
-    const stale = intentOf(h, [lineOf(h, 'l1', 1, '1.5')], { ...confirmed, revision: first.revision + 1 });
-    const staleReceipt = yield* verifyOnce(h, { intent: stale, scope });
-    expect(staleReceipt.status).toBe('VERIFIED');
-    if (staleReceipt.status !== 'VERIFIED') {
-      return;
-    }
-    const conflict = yield* Effect.flip(
-      repeatWithReceipt(h, principalA, payloadOf(stale, scope, staleReceipt.candidateReceipt), randomUUID()),
-    );
-    expect(conflict).toMatchObject({ code: 'cart_revision_conflict' });
-    expect((yield* h.revisionRows(first.cartRef.resourceId)).map(({ status }) => status)).toEqual(['OPEN']);
-    // The exact Cart and revision the customer confirmed: the new OPEN Cart and the closed original are one effect.
-    const intent = intentOf(h, [lineOf(h, 'l1', 1, '1.5')], confirmed);
-    const receipt = yield* verifyOnce(h, { intent, scope });
-    expect(receipt.status).toBe('VERIFIED');
-    if (receipt.status !== 'VERIFIED') {
-      return;
-    }
-    const result = yield* repeatWithReceipt(
-      h,
-      principalA,
-      payloadOf(intent, scope, receipt.candidateReceipt),
-      randomUUID(),
-    );
-    expect(result).toMatchObject({ closedCart: { revision: first.revision }, outcome: 'CREATED' });
-    if (result.outcome !== 'CREATED') {
-      return;
-    }
-    expect('closedCart' in result ? result.closedCart?.cartRef.resourceId : undefined).toBe(first.cartRef.resourceId);
-    expect((yield* h.revisionRows(first.cartRef.resourceId)).map(({ status }) => status)).toEqual(['OPEN', 'CLOSED']);
-    expect((yield* openCount(h))[0]?.n).toBe(1);
-  }).pipe(Effect.provide(l1bTestLive), Effect.scoped),
-);
+  suite.effect(
+    'replaces the confirmed OPEN Cart atomically on its receipt, and leaves it when the revision moved',
+    () =>
+      Effect.gen(function* replaced() {
+        const h = yield* harness();
+        yield* h.initialize;
+        const scope = h.principalScope(principalA);
+        const first = yield* h.submit(principalA, scope, noCart, h.add(variant(3), '1'));
+        const confirmed = { cartRef: first.cartRef, revision: first.revision };
+        // A revision the customer did not see: the receipt is for that intent, the Cart is not at it, and nothing changes.
+        const stale = intentOf(h, [lineOf(h, 'l1', 1, '1.5')], { ...confirmed, revision: first.revision + 1 });
+        const staleReceipt = yield* verifyOnce(h, { intent: stale, scope });
+        expect(staleReceipt.status).toBe('VERIFIED');
+        if (staleReceipt.status !== 'VERIFIED') {
+          return;
+        }
+        const conflict = yield* Effect.flip(
+          repeatWithReceipt(h, principalA, payloadOf(stale, scope, staleReceipt.candidateReceipt), randomUUID()),
+        );
+        expect(conflict).toMatchObject({ code: 'cart_revision_conflict' });
+        expect((yield* h.revisionRows(first.cartRef.resourceId)).map(({ status }) => status)).toEqual(['OPEN']);
+        // The exact Cart and revision the customer confirmed: the new OPEN Cart and the closed original are one effect.
+        const intent = intentOf(h, [lineOf(h, 'l1', 1, '1.5')], confirmed);
+        const receipt = yield* verifyOnce(h, { intent, scope });
+        expect(receipt.status).toBe('VERIFIED');
+        if (receipt.status !== 'VERIFIED') {
+          return;
+        }
+        const result = yield* repeatWithReceipt(
+          h,
+          principalA,
+          payloadOf(intent, scope, receipt.candidateReceipt),
+          randomUUID(),
+        );
+        expect(result).toMatchObject({ closedCart: { revision: first.revision }, outcome: 'CREATED' });
+        if (result.outcome !== 'CREATED') {
+          return;
+        }
+        expect('closedCart' in result ? result.closedCart?.cartRef.resourceId : undefined).toBe(
+          first.cartRef.resourceId,
+        );
+        expect((yield* h.revisionRows(first.cartRef.resourceId)).map(({ status }) => status)).toEqual([
+          'OPEN',
+          'CLOSED',
+        ]);
+        expect((yield* openCount(h))[0]?.n).toBe(1);
+      }),
+  );
+});

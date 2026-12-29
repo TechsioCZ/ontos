@@ -1792,7 +1792,7 @@ it.effect('Bulk native membership deduplicates products, audits, retains on a mo
 
 it.effect('Bulk native assignment rejects mixed display fields and any invalid product/category without mutation', () =>
   Effect.gen(function* invalidBulkNativeMemberships() {
-    const before = Schema.encodeSync(MerchandiseStateSchema)(bulkMembershipState);
+    const before = yield* Schema.encodeEffect(MerchandiseStateSchema)(bulkMembershipState);
     const mixed = yield* Effect.flip(
       apply(
         bulkMembershipState,
@@ -1832,7 +1832,7 @@ it.effect('Bulk native assignment rejects mixed display fields and any invalid p
       ),
     );
     expect(isConflict(unknownCategory)).toBe(true);
-    expect(Schema.encodeSync(MerchandiseStateSchema)(bulkMembershipState)).toEqual(before);
+    expect(yield* Schema.encodeEffect(MerchandiseStateSchema)(bulkMembershipState)).toEqual(before);
   }),
 );
 

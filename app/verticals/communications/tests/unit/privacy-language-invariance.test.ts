@@ -1,7 +1,7 @@
 import { PreVerificationEligibilityRequestSchema } from '@app/privacy-contracts/pre-verification-eligibility';
 import { NodeCrypto } from '@effect/platform-node';
-import { Array as EffectArray, Effect, Layer, Option, Ref, Result, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Context, Array as EffectArray, Effect, Layer, Option, Ref, Result, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
 
 import { decideRequest } from '../../src/domain/intake/decide-request.ts';
 import { RecipientLanguageAuthority } from '../../src/domain/intake/recipient-language.ts';
@@ -72,7 +72,7 @@ const languageKeysOf = (json: string) => jsonKeysOf(json).filter((key) => /lang|
 
 /** A recipient language authority that answers `language` and records every read in `reads`. */
 const recordingLanguageAuthority = (language: RecipientLanguageContext, reads: string[]) =>
-  Layer.succeed(RecipientLanguageAuthority, {
+  Context.make(RecipientLanguageAuthority, {
     languageOf: () =>
       Effect.sync(() => {
         reads.push('language');
@@ -96,14 +96,16 @@ const decideUnder = (language: RecipientLanguageContext, seeded: readonly Suppor
       resend: makeInMemoryResendPort().port,
       templates: templates.port,
     }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          catalogOf(type),
-          recipientLanguage.layer,
-          sourceAuthorityDouble().layer,
-          scopeDeclarationDouble().layer,
-          recipientOwnerDouble({ [`contact-${RECIPIENT}`]: usable() }).layer,
-          privacy.layer,
+      Effect.provideContext(
+        yield* Layer.build(
+          Layer.mergeAll(
+            catalogOf(type),
+            recipientLanguage.layer,
+            sourceAuthorityDouble().layer,
+            scopeDeclarationDouble().layer,
+            recipientOwnerDouble({ [`contact-${RECIPIENT}`]: usable() }).layer,
+            privacy.layer,
+          ),
         ),
       ),
     );
@@ -127,8 +129,8 @@ const onlyQuery = (queries: readonly ProcessingEligibilityQuery[]) => {
   return Option.getOrThrow(EffectArray.head(queries));
 };
 
-describe('[#1397 S13] Language is never a cause for a new Privacy authorisation', () => {
-  it.effect(
+it.layer(NodeCrypto.layer)('[#1397 S13] Language is never a cause for a new Privacy authorisation', (suite) => {
+  suite.effect(
     '[#1397 S13] the Privacy question of the intake decision is byte-for-byte identical for cs, en, an unsupported, a malformed and an absent language',
     () =>
       Effect.gen(function* invariantAcrossLanguages() {
@@ -162,10 +164,10 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
           ['trusted malformed', 'selected:cs'],
           ['absent (not established)', 'selected:cs'],
         ]);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect(
+  suite.effect(
     '[#1397 S13] a message the language lane stops (mode B, no Czech revision) asked Privacy exactly the same question as a sent one',
     () =>
       Effect.gen(function* languageStopIsNotAPrivacyCause() {
@@ -178,10 +180,10 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
         expect(JSON.stringify(yield* wireOf(onlyQuery(stopped.queries)))).toBe(
           JSON.stringify(yield* wireOf(onlyQuery(sent.queries))),
         );
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect(
+  suite.effect(
     '[#1397 S13] a language change between intake and the recheck before handoff adds no Privacy question and changes none',
     () =>
       Effect.gen(function* languageChangeBeforeHandoff() {
@@ -199,10 +201,10 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
             const decisions = yield* decideMessageHandoffs({ recipient: input, source: currentSource }, [
               handoffItem(input, recipientBinding, 'primary', { scope: storedScope }),
             ]).pipe(
-              Effect.provide(
-                Layer.mergeAll(
-                  gateDouble({ [`contact-${RECIPIENT}`]: usable() }).layer,
-                  privacyGate.layer,
+              Effect.provideContext(
+                Context.mergeAll(
+                  gateDouble({ [`contact-${RECIPIENT}`]: usable() }).context,
+                  privacyGate.context,
                   // offered on purpose: the recheck never consults the recipient language at all
                   recordingLanguageAuthority(language, languageReads),
                 ),
@@ -224,10 +226,10 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
           expect(run.languageReads).toBe(0);
           expect(run.decisions.map((decision) => MessageHandoffDecision.$is('Proceed')(decision))).toEqual([true]);
         }
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect(
+  suite.effect(
     '[#1397 S13] the scope is declared and Privacy asked before the language is even read, from inputs that hold no language',
     () =>
       Effect.gen(function* privacyBeforeLanguage() {
@@ -240,29 +242,31 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
           resend: makeInMemoryResendPort().port,
           templates: templates.port,
         }).pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              catalogOf(type),
-              recordingLanguageAuthority({ kind: 'trusted', language: 'en' }, events),
-              sourceAuthorityDouble().layer,
-              // the labelled scope double, wrapped to record WHEN and FROM WHAT the scope is declared
-              Layer.succeed(ProcessingScopeDeclaration, {
-                declare: (input) =>
-                  Effect.sync(() => {
-                    events.push('declare-scope');
-                    declarationInputs.push(input);
-                    return processingScope(input.binding.recipientRef.resourceId);
-                  }),
-              }),
-              recipientOwnerDouble({ [`contact-${RECIPIENT}`]: usable() }).layer,
-              Layer.succeed(ProcessingEligibilityGate, {
-                check: (query) =>
-                  Effect.suspend(() => {
-                    events.push('ask-privacy');
-                    return privacyAllowed(query);
-                  }),
-                checkTimeout: TEST_GATE_CHECK_TIMEOUT,
-              }),
+          Effect.provideContext(
+            yield* Layer.build(
+              Layer.mergeAll(
+                catalogOf(type),
+                Layer.succeedContext(recordingLanguageAuthority({ kind: 'trusted', language: 'en' }, events)),
+                sourceAuthorityDouble().layer,
+                // the labelled scope double, wrapped to record WHEN and FROM WHAT the scope is declared
+                Layer.succeed(ProcessingScopeDeclaration, {
+                  declare: (input) =>
+                    Effect.sync(() => {
+                      events.push('declare-scope');
+                      declarationInputs.push(input);
+                      return processingScope(input.binding.recipientRef.resourceId);
+                    }),
+                }),
+                recipientOwnerDouble({ [`contact-${RECIPIENT}`]: usable() }).layer,
+                Layer.succeed(ProcessingEligibilityGate, {
+                  check: (query) =>
+                    Effect.suspend(() => {
+                      events.push('ask-privacy');
+                      return privacyAllowed(query);
+                    }),
+                  checkTimeout: TEST_GATE_CHECK_TIMEOUT,
+                }),
+              ),
             ),
           ),
         );
@@ -278,10 +282,10 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
         ]);
         expect(jsonKeysOf(JSON.stringify(declared))).toContain('recipientRef');
         expect(languageKeysOf(JSON.stringify(declared))).toEqual([]);
-      }).pipe(Effect.provide(NodeCrypto.layer)),
+      }),
   );
 
-  it.effect('[#1397 S13] the Privacy question and its wire request carry no language field at any depth', () =>
+  suite.effect('[#1397 S13] the Privacy question and its wire request carry no language field at any depth', () =>
     Effect.gen(function* noLanguageField() {
       const run = yield* decideUnder({ kind: 'trusted', language: FICTIONAL_UNSUPPORTED_TAG });
       const query = onlyQuery(run.queries);
@@ -311,6 +315,6 @@ describe('[#1397 S13] Language is never a cause for a new Privacy authorisation'
         expect(Result.isFailure(decodeScope({ ...query.scope, [field]: 'en' }))).toBe(true);
         expect(Result.isFailure(decodeWire({ ...wire, [field]: 'en' }))).toBe(true);
       }
-    }).pipe(Effect.provide(NodeCrypto.layer)),
+    }),
   );
 });

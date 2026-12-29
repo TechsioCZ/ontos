@@ -16,7 +16,7 @@ import { memoryAdapter } from 'better-auth/adapters/memory';
 import { admin } from 'better-auth/plugins/admin';
 import { jwt } from 'better-auth/plugins/jwt';
 import { NodeCrypto } from '@effect/platform-node';
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Result } from 'effect';
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Result } from 'effect';
 import { expect, it, rs } from 'effect-rstest';
 
 import { fetchClientMetadataResource } from '../../api/auth/cimd-transport.node.ts';
@@ -138,46 +138,52 @@ const legalEntityContext = {
   listActiveForTenant: () => Effect.succeed([legalEntity]),
   validateSelection: () => Effect.succeed(legalEntity),
 };
-const context = Layer.mergeAll(
-  controlledRuntime,
-  Layer.succeed(AuthDatabase, {
-    get adapter(): AuthDatabase['Service']['adapter'] {
-      throw new Error('Document resolution must not open the sign-in adapter');
-    },
-    get executor(): AuthDatabase['Service']['executor'] {
-      throw new Error('Document resolution must not reserve a sign-in attempt');
-    },
-  }),
-  Layer.succeed(OAuthConnectionHooks, {
-    consentReferenceId: () => Effect.die('Document resolution must not create an OAuth connection'),
-    customAccessTokenClaims: () => Effect.die('Document resolution must not mint OAuth claims'),
-    shouldRedirect: () => Effect.die('Document resolution must not redirect OAuth login'),
-  }),
-  Layer.succeed(AuthConfig, authenticationConfig),
-  Layer.succeed(
-    AccessDecisionGate,
-    makeTestAccessDecision({ legalEntityIds: [LegalEntityIdSchema.make(legalEntityId)] }),
-  ),
-  Layer.succeed(ContextAccess, makeContextAccessDouble('allowed')),
-  Layer.succeed(LegalEntityContext, legalEntityContext),
-  Layer.succeed(OAuthAuthenticationAudit, {
-    record: () => Effect.die('Document resolution must not record an OAuth observation'),
-  }),
-  Layer.succeed(OAuthEndpointGuardData, {
-    consentApproved: () => Effect.die('Document resolution must not check OAuth consent'),
-    loadRefresh: () => Effect.succeed(Option.none()),
-    revokeFamily: () => Effect.die('Document resolution must not revoke an OAuth token family'),
-  }),
-  Layer.succeed(BetterAuthNativeAdapter, {
-    forOptions: () => {
-      throw new Error('The controlled runtime must not open the native adapter');
-    },
-  }),
-).pipe(Layer.provide(NodeCrypto.layer));
+const documentServices = () =>
+  Context.mergeAll(
+    Context.make(AuthDatabase, {
+      get adapter(): AuthDatabase['Service']['adapter'] {
+        throw new Error('Document resolution must not open the sign-in adapter');
+      },
+      get executor(): AuthDatabase['Service']['executor'] {
+        throw new Error('Document resolution must not reserve a sign-in attempt');
+      },
+    }),
+    Context.make(OAuthConnectionHooks, {
+      consentReferenceId: () => Effect.die('Document resolution must not create an OAuth connection'),
+      customAccessTokenClaims: () => Effect.die('Document resolution must not mint OAuth claims'),
+      shouldRedirect: () => Effect.die('Document resolution must not redirect OAuth login'),
+    }),
+    Context.make(AuthConfig, authenticationConfig),
+    Context.make(
+      AccessDecisionGate,
+      makeTestAccessDecision({ legalEntityIds: [LegalEntityIdSchema.make(legalEntityId)] }),
+    ),
+    Context.make(ContextAccess, makeContextAccessDouble('allowed')),
+    Context.make(LegalEntityContext, legalEntityContext),
+    Context.make(OAuthAuthenticationAudit, {
+      record: () => Effect.die('Document resolution must not record an OAuth observation'),
+    }),
+    Context.make(OAuthEndpointGuardData, {
+      consentApproved: () => Effect.die('Document resolution must not check OAuth consent'),
+      loadRefresh: () => Effect.succeed(Option.none()),
+      revokeFamily: () => Effect.die('Document resolution must not revoke an OAuth token family'),
+    }),
+    Context.make(BetterAuthNativeAdapter, {
+      forOptions: () => {
+        throw new Error('The controlled runtime must not open the native adapter');
+      },
+    }),
+  );
+const nativeRuntime = Layer.build(controlledRuntime.pipe(Layer.provide(NodeCrypto.layer))).pipe(
+  Effect.map((services) => Context.get(services, BetterAuthRuntime)),
+);
 
 const frameworkLive = BetterAuthFrameworkLive();
-const requestServices = Layer.merge(frameworkLive, OAuthEndpointGuardsLive.pipe(Layer.provide(frameworkLive)));
-const makeAuthentication = () => makeAuthenticationService().pipe(Effect.provide(requestServices));
+const requestServices = OAuthEndpointGuardsLive.pipe(Layer.provideMerge(frameworkLive));
+const makeAuthentication = () =>
+  Layer.build(requestServices).pipe(
+    Effect.flatMap((services) => makeAuthenticationService().pipe(Effect.provideContext(services))),
+  );
 
 it.effect('resolves one session and principal per document and observes an anonymous next document', () =>
   Effect.gen(function* documentSessionResolution() {
@@ -215,7 +221,7 @@ it.effect('resolves one session and principal per document and observes an anony
     expect(getSession).toHaveBeenCalledTimes(2);
     expect(principalReads).toBe(1);
     expect(tenantReads).toBe(1);
-  }).pipe(Effect.provide(context)),
+  }).pipe(Effect.provideServiceEffect(BetterAuthRuntime, nativeRuntime), Effect.provideContext(documentServices())),
 );
 
 it.effect('loads tenant choices and legal-entity selection concurrently after authenticating', () =>
@@ -249,7 +255,7 @@ it.effect('loads tenant choices and legal-entity selection concurrently after au
     expect(document.context.state).toBe('authenticated');
     expect(Result.getOrThrow(document.tenants).tenants).toEqual(availableTenants);
     expect(getSession).toHaveBeenCalledTimes(1);
-  }).pipe(Effect.provide(context)),
+  }).pipe(Effect.provideServiceEffect(BetterAuthRuntime, nativeRuntime), Effect.provideContext(documentServices())),
 );
 
 it.effect('binds OAuth consent to the dispatched Better Auth session without resolving a principal', () =>
@@ -297,7 +303,7 @@ it.effect('binds OAuth consent to the dispatched Better Auth session without res
     }
     expect(consentReads).toHaveLength(1);
     return yield* Effect.void;
-  }).pipe(Effect.provide(context)),
+  }).pipe(Effect.provideServiceEffect(BetterAuthRuntime, nativeRuntime), Effect.provideContext(documentServices())),
 );
 
 it.effect('defers native dispatch and reuses only the ready provider while retaining native handler failures', () =>
@@ -333,7 +339,11 @@ it.effect('defers native dispatch and reuses only the ready provider while retai
     }
     expect(createAuth).toHaveBeenCalledTimes(1);
     return yield* Effect.void;
-  }).pipe(Effect.provideService(PrincipalResolver, makePrincipalResolverDouble()), Effect.provide(context)),
+  }).pipe(
+    Effect.provideService(PrincipalResolver, makePrincipalResolverDouble()),
+    Effect.provideServiceEffect(BetterAuthRuntime, nativeRuntime),
+    Effect.provideContext(documentServices()),
+  ),
 );
 
 it.effect('does not share pending setup and reuses a provider only after setup is ready', () =>
@@ -363,7 +373,11 @@ it.effect('does not share pending setup and reuses a provider only after setup i
       expect(createAuth).toHaveBeenCalledTimes(2);
       return yield* Effect.void;
     }).pipe(Effect.ensuring(Effect.sync(() => pending.resolve(ready))));
-  }).pipe(Effect.provideService(PrincipalResolver, makePrincipalResolverDouble()), Effect.provide(context)),
+  }).pipe(
+    Effect.provideService(PrincipalResolver, makePrincipalResolverDouble()),
+    Effect.provideServiceEffect(BetterAuthRuntime, nativeRuntime),
+    Effect.provideContext(documentServices()),
+  ),
 );
 
 it.effect('never publishes failed SDK setup and retains its original request failure', () =>
@@ -389,7 +403,11 @@ it.effect('never publishes failed SDK setup and retains its original request fai
     expect((yield* next.oauth.handler(request)).ok).toBe(true);
     expect(createAuth).toHaveBeenCalledTimes(2);
     return yield* Effect.void;
-  }).pipe(Effect.provideService(PrincipalResolver, makePrincipalResolverDouble()), Effect.provide(context)),
+  }).pipe(
+    Effect.provideService(PrincipalResolver, makePrincipalResolverDouble()),
+    Effect.provideServiceEffect(BetterAuthRuntime, nativeRuntime),
+    Effect.provideContext(documentServices()),
+  ),
 );
 
 it.effect('interrupts request-owned dispatch without changing the original SDK request', () =>
@@ -414,7 +432,11 @@ it.effect('interrupts request-owned dispatch without changing the original SDK r
       expect(request.signal.aborted).toBe(false);
       return yield* Effect.void;
     }).pipe(Effect.ensuring(Effect.sync(() => pending.resolve(new Response('finished')))));
-  }).pipe(Effect.provideService(PrincipalResolver, makePrincipalResolverDouble()), Effect.provide(context)),
+  }).pipe(
+    Effect.provideService(PrincipalResolver, makePrincipalResolverDouble()),
+    Effect.provideServiceEffect(BetterAuthRuntime, nativeRuntime),
+    Effect.provideContext(documentServices()),
+  ),
 );
 
 it.effect('keeps a tenant-choice failure separate from the authenticated document context', () =>
@@ -434,5 +456,5 @@ it.effect('keeps a tenant-choice failure separate from the authenticated documen
     expect(document.context.state).toBe('authenticated');
     expect(Result.isFailure(document.tenants)).toBe(true);
     expect(getSession).toHaveBeenCalledTimes(1);
-  }).pipe(Effect.provide(context)),
+  }).pipe(Effect.provideServiceEffect(BetterAuthRuntime, nativeRuntime), Effect.provideContext(documentServices())),
 );

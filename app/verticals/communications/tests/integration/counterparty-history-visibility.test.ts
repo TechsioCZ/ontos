@@ -1,15 +1,15 @@
 import { CommunicationRequestSchema } from '@app/communications-contracts/communication-request';
 import type { CommunicationRequest } from '@app/communications-contracts/communication-request';
 import type { OperationalScope } from '@app/core-runtime';
-import { Effect, Option, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { Layer, Effect, Option, Schema } from 'effect';
+import { expect, it } from 'effect-rstest';
 
 import { counterpartySourceScopeVisibilityOver } from '../../src/integrations/counterparty-history-visibility.ts';
 import type { CounterpartyHistoryVisibilityTransport } from '../../src/integrations/counterparty-history-visibility.ts';
 import { accessReads, nativeRuntimeClient } from '../support/access-reads.ts';
 import { communicationRequest, originalRecipient } from '../support/intake-fixtures.ts';
 import { decided, intakeWorld } from '../support/intake-world.ts';
-import { makeRuntimeDatabase, nativeServices } from '../support/persistence.fixture.ts';
+import { makeRuntimeDatabase, nativePlatform } from '../support/persistence.fixture.ts';
 
 /**
  * [#1405 AC-09, #1409 ACC-02, HR-42] The history of a company-scoped invitation message, read by a person, through Core's
@@ -61,8 +61,8 @@ const forbidden = {
  * A labelled stand-in of the owner's published Read: it answers `VISIBLE` for a caller holding exactly the asked grant
  * and refuses anyone else with the forbidden problem, as Core's gate does in front of the real Read.
  */
-const ownerStandIn = (grants: readonly Grant[], initiallyAvailable = true) => {
-  const state = { available: initiallyAvailable };
+const ownerStandIn = Effect.fnUntraced(function* ownerStandIn(grants: readonly Grant[]) {
+  const state = { available: true };
   const asked: {
     readonly caller: OperationalScope;
     readonly counterpartyId: string;
@@ -87,10 +87,10 @@ const ownerStandIn = (grants: readonly Grant[], initiallyAvailable = true) => {
     });
   return {
     asked,
-    layer: counterpartySourceScopeVisibilityOver({ checkTimeout: '5 seconds' }, transport),
+    context: yield* Layer.build(counterpartySourceScopeVisibilityOver({ checkTimeout: '5 seconds' }, transport)),
     state,
   };
-};
+});
 
 const setup = Effect.fn('CounterpartyHistoryVisibilityTest.setup')(function* setupWorld() {
   const client = yield* nativeRuntimeClient;
@@ -148,168 +148,189 @@ const failureOf = <Value, Failure, Requirements>(effect: Effect.Effect<Value, Fa
     Effect.map((failure) => (isTagged(failure) ? failure._tag : 'untagged')),
   );
 
-describe('A person reads the history of a company-scoped invitation message as Customer Context allows (#1405 AC-09)', () => {
-  it.live('the person tied to the Counterparty sees its messages, the list and the detail, asked AS that person', () =>
-    Effect.gen(function* tiedPerson() {
-      const { client, world } = yield* setup();
-      const intentId = yield* submitInvitationMessage(world, {
-        counterpartyId: 'counterparty-1',
-        occurrenceId: 'inv-1',
-      });
-      const owner = ownerStandIn([
-        { counterpartyId: 'counterparty-1', legalEntityId: COMPANY, principalId: PERSON, tenantId: world.tenantId },
-      ]);
-      const reads = yield* readsAs(client, world.tenantId, PERSON);
-      const page = yield* reads
-        .list({ scope: { counterpartyRef: counterpartyRef('counterparty-1') } })
-        .pipe(Effect.provide(owner.layer));
-      expect(page.items.map((item) => item.intentId)).toEqual([intentId]);
-      const detail = yield* reads.detail({ intentId }).pipe(Effect.provide(owner.layer));
-      expect(detail.message.intentId).toBe(intentId);
-      // the owner was asked about this Counterparty only, for the reading person in the Read's own Tenant and company
-      expect(owner.asked.map(({ counterpartyId }) => counterpartyId)).toEqual(['counterparty-1', 'counterparty-1']);
-      expect(
-        owner.asked.every(
-          ({ caller }) =>
-            caller.principalId === PERSON && caller.tenantId === world.tenantId && caller.legalEntityId === COMPANY,
-        ),
-      ).toBe(true);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live(
-    'a Storefront invitation is seen with a grant of THAT Storefront or of the whole Counterparty, not of another',
-    () =>
-      Effect.gen(function* storefrontScoped() {
-        const { client, world } = yield* setup();
-        const { tenantId } = world;
-        const intentId = yield* submitInvitationMessage(world, {
-          counterpartyId: 'counterparty-1',
-          occurrenceId: 'inv-storefront',
-          withStorefront: true,
-        });
-        const wideMessage = yield* submitInvitationMessage(world, {
-          counterpartyId: 'counterparty-1',
-          occurrenceId: 'inv-wide',
-        });
-        const reads = yield* readsAs(client, tenantId, PERSON);
-        const grantOf = (storefrontId?: string): Grant =>
-          storefrontId === undefined
-            ? { counterpartyId: 'counterparty-1', legalEntityId: COMPANY, principalId: PERSON, tenantId }
-            : { counterpartyId: 'counterparty-1', legalEntityId: COMPANY, principalId: PERSON, storefrontId, tenantId };
-        const another = ownerStandIn([grantOf('storefront-2')]);
-        expect(yield* failureOf(reads.detail({ intentId }).pipe(Effect.provide(another.layer)))).toBe(
-          'ReadHandlerNotFound',
-        );
-        // the question names the Storefront of the message, never only the Counterparty
-        expect(another.asked[0]).toMatchObject({ counterpartyId: 'counterparty-1', storefrontId: 'storefront-1' });
-        const exact = ownerStandIn([grantOf('storefront-1')]);
-        expect((yield* reads.detail({ intentId }).pipe(Effect.provide(exact.layer))).message.intentId).toBe(intentId);
-        // a Storefront grant is not a grant of the whole Counterparty
-        expect(yield* failureOf(reads.detail({ intentId: wideMessage }).pipe(Effect.provide(exact.layer)))).toBe(
-          'ReadHandlerNotFound',
-        );
-        const wide = ownerStandIn([grantOf()]);
-        expect((yield* reads.detail({ intentId }).pipe(Effect.provide(wide.layer))).message.intentId).toBe(intentId);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live('a person with no tie to the Counterparty sees nothing of it: not found, never an empty page', () =>
-    Effect.gen(function* noTie() {
-      const { client, world } = yield* setup();
-      const intentId = yield* submitInvitationMessage(world, {
-        counterpartyId: 'counterparty-1',
-        occurrenceId: 'inv-2',
-      });
-      // the stranger holds a grant, but of ANOTHER Counterparty of the same company
-      const owner = ownerStandIn([
-        { counterpartyId: 'counterparty-1', legalEntityId: COMPANY, principalId: PERSON, tenantId: world.tenantId },
-        { counterpartyId: 'counterparty-2', legalEntityId: COMPANY, principalId: STRANGER, tenantId: world.tenantId },
-      ]);
-      const stranger = yield* readsAs(client, world.tenantId, STRANGER);
-      const selection = { scope: { counterpartyRef: counterpartyRef('counterparty-1') } };
-      expect(yield* failureOf(stranger.list(selection).pipe(Effect.provide(owner.layer)))).toBe('ReadHandlerNotFound');
-      expect(yield* failureOf(stranger.detail({ intentId }).pipe(Effect.provide(owner.layer)))).toBe(
-        'ReadHandlerNotFound',
-      );
-      // the unscoped list never carries a Counterparty-scoped message past the owner either
-      expect((yield* stranger.list().pipe(Effect.provide(owner.layer))).items).toEqual([]);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live(
-    'a person of ANOTHER company sees nothing, even with a grant of the same Counterparty in their own company',
-    () =>
-      Effect.gen(function* otherCompany() {
-        const { client, world } = yield* setup();
-        const intentId = yield* submitInvitationMessage(world, {
-          counterpartyId: 'counterparty-1',
-          occurrenceId: 'inv-3',
-        });
-        const owner = ownerStandIn([
-          {
+it.layer(nativePlatform, { excludeTestServices: true })(
+  'A person reads the history of a company-scoped invitation message as Customer Context allows (#1405 AC-09)',
+  (suite) => {
+    suite.effect(
+      'the person tied to the Counterparty sees its messages, the list and the detail, asked AS that person',
+      () =>
+        Effect.gen(function* tiedPerson() {
+          const { client, world } = yield* setup();
+          const intentId = yield* submitInvitationMessage(world, {
             counterpartyId: 'counterparty-1',
-            legalEntityId: OTHER_COMPANY,
-            principalId: PERSON,
-            tenantId: world.tenantId,
-          },
+            occurrenceId: 'inv-1',
+          });
+          const owner = yield* ownerStandIn([
+            { counterpartyId: 'counterparty-1', legalEntityId: COMPANY, principalId: PERSON, tenantId: world.tenantId },
+          ]);
+          const reads = yield* readsAs(client, world.tenantId, PERSON);
+          const page = yield* reads
+            .list({ scope: { counterpartyRef: counterpartyRef('counterparty-1') } })
+            .pipe(Effect.provideContext(owner.context));
+          expect(page.items.map((item) => item.intentId)).toEqual([intentId]);
+          const detail = yield* reads.detail({ intentId }).pipe(Effect.provideContext(owner.context));
+          expect(detail.message.intentId).toBe(intentId);
+          // the owner was asked about this Counterparty only, for the reading person in the Read's own Tenant and company
+          expect(owner.asked.map(({ counterpartyId }) => counterpartyId)).toEqual(['counterparty-1', 'counterparty-1']);
+          expect(
+            owner.asked.every(
+              ({ caller }) =>
+                caller.principalId === PERSON && caller.tenantId === world.tenantId && caller.legalEntityId === COMPANY,
+            ),
+          ).toBe(true);
+        }),
+    );
+
+    suite.effect(
+      'a Storefront invitation is seen with a grant of THAT Storefront or of the whole Counterparty, not of another',
+      () =>
+        Effect.gen(function* storefrontScoped() {
+          const { client, world } = yield* setup();
+          const { tenantId } = world;
+          const intentId = yield* submitInvitationMessage(world, {
+            counterpartyId: 'counterparty-1',
+            occurrenceId: 'inv-storefront',
+            withStorefront: true,
+          });
+          const wideMessage = yield* submitInvitationMessage(world, {
+            counterpartyId: 'counterparty-1',
+            occurrenceId: 'inv-wide',
+          });
+          const reads = yield* readsAs(client, tenantId, PERSON);
+          const grantOf = (storefrontId?: string): Grant =>
+            storefrontId === undefined
+              ? { counterpartyId: 'counterparty-1', legalEntityId: COMPANY, principalId: PERSON, tenantId }
+              : {
+                  counterpartyId: 'counterparty-1',
+                  legalEntityId: COMPANY,
+                  principalId: PERSON,
+                  storefrontId,
+                  tenantId,
+                };
+          const another = yield* ownerStandIn([grantOf('storefront-2')]);
+          expect(yield* failureOf(reads.detail({ intentId }).pipe(Effect.provideContext(another.context)))).toBe(
+            'ReadHandlerNotFound',
+          );
+          // the question names the Storefront of the message, never only the Counterparty
+          expect(another.asked[0]).toMatchObject({ counterpartyId: 'counterparty-1', storefrontId: 'storefront-1' });
+          const exact = yield* ownerStandIn([grantOf('storefront-1')]);
+          expect((yield* reads.detail({ intentId }).pipe(Effect.provideContext(exact.context))).message.intentId).toBe(
+            intentId,
+          );
+          // a Storefront grant is not a grant of the whole Counterparty
+          expect(
+            yield* failureOf(reads.detail({ intentId: wideMessage }).pipe(Effect.provideContext(exact.context))),
+          ).toBe('ReadHandlerNotFound');
+          const wide = yield* ownerStandIn([grantOf()]);
+          expect((yield* reads.detail({ intentId }).pipe(Effect.provideContext(wide.context))).message.intentId).toBe(
+            intentId,
+          );
+        }),
+    );
+
+    suite.effect('a person with no tie to the Counterparty sees nothing of it: not found, never an empty page', () =>
+      Effect.gen(function* noTie() {
+        const { client, world } = yield* setup();
+        const intentId = yield* submitInvitationMessage(world, {
+          counterpartyId: 'counterparty-1',
+          occurrenceId: 'inv-2',
+        });
+        // the stranger holds a grant, but of ANOTHER Counterparty of the same company
+        const owner = yield* ownerStandIn([
+          { counterpartyId: 'counterparty-1', legalEntityId: COMPANY, principalId: PERSON, tenantId: world.tenantId },
+          { counterpartyId: 'counterparty-2', legalEntityId: COMPANY, principalId: STRANGER, tenantId: world.tenantId },
         ]);
-        // reading in the message's company: the owner refuses, because the grant is of another company
-        const inCompany = yield* readsAs(client, world.tenantId, PERSON);
-        expect(yield* failureOf(inCompany.detail({ intentId }).pipe(Effect.provide(owner.layer)))).toBe(
+        const stranger = yield* readsAs(client, world.tenantId, STRANGER);
+        const selection = { scope: { counterpartyRef: counterpartyRef('counterparty-1') } };
+        expect(yield* failureOf(stranger.list(selection).pipe(Effect.provideContext(owner.context)))).toBe(
           'ReadHandlerNotFound',
         );
-        // reading in their own company: the message is not of that company, so it is not there at all
-        const inOwnCompany = yield* readsAs(client, world.tenantId, PERSON, OTHER_COMPANY);
-        expect(yield* failureOf(inOwnCompany.detail({ intentId }).pipe(Effect.provide(owner.layer)))).toBe(
+        expect(yield* failureOf(stranger.detail({ intentId }).pipe(Effect.provideContext(owner.context)))).toBe(
+          'ReadHandlerNotFound',
+        );
+        // the unscoped list never carries a Counterparty-scoped message past the owner either
+        expect((yield* stranger.list().pipe(Effect.provideContext(owner.context))).items).toEqual([]);
+      }),
+    );
+
+    suite.effect(
+      'a person of ANOTHER company sees nothing, even with a grant of the same Counterparty in their own company',
+      () =>
+        Effect.gen(function* otherCompany() {
+          const { client, world } = yield* setup();
+          const intentId = yield* submitInvitationMessage(world, {
+            counterpartyId: 'counterparty-1',
+            occurrenceId: 'inv-3',
+          });
+          const owner = yield* ownerStandIn([
+            {
+              counterpartyId: 'counterparty-1',
+              legalEntityId: OTHER_COMPANY,
+              principalId: PERSON,
+              tenantId: world.tenantId,
+            },
+          ]);
+          // reading in the message's company: the owner refuses, because the grant is of another company
+          const inCompany = yield* readsAs(client, world.tenantId, PERSON);
+          expect(yield* failureOf(inCompany.detail({ intentId }).pipe(Effect.provideContext(owner.context)))).toBe(
+            'ReadHandlerNotFound',
+          );
+          // reading in their own company: the message is not of that company, so it is not there at all
+          const inOwnCompany = yield* readsAs(client, world.tenantId, PERSON, OTHER_COMPANY);
+          expect(yield* failureOf(inOwnCompany.detail({ intentId }).pipe(Effect.provideContext(owner.context)))).toBe(
+            'ReadHandlerNotFound',
+          );
+          expect(
+            (yield* inOwnCompany
+              .list({ scope: { counterpartyRef: counterpartyRef('counterparty-1') } })
+              .pipe(Effect.provideContext(owner.context))).items,
+          ).toEqual([]);
+        }),
+    );
+
+    suite.effect('a person of ANOTHER tenant sees nothing, whatever grant they hold there', () =>
+      Effect.gen(function* otherTenant() {
+        const { client, world } = yield* setup();
+        const intentId = yield* submitInvitationMessage(world, {
+          counterpartyId: 'counterparty-1',
+          occurrenceId: 'inv-4',
+        });
+        const owner = yield* ownerStandIn([
+          { counterpartyId: 'counterparty-1', legalEntityId: COMPANY, principalId: PERSON, tenantId: OTHER_TENANT },
+        ]);
+        const elsewhere = yield* readsAs(client, OTHER_TENANT, PERSON);
+        expect(yield* failureOf(elsewhere.detail({ intentId }).pipe(Effect.provideContext(owner.context)))).toBe(
           'ReadHandlerNotFound',
         );
         expect(
-          (yield* inOwnCompany
+          (yield* elsewhere
             .list({ scope: { counterpartyRef: counterpartyRef('counterparty-1') } })
-            .pipe(Effect.provide(owner.layer))).items,
+            .pipe(Effect.provideContext(owner.context))).items,
         ).toEqual([]);
-      }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
+        // and the grant of another Tenant opens nothing in this one
+        const here = yield* readsAs(client, world.tenantId, PERSON);
+        expect(yield* failureOf(here.detail({ intentId }).pipe(Effect.provideContext(owner.context)))).toBe(
+          'ReadHandlerNotFound',
+        );
+      }),
+    );
 
-  it.live('a person of ANOTHER tenant sees nothing, whatever grant they hold there', () =>
-    Effect.gen(function* otherTenant() {
-      const { client, world } = yield* setup();
-      const intentId = yield* submitInvitationMessage(world, {
-        counterpartyId: 'counterparty-1',
-        occurrenceId: 'inv-4',
-      });
-      const owner = ownerStandIn([
-        { counterpartyId: 'counterparty-1', legalEntityId: COMPANY, principalId: PERSON, tenantId: OTHER_TENANT },
-      ]);
-      const elsewhere = yield* readsAs(client, OTHER_TENANT, PERSON);
-      expect(yield* failureOf(elsewhere.detail({ intentId }).pipe(Effect.provide(owner.layer)))).toBe(
-        'ReadHandlerNotFound',
-      );
-      expect(
-        (yield* elsewhere
-          .list({ scope: { counterpartyRef: counterpartyRef('counterparty-1') } })
-          .pipe(Effect.provide(owner.layer))).items,
-      ).toEqual([]);
-      // and the grant of another Tenant opens nothing in this one
-      const here = yield* readsAs(client, world.tenantId, PERSON);
-      expect(yield* failureOf(here.detail({ intentId }).pipe(Effect.provide(owner.layer)))).toBe('ReadHandlerNotFound');
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-
-  it.live('an owner that cannot answer is an unavailable list, never a guess either way', () =>
-    Effect.gen(function* ownerDown() {
-      const { client, world } = yield* setup();
-      yield* submitInvitationMessage(world, { counterpartyId: 'counterparty-1', occurrenceId: 'inv-5' });
-      const owner = ownerStandIn(
-        [{ counterpartyId: 'counterparty-1', legalEntityId: COMPANY, principalId: PERSON, tenantId: world.tenantId }],
-        false,
-      );
-      const reads = yield* readsAs(client, world.tenantId, PERSON);
-      const selection = { scope: { counterpartyRef: counterpartyRef('counterparty-1') } };
-      expect(yield* failureOf(reads.list(selection).pipe(Effect.provide(owner.layer)))).toBe('ReadHandlerUnavailable');
-      owner.state.available = true;
-      expect((yield* reads.list(selection).pipe(Effect.provide(owner.layer))).items).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(nativeServices)),
-  );
-});
+    suite.effect('an owner that cannot answer is an unavailable list, never a guess either way', () =>
+      Effect.gen(function* ownerDown() {
+        const { client, world } = yield* setup();
+        yield* submitInvitationMessage(world, { counterpartyId: 'counterparty-1', occurrenceId: 'inv-5' });
+        const owner = yield* ownerStandIn([
+          { counterpartyId: 'counterparty-1', legalEntityId: COMPANY, principalId: PERSON, tenantId: world.tenantId },
+        ]);
+        owner.state.available = false;
+        const reads = yield* readsAs(client, world.tenantId, PERSON);
+        const selection = { scope: { counterpartyRef: counterpartyRef('counterparty-1') } };
+        expect(yield* failureOf(reads.list(selection).pipe(Effect.provideContext(owner.context)))).toBe(
+          'ReadHandlerUnavailable',
+        );
+        owner.state.available = true;
+        expect((yield* reads.list(selection).pipe(Effect.provideContext(owner.context))).items).toHaveLength(1);
+      }),
+    );
+  },
+);

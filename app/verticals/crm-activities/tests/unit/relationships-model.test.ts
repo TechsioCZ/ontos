@@ -106,7 +106,7 @@ it.effect('an explicit Activity reach exposes only that Activity and AND restric
             clauses: [
               {
                 conditions: [
-                  Schema.decodeSync(ListAccessConditionSchema)({
+                  yield* Schema.decodeEffect(ListAccessConditionSchema)({
                     _tag: 'TeamMemberOf',
                     teamIds: ['20000000-0000-4000-8000-000000000006'],
                   }),
@@ -124,10 +124,10 @@ it.effect('an explicit Activity reach exposes only that Activity and AND restric
             ...change.activity,
             ref: {
               ...change.activity.ref,
-              tenantId: Schema.decodeSync(ActivityRefSchema)({
+              tenantId: (yield* Schema.decodeEffect(ActivityRefSchema)({
                 ...change.activity.ref,
                 tenantId: '30000000-0000-4000-8000-000000000001',
-              }).tenantId,
+              })).tenantId,
             },
           },
         ],

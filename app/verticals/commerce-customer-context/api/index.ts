@@ -102,7 +102,8 @@ import { AccessPortalAdmissionsLive, AccessPortalProjectionLive } from '@app/cor
 import { loadSpiceDbConfig } from '@app/core-runtime/access/spicedb-config';
 import { assembleEffectBffRuntime } from '@modern-js/bff-effect/assembly';
 import { Effect, HttpApiBuilder, HttpRouter, Layer } from '@modern-js/bff-effect/effect-edge';
-import type { EffectBffDefinition, EffectBffRuntime } from '@modern-js/bff-effect/effect-edge';
+import { CommerceCustomerContextApiRuntime } from './commerce-customer-context-api-runtime.ts';
+import type { CommerceCustomerContextApiRuntimeDefinition } from './commerce-customer-context-api-runtime.ts';
 import { Context, Layer as GovernedReadLayer, Logger, Option, Redacted, References, Schema, Tracer } from 'effect';
 import { PartyRegistryRetailPartyResolverFactory } from '../src/integrations/party-registry-retail-party-resolver.ts';
 import { preparedRetailPartyResolution } from '../src/integrations/prepared-retail-party-resolution.ts';
@@ -1555,12 +1556,9 @@ type CommerceCustomerContextApiRuntimeArguments = readonly [
   staffFirstBuild?: Layer.Layer<never, Layer.Error<typeof commerceCustomerContextStaffFirstBuildLive>>,
 ];
 
-export type CommerceCustomerContextApiRuntime = EffectBffDefinition<typeof commerceCustomerContextApi> &
-  EffectBffRuntime<typeof commerceCustomerContextApi>;
-
 export const makeCommerceCustomerContextApiRuntime = (
   ...args: CommerceCustomerContextApiRuntimeArguments
-): CommerceCustomerContextApiRuntime => {
+): CommerceCustomerContextApiRuntimeDefinition => {
   const [
     governedReadRuntimeLive,
     governedActionRuntimeLive,
@@ -1932,10 +1930,13 @@ export const makeCommerceCustomerContextApiRuntime = (
   });
 };
 
+export const commerceCustomerContextApiRuntimeLayer = (...args: CommerceCustomerContextApiRuntimeArguments) =>
+  Layer.sync(CommerceCustomerContextApiRuntime, () => makeCommerceCustomerContextApiRuntime(...args));
+
 /** Production verifies Bearer assertions against the process gateway configuration. */
 const processGatewayPrincipalVerificationLive: Layer.Layer<never> = Layer.empty;
 
-const apiRuntime = makeCommerceCustomerContextApiRuntime(
+const apiRuntime: CommerceCustomerContextApiRuntimeDefinition = makeCommerceCustomerContextApiRuntime(
   productionReadRuntimeLive,
   productionActionRuntimeLive,
   configuredGatewayAssertionRedemptionLive,

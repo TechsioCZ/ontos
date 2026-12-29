@@ -3,14 +3,41 @@
     "target": "ES2023",
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "lib": ["ES2023", "DOM"],
-    "types": ["node"],
+    "lib": [
+      "ES2023",
+      "DOM"
+    ],
+    "types": [
+      "node"
+    ],
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "skipLibCheck": true,
-    "verbatimModuleSyntax": true
+    "verbatimModuleSyntax": true,
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnostics": true,
+        "ignoreEffectErrorsInTscExitCode": false,
+        "diagnosticSeverity": {
+          "anyUnknownInErrorContext": "error",
+          "schemaSyncInEffect": "error",
+          "strictEffectProvide": "error",
+          "unstableApiUsage": "suggestion"
+        },
+        "overrides": []
+      }
+    ]
   },
-  "include": ["e2e.config.ts", "lib", "tests", "scenarios", "scenarios.config.ts", "parity", "parity.config.ts"]
+  "include": [
+    "e2e.config.ts",
+    "lib",
+    "tests",
+    "scenarios",
+    "scenarios.config.ts",
+    "parity",
+    "parity.config.ts"
+  ]
 }

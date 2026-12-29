@@ -94,7 +94,7 @@ describe('The source outcome Read answers a source about its own requests (#1402
         });
         expect(outcome.evidence).toEqual({ resultCount: 1 });
         // the result is published, schema-only and round-trips as plain JSON of references and closed codes
-        const encoded = Schema.encodeSync(CommunicationOutcomeFeedResponseSchema)(outcome.result);
+        const encoded = yield* Schema.encodeEffect(CommunicationOutcomeFeedResponseSchema)(outcome.result);
         expect(JSON.stringify(encoded)).not.toMatch(/@|https?:|token|password|secret|otp/iu);
       }),
   );
@@ -125,7 +125,7 @@ describe('The source outcome Read answers a source about its own requests (#1402
     () =>
       Effect.gen(function* absent() {
         const services = servicesOf(lookupOf([failedRecord()]));
-        const otherOccurrence = Schema.decodeUnknownSync(CommunicationOutcomeFeedRequestSchema)({
+        const otherOccurrence = yield* Schema.decodeUnknownEffect(CommunicationOutcomeFeedRequestSchema)({
           occurrence: { occurrenceId: 'fixture-occurrence-2', revision: 1 },
           purpose: 'fixture.purpose',
         });

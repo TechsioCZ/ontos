@@ -782,111 +782,117 @@ const seenFixtureLine = (lines: Ref.Ref<readonly string[]>, prefix: string) =>
     Effect.timeout('30 seconds'),
   );
 
-it.live(
-  'on SIGTERM a host ends its relayed event stream and the upload in flight, then closes, well within the bound',
-  () =>
-    Effect.gen(function* stopSignalHandling() {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const fixture = path.join(import.meta.dirname, '../integration/fixtures/stop-signal-host.mts');
-      const child = yield* spawner.spawn(ChildProcess.make(process.execPath, [fixture], { stderr: 'inherit' }));
-      const lines = yield* Ref.make<readonly string[]>([]);
-      const stdout = yield* Effect.forkChild(
-        child.stdout.pipe(
-          Stream.decodeText(),
-          Stream.splitLines,
-          Stream.runForEach((line) => Ref.update(lines, (all) => [...all, line])),
-        ),
-      );
-      const port = Number((yield* seenFixtureLine(lines, FIXTURE_PORT_PREFIX))?.slice(FIXTURE_PORT_PREFIX.length));
-      // The incomplete head is the public server's first socket; wait for it to receive the bytes.
-      const halfSent = yield* Effect.forkChild(
-        heldConnection(port, 'GET /_m/crm/echo HTTP/1.1\r\nHost: stage.test\r\n'),
-      );
-      yield* seenFixtureLine(lines, '[fixture] first public socket received bytes');
-      const streamStarted = yield* Deferred.make<true>();
-      const events = yield* Effect.forkChild(send(port, '/_m/crm/events', { firstData: streamStarted }));
-      const upload = yield* Effect.forkChild(unfinishedUpload(port));
-      const slowRead = yield* Effect.forkChild(send(port, '/_m/crm/slow'));
-      const keepAliveAnswered = yield* Deferred.make<true>();
-      const keptAlive = yield* Effect.forkChild(
-        heldConnection(
-          port,
-          'GET /_m/crm/echo HTTP/1.1\r\nHost: stage.test\r\nConnection: keep-alive\r\n\r\n',
-          keepAliveAnswered,
-        ),
-      );
-      yield* Effect.all(
-        [
-          Deferred.await(streamStarted),
-          Deferred.await(keepAliveAnswered),
-          seenFixtureLine(lines, '[fixture] slow read in flight'),
-          seenFixtureLine(lines, '[fixture] upload body in flight'),
-        ],
-        { concurrency: 'unbounded' },
-      ).pipe(Effect.timeout('30 seconds'));
-      expect(keptAlive.pollUnsafe()).toBeUndefined();
-      expect(halfSent.pollUnsafe()).toBeUndefined();
-      yield* child.kill({ forceKillAfter: '25 seconds', killSignal: 'SIGTERM' });
-      expect(yield* child.exitCode).toBe(0);
-      yield* Fiber.join(stdout);
-      const output = yield* Ref.get(lines);
-      const stoppedAfter = Number(output.find((line) => line.startsWith('STOPPED '))?.slice('STOPPED '.length));
-      // Requests in flight get the finish budget to answer, then what still runs is cut and a half-sent request gets the
-      // force-close grace. Bound the host's exit, not the runner's observation of it.
-      expect(stoppedAfter).toBeLessThan(
-        Duration.toMillis(PUBLIC_PORT_FINISH_BUDGET) + Duration.toMillis(PUBLIC_PORT_FORCE_CLOSE_AFTER) + 1000,
-      );
-      const slow = yield* Fiber.join(slowRead);
-      expect(slow.status).toBe(200);
-      expect(slow.body).toBe('slow');
-      expect(yield* Fiber.join(keptAlive)).toMatch(/^HTTP\/1\.1 200 /u);
-      expect(yield* Fiber.join(halfSent)).toBe('');
-      const stream = yield* Fiber.join(events);
-      expect(stream.status).toBe(200);
-      expect(stream.error).toBeUndefined();
-      expect(stream.body).toContain('data: tick');
-      // The upload may already have reached its unit: a plain 502, never an invitation to retry it.
-      const cut = yield* Fiber.join(upload);
-      expect(cut).toMatch(/^HTTP\/1\.1 502 /u);
-      expect(cut.toLowerCase()).not.toContain('retry-after');
-    }).pipe(Effect.provide(NodeServices.layer)),
-);
-
-it.live('on SIGTERM after the drain deadline closed the listener, a half-sent request still cannot hold the host', () =>
-  Effect.gen(function* stopAfterDeadline() {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const fixture = path.join(import.meta.dirname, '../integration/fixtures/stop-signal-host.mts');
-    const child = yield* spawner.spawn(
-      ChildProcess.make(process.execPath, [fixture], {
-        env: { FIXTURE_DRAIN_DEADLINE_AFTER_MS: '800' },
-        extendEnv: true,
-        stderr: 'inherit',
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'on SIGTERM a host ends its relayed event stream and the upload in flight, then closes, well within the bound',
+    () =>
+      Effect.gen(function* stopSignalHandling() {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fixture = path.join(import.meta.dirname, '../integration/fixtures/stop-signal-host.mts');
+        const child = yield* spawner.spawn(ChildProcess.make(process.execPath, [fixture], { stderr: 'inherit' }));
+        const lines = yield* Ref.make<readonly string[]>([]);
+        const stdout = yield* Effect.forkChild(
+          child.stdout.pipe(
+            Stream.decodeText(),
+            Stream.splitLines,
+            Stream.runForEach((line) => Ref.update(lines, (all) => [...all, line])),
+          ),
+        );
+        const port = Number((yield* seenFixtureLine(lines, FIXTURE_PORT_PREFIX))?.slice(FIXTURE_PORT_PREFIX.length));
+        // The incomplete head is the public server's first socket; wait for it to receive the bytes.
+        const halfSent = yield* Effect.forkChild(
+          heldConnection(port, 'GET /_m/crm/echo HTTP/1.1\r\nHost: stage.test\r\n'),
+        );
+        yield* seenFixtureLine(lines, '[fixture] first public socket received bytes');
+        const streamStarted = yield* Deferred.make<true>();
+        const events = yield* Effect.forkChild(send(port, '/_m/crm/events', { firstData: streamStarted }));
+        const upload = yield* Effect.forkChild(unfinishedUpload(port));
+        const slowRead = yield* Effect.forkChild(send(port, '/_m/crm/slow'));
+        const keepAliveAnswered = yield* Deferred.make<true>();
+        const keptAlive = yield* Effect.forkChild(
+          heldConnection(
+            port,
+            'GET /_m/crm/echo HTTP/1.1\r\nHost: stage.test\r\nConnection: keep-alive\r\n\r\n',
+            keepAliveAnswered,
+          ),
+        );
+        yield* Effect.all(
+          [
+            Deferred.await(streamStarted),
+            Deferred.await(keepAliveAnswered),
+            seenFixtureLine(lines, '[fixture] slow read in flight'),
+            seenFixtureLine(lines, '[fixture] upload body in flight'),
+          ],
+          { concurrency: 'unbounded' },
+        ).pipe(Effect.timeout('30 seconds'));
+        expect(keptAlive.pollUnsafe()).toBeUndefined();
+        expect(halfSent.pollUnsafe()).toBeUndefined();
+        yield* child.kill({ forceKillAfter: '25 seconds', killSignal: 'SIGTERM' });
+        expect(yield* child.exitCode).toBe(0);
+        yield* Fiber.join(stdout);
+        const output = yield* Ref.get(lines);
+        const stoppedAfter = Number(output.find((line) => line.startsWith('STOPPED '))?.slice('STOPPED '.length));
+        // Requests in flight get the finish budget to answer, then what still runs is cut and a half-sent request gets the
+        // force-close grace. Bound the host's exit, not the runner's observation of it.
+        expect(stoppedAfter).toBeLessThan(
+          Duration.toMillis(PUBLIC_PORT_FINISH_BUDGET) + Duration.toMillis(PUBLIC_PORT_FORCE_CLOSE_AFTER) + 1000,
+        );
+        const slow = yield* Fiber.join(slowRead);
+        expect(slow.status).toBe(200);
+        expect(slow.body).toBe('slow');
+        expect(yield* Fiber.join(keptAlive)).toMatch(/^HTTP\/1\.1 200 /u);
+        expect(yield* Fiber.join(halfSent)).toBe('');
+        const stream = yield* Fiber.join(events);
+        expect(stream.status).toBe(200);
+        expect(stream.error).toBeUndefined();
+        expect(stream.body).toContain('data: tick');
+        // The upload may already have reached its unit: a plain 502, never an invitation to retry it.
+        const cut = yield* Fiber.join(upload);
+        expect(cut).toMatch(/^HTTP\/1\.1 502 /u);
+        expect(cut.toLowerCase()).not.toContain('retry-after');
       }),
-    );
-    const lines = yield* Ref.make<readonly string[]>([]);
-    yield* Effect.forkChild(
-      child.stdout.pipe(
-        Stream.decodeText(),
-        Stream.splitLines,
-        Stream.runForEach((line) => Ref.update(lines, (all) => [...all, line])),
-      ),
-    );
-    const port = Number((yield* seenFixtureLine(lines, FIXTURE_PORT_PREFIX))?.slice(FIXTURE_PORT_PREFIX.length));
-    // A request head that never ends, opened before the deadline; the listener then closes under it.
-    const halfSent = yield* Effect.forkChild(heldConnection(port, 'GET /_m/crm/echo HTTP/1.1\r\nHost: stage.test\r\n'));
-    yield* seenFixtureLine(lines, '[fixture] drain deadline: listener closed');
-    const started = yield* Clock.currentTimeMillis;
-    yield* child.kill({ forceKillAfter: '25 seconds', killSignal: 'SIGTERM' });
-    const stoppedAfter = (yield* Clock.currentTimeMillis) - started;
-    expect(yield* child.exitCode).toBe(0);
-    // The finish budget and the force-close grace, then every connection is closed: the server's shutdown returned at
-    // once (no listener left).
-    expect(stoppedAfter).toBeLessThan(
-      Duration.toMillis(PUBLIC_PORT_FINISH_BUDGET) + Duration.toMillis(PUBLIC_PORT_FORCE_CLOSE_AFTER) + 1000,
-    );
-    expect(yield* Fiber.join(halfSent)).toBe('');
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  );
+
+  suite.effect(
+    'on SIGTERM after the drain deadline closed the listener, a half-sent request still cannot hold the host',
+    () =>
+      Effect.gen(function* stopAfterDeadline() {
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const fixture = path.join(import.meta.dirname, '../integration/fixtures/stop-signal-host.mts');
+        const child = yield* spawner.spawn(
+          ChildProcess.make(process.execPath, [fixture], {
+            env: { FIXTURE_DRAIN_DEADLINE_AFTER_MS: '800' },
+            extendEnv: true,
+            stderr: 'inherit',
+          }),
+        );
+        const lines = yield* Ref.make<readonly string[]>([]);
+        yield* Effect.forkChild(
+          child.stdout.pipe(
+            Stream.decodeText(),
+            Stream.splitLines,
+            Stream.runForEach((line) => Ref.update(lines, (all) => [...all, line])),
+          ),
+        );
+        const port = Number((yield* seenFixtureLine(lines, FIXTURE_PORT_PREFIX))?.slice(FIXTURE_PORT_PREFIX.length));
+        // A request head that never ends, opened before the deadline; the listener then closes under it.
+        const halfSent = yield* Effect.forkChild(
+          heldConnection(port, 'GET /_m/crm/echo HTTP/1.1\r\nHost: stage.test\r\n'),
+        );
+        yield* seenFixtureLine(lines, '[fixture] drain deadline: listener closed');
+        const started = yield* Clock.currentTimeMillis;
+        yield* child.kill({ forceKillAfter: '25 seconds', killSignal: 'SIGTERM' });
+        const stoppedAfter = (yield* Clock.currentTimeMillis) - started;
+        expect(yield* child.exitCode).toBe(0);
+        // The finish budget and the force-close grace, then every connection is closed: the server's shutdown returned at
+        // once (no listener left).
+        expect(stoppedAfter).toBeLessThan(
+          Duration.toMillis(PUBLIC_PORT_FINISH_BUDGET) + Duration.toMillis(PUBLIC_PORT_FORCE_CLOSE_AFTER) + 1000,
+        );
+        expect(yield* Fiber.join(halfSent)).toBe('');
+      }),
+  );
+});
 
 it.live('an Expect: 100-continue upload of 2 MiB reaches its unit, directly and through a drain', () =>
   Effect.gen(function* expectContinue() {
@@ -994,66 +1000,72 @@ it.effect('a superseded host never writes the authority again, however long it l
 
 const MARKER_NAME = 'first-boot';
 
-it.effect('a process restarted in a container a newer release superseded never publishes; its own release does', () =>
-  Effect.gen(function* restartGuard() {
-    const fs = yield* FileSystem.FileSystem;
-    const marker = path.join(yield* fs.makeTempDirectoryScoped(), MARKER_NAME);
-    yield* TestClock.adjust('1 hour');
-    const first = yield* containerBoot(marker);
-    expect(first.restart).toBe(false);
-    const bootedAt = first.firstBootMillis;
-    // The old release published a minute after the container booted; a newer one took over 20 minutes later.
-    const ownActivated = { activatedAtMillis: bootedAt + 60_000, revision: 'old' };
-    const newerActivated = { activatedAtMillis: bootedAt + 21 * 60_000, revision: 'newer' };
-    yield* TestClock.adjust('30 minutes');
-    // The process crashes and the platform restarts it inside the same container.
-    const restart = yield* containerBoot(marker);
-    expect(restart).toEqual({ firstBootMillis: bootedAt, restart: true });
-    const mayPublish = (holder: Option.Option<{ activatedAtMillis: number; revision: string }>) =>
-      restartMayPublish({ boot: Option.some(restart), holder, ownRevision: 'old' });
-    expect(mayPublish(Option.some(newerActivated))).toBe(false);
-    // The release that holds the row restarts and renews as before.
-    expect(mayPublish(Option.some(ownActivated))).toBe(true);
-    // Crashed before it ever published: the release that held the row then is older than this container.
-    expect(mayPublish(Option.some({ activatedAtMillis: bootedAt - 3_600_000, revision: 'older' }))).toBe(true);
-    expect(mayPublish(Option.none())).toBe(true);
-    // A first boot, and a host without a marker (local runs), publish as before.
-    for (const boot of [Option.some(first), Option.none()]) {
-      expect(restartMayPublish({ boot, holder: Option.some(newerActivated), ownRevision: 'old' })).toBe(true);
-    }
-    // A later restart still reads the first boot, not the restart.
-    yield* TestClock.adjust('2 hours');
-    expect((yield* containerBoot(marker)).firstBootMillis).toBe(bootedAt);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'a process restarted in a container a newer release superseded never publishes; its own release does',
+    () =>
+      Effect.gen(function* restartGuard() {
+        const fs = yield* FileSystem.FileSystem;
+        const marker = path.join(yield* fs.makeTempDirectoryScoped(), MARKER_NAME);
+        yield* TestClock.adjust('1 hour');
+        const first = yield* containerBoot(marker);
+        expect(first.restart).toBe(false);
+        const bootedAt = first.firstBootMillis;
+        // The old release published a minute after the container booted; a newer one took over 20 minutes later.
+        const ownActivated = { activatedAtMillis: bootedAt + 60_000, revision: 'old' };
+        const newerActivated = { activatedAtMillis: bootedAt + 21 * 60_000, revision: 'newer' };
+        yield* TestClock.adjust('30 minutes');
+        // The process crashes and the platform restarts it inside the same container.
+        const restart = yield* containerBoot(marker);
+        expect(restart).toEqual({ firstBootMillis: bootedAt, restart: true });
+        const mayPublish = (holder: Option.Option<{ activatedAtMillis: number; revision: string }>) =>
+          restartMayPublish({ boot: Option.some(restart), holder, ownRevision: 'old' });
+        expect(mayPublish(Option.some(newerActivated))).toBe(false);
+        // The release that holds the row restarts and renews as before.
+        expect(mayPublish(Option.some(ownActivated))).toBe(true);
+        // Crashed before it ever published: the release that held the row then is older than this container.
+        expect(mayPublish(Option.some({ activatedAtMillis: bootedAt - 3_600_000, revision: 'older' }))).toBe(true);
+        expect(mayPublish(Option.none())).toBe(true);
+        // A first boot, and a host without a marker (local runs), publish as before.
+        for (const boot of [Option.some(first), Option.none()]) {
+          expect(restartMayPublish({ boot, holder: Option.some(newerActivated), ownRevision: 'old' })).toBe(true);
+        }
+        // A later restart still reads the first boot, not the restart.
+        yield* TestClock.adjust('2 hours');
+        expect((yield* containerBoot(marker)).firstBootMillis).toBe(bootedAt);
+      }),
+  );
+});
 
-it.effect('a first-boot marker that cannot be read or written costs one WARN and counts as a first boot', () =>
-  Effect.gen(function* unusableMarker() {
-    const console = yield* TestConsole.make;
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped();
-    yield* TestClock.adjust('1 hour');
-    // Unwritable: its directory does not exist (a new container with no usable /tmp).
-    const unwritable = path.join(directory, 'missing', MARKER_NAME);
-    // Unreadable: a directory stands where the marker is (a restarted container whose marker went bad).
-    const unreadable = path.join(directory, MARKER_NAME);
-    yield* fs.makeDirectory(unreadable);
-    for (const marker of [unwritable, unreadable]) {
-      const boot = yield* containerBoot(marker).pipe(Effect.provideService(Console.Console, console));
-      expect(boot).toEqual({ firstBootMillis: 3_600_000, restart: false });
-      // A first boot publishes, whatever the row says.
-      expect(
-        restartMayPublish({
-          boot: Option.some(boot),
-          holder: Option.some({ activatedAtMillis: 7_200_000, revision: 'newer' }),
-          ownRevision: 'old',
-        }),
-      ).toBe(true);
-    }
-    const lines = (yield* console.errorLines).map(String);
-    expect(lines).toHaveLength(2);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('a first-boot marker that cannot be read or written costs one WARN and counts as a first boot', () =>
+    Effect.gen(function* unusableMarker() {
+      const console = yield* TestConsole.make;
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      yield* TestClock.adjust('1 hour');
+      // Unwritable: its directory does not exist (a new container with no usable /tmp).
+      const unwritable = path.join(directory, 'missing', MARKER_NAME);
+      // Unreadable: a directory stands where the marker is (a restarted container whose marker went bad).
+      const unreadable = path.join(directory, MARKER_NAME);
+      yield* fs.makeDirectory(unreadable);
+      for (const marker of [unwritable, unreadable]) {
+        const boot = yield* containerBoot(marker).pipe(Effect.provideService(Console.Console, console));
+        expect(boot).toEqual({ firstBootMillis: 3_600_000, restart: false });
+        // A first boot publishes, whatever the row says.
+        expect(
+          restartMayPublish({
+            boot: Option.some(boot),
+            holder: Option.some({ activatedAtMillis: 7_200_000, revision: 'newer' }),
+            ownRevision: 'old',
+          }),
+        ).toBe(true);
+      }
+      const lines = (yield* console.errorLines).map(String);
+      expect(lines).toHaveLength(2);
+    }),
+  );
+});
 
 const minutes = (count: number) => count * 60_000;
 
@@ -1080,15 +1092,17 @@ it('only a takeover from another release is bound to the deploy', () => {
   expect(takeoverClosesAt({ boot: Option.none(), holder, ownRevision: 'other' })).toEqual(Option.none());
 });
 
-it.effect('the host counts with the readiness limit the platform applies to the app service', () =>
-  Effect.gen(function* readinessLimit() {
-    const fs = yield* FileSystem.FileSystem;
-    const zerops = yield* fs.readFileString(path.join(import.meta.dirname, '../../zerops.yaml'));
-    const app = zerops.slice(zerops.indexOf('- setup: app\n'));
-    const limit = /readinessCheck:[\s\S]*?failureTimeout: (?<minutes>\d+)m\n/u.exec(app)?.groups?.['minutes'];
-    expect(Duration.minutes(Number(limit))).toEqual(DEPLOY_READINESS_LIMIT);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('the host counts with the readiness limit the platform applies to the app service', () =>
+    Effect.gen(function* readinessLimit() {
+      const fs = yield* FileSystem.FileSystem;
+      const zerops = yield* fs.readFileString(path.join(import.meta.dirname, '../../zerops.yaml'));
+      const app = zerops.slice(zerops.indexOf('- setup: app\n'));
+      const limit = /readinessCheck:[\s\S]*?failureTimeout: (?<minutes>\d+)m\n/u.exec(app)?.groups?.['minutes'];
+      expect(Duration.minutes(Number(limit))).toEqual(DEPLOY_READINESS_LIMIT);
+    }),
+  );
+});
 
 it.effect('a host publishes first freely, then only while the authority still names its own revision', () =>
   Effect.gen(function* publicationGuard() {

@@ -206,18 +206,22 @@ const prepare = Effect.fn('Sitemap.prepare')(function* prepare(accessCase: Acces
     trustedStorefrontId: storefrontAppId,
     trustedStorefrontResourceId: applicationId,
   });
+
   const {
     addresses: askAddresses,
     asOperator,
     confirmAudience,
     ports,
   } = registryOwnersOver(scope, ({ audience }) =>
-    issueGatewayContextAssertion({
-      audience,
-      compositionRevision: shop.compositionRevision,
-      principal: audience === marketCatalog ? seller : principal,
-    }).pipe(
-      Effect.provide(shop.issuerLayer),
+    Layer.build(shop.issuerLayer).pipe(
+      Effect.flatMap((issuer) =>
+        issueGatewayContextAssertion({
+          audience,
+          compositionRevision: shop.compositionRevision,
+          principal: audience === marketCatalog ? seller : principal,
+        }).pipe(Effect.provideContext(issuer)),
+      ),
+      Effect.scoped,
       Effect.orDie,
       Effect.map(({ apiBaseUrl, compositionRevision, expiresAt, token }) => ({
         apiBaseUrl: shop.shellOrigin + apiBaseUrl,
@@ -243,7 +247,7 @@ const prepare = Effect.fn('Sitemap.prepare')(function* prepare(accessCase: Acces
     application: { storefrontAppId, storefrontApplicationId: applicationId },
     host,
     tenantId,
-  }).pipe(Effect.provide(owners), asOperator);
+  }).pipe(Effect.provideContext(yield* Layer.build(owners).pipe(asOperator)), asOperator);
   const { download } = yield* serve(publication);
   const listed = Effect.gen(function* listed() {
     const { index, parts } = yield* sitemapOf(download, target);
@@ -296,7 +300,7 @@ const scenario = <E>(
       Effect.gen(function* run() {
         const fixture = yield* prepare(accessCase);
         yield* check(fixture).pipe(fixture.asOperator);
-      }).pipe(Effect.provide(Layer.merge(NodeServices.layer, acceptanceServices)), Effect.orDie),
+      }).pipe(Effect.orDie),
     ),
   );
 
@@ -357,130 +361,130 @@ const heldAcrossDisable = Effect.fn('Sitemap.heldAcrossDisable')(function* heldA
   return { release };
 });
 
-it.layer(accessAdminTemplateLayer, { excludeTestServices: true, timeout: '300 seconds' })(
-  '#2385: Registry, Storefront API and Channel Publication',
-  (suite) => {
-    suite.effect(
-      'lists a reserved Product URL whose translation the Storefront API returns',
-      () =>
-        scenario(({ inventory, issue, productId, shop, translate }) =>
-          Effect.gen(function* translation() {
-            const reserved = yield* inventory;
-            expect(Predicate.isTagged(reserved, 'COMPLETE')).toBe(true);
-            expect(reserved).toMatchObject({
-              addresses: languages.map(({ language }) => ({
-                disposition: 'CANONICAL',
-                host,
-                language,
-                path: pathOf(language),
-                target: { productRef: { resourceId: productId } },
-              })),
-            });
-            const bearer = yield* shop.accessToken(shop.storefront);
-            const detail = yield* productRequests(shop, bearer).detail(productId, 'locale=de-DE');
-            expect(detail.status, detail.text).toBe(200);
-            expect(Schema.decodeUnknownSync(ProductDetailSchema)(detail.text)).toMatchObject({
-              notices: [{ code: 'PRODUCT_TRANSLATION_MISSING' }],
-              productId,
-            });
-            expect(yield* page(shop, bearer, pathOf('cs'))).toMatchObject({ canonicalUrl: urlOf('cs') });
-            expect(Predicate.isTagged(yield* page(shop, bearer, pathOf('de')), 'UNKNOWN')).toBe(true);
-            // Today's list, not an accepted one: the German URL is the open defect the next case expects to fail on. This
-            // case proves that the setup, the build and the parts of that case succeed and only its list is wrong.
-            expect(yield* issue).toEqual([urlOf('cs'), urlOf('de')]);
-            yield* translate('de-DE');
-            expect(yield* inventory).toEqual(reserved);
-            expect(yield* page(shop, bearer, pathOf('de'))).toMatchObject({ canonicalUrl: urlOf('de') });
-            expect(yield* issue).toEqual([urlOf('cs'), urlOf('de')]);
-          }),
-        ),
-      600_000,
-    );
+it.layer(Layer.mergeAll(accessAdminTemplateLayer, Layer.merge(NodeServices.layer, acceptanceServices)), {
+  excludeTestServices: true,
+  timeout: '300 seconds',
+})('#2385: Registry, Storefront API and Channel Publication', (suite) => {
+  suite.effect(
+    'lists a reserved Product URL whose translation the Storefront API returns',
+    () =>
+      scenario(({ inventory, issue, productId, shop, translate }) =>
+        Effect.gen(function* translation() {
+          const reserved = yield* inventory;
+          expect(Predicate.isTagged(reserved, 'COMPLETE')).toBe(true);
+          expect(reserved).toMatchObject({
+            addresses: languages.map(({ language }) => ({
+              disposition: 'CANONICAL',
+              host,
+              language,
+              path: pathOf(language),
+              target: { productRef: { resourceId: productId } },
+            })),
+          });
+          const bearer = yield* shop.accessToken(shop.storefront);
+          const detail = yield* productRequests(shop, bearer).detail(productId, 'locale=de-DE');
+          expect(detail.status, detail.text).toBe(200);
+          expect(yield* Schema.decodeUnknownEffect(ProductDetailSchema)(detail.text)).toMatchObject({
+            notices: [{ code: 'PRODUCT_TRANSLATION_MISSING' }],
+            productId,
+          });
+          expect(yield* page(shop, bearer, pathOf('cs'))).toMatchObject({ canonicalUrl: urlOf('cs') });
+          expect(Predicate.isTagged(yield* page(shop, bearer, pathOf('de')), 'UNKNOWN')).toBe(true);
+          // Today's list, not an accepted one: the German URL is the open defect the next case expects to fail on. This
+          // case proves that the setup, the build and the parts of that case succeed and only its list is wrong.
+          expect(yield* issue).toEqual([urlOf('cs'), urlOf('de')]);
+          yield* translate('de-DE');
+          expect(yield* inventory).toEqual(reserved);
+          expect(yield* page(shop, bearer, pathOf('de'))).toMatchObject({ canonicalUrl: urlOf('de') });
+          expect(yield* issue).toEqual([urlOf('cs'), urlOf('de')]);
+        }),
+      ),
+    600_000,
+  );
 
-    // Open defect, expected to fail: no Catalog Read that admits Channel Publication states whether a whole Product has a
-    // name in one locale (docs/architecture/CHANNEL_PUBLICATION_GAPS.md). The case above pins the list issued from the
-    // same setup. Once the defect is fixed both report it: make this case an ordinary one and drop German above.
-    suite.effect.fails(
-      'omits a reserved Product URL until the Storefront API can return the translation',
-      () => scenario(({ issue }) => issue.pipe(Effect.map((listed) => expect(listed).toEqual([urlOf('cs')])))),
-      600_000,
-    );
+  // Open defect, expected to fail: no Catalog Read that admits Channel Publication states whether a whole Product has a
+  // name in one locale (docs/architecture/CHANNEL_PUBLICATION_GAPS.md). The case above pins the list issued from the
+  // same setup. Once the defect is fixed both report it: make this case an ordinary one and drop German above.
+  suite.effect.fails(
+    'omits a reserved Product URL until the Storefront API can return the translation',
+    () => scenario(({ issue }) => issue.pipe(Effect.map((listed) => expect(listed).toEqual([urlOf('cs')])))),
+    600_000,
+  );
 
-    suite.effect(
-      'open defect: lists a disclosed Category whose reserved address the Storefront API answers UNKNOWN',
-      () =>
-        scenario(({ issue, reserveCategory, shop, translate }) =>
-          Effect.gen(function* category() {
-            yield* translate('de-DE');
-            yield* reserveCategory;
-            const bearer = yield* shop.accessToken(shop.storefront);
-            expect(yield* page(shop, bearer, pathOf('cs'))).toMatchObject({ canonicalUrl: urlOf('cs') });
-            expect(Predicate.isTagged(yield* page(shop, bearer, categoryPath), 'UNKNOWN')).toBe(true);
-            // Records what happens today, not an accepted outcome (docs/architecture/CHANNEL_PUBLICATION_GAPS.md).
-            expect(yield* issue).toEqual([`https://${host}${categoryPath}`, urlOf('cs'), urlOf('de')]);
-          }),
-        ),
-      600_000,
-    );
+  suite.effect(
+    'open defect: lists a disclosed Category whose reserved address the Storefront API answers UNKNOWN',
+    () =>
+      scenario(({ issue, reserveCategory, shop, translate }) =>
+        Effect.gen(function* category() {
+          yield* translate('de-DE');
+          yield* reserveCategory;
+          const bearer = yield* shop.accessToken(shop.storefront);
+          expect(yield* page(shop, bearer, pathOf('cs'))).toMatchObject({ canonicalUrl: urlOf('cs') });
+          expect(Predicate.isTagged(yield* page(shop, bearer, categoryPath), 'UNKNOWN')).toBe(true);
+          // Records what happens today, not an accepted outcome (docs/architecture/CHANNEL_PUBLICATION_GAPS.md).
+          expect(yield* issue).toEqual([`https://${host}${categoryPath}`, urlOf('cs'), urlOf('de')]);
+        }),
+      ),
+    600_000,
+  );
 
-    suite.effect(
-      'does not switch a held bilingual build after the language Action disabled German',
-      () =>
-        scenario((fixture) =>
-          Effect.gen(function* disableLanguage() {
-            const { release } = yield* heldAcrossDisable(fixture);
-            // The site is still public, so only the changed profile can keep the build from being switched.
-            expect(Predicate.isTagged(yield* fixture.audience, 'Usable')).toBe(true);
-            const { outcome } = yield* release;
-            expect(['CANDIDATE_KEPT', 'NOT_STAGED']).toContain(outcome);
-            expect(yield* issuedCount(fixture)).toBe(1);
-          }),
-        ),
-      600_000,
-    );
+  suite.effect(
+    'does not switch a held bilingual build after the language Action disabled German',
+    () =>
+      scenario((fixture) =>
+        Effect.gen(function* disableLanguage() {
+          const { release } = yield* heldAcrossDisable(fixture);
+          // The site is still public, so only the changed profile can keep the build from being switched.
+          expect(Predicate.isTagged(yield* fixture.audience, 'Usable')).toBe(true);
+          const { outcome } = yield* release;
+          expect(['CANDIDATE_KEPT', 'NOT_STAGED']).toContain(outcome);
+          expect(yield* issuedCount(fixture)).toBe(1);
+        }),
+      ),
+    600_000,
+  );
 
-    suite.effect(
-      'does not switch a held bilingual build after German is disabled while the site keeps its public grant',
-      () =>
-        scenario((fixture) =>
-          Effect.gen(function* disableLanguageOnly() {
-            const { audience, grantAgain, inventory, issue, profile } = fixture;
-            const reserved = yield* inventory;
-            const { release } = yield* heldAcrossDisable(fixture);
-            yield* grantAgain;
-            expect(yield* profile).toMatchObject({ ...germanDisabled, profileRevision: 4 });
-            expect(yield* inventory).toEqual(reserved);
-            expect(Predicate.isTagged(yield* audience, 'Usable')).toBe(true);
-            const { outcome } = yield* release;
-            expect(['CANDIDATE_KEPT', 'NOT_STAGED']).toContain(outcome);
-            expect(yield* issuedCount(fixture)).toBe(1);
-            // Control: a build that starts now is issued and leaves German out.
-            expect(yield* issue).toEqual([urlOf('cs')]);
-          }),
-        ),
-      600_000,
-    );
+  suite.effect(
+    'does not switch a held bilingual build after German is disabled while the site keeps its public grant',
+    () =>
+      scenario((fixture) =>
+        Effect.gen(function* disableLanguageOnly() {
+          const { audience, grantAgain, inventory, issue, profile } = fixture;
+          const reserved = yield* inventory;
+          const { release } = yield* heldAcrossDisable(fixture);
+          yield* grantAgain;
+          expect(yield* profile).toMatchObject({ ...germanDisabled, profileRevision: 4 });
+          expect(yield* inventory).toEqual(reserved);
+          expect(Predicate.isTagged(yield* audience, 'Usable')).toBe(true);
+          const { outcome } = yield* release;
+          expect(['CANDIDATE_KEPT', 'NOT_STAGED']).toContain(outcome);
+          expect(yield* issuedCount(fixture)).toBe(1);
+          // Control: a build that starts now is issued and leaves German out.
+          expect(yield* issue).toEqual([urlOf('cs')]);
+        }),
+      ),
+    600_000,
+  );
 
-    suite.effect(
-      'keeps the public grant, and so the Czech sitemap, when the language Action disables only German',
-      () =>
-        scenario((fixture) =>
-          Effect.gen(function* keepGrant() {
-            const { audience, disable, grantAgain, issue, translate } = fixture;
-            yield* translate('de-DE');
-            expect(yield* issue).toEqual([urlOf('cs'), urlOf('de')]);
-            const changed = yield* disable;
-            expect(changed.status, changed.text).toBe(200);
-            expect(yield* audience).toMatchObject({ value: { verifiedValue: 'PUBLIC' } });
-            // Read the XML of the language Action's issue before a second revision can replace it.
-            expect(yield* issue).toEqual([urlOf('cs')]);
-            // Control: the grant alone, stated again, is enough to issue the Czech sitemap.
-            yield* grantAgain;
-            expect(Predicate.isTagged(yield* audience, 'Usable')).toBe(true);
-            expect(yield* issue).toEqual([urlOf('cs')]);
-          }),
-        ),
-      600_000,
-    );
-  },
-);
+  suite.effect(
+    'keeps the public grant, and so the Czech sitemap, when the language Action disables only German',
+    () =>
+      scenario((fixture) =>
+        Effect.gen(function* keepGrant() {
+          const { audience, disable, grantAgain, issue, translate } = fixture;
+          yield* translate('de-DE');
+          expect(yield* issue).toEqual([urlOf('cs'), urlOf('de')]);
+          const changed = yield* disable;
+          expect(changed.status, changed.text).toBe(200);
+          expect(yield* audience).toMatchObject({ value: { verifiedValue: 'PUBLIC' } });
+          // Read the XML of the language Action's issue before a second revision can replace it.
+          expect(yield* issue).toEqual([urlOf('cs')]);
+          // Control: the grant alone, stated again, is enough to issue the Czech sitemap.
+          yield* grantAgain;
+          expect(Predicate.isTagged(yield* audience, 'Usable')).toBe(true);
+          expect(yield* issue).toEqual([urlOf('cs')]);
+        }),
+      ),
+    600_000,
+  );
+});

@@ -54,14 +54,19 @@ const ownerFactories = Layer.mergeAll(
 );
 const operationTime = DateTime.toDateUtc(DateTime.makeUnsafe('2026-10-22T10:00:00.000Z'));
 const runRead = (harness: Effect.Success<ReturnType<typeof makeReadTestHarness>>, requested: RequestedInput) =>
-  harness.runtime
-    .runRead({
-      input: requested,
-      principal,
-      registration: retailAccessDecisionRead,
-      transport: { correlationId: scope.correlationId },
-    })
-    .pipe(Effect.provide(ownerFactories.pipe(Layer.provide(harness.layer))));
+  Effect.scoped(
+    Effect.flatMap(Layer.build(ownerFactories.pipe(Layer.provide(harness.layer))), (context) =>
+      Effect.provideContext(
+        harness.runtime.runRead({
+          input: requested,
+          principal,
+          registration: retailAccessDecisionRead,
+          transport: { correlationId: scope.correlationId },
+        }),
+        context,
+      ),
+    ),
+  );
 
 it.layer(NodeCrypto.layer)('retail access decision runtime authorization', (suite) => {
   suite.effect('hands the Retail profile and its capability to the owner rule before the handler runs', () =>

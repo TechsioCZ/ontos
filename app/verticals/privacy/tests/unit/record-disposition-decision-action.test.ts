@@ -118,7 +118,7 @@ const run = (
 describe('record disposition decision Action', () => {
   it.effect('accepts only the evaluation produced from canonical stored retention work', () =>
     Effect.gen(function* acceptProducerEvaluation() {
-      const rule = Schema.decodeUnknownSync(AuthoritativePrivacyRetentionRuleVersionSchema)({
+      const rule = yield* Schema.decodeUnknownEffect(AuthoritativePrivacyRetentionRuleVersionSchema)({
         applicability: 'PROSPECTIVE_ONLY',
         authorityRef: 'authority:retention',
         businessStartAt: '1969-12-01T00:00:00Z',
@@ -150,10 +150,10 @@ describe('record disposition decision Action', () => {
         return;
       }
       const { work: producedWork } = preparation;
-      const storedWork = Schema.decodeUnknownSync(RetentionEvaluationWorkSchema)(
-        Schema.encodeUnknownSync(RetentionEvaluationWorkSchema)(producedWork),
+      const storedWork = yield* Schema.decodeUnknownEffect(RetentionEvaluationWorkSchema)(
+        yield* Schema.encodeUnknownEffect(RetentionEvaluationWorkSchema)(producedWork),
       );
-      const storedEvaluation = Schema.decodeUnknownSync(RetentionEvaluationSchema)({
+      const storedEvaluation = yield* Schema.decodeUnknownEffect(RetentionEvaluationSchema)({
         blockerRefs: [],
         contentScopeRefs: storedWork.contentScopeRefs,
         controllerRef: storedWork.controllerRef,
@@ -187,7 +187,7 @@ describe('record disposition decision Action', () => {
       expect(recorded).toBe(true);
 
       const { policyRef: _missingPolicy, ...legacyWork } =
-        Schema.encodeUnknownSync(RetentionEvaluationWorkSchema)(storedWork);
+        yield* Schema.encodeUnknownEffect(RetentionEvaluationWorkSchema)(storedWork);
       expect(Schema.is(RetentionEvaluationWorkSchema)(legacyWork)).toBe(false);
     }),
   );

@@ -234,93 +234,88 @@ describe('CRM registry-link completion', () => {
     }),
   );
 
-  it.effect('surfaces missing intake credentials without attempting registry or database writes', () =>
-    Effect.gen(function* missingConfiguration() {
-      let requests = 0;
-      const http = HttpClient.make(() => {
-        requests += 1;
-        return Effect.die('Missing credentials must stop before HTTP');
-      });
-      const service = yield* PartyIntake;
-      const result = yield* observeClientPartySync(
-        service
-          .forRequest({
-            compositionRevision: 'a'.repeat(64),
-            correlationId: 'missing-intake-config',
-            legalEntityId: '70000000-0000-4000-8000-000000000022',
-            // No workload key was handed over for this tenant (the workload is not registered here).
-            tenantId: unregisteredTenant,
-          })
-          .reconcile()
-          .pipe(Effect.provideService(HttpClient.HttpClient, http)),
-      );
-      expect(result.status).toBe('unavailable');
-      expect(requests).toBe(0);
-      expect(outcomeOf(resultOf(result)).ok).toBe(false);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          PartyIntakeLive,
-          NodeCrypto.layer,
-          ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: shellGateway })),
-        ),
-      ),
+  it.layer(
+    Layer.mergeAll(
+      PartyIntakeLive,
+      NodeCrypto.layer,
+      FetchHttpClient.layer,
+      ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: shellGateway })),
     ),
-  );
-
-  it.effect('acts as its registered intake workload with the platform-issued key, through purpose-only reads', () =>
-    Effect.gen(function* freshAuthoritativeReads() {
-      yield* handOverIntakeKey;
-      const requestBodies: (typeof PendingClientIntakeRequestSchema.Type)[] = [];
-      const credentials: string[] = [];
-      let assertions = 0;
-      const fetch: typeof globalThis.fetch = async (input, init) => {
-        const request = new Request(input, init);
-        const url = new URL(request.url);
-        if (url.href === `${shellGateway}/auth/api-key/gateway-context`) {
-          assertions += 1;
-          // The workload's own key for this tenant, as the host handed it over; never an environment variable.
-          expect(request.headers.get('x-api-key')).toBe(INTAKE_KEY);
-          return Response.json({
-            apiBaseUrl: '/crm-api',
-            compositionRevision: 'a'.repeat(64),
-            expiresAt: 4_102_444_800,
-            token: `fixture-assertion-${assertions}`,
-          });
-        }
-        expect(url.pathname).toBe('/crm-api/reads/pending-client-intake');
-        const payload = Schema.decodeSync(Schema.fromJsonString(PendingClientIntakeRequestSchema))(
-          await request.text(),
+  )((suite) => {
+    suite.effect('surfaces missing intake credentials without attempting registry or database writes', () =>
+      Effect.gen(function* missingConfiguration() {
+        let requests = 0;
+        const http = HttpClient.make(() => {
+          requests += 1;
+          return Effect.die('Missing credentials must stop before HTTP');
+        });
+        const service = yield* PartyIntake;
+        const result = yield* observeClientPartySync(
+          service
+            .forRequest({
+              compositionRevision: 'a'.repeat(64),
+              correlationId: 'missing-intake-config',
+              legalEntityId: '70000000-0000-4000-8000-000000000022',
+              // No workload key was handed over for this tenant (the workload is not registered here).
+              tenantId: unregisteredTenant,
+            })
+            .reconcile()
+            .pipe(Effect.provideService(HttpClient.HttpClient, http)),
         );
-        requestBodies.push(payload);
-        expect(payload).toEqual({});
-        credentials.push(request.headers.get('authorization') ?? '');
-        return Response.json(Schema.encodeSync(PendingClientIntakeResponseSchema)({ items: [], revision: 7 }));
-      };
-      const service = yield* PartyIntake;
-      const result = yield* service
-        .forRequest({
-          compositionRevision: 'a'.repeat(64),
-          correlationId: 'fresh-registry-observations',
-          legalEntityId: '70000000-0000-4000-8000-000000000022',
-          tenantId: registeredTenant,
-        })
-        .reconcile()
-        .pipe(Effect.provide(FetchHttpClient.layer), Effect.provideService(FetchHttpClient.Fetch, fetch));
-      expect(result).toEqual({ failed: 0, linked: 0, remaining: 0, review: 0, status: 'unchanged' });
-      expect(assertions).toBe(2);
-      expect(credentials).toEqual(['Bearer fixture-assertion-1', 'Bearer fixture-assertion-2']);
-      expect(requestBodies).toEqual([{}, {}]);
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          PartyIntakeLive,
-          NodeCrypto.layer,
-          ConfigProvider.layer(ConfigProvider.fromUnknown({ ONTOS_SHELL_GATEWAY_BASE_URL: shellGateway })),
-        ),
-      ),
-    ),
-  );
+        expect(result.status).toBe('unavailable');
+        expect(requests).toBe(0);
+        expect(outcomeOf(resultOf(result)).ok).toBe(false);
+      }),
+    );
+
+    suite.effect(
+      'acts as its registered intake workload with the platform-issued key, through purpose-only reads',
+      () =>
+        Effect.gen(function* freshAuthoritativeReads() {
+          yield* handOverIntakeKey;
+          const requestBodies: (typeof PendingClientIntakeRequestSchema.Type)[] = [];
+          const credentials: string[] = [];
+          let assertions = 0;
+          const fetch: typeof globalThis.fetch = async (input, init) => {
+            const request = new Request(input, init);
+            const url = new URL(request.url);
+            if (url.href === `${shellGateway}/auth/api-key/gateway-context`) {
+              assertions += 1;
+              // The workload's own key for this tenant, as the host handed it over; never an environment variable.
+              expect(request.headers.get('x-api-key')).toBe(INTAKE_KEY);
+              return Response.json({
+                apiBaseUrl: '/crm-api',
+                compositionRevision: 'a'.repeat(64),
+                expiresAt: 4_102_444_800,
+                token: `fixture-assertion-${assertions}`,
+              });
+            }
+            expect(url.pathname).toBe('/crm-api/reads/pending-client-intake');
+            const payload = Schema.decodeSync(Schema.fromJsonString(PendingClientIntakeRequestSchema))(
+              await request.text(),
+            );
+            requestBodies.push(payload);
+            expect(payload).toEqual({});
+            credentials.push(request.headers.get('authorization') ?? '');
+            return Response.json(Schema.encodeSync(PendingClientIntakeResponseSchema)({ items: [], revision: 7 }));
+          };
+          const service = yield* PartyIntake;
+          const result = yield* service
+            .forRequest({
+              compositionRevision: 'a'.repeat(64),
+              correlationId: 'fresh-registry-observations',
+              legalEntityId: '70000000-0000-4000-8000-000000000022',
+              tenantId: registeredTenant,
+            })
+            .reconcile()
+            .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+          expect(result).toEqual({ failed: 0, linked: 0, remaining: 0, review: 0, status: 'unchanged' });
+          expect(assertions).toBe(2);
+          expect(credentials).toEqual(['Bearer fixture-assertion-1', 'Bearer fixture-assertion-2']);
+          expect(requestBodies).toEqual([{}, {}]);
+        }),
+    );
+  });
 
   it('rejects absent, contradictory and unknown completion evidence instead of trusting HTTP 200', () => {
     expect(outcomeOf(Schema.decodeSync(ApplyCommandResponseSchema)({ entityIds: ['a'], revision: 8 })).ok).toBe(false);

@@ -73,7 +73,9 @@ it.effect('pages after the last emitted UUID, retaining lifecycle and per-page r
       expect(next.position.kind).toBe('suffix_exhausted');
       expect(next.coverage).toBe('identity_lifecycle_interval');
       expect(next.basis.revisionSemantics).toBe('observed_in_page_snapshot');
-      expect(Schema.decodeUnknownSync(Schema.toType(CatalogProductInventoryResponseSchema))(next)).toEqual(next);
+      expect(yield* Schema.decodeUnknownEffect(Schema.toType(CatalogProductInventoryResponseSchema))(next)).toEqual(
+        next,
+      );
     }
     return null;
   }),

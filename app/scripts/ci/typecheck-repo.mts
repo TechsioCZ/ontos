@@ -10,7 +10,7 @@ import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 import { runQualityCli } from '../quality-cli-lifecycle.mts';
 import { addedLines, diagnosticLedger } from './typecheck-diagnostics.mts';
 import { partitionSources, projectFiles, sourceDiffArgs } from './typecheck-inventory.mts';
-import { auditOptions, buildOutputs, PluginSettings } from './typecheck-policy.mts';
+import { assertOrdinaryPolicy, auditOptions, buildOutputs, PluginSettings } from './typecheck-policy.mts';
 
 class TypecheckFailed extends Schema.TaggedError<TypecheckFailed, { readonly brand: unique symbol }>()(
   'TypecheckFailed',
@@ -86,7 +86,12 @@ const configure = Effect.fn('Typecheck.configure')(function* configure(mode: 'fo
   const readme = yield* fs.readFileString('node_modules/@effect/tsgo/README.md');
   const options = yield* Effect.try({
     catch: (cause) => failure(String(cause)),
-    try: () => auditOptions(mode, plugin, readme),
+    try: () => {
+      if (mode === 'focused') {
+        assertOrdinaryPolicy(plugin);
+      }
+      return auditOptions(mode, plugin, readme);
+    },
   });
   const cache = path.resolve('node_modules/.cache/tsgo-repo', mode);
   const output = `.codex/reports/typecheck-${mode}`;
@@ -147,6 +152,13 @@ const configure = Effect.fn('Typecheck.configure')(function* configure(mode: 'fo
     projects,
     Effect.fn('Typecheck.project')(function* project(file) {
       const resolved = yield* show(file);
+      // --showConfig retains plugin names, not their options. Check before replacing the plugins for the audit.
+      if (
+        mode === 'focused' &&
+        resolved.compilerOptions?.plugins?.filter((entry) => entry['name'] === plugin['name']).length !== 1
+      ) {
+        return yield* failure(`Expected one ordinary Effect plugin for ${file}`);
+      }
       if (resolved.files === undefined || resolved.files.length === 0) {
         return yield* failure(`No inputs resolved for ${file}`);
       }

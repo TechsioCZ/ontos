@@ -165,7 +165,7 @@ it.effect('rejects a response from another original actor or invocation', () =>
       { originalActorPrincipalId: '77777777-7777-4777-8777-777777777777' },
       { sourceActionInvocationId: '77777777-7777-4777-8777-777777777777' },
     ]) {
-      const other = Schema.decodeUnknownSync(MarketRetirementReservationRecoveryResponseSchema)({
+      const other = yield* Schema.decodeUnknownEffect(MarketRetirementReservationRecoveryResponseSchema)({
         ...encodedReceipt,
         ...changed,
       });
@@ -249,7 +249,7 @@ it.effect('captures the independently verified full snapshot and encodes DateTim
       repository,
       Effect.succeed(DateTime.toEpochMillis(DateTime.makeUnsafe(encodedReceipt.evaluatedAt))),
     );
-    const payload = Schema.decodeUnknownSync(ReserveMarketRetirementPayloadSchema)({
+    const payload = yield* Schema.decodeUnknownEffect(ReserveMarketRetirementPayloadSchema)({
       assessmentDigest: encodedReceipt.assessmentDigest,
       evaluatedAt: encodedReceipt.evaluatedAt,
       marketRef: request.marketRef,
@@ -269,15 +269,15 @@ it.effect('captures the independently verified full snapshot and encodes DateTim
     expect(persisted).toEqual([
       [
         {
-          ...Schema.encodeSync(ReserveMarketRetirementPayloadSchema)(payload),
+          ...(yield* Schema.encodeEffect(ReserveMarketRetirementPayloadSchema)(payload)),
           actionInvocationId: encodedReceipt.actionInvocationId,
           actorPrincipalId: principalId,
           compositionRevision: encodedReceipt.compositionRevision,
-          originalAssessment: Schema.encodeSync(MarketAffectedUseVerifiedSchema)(originalAssessment),
+          originalAssessment: yield* Schema.encodeEffect(MarketAffectedUseVerifiedSchema)(originalAssessment),
         },
       ],
     ]);
-    const legacyPayload = Schema.decodeUnknownSync(ReserveMarketRetirementPayloadSchema)({
+    const legacyPayload = yield* Schema.decodeUnknownEffect(ReserveMarketRetirementPayloadSchema)({
       assessmentDigest: encodedReceipt.assessmentDigest,
       evaluatedAt: encodedReceipt.evaluatedAt,
       marketRef: request.marketRef,
@@ -293,7 +293,7 @@ it.effect('captures the independently verified full snapshot and encodes DateTim
     });
     expect(persisted[1]).toEqual([
       {
-        ...Schema.encodeSync(ReserveMarketRetirementPayloadSchema)(legacyPayload),
+        ...(yield* Schema.encodeEffect(ReserveMarketRetirementPayloadSchema)(legacyPayload)),
         actionInvocationId: encodedReceipt.actionInvocationId,
         actorPrincipalId: principalId,
       },
@@ -302,7 +302,7 @@ it.effect('captures the independently verified full snapshot and encodes DateTim
     expect(
       Option.isNone(
         Schema.decodeUnknownOption(ReserveMarketRetirementPayloadSchema, { onExcessProperty: 'error' })({
-          ...Schema.encodeSync(ReserveMarketRetirementPayloadSchema)(payload),
+          ...(yield* Schema.encodeEffect(ReserveMarketRetirementPayloadSchema)(payload)),
           originalAssessment: encodedOriginalAssessment,
         }),
       ),
@@ -313,7 +313,7 @@ it.effect('captures the independently verified full snapshot and encodes DateTim
 it.effect('rejects a changed independently assessed digest before persisting an original receipt', () =>
   Effect.gen(function* refusesChangedOriginalAssessment() {
     let persisted = false;
-    const payload = Schema.decodeUnknownSync(ReserveMarketRetirementPayloadSchema)({
+    const payload = yield* Schema.decodeUnknownEffect(ReserveMarketRetirementPayloadSchema)({
       assessmentDigest: encodedReceipt.assessmentDigest,
       evaluatedAt: encodedReceipt.evaluatedAt,
       marketRef: request.marketRef,

@@ -6,7 +6,7 @@ import type { RouteComponent } from '@modern-js/plugin-tanstack/runtime';
 import { cleanup, screen, waitFor } from '@testing-library/react';
 import { extendBrand } from '@techsio/ui-kit/theme/theme-config';
 import { BrandScope, useAppTheme } from '@techsio/ui-kit/theme/theme-provider';
-import { Deferred, Effect } from 'effect';
+import { Deferred, Effect, Layer } from 'effect';
 import type { Duration } from 'effect';
 import { afterEach, expect, it, rstest } from 'effect-rstest';
 
@@ -133,13 +133,14 @@ it.effect('swaps the theme of an open Shell when the tenant theme changes, witho
       executeTenantTheme: () => Effect.succeed({ revision: acmeTheme.revision, theme: acmeTheme.brand }),
     });
     yield* Effect.gen(function* changedInThisBrowser() {
+      yield* Layer.build(bff.browser);
       yield* renderPage(ModulePage, businessShellTheme);
       expect((yield* Effect.promise(() => screen.findByTestId('inherited'))).dataset['brand']).toBe('business');
 
       window.dispatchEvent(new Event(TENANT_THEME_CHANGED_EVENT));
       yield* Effect.promise(() => waitFor(() => expect(screen.getByTestId('inherited').dataset['brand']).toBe('acme')));
       expect(document.documentElement.dataset['theme']).toBe('acme');
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
     expect(bff.requests.map((received) => received.endpoint)).toEqual(['executeTenantTheme']);
   }),
 );
@@ -159,6 +160,7 @@ it.live('keeps the newest theme when an older read of it answers late', () =>
       },
     });
     yield* Effect.gen(function* twoReads() {
+      yield* Layer.build(bff.browser);
       yield* renderPage(ModulePage, businessShellTheme);
       expect((yield* Effect.promise(() => screen.findByTestId('inherited'))).dataset['brand']).toBe('business');
 
@@ -171,7 +173,7 @@ it.live('keeps the newest theme when an older read of it answers late', () =>
       yield* Effect.sleep('50 millis');
       expect(screen.getByTestId('inherited').dataset['brand']).toBe('acme');
       expect(document.documentElement.dataset['theme']).toBe('acme');
-    }).pipe(Effect.provide(bff.browser));
+    }).pipe(Effect.scoped);
     expect(reads).toBe(2);
   }),
 );
@@ -180,6 +182,7 @@ it.live('reads the theme of an untouched open Shell only after Core data changed
   Effect.gen(function* untouched() {
     const page = yield* openOnFakeTime;
     yield* Effect.gen(function* quietThenChanged() {
+      yield* Layer.build(page.browser);
       yield* pass('10 minutes');
       expect(page.reads()).toBe(0);
 
@@ -194,7 +197,7 @@ it.live('reads the theme of an untouched open Shell only after Core data changed
       yield* changed('all');
       yield* pass('1 minute');
       expect(page.reads()).toBe(2);
-    }).pipe(Effect.provide(page.browser));
+    }).pipe(Effect.scoped);
   }),
 );
 
@@ -202,6 +205,7 @@ it.live('reads the theme at most every 15 seconds while Core data keeps changing
   Effect.gen(function* busyCore() {
     const page = yield* openOnFakeTime;
     yield* Effect.gen(function* changesForAMinute() {
+      yield* Layer.build(page.browser);
       yield* Effect.forEach(
         Array.from({ length: 60 }),
         () => changed(['shell']).pipe(Effect.andThen(pass('1 second'))),
@@ -209,7 +213,7 @@ it.live('reads the theme at most every 15 seconds while Core data keeps changing
       );
       expect(page.reads()).toBeGreaterThanOrEqual(3);
       expect(page.reads()).toBeLessThanOrEqual(4);
-    }).pipe(Effect.provide(page.browser));
+    }).pipe(Effect.scoped);
   }),
 );
 
@@ -217,6 +221,7 @@ it.live('leaves the theme of a hidden Shell alone until it is shown again', () =
   Effect.gen(function* hiddenPage() {
     const page = yield* openOnFakeTime;
     yield* Effect.gen(function* hiddenThenShown() {
+      yield* Layer.build(page.browser);
       const visibility = rstest.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
       yield* changed(['shell']);
       yield* pass('1 minute');
@@ -228,7 +233,7 @@ it.live('leaves the theme of a hidden Shell alone until it is shown again', () =
       }, settleOnFakeTimers);
       yield* pass('1 minute');
       expect(page.reads()).toBe(1);
-    }).pipe(Effect.provide(page.browser));
+    }).pipe(Effect.scoped);
   }),
 );
 

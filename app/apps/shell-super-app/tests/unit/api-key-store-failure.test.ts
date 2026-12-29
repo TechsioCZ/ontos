@@ -1,7 +1,7 @@
 import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/server';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Result } from 'effect';
+import { Layer, Effect, Result } from 'effect';
 import { Digest } from 'effect/crypto';
 import { Reactivity } from 'effect/reactivity';
 import { SqlClient } from 'effect/sql';
@@ -26,7 +26,7 @@ const verify = Effect.fn('ApiKeyStoreFailureTest.verify')(function* verify(
     compiler: PgClient.makeCompiler(),
     driver: 'controlled-auth-unit',
     spanAttributes: [],
-  }).pipe(Effect.provide(Reactivity.layer));
+  }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
   const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(
     Effect.provideService(PgClient.PgClient, controlledPgClient(sql)),
   );
@@ -41,7 +41,7 @@ const verify = Effect.fn('ApiKeyStoreFailureTest.verify')(function* verify(
       trustedOrigins: [],
     }),
     Effect.provideService(AuthDatabase, { adapter, executor }),
-    Effect.provide(Digest.layerWebCrypto),
+    Effect.provideContext(yield* Layer.build(Digest.layerWebCrypto)),
   );
   const result = yield* keys.verify(rawKey).pipe(Effect.result);
   return { queries: controlled.queries, result };

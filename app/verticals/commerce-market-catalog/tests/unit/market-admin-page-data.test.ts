@@ -125,12 +125,13 @@ beforeEach(() => {
 
 it.live('saves one e-shop preference with catalogue authority, revision and idempotency', () =>
   Effect.gen(function* storefrontCatalogSetting() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     expect(yield* saveStorefrontCatalog('akros-storefront', false, 17)).toEqual({ ok: true, value: committed });
     expect(catalogReceived).toHaveLength(1);
     const [request] = catalogReceived;
-    expect(Schema.decodeUnknownSync(ManageCatalogPayloadSchema)(request?.payload)).toEqual(
-      Schema.decodeUnknownSync(ManageCatalogPayloadSchema)({
+    expect(yield* Schema.decodeUnknownEffect(ManageCatalogPayloadSchema)(request?.payload)).toEqual(
+      yield* Schema.decodeUnknownEffect(ManageCatalogPayloadSchema)({
         command: {
           _tag: 'ConfigureStorefrontCatalog',
           mainSourceProductsOnly: false,
@@ -142,33 +143,36 @@ it.live('saves one e-shop preference with catalogue authority, revision and idem
     expect(request?.correlation).toMatch(/^commerce-market-catalog:/u);
     expect(request?.idempotencyKey).toBe(request?.correlation);
     expect(received).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('rejects a malformed storefront id before calling Merchandise', () =>
   Effect.gen(function* invalidStorefrontCatalogSetting() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     expect(yield* saveStorefrontCatalog('../invalid', true, 17)).toEqual({ ok: false, reason: 'invalid' });
     expect(catalogReceived).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('uses the narrow ManageMarkets payload and one fresh correlation/idempotency identity', () =>
   Effect.gen(function* currentMarketCommand() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     expect(yield* merchandiseCommand(command, 17)).toEqual(committed);
     const [request] = received;
     expect(received).toHaveLength(1);
-    expect(Schema.decodeUnknownSync(ManageMarketsPayloadSchema)(request?.payload)).toEqual(
-      Schema.decodeUnknownSync(ManageMarketsPayloadSchema)({ command, expectedRevision: 17 }),
+    expect(yield* Schema.decodeUnknownEffect(ManageMarketsPayloadSchema)(request?.payload)).toEqual(
+      yield* Schema.decodeUnknownEffect(ManageMarketsPayloadSchema)({ command, expectedRevision: 17 }),
     );
     expect(request?.correlation).toMatch(/^commerce-market-catalog:/u);
     expect(request?.idempotencyKey).toBe(request?.correlation);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('preserves the original successful 202 proposal receipt without inventing a committed revision', () =>
   Effect.gen(function* acceptedMarketProposal() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     answer = proposal;
     const result = yield* merchandiseCommand(command, 17);
@@ -178,14 +182,15 @@ it.live('preserves the original successful 202 proposal receipt without inventin
     expect(result).not.toHaveProperty('marketRevision');
     expect(result).not.toHaveProperty('revision');
     expect(received).toHaveLength(1);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('rejects malformed market input before calling Merchandise', () =>
   Effect.gen(function* invalidMarketCommand() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     // The command settles here, so a request it had sent would already have been received.
     expect(yield* merchandiseCommand({ ...command, marketId: '' }, 17).pipe(Effect.flip)).toBe('invalid');
     expect(received).toEqual([]);
-  }).pipe(Effect.provide(network)),
+  }),
 );

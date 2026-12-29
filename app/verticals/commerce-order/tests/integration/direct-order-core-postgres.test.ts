@@ -279,46 +279,49 @@ const orderFixture = Effect.fn('OrderTest.fixture')(function* orderFixture(scena
   };
 });
 
-it.live('refuses a service subject even when given the same purchase cells', () =>
-  Effect.gen(function* serviceSubject() {
-    const { granted, preparePayload, principal } = yield* orderFixture('service');
-    expect(
-      yield* Effect.flip(
-        granted([prepareRight, commercialWrite], 200_000).runAction({
-          payload: preparePayload,
-          principal,
-          registration: prepareOrderCommitmentAction,
-          transport: transport('service'),
-        }),
-      ),
-    ).toMatchObject({ code: 'action_permission_denied', reasons: ['deny.actor_subject_invalid'] });
-  }).pipe(Effect.scoped, Effect.provide(services)),
-);
-
-it.live('commits a guest Order, staff entry, event and outbox atomically and recovers one receipt across retries', () =>
-  Effect.gen(function* guestAcceptance() {
-    const { accept, actions, admin, commit, prepare, principal, provision, recover, recoverSubmission, seed } =
-      yield* orderFixture('card');
-    const alias = (yield* submissionFor(prepare.bundle)).submission.reviewId;
-    expect(yield* recoverSubmission(alias, commit.binding.continuityId)).toEqual({ status: 'UNKNOWN' });
-    yield* seed(actions);
-    const { continuityId, legalEntityId, tenantId } = commit.binding;
-    const empty = Effect.gen(function* noAcceptance() {
-      expect(yield* recover(continuityId)).toEqual({ revision: 1, status: 'READY' });
-      expect(yield* admin`select order_id from commerce_order.committed_orders`).toEqual([]);
-      expect(yield* admin`select resource_id from core.search_structured_entries`).toEqual([]);
-      expect(yield* admin`select domain_event_id from core.domain_events`).toEqual([]);
-      expect(yield* admin`select outbox_message_id from core.outbox_messages`).toEqual([]);
+it.layer(services, { excludeTestServices: true })((suite) => {
+  suite.effect('refuses a service subject even when given the same purchase cells', () =>
+    Effect.gen(function* serviceSubject() {
+      const { granted, preparePayload, principal } = yield* orderFixture('service');
       expect(
-        yield* admin`select status from core.action_invocations where action_key='commerce.order.commit-order' and status='succeeded'`,
-      ).toEqual([]);
-    });
-    expect(yield* Effect.flip(accept('no-index'))).toMatchObject({ code: 'order_commitment_unavailable' });
-    yield* empty;
-    yield* provision;
-    // A non-transactional sequence witnesses the late failure even after the business transaction rolls back.
-    yield* admin`create sequence public.outbox_attempt`;
-    yield* admin`create function public.reject_acceptance() returns trigger language plpgsql security definer
+        yield* Effect.flip(
+          granted([prepareRight, commercialWrite], 200_000).runAction({
+            payload: preparePayload,
+            principal,
+            registration: prepareOrderCommitmentAction,
+            transport: transport('service'),
+          }),
+        ),
+      ).toMatchObject({ code: 'action_permission_denied', reasons: ['deny.actor_subject_invalid'] });
+    }),
+  );
+
+  suite.effect(
+    'commits a guest Order, staff entry, event and outbox atomically and recovers one receipt across retries',
+    () =>
+      Effect.gen(function* guestAcceptance() {
+        const { accept, actions, admin, commit, prepare, principal, provision, recover, recoverSubmission, seed } =
+          yield* orderFixture('card');
+        const alias = (yield* submissionFor(prepare.bundle)).submission.reviewId;
+        expect(yield* recoverSubmission(alias, commit.binding.continuityId)).toEqual({ status: 'UNKNOWN' });
+        yield* seed(actions);
+        const { continuityId, legalEntityId, tenantId } = commit.binding;
+        const empty = Effect.gen(function* noAcceptance() {
+          expect(yield* recover(continuityId)).toEqual({ revision: 1, status: 'READY' });
+          expect(yield* admin`select order_id from commerce_order.committed_orders`).toEqual([]);
+          expect(yield* admin`select resource_id from core.search_structured_entries`).toEqual([]);
+          expect(yield* admin`select domain_event_id from core.domain_events`).toEqual([]);
+          expect(yield* admin`select outbox_message_id from core.outbox_messages`).toEqual([]);
+          expect(
+            yield* admin`select status from core.action_invocations where action_key='commerce.order.commit-order' and status='succeeded'`,
+          ).toEqual([]);
+        });
+        expect(yield* Effect.flip(accept('no-index'))).toMatchObject({ code: 'order_commitment_unavailable' });
+        yield* empty;
+        yield* provision;
+        // A non-transactional sequence witnesses the late failure even after the business transaction rolls back.
+        yield* admin`create sequence public.outbox_attempt`;
+        yield* admin`create function public.reject_acceptance() returns trigger language plpgsql security definer
       set search_path = pg_catalog, pg_temp as $$
       begin
         if exists (select 1 from core.outbox_messages m join core.domain_events e using (domain_event_id)
@@ -329,253 +332,258 @@ it.live('commits a guest Order, staff entry, event and outbox atomically and rec
         end if;
         raise exception 'outbox unavailable';
       end $$`;
-    yield* admin`create trigger reject_acceptance after insert on core.outbox_messages
+        yield* admin`create trigger reject_acceptance after insert on core.outbox_messages
       for each row when (new.topic='commerce.order.accepted') execute function public.reject_acceptance()`;
-    expect(yield* Effect.flip(accept('outbox-failure'))).toMatchObject({ code: 'action_transaction_failed' });
-    expect(yield* admin`select is_called from public.outbox_attempt`).toEqual([{ is_called: true }]);
-    yield* empty;
-    yield* admin`drop trigger reject_acceptance on core.outbox_messages`;
-    const [left, right] = yield* Effect.all([accept('outbox-failure'), accept('right')], { concurrency: 2 });
-    const receipt = yield* Schema.decodeUnknownEffect(DirectReceiptSchema)(left);
-    expect(left).toEqual(receipt);
-    expect(right).toEqual(receipt);
-    const original = yield* admin`select domain_event_id, outbox_message_id from core.outbox_messages`;
-    expect(original).toHaveLength(1);
-    expect(yield* Effect.flip(accept('outbox-failure'))).toMatchObject({ code: 'action_permission_denied' });
-    expect(yield* Effect.flip(accept('outbox-failure', 2))).toMatchObject({ code: 'action_request_hash_conflict' });
-    expect(yield* recoverSubmission(alias, 'other-guest')).toEqual({ status: 'UNKNOWN' });
-    const visible = { orderNumber: receipt.orderNumber, status: 'ACCEPTED' };
-    expect(yield* recoverSubmission(alias, continuityId)).toEqual(visible);
-    expect(yield* recoverSubmission(commit.binding.submissionId, continuityId)).toEqual(visible);
-    expect(yield* recover('other-guest')).toEqual({ status: 'UNKNOWN' });
-    expect(yield* recover(continuityId)).toEqual(receipt);
-    expect(yield* accept('again')).toEqual(receipt);
-    expect(yield* admin`select domain_event_id, outbox_message_id from core.outbox_messages`).toEqual(original);
-    const { orderNumber, orderRef } = receipt;
-    const commits = yield* admin<{
-      action_invocation_id: string;
-      committed_reply_json: unknown;
-      idempotency_key: string;
-      winner: boolean;
-    }>`
+        expect(yield* Effect.flip(accept('outbox-failure'))).toMatchObject({ code: 'action_transaction_failed' });
+        expect(yield* admin`select is_called from public.outbox_attempt`).toEqual([{ is_called: true }]);
+        yield* empty;
+        yield* admin`drop trigger reject_acceptance on core.outbox_messages`;
+        const [left, right] = yield* Effect.all([accept('outbox-failure'), accept('right')], { concurrency: 2 });
+        const receipt = yield* Schema.decodeUnknownEffect(DirectReceiptSchema)(left);
+        expect(left).toEqual(receipt);
+        expect(right).toEqual(receipt);
+        const original = yield* admin`select domain_event_id, outbox_message_id from core.outbox_messages`;
+        expect(original).toHaveLength(1);
+        expect(yield* Effect.flip(accept('outbox-failure'))).toMatchObject({ code: 'action_permission_denied' });
+        expect(yield* Effect.flip(accept('outbox-failure', 2))).toMatchObject({ code: 'action_request_hash_conflict' });
+        expect(yield* recoverSubmission(alias, 'other-guest')).toEqual({ status: 'UNKNOWN' });
+        const visible = { orderNumber: receipt.orderNumber, status: 'ACCEPTED' };
+        expect(yield* recoverSubmission(alias, continuityId)).toEqual(visible);
+        expect(yield* recoverSubmission(commit.binding.submissionId, continuityId)).toEqual(visible);
+        expect(yield* recover('other-guest')).toEqual({ status: 'UNKNOWN' });
+        expect(yield* recover(continuityId)).toEqual(receipt);
+        expect(yield* accept('again')).toEqual(receipt);
+        expect(yield* admin`select domain_event_id, outbox_message_id from core.outbox_messages`).toEqual(original);
+        const { orderNumber, orderRef } = receipt;
+        const commits = yield* admin<{
+          action_invocation_id: string;
+          committed_reply_json: unknown;
+          idempotency_key: string;
+          winner: boolean;
+        }>`
       select i.action_invocation_id, i.idempotency_key, i.committed_reply_json, h.operation_id is not null as winner
       from core.action_invocations i left join commerce_order.commitment_history h
         on h.tenant_id=i.tenant_id and h.operation_id=i.action_invocation_id::text and h.kind='COMMITTED'
       where i.action_key='commerce.order.commit-order' and i.status='succeeded'`;
-    expect(new Set(commits.map((row) => row.idempotency_key))).toEqual(new Set(['outbox-failure', 'right', 'again']));
-    for (const row of commits) {
-      expect(row.committed_reply_json).toEqual({ encoded: receipt, kind: 'result' });
-    }
-    const winners = commits.filter((row) => row.winner);
-    expect(winners).toHaveLength(1);
-    expect(['outbox-failure', 'right']).toContain(winners[0]?.idempotency_key);
-    expect(
-      yield* admin`select order_id,order_number, (snapshot->>'committedAt')::timestamptz=committed_at
+        expect(new Set(commits.map((row) => row.idempotency_key))).toEqual(
+          new Set(['outbox-failure', 'right', 'again']),
+        );
+        for (const row of commits) {
+          expect(row.committed_reply_json).toEqual({ encoded: receipt, kind: 'result' });
+        }
+        const winners = commits.filter((row) => row.winner);
+        expect(winners).toHaveLength(1);
+        expect(['outbox-failure', 'right']).toContain(winners[0]?.idempotency_key);
+        expect(
+          yield* admin`select order_id,order_number, (snapshot->>'committedAt')::timestamptz=committed_at
         and committed_at > (snapshot->>'acceptedAt')::timestamptz as distinct_times, snapshot->>'acceptedAt' as accepted_at,
       snapshot->>'paymentAuthorizationId' as payment from commerce_order.committed_orders`,
-    ).toEqual([
-      {
-        accepted_at: prepare.bundle.orderCommitmentTime,
-        distinct_times: true,
-        order_id: orderRef.resourceId,
-        order_number: orderNumber,
-        payment: commit.proofs.payment.authorizationId,
-      },
-    ]);
-    expect(
-      yield* admin`select resource_id, record_key, related_refs, amount_minor, amount_currency
+        ).toEqual([
+          {
+            accepted_at: prepare.bundle.orderCommitmentTime,
+            distinct_times: true,
+            order_id: orderRef.resourceId,
+            order_number: orderNumber,
+            payment: commit.proofs.payment.authorizationId,
+          },
+        ]);
+        expect(
+          yield* admin`select resource_id, record_key, related_refs, amount_minor, amount_currency
       from core.search_structured_entries`,
-    ).toEqual([
-      {
-        amount_currency: null,
-        amount_minor: null,
-        record_key: orderRef.resourceId,
-        related_refs: null,
-        resource_id: orderRef.resourceId,
-      },
-    ]);
-    expect(yield* admin`select distinct fact from core.search_structured_occurrences order by fact`).toEqual(
-      ['number', 'order-id', 'status', 'storefront'].map((fact) => ({ fact })),
-    );
-    expect(yield* admin`select code_value from core.search_structured_codes order by code_value`).toEqual([
-      { code_value: orderNumber },
-      { code_value: orderRef.resourceId },
-    ]);
-    expect(
-      yield* admin`select idempotency_key, committed_reply_json from core.action_invocations
+        ).toEqual([
+          {
+            amount_currency: null,
+            amount_minor: null,
+            record_key: orderRef.resourceId,
+            related_refs: null,
+            resource_id: orderRef.resourceId,
+          },
+        ]);
+        expect(yield* admin`select distinct fact from core.search_structured_occurrences order by fact`).toEqual(
+          ['number', 'order-id', 'status', 'storefront'].map((fact) => ({ fact })),
+        );
+        expect(yield* admin`select code_value from core.search_structured_codes order by code_value`).toEqual([
+          { code_value: orderNumber },
+          { code_value: orderRef.resourceId },
+        ]);
+        expect(
+          yield* admin`select idempotency_key, committed_reply_json from core.action_invocations
       where action_key <> 'commerce.order.commit-order' and status='succeeded' order by idempotency_key`,
-    ).toEqual([
-      {
-        committed_reply_json: { encoded: { revision: 1, status: 'READY' }, kind: 'result' },
-        idempotency_key: 'prepare',
-      },
-      {
-        committed_reply_json: {
-          encoded: {
-            proofSetId: commit.proofs.proofSetId,
-            requestId: commit.proofs.requestId,
-            status: 'COMPLETE',
+        ).toEqual([
+          {
+            committed_reply_json: { encoded: { revision: 1, status: 'READY' }, kind: 'result' },
+            idempotency_key: 'prepare',
           },
-          kind: 'result',
-        },
-        idempotency_key: 'proofs',
-      },
-      {
-        committed_reply_json: {
-          encoded: {
-            orderCommitmentTime: prepare.bundle.orderCommitmentTime,
-            status: 'RECEIVED',
-            submissionId: prepare.binding.submissionId,
+          {
+            committed_reply_json: {
+              encoded: {
+                proofSetId: commit.proofs.proofSetId,
+                requestId: commit.proofs.requestId,
+                status: 'COMPLETE',
+              },
+              kind: 'result',
+            },
+            idempotency_key: 'proofs',
           },
-          kind: 'result',
-        },
-        idempotency_key: 'receive',
-      },
-    ]);
-    const audit = yield* admin`select principal_id, tenant_id, legal_entity_id, evidence_json from core.audit_events
+          {
+            committed_reply_json: {
+              encoded: {
+                orderCommitmentTime: prepare.bundle.orderCommitmentTime,
+                status: 'RECEIVED',
+                submissionId: prepare.binding.submissionId,
+              },
+              kind: 'result',
+            },
+            idempotency_key: 'receive',
+          },
+        ]);
+        const audit = yield* admin`select principal_id, tenant_id, legal_entity_id, evidence_json from core.audit_events
       where action_invocation_id = ${winners[0]?.action_invocation_id}`;
-    expect(audit).toContainEqual(
-      expect.objectContaining({
-        legal_entity_id: legalEntityId,
-        principal_id: principal.principalId,
-        tenant_id: tenantId,
-      }),
-    );
-    const access =
-      yield* admin`select target_resource_id, evidence_capture_mode, evidence_payload_json from core.data_access_events
+        expect(audit).toContainEqual(
+          expect.objectContaining({
+            legal_entity_id: legalEntityId,
+            principal_id: principal.principalId,
+            tenant_id: tenantId,
+          }),
+        );
+        const access =
+          yield* admin`select target_resource_id, evidence_capture_mode, evidence_payload_json from core.data_access_events
       where action_invocation_id = ${winners[0]?.action_invocation_id}`;
-    expect(access).toContainEqual({
-      evidence_capture_mode: 'metadata_only',
-      evidence_payload_json: null,
-      target_resource_id: orderRef.resourceId,
-    });
-    for (const secret of [
-      prepare.bundle.purchase.confirmation.email,
-      prepare.bundle.purchase.invoiceRecipient.address.street,
-      commit.proofs.payment.authorizationId,
-    ]) {
-      expect(JSON.stringify(audit)).not.toContain(secret);
-    }
-    const payload = {
-      eventId: `accepted:${orderRef.resourceId}`,
-      legalEntityId,
-      orderRef,
-      version: 'commerce.order.accepted.v1',
-    };
-    const events = yield* admin<{
-      domain_event_id: string;
-    }>`select domain_event_id,tenant_id,legal_entity_id,event_type,subject_resource_id,payload_json,
+        expect(access).toContainEqual({
+          evidence_capture_mode: 'metadata_only',
+          evidence_payload_json: null,
+          target_resource_id: orderRef.resourceId,
+        });
+        for (const secret of [
+          prepare.bundle.purchase.confirmation.email,
+          prepare.bundle.purchase.invoiceRecipient.address.street,
+          commit.proofs.payment.authorizationId,
+        ]) {
+          expect(JSON.stringify(audit)).not.toContain(secret);
+        }
+        const payload = {
+          eventId: `accepted:${orderRef.resourceId}`,
+          legalEntityId,
+          orderRef,
+          version: 'commerce.order.accepted.v1',
+        };
+        const events = yield* admin<{
+          domain_event_id: string;
+        }>`select domain_event_id,tenant_id,legal_entity_id,event_type,subject_resource_id,payload_json,
       producer_module_key, action_invocation_id
       from core.domain_events where event_type='commerce.order.accepted.v1'`;
-    expect(events).toEqual([
-      {
-        action_invocation_id: winners[0]?.action_invocation_id,
-        domain_event_id: expect.any(String),
-        event_type: payload.version,
-        legal_entity_id: legalEntityId,
-        payload_json: payload,
-        producer_module_key: moduleKey,
-        subject_resource_id: orderRef.resourceId,
-        tenant_id: tenantId,
-      },
-    ]);
-    expect(
-      yield* admin`select domain_event_id,tenant_id,producer_module_key,topic,payload_json from core.outbox_messages`,
-    ).toEqual([
-      {
-        domain_event_id: events[0]?.domain_event_id,
-        payload_json: payload,
-        producer_module_key: moduleKey,
-        tenant_id: tenantId,
-        topic: 'commerce.order.accepted',
-      },
-    ]);
-  }).pipe(Effect.scoped, Effect.provide(services)),
-);
+        expect(events).toEqual([
+          {
+            action_invocation_id: winners[0]?.action_invocation_id,
+            domain_event_id: expect.any(String),
+            event_type: payload.version,
+            legal_entity_id: legalEntityId,
+            payload_json: payload,
+            producer_module_key: moduleKey,
+            subject_resource_id: orderRef.resourceId,
+            tenant_id: tenantId,
+          },
+        ]);
+        expect(
+          yield* admin`select domain_event_id,tenant_id,producer_module_key,topic,payload_json from core.outbox_messages`,
+        ).toEqual([
+          {
+            domain_event_id: events[0]?.domain_event_id,
+            payload_json: payload,
+            producer_module_key: moduleKey,
+            tenant_id: tenantId,
+            topic: 'commerce.order.accepted',
+          },
+        ]);
+      }),
+  );
 
-it.live(
-  'enforces Core purchase ceilings, commercial field rights and the Gate caller before accepting a NET Order',
-  () =>
-    Effect.gen(function* gateRights() {
-      const { admin, caller, commit, encodeCommit, granted, preparePayload, principal, provision, seed } =
-        yield* orderFixture('NET');
-      expect(commit.proofs.payment.amountMinor).toBe(34_851);
-      const prepareWith = (key: string, rights: readonly string[], limitMinor: number, subject = principal) =>
-        granted(rights, limitMinor).runAction({
-          payload: preparePayload,
-          principal: subject,
-          registration: prepareOrderCommitmentAction,
-          transport: transport(key),
-        });
-      const both = [prepareRight, commercialWrite];
-      expect(yield* Effect.flip(prepareWith('low', both, 19_999))).toMatchObject(denied('deny.amount_exceeds_ceiling'));
-      expect(yield* Effect.flip(prepareWith('foreign', both, 25_000, caller('pricing')))).toMatchObject(
-        denied('deny.actor_unbound'),
-      );
-      expect(yield* Effect.flip(prepareWith('no-field', [prepareRight], 25_000))).toMatchObject({
-        ...denied('deny.insufficient_grant'),
-        reason: expect.stringContaining('bundle.commercial'),
-      });
-      expect(yield* Effect.flip(prepareWith('no-actor', both, 25_000, caller()))).toMatchObject({
-        code: 'order_commitment_permission_denied',
-      });
-      yield* seed(granted(both));
-      yield* provision;
-      const commitWith = (
-        key: string,
-        rights: readonly string[],
-        limitMinor = 25_000,
-        purchaseValue = commit.purchaseValue,
-      ) =>
-        encodeCommit({ ...commit, purchaseValue }).pipe(
-          Effect.flatMap((payload) =>
-            granted(rights, limitMinor).runAction({
-              payload,
-              principal,
-              registration: commitOrderAction,
-              transport: transport(key),
-            }),
-          ),
+  suite.effect(
+    'enforces Core purchase ceilings, commercial field rights and the Gate caller before accepting a NET Order',
+    () =>
+      Effect.gen(function* gateRights() {
+        const { admin, caller, commit, encodeCommit, granted, preparePayload, principal, provision, seed } =
+          yield* orderFixture('NET');
+        expect(commit.proofs.payment.amountMinor).toBe(34_851);
+        const prepareWith = (key: string, rights: readonly string[], limitMinor: number, subject = principal) =>
+          granted(rights, limitMinor).runAction({
+            payload: preparePayload,
+            principal: subject,
+            registration: prepareOrderCommitmentAction,
+            transport: transport(key),
+          });
+        const both = [prepareRight, commercialWrite];
+        expect(yield* Effect.flip(prepareWith('low', both, 19_999))).toMatchObject(
+          denied('deny.amount_exceeds_ceiling'),
         );
-      expect(yield* Effect.flip(commitWith('missing', []))).toMatchObject(denied('deny.insufficient_grant'));
-      expect(yield* Effect.flip(commitWith('too-low', [commitRight], 19_999))).toMatchObject(
-        denied('deny.amount_exceeds_ceiling'),
-      );
-      const denials =
-        yield* admin`select i.idempotency_key, a.principal_id, a.tenant_id, a.legal_entity_id, a.evidence_json
+        expect(yield* Effect.flip(prepareWith('foreign', both, 25_000, caller('pricing')))).toMatchObject(
+          denied('deny.actor_unbound'),
+        );
+        expect(yield* Effect.flip(prepareWith('no-field', [prepareRight], 25_000))).toMatchObject({
+          ...denied('deny.insufficient_grant'),
+          reason: expect.stringContaining('bundle.commercial'),
+        });
+        expect(yield* Effect.flip(prepareWith('no-actor', both, 25_000, caller()))).toMatchObject({
+          code: 'order_commitment_permission_denied',
+        });
+        yield* seed(granted(both));
+        yield* provision;
+        const commitWith = (
+          key: string,
+          rights: readonly string[],
+          limitMinor = 25_000,
+          purchaseValue = commit.purchaseValue,
+        ) =>
+          encodeCommit({ ...commit, purchaseValue }).pipe(
+            Effect.flatMap((payload) =>
+              granted(rights, limitMinor).runAction({
+                payload,
+                principal,
+                registration: commitOrderAction,
+                transport: transport(key),
+              }),
+            ),
+          );
+        expect(yield* Effect.flip(commitWith('missing', []))).toMatchObject(denied('deny.insufficient_grant'));
+        expect(yield* Effect.flip(commitWith('too-low', [commitRight], 19_999))).toMatchObject(
+          denied('deny.amount_exceeds_ceiling'),
+        );
+        const denials =
+          yield* admin`select i.idempotency_key, a.principal_id, a.tenant_id, a.legal_entity_id, a.evidence_json
         from core.audit_events a join core.action_invocations i using (action_invocation_id)
         where a.outcome='denied' and i.idempotency_key in ('missing','no-field','too-low')
         order by i.idempotency_key`;
-      expect(denials).toEqual(
-        ['missing', 'no-field', 'too-low'].map((key) => ({
-          evidence_json: {
-            actionKey:
-              key === 'no-field'
-                ? prepareOrderCommitmentAction.descriptor.actionKey
-                : commitOrderAction.descriptor.actionKey,
-            // Core records why the gate refused, beside the refused Action.
-            reasonCodes:
-              key === 'too-low'
-                ? ['deny.amount_exceeds_ceiling', 'deny.insufficient_grant']
-                : ['deny.insufficient_grant'],
-          },
-          idempotency_key: key,
-          legal_entity_id: principal.legalEntityId,
-          principal_id: principal.principalId,
-          tenant_id: principal.tenantId,
-        })),
-      );
-      const forged = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema.fields.purchaseValue))({
-        ...commit.purchaseValue,
-        monetaryAmount: { ...commit.purchaseValue.monetaryAmount, amount: '199' },
-      });
-      expect(yield* Effect.flip(commitWith('forged', [commitRight], 25_000, forged))).toMatchObject({
-        code: 'order_commitment_conflict',
-      });
-      expect(yield* admin`select order_id from commerce_order.committed_orders`).toEqual([]);
-      expect(yield* admin`select domain_event_id from core.domain_events`).toEqual([]);
-      expect(yield* admin`select outbox_message_id from core.outbox_messages`).toEqual([]);
-      yield* Schema.decodeUnknownEffect(DirectReceiptSchema)(yield* commitWith('granted', [commitRight]));
-      expect(yield* admin`select order_id from commerce_order.committed_orders`).toHaveLength(1);
-    }).pipe(Effect.scoped, Effect.provide(services)),
-);
+        expect(denials).toEqual(
+          ['missing', 'no-field', 'too-low'].map((key) => ({
+            evidence_json: {
+              actionKey:
+                key === 'no-field'
+                  ? prepareOrderCommitmentAction.descriptor.actionKey
+                  : commitOrderAction.descriptor.actionKey,
+              // Core records why the gate refused, beside the refused Action.
+              reasonCodes:
+                key === 'too-low'
+                  ? ['deny.amount_exceeds_ceiling', 'deny.insufficient_grant']
+                  : ['deny.insufficient_grant'],
+            },
+            idempotency_key: key,
+            legal_entity_id: principal.legalEntityId,
+            principal_id: principal.principalId,
+            tenant_id: principal.tenantId,
+          })),
+        );
+        const forged = yield* Schema.decodeUnknownEffect(Schema.toType(CommitDirectSchema.fields.purchaseValue))({
+          ...commit.purchaseValue,
+          monetaryAmount: { ...commit.purchaseValue.monetaryAmount, amount: '199' },
+        });
+        expect(yield* Effect.flip(commitWith('forged', [commitRight], 25_000, forged))).toMatchObject({
+          code: 'order_commitment_conflict',
+        });
+        expect(yield* admin`select order_id from commerce_order.committed_orders`).toEqual([]);
+        expect(yield* admin`select domain_event_id from core.domain_events`).toEqual([]);
+        expect(yield* admin`select outbox_message_id from core.outbox_messages`).toEqual([]);
+        yield* Schema.decodeUnknownEffect(DirectReceiptSchema)(yield* commitWith('granted', [commitRight]));
+        expect(yield* admin`select order_id from commerce_order.committed_orders`).toHaveLength(1);
+      }),
+  );
+});

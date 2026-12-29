@@ -332,7 +332,7 @@ const makeControllerOwner = Effect.fn('ControllerOwnerTest.makeFixture')(functio
       Layer.provideMerge(Reactivity.layer),
     ),
   );
-  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(coreEvidenceServices));
+  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provideContext(coreEvidenceServices));
   const principal = yield* Schema.decodeUnknownEffect(TrustedPrincipalContextSchema)({
     ...fixture.manager,
     legalEntityId: fixture.legalEntityId,
@@ -569,7 +569,9 @@ const proveControllerArrangement = Effect.fn('ControllerOwnerTest.proveArrangeme
     const canonicalPartyType = kind === 'ORGANIZATION' ? 'ORGANIZATION' : 'PERSON';
     const canonical =
       kind === 'LEGAL_ENTITY' ? undefined : yield* produceCanonicalController(owner, canonicalPartyType);
-    const legalEntityController = Schema.decodeUnknownSync(PrivacyApplicabilityAuthoritySchema.fields.controllerRef)({
+    const legalEntityController = yield* Schema.decodeUnknownEffect(
+      PrivacyApplicabilityAuthoritySchema.fields.controllerRef,
+    )({
       moduleId: 'core.identity',
       resourceId: fixture.legalEntityId,
       resourceType: 'core.identity.legal-entity',
@@ -578,7 +580,11 @@ const proveControllerArrangement = Effect.fn('ControllerOwnerTest.proveArrangeme
     const controllers =
       canonical === undefined
         ? [legalEntityController]
-        : [Schema.decodeUnknownSync(PrivacyApplicabilityAuthoritySchema.fields.controllerRef)(canonical.partyRef)];
+        : [
+            yield* Schema.decodeUnknownEffect(PrivacyApplicabilityAuthoritySchema.fields.controllerRef)(
+              canonical.partyRef,
+            ),
+          ];
     if (kind === 'MIXED') {
       controllers.push(legalEntityController);
     }
@@ -776,7 +782,7 @@ const proveControllerArrangement = Effect.fn('ControllerOwnerTest.proveArrangeme
           asOf: at,
           legalEntityId: fixture.legalEntityId,
           rule: {
-            ...Schema.encodeSync(PrivacyRetentionRuleUpsertRequestSchema)(request),
+            ...(yield* Schema.encodeEffect(PrivacyRetentionRuleUpsertRequestSchema)(request)),
             authorityRef: 'test:controller-retention',
             businessStartAt: from,
             controllerRef: controller.resourceId,
@@ -1049,7 +1055,7 @@ const proveControllerArrangement = Effect.fn('ControllerOwnerTest.proveArrangeme
           })
           .pipe(Effect.provideContext(context))).items,
       ).toEqual(beforeBases.items);
-    }).pipe(Effect.provide(TestClock.layer()));
+    }).pipe(Effect.provideContext(yield* Layer.build(TestClock.layer())));
     if (canonical !== undefined) {
       const after = yield* executePartyDetailWithAuthorization(
         { partyRef: canonical.partyRef },
@@ -1062,16 +1068,16 @@ const proveControllerArrangement = Effect.fn('ControllerOwnerTest.proveArrangeme
   },
 );
 
-for (const arrangement of ['PERSON', 'ORGANIZATION', 'LEGAL_ENTITY', 'MIXED'] as const) {
-  it.live(
-    `keeps ${arrangement} Controller identity across actual Party/Privacy producers, native transition, replay and governed reload`,
-    () =>
-      proveControllerArrangement(arrangement).pipe(
-        Effect.provide(UnrecordedStaffWritersLive),
-        Effect.provide(publicProofServices),
-        Effect.provide(NodeHttpServer.layerTest),
-      ),
-    // Native owner bundling, schema cloning and the MIXED arrangement exceed the 30-second default on CI.
-    120_000,
-  );
-}
+it.layer(Layer.mergeAll(UnrecordedStaffWritersLive, publicProofServices), { excludeTestServices: true })((suite) => {
+  for (const arrangement of ['PERSON', 'ORGANIZATION', 'LEGAL_ENTITY', 'MIXED'] as const) {
+    suite.effect(
+      `keeps ${arrangement} Controller identity across actual Party/Privacy producers, native transition, replay and governed reload`,
+      () =>
+        Layer.build(NodeHttpServer.layerTest).pipe(
+          Effect.flatMap((server) => proveControllerArrangement(arrangement).pipe(Effect.provideContext(server))),
+        ),
+      // Native owner bundling, schema cloning and the MIXED arrangement exceed the 30-second default on CI.
+      120_000,
+    );
+  }
+});

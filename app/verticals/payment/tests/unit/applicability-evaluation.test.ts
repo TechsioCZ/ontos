@@ -76,7 +76,7 @@ const evaluate = (
     scope,
     selections,
   }).pipe(
-    Effect.provide(fixture.layer),
+    Effect.provideContext(fixture.context),
     Effect.map((branches) => ({ branches, calls: fixture.calls })),
   );
 };
@@ -365,8 +365,8 @@ describe('#1147 Payment method applicability — branch rules', () => {
       const legacyRef = termRefFor(tenantId, '55555555-5555-4555-8555-555555555555');
       const legacy = legacyNetDaysSnapshot(legacyRef, 30);
       const retainedTerm = PaymentIntentViewSchema.fields.termSemanticEvidence;
-      const encoded = Schema.encodeSync(retainedTerm)(legacy);
-      const decoded = Schema.decodeUnknownSync(retainedTerm)(encoded);
+      const encoded = yield* Schema.encodeEffect(retainedTerm)(legacy);
+      const decoded = yield* Schema.decodeUnknownEffect(retainedTerm)(encoded);
       expect(decoded).toEqual(legacy);
       expect(decoded.semantics).toEqual({
         calculationRuleVersion: 1,
@@ -551,7 +551,7 @@ describe('#1147 applicability term currentness and purchase scope', () => {
         },
         scope,
         selections: [{ method: 'DEFERRED_INVOICE' }],
-      }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.provideContext(fixture.context));
       const foreignBranch = only(foreign);
       expect(foreignBranch.outcome).toBe('CONFLICTING_CONFIGURATION');
       expect(findingsOf(foreignBranch)).toEqual(['PAYMENT_TERM:EVIDENCE_SUBJECT_MISMATCH']);

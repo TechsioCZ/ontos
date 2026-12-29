@@ -97,131 +97,135 @@ const readStages = (extra: Readonly<Record<string, string>> = {}) =>
     const verified = yield* run('verify');
     const summaryText = (yield* fs.exists(summary)) ? yield* fs.readFileString(summary) : '';
     return { report, started, summaryText, verified };
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+  }).pipe(Effect.scoped);
 
-it.live(
-  'reports the boot of the container that started serving after the push, then the handover of the one it replaced',
-  () =>
-    Effect.gen(function* newestBoot() {
-      const { report, started, summaryText, verified } = yield* readStages();
-      expect(started.status).toBe(0);
-      expect(report.status).toBe(0);
-      expect(report.stdout.trim().split('\n')).toEqual([
-        `app container ${NEW}:`,
-        '2026-11-17T18:42:11.176493Z  unpacked app release f927 with its Outbox Worker host in 31s',
-        '2026-11-17T18:42:38.242021Z  [boot-timing] stage=migrator.owner-migrations ms=18420 outcome=ok',
-        '2026-11-17T18:43:58.476326Z  [boot-timing] stage=host.migrator ms=104450 outcome=ok',
-        '2026-11-17T18:44:14.284324Z  [app-host] accepting application traffic on port 3000',
-        '2026-11-17T18:44:14.284346Z  [boot-timing] stage=host.start-to-serving ms=120334 outcome=ok',
-        'handover of the container it replaced:',
-        `2026-11-17T18:44:14.900000Z  ${OLD}  ${SUPERSEDED}`,
-        `2026-11-17T18:44:38.100000Z  ${OLD}  [app-host] SIGTERM received; stopping gracefully`,
-        `2026-11-17T18:44:38.200000Z  ${OLD}  [app-host] drain ended (stop signal): forwarded=12 failed=0 looped=0 dropped=0; closing public port 3000`,
-        `2026-11-17T18:44:40.300000Z  ${OLD}  [app-host] public port closed; stopping the units`,
-      ]);
-      expect(summaryText).toContain('### App container boot stages');
-      expect(verified.status).toBe(0);
-      expect(summaryText).toContain('stage=host.migrator ms=104450');
-      expect(summaryText).not.toContain('ms=40000');
-    }),
-);
-
-it.live('never fails the delivery: an unreadable log or a boot that has not ended is only reported', () =>
-  Effect.gen(function* measurementOnly() {
-    const unreadable = yield* readStages({ ZCLI_FAILS: '1' });
-    expect(unreadable.report.status).toBe(0);
-    expect(unreadable.report.stdout).toContain('the app runtime log could not be read');
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped();
-    const unfinished = yield* collectToolingProcess(
-      ChildProcess.make('bash', [SCRIPT, 'report'], { env: { RUNNER_TEMP: directory }, extendEnv: true }),
-    );
-    expect(unfinished.status).toBe(0);
-    expect(unfinished.stdout).toContain('had not finished its boot');
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
-it.live('identifies the blocked candidate even when it never served and the live log has rolled over', () =>
-  Effect.gen(function* blockedCandidate() {
-    const fs = yield* FileSystem.FileSystem;
-    const directory = yield* fs.makeTempDirectoryScoped();
-    const out = path.join(directory, 'app-boot-stages');
-    const summary = path.join(directory, 'summary.md');
-    const sha = 'a'.repeat(40);
-    const problem = '[release-blocker] durable owner=commerce.customer-context count=1';
-    const blocked = line('18:44:10.000000', NEW, `[18:44:10] INFO (#1): ${problem}`);
-    yield* fs.makeDirectory(out);
-    yield* fs.writeFileString(
-      path.join(out, 'log'),
-      [
-        line('18:42:11.000000', NEW, `[app-host] starting deployment ${sha}`),
-        NEW_MIGRATOR,
-        blocked,
-        line('18:42:12.000000', OLD, `[app-host] starting deployment ${'b'.repeat(40)}`),
-        line('18:45:00.000000', OLD, '[release-blocker] durable owner=integration.symmy count=18'),
-        line('18:45:01.000000', NEW, 'private request details'),
-        blocked,
-      ].join('\n'),
-    );
-    const report = yield* collectToolingProcess(
-      ChildProcess.make('bash', [SCRIPT, 'report'], {
-        env: { GITHUB_STEP_SUMMARY: summary, RELEASE_SHA: sha, RUNNER_TEMP: directory },
-        extendEnv: true,
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'reports the boot of the container that started serving after the push, then the handover of the one it replaced',
+    () =>
+      Effect.gen(function* newestBoot() {
+        const { report, started, summaryText, verified } = yield* readStages();
+        expect(started.status).toBe(0);
+        expect(report.status).toBe(0);
+        expect(report.stdout.trim().split('\n')).toEqual([
+          `app container ${NEW}:`,
+          '2026-11-17T18:42:11.176493Z  unpacked app release f927 with its Outbox Worker host in 31s',
+          '2026-11-17T18:42:38.242021Z  [boot-timing] stage=migrator.owner-migrations ms=18420 outcome=ok',
+          '2026-11-17T18:43:58.476326Z  [boot-timing] stage=host.migrator ms=104450 outcome=ok',
+          '2026-11-17T18:44:14.284324Z  [app-host] accepting application traffic on port 3000',
+          '2026-11-17T18:44:14.284346Z  [boot-timing] stage=host.start-to-serving ms=120334 outcome=ok',
+          'handover of the container it replaced:',
+          `2026-11-17T18:44:14.900000Z  ${OLD}  ${SUPERSEDED}`,
+          `2026-11-17T18:44:38.100000Z  ${OLD}  [app-host] SIGTERM received; stopping gracefully`,
+          `2026-11-17T18:44:38.200000Z  ${OLD}  [app-host] drain ended (stop signal): forwarded=12 failed=0 looped=0 dropped=0; closing public port 3000`,
+          `2026-11-17T18:44:40.300000Z  ${OLD}  [app-host] public port closed; stopping the units`,
+        ]);
+        expect(summaryText).toContain('### App container boot stages');
+        expect(verified.status).toBe(0);
+        expect(summaryText).toContain('stage=host.migrator ms=104450');
+        expect(summaryText).not.toContain('ms=40000');
       }),
-    );
-    expect(report.status).toBe(0);
-    const text = yield* fs.readFileString(summary);
-    expect(text.split(problem)).toHaveLength(2);
-    expect(text).toContain('stage=host.migrator ms=104450');
-    expect(text).not.toContain('integration.symmy');
-    expect(text).not.toContain('private request');
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  );
 
-it.live('shows a failed Symmy demo bootstrap stage with its reason and fails the release verification', () =>
-  Effect.gen(function* failedSymmyBootstrap() {
-    const reason =
-      '[symmy-demo-customer-authority] failed: Existing customersBatch enrollment differs; no route or epoch was replaced';
-    const failedLog = RUNTIME_LOG.replace(
-      NEW_MIGRATOR,
-      [
-        NEW_MIGRATOR,
-        line('18:44:01.000000', NEW, reason),
-        line(
-          '18:44:01.100000',
-          NEW,
-          '[app-host] stage Symmy customer-authority bootstrap failed category=exit exitCode=1',
-        ),
-        line('18:44:01.200000', NEW, '[boot-timing] stage=host.symmy-demo.customer-authority ms=2100 outcome=failed'),
-        line('18:44:01.300000', NEW, '[boot-timing] stage=host.symmy-demo-bootstrap ms=9000 outcome=failed'),
-        line('18:44:01.400000', NEW, '[app-host] stage Symmy demo bootstrap failed; publishing anyway'),
-      ].join('\n'),
-    );
-    const { report, verified } = yield* readStages({ RUNTIME_LOG: failedLog });
-    expect(report.status).toBe(0);
-    expect(report.stdout).toContain(`2026-11-17T18:44:01.000000Z  ${reason}`);
-    expect(report.stdout).toContain('stage=host.symmy-demo.customer-authority ms=2100 outcome=failed');
-    expect(verified.status).toBe(1);
-    expect(verified.stdout).toContain('stage=host.symmy-demo-bootstrap ms=9000 outcome=failed');
-    expect(verified.stdout).toContain(reason);
-  }),
-);
+  suite.effect('never fails the delivery: an unreadable log or a boot that has not ended is only reported', () =>
+    Effect.gen(function* measurementOnly() {
+      const unreadable = yield* readStages({ ZCLI_FAILS: '1' });
+      expect(unreadable.report.status).toBe(0);
+      expect(unreadable.report.stdout).toContain('the app runtime log could not be read');
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const unfinished = yield* collectToolingProcess(
+        ChildProcess.make('bash', [SCRIPT, 'report'], { env: { RUNNER_TEMP: directory }, extendEnv: true }),
+      );
+      expect(unfinished.status).toBe(0);
+      expect(unfinished.stdout).toContain('had not finished its boot');
+    }),
+  );
 
-it.live('warns when the new AKROS import route is enrolled but TAX still requires manual administration', () =>
-  Effect.gen(function* manualBuyerVat() {
-    const reason = '[app-host] stage Symmy AKROS buyer VAT source=manual';
-    const log = RUNTIME_LOG.replace(
-      NEW_MIGRATOR,
-      [
-        line('18:42:15.000000', OLD, '[app-host] stage Symmy AKROS buyer VAT source=ready'),
-        line('18:42:16.000000', NEW, reason),
+  suite.effect('identifies the blocked candidate even when it never served and the live log has rolled over', () =>
+    Effect.gen(function* blockedCandidate() {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped();
+      const out = path.join(directory, 'app-boot-stages');
+      const summary = path.join(directory, 'summary.md');
+      const sha = 'a'.repeat(40);
+      const problem = '[release-blocker] durable owner=commerce.customer-context count=1';
+      const blocked = line('18:44:10.000000', NEW, `[18:44:10] INFO (#1): ${problem}`);
+      yield* fs.makeDirectory(out);
+      yield* fs.writeFileString(
+        path.join(out, 'log'),
+        [
+          line('18:42:11.000000', NEW, `[app-host] starting deployment ${sha}`),
+          NEW_MIGRATOR,
+          blocked,
+          line('18:42:12.000000', OLD, `[app-host] starting deployment ${'b'.repeat(40)}`),
+          line('18:45:00.000000', OLD, '[release-blocker] durable owner=integration.symmy count=18'),
+          line('18:45:01.000000', NEW, 'private request details'),
+          blocked,
+        ].join('\n'),
+      );
+      const report = yield* collectToolingProcess(
+        ChildProcess.make('bash', [SCRIPT, 'report'], {
+          env: { GITHUB_STEP_SUMMARY: summary, RELEASE_SHA: sha, RUNNER_TEMP: directory },
+          extendEnv: true,
+        }),
+      );
+      expect(report.status).toBe(0);
+      const text = yield* fs.readFileString(summary);
+      expect(text.split(problem)).toHaveLength(2);
+      expect(text).toContain('stage=host.migrator ms=104450');
+      expect(text).not.toContain('integration.symmy');
+      expect(text).not.toContain('private request');
+    }),
+  );
+
+  suite.effect('shows a failed Symmy demo bootstrap stage with its reason and fails the release verification', () =>
+    Effect.gen(function* failedSymmyBootstrap() {
+      const reason =
+        '[symmy-demo-customer-authority] failed: Existing customersBatch enrollment differs; no route or epoch was replaced';
+      const failedLog = RUNTIME_LOG.replace(
         NEW_MIGRATOR,
-      ].join('\n'),
-    );
-    const { report, verified } = yield* readStages({ RUNTIME_LOG: log });
-    expect(report.stdout).toContain(reason);
-    expect(report.stdout).not.toContain('source=ready');
-    expect(verified.stdout).toContain('::warning::AKROS buyer VAT imports are not authorized by the configured source');
-    expect(verified.status).toBe(0);
-  }),
-);
+        [
+          NEW_MIGRATOR,
+          line('18:44:01.000000', NEW, reason),
+          line(
+            '18:44:01.100000',
+            NEW,
+            '[app-host] stage Symmy customer-authority bootstrap failed category=exit exitCode=1',
+          ),
+          line('18:44:01.200000', NEW, '[boot-timing] stage=host.symmy-demo.customer-authority ms=2100 outcome=failed'),
+          line('18:44:01.300000', NEW, '[boot-timing] stage=host.symmy-demo-bootstrap ms=9000 outcome=failed'),
+          line('18:44:01.400000', NEW, '[app-host] stage Symmy demo bootstrap failed; publishing anyway'),
+        ].join('\n'),
+      );
+      const { report, verified } = yield* readStages({ RUNTIME_LOG: failedLog });
+      expect(report.status).toBe(0);
+      expect(report.stdout).toContain(`2026-11-17T18:44:01.000000Z  ${reason}`);
+      expect(report.stdout).toContain('stage=host.symmy-demo.customer-authority ms=2100 outcome=failed');
+      expect(verified.status).toBe(1);
+      expect(verified.stdout).toContain('stage=host.symmy-demo-bootstrap ms=9000 outcome=failed');
+      expect(verified.stdout).toContain(reason);
+    }),
+  );
+
+  suite.effect('warns when the new AKROS import route is enrolled but TAX still requires manual administration', () =>
+    Effect.gen(function* manualBuyerVat() {
+      const reason = '[app-host] stage Symmy AKROS buyer VAT source=manual';
+      const log = RUNTIME_LOG.replace(
+        NEW_MIGRATOR,
+        [
+          line('18:42:15.000000', OLD, '[app-host] stage Symmy AKROS buyer VAT source=ready'),
+          line('18:42:16.000000', NEW, reason),
+          NEW_MIGRATOR,
+        ].join('\n'),
+      );
+      const { report, verified } = yield* readStages({ RUNTIME_LOG: log });
+      expect(report.stdout).toContain(reason);
+      expect(report.stdout).not.toContain('source=ready');
+      expect(verified.stdout).toContain(
+        '::warning::AKROS buyer VAT imports are not authorized by the configured source',
+      );
+      expect(verified.status).toBe(0);
+    }),
+  );
+});

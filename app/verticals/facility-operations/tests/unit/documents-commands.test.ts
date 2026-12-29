@@ -213,42 +213,44 @@ it.effect('blank comments are refused by the command schema', () =>
   }),
 );
 
-it.effect('the seed state decodes with the documents schema', () =>
-  Effect.gen(function* seed() {
-    const state = yield* Schema.decodeEffect(DocumentsStateSchema)(yield* seedDocumentsState());
-    expect(state.documents.length).toBeGreaterThan(0);
-    const ids = new Set(state.documents.map((document) => document.id));
-    for (const document of state.documents) {
-      if (document.amendsDocumentId !== undefined) {
-        expect(ids.has(document.amendsDocumentId)).toBe(true);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('the seed state decodes with the documents schema', () =>
+    Effect.gen(function* seed() {
+      const state = yield* Schema.decodeEffect(DocumentsStateSchema)(yield* seedDocumentsState());
+      expect(state.documents.length).toBeGreaterThan(0);
+      const ids = new Set(state.documents.map((document) => document.id));
+      for (const document of state.documents) {
+        if (document.amendsDocumentId !== undefined) {
+          expect(ids.has(document.amendsDocumentId)).toBe(true);
+        }
       }
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+    }),
+  );
 
-it.effect('S12-01: a contract ending in 5 days is in the upcoming deadlines; terminated ones are not', () =>
-  Effect.gen(function* deadlines() {
-    const state = yield* Schema.decodeEffect(DocumentsStateSchema)(yield* seedDocumentsState());
-    const upcoming = upcomingDeadlines(state.documents, '2026-10-20');
-    const cleaning = upcoming.find((entry) => entry.document.id === 'seed-doc-uklid' && entry.kind === 'end');
-    expect(cleaning?.days).toBe(5);
-    expect(upcoming[0]?.document.id).toBe('seed-doc-uklid');
-    const terminated = state.documents.map((document) =>
-      document.contract === undefined
-        ? document
-        : { ...document, contract: { ...document.contract, status: 'terminated' as const } },
-    );
-    expect(upcomingDeadlines(terminated, '2026-10-20')).toEqual([]);
-    expect(daysUntil('2026-10-19', '2026-10-20')).toBe(-1);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  suite.effect('S12-01: a contract ending in 5 days is in the upcoming deadlines; terminated ones are not', () =>
+    Effect.gen(function* deadlines() {
+      const state = yield* Schema.decodeEffect(DocumentsStateSchema)(yield* seedDocumentsState());
+      const upcoming = upcomingDeadlines(state.documents, '2026-10-20');
+      const cleaning = upcoming.find((entry) => entry.document.id === 'seed-doc-uklid' && entry.kind === 'end');
+      expect(cleaning?.days).toBe(5);
+      expect(upcoming[0]?.document.id).toBe('seed-doc-uklid');
+      const terminated = state.documents.map((document) =>
+        document.contract === undefined
+          ? document
+          : { ...document, contract: { ...document.contract, status: 'terminated' as const } },
+      );
+      expect(upcomingDeadlines(terminated, '2026-10-20')).toEqual([]);
+      expect(daysUntil('2026-10-19', '2026-10-20')).toBe(-1);
+    }),
+  );
 
-it.effect('the contract register lists each amendment right after its contract', () =>
-  Effect.gen(function* register() {
-    const state = yield* Schema.decodeEffect(DocumentsStateSchema)(yield* seedDocumentsState());
-    const rows = contractRegister(state.documents);
-    const index = rows.findIndex((row) => row.document.id === 'seed-doc-r101');
-    expect(rows[index + 1]?.document.id).toBe('seed-doc-r101-d1');
-    expect(rows[index + 1]?.depth).toBe(1);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+  suite.effect('the contract register lists each amendment right after its contract', () =>
+    Effect.gen(function* register() {
+      const state = yield* Schema.decodeEffect(DocumentsStateSchema)(yield* seedDocumentsState());
+      const rows = contractRegister(state.documents);
+      const index = rows.findIndex((row) => row.document.id === 'seed-doc-r101');
+      expect(rows[index + 1]?.document.id).toBe('seed-doc-r101-d1');
+      expect(rows[index + 1]?.depth).toBe(1);
+    }),
+  );
+});

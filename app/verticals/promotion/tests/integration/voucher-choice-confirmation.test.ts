@@ -13,9 +13,8 @@ import { trustVerifiedGatewayPrincipalContext } from '@app/core-runtime/auth/sys
 import { getReadHandler, getReadServiceFactory } from '@app/core-runtime/testing/reads';
 import { VerifyPromotionProofRequestSchema } from '@app/promotion-contracts/verify-promotion-proof';
 import type { VerifyPromotionProofRequest } from '@app/promotion-contracts/verify-promotion-proof';
-import { NodeCrypto } from '@effect/platform-node';
 import { Cause, DateTime, Effect, Exit, Option, Schema } from 'effect';
-import { describe, expect, it } from 'effect-rstest';
+import { expect, it } from 'effect-rstest';
 
 import { admitPurchaseCandidateRead } from '../../src/api/admit-purchase-candidate.read.ts';
 import { getReadRun } from '../../../../packages/core-runtime/src/reads/definition.ts';
@@ -234,7 +233,7 @@ const refusedBeforeEvaluation = (
   scope: OperationalScope,
   transaction: ScopedTransactionExecutor,
   request: VerifyPromotionProofRequest,
-): Effect.Effect<boolean> =>
+) =>
   Effect.gen(function* verify() {
     const services = yield* getReadServiceFactory(verifyPromotionProofRead)(transaction, scope, 'a'.repeat(64));
     const run = getReadRun(verifyPromotionProofRead);
@@ -258,7 +257,6 @@ const refusedBeforeEvaluation = (
     });
   }).pipe(
     Effect.provideService(PromotionExternalFactSource, externalFacts),
-    Effect.provide(NodeCrypto.layer),
     Effect.exit,
     Effect.map(
       (exit) =>
@@ -276,185 +274,201 @@ const rowCount = (transaction: ScopedTransactionExecutor) =>
     .from(purchaseCandidateAdmissions)
     .pipe(Effect.map((rows) => rows.length));
 
-describe('a signed-in customer Voucher choice at Promotion on native PostgreSQL under the request role', () => {
-  it.live('admits exactly the customer own session on its own first hop, and only for that candidate and context', () =>
-    Effect.gen(function* admission() {
-      const fixture = yield* makePersistenceFixture();
-      yield* fixture.prepareOwner((transaction, scope) =>
-        Effect.gen(function* admitted() {
-          const a = customerSession(scope, customerA);
-          expect(yield* admitAs(a, transaction)).toMatchObject({ result: { status: 'ADMITTED' } });
-          const reader = purchaseCandidateAdmissionsFor(transaction, workload(scope));
-          const key = { candidateDigest: DIGEST, contextRef: CONTEXT_REF, principalId: customerA };
-          expect(yield* reader.isAdmitted(key)).toBe(true);
-          expect(yield* reader.isAdmitted({ ...key, principalId: customerB })).toBe(false);
-          expect(yield* reader.isAdmitted({ ...key, candidateDigest: OTHER_DIGEST })).toBe(false);
-          expect(yield* reader.isAdmitted({ ...key, contextRef: OTHER_CONTEXT_REF })).toBe(false);
-          const elsewhere = purchaseCandidateAdmissionsFor(transaction, workload(scope, otherStorefrontId));
-          expect(yield* elsewhere.isAdmitted(key)).toBe(false);
-          // An expired row is no admission.
-          yield* transaction
-            .update(purchaseCandidateAdmissions)
-            .set({ admittedAt: new Date('2000-01-01T00:00:00Z'), expiresAt: new Date('2000-01-01T00:04:00Z') });
-          expect(yield* reader.isAdmitted(key)).toBe(false);
-        }),
-      );
-    }).pipe(Effect.provide(nativeServices)),
-  );
-
-  it.live(
-    'refuses the admission to the workload, a staff session or a module acting for the customer, and writes nothing',
-    () =>
-      Effect.gen(function* refused() {
-        const fixture = yield* makePersistenceFixture();
-        yield* fixture.prepareOwner((transaction, scope) =>
-          Effect.gen(function* probes() {
-            const own = customerSession(scope, customerA);
-            expect(yield* refusedAdmission(workload(scope), transaction)).toBe(true);
-            expect(
-              yield* refusedAdmission(
-                { ...own, authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID },
-                transaction,
-              ),
-            ).toBe(true);
-            expect(yield* refusedAdmission(withActor(own, 'commerce-storefront-api'), transaction)).toBe(true);
-            expect(yield* refusedAdmission(withActor(own, 'pricing'), transaction)).toBe(true);
-            expect(yield* refusedAdmission({ ...own, authMethod: 'api_key' }, transaction)).toBe(true);
-            expect(yield* rowCount(transaction)).toBe(0);
-          }),
-        );
-      }).pipe(Effect.provide(nativeServices)),
-  );
-
-  it.live('confirms the exact choices of the admitted holder, and nothing for a holder that was not admitted', () =>
-    Effect.gen(function* confirmation() {
-      const fixture = yield* makePersistenceFixture();
-      const chosen = choicesOf({ occurrence: occurrenceId, voucher: voucherA });
-      yield* fixture.prepareOwner((transaction, scope) =>
-        Effect.gen(function* notAdmitted() {
-          // No admission at all: refused, nothing stored.
-          const none = yield* confirmAs(workload(scope), transaction, { choices: chosen, holder: customerA });
-          expect(none).toMatchObject({ reason: 'ACTOR_MISMATCH', status: 'REJECTED' });
-          const reader = voucherChoiceConfirmationsFor(transaction, workload(scope));
-          const key = {
-            candidateDigest: DIGEST,
-            choicesHash: voucherChoicesHash(chosen),
-            holderPrincipalId: customerA,
-          };
-          expect(yield* reader.isConfirmed(key)).toBe(false);
-        }),
-      );
-      yield* fixture.prepareOwner((transaction, scope) =>
-        Effect.gen(function* admitted() {
-          yield* admitAs(customerSession(scope, customerA), transaction);
-          // Customer A admitted the candidate; the verified holder is customer B.
-          const other = yield* confirmAs(workload(scope), transaction, { choices: chosen, holder: customerB });
-          expect(other).toMatchObject({ reason: 'ACTOR_MISMATCH', status: 'REJECTED' });
-          const confirmed = yield* confirmAs(workload(scope), transaction, { choices: chosen, holder: customerA });
-          expect(confirmed).toMatchObject({ status: 'CONFIRMED' });
-          const reader = voucherChoiceConfirmationsFor(transaction, workload(scope));
-          const key = {
-            candidateDigest: DIGEST,
-            choicesHash: voucherChoicesHash(chosen),
-            holderPrincipalId: customerA,
-          };
-          expect(yield* reader.isConfirmed(key)).toBe(true);
-          expect(yield* reader.isConfirmed({ ...key, holderPrincipalId: customerB })).toBe(false);
-          expect(yield* reader.isConfirmed({ ...key, candidateDigest: OTHER_DIGEST })).toBe(false);
-          const more = choicesOf(
-            { occurrence: occurrenceId, voucher: voucherA },
-            { occurrence: 'line-B', voucher: voucherB },
-          );
-          expect(yield* reader.isConfirmed({ ...key, choicesHash: voucherChoicesHash(more) })).toBe(false);
-          expect(yield* reader.isConfirmed({ ...key, choicesHash: voucherChoicesHash({ product: [] }) })).toBe(false);
-          const moved = choicesOf({ occurrence: 'line-B', voucher: voucherA });
-          expect(yield* reader.isConfirmed({ ...key, choicesHash: voucherChoicesHash(moved) })).toBe(false);
-          const elsewhere = voucherChoiceConfirmationsFor(transaction, workload(scope, otherStorefrontId));
-          expect(yield* elsewhere.isConfirmed(key)).toBe(false);
-        }),
-      );
-    }).pipe(Effect.provide(nativeServices)),
-  );
-
-  it.live('answers a signed-in choice only for a current confirmation of exactly that holder and those choices', () =>
-    Effect.gen(function* gate() {
-      const fixture = yield* makePersistenceFixture();
-      const chosen = choicesOf({ occurrence: occurrenceId, voucher: voucherA });
-      yield* fixture.prepareOwner((transaction, scope) =>
-        Effect.gen(function* verified() {
-          const asWorkload = workload(scope);
-          const ask = (choices: typeof chosen, holder = customerA) =>
-            refusedBeforeEvaluation(asWorkload, transaction, requestOf(scope, { choices, holder }));
-          // Before any confirmation the choice is not answered.
-          expect(yield* ask(chosen)).toBe(true);
-          yield* admitAs(customerSession(scope, customerA), transaction);
-          expect(yield* ask(chosen)).toBe(true);
-          expect(yield* confirmAs(asWorkload, transaction, { choices: chosen, holder: customerA })).toMatchObject({
-            status: 'CONFIRMED',
-          });
-          expect(yield* ask(chosen)).toBe(false);
-          // Another holder, one choice more, one fewer, or a moved slot is not what was confirmed.
-          expect(yield* ask(chosen, customerB)).toBe(true);
-          expect(
-            yield* ask(
-              choicesOf({ occurrence: occurrenceId, voucher: voucherA }, { occurrence: 'line-B', voucher: voucherB }),
-            ),
-          ).toBe(true);
-          expect(yield* ask({ product: [] })).toBe(false);
-          expect(yield* ask(choicesOf({ occurrence: 'line-B', voucher: voucherA }))).toBe(true);
-          expect(yield* ask(choicesOf({ occurrence: occurrenceId, voucher: voucherB }))).toBe(true);
-        }),
-      );
-    }).pipe(Effect.provide(nativeServices)),
-  );
-
-  it.live('never answers a choice, or a replay by handle, to a customer relayed over the display pair', () =>
-    Effect.gen(function* relayed() {
-      const fixture = yield* makePersistenceFixture();
-      const chosen = choicesOf({ occurrence: occurrenceId, voucher: voucherA });
-      yield* fixture.prepareOwner((transaction, scope) =>
-        Effect.gen(function* pair() {
-          yield* admitAs(customerSession(scope, customerA), transaction);
-          yield* confirmAs(workload(scope), transaction, { choices: chosen, holder: customerA });
-          // Even with a current confirmation: the customer relayed by Pricing is not the Storefront workload.
-          const customerViaPricing = withActor(customerSession(scope, customerA), 'pricing');
-          expect(
-            yield* refusedBeforeEvaluation(customerViaPricing, transaction, requestOf(scope, { choices: chosen })),
-          ).toBe(true);
-          const withHandle = {
-            ...requestOf(scope, { choices: { product: [] } }),
-            handle: { proofId: randomUUID(), tenantId: scope.tenantId },
-          };
-          const handled = Schema.decodeUnknownSync(VerifyPromotionProofRequestSchema)(withHandle);
-          expect(yield* refusedBeforeEvaluation(customerViaPricing, transaction, handled)).toBe(true);
-          // The same customer without a choice and without a handle is the display price and stays unchanged.
-          expect(
-            yield* refusedBeforeEvaluation(
-              customerViaPricing,
-              transaction,
-              requestOf(scope, { choices: { product: [] } }),
-            ),
-          ).toBe(false);
-        }),
-      );
-    }).pipe(Effect.provide(nativeServices)),
-  );
-
-  it.live('leaves a Guest choice and every choice-free request exactly as before', () =>
-    Effect.gen(function* unchanged() {
-      const fixture = yield* makePersistenceFixture();
-      yield* fixture.prepareOwner((transaction, scope) =>
-        Effect.gen(function* guest() {
-          const asWorkload = workload(scope);
-          const chosen = choicesOf({ occurrence: occurrenceId, voucher: voucherA });
-          expect(
-            yield* refusedBeforeEvaluation(asWorkload, transaction, requestOf(scope, { choices: chosen, guest: true })),
-          ).toBe(false);
-          expect(
-            yield* refusedBeforeEvaluation(asWorkload, transaction, requestOf(scope, { choices: { product: [] } })),
-          ).toBe(false);
-        }),
-      );
-    }).pipe(Effect.provide(nativeServices)),
+const gateScenario = Effect.gen(function* gate() {
+  const fixture = yield* makePersistenceFixture();
+  const chosen = choicesOf({ occurrence: occurrenceId, voucher: voucherA });
+  yield* fixture.prepareOwner((transaction, scope) =>
+    Effect.gen(function* verified() {
+      const asWorkload = workload(scope);
+      const ask = (choices: typeof chosen, holder = customerA) =>
+        refusedBeforeEvaluation(asWorkload, transaction, requestOf(scope, { choices, holder }));
+      // Before any confirmation the choice is not answered.
+      expect(yield* ask(chosen)).toBe(true);
+      yield* admitAs(customerSession(scope, customerA), transaction);
+      expect(yield* ask(chosen)).toBe(true);
+      expect(yield* confirmAs(asWorkload, transaction, { choices: chosen, holder: customerA })).toMatchObject({
+        status: 'CONFIRMED',
+      });
+      expect(yield* ask(chosen)).toBe(false);
+      // Another holder, one choice more, one fewer, or a moved slot is not what was confirmed.
+      expect(yield* ask(chosen, customerB)).toBe(true);
+      expect(
+        yield* ask(
+          choicesOf({ occurrence: occurrenceId, voucher: voucherA }, { occurrence: 'line-B', voucher: voucherB }),
+        ),
+      ).toBe(true);
+      expect(yield* ask({ product: [] })).toBe(false);
+      expect(yield* ask(choicesOf({ occurrence: 'line-B', voucher: voucherA }))).toBe(true);
+      expect(yield* ask(choicesOf({ occurrence: occurrenceId, voucher: voucherB }))).toBe(true);
+    }),
   );
 });
+
+it.layer(nativeServices, { excludeTestServices: true })(
+  'a signed-in customer Voucher choice at Promotion on native PostgreSQL under the request role',
+  (suite) => {
+    suite.effect(
+      'admits exactly the customer own session on its own first hop, and only for that candidate and context',
+      () =>
+        Effect.gen(function* admission() {
+          const fixture = yield* makePersistenceFixture();
+          yield* fixture.prepareOwner((transaction, scope) =>
+            Effect.gen(function* admitted() {
+              const a = customerSession(scope, customerA);
+              expect(yield* admitAs(a, transaction)).toMatchObject({ result: { status: 'ADMITTED' } });
+              const reader = purchaseCandidateAdmissionsFor(transaction, workload(scope));
+              const key = { candidateDigest: DIGEST, contextRef: CONTEXT_REF, principalId: customerA };
+              expect(yield* reader.isAdmitted(key)).toBe(true);
+              expect(yield* reader.isAdmitted({ ...key, principalId: customerB })).toBe(false);
+              expect(yield* reader.isAdmitted({ ...key, candidateDigest: OTHER_DIGEST })).toBe(false);
+              expect(yield* reader.isAdmitted({ ...key, contextRef: OTHER_CONTEXT_REF })).toBe(false);
+              const elsewhere = purchaseCandidateAdmissionsFor(transaction, workload(scope, otherStorefrontId));
+              expect(yield* elsewhere.isAdmitted(key)).toBe(false);
+              // An expired row is no admission.
+              yield* transaction
+                .update(purchaseCandidateAdmissions)
+                .set({ admittedAt: new Date('2000-01-01T00:00:00Z'), expiresAt: new Date('2000-01-01T00:04:00Z') });
+              expect(yield* reader.isAdmitted(key)).toBe(false);
+            }),
+          );
+        }),
+    );
+
+    suite.effect(
+      'refuses the admission to the workload, a staff session or a module acting for the customer, and writes nothing',
+      () =>
+        Effect.gen(function* refused() {
+          const fixture = yield* makePersistenceFixture();
+          yield* fixture.prepareOwner((transaction, scope) =>
+            Effect.gen(function* probes() {
+              const own = customerSession(scope, customerA);
+              expect(yield* refusedAdmission(workload(scope), transaction)).toBe(true);
+              expect(
+                yield* refusedAdmission(
+                  { ...own, authenticationNamespaceId: STAFF_AUTHENTICATION_NAMESPACE_ID },
+                  transaction,
+                ),
+              ).toBe(true);
+              expect(yield* refusedAdmission(withActor(own, 'commerce-storefront-api'), transaction)).toBe(true);
+              expect(yield* refusedAdmission(withActor(own, 'pricing'), transaction)).toBe(true);
+              expect(yield* refusedAdmission({ ...own, authMethod: 'api_key' }, transaction)).toBe(true);
+              expect(yield* rowCount(transaction)).toBe(0);
+            }),
+          );
+        }),
+    );
+
+    suite.effect(
+      'confirms the exact choices of the admitted holder, and nothing for a holder that was not admitted',
+      () =>
+        Effect.gen(function* confirmation() {
+          const fixture = yield* makePersistenceFixture();
+          const chosen = choicesOf({ occurrence: occurrenceId, voucher: voucherA });
+          yield* fixture.prepareOwner((transaction, scope) =>
+            Effect.gen(function* notAdmitted() {
+              // No admission at all: refused, nothing stored.
+              const none = yield* confirmAs(workload(scope), transaction, { choices: chosen, holder: customerA });
+              expect(none).toMatchObject({ reason: 'ACTOR_MISMATCH', status: 'REJECTED' });
+              const reader = voucherChoiceConfirmationsFor(transaction, workload(scope));
+              const key = {
+                candidateDigest: DIGEST,
+                choicesHash: voucherChoicesHash(chosen),
+                holderPrincipalId: customerA,
+              };
+              expect(yield* reader.isConfirmed(key)).toBe(false);
+            }),
+          );
+          yield* fixture.prepareOwner((transaction, scope) =>
+            Effect.gen(function* admitted() {
+              yield* admitAs(customerSession(scope, customerA), transaction);
+              // Customer A admitted the candidate; the verified holder is customer B.
+              const other = yield* confirmAs(workload(scope), transaction, { choices: chosen, holder: customerB });
+              expect(other).toMatchObject({ reason: 'ACTOR_MISMATCH', status: 'REJECTED' });
+              const confirmed = yield* confirmAs(workload(scope), transaction, { choices: chosen, holder: customerA });
+              expect(confirmed).toMatchObject({ status: 'CONFIRMED' });
+              const reader = voucherChoiceConfirmationsFor(transaction, workload(scope));
+              const key = {
+                candidateDigest: DIGEST,
+                choicesHash: voucherChoicesHash(chosen),
+                holderPrincipalId: customerA,
+              };
+              expect(yield* reader.isConfirmed(key)).toBe(true);
+              expect(yield* reader.isConfirmed({ ...key, holderPrincipalId: customerB })).toBe(false);
+              expect(yield* reader.isConfirmed({ ...key, candidateDigest: OTHER_DIGEST })).toBe(false);
+              const more = choicesOf(
+                { occurrence: occurrenceId, voucher: voucherA },
+                { occurrence: 'line-B', voucher: voucherB },
+              );
+              expect(yield* reader.isConfirmed({ ...key, choicesHash: voucherChoicesHash(more) })).toBe(false);
+              expect(yield* reader.isConfirmed({ ...key, choicesHash: voucherChoicesHash({ product: [] }) })).toBe(
+                false,
+              );
+              const moved = choicesOf({ occurrence: 'line-B', voucher: voucherA });
+              expect(yield* reader.isConfirmed({ ...key, choicesHash: voucherChoicesHash(moved) })).toBe(false);
+              const elsewhere = voucherChoiceConfirmationsFor(transaction, workload(scope, otherStorefrontId));
+              expect(yield* elsewhere.isConfirmed(key)).toBe(false);
+            }),
+          );
+        }),
+    );
+
+    suite.effect(
+      'answers a signed-in choice only for a current confirmation of exactly that holder and those choices',
+      () => gateScenario,
+    );
+
+    suite.effect('never answers a choice, or a replay by handle, to a customer relayed over the display pair', () =>
+      Effect.gen(function* relayed() {
+        const fixture = yield* makePersistenceFixture();
+        const chosen = choicesOf({ occurrence: occurrenceId, voucher: voucherA });
+        yield* fixture.prepareOwner((transaction, scope) =>
+          Effect.gen(function* pair() {
+            yield* admitAs(customerSession(scope, customerA), transaction);
+            yield* confirmAs(workload(scope), transaction, { choices: chosen, holder: customerA });
+            // Even with a current confirmation: the customer relayed by Pricing is not the Storefront workload.
+            const customerViaPricing = withActor(customerSession(scope, customerA), 'pricing');
+            expect(
+              yield* refusedBeforeEvaluation(customerViaPricing, transaction, requestOf(scope, { choices: chosen })),
+            ).toBe(true);
+            const withHandle = {
+              ...requestOf(scope, { choices: { product: [] } }),
+              handle: { proofId: randomUUID(), tenantId: scope.tenantId },
+            };
+            const handled = yield* Schema.decodeUnknownEffect(VerifyPromotionProofRequestSchema)(withHandle);
+            expect(yield* refusedBeforeEvaluation(customerViaPricing, transaction, handled)).toBe(true);
+            // The same customer without a choice and without a handle is the display price and stays unchanged.
+            expect(
+              yield* refusedBeforeEvaluation(
+                customerViaPricing,
+                transaction,
+                requestOf(scope, { choices: { product: [] } }),
+              ),
+            ).toBe(false);
+          }),
+        );
+      }),
+    );
+
+    suite.effect('leaves a Guest choice and every choice-free request exactly as before', () =>
+      Effect.gen(function* unchanged() {
+        const fixture = yield* makePersistenceFixture();
+        yield* fixture.prepareOwner((transaction, scope) =>
+          Effect.gen(function* guest() {
+            const asWorkload = workload(scope);
+            const chosen = choicesOf({ occurrence: occurrenceId, voucher: voucherA });
+            expect(
+              yield* refusedBeforeEvaluation(
+                asWorkload,
+                transaction,
+                requestOf(scope, { choices: chosen, guest: true }),
+              ),
+            ).toBe(false);
+            expect(
+              yield* refusedBeforeEvaluation(asWorkload, transaction, requestOf(scope, { choices: { product: [] } })),
+            ).toBe(false);
+          }),
+        );
+      }),
+    );
+  },
+);

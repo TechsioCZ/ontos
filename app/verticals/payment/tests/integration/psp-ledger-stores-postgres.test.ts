@@ -160,7 +160,7 @@ const inWorker = <Value, Failure>(
         ),
       ),
     );
-  }).pipe(Effect.provide(storesLayer));
+  });
 
 /** One Core-scoped Action or Read transaction. */
 const inTransaction = <Value, Failure>(
@@ -427,275 +427,6 @@ const refundableGopayCollect = Effect.fn('PspLedgerFixture.refundable')(function
   return { fixture, paymentRef, refund };
 });
 
-it.live('#1158 Same logical refund but changed basis returns a conflict without a provider mutation', () =>
-  Effect.scoped(
-    Effect.gen(function* changedBasisConflicts() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const { fixture, refund } = yield* refundableGopayCollect(runtime, runtimeClient);
-      const original = yield* refund('A');
-      yield* expectTag(yield* prepareThroughLedger(runtime, fixture, original), 'PREPARED');
-
-      // The C16 material hash covers the refund basis: the same refund with another basis hashes differently.
-      const changedHash = yield* computePaymentMaterialHash(
-        refundMaterialRequest({ amount: REFUND_AMOUNT, basis: yield* refundBasisOf('B'), reason: 'Returned goods' }),
-      );
-      expect(changedHash).not.toBe(original.materialHash);
-
-      // Same operation id, other material: CONFLICT with the persisted row; nothing new is prepared or sent.
-      const conflict = yield* expectTag(
-        yield* prepareThroughLedger(runtime, fixture, { ...original, materialHash: changedHash }),
-        'CONFLICT',
-      );
-      expect([conflict.existing.materialHash, conflict.existing.state]).toEqual([original.materialHash, 'PREPARED']);
-      expect(yield* dispatchCount(runtimeClient, fixture.scope, original.operationId)).toBe(1);
-    }),
-  ),
-);
-
-it.live('#1158 Duplicate execution delivery reuses the existing dispatch', () =>
-  Effect.scoped(
-    Effect.gen(function* duplicateDelivery() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const fixture = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
-      const token = yield* randomUuid;
-      const first = yield* expectTag(yield* prepareThroughLedger(runtime, fixture, fixture.collect, token), 'PREPARED');
-      expect(Option.isSome(first.record.preparedAt)).toBe(true);
-      expect(Option.isSome(first.record.requestBody)).toBe(true);
-
-      // Another delivery of the same work and a concurrent executor reuse the one prepared request.
-      const repeated = yield* Effect.all(
-        [
-          prepareThroughLedger(runtime, fixture, fixture.collect, token),
-          prepareThroughLedger(runtime, fixture, fixture.collect, token),
-        ],
-        { concurrency: 2 },
-      );
-      for (const result of repeated) {
-        const existing = yield* expectTag<ProviderPrepareResult, 'EXISTING'>(result, 'EXISTING');
-        expect(existing.record).toEqual(first.record);
-      }
-      expect(yield* dispatchCount(runtimeClient, scope, fixture.collect.operationId)).toBe(1);
-
-      // A redelivery reads the persisted row first and continues from it.
-      const read = yield* inWorker(runtime, scope, ({ ledger, scope: worker }) =>
-        ledger.readByOperation({ operationId: fixture.collect.operationId, scope: worker }),
-      );
-      expect(read).toEqual(Option.some(first.record));
-
-      // A delivery without an originating Action invocation writes nothing.
-      const prepared = yield* preparedFor(fixture.collect, 'STRIPE');
-      const anonymous = yield* Effect.exit(
-        inWorker(
-          runtime,
-          scope,
-          ({ ledger, scope: worker, workerContext }) =>
-            ledger.prepare({
-              identity: fixture.collect,
-              prepared,
-              refundDispatchCount: Option.none(),
-              returnToken: Option.none(),
-              scope: worker,
-              workerContext,
-            }),
-          { originated: false },
-        ),
-      );
-      expect(Exit.isFailure(anonymous)).toBe(true);
-    }),
-  ),
-);
-
-it.live('#1157 Create response lost then notification correlates by order reference', () =>
-  Effect.scoped(
-    Effect.gen(function* lostResponseCorrelates() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const fixture = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
-      const other = yield* gatewayFixture(runtime, runtimeClient, scope, 'GOPAY');
-      yield* expectTag(yield* prepareThroughLedger(runtime, fixture, fixture.collect), 'PREPARED');
-      const { orderReference } = deriveProviderCorrelation(fixture.collect.operationId);
-      const [session, otherSession] = yield* Effect.all(
-        [
-          providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_lost_1' }),
-          providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_other_1' }),
-        ],
-        { concurrency: 1 },
-      );
-      const unknown = yield* inWorker(runtime, scope, ({ ledger, scope: worker, workerContext }) =>
-        ledger.recordOutcomeUnknown({
-          at: RESPONDED_AT,
-          operationId: fixture.collect.operationId,
-          scope: worker,
-          workerContext,
-        }),
-      );
-      expect(unknown.state).toBe('OUTCOME_UNKNOWN');
-      const correlate = (bindingId: GatewayProviderAccountBindingId, ref: ProviderObjectRef) =>
-        inWorker(runtime, scope, ({ ledger, scope: worker, workerContext }) =>
-          ledger.correlateUnknown({ bindingId, orderReference, providerRef: ref, scope: worker, workerContext }),
-        );
-
-      // The order reference inside another binding never correlates this binding's dispatch.
-      expect(Option.isNone(yield* correlate(other.bindingId, session))).toBe(true);
-      const correlated = yield* correlate(fixture.bindingId, session);
-      expect(correlated.pipe(Option.map((record) => [record.state, record.providerPaymentRef]))).toEqual(
-        Option.some(['ACKNOWLEDGED', Option.some(session)]),
-      );
-      const again = yield* correlate(fixture.bindingId, session);
-      expect(again.pipe(Option.map((record) => record.state))).toEqual(Option.some('ACKNOWLEDGED'));
-      const contradicting = yield* Effect.flip(correlate(fixture.bindingId, otherSession));
-      expect(Predicate.isTagged(contradicting, 'GatewayCorrelationConflict')).toBe(true);
-
-      // The provider object now leads to the dispatch, inside its own binding only.
-      const byRef = (bindingId: GatewayProviderAccountBindingId) =>
-        inWorker(runtime, scope, ({ ledger, scope: worker }) =>
-          ledger.readByProviderRef({ bindingId, providerRef: session, scope: worker }),
-        );
-      expect((yield* byRef(fixture.bindingId)).pipe(Option.map((record) => record.operationId))).toEqual(
-        Option.some(fixture.collect.operationId),
-      );
-      expect(Option.isNone(yield* byRef(other.bindingId))).toBe(true);
-    }),
-  ),
-);
-
-it.live('#1158 Refunds are serialized per provider payment', () =>
-  Effect.scoped(
-    Effect.gen(function* refundsSerialized() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const { fixture, paymentRef, refund } = yield* refundableGopayCollect(runtime, runtimeClient);
-      const [first, second] = yield* Effect.all([refund('A'), refund('B')], { concurrency: 1 });
-      const raced = yield* Effect.all(
-        [prepareThroughLedger(runtime, fixture, first), prepareThroughLedger(runtime, fixture, second)],
-        { concurrency: 2 },
-      );
-      const preparedIndex = raced.findIndex((result) => Predicate.isTagged(result, 'PREPARED'));
-      expect(preparedIndex).toBeGreaterThanOrEqual(0);
-      const [winner, loser] = preparedIndex === 0 ? [first, second] : [second, first];
-      const deferred = yield* expectTag(raced[1 - preparedIndex] ?? raced[0], 'DEFERRED');
-      expect(deferred.unresolvedRefundOperationIds).toEqual([winner.operationId]);
-      expect(yield* dispatchCount(runtimeClient, fixture.scope, loser.operationId)).toBe(0);
-
-      const serialization = inWorker(runtime, fixture.scope, ({ ledger, scope }) =>
-        ledger.refundSerialization({ bindingId: fixture.bindingId, providerPaymentRef: paymentRef, scope }),
-      );
-      const unresolved = serialization.pipe(Effect.map((read) => read.unresolved));
-      expect(yield* unresolved).toBe(true);
-
-      // Acknowledged is not resolved yet: refund completion needs definitive refund evidence.
-      yield* acknowledge(runtime, fixture, winner.operationId, {});
-      expect(yield* unresolved).toBe(true);
-      yield* expectTag(yield* prepareThroughLedger(runtime, fixture, loser), 'DEFERRED');
-
-      const confirmation = yield* Schema.decodeUnknownEffect(ProviderEvidenceSchema)({
-        discrepancy: Option.none(),
-        economicEffectKey: Option.some(`gopay-refund:${GOPAY_PAYMENT_ID}:${winner.operationId}`),
-        factFamily: 'REFUND_EXECUTION',
-        factKind: 'REFUND_CONFIRMED',
-        observedAmount: Option.some(REFUND_AMOUNT),
-        observedAt: RESPONDED_AT,
-        providerOccurredAt: Option.none(),
-        providerRefs: [paymentRef],
-        reason: Option.none(),
-        sourceOccurrenceId: `gopay:RECOVERY_LOOKUP:${GOPAY_PAYMENT_ID}:${winner.operationId}:REFUND_CONFIRMED:10000`,
-        sourceRevision: 0,
-      });
-      yield* inWorker(runtime, fixture.scope, ({ evidence, scope, workerContext }) =>
-        evidence.append({
-          bindingId: fixture.bindingId,
-          evidence: confirmation,
-          notificationId: Option.none(),
-          operationId: winner.operationId,
-          origin: 'RECOVERY_LOOKUP',
-          paymentId: fixture.paymentId,
-          scope,
-          workerContext,
-        }),
-      );
-      // #1158: a baseline read under the old count (no refund dispatch yet) is refused; under the current one it is not.
-      const { refundDispatchCount } = yield* serialization;
-      expect([yield* unresolved, refundDispatchCount]).toEqual([false, 1]);
-      yield* expectTag(yield* prepareThroughLedger(runtime, fixture, loser), 'REFUND_BASELINE_STALE');
-      expect(yield* dispatchCount(runtimeClient, fixture.scope, loser.operationId)).toBe(0);
-      yield* expectTag(
-        yield* prepareThroughLedger(runtime, fixture, loser, undefined, refundDispatchCount),
-        'PREPARED',
-      );
-    }),
-  ),
-);
-
-it.live('#1158 The replay guarantee is returned only for a Stripe dispatch inside its window', () =>
-  Effect.scoped(
-    Effect.gen(function* replayGuaranteeWindow() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const stripe = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
-      const gopay = yield* gatewayFixture(runtime, runtimeClient, scope, 'GOPAY');
-      const prepared = yield* expectTag(yield* prepareThroughLedger(runtime, stripe, stripe.collect), 'PREPARED');
-      yield* expectTag(yield* prepareThroughLedger(runtime, gopay, gopay.collect), 'PREPARED');
-      const startsAt = DateTime.toEpochMillis(Option.getOrThrow(prepared.record.replayStartsAt));
-
-      /** The guarantee as the recovery Action reads it at an exact instant of its clock. */
-      const guaranteeAt = (fixture: GatewayFixture, atMs: number, materialHash = fixture.collect.materialHash) =>
-        TestClock.setTime(atMs).pipe(
-          Effect.andThen(
-            inTransaction(runtime, scope, (transaction) =>
-              providerReplayEvidenceForTransaction(transaction).readGuarantee({
-                binding: gatewayBindingOf(fixture.family, fixture.accountRef),
-                materialHash,
-                operationId: fixture.collect.operationId,
-                operationKind: 'COLLECT',
-                paymentId: fixture.paymentId,
-                scope: { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId },
-              }),
-            ),
-          ),
-          Effect.provide(TestClock.layer()),
-        );
-
-      const inside = yield* guaranteeAt(stripe, startsAt + 1_799_999);
-      expect(
-        inside.pipe(
-          Option.map((guarantee) => [
-            guarantee.operationId,
-            guarantee.endpointRef,
-            guarantee.providerRequestHash,
-            guarantee.startsAtEpochMs,
-            guarantee.expiresAtEpochMs,
-          ]),
-        ),
-      ).toEqual(
-        Option.some([
-          stripe.collect.operationId,
-          'stripe:POST:/v1/checkout/sessions',
-          'a'.repeat(64),
-          startsAt,
-          startsAt + 1_800_000,
-        ]),
-      );
-      // Before or after its window, for other material, or for a family without replay there is none.
-      expect(Option.isNone(yield* guaranteeAt(stripe, startsAt - 1))).toBe(true);
-      expect(Option.isNone(yield* guaranteeAt(stripe, startsAt + 1_800_000))).toBe(true);
-      expect(Option.isNone(yield* guaranteeAt(stripe, startsAt + 1, 'f'.repeat(64)))).toBe(true);
-      expect(Option.isNone(yield* guaranteeAt(gopay, startsAt + 1))).toBe(true);
-
-      // Once the provider answered, the response is known and nothing is replayed.
-      yield* acknowledge(runtime, stripe, stripe.collect.operationId, {
-        payment: yield* providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_answered' }),
-        redirect: 'https://checkout.stripe.test/c/pay/cs_test_answered',
-      });
-      expect(Option.isNone(yield* guaranteeAt(stripe, startsAt + 1))).toBe(true);
-    }),
-  ),
-);
-
 /** A notification captured for the fixture's binding, as the capture Action stores it. */
 const captureNotification = (
   runtimeClient: PgClient.PgClient,
@@ -729,182 +460,469 @@ const captureNotification = (
     ),
   ).pipe(Effect.flatMap((rows) => Schema.decodeUnknownEffect(ProviderNotificationIdSchema)(rows[0]?.notification_id)));
 
-it.live('#1158 The evidence pending list and markSubmission are idempotent', () =>
-  Effect.scoped(
-    Effect.gen(function* evidenceIdempotent() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const scope = yield* makeTestScope;
-      const fixture = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
-      const other = yield* gatewayFixture(runtime, runtimeClient, scope, 'COMGATE');
-      yield* expectTag(yield* prepareThroughLedger(runtime, fixture, fixture.collect), 'PREPARED');
-      const intent = yield* providerRef({ _tag: 'STRIPE_PAYMENT_INTENT', id: 'pi_test_evidence' });
-      const notificationId = yield* captureNotification(runtimeClient, fixture, {
-        body: '{"id":"evt_test_1","data":{"object":{"id":"pi_test_evidence","object":"payment_intent"}}}',
-        deliveryIdentity: 'stripe:evt:evt_test_1',
-        providerRefs: '[{"_tag":"STRIPE_PAYMENT_INTENT","id":"pi_test_evidence"}]',
-      });
-      const foreignNotificationId = yield* captureNotification(runtimeClient, other, {
-        body: '{}',
-        deliveryIdentity: 'stripe:evt:evt_test_other',
-        providerRefs: '[]',
-      });
-      const observedAt = DateTime.makeUnsafe('2026-11-12T09:00:05.000Z');
-      const statement = yield* Schema.decodeUnknownEffect(ProviderEvidenceSchema)({
-        discrepancy: Option.none(),
-        economicEffectKey: Option.some('pi_test_evidence'),
-        factFamily: 'GATEWAY_OUTCOME',
-        factKind: 'COLLECTION_CONFIRMED',
-        observedAmount: Option.some({ amountMinor: 100_000, currency: 'CZK' }),
-        observedAt,
-        providerOccurredAt: Option.none(),
-        providerRefs: [intent],
-        reason: Option.none(),
-        sourceOccurrenceId: 'stripe:evt:evt_test_1',
-        sourceRevision: 0,
-      });
-      const append = (overrides: {
-        readonly evidence?: typeof statement;
-        readonly notification?: typeof notificationId;
-      }) =>
-        inWorker(runtime, scope, ({ evidence, scope: worker, workerContext }) =>
+const replayGuaranteeWindowScenario = Effect.gen(function* replayGuaranteeWindow() {
+  const { runtime: runtimeClient } = yield* testDatabaseClients;
+  const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+  const scope = yield* makeTestScope;
+  const stripe = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
+  const gopay = yield* gatewayFixture(runtime, runtimeClient, scope, 'GOPAY');
+  const prepared = yield* expectTag(yield* prepareThroughLedger(runtime, stripe, stripe.collect), 'PREPARED');
+  yield* expectTag(yield* prepareThroughLedger(runtime, gopay, gopay.collect), 'PREPARED');
+  const startsAt = DateTime.toEpochMillis(Option.getOrThrow(prepared.record.replayStartsAt));
+
+  /** The guarantee as the recovery Action reads it at an exact instant of its clock. */
+  const guaranteeAt = (fixture: GatewayFixture, atMs: number, materialHash = fixture.collect.materialHash) =>
+    Effect.scoped(
+      Layer.build(TestClock.layer()).pipe(
+        Effect.flatMap((clock) =>
+          Effect.provideContext(
+            TestClock.setTime(atMs).pipe(
+              Effect.andThen(
+                inTransaction(runtime, scope, (transaction) =>
+                  providerReplayEvidenceForTransaction(transaction).readGuarantee({
+                    binding: gatewayBindingOf(fixture.family, fixture.accountRef),
+                    materialHash,
+                    operationId: fixture.collect.operationId,
+                    operationKind: 'COLLECT',
+                    paymentId: fixture.paymentId,
+                    scope: { legalEntityId: scope.legalEntityId, tenantId: scope.tenantId },
+                  }),
+                ),
+              ),
+            ),
+            clock,
+          ),
+        ),
+      ),
+    );
+
+  const inside = yield* guaranteeAt(stripe, startsAt + 1_799_999);
+  expect(
+    inside.pipe(
+      Option.map((guarantee) => [
+        guarantee.operationId,
+        guarantee.endpointRef,
+        guarantee.providerRequestHash,
+        guarantee.startsAtEpochMs,
+        guarantee.expiresAtEpochMs,
+      ]),
+    ),
+  ).toEqual(
+    Option.some([
+      stripe.collect.operationId,
+      'stripe:POST:/v1/checkout/sessions',
+      'a'.repeat(64),
+      startsAt,
+      startsAt + 1_800_000,
+    ]),
+  );
+  // Before or after its window, for other material, or for a family without replay there is none.
+  expect(Option.isNone(yield* guaranteeAt(stripe, startsAt - 1))).toBe(true);
+  expect(Option.isNone(yield* guaranteeAt(stripe, startsAt + 1_800_000))).toBe(true);
+  expect(Option.isNone(yield* guaranteeAt(stripe, startsAt + 1, 'f'.repeat(64)))).toBe(true);
+  expect(Option.isNone(yield* guaranteeAt(gopay, startsAt + 1))).toBe(true);
+
+  // Once the provider answered, the response is known and nothing is replayed.
+  yield* acknowledge(runtime, stripe, stripe.collect.operationId, {
+    payment: yield* providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_answered' }),
+    redirect: 'https://checkout.stripe.test/c/pay/cs_test_answered',
+  });
+  expect(Option.isNone(yield* guaranteeAt(stripe, startsAt + 1))).toBe(true);
+});
+
+const gatewayReadsScenario = Effect.gen(function* gatewayReads() {
+  const { runtime: runtimeClient } = yield* testDatabaseClients;
+  const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+  const [scope, otherScope] = yield* Effect.all([makeTestScope, makeTestScope], { concurrency: 1 });
+  const answered = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
+  const lost = yield* gatewayFixture(runtime, runtimeClient, scope, 'GOPAY');
+  const foreign = yield* gatewayFixture(runtime, runtimeClient, otherScope, 'STRIPE');
+  const [answeredToken, lostToken, foreignToken] = yield* Effect.all([randomUuid, randomUuid, randomUuid], {
+    concurrency: 1,
+  });
+  yield* prepareThroughLedger(runtime, answered, answered.collect, answeredToken);
+  yield* prepareThroughLedger(runtime, lost, lost.collect, lostToken);
+  yield* prepareThroughLedger(runtime, foreign, foreign.collect, foreignToken);
+  const reads = <Value, E>(read: (persistence: PspDispatchReadPersistence) => Effect.Effect<Value, E>) =>
+    inTransaction(runtime, scope, (transaction) => read(pspDispatchReadPersistenceForTransaction(transaction)));
+  const customerAction = (fixture: GatewayFixture) =>
+    reads((persistence) =>
+      persistence.selectCustomerAction({
+        operationId: fixture.collect.operationId,
+        paymentId: fixture.paymentId,
+      }),
+    );
+
+  expect(yield* customerAction(answered)).toEqual(Option.some({ status: 'AWAITING_PROVIDER' }));
+  yield* acknowledge(runtime, answered, answered.collect.operationId, {
+    payment: yield* providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_read' }),
+    redirect: 'https://checkout.stripe.test/c/pay/cs_test_read',
+  });
+  expect(Option.getOrThrow(yield* customerAction(answered))).toMatchObject({
+    redirectUrl: 'https://checkout.stripe.test/c/pay/cs_test_read',
+    status: 'REDIRECT_AVAILABLE',
+  });
+  expect(yield* customerAction(foreign)).toEqual(Option.none());
+
+  yield* inWorker(runtime, scope, ({ ledger, scope: worker, workerContext }) =>
+    ledger.recordOutcomeUnknown({
+      at: RESPONDED_AT,
+      operationId: lost.collect.operationId,
+      scope: worker,
+      workerContext,
+    }),
+  );
+  const status = (seed: string) =>
+    returnTokenFor(seed).pipe(
+      Effect.flatMap((returnToken) => reads((persistence) => persistence.selectReturnStatus(returnToken))),
+    );
+  expect(yield* status(answeredToken)).toEqual(Option.some({ dispatchState: 'ACKNOWLEDGED', outcome: 'PENDING' }));
+  expect(yield* status(lostToken)).toEqual(Option.some({ dispatchState: 'OUTCOME_UNKNOWN', outcome: 'PENDING' }));
+  expect(yield* status(foreignToken)).toEqual(Option.none());
+
+  const debt = yield* reads((persistence) =>
+    persistence.selectReconciliationDebt({ afterOperationId: Option.none(), limit: 50 }),
+  );
+  expect(
+    debt.rows.map((row) => [row.operationId, row.ledgerState, row.recommendedTrigger, row.pendingEvidenceCount]),
+  ).toEqual([[lost.collect.operationId, 'OUTCOME_UNKNOWN', 'EXECUTION_OUTCOME_UNKNOWN', 0]]);
+  expect(Option.isNone(debt.nextAfterOperationId)).toBe(true);
+});
+
+it.layer(storesLayer, { excludeTestServices: true })((suite) => {
+  suite.effect('#1158 Same logical refund but changed basis returns a conflict without a provider mutation', () =>
+    Effect.scoped(
+      Effect.gen(function* changedBasisConflicts() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const { fixture, refund } = yield* refundableGopayCollect(runtime, runtimeClient);
+        const original = yield* refund('A');
+        yield* expectTag(yield* prepareThroughLedger(runtime, fixture, original), 'PREPARED');
+
+        // The C16 material hash covers the refund basis: the same refund with another basis hashes differently.
+        const changedHash = yield* computePaymentMaterialHash(
+          refundMaterialRequest({ amount: REFUND_AMOUNT, basis: yield* refundBasisOf('B'), reason: 'Returned goods' }),
+        );
+        expect(changedHash).not.toBe(original.materialHash);
+
+        // Same operation id, other material: CONFLICT with the persisted row; nothing new is prepared or sent.
+        const conflict = yield* expectTag(
+          yield* prepareThroughLedger(runtime, fixture, { ...original, materialHash: changedHash }),
+          'CONFLICT',
+        );
+        expect([conflict.existing.materialHash, conflict.existing.state]).toEqual([original.materialHash, 'PREPARED']);
+        expect(yield* dispatchCount(runtimeClient, fixture.scope, original.operationId)).toBe(1);
+      }),
+    ),
+  );
+
+  suite.effect('#1158 Duplicate execution delivery reuses the existing dispatch', () =>
+    Effect.scoped(
+      Effect.gen(function* duplicateDelivery() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const fixture = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
+        const token = yield* randomUuid;
+        const first = yield* expectTag(
+          yield* prepareThroughLedger(runtime, fixture, fixture.collect, token),
+          'PREPARED',
+        );
+        expect(Option.isSome(first.record.preparedAt)).toBe(true);
+        expect(Option.isSome(first.record.requestBody)).toBe(true);
+
+        // Another delivery of the same work and a concurrent executor reuse the one prepared request.
+        const repeated = yield* Effect.all(
+          [
+            prepareThroughLedger(runtime, fixture, fixture.collect, token),
+            prepareThroughLedger(runtime, fixture, fixture.collect, token),
+          ],
+          { concurrency: 2 },
+        );
+        for (const result of repeated) {
+          const existing = yield* expectTag<ProviderPrepareResult, 'EXISTING'>(result, 'EXISTING');
+          expect(existing.record).toEqual(first.record);
+        }
+        expect(yield* dispatchCount(runtimeClient, scope, fixture.collect.operationId)).toBe(1);
+
+        // A redelivery reads the persisted row first and continues from it.
+        const read = yield* inWorker(runtime, scope, ({ ledger, scope: worker }) =>
+          ledger.readByOperation({ operationId: fixture.collect.operationId, scope: worker }),
+        );
+        expect(read).toEqual(Option.some(first.record));
+
+        // A delivery without an originating Action invocation writes nothing.
+        const prepared = yield* preparedFor(fixture.collect, 'STRIPE');
+        const anonymous = yield* Effect.exit(
+          inWorker(
+            runtime,
+            scope,
+            ({ ledger, scope: worker, workerContext }) =>
+              ledger.prepare({
+                identity: fixture.collect,
+                prepared,
+                refundDispatchCount: Option.none(),
+                returnToken: Option.none(),
+                scope: worker,
+                workerContext,
+              }),
+            { originated: false },
+          ),
+        );
+        expect(Exit.isFailure(anonymous)).toBe(true);
+      }),
+    ),
+  );
+
+  suite.effect('#1157 Create response lost then notification correlates by order reference', () =>
+    Effect.scoped(
+      Effect.gen(function* lostResponseCorrelates() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const fixture = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
+        const other = yield* gatewayFixture(runtime, runtimeClient, scope, 'GOPAY');
+        yield* expectTag(yield* prepareThroughLedger(runtime, fixture, fixture.collect), 'PREPARED');
+        const { orderReference } = deriveProviderCorrelation(fixture.collect.operationId);
+        const [session, otherSession] = yield* Effect.all(
+          [
+            providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_lost_1' }),
+            providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_other_1' }),
+          ],
+          { concurrency: 1 },
+        );
+        const unknown = yield* inWorker(runtime, scope, ({ ledger, scope: worker, workerContext }) =>
+          ledger.recordOutcomeUnknown({
+            at: RESPONDED_AT,
+            operationId: fixture.collect.operationId,
+            scope: worker,
+            workerContext,
+          }),
+        );
+        expect(unknown.state).toBe('OUTCOME_UNKNOWN');
+        const correlate = (bindingId: GatewayProviderAccountBindingId, ref: ProviderObjectRef) =>
+          inWorker(runtime, scope, ({ ledger, scope: worker, workerContext }) =>
+            ledger.correlateUnknown({ bindingId, orderReference, providerRef: ref, scope: worker, workerContext }),
+          );
+
+        // The order reference inside another binding never correlates this binding's dispatch.
+        expect(Option.isNone(yield* correlate(other.bindingId, session))).toBe(true);
+        const correlated = yield* correlate(fixture.bindingId, session);
+        expect(correlated.pipe(Option.map((record) => [record.state, record.providerPaymentRef]))).toEqual(
+          Option.some(['ACKNOWLEDGED', Option.some(session)]),
+        );
+        const again = yield* correlate(fixture.bindingId, session);
+        expect(again.pipe(Option.map((record) => record.state))).toEqual(Option.some('ACKNOWLEDGED'));
+        const contradicting = yield* Effect.flip(correlate(fixture.bindingId, otherSession));
+        expect(Predicate.isTagged(contradicting, 'GatewayCorrelationConflict')).toBe(true);
+
+        // The provider object now leads to the dispatch, inside its own binding only.
+        const byRef = (bindingId: GatewayProviderAccountBindingId) =>
+          inWorker(runtime, scope, ({ ledger, scope: worker }) =>
+            ledger.readByProviderRef({ bindingId, providerRef: session, scope: worker }),
+          );
+        expect((yield* byRef(fixture.bindingId)).pipe(Option.map((record) => record.operationId))).toEqual(
+          Option.some(fixture.collect.operationId),
+        );
+        expect(Option.isNone(yield* byRef(other.bindingId))).toBe(true);
+      }),
+    ),
+  );
+
+  suite.effect('#1158 Refunds are serialized per provider payment', () =>
+    Effect.scoped(
+      Effect.gen(function* refundsSerialized() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const { fixture, paymentRef, refund } = yield* refundableGopayCollect(runtime, runtimeClient);
+        const [first, second] = yield* Effect.all([refund('A'), refund('B')], { concurrency: 1 });
+        const raced = yield* Effect.all(
+          [prepareThroughLedger(runtime, fixture, first), prepareThroughLedger(runtime, fixture, second)],
+          { concurrency: 2 },
+        );
+        const preparedIndex = raced.findIndex((result) => Predicate.isTagged(result, 'PREPARED'));
+        expect(preparedIndex).toBeGreaterThanOrEqual(0);
+        const [winner, loser] = preparedIndex === 0 ? [first, second] : [second, first];
+        const deferred = yield* expectTag(raced[1 - preparedIndex] ?? raced[0], 'DEFERRED');
+        expect(deferred.unresolvedRefundOperationIds).toEqual([winner.operationId]);
+        expect(yield* dispatchCount(runtimeClient, fixture.scope, loser.operationId)).toBe(0);
+
+        const serialization = inWorker(runtime, fixture.scope, ({ ledger, scope }) =>
+          ledger.refundSerialization({ bindingId: fixture.bindingId, providerPaymentRef: paymentRef, scope }),
+        );
+        const unresolved = serialization.pipe(Effect.map((read) => read.unresolved));
+        expect(yield* unresolved).toBe(true);
+
+        // Acknowledged is not resolved yet: refund completion needs definitive refund evidence.
+        yield* acknowledge(runtime, fixture, winner.operationId, {});
+        expect(yield* unresolved).toBe(true);
+        yield* expectTag(yield* prepareThroughLedger(runtime, fixture, loser), 'DEFERRED');
+
+        const confirmation = yield* Schema.decodeUnknownEffect(ProviderEvidenceSchema)({
+          discrepancy: Option.none(),
+          economicEffectKey: Option.some(`gopay-refund:${GOPAY_PAYMENT_ID}:${winner.operationId}`),
+          factFamily: 'REFUND_EXECUTION',
+          factKind: 'REFUND_CONFIRMED',
+          observedAmount: Option.some(REFUND_AMOUNT),
+          observedAt: RESPONDED_AT,
+          providerOccurredAt: Option.none(),
+          providerRefs: [paymentRef],
+          reason: Option.none(),
+          sourceOccurrenceId: `gopay:RECOVERY_LOOKUP:${GOPAY_PAYMENT_ID}:${winner.operationId}:REFUND_CONFIRMED:10000`,
+          sourceRevision: 0,
+        });
+        yield* inWorker(runtime, fixture.scope, ({ evidence, scope, workerContext }) =>
           evidence.append({
             bindingId: fixture.bindingId,
-            evidence: overrides.evidence ?? statement,
-            notificationId: Option.some(overrides.notification ?? notificationId),
-            operationId: fixture.collect.operationId,
-            origin: 'NOTIFICATION_SIGNED',
+            evidence: confirmation,
+            notificationId: Option.none(),
+            operationId: winner.operationId,
+            origin: 'RECOVERY_LOOKUP',
             paymentId: fixture.paymentId,
-            scope: worker,
+            scope,
             workerContext,
           }),
         );
-
-      const stored = yield* append({});
-      expect(stored.submissionState).toBe('PENDING_SUBMISSION');
-      expect(stored.notificationId).toEqual(Option.some(notificationId));
-      // The receipt is the captured notification's, the verification instant the observation's.
-      expect(DateTime.formatIso(stored.receivedAt)).toBe('2026-11-12T09:00:00.000Z');
-      expect(stored.verifiedAt).toEqual(observedAt);
-      expect(stored.evidence).toEqual(statement);
-      expect((yield* append({})).evidenceId).toBe(stored.evidenceId);
-
-      // The same occurrence with another statement, or evidence tied to another binding's notification, is refused.
-      const changed = yield* Effect.flip(append({ evidence: { ...statement, factKind: 'COLLECTION_NOT_EFFECTED' } }));
-      expect(Predicate.isTagged(changed, 'GatewayEvidenceConflict')).toBe(true);
-      const misattributed = yield* Effect.flip(
-        append({ evidence: { ...statement, sourceRevision: 1 }, notification: foreignNotificationId }),
-      );
-      expect(Predicate.isTagged(misattributed, 'GatewayEvidenceConflict')).toBe(true);
-
-      const pending = inWorker(runtime, scope, ({ evidence, scope: worker }) =>
-        evidence.listPending({ operationId: fixture.collect.operationId, scope: worker }),
-      ).pipe(Effect.map((rows) => rows.map((row) => row.evidenceId)));
-      expect(yield* pending).toEqual([stored.evidenceId]);
-      expect(yield* pending).toEqual([stored.evidenceId]);
-
-      const mark = (outcome: 'ACCEPTED' | 'HELD') =>
-        inWorker(runtime, scope, ({ evidence, scope: worker, workerContext }) =>
-          evidence.markSubmission({
-            evidenceId: stored.evidenceId,
-            observationId: Option.none(),
-            outcome,
-            scope: worker,
-            workerContext,
-          }),
+        // #1158: a baseline read under the old count (no refund dispatch yet) is refused; under the current one it is not.
+        const { refundDispatchCount } = yield* serialization;
+        expect([yield* unresolved, refundDispatchCount]).toEqual([false, 1]);
+        yield* expectTag(yield* prepareThroughLedger(runtime, fixture, loser), 'REFUND_BASELINE_STALE');
+        expect(yield* dispatchCount(runtimeClient, fixture.scope, loser.operationId)).toBe(0);
+        yield* expectTag(
+          yield* prepareThroughLedger(runtime, fixture, loser, undefined, refundDispatchCount),
+          'PREPARED',
         );
-      expect((yield* mark('HELD')).submissionState).toBe('HELD');
-      expect((yield* mark('HELD')).submissionState).toBe('HELD');
-      const contradicting = yield* Effect.flip(mark('ACCEPTED'));
-      expect(Predicate.isTagged(contradicting, 'GatewayLedgerUnavailable')).toBe(true);
-      expect(yield* pending).toEqual([]);
+      }),
+    ),
+  );
 
-      // The notification maps back to its verified trigger; only its own binding's operation correlates.
-      const read = yield* inWorker(runtime, scope, ({ notifications, scope: worker }) =>
-        notifications.read({ notificationId, scope: worker }),
-      );
-      expect(read.pipe(Option.map((row) => [row.state, row.trigger.actionable, row.trigger.providerRefs]))).toEqual(
-        Option.some(['CAPTURED', true, [intent]]),
-      );
-      expect(read.pipe(Option.flatMap((row) => row.trigger.signedObject))).toEqual(
-        Option.some({ id: 'pi_test_evidence', object: 'payment_intent' }),
-      );
-      const transition = (operationId: string) =>
-        inWorker(runtime, scope, ({ notifications, scope: worker, workerContext }) =>
-          notifications.transition({
-            correlatedOperationId: Option.some(operationId),
-            notificationId,
-            scope: worker,
-            to: 'SUBMITTED',
-            workerContext,
-          }),
+  suite.effect(
+    '#1158 The replay guarantee is returned only for a Stripe dispatch inside its window',
+    () => replayGuaranteeWindowScenario,
+  );
+
+  suite.effect('#1158 The evidence pending list and markSubmission are idempotent', () =>
+    Effect.scoped(
+      Effect.gen(function* evidenceIdempotent() {
+        const { runtime: runtimeClient } = yield* testDatabaseClients;
+        const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
+        const scope = yield* makeTestScope;
+        const fixture = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
+        const other = yield* gatewayFixture(runtime, runtimeClient, scope, 'COMGATE');
+        yield* expectTag(yield* prepareThroughLedger(runtime, fixture, fixture.collect), 'PREPARED');
+        const intent = yield* providerRef({ _tag: 'STRIPE_PAYMENT_INTENT', id: 'pi_test_evidence' });
+        const notificationId = yield* captureNotification(runtimeClient, fixture, {
+          body: '{"id":"evt_test_1","data":{"object":{"id":"pi_test_evidence","object":"payment_intent"}}}',
+          deliveryIdentity: 'stripe:evt:evt_test_1',
+          providerRefs: '[{"_tag":"STRIPE_PAYMENT_INTENT","id":"pi_test_evidence"}]',
+        });
+        const foreignNotificationId = yield* captureNotification(runtimeClient, other, {
+          body: '{}',
+          deliveryIdentity: 'stripe:evt:evt_test_other',
+          providerRefs: '[]',
+        });
+        const observedAt = DateTime.makeUnsafe('2026-11-12T09:00:05.000Z');
+        const statement = yield* Schema.decodeUnknownEffect(ProviderEvidenceSchema)({
+          discrepancy: Option.none(),
+          economicEffectKey: Option.some('pi_test_evidence'),
+          factFamily: 'GATEWAY_OUTCOME',
+          factKind: 'COLLECTION_CONFIRMED',
+          observedAmount: Option.some({ amountMinor: 100_000, currency: 'CZK' }),
+          observedAt,
+          providerOccurredAt: Option.none(),
+          providerRefs: [intent],
+          reason: Option.none(),
+          sourceOccurrenceId: 'stripe:evt:evt_test_1',
+          sourceRevision: 0,
+        });
+        const append = (overrides: {
+          readonly evidence?: typeof statement;
+          readonly notification?: typeof notificationId;
+        }) =>
+          inWorker(runtime, scope, ({ evidence, scope: worker, workerContext }) =>
+            evidence.append({
+              bindingId: fixture.bindingId,
+              evidence: overrides.evidence ?? statement,
+              notificationId: Option.some(overrides.notification ?? notificationId),
+              operationId: fixture.collect.operationId,
+              origin: 'NOTIFICATION_SIGNED',
+              paymentId: fixture.paymentId,
+              scope: worker,
+              workerContext,
+            }),
+          );
+
+        const stored = yield* append({});
+        expect(stored.submissionState).toBe('PENDING_SUBMISSION');
+        expect(stored.notificationId).toEqual(Option.some(notificationId));
+        // The receipt is the captured notification's, the verification instant the observation's.
+        expect(DateTime.formatIso(stored.receivedAt)).toBe('2026-11-12T09:00:00.000Z');
+        expect(stored.verifiedAt).toEqual(observedAt);
+        expect(stored.evidence).toEqual(statement);
+        expect((yield* append({})).evidenceId).toBe(stored.evidenceId);
+
+        // The same occurrence with another statement, or evidence tied to another binding's notification, is refused.
+        const changed = yield* Effect.flip(append({ evidence: { ...statement, factKind: 'COLLECTION_NOT_EFFECTED' } }));
+        expect(Predicate.isTagged(changed, 'GatewayEvidenceConflict')).toBe(true);
+        const misattributed = yield* Effect.flip(
+          append({ evidence: { ...statement, sourceRevision: 1 }, notification: foreignNotificationId }),
         );
-      const foreignOperation = yield* Effect.flip(transition(other.collect.operationId));
-      expect(foreignOperation.reason).toBe('notification_transition_refused:binding_mismatch');
-      expect((yield* transition(fixture.collect.operationId)).state).toBe('SUBMITTED');
-      expect((yield* transition(fixture.collect.operationId)).correlatedOperationId).toEqual(
-        Option.some(fixture.collect.operationId),
-      );
-    }),
-  ),
-);
+        expect(Predicate.isTagged(misattributed, 'GatewayEvidenceConflict')).toBe(true);
 
-it.live('#1158 Gateway Reads see redirect, return status and reconciliation debt of their own scope only', () =>
-  Effect.scoped(
-    Effect.gen(function* gatewayReads() {
-      const { runtime: runtimeClient } = yield* testDatabaseClients;
-      const runtime = yield* makeTestDatabaseFromClient(runtimeClient, paymentTestRelations);
-      const [scope, otherScope] = yield* Effect.all([makeTestScope, makeTestScope], { concurrency: 1 });
-      const answered = yield* gatewayFixture(runtime, runtimeClient, scope, 'STRIPE');
-      const lost = yield* gatewayFixture(runtime, runtimeClient, scope, 'GOPAY');
-      const foreign = yield* gatewayFixture(runtime, runtimeClient, otherScope, 'STRIPE');
-      const [answeredToken, lostToken, foreignToken] = yield* Effect.all([randomUuid, randomUuid, randomUuid], {
-        concurrency: 1,
-      });
-      yield* prepareThroughLedger(runtime, answered, answered.collect, answeredToken);
-      yield* prepareThroughLedger(runtime, lost, lost.collect, lostToken);
-      yield* prepareThroughLedger(runtime, foreign, foreign.collect, foreignToken);
-      const reads = <Value>(read: (persistence: PspDispatchReadPersistence) => Effect.Effect<Value, unknown>) =>
-        inTransaction(runtime, scope, (transaction) => read(pspDispatchReadPersistenceForTransaction(transaction)));
-      const customerAction = (fixture: GatewayFixture) =>
-        reads((persistence) =>
-          persistence.selectCustomerAction({ operationId: fixture.collect.operationId, paymentId: fixture.paymentId }),
+        const pending = inWorker(runtime, scope, ({ evidence, scope: worker }) =>
+          evidence.listPending({ operationId: fixture.collect.operationId, scope: worker }),
+        ).pipe(Effect.map((rows) => rows.map((row) => row.evidenceId)));
+        expect(yield* pending).toEqual([stored.evidenceId]);
+        expect(yield* pending).toEqual([stored.evidenceId]);
+
+        const mark = (outcome: 'ACCEPTED' | 'HELD') =>
+          inWorker(runtime, scope, ({ evidence, scope: worker, workerContext }) =>
+            evidence.markSubmission({
+              evidenceId: stored.evidenceId,
+              observationId: Option.none(),
+              outcome,
+              scope: worker,
+              workerContext,
+            }),
+          );
+        expect((yield* mark('HELD')).submissionState).toBe('HELD');
+        expect((yield* mark('HELD')).submissionState).toBe('HELD');
+        const contradicting = yield* Effect.flip(mark('ACCEPTED'));
+        expect(Predicate.isTagged(contradicting, 'GatewayLedgerUnavailable')).toBe(true);
+        expect(yield* pending).toEqual([]);
+
+        // The notification maps back to its verified trigger; only its own binding's operation correlates.
+        const read = yield* inWorker(runtime, scope, ({ notifications, scope: worker }) =>
+          notifications.read({ notificationId, scope: worker }),
         );
-
-      expect(yield* customerAction(answered)).toEqual(Option.some({ status: 'AWAITING_PROVIDER' }));
-      yield* acknowledge(runtime, answered, answered.collect.operationId, {
-        payment: yield* providerRef({ _tag: 'STRIPE_CHECKOUT_SESSION', id: 'cs_test_read' }),
-        redirect: 'https://checkout.stripe.test/c/pay/cs_test_read',
-      });
-      expect(Option.getOrThrow(yield* customerAction(answered))).toMatchObject({
-        redirectUrl: 'https://checkout.stripe.test/c/pay/cs_test_read',
-        status: 'REDIRECT_AVAILABLE',
-      });
-      expect(yield* customerAction(foreign)).toEqual(Option.none());
-
-      yield* inWorker(runtime, scope, ({ ledger, scope: worker, workerContext }) =>
-        ledger.recordOutcomeUnknown({
-          at: RESPONDED_AT,
-          operationId: lost.collect.operationId,
-          scope: worker,
-          workerContext,
-        }),
-      );
-      const status = (seed: string) =>
-        returnTokenFor(seed).pipe(
-          Effect.flatMap((returnToken) => reads((persistence) => persistence.selectReturnStatus(returnToken))),
+        expect(read.pipe(Option.map((row) => [row.state, row.trigger.actionable, row.trigger.providerRefs]))).toEqual(
+          Option.some(['CAPTURED', true, [intent]]),
         );
-      expect(yield* status(answeredToken)).toEqual(Option.some({ dispatchState: 'ACKNOWLEDGED', outcome: 'PENDING' }));
-      expect(yield* status(lostToken)).toEqual(Option.some({ dispatchState: 'OUTCOME_UNKNOWN', outcome: 'PENDING' }));
-      expect(yield* status(foreignToken)).toEqual(Option.none());
+        expect(read.pipe(Option.flatMap((row) => row.trigger.signedObject))).toEqual(
+          Option.some({ id: 'pi_test_evidence', object: 'payment_intent' }),
+        );
+        const transition = (operationId: string) =>
+          inWorker(runtime, scope, ({ notifications, scope: worker, workerContext }) =>
+            notifications.transition({
+              correlatedOperationId: Option.some(operationId),
+              notificationId,
+              scope: worker,
+              to: 'SUBMITTED',
+              workerContext,
+            }),
+          );
+        const foreignOperation = yield* Effect.flip(transition(other.collect.operationId));
+        expect(foreignOperation.reason).toBe('notification_transition_refused:binding_mismatch');
+        expect((yield* transition(fixture.collect.operationId)).state).toBe('SUBMITTED');
+        expect((yield* transition(fixture.collect.operationId)).correlatedOperationId).toEqual(
+          Option.some(fixture.collect.operationId),
+        );
+      }),
+    ),
+  );
 
-      const debt = yield* reads((persistence) =>
-        persistence.selectReconciliationDebt({ afterOperationId: Option.none(), limit: 50 }),
-      );
-      expect(
-        debt.rows.map((row) => [row.operationId, row.ledgerState, row.recommendedTrigger, row.pendingEvidenceCount]),
-      ).toEqual([[lost.collect.operationId, 'OUTCOME_UNKNOWN', 'EXECUTION_OUTCOME_UNKNOWN', 0]]);
-      expect(Option.isNone(debt.nextAfterOperationId)).toBe(true);
-    }),
-  ),
-);
+  suite.effect(
+    '#1158 Gateway Reads see redirect, return status and reconciliation debt of their own scope only',
+    () => gatewayReadsScenario,
+  );
+});

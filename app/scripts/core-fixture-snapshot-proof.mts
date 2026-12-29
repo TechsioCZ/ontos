@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 
 import { Config, Effect, FileSystem, Option, Redacted, Schema } from 'effect';
+import type { PlatformError } from 'effect/PlatformError';
 
 const Receipt = Schema.Struct({
   attempt: Schema.String,
@@ -74,7 +75,7 @@ const fingerprint = Effect.fn('CoreFixtureSnapshotProof.fingerprint')(function* 
     hash.update(decoder.encode(`${name}\0${bytes.byteLength}\0`));
     hash.update(bytes);
   });
-  const inventory = (base: string, relative: string): Effect.Effect<void, unknown, FileSystem.FileSystem> =>
+  const inventory = (base: string, relative: string): Effect.Effect<void, PlatformError | string> =>
     Effect.gen(function* walkSnapshotInputs() {
       const file = path.join(base, relative);
       const info = yield* fs.lstat(file);

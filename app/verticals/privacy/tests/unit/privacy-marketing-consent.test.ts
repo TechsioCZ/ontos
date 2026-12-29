@@ -49,7 +49,7 @@ describe('Marketing Consent', () => {
       expect(email.channel).toBe('EMAIL');
       expect(sms.channel).toBe('SMS');
       expect(email.consentScope.materialDimensions).not.toEqual(sms.consentScope.materialDimensions);
-      expect(Schema.decodeUnknownSync(MarketingConsentScopeSchema)(email).channel).toBe('EMAIL');
+      expect((yield* Schema.decodeUnknownEffect(MarketingConsentScopeSchema)(email)).channel).toBe('EMAIL');
     }),
   );
 

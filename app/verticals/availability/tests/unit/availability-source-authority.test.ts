@@ -167,13 +167,13 @@ describe('Inventory source authority', () => {
               ...position,
               position: {
                 ...position.position,
-                onHand: Schema.decodeUnknownSync(
+                onHand: yield* Schema.decodeUnknownEffect(
                   AvailabilityInventoryPositionEvidenceSchema.fields.position.fields.onHand,
                 )(ownerOnHand),
               },
               sourceEvidence: {
                 _tag: 'OWNER_MANAGED',
-                onHand: Schema.decodeUnknownSync(
+                onHand: yield* Schema.decodeUnknownEffect(
                   AvailabilityInventoryPositionEvidenceSchema.fields.position.fields.onHand,
                 )(ownerOnHand),
                 ownerConfiguration: configuration,
@@ -204,11 +204,11 @@ describe('Inventory source authority', () => {
   );
   it.effect('external backend evidence stays behind Inventory and retains missing evidence', () =>
     Effect.gen(function* verifyExternal() {
-      const external = Schema.decodeUnknownSync(InventoryBackendConfigurationSchema)({
+      const external = yield* Schema.decodeUnknownEffect(InventoryBackendConfigurationSchema)({
         ...configuration,
         selection: { ...configuration.selection, backend: 'external_business_system', backendId: 'erp' },
       });
-      const missing = Schema.decodeUnknownSync(AvailabilityStockInputSchema)({
+      const missing = yield* Schema.decodeUnknownEffect(AvailabilityStockInputSchema)({
         ...stockInput,
         positions: [
           {
@@ -228,7 +228,7 @@ describe('Inventory source authority', () => {
       expect(result).toEqual(missing);
       const unselected = yield* validate(missing).pipe(Effect.flip);
       expect(unselected.reason).toBe('SELECTED_AUTHORITY_MISMATCH');
-      const syntheticWms = Schema.decodeUnknownSync(AvailabilityStockInputSchema)({
+      const syntheticWms = yield* Schema.decodeUnknownEffect(AvailabilityStockInputSchema)({
         ...missing,
         positions: [
           {
@@ -252,7 +252,7 @@ describe('Inventory source authority', () => {
 
   it.effect('rejects conflicting copies of owner ON_HAND without choosing the last response', () =>
     Effect.gen(function* verifyConflictingFacts() {
-      const conflicting = Schema.decodeUnknownSync(AvailabilityStockInputSchema)({
+      const conflicting = yield* Schema.decodeUnknownEffect(AvailabilityStockInputSchema)({
         ...stockInput,
         positions: [
           {

@@ -38,7 +38,7 @@ it.effect(
         tenantId,
       };
       const request = { attempt: 1, measureId: fixture.handoff.measureId, taskId: fixture.handoff.taskId };
-      const outcome = Schema.decodeUnknownSync(OwnerExecutionOutcomeSchema)({
+      const outcome = yield* Schema.decodeUnknownEffect(OwnerExecutionOutcomeSchema)({
         attempt: 1,
         evidenceRefs: ['internal:actual-symmy-receipt'],
         idempotencyKey: fixture.handoff.idempotencyKey,
@@ -85,7 +85,11 @@ it.effect(
         webCryptoDigestFixture(() => Promise.reject(new Error('private digest failure'))),
         webCryptoDigestFixture(() => Promise.withResolvers<ArrayBuffer>().promise),
       ]) {
-        const fiber = yield* read().pipe(Effect.provide(WebCrypto.layer(host)), Effect.flip, Effect.forkChild);
+        const fiber = yield* read().pipe(
+          Effect.provideService(WebCrypto.WebCrypto, host),
+          Effect.flip,
+          Effect.forkChild,
+        );
         yield* TestClock.adjust('5 seconds');
         const failure = yield* Fiber.join(fiber);
         expect(failure.code).toBe('privacy_operation_persistence_unavailable');

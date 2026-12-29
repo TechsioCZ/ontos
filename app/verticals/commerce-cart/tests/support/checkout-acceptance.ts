@@ -11,18 +11,17 @@ import { CartAdditionSchema, CartScopeSchema } from '@app/commerce-cart-contract
 import type { CartHolder, CartPreWriteBase, CartScope } from '@app/commerce-cart-contracts/domain/cart-scope';
 import type { CheckoutChoices, CheckoutIntent, CheckoutPayload } from '@app/commerce-cart-contracts/domain/checkout';
 import type { CartRef } from '@app/commerce-cart-contracts/resources/cart';
-import { defineDatabaseIdentityEnrollment, loadDatabaseConnectionPair } from '@app/core-runtime';
+import { defineDatabaseIdentityEnrollment } from '@app/core-runtime';
 import type { OperationalScope } from '@app/core-runtime';
 import { installOperationalScope } from '@app/core-runtime/testing/actions';
-import { NodeCrypto } from '@effect/platform-node';
-import { PgClient } from '@effect/sql-pg';
+import { AdminSql } from './cart-l1b-harness.ts';
+import type { PgClient } from '@effect/sql-pg';
 import { PricingMaterialChangeClassificationSchema } from '@app/pricing-contracts/domain/material-change';
 import { PricingProposedTermsSnapshotSchema } from '@app/pricing-contracts/domain/price-reconfirmation';
 import { TaxableSupplyUnitIdSchema } from '@app/tax-contracts/domain/tax-kernel/taxable-supply-unit';
 import { defineRelations } from 'drizzle-orm';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { ConfigProvider, Context, Effect, Layer, Redacted, Schema } from 'effect';
-import { Reactivity } from 'effect/reactivity';
+import { ConfigProvider, Effect, Redacted, Schema } from 'effect';
 import { cartHandoffReadService } from '../../src/api/cart-handoff-read-support.ts';
 import { cartRevisions, carts, populationCartHeads } from '../../src/database/schema.ts';
 import type { CartChange } from '../../src/services/cart-candidate.ts';
@@ -65,26 +64,6 @@ import { checkoutService } from '../../src/services/checkout.service.ts';
  * Not covered here at all: the Core Action lifecycle (idempotency key hash, saved reply and its replay policy), the D24
  * edge, D25 UI/BFF, Order (#2081), and E34 acceptance, reservation and payment (#2202/#2210). This is no E2E proof.
  */
-
-export class CheckoutAdminSql extends Context.Service<CheckoutAdminSql, PgClient.PgClient>()(
-  'CheckoutAcceptance/AdminSql',
-) {}
-
-const envPath = new URL('../../../../.env', import.meta.url).pathname;
-const runtimeClientLive = Layer.unwrap(
-  loadDatabaseConnectionPair({ envPath }).pipe(
-    Effect.map((pair) => PgClient.layer({ maxConnections: 8, url: Redacted.make(pair.runtime.connectionString) })),
-  ),
-);
-const adminClientLive = Layer.effect(
-  CheckoutAdminSql,
-  loadDatabaseConnectionPair({ envPath }).pipe(
-    Effect.flatMap((pair) => PgClient.makeClient({ url: Redacted.make(pair.admin.connectionString) })),
-  ),
-);
-export const checkoutAcceptanceLive = Layer.mergeAll(runtimeClientLive, adminClientLive, NodeCrypto.layer).pipe(
-  Layer.provide(Reactivity.layer),
-);
 
 const keyBytes = new Uint8Array(32).fill(7);
 const receiptKey = Redacted.make(keyBytes);
@@ -757,7 +736,7 @@ const changeQuantity = (world: World, edit: QuantityEdit) => {
 
 export const checkoutWorld = () =>
   Effect.gen(function* makeCheckoutWorld() {
-    const world: World = { admin: yield* CheckoutAdminSql, database: yield* makeDatabase(), tenantId: randomUUID() };
+    const world: World = { admin: yield* AdminSql, database: yield* makeDatabase(), tenantId: randomUUID() };
     yield* initialize(world);
     return {
       changeQuantity: (edit: QuantityEdit) => changeQuantity(world, edit),

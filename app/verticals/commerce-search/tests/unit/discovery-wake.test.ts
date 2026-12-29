@@ -61,21 +61,18 @@ const deliver = Effect.fn('test.deliverContentNotice')(function* deliver(intake:
         { concurrency: 1, discard: true },
       ),
   };
+  const services = yield* Layer.build(ProjectionContinuationWakeLive).pipe(
+    Effect.provideService(OutboxWake, {
+      advance: (wake) =>
+        Effect.sync(() => {
+          wakes.push(wake);
+          return 1;
+        }),
+    }),
+  );
   yield* intake(context).pipe(
     Effect.provideService(OutboxWorkerLegalEntityScopeFanout, fanout),
-    Effect.provide(
-      ProjectionContinuationWakeLive.pipe(
-        Layer.provide(
-          Layer.succeed(OutboxWake, {
-            advance: (wake) =>
-              Effect.sync(() => {
-                wakes.push(wake);
-                return 1;
-              }),
-          }),
-        ),
-      ),
-    ),
+    Effect.provideContext(services),
     Effect.orDie,
   );
   return { routines, wakes };

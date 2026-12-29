@@ -83,7 +83,7 @@ const makeNoticeContext = Effect.fn('NoticeInstants.makeContext')(function* make
       Layer.provideMerge(Reactivity.layer),
     ),
   );
-  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provide(coreEvidenceServices));
+  const coreEvidenceExecutor = yield* testCoreDatabase.pipe(Effect.provideContext(coreEvidenceServices));
   // The one access gate this suite scripts (the native database carries no v2 access intent and
   // reaches no engine), plus the per-principal refusals it names (see `live-access-authority`).
   const deniedAccess = createPrivacyDeniedAccess();
@@ -151,241 +151,243 @@ const makeNoticeContext = Effect.fn('NoticeInstants.makeContext')(function* make
   return { context, coreEvidenceExecutor, create, enableRead, fixture, principal, raw, read, setReadPermission };
 });
 
-it.live(
-  'creates retained mixed-precision Notice JSON and reads inclusive starts and exclusive ends through real governed operations',
-  () =>
-    Effect.gen(function* nativeNoticeBoundaries() {
+it.layer(Layer.mergeAll(UnrecordedStaffWritersLive, nativeServices), { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'creates retained mixed-precision Notice JSON and reads inclusive starts and exclusive ends through real governed operations',
+    () =>
+      Effect.gen(function* nativeNoticeBoundaries() {
+        const isolation = yield* makeNoticeIsolation();
+        const owner = yield* makeNoticeContext(isolation, true);
+        const started = yield* owner.create({
+          ...baseInput,
+          effectiveFrom: '2026-10-17T10:00:00Z',
+          effectiveTo: '2026-10-17T11:00:00Z',
+        });
+        yield* owner.enableRead();
+        const ended = yield* owner.create({
+          ...baseInput,
+          effectiveFrom: '2026-10-17T09:00:00Z',
+          effectiveTo: '2026-10-17T10:00:00Z',
+        });
+        const open = yield* owner.create({ ...baseInput, effectiveFrom: '2026-10-17T10:00:00Z', language: 'cs' });
+        const precise = yield* owner.create({
+          ...baseInput,
+          effectiveFrom: '2026-10-17T10:00:00.123456Z',
+          effectiveTo: '2026-10-17T10:00:00.123457Z',
+        });
+        const ultraPrecise = yield* owner.create({
+          ...baseInput,
+          effectiveFrom: '2026-10-17T10:00:00.123456789012345Z',
+          effectiveTo: '2026-10-17T10:00:00.123456789012346Z',
+        });
+        const original = yield* owner.raw(started.noticeRef.resourceId);
+        expect(original).toEqual([{ record: started }]);
+        expect(yield* owner.raw(precise.noticeRef.resourceId)).toEqual([{ record: precise }]);
+        expect(yield* owner.raw(ultraPrecise.noticeRef.resourceId)).toEqual([{ record: ultraPrecise }]);
+        for (const asOf of ['2026-10-17T10:00:00.000Z', '2026-10-17T10:00:00.500Z']) {
+          const current = yield* owner.read({ asOf, languages: [], noticeRefs: [] });
+          expect(current.items).toHaveLength(2);
+          expect(current.items).toEqual(expect.arrayContaining([started, open]));
+          expect(current.items.some((item) => item.versionId === ended.versionId)).toBe(false);
+        }
+        for (const [asOf, expected] of [
+          ['2026-10-17T10:00:00.123455Z', false],
+          ['2026-10-17T10:00:00.123456000Z', true],
+          ['2026-10-17T10:00:00.1234565Z', true],
+          ['2026-10-17T10:00:00.123457000Z', false],
+        ] as const) {
+          const current = yield* owner.read({ asOf, languages: ['en'], noticeRefs: [precise.noticeRef.resourceId] });
+          expect(current.items).toEqual(expected ? [precise] : []);
+        }
+        for (const [asOf, expected] of [
+          ['2026-10-17T10:00:00.123456789012344Z', false],
+          ['2026-10-17T10:00:00.123456789012345000Z', true],
+          ['2026-10-17T10:00:00.123456789012346Z', false],
+        ] as const) {
+          const current = yield* owner.read({ asOf, languages: [], noticeRefs: [ultraPrecise.noticeRef.resourceId] });
+          expect(current.items).toEqual(expected ? [ultraPrecise] : []);
+        }
+        for (const [asOf, languages, noticeRefs] of [
+          ['2026-10-17T09:59:59.999Z', [], [started.noticeRef.resourceId]],
+          ['2026-10-17T10:30:00Z', ['cs'], [started.noticeRef.resourceId]],
+          ['2026-10-17T10:30:00Z', [], [yield* nextId]],
+        ] as const) {
+          expect((yield* owner.read({ asOf, languages, noticeRefs })).items).toEqual([]);
+        }
+        expect(
+          (yield* owner.read({ asOf: '2027-01-01T00:00:00Z', languages: [], noticeRefs: [open.noticeRef.resourceId] }))
+            .items,
+        ).toEqual([open]);
+        const defaultNotice = yield* owner.create(baseInput);
+        expect(defaultNotice.effectiveFrom).toBe(defaultNotice.recordedAt);
+        expect(yield* owner.raw(defaultNotice.noticeRef.resourceId)).toEqual([{ record: defaultNotice }]);
+        expect(
+          (yield* owner.read({
+            asOf: defaultNotice.recordedAt,
+            languages: [],
+            noticeRefs: [defaultNotice.noticeRef.resourceId],
+          })).items,
+        ).toEqual([defaultNotice]);
+        expect(yield* owner.raw(started.noticeRef.resourceId)).toEqual(original);
+      }),
+  );
+
+  suite.effect(
+    'validates Notice periods and previous-version ordering against retained fractional instants without rewriting history',
+    () =>
+      Effect.gen(function* nativeNoticeWriterGuards() {
+        const owner = yield* makeNoticeContext(yield* makeNoticeIsolation(), true);
+        for (const [effectiveFrom, effectiveTo] of [
+          ['2026-10-17T10:00:00Z', '2026-10-17T10:00:00.000Z'],
+          ['2026-10-17T10:00:00.000Z', '2026-10-17T10:00:00Z'],
+          ['2026-10-17T10:00:00.123457Z', '2026-10-17T10:00:00.123456Z'],
+        ] as const) {
+          const noticeId = yield* nextId;
+          const rejected = yield* owner
+            .create({ ...baseInput, effectiveFrom, effectiveTo }, noticeId)
+            .pipe(Effect.result);
+          expect(Result.isFailure(rejected)).toBe(true);
+          if (Result.isFailure(rejected)) {
+            expect(Schema.is(PrivacyOperationPersistenceError)(rejected.failure)).toBe(true);
+            expect(rejected.failure).toMatchObject({
+              code: 'privacy_operation_conflict',
+              reason: 'Notice Version effective period is invalid',
+            });
+          }
+          expect(yield* owner.raw(noticeId)).toEqual([]);
+        }
+        const first = yield* owner.create({ ...baseInput, effectiveFrom: '2026-10-17T10:00:00.123456Z' });
+        const original = yield* owner.raw(first.noticeRef.resourceId);
+        for (const effectiveFrom of ['2026-10-17T10:00:00.1234560Z', '2026-10-17T10:00:00.123455Z']) {
+          const rejected = yield* owner
+            .create({ ...baseInput, effectiveFrom }, first.noticeRef.resourceId)
+            .pipe(Effect.result);
+          expect(Result.isFailure(rejected)).toBe(true);
+          if (Result.isFailure(rejected)) {
+            expect(Schema.is(PrivacyOperationPersistenceError)(rejected.failure)).toBe(true);
+            expect(rejected.failure).toMatchObject({
+              code: 'privacy_operation_conflict',
+              reason: 'Notice Version effective time must follow the latest retained version',
+            });
+          }
+          expect(yield* owner.raw(first.noticeRef.resourceId)).toEqual(original);
+        }
+        const second = yield* owner.create(
+          {
+            ...baseInput,
+            contentIdentity: 'notice-instant-content-v2',
+            effectiveFrom: '2026-10-17T10:00:00.123457Z',
+          },
+          first.noticeRef.resourceId,
+        );
+        expect(second.versionNumber).toBe(2);
+        const retained = yield* owner.raw(first.noticeRef.resourceId);
+        expect(retained).toHaveLength(2);
+        expect(retained).toContainEqual(original[0]);
+        expect(retained).toContainEqual({ record: second });
+        const before = yield* owner.fixture.evidence(owner.coreEvidenceExecutor);
+        for (const effectiveFrom of [
+          'not-a-timestamp',
+          '2026-02-30T10:00:00Z',
+          '2026-02-29T10:00:00Z',
+          '2026-04-31T10:00:00Z',
+          '2026-10-17T24:00:00Z',
+        ]) {
+          const malformedId = yield* nextId;
+          const malformed = yield* owner.create({ ...baseInput, effectiveFrom }, malformedId).pipe(Effect.result);
+          expect(Result.isFailure(malformed)).toBe(true);
+          if (Result.isFailure(malformed)) {
+            expect(malformed.failure).toMatchObject({ code: 'action_payload_invalid' });
+          }
+          expect(yield* owner.raw(malformedId)).toEqual([]);
+          const ownerRejected = yield* owner.fixture
+            .prepareOwner(
+              Effect.fn('NoticeInstants.invalidOpenOwnerStart')(function* invalidOpenOwnerStart(transaction, scope) {
+                const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
+                return yield* repository.createNoticeVersion(
+                  { legalEntityId: owner.fixture.legalEntityId, tenantId: scope.tenantId },
+                  { actionInvocationId: yield* nextId, input: { ...baseInput, effectiveFrom }, noticeId: malformedId },
+                );
+              }),
+              'required',
+            )
+            .pipe(Effect.provideContext(owner.context), Effect.result);
+          expect(Result.isFailure(ownerRejected)).toBe(true);
+          if (Result.isFailure(ownerRejected)) {
+            expect(ownerRejected.failure).toMatchObject({ code: 'privacy_operation_conflict' });
+          }
+          expect(yield* owner.raw(malformedId)).toEqual([]);
+        }
+        const after = yield* owner.fixture.evidence(owner.coreEvidenceExecutor);
+        expect(after.invocations).toHaveLength(before.invocations.length);
+        expect(after.audits).toHaveLength(before.audits.length);
+      }),
+  );
+
+  suite.effect('retains Notice scope, explicit execution and read permission boundaries with native persistence', () =>
+    Effect.gen(function* nativeNoticeScopeAndPermissions() {
       const isolation = yield* makeNoticeIsolation();
       const owner = yield* makeNoticeContext(isolation, true);
-      const started = yield* owner.create({
-        ...baseInput,
-        effectiveFrom: '2026-10-17T10:00:00Z',
-        effectiveTo: '2026-10-17T11:00:00Z',
-      });
+      const foreign = yield* makeNoticeContext(isolation, true);
+      const notice = yield* owner.create({ ...baseInput, effectiveFrom: '2026-10-17T10:00:00Z' });
+      const other = yield* foreign.create({ ...baseInput, effectiveFrom: '2026-10-17T10:00:00Z' });
+      const query = { asOf: '2026-10-17T10:00:00Z', languages: [], noticeRefs: [] };
+      // v2: without the read capability the gate refuses this read (the module/context tuple split is
+      // gone, O62), and the same request succeeds once the capability is granted below.
+      yield* owner.setReadPermission('revoke');
+      const noModule = yield* owner.read(query).pipe(Effect.result);
+      expect(Result.isFailure(noModule)).toBe(true);
+      if (Result.isFailure(noModule)) {
+        expect(noModule.failure).toMatchObject({ code: 'read_permission_denied' });
+      }
       yield* owner.enableRead();
-      const ended = yield* owner.create({
-        ...baseInput,
-        effectiveFrom: '2026-10-17T09:00:00Z',
-        effectiveTo: '2026-10-17T10:00:00Z',
-      });
-      const open = yield* owner.create({ ...baseInput, effectiveFrom: '2026-10-17T10:00:00Z', language: 'cs' });
-      const precise = yield* owner.create({
-        ...baseInput,
-        effectiveFrom: '2026-10-17T10:00:00.123456Z',
-        effectiveTo: '2026-10-17T10:00:00.123457Z',
-      });
-      const ultraPrecise = yield* owner.create({
-        ...baseInput,
-        effectiveFrom: '2026-10-17T10:00:00.123456789012345Z',
-        effectiveTo: '2026-10-17T10:00:00.123456789012346Z',
-      });
-      const original = yield* owner.raw(started.noticeRef.resourceId);
-      expect(original).toEqual([{ record: started }]);
-      expect(yield* owner.raw(precise.noticeRef.resourceId)).toEqual([{ record: precise }]);
-      expect(yield* owner.raw(ultraPrecise.noticeRef.resourceId)).toEqual([{ record: ultraPrecise }]);
-      for (const asOf of ['2026-10-17T10:00:00.000Z', '2026-10-17T10:00:00.500Z']) {
-        const current = yield* owner.read({ asOf, languages: [], noticeRefs: [] });
-        expect(current.items).toHaveLength(2);
-        expect(current.items).toEqual(expect.arrayContaining([started, open]));
-        expect(current.items.some((item) => item.versionId === ended.versionId)).toBe(false);
+      yield* foreign.enableRead();
+      expect((yield* owner.read(query)).items).toEqual([notice]);
+      expect((yield* foreign.read(query)).items).toEqual([other]);
+      expect((yield* owner.read({ ...query, noticeRefs: [other.noticeRef.resourceId] })).items).toEqual([]);
+      yield* owner.setReadPermission('revoke');
+      const noContext = yield* owner.read(query).pipe(Effect.result);
+      expect(Result.isFailure(noContext)).toBe(true);
+      if (Result.isFailure(noContext)) {
+        expect(noContext.failure).toMatchObject({ code: 'read_permission_denied' });
       }
-      for (const [asOf, expected] of [
-        ['2026-10-17T10:00:00.123455Z', false],
-        ['2026-10-17T10:00:00.123456000Z', true],
-        ['2026-10-17T10:00:00.1234565Z', true],
-        ['2026-10-17T10:00:00.123457000Z', false],
-      ] as const) {
-        const current = yield* owner.read({ asOf, languages: ['en'], noticeRefs: [precise.noticeRef.resourceId] });
-        expect(current.items).toEqual(expected ? [precise] : []);
+      yield* owner.setReadPermission('grant');
+      const { legalEntityId: _selectedLegalEntity, ...withoutLegalEntity } = owner.principal;
+      for (const actor of [
+        withoutLegalEntity,
+        { ...owner.principal, legalEntityId: foreign.fixture.legalEntityId },
+        { ...owner.principal, tenantId: foreign.fixture.tenantId },
+      ]) {
+        expect(Result.isFailure(yield* owner.read(query, actor).pipe(Effect.result))).toBe(true);
       }
-      for (const [asOf, expected] of [
-        ['2026-10-17T10:00:00.123456789012344Z', false],
-        ['2026-10-17T10:00:00.123456789012345000Z', true],
-        ['2026-10-17T10:00:00.123456789012346Z', false],
-      ] as const) {
-        const current = yield* owner.read({ asOf, languages: [], noticeRefs: [ultraPrecise.noticeRef.resourceId] });
-        expect(current.items).toEqual(expected ? [ultraPrecise] : []);
-      }
-      for (const [asOf, languages, noticeRefs] of [
-        ['2026-10-17T09:59:59.999Z', [], [started.noticeRef.resourceId]],
-        ['2026-10-17T10:30:00Z', ['cs'], [started.noticeRef.resourceId]],
-        ['2026-10-17T10:30:00Z', [], [yield* nextId]],
-      ] as const) {
-        expect((yield* owner.read({ asOf, languages, noticeRefs })).items).toEqual([]);
-      }
-      expect(
-        (yield* owner.read({ asOf: '2027-01-01T00:00:00Z', languages: [], noticeRefs: [open.noticeRef.resourceId] }))
-          .items,
-      ).toEqual([open]);
-      const defaultNotice = yield* owner.create(baseInput);
-      expect(defaultNotice.effectiveFrom).toBe(defaultNotice.recordedAt);
-      expect(yield* owner.raw(defaultNotice.noticeRef.resourceId)).toEqual([{ record: defaultNotice }]);
-      expect(
-        (yield* owner.read({
-          asOf: defaultNotice.recordedAt,
-          languages: [],
-          noticeRefs: [defaultNotice.noticeRef.resourceId],
-        })).items,
-      ).toEqual([defaultNotice]);
-      expect(yield* owner.raw(started.noticeRef.resourceId)).toEqual(original);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
-);
-
-it.live(
-  'validates Notice periods and previous-version ordering against retained fractional instants without rewriting history',
-  () =>
-    Effect.gen(function* nativeNoticeWriterGuards() {
-      const owner = yield* makeNoticeContext(yield* makeNoticeIsolation(), true);
-      for (const [effectiveFrom, effectiveTo] of [
-        ['2026-10-17T10:00:00Z', '2026-10-17T10:00:00.000Z'],
-        ['2026-10-17T10:00:00.000Z', '2026-10-17T10:00:00Z'],
-        ['2026-10-17T10:00:00.123457Z', '2026-10-17T10:00:00.123456Z'],
-      ] as const) {
-        const noticeId = yield* nextId;
-        const rejected = yield* owner
-          .create({ ...baseInput, effectiveFrom, effectiveTo }, noticeId)
-          .pipe(Effect.result);
-        expect(Result.isFailure(rejected)).toBe(true);
-        if (Result.isFailure(rejected)) {
-          expect(Schema.is(PrivacyOperationPersistenceError)(rejected.failure)).toBe(true);
-          expect(rejected.failure).toMatchObject({
-            code: 'privacy_operation_conflict',
-            reason: 'Notice Version effective period is invalid',
-          });
-        }
-        expect(yield* owner.raw(noticeId)).toEqual([]);
-      }
-      const first = yield* owner.create({ ...baseInput, effectiveFrom: '2026-10-17T10:00:00.123456Z' });
-      const original = yield* owner.raw(first.noticeRef.resourceId);
-      for (const effectiveFrom of ['2026-10-17T10:00:00.1234560Z', '2026-10-17T10:00:00.123455Z']) {
-        const rejected = yield* owner
-          .create({ ...baseInput, effectiveFrom }, first.noticeRef.resourceId)
-          .pipe(Effect.result);
-        expect(Result.isFailure(rejected)).toBe(true);
-        if (Result.isFailure(rejected)) {
-          expect(Schema.is(PrivacyOperationPersistenceError)(rejected.failure)).toBe(true);
-          expect(rejected.failure).toMatchObject({
-            code: 'privacy_operation_conflict',
-            reason: 'Notice Version effective time must follow the latest retained version',
-          });
-        }
-        expect(yield* owner.raw(first.noticeRef.resourceId)).toEqual(original);
-      }
-      const second = yield* owner.create(
-        {
-          ...baseInput,
-          contentIdentity: 'notice-instant-content-v2',
-          effectiveFrom: '2026-10-17T10:00:00.123457Z',
-        },
-        first.noticeRef.resourceId,
-      );
-      expect(second.versionNumber).toBe(2);
-      const retained = yield* owner.raw(first.noticeRef.resourceId);
-      expect(retained).toHaveLength(2);
-      expect(retained).toContainEqual(original[0]);
-      expect(retained).toContainEqual({ record: second });
-      const before = yield* owner.fixture.evidence(owner.coreEvidenceExecutor);
-      for (const effectiveFrom of [
+      for (const asOf of [
         'not-a-timestamp',
         '2026-02-30T10:00:00Z',
         '2026-02-29T10:00:00Z',
         '2026-04-31T10:00:00Z',
         '2026-10-17T24:00:00Z',
       ]) {
-        const malformedId = yield* nextId;
-        const malformed = yield* owner.create({ ...baseInput, effectiveFrom }, malformedId).pipe(Effect.result);
-        expect(Result.isFailure(malformed)).toBe(true);
-        if (Result.isFailure(malformed)) {
-          expect(malformed.failure).toMatchObject({ code: 'action_payload_invalid' });
+        const invalid = yield* owner.read({ ...query, asOf }).pipe(Effect.result);
+        expect(Result.isFailure(invalid)).toBe(true);
+        if (Result.isFailure(invalid)) {
+          expect(invalid.failure).toMatchObject({ code: 'read_input_invalid' });
         }
-        expect(yield* owner.raw(malformedId)).toEqual([]);
-        const ownerRejected = yield* owner.fixture
-          .prepareOwner(
-            Effect.fn('NoticeInstants.invalidOpenOwnerStart')(function* invalidOpenOwnerStart(transaction, scope) {
-              const repository = yield* privacyOperationRepositoryForScope(transaction, scope);
-              return yield* repository.createNoticeVersion(
-                { legalEntityId: owner.fixture.legalEntityId, tenantId: scope.tenantId },
-                { actionInvocationId: yield* nextId, input: { ...baseInput, effectiveFrom }, noticeId: malformedId },
-              );
-            }),
-            'required',
-          )
-          .pipe(Effect.provideContext(owner.context), Effect.result);
-        expect(Result.isFailure(ownerRejected)).toBe(true);
-        if (Result.isFailure(ownerRejected)) {
-          expect(ownerRejected.failure).toMatchObject({ code: 'privacy_operation_conflict' });
-        }
-        expect(yield* owner.raw(malformedId)).toEqual([]);
       }
-      const after = yield* owner.fixture.evidence(owner.coreEvidenceExecutor);
-      expect(after.invocations).toHaveLength(before.invocations.length);
-      expect(after.audits).toHaveLength(before.audits.length);
-    }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
-);
-
-it.live('retains Notice scope, explicit execution and read permission boundaries with native persistence', () =>
-  Effect.gen(function* nativeNoticeScopeAndPermissions() {
-    const isolation = yield* makeNoticeIsolation();
-    const owner = yield* makeNoticeContext(isolation, true);
-    const foreign = yield* makeNoticeContext(isolation, true);
-    const notice = yield* owner.create({ ...baseInput, effectiveFrom: '2026-10-17T10:00:00Z' });
-    const other = yield* foreign.create({ ...baseInput, effectiveFrom: '2026-10-17T10:00:00Z' });
-    const query = { asOf: '2026-10-17T10:00:00Z', languages: [], noticeRefs: [] };
-    // v2: without the read capability the gate refuses this read (the module/context tuple split is
-    // gone, O62), and the same request succeeds once the capability is granted below.
-    yield* owner.setReadPermission('revoke');
-    const noModule = yield* owner.read(query).pipe(Effect.result);
-    expect(Result.isFailure(noModule)).toBe(true);
-    if (Result.isFailure(noModule)) {
-      expect(noModule.failure).toMatchObject({ code: 'read_permission_denied' });
-    }
-    yield* owner.enableRead();
-    yield* foreign.enableRead();
-    expect((yield* owner.read(query)).items).toEqual([notice]);
-    expect((yield* foreign.read(query)).items).toEqual([other]);
-    expect((yield* owner.read({ ...query, noticeRefs: [other.noticeRef.resourceId] })).items).toEqual([]);
-    yield* owner.setReadPermission('revoke');
-    const noContext = yield* owner.read(query).pipe(Effect.result);
-    expect(Result.isFailure(noContext)).toBe(true);
-    if (Result.isFailure(noContext)) {
-      expect(noContext.failure).toMatchObject({ code: 'read_permission_denied' });
-    }
-    yield* owner.setReadPermission('grant');
-    const { legalEntityId: _selectedLegalEntity, ...withoutLegalEntity } = owner.principal;
-    for (const actor of [
-      withoutLegalEntity,
-      { ...owner.principal, legalEntityId: foreign.fixture.legalEntityId },
-      { ...owner.principal, tenantId: foreign.fixture.tenantId },
-    ]) {
-      expect(Result.isFailure(yield* owner.read(query, actor).pipe(Effect.result))).toBe(true);
-    }
-    for (const asOf of [
-      'not-a-timestamp',
-      '2026-02-30T10:00:00Z',
-      '2026-02-29T10:00:00Z',
-      '2026-04-31T10:00:00Z',
-      '2026-10-17T24:00:00Z',
-    ]) {
-      const invalid = yield* owner.read({ ...query, asOf }).pipe(Effect.result);
-      expect(Result.isFailure(invalid)).toBe(true);
-      if (Result.isFailure(invalid)) {
-        expect(invalid.failure).toMatchObject({ code: 'read_input_invalid' });
+      const unconfigured = yield* makeNoticeContext(isolation, false);
+      const before = yield* unconfigured.fixture.evidence(unconfigured.coreEvidenceExecutor);
+      const deniedId = yield* nextId;
+      const rejected = yield* unconfigured.create(baseInput, deniedId).pipe(Effect.result);
+      expect(Result.isFailure(rejected)).toBe(true);
+      if (Result.isFailure(rejected)) {
+        expect(rejected.failure).toMatchObject({ code: 'action_permission_denied' });
       }
-    }
-    const unconfigured = yield* makeNoticeContext(isolation, false);
-    const before = yield* unconfigured.fixture.evidence(unconfigured.coreEvidenceExecutor);
-    const deniedId = yield* nextId;
-    const rejected = yield* unconfigured.create(baseInput, deniedId).pipe(Effect.result);
-    expect(Result.isFailure(rejected)).toBe(true);
-    if (Result.isFailure(rejected)) {
-      expect(rejected.failure).toMatchObject({ code: 'action_permission_denied' });
-    }
-    expect(yield* unconfigured.raw(deniedId)).toEqual([]);
-    const after = yield* unconfigured.fixture.evidence(unconfigured.coreEvidenceExecutor);
-    expect(after.invocations.filter((invocation) => invocation.status === 'succeeded')).toHaveLength(
-      before.invocations.filter((invocation) => invocation.status === 'succeeded').length,
-    );
-    expect(after.events).toHaveLength(before.events.length);
-    expect(after.outbox).toHaveLength(before.outbox.length);
-  }).pipe(Effect.provide(UnrecordedStaffWritersLive), Effect.provide(nativeServices)),
-);
+      expect(yield* unconfigured.raw(deniedId)).toEqual([]);
+      const after = yield* unconfigured.fixture.evidence(unconfigured.coreEvidenceExecutor);
+      expect(after.invocations.filter((invocation) => invocation.status === 'succeeded')).toHaveLength(
+        before.invocations.filter((invocation) => invocation.status === 'succeeded').length,
+      );
+      expect(after.events).toHaveLength(before.events.length);
+      expect(after.outbox).toHaveLength(before.outbox.length);
+    }),
+  );
+});

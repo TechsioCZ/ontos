@@ -148,7 +148,7 @@ const verify = (scenario: Scenario = {}) =>
       },
       tenantId,
     };
-    const request = Schema.decodeUnknownSync(VerifyChangeCandidateRequestSchema)({
+    const request = yield* Schema.decodeUnknownEffect(VerifyChangeCandidateRequestSchema)({
       base,
       change,
       contextRef,
@@ -287,7 +287,7 @@ const verify = (scenario: Scenario = {}) =>
       pricing: opened.value.pricing,
       status: answer.status,
     } as const;
-  }).pipe(Effect.provide(NodeCrypto.layer));
+  });
 
 const product = { occurrenceId: occ1, outcome: 'APPLIED', slot: 'PRODUCT', voucherId: otherId } as const;
 const shipping = { outcome: 'SHIPPING_NOT_EVALUATED', slot: 'SHIPPING', voucherId: otherId } as const;
@@ -295,131 +295,147 @@ const otherSlots = { product: [{ occurrenceId: occ1, voucherId: otherId }], ship
 const choice = { kind: 'SET_CART_VOUCHER', voucherId } as const;
 const expected = { ...amounts, lines: [{ amount: '90', occurrenceId: occ1 }], termsRef: TERMS_REF };
 
-it.effect('carries only the exact CART benefit through fresh Guest verification, the receipt and the read wire', () =>
-  Effect.gen(function* currentVoucher() {
-    for (const benefit of [
-      discount,
-      { ...discount, amount: '7.123456789123456789', amountBasis: 'NET_TAX_EXCLUSIVE' as const },
-    ]) {
-      const result = yield* verify({
-        held: { ...otherSlots, cartVoucherId: voucherId },
-        promotion: application(product, { ...cart, discount: benefit }, shipping),
-      });
-      expect(result.status).toBe('VERIFIED');
-      if (result.status !== 'VERIFIED') {
-        return;
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect(
+    'carries only the exact CART benefit through fresh Guest verification, the receipt and the read wire',
+    () =>
+      Effect.gen(function* currentVoucher() {
+        for (const benefit of [
+          discount,
+          { ...discount, amount: '7.123456789123456789', amountBasis: 'NET_TAX_EXCLUSIVE' as const },
+        ]) {
+          const result = yield* verify({
+            held: { ...otherSlots, cartVoucherId: voucherId },
+            promotion: application(product, { ...cart, discount: benefit }, shipping),
+          });
+          expect(result.status).toBe('VERIFIED');
+          if (result.status !== 'VERIFIED') {
+            return;
+          }
+          const voucher = { discount: benefit, kind: 'APPLIED' };
+          expect(result.amounts).toStrictEqual({ ...expected, voucher });
+          expect(yield* Schema.encodeUnknownEffect(CartAmountsSchema)(result.amounts)).toStrictEqual({
+            ...expected,
+            voucher,
+          });
+          expect(result.pricing).toMatchObject({ status: 'PRICED', voucher });
+          expect(result.evaluation.terms).not.toHaveProperty('promotion');
+          expect(result.evaluation.terms).not.toHaveProperty('contributions');
+          expect(JSON.stringify(result.pricing)).not.toContain(voucherId);
+        }
+      }),
+  );
+
+  suite.effect('sets or replaces only the proposed CART choice and clears it without losing other slots', () =>
+    Effect.gen(function* chooseVoucher() {
+      for (const before of [null, { cartVoucherId: otherId, product: [] }]) {
+        expect(yield* verify({ choice, held: before, priced: held })).toMatchObject({
+          amounts: { ...expected, voucher: applied },
+          status: 'VERIFIED',
+        });
       }
-      const voucher = { discount: benefit, kind: 'APPLIED' };
-      expect(result.amounts).toStrictEqual({ ...expected, voucher });
-      expect(Schema.encodeUnknownSync(CartAmountsSchema)(result.amounts)).toStrictEqual({ ...expected, voucher });
-      expect(result.pricing).toMatchObject({ status: 'PRICED', voucher });
-      expect(result.evaluation.terms).not.toHaveProperty('promotion');
-      expect(result.evaluation.terms).not.toHaveProperty('contributions');
-      expect(JSON.stringify(result.pricing)).not.toContain(voucherId);
-    }
-  }),
-);
-
-it.effect('sets or replaces only the proposed CART choice and clears it without losing other slots', () =>
-  Effect.gen(function* chooseVoucher() {
-    for (const before of [null, { cartVoucherId: otherId, product: [] }]) {
-      expect(yield* verify({ choice, held: before, priced: held })).toMatchObject({
-        amounts: { ...expected, voucher: applied },
-        status: 'VERIFIED',
-      });
-    }
-    const clear = { kind: 'CLEAR_CART_VOUCHER' } as const;
-    for (const scenario of [
-      { choice: clear, priced: null, promotion: { kind: 'PROMOTION_NOT_ASKED' } as const },
-      {
-        choice: clear,
-        held: { ...otherSlots, cartVoucherId: voucherId },
-        priced: otherSlots,
-        promotion: application(product, shipping),
-      },
-      { held: otherSlots, promotion: application(product, shipping) },
-      { held: null, promotion: { kind: 'NO_APPLICABLE_OFFER' } as const },
-    ]) {
-      const result = yield* verify(scenario);
-      expect(result.status === 'VERIFIED' && result.amounts).toStrictEqual(expected);
-    }
-    expect(yield* verify({ choice: clear, priced: held })).toMatchObject({ owner: 'PRICING', status: 'UNVERIFIABLE' });
-    expect(yield* verify({ choice: clear, priced: null })).toMatchObject({ owner: 'PRICING', status: 'UNVERIFIABLE' });
-  }),
-);
-
-it.effect('keeps a proved non-benefit distinct from an absent choice and permits the change', () =>
-  Effect.gen(function* nonBenefit() {
-    for (const outcome of ['LOST_ON_PRIORITY', 'ZERO_BENEFIT', 'NO_POSITIVE_ELIGIBLE_BASIS'] as const) {
-      const promotion = application({ outcome, slot: 'CART', voucherId });
-      const result = yield* verify({ choice, held: null, priced: held, promotion });
-      expect(result.status === 'VERIFIED' && result.amounts).toStrictEqual({
-        ...expected,
-        voucher: { kind: 'NOT_APPLIED' },
-      });
-      expect(
-        result.status === 'VERIFIED' && decideAdmission(result.evaluation, draft.entries.map(retainedOccurrence)),
-      ).toEqual({ kind: 'ADMITTED' });
-      expect(yield* verify({ promotion })).toMatchObject({ amounts: { voucher: { kind: 'NOT_APPLIED' } } });
-    }
-  }),
-);
-
-it.effect('refuses missing, ambiguous or misbound proof on changes and never shows the old benefit on reads', () =>
-  Effect.gen(function* unprovenBenefit() {
-    const unproved: Scenario[] = [
-      { termsRef: `pricing:terms:${'a'.repeat(64)}` },
-      { priced: { cartVoucherId: otherId, product: [] } },
-      { priced: null },
-      { pricing: 'STALE' },
-      { pricing: 'UNAVAILABLE' },
-      { response: { validUntil: '1960-01-01T00:00:00.000Z' } },
-      { promotion: { kind: 'PROMOTION_NOT_ASKED' } },
-      { promotion: { kind: 'NO_APPLICABLE_OFFER' } },
-      { promotion: application() },
-      { promotion: application({ ...cart, voucherId: otherId }) },
-      { promotion: application(product, shipping) },
-      { promotion: application(cart, cart) },
-      { promotion: application(cart, { ...cart, voucherId: otherId }) },
-      { promotion: application({ ...cart, occurrenceId: occ1 }) },
-      { promotion: application({ outcome: 'APPLIED', slot: 'CART', voucherId }) },
-      { promotion: application({ ...cart, outcome: 'ZERO_BENEFIT' }) },
-      { promotion: application({ ...cart, discount: { ...discount, amount: '0' } }) },
-      { promotion: application({ ...cart, discount: { ...discount, currencyCode: 'EUR' } }) },
-    ];
-    for (const scenario of unproved) {
-      expect(yield* verify({ choice, held: null, priced: held, ...scenario })).toMatchObject({
+      const clear = { kind: 'CLEAR_CART_VOUCHER' } as const;
+      for (const scenario of [
+        { choice: clear, priced: null, promotion: { kind: 'PROMOTION_NOT_ASKED' } as const },
+        {
+          choice: clear,
+          held: { ...otherSlots, cartVoucherId: voucherId },
+          priced: otherSlots,
+          promotion: application(product, shipping),
+        },
+        { held: otherSlots, promotion: application(product, shipping) },
+        { held: null, promotion: { kind: 'NO_APPLICABLE_OFFER' } as const },
+      ]) {
+        const result = yield* verify(scenario);
+        expect(result.status === 'VERIFIED' && result.amounts).toStrictEqual(expected);
+      }
+      expect(yield* verify({ choice: clear, priced: held })).toMatchObject({
         owner: 'PRICING',
         status: 'UNVERIFIABLE',
       });
-      const read = yield* verify(scenario);
-      expect(read).toMatchObject({ pricing: { status: 'UNAVAILABLE' }, status: 'VERIFIED' });
-      expect(read.status === 'VERIFIED' && read.amounts).toBeUndefined();
-    }
-  }),
-);
-
-it.effect('rejects a foreign candidate, operation or Guest and requires the resolved purchase currency', () =>
-  Effect.gen(function* wrongIssuer() {
-    for (const response of [
-      { candidateDigest: 'f'.repeat(64) },
-      { operation: 'READ' as const },
-      {
-        subject: { guestSessionRef: 'ccc:guest-session:33333333-3333-4333-8333-333333333333', kind: 'GUEST' as const },
-      },
-    ]) {
-      expect(yield* verify({ choice, held: null, priced: held, response })).toMatchObject({
+      expect(yield* verify({ choice: clear, priced: null })).toMatchObject({
         owner: 'PRICING',
-        status: 'REJECTED',
+        status: 'UNVERIFIABLE',
       });
-    }
-    for (const wrong of [{ currency: 'EUR' }, { currencyRef: `ccc:currency:${otherId}` }]) {
-      const read = yield* verify(wrong);
-      expect(read.status === 'VERIFIED' && read.amounts).toBeUndefined();
-      expect(yield* verify({ choice, held: null, priced: held, ...wrong })).toMatchObject({
-        owner: 'PURCHASE_CURRENCY',
-        status: 'REJECTED',
-      });
-    }
-  }),
-);
+    }),
+  );
+
+  suite.effect('keeps a proved non-benefit distinct from an absent choice and permits the change', () =>
+    Effect.gen(function* nonBenefit() {
+      for (const outcome of ['LOST_ON_PRIORITY', 'ZERO_BENEFIT', 'NO_POSITIVE_ELIGIBLE_BASIS'] as const) {
+        const promotion = application({ outcome, slot: 'CART', voucherId });
+        const result = yield* verify({ choice, held: null, priced: held, promotion });
+        expect(result.status === 'VERIFIED' && result.amounts).toStrictEqual({
+          ...expected,
+          voucher: { kind: 'NOT_APPLIED' },
+        });
+        expect(
+          result.status === 'VERIFIED' && decideAdmission(result.evaluation, draft.entries.map(retainedOccurrence)),
+        ).toEqual({ kind: 'ADMITTED' });
+        expect(yield* verify({ promotion })).toMatchObject({ amounts: { voucher: { kind: 'NOT_APPLIED' } } });
+      }
+    }),
+  );
+
+  suite.effect('refuses missing, ambiguous or misbound proof on changes and never shows the old benefit on reads', () =>
+    Effect.gen(function* unprovenBenefit() {
+      const unproved: Scenario[] = [
+        { termsRef: `pricing:terms:${'a'.repeat(64)}` },
+        { priced: { cartVoucherId: otherId, product: [] } },
+        { priced: null },
+        { pricing: 'STALE' },
+        { pricing: 'UNAVAILABLE' },
+        { response: { validUntil: '1960-01-01T00:00:00.000Z' } },
+        { promotion: { kind: 'PROMOTION_NOT_ASKED' } },
+        { promotion: { kind: 'NO_APPLICABLE_OFFER' } },
+        { promotion: application() },
+        { promotion: application({ ...cart, voucherId: otherId }) },
+        { promotion: application(product, shipping) },
+        { promotion: application(cart, cart) },
+        { promotion: application(cart, { ...cart, voucherId: otherId }) },
+        { promotion: application({ ...cart, occurrenceId: occ1 }) },
+        { promotion: application({ outcome: 'APPLIED', slot: 'CART', voucherId }) },
+        { promotion: application({ ...cart, outcome: 'ZERO_BENEFIT' }) },
+        { promotion: application({ ...cart, discount: { ...discount, amount: '0' } }) },
+        { promotion: application({ ...cart, discount: { ...discount, currencyCode: 'EUR' } }) },
+      ];
+      for (const scenario of unproved) {
+        expect(yield* verify({ choice, held: null, priced: held, ...scenario })).toMatchObject({
+          owner: 'PRICING',
+          status: 'UNVERIFIABLE',
+        });
+        const read = yield* verify(scenario);
+        expect(read).toMatchObject({ pricing: { status: 'UNAVAILABLE' }, status: 'VERIFIED' });
+        expect(read.status === 'VERIFIED' && read.amounts).toBeUndefined();
+      }
+    }),
+  );
+
+  suite.effect('rejects a foreign candidate, operation or Guest and requires the resolved purchase currency', () =>
+    Effect.gen(function* wrongIssuer() {
+      for (const response of [
+        { candidateDigest: 'f'.repeat(64) },
+        { operation: 'READ' as const },
+        {
+          subject: {
+            guestSessionRef: 'ccc:guest-session:33333333-3333-4333-8333-333333333333',
+            kind: 'GUEST' as const,
+          },
+        },
+      ]) {
+        expect(yield* verify({ choice, held: null, priced: held, response })).toMatchObject({
+          owner: 'PRICING',
+          status: 'REJECTED',
+        });
+      }
+      for (const wrong of [{ currency: 'EUR' }, { currencyRef: `ccc:currency:${otherId}` }]) {
+        const read = yield* verify(wrong);
+        expect(read.status === 'VERIFIED' && read.amounts).toBeUndefined();
+        expect(yield* verify({ choice, held: null, priced: held, ...wrong })).toMatchObject({
+          owner: 'PURCHASE_CURRENCY',
+          status: 'REJECTED',
+        });
+      }
+    }),
+  );
+});

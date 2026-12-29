@@ -9,7 +9,7 @@ import {
 } from '../../apps/shell-super-app/shared/browser-api.ts';
 import type { ProofAccountKey } from './config.mts';
 import type { JsonBody } from './http.mts';
-import { ProofRecorder, ProofRecorderLive } from './report.mts';
+import { ProofRecorder, proofRecorder } from './report.mts';
 import {
   existingHit,
   judgeStaffAnswer,
@@ -198,7 +198,7 @@ it.effect('requires a positive owner baseline on both routes before proving Proj
         }),
       ).toBe(witnessed);
     }
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 for (const seeded of [true, false]) {
@@ -236,7 +236,7 @@ for (const seeded of [true, false]) {
             ['suggestions', verdict],
           ]);
         }
-      }).pipe(Effect.provide(ProofRecorderLive)),
+      }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
   );
 }
 
@@ -272,7 +272,7 @@ it.effect('signs out before switching company if sign-in returns a malformed or 
       expect(Option.isNone(result)).toBe(true);
       expect(paths).toEqual(['/shell-super-app-api/auth/sign-in', '/shell-super-app-api/auth/sign-out']);
     }
-  }).pipe(Effect.provide(ProofRecorderLive)),
+  }).pipe(Effect.provideServiceEffect(ProofRecorder, proofRecorder)),
 );
 
 it.effect('routes identical text by explicit search mode and sends purpose only for typeahead', () =>

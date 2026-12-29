@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers';
-import { Effect, Redacted } from 'effect';
+import { Effect, Layer, Redacted } from 'effect';
 import { FetchHttpClient } from 'effect/http';
 import type { HttpClient } from 'effect/http';
 
@@ -26,9 +26,9 @@ export const spiceDbTransport: SpiceDbTransport = Object.freeze<SpiceDbTransport
     const overVpc = <Response>(
       call: Effect.Effect<Response, SpiceDbRpcError, HttpClient.HttpClient>,
     ): Effect.Effect<Response, SpiceDbRpcError> =>
-      call.pipe(
-        // @effect-diagnostics-next-line strictEffectProvide:off -- The SPICEDB binding's fetch backs the gateway HttpClient here until Worker roots provide it; owner: BleedingDev; tracking: TechsioCZ/ontos#1000; remove-when: the Worker API roots provide the SpiceDB HttpClient.
-        Effect.provide(FetchHttpClient.layer),
+      Layer.build(FetchHttpClient.layer).pipe(
+        Effect.flatMap((services) => Effect.provideContext(call, services)),
+        Effect.scoped,
         Effect.provideService(FetchHttpClient.Fetch, vpcFetch),
       );
     const rpc = spiceDbHttpRpc({

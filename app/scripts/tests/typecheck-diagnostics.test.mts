@@ -99,6 +99,29 @@ describe('whole-repo gate', () => {
     expect(inspect(lines, true).failures).toEqual([]);
   });
 
+  it('blocks unchanged Effect sites by code or name while separating fixtures and dependencies', () => {
+    const sites = Object.entries({
+      TS377030: 'anyUnknownInErrorContext',
+      TS377032: 'strictEffectProvide',
+      TS377037: 'schemaSyncInEffect',
+    }).flatMap(([code, name], index) => [
+      `${sample}(8,4): error ${code}: Invalid`,
+      `${sample}(9,${index + 1}): error TS377999: Invalid. effect(${name})`,
+    ]);
+    const lines = [
+      ...proof,
+      ...sites,
+      ...sites.map((line) => line.replace(sample, fixture)),
+      ...sites.map((line) => `node_modules/${line}`),
+      `${sample}(10,1): error TS377013: Missing. effect(missingEffectContext)`,
+    ];
+    for (const maximum of [false, true]) {
+      const result = inspect(lines, maximum);
+      expect(result.failures).toEqual(maximum ? [] : sites);
+      expect(result.totals).toEqual({ dependencies: 6, effect: 7, fixtures: 6, typescript: 0 });
+    }
+  });
+
   it('fails both modes on crashes, malformed diagnostics, unknown inputs, config and syntax failures', () => {
     const bad = [
       'thread worker panicked at x',

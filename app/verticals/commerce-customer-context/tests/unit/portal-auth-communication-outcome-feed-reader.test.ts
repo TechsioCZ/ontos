@@ -1,5 +1,5 @@
 import { CommunicationOutcomeFeedSchema } from '@app/communications-contracts/communication-history';
-import { Effect, Layer, Option, Schema } from 'effect';
+import { Context, Effect, Layer, Option, Schema } from 'effect';
 import { describe, expect, it } from 'effect-rstest';
 
 import { CommercePortalAuthCommunicationOutcomeReader } from '../../src/portal-auth/communications/communication-outcome-reader.ts';
@@ -50,8 +50,8 @@ const feedOf = (messages: readonly Message[], noMessageReason?: string) => ({
 });
 
 const readerOver = (answer: () => Effect.Effect<unknown, { readonly _tag: string }>, asked: unknown[] = []) =>
-  CommercePortalAuthCommunicationOutcomeReader.pipe(
-    Effect.provide(
+  Effect.scoped(
+    Layer.build(
       communicationOutcomeReaderLayer.pipe(
         Layer.provide(
           Layer.succeed(CommercePortalAuthCommunicationOutcomeTransport, {
@@ -62,7 +62,7 @@ const readerOver = (answer: () => Effect.Effect<unknown, { readonly _tag: string
           }),
         ),
       ),
-    ),
+    ).pipe(Effect.map(Context.get(CommercePortalAuthCommunicationOutcomeReader))),
   );
 
 const outcomeOf = (flow: PortalAuthEmailFlow, answer: () => Effect.Effect<unknown, { readonly _tag: string }>) =>
@@ -142,11 +142,9 @@ describe('The Auth reading of the Communications outcome feed (#1406, #1402)', (
     'the API process composes the transport without a request-time authority: every ask is a typed failure',
     () =>
       Effect.gen(function* noAuthority() {
-        const reader = yield* CommercePortalAuthCommunicationOutcomeReader.pipe(
-          Effect.provide(
-            communicationOutcomeReaderLayer.pipe(Layer.provide(communicationOutcomeTransportUnavailableLayer)),
-          ),
-        );
+        const reader = yield* Layer.build(
+          communicationOutcomeReaderLayer.pipe(Layer.provide(communicationOutcomeTransportUnavailableLayer)),
+        ).pipe(Effect.map(Context.get(CommercePortalAuthCommunicationOutcomeReader)));
         const failure = yield* Effect.flip(reader.outcomeOf({ flow: 'verify-email', issuanceRef: ISSUANCE }));
         expect(failure.reason).toBe('OUTCOME_UNAVAILABLE');
       }),

@@ -21,10 +21,9 @@ import { PricingEvaluationAttemptSchema } from '@app/pricing-contracts/domain/ma
 import type { PricingRawCompositionReady } from '@app/pricing-contracts/domain/line-composition';
 import { EffectDrizzleQueryError } from 'drizzle-orm/effect-core';
 import { NodeCrypto } from '@effect/platform-node';
-import type { SecureRandom } from 'effect/crypto';
 import { Cause, Context, DateTime, Effect, Layer, Schema } from 'effect';
 import { SqlError, UniqueViolation } from 'effect/sql/SqlError';
-import { assert, describe, expect, it } from 'effect-rstest';
+import { assert, expect, it } from 'effect-rstest';
 
 import {
   buildCurrentPricingDiscountNonSelection,
@@ -63,14 +62,6 @@ import { composePricingRawLines } from '../../src/services/line-value-compositio
 import { unitPriceCalculationAttempt } from './support/unit-price-calculation.fixture.ts';
 import { makeIssue787Snapshot } from './support/issue-787-material-change.fixture.ts';
 import { calculatePricingUnitPrice } from '../../src/services/unit-price-calculation.service.ts';
-
-/** Scoped owner adapters need the Crypto service that the production runtime provides at its root. */
-const itWithCrypto = {
-  effect: (name: string, body: () => Effect.Effect<void, unknown, SecureRandom.SecureRandom>) =>
-    it.layer(NodeCrypto.layer)(name, (suite) => {
-      suite.effect(name, body);
-    }),
-};
 
 const tenantId = '11111111-1111-4111-8111-111111111111';
 const legalEntityId = '22222222-2222-4222-8222-222222222222';
@@ -378,38 +369,45 @@ const attemptSourceScenario = Effect.fn('test.attemptSourceScenario')(function* 
       },
     },
   });
-  yield* DateTime.makeUnsafe(exactPrice.currencySupport.observedAt).pipe(DateTime.toEpochMillis, TestClock.setTime);
-  const loaded = yield* source.loadFresh(
-    request,
-    {
-      purchaseContextEvidence: evidenceFor(
-        request,
-        subject.kind === 'PROFILE'
-          ? {
-              actorPrincipalId:
-                request.decision.purchasingContext.actor.kind === 'PRINCIPAL'
-                  ? request.decision.purchasingContext.actor.principalId
-                  : scope.principalId,
-              kind: 'PROFILE',
-              partyAuthorityRef: 'party:r1',
-              partyAuthorityRevisionRef: 'party:r1:revision',
-              subject,
-              subjectAuthorityRef: 'profile:r1',
-              subjectAuthorityRevisionRef: 'profile:r1:revision',
-            }
-          : {
-              guestEvidenceAuthorityRef: 'guest-evidence-authority:adapter-790',
-              guestSessionAuthorityRef: 'guest-session-authority:adapter-790',
-              kind: 'GUEST',
-              subject: request.subject,
-              subjectAuthorityRevisionRef: 'guest-authority-revision:adapter-790',
-            },
-      ),
-      sellingLegalEntityId: request.decision.commercialScope.sellingLegalEntityId,
-      tenantId: request.decision.tenantId,
-    },
-    1,
+  const clock = yield* Layer.build(TestClock.layer());
+  yield* DateTime.makeUnsafe(exactPrice.currencySupport.observedAt).pipe(
+    DateTime.toEpochMillis,
+    TestClock.setTime,
+    Effect.provideContext(clock),
   );
+  const loaded = yield* source
+    .loadFresh(
+      request,
+      {
+        purchaseContextEvidence: evidenceFor(
+          request,
+          subject.kind === 'PROFILE'
+            ? {
+                actorPrincipalId:
+                  request.decision.purchasingContext.actor.kind === 'PRINCIPAL'
+                    ? request.decision.purchasingContext.actor.principalId
+                    : scope.principalId,
+                kind: 'PROFILE',
+                partyAuthorityRef: 'party:r1',
+                partyAuthorityRevisionRef: 'party:r1:revision',
+                subject,
+                subjectAuthorityRef: 'profile:r1',
+                subjectAuthorityRevisionRef: 'profile:r1:revision',
+              }
+            : {
+                guestEvidenceAuthorityRef: 'guest-evidence-authority:adapter-790',
+                guestSessionAuthorityRef: 'guest-session-authority:adapter-790',
+                kind: 'GUEST',
+                subject: request.subject,
+                subjectAuthorityRevisionRef: 'guest-authority-revision:adapter-790',
+              },
+        ),
+        sellingLegalEntityId: request.decision.commercialScope.sellingLegalEntityId,
+        tenantId: request.decision.tenantId,
+      },
+      1,
+    )
+    .pipe(Effect.provideContext(clock));
   expect(loaded.attempt.startedAt).toBe(exactPrice.currencySupport.observedAt);
   expect(loaded.attempt.snapshot.requestedAt).toBe(loaded.attempt.startedAt);
   expect(loaded.attempt.completedAt).toBe(
@@ -429,397 +427,6 @@ const attemptSourceScenario = Effect.fn('test.attemptSourceScenario')(function* 
     request,
     resolution,
   };
-});
-
-describe('Current Pricing Decision whole-evaluation production adapters #790', () => {
-  itWithCrypto.effect('reads one ordered ZERO_FLOOR Current set for each stable line meaning', () =>
-    Effect.gen(function* perLineZeroFloorAuthority() {
-      const firstFixture = yield* makeIssue779Scenario({
-        discounts: ['40', '40', '40'],
-        occurrenceId: 'line-790-floor-reader-a',
-      });
-      const secondFixture = yield* makeIssue779Scenario({
-        discounts: ['40', '40', '40'],
-        occurrenceId: 'line-790-floor-reader-b',
-      });
-      const firstRaw = yield* composePricingRawLines(firstFixture.compositionRequest);
-      const secondRaw = yield* composePricingRawLines(secondFixture.compositionRequest);
-      if (firstRaw.outcome !== 'RAW_COMPOSITION_READY' || secondRaw.outcome !== 'RAW_COMPOSITION_READY') {
-        throw new Error('ZERO_FLOOR reader fixture requires two raw-negative lines');
-      }
-      const firstLine = firstRawLine(firstRaw.lines);
-      const originalSecondLine = firstRawLine(secondRaw.lines);
-      const secondPricingBasis = { ...originalSecondLine.line.pricingBasis, quantity: '2' };
-      const secondDecisionLine = { ...originalSecondLine.line, pricingBasis: secondPricingBasis };
-      const secondLine = {
-        ...originalSecondLine,
-        line: secondDecisionLine,
-        unitPriceCalculation: {
-          ...originalSecondLine.unitPriceCalculation,
-          input: { ...originalSecondLine.unitPriceCalculation.input, line: secondDecisionLine },
-        },
-      };
-      const composition: PricingRawCompositionReady = {
-        ...firstRaw,
-        decision: decisionForSubject(
-          { ...firstRaw.decision, lines: [firstLine.line, secondDecisionLine] },
-          {
-            guestEvidenceRef: 'guest-evidence:adapter-790-floor-reader',
-            guestSessionRef: 'guest-session:adapter-790-floor-reader',
-            kind: 'GUEST',
-          },
-        ),
-        lines: [firstLine, secondLine],
-      };
-      const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({
-        decision: composition.decision,
-        subject: {
-          guestEvidenceRef: 'guest-evidence:adapter-790-floor-reader',
-          guestSessionRef: 'guest-session:adapter-790-floor-reader',
-          kind: 'GUEST',
-        },
-      });
-      const queries: Parameters<ZeroFloorAuthorizationPersistence['readCurrentSet']>[0][] = [];
-      const readCurrentSet: ZeroFloorAuthorizationPersistence['readCurrentSet'] = ({ query }) => {
-        queries.push({ query });
-        const line = composition.lines.find(
-          ({ line: decisionLine }) => decisionLine.pricingBasis.quantity === query.pricingBasis.quantity,
-        );
-        if (line === undefined) {
-          return Effect.die(new Error('ZERO_FLOOR query lost its stable occurrence'));
-        }
-        const template = authorizationSetFor(line);
-        const [templateAuthorization] = template.authorizations;
-        if (templateAuthorization === undefined) {
-          return Effect.die(new Error('ZERO_FLOOR fixture requires one authorization'));
-        }
-        const exactPredicateRef = `native-owner-predicate:${query.pricingBasis.quantity}`;
-        const fullQuery = { ...query, exactPredicateRef };
-        const ownerRevision = `zero-floor-set:${line.occurrenceId}`;
-        const verificationRef = `zero-floor-verification:${line.occurrenceId}`;
-        const authorization = {
-          ...templateAuthorization,
-          authorizationRef: `zero-floor-authorization:${line.occurrenceId}`,
-          authorizationRevision: `zero-floor-authorization-revision:${line.occurrenceId}`,
-          businessScope: {
-            catalogSelection: query.catalogSelection,
-            commercialScope: query.commercialScope,
-            pricingBasis: query.pricingBasis,
-            tenantId: query.tenantId,
-          },
-          coveredMeaning: {
-            audienceRefs: query.audienceRefs,
-            materialRevisionRefs: query.materialRevisionRefs,
-          },
-          currencyCode: query.currencyCode,
-        };
-        return Effect.succeed({
-          authority: {
-            generation: 1,
-            observedAt: query.effectiveAt,
-            ownerRevision,
-            ownerRootRef: `zero-floor-root:${line.occurrenceId}`,
-            predicateRef: exactPredicateRef,
-            verificationRef,
-          },
-          authorizationSet: {
-            ...template,
-            authorizations: [authorization],
-            completenessEvidence: {
-              observedAt: query.effectiveAt,
-              ownerRevision,
-              scope: { kind: 'EXACT_PREDICATE', predicateRef: exactPredicateRef },
-            },
-            currentness: {
-              evaluatedAt: query.effectiveAt,
-              observedAt: query.effectiveAt,
-              revalidatedAt: query.effectiveAt,
-              status: 'CURRENT',
-            },
-            exactPredicateRef,
-            ownerRevision,
-            query: fullQuery,
-          },
-          factProofs: [
-            {
-              factRef: authorization.authorizationRef,
-              factRevisionRef: authorization.authorizationRevision,
-              verificationRef,
-            },
-          ],
-          outcome: 'ZERO_FLOOR_AUTHORIZATION_SET_CURRENT',
-        });
-      };
-      const reader = makeCurrentPricingDecisionZeroFloorSetReader({ readCurrentSet });
-      const { loaded } = yield* attemptSourceScenario('RESOLVED');
-      const { attempt } = loaded;
-      const reads = yield* reader.loadCurrent(request, attempt, composition);
-
-      expect(reads.map(({ occurrenceId }) => occurrenceId)).toEqual([firstLine.occurrenceId, secondLine.occurrenceId]);
-      expect(queries).toHaveLength(2);
-      expect(queries.map(({ query }) => query.pricingBasis)).toEqual([
-        firstLine.line.pricingBasis,
-        secondLine.line.pricingBasis,
-      ]);
-      expect(queries.every(({ query }) => !('exactPredicateRef' in query))).toBe(true);
-      expect(queries.every(({ query }) => query.effectiveAt === request.decision.operationTime)).toBe(true);
-      expect(
-        reads.map(({ authorizationSet }) => {
-          if ('failure' in authorizationSet) {
-            return null;
-          }
-          const [authorization] = authorizationSet.authorizations;
-          return authorization?.authorizationRef;
-        }),
-      ).toEqual([
-        `zero-floor-authorization:${firstLine.occurrenceId}`,
-        `zero-floor-authorization:${secondLine.occurrenceId}`,
-      ]);
-    }),
-  );
-
-  itWithCrypto.effect(
-    'binds exact Price candidate-set authority receipts for resolved and authoritative-absence paths',
-    () =>
-      Effect.gen(function* candidateSetReceipts() {
-        const resolved = yield* attemptSourceScenario('RESOLVED');
-        const absent = yield* attemptSourceScenario('ABSENT');
-
-        expect(resolved.candidateSetReads).toEqual([
-          {
-            effectiveAt: resolved.exactLookupRequest.effectiveAt,
-            exactKey: resolved.exactLookupRequest.exactKey,
-          },
-        ]);
-        expect(resolved.loaded.exactPriceLines[0].priceCandidateSetAuthorities).toEqual([
-          {
-            authority: resolved.expectedAuthority,
-            factProofs: resolved.expectedFactProofs,
-            lookupEvidence: resolved.lookupEvidence,
-          },
-        ]);
-        expect(absent.candidateSetReads).toHaveLength(1);
-        expect(absent.loaded.exactPriceLines[0].priceCandidateSetAuthorities).toEqual([
-          { authority: absent.expectedAuthority, factProofs: [], lookupEvidence: absent.lookupEvidence },
-        ]);
-      }),
-  );
-
-  itWithCrypto.effect(
-    'rejects missing native bindings, changed exact owner state, and stale observations (#1279)',
-    () =>
-      Effect.gen(function* invalidNativeProofBindings() {
-        for (const bridge of ['MISSING', 'CHANGED_REVISION', 'STALE'] as const) {
-          for (const kind of ['ABSENT', 'RESOLVED'] as const) {
-            const failure = yield* attemptSourceScenario(kind, bridge).pipe(Effect.flip);
-            expect(failure).toMatchObject({ kind: 'UNVERIFIABLE' });
-          }
-        }
-      }),
-  );
-
-  itWithCrypto.effect('builds canonical NO_APPLICABLE_PRICE only from the owner-proven absence path', () =>
-    Effect.scoped(
-      Effect.gen(function* ownerProvenAbsence() {
-        const scenario = yield* attemptSourceScenario('ABSENT');
-        const adapters = yield* adaptersForScope();
-        const context = yield* Layer.build(adapters);
-        const composition = Context.get(context, CurrentPricingDecisionWholeComposition);
-
-        const outcome = yield* composition.buildNoApplicablePrice({
-          attempt: scenario.loaded.attempt,
-          exactPriceLines: scenario.loaded.exactPriceLines,
-          request: scenario.request,
-        });
-
-        expect(outcome).toMatchObject({
-          lookups: [{ lookup: { kind: 'NO_GROUP_ABSENT' }, status: 'ABSENT' }],
-          outcome: 'NO_APPLICABLE_PRICE',
-        });
-        if (outcome.outcome !== 'NO_APPLICABLE_PRICE') {
-          return yield* Effect.die(new Error('Owner-proven absence must produce canonical NO_APPLICABLE_PRICE'));
-        }
-        expect(outcome.proof.currentness.materialBindings).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              kind: 'ABSENCE',
-              revisionRef: scenario.lookupEvidence.ownerRevision,
-            }),
-          ]),
-        );
-        return outcome;
-      }),
-    ),
-  );
-
-  itWithCrypto.effect('keeps ordinary Promotion unselected and exposes no fabricated Promotion success', () =>
-    Effect.scoped(
-      Effect.gen(function* ordinaryPromotion() {
-        const { compositionRequest } = yield* makeIssue779Scenario();
-        const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({
-          decision: decisionForSubject(compositionRequest.decision, guestSubject),
-          subject: guestSubject,
-        });
-        const adapters = yield* adaptersForScope();
-        const context = yield* Layer.build(adapters);
-        const composition = Context.get(context, CurrentPricingDecisionWholeComposition);
-        const scenario = yield* attemptSourceScenario('ABSENT');
-
-        // SAFETY: Promotion non-selection does not inspect allocation after no Promotion source is selected.
-        const selection = yield* composition.resolvePromotionRequirement({
-          allocation: {} as never,
-          attempt: scenario.loaded.attempt,
-          request,
-        });
-
-        expect(selection).toStrictEqual({ kind: 'PROMOTION_NOT_SELECTED' });
-      }),
-    ),
-  );
-
-  itWithCrypto.effect('keeps missing atomic snapshot authority as an explicit typed unavailable result', () =>
-    Effect.gen(function* typedUnavailable() {
-      const { compositionRequest } = yield* makeIssue779Scenario();
-      const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({
-        decision: decisionForSubject(compositionRequest.decision, guestSubject),
-        subject: guestSubject,
-      });
-      const adapters = yield* adaptersForScope();
-      const purchaseContextEvidence = yield* Schema.decodeEffect(PricingPurchaseContextVerificationEvidenceSchema)({
-        currentness: {
-          evaluatedAt: request.decision.operationTime,
-          observedAt: request.decision.operationTime,
-          validFrom: request.decision.operationTime,
-          validTo: null,
-        },
-        ownerRef: request.decision.purchasingContext.contextRef,
-        ownerRevisionRef: request.decision.purchasingContext.contextRevision,
-        subjectAuthority: {
-          guestEvidenceAuthorityRef: 'guest-evidence-authority:adapter-790',
-          guestSessionAuthorityRef: 'guest-session-authority:adapter-790',
-          kind: 'GUEST',
-          subject: guestSubject,
-          subjectAuthorityRevisionRef: 'guest-authority-revision:adapter-790',
-        },
-        verificationRef: 'purchase-context-verification:adapter-790',
-        verifiedScope: {
-          channelId: request.decision.commercialScope.channelId,
-          legalEntityId: request.decision.commercialScope.sellingLegalEntityId,
-          marketId: request.decision.commercialScope.marketId,
-          tenantId: request.decision.tenantId,
-        },
-      });
-      const unavailable = yield* Effect.scoped(
-        Effect.gen(function* unavailableAttempt() {
-          const context = yield* Layer.build(adapters);
-          const source = Context.get(context, CurrentPricingDecisionAttemptSource);
-          return yield* Effect.flip(
-            source.loadFresh(
-              request,
-              {
-                purchaseContextEvidence,
-                sellingLegalEntityId: request.decision.commercialScope.sellingLegalEntityId,
-                tenantId: request.decision.tenantId,
-              },
-              1,
-            ),
-          );
-        }),
-      );
-
-      expect(Schema.is(CurrentPricingDecisionOwnerReadFailure)(unavailable)).toBe(true);
-      expect(unavailable).toMatchObject({
-        kind: 'UNAVAILABLE',
-        ownerRefs: ['pricing-currency-support:current-set'],
-      });
-    }),
-  );
-
-  itWithCrypto.effect('does not encode an assigned Discount audience with retained contributions as nonselection', () =>
-    Effect.gen(function* assignedAudience() {
-      const commercialTotal = yield* assignedCommercialTotal();
-      const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({
-        decision: commercialTotal.decision,
-        subject: commercialTotal.decision.purchasingContext.subject,
-      });
-      const subjectEvidence = evidenceFor(request, {
-        actorPrincipalId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
-        kind: 'PROFILE',
-        partyAuthorityRef: 'party-authority:adapter-790',
-        partyAuthorityRevisionRef: 'party-authority-revision:adapter-790',
-        subject: request.subject,
-        subjectAuthorityRef: 'profile-authority:adapter-790',
-        subjectAuthorityRevisionRef: 'profile-authority-revision:adapter-790',
-      });
-
-      const selection = yield* buildCurrentPricingDiscountNonSelection({
-        commercialTotal,
-        request,
-        subjectEvidence,
-      });
-
-      expect(selection).toEqual({ kind: 'DISCOUNT_AUDIENCE_SELECTED' });
-    }),
-  );
-
-  itWithCrypto.effect('rejects forged Guest CCC evidence for a Profile Discount audience decision', () =>
-    Effect.gen(function* forgedGuestEvidence() {
-      const commercialTotal = yield* assignedCommercialTotal();
-      const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({
-        decision: commercialTotal.decision,
-        subject: commercialTotal.decision.purchasingContext.subject,
-      });
-      const forgedGuest = {
-        guestEvidenceRef: 'guest-evidence:forged:adapter-790',
-        guestSessionRef: 'guest-session:forged:adapter-790',
-        kind: 'GUEST' as const,
-      };
-      const subjectEvidence = evidenceFor(request, {
-        guestEvidenceAuthorityRef: 'guest-evidence-authority:forged:adapter-790',
-        guestSessionAuthorityRef: 'guest-session-authority:forged:adapter-790',
-        kind: 'GUEST',
-        subject: forgedGuest,
-        subjectAuthorityRevisionRef: 'guest-authority-revision:forged:adapter-790',
-      });
-
-      const rejected = yield* Effect.flip(
-        buildCurrentPricingDiscountNonSelection({ commercialTotal, request, subjectEvidence }),
-      );
-
-      expect(rejected).toMatchObject({
-        kind: 'UNVERIFIABLE',
-        ownerRefs: ['commerce-customer-context:discount-audience'],
-      });
-    }),
-  );
-
-  itWithCrypto.effect('rejects forged Profile CCC evidence for a Guest Discount audience decision', () =>
-    Effect.gen(function* forgedProfileEvidence() {
-      const commercialTotal = yield* assignedCommercialTotal();
-      const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({
-        decision: decisionForSubject(commercialTotal.decision, guestSubject),
-        subject: guestSubject,
-      });
-      const subjectEvidence = evidenceFor(request, {
-        actorPrincipalId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
-        kind: 'PROFILE',
-        partyAuthorityRef: 'party-authority:forged:adapter-790',
-        partyAuthorityRevisionRef: 'party-authority-revision:forged:adapter-790',
-        subject: profileSubject,
-        subjectAuthorityRef: 'profile-authority:forged:adapter-790',
-        subjectAuthorityRevisionRef: 'profile-authority-revision:forged:adapter-790',
-      });
-
-      const rejected = yield* Effect.flip(
-        buildCurrentPricingDiscountNonSelection({ commercialTotal, request, subjectEvidence }),
-      );
-
-      expect(rejected).toMatchObject({
-        kind: 'UNVERIFIABLE',
-        ownerRefs: ['commerce-customer-context:discount-audience'],
-      });
-    }),
-  );
 });
 
 // Component regression only: Catalog/Price/CCC reads and the final-fence evaluator are injected.
@@ -923,113 +530,508 @@ const preproposalIssuanceScenario = Effect.fn('test.preproposalIssuanceScenario'
   },
 );
 
-itWithCrypto.effect(
-  'carries the real preproposal candidate through registered issuance and basis completion verification',
-  () =>
-    Effect.gen(function* preproposalProducerBinding() {
-      const scenario = yield* preproposalIssuanceScenario();
-      const writes: string[] = [];
-      const services = {
-        lookupInvocation: () => Effect.succeedNone,
-        resolveFresh: scenario.resolver,
-      };
-      const result = yield* applyQuotationManagement(scenario.payload, scenario.trusted, {
-        ...services,
-        store: ({ quotation }) => {
-          writes.push(quotation.binding.candidateRef);
-          return Effect.succeed(quotation);
-        },
-      });
-      expect(result.quotation.binding.candidateRef).toBe(scenario.actualCandidateRef);
-      expect(result.quotation.binding.candidateRef).not.toBe(scenario.sourceRef);
-      expect(scenario.actualCandidateRef).toBe(currentPricingDecisionCandidateRef(scenario.currentDecision));
-      expect(result.quotation.quotationRef).toBe(`pricing:quotation:${scenario.trusted.actionInvocationId}`);
-      expect(pricingQuotationMatchesCurrentDecision(result.quotation, scenario.currentDecision)).toBe(true);
-      assert(scenario.currentDecision.subject.kind === 'PROFILE');
-      const selector = { sourceRef: scenario.sourceRef, sourceRevision: '1' };
-      const retained = {
-        legalEntityId: scenario.trusted.legalEntityId,
-        pricingCandidateRef: scenario.actualCandidateRef,
-        pricingInput: scenario.currentDecision,
-        profileRef: scenario.currentDecision.subject.profileRef,
-        retainedPricingInput: scenario.currentDecision,
-        ...selector,
-        tenantId: scenario.trusted.tenantId,
-      };
-      yield* verifyPreapprovalQuotationBinding(selector, retained, result.quotation, result.quotation.issuedAt);
-      for (const changed of [
-        { ...selector, sourceRef: scenario.actualCandidateRef },
-        { ...selector, sourceRef: '55555555-5555-4555-8555-555555555555' },
-        { ...selector, sourceRevision: '2' },
-      ]) {
-        const failure = yield* verifyPreapprovalQuotationBinding(
-          changed,
-          retained,
-          result.quotation,
-          result.quotation.issuedAt,
-        ).pipe(Effect.flip);
-        expect(failure).toMatchObject({ code: 'read_handler_unavailable' });
-      }
-      for (const changed of [
-        { ...retained, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
-        { ...retained, legalEntityId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' },
-        { ...retained, pricingCandidateRef: scenario.sourceRef },
-        { ...retained, profileRef: { ...retained.profileRef, resourceId: 'foreign-profile' } },
-      ]) {
-        const failure = yield* verifyPreapprovalQuotationBinding(
-          selector,
-          changed,
-          result.quotation,
-          result.quotation.issuedAt,
-        ).pipe(Effect.flip);
-        expect(failure).toMatchObject({ code: 'read_handler_unavailable' });
-      }
+const preproposalProducerBindingScenario = Effect.gen(function* preproposalProducerBinding() {
+  const scenario = yield* preproposalIssuanceScenario();
+  const writes: string[] = [];
+  const services = {
+    lookupInvocation: () => Effect.succeedNone,
+    resolveFresh: scenario.resolver,
+  };
+  const result = yield* applyQuotationManagement(scenario.payload, scenario.trusted, {
+    ...services,
+    store: ({ quotation }) => {
+      writes.push(quotation.binding.candidateRef);
+      return Effect.succeed(quotation);
+    },
+  });
+  expect(result.quotation.binding.candidateRef).toBe(scenario.actualCandidateRef);
+  expect(result.quotation.binding.candidateRef).not.toBe(scenario.sourceRef);
+  expect(scenario.actualCandidateRef).toBe(currentPricingDecisionCandidateRef(scenario.currentDecision));
+  expect(result.quotation.quotationRef).toBe(`pricing:quotation:${scenario.trusted.actionInvocationId}`);
+  expect(pricingQuotationMatchesCurrentDecision(result.quotation, scenario.currentDecision)).toBe(true);
+  assert(scenario.currentDecision.subject.kind === 'PROFILE');
+  const selector = { sourceRef: scenario.sourceRef, sourceRevision: '1' };
+  const retained = {
+    legalEntityId: scenario.trusted.legalEntityId,
+    pricingCandidateRef: scenario.actualCandidateRef,
+    pricingInput: scenario.currentDecision,
+    profileRef: scenario.currentDecision.subject.profileRef,
+    retainedPricingInput: scenario.currentDecision,
+    ...selector,
+    tenantId: scenario.trusted.tenantId,
+  };
+  yield* verifyPreapprovalQuotationBinding(selector, retained, result.quotation, result.quotation.issuedAt);
+  for (const changed of [
+    { ...selector, sourceRef: scenario.actualCandidateRef },
+    { ...selector, sourceRef: '55555555-5555-4555-8555-555555555555' },
+    { ...selector, sourceRevision: '2' },
+  ]) {
+    const failure = yield* verifyPreapprovalQuotationBinding(
+      changed,
+      retained,
+      result.quotation,
+      result.quotation.issuedAt,
+    ).pipe(Effect.flip);
+    expect(failure).toMatchObject({ code: 'read_handler_unavailable' });
+  }
+  for (const changed of [
+    { ...retained, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+    { ...retained, legalEntityId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' },
+    { ...retained, pricingCandidateRef: scenario.sourceRef },
+    { ...retained, profileRef: { ...retained.profileRef, resourceId: 'foreign-profile' } },
+  ]) {
+    const failure = yield* verifyPreapprovalQuotationBinding(
+      selector,
+      changed,
+      result.quotation,
+      result.quotation.issuedAt,
+    ).pipe(Effect.flip);
+    expect(failure).toMatchObject({ code: 'read_handler_unavailable' });
+  }
 
-      const rejected = yield* applyQuotationManagement(
-        { ...scenario.payload, candidateRef: scenario.sourceRef },
-        scenario.trusted,
-        { ...services, store: () => Effect.die('UUID candidate must fail before issuance/storage') },
-      ).pipe(Effect.flip);
-      expect(rejected).toMatchObject({ code: 'manage_quotation_current_authority_unavailable' });
-      expect(writes).toEqual([scenario.actualCandidateRef]);
-      for (const purchasingContext of [
-        {
-          ...scenario.currentDecision.decision.purchasingContext,
-          contextRef: 'ccc:preproposal:55555555-5555-4555-8555-555555555555',
-        },
-        { ...scenario.currentDecision.decision.purchasingContext, contextRevision: 'foreign-revision' },
-        {
-          ...scenario.currentDecision.decision.purchasingContext,
-          actor: { kind: 'PRINCIPAL' as const, principalId: 'foreign-buyer' },
-        },
-      ]) {
-        expect(
-          pricingQuotationMatchesCurrentDecision(result.quotation, {
-            ...scenario.currentDecision,
-            decision: { ...scenario.currentDecision.decision, purchasingContext },
-          }),
-        ).toBe(false);
-      }
-      expect(
-        pricingQuotationMatchesCurrentDecision(result.quotation, {
-          ...scenario.currentDecision,
-          decision: { ...scenario.currentDecision.decision, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
-        }),
-      ).toBe(false);
-      // Identity and amount alone cannot prove the Cart/material input, even if the caller leaves total unchanged.
-      expect(
-        pricingQuotationMatchesCurrentDecision(result.quotation, {
-          ...scenario.currentDecision,
-          decision: {
-            ...scenario.currentDecision.decision,
-            lines: scenario.currentDecision.decision.lines.map((line) => ({
-              ...line,
-              catalog: { ...line.catalog, quantity: { ...line.catalog.quantity, resulting: '2' } },
-            })),
-          },
-        }),
-      ).toBe(false);
+  const rejected = yield* applyQuotationManagement(
+    { ...scenario.payload, candidateRef: scenario.sourceRef },
+    scenario.trusted,
+    { ...services, store: () => Effect.die('UUID candidate must fail before issuance/storage') },
+  ).pipe(Effect.flip);
+  expect(rejected).toMatchObject({ code: 'manage_quotation_current_authority_unavailable' });
+  expect(writes).toEqual([scenario.actualCandidateRef]);
+  for (const purchasingContext of [
+    {
+      ...scenario.currentDecision.decision.purchasingContext,
+      contextRef: 'ccc:preproposal:55555555-5555-4555-8555-555555555555',
+    },
+    { ...scenario.currentDecision.decision.purchasingContext, contextRevision: 'foreign-revision' },
+    {
+      ...scenario.currentDecision.decision.purchasingContext,
+      actor: { kind: 'PRINCIPAL' as const, principalId: 'foreign-buyer' },
+    },
+  ]) {
+    expect(
+      pricingQuotationMatchesCurrentDecision(result.quotation, {
+        ...scenario.currentDecision,
+        decision: { ...scenario.currentDecision.decision, purchasingContext },
+      }),
+    ).toBe(false);
+  }
+  expect(
+    pricingQuotationMatchesCurrentDecision(result.quotation, {
+      ...scenario.currentDecision,
+      decision: { ...scenario.currentDecision.decision, tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
     }),
+  ).toBe(false);
+  // Identity and amount alone cannot prove the Cart/material input, even if the caller leaves total unchanged.
+  expect(
+    pricingQuotationMatchesCurrentDecision(result.quotation, {
+      ...scenario.currentDecision,
+      decision: {
+        ...scenario.currentDecision.decision,
+        lines: scenario.currentDecision.decision.lines.map((line) => ({
+          ...line,
+          catalog: { ...line.catalog, quantity: { ...line.catalog.quantity, resulting: '2' } },
+        })),
+      },
+    }),
+  ).toBe(false);
+});
+
+it.layer(NodeCrypto.layerSecureRandom)(
+  'Current Pricing Decision whole-evaluation production adapters #790',
+  (suite) => {
+    suite.effect('reads one ordered ZERO_FLOOR Current set for each stable line meaning', () =>
+      Effect.gen(function* perLineZeroFloorAuthority() {
+        const firstFixture = yield* makeIssue779Scenario({
+          discounts: ['40', '40', '40'],
+          occurrenceId: 'line-790-floor-reader-a',
+        });
+        const secondFixture = yield* makeIssue779Scenario({
+          discounts: ['40', '40', '40'],
+          occurrenceId: 'line-790-floor-reader-b',
+        });
+        const firstRaw = yield* composePricingRawLines(firstFixture.compositionRequest);
+        const secondRaw = yield* composePricingRawLines(secondFixture.compositionRequest);
+        if (firstRaw.outcome !== 'RAW_COMPOSITION_READY' || secondRaw.outcome !== 'RAW_COMPOSITION_READY') {
+          throw new Error('ZERO_FLOOR reader fixture requires two raw-negative lines');
+        }
+        const firstLine = firstRawLine(firstRaw.lines);
+        const originalSecondLine = firstRawLine(secondRaw.lines);
+        const secondPricingBasis = { ...originalSecondLine.line.pricingBasis, quantity: '2' };
+        const secondDecisionLine = { ...originalSecondLine.line, pricingBasis: secondPricingBasis };
+        const secondLine = {
+          ...originalSecondLine,
+          line: secondDecisionLine,
+          unitPriceCalculation: {
+            ...originalSecondLine.unitPriceCalculation,
+            input: { ...originalSecondLine.unitPriceCalculation.input, line: secondDecisionLine },
+          },
+        };
+        const composition: PricingRawCompositionReady = {
+          ...firstRaw,
+          decision: decisionForSubject(
+            { ...firstRaw.decision, lines: [firstLine.line, secondDecisionLine] },
+            {
+              guestEvidenceRef: 'guest-evidence:adapter-790-floor-reader',
+              guestSessionRef: 'guest-session:adapter-790-floor-reader',
+              kind: 'GUEST',
+            },
+          ),
+          lines: [firstLine, secondLine],
+        };
+        const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({
+          decision: composition.decision,
+          subject: {
+            guestEvidenceRef: 'guest-evidence:adapter-790-floor-reader',
+            guestSessionRef: 'guest-session:adapter-790-floor-reader',
+            kind: 'GUEST',
+          },
+        });
+        const queries: Parameters<ZeroFloorAuthorizationPersistence['readCurrentSet']>[0][] = [];
+        const readCurrentSet: ZeroFloorAuthorizationPersistence['readCurrentSet'] = ({ query }) => {
+          queries.push({ query });
+          const line = composition.lines.find(
+            ({ line: decisionLine }) => decisionLine.pricingBasis.quantity === query.pricingBasis.quantity,
+          );
+          if (line === undefined) {
+            return Effect.die(new Error('ZERO_FLOOR query lost its stable occurrence'));
+          }
+          const template = authorizationSetFor(line);
+          const [templateAuthorization] = template.authorizations;
+          if (templateAuthorization === undefined) {
+            return Effect.die(new Error('ZERO_FLOOR fixture requires one authorization'));
+          }
+          const exactPredicateRef = `native-owner-predicate:${query.pricingBasis.quantity}`;
+          const fullQuery = { ...query, exactPredicateRef };
+          const ownerRevision = `zero-floor-set:${line.occurrenceId}`;
+          const verificationRef = `zero-floor-verification:${line.occurrenceId}`;
+          const authorization = {
+            ...templateAuthorization,
+            authorizationRef: `zero-floor-authorization:${line.occurrenceId}`,
+            authorizationRevision: `zero-floor-authorization-revision:${line.occurrenceId}`,
+            businessScope: {
+              catalogSelection: query.catalogSelection,
+              commercialScope: query.commercialScope,
+              pricingBasis: query.pricingBasis,
+              tenantId: query.tenantId,
+            },
+            coveredMeaning: {
+              audienceRefs: query.audienceRefs,
+              materialRevisionRefs: query.materialRevisionRefs,
+            },
+            currencyCode: query.currencyCode,
+          };
+          return Effect.succeed({
+            authority: {
+              generation: 1,
+              observedAt: query.effectiveAt,
+              ownerRevision,
+              ownerRootRef: `zero-floor-root:${line.occurrenceId}`,
+              predicateRef: exactPredicateRef,
+              verificationRef,
+            },
+            authorizationSet: {
+              ...template,
+              authorizations: [authorization],
+              completenessEvidence: {
+                observedAt: query.effectiveAt,
+                ownerRevision,
+                scope: { kind: 'EXACT_PREDICATE', predicateRef: exactPredicateRef },
+              },
+              currentness: {
+                evaluatedAt: query.effectiveAt,
+                observedAt: query.effectiveAt,
+                revalidatedAt: query.effectiveAt,
+                status: 'CURRENT',
+              },
+              exactPredicateRef,
+              ownerRevision,
+              query: fullQuery,
+            },
+            factProofs: [
+              {
+                factRef: authorization.authorizationRef,
+                factRevisionRef: authorization.authorizationRevision,
+                verificationRef,
+              },
+            ],
+            outcome: 'ZERO_FLOOR_AUTHORIZATION_SET_CURRENT',
+          });
+        };
+        const reader = makeCurrentPricingDecisionZeroFloorSetReader({ readCurrentSet });
+        const { loaded } = yield* attemptSourceScenario('RESOLVED');
+        const { attempt } = loaded;
+        const reads = yield* reader.loadCurrent(request, attempt, composition);
+
+        expect(reads.map(({ occurrenceId }) => occurrenceId)).toEqual([
+          firstLine.occurrenceId,
+          secondLine.occurrenceId,
+        ]);
+        expect(queries).toHaveLength(2);
+        expect(queries.map(({ query }) => query.pricingBasis)).toEqual([
+          firstLine.line.pricingBasis,
+          secondLine.line.pricingBasis,
+        ]);
+        expect(queries.every(({ query }) => !('exactPredicateRef' in query))).toBe(true);
+        expect(queries.every(({ query }) => query.effectiveAt === request.decision.operationTime)).toBe(true);
+        expect(
+          reads.map(({ authorizationSet }) => {
+            if ('failure' in authorizationSet) {
+              return null;
+            }
+            const [authorization] = authorizationSet.authorizations;
+            return authorization?.authorizationRef;
+          }),
+        ).toEqual([
+          `zero-floor-authorization:${firstLine.occurrenceId}`,
+          `zero-floor-authorization:${secondLine.occurrenceId}`,
+        ]);
+      }),
+    );
+
+    suite.effect(
+      'binds exact Price candidate-set authority receipts for resolved and authoritative-absence paths',
+      () =>
+        Effect.gen(function* candidateSetReceipts() {
+          const resolved = yield* attemptSourceScenario('RESOLVED');
+          const absent = yield* attemptSourceScenario('ABSENT');
+
+          expect(resolved.candidateSetReads).toEqual([
+            {
+              effectiveAt: resolved.exactLookupRequest.effectiveAt,
+              exactKey: resolved.exactLookupRequest.exactKey,
+            },
+          ]);
+          expect(resolved.loaded.exactPriceLines[0].priceCandidateSetAuthorities).toEqual([
+            {
+              authority: resolved.expectedAuthority,
+              factProofs: resolved.expectedFactProofs,
+              lookupEvidence: resolved.lookupEvidence,
+            },
+          ]);
+          expect(absent.candidateSetReads).toHaveLength(1);
+          expect(absent.loaded.exactPriceLines[0].priceCandidateSetAuthorities).toEqual([
+            { authority: absent.expectedAuthority, factProofs: [], lookupEvidence: absent.lookupEvidence },
+          ]);
+        }),
+    );
+
+    suite.effect('rejects missing native bindings, changed exact owner state, and stale observations (#1279)', () =>
+      Effect.gen(function* invalidNativeProofBindings() {
+        for (const bridge of ['MISSING', 'CHANGED_REVISION', 'STALE'] as const) {
+          for (const kind of ['ABSENT', 'RESOLVED'] as const) {
+            const failure = yield* attemptSourceScenario(kind, bridge).pipe(Effect.flip);
+            expect(failure).toMatchObject({ kind: 'UNVERIFIABLE' });
+          }
+        }
+      }),
+    );
+
+    suite.effect('builds canonical NO_APPLICABLE_PRICE only from the owner-proven absence path', () =>
+      Effect.scoped(
+        Effect.gen(function* ownerProvenAbsence() {
+          const scenario = yield* attemptSourceScenario('ABSENT');
+          const adapters = yield* adaptersForScope();
+          const context = yield* Layer.build(adapters);
+          const composition = Context.get(context, CurrentPricingDecisionWholeComposition);
+
+          const outcome = yield* composition.buildNoApplicablePrice({
+            attempt: scenario.loaded.attempt,
+            exactPriceLines: scenario.loaded.exactPriceLines,
+            request: scenario.request,
+          });
+
+          expect(outcome).toMatchObject({
+            lookups: [{ lookup: { kind: 'NO_GROUP_ABSENT' }, status: 'ABSENT' }],
+            outcome: 'NO_APPLICABLE_PRICE',
+          });
+          if (outcome.outcome !== 'NO_APPLICABLE_PRICE') {
+            return yield* Effect.die(new Error('Owner-proven absence must produce canonical NO_APPLICABLE_PRICE'));
+          }
+          expect(outcome.proof.currentness.materialBindings).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                kind: 'ABSENCE',
+                revisionRef: scenario.lookupEvidence.ownerRevision,
+              }),
+            ]),
+          );
+          return outcome;
+        }),
+      ),
+    );
+
+    suite.effect('keeps ordinary Promotion unselected and exposes no fabricated Promotion success', () =>
+      Effect.scoped(
+        Effect.gen(function* ordinaryPromotion() {
+          const { compositionRequest } = yield* makeIssue779Scenario();
+          const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({
+            decision: decisionForSubject(compositionRequest.decision, guestSubject),
+            subject: guestSubject,
+          });
+          const adapters = yield* adaptersForScope();
+          const context = yield* Layer.build(adapters);
+          const composition = Context.get(context, CurrentPricingDecisionWholeComposition);
+          const scenario = yield* attemptSourceScenario('ABSENT');
+
+          // SAFETY: Promotion non-selection does not inspect allocation after no Promotion source is selected.
+          const selection = yield* composition.resolvePromotionRequirement({
+            allocation: {} as never,
+            attempt: scenario.loaded.attempt,
+            request,
+          });
+
+          expect(selection).toStrictEqual({ kind: 'PROMOTION_NOT_SELECTED' });
+        }),
+      ),
+    );
+
+    suite.effect('keeps missing atomic snapshot authority as an explicit typed unavailable result', () =>
+      Effect.gen(function* typedUnavailable() {
+        const { compositionRequest } = yield* makeIssue779Scenario();
+        const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({
+          decision: decisionForSubject(compositionRequest.decision, guestSubject),
+          subject: guestSubject,
+        });
+        const adapters = yield* adaptersForScope();
+        const purchaseContextEvidence = yield* Schema.decodeEffect(PricingPurchaseContextVerificationEvidenceSchema)({
+          currentness: {
+            evaluatedAt: request.decision.operationTime,
+            observedAt: request.decision.operationTime,
+            validFrom: request.decision.operationTime,
+            validTo: null,
+          },
+          ownerRef: request.decision.purchasingContext.contextRef,
+          ownerRevisionRef: request.decision.purchasingContext.contextRevision,
+          subjectAuthority: {
+            guestEvidenceAuthorityRef: 'guest-evidence-authority:adapter-790',
+            guestSessionAuthorityRef: 'guest-session-authority:adapter-790',
+            kind: 'GUEST',
+            subject: guestSubject,
+            subjectAuthorityRevisionRef: 'guest-authority-revision:adapter-790',
+          },
+          verificationRef: 'purchase-context-verification:adapter-790',
+          verifiedScope: {
+            channelId: request.decision.commercialScope.channelId,
+            legalEntityId: request.decision.commercialScope.sellingLegalEntityId,
+            marketId: request.decision.commercialScope.marketId,
+            tenantId: request.decision.tenantId,
+          },
+        });
+        const unavailable = yield* Effect.scoped(
+          Effect.gen(function* unavailableAttempt() {
+            const context = yield* Layer.build(adapters);
+            const source = Context.get(context, CurrentPricingDecisionAttemptSource);
+            return yield* Effect.flip(
+              source.loadFresh(
+                request,
+                {
+                  purchaseContextEvidence,
+                  sellingLegalEntityId: request.decision.commercialScope.sellingLegalEntityId,
+                  tenantId: request.decision.tenantId,
+                },
+                1,
+              ),
+            );
+          }),
+        );
+
+        expect(Schema.is(CurrentPricingDecisionOwnerReadFailure)(unavailable)).toBe(true);
+        expect(unavailable).toMatchObject({
+          kind: 'UNAVAILABLE',
+          ownerRefs: ['pricing-currency-support:current-set'],
+        });
+      }),
+    );
+
+    suite.effect('does not encode an assigned Discount audience with retained contributions as nonselection', () =>
+      Effect.gen(function* assignedAudience() {
+        const commercialTotal = yield* assignedCommercialTotal();
+        const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({
+          decision: commercialTotal.decision,
+          subject: commercialTotal.decision.purchasingContext.subject,
+        });
+        const subjectEvidence = evidenceFor(request, {
+          actorPrincipalId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          kind: 'PROFILE',
+          partyAuthorityRef: 'party-authority:adapter-790',
+          partyAuthorityRevisionRef: 'party-authority-revision:adapter-790',
+          subject: request.subject,
+          subjectAuthorityRef: 'profile-authority:adapter-790',
+          subjectAuthorityRevisionRef: 'profile-authority-revision:adapter-790',
+        });
+
+        const selection = yield* buildCurrentPricingDiscountNonSelection({
+          commercialTotal,
+          request,
+          subjectEvidence,
+        });
+
+        expect(selection).toEqual({ kind: 'DISCOUNT_AUDIENCE_SELECTED' });
+      }),
+    );
+
+    suite.effect('rejects forged Guest CCC evidence for a Profile Discount audience decision', () =>
+      Effect.gen(function* forgedGuestEvidence() {
+        const commercialTotal = yield* assignedCommercialTotal();
+        const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({
+          decision: commercialTotal.decision,
+          subject: commercialTotal.decision.purchasingContext.subject,
+        });
+        const forgedGuest = {
+          guestEvidenceRef: 'guest-evidence:forged:adapter-790',
+          guestSessionRef: 'guest-session:forged:adapter-790',
+          kind: 'GUEST' as const,
+        };
+        const subjectEvidence = evidenceFor(request, {
+          guestEvidenceAuthorityRef: 'guest-evidence-authority:forged:adapter-790',
+          guestSessionAuthorityRef: 'guest-session-authority:forged:adapter-790',
+          kind: 'GUEST',
+          subject: forgedGuest,
+          subjectAuthorityRevisionRef: 'guest-authority-revision:forged:adapter-790',
+        });
+
+        const rejected = yield* Effect.flip(
+          buildCurrentPricingDiscountNonSelection({ commercialTotal, request, subjectEvidence }),
+        );
+
+        expect(rejected).toMatchObject({
+          kind: 'UNVERIFIABLE',
+          ownerRefs: ['commerce-customer-context:discount-audience'],
+        });
+      }),
+    );
+
+    suite.effect('rejects forged Profile CCC evidence for a Guest Discount audience decision', () =>
+      Effect.gen(function* forgedProfileEvidence() {
+        const commercialTotal = yield* assignedCommercialTotal();
+        const request = yield* Schema.decodeEffect(CurrentPricingDecisionRequestSchema)({
+          decision: decisionForSubject(commercialTotal.decision, guestSubject),
+          subject: guestSubject,
+        });
+        const subjectEvidence = evidenceFor(request, {
+          actorPrincipalId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          kind: 'PROFILE',
+          partyAuthorityRef: 'party-authority:forged:adapter-790',
+          partyAuthorityRevisionRef: 'party-authority-revision:forged:adapter-790',
+          subject: profileSubject,
+          subjectAuthorityRef: 'profile-authority:forged:adapter-790',
+          subjectAuthorityRevisionRef: 'profile-authority-revision:forged:adapter-790',
+        });
+
+        const rejected = yield* Effect.flip(
+          buildCurrentPricingDiscountNonSelection({ commercialTotal, request, subjectEvidence }),
+        );
+
+        expect(rejected).toMatchObject({
+          kind: 'UNVERIFIABLE',
+          ownerRefs: ['commerce-customer-context:discount-audience'],
+        });
+      }),
+    );
+    suite.effect(
+      'carries the real preproposal candidate through registered issuance and basis completion verification',
+      () => preproposalProducerBindingScenario,
+    );
+  },
 );
 
 const counterpartyRef = {
@@ -1281,8 +1283,8 @@ const profileEvidenceFor = (request: CurrentPricingDecisionRequest) =>
     subjectAuthorityRevisionRef: 'profile-authority-revision:counterparty-discount',
   });
 
-describe('Counterparty Discount verified-empty evidence', () => {
-  itWithCrypto.effect('retains the verified-empty whole-purchase set as Discount evidence', () =>
+it.layer(NodeCrypto.layerSecureRandom)('Counterparty Discount verified-empty evidence', (suite) => {
+  suite.effect('retains the verified-empty whole-purchase set as Discount evidence', () =>
     Effect.gen(function* verifiedEmpty() {
       const request = yield* counterpartyRequest();
       const empty = currentSetFor(wholePurchasePredicate(request));
@@ -1295,7 +1297,7 @@ describe('Counterparty Discount verified-empty evidence', () => {
     }),
   );
 
-  itWithCrypto.effect('retains each exact line basis before the whole purchase in material-evidence order', () =>
+  suite.effect('retains each exact line basis before the whole purchase in material-evidence order', () =>
     Effect.gen(function* verifiedEmptyPerBasis() {
       const request = yield* counterpartyRequest();
       const unitPrice = yield* calculatePricingUnitPrice(
@@ -1337,7 +1339,7 @@ describe('Counterparty Discount verified-empty evidence', () => {
     }),
   );
 
-  itWithCrypto.effect('keeps the next applicability boundary of a verified-empty set', () =>
+  suite.effect('keeps the next applicability boundary of a verified-empty set', () =>
     Effect.gen(function* retainedBoundary() {
       const request = yield* counterpartyRequest();
       const boundary = '2026-09-28T13:00:00.000Z';
@@ -1352,7 +1354,7 @@ describe('Counterparty Discount verified-empty evidence', () => {
     }),
   );
 
-  itWithCrypto.effect('selects the Counterparty Discount audience on an owner NONE Price path', () =>
+  suite.effect('selects the Counterparty Discount audience on an owner NONE Price path', () =>
     Effect.gen(function* counterpartyAudienceSelected() {
       const counterpartyTotal = yield* ownerNoneCommercialTotal({
         ...counterpartySubject.profileRef,
@@ -1392,7 +1394,7 @@ describe('Counterparty Discount verified-empty evidence', () => {
     }),
   );
 
-  itWithCrypto.effect('publishes a verified-empty set as VERIFIED_ABSENT bounded by its next boundary', () =>
+  suite.effect('publishes a verified-empty set as VERIFIED_ABSENT bounded by its next boundary', () =>
     Effect.gen(function* boundaryNotCrossed() {
       const request = yield* counterpartyRequest();
       const boundary = '2026-09-28T13:00:00.000Z';
@@ -1413,7 +1415,7 @@ describe('Counterparty Discount verified-empty evidence', () => {
     }),
   );
 
-  itWithCrypto.effect('fails STALE when the whole attempt completes at the next applicability boundary', () =>
+  suite.effect('fails STALE when the whole attempt completes at the next applicability boundary', () =>
     Effect.gen(function* boundaryCrossed() {
       const request = yield* counterpartyRequest();
       const scheduled = currentSetFor(wholePurchasePredicate(request), [], counterpartyBoundaryAttempt.completedAt);
@@ -1429,7 +1431,7 @@ describe('Counterparty Discount verified-empty evidence', () => {
     }),
   );
 
-  itWithCrypto.effect('fails closed when a Discount exists for the Counterparty audience', () =>
+  suite.effect('fails closed when a Discount exists for the Counterparty audience', () =>
     Effect.gen(function* presentDiscount() {
       const request = yield* counterpartyRequest();
       const predicate = wholePurchasePredicate(request);
@@ -1444,7 +1446,7 @@ describe('Counterparty Discount verified-empty evidence', () => {
     }),
   );
 
-  itWithCrypto.effect('fails closed without any lookup when a Price Group audience is assigned', () =>
+  suite.effect('fails closed without any lookup when a Price Group audience is assigned', () =>
     Effect.gen(function* assignedAudience() {
       const request = yield* counterpartyRequest();
       const { compositionRequest } = yield* makeIssue779Scenario();
@@ -1465,7 +1467,7 @@ describe('Counterparty Discount verified-empty evidence', () => {
     }),
   );
 
-  itWithCrypto.effect('fails closed when the owner returns no verification for the Current set', () =>
+  suite.effect('fails closed when the owner returns no verification for the Current set', () =>
     Effect.gen(function* verificationAbsent() {
       const request = yield* counterpartyRequest();
       const failure = yield* withReader([{ kind: 'NO_ROWS' }], ({ reader }) =>
@@ -1476,7 +1478,7 @@ describe('Counterparty Discount verified-empty evidence', () => {
     }),
   );
 
-  itWithCrypto.effect('fails closed when the owner proof binds a different predicate than the one requested', () =>
+  suite.effect('fails closed when the owner proof binds a different predicate than the one requested', () =>
     Effect.gen(function* driftedPredicate() {
       const request = yield* counterpartyRequest();
       const drifted = yield* Schema.decodeEffect(PricingContractualDiscountSetPredicateSchema)({
@@ -1491,7 +1493,7 @@ describe('Counterparty Discount verified-empty evidence', () => {
     }),
   );
 
-  itWithCrypto.effect('fails closed when the owner read itself is unavailable', () =>
+  suite.effect('fails closed when the owner read itself is unavailable', () =>
     Effect.gen(function* ownerUnavailable() {
       const request = yield* counterpartyRequest();
       const failure = yield* withReader([{ kind: 'FAIL' }], ({ reader }) =>

@@ -2,7 +2,7 @@ import { PortalAuthEndpoint, PortalSessionRelay } from '@app/storefront-foundati
 import type { PortalSignInResult } from '@app/storefront-foundation/d24';
 import { redactText } from '@app/storefront-foundation/bff';
 import { fakeNetwork, json } from '@app/storefront-foundation/testing';
-import { DateTime, Effect, Layer, Option, Redacted } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Redacted } from 'effect';
 import { HttpClient, HttpClientError } from 'effect/http';
 import { expect, it } from 'effect-rstest';
 
@@ -19,18 +19,19 @@ const withSession = (status: number, body: Parameters<typeof json>[1]) => {
   return Response.json(body, { headers, status });
 };
 
-const layerOf = (network: ReturnType<typeof fakeNetwork>) =>
-  PortalSessionRelay.layer.pipe(
-    Layer.provideMerge(Layer.succeed(PortalAuthEndpoint, { baseUrl: Option.some(BASE) })),
-    Layer.provideMerge(network.layer),
-  );
+const relayFor = (network: Pick<ReturnType<typeof fakeNetwork>, 'layer'>) =>
+  Layer.build(
+    PortalSessionRelay.layer.pipe(
+      Layer.provideMerge(Layer.succeed(PortalAuthEndpoint, { baseUrl: Option.some(BASE) })),
+      Layer.provideMerge(network.layer),
+    ),
+  ).pipe(Effect.map(Context.get(PortalSessionRelay)));
 
-const signIn = (network: ReturnType<typeof fakeNetwork>) =>
-  PortalSessionRelay.pipe(
+const signIn = (network: Parameters<typeof relayFor>[0]) =>
+  relayFor(network).pipe(
     Effect.flatMap((relay) =>
       relay.signIn({ email: 'jana@example.test', origin: ORIGIN, password: Redacted.make(PASSWORD) }),
     ),
-    Effect.provide(layerOf(network)),
   );
 
 const problem = (status: number, code: string) => json(status, { code, status, title: code });
@@ -104,17 +105,7 @@ it.effect('treats a success without a usable session token, a lost answer and an
     for (const answer of [noCookie, wrongBody, json(500, { surprise: true })]) {
       expect(yield* signIn(fakeNetwork([[() => true, answer]]))).toEqual({ outcome: 'UNAVAILABLE' });
     }
-    const result = yield* PortalSessionRelay.pipe(
-      Effect.flatMap((relay) =>
-        relay.signIn({ email: 'jana@example.test', origin: ORIGIN, password: Redacted.make(PASSWORD) }),
-      ),
-      Effect.provide(
-        PortalSessionRelay.layer.pipe(
-          Layer.provideMerge(Layer.succeed(PortalAuthEndpoint, { baseUrl: Option.some(BASE) })),
-          Layer.provideMerge(Layer.succeed(HttpClient.HttpClient, lost)),
-        ),
-      ),
-    );
+    const result = yield* signIn({ layer: Layer.succeed(HttpClient.HttpClient, lost) });
     expect(result).toEqual({ outcome: 'UNAVAILABLE' });
   }),
 );
@@ -122,11 +113,10 @@ it.effect('treats a success without a usable session token, a lost answer and an
 it.effect('signs out with one request that carries the session as a cookie and the origin', () =>
   Effect.gen(function* signedOut() {
     const network = fakeNetwork([[() => true, json(200, { outcome: 'SESSION_REVOKED' })]]);
-    const result = yield* PortalSessionRelay.pipe(
+    const result = yield* relayFor(network).pipe(
       Effect.flatMap((relay) =>
         relay.signOut({ origin: ORIGIN, session: Redacted.make('commerce-portal.session_token=token-value.sig+x=') }),
       ),
-      Effect.provide(layerOf(network)),
     );
     expect(result).toEqual({ outcome: 'SIGNED_OUT' });
     const [sent, ...more] = network.seen;
@@ -140,11 +130,10 @@ it.effect('signs out with one request that carries the session as a cookie and t
 
 it.effect('says when the portal did not confirm the revocation', () =>
   Effect.gen(function* unconfirmed() {
-    const result = yield* PortalSessionRelay.pipe(
+    const result = yield* relayFor(fakeNetwork([[() => true, problem(503, 'authentication_unavailable')]])).pipe(
       Effect.flatMap((relay) =>
         relay.signOut({ origin: ORIGIN, session: Redacted.make('commerce-portal.session_token=token-value.sig') }),
       ),
-      Effect.provide(layerOf(fakeNetwork([[() => true, problem(503, 'authentication_unavailable')]]))),
     );
     expect(result).toEqual({ outcome: 'NOT_CONFIRMED' });
   }),

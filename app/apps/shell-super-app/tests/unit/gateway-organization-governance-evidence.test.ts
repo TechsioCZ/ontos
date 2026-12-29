@@ -11,7 +11,7 @@ import { scriptedPgClientLayer, testSqlConnection } from '@app/core-runtime/test
 import { makeEffectDrizzleAuthAdapter } from '@app/better-auth-effect-drizzle/server';
 import { PgClient } from '@effect/sql-pg';
 import { makeWithDefaults } from 'drizzle-orm/effect-postgres';
-import { Effect, Exit, Layer, Redacted, Schema } from 'effect';
+import { Context, Effect, Exit, Layer, Redacted, Schema } from 'effect';
 import { Reactivity } from 'effect/reactivity';
 import { SqlClient } from 'effect/sql';
 import { TestClock } from 'effect/testing';
@@ -129,7 +129,7 @@ const fixture = Effect.fn('OrganizationGovernanceTest.fixture')(function* fixtur
       options.version === 3
         ? {
             ...sourceInput,
-            actor: Schema.decodeUnknownSync(GatewayActorClaimSchema)({
+            actor: yield* Schema.decodeUnknownEffect(GatewayActorClaimSchema)({
               appId: 'commerce-customer-context',
               buildMarker: 'commerce-build',
               principalId: '60000000-0000-4000-8000-000000000001',
@@ -137,14 +137,14 @@ const fixture = Effect.fn('OrganizationGovernanceTest.fixture')(function* fixtur
           }
         : sourceInput,
     );
-  }).pipe(Effect.provide(signer));
+  }).pipe(Effect.provideContext(yield* Layer.build(signer)));
   const controlled = controlledAuthConnection([[[true, null]]], false);
   const sql = yield* SqlClient.make({
     acquirer: Effect.succeed(controlled.connection),
     compiler: PgClient.makeCompiler(),
     driver: 'organization-governance-auth',
     spanAttributes: [],
-  }).pipe(Effect.provide(Reactivity.layer));
+  }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
   const executor = yield* makeWithDefaults({ relations: authRelations }).pipe(
     Effect.provideService(PgClient.PgClient, controlledPgClient(sql)),
   );
@@ -166,20 +166,19 @@ const fixture = Effect.fn('OrganizationGovernanceTest.fixture')(function* fixtur
     defaultAnswer: { outcome: 'DENIED' },
   });
   const scopes: TrustedPrincipalContext[] = [];
-  const layer = Layer.mergeAll(
-    GatewayNativeEvidenceLive.pipe(Layer.provide(database)),
-    Layer.succeed(AuthDatabase, { adapter, executor }),
-    Layer.succeed(
+  const services = (yield* Layer.build(GatewayNativeEvidenceLive.pipe(Layer.provide(database)))).pipe(
+    Context.add(AuthDatabase, { adapter, executor }),
+    Context.add(
       PrincipalResolver,
       makePrincipalResolverDouble({ resolveBetterAuthApiKey: () => Effect.succeed(delegationUnitIdentity) }),
     ),
-    Layer.succeed(GatewayDelegationVerification, {
+    Context.add(GatewayDelegationVerification, {
       load: Effect.succeed({
         issuer,
         keys: createLocalJWKSet({ keys: [{ ...publicJwk, alg: 'EdDSA', kid: 'source', use: 'sig' }] }),
       }),
     }),
-    Layer.succeed(OperationalScopeResolver, {
+    Context.add(OperationalScopeResolver, {
       resolve: (input: { readonly correlationId: string; readonly principal: TrustedPrincipalContext }) => {
         scopes.push(input.principal);
         const scope = { ...input.principal, correlationId: input.correlationId };
@@ -188,7 +187,7 @@ const fixture = Effect.fn('OrganizationGovernanceTest.fixture')(function* fixtur
         );
       },
     }),
-    Layer.succeed(AccessDecisionGate, accessDecision),
+    Context.add(AccessDecisionGate, accessDecision),
   );
   const subject = {
     _tag: 'OrganizationGovernanceRead' as const,
@@ -196,7 +195,15 @@ const fixture = Effect.fn('OrganizationGovernanceTest.fixture')(function* fixtur
     sourceAssertion: Redacted.make(token.token),
   };
   const input = { audience: 'symmy-integration', binding, installed, subject };
-  return { accessDecision, input, layer, nativeReads: () => nativeReads, principal, scopes, token: token.token };
+  return {
+    accessDecision,
+    context: services,
+    input,
+    nativeReads: () => nativeReads,
+    principal,
+    scopes,
+    token: token.token,
+  };
 });
 
 it.effect(
@@ -206,7 +213,9 @@ it.effect(
       const versions: readonly (2 | 3)[] = [2, 3];
       for (const version of versions) {
         const current = yield* fixture({ version });
-        const witness = yield* admitOrganizationGovernanceRead(current.input).pipe(Effect.provide(current.layer));
+        const witness = yield* admitOrganizationGovernanceRead(current.input).pipe(
+          Effect.provideContext(current.context),
+        );
         const admitted = readAdmittedOrganizationGovernanceRead(witness);
         expect(admitted?.principal).toEqual(current.principal);
         expect(admitted?.sourceValidity).toEqual({ expiresAt: now + 300, issuedAt: now });
@@ -237,7 +246,7 @@ it.effect('refuses genuine V1 without filling its absent namespace or consulting
     expect(decodeJwt(current.token)['ver']).toBe(1);
     expect(
       Exit.isFailure(
-        yield* Effect.exit(admitOrganizationGovernanceRead(current.input).pipe(Effect.provide(current.layer))),
+        yield* Effect.exit(admitOrganizationGovernanceRead(current.input).pipe(Effect.provideContext(current.context))),
       ),
     ).toBe(true);
     expect(current.nativeReads()).toBe(0);
@@ -259,7 +268,9 @@ it.effect('refuses wrong audience, missing current human facts, denied rights an
           const current = yield* fixture(options);
           expect(
             Exit.isFailure(
-              yield* Effect.exit(admitOrganizationGovernanceRead(current.input).pipe(Effect.provide(current.layer))),
+              yield* Effect.exit(
+                admitOrganizationGovernanceRead(current.input).pipe(Effect.provideContext(current.context)),
+              ),
             ),
           ).toBe(true);
         }),

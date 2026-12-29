@@ -1,6 +1,5 @@
 import { eq, sql } from 'drizzle-orm';
-import { Config, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
-import type { Scope } from 'effect';
+import { Context, Config, DateTime, Effect, Layer, Redacted, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 import { randomUUID } from 'node:crypto';
 
@@ -116,7 +115,7 @@ interface CorrelationFixture {
  */
 const makeCorrelationFixture = Effect.fn('CommerceEnrollmentAccountCorrelation.makeFixture')(function* makeFixture(
   caseName: string,
-): Effect.fn.Return<CorrelationFixture, unknown, Scope.Scope> {
+) {
   const configuration = yield* parseCommercePortalAuthConfig({
     COMMERCE_PORTAL_AUTH_DATABASE_URL: Redacted.value(yield* DATABASE_URL),
     COMMERCE_PORTAL_AUTH_SECRET: SECRET,
@@ -150,13 +149,13 @@ const makeCorrelationFixture = Effect.fn('CommerceEnrollmentAccountCorrelation.m
   const { gateway, lookup } = yield* Effect.all({
     gateway: CommercePortalAuthAccountCreationGatewayService,
     lookup: CommercePortalAuthAccountLookupService,
-  }).pipe(Effect.provide(Layer.mergeAll(gatewayLive, lookupLive)));
+  }).pipe(Effect.provideContext(yield* Layer.build(Layer.mergeAll(gatewayLive, lookupLive))));
   const email = `enrollment-correlation-${caseName}-${randomUUID()}@example.test`;
-  const ownerInvocationId = Schema.decodeSync(EnrollmentActionInvocationIdSchema)(randomUUID());
-  const attemptId = Schema.decodeSync(EnrollmentAttemptIdSchema)(randomUUID());
-  const tenantId = Schema.decodeSync(EnrollmentTenantIdSchema)(randomUUID());
+  const ownerInvocationId = yield* Schema.decodeEffect(EnrollmentActionInvocationIdSchema)(randomUUID());
+  const attemptId = yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(randomUUID());
+  const tenantId = yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(randomUUID());
   yield* Effect.addFinalizer(() => database.executor.delete(user).where(eq(user.email, email)).pipe(Effect.orDie));
-  return { attemptId, database, email, gateway, lookup, ownerInvocationId, tenantId };
+  return { attemptId, database, email, gateway, lookup, ownerInvocationId, tenantId } satisfies CorrelationFixture;
 });
 
 const createAccountFor = (fixture: CorrelationFixture) =>
@@ -244,21 +243,19 @@ const separateCorrelationTables = (fixture: CorrelationFixture) =>
  * account directory can only be probed by one.
  */
 it.live('recovers a lost creation answer from the provider-side correlation', () =>
-  Effect.scoped(
-    Effect.gen(function* recoversALostAnswer() {
-      const fixture = yield* makeCorrelationFixture('lost-answer');
-      const created = yield* createAccountFor(fixture);
+  Effect.gen(function* recoversALostAnswer() {
+    const fixture = yield* makeCorrelationFixture('lost-answer');
+    const created = yield* createAccountFor(fixture);
 
-      const [correlation] = yield* correlationRows(fixture);
-      expect(correlation).toStrictEqual({ providerSubjectId: created.providerSubjectId });
+    const [correlation] = yield* correlationRows(fixture);
+    expect(correlation).toStrictEqual({ providerSubjectId: created.providerSubjectId });
 
-      // The recorded outcome is dropped: the Attempt below carries no account subject at all.
-      const resolution = yield* reconcileFor(fixture, fixture.ownerInvocationId);
-      expect(resolution.status).toBe('SUCCEEDED');
-      expect(resolution.accountSubject?.providerSubjectId).toBe(created.providerSubjectId);
-      expect(resolution.outcomeCode).toBe('provider_account_reconciled');
-    }),
-  ),
+    // The recorded outcome is dropped: the Attempt below carries no account subject at all.
+    const resolution = yield* reconcileFor(fixture, fixture.ownerInvocationId);
+    expect(resolution.status).toBe('SUCCEEDED');
+    expect(resolution.accountSubject?.providerSubjectId).toBe(created.providerSubjectId);
+    expect(resolution.outcomeCode).toBe('provider_account_reconciled');
+  }),
 );
 
 /**
@@ -266,17 +263,15 @@ it.live('recovers a lost creation answer from the provider-side correlation', ()
  * correlation replay the duplicate guard refuses it and the Attempt can never be completed.
  */
 it.live('replays a retried start to the same subject and creates no second account', () =>
-  Effect.scoped(
-    Effect.gen(function* replaysTheRetriedStart() {
-      const fixture = yield* makeCorrelationFixture('retried-start');
-      const created = yield* createAccountFor(fixture);
-      // on the direct route the retry re-issues the link of the very subject it produced (#1681)
-      const replayed = yield* createAccountFor(fixture);
+  Effect.gen(function* replaysTheRetriedStart() {
+    const fixture = yield* makeCorrelationFixture('retried-start');
+    const created = yield* createAccountFor(fixture);
+    // on the direct route the retry re-issues the link of the very subject it produced (#1681)
+    const replayed = yield* createAccountFor(fixture);
 
-      expect(replayed.providerSubjectId).toBe(created.providerSubjectId);
-      expect(yield* usersWithEmail(fixture)).toStrictEqual([{ id: created.providerSubjectId }]);
-    }),
-  ),
+    expect(replayed.providerSubjectId).toBe(created.providerSubjectId);
+    expect(yield* usersWithEmail(fixture)).toStrictEqual([{ id: created.providerSubjectId }]);
+  }),
 );
 
 /**
@@ -285,22 +280,20 @@ it.live('replays a retried start to the same subject and creates no second accou
  * that answers to this invocation is proof the account insert itself carried it.
  */
 it.live('writes the governed invocation in the very insert that commits the account', () =>
-  Effect.scoped(
-    Effect.gen(function* writesTheInvocationInTheAccountInsert() {
-      const fixture = yield* makeCorrelationFixture('same-insert');
-      expect(yield* separateCorrelationTables(fixture)).toBe(0);
+  Effect.gen(function* writesTheInvocationInTheAccountInsert() {
+    const fixture = yield* makeCorrelationFixture('same-insert');
+    expect(yield* separateCorrelationTables(fixture)).toBe(0);
 
-      const created = yield* createAccountFor(fixture);
+    const created = yield* createAccountFor(fixture);
 
-      const rows = yield* fixture.database.executor
-        .select({ enrollmentOwnerInvocationId: user.enrollmentOwnerInvocationId, id: user.id })
-        .from(user)
-        .where(eq(user.email, fixture.email));
-      expect(rows).toStrictEqual([
-        { enrollmentOwnerInvocationId: String(fixture.ownerInvocationId), id: created.providerSubjectId },
-      ]);
-    }),
-  ),
+    const rows = yield* fixture.database.executor
+      .select({ enrollmentOwnerInvocationId: user.enrollmentOwnerInvocationId, id: user.id })
+      .from(user)
+      .where(eq(user.email, fixture.email));
+    expect(rows).toStrictEqual([
+      { enrollmentOwnerInvocationId: String(fixture.ownerInvocationId), id: created.providerSubjectId },
+    ]);
+  }),
 );
 
 /** What the previous issuance of the enrollment operation is known to have become, scripted per replay by a test. */
@@ -339,10 +332,12 @@ const makeVerificationSendFixture = Effect.fn('CommerceEnrollmentAccountCorrelat
         return Promise.resolve();
       },
     }).pipe(
-      Effect.provide(
-        CommercePortalAuthRecoveryStoreLive.pipe(
-          Layer.provide(
-            Layer.merge(Layer.succeed(CommercePortalAuthDatabase, database), commercePortalAuthPlatformCryptoLive),
+      Effect.provideContext(
+        yield* Layer.build(
+          CommercePortalAuthRecoveryStoreLive.pipe(
+            Layer.provide(
+              Layer.merge(Layer.succeed(CommercePortalAuthDatabase, database), commercePortalAuthPlatformCryptoLive),
+            ),
           ),
         ),
       ),
@@ -399,11 +394,13 @@ const makeVerificationSendFixture = Effect.fn('CommerceEnrollmentAccountCorrelat
         ),
       ),
     );
-    const gateway = yield* CommercePortalAuthAccountCreationGatewayService.pipe(Effect.provide(gatewayLive));
+    const gateway = yield* Layer.build(gatewayLive).pipe(
+      Effect.map(Context.get(CommercePortalAuthAccountCreationGatewayService)),
+    );
     const email = `enrollment-verification-send-${randomUUID()}@example.test`;
-    const ownerInvocationId = Schema.decodeSync(EnrollmentActionInvocationIdSchema)(randomUUID());
-    const attemptId = Schema.decodeSync(EnrollmentAttemptIdSchema)(randomUUID());
-    const tenantId = Schema.decodeSync(EnrollmentTenantIdSchema)(randomUUID());
+    const ownerInvocationId = yield* Schema.decodeEffect(EnrollmentActionInvocationIdSchema)(randomUUID());
+    const attemptId = yield* Schema.decodeEffect(EnrollmentAttemptIdSchema)(randomUUID());
+    const tenantId = yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(randomUUID());
     yield* Effect.addFinalizer(() => database.executor.delete(user).where(eq(user.email, email)).pipe(Effect.orDie));
     const attemptOnce = () =>
       gateway.create({
@@ -422,12 +419,12 @@ const makeVerificationSendFixture = Effect.fn('CommerceEnrollmentAccountCorrelat
      * of it means "no new issuance" and only the source workflow inside its own delivery may ask which one.
      */
     const issuanceRefOfOperation = enrollmentVerificationIssuanceRef(ownerInvocationId).pipe(
-      Effect.provide(commercePortalAuthPlatformCryptoLive),
+      Effect.provideContext(yield* Layer.build(commercePortalAuthPlatformCryptoLive)),
     );
     const holdTheIssuance = Effect.fn('CommerceEnrollmentAccountCorrelation.holdTheIssuance')(function* holdIssuance(
       providerSubjectId: string,
     ) {
-      const handoff = yield* CommercePortalAuthProtectedHandoff.pipe(Effect.provide(handoffLive));
+      const handoff = yield* Layer.build(handoffLive).pipe(Effect.map(Context.get(CommercePortalAuthProtectedHandoff)));
       const issuanceRef = yield* issuanceRefOfOperation;
       yield* Effect.addFinalizer(() =>
         database.executor
@@ -486,80 +483,76 @@ const spendVerificationLink = Effect.fn('CommerceEnrollmentAccountCorrelation.sp
 it.live(
   'direct delivery: reports unavailable when the first send fails, then converges and re-issues once on retry',
   () =>
-    Effect.scoped(
-      Effect.gen(function* reportsUnavailableThenReissuesOnRetry() {
-        const fixture = yield* makeVerificationSendFixture({ failFirstSend: true, replay: false });
+    Effect.gen(function* reportsUnavailableThenReissuesOnRetry() {
+      const fixture = yield* makeVerificationSendFixture({ failFirstSend: true, replay: false });
 
-        const firstFailure = yield* Effect.flip(fixture.attemptOnce());
-        expect(Schema.is(CommercePortalAuthAccountCreationUnavailable)(firstFailure)).toBe(true);
-        expect(fixture.sends.count).toBe(1);
-        expect(fixture.deliveredTokens).toStrictEqual([]);
+      const firstFailure = yield* Effect.flip(fixture.attemptOnce());
+      expect(Schema.is(CommercePortalAuthAccountCreationUnavailable)(firstFailure)).toBe(true);
+      expect(fixture.sends.count).toBe(1);
+      expect(fixture.deliveredTokens).toStrictEqual([]);
 
-        const [committedRow] = yield* fixture.database.executor
-          .select({ id: user.id })
-          .from(user)
-          .where(eq(user.email, fixture.email));
-        const committedSubjectId =
-          committedRow?.id ?? (yield* Effect.die('The user row did not commit before the send failed'));
+      const [committedRow] = yield* fixture.database.executor
+        .select({ id: user.id })
+        .from(user)
+        .where(eq(user.email, fixture.email));
+      const committedSubjectId =
+        committedRow?.id ?? (yield* Effect.die('The user row did not commit before the send failed'));
 
-        const retried = yield* fixture.attemptOnce();
-        expect(retried.providerSubjectId).toBe(committedSubjectId);
-        expect(fixture.sends.count).toBe(2);
-        expect(fixture.deliveredTokens).toHaveLength(1);
-        const token =
-          fixture.deliveredTokens.at(0) ?? (yield* Effect.die('The retry re-issue delivered no verification token'));
-        const signedIn = yield* spendVerificationLink(fixture, token);
-        expect(signedIn.response.user.id).toBe(retried.providerSubjectId);
-      }),
-    ),
+      const retried = yield* fixture.attemptOnce();
+      expect(retried.providerSubjectId).toBe(committedSubjectId);
+      expect(fixture.sends.count).toBe(2);
+      expect(fixture.deliveredTokens).toHaveLength(1);
+      const token =
+        fixture.deliveredTokens.at(0) ?? (yield* Effect.die('The retry re-issue delivered no verification token'));
+      const signedIn = yield* spendVerificationLink(fixture, token);
+      expect(signedIn.response.user.id).toBe(retried.providerSubjectId);
+    }),
   180_000,
 );
 
 it.live(
   'with Communications: a replay of the same invocation correlates the previous issuance and sends nothing on uncertainty',
   () =>
-    Effect.scoped(
-      Effect.gen(function* replayCorrelatesThePreviousIssuance() {
-        const fixture = yield* makeVerificationSendFixture({ failFirstSend: true, replay: true });
+    Effect.gen(function* replayCorrelatesThePreviousIssuance() {
+      const fixture = yield* makeVerificationSendFixture({ failFirstSend: true, replay: true });
 
-        // the first send fails after the account committed, and Communications never received a request
-        const firstFailure = yield* Effect.flip(fixture.attemptOnce());
-        expect(Schema.is(CommercePortalAuthAccountCreationUnavailable)(firstFailure)).toBe(true);
-        expect(fixture.sends.count).toBe(1);
+      // the first send fails after the account committed, and Communications never received a request
+      const firstFailure = yield* Effect.flip(fixture.attemptOnce());
+      expect(Schema.is(CommercePortalAuthAccountCreationUnavailable)(firstFailure)).toBe(true);
+      expect(fixture.sends.count).toBe(1);
 
-        // NOT_SUBMITTED: no message can exist, so the replay continues the same operation and the link is usable
-        fixture.outcome.current = 'NOT_SUBMITTED';
-        const continued = yield* fixture.attemptOnce();
+      // NOT_SUBMITTED: no message can exist, so the replay continues the same operation and the link is usable
+      fixture.outcome.current = 'NOT_SUBMITTED';
+      const continued = yield* fixture.attemptOnce();
+      expect(fixture.sends.count).toBe(2);
+      const token =
+        fixture.deliveredTokens.at(0) ?? (yield* Effect.die('The continuation delivered no verification token'));
+
+      // the continuation held the operation's issuance with its request; from now on every outcome means "no new issuance"
+      yield* fixture.holdTheIssuance(continued.providerSubjectId);
+
+      // an uncertain, accepted, in-progress or continuing previous message: nothing new is sent or issued, the subject is reported
+      for (const outcome of ['UNCERTAIN', 'ACCEPTED', 'IN_PROGRESS', 'NON_ACCEPTANCE_PROVEN'] as const) {
+        fixture.outcome.current = outcome;
+        const replayed = yield* fixture.attemptOnce();
+        expect(replayed.providerSubjectId).toBe(continued.providerSubjectId);
         expect(fixture.sends.count).toBe(2);
-        const token =
-          fixture.deliveredTokens.at(0) ?? (yield* Effect.die('The continuation delivered no verification token'));
+      }
 
-        // the continuation held the operation's issuance with its request; from now on every outcome means "no new issuance"
-        yield* fixture.holdTheIssuance(continued.providerSubjectId);
-
-        // an uncertain, accepted, in-progress or continuing previous message: nothing new is sent or issued, the subject is reported
-        for (const outcome of ['UNCERTAIN', 'ACCEPTED', 'IN_PROGRESS', 'NON_ACCEPTANCE_PROVEN'] as const) {
-          fixture.outcome.current = outcome;
-          const replayed = yield* fixture.attemptOnce();
-          expect(replayed.providerSubjectId).toBe(continued.providerSubjectId);
-          expect(fixture.sends.count).toBe(2);
-        }
-
-        // a stopped previous message and an unreadable outcome both send nothing and leave the creation retryable
-        for (const outcome of ['STOPPED', 'OUTCOME_UNAVAILABLE'] as const) {
-          fixture.outcome.current = outcome;
-          const refused = yield* Effect.flip(fixture.attemptOnce());
-          expect(Schema.is(CommercePortalAuthAccountCreationUnavailable)(refused)).toBe(true);
-          expect(fixture.sends.count).toBe(2);
-        }
-        expect(fixture.deliveredTokens).toHaveLength(1);
-
-        // the delivered link is usable, and a verified account settles whatever the outcome Read says
-        expect((yield* spendVerificationLink(fixture, token)).response.user.id).toBe(continued.providerSubjectId);
-        expect((yield* fixture.attemptOnce()).providerSubjectId).toBe(continued.providerSubjectId);
+      // a stopped previous message and an unreadable outcome both send nothing and leave the creation retryable
+      for (const outcome of ['STOPPED', 'OUTCOME_UNAVAILABLE'] as const) {
+        fixture.outcome.current = outcome;
+        const refused = yield* Effect.flip(fixture.attemptOnce());
+        expect(Schema.is(CommercePortalAuthAccountCreationUnavailable)(refused)).toBe(true);
         expect(fixture.sends.count).toBe(2);
-      }),
-    ),
+      }
+      expect(fixture.deliveredTokens).toHaveLength(1);
+
+      // the delivered link is usable, and a verified account settles whatever the outcome Read says
+      expect((yield* spendVerificationLink(fixture, token)).response.user.id).toBe(continued.providerSubjectId);
+      expect((yield* fixture.attemptOnce()).providerSubjectId).toBe(continued.providerSubjectId);
+      expect(fixture.sends.count).toBe(2);
+    }),
 );
 
 /**
@@ -568,18 +561,16 @@ it.live(
  * indeterminate: an Attempt with no subject and no correlation row proves no account exists yet.
  */
 it.live('resolves an invocation the provider never correlated to a reclaimable failure', () =>
-  Effect.scoped(
-    Effect.gen(function* resolvesToReclaimableFailure() {
-      const fixture = yield* makeCorrelationFixture('never-committed');
-      const uncorrelated = Schema.decodeSync(EnrollmentActionInvocationIdSchema)(randomUUID());
+  Effect.gen(function* resolvesToReclaimableFailure() {
+    const fixture = yield* makeCorrelationFixture('never-committed');
+    const uncorrelated = yield* Schema.decodeEffect(EnrollmentActionInvocationIdSchema)(randomUUID());
 
-      expect(yield* correlationRows(fixture)).toStrictEqual([]);
-      const resolution = yield* reconcileFor(fixture, uncorrelated);
-      expect(resolution.status).toBe('FAILED');
-      expect(resolution.failureCode).toBe('provider_account_not_found');
-      expect(resolution.outcomeCode).toBe('provider_account_absent');
-    }),
-  ),
+    expect(yield* correlationRows(fixture)).toStrictEqual([]);
+    const resolution = yield* reconcileFor(fixture, uncorrelated);
+    expect(resolution.status).toBe('FAILED');
+    expect(resolution.failureCode).toBe('provider_account_not_found');
+    expect(resolution.outcomeCode).toBe('provider_account_absent');
+  }),
 );
 
 /**
@@ -588,116 +579,114 @@ it.live('resolves an invocation the provider never correlated to a reclaimable f
  * let the very same owner invocation be reclaimed and dispatched again — never a second account.
  */
 it.live('re-dispatches the account-creation transition after a claim-only crash and creates the account once', () =>
-  Effect.scoped(
-    Effect.gen(function* redispatchesAfterClaimOnlyCrash() {
-      const tenantId = Schema.decodeSync(EnrollmentTenantIdSchema)(randomUUID());
-      const owningActorPrincipalId = Schema.decodeSync(EnrollmentPrincipalIdSchema)(randomUUID());
-      const acceptance = yield* makeEnrollmentAcceptanceFixture({ tenantId }, ENROLLMENT_TEST_COMPOSITION_REVISION);
-      const attempt = yield* startEnrollmentAcceptanceAttempt(acceptance, {
-        actionInvocationId: Schema.decodeSync(EnrollmentActionInvocationIdSchema)(randomUUID()),
-        actorPrincipalId: owningActorPrincipalId,
-        compositionRevision: ENROLLMENT_TEST_COMPOSITION_REVISION,
-        intentDigest: Schema.decodeSync(EnrollmentDigestSchema)('a'.repeat(64)),
-        intentKey,
-        journey: 'RETAIL_SELF_ENROLLMENT',
-        tenantId,
-      });
+  Effect.gen(function* redispatchesAfterClaimOnlyCrash() {
+    const tenantId = yield* Schema.decodeEffect(EnrollmentTenantIdSchema)(randomUUID());
+    const owningActorPrincipalId = yield* Schema.decodeEffect(EnrollmentPrincipalIdSchema)(randomUUID());
+    const acceptance = yield* makeEnrollmentAcceptanceFixture({ tenantId }, ENROLLMENT_TEST_COMPOSITION_REVISION);
+    const attempt = yield* startEnrollmentAcceptanceAttempt(acceptance, {
+      actionInvocationId: yield* Schema.decodeEffect(EnrollmentActionInvocationIdSchema)(randomUUID()),
+      actorPrincipalId: owningActorPrincipalId,
+      compositionRevision: ENROLLMENT_TEST_COMPOSITION_REVISION,
+      intentDigest: yield* Schema.decodeEffect(EnrollmentDigestSchema)('a'.repeat(64)),
+      intentKey,
+      journey: 'RETAIL_SELF_ENROLLMENT',
+      tenantId,
+    });
 
-      const provider = yield* makeCorrelationFixture('redispatch');
-      const ownerInvocationId = Schema.decodeSync(EnrollmentActionInvocationIdSchema)(randomUUID());
-      const requestDigest = 'c'.repeat(64);
-      const transition = Schema.decodeSync(CommerceEnrollmentOwnerTransitionSchema)({
+    const provider = yield* makeCorrelationFixture('redispatch');
+    const ownerInvocationId = yield* Schema.decodeEffect(EnrollmentActionInvocationIdSchema)(randomUUID());
+    const requestDigest = 'c'.repeat(64);
+    const transition = yield* Schema.decodeEffect(CommerceEnrollmentOwnerTransitionSchema)({
+      actorPrincipalId: owningActorPrincipalId,
+      compositionRevision: attempt.compositionRevision,
+      correlationId: `commerce-enrollment-owner:${ownerInvocationId}`,
+      expectedRevision: attempt.revision,
+      ownerInvocationId,
+      ownerModuleKey: 'commerce.portal-auth',
+      portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
+      requestDigest,
+      tenantId,
+      transitionKey: 'provider.account.create',
+    });
+
+    // The crash: the durable claim commits, but the provider is never called and nothing records.
+    yield* acceptance.ownerStore.claimTransition(
+      yield* Schema.decodeEffect(ClaimEnrollmentTransitionInputSchema)({
         actorPrincipalId: owningActorPrincipalId,
-        compositionRevision: attempt.compositionRevision,
-        correlationId: `commerce-enrollment-owner:${ownerInvocationId}`,
-        expectedRevision: attempt.revision,
+        expectedRevision: transition.expectedRevision,
+        leaseDurationMs: 1000,
         ownerInvocationId,
         ownerModuleKey: 'commerce.portal-auth',
         portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
         requestDigest,
+        required: true,
         tenantId,
         transitionKey: 'provider.account.create',
-      });
+        workerId: 'crashed-worker',
+      }),
+    );
+    yield* expireEnrollmentAcceptanceLeases(acceptance, attempt.portalEnrollmentAttemptId);
 
-      // The crash: the durable claim commits, but the provider is never called and nothing records.
-      yield* acceptance.ownerStore.claimTransition(
-        Schema.decodeSync(ClaimEnrollmentTransitionInputSchema)({
-          actorPrincipalId: owningActorPrincipalId,
-          expectedRevision: transition.expectedRevision,
-          leaseDurationMs: 1000,
-          ownerInvocationId,
-          ownerModuleKey: 'commerce.portal-auth',
-          portalEnrollmentAttemptId: attempt.portalEnrollmentAttemptId,
-          requestDigest,
-          required: true,
-          tenantId,
-          transitionKey: 'provider.account.create',
-          workerId: 'crashed-worker',
-        }),
-      );
-      yield* expireEnrollmentAcceptanceLeases(acceptance, attempt.portalEnrollmentAttemptId);
-
-      const owner: CommerceEnrollmentOwnerEffect = {
-        dispatch: (input) =>
-          provider.gateway
-            .create({
-              email: provider.email,
-              enrollmentAttemptId: input.portalEnrollmentAttemptId,
-              name: 'Redispatch integration account',
-              ownerInvocationId: input.ownerInvocationId,
-              password: Redacted.make(PASSWORD),
-              tenantId: input.tenantId,
-              verificationOrigin: new URL(ORIGIN),
-            })
-            .pipe(
-              Effect.map((result) => ({
-                accountSubject: Schema.decodeSync(CommercePortalAccountSubjectSchema)({
-                  authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
-                  providerSubjectId: result.providerSubjectId,
-                  subjectType: 'user' as const,
-                }),
-                outcomeCode: Schema.decodeSync(EnrollmentKeySchema)('provider_account_created'),
-                // The raw gateway carries no evidence receipt; the created subject id is itself
-                // a valid, distinct reference for this outcome's schema.
-                resultReference: Schema.decodeSync(EnrollmentResourceIdSchema)(result.providerSubjectId),
-                status: 'SUCCEEDED' as const,
-              })),
-              Effect.mapError((failure) =>
-                Schema.is(CommercePortalAuthAccountCreationRejected)(failure)
-                  ? ownerRejected('provider_account_rejected', failure.reason, failure)
-                  : ownerUnavailable('provider_account_unavailable', failure.reason, failure),
-              ),
+    const owner: CommerceEnrollmentOwnerEffect = {
+      dispatch: (input) =>
+        provider.gateway
+          .create({
+            email: provider.email,
+            enrollmentAttemptId: input.portalEnrollmentAttemptId,
+            name: 'Redispatch integration account',
+            ownerInvocationId: input.ownerInvocationId,
+            password: Redacted.make(PASSWORD),
+            tenantId: input.tenantId,
+            verificationOrigin: new URL(ORIGIN),
+          })
+          .pipe(
+            Effect.map((result) => ({
+              accountSubject: Schema.decodeSync(CommercePortalAccountSubjectSchema)({
+                authenticationNamespaceId: COMMERCE_AUTHENTICATION_NAMESPACE_ID,
+                providerSubjectId: result.providerSubjectId,
+                subjectType: 'user' as const,
+              }),
+              outcomeCode: Schema.decodeSync(EnrollmentKeySchema)('provider_account_created'),
+              // The raw gateway carries no evidence receipt; the created subject id is itself
+              // a valid, distinct reference for this outcome's schema.
+              resultReference: Schema.decodeSync(EnrollmentResourceIdSchema)(result.providerSubjectId),
+              status: 'SUCCEEDED' as const,
+            })),
+            Effect.mapError((failure) =>
+              Schema.is(CommercePortalAuthAccountCreationRejected)(failure)
+                ? ownerRejected('provider_account_rejected', failure.reason, failure)
+                : ownerUnavailable('provider_account_unavailable', failure.reason, failure),
             ),
-        // Exactly the composition's own reconciliation, driven by the fixed `providerObservationFor`.
-        reconcile: commerceEnrollmentPortalAuthOwnerReconciliationForLookup((input) =>
-          providerObservationFor(attempt, provider.lookup, input.ownerInvocationId),
-        ).reconcile,
-      };
-      const driver = commerceEnrollmentOwnerTransitionDriverFor({ attempt: acceptance.ownerStore, owner });
+          ),
+      // Exactly the composition's own reconciliation, driven by the fixed `providerObservationFor`.
+      reconcile: commerceEnrollmentPortalAuthOwnerReconciliationForLookup((input) =>
+        providerObservationFor(attempt, provider.lookup, input.ownerInvocationId),
+      ).reconcile,
+    };
+    const driver = commerceEnrollmentOwnerTransitionDriverFor({ attempt: acceptance.ownerStore, owner });
 
-      // The claim above advanced the Attempt's revision past the one captured before it.
-      const beforeReconcile = yield* readEnrollmentAcceptanceAttempt(acceptance, attempt.portalEnrollmentAttemptId);
+    // The claim above advanced the Attempt's revision past the one captured before it.
+    const beforeReconcile = yield* readEnrollmentAcceptanceAttempt(acceptance, attempt.portalEnrollmentAttemptId);
 
-      // Without the fix this fails outright (Indeterminate) instead of recording a reclaimable FAILED.
-      const reconciled = yield* driver.reconcile({ ...transition, expectedRevision: beforeReconcile.revision });
-      expect(reconciled.outcome).toBe('RECORDED');
-      if (reconciled.outcome === 'RECORDED') {
-        expect(reconciled.resolution.status).toBe('FAILED');
-        expect(reconciled.resolution.failureCode).toBe('provider_account_not_found');
-      }
+    // Without the fix this fails outright (Indeterminate) instead of recording a reclaimable FAILED.
+    const reconciled = yield* driver.reconcile({ ...transition, expectedRevision: beforeReconcile.revision });
+    expect(reconciled.outcome).toBe('RECORDED');
+    if (reconciled.outcome === 'RECORDED') {
+      expect(reconciled.resolution.status).toBe('FAILED');
+      expect(reconciled.resolution.failureCode).toBe('provider_account_not_found');
+    }
 
-      const afterReconcile = yield* readEnrollmentAcceptanceAttempt(acceptance, attempt.portalEnrollmentAttemptId);
-      const redispatched = yield* driver.execute({ ...transition, expectedRevision: afterReconcile.revision });
-      expect(redispatched.outcome).toBe('RECORDED');
-      if (redispatched.outcome === 'RECORDED') {
-        expect(redispatched.ownerOutcome.status).toBe('SUCCEEDED');
-      }
+    const afterReconcile = yield* readEnrollmentAcceptanceAttempt(acceptance, attempt.portalEnrollmentAttemptId);
+    const redispatched = yield* driver.execute({ ...transition, expectedRevision: afterReconcile.revision });
+    expect(redispatched.outcome).toBe('RECORDED');
+    if (redispatched.outcome === 'RECORDED') {
+      expect(redispatched.ownerOutcome.status).toBe('SUCCEEDED');
+    }
 
-      const operations = yield* readEnrollmentAcceptanceOperations(acceptance, attempt.portalEnrollmentAttemptId);
-      expect(operations.at(-1)?.status).toBe('SUCCEEDED');
+    const operations = yield* readEnrollmentAcceptanceOperations(acceptance, attempt.portalEnrollmentAttemptId);
+    expect(operations.at(-1)?.status).toBe('SUCCEEDED');
 
-      // The same owner invocation created exactly one account: the crash-then-retry never doubled it.
-      expect(yield* usersWithEmail(provider)).toHaveLength(1);
-    }),
-  ),
+    // The same owner invocation created exactly one account: the crash-then-retry never doubled it.
+    expect(yield* usersWithEmail(provider)).toHaveLength(1);
+  }),
 );

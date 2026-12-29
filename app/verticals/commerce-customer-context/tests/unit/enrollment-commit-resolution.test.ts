@@ -111,7 +111,11 @@ it.effect(
       const outcome = yield* Effect.gen(function* runResolve() {
         const service = yield* CommerceEnrollmentCommitResolutionService;
         return yield* service.resolve(input());
-      }).pipe(Effect.provide(Layer.provide(CommerceEnrollmentCommitResolutionServiceLive, testLayer)));
+      }).pipe(
+        Effect.provideContext(
+          yield* Layer.build(Layer.provide(CommerceEnrollmentCommitResolutionServiceLive, testLayer)),
+        ),
+      );
       expect(Schema.is(EnrollmentCommitResolutionCommittedSchema)(outcome)).toBe(true);
       expect(Schema.is(EnrollmentCommitResolutionOutcomeSchema)(outcome)).toBe(true);
       expect(outcome.invocationId).toBe(invocationId);

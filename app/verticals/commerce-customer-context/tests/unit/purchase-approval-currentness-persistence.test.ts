@@ -7,7 +7,7 @@ import type {
   ScopedRoutineParameter,
 } from '@app/core-runtime';
 import { CoreSearchResourceRefSchema, ScopedRoutineInvocationError } from '@app/core-runtime';
-import { DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
+import { Context, DateTime, Effect, Layer, Option, Result, Schema } from 'effect';
 import { expect, it } from 'effect-rstest';
 
 import {
@@ -209,17 +209,26 @@ const purchaseLimitCurrentness: PurchaseLimitEvaluationCurrentnessPortService = 
   resolveCurrent: () => Effect.never,
 };
 
+const guardedFactory = Layer.build(
+  purchaseApprovalCurrentnessFactoryLive.pipe(
+    Layer.provide(
+      Layer.succeed(ProfileCounterpartyRoleEligibilityResolverFactory, {
+        make: () => () => Effect.die('Guarded currentness test must not resolve role evidence'),
+      }),
+    ),
+  ),
+).pipe(Effect.map(Context.get(PurchaseApprovalCurrentnessFactory)));
 it.effect('rejects a mismatched tenant target before invoking the Core owner access routine', () =>
   Effect.gen(function* rejectMismatchedTenantTarget() {
     const routineKeys: string[] = [];
-    const factory = yield* PurchaseApprovalCurrentnessFactory;
+    const factory = yield* guardedFactory;
     const service = factory.make(makeRoutineInvoker(routineKeys), mismatchedScope, purchaseLimitCurrentness, {
       loadCurrent: () => Effect.die('unused after mismatched tenant rejection'),
     });
     if (service.resolveSubmission === undefined) {
       return yield* Effect.die('The currentness fixture must expose submission validation');
     }
-    const claimed = Schema.decodeUnknownSync(SubmitPurchaseApprovalRequestInputSchema)({
+    const claimed = yield* Schema.decodeUnknownEffect(SubmitPurchaseApprovalRequestInputSchema)({
       counterpartyRef,
       idempotencyKey: 'submission-1',
       proposalRevision: proposal.revision,
@@ -242,17 +251,7 @@ it.effect('rejects a mismatched tenant target before invoking the Core owner acc
     expect(failure.code).toBe('PERMISSION_DENIED');
     expect(routineKeys.filter((routineKey) => routineKey.startsWith('counterparty-access.'))).toEqual([]);
     return yield* Effect.void;
-  }).pipe(
-    Effect.provide(
-      purchaseApprovalCurrentnessFactoryLive.pipe(
-        Layer.provide(
-          Layer.succeed(ProfileCounterpartyRoleEligibilityResolverFactory, {
-            make: () => () => Effect.die('Guarded currentness test must not resolve role evidence'),
-          }),
-        ),
-      ),
-    ),
-  ),
+  }),
 );
 
 const testFinalBinding = Schema.decodeUnknownSync(PurchaseApprovalFinalBindingSchema)({
@@ -322,7 +321,7 @@ it.effect('passes the complete typed approval request reference to its declared 
         return Effect.succeed([]);
       },
     };
-    const factory = yield* PurchaseApprovalCurrentnessFactory;
+    const factory = yield* guardedFactory;
     const service = factory.make(invoker, validScope, purchaseLimitCurrentness, {
       loadCurrent: () => Effect.die('No snapshot must not reach current evaluation'),
     });
@@ -340,17 +339,7 @@ it.effect('passes the complete typed approval request reference to its declared 
     ]);
     expect(failure.code).toBe('CURRENT_STATE_INDETERMINATE');
     expect(failure.retryable).toBe(true);
-  }).pipe(
-    Effect.provide(
-      purchaseApprovalCurrentnessFactoryLive.pipe(
-        Layer.provide(
-          Layer.succeed(ProfileCounterpartyRoleEligibilityResolverFactory, {
-            make: () => () => Effect.die('Guarded currentness test must not resolve role evidence'),
-          }),
-        ),
-      ),
-    ),
-  ),
+  }),
 );
 
 it('rejects missing, empty, scalar, wrong-module and wrong-type request references at the public boundary', () => {
@@ -375,7 +364,7 @@ it('rejects missing, empty, scalar, wrong-module and wrong-type request referenc
 
 it.effect('keeps unavailable native snapshots typed and does not fabricate currentness evidence', () =>
   Effect.gen(function* rejectNativeSnapshotFailure() {
-    const factory = yield* PurchaseApprovalCurrentnessFactory;
+    const factory = yield* guardedFactory;
     for (const code of ['scoped_routine_invocation_failed', 'scoped_routine_result_invalid'] as const) {
       let invocations = 0;
       const invoker: ScopedRoutineInvoker = {
@@ -406,17 +395,7 @@ it.effect('keeps unavailable native snapshots typed and does not fabricate curre
       expect(failure.retryable).toBe(true);
       expect(invocations).toBe(1);
     }
-  }).pipe(
-    Effect.provide(
-      purchaseApprovalCurrentnessFactoryLive.pipe(
-        Layer.provide(
-          Layer.succeed(ProfileCounterpartyRoleEligibilityResolverFactory, {
-            make: () => () => Effect.die('Guarded currentness test must not resolve role evidence'),
-          }),
-        ),
-      ),
-    ),
-  ),
+  }),
 );
 
 const currentRoute = Schema.decodeUnknownSync(ApprovalRouteSchema)({
@@ -689,30 +668,33 @@ const currentProfileFixture = (
       }),
   };
   const run = (path: 'SUBMIT' | 'REVALIDATE', inspect?: (frame: TrustedRevalidatePurchaseApprovalInput) => void) =>
-    Effect.gen(function* exerciseRealCurrentProfileGate() {
-      if (options.observedAt !== undefined) {
-        yield* TestClock.setTime(DateTime.toEpochMillis(options.observedAt));
-      }
-      const factory = yield* PurchaseApprovalCurrentnessFactory;
-      const service = factory.make(transaction, validScope, currentness, evaluation);
-      const scope = { legalEntityId, principalId: buyerId, storefrontId, tenantId };
-      if (path === 'REVALIDATE') {
-        return yield* service.resolveRevalidation({ claimed: claimedRevalidation, scope }).pipe(
-          Effect.map((result) => {
+    Effect.scoped(
+      Effect.flatMap(Layer.build(purchaseApprovalCurrentnessFactoryLive.pipe(Layer.provide(roleLayer))), (context) =>
+        Effect.gen(function* exerciseRealCurrentProfileGate() {
+          if (options.observedAt !== undefined) {
+            yield* TestClock.setTime(DateTime.toEpochMillis(options.observedAt));
+          }
+          const factory = yield* PurchaseApprovalCurrentnessFactory;
+          const service = factory.make(transaction, validScope, currentness, evaluation);
+          const scope = { legalEntityId, principalId: buyerId, storefrontId, tenantId };
+          if (path === 'REVALIDATE') {
+            const result = yield* service.resolveRevalidation({ claimed: claimedRevalidation, scope });
             inspect?.(result);
-            return { buyer: result.buyerPermission, profile: result.profileState, routeCurrent: result.routeCurrent };
-          }),
-        );
-      }
-      if (service.resolveSubmission === undefined) {
-        return yield* Effect.die('Submission validator missing');
-      }
-      return yield* service
-        .resolveSubmission({ claimed: claimedSubmission, scope })
-        .pipe(Effect.as({ buyer: 'ALLOWED', profile: 'ACTIVE', routeCurrent: true }));
-    }).pipe(
-      Effect.provide(purchaseApprovalCurrentnessFactoryLive.pipe(Layer.provide(roleLayer))),
-      Effect.provide(TestClock.layer()),
+            return {
+              buyer: result.buyerPermission,
+              profile: result.profileState,
+              routeCurrent: result.routeCurrent,
+            };
+          }
+          if (service.resolveSubmission === undefined) {
+            return yield* Effect.die('Submission validator missing');
+          }
+          return yield* service
+            .resolveSubmission({ claimed: claimedSubmission, scope })
+            .pipe(Effect.as({ buyer: 'ALLOWED', profile: 'ACTIVE', routeCurrent: true }));
+        }).pipe(Effect.provideContext(context)),
+      ),
+    ).pipe(
       options.finalAuthority === 'MISSING'
         ? (effect) => effect
         : Effect.provideService(PurchaseApprovalFinalBindingAuthority, {

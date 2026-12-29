@@ -16,26 +16,33 @@ import {
 const workspaceRoot = path.resolve(import.meta.dirname, '../..');
 const nativeControlPath = fileURLToPath(new URL('outbox-worker-host-proof-native.fixture.mts', import.meta.url));
 
-it.effect('uses each real owner federation policy router requirement rather than its installed package version', () =>
-  Effect.gen(function* declaredRouterRequirements() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const ownerPackageSchema = Schema.fromJsonString(
-      Schema.Struct({ dependencies: Schema.Struct({ '@tanstack/react-router': Schema.NonEmptyString }) }),
-    );
-    for (const directory of ['apps/shell-super-app', 'verticals/party-registry']) {
-      const ownerDirectory = path.join(workspaceRoot, directory);
-      const { dependencies } = yield* Schema.decodeEffect(ownerPackageSchema)(
-        yield* fileSystem.readFileString(path.join(ownerDirectory, 'package.json')),
-      );
-      const claims = yield* ownerSharedClaims(ownerDirectory, directory === 'apps/shell-super-app' ? 'host' : 'remote');
-      expect(claims.find(({ name }) => name === '@tanstack/react-router')).toEqual({
-        name: '@tanstack/react-router',
-        requiredVersion: dependencies['@tanstack/react-router'],
-        singleton: true,
-      });
-    }
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect(
+    'uses each real owner federation policy router requirement rather than its installed package version',
+    () =>
+      Effect.gen(function* declaredRouterRequirements() {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const ownerPackageSchema = Schema.fromJsonString(
+          Schema.Struct({ dependencies: Schema.Struct({ '@tanstack/react-router': Schema.NonEmptyString }) }),
+        );
+        for (const directory of ['apps/shell-super-app', 'verticals/party-registry']) {
+          const ownerDirectory = path.join(workspaceRoot, directory);
+          const { dependencies } = yield* Schema.decodeEffect(ownerPackageSchema)(
+            yield* fileSystem.readFileString(path.join(ownerDirectory, 'package.json')),
+          );
+          const claims = yield* ownerSharedClaims(
+            ownerDirectory,
+            directory === 'apps/shell-super-app' ? 'host' : 'remote',
+          );
+          expect(claims.find(({ name }) => name === '@tanstack/react-router')).toEqual({
+            name: '@tanstack/react-router',
+            requiredVersion: dependencies['@tanstack/react-router'],
+            singleton: true,
+          });
+        }
+      }),
+  );
+});
 
 const runSignalControl = (control: 'signal' | 'signal-finalizer-failure') =>
   Effect.gen(function* realNativeSignal() {
@@ -69,49 +76,51 @@ const runSignalControl = (control: 'signal' | 'signal-finalizer-failure') =>
       },
     );
     return { code, stderr, stdout };
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+  }).pipe(Effect.scoped);
 
-it.live('real SIGTERM completes scoped finalization before exiting successfully', () =>
-  Effect.gen(function* cleanSignalShutdown() {
-    const result = yield* runSignalControl('signal');
-    expect(result.code).toBe(0);
-  }),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('real SIGTERM completes scoped finalization before exiting successfully', () =>
+    Effect.gen(function* cleanSignalShutdown() {
+      const result = yield* runSignalControl('signal');
+      expect(result.code).toBe(0);
+    }),
+  );
 
-it.live('real SIGTERM retains a scoped finalizer failure as a failed process exit', () =>
-  Effect.gen(function* failedSignalFinalizer() {
-    const result = yield* runSignalControl('signal-finalizer-failure');
-    expect(result.code).toBe(1);
-  }),
-);
+  suite.effect('real SIGTERM retains a scoped finalizer failure as a failed process exit', () =>
+    Effect.gen(function* failedSignalFinalizer() {
+      const result = yield* runSignalControl('signal-finalizer-failure');
+      expect(result.code).toBe(1);
+    }),
+  );
 
-it.live('rejects invalid shell proof timeouts before allocating an artifact or starting materialization', () =>
-  Effect.gen(function* invalidShellTimeoutControls() {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const temporaryDirectory = yield* fileSystem.makeTempDirectoryScoped({ prefix: 'ontos-host-proof-timeout-' });
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    for (const timeout of ['invalid', '0']) {
-      const artifactPath = path.join(temporaryDirectory, `absent-${timeout}`);
-      const child = yield* spawner.spawn(
-        ChildProcess.make('sh', ['scripts/prove-outbox-worker-host-artifact.sh', artifactPath], {
-          cwd: workspaceRoot,
-          env: { OUTBOX_WORKER_HOST_READY_TIMEOUT_SECONDS: timeout },
-        }),
-      );
-      const [stdout, , code] = yield* Effect.all(
-        [
-          child.stdout.pipe(Stream.decodeText(), Stream.mkString),
-          child.stderr.pipe(Stream.decodeText(), Stream.mkString),
-          child.exitCode,
-        ],
-        { concurrency: 'unbounded' },
-      );
-      expect(code).toBe(1);
-      expect(stdout).toBe('');
-      expect(yield* fileSystem.exists(artifactPath)).toBe(false);
-    }
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+  suite.effect('rejects invalid shell proof timeouts before allocating an artifact or starting materialization', () =>
+    Effect.gen(function* invalidShellTimeoutControls() {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const temporaryDirectory = yield* fileSystem.makeTempDirectoryScoped({ prefix: 'ontos-host-proof-timeout-' });
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      for (const timeout of ['invalid', '0']) {
+        const artifactPath = path.join(temporaryDirectory, `absent-${timeout}`);
+        const child = yield* spawner.spawn(
+          ChildProcess.make('sh', ['scripts/prove-outbox-worker-host-artifact.sh', artifactPath], {
+            cwd: workspaceRoot,
+            env: { OUTBOX_WORKER_HOST_READY_TIMEOUT_SECONDS: timeout },
+          }),
+        );
+        const [stdout, , code] = yield* Effect.all(
+          [
+            child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+            child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+            child.exitCode,
+          ],
+          { concurrency: 'unbounded' },
+        );
+        expect(code).toBe(1);
+        expect(stdout).toBe('');
+        expect(yield* fileSystem.exists(artifactPath)).toBe(false);
+      }
+    }),
+  );
+});
 
 it.effect('requires distinct roles in one explicit local database without connection routing overrides', () =>
   Effect.gen(function* localDatabaseControls() {
@@ -143,23 +152,25 @@ it.effect('requires distinct roles in one explicit local database without connec
 // The native owner producer imports runtime registrations dynamically. Run it in Node, where Core's
 // private registration class has one identity, rather than crossing the Rstest bundle boundary.
 
-it.live('preserves the real complete catalog and serves exact native snapshot bytes after admission', () =>
-  Effect.gen(function* nativeProcessControl() {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const child = yield* spawner.spawn(
-      ChildProcess.make(process.execPath, [nativeControlPath], { cwd: workspaceRoot }),
-    );
-    const [stdout, stderr, code] = yield* Effect.all(
-      [
-        child.stdout.pipe(Stream.decodeText(), Stream.mkString),
-        child.stderr.pipe(Stream.decodeText(), Stream.mkString),
-        child.exitCode,
-      ],
-      { concurrency: 'unbounded' },
-    );
-    if (stderr !== '') {
-      yield* EffectConsole.error(stderr);
-    }
-    expect(code, stdout).toBe(0);
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect('preserves the real complete catalog and serves exact native snapshot bytes after admission', () =>
+    Effect.gen(function* nativeProcessControl() {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const child = yield* spawner.spawn(
+        ChildProcess.make(process.execPath, [nativeControlPath], { cwd: workspaceRoot }),
+      );
+      const [stdout, stderr, code] = yield* Effect.all(
+        [
+          child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+          child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+          child.exitCode,
+        ],
+        { concurrency: 'unbounded' },
+      );
+      if (stderr !== '') {
+        yield* EffectConsole.error(stderr);
+      }
+      expect(code, stdout).toBe(0);
+    }),
+  );
+});

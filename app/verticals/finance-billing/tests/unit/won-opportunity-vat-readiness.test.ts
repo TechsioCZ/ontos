@@ -1,7 +1,6 @@
-// @effect-diagnostics strictEffectProvide:off -- The test captures the worker's log lines with its own Logger layer; expires: 2027-03-31.
 import { commitRecordsRoutine } from '../../src/services/finance-records.ts';
 import { applyOpportunityChanges, decodeOpportunitySave } from '../support/opportunity-records.ts';
-import { NodeCrypto } from '@effect/platform-node';
+import { SecureRandom } from 'effect/crypto';
 import { ScopedRoutineInvocationError } from '@app/core-runtime';
 import type { OutboxWorkerHandlerContext, OutboxWorkerLegalEntityScope } from '@app/core-runtime';
 import { OutboxWorkerLegalEntityScopeFanout } from '@app/core-runtime/outbox/worker';
@@ -11,8 +10,8 @@ import {
   outboxProducerModuleKey,
   outboxTopic,
 } from '@app/sales-pipeline/outbox/opportunity-stage-changed';
-import { Cause, DateTime, Duration, Effect, Exit, Fiber, Layer, Logger, Option, Predicate, Schema } from 'effect';
-import { expect, it } from 'effect-rstest';
+import { Cause, DateTime, Duration, Effect, Exit, Fiber, Context, Logger, Option, Predicate, Schema } from 'effect';
+import { describe, expect, it } from 'effect-rstest';
 import { TestClock } from 'effect/testing';
 import { FinanceReferenceUnavailable } from '../../shared/actions/apply-command.ts';
 import { FinanceStateSchema } from '../../shared/apis/records.ts';
@@ -35,10 +34,14 @@ import { forSellerRegime, lineVatOf } from '../../shared/domain/line-vat.ts';
 import type { OutboxClaim, OutboxRepositoryService } from '../../../../packages/core-runtime/src/outbox/repository.ts';
 import { getOutboxWorkerHandler } from '../../../../packages/core-runtime/src/outbox/definition.ts';
 import { makeOutboxRuntime } from '../../../../packages/core-runtime/src/outbox/runtime.ts';
-import { UnrecordedStaffWritersLive } from '@app/core-runtime/testing/staff-writers';
+import { unrecordedStaffContext } from '@app/core-runtime/testing/staff-writers';
 
 /** Crypto, and staff writers that accept the drafted invoices' staff entries (no staff corpus here). */
-const workerServices = Layer.merge(NodeCrypto.layer, UnrecordedStaffWritersLive);
+const workerServices = Context.add(
+  unrecordedStaffContext,
+  SecureRandom.SecureRandom,
+  SecureRandom.make((size) => globalThis.crypto.getRandomValues(new Uint8Array(size))),
+);
 
 const tenantId = '21000000-0000-4000-8000-000000000001';
 const legalEntityId = '31000000-0000-4000-8000-000000000001';
@@ -162,6 +165,7 @@ const deliver = (
   context: OutboxWorkerHandlerContext = won,
 ) =>
   handleDraftInvoiceFromWonOpportunity(payload, context).pipe(
+    Effect.provideContext(workerServices),
     Effect.provideService(FinanceTaxRates, tax),
     Effect.provideService(OpportunityInvoiceLedger, opportunityInvoiceLedgerLive),
     Effect.provideService(OutboxWorkerLegalEntityScopeFanout, {
@@ -219,6 +223,7 @@ const settleFirstAttempt = (
     })
     .pipe(
       Effect.map(({ dead, retried, succeeded }) => ({ dead, retried, succeeded })),
+      Effect.provideContext(workerServices),
       Effect.provideService(FinanceTaxRates, tax),
       Effect.provideService(OpportunityInvoiceLedger, opportunityInvoiceLedgerLive),
       Effect.provideService(OutboxWorkerLegalEntityScopeFanout, {
@@ -264,8 +269,8 @@ const failureOf = <Requirements>(effect: Effect.Effect<void, DraftInvoiceFromWon
     }),
   );
 
-it.layer(workerServices)('Won opportunity before the company has set up VAT', (suite) => {
-  suite.effect(
+describe('Won opportunity before the company has set up VAT', () => {
+  it.effect(
     'a company without a declared VAT regime is retried as not ready within 72 hours of the win, never refused',
     () =>
       Effect.gen(function* undeclared() {
@@ -283,7 +288,7 @@ it.layer(workerServices)('Won opportunity before the company has set up VAT', (s
       }),
   );
 
-  suite.effect('declaring the regime later drafts the invoice on the next redelivery, exactly once', () =>
+  it.effect('declaring the regime later drafts the invoice on the next redelivery, exactly once', () =>
     Effect.gen(function* declaredLater() {
       const { invoices, ledger, scope } = makeLedger();
       let choices = baselineVatChoices(tenantId, '2026-11-02', 'NOT_DECLARED');
@@ -308,7 +313,7 @@ it.layer(workerServices)('Won opportunity before the company has set up VAT', (s
     }),
   );
 
-  suite.effect('Tax being down is still retried, now for as long as an undeclared company', () =>
+  it.effect('Tax being down is still retried, now for as long as an undeclared company', () =>
     Effect.gen(function* taxDown() {
       const { ledger, scope } = makeLedger();
       const tax = FinanceTaxRates.of({ choices: down, choicesFor: down });
@@ -322,7 +327,7 @@ it.layer(workerServices)('Won opportunity before the company has set up VAT', (s
     }),
   );
 
-  suite.effect('a genuinely invalid line is still refused, not mistaken for a company that is not ready', () =>
+  it.effect('a genuinely invalid line is still refused, not mistaken for a company that is not ready', () =>
     Effect.gen(function* invalidLine() {
       const { ledger, scope } = makeLedger();
       const tax = taxAnswering(() => baselineVatChoices(tenantId, '2026-11-02'));
@@ -337,8 +342,8 @@ it.layer(workerServices)('Won opportunity before the company has set up VAT', (s
   );
 });
 
-it.layer(workerServices)('How Core settles a won opportunity the worker cannot draft yet', (suite) => {
-  suite.effect('a genuinely invalid line completes its delivery without a draft: never retried, never dead', () =>
+describe('How Core settles a won opportunity the worker cannot draft yet', () => {
+  it.effect('a genuinely invalid line completes its delivery without a draft: never retried, never dead', () =>
     Effect.gen(function* invalidLineSettled() {
       const { ledger, scope } = makeLedger();
       const tax = taxAnswering(() => baselineVatChoices(tenantId, '2026-11-02'));
@@ -347,7 +352,7 @@ it.layer(workerServices)('How Core settles a won opportunity the worker cannot d
     }),
   );
 
-  suite.effect('a company without a declared VAT regime is retried', () =>
+  it.effect('a company without a declared VAT regime is retried', () =>
     Effect.gen(function* notReadyRetried() {
       const { scope } = makeLedger();
       const tax = taxAnswering(() => baselineVatChoices(tenantId, '2026-11-02', 'NOT_DECLARED'));
@@ -355,7 +360,7 @@ it.layer(workerServices)('How Core settles a won opportunity the worker cannot d
     }),
   );
 
-  suite.effect('no published rate for the classification is retried', () =>
+  it.effect('no published rate for the classification is retried', () =>
     Effect.gen(function* noRateRetried() {
       const { scope } = makeLedger();
       const tax = taxAnswering(() => ({ ...baselineVatChoices(tenantId, '2026-11-02'), rates: [] }));
@@ -363,7 +368,7 @@ it.layer(workerServices)('How Core settles a won opportunity the worker cannot d
     }),
   );
 
-  suite.effect('a retired worker routine leaves the win pending and redelivery drafts exactly once', () =>
+  it.effect('a retired worker routine leaves the win pending and redelivery drafts exactly once', () =>
     Effect.gen(function* retiredRoutine() {
       const { invoices, scope } = makeLedger();
       const tax = taxAnswering(() => baselineVatChoices(tenantId, '2026-11-02'));
@@ -397,7 +402,7 @@ it.layer(workerServices)('How Core settles a won opportunity the worker cannot d
     }),
   );
 
-  suite.effect('Tax being unavailable is retried', () =>
+  it.effect('Tax being unavailable is retried', () =>
     Effect.gen(function* taxDownRetried() {
       const { scope } = makeLedger();
       const tax = FinanceTaxRates.of({ choices: down, choicesFor: down });
@@ -420,8 +425,8 @@ const formLineVat = (choices: VatChoices) => {
   return vatOf(vat ?? {});
 };
 
-it.layer(workerServices)('Won opportunity priced exactly as the invoice form prices it for the seller', (suite) => {
-  suite.effect("a VAT payer gets the classification's rate with its Tax rule revision", () =>
+describe('Won opportunity priced exactly as the invoice form prices it for the seller', () => {
+  it.effect("a VAT payer gets the classification's rate with its Tax rule revision", () =>
     Effect.gen(function* payer() {
       const { invoices, scope } = makeLedger();
       const choices = baselineVatChoices(tenantId, '2026-11-02');
@@ -440,7 +445,7 @@ it.layer(workerServices)('Won opportunity priced exactly as the invoice form pri
     }),
   );
 
-  suite.effect('a company that is not a VAT payer gets the non-payer treatment at 0 %, never a refusal', () =>
+  it.effect('a company that is not a VAT payer gets the non-payer treatment at 0 %, never a refusal', () =>
     Effect.gen(function* nonPayer() {
       const { invoices, scope } = makeLedger();
       const choices = baselineVatChoices(tenantId, '2026-11-02', 'NON_PAYER');
@@ -460,7 +465,7 @@ it.layer(workerServices)('Won opportunity priced exactly as the invoice form pri
     }),
   );
 
-  suite.effect('a company that is not a VAT payer issues 0 % and 10 % lines without VAT too, never a refusal', () =>
+  it.effect('a company that is not a VAT payer issues 0 % and 10 % lines without VAT too, never a refusal', () =>
     Effect.gen(function* nonPayerUnclassifiedRates() {
       const { invoices, scope } = makeLedger();
       const choices = baselineVatChoices(tenantId, '2026-11-02', 'NON_PAYER');
@@ -490,7 +495,7 @@ it.layer(workerServices)('Won opportunity priced exactly as the invoice form pri
     }),
   );
 
-  suite.effect('each opportunity is priced by the regime on its own won date', () =>
+  it.effect('each opportunity is priced by the regime on its own won date', () =>
     Effect.gen(function* regimeChange() {
       const { invoices, scope } = makeLedger();
       // Not a VAT payer until it registers on 5. 11. 2026; a payer from then on.
@@ -531,12 +536,13 @@ const runRegistered = (
   ledger: OpportunityInvoiceLedger['Service'] = opportunityInvoiceLedgerLive,
 ) => {
   const entries: string[] = [];
-  const logged = Logger.layer([
+  const logged = new Set([
     Logger.make((options) => {
       entries.push(JSON.stringify(Logger.formatStructured.log(options)));
     }),
   ]);
   return getOutboxWorkerHandler(draftInvoiceFromWonOpportunityWorker)(payload, context).pipe(
+    Effect.provideContext(workerServices),
     Effect.provideService(FinanceTaxRates, tax),
     Effect.provideService(OpportunityInvoiceLedger, ledger),
     Effect.provideService(OutboxWorkerLegalEntityScopeFanout, {
@@ -544,7 +550,7 @@ const runRegistered = (
         Effect.forEach(Array.isArray(scope) ? scope : [scope], observe, { discard: true }),
     }),
     Effect.exit,
-    Effect.provide(logged),
+    Effect.provideService(Logger.CurrentLoggers, logged),
     Effect.map((exit) => ({
       entries,
       failure: Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined,
@@ -574,8 +580,8 @@ const HOUR_MS = 3_600_000;
 /** When Tax first says "not ready" in these tests. */
 const firstNotReadyMs = Date.parse('2026-11-02T10:00:00.000Z');
 
-it.layer(workerServices)('A won opportunity waits 72 hours after Tax first said its company is not ready', (suite) => {
-  suite.effect(
+describe('A won opportunity waits 72 hours after Tax first said its company is not ready', () => {
+  it.effect(
     '19 lease re-claims in ten minutes, then "not declared": still waiting, from the recorded first answer',
     () =>
       Effect.gen(function* quickReclaims() {
@@ -598,26 +604,24 @@ it.layer(workerServices)('A won opportunity waits 72 hours after Tax first said 
       }),
   );
 
-  suite.effect(
-    '72 hours after the first "not ready" the delivery completes without a draft, and its record is gone',
-    () =>
-      Effect.gen(function* afterWindow() {
-        const { awaiting, invoices, scope } = makeLedger();
-        yield* TestClock.setTime(firstNotReadyMs);
-        yield* failureOf(deliver(scope, notInstalled(), yield* wonPayload(21)));
-        yield* TestClock.setTime(firstNotReadyMs + 71 * HOUR_MS);
-        expect((yield* failureOf(deliver(scope, notDeclared(), yield* wonPayload(21)))).code).toBe('VAT_NOT_READY');
-        yield* TestClock.setTime(firstNotReadyMs + 72 * HOUR_MS);
-        expect(yield* settleFirstAttempt(scope, notDeclared(), wonMessage(21), 2)).toEqual({
-          dead: 0,
-          retried: 0,
-          succeeded: 1,
-        });
-        expect([invoices(), awaiting()]).toEqual([[], []]);
-      }),
+  it.effect('72 hours after the first "not ready" the delivery completes without a draft, and its record is gone', () =>
+    Effect.gen(function* afterWindow() {
+      const { awaiting, invoices, scope } = makeLedger();
+      yield* TestClock.setTime(firstNotReadyMs);
+      yield* failureOf(deliver(scope, notInstalled(), yield* wonPayload(21)));
+      yield* TestClock.setTime(firstNotReadyMs + 71 * HOUR_MS);
+      expect((yield* failureOf(deliver(scope, notDeclared(), yield* wonPayload(21)))).code).toBe('VAT_NOT_READY');
+      yield* TestClock.setTime(firstNotReadyMs + 72 * HOUR_MS);
+      expect(yield* settleFirstAttempt(scope, notDeclared(), wonMessage(21), 2)).toEqual({
+        dead: 0,
+        retried: 0,
+        succeeded: 1,
+      });
+      expect([invoices(), awaiting()]).toEqual([[], []]);
+    }),
   );
 
-  suite.effect('the company sets VAT up in between: drafted exactly once, and the record is gone', () =>
+  it.effect('the company sets VAT up in between: drafted exactly once, and the record is gone', () =>
     Effect.gen(function* setUpInTime() {
       const { awaiting, invoices, ledger, scope } = makeLedger();
       yield* TestClock.setTime(firstNotReadyMs);
@@ -635,7 +639,7 @@ it.layer(workerServices)('A won opportunity waits 72 hours after Tax first said 
     }),
   );
 
-  suite.effect('a message won ten days ago, first seen now, gets its whole 72 hours', () =>
+  it.effect('a message won ten days ago, first seen now, gets its whole 72 hours', () =>
     Effect.gen(function* oldMessage() {
       const { awaiting, scope } = makeLedger();
       const tenDaysAgo: WonOn = { changedAt: '2026-10-23T10:00:00.000Z', opportunityId };
@@ -651,7 +655,7 @@ it.layer(workerServices)('A won opportunity waits 72 hours after Tax first said 
     }),
   );
 
-  suite.effect('Tax unreachable, suspended or quarantined is never ended by the wait: it keeps retrying', () =>
+  it.effect('Tax unreachable, suspended or quarantined is never ended by the wait: it keeps retrying', () =>
     Effect.gen(function* taxDown() {
       const { awaiting, scope } = makeLedger();
       const tax = FinanceTaxRates.of({ choices: down, choicesFor: down });
@@ -666,7 +670,7 @@ it.layer(workerServices)('A won opportunity waits 72 hours after Tax first said 
     }),
   );
 
-  suite.effect('a backlog after a deploy: won ten days ago, Tax down at the first attempt, retried, then drafted', () =>
+  it.effect('a backlog after a deploy: won ten days ago, Tax down at the first attempt, retried, then drafted', () =>
     Effect.gen(function* backlogAfterDeploy() {
       const { invoices, scope } = makeLedger();
       const tenDaysAgo: WonOn = { changedAt: '2026-10-23T09:00:00.000Z', opportunityId };
@@ -687,7 +691,7 @@ it.layer(workerServices)('A won opportunity waits 72 hours after Tax first said 
     }),
   );
 
-  suite.effect('an attempt slower than its deadline ends as Tax unavailable, retried, well before its lease ends', () =>
+  it.effect('an attempt slower than its deadline ends as Tax unavailable, retried, well before its lease ends', () =>
     Effect.gen(function* slowAttempt() {
       const { scope } = makeLedger();
       const slow = FinanceTaxRates.of({
@@ -729,8 +733,8 @@ const taxNeverAsked = () => {
   return { calls, tax: FinanceTaxRates.of({ choices: refuse, choicesFor: refuse }) };
 };
 
-it.layer(workerServices)('A won opportunity that later left WON', (suite) => {
-  suite.effect('won, not ready, lost, won again five days later and still not ready: a fresh 72-hour wait', () =>
+describe('A won opportunity that later left WON', () => {
+  it.effect('won, not ready, lost, won again five days later and still not ready: a fresh 72-hour wait', () =>
     Effect.gen(function* wonAgainAfterWait() {
       const { awaiting, scope } = makeLedger();
       yield* TestClock.setTime(firstNotReadyMs);
@@ -749,7 +753,7 @@ it.layer(workerServices)('A won opportunity that later left WON', (suite) => {
     }),
   );
 
-  suite.effect('an older won message settled as no longer won, or lines refused, ends a wait it left behind', () =>
+  it.effect('an older won message settled as no longer won, or lines refused, ends a wait it left behind', () =>
     Effect.gen(function* settledEndsWait() {
       // The wait of revision 1, recorded before the move out of WON was known to this ledger.
       const { awaiting, scope } = makeLedger();
@@ -775,7 +779,7 @@ it.layer(workerServices)('A won opportunity that later left WON', (suite) => {
     }),
   );
 
-  suite.effect('its older won delivery, still waiting to retry, completes without a draft or a Tax call', () =>
+  it.effect('its older won delivery, still waiting to retry, completes without a draft or a Tax call', () =>
     Effect.gen(function* lostAfterWon() {
       const { invoices, scope } = makeLedger();
       const { calls, tax } = taxNeverAsked();
@@ -793,7 +797,7 @@ it.layer(workerServices)('A won opportunity that later left WON', (suite) => {
     }),
   );
 
-  suite.effect('won again after a reopen, its newer won message drafts the invoice', () =>
+  it.effect('won again after a reopen, its newer won message drafts the invoice', () =>
     Effect.gen(function* reopenedThenWon() {
       const { invoices, scope } = makeLedger();
       const tax = taxAnswering(() => baselineVatChoices(tenantId, '2026-11-02'));
@@ -804,7 +808,7 @@ it.layer(workerServices)('A won opportunity that later left WON', (suite) => {
     }),
   );
 
-  suite.effect('leaving WON after the invoice was drafted changes nothing', () =>
+  it.effect('leaving WON after the invoice was drafted changes nothing', () =>
     Effect.gen(function* lostAfterDraft() {
       const { invoices, ledger, scope } = makeLedger();
       const tax = taxAnswering(() => baselineVatChoices(tenantId, '2026-11-02'));
@@ -816,8 +820,8 @@ it.layer(workerServices)('A won opportunity that later left WON', (suite) => {
   );
 });
 
-it.layer(workerServices)("A won opportunity is drafted only in the opportunity's own company", (suite) => {
-  suite.effect('another company keeps the only ledger: completed at once, no draft and no Tax call', () =>
+describe("A won opportunity is drafted only in the opportunity's own company", () => {
+  it.effect('another company keeps the only ledger: completed at once, no draft and no Tax call', () =>
     Effect.gen(function* otherCompanyOnly() {
       const other = makeLedger(otherLegalEntityId);
       const own = makeLedger(legalEntityId, false);
@@ -838,7 +842,7 @@ it.layer(workerServices)("A won opportunity is drafted only in the opportunity's
     }),
   );
 
-  suite.effect("both keep a ledger: the invoice goes to the opportunity's company, not the first by id", () =>
+  it.effect("both keep a ledger: the invoice goes to the opportunity's company, not the first by id", () =>
     Effect.gen(function* bothKeepLedgers() {
       const other = makeLedger(otherLegalEntityId);
       const own = makeLedger(legalEntityId);
@@ -862,7 +866,7 @@ it.layer(workerServices)("A won opportunity is drafted only in the opportunity's
     }),
   );
 
-  suite.effect('the same company as the ledger: drafted as before', () =>
+  it.effect('the same company as the ledger: drafted as before', () =>
     Effect.gen(function* sameCompany() {
       const { invoices, scope } = makeLedger();
       const tax = taxAnswering(() => baselineVatChoices(tenantId, '2026-11-02'));
@@ -884,8 +888,8 @@ const fields = (code: string, reason: string, company: string | null = legalEnti
   { code, company, opportunityId, reason, tenantId },
 ];
 
-it.layer(workerServices)('Business outcomes complete the delivery; only system failures are retried', (suite) => {
-  suite.effect('each business outcome completes with exactly one line: its code, tenant, company and opportunity', () =>
+describe('Business outcomes complete the delivery; only system failures are retried', () => {
+  it.effect('each business outcome completes with exactly one line: its code, tenant, company and opportunity', () =>
     Effect.gen(function* settledOutcomes() {
       // VAT not set up: Tax first said "not ready" 72 hours ago, and still says so.
       const waited = makeLedger();
@@ -990,7 +994,7 @@ it.layer(workerServices)('Business outcomes complete the delivery; only system f
     }),
   );
 
-  suite.effect('a system failure, and VAT not ready within the window, still fail and are retried', () =>
+  it.effect('a system failure, and VAT not ready within the window, still fail and are retried', () =>
     Effect.gen(function* systemFailures() {
       const notReady = yield* runRegistered(makeLedger().scope, notDeclared(), yield* wonPayload(21));
       expect([notReady.succeeded, notReady.entries]).toEqual([false, []]);
@@ -1059,9 +1063,9 @@ const taxIn = (state: Parameters<typeof shellRefusalFor>[0]) => {
   return FinanceTaxRates.of({ choices: refused, choicesFor: refused });
 };
 
-it.layer(workerServices)('Tax in each state the tenant can hold it in', (suite) => {
+describe('Tax in each state the tenant can hold it in', () => {
   for (const state of ['absent', 'inactive', 'archived'] as const) {
-    suite.effect(`${state}: lasting, so not ready; the delivery completes 72 hours after the first answer`, () =>
+    it.effect(`${state}: lasting, so not ready; the delivery completes 72 hours after the first answer`, () =>
       Effect.gen(function* lastingState() {
         const { awaiting, scope } = makeLedger();
         yield* TestClock.setTime(firstNotReadyMs);
@@ -1077,7 +1081,7 @@ it.layer(workerServices)('Tax in each state the tenant can hold it in', (suite) 
     );
   }
   for (const state of ['suspended', 'quarantined'] as const) {
-    suite.effect(`${state}: temporary, so an outage; retried however long it lasts, never completed`, () =>
+    it.effect(`${state}: temporary, so an outage; retried however long it lasts, never completed`, () =>
       Effect.gen(function* temporaryState() {
         const { awaiting, scope } = makeLedger();
         yield* TestClock.setTime(firstNotReadyMs + 100 * HOUR_MS);

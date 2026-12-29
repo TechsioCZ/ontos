@@ -42,7 +42,7 @@ it.effect('requires explicit distinct valid runtime and admin identities without
       { DATABASE_ADMIN_URL: 'not-a-url-admin-test-secret', DATABASE_URL: runtimeUrl },
     ]) {
       const failure = yield* Layer.build(ApplicationCompositionAuthorityAdminDatabaseLive).pipe(
-        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+        Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(environment)),
         Effect.scoped,
         Effect.flip,
       );
@@ -187,89 +187,91 @@ it.effect(
     }),
 );
 
-it.live(
-  'failed owner lease acquisition settles Core before returning the original failure without publishing authority',
-  () =>
-    Effect.gen(function* failedOwnerAcquisition() {
-      const statements: string[] = [];
-      const events: string[] = [];
-      let transactionOpen = false;
-      let authorityLocked = false;
-      let sessionLocked = false;
-      let migrationExecuted = false;
-      const original = new LegacyCompletionPublicationError({ reason: 'Scripted owner lease acquisition failed' });
-      const executor = yield* makeTestDatabase((statement) =>
-        Effect.sync(() => {
-          statements.push(statement);
-          const query = statement.toLowerCase();
-          if (query === 'begin') {
-            transactionOpen = true;
-          } else if (query === 'rollback' || query === 'commit') {
-            transactionOpen = false;
-            authorityLocked = false;
-            events.push(query);
-          } else if (query.includes('pg_advisory_unlock(')) {
-            sessionLocked = false;
-            events.push('session unlocked');
-            return [{ unlocked: true }];
-          } else if (query.includes('pg_advisory_lock(')) {
-            sessionLocked = true;
-          } else if (query.includes('pg_advisory_xact_lock(')) {
-            authorityLocked = true;
-            return [{ isolation: 'read committed' }];
-          } else if (query.includes('as initialized')) {
-            return [{ initialized: true }];
-          } else if (query.includes('completionschemainstalled')) {
-            return [{ completionSchemaInstalled: true }];
-          } else if (query.includes('from "core"."application_composition_authority"')) {
-            return [
-              { phase: 'sealed', revision: 'sealed-fixture-revision', validUntil: new Date('2027-01-01T00:00:00Z') },
-            ];
-          } else if (query.includes('as blocked')) {
-            return [{ blocked: false }];
-          }
-          return [];
-        }),
-      );
-      const failure = yield* runApplicationCompositionMigration(
-        Effect.sync(() => {
-          migrationExecuted = true;
-        }),
-        Effect.void,
-        [],
-      ).pipe(
-        Effect.provideService(CoreDatabase, { executor }),
-        Effect.provideService(LegacyCompletionPublication, {
-          owners: [
-            {
-              producerModuleKey: 'scripted.owner',
-              topic: 'scripted.topic',
-              withLease: () =>
-                Effect.sync(() => {
-                  expect(transactionOpen).toBe(true);
-                  expect(authorityLocked).toBe(true);
-                  events.push('owner acquisition failed');
-                }).pipe(Effect.andThen(Effect.fail(original))),
-            },
-          ],
-          retainEvidence: () => Effect.void,
-          runtimeTarget: { databaseName: 'publication_test', host: '127.0.0.1', port: 5432, user: 'ontos_runtime' },
-          runtimeUser: 'ontos_runtime',
-        }),
-        Effect.flip,
-        Effect.timeout('2 seconds'),
-      );
-      expect(failure).toBe(original);
-      expect({ authorityLocked, migrationExecuted, sessionLocked, transactionOpen }).toEqual({
-        authorityLocked: false,
-        migrationExecuted: false,
-        sessionLocked: false,
-        transactionOpen: false,
-      });
-      expect(events).toEqual(['owner acquisition failed', 'rollback', 'session unlocked']);
-      expect(statements.some((statement) => /^(?:insert|update|delete) /iu.test(statement))).toBe(false);
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'failed owner lease acquisition settles Core before returning the original failure without publishing authority',
+    () =>
+      Effect.gen(function* failedOwnerAcquisition() {
+        const statements: string[] = [];
+        const events: string[] = [];
+        let transactionOpen = false;
+        let authorityLocked = false;
+        let sessionLocked = false;
+        let migrationExecuted = false;
+        const original = new LegacyCompletionPublicationError({ reason: 'Scripted owner lease acquisition failed' });
+        const executor = yield* makeTestDatabase((statement) =>
+          Effect.sync(() => {
+            statements.push(statement);
+            const query = statement.toLowerCase();
+            if (query === 'begin') {
+              transactionOpen = true;
+            } else if (query === 'rollback' || query === 'commit') {
+              transactionOpen = false;
+              authorityLocked = false;
+              events.push(query);
+            } else if (query.includes('pg_advisory_unlock(')) {
+              sessionLocked = false;
+              events.push('session unlocked');
+              return [{ unlocked: true }];
+            } else if (query.includes('pg_advisory_lock(')) {
+              sessionLocked = true;
+            } else if (query.includes('pg_advisory_xact_lock(')) {
+              authorityLocked = true;
+              return [{ isolation: 'read committed' }];
+            } else if (query.includes('as initialized')) {
+              return [{ initialized: true }];
+            } else if (query.includes('completionschemainstalled')) {
+              return [{ completionSchemaInstalled: true }];
+            } else if (query.includes('from "core"."application_composition_authority"')) {
+              return [
+                { phase: 'sealed', revision: 'sealed-fixture-revision', validUntil: new Date('2027-01-01T00:00:00Z') },
+              ];
+            } else if (query.includes('as blocked')) {
+              return [{ blocked: false }];
+            }
+            return [];
+          }),
+        );
+        const failure = yield* runApplicationCompositionMigration(
+          Effect.sync(() => {
+            migrationExecuted = true;
+          }),
+          Effect.void,
+          [],
+        ).pipe(
+          Effect.provideService(CoreDatabase, { executor }),
+          Effect.provideService(LegacyCompletionPublication, {
+            owners: [
+              {
+                producerModuleKey: 'scripted.owner',
+                topic: 'scripted.topic',
+                withLease: () =>
+                  Effect.sync(() => {
+                    expect(transactionOpen).toBe(true);
+                    expect(authorityLocked).toBe(true);
+                    events.push('owner acquisition failed');
+                  }).pipe(Effect.andThen(Effect.fail(original))),
+              },
+            ],
+            retainEvidence: () => Effect.void,
+            runtimeTarget: { databaseName: 'publication_test', host: '127.0.0.1', port: 5432, user: 'ontos_runtime' },
+            runtimeUser: 'ontos_runtime',
+          }),
+          Effect.flip,
+          Effect.timeout('2 seconds'),
+        );
+        expect(failure).toBe(original);
+        expect({ authorityLocked, migrationExecuted, sessionLocked, transactionOpen }).toEqual({
+          authorityLocked: false,
+          migrationExecuted: false,
+          sessionLocked: false,
+          transactionOpen: false,
+        });
+        expect(events).toEqual(['owner acquisition failed', 'rollback', 'session unlocked']);
+        expect(statements.some((statement) => /^(?:insert|update|delete) /iu.test(statement))).toBe(false);
+      }),
+  );
+});
 
 it.effect('preserves failures and stops progress on failure or interruption', () =>
   Effect.gen(function* failedPublicationHeartbeat() {
@@ -347,6 +349,6 @@ const expectWorkloadOnlyActions = Effect.gen(function* readsWorkloadOnlyCarriers
   }
 });
 
-it.effect('admits the published workload-only actions without a role grant', () =>
-  expectWorkloadOnlyActions.pipe(Effect.provide(NodeServices.layer)),
-);
+it.layer(NodeServices.layer)((suite) => {
+  suite.effect('admits the published workload-only actions without a role grant', () => expectWorkloadOnlyActions);
+});

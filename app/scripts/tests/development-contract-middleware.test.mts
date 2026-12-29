@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { NodeHttpServer, NodeHttpServerRequest } from '@effect/platform-node';
-import { Cause, Deferred, Effect, Exit, Fiber, FileSystem } from 'effect';
+import { Cause, Context, Deferred, Effect, Exit, Fiber, FileSystem, Layer } from 'effect';
 import { HttpClient, HttpServer, HttpServerRequest, HttpServerResponse } from 'effect/http';
 import { afterEach, expect, it, rstest } from 'effect-rstest';
 
@@ -133,8 +133,9 @@ const observeMiddleware = (
 
 const request = (middleware: Middleware, url: string, disconnect?: DisconnectControl) =>
   Effect.gen(function* requestEffect() {
-    const server = yield* HttpServer.HttpServer;
-    const client = yield* HttpClient.HttpClient;
+    const services = yield* Layer.build(NodeHttpServer.layerTest);
+    const server = Context.get(services, HttpServer.HttpServer);
+    const client = Context.get(services, HttpClient.HttpClient);
     const observed = yield* Deferred.make<Exit.Exit<ObservedResponse>>();
     yield* server.serve(
       HttpServerRequest.HttpServerRequest.pipe(
@@ -164,7 +165,7 @@ const request = (middleware: Middleware, url: string, disconnect?: DisconnectCon
       expect(Exit.isFailure(received)).toBe(true);
     }
     return result;
-  }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest), Effect.orDie);
+  }).pipe(Effect.scoped, Effect.orDie);
 
 it.live(
   'cancels an in-flight filesystem read when the connection closes without writing or forwarding interruption',

@@ -24,7 +24,7 @@ import {
   withoutConditionalHeaders,
 } from '@app/storefront-foundation/bff';
 import { describe, expect, it, test } from 'effect-rstest';
-import { Duration, Effect, Layer, Option, Redacted, Result } from 'effect';
+import { Context, Duration, Effect, Layer, Option, Redacted, Result } from 'effect';
 import { Kdf, Mac, SecureRandom } from 'effect/crypto';
 import { TestClock } from 'effect/testing';
 
@@ -81,166 +81,178 @@ const mint = (stated: { host: string; session?: string } = binding) =>
 const verdictOf = (headers: Record<string, string>, method = 'POST') =>
   guardStateChange(profile, { headers: new Headers({ host: 'shop.example.test', ...headers }), method });
 
-describe('the origin and anti-forgery guard', () => {
-  it.effect('reads need neither', () =>
-    Effect.gen(function* reads() {
-      expect(yield* guardStateChange(profile, { headers: new Headers(), method: 'GET' })).toEqual({ allowed: true });
-      expect(yield* guardStateChange(profile, { headers: new Headers(), method: 'HEAD' })).toEqual({ allowed: true });
-    }).pipe(Effect.provide(tokensLayer)),
-  );
+it.layer(Layer.merge(tokensLayer, Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto))))(
+  'the origin and anti-forgery guard',
+  (suite) => {
+    suite.effect('reads need neither', () =>
+      Effect.gen(function* reads() {
+        expect(yield* guardStateChange(profile, { headers: new Headers(), method: 'GET' })).toEqual({ allowed: true });
+        expect(yield* guardStateChange(profile, { headers: new Headers(), method: 'HEAD' })).toEqual({ allowed: true });
+      }),
+    );
 
-  it.effect('a change from an approved origin repeating a token minted for its host is allowed', () =>
-    Effect.gen(function* allowed() {
-      const token = yield* mint();
-      expect(
-        yield* verdictOf({
-          cookie: `${CSRF_COOKIE}=${token}`,
-          [CSRF_HEADER]: token,
-          origin: 'https://shop.example.test',
-        }),
-      ).toEqual({ allowed: true });
-    }).pipe(Effect.provide(tokensLayer)),
-  );
-
-  it.effect('a change with no Origin, a foreign Origin or a null Origin is refused', () =>
-    Effect.gen(function* origins() {
-      const token = yield* mint();
-      const headers = { cookie: `${CSRF_COOKIE}=${token}`, [CSRF_HEADER]: token };
-      expect(yield* verdictOf(headers)).toEqual({ allowed: false, reason: 'ORIGIN_MISSING' });
-      for (const origin of [
-        'https://evil.example',
-        'null',
-        'http://shop.example.test',
-        'https://shop.example.test:8443',
-      ]) {
-        expect(yield* verdictOf({ ...headers, origin })).toEqual({ allowed: false, reason: 'ORIGIN_NOT_APPROVED' });
-      }
-    }).pipe(Effect.provide(tokensLayer)),
-  );
-
-  it.effect('a change whose header is missing or is not the cookie is refused', () =>
-    Effect.gen(function* mismatch() {
-      const token = yield* mint();
-      const origin = 'https://shop.example.test';
-      const refused = { allowed: false, reason: 'CSRF_MISMATCH' };
-      expect(yield* verdictOf({ cookie: `${CSRF_COOKIE}=${token}`, origin })).toEqual(refused);
-      expect(yield* verdictOf({ [CSRF_HEADER]: token, origin })).toEqual(refused);
-      expect(yield* verdictOf({ cookie: `${CSRF_COOKIE}=${token}`, [CSRF_HEADER]: `${token}x`, origin })).toEqual(
-        refused,
-      );
-    }).pipe(Effect.provide(tokensLayer)),
-  );
-
-  // D7: an equal cookie and header prove nothing when a sibling host can plant the cookie, so the token has to be ours
-  it.effect('a cookie and header that agree on a token the deployment never minted are refused', () =>
-    Effect.gen(function* forged() {
-      const planted = 'v1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
-      for (const token of [planted, 'a-chosen-value-of-an-attacker', 'v1.x.y']) {
+    suite.effect('a change from an approved origin repeating a token minted for its host is allowed', () =>
+      Effect.gen(function* allowed() {
+        const token = yield* mint();
         expect(
           yield* verdictOf({
             cookie: `${CSRF_COOKIE}=${token}`,
             [CSRF_HEADER]: token,
             origin: 'https://shop.example.test',
           }),
+        ).toEqual({ allowed: true });
+      }),
+    );
+
+    suite.effect('a change with no Origin, a foreign Origin or a null Origin is refused', () =>
+      Effect.gen(function* origins() {
+        const token = yield* mint();
+        const headers = { cookie: `${CSRF_COOKIE}=${token}`, [CSRF_HEADER]: token };
+        expect(yield* verdictOf(headers)).toEqual({ allowed: false, reason: 'ORIGIN_MISSING' });
+        for (const origin of [
+          'https://evil.example',
+          'null',
+          'http://shop.example.test',
+          'https://shop.example.test:8443',
+        ]) {
+          expect(yield* verdictOf({ ...headers, origin })).toEqual({ allowed: false, reason: 'ORIGIN_NOT_APPROVED' });
+        }
+      }),
+    );
+
+    suite.effect('a change whose header is missing or is not the cookie is refused', () =>
+      Effect.gen(function* mismatch() {
+        const token = yield* mint();
+        const origin = 'https://shop.example.test';
+        const refused = { allowed: false, reason: 'CSRF_MISMATCH' };
+        expect(yield* verdictOf({ cookie: `${CSRF_COOKIE}=${token}`, origin })).toEqual(refused);
+        expect(yield* verdictOf({ [CSRF_HEADER]: token, origin })).toEqual(refused);
+        expect(yield* verdictOf({ cookie: `${CSRF_COOKIE}=${token}`, [CSRF_HEADER]: `${token}x`, origin })).toEqual(
+          refused,
+        );
+      }),
+    );
+
+    // D7: an equal cookie and header prove nothing when a sibling host can plant the cookie, so the token has to be ours
+    suite.effect('a cookie and header that agree on a token the deployment never minted are refused', () =>
+      Effect.gen(function* forged() {
+        const planted = 'v1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+        for (const token of [planted, 'a-chosen-value-of-an-attacker', 'v1.x.y']) {
+          expect(
+            yield* verdictOf({
+              cookie: `${CSRF_COOKIE}=${token}`,
+              [CSRF_HEADER]: token,
+              origin: 'https://shop.example.test',
+            }),
+          ).toEqual({ allowed: false, reason: 'CSRF_MISMATCH' });
+        }
+      }),
+    );
+
+    suite.effect('a token minted for another session or another host is refused', () =>
+      Effect.gen(function* bound() {
+        const origin = 'https://shop.example.test';
+        const session = 'session-reference-one';
+        const minted = yield* mint({ host: 'shop.example.test', session });
+        const sent = (cookie: string, token: string) =>
+          verdictOf({ cookie: `${cookie}; ${CSRF_COOKIE}=${token}`, [CSRF_HEADER]: token, origin });
+        expect(yield* sent(`${CUSTOMER_SESSION_COOKIE}=${session}`, minted)).toEqual({ allowed: true });
+        expect(yield* sent(`${CUSTOMER_SESSION_COOKIE}=session-reference-two`, minted)).toEqual({
+          allowed: false,
+          reason: 'CSRF_MISMATCH',
+        });
+        expect(yield* sent('other=1', minted)).toEqual({ allowed: false, reason: 'CSRF_MISMATCH' });
+        const other = yield* mint({ host: 'www.shop.example.test' });
+        expect(yield* sent('other=1', other)).toEqual({ allowed: false, reason: 'CSRF_MISMATCH' });
+      }),
+    );
+
+    const origin = 'https://shop.example.test';
+    const sentWith = (token: string) => verdictOf({ cookie: `${CSRF_COOKIE}=${token}`, [CSRF_HEADER]: token, origin });
+
+    it.effect('a token is good for its lifetime and refused after it, and a later issue time cannot be claimed', () =>
+      Effect.gen(function* expires() {
+        const services = yield* Layer.build(tokensLayer);
+        const token = yield* mint().pipe(Effect.provideContext(services));
+        expect(yield* sentWith(token).pipe(Effect.provideContext(services))).toEqual({ allowed: true });
+        yield* TestClock.adjust(Duration.subtract(CSRF_TOKEN_LIFETIME, Duration.minutes(1)));
+        expect(yield* sentWith(token).pipe(Effect.provideContext(services))).toEqual({ allowed: true });
+        yield* TestClock.adjust(Duration.minutes(2));
+        expect(yield* sentWith(token).pipe(Effect.provideContext(services))).toEqual({
+          allowed: false,
+          reason: 'CSRF_MISMATCH',
+        });
+        const [version, nonce, , tag] = token.split('.');
+        const renewed = [version, nonce, String(99_999_999_999), tag].join('.');
+        expect(yield* sentWith(renewed).pipe(Effect.provideContext(services))).toEqual({
+          allowed: false,
+          reason: 'CSRF_MISMATCH',
+        });
+      }),
+    );
+
+    it.effect('a token issued in the future is refused', () =>
+      Effect.gen(function* future() {
+        const services = yield* Layer.build(tokensLayer);
+        yield* TestClock.setTime(Duration.toMillis(Duration.hours(5)));
+        const token = yield* mint().pipe(Effect.provideContext(services));
+        yield* TestClock.setTime(0);
+        expect(yield* sentWith(token).pipe(Effect.provideContext(services))).toEqual({
+          allowed: false,
+          reason: 'CSRF_MISMATCH',
+        });
+      }),
+    );
+
+    suite.effect('the tag is keyed by a key derived for this purpose, never by the client secret itself', () =>
+      Effect.gen(function* separated() {
+        const token = yield* mint();
+        const [version, nonce, issued] = token.split('.');
+        const message = new TextEncoder().encode(
+          ['ontos-storefront-csrf', version, nonce, issued, 'shop.example.test', ''].join('\n'),
+        );
+        const direct = yield* Mac.key(Mac.hmacSha256, new TextEncoder().encode(secretText));
+        const mac = yield* Mac.Mac;
+        const tag = Buffer.from(yield* mac.sign(direct, message)).toString('base64url');
+        const forged = [version, nonce, issued, tag].join('.');
+        expect(yield* sentWith(forged)).toEqual({ allowed: false, reason: 'CSRF_MISMATCH' });
+        expect(yield* sentWith(token)).toEqual({ allowed: true });
+      }),
+    );
+
+    suite.effect('a cookie sent twice is refused, however the first of them compares', () =>
+      Effect.gen(function* twice() {
+        const token = yield* mint();
+        expect(
+          yield* verdictOf({
+            cookie: `${CSRF_COOKIE}=${token}; ${CSRF_COOKIE}=planted`,
+            [CSRF_HEADER]: token,
+            origin: 'https://shop.example.test',
+          }),
         ).toEqual({ allowed: false, reason: 'CSRF_MISMATCH' });
+      }),
+    );
+
+    suite.effect('minted tokens are unpredictable and long', () =>
+      Effect.gen(function* unpredictable() {
+        const first = yield* mint();
+        const second = yield* mint();
+        expect(first).not.toBe(second);
+        expect(first.length).toBeGreaterThanOrEqual(43);
+      }),
+    );
+
+    test('the token reaches the page through a cookie its own script can read, and the session cookie stays HttpOnly', () => {
+      const token = Redacted.make('v1.token');
+      expect(written(setScriptReadableCookie(CSRF_COOKIE, token))).not.toMatch(/httponly/iu);
+      for (const attribute of ['Path=/', 'Secure', 'SameSite=Lax']) {
+        expect(written(setScriptReadableCookie(CSRF_COOKIE, token))).toContain(attribute);
       }
-    }).pipe(Effect.provide(tokensLayer)),
-  );
-
-  it.effect('a token minted for another session or another host is refused', () =>
-    Effect.gen(function* bound() {
-      const origin = 'https://shop.example.test';
-      const session = 'session-reference-one';
-      const minted = yield* mint({ host: 'shop.example.test', session });
-      const sent = (cookie: string, token: string) =>
-        verdictOf({ cookie: `${cookie}; ${CSRF_COOKIE}=${token}`, [CSRF_HEADER]: token, origin });
-      expect(yield* sent(`${CUSTOMER_SESSION_COOKIE}=${session}`, minted)).toEqual({ allowed: true });
-      expect(yield* sent(`${CUSTOMER_SESSION_COOKIE}=session-reference-two`, minted)).toEqual({
-        allowed: false,
-        reason: 'CSRF_MISMATCH',
-      });
-      expect(yield* sent('other=1', minted)).toEqual({ allowed: false, reason: 'CSRF_MISMATCH' });
-      const other = yield* mint({ host: 'www.shop.example.test' });
-      expect(yield* sent('other=1', other)).toEqual({ allowed: false, reason: 'CSRF_MISMATCH' });
-    }).pipe(Effect.provide(tokensLayer)),
-  );
-
-  const origin = 'https://shop.example.test';
-  const sentWith = (token: string) => verdictOf({ cookie: `${CSRF_COOKIE}=${token}`, [CSRF_HEADER]: token, origin });
-
-  it.effect('a token is good for its lifetime and refused after it, and a later issue time cannot be claimed', () =>
-    Effect.gen(function* expires() {
-      const token = yield* mint();
-      expect(yield* sentWith(token)).toEqual({ allowed: true });
-      yield* TestClock.adjust(Duration.subtract(CSRF_TOKEN_LIFETIME, Duration.minutes(1)));
-      expect(yield* sentWith(token)).toEqual({ allowed: true });
-      yield* TestClock.adjust(Duration.minutes(2));
-      expect(yield* sentWith(token)).toEqual({ allowed: false, reason: 'CSRF_MISMATCH' });
-      const [version, nonce, , tag] = token.split('.');
-      const renewed = [version, nonce, String(99_999_999_999), tag].join('.');
-      expect(yield* sentWith(renewed)).toEqual({ allowed: false, reason: 'CSRF_MISMATCH' });
-    }).pipe(Effect.provide(tokensLayer)),
-  );
-
-  it.effect('a token issued in the future is refused', () =>
-    Effect.gen(function* future() {
-      yield* TestClock.setTime(Duration.toMillis(Duration.hours(5)));
-      const token = yield* mint();
-      yield* TestClock.setTime(0);
-      expect(yield* sentWith(token)).toEqual({ allowed: false, reason: 'CSRF_MISMATCH' });
-    }).pipe(Effect.provide(tokensLayer)),
-  );
-
-  it.effect('the tag is keyed by a key derived for this purpose, never by the client secret itself', () =>
-    Effect.gen(function* separated() {
-      const token = yield* mint();
-      const [version, nonce, issued] = token.split('.');
-      const message = new TextEncoder().encode(
-        ['ontos-storefront-csrf', version, nonce, issued, 'shop.example.test', ''].join('\n'),
-      );
-      const direct = yield* Mac.key(Mac.hmacSha256, new TextEncoder().encode(secretText));
-      const mac = yield* Mac.Mac;
-      const tag = Buffer.from(yield* mac.sign(direct, message)).toString('base64url');
-      const forged = [version, nonce, issued, tag].join('.');
-      expect(yield* sentWith(forged)).toEqual({ allowed: false, reason: 'CSRF_MISMATCH' });
-      expect(yield* sentWith(token)).toEqual({ allowed: true });
-    }).pipe(
-      Effect.provide(Layer.mergeAll(tokensLayer, Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto)))),
-    ),
-  );
-
-  it.effect('a cookie sent twice is refused, however the first of them compares', () =>
-    Effect.gen(function* twice() {
-      const token = yield* mint();
-      expect(
-        yield* verdictOf({
-          cookie: `${CSRF_COOKIE}=${token}; ${CSRF_COOKIE}=planted`,
-          [CSRF_HEADER]: token,
-          origin: 'https://shop.example.test',
-        }),
-      ).toEqual({ allowed: false, reason: 'CSRF_MISMATCH' });
-    }).pipe(Effect.provide(tokensLayer)),
-  );
-
-  it.effect('minted tokens are unpredictable and long', () =>
-    Effect.gen(function* unpredictable() {
-      const first = yield* mint();
-      const second = yield* mint();
-      expect(first).not.toBe(second);
-      expect(first.length).toBeGreaterThanOrEqual(43);
-    }).pipe(Effect.provide(tokensLayer)),
-  );
-
-  test('the token reaches the page through a cookie its own script can read, and the session cookie stays HttpOnly', () => {
-    const token = Redacted.make('v1.token');
-    expect(written(setScriptReadableCookie(CSRF_COOKIE, token))).not.toMatch(/httponly/iu);
-    for (const attribute of ['Path=/', 'Secure', 'SameSite=Lax']) {
-      expect(written(setScriptReadableCookie(CSRF_COOKIE, token))).toContain(attribute);
-    }
-    expect(written(setScriptReadableCookie(CSRF_COOKIE, token))).not.toMatch(/domain/iu);
-    expect(written(setCookie(CUSTOMER_SESSION_COOKIE, token))).toMatch(/httponly/iu);
-  });
-});
+      expect(written(setScriptReadableCookie(CSRF_COOKIE, token))).not.toMatch(/domain/iu);
+      expect(written(setCookie(CUSTOMER_SESSION_COOKIE, token))).toMatch(/httponly/iu);
+    });
+  },
+);
 
 describe('safe headers', () => {
   test('every response carries the security set and is never cacheable', () => {
@@ -480,7 +492,7 @@ describe('redaction', () => {
 });
 
 const sessionOf = (layer: typeof CustomerSessionPort.guestsOnly, headers: Headers) =>
-  Effect.flatMap(Effect.service(CustomerSessionPort), (port) => port.read(headers)).pipe(Effect.provide(layer));
+  Effect.flatMap(Layer.build(layer).pipe(Effect.map(Context.get(CustomerSessionPort))), (port) => port.read(headers));
 
 describe('the customer session of a request', () => {
   it.effect('is none for a Guest, whatever the request carries', () =>
@@ -540,16 +552,16 @@ const tokenFor = (headers: Record<string, string>) =>
     Effect.map(Redacted.value),
   );
 
-describe('the anti-forgery token a page asks for (#2002)', () => {
-  it.effect('a second tab of the same host and session is given the token the first one holds, not a new one', () =>
+it.layer(tokensLayer)('the anti-forgery token a page asks for (#2002)', (suite) => {
+  suite.effect('a second tab of the same host and session is given the token the first one holds, not a new one', () =>
     Effect.gen(function* twoTabs() {
       const first = yield* tokenFor({});
       const second = yield* tokenFor({ cookie: `${CSRF_COOKIE}=${first}` });
       expect(second).toBe(first);
-    }).pipe(Effect.provide(tokensLayer)),
+    }),
   );
 
-  it.effect('a token minted for another session, another host or no one is not carried over', () =>
+  suite.effect('a token minted for another session, another host or no one is not carried over', () =>
     Effect.gen(function* carried() {
       const anonymous = yield* tokenFor({});
       const bound = yield* tokenFor({
@@ -557,14 +569,15 @@ describe('the anti-forgery token a page asks for (#2002)', () => {
       });
       expect(bound).not.toBe(anonymous);
       expect(yield* tokenFor({ cookie: `${CSRF_COOKIE}=planted.value.1.tag` })).not.toBe('planted.value.1.tag');
-    }).pipe(Effect.provide(tokensLayer)),
+    }),
   );
 
   it.effect('an expired token is replaced', () =>
     Effect.gen(function* expired() {
-      const old = yield* tokenFor({});
+      const services = yield* Layer.build(tokensLayer);
+      const old = yield* tokenFor({}).pipe(Effect.provideContext(services));
       yield* TestClock.adjust(Duration.sum(CSRF_TOKEN_LIFETIME, Duration.seconds(1)));
-      expect(yield* tokenFor({ cookie: `${CSRF_COOKIE}=${old}` })).not.toBe(old);
-    }).pipe(Effect.provide(tokensLayer)),
+      expect(yield* tokenFor({ cookie: `${CSRF_COOKIE}=${old}` }).pipe(Effect.provideContext(services))).not.toBe(old);
+    }),
   );
 });

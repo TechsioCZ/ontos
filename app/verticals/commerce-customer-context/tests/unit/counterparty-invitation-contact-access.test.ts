@@ -249,27 +249,29 @@ const unknownInviterSession = {
   tenantId,
 };
 
-it.effect('refuses an inviter of an unknown kind before asking any Read, so no proof is issued (T2-9)', () =>
-  Effect.gen(function* unknownInviter() {
-    const crypto = yield* SecureRandom.SecureRandom;
-    for (const session of [
-      { ...unknownInviterSession, authenticationNamespaceId: 'ontos.other.namespace.v1' },
-      unknownInviterSession,
-    ]) {
-      const denied = yield* invitationContactAccessForScope(
-        trustVerifiedGatewayPrincipalContext(session, 'c'.repeat(64)),
-        crypto,
-        CREATE_INVITATION_CONTACT_REQUIREMENTS,
-      )({
-        ...question,
-        inviter: { principalId: session.principalId, tenantId },
-        scope: { kind: 'counterparty' },
-      }).pipe(Effect.flip);
-      expect(denied).toBeInstanceOf(CounterpartyAccessContractViolation);
-      expect(denied).toMatchObject({ code: 'inviter_authority_denied' });
-    }
-  }).pipe(Effect.provide(NodeCrypto.layer)),
-);
+it.layer(NodeCrypto.layer)((suite) => {
+  suite.effect('refuses an inviter of an unknown kind before asking any Read, so no proof is issued (T2-9)', () =>
+    Effect.gen(function* unknownInviter() {
+      const crypto = yield* SecureRandom.SecureRandom;
+      for (const session of [
+        { ...unknownInviterSession, authenticationNamespaceId: 'ontos.other.namespace.v1' },
+        unknownInviterSession,
+      ]) {
+        const denied = yield* invitationContactAccessForScope(
+          trustVerifiedGatewayPrincipalContext(session, 'c'.repeat(64)),
+          crypto,
+          CREATE_INVITATION_CONTACT_REQUIREMENTS,
+        )({
+          ...question,
+          inviter: { principalId: session.principalId, tenantId },
+          scope: { kind: 'counterparty' },
+        }).pipe(Effect.flip);
+        expect(denied).toBeInstanceOf(CounterpartyAccessContractViolation);
+        expect(denied).toMatchObject({ code: 'inviter_authority_denied' });
+      }
+    }),
+  );
+});
 
 it.effect('asks only the one Read the rule names and answers which rule admitted the contact', () =>
   Effect.gen(function* oneRule() {

@@ -330,26 +330,30 @@ const makeFixture = Effect.fn('OwnProfileDelegation.fixture')(function* makeFixt
       expect(verifiedReceiver.legalEntityId).toBe(legalEntityId);
     }
   });
-  const configuration = Layer.mergeAll(
-    CommerceAuthenticationNamespaceRegistryLive,
-    commerceAuthSha256Live,
-    Layer.succeed(
-      ActiveApplicationCompositionService,
-      makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
-    ),
-    ConfigProvider.layer(
-      ConfigProvider.fromUnknown({
-        COMMERCE_TENANT_CREDENTIALS: JSON.stringify({
-          [tenantId]: {
-            coreIdentityApiKey: 'legacy-core-key-must-not-be-used',
-            gatewayApiKey: 'legacy-tenant-key-must-not-be-used',
-          },
+  const configuration = yield* Layer.build(
+    Layer.mergeAll(
+      CommerceAuthenticationNamespaceRegistryLive,
+      commerceAuthSha256Live,
+      Layer.succeed(
+        ActiveApplicationCompositionService,
+        makeActiveApplicationCompositionService(Effect.succeed(snapshot)),
+      ),
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          COMMERCE_TENANT_CREDENTIALS: JSON.stringify({
+            [tenantId]: {
+              coreIdentityApiKey: 'legacy-core-key-must-not-be-used',
+              gatewayApiKey: 'legacy-tenant-key-must-not-be-used',
+            },
+          }),
+          ONTOS_SHELL_GATEWAY_BASE_URL: `${issuer}/shell-super-app-api`,
         }),
-        ONTOS_SHELL_GATEWAY_BASE_URL: `${issuer}/shell-super-app-api`,
-      }),
+      ),
+      Layer.effectDiscard(
+        holdTestModuleCredentials({ 'commerce-customer-context': 'ccc-own-profile-test-module-key' }),
+      ),
+      Layer.succeed(FetchHttpClient.Fetch, fakeFetch),
     ),
-    Layer.effectDiscard(holdTestModuleCredentials({ 'commerce-customer-context': 'ccc-own-profile-test-module-key' })),
-    Layer.succeed(FetchHttpClient.Fetch, fakeFetch),
   );
   const read = Effect.fn('OwnProfileDelegation.read')(function* read(admittedScope: typeof scope) {
     const harness = yield* makeReadTestHarness({
@@ -369,7 +373,7 @@ const makeFixture = Effect.fn('OwnProfileDelegation.fixture')(function* makeFixt
         registration: customerOwnProfileRead,
         transport: { correlationId: admittedScope.correlationId },
       })
-      .pipe(Effect.provide(configuration));
+      .pipe(Effect.provideContext(configuration));
   });
   // This fixture isolates Core's admitted lifecycle and HTTP transport. Production session
   // owner-fact admission and Party SQL atomicity are covered by their own native suites.
@@ -407,7 +411,7 @@ const makeFixture = Effect.fn('OwnProfileDelegation.fixture')(function* makeFixt
               auditEvents.push(event);
             }),
         }),
-        Effect.provide(configuration),
+        Effect.provideContext(configuration),
       );
   const readIdentity = ownPortalScope(
     {
@@ -416,7 +420,7 @@ const makeFixture = Effect.fn('OwnProfileDelegation.fixture')(function* makeFixt
       session: input.session,
     },
     profileUnavailable,
-  ).pipe(Effect.flatMap(readDirectCustomerParty), Effect.provide(configuration));
+  ).pipe(Effect.flatMap(readDirectCustomerParty), Effect.provideContext(configuration));
   return { auditEvents, delivered, read, readIdentity, redeemed, requests, scope, verifyOwnerCalls, write };
 });
 

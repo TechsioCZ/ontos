@@ -84,9 +84,9 @@ const resolveBuildOutputs = Effect.fn(function* resolveBuildOutputs(environment:
         stdout: 'pipe',
       },
     ),
-  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+  ).pipe(Effect.scoped);
   expect(result.status, result.stderr).toBe(0);
-  const outputs = Schema.decodeUnknownSync(Schema.fromJsonString(BuildOutputsSchema))(result.stdout);
+  const outputs = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(BuildOutputsSchema))(result.stdout);
   expect(new Set(Object.keys(outputs))).toEqual(new Set(modernConfigs));
   return outputs;
 });
@@ -104,59 +104,61 @@ const expectSharedBrowserTargets = (outputs: typeof BuildOutputsSchema.Type) => 
   }
 };
 
-it.live(
-  'every application build uses the browser baseline and keeps the published workspace preset TypeScript checker',
-  Effect.fn(function* testEffect() {
-    expect(modernConfigs.length).toBeGreaterThan(0);
-    const outputs = yield* resolveBuildOutputs({ NODE_ENV: 'production' });
-    expectSharedBrowserTargets(outputs);
-    for (const [config, output] of Object.entries(outputs)) {
-      expect(output.disableTsChecker, `${config} must keep output.disableTsChecker: false`).toBe(false);
-    }
-  }),
-);
+it.layer(NodeServices.layer, { excludeTestServices: true })((suite) => {
+  suite.effect(
+    'every application build uses the browser baseline and keeps the published workspace preset TypeScript checker',
+    Effect.fn(function* testEffect() {
+      expect(modernConfigs.length).toBeGreaterThan(0);
+      const outputs = yield* resolveBuildOutputs({ NODE_ENV: 'production' });
+      expectSharedBrowserTargets(outputs);
+      for (const [config, output] of Object.entries(outputs)) {
+        expect(output.disableTsChecker, `${config} must keep output.disableTsChecker: false`).toBe(false);
+      }
+    }),
+  );
 
-it.live(
-  'CI builds leave checking to the required workspace job only when explicitly separated',
-  Effect.fn(function* testEffect() {
-    const outputs = yield* resolveBuildOutputs({ NODE_ENV: 'production', ONTOS_CI_TYPECHECK_SEPARATE: '1' });
-    expectSharedBrowserTargets(outputs);
-    for (const [config, output] of Object.entries(outputs)) {
-      expect(output.disableTsChecker, `${config} must not repeat the workspace typecheck`).toBe(true);
-      expect(output.jsSourceMap, `${config} must disable JavaScript source maps through native output policy`).toBe(
-        false,
-      );
-    }
-  }),
-);
+  suite.effect(
+    'CI builds leave checking to the required workspace job only when explicitly separated',
+    Effect.fn(function* testEffect() {
+      const outputs = yield* resolveBuildOutputs({ NODE_ENV: 'production', ONTOS_CI_TYPECHECK_SEPARATE: '1' });
+      expectSharedBrowserTargets(outputs);
+      for (const [config, output] of Object.entries(outputs)) {
+        expect(output.disableTsChecker, `${config} must not repeat the workspace typecheck`).toBe(true);
+        expect(output.jsSourceMap, `${config} must disable JavaScript source maps through native output policy`).toBe(
+          false,
+        );
+      }
+    }),
+  );
 
-// `modern dev` must not block its first compile on a whole-graph TS-Go check; `pnpm typecheck` owns it there.
-it.live(
-  'every application dev server uses the browser baseline and leaves type diagnostics to pnpm typecheck',
-  Effect.fn(function* testEffect() {
-    const outputs = yield* resolveBuildOutputs({ NODE_ENV: 'development' });
-    expectSharedBrowserTargets(outputs);
-    for (const [config, output] of Object.entries(outputs)) {
-      expect(output.disableTsChecker, `${config} must set output.disableTsChecker in modern dev`).toBe(true);
-    }
-  }),
-);
+  // `modern dev` must not block its first compile on a whole-graph TS-Go check; `pnpm typecheck` owns it there.
+  suite.effect(
+    'every application dev server uses the browser baseline and leaves type diagnostics to pnpm typecheck',
+    Effect.fn(function* testEffect() {
+      const outputs = yield* resolveBuildOutputs({ NODE_ENV: 'development' });
+      expectSharedBrowserTargets(outputs);
+      for (const [config, output] of Object.entries(outputs)) {
+        expect(output.disableTsChecker, `${config} must set output.disableTsChecker in modern dev`).toBe(true);
+      }
+    }),
+  );
 
-// The stage builds its units with scripts/zerops/build-app.sh in the gates' build mode, so the gates' build of a unit
-// and the stage's differ only in environment values, and no unit writes a JavaScript source map: the stage never ships
-// one (the unit pack, push-service.sh and .deployignore leave *.map out) and nothing there reads one.
-it.live(
-  'the gates build mode writes no JavaScript source maps',
-  Effect.fn(function* testEffect() {
-    const outputs = yield* resolveBuildOutputs({ NODE_ENV: 'production', ONTOS_CI_TYPECHECK_SEPARATE: '1' });
-    for (const [config, output] of Object.entries(outputs)) {
-      expect(output.sourceMapJs, `${config} must write no JavaScript source maps on stage`).toBe(false);
-      expect(output.disableTsChecker, `${config} must leave checking to the gates`).toBe(true);
-    }
-    // Without the switch Modern keeps its own source map default, so the switch is what removes them.
-    const unseparated = yield* resolveBuildOutputs({ NODE_ENV: 'production' });
-    for (const [config, output] of Object.entries(unseparated)) {
-      expect(output.sourceMapJs, config).toBeNull();
-    }
-  }),
-);
+  // The stage builds its units with scripts/zerops/build-app.sh in the gates' build mode, so the gates' build of a unit
+  // and the stage's differ only in environment values, and no unit writes a JavaScript source map: the stage never ships
+  // one (the unit pack, push-service.sh and .deployignore leave *.map out) and nothing there reads one.
+  suite.effect(
+    'the gates build mode writes no JavaScript source maps',
+    Effect.fn(function* testEffect() {
+      const outputs = yield* resolveBuildOutputs({ NODE_ENV: 'production', ONTOS_CI_TYPECHECK_SEPARATE: '1' });
+      for (const [config, output] of Object.entries(outputs)) {
+        expect(output.sourceMapJs, `${config} must write no JavaScript source maps on stage`).toBe(false);
+        expect(output.disableTsChecker, `${config} must leave checking to the gates`).toBe(true);
+      }
+      // Without the switch Modern keeps its own source map default, so the switch is what removes them.
+      const unseparated = yield* resolveBuildOutputs({ NODE_ENV: 'production' });
+      for (const [config, output] of Object.entries(unseparated)) {
+        expect(output.sourceMapJs, config).toBeNull();
+      }
+    }),
+  );
+});

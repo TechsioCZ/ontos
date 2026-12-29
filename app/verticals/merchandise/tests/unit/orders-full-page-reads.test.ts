@@ -20,7 +20,7 @@ import {
 import { HttpApi, HttpApiBuilder } from '@modern-js/bff-effect/effect-edge';
 import { moduleChangeEvent } from '@app/shared-contracts/page-data';
 import type { ModulePageContext } from '@app/shared-contracts/page-data';
-import { Effect, Schema } from 'effect';
+import { Effect, Layer, Schema } from 'effect';
 import { afterEach, beforeEach, expect, it, rstest } from 'effect-rstest';
 import { createElement } from 'react';
 import { OrderSchema, ProductRecordSchema, RecordsApi, RecordsResponseSchema } from '../../shared/apis/records.ts';
@@ -198,6 +198,7 @@ it.live(
   'opening a warmed order on the full page warms no other order and reads only its own refreshes for a minute',
   () =>
     Effect.gen(function* warmedOpen() {
+      yield* Layer.build(network);
       yield* pinTestDocument;
       yield* mount(OrdersList);
       yield* idle(1);
@@ -220,11 +221,12 @@ it.live(
       expect(count('order')).toBe(3);
       expect(count('detail')).toBe(6);
       expect(reads.length).toBe(12);
-    }).pipe(Effect.provide(network)),
+    }),
 );
 
 it.live('a list mounted after the preload of its first page reads neither the page nor the counts again', () =>
   Effect.gen(function* preloaded() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* Effect.promise(() =>
       browserRuntime.runPromise(preloadOrdersPage(company.legalEntityId, PAGE_SIZE, company)),
@@ -238,21 +240,23 @@ it.live('a list mounted after the preload of its first page reads neither the pa
     yield* idle(1);
     expect(count('list-50')).toBe(0);
     expect(count('count')).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('the orders list still warms its first rows', () =>
   Effect.gen(function* listWarms() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(OrdersList);
     yield* idle(5);
     expect(count('list-50')).toBe(1);
     expect(count('detail')).toBe(Math.min(ROWS, LIST_WARM_ROWS) * 2);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a direct URL open loads the order once and shows the permissions', () =>
   Effect.gen(function* directOpen() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(FullOrderPage);
     yield* idle(1);
@@ -260,11 +264,12 @@ it.live('a direct URL open loads the order once and shows the permissions', () =
     expect(count('order')).toBe(1);
     expect(count('detail')).toBe(2);
     expect(count('list-50')).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );
 
 it.live('a live change of merchandise reloads the open order on the full page', () =>
   Effect.gen(function* liveRefresh() {
+    yield* Layer.build(network);
     yield* pinTestDocument;
     yield* mount(FullOrderPage);
     yield* idle(1);
@@ -273,5 +278,5 @@ it.live('a live change of merchandise reloads the open order on the full page', 
     yield* idle(2);
     expect(count('order')).toBeGreaterThanOrEqual(1);
     expect(count('list-50')).toBe(0);
-  }).pipe(Effect.provide(network)),
+  }),
 );

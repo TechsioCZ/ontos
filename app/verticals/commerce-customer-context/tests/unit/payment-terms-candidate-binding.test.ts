@@ -1,10 +1,10 @@
+import { purchasingContextAt } from '../support/storefront-purchasing-context.fixture.ts';
 import { asStorefrontClientCaller } from '../support/storefront-client-scope.ts';
-import { layer as nodeCryptoLayer } from '@effect/platform-node/NodeCrypto';
+
 import { RequestExecutionSchema } from '@app/core-runtime/sdk';
 import { makeExecutionStandIn } from '@app/core-runtime/testing/sdk';
-import { ConfigProvider, DateTime, Effect, Layer, Option, Result } from 'effect';
-import { Base64 } from 'effect/encoding';
-import { TestClock } from 'effect/testing';
+import { DateTime, Effect, Option, Result } from 'effect';
+
 import { expect, it } from 'effect-rstest';
 
 import type { GuestPaymentTermsResolutionRequest } from '../../shared/apis/guest-payment-terms-resolution.ts';
@@ -39,14 +39,7 @@ const marketId = '50000000-0000-4000-8000-000000000001';
 const principalId = '77777777-7777-4777-8777-777777777777';
 const sessionId = '70000000-0000-4000-8000-000000000001';
 const digest = 'd'.repeat(64);
-const platform = Layer.mergeAll(
-  ConfigProvider.layer(
-    ConfigProvider.fromUnknown({
-      ONTOS_PURCHASING_CONTEXT_KEY: Base64.encode(Uint8Array.from({ length: 32 }, () => 3)),
-    }),
-  ),
-  nodeCryptoLayer,
-);
+const setup = purchasingContextAt(NOW, 3);
 const continuity = {
   guestEvidenceRef: `ccc:guest-evidence:${sessionId}`,
   guestSessionRef: `ccc:guest-session:${sessionId}`,
@@ -163,100 +156,112 @@ const guestRequest = (contextRef: string, candidateDigest = digest): GuestPaymen
 });
 
 it.effect('resolves Guest Payment Terms for a candidate only after its purchase-purpose context is verified', () =>
-  Effect.gen(function* verified() {
-    yield* TestClock.setTime(NOW);
-    const authority = authorityFor(guestRights(true));
-    const contextRef = yield* issued(authority);
-    const { policyReads, result } = guestRun(guestRights(true), guestRequest(contextRef));
-    expect(labelOf((yield* result).result)).toBe('MISSING_PAYMENT_TERM_POLICY:no policy');
-    expect(policyReads()).toBe(1);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* verified() {
+        const authority = authorityFor(guestRights(true));
+        const contextRef = yield* issued(authority);
+        const { policyReads, result } = guestRun(guestRights(true), guestRequest(contextRef));
+        expect(labelOf((yield* result).result)).toBe('MISSING_PAYMENT_TERM_POLICY:no policy');
+        expect(policyReads()).toBe(1);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('refuses a Guest candidate of another digest or an ended session before any term is resolved', () =>
-  Effect.gen(function* refused() {
-    yield* TestClock.setTime(NOW);
-    const contextRef = yield* issued(authorityFor(guestRights(true)));
-    const other = guestRun(guestRights(true), guestRequest(contextRef, 'f'.repeat(64)));
-    expect(yield* other.result.pipe(Effect.flip)).toMatchObject({
-      code: 'read_permission_denied',
-      reason: expect.stringContaining('CONTEXT_MISMATCH'),
-    });
-    const ended = guestRun(guestRights(false), guestRequest(contextRef));
-    expect(yield* ended.result.pipe(Effect.flip)).toMatchObject({
-      code: 'read_permission_denied',
-      reason: expect.stringContaining('CONTEXT_NOT_AUTHORIZED'),
-    });
-    expect(other.policyReads() + ended.policyReads()).toBe(0);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* refused() {
+        const contextRef = yield* issued(authorityFor(guestRights(true)));
+        const other = guestRun(guestRights(true), guestRequest(contextRef, 'f'.repeat(64)));
+        expect(yield* other.result.pipe(Effect.flip)).toMatchObject({
+          code: 'read_permission_denied',
+          reason: expect.stringContaining('CONTEXT_MISMATCH'),
+        });
+        const ended = guestRun(guestRights(false), guestRequest(contextRef));
+        expect(yield* ended.result.pipe(Effect.flip)).toMatchObject({
+          code: 'read_permission_denied',
+          reason: expect.stringContaining('CONTEXT_NOT_AUTHORIZED'),
+        });
+        expect(other.policyReads() + ended.policyReads()).toBe(0);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('is unavailable, never verified, while the Market of the candidate cannot be verified', () =>
-  Effect.gen(function* unavailable() {
-    yield* TestClock.setTime(NOW);
-    const contextRef = yield* issued(authorityFor(guestRights(true)));
-    const { policyReads, result } = guestRun(guestRights(true), guestRequest(contextRef), 'UNAVAILABLE');
-    expect(yield* result.pipe(Effect.flip)).toMatchObject({ code: 'read_handler_unavailable' });
-    expect(policyReads()).toBe(0);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((services) =>
+      Effect.gen(function* unavailable() {
+        const contextRef = yield* issued(authorityFor(guestRights(true)));
+        const { policyReads, result } = guestRun(guestRights(true), guestRequest(contextRef), 'UNAVAILABLE');
+        expect(yield* result.pipe(Effect.flip)).toMatchObject({ code: 'read_handler_unavailable' });
+        expect(policyReads()).toBe(0);
+      }).pipe(Effect.provideContext(services)),
+    ),
+  ),
 );
 
 it.effect('binds the authenticated Payment Terms resolution to the candidate before reading any profile state', () =>
-  Effect.gen(function* authenticated() {
-    yield* TestClock.setTime(NOW);
-    const counterpartyRef = {
-      moduleId: 'party.registry' as const,
-      resourceId: 'company-1',
-      resourceType: 'party.registry.counterparty' as const,
-      tenantId,
-    };
-    const profileRef = {
-      moduleId: 'commerce.customer-context' as const,
-      resourceId: '33333333-3333-4333-8333-333333333333',
-      resourceType: 'commerce.customer-context.counterparty-purchasing-profile' as const,
-      tenantId,
-    };
-    const request: PaymentTermsResolutionRequest = {
-      at: '2026-12-21T09:00:00.000Z',
-      authorizationSubject: { counterpartyRef, kind: 'COUNTERPARTY' },
-      candidate: { candidateDigest: digest, contextRef: 'ccc:purchase:not.a.sealed.reference.at.all' },
-      profileRef,
-      purchasingContext: { ...purchasingContext, channelId: 'B2B' },
-    };
-    let snapshotReads = 0;
-    const standIn = makeExecutionStandIn(paymentTermsResolutionCalls, {
-      answers: {
-        currentPaymentTerms: () => Effect.die('the Catalog must not be called'),
-        resolveMarket: () => marketAnswer('ELIGIBLE'),
-      },
-      operationAt: DateTime.makeUnsafe(NOW),
-      services: () => ({
-        candidatesWith: (marketPort: PurchasePurposeMarketEligibility) =>
-          purchaseCandidatePort(authorityOf(guestRights(true), marketPort), principalId),
-        readSnapshot: () => {
-          snapshotReads += 1;
-          return Effect.succeed(Result.fail(missingPolicy));
-        },
-      }),
-    });
-    const context: PaymentTermsResolutionRunContext = {
-      access: {},
-      call: standIn.call,
-      execution: {
-        compositionRevision: 'composition-revision-1',
-        identity: RequestExecutionSchema.make({ via: 'person' }),
-        operationKey: 'commerce.customer-context.api.payment-terms-resolution',
-        owningModuleKey: 'commerce.customer-context',
-      },
-      readKey: 'commerce.customer-context.api.payment-terms-resolution',
-      scope,
-      transaction: standIn.transaction,
-    };
-    const denied = yield* runPaymentTermsResolution(request, context).pipe(Effect.flip);
-    expect(denied).toMatchObject({
-      code: 'read_permission_denied',
-      reason: expect.stringContaining('CONTEXT_MISMATCH'),
-    });
-    expect(snapshotReads).toBe(0);
-  }).pipe(Effect.provide(platform)),
+  setup.pipe(
+    Effect.flatMap((environment) =>
+      Effect.gen(function* authenticated() {
+        const counterpartyRef = {
+          moduleId: 'party.registry' as const,
+          resourceId: 'company-1',
+          resourceType: 'party.registry.counterparty' as const,
+          tenantId,
+        };
+        const profileRef = {
+          moduleId: 'commerce.customer-context' as const,
+          resourceId: '33333333-3333-4333-8333-333333333333',
+          resourceType: 'commerce.customer-context.counterparty-purchasing-profile' as const,
+          tenantId,
+        };
+        const request: PaymentTermsResolutionRequest = {
+          at: '2026-12-21T09:00:00.000Z',
+          authorizationSubject: { counterpartyRef, kind: 'COUNTERPARTY' },
+          candidate: { candidateDigest: digest, contextRef: 'ccc:purchase:not.a.sealed.reference.at.all' },
+          profileRef,
+          purchasingContext: { ...purchasingContext, channelId: 'B2B' },
+        };
+        let snapshotReads = 0;
+        const standIn = makeExecutionStandIn(paymentTermsResolutionCalls, {
+          answers: {
+            currentPaymentTerms: () => Effect.die('the Catalog must not be called'),
+            resolveMarket: () => marketAnswer('ELIGIBLE'),
+          },
+          operationAt: DateTime.makeUnsafe(NOW),
+          services: () => ({
+            candidatesWith: (marketPort: PurchasePurposeMarketEligibility) =>
+              purchaseCandidatePort(authorityOf(guestRights(true), marketPort), principalId),
+            readSnapshot: () => {
+              snapshotReads += 1;
+              return Effect.succeed(Result.fail(missingPolicy));
+            },
+          }),
+        });
+        const context: PaymentTermsResolutionRunContext = {
+          access: {},
+          call: standIn.call,
+          execution: {
+            compositionRevision: 'composition-revision-1',
+            identity: RequestExecutionSchema.make({ via: 'person' }),
+            operationKey: 'commerce.customer-context.api.payment-terms-resolution',
+            owningModuleKey: 'commerce.customer-context',
+          },
+          readKey: 'commerce.customer-context.api.payment-terms-resolution',
+          scope,
+          transaction: standIn.transaction,
+        };
+        const denied = yield* runPaymentTermsResolution(request, context).pipe(Effect.flip);
+        expect(denied).toMatchObject({
+          code: 'read_permission_denied',
+          reason: expect.stringContaining('CONTEXT_MISMATCH'),
+        });
+        expect(snapshotReads).toBe(0);
+      }).pipe(Effect.provideContext(environment)),
+    ),
+  ),
 );
